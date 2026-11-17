@@ -36,51 +36,92 @@ RE_HEADER = re.compile(r"\[TICKPROF\] 窗口 (\d+) tick：整 tick 均值 ([\d.]
 RE_ROW = re.compile(r"\[TICKPROF\]\s+(\S+)\s+([\d.]+) ms/tick\s+([\d.]+)% tick\s+\((\d+) 次\)")
 RE_WORK = re.compile(r"\[TICKPROF\] 工作段合计（= HostTickTotal - HostSleep）= ([\d.]+) ms/tick")
 RE_WORLD_ROW = re.compile(r"\[TICKPROF\]\s+World\.(\S+)\s+([\d.]+) ms/tick")
+RE_SUBPROBE_ROW = re.compile(r"\[TICKPROF\]\s+(\S+)\s+([\d.]+) ms/tick\s+([\d.]+)% tick\s+\((\d+) 次/tick\)")
+RE_SUBPROBE_HEAD = re.compile(r"\[TICKPROF\] 宿主命名子探针")
+RE_QUANTILE = re.compile(r"\[TICKPROF\]\s+\S+ 逐 tick 分位数")
+RE_STRUCT = re.compile(r"\[TICKPROF\]\s+(SimMonsterAi 结构分解|collect |gate |loop )")
 RE_SLOW = re.compile(r"\[TICKPROF\] SLOW tick#(\d+) work=([\d.]+)ms total=([\d.]+)ms sleep=([\d.]+)ms unacct=([\d.]+)ms")
 RE_WORLD_OFF = re.compile(r"\[TICKPROF\] World 探针未开启")
 RE_WORLD_HEAD = re.compile(r"\[TICKPROF\] World::tick 内部")
 
 
 def parse_windows(text):
-    """返回 [ {ticks, avg_ms, segs{name:ms_per_tick}, work_ms, world{name:ms_per_tick}} ]。"""
+    """返回 (windows, counts)。
+
+    **每一行 `[TICKPROF]` 都必须归入某个已知类别**；归不进 ⇒ `ValueError`（防止格式变化被静默吞掉）。
+    子探针行/分位行/结构行是**已知但有意不入段表**的类别：它们会被**计数**（recognized/skipped），
+    在输出里可见——「跳过」必须是有数的，不是静默。
+    """
     windows = []
+    counts = {
+        "window_headers": 0, "work_lines": 0, "world_markers": 0, "world_rows": 0,
+        "segment_rows": 0, "sub_probe_lines_recognized": 0, "sub_probe_lines_skipped": 0,
+        "sub_probe_headers": 0, "quantile_lines": 0, "structural_lines": 0, "slow_lines": 0,
+    }
     cur = None
     for line in text.splitlines():
         if "[TICKPROF]" not in line:
             continue
         m = RE_HEADER.search(line)
         if m:
+            counts["window_headers"] += 1
             cur = {"ticks": int(m.group(1)), "avg_ms": float(m.group(2)), "segs": {},
                    "work_ms": None, "world": {}, "world_enabled": None}
             windows.append(cur)
             continue
+        if RE_SLOW.search(line):
+            counts["slow_lines"] += 1
+            continue
         if cur is None:
-            # 窗口头之前的 World 行 = orphan（归档被截断或格式变了）⇒ 报错，不静默丢
-            if RE_WORLD_ROW.search(line):
-                raise ValueError("orphan World 行（窗口头之前）: %s" % line.strip()[:80])
+            # 窗口头之前的段/World 行 = orphan（归档被截断或格式变了）⇒ 报错
+            if RE_WORLD_ROW.search(line) or RE_ROW.search(line):
+                raise ValueError("orphan 段行（窗口头之前）: %s" % line.strip()[:80])
+            # 头之前允许出现的结构行也要归类，否则视为格式异常
+            if RE_SUBPROBE_HEAD.search(line) or RE_QUANTILE.search(line) or RE_STRUCT.search(line):
+                counts["structural_lines"] += 1
+                continue
+            raise ValueError("未识别的 [TICKPROF] 行（窗口头之前）: %s" % line.strip()[:100])
+        if RE_WORLD_OFF.search(line) or RE_WORLD_HEAD.search(line):
+            if RE_WORLD_OFF.search(line):
+                cur["world_enabled"] = False
+            else:
+                cur["world_enabled"] = True
+            counts["world_markers"] += 1
             continue
-        if RE_WORLD_OFF.search(line):
-            cur["world_enabled"] = False
-            continue
-        if RE_WORLD_HEAD.search(line):
-            cur["world_enabled"] = True
+        if RE_WORK.search(line):
+            cur["work_ms"] = float(RE_WORK.search(line).group(1))
+            counts["work_lines"] += 1
             continue
         m = RE_WORLD_ROW.search(line)
         if m:
             cur["world"][m.group(1)] = cur["world"].get(m.group(1), 0.0) + float(m.group(2))
+            counts["world_rows"] += 1
             continue
         m = RE_ROW.search(line)
         if m:
-            name, ms, pct, calls = m.group(1), float(m.group(2)), float(m.group(3)), int(m.group(4))
+            name, ms = m.group(1), float(m.group(2))
             if name.startswith("World."):
                 cur["world"][name[6:]] = cur["world"].get(name[6:], 0.0) + ms
+                counts["world_rows"] += 1
             else:
                 cur["segs"][name] = ms
+                counts["segment_rows"] += 1
             continue
-        m = RE_WORK.search(line)
-        if m:
-            cur["work_ms"] = float(m.group(1))
-    return windows
+        if RE_SUBPROBE_ROW.search(line):
+            counts["sub_probe_lines_recognized"] += 1
+            counts["sub_probe_lines_skipped"] += 1
+            continue
+        if RE_SUBPROBE_HEAD.search(line):
+            counts["sub_probe_headers"] += 1
+            continue
+        if RE_QUANTILE.search(line):
+            counts["quantile_lines"] += 1
+            continue
+        if RE_STRUCT.search(line):
+            counts["structural_lines"] += 1
+            continue
+        raise ValueError("未识别的 [TICKPROF] 行: %s" % line.strip()[:120])
+    return windows, counts
 
 
 def validate(w):
@@ -154,7 +195,7 @@ def selftest():
         print(("PASS " if got == want_ok else "FAIL ") + label + ("" if got else ("  [%s]" % msg)))
         ok = ok and (got == want_ok)
 
-    ws = parse_windows(FIXTURE_OK)
+    ws, counts = parse_windows(FIXTURE_OK)
     expect("正例：合成窗口解析+校验通过", lambda: validate(ws[0]), True)
 
     bad_missing = FIXTURE_OK.replace(
@@ -170,15 +211,15 @@ def selftest():
         "[TICKPROF]   HostDiag                   1.000 ms/tick    0.23% tick  (1 次)",
         "[TICKPROF]   HostDiag                   8.000 ms/tick    1.81% tick  (1 次)", 1)
 
-    expect("负例：缺 HostInbound ⇒ 报错（不当 0）", lambda: validate(parse_windows(bad_missing)[0]), False)
-    expect("负例：未知段名 ⇒ 报错", lambda: validate(parse_windows(bad_unknown)[0]), False)
-    expect("负例：Σ段与整 tick 差 >1% ⇒ 报错", lambda: validate(parse_windows(bad_ident)[0]), False)
+    expect("负例：缺 HostInbound ⇒ 报错（不当 0）", lambda: validate(parse_windows(bad_missing)[0][0]), False)
+    expect("负例：未知段名 ⇒ 报错", lambda: validate(parse_windows(bad_unknown)[0][0]), False)
+    expect("负例：Σ段与整 tick 差 >1% ⇒ 报错", lambda: validate(parse_windows(bad_ident)[0][0]), False)
 
     # World 探针关闭（窗口里没有 World 行，只有「未开启」行）⇒ 合法，world_enabled=False
     no_world = FIXTURE_OK.replace(
         "[TICKPROF]   World.SimDup              10.000 ms/tick   10.00% World   2.26% tick  (1 次)" + chr(10),
         "[TICKPROF] World 探针未开启（world.tick_profile() = None）" + chr(10))
-    expect("正例：World 探针关闭的窗口仍合法", lambda: validate(parse_windows(no_world)[0]), True)
+    expect("正例：World 探针关闭的窗口仍合法", lambda: validate(parse_windows(no_world)[0][0]), True)
 
     # orphan World 行（窗口头之前）⇒ 解析报错
     orphan = ("[TICKPROF]   World.SimDup              10.000 ms/tick   10.00% World   2.26% tick  (1 次)" + chr(10)
@@ -188,7 +229,23 @@ def selftest():
     # World 行存在但合计为 0 ⇒ 报错（字段有行无实值）
     zero_world = FIXTURE_OK.replace(
         "World.SimDup              10.000 ms/tick", "World.SimDup               0.000 ms/tick", 1)
-    expect("负例：World 段合计为 0 ⇒ 报错", lambda: validate(parse_windows(zero_world)[0]), False)
+    expect("负例：World 段合计为 0 ⇒ 报错", lambda: validate(parse_windows(zero_world)[0][0]), False)
+
+    # 子探针行：必须被**计数**（recognized/skipped 都 +1）且不进段表
+    with_probe = FIXTURE_OK.replace(
+        "[TICKPROF] 工作段合计",
+        "[TICKPROF] 宿主命名子探针（默认关闭；MIR2_TICK_PROFILE=1 时每窗口输出）：" + chr(10)
+        + "[TICKPROF]   HostAoiChunk                3.000 ms/tick    0.68% tick  (12 次/tick)" + chr(10)
+        + "[TICKPROF] 工作段合计", 1)
+    ws2, c2 = parse_windows(with_probe)
+    expect("正例：子探针行被计数（recognized=1 skipped=1）且不入段表",
+           lambda: (validate(ws2[0]) if c2["sub_probe_lines_recognized"] == 1
+                    and c2["sub_probe_lines_skipped"] == 1
+                    and "HostAoiChunk" not in ws2[0]["segs"] else (_ for _ in ()).throw(ValueError("计数不符"))), True)
+
+    # 损坏的子探针行（缺 `(N 次/tick)` 尾）⇒ 必须**报错**，不得计入 skipped
+    bad_probe = with_probe.replace("3.000 ms/tick    0.68% tick  (12 次/tick)", "3.000 ms/tick  (12 次/tick)")
+    expect("负例：格式损坏的子探针行 ⇒ 报错（不计 skipped）", lambda: parse_windows(bad_probe), False)
 
     m = RE_SLOW.search(FIXTURE_OK)
     print("SLOW 行解析:", m is not None and (m.group(1), m.group(3)) == ("1234", "555.000"))
@@ -204,7 +261,7 @@ def main():
         return selftest()
     text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
     try:
-        windows = parse_windows(text)
+        windows, counts = parse_windows(text)
     except ValueError as e:
         print("FAIL 解析失败: %s" % e)
         return 2
@@ -227,8 +284,7 @@ def main():
     for k in ("drain", "reply_scan", "broadcast_downlink", "world_update", "other", "sleep"):
         print("  %-20s %8.3f ms/tick  %6.2f%%" % (k, b[k], b[k] / total * 100.0))
     print("  World 内部段合计      %8.3f ms/tick" % b["world_stages"])
-    slow = RE_SLOW.findall(text)
-    print("SLOW 行数:", len(slow))
+    print("TICKPROF 行分类计数: " + " ".join("%s=%d" % (k, v) for k, v in counts.items()))
     return 0
 
 
