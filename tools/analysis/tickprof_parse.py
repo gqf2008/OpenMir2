@@ -36,10 +36,14 @@ RE_HEADER = re.compile(r"\[TICKPROF\] 窗口 (\d+) tick：整 tick 均值 ([\d.]
 RE_ROW = re.compile(r"\[TICKPROF\]\s+(\S+)\s+([\d.]+) ms/tick\s+([\d.]+)% tick\s+\((\d+) 次\)")
 RE_WORK = re.compile(r"\[TICKPROF\] 工作段合计（= HostTickTotal - HostSleep）= ([\d.]+) ms/tick")
 RE_WORLD_ROW = re.compile(r"\[TICKPROF\]\s+World\.(\S+)\s+([\d.]+) ms/tick")
+# W47 实测补充（卡 `openmir2-tick-cost-decomposition`，真实归档证据）：
+# ① 分位数行 label 可含空格（`HostTickTotal 工作段 逐 tick 分位数`）——旧的 `\S+` 只认单 token；
+RE_PROBE_EQ = re.compile(r"\[TICKPROF\]\s+\S+ = [\d.]+ ms/tick")  # `Probe.xxx = N ms/tick (N 次/tick)`
+RE_SECTION_HEAD = re.compile(r"\[TICKPROF\].*[：:]\s*$")  # 节标题行（以冒号结尾，如 `World 命名探针（ms/tick）：`）
 RE_SUBPROBE_ROW = re.compile(r"\[TICKPROF\]\s+(\S+)\s+([\d.]+) ms/tick\s+([\d.]+)% tick\s+\((\d+) 次/tick\)")
 RE_SUBPROBE_HEAD = re.compile(r"\[TICKPROF\] 宿主命名子探针")
-RE_QUANTILE = re.compile(r"\[TICKPROF\]\s+\S+ 逐 tick 分位数")
-RE_STRUCT = re.compile(r"\[TICKPROF\]\s+(SimMonsterAi 结构分解|collect |gate |loop )")
+RE_QUANTILE = re.compile(r"\[TICKPROF\]\s+.+? 逐 tick 分位数")
+RE_STRUCT = re.compile(r"\[TICKPROF\]\s+.{0,10}(SimMonsterAi 结构分解|counts/tick|collect |gate |loop |对账：)")
 RE_SLOW = re.compile(r"\[TICKPROF\] SLOW tick#(\d+) work=([\d.]+)ms total=([\d.]+)ms sleep=([\d.]+)ms unacct=([\d.]+)ms")
 RE_WORLD_OFF = re.compile(r"\[TICKPROF\] World 探针未开启")
 RE_WORLD_HEAD = re.compile(r"\[TICKPROF\] World::tick 内部")
@@ -107,7 +111,7 @@ def parse_windows(text):
                 cur["segs"][name] = ms
                 counts["segment_rows"] += 1
             continue
-        if RE_SUBPROBE_ROW.search(line):
+        if RE_SUBPROBE_ROW.search(line) or RE_PROBE_EQ.search(line):
             counts["sub_probe_lines_recognized"] += 1
             counts["sub_probe_lines_skipped"] += 1
             continue
@@ -118,6 +122,9 @@ def parse_windows(text):
             counts["quantile_lines"] += 1
             continue
         if RE_STRUCT.search(line):
+            counts["structural_lines"] += 1
+            continue
+        if RE_SECTION_HEAD.search(line):
             counts["structural_lines"] += 1
             continue
         raise ValueError("未识别的 [TICKPROF] 行: %s" % line.strip()[:120])
@@ -179,6 +186,16 @@ FIXTURE_OK = """
 [TICKPROF]   World.SimDup              10.000 ms/tick   10.00% World   2.26% tick  (1 次)
 [TICKPROF] SLOW tick#1234 work=520.000ms total=555.000ms sleep=35.000ms unacct=1.000ms (0.2%) HostFrames=300.000(57.7%) HostInbound=200.000(38.5%)
 """
+
+
+# 从 W47 真实归档抽取的行（回归夹具：这些曾让解析器 fail-closed）
+W47_REAL_LINES = [
+    "[TICKPROF]   HostTickTotal 工作段 逐 tick 分位数（n=50）：p50 0.840 / p95 1.329 / p99 1.767 / max 1.767 / mean 0.941 ms",
+    "[TICKPROF]     counts/tick：slot 194，scanned 59（inactive 59），throttle-skip 40，ran 19（dead 0 / frozen 0",
+    "[TICKPROF] 对账：HostWorldHead+HostWorldTail = 0.461 ms/tick；ΣWorld.* = 0.450 ms/tick；宿主附加（专用怪产仔/ref 等）= 0.011 ms/tick",
+    "[TICKPROF] World 命名探针（ms/tick）：",
+    "[TICKPROF]   Probe.slot_order.hiter_snapshot = 0.0019 ms/tick (1 次/tick)",
+]
 
 
 def selftest():
@@ -247,6 +264,19 @@ def selftest():
     bad_probe = with_probe.replace("3.000 ms/tick    0.68% tick  (12 次/tick)", "3.000 ms/tick  (12 次/tick)")
     expect("负例：格式损坏的子探针行 ⇒ 报错（不计 skipped）", lambda: parse_windows(bad_probe), False)
 
+    # W47 真实行：窗口内追加这些行后仍必须解析成功，且分别落进 分类计数
+    w47 = FIXTURE_OK.replace("[TICKPROF] 工作段合计",
+                             chr(10).join(W47_REAL_LINES) + chr(10) + "[TICKPROF] 工作段合计", 1)
+    try:
+        ws3, c3 = parse_windows(w47)
+        w47_ok = (validate(ws3[0]) is not None and c3["quantile_lines"] >= 1
+                  and c3["structural_lines"] >= 2 and c3["sub_probe_lines_recognized"] >= 1)
+    except ValueError as e:
+        w47_ok = False
+        print("  W47 fixture 解析失败:", e)
+    print(("PASS " if w47_ok else "FAIL ") + "正例：W47 真实行（分位/结构/Probe.* =）可解析且入分类计数")
+    ok = ok and w47_ok
+
     m = RE_SLOW.search(FIXTURE_OK)
     print("SLOW 行解析:", m is not None and (m.group(1), m.group(3)) == ("1234", "555.000"))
     print("selftest:", "GREEN" if ok else "RED")
@@ -277,13 +307,36 @@ def main():
             bad += 1
     if bad:
         return 2
-    last = windows[-1]
-    b = bucketize(last)
-    total = last["segs"]["HostTickTotal"]
-    print("最后窗口：%d tick，整 tick 均值 %.2f ms" % (last["ticks"], last["avg_ms"]))
-    for k in ("drain", "reply_scan", "broadcast_downlink", "world_update", "other", "sleep"):
-        print("  %-20s %8.3f ms/tick  %6.2f%%" % (k, b[k], b[k] / total * 100.0))
-    print("  World 内部段合计      %8.3f ms/tick" % b["world_stages"])
+    def pct(vals, q):
+        if not vals:
+            return float("nan")
+        vs = sorted(vals)
+        k = min(len(vs) - 1, max(0, int(round(q * (len(vs) - 1)))))
+        return vs[k]
+
+    series = {k: [] for k in ("total", "drain", "reply_scan", "broadcast_downlink",
+                              "world_update", "other", "sleep", "unacct", "world_stages")}
+    for w in windows:
+        b = bucketize(w)
+        t = w["segs"]["HostTickTotal"]
+        series["total"].append(t)
+        for k in ("drain", "reply_scan", "broadcast_downlink", "world_update", "other", "sleep"):
+            series[k].append(b[k])
+        series["world_stages"].append(b["world_stages"])
+        body = sum(ms for n, ms in w["segs"].items() if n != "HostTickTotal")
+        series["unacct"].append(t - body)
+    n = len(windows)
+    print("窗口数 %d（每窗口 %d tick）" % (n, windows[-1]["ticks"]))
+    print("%-20s %9s %9s %9s %8s" % ("bucket", "p50", "p90", "max", "占tick%"))
+    for k in ("total", "drain", "reply_scan", "broadcast_downlink", "world_update", "other",
+              "sleep", "unacct", "world_stages"):
+        vals = series[k]
+        share = (pct(vals, 0.5) / pct(series["total"], 0.5) * 100.0) if k != "total" else 100.0
+        print("%-20s %9.3f %9.3f %9.3f %7.2f%%" % (k, pct(vals, 0.5), pct(vals, 0.9), max(vals), share))
+    # 恒等：Σ段 + 残差 == 整 tick（构造上恒等；有意义的是残差占比）
+    ratio = (pct(series["unacct"], 0.5) + (pct(series["total"], 0.5) - pct(series["unacct"], 0.5))) / pct(series["total"], 0.5)
+    print("恒等比 (Σ段+残差)/整tick = %.6f（构造恒等）；残差中位 %.3f ms = %.2f%% tick" % (
+        ratio, pct(series["unacct"], 0.5), pct(series["unacct"], 0.5) / pct(series["total"], 0.5) * 100.0))
     print("TICKPROF 行分类计数: " + " ".join("%s=%d" % (k, v) for k, v in counts.items()))
     return 0
 
