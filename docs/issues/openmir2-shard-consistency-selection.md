@@ -5,17 +5,16 @@
 
 ## 背景
 
-分片控制面拆成两层（见 `docs/issues/openmir2-shard-runtime.md` §A4）：
-**gossip 分发可收敛状态**（`map→分片` 映射、READY 广播、`revision`）+
-**multi-raft 裁决归属与租约**（每张图/每组图一个 raft group）。
-两者都必须是**进程内库**，**禁止外部服务/外部协调器**。
+分片控制面**只用一套 multi-raft**（见 `docs/issues/openmir2-shard-runtime.md` §A4）：
+同时持有 `map→分片` 映射（含 READY 广播与 `revision`）与归属/租约（每张图/每组图一个 raft group）。
+映射变更分钟级、量极小、follower 可读 ⇒ 不需要第二套分发协议（gossip 仅在网关数百、读放大
+成为瓶颈时才考虑，**不排期**）。实现必须是**进程内库**，**禁止外部服务/外部协调器**。
 
 ## 候选（不写死版本）
 
 | 层 | 候选 |
 |---|---|
-| gossip | `chitchat` 系 |
-| multi-raft | `openraft` / `raft-rs` |
+| multi-raft（唯一控制面实现） | `openraft` / `raft-rs` 等 |
 
 ## 评估项（每项都要给证据）
 
@@ -29,7 +28,7 @@
 
 ## 硬边界（写死）
 
-- gossip **只承载可收敛状态**，**不得**用于归属裁决；
+- 只引入**一套**一致性协议；若将来启用 gossip，**只能承载可收敛状态**，**不得**用于归属裁决；
 - raft **只承载低写量控制面**，**不得**用于每 tick 状态（红线：每帧/每实体走共识直接否掉）；
 - 评估通过后才钉版本，并在依赖清单（`deps_manifest`）/供应链门禁里登记。
 
