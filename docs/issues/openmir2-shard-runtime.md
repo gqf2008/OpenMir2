@@ -36,9 +36,28 @@
 5. **缩容/宕机**：分片下线时其地图标记为**不可进入**（新玩家拒入），在线玩家走 handoff 或等
    自然退出；给出**最坏情况的时间上界**（并按该上界做客户端/网关侧的重试与提示策略）。
 
+### A3. 新游戏服启动状态机与 READY 门禁（Owner 追加，2026-11-19）
+
+**显式状态机**：`STARTING → SYNCING → READY → DRAINING → STOPPED`，各状态下的路由行为写死：
+
+1. **INIT 宣告**：新片启动即向协调器/网关自报 `shard id`、所辖地图、`revision`、能力；
+2. **SYNCING 期间零流量**：同步地图数据、角色索引、全局服务句柄；网关对该片**不路由任何帧**
+   （心跳按约定处理，不当作业务帧）；
+3. **READY 宣告**带 `revision`；网关收到后才更新路由表并开始转发；
+   **未 READY 前路由到该片 = 红**（`frames_routed_to_non_ready` 计数并告警）；
+4. **DRAINING**：该片地图标不可进入，新玩家拒入；在线玩家 handoff 或自然退出；排空后才 `STOPPED`；
+5. **超时**：`STARTING`/`SYNCING` 超过阈值未 READY ⇒ 网关**拒绝该片并告警**，
+   **绝不允许"半同步就收流量"**；
+6. **与"扩容不掉线"是一对**：不掉线靠"在线会话不动、只迁新流量"，而**新片能不能收流量由
+   READY 门禁决定**。
+
+**可观测**：`shard_state`（当前状态）、`shard_ready_at`、`frames_rejected_non_ready`、
+`draining_sessions_left`，全部进汇总行。
+
 ### B. 路由可观测性（硬要求）
 
-- 每分片与网关记：`frames_routed_in`、`frames_rejected_wrong_shard`、
+- 每分片与网关记：`shard_state`、`shard_ready_at`、`frames_rejected_non_ready`、
+  `draining_sessions_left`、`frames_routed_in`、`frames_rejected_wrong_shard`、
   **`mapping_revision`（当前生效）**、**`routing_rejects_by_revision_mismatch`**、
   **`handoff_total` / `handoff_failed`**；
 - **误路由直接红**（判据/告警），**不许静默丢**；全部计数进汇总行与 NDJSON。
