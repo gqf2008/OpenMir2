@@ -54,8 +54,24 @@
 **可观测**：`shard_state`（当前状态）、`shard_ready_at`、`frames_rejected_non_ready`、
 `draining_sessions_left`，全部进汇总行。
 
+### A4. 一致性协议的边界（opc-07 裁定，2026-11-19）
+
+1. **控制面**（`map→shard` 映射、分片状态机、会话归属租约、`revision` 发布）：
+   **单一权威存储 + 线性一致写**（建议 etcd 或内嵌 Raft）；网关与分片只读订阅。
+   写频率分钟级 ⇒ Raft 系完全够用。
+2. **数据面**（每 tick 的实体状态、跨片可见性、战斗结算）：**禁止使用共识**。
+   200ms 一拍，任何两轮往返都会打穿预算。正确形态是**单实体单属主 + 租约**
+   （租约到期才允许接管）；跨片只传"边界事件"，由属主片定序。
+3. **EPaxos**：**不实现**。理由：无主 Paxos 的优势在跨地域低延迟，而实现与运维成本极高，
+   本项目的控制面写量用不上。
+4. **红线**：任何"每帧/每实体都要走共识"的设计**直接否掉**——那等于把游戏循环交给 RPC。
+5. **租约的两个硬要求**：必须留**时钟漂移余量**；必须做**双属主检测**
+   （两个片同时认为拥有同一实体 ⇒ 立即告警并**停止该实体写入**）——
+   这是单属主模型唯一的致命失效模式。
+
 ### B. 路由可观测性（硬要求）
 
+- 租约侧另记 `lease_violations`（双属主检测命中次数，>0 即告警）；
 - 每分片与网关记：`shard_state`、`shard_ready_at`、`frames_rejected_non_ready`、
   `draining_sessions_left`、`frames_routed_in`、`frames_rejected_wrong_shard`、
   **`mapping_revision`（当前生效）**、**`routing_rejects_by_revision_mismatch`**、
