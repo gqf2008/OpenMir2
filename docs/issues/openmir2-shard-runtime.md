@@ -83,6 +83,7 @@
 - 租约侧另记 `lease_violations`（双属主检测命中次数，>0 即告警）；
 - 每分片与网关记：`shard_state`、`shard_ready_at`、`frames_rejected_non_ready`、
   `draining_sessions_left`、`frames_routed_in`、`frames_rejected_wrong_shard`、
+  **`mapping_epoch`（当前生效的 epoch）**、
   **`mapping_revision`（当前生效）**、**`routing_rejects_by_revision_mismatch`**、
   **`handoff_total` / `handoff_failed`**；
 - **误路由直接红**（判据/告警），**不许静默丢**；全部计数进汇总行与 NDJSON。
