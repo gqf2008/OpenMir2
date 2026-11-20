@@ -38,3 +38,10 @@
 - 统一发送：`for body in delitem_frames { tx.send(...) }`（`:26003`）；
 - **插入点**：657 两个自帧 **append 在 `:25977` 之后**（即 delitem 与 212/210 之后），广播 `broadcast_charstatuschanged_except_self` **在同一循环项内单独调用**；
 - 断言：该 socket 的 ident 序列中 657 位于 delitem 之后；self 657 == 2 / 观察者各 1 / 范围外 0；**两条 self 657 相互先后不断言**（§47）。
+
+### `#15` 复查：是否已接 + 两条收集单元（2026-11-20，树 `648d545d1`）
+
+- **六形态自查（函数体 `lib.rs:25848-26060`）**：`tx.send`/`657`/`charstatus`/`DeferredSend`/`push_actor`/`notice_frame` **全 0**；`GroupFrame` 仅 53（`:26024`）、`DuraChange`（`:26025-26034`）、`SysMessage`（`:26030-26042`）⇒ **`#15` 是真缺口**。
+- **两条收集单元**：① `delitem_frames`（`:25901` 声明 / `:25941` push / `:25973` extend / **`:26003` 直发**）；② `frames: RunFrames`（`:26024` `health_spell_changed`、`:26025-26034` DuraChange、`:26030-26042` SysMessage，**组边界 flush**）。
+- **同一次处理里 `frames` 是否也产 53/642/100：会** —— 复活本体无条件 `frames.health_spell_changed(...)`（`:26024`）+ 无条件 SysMessage（`:26030-26042`）；DuraChange 由 `t_dura != Round(n_dura/1000)`（`:25999-26003`）决定，归零槽同样可能命中。
+- **结论**：657 必须进 **`frames`**（按 prio 155 与 53/642/100 同组排序），**不能走 `delitem_frames`**；`#15` 与 `#14` **同型**——都需给 `RunFrames` 加 `CharStatusChanged` 变体 + 逐收件人扇出（`Series` 取收件人自己的 `HitSpeed`）。
