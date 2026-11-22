@@ -940,3 +940,24 @@ thread 'm2-sim' panicked at bins/game-svr/src/region_loop.rs:477:5: 多区屏障
 `internal_errors=37`（`recv_packet_null`，BotSrv 已知类别、allowlist 空）；2 区臂崩溃（本缺陷）。
 修正合入后按总监安排重报窗口、复跑两臂；判据仍是 §5：`mirror_shadowed_static==0`、
 `handoff_refused==0`、`cross_recipient_missing` 不变差、`ΔRSS`（对比 328MB）方向性下降。
+
+**合并后补充（2026-11-22，总监两点；follow-up 分支 `card/l25-step4b1-timing-gate`）**：
+
+1. **时序（运行期断言，不靠"代码看起来先装"）**：`ZoneHost.statics_ready` 门 + `await_zone_statics`
+   ——切片开时门初始关，区 k 线程进入 tick 前必须等待；区 0 的 sim 线程在装载完所有区后放行
+   （缺件登记支也必须放行；**若漏放行，区 k 线程不进入 tick，由 tick 看门狗 `ZoneWatch` 在 5s 无
+   心跳后 abort 整机兜底，不会无限挂起**）。装载体在锁内断言 `ZoneState.ticks_done == 0`
+   （区 k 首 tick 之后才 +1）⇒ 装载早于首 tick 是**运行期判据**；门只允许放行一次（重复放行即红）。
+   **2026-12-07 并入 master `546ac6b33` 时按 M1-0d 的 `ZoneState { host: HostLoop, … }` 形状适配**：
+   `ticks_done` 仍在 `ZoneState` 上，写入点在 `HostLoop::tick_phase_b`（含 phase2）之后、**同一把区锁内**。
+   牙：①`await_zone_statics_blocks_until_gate_opens_and_honors_stop`（`stop` 置位立即返回 false；
+   门未开必须阻塞，开门后才 true；**P2-1**：以"进入调用"信号 + `recv_timeout(300ms)` 判返回，
+   不靠固定观察窗，慢机不再假绿）；②`statics_loading_requires_zone_not_ticked_yet`（`ticks_done=1`
+   ⇒ panic）；③接线牙 `statics_gate_calls_are_wired_in_sim_loop`（装载断言/放行块/`ticks_done += 1`
+   三个生产接点的源码锚，删调用点即红）。
+2. **`!Send` 不越界**：启动完成后没有任何 `Rc` 型对象跨线程——区 k 线程只持有 `ZoneState`
+   （其内含 `HostLoop`：World/展示表/在线表/MonGenHost 等）。脚本宿主
+   （`MerchantScriptBook`/`NpcHost`，含 `Rc<NpcDef>`）始终只在区 0 的 sim 线程内。
+   **由类型系统保证**：`thread::Builder::spawn` 要求捕获值 `Send`，另有编译期断言
+   （`const _: fn()` 对 `ZoneState`/`MonGenHost`/`ZoneMapView`/`MonsterTable` 断言 `Send`）
+   ⇒ 把 `Rc` 塞进这些类型会让本文件编译失败，无需运行期断言。

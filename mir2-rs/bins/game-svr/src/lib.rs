@@ -1093,6 +1093,10 @@ struct ZoneHost {
     /// **A20 片 2**：每区一个**独立**频道邮箱（下标 = 区号；区 0/N=1 ⇒ 空表；不与 A6 控制邮箱
     /// 共用——见 [`ChannelSayRequest`] 的类型级理由）。
     channel_inboxes: Vec<Arc<std::sync::Mutex<std::collections::VecDeque<ChannelSayRequest>>>>,
+    /// **L2-5 ④b-1（补充一）**：区 k 静态装载门。切片开 ⇒ 初始**关**：区 k 线程必须先
+    /// [`await_zone_statics`] 通过才进入 tick（区 0 的 sim 线程装载完全部区后放行）；
+    /// 切片关 ⇒ 初始即开（stub 区行为逐字节不变）。
+    statics_ready: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ZoneHost {
@@ -1117,6 +1121,9 @@ struct ZoneState {
     /// **M1-0d**：区 k 的区级状态（与区 0 同一个 [`HostLoop`]；`ZoneState` 只包住它与区 k 专属
     /// 的存档出队/存活旗标）。
     host: HostLoop,
+    /// **L2-5 ④b-1（补充一）**：本区已完成的 tick 数。区 0 装载区 k 静态实体时断言其为 **0**
+    /// ⇒ "装载完成早于区 k 首 tick" 是**运行期断言**，不靠代码看起来的先后。
+    ticks_done: u64,
     /// **L2-5 ③ 段 1c**：区 k 断线存档出队（区线程写；区 0 每 tick `drain_zone_saves` 取走送 DB）。
     save_outbox: Vec<ZoneSaveRequest>,
     /// 区线程存活（线程退出/panic ⇒ 假）。登录落区前检真：线程已死 ⇒ 拒登（不回落区 0）。
@@ -1147,6 +1154,7 @@ impl ZoneState {
     ) -> Self {
         Self {
             host: HostLoop::for_zone(zone, map_sizes, rng_seed, counter),
+            ticks_done: 0,
             save_outbox: Vec::new(),
             alive: std::sync::atomic::AtomicBool::new(true),
         }
@@ -1304,6 +1312,54 @@ fn new_zone_state(
     }
     state
 }
+
+/// **L2-5 ④b-1（补充一）**：区 k 线程在静态装载门开之前**不得进入 tick**。
+///
+/// 区 k 的静态实体由区 0 的 sim 线程装载（宿主 `Rc` ⇒ `!Send`，见
+/// [`spawn_statics_for_zone`]）；而区 k 线程在 `run_inner` 里先于 sim 线程创建 ⇒ 必须用本门
+/// 把"首 tick"压到装载完成之后，否则首 tick 可能看到半装世界。
+///
+/// 返回 `true` = 门已开、可以开始 tick；`false` = 等待期间 `stop` 置位（关服），调用方直接返回。
+/// 切片关 ⇒ 门在 [`ZoneHost`] 构造时初始即开 ⇒ 本函数立即返回（stub 区行为不变）。
+fn await_zone_statics(
+    statics_ready: &std::sync::atomic::AtomicBool,
+    stop: &std::sync::atomic::AtomicBool,
+) -> bool {
+    while !statics_ready.load(std::sync::atomic::Ordering::Acquire) {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        // 1ms 轮询：只发生在启动窗口（装载毫秒级），对 200ms tick 无感；不加新锁/awaiter。
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    true
+}
+
+/// **L2-5 ④b-1（补充一）**：区 k 的静态装载必须早于该区首 tick（`ticks_done` 是运行期证据）。
+///
+/// 抽成独立函数是为了让判据有负例（`statics_loading_requires_zone_not_ticked_yet` 对 1 断言 panic）。
+fn require_zone_not_ticked_yet(zone_id: zone::ZoneId, ticks_done: u64) {
+    assert_eq!(
+        ticks_done, 0,
+        "区 {zone_id} 静态装载必须早于该区首 tick（装载门被绕过 ⇒ fail-closed）"
+    );
+}
+
+/// **L2-5 ④b-1（补充二）**：启动完成后**不再有任何 `Rc` 型对象跨线程**——区 k 线程只持有
+/// 自己的 `ZoneState`（World/展示表/在线表/MonGenHost）、`Arc<MonsterTable>` 与
+/// `Arc<ZoneMapView>`。脚本宿主（`MerchantScriptBook`/`NpcHost`，含 `Rc<NpcDef>`）始终只在
+/// 区 0 的 sim 线程内。
+///
+/// 这条**由类型系统保证**：`std::thread::Builder::spawn` 要求捕获值 `Send`；下面的编译期断言
+/// 把跨线程对象的 `Send` 钉住（若有人把 `Rc` 塞进 `ZoneState`/`MonGenHost`/`ZoneMapView`，
+/// 本文件编译即失败——不需要运行期断言）。
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<ZoneState>();
+    assert_send::<game_svr::mongen::MonGenHost>();
+    assert_send::<game_svr::mongen::ZoneMapView>();
+    assert_send::<game_svr::mongen::MonsterTable>();
+};
 
 /// **L2-5 ④b-1**：区 k 的静态装载输入（区 0 装载前的**原样快照**；只在切片开启时构造）。
 ///
@@ -3221,6 +3277,8 @@ fn spawn_minimal_zone(
     // **M1a**：区 k 的服务上下文（由 `run_inner` 逐区构造：`registry`/`enter_cfg`/
     // `shard_runtime` 为副本、`zone_host` 共享 `Arc`；§10「其余各区副本相同、只读」）。
     zone_shared: SharedServices,
+    // **L2-5 ④b-1（补充一）**：静态装载门（切片开 ⇒ 初始关；区 0 sim 装载完放行）。
+    statics_ready: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<GateEvent>,
     ctl_rx: std::sync::mpsc::Receiver<GateEvent>,
 ) -> Result<()> {
@@ -3272,6 +3330,11 @@ fn spawn_minimal_zone(
                     return;
                 };
                 // ---- 切片开：真 World + 本区展示/在线表 ----
+                // **L2-5 ④b-1（补充一）**：静态装载门——区 0 的 sim 线程装载完本区静态实体之前
+                // **不进入 tick**（否则首 tick 可能看到半装世界）。等待期间关服 ⇒ 直接退出。
+                if !await_zone_statics(&statics_ready, &stop) {
+                    return;
+                }
                 let _alive = ZoneAliveOnDrop(Arc::clone(&state));
                 // **M1a**：镜像闸 + handoff 运行时放进 `HostLoop`（前者给 `drain_depart_frames`
                 // 的条件抑制；后者让 A 的 `WORLD_HEAD` 排 ack/offer、锁3 投 offer）。
@@ -3488,6 +3551,10 @@ fn spawn_minimal_zone(
                             &mut barrier_ops,
                             false,
                         );
+                        // **L2-5 ④b-1（补充一）**：首 tick 计数的**唯一**写入点——区 0 装载前必须为 0。
+                        // 位置 = `tick_phase_b`（含 phase2 写点）之后、**同一把区锁内**：装载体持同锁
+                        // 断言 ⇒ 无 TOCTOU；区 k 未进 tick 前该值恒 0。
+                        st.ticks_done += 1;
                     }
                     // **锁外**：心跳 + barrier2 + 探针记账。
                     if let Some(ops) = barrier_ops.as_ref() {
@@ -4974,6 +5041,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                     channel_inboxes: (0..zone_count)
                         .map(|_| Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())))
                         .collect(),
+                    statics_ready: Arc::new(std::sync::atomic::AtomicBool::new(!slicing)),
                 });
                 // demux：原两条 gate 入站通道 → 每区一对通道。
                 let template_normal = ev_rx_template.take().expect("多区时原普通通道只给 demux");
@@ -5028,6 +5096,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             // **A34 片 3**：组队配置与区 0 同源（值拷贝，同一次启动快照）。
                             party_cfg: sim_party_cfg.clone(),
                         },
+                        Arc::clone(&host.statics_ready),
                         rx,
                         ctl,
                     )?;
@@ -42315,6 +42384,8 @@ fn sim_loop(
                             std::process::exit(2);
                         }
                     };
+                    // **L2-5 ④b-1（补充一）**：装载必须早于本区首 tick——运行期断言（不是"代码看起来"）。
+                    require_zone_not_ticked_yet(zone_id, st.ticks_done);
                     let report = spawn_statics_for_zone(
                         zone_id,
                         layout,
@@ -42348,6 +42419,21 @@ fn sim_loop(
                 "切片区静态装载缺少注册表/loader/区状态之一 ⇒ 区 k 不装载（登记）"
             ),
         }
+    }
+    // **L2-5 ④b-1（补充一）**：静态装载门放行——上面无论走装载支还是"缺件登记"支都必须放行
+    // （缺件支不放行会让区 k 线程永久等待）。只放行一次（重复放行 = 启动时序被改坏）。
+    if let (Some(host), Some(layout)) = (zone_host.as_ref(), slicing_layout) {
+        assert!(
+            !host
+                .statics_ready
+                .swap(true, std::sync::atomic::Ordering::AcqRel),
+            "区静态装载门只能放行一次"
+        );
+        glog!(
+            "INF",
+            "静态装载门已放行：区 1..{} 完成装载（含无输入/缺件登记支），区线程开始 tick",
+            layout.zone_count().saturating_sub(1)
+        );
     }
     // owner 2026-10-12 23:50 第 ③ 条 / §5.254（夹具 `run_attack_pair.ps1:1164`「归 m2-svr」）：
     // **服务端权威逐击状态 dump**（环境变量 `MIR2_RNG_STATE_LOG`；未设 ⇒ 关闭、零行为差）。
@@ -159711,6 +159797,132 @@ mod zone_statics_tests {
             .collect();
         full_merchants.sort();
         assert_eq!(plain, full_merchants, "商人落点集合逐项一致");
+    }
+
+    /// **L2-5 ④b-1（补充一）牙**：`await_zone_statics` 的两种形态——
+    /// ① `stop` 已置 ⇒ **立即**返回 `false`（关服等待中不卡启动门）；
+    /// ② 门未开 ⇒ 阻塞，`open` 之后才返回 `true`。
+    ///
+    /// 变异：删 `stop` 早退 ⇒ ①超时红（线程不返回）；提前返回 `true`（删等待循环）⇒ ②红
+    /// （开门前收到"返回"通知）。
+    ///
+    /// **P2-1（防慢机假绿）**：②不看"轮询到 `observed`"（调度延迟 > 观察窗时等待线程可能还没
+    /// 跑起来 ⇒ 假绿），而是先等线程显式报"已进入调用"（`enter` 信号），再对"返回"做
+    /// `recv_timeout(300ms)`——实现若坏成"立即返回"，返回通知必在窗内到达 ⇒ 红。
+    #[test]
+    fn await_zone_statics_blocks_until_gate_opens_and_honors_stop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        // ① stop 已置、门未开 ⇒ 立即 false（用 recv_timeout 判"立即"，实现坏掉时红而不是挂死）。
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let gate = AtomicBool::new(false);
+            let stop = AtomicBool::new(true);
+            let _ = tx.send(await_zone_statics(&gate, &stop));
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(500)),
+            Ok(false),
+            "stop 已置 ⇒ 必须立即返回 false"
+        );
+
+        // ② 门未开 ⇒ 阻塞；开门后才返回 true（P2-1：enter 信号 + 返回通知的 recv_timeout）。
+        let gate = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (enter_tx, enter_rx) = std::sync::mpsc::channel();
+        let (ret_tx, ret_rx) = std::sync::mpsc::channel();
+        let (g, s) = (gate.clone(), stop.clone());
+        let h = std::thread::spawn(move || {
+            let _ = enter_tx.send(());
+            let ok = await_zone_statics(&g, &s);
+            let _ = ret_tx.send(ok);
+            ok
+        });
+        enter_rx
+            .recv_timeout(Duration::from_millis(500))
+            .expect("等待线程必须进入 `await_zone_statics`");
+        assert!(
+            ret_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "门未开时不得放行：进入等待后 300ms 内不得返回（返回即实现坏了）"
+        );
+        gate.store(true, Ordering::Release);
+        assert_eq!(
+            ret_rx.recv_timeout(Duration::from_millis(500)),
+            Ok(true),
+            "门开后必须返回 true"
+        );
+        assert!(h.join().expect("等待线程"), "门开后等待线程必须返回 true");
+    }
+
+    /// **接线牙（P2-2）**：`sim_loop`/区线程里的三个生产接点必须都在且未被注释——
+    /// ① 装载体锁内断言 `require_zone_not_ticked_yet(zone_id, st.ticks_done);`；
+    /// ② 装载门放行（含唯一放行文案的 `assert!`）；
+    /// ③ 每 tick 的唯一写入 `st.ticks_done += 1;`（`spawn_minimal_zone` 的锁2 内）。
+    ///
+    /// 口径同仓内先例 `drain_deal_tick_production_call_is_wired_in_sim_loop`：`include_str!`
+    /// 按**整行精确形状**匹配；删调用点/挪出宿主函数直接变红（**非行为覆盖**——行为面由上面两牙担当）。
+    #[test]
+    fn statics_gate_calls_are_wired_in_sim_loop() {
+        let src = include_str!("lib.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        let count = |needle: &str| lines.iter().filter(|l| l.trim() == needle).count();
+        // 精确行形状（`let x = count("…");` 这类行带引号/包装，不会自命中）。
+        assert_eq!(
+            count("require_zone_not_ticked_yet(zone_id, st.ticks_done);"),
+            1,
+            "装载体断言调用点必须恰好 1 处（0 = 被删/被注释；>1 = 重复）"
+        );
+        assert_eq!(
+            count("st.ticks_done += 1;"),
+            1,
+            "`ticks_done` 写入点必须恰好 1 处"
+        );
+        assert_eq!(
+            count("\"区静态装载门只能放行一次\""),
+            1,
+            "装载门放行断言必须恰好 1 处"
+        );
+        let sim_loop = lines
+            .iter()
+            .position(|l| l.trim() == "fn sim_loop(")
+            .expect("`fn sim_loop(` 定义行");
+        let spawn_zone = lines
+            .iter()
+            .position(|l| l.trim() == "fn spawn_minimal_zone(")
+            .expect("`fn spawn_minimal_zone(` 定义行");
+        let mut wired_in_sim_loop = 0;
+        let mut wired_in_zone_thread = false;
+        for (i, l) in lines.iter().enumerate() {
+            let t = l.trim();
+            if (t == "require_zone_not_ticked_yet(zone_id, st.ticks_done);"
+                || t == "\"区静态装载门只能放行一次\"")
+                && i > sim_loop
+            {
+                wired_in_sim_loop += 1;
+            }
+            if t == "st.ticks_done += 1;" && i > spawn_zone {
+                wired_in_zone_thread = true;
+            }
+        }
+        assert_eq!(
+            wired_in_sim_loop, 2,
+            "装载断言与放行块都必须落在 `fn sim_loop(` 之后（sim_loop 体内）"
+        );
+        assert!(
+            wired_in_zone_thread,
+            "`ticks_done += 1` 必须落在 `fn spawn_minimal_zone(` 之后（区线程 tick 循环内）"
+        );
+    }
+
+    /// **L2-5 ④b-1（补充一）负例**：`require_zone_not_ticked_yet` 对 `ticks_done=0` 放行、
+    /// 对已 tick 的区 **panic**（fail-closed）。变异：删断言体 ⇒ 第二条红。
+    #[test]
+    fn statics_loading_requires_zone_not_ticked_yet() {
+        let zone_id = zone::ZoneId::new(1);
+        require_zone_not_ticked_yet(zone_id, 0);
+        let panic = std::panic::catch_unwind(|| require_zone_not_ticked_yet(zone_id, 1));
+        assert!(panic.is_err(), "已 tick 的区必须 fail-closed 拒绝装载");
     }
 }
 
