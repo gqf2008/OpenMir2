@@ -426,6 +426,30 @@ public static class Program
                 CasterMcNoClamp = HUtil32.MakeWord(5, 10),
                 // RM_DELAYMAGIC 600ms + 训练尾 1000ms ⇒ 步进排水。
                 StepDrainMs = 100,
+                // **MG-48**：成功臂的怪会收**两条** `RM_DELAYMAGIC(8021)`（nPower/3 与 MSD
+                // 两次交付各推一条 RM_MAGSTRUCK 链）⇒ 显式豁免「同种 RM 恰 1 条」守卫。
+                AllowDuplicateMonsterRm = true,
+                // **MG-48 判别面（卡 `openmir2-refmsg-queue-model` §MG-48 复现配方，2026-11-26
+                // 工作树已验证形态落源）**：成功臂两支——
+                // - `stone_time20`：玩家目标 + `R(nLevel)` 石化 650ms（target 队列）与 caster
+                //   队列 DM×2@600 + 640@1000 的**跨队等键轮换**判别面；
+                // - `monster`：`OperateStruck` 怪（DM 交付 → `RM_MAGSTRUCK` 每步结算面）。
+                // `FaithfulPump` = 真机泵语义（t=0 泵 + 每 tick 一泵、遇未到期队首即停）。
+                ExtraCases = new[]
+                {
+                    new ExtraCaseSpec { Label = "stone_time20", SeedOverride = 41, FaithfulPump = true, IdBase = 6200 },
+                    new ExtraCaseSpec
+                    {
+                        Label = "monster",
+                        Monsters = new[] { new MonsterSpec { X = 101, Y = 100, Race = 50, Level = 20, Hp = 300, LifeAttrib = 0, AntiMagic = 1, Animal = true, OperateStruck = true } },
+                        TargetMonster = 1,
+                        TargetMonsterUndead = false,
+                        SeedOverride = 41,
+                        FaithfulPump = true,
+                        OperatePerStep = true,
+                        IdBase = 6100,
+                    },
+                },
                 ServerConf = ServerConfFixture.LoadOrThrow(name),
             });
         }
