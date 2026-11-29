@@ -557,6 +557,53 @@ impl RefMsgQueues {
         out
     }
 
+    /// **b4/b5 struck 面的专用泵**（S6 段一）：逐收件人只出**到期就绪帧**（ReadyFrame/
+    /// Occupant）；队根为 `Params`（统一队列延迟 RM 的合法驻留——mabmabe caster 的 DM2
+    /// 与受击广播同队共存）**或未到期项即停，不轮换**——rotate 会把延迟项移堆尾、扰动
+    /// oracle 等键堆历史（mabmabe caster 的轮换相位被 F50 单测钉死），延迟项的交付归
+    /// [`Self::pump_delayed_params`] 的轮换语义所有。
+    ///
+    /// 与 [`Self::pump_ready_frames`] 的差别：后者假定队列不含延迟项（首组面/臂尾面，
+    /// 排空不变式），遇到（到期）Params 即断言；本泵是**共存面**（b4 struck 与延迟项
+    /// 同队），停在 Params 上、零扰动返回。
+    pub fn pump_ready_frames_stop_at_params(
+        &mut self,
+        recipients: &[i32],
+        now: i64,
+    ) -> Vec<(i32, u8, Vec<u8>)> {
+        let mut out = Vec::new();
+        for &actor in recipients {
+            let Some(q) = self.queues.get_mut(&actor) else {
+                continue;
+            };
+            while let Some(head) = q.peek() {
+                if head.deliver_at_ms() > now {
+                    break;
+                }
+                match head {
+                    // 到期 Params：**不消费**（延迟泵的所有物；即便到期也停——泵的边界
+                    // 是"就绪帧发射"，不越界抢单）。
+                    RefMsgItem::Params(_) => break,
+                    RefMsgItem::ReadyFrame { .. } => {
+                        let item = q.q.dequeue().expect("peek 成功 ⇒ 队非空");
+                        q.ready_count -= 1;
+                        let RefMsgItem::ReadyFrame { body, priority, .. } = item else {
+                            unreachable!("peek 判定 ReadyFrame ⇒ 出队同形");
+                        };
+                        out.push((actor, priority, body));
+                    }
+                    RefMsgItem::Occupant { .. } => {
+                        let _ = q.q.dequeue().expect("peek 成功 ⇒ 队非空");
+                        q.ready_count -= 1;
+                    }
+                }
+            }
+        }
+        self.queues.retain(|_, q| !q.is_empty());
+        self.order.retain(|a| self.queues.contains_key(a));
+        out
+    }
+
     /// 全注册表空（诊断面；S4 延迟并队后**不再是排空断言口径**——延迟项合法驻留，
     /// 断言改用 [`Self::ready_residue`]）。
     #[must_use]

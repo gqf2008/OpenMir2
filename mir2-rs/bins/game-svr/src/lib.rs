@@ -27577,10 +27577,31 @@ fn drain_b4_self_deliveries(
         you_poisoned,
     );
     // `RM_DELAYMAGIC` 投递后目标侧的 `RM_MAGSTRUCK`（含 `R(1000)`/MSD/玩家 STD）。
-    let mut struck = SpellFrameBuf::new();
-    let hitter_name_colors = drain_mag_struck_b2(world, online, displays, sessions, &mut struck);
-    struck.flush(online, gates);
-    flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+    // **S6 段一**：队列路（缺省）struck 面入统一队列（SEG_STRUCK、`(byte)ident`——
+    // `emit_struck_plan_slots` 与 AoE 臂/槽位机同载具），**同步泵排**（同 tick 入队即泵，
+    // buf 与统一队列同语义堆 ⇒ 帧面/帧序/交付拍与 buf flush 逐字节同）；DIRECT=1
+    // buf 旧路逐字节保留（回滚面）。
+    if refmsg_direct_enabled() {
+        let mut struck = SpellFrameBuf::new();
+        let hitter_name_colors =
+            drain_mag_struck_b2(world, online, displays, sessions, &mut struck);
+        struck.flush(online, gates);
+        flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+    } else {
+        let plan = plan_mag_struck_frames(world, online, displays, sessions);
+        let now = world.clock_ms;
+        let recipients = emit_struck_plan_slots(world, online, gates, &plan.ops, now, true);
+        // **共存面专用泵**：只出到期就绪帧、停在 Params（同队列的延迟 RM 合法驻留，
+        // 不轮换不越界——见 pump_ready_frames_stop_at_params 文档）。
+        let pumped = world
+            .sim
+            .refmsg_queues
+            .pump_ready_frames_stop_at_params(&recipients, now);
+        for (rcpt, _prio, body) in pumped {
+            send_ready_frame_to_actor(world, online, gates, rcpt, body);
+        }
+        flush_hitter_name_colors(world, online, gates, &plan.hitter_name_colors);
+    }
 }
 
 /// **b4 的推挤+毒帧段**（[`drain_b4_self_deliveries`] 抽出；S4 槽位机面复用）。
@@ -27749,7 +27770,7 @@ fn settle_struck_slot(
     world.pending_mag_struck = mine;
     let plan = plan_mag_struck_frames(world, online, displays, sessions);
     world.pending_mag_struck = rest;
-    emit_struck_plan_slots(world, online, gates, &plan.ops, now);
+    emit_struck_plan_slots(world, online, gates, &plan.ops, now, false);
     hitter.extend(plan.hitter_name_colors);
     true
 }
@@ -27770,25 +27791,49 @@ fn settle_monster_struck(
         return false;
     }
     let plan = plan_mag_struck_frames(world, online, displays, sessions);
-    emit_struck_plan_slots(world, online, gates, &plan.ops, world.clock_ms);
+    emit_struck_plan_slots(world, online, gates, &plan.ops, world.clock_ms, false);
     hitter.extend(plan.hitter_name_colors);
     true
 }
 
-/// 受击帧计划的**槽位机发射**：SelfFrame 直发、Broadcast 入各玩家收件人统一队列
-/// （见 [`settle_struck_slot`] 文档）。
-#[cfg(test)]
+/// 受击帧计划的**槽位机/b4 队列发射**：SelfFrame 直发、Broadcast 入各玩家收件人统一队列
+/// （SEG_STRUCK、prio = `(byte)rm_ident`、同 `ref_msg_cache` 源；见 [`settle_struck_slot`] 文档）。
+/// 返回**就绪帧收件人**首见序（调用方同步泵排用；S6 段一起升生产——b4/b5 的 struck 面与
+/// 槽位机同载具）。
+#[allow(clippy::too_many_arguments)]
 fn emit_struck_plan_slots(
     world: &mut mir2_world_bevy::World,
     online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     ops: &[StruckFrameOp],
     now: i64,
-) {
+    // **S6 段一**：SelfFrame 的承载——`true` = 入受击者自己队列（buf 面语义：受击者自己的
+    // 53(68) 与广播帧**同一堆**，tie 按四叉序出——b4/b5 同步泵排路径用）；`false` = 槽内直发
+    // （槽位机语义：受害者槽内 [53,31] 批序=金标，进堆会被推到下一槽位泵 ⇒ 破坏批序）。
+    self_frames_via_queue: bool,
+) -> Vec<i32> {
+    let mut recipients = Vec::new();
     for op in ops {
         match op {
             StruckFrameOp::SelfFrame { actor_id, body, .. } => {
-                send_ready_frame_to_actor(world, online, gates, *actor_id, body.clone());
+                if self_frames_via_queue {
+                    // buf 面同语义：`push_actor` = 受击者自己 socket 的堆项（prio=(byte)ident；
+                    // 不在线 ⇒ buf push_actor 跳过，这里入队后泵排时 `send_ready_frame_to_actor`
+                    // 同样跳过，净效果一致）。
+                    world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                        *actor_id,
+                        mir2_protocol::messages::RM_HEALTHSPELLCHANGED,
+                        (mir2_protocol::messages::RM_HEALTHSPELLCHANGED & 0xFF) as u8,
+                        body.clone(),
+                        now,
+                        mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                    );
+                    if !recipients.contains(actor_id) {
+                        recipients.push(*actor_id);
+                    }
+                } else {
+                    send_ready_frame_to_actor(world, online, gates, *actor_id, body.clone());
+                }
             }
             StruckFrameOp::Broadcast {
                 rm_ident,
@@ -27810,11 +27855,15 @@ fn emit_struck_plan_slots(
                             now,
                             mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
                         );
+                        if !recipients.contains(&t) {
+                            recipients.push(t);
+                        }
                     }
                 }
             }
         }
     }
+    recipients
 }
 
 /// **S4 槽位机单步**（MG-48 三面 Sent 时序；oracle 忠实泵的 byWho 槽位语义——
@@ -35894,10 +35943,28 @@ fn drain_b5_self_deliveries(
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
 ) {
-    let mut struck = SpellFrameBuf::new();
-    let hitter_name_colors = drain_mag_struck_b2(world, online, displays, sessions, &mut struck);
-    struck.flush(online, gates);
-    flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+    // **S6 段一**：与 b4 同源发射块同批转换（队列路统一队列 + 同步泵排；DIRECT=1 buf
+    // 旧路逐字节保留）——b4/b5 的 struck 发射在代码上单源，段边界按代码实况合并。
+    if refmsg_direct_enabled() {
+        let mut struck = SpellFrameBuf::new();
+        let hitter_name_colors =
+            drain_mag_struck_b2(world, online, displays, sessions, &mut struck);
+        struck.flush(online, gates);
+        flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+    } else {
+        let plan = plan_mag_struck_frames(world, online, displays, sessions);
+        let now = world.clock_ms;
+        let recipients = emit_struck_plan_slots(world, online, gates, &plan.ops, now, true);
+        // **共存面专用泵**（同 b4，见 pump_ready_frames_stop_at_params 文档）。
+        let pumped = world
+            .sim
+            .refmsg_queues
+            .pump_ready_frames_stop_at_params(&recipients, now);
+        for (rcpt, _prio, body) in pumped {
+            send_ready_frame_to_actor(world, online, gates, rcpt, body);
+        }
+        flush_hitter_name_colors(world, online, gates, &plan.hitter_name_colors);
+    }
 }
 
 /// `PlayObject.Run` 的状态到期帧（`PlayObject.Message.cs:54-64`）。
