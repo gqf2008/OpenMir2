@@ -1607,6 +1607,16 @@ pub struct SimState {
     /// R19 的真实生产路径是 `FireballMonster.cs:41` 的 **7 参** `SendStruckDelayMsg`
     /// （入怪**自己**的队列，ident = `RM_DELAYMAGIC`），生产者接线归 MB-9。
     pub self_delay_msgs: crate::slave::SelfDelayQueue,
+    /// **MG-12 阶段 2 S2**：每收件人统一 `MsgQueue` 注册表（refmsg 队列化目标模型：
+    /// 即时下行帧 + 延迟 RM 同队、键 = `(byte)RM ident`/`Lowest(255)`，见
+    /// [`crate::refmsg_queue`]）。
+    ///
+    /// S2 首组消费者 = game-svr `finish_spell_tail_with` 的**队列路**（env
+    /// `MIR2_REFMSG_DIRECT=1` 时旁路走旧直发）：共享法术尾 638 广播 + 即时 640 回退
+    /// 入队，函数尾同位泵排出帧（帧字节恒等、顺序 = 队列优先级序）。首组面每次
+    /// finish 尾**排空**（不跨调用驻留）；延迟 RM 仍在 [`Self::self_delay_msgs`]，
+    /// S4（MG-48 判别面）并队。
+    pub refmsg_queues: crate::refmsg_queue::RefMsgQueues,
     /// 消息创建序计数器（自投递入队与即时 `pending_mag_struck` 入列共用）。
     ///
     /// 只用于宿主按创建序排水 [`PendingMagStruck`]（见其 `order` 字段），不参与队列比较、
@@ -1892,6 +1902,7 @@ impl SimState {
             dig_out_events: Vec::new(),
             event_registered: false,
             self_delay_msgs: crate::slave::SelfDelayQueue::new(),
+            refmsg_queues: crate::refmsg_queue::RefMsgQueues::new(),
             msg_order: 0,
             pet_slave_cfg: mir2_data::pet_slave::PetSlaveConfig::default(),
             pending: VecDeque::new(),

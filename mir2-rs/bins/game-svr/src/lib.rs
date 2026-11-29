@@ -18485,6 +18485,15 @@ fn finish_spell_tail_with(
         rcd.tran_point = train.tran_point;
     }
     // `:648-658` `boSpellFire => RM_MAGICFIRE`（坐标/目标读 snap 与死亡归一后的值）。
+    //
+    // **MG-12 阶段 2 S2（首组站点转换，设计稿 §6.4）**：双路开关（env
+    // `MIR2_REFMSG_DIRECT`，缺省=队列路）——DIRECT=1 ⇒ 原直发/缓冲逐字节（恒等牙面）；
+    // 缺省 ⇒ 638 广播 + 即时 640 入**统一队列**（`world.sim.refmsg_queues`，键 =
+    // `(byte)RM_MAGICFIRE = 136` / 显式 `Lowest(255)`），函数尾**同位泵排**出帧
+    // （帧字节恒等、顺序 = 队列优先级序；收件人集与直发同源 `ref_msg_cache::targets`）。
+    // 延迟 640（`lv_exp_delay_ms = Some` 支）不改——仍在 `self_delay_msgs`（S4 并队）。
+    let direct = refmsg_direct_enabled();
+    let mut queued_recipients: Vec<i32> = Vec::new();
     if tail.magic_fire {
         let body = smframe::sm_magicfire(
             actor_id,
@@ -18494,16 +18503,33 @@ fn finish_spell_tail_with(
             magic.effect,
             target_actor_id,
         );
-        match buf.as_mut() {
-            Some(buf) => buf.push_broadcast_cached(
-                world,
-                online,
-                actor_id,
-                true,
-                (mir2_protocol::messages::RM_MAGICFIRE & 0xFF) as u8,
-                &body,
-            ),
-            None => broadcast_ref_msg_with_self(world, online, gates, actor_id, &[body]),
+        if direct {
+            match buf.as_mut() {
+                Some(buf) => buf.push_broadcast_cached(
+                    world,
+                    online,
+                    actor_id,
+                    true,
+                    (mir2_protocol::messages::RM_MAGICFIRE & 0xFF) as u8,
+                    &body,
+                ),
+                None => broadcast_ref_msg_with_self(world, online, gates, actor_id, &[body]),
+            }
+        } else {
+            // 队列路：收件人 = 直发路同一缓存（`push_broadcast_cached` /
+            // `broadcast_ref_msg_opt` 内部的同一 `ref_msg_cache::targets` 调用），
+            // 只入队不发送；发射序在函数尾泵排统一给（targets 升序 = 直发序）。
+            let targets = ref_msg_cache::targets(world, actor_id, chat::send_ref_msg_range());
+            let now = world.clock_ms;
+            for t in &targets {
+                world.sim.refmsg_queues.enqueue_ready_frame(
+                    *t,
+                    mir2_protocol::messages::RM_MAGICFIRE,
+                    body.clone(),
+                    now,
+                );
+            }
+            queued_recipients = targets;
         }
     }
     // `:659-669` 训练尾帧 `RM_MAGIC_LVEXP`。
@@ -18542,15 +18568,61 @@ fn finish_spell_tail_with(
             }
             None => {
                 let body = smframe::sm_magic_lvexp(magic_id, train.level, train.tran_point);
-                match buf.as_mut() {
-                    Some(buf) => {
-                        // `RM_MAGIC_LVEXP` 走 `SendSelfDelayMsg`（优先级 `Lowest = 255`）。
-                        if let Some(me) = online.find_by_chr(chr_name) {
-                            buf.push_socket(me.socket, 255, body);
+                if direct {
+                    match buf.as_mut() {
+                        Some(buf) => {
+                            // `RM_MAGIC_LVEXP` 走 `SendSelfDelayMsg`（优先级 `Lowest = 255`）。
+                            if let Some(me) = online.find_by_chr(chr_name) {
+                                buf.push_socket(me.socket, 255, body);
+                            }
+                        }
+                        None => send_self_frame(online, gates, chr_name, body),
+                    }
+                } else {
+                    // 队列路（S2）：与直发同门（`find_by_chr` 命中才发）+ 同优先级
+                    // （显式 `Lowest = 255`——oracle 该消息走 `SendSelfDelayMsg`，不是
+                    // `(byte)RM_MAGIC_LVEXP = 139`）。
+                    if online.find_by_chr(chr_name).is_some() {
+                        world.sim.refmsg_queues.enqueue_ready_frame_as(
+                            actor_id,
+                            mir2_protocol::messages::RM_MAGIC_LVEXP,
+                            255,
+                            body,
+                            world.clock_ms,
+                        );
+                        if !queued_recipients.contains(&actor_id) {
+                            queued_recipients.push(actor_id);
                         }
                     }
-                    None => send_self_frame(online, gates, chr_name, body),
                 }
+            }
+        }
+    }
+    // **同位泵排（S2 队列路生产调用点）**：按入队收件人序（= 直发路 targets 升序，
+    // 640 追加的施法者殿后）逐队出就绪帧，经原路径下发——`buf` Some ⇒ 入缓冲（臂尾
+    // 统一按优先级 flush，帧面/堆序与直发面逐字节同）；`None` ⇒ 直发（
+    // `send_ref_msg_to_targets` 的单收件人投递段同语义）。帧字节恒等（同一
+    // `smframe::*` 产物）；顺序 = 队列优先级序（施法者队内 638(136) 先于即时
+    // 640(255)——与直发调用序同形）。排空不变式：首组面不跨调用驻留。
+    if !queued_recipients.is_empty() {
+        let now = world.clock_ms;
+        let pumped = world
+            .sim
+            .refmsg_queues
+            .pump_ready_frames(&queued_recipients, now);
+        debug_assert!(
+            world.sim.refmsg_queues.is_empty(),
+            "finish 尾统一队列必须排空（首组面不跨调用驻留）"
+        );
+        for (rcpt, prio, body) in pumped {
+            match buf.as_mut() {
+                Some(buf) => {
+                    // 与 `deliver_broadcast_targets` 同查表口径（`find_linear_actor`）。
+                    if let Some(t) = online.find_linear_actor(rcpt) {
+                        buf.push_socket(t.socket, prio, body);
+                    }
+                }
+                None => send_ready_frame_to_actor(world, online, gates, rcpt, body),
             }
         }
     }
@@ -22480,6 +22552,40 @@ fn send_ref_msg_to_targets(
             });
         }
     }
+}
+
+/// **S2 队列路泵排的单收件人投递段**（MG-12 阶段 2）：[`send_ref_msg_to_targets`]
+/// 投递体逐字同语义、收件人 id 由统一队列泵给出——本地查表 miss ⇒ 镜像分类记账
+/// （L2-5 ⑤ 同款：route 命中 ⇒ delivered，否则 unroutable/overflow）；路由命中 ⇒
+/// 单帧发送。perf 计数与批量路同口径（`REFMSG_TARGETS` 逐帧 +1）——仅 TICKPROF
+/// 诊断列，非比较面。调用点：[`finish_spell_tail_with`] 的队列路泵排（`buf` None 面）。
+fn send_ready_frame_to_actor(
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    actor_id: i32,
+    body: Vec<u8>,
+) {
+    perf_counters::bump(&perf_counters::REFMSG_TARGETS);
+    let Some(t) = online.find_by_actor(actor_id) else {
+        // **L2-5 ⑤**：候选来自统一队列（含镜像），本地无会话且该 id 是镜像 ⇒
+        // 收件人在邻区。分类 + 入目标区邮箱（与 `send_ref_msg_to_targets` 同款）。
+        if world.entities.get(actor_id).is_some_and(|e| e.mirror) {
+            let _ = crate::cross_zone_frames::note_mirror_recipient(
+                perf_counters::CrossRecipientSurface::RefMsg,
+                world.mirror_route(actor_id),
+                &[body],
+            );
+        }
+        return;
+    };
+    let Some(tx) = route_to_gate(gates, t.gate_idx, t.socket, "refmsg 队列排水") else {
+        return;
+    };
+    let _ = tx.send(SimToGate::SendFrame {
+        socket: t.socket,
+        body,
+    });
 }
 
 /// 生产宿主构造**玩家实体**（`PlayObject` 构造器语义的最小面）。

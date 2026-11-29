@@ -406,7 +406,7 @@ pub mod mongen;
 pub mod msgqueue;
 pub mod npc;
 pub mod party;
-mod refmsg_queue;
+pub mod refmsg_queue;
 pub mod run_gap;
 pub mod session;
 pub mod slave;
