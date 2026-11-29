@@ -72,3 +72,37 @@ Rust 台账（改名后首驱，同 seed）：
 
 按裁定：E1/E2 结论齐，**待总监 E3 裁定**（修产品 = 泵拍点 + 自交付组间序；或金标重出 + 比较面
 收窄——本卡实验证据支持"修产品"方向：oracle 侧恒定且序有明确的 oracle 语义锚（actor 建序））。
+
+## 7. E3 处置记录（2026-11-29，"修产品"裁定的第一刀：30→3，余 3 停报）
+
+**已修（两修点之一半 + ②全解）**：装置语义泵——`world-bevy` 新增
+`drain_due_self_delay_msgs`（`deliver_self_delay_msgs_impl_with(rotate_on_not_due=false)`：
+未到期项 **peek-and-stop 不轮换**，对齐 C# 装置 `DrainRaw` 全量出队口径）；
+`fireball_parity_drive` 交付循环**非 faithful 支**切换该泵（faithful 支保持真机泵——
+MG-48 面的等键轮换语义 B17 复刻，不受影响）。
+
+**代码级判别（定位到行）**：
+- ①根因行 = `crates/world-bevy/src/slave.rs` `deliver_self_delay_msgs_impl` 的未到期分支
+  （dequeue + `priority=Lowest` 重入队 + break）：驱动每 100ms 步泵一次 ⇒ 每次泵轮换一次
+  队根 ⇒ 双项队列（caster：8045@1200 + 10123@1400，同 prio 255）在**到期拍上根=未到期项**
+  （10123@1400）⇒ 8045 晚一泵交付（台账 due=900）。oracle 对照：真机 `GetMessage`
+  （`PlayObject.Message.cs:360-364`）同旋转——但**金标源 = C# 装置 `DrainRaw` 全量出队，
+  无轮换** ⇒ 金标 due=800 无 artifact。装置探针（N=1 实测）：
+  `queue[1001]=(8045,1200,255)/(10123,1400,255)`、根随每次泵交替、8045 于 clock=1300 才出。
+- ②序反 = ① 的纯下游：1001 的 8045 晚一拍 ⇒ 1002 的先出（recog 序 1002→1001）。
+  入队序两侧同构（格扫描 x-major，[1001,1002]；oracle `MagMakeGroupTransparent` 同
+  `GetMapBaseObjects` 扫描）⇒ 无独立"组间序"修点。
+
+**修后**：bigcloak 台账 30 条差 → **3 条**（recog 序全归位、caster 自身 657 due=800 ✓）。
+
+**余 3 条 = 停报面（未修，跨卡交互）**：target（1002）的透明在 step 800 交付后，其
+`StatusChanged` 广播的 657（recog=1002）到 caster/obs_in 的**非发起者拷贝**被
+**657 per-viewer pilot 持有一拍**（`SpellFrameBuf` 的 `deferred`/`pending_657` 机制，
+`flush_with_deferred`/`drain_b3_self_deliveries_with_pending`——登记于
+frame-drain-order-audit 卡的 "(ii) pilot"）⇒ 台账 due=900；金标=800（oracle `SendRefMsg`
+即时广播、同拍达）。改持有规则 = 动 pilot 注册面（跨卡），按裁定"波及别处即停"收手。
+**处置候选**：(i) pilot 持有规则修订（该面 oracle 即时）或 (ii) 登记 T-30x 偏差；
+**待总监跨卡裁定**。
+
+**验证现状**：bigcloak 三驱 1 passed ×3；比较器 30→3（余 3 = 上述停报面）；
+T-301 行**保留**（比较器未绿）。全量门等总监跑。

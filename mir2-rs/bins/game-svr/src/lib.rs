@@ -87590,7 +87590,19 @@ SendRefMsgRange=15
         while elapsed < wait_ms {
             rig.world.clock_ms += 100;
             elapsed += 100;
-            let outs = rig.world.deliver_self_delay_msgs();
+            // **MG-12 阶段 1（E3 裁定"修产品/装置"，2026-11-29）**：交付泵按支选语义——
+            // 非 faithful 支 = **装置语义泵** `drain_due_self_delay_msgs`（未到期项保持队根
+            // 不轮换；C# 装置排水走 DrainRaw 全量出队 ⇒ 金标无轮换 ⇒ 驱动必须同口径，
+            // 否则每步轮换在到期拍把队根轮换成未到期项、交付晚一拍——bigcloak 双 657 实测
+            // 800→900 的根因）；faithful 支保持真机泵 `deliver_self_delay_msgs`
+            // （MG-48 面的等键轮换语义，B17 复刻）。
+            let faithful = golden_case_for(stem, label)["Fixture"]["faithful_pump"]
+                == serde_json::json!(true);
+            let outs = if faithful {
+                rig.world.deliver_self_delay_msgs()
+            } else {
+                rig.world.drain_due_self_delay_msgs()
+            };
             for s in std::mem::take(&mut rig.world.pending_mag_struck) {
                 struck_rm.push((s.target_id, s.power));
             }
@@ -89614,8 +89626,34 @@ SendRefMsgRange=15
                     deliver_frames.push((elapsed as i64, f));
                 }
             }
-            let turns = rig.world.deliver_self_delay_msgs_turns();
-            let outs = mir2_world_bevy::slave::flatten_self_delay_turns(turns.clone());
+            // **MG-12 阶段 1（E3 裁定"修产品/装置"，2026-11-29）**：交付泵按支选语义——
+            // 非 faithful 支 = **装置语义泵** `drain_due_self_delay_msgs_turns`（未到期项保持
+            // 队根不轮换；C# 装置排水走 DrainRaw 全量出队 ⇒ 金标无轮换 ⇒ 驱动必须同口径，
+            // 否则每步轮换在到期拍把队根轮换成未到期项、交付晚一拍——bigcloak 双 657 实测
+            // 800→900 的根因）；faithful 支保持真机泵（MG-48 面的等键轮换语义，B17 复刻）。
+            let faithful_step =
+                golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
+            let (turns, outs) = if faithful_step {
+                let t = rig.world.deliver_self_delay_msgs_turns();
+                let o = mir2_world_bevy::slave::flatten_self_delay_turns(t.clone());
+                (t, o)
+            } else {
+                // 装置泵按组返回（outs 已是展平序）；重组回 per-actor turns（下游接口同形）。
+                let o = rig.world.drain_due_self_delay_msgs();
+                let mut t: Vec<mir2_world_bevy::slave::SelfDelayTurn> = Vec::new();
+                for out in &o {
+                    match t.last_mut() {
+                        Some(turn) if turn.actor_id == out.actor_id => {
+                            turn.outcomes.push(out.clone());
+                        }
+                        _ => t.push(mir2_world_bevy::slave::SelfDelayTurn {
+                            actor_id: out.actor_id,
+                            outcomes: vec![out.clone()],
+                        }),
+                    }
+                }
+                (t, o)
+            };
             // **玩家受击必须留给 `drain_b4_self_deliveries`**（`deliver_mag_struck` 做
             // 31 帧 + R(1000)/MSD 抽数）；**未结算的怪只记 RM**——C# 装置的
             // `RecordingMonster` 对非 `OperateStruck` 的支不 `Operate`，让它结算会多抽。
@@ -97417,6 +97455,7 @@ SendRefMsgRange=15
             "[{stem}/{label}] obs_out 不得有帧"
         );
     }
+
 
     #[test]
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]

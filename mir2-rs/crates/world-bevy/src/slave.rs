@@ -1984,6 +1984,16 @@ impl World {
         self.deliver_self_delay_msgs_with(None)
     }
 
+    /// **MG-12 阶段 1（装置语义泵）**：未到期项不轮换的排干——对齐 C# 装置 `DrainRaw`
+    /// 全量出队口径（金标源）；真机泵语义仍走 [`Self::deliver_self_delay_msgs`]。
+    pub fn drain_due_self_delay_msgs(&mut self) -> Vec<SelfDelayOutcome> {
+        let turns = {
+            let World { entities, sim, .. } = self;
+            crate::slave::deliver_self_delay_msgs_impl_with(entities, sim, false)
+        };
+        flatten_self_delay_turns(turns)
+    }
+
     /// **(i) 层**：per-actor 有序结果（组间 = actor 首次入队序；组内 = 投递序）。
     ///
     /// 供宿主 (ii) 层判「消息入给已跑过/未跑过 actor」；行为面与
@@ -2213,6 +2223,27 @@ pub(crate) fn deliver_self_delay_msgs_impl<
     access: &mut A,
     sim: &mut crate::world::SimState,
 ) -> Vec<SelfDelayTurn> {
+    deliver_self_delay_msgs_impl_with(access, sim, true)
+}
+
+/// **MG-12 阶段 1（装置语义泵，E3 裁定"修产品/装置"的装置半边）**：与
+/// [`deliver_self_delay_msgs_impl`] 唯一差异 = **未到期项不轮换**——peek 到
+/// `deliver_at_ms > now` 直接停（该项保持队根），不做出队+Lowest 重入队。
+///
+/// 依据：oracle 真 `Run` 的 `GetMessage`（`PlayObject.Message.cs:360-364`）确实轮换
+/// （未到期出队 + Lowest 重入队），B17 已按 .NET 逐操作复刻为
+/// [`deliver_self_delay_msgs_impl`]（rotate=true）——那是**真机泵语义**；
+/// 而金标（C# 装置）的排水走 `DrainRaw` **全量出队**（未到期项入 `pending` 记录、
+/// **不回队**）⇒ 装置侧无轮换 ⇒ 驱动（对拍装置）应使用本泵（rotate=false），
+/// 否则每步一次的轮换会在到期拍上把队根轮换成未到期项、交付晚一拍
+/// （bigcloak 双 657 实测：金标 800/800 vs 台账 900/900，E1/E2 N=12 双侧确定）。
+pub(crate) fn deliver_self_delay_msgs_impl_with<
+    A: crate::entity::EntityAccess + crate::entity::PvpStateAccess,
+>(
+    access: &mut A,
+    sim: &mut crate::world::SimState,
+    rotate_on_not_due: bool,
+) -> Vec<SelfDelayTurn> {
     let now = sim.clock_ms;
     let mut turns: Vec<SelfDelayTurn> = Vec::new();
     // 每 actor 独立队列；按 actor 首次入队序泵（oracle 每个 actor 的 `Run()` 各泵自己的）。
@@ -2239,6 +2270,13 @@ pub(crate) fn deliver_self_delay_msgs_impl<
                 break;
             }
             if head.deliver_at_ms > now {
+                if !rotate_on_not_due {
+                    // **MG-12 阶段 1**：装置语义（rotate=false）——未到期项**保持队根**原地停：
+                    // C# 装置排水走 `DrainRaw` 全量出队（未到期入 `pending` 不回队）⇒ 无轮换；
+                    // 驱动若用 rotate=true 的真机泵，每步一次的轮换会在到期拍上把队根轮换成
+                    // 未到期项 ⇒ 交付晚一拍（bigcloak 实测，本卡 §6）。
+                    break;
+                }
                 // oracle `GetMessage`：`TryDequeue` 后发现未到点 ⇒ **以 `Lowest` 重新入队**
                 // 并 `return false`。必须真做「出队 + 入队」：.NET 堆布局因此改变（末元素
                 // 移到根、sift-down），下一次泵才能先投递其它已到点项。
