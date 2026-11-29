@@ -19311,6 +19311,9 @@ fn handle_spell_cmd_with_magic(
     // **是两种不同结果**。故 17 必须与效果体帧进**同一个**收件人队列：本缓冲在
     // `:159` 处建、在效果体臂末尾 flush。其它魔号仍直发（`None`）。
     let mut push_batch_buf: Option<SpellFrameBuf> = None;
+    // **S5②**：队列路（缺省）的 17/效果帧收件人首见序收集（臂尾泵排用）；DIRECT=1 走 buf 旧路。
+    let spell_batch_direct = refmsg_direct_enabled();
+    let mut spell_batch_recipients: Vec<i32> = Vec::new();
     if default_arm && !magic::is_warr_skill(i32::from(req.magic_id)) {
         // `CretInNearXy(targetObject, nTargetX, nTargetY)`（`PlayObject.Base.cs:984-1011`）：
         // **命中判定 = [`queryuser::cetin_near_xy`]**（见 [`spell_snap_target`]：逐格扫**本方图**
@@ -19343,10 +19346,24 @@ fn handle_spell_cmd_with_magic(
                     ) {
                         // `RM_SPELL(10008)` 的 `(byte)ident = 24`（最低）。入缓冲后由效果体臂
                         // 末尾按每个收件人的四叉堆出队序统一 flush（见该臂的 RM 优先级注）。
+                        // **S5②**：队列路改入统一队列（收件人同源 `ref_msg_cache::targets`、
+                        // include_self=false 滤施法者——处理器自守卫），臂尾泵排发射；
+                        // DIRECT=1 buf 旧路原样保留（回滚面）。
                         const P_SPELL: u8 = (mir2_protocol::messages::RM_SPELL & 0xFF) as u8;
-                        let mut buf = SpellFrameBuf::new();
-                        buf.push_broadcast_cached(world, online, actor_id, false, P_SPELL, &rm);
-                        push_batch_buf = Some(buf);
+                        if spell_batch_direct {
+                            let mut buf = SpellFrameBuf::new();
+                            buf.push_broadcast_cached(world, online, actor_id, false, P_SPELL, &rm);
+                            push_batch_buf = Some(buf);
+                        } else {
+                            enqueue_batch_broadcast(
+                                world,
+                                actor_id,
+                                false,
+                                mir2_protocol::messages::RM_SPELL,
+                                &rm,
+                                &mut spell_batch_recipients,
+                            );
+                        }
                     } else if req.magic_id == 50 && !refmsg_direct_enabled() {
                         // **S4 堆历史补全（MG-48）**：RM_SPELL 的 SendMessage **入队**施法者
                         // 自己（`SendRefMsg` 无出队侧守卫；golden caster Rm 首条 =
@@ -19959,16 +19976,24 @@ fn handle_spell_cmd_with_magic(
                 // **跨层承重（勿改成静默）**：缓冲在上层距离门内建、这里取；两侧输入目前同源。
                 // 将来中间块若改动 snap/门输入，取不到 17 ⇒ 队列少一条 prio-24 ⇒ 出队序静默变化。
                 // 故取不到时记 WRN（不 panic：`matched == None` 的合法路径本就无 17）。
-                let mut spell_buf = match push_batch_buf.take() {
-                    Some(buf) => buf,
-                    None => {
-                        glog!(
-                            "WRN",
-                            "CM_SPELL：魔号 {} 的施法缓冲缺 RM_SPELL(17)（上层 default/战士/距离门未过）                             ⇒ 本支按无 17 的收件人队列发；若两处输入本应同源，这是一条真缺陷",
-                            req.magic_id
-                        );
-                        SpellFrameBuf::new()
+                // **S5②**：队列路（缺省）的 17 已在 `:159` 处入统一队列（含施法者滤除与
+                // 首见序收集），臂内帧同路入队、臂尾泵排；spell_buf 仅 DIRECT=1 旧路使用。
+                // 取不到 17 的告警保持 DIRECT 语义（队列路的同源 WRN 面由 recipients 集合
+                // 既有断言/牙覆盖，不重复打印）。
+                let mut spell_buf = if spell_batch_direct {
+                    match push_batch_buf.take() {
+                        Some(buf) => buf,
+                        None => {
+                            glog!(
+                                "WRN",
+                                "CM_SPELL：魔号 {} 的施法缓冲缺 RM_SPELL(17)（上层 default/战士/距离门未过）                             ⇒ 本支按无 17 的收件人队列发；若两处输入本应同源，这是一条真缺陷",
+                                req.magic_id
+                            );
+                            SpellFrameBuf::new()
+                        }
                     }
+                } else {
+                    SpellFrameBuf::new()
                 };
                 let mut bo_spell_fire = true;
                 let bo_train: bool;
@@ -19983,14 +20008,25 @@ fn handle_spell_cmd_with_magic(
                         magic.effect,
                         target_id.unwrap_or(0),
                     );
-                    spell_buf.push_broadcast_cached(
-                        world,
-                        online,
-                        actor_id,
-                        true,
-                        P_MAGICFIRE,
-                        &body,
-                    );
+                    if spell_batch_direct {
+                        spell_buf.push_broadcast_cached(
+                            world,
+                            online,
+                            actor_id,
+                            true,
+                            P_MAGICFIRE,
+                            &body,
+                        );
+                    } else {
+                        enqueue_batch_broadcast(
+                            world,
+                            actor_id,
+                            true,
+                            mir2_protocol::messages::RM_MAGICFIRE,
+                            &body,
+                            &mut spell_batch_recipients,
+                        );
+                    }
                     bo_spell_fire = false;
                     // `MapRandomMove(playObject.HomeMap, 1)`：`HomeMap` 是存档 `CharacterData.HomeMap`，
                     // 经注册表解析成 `map_id`（`None` = oracle `FindMap == null`）。
@@ -20006,6 +20042,10 @@ fn handle_spell_cmd_with_magic(
                     // （`BaseObject.Message.cs:383-449`）⇒ 用带自身的广播，**不是** `send_self_frame`。
                     // 次序：oracle 在 `MapRandomMove` **之前**发 ⇒ 必须挂在 `after_gate`（旧图/旧坐标），
                     // 否则换图后会按新图的收件人集结算（旧图观察者会漏收）。
+                    // **S5②**：回调是 `&World`（不可入队）——队列路在回调里只按旧图/旧坐标
+                    // 算收件人并收帧，cast 返回后再入统一队列（806(106)<638(136) 无等键 tie，
+                    // 堆出队序不受插入序影响，golden 序不变）。
+                    let mut sm806_queue_frames: Vec<(i32, Vec<u8>)> = Vec::new();
                     let out = world.cast_space_move_spell_with(
                         chr_name,
                         actor_id,
@@ -20018,16 +20058,37 @@ fn handle_spell_cmd_with_magic(
                             );
                             // `RM_SPACEMOVE_FIRE2(8042)` 的 `(byte)ident=106` < `RM_MAGICFIRE=136`
                             // ⇒ 同一收件人的队列出队序是 `806` 先于 `638`（golden 实测）。
-                            spell_buf.push_broadcast_cached(
-                                w,
-                                online,
-                                actor_id,
-                                true,
-                                P_SPACEMOVE_FIRE2,
-                                &body,
-                            );
+                            if spell_batch_direct {
+                                spell_buf.push_broadcast_cached(
+                                    w,
+                                    online,
+                                    actor_id,
+                                    true,
+                                    P_SPACEMOVE_FIRE2,
+                                    &body,
+                                );
+                            } else {
+                                let targets =
+                                    ref_msg_cache::targets(w, actor_id, chat::send_ref_msg_range());
+                                for t in targets {
+                                    sm806_queue_frames.push((t, body.clone()));
+                                    if !spell_batch_recipients.contains(&t) {
+                                        spell_batch_recipients.push(t);
+                                    }
+                                }
+                            }
                         },
                     );
+                    for (t, body) in sm806_queue_frames {
+                        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                            t,
+                            mir2_protocol::messages::RM_SPACEMOVE_FIRE2,
+                            (mir2_protocol::messages::RM_SPACEMOVE_FIRE2 & 0xFF) as u8,
+                            body,
+                            world.clock_ms,
+                            mir2_world_bevy::refmsg_queue::REFMSG_SEG_CAST,
+                        );
+                    }
                     // oracle `MagSaceMove` 的返回值 = `Random(11)` 门是否通过（与落地无关）。
                     bo_train = out.result;
                     // **注意**：`SpaceMove`（`BaseObject.cs:1103-1164`）**不写** `AutoGetExpTick`；
@@ -20060,15 +20121,27 @@ fn handle_spell_cmd_with_magic(
                             let map_id = world.entities.get(ev.actor_id).map_or(0, |e| e.map_id);
                             // `RM_PUSH(8092)` 的 `(byte)ident=156` > `RM_MAGICFIRE=136`
                             // ⇒ 同一收件人的队列出队序是 `638` 先于逐格 `9`（golden 实测）。
-                            spell_buf.push_broadcast_cached_at(
-                                world,
-                                online,
-                                ev.actor_id,
-                                true,
-                                (map_id, ev.x, ev.y),
-                                P_PUSH,
-                                &body,
-                            );
+                            if spell_batch_direct {
+                                spell_buf.push_broadcast_cached_at(
+                                    world,
+                                    online,
+                                    ev.actor_id,
+                                    true,
+                                    (map_id, ev.x, ev.y),
+                                    P_PUSH,
+                                    &body,
+                                );
+                            } else {
+                                enqueue_batch_broadcast_at(
+                                    world,
+                                    ev.actor_id,
+                                    true,
+                                    (map_id, ev.x, ev.y),
+                                    mir2_protocol::messages::RM_PUSH,
+                                    &body,
+                                    &mut spell_batch_recipients,
+                                );
+                            }
                         }
                         // `CharPushed` 收尾把 `Dir` 置为 `nBackDir`（推进 > 0）=> 展示表同步。
                         if let Some(e) = world.entities.get(ev.actor_id) {
@@ -20126,14 +20199,25 @@ fn handle_spell_cmd_with_magic(
                         magic.effect,
                         target_id.unwrap_or(0),
                     );
-                    spell_buf.push_broadcast_cached(
-                        world,
-                        online,
-                        actor_id,
-                        true,
-                        P_MAGICFIRE,
-                        &body,
-                    );
+                    if spell_batch_direct {
+                        spell_buf.push_broadcast_cached(
+                            world,
+                            online,
+                            actor_id,
+                            true,
+                            P_MAGICFIRE,
+                            &body,
+                        );
+                    } else {
+                        enqueue_batch_broadcast(
+                            world,
+                            actor_id,
+                            true,
+                            mir2_protocol::messages::RM_MAGICFIRE,
+                            &body,
+                            &mut spell_batch_recipients,
+                        );
+                    }
                 }
                 // `:659-669` 熟练度尾帧 `RM_MAGIC_LVEXP`：oracle 是 `SendSelfDelayMsg(…, 1000)`
                 // （升级支 `PlayObject.cs:5216` 的 800ms + 同 `(ident, MagicId)` 去重），不是立即发。
@@ -20148,7 +20232,25 @@ fn handle_spell_cmd_with_magic(
                     );
                 }
                 // 本支全部即时帧按每个收件人的 `MsgQueue` 四叉堆出队序发出（见上方 RM 优先级注）。
-                spell_buf.flush(online, gates);
+                // **S5②**：DIRECT=1 = buf 旧路 flush（回滚面逐字节不变）；队列路 = 统一队列
+                // 臂尾泵排（同一 ref_msg_cache 源、同一堆键、SEG_CAST 单段 ⇒ 帧序与 buf
+                // flush 同形），排空不变式与 S2 尾同口径。
+                if spell_batch_direct {
+                    spell_buf.flush(online, gates);
+                } else {
+                    let now = world.clock_ms;
+                    let pumped = world
+                        .sim
+                        .refmsg_queues
+                        .pump_ready_frames(&spell_batch_recipients, now);
+                    debug_assert!(
+                        !world.sim.refmsg_queues.ready_residue(),
+                        "8/37/21 面就绪帧必须排空（臂尾泵排；延迟项驻留另行）"
+                    );
+                    for (rcpt, _prio, body) in pumped {
+                        send_ready_frame_to_actor(world, online, gates, rcpt, body);
+                    }
+                }
                 let _ = tail.returned;
             }
         } else {
@@ -22902,6 +23004,82 @@ fn send_ready_frame_to_actor(
         socket: t.socket,
         body,
     });
+}
+
+/// **S5②（8/37/21 面的队列侧"缓冲版广播"）**：阶段 1 的 `push_batch_buf` stopgap 在
+/// 生产路径（缺省=队列路）退役为统一队列入队——收件人与 [`SpellFrameBuf::push_broadcast_cached`]
+/// **同一源**（`ref_msg_cache::targets`），逐收件人就绪帧（SEG_CAST、prio = `(byte)rm_ident`），
+/// 发射序由调用方臂尾的 `pump_ready_frames` 泵排（堆序 = buf flush 同语义）。
+/// `include_self=false` 滤施法者（oracle 处理器自守卫，buf 面同口径）。`recipients` 按
+/// 首见序收集（buf flush 的分组序同形；跨收件人序本就 socket 子序列口径）。
+/// DIRECT=1 不走本函数（buf 旧路保留=回滚面，逐字节不变）。
+fn enqueue_batch_broadcast(
+    world: &mut mir2_world_bevy::World,
+    sender_id: i32,
+    include_self: bool,
+    rm_ident: u16,
+    body: &[u8],
+    recipients: &mut Vec<i32>,
+) {
+    let targets = ref_msg_cache::targets(world, sender_id, chat::send_ref_msg_range());
+    let now = world.clock_ms;
+    for t in targets {
+        if !include_self && t == sender_id {
+            continue;
+        }
+        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+            t,
+            rm_ident,
+            (rm_ident & 0xFF) as u8,
+            body.to_vec(),
+            now,
+            mir2_world_bevy::refmsg_queue::REFMSG_SEG_CAST,
+        );
+        if !recipients.contains(&t) {
+            recipients.push(t);
+        }
+    }
+}
+
+/// [`enqueue_batch_broadcast`] 的显式坐标版（`CharPushed` 逐格 `RM_PUSH`：收件人按**该步**
+/// 坐标算，`ref_msg_cache::targets_at` 与 [`SpellFrameBuf::push_broadcast_cached_at`] 同源；
+/// `push_observe` 观测同口径照记——parity 台账的缓存过滤面不分路）。
+#[allow(clippy::too_many_arguments)]
+fn enqueue_batch_broadcast_at(
+    world: &mut mir2_world_bevy::World,
+    sender_id: i32,
+    include_self: bool,
+    at: (usize, i32, i32),
+    rm_ident: u16,
+    body: &[u8],
+    recipients: &mut Vec<i32>,
+) {
+    let targets = ref_msg_cache::targets_at(
+        world,
+        sender_id,
+        at.0,
+        at.1,
+        at.2,
+        chat::send_ref_msg_range(),
+    );
+    push_observe::note(sender_id, at.1, at.2, &targets);
+    let now = world.clock_ms;
+    for t in targets {
+        if !include_self && t == sender_id {
+            continue;
+        }
+        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+            t,
+            rm_ident,
+            (rm_ident & 0xFF) as u8,
+            body.to_vec(),
+            now,
+            mir2_world_bevy::refmsg_queue::REFMSG_SEG_CAST,
+        );
+        if !recipients.contains(&t) {
+            recipients.push(t);
+        }
+    }
 }
 
 /// 生产宿主构造**玩家实体**（`PlayObject` 构造器语义的最小面）。
