@@ -309,3 +309,29 @@ Rm.delivery 真墙钟→虚拟钟 1147994062→1001000、groupamyounsul 案例�
 uenhancer 8 + healing 12 + holyshield 5 = 57 标签）。groupdeding 驱动补 `due_ms_rel`
 （SfFrameDue 三元组，施法批 0/交付批 elapsed——装置面改动）。其余 stamp-only stems 的
 全量回归 = 验收全量门（234 驱动）。
+
+## 阶段 1 判定记录（2026-11-29，openmir2-56）
+
+**判定：阶段 1（8/37 stopgap）已在产品中实现并经牙族验证——无需新代码。** 证据：
+- 8/37 臂（`lib.rs` `case SKILL_FIREWIND/ENERGYREPULSOR` 分支）：`SM_BACKSTEP` 派生帧走
+  `spell_buf.push_broadcast_cached_at(..., P_PUSH=156, ...)`；共享尾 `SM_MAGICFIRE` 走
+  `push_broadcast_cached(..., P_MAGICFIRE=136, ...)`；`RM_SPELL(17)` 在上游距离门已入同一缓冲
+  （`push_batch_buf` take，跨层承重注释在位）；臂尾统一 `spell_buf.flush(online, gates)`。
+  帧序注释明写「156 > 136 ⇒ 638 先于逐格 9（golden 实测）」——即本卡 §5 阶段 1 的设计本体。
+- 验收（§5 阶段 1：两 stem 严格序绿）：`real_rust_ledger_firewind`（16 标签）+
+  `real_rust_ledger_energyrepulsor` + 门内 strict-order 牙（`firewind_default_gate_*` 的
+  `per_receiver_frame_seq_matches_golden`）全绿。
+- 阶段 2 落地时按 §6 表第 3 行删除本站点级收口（它将被宿主级队列取代）。
+
+## 附带发现（2026-11-29，阶段 1 核验时暴露）：bigcloak 内容漂移（另卡建议）
+
+- **名字陷阱**：bigcloak 三驱动的测试名是 `big_cloak_parity_*`（唯一带内下划线的 stem），
+  不匹配 `<stem>_parity_*` 约定 ⇒ 按名发现的门 0 匹配假绿（rc=0），比较器读到陈旧台账
+  ⇒ 空转守卫红（即全量门"台账 135254 vs env 135224"咬痕的本因）。**已修**：三支改名
+  `bigcloak_parity_*`（跟随约定，firewind s1 同法）。
+- **内容漂移（改名+驱动后暴露，登记未修）**：新台账 vs 金标 30 条差——两条 657 的
+  `due_ms_rel`（golden 800/800 vs 台账 900/900，**交付晚一拍**）与 `recog` 序
+  （golden 1001→1002 vs 台账 1002→1001）。机制候选：B17 忠实泵的两项同刻场景
+  （卡面"两项场景 tick2 投次项"注）或透明族交付队列差一拍——**未做判别实验前不得当已证根因**。
+  另：opc-07 登记的"两条 657 不判先后"取舍与现行比较面（recog 进 sent_fields）已不一致。
+  **建议另立小卡**（bigcloak 657 交付拍点 + opc-07 取舍面复核），不并入本卡。

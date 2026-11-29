@@ -97420,19 +97420,19 @@ SendRefMsgRange=15
 
     #[test]
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
-    fn big_cloak_parity_s1() {
+    fn bigcloak_parity_s1() {
         big_cloak_assert("bigcloak", "s1", 1, 1000);
     }
 
     #[test]
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
-    fn big_cloak_parity_s5() {
+    fn bigcloak_parity_s5() {
         big_cloak_assert("bigcloak", "s5", 5, 2000);
     }
 
     #[test]
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
-    fn big_cloak_parity_s13() {
+    fn bigcloak_parity_s13() {
         big_cloak_assert("bigcloak", "s13", 13, 3000);
     }
 
