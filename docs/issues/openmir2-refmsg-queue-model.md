@@ -662,3 +662,25 @@ fireball 不咬=其驱动走 with_pending 面——2b 边界的实证）；还�
 **直发比对方法论修正**：链式 sweep（直发先、队列后）后盘上=队列账，"队列账 vs 直发参照"
 的比对对 mabmabe 两文件**必差**（S4 起两路 face 分歧=预期）——直发比对须独立台账目录
 （`MIR2_MAGIC_LEDGER_DIR` 覆盖）重跑 sweep 后比对。本段直发零差已按此取证。
+
+## S6 段三落地记录（2026-11-30，openmir2-1e；639 失败帧族独立直发站点）
+
+**范围按站点归属收窄**：普查 17 处 `sm_magicfire_fail` = 13 生产站点，其中 **10 处为独立
+直发**（`broadcast_ref_msg_with_self(.., &[fail])`，段三转换面）；**3 处嵌在毒族
+per-recipient buf 排序方案内**（52→53→638→639→642→100 同 buf 堆序——单独抽 639 会破序，
+归 buf 族后续段，与 2b 一起收官）。其余 4 处 = 装置/牙自建帧（非发射站点）。
+
+**转换**：新增 `emit_magicfire_fail_frame`（每施法至多一条 639 的单帧站点）——DIRECT=1
+`broadcast_ref_msg_with_self` 逐字节保留；队列路（缺省）= `enqueue_batch_broadcast`
+（include_self=true——处理器 `:1794-1800` 无自守卫）+ 共存泵同步泵排（`(byte)8019=163`）。
+
+**验收（vs S4 期直发参照独立目录取证 + 段二 2a 队列参照）**：236 驱动直发 0 红
+（`MIR2_MAGIC_LEDGER_DIR=s63-direct-check`）+ **直发台账 vs 参照零字节差**；236 驱动
+队列 0 红 + **队列台账 vs 段二参照零字节差**；57 比较器全绿；lib 954/0+2666/0；
+fmt/clippy/msgcodegen/锚门绿。**变异（639 队列入队摘除）⇒ 火球比较器不咬（miss 臂零
+639）、amyounsul2 不咬（U-2 面 639 走 buf 嵌入站点=2b 边界实证）、lib 牙
+`spell_frame_warr_skill_explicit_case_sends_nothing_and_default_arm_gets_639` 红**
+（魔号 3 战士门失败臂的 639 全缺——转换站点的生产路径）；还原复绿。
+
+**边界记录**：639 的 golden 承载面分散——warr 门牙在 lib（非台账）、U-2 面在 buf 嵌入
+站点（2b）、转换站点本体由双快照零字节差钉死。buf 族后续段收官时 U-2 面随 2b 一起裁。
