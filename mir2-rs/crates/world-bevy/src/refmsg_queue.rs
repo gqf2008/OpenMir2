@@ -480,6 +480,30 @@ impl RefMsgQueues {
         out
     }
 
+    /// **槽位机专用泵**（S4 三面 Sent 时序，2026-11-29 配方）：单收件人
+    /// `pump_due(now, rotate)` 的**双形态**版——出队项**原样**返回
+    /// （`ReadyFrame`→宿主发射、`Params`→宿主按 ident 分派、`Occupant`→弃），
+    /// 不筛形态、不排序（堆序即交付序）。
+    ///
+    /// 为什么不用 [`Self::pump_delayed_params`]：交付段队列里**合法驻留**就绪帧——
+    /// 受击广播（8103/656）入各收件人队列等**自己的下一槽位泵**（caster 先于 target
+    /// 泵 ⇒ caster 的 31 天然晚一拍）——"到期 ReadyFrame = 施法段漏排" 的断言在
+    /// 交付段不成立。生产调用点 = game-svr 交付循环的 byWho 槽位泵。
+    pub fn pump_slot_items(
+        &mut self,
+        actor_id: i32,
+        now: i64,
+        rotate_on_not_due: bool,
+    ) -> Vec<RefMsgItem> {
+        let Some(q) = self.queues.get_mut(&actor_id) else {
+            return Vec::new();
+        };
+        let items = q.pump_due(now, rotate_on_not_due);
+        self.queues.retain(|_, q| !q.is_empty());
+        self.order.retain(|a| self.queues.contains_key(a));
+        items
+    }
+
     /// **施法段就绪帧排空不变式**（S2/S3 面断言口径——延迟项允许驻留等交付，
     /// `is_empty` 在 S4 并队后不再是合法不变式）。
     #[must_use]
@@ -714,4 +738,36 @@ mod tests {
     }
 
     const RM_MAGIC_LVEXP_TEST: u16 = 10123; // (byte)139；即时回退面显式 255
+
+    /// **槽位机双形态泵牙（S4）**：struck 段就绪帧（167）与延迟 Params（255）同队——
+    /// 槽位泵按堆序先出到期就绪帧、延迟项到点出，**不筛形态**（调用方分派发射/DM）；
+    /// `pump_delayed_params` 的"到期 ReadyFrame = 漏排"断言面在交付段不成立（本牙钉住）。
+    #[test]
+    fn slot_pump_returns_both_forms_in_heap_order() {
+        let mut qs = RefMsgQueues::new();
+        const RM_STRUCKMAG_TEST: u16 = 8103; // (byte)167
+        qs.enqueue_ready_frame_seg(1001, RM_STRUCKMAG_TEST, 167, vec![7], 0, REFMSG_SEG_STRUCK);
+        qs.enqueue_delayed(1001, msg(RM_TRANSPARENT), 0, 800);
+        let got = qs.pump_slot_items(1001, 0, true);
+        assert_eq!(got.len(), 1, "now=0：只有就绪帧到期");
+        assert!(
+            matches!(got[0], RefMsgItem::ReadyFrame { .. }),
+            "167 < 255：先出就绪帧（堆序，非入队序）"
+        );
+        assert_eq!(
+            got[0].ident(),
+            RM_STRUCKMAG_TEST,
+            "出队的是 8103（167），延迟项未到点驻留"
+        );
+        let got2 = qs.pump_slot_items(1001, 800, true);
+        assert_eq!(got2.len(), 1, "now=800：延迟项到点出");
+        assert!(
+            matches!(got2[0], RefMsgItem::Params(_)),
+            "双形态：第二槽位泵出 Params（DM/毒分派面）"
+        );
+        assert!(
+            !qs.ready_residue() && qs.is_empty(),
+            "槽位泵排空后注册表必须空"
+        );
+    }
 }

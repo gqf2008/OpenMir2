@@ -27387,6 +27387,41 @@ fn drain_b4_self_deliveries(
     red_b_color: u8,
     you_poisoned: &[u8],
 ) {
+    // 推挤+毒帧段抽出（槽位机面复用——见 [`drain_b4_poison_and_pushes`] 文档）。
+    drain_b4_poison_and_pushes(
+        rec,
+        world,
+        online,
+        displays,
+        gates,
+        red_f_color,
+        red_b_color,
+        you_poisoned,
+    );
+    // `RM_DELAYMAGIC` 投递后目标侧的 `RM_MAGSTRUCK`（含 `R(1000)`/MSD/玩家 STD）。
+    let mut struck = SpellFrameBuf::new();
+    let hitter_name_colors = drain_mag_struck_b2(world, online, displays, sessions, &mut struck);
+    struck.flush(online, gates);
+    flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+}
+
+/// **b4 的推挤+毒帧段**（[`drain_b4_self_deliveries`] 抽出；S4 槽位机面复用）。
+///
+/// 槽位机分支**只调本函数、不跑 b4 的 struck 段**：槽位机自己结算受击（受害者槽位/
+/// 怪结算趟），且结算怪的跨步驻留 pending（oracle 怪队列的 8044#2）必须活到下一拍——
+/// 若走完整 b4，`drain_mag_struck_b2` 会把驻留 pending 在本步直发（金标 monster
+/// 31(4)@700 提前一拍到 600 的实测 bug 来源，2026-11-29）。
+#[allow(clippy::too_many_arguments)]
+fn drain_b4_poison_and_pushes(
+    rec: &mir2_world_bevy::TickRecord,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    displays: &mut downlink::DisplayTable,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    red_f_color: u8,
+    red_b_color: u8,
+    you_poisoned: &[u8],
+) {
     // **`openmir2-rm-delaypushed`**：`RM_DELAYPUSHED` 到点 ⇒ `CharPushed` 的逐格
     // `RM_PUSH` ⇒ `SM_BACKSTEP(9)`。oracle 在 `Operate` 内**即时** `SendRefMsg`，收件人含
     // 受推者自己（`PlayObject.Message.cs:1527` 的复合条件恒真）。跨 actor 的投递序无契约
@@ -27453,12 +27488,250 @@ fn drain_b4_self_deliveries(
         }
     }
     buf.flush(online, gates);
-    // `RM_DELAYMAGIC` 投递后目标侧的 `RM_MAGSTRUCK`（含 `R(1000)`/MSD/玩家 STD）。
-    let mut struck = SpellFrameBuf::new();
-    let hitter_name_colors = drain_mag_struck_b2(world, online, displays, sessions, &mut struck);
-    struck.flush(online, gates);
-    flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
 }
+
+/// **S4 槽位机单步的槽位泵趟**（oracle `DrainOnce` 的 FaithfulPump 形态）：byWho 槽序
+/// 逐槽——①受害者槽内受击结算（先行于队列泵，oracle 的 `RM_MAGSTRUCK` 是受害者队列
+/// 即时项 `(byte)8044=108`）；②`pump_slot_items(now, rotate=true)`（真机轮换）出队项
+/// 按形态分派：`ReadyFrame`→发射给该收件人、`Params`→DM/毒/训练分派、`Occupant`→弃。
+///
+/// 返回本趟是否有交付（oracle `operatedAny`：轮换不算——未到期队根旋转零交付）。
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn pump_slots_once(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    displays: &downlink::DisplayTable,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    slots: &[i32],
+    hitter: &mut Vec<mir2_world_bevy::slave::NameColorDelivery>,
+    outs: &mut Vec<mir2_world_bevy::slave::SelfDelayOutcome>,
+) -> bool {
+    let now = world.clock_ms;
+    let mut operated = false;
+    for &slot in slots {
+        if settle_struck_slot(world, online, displays, sessions, gates, slot, hitter, now) {
+            operated = true;
+        }
+        let items = world.sim.refmsg_queues.pump_slot_items(slot, now, true);
+        for item in items {
+            operated = true;
+            match item {
+                mir2_world_bevy::refmsg_queue::RefMsgItem::ReadyFrame { body, .. } => {
+                    send_ready_frame_to_actor(world, online, gates, slot, body);
+                }
+                // 占位项：占堆位、出队零发射（oracle 自守卫面，见 Occupant 文档）。
+                mir2_world_bevy::refmsg_queue::RefMsgItem::Occupant { .. } => {}
+                mir2_world_bevy::refmsg_queue::RefMsgItem::Params(m) => {
+                    outs.push(world.deliver_refmsg_slot_param(&m));
+                }
+            }
+        }
+    }
+    operated
+}
+
+/// **受害者槽内的受击结算**（oracle 的 `RM_MAGSTRUCK` 在受害者队列里是即时项——
+/// 槽位面以 `pending_mag_struck` 承载，在受害者自己的槽位**先于队列泵**结算）。
+///
+/// 只结算 `target_id == victim` 的项（其余项原样保留，等它们自己的槽位/怪结算趟）。
+/// 计划单源 = [`plan_mag_struck_frames`]（消费结算项、做 R(1000)/MSD 抽）：SelfFrame
+/// 直发（oracle `HealthSpellChanged` 的 SendSocket 自帧）；Broadcast 入各**玩家**
+/// 收件人统一队列（SEG_STRUCK、`(byte)rm_ident`、即到期——oracle `SendRefMsg` 的
+/// `VisibleHumanList` 不含怪 ⇒ 非 Play 收件人跳过，怪自己不收自己的 8103/656）。
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn settle_struck_slot(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    displays: &downlink::DisplayTable,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    victim: i32,
+    hitter: &mut Vec<mir2_world_bevy::slave::NameColorDelivery>,
+    now: i64,
+) -> bool {
+    if !world
+        .pending_mag_struck
+        .iter()
+        .any(|s| s.target_id == victim)
+    {
+        return false;
+    }
+    let mut mine = Vec::new();
+    let mut rest = Vec::new();
+    for st in std::mem::take(&mut world.pending_mag_struck) {
+        if st.target_id == victim {
+            mine.push(st);
+        } else {
+            rest.push(st);
+        }
+    }
+    world.pending_mag_struck = mine;
+    let plan = plan_mag_struck_frames(world, online, displays, sessions);
+    world.pending_mag_struck = rest;
+    emit_struck_plan_slots(world, online, gates, &plan.ops, now);
+    hitter.extend(plan.hitter_name_colors);
+    true
+}
+
+/// 怪受害者 pending 的结算趟（oracle `OperateStruckPerStep` 的怪 `DrainRaw` 循环）：
+/// 此时玩家受害者已被槽位结算清空 ⇒ 剩余 pending 全为怪受害者，[`plan_mag_struck_frames`]
+/// 一次结清；Broadcast 入各玩家收件人队列。
+#[cfg(test)]
+fn settle_monster_struck(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    displays: &downlink::DisplayTable,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    hitter: &mut Vec<mir2_world_bevy::slave::NameColorDelivery>,
+) -> bool {
+    if world.pending_mag_struck.is_empty() {
+        return false;
+    }
+    let plan = plan_mag_struck_frames(world, online, displays, sessions);
+    emit_struck_plan_slots(world, online, gates, &plan.ops, world.clock_ms);
+    hitter.extend(plan.hitter_name_colors);
+    true
+}
+
+/// 受击帧计划的**槽位机发射**：SelfFrame 直发、Broadcast 入各玩家收件人统一队列
+/// （见 [`settle_struck_slot`] 文档）。
+#[cfg(test)]
+fn emit_struck_plan_slots(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    ops: &[StruckFrameOp],
+    now: i64,
+) {
+    for op in ops {
+        match op {
+            StruckFrameOp::SelfFrame { actor_id, body, .. } => {
+                send_ready_frame_to_actor(world, online, gates, *actor_id, body.clone());
+            }
+            StruckFrameOp::Broadcast {
+                rm_ident,
+                sender_id,
+                body,
+            } => {
+                let targets = ref_msg_cache::targets(world, *sender_id, chat::send_ref_msg_range());
+                for t in targets {
+                    let is_player = world
+                        .entities
+                        .get(t)
+                        .is_some_and(|e| e.race == mir2_world_bevy::ACTOR_RACE_PLAY && !e.ghost);
+                    if is_player {
+                        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                            t,
+                            *rm_ident,
+                            (*rm_ident & 0xFF) as u8,
+                            body.clone(),
+                            now,
+                            mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// **S4 槽位机单步**（MG-48 三面 Sent 时序；oracle 忠实泵的 byWho 槽位语义——
+/// C# 装置 `DrainOnce` 的 byWho [caster,target,obs_in,obs_out] 每 actor 每趟一次
+/// `FaithfulPumpOne` 循环 + `OperateStruckPerStep` 怪结算趟 + 玩家侧排空趟；
+/// 泵迹存档 `E:/UserTemp/s4-mgprobe/err5.txt`，2026-11-29 配方 opc-66 → openmir2-1e）。
+///
+/// 单步两趟：
+/// 1. **byWho 步进泵**（[`pump_slots_once`]）：caster 先于 target 泵 ⇒ target 槽内
+///    入队的受击广播，caster 要等**自己的下一槽位泵**（下一 tick）——金标
+///    `stone caster 31@700/800 vs target/obs @600/700` 的机制本体；
+/// 2. **怪结算趟**（仅 `OperatePerStep` 支，oracle 同名块）：怪受害者的 pending 在
+///    byWho 趟后结算，随后**玩家侧排空**（多趟直至无交付，上界 8 同 `MaxDrainPasses`）
+///    ——monster 支 t600 单拍四连出 [656, 31(13), DM2] 的机制本体（DM2 在排空趟
+///    弹出 ⇒ 怪受击 #2 落下一拍，金标 31(4)@700）。无结算怪（stone_time20）⇒
+///    不跑本趟（oracle `OperatePerStep=false` 同形，轮换次数零变化）。
+///
+/// 返回本步的毒/训练 `SelfDelayOutcome`（宿主仍走 b4 毒帧 / b3 640 管线——帧序在
+/// 槽位帧之后 ⇒ 金标 target tick700 批内序 [53, 31, 100]）。残余 pending 只允许
+/// 非结算怪（记录 RM 面）；玩家受害者漏结算 = 槽位机缺陷，debug 断言咬住。
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn drain_refmsg_slots_step(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    displays: &downlink::DisplayTable,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    slots: &[i32],
+    monster_ids: &[i32],
+    mon_operates: &dyn Fn(i32) -> bool,
+    struck_rm: &mut Vec<(i32, i32)>,
+) -> Vec<mir2_world_bevy::slave::SelfDelayOutcome> {
+    let mut outs = Vec::new();
+    let mut hitter: Vec<mir2_world_bevy::slave::NameColorDelivery> = Vec::new();
+    pump_slots_once(
+        world,
+        online,
+        displays,
+        sessions,
+        gates,
+        slots,
+        &mut hitter,
+        &mut outs,
+    );
+    flush_hitter_name_colors(world, online, gates, &hitter);
+    hitter.clear();
+    if monster_ids.iter().any(|&m| mon_operates(m)) {
+        settle_monster_struck(world, online, displays, sessions, gates, &mut hitter);
+        flush_hitter_name_colors(world, online, gates, &hitter);
+        hitter.clear();
+        for _ in 0..REFMSG_SLOT_DRAIN_PASSES {
+            if !pump_slots_once(
+                world,
+                online,
+                displays,
+                sessions,
+                gates,
+                slots,
+                &mut hitter,
+                &mut outs,
+            ) {
+                break;
+            }
+            flush_hitter_name_colors(world, online, gates, &hitter);
+            hitter.clear();
+        }
+    }
+    let leftover = std::mem::take(&mut world.pending_mag_struck);
+    let mut keep = Vec::new();
+    for st in leftover {
+        if monster_ids.contains(&st.target_id) && !mon_operates(st.target_id) {
+            // 非结算怪：rig 不让它结算（oracle RecordingMonster 缺省 v1 被动壳）⇒ 只记 RM 面。
+            struck_rm.push((st.target_id, st.power));
+        } else if monster_ids.contains(&st.target_id) {
+            // **结算怪：跨步驻留**——oracle 的 `RM_MAGSTRUCK` 是怪队列里的即时项，
+            // 在**下一步**的 OperateStruckPerStep 结算（monster 支 DM2 在 t600 排空趟
+            // 弹出 ⇒ 8044#2 驻留 ⇒ 怪受击 #2 = t700，金标 31(4)@700）。
+            keep.push(st);
+        } else {
+            debug_assert!(
+                false,
+                "槽位机：玩家受害者 pending 未被槽位结算（target={}）",
+                st.target_id
+            );
+        }
+    }
+    world.pending_mag_struck = keep;
+    outs
+}
+
+/// 玩家侧排空趟上界（oracle `MaxDrainPasses = 8`——防自发消息无限增生；装置排水
+/// 循环同一常量）。
+#[cfg(test)]
+const REFMSG_SLOT_DRAIN_PASSES: usize = 8;
 
 /// **在线查找探针（容量线）**：只计数，**不改任何查找路径**。
 ///
@@ -89414,6 +89687,27 @@ SendRefMsgRange=15
         // **非玩家对象（v1 被动）**：按 golden `Fixture.monsters` 放进世界；默认空 ⇒ 零动作。
         let monster_specs = golden_monsters(stem, label);
         let monster_ids = place_monsters(&mut rig.world, &monster_specs, id_base + 10);
+        // **S4 槽位机**：队列路（magic 50）的怪受害者要出 31/656 帧 ⇒ rig 怪必须有展示表项。
+        // oracle `RecordingMonster` 的 `GetFeature()` = `MakeMonsterFeature(RaceImg, Weapon, Appr)`
+        // = 全 ctor 缺省（`BaseObject.cs:380/382` 的 `RaceImg=0`/`Appr=0`、装置不设 RaceImg、
+        // `MonsterWeapon=LoByte(MP)=0`）⇒ **feature=0**；`Dir=4` ctor 缺省；status=0（无 buff）。
+        // **仅队列路登记**：直发路/其它 stem 维持「无 display ⇒ 帧早退」的既有口径
+        // （`lightflower/undead` 的声明式收窄比较面依赖它，卡 `DEV-MONSTER-DISPLAY-FRAME`；
+        // magic 50 的五个 label 里只有 monster 带怪，其余零动作）。
+        if magic_id == 50 && !game_svr::refmsg_direct_enabled() {
+            for (i, &mid) in monster_ids.iter().enumerate() {
+                rig.displays.set(
+                    mid,
+                    downlink::monster_display(
+                        4, // oracle `BaseObject()` ctor `Dir = 4`（`BaseObject.cs:378`）
+                        &mir2_data::MonsterInfo {
+                            name: format!("golden-mon{i}"),
+                            ..mir2_data::MonsterInfo::default()
+                        },
+                    ),
+                );
+            }
+        }
         // **MG-44（2026-11-26）**：`master_caster` 的怪——`place_monsters` 不持 caster id，
         // 放置后绑定 `Master = caster`（`MasterCaster` 面；`:834 Struck` 的 `IsProperTarget` 据此为 false）。
         for (i, id) in monster_ids.iter().enumerate() {
@@ -90058,6 +90352,10 @@ SendRefMsgRange=15
         // target 的 DOOPENHEALTH@1500ms ⇒ 640 先于 1100）；一次跳满会让同一缓冲按优先级把
         // 1100(170) 排到 640(255) 前面，与金标准相反。
         let wait_ms = golden_wait_ms(stem, label);
+        // **S4 槽位面**（循环不变；步进内 per-step 判定同源）——收尾排空断言用。
+        let slot_face_active = magic_id == 50
+            && !game_svr::refmsg_direct_enabled()
+            && golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
         let mut all_outs: Vec<mir2_world_bevy::slave::SelfDelayOutcome> = Vec::new();
         let mut deliver_frames: Vec<(i64, SfFrame)> = Vec::new();
         // MG-17/18：穿透命中在**交付段**落 `pending_mag_struck`（`RM_MAGSTRUCK` 延迟 600ms）。
@@ -90139,7 +90437,64 @@ SendRefMsgRange=15
             // 轮换 / 装置泵 peek-and-stop——与 self_delay 两泵语义同源）。DIRECT=1 或
             // 非 50 stem 照旧走 self_delay_msgs 泵。
             let unified_delay_face = magic_id == 50 && !game_svr::refmsg_direct_enabled();
-            let (turns, outs) = if faithful_step {
+            // **S4 三面 Sent 时序（2026-11-29 槽位机）**：faithful 队列面 = **byWho 槽位泵**
+            // （oracle 每 tick 每 actor 一次 FaithfulPumpOne 循环 + OperateStruckPerStep
+            // 怪结算趟/玩家侧排空趟）。受击广播入各收件人队列等自己的下一槽位泵 ⇒
+            // caster 晚一拍（面①）；受害者槽内先行结算 8044 ⇒ [53,31,100] 批内序（面②）；
+            // 怪结算趟 + 排空趟 ⇒ monster 656/31 对（面③）。非 faithful / 非 50 / DIRECT
+            // 支保持既有双泵零变化。
+            let slot_face = unified_delay_face && faithful_step;
+            let (turns, outs) = if slot_face {
+                let obs_in_id = fireball_actor(&rig, "obs_in");
+                let obs_out_id = fireball_actor(&rig, "obs_out");
+                let slots = [caster, target, obs_in_id, obs_out_id];
+                let o = drain_refmsg_slots_step(
+                    &mut rig.world,
+                    &rig.online,
+                    &rig.displays,
+                    &mut rig.ground_sessions,
+                    &rig.gates,
+                    &slots,
+                    &monster_ids,
+                    &mon_operates,
+                    &mut struck_rm,
+                );
+                if !o.is_empty() {
+                    let rec = mir2_world_bevy::TickRecord {
+                        slave_self_deliveries: o.clone(),
+                        ..Default::default()
+                    };
+                    // 槽位机面只跑 b4 的**毒/推挤帧段**——struck 段不跑（受击由槽位机
+                    // 自己结算；跨步驻留的怪 pending 不得在此直发，见 helper 文档）。
+                    drain_b4_poison_and_pushes(
+                        &rec,
+                        &mut rig.world,
+                        &rig.online,
+                        &mut rig.displays,
+                        &rig.gates,
+                        red_f_color,
+                        red_b_color,
+                        &you_poisoned_bytes,
+                    );
+                    drain_mag_healing_delivery(&rec, &rig.online, &mut rig.ground_sessions);
+                    drain_b3_self_deliveries_with_pending(
+                        &rec,
+                        &rig.world,
+                        &rig.online,
+                        &mut rig.ground_sessions,
+                        &rig.gates,
+                        &mut pending_657,
+                        false,
+                    );
+                }
+                // 槽位帧（直发/队列泵发射）也要进台账——**不得**因 outs 空而跳过本步排帧。
+                let (step_frames, _raws_slot) = rig.drain();
+                for f in step_frames {
+                    deliver_frames.push((elapsed as i64, f));
+                }
+                all_outs.extend(o);
+                continue;
+            } else if faithful_step {
                 let t = if unified_delay_face {
                     rig.world.deliver_refmsg_delayed_turns(true)
                 } else {
@@ -90228,6 +90583,23 @@ SendRefMsgRange=15
             "pilot：交付循环结束时 pending_657 仍有 {} 条 ⇒ 延迟 657 被静默丢弃（wait_ms={wait_ms}）；             若某 stem 合法残留，须写明原因并改为有区分的断言",
             pending_657.len()
         );
+        // **S4 槽位机 fail-closed**：交付窗口结束时统一队列必须排空（DM/STONE/LVEXP 全部
+        // 到期交付、受击广播全部被各自槽位泵收走）——驻留 = 静默丢帧，红给驱动不许吞。
+        if slot_face_active {
+            assert!(
+                !rig.world.sim.refmsg_queues.ready_residue(),
+                "槽位机：交付窗口结束仍有就绪帧驻留 ⇒ 静默丢帧（wait_ms={wait_ms}）"
+            );
+            assert!(
+                rig.world.sim.refmsg_queues.is_empty(),
+                "槽位机：交付窗口结束统一队列非空（延迟项驻留）——wait_ms 必须覆盖全部 due（wait_ms={wait_ms}）"
+            );
+            assert!(
+                rig.world.pending_mag_struck.is_empty(),
+                "槽位机：交付窗口结束仍有未结算受击（{} 条）⇒ 静默丢结算（wait_ms={wait_ms}）",
+                rig.world.pending_mag_struck.len()
+            );
+        }
         let struck_delivered = rig.world.struck_log().to_vec();
         rig.world.clear_struck_log();
         // `RM_DELAYMAGIC` 到点投递的观察值（`struck` = 目标侧 `RM_MAGSTRUCK` 已入队）。
@@ -108006,8 +108378,16 @@ SendRefMsgRange=15
         assert!(rig.world.entities.get(p).unwrap().pvp_flag, "SetPkFlag");
         // +600ms：两条 RM_DELAYMAGIC 中只有第一条在本 tick 投递（第二条被 lvexp 堆根阻塞到
         // t=1000）；玩家目标：MSD + `StruckDamage` R(10)。
+        // **2026-11-29 修正（S4 槽位机批）**：S4-79 的 nc 补泵差集化 = oracle 每 tick **单泵**
+        //（FaithfulPumpOne），旧本块依赖 nc 全量补泵的**同 tick 二次轮换**把等键 DM 推到队根
+        // —— 单泵后单跳 `deliver(600)` 的队根是 lvexp（未到期）⇒ 零交付。按 oracle 节奏
+        // 补 t=100..500 的**五步轮换**（oracle 泵迹 stone_time20：t100-t500 轮换交替、t600 恰轮
+        // 到 DM）再投递——期望值不变（堆演化与 oracle 逐拍对齐）。
+        for _ in 0..5 {
+            let _ = rig.deliver(100); // t=100..500（相对施法）：零到期交付，仅轮换
+        }
         let before = rig.world.rng.clone();
-        let f = rig.deliver(600);
+        let f = rig.deliver(100); // t=600：恰轮到第一条 RM_DELAYMAGIC
         assert_eq!(
             b4_ledger(&before, &rig.world.rng, &[1, 1, 10]),
             vec![(1, 0), (1, 0), (10, 9)],

@@ -6569,6 +6569,71 @@ impl World {
         out
     }
 
+    /// **S4 槽位机的单条 `Params` 分派**（生产调用点 = game-svr 槽位泵
+    /// `drain_refmsg_slots_step`）。按 ident 走与 [`crate::slave`]
+    /// `World::deliver_refmsg_delayed_turns` **同一效果体**：DM →
+    /// `deliver_delay_magic_impl`（→ `pending_mag_struck`，受害者槽位结算）；
+    /// 毒 → `deliver_poison_impl`；训练 → 640 载荷。非 S4 三 ident = 统一队列
+    /// 延迟生产者漏改——debug 断言，release 直通裸 outcome（少帧被驱动红，不静默）。
+    ///
+    /// **落位注**：本方法在 `world.rs` 而非 `slave.rs`——`slave.rs` 的 RNG 抽点行号
+    /// 进台账 `RngSites`（clone46 五抽锚 `consume_clone_ctor_draws`），在既有抽点函数
+    /// 之间插方法会平移行号、破坏未改标签的台账逐字节基线（2026-11-29 实测 clone46
+    /// RngSites 漂移后挪址）。与 `deliver_refmsg_delayed_turns` 的内联 match **同源
+    /// 双写**——改一处必核另一处（S5 收口合并时消除）。
+    pub fn deliver_refmsg_slot_param(
+        &mut self,
+        msg: &crate::slave::SelfDelayMsg,
+    ) -> crate::slave::SelfDelayOutcome {
+        use crate::slave::{
+            deliver_delay_magic_impl, deliver_poison_impl, MagicLvExpDelivery, SelfDelayOutcome,
+            RM_DELAYMAGIC, RM_MAGIC_LVEXP, RM_POISON,
+        };
+        match msg.ident {
+            RM_DELAYMAGIC => {
+                let World { entities, sim, .. } = self;
+                let d = deliver_delay_magic_impl(entities, sim, msg);
+                SelfDelayOutcome {
+                    actor_id: msg.actor_id,
+                    ident: msg.ident,
+                    delay_magic: Some(d),
+                    ..SelfDelayOutcome::default()
+                }
+            }
+            RM_POISON => {
+                let World { entities, sim, .. } = self;
+                let d = deliver_poison_impl(entities, sim, msg);
+                SelfDelayOutcome {
+                    actor_id: msg.actor_id,
+                    ident: msg.ident,
+                    poison: Some(d),
+                    ..SelfDelayOutcome::default()
+                }
+            }
+            RM_MAGIC_LVEXP => SelfDelayOutcome {
+                actor_id: msg.actor_id,
+                ident: msg.ident,
+                magic_lvexp: Some(MagicLvExpDelivery {
+                    magic_id: u16::try_from(msg.n_param1).unwrap_or(0),
+                    level: u8::try_from(msg.n_param2).unwrap_or(0),
+                    tran_point: msg.n_param3,
+                }),
+                ..SelfDelayOutcome::default()
+            },
+            other => {
+                debug_assert!(
+                    false,
+                    "统一队列延迟面出现非 S4 ident（{other}）——生产者漏改（world.rs）"
+                );
+                SelfDelayOutcome {
+                    actor_id: msg.actor_id,
+                    ident: other,
+                    ..SelfDelayOutcome::default()
+                }
+            }
+        }
+    }
+
     /// **片 A-5（buff 生产者接线）**：技能 14/15（`SKILL_HANGMAJINBUB`/`SKILL_DEJIWONHO`）的生产入口
     /// （`MagicManager.cs:352-366` 的 `SKILL_HANGMAJINBUB`/`SKILL_DEJIWONHO` 支）。
     ///
