@@ -87596,8 +87596,8 @@ SendRefMsgRange=15
             // 否则每步轮换在到期拍把队根轮换成未到期项、交付晚一拍——bigcloak 双 657 实测
             // 800→900 的根因）；faithful 支保持真机泵 `deliver_self_delay_msgs`
             // （MG-48 面的等键轮换语义，B17 复刻）。
-            let faithful = golden_case_for(stem, label)["Fixture"]["faithful_pump"]
-                == serde_json::json!(true);
+            let faithful =
+                golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
             let outs = if faithful {
                 rig.world.deliver_self_delay_msgs()
             } else {
@@ -89638,21 +89638,14 @@ SendRefMsgRange=15
                 let o = mir2_world_bevy::slave::flatten_self_delay_turns(t.clone());
                 (t, o)
             } else {
-                // 装置泵按组返回（outs 已是展平序）；重组回 per-actor turns（下游接口同形）。
+                // **MG-12 阶段 1（总监裁定 2026-11-29：deferral 收敛到 faithful 面）**：
+                // 非 faithful 支传**空 turns** ⇒ `drain_b3_with_pending` 走 flat 旧路径
+                // （buf 未设 turn ⇒ 657 立即，dab72ec06 自述旧行为）——657 per-viewer
+                // deferral 收敛到 faithful 面（MG-48 金标=延迟形态）；非 faithful 的金标
+                // 全为产生步形（657 形态普查：0/700/800/1000，无一份延迟形）⇒ 同拍交付
+                // 才是金标真值。装置泵 `drain_due_self_delay_msgs`（未到期不轮换）配套。
                 let o = rig.world.drain_due_self_delay_msgs();
-                let mut t: Vec<mir2_world_bevy::slave::SelfDelayTurn> = Vec::new();
-                for out in &o {
-                    match t.last_mut() {
-                        Some(turn) if turn.actor_id == out.actor_id => {
-                            turn.outcomes.push(out.clone());
-                        }
-                        _ => t.push(mir2_world_bevy::slave::SelfDelayTurn {
-                            actor_id: out.actor_id,
-                            outcomes: vec![out.clone()],
-                        }),
-                    }
-                }
-                (t, o)
+                (Vec::new(), o)
             };
             // **玩家受击必须留给 `drain_b4_self_deliveries`**（`deliver_mag_struck` 做
             // 31 帧 + R(1000)/MSD 抽数）；**未结算的怪只记 RM**——C# 装置的
@@ -97409,35 +97402,37 @@ SendRefMsgRange=15
         };
         // recog 随 `base` 分段：caster=base+1、target=base+2（s1=1001/1002、s5=2001/2002、s13=3001/3002）。
         let (caster_recog, target_recog) = (i64::from(base) + 1, i64::from(base) + 2);
+        // **MG-12 阶段 1（总监裁定 2026-11-29：牙随金标真值）**：装置泵+deferral 收敛后
+        // 双 657 同拍交付（800/800）——与金标三接收者形态一致（E1 实证 oracle 恒定）。
         assert_eq!(
             due_of("caster", target_recog),
-            vec![900],
-            "[{stem}/{label}] pilot：caster 1002 必须 900"
+            vec![800],
+            "[{stem}/{label}] pilot：caster 1002 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("caster", caster_recog),
-            vec![900],
-            "[{stem}/{label}] pilot：caster 1001 保持 900"
+            vec![800],
+            "[{stem}/{label}] pilot：caster 1001 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("target", target_recog),
             vec![800],
-            "[{stem}/{label}] target 1002 保持 800"
+            "[{stem}/{label}] target 1002 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("target", caster_recog),
-            vec![900],
-            "[{stem}/{label}] target 1001 保持 900"
+            vec![800],
+            "[{stem}/{label}] target 1001 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("obs_in", target_recog),
             vec![800],
-            "[{stem}/{label}] obs_in 1002 保持 800"
+            "[{stem}/{label}] obs_in 1002 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("obs_in", caster_recog),
-            vec![900],
-            "[{stem}/{label}] obs_in 1001 保持 900"
+            vec![800],
+            "[{stem}/{label}] obs_in 1001 = 800（牙随金标）"
         );
         // 8045：仅被施加者（caster、target）各 1 条；obs_in 0。
         assert_eq!(n("caster", "Rm", 8045), 1, "[{stem}/{label}] caster 8045");
@@ -97455,7 +97450,6 @@ SendRefMsgRange=15
             "[{stem}/{label}] obs_out 不得有帧"
         );
     }
-
 
     #[test]
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]

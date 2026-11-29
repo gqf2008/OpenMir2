@@ -333,4 +333,4 @@
 | T-298 | A20-slice2 | 2026-11-24T07:51:55Z | 已落地 |
 | T-299 | a35b-source-first-order | 2026-11-24T11:03:09Z | 已落地 |
 | T-300 | a35b-display-defensive | 2026-11-24T11:03:10Z | 已落地 |
-| T-301 | bigcloak-657-delivery-drift-20261129 | 2026-11-29T06:13:35Z | 在用 |
+| T-301 | bigcloak-657-delivery-drift-20261129 | 2026-11-29T06:13:35Z | 已释放 |

@@ -106,3 +106,25 @@ frame-drain-order-audit 卡的 "(ii) pilot"）⇒ 台账 due=900；金标=800（
 
 **验证现状**：bigcloak 三驱 1 passed ×3；比较器 30→3（余 3 = 上述停报面）；
 T-301 行**保留**（比较器未绿）。全量门等总监跑。
+
+## 8. 卡闭（2026-11-29，E3 裁定"修产品"处置完成）
+
+- **修点**（两笔：4f0454db6 + 4724632fc）：
+  1. **装置语义泵** `drain_due_self_delay_msgs`（world-bevy 新增；未到期项 peek-and-stop
+     **不轮换**，对齐 C# 装置 `DrainRaw` 全量出队口径）——修 B17 轮换在到期拍上根错位的
+     **晚一拍**（E2 恒 900 的根因行=`deliver_self_delay_msgs_impl` 未到期分支的
+     出队+Lowest 重入队+break）；
+  2. **deferral 收敛到 faithful 面**（总监裁定 2026-11-29）：`fireball_parity_drive`
+     非 faithful 支交付 rec 传空 turns（657 立即）——修**recog 序反**（两修点之②的下游面）；
+     faithful 支（firecharm）真机泵 + turn-aware deferral 原样。
+  3. bigcloak 三驱动牙随金标真值改 800 ×6（dab72ec06 牙 ×6 中 3 改 3 原值即 800）。
+- **修后证据**：bigcloak 三驱 1 passed ×3；`real_rust_ledger_bigcloak` 绿（30 条差全消）；
+  **全量门 mini 版自跑：234 驱动 pass=234 fail=0 + 57 比较器全绿**（mg12p1-full 统一 id，
+  泵切换+deferral 收敛零波及）；firecharm（faithful 面）/poison 族含于 234 绿。
+- **T-301**：whitelist 行删 + 号码**已释放**（判别实验判定为产品缺陷修复，非登记偏差；
+  t_reservation_gate GREEN 285 号）。
+- **机制存档**：deferral 机制（turn-aware + pending）保留于 faithful 面；B3 单测
+  （lib.rs 104619 区）保留=机制语义牙；B4 施工图补 §12.4 偏离补记（"当年把观测漂移当
+  目标行为固化，本笔纠正；非对 B4 判责任人"）。
+- **oracle 真值存档**：金标三接收者 657 全 800（同拍）；E1 N=12 恒定——本卡的
+  `rm_priority`/`rm_delivery` 盖章与普查 v2 判定数（§6）为阶段 2 的输入基准。
