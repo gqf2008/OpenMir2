@@ -200,7 +200,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -209,7 +210,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 633,
@@ -218,7 +220,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 161
             },
             {
               "ident": 634,
@@ -227,7 +230,8 @@
               "tag": 353,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "\u0060?"
+              "tail": "\u0060?",
+              "rm_priority": 162
             },
             {
               "ident": 766,
@@ -236,7 +240,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 162
             },
             {
               "ident": 54,
@@ -245,7 +250,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": "\u0060?"
+              "tail": "\u0060?",
+              "rm_priority": 162
             },
             {
               "ident": 11029,
@@ -254,7 +260,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": "mmAvolErmoEqllCull@volDrloEqlwE"
+              "tail": "mmAvolErmoEqllCull@volDrloEqlwE",
+              "rm_priority": 162
             },
             {
               "ident": 807,
@@ -263,7 +270,8 @@
               "tag": 353,
               "series": 1282,
               "due_ms_rel": 0,
-              "tail": "ddhkddhkddK"
+              "tail": "ddhkddhkddK",
+              "rm_priority": 163
             },
             {
               "ident": 640,
@@ -272,7 +280,9 @@
               "tag": 3,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -321,7 +331,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "21"
+              "tail": "21",
+              "rm_priority": 24
             },
             {
               "ident": 806,
@@ -330,7 +341,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -339,7 +351,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -388,7 +401,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "21"
+              "tail": "21",
+              "rm_priority": 24
             },
             {
               "ident": 806,
@@ -397,7 +411,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -406,7 +421,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -613,7 +629,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -622,7 +639,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 633,
@@ -631,7 +649,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 161
             },
             {
               "ident": 634,
@@ -640,7 +659,8 @@
               "tag": 220,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "\u0060?"
+              "tail": "\u0060?",
+              "rm_priority": 162
             },
             {
               "ident": 766,
@@ -649,7 +669,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 162
             },
             {
               "ident": 54,
@@ -658,7 +679,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": "\u0060?"
+              "tail": "\u0060?",
+              "rm_priority": 162
             },
             {
               "ident": 11029,
@@ -667,7 +689,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": "mmAvolErmoEqllCull@volDrloEqlwE"
+              "tail": "mmAvolErmoEqllCull@volDrloEqlwE",
+              "rm_priority": 162
             },
             {
               "ident": 807,
@@ -676,7 +699,8 @@
               "tag": 220,
               "series": 1282,
               "due_ms_rel": 0,
-              "tail": "ddhkddhkddK"
+              "tail": "ddhkddhkddK",
+              "rm_priority": 163
             },
             {
               "ident": 640,
@@ -685,7 +709,9 @@
               "tag": 2,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -734,7 +760,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "21"
+              "tail": "21",
+              "rm_priority": 24
             },
             {
               "ident": 806,
@@ -743,7 +770,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -752,7 +780,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -801,7 +830,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "21"
+              "tail": "21",
+              "rm_priority": 24
             },
             {
               "ident": 806,
@@ -810,7 +840,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -819,7 +850,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -1026,7 +1058,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -1035,7 +1068,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 633,
@@ -1044,7 +1078,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 161
             },
             {
               "ident": 634,
@@ -1053,7 +1088,8 @@
               "tag": 604,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "\u0060?"
+              "tail": "\u0060?",
+              "rm_priority": 162
             },
             {
               "ident": 766,
@@ -1062,7 +1098,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 162
             },
             {
               "ident": 54,
@@ -1071,7 +1108,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": "\u0060?"
+              "tail": "\u0060?",
+              "rm_priority": 162
             },
             {
               "ident": 11029,
@@ -1080,7 +1118,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": "mmAvolErmoEqllCull@volDrloEqlwE"
+              "tail": "mmAvolErmoEqllCull@volDrloEqlwE",
+              "rm_priority": 162
             },
             {
               "ident": 807,
@@ -1089,7 +1128,8 @@
               "tag": 604,
               "series": 1282,
               "due_ms_rel": 0,
-              "tail": "ddhkddhkddK"
+              "tail": "ddhkddhkddK",
+              "rm_priority": 163
             },
             {
               "ident": 640,
@@ -1098,7 +1138,9 @@
               "tag": 1,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -1147,7 +1189,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "21"
+              "tail": "21",
+              "rm_priority": 24
             },
             {
               "ident": 806,
@@ -1156,7 +1199,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -1165,7 +1209,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             }
           ]
         },
@@ -1214,7 +1259,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "21"
+              "tail": "21",
+              "rm_priority": 24
             },
             {
               "ident": 806,
@@ -1223,7 +1269,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 106
             },
             {
               "ident": 638,
@@ -1232,7 +1279,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             }
           ]
         },

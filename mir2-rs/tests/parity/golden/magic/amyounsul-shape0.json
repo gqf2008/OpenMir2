@@ -159,7 +159,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -168,7 +169,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -177,7 +179,9 @@
               "tag": 1,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -215,7 +219,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "6"
+              "tail": "6",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -224,7 +229,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -262,7 +268,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "6"
+              "tail": "6",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -271,7 +278,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -435,7 +443,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -444,7 +453,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -453,7 +463,9 @@
               "tag": 1,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -491,7 +503,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "6"
+              "tail": "6",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -500,7 +513,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -538,7 +552,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "6"
+              "tail": "6",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -547,7 +562,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             }
           ]
         },
@@ -711,7 +727,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -720,7 +737,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -729,7 +747,9 @@
               "tag": 2,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -767,7 +787,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "6"
+              "tail": "6",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -776,7 +797,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             }
           ]
         },
@@ -814,7 +836,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "6"
+              "tail": "6",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -823,7 +846,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             }
           ]
         },

@@ -54,7 +54,7 @@
             "GroupAmyounsul"
           ]
         },
-        "scenario_note": "\u767B\u5F55\u5E8F\uFF08UserLogon\u2192RecalcLevelAbilitys\u002BRecalcAbilitys\uFF1Btarget/caster \u540C\u6807\u51C6\uFF0CHP=\u516C\u5F0F MaxHP\uFF09",
+        "scenario_note": "登录序（UserLogon→RecalcLevelAbilitys+RecalcAbilitys；target/caster 同标准，HP=公式 MaxHP）",
         "legacy_artifact": false,
         "legacy_reason": null,
         "seed_reason": null,
@@ -88,7 +88,7 @@
         "hit_speed": 7,
         "red_msg_f_color": 255,
         "red_msg_b_color": 56,
-        "you_poisoned": "\u60A8\u4E2D\u6BD2\u4E86!!!",
+        "you_poisoned": "您中毒了!!!",
         "frame_order_scope": "multi_victim_same_tick",
         "sockets": [
           911,
@@ -181,7 +181,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -190,7 +191,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -199,7 +201,9 @@
               "tag": 2,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             },
             {
               "ident": 656,
@@ -208,7 +212,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -217,7 +222,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -285,7 +291,7 @@
               "p1": 255,
               "p2": 56,
               "p3": 0,
-              "msg": "\u60A8\u4E2D\u6BD2\u4E86!!!",
+              "msg": "您中毒了!!!",
               "late": false,
               "delivery": 0,
               "priority": 252
@@ -299,7 +305,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -308,7 +315,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -317,7 +325,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -326,7 +335,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -335,7 +345,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -395,7 +406,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -404,7 +416,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Nghcd?"
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -413,7 +426,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -422,7 +436,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -482,7 +497,7 @@
             "GroupAmyounsul"
           ]
         },
-        "scenario_note": "\u767B\u5F55\u5E8F\uFF08UserLogon\u2192RecalcLevelAbilitys\u002BRecalcAbilitys\uFF1Btarget/caster \u540C\u6807\u51C6\uFF0CHP=\u516C\u5F0F MaxHP\uFF09",
+        "scenario_note": "登录序（UserLogon→RecalcLevelAbilitys+RecalcAbilitys；target/caster 同标准，HP=公式 MaxHP）",
         "legacy_artifact": false,
         "legacy_reason": null,
         "seed_reason": null,
@@ -516,7 +531,7 @@
         "hit_speed": 7,
         "red_msg_f_color": 255,
         "red_msg_b_color": 56,
-        "you_poisoned": "\u60A8\u4E2D\u6BD2\u4E86!!!",
+        "you_poisoned": "您中毒了!!!",
         "frame_order_scope": "multi_victim_same_tick",
         "sockets": [
           911,
@@ -609,7 +624,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -618,7 +634,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -627,7 +644,9 @@
               "tag": 1,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             },
             {
               "ident": 656,
@@ -636,7 +655,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -645,7 +665,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -713,7 +734,7 @@
               "p1": 255,
               "p2": 56,
               "p3": 0,
-              "msg": "\u60A8\u4E2D\u6BD2\u4E86!!!",
+              "msg": "您中毒了!!!",
               "late": false,
               "delivery": 0,
               "priority": 252
@@ -727,7 +748,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -736,7 +758,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -745,7 +768,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -754,7 +778,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -763,7 +788,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -823,7 +849,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -832,7 +859,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zghjd?"
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -841,7 +869,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -850,7 +879,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -910,7 +940,7 @@
             "GroupAmyounsul"
           ]
         },
-        "scenario_note": "\u767B\u5F55\u5E8F\uFF08UserLogon\u2192RecalcLevelAbilitys\u002BRecalcAbilitys\uFF1Btarget/caster \u540C\u6807\u51C6\uFF0CHP=\u516C\u5F0F MaxHP\uFF09",
+        "scenario_note": "登录序（UserLogon→RecalcLevelAbilitys+RecalcAbilitys；target/caster 同标准，HP=公式 MaxHP）",
         "legacy_artifact": false,
         "legacy_reason": null,
         "seed_reason": null,
@@ -944,7 +974,7 @@
         "hit_speed": 7,
         "red_msg_f_color": 255,
         "red_msg_b_color": 56,
-        "you_poisoned": "\u60A8\u4E2D\u6BD2\u4E86!!!",
+        "you_poisoned": "您中毒了!!!",
         "frame_order_scope": "multi_victim_same_tick",
         "sockets": [
           911,
@@ -1037,7 +1067,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -1046,7 +1077,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -1055,7 +1087,9 @@
               "tag": 3,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             },
             {
               "ident": 656,
@@ -1064,7 +1098,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -1073,7 +1108,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -1141,7 +1177,7 @@
               "p1": 255,
               "p2": 56,
               "p3": 0,
-              "msg": "\u60A8\u4E2D\u6BD2\u4E86!!!",
+              "msg": "您中毒了!!!",
               "late": false,
               "delivery": 0,
               "priority": 252
@@ -1155,7 +1191,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -1164,7 +1201,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -1173,7 +1211,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -1182,7 +1221,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -1191,7 +1231,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -1251,7 +1292,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -1260,7 +1302,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Bghad?"
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -1269,7 +1312,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -1278,7 +1322,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -1465,7 +1510,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zkhfd?"
+              "tail": "Zkhfd?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -1474,7 +1520,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -1483,7 +1530,9 @@
               "tag": 2,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             },
             {
               "ident": 656,
@@ -1492,7 +1541,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -1501,7 +1551,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -1583,7 +1634,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -1592,7 +1644,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zkhfd?"
+              "tail": "Zkhfd?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -1601,7 +1654,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -1610,7 +1664,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -1619,7 +1674,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -1679,7 +1735,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -1688,7 +1745,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Zkhfd?"
+              "tail": "Zkhfd?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -1697,7 +1755,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -1706,7 +1765,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -1904,7 +1964,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "bhhad?"
+              "tail": "bhhad?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -1913,7 +1974,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 642,
@@ -1922,7 +1984,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 656,
@@ -1931,7 +1994,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -1940,7 +2004,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 657,
@@ -1949,7 +2014,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -2042,7 +2108,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -2051,7 +2118,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "bhhad?"
+              "tail": "bhhad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -2060,7 +2128,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -2069,7 +2138,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 657,
@@ -2078,7 +2148,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -2087,7 +2158,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -2180,7 +2252,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -2189,7 +2262,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "bhhad?"
+              "tail": "bhhad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -2198,7 +2272,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -2207,7 +2282,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 657,
@@ -2216,7 +2292,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -2225,7 +2302,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -2451,7 +2529,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": ">hhed?"
+              "tail": ">hhed?",
+              "rm_priority": 136
             }
           ],
           "TargetCret": 6310
@@ -2490,7 +2569,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -2499,7 +2579,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": ">hhed?"
+              "tail": ">hhed?",
+              "rm_priority": 136
             }
           ]
         },
@@ -2537,7 +2618,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -2546,7 +2628,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": ">hhed?"
+              "tail": ">hhed?",
+              "rm_priority": 136
             }
           ]
         },
@@ -2831,7 +2914,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "fihad?"
+              "tail": "fihad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -2840,7 +2924,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -2849,7 +2934,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ],
           "TargetCret": 6402
@@ -2932,7 +3018,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -2941,7 +3028,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "fihad?"
+              "tail": "fihad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -2950,7 +3038,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -2959,7 +3048,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -2968,7 +3058,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -3028,7 +3119,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -3037,7 +3129,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "fihad?"
+              "tail": "fihad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -3046,7 +3139,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -3055,7 +3149,8 @@
               "tag": 32768,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -3330,7 +3425,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "nih]d?"
+              "tail": "nih]d?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -3339,7 +3435,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 642,
@@ -3348,7 +3445,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 642,
@@ -3357,7 +3455,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             }
           ],
           "TargetCret": 6512
@@ -3396,7 +3495,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -3405,7 +3505,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "nih]d?"
+              "tail": "nih]d?",
+              "rm_priority": 136
             }
           ]
         },
@@ -3443,7 +3544,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -3452,7 +3554,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "nih]d?"
+              "tail": "nih]d?",
+              "rm_priority": 136
             }
           ]
         },
@@ -3722,7 +3825,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "^jh]d?"
+              "tail": "^jh]d?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -3731,7 +3835,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -3740,7 +3845,9 @@
               "tag": 2,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             },
             {
               "ident": 656,
@@ -3749,7 +3856,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -3758,7 +3866,8 @@
               "tag": 57344,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ],
           "TargetCret": 6702
@@ -3841,7 +3950,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -3850,7 +3960,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "^jh]d?"
+              "tail": "^jh]d?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -3859,7 +3970,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -3868,7 +3980,8 @@
               "tag": 57344,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -3877,7 +3990,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -3937,7 +4051,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -3946,7 +4061,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "^jh]d?"
+              "tail": "^jh]d?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -3955,7 +4071,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -3964,7 +4081,8 @@
               "tag": 57344,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -4161,7 +4279,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Vihad?"
+              "tail": "Vihad?",
+              "rm_priority": 136
             },
             {
               "ident": 642,
@@ -4170,7 +4289,8 @@
               "tag": 1000,
               "series": 0,
               "due_ms_rel": 0,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 141
             },
             {
               "ident": 640,
@@ -4179,7 +4299,9 @@
               "tag": 2,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             },
             {
               "ident": 656,
@@ -4188,7 +4310,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -4197,7 +4320,8 @@
               "tag": 49152,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ],
           "TargetCret": 6602
@@ -4280,7 +4404,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -4289,7 +4414,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Vihad?"
+              "tail": "Vihad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -4298,7 +4424,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -4307,7 +4434,8 @@
               "tag": 49152,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             },
             {
               "ident": 100,
@@ -4316,7 +4444,8 @@
               "tag": 0,
               "series": 1,
               "due_ms_rel": 1000,
-              "tail": "TRvUXBNJUWIi]]K"
+              "tail": "TRvUXBNJUWIi]]K",
+              "rm_priority": 252
             }
           ]
         },
@@ -4376,7 +4505,8 @@
               "tag": 100,
               "series": 1,
               "due_ms_rel": 0,
-              "tail": "48"
+              "tail": "48",
+              "rm_priority": 24
             },
             {
               "ident": 638,
@@ -4385,7 +4515,8 @@
               "tag": 100,
               "series": 257,
               "due_ms_rel": 0,
-              "tail": "Vihad?"
+              "tail": "Vihad?",
+              "rm_priority": 136
             },
             {
               "ident": 656,
@@ -4394,7 +4525,8 @@
               "tag": 0,
               "series": 0,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 154
             },
             {
               "ident": 657,
@@ -4403,7 +4535,8 @@
               "tag": 49152,
               "series": 7,
               "due_ms_rel": 1000,
-              "tail": ""
+              "tail": "",
+              "rm_priority": 155
             }
           ]
         },
@@ -4424,412 +4557,421 @@
       "CasterMp": 0
     },
     {
-    "Fixture": {
-      "magic_id": 48,
-      "magic_name": "GroupAmyounsul",
-      "caster_name": null,
-      "slave_colors": null,
-      "effect": 1,
-      "effect_type": 1,
-      "user_magic_level": 1,
-      "caster_level": 30,
-      "caster_actor_id": 6901,
-      "target_actor_id": 6902,
-      "caster_mc": 15,
-      "caster_sc": 15,
-      "rng_mode": "cover_drain",
-      "login_order": true,
-      "reachability": "reachable",
-      "target_level": 20,
-      "target_hp": 100,
-      "target_max_hp": 224,
-      "anti_magic": 1,
-      "target_anti_poison": 0,
-      "amulet_shape": 1,
-      "amy_ounsul_point": 15,
-      "derived": {
-        "max_hp": 224,
-        "max_mp": 81,
-        "dc": 1027,
-        "ac": 512,
-        "mac": 0,
-        "max_exp": 6000
-      },
-      "construction": {
-        "job": "Warrior",
-        "level": 20,
-        "equipment": [],
-        "skills": [
-          "GroupAmyounsul"
+      "Fixture": {
+        "magic_id": 48,
+        "magic_name": "GroupAmyounsul",
+        "caster_name": null,
+        "slave_colors": null,
+        "effect": 1,
+        "effect_type": 1,
+        "user_magic_level": 1,
+        "caster_level": 30,
+        "caster_actor_id": 6901,
+        "target_actor_id": 6902,
+        "caster_mc": 15,
+        "caster_sc": 15,
+        "rng_mode": "cover_drain",
+        "login_order": true,
+        "reachability": "reachable",
+        "target_level": 20,
+        "target_hp": 100,
+        "target_max_hp": 224,
+        "anti_magic": 1,
+        "target_anti_poison": 0,
+        "amulet_shape": 1,
+        "amy_ounsul_point": 15,
+        "derived": {
+          "max_hp": 224,
+          "max_mp": 81,
+          "dc": 1027,
+          "ac": 512,
+          "mac": 0,
+          "max_exp": 6000
+        },
+        "construction": {
+          "job": "Warrior",
+          "level": 20,
+          "equipment": [],
+          "skills": [
+            "GroupAmyounsul"
+          ]
+        },
+        "scenario_note": "登录序（UserLogon→RecalcLevelAbilitys+RecalcAbilitys；target/caster 同标准，HP=公式 MaxHP）",
+        "legacy_artifact": false,
+        "legacy_reason": null,
+        "seed_reason": null,
+        "rng_total_draws": 5,
+        "rng_recorded": 5,
+        "target_null": false,
+        "arm_ring_amulet": true,
+        "wait_ms": 1200,
+        "caster_hp": 0,
+        "caster_max_hp": 0,
+        "snow_wind_range": 1,
+        "fire_boom_rage": 1,
+        "elec_blizzard_range": 2,
+        "server_conf_sha256": "ce5e3ce98b9bb71cbb18e6be1501e20e05642fd3eeaaffd9326caef8d9a4c0e2",
+        "caster_xy": [
+          100,
+          100
+        ],
+        "target_xy": [
+          110,
+          100
+        ],
+        "obs_in_xy": [
+          105,
+          100
+        ],
+        "obs_out_xy": [
+          140,
+          100
+        ],
+        "hit_speed": 7,
+        "red_msg_f_color": 255,
+        "red_msg_b_color": 56,
+        "you_poisoned": "您中毒了!!!",
+        "frame_order_scope": "multi_victim_same_tick",
+        "sockets": [
+          911,
+          912,
+          913,
+          914
+        ],
+        "monsters": [
+          {
+            "name": null,
+            "x": 101,
+            "y": 100,
+            "race": 50,
+            "level": 10,
+            "hp": 100,
+            "life_attrib": 0,
+            "master": 0,
+            "target_cret": 0,
+            "speed_point": 15,
+            "death": false,
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
+          },
+          {
+            "name": null,
+            "x": 102,
+            "y": 100,
+            "race": 50,
+            "level": 10,
+            "hp": 100,
+            "life_attrib": 0,
+            "master": 0,
+            "target_cret": 0,
+            "speed_point": 15,
+            "death": false,
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
+          }
+        ],
+        "target_monster": 1,
+        "target_monster_undead": false,
+        "amulet_dura": 600,
+        "pre_buffs": [
+          {
+            "who": "mon2",
+            "type": 2,
+            "dura": 60000,
+            "stateval": 1,
+            "index": 0
+          }
+        ],
+        "pre_buff_status_by_object": [
+          {
+            "who": "mon2",
+            "status": -2147483648
+          }
         ]
       },
-      "scenario_note": "\u767b\u5f55\u5e8f\uff08UserLogon\u2192RecalcLevelAbilitys+RecalcAbilitys\uff1btarget/caster \u540c\u6807\u51c6\uff0cHP=\u516c\u5f0f MaxHP\uff09",
-      "legacy_artifact": false,
-      "legacy_reason": null,
-      "seed_reason": null,
-      "rng_total_draws": 5,
-      "rng_recorded": 5,
-      "target_null": false,
-      "arm_ring_amulet": true,
-      "wait_ms": 1200,
-      "caster_hp": 0,
-      "caster_max_hp": 0,
-      "snow_wind_range": 1,
-      "fire_boom_rage": 1,
-      "elec_blizzard_range": 2,
-      "server_conf_sha256": "ce5e3ce98b9bb71cbb18e6be1501e20e05642fd3eeaaffd9326caef8d9a4c0e2",
-      "caster_xy": [
-        100,
-        100
-      ],
-      "target_xy": [
-        110,
-        100
-      ],
-      "obs_in_xy": [
-        105,
-        100
-      ],
-      "obs_out_xy": [
-        140,
-        100
-      ],
-      "hit_speed": 7,
-      "red_msg_f_color": 255,
-      "red_msg_b_color": 56,
-      "you_poisoned": "\u60a8\u4e2d\u6bd2\u4e86!!!",
-      "frame_order_scope": "multi_victim_same_tick",
-      "sockets": [
-        911,
-        912,
-        913,
-        914
-      ],
-      "monsters": [
+      "Label": "prebuff_mon",
+      "TargetMonsterHpBefore": 100,
+      "TargetMonsterHpAfter": 100,
+      "DrainPasses": 2,
+      "DrainPassesHitCap": false,
+      "Seed": 1,
+      "SpellReturn": true,
+      "Receivers": [
         {
-          "name": null,
-          "x": 101,
-          "y": 100,
-          "race": 50,
-          "level": 10,
-          "hp": 100,
-          "life_attrib": 0,
-          "master": 0,
-          "target_cret": 0,
-          "speed_point": 15,
-          "death": false,
-          "ac": 0,
-          "anti_magic": 0,
-          "no_tame": false,
-          "animal": false,
-          "mongen_active": -1,
-          "can_re_alive": false,
-          "walk_speed": -1,
-          "next_hit_time": -1,
-          "master_caster": false
+          "Who": "caster",
+          "Rm": [
+            {
+              "ident": 10008,
+              "wParam": 1,
+              "p1": 101,
+              "p2": 100,
+              "p3": 48,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 24
+            },
+            {
+              "ident": 10120,
+              "wParam": 0,
+              "p1": 257,
+              "p2": 6553701,
+              "p3": 6910,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 136
+            },
+            {
+              "ident": 10125,
+              "wParam": 5,
+              "p1": 500,
+              "p2": 1000,
+              "p3": 0,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 141
+            },
+            {
+              "ident": 10125,
+              "wParam": 5,
+              "p1": 400,
+              "p2": 1000,
+              "p3": 0,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 141
+            },
+            {
+              "ident": 10123,
+              "wParam": 0,
+              "p1": 48,
+              "p2": 1,
+              "p3": 2,
+              "msg": "",
+              "late": true,
+              "delivery": 1001000,
+              "priority": 255
+            }
+          ],
+          "Sent": [
+            {
+              "ident": 638,
+              "recog": 6901,
+              "param": 101,
+              "tag": 100,
+              "series": 257,
+              "due_ms_rel": 0,
+              "tail": "Rjh]d?",
+              "rm_priority": 136
+            },
+            {
+              "ident": 642,
+              "recog": 500,
+              "param": 5,
+              "tag": 1000,
+              "series": 0,
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 141
+            },
+            {
+              "ident": 642,
+              "recog": 400,
+              "param": 5,
+              "tag": 1000,
+              "series": 0,
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 141
+            },
+            {
+              "ident": 640,
+              "recog": 48,
+              "param": 1,
+              "tag": 2,
+              "series": 0,
+              "due_ms_rel": 1000,
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
+            }
+          ],
+          "TargetCret": 6911
         },
         {
-          "name": null,
-          "x": 102,
-          "y": 100,
-          "race": 50,
-          "level": 10,
-          "hp": 100,
-          "life_attrib": 0,
-          "master": 0,
-          "target_cret": 0,
-          "speed_point": 15,
-          "death": false,
-          "ac": 0,
-          "anti_magic": 0,
-          "no_tame": false,
-          "animal": false,
-          "mongen_active": -1,
-          "can_re_alive": false,
-          "walk_speed": -1,
-          "next_hit_time": -1,
-          "master_caster": false
+          "Who": "target",
+          "Rm": [
+            {
+              "ident": 10008,
+              "wParam": 1,
+              "p1": 101,
+              "p2": 100,
+              "p3": 48,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 24
+            },
+            {
+              "ident": 10120,
+              "wParam": 0,
+              "p1": 257,
+              "p2": 6553701,
+              "p3": 6910,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 136
+            }
+          ],
+          "Sent": [
+            {
+              "ident": 17,
+              "recog": 6901,
+              "param": 101,
+              "tag": 100,
+              "series": 1,
+              "due_ms_rel": 0,
+              "tail": "48",
+              "rm_priority": 24
+            },
+            {
+              "ident": 638,
+              "recog": 6901,
+              "param": 101,
+              "tag": 100,
+              "series": 257,
+              "due_ms_rel": 0,
+              "tail": "Rjh]d?",
+              "rm_priority": 136
+            }
+          ]
+        },
+        {
+          "Who": "obs_in",
+          "Rm": [
+            {
+              "ident": 10008,
+              "wParam": 1,
+              "p1": 101,
+              "p2": 100,
+              "p3": 48,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 24
+            },
+            {
+              "ident": 10120,
+              "wParam": 0,
+              "p1": 257,
+              "p2": 6553701,
+              "p3": 6910,
+              "msg": "",
+              "late": false,
+              "delivery": 0,
+              "priority": 136
+            }
+          ],
+          "Sent": [
+            {
+              "ident": 17,
+              "recog": 6901,
+              "param": 101,
+              "tag": 100,
+              "series": 1,
+              "due_ms_rel": 0,
+              "tail": "48",
+              "rm_priority": 24
+            },
+            {
+              "ident": 638,
+              "recog": 6901,
+              "param": 101,
+              "tag": 100,
+              "series": 257,
+              "due_ms_rel": 0,
+              "tail": "Rjh]d?",
+              "rm_priority": 136
+            }
+          ]
+        },
+        {
+          "Who": "obs_out",
+          "Rm": [],
+          "Sent": []
+        },
+        {
+          "Who": "mon0",
+          "Rm": [
+            {
+              "ident": 8037,
+              "wParam": 0,
+              "p1": 97,
+              "p2": 6901,
+              "p3": 2,
+              "msg": "",
+              "late": true,
+              "delivery": 1001000,
+              "priority": 255
+            }
+          ],
+          "Sent": [],
+          "HpBefore": 100,
+          "HpAfter": 100,
+          "RunAwayMode": false,
+          "RunAwayTime": 0
+        },
+        {
+          "Who": "mon1",
+          "Rm": [
+            {
+              "ident": 8037,
+              "wParam": 0,
+              "p1": 97,
+              "p2": 6901,
+              "p3": 2,
+              "msg": "",
+              "late": true,
+              "delivery": 1001000,
+              "priority": 255
+            }
+          ],
+          "Sent": [],
+          "HpBefore": 100,
+          "HpAfter": 100,
+          "RunAwayMode": false,
+          "RunAwayTime": 0
         }
       ],
-      "target_monster": 1,
-      "target_monster_undead": false,
-      "amulet_dura": 600,
-      "pre_buffs": [
-        {
-          "who": "mon2",
-          "type": 2,
-          "dura": 60000,
-          "stateval": 1,
-          "index": 0
-        }
+      "Rng": [
+        1,
+        0,
+        3,
+        0,
+        1
       ],
-      "pre_buff_status_by_object": [
-        {
-          "who": "mon2",
-          "status": -2147483648
-        }
-      ]
-    },
-    "Label": "prebuff_mon",
-    "TargetMonsterHpBefore": 100,
-    "TargetMonsterHpAfter": 100,
-    "DrainPasses": 2,
-    "DrainPassesHitCap": false,
-    "Seed": 1,
-    "SpellReturn": true,
-    "Receivers": [
-      {
-        "Who": "caster",
-        "Rm": [
-          {
-            "ident": 10008,
-            "wParam": 1,
-            "p1": 101,
-            "p2": 100,
-            "p3": 48,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 24
-          },
-          {
-            "ident": 10120,
-            "wParam": 0,
-            "p1": 257,
-            "p2": 6553701,
-            "p3": 6910,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 136
-          },
-          {
-            "ident": 10125,
-            "wParam": 5,
-            "p1": 500,
-            "p2": 1000,
-            "p3": 0,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 141
-          },
-          {
-            "ident": 10125,
-            "wParam": 5,
-            "p1": 400,
-            "p2": 1000,
-            "p3": 0,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 141
-          },
-          {
-            "ident": 10123,
-            "wParam": 0,
-            "p1": 48,
-            "p2": 1,
-            "p3": 2,
-            "msg": "",
-            "late": true,
-            "delivery": 1001000,
-            "priority": 255
-          }
-        ],
-        "Sent": [
-          {
-            "ident": 638,
-            "recog": 6901,
-            "param": 101,
-            "tag": 100,
-            "series": 257,
-            "due_ms_rel": 0,
-            "tail": "Rjh]d?"
-          },
-          {
-            "ident": 642,
-            "recog": 500,
-            "param": 5,
-            "tag": 1000,
-            "series": 0,
-            "due_ms_rel": 0,
-            "tail": ""
-          },
-          {
-            "ident": 642,
-            "recog": 400,
-            "param": 5,
-            "tag": 1000,
-            "series": 0,
-            "due_ms_rel": 0,
-            "tail": ""
-          },
-          {
-            "ident": 640,
-            "recog": 48,
-            "param": 1,
-            "tag": 2,
-            "series": 0,
-            "due_ms_rel": 1000,
-            "tail": ""
-          }
-        ],
-        "TargetCret": 6911
-      },
-      {
-        "Who": "target",
-        "Rm": [
-          {
-            "ident": 10008,
-            "wParam": 1,
-            "p1": 101,
-            "p2": 100,
-            "p3": 48,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 24
-          },
-          {
-            "ident": 10120,
-            "wParam": 0,
-            "p1": 257,
-            "p2": 6553701,
-            "p3": 6910,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 136
-          }
-        ],
-        "Sent": [
-          {
-            "ident": 17,
-            "recog": 6901,
-            "param": 101,
-            "tag": 100,
-            "series": 1,
-            "due_ms_rel": 0,
-            "tail": "48"
-          },
-          {
-            "ident": 638,
-            "recog": 6901,
-            "param": 101,
-            "tag": 100,
-            "series": 257,
-            "due_ms_rel": 0,
-            "tail": "Rjh]d?"
-          }
-        ]
-      },
-      {
-        "Who": "obs_in",
-        "Rm": [
-          {
-            "ident": 10008,
-            "wParam": 1,
-            "p1": 101,
-            "p2": 100,
-            "p3": 48,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 24
-          },
-          {
-            "ident": 10120,
-            "wParam": 0,
-            "p1": 257,
-            "p2": 6553701,
-            "p3": 6910,
-            "msg": "",
-            "late": false,
-            "delivery": 0,
-            "priority": 136
-          }
-        ],
-        "Sent": [
-          {
-            "ident": 17,
-            "recog": 6901,
-            "param": 101,
-            "tag": 100,
-            "series": 1,
-            "due_ms_rel": 0,
-            "tail": "48"
-          },
-          {
-            "ident": 638,
-            "recog": 6901,
-            "param": 101,
-            "tag": 100,
-            "series": 257,
-            "due_ms_rel": 0,
-            "tail": "Rjh]d?"
-          }
-        ]
-      },
-      {
-        "Who": "obs_out",
-        "Rm": [],
-        "Sent": []
-      },
-      {
-        "Who": "mon0",
-        "Rm": [
-          {
-            "ident": 8037,
-            "wParam": 0,
-            "p1": 97,
-            "p2": 6901,
-            "p3": 2,
-            "msg": "",
-            "late": true,
-            "delivery": 1001000,
-            "priority": 255
-          }
-        ],
-        "Sent": [],
-        "HpBefore": 100,
-        "HpAfter": 100,
-        "RunAwayMode": false,
-        "RunAwayTime": 0
-      },
-      {
-        "Who": "mon1",
-        "Rm": [
-          {
-            "ident": 8037,
-            "wParam": 0,
-            "p1": 97,
-            "p2": 6901,
-            "p3": 2,
-            "msg": "",
-            "late": true,
-            "delivery": 1001000,
-            "priority": 255
-          }
-        ],
-        "Sent": [],
-        "HpBefore": 100,
-        "HpAfter": 100,
-        "RunAwayMode": false,
-        "RunAwayTime": 0
-      }
-    ],
-    "Rng": [
-      1,
-      0,
-      3,
-      0,
-      1
-    ],
-    "TargetHp": 100,
-    "TargetHpBefore": 100,
-    "NotDue": [],
-    "CasterMp": 0
-  }
+      "TargetHp": 100,
+      "TargetHpBefore": 100,
+      "NotDue": [],
+      "CasterMp": 0
+    }
   ]
 }

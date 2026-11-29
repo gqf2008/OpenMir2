@@ -268,3 +268,44 @@ new ExtraCaseSpec { Label = "monster", Monsters = { MonsterSpec{ X=101, Y=100, R
 
 - `docs/issues/openmir2-b4-multivictim-strike-order.md`（同源的多受害者同刻次序产品差异）
 - `docs/issues/openmir2-magic-640-delay-sweep.md`（同一类"装置多 pass 伪影"的既有实例）
+
+## 阶段 0 落地记录（2026-11-29，openmir2-56，card/items-scope-triage 251cd192f 之后）
+
+**选型：`Sent` 补 `rm_priority`/`rm_delivery`（路径 A），不取 `StepDrainMs=1` 全量重出。**
+
+理由：
+1. B 方案（StepDrainMs=1）= 42 份金标全改写 + due 约定（施法批=0、±32ms 容差、pass 语义）整体重校
+   + 比较器全量回归——blast radius 失衡；A = 纯增量字段，旧判据零变化（`sent_fields` 固定表不含新键），
+   可逐 stem 滚动，回滚 = revert 装置。
+2. 阶段 2 的验收边界是 **tick**（flush 在 FRAMES 相位），1ms 级序对验收无增益；多 pass 排水本身
+   是对 oracle Run 循环的建模，StepDrainMs=1 反而抹掉 pass 语义。
+3. A 的 `rm_delivery` 取**绝对虚拟 ms**（与 `Rm[].delivery` 同语义）⇒ 帧级互检可做（自检牙落地）。
+
+**装置改动（MagicGolden/Program.cs + ClientSpellXYEntry.cs）**：
+- `RecordingNetChannel.Buffers` 5 元组 + `CurrentRmPrio`/`CurrentRmDelivery` 静态（OperatePublic
+  前置/后清零，与 CurrentDueMs 同法）；`ParseFrames` 条件落 `rm_priority`/`rm_delivery`
+  （未盖章帧——`Run()` 内、`DoSpell` 直调产生点——字段不落盘，登记）。
+- 盖章点：3 条排水路径（faithful/step/cover）+ OperateStruckPerStep + 怪物 post-loop + 失败面
+  （RM_MAGICFIREFAIL→137）共 7 处。
+- warrskill 面（`ClientSpellXYEntry::ParseFrames`）输出一字不变（本 stem 不在普查面）。
+
+**金标重出**：44 份 regen（39 直名 + 4 映射名 fireball-5/lightning-11×2/lightning-45 + clone46）；
+分类 = 值面零变化（剥新字段 deep-equal）+ 登记类现代化（uenhancer s 系旧 schema 补 recog/due、
+Rm.delivery 真墙钟→虚拟钟 1147994062→1001000、groupamyounsul 案例序随现装置）。
+`amyounsul-shape2`（4 例，无对应金标产物）与 warrskill×2 独立 CLI 登记不在本轮。
+
+**自检牙（rust 默认套件）**：`golden_sent_rm_stamps_cross_check_against_rm_ledger`——带章 Sent 帧
+与本收件人 `Rm` 互检（SM→RM 映射同 §3.2 普查；807 的 Rm 缺口按登记跳过）；≥40 文件、≥2000 章。
+变异：金标盖章 +1 ⇒ 红且精确点名（`137 ≠ Rm [(136,0)]`）⇒ 还原绿。
+
+**普查 v2（判定数，替换 §3 的"上界 136/127"）**：相邻对（双方盖章）2148 = 同批非递减 1843 +
+**同批真反转 154**（队列化后产品必须逐帧复现的 oracle 确定性序；如 31(p167)→656(p154)、
+638(p136)→53(p68)，均为链式入队的堆出队产物）+ 跨批 151（时间序排除）。脚本口径见
+设计稿 `openmir2-refmsg-queue-model-design-20261129.md`。
+
+**比较面验证**：盖章不进 `sent_fields`（固定表+条件 recog/due）⇒ 比较器不可见；受影响面
+（groupdeding due 新进比较、uenhancer s 系 recog/due 补齐、groupamyounsul 案例序）已全量
+重驱 + 6 比较器绿（mg12p0-deliver2：firewind 16 + groupamyounsul 11 + groupdeding 5 +
+uenhancer 8 + healing 12 + holyshield 5 = 57 标签）。groupdeding 驱动补 `due_ms_rel`
+（SfFrameDue 三元组，施法批 0/交付批 elapsed——装置面改动）。其余 stamp-only stems 的
+全量回归 = 验收全量门（234 驱动）。

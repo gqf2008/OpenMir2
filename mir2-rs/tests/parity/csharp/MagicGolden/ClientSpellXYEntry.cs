@@ -1031,11 +1031,13 @@ public static class ClientSpellXYEntry
     /// 缓冲 = 20B `ServerMessage` 头 + 载荷：`PackLength >= 0` ⇒ 12B `CommandMessage` + tail；
     /// `PackLength < 0` ⇒ `SendSocket(string)` 动作短包（记 `ident=0`）。
     /// </summary>
-    private static List<object> ParseFrames(List<(int GateIdx, byte[] Data, long Due)> buffers, int gateIdx)
+    private static List<object> ParseFrames(List<(int GateIdx, byte[] Data, long Due, int RmPrio, long RmDelivery)> buffers, int gateIdx)
     {
         var list = new List<object>();
         // `Due`（相对到期毫秒）本域不使用（warrskill golden 无 `due_ms_rel` 键，保持输出不变）。
-        foreach (var (g, data, _) in buffers)
+        // **MG-12 阶段 0**：元组随 `RecordingNetChannel` 扩为 5 元；warrskill 面不盖章也不落
+        // `rm_priority`/`rm_delivery` 新字段（输出一字不变，帧序普查不含本 stem）。
+        foreach (var (g, data, _, _, _) in buffers)
         {
             if (g != gateIdx) continue;
             int packLength = BitConverter.ToInt32(data, 16);
