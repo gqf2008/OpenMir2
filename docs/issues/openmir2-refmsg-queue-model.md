@@ -585,3 +585,35 @@ no-op"形状）⇒ 时序面在 golden 上不可观测，两机制在现有判�
 **S6 段开工口径**（每段同一验收模板）：族内全部生产站点切统一队列（enqueue_ready_frame_seg
 + 臂尾/步尾泵排）→ 族比较器绿 → 全量 236 驱动双路 0 红 → 两路台账 vs 上段快照逐字节
 比对（迁移面以外零差）→ 变异咬族内生产调用点 → 独立提交 + docs 记录 + 推双远端送审。
+
+## S6 段一落地记录（2026-11-30，openmir2-1e；b4/b5 struck 族）
+
+**范围按代码实况合并**：b4/b5 的 struck 发射是同一个四行块（单源 `drain_mag_struck_b2` +
+buf flush），段边界按实况合并为一段（原序列 b4/b5 分列拆无可拆）。
+
+**转换**：`drain_mag_struck_b2 → buf → flush` 双路化——队列路（缺省）= `plan_mag_struck_frames`
+（结算+抽序不变）→ `emit_struck_plan_slots(..., self_frames_via_queue=true)`（SEG_STRUCK、
+`(byte)ident`、同 `ref_msg_cache` 源）→ 同步泵排；DIRECT=1 buf 旧路逐字节保留。
+**`emit_struck_plan_slots` 升生产**（返回就绪帧收件人首见序；S4 槽位机两调用点传
+`self_frames_via_queue=false` 保 [53,31] 金标批序）。
+
+**段内抓出的共存面缺陷**（分层设防实证：sweep 盲区由单测咬出）：mabmabe（magic 50）的
+统一延迟项（DM2/LVEXP）与 b4 struck 广播**同收件人队列共存**——`pump_ready_frames` 会
+弹出到期 Params（debug 断言咬住）；轮换式泵还会扰动 F50 单测钉死的 caster 轮换相位。
+修 = 新增 `pump_ready_frames_stop_at_params`（只出到期就绪帧、遇 Params 即停、零轮换——
+延迟项交付归 `pump_delayed_params` 所有）；b4/b5 用它，槽位机/AoE/尾泵不适用（各自队列
+无共存面）。
+
+**段内抓出的快照污染**（流程缺陷）：S5 快照拷贝晚于 lib 套件运行 ⇒ default-gate 用例
+（trace off/Rng 0/sidecar=default-gate）覆盖了 firewind/energyrepulsor s1/s5/s13 六文件。
+修 = 快照一律"sweep 后、lib 前"重取；S6 参照以 S4 期快照（`s4-1e-identity/ledger-queue`）
+为基准（本段收官 diff 对它全零）。**重演记录**：直发 sweep 后误用被覆盖的队列账重拍快照
+（mabmabe 文件=直发变体）⇒ mabmabe 比较器红，队列 sweep 重跑后修复——队列 sweep 必须最
+后跑或直发用独立台账目录。
+
+**验收（vs S4 期参照 `s4-1e-identity/ledger-{queue,direct}`）**：236 驱动队列 0 红 +
+**队列台账 vs 参照 236 文件零字节差**；236 驱动直发 0 红 + **直发台账 vs 参照零字节差**；
+57 比较器全绿；lib world-bevy 954/0（含共存面泵新增）、game-svr 2666/0（F50 单测过=
+共存面语义钉死）；fmt rc=0、clippy -D warnings 无错、msgcodegen OK、prose 锚门 GREEN。
+**变异（b4 泵排摘除，生产调用点）⇒ fireball 比较器即红**（edge/hit 的 31/53 全缺 6 条差，
+驱动层粗断言不咬——比较器是本面唯一红点）；还原复绿。
