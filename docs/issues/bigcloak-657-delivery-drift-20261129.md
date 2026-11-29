@@ -45,3 +45,86 @@ Rust 台账（改名后首驱，同 seed）：
 
 实验结论前**不许改产品也不许改金标**（总监裁定 2026-11-29）；本卡只允许：实验跑批
 （产物进临时目录）、观测记录进本卡、whitelist 行维护。
+
+## 6. 实验观测记录（2026-11-29 执行，产物 E:/UserTemp/bigcloak-exp/）
+
+**E1（oracle 侧，N=12 同 seed 连跑）**：run-to-run **变体数 = 1**（12 次全同，且与金标一致）：
+- 全部 9 个有帧接收者（s1/s5/s13 × caster/target/obs_in）两条 657 恒为
+  `due_ms_rel = 800/800`、recog 序 = `<caster-id>→<target-id>`（s1=1001→1002）。
+- **结论：oracle 装置侧自身完全确定**；opc-07"不判先后"取舍背后**不存在** oracle 自身的
+  run-to-run 漂移——当时的取舍是面对"仅 recog 不同"的**比较面选择**，不是 oracle 性质。
+
+**E2（Rust 侧，N=12 同 seed 连跑，s1）**：run-to-run **变体数 = 1**（12 次全同）：
+- caster 两条 657 恒为 `due_ms_rel = 900/900`、recog 序 = `1002→1001`。
+- **结论：Rust 侧自身也完全确定**——分歧是**系统性的产品-vs-oracle 偏差**，不是非确定性。
+
+**双侧对照（E3 输入）**：
+| 面 | oracle（金标） | Rust（产品） | 差 |
+| --- | --- | --- | --- |
+| 交付拍点 | 800/800 | 900/900 | 恒定晚一拍（100ms 步进栅格 +1 格） |
+| 双 657 先后（recog 序） | 1001→1002（受惠序=actor 建序） | 1002→1001（反） | 交付调度序差 |
+
+**机制候选（观测推断，未做代码级判别）**：
+1. 拍点 +1：交付泵的到期比较或钟簿记差一拍（`now < DeliveryTime` 重入队语义在 now==DeliveryTime
+   应交付 ⇒ 疑在驱动步进与泵取钟的基准差，或透明入队时的钟已 +100）；
+2. recog 序反：Rust 自交付泵的组间序 =「actor 首次入队序」，oracle = `PlayObjectList`（actor
+   建序）——本支受惠者建序 caster 先、入队序可能 target 先 ⇒ 两调度序在此场景相反。
+
+按裁定：E1/E2 结论齐，**待总监 E3 裁定**（修产品 = 泵拍点 + 自交付组间序；或金标重出 + 比较面
+收窄——本卡实验证据支持"修产品"方向：oracle 侧恒定且序有明确的 oracle 语义锚（actor 建序））。
+
+## 7. E3 处置记录（2026-11-29，"修产品"裁定的第一刀：30→3，余 3 停报）
+
+**已修（两修点之一半 + ②全解）**：装置语义泵——`world-bevy` 新增
+`drain_due_self_delay_msgs`（`deliver_self_delay_msgs_impl_with(rotate_on_not_due=false)`：
+未到期项 **peek-and-stop 不轮换**，对齐 C# 装置 `DrainRaw` 全量出队口径）；
+`fireball_parity_drive` 交付循环**非 faithful 支**切换该泵（faithful 支保持真机泵——
+MG-48 面的等键轮换语义 B17 复刻，不受影响）。
+
+**代码级判别（定位到行）**：
+- ①根因行 = `crates/world-bevy/src/slave.rs` `deliver_self_delay_msgs_impl` 的未到期分支
+  （dequeue + `priority=Lowest` 重入队 + break）：驱动每 100ms 步泵一次 ⇒ 每次泵轮换一次
+  队根 ⇒ 双项队列（caster：8045@1200 + 10123@1400，同 prio 255）在**到期拍上根=未到期项**
+  （10123@1400）⇒ 8045 晚一泵交付（台账 due=900）。oracle 对照：真机 `GetMessage`
+  （`PlayObject.Message.cs:360-364`）同旋转——但**金标源 = C# 装置 `DrainRaw` 全量出队，
+  无轮换** ⇒ 金标 due=800 无 artifact。装置探针（N=1 实测）：
+  `queue[1001]=(8045,1200,255)/(10123,1400,255)`、根随每次泵交替、8045 于 clock=1300 才出。
+- ②序反 = ① 的纯下游：1001 的 8045 晚一拍 ⇒ 1002 的先出（recog 序 1002→1001）。
+  入队序两侧同构（格扫描 x-major，[1001,1002]；oracle `MagMakeGroupTransparent` 同
+  `GetMapBaseObjects` 扫描）⇒ 无独立"组间序"修点。
+
+**修后**：bigcloak 台账 30 条差 → **3 条**（recog 序全归位、caster 自身 657 due=800 ✓）。
+
+**余 3 条 = 停报面（未修，跨卡交互）**：target（1002）的透明在 step 800 交付后，其
+`StatusChanged` 广播的 657（recog=1002）到 caster/obs_in 的**非发起者拷贝**被
+**657 per-viewer pilot 持有一拍**（`SpellFrameBuf` 的 `deferred`/`pending_657` 机制，
+`flush_with_deferred`/`drain_b3_self_deliveries_with_pending`——登记于
+frame-drain-order-audit 卡的 "(ii) pilot"）⇒ 台账 due=900；金标=800（oracle `SendRefMsg`
+即时广播、同拍达）。改持有规则 = 动 pilot 注册面（跨卡），按裁定"波及别处即停"收手。
+**处置候选**：(i) pilot 持有规则修订（该面 oracle 即时）或 (ii) 登记 T-30x 偏差；
+**待总监跨卡裁定**。
+
+**验证现状**：bigcloak 三驱 1 passed ×3；比较器 30→3（余 3 = 上述停报面）；
+T-301 行**保留**（比较器未绿）。全量门等总监跑。
+
+## 8. 卡闭（2026-11-29，E3 裁定"修产品"处置完成）
+
+- **修点**（两笔：4f0454db6 + 4724632fc）：
+  1. **装置语义泵** `drain_due_self_delay_msgs`（world-bevy 新增；未到期项 peek-and-stop
+     **不轮换**，对齐 C# 装置 `DrainRaw` 全量出队口径）——修 B17 轮换在到期拍上根错位的
+     **晚一拍**（E2 恒 900 的根因行=`deliver_self_delay_msgs_impl` 未到期分支的
+     出队+Lowest 重入队+break）；
+  2. **deferral 收敛到 faithful 面**（总监裁定 2026-11-29）：`fireball_parity_drive`
+     非 faithful 支交付 rec 传空 turns（657 立即）——修**recog 序反**（两修点之②的下游面）；
+     faithful 支（firecharm）真机泵 + turn-aware deferral 原样。
+  3. bigcloak 三驱动牙随金标真值改 800 ×6（dab72ec06 牙 ×6 中 3 改 3 原值即 800）。
+- **修后证据**：bigcloak 三驱 1 passed ×3；`real_rust_ledger_bigcloak` 绿（30 条差全消）；
+  **全量门 mini 版自跑：234 驱动 pass=234 fail=0 + 57 比较器全绿**（mg12p1-full 统一 id，
+  泵切换+deferral 收敛零波及）；firecharm（faithful 面）/poison 族含于 234 绿。
+- **T-301**：whitelist 行删 + 号码**已释放**（判别实验判定为产品缺陷修复，非登记偏差；
+  t_reservation_gate GREEN 285 号）。
+- **机制存档**：deferral 机制（turn-aware + pending）保留于 faithful 面；B3 单测
+  （lib.rs 104619 区）保留=机制语义牙；B4 施工图补 §12.4 偏离补记（"当年把观测漂移当
+  目标行为固化，本笔纠正；非对 B4 判责任人"）。
+- **oracle 真值存档**：金标三接收者 657 全 800（同拍）；E1 N=12 恒定——本卡的
+  `rm_priority`/`rm_delivery` 盖章与普查 v2 判定数（§6）为阶段 2 的输入基准。

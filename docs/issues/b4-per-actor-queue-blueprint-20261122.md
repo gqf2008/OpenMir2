@@ -269,3 +269,22 @@ pilot 目标是让 **Rust 对齐契约**；`1001` 的「Rust 900 vs oracle 800�
 
 - order（「本 tick 全部被 Run 的 actor 序」）契约**在本批未落地**——它在 `B3Rig` 单测上**非中性**：试验时 **4 条 `spell_p3b3_16_*` / `spell_p3b3_28_*`** 因**怪物 producer** 触发元断言 panic（`producer 不在 tick 序契约中：4`）。
 - 这正是 12.3.a「怪物序 OPEN」在单测上的体现：order 契约一旦强制，不在 4-actor 序里的怪物 producer 就 panic。故 **order 契约未落地，不得读成已成立**；其落地依赖先解决「怪物 tick 序」（12.3.a OPEN + `b4-expand-player-events`）。
+
+#### 12.4 偏离补记（2026-11-29，总监裁定 opc-66：**deferral 收敛到 faithful 面**）
+
+- **背景**：dab72ec06 把 657 per-viewer deferral 钉成**全局**行为（bigcloak 三驱动牙钉
+  900s），其提交信息自述"目标达成：caster (657,1002,800)→(657,1002,900)"——**当年把观测
+  漂移当目标行为固化**。E1 判别实验（2026-11-29，N=12 同 seed 连跑）证明 oracle 装置侧
+  自身完全确定（恒 800/800 + recog 1001→1002）：漂移是产品缺陷（B17 轮换在到期拍上根错位
+  + deferral 全局持有），不是 oracle 性质。
+- **总监裁定**：deferral 收敛到 faithful 面（MG-48 金标=延迟形态）；非 faithful 面的
+  deferral 撤销（行为对齐 oracle 的必然，**非对 B4 判责任人**——当年在册信息不足以判定
+  oracle 真值，判别实验落地后才可判）。
+- **落地**：`fireball_parity_drive` 交付循环按支选泵——非 faithful =
+  `drain_due_self_delay_msgs`（装置语义：未到期 peek-and-stop 不轮换，新增
+  world-bevy API）+ 交付 rec **空 turns**（657 立即，buf 自带"未设 turn ⇒ 立即"旧行为）；
+  faithful = 真机泵 `deliver_self_delay_msgs_turns` + turn-aware deferral 原样（MG-48 面）。
+  bigcloak 三驱动牙随金标改 800（牙随真值走）；B3 单测（104619 区）保留=deferral 机制
+  语义牙（机制在 faithful 面存活）。
+- **验证**：bigcloak 比较器绿（30 条差全消）；全量 234 驱动 + 57 比较器绿
+  （mg12p1-full，统一 id）；whitelist T-301 行删（号码已释放）。

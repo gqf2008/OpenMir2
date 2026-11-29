@@ -87590,7 +87590,19 @@ SendRefMsgRange=15
         while elapsed < wait_ms {
             rig.world.clock_ms += 100;
             elapsed += 100;
-            let outs = rig.world.deliver_self_delay_msgs();
+            // **MG-12 阶段 1（E3 裁定"修产品/装置"，2026-11-29）**：交付泵按支选语义——
+            // 非 faithful 支 = **装置语义泵** `drain_due_self_delay_msgs`（未到期项保持队根
+            // 不轮换；C# 装置排水走 DrainRaw 全量出队 ⇒ 金标无轮换 ⇒ 驱动必须同口径，
+            // 否则每步轮换在到期拍把队根轮换成未到期项、交付晚一拍——bigcloak 双 657 实测
+            // 800→900 的根因）；faithful 支保持真机泵 `deliver_self_delay_msgs`
+            // （MG-48 面的等键轮换语义，B17 复刻）。
+            let faithful =
+                golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
+            let outs = if faithful {
+                rig.world.deliver_self_delay_msgs()
+            } else {
+                rig.world.drain_due_self_delay_msgs()
+            };
             for s in std::mem::take(&mut rig.world.pending_mag_struck) {
                 struck_rm.push((s.target_id, s.power));
             }
@@ -89614,8 +89626,27 @@ SendRefMsgRange=15
                     deliver_frames.push((elapsed as i64, f));
                 }
             }
-            let turns = rig.world.deliver_self_delay_msgs_turns();
-            let outs = mir2_world_bevy::slave::flatten_self_delay_turns(turns.clone());
+            // **MG-12 阶段 1（E3 裁定"修产品/装置"，2026-11-29）**：交付泵按支选语义——
+            // 非 faithful 支 = **装置语义泵** `drain_due_self_delay_msgs_turns`（未到期项保持
+            // 队根不轮换；C# 装置排水走 DrainRaw 全量出队 ⇒ 金标无轮换 ⇒ 驱动必须同口径，
+            // 否则每步轮换在到期拍把队根轮换成未到期项、交付晚一拍——bigcloak 双 657 实测
+            // 800→900 的根因）；faithful 支保持真机泵（MG-48 面的等键轮换语义，B17 复刻）。
+            let faithful_step =
+                golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
+            let (turns, outs) = if faithful_step {
+                let t = rig.world.deliver_self_delay_msgs_turns();
+                let o = mir2_world_bevy::slave::flatten_self_delay_turns(t.clone());
+                (t, o)
+            } else {
+                // **MG-12 阶段 1（总监裁定 2026-11-29：deferral 收敛到 faithful 面）**：
+                // 非 faithful 支传**空 turns** ⇒ `drain_b3_with_pending` 走 flat 旧路径
+                // （buf 未设 turn ⇒ 657 立即，dab72ec06 自述旧行为）——657 per-viewer
+                // deferral 收敛到 faithful 面（MG-48 金标=延迟形态）；非 faithful 的金标
+                // 全为产生步形（657 形态普查：0/700/800/1000，无一份延迟形）⇒ 同拍交付
+                // 才是金标真值。装置泵 `drain_due_self_delay_msgs`（未到期不轮换）配套。
+                let o = rig.world.drain_due_self_delay_msgs();
+                (Vec::new(), o)
+            };
             // **玩家受击必须留给 `drain_b4_self_deliveries`**（`deliver_mag_struck` 做
             // 31 帧 + R(1000)/MSD 抽数）；**未结算的怪只记 RM**——C# 装置的
             // `RecordingMonster` 对非 `OperateStruck` 的支不 `Operate`，让它结算会多抽。
@@ -97371,35 +97402,37 @@ SendRefMsgRange=15
         };
         // recog 随 `base` 分段：caster=base+1、target=base+2（s1=1001/1002、s5=2001/2002、s13=3001/3002）。
         let (caster_recog, target_recog) = (i64::from(base) + 1, i64::from(base) + 2);
+        // **MG-12 阶段 1（总监裁定 2026-11-29：牙随金标真值）**：装置泵+deferral 收敛后
+        // 双 657 同拍交付（800/800）——与金标三接收者形态一致（E1 实证 oracle 恒定）。
         assert_eq!(
             due_of("caster", target_recog),
-            vec![900],
-            "[{stem}/{label}] pilot：caster 1002 必须 900"
+            vec![800],
+            "[{stem}/{label}] pilot：caster 1002 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("caster", caster_recog),
-            vec![900],
-            "[{stem}/{label}] pilot：caster 1001 保持 900"
+            vec![800],
+            "[{stem}/{label}] pilot：caster 1001 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("target", target_recog),
             vec![800],
-            "[{stem}/{label}] target 1002 保持 800"
+            "[{stem}/{label}] target 1002 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("target", caster_recog),
-            vec![900],
-            "[{stem}/{label}] target 1001 保持 900"
+            vec![800],
+            "[{stem}/{label}] target 1001 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("obs_in", target_recog),
             vec![800],
-            "[{stem}/{label}] obs_in 1002 保持 800"
+            "[{stem}/{label}] obs_in 1002 = 800（牙随金标）"
         );
         assert_eq!(
             due_of("obs_in", caster_recog),
-            vec![900],
-            "[{stem}/{label}] obs_in 1001 保持 900"
+            vec![800],
+            "[{stem}/{label}] obs_in 1001 = 800（牙随金标）"
         );
         // 8045：仅被施加者（caster、target）各 1 条；obs_in 0。
         assert_eq!(n("caster", "Rm", 8045), 1, "[{stem}/{label}] caster 8045");
