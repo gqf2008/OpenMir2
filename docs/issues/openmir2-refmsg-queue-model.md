@@ -433,6 +433,38 @@ vs 队列模型修正为分段泵排（保留跨周期时序结构）。**不许
 
 **裁定附注②归宿**：656 玩家受击链时序后置保留，S5 收尾与 magstruck-order 卡合流裁定。
 
+## 阶段 2 S4 落地记录（2026-11-29，openmir2-2e，tip 29f7b4150）＝MG-48 判别面
+
+**开工前机检发现**：MG-48 成功臂（monster/stone_time20）**驱动从未落地**（原注"受等键
+帧序缺口阻塞，未落驱动"）——S4 实际面 = 延迟并队模型迁移 + C# ExtraCases 落源 +
+金标重出 + 两支驱动落地。
+
+**模型（延迟项 Lowest 同队=与即时项共堆跨相位，rotate=true 真机泵）**：
+- `cast_mab_mabe_spell` 3 延迟入队点双路（DM×2@600 caster + RM_POISON STONE@650
+  target）；尾 640 按 magic_id==50 队列路并队（update/send 两支）；
+- `deliver_refmsg_delayed_turns(rotate)`：按首次入队序逐 actor 泵，到期 Params 分派
+  生产效果体（`deliver_delay_magic_impl`/`deliver_poison_impl`/640 直通）→ 既有
+  TickRecord→drain_b4 管线；`ready_residue` 取代 is_empty 断言（延迟驻留合法）；
+- **判别分析**：oracle 装置的 t=0 泵 ≡ 我们施法尾的同位泵（同堆、同插入序
+  [DM1,DM2,638,640]、同轮换语义）⇒ 堆历史逐拍对齐。
+
+**验收**：
+- 两支成功臂驱动**不放宽首跑 GREEN**（stone_time20 caster 31 落 due 700(15)/800(5)
+  ——轮换延迟交付=oracle 真值；monster OperateStruck 每步结算面）；
+- mabmabe 单测两支在队列路复现 oracle 堆轮换（末元素移根、泵停——机制级钉）；
+- lib 双路 2666/0（×3 稳定）；236 驱动全扫队列路 0 红 / DIRECT 236/236；
+- **变异（faithful 面轮换摘除）⇒ monster 臂 Sent 面红**（golden=6 帧 rust=2）——
+  等键轮换承重实证；还原后绿。
+- 比较器 56/57：余 4 红 = stone_time20/monster 两 label 的**比较器 Rm 组装缺件**
+  （oracle Rm 记完整队列观察面：8037/8044/双 8103/10052/11004——label 本批新落，
+  驱动 Rm 组装从未存在；帧/交付拍面绿，非产品/模型差异）。**照红即停报**：组装
+  补齐归本批收尾或另批，待裁定；不放宽比较器。
+- 金标重出（130bf2d35）：C# ExtraCases 落源 + `AllowDuplicateMonsterRm`（既有豁免
+  开关）；既有 3 case 值稳定、纯新增 1244 行。
+
+**MG-48 卡面处置**：帧面撤销条件已达成，但比较器 Rm 面待组装补齐 ⇒ 本节暂不删、
+两条不移已验，待复验后一并处置。
+
 ## 附带发现（2026-11-29，阶段 1 核验时暴露）：bigcloak 内容漂移（另卡建议）
 
 - **名字陷阱**：bigcloak 三驱动的测试名是 `big_cloak_parity_*`（唯一带内下划线的 stem），
