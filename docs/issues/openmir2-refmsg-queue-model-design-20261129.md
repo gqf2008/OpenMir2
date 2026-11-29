@@ -236,3 +236,25 @@ faithful 支（firecharm/MG-48 的 FaithfulPump 金标）的装置=**旋转真�
 `pump_due` 必须保留 rotate=true 形态（`deliver_self_delay_msgs_impl` 原样保留，S1 的双路
 开关同时覆盖泵语义选择）。MG-48 判别（S4）用的是 rotate=true + 即时项占位 ⇒ 与
 faithful 面的旋转语义同源，不冲突。
+
+### 6.4 S2 选组修正 + 代码级判别（2026-11-29 开工核实）
+
+**修正**：设计稿原选 showhp 面——**核实为无直发面**（其 1100/657 帧全走 SpellFrameBuf
+缓冲族：`b3_outcome_frames` 的 `push_open_health`/`push_charstatuschanged`）。
+真首组 = **`finish_spell_tail_with`（共享法术尾，lib.rs:18432）**：638 直发广播
+（`broadcast_ref_msg_with_self`，:18506）+ 即时 640 回退（`buf.push_socket`/
+`send_self_frame`，:18552 区）——服务**全部施法 stem**（金标覆盖最宽，宽面 12 stem
+的 638 面全部经过它）。
+
+**S2 写集（判别完成）**：
+- `SimState` 增 per-recipient 统一队列（复用 S1 `RecipientMsgQueue` 形态或
+  `self_delay_msgs` 扩容为全模型——S1 骨架接口已按此设计）；
+- `finish_spell_tail_with` 的 638 广播 + 即时 640：env 关（队列路）⇒ 入统一队列；
+  env 开（DIRECT 路）⇒ 原直发（恒等牙面）；
+- 同位置新 pump-drain（生产调用点）出帧 → SpellFrameBuf 原路径下发（帧字节恒等、
+  顺序=队列优先级序）；
+- 交互注意：`buf: Option<&mut SpellFrameBuf>` 参数与阶段 1 spell_buf 站点收口的
+  互斥/共存需在实现时逐调用点核（8/37 臂传 spell_buf、其余传 None）。
+- 恒等牙：DIRECT=1 与队列路双驱 ledger 逐字节同（首组面）。
+
+S2 实现（下一会话续）：本判别+写集已完备，接口/交互点已标注。
