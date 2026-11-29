@@ -483,3 +483,85 @@ B 类纪律：升满先报裁——本批只做配方授权的删节+移已验�
 
 **变异（生产调用点承重，红→还原→绿各验）**：见提交信息（M1 槽位泵轮换摘除、
 M2 DM 分派摘除、M3 毒分派摘除——全部咬生产函数）。
+
+## 阶段 2 S5 落地记录（2026-11-29，openmir2-1e；接 master c7745252f）
+
+### ① 无判据面/剩余直发族普查（设计稿 §1.3 要求"落地前以当时 head 重普查"）
+
+**普查口径**（HEAD c7745252f，符号清点、定义行与注释剔除）：
+- 广播族直发 `broadcast_ref_msg_with_self(_at)`：**28 处调用**（生产 26 + 牙 2）；
+- `send_self_frame`：**11 处**；`send_ref_msg_to_targets`：**3 处**（2 处在公共核心
+  `broadcast_ref_msg_opt` 内）；
+- 缓冲族 `SpellFrameBuf::new`：**48 处**（生产 30 + 牙/测试 18）；`push_actor` 19、
+  `push_broadcast_cached(_at)` 19。
+
+**分类**（关键结论：剩余面**绝大多数有判据面**——非 AoE/非 50 stem 的 golden 面在
+直发/buf 语义下已绿；"无判据面"集合很小且大多在设计稿 §1.3 已声明不在本卡强制面）：
+| 组 | 面 | 判据面 |
+| --- | --- | --- |
+| 已切统一队列 | 尾 638/640（S2）、AoE struck（S3）、mabmabe 三族+槽位机（S4）、**8/37/21 面本批（②，见下）** | 比较器 |
+| golden 绿的剩余直发/buf | 非 AoE/非 50 stem 的效果体面、b3/b4/b5 管线（31/53/656/657/1100/11004/642）、639 失败帧族（U-2 面）、`flush_hitter_name_colors`（656 hitter——golden 零案例承载，见 ④） | 比较器（直发/buf 语义下绿） |
+| 无判据面 | GM 命令 buf（`apply_pending_gm_m_commands`）、换装 changelight（52/752）、动作/骷髅下行（world_session 套件覆盖）、宠物回家 p22、client_conf 广播、`route_to_gate` 单发宽口径（§1.3：属出口卡范围） | 无 magic golden；部分有 lib/套件牙 |
+
+**转换策略结论**：buf 与统一队列是**同语义堆的两种承载**（同为 .NET 四叉堆复刻、同一
+`ref_msg_cache` 收件人源、(byte)ident 键）——单站转换在"同 tick 单源"前提下帧序恒等
+（②的三面实证：22 驱动 + 3 比较器绿 + 两路台账与 S4 快照逐字节同）。**逐族迁移**是
+可判别的（每族有比较器咬），但直发绿的 stem 迁移**无正确性增益**（golden 本就匹配
+直发序）——按族排期为 **S6 出口序列**（建议顺序：b4 struck 族 → b3 状态族 → 效果体
+639 族 → b5 穿透族；每族=S3 式独立段+比较器），不由本批一次性盲迁。无判据面集合
+按 §1.3 维持出口卡口径。
+
+### ② 阶段 1 spell_buf 站点删除：8/37/21 面切统一队列（本批代码）
+
+阶段 1 的 stopgap = `push_batch_buf`/`spell_buf`（8 firewind/37 energyrepulsor/21
+spacemove 的 per-recipient 缓冲，"17=24/9=156 同队、臂尾 flush"）。本批：**队列路
+（缺省）该三面全部入统一队列**（17 prio 24 SEG_CAST 含施法者滤除、21 的
+806(106)/638(136)、firewind 逐格 9(156) 按步坐标、共享尾 638 最后入队——堆形承重注
+全部原样保留），臂尾 `pump_ready_frames` 泵排（堆序=buf flush 同语义）；**新增
+`enqueue_batch_broadcast(_at)`**（buf 同源收件人 + `push_observe` 同口径照记）。
+**DIRECT=1 buf 旧路逐字节原样保留**（回滚面；21 的 806 回调是 `&World` 不可入队 ⇒
+队列路回调内只收帧、cast 返回后入队——106<136 无等键 tie，堆序不受插入序影响）。
+
+验收：firewind 16 + energyrepulsor 3 + spacemove 3 = **22 驱动绿 + 3 比较器绿**；
+DIRECT 面 22 驱动绿且台账与 S4 直发快照**逐字节同**。**全量终验**：236 驱动队列路
+0 红 + **队列台账 vs S4 快照（`E:/UserTemp/s4-1e-identity/ledger-queue`）零字节差** +
+**直发台账 vs S4 快照零字节差**（本批=发射机制替换，帧面恒等的硬证据）+ 57 比较器
+全绿 + lib world-bevy 954/0、game-svr 2666/0 + fmt/clippy -D warnings/msgcodegen/
+prose 锚门绿。**变异（生产调用点 `enqueue_batch_broadcast` 入队摘除）⇒ firewind
+驱动层即红**（"火球必有 SM_MAGICFIRE 帧"，638 全缺）；还原后 s1 复绿。快照
+`E:/UserTemp/s5-identity/ledger-queue-post`。
+
+### ③ faithful 复核（MG-48 面在统一队列世界的最终形态）
+
+金标 `faithful_pump=true` 共 **3 label**：`firecharm/monster(13)`、`mabmabe/stone_time20(50)`、
+`mabmabe/monster(50)`。最终形态核对：
+- **mabmabe 两支**：S4 起延迟三族全在统一队列 + 槽位机交付（S4-1e 三面绿）——统一队列
+  世界的 faithful 完整形态，比较器绿；
+- **firecharm**：仍走 `deliver_self_delay_msgs_turns()`（faithful 自延迟真机泵）+ 640 在
+  `self_delay_msgs`（尾函数 `unified_delay` 门 magic_id==50 限定）。比较器绿；
+  **登记**：firecharm 的 caster 队列在 oracle 是一条 MsgQueue（受击 600ms + 640 1000ms
+  共堆），现行"双队列分持"（受击在 pending_mag_struck、640 在 self_delay）靠 faithful
+  泵语义对齐 golden——如后续把它并进统一队列（S6 段候选），必须**整族**迁移（DM/受击/
+  640 同批），不许单 face 挪（会劈开 oracle 单队列的堆历史；16/28/29/49-54 的
+  657/1100 同理）。**判据：三支比较器绿 = 现行形态成立**，本批不改。
+
+### ④ 656 时序面与 magstruck-order（name-color）卡合流裁定材料
+
+**机制现状**：hitter 656（SetPkFlag→RefNameColor）在 rust 由 `deliver_mag_struck` 计算、
+`flush_hitter_name_colors` **主批后直发**（buf 会按 (byte)154 插到 31(167) 前，与 golden
+`[638, 31, 656]` 相反——故独立后置；两路同）。oracle 机制（C# 对拍钉死）：受击者自己
+队列里的自投递 `RM_STRUCK_MAG` 出队（self 分支）时 `SetPkFlag` → `RefNameColor()` →
+`SendRefMsg(8090)` ⇒ **8090(154) 入各玩家统一队列，各玩家自己的下一槽位泵出 656**。
+**观测性现状**：现行金标**零案例**承载该 656（成功臂全部命中"PvpFlag 已置 ⇒ SetPkFlag
+no-op"形状）⇒ 时序面在 golden 上不可观测，两机制在现有判据下不可判别。
+**合流裁定问题（请总监裁）**：(a) 维持现状（主批后直发，零改动零风险）；(b) 按统一队列
+世界迁正式形态：受害者槽内 self 分支结算时把 8090(154, SEG_STRUCK) 入各玩家队列——
+观测面不变（golden 零案例），但机制归一（S5 后 b4/b5 族迁移 S6 时免二次改）。(b) 需要
+先有**承载该面的 oracle ExtraCase**（金标重出授权）才可判别，建议与 S6 首段一起裁。
+本批不动代码，材料即本节。
+
+### 关联
+
+- 出口序列（S6 候选段）：b4 struck 族 / b3 状态族 / 效果体 639 族 / b5 穿透族 / firecharm
+  整族（faithful）——每族独立段+比较器，顺序与取舍归总监。
+- table_counts 部署漂移红（stditems 1012 vs 启动日志 1000）仍开放（S4 收尾登记）。
