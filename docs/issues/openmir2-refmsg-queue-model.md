@@ -323,6 +323,47 @@ uenhancer 8 + healing 12 + holyshield 5 = 57 标签）。groupdeding 驱动补 `
   `per_receiver_frame_seq_matches_golden`）全绿。
 - 阶段 2 落地时按 §6 表第 3 行删除本站点级收口（它将被宿主级队列取代）。
 
+## 阶段 2 S2 落地记录（2026-11-29，openmir2-2e，分支 tip 见 card/items-scope-triage）
+
+按 §6.4 判别落地首组（两笔提交：`fb4a22257` world-bevy 统一队列扩容 + `aa5b39af6`
+首组站点转换）。
+
+**实现要点**：
+- `refmsg_queue.rs`：`RefMsgItem` 双形态（`Params`=RM 参数面 S1 保留 / `ReadyFrame`=已构建
+  下行帧）+ `RefMsgQueues` 注册表（key=收件人 actor id；泵按调用方给定收件人序=targets
+  升序=直发序；排空后回收空队）。**priority 随项存储**——即时 640 的显式 `Lowest(255)`
+  不得被 `(byte)RM_MAGIC_LVEXP=139` 派生值回写（开发期首跑被
+  `ready_frames_emit_in_priority_order` 牙咬中后修正）。
+- `finish_spell_tail_with`：env 双路（缺省=队列路；`MIR2_REFMSG_DIRECT=1`=原直发逐字节）
+  ——638 广播入统一队列（收件人=同一 `ref_msg_cache::targets`）、即时 640 同门显式 255
+  入队、函数尾同位泵排（buf Some ⇒ `push_socket` 臂尾统一 flush；None ⇒ 新
+  `send_ready_frame_to_actor`，`send_ref_msg_to_targets` 投递段单收件人同语义含镜像记账）；
+  排空不变式 `debug_assert`。延迟 640（`Some` 支）不动，S4 并队。
+- 交互点核（20 调用点）：19 处 `Some(&mut buf)`（阶段 1 各臂局部 buf、臂尾 flush；含 13
+  火符臂 `spell_buf.as_mut()`）、1 处 `None`（35 windtebo）。
+
+**门禁与证据**：
+- world-bevy lib **951/0**（refmsg_queue 牙 6/6）；game-svr lib **2666/0**；
+  fmt/clippy（双 crate --all-targets -D warnings）/msgcodegen（604 常量）全清；锚门 GREEN。
+- **恒等牙**：234 驱动 × 双路（DIRECT=1 / 缺省队列路）各 **0 红**，台账逐字节
+  **0 diffs**（含 rng.tsv 全口径；仅 sidecar 含 run_id 例外）；**57 比较器绿**
+  （队列路台账 + run_id 空转防线过）。
+- **变异（队列 push 摘除）⇒ 161/234 驱动红**：spanning fireball/fire/fireboom/snowwind/
+  lightning×2/healing(11)/mabmabe×4/windtebo(3)/showhp(3)/cloak(6)/holyshield(5)/
+  group_amyounsul 系/bigcloak/dejiwonho 等约 40+ stem（确认"服务全部施法 stem"判别）；
+  台账面：77 写出其中 **16 内容差**（firecross×4、groupdeding×5、uenhancer×7），
+  157 缺写=驱动内断言先红；DIRECT=1 路不受变异影响（双路隔离）。
+  还原后复验：4 驱动 "1 passed"（核通过数，防 `--exact` 0 匹配假绿）+ 2 台账与队列路
+  快照逐字节 IDENTICAL。
+
+**教训（本会话再咬一次）**：`tests::fireball_parity_s1` 是**不存在的测试名**——`--exact`
+0 匹配 rc=0 假绿（fireball 驱动实为 `_miss/_edge/_hit`），首查变异 bite 必须用
+`--list` 出的真名并核 "1 passed" 行（同 [[exact-filter-needs-full-test-path]]）。
+
+S3 待办修正：宽面 12 stem 切统一队列时按 §1.3 普查口径以**当时 head** 重新定位直发/
+缓冲点（638 内联面含 `push_batch_buf` 块与 helper `:987` 形态——boSpellFire=false 的
+臂 638 不走共享尾）。
+
 ## 附带发现（2026-11-29，阶段 1 核验时暴露）：bigcloak 内容漂移（另卡建议）
 
 - **名字陷阱**：bigcloak 三驱动的测试名是 `big_cloak_parity_*`（唯一带内下划线的 stem），
