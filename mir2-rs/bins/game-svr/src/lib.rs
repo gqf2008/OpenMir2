@@ -87555,6 +87555,10 @@ SendRefMsgRange=15
         rig.cast(39, (101, 100), target);
         let n1 = trace_line_count(&trace);
         let (cast_frames, _raws) = rig.drain();
+        // **MG-12 阶段 0**：Sent 帧带 `due_ms_rel`（金标 regen 后 groupdeding 帧含 due；
+        // 施法批 = 0，交付批 = 步进 elapsed——与 uenhancer/fireball 台账同口径）。
+        let cast_frames: Vec<SfFrameDue> =
+            cast_frames.into_iter().map(|(s, b)| (s, b, 0i64)).collect();
         let mon_hp_after: Vec<u16> = monster_ids
             .iter()
             .map(|id| rig.world.entities.get(*id).unwrap().hp)
@@ -87580,7 +87584,7 @@ SendRefMsgRange=15
         // ---- 段②：按 due 时刻分步推进世界时钟并交付（不调 drain_b4：怪物 RM_MAGSTRUCK
         // 只记 RM、不 Operate；B3 只出 640 等自延迟帧）。----
         let wait_ms = golden_wait_ms(stem, label);
-        let mut deliver_frames: Vec<SfFrame> = Vec::new();
+        let mut deliver_frames: Vec<SfFrameDue> = Vec::new();
         let mut struck_rm: Vec<(i32, i32)> = Vec::new();
         let mut elapsed = 0u64;
         while elapsed < wait_ms {
@@ -87604,8 +87608,8 @@ SendRefMsgRange=15
                 &mut rig.ground_sessions,
                 &rig.gates,
             );
-            let (mut sf, _r2) = rig.drain();
-            deliver_frames.append(&mut sf);
+            let (sf, _r2) = rig.drain();
+            deliver_frames.extend(sf.into_iter().map(|(s, b)| (s, b, elapsed as i64)));
         }
         let n2 = trace_line_count(&trace);
         let cast_rng = trace_slice(&trace, n0, n1);
@@ -87694,7 +87698,7 @@ SendRefMsgRange=15
             receivers.push(serde_json::json!({
                 "Who": who,
                 "Rm": rm_by_who.get(who).cloned().unwrap_or_default(),
-                "Sent": fireball_sent(&all_frames, socket),
+                "Sent": fireball_sent_with_due(&all_frames, socket),
             }));
         }
         let cast_values: Vec<i64> = cast_rng.iter().map(|(_, r, _)| *r).collect();
@@ -88498,29 +88502,6 @@ SendRefMsgRange=15
                 }
             }
         }
-    }
-
-    /// 把某 socket 的帧按 `golden.Receivers[].Sent` 的形状序列化（`ident/param/tag/series/tail`）。
-    fn fireball_sent(frames: &[SfFrame], socket: i32) -> Vec<serde_json::Value> {
-        frames
-            .iter()
-            .filter(|(s, _)| *s == socket)
-            .map(|(_, body)| {
-                let cm = mir2_protocol::frame::CommandMessage::from_bytes(body)
-                    .unwrap_or_else(|| panic!("帧体长度不足 12 字节: {body:?}"));
-                serde_json::json!({
-                    // 头 4 字节 = `Recog`（受击者 ActorId 等）；新 golden 逐帧记录、旧件无该键。
-                    "recog": cm.recog,
-                    "ident": cm.ident,
-                    "param": cm.param,
-                    "tag": cm.tag,
-                    "series": cm.series,
-                    // C# 侧 `tail` 是 `SendSocket(msg, sSendStr)` 的字符串本身；Rust 帧体的尾段
-                    // 就是同一串 EDCode 字节（ASCII）⇒ 按 UTF-8 直读。
-                    "tail": String::from_utf8_lossy(&body[mir2_protocol::frame::CommandMessage::SIZE..]),
-                })
-            })
-            .collect()
     }
 
     /// SINSU 用帧序列化：**thin wrapper of** [`fireball_sent_with_due`]——`due` 由**调用点按批给定**。
@@ -97988,6 +97969,8 @@ SendRefMsgRange=15
 
     /// gate 通道上取到的一条下行：`(socket, 帧体 / `SendRaw` 短包字节)`。
     type SfFrame = (i32, Vec<u8>);
+    /// **MG-12 阶段 0**：带 `due_ms_rel` 的台账帧（groupdeding 金标 regen 后帧含 due）。
+    type SfFrameDue = (i32, Vec<u8>, i64);
 
     /// 帧体的 `Ident`（`body[4..6]`；与文件末既有用例同口径）。
     fn sf_ident(b: &[u8]) -> u16 {

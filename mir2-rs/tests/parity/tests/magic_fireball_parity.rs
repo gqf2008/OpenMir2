@@ -1568,6 +1568,124 @@ fn synth_rust(label: &str, rng: Value, deliver: Option<Value>) -> Value {
     serde_json::json!({ "magic_id": 33, "cases": [c] })
 }
 
+/// **MG-12 阶段 0（装置序基准化）**：金标自检——带 `rm_priority`/`rm_delivery` 盖章的 `Sent`
+/// 帧必须与本收件人 `Rm` 账本互检一致（SM→RM 产生映射 `M` 与卡 §3.2 普查同口径；UNMAPPED
+/// 的 SM（0/7/52/807）跳过）。这是"装置产帧序"的**事实层**基准：盖章是排水循环在
+/// `OperatePublic` 前置的实测值，不是推断。变异：盖章错位（如把 SM ident 当优先级）⇒ 红。
+#[test]
+fn golden_sent_rm_stamps_cross_check_against_rm_ledger() {
+    const M: &[(i64, i64)] = &[
+        (9, 8092),
+        (17, 10008),
+        (31, 8103),
+        (53, 10052),
+        (100, 11004),
+        (638, 10120),
+        (639, 10121),
+        (640, 10123),
+        (642, 10125),
+        (656, 8090),
+        (657, 10139),
+        (716, 10205),
+        (807, 8100),
+        (1100, 10410),
+    ];
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parity/golden/magic");
+    let mut checked = 0usize;
+    let mut files = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("golden/magic 目录必须存在") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let file = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("?")
+            .to_string();
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("合法 JSON");
+        let Some(cases) = v.get("cases").and_then(Value::as_array) else {
+            continue;
+        };
+        files += 1;
+        for c in cases {
+            let label = c
+                .get("Label")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_string();
+            for r in c
+                .get("Receivers")
+                .and_then(Value::as_array)
+                .unwrap_or(&Vec::new())
+            {
+                let who = r
+                    .get("Who")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?")
+                    .to_string();
+                // Rm 索引：RM ident → [(priority, delivery)]
+                let mut rm_by_ident: std::collections::HashMap<i64, Vec<(i64, i64)>> =
+                    std::collections::HashMap::new();
+                for rm in r.get("Rm").and_then(Value::as_array).unwrap_or(&Vec::new()) {
+                    let ident = num(rm, "ident");
+                    rm_by_ident
+                        .entry(ident)
+                        .or_default()
+                        .push((num(rm, "priority"), num(rm, "delivery")));
+                }
+                for f in r
+                    .get("Sent")
+                    .and_then(Value::as_array)
+                    .unwrap_or(&Vec::new())
+                {
+                    let sm = num(f, "ident");
+                    if sm == 807 {
+                        // 登记缺口（卡 §3.2）：`SM_SPACEMOVE_SHOW2(807)` 的产生
+                        // `RM_SPACEMOVE_SHOW(8100)` 不入 `Rm` 账本 ⇒ 互检不可做（盖章计数仍计）。
+                        if f.get("rm_priority").is_some() {
+                            checked += 1;
+                        }
+                        continue;
+                    }
+                    let Some((_, rm_id)) = M.iter().find(|(sm_key, _)| *sm_key == sm) else {
+                        continue; // UNMAPPED SM（0/7/52）：跳过（登记面）
+                    };
+                    let Some(prio) = f.get("rm_priority").and_then(Value::as_i64) else {
+                        continue; // 未盖章帧（Run 内/DoSpell 直调产生点）：跳过（登记面）
+                    };
+                    checked += 1;
+                    let Some(cands) = rm_by_ident.get(rm_id) else {
+                        panic!(
+                            "[{file}/{label}/{who}] Sent 帧 {sm} 盖章 rm_priority={prio}，但收件人 Rm 无产生 RM {rm_id} 的记录"
+                        );
+                    };
+                    assert!(
+                        cands.iter().any(|(p, _)| *p == prio),
+                        "[{file}/{label}/{who}] Sent 帧 {sm} 盖章 rm_priority={prio} ≠ Rm 记录 {cands:?}"
+                    );
+                    if let Some(d) = f.get("rm_delivery").and_then(Value::as_i64) {
+                        assert!(
+                            cands.iter().any(|(p, dd)| *p == prio && *dd == d),
+                            "[{file}/{label}/{who}] Sent 帧 {sm} 盖章 rm_delivery={d} ≠ Rm 记录 {cands:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        files >= 40,
+        "普查面缩水：只扫到 {files} 份 golden（应 ≥40）"
+    );
+    assert!(
+        checked >= 2000,
+        "盖章帧数异常（{checked}）——装置盖章面缩水或 golden 未重出"
+    );
+}
+
 /// **牙⑦b：多伤害事件（31 的 `param` 批量刷成最终 HP）下总量恒等式仍有牙**。
 /// 两支 31：(HP_after=80, damage=15) 与 (HP_after=80, damage=5)，`target_hp=100` 绿；
 /// `target_hp=80`（施法后值当输入）必须红并点名。

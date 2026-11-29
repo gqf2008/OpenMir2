@@ -1329,8 +1329,12 @@ public static class Program
                             ident = m.wIdent, wParam = m.wParam, p1 = m.nParam1, p2 = m.nParam2, p3 = m.nParam3,
                             msg = m.Buff ?? "", late = m.LateDelivery, delivery = m.DeliveryTime, priority = prio,
                         });
+                        RecordingNetChannel.CurrentRmPrio = prio;
+                        RecordingNetChannel.CurrentRmDelivery = m.LateDelivery ? m.DeliveryTime : -1;
                         RecordingNetChannel.CurrentDueMs = m.LateDelivery ? Math.Max(0, m.DeliveryTime - castTick) : stepMs;
                         obj.OperatePublic(m);
+                        RecordingNetChannel.CurrentRmPrio = -1;
+                        RecordingNetChannel.CurrentRmDelivery = -1;
                         RecordingNetChannel.CurrentDueMs = 0;
                         operatedAny[0] = true;
                     }
@@ -1473,17 +1477,17 @@ public static class Program
 /// * `PackLength >= 0` ⇒ 载荷 = 12B `CommandMessage` + `tail`（GB2312 文本，EDCode 字符在 ASCII 区）；
 /// * `PackLength < 0` ⇒ `SendSocket(string)` 动作短包，载荷就是该字符串（记 `ident=0` 便于显形）。
 /// </summary>
-private static List<object> ParseFrames(List<(int GateIdx, byte[] Data, long Due)> buffers, int gateIdx)
+private static List<object> ParseFrames(List<(int GateIdx, byte[] Data, long Due, int RmPrio, long RmDelivery)> buffers, int gateIdx)
 {
     var list = new List<object>();
-    foreach (var (g, data, due) in buffers)
+    foreach (var (g, data, due, rmPrio, rmDelivery) in buffers)
     {
         if (g != gateIdx) continue;
         int packLength = BitConverter.ToInt32(data, 16);
         if (packLength < 0)
         {
             string action = Encoding.GetEncoding("GB2312").GetString(data, ServerMessage.PacketSize, data.Length - ServerMessage.PacketSize);
-            list.Add(new { ident = 0, recog = 0, param = 0, tag = 0, series = 0, due_ms_rel = due, tail = action });
+            list.Add(FrameNode(due, rmPrio, rmDelivery, 0, 0, 0, 0, 0, action));
             continue;
         }
         int off = ServerMessage.PacketSize;
@@ -1496,9 +1500,38 @@ private static List<object> ParseFrames(List<(int GateIdx, byte[] Data, long Due
         string tail = data.Length > off + 12
             ? Encoding.GetEncoding("GB2312").GetString(data, off + 12, data.Length - off - 12)
             : "";
-        list.Add(new { ident, recog, param, tag, series, due_ms_rel = due, tail });
+        list.Add(FrameNode(due, rmPrio, rmDelivery, ident, recog, param, tag, series, tail));
     }
     return list;
+}
+
+/// <summary>
+/// **MG-12 阶段 0（装置序基准化，2026-11-29）**：Sent 帧节点构造。`rm_priority`/`rm_delivery`
+/// 只有在**排水循环盖章**（产生 RM 已知）时落盘；`rm_delivery` 为**绝对虚拟 ms**（与
+/// `Rm[].delivery` 同语义 ⇒ 帧级互检可做）；条件落盘 ⇒ 未盖章帧与旧 golden 字节零差。
+/// </summary>
+private static object FrameNode(long due, int rmPrio, long rmDelivery,
+    int ident, int recog, int param, int tag, int series, string tail)
+{
+    var o = new System.Text.Json.Nodes.JsonObject
+    {
+        ["ident"] = ident,
+        ["recog"] = recog,
+        ["param"] = param,
+        ["tag"] = tag,
+        ["series"] = series,
+        ["due_ms_rel"] = due,
+        ["tail"] = tail,
+    };
+    if (rmPrio >= 0)
+    {
+        o["rm_priority"] = rmPrio;
+    }
+    if (rmDelivery >= 0)
+    {
+        o["rm_delivery"] = rmDelivery;
+    }
+    return o;
 }
 
 /// <summary>
@@ -1506,10 +1539,10 @@ private static List<object> ParseFrames(List<(int GateIdx, byte[] Data, long Due
 /// [ParseFrames] 保持匿名类型输出一字不变（既有 golden 重新生成时字段顺序/名字零漂移）。
 /// </summary>
 private static List<(ushort ident, int recog, ushort param, ushort tag, ushort series, long due, string tail)> DecodeFramesForGate(
-    List<(int GateIdx, byte[] Data, long Due)> buffers, int gateIdx)
+    List<(int GateIdx, byte[] Data, long Due, int RmPrio, long RmDelivery)> buffers, int gateIdx)
 {
     var list = new List<(ushort, int, ushort, ushort, ushort, long, string)>();
-    foreach (var (g, data, due) in buffers)
+    foreach (var (g, data, due, _, _) in buffers)
     {
         if (g != gateIdx) continue;
         int packLength = BitConverter.ToInt32(data, 16);
@@ -4218,7 +4251,11 @@ private static FireballResult RunMagicCase(
             // `DoSpell false ⇒ SendRefMsg(RM_MAGICFIREFAIL)` ⇒ 收件人 `SM_MAGICFIRE_FAIL(639)`。
             // 装置直调 `MagicManager.DoSpell`（不经过 caller wrapper）⇒ 该分支在此补；
             // 既有金标零 `SpellReturn=false` 例 ⇒ 仅 U-2 支携带。
+            RecordingNetChannel.CurrentRmPrio = (int)OpenMir2.Messages.RM_MAGICFIREFAIL & 0xFF;
+            RecordingNetChannel.CurrentRmDelivery = -1;
             caster.SendRefMsg(OpenMir2.Messages.RM_MAGICFIREFAIL, 0, 0, 0, 0, "");
+            RecordingNetChannel.CurrentRmPrio = -1;
+            RecordingNetChannel.CurrentRmDelivery = -1;
         }
         // **MG-36 ①（2026-11-26）**：地图事件 tick——只走 `EventProcessor` **子类**的 `ExecuteOnce`
         // （= 生产 `ExecuteInternal`），**不启动** `TimerScheduledService` 的后台循环：
@@ -4304,8 +4341,12 @@ private static FireballResult RunMagicCase(
                                 ident = m.wIdent, wParam = m.wParam, p1 = m.nParam1, p2 = m.nParam2, p3 = m.nParam3,
                                 msg = m.Buff ?? "", late = m.LateDelivery, delivery = m.DeliveryTime, priority = prio,
                             });
+                            RecordingNetChannel.CurrentRmPrio = prio;
+                            RecordingNetChannel.CurrentRmDelivery = m.LateDelivery ? m.DeliveryTime : -1;
                             RecordingNetChannel.CurrentDueMs = m.LateDelivery ? Math.Max(0, m.DeliveryTime - castTick) : stepMs;
                             obj.OperatePublic(m);
+                            RecordingNetChannel.CurrentRmPrio = -1;
+                            RecordingNetChannel.CurrentRmDelivery = -1;
                             RecordingNetChannel.CurrentDueMs = 0;
                             operatedAny[0] = true;
                         }
@@ -4335,9 +4376,13 @@ private static FireballResult RunMagicCase(
                             // 延迟消息 = 其到期时刻；**非延迟消息 = 当前步进时刻**（它在本次
                             // Operate 里被处理，客户端可见时刻就是这一步），与 Rust 台账的
                             // `due_ms_rel = elapsed` 同口径。
+                            RecordingNetChannel.CurrentRmPrio = prio;
+                            RecordingNetChannel.CurrentRmDelivery = m.LateDelivery ? m.DeliveryTime : -1;
                             RecordingNetChannel.CurrentDueMs =
                                 m.LateDelivery ? Math.Max(0, m.DeliveryTime - castTick) : stepMs;
                             obj.OperatePublic(m);
+                            RecordingNetChannel.CurrentRmPrio = -1;
+                            RecordingNetChannel.CurrentRmDelivery = -1;
                             RecordingNetChannel.CurrentDueMs = 0;
                             operatedAny[0] = true;
                         }
@@ -4395,9 +4440,13 @@ private static FireballResult RunMagicCase(
                         foreach (var (m, prio) in raw)
                         {
                             mlist.Add((m, prio));
+                            RecordingNetChannel.CurrentRmPrio = prio;
+                            RecordingNetChannel.CurrentRmDelivery = m.LateDelivery ? m.DeliveryTime : -1;
                             RecordingNetChannel.CurrentDueMs =
                                 m.LateDelivery ? Math.Max(0, m.DeliveryTime - castTick) : stepMs;
                             monsters[mi].OperatePublic(m);
+                            RecordingNetChannel.CurrentRmPrio = -1;
+                            RecordingNetChannel.CurrentRmDelivery = -1;
                             RecordingNetChannel.CurrentDueMs = 0;
                         }
                     }
@@ -4464,7 +4513,11 @@ private static FireballResult RunMagicCase(
                         foreach (var (m, prio) in raw)
                         {
                             mlist.Add((m, prio));
+                            RecordingNetChannel.CurrentRmPrio = prio;
+                            RecordingNetChannel.CurrentRmDelivery = m.LateDelivery ? m.DeliveryTime : -1;
                             monsters[mi].OperatePublic(m);
+                            RecordingNetChannel.CurrentRmPrio = -1;
+                            RecordingNetChannel.CurrentRmDelivery = -1;
                         }
                     }
                     monOperated[mi] = mlist;
@@ -4519,9 +4572,13 @@ private static FireballResult RunMagicCase(
                     {
                         if (!m.Msg.LateDelivery || m.Msg.DeliveryTime <= now)
                         {
+                            RecordingNetChannel.CurrentRmPrio = m.Prio;
+                            RecordingNetChannel.CurrentRmDelivery = m.Msg.LateDelivery ? m.Msg.DeliveryTime : -1;
                             RecordingNetChannel.CurrentDueMs =
                                 m.Msg.LateDelivery ? Math.Max(0, m.Msg.DeliveryTime - castTick) : 0;
                             obj.OperatePublic(m.Msg);
+                            RecordingNetChannel.CurrentRmPrio = -1;
+                            RecordingNetChannel.CurrentRmDelivery = -1;
                             RecordingNetChannel.CurrentDueMs = 0;
                         }
                         else pending.Add(new { who, ident = m.Msg.wIdent, delivery = m.Msg.DeliveryTime, now });
@@ -5634,7 +5691,7 @@ private static FireballResult RunMagicCase(
 /// </summary>
 public sealed class RecordingNetChannel : M2Server.Net.INetChannel
 {
-    public List<(int GateIdx, byte[] Data, long Due)> Buffers { get; } = new();
+    public List<(int GateIdx, byte[] Data, long Due, int RmPrio, long RmDelivery)> Buffers { get; } = new();
 
     /// <summary>
     /// 当前正在处理的消息的**相对到期时刻**（ms，相对施法时刻；立即发送 = 0）。
@@ -5643,9 +5700,21 @@ public sealed class RecordingNetChannel : M2Server.Net.INetChannel
     /// </summary>
     public static long CurrentDueMs;
 
-    public void AddGateBuffer(int gateIdx, byte[] senData) => Buffers.Add((gateIdx, senData, CurrentDueMs));
+    /// <summary>
+    /// **MG-12 阶段 0（装置序基准化）**：当前正在处理的**产生该帧的 RM** 的优先级（`(byte)wIdent`）
+    /// 与其**绝对到期时刻**（虚拟钟 ms；立即消息 = -1 不记）。排水循环在 `OperatePublic` 前置、
+    /// 后清零（与 [`CurrentDueMs`] 同法）；帧捕获时随帧记录进 golden `Sent[].rm_priority` /
+    /// `Sent[].rm_delivery`（与 `Rm[].priority`/`Rm[].delivery` 同语义 ⇒ 可互检）。
+    /// 产生点不在排水循环的帧（`Run()` 内、`DoSpell` 直调等）保持 -1 ⇒ 字段不落盘（登记）。
+    /// </summary>
+    public static int CurrentRmPrio = -1;
+    public static long CurrentRmDelivery = -1;
 
-    public void AddGameGateQueue(int gateIdx, ServerMessage packet, byte[] data) => Buffers.Add((gateIdx, data, CurrentDueMs));
+    public void AddGateBuffer(int gateIdx, byte[] senData) =>
+        Buffers.Add((gateIdx, senData, CurrentDueMs, CurrentRmPrio, CurrentRmDelivery));
+
+    public void AddGameGateQueue(int gateIdx, ServerMessage packet, byte[] data) =>
+        Buffers.Add((gateIdx, data, CurrentDueMs, CurrentRmPrio, CurrentRmDelivery));
 
     public void CloseAllGate() { }
     public void CloseUser(int gateIdx, int nSocket) { }

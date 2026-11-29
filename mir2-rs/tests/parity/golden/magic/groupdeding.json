@@ -18,10 +18,14 @@
       "Fixture": {
         "magic_id": 39,
         "magic_name": "GroupDeDing",
+        "caster_name": null,
+        "slave_colors": null,
         "effect": 1,
         "effect_type": 1,
         "user_magic_level": 1,
         "caster_level": 30,
+        "caster_actor_id": 1001,
+        "target_actor_id": 1002,
         "caster_mc": 15,
         "caster_sc": 15,
         "rng_mode": "cover_drain",
@@ -31,6 +35,9 @@
         "target_hp": 100,
         "target_max_hp": 224,
         "anti_magic": 1,
+        "target_anti_poison": 0,
+        "amulet_shape": 5,
+        "amy_ounsul_point": 10,
         "derived": {
           "max_hp": 224,
           "max_mp": 81,
@@ -78,6 +85,11 @@
           140,
           100
         ],
+        "hit_speed": 0,
+        "red_msg_f_color": 255,
+        "red_msg_b_color": 56,
+        "you_poisoned": "\u4E2D\u6BD2\u4E86!!!",
+        "frame_order_scope": null,
         "sockets": [
           911,
           912,
@@ -86,6 +98,7 @@
         ],
         "monsters": [
           {
+            "name": null,
             "x": 101,
             "y": 101,
             "race": 50,
@@ -96,9 +109,18 @@
             "target_cret": 0,
             "speed_point": 0,
             "death": false,
-            "ac": 0
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           },
           {
+            "name": null,
             "x": 102,
             "y": 100,
             "race": 50,
@@ -109,7 +131,15 @@
             "target_cret": 0,
             "speed_point": 1,
             "death": false,
-            "ac": 0
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           }
         ],
         "caster_hit_point": 0,
@@ -188,45 +218,61 @@
               "p3": 3,
               "msg": "",
               "late": true,
-              "delivery": 1135179046,
+              "delivery": 1001000,
               "priority": 255
             }
           ],
           "Sent": [
             {
               "ident": 638,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Nghcd?"
+              "due_ms_rel": 0,
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 640,
+              "recog": 39,
               "param": 1,
               "tag": 3,
               "series": 0,
-              "tail": ""
+              "due_ms_rel": 1000,
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -292,38 +338,53 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Nghcd?"
+              "due_ms_rel": 0,
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -389,38 +450,53 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Nghcd?"
+              "due_ms_rel": 0,
+              "tail": "Nghcd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 1001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -468,10 +544,14 @@
       "Fixture": {
         "magic_id": 39,
         "magic_name": "GroupDeDing",
+        "caster_name": null,
+        "slave_colors": null,
         "effect": 1,
         "effect_type": 1,
         "user_magic_level": 1,
         "caster_level": 30,
+        "caster_actor_id": 2001,
+        "target_actor_id": 2002,
         "caster_mc": 15,
         "caster_sc": 15,
         "rng_mode": "cover_drain",
@@ -481,6 +561,9 @@
         "target_hp": 100,
         "target_max_hp": 224,
         "anti_magic": 1,
+        "target_anti_poison": 0,
+        "amulet_shape": 5,
+        "amy_ounsul_point": 10,
         "derived": {
           "max_hp": 224,
           "max_mp": 81,
@@ -528,6 +611,11 @@
           140,
           100
         ],
+        "hit_speed": 0,
+        "red_msg_f_color": 255,
+        "red_msg_b_color": 56,
+        "you_poisoned": "\u4E2D\u6BD2\u4E86!!!",
+        "frame_order_scope": null,
         "sockets": [
           911,
           912,
@@ -536,6 +624,7 @@
         ],
         "monsters": [
           {
+            "name": null,
             "x": 101,
             "y": 101,
             "race": 50,
@@ -546,9 +635,18 @@
             "target_cret": 0,
             "speed_point": 0,
             "death": false,
-            "ac": 0
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           },
           {
+            "name": null,
             "x": 102,
             "y": 100,
             "race": 50,
@@ -559,7 +657,15 @@
             "target_cret": 0,
             "speed_point": 0,
             "death": false,
-            "ac": 1285
+            "ac": 1285,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           }
         ],
         "caster_hit_point": 5,
@@ -638,7 +744,7 @@
               "p3": 2011,
               "msg": "",
               "late": true,
-              "delivery": 1135179621,
+              "delivery": 1000200,
               "priority": 255
             },
             {
@@ -649,7 +755,7 @@
               "p3": 2010,
               "msg": "",
               "late": true,
-              "delivery": 1135179621,
+              "delivery": 1000200,
               "priority": 255
             },
             {
@@ -660,45 +766,61 @@
               "p3": 1,
               "msg": "",
               "late": true,
-              "delivery": 1135180421,
+              "delivery": 1001000,
               "priority": 255
             }
           ],
           "Sent": [
             {
               "ident": 638,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Zghjd?"
+              "due_ms_rel": 0,
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 640,
+              "recog": 39,
               "param": 1,
               "tag": 1,
               "series": 0,
-              "tail": ""
+              "due_ms_rel": 1000,
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -764,38 +886,53 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Zghjd?"
+              "due_ms_rel": 0,
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -861,38 +998,53 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Zghjd?"
+              "due_ms_rel": 0,
+              "tail": "Zghjd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 2001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -969,10 +1121,14 @@
       "Fixture": {
         "magic_id": 39,
         "magic_name": "GroupDeDing",
+        "caster_name": null,
+        "slave_colors": null,
         "effect": 1,
         "effect_type": 1,
         "user_magic_level": 1,
         "caster_level": 30,
+        "caster_actor_id": 3001,
+        "target_actor_id": 3002,
         "caster_mc": 15,
         "caster_sc": 15,
         "rng_mode": "cover_drain",
@@ -982,6 +1138,9 @@
         "target_hp": 100,
         "target_max_hp": 224,
         "anti_magic": 1,
+        "target_anti_poison": 0,
+        "amulet_shape": 5,
+        "amy_ounsul_point": 10,
         "derived": {
           "max_hp": 224,
           "max_mp": 81,
@@ -1029,6 +1188,11 @@
           140,
           100
         ],
+        "hit_speed": 0,
+        "red_msg_f_color": 255,
+        "red_msg_b_color": 56,
+        "you_poisoned": "\u4E2D\u6BD2\u4E86!!!",
+        "frame_order_scope": null,
         "sockets": [
           911,
           912,
@@ -1037,6 +1201,7 @@
         ],
         "monsters": [
           {
+            "name": null,
             "x": 101,
             "y": 101,
             "race": 50,
@@ -1047,9 +1212,18 @@
             "target_cret": 0,
             "speed_point": 0,
             "death": false,
-            "ac": 0
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           },
           {
+            "name": null,
             "x": 102,
             "y": 100,
             "race": 50,
@@ -1060,7 +1234,15 @@
             "target_cret": 0,
             "speed_point": 10,
             "death": false,
-            "ac": 0
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           }
         ],
         "caster_hit_point": 5,
@@ -1139,7 +1321,7 @@
               "p3": 3010,
               "msg": "",
               "late": true,
-              "delivery": 1135180918,
+              "delivery": 1000200,
               "priority": 255
             },
             {
@@ -1150,45 +1332,61 @@
               "p3": 2,
               "msg": "",
               "late": true,
-              "delivery": 1135181718,
+              "delivery": 1001000,
               "priority": 255
             }
           ],
           "Sent": [
             {
               "ident": 638,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Bghad?"
+              "due_ms_rel": 0,
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 640,
+              "recog": 39,
               "param": 1,
               "tag": 2,
               "series": 0,
-              "tail": ""
+              "due_ms_rel": 1000,
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -1254,38 +1452,53 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Bghad?"
+              "due_ms_rel": 0,
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -1351,38 +1564,53 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Bghad?"
+              "due_ms_rel": 0,
+              "tail": "Bghad?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 102,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 3001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -1444,10 +1672,14 @@
       "Fixture": {
         "magic_id": 39,
         "magic_name": "GroupDeDing",
+        "caster_name": null,
+        "slave_colors": null,
         "effect": 1,
         "effect_type": 1,
         "user_magic_level": 1,
         "caster_level": 30,
+        "caster_actor_id": 4001,
+        "target_actor_id": 4002,
         "caster_mc": 15,
         "caster_sc": 15,
         "rng_mode": "cover_drain",
@@ -1457,6 +1689,9 @@
         "target_hp": 100,
         "target_max_hp": 224,
         "anti_magic": 1,
+        "target_anti_poison": 0,
+        "amulet_shape": 5,
+        "amy_ounsul_point": 10,
         "derived": {
           "max_hp": 224,
           "max_mp": 81,
@@ -1504,6 +1739,11 @@
           140,
           100
         ],
+        "hit_speed": 0,
+        "red_msg_f_color": 255,
+        "red_msg_b_color": 56,
+        "you_poisoned": "\u4E2D\u6BD2\u4E86!!!",
+        "frame_order_scope": null,
         "sockets": [
           911,
           912,
@@ -1512,6 +1752,7 @@
         ],
         "monsters": [
           {
+            "name": null,
             "x": 101,
             "y": 101,
             "race": 50,
@@ -1522,7 +1763,15 @@
             "target_cret": 0,
             "speed_point": 0,
             "death": true,
-            "ac": 0
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           }
         ],
         "caster_hit_point": 5,
@@ -1575,17 +1824,23 @@
           "Sent": [
             {
               "ident": 638,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "\u003Eghhd?"
+              "due_ms_rel": 0,
+              "tail": "\u003Eghhd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -1629,24 +1884,33 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "\u003Eghhd?"
+              "due_ms_rel": 0,
+              "tail": "\u003Eghhd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -1690,24 +1954,33 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "\u003Eghhd?"
+              "due_ms_rel": 0,
+              "tail": "\u003Eghhd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 4001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -1734,10 +2007,14 @@
       "Fixture": {
         "magic_id": 39,
         "magic_name": "GroupDeDing",
+        "caster_name": null,
+        "slave_colors": null,
         "effect": 1,
         "effect_type": 1,
         "user_magic_level": 1,
         "caster_level": 30,
+        "caster_actor_id": 5001,
+        "target_actor_id": 5002,
         "caster_mc": 15,
         "caster_sc": 15,
         "rng_mode": "cover_drain",
@@ -1747,6 +2024,9 @@
         "target_hp": 100,
         "target_max_hp": 224,
         "anti_magic": 1,
+        "target_anti_poison": 0,
+        "amulet_shape": 5,
+        "amy_ounsul_point": 10,
         "derived": {
           "max_hp": 224,
           "max_mp": 81,
@@ -1794,6 +2074,11 @@
           140,
           100
         ],
+        "hit_speed": 0,
+        "red_msg_f_color": 255,
+        "red_msg_b_color": 56,
+        "you_poisoned": "\u4E2D\u6BD2\u4E86!!!",
+        "frame_order_scope": null,
         "sockets": [
           911,
           912,
@@ -1802,6 +2087,7 @@
         ],
         "monsters": [
           {
+            "name": null,
             "x": 101,
             "y": 101,
             "race": 50,
@@ -1812,7 +2098,15 @@
             "target_cret": 0,
             "speed_point": 0,
             "death": false,
-            "ac": 0
+            "ac": 0,
+            "anti_magic": 0,
+            "no_tame": false,
+            "animal": false,
+            "mongen_active": -1,
+            "can_re_alive": false,
+            "walk_speed": -1,
+            "next_hit_time": -1,
+            "master_caster": false
           }
         ],
         "caster_hit_point": 5,
@@ -1880,7 +2174,7 @@
               "p3": 5010,
               "msg": "",
               "late": true,
-              "delivery": 1135183403,
+              "delivery": 1000200,
               "priority": 255
             },
             {
@@ -1891,38 +2185,51 @@
               "p3": 2,
               "msg": "",
               "late": true,
-              "delivery": 1135184203,
+              "delivery": 1001000,
               "priority": 255
             }
           ],
           "Sent": [
             {
               "ident": 638,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Fkhcd?"
+              "due_ms_rel": 0,
+              "tail": "Fkhcd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 5001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 640,
+              "recog": 39,
               "param": 1,
               "tag": 2,
               "series": 0,
-              "tail": ""
+              "due_ms_rel": 1000,
+              "tail": "",
+              "rm_priority": 255,
+              "rm_delivery": 1001000
             }
           ]
         },
@@ -1977,31 +2284,43 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Fkhcd?"
+              "due_ms_rel": 0,
+              "tail": "Fkhcd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 5001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
@@ -2056,31 +2375,43 @@
           "Sent": [
             {
               "ident": 17,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": "39"
+              "due_ms_rel": 0,
+              "tail": "39",
+              "rm_priority": 24
             },
             {
               "ident": 638,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 257,
-              "tail": "Fkhcd?"
+              "due_ms_rel": 0,
+              "tail": "Fkhcd?",
+              "rm_priority": 136
             },
             {
               "ident": 716,
+              "recog": 5001,
               "param": 101,
               "tag": 101,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             },
             {
               "ident": 716,
+              "recog": 5001,
               "param": 101,
               "tag": 100,
               "series": 1,
-              "tail": ""
+              "due_ms_rel": 0,
+              "tail": "",
+              "rm_priority": 221
             }
           ]
         },
