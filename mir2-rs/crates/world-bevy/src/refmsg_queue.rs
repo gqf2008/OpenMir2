@@ -9,6 +9,13 @@
 //! **判别意义**：即时项**占队列位**（堆历史）——MG-48 的"堆历史差一段"假设的判别条件；
 //! 154 个同批真反转（bigcloak 卡 §6 普查 v2）的根源就是 ident 优先级序。
 //!
+//! **判别与模型演进**：S3 判死点实验（2026-11-29）证死"平铺同批混排优先级序"面
+//! （fireboom target `[17,53,638,31,656]` ≠ golden `[17,638,53,31,656]`），裁定
+//! **分段泵排**（opc-66：金标不动）——入队带段标签（[`REFMSG_SEG_CAST`]/
+//! [`REFMSG_SEG_STRUCK`]），泵按**段间生产序 × 段内优先级**出队：oracle 的跨周期
+//! Run 排水（生产段结构）也是行为的一部分，"分段×段内优先级"是比原假设更强的
+//! oracle 对齐（假设升级，非证死收场）。
+//!
 //! **S2 接通（2026-11-29）**：首组站点 = game-svr `finish_spell_tail_with`（共享法术尾
 //! 638 广播 + 即时 640 回退）——队列路经 [`RefMsgQueues`] 入队、同位泵排出帧；
 //! env `MIR2_REFMSG_DIRECT=1` 走旧直发（恒等牙面）。延迟 RM（延迟 640 等）仍在
@@ -31,14 +38,29 @@ pub enum RefMsgItem {
     /// `rm_ident` = 产生该帧的 RM 消息号（诊断/牙面），`priority` = **实际入队堆键**
     /// （即时面 = `(byte)rm_ident`；即时 640 回退面 = `Lowest(255)`——显式优先级必须
     /// 随项存储，出队发射时不得回退成 `(byte)rm_ident` 派生值，否则 buf 堆序被改），
-    /// `deliver_at_ms` = 入队时刻（即时面恒到期）。
+    /// `deliver_at_ms` = 入队时刻（即时面恒到期），`segment` = **生产段标签**
+    /// （S3 裁定 2026-11-29：泵按段间生产序 × 段内优先级序出队——oracle 的跨周期
+    /// Run 排水结构是行为的一部分，见模块头）。
     ReadyFrame {
         rm_ident: u16,
         priority: u8,
         body: Vec<u8>,
         deliver_at_ms: i64,
+        segment: u8,
     },
 }
+
+/// **生产段标签**（S3 裁定 2026-11-29，"队列模型修正为分段泵排"）：泵按段间生产序
+/// 排空、段内按 `(byte)rm_ident` 优先级出队。段 = oracle 的处理相位（生产段结构
+/// 也是 oracle 行为的一部分——比原"平铺同批混排"假设更强的对齐）。
+///
+/// - [`REFMSG_SEG_CAST`]：施法主段（效果体 + 共享尾 638 + gauge 1103）；
+/// - [`REFMSG_SEG_STRUCK`]：`RM_MAGSTRUCK` 交付段（53/31/怪 656——oracle 的 `Operate`
+///   在**后续趟**处理，晚于尾段）。
+///
+/// S4（MG-48 判别）并延迟 RM 时按交付相位继续扩段号。
+pub const REFMSG_SEG_CAST: u8 = 0;
+pub const REFMSG_SEG_STRUCK: u8 = 1;
 
 impl RefMsgItem {
     /// 到点时刻（泵的到期判据，oracle `DeliveryTime`）。
@@ -65,6 +87,15 @@ impl RefMsgItem {
         match self {
             RefMsgItem::Params(m) => m.ident,
             RefMsgItem::ReadyFrame { rm_ident, .. } => *rm_ident,
+        }
+    }
+
+    /// 生产段标签（S3 分段泵排：段间生产序 = 主序；`Params` 延迟面 S4 并队时定）。
+    #[must_use]
+    pub fn segment(&self) -> u8 {
+        match self {
+            RefMsgItem::Params(_) => REFMSG_SEG_CAST,
+            RefMsgItem::ReadyFrame { segment, .. } => *segment,
         }
     }
 }
@@ -124,13 +155,29 @@ impl RecipientMsgQueue {
     /// [`Self::enqueue_ready_frame`] 的**显式优先级**版：即时 640 回退面用——
     /// oracle 该消息走 `SendSelfDelayMsg`（`Lowest = 255`，见 game-svr
     /// `finish_spell_tail_with` 的既有 buf 注释），不是 `(byte)RM_MAGIC_LVEXP = 139`。
+    /// 段 = [`REFMSG_SEG_CAST`]（施法主段；S2 首组面全部在此段）。
     pub fn enqueue_ready_frame_as(&mut self, rm_ident: u16, priority: u8, body: Vec<u8>, now: i64) {
+        self.enqueue_ready_frame_seg(rm_ident, priority, body, now, REFMSG_SEG_CAST);
+    }
+
+    /// [`Self::enqueue_ready_frame_as`] 的**显式段**版（S3 分段泵排）：AoE 臂的
+    /// struck 面（53/31/怪 656）用 [`REFMSG_SEG_STRUCK`]——oracle 的 `Operate`
+    /// 在后续趟处理，晚于尾段（金标两段时序的队列模型表达）。
+    pub fn enqueue_ready_frame_seg(
+        &mut self,
+        rm_ident: u16,
+        priority: u8,
+        body: Vec<u8>,
+        now: i64,
+        segment: u8,
+    ) {
         self.q.enqueue(
             RefMsgItem::ReadyFrame {
                 rm_ident,
                 priority,
                 body,
                 deliver_at_ms: now,
+                segment,
             },
             priority,
         );
@@ -225,15 +272,35 @@ impl RefMsgQueues {
         body: Vec<u8>,
         now: i64,
     ) {
+        self.enqueue_ready_frame_seg(actor_id, rm_ident, priority, body, now, REFMSG_SEG_CAST);
+    }
+
+    /// [`Self::enqueue_ready_frame_as`] 的显式段版（S3 分段泵排；struck 面 = [`REFMSG_SEG_STRUCK`]）。
+    pub fn enqueue_ready_frame_seg(
+        &mut self,
+        actor_id: i32,
+        rm_ident: u16,
+        priority: u8,
+        body: Vec<u8>,
+        now: i64,
+        segment: u8,
+    ) {
         self.queues
             .entry(actor_id)
             .or_insert_with(|| RecipientMsgQueue::new(actor_id))
-            .enqueue_ready_frame_as(rm_ident, priority, body, now);
+            .enqueue_ready_frame_seg(rm_ident, priority, body, now, segment);
     }
 
     /// **同位泵排**（S2 生产调用点 = game-svr `finish_spell_tail_with` 函数尾）：
     /// 按 `recipients` 给定序逐队 `pump_due`（真机泵语义 `rotate = true`；S2 全即时项
     /// 恒到期，轮换支不可达），收集就绪帧为 `(actor_id, priority, body)` 序列。
+    ///
+    /// **S3 分段泵排（裁定 2026-11-29）**：每收件人的出队序列按
+    /// **段间生产序 × 段内优先级** 重排——全量出队（堆序）后按 `segment` **稳定**排序
+    /// （稳定 ⇒ 同段同优先级的 tie 保堆序，.NET 四叉 tie 序不受扰动）。平铺混排面
+    /// （无段）已被判死点实验证死（fireboom target `[17,53,638,31,656]` ≠ golden
+    /// `[17,638,53,31,656]`）；分段模型 = 「先尾段后 struck 段」两段时序的队列表达
+    /// （归因变异实证复现 golden）。
     ///
     /// 排空后回收空队（不变式：首组面每次 finish 尾排空，队列不跨调用驻留——
     /// S4 并队后驻留语义由专用泵接管，本方法届时退役或改形）。
@@ -247,7 +314,10 @@ impl RefMsgQueues {
             let Some(q) = self.queues.get_mut(&actor) else {
                 continue;
             };
-            for item in q.pump_due(now, true) {
+            let mut items = q.pump_due(now, true);
+            // **段间生产序 × 段内堆序**：稳定排序保同 (segment, priority) 的四叉 tie 序。
+            items.sort_by_key(RefMsgItem::segment);
+            for item in items {
                 match item {
                     RefMsgItem::ReadyFrame { priority, body, .. } => {
                         out.push((actor, priority, body));
@@ -399,6 +469,49 @@ mod tests {
         assert!(!qs.is_empty(), "22 的队保持原样");
         let got2 = qs.pump_ready_frames(&[22], 0);
         assert_eq!(got2.len(), 1, "补列后照常出队");
+    }
+
+    /// **S3 分段泵排牙（判死面 → 分段模型）**：入队序 = AoE 臂代码序（struck 先于尾），
+    /// 平铺混排会出 53(68) 先 638(136)（已被判死：fireboom target
+    /// `[17,53,638,31,656]` ≠ golden）；分段模型按**段间生产序**（尾段→struck 段）
+    /// × 段内优先级（53(68)<656(154)<31(167)）出队 ⇒ 尾段 638 先、struck 段保优先级
+    /// ——金标两段时序的队列表达（归因变异实证复现 golden）。
+    #[test]
+    fn segmented_pump_emits_cast_before_struck() {
+        let mut qs = RefMsgQueues::new();
+        const RM_HEALTH: u16 = 10052; // (byte)68
+        const RM_NAMECOLOR: u16 = 8090; // (byte)154
+        const RM_STRUCKMAG: u16 = 8103; // (byte)167
+                                        // 入队序 = AoE 臂代码序（struck 面先于尾 638）。
+        qs.enqueue_ready_frame_seg(1001, RM_STRUCKMAG, 167, vec![3], 0, REFMSG_SEG_STRUCK);
+        qs.enqueue_ready_frame_seg(1001, RM_HEALTH, 68, vec![1], 0, REFMSG_SEG_STRUCK);
+        qs.enqueue_ready_frame_seg(1001, RM_NAMECOLOR, 154, vec![2], 0, REFMSG_SEG_STRUCK);
+        qs.enqueue_ready_frame_seg(1001, RM_MAGICFIRE, 136, vec![9], 0, REFMSG_SEG_CAST);
+        let got = qs.pump_ready_frames(&[1001], 0);
+        let bodies: Vec<u8> = got.iter().map(|(_, _, b)| b[0]).collect();
+        assert_eq!(
+            bodies,
+            vec![9, 1, 2, 3],
+            "段间生产序：尾段(638)先于 struck 段；段内 53(68)<656(154)<31(167)"
+        );
+    }
+
+    /// **段内 tie 保堆序牙**：同段同优先级的稳定排序不扰四叉 tie 序——3 条同键出队
+    /// `[1,3,2]`（四叉堆序，与 `msgqueue::ties_dequeue_in_four_ary_heap_order` 的
+    /// `[0,2,1]` 同族；**不是**插入序 [1,2,3]——首跑期望写错被本牙咬出）。
+    #[test]
+    fn segmented_stable_sort_preserves_heap_ties() {
+        let mut qs = RefMsgQueues::new();
+        qs.enqueue_ready_frame_seg(1001, RM_MAGICFIRE, 136, vec![1], 0, REFMSG_SEG_STRUCK);
+        qs.enqueue_ready_frame_seg(1001, RM_MAGICFIRE, 136, vec![2], 0, REFMSG_SEG_STRUCK);
+        qs.enqueue_ready_frame_seg(1001, RM_MAGICFIRE, 136, vec![3], 0, REFMSG_SEG_STRUCK);
+        let got = qs.pump_ready_frames(&[1001], 0);
+        let bodies: Vec<u8> = got.iter().map(|(_, _, b)| b[0]).collect();
+        assert_eq!(
+            bodies,
+            vec![1, 3, 2],
+            "同段同优先级 tie = 四叉堆序 [1,3,2]（稳定排序不扰堆布局）"
+        );
     }
 
     const RM_MAGIC_LVEXP_TEST: u16 = 10123; // (byte)139；即时回退面显式 255

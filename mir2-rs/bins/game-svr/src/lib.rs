@@ -18247,21 +18247,53 @@ mod spell_frame_buf_tests {
 ///   flush **之后**发出（卡 `openmir2-magstruck-order`；golden `[638, 31, 656]`）。
 ///
 /// `nDamage == 0` 的目标整段跳过（合同 §2.3(b)：无 53/31/656、不抽 `R(300)`）。
-fn drain_mag_struck_b2(
+/// **S3 乙转换（裁定 2026-11-29）的帧计划单源**：[`drain_mag_struck_b2`] 的逐受击者
+/// 帧产出抽出为**顺序保持**的操作序列（逻辑单源，防 buf 面/队列面漂移）。消费面两种：
+/// - buf 直冲（[`drain_mag_struck_b2`]，恒等牙面：B1 交付段 / b3 交付段 / rig）；
+/// - 统一队列入队（AoE 臂队列路：53/31/怪 656 **先于**尾 638 入队，尾泵=判死发射位）。
+///
+/// 收件人几何与帧体与原实现逐字节同构：`SelfFrame` = 受击者自己那条（原 `push_actor`，
+/// 在线门在计划内保持）；`Broadcast` = `SendRefMsg` 广播（原 `push_broadcast_cached`，
+/// include_self=true、同一 `ref_msg_cache` 源）。玩家受击 656（`hitter_name_color`）
+/// **不在计划内**——它是时序面（受击者下一队列周期），由调用方
+/// [`flush_hitter_name_colors`] 后置（裁定附注②：归宿归 S5/magstruck-order 合流）。
+struct StruckFramePlan {
+    ops: Vec<StruckFrameOp>,
+    hitter_name_colors: Vec<mir2_world_bevy::slave::NameColorDelivery>,
+}
+
+enum StruckFrameOp {
+    /// 受击者自己那条（原 `buf.push_actor`；53 的自帧）。
+    SelfFrame {
+        rm_ident: u16,
+        actor_id: i32,
+        body: Vec<u8>,
+    },
+    /// `SendRefMsg` 广播（原 `buf.push_broadcast_cached`；53 show_hp / 31 / 怪 656）。
+    Broadcast {
+        rm_ident: u16,
+        sender_id: i32,
+        body: Vec<u8>,
+    },
+}
+
+/// 计划产出（原 [`drain_mag_struck_b2`] 循环体逐行对应；帧序 = 循环序；
+/// 队键 = `(byte)rm_ident`，与原 `P_*` 常量同源）。
+fn plan_mag_struck_frames(
     world: &mut mir2_world_bevy::World,
     online: &OnlineRegistry,
     displays: &downlink::DisplayTable,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
-    buf: &mut SpellFrameBuf,
-) -> Vec<mir2_world_bevy::slave::NameColorDelivery> {
-    const P_HEALTH: u8 = (mir2_protocol::messages::RM_HEALTHSPELLCHANGED & 0xFF) as u8;
-    const P_CHANGENAME: u8 = (mir2_protocol::messages::RM_CHANGENAMECOLOR & 0xFF) as u8;
-    const P_STRUCKMAG: u8 = (mir2_protocol::messages::RM_STRUCK_MAG & 0xFF) as u8;
+) -> StruckFramePlan {
+    const RM_HEALTH: u16 = mir2_protocol::messages::RM_HEALTHSPELLCHANGED;
+    const RM_CHANGENAME: u16 = mir2_protocol::messages::RM_CHANGENAMECOLOR;
+    const RM_STRUCKMAG: u16 = mir2_protocol::messages::RM_STRUCK_MAG;
     // 玩家受击触发的 656 在 oracle 里由**受击者自己的下一个队列周期**产生
     // （`PlayObject.Message.cs:1562-1572` 是自投递的 `RM_STRUCK_MAG` 被出队时执行），
-    // 晚于同批 31 到达观察者。它**不能**进本批缓冲：`flush` 的 4 叉堆按 `(byte)ident`
-    // 出队，656(154) 会插到 31(167) 前面 ⇒ 与 golden `[638, 31, 656]` 相反。
-    // 故只做收集，由调用方在主批 flush 之后经 [`flush_hitter_name_colors`] 单独发出。
+    // 晚于同批 31 到达观察者。它**不能**进本批缓冲/队列：按 `(byte)ident` 出队时
+    // 656(154) 会插到 31(167) 前面 ⇒ 与 golden `[638, 31, 656]` 相反。
+    // 故只做收集，由调用方在主批 flush/泵排之后经 [`flush_hitter_name_colors`] 单独发出。
+    let mut ops = Vec::new();
     let mut hitter_name_colors = Vec::new();
     for o in world.deliver_mag_struck() {
         if o.damage <= 0 {
@@ -18281,11 +18313,19 @@ fn drain_mag_struck_b2(
                 }
                 let body =
                     smframe::sm_healthspellchanged_frame(o.target_id, o.hp_after, mp, max_hp);
-                buf.push_actor(online, o.target_id, P_HEALTH, body.clone());
+                ops.push(StruckFrameOp::SelfFrame {
+                    rm_ident: RM_HEALTH,
+                    actor_id: o.target_id,
+                    body: body.clone(),
+                });
                 if show_hp {
                     // **T-287 残余 #1（7a）**：`HealthSpellChanged()` 的 ShowHp `SendRefMsg(53)`
                     // 是本次受击链的**第一次** SendRefMsg ⇒ 首扫（含 Δ=±12 闭区间）。
-                    buf.push_broadcast_cached(world, online, o.target_id, true, P_HEALTH, &body);
+                    ops.push(StruckFrameOp::Broadcast {
+                        rm_ident: RM_HEALTH,
+                        sender_id: o.target_id,
+                        body,
+                    });
                 }
             }
         } else if o.show_hp {
@@ -18301,7 +18341,11 @@ fn drain_mag_struck_b2(
             let body =
                 smframe::sm_healthspellchanged_frame(o.target_id, o.hp_after, o.mp_after, o.max_hp);
             // **T-287 残余 #1（7a）**：怪 ShowHp 支的 `SendRefMsg(53)`（无 race 门），同上首扫。
-            buf.push_broadcast_cached(world, online, o.target_id, true, P_HEALTH, &body);
+            ops.push(StruckFrameOp::Broadcast {
+                rm_ident: RM_HEALTH,
+                sender_id: o.target_id,
+                body,
+            });
         }
         let Some(d) = displays.get(o.target_id) else {
             // 无展示表 ⇒ 造不出 `SM_STRUCK` 的 `Feature/Status`（保守跳过；怪物生产路径已登记）。
@@ -18320,7 +18364,11 @@ fn drain_mag_struck_b2(
         );
         // **T-287 残余 #1（7a）**：`SendRefMsg(RM_STRUCK_MAG)`（`BaseObject.Base.cs` 的
         // RM_MAGSTRUCK 支）是同 sender 的**第二次** SendRefMsg ⇒ 命中 500ms 缓存（`|Δ|<11`）。
-        buf.push_broadcast_cached(world, online, o.target_id, true, P_STRUCKMAG, &body);
+        ops.push(StruckFrameOp::Broadcast {
+            rm_ident: RM_STRUCKMAG,
+            sender_id: o.target_id,
+            body,
+        });
         if let Some(nc) = o.hitter_name_color {
             hitter_name_colors.push(nc);
         }
@@ -18329,11 +18377,52 @@ fn drain_mag_struck_b2(
             // **T-287 残余 #1（7a）**：`BreakHolySeizeMode → RefNameColor`（`AnimalObject.cs` /
             // `BaseObject.cs`）的 `SendRefMsg(RM_CHANGENAMECOLOR)` 是**第三次** SendRefMsg ⇒ 命中缓存。
             // 注意：此 656 的 sender 是**受击者**；攻击方 `SetPkFlag → RefNameColor` 的 656
-            // 是另一条（`hitter_name_color`，不在本函数 buf 里）。
-            buf.push_broadcast_cached(world, online, o.target_id, true, P_CHANGENAME, &body);
+            // 是另一条（`hitter_name_color`，不在计划/buf 里）。
+            ops.push(StruckFrameOp::Broadcast {
+                rm_ident: RM_CHANGENAME,
+                sender_id: o.target_id,
+                body,
+            });
         }
     }
-    hitter_name_colors
+    StruckFramePlan {
+        ops,
+        hitter_name_colors,
+    }
+}
+
+fn drain_mag_struck_b2(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    displays: &downlink::DisplayTable,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    buf: &mut SpellFrameBuf,
+) -> Vec<mir2_world_bevy::slave::NameColorDelivery> {
+    // buf 面（恒等牙面）：消费同一份帧计划（S3 乙转换后与原实现逐字节同构——
+    // 帧体/顺序/在线门/展示表门/收件人几何全部单源在 [`plan_mag_struck_frames`]）。
+    let plan = plan_mag_struck_frames(world, online, displays, sessions);
+    for op in plan.ops {
+        match op {
+            StruckFrameOp::SelfFrame {
+                rm_ident,
+                actor_id,
+                body,
+            } => buf.push_actor(online, actor_id, (rm_ident & 0xFF) as u8, body),
+            StruckFrameOp::Broadcast {
+                rm_ident,
+                sender_id,
+                body,
+            } => buf.push_broadcast_cached(
+                world,
+                online,
+                sender_id,
+                true,
+                (rm_ident & 0xFF) as u8,
+                &body,
+            ),
+        }
+    }
+    plan.hitter_name_colors
 }
 
 /// 玩家受击 656 的**独立后置缓冲**（卡 `openmir2-magstruck-order`）。
@@ -20726,29 +20815,50 @@ fn handle_spell_cmd_with_magic(
                 let gauge = ground_sessions
                     .get(chr_name)
                     .is_some_and(|sg| sg.abil_see_heal_gauge);
+                // **S3 乙（2026-11-29 裁定）**：臂内读一次双路开关。
+                // DIRECT=1 ⇒ 原双 buf 时序（`buf` + `struck` buf，恒等牙面）；
+                // 缺省（队列路）⇒ gauge/struck(53/31/怪 656) **先于**尾 638 入统一队列，
+                // 尾的 S2 同位泵 = 判死发射位（53(68)<638(136) ⇒ 队列序 53 先 638，
+                // golden 双 buf 时序 = 638 先 53 ⇒ AoE 4 stem（23/24/33/47）红 = "装置单遍
+                // 排水序可复现"假设证死；全绿 = 该臂帧序由双 buf 时序决定而非统一队列序，
+                // 照实报）。玩家受击 656 两路都保持时序后置（flush_hitter_name_colors，
+                // 裁定附注②：归宿归 S5/magstruck-order 合流）。
+                let direct = refmsg_direct_enabled();
                 let mut buf = SpellFrameBuf::new();
                 // gauge 帧（`RM_ABILSEEHEALGAUGE` → `SM_INSTANCEHEALGUAGE(1103)`，优先级 174）
                 // 的**收件人是施法者**（合同 §5-C1：`playObject.SendMsg(target, …)` 入的是施法者
                 // 自己的队列；处理器 `PlayObject.Message.cs:2018-2020` 把帧发给施法者客户端，
-                // ActorId/HP/MaxHP 取目标值）。
-                let push_gauges =
-                    |world: &mir2_world_bevy::World, buf: &mut SpellFrameBuf, targets: &[i32]| {
-                        if !gauge {
-                            return;
-                        }
-                        for tid in targets {
-                            if let Some(t) = world.entities.get(*tid) {
-                                let body =
-                                    smframe_ext::sm_instancehealguage_frame(*tid, t.hp, t.max_hp);
+                // ActorId/HP/MaxHP 取目标值）。DIRECT=1 入 buf（臂尾 flush）；队列路入统一队列
+                // （尾泵统一出，施法者在尾泵目标集内）。
+                let push_gauges = |world: &mut mir2_world_bevy::World,
+                                   buf: &mut SpellFrameBuf,
+                                   targets: &[i32]| {
+                    if !gauge {
+                        return;
+                    }
+                    for tid in targets {
+                        if let Some(t) = world.entities.get(*tid) {
+                            let body =
+                                smframe_ext::sm_instancehealguage_frame(*tid, t.hp, t.max_hp);
+                            if direct {
                                 buf.push_actor(
                                     online,
                                     actor_id,
                                     (mir2_protocol::messages::RM_ABILSEEHEALGAUGE & 0xFF) as u8,
                                     body,
                                 );
+                            } else {
+                                world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                    actor_id,
+                                    mir2_protocol::messages::RM_ABILSEEHEALGAUGE,
+                                    (mir2_protocol::messages::RM_ABILSEEHEALGAUGE & 0xFF) as u8,
+                                    body,
+                                    world.clock_ms,
+                                );
                             }
                         }
-                    };
+                    }
+                };
                 let (tail_tx, tail_ty, tail_target, bo_train) = match req.magic_id {
                     // ---- 2 治愈术（`MagicManager.cs:204-224`）----
                     2 => {
@@ -20811,44 +20921,153 @@ fn handle_spell_cmd_with_magic(
                     }
                     _ => unreachable!("B2 集合已由外层 matches! 限定"),
                 };
-                // 共享尾（`MagicManager.cs:644-669`）：唯一一次 `Random(3)+1`（门内）+ 638/640。
-                finish_spell_tail(
-                    world,
-                    online,
-                    gates,
-                    saves,
-                    chr_name,
-                    actor_id,
-                    magic,
-                    req.magic_id,
-                    magic_level,
-                    matched.as_ref().map_or(0, |m| m.tran_point),
-                    bo_train,
-                    caster_abil_level,
-                    tail_tx,
-                    tail_ty,
-                    tail_target,
-                    Some(&mut buf),
-                    // 共享尾 `:666`：640 = `SendSelfDelayMsg(...,1000)` ⇒ +1000ms 交付批
-                    // （升级支 800ms 由 helper 内部分支；`Some` 支不再入 `buf`）。
-                    Some(1000),
-                );
-                // **23/24/33/47 的两段出帧**（oracle 的跨 actor 排水序）：第一段 = 共享尾
-                // （638/640；`buf` 已由 `finish_spell_tail` 填入），**先 flush**；第二段 =
-                // `RM_MAGSTRUCK` 交付（53/31 入独立缓冲，按 (byte)ident 出队）。若两段同批
-                // flush，53(68)/31(68) 会被排到 638(136)/640(255) 前面——与 golden 相反。
-                //
-                // **24 已并入两段出帧**（2026-11-20，卡 §33）：此前 24 走旧合并 flush 的
-                // 唯一理由是"tie 序只有 Rust 单测钉着、无 oracle golden"；`lightflower.json`
-                // 落地后 oracle 直接给出 `caster [638,640,31,656]`、`target [17,638,53,31,656]`
-                // ⇒ 旧序被证伪，按 oracle 统一（§25 第五款：golden 出现即改注释与分流）。
-                buf.flush(online, gates);
-                let mut struck = SpellFrameBuf::new();
-                let hitter_name_colors =
-                    drain_mag_struck_b2(world, online, displays, ground_sessions, &mut struck);
-                struck.flush(online, gates);
-                // 玩家受击 656：独立后置缓冲（主批 31 之后；卡 `openmir2-magstruck-order`）。
-                flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+                if direct {
+                    // 共享尾（`MagicManager.cs:644-669`）：唯一一次 `Random(3)+1`（门内）+ 638/640。
+                    finish_spell_tail(
+                        world,
+                        online,
+                        gates,
+                        saves,
+                        chr_name,
+                        actor_id,
+                        magic,
+                        req.magic_id,
+                        magic_level,
+                        matched.as_ref().map_or(0, |m| m.tran_point),
+                        bo_train,
+                        caster_abil_level,
+                        tail_tx,
+                        tail_ty,
+                        tail_target,
+                        Some(&mut buf),
+                        // 共享尾 `:666`：640 = `SendSelfDelayMsg(...,1000)` ⇒ +1000ms 交付批
+                        // （升级支 800ms 由 helper 内部分支；`Some` 支不再入 `buf`）。
+                        Some(1000),
+                    );
+                    // **23/24/33/47 的两段出帧**（oracle 的跨 actor 排水序）：第一段 = 共享尾
+                    // （638/640；`buf` 已由 `finish_spell_tail` 填入），**先 flush**；第二段 =
+                    // `RM_MAGSTRUCK` 交付（53/31 入独立缓冲，按 (byte)ident 出队）。若两段同批
+                    // flush，53(68)/31(68) 会被排到 638(136)/640(255) 前面——与 golden 相反。
+                    //
+                    // **24 已并入两段出帧**（2026-11-20，卡 §33）：此前 24 走旧合并 flush 的
+                    // 唯一理由是"tie 序只有 Rust 单测钉着、无 oracle golden"；`lightflower.json`
+                    // 落地后 oracle 直接给出 `caster [638,640,31,656]`、`target [17,638,53,31,656]`
+                    // ⇒ 旧序被证伪，按 oracle 统一（§25 第五款：golden 出现即改注释与分流）。
+                    buf.flush(online, gates);
+                    let mut struck = SpellFrameBuf::new();
+                    let hitter_name_colors =
+                        drain_mag_struck_b2(world, online, displays, ground_sessions, &mut struck);
+                    struck.flush(online, gates);
+                    // 玩家受击 656：独立后置缓冲（主批 31 之后；卡 `openmir2-magstruck-order`）。
+                    flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+                } else {
+                    // **S3 队列路（裁定 2026-11-29：分段泵排）**：struck 面（53/31/怪 656）
+                    // 入统一队列带 **REFMSG_SEG_STRUCK** 段标签（先于尾 638 入队——段标签
+                    // 决定出队段序，与入队序无关）；尾 638 在施法主段（SEG_CAST）。泵按
+                    // **段间生产序（尾段→struck 段）× 段内优先级**出队 ⇒ 金标两段时序
+                    // （oracle 跨周期 Run 排水）的队列表达：target `[17, 638, 53, 31, 656]`。
+                    // 平铺同批混排优先级序已被判死点实验证死（S3 停报 2026-11-29），裁定
+                    // 分段模型立（假设升级）。尾泵后补泵 struck-only 收件人（尾目标队列
+                    // 已空 ⇒ no-op；每收件人帧序恒为各自队列的段序×堆序，跨收件人序不可
+                    // 观测）。buf=None ⇒ 尾泵经 `send_ready_frame_to_actor` 直发（帧体
+                    // 同源 `smframe::*`）。
+                    let mut struck_recipients: Vec<i32> = Vec::new();
+                    finish_spell_tail(
+                        world,
+                        online,
+                        gates,
+                        saves,
+                        chr_name,
+                        actor_id,
+                        magic,
+                        req.magic_id,
+                        magic_level,
+                        matched.as_ref().map_or(0, |m| m.tran_point),
+                        bo_train,
+                        caster_abil_level,
+                        tail_tx,
+                        tail_ty,
+                        tail_target,
+                        None,
+                        Some(1000),
+                    );
+                    // struck 计划/入队在**尾后**（S3 分段裁定修订）：发射序由段标签决定
+                    // （与代码序无关），代码序恢复 S2 抽数序（尾 roll 先于 struck 抽数）
+                    // ⇒ Rng/RngSites 台账逐字节回归基线。
+                    let hitter_name_colors = {
+                        let plan = plan_mag_struck_frames(world, online, displays, ground_sessions);
+                        let StruckFramePlan {
+                            ops,
+                            hitter_name_colors,
+                        } = plan;
+                        let now = world.clock_ms;
+                        for op in ops {
+                            match op {
+                                StruckFrameOp::SelfFrame {
+                                    rm_ident,
+                                    actor_id,
+                                    body,
+                                } => {
+                                    world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                                        actor_id,
+                                        rm_ident,
+                                        (rm_ident & 0xFF) as u8,
+                                        body,
+                                        now,
+                                        mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                                    );
+                                    if !struck_recipients.contains(&actor_id) {
+                                        struck_recipients.push(actor_id);
+                                    }
+                                }
+                                StruckFrameOp::Broadcast {
+                                    rm_ident,
+                                    sender_id,
+                                    body,
+                                } => {
+                                    let targets = ref_msg_cache::targets(
+                                        world,
+                                        sender_id,
+                                        chat::send_ref_msg_range(),
+                                    );
+                                    for t in &targets {
+                                        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                                            *t,
+                                            rm_ident,
+                                            (rm_ident & 0xFF) as u8,
+                                            body.clone(),
+                                            now,
+                                            mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                                        );
+                                        if !struck_recipients.contains(t) {
+                                            struck_recipients.push(*t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        hitter_name_colors
+                    };
+                    // 补泵 struck-only 收件人（尾泵已把尾目标队列排空 ⇒ no-op）并**发射**：
+                    // 泵只出队，发射走 `send_ready_frame_to_actor`（buf=None 同面）——
+                    // 尾目标集外的受击观察者（受害者 ±12 ≠ 施法者 ±12 的差集）靠这里出帧，
+                    // 漏发 = 静默丢帧（首版 `let _ =` 丢弃被归因变异咬出）。
+                    let now = world.clock_ms;
+                    let pumped = world
+                        .sim
+                        .refmsg_queues
+                        .pump_ready_frames(&struck_recipients, now);
+                    for (rcpt, _prio, body) in pumped {
+                        send_ready_frame_to_actor(world, online, gates, rcpt, body);
+                    }
+                    debug_assert!(
+                        world.sim.refmsg_queues.is_empty(),
+                        "AoE 臂队列路必须排空（帧不跨 tick 驻留）"
+                    );
+                    // 玩家受击 656：时序后置（两路同；卡 `openmir2-magstruck-order`；
+                    // 裁定附注②：归宿归 S5/magstruck-order 合流）。
+                    flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
+                }
             }
         } else {
             glog!(
@@ -103815,10 +104034,18 @@ SendRefMsgRange=15
             let p1_seq = sf_seq(&frames, 921);
             let i53 = p1_seq.iter().position(|x| *x == SM_53).unwrap();
             let i638 = p1_seq.iter().position(|x| *x == SM_638).unwrap();
-            // **旧期望（53 先于 638）是"尾帧与受击帧同批 flush"时代的实现序**；oracle 的
-            // `Operate` 在**后续趟**才处理 `RM_MAGSTRUCK` ⇒ 638 先、53 后（23 的 golden
-            // `[638, 53, 31]` 钉住；卡 §30）。23|33|47 已按两段出帧。
-            assert!(i638 < i53, "638 先于受击段的 53；实得 {p1_seq:?}");
+            // **S3 判死 → 裁定分段泵排（2026-11-29）后两路同期望、机制不同**：
+            // - DIRECT=1：双 buf 两段时序（oracle 的 `Operate` 在后续趟处理
+            //   `RM_MAGSTRUCK` ⇒ 638 先、53 后；23 golden `[638, 53, 31]` 钉住；卡 §30）。
+            // - 队列路：分段泵排（尾段→struck 段 × 段内优先级）⇒ 同为 638 先 53。
+            //   平铺同批混排优先级序（53 先 638）已被判死点实验证死
+            //   （fireboom target `[17,53,638,31,656]` ≠ golden），裁定后统一队列
+            //   加段标签（REFMSG_SEG_STRUCK）按生产段序出队——判定书写：假设**升级**
+            //   （"分段×段内优先级"模型立，生产段结构也是 oracle 行为的一部分）。
+            assert!(
+                i638 < i53,
+                "638 先于受击段的 53（两路同期望；实得 {p1_seq:?}）"
+            );
             // 31 的 Recog = 受击者；顺序 = oracle `MsgQueue`（每人一条）的 **.NET 8 四叉堆出队序**，
             // 不是入队序（卡 `openmir2-frame-drain-order-audit`）。观察者 912 的入队序 =
             // `638(136)` → 逐目标（M1/M2/P1/M3）`31(167)` + 命中怪的 `656(154)`；按四叉堆出队后
@@ -103831,8 +104058,9 @@ SendRefMsgRange=15
                 .collect();
             // **tie 序随出帧模型变化**：23|33|47 改为两段出帧（尾 638 先 flush、受击帧入独立
             // `SpellFrameBuf`）后，同优先级 31/656 的 4 叉堆成员集变了（旧期望 `[p1,m2,m3,m1]`
-            // 是「尾帧+受击帧同批」的堆解）。新期望 = 两段模型下的 `NetPriorityQueue` 出队序；
-            // **本支（多目标）无 oracle golden 钉 tie 序**，见卡 §30 的登记。
+            // 是「尾帧+受击帧同批」的堆解）。**本支（多目标）无 oracle golden 钉 tie 序**，见卡
+            // §30 的登记。S3 乙实测：单堆（638+656m+31 同队）与两段模型在此夹具下 tie 序
+            // **相同**（两路各跑一次观测一致）——恒 [p1, m3, m2, m1]，实现钉（同 §30 口径）。
             assert_eq!(struck, vec![p1, m3, m2, m1]);
         }
         // ② nDamage==0 变体：M3 MAC=0x0014 ⇒ 只有 R(1000)+MSD，无 31/656、无 R(300)。

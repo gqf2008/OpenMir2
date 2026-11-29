@@ -364,6 +364,75 @@ S3 待办修正：宽面 12 stem 切统一队列时按 §1.3 普查口径以**�
 缓冲点（638 内联面含 `push_batch_buf` 块与 helper `:987` 形态——boSpellFire=false 的
 臂 638 不走共享尾）。
 
+## 阶段 2 S3 落地记录（2026-11-29，openmir2-2e，tip ca0771745）＝判死点命中、停报待裁
+
+按 S3 开工令先普查后转换（普查报 opc-66，裁定 **乙**=时序保留）。
+
+**普查（head 35d6ea28b）**：宽面 12 stem → 4 臂块。判死面锁定 AoE 臂
+（fireboom(23)/fireboom47(47)/snowwind(33)/lightflower(24)，struck 排水在施法段）；
+B1 集（fireball/lightning/hbfireball/firecharm）53/31/656 全在交付段（S4 面，S3 零转换）；
+grouplightening/showhp 零序变面。优先级几何核常量：17←10008=24、53←10052=68、
+638←10120=136、656←8090=154、31←8103=167。
+
+**转换（乙）**：`drain_mag_struck_b2` 重构为帧计划单源
+（`plan_mag_struck_frames`/`StruckFrameOp`，逻辑单源防双面漂移）+ AoE 臂双路——
+DIRECT=1 原双 buf 时序逐字节；队列路 gauge/struck **先于**尾 638 入统一队列，
+尾泵=判死发射位；补泵 struck-only 收件人**并发射**；玩家受击 656 两路时序后置不变
+（裁定附注②：归宿归 S5/magstruck-order 合流）。
+
+**判死点证据（全 234 驱动双扫 + 归因变异闭环）**：
+- 队列路：恰 **12 红** = fireboom/fireboom47/lightflower/snowwind × s1/s5/s13
+  （与普查预测面全同）；其余 222 绿（B1/grouplightening/showhp/healing 预测绿成立）。
+- 反转对归因（失败原文）：`[17, 53, 638, 31, 656]` vs golden
+  `[17, 638, 53, 31, 656]`——**唯一反转对 53(68)↔638(136)**，31/656 位置不动；
+  多目标单测观测 `[17, 53, 638, 656×3, 31×4, 656hitter]`——68<136<154<167 全序成立。
+- 台账差集：恰 AoE 族 16 文件（含 lightflower-nonzero×3/undead——断言面窄于台账面），
+  其余 218 文件与 S2 基线逐字节同。
+- DIRECT=1：234/234 全绿；全量 lib 双路 2666/0；fmt/clippy clean。
+- **归因闭环（变异 v2）**：struck 入队挪到尾后（发射版补泵）⇒ **12/12 全回绿**
+  ⇒ 红=纯因同批优先级序（53<638），零帧损失；**「先尾段后 struck 段」的分段时序
+  在统一队列里精确复现 golden**——死的不是统一队列模型，是"同批混排优先级序"面。
+
+**裁定问题（opc-66）**：金标按两段时序语义重出（StepDrainMs=1 / rm_delivery 面）
+vs 队列模型修正为分段泵排（保留跨周期时序结构）。**不许顺手改金标**——照令停报。
+
+**过程教训（本会话自咬）**：补泵首版 `let _ =` 丢弃泵结果——`pump_ready_frames`
+只出队不发射；归因变异（挪尾后）让全部 struck 帧走补泵 ⇒ 53/31 全灭，从而咬出。
+发射责任在调用点（与尾泵的 for 循环同构），不是泵的方法义务。
+
+## 阶段 2 S3 修订：分段泵排落地（2026-11-29，openmir2-2e，tip 94313a4ba）＝假设升级
+
+裁定（opc-66，三理由）：**队列模型修正为分段泵排，金标不动**——① golden 是 parity
+标准本身（oracle 窗口），StepDrainMs=1 重出=虚构 oracle；② 分段结构=oracle 运行时
+真实结构（生产段=oracle 处理相位），统一队列加分段语义是**更准的模型**；③ 归因
+变异已实证复现，零探索成本。**判定书写：假设升级非证死**——"平铺同批混排优先级序"
+面死，"分段×段内优先级"模型立（生产段结构也是 oracle 行为的一部分）。
+
+**实施**：
+- world-bevy：段常量 `REFMSG_SEG_CAST=0`/`REFMSG_SEG_STRUCK=1`；ReadyFrame 增
+  `segment` 标签；`enqueue_ready_frame_seg`；`pump_ready_frames` 全量出队（堆序）后按
+  segment **稳定**排序 = 段间生产序 × 段内优先级 × 同 (segment,priority) tie 保四叉堆
+  布局。新牙 2 支（段序牙 + tie 保序牙——tie 牙首跑咬出期望写错：3 条同键四叉堆序
+  `[1,3,2]` 非插入序 `[1,2,3]`）。lib **953/0**。
+- game-svr：AoE struck 面入队带 SEG_STRUCK；**struck 计划/入队在尾后**——发射序由
+  段标签决定（与代码序无关），代码序恢复 S2 抽数序。首版 struck 先于尾入队会把
+  RNG 台账（`Rng/RngSites` 数组）的抽序对调（Sent/Rm 面零变化、驱动仍绿、16 文件
+  字节差）——**帧序判据对 RNG 抽序不敏感的实证**，修订后 Rng 台账回归。钉序单测
+  638/53 两路并回同期望（机制注释更新）。lib 双路 **2666/0**。
+
+**验收（head 94313a4ba）**：
+- 队列路全扫 **234/234 全绿**（12 AoE 红全翻、零波及）；
+- **台账 234 文件与 S2 基线（ledgerB）逐字节 0 diff**；
+- DIRECT 路 234/234（direct3 扫 + lib DIRECT 2666/0——DIRECT 面未被本轮触及）；
+- fmt/clippy clean。快照 E:/UserTemp/s3-identity/（ledger-queue4/ledger-direct3）。
+
+**变异诚实记录**：段标签摘除（平铺）⇒ 0 红（按构造）——struck 入队在尾后 +
+尾的同位泵先排 ⇒ 各泵时刻队列只含单段，标签今日不承重；承重面在 **S4 跨相位共存**
+（延迟项驻留 + 后续相位即时项同泵）。段间序今日由代码序+同位泵等效承载，S4 并队后
+由段标签承载。判死面复现（平铺+单泵=12 红）已在本卡 S3 停报留痕（ca0771745 态）。
+
+**裁定附注②归宿**：656 玩家受击链时序后置保留，S5 收尾与 magstruck-order 卡合流裁定。
+
 ## 附带发现（2026-11-29，阶段 1 核验时暴露）：bigcloak 内容漂移（另卡建议）
 
 - **名字陷阱**：bigcloak 三驱动的测试名是 `big_cloak_parity_*`（唯一带内下划线的 stem），
