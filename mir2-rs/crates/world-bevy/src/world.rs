@@ -1492,6 +1492,12 @@ pub struct SimState {
     pub pending_status_changes: Vec<StatusChangeEvent>,
     /// **23 爆裂火焰的 `RM_MAGSTRUCK` 交付观测**（只记录；每 tick 清空 ⇒ 有界）。
     pub struck_log: Vec<StruckEvent>,
+    /// **S4/MG-48（50 魔爆）cast 相位的 `RefNameColor` 观测**（只记录、追加式，仿
+    /// `struck_log`；有界 = 每支施法 ≤1 条，驱动取后清）：`SetPkFlag` 命中 ⇒ 目标
+    /// `RefNameColor()` 广播（oracle `BaseObject.cs:730-733`）。对拍台账的
+    /// `RM_CHANGENAMECOLOR(8090)` 行来源——宿主把帧入统一队列后即出，事件不留痕，
+    /// 驱动没有它就只能由 SM 656 反推（自证，不做）。`(sender_id, color)`。
+    pub cast_name_color_log: Vec<(i32, u8)>,
     /// **8/37 `CharPushed` 的逐格推挤事件观测**（卡 `magic-push-batch-impl`；只记录、追加式、
     /// 不参与行为，仿 `struck_log`）。
     ///
@@ -1877,6 +1883,7 @@ impl SimState {
             buff_apply_log: Vec::new(),
             pending_status_changes: Vec::new(),
             struck_log: Vec::new(),
+            cast_name_color_log: Vec::new(),
             push_log: Vec::new(),
             slave_cast_regen_calls: Vec::new(),
             pending_special_spawns: Vec::new(),
@@ -5749,7 +5756,12 @@ impl World {
                     };
                     out.nc_targets = targets.clone();
                     for id in &targets {
-                        let body = changenamecolor_body(*id, nc.color);
+                        // **S4-79 修正**：SM 656 的 recog = `RM_CHANGENAMECOLOR.ActorId` =
+                        // **改名者本人**（oracle：`SetPkFlag` ⇒ `targetObject.RefNameColor()` ⇒
+                        // 从**目标**广播，`PlayObject.Message.cs:1677` 处理器回填
+                        // `processMsg.ActorId`）——每收件人同帧（recog=目标）；旧写法把收件人
+                        // id 喂进帧构建器，caster/obs 收到自己的 id（金标 caster 656 recog=6202）。
+                        let body = changenamecolor_body(nc.target_id, nc.color);
                         self.sim.refmsg_queues.enqueue_ready_frame_seg(
                             *id,
                             crate::slave::RM_CHANGENAMECOLOR_LOCAL,
@@ -5759,6 +5771,8 @@ impl World {
                             crate::refmsg_queue::REFMSG_SEG_CAST,
                         );
                     }
+                    // **S4/MG-48**：cast 相位 RefNameColor 观测（台账 8090 行来源）。
+                    self.sim.cast_name_color_log.push((tid, nc.color));
                 }
             }
             if let Some(c) = self.entities.get_mut(caster_id) {
@@ -6337,6 +6351,17 @@ impl World {
     /// 清空受击观测（宿主每 tick 一次；对拍驱动取用后清一次）。**不改变任何行为**。
     pub fn clear_struck_log(&mut self) {
         self.sim.struck_log.clear();
+    }
+
+    /// **S4/MG-48**：cast 相位 `RefNameColor` 事件（只读）。
+    #[must_use]
+    pub fn cast_name_color_log(&self) -> &[(i32, u8)] {
+        &self.sim.cast_name_color_log
+    }
+
+    /// **S4/MG-48**：清空 cast 相位 `RefNameColor` 事件（驱动取后清，仿 [`World::clear_struck_log`]）。
+    pub fn clear_cast_name_color_log(&mut self) {
+        self.sim.cast_name_color_log.clear();
     }
 
     /// **8/37 `CharPushed` 的逐格推挤事件**（**只读**；宿主/驱动取用后清空）。

@@ -21843,15 +21843,28 @@ fn handle_spell_cmd_with_magic(
                             Some(1000),
                         );
                         // **S4**：656 入队的非尾目标差集补泵（`nc_targets` 来自 cast 内
-                        // SetPkFlag 点；尾目标队列已空 ⇒ no-op；就绪帧排空口径与 AoE 臂同）。
-                        if !out.nc_targets.is_empty() {
-                            let now = world.clock_ms;
-                            let pumped = world
-                                .sim
-                                .refmsg_queues
-                                .pump_ready_frames(&out.nc_targets, now);
-                            for (rcpt, _prio, body) in pumped {
-                                send_ready_frame_to_actor(world, online, gates, rcpt, body);
+                        // SetPkFlag 点；就绪帧排空口径与 AoE 臂同）。
+                        // **S4-79 修正（oracle 装置泵迹实证）**：oracle 每 tick 每 actor **只泵一次**
+                        //（`FaithfulPumpOne` 循环）——尾泵（finish_spell_tail）已泵过施法批的收件人，
+                        // 这里再泵同集 = 同 tick **第二次**堆轮换，等键 DM 的轮换相位错一拍
+                        //（2026-11-29 实测：caster 的 w15 从 600 步漂到 700 步——oracle 泵迹
+                        // t=0 泵一次后 t=600 恰轮到 DM）。只补**尾泵未覆盖**的差集。
+                        {
+                            let tail_targets =
+                                ref_msg_cache::targets(world, actor_id, chat::send_ref_msg_range());
+                            let nc_only: Vec<i32> = out
+                                .nc_targets
+                                .iter()
+                                .filter(|id| !tail_targets.contains(id))
+                                .copied()
+                                .collect();
+                            if !nc_only.is_empty() {
+                                let now = world.clock_ms;
+                                let pumped =
+                                    world.sim.refmsg_queues.pump_ready_frames(&nc_only, now);
+                                for (rcpt, _prio, body) in pumped {
+                                    send_ready_frame_to_actor(world, online, gates, rcpt, body);
+                                }
                             }
                         }
                     }
@@ -89379,7 +89392,10 @@ SendRefMsgRange=15
         // 前/背景色与文本，**一律取自 golden `Fixture`**（装置从部署 `Server.conf` 的
         // `[Setup] RedMsgFColor/RedMsgBColor` 与 `String.conf` 的 `[String] YouPoisoned` 读**实际使用值**）。
         // **缺键 ⇒ FixtureContractViolation（fail-closed，不许缺省兜底）**；非施毒件保持 0/空串（零变化）。
-        let (red_f_color, red_b_color, you_poisoned_text) = if poison_stem {
+        let (red_f_color, red_b_color, you_poisoned_text) = if poison_stem || magic_id == 50 {
+            // **S4/MG-48（50 魔爆）**：STONE（玩家目标麻痹）的 `MakePosion` 同样走
+            // `SysMsg(YouPoisoned)`（`BaseObject.cs:1970`）⇒ 100 帧载荷旋钮与施毒族同源
+            // fail-closed；金标 `Fixture` 三键已在（regen 记录）。非该两族保持 0/空串（零变化）。
             (
                 u8::try_from(golden_fixture_required(stem, label, "red_msg_f_color"))
                     .unwrap_or_else(|_| {
@@ -89948,6 +89964,28 @@ SendRefMsgRange=15
             )
             .find(|m| m.ident == mir2_world_bevy::slave::RM_DELAYMAGIC && m.actor_id == caster)
             .map(|m| (m.w_param, m.n_param1, m.n_param2, m.n_param3, m.priority));
+        // **S4/MG-48（50 魔爆）**：成功臂 caster 的 `RM_DELAYMAGIC` 有**两条**（nPower/3 与
+        // MSD 各一条，`MagicManager.cs:1239/:1254`）⇒ 台账按**全部**快照行逐条重建
+        // （oracle Rm 逐条记录，multiset = 两条；旧单行口径是 miss 臂遗产，50 面缺第二条）。
+        // 值 = 队列消息实载荷（交付前快照），不由交付结果反推。
+        let delay_msgs_all: Vec<(i32, i32, i32, i32, u8)> = if magic_id == 50 {
+            rig.world
+                .self_delay_msgs
+                .iter()
+                .chain(
+                    rig.world
+                        .sim
+                        .refmsg_queues
+                        .delayed_msgs_snapshot(mir2_world_bevy::slave::RM_DELAYMAGIC),
+                )
+                .filter(|m| {
+                    m.ident == mir2_world_bevy::slave::RM_DELAYMAGIC && m.actor_id == caster
+                })
+                .map(|m| (m.w_param, m.n_param1, m.n_param2, m.n_param3, m.priority))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // **推挤决策（46/44 的 `RM_DELAYPUSHED`）**：交付前从自延迟队列抓
         // （wParam=nDir、nParam1=MakeLong、nParam2=push 格数、nParam3=target）。
@@ -89997,6 +90035,20 @@ SendRefMsgRange=15
                     m.actor_id, m.w_param, m.n_param1, m.n_param2, m.n_param3, m.priority,
                 )
             })
+            // **S4/MG-48（50 魔爆）**：队列路的 STONE（`RM_POISON`，650ms）在
+            // `refmsg_queues`（`SendSelfDelayMsg` 并队）⇒ 快照链并入；self_delay 面为空时零影响。
+            .chain(
+                rig.world
+                    .sim
+                    .refmsg_queues
+                    .delayed_msgs_snapshot(mir2_world_bevy::slave::RM_POISON)
+                    .into_iter()
+                    .map(|m| {
+                        (
+                            m.actor_id, m.w_param, m.n_param1, m.n_param2, m.n_param3, m.priority,
+                        )
+                    }),
+            )
             .collect();
 
         // ---- 段②：**按 due 时刻分步**推进世界时钟并交付（镜像每 tick 排水）----
@@ -90502,7 +90554,10 @@ SendRefMsgRange=15
             }
         }
         if let (Some((w, n1, n2, n3, prio)), Some(d)) = (delay_msg, delay_magic) {
-            if d.struck {
+            if d.struck && magic_id != 50 {
+                // **S4/MG-48**：50 的 8021/8044/10052/8103 改由**逐条/逐击**块重建（下方
+                // `magic_id == 50` 块）——成功臂两条 DM、两次受击各一套，旧单事件口径
+                // （`find` 首条 + 合计 damage）是 miss 臂遗产，对 50 是塌缩面。其它 stem 一字不变。
                 if let Some(who) = who_of(caster) {
                     rm_by_who.entry(who).or_default().push(fireball_rm(
                         8021,
@@ -90990,6 +91045,74 @@ SendRefMsgRange=15
                     i64::from(prio),
                     true,
                 ));
+            }
+        }
+        // **S4/MG-48（50 魔爆成功臂）逐条/逐击 RM 重建**（oracle `Rm` = 逐条出队记账）：
+        // - `8021`：caster 的**全部** DM 快照行（`:1239` nPower/3 与 `:1254` MSD 重算各一条；
+        //   载荷 = 队列消息实值，`delay_msgs_all`）；
+        // - `8044`/`10052`：玩家受害者**每次** `RM_MAGSTRUCK` 结算一套（来源 = 内部观测面
+        //   `World::struck_log` 逐击事件，**不由 SM 31 反推**，卡 §30 同纪律）；p1 = 该次
+        //   传入 nPower（`StruckEvent.power`）、10052 仅该击 damage>0；
+        // - `8103`：`SendRefMsg(RM_STRUCK_MAG)` 广播，收件人 = `hear_targets(受害者)`（含自），
+        //   载荷 = 该击 (damage, hp_after, max_hp, caster)——旧单事件块（合计 damage）不适用 50。
+        //   怪受害者的 8103/8090 由既有 `mon_operates` 块负责，此处只重建玩家受害者面。
+        if magic_id == 50 {
+            for (w, n1, n2, n3, prio) in &delay_msgs_all {
+                if let Some(who) = who_of(caster) {
+                    rm_by_who.entry(who).or_default().push(fireball_rm(
+                        8021,
+                        i64::from(*w),
+                        i64::from(*n1),
+                        i64::from(*n2),
+                        i64::from(*n3),
+                        i64::from(*prio),
+                        true,
+                    ));
+                }
+            }
+            // **cast 相位 `8090`**：`SetPkFlag` 命中 ⇒ 目标 `RefNameColor()` 广播
+            // （`MagicManager.cs:1247` → `PlayObject.cs:4337`；来源 =
+            // `World::cast_name_color_log` 产品观测值，**不由 SM 656 反推**）。
+            // 收件人 = `hear_targets(目标)`（含自——处理器无自守卫），prio 154。
+            let nc_events: Vec<(i32, u8)> = rig.world.cast_name_color_log().to_vec();
+            rig.world.clear_cast_name_color_log();
+            for (sender, _color) in &nc_events {
+                for id in chat::hear_targets(&rig.world, *sender, range) {
+                    if let Some(who) = who_of(id) {
+                        rm_by_who
+                            .entry(who)
+                            .or_default()
+                            .push(fireball_rm(8090, 0, 0, 0, 0, 154, false));
+                    }
+                }
+            }
+            for ev in &struck_delivered {
+                if ev.target_id != target {
+                    continue;
+                }
+                if let Some(who) = who_of(ev.target_id) {
+                    let v = rm_by_who.entry(who).or_default();
+                    v.push(fireball_rm(8044, 0, i64::from(ev.power), 0, 0, 108, false));
+                    if ev.damage > 0 {
+                        v.push(fireball_rm(10052, 0, 0, 0, 0, 68, false));
+                    }
+                }
+                let map_id = rig.world.entities.get(ev.target_id).map_or(0, |e| e.map_id);
+                let x = rig.world.entities.x(ev.target_id).unwrap_or(0);
+                let y = rig.world.entities.y(ev.target_id).unwrap_or(0);
+                for id in chat::hear_targets_at(&rig.world, ev.target_id, map_id, x, y, range) {
+                    if let Some(who) = who_of(id) {
+                        rm_by_who.entry(who).or_default().push(fireball_rm(
+                            8103,
+                            i64::from(ev.damage),
+                            i64::from(ev.hp_after),
+                            i64::from(ev.max_hp),
+                            i64::from(ev.caster_id),
+                            167,
+                            false,
+                        ));
+                    }
+                }
             }
         }
 
