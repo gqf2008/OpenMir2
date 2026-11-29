@@ -45661,6 +45661,17 @@ fn now_ms() -> i64 {
     clock::now_ms()
 }
 
+/// **MG-12 阶段 2（refmsg 队列化）双路回滚开关**（env，缺省关）：
+/// 未设/置非 `1` ⇒ 统一队列路径（目标行为）；置 `1` ⇒ 旧直发+旧自延迟队列（逃生路）。
+/// 与 `MIR2_CLOCK_MS`/`MIR2_RNG_LOG` 同族：进程级，读点在驱动/宿主入口。
+pub const ENV_REFMSG_DIRECT: &str = "MIR2_REFMSG_DIRECT";
+
+/// 双路开关读取（缺省 = 队列路径）。
+#[must_use]
+pub fn refmsg_direct_enabled() -> bool {
+    std::env::var(ENV_REFMSG_DIRECT).ok().as_deref() == Some("1")
+}
+
 /// 发送口的判定结果（`ProcessBufferSend` `:58-90` 的纯函数版，便于单测）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SendDecision {
