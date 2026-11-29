@@ -641,3 +641,24 @@ flush——blueprint §12.1 批准偏离，bigcloak 金标钉住）。
 **调用点地图（HEAD f2637447e）**：plain = 驱动循环 3 处（88590/89017/89049）+ 生产/段入口
 1 处（44415）+ rig 牙 1 处（78583）；pilot = 驱动 2 处（90659/90725）+ rig 2 处（87369/87395）。
 行号会漂，以符号为准。
+
+## S6 段二 2a 落地记录（2026-11-30，openmir2-1e；b3 状态族 plain 面）
+
+**转换**：`drain_b3_self_deliveries` 双路化（签名 &World→&mut World，调用点同步）——队列路
+（缺省）= 新增 [`b3_outcome_frames_queue`]（四面：657 **逐收件人 body**（各收件人自己的
+`HitSpeed`，不能单 body 广播）/ 1100 广播含自 / 640 显式 Lowest(255) / 656 include_self=false，
+同 `ref_msg_cache` 源，SEG_DELIVERY=2 新段号预留）→ **共存面专用泵**同步泵排；DIRECT=1
+buf 旧路逐字节保留。pilot 面（with_pending 的 657 per-viewer turn 语义）**不在本段**（2b
+拆分判定见摸底记录）。
+
+**验收（vs 段一参照 `s5-identity/ledger-queue-post-prev` 与 S4 期直发参照）**：236 驱动
+队列 0 红 + 队列台账 vs 段一参照**零字节差**；236 驱动直发 0 红（独立台账目录
+`s62-direct-check`）+ 直发台账 vs S4 期参照**零字节差**；57 比较器全绿（干净台账、
+sweep 后 lib 前取——快照时序坑第三次咬痕：比较器电池 55 失败=lib 套件 default-gate
+覆盖台账，重跑 sweep 修复）；lib 954/0+2666/0；fmt/clippy/msgcodegen/锚门绿。
+**变异（b3 泵排摘除，生产调用点）⇒ groupdeding 比较器红**（caster 640 全缺 4 条差；
+fireball 不咬=其驱动走 with_pending 面——2b 边界的实证）；还原复绿。
+
+**直发比对方法论修正**：链式 sweep（直发先、队列后）后盘上=队列账，"队列账 vs 直发参照"
+的比对对 mabmabe 两文件**必差**（S4 起两路 face 分歧=预期）——直发比对须独立台账目录
+（`MIR2_MAGIC_LEDGER_DIR` 覆盖）重跑 sweep 后比对。本段直发零差已按此取证。
