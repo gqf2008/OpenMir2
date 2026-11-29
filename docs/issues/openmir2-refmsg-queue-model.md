@@ -221,49 +221,6 @@ PY
 
 验收口径（opc-19 定死）：`Sent` 严格序 + 全量回归。
 
-## MG-48 最小复现（2026-11-26，`card/mg38-undead-target`，作者 openmir2-2a）
-
-**现象（同一 caster 队列两条 600ms 延迟 RM）**：50 魔爆成功臂在 `DoSpell` 内发**两条**
-`SendSelfDelayMsg(RM_DELAYMAGIC, …, 600)`（`MagicManager.cs` 的 `MabMabe` 内：先 `nPower/3`、后 MSD 后的 `nPower`），另有 `RM_MAGIC_LVEXP@1000` 在同一 caster 队列、`RM_POISON(STONE)@650` 在目标队列。
-
-- **装置（`FaithfulPump` + 生产泵语义 + t=0 泵）**：两次投递 `due=700`（15）/ `due=800`（5）；
-- **Rust 宿主（生产泵语义、t=0 泵 + 每 100ms 一步一泵）**：`due=600`（5）/ `due=700`（15）；
-- **RNG 与内容**：两侧逐值全等（玩家臂 `[0,0,7,0,0,0]`；怪臂 `[0,476,0,239,0,635,0,124]`），
-  `TargetHp` 100→80、怪 HP 300→283、`Rm` 多重集（怪 `8044×2+8018×2`；玩家侧 `8103×2+8090×2`）全等
-  ⇒ **只差两条投递的先后与 due，不差伤害/骰门/入账内容**。
-
-**根因（本节要回答的缺口）**：oracle/装置的 `MsgQueue`（`PriorityQueue<SendMessage,byte>`，**只按
-priority**）在延迟消息入队**之前**已收进非延迟 RM（`RM_SPELL(10008)` / `RM_MAGICFIRE(10120)` 等，
-`SendRefMsg` 即入队），等键项的 4 叉堆布局与 `swap_remove` 历史因此与"裸队列"不同；Rust 宿主的
-`self_delay_msgs` **只装延迟消息**（非延迟 RM 直接出帧、不入队）⇒ 堆历史少一段 ⇒ 旋转次数/队首
-落点与 oracle 差一拍，两条同刻延迟消息的先后与 `due` 整体错位。**这不是装置墙钟（B19）也不是
-arity（四叉 vs 二叉在等优先级下同构，见上文）；是"非延迟 RM 是否占队列位"的建模差。**
-
-**证据等级（总监注，2026-11-26）**：上一段的机制（“非延迟 RM 占队列位 ⇒ 堆历史差一段 ⇒ 旋转多一拍”）目前是**假设**，不是判别性实验的结论——本次只观察到**现象**（帧序与 due 整体错一拍、RNG 与内容全等），没有观测 oracle `MsgQueue` 的入队/出队序列。**判别实验（未做）**：在装置侧按 actor 记录 `MsgQueue` 的入队与出队序列（含非延迟 RM 的入队项），与 Rust 宿主 `self_delay_msgs` 的同 actor 序列逐项相减；差集恰为「非延迟 RM 项 + 一次旋转」即证实，否则本段推翻。**在该实验完成前，本节不得被当作已证根因引用**，只作为工作假设与实现候选方向。
-
-**复现配方（MG-48 工作树，装置 + 驱动同一 run_id）**：
-
-```text
-# 装置：在 mabmabe stem 的 ExtraCases 追加两支（工作树已验证过的形态）
-new ExtraCaseSpec { Label = "stone_time20", SeedOverride = 41, FaithfulPump = true, IdBase = 6200 }
-new ExtraCaseSpec { Label = "monster", Monsters = { MonsterSpec{ X=101, Y=100, Race=50, Level=20,
-    Hp=300, LifeAttrib=0, AntiMagic=1, Animal=true, OperateStruck=true } },
-    TargetMonster=1, TargetMonsterUndead=false, SeedOverride=41, FaithfulPump=true,
-    OperatePerStep=true, IdBase=6100 }
-# golden：MagicGolden.exe --case mabmabe --out <tmp>/mabmabe.json
-# 驱动：MIR2_LEDGER_RUN_ID=<id> game_svr --ignored --exact tests::mabmabe_parity_stone_time20 / _monster
-# 比较器：real_rust_ledger_mabmabe（标签从 golden 取，故两支会一起进判据面）
-```
-
-**撤销条件（本条转为已验的唯一路径）**：队列模型把**每个 actor 的完整 `MsgQueue`**（含非延迟 RM）
-纳入宿主模型（或等价的堆历史复刻）后，上述两支在**不放宽比较器**（不改 due 容差、不跳过帧/接收者）
-的前提下转绿；届时删掉本节、并把 `docs/issues/parity-gap-magic.json` 的 MG-48「未验」两条（`monster`
-成功臂、`stone_time20 vs stone_time10`）移入已验。**在那之前不得把这两臂计为已验**，也不得用
-"内容全等 + 帧序豁免"的口径升格。
-
-**旁证（不属本缺口）**：怪支在 Rust 台账里缺 `31/656` 帧，另有成因——`drain_mag_struck_b2` 需要怪的
-展示表项而 `place_monsters` 未登记 displays，归 `DEV-MONSTER-DISPLAY-FRAME`（B27），与本节的等键序无关。
-
 ## 关联
 
 - `docs/issues/openmir2-b4-multivictim-strike-order.md`（同源的多受害者同刻次序产品差异）
@@ -477,3 +434,52 @@ vs 队列模型修正为分段泵排（保留跨周期时序结构）。**不许
   （卡面"两项场景 tick2 投次项"注）或透明族交付队列差一拍——**未做判别实验前不得当已证根因**。
   另：opc-07 登记的"两条 657 不判先后"取舍与现行比较面（recog 进 sent_fields）已不一致。
   **建议另立小卡**（bigcloak 657 交付拍点 + opc-07 取舍面复核），不并入本卡。
+
+## 阶段 2 S4 收尾（2026-11-29，openmir2-1e，接棒 openmir2-79 上下文交棒；opc-66 配方）＝三面 Sent 时序绿 + MG-48 撤销条件达成
+
+**三面（全为 Sent 时序，Rm 面无余项；oracle 泵迹存档 `E:/UserTemp/s4-mgprobe/err5.txt` + C# 装置源逐行对拍钉机制）**：
+1. **stone caster 31 滞后一拍**：机制 = oracle 每 tick 每 actor 一次 `FaithfulPumpOne` 循环的
+   **byWho 槽位泵**（caster 先于 target 泵 ⇒ target 结算产的 8103 广播入各收件人队列后，
+   caster 要等自己的下一槽位泵，obs 同拍——`PlayObject.Message.cs:1563` 的 `RM_STRUCK_MAG`
+   处理器即"各玩家 Operate 自己队列里的 8103 才出 SM 31"）。修 = **槽位机**
+   （`drain_refmsg_slots_step`/`pump_slots_once`：byWho [caster,target,obs_in,obs_out] 逐槽
+   `pump_slot_items(now, rotate=true)` 双形态泵——ReadyFrame→发射、Params→DM/毒/训练分派、
+   Occupant→弃；专用泵取代 `pump_delayed_params` 的"到期 ReadyFrame=漏排"断言面）。
+2. **target tick700 批内序 [53,31,100]**：受害者槽内**先于队列泵**结算 `pending_mag_struck`
+   （oracle 的 `RM_MAGSTRUCK` 是受害者队列即时项 `(byte)8044=108` < STONE 的 Lowest(255)），
+   STONE Params 后泵 ⇒ [53,31] 直发 + 100 在 b4 毒帧段 ⇒ 批内序自然归位。
+3. **monster 656/31 对×2**：两因齐修——(a) 怪受害者 pending 在 **OperatePerStep 怪结算趟**
+   （byWho 趟后）结算 + **玩家侧排空趟**（多趟直至无交付，上界 8 = `MaxDrainPasses`）——
+   DM2 在排空趟弹出 ⇒ 怪受击 #2 跨步驻留到下一拍（金标 31(4)@700；桩位机中途把驻留 pending
+   直发过一次，被比较器咬出后修=b4 只跑毒/推挤帧段）；(b) rig 怪补展示表项
+   （oracle `RecordingMonster` 的 `GetFeature` = `MakeMonsterFeature(0,0,0)=0`，`Dir=4` ctor
+   缺省）——仅 magic 50 队列路登记（其它 stem 维持"无 display ⇒ 帧早退"既有口径，
+   `lightflower/undead` 声明式收窄面依赖它）。
+
+**验收（基线 28592a3a4 vs 本批 tip 四份台账逐字节比对）**：
+- 比较器 `real_rust_ledger_mabmabe` **5/5 label 全绿**（s1/s5/s13/stone_time20/monster；
+  基线红 18 条：caster 31 due ×2 + target 批内序位 5-7 ×15 + monster 三收件人缺帧 ×6——全翻）；
+- 236 驱动队列路全扫 0 红；**台账逐字节 diff vs 基线 = 恰好 `mabmabe_monster.json` +
+  `mabmabe_stone_time20.json` 两文件**（本批目标面），其余 234 文件零差；
+- **DIRECT 路 236 文件基线↔tip 逐字节全等**（直发零波及的硬证据；快照
+  `E:/UserTemp/s4-1e-identity/ledger-direct`）；queue 快照 `ledger-queue`；
+- lib：world-bevy 954/0（+`pump_slot_items` 双形态泵牙）、game-svr 2666/0；
+- fmt/clippy -D warnings/msgcodegen --check/prose 锚门绿（收尾提交前终跑）。
+
+**附带修复（基线既有红，非本批回归）**：`spell_p3b4_50_mab_mabe_two_phases_and_gates`
+在 28592a3a4 已红（master cfe87a207 绿；二分 = 28592a3a4 引入）——根因 = S4-79 的 nc 补泵
+差集化（oracle 每 tick 单泵，正确修正）改了堆演化，但该单测 F50-D2 块的期望还是旧
+「同 tick 二次轮换 + 单跳 deliver(600)」形态的产物。修 = 按 oracle 节奏补 t=100..500 五步
+轮换再投递（期望值不变；堆演化与 oracle 泵迹逐拍对齐）。**交棒时点 lib 非全绿**——
+s4-79 记录的"2666/0"是 29f7b4150/4a94402ab 时点的值，28592a3a4 落地后未复跑全量，接棒会话
+按门禁全跑才发现。教训入 [[memory-cluster-gates]]：**每笔提交后 lib 全量必须复跑**。
+
+**MG-48 卡面处置（opc-66 配方授权的"删节+移已验"）**：撤销条件（队列模型纳入完整堆 +
+两支不放宽比较器转绿）**达成** ⇒ 「MG-48 最小复现」节已删（本记录即删除凭证；
+复现要素已物化在 repo：golden `mabmabe.json` 的 stone_time20/monster 两 case + 两支驱动 +
+比较器）；`parity-gap-magic.json` MG-48 notes ③ 的两条「未验」改「已验」（证据=本批
+5/5 全绿）。**scope 不动**（partial→full 与全板计数是 coverage-report/总监口径，
+B 类纪律：升满先报裁——本批只做配方授权的删节+移已验两件事）。
+
+**变异（生产调用点承重，红→还原→绿各验）**：见提交信息（M1 槽位泵轮换摘除、
+M2 DM 分派摘除、M3 毒分派摘除——全部咬生产函数）。
