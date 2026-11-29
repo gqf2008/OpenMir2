@@ -20961,66 +20961,17 @@ fn handle_spell_cmd_with_magic(
                     // 玩家受击 656：独立后置缓冲（主批 31 之后；卡 `openmir2-magstruck-order`）。
                     flush_hitter_name_colors(world, online, gates, &hitter_name_colors);
                 } else {
-                    // **S3 乙队列路（判死点实验）**：struck 面（53/31/怪 656）**先于**尾 638
-                    // 入统一队列——尾的 S2 同位泵即判死发射位（53(68)<638(136) ⇒ 队列序
-                    // 53 先 638，golden 双 buf 时序 = 638 先 53 ⇒ AoE 4 stem 红 = "装置单遍
-                    // 排水序可复现"假设证死；全绿 = 该臂帧序由双 buf 时序决定而非统一队列序，
-                    // 照实报）。尾泵后补泵 struck-only 收件人（尾目标队列已空 ⇒ no-op；
-                    // 每收件人帧序恒为各自队列堆序，跨收件人序不可观测）。buf=None ⇒
-                    // 尾泵经 `send_ready_to_actor` 直发（帧体同源 `smframe::*`）。
+                    // **S3 队列路（裁定 2026-11-29：分段泵排）**：struck 面（53/31/怪 656）
+                    // 入统一队列带 **REFMSG_SEG_STRUCK** 段标签（先于尾 638 入队——段标签
+                    // 决定出队段序，与入队序无关）；尾 638 在施法主段（SEG_CAST）。泵按
+                    // **段间生产序（尾段→struck 段）× 段内优先级**出队 ⇒ 金标两段时序
+                    // （oracle 跨周期 Run 排水）的队列表达：target `[17, 638, 53, 31, 656]`。
+                    // 平铺同批混排优先级序已被判死点实验证死（S3 停报 2026-11-29），裁定
+                    // 分段模型立（假设升级）。尾泵后补泵 struck-only 收件人（尾目标队列
+                    // 已空 ⇒ no-op；每收件人帧序恒为各自队列的段序×堆序，跨收件人序不可
+                    // 观测）。buf=None ⇒ 尾泵经 `send_ready_frame_to_actor` 直发（帧体
+                    // 同源 `smframe::*`）。
                     let mut struck_recipients: Vec<i32> = Vec::new();
-                    let hitter_name_colors = {
-                        let plan = plan_mag_struck_frames(world, online, displays, ground_sessions);
-                        let StruckFramePlan {
-                            ops,
-                            hitter_name_colors,
-                        } = plan;
-                        let now = world.clock_ms;
-                        for op in ops {
-                            match op {
-                                StruckFrameOp::SelfFrame {
-                                    rm_ident,
-                                    actor_id,
-                                    body,
-                                } => {
-                                    world.sim.refmsg_queues.enqueue_ready_frame_as(
-                                        actor_id,
-                                        rm_ident,
-                                        (rm_ident & 0xFF) as u8,
-                                        body,
-                                        now,
-                                    );
-                                    if !struck_recipients.contains(&actor_id) {
-                                        struck_recipients.push(actor_id);
-                                    }
-                                }
-                                StruckFrameOp::Broadcast {
-                                    rm_ident,
-                                    sender_id,
-                                    body,
-                                } => {
-                                    let targets = ref_msg_cache::targets(
-                                        world,
-                                        sender_id,
-                                        chat::send_ref_msg_range(),
-                                    );
-                                    for t in &targets {
-                                        world.sim.refmsg_queues.enqueue_ready_frame_as(
-                                            *t,
-                                            rm_ident,
-                                            (rm_ident & 0xFF) as u8,
-                                            body.clone(),
-                                            now,
-                                        );
-                                        if !struck_recipients.contains(t) {
-                                            struck_recipients.push(*t);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        hitter_name_colors
-                    };
                     finish_spell_tail(
                         world,
                         online,
@@ -21040,13 +20991,72 @@ fn handle_spell_cmd_with_magic(
                         None,
                         Some(1000),
                     );
+                    // struck 计划/入队在**尾后**（S3 分段裁定修订）：发射序由段标签决定
+                    // （与代码序无关），代码序恢复 S2 抽数序（尾 roll 先于 struck 抽数）
+                    // ⇒ Rng/RngSites 台账逐字节回归基线。
+                    let hitter_name_colors = {
+                        let plan = plan_mag_struck_frames(world, online, displays, ground_sessions);
+                        let StruckFramePlan {
+                            ops,
+                            hitter_name_colors,
+                        } = plan;
+                        let now = world.clock_ms;
+                        for op in ops {
+                            match op {
+                                StruckFrameOp::SelfFrame {
+                                    rm_ident,
+                                    actor_id,
+                                    body,
+                                } => {
+                                    world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                                        actor_id,
+                                        rm_ident,
+                                        (rm_ident & 0xFF) as u8,
+                                        body,
+                                        now,
+                                        mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                                    );
+                                    if !struck_recipients.contains(&actor_id) {
+                                        struck_recipients.push(actor_id);
+                                    }
+                                }
+                                StruckFrameOp::Broadcast {
+                                    rm_ident,
+                                    sender_id,
+                                    body,
+                                } => {
+                                    let targets = ref_msg_cache::targets(
+                                        world,
+                                        sender_id,
+                                        chat::send_ref_msg_range(),
+                                    );
+                                    for t in &targets {
+                                        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                                            *t,
+                                            rm_ident,
+                                            (rm_ident & 0xFF) as u8,
+                                            body.clone(),
+                                            now,
+                                            mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                                        );
+                                        if !struck_recipients.contains(t) {
+                                            struck_recipients.push(*t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        hitter_name_colors
+                    };
                     // 补泵 struck-only 收件人（尾泵已把尾目标队列排空 ⇒ no-op）并**发射**：
                     // 泵只出队，发射走 `send_ready_frame_to_actor`（buf=None 同面）——
                     // 尾目标集外的受击观察者（受害者 ±12 ≠ 施法者 ±12 的差集）靠这里出帧，
                     // 漏发 = 静默丢帧（首版 `let _ =` 丢弃被归因变异咬出）。
                     let now = world.clock_ms;
-                    let pumped =
-                        world.sim.refmsg_queues.pump_ready_frames(&struck_recipients, now);
+                    let pumped = world
+                        .sim
+                        .refmsg_queues
+                        .pump_ready_frames(&struck_recipients, now);
                     for (rcpt, _prio, body) in pumped {
                         send_ready_frame_to_actor(world, online, gates, rcpt, body);
                     }
@@ -104024,21 +104034,18 @@ SendRefMsgRange=15
             let p1_seq = sf_seq(&frames, 921);
             let i53 = p1_seq.iter().position(|x| *x == SM_53).unwrap();
             let i638 = p1_seq.iter().position(|x| *x == SM_638).unwrap();
-            // **S3 乙（2026-11-29）路径感知**：两路各自钉实现序（读 env 只判分支，进程级
-            // 常量——DIRECT 全量门跑直发支，缺省门跑队列支，无并行写 env 竞态）。
-            // - **DIRECT=1（双 buf 两段模型）**：oracle 的 `Operate` 在**后续趟**才处理
-            //   `RM_MAGSTRUCK` ⇒ 638 先、53 后（23 的 golden `[638, 53, 31]` 钉住；卡 §30）。
-            // - **缺省（统一队列，S3 判死点实验面）**：53(68) < 638(136) ⇒ 队列序 53 先
-            //   638——这正是判死点的反转对；golden 驱动红/绿由驱动面裁决，本单测只钉
-            //   队列模型的实现序。
-            if crate::refmsg_direct_enabled() {
-                assert!(i638 < i53, "DIRECT：638 先于受击段的 53；实得 {p1_seq:?}");
-            } else {
-                assert!(
-                    i53 < i638,
-                    "队列路：53(68) 先于 638(136)（统一队列优先级序；S3 判死点反转对）；实得 {p1_seq:?}"
-                );
-            }
+            // **S3 判死 → 裁定分段泵排（2026-11-29）后两路同期望、机制不同**：
+            // - DIRECT=1：双 buf 两段时序（oracle 的 `Operate` 在后续趟处理
+            //   `RM_MAGSTRUCK` ⇒ 638 先、53 后；23 golden `[638, 53, 31]` 钉住；卡 §30）。
+            // - 队列路：分段泵排（尾段→struck 段 × 段内优先级）⇒ 同为 638 先 53。
+            //   平铺同批混排优先级序（53 先 638）已被判死点实验证死
+            //   （fireboom target `[17,53,638,31,656]` ≠ golden），裁定后统一队列
+            //   加段标签（REFMSG_SEG_STRUCK）按生产段序出队——判定书写：假设**升级**
+            //   （"分段×段内优先级"模型立，生产段结构也是 oracle 行为的一部分）。
+            assert!(
+                i638 < i53,
+                "638 先于受击段的 53（两路同期望；实得 {p1_seq:?}）"
+            );
             // 31 的 Recog = 受击者；顺序 = oracle `MsgQueue`（每人一条）的 **.NET 8 四叉堆出队序**，
             // 不是入队序（卡 `openmir2-frame-drain-order-audit`）。观察者 912 的入队序 =
             // `638(136)` → 逐目标（M1/M2/P1/M3）`31(167)` + 命中怪的 `656(154)`；按四叉堆出队后
