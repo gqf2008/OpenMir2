@@ -95,6 +95,12 @@ impl<T> NetPriorityQueue<T> {
         }
     }
 
+    /// 只读遍历（**诊断/快照面**——不保证任何遍历序的堆语义承诺，仅供延迟项
+    /// 快照类消费者扫描；不得用于泵/出队决策）。
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.nodes.iter().map(|(t, _)| t)
+    }
+
     /// 队列元素个数（oracle `MsgQueue.Count`）。
     #[must_use]
     pub fn len(&self) -> usize {

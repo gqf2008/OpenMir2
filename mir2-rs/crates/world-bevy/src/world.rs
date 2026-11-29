@@ -794,7 +794,7 @@ pub struct GroupPoisonOutcome {
 }
 
 /// **P3-B4**：50 `MabMabe` 的效果结果。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MabMabeSpellOutcome {
     /// 共享尾 `RM_MAGICFIRE` 的 ActorId 来源。
     pub target: Option<i32>,
@@ -806,6 +806,8 @@ pub struct MabMabeSpellOutcome {
     pub msd_power: i32,
     /// 玩家目标的 `SetPkFlag` ⇒ 656（由目标发，cast tick）。
     pub name_color: Option<crate::slave::NameColorDelivery>,
+    /// **S4**：656 入统一队列的收件人集（队列路；宿主臂尾差集补泵用）。
+    pub nc_targets: Vec<i32>,
 }
 
 /// **P3-B4**：42 `MagGroupLightening` 的逐目标载荷。
@@ -1490,6 +1492,12 @@ pub struct SimState {
     pub pending_status_changes: Vec<StatusChangeEvent>,
     /// **23 爆裂火焰的 `RM_MAGSTRUCK` 交付观测**（只记录；每 tick 清空 ⇒ 有界）。
     pub struck_log: Vec<StruckEvent>,
+    /// **S4/MG-48（50 魔爆）cast 相位的 `RefNameColor` 观测**（只记录、追加式，仿
+    /// `struck_log`；有界 = 每支施法 ≤1 条，驱动取后清）：`SetPkFlag` 命中 ⇒ 目标
+    /// `RefNameColor()` 广播（oracle `BaseObject.cs:730-733`）。对拍台账的
+    /// `RM_CHANGENAMECOLOR(8090)` 行来源——宿主把帧入统一队列后即出，事件不留痕，
+    /// 驱动没有它就只能由 SM 656 反推（自证，不做）。`(sender_id, color)`。
+    pub cast_name_color_log: Vec<(i32, u8)>,
     /// **8/37 `CharPushed` 的逐格推挤事件观测**（卡 `magic-push-batch-impl`；只记录、追加式、
     /// 不参与行为，仿 `struck_log`）。
     ///
@@ -1875,6 +1883,7 @@ impl SimState {
             buff_apply_log: Vec::new(),
             pending_status_changes: Vec::new(),
             struck_log: Vec::new(),
+            cast_name_color_log: Vec::new(),
             push_log: Vec::new(),
             slave_cast_regen_calls: Vec::new(),
             pending_special_spawns: Vec::new(),
@@ -5641,6 +5650,14 @@ impl World {
         target_y: i32,
         mc: i32,
         cfg: &crate::magic_effect::MabMabeConfig,
+        // **S4/MG-48 判别面**：延迟 RM 的承载开关——true = 统一队列
+        // （`refmsg_queues`，与即时项共堆 = oracle 堆历史判别条件，宿主 env
+        // `MIR2_REFMSG_DIRECT` 未置 1 的队列路）；false = 既有 `self_delay_msgs`。
+        delay_via_unified: bool,
+        // **S4**：656 的 SM 帧构建器（世界层不建帧——帧面归宿主，登记同源
+        // `smframe::sm_changenamecolor`）；队列路的 ReadyFrame 需要字节，构建器由宿主
+        // 注入，DM1/DM2 之间的入队位次在世界层保持。
+        changenamecolor_body: &dyn Fn(i32, u8) -> Vec<u8>,
     ) -> MabMabeSpellOutcome {
         let Some(caster) = self.entities.spawn_cloned(caster_id) else {
             return MabMabeSpellOutcome::default();
@@ -5684,21 +5701,80 @@ impl World {
             return out;
         }
         // `:1239` 第一条 RM_DELAYMAGIC（**先于** `:1240` 的等级门）。
-        self.send_self_delay_msg_full(
-            caster_id,
-            crate::slave::RM_DELAYMAGIC,
-            power / 3,
-            mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
-            2,
-            tid,
-            600,
-        );
+        // S4：队列路走统一队列（与即时项共堆）；DIRECT=1 走 self_delay_msgs 原样。
+        if delay_via_unified {
+            self.send_delayed_via_unified_queue(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                power / 3,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        } else {
+            self.send_self_delay_msg_full(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                power / 3,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        }
         if !gates.level_gate_pass || !gates.rand_gate_pass || !gates.success_gate_pass {
             return out;
         }
         // `:1247-1251`：玩家目标 ⇒ `SetPkFlag`（⇒ 656，由 target 发）+ `SetTargetCreat`。
         if t.race == crate::entity::ACTOR_RACE_PLAY {
             out.name_color = self.set_pk_flag(caster_id, tid);
+            // **S4/MG-48 堆历史补全**：656 的 `SendRefMsg(RM_CHANGENAMECOLOR)` **入队**
+            // 各收件人的 `MsgQueue`（处理器无自守卫 ⇒ 含 sender 自己）——**入队位次在
+            // DM1 与 DM2 之间**（:1239 → :1247 → :1254 的 oracle 顺序），占堆位改变等键
+            // DM 的轮换布局（交付序判别条件；缺它 ⇒ 交付序与 golden 相反）。队列路：
+            // 此刻入统一队列（SEG_CAST、154）；DIRECT=1 由宿主 buf 面承载（out.name_color）。
+            // 收件人扫描 = target 中心 ±12 的 `Race==Play && !Ghost`（`SEND_REF_MSG_RANGE=12`
+            // 与宿主 `chat::SEND_REF_MSG_RANGE` 同源登记；本夹具无隐藏者；sender 隐藏 ⇒
+            // 仅自己；隐藏观察者语义与 `chat::hear_targets` 的差异**登记不扩**——fixture 面
+            // 0 影响）。DM 交付与 STONE 的入队仍按 :1253-1258 原序（本块在 DM2/STONE 之前 ✓）。
+            if delay_via_unified {
+                if let Some(nc) = &out.name_color {
+                    let scan = self.mag_objects_in_range(t.map_id, t.x, t.y, 12);
+                    let now = self.clock_ms;
+                    let hidden = self.entities.get(tid).is_some_and(|e| e.ob_mode);
+                    let targets: Vec<i32> = if hidden {
+                        vec![tid]
+                    } else {
+                        scan.into_iter()
+                            .filter(|id| {
+                                self.entities.get(*id).is_some_and(|e| {
+                                    e.race == crate::entity::ACTOR_RACE_PLAY && !e.ghost
+                                })
+                            })
+                            .collect()
+                    };
+                    out.nc_targets = targets.clone();
+                    for id in &targets {
+                        // **S4-79 修正**：SM 656 的 recog = `RM_CHANGENAMECOLOR.ActorId` =
+                        // **改名者本人**（oracle：`SetPkFlag` ⇒ `targetObject.RefNameColor()` ⇒
+                        // 从**目标**广播，`PlayObject.Message.cs:1677` 处理器回填
+                        // `processMsg.ActorId`）——每收件人同帧（recog=目标）；旧写法把收件人
+                        // id 喂进帧构建器，caster/obs 收到自己的 id（金标 caster 656 recog=6202）。
+                        let body = changenamecolor_body(nc.target_id, nc.color);
+                        self.sim.refmsg_queues.enqueue_ready_frame_seg(
+                            *id,
+                            crate::slave::RM_CHANGENAMECOLOR_LOCAL,
+                            (crate::slave::RM_CHANGENAMECOLOR_LOCAL & 0xFF) as u8,
+                            body,
+                            now,
+                            crate::refmsg_queue::REFMSG_SEG_CAST,
+                        );
+                    }
+                    // **S4/MG-48**：cast 相位 RefNameColor 观测（台账 8090 行来源）。
+                    self.sim.cast_name_color_log.push((tid, nc.color));
+                }
+            }
             if let Some(c) = self.entities.get_mut(caster_id) {
                 c.ai.target_creature = Some(tid);
             }
@@ -5717,27 +5793,51 @@ impl World {
         );
         out.msd_power = n_power;
         // `:1254` 第二条 RM_DELAYMAGIC。
-        self.send_self_delay_msg_full(
-            caster_id,
-            crate::slave::RM_DELAYMAGIC,
-            n_power,
-            mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
-            2,
-            tid,
-            600,
-        );
+        if delay_via_unified {
+            self.send_delayed_via_unified_queue(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                n_power,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        } else {
+            self.send_self_delay_msg_full(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                n_power,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        }
         // `:1255-1258`：玩家且 `!UnParalysis` ⇒ `R(nLevel)` 后投 STONE（650ms）。
         if t.race == crate::entity::ACTOR_RACE_PLAY && !self.target_un_paralysis(tid) {
             let time = n_power / cfg.hit_mabe_time_rate + self.rng.random_below(i32::from(level));
-            self.send_self_delay_msg_full(
-                tid,
-                crate::slave::RM_POISON,
-                5, // PoisonState.STONE
-                time,
-                caster_id,
-                i32::from(level),
-                650,
-            );
+            if delay_via_unified {
+                self.send_delayed_via_unified_queue(
+                    tid,
+                    crate::slave::RM_POISON,
+                    5, // PoisonState.STONE
+                    time,
+                    caster_id,
+                    i32::from(level),
+                    650,
+                );
+            } else {
+                self.send_self_delay_msg_full(
+                    tid,
+                    crate::slave::RM_POISON,
+                    5, // PoisonState.STONE
+                    time,
+                    caster_id,
+                    i32::from(level),
+                    650,
+                );
+            }
         }
         out.bo_train = true;
         out
@@ -6253,6 +6353,17 @@ impl World {
         self.sim.struck_log.clear();
     }
 
+    /// **S4/MG-48**：cast 相位 `RefNameColor` 事件（只读）。
+    #[must_use]
+    pub fn cast_name_color_log(&self) -> &[(i32, u8)] {
+        &self.sim.cast_name_color_log
+    }
+
+    /// **S4/MG-48**：清空 cast 相位 `RefNameColor` 事件（驱动取后清，仿 [`World::clear_struck_log`]）。
+    pub fn clear_cast_name_color_log(&mut self) {
+        self.sim.cast_name_color_log.clear();
+    }
+
     /// **8/37 `CharPushed` 的逐格推挤事件**（**只读**；宿主/驱动取用后清空）。
     ///
     /// 与 [`World::struck_log`] 同形：产品路径（`cast_firewind_spell` → `push_now`）追加，
@@ -6456,6 +6567,71 @@ impl World {
             });
         }
         out
+    }
+
+    /// **S4 槽位机的单条 `Params` 分派**（生产调用点 = game-svr 槽位泵
+    /// `drain_refmsg_slots_step`）。按 ident 走与 [`crate::slave`]
+    /// `World::deliver_refmsg_delayed_turns` **同一效果体**：DM →
+    /// `deliver_delay_magic_impl`（→ `pending_mag_struck`，受害者槽位结算）；
+    /// 毒 → `deliver_poison_impl`；训练 → 640 载荷。非 S4 三 ident = 统一队列
+    /// 延迟生产者漏改——debug 断言，release 直通裸 outcome（少帧被驱动红，不静默）。
+    ///
+    /// **落位注**：本方法在 `world.rs` 而非 `slave.rs`——`slave.rs` 的 RNG 抽点行号
+    /// 进台账 `RngSites`（clone46 五抽锚 `consume_clone_ctor_draws`），在既有抽点函数
+    /// 之间插方法会平移行号、破坏未改标签的台账逐字节基线（2026-11-29 实测 clone46
+    /// RngSites 漂移后挪址）。与 `deliver_refmsg_delayed_turns` 的内联 match **同源
+    /// 双写**——改一处必核另一处（S5 收口合并时消除）。
+    pub fn deliver_refmsg_slot_param(
+        &mut self,
+        msg: &crate::slave::SelfDelayMsg,
+    ) -> crate::slave::SelfDelayOutcome {
+        use crate::slave::{
+            deliver_delay_magic_impl, deliver_poison_impl, MagicLvExpDelivery, SelfDelayOutcome,
+            RM_DELAYMAGIC, RM_MAGIC_LVEXP, RM_POISON,
+        };
+        match msg.ident {
+            RM_DELAYMAGIC => {
+                let World { entities, sim, .. } = self;
+                let d = deliver_delay_magic_impl(entities, sim, msg);
+                SelfDelayOutcome {
+                    actor_id: msg.actor_id,
+                    ident: msg.ident,
+                    delay_magic: Some(d),
+                    ..SelfDelayOutcome::default()
+                }
+            }
+            RM_POISON => {
+                let World { entities, sim, .. } = self;
+                let d = deliver_poison_impl(entities, sim, msg);
+                SelfDelayOutcome {
+                    actor_id: msg.actor_id,
+                    ident: msg.ident,
+                    poison: Some(d),
+                    ..SelfDelayOutcome::default()
+                }
+            }
+            RM_MAGIC_LVEXP => SelfDelayOutcome {
+                actor_id: msg.actor_id,
+                ident: msg.ident,
+                magic_lvexp: Some(MagicLvExpDelivery {
+                    magic_id: u16::try_from(msg.n_param1).unwrap_or(0),
+                    level: u8::try_from(msg.n_param2).unwrap_or(0),
+                    tran_point: msg.n_param3,
+                }),
+                ..SelfDelayOutcome::default()
+            },
+            other => {
+                debug_assert!(
+                    false,
+                    "统一队列延迟面出现非 S4 ident（{other}）——生产者漏改（world.rs）"
+                );
+                SelfDelayOutcome {
+                    actor_id: msg.actor_id,
+                    ident: other,
+                    ..SelfDelayOutcome::default()
+                }
+            }
+        }
     }
 
     /// **片 A-5（buff 生产者接线）**：技能 14/15（`SKILL_HANGMAJINBUB`/`SKILL_DEJIWONHO`）的生产入口

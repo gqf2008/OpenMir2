@@ -90,6 +90,8 @@ pub const SKILL_46: u16 = 46;
 pub const RM_MAGHEALING: u16 = 8034;
 /// `Messages.RM_DOOPENHEALTH`（`crates/protocol/src/messages.rs:518`；28 的 1500ms 自投递）。
 /// 与 protocol 同值（本层不依赖 `mir2-protocol`）。
+/// `RM_CHANGENAMECOLOR`（S4/MG-48 堆历史面：SetPkFlag 的 656 入统一队列）。
+pub const RM_CHANGENAMECOLOR_LOCAL: u16 = 8090;
 pub const RM_DOOPENHEALTH: u16 = 8040;
 /// `Messages.RM_TRANSPARENT`（`crates/protocol/src/messages.rs:523`；19 的 800ms 自投递）。
 pub const RM_TRANSPARENT: u16 = 8045;
@@ -1907,6 +1909,149 @@ impl World {
         self.send_self_delay_msg_full(
             actor_id, ident, w_param, n_param1, n_param2, n_param3, delay_ms,
         );
+    }
+
+    /// **S4/MG-48 判别面**：统一队列的延迟 RM 入队（[`Self::send_self_delay_msg_full`]
+    /// 的 unified 承载版）——ghost 门 / `msg_order` 分配 / `Lowest(255)` / `deliver_at`
+    /// 逐字同源，只改**承载**（`self_delay_msgs` → `refmsg_queues`：与即时项共堆 =
+    /// oracle 堆历史判别条件，即时项占队列位）。生产者 = mabmabe 系（50）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_delayed_via_unified_queue(
+        &mut self,
+        actor_id: i32,
+        ident: u16,
+        w_param: i32,
+        n_param1: i32,
+        n_param2: i32,
+        n_param3: i32,
+        delay_ms: i64,
+    ) {
+        // `BaseObject.Message.cs:190` 的 `!Ghost` 门（与 `send_self_delay_msg_full_impl` 同源）。
+        let blocked = match self.entities.get(actor_id) {
+            None => true,
+            Some(e) => e.ghost,
+        };
+        if blocked {
+            return;
+        }
+        let enqueue_seq = self.next_msg_order();
+        let now = self.clock_ms;
+        self.sim.refmsg_queues.enqueue_delayed(
+            actor_id,
+            SelfDelayMsg {
+                actor_id,
+                ident,
+                w_param,
+                n_param1,
+                n_param2,
+                n_param3,
+                msg: String::new(),
+                actor_ref: 0,
+                deliver_at_ms: 0,
+                enqueue_seq,
+                priority: MESSAGE_PRIORITY_LOWEST,
+            },
+            now,
+            delay_ms,
+        );
+    }
+
+    /// 统一队列的 `UpdateDelayMsg` 等价（oracle `:257-278`：先删队首连续同键延迟项，
+    /// 再按 `delay_ms` 重投）——升级支 640 用。删/投都在 `refmsg_queues`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_delayed_via_unified_queue(
+        &mut self,
+        actor_id: i32,
+        ident: u16,
+        w_param: i32,
+        n_param1: i32,
+        n_param2: i32,
+        n_param3: i32,
+        delay_ms: i64,
+    ) {
+        self.sim
+            .refmsg_queues
+            .remove_head_matching_delayed(actor_id, ident, n_param1);
+        self.send_delayed_via_unified_queue(
+            actor_id, ident, w_param, n_param1, n_param2, n_param3, delay_ms,
+        );
+    }
+
+    /// **S4/MG-48 判别面的延迟交付泵**（生产调用点 = 交付段每步；t=0 面由施法尾的
+    /// 同位泵承担——同一堆、同插入序、同轮换语义，见卡 §MG-48 判别分析）。
+    ///
+    /// 按 `refmsg_queues.delayed_actor_ids()`（**首次入队序** = oracle `actor_ids()`
+    /// 同口径）逐 actor `pump_due(now, rotate_on_not_due)`：真机泵 `true`
+    /// （GetMessage：出队 + `Lowest` 重入队 + 停——等键轮换正是 MG-48 的机制本体）/
+    /// 装置泵 `false`（peek-and-stop，bigcloak 口径）。到期 `Params` 按 ident 分派
+    /// 生产效果体（`deliver_delay_magic_impl` / `deliver_poison_impl` / 640 直通），
+    /// 产 `SelfDelayTurn`——宿主消费与 self_delay 交付**同一管线**
+    /// （`TickRecord::slave_self_deliveries` → `drain_b4_self_deliveries`）。
+    ///
+    /// 非 S4 三 ident（`RM_DELAYMAGIC`/`RM_POISON`/`RM_MAGIC_LVEXP`）出现 = 统一队列
+    /// 延迟生产者漏改——debug 断言，release 直通裸 outcome（少帧被驱动红，不静默）。
+    pub fn deliver_refmsg_delayed_turns(&mut self, rotate_on_not_due: bool) -> Vec<SelfDelayTurn> {
+        let now = self.sim.clock_ms;
+        let actors = self.sim.refmsg_queues.delayed_actor_ids();
+        let mut turns = Vec::new();
+        for actor_id in actors {
+            let msgs = self
+                .sim
+                .refmsg_queues
+                .pump_delayed_params(actor_id, now, rotate_on_not_due);
+            if msgs.is_empty() {
+                continue;
+            }
+            let mut outcomes = Vec::new();
+            for msg in msgs {
+                let outcome = match msg.ident {
+                    RM_DELAYMAGIC => {
+                        let World { entities, sim, .. } = self;
+                        let d = deliver_delay_magic_impl(entities, sim, &msg);
+                        SelfDelayOutcome {
+                            actor_id: msg.actor_id,
+                            ident: msg.ident,
+                            delay_magic: Some(d),
+                            ..SelfDelayOutcome::default()
+                        }
+                    }
+                    RM_POISON => {
+                        let World { entities, sim, .. } = self;
+                        let d = deliver_poison_impl(entities, sim, &msg);
+                        SelfDelayOutcome {
+                            actor_id: msg.actor_id,
+                            ident: msg.ident,
+                            poison: Some(d),
+                            ..SelfDelayOutcome::default()
+                        }
+                    }
+                    RM_MAGIC_LVEXP => SelfDelayOutcome {
+                        actor_id: msg.actor_id,
+                        ident: msg.ident,
+                        magic_lvexp: Some(MagicLvExpDelivery {
+                            magic_id: u16::try_from(msg.n_param1).unwrap_or(0),
+                            level: u8::try_from(msg.n_param2).unwrap_or(0),
+                            tran_point: msg.n_param3,
+                        }),
+                        ..SelfDelayOutcome::default()
+                    },
+                    other => {
+                        debug_assert!(
+                            false,
+                            "统一队列延迟面出现非 S4 ident（{other}）——生产者漏改（slave.rs）"
+                        );
+                        SelfDelayOutcome {
+                            actor_id: msg.actor_id,
+                            ident: other,
+                            ..SelfDelayOutcome::default()
+                        }
+                    }
+                };
+                outcomes.push(outcome);
+            }
+            turns.push(SelfDelayTurn { actor_id, outcomes });
+        }
+        turns
     }
 
     /// **P3-B3**：`BaseObject.SendMsg(int wIdent, int wParam, …)`（`BaseObject.Message.cs:34-96`）
