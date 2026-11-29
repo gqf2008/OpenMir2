@@ -71,6 +71,11 @@ pub enum RefMsgItem {
 /// S4（MG-48 判别）并延迟 RM 时按交付相位继续扩段号。
 pub const REFMSG_SEG_CAST: u8 = 0;
 pub const REFMSG_SEG_STRUCK: u8 = 1;
+/// **交付相位段**（S6 段二 2a）：b3 状态族（657/1100/640/656）等延迟 RM 交付相的
+/// 就绪帧——与 struck 段同为交付相，但产生源不同（受击结算 vs 延迟状态到期）。
+/// 段间序只在**同一泵调用混段**时承重（首组面/臂尾面），本段目前独泵调用、值面
+/// 预留（S6 后续段混泵时按生产序续排）。
+pub const REFMSG_SEG_DELIVERY: u8 = 2;
 
 impl RefMsgItem {
     /// 到点时刻（泵的到期判据，oracle `DeliveryTime`）。

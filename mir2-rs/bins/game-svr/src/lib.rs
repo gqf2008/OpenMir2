@@ -27407,16 +27407,141 @@ fn push_open_health(
 /// 同优先级帧保持入缓冲序（队列侧 `SelfDelayQueue` 是四叉堆 `Arity=4`，不是插入序）。
 fn drain_b3_self_deliveries(
     rec: &mir2_world_bevy::TickRecord,
-    world: &mir2_world_bevy::World,
+    world: &mut mir2_world_bevy::World,
     online: &OnlineRegistry,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
 ) {
-    let mut buf = SpellFrameBuf::new();
-    for o in self_delivery_outcomes(rec) {
-        b3_outcome_frames(&mut buf, world, online, sessions, o);
+    // **S6 段二 2a**：队列路（缺省）四面入统一队列（同拍语义：入队即同步泵排——buf 与
+    // 统一队列同语义堆 ⇒ 帧面/帧序与 buf flush 逐字节同）；DIRECT=1 buf 旧路逐字节保留
+    // （回滚面）。pilot 面（with_pending 的 657 per-viewer turn 语义）不在本段——见卡
+    // 「S6 段二摸底记录」的 2b 拆分。
+    if refmsg_direct_enabled() {
+        let mut buf = SpellFrameBuf::new();
+        for o in self_delivery_outcomes(rec) {
+            b3_outcome_frames(&mut buf, world, online, sessions, o);
+        }
+        buf.flush(online, gates);
+    } else {
+        let mut recipients = Vec::new();
+        for o in self_delivery_outcomes(rec) {
+            b3_outcome_frames_queue(world, online, sessions, o, &mut recipients);
+        }
+        let now = world.clock_ms;
+        // **共存面专用泵**：只出到期就绪帧、停在 Params（本面收件人队列可含统一延迟项
+        // ——mabmabe caster 的 DM2/LVEXP 与 657/1100/640 广播同队共存，不轮换不越界）。
+        // **共存面专用泵**（同 b4/b5，见 pump_ready_frames_stop_at_params 文档）。
+        let pumped = world
+            .sim
+            .refmsg_queues
+            .pump_ready_frames_stop_at_params(&recipients, now);
+        for (rcpt, _prio, body) in pumped {
+            send_ready_frame_to_actor(world, online, gates, rcpt, body);
+        }
     }
-    buf.flush(online, gates);
+}
+
+/// [`b3_outcome_frames`] 的队列路面（S6 段二 2a）：同一结算面、同一 `ref_msg_cache` 源、
+/// 同优先级——657 为**逐收件人 body**（每收件人自己的 `HitSpeed`，不能单 body 广播）；
+/// 640 = 显式 `Lowest(255)`（oracle `SendSelfDelayMsg` 语义，同尾函数口径）；656 =
+/// include_self=false（自己那份由调用方另发的既有口径）；1100 = include_self=true 广播。
+/// `ShowHp` 会话写在两路同形（状态侧账，与帧承载无关）。
+fn b3_outcome_frames_queue(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    o: &mir2_world_bevy::slave::SelfDelayOutcome,
+    recipients: &mut Vec<i32>,
+) {
+    let now = world.clock_ms;
+    let enq = |world: &mut mir2_world_bevy::World,
+               t: i32,
+               rm_ident: u16,
+               prio: u8,
+               body: Vec<u8>,
+               recipients: &mut Vec<i32>| {
+        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+            t,
+            rm_ident,
+            prio,
+            body,
+            now,
+            mir2_world_bevy::refmsg_queue::REFMSG_SEG_DELIVERY,
+        );
+        if !recipients.contains(&t) {
+            recipients.push(t);
+        }
+    };
+    if let Some(d) = o.transparent {
+        if d.status_changed {
+            // 与 [`push_charstatuschanged`] 同源：逐收件人（含自己）自己的 `HitSpeed` body。
+            for target_id in ref_msg_cache::targets(world, d.target_id, chat::send_ref_msg_range())
+            {
+                let Some(_entry) = online.find_linear_actor(target_id) else {
+                    continue;
+                };
+                let hit_speed = world.entities.get(target_id).map_or(0, |e| e.hit_speed);
+                let body = smframe_ext::sm_charstatuschanged(d.target_id, d.status, hit_speed);
+                enq(
+                    world,
+                    target_id,
+                    mir2_protocol::messages::RM_CHARSTATUSCHANGED,
+                    (mir2_protocol::messages::RM_CHARSTATUSCHANGED & 0xFF) as u8,
+                    body,
+                    recipients,
+                );
+            }
+        }
+    }
+    if let Some(h) = o.open_health {
+        if let Some(entry) = online.find_by_actor(h.target_id) {
+            if let Some(sg) = sessions.get_mut(&entry.chr_name) {
+                sg.show_hp = true;
+            }
+        }
+        let body = smframe_ext::sm_openhealth_frame(h.target_id, h.hp, h.max_hp);
+        for t in ref_msg_cache::targets(world, h.target_id, chat::send_ref_msg_range()) {
+            enq(
+                world,
+                t,
+                mir2_protocol::messages::RM_OPENHEALTH,
+                (mir2_protocol::messages::RM_OPENHEALTH & 0xFF) as u8,
+                body.clone(),
+                recipients,
+            );
+        }
+    }
+    if let Some(m) = o.magic_lvexp {
+        // `RM_MAGIC_LVEXP` 走 `SendSelfDelayMsg` ⇒ 出队优先级 `Lowest = 255`（显式，
+        // 非 `(byte)10123 = 139`——与尾函数口径同）。
+        if let Some(entry) = online.find_by_actor(o.actor_id) {
+            let t = entry.actor_id;
+            enq(
+                world,
+                t,
+                mir2_protocol::messages::RM_MAGIC_LVEXP,
+                255,
+                smframe::sm_magic_lvexp(m.magic_id, m.level, m.tran_point),
+                recipients,
+            );
+        }
+    }
+    if let Some(n) = o.name_color {
+        // include_self=false（自己那份由调用方另发的既有口径，buf 面同参）。
+        for t in ref_msg_cache::targets(world, n.target_id, chat::send_ref_msg_range()) {
+            if t == n.target_id {
+                continue;
+            }
+            enq(
+                world,
+                t,
+                mir2_protocol::messages::RM_CHANGENAMECOLOR,
+                (mir2_protocol::messages::RM_CHANGENAMECOLOR & 0xFF) as u8,
+                smframe::sm_changenamecolor(n.target_id, n.color),
+                recipients,
+            );
+        }
+    }
 }
 
 /// `drain_b3` 的单条 outcome 出帧（透明 657 / 开血 1100 / 训练 640 / 改名色 656）。
@@ -44412,7 +44537,7 @@ impl HostLoop {
                 &gates,
                 &enter_cfg,
             );
-            drain_b3_self_deliveries(&rec, &world, &online, &mut ground_sessions, &gates);
+            drain_b3_self_deliveries(&rec, &mut world, &online, &mut ground_sessions, &gates);
             // **P3-B5**：`RM_MAGSTRUCK`（9/10 的 600ms 延迟帧）交付。
             drain_b5_self_deliveries(&mut world, &online, &displays, &mut ground_sessions, &gates);
             // `openmir2-m3-party-group-state`：`PlayObject.Run()` 的组队段（`PlayObject.Message.cs:704-719`）
@@ -78582,7 +78707,7 @@ SendRefMsgRange=15
                 };
                 drain_b3_self_deliveries(
                     &rec,
-                    &self.world,
+                    &mut self.world,
                     &self.online,
                     &mut self.ground_sessions,
                     &self.gates,
@@ -88589,7 +88714,7 @@ SendRefMsgRange=15
             };
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -89016,7 +89141,7 @@ SendRefMsgRange=15
             };
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -89048,7 +89173,7 @@ SendRefMsgRange=15
             if !rec.slave_self_deliveries.is_empty() {
                 drain_b3_self_deliveries(
                     &rec,
-                    &rig.world,
+                    &mut rig.world,
                     &rig.online,
                     &mut rig.ground_sessions,
                     &rig.gates,
@@ -92872,7 +92997,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -93995,7 +94120,7 @@ SendRefMsgRange=15
             // `RM_MAGIC_LVEXP` 到点 ⇒ 640（与 `sim_loop` 同序：B4 先、B3 后）。
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -94492,7 +94617,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -94955,7 +95080,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -95563,7 +95688,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -102983,7 +103108,7 @@ SendRefMsgRange=15
                 );
                 drain_b3_self_deliveries(
                     &rec,
-                    &rig.world,
+                    &mut rig.world,
                     &rig.online,
                     &mut rig.ground_sessions,
                     &rig.gates,
@@ -107851,7 +107976,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &self.world,
+                &mut self.world,
                 &self.online,
                 &mut self.ground_sessions,
                 &self.gates,
@@ -109272,7 +109397,7 @@ SendRefMsgRange=15
                 0,
                 b"",
             );
-            drain_b3_self_deliveries(&rec, &world, &online, &mut ground_sessions, &gates);
+            drain_b3_self_deliveries(&rec, &mut world, &online, &mut ground_sessions, &gates);
         }
         for (sock, ids) in effect_drain(&mut rx) {
             if sock == 911 {
@@ -109376,7 +109501,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -109471,7 +109596,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &rig.world,
+                &mut rig.world,
                 &rig.online,
                 &mut rig.ground_sessions,
                 &rig.gates,
@@ -109885,7 +110010,7 @@ SendRefMsgRange=15
             );
             drain_b3_self_deliveries(
                 &rec,
-                &self.world,
+                &mut self.world,
                 &self.online,
                 &mut self.ground_sessions,
                 &self.gates,
@@ -121903,7 +122028,7 @@ GMEXECUTE f
     #[test]
     fn drain_b3_two_transparent_events_share_cache_window() {
         use mir2_world_bevy::slave::{SelfDelayOutcome, TransparentDelivery};
-        let (world, online, gates, mut rx, actor) = refmsg_657_fixture();
+        let (mut world, online, gates, mut rx, actor) = refmsg_657_fixture();
         let mut sessions: HashMap<String, SessionGround> = HashMap::new();
         let ev = SelfDelayOutcome {
             actor_id: actor,
@@ -121919,7 +122044,7 @@ GMEXECUTE f
             slave_self_deliveries: vec![ev.clone(), ev],
             ..Default::default()
         };
-        drain_b3_self_deliveries(&rec, &world, &online, &mut sessions, &gates);
+        drain_b3_self_deliveries(&rec, &mut world, &online, &mut sessions, &gates);
         let per = refmsg_b2_count(&mut rx);
         assert_eq!(per.get(&901), Some(&2), "自己两份（两份副本都出）");
         assert_eq!(per.get(&902), Some(&2), "+5 两份");

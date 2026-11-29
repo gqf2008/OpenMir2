@@ -617,3 +617,48 @@ buf flush），段边界按实况合并为一段（原序列 b4/b5 分列拆无�
 共存面语义钉死）；fmt rc=0、clippy -D warnings 无错、msgcodegen OK、prose 锚门 GREEN。
 **变异（b4 泵排摘除，生产调用点）⇒ fireball 比较器即红**（edge/hit 的 31/53 全缺 6 条差，
 驱动层粗断言不咬——比较器是本面唯一红点）；还原复绿。
+
+## S6 段二摸底记录（2026-11-30，openmir2-1e；段一并于 master f2637447e 后）
+
+**b3 状态族结构**：`b3_outcome_frames` 四面（透明 657 / 开血 1100 / 训练 640 / 改名色 656）
++ 两个入口——plain `drain_b3_self_deliveries`（同拍发射）与 pilot `drain_b3_self_deliveries_with_pending`
+（657 per-viewer 延迟：按「产生者 turn vs 收件人 turn」入 rig 级 pending，viewer 下一拍
+flush——blueprint §12.1 批准偏离，bigcloak 金标钉住）。
+
+**时序模型判定：两面不同构，段二必须拆**。plain 面 = 同拍机制替换（buf→队列+同步泵排，
+段一同构，字节恒等预期）；pilot 面 = **turn 语义**（同 tick 内先跑的 viewer 次拍收、后跑的
+当拍收）——统一队列的 due-time 语义表达不了 turn 拆分，pilot 面迁移 = 槽位机式 per-actor
+泵排模型（S4 载具）或维持 pilot 现状，**不得混入同拍段**。
+
+**段二执行拆分**：
+- **2a（下一节拍）**：plain 面转换——`b3_outcome_frames` 双路化（队列路 SEG_CAST/入队 +
+  同步泵排；DIRECT buf 逐字节保留），覆盖 plain 入口的调用面（驱动循环的 plain b3 调用点
+  + 生产入口 44415 面）；with_pending 调用点（657 pilot 面）不动。验收模板照旧。
+- **2b（2a 后）**：with_pending 面（bigcloak 657 + firecharm 整族合并段）——与 S6 序的
+  "firecharm 整族殿后"合并为**收官段**，届时裁定 pilot pending 机制 vs 槽位机 per-actor
+  泵排的替换形态（657 的 per-viewer turn 语义须有金标咬合才可动；现行 pilot 金标绿=成立）。
+
+**调用点地图（HEAD f2637447e）**：plain = 驱动循环 3 处（88590/89017/89049）+ 生产/段入口
+1 处（44415）+ rig 牙 1 处（78583）；pilot = 驱动 2 处（90659/90725）+ rig 2 处（87369/87395）。
+行号会漂，以符号为准。
+
+## S6 段二 2a 落地记录（2026-11-30，openmir2-1e；b3 状态族 plain 面）
+
+**转换**：`drain_b3_self_deliveries` 双路化（签名 &World→&mut World，调用点同步）——队列路
+（缺省）= 新增 [`b3_outcome_frames_queue`]（四面：657 **逐收件人 body**（各收件人自己的
+`HitSpeed`，不能单 body 广播）/ 1100 广播含自 / 640 显式 Lowest(255) / 656 include_self=false，
+同 `ref_msg_cache` 源，SEG_DELIVERY=2 新段号预留）→ **共存面专用泵**同步泵排；DIRECT=1
+buf 旧路逐字节保留。pilot 面（with_pending 的 657 per-viewer turn 语义）**不在本段**（2b
+拆分判定见摸底记录）。
+
+**验收（vs 段一参照 `s5-identity/ledger-queue-post-prev` 与 S4 期直发参照）**：236 驱动
+队列 0 红 + 队列台账 vs 段一参照**零字节差**；236 驱动直发 0 红（独立台账目录
+`s62-direct-check`）+ 直发台账 vs S4 期参照**零字节差**；57 比较器全绿（干净台账、
+sweep 后 lib 前取——快照时序坑第三次咬痕：比较器电池 55 失败=lib 套件 default-gate
+覆盖台账，重跑 sweep 修复）；lib 954/0+2666/0；fmt/clippy/msgcodegen/锚门绿。
+**变异（b3 泵排摘除，生产调用点）⇒ groupdeding 比较器红**（caster 640 全缺 4 条差；
+fireball 不咬=其驱动走 with_pending 面——2b 边界的实证）；还原复绿。
+
+**直发比对方法论修正**：链式 sweep（直发先、队列后）后盘上=队列账，"队列账 vs 直发参照"
+的比对对 mabmabe 两文件**必差**（S4 起两路 face 分歧=预期）——直发比对须独立台账目录
+（`MIR2_MAGIC_LEDGER_DIR` 覆盖）重跑 sweep 后比对。本段直发零差已按此取证。
