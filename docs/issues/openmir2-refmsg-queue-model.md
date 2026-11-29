@@ -704,3 +704,38 @@ fmt/clippy/msgcodegen/锚门绿。**变异（639 队列入队摘除）⇒ 火球
 不宜在本车道已连续四段送审的上下文尾部强推。摸底已落卡（本节），建议：新上下文按本卡
 审计执行 2b-①（firecharm 整族）→ 2b-②（毒族 buf 块）两笔；pilot 657 按 3 维持现状。
 等价地：本车道若继续，则先做 2b-②（毒族 buf 块，规模段二级）再以新上下文做 2b-①。
+
+## S6 段二 2b 开工单（2026-11-30，opc-66 裁定：新上下文执行；交接方 openmir2-1e）
+
+你是本项目团队成员（openmir2-2f），执行 refmsg 长尾收官段 2b-① + 2b-②（单分支顺序段）。
+仓库主检出 E:\Users\gxh\Documents\GitHub\OpenMir2；**车道 worktree = .worktrees/items-scope-triage**
+（分支 card/items-scope-triage，与 master 同步后再开工；构建定向 -p、-j 4）。
+
+【任务 2b-①：firecharm 整族切统一队列（S4 级）】
+金标 firecharm/monster(13)，faithful_pump=true，caster 队列五成员（已钉死，勿重判）：
+10008 占位(24) + 10120 638(136) + **10125 护身符面(141)** + 10123 延迟 640(255,@1000) +
+8021 延迟 DM(255,**@1200**)。四个门：lib.rs 19367（RM_SPELL 占位）、18639（尾 640 unified）、
+90845（驱动槽位机 face）、world.rs 21797（cast_mab_mabe_spell 的 delay_via_unified 调用——
+注意 13 的 DM 不走 cast_mab_mabe_spell，在 13 专属效果体内，需审计其 SendSelfDelayMsg(RM_DELAYMAGIC)
+与 10125 护身符消费点并改造入队）。monster 是否 OperateStruck 需核（golden caster 无 31/656）。
+模板=S4 槽位机（magic_id 门 50→50|13 四处）+ 变异咬族内生产点 + 双路台账 vs 参照逐字节。
+
+【任务 2b-②：毒族 buf 块切统一队列（段二级）】
+handle_spell_cmd_with_magic 内 3 处 639 嵌入 per-recipient buf（52→53→638→639→642→100 同
+buf 堆序，约 21479/22267/22288 行号会漂以符号锚 sm_magicfire_fail+buf.push_broadcast_cached 定位）
+——**整块**转队列（六种 face 全部 enqueue_ready_frame_seg + 共存泵同步泵排，S5② 同构；
+单抽 639 破堆序=已证不可）。金标承载=amyounsul2 的 U-2 面（比较器咬点）。
+
+【段纪律（四段沉淀，违者必红）】
+①台账快照一律"sweep 后、lib 前"取（lib 套件 default-gate 用例覆盖台账=三咬痕）；
+②直发比对须 MIR2_MAGIC_LEDGER_DIR 独立目录重跑（链式 sweep 后盘上=队列账；mabmabe 两文件
+队列/直发必差=S4 起预期分歧非回归）；③队列 sweep 最后跑；④变异先查 golden 承载面分散度
+（段三教训：火球/amyounsul2 不咬、lib 牙 spell_frame_warr_* 咬）；⑤红了停贴原文停报。
+
+【参照与门禁】参照快照 E:/UserTemp/s5-identity/ledger-queue-post（2a 后干净队列账）、
+s4-1e-identity/ledger-{queue,direct}（S4 期）；门禁=236 驱动双路 0 红+两路台账 vs 参照
+零字节差+57 比较器+lib 双套+fmt/clippy/msgcodegen/锚门+变异咬生产。交付=独立提交贴证据+
+卡面记录+推 walgit/origin 双远端+报 opc-66，不自行 approve/merge。
+
+【pilot 657 本段不动】（turn 金标前提未满足，现行 pilot 金标绿=成立）。
+【完成定义】2b-①② 全绿送审并账后，refmsg 项目长尾收官，转待命等 Owner 终报。
