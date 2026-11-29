@@ -18633,15 +18633,41 @@ fn finish_spell_tail_with(
     if tail.train.levelup_msg {
         match lv_exp_delay_ms {
             Some(delay) => {
+                // **S4/MG-48 判别面**：50（mabmabe）在队列路把 640 延迟也并入统一队列
+                // （caster 堆历史 = oracle 完整 MsgQueue）；其余 stem 留 self_delay_msgs
+                // （S5 收尾面）。DIRECT=1 全走旧路（恒等牙面）。
+                let unified_delay = magic_id == 50 && !refmsg_direct_enabled();
                 if tail.train.level_up {
-                    world.update_self_delay_msg_full(
+                    if unified_delay {
+                        world.update_delayed_via_unified_queue(
+                            actor_id,
+                            mir2_world_bevy::slave::RM_MAGIC_LVEXP,
+                            0,
+                            i32::from(magic_id),
+                            i32::from(train.level),
+                            train.tran_point,
+                            800,
+                        );
+                    } else {
+                        world.update_self_delay_msg_full(
+                            actor_id,
+                            mir2_world_bevy::slave::RM_MAGIC_LVEXP,
+                            0,
+                            i32::from(magic_id),
+                            i32::from(train.level),
+                            train.tran_point,
+                            800,
+                        );
+                    }
+                } else if unified_delay {
+                    world.send_delayed_via_unified_queue(
                         actor_id,
                         mir2_world_bevy::slave::RM_MAGIC_LVEXP,
                         0,
                         i32::from(magic_id),
                         i32::from(train.level),
                         train.tran_point,
-                        800,
+                        delay,
                     );
                 } else {
                     world.send_self_delay_msg_full(
@@ -18700,8 +18726,8 @@ fn finish_spell_tail_with(
             .refmsg_queues
             .pump_ready_frames(&queued_recipients, now);
         debug_assert!(
-            world.sim.refmsg_queues.is_empty(),
-            "finish 尾统一队列必须排空（首组面不跨调用驻留）"
+            !world.sim.refmsg_queues.ready_residue(),
+            "finish 尾就绪帧必须排空（S4 起延迟项允许驻留等交付——is_empty 不再是断言口径）"
         );
         for (rcpt, prio, body) in pumped {
             match buf.as_mut() {
@@ -21061,8 +21087,8 @@ fn handle_spell_cmd_with_magic(
                         send_ready_frame_to_actor(world, online, gates, rcpt, body);
                     }
                     debug_assert!(
-                        world.sim.refmsg_queues.is_empty(),
-                        "AoE 臂队列路必须排空（帧不跨 tick 驻留）"
+                        !world.sim.refmsg_queues.ready_residue(),
+                        "AoE 臂就绪帧必须排空（S4 起延迟项允许驻留等交付）"
                     );
                     // 玩家受击 656：时序后置（两路同；卡 `openmir2-magstruck-order`；
                     // 裁定附注②：归宿归 S5/magstruck-order 合流）。
@@ -21746,6 +21772,9 @@ fn handle_spell_cmd_with_magic(
                             ty,
                             mc,
                             &b4_cfg,
+                            // **S4/MG-48 判别面**：队列路（env 未置 1）延迟 RM 走统一队列
+                            // （与即时项共堆 = 堆历史判别条件）；DIRECT=1 走 self_delay_msgs。
+                            !refmsg_direct_enabled(),
                         );
                         // 玩家目标 `SetPkFlag` ⇒ 656（由目标发；含目标自己，优先级 154）。
                         if let Some(nc) = out.name_color {
@@ -87902,6 +87931,7 @@ SendRefMsgRange=15
         let hp_after = rig.world.entities.get(target).unwrap().hp;
 
         // 交付前抓 caster 的自延迟载荷（RM_DELAYMAGIC / RM_MAGIC_LVEXP）。
+        // **S4**：双源快照——队列路（mabmabe 50）延迟项在 `refmsg_queues`（与即时项共堆）。
         let mut delay_msgs: Vec<(i32, i32, i32, i32, u8)> = Vec::new();
         let mut lv_exp: Option<(i32, i32, i32)> = None;
         for m in rig
@@ -87909,6 +87939,22 @@ SendRefMsgRange=15
             .self_delay_msgs
             .iter()
             .filter(|m| m.actor_id == caster)
+            .chain(
+                rig.world
+                    .sim
+                    .refmsg_queues
+                    .delayed_msgs_snapshot(mir2_world_bevy::slave::RM_DELAYMAGIC)
+                    .into_iter()
+                    .filter(|m| m.actor_id == caster),
+            )
+            .chain(
+                rig.world
+                    .sim
+                    .refmsg_queues
+                    .delayed_msgs_snapshot(mir2_world_bevy::slave::RM_MAGIC_LVEXP)
+                    .into_iter()
+                    .filter(|m| m.actor_id == caster),
+            )
         {
             if m.ident == mir2_world_bevy::slave::RM_DELAYMAGIC {
                 delay_msgs.push((m.w_param, m.n_param1, m.n_param2, m.n_param3, m.priority));
@@ -87934,11 +87980,17 @@ SendRefMsgRange=15
             // （MG-48 面的等键轮换语义，B17 复刻）。
             let faithful =
                 golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
-            let outs = if faithful {
+            // **S4**：mabmabe（50）队列路延迟项在 `refmsg_queues` ⇒ 双泵（unified 空则零
+            // 影响；rotate 按 faithful 同源）。
+            let mut outs = if faithful {
                 rig.world.deliver_self_delay_msgs()
             } else {
                 rig.world.drain_due_self_delay_msgs()
             };
+            let unified_turns = rig.world.deliver_refmsg_delayed_turns(faithful);
+            outs.extend(mir2_world_bevy::slave::flatten_self_delay_turns(
+                unified_turns,
+            ));
             for s in std::mem::take(&mut rig.world.pending_mag_struck) {
                 struck_rm.push((s.target_id, s.power));
             }
@@ -89833,6 +89885,12 @@ SendRefMsgRange=15
             .world
             .self_delay_msgs
             .iter()
+            .chain(
+                rig.world
+                    .sim
+                    .refmsg_queues
+                    .delayed_msgs_snapshot(mir2_world_bevy::slave::RM_DELAYMAGIC),
+            )
             .find(|m| m.ident == mir2_world_bevy::slave::RM_DELAYMAGIC && m.actor_id == caster)
             .map(|m| (m.w_param, m.n_param1, m.n_param2, m.n_param3, m.priority));
 
@@ -89969,20 +90027,33 @@ SendRefMsgRange=15
             // 800→900 的根因）；faithful 支保持真机泵（MG-48 面的等键轮换语义，B17 复刻）。
             let faithful_step =
                 golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
+            // **S4/MG-48 判别面**：50（mabmabe）队列路的延迟 RM 已并 `refmsg_queues`
+            // （与即时项共堆）⇒ 交付泵走统一队列（rotate 按 faithful_step：真机泵
+            // 轮换 / 装置泵 peek-and-stop——与 self_delay 两泵语义同源）。DIRECT=1 或
+            // 非 50 stem 照旧走 self_delay_msgs 泵。
+            let unified_delay_face = magic_id == 50 && !game_svr::refmsg_direct_enabled();
             let (turns, outs) = if faithful_step {
-                let t = rig.world.deliver_self_delay_msgs_turns();
+                let t = if unified_delay_face {
+                    rig.world.deliver_refmsg_delayed_turns(true)
+                } else {
+                    rig.world.deliver_self_delay_msgs_turns()
+                };
                 let o = mir2_world_bevy::slave::flatten_self_delay_turns(t.clone());
                 (t, o)
             } else {
-                // **MG-12 阶段 1（总监裁定 2026-11-29：deferral 收敛到 faithful 面）**：
-                // 非 faithful 支传**空 turns** ⇒ `drain_b3_with_pending` 走 flat 旧路径
-                // （buf 未设 turn ⇒ 657 立即，dab72ec06 自述旧行为）——657 per-viewer
-                // deferral 收敛到 faithful 面（MG-48 金标=延迟形态）；非 faithful 的金标
-                // 全为产生步形（657 形态普查：0/700/800/1000，无一份延迟形）⇒ 同拍交付
-                // 才是金标真值。装置泵 `drain_due_self_delay_msgs`（未到期不轮换）配套。
-                let o = rig.world.drain_due_self_delay_msgs();
+                let o = if unified_delay_face {
+                    let t = rig.world.deliver_refmsg_delayed_turns(false);
+                    mir2_world_bevy::slave::flatten_self_delay_turns(t)
+                } else {
+                    rig.world.drain_due_self_delay_msgs()
+                };
+                // 保持 (turns, outs) 形状：unified 支 turns 已消费，空 turns 走 flat 旧路径口径。
                 (Vec::new(), o)
             };
+            // （MG-12 阶段 1 的 deferral 口径原文留档：非 faithful 支传**空 turns** ⇒
+            // `drain_b3_with_pending` 走 flat 旧路径（buf 未设 turn ⇒ 657 立即）；
+            // 装置泵 `drain_due_self_delay_msgs`（未到期不轮换）配套——unified 支同口径
+            // 用 `rotate=false` 泵。）
             // **玩家受击必须留给 `drain_b4_self_deliveries`**（`deliver_mag_struck` 做
             // 31 帧 + R(1000)/MSD 抽数）；**未结算的怪只记 RM**——C# 装置的
             // `RecordingMonster` 对非 `OperateStruck` 的支不 `Operate`，让它结算会多抽。
@@ -96776,6 +96847,26 @@ SendRefMsgRange=15
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
     fn mabmabe_rand1_parity_s13() {
         mabmabe_variant_assert("mabmabe-rand1", "s13", 3000);
+    }
+
+    /// **MG-48 判别面（S4，卡 `openmir2-refmsg-queue-model` §MG-48 撤销条件）**：
+    /// 成功臂两支落驱动（2026-11-29，统一队列延迟并队后）——
+    /// **不放宽比较器转绿 = "非延迟 RM 占队列位（堆历史）"假设升级已证**；
+    /// 红 = 假设证死（带归因停报，不许改金标/容差）。
+    /// stone_time20：玩家目标石化（target 队列 STONE@650 与 caster 队列 DM×2@600 +
+    /// 640@1000 跨队等键轮换）；base = C# `IdBase`（6200）。
+    #[test]
+    #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
+    fn mabmabe_parity_stone_time20() {
+        mabmabe_variant_assert("mabmabe", "stone_time20", 6200);
+    }
+
+    /// monster：`OperateStruck` 怪（DM 交付 → `RM_MAGSTRUCK` 每步结算）；
+    /// base = C# `IdBase`（6100）。
+    #[test]
+    #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
+    fn mabmabe_parity_monster() {
+        mabmabe_variant_assert("mabmabe", "monster", 6100);
     }
 
     /// **`MG-50 groupamyounsul(48)`**（`MagGroupAmyounsul`，逐目标护身符 + 毒伤）：三 seed。
@@ -106943,9 +107034,13 @@ SendRefMsgRange=15
         }
 
         /// 推进时钟并投递到点的自身延时消息（B4 毒/延迟魔法 + B3 训练帧）；返回本批出帧。
+        /// **S4**：统一队列延迟面（mabmabe 50 队列路）双泵——两队列不同时持项
+        /// （DIRECT=self_delay / 队列路=refmsg_queues），各自语义 rotate=true（真机泵）。
         fn deliver(&mut self, advance_ms: i64) -> Vec<SfFrame> {
             self.world.clock_ms += advance_ms;
-            let outs = self.world.deliver_self_delay_msgs();
+            let mut outs = self.world.deliver_self_delay_msgs();
+            let unified = self.world.deliver_refmsg_delayed_turns(true);
+            outs.extend(mir2_world_bevy::slave::flatten_self_delay_turns(unified));
             let rec = mir2_world_bevy::TickRecord {
                 slave_self_deliveries: outs,
                 ..Default::default()
@@ -107056,11 +107151,15 @@ SendRefMsgRange=15
         }
 
         fn delay_msgs(&self, ident: u16) -> Vec<&mir2_world_bevy::slave::SelfDelayMsg> {
-            self.world
+            // **S4**：队列路延迟项在 `refmsg_queues`（与 self_delay 二选一持项）——双源快照。
+            let mut out: Vec<&mir2_world_bevy::slave::SelfDelayMsg> = self
+                .world
                 .self_delay_msgs
                 .iter()
                 .filter(|m| m.ident == ident)
-                .collect()
+                .collect();
+            out.extend(self.world.sim.refmsg_queues.delayed_msgs_snapshot(ident));
+            out
         }
     }
 
@@ -109064,11 +109163,15 @@ SendRefMsgRange=15
         }
 
         fn delay_msgs(&self, ident: u16) -> Vec<&mir2_world_bevy::slave::SelfDelayMsg> {
-            self.world
+            // **S4**：队列路延迟项在 `refmsg_queues`（与 self_delay 二选一持项）——双源快照。
+            let mut out: Vec<&mir2_world_bevy::slave::SelfDelayMsg> = self
+                .world
                 .self_delay_msgs
                 .iter()
                 .filter(|m| m.ident == ident)
-                .collect()
+                .collect();
+            out.extend(self.world.sim.refmsg_queues.delayed_msgs_snapshot(ident));
+            out
         }
 
         fn amulet_dura(&self) -> Option<u16> {

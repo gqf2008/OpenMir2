@@ -5641,6 +5641,10 @@ impl World {
         target_y: i32,
         mc: i32,
         cfg: &crate::magic_effect::MabMabeConfig,
+        // **S4/MG-48 判别面**：延迟 RM 的承载开关——true = 统一队列
+        // （`refmsg_queues`，与即时项共堆 = oracle 堆历史判别条件，宿主 env
+        // `MIR2_REFMSG_DIRECT` 未置 1 的队列路）；false = 既有 `self_delay_msgs`。
+        delay_via_unified: bool,
     ) -> MabMabeSpellOutcome {
         let Some(caster) = self.entities.spawn_cloned(caster_id) else {
             return MabMabeSpellOutcome::default();
@@ -5684,15 +5688,28 @@ impl World {
             return out;
         }
         // `:1239` 第一条 RM_DELAYMAGIC（**先于** `:1240` 的等级门）。
-        self.send_self_delay_msg_full(
-            caster_id,
-            crate::slave::RM_DELAYMAGIC,
-            power / 3,
-            mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
-            2,
-            tid,
-            600,
-        );
+        // S4：队列路走统一队列（与即时项共堆）；DIRECT=1 走 self_delay_msgs 原样。
+        if delay_via_unified {
+            self.send_delayed_via_unified_queue(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                power / 3,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        } else {
+            self.send_self_delay_msg_full(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                power / 3,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        }
         if !gates.level_gate_pass || !gates.rand_gate_pass || !gates.success_gate_pass {
             return out;
         }
@@ -5717,27 +5734,51 @@ impl World {
         );
         out.msd_power = n_power;
         // `:1254` 第二条 RM_DELAYMAGIC。
-        self.send_self_delay_msg_full(
-            caster_id,
-            crate::slave::RM_DELAYMAGIC,
-            n_power,
-            mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
-            2,
-            tid,
-            600,
-        );
+        if delay_via_unified {
+            self.send_delayed_via_unified_queue(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                n_power,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        } else {
+            self.send_self_delay_msg_full(
+                caster_id,
+                crate::slave::RM_DELAYMAGIC,
+                n_power,
+                mir2_shared::hutil::make_long_unsigned(target_x as u16, target_y as u16),
+                2,
+                tid,
+                600,
+            );
+        }
         // `:1255-1258`：玩家且 `!UnParalysis` ⇒ `R(nLevel)` 后投 STONE（650ms）。
         if t.race == crate::entity::ACTOR_RACE_PLAY && !self.target_un_paralysis(tid) {
             let time = n_power / cfg.hit_mabe_time_rate + self.rng.random_below(i32::from(level));
-            self.send_self_delay_msg_full(
-                tid,
-                crate::slave::RM_POISON,
-                5, // PoisonState.STONE
-                time,
-                caster_id,
-                i32::from(level),
-                650,
-            );
+            if delay_via_unified {
+                self.send_delayed_via_unified_queue(
+                    tid,
+                    crate::slave::RM_POISON,
+                    5, // PoisonState.STONE
+                    time,
+                    caster_id,
+                    i32::from(level),
+                    650,
+                );
+            } else {
+                self.send_self_delay_msg_full(
+                    tid,
+                    crate::slave::RM_POISON,
+                    5, // PoisonState.STONE
+                    time,
+                    caster_id,
+                    i32::from(level),
+                    650,
+                );
+            }
         }
         out.bo_train = true;
         out

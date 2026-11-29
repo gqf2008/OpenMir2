@@ -101,9 +101,16 @@ impl RefMsgItem {
 }
 
 /// 每收件人的统一 `MsgQueue`（oracle `ActorEntity.MsgQueue` 的全模型形态）。
+///
+/// **S4（MG-48 判别面）**：延迟项（`Params`）与就绪帧同队堆叠——即时项占队列位
+/// （堆历史），泵的 `GetMessage` 轮换在混合堆上改变等键延迟项的出队序/交付拍
+/// （oracle 的"堆历史差一段"假设判别条件）。`delayed_count`/`ready_count` 随项维护
+/// （堆无遍历 API；旋转的出队+重入队对计数净零）。
 pub struct RecipientMsgQueue {
     actor_id: i32,
     q: NetPriorityQueue<RefMsgItem>,
+    delayed_count: usize,
+    ready_count: usize,
 }
 
 impl RecipientMsgQueue {
@@ -112,6 +119,8 @@ impl RecipientMsgQueue {
         Self {
             actor_id,
             q: NetPriorityQueue::new(),
+            delayed_count: 0,
+            ready_count: 0,
         }
     }
 
@@ -125,22 +134,66 @@ impl RecipientMsgQueue {
     /// **即时 RM 入队**（oracle `SendMsg` 尾部统一入队，`BaseObject.Message.cs:80/:181`）：
     /// `prio = (byte)wIdent`、`deliver_at_ms = now`（立即可泵）。即时项**占队列位**
     /// （堆历史）——这是与旧自延迟队列（只装延迟项）的本质差。
-    #[allow(dead_code)] // S1 接口：S4 并队（延迟 RM 同队判别）时消费
     pub fn enqueue_immediate(&mut self, mut msg: SelfDelayMsg, now: i64) {
         msg.deliver_at_ms = now;
         let prio = (msg.ident & 0xFF) as u8;
         msg.priority = prio;
+        self.delayed_count += 1;
         self.q.enqueue(RefMsgItem::Params(msg), prio);
     }
 
     /// **延迟 RM 入队**（oracle `SendSelfDelayMsg`，`BaseObject.Message.cs:204`）：
     /// `prio = Lowest(255)`、`deliver_at_ms = now + delay_ms`。
-    #[allow(dead_code)] // S1 接口：S4 并队（mabmabe 系切统一队列）时消费
     pub fn enqueue_delayed(&mut self, mut msg: SelfDelayMsg, now: i64, delay_ms: i64) {
         msg.deliver_at_ms = now + delay_ms;
         let prio = MESSAGE_PRIORITY_LOWEST;
         msg.priority = prio;
+        self.delayed_count += 1;
         self.q.enqueue(RefMsgItem::Params(msg), prio);
+    }
+
+    /// 队内延迟项（`Params`）计数（S4：`delayed_actor_ids` 过滤 + MG-48 面诊断）。
+    #[must_use]
+    pub fn delayed_count(&self) -> usize {
+        self.delayed_count
+    }
+
+    /// 队内就绪帧（`ReadyFrame`）计数（S4：`ready_residue` 的施法段排空断言口径）。
+    #[must_use]
+    pub fn ready_count(&self) -> usize {
+        self.ready_count
+    }
+
+    /// 队内延迟项只读快照（诊断/单测面；遍历序无堆语义承诺）。
+    #[must_use]
+    pub fn delayed_msgs(&self) -> Vec<&SelfDelayMsg> {
+        self.q
+            .iter()
+            .filter_map(|item| match item {
+                RefMsgItem::Params(m) => Some(m),
+                RefMsgItem::ReadyFrame { .. } => None,
+            })
+            .collect()
+    }
+
+    /// **UpdateDelayMsg 等价**（oracle `BaseObject.Message.cs:257-278`）：删队首连续
+    /// 同键（`ident + n_param1`）的延迟项后返回删除数——升级支 640 的先删再投。
+    /// 堆根为 `ReadyFrame` 或不匹配 ⇒ 停（oracle TryPeek 首项不匹配即出循环同形）。
+    pub fn remove_head_matching_delayed(&mut self, ident: u16, n_param1: i32) -> usize {
+        let mut removed = 0usize;
+        loop {
+            let matches = matches!(
+                self.q.peek(),
+                Some(RefMsgItem::Params(m)) if m.ident == ident && m.n_param1 == n_param1,
+            );
+            if !matches {
+                break;
+            }
+            self.q.dequeue().expect("peek 成功 ⇒ 队非空");
+            self.delayed_count -= 1;
+            removed += 1;
+        }
+        removed
     }
 
     /// **即时下行帧入队**（S2 首组面）：`body` = 已构建 SM 字节，优先级 =
@@ -171,6 +224,7 @@ impl RecipientMsgQueue {
         now: i64,
         segment: u8,
     ) {
+        self.ready_count += 1;
         self.q.enqueue(
             RefMsgItem::ReadyFrame {
                 rm_ident,
@@ -234,6 +288,10 @@ impl RecipientMsgQueue {
                 break;
             }
             if let Some(item) = self.q.dequeue() {
+                match &item {
+                    RefMsgItem::Params(_) => self.delayed_count -= 1,
+                    RefMsgItem::ReadyFrame { .. } => self.ready_count -= 1,
+                }
                 out.push(item);
             }
         }
@@ -249,6 +307,9 @@ impl RecipientMsgQueue {
 #[derive(Default)]
 pub struct RefMsgQueues {
     queues: std::collections::HashMap<i32, RecipientMsgQueue>,
+    /// 首次入队序（任一形态；延迟泵排按 oracle `actor_ids()` 同口径 = 首次入队序）。
+    /// `retain` 清理时同步收缩（活延迟项的 actor 必在）。
+    order: Vec<i32>,
 }
 
 impl RefMsgQueues {
@@ -285,10 +346,104 @@ impl RefMsgQueues {
         now: i64,
         segment: u8,
     ) {
+        self.touch(actor_id);
         self.queues
             .entry(actor_id)
             .or_insert_with(|| RecipientMsgQueue::new(actor_id))
             .enqueue_ready_frame_seg(rm_ident, priority, body, now, segment);
+    }
+
+    /// **延迟 RM 入队**（S4/MG-48 判别面）：`Params` 项 = `Lowest(255)`、
+    /// `deliver_at = now + delay`——与 `send_self_delay_msg_full_impl` 同形
+    /// （`enqueue_seq`/`msg_order` 由调用方（World helper）分配，ghost 门同源）。
+    pub fn enqueue_delayed(&mut self, actor_id: i32, msg: SelfDelayMsg, now: i64, delay_ms: i64) {
+        self.touch(actor_id);
+        self.queues
+            .entry(actor_id)
+            .or_insert_with(|| RecipientMsgQueue::new(actor_id))
+            .enqueue_delayed(msg, now, delay_ms);
+    }
+
+    /// **UpdateDelayMsg 等价**（升级支 640 先删再投）：删该收件人队首连续同键延迟项。
+    pub fn remove_head_matching_delayed(
+        &mut self,
+        actor_id: i32,
+        ident: u16,
+        n_param1: i32,
+    ) -> usize {
+        self.queues
+            .get_mut(&actor_id)
+            .map_or(0, |q| q.remove_head_matching_delayed(ident, n_param1))
+    }
+
+    /// 统一队列延迟项只读快照（诊断/单测面；按首次入队序聚合各收件人）。
+    #[must_use]
+    pub fn delayed_msgs_snapshot(&self, ident: u16) -> Vec<&SelfDelayMsg> {
+        let mut out = Vec::new();
+        for actor in &self.order {
+            if let Some(q) = self.queues.get(actor) {
+                out.extend(q.delayed_msgs().into_iter().filter(|m| m.ident == ident));
+            }
+        }
+        out
+    }
+
+    fn touch(&mut self, actor_id: i32) {
+        if !self.order.contains(&actor_id) {
+            self.order.push(actor_id);
+        }
+    }
+
+    /// 持有延迟项的 actor id（**首次入队序** = oracle `MsgQueue.actor_ids()` 同口径；
+    /// 延迟泵排的跨 actor 次序来源——RNG 抽序敏感性同 S3 教训）。
+    #[must_use]
+    pub fn delayed_actor_ids(&self) -> Vec<i32> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|a| self.queues.get(a).is_some_and(|q| q.delayed_count() > 0))
+            .collect()
+    }
+
+    /// **延迟泵排**（S4/MG-48：生产调用点 = 驱动/宿主的每步交付段）：单收件人
+    /// `pump_due(now, rotate)`——真机泵 `rotate=true`（GetMessage 语义，等键轮换）/
+    /// 装置泵 `false`（peek-and-stop，bigcloak 口径）。返回到期的 `Params` 载荷
+    /// （`SelfDelayMsg`）——交付效果由 World 层按 ident 分派
+    /// （`deliver_delay_magic_impl`/`deliver_poison_impl`/640 直通）。
+    ///
+    /// 出现到期 `ReadyFrame` = 施法段泵漏排（排空不变式破坏）——debug 断言咬住。
+    pub fn pump_delayed_params(
+        &mut self,
+        actor_id: i32,
+        now: i64,
+        rotate_on_not_due: bool,
+    ) -> Vec<SelfDelayMsg> {
+        let Some(q) = self.queues.get_mut(&actor_id) else {
+            return Vec::new();
+        };
+        let items = q.pump_due(now, rotate_on_not_due);
+        let mut out = Vec::new();
+        for item in items {
+            match item {
+                RefMsgItem::Params(m) => out.push(m),
+                RefMsgItem::ReadyFrame { .. } => {
+                    debug_assert!(
+                        false,
+                        "延迟泵出到期 ReadyFrame——施法段就绪帧未排空（refmsg_queue.rs 不变式）"
+                    );
+                }
+            }
+        }
+        self.queues.retain(|_, q| !q.is_empty());
+        self.order.retain(|a| self.queues.contains_key(a));
+        out
+    }
+
+    /// **施法段就绪帧排空不变式**（S2/S3 面断言口径——延迟项允许驻留等交付，
+    /// `is_empty` 在 S4 并队后不再是合法不变式）。
+    #[must_use]
+    pub fn ready_residue(&self) -> bool {
+        self.queues.values().any(|q| q.ready_count() > 0)
     }
 
     /// **同位泵排**（S2 生产调用点 = game-svr `finish_spell_tail_with` 函数尾）：
@@ -335,7 +490,8 @@ impl RefMsgQueues {
         out
     }
 
-    /// 全注册表空（诊断/不变式断言：finish 尾排空后必须为真）。
+    /// 全注册表空（诊断面；S4 延迟并队后**不再是排空断言口径**——延迟项合法驻留，
+    /// 断言改用 [`Self::ready_residue`]）。
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.queues.values().all(|q| q.is_empty())

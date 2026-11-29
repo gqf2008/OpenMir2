@@ -79,7 +79,8 @@ fn p3b4_draws_land_in_magic_effect_and_combat_only() {
 
     let _ = w.cast_poison_on_target(caster, &m6, 2, t6, 0x0A05, 1, &cfg);
     let _ = w.cast_group_poison_spell(caster, &m48, 2, 11, 11, 0x0A05, &cfg, |_| Some(1));
-    let _ = w.cast_mab_mabe_spell(caster, &m50, 2, Some(t50), 11, 12, 0x0A05, &cfg);
+    // S4：延迟承载开关 false = 既有 self_delay_msgs（本测试钉 RNG 面，两路零差异——延迟入队零抽）。
+    let _ = w.cast_mab_mabe_spell(caster, &m50, 2, Some(t50), 11, 12, 0x0A05, &cfg, false);
     let _ = w.cast_group_lightening_spell(caster, &m42, 2, g1, 11, 13, 0x0A05);
     // 投递 tick：RM_POISON（零抽）+ RM_DELAYMAGIC（1 抽 MSD）+ RM_MAGSTRUCK（R(1000)+MSD）。
     w.clock_ms += 1000;
