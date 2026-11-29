@@ -90,6 +90,8 @@ pub const SKILL_46: u16 = 46;
 pub const RM_MAGHEALING: u16 = 8034;
 /// `Messages.RM_DOOPENHEALTH`（`crates/protocol/src/messages.rs:518`；28 的 1500ms 自投递）。
 /// 与 protocol 同值（本层不依赖 `mir2-protocol`）。
+/// `RM_CHANGENAMECOLOR`（S4/MG-48 堆历史面：SetPkFlag 的 656 入统一队列）。
+pub const RM_CHANGENAMECOLOR_LOCAL: u16 = 8090;
 pub const RM_DOOPENHEALTH: u16 = 8040;
 /// `Messages.RM_TRANSPARENT`（`crates/protocol/src/messages.rs:523`；19 的 800ms 自投递）。
 pub const RM_TRANSPARENT: u16 = 8045;

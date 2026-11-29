@@ -794,7 +794,7 @@ pub struct GroupPoisonOutcome {
 }
 
 /// **P3-B4**：50 `MabMabe` 的效果结果。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MabMabeSpellOutcome {
     /// 共享尾 `RM_MAGICFIRE` 的 ActorId 来源。
     pub target: Option<i32>,
@@ -806,6 +806,8 @@ pub struct MabMabeSpellOutcome {
     pub msd_power: i32,
     /// 玩家目标的 `SetPkFlag` ⇒ 656（由目标发，cast tick）。
     pub name_color: Option<crate::slave::NameColorDelivery>,
+    /// **S4**：656 入统一队列的收件人集（队列路；宿主臂尾差集补泵用）。
+    pub nc_targets: Vec<i32>,
 }
 
 /// **P3-B4**：42 `MagGroupLightening` 的逐目标载荷。
@@ -5645,6 +5647,10 @@ impl World {
         // （`refmsg_queues`，与即时项共堆 = oracle 堆历史判别条件，宿主 env
         // `MIR2_REFMSG_DIRECT` 未置 1 的队列路）；false = 既有 `self_delay_msgs`。
         delay_via_unified: bool,
+        // **S4**：656 的 SM 帧构建器（世界层不建帧——帧面归宿主，登记同源
+        // `smframe::sm_changenamecolor`）；队列路的 ReadyFrame 需要字节，构建器由宿主
+        // 注入，DM1/DM2 之间的入队位次在世界层保持。
+        changenamecolor_body: &dyn Fn(i32, u8) -> Vec<u8>,
     ) -> MabMabeSpellOutcome {
         let Some(caster) = self.entities.spawn_cloned(caster_id) else {
             return MabMabeSpellOutcome::default();
@@ -5716,6 +5722,45 @@ impl World {
         // `:1247-1251`：玩家目标 ⇒ `SetPkFlag`（⇒ 656，由 target 发）+ `SetTargetCreat`。
         if t.race == crate::entity::ACTOR_RACE_PLAY {
             out.name_color = self.set_pk_flag(caster_id, tid);
+            // **S4/MG-48 堆历史补全**：656 的 `SendRefMsg(RM_CHANGENAMECOLOR)` **入队**
+            // 各收件人的 `MsgQueue`（处理器无自守卫 ⇒ 含 sender 自己）——**入队位次在
+            // DM1 与 DM2 之间**（:1239 → :1247 → :1254 的 oracle 顺序），占堆位改变等键
+            // DM 的轮换布局（交付序判别条件；缺它 ⇒ 交付序与 golden 相反）。队列路：
+            // 此刻入统一队列（SEG_CAST、154）；DIRECT=1 由宿主 buf 面承载（out.name_color）。
+            // 收件人扫描 = target 中心 ±12 的 `Race==Play && !Ghost`（`SEND_REF_MSG_RANGE=12`
+            // 与宿主 `chat::SEND_REF_MSG_RANGE` 同源登记；本夹具无隐藏者；sender 隐藏 ⇒
+            // 仅自己；隐藏观察者语义与 `chat::hear_targets` 的差异**登记不扩**——fixture 面
+            // 0 影响）。DM 交付与 STONE 的入队仍按 :1253-1258 原序（本块在 DM2/STONE 之前 ✓）。
+            if delay_via_unified {
+                if let Some(nc) = &out.name_color {
+                    let scan = self.mag_objects_in_range(t.map_id, t.x, t.y, 12);
+                    let now = self.clock_ms;
+                    let hidden = self.entities.get(tid).is_some_and(|e| e.ob_mode);
+                    let targets: Vec<i32> = if hidden {
+                        vec![tid]
+                    } else {
+                        scan.into_iter()
+                            .filter(|id| {
+                                self.entities.get(*id).is_some_and(|e| {
+                                    e.race == crate::entity::ACTOR_RACE_PLAY && !e.ghost
+                                })
+                            })
+                            .collect()
+                    };
+                    out.nc_targets = targets.clone();
+                    for id in &targets {
+                        let body = changenamecolor_body(*id, nc.color);
+                        self.sim.refmsg_queues.enqueue_ready_frame_seg(
+                            *id,
+                            crate::slave::RM_CHANGENAMECOLOR_LOCAL,
+                            (crate::slave::RM_CHANGENAMECOLOR_LOCAL & 0xFF) as u8,
+                            body,
+                            now,
+                            crate::refmsg_queue::REFMSG_SEG_CAST,
+                        );
+                    }
+                }
+            }
             if let Some(c) = self.entities.get_mut(caster_id) {
                 c.ai.target_creature = Some(tid);
             }

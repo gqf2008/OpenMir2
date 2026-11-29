@@ -19347,6 +19347,37 @@ fn handle_spell_cmd_with_magic(
                         let mut buf = SpellFrameBuf::new();
                         buf.push_broadcast_cached(world, online, actor_id, false, P_SPELL, &rm);
                         push_batch_buf = Some(buf);
+                    } else if req.magic_id == 50 && !refmsg_direct_enabled() {
+                        // **S4 堆历史补全（MG-48）**：RM_SPELL 的 SendMessage **入队**施法者
+                        // 自己（`SendRefMsg` 无出队侧守卫；golden caster Rm 首条 =
+                        // 10008@24），处理器 `ActorId != ActorId` ⇒ 自己零帧。队列路：
+                        // targets 含施法者——施法者 = 占位项（占堆位、出队即弃），其余 =
+                        // 就绪帧（prio 24、SEG_CAST）；尾泵出帧（17(24) 根位先出，他者
+                        // 发射序 [17, …] 与 golden 同；收件人集与尾 638 同源同调用 ⇒ 尾泵
+                        // 全覆盖，无差集）。
+                        const P_SPELL: u8 = (mir2_protocol::messages::RM_SPELL & 0xFF) as u8;
+                        let targets =
+                            ref_msg_cache::targets(world, actor_id, chat::send_ref_msg_range());
+                        let now = world.clock_ms;
+                        for t in &targets {
+                            if *t == actor_id {
+                                world.sim.refmsg_queues.enqueue_occupant_seg(
+                                    *t,
+                                    mir2_protocol::messages::RM_SPELL,
+                                    now,
+                                    mir2_world_bevy::refmsg_queue::REFMSG_SEG_CAST,
+                                );
+                            } else {
+                                world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                                    *t,
+                                    mir2_protocol::messages::RM_SPELL,
+                                    P_SPELL,
+                                    rm.clone(),
+                                    now,
+                                    mir2_world_bevy::refmsg_queue::REFMSG_SEG_CAST,
+                                );
+                            }
+                        }
                     } else {
                         broadcast_ref_msg(world, online, gates, actor_id, &[rm]);
                     }
@@ -21775,10 +21806,22 @@ fn handle_spell_cmd_with_magic(
                             // **S4/MG-48 判别面**：队列路（env 未置 1）延迟 RM 走统一队列
                             // （与即时项共堆 = 堆历史判别条件）；DIRECT=1 走 self_delay_msgs。
                             !refmsg_direct_enabled(),
+                            // 656 的 SM 帧构建器（世界层不建帧；入队位次在 cast 内
+                            // SetPkFlag 点 = DM1 与 DM2 之间——堆历史组成）。
+                            &|actor_id, color| smframe::sm_changenamecolor(actor_id, color),
                         );
-                        // 玩家目标 `SetPkFlag` ⇒ 656（由目标发；含目标自己，优先级 154）。
-                        if let Some(nc) = out.name_color {
-                            push_name_color_self(&mut buf, world, online, nc.target_id, nc.color);
+                        // 玩家目标 `SetPkFlag` ⇒ 656：队列路由 cast 内 SetPkFlag 点入统一
+                        // 队列（堆历史组成，见 world 侧注）；DIRECT=1 走 buf 原样。
+                        if refmsg_direct_enabled() {
+                            if let Some(nc) = out.name_color {
+                                push_name_color_self(
+                                    &mut buf,
+                                    world,
+                                    online,
+                                    nc.target_id,
+                                    nc.color,
+                                );
+                            }
                         }
                         finish_spell_tail(
                             world,
@@ -21799,6 +21842,18 @@ fn handle_spell_cmd_with_magic(
                             Some(&mut buf),
                             Some(1000),
                         );
+                        // **S4**：656 入队的非尾目标差集补泵（`nc_targets` 来自 cast 内
+                        // SetPkFlag 点；尾目标队列已空 ⇒ no-op；就绪帧排空口径与 AoE 臂同）。
+                        if !out.nc_targets.is_empty() {
+                            let now = world.clock_ms;
+                            let pumped = world
+                                .sim
+                                .refmsg_queues
+                                .pump_ready_frames(&out.nc_targets, now);
+                            for (rcpt, _prio, body) in pumped {
+                                send_ready_frame_to_actor(world, online, gates, rcpt, body);
+                            }
+                        }
                     }
                     // ---- 39 群体攻击（`MagicManager.cs:549-553` + helper `:942-978`）----
                     39 => {
@@ -107695,12 +107750,18 @@ SendRefMsgRange=15
         assert_eq!(b4_seq(&frames, 912), vec![SM_17, SM_638]);
         let delays = rig.delay_msgs(mir2_world_bevy::slave::RM_DELAYMAGIC);
         assert_eq!(delays.len(), 2, "两条 RM_DELAYMAGIC");
-        assert_eq!(
-            (delays[0].w_param, delays[0].n_param2, delays[0].n_param3),
-            (2, 2, m),
-            "第一条 = nPower/3 = 2"
+        // **S4**：快照序 = 堆数组序（656/占位入队后随轮换变化）——按 w_param 识别两条
+        // （语义钉：DM1=nPower/3、DM2=post-MSD nPower；位次不再断言）。
+        assert!(
+            delays
+                .iter()
+                .any(|d| (d.w_param, d.n_param2, d.n_param3) == (2, 2, m)),
+            "DM1 = nPower/3 = 2；实得 {delays:?}"
         );
-        assert_eq!(delays[1].w_param, 7, "第二条 = post-MSD nPower = 7");
+        assert!(
+            delays.iter().any(|m| m.w_param == 7),
+            "DM2 = post-MSD nPower = 7；实得 {delays:?}"
+        );
         // 投递 tick（承接同一流）：本 tick 只投第一条 RM_DELAYMAGIC ⇒ caster MSD ×1 →
         // 目标 R(1000)+MSD ×1；第二条与 lvexp 一起留到 t=1000。
         let before = rig.world.rng.clone();
@@ -107717,10 +107778,16 @@ SendRefMsgRange=15
         assert_eq!(b4_seq(&f, 911), vec![SM_656, SM_31]);
         assert_eq!(b4_seq(&f, 912), vec![SM_656, SM_31]);
         let struck = b4_all(&f, 911, SM_31);
+        // **S4 路径感知**：交付序两路不同机制、各自钉——
+        // - **DIRECT（裸 self_delay）**：旧三项堆演化，DM1(w2) 先发（damage Round(2/1.2)=2）；
+        // - **队列路（统一队列，S4 完整堆 = 17 占位+656 占位+DM×2+640）**：oracle 堆演化
+        //   在 17/656 入队后翻转交付序，DM2(w7) 先发（damage Round(7/1.2)=6）——与
+        //   golden stone_time20 交付序（DM2 先、hp 85→80）同构；DM1 在 t=1000 与 lvexp 一起投。
+        let want: &[u16] = if refmsg_direct_enabled() { &[2] } else { &[6] };
         assert_eq!(
             struck.iter().map(|b| b4_cmd(b).series).collect::<Vec<_>>(),
-            vec![2],
-            "31 的 damage = Round(2/1.2)=2（第二条在 t=1000）"
+            want,
+            "交付 tick 的 31 damage（两路各钉，机制见上）"
         );
         let f = rig.deliver(400);
         assert_eq!(b4_count(&f, 911, SM_640), 1);

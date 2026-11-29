@@ -48,6 +48,16 @@ pub enum RefMsgItem {
         deliver_at_ms: i64,
         segment: u8,
     },
+    /// **占位项**（S4/MG-48）：oracle 自守卫消息的队列实体——`RM_SPELL` 的
+    /// `SendMessage` **入队**施法者自己（`SendRefMsg` 无出队侧守卫；golden caster Rm
+    /// 首条 = 10008@24），但其处理器 `ActorId != ActorId` ⇒ 自己**零帧**。占堆位、
+    /// 出队即弃——MG-48 交付序判别的堆历史组成（缺它 ⇒ 等键 DM 轮换序与 golden
+    /// 相反，实测 31 hp 序 95→80 vs golden 85→80）。
+    Occupant {
+        rm_ident: u16,
+        deliver_at_ms: i64,
+        segment: u8,
+    },
 }
 
 /// **生产段标签**（S3 裁定 2026-11-29，"队列模型修正为分段泵排"）：泵按段间生产序
@@ -69,24 +79,28 @@ impl RefMsgItem {
         match self {
             RefMsgItem::Params(m) => m.deliver_at_ms,
             RefMsgItem::ReadyFrame { deliver_at_ms, .. } => *deliver_at_ms,
+            RefMsgItem::Occupant { deliver_at_ms, .. } => *deliver_at_ms,
         }
     }
 
-    /// 优先级（oracle 队键：`Params` = 项内记录；`ReadyFrame` = 实际入队堆键）。
+    /// 优先级（oracle 队键：`Params` = 项内记录；`ReadyFrame`/`Occupant` =
+    /// `(byte)rm_ident` 实际入队堆键）。
     #[must_use]
     pub fn priority(&self) -> u8 {
         match self {
             RefMsgItem::Params(m) => m.priority,
             RefMsgItem::ReadyFrame { priority, .. } => *priority,
+            RefMsgItem::Occupant { rm_ident, .. } => (*rm_ident & 0xFF) as u8,
         }
     }
 
-    /// 消息号（诊断/牙面：`Params` = `wIdent`；`ReadyFrame` = `rm_ident`）。
+    /// 消息号（诊断/牙面：`Params` = `wIdent`；`ReadyFrame`/`Occupant` = `rm_ident`）。
     #[must_use]
     pub fn ident(&self) -> u16 {
         match self {
             RefMsgItem::Params(m) => m.ident,
             RefMsgItem::ReadyFrame { rm_ident, .. } => *rm_ident,
+            RefMsgItem::Occupant { rm_ident, .. } => *rm_ident,
         }
     }
 
@@ -96,6 +110,7 @@ impl RefMsgItem {
         match self {
             RefMsgItem::Params(_) => REFMSG_SEG_CAST,
             RefMsgItem::ReadyFrame { segment, .. } => *segment,
+            RefMsgItem::Occupant { segment, .. } => *segment,
         }
     }
 }
@@ -171,7 +186,7 @@ impl RecipientMsgQueue {
             .iter()
             .filter_map(|item| match item {
                 RefMsgItem::Params(m) => Some(m),
-                RefMsgItem::ReadyFrame { .. } => None,
+                RefMsgItem::ReadyFrame { .. } | RefMsgItem::Occupant { .. } => None,
             })
             .collect()
     }
@@ -237,6 +252,21 @@ impl RecipientMsgQueue {
         );
     }
 
+    /// **占位项入队**（S4/MG-48）：自守卫消息（RM_SPELL 对施法者自己）的队列实体——
+    /// 占堆位、出队零发射（见 [`RefMsgItem::Occupant`]）。
+    pub fn enqueue_occupant_seg(&mut self, rm_ident: u16, now: i64, segment: u8) {
+        self.ready_count += 1;
+        let prio = (rm_ident & 0xFF) as u8;
+        self.q.enqueue(
+            RefMsgItem::Occupant {
+                rm_ident,
+                deliver_at_ms: now,
+                segment,
+            },
+            prio,
+        );
+    }
+
     /// 队根（未弹出）。诊断/断言用。
     #[must_use]
     #[allow(dead_code)] // 诊断面：S4 并队判别时消费
@@ -290,7 +320,9 @@ impl RecipientMsgQueue {
             if let Some(item) = self.q.dequeue() {
                 match &item {
                     RefMsgItem::Params(_) => self.delayed_count -= 1,
-                    RefMsgItem::ReadyFrame { .. } => self.ready_count -= 1,
+                    RefMsgItem::ReadyFrame { .. } | RefMsgItem::Occupant { .. } => {
+                        self.ready_count -= 1
+                    }
                 }
                 out.push(item);
             }
@@ -351,6 +383,15 @@ impl RefMsgQueues {
             .entry(actor_id)
             .or_insert_with(|| RecipientMsgQueue::new(actor_id))
             .enqueue_ready_frame_seg(rm_ident, priority, body, now, segment);
+    }
+
+    /// **占位项入队**（S4/MG-48；自守卫消息对发送者自己）。
+    pub fn enqueue_occupant_seg(&mut self, actor_id: i32, rm_ident: u16, now: i64, segment: u8) {
+        self.touch(actor_id);
+        self.queues
+            .entry(actor_id)
+            .or_insert_with(|| RecipientMsgQueue::new(actor_id))
+            .enqueue_occupant_seg(rm_ident, now, segment);
     }
 
     /// **延迟 RM 入队**（S4/MG-48 判别面）：`Params` 项 = `Lowest(255)`、
@@ -426,10 +467,10 @@ impl RefMsgQueues {
         for item in items {
             match item {
                 RefMsgItem::Params(m) => out.push(m),
-                RefMsgItem::ReadyFrame { .. } => {
+                RefMsgItem::ReadyFrame { .. } | RefMsgItem::Occupant { .. } => {
                     debug_assert!(
                         false,
-                        "延迟泵出到期 ReadyFrame——施法段就绪帧未排空（refmsg_queue.rs 不变式）"
+                        "延迟泵出到期 ReadyFrame/Occupant——施法段就绪帧未排空（refmsg_queue.rs 不变式）"
                     );
                 }
             }
@@ -477,6 +518,8 @@ impl RefMsgQueues {
                     RefMsgItem::ReadyFrame { priority, body, .. } => {
                         out.push((actor, priority, body));
                     }
+                    // 占位项：占堆位、出队零发射（oracle 自守卫面，见 Occupant 文档）。
+                    RefMsgItem::Occupant { .. } => {}
                     RefMsgItem::Params(_) => {
                         debug_assert!(
                             false,
