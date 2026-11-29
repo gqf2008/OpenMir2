@@ -19126,7 +19126,7 @@ fn handle_spell_cmd_with_magic(
     // [`broadcast_ref_msg_with_self`]（**不可**用 [`broadcast_ref_msg`]）。
     if default_arm && magic::is_warr_skill(i32::from(req.magic_id)) {
         let fail = smframe_ext::sm_magicfire_fail(actor_id);
-        broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+        emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
     }
     // **`PlayObject.DoSpell` 包装层**（`src/M2Server/Player/PlayObject.Base.cs:1505-1531`；本片接线）。
     // 当前宿主此前完全缺失这一层。
@@ -19183,7 +19183,7 @@ fn handle_spell_cmd_with_magic(
                     // 不发 RM_SPELL、不扣 MP、零效果体/零抽数；调用方回 RM_MAGICFIREFAIL。
                     if sg.state.wabil.mp < n_spell_point {
                         let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                        broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                        emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                         // 调用方（`PlayObject.Message.cs:1339-1344`）在 `ClientSpellXY` 返回 true 后
                         // 仍 `SendSocket(GetGoodTick)`；default 支即使 `DoSpell` 失败也 `result = true`
                         // （`Attack.cs:1282`）⇒ 蓝不足也必须回 `+GD`，不能直接丢下链路。
@@ -19443,7 +19443,7 @@ fn handle_spell_cmd_with_magic(
                             buf.flush(online, gates);
                         }
                         let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                        broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                        emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                         send_good_tick(online, gates, chr_name);
                         return;
                     }
@@ -19554,7 +19554,7 @@ fn handle_spell_cmd_with_magic(
             // 牙：`spell_frame_unmodeled_magic_broadcasts_exactly_one`（`MagicId > 80` 子类）与
             // `spell_tail_p1_excluded_magic_ids_unchanged`。
             let fail = smframe_ext::sm_magicfire_fail(actor_id);
-            broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+            emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
         }
     }
     // **片 A-5（buff 生产者接线）**：技能 14/15/31 的加点 buff 生产链
@@ -19908,7 +19908,7 @@ fn handle_spell_cmd_with_magic(
                             // `Attack.cs:1279-1281` 发 `RM_MAGICFIREFAIL`（恰一条/收件人；
                             // 处理器无自守卫 ⇒ [`broadcast_ref_msg_with_self`]）。
                             let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                            broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                            emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                         }
                     }
                 }
@@ -20436,7 +20436,7 @@ fn handle_spell_cmd_with_magic(
                 // 收件人同 [`broadcast_ref_msg_with_self`]（处理器无自守卫）。
                 if !outcome.accepted {
                     let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                    broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                    emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                 }
             }
         } else {
@@ -20807,7 +20807,7 @@ fn handle_spell_cmd_with_magic(
                 }
                 if bo_spell_fail {
                     let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                    broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                    emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                 } else {
                     let outcome = match req.magic_id {
                         1 | 5 => world.cast_fireball_spell(
@@ -21411,7 +21411,7 @@ fn handle_spell_cmd_with_magic(
                             // `boSpellFail` 保持 true ⇒ `:644-647` 早退。调用方
                             // `Attack.cs:1279-1281` 的 639（处理器无自守卫）。
                             let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                            broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                            emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                         }
                     }
                     // ---- 28 心灵启示（`:431-442`）----
@@ -21769,7 +21769,7 @@ fn handle_spell_cmd_with_magic(
                                 chat::send_ref_msg_range(),
                             );
                             let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                            broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                            emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                         }
                     }
                     // ---- 48 群体施毒术（`MagicManager.cs:543-548` + `:893-940`）----
@@ -22015,7 +22015,7 @@ fn handle_spell_cmd_with_magic(
                             // **NPE 支**（`:987` 直接读 `targetObject.ActorId`）：MP 已扣、53/17 已发，
                             // 恰 1 条 639，无 638/716/640（共享尾整段不执行）。
                             let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                            broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail]);
+                            emit_magicfire_fail_frame(world, online, gates, actor_id, &fail);
                             send_good_tick(online, gates, chr_name);
                             return;
                         };
@@ -23079,6 +23079,42 @@ fn enqueue_batch_broadcast_at(
         if !recipients.contains(&t) {
             recipients.push(t);
         }
+    }
+}
+
+/// **S6 段三（639 失败帧族的队列路面）**：`RM_MAGICFIREFAIL(8019)` 的单帧广播——
+/// DIRECT=1 [`broadcast_ref_msg_with_self`] 逐字节保留（回滚面）；队列路（缺省）
+/// [`enqueue_batch_broadcast`]（include_self=true——处理器 `PlayObject.Message.cs:1794-1800`
+/// 无自守卫）+ 同步泵排（同源收件人、`(byte)8019=163`）。单帧站点（每施法至多一条 639），
+/// 同拍语义与直发同形。**嵌在毒族 per-recipient buf 排序方案内的 639 站点不走本 helper**
+/// （52→53→638→639→642→100 同 buf 堆序，单独抽帧会破序——归 buf 族后续段）。
+fn emit_magicfire_fail_frame(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    actor_id: i32,
+    fail: &[u8],
+) {
+    if refmsg_direct_enabled() {
+        broadcast_ref_msg_with_self(world, online, gates, actor_id, &[fail.to_vec()]);
+        return;
+    }
+    let mut recipients = Vec::new();
+    enqueue_batch_broadcast(
+        world,
+        actor_id,
+        true,
+        mir2_protocol::messages::RM_MAGICFIREFAIL,
+        fail,
+        &mut recipients,
+    );
+    let now = world.clock_ms;
+    let pumped = world
+        .sim
+        .refmsg_queues
+        .pump_ready_frames_stop_at_params(&recipients, now);
+    for (rcpt, _prio, body) in pumped {
+        send_ready_frame_to_actor(world, online, gates, rcpt, body);
     }
 }
 
