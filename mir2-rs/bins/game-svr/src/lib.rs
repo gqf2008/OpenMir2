@@ -18825,6 +18825,9 @@ fn consume_b3_amulet(
     actor_id: i32,
     magic_id: u16,
     buf: &mut SpellFrameBuf,
+    // **2b-②**：true = 队列路（642 入统一队列 prio 141，与块内其余面同堆；调用方负责把
+    // `actor_id` 记入臂尾泵排收件人集）；false = buf 原样（B3 14/15 既有面不变）。
+    via_unified: bool,
 ) -> bool {
     let Some((count, amulet_type)) = magic::amulet_requirement(i32::from(magic_id)) else {
         return true;
@@ -18870,12 +18873,24 @@ fn consume_b3_amulet(
             .and_then(Option::as_ref)
         {
             let body = smframe::sm_durachange(it.dura, slot, it.dura_max);
-            buf.push_actor(
-                online,
-                actor_id,
-                (mir2_protocol::messages::RM_DURACHANGE & 0xFF) as u8,
-                body,
-            );
+            if via_unified {
+                // **2b-②**：队列路的 642 入统一队列（prio = (byte)10125 = 141，与块内
+                // 52/638/639/657/100 同堆；DIRECT 面不经过本支）。
+                world.sim.refmsg_queues.enqueue_ready_frame_as(
+                    actor_id,
+                    mir2_protocol::messages::RM_DURACHANGE,
+                    (mir2_protocol::messages::RM_DURACHANGE & 0xFF) as u8,
+                    body,
+                    world.clock_ms,
+                );
+            } else {
+                buf.push_actor(
+                    online,
+                    actor_id,
+                    (mir2_protocol::messages::RM_DURACHANGE & 0xFF) as u8,
+                    body,
+                );
+            }
         }
     }
     true
@@ -21351,6 +21366,8 @@ fn handle_spell_cmd_with_magic(
                             actor_id,
                             req.magic_id,
                             &mut buf,
+                            // B3（14/15/31 族）仍走 buf 原样（2b-② 面只扩 B5/36；行号漂以符号为准）。
+                            false,
                         ) {
                             match req.magic_id {
                                 // `:366-371`：`GetPower13(40) + GetRPow(SC)*3` → `MagMakeHolyCurtain`。
@@ -21517,16 +21534,27 @@ fn handle_spell_cmd_with_magic(
                             if out.invalid_cast {
                                 // `PlayObject.Base.cs:1525-1529` 吞掉 `InvalidCastException`
                                 // ⇒ `DoSpell` 返回 false ⇒ 639，**无共享尾**。
+                                // **2b-②**：双路——队列路走段三 helper（enqueue_batch_broadcast
+                                // include_self + 共存泵即排；本支 buf 空 ⇒ 与 buf 原生序逐字节同）；
+                                // DIRECT=1 buf 原样。32 的 invalid 臂无独立 golden（按 639 承载面
+                                // 普查：warr 门牙与 uenhancer/amulet_off_fail 承载 639），位次由
+                                // 早退路径单帧构造保证。
                                 let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                                buf.push_broadcast_cached(
-                                    world,
-                                    online,
-                                    actor_id,
-                                    true,
-                                    (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF) as u8,
-                                    &fail,
-                                );
-                                buf.flush(online, gates);
+                                if refmsg_direct_enabled() {
+                                    buf.push_broadcast_cached(
+                                        world,
+                                        online,
+                                        actor_id,
+                                        true,
+                                        (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF) as u8,
+                                        &fail,
+                                    );
+                                    buf.flush(online, gates);
+                                } else {
+                                    emit_magicfire_fail_frame(
+                                        world, online, gates, actor_id, &fail,
+                                    );
+                                }
                                 send_good_tick(online, gates, chr_name);
                                 return;
                             }
@@ -22178,14 +22206,53 @@ fn handle_spell_cmd_with_magic(
                 });
                 let b5_cfg = world.b5_cfg;
                 let mut buf = SpellFrameBuf::new();
+                // **2b-②（毒族 buf 块切统一队列，S5② 同构）**：双路开关臂内读一次。队列路各面
+                // `enqueue_ready_frame_seg` 入统一队列（与即时项共堆 = oracle 堆历史），臂尾把
+                // 队列就绪帧**泵回本 buf** 再统一 flush（buf 保持发射载体——与尾泵的 push_socket
+                // 回填同一语义，帧序 = 每收件人四叉堆序，与 buf 原生堆序逐字节同）；
+                // DIRECT=1 全走 buf 原样（恒等牙面）。
+                let b5_batch_direct = refmsg_direct_enabled();
+                let mut b5_batch_recipients: Vec<i32> = Vec::new();
                 // MP 包装层的 53：oracle 在包装层入 caster 自己的队列（优先级 68），
                 // 与 17(24)/638(136)/640(255) 同队 ⇒ 统一按优先级出队。
                 if let Some((body, show_hp)) = deferred_health.take() {
                     const P_HEALTH: u8 =
                         (mir2_protocol::messages::RM_HEALTHSPELLCHANGED & 0xFF) as u8;
-                    buf.push_actor(online, actor_id, P_HEALTH, body.clone());
+                    if b5_batch_direct {
+                        buf.push_actor(online, actor_id, P_HEALTH, body.clone());
+                    } else {
+                        world.sim.refmsg_queues.enqueue_ready_frame_as(
+                            actor_id,
+                            mir2_protocol::messages::RM_HEALTHSPELLCHANGED,
+                            P_HEALTH,
+                            body.clone(),
+                            world.clock_ms,
+                        );
+                        if !b5_batch_recipients.contains(&actor_id) {
+                            b5_batch_recipients.push(actor_id);
+                        }
+                    }
                     if show_hp {
-                        buf.push_broadcast_cached(world, online, actor_id, true, P_HEALTH, &body);
+                        if b5_batch_direct {
+                            buf.push_broadcast_cached(
+                                world, online, actor_id, true, P_HEALTH, &body,
+                            );
+                        } else {
+                            for t in
+                                ref_msg_cache::targets(world, actor_id, chat::send_ref_msg_range())
+                            {
+                                world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                    t,
+                                    mir2_protocol::messages::RM_HEALTHSPELLCHANGED,
+                                    P_HEALTH,
+                                    body.clone(),
+                                    world.clock_ms,
+                                );
+                                if !b5_batch_recipients.contains(&t) {
+                                    b5_batch_recipients.push(t);
+                                }
+                            }
+                        }
                     }
                 }
                 match req.magic_id {
@@ -22249,12 +22316,26 @@ fn handle_spell_cmd_with_magic(
                                 u16::from(b5_cfg.red_msg_b_color),
                                 B5_SAFE_ZONE_FIRE_CROSS,
                             );
-                            buf.push_actor(
-                                online,
-                                actor_id,
-                                (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
-                                body,
-                            );
+                            // **2b-②**：双路（队列 = 入统一队列 prio 252，臂尾泵回 buf；DIRECT = buf 原样）。
+                            if b5_batch_direct {
+                                buf.push_actor(
+                                    online,
+                                    actor_id,
+                                    (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                                    body,
+                                );
+                            } else {
+                                world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                    actor_id,
+                                    mir2_protocol::messages::RM_SYSMESSAGE,
+                                    (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                                    body,
+                                    world.clock_ms,
+                                );
+                                if !b5_batch_recipients.contains(&actor_id) {
+                                    b5_batch_recipients.push(actor_id);
+                                }
+                            }
                         }
                         finish_spell_tail(
                             world,
@@ -22290,6 +22371,7 @@ fn handle_spell_cmd_with_magic(
                                 mir2_world_bevy::combat::is_proper_friend(&c, &t, in_group)
                             });
                         // `:620 CheckAmulet(1,1)` → `:622 UseAmulet`：642/202 入缓冲/直发。
+                        // **2b-②**：队列路的 642 入统一队列（via_unified）。
                         let amulet_ok = friend_ok
                             && consume_b3_amulet(
                                 world,
@@ -22301,19 +22383,43 @@ fn handle_spell_cmd_with_magic(
                                 actor_id,
                                 req.magic_id,
                                 &mut buf,
+                                !b5_batch_direct,
                             );
                         if !amulet_ok {
+                            if !b5_batch_recipients.contains(&actor_id) {
+                                b5_batch_recipients.push(actor_id);
+                            }
                             // `boSpellFail` 保持 true ⇒ `:644-647 return false` ⇒ 恰一条 639；
                             // 无 52/100/642/638/640（642 只在 `UseAmulet` 成功时产生）。
+                            // **2b-②**：双路（队列 = 入统一队列 prio 137，臂尾泵回 buf；DIRECT = buf 原样）。
                             let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                            buf.push_broadcast_cached(
-                                world,
-                                online,
-                                actor_id,
-                                true,
-                                (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF) as u8,
-                                &fail,
-                            );
+                            if b5_batch_direct {
+                                buf.push_broadcast_cached(
+                                    world,
+                                    online,
+                                    actor_id,
+                                    true,
+                                    (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF) as u8,
+                                    &fail,
+                                );
+                            } else {
+                                for t in ref_msg_cache::targets(
+                                    world,
+                                    actor_id,
+                                    chat::send_ref_msg_range(),
+                                ) {
+                                    world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                        t,
+                                        mir2_protocol::messages::RM_MAGICFIREFAIL,
+                                        (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF) as u8,
+                                        fail.clone(),
+                                        world.clock_ms,
+                                    );
+                                    if !b5_batch_recipients.contains(&t) {
+                                        b5_batch_recipients.push(t);
+                                    }
+                                }
+                            }
                         } else {
                             // `:623-625`：`R(Level)` → `GP13` → `AP` → `AttPowerUp`。
                             let out = world.cast_uenhancer_spell(
@@ -22326,15 +22432,36 @@ fn handle_spell_cmd_with_magic(
                             if out.invalid_cast {
                                 // 防御臂（玩家入口不可达）：`(IPlayerActor)` 抛 `InvalidCastException`
                                 // 被包装层吞掉 ⇒ 639、无尾、无 52/100（护身符已消耗、抽数已发生）。
+                                // **2b-②**：双路（同 gate-fail 站点；642 已在统一队列/buf，臂尾泵回保堆序）。
                                 let fail = smframe_ext::sm_magicfire_fail(actor_id);
-                                buf.push_broadcast_cached(
-                                    world,
-                                    online,
-                                    actor_id,
-                                    true,
-                                    (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF) as u8,
-                                    &fail,
-                                );
+                                if b5_batch_direct {
+                                    buf.push_broadcast_cached(
+                                        world,
+                                        online,
+                                        actor_id,
+                                        true,
+                                        (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF) as u8,
+                                        &fail,
+                                    );
+                                } else {
+                                    for t in ref_msg_cache::targets(
+                                        world,
+                                        actor_id,
+                                        chat::send_ref_msg_range(),
+                                    ) {
+                                        world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                            t,
+                                            mir2_protocol::messages::RM_MAGICFIREFAIL,
+                                            (mir2_protocol::messages::RM_MAGICFIREFAIL & 0xFF)
+                                                as u8,
+                                            fail.clone(),
+                                            world.clock_ms,
+                                        );
+                                        if !b5_batch_recipients.contains(&t) {
+                                            b5_batch_recipients.push(t);
+                                        }
+                                    }
+                                }
                             } else {
                                 // `:5325-5326` `ExtraAbil[0]/ExtraAbilTimes[0]`。
                                 world.att_power_up(out.target, out.n_power, out.n_time);
@@ -22351,12 +22478,26 @@ fn handle_spell_cmd_with_magic(
                                     u16::from(b5_cfg.green_msg_b_color),
                                     &text,
                                 );
-                                buf.push_actor(
-                                    online,
-                                    out.target,
-                                    (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
-                                    body,
-                                );
+                                // **2b-②**：双路（100 prio 252；队列 = 入统一队列，臂尾泵回 buf）。
+                                if b5_batch_direct {
+                                    buf.push_actor(
+                                        online,
+                                        out.target,
+                                        (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                                        body,
+                                    );
+                                } else {
+                                    world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                        out.target,
+                                        mir2_protocol::messages::RM_SYSMESSAGE,
+                                        (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                                        body,
+                                        world.clock_ms,
+                                    );
+                                    if !b5_batch_recipients.contains(&out.target) {
+                                        b5_batch_recipients.push(out.target);
+                                    }
+                                }
                                 // `:5328 RecalcAbilitys()` + `:5329 SendMsg(RM_ABILITY)` ⇒ 52 仅目标自己。
                                 let target_entry = online.find_linear_actor(out.target).cloned();
                                 if let Some(entry) = target_entry {
@@ -22399,12 +22540,23 @@ fn handle_spell_cmd_with_magic(
                                             e.vitals.hit_speed = sg.hit_speed;
                                         }
                                         for event in &magic_events {
-                                            buf.push_actor(
-                                                online,
-                                                out.target,
-                                                0,
-                                                smframe::magic_event_frame(event),
-                                            );
+                                            // **2b-②**：双路（Lane B 直接帧 prio 0 = 堆最优先，与
+                                            // buf 原生 prio 0 同序——入队序 = 代码序，堆等价）。
+                                            let body = smframe::magic_event_frame(event);
+                                            if b5_batch_direct {
+                                                buf.push_actor(online, out.target, 0, body);
+                                            } else {
+                                                world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                                    out.target,
+                                                    0,
+                                                    0,
+                                                    body,
+                                                    world.clock_ms,
+                                                );
+                                                if !b5_batch_recipients.contains(&out.target) {
+                                                    b5_batch_recipients.push(out.target);
+                                                }
+                                            }
                                         }
                                         let body = smframe::sm_ability(
                                             sg.state.gold,
@@ -22415,12 +22567,26 @@ fn handle_spell_cmd_with_magic(
                                                 smframe::client_layout_enabled(),
                                             ),
                                         );
-                                        buf.push_actor(
-                                            online,
-                                            out.target,
-                                            (mir2_protocol::messages::RM_ABILITY & 0xFF) as u8,
-                                            body,
-                                        );
+                                        // **2b-②**：双路（52 prio 67）。
+                                        if b5_batch_direct {
+                                            buf.push_actor(
+                                                online,
+                                                out.target,
+                                                (mir2_protocol::messages::RM_ABILITY & 0xFF) as u8,
+                                                body,
+                                            );
+                                        } else {
+                                            world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                                out.target,
+                                                mir2_protocol::messages::RM_ABILITY,
+                                                (mir2_protocol::messages::RM_ABILITY & 0xFF) as u8,
+                                                body,
+                                                world.clock_ms,
+                                            );
+                                            if !b5_batch_recipients.contains(&out.target) {
+                                                b5_batch_recipients.push(out.target);
+                                            }
+                                        }
                                     }
                                 }
                                 // 卡 36：oracle `RecalcAbilitys()`（`PlayObject.cs:2874-2876`）的 657 ——
@@ -22430,20 +22596,69 @@ fn handle_spell_cmd_with_magic(
                                 // (③) 同 prio155 两条时：广播先、自更新后（源行序 `PlayObject.cs:2875`→`:2876`；堆对同 prio 按入队序）。
                                 // (④) 读 oracle 同源的 `GetCharStatus()`（buff 位集|CharStatusEx），非实体缓存 `char_status`（陈旧）。
                                 let status = world.get_char_status(out.target);
-                                push_charstatuschanged(&mut buf, world, online, out.target, status);
+                                // **2b-②**：双路（657 广播 prio 155，逐收件人 body——HitSpeed 各自）。
+                                if b5_batch_direct {
+                                    push_charstatuschanged(
+                                        &mut buf, world, online, out.target, status,
+                                    );
+                                } else {
+                                    for t in ref_msg_cache::targets(
+                                        world,
+                                        out.target,
+                                        chat::send_ref_msg_range(),
+                                    ) {
+                                        // 与 DIRECT 侧 helper 同守卫：非在线收件人在入队侧跳过
+                                        //（帧滞留 = 静默挂账；emission 侧泵同样按在线过滤）。
+                                        if online.find_linear_actor(t).is_none() {
+                                            continue;
+                                        }
+                                        let hit_speed =
+                                            world.entities.get(t).map_or(0, |e| e.hit_speed);
+                                        let body = smframe_ext::sm_charstatuschanged(
+                                            out.target, status, hit_speed,
+                                        );
+                                        world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                            t,
+                                            mir2_protocol::messages::RM_CHARSTATUSCHANGED,
+                                            (mir2_protocol::messages::RM_CHARSTATUSCHANGED & 0xFF)
+                                                as u8,
+                                            body,
+                                            world.clock_ms,
+                                        );
+                                        if !b5_batch_recipients.contains(&t) {
+                                            b5_batch_recipients.push(t);
+                                        }
+                                    }
+                                }
                                 if let Some(e) = world.entities.get(out.target) {
                                     let body = smframe_ext::sm_charstatuschanged(
                                         out.target,
                                         status,
                                         e.hit_speed,
                                     );
-                                    buf.push_actor(
-                                        online,
-                                        out.target,
-                                        (mir2_protocol::messages::RM_CHARSTATUSCHANGED & 0xFF)
-                                            as u8,
-                                        body,
-                                    );
+                                    // **2b-②**：双路（657 自更新 prio 155；同 prio 对 = 广播先、
+                                    // 自更新后，入队序两侧同构 ⇒ 堆 tie 序同）。
+                                    if b5_batch_direct {
+                                        buf.push_actor(
+                                            online,
+                                            out.target,
+                                            (mir2_protocol::messages::RM_CHARSTATUSCHANGED & 0xFF)
+                                                as u8,
+                                            body,
+                                        );
+                                    } else {
+                                        world.sim.refmsg_queues.enqueue_ready_frame_as(
+                                            out.target,
+                                            mir2_protocol::messages::RM_CHARSTATUSCHANGED,
+                                            (mir2_protocol::messages::RM_CHARSTATUSCHANGED & 0xFF)
+                                                as u8,
+                                            body,
+                                            world.clock_ms,
+                                        );
+                                        if !b5_batch_recipients.contains(&out.target) {
+                                            b5_batch_recipients.push(out.target);
+                                        }
+                                    }
                                 }
                                 // `:612-617`：`targetObject == null` 时 `nTargetX/nTargetY` 被改写成
                                 // 施法者的 `CurrX/CurrY`（与 click 坐标无关）⇒ 共享尾 638 用归一后的
@@ -22479,7 +22694,25 @@ fn handle_spell_cmd_with_magic(
                 }
                 // 按每收件人 `MsgQueue` 的四叉堆出队序统一出帧（52=67 先于 53=68）：
                 // 52(67) → 53(68) → 638(136) → 639(137) → 642(141) → 100(252)。
-                buf.flush(online, gates);
+                // **2b-②**：队列路 = 先把统一队列就绪帧**泵回 buf**（与尾泵的 push_socket 回填
+                // 同语义；堆序 = 入队序的堆展开，泵回后再经 buf 堆重排——等价性：按非降优先级
+                // 序重插等键段保相对序 ⇒ flush 出帧序与 DIRECT buf 原生堆序逐字节同），再 flush；
+                // DIRECT=1 buf 原生 flush（恒等牙面）。
+                if b5_batch_direct {
+                    buf.flush(online, gates);
+                } else {
+                    let pumped = world
+                        .sim
+                        .refmsg_queues
+                        .pump_ready_frames(&b5_batch_recipients, world.clock_ms);
+                    for (rcpt, prio, body) in pumped {
+                        // 与 `deliver_broadcast_targets` 同查表口径（`find_linear_actor`）。
+                        if let Some(t) = online.find_linear_actor(rcpt) {
+                            buf.push_socket(t.socket, prio, body);
+                        }
+                    }
+                    buf.flush(online, gates);
+                }
             }
         } else {
             glog!(
