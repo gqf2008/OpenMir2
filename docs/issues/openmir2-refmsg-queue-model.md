@@ -848,3 +848,29 @@ golden 判据的承重面。
 B3 面时序归后续段或维持现状由总监裁）；pilot 657 不动（turn 金标前提未满足维持现状）。
 refmsg 长尾至此收官：S1–S6 全落，B5/B1/B2/B4 直发族全部入统一队列（B3 主体面保留 buf+
 dual 尾），DIRECT 回滚开关全程在位。
+
+## 服务器端发布包记录（2026-11-30，openmir2-1e；新派工：三车道发布准备）
+
+**包**：`E:/UserTemp/pkg-build/mir2-server-20261130-0cbab429.zip`（25.7MB；构建自 master
+`0cbab4298` release profile，`cargo build --release -j 4` 全 7 exe）。打包脚本
+`tools/release/package_server.py`（确定性、幂等、入库可复现）+ 模板 `tools/release/release_readme.md`。
+
+**包结构**（按开工单契约）：`mir2-rs/target/release/*.exe`（start 脚本原生解析路径，零改动
+`-Root`+`-RequireRelease` 可用）+ 六角色目录（M2GameSvr/Server.conf 生产口径 + Envir 整目录
+2.3MB + Map/最小集 **314 张=MapInfo 实际引用**（570 张中取引用闭包）+ Castle）+ DBServer/
+LoginSrv（config+AddrTable+ServerAddr+UserLimit——缺则启动失败要响）/LoginGate/SelGate/
+RunGate 各角色全部文本资产 + sql 三库 + migrations + account_provision.ps1 + 起停脚本 +
+MANIFEST.sha256（每文件一行含自身行；自指约定=自身行哈希位替换 64 零后 sha256，可验证）
++ README（前置/端口/开号/起停/校验/首放 2000/分片）。
+
+**两处口径修正（README 已登记）**：①LoginSrv 账号面改指本机 mir2_account（部署件原指
+10.10.0.199 远端 C# 库=部署环境 artifact；自包含口径与 Server.conf/dbsvr.conf 一致）；
+②LoginSrv 的 ServerAddr/UserLimit 必带（缺则启动失败 M1④）。
+
+**冒烟证据（干净目录解包全链）**：`E:/UserTemp/pkg-smoke/` 解包 → SQL 导 `mir2smoke_*`
+三库（13/7/11 表，避开共享 dev 库；smoke conf 三面指 smoke 库——台账 MISMATCH 4 条=运行
+时状态写入的如实痕迹）→ provision smokebot1（INNER JOIN protection 行齐）→ 起栈
+`-RequireRelease`：**七端口全 LISTENING（5000/6000/5100/5500/5600/7000/7100/7200）**、
+pid.json 六角色 → **run_bots 单 bot GREEN（1/1 登录成功、1/1 进世界）** → stop 栈全停
+（PORT_DOWN 全绿）→ 原封包 MANIFEST 全验 **OK（988 内容文件 0 mismatch + SELF_OK）** →
+zip 解压复验 **1002 文件 0 差 + SELF_OK + 7 exe + 314 map**。
