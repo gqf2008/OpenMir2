@@ -684,3 +684,118 @@ fmt/clippy/msgcodegen/锚门绿。**变异（639 队列入队摘除）⇒ 火球
 
 **边界记录**：639 的 golden 承载面分散——warr 门牙在 lib（非台账）、U-2 面在 buf 嵌入
 站点（2b）、转换站点本体由双快照零字节差钉死。buf 族后续段收官时 U-2 面随 2b 一起裁。
+
+## S6 段二 2b 开工审计（2026-11-30，openmir2-1e；段三并于 master 99f19a1ba 后）
+
+**三合一组成与规模判定**：
+1. **firecharm 整族**（金标 monster(13) caster 队列五成员已钉死）：10008 占位(24) +
+   10120 638(136) + **10125 护身符面(141，mabmabe 没有的新成员——消费点在效果体，
+   非尾函数)** + 10123 延迟 640(255,@1000) + 8021 延迟 DM(255,**@1200 非 600**)。
+   迁移 = 门扩展（19367 占位/18639 尾 640/90845 槽位机）+ **效果体 DM 与 10125 面的
+   入队改造**（cast 位置在 13 专属效果体，非 cast_mab_mabe_spell）+ 槽位机对
+   pending_mag_struck@1200 的结算面核对（monster 是否 OperateStruck 待核）。
+   **规模 = S4 级**（mabmabe 同型走完用了 S4+三次续段）。
+2. **毒族 buf 嵌入站点**：3 处 639 + 同 buf 的 52/53/638/642/100（per-recipient buf，
+   S5② 同构转换可预期字节恒等，规模 = 段二级）。
+3. **pilot 657 面**：turn 语义金标前提未满足（现行 pilot 金标绿=成立）⇒ **本段不动**，
+   登记为队列 turn 模型待业面（需 C# 装置 ExtraCase 授权后才可判别迁移）。
+
+**节拍判断（如实）**：2b 的 firecharm 部分是 S4 级（效果体审计+整族五成员+槽位机核对），
+不宜在本车道已连续四段送审的上下文尾部强推。摸底已落卡（本节），建议：新上下文按本卡
+审计执行 2b-①（firecharm 整族）→ 2b-②（毒族 buf 块）两笔；pilot 657 按 3 维持现状。
+等价地：本车道若继续，则先做 2b-②（毒族 buf 块，规模段二级）再以新上下文做 2b-①。
+
+## S6 段二 2b 开工单（2026-11-30，opc-66 裁定：新上下文执行；交接方 openmir2-1e）
+
+你是本项目团队成员（openmir2-2f），执行 refmsg 长尾收官段 2b-① + 2b-②（单分支顺序段）。
+仓库主检出 E:\Users\gxh\Documents\GitHub\OpenMir2；**车道 worktree = .worktrees/items-scope-triage**
+（分支 card/items-scope-triage，与 master 同步后再开工；构建定向 -p、-j 4）。
+
+【任务 2b-①：firecharm 整族切统一队列（S4 级）】
+金标 firecharm/monster(13)，faithful_pump=true，caster 队列五成员（已钉死，勿重判）：
+10008 占位(24) + 10120 638(136) + **10125 护身符面(141)** + 10123 延迟 640(255,@1000) +
+8021 延迟 DM(255,**@1200**)。四个门：lib.rs 19367（RM_SPELL 占位）、18639（尾 640 unified）、
+90845（驱动槽位机 face）、world.rs 21797（cast_mab_mabe_spell 的 delay_via_unified 调用——
+注意 13 的 DM 不走 cast_mab_mabe_spell，在 13 专属效果体内，需审计其 SendSelfDelayMsg(RM_DELAYMAGIC)
+与 10125 护身符消费点并改造入队）。monster 是否 OperateStruck 需核（golden caster 无 31/656）。
+模板=S4 槽位机（magic_id 门 50→50|13 四处）+ 变异咬族内生产点 + 双路台账 vs 参照逐字节。
+
+【任务 2b-②：毒族 buf 块切统一队列（段二级）】
+handle_spell_cmd_with_magic 内 3 处 639 嵌入 per-recipient buf（52→53→638→639→642→100 同
+buf 堆序，约 21479/22267/22288 行号会漂以符号锚 sm_magicfire_fail+buf.push_broadcast_cached 定位）
+——**整块**转队列（六种 face 全部 enqueue_ready_frame_seg + 共存泵同步泵排，S5② 同构；
+单抽 639 破堆序=已证不可）。金标承载=amyounsul2 的 U-2 面（比较器咬点）。
+
+【段纪律（四段沉淀，违者必红）】
+①台账快照一律"sweep 后、lib 前"取（lib 套件 default-gate 用例覆盖台账=三咬痕）；
+②直发比对须 MIR2_MAGIC_LEDGER_DIR 独立目录重跑（链式 sweep 后盘上=队列账；mabmabe 两文件
+队列/直发必差=S4 起预期分歧非回归）；③队列 sweep 最后跑；④变异先查 golden 承载面分散度
+（段三教训：火球/amyounsul2 不咬、lib 牙 spell_frame_warr_* 咬）；⑤红了停贴原文停报。
+
+【参照与门禁】参照快照 E:/UserTemp/s5-identity/ledger-queue-post（2a 后干净队列账）、
+s4-1e-identity/ledger-{queue,direct}（S4 期）；门禁=236 驱动双路 0 红+两路台账 vs 参照
+零字节差+57 比较器+lib 双套+fmt/clippy/msgcodegen/锚门+变异咬生产。交付=独立提交贴证据+
+卡面记录+推 walgit/origin 双远端+报 opc-66，不自行 approve/merge。
+
+【pilot 657 本段不动】（turn 金标前提未满足，现行 pilot 金标绿=成立）。
+【完成定义】2b-①② 全绿送审并账后，refmsg 项目长尾收官，转待命等 Owner 终报。
+
+## S6 段二 2b-① 落地记录（2026-11-30，openmir2-2f；firecharm 整族切统一队列，opc-66 派工）
+
+**转换面（开工单四门 + 效果体两站点；行号会漂，以符号为准）**：
+1. **RM_SPELL 占位门**（B1 集合 else-if 链）：`req.magic_id == 50` → `(50 || 13)`，13 队列路
+   占位面（caster occupant SEG_CAST + 他者 ready 17 prio 24）；DIRECT=1 走 else 直发原样。
+2. **护身符 642 面**（B1 13 支 UseAmulet 非删除支）：队列路
+   `refmsg_queues.enqueue_ready_frame_as(RM_DURACHANGE, prio 141)` 入统一队列；
+   DIRECT=1 保 spell_buf push 原样。入队序 = oracle 语句序：642(:325) → DM(:338) → 638(:648)
+   → 640(:666)，尾泵出队序 136→141 与 golden caster Sent `[638, 642]` 同。
+3. **效果体 DM**（`outcome.delayed` 支）：13 队列路 `send_delayed_via_unified_queue`
+   （@1200、Lowest 255）；其余五魔号（1/5/11/44/45）与 DIRECT=1 保 self_delay 原样。
+4. **尾 640 unified 门**（finish_spell_tail_with）：`(50 || 13) && !direct`。
+5. **驱动面**：`unified_delay_face` / `slot_face_active` 扩 13——monster（faithful_pump=true）
+   走槽位机（怪无 HpBefore ⇒ 不 Operate，leftover→struck_rm 单独记 8044，无需 display 登记）；
+   miss/edge/hit 走装置泵 `deliver_refmsg_delayed_turns(false)`。
+   `delay_msgs_all`（90671 一带）与逐条/逐击重建块**不扩 13**：13 单 DM 走既有单事件重建块
+   （`delay_msg` 快照已链 `delayed_msgs_snapshot`，统一队列载荷照抓）。
+
+**轮换账（本段机制发现，B17 注补记）**：self_delay 面 firecharm/monster 在 due 拍（+1000）
+等键堆根 = 640，靠驱动 t=0 的**两次**泵轮换（v1 怪物面泵 + B17，均 self_delay-only）+ 尾泵
+不转（延迟项直入堆）凑偶数前置轮换。统一队列面尾泵已消耗一次轮换（施法批排空的
+rotate-on-not-due，S4-79）⇒ B17 对 13 队列路补**一次**统一队列轮换即复位（实测：缺本拍
+⇒ 640 交付步 1000→1100，与 B17 注 2026-11-26 的漂移同因；补后复绿台账零差）。50 不补
+（S4 槽位机配方轮换预算已配平）。
+
+**牙的连带改造（判据不变、载体适配，判据均保持原文）**：
+- `SpellFrameRig::deliver` / `B4Rig::deliver` 双面泵（S4 先例同构：self_delay +
+  `deliver_refmsg_delayed_turns(true)`），b1 deliver 排空判据改双面；
+- **SEG_DELIVERY 帧滞留排空（新共存面）**：b3 出的 640 帧（到期）与未到期 DM 同队 ⇒
+  `pump_ready_frames_stop_at_params` 停在 Params 根、帧滞留 ⇒ 下拍延迟泵撞「到期 ReadyFrame」
+  不变式断言（`pump_delayed_params`，2026-11-30 实测）。两 rig deliver 追加 `pump_slots_once`
+  补泵循环：守卫 = 延迟项∧就绪帧**共存**；每轮恰一泵（GetMessage 单操作——轮换拍与投出拍
+  交替，滞留帧至多 2 轮出头），帧发出后 `ready_residue` 清零 ⇒ 守卫收口，8 上限防御。
+  DIRECT 面统一队列空 ⇒ 守卫恒不触发，既有牙零影响（B4Rig 50 牙全绿实证）。
+
+**验收证据（2026-11-30）**：
+- firecharm 四件双路 0 红：队列路（ledger-2b1-post3）+ DIRECT=1（ledger-2b1-post3-direct）；
+  台账 vs 2a 基线（ledger-2b1-baseline / -baseline-direct，开工时快照）**逐字节零差**
+  （post3 双路 IDENTICAL × 4）；
+- 全量驱动逐件（--ignored --exact 全路径，串行）：队列路 248/248 全绿（ledger-2b1-suite-q2）；
+  DIRECT 路 248/248 全绿（ledger-2b1-suite-d）；
+- lib 双套：game-svr 2666/0、world-bevy 954/0（三件 13 载体连带牙改双面后全绿）；
+- fmt / clippy（workspace --all-targets -D warnings）/ msgcodegen --check（604 条）/
+  docs 锚门（--prose --base master）全 GREEN；
+- 变异咬生产：见下方变异记录。
+
+**变异记录（642 队列位次，咬族内生产点；2026-11-30 实测）**：把 642 的统一队列入队改即发
+（`enqueue_ready_frame_as` → `send_self_frame`，仅队列路分支）⇒
+- `firecharm_parity_miss`：`oracle 队列序应为 [638, 642, …]；实得 [642, 638]`（order assert 红）；
+- `firecharm_parity_hit`：同上红；
+- `firecharm_parity_monster`：`caster 640 的 due_ms_rel 超 TickCount 容差：golden [1000] 台账 [1100]`
+  （642 提前发射改变尾泵堆布局，等键轮换账移位——双重咬合实证）。
+还原复绿（post3 台账口径）。变异证明：队列路 642 入统一队列的**位次**（而非仅存在性）是
+golden 判据的承重面。
+
+**边界登记**：pilot 657 面本段不动（turn 金标前提未满足，维持现状登记）；14/15 护身符组
+（consume_b3_amulet）不在本段（P2 面，行号漂以符号为准）；毒族 buf 块归 2b-②（下一笔
+连续做）；642 直发独立目录取证口径对 firecharm 不适用（五成员里 642 在金标 caster 队列
+为队列项非直发分歧面——mabmabe 两文件队列/直发必差 = S4 起预期分歧的登记对 13 同成立）。
