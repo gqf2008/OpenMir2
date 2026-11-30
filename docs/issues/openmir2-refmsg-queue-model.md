@@ -799,3 +799,52 @@ golden 判据的承重面。
 （consume_b3_amulet）不在本段（P2 面，行号漂以符号为准）；毒族 buf 块归 2b-②（下一笔
 连续做）；642 直发独立目录取证口径对 firecharm 不适用（五成员里 642 在金标 caster 队列
 为队列项非直发分歧面——mabmabe 两文件队列/直发必差 = S4 起预期分歧的登记对 13 同成立）。
+
+## S6 段二 2b-② 落地记录（2026-11-30，openmir2-2f；毒族 buf 块切统一队列；2b-① 已并 master b45c37ec7 后连续做）
+
+**转换面（3 处 639 嵌入站点 + B5 块六面整块；行号会漂以符号为准）**：
+- **B3/32 圣言术 invalid 臂**：队列路改走段三 `emit_magicfire_fail_frame`（enqueue_batch_broadcast
+  include_self + 共存泵即排；本支 buf 空 ⇒ 与 buf 原生序逐字节同，早退单帧构造）；DIRECT=1
+  buf 原样。32 invalid 无独立 golden（639 承载面普查：warr 门牙 + uenhancer/amulet_off_fail）。
+- **B5/36 无极真气 gate-fail 臂**：队列路 `enqueue_ready_frame_seg(RM_MAGICFIREFAIL, prio 137)`
+  按缓存收件人逐收件人入队 + 臂尾泵回；DIRECT=1 buf 原样。
+- **B5/36 defense 臂（invalid_cast，玩家入口不可达）**：同上双路；642（护身符已消耗）已在
+  统一队列，臂尾泵回保堆序 [639(137) < 642(141)]。
+- **B5 块整块（六种 face）**：53 前奏（self+broadcast）/ 22 臂 safe-zone SysMsg / 36 成功臂
+  100（AttPowerUp）/ magic_events（prio 0）/ 52（prio 67）/ 657 广播（逐收件人 body，含在线
+  守卫——与 DIRECT helper 同口径）/ 657 自更新 / 642（`consume_b3_amulet` 加 `via_unified`
+  参数，B3 14/15 调用点传 false 零变化）→ 队列路全部 `enqueue_ready_frame_seg` 入统一队列
+  （入队序 = 代码序 = buf 原生推入序）；臂尾**泵回 buf** 再统一 flush（buf 保持发射载体——
+  与尾泵 push_socket 回填同一语义；等价性：堆按非降优先级序出队、重插等键段保相对序 ⇒
+  flush 出帧序与 DIRECT buf 原生堆序逐字节同）。DIRECT=1 全走 buf 原样（恒等牙面）。
+- 尾 638/640 走 finish_spell_tail 既有双路（零改动）；640 对 36 走 self_delay（不在
+  unified_delay 集）——golden 640@1000 面零变化。
+
+**验收证据（2026-11-30）**：
+- firecharm 四件复验绿（2b-① 面无回归）；2b-② 相关族（uenhancer 8 + warr 3 + 穿透/火墙/
+  amyounsul 族）双路 spot 45/45 绿；
+- **全量驱动逐件（--ignored --exact 全路径，串行）**：队列路 248/248 全绿（ledger-2b2-suite-q），
+  DIRECT 路 248/248 全绿（ledger-2b2-suite-d，含墙钟容差件 mg12_recovery）；
+- **两路台账 vs 2b-① 期基线（ledger-2b1-suite-q2/-suite-d）逐字节零差**：队列路 472 common
+  非 run 文件 diff=0（236 diff 全为 run sidecar 的 run_id，属预期）；DIRECT 路 472 common
+  非 run diff=0；
+- lib 双套：game-svr 2666/0、world-bevy 954/0；fmt / clippy（workspace -D warnings）/
+  msgcodegen（604 条）/ docs 锚门全 GREEN；
+- **变异咬金标承载（U-2 面，2026-11-30 实测）**：36 gate-fail 639 队列入队摘除 ⇒
+  `real_rust_ledger_uenhancer` 比较器红（`[amulet_off_fail/caster|target|obs_in] Sent 条数不等
+  golden 有 rust 无=[(639,…)]`×3）；还原后 8 驱动 + 比较器全绿。变异证明：队列路 639 入队
+  是 U-2 面承重生产点（变异首跑曾因未重编译+驱动无内联断言而假绿——驱动只落台账，
+  断言在比较器，须 `cargo build` 强制重编译并跑比较器电池，教训入坑簿）。
+
+**坑簿（本段新增）**：
+1. **驱动与比较器是两个进程两类测试**：parity 驱动（game-svr lib，--exact 全路径）只写台账
+   不比金标；比较器（mir2-parity-tests，real_rust_ledger_*）读台账对金标——变异咬点必须跑
+   比较器；且 lib.rs 改动后 cargo test 可能 0.2s "Finished" 不重编译（mtime 边界）⇒ 变异后
+   先 `cargo build -p game-svr --tests` 强制重编译再驱动。
+2. pump_ready_frames 的 `pump_due` 轮换后即 break（oracle GetMessage 单操作语义）——
+   "轮换一次把滞留帧转到根" 需要两次泵调用（2b-① 的滞留排空循环按每轮一泵设计即基于此）。
+
+**边界登记**：B3（14/15/31/32 成功路径）仍 buf 原生（2b-② 面只切 32-invalid 与 B5 整块；
+B3 面时序归后续段或维持现状由总监裁）；pilot 657 不动（turn 金标前提未满足维持现状）。
+refmsg 长尾至此收官：S1–S6 全落，B5/B1/B2/B4 直发族全部入统一队列（B3 主体面保留 buf+
+dual 尾），DIRECT 回滚开关全程在位。
