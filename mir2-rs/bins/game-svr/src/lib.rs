@@ -28139,13 +28139,12 @@ fn pump_slots_once(
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     slots: &[i32],
-    hitter: &mut Vec<mir2_world_bevy::slave::NameColorDelivery>,
     outs: &mut Vec<mir2_world_bevy::slave::SelfDelayOutcome>,
 ) -> bool {
     let now = world.clock_ms;
     let mut operated = false;
     for &slot in slots {
-        if settle_struck_slot(world, online, displays, sessions, gates, slot, hitter, now) {
+        if settle_struck_slot(world, online, displays, sessions, gates, slot, now) {
             operated = true;
         }
         let items = world.sim.refmsg_queues.pump_slot_items(slot, now, true);
@@ -28170,10 +28169,10 @@ fn pump_slots_once(
 /// 槽位面以 `pending_mag_struck` 承载，在受害者自己的槽位**先于队列泵**结算）。
 ///
 /// 只结算 `target_id == victim` 的项（其余项原样保留，等它们自己的槽位/怪结算趟）。
-/// 计划单源 = [`plan_mag_struck_frames`]（消费结算项、做 R(1000)/MSD 抽）：SelfFrame
-/// 直发（oracle `HealthSpellChanged` 的 SendSocket 自帧）；Broadcast 入各**玩家**
-/// 收件人统一队列（SEG_STRUCK、`(byte)rm_ident`、即到期——oracle `SendRefMsg` 的
-/// `VisibleHumanList` 不含怪 ⇒ 非 Play 收件人跳过，怪自己不收自己的 8103/656）。
+/// 计划单源 = [`plan_mag_struck_frames`]（消费结算项、做 R(1000)/MSD 抽）。发射 =
+/// [`emit_struck_plan_slot_face`]（**E3-②**：受害者 31 直发 + 8103 广播跳过受害者 +
+/// hitter 656 入队——oracle 形状头注见彼处）。非 Play 收件人跳过不变（oracle
+/// `VisibleHumanList` 不含怪 ⇒ 怪自己不收自己的 8103/656）。
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn settle_struck_slot(
@@ -28183,7 +28182,6 @@ fn settle_struck_slot(
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     victim: i32,
-    hitter: &mut Vec<mir2_world_bevy::slave::NameColorDelivery>,
     now: i64,
 ) -> bool {
     if !world
@@ -28205,8 +28203,15 @@ fn settle_struck_slot(
     world.pending_mag_struck = mine;
     let plan = plan_mag_struck_frames(world, online, displays, sessions);
     world.pending_mag_struck = rest;
-    emit_struck_plan_slots(world, online, gates, &plan.ops, now, false);
-    hitter.extend(plan.hitter_name_colors);
+    emit_struck_plan_slot_face(
+        world,
+        online,
+        gates,
+        &plan.ops,
+        &plan.hitter_name_colors,
+        victim,
+        now,
+    );
     true
 }
 
@@ -28301,6 +28306,99 @@ fn emit_struck_plan_slots(
     recipients
 }
 
+/// **E3-② 槽位面结算发射**（卡 bigcloak-657 §9.5，2026-12-01）：受害者槽内结算的
+/// oracle 形状。与 [`emit_struck_plan_slots`]（`self_frames_via_queue=false`）的差别
+/// 只在 **Broadcast 的落点**，三处：
+///
+/// * **`RM_STRUCK_MAG(8103→31)` 跳过受害者自己**：oracle 里受害者的 31 是它处理
+///   *自投递* 8103 时 `SendSocket` 直发的（`PlayObject.Message.cs:1600`），且同一处理内
+///   才 `SetPkFlag → SendRefMsg(RM_CHANGENAMECOLOR)` 把 8090(154) 入队 ⇒ 受害者队列的
+///   堆序从未同场竞技（8090 入队时 8103 已出队）——金标 `target [53,31,656]` vs
+///   `obs [656,31]` 的批内差就是这条时序。这里以「受害者 31 直发（复用同一 body）+
+///   8103 广播跳过受害者」同构复现；SelfFrame 53 仍直发（oracle SendSocket）。
+/// * 其余 Broadcast（受害者自色 `RM_CHANGENAMECOLOR` 656 / ShowHp 的 53 广播）维持
+///   全量入队（含受害者——oracle `SendRefMsg` 自含）。
+/// * **hitter 656（攻击方 `SetPkFlag → RefNameColor`）改入队**（prio=`(byte)8090`=154、
+///   sender=攻击方 ⇒ 收件人按攻击方可见玩家集算，含攻击者自己）——替代
+///   [`flush_hitter_name_colors`] 的主批后同拍直发 hack（E2 实锤偏离：oracle 施法者
+///   副本晚一拍且 656 先于 31，fireball-5/faithful_player 金标 caster `[656@700,31@700]`、
+///   obs `[656@600,31@600]`）。既有 50/13 槽位面金标零波及：stone_time20 的 hitter 656
+///   在施法段（656@0），怪物受害者无 hitter（`SetPkFlag` 仅 `PlayObject` 处理自投递
+///   8103 的自分支触发，怪不走 `PlayObject.Message.cs:1563`）。
+#[cfg(test)]
+fn emit_struck_plan_slot_face(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    ops: &[StruckFrameOp],
+    hitters: &[mir2_world_bevy::slave::NameColorDelivery],
+    victim: i32,
+    now: i64,
+) {
+    for op in ops {
+        match op {
+            StruckFrameOp::SelfFrame { actor_id, body, .. } => {
+                send_ready_frame_to_actor(world, online, gates, *actor_id, body.clone());
+            }
+            StruckFrameOp::Broadcast {
+                rm_ident,
+                sender_id,
+                body,
+            } => {
+                // 受害者的 31 由**直发**承载（oracle 处理自投递 8103 时 `SendSocket`；
+                // 同处理内才入队 8090 ⇒ 批序 [53, 31, 656]，头注时序）⇒ 广播跳过受害者
+                // 避免双 31。
+                let skip_victim = *rm_ident == mir2_protocol::messages::RM_STRUCK_MAG;
+                if skip_victim {
+                    send_ready_frame_to_actor(world, online, gates, victim, body.clone());
+                }
+                let targets = ref_msg_cache::targets(world, *sender_id, chat::send_ref_msg_range());
+                for t in targets {
+                    if skip_victim && t == victim {
+                        continue;
+                    }
+                    let is_player = world
+                        .entities
+                        .get(t)
+                        .is_some_and(|e| e.race == mir2_world_bevy::ACTOR_RACE_PLAY && !e.ghost);
+                    if is_player {
+                        world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                            t,
+                            *rm_ident,
+                            (*rm_ident & 0xFF) as u8,
+                            body.clone(),
+                            now,
+                            mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // hitter 656：入队（prio 154 < 8103 的 167 ⇒ 观察者/施法者堆序 `[656, 31]`；
+    // 受害者自己的 8090 副本在其 31 直发**之后**才入队 ⇒ `[53, 31, 656]`——头注时序）。
+    for nc in hitters {
+        let body = smframe::sm_changenamecolor(nc.target_id, nc.color);
+        let targets = ref_msg_cache::targets(world, nc.target_id, chat::send_ref_msg_range());
+        for t in targets {
+            let is_player = world
+                .entities
+                .get(t)
+                .is_some_and(|e| e.race == mir2_world_bevy::ACTOR_RACE_PLAY && !e.ghost);
+            if is_player {
+                world.sim.refmsg_queues.enqueue_ready_frame_seg(
+                    t,
+                    mir2_protocol::messages::RM_CHANGENAMECOLOR,
+                    (mir2_protocol::messages::RM_CHANGENAMECOLOR & 0xFF) as u8,
+                    body.clone(),
+                    now,
+                    mir2_world_bevy::refmsg_queue::REFMSG_SEG_STRUCK,
+                );
+            }
+        }
+    }
+}
+
 /// **S4 槽位机单步**（MG-48 三面 Sent 时序；oracle 忠实泵的 byWho 槽位语义——
 /// C# 装置 `DrainOnce` 的 byWho [caster,target,obs_in,obs_out] 每 actor 每趟一次
 /// `FaithfulPumpOne` 循环 + `OperateStruckPerStep` 怪结算趟 + 玩家侧排空趟；
@@ -28333,34 +28431,16 @@ fn drain_refmsg_slots_step(
     struck_rm: &mut Vec<(i32, i32)>,
 ) -> Vec<mir2_world_bevy::slave::SelfDelayOutcome> {
     let mut outs = Vec::new();
+    // hitter 只剩怪结算趟的 656 面（玩家受害者 hitter 656 已由
+    // [`emit_struck_plan_slot_face`] 在结算时刻入队——E3-②，无后置 flush）。
     let mut hitter: Vec<mir2_world_bevy::slave::NameColorDelivery> = Vec::new();
-    pump_slots_once(
-        world,
-        online,
-        displays,
-        sessions,
-        gates,
-        slots,
-        &mut hitter,
-        &mut outs,
-    );
-    flush_hitter_name_colors(world, online, gates, &hitter);
-    hitter.clear();
+    pump_slots_once(world, online, displays, sessions, gates, slots, &mut outs);
     if monster_ids.iter().any(|&m| mon_operates(m)) {
         settle_monster_struck(world, online, displays, sessions, gates, &mut hitter);
         flush_hitter_name_colors(world, online, gates, &hitter);
         hitter.clear();
         for _ in 0..REFMSG_SLOT_DRAIN_PASSES {
-            if !pump_slots_once(
-                world,
-                online,
-                displays,
-                sessions,
-                gates,
-                slots,
-                &mut hitter,
-                &mut outs,
-            ) {
+            if !pump_slots_once(world, online, displays, sessions, gates, slots, &mut outs) {
                 break;
             }
             flush_hitter_name_colors(world, online, gates, &hitter);
@@ -87858,7 +87938,6 @@ SendRefMsgRange=15
                 if delayed.is_empty() || !self.world.sim.refmsg_queues.ready_residue() {
                     break;
                 }
-                let mut hitter = Vec::new();
                 let mut outs = Vec::new();
                 pump_slots_once(
                     &mut self.world,
@@ -87867,10 +87946,8 @@ SendRefMsgRange=15
                     &mut self.ground_sessions,
                     &self.gates,
                     &delayed,
-                    &mut hitter,
                     &mut outs,
                 );
-                flush_hitter_name_colors(&self.world, &self.online, &self.gates, &hitter);
                 let rec = mir2_world_bevy::TickRecord {
                     slave_self_deliveries: outs,
                     ..Default::default()
@@ -91091,9 +91168,10 @@ SendRefMsgRange=15
         // target 的 DOOPENHEALTH@1500ms ⇒ 640 先于 1100）；一次跳满会让同一缓冲按优先级把
         // 1100(170) 排到 640(255) 前面，与金标准相反。
         let wait_ms = golden_wait_ms(stem, label);
-        // **S4 槽位面**（循环不变；步进内 per-step 判定同源）——收尾排空断言用。
-        // **S4 槽位面 + 2b-①（13 灵魂火符同模板）**（循环不变；步进内 per-step 判定同源）——收尾排空断言用。
-        let slot_face_active = (magic_id == 50 || magic_id == 13)
+        // **S4 槽位面 + 2b-①（13 灵魂火符同模板）+ E3-②（§9.5：B1 DM 族 1|5|11|44|45）**
+        // （循环不变；步进内 per-step 判定同源）——收尾排空断言用。B1 族载体 = self_delay
+        // ⇒ 收尾除统一队列外还须断言 self_delay 排空（防 DM 永不交付的饿死面）。
+        let slot_face_active = (matches!(magic_id, 50 | 13 | 1 | 5 | 11 | 44 | 45))
             && !game_svr::refmsg_direct_enabled()
             && golden_case_for(stem, label)["Fixture"]["faithful_pump"] == serde_json::json!(true);
         let mut all_outs: Vec<mir2_world_bevy::slave::SelfDelayOutcome> = Vec::new();
@@ -91189,18 +91267,31 @@ SendRefMsgRange=15
             // 非并队 stem 照旧走 self_delay_msgs 泵。
             let unified_delay_face =
                 (magic_id == 50 || magic_id == 13) && !game_svr::refmsg_direct_enabled();
-            // **S4 三面 Sent 时序（2026-11-29 槽位机）**：faithful 队列面 = **byWho 槽位泵**
-            // （oracle 每 tick 每 actor 一次 FaithfulPumpOne 循环 + OperateStruckPerStep
-            // 怪结算趟/玩家侧排空趟）。受击广播入各收件人队列等自己的下一槽位泵 ⇒
-            // caster 晚一拍（面①）；受害者槽内先行结算 8044 ⇒ [53,31,100] 批内序（面②）；
-            // 怪结算趟 + 排空趟 ⇒ monster 656/31 对（面③）。非 faithful / 非 50 / DIRECT
-            // 支保持既有双泵零变化。
-            let slot_face = unified_delay_face && faithful_step;
+            // **S4 三面 Sent 时序（2026-11-29 槽位机）+ E3-②（§9.5，2026-12-01）**：
+            // faithful 队列面 = **byWho 槽位泵**（oracle 每 tick 每 actor 一次 FaithfulPumpOne
+            // 循环 + OperateStruckPerStep 怪结算趟/玩家侧排空趟）。受击广播入各收件人队列
+            // 等自己的下一槽位泵 ⇒ caster 晚一拍（面①）；受害者槽内先行结算 8044 ⇒
+            // [53,31,100] 批内序（面②）；怪结算趟 + 排空趟 ⇒ monster 656/31 对（面③）。
+            // **E3-② 扩面**：B1 DM 族（1|5|11|44|45）的延迟载体是 self_delay_msgs（unified
+            // 只收 50/13）⇒ 槽位机直接扩到 B1 会让 DM 永不交付——槽分支先跑一趟
+            // `deliver_self_delay_msgs_turns` 补 DM 交付（见分支头注）。golden 判别形状
+            // caster [656@700, 31@700] vs target/obs @600 只有槽位相位能复现。
+            // 非 faithful / 非本族 / DIRECT 支保持既有双泵零变化。
+            let slot_face = faithful_step
+                && !game_svr::refmsg_direct_enabled()
+                && matches!(magic_id, 50 | 13 | 1 | 5 | 11 | 44 | 45);
             let (turns, outs) = if slot_face {
+                // **E3-② 槽步前自延迟交付趟**：B1 DM 族载体 = self_delay ⇒ 先跑一趟
+                // faithful 真机泵——DM@600 在本步到期 → `pending_mag_struck`（随后的
+                // 受击者槽内结算）+ RM 检查抽与 caster 槽拍同拍序（oracle：RM_DELAYMAGIC
+                // 在施法者队列、byWho 施法者槽最先）。50/13 队列路 self_delay 恒空 ⇒
+                // 本趟零旋转零交付（既有槽位面零影响）。
+                let pre_turns = rig.world.deliver_self_delay_msgs_turns();
+                let mut o = mir2_world_bevy::slave::flatten_self_delay_turns(pre_turns);
                 let obs_in_id = fireball_actor(&rig, "obs_in");
                 let obs_out_id = fireball_actor(&rig, "obs_out");
                 let slots = [caster, target, obs_in_id, obs_out_id];
-                let o = drain_refmsg_slots_step(
+                let slot_outs = drain_refmsg_slots_step(
                     &mut rig.world,
                     &rig.online,
                     &rig.displays,
@@ -91211,6 +91302,7 @@ SendRefMsgRange=15
                     &mon_operates,
                     &mut struck_rm,
                 );
+                o.extend(slot_outs);
                 if !o.is_empty() {
                     let rec = mir2_world_bevy::TickRecord {
                         slave_self_deliveries: o.clone(),
@@ -91350,6 +91442,13 @@ SendRefMsgRange=15
                 rig.world.pending_mag_struck.is_empty(),
                 "槽位机：交付窗口结束仍有未结算受击（{} 条）⇒ 静默丢结算（wait_ms={wait_ms}）",
                 rig.world.pending_mag_struck.len()
+            );
+            // **E3-②（§9.5）**：B1 DM 族的载体是 self_delay ⇒ 槽位面下也必须排空
+            // （槽步前的自延迟交付趟没跑到/漏跑 = DM 永不交付的饿死面）。50/13 队列路
+            // 的 self_delay 恒空 ⇒ 本断言对既有面恒真。
+            assert!(
+                rig.world.self_delay_msgs.is_empty(),
+                "槽位机：交付窗口结束 self_delay 非空（B1 DM 未交付）——wait_ms 必须覆盖全部 due（wait_ms={wait_ms}）"
             );
         }
         let struck_delivered = rig.world.struck_log().to_vec();
@@ -92891,6 +92990,25 @@ SendRefMsgRange=15
             4100,
         );
         fireball_case_assert("fireball5", "monster");
+    }
+
+    /// **2b-尾段判别 A（卡 bigcloak-657 附加节，2026-12-01）**：`faithful_player`——
+    /// faithful_pump=true + 玩家目标的 **struck-656 时序判别面**：oracle faithful 语义下
+    /// 施法者的 8090 副本晚受击者一拍（E1 实测 caster 656@700 vs target/obs @600，N=10 恒定）；
+    /// Rust 侧 struck-656 走 `flush_hitter_name_colors` 直发后置 hack（同拍）⇒ 判别差异由
+    /// 比较器（real_rust_ledger_fireball5，label 从 golden 自动发现）落账。判定阶段产品零改动。
+    #[test]
+    #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
+    fn fireball5_parity_faithful_player() {
+        fireball_parity_drive(
+            "fireball5",
+            5,
+            1,
+            "faithful_player",
+            golden_seed("fireball5", "faithful_player"),
+            5000,
+        );
+        fireball_case_assert("fireball5", "faithful_player");
     }
 
     /// **金标准侧**的排水量断言：`DrainPasses` 与期望一致、**`DrainPassesHitCap` 必须为 false**
@@ -99196,6 +99314,26 @@ SendRefMsgRange=15
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
     fn bigcloak_parity_s13() {
         big_cloak_assert("bigcloak", "s13", 13, 3000);
+    }
+
+    /// **2b-尾段判别 B（卡 bigcloak-657 附加节，2026-12-01）**：`faithful_657pair`——
+    /// faithful_pump=true 的**双 657 同刻 + per-viewer turn 判别面**：E1 实测 oracle faithful
+    /// 语义下施法者的非发起者 657(recog=5002) 晚一拍（@900 vs 其余 @800，N=10 恒定）——
+    /// 即 `pending_657` pilot 持有规则在 faithful 面正是 oracle 真值候选。本 label 不走
+    /// `big_cloak_assert`（其 due 牙钉非 faithful 800 面），判定交比较器
+    /// （real_rust_ledger_bigcloak，label 表追加）——E3 处置（pilot 转正/登记偏差）凭数据裁。
+    #[test]
+    #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
+    fn bigcloak_parity_faithful_657pair() {
+        fireball_parity_drive(
+            "bigcloak",
+            19,
+            1,
+            "faithful_657pair",
+            golden_seed("bigcloak", "faithful_657pair"),
+            5000,
+        );
+        fireball_case_assert("bigcloak", "faithful_657pair");
     }
 
     /// **`29 群体治愈术`**（`SKILL_BIGHEALLING`，`MagicManager.cs:443-449` / helper `:54-76`）驱动。
@@ -108373,7 +108511,6 @@ SendRefMsgRange=15
                 if delayed.is_empty() || !self.world.sim.refmsg_queues.ready_residue() {
                     break;
                 }
-                let mut hitter = Vec::new();
                 let mut outs = Vec::new();
                 pump_slots_once(
                     &mut self.world,
@@ -108382,10 +108519,8 @@ SendRefMsgRange=15
                     &mut self.ground_sessions,
                     &self.gates,
                     &delayed,
-                    &mut hitter,
                     &mut outs,
                 );
-                flush_hitter_name_colors(&self.world, &self.online, &self.gates, &hitter);
                 let rec2 = mir2_world_bevy::TickRecord {
                     slave_self_deliveries: outs,
                     ..Default::default()
