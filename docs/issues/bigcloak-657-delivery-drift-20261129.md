@@ -173,3 +173,31 @@ T-301 行**保留**（比较器未绿）。全量门等总监跑。
    （SEG_STRUCK 或新段，随收件者泵拍出）——修后 faithful_player 比较器应绿；或先登记
    T-30x 偏差（同拍 vs 下一拍，单拍幅）再排期。
 3. 两个新 label 的比较器接线在 E3 处置笔一并落（fail-closed：现在挂上即红）。
+
+### 9.5 E3 裁定落卡与 ② 修复设计要点（2026-12-01，opc-66 三条裁定收讫）
+
+**裁定**：①B 面 pilot 持有规则转正（RNG 记账差按比较面细节登记，不对齐）；②A 面修产品
+（struck-656 入统一队列、随收件者泵拍出、RNG 账 8v7 一并核对）；③两新 label 比较器接线
+随 ② 落。验收=bigcloak 主比较器绿 + 新 label 比较器绿 + 全量门无波及 + --lib 双路；
+修完连白名单维护+卡闭一笔送审。
+
+**② 修复的承重设计点（动手前必读）**：
+- golden 判别形状（fireball-5/faithful_player）：caster [31@700, 656@700] vs target/obs
+  [@600]——**施法者副本晚一拍 = byWho 槽位相位语义**（施法者槽先泵、受击者槽内结算入队、
+  观察者槽后泵 @600、施法者下一槽 @700）——**只有槽位机能复现**。
+- **但 magic 5 的 DM 载体是 self_delay**（unified_delay_face 只扩了 50/13）⇒ 现槽位机
+  （drain_refmsg_slots_step 只泵统一队列）直接扩到 magic 5 会**让 DM 永不交付**。
+- 修复落点（两选一，建议 (i)）：
+  (i) **槽位面扩 magic-5-faithful + 槽步前置换自延迟交付趟**——slot_face 键加
+  `|| (faithful_step && matches!(magic_id, 1|5|11|44|45))`（B1 DM 族=有 struck-656 面的
+  载体；bigcloak(19) 不入键 ⇒ B 面现匹配形状零风险），并在槽步前先跑一次
+  `deliver_self_delay_msgs_turns`（DM@600 在施法者槽拍到期 → pending → 受击者槽内结算
+  → 31/656 入各玩家队列 → target/obs 槽后泵 @600、caster 下一槽 @700）。50/13 的
+  self_delay 队列在队列路恒空 ⇒ 对既有槽位面零影响。
+  (ii) 最小面：仅把 struck-656（连同 31 的 caster 副本）入统一队列 + 驱动为
+  faithful+player-victim 案例建 byWho 相位泵——等于 (i) 的全部工作量再加段迁移，
+  不推荐。
+- RNG 账 8v7：oracle 的 struck RM 在施法者下一拍处理时才抽（R(1000)/MSD 在 caster 下一
+  槽拍的账面）——随 (i) 的槽位相位自然对齐，核对点在驱动 Rng 账断言。
+- 比较器接线：fireball5 自动发现（修后即绿）；bigcloak label 表已追加（faithful_657pair
+  帧面已证匹配，RNG 记账差按①登记不动）。
