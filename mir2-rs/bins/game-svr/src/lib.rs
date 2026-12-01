@@ -92893,6 +92893,25 @@ SendRefMsgRange=15
         fireball_case_assert("fireball5", "monster");
     }
 
+    /// **2b-尾段判别 A（卡 bigcloak-657 附加节，2026-12-01）**：`faithful_player`——
+    /// faithful_pump=true + 玩家目标的 **struck-656 时序判别面**：oracle faithful 语义下
+    /// 施法者的 8090 副本晚受击者一拍（E1 实测 caster 656@700 vs target/obs @600，N=10 恒定）；
+    /// Rust 侧 struck-656 走 `flush_hitter_name_colors` 直发后置 hack（同拍）⇒ 判别差异由
+    /// 比较器（real_rust_ledger_fireball5，label 从 golden 自动发现）落账。判定阶段产品零改动。
+    #[test]
+    #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
+    fn fireball5_parity_faithful_player() {
+        fireball_parity_drive(
+            "fireball5",
+            5,
+            1,
+            "faithful_player",
+            golden_seed("fireball5", "faithful_player"),
+            5000,
+        );
+        fireball_case_assert("fireball5", "faithful_player");
+    }
+
     /// **金标准侧**的排水量断言：`DrainPasses` 与期望一致、**`DrainPassesHitCap` 必须为 false**
     /// （上界命中 = 金标准账本可能不完整，必须红，见卡 §22b）。
     ///
@@ -99196,6 +99215,26 @@ SendRefMsgRange=15
     #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
     fn bigcloak_parity_s13() {
         big_cloak_assert("bigcloak", "s13", 13, 3000);
+    }
+
+    /// **2b-尾段判别 B（卡 bigcloak-657 附加节，2026-12-01）**：`faithful_657pair`——
+    /// faithful_pump=true 的**双 657 同刻 + per-viewer turn 判别面**：E1 实测 oracle faithful
+    /// 语义下施法者的非发起者 657(recog=5002) 晚一拍（@900 vs 其余 @800，N=10 恒定）——
+    /// 即 `pending_657` pilot 持有规则在 faithful 面正是 oracle 真值候选。本 label 不走
+    /// `big_cloak_assert`（其 due 牙钉非 faithful 800 面），判定交比较器
+    /// （real_rust_ledger_bigcloak，label 表追加）——E3 处置（pilot 转正/登记偏差）凭数据裁。
+    #[test]
+    #[ignore = "需 --ignored --exact 单跑：rng_trace 进程级全局状态（§16c）"]
+    fn bigcloak_parity_faithful_657pair() {
+        fireball_parity_drive(
+            "bigcloak",
+            19,
+            1,
+            "faithful_657pair",
+            golden_seed("bigcloak", "faithful_657pair"),
+            5000,
+        );
+        fireball_case_assert("bigcloak", "faithful_657pair");
     }
 
     /// **`29 群体治愈术`**（`SKILL_BIGHEALLING`，`MagicManager.cs:443-449` / helper `:54-76`）驱动。

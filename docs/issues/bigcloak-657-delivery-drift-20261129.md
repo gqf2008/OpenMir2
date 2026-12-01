@@ -128,3 +128,48 @@ T-301 行**保留**（比较器未绿）。全量门等总监跑。
   目标行为固化，本笔纠正；非对 B4 判责任人"）。
 - **oracle 真值存档**：金标三接收者 657 全 800（同拍）；E1 N=12 恒定——本卡的
   `rm_priority`/`rm_delivery` 盖章与普查 v2 判定数（§6）为阶段 2 的输入基准。
+
+## 9. 附加节：ExtraCase 判别实验——656 时序面 + pilot 657 turn 面（2026-12-01，openmir2-2f；opc-66 派工"A+B 都做"）
+
+> 背景：S5④/2b 两处登记边界（656 时序面、pilot 657 turn 语义）卡"装置缺 ExtraCase 金标"。
+> MagicGolden 是自有装置 ⇒ 自扩场景即出判别金标。**判别阶段产品/金标既有 case 零改动**
+> （金标重出纯追加：fireball-5.json +417 行、bigcloak.json +433 行，0 删——git diff 实证）。
+
+### 9.1 场景（opc-66 裁定 A+B；原派工前提"656 面零承载"经金标核查纠偏后改瞄）
+
+- **A = fireball-5 + `faithful_player`**（ExtraCase：FaithfulPump=true、UseHitSeed=true、
+  IdBase=5000）：magic 5 cast 相位无 SetPkFlag、struck 相位有 ⇒ PvpFlag 未置真走；faithful
+  面下 struck-656 的时序可判别（同拍 hack vs 槽位泵）。
+- **B = bigcloak + `faithful_657pair`**（ExtraCase：FaithfulPump=true、IdBase=5000）：双 657
+  同刻 + per-viewer turn 判别面（pilot `pending_657` 持有规则的 oracle 真值问题）。
+
+### 9.2 E1（oracle 侧，N=10 同 seed 连跑；产物 E:/UserTemp/s6-2f-identity/e1-extra/）
+
+**变体数 = 1（完全确定），且与仓内金标逐字节一致**。判别面真值：
+- **A**：caster Sent `[638@0, 656@700, 31@700]`（**施法者副本晚一拍**——8090 在受击者 Operate
+  中入施法者队列、施法者 faithful 泵下一拍才出）vs target/obs `[.., 53@600, 31@600, 656@600]`；
+- **B**：caster 657 = `(recog=5001)@800, (recog=5002)@900`（**非发起者副本晚一拍**），
+  target/obs 全 @800。
+
+### 9.3 E2（Rust 侧对照；台账 E:/UserTemp/s6-2f-identity/ledger-2b2-e2/，驱动红=判别数据）
+
+- **B = 双侧帧面逐字节一致**：Rust 台账 caster `[638,642,657(5001)@800,657(5002)@900,640@1000]`
+  与金标全同 ⇒ **`pending_657` pilot 持有规则正是 oracle faithful 真值**——"余 3 条停报面"
+  的机制问题解除（pilot 语义获金标背书），登记边界可转正（余量：RNG 记账面 golden[0,0] vs
+  rust[]，比较面细节非帧面）。
+- **A = 双侧分歧实锤**：Rust caster `[638@0, 31@600, 656@600]`（`flush_hitter_name_colors`
+  同拍直发 hack）vs oracle `[638@0, 31@700, 656@700]`（受击者下一拍处理）；RNG 账 8(oracle)
+  vs 7(rust)——oracle 的 struck RM 在施法者下一拍处理时才抽。**修产品方向的数据齐**：
+  hack → 正式队列形状（struck-656 入统一队列、随收件者泵拍出）。
+- 驱动面：两个新驱动 fn（`fireball5_parity_faithful_player`/`bigcloak_parity_faithful_657pair`）
+  现红于 RNG 账断言（判别数据本身）；比较器未挂新 label 的强制判定（fireball5 自动发现待
+  E3 后接线，bigcloak label 表已追加）。
+
+### 9.4 E3 处置候选（待总监裁）
+
+1. **B（pilot 657）**：pilot 持有规则**转正**（faithful 面金标已背书；RNG 记账差按比较面
+   细节登记或对齐装置 RmAcc 抽样点）；bigcloak 既有 non-faithful 三支不动。
+2. **A（struck-656）**：修产品 = struck-656 从 `flush_hitter_name_colors` 迁统一队列
+   （SEG_STRUCK 或新段，随收件者泵拍出）——修后 faithful_player 比较器应绿；或先登记
+   T-30x 偏差（同拍 vs 下一拍，单拍幅）再排期。
+3. 两个新 label 的比较器接线在 E3 处置笔一并落（fail-closed：现在挂上即红）。

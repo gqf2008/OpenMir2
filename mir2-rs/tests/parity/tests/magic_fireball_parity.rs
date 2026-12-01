@@ -4283,10 +4283,12 @@ fn real_rust_ledger_unamyounsul() {
 #[test]
 #[ignore = "需先跑 game-svr 三支驱动（tests::big_cloak_parity_*）生成真实台账"]
 fn real_rust_ledger_bigcloak() {
+    // **2b-尾段判别 B（2026-12-01）**：追加 `faithful_657pair`（faithful_pump=true 的双 657
+    // per-viewer turn 判别面；E1 N=10 oracle 恒定 caster 非发起者 657@900）。
     real_ledger_verify_labels(
         "bigcloak",
         &golden_file("bigcloak.json"),
-        &["s1", "s5", "s13"],
+        &["s1", "s5", "s13", "faithful_657pair"],
     );
 }
 
