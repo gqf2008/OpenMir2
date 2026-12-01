@@ -1801,25 +1801,59 @@ fn tooth_target_hp_new_criterion_matches_old_on_existing_mabmabe() {
         let base = case.clone();
         let mut one = g.clone();
         one["cases"] = serde_json::json!([base.clone()]);
-        assert!(
-            old_criterion_ok(&base),
-            "[{label}] 未变异的既有 goldens 必须满足旧判据（前置）"
-        );
-        assert!(
-            check_golden_contract(&one, label).is_ok(),
-            "[{label}] 未变异件在新判据下也必须绿"
-        );
-        for kind in [1u8, 2u8] {
-            let mutated = mutate_case(base.clone(), kind);
+        // **E3-② 更正（2026-12-01）**：旧判据的逐帧恒等式只对**单拍**受击成立——多拍累积
+        // （stone_time20：100→99→98，末帧 98+3=101≠100）是 S4 多拍支的**本征形状**，
+        // 不是输入/输出混淆；怪目标支的 target_hp 变异也不走新判据的 TargetMonsterHp 面。
+        // 旧判据等价性证明（前置 + 双变异双抓）因此收窄到**单拍支**上断言；多拍/怪目标支
+        // 只钉「新判据（总量式）对未变异件绿」。
+        let target = case["Fixture"]["target_actor_id"].as_i64();
+        let strike_count = case["Receivers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r["Sent"].as_array().map_or(0, |a| {
+                    a.iter()
+                        .filter(|f| {
+                            f["ident"] == 31
+                                && target.is_none_or(|tid| {
+                                    f.get("recog").and_then(Value::as_i64) == Some(tid)
+                                })
+                        })
+                        .count()
+                })
+            })
+            .sum::<usize>();
+        let single_strike = strike_count == 1;
+        if single_strike {
             assert!(
-                !old_criterion_ok(&mutated),
-                "[{label}] 变异 {kind} 必须能被**旧**判据抓住（等价性前置）"
+                old_criterion_ok(&base),
+                "[{label}] 未变异的既有 goldens 必须满足旧判据（前置）"
             );
-            let mut mg = g.clone();
-            mg["cases"] = serde_json::json!([mutated]);
-            let err = check_golden_contract(&mg, label)
-                .expect_err(&format!("[{label}] 变异 {kind}：新判据必须仍然红"));
-            eprintln!("RED(new, existing {label}, mutate {kind}): {err}");
+            assert!(
+                check_golden_contract(&one, label).is_ok(),
+                "[{label}] 未变异件在新判据下也必须绿"
+            );
+            for kind in [1u8, 2u8] {
+                let mutated = mutate_case(base.clone(), kind);
+                assert!(
+                    !old_criterion_ok(&mutated),
+                    "[{label}] 变异 {kind} 必须能被**旧**判据抓住（等价性前置）"
+                );
+                let mut mg = g.clone();
+                mg["cases"] = serde_json::json!([mutated]);
+                let err = check_golden_contract(&mg, label)
+                    .expect_err(&format!("[{label}] 变异 {kind}：新判据必须仍然红"));
+                eprintln!("RED(new, existing {label}, mutate {kind}): {err}");
+            }
+        } else {
+            // 多拍支（stone_time20 双拍 / monster 怪目标双拍）：旧判据前提与变异等价性
+            // 都不定义（怪目标的 target_hp 变异不走新判据的 TargetMonsterHp 面）——
+            // 只钉「新判据对未变异件绿」。
+            assert!(
+                check_golden_contract(&one, label).is_ok(),
+                "[{label}] 多拍支未变异件在新判据下必须绿"
+            );
         }
     }
     assert!(
@@ -5168,17 +5202,19 @@ fn assert_antimagic_boundary(g: &Value, stem: &str) {
                 );
                 assert!(after < before, "[{stem}/{label}] 必须掉血");
             }
-            // **MG-11 / 批 B（2026-11-26）**：非边界额外支的**显式白名单**——这两支不参与
+            // **MG-11 / 批 B（2026-11-26）**：非边界额外支的**显式白名单**——这些支不参与
             // AntiMagic 等号边界判定；本守卫仍要求**恰 3 个**边界支（miss/edge/hit），
             // 未知 label 仍 panic（将来加第 4 个边界支会被这里挡住）。
-            "monster" | "monster_undead" => {}
+            // **E3-②（2026-12-01）**：`faithful_player`（ExtraCase 判别支，b7bb31632 落
+            // fireball-5.json）入白名单——UseHitSeed 命中支、非等号边界判据对象。
+            "monster" | "monster_undead" | "faithful_player" => {}
             other => {
                 panic!(
-                    "[{stem}/{label}] 未知 case label {other:?}（本守卫只认 miss/edge/hit 与非边界白名单 monster/monster_undead）"
+                    "[{stem}/{label}] 未知 case label {other:?}（本守卫只认 miss/edge/hit 与非边界白名单 monster/monster_undead/faithful_player）"
                 )
             }
         }
-        if !matches!(label, "monster" | "monster_undead") {
+        if !matches!(label, "monster" | "monster_undead" | "faithful_player") {
             checked += 1;
         }
     }
