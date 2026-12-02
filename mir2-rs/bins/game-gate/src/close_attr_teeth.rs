@@ -133,7 +133,10 @@ fn classifier_maps_every_exit_cause() {
     );
 }
 
-/// errno 桶：注入一个带 `raw_os_error` 的读错误 ⇒ `error` 类且带具体数值。
+/// `classify_close` 必须把 `raw_os_error` **带出**：读错误 ⇒ `error` 类且 errno 有值。
+///
+/// **本用例测的是 `classify_close` 的返回值，不是 errno 桶**；桶（`record_close` 的计数）
+/// 由 `reset_socket_is_attributed_error_with_errno` 覆盖——两处变异点分别红不同用例。
 ///
 /// 变异：`classify_close` 的 `ReadError(_) => (Error, None)`（丢 errno）⇒ 红。
 #[test]
@@ -143,7 +146,11 @@ fn read_error_classifies_error_with_errno() {
         &CloseExit::ReadError(std::io::Error::from_raw_os_error(10054)),
     );
     assert_eq!(reason, CloseReason::Error);
-    assert_eq!(errno, Some(10054), "errno 桶必须带 raw_os_error 数值");
+    assert_eq!(
+        errno,
+        Some(10054),
+        "classify_close 必须把 ReadError 的 raw_os_error 带出（本断言不看桶）"
+    );
 }
 
 /// handle_frame 的 Err（非 io）落 `unknown`，**不得**落 `client_fin`。
