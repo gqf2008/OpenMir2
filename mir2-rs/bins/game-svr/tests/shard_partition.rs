@@ -112,22 +112,68 @@ fn sim_loop_enter_path_calls_cross_shard_guard_before_world_enter() {
         .expect("读 lib.rs");
     let prod_end = src.find("mod tests {").expect("`mod tests {` 行");
     let prod = &src[..prod_end];
-    let guard = prod
-        .find("guard_cross_shard_enter(")
-        .expect("跨片登图 guard 必须存在（删掉 guard 臂 ⇒ 本条红）");
     let enter = prod
         .find("world.enter_map_at(")
         .expect("登录进图 call（world.enter_map_at）必须存在");
+
+    // **结构判定（不锚偏移量）**：以「跨片条件臂」为锚点，要求它之后最近的 guard 调用与它
+    // 相隔 ≤1200B，且整体在 `world.enter_map_at` 之前。
+    //   · 锚在条件上 ⇒ 条件被删/被改成 `if false` ⇒ `find` 落空，本用例红；
+    //   · 1200B 只作「两者同属一个 match 臂」的宽松上界（注释/缩进多写几行不误红），
+    //     不是用固定窗口去猜条件的位置（旧写法 400B 在 2026-11-16 实测 410+B 误红）。
+    let cond_anchor = "if !shard_runtime.host_owns(map_id) =>";
+    let cond = prod.find(cond_anchor).expect(
+        "跨片条件臂 `if !shard_runtime.host_owns(map_id) =>` 必须存在（删掉/改成 if false ⇒ 本条红）",
+    );
+    let guard_rel = prod[cond..]
+        .find("guard_cross_shard_enter(")
+        .expect("跨片条件臂内必须调用 `guard_cross_shard_enter`（删掉 guard ⇒ 本条红）");
+    let guard = cond + guard_rel;
+    assert!(
+        guard_rel <= 1200,
+        "guard 必须与跨片条件同属一个 match 臂（相隔 {guard_rel}B > 1200B）"
+    );
     assert!(
         guard < enter,
-        "guard 必须在 world.enter_map_at 之前注册（guard={guard} enter={enter}）"
+        "guard 必须在 world.enter_map_at 之前（guard={guard} enter={enter}）"
     );
-    let arm = prod[..guard]
-        .rfind("Ok((final_map_name, map_id))")
-        .expect("guard 必须写在登录 Ok 臂内");
+    let line_start = prod[..guard].rfind('\n').map_or(0, |i| i + 1);
     assert!(
-        guard - arm < 2000,
-        "guard 必须紧邻登录 Ok 臂（arm={arm} guard={guard}）"
+        !prod[line_start..].trim_start().starts_with("//"),
+        "guard 调用不得出现在注释里"
+    );
+    let post_end = (guard + 400).min(prod.len());
+    assert!(
+        prod[guard..post_end].contains("glog!"),
+        "guard 调用后 ~400B 内必须打印日志（拒绝不可见 ⇒ 红）：{}",
+        &prod[guard..post_end]
+    );
+}
+
+/// **P1 接线牙（follow-up 返工）**：宿主逐条丢弃日志必须走 `shard::log_dropped_map_items`
+/// （Merchant 与 Npcs 各一处），调用点不得是注释；直接渲染 `dropped_map_log_line` 视为绕过。
+///
+/// 红检：把任一调用点换回手写日志/注释掉 ⇒ 命中数不为 2 或注释断言红。
+#[test]
+fn host_uses_the_dropped_map_sink_helper() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+        .expect("读 lib.rs");
+    let prod = &src[..src.find("mod tests {").expect("`mod tests {` 行")];
+    let hits: Vec<usize> = prod
+        .match_indices("shard::log_dropped_map_items(")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(hits.len(), 2, "Merchant 与 Npcs 各一处（实际 {hits:?}）");
+    for i in hits {
+        let line_start = prod[..i].rfind('\n').map_or(0, |j| j + 1);
+        assert!(
+            !prod[line_start..].trim_start().starts_with("//"),
+            "调用点不得是注释"
+        );
+    }
+    assert!(
+        !prod.contains("shard::dropped_map_log_line("),
+        "宿主不得绕过 sink helper 直接渲染日志行"
     );
 }
 

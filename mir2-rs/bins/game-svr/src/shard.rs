@@ -553,6 +553,74 @@ pub fn startup_log_lines(
     lines
 }
 
+/// **P2-2 follow-up**：被 `FindMap` 门丢弃的地图名分类（逐条日志与汇总共用同一口径）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DroppedMapReason {
+    /// 注册表命中，但该图属其它片（P2-2 未路由）。
+    ForeignShard,
+    /// 注册表里没有这张图。
+    Unknown,
+}
+
+/// 分类：注册表命中但属其它片 ⇒ [`DroppedMapReason::ForeignShard`]；其余（含未命中）⇒
+/// [`DroppedMapReason::Unknown`]。
+///
+/// `id_of` 与 `owns` 分别对应注册表查名与宿主片归属（`ShardRuntime::host_owns`）。
+#[must_use]
+pub fn classify_dropped_map(
+    map: &str,
+    mut id_of: impl FnMut(&str) -> Option<usize>,
+    mut owns: impl FnMut(usize) -> bool,
+) -> DroppedMapReason {
+    match id_of(map) {
+        Some(id) if !owns(id) => DroppedMapReason::ForeignShard,
+        _ => DroppedMapReason::Unknown,
+    }
+}
+
+/// 逐条丢弃日志文本（`label` = "商人"/"固定 NPC"；`skip_action` = "不装载到宿主片"/"不放置到宿主片"）。
+///
+/// `Unknown` 分支与 P2-2 原文**逐字相同** ⇒ `MIR2_SHARDS=1` 的日志零变化；
+/// `ForeignShard` 分支明确写「属其它片（P2-2 未路由）」，不再冒充「不在注册表」。
+#[must_use]
+pub fn dropped_map_log_line(
+    label: &str,
+    name: &str,
+    map: &str,
+    reason: DroppedMapReason,
+    skip_action: &str,
+) -> String {
+    match reason {
+        DroppedMapReason::ForeignShard => {
+            format!("{label} {name} 的 MapName={map} 属其它片（P2-2 未路由）⇒ {skip_action}")
+        }
+        DroppedMapReason::Unknown => {
+            format!("{label} {name} 的 MapName={map} 不在注册表 ⇒ 按 oracle FindMap 门丢弃")
+        }
+    }
+}
+
+/// **P2-2 follow-up（可测的宿主分支）**：把逐条丢弃记录分类并渲染成日志行，交给 `out` sink。
+///
+/// 生产路径传一个写 `glog!` 的闭包；测试传 `|line| lines.push(line.to_string())` **直接抓行**。
+/// 这样测的是宿主真实分支（分类 + 文案选择），而不是工具函数的自洽；宿主调用点被换掉时
+/// `tests/shard_partition.rs` 的接线用例会红。
+///
+/// `id_of` = 注册表查名；`owned` = 宿主片归属；`skip_action` 见 [`dropped_map_log_line`]。
+pub fn log_dropped_map_items(
+    label: &str,
+    items: &[(String, String)],
+    mut id_of: impl FnMut(&str) -> Option<usize>,
+    mut owned: impl FnMut(usize) -> bool,
+    skip_action: &str,
+    out: &mut impl FnMut(&str),
+) {
+    for (name, map) in items {
+        let reason = classify_dropped_map(map, &mut id_of, &mut owned);
+        out(&dropped_map_log_line(label, name, map, reason, skip_action));
+    }
+}
+
 /// 一个地图组的成员表（`MIR2_SHARD_MAP_GROUPS` 的解析结果）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum GroupMaps {
@@ -1658,5 +1726,59 @@ mod tests {
         let layout =
             ShardLayout::partition(2, &map_names(&["A", "B"]), Some("0:A;1:*")).expect("两片划分");
         let _ = ShardRuntime::for_shard(layout, ShardId::new(2));
+    }
+    /// **follow-up 牙**：one-foreign-one-unknown —— 两条丢弃记录的**日志内容**必须分开。
+    ///
+    /// 红检：把 `classify_dropped_map` 恒返回 `Unknown`（或交换 `dropped_map_log_line` 的两支）
+    /// ⇒ 本用例红；这条钉的是 Merchant/Npcs 逐条循环用的同一对函数。
+    #[test]
+    fn dropped_map_logs_split_foreign_from_unknown() {
+        // one-foreign-one-unknown：B 在注册表且属其它片（id 1）；C 不在注册表。
+        let items = vec![
+            ("m1".to_string(), "B".to_string()),
+            ("m2".to_string(), "C".to_string()),
+        ];
+        let id_of = |n: &str| match n {
+            "B" => Some(1usize),
+            _ => None,
+        };
+        let owns = |id: usize| id == 0;
+        // **测宿主真实分支**：`log_dropped_map_items` 就是 lib.rs 调用的那个函数，
+        // sink 换成 Vec 直接抓行（不给 glog 加 sink）。
+        let mut lines = Vec::new();
+        log_dropped_map_items(
+            "商人",
+            &items,
+            id_of,
+            owns,
+            "不装载到宿主片",
+            &mut |line| lines.push(line.to_string()),
+        );
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].contains("属其它片") && !lines[0].contains("不在注册表"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("不在注册表") && !lines[1].contains("属其它片"),
+            "{}",
+            lines[1]
+        );
+        // NPC 的 skip_action 不同；Unknown 分支与 P2-2 原文逐字相同。
+        let mut npc_lines = Vec::new();
+        log_dropped_map_items(
+            "固定 NPC",
+            &items,
+            id_of,
+            owns,
+            "不放置到宿主片",
+            &mut |line| npc_lines.push(line.to_string()),
+        );
+        assert!(npc_lines[0].contains("不放置到宿主片"), "{}", npc_lines[0]);
+        assert_eq!(
+            npc_lines[1],
+            "固定 NPC m2 的 MapName=C 不在注册表 ⇒ 按 oracle FindMap 门丢弃"
+        );
     }
 }

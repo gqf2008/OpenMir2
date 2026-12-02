@@ -39714,7 +39714,7 @@ fn sim_loop(
                     if foreign > 0 {
                         glog!(
                             "WRN",
-                            "MapQuest 无 QFunction 记录（{foreign} 条记录属其它片被过滤，P2-2 未路由）⇒ 不建隐藏商人实体"
+                            "MapQuest 无 QFunction 记录（{foreign} 次地图判定命中其它片被过滤，P2-2 未路由）⇒ 不建隐藏商人实体"
                         );
                     } else {
                         glog!(
@@ -39782,7 +39782,7 @@ fn sim_loop(
         if foreign_quest_records.get() > 0 {
             glog!(
                 "WRN",
-                "MapQuest：{} 条记录属其它片（P2-2 未路由）⇒ 不装载到宿主片",
+                "MapQuest：{} 次地图判定命中其它片（P2-2 未路由）⇒ 对应行不装载到宿主片",
                 foreign_quest_records.get()
             );
         }
@@ -39831,20 +39831,23 @@ fn sim_loop(
                     enter_cfg.shop.upgrade.clear_expire_days,
                 );
                 // **follow-up**：装载闭包把「属其它片」与「注册表里没有」都返回 None；
-                // 这里按地图归属把报告拆开，别把跨片记录写成「不在注册表」。
+                // 逐条循环用 `shard::classify_dropped_map` + `dropped_map_log_line`（同一口径）。
                 // 单片时 foreign=0 ⇒ 走 else 分支，日志与 P2-2 完全相同。
                 let foreign_merchants = report
                     .dropped_unknown_map
                     .iter()
                     .filter(|(_, map)| {
-                        reg.id_of(map)
-                            .is_some_and(|id| !shard_runtime.host_owns(id))
+                        shard::classify_dropped_map(
+                            map,
+                            |n| reg.id_of(n),
+                            |id| shard_runtime.host_owns(id),
+                        ) == shard::DroppedMapReason::ForeignShard
                     })
                     .count();
                 if foreign_merchants > 0 {
                     glog!(
                         "INF",
-                        "Envir/Merchant.txt 已载入：{} 条（FindMap 门丢 {} 条，其中属其它片 {foreign_merchants} 条，挂图失败 {} 条）⇒ 世界内商人 {}，脚本表 {} 条（Market_Def 文件缺失 {} 条）",
+                        "Envir/Merchant.txt 已载入：{} 条（FindMap 门丢 {} 条（真未知）、属其它片 {foreign_merchants} 条，挂图失败 {} 条）⇒ 世界内商人 {}，脚本表 {} 条（Market_Def 文件缺失 {} 条）",
                         report.records,
                         report.dropped_unknown_map.len() - foreign_merchants,
                         failed.len(),
@@ -39868,12 +39871,17 @@ fn sim_loop(
                     // oracle 逐字面量：`"Script file not found: " + sScritpFileName`。
                     glog!("ERR", "Script file not found: {}", path.display());
                 }
-                for (name, map) in &report.dropped_unknown_map {
-                    glog!(
-                        "WRN",
-                        "商人 {name} 的 MapName={map} 不在注册表 ⇒ 按 oracle FindMap 门丢弃"
-                    );
-                }
+                // 逐条分类 + 选文案在 `shard::log_dropped_map_items`（sink = glog）；
+                // 同一函数在测试里换 Vec sink 直接抓行 ⇒ 测的是宿主真实分支。
+                let mut emit = |line: &str| glog!("WRN", "{}", line);
+                shard::log_dropped_map_items(
+                    "商人",
+                    &report.dropped_unknown_map,
+                    |n| reg.id_of(n),
+                    |id| shard_runtime.host_owns(id),
+                    "不装载到宿主片",
+                    &mut emit,
+                );
             }
             Err(e) => glog!("WRN", "加载 Envir/Merchant.txt 失败（{e}）⇒ 无商人（登记）"),
         }
@@ -39934,19 +39942,22 @@ fn sim_loop(
                 &mut displays,
             );
             // **follow-up**：`dropped_unknown_map` 里混着「属其它片」与「注册表里没有」；
-            // 按地图归属拆开，别让跨片记录走「不在注册表」的日志。单片时 foreign=0 ⇒ 原文不变。
+            // 汇总与逐条日志共用 `shard::classify_dropped_map`。单片时 foreign=0 ⇒ 原文不变。
             let foreign_npcs = report
                 .dropped_unknown_map
                 .iter()
                 .filter(|(_, map)| {
-                    reg.id_of(map)
-                        .is_some_and(|id| !shard_runtime.host_owns(id))
+                    shard::classify_dropped_map(
+                        map,
+                        |n| reg.id_of(n),
+                        |id| shard_runtime.host_owns(id),
+                    ) == shard::DroppedMapReason::ForeignShard
                 })
                 .count();
             if foreign_npcs > 0 {
                 glog!(
                     "INF",
-                    "Envir/Npcs.txt 装载完成：{} 条配置（FindMap 门丢 {}，其中属其它片 {foreign_npcs}，挂图失败 {}）⇒ 世界内固定 NPC {}，Npc_def 脚本 {} 条（解析异常 {}，文件缺失 {}）",
+                    "Envir/Npcs.txt 装载完成：{} 条配置（FindMap 门丢 {}（真未知）、属其它片 {foreign_npcs}，挂图失败 {}）⇒ 世界内固定 NPC {}，Npc_def 脚本 {} 条（解析异常 {}，文件缺失 {}）",
                     report.lines,
                     report.dropped_unknown_map.len() - foreign_npcs,
                     report.dropped_add_to_map.len(),
@@ -39968,22 +39979,16 @@ fn sim_loop(
                     report.script_missing.len()
                 );
             }
-            for (name, map) in &report.dropped_unknown_map {
-                if reg
-                    .id_of(map)
-                    .is_some_and(|id| !shard_runtime.host_owns(id))
-                {
-                    glog!(
-                        "WRN",
-                        "固定 NPC {name} 的 MapName={map} 属其它片（P2-2 未路由）⇒ 不放置到宿主片"
-                    );
-                } else {
-                    glog!(
-                        "WRN",
-                        "固定 NPC {name} 的 MapName={map} 不在注册表 ⇒ 按 oracle FindMap 门丢弃"
-                    );
-                }
-            }
+            // 逐条分类 + 选文案在 `shard::log_dropped_map_items`（与 Merchant 同一宿主分支）。
+            let mut emit = |line: &str| glog!("WRN", "{}", line);
+            shard::log_dropped_map_items(
+                "固定 NPC",
+                &report.dropped_unknown_map,
+                |n| reg.id_of(n),
+                |id| shard_runtime.host_owns(id),
+                "不放置到宿主片",
+                &mut emit,
+            );
             for name in &report.dropped_add_to_map {
                 glog!("WRN", "固定 NPC {name} 挂图失败 ⇒ 按 oracle RemoveAt 移除");
             }
@@ -40151,7 +40156,7 @@ fn sim_loop(
         if foreign_quest_npcs.get() > 0 {
             glog!(
                 "WRN",
-                "MapQuest：{} 条记录属其它片（P2-2 未路由）⇒ 不装载到 NPC 脚本宿主",
+                "MapQuest：{} 次地图判定命中其它片（P2-2 未路由）⇒ 对应行不装载到 NPC 脚本宿主",
                 foreign_quest_npcs.get()
             );
         }
