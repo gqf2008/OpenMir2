@@ -152,6 +152,53 @@ pub const DEFAULT_CANOT_DROP_IN_SAFE_ZONE_MSG: &str = "安全区不允许扔东�
 /// ——`!IsCanDrop || Envir.Flag.NoThrowItem` 守卫。
 pub const DEFAULT_CANOT_DROP_ITEM_MSG: &str = "当前无法进行此操作!!!";
 
+/// 头顶名字五模板（`RankLevelName` / `ManDearName` / `WoManDearName` / `MasterName` /
+/// `NoMasterName`）的**占位符语义**——部署开关 `MIR2_NAME_TEMPLATE_FORMAT`（白名单 D-*）。
+///
+/// - 现状（未设 / 空串 / 其它值）= [`NameTemplateFormat::DotNet`]：复刻 C# oracle 的
+///   `.NET string.Format` 语义——`%s` **不是**占位符，原样输出（玩家头顶名字显示成字面量
+///   `%s` 的成因）。**默认行为逐字节不变**，既有对拍/金标准预期零改动。
+/// - `delphi` = [`NameTemplateFormat::Delphi`]：原版服务端（Delphi `TPlayObject.GetShowName`
+///   的五处 `format(模板, [名字])`，`SysUtils.Format`）语义——`%s` 是占位符 ⇒ 显示真名。
+///
+/// 取值判定：**恰等于** `delphi`（大小写敏感；`DELPHI`/带空白 ⇒ 现状）。
+/// 生产启动路径用 `std::env::var(ENV_KEY)` 读**一次**、经 [`NameTemplateFormat::from_env_value`]
+/// 写入 [`StringConf`]；消费面（`enter::show_name`）是纯函数——模式随 `cfg` 入参传入，
+/// **不读进程环境**（测试直接构造枚举，不依赖环境变量）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NameTemplateFormat {
+    /// 现状：`.NET string.Format` 语义（C# oracle 1:1，`%s` 不是占位符）。
+    #[default]
+    DotNet,
+    /// `delphi`：Delphi `Format` 语义（`%s` 是占位符 ⇒ 原版真名）。
+    Delphi,
+}
+
+impl NameTemplateFormat {
+    /// 部署开关的环境变量名。
+    pub const ENV_KEY: &'static str = "MIR2_NAME_TEMPLATE_FORMAT";
+
+    /// 环境变量取值 ⇒ 模式（纯函数）：未设 / 空串 / 其它值 = 现状（[`Self::DotNet`]）；
+    /// **恰等于** `delphi` ⇒ [`Self::Delphi`]（大小写敏感、不 trim）。
+    #[must_use]
+    pub fn from_env_value(value: Option<&str>) -> Self {
+        if value == Some("delphi") {
+            Self::Delphi
+        } else {
+            Self::DotNet
+        }
+    }
+
+    /// 日志/文档用标签（与开关取值同名）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DotNet => "dotnet",
+            Self::Delphi => "delphi",
+        }
+    }
+}
+
 /// `[String]` 段里帧 42 用到的键（键名照 `StringConf.cs`，**不发明**）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StringConf {
@@ -224,6 +271,10 @@ pub struct StringConf {
     you_need_level_msg: Option<String>,
     this_map_disable_send_cycy_msg: Option<String>,
     you_can_send_cycy_later_msg: Option<String>,
+    /// 头顶名字五模板的占位符语义（部署开关 `MIR2_NAME_TEMPLATE_FORMAT`，白名单 D-*）。
+    /// **不是 `String.conf` 的键**：进程启动时读一次环境变量写入（见
+    /// [`NameTemplateFormat`]）；`parse`/`defaults` 恒为现状 `DotNet` ⇒ 默认行为逐字节不变。
+    name_template_format: NameTemplateFormat,
 }
 
 impl StringConf {
@@ -231,6 +282,25 @@ impl StringConf {
     #[must_use]
     pub fn defaults() -> Self {
         Self::default()
+    }
+
+    /// 头顶名字五模板的占位符语义（白名单 D-* 部署开关；`parse`/`defaults` 恒为现状 `DotNet`）。
+    #[must_use]
+    pub fn name_template_format(&self) -> NameTemplateFormat {
+        self.name_template_format
+    }
+
+    /// 写入头顶名字模板的占位符语义。**只在进程启动路径调用一次**
+    /// （`NameTemplateFormat::from_env()` 的结果；测试直接构造）。
+    pub fn set_name_template_format(&mut self, format: NameTemplateFormat) {
+        self.name_template_format = format;
+    }
+
+    /// [`Self::set_name_template_format`] 的链式版（测试/启动路径用）。
+    #[must_use]
+    pub fn with_name_template_format(mut self, format: NameTemplateFormat) -> Self {
+        self.name_template_format = format;
+        self
     }
 
     /// `[String] HumanShowName`。

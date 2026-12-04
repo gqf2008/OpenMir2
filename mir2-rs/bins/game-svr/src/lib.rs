@@ -3748,7 +3748,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
     // `String.conf`（帧 42 `SM_USERNAME` 的展示名模板；`openmir2-m2-enter-world-frames`）：
     // oracle `SystemShare.StringConf`（`SystemShare.cs:187`，与 `Server.conf` 同目录名 `string.conf`）。
     // 缺文件按 oracle `ConfigFile.Load` 的「建空文件 + 沿源码默认值」处理（不当错误）。
-    let string_conf = match strings::load(&base.join("string.conf")) {
+    let mut string_conf = match strings::load(&base.join("string.conf")) {
         Ok(c) => c,
         Err(e) => {
             glog!(
@@ -3758,6 +3758,27 @@ async fn run_inner(args: &[String]) -> Result<()> {
             strings::StringConf::defaults()
         }
     };
+    // **白名单 D-*（头顶名字模板占位符语义）**：部署开关 `MIR2_NAME_TEMPLATE_FORMAT`——进程
+    // 启动时读**一次**并写入配置（`show_name` 是纯函数，模式随 `cfg` 入参，不读环境）。
+    // 未设 / 空串 / 其它值 = 现状（`.NET string.Format` 语义：`%s` 不是占位符——C# oracle 的
+    // 缺陷复刻，默认行为逐字节不变）；`delphi` = 原版服务端语义（`%s` 是占位符 ⇒ 显示真名）。
+    // 环境变量取值**恰等于** `delphi` 才启用（大小写敏感、不 trim）——拼错的取值在这里可见。
+    let name_template_raw = std::env::var(strings::NameTemplateFormat::ENV_KEY);
+    let name_template_format =
+        strings::NameTemplateFormat::from_env_value(name_template_raw.as_deref().ok());
+    string_conf.set_name_template_format(name_template_format);
+    let name_template_shown = match name_template_raw.as_deref() {
+        Ok(v) => v.to_string(),
+        Err(std::env::VarError::NotPresent) => "<未设>".to_string(),
+        Err(std::env::VarError::NotUnicode(_)) => "<非 Unicode>".to_string(),
+    };
+    glog!(
+        "INF",
+        "头顶名字模板占位符语义：{}（{}={}）",
+        name_template_format.as_str(),
+        strings::NameTemplateFormat::ENV_KEY,
+        name_template_shown
+    );
     // 拷出（`bool`）供 `move` 闭包使用；`cfg` 在 spawn 之后还要用（IDS/DB 端点）。
     let show_rank_level_name = cfg.show_rank_level_name;
     // 公告文本（658 `SM_SENDNOTICE` 的配置层输入）：`<base>/<NoticeDir>/Notice.txt`。

@@ -41,7 +41,7 @@
 use mir2_envir::{GameSvrConf, MapInfoFlag, NakedAbility as ConfNakedAbility};
 
 use crate::record::{Ability, MagicRcd, NakedAbility, ServerUserItem};
-use crate::strings::StringConf;
+use crate::strings::{NameTemplateFormat, StringConf};
 use game_svr::ability::{self, ItemCatalog, ItemInstance, RecalcInputs};
 use game_svr::feature::{feature_ex, human_feature, make_long, make_word};
 use game_svr::smframe::EnterWorldInputs;
@@ -268,7 +268,9 @@ pub fn game_time_now() -> u8 {
 /// `FormatException`（`GetShowName` 的整个 `try` 被 catch ⇒ 返回空串）。
 ///
 /// 现网 `String.conf` 的 `RankLevelName=%s\` 等值**不含花括号** ⇒ `string.Format` 原样返回
-/// （`%s` 不是占位符），本函数按同一结果返回。
+/// （`%s` 不是占位符），本函数按同一结果返回——**这是默认模式**（`MIR2_NAME_TEMPLATE_FORMAT`
+/// 未设/非 `delphi`，白名单 D-*：默认行为逐字节不变）。原版服务端（Delphi）里 `%s` 是占位符
+/// ⇒ 显示真名；`delphi` 模式改走 [`delphi_format_1`]。
 fn dotnet_format_1(fmt: &str, arg: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = fmt.chars().peekable();
@@ -307,14 +309,172 @@ fn dotnet_format_1(fmt: &str, arg: &str) -> Option<String> {
     Some(out)
 }
 
+/// Delphi `SysUtils.Format(模板, [单个字符串实参])` 的 1:1（白名单 D-*：`delphi` 模式——原版
+/// 服务端 `TPlayObject.GetShowName` 五处 `format(模板, [名字])` 的语义，
+/// `EM2Engine/ObjBase.pas` 的 `GetShowName`；`ObjBase.pas` 的 `uses` 含 `SysUtils`、无本地重载）。
+///
+/// 说明符语法（`SysUtils.FormatBuf`）：`% [index ':'] ['-'] [width] ['.' prec] conv`。
+///
+/// - `%%` ⇒ 字面 `%`；
+/// - `%s`（可带 `-` / 宽度 / 精度）⇒ 实参：精度 `N` ⇒ 截到前 N 个字符（`%.0s` ⇒ 空串）；
+///   宽度 `W` ⇒ 不足 W 时补空格到 W 宽（默认右对齐＝左侧补；`-` ⇒ 右侧补）；
+/// - 实参**只有一个**：第一个需要实参的说明符消费后，再出现任何需要实参的说明符 ⇒ 实参越界
+///   （`EConvertError`）；索引形式 `%0:s` 合法，`%1:s` 及以上 ⇒ 越界；
+/// - 其它转换符（`d` / `u` / `x` / `X` / `e` / `E` / `f` / `g` / `G` / `n` / `m` / `p`，含大写
+///   `S`——Delphi 的转换符判定大小写敏感）配字符串实参 ⇒ 类型错（`EConvertError`）；
+///   `%*s`（宽度取自实参）在 Delphi 侧读变体的整数槽属**未定义行为**，不做垃圾复刻，按异常
+///   分支同效；宽度/精度数字 > 9999 ⇒ `EConvertError`（`FormatBuf` 同判）；
+/// - 串尾孤立 `%` / 说明符在串尾截断 ⇒ `EConvertError`；
+/// - `{` `}` 在 Delphi `Format` 里**不是**占位符，原样输出。
+///
+/// 所有 `EConvertError` 情形返回 `None`——与 `GetShowName` 的 `except` 分支同效（显示名空串）。
+///
+/// **登记不改的边界**：原版是 AnsiString（GBK 字节），精度截断/宽度补白按**字节**计；本函数
+/// 按 Unicode 字符计——只在「带显式精度/宽度 **且** 名字含多字节字符」时分叉（原版会把一个
+/// 汉字截成半个字节，属垃圾输出，不复刻；现网五模板无宽度/精度 ⇒ 不可达）。
+fn delphi_format_1(fmt: &str, arg: &str) -> Option<String> {
+    /// Delphi `FormatBuf`：说明符里的数字 > 9999 ⇒ `ConversionError`。
+    const MAX_SPEC_NUM: usize = 9999;
+    let src: Vec<char> = fmt.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    // 唯一的实参是否已被消费（Delphi 的自动索引在消费后 +1 ⇒ 再要实参即越界）。
+    let mut arg_used = false;
+    while i < src.len() {
+        let c = src[i];
+        i += 1;
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        // 串尾孤立 `%` ⇒ `EConvertError`。
+        let mut spec = *src.get(i)?;
+        i += 1;
+        if spec == '%' {
+            out.push('%');
+            continue;
+        }
+        // `%*s`：宽度取自实参——Delphi 侧未定义行为 ⇒ 按异常分支同效。
+        if spec == '*' {
+            return None;
+        }
+        let mut index: Option<usize> = None;
+        let mut left_align = false;
+        let mut width = 0usize;
+        let mut prec: Option<usize> = None;
+        // ① 首段数字：后跟 `:` ⇒ 实参索引；否则 ⇒ 宽度。
+        if spec.is_ascii_digit() {
+            let mut num = 0usize;
+            while spec.is_ascii_digit() {
+                num = num
+                    .checked_mul(10)?
+                    .checked_add(usize::from(spec as u8 - b'0'))?;
+                if num > MAX_SPEC_NUM {
+                    return None;
+                }
+                spec = *src.get(i)?;
+                i += 1;
+            }
+            if spec == ':' {
+                index = Some(num);
+                spec = *src.get(i)?;
+                i += 1;
+            } else {
+                width = num;
+            }
+        }
+        // ② 左对齐标志。
+        if spec == '-' {
+            left_align = true;
+            spec = *src.get(i)?;
+            i += 1;
+        }
+        // ③ 第二段宽度（`%5-3s` 形态：后者覆盖前者，`FormatBuf` 同）。
+        if spec.is_ascii_digit() {
+            let mut num = 0usize;
+            while spec.is_ascii_digit() {
+                num = num
+                    .checked_mul(10)?
+                    .checked_add(usize::from(spec as u8 - b'0'))?;
+                if num > MAX_SPEC_NUM {
+                    return None;
+                }
+                spec = *src.get(i)?;
+                i += 1;
+            }
+            width = num;
+        }
+        // ④ 精度：`.` 后无数字 ⇒ 精度 0（`FormatBuf` 的 `Prec := 0`）。
+        if spec == '.' {
+            prec = Some(0);
+            if let Some(&d) = src.get(i) {
+                if d.is_ascii_digit() {
+                    let mut num = 0usize;
+                    while let Some(&d) = src.get(i) {
+                        if !d.is_ascii_digit() {
+                            break;
+                        }
+                        num = num
+                            .checked_mul(10)?
+                            .checked_add(usize::from(d as u8 - b'0'))?;
+                        if num > MAX_SPEC_NUM {
+                            return None;
+                        }
+                        i += 1;
+                    }
+                    prec = Some(num);
+                }
+            }
+            spec = *src.get(i)?;
+            i += 1;
+        }
+        // ⑤ 转换符：只有 `s` 配字符串实参合法；其余 ⇒ 类型错。
+        if spec != 's' {
+            return None;
+        }
+        // 实参越界：索引形式给的不是 0，或唯一的实参已被消费。
+        if index.unwrap_or(0) != 0 || arg_used {
+            return None;
+        }
+        arg_used = true;
+        let mut s: String = match prec {
+            Some(p) => arg.chars().take(p).collect(),
+            None => arg.to_string(),
+        };
+        let len = s.chars().count();
+        if len < width {
+            let pad = " ".repeat(width - len);
+            if left_align {
+                s.push_str(&pad);
+            } else {
+                s = pad + &s;
+            }
+        }
+        out.push_str(&s);
+    }
+    Some(out)
+}
+
 /// `PlayObject.GetShowName()`（`PlayObject.cs:3300-3388`）的 1:1。
 ///
 /// 本骨架无行会系统 ⇒ `MyGuild == null` ⇒ `sGuildName` 恒空（`ShowGuildName` 分支不可达，登记）。
 /// `Format` 抛错时 oracle 的 `catch` 让 `result` 保持空串 ⇒ 这里同样返回空串。
+///
+/// **五模板的占位符语义随 `cfg` 入参**（白名单 D-*，部署开关 `MIR2_NAME_TEMPLATE_FORMAT`）：
+/// [`NameTemplateFormat::DotNet`]（默认）= 上面三处 `Format` 走 [`dotnet_format_1`]
+/// （`%s` 不是占位符 ⇒ 玩家头顶名字是字面量 `%s`——C# oracle 的缺陷复刻，默认行为逐字节不变）；
+/// [`NameTemplateFormat::Delphi`] = 走 [`delphi_format_1`]（原版服务端语义 ⇒ `%s` 替换为真名）。
+/// 五模板（`RankLevelName` / `ManDearName` / `WoManDearName` / `MasterName` / `NoMasterName`）
+/// **同一规则**；`HumanShowName` 的 `%chrname` 等拼装是 `Replace` 不是 `Format`，两种模式不变。
+/// 本函数保持纯函数——不读进程环境。
 #[must_use]
 pub fn show_name(cfg: &StringConf, input: &ShowNameInputs<'_>) -> String {
+    let format_1: fn(&str, &str) -> Option<String> = match cfg.name_template_format() {
+        NameTemplateFormat::DotNet => dotnet_format_1,
+        NameTemplateFormat::Delphi => delphi_format_1,
+    };
     let s_chr_name = if input.show_rank_level_name {
-        match dotnet_format_1(cfg.rank_level_name(), input.chr_name) {
+        match format_1(cfg.rank_level_name(), input.chr_name) {
             Some(s) => s,
             None => return String::new(),
         }
@@ -337,7 +497,7 @@ pub fn show_name(cfg: &StringConf, input: &ShowNameInputs<'_>) -> String {
         } else {
             cfg.wo_man_dear_name()
         };
-        match dotnet_format_1(tpl, input.dear_name) {
+        match format_1(tpl, input.dear_name) {
             Some(s) => s,
             None => return String::new(),
         }
@@ -350,7 +510,7 @@ pub fn show_name(cfg: &StringConf, input: &ShowNameInputs<'_>) -> String {
         } else {
             cfg.no_master_name()
         };
-        match dotnet_format_1(tpl, input.master_name) {
+        match format_1(tpl, input.master_name) {
             Some(s) => s,
             None => return String::new(),
         }
@@ -1485,6 +1645,381 @@ mod tests {
             game_svr::smframe::client_frame(&body),
             hex("2348615861705e685d5364685f6464686b5d736c7778783c21"),
             "金标准 #7 的 `42 SM_USERNAME`（seq 21）逐字节"
+        );
+    }
+
+    /// 白名单 D-* 部署开关的取值映射（纯函数面，不碰进程环境）：未设 / 空串 / 其它值 = 现状；
+    /// **恰等于** `delphi` 才启用（大小写敏感、不 trim）。
+    #[test]
+    fn name_template_format_switch_value_mapping() {
+        use NameTemplateFormat::{Delphi, DotNet};
+        assert_eq!(NameTemplateFormat::from_env_value(None), DotNet, "未设");
+        assert_eq!(NameTemplateFormat::from_env_value(Some("")), DotNet, "空串");
+        assert_eq!(
+            NameTemplateFormat::from_env_value(Some("delphi")),
+            Delphi,
+            "恰等于 delphi ⇒ 启用"
+        );
+        for other in [
+            "DELPHI",
+            "Delphi",
+            " delphi",
+            "delphi ",
+            "delphi\u{0}",
+            "dotnet",
+            "1",
+            "true",
+        ] {
+            assert_eq!(
+                NameTemplateFormat::from_env_value(Some(other)),
+                DotNet,
+                "其它值 {other:?} ⇒ 现状"
+            );
+        }
+        // 默认即现状：`parse` / `defaults` 不带模式 ⇒ .NET 语义（默认行为逐字节不变的前提）。
+        assert_eq!(NameTemplateFormat::default(), DotNet);
+        assert_eq!(
+            crate::strings::parse(b"[String]\nRankLevelName=%s\\\n").name_template_format(),
+            DotNet,
+            "parse 缺省 = 现状"
+        );
+        assert_eq!(
+            crate::strings::StringConf::defaults().name_template_format(),
+            DotNet,
+            "defaults 缺省 = 现状"
+        );
+    }
+
+    /// 现网五模板（`String.conf:228-233` 的原文）+ 给定 `HumanShowName`，按 `format` 选占位符语义。
+    fn deployed_name_templates(format: NameTemplateFormat, human_show_name: &str) -> StringConf {
+        name_templates(
+            format,
+            &[
+                ("RankLevelName", r"%s\"),
+                ("ManDearName", "[%s 的丈夫]"),
+                ("WoManDearName", "[%s 的妻子]"),
+                ("MasterName", "%s的师父"),
+                ("NoMasterName", "%s的徒弟"),
+            ],
+            human_show_name,
+        )
+    }
+
+    /// 用给定五模板（`HumanShowName=%chrname`，结果即被测模板的格式化输出）建配置。
+    fn name_templates(
+        format: NameTemplateFormat,
+        templates: &[(&str, &str)],
+        human_show_name: &str,
+    ) -> StringConf {
+        let mut text = String::from("[String]\n");
+        for (key, value) in templates {
+            text.push_str(key);
+            text.push('=');
+            text.push_str(value);
+            text.push('\n');
+        }
+        text.push_str("HumanShowName=");
+        text.push_str(human_show_name);
+        text.push('\n');
+        crate::strings::parse(&gbk(&text)).with_name_template_format(format)
+    }
+
+    /// 无亲爱的 / 无师徒的 `"bot"`（`ShowRankLevelName=1`）。
+    fn bot_show_name_inputs() -> ShowNameInputs<'static> {
+        ShowNameInputs {
+            chr_name: "bot",
+            re_level: 0,
+            job: 0,
+            sex: 0,
+            dear_name: "",
+            master_name: "",
+            is_master: false,
+            show_rank_level_name: true,
+        }
+    }
+
+    /// **T2 + T3（白名单 D-*）**：现网五模板 + `ShowRankLevelName=1` 下，`delphi` 模式的
+    /// `show_name` == 按 **Delphi 语义手写**的期望串（`format(模板, [名字])`：首个 `%s` 替换为
+    /// 名字——`ObjBase.pas` 的 `GetShowName`）；**同一用例断言两种模式**——默认模式仍是字面量
+    /// `%s`（开关就是被判定的维度）。期望串是字面量，**不取自被测函数的输出**。
+    ///
+    /// 红检：把 `show_name` 里的模式分派写死成 `dotnet_format_1` ⇒ `delphi` 各断言必红；
+    /// 写死成 `delphi_format_1` ⇒ 默认模式各断言必红。
+    #[test]
+    fn show_name_delphi_mode_matches_original_server_semantics() {
+        const DEPLOYED_HUMAN: &str = r"%chrname\%guildname\%dearname";
+        const WITH_MASTER_HUMAN: &str = "%chrname|%dearname|%mastername";
+        let delphi = deployed_name_templates(NameTemplateFormat::Delphi, DEPLOYED_HUMAN);
+        let dotnet = deployed_name_templates(NameTemplateFormat::DotNet, DEPLOYED_HUMAN);
+        let bot = bot_show_name_inputs();
+
+        // ① `RankLevelName=%s\`：`format('%s\', ['bot'])` = `bot\`，拼 `HumanShowName` ⇒ `bot\` + `\`。
+        assert_eq!(show_name(&delphi, &bot), r"bot\\\", "delphi：头顶显示真名");
+        assert_eq!(
+            show_name(&dotnet, &bot),
+            r"%s\\\",
+            "默认：字面量 %s（T1 同值）"
+        );
+
+        // ② `ManDearName=[%s 的丈夫]`（`sex=0`）：`format('[%s 的丈夫]', ['娘子'])` = `[娘子 的丈夫]`。
+        let husband = ShowNameInputs {
+            dear_name: "娘子",
+            ..bot
+        };
+        assert_eq!(show_name(&delphi, &husband), r"bot\\\[娘子 的丈夫]");
+        assert_eq!(show_name(&dotnet, &husband), r"%s\\\[%s 的丈夫]");
+
+        // ③ `WoManDearName=[%s 的妻子]`（`sex=1`）：`format('[%s 的妻子]', ['夫君'])` = `[夫君 的妻子]`。
+        let wife = ShowNameInputs {
+            sex: 1,
+            dear_name: "夫君",
+            ..bot
+        };
+        assert_eq!(show_name(&delphi, &wife), r"bot\\\[夫君 的妻子]");
+        assert_eq!(show_name(&dotnet, &wife), r"%s\\\[%s 的妻子]");
+
+        // ④/⑤ 师徒两模板（`HumanShowName` 带 `%mastername` 才进结果）。
+        let delphi_m = deployed_name_templates(NameTemplateFormat::Delphi, WITH_MASTER_HUMAN);
+        let dotnet_m = deployed_name_templates(NameTemplateFormat::DotNet, WITH_MASTER_HUMAN);
+        // `NoMasterName=%s的徒弟`（`is_master=false`）：`format('%s的徒弟', ['师父甲'])` = `师父甲的徒弟`；
+        // `HumanShowName=%chrname|%dearname|%mastername` 三段两条竖线，亲爱的为空 ⇒ 中间是空段。
+        let apprentice = ShowNameInputs {
+            master_name: "师父甲",
+            is_master: false,
+            ..bot
+        };
+        assert_eq!(show_name(&delphi_m, &apprentice), r"bot\||师父甲的徒弟");
+        assert_eq!(show_name(&dotnet_m, &apprentice), r"%s\||%s的徒弟");
+        // `MasterName=%s的师父`（`is_master=true`）：`format('%s的师父', ['徒弟乙'])` = `徒弟乙的师父`。
+        let master = ShowNameInputs {
+            master_name: "徒弟乙",
+            is_master: true,
+            ..bot
+        };
+        assert_eq!(show_name(&delphi_m, &master), r"bot\||徒弟乙的师父");
+        assert_eq!(show_name(&dotnet_m, &master), r"%s\||%s的师父");
+    }
+
+    /// **T2 帧面**：`delphi` 模式下帧 42 `SM_USERNAME` 的线缆体与玩家 `SM_TURN` 的名尾随真名变化。
+    /// 期望帧由**独立写出的名字字面量**（`bot\`）直接喂给帧构造器得到，不经过 `show_name`；
+    /// 同一用例对照默认模式（名尾是字面量 `%s\` 的编码）。
+    #[test]
+    fn delphi_mode_name_flows_into_sm_username_and_turn_name_tail() {
+        const DEPLOYED_HUMAN: &str = r"%chrname\%guildname\%dearname";
+        let sn = bot_show_name_inputs();
+        let delphi_name = show_name(
+            &deployed_name_templates(NameTemplateFormat::Delphi, DEPLOYED_HUMAN),
+            &sn,
+        );
+        let dotnet_name = show_name(
+            &deployed_name_templates(NameTemplateFormat::DotNet, DEPLOYED_HUMAN),
+            &sn,
+        );
+        // 独立写出的期望名（Delphi 语义手推：`format('%s\', ['bot'])` 拼上 `HumanShowName` 的 `\`）。
+        let want_delphi = gbk(r"bot\\\");
+        let want_dotnet = gbk(r"%s\\\");
+        assert_eq!(gbk(&delphi_name), want_delphi);
+        assert_eq!(gbk(&dotnet_name), want_dotnet);
+
+        // 帧 42：线缆体 = `sm_username(ActorId, PLAY_NAME_COLOR, GBK(展示名))`。
+        assert_eq!(
+            game_svr::smframe::sm_username(0x7C30_3998, PLAY_NAME_COLOR, &gbk(&delphi_name)),
+            game_svr::smframe::sm_username(0x7C30_3998, PLAY_NAME_COLOR, &want_delphi),
+            "帧 42 线缆体 = 真名的 GBK 字节"
+        );
+
+        // 玩家 `SM_TURN` 名尾：展示表的 `show_name` 与登录同源，`turn_pair` 拼 `ShowName/Color`。
+        let display =
+            |name: &[u8]| crate::downlink::ActorDisplay::new(4, 0, 230, 0, 0, 255, name.to_vec());
+        let want_turn = |name: &[u8]| {
+            let mut tail = name.to_vec();
+            tail.push(b'/');
+            tail.extend_from_slice(b"255");
+            game_svr::smframe::sm_turn(
+                1001,
+                330,
+                331,
+                4,
+                0,
+                &crate::downlink::char_desc(230, 0),
+                &tail,
+            )
+        };
+        let delphi_turn =
+            &crate::downlink::turn_pair(1001, 330, 331, &display(&gbk(&delphi_name)))[0];
+        let dotnet_turn =
+            &crate::downlink::turn_pair(1001, 330, 331, &display(&gbk(&dotnet_name)))[0];
+        assert_eq!(delphi_turn, &want_turn(&want_delphi), "SM_TURN 名尾 = 真名");
+        assert_eq!(
+            dotnet_turn,
+            &want_turn(&want_dotnet),
+            "默认模式名尾 = 字面量 %s\\"
+        );
+        assert_ne!(delphi_turn, dotnet_turn, "两种模式的线缆字节必须不同");
+    }
+
+    /// **T4**：`delphi` 模式下的异常模板 ⇒ 显示名**空串**（原版 `GetShowName` 的 `except` 分支
+    /// 同效）。**五模板同一规则**：每个异常模板逐个放到五个位置（转生等级名 / 丈夫 / 妻子 /
+    /// 师父 / 徒弟），其余模板正常、对应分支激活，结果恒为空串。
+    #[test]
+    fn show_name_delphi_mode_abnormal_templates_yield_empty_name() {
+        const ABNORMAL: [&str; 21] = [
+            // 整数/浮点/指针转换符配字符串实参 ⇒ 类型错。
+            "%d", "%u", "%x", "%X", "%e", "%f", "%g", "%n", "%m", "%p",
+            // 转换符大小写敏感：大写不是合法转换符。
+            "%S", "%D",
+            // 宽度取自实参（Delphi 侧读变体整数槽=未定义行为 ⇒ 不复刻，按异常分支）。
+            "%*s", // 实参索引越界（只有一个实参）。
+            "%1:s", "%2:s", // 第二个需要实参的说明符 ⇒ 实参越界。
+            "%s%s", "%s %s", "%s%d", // 说明符残缺 / 数字越界。
+            "%", "%-", "%5",
+        ];
+        const NORMAL: [(&str, &str); 5] = [
+            ("RankLevelName", r"%s\"),
+            ("ManDearName", "[%s 的丈夫]"),
+            ("WoManDearName", "[%s 的妻子]"),
+            ("MasterName", "%s的师父"),
+            ("NoMasterName", "%s的徒弟"),
+        ];
+        // 五个位置各自的激活输入：(模板下标, 输入)。
+        let bot = bot_show_name_inputs();
+        let activations: [(usize, ShowNameInputs<'_>); 5] = [
+            (0, bot),
+            (
+                1,
+                ShowNameInputs {
+                    dear_name: "娘子",
+                    ..bot
+                },
+            ),
+            (
+                2,
+                ShowNameInputs {
+                    sex: 1,
+                    dear_name: "夫君",
+                    ..bot
+                },
+            ),
+            (
+                3,
+                ShowNameInputs {
+                    master_name: "徒弟乙",
+                    is_master: true,
+                    ..bot
+                },
+            ),
+            (
+                4,
+                ShowNameInputs {
+                    master_name: "师父甲",
+                    ..bot
+                },
+            ),
+        ];
+        for (slot, inputs) in activations {
+            for bad in ABNORMAL {
+                let mut templates = NORMAL;
+                templates[slot].1 = bad;
+                let cfg = name_templates(
+                    NameTemplateFormat::Delphi,
+                    &templates,
+                    "%chrname|%dearname|%mastername",
+                );
+                assert_eq!(
+                    show_name(&cfg, &inputs),
+                    "",
+                    "异常模板 {bad:?} 放在 {} ⇒ 显示名空串",
+                    NORMAL[slot].0
+                );
+            }
+        }
+        // 数字 > 9999（`FormatBuf` 的 `ConversionError`）与「%.」后无转换符同理。
+        for bad in ["%10000s", "%.10000s", "%.", "%10000:s"] {
+            let cfg = name_templates(
+                NameTemplateFormat::Delphi,
+                &[("RankLevelName", bad)],
+                "%chrname",
+            );
+            assert_eq!(show_name(&cfg, &bot), "", "异常模板 {bad:?} ⇒ 显示名空串");
+        }
+    }
+
+    /// Delphi `Format` 对单个字符串实参的**合法**边界（白名单 D-* 的边界语义）：`%%` 是字面 `%`；
+    /// `{` `}` 不是占位符；宽度/精度/左对齐/索引 0 生效；没有说明符的模板原样返回。同一批模板
+    /// 对照默认模式（`.NET string.Format` 语义），钉住「两种语义的差」。
+    #[test]
+    fn delphi_mode_format_boundaries_and_dotnet_contrast() {
+        let bot = bot_show_name_inputs();
+        // (模板, delphi 期望, dotnet 期望)——期望按各自语义手写：
+        // delphi = `Format(模板, ['bot'])`；dotnet = `string.Format(模板, "bot")`（`%` 无特殊含义）。
+        let cases: [(&str, &str, &str); 11] = [
+            // `%%` ⇒ 字面 `%`；.NET 语义下 `%` 无特殊含义 ⇒ 模板原样。
+            ("%%%s", "%bot", "%%%s"),
+            ("%%%s%%", "%bot%", "%%%s%%"),
+            // 花括号：Delphi 原样；.NET `{0}` 替换、`{{` 转义成 `{`，其后 `%s` 仍是字面量。
+            ("{0}%s", "{0}bot", "bot%s"),
+            ("{%s", "{bot", ""),
+            ("%s}", "bot}", ""),
+            ("{{%s", "{{bot", "{%s"),
+            // 宽度：默认右对齐（左侧补空格），`-` 左对齐。
+            ("<%6s>", "<   bot>", "<%6s>"),
+            ("[%-6s]", "[bot   ]", "[%-6s]"),
+            // 精度：截到前 N 个字符；`%.0s` ⇒ 空串；`%.` 后无数字 ⇒ 精度 0。
+            ("[%.2s]", "[bo]", "[%.2s]"),
+            ("(%5.2s)", "(   bo)", "(%5.2s)"),
+            ("x%.0s", "x", "x%.0s"),
+        ];
+        for (tpl, want_delphi, want_dotnet) in cases {
+            let d = name_templates(
+                NameTemplateFormat::Delphi,
+                &[("RankLevelName", tpl)],
+                "%chrname",
+            );
+            let n = name_templates(
+                NameTemplateFormat::DotNet,
+                &[("RankLevelName", tpl)],
+                "%chrname",
+            );
+            assert_eq!(show_name(&d, &bot), want_delphi, "delphi 模板 {tpl:?}");
+            assert_eq!(show_name(&n, &bot), want_dotnet, "默认模式模板 {tpl:?}");
+        }
+        // 索引 0 合法；索引 0 消费后不能再要实参。
+        let zero = name_templates(
+            NameTemplateFormat::Delphi,
+            &[("RankLevelName", "%0:s!")],
+            "%chrname",
+        );
+        assert_eq!(show_name(&zero, &bot), "bot!");
+        // 没有说明符的模板原样返回（实参未被消费不报错）。
+        let plain = name_templates(
+            NameTemplateFormat::Delphi,
+            &[("RankLevelName", "plain")],
+            "%chrname",
+        );
+        assert_eq!(show_name(&plain, &bot), "plain");
+        // `ShowRankLevelName=false` 的两条非 Format 支（转生名 `%chrname` 替换 / 直接用 `ChrName`）
+        // 两种模式同值——本卡只改五模板的占位符语义。
+        let d = deployed_name_templates(NameTemplateFormat::Delphi, "%chrname");
+        let n = deployed_name_templates(NameTemplateFormat::DotNet, "%chrname");
+        let no_rank = ShowNameInputs {
+            show_rank_level_name: false,
+            ..bot
+        };
+        assert_eq!(show_name(&d, &no_rank), "bot");
+        assert_eq!(show_name(&d, &no_rank), show_name(&n, &no_rank));
+        let reborn = ShowNameInputs {
+            show_rank_level_name: false,
+            re_level: 1,
+            ..bot
+        };
+        assert_eq!(show_name(&d, &reborn), show_name(&n, &reborn));
+        // 默认（源码缺省）模板 `{0}\平民` 在 delphi 模式下**不含 `%s`** ⇒ 不替换（Delphi 同）。
+        let d_default = crate::strings::StringConf::defaults()
+            .with_name_template_format(NameTemplateFormat::Delphi);
+        assert_eq!(
+            show_name(&d_default, &bot),
+            r"{0}\平民\\\",
+            "缺省模板无 %s ⇒ delphi 原样"
         );
     }
 
