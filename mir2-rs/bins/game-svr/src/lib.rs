@@ -4560,6 +4560,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         service_mode: cfg.service_mode,
         disable_in_safe_zone_fire_cross: cfg.disable_in_safe_zone_fire_cross,
         save_human_rcd_time: i64::from(cfg.save_human_rcd_time),
+        attack_poison_time: cfg.attack_poison_time,
+        poison_dec_health_time: cfg.poison_dec_health_time,
         health_fill_time: cfg.health_fill_time,
         spell_fill_time: cfg.spell_fill_time,
         // **PL-1 / P32**：`[Setup] RevivalTime`（`GameSvrConf.cs:804/1725`，缺省 60000ms）。
@@ -4756,7 +4758,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             zone::ZoneId::new(u32::try_from(index).expect("区数 <= u32::MAX"));
                         // **L2-5 ④a**：边界 + 静态地图数据（格子属性/传送点/门）一次构造。
                         // `need_exps` 与区 0 同源（`sim_enter_cfg.need_exps`），修复区 k `MaxExp=0`。
-                        let state = new_zone_state(
+                        let mut state = new_zone_state(
                             zone_id,
                             &layout,
                             &map_sizes,
@@ -4767,6 +4769,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             &sim_enter_cfg.pet_cfg,
                             &item_number,
                         );
+                        // 卡 `small-parity-1`（G1 §2 #12）：区 k 的 World 与区 0 同源注入战斗时序两键。
+                        apply_combat_timing_config(&mut state.host.world, &sim_enter_cfg);
                         *slot = Some(Arc::new(std::sync::Mutex::new(state)));
                     }
                 }
@@ -34325,6 +34329,12 @@ struct EnterConfig {
     /// `[Setup] SaveHumanRcdTime`（oracle `GameSvrConf.cs:423/1484`，缺省 `600000`ms）：
     /// 周期存档间隔（`WorldServer.cs:698-703`）；见 [`drain_periodic_save`]。
     save_human_rcd_time: i64,
+    /// `[Setup] AttackPosionTime`（部署 4；缺省 5）——命中麻痹时 `MakePosion(STONE, …)` 的时长
+    /// （`PlayObject.Attack.cs:223`）。灌进 `World.combat_config.attack_poison_time`。
+    attack_poison_time: i32,
+    /// `[Setup] PosionDecHealthTime`（部署 2000；缺省 2500）——绿毒周期掉血间隔
+    /// （`ActorBuffSystem.cs:235`，严格 `>`）。灌进 `World.poison_dec_health_time`。
+    poison_dec_health_time: i32,
     /// `[Setup] HealthFillTime`（oracle `GameSvrConf.cs:1323`，缺省 `300`）：
     /// 体力点回血/掉血阈值（`BaseObject.Base.cs:44/74/105`）；见 [`game_svr::stamina`]。
     health_fill_time: i32,
@@ -34500,6 +34510,8 @@ impl EnterConfig {
             service_mode: false,
             disable_in_safe_zone_fire_cross: false,
             save_human_rcd_time: 600_000,
+            attack_poison_time: 5,
+            poison_dec_health_time: 2500,
             health_fill_time: 300,
             spell_fill_time: 800,
             revival_time: 60_000,
@@ -36669,6 +36681,20 @@ fn production_world(
     ));
     world.set_item_catalog(std::mem::take(item_catalog));
     world
+}
+
+/// 把 `[Setup]` 的战斗时序两键灌进世界（卡 `small-parity-1`，G1 §2 #12；区 0 / 区 k 同源）。
+///
+/// - `AttackPosionTime`（部署 4 / 缺省 5）⇒ `CombatConfig::attack_poison_time`
+///   （`PlayObject.Attack.cs:223` 的 `MakePosion(STONE, …)` 时长）。
+/// - `PosionDecHealthTime`（部署 2000 / 缺省 2500）⇒ `World::poison_dec_health_time`
+///   （`ActorBuffSystem.cs:235` 的绿毒周期门）。
+///
+/// 两类值都只在世界侧消费（buff tick / 命中中毒），宿主只做一次性注入 ⇒ 抽成单一函数，
+/// 区 0 与区 k 的 World 不可能拿到不同的值。
+fn apply_combat_timing_config(world: &mut mir2_world_bevy::World, cfg: &EnterConfig) {
+    world.combat_config.attack_poison_time = cfg.attack_poison_time;
+    world.poison_dec_health_time = cfg.poison_dec_health_time;
 }
 
 /// oracle `WorldServer.cs:298-350` 的进图/死亡落点与 `Abil` 改写（**生产路径**：
@@ -39071,6 +39097,9 @@ fn sim_loop(
     // 真初值由下面的 `store` 写入（早于 `mark_ready` 与首 tick）。
     let counter = std::sync::Arc::clone(&item_number);
     let mut world = production_world(map_sizes, &counter, &mut enter_cfg.world_item_catalog);
+    // 卡 `small-parity-1`（G1 §2 #12）：`AttackPosionTime` / `PosionDecHealthTime` 两个
+    // 部署键灌入世界（此前宿主从不写 `combat_config` / `poison_dec_health_time`）。
+    apply_combat_timing_config(&mut world, &enter_cfg);
     debug_assert!(
         std::sync::Arc::ptr_eq(&world.item_number_shared(), &item_number),
         "M1c-2a：区 0 的 World 必须与宿主共用同一个 MakeIndex 计数器"
@@ -154548,5 +154577,39 @@ mod a43n_aoi_dl_probe_tests {
         if std::env::var("MIR2_AOI_DL_PROBE").is_err() {
             assert!(!crate::aoi_dl_probe::enabled(), "未设 env ⇒ 探针必须关闭");
         }
+    }
+}
+
+#[cfg(test)]
+mod small_parity_1_tests {
+    use super::*;
+
+    /// 卡 `small-parity-1`（G1 §2 #12）：两个 `[Setup]` 键必须落到世界侧的两个字段上。
+    ///
+    /// 改坏必红：把两处赋值对调 / 只写一个 / 把缺省值写错 ⇒ 下列断言红。
+    #[test]
+    fn apply_combat_timing_config_wires_both_world_fields() {
+        let mut w = mir2_world_bevy::World::with_maps(vec![(8, 8)]);
+        let cfg = EnterConfig::for_test(crate::strings::StringConf::defaults());
+        assert_eq!(
+            w.combat_config.attack_poison_time, 5,
+            "World 初值 = oracle 缺省"
+        );
+        assert_eq!(w.poison_dec_health_time, 2500, "World 初值 = oracle 缺省");
+        let cfg = EnterConfig {
+            attack_poison_time: 4,
+            poison_dec_health_time: 2000,
+            ..cfg
+        };
+        apply_combat_timing_config(&mut w, &cfg);
+        assert_eq!(
+            w.combat_config.attack_poison_time, 4,
+            "AttackPosionTime ⇒ combat_config.attack_poison_time"
+        );
+        assert_eq!(
+            w.poison_dec_health_time, 2000,
+            "PosionDecHealthTime ⇒ world.poison_dec_health_time"
+        );
+        assert_ne!(w.poison_dec_health_time, 4, "两键不得写串");
     }
 }
