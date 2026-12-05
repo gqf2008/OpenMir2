@@ -26,8 +26,8 @@
 | 事件对象 | `src/Modules/SystemModule/MagicEvent/Events/StoneMineEvent.cs:16-55` | ctor `:39` `MineCount=Random(200)+1`、`:42` `_addStoneCount=Random(80)+1`；`AddStoneMine` = 10 分钟回充 |
 | 脚下矿石堆 | `src/M2Server/Event/Events/PileStones.cs` | `Visible=true`、`EventParam=1`、上限 5；寿命 5 分钟 |
 | 启动建矿 | `src/GameSrv/Maps/Maps.cs:426-448` `MakeStoneMines` | 逐格（`x` 外 `y` 内）判放置谓词、每格两抽 |
-| `MINE` 旗标 | `src/GameSrv/Maps/Maps.cs:289-292`；`MapManager.cs:110-113` | `MINE`→`Flag.Mine`、`MINE2`→`Flag.BoMine2` |
-| 配置键 | `src/Modules/SystemModule/Conf/ServerConf.cs:444-461`（读）、`Model/GameSvrConf.cs:1653-1668`（缺省）、`:1306-1310`（矿名缺省） | 见 §3 |
+| `MINE` 旗标 | `src/GameSrv/Maps/Maps.cs:289-292`；`src/GameSrv/Maps/MapManager.cs:110-113` | `MINE`→`Flag.Mine`、`MINE2`→`Flag.BoMine2` |
+| 配置键 | `src/Modules/SystemModule/Conf/ServerConf.cs:444-461`（读）、`src/Modules/SystemModule/Conf/Model/GameSvrConf.cs:1653-1668`（缺省）、`:1306-1310`（矿名缺省） | 见 §3 |
 | 部署件 | `E:/MirServer/M2GameSvr/Server.conf:683-698`（数值）/`:83-87`（矿名）；`Envir/MapInfo.txt:636` `[D401 废矿入口] MINE CHECKQUEST(Q001)` | `MakeMineHitRate=2`、`MakeMineRate=6`、矿名 `金矿/银矿/铁矿/铜矿/黑铁矿石` |
 
 ### 1.2 关键缺陷：**oracle 字面挖矿是死的**
@@ -35,9 +35,9 @@
 - `Envirnoment.GetCellInfo`（`src/M2Server/Maps/Envirnoment.cs:322-337`）只在
   **界内 && `Valid`** 时返回 `success=true`；而 `AddToMapMineEvent`（`:806-843`）的放置条件是
   `cellSuccess && !cellInfo.Valid` ⇒ **恒假**。
-- 叠加第二层缺陷：`MapEvent.Id` 恒 0（`MagicEvent/MapEvent.cs:12` 只读、`:59` 赋值被注释掉）
+- 叠加第二层缺陷：`MapEvent.Id` 恒 0（`src/Modules/SystemModule/MagicEvent/MapEvent.cs:12` 只读、`:59` 赋值被注释掉）
   + `CellObjectMgr` 是全服 `ConcurrentDictionary`（`src/M2Server/CellObjectMgr.cs`）⇒
-  `Envir.GetEvent(x,y)`（`Envirnoment.cs:1344-1360`）即使有事件也只能拿到同一个全局对象。
+  `Envir.GetEvent(x,y)`（`src/M2Server/Maps/Envirnoment.cs:1344-1360`）即使有事件也只能拿到同一个全局对象。
 - 结论：**字面 oracle 启动建 0 个矿、任何重击都不出矿**。总监据此把 oracle 臂定义为
   「字面死矿」，不要求模拟「放置成功 + 槽 0」。`MapEvent.Id` 的一般性缺陷**不在本卡修**（另卡）。
 
@@ -47,7 +47,7 @@
 
 - 按格独立矿事件（**不复刻**槽 0 折叠）；放置谓词照 `AddToMapMineEvent` 的意图：
   **格 `!Valid`（`CellValid`：越界 = true）** 且 3×3 邻域存在 `Valid` 格（至少一个可站邻格）。
-  扫描序 `x` 外层、`y` 内层（`Maps.cs:439-443`）；每放一格抽
+  扫描序 `x` 外层、`y` 内层（`src/GameSrv/Maps/Maps.cs:439-443`）；每放一格抽
   `Random(200)+1`（`MineCount`）→ `Random(80)+1`（`AddStoneCount`）。
 - **假设基线（意图臂，不是 oracle 实测）**：D401（`E:/MirServer/M2GameSvr/Map/D401.map`，
   200×200，480052 字节）在该谓词下 **3516 个可放格 / 7032 抽**（Python 逐格模拟，2026-12-05）。
@@ -82,16 +82,16 @@
 
 ## 3. 配置键（裁定 D）
 
-- **15 个数值键**（oracle `ServerConf.cs:444-459` 的 `ReadWriteInteger`；总监口述「12」为约数，
+- **15 个数值键**（oracle `src/Modules/SystemModule/Conf/ServerConf.cs:444-459` 的 `ReadWriteInteger`；总监口述「12」为约数，
   实际 `MakeMine` 依赖 15 个）：
   `MakeMineHitRate` / `MakeMineRate` / `StoneTypeRate` / `GoldStoneMin` / `GoldStoneMax` /
   `SilverStoneMin` / `SilverStoneMax` / `SteelStoneMin` / `SteelStoneMax` /
   `BlackStoneMin` / `BlackStoneMax` / `StoneMinDura` / `StoneGeneralDuraRate` /
   `StoneAddDuraRate` / `StoneAddDuraMax`。
-  缺省照 `GameSvrConf.cs:1653-1668`：`4 / 12 / 120 / 1,2 / 3,20 / 21,45 / 46,56 /
+  缺省照 `src/Modules/SystemModule/Conf/Model/GameSvrConf.cs:1653-1668`：`4 / 12 / 120 / 1,2 / 3,20 / 21,45 / 46,56 /
   3000 / 13000 / 20 / 10000`；部署件（`Server.conf:683-698`）HitRate=2、MineRate=6，其余同。
-- **5 个矿名**（`[Names]`，`ServerConf.cs:87-91`）：`GoldStone`/`SilverStone`/`SteelStone`/
-  `CopperStone`/`BlackStone`；缺省 `金矿/银矿/铁矿/铜矿/黑铁矿`（`GameSvrConf.cs:1306-1310`），
+- **5 个矿名**（`[Names]`，`src/Modules/SystemModule/Conf/ServerConf.cs:87-91`）：`GoldStone`/`SilverStone`/`SteelStone`/
+  `CopperStone`/`BlackStone`；缺省 `金矿/银矿/铁矿/铜矿/黑铁矿`（`src/Modules/SystemModule/Conf/Model/GameSvrConf.cs:1306-1310`），
   部署 `BlackStone=黑铁矿石`。`BlackStone` 与武器升级材料**同一字段**（oracle 同）。
 - 空值 == 缺键（`ConfigFile.ReadInteger` `:125-140`、`ReadString` `:237-241`）⇒ 回落缺省，
   不按 0 / 空名收。**oracle 读 `StoneTypeRateMin`（`:447`）但 `MakeMine`/`MakeMine2` 均不引用
