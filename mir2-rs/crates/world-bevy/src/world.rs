@@ -9311,7 +9311,8 @@ impl World {
     /// （oracle 两处是同一个 `GetTickCount()`，本仓是两个钟，登记在卡上）。
     ///
     /// 投影点（全表）：施放臂（宿主，`armed = true`）、有目标支消费与空挥支消费（`armed = false`）。
-    /// actor 不在世界 ⇒ 什么都不写（只有会话那份充能，到期无从触发——实体重建的残留见卡）。
+    /// actor 不在世界 ⇒ 什么都不写（生产上到不了：`handle_spell_cmd` 在调施放臂之前已确认实体在场；
+    /// 登录 / 重登时会话与实体都从记录重建，不存在「会话保留、实体被重置」的路径）。
     pub fn project_fire_hit(&mut self, actor_id: i32, armed: bool) {
         let now = self.clock_ms;
         if let Some(e) = self.entities.get_mut(actor_id) {
