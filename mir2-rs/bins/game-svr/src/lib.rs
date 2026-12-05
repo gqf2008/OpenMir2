@@ -2037,10 +2037,19 @@ fn make_drug_zone_local(
         return;
     }
     let sl = shop_script_lable(shop_sessions, chr_name);
+    // 制药面板/成交价不吃 `GetUserPrice`（费用 = `MakeDurgPrice`），但 `ShopContext` 口径与商店臂
+    // 一致：成员价门按同一三合取算（`Merchant.cs:769`）。
+    let mcastle_index = world
+        .merchant_castle_index(merchant_id)
+        .filter(|i| world.castles.get(*i).is_some());
+    let castle_member =
+        mir2_world_bevy::castle_tax::MerchantCastleBinding::new(st.castle_merchant, mcastle_index)
+            .member_price_applies(&world.castles, sg.guild.guild_name.as_deref());
     let ctx = shop_context(
         catalog,
         st.price_rate,
         st.castle_merchant,
+        castle_member,
         shop_cfg,
         &sl,
         actor_id,
@@ -9522,8 +9531,10 @@ fn handle_query_user_name_cmd(
 /// 出帧：`CretInNearXy(target,nX,nY)` 成立 ⇒ `SM_SENDUSERSTATE` + `EncodeBuffer(UserStateInfo)`；
 /// 目标不存在 / 非玩家 / 不在窗口 ⇒ **不发帧**。
 ///
-/// **登记**：`MyGuild.GuildName`/`GuildRankName`（行会未建模 ⇒ 空串）、`ExistLover`/`LoverName`（未建模 ⇒
-/// false/空）、`ChangeItemWithLevel`（Dress 槽按等级）/`ChangeItemByJob`（按职业）两个装备显示变换未建模；
+/// **2026-12-05 订正（卡 `openmir2-userstate-castle-small`）**：会名 / 封号已接（读目标会话的
+/// `GuildSession` 缓存，`Operate.cs:82-86`）；`Dress` 槽的 `ChangeItemWithLevel` 与全槽
+/// `ChangeItemByJob` 已接（`Operate.cs:93-106`，whitelist T-47「残余」同日订正）。
+/// **仍成立**：`ExistLover`/`LoverName` oracle 本就不赋值（ctor 默认 false/空，与本侧一致——不是「未建模」）；
 /// 非玩家目标在 C# 触发 `InvalidCastException`（本骨架按「不发帧」处理，登记）。
 #[allow(clippy::too_many_arguments)]
 fn handle_query_user_state_cmd(
@@ -9581,9 +9592,20 @@ fn handle_query_user_state_cmd(
         );
         return;
     }
-    // 目标的会话态（`use_items`/`equip`）——entity.name == ChrName。
+    // 目标的会话态（`use_items`/`equip`/行会缓存）——entity.name == ChrName。
     let t_sess = sessions.get(&target.name);
     let (gender, hair) = t_sess.map_or((0u8, 0u8), |s| (s.equip.gender, s.equip.hair));
+    // `playObject.Abil.Level` / `PlayObject.Job`（`ChangeItemWithLevel`/`ChangeItemByJob` 的入参；
+    // 两者都取**目标**的字段，不是查询者的）。
+    let (target_level, target_job) =
+        t_sess.map_or((0u8, 0u8), |s| (s.equip.abil.level, s.equip.job));
+    // `MyGuild != null ? MyGuild.GuildName : ""`，`GuildRankName` 恒写（`Operate.cs:82-86`）。
+    let (guild_name, guild_rank_name) = t_sess.map_or(("", ""), |s| {
+        (
+            s.guild.guild_name.as_deref().unwrap_or(""),
+            s.guild.rank_name.as_str(),
+        )
+    });
     // `GetFeature(this)`：`UseItems[Dress=0].Shape` / `UseItems[Weapon=1].Shape`。
     let shape_of = |slot: usize| -> Option<u8> {
         t_sess
@@ -9604,9 +9626,19 @@ fn handle_query_user_state_cmd(
             Some((tpl, b)) => {
                 // `clientItem.Item.Name = CustomItemSystem.GetItemName(useitem)`（`Operate.cs:97-98`）。
                 let name = game_svr::bag::item_display_name(catalog, b);
-                segments.push(game_svr::itemwire::encode_client_item(
+                // oracle 顺序（`Operate.cs:93-106`）：`GetUpgradeStdItem` → name → `Dress` 槽
+                // `ChangeItemWithLevel(playObject.Abil.Level)` → 全槽 `ChangeItemByJob(...)`。
+                // 必须先叠 `Desc` 差量再做展示层变换（与 `enter.rs::send_use_items_tail` 同口径），
+                // 故这里用 `encode_client_item_prepared`（模板已就绪），不能再用 `encode_client_item`
+                // （那会在已变换模板上二次叠差量）。
+                let (mut owned, _) = game_svr::bag::upgrade_std_item(tpl, &b.desc);
+                if slot == crate::enter::ITEM_LOCATION_DRESS {
+                    game_svr::itemwire::change_item_with_level(&mut owned, target_level);
+                }
+                game_svr::itemwire::change_item_by_job(&mut owned, target_job);
+                segments.push(game_svr::itemwire::encode_client_item_prepared(
                     &game_svr::itemwire::ClientItem {
-                        tpl,
+                        tpl: &owned,
                         name,
                         make_index: b.make_index,
                         dura: b.dura,
@@ -9622,11 +9654,11 @@ fn handle_query_user_state_cmd(
         feature,
         &target.name,
         i32::from(target.name_color),
-        "", // `MyGuild.GuildName`（行会未建模 ⇒ 空，登记）
-        "", // `GuildRankName`
+        guild_name,      // `MyGuild.GuildName`（`Operate.cs:82-86`）
+        guild_rank_name, // `GuildRankName`
         &segments,
-        false, // `ExistLover`（未建模，登记）
-        "",    // `LoverName`
+        false, // `ExistLover`（oracle 不赋值 ⇒ ctor 默认 false）
+        "",    // `LoverName`（oracle 不赋值 ⇒ 默认空）
     );
     // `SendSocket(ClientMsg, EDCode.EncodeBuffer(userState))`（`Operate.cs:110-111`）。
     let body = smframe::sm_senduserstate(&mir2_protocol::edcode::encode(&user_state));
@@ -10561,6 +10593,7 @@ fn shop_context<'a>(
     catalog: &'a dyn game_svr::ability::ItemCatalog,
     mprice: i32,
     mcastle: bool,
+    castle_member: bool,
     cfg: &ShopCfg,
     script_lable: &'a str,
     player_actor_id: i32,
@@ -10571,8 +10604,14 @@ fn shop_context<'a>(
         cfg: mir2_formula::shop::ShopConfig {
             price_rate: mprice,
             castle_merchant: mcastle,
-            // 城堡/行会未建模 ⇒ 非成员（`Merchant.cs:770` 的 `Castle.IsMasterGuild` 分支恒假；登记）。
-            castle_member: false,
+            // `GetUserPrice` 的成员价门（`Merchant.cs:769`）：调用方按
+            // `MerchantCastleBinding::member_price_applies`（`CastleMerchant && Castle != null &&
+            // Castle.IsMasterGuild(MyGuild)`）算好传入。
+            // **2026-12-05 订正（卡 `openmir2-userstate-castle-small`）**：此前写死 `false`，注释
+            // 「城堡/行会未建模」已过时（行会已建模；城堡有 `master_guild` 门）。现网仍不可达——
+            // 无城主（`castle.rs` 的 `is_master_guild_name` 生产恒 false，whitelist T-131）⇒ 生产值
+            // 恒 false；分支正确性由「城主 + 城堡商人」夹具用例钉住。
+            castle_member,
             castle_member_price_rate: cfg.castle_member_price_rate,
             super_repair_price_rate: cfg.super_repair_price_rate,
             repair_item_dec_dura: cfg.repair_item_dec_dura,
@@ -11345,6 +11384,13 @@ fn handle_shop_cmd_inner(
     let mcastle_index = world
         .merchant_castle_index(merchant_id)
         .filter(|i| world.castles.get(*i).is_some());
+    // `GetUserPrice` 的城堡成员价门（`Merchant.cs:769`，单一实现委托
+    // `MerchantCastleBinding::member_price_applies`）：`CastleMerchant && Castle != null &&
+    // Castle.IsMasterGuild(MyGuild)`。生产不可达（无城主，T-131）⇒ 恒 false；
+    // 城主夹具（`shop_castle_member_discount_buy_path`）钉住 true 臂。
+    let castle_member =
+        mir2_world_bevy::castle_tax::MerchantCastleBinding::new(mcastle, mcastle_index)
+            .member_price_applies(&world.castles, sg.guild.guild_name.as_deref());
     let view = game_svr::shop::MerchantView {
         actor_id: merchant_id,
         flags: mflags,
@@ -11634,6 +11680,7 @@ fn handle_shop_cmd_inner(
                 catalog,
                 mprice,
                 mcastle,
+                castle_member,
                 shop_cfg,
                 &session.script_lable,
                 actor_id,
@@ -12044,7 +12091,16 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(catalog, mprice, mcastle, shop_cfg, &sl, actor_id, colors);
+            let ctx = shop_context(
+                catalog,
+                mprice,
+                mcastle,
+                castle_member,
+                shop_cfg,
+                &sl,
+                actor_id,
+                colors,
+            );
             out.push(game_svr::shop::query_sell_price(
                 &view,
                 &mut sg.state.item_list[pos],
@@ -12057,7 +12113,16 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(catalog, mprice, mcastle, shop_cfg, &sl, actor_id, colors);
+            let ctx = shop_context(
+                catalog,
+                mprice,
+                mcastle,
+                castle_member,
+                shop_cfg,
+                &sl,
+                actor_id,
+                colors,
+            );
             let Some(goods) = world.merchant_goods_groups_mut(merchant_id) else {
                 return;
             };
@@ -12072,7 +12137,16 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(catalog, mprice, mcastle, shop_cfg, &sl, actor_id, colors);
+            let ctx = shop_context(
+                catalog,
+                mprice,
+                mcastle,
+                castle_member,
+                shop_cfg,
+                &sl,
+                actor_id,
+                colors,
+            );
             let Some(goods) = world.merchant_goods_groups_mut(merchant_id) else {
                 return;
             };
@@ -12088,7 +12162,16 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(catalog, mprice, mcastle, shop_cfg, &sl, actor_id, colors);
+            let ctx = shop_context(
+                catalog,
+                mprice,
+                mcastle,
+                castle_member,
+                shop_cfg,
+                &sl,
+                actor_id,
+                colors,
+            );
             let Some(goods) = world.merchant_goods_groups_mut(merchant_id) else {
                 return;
             };
@@ -12111,7 +12194,16 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(catalog, mprice, mcastle, shop_cfg, &sl, actor_id, colors);
+            let ctx = shop_context(
+                catalog,
+                mprice,
+                mcastle,
+                castle_member,
+                shop_cfg,
+                &sl,
+                actor_id,
+                colors,
+            );
             out.push(game_svr::shop::query_repair_cost(
                 &view,
                 &mut sg.state.item_list[pos],
@@ -12134,7 +12226,16 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(catalog, mprice, mcastle, shop_cfg, &sl, actor_id, colors);
+            let ctx = shop_context(
+                catalog,
+                mprice,
+                mcastle,
+                castle_member,
+                shop_cfg,
+                &sl,
+                actor_id,
+                colors,
+            );
             let r = game_svr::shop::repair_item(&view, &mut sg.state, pos, &ctx);
             if let Some(f) = r.sent_to_user {
                 out.push(f);
@@ -12243,7 +12344,16 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(catalog, mprice, mcastle, shop_cfg, &sl, actor_id, colors);
+            let ctx = shop_context(
+                catalog,
+                mprice,
+                mcastle,
+                castle_member,
+                shop_cfg,
+                &sl,
+                actor_id,
+                colors,
+            );
             let Some(goods) = world.merchant_goods_groups(merchant_id) else {
                 return;
             };
@@ -12459,7 +12569,8 @@ fn handle_storage_cmd(
     let make_index = i32::from(param) | (i32::from(tag) << 16);
     let raw_name = tail.unwrap_or("");
     // 仓库命令不读 `ScriptLable`（仅取回负重不足时用红字系统消息，颜色随 `[Setup]`）。
-    let ctx = shop_context(catalog, 0, false, shop_cfg, "", actor_id, colors);
+    // 仓库命令不走 `GetUserPrice`（`mcastle=false` 恒非成员）。
+    let ctx = shop_context(catalog, 0, false, false, shop_cfg, "", actor_id, colors);
     let mut out: Vec<game_svr::shop::ShopFrame> = Vec::new();
     match ident {
         game_svr::shop::CM_USERSTORAGEITEM => {
@@ -86340,6 +86451,182 @@ SendRefMsgRange=15
         );
     }
 
+    /// `CM_QUERYUSERSTATE(82)`：会名 / 封号取**目标会话**（不是查询者），Dress 槽
+    /// `ChangeItemWithLevel` + 全槽 `ChangeItemByJob` 按**目标**的 `Abil.Level`/`Job` 施加——
+    /// oracle `PlayObject.Operate.cs:71-111`（`:82-86` 行会、`:93-106` 物品变换）。
+    ///
+    /// 两个会话各有自己的会名 / 等级 / 职业：实现若读错会话（取 viewer）⇒ 会名 / 衣段断言红。
+    /// 期望值逐字来自 oracle 分支：wing 衣 level=45 进 40..50 档（DC+`w(0,3)`、MC+`w(0,4)`、
+    /// SC+`w(0,4)`、AC+`w(5,5)`、MAC+`w(1,2)`，`BaseObject.Abil.cs:99-129`）；战士龙戒
+    /// `DC=w(Lo,min(255,Hi+4))`、MC=SC=0（`PlayObject.cs:4711+`）。
+    #[test]
+    fn query_user_state_uses_target_guild_and_item_xforms() {
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::with_maps(vec![(40, 40)]);
+        world.open_session("hero");
+        let hero = world
+            .enter_map(
+                "hero",
+                mir2_world_bevy::EntitySpawn::new(0, "hero", 10, 10),
+                0,
+            )
+            .unwrap();
+        world.open_session("tgt");
+        let tgt = world
+            .enter_map(
+                "tgt",
+                mir2_world_bevy::EntitySpawn::new(0, "tgt", 11, 10),
+                0,
+            )
+            .unwrap();
+        world.tick();
+
+        // **两个不同会话**：viewer（hero）与被查询者（tgt）各带自己的会名/等级/职业——
+        // 实现读取错会话时断言必红。
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut hero_sess = test_session_ground(hero);
+        hero_sess.guild.guild_name = Some("hero会".into());
+        hero_sess.guild.rank_name = "HERO头衔".into();
+        hero_sess.equip.abil.level = 10;
+        hero_sess.equip.job = 1;
+        sessions.insert("hero".into(), hero_sess);
+        let mut tgt_sess = test_session_ground(tgt);
+        tgt_sess.guild.guild_name = Some("沙巴克".into());
+        tgt_sess.guild.rank_name = "掌门".into();
+        tgt_sess.equip.abil.level = 45;
+        tgt_sess.equip.job = 0;
+        tgt_sess.use_items[0] = Some(game_svr::bag::BagItem {
+            make_index: 111,
+            index: 1,
+            dura: 5,
+            dura_max: 10,
+            desc: [0; 14],
+        });
+        tgt_sess.use_items[7] = Some(game_svr::bag::BagItem {
+            make_index: 222,
+            index: 2,
+            dura: 0,
+            dura_max: 0,
+            desc: [0; 14],
+        });
+        sessions.insert("tgt".into(), tgt_sess);
+
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        let dress = mir2_data::StdItem {
+            name: "翼衣".to_string(),
+            std_mode: 10,
+            shape: 9, // DRESS_SHAPE_WING
+            dc: 0x0100,
+            ac: 0x0202,
+            dura_max: 10,
+            ..mir2_data::StdItem::default()
+        };
+        let ring = mir2_data::StdItem {
+            name: "龙戒".to_string(),
+            std_mode: 22,
+            shape: 198, // DRAGON_RING_SHAPE
+            dc: 0x0503,
+            mc: 0x1111,
+            sc: 0x2222,
+            ..mir2_data::StdItem::default()
+        };
+        catalog.insert(1, dress.clone());
+        catalog.insert(2, ring.clone());
+
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ua", "hero", 1, 0, 901, hero));
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+
+        handle_query_user_state_cmd(
+            tgt, 10, 10, "hero", 901, &online, &sessions, &world, &gates, &catalog,
+        );
+        let frames = drain_frames(&mut rx0);
+        assert_eq!(frames.len(), 1, "近窗玩家 ⇒ 恰好一帧");
+        let tail = mir2_protocol::edcode::decode(&frames[0][12..]);
+
+        // GuildName @24（20B 定长）/ GuildRankName @45（14B 定长）——取**目标**会话。
+        let g = gbk_encode("沙巴克");
+        assert_eq!(tail[24] as usize, g.len(), "GuildName 长度字节");
+        assert_eq!(&tail[25..25 + g.len()], &g[..], "GuildName = 目标的会名");
+        let r = gbk_encode("掌门");
+        assert_eq!(tail[45] as usize, r.len(), "GuildRankName 长度字节");
+        assert_eq!(
+            &tail[46..46 + r.len()],
+            &r[..],
+            "GuildRankName = 目标的封号"
+        );
+
+        // 物品段 @60，每槽 124B；期望 = oracle 字面变换值经「模板已就绪」编码。
+        let item_len = queryuser::null_item_buffer().len();
+        assert_eq!(item_len, 124);
+        let seg = |slot: usize| &tail[60 + slot * item_len..60 + (slot + 1) * item_len];
+        let expect_dress =
+            game_svr::itemwire::encode_client_item_prepared(&game_svr::itemwire::ClientItem {
+                tpl: &mir2_data::StdItem {
+                    dc: 0x0100 + 0x0300,
+                    mc: 0x0400,
+                    sc: 0x0400,
+                    ac: 0x0202 + 0x0505,
+                    mac: 0x0201,
+                    ..dress.clone()
+                },
+                name: "翼衣".to_string(),
+                make_index: 111,
+                dura: 5,
+                dura_max: 10,
+                desc: [0; 14],
+            });
+        assert_eq!(
+            seg(0),
+            &expect_dress[..],
+            "Dress 槽 = wing 衣 40..50 档（目标 45 级；viewer 10 级不满足 >20）"
+        );
+        let base_dress =
+            game_svr::itemwire::encode_client_item_prepared(&game_svr::itemwire::ClientItem {
+                tpl: &dress,
+                name: "翼衣".to_string(),
+                make_index: 111,
+                dura: 5,
+                dura_max: 10,
+                desc: [0; 14],
+            });
+        assert_ne!(seg(0), &base_dress[..], "衣段必须已做 ChangeItemWithLevel");
+
+        let expect_ring =
+            game_svr::itemwire::encode_client_item_prepared(&game_svr::itemwire::ClientItem {
+                tpl: &mir2_data::StdItem {
+                    dc: 0x0903, // w(Lo=3, Hi=5+4)
+                    mc: 0,
+                    sc: 0,
+                    ..ring.clone()
+                },
+                name: "龙戒".to_string(),
+                make_index: 222,
+                dura: 0,
+                dura_max: 0,
+                desc: [0; 14],
+            });
+        assert_eq!(
+            seg(7),
+            &expect_ring[..],
+            "龙戒 = 战士支（DC 0x0903、MC/SC=0；目标 job=0，viewer job=1）"
+        );
+        let base_ring =
+            game_svr::itemwire::encode_client_item_prepared(&game_svr::itemwire::ClientItem {
+                tpl: &ring,
+                name: "龙戒".to_string(),
+                make_index: 222,
+                dura: 0,
+                dura_max: 0,
+                desc: [0; 14],
+            });
+        assert_ne!(seg(7), &base_ring[..], "龙戒段必须已做 ChangeItemByJob");
+        // 空槽仍是 null 缓冲。
+        assert_eq!(seg(1), &queryuser::null_item_buffer()[..], "空槽");
+    }
+
     /// `CM_QUERYUSERSET(3040)`：oracle 函数体为空 ⇒ 无帧、不改态。
     ///
     /// 红检：本用例只钉「调用无副作用」；「不漏接」由 §4-2 派发对账门覆盖（登记在卡内）。
@@ -142918,6 +143205,167 @@ mod zone_command_tests {
         assert_eq!(ids, vec![mir2_protocol::messages::SM_SENDREPAIRCOST]);
         let recog = i32::from_le_bytes([frames[0][0], frames[0][1], frames[0][2], frames[0][3]]);
         assert!(recog > 0, "可修 ⇒ 修价 > 0（实得 {recog}）");
+    }
+
+    /// **P3（S3）夹具**：`a34s2_ready` + 一座有城主的城（`UserCastle::get_castle`）+ 商人绑城
+    /// （`set_merchant_castle_index(Some(0))`）+ `CastleMemberPriceRate=80`；`guild` = 玩家会话的
+    /// 行会名（`None` = 无行会）。
+    #[allow(clippy::type_complexity)]
+    fn a34s2_castle_ready(
+        tag: &str,
+        guild: Option<&str>,
+        castle_merchant: bool,
+    ) -> (
+        ZoneState,
+        i32,
+        i32,
+        std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        mpsc::UnboundedReceiver<SimToGate>,
+        SharedServices,
+    ) {
+        use mir2_world_bevy::merchant::{
+            MerchantFlags, MerchantItem, MerchantSpawn, MerchantState,
+        };
+        let (mut state, actor, gates, rx) = a34_ready(tag);
+        {
+            let sg = state.host.ground_sessions.get_mut("hero").unwrap();
+            sg.state.gold = 500;
+            sg.state.wabil.weight = 0;
+            sg.state.wabil.max_weight = 100;
+            sg.guild.guild_name = guild.map(str::to_string);
+        }
+        // 城主城：`master_guild`/`own_guild` 都挂上（`is_master_guild_name` 的 `MasterGuild != null` 门）。
+        let mut castle = mir2_world_bevy::castle::UserCastle::new(
+            "沙巴克",
+            mir2_world_bevy::castle::CastleSiegeConfig::default(),
+        );
+        castle.get_castle(
+            mir2_world_bevy::castle::GuildId(1),
+            "沙巴克",
+            mir2_world_bevy::castle::CastleNow::new(
+                mir2_world_bevy::castle::CastleDate::default(),
+                0,
+                0,
+            ),
+        );
+        state.host.world.castles.push(castle);
+        let (hx, hy) = pos_of(&state, actor);
+        let merchant_id = state
+            .host
+            .world
+            .spawn_merchant(MerchantSpawn {
+                name: "城堡商人".to_string(),
+                x: hx + 1,
+                y: hy,
+                map_id: 0,
+                state: MerchantState::new(
+                    "shop".to_string(),
+                    "0".to_string(),
+                    0,
+                    0,
+                    100, // PriceRate
+                    castle_merchant,
+                    false,
+                    0,
+                    MerchantFlags {
+                        is_buy: true,
+                        ..Default::default()
+                    },
+                    vec![0, 5],
+                    Vec::new(),
+                    0,
+                ),
+            })
+            .expect("城堡商人挂图成功");
+        assert!(
+            state
+                .host
+                .world
+                .set_merchant_castle_index(merchant_id, Some(0)),
+            "Castle != null（`Merchant.cs:769` 第二合取项）"
+        );
+        state.host.world.merchant_add_item_to_goods_list(
+            merchant_id,
+            MerchantItem {
+                make_index: 7,
+                index: 1,
+                dura: 10,
+                dura_max: 10,
+                desc: [0; 14],
+            },
+        );
+        let mut shared = SharedServices::for_test();
+        shared.enter_cfg.catalog.insert(
+            1,
+            mir2_data::StdItem {
+                name: "金创药(小量)".to_string(),
+                price: 100,
+                weight: 3,
+                std_mode: 0,
+                dura_max: 10,
+                ..mir2_data::StdItem::default()
+            },
+        );
+        shared.enter_cfg.shop = ShopCfg {
+            castle_member_price_rate: 80,
+            super_repair_price_rate: 100,
+            repair_item_dec_dura: 0,
+            make_durg_price: 100,
+            get_all_npc_tax: false,
+            human_max_gold: 10_000_000,
+            ..ShopCfg::default()
+        };
+        (state, actor, merchant_id, gates, rx, shared)
+    }
+
+    /// **P3（S3）**：`GetUserPrice` 的城堡成员价门（`Merchant.cs:758-781`）——
+    /// `CastleMerchant && Castle != null && Castle.IsMasterGuild(MyGuild)` ⇒
+    /// 价 = `round(nPrice/100 * max(60, round(PriceRate * CastleMemberPriceRate/100)))`。
+    /// 夹具：价 100 / PriceRate 100 / CastleMemberPriceRate 80 ⇒ 城主成员付 80（500→420），
+    /// 其余全部 100（500→400）。
+    ///
+    /// **可达性**：现网无城主（`castle.rs::is_master_guild_name` 生产恒 false，whitelist T-131；
+    /// `GetCastle` 生产无调用者）⇒ 本分支生产不可达；夹具用 `get_castle` 造城主证明分支正确。
+    /// 牙：宿主把 `castle_member` 写死 false ⇒ 城主臂 420 变 400 红；`member_price_applies`
+    /// 取反 ⇒ 城主臂红。
+    #[test]
+    fn shop_castle_member_discount_buy_path() {
+        let buy = |tag: &str, guild: Option<&str>, castle_merchant: bool| -> i32 {
+            let (mut state, _actor, merchant, gates, mut rx, shared) =
+                a34s2_castle_ready(tag, guild, castle_merchant);
+            let out = handle_zone_command_with_tail_and_shared(
+                &mut state,
+                &gates,
+                "hero",
+                901,
+                &a34_msg(game_svr::shop::CM_USERBUYITEM, merchant, 0, 0),
+                Some("金创药(小量)"),
+                &shared,
+            );
+            assert_eq!(out, ZoneCmdOutcome::Dispatched, "商店买入必须区 k 本地派发");
+            let _ = a34_frames(&mut rx);
+            state.host.ground_sessions["hero"].state.gold
+        };
+        assert_eq!(
+            buy("a34s2_castle_member", Some("沙巴克"), true),
+            420,
+            "城主行会成员：100 → 80（500 - 80）"
+        );
+        assert_eq!(
+            buy("a34s2_castle_outsider", Some("别的会"), true),
+            400,
+            "同城非城主行会：100（500 - 100）"
+        );
+        assert_eq!(
+            buy("a34s2_castle_noguild", None, true),
+            400,
+            "无行会：100（500 - 100）"
+        );
+        assert_eq!(
+            buy("a34s2_castle_nocm", Some("沙巴克"), false),
+            400,
+            "CastleMerchant=false：100（500 - 100）"
+        );
     }
 
     /// **A34 片 2 · 占位不变量（源码扫描）**：区 k 臂传给 `handle_shop_cmd` 的进程态参数
