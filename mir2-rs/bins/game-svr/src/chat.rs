@@ -23,15 +23,20 @@
 //! - 其余 `!` ⇒ 喊话三门（`boQUIZ` → 10s（**严格 `>`**）→ 等级
 //!   `Abil.Level <= CanShoutMsgLevel`）；全过后写 `ShoutMsgTick`，**不投递任何帧**（见下 NRE）。
 //!
-//! **oracle NRE 的 1:1 搬运（硬约束③；`whitelist.md` T-118）**：oracle 的 `CryCry`
+//! **喊话 `!` 的意图投递（卡 `openmir2-oracle-defect-chat-abil` A03）**：oracle 的 `CryCry`
 //! （`src/GameSrv/Word/WorldServer.cs:755-764`）对每个收件人调 `SendMsg(null, RM_CRY, …)`，
 //! `BaseObject.SendMsg` 在 `ActorId = baseObject.ActorId`（`src/M2Server/Actor/BaseObject.Message.cs:154`）
 //! 抛 `NullReferenceException`，被 `ProcessSayMsg` 的 `catch` 吞掉并记 `LogService.Error`
-//! （`src/M2Server/Player/PlayObject.Chat.cs:222-226`）⇒ **成功喊话的字面行为 = 零帧**
-//! （`FilterSendMsg` 支的 `SendMsg(null, …)` 同形）。本仓照搬：三门全过后只写
-//! `ShoutMsgTick` + 记一条 ERR（仅当 `CryCry` 收件人非空——oracle 进循环才会抛）；
-//! [`cry_targets`]/[`cry_hear_frame`] 保留为纯函数并由单测钉住语义，**不在线上投递**。
-//! 意图投递（`Recog=0`）属将来 bug-fix 批次的候选，需 owner 批准后单开卡。
+//! （`src/M2Server/Player/PlayObject.Chat.cs:222-226`）⇒ oracle 字面行为 = **零帧**（`whitelist.md` T-118）。
+//! 本仓默认**修**：三门全过后写 `ShoutMsgTick`，再按 [`cry_targets`]（同图、`!Ghost`、
+//! `|dx|,|dy| < 50`，**含说话者自己**）逐人投递 [`cry_hear_frame`]——帧源 `Recog` 取
+//! **说话者 ActorId**（同族广播 `SendRefMsg` 一律 `targetObject.SendMsg(this, …)`，
+//! `BaseObject.Message.cs:433/440/464/470`；`RM_CRY`⇒`SM_HEAR` 用 `processMsg.ActorId`，
+//! `PlayObject.Message.cs:1712`）。
+//! `MIR2_ORACLE_DEFECTS=literal`（[`crate::oracle_defects::OracleDefects`]）复刻字面：零帧 +
+//! 仅当收件人非空时记一条 ERR（oracle 进循环才会抛）。`FilterSendMsg` 支（`PlayObject.Chat.cs:195`）
+//! 本仓未建模，不在本卡范围；行会战比分的第二处 `CryCry`（`PlayObject.Message.cs:544`）与
+//! 死代码 `HearMsg`（`BaseObject.cs:1427`）只登记、不动。
 //! `BanShout` 唯一写点是 GM 命令/跨服 `SwitchData`（未移植）⇒ 恒 true
 //! （`PlayObject.cs:1006`），本仓不建模该门。
 //!
@@ -48,7 +53,6 @@
 // clippy 仍在 `thread_local!` 宏调用处误报 `missing_const_for_thread_local` ⇒ 仅测试构建放行。
 #![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
 
-#[cfg(test)]
 use crate::smframe;
 use mir2_world_bevy::{World, ACTOR_RACE_PLAY};
 
@@ -378,7 +382,6 @@ pub fn parse_channel(line: &str, has_guild: bool) -> Option<ChannelSay<'_>> {
 
 /// 喊话正文 `"(!)" + ChrName + ": " + sText`（`PlayObject.Chat.cs:192`；GBK 字节拼接）。
 #[must_use]
-#[cfg(test)]
 pub fn cry_text(chr_name: &[u8], say: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + chr_name.len() + 2 + say.len());
     v.extend_from_slice(b"(!)");
@@ -388,16 +391,22 @@ pub fn cry_text(chr_name: &[u8], say: &[u8]) -> Vec<u8> {
     v
 }
 
-/// `RM_CRY` 若投递会产生的帧（`PlayObject.Message.cs:1705-1707` 的 `RM_HEAR` 支）：
-/// `SM_HEAR(40)`、`Recog=0`（null 源）、`Param=MakeWord(f_color, b_color)`、`Tag=0`、
-/// `Series=1`、尾 `EncodeString("(!)"+ChrName+": "+sText)`。
+/// `RM_CRY` 投递产生的帧（`PlayObject.Message.cs:1712` 的 `RM_CRY` 支）：
+/// `SM_HEAR(40)`、`Recog = processMsg.ActorId`（= `CryCry` 的 `baseObject.ActorId`；维修后
+/// 传**说话者**，见模块头与 [`crate::oracle_defects`]）、`Param=MakeWord(f_color, b_color)`、
+/// `Tag=0`、`Series=1`、尾 `EncodeString("(!)"+ChrName+": "+sText)`。
 ///
-/// **当前线上路径不投递**（oracle NRE 1:1 搬运，见模块头与 T-118）；保留为将来 bug-fix
-/// 批次的候选实现，语义由单测钉住（不是线上判据）。
+/// 默认模式由 `lib.rs::handle_local_shout` 对 [`cry_targets`] 逐人投递；`literal` 模式不投递
+/// （oracle NRE 字面复刻）。
 #[must_use]
-#[cfg(test)]
-pub fn cry_hear_frame(chr_name: &[u8], say: &[u8], f_color: u8, b_color: u8) -> Vec<u8> {
-    smframe::sm_hear(0, f_color, b_color, &cry_text(chr_name, say))
+pub fn cry_hear_frame(
+    actor_id: i32,
+    chr_name: &[u8],
+    say: &[u8],
+    f_color: u8,
+    b_color: u8,
+) -> Vec<u8> {
+    smframe::sm_hear(actor_id, f_color, b_color, &cry_text(chr_name, say))
 }
 
 /// `WorldServer.CryCry` 的收件人集合（`src/GameSrv/Word/WorldServer.cs:755-764`）：
@@ -894,12 +903,12 @@ mod tests {
     fn cry_text_and_frame_are_gbk_byte_concats() {
         assert_eq!(cry_text(b"aaa", b"hi"), b"(!)aaa: hi".to_vec());
         assert_eq!(cry_text(b"", b""), b"(!): ".to_vec());
-        // 未来 bug-fix 批次的候选帧形状（当前线上不投递，见模块头/T-118）。
-        let body = cry_hear_frame(b"aaa", b"hi", 0x00, 0x97);
+        // 维修后的帧形状（A03：Recog = 说话者 ActorId，见模块头）。
+        let body = cry_hear_frame(77, b"aaa", b"hi", 0x00, 0x97);
         assert_eq!(
             i32::from_le_bytes([body[0], body[1], body[2], body[3]]),
-            0,
-            "Recog = null 源 ⇒ 0"
+            77,
+            "Recog = 说话者 ActorId（SendMsg(this) 同族口径）"
         );
         assert_eq!(
             u16::from_le_bytes([body[4], body[5]]),
