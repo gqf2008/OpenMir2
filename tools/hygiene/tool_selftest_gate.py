@@ -28,11 +28,21 @@
 用法：
   python -I -B tools/hygiene/tool_selftest_gate.py [--repo .] [--only a,b]
          [--skip a,b] [--timeout 300] [--json out.json] [--inventory] [--selftest]
+  python -I -B tools/hygiene/tool_selftest_gate.py --sync-doc-anchors [--tip <sha>] [--write]
 退出码：**0 全绿**（含被 --skip 的项已打印 SKIP）；**3 有「需人工」（NEED）但无红**；**2 有红/用法错**。
+
+认树锚（全跑末尾的 `DOC_ANCHORS` 行；卡 anchor-freshness-baseline 2026-12-05 起绑定认树 tip）：
+`docs/real-machine-window-plan-20261025.md` 的三处活锚写的是**认树 tip 那棵树的实况**，本门按 tip 复核
+（`git show <tip>:本文件` 后按 AST 数 `REGISTRY`，**不执行历史代码**；tip 还必须是 `HEAD` 的祖先）。
+REGISTRY 之后加/删条目**不判红**，只在行尾报 info（`HEAD 实况 M 项（认树 tip <短 sha> 之后 +k）`）；
+开窗前用 `--sync-doc-anchors` 把三处数字与 tip 刷成目标树（默认 `HEAD`）的实况——**默认只出 diff**，
+看过没问题再加 `--write` 落盘；写入只动三处数字与 tip，历史说明一个字不改。
 
 三态口径（卡 `openmir2-docs-gate-rc-semantics`）：工具自己用 **rc=2 表示「判不了」**（环境/仓库问题，不是证伪）⇒ 本门记 **NEED**、单独计数、**不并进「红」**；其余非零（含超时 124）才是 **FAIL**。「判不了 ≠ 证伪」——把两者折叠会教人「红了重跑一下」，那会毁掉门禁的可信度。
 """
 import argparse
+import ast
+import difflib
 import json
 import os
 import re
@@ -547,7 +557,104 @@ def _load_evidence(path):
     return entries, ""
 
 
-def check_doc_anchors(repo, evidence_path=None, goal_cmd=None):
+#: 本门自身在仓库内的路径：认树 tip 复核 = `git show <tip>:<该路径>` 后按 AST 数 `REGISTRY`。
+_GATE_SELF_REL = "tools/hygiene/tool_selftest_gate.py"
+_TIP_HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
+#: 「认树 tip `<hex>`」标记：与锚同行、在第一个历史标记之前（锚前锚后都认）。
+_TIP_MARK_PAT = r"认树\s*tip\s*`([0-9a-f]{7,40})`"
+#: ①②两类锚的原文。`check_doc_anchors`（判）与 `sync_doc_anchors`（回填）**必须共用同一份正则**，
+#: 否则「门认的锚」与「回填改的字」会各说各话。分隔符捕获成组，回填时原样放回。
+_N_GREEN_RE = re.compile(r"\*\*(\d+)(\s*项全绿)\*\*")
+_N_SLASH_RE = re.compile(r"\*\*(\d+)(\s*项\s*/\s*清点)")
+_TRI_RE = re.compile(r"清点(\s*\*{0,2}\s*)(\d+)(\s*=\s*)(\d+)(\s*\+\s*)(\d+)(\s*\+\s*)(\d+)")
+_DOC_HISTORY_MARKERS = ("历史", "此前", "原始记录", "当时", "曾")
+
+
+def registry_counts_in_source(src):
+    """按 AST 数**一份门源码**里的 `len(REGISTRY)` / `len(OUT_OF_SCOPE)`（**不执行**那份代码）。
+
+    返回 `{"items", "out_scope", "names"}`；只认模块顶层的字面量赋值
+    （`REGISTRY = [(…), …]`、`OUT_OF_SCOPE = {…}`），认不出来 ⇒ `ValueError`。
+    认树 tip 多半是旧提交——为了数个数去 import 历史代码是没必要的执行面。
+    2026-12-05 实测：本文件自 2026-10-25 落地以来的全部 57 个历史版本，AST 计数与导入计数逐一相等。
+    """
+    tree = ast.parse(src)
+    counts, names = {}, []
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            continue
+        name = node.targets[0].id
+        if name == "REGISTRY" and "items" not in counts:
+            if not isinstance(node.value, ast.List):
+                raise ValueError("REGISTRY 不是字面量列表")
+            for elt in node.value.elts:
+                first = (elt.elts[0].value
+                         if isinstance(elt, ast.Tuple) and elt.elts
+                         and isinstance(elt.elts[0], ast.Constant) else None)
+                if not isinstance(first, str):
+                    raise ValueError("REGISTRY 里有非常量名字的条目")
+                names.append(first)
+            counts["items"] = len(node.value.elts)
+        elif name == "OUT_OF_SCOPE" and "out_scope" not in counts:
+            if not isinstance(node.value, ast.Dict):
+                raise ValueError("OUT_OF_SCOPE 不是字面量字典")
+            counts["out_scope"] = len(node.value.keys)
+    if "items" not in counts or "out_scope" not in counts:
+        raise ValueError("源码里找不到 REGISTRY / OUT_OF_SCOPE 的字面量赋值")
+    counts["names"] = names
+    return counts
+
+
+def _tip_is_ancestor(repo, tip):
+    """`tip` 是否 `HEAD` 的祖先（`git merge-base --is-ancestor`）：True / False；git 判不了 ⇒ None。"""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", tip, "HEAD"],
+                           capture_output=True, timeout=30, env=_clean_git_env())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode == 0:
+        return True
+    if p.returncode == 1:
+        return False
+    return None
+
+
+def registry_counts_at(repo, tip):
+    """认树 tip 那棵树的实况：`({"items","out_scope","names"}, "")`；拿不到 ⇒ `(None, 原因)`。
+
+    三步，任一步不满足都是「判不了」（调用方记 rc=2，**不许落成 PASS**）：
+      ① `tip` 是 7–40 位小写 hex；
+      ② `git -C <repo> show <tip>:<本门路径>` 取得到（提交在仓内、那棵树上有本门）且数得出
+         `REGISTRY` / `OUT_OF_SCOPE`——取数只有 `git show` + AST，**不执行任何历史代码**；
+      ③ **tip 是 `HEAD` 的祖先**——认树锚只能指「已经在当前历史里」的树；指到别的分支、
+         或被 rebase 掉的旧提交上，数字对得上也不算数。
+    """
+    tip = str(tip or "")
+    if not _TIP_HEX_RE.match(tip):
+        return None, "认树 tip %r 不是 7–40 位小写 hex" % tip
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "show", "%s:%s" % (tip, _GATE_SELF_REL)],
+                           capture_output=True, timeout=30, env=_clean_git_env())
+    except (OSError, subprocess.SubprocessError) as ex:
+        return None, "`git show %s:%s` 跑不起来（%s）" % (tip, _GATE_SELF_REL, ex)
+    if p.returncode != 0 or not p.stdout:
+        return None, "认树 tip `%s` 取不到 `%s`（提交不在本仓历史里，或那棵树上还没有本门）" % (
+            tip, _GATE_SELF_REL)
+    try:
+        counts = registry_counts_in_source(p.stdout.decode("utf-8"))
+    except (ValueError, SyntaxError, UnicodeDecodeError) as ex:
+        return None, "认树 tip `%s` 的门源码数不出 REGISTRY（%s）" % (tip, ex)
+    ancestor = _tip_is_ancestor(repo, tip)
+    if ancestor is None:
+        return None, "认树 tip `%s` 判不了是否 HEAD 的祖先（`git merge-base --is-ancestor` 跑不起来）" % tip
+    if not ancestor:
+        return None, ("认树 tip `%s` 不是 HEAD 的祖先（指到了别的分支 / 被 rebase 掉的旧提交）⇒ 判不了"
+                      % tip)
+    return counts, ""
+
+
+def check_doc_anchors(repo, evidence_path=None, goal_cmd=None, tip_resolver=None):
     """R3（卡 openmir2-tool-gate-teeth-residuals）+ F1/F2（review 92f425e9 / Leader 活锚地板）。
 
     开窗当天会**照抄三处渲染**里的数字确认「开的就是预期那棵树」：
@@ -555,15 +662,29 @@ def check_doc_anchors(repo, evidence_path=None, goal_cmd=None):
       ② 正文：`⇒ **N 项全绿**；… 清点 **M = N + K + 0**`
       ③ 提示行：`（**N 项 / 清点 M = N + K + 0**）`
     只机判其中一种时，另两种各说各话而门仍绿（review F1：把表行改成 99 仍 rc=0）⇒ 现在**三处都收**：
-    所有 `N 项(全绿|/)` 命中都必须等于 `len(REGISTRY)`；所有 `清点 M = N + K + Z` 命中都必须等于
-    `(total, in_gate, out_scope, 0)`。
+    所有 `N 项(全绿|/)` 命中都必须相等，所有 `清点 M = N + K + Z` 命中都必须相等。
+
+    **认树 tip 绑定（卡 anchor-freshness-baseline，2026-12-05）**：①②两类的活锚写的是**认树 tip
+    那棵树的实况**，不再是 HEAD 实况——每个活锚所在行、第一个历史标记之前必须有
+    「认树 tip `<hex>`」标记，三处必须指同一个 tip；本函数按 tip 复核（[`registry_counts_at`]：
+    `git show` 该提交的本门源码 + AST 数 `REGISTRY`，不执行历史代码；tip 必须是 `HEAD` 的祖先）。
+    三态：
+      * **PASS**：N == tip 的 `len(REGISTRY)` 且三元组 == `(items + out_scope, items, out_scope, 0)`；
+        行尾 info 报 `HEAD 实况 M 项（认树 tip <短 sha> 之后 +k）`。
+      * **FAIL（rc=1）**：数字与 tip 实况不一致；或三处 tip 不同。
+      * **NEED（rc=2，判不了）**：活锚没有 tip 标记；tip 不在仓内 / 取不到 / 不是 `HEAD` 的祖先。
+    **REGISTRY 之后加/删条目不判红**（只进 info）——认树锚是「开窗当天认树」用的；并行车道每加
+    一个自测就改同三行，正是 2026-12-02 合并 7f42f596b 在冲突消解里丢掉 +1（文档 80/85 对
+    REGISTRY 81 项）的成因。与 ⑤ cargo 锚「标注测量 tip、距 HEAD 只报 info」同一口径。
+    开窗前用 `--sync-doc-anchors` 刷新认树 tip。范围只限 ①② 两类（④ 断言数类仍是 HEAD 实跑口径）。
 
     **历史叙事跳过 + 活锚地板**：紧邻前文出现「历史 / 此前 / 原始记录 / 当时 / 曾」的命中是**记录、不是锚**，
     跳过；但**每一类在排除之后都必须仍有 ≥1 处活锚**——某类被排除到空 ⇒ **rc=2 判不了**
     （否则「历史」两个字就成了新的万能挡箭牌，和 `LEGACY_MARK_RE` 同族）。
     被排除的条数与行号**打印在输出里**，让「跳过清单变长」可见。
 
-    **排除项必须严格小于现值**（两类计数只增）：`排除的 N < len(REGISTRY)`、`排除的 M < total`。
+    **排除项必须严格小于现值**（两类计数只增）：`排除的 N < 认树 tip 的 len(REGISTRY)`、
+    `排除的 M < tip 的 total`（tip 判不了时退回 HEAD 实况，伪造照样抓得到）。
     否则「把写错的锚加个『历史』前缀」就能躲进排除集（review 实测：`历史：**53 项全绿**` 曾 rc=0）。
     若某天计数真的缩水，别用「历史」标记写法——把旧值写成不带标记的叙述，或改这份 docstring 的契约。
 
@@ -582,13 +703,10 @@ def check_doc_anchors(repo, evidence_path=None, goal_cmd=None):
         text = fh.read()
     # 早绑定：`_dist_note()` 在「伪造历史」那条提前返回里也会调用，别让 `wrong` 未绑定。
     missing, wrong = [], []
-    n_items = len(REGISTRY)
-    rows = inventory_rows()
-    total = len(rows)
-    in_gate = sum(1 for r in rows if r["status"] == "IN_GATE")
-    out_scope = sum(1 for r in rows if r["status"].startswith("OUT_OF_SCOPE"))
+    n_items = len(REGISTRY)          # HEAD（本进程）实况——只用于 info 与 tip 判不了时的兜底
+    total = len(inventory_rows())
 
-    _HISTORY_MARKERS = ("历史", "此前", "原始记录", "当时", "曾")
+    _HISTORY_MARKERS = _DOC_HISTORY_MARKERS
 
     def _is_history(pos):
         # **行内**判定：标记必须与数字在同一行（早期版本看前 40 字符，会误伤下一行——review 的
@@ -599,29 +717,62 @@ def check_doc_anchors(repo, evidence_path=None, goal_cmd=None):
     def _lineno(pos):
         return text.count("\n", 0, pos) + 1
 
-    n_all = [(int(m.group(1)), m.start())
-             for m in re.finditer(r"\*\*(\d+)\s*项全绿\*\*", text)]
-    n_all += [(int(m.group(1)), m.start())
-              for m in re.finditer(r"\*\*(\d+)\s*项\s*/\s*清点", text)]
-    tri_all = [(tuple(int(x) for x in m.groups()), m.start()) for m in re.finditer(
-        r"清点\s*\*{0,2}\s*(\d+)\s*=\s*(\d+)\s*\+\s*(\d+)\s*\+\s*(\d+)", text)]
+    n_all = [(int(m.group(1)), m.start()) for m in _N_GREEN_RE.finditer(text)]
+    n_all += [(int(m.group(1)), m.start()) for m in _N_SLASH_RE.finditer(text)]
+    tri_all = [((int(m.group(2)), int(m.group(4)), int(m.group(6)), int(m.group(8))), m.start())
+               for m in _TRI_RE.finditer(text)]
 
     n_live = [(v, p) for v, p in n_all if not _is_history(p)]
     tri_live = [(v, p) for v, p in tri_all if not _is_history(p)]
     n_excl = [p for _v, p in n_all if _is_history(p)]
     tri_excl = [p for _v, p in tri_all if _is_history(p)]
 
+    # ---- 认树 tip 绑定（卡 anchor-freshness-baseline，2026-12-05）----
+    # ①②两类的活锚声明的是「认树 tip 那棵树的实况」：每个活锚所在行、第一个历史标记之前必须有
+    # 「认树 tip `<hex>`」标记，三处指同一个 tip。取数走 `tip_resolver`（缺省 = git show + AST +
+    # 祖先校验，见 registry_counts_at；自测注入合成解析器，不看真实仓库）。
+    resolve_tip = tip_resolver or registry_counts_at
+
+    def _tip_of(pos):
+        """锚所在行、第一个历史标记之前的「认树 tip `<hex>`」；没有 ⇒ None（锚前锚后都认）。"""
+        ls = text.rfind(chr(10), 0, pos) + 1
+        le = text.find(chr(10), pos)
+        line = text[ls:(len(text) if le < 0 else le)]
+        cut = len(line)
+        for w in _HISTORY_MARKERS:
+            i = line.find(w)
+            if 0 <= i < cut:
+                cut = i
+        m = re.search(_TIP_MARK_PAT, line[:cut])
+        return m.group(1) if m else None
+
+    tip_lines, no_tip = {}, []
+    for _v, p in n_live + tri_live:
+        _t = _tip_of(p)
+        if _t is None:
+            no_tip.append(_lineno(p))
+        else:
+            tip_lines.setdefault(_t, []).append(_lineno(p))
+    anchor_tip = next(iter(tip_lines)) if len(tip_lines) == 1 else None
+    anchored, anchor_err = None, ""
+    if anchor_tip is not None and not no_tip:
+        anchored, anchor_err = resolve_tip(repo, anchor_tip)
+    # 对账基准 = 认树 tip 的实况；tip 判不了时退回 HEAD 实况（伪造历史的判定要有数可比；
+    # 「判不了」在下面照样点名为 rc=2，不会被这里放过去）。
+    base_n = anchored["items"] if anchored else n_items
+    base_m = (anchored["items"] + anchored["out_scope"]) if anchored else total
+
     # **伪造历史**（review：多锚情形下的洞）：把写错的锚前缀加个『历史』就能躲进排除集。
     # 排除项必须**严格小于**现值——本卡两类计数都是只增的，真历史值（47/48、52=47+5+0）都小于现值；
     # 出现「排除项 ≥ 现值」只可能是伪造（或计数真的缩过水，那就别用历史标记写法，见 docstring）。
     forged = []
     for v, p in n_all:
-        if _is_history(p) and v >= n_items:
-            forged.append("N 类排除项 %d ≥ 现值 %d（行 %d）⇒ 不能当历史" % (v, n_items, _lineno(p)))
+        if _is_history(p) and v >= base_n:
+            forged.append("N 类排除项 %d ≥ 现值 %d（行 %d）⇒ 不能当历史" % (v, base_n, _lineno(p)))
     for t, p in tri_all:
-        if _is_history(p) and t[0] >= total:
+        if _is_history(p) and t[0] >= base_m:
             forged.append("三元组类排除项 M=%d ≥ 现值 %d（行 %d）⇒ 不能当历史"
-                          % (t[0], total, _lineno(p)))
+                          % (t[0], base_m, _lineno(p)))
 
     # ---- ④ 断言数类 / ⑤ cargo 三元组类（卡 openmir2-goal-gate-count-anchor）----
     # 这两类与上面两类**同一块文档**：历史排除 + 活锚地板 + 「排除项必须能证成历史」同口径。
@@ -680,6 +831,20 @@ def check_doc_anchors(repo, evidence_path=None, goal_cmd=None):
             d = _tip_distance(repo, tip)
             if d is not None:
                 parts.append("证据 tip `%s` 距 HEAD %d 个提交（info，不判红）" % (tip, d))
+        # 认树锚：**HEAD 实况与认树 tip 的差**——登记项加/删不判红，只在这里可见。
+        # `HEAD 实况 M 项（认树 tip <短 sha> 之后 +k[：`新增名`…]）`。
+        if anchored is not None:
+            head_names = [nm for nm, _a, _s in REGISTRY]
+            tip_names = set(anchored["names"])
+            changed = ([nm for nm in head_names if nm not in tip_names]
+                       + [nm for nm in anchored["names"] if nm not in set(head_names)])
+            parts.append("HEAD 实况 %d 项（认树 tip %s 之后 %+d%s）"
+                         % (n_items, anchor_tip[:9], n_items - anchored["items"],
+                            ("：" + "、".join("`%s`" % nm for nm in changed)) if changed else ""))
+        if anchor_tip is not None:
+            d = _tip_distance(repo, anchor_tip)
+            if d is not None:
+                parts.append("认树 tip `%s` 距 HEAD %d 个提交（info，不判红）" % (anchor_tip, d))
         return ("；" + "；".join(parts)) if parts else ""
 
     def _excl_note():
@@ -702,13 +867,26 @@ def check_doc_anchors(repo, evidence_path=None, goal_cmd=None):
         why = ("所有三元组锚都被历史排除（共 %d 处）⇒ 该类失去判据" % len(tri_all)) if tri_all \
             else "找不到任何「清点 M = N + K + 0」锚"
         missing.append("三元组类活锚为空：" + why)
-    for v in sorted({v for v, _p in n_live}):
-        if v != n_items:
-            wrong.append("`N 项` 锚写作 %d，实况 len(REGISTRY)=%d" % (v, n_items))
-    want = (total, in_gate, out_scope, 0)
-    for t in sorted({v for v, _p in tri_live}):
-        if t != want:
-            wrong.append("清点锚写作 %d = %d + %d + %d，实况 %d = %d + %d + %d" % (t + want))
+    # ---- ①② 两类按认树 tip 对账（三态见 docstring）----
+    if no_tip:
+        missing.append("N/三元组类活锚没有标注认树 tip（行 %s）⇒ 无从对账（开窗前 `--sync-doc-anchors`）"
+                       % ",".join(str(x) for x in sorted(set(no_tip))))
+    if len(tip_lines) > 1:
+        wrong.append("认树 tip 不一致（三处渲染必须指同一棵树）：%s" % "；".join(
+            "`%s`（行 %s）" % (t, ",".join(str(x) for x in ls))
+            for t, ls in sorted(tip_lines.items())))
+    if anchor_tip is not None and anchored is None:
+        missing.append("认树锚判不了：%s" % anchor_err)
+    if anchored is not None:
+        for v in sorted({v for v, _p in n_live}):
+            if v != anchored["items"]:
+                wrong.append("`N 项` 锚写作 %d，认树 tip `%s` 实况 len(REGISTRY)=%d"
+                             % (v, anchor_tip, anchored["items"]))
+        want = (anchored["items"] + anchored["out_scope"], anchored["items"], anchored["out_scope"], 0)
+        for t in sorted({v for v, _p in tri_live}):
+            if t != want:
+                wrong.append("清点锚写作 %d = %d + %d + %d，认树 tip `%s` 实况 %d = %d + %d + %d"
+                             % (t + (anchor_tip,) + want))
 
     # ④ 断言数类：地板 → 实跑可失败 → 文档值必等于实跑值。
     if not ga_live:
@@ -779,12 +957,112 @@ def check_doc_anchors(repo, evidence_path=None, goal_cmd=None):
         return 2, "；".join(missing + wrong) + _excl_note() + _dist
     if wrong:
         return 1, "；".join(wrong) + _excl_note() + _dist
-    return 0, ("认树锚一致：%d 项 / 清点 %d = %d + %d + 0（N 活 %d/共 %d、三元组活 %d/共 %d、"
+    if anchored is None:
+        # 理论上不可达（上面 missing 已点名「没有标注 tip / 判不了」）；兜底也不许落成 PASS。
+        return 2, "认树锚判不了：没有可对账的认树 tip" + _excl_note() + _dist
+    return 0, ("认树锚一致：认树 tip `%s` ⇒ %d 项 / 清点 %d = %d + %d + 0（N 活 %d/共 %d、三元组活 %d/共 %d、"
                "断言数活 %d/共 %d=实跑 %s、cargo 活 %d/共 %d）%s"
-               % (n_items, total, in_gate, out_scope,
+               % (anchor_tip[:9], anchored["items"],
+                  anchored["items"] + anchored["out_scope"], anchored["items"], anchored["out_scope"],
                   len(n_live), len(n_all), len(tri_live), len(tri_all),
                   len(ga_live), len(ga_all), ga_actual, len(car_live), len(car_all),
                   _excl_note() + _dist))
+
+
+def _live_region(line):
+    """一行里「第一个历史标记之前」的部分——活锚只可能落在这里（与 check_doc_anchors 同口径）。"""
+    cut = len(line)
+    for w in _DOC_HISTORY_MARKERS:
+        i = line.find(w)
+        if 0 <= i < cut:
+            cut = i
+    return line[:cut]
+
+
+def rewrite_doc_anchors(text, counts, tip):
+    """把认树锚文档里的活锚数字与「认树 tip」改成 `counts` / `tip` 的实况。返回 `(新文本, [拒改原因])`。
+
+    **只改机器所有的部分**：`**N 项全绿**`、`**N 项 / 清点 …**`、`清点 M = N + K + 0` 里的数字，
+    以及**已有**「认树 tip `<hex>`」标记里的 hex。历史叙事（第一个「此前 / 历史 / …」标记之后的）
+    一个字不动；行尾形态原样保留。正则与 `check_doc_anchors` 共用（`_N_GREEN_RE` 等），
+    保证「门认的锚」就是「回填改的字」。
+
+    活锚所在行的活区里没有 tip 标记 ⇒ **不猜插入位置**：整份拒改并点名行号——标记格式由卡
+    anchor-freshness-baseline 一次定型，新增渲染请先手工补标记。
+    """
+    items, out_scope = counts["items"], counts["out_scope"]
+    total = items + out_scope
+    problems, lines = [], text.splitlines(keepends=True)
+    for idx, line in enumerate(lines):
+        core = line.rstrip("\r\n")
+        ending = line[len(core):]
+        region = _live_region(core)
+        rest = core[len(region):]
+        if not (_N_GREEN_RE.search(region) or _N_SLASH_RE.search(region)
+                or _TRI_RE.search(region)):
+            continue
+        if not re.search(_TIP_MARK_PAT, region):
+            problems.append("行 %d 的活锚没有「认树 tip」标记（请先手工补标记，回填不猜位置）" % (idx + 1))
+            continue
+        region = _N_GREEN_RE.sub(lambda m: "**%d%s**" % (items, m.group(2)), region)
+        region = _N_SLASH_RE.sub(lambda m: "**%d%s" % (items, m.group(2)), region)
+        region = _TRI_RE.sub(
+            lambda m: "清点%s%d%s%d%s%d%s%d" % (m.group(1), total, m.group(3), items,
+                                               m.group(5), out_scope, m.group(7), 0),
+            region)
+        region = re.sub(r"(认树\s*tip\s*`)[0-9a-f]{7,40}(`)",
+                        lambda m: m.group(1) + tip + m.group(2), region)
+        lines[idx] = region + rest + ending
+    if problems:
+        return text, problems
+    return "".join(lines), []
+
+
+def sync_doc_anchors(repo, tip=None, write=False, resolver=None):
+    """把认树锚文档的三处活锚回填成 `tip`（默认 `HEAD`）那棵树的实况。返回 `(rc, 说明, diff)`。
+
+    * rc **0**：已一致（无需写）或已写盘；rc **1**：需要回填但未写（默认只出 diff——**先看清
+      diff 再加 `--write`**）；rc **2**：判不了 / 拒改（文件未动）。
+    * 只写 `DOC_ANCHOR_REL` 一个文件，且只在 `write=True` 且确有变化时写；写入范围见
+      [`rewrite_doc_anchors`]（三处数字 + tip，历史说明不动）。
+    * 实况取法与门同一口径（[`registry_counts_at`]：git show + AST + 祖先校验），所以这里回填的
+      数字正是门随后要复核的数字。认树 tip 建议取**合并目标**的 tip（稳定祖先）——取尚未合并的
+      车道提交，rebase 之后它就不再是 HEAD 的祖先，门会判 NEED。
+    """
+    path = os.path.join(str(repo), DOC_ANCHOR_REL)
+    if not os.path.isfile(path):
+        return 2, "认树锚文档缺失：%s" % DOC_ANCHOR_REL, None
+    resolve = resolver or registry_counts_at
+    if tip is None:
+        try:
+            p = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                               capture_output=True, text=True, timeout=30, env=_clean_git_env())
+        except (OSError, subprocess.SubprocessError) as ex:
+            return 2, "取不到 HEAD（%s）" % ex, None
+        tip = (p.stdout or "").strip() if p.returncode == 0 else ""
+        if not re.fullmatch(r"[0-9a-f]{40}", tip):
+            return 2, "取不到 HEAD（`git rev-parse HEAD` rc=%s）⇒ 请用 --tip 指定" % p.returncode, None
+    tip = str(tip).lower()
+    counts, why = resolve(repo, tip)
+    if counts is None:
+        return 2, "认树锚判不了：%s" % why, None
+    with open(path, encoding="utf-8", newline="") as fh:
+        raw = fh.read()
+    new, problems = rewrite_doc_anchors(raw, counts, tip)
+    if problems:
+        return 2, "拒改（文件未动）：" + "；".join(problems), None
+    summary = "认树 tip `%s` ⇒ %d 项 / 清点 %d = %d + %d + 0" % (
+        tip, counts["items"], counts["items"] + counts["out_scope"], counts["items"], counts["out_scope"])
+    if new == raw:
+        return 0, "认树锚已是 %s（%s 无需改动）" % (summary, DOC_ANCHOR_REL), None
+    diff = "".join(difflib.unified_diff(
+        raw.splitlines(keepends=True), new.splitlines(keepends=True),
+        fromfile=DOC_ANCHOR_REL, tofile=DOC_ANCHOR_REL + "（回填后）", n=0))
+    if not write:
+        return 1, "需要回填：%s（未写盘：看过下面的 diff 没问题再加 --write）" % summary, diff
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(new)
+    return 0, "已回填：%s（%s）" % (summary, DOC_ANCHOR_REL), diff
 
 
 def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
@@ -838,11 +1116,25 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
     if check_inventory:
         print("%s DOC_ANCHORS %s" % (
             {0: "PASS", 1: "FAIL", 2: "NEED"}.get(doc_rc, "FAIL"), doc_detail))
+    # **门级检查必须上汇总行**（卡 anchor-freshness-baseline，2026-12-05）：注册项之外还有
+    # 两类同样决定 rc 的门级检查——未分类（A3）与认树锚（R3，299636772 接入时只加了独立行
+    # `FAIL/NEED DOC_ANCHORS …` 与 rc 分支，没同步汇总行）⇒ master 0c00069ed 实况：
+    # `TOTAL 81 项：绿 81 / 红 0` 与 `FAIL DOC_ANCHORS`、rc=2 同屏，只看汇总行会误读成全绿。
+    # 未分类此前已有 `；**未分类 N**` 后缀，这里给认树锚补同构后缀。**计数口径不变**：
+    # TOTAL/绿/红/需人工/跳过仍只数注册项（牙13b/13c 钉住 `红 0`/`需人工 1` 的注册项语义），
+    # 门级状态只以后缀呈现（牙12c 钉住后缀与 run() 级 rc 接线）。
+    gate_level = []
+    if unclassified:
+        gate_level.append("**未分类 %d**" % len(unclassified))
+    if doc_rc == 1:
+        gate_level.append("**认树锚 FAIL**")
+    elif doc_rc == 2:
+        gate_level.append("**认树锚 NEED**")
     print("TOTAL %d 项：绿 %d / 红 %d / 需人工 %d / 跳过 %d%s"
           % (len(results),
              sum(1 for r in results if not r.get("skipped") and r.get("state") == PASS),
              len(bad), len(need), sum(1 for r in results if r.get("skipped")),
-             ("；**未分类 %d**" % len(unclassified)) if unclassified else ""))
+             ("；" + " / ".join(gate_level)) if gate_level else ""))
     if need:
         print("NEED %d 项（工具自述判不了 rc=2，**不是**红；需人工确认环境/仓库）：%s"
               % (len(need), ", ".join(r["name"] for r in need)))
@@ -1092,6 +1384,17 @@ def selftest():
         _r3_ev = os.path.join(_r3_root, "evidence.json")
         _r3_tip = "abc1234de"
         _r3_car = (141, 3366, 3303, 63)
+        # 认树 tip（卡 anchor-freshness-baseline）：合成 tip → 合成实况。默认映射 = 「与 HEAD
+        # （本进程 REGISTRY / 清点）完全一致」；个别牙往里登记更早的树 / 第二棵树，或删掉条目
+        # 制造「tip 取不到」。不看真实仓库的 git 历史。
+        _r3_tip2 = "abc1234df"
+        _fake_tip_ok = {"items": _n, "out_scope": _o,
+                        "names": [nm for nm, _a, _s in REGISTRY]}
+        _fake_tip_map = {_r3_tip: dict(_fake_tip_ok)}
+
+        def _fake_tip(repo, tip):
+            got = _fake_tip_map.get(tip)
+            return (got, "") if got is not None else (None, "合成：认树 tip `%s` 取不到" % tip)
         _ga_real, _ga_real_err = _run_goal_assertion_count(_r3_root)
         chk(_ga_real is not None and _ga_real > 0,
             "R4pre goal_gate selftest 实跑值可取得（实跑 %r；%s）" % (_ga_real, _ga_real_err))
@@ -1114,20 +1417,30 @@ def selftest():
 
         def _r3_check(**kw):
             kw.setdefault("evidence_path", _r3_ev)
+            kw.setdefault("tip_resolver", _fake_tip)
             return check_doc_anchors(_r3_root, **kw)
 
         def _r3_write(table_n=None, tri=None, note_n=None, drop_tri=False,
-                      ga=None, car=None, car_tip=_r3_tip, drop_ga=False, drop_car=False):
+                      ga=None, car=None, car_tip=_r3_tip, drop_ga=False, drop_car=False,
+                      body_n=None, anchor_tip=_r3_tip, anchor_tip_body=None):
             tn = _n if table_n is None else table_n
+            bn = _n if body_n is None else body_n
             tr = (_m, _g, _o) if tri is None else tri
             nn = _n if note_n is None else note_n
             _NL3 = chr(10)
-            body = "| 1 | 工具门 | ⇒ **%d 项全绿**；`--inventory` rc=0 |" % tn + _NL3
+
+            def _at(t):
+                # 认树 tip 标记：锚之后、历史标记之前；`None` ⇒ 不写标记（R3k / 牙S6 用）。
+                return ("（认树 tip `%s`）" % t) if t else ""
+
+            at_head = _at(anchor_tip)
+            at_body = _at(anchor_tip if anchor_tip_body is None else anchor_tip_body)
+            body = "| 1 | 工具门 | ⇒ **%d 项全绿**%s；`--inventory` rc=0 |" % (tn, at_head) + _NL3
             if not drop_tri:
-                body += ("- ⇒ **%d 项全绿**；`--inventory` ⇒ 清点 **%d = %d + %d + 0**"
-                         % (_n, tr[0], tr[1], tr[2])) + _NL3
-                body += ("> 提示：**%d 项 / 清点 %d = %d + %d + 0**"
-                         % (nn, tr[0], tr[1], tr[2])) + _NL3
+                body += ("- ⇒ **%d 项全绿**；`--inventory` ⇒ 清点 **%d = %d + %d + 0**%s"
+                         % (bn, tr[0], tr[1], tr[2], at_body)) + _NL3
+                body += ("> 提示：**%d 项 / 清点 %d = %d + %d + 0**%s"
+                         % (nn, tr[0], tr[1], tr[2], at_head)) + _NL3
             # ④⑤：与生产文档同形的两行（不写死 85 —— 跟着实跑值走，否则下次加牙自己就红了）。
             gv = (_ga_real, _ga_real) if ga is None else ga
             cv = _r3_car if car is None else car
@@ -1203,8 +1516,9 @@ def selftest():
             _N = chr(10)
             g = (_ga_real, _ga_real) if ga is None else ga
             c = _r3_car if car is None else car
-            return ("| 1 | 工具门 | ⇒ **%d 项全绿**；`--inventory` rc=0 |" % _n + _N
-                    + "清点 **%d = %d + %d + 0**" % (_m, _g, _o) + _N
+            return ("| 1 | 工具门 | ⇒ **%d 项全绿**（认树 tip `%s`）；`--inventory` rc=0 |"
+                    % (_n, _r3_tip) + _N
+                    + "清点 **%d = %d + %d + 0**（认树 tip `%s`）" % (_m, _g, _o, _r3_tip) + _N
                     + "- `goal_gate selftest` ⇒ **%d 条断言 %d 通过**" % g + _N
                     + "- `cargo test --workspace` ⇒ **%d suites，running %d = passed %d + "
                       "ignored %d**%s" % (c + ((("（`%s` 实测）" % tip) if tip else ""),)) + _N)
@@ -1337,6 +1651,182 @@ def selftest():
         _r3_ev_write()
         _r3z_rc, _r3z_dt = _r3_check()
         chk(_r3z_rc == 0, "R4z/R5z 复原后仍 rc=0（%r）" % (_r3z_dt,))
+
+        # ---- 认树 tip 三态 + 「登记项增减不判红」（卡 anchor-freshness-baseline）----
+        _r3_write(anchor_tip=None)        # 三处活锚都没有 tip 标记
+        _r3k_rc, _r3k_dt = _r3_check()
+        chk(_r3k_rc == 2 and "没有标注认树 tip" in _r3k_dt and "行 1,2,3" in _r3k_dt,
+            "R3k 活锚没有认树 tip 标记 ⇒ rc=2 判不了并点名行号（%r）" % (_r3k_dt,))
+        _r3_write()                       # 标记在，但 tip 取不到（从合成解析器里删掉）
+        del _fake_tip_map[_r3_tip]
+        try:
+            _r3l_rc, _r3l_dt = _r3_check()
+        finally:
+            _fake_tip_map[_r3_tip] = dict(_fake_tip_ok)
+        chk(_r3l_rc == 2 and "认树锚判不了" in _r3l_dt and _r3_tip in _r3l_dt,
+            "R3l 认树 tip 取不到 ⇒ rc=2 判不了（不许落成 PASS；%r）" % (_r3l_dt,))
+        # 登记项增减**不判红**：认树 tip 是较早的树（少 1 项），文档数字与该 tip 一致 ⇒ PASS，
+        # 差额只进 info（`HEAD 实况 … 项（认树 tip … 之后 +1：`<新增名>``）。
+        _fake_tip_map["00000a1"] = {"items": _n - 1, "out_scope": _o,
+                                    "names": _fake_tip_ok["names"][:-1]}
+        _r3_write(table_n=_n - 1, body_n=_n - 1, tri=(_m - 1, _n - 1, _o), note_n=_n - 1,
+                  anchor_tip="00000a1")
+        _r3m_rc, _r3m_dt = _r3_check()
+        chk(_r3m_rc == 0 and ("HEAD 实况 %d 项（认树 tip 00000a1 之后 +1" % _n) in _r3m_dt
+            and ("`%s`" % _fake_tip_ok["names"][-1]) in _r3m_dt,
+            "R3m REGISTRY 比认树 tip 多 1 项 ⇒ 仍 PASS，差额只进 info（%r）" % (_r3m_dt,))
+        # 三处渲染指不同的树 ⇒ 各说各话 ⇒ rc=1（即便两棵树条数相同）。
+        _fake_tip_map[_r3_tip2] = dict(_fake_tip_ok)
+        _r3_write(anchor_tip_body=_r3_tip2)
+        _r3n_rc, _r3n_dt = _r3_check()
+        chk(_r3n_rc == 1 and "认树 tip 不一致" in _r3n_dt,
+            "R3n 三处渲染的认树 tip 不同 ⇒ rc=1（%r）" % (_r3n_dt,))
+
+        # ---- 真解析器（总监条件 a/b：git show + AST + 必须是 HEAD 祖先；不执行历史代码）----
+        _r3o_repo = _tf_r3.mkdtemp(prefix="tsg-tiprepo-")
+        _r3o_gate_dir = os.path.join(_r3o_repo, "tools", "hygiene")
+        os.makedirs(_r3o_gate_dir, exist_ok=True)
+
+        def _r3o_git(*args):
+            return subprocess.run(
+                ["git", "-C", _r3o_repo, "-c", "user.name=tsg-selftest",
+                 "-c", "user.email=tsg@example.invalid", "-c", "core.autocrlf=false"]
+                + list(args), capture_output=True, text=True, timeout=60, env=_clean_git_env())
+
+        def _r3o_commit(items):
+            with open(os.path.join(_r3o_gate_dir, "tool_selftest_gate.py"), "w",
+                      encoding="utf-8") as fh:
+                fh.write("REGISTRY = [\n" + "".join(
+                    "    (\"t%d\", [\"tools/t%d.py\", \"--selftest\"], False),\n" % (i, i)
+                    for i in range(items)) + "]\nOUT_OF_SCOPE = {\"tools/x.py\": \"why\"}\n")
+            _r3o_git("add", "-A")
+            _r3o_git("commit", "-q", "-m", "items=%d" % items)
+            return _r3o_git("rev-parse", "HEAD").stdout.strip()
+
+        _r3o_git("init", "-q")
+        _r3o_a = _r3o_commit(2)
+        _r3o_b = _r3o_commit(3)       # HEAD：3 项；A 是 HEAD 的祖先
+        _r3o_ca, _ = registry_counts_at(_r3o_repo, _r3o_a[:9])
+        _r3o_cb, _ = registry_counts_at(_r3o_repo, _r3o_b)
+        chk(_r3o_ca is not None and _r3o_cb is not None
+            and (_r3o_ca["items"], _r3o_ca["out_scope"], _r3o_ca["names"]) == (2, 1, ["t0", "t1"])
+            and (_r3o_cb["items"], _r3o_cb["names"]) == (3, ["t0", "t1", "t2"]),
+            "R3o 真解析器：祖先 tip（短号 / 全号）⇒ 该树实况 {items,out_scope,names}"
+            "（git show + AST，不执行历史代码）")
+        _r3o_x, _r3o_xwhy = registry_counts_at(_r3o_repo, "0" * 40)
+        _r3o_y, _r3o_ywhy = registry_counts_at(_r3o_repo, "zzzz")
+        chk(_r3o_x is None and "取不到" in _r3o_xwhy and _r3o_y is None and "hex" in _r3o_ywhy,
+            "R3p 真解析器：tip 不在仓内 / 不是 hex ⇒ (None, 原因)")
+        # 非祖先：另起一条独立历史当 HEAD ⇒ 旧 HEAD（3 项那棵）不再是祖先 ⇒ 判不了。
+        _r3o_git("checkout", "-q", "--orphan", "side")
+        _r3o_git("rm", "-rq", "--cached", ".")
+        _r3o_c = _r3o_commit(9)
+        _r3o_nb, _r3o_nbwhy = registry_counts_at(_r3o_repo, _r3o_b)
+        _r3o_nc, _ = registry_counts_at(_r3o_repo, _r3o_c)
+        chk(_r3o_nb is None and "不是 HEAD 的祖先" in _r3o_nbwhy and _r3o_nc is not None
+            and _r3o_nc["items"] == 9,
+            "R3q 真解析器：tip 不是 HEAD 的祖先 ⇒ 判不了（数字对得上也不算数；%r）"
+            % (_r3o_nbwhy,))
+        # AST 计数器对**本文件工作区版本**必须等于导入计数（与仓库历史无关的状态牙）。
+        with open(os.path.abspath(__file__), encoding="utf-8") as fh:
+            _r3p_counts = registry_counts_in_source(fh.read())
+        chk(_r3p_counts["items"] == len(REGISTRY)
+            and _r3p_counts["out_scope"] == len(OUT_OF_SCOPE)
+            and _r3p_counts["names"] == [nm for nm, _a, _s in REGISTRY],
+            "R3r AST 计数器对本文件 == 导入计数（items %d / out_scope %d / 名单同序）"
+            % (len(REGISTRY), len(OUT_OF_SCOPE)))
+
+        # ---- --sync-doc-anchors 回填（总监条件 d：先看 diff 再写；只动三处数字与 tip）----
+        def _sync_read():
+            with open(_r3_path, encoding="utf-8", newline="") as fh:
+                return fh.read()
+
+        _r3_write()                                  # 规范形态 = 手写 oracle
+        _sync_canonical = _sync_read()
+        _r3_write(table_n=_n + 3, body_n=_n + 3, tri=(_m + 3, _n + 3, _o), note_n=_n + 3)   # 陈旧：三处都多 3
+        _sync_before = _sync_read()
+        _sync_rc, _sync_msg, _sync_diff = sync_doc_anchors(_r3_root, tip=_r3_tip, resolver=_fake_tip)
+        chk(_sync_rc == 1 and bool(_sync_diff) and "需要回填" in _sync_msg
+            and _sync_read() == _sync_before,
+            "TSG 牙S1 回填默认不写盘：需要回填 ⇒ rc=1 + 出 diff、文件逐字节未动")
+        _sync_rc2, _sync_msg2, _sync_diff2 = sync_doc_anchors(
+            _r3_root, tip=_r3_tip, write=True, resolver=_fake_tip)
+        chk(_sync_rc2 == 0 and _sync_read() == _sync_canonical,
+            "TSG 牙S2 --write 回填结果 == 规范形态（逐字节：只改了三处数字与 tip）")
+        _sync_rc3, _sync_msg3, _sync_diff3 = sync_doc_anchors(
+            _r3_root, tip=_r3_tip, write=True, resolver=_fake_tip)
+        chk(_sync_rc3 == 0 and _sync_diff3 is None and _sync_read() == _sync_canonical,
+            "TSG 牙S3 已一致 ⇒ rc=0、无 diff、不写盘（幂等）")
+        _r3_sync_rc, _r3_sync_dt = _r3_check()
+        chk(_r3_sync_rc == 0, "TSG 牙S4 回填后的文档过门：认树锚一致 rc=0（%r）" % (_r3_sync_dt,))
+        # 只换 tip（两棵树条数相同）：只有标记里的 hex 变，数字与历史说明不动。
+        _sync_rc5, _sync_msg5, _sync_diff5 = sync_doc_anchors(
+            _r3_root, tip=_r3_tip2, write=True, resolver=_fake_tip)
+        chk(_sync_rc5 == 0 and _sync_read() == _sync_canonical.replace(
+                "认树 tip `%s`" % _r3_tip, "认树 tip `%s`" % _r3_tip2),
+            "TSG 牙S5 换认树 tip（条数相同）⇒ 只有 tip 标记变、其余逐字节不动")
+        # 历史说明不动（总监条件 d）：锚所在行带「此前 / 历史」叙事——里面也有数字、甚至同形的
+        # `N 项全绿` / 清点三元组——回填只能改活区。构造：规范形态 + 两行历史尾；陈旧形态 = 同样的
+        # 历史尾 + 活锚多 3。回填后必须与「规范形态 + 同样的历史尾」逐字节相等，且过门 rc=0。
+        _s9_hist1 = ("；此前 2026-11-26 起 **80/85**，含 `manifest_merge_audit`；"
+                     "历史：`8b7c9c281` 当时 **47 项全绿**")
+
+        def _s9_with_history():
+            # 按行尾保留切分：`_r3_write` 用文本模式写盘 ⇒ Windows 下合成文档是 CRLF（真实文档是
+            # LF）；回填对两种行尾都必须原样保留，所以这里不能假设行尾形态。
+            ls = _sync_read().splitlines(keepends=True)
+
+            def _core(x):
+                return x.rstrip("\r\n")
+
+            c0, c1 = _core(ls[0]), _core(ls[1])
+            assert c0.endswith(" |") and c1.endswith("）"), "牙S9 夹具形态变了"
+            ls[0] = c0[:-2] + _s9_hist1 + " |" + ls[0][len(c0):]
+            ls[1] = c1 + "；此前 清点 **60 = 55 + 5 + 0**" + ls[1][len(c1):]
+            return "".join(ls)
+
+        _r3_write()
+        _s9_want = _s9_with_history()
+        _r3_write(table_n=_n + 3, body_n=_n + 3, tri=(_m + 3, _n + 3, _o), note_n=_n + 3)
+        _s9_stale = _s9_with_history()      # 先算内容，再开文件写（"w" 会先截断）
+        with open(_r3_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(_s9_stale)
+        _s9_rc, _s9_msg, _s9_diff = sync_doc_anchors(
+            _r3_root, tip=_r3_tip, write=True, resolver=_fake_tip)
+        chk(_s9_rc == 0 and _sync_read() == _s9_want,
+            "TSG 牙S9 锚所在行的「此前 / 历史」叙事逐字节不动（只改活区数字与 tip）")
+        _s9_chk_rc, _s9_chk_dt = _r3_check()
+        chk(_s9_chk_rc == 0 and "排除历史" in _s9_chk_dt,
+            "TSG 牙S9 历史尾里的同形数字过门时仍被排除（rc=0；%r）" % (_s9_chk_dt,))
+        _r3_write()                                  # 复原（tip = _r3_tip）
+        # 活锚没有 tip 标记 ⇒ 拒改（不猜插入位置），文件未动。
+        _r3_write(anchor_tip=None)
+        _sync_before = _sync_read()
+        _sync_rc6, _sync_msg6, _sync_diff6 = sync_doc_anchors(
+            _r3_root, tip=_r3_tip, write=True, resolver=_fake_tip)
+        chk(_sync_rc6 == 2 and "拒改" in _sync_msg6 and "行 1" in _sync_msg6
+            and _sync_read() == _sync_before,
+            "TSG 牙S6 活锚没有 tip 标记 ⇒ 拒改 rc=2、文件未动（%r）" % (_sync_msg6[:60],))
+        _r3_write()
+        _sync_rc7, _sync_msg7, _sync_diff7 = sync_doc_anchors(
+            _r3_root, tip="00000b1", write=True, resolver=_fake_tip)
+        chk(_sync_rc7 == 2 and "判不了" in _sync_msg7 and _sync_read() == _sync_canonical,
+            "TSG 牙S7 认树 tip 判不了 ⇒ rc=2、不写盘")
+        # 不传 tip ⇒ 取仓库 HEAD 全 40 位（只验接线：假解析器截获 tip；默认不写盘）。
+        _sync_seen = []
+
+        def _sync_capture(r, t):
+            _sync_seen.append(t)
+            return {"items": len(REGISTRY), "out_scope": len(OUT_OF_SCOPE),
+                    "names": [nm for nm, _a, _s in REGISTRY]}, ""
+
+        sync_doc_anchors(root, resolver=_sync_capture)
+        chk(len(_sync_seen) == 1 and re.fullmatch(r"[0-9a-f]{40}", _sync_seen[0] or "") is not None,
+            "TSG 牙S8 不传 --tip ⇒ 取仓库 HEAD 的全 40 位（实得 %r）" % (_sync_seen[:1],))
+        _r3_write()
+        _r3_ev_write()
+        _r3zz_rc, _r3zz_dt = _r3_check()
+        chk(_r3zz_rc == 0, "R3z/S 组复原后仍 rc=0（%r）" % (_r3zz_dt,))
         chk(r_c3["rc"] == NEED_RC and classify_rc(r_c3["rc"]) == NEED
             and "PowerShell" in r_c3["tail"],
             "TSG 牙C3 找不到 PowerShell ⇒ run_one rc=2/NEED（判不了，不抛异常）")
@@ -1606,6 +2096,51 @@ def selftest():
         chk(rc12b == 2
             and "UNCLASSIFIED tools/__fake_unclassified__.py" in buf12b.getvalue(),
             "TSG 牙12b（F2）真 run() + 假未分类 ⇒ rc=2 且打印 UNCLASSIFIED（接线牙）")
+        # 牙12c（卡 anchor-freshness-baseline，2026-12-05）：**门级检查必须上汇总行**。
+        # 认树锚（DOC_ANCHORS）判红/判不了时 rc 早就对（2/3），但汇总行 `TOTAL … 红 b`
+        # 只数注册项 ⇒ master 0c00069ed 实况：`TOTAL 81 项：绿 81 / 红 0` 与
+        # `FAIL DOC_ANCHORS`、rc=2 同屏。未分类这类门级红此前已有 `；**未分类 N**` 后缀，
+        # 认树锚没有 ⇒ 同一行对两类门级红处理不一致。本牙钉三件事：
+        #   ① run() 级接线：doc_rc=1 ⇒ rc=2、doc_rc=2 ⇒ rc=3（删 rc 分支 ⇒ 红）；
+        #   ② 汇总行带 `认树锚 FAIL` / `认树锚 NEED` 后缀（删后缀 ⇒ 红；注册项红仍 0）；
+        #   ③ 认树锚一致 ⇒ rc=0 且汇总行不带任何门级后缀。
+        # 全合成：假 discover（无未分类）+ 假 check_doc_anchors + 真 run()，不看真实仓库。
+        _reg_before12c = REGISTRY
+        _doc_before12c = globals()["check_doc_anchors"]
+
+        def _fake_clean_discover12c():
+            return [okf]
+
+        def _run12c(doc_result):
+            globals()["REGISTRY"] = [("ok", [okf], False)]
+            globals()["discover"] = _fake_clean_discover12c
+            globals()["check_doc_anchors"] = (
+                lambda repo, evidence_path=None, goal_cmd=None: doc_result)
+            buf = _io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    _res, rc = run(tmp, timeout=30)
+            finally:
+                globals()["discover"] = _orig_discover
+                globals()["REGISTRY"] = _reg_before12c
+                globals()["check_doc_anchors"] = _doc_before12c
+            total = [l for l in buf.getvalue().splitlines() if l.startswith("TOTAL ")]
+            return rc, buf.getvalue(), (total[-1] if total else "")
+
+        _rc12c_red, _out12c_red, _total12c_red = _run12c((1, "合成：N 项锚不一致"))
+        chk(_rc12c_red == 2 and "FAIL DOC_ANCHORS" in _out12c_red
+            and "认树锚 FAIL" in _total12c_red and "红 0" in _total12c_red,
+            "TSG 牙12c 认树锚判红 ⇒ 门 rc=2 且汇总行带「认树锚 FAIL」（注册项红仍 0）（rc=%r / %r）"
+            % (_rc12c_red, _total12c_red))
+        _rc12c_need, _out12c_need, _total12c_need = _run12c((2, "合成：认树锚判不了"))
+        chk(_rc12c_need == 3 and "NEED DOC_ANCHORS" in _out12c_need
+            and "认树锚 NEED" in _total12c_need,
+            "TSG 牙12c-b 认树锚判不了 ⇒ 门 rc=3 且汇总行带「认树锚 NEED」（rc=%r / %r）"
+            % (_rc12c_need, _total12c_need))
+        _rc12c_ok, _out12c_ok, _total12c_ok = _run12c((0, "合成：认树锚一致"))
+        chk(_rc12c_ok == 0 and "PASS DOC_ANCHORS" in _out12c_ok
+            and "认树锚" not in _total12c_ok and "未分类" not in _total12c_ok,
+            "TSG 牙12c-c 认树锚一致 ⇒ rc=0 且汇总行不带门级后缀（%r）" % _total12c_ok)
     finally:
         REGISTRY = saved
     print("%s: tool_selftest_gate selftest %d/%d%s"
@@ -1627,11 +2162,25 @@ def main(argv=None):
     ap.add_argument("--json", default=None)
     ap.add_argument("--inventory", action="store_true")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--sync-doc-anchors", action="store_true",
+                    help="把认树锚文档的三处活锚回填成 --tip（默认 HEAD）的实况后退出；"
+                         "默认只打印 diff，带 --write 才写盘")
+    ap.add_argument("--tip", default="",
+                    help="--sync-doc-anchors 用的认树 tip（7–40 位小写 hex；默认 HEAD）")
+    ap.add_argument("--write", action="store_true",
+                    help="--sync-doc-anchors 真正写盘（不带 = 只看 diff）")
     ap.add_argument("--selftest-hang-probe", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--selftest-no-tree-kill", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     # 守卫必须在 `--selftest` 分支之前：否则 `--selftest --selftest-no-tree-kill` 会被静默忽略。
     _apply_test_flag(args)
+    if args.sync_doc_anchors:
+        rc, msg, diff = sync_doc_anchors(repo_root(args.repo), tip=(args.tip or None),
+                                         write=args.write)
+        print(msg)
+        if diff:
+            sys.stdout.write(diff)
+        return rc
     if args.selftest:
         return selftest()
     if args.selftest_hang_probe:
