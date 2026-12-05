@@ -6524,6 +6524,12 @@ impl World {
                         &mut t.use_items,
                         target_race,
                     );
+                    // 卡 `openmir2-pvp-struck-hitter`：`RM_STRUCK_MAG` 与 `RM_STRUCK` 共用
+                    // 受害者处理器（`PlayObject.Message.cs:1562-1574`）；`wParam > 0` 时除了
+                    // 置攻方 `PvpFlag` 还要 `SetLastHiter(nParam3)`。本支只在 `damage > 0`
+                    // 内 ⇒ 与 oracle 的 `wParam > 0` 门同口径。漏登记则魔法击杀的
+                    // `ExpHitter` 恒空（`KillFunc` 读不到攻击者）。
+                    t.set_last_hiter(msg.caster_id, self.clock_ms);
                     // `BaseObject.Base.cs:629` 的 `SendRefMsg(RM_STRUCK_MAG, nDamage, …)` 也回投
                     // 受击者自己；受击玩家在 `PlayObject.Message.cs:1562-1572` 的
                     // `wParam(nDamage) > 0 && ActorId == ActorId` 支里对 `nParam3`（攻击方）
@@ -11904,10 +11910,14 @@ impl World {
             // 只回写 `hp` 会把磨损/破零整段丢掉（实体槽永远停在受击前）。oracle 改的是会话
             // `UseItems` 对象本身 ⇒ 这里必须把 `use_items` 一并写回实体。
             e.inventory.use_items = target.use_items;
-            // 命中者登记的**折叠**：C# 在 `_Attack` 里对 `Race > ActorRace.Play` 的目标
+            // 命中者登记的**折叠**：怪物侧 C# 在 `_Attack` 里对 `Race > ActorRace.Play` 的目标
             // `SendMsg(RM_STRUCK)`（`BaseObject.Attack.cs:61-64`），由目标在自己的 `Run()` 里
-            // `SetLastHiter(攻击方)`（`AnimalObject.cs:118-124`）。这里在结算之后立刻登记：
-            // 本次 `_Attack` 期间的 `StruckDamage` 仍看到旧的 `LastHiter`，与 C# 同序。
+            // `SetLastHiter(攻击方)`（`AnimalObject.cs:118-124`）。玩家侧走延迟链：
+            // `SendStruckDelayMsg(RM_REFMESSAGE, …)`（`BaseObject.Attack.cs:57`）→ 受害者到点
+            // `SendRefMsg(RM_STRUCK, …)`（`BaseObject.Base.cs:701-702`）→ 自己的 `RM_STRUCK`
+            // 支在 `wParam > 0` 时 `SetLastHiter(nParam3)`（`PlayObject.Message.cs:1564-1574`）。
+            // 两条链都在结算之后立刻登记：本次 `_Attack` 期间的 `StruckDamage` 仍看到旧的
+            // `LastHiter`，与 C# 同序。
             if target.race > crate::entity::ACTOR_RACE_PLAY {
                 // `CloneMonster.Operate` 覆盖了 `RM_STRUCK` 的 `base.Operate`
                 // （`Clone.cs:14-30` 恒 `return false`）⇒ `AnimalObject.Operate` 的
@@ -11928,6 +11938,17 @@ impl World {
                         w_param: i32::from(outcome.struck_power),
                     });
                 }
+            } else if target.race == crate::entity::ACTOR_RACE_PLAY && outcome.struck_power > 0 {
+                // 玩家受击（卡 `openmir2-pvp-struck-hitter`）：oracle 的 `RM_STRUCK` 来自
+                // `SendStruckDelayMsg(RM_REFMESSAGE, …)`（`BaseObject.Attack.cs:57`，门 =
+                // `GetHitStruckDamage` 之后 `nPower > 0`）的 +200ms 到点链；伤害结算与死亡
+                // 判定都发生在它之前，故登记**折叠**到结算后立即执行（与怪物侧同一折叠口径）。
+                // 不折叠则致死一击的 `ExpHitter` 恒空 —— `KillFunc`（`BaseObject.cs:2429-2444`）
+                // 在 `Die()` 里即时读它，+200ms 的 `RM_STRUCK` 永远赶不上。
+                // 玩家处理器（`PlayObject.Message.cs:1562-1574`）只做 `SetPkFlag` +
+                // `SetLastHiter`，**不**跑 `AnimalObject` 的 `Struck`（`Random(6)`/`Random(300)`）
+                // ⇒ 不入 `pending_struck`。
+                e.set_last_hiter(actor_id, now);
             }
         }
         // **卡 `openmir2-rm-refmessage-delay-layer`**：`_Attack` 的
