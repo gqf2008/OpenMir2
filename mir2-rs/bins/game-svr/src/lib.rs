@@ -13159,7 +13159,7 @@ fn handle_shop_cmd(
             merchant_book,
             npc_vars,
             gm,
-            deferred,
+            &mut deferred,
         );
     }
     let red = npc_vars.sys_msg.red;
@@ -48012,7 +48012,7 @@ impl HostLoop {
                 &online,
                 &gates,
                 &ground_sessions,
-                &mut shop_sessions,
+                &mut self.shop_sessions,
                 &enter_cfg,
             );
             host_prof.end("HostMarryShowName", t);
@@ -161723,10 +161723,10 @@ mod marry_pose_wiring {
         online
     }
 
-    type Gates = HashMap<u8, std::sync::mpsc::UnboundedSender<SimToGate>>;
+    type Gates = HashMap<u8, mpsc::UnboundedSender<SimToGate>>;
 
-    fn gate0() -> (Gates, std::sync::mpsc::UnboundedReceiver<SimToGate>) {
-        let (tx, rx) = std::sync::mpsc::unbounded_channel::<SimToGate>();
+    fn gate0() -> (Gates, mpsc::UnboundedReceiver<SimToGate>) {
+        let (tx, rx) = mpsc::unbounded_channel::<SimToGate>();
         let mut gates: Gates = HashMap::new();
         gates.insert(0, tx);
         (gates, rx)
@@ -162416,7 +162416,7 @@ mod marry_pose_wiring {
         let book = marry_book(
             merchant_id,
             vec![
-                record(
+                saying_record(
                     "@main",
                     "月老：<娶她/@ask> <同意/@ok>",
                     vec![action(175, "", "")],
