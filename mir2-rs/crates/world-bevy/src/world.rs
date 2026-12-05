@@ -9118,8 +9118,35 @@ impl World {
     /// 只记日志（`lib.rs` 的「只播动作帧（oracle `_Attack(null)` 返回 false）」支）⇒ 必须改调本方法；
     /// 否则 C# 侧那 115/120「有攻击命令、无目标」的 `atk_power_a/b` 两抽在 Rust 侧**整段缺失**
     /// （本片 .rs 侧归因，见 `M3RNG攻击路径三差归因报告-20261012.md`）。本 crate 不改 `bins/**`。
+    ///
+    /// **战斗态（卡 `openmir2-attack-battle-state` 写集扩展 ①）**：`GetAttackPowerHit` 在 `:73` 就调了，
+    /// 目标为空照样清标志（3 / 7 / 9，`PlayObject.Attack.cs:605-622`）。本方法等价 `hit_mode = 0`
+    /// （模式 0 不吃任何战斗态）——带模式的调用方走 [`Self::attack_swing_with_mode`]。
     #[must_use]
     pub fn attack_swing(&mut self, actor_id: i32) -> Option<i32> {
+        self.attack_swing_with_mode(actor_id, 0)
+    }
+
+    /// [`Self::attack_swing`] 的**带模式**版：`hit_mode` 是本条攻击命令的模式（与
+    /// [`Self::push_hit_mode`] 同一个值）。抽完攻击力后按 `GetAttackPowerHit` 的**目标为空支**
+    /// （`PlayObject.Attack.cs:605-622`）消费世界副本里的战斗态：
+    ///
+    /// - 3 / 7 / 9 且对应标志为真 ⇒ 清副本、推一条 [`HitModeEvent`]（`can_hit = false`）给宿主排水
+    ///   （清会话标志 + 刷 7 / 9 的戳）；
+    /// - 空支的 `nPower += HitPlus` / `canHit = true` **不接**：`_Attack(null)`（`BaseObject.Attack.cs:32-35`）
+    ///   与 `AttackSuccess(.., null)`（`:215-220`）在读之前早退 ⇒ 不可观测（卡上 H1 裁定）。
+    ///
+    /// actor 没有战斗态副本（宿主没注入）或没有 armed 标志 ⇒ 不推事件、不动任何状态 ⇒ 与
+    /// [`Self::attack_swing`] 同一条路径。不抽 RNG（取数账本不变）。
+    #[must_use]
+    pub fn attack_swing_with_mode(&mut self, actor_id: i32, hit_mode: i16) -> Option<i32> {
+        let power = self.attack_swing_impl(actor_id)?;
+        self.swing_consume_battle_state(actor_id, hit_mode);
+        Some(power)
+    }
+
+    /// [`Self::attack_swing`] 的本体（取数段 + 攻杀计数尾巴，攻击批 A 的既有实现）。
+    fn attack_swing_impl(&mut self, actor_id: i32) -> Option<i32> {
         let (dc, mode, weapon_dura) = {
             let attacker = self.entities.get(actor_id)?;
             (
@@ -9142,6 +9169,51 @@ impl World {
             self.sim.pending_yedo.push(ev);
         }
         Some(power)
+    }
+
+    /// 空挥支的战斗态消费（卡 `openmir2-attack-battle-state` ①）：[`crate::combat::apply_get_attack_power_hit`]
+    /// 的目标为空支（`PlayObject.Attack.cs:605-622`）。攻力入参传 0、返回的攻力丢弃——空支只有 3 臂会动
+    /// 攻力，而那个值不可观测（见 [`Self::attack_swing_with_mode`]）。
+    ///
+    /// 只在有消费时才动状态：清世界副本、推一条 `can_hit = false` 的 [`HitModeEvent`]。
+    fn swing_consume_battle_state(&mut self, actor_id: i32, hit_mode: i16) {
+        let Some(input) = self.sim.attack_skill_train.get(&actor_id) else {
+            return;
+        };
+        let effect = crate::combat::HitModeEffect {
+            mode: hit_mode,
+            power_hit: input.power_hit,
+            fire_hit_skill: input.fire_hit_skill,
+            twin_hit_skill: input.twin_hit_skill,
+            hit_plus: input.hit_plus,
+            hit_double: input.hit_double,
+        };
+        let (_, consumed) = crate::combat::apply_get_attack_power_hit(effect, 0, false);
+        if !(consumed.power_hit_consumed
+            || consumed.fire_hit_consumed
+            || consumed.twin_hit_consumed)
+        {
+            return;
+        }
+        if let Some(input) = self.sim.attack_skill_train.get_mut(&actor_id) {
+            if consumed.power_hit_consumed {
+                input.power_hit = false;
+            }
+            if consumed.fire_hit_consumed {
+                input.fire_hit_skill = false;
+            }
+            if consumed.twin_hit_consumed {
+                input.twin_hit_skill = false;
+            }
+        }
+        self.sim.pending_hit_mode.push(HitModeEvent {
+            actor_id,
+            mode: hit_mode,
+            can_hit: false,
+            power_hit_consumed: consumed.power_hit_consumed,
+            fire_hit_consumed: consumed.fire_hit_consumed,
+            twin_hit_consumed: consumed.twin_hit_consumed,
+        });
     }
 
     /// **攻击批 A**：攻杀计数块（`PlayObject.Attack.cs:942-956`）的唯一实现，两条攻击路径
@@ -22463,6 +22535,163 @@ mod weapon_durability_tests {
             oracle_hit_double_power(65_500, 16),
             "模式 9 与模式 7 同式"
         );
+    }
+
+    /// **① 空挥消费 · 正向臂（世界，卡 `openmir2-attack-battle-state`）**：三个标志都充能时，
+    /// `attack_swing_with_mode` 按模式各吃各的——模式 7 只清烈火、模式 9 只清双刃、模式 3 只清攻杀；
+    /// 每次推一条 `HitModeEvent`（`can_hit = false`：空挥不置 canHit），都清了之后再挥无事件。
+    ///
+    /// oracle `PlayObject.Attack.cs:605-622`（目标为空支）。
+    ///
+    /// 红检：`attack_swing_with_mode` 不调消费（= master 的空挥）⇒ 全红；事件里 `can_hit` 写 true ⇒ 红。
+    #[test]
+    fn swing_consumes_each_armed_flag_by_its_own_mode() {
+        let (mut w, p, _mid) = battle_state_world(AttackSkillInput {
+            abil_level: 10,
+            power_hit: true,
+            fire_hit_skill: true,
+            twin_hit_skill: true,
+            hit_double: 8,
+            ..Default::default()
+        });
+        let snap = w.attack_skill_train[&p].clone();
+        // 模式 7：只吃烈火。
+        assert!(w.attack_swing_with_mode(p, 7).is_some(), "空挥照抽攻击力");
+        {
+            let i = &w.attack_skill_train[&p];
+            assert!(
+                i.power_hit && !i.fire_hit_skill && i.twin_hit_skill,
+                "模式 7 只清烈火"
+            );
+        }
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1, "一次空挥至多一条事件");
+        assert_eq!((evs[0].actor_id, evs[0].mode), (p, 7));
+        assert!(
+            !evs[0].can_hit
+                && !evs[0].power_hit_consumed
+                && evs[0].fire_hit_consumed
+                && !evs[0].twin_hit_consumed,
+            "模式 7：只消费烈火，且不置 canHit"
+        );
+        // 模式 9：只吃双刃。
+        assert!(w.attack_swing_with_mode(p, 9).is_some());
+        {
+            let i = &w.attack_skill_train[&p];
+            assert!(
+                i.power_hit && !i.fire_hit_skill && !i.twin_hit_skill,
+                "模式 9 只清双刃"
+            );
+        }
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert_eq!((evs[0].actor_id, evs[0].mode), (p, 9));
+        assert!(
+            !evs[0].can_hit && evs[0].twin_hit_consumed,
+            "模式 9：只消费双刃，且不置 canHit"
+        );
+        // 模式 3：只吃攻杀。
+        assert!(w.attack_swing_with_mode(p, 3).is_some());
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert_eq!((evs[0].actor_id, evs[0].mode), (p, 3));
+        assert!(
+            !evs[0].can_hit && evs[0].power_hit_consumed,
+            "模式 3：只消费攻杀，且不置 canHit"
+        );
+        // 都清了 ⇒ 任何模式再挥都无事件。
+        for mode in [0, 3, 7, 9, 12] {
+            assert!(w.attack_swing_with_mode(p, mode).is_some());
+            assert!(
+                w.drain_hit_mode().is_empty(),
+                "mode={mode}：没充能 ⇒ 无事件"
+            );
+        }
+        let after = w.attack_skill_train[&p].clone();
+        assert!(
+            !after.power_hit && !after.fire_hit_skill && !after.twin_hit_skill,
+            "三个标志都清了"
+        );
+        assert_eq!(
+            (after.hit_plus, after.hit_double, after.abil_level),
+            (snap.hit_plus, snap.hit_double, snap.abil_level),
+            "别的字段不动"
+        );
+    }
+
+    /// **① 空挥消费 · 反向牙（逐字节不变，卡 `openmir2-attack-battle-state`）**：没有任何 armed 标志时，
+    /// `attack_swing_with_mode(p, m)`（m = 0 / 3 / 7 / 9 / 12）与 master 的空挥 `attack_swing(p)` 在两个
+    /// 同种子世界上**全状态相等**：挥出的攻击力逐值相等、其后的取数序列相等（取数账本没被推移）、
+    /// 无 `HitModeEvent`、实体与战斗态副本逐字段相等、下一 tick 的处理记录相等。
+    /// 「宿主注入过副本但没充能」与「根本没有副本」两种 actor 都查。
+    ///
+    /// 探针用怪物（`AttackPowerMode::Base`，`Lo=10 / Hi=40` 非退化区间 ⇒ 返回值随流变化）；
+    /// 玩家 `player()` 的 `dc = 0x0A_14` 区间退化、返回值恒定，不能当观测面。
+    ///
+    /// 红检：空挥消费段里多抽一次 RNG、多推一条事件、或动了副本 / 实体 ⇒ 对应等式红。
+    #[test]
+    fn unarmed_swing_with_mode_is_identical_to_plain_swing() {
+        fn setup(train: bool) -> (World, i32, i32) {
+            let mut w = World::new(16, 16);
+            w.clock_ms = 100_000;
+            let mut probe = crate::EntitySpawn::new(0, "probe", 3, 3);
+            probe.race = 80;
+            probe.dc = 0x28_0A;
+            let id = w.add_entity(probe);
+            if train {
+                w.set_attack_skill_train(
+                    id,
+                    AttackSkillInput {
+                        abil_level: 10,
+                        hit_plus: 25,
+                        hit_double: 8,
+                        ..Default::default()
+                    },
+                );
+            }
+            // 第二个探针：补「其后的取数序列」的观测（与被测挥砍同一个流）。
+            let mut probe2 = crate::EntitySpawn::new(0, "probe2", 5, 5);
+            probe2.race = 80;
+            probe2.dc = 0x28_0A;
+            let id2 = w.add_entity(probe2);
+            (w, id, id2)
+        }
+        for train in [true, false] {
+            for mode in [0i16, 3, 7, 9, 12] {
+                let (mut wa, a, a2) = setup(train);
+                let (mut wb, b, b2) = setup(train);
+                let pa = wa.attack_swing_with_mode(a, mode);
+                let pb = wb.attack_swing(b);
+                assert_eq!(pa, pb, "train={train} mode={mode}：挥出的攻击力");
+                let tail_a: Vec<i32> = (0..4).map(|_| wa.attack_swing(a2).expect("探针")).collect();
+                let tail_b: Vec<i32> = (0..4).map(|_| wb.attack_swing(b2).expect("探针")).collect();
+                assert_ne!(tail_b[0], tail_b[1], "前提：探针值随流变化（非恒值）");
+                assert_eq!(
+                    tail_a, tail_b,
+                    "train={train} mode={mode}：取数账本未被推移"
+                );
+                assert!(
+                    wa.drain_hit_mode().is_empty() && wb.drain_hit_mode().is_empty(),
+                    "train={train} mode={mode}：没充能 ⇒ 无 HitModeEvent"
+                );
+                assert_eq!(wa.drain_yedo(), wb.drain_yedo(), "攻杀事件相等");
+                assert_eq!(
+                    format!("{:?}", wa.entities.get(a)),
+                    format!("{:?}", wb.entities.get(b)),
+                    "train={train} mode={mode}：实体逐字段相等"
+                );
+                assert_eq!(
+                    wa.attack_skill_train.get(&a),
+                    wb.attack_skill_train.get(&b),
+                    "train={train} mode={mode}：战斗态副本相等"
+                );
+                assert_eq!(
+                    format!("{:?}", wa.tick()),
+                    format!("{:?}", wb.tick()),
+                    "train={train} mode={mode}：下一 tick 的处理记录相等"
+                );
+            }
+        }
     }
 
     /// **B 段 1 用例④（世界接线）**：模式 3 + 注入 `power_hit` ⇒ 本击多 `HitPlus` 伤害、

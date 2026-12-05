@@ -17526,19 +17526,7 @@ fn handle_hit_cmd(
         // **攻击批 B（段 1 / 段 3+4）**：技能训练快照（冷启动注入：世界在两次同步之间是权威副本，
         // 训练会就地改它 ⇒ 宿主不得用旧快照覆盖）+ 本击战斗态（三个标志 + 两个被动，取**命令时刻**
         // 会话里的值；`twin` / `fire` 不再写死，卡 `openmir2-attack-battle-state`）。
-        if let Some(sg) = sessions.get(chr_name) {
-            let abil_level = world.entities.get(actor_id).map_or(0, |e| e.level);
-            world.init_attack_skill_train(actor_id, attack_skill_input(sg, abil_level));
-            world.set_attack_flags(
-                actor_id,
-                sg.magic.power_hit,
-                sg.magic.fire_hit_skill,
-                sg.magic.twin_hit_skill,
-                sg.magic.passives.hit_plus,
-                sg.magic.passives.hit_double,
-                abil_level,
-            );
-        }
+        sync_attack_battle_state(world, sessions, chr_name, actor_id);
         // **攻击批 B（段 1）**：本击的 `wHitMode` 与战斗态。模式**随命令入队**（与 `attack_cmd`
         // 同序弹），不能放按键的注入表里——同一 tick 两击的 `ClientHitXY` 都在 tick 之前。
         world.push_hit_mode(actor_id, mode);
@@ -17553,7 +17541,11 @@ fn handle_hit_cmd(
         //   （`PlayObject.Attack.cs:215-218` 开头 `return`）都不再取数。
         // 接线到 m3cs 的 `World::attack_swing`（`crates/world-bevy/src/world.rs:199`，owner 20:10 裁决）：
         // 缺这一段 ⇒ 真机「有攻击命令、无目标」的 84 击取数整段缺失（C# 120 段 vs Rust 36 段）。
-        let _ = world.attack_swing(actor_id);
+        // 卡 `openmir2-attack-battle-state` ①：空挥同样带本击的战斗态与模式——`GetAttackPowerHit`
+        // 在 `:73` 就调了，目标为空照样清标志（3 / 7 / 9，`PlayObject.Attack.cs:605-622`）。
+        // 与有目标支走同一个同步，世界按目标为空支消费并推 `HitModeEvent`，下方排水落到会话。
+        sync_attack_battle_state(world, sessions, chr_name, actor_id);
+        let _ = world.attack_swing_with_mode(actor_id, mode);
         // **攻击批 A**：空挥支（`_Attack(null)`）的攻杀计数块与有目标支**同一条尾巴**
         // （oracle `ClientHitXY:942-956` 与目标无关）。空挥是同步结算 ⇒ 事件此刻已产生，
         // 立即排空；有目标支要等下一 `tick_head`（见 `sim_loop` 的排水点）。
@@ -17609,7 +17601,38 @@ fn handle_hit_cmd(
     true
 }
 
+/// **攻击批 B（段 1 / 段 3+4）**：每条攻击命令（有目标与空挥都算）把会话的战斗态同步给世界——
+/// 冷启动注入技能训练快照（仅当世界还没有该 actor 的副本）+ 刷新本击的三个标志与两个被动。
+///
+/// 两条分支必须走同一个函数：空挥支不同步的话，世界副本会停在上一击之后的值，空挥消费读不到
+/// 「命令时刻」的充能（卡 `openmir2-attack-battle-state` ①）。
+fn sync_attack_battle_state(
+    world: &mut mir2_world_bevy::World,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    chr_name: &str,
+    actor_id: i32,
+) {
+    let Some(sg) = sessions.get(chr_name) else {
+        return;
+    };
+    let abil_level = world.entities.get(actor_id).map_or(0, |e| e.level);
+    world.init_attack_skill_train(actor_id, attack_skill_input(sg, abil_level));
+    world.set_attack_flags(
+        actor_id,
+        sg.magic.power_hit,
+        sg.magic.fire_hit_skill,
+        sg.magic.twin_hit_skill,
+        sg.magic.passives.hit_plus,
+        sg.magic.passives.hit_double,
+        abil_level,
+    );
+}
+
 /// **攻击批 B（段 1）**：从会话快照出「技能训练 + 战斗态」注入体。
+///
+/// 三个战斗态标志（`power_hit` / `fire_hit_skill` / `twin_hit_skill`）在唯一调用点
+/// [`sync_attack_battle_state`] 里随后必被 `World::set_attack_flags` 按本击刷新 ⇒ 这里的取值只决定
+/// 冷启动插入那一刻的初值。
 ///
 /// 技能表取 `MagicState.arr`（= oracle `MagicArr`，含残影），训练字段取进程级 `MagicTable`
 /// 的 `MagicInfo`（`TrainLv`/`TrainLevel[4]`/`MaxTrain[4]`）。**没有 MagicInfo 的条目**（魔表缺行）
@@ -62192,6 +62215,15 @@ break
 
     impl AbsHitFixture {
         fn new(setup: impl FnOnce(&mut SessionGround)) -> Self {
+            Self::new_with(setup, true)
+        }
+
+        /// 前方格 (10,11) **不放**怪 ⇒ `handle_hit_cmd` 走空挥支。
+        fn new_swing(setup: impl FnOnce(&mut SessionGround)) -> Self {
+            Self::new_with(setup, false)
+        }
+
+        fn new_with(setup: impl FnOnce(&mut SessionGround), with_monster: bool) -> Self {
             let mut world = mir2_world_bevy::World::new(64, 64);
             let attacker = {
                 let mut e = mir2_world_bevy::EntitySpawn::new(0, "atk".to_string(), 10, 10);
@@ -62204,11 +62236,13 @@ break
                 e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
                 world.add_entity(e)
             };
-            let mut mon = mir2_world_bevy::EntitySpawn::new(0, "mon".to_string(), 10, 11);
-            mon.race = mir2_world_bevy::ACTOR_RACE_MONSTER;
-            mon.hp = 500;
-            mon.max_hp = 500;
-            world.add_entity(mon);
+            if with_monster {
+                let mut mon = mir2_world_bevy::EntitySpawn::new(0, "mon".to_string(), 10, 11);
+                mon.race = mir2_world_bevy::ACTOR_RACE_MONSTER;
+                mon.hp = 500;
+                mon.max_hp = 500;
+                world.add_entity(mon);
+            }
             world.tick();
             let mut displays = downlink::DisplayTable::new();
             displays.set(
@@ -62299,6 +62333,35 @@ break
                 &self.gates,
             );
             drain_skill_train_events(&mut self.world, &self.online, &mut self.sessions, now);
+            self.drain_gate()
+        }
+
+        /// 发一条攻击命令，前方格无目标 ⇒ 走空挥支（消费与排水都在 `handle_hit_cmd` 内同步完成，
+        /// 排水用的是**调用点的**宿主时钟）。返回这一击期间网关通道上的全部消息。
+        fn swing(&mut self, ident: u16) -> Vec<SimToGate> {
+            assert!(
+                self.world
+                    .entities
+                    .iter_ref()
+                    .all(|e| !(e.x == 10 && e.y == 11)),
+                "前提：前方格 (10,11) 无目标"
+            );
+            assert!(
+                handle_hit_cmd(
+                    ident,
+                    game_svr::feature::make_long(10, 10),
+                    4,
+                    "atk",
+                    901,
+                    &self.online,
+                    &mut self.world,
+                    &mut self.displays,
+                    &mut self.sessions,
+                    &self.gates,
+                    &self.catalog,
+                ),
+                "进入攻击路径"
+            );
             self.drain_gate()
         }
 
@@ -62654,6 +62717,203 @@ break
                 (sg.magic.latest_fire_hit_tick, sg.magic.latest_twin_hit_tick),
                 (12, 13),
                 "模式 9 只刷双刃戳"
+            );
+        }
+    }
+
+    /// **① 空挥消费 · 烈火正向臂（宿主生产路径，卡 `openmir2-attack-battle-state`）**：前方格无目标 +
+    /// 会话烈火充能 ⇒ `CM_FIREHIT` 走 `handle_hit_cmd` 的空挥支：世界按目标为空支消费、排水清会话标志、
+    /// 戳取**调用点的宿主时钟**（`now_ms()`，不是夹具传的数）。oracle `PlayObject.Attack.cs:613-617`。
+    /// 动作帧仍是 `SM_HIT`（X1）。
+    ///
+    /// 红检：空挥支仍调 `attack_swing`（= master）⇒ 清零断言红；空挥支的排水传 `0` ⇒ 戳断言红。
+    #[test]
+    fn abs_swing_fire_hit_charged_is_consumed_and_refreshes_gate_tick() {
+        use mir2_protocol::messages::{CM_FIREHIT, SM_FIREHIT, SM_HIT};
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.magic.fire_hit_skill = true;
+            sg.magic.latest_fire_hit_tick = 7;
+        });
+        assert!(fx.sessions["atk"].magic.fire_hit_skill, "前提：充能");
+        let t0 = now_ms();
+        let msgs = fx.swing(CM_FIREHIT);
+        let t1 = now_ms();
+        let sg = &fx.sessions["atk"];
+        assert!(
+            !sg.magic.fire_hit_skill,
+            "空挥照样消费：会话 FireHitSkill 清零"
+        );
+        assert!(
+            sg.magic.latest_fire_hit_tick >= t0 && sg.magic.latest_fire_hit_tick <= t1,
+            "戳取调用点的宿主时钟（{t0} ≤ {} ≤ {t1}）",
+            sg.magic.latest_fire_hit_tick
+        );
+        let want = game_svr::smframe::sm_action_hit(
+            SM_HIT,
+            fx.attacker,
+            wire_coord(10),
+            wire_coord(10),
+            4,
+            &[],
+        );
+        assert_eq!(
+            AbsHitFixture::observer_action_frames(&msgs, fx.attacker),
+            vec![want],
+            "空挥的动作帧：SM_HIT（帧体逐字节）"
+        );
+        assert!(
+            !AbsHitFixture::all_sm_idents(&msgs).contains(&SM_FIREHIT),
+            "线上没有 SM_FIREHIT"
+        );
+    }
+
+    /// **① 空挥消费 · 双刃正向臂**：同上，`CM_TWINHIT` ⇒ `twin_hit_skill` 清零 + 双刃戳刷新。
+    ///
+    /// 红检：空挥支的 `twin_hit_consumed` 排水被删 ⇒ 两段断言红。
+    #[test]
+    fn abs_swing_twin_hit_charged_is_consumed_and_refreshes_tick() {
+        use mir2_protocol::messages::{CM_TWINHIT, SM_HIT, SM_TWINHIT};
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.magic.twin_hit_skill = true;
+            sg.magic.latest_twin_hit_tick = 9;
+        });
+        let t0 = now_ms();
+        let msgs = fx.swing(CM_TWINHIT);
+        let t1 = now_ms();
+        let sg = &fx.sessions["atk"];
+        assert!(
+            !sg.magic.twin_hit_skill,
+            "空挥照样消费：会话 TwinHitSkill 清零"
+        );
+        assert!(
+            sg.magic.latest_twin_hit_tick >= t0 && sg.magic.latest_twin_hit_tick <= t1,
+            "戳取调用点的宿主时钟（{t0} ≤ {} ≤ {t1}）",
+            sg.magic.latest_twin_hit_tick
+        );
+        let want = game_svr::smframe::sm_action_hit(
+            SM_HIT,
+            fx.attacker,
+            wire_coord(10),
+            wire_coord(10),
+            4,
+            &[],
+        );
+        assert_eq!(
+            AbsHitFixture::observer_action_frames(&msgs, fx.attacker),
+            vec![want],
+            "空挥的动作帧：SM_HIT（帧体逐字节）"
+        );
+        assert!(
+            !AbsHitFixture::all_sm_idents(&msgs).contains(&SM_TWINHIT),
+            "线上没有 SM_TWINHIT"
+        );
+    }
+
+    /// **① 空挥消费 · 攻杀正向臂**：`CM_POWERHIT` ⇒ `power_hit` 清零；攻杀没有戳，两个戳都不动。
+    #[test]
+    fn abs_swing_power_hit_charged_is_consumed_without_touching_ticks() {
+        use mir2_protocol::messages::CM_POWERHIT;
+        const FIRE_TICK: i64 = 11_111;
+        const TWIN_TICK: i64 = 22_222;
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.magic.power_hit = true;
+            sg.magic.latest_fire_hit_tick = FIRE_TICK;
+            sg.magic.latest_twin_hit_tick = TWIN_TICK;
+        });
+        fx.swing(CM_POWERHIT);
+        let sg = &fx.sessions["atk"];
+        assert!(!sg.magic.power_hit, "空挥照样消费：会话 PowerHit 清零");
+        assert_eq!(
+            (sg.magic.latest_fire_hit_tick, sg.magic.latest_twin_hit_tick),
+            (FIRE_TICK, TWIN_TICK),
+            "攻杀没有戳：两个戳都不动"
+        );
+    }
+
+    /// **① 空挥消费 · 反向臂**：三个标志都没充能时，四条命令的空挥都不动会话——标志仍假、两个戳保持原值。
+    ///
+    /// 红检：排水改成「每击无条件刷戳 / 清标志」⇒ 本用例红。
+    #[test]
+    fn abs_swing_unarmed_consumes_nothing_and_leaves_ticks_alone() {
+        use mir2_protocol::messages::{CM_FIREHIT, CM_HIT, CM_POWERHIT, CM_TWINHIT};
+        const FIRE_TICK: i64 = 11_111;
+        const TWIN_TICK: i64 = 22_222;
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.magic.latest_fire_hit_tick = FIRE_TICK;
+            sg.magic.latest_twin_hit_tick = TWIN_TICK;
+        });
+        for cmd in [CM_HIT, CM_POWERHIT, CM_FIREHIT, CM_TWINHIT] {
+            fx.swing(cmd);
+            let sg = &fx.sessions["atk"];
+            assert!(
+                !sg.magic.power_hit && !sg.magic.fire_hit_skill && !sg.magic.twin_hit_skill,
+                "cmd={cmd}：没充能 ⇒ 三个标志都还是假"
+            );
+            assert_eq!(
+                (sg.magic.latest_fire_hit_tick, sg.magic.latest_twin_hit_tick),
+                (FIRE_TICK, TWIN_TICK),
+                "cmd={cmd}：没消费 ⇒ 两个戳不动"
+            );
+        }
+    }
+
+    /// **① 空挥消费 · 交叉臂**：空挥时每个标志也只被自己的模式消费——模式 0 三个都不吃；模式 3 只吃攻杀
+    /// （不刷戳）；模式 7 只吃烈火并刷烈火戳；模式 9 只吃双刃并刷双刃戳。
+    #[test]
+    fn abs_swing_flags_are_consumed_only_by_their_own_mode() {
+        use mir2_protocol::messages::{CM_FIREHIT, CM_HIT, CM_POWERHIT, CM_TWINHIT};
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.magic.power_hit = true;
+            sg.magic.fire_hit_skill = true;
+            sg.magic.twin_hit_skill = true;
+            sg.magic.latest_fire_hit_tick = 7;
+            sg.magic.latest_twin_hit_tick = 8;
+        });
+        let fire_tick: i64;
+        // 模式 0：三个都不吃、不刷戳。
+        fx.swing(CM_HIT);
+        {
+            let sg = &fx.sessions["atk"];
+            assert!(
+                sg.magic.power_hit && sg.magic.fire_hit_skill && sg.magic.twin_hit_skill,
+                "模式 0 不吃任何战斗态"
+            );
+            assert_eq!(
+                (sg.magic.latest_fire_hit_tick, sg.magic.latest_twin_hit_tick),
+                (7, 8)
+            );
+        }
+        // 模式 3：只吃攻杀，不刷戳。
+        fx.swing(CM_POWERHIT);
+        {
+            let sg = &fx.sessions["atk"];
+            assert!(!sg.magic.power_hit && sg.magic.fire_hit_skill && sg.magic.twin_hit_skill);
+            assert_eq!(
+                (sg.magic.latest_fire_hit_tick, sg.magic.latest_twin_hit_tick),
+                (7, 8)
+            );
+        }
+        // 模式 7：只吃烈火，并刷烈火戳。
+        fx.swing(CM_FIREHIT);
+        {
+            let sg = &fx.sessions["atk"];
+            assert!(!sg.magic.power_hit && !sg.magic.fire_hit_skill && sg.magic.twin_hit_skill);
+            fire_tick = sg.magic.latest_fire_hit_tick;
+            assert!(fire_tick > 1_600_000_000_000, "烈火戳已刷成宿主时钟");
+            assert_eq!(sg.magic.latest_twin_hit_tick, 8, "模式 7 不刷双刃戳");
+        }
+        // 模式 9：只吃双刃，并刷双刃戳。
+        fx.swing(CM_TWINHIT);
+        {
+            let sg = &fx.sessions["atk"];
+            assert!(!sg.magic.power_hit && !sg.magic.fire_hit_skill && !sg.magic.twin_hit_skill);
+            assert!(
+                sg.magic.latest_twin_hit_tick > 1_600_000_000_000,
+                "双刃戳已刷成宿主时钟"
+            );
+            assert_eq!(
+                sg.magic.latest_fire_hit_tick, fire_tick,
+                "模式 9 不刷烈火戳"
             );
         }
     }
