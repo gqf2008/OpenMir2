@@ -9206,6 +9206,13 @@ impl World {
                 input.twin_hit_skill = false;
             }
         }
+        // ② 实体投影：与有目标支同口径（清标志 + 刷世界时钟戳）。
+        if consumed.fire_hit_consumed {
+            self.project_fire_hit(actor_id, false);
+        }
+        if consumed.twin_hit_consumed {
+            self.project_twin_hit(actor_id, false);
+        }
         self.sim.pending_hit_mode.push(HitModeEvent {
             actor_id,
             mode: hit_mode,
@@ -9293,6 +9300,33 @@ impl World {
     /// （训练会就地改它），宿主不得用旧快照覆盖。
     pub fn init_attack_skill_train(&mut self, actor_id: i32, input: AttackSkillInput) {
         self.sim.attack_skill_train.entry(actor_id).or_insert(input);
+    }
+
+    /// **会话 → 实体投影（卡 `openmir2-attack-battle-state` ②）**：烈火充能态写到世界实体的
+    /// `player_run`，供到期阶段 `SimPlayerRunExpiry` 读（`PlayObject.Run` 的 20 s 到期，
+    /// `PlayObject.Message.cs:54-58`，拿 `SimState.clock_ms` 比）。
+    ///
+    /// 两份副本的权威：会话 `sg.magic.*` 是宿主侧权威（施放门 / 消费 / 发帧都读它）；实体这份只是
+    /// 给世界的投影。戳用**世界时钟** `clock_ms`——会话戳是宿主时钟 `now_ms()`，起点不同，不能混用
+    /// （oracle 两处是同一个 `GetTickCount()`，本仓是两个钟，登记在卡上）。
+    ///
+    /// 投影点（全表）：施放臂（宿主，`armed = true`）、有目标支消费与空挥支消费（`armed = false`）。
+    /// actor 不在世界 ⇒ 什么都不写（只有会话那份充能，到期无从触发——实体重建的残留见卡）。
+    pub fn project_fire_hit(&mut self, actor_id: i32, armed: bool) {
+        let now = self.clock_ms;
+        if let Some(e) = self.entities.get_mut(actor_id) {
+            e.player_run.fire_hit_skill = armed;
+            e.player_run.latest_fire_hit_tick = now;
+        }
+    }
+
+    /// 同 [`Self::project_fire_hit`]，双刃 60 s（`PlayObject.Message.cs:60-64`）。
+    pub fn project_twin_hit(&mut self, actor_id: i32, armed: bool) {
+        let now = self.clock_ms;
+        if let Some(e) = self.entities.get_mut(actor_id) {
+            e.player_run.twin_hit_skill = armed;
+            e.player_run.latest_twin_hit_tick = now;
+        }
     }
 
     /// **攻击批 B（段 1 / 段 3+4）**：每条命中刷新战斗态（`PowerHit` 由 A 批 `+PWR` 置位；
@@ -11847,6 +11881,21 @@ impl World {
             twin_hit_consumed: mode_result.twin_hit_consumed,
         });
         let now = sim.clock_ms;
+        // **② 实体投影**（卡 `openmir2-attack-battle-state`）：消费同步落到实体 `player_run`——清标志 +
+        // 刷世界时钟戳（oracle `PlayObject.Attack.cs:592-593` / `:598-599` 的 `Latest*Tick = GetTickCount()`；
+        // 实体戳给到期阶段读，与施放臂的 `project_*_hit` 同一口径）。
+        if mode_result.fire_hit_consumed || mode_result.twin_hit_consumed {
+            if let Some(e) = access.get_mut(actor_id) {
+                if mode_result.fire_hit_consumed {
+                    e.player_run.fire_hit_skill = false;
+                    e.player_run.latest_fire_hit_tick = now;
+                }
+                if mode_result.twin_hit_consumed {
+                    e.player_run.twin_hit_skill = false;
+                    e.player_run.latest_twin_hit_tick = now;
+                }
+            }
+        }
         if let Some(mut e) = access.get_mut(target_id) {
             e.vitals.hp = target.hp;
             // **G-06 耐久面回写（`openmir2-persist-useitems-wiring`）**：`attack_dir_grouped_poison`
@@ -22692,6 +22741,77 @@ mod weapon_durability_tests {
                 );
             }
         }
+    }
+
+    /// **② 投影点 · 有目标支（世界结算，卡 `openmir2-attack-battle-state`）**：模式 7 / 9 的消费击把
+    /// 实体 `player_run` 的对应标志清掉、戳刷成本 tick 的世界时钟；别的那个不动；没消费（没充能）时实体不动。
+    ///
+    /// 红检：`attack_once_impl` 删「② 实体投影」块 ⇒ 前两段红；把清标志写成两个都清 ⇒ 交叉断言红。
+    #[test]
+    fn settled_hit_projects_consumption_to_entity_player_run() {
+        fn armed(fire: bool, twin: bool, mode: i16) -> (World, i32, i32) {
+            let (mut w, p, mid) = battle_state_world(AttackSkillInput {
+                abil_level: 10,
+                fire_hit_skill: fire,
+                twin_hit_skill: twin,
+                hit_double: 8,
+                ..Default::default()
+            });
+            // 实体戳取施放时刻的世界时钟（新鲜值）：到期阶段在同一 tick 的后面跑，戳太旧会当场到期。
+            let arm_clock = w.clock_ms;
+            {
+                let e = w.entities.get_mut(p).unwrap();
+                e.player_run.fire_hit_skill = fire;
+                e.player_run.latest_fire_hit_tick = arm_clock;
+                e.player_run.twin_hit_skill = twin;
+                e.player_run.latest_twin_hit_tick = arm_clock;
+            }
+            w.push_hit_mode(p, mode);
+            w.attack_cmd(p, mid);
+            (w, p, mid)
+        }
+        // 模式 7 + 烈火充能 ⇒ 烈火清、戳 = 结算 tick 的世界时钟；双刃不动。
+        let (mut w, p, mid) = armed(true, true, 7);
+        let arm_clock = w.clock_ms;
+        let rec = w.tick();
+        assert_eq!(rec.attacks[0].1, mid, "前提：结算了");
+        {
+            let pr = &w.entities.player_run(p).unwrap();
+            assert!(!pr.fire_hit_skill, "烈火投影已清");
+            assert_eq!(
+                pr.latest_fire_hit_tick, w.clock_ms,
+                "烈火戳 = 结算 tick 的世界时钟"
+            );
+            assert!(
+                pr.twin_hit_skill && pr.latest_twin_hit_tick == arm_clock,
+                "双刃投影不动"
+            );
+        }
+        // 模式 9 + 双刃充能 ⇒ 双刃清；烈火不动。
+        let (mut w, p, _) = armed(true, true, 9);
+        let arm_clock = w.clock_ms;
+        w.tick();
+        {
+            let pr = &w.entities.player_run(p).unwrap();
+            assert!(!pr.twin_hit_skill, "双刃投影已清");
+            assert_eq!(pr.latest_twin_hit_tick, w.clock_ms, "双刃戳 = 世界时钟");
+            assert!(
+                pr.fire_hit_skill && pr.latest_fire_hit_tick == arm_clock,
+                "烈火投影不动"
+            );
+        }
+        // 没充能的模式 7 ⇒ 不消费、实体不动（到期照常由阶段判）。
+        let (mut w, p, _) = armed(false, true, 7);
+        let arm_clock = w.clock_ms;
+        w.tick();
+        let pr = w.entities.player_run(p).unwrap();
+        assert!(
+            pr.twin_hit_skill
+                && pr.latest_twin_hit_tick == arm_clock
+                && !pr.fire_hit_skill
+                && pr.latest_fire_hit_tick == arm_clock,
+            "没消费 ⇒ 实体投影不动"
+        );
     }
 
     /// **B 段 1 用例④（世界接线）**：模式 3 + 注入 `power_hit` ⇒ 本击多 `HitPlus` 伤害、

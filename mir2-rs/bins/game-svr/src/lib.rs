@@ -36580,6 +36580,8 @@ fn drain_b5_self_deliveries(
 ///   `RedMsgFColor/RedMsgBColor`）。
 /// - `SendSocket("+UFIR")` / `SendSocket("+UTWN")` ⇒ 短包 `SendRaw`（网关侧 `'#'+正文+'!'`，
 ///   oracle `PlayObject.Socket.cs:48-71` 的 `PackLength=-len` 支）。
+/// - **到期同时清会话副本**（卡 `openmir2-attack-battle-state` ②）：`SpiritsGone` ⇒
+///   `sg.magic.fire_hit_skill = false`；`TwinHitSocket` ⇒ `sg.magic.twin_hit_skill = false`。
 ///
 /// 事件序 = oracle 的发出序（烈火先 `SysMsg` 后 `+UFIR`）。事件已在 `World::tick` 里按
 /// actor 槽位顺序生成，本函数逐条同步投递到同一网关 mpsc ⇒ 顺序保持。
@@ -36589,6 +36591,7 @@ fn drain_run_state_expiries(
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     red_f_color: u8,
     red_b_color: u8,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
 ) {
     // `MessageSettings.SpiritsGone` = "召唤烈火结束!!!"（GBK 15B）。
     const SPIRITS_GONE_GBK: &[u8] = b"\xd5\xd9\xbb\xbd\xc1\xd2\xbb\xf0\xbd\xe1\xca\xf8!!!";
@@ -36596,6 +36599,23 @@ fn drain_run_state_expiries(
         let Some(entry) = online.find_linear_actor(*actor_id) else {
             continue;
         };
+        // **② 会话副本同步清零**（卡 `openmir2-attack-battle-state`）：oracle 只有一个对象，到期把它
+        // 清掉；本仓会话 `sg.magic.*` 是宿主侧权威，世界到期事件回来必须把会话那份也清掉——否则
+        // 到期后的下一击还拿着陈旧的 true。oracle 到期**不改戳**（`PlayObject.Message.cs:54-64`）
+        // ⇒ 这里也不动戳。
+        match ev {
+            mir2_world_bevy::RunStateExpiry::SpiritsGone => {
+                if let Some(sg) = sessions.get_mut(&entry.chr_name) {
+                    sg.magic.fire_hit_skill = false;
+                }
+            }
+            mir2_world_bevy::RunStateExpiry::TwinHitSocket => {
+                if let Some(sg) = sessions.get_mut(&entry.chr_name) {
+                    sg.magic.twin_hit_skill = false;
+                }
+            }
+            mir2_world_bevy::RunStateExpiry::FireHitSocket => {}
+        }
         let Some(tx) = route_to_gate(gates, entry.gate_idx, entry.socket, "Run 状态到期帧")
         else {
             continue;
@@ -44922,12 +44942,14 @@ impl HostLoop {
             // **run-gap 状态到期**：`PlayObject.Run` 的烈火 20s / 双龙 60s（`PlayObject.Message.cs:54-64`）
             // ⇒ `SpiritsGone` 的 `SM_SYSMESSAGE(100)` + `+UFIR`/`+UTWN` 短包。oracle 在玩家自己的
             // `Run()` 内即时发；本宿主在世界 tick 后按记录出帧。
+            // `sessions`：到期同时清会话副本（卡 `openmir2-attack-battle-state` ②）。
             drain_run_state_expiries(
                 &rec,
                 &online,
                 &gates,
                 enter_cfg.red_msg_f_color,
                 enter_cfg.red_msg_b_color,
+                &mut ground_sessions,
             );
             // **P3 收尾残余**：`PvpFlag` 过期（`CheckPkStatus`）⇒ 656。oracle 在玩家 `Run()` 的
             // `DecLightItemDrugTime` 周期块里调用（`PlayObject.Message.cs:257-262`）；本骨架在
@@ -48455,7 +48477,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        drain_run_state_expiries(&rec, &online, &gates, 1, 2);
+        drain_run_state_expiries(&rec, &online, &gates, 1, 2, &mut HashMap::new());
         // ① `SysMsg(SpiritsGone, Red, Hint)`：只给 actor 自己（socket 901）。
         match rx0.try_recv().expect("SpiritsGone 帧") {
             SimToGate::SendFrame { socket, body } => {
@@ -62210,6 +62232,8 @@ break
         rx: mpsc::UnboundedReceiver<SimToGate>,
         sessions: HashMap<String, SessionGround>,
         catalog: game_svr::ability::StdItemCatalog,
+        /// 角色记录（会 26 / 38 各 1 级）：`handle_spell_cmd` 的 `has_magic` 读这里。
+        saves: HashMap<String, SavedHuman>,
         attacker: i32,
     }
 
@@ -62283,6 +62307,32 @@ break
             setup(&mut sg);
             let mut sessions: HashMap<String, SessionGround> = HashMap::new();
             sessions.insert("atk".into(), sg);
+            let mut rec = record::PlayerRecord::default();
+            rec.data.magic = Some(
+                [
+                    game_svr::skill_ability::SKILL_FIRESWORD,
+                    game_svr::skill_ability::SKILL_TWINBLADE,
+                ]
+                .map(|mag_idx| {
+                    Some(record::MagicRcd {
+                        mag_idx,
+                        level: 1,
+                        magic_key: 0,
+                        tran_point: 0,
+                    })
+                })
+                .to_vec(),
+            );
+            let mut saves: HashMap<String, SavedHuman> = HashMap::new();
+            saves.insert(
+                "atk".into(),
+                SavedHuman {
+                    account: "ua".into(),
+                    record: rec,
+                    enter_map: "0".into(),
+                    derived: None,
+                },
+            );
             let mut fx = Self {
                 world,
                 displays,
@@ -62291,6 +62341,7 @@ break
                 rx,
                 sessions,
                 catalog: game_svr::ability::StdItemCatalog::new(),
+                saves,
                 attacker,
             };
             fx.drain_gate();
@@ -62378,6 +62429,143 @@ break
                     _ => None,
                 })
                 .collect()
+        }
+
+        /// 魔表：`Spell=20 / DefSpell=0 / Level=1` ⇒ `GetSpellPoint = 10`（与 warr golden 夹具同值）。
+        fn magic_table(magic_id: u16) -> magics::MagicTable {
+            magics::MagicTable::new(vec![mir2_data::MagicInfo {
+                magic_id,
+                spell: 20,
+                def_spell: 0,
+                ..Default::default()
+            }])
+        }
+
+        /// 走生产臂施放（`warrskill::run`——`handle_spell_cmd` 的战士技 case 就是这一调；`now` 由用例
+        /// 给，才能不等真实时间地拨 10 s 门）。返回这次施放期间网关通道上的全部消息。
+        fn cast_arm(&mut self, magic_id: u16, now: i64) -> Vec<SimToGate> {
+            let arm = game_svr::warrskill::arm(magic_id).expect("战士技");
+            let magic_table = Self::magic_table(magic_id);
+            let Self {
+                world,
+                displays,
+                online,
+                gates,
+                sessions,
+                saves,
+                ..
+            } = self;
+            let sg = sessions.get_mut("atk").expect("会话");
+            game_svr::warrskill::run(
+                arm,
+                sg,
+                saves,
+                world,
+                online,
+                gates,
+                displays,
+                &MsgColors::default(),
+                &game_svr::strings::StringConf::defaults(),
+                1,
+                &magic_table,
+                magic_id,
+                10,
+                "atk",
+                now,
+            );
+            self.drain_gate()
+        }
+
+        /// 走**生产入口** `handle_spell_cmd`（`CM_SPELL`）施放——守卫、`has_magic`、时钟都与线上同路。
+        fn cast_entry(&mut self, magic_id: u16) -> Vec<SimToGate> {
+            let magic_table = Self::magic_table(magic_id);
+            let pet_cfg = mir2_data::pet_slave::PetSlaveConfig::default();
+            let table = game_svr::mongen::MonsterTable::new(Vec::new());
+            handle_spell_cmd(
+                game_svr::feature::make_long(10, 10),
+                magic_id,
+                0,
+                0,
+                "atk",
+                901,
+                &self.online,
+                &mut self.world,
+                &mut self.saves,
+                &mut self.sessions,
+                &self.catalog,
+                &magic_table,
+                &pet_cfg,
+                8,
+                None,
+                &table,
+                &mut self.displays,
+                &self.gates,
+                1,
+                1,
+                2,
+            );
+            self.drain_gate()
+        }
+
+        /// 走 `n` 个世界 tick（每 tick +200 ms），每个 tick 后照 `sim_loop` 的 FRAMES 相排水到期事件
+        /// （红字配色取 `MsgColors::default()`）。返回（到期事件，期间网关通道上的全部消息）。
+        fn run_ticks(
+            &mut self,
+            n: usize,
+        ) -> (Vec<(i32, mir2_world_bevy::RunStateExpiry)>, Vec<SimToGate>) {
+            let colors = MsgColors::default();
+            let mut evs = Vec::new();
+            let mut msgs = Vec::new();
+            for _ in 0..n {
+                let rec = self.world.tick();
+                evs.extend(rec.run_state_expiries.iter().copied());
+                drain_run_state_expiries(
+                    &rec,
+                    &self.online,
+                    &self.gates,
+                    colors.red_f,
+                    colors.red_b,
+                    &mut self.sessions,
+                );
+                msgs.extend(self.drain_gate());
+            }
+            (evs, msgs)
+        }
+
+        /// 线上的 `SM_SYSMESSAGE`：`(socket, recog, MakeWord(FColor, BColor))`，按发出序。
+        fn sys_msgs(msgs: &[SimToGate]) -> Vec<(i32, i32, u16)> {
+            msgs.iter()
+                .filter_map(|m| match m {
+                    SimToGate::SendFrame { socket, body } => {
+                        let cm =
+                            mir2_protocol::frame::CommandMessage::from_bytes(body).expect(">=12B");
+                        (cm.ident == mir2_protocol::messages::SM_SYSMESSAGE)
+                            .then_some((*socket, cm.recog, cm.param))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// 线上的短包正文，按发出序。
+        fn raws(msgs: &[SimToGate]) -> Vec<Vec<u8>> {
+            msgs.iter()
+                .filter_map(|m| match m {
+                    SimToGate::SendRaw { payload, .. } => Some(payload.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// 实体投影：`(FireHitSkill, LatestFireHitTick, TwinHitSkill, LatestTwinHitTick)`。
+        fn entity_projection(&self) -> (bool, i64, bool, i64) {
+            let pr = self.world.entities.player_run(self.attacker).expect("攻方");
+            (
+                pr.fire_hit_skill,
+                pr.latest_fire_hit_tick,
+                pr.twin_hit_skill,
+                pr.latest_twin_hit_tick,
+            )
         }
 
         /// 线上（任何收件人）出现过的全部 `SM_*` ident。
@@ -62916,6 +63104,257 @@ break
                 "模式 9 不刷烈火戳"
             );
         }
+    }
+
+    // ---- ② 生命周期（卡 `openmir2-attack-battle-state`）：施放 → 投影 → 到期 / 消费 ----------------
+    //
+    // 全部走生产路径：施放 = `handle_spell_cmd`（或它的战士技 case `warrskill::run`），消费 =
+    // `handle_hit_cmd`，到期 = `World::tick` 的 `SimPlayerRunExpiry` 阶段 + `drain_run_state_expiries`。
+    // **用例不直接置位实体**：实体的 `player_run` 只许被生产代码写；读了就是红检失效。
+
+    /// **② 生命周期 · 烈火 20 s（生产入口 `CM_SPELL`）**：施放 26 ⇒ 会话与实体**同时**充能（实体的戳是
+    /// 世界时钟、会话的戳是宿主时钟）⇒ 恰 20 000 ms（100 tick）不到期（oracle 严格 `>`）⇒ 第 101 tick
+    /// 到期事件 `(SpiritsGone, FireHitSocket)` ⇒ 会话清零 + 线上 `SM_SYSMESSAGE(100)` 红字（只给自己）
+    /// + `+UFIR` ⇒ 之后不再重复。oracle `PlayObject.Message.cs:54-58`。
+    ///
+    /// 红检：施放臂不投影（= master）⇒「实体充能」断言红、且 101 tick 后无到期事件；排水不清会话 ⇒
+    /// 「会话清零」断言红；投影写成宿主时钟 ⇒「实体戳 = 世界时钟」红且永不到期。
+    #[test]
+    fn abs_fire_hit_cast_projects_to_entity_and_expires_after_20s() {
+        use mir2_protocol::messages::SM_SYSMESSAGE;
+        use mir2_world_bevy::RunStateExpiry::{FireHitSocket, SpiritsGone};
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.state.wabil.mp = 1000;
+        });
+        let a = fx.attacker;
+        assert!(
+            !fx.sessions["atk"].magic.fire_hit_skill && !fx.entity_projection().0,
+            "前提：施放前两边都没充能"
+        );
+        let world_tick_at_cast = fx.world.clock_ms;
+        let t0 = now_ms();
+        let msgs = fx.cast_entry(game_svr::skill_ability::SKILL_FIRESWORD);
+        let t1 = now_ms();
+        // 施放的既有帧面：`+FIR` → 53 → 绿字（warr golden 已逐帧钉住，这里只确认真放出来了）。
+        // `+GD/..` 是 `CM_SPELL` 调用方尾部的回执（warr golden 同样不入比对），这里只认 `+FIR`。
+        assert!(
+            AbsHitFixture::raws(&msgs).contains(&b"+FIR".to_vec()),
+            "施放成功的短包 +FIR"
+        );
+        assert!(
+            msgs.iter().any(|m| matches!(m, SimToGate::SendFrame { body, .. }
+                if mir2_protocol::frame::CommandMessage::from_bytes(body).expect(">=12B").ident == SM_SYSMESSAGE)),
+            "施放成功的绿字"
+        );
+        // ① armed：会话与实体一致。
+        let sg = &fx.sessions["atk"];
+        assert!(sg.magic.fire_hit_skill, "会话充能（宿主侧权威）");
+        assert!(
+            sg.magic.latest_fire_hit_tick >= t0 && sg.magic.latest_fire_hit_tick <= t1,
+            "会话戳 = 宿主时钟"
+        );
+        let host_tick = fx.sessions["atk"].magic.latest_fire_hit_tick;
+        let (fire, fire_tick, twin, _) = fx.entity_projection();
+        assert!(fire && !twin, "实体投影充能（施放臂写的，用例没碰实体）");
+        assert_eq!(
+            fire_tick, world_tick_at_cast,
+            "实体戳 = 施放时刻的世界时钟（到期阶段拿它比）"
+        );
+        // ② 恰 20 s：不到期。
+        let (evs, msgs) = fx.run_ticks(100);
+        assert!(evs.is_empty(), "恰 20 000 ms 不到期（oracle 严格 >）");
+        assert!(
+            AbsHitFixture::sys_msgs(&msgs).is_empty() && AbsHitFixture::raws(&msgs).is_empty(),
+            "20 s 整线上无到期帧"
+        );
+        assert!(fx.sessions["atk"].magic.fire_hit_skill, "20 s 整仍充能");
+        // ③ 第 101 tick：到期。
+        let (evs, msgs) = fx.run_ticks(1);
+        assert_eq!(
+            evs,
+            vec![(a, SpiritsGone), (a, FireHitSocket)],
+            "到期事件：先 SpiritsGone 后 FireHitSocket（oracle 行序）"
+        );
+        assert!(
+            !fx.sessions["atk"].magic.fire_hit_skill,
+            "到期 ⇒ 会话副本清零"
+        );
+        assert_eq!(
+            fx.sessions["atk"].magic.latest_fire_hit_tick, host_tick,
+            "到期不改戳（oracle `PlayObject.Message.cs:54-58` 只清标志）"
+        );
+        assert!(!fx.entity_projection().0, "到期 ⇒ 实体副本已清");
+        let c = MsgColors::default();
+        assert_eq!(
+            AbsHitFixture::sys_msgs(&msgs),
+            vec![(
+                901,
+                a,
+                game_svr::smframe::make_word16(u16::from(c.red_f), u16::from(c.red_b))
+            )],
+            "红字只发自己、配色取 [Setup] 的 RedMsg"
+        );
+        assert_eq!(AbsHitFixture::raws(&msgs), vec![b"+UFIR".to_vec()], "+UFIR");
+        assert!(
+            msgs.iter().all(|m| match m {
+                SimToGate::SendFrame { socket, .. } | SimToGate::SendRaw { socket, .. } =>
+                    *socket == 901,
+                _ => true,
+            }),
+            "到期帧只给自己"
+        );
+        // ④ 清过之后不再重复。
+        let (evs, msgs) = fx.run_ticks(5);
+        assert!(evs.is_empty(), "清一次后不重复发事件");
+        assert!(AbsHitFixture::raws(&msgs).is_empty());
+    }
+
+    /// **② 生命周期 · 双刃 60 s**：同上；oracle 双刃到期**只有** `+UTWN`、没有 SysMsg
+    /// （`PlayObject.Message.cs:60-64`）。恰 60 000 ms（300 tick）不到期，第 301 tick 到期。
+    #[test]
+    fn abs_twin_hit_cast_projects_to_entity_and_expires_after_60s() {
+        use mir2_world_bevy::RunStateExpiry::TwinHitSocket;
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.state.wabil.mp = 1000;
+        });
+        let a = fx.attacker;
+        let world_tick_at_cast = fx.world.clock_ms;
+        let msgs = fx.cast_entry(game_svr::skill_ability::SKILL_TWINBLADE);
+        assert!(
+            AbsHitFixture::raws(&msgs).contains(&b"+TWN".to_vec()),
+            "+TWN"
+        );
+        assert!(fx.sessions["atk"].magic.twin_hit_skill, "会话充能");
+        let host_tick = fx.sessions["atk"].magic.latest_twin_hit_tick;
+        let (fire, _, twin, twin_tick) = fx.entity_projection();
+        assert!(twin && !fire, "实体投影充能");
+        assert_eq!(twin_tick, world_tick_at_cast, "实体戳 = 世界时钟");
+        let (evs, msgs) = fx.run_ticks(300);
+        assert!(evs.is_empty(), "恰 60 000 ms 不到期（严格 >）");
+        assert!(AbsHitFixture::raws(&msgs).is_empty());
+        let (evs, msgs) = fx.run_ticks(1);
+        assert_eq!(evs, vec![(a, TwinHitSocket)], "到期事件只有 TwinHitSocket");
+        assert!(
+            AbsHitFixture::sys_msgs(&msgs).is_empty(),
+            "oracle 双刃到期没有 SysMsg"
+        );
+        assert_eq!(AbsHitFixture::raws(&msgs), vec![b"+UTWN".to_vec()], "+UTWN");
+        assert!(!fx.sessions["atk"].magic.twin_hit_skill, "到期 ⇒ 会话清零");
+        assert_eq!(
+            fx.sessions["atk"].magic.latest_twin_hit_tick, host_tick,
+            "到期不改戳"
+        );
+        assert!(!fx.entity_projection().2, "到期 ⇒ 实体已清");
+        let (evs, _) = fx.run_ticks(5);
+        assert!(evs.is_empty(), "不重复");
+    }
+
+    /// **② 投影点 · 有目标支消费**：充能的一击被世界结算消费后，实体投影同时清掉（会话由排水清）
+    /// ⇒ 之后 101 tick 不出到期事件、线上没有 `+UFIR`。
+    ///
+    /// 红检：`attack_once_impl` 不写实体投影 ⇒「实体已清」断言红，且 101 tick 后冒出到期事件。
+    #[test]
+    fn abs_fire_hit_settled_hit_clears_entity_projection_so_no_expiry() {
+        use mir2_protocol::messages::CM_FIREHIT;
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.state.wabil.mp = 1000;
+        });
+        fx.cast_entry(game_svr::skill_ability::SKILL_FIRESWORD);
+        assert!(fx.sessions["atk"].magic.fire_hit_skill && fx.entity_projection().0);
+        let now = now_ms();
+        fx.hit(CM_FIREHIT, now);
+        assert!(!fx.sessions["atk"].magic.fire_hit_skill, "会话清零（排水）");
+        assert!(!fx.entity_projection().0, "实体投影清零（有目标支消费点）");
+        let (evs, msgs) = fx.run_ticks(101);
+        assert!(evs.is_empty(), "已消费 ⇒ 不到期");
+        assert!(AbsHitFixture::raws(&msgs).is_empty(), "没有 +UFIR");
+    }
+
+    /// **② 投影点 · 空挥支消费**：充能的一次空挥（①）同样清实体投影 ⇒ 301 tick 不出双刃到期。
+    ///
+    /// 红检：`swing_consume_battle_state` 不写实体投影 ⇒「实体已清」断言红、到期事件冒出。
+    #[test]
+    fn abs_twin_hit_swing_clears_entity_projection_so_no_expiry() {
+        use mir2_protocol::messages::CM_TWINHIT;
+        let mut fx = AbsHitFixture::new_swing(|sg| {
+            sg.state.wabil.mp = 1000;
+        });
+        fx.cast_entry(game_svr::skill_ability::SKILL_TWINBLADE);
+        assert!(fx.sessions["atk"].magic.twin_hit_skill && fx.entity_projection().2);
+        fx.swing(CM_TWINHIT);
+        assert!(!fx.sessions["atk"].magic.twin_hit_skill, "会话清零");
+        assert!(!fx.entity_projection().2, "实体投影清零（空挥支消费点）");
+        let (evs, msgs) = fx.run_ticks(301);
+        assert!(evs.is_empty(), "已消费 ⇒ 不到期");
+        assert!(AbsHitFixture::raws(&msgs).is_empty(), "没有 +UTWN");
+    }
+
+    /// **② 10 s 再放门（`AllowFireHitSkill`，`PlayObject.Base.cs:653-664`）从消费时刻起算**：放 26、砍出一刀
+    /// 烈火（消费刷戳）之后——10 s 内再放 ⇒ 红字、不充能、不扣 MP、没有 `+FIR`；恰 10 s 仍拒（严格 `>`）；
+    /// 10 s 零 1 ms 后 ⇒ 绿字、`+FIR`、扣 MP、会话与实体重新一致充能。
+    ///
+    /// 红检：排水不刷 `latest_fire_hit_tick`（= 标志清了但戳还是施放时刻）⇒「10 s 内再放被拒」红
+    /// （那是在离初次施放 7 s 处放行）。
+    #[test]
+    fn abs_fire_hit_recast_is_refused_for_10s_after_consumption() {
+        use mir2_protocol::messages::{CM_FIREHIT, SM_SYSMESSAGE};
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.state.wabil.mp = 1000;
+        });
+        let a = fx.attacker;
+        let now = now_ms();
+        let msgs = fx.cast_arm(game_svr::skill_ability::SKILL_FIRESWORD, now);
+        assert_eq!(AbsHitFixture::raws(&msgs), vec![b"+FIR".to_vec()]);
+        let mp_after_cast = fx.sessions["atk"].state.wabil.mp;
+        assert!(mp_after_cast < 1000, "前提：施放扣了 MP");
+        // 砍出一刀烈火：消费，戳刷到砍的时刻。
+        fx.hit(CM_FIREHIT, now + 1_000);
+        assert!(!fx.sessions["atk"].magic.fire_hit_skill, "前提：已消费");
+        assert_eq!(fx.sessions["atk"].magic.latest_fire_hit_tick, now + 1_000);
+        let red = {
+            let c = MsgColors::default();
+            game_svr::smframe::make_word16(u16::from(c.red_f), u16::from(c.red_b))
+        };
+        // 10 s 内再放（离砍 5 s）：红字、不充能、不扣 MP、没有 +FIR。
+        let msgs = fx.cast_arm(game_svr::skill_ability::SKILL_FIRESWORD, now + 6_000);
+        assert_eq!(
+            AbsHitFixture::sys_msgs(&msgs),
+            vec![(901, a, red)],
+            "10 s 内再放 ⇒ 红字 FireSpiritsFail"
+        );
+        assert!(AbsHitFixture::raws(&msgs).is_empty(), "没有 +FIR");
+        assert_eq!(fx.sessions["atk"].state.wabil.mp, mp_after_cast, "不扣 MP");
+        assert!(
+            !fx.sessions["atk"].magic.fire_hit_skill && !fx.entity_projection().0,
+            "不再充能"
+        );
+        // 恰 10 s：仍拒（严格 >）。
+        let msgs = fx.cast_arm(game_svr::skill_ability::SKILL_FIRESWORD, now + 11_000);
+        assert_eq!(
+            AbsHitFixture::sys_msgs(&msgs),
+            vec![(901, a, red)],
+            "恰 10 s 仍拒"
+        );
+        assert!(AbsHitFixture::raws(&msgs).is_empty());
+        // 10 s 零 1 ms 后：放行。
+        let world_tick_now = fx.world.clock_ms;
+        let msgs = fx.cast_arm(game_svr::skill_ability::SKILL_FIRESWORD, now + 11_001);
+        assert_eq!(AbsHitFixture::raws(&msgs), vec![b"+FIR".to_vec()], "+FIR");
+        assert!(
+            msgs.iter().any(|m| matches!(m, SimToGate::SendFrame { body, .. }
+                if mir2_protocol::frame::CommandMessage::from_bytes(body).expect(">=12B").ident == SM_SYSMESSAGE)),
+            "绿字 FireSpiritsSummoned"
+        );
+        assert!(fx.sessions["atk"].state.wabil.mp < mp_after_cast, "扣 MP");
+        assert!(fx.sessions["atk"].magic.fire_hit_skill, "会话重新充能");
+        assert_eq!(
+            fx.sessions["atk"].magic.latest_fire_hit_tick,
+            now + 11_001,
+            "戳刷到这次施放"
+        );
+        let (fire, fire_tick, _, _) = fx.entity_projection();
+        assert!(fire, "实体重新充能");
+        assert_eq!(fire_tick, world_tick_now, "实体戳 = 此刻的世界时钟");
     }
 
     /// **F1（`openmir2-persist-f1f2-fix`）· `CM_SPELL` default 支**：

@@ -316,6 +316,9 @@ pub(crate) fn run(
             let allowed = if now - sg.magic.latest_fire_hit_tick > 10 * 1000 {
                 sg.magic.latest_fire_hit_tick = now;
                 sg.magic.fire_hit_skill = true;
+                // ② 会话 → 实体投影（卡 `openmir2-attack-battle-state`）：世界的到期阶段读实体那份
+                // （`PlayObject.Run`，`PlayObject.Message.cs:54-58`）。戳是世界时钟，见 `project_fire_hit`。
+                world.project_fire_hit(actor_id, true);
                 true
             } else {
                 false
@@ -559,6 +562,9 @@ pub(crate) fn run(
         Arm::Twinblade => {
             sg.magic.latest_twin_hit_tick = now;
             sg.magic.twin_hit_skill = true;
+            // ② 会话 → 实体投影（卡 `openmir2-attack-battle-state`）：60 s 到期读实体那份
+            // （`PlayObject.Message.cs:60-64`）。
+            world.project_twin_hit(actor_id, true);
             let n = spell_point(magic_table, magic_id, magic_level);
             let mp = sg.state.wabil.mp;
             if mp >= n {
