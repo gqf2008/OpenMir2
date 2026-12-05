@@ -86,9 +86,9 @@ IP 不匹配踢线分支——Rust 会话没有登录 IP，且部署无 `[Setup]
 
 ### 3.1 oracle 事实（修复前）
 
-- `src/Modules/ScriptEngine/Consts/ExecutionCode.cs:732` `DELAYGOTO` / `:737` `DELAYCALL` 两个枚举成员。
+- `src/Modules/ScriptEngine/Consts/ExecutionCode.cs:733`/`:738` `DELAYGOTO`/`DELAYCALL` 两个枚举成员（`[ScriptDefName]` 属性在 `:732`/`:737`）。
 - `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:124`：注册表只把
-  `ExecutionCode.DelayGoto` 挂到 `ActionOfDelayCall`；`:173-181` 的 `Execute` 对未注册码直接跳过。
+  `ExecutionCode.DelayGoto` 挂到 `ActionOfDelayCall`；`:174-180` 的 `Execute` 对未注册码直接跳过。
 - 解析器（S3/B-8 修复后）存**字段序号本身**（`src/Modules/ScriptEngine/ScriptParsers.cs:517-520`）⇒ `DELAYCALL` 产出
   `nCmdCode=346`，注册表查 346 落空 ⇒ 静默无行为。
 - 部署语料 **56 处 / 8 文件**（清单见 §3.3）——矿石冶炼、项链店任务链、婚礼庆典、假人定时器全断在
