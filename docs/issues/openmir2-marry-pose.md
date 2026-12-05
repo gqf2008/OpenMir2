@@ -209,9 +209,11 @@ pre-existing 红**（`space_move`、`send_update_item`、`set_use_item_desc`、`
 
 ## 8. 门禁与证据（回填区）
 
-- python 文档门（`docs_anchor_gate --prose --base walgit/master`、reservation gate、whitelist anchor gate）：**待跑**（head 定型后跑，rc 与输出回填）。
-- `script_host_noop_audit check`：已跑，11 处 pre-existing 红（见 §6），本卡新增 0。
-- 编译/测试：**未跑**（无窗口）。证据目录计划：`E:/UserTemp/marry-pose-evidence/`。
+- `docs_anchor_gate.py --prose --base walgit/master`：**RC=0 GREEN**（检查 24 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0）。首版有 6 悬空 + 1 越界 + 3 高churn，均已改符号锚/仓库相对全路径（`Actor/BaseObject.cs:1174-1177` 是 RefShowName 的正确锚）。
+- `tools/whitelist/t_reservation_gate.py check`：**RC=0 GREEN**（rows=300 whitelist=300 live=92 landed=208 max=T-319）。
+- `mir2-rs/tests/parity/m3/whitelist_anchor_gate.py check`：**RC=0 ALL PASS**（673 条锚）。
+- `script_host_noop_audit.py check`：**11 处 pre-existing 红**（逐项同基线，见 §6），本卡新增 0。
+- 编译/测试：首轮 `cargo test -p game-svr --lib marry_pose`（`CARGO_TARGET_DIR=E:/UserTemp/s2-marry-target`）编译到 `game-svr` 单元时被系统内存闸门中途杀掉（**非命令失败**）；日志中 6 个编译错已全部修正（commit `fix(game-svr): 首轮编译 6 错订正`），测试尚未执行。待下一次放窗口后跑红→绿与三连，证据目录计划 `E:/UserTemp/marry-pose-evidence/`。
 
 ## 9. 未做清单（not-done）
 
