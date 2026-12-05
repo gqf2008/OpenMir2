@@ -48,6 +48,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -576,7 +577,8 @@ def registry_counts_in_source(src):
     返回 `{"items", "out_scope", "names"}`；只认模块顶层的字面量赋值
     （`REGISTRY = [(…), …]`、`OUT_OF_SCOPE = {…}`），认不出来 ⇒ `ValueError`。
     认树 tip 多半是旧提交——为了数个数去 import 历史代码是没必要的执行面。
-    2026-12-05 实测：本文件自 2026-10-25 落地以来的全部 57 个历史版本，AST 计数与导入计数逐一相等。
+    2026-12-05 实测：本文件自 2026-10-25 落地以来、沿 first-parent 历史的 43 个版本，AST 计数与
+    导入计数逐一相等（卡 anchor-freshness-baseline §5.4；期间 REGISTRY 条数有过 36 种取值）。
     """
     tree = ast.parse(src)
     counts, names = {}, []
@@ -604,6 +606,18 @@ def registry_counts_in_source(src):
         raise ValueError("源码里找不到 REGISTRY / OUT_OF_SCOPE 的字面量赋值")
     counts["names"] = names
     return counts
+
+
+def _rm_tree(path):
+    """删目录树。Windows 下 git 对象是只读文件，`rmtree(ignore_errors=True)` 会**静默留下**它们
+    ⇒ 先去掉只读位再删（R3o 牙的临时仓库用）。"""
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                os.chmod(os.path.join(root, name), stat.S_IWRITE)
+            except OSError:
+                pass
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def _tip_is_ancestor(repo, tip):
@@ -1727,6 +1741,7 @@ def selftest():
             and _r3o_nc["items"] == 9,
             "R3q 真解析器：tip 不是 HEAD 的祖先 ⇒ 判不了（数字对得上也不算数；%r）"
             % (_r3o_nbwhy,))
+        # （_r3o_repo 留给牙S8：它需要一个真实的 git 仓库来验「默认取 HEAD」，用完在那里删。）
         # AST 计数器对**本文件工作区版本**必须等于导入计数（与仓库历史无关的状态牙）。
         with open(os.path.abspath(__file__), encoding="utf-8") as fh:
             _r3p_counts = registry_counts_in_source(fh.read())
@@ -1812,7 +1827,18 @@ def selftest():
             _r3_root, tip="00000b1", write=True, resolver=_fake_tip)
         chk(_sync_rc7 == 2 and "判不了" in _sync_msg7 and _sync_read() == _sync_canonical,
             "TSG 牙S7 认树 tip 判不了 ⇒ rc=2、不写盘")
-        # 不传 tip ⇒ 取仓库 HEAD 全 40 位（只验接线：假解析器截获 tip；默认不写盘）。
+        # 不传 tip ⇒ 取**仓库 HEAD** 的全 40 位，且默认不写盘。在 R3o 的临时 git 仓库里验——
+        # **不碰真实仓库的计划文档**（变异体若让回填无视 write，对着真文档跑就会把它改掉）。
+        _s8_doc_dir = os.path.join(_r3o_repo, "docs")
+        os.makedirs(_s8_doc_dir, exist_ok=True)
+        _s8_doc = os.path.join(_s8_doc_dir, "real-machine-window-plan-20261025.md")
+        _r3_write()
+        _s8_raw = _sync_read()
+        with open(_s8_doc, "w", encoding="utf-8", newline="") as fh:
+            fh.write(_s8_raw)
+        _r3o_git("add", "-A")
+        _r3o_git("commit", "-q", "-m", "plan doc")
+        _s8_head = _r3o_git("rev-parse", "HEAD").stdout.strip()
         _sync_seen = []
 
         def _sync_capture(r, t):
@@ -1820,9 +1846,17 @@ def selftest():
             return {"items": len(REGISTRY), "out_scope": len(OUT_OF_SCOPE),
                     "names": [nm for nm, _a, _s in REGISTRY]}, ""
 
-        sync_doc_anchors(root, resolver=_sync_capture)
-        chk(len(_sync_seen) == 1 and re.fullmatch(r"[0-9a-f]{40}", _sync_seen[0] or "") is not None,
+        _s8_rc, _s8_msg, _s8_diff = sync_doc_anchors(_r3o_repo, resolver=_sync_capture)
+
+        def _s8_untouched():
+            with open(_s8_doc, encoding="utf-8", newline="") as fh:
+                return fh.read() == _s8_raw
+
+        chk(_sync_seen == [_s8_head] and re.fullmatch(r"[0-9a-f]{40}", _s8_head) is not None,
             "TSG 牙S8 不传 --tip ⇒ 取仓库 HEAD 的全 40 位（实得 %r）" % (_sync_seen[:1],))
+        chk(_s8_rc == 1 and bool(_s8_diff) and _s8_untouched(),
+            "TSG 牙S8b 不带 --write ⇒ 只出 diff（rc=1）、文档逐字节未动")
+        _rm_tree(_r3o_repo)   # 本组新建的临时仓库用完即删
         _r3_write()
         _r3_ev_write()
         _r3zz_rc, _r3zz_dt = _r3_check()
