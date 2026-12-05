@@ -350,6 +350,7 @@
 | T-316 | openmir2-attack-expiry-frame-order | 2026-12-05T15:13:59Z | 在用 |
 | T-317 | openmir2-oracle-defect-gm-script#A12 | 2026-12-05T15:16:35Z | 在用 |
 | T-318 | openmir2-oracle-defect-gm-script#A20 | 2026-12-05T15:16:36Z | 在用 |
+| T-319 | openmir2-marry-pose | 2026-12-05T15:23:30Z | 在用 |
 | T-320 | oracle-defect-chat-abil | 2026-12-05T15:35:56Z | 在用 |
 | T-321 | openmir2-oracle-defect-drop | 2026-12-05T15:47:52Z | 在用 |
 | T-322 | chat-parity | 2026-12-05T15:58:49Z | 在用 |
