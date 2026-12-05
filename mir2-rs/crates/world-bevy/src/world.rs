@@ -226,6 +226,8 @@ pub struct AttackSkillInput {
     pub skills: Vec<crate::magic::SkillTrainState>,
     /// `PlayObject.PowerHit`。
     pub power_hit: bool,
+    /// `PlayObject.FireHitSkill`（26 烈火剑法充能态，模式 7 的消费条件；卡 `openmir2-attack-battle-state`）。
+    pub fire_hit_skill: bool,
     /// `PlayObject.TwinHitSkill`。
     pub twin_hit_skill: bool,
     /// `PlayObject.HitPlus`（上次 `RecalcHitSpeed` 的存量）。
@@ -259,6 +261,8 @@ pub struct HitModeEvent {
     pub mode: i16,
     pub can_hit: bool,
     pub power_hit_consumed: bool,
+    /// 模式 7 消费了 `FireHitSkill`（宿主据此清会话态 + 刷 `LatestFireHitTick`）。
+    pub fire_hit_consumed: bool,
     pub twin_hit_consumed: bool,
 }
 
@@ -9219,12 +9223,15 @@ impl World {
         self.sim.attack_skill_train.entry(actor_id).or_insert(input);
     }
 
-    /// **攻击批 B（段 1）**：每条命中刷新战斗态（`PowerHit` 由 A 批 `+PWR` 置位、由本击消费清零）。
+    /// **攻击批 B（段 1 / 段 3+4）**：每条命中刷新战斗态（`PowerHit` 由 A 批 `+PWR` 置位；
+    /// `FireHitSkill` / `TwinHitSkill` 由战士技施放臂置位——三者都由本击消费清零）。
     /// 技能表（`skills`）**不动**——那是世界的权威副本。
+    #[allow(clippy::too_many_arguments)] // 三个标志 + 两个被动 + 等级 + actor：与 `AttackSkillInput` 的战斗态字段一一对应
     pub fn set_attack_flags(
         &mut self,
         actor_id: i32,
         power_hit: bool,
+        fire_hit_skill: bool,
         twin_hit_skill: bool,
         hit_plus: u8,
         hit_double: u8,
@@ -9232,6 +9239,7 @@ impl World {
     ) {
         if let Some(i) = self.sim.attack_skill_train.get_mut(&actor_id) {
             i.power_hit = power_hit;
+            i.fire_hit_skill = fire_hit_skill;
             i.twin_hit_skill = twin_hit_skill;
             i.hit_plus = hit_plus;
             i.hit_double = hit_double;
@@ -11664,6 +11672,7 @@ impl World {
             |i| crate::combat::HitModeEffect {
                 mode: hit_mode,
                 power_hit: i.power_hit,
+                fire_hit_skill: i.fire_hit_skill,
                 twin_hit_skill: i.twin_hit_skill,
                 hit_plus: i.hit_plus,
                 hit_double: i.hit_double,
@@ -11743,10 +11752,15 @@ impl World {
             weapon_strong,
             effect,
         );
-        // **攻击批 B（段 1）**：`GetAttackPowerHit` 的消费回传（宿主据此清零会话 `PowerHit`）。
+        // **攻击批 B（段 1 / 段 3+4）**：`GetAttackPowerHit` 的消费回写世界副本（同 tick 第二击读到
+        // 已清的标志，= oracle 同一对象上「第一击消费、第二击不再加成」）+ 回传宿主（宿主据此清零
+        // 会话的 `PowerHit` / `FireHitSkill` / `TwinHitSkill`，后两者另刷限速戳）。
         if let Some(input) = sim.attack_skill_train.get_mut(&actor_id) {
             if mode_result.power_hit_consumed {
                 input.power_hit = false;
+            }
+            if mode_result.fire_hit_consumed {
+                input.fire_hit_skill = false;
             }
             if mode_result.twin_hit_consumed {
                 input.twin_hit_skill = false;
@@ -11757,6 +11771,7 @@ impl World {
             mode: hit_mode,
             can_hit: mode_result.can_hit,
             power_hit_consumed: mode_result.power_hit_consumed,
+            fire_hit_consumed: mode_result.fire_hit_consumed,
             twin_hit_consumed: mode_result.twin_hit_consumed,
         });
         let now = sim.clock_ms;
@@ -22065,7 +22080,7 @@ mod weapon_durability_tests {
     }
 
     /// **B 段 1 用例③（`GetAttackPowerHit`）**：模式 3 + `PowerHit` ⇒ `+= HitPlus` + 消费 + `canHit`；
-    /// 其余模式/无标志/无目标 ⇒ 原样不动、不消费。
+    /// 其余模式 / 无标志 ⇒ 原样不动、不消费；目标为空支见用例末尾（卡 `openmir2-attack-battle-state` H1 改正）。
     ///
     /// 红检：删 `power += hit_plus` ⇒ 第一条断言红；删 `out.power_hit_consumed = true` ⇒ 消费断言红。
     #[test]
@@ -22100,10 +22115,258 @@ mod weapon_durability_tests {
         let (p, r) = apply_get_attack_power_hit(other, 20, true);
         assert_eq!(p, 20);
         assert!(!r.can_hit && !r.power_hit_consumed);
-        // 目标为空支：只清标志、不加成（本仓 `attack_swing` 不消费，这里按 oracle 的空支语义断言不动）。
+        // 目标为空支的 3 臂（`PlayObject.Attack.cs:608-612`）：与目标非空支**同一段文本**——清标志、
+        // `nPower += HitPlus`、`canHit = true`。
+        //
+        // **旧期望错在哪**（卡 `openmir2-attack-battle-state` H1）：v1 断言 `p == 20` /
+        // `!r.power_hit_consumed`，理由写的是「oracle 的空支只清标志、不加成」——转述错了：oracle 空支的
+        // 3 臂照样加 `HitPlus`、照样置 `canHit`。这两个值在**空挥路径**上确实没人读
+        // （`_Attack(null)`（`BaseObject.Attack.cs:32-35`）与 `AttackSuccess(…, null)`（`:217-220`）
+        // 开头就 return），但「清标志」是可观测的（下一击不再加成）——旧实现连标志都没清。
         let (p, r) = apply_get_attack_power_hit(on, 20, false);
-        assert_eq!(p, 20, "无目标不加成");
-        assert!(!r.power_hit_consumed, "本仓空挥不消费战斗态（登记）");
+        assert_eq!(p, 25, "空支 3 臂照样 nPower += HitPlus（oracle 文本）");
+        assert!(
+            r.power_hit_consumed && r.can_hit,
+            "空支 3 臂照样清标志 + canHit"
+        );
+    }
+
+    /// oracle 的烈火 / 狂风斩加成式（`PlayObject.Attack.cs:594` / `:600`），测试里**独立**写一遍、
+    /// 不调被测函数：`nPower = (ushort)(nPower + Round(nPower / 100 * HitDouble * 10.0))`。
+    /// `nPower / 100` 是整除；`Round` 是 `Math.Round(…, AwayFromZero)`。
+    fn oracle_hit_double_power(n_power: i32, hit_double: i32) -> i32 {
+        let inc = ((n_power / 100 * hit_double) as f64 * 10.0).round() as i32;
+        i32::from((n_power + inc) as u16)
+    }
+
+    /// **段 4（卡 `openmir2-attack-battle-state`）· 模式 7 正向臂**：`FireHitSkill` 充能 ⇒ 本击加成
+    /// `Round(nPower/100*HitDouble*10)`（`(ushort)` 截断）、消费、`canHit`；别的标志不动。
+    /// 目标为空支只清标志（不改威力、不置 `canHit`）。
+    ///
+    /// 红检：删 7 臂 ⇒ 全部断言红；7 臂只消费不加成 ⇒ 第一条断言红。
+    #[test]
+    fn get_attack_power_hit_mode7_fire_adds_hit_double_and_consumes() {
+        use crate::combat::{apply_get_attack_power_hit, HitModeEffect};
+        let on = HitModeEffect {
+            mode: 7,
+            fire_hit_skill: true,
+            hit_double: 8,
+            ..Default::default()
+        };
+        let (p, r) = apply_get_attack_power_hit(on, 150, true);
+        assert_eq!(
+            p,
+            oracle_hit_double_power(150, 8),
+            "150 / HitDouble 8 ⇒ 230"
+        );
+        assert!(r.fire_hit_consumed && r.can_hit, "消费 + canHit");
+        assert!(
+            !r.power_hit_consumed && !r.twin_hit_consumed,
+            "别的标志不动"
+        );
+        // 目标为空支（`:613-617`）：`FireHitSkill = false; LatestFireHitTick = now;`——不加成、不置 canHit。
+        let (p, r) = apply_get_attack_power_hit(on, 150, false);
+        assert_eq!(p, 150, "空支不改威力");
+        assert!(r.fire_hit_consumed, "空支照样清标志");
+        assert!(!r.can_hit, "空支不置 canHit");
+    }
+
+    /// **段 4 · 模式 7 反向臂（独立 test）**：没充能 / 别的标志顶替 / 烈火充能挂在别的模式上 ⇒
+    /// 原样不动、不消费（目标非空与为空两支都查）。
+    ///
+    /// 红检：把守卫写成「任一标志为真」（如 `7 if effect.fire_hit_skill || effect.twin_hit_skill`）⇒ 第二段红；
+    /// 去掉模式匹配（任何模式都吃烈火）⇒ 第三段红。
+    #[test]
+    fn get_attack_power_hit_mode7_unarmed_or_misplaced_consumes_nothing() {
+        use crate::combat::{apply_get_attack_power_hit, HitModeEffect, HitModeResult};
+        let off = HitModeEffect {
+            mode: 7,
+            fire_hit_skill: false,
+            hit_double: 8,
+            ..Default::default()
+        };
+        for has_target in [true, false] {
+            let (p, r) = apply_get_attack_power_hit(off, 150, has_target);
+            assert_eq!(p, 150, "没充能 ⇒ 不加成（has_target={has_target}）");
+            assert_eq!(r, HitModeResult::default(), "没充能 ⇒ 不消费");
+        }
+        // 攻杀 / 双刃的标志不顶替烈火。
+        let wrong = HitModeEffect {
+            mode: 7,
+            power_hit: true,
+            twin_hit_skill: true,
+            hit_double: 8,
+            ..Default::default()
+        };
+        for has_target in [true, false] {
+            let (p, r) = apply_get_attack_power_hit(wrong, 150, has_target);
+            assert_eq!(p, 150, "别的标志不顶替（has_target={has_target}）");
+            assert_eq!(r, HitModeResult::default(), "别的标志不被模式 7 消费");
+        }
+        // 烈火充能挂在别的模式上：不吃。
+        for mode in [0, 1, 2, 3, 4, 5, 8, 9, 12] {
+            let misplaced = HitModeEffect {
+                mode,
+                fire_hit_skill: true,
+                hit_double: 8,
+                ..Default::default()
+            };
+            for has_target in [true, false] {
+                let (p, r) = apply_get_attack_power_hit(misplaced, 150, has_target);
+                assert_eq!(p, 150, "mode={mode} 不吃烈火充能");
+                assert_eq!(
+                    r,
+                    HitModeResult::default(),
+                    "mode={mode} 不消费（has_target={has_target}）"
+                );
+            }
+        }
+    }
+
+    /// **段 3 · 模式 9 正向臂**：`TwinHitSkill` 充能 ⇒ 与模式 7 同式加成、消费、`canHit`；
+    /// 目标为空支只清标志。
+    ///
+    /// 红检：删 9 臂的加成 ⇒ 第一条断言红；删 `out.twin_hit_consumed = true` ⇒ 消费断言红。
+    #[test]
+    fn get_attack_power_hit_mode9_twin_adds_hit_double_and_consumes() {
+        use crate::combat::{apply_get_attack_power_hit, HitModeEffect, HitModeResult};
+        let on = HitModeEffect {
+            mode: 9,
+            twin_hit_skill: true,
+            hit_double: 8,
+            ..Default::default()
+        };
+        let (p, r) = apply_get_attack_power_hit(on, 150, true);
+        assert_eq!(
+            p,
+            oracle_hit_double_power(150, 8),
+            "150 / HitDouble 8 ⇒ 230"
+        );
+        assert!(r.twin_hit_consumed && r.can_hit, "消费 + canHit");
+        assert!(
+            !r.power_hit_consumed && !r.fire_hit_consumed,
+            "别的标志不动"
+        );
+        let (p, r) = apply_get_attack_power_hit(on, 150, false);
+        assert_eq!(p, 150, "空支不改威力");
+        assert!(r.twin_hit_consumed, "空支照样清标志");
+        assert!(!r.can_hit, "空支不置 canHit");
+        // 烈火充能不顶替双刃。
+        let wrong = HitModeEffect {
+            mode: 9,
+            fire_hit_skill: true,
+            power_hit: true,
+            hit_double: 8,
+            ..Default::default()
+        };
+        let (p, r) = apply_get_attack_power_hit(wrong, 150, true);
+        assert_eq!(p, 150, "别的标志不顶替");
+        assert_eq!(r, HitModeResult::default(), "模式 9 不消费别的标志");
+    }
+
+    /// **段 3 · 模式 9 反向臂（独立 test）**：没充能 ⇒ 不加成、不消费；双刃充能挂在别的模式上不吃。
+    #[test]
+    fn get_attack_power_hit_mode9_unarmed_or_misplaced_consumes_nothing() {
+        use crate::combat::{apply_get_attack_power_hit, HitModeEffect, HitModeResult};
+        let off = HitModeEffect {
+            mode: 9,
+            twin_hit_skill: false,
+            hit_double: 8,
+            ..Default::default()
+        };
+        for has_target in [true, false] {
+            let (p, r) = apply_get_attack_power_hit(off, 150, has_target);
+            assert_eq!(p, 150, "没充能 ⇒ 不加成（has_target={has_target}）");
+            assert_eq!(r, HitModeResult::default(), "没充能 ⇒ 不消费");
+        }
+        for mode in [0, 3, 7, 8] {
+            let misplaced = HitModeEffect {
+                mode,
+                twin_hit_skill: true,
+                hit_double: 8,
+                ..Default::default()
+            };
+            let (p, r) = apply_get_attack_power_hit(misplaced, 150, true);
+            assert_eq!(p, 150, "mode={mode} 不吃双刃充能");
+            assert_eq!(r, HitModeResult::default(), "mode={mode} 不消费");
+        }
+    }
+
+    /// **H4（卡 `openmir2-attack-battle-state`）· 加成式的三个边界**——逐条对 oracle
+    /// `nPower = (ushort)(nPower + Round(nPower / 100 * HitDouble * 10.0))`：
+    /// ① `nPower / 100` 是**整除**：浮点写法 `Round(nPower / 100.0 * HitDouble * 10)` 在 150 / 8 得 270，
+    ///    oracle 是 230——`apply_get_attack_power_hit` 的 9 臂旧写法就是这个错值（死码期间没暴露）；
+    /// ② `nPower < 100` 或 `HitDouble == 0` ⇒ 加成 0，但**仍消费、仍置 `canHit`**；
+    /// ③ 外层 `(ushort)` 截断：和 ≥ 65536 取低 16 位。
+    ///
+    /// 红检：把 [`crate::combat::hit_double_power`] 改回浮点除法 ⇒ ①红；去掉 `as u16` ⇒ ③红；
+    /// 把「加成为 0」写成「不消费」⇒ ②红。
+    #[test]
+    fn hit_double_bonus_follows_oracle_integer_division_and_ushort_cast() {
+        use crate::combat::{apply_get_attack_power_hit, HitModeEffect};
+        let fx = |mode: i16, hit_double: u8| HitModeEffect {
+            mode,
+            fire_hit_skill: true,
+            twin_hit_skill: true,
+            hit_double,
+            ..Default::default()
+        };
+        // ① 整除：与独立写出的 oracle 式逐格相等。
+        for (power, hd) in [(100i32, 8u8), (150, 8), (199, 8), (250, 12), (999, 16)] {
+            let got = apply_get_attack_power_hit(fx(7, hd), power, true).0;
+            assert_eq!(
+                got,
+                oracle_hit_double_power(power, i32::from(hd)),
+                "power={power} hd={hd}"
+            );
+        }
+        // 与浮点写法**可区分**的格子（前提断言：观测面不退化）——旧写法在这些格子上必红。
+        for (power, hd) in [(150i32, 8u8), (199, 8), (250, 12), (999, 16)] {
+            let got = apply_get_attack_power_hit(fx(7, hd), power, true).0;
+            let float_wrong =
+                power + ((f64::from(power) / 100.0 * f64::from(hd)) * 10.0).round() as i32;
+            assert_ne!(
+                got, float_wrong,
+                "power={power} hd={hd}：整除与浮点除法必须可区分"
+            );
+        }
+        // ② 加成 0 仍消费 + canHit。
+        for (power, hd) in [(0i32, 8u8), (99, 8), (150, 0)] {
+            for mode in [7i16, 9] {
+                let (p, r) = apply_get_attack_power_hit(fx(mode, hd), power, true);
+                assert_eq!(p, power, "mode={mode} power={power} hd={hd} ⇒ 加成 0");
+                let own = if mode == 7 {
+                    r.fire_hit_consumed
+                } else {
+                    r.twin_hit_consumed
+                };
+                assert!(
+                    own && r.can_hit,
+                    "mode={mode} power={power} hd={hd} ⇒ 加成 0 仍消费 + canHit"
+                );
+            }
+        }
+        // ③ `(ushort)` 截断。
+        assert_eq!(
+            apply_get_attack_power_hit(fx(7, 16), 25_000, true).0,
+            65_000,
+            "未过 65535：不截"
+        );
+        assert_eq!(
+            apply_get_attack_power_hit(fx(7, 16), 25_300, true).0,
+            244,
+            "65780 ⇒ 低 16 位 244"
+        );
+        assert_eq!(
+            apply_get_attack_power_hit(fx(9, 16), 65_500, true).0,
+            39_228,
+            "170300 ⇒ 低 16 位 39228"
+        );
+        assert_eq!(
+            apply_get_attack_power_hit(fx(9, 16), 65_500, true).0,
+            oracle_hit_double_power(65_500, 16),
+            "模式 9 与模式 7 同式"
+        );
     }
 
     /// **B 段 1 用例④（世界接线）**：模式 3 + 注入 `power_hit` ⇒ 本击多 `HitPlus` 伤害、
@@ -22142,6 +22405,285 @@ mod weapon_durability_tests {
         let evs = w.drain_hit_mode();
         assert_eq!(evs.len(), 1);
         assert!(!evs[0].power_hit_consumed, "第二击不再加成");
+    }
+
+    /// **段 3+4 · 与逐行移植的交叉核对**：`apply_get_attack_power_hit`（生产路径
+    /// `attack_with_grouped_mode` 用）与同一模块里的逐行移植 [`crate::combat::get_attack_power_hit`]
+    /// （向量化测试 `tests/attack_skill_vectors.rs` 拿 oracle 探针的 `aph` 行钉住的那份）在
+    /// 「模式 × 三个标志 × 有无目标 × 攻击力 × HitPlus/HitDouble」全网格上逐格相等——
+    /// 同一个 oracle 函数在本仓有两份实现，不许分叉。
+    ///
+    /// 红检：`apply_get_attack_power_hit` 任一臂与逐行移植不同（加减成、少消费、多置 `canHit`）⇒ 对应格红。
+    #[test]
+    fn apply_get_attack_power_hit_agrees_with_line_by_line_port() {
+        use crate::combat::{
+            apply_get_attack_power_hit, get_attack_power_hit, AttackHitState, HitModeEffect,
+            HitModeResult,
+        };
+        let mut cells = 0u32;
+        for mode in [0i16, 1, 2, 3, 4, 5, 7, 8, 9, 12, -1, 99] {
+            for flags in 0u8..8 {
+                for has_target in [true, false] {
+                    for power in [0i32, 99, 100, 150, 199, 250, 999, 1000, 25_300, 65_500] {
+                        for (hit_plus, hit_double) in [(0u8, 0u8), (25, 8), (7, 16), (255, 255)] {
+                            let effect = HitModeEffect {
+                                mode,
+                                power_hit: flags & 1 != 0,
+                                fire_hit_skill: flags & 2 != 0,
+                                twin_hit_skill: flags & 4 != 0,
+                                hit_plus,
+                                hit_double,
+                            };
+                            let got = apply_get_attack_power_hit(effect, power, has_target);
+                            let mut state = AttackHitState {
+                                power_hit: effect.power_hit,
+                                fire_hit_skill: effect.fire_hit_skill,
+                                twin_hit_skill: effect.twin_hit_skill,
+                                hit_plus: u16::from(hit_plus),
+                                hit_double: u16::from(hit_double),
+                            };
+                            let (p, can_hit) =
+                                get_attack_power_hit(mode, power, has_target, &mut state);
+                            let want = (
+                                p,
+                                HitModeResult {
+                                    can_hit,
+                                    power_hit_consumed: effect.power_hit && !state.power_hit,
+                                    fire_hit_consumed: effect.fire_hit_skill
+                                        && !state.fire_hit_skill,
+                                    twin_hit_consumed: effect.twin_hit_skill
+                                        && !state.twin_hit_skill,
+                                },
+                            );
+                            assert_eq!(
+                                (got.0, got.1),
+                                want,
+                                "mode={mode} flags={flags:03b} has_target={has_target} power={power} hp={hit_plus} hd={hit_double}"
+                            );
+                            cells += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cells, 12 * 8 * 2 * 10 * 4, "网格规模（前提断言：不是空转）");
+    }
+
+    /// **段 3 · 伤害级夹具（卡 `openmir2-attack-battle-state`）**：攻方 `DC = 0x6464`
+    /// （`LoByte = HiByte = 100`）、`PowerRate = 1000` ⇒ 原始攻击力恒
+    /// `Round((100 + Random(0 + 1)) × 1000 / 100) = 1000`（`PlayObject.GetAttackPower`，与种子无关）
+    /// ⇒ `nPower / 100 = 10`，加成式可判。目标 `HitPoint = 0`（`_Attack` 的命中骰门
+    /// `targetObject.HitPoint > 0` 不成立 ⇒ 必中）、`AC = 0` ⇒ `struck_power`
+    /// （进 `GetHitStruckDamage` 的 `nPower`）= 加成后的攻击力。
+    fn battle_state_world(input: AttackSkillInput) -> (World, i32, i32) {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 100_000;
+        w.set_weapon_durability_config(false, 7);
+        let p = player(&mut w, "hero", 10, 10);
+        {
+            let e = w.entities.get_mut(p).unwrap();
+            e.vitals.dc = 0x6464;
+            e.player_run.power_rate = 1000;
+        }
+        let mut m = crate::EntitySpawn::new(0, "foe", 11, 10);
+        m.race = 80;
+        m.hp = YEDO_TEST_TARGET_HP;
+        m.max_hp = YEDO_TEST_TARGET_HP;
+        m.hit_point = 0;
+        m.ac = 0;
+        let mid = w.add_entity(m);
+        w.set_attack_skill_train(p, input);
+        (w, p, mid)
+    }
+
+    /// **段 4 · 伤害级正向臂（世界结算，卡 `openmir2-attack-battle-state`）**：模式 7 + 烈火充能 ⇒ 本击
+    /// `nPower` 按加成式上抬（经 `attack_once_impl` → `attack_with_grouped_mode`，不是直调纯函数）、
+    /// `HitModeEvent` 回传 `fire_hit_consumed` + `canHit`、世界副本清零 ⇒ 第二击不再加成。
+    ///
+    /// 前提断言（§43）：第一击的原始攻击力 `power == 1000` 且命中（否则整除让加成恒 0 / 帧面退化）。
+    ///
+    /// 红检：`attack_once_impl` 组的 `HitModeEffect` 不带 `fire_hit_skill`（= master 的写死 false）⇒ 第一击
+    /// 三条断言红；删「消费回写 `input.fire_hit_skill = false`」⇒ 第二击断言红。
+    #[test]
+    fn fire_hit_boosts_damage_once_across_two_attacks() {
+        let (mut w, p, mid) = battle_state_world(AttackSkillInput {
+            abil_level: 10,
+            fire_hit_skill: true,
+            hit_double: 12,
+            ..Default::default()
+        });
+        w.push_hit_mode(p, 7);
+        w.attack_cmd(p, mid);
+        let rec = w.tick();
+        let (_, tid, o1) = rec.attacks[0];
+        assert_eq!(tid, mid, "前提：结算的是本次攻击");
+        assert_eq!(o1.power, 1000, "前提：原始攻击力 1000（观测面非退化）");
+        assert!(o1.hit, "前提：命中（目标 HitPoint = 0 ⇒ 骰门恒过）");
+        assert_eq!(
+            i32::from(o1.struck_power),
+            oracle_hit_double_power(1000, 12),
+            "模式 7：nPower += Round(nPower/100*HitDouble*10)"
+        );
+        assert_eq!(
+            i32::from(o1.damage),
+            oracle_hit_double_power(1000, 12),
+            "默认倍率 10/10 ⇒ 伤害 = nPower"
+        );
+        assert_eq!(
+            i32::from(YEDO_TEST_TARGET_HP) - i32::from(o1.target_hp_after),
+            i32::from(o1.damage),
+            "目标掉血 = 伤害"
+        );
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert_eq!((evs[0].actor_id, evs[0].mode), (p, 7));
+        assert!(evs[0].fire_hit_consumed && evs[0].can_hit, "消费 + canHit");
+        assert!(
+            !evs[0].power_hit_consumed && !evs[0].twin_hit_consumed,
+            "别的标志不动"
+        );
+        assert!(!w.attack_skill_train[&p].fire_hit_skill, "世界副本已清");
+        // 第二击：不再加成、不再消费。
+        w.push_hit_mode(p, 7);
+        w.attack_cmd(p, mid);
+        let rec = w.tick();
+        let (_, _, o2) = rec.attacks[0];
+        assert_eq!(o2.power, 1000);
+        assert!(o2.hit);
+        assert_eq!(i32::from(o2.struck_power), 1000, "第二击：nPower 不加成");
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert!(!evs[0].fire_hit_consumed && !evs[0].can_hit, "第二击无消费");
+    }
+
+    /// **段 4 · 伤害级反向臂（独立 test）**：没充能的模式 7 ⇒ 不加成、不消费、不置 `canHit`。
+    #[test]
+    fn unarmed_fire_hit_deals_plain_damage_and_consumes_nothing() {
+        let (mut w, p, mid) = battle_state_world(AttackSkillInput {
+            abil_level: 10,
+            hit_double: 12,
+            ..Default::default()
+        });
+        w.push_hit_mode(p, 7);
+        w.attack_cmd(p, mid);
+        let rec = w.tick();
+        let (_, _, o) = rec.attacks[0];
+        assert_eq!(o.power, 1000, "前提：原始攻击力 1000");
+        assert!(o.hit, "前提：命中");
+        assert_eq!(i32::from(o.struck_power), 1000, "没充能 ⇒ 不加成");
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(
+            (evs[0].mode, evs[0].fire_hit_consumed, evs[0].can_hit),
+            (7, false, false)
+        );
+    }
+
+    /// **段 3 · 伤害级正向臂（世界结算）**：模式 9 + 双刃充能 ⇒ 同式加成、消费、`canHit`、第二击不再加成。
+    ///
+    /// 红检：`attack_once_impl` 组的 `HitModeEffect` 不带 `twin_hit_skill` ⇒ 第一击断言红。
+    #[test]
+    fn twin_hit_boosts_damage_once_across_two_attacks() {
+        let (mut w, p, mid) = battle_state_world(AttackSkillInput {
+            abil_level: 10,
+            twin_hit_skill: true,
+            hit_double: 8,
+            ..Default::default()
+        });
+        w.push_hit_mode(p, 9);
+        w.attack_cmd(p, mid);
+        let rec = w.tick();
+        let (_, tid, o1) = rec.attacks[0];
+        assert_eq!(tid, mid, "前提：结算的是本次攻击");
+        assert_eq!(o1.power, 1000, "前提：原始攻击力 1000");
+        assert!(o1.hit, "前提：命中");
+        assert_eq!(
+            i32::from(o1.struck_power),
+            oracle_hit_double_power(1000, 8),
+            "模式 9：nPower += Round(nPower/100*HitDouble*10)"
+        );
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert_eq!((evs[0].actor_id, evs[0].mode), (p, 9));
+        assert!(evs[0].twin_hit_consumed && evs[0].can_hit, "消费 + canHit");
+        assert!(
+            !evs[0].power_hit_consumed && !evs[0].fire_hit_consumed,
+            "别的标志不动"
+        );
+        assert!(!w.attack_skill_train[&p].twin_hit_skill, "世界副本已清");
+        w.push_hit_mode(p, 9);
+        w.attack_cmd(p, mid);
+        let rec = w.tick();
+        let (_, _, o2) = rec.attacks[0];
+        assert!(o2.hit);
+        assert_eq!(i32::from(o2.struck_power), 1000, "第二击：nPower 不加成");
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert!(!evs[0].twin_hit_consumed && !evs[0].can_hit, "第二击无消费");
+    }
+
+    /// **段 3 · 伤害级反向臂（独立 test）**：没充能的模式 9 ⇒ 不加成、不消费。
+    #[test]
+    fn unarmed_twin_hit_deals_plain_damage_and_consumes_nothing() {
+        let (mut w, p, mid) = battle_state_world(AttackSkillInput {
+            abil_level: 10,
+            hit_double: 8,
+            ..Default::default()
+        });
+        w.push_hit_mode(p, 9);
+        w.attack_cmd(p, mid);
+        let rec = w.tick();
+        let (_, _, o) = rec.attacks[0];
+        assert_eq!(o.power, 1000, "前提：原始攻击力 1000");
+        assert!(o.hit, "前提：命中");
+        assert_eq!(i32::from(o.struck_power), 1000, "没充能 ⇒ 不加成");
+        let evs = w.drain_hit_mode();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(
+            (evs[0].mode, evs[0].twin_hit_consumed, evs[0].can_hit),
+            (9, false, false)
+        );
+    }
+
+    /// **段 3+4 · 交叉臂（世界结算）**：充能标志只被**自己的模式**消费——烈火充能挂在模式 9 / 双刃充能
+    /// 挂在模式 7 / 两者挂在模式 0 上，都不加成、不消费，世界副本保持充能。
+    ///
+    /// 红检：把 `HitModeEffect` 的两个字段接反（`fire_hit_skill: i.twin_hit_skill`）⇒ 前两段红。
+    #[test]
+    fn battle_flags_are_consumed_only_by_their_own_mode() {
+        for (mode, fire, twin) in [(9, true, false), (7, false, true), (0, true, true)] {
+            let (mut w, p, mid) = battle_state_world(AttackSkillInput {
+                abil_level: 10,
+                fire_hit_skill: fire,
+                twin_hit_skill: twin,
+                hit_double: 8,
+                ..Default::default()
+            });
+            w.push_hit_mode(p, mode);
+            w.attack_cmd(p, mid);
+            let rec = w.tick();
+            let (_, _, o) = rec.attacks[0];
+            assert_eq!(o.power, 1000, "mode={mode} 前提：原始攻击力 1000");
+            assert!(o.hit, "mode={mode} 前提：命中");
+            assert_eq!(
+                i32::from(o.struck_power),
+                1000,
+                "mode={mode}：别的模式的充能不加成"
+            );
+            let evs = w.drain_hit_mode();
+            assert_eq!(evs.len(), 1);
+            assert_eq!(evs[0].mode, mode);
+            assert!(
+                !evs[0].fire_hit_consumed && !evs[0].twin_hit_consumed && !evs[0].can_hit,
+                "mode={mode}：别的模式的充能不被消费"
+            );
+            let input = &w.attack_skill_train[&p];
+            assert_eq!(
+                (input.fire_hit_skill, input.twin_hit_skill),
+                (fire, twin),
+                "mode={mode}：世界副本保持充能"
+            );
+        }
     }
 
     /// **B 段 1 用例⑤（等级时点）**：攻杀在本击升级后，A 的尾巴按**新** `Level` 重置（`7-L`）。

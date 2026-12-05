@@ -942,38 +942,50 @@ pub fn struck_damage_multiplier(
 /// **攻击批 B（段 1）**：`PlayObject.GetAttackPowerHit`（`src/M2Server/Player/PlayObject.Attack.cs:579-627`）
 /// 的运行态输入。
 ///
-/// 一次攻击只挂一个模式；标志来自会话（`PowerHit`/`TwinHitSkill` 由本仓宿主注入，见
-/// `World::set_attack_skill_train`）。`hit_plus` 是**上次 Recalc 的存量**（`RecalcHitSpeed`
-/// 写），本函数**不**重算它。
+/// 一次攻击只挂一个模式；标志来自会话（`PowerHit`/`FireHitSkill`/`TwinHitSkill` 由本仓宿主注入，
+/// 见 `World::set_attack_skill_train`）。`hit_plus` / `hit_double` 是**上次 Recalc 的存量**
+/// （`RecalcHitSpeed` 写），本函数**不**重算它们。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitModeEffect {
     pub mode: i16,
     pub power_hit: bool,
+    /// `PlayObject.FireHitSkill`（26 烈火剑法充能态；模式 7 的消费条件。卡 `openmir2-attack-battle-state`）。
+    pub fire_hit_skill: bool,
     pub twin_hit_skill: bool,
     pub hit_plus: u8,
     pub hit_double: u8,
 }
 
-/// [`apply_get_attack_power_hit`] 的副作用：哪个标志被消费（宿主据此清零会话态）、是否 `canHit`。
+/// [`apply_get_attack_power_hit`] 的副作用：哪个标志被消费（宿主据此清零会话态并刷限速戳）、是否 `canHit`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitModeResult {
-    /// oracle 的 `canHit`（模式 3/7/9 命中消费时为真；`AttackSuccess` 用它决定攻杀熟练度抽）。
+    /// oracle 的 `canHit`（模式 3/7/9 目标非空命中消费时为真；`AttackSuccess` 用它决定攻杀熟练度抽）。
     pub can_hit: bool,
     pub power_hit_consumed: bool,
+    /// 模式 7 消费了 `FireHitSkill`（宿主据此清会话态 + 刷 `LatestFireHitTick`，10 s 再放门的起点）。
+    pub fire_hit_consumed: bool,
     pub twin_hit_consumed: bool,
 }
 
 /// `PlayObject.GetAttackPowerHit(short wHitMode, int nPower, IActor targetObject, ref bool canHit)`
-/// 的**目标非空支**（`src/M2Server/Player/PlayObject.Attack.cs:584-601`）。
+/// 的逐行移植（`src/M2Server/Player/PlayObject.Attack.cs:579-627`；与 [`get_attack_power_hit`] 同一
+/// 语义，输入/输出换成「攻击批 B」的 [`HitModeEffect`] / [`HitModeResult`]——不原地改入参，由调用方
+/// 据 `*_consumed` 回写战斗态）。
 ///
-/// - 模式 3 + `PowerHit`：`PowerHit=false; nPower += HitPlus; canHit=true`（`:586-590`）；
-/// - 模式 9 + `TwinHitSkill`：`TwinHitSkill=false; nPower += Round(nPower/100*HitDouble*10); canHit=true`
-///   （`:597-601`）。
+/// - **目标非空支**（`:584-601`）：
+///   - 模式 3 + `PowerHit`：`PowerHit=false; nPower += HitPlus; canHit=true`（`:586-590`）；
+///   - 模式 7 + `FireHitSkill`：`FireHitSkill=false; LatestFireHitTick=now;
+///     nPower=(ushort)(nPower+Round(nPower/100*HitDouble*10)); canHit=true`（`:591-596`）；
+///   - 模式 9 + `TwinHitSkill`：同式，换 `TwinHitSkill` / `LatestTwinHitTick`（`:597-601`）。
+/// - **目标为空支**（`:605-622`）：3 臂**同样** `nPower += HitPlus; canHit=true`（`:608-612`）；
+///   7 / 9 只清标志 + 刷 tick，不改威力、不置 `canHit`。
 ///
-/// 模式 7（烈火）属段 4，此处**不**处理（保持与 oracle 未接时的同值语义）。
+/// 两个 `Latest*Tick` 不在本函数写（它没有时钟）：宿主在排水时按 `*_consumed` 刷会话戳
+/// （10 s 再放门的起点），世界在结算点刷实体投影（到期的起点）。
 ///
-/// **目标为空支**（`attack_swing`）在 oracle 里只清标志、不加成（`:605-622`）；本仓空挥路径
-/// 不消费战斗态（见 `World::attack_swing` 的登记）。
+/// `nPower / 100` 是**整除**、外层 `(ushort)` 截断 ⇒ 一律走 [`hit_double_power`]（卡
+/// `openmir2-attack-battle-state` H4：此处旧写法是浮点除法且无截断，power=150 / HitDouble=8 得 270，
+/// oracle 是 230；9 臂此前是死码所以没暴露）。
 #[must_use]
 pub fn apply_get_attack_power_hit(
     effect: HitModeEffect,
@@ -981,20 +993,36 @@ pub fn apply_get_attack_power_hit(
     has_target: bool,
 ) -> (i32, HitModeResult) {
     let mut out = HitModeResult::default();
-    if !has_target {
-        return (n_power, out);
-    }
     let mut power = n_power;
-    match effect.mode {
-        3 if effect.power_hit => {
+    let hit_double = u16::from(effect.hit_double);
+    match (effect.mode, has_target) {
+        // 目标非空支（`:584-601`）。
+        (3, true) if effect.power_hit => {
             out.power_hit_consumed = true;
             power += i32::from(effect.hit_plus);
             out.can_hit = true;
         }
-        9 if effect.twin_hit_skill => {
-            out.twin_hit_consumed = true;
-            power += hutil::round(f64::from(power) / 100.0 * f64::from(effect.hit_double) * 10.0);
+        (7, true) if effect.fire_hit_skill => {
+            out.fire_hit_consumed = true;
+            power = hit_double_power(power, hit_double);
             out.can_hit = true;
+        }
+        (9, true) if effect.twin_hit_skill => {
+            out.twin_hit_consumed = true;
+            power = hit_double_power(power, hit_double);
+            out.can_hit = true;
+        }
+        // 目标为空支（`:605-622`）。
+        (3, false) if effect.power_hit => {
+            out.power_hit_consumed = true;
+            power += i32::from(effect.hit_plus);
+            out.can_hit = true;
+        }
+        (7, false) if effect.fire_hit_skill => {
+            out.fire_hit_consumed = true;
+        }
+        (9, false) if effect.twin_hit_skill => {
+            out.twin_hit_consumed = true;
         }
         _ => {}
     }
@@ -1114,7 +1142,7 @@ pub fn attack_with_grouped_mode(
     };
     let mut n_power = power;
     let mut hit = false;
-    // `GetAttackPowerHit`（`PlayObject.Attack.cs:73`，在 `_Attack` **之前**）：模式 3/9 的加成与消费。
+    // `GetAttackPowerHit`（`PlayObject.Attack.cs:73`，在 `_Attack` **之前**）：模式 3/7/9 的加成与消费。
     let (boosted, mode_result) = apply_get_attack_power_hit(effect, n_power, true);
     n_power = boosted;
 

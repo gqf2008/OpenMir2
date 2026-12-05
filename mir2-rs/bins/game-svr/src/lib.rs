@@ -17531,6 +17531,7 @@ fn handle_hit_cmd(
             world.set_attack_flags(
                 actor_id,
                 sg.magic.power_hit,
+                false, // 烈火充能态：宿主接线见后续提交（卡 `openmir2-attack-battle-state`）
                 false,
                 sg.magic.passives.hit_plus,
                 sg.magic.passives.hit_double,
@@ -17634,6 +17635,7 @@ fn attack_skill_input(sg: &SessionGround, abil_level: u8) -> mir2_world_bevy::At
         fast_train: false,
         skills,
         power_hit: sg.magic.power_hit,
+        fire_hit_skill: false, // 宿主接线见后续提交（卡 `openmir2-attack-battle-state`）
         twin_hit_skill: false,
         hit_plus: sg.magic.passives.hit_plus,
         hit_double: sg.magic.passives.hit_double,
