@@ -19845,8 +19845,11 @@ fn handle_spell_cmd_with_magic(
                             // oracle `DefenceUp`/`MagDefenceUp`（`BaseObject.cs:2159/2165-2186`）恒发
                             // `SysMsg(...)`（100，仅自己）+ `RecalcAbilitys()`（`StatusChanged()` 广播含自
                             // + `SendUpdateMsg` 自更新 ⇒ 657×2）+ `SendMsg(RM_ABILITY)`（52，仅自己）。
-                            // 文案取自 `MessageSettings` 源码缺省（`防御力增加{0}秒`/`魔法防御力增加{0}秒`;
-                            // 部署 `String.conf` 同串，配置面未接入 `handle_spell_cmd`——登记）；
+                            // 文案取自 `MessageSettings` 源码缺省并代入秒数（`防御力增加{0}秒`/`魔法防御力增加{0}秒`），
+                            // 配置面未接入 `handle_spell_cmd`。注意部署 `String.conf` 的 `DefenceUpTime`/
+                            // `MagDefenceUpTime` 是 `%d` 写法：oracle 配部署配置经 `Format`（只认 `{0}`）
+                            // 会露出字面 `%d`；本仓代入真秒数 ⇒ 与原版服务端一致、与 oracle 配部署配置
+                            // 不同（白名单 T-302 / T-303，卡 `openmir2-string-template-delphi-followups`）；
                             // 绿色 `[Setup] GreenMsgFColor/BColor = 219/255`（部署值）。
                             for ev in world.take_buff_applies() {
                                 let text = match ev.kind {

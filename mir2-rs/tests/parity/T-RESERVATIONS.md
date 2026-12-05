@@ -333,3 +333,17 @@
 | T-298 | A20-slice2 | 2026-11-24T07:51:55Z | 已落地 |
 | T-299 | a35b-source-first-order | 2026-11-24T11:03:09Z | 已落地 |
 | T-300 | a35b-display-defensive | 2026-11-24T11:03:10Z | 已落地 |
+| T-302 | openmir2-string-template-delphi-followups#L174 | 2026-12-05T00:25:52Z | 在用 |
+| T-303 | openmir2-string-template-delphi-followups#L175 | 2026-12-05T00:25:53Z | 在用 |
+| T-304 | openmir2-string-template-delphi-followups#L187 | 2026-12-05T00:25:54Z | 在用 |
+| T-305 | openmir2-string-template-delphi-followups#L213 | 2026-12-05T00:25:55Z | 在用 |
+| T-306 | openmir2-string-template-delphi-followups#L119 | 2026-12-05T00:25:56Z | 在用 |
+| T-307 | openmir2-string-template-delphi-followups#L120 | 2026-12-05T00:25:57Z | 在用 |
+| T-308 | openmir2-string-template-delphi-followups#L121 | 2026-12-05T00:25:58Z | 在用 |
+| T-309 | openmir2-string-template-delphi-followups#L122 | 2026-12-05T00:25:59Z | 在用 |
+| T-310 | openmir2-string-template-delphi-followups#L125 | 2026-12-05T00:26:00Z | 在用 |
+| T-311 | openmir2-string-template-delphi-followups#L126 | 2026-12-05T00:26:01Z | 在用 |
+| T-312 | openmir2-string-template-delphi-followups#L127 | 2026-12-05T00:26:02Z | 在用 |
+| T-313 | openmir2-string-template-delphi-followups#L128 | 2026-12-05T00:26:03Z | 在用 |
+| T-314 | openmir2-string-template-delphi-followups#L239 | 2026-12-05T00:26:04Z | 在用 |
+| T-315 | openmir2-string-template-delphi-followups#L240 | 2026-12-05T00:26:05Z | 在用 |

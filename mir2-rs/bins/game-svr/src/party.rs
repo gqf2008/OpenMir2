@@ -17,9 +17,11 @@ use crate::smframe;
 /// 入参由 `lib.rs` 从 `config::GateConfig` 取（`config` 是**二进制私有模块**，
 /// 本 lib 模块不直接依赖它）。
 ///
-/// **登记**：`[String] GroupMsgPreFix`/`JoinGroupMsg`（`StringConf.cs:39/223`）本片不读 `Server.conf`
-/// 的 `[String]` 段（本仓尚无该段读取器）；部署 `Server.conf` 未覆盖它们 ⇒ 用源码缺省
-/// （`〖组队〗` / `{0} 已加入小组.`），与 oracle 一致。
+/// **登记**：`[String] GroupMsgPreFix`/`JoinGroupMsg`（`StringConf.cs:39/223`）本片不读
+/// `String.conf` 的 `[String]` 段，用源码缺省（`〖组队〗` / `{0} 已加入小组.`）。部署 `String.conf`
+/// 的 `JoinGroupMsg=%s 已加入小组.` 会覆盖 oracle 的该键，而 oracle 经 `Format`（只认 `{0}`）露出
+/// 字面 `%s`；本仓代入真名 ⇒ 与原版服务端一致、与 oracle 配部署配置不同（白名单 T-304，卡
+/// `openmir2-string-template-delphi-followups`）。
 #[must_use]
 pub fn world_config(
     group_members_max: u8,

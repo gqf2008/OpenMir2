@@ -718,8 +718,10 @@ RM 多重集、RNG 序列（4 抽 / 2 抽）、`DrainPasses=2`、`hit_cap=false`
 `implemented_unverified`——组内其余魔号未验（同 MG-20 的 firecharm 先例）。
 
 **未做 / 登记**：`String.conf` 的 `DefenceUpTime`/`MagDefenceUpTime` 未接 `handle_spell_cmd`
-（文案用源码缺省 + 部署同串，替换点一旦接上需同步 100 尾）；buff 时长的 tick 淘汰由
-`enable_buff_tick` 生产线负责，本对拍夹具只显式开启、不推进淘汰窗口。
+（文案用源码缺省并代入秒数；**部署 `String.conf` 是 `%d` 写法**——oracle 配部署配置会露出字面 `%d`，
+本仓代入真秒数 ⇒ 与原版服务端一致、与 oracle 配部署配置不同；2026-12-05 订正，逐行登记见白名单
+T-302 / T-303，卡 `openmir2-string-template-delphi-followups`；替换点一旦接上需同步 100 尾）；
+buff 时长的 tick 淘汰由 `enable_buff_tick` 生产线负责，本对拍夹具只显式开启、不推进淘汰窗口。
 
 ### 25. 28 心灵启示（`SKILL_SHOWHP`）：接线前口径（opc-07 批准）
 
