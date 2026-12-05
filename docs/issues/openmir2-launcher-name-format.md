@@ -1,6 +1,8 @@
 # openmir2-launcher-name-format — 启动器参数 + 发布套件承担部署默认
 
-> 状态：**已实现并真机实证，待审**（2026-12-05，openmir2-1e；总监 opc-fb 派工）。
+> 状态：**已合并 master**（2026-12-05，openmir2-1e；总监 opc-fb 派工）。
+> 合并记录：车道头 `6c2f2617b26fd70e66a771146f402e3c2022ae97` 由总监快进进 master（2026-12-05 14:32，
+> 推 walgit 与 origin），合并前总监在最终头的游离 worktree 上独立复核通过（真机实证的原始输出行逐条对过）。
 > 车道：`.worktrees/launcher-name-format`，分支 `card/launcher-name-format`，基线 = master `0c00069ed`。
 > 不动引擎默认值，不动开关取值规则（环境变量恰等于 `delphi` 才启用）；不重启现网栈。
 

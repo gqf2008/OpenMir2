@@ -1,9 +1,13 @@
 # openmir2-name-template-format — 头顶名字显示成字面量 `%s`：服务端「偏离白名单 + 部署开关」
 
-> 状态：**已实现送审**（2026-12-05，openmir2-1e；总监 opc-fb 裁定，Owner 验收阻塞项）。
+> 状态：**已合并 master**（2026-12-05，openmir2-1e；总监 opc-fb 裁定，Owner 验收阻塞项）。
+> 合并记录：车道头 `778cb723808864b84dc2b5759a43adbba6212edf` 经合并提交
+> `03283f033c6b02880f65c6bc720834c3c4e6da0b` 进 master（`--no-ff` 合并，零冲突；主干快进 2026-12-05 09:18）；
+> 热修 exe `778cb7238` 于 2026-12-05 07:30 上线、线上 A/B 成立；实现随后随 master `0c00069ed` 的构建在现网运行。
 > 白名单条目：**D-22**（`mir2-rs/tests/parity/whitelist.md`）。
 > 车道：`.worktrees/name-template-format`，分支 `card/name-template-format`，
-> **基线 = 现网 rev `2949205624c82182495d7113054cc4c7d41077f2`**（不是 master——部署「现网 rev + 仅本卡」只动一个变量）。
+> **基线 = 开卡时的现网 rev `2949205624c82182495d7113054cc4c7d41077f2`**（不是 master——部署「现网 rev + 仅本卡」只动一个变量；
+> 合并后的现状见上方合并记录）。
 
 ## 1. 现象
 
@@ -145,7 +149,7 @@ T1 用例源码零改动（`git diff` 不含其任何一行）。
 `CARGO_TARGET_DIR` 用车道自己的目录（不写主检出共享的 `target\release`——现网栈正在那里运行）。
 构建戳取 `git rev-parse HEAD` 与 `git status --porcelain` 非空行数 ⇒ exe 自报
 `rev=<车道 head 40 位> dirty=0`。`--version` 原文与启动日志探针证据见
-`version.txt` / `startup-probe-*.log`，exe 路径在送审消息里给（exe 留在原处不删）。
+`version.txt` / `startup-probe-*.log`，exe 路径在交件消息里给（exe 留在原处不删）。
 
 **启动日志探针的做法**（不碰现网栈）：把现网 `Server.conf` / `String.conf` 复制到隔离目录，
 `Server.conf` 的全部网络端点改指**关闭的本机端口**（DBPort / IDSPort / MsgSrvPort / GatePort /
@@ -159,3 +163,8 @@ MySQL 连接串），再分别以「未设开关」「`delphi`」「`DELPHI`」�
 一个私有函数、文件头一行 `use`、测试模块新增；`strings.rs` 的 `StringConf` 尾部加一个字段；
 `lib.rs` 的 `String.conf` 加载点）。master 上若 `show_name` / `StringConf` 结构有变，需复核
 模式分派仍覆盖全部 `Format` 调用点。
+
+**合并结果（2026-12-05）**：上述并入已发生——合并提交 `03283f033c6b02880f65c6bc720834c3c4e6da0b`
+（`--no-ff`，零冲突），其树与合并前的试并树逐哈希相同；合并头五门禁全绿（`cargo test --workspace`
+165 套件，passed=5019 failed=0 ignored=376），09:18 快进进 master 并推 walgit 与 origin。试并时核过：
+`show_name` 三处调用点全被模式分派覆盖、`StringConf` 无遗漏构造。
