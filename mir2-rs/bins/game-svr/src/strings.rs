@@ -83,6 +83,25 @@ pub const DEFAULT_THIS_MAP_DISABLE_SEND_CYCY_MSG: &str = "本地图不允许喊�
 /// oracle `MessageSettings.YouCanSendCyCyLaterMsg`（`MessageSettings.cs:260`）——10s 门提示。
 pub const DEFAULT_YOU_CAN_SEND_CYCY_LATER_MSG: &str = "{0}秒后才可以再发文字!!!";
 
+/// oracle `MessageSettings.CanotSendmsg`（`MessageSettings.cs:223`）——私聊目标已在线但未就绪
+/// （`PlayObject.Chat.cs:23`；`StringConf.cs:231` 读键 `CanotSendmsg`）。
+pub const DEFAULT_CANOT_SENDMSG: &str = "无法发送信息.";
+/// oracle `MessageSettings.UserDenyWhisperMsg`（`MessageSettings.cs:224`）——目标拒收私聊
+/// （`PlayObject.Chat.cs:28`；`StringConf.cs:232` 读键；**前导空格照原样**）。
+pub const DEFAULT_USER_DENY_WHISPER_MSG: &str = " 拒绝私聊!!!";
+/// oracle `MessageSettings.UserNotOnLine`（`MessageSettings.cs:225`）——私聊目标不在线
+/// （`PlayObject.Chat.cs:76`；`StringConf.cs:233` 读键；**前导两空格照原样**）。
+pub const DEFAULT_USER_NOT_ON_LINE: &str = "  没有在线!!!";
+/// oracle `MessageSettings.DisableSayMsg`（`MessageSettings.cs:255`）——刷屏禁言**触发**红字
+/// （`PlayObject.Chat.cs:124` 的 `Format(..., DisableSayMsgTime / 60000)`；`StringConf.cs:254`
+/// 读键 `YouCanotDisableSayMsg`；部署 `String.conf:241` 是 `%d` 写法 ⇒ 占位符语义见
+/// [`NameTemplateFormat`]）。
+pub const DEFAULT_YOU_CANOT_DISABLE_SAY_MSG: &str =
+    "[由于你重复发相同的内容，{0}分钟内你将被禁止发言...]";
+/// oracle `MessageSettings.YouIsDisableSendMsg`（`MessageSettings.cs:261`）——已禁言时每条
+/// 非 `@` 消息的红字（`PlayObject.Chat.cs:220`；`StringConf.cs:260` 读键 `YouIsDisableSendMsg`）。
+pub const DEFAULT_YOU_IS_DISABLE_SEND_MSG: &str = "禁止聊天!!!";
+
 /// oracle `MessageSettings.AttackModeOfAll`（`MessageSettings.cs:39`；`StringConf.cs:54` 读键）——登录 `SysMsg` 攻击模式文案。
 pub const DEFAULT_ATTACK_MODE_OF_ALL: &str = "[攻击模式: 全体攻击]";
 /// `MessageSettings.AttackModeOfPeaceful`（`MessageSettings.cs:40`；`StringConf.cs:55` 读键）。
@@ -323,6 +342,12 @@ pub struct StringConf {
     you_need_level_msg: Option<String>,
     this_map_disable_send_cycy_msg: Option<String>,
     you_can_send_cycy_later_msg: Option<String>,
+    // chat-parity（S1 #2/#3/#4）：私聊三提示 + 刷屏两条（`StringConf.cs:231-233/254/260` 读键）。
+    canot_sendmsg: Option<String>,
+    user_deny_whisper_msg: Option<String>,
+    user_not_on_line: Option<String>,
+    you_canot_disable_say_msg: Option<String>,
+    you_is_disable_send_msg: Option<String>,
     /// 头顶名字五模板的占位符语义（部署开关 `MIR2_NAME_TEMPLATE_FORMAT`，白名单 D-*）。
     /// **不是 `String.conf` 的键**：进程启动时读一次环境变量写入（见
     /// [`NameTemplateFormat`]）；`parse`/`defaults` 恒为现状 `DotNet` ⇒ 默认行为逐字节不变。
@@ -676,6 +701,46 @@ impl StringConf {
             .unwrap_or(DEFAULT_YOU_CAN_SEND_CYCY_LATER_MSG)
     }
 
+    /// `[String] CanotSendmsg`（私聊目标未就绪；缺键回落 `MessageSettings.cs:223`）。
+    #[must_use]
+    pub fn canot_sendmsg(&self) -> &str {
+        self.canot_sendmsg
+            .as_deref()
+            .unwrap_or(DEFAULT_CANOT_SENDMSG)
+    }
+
+    /// `[String] UserDenyWhisperMsg`（目标拒收；缺键回落 `MessageSettings.cs:224`）。
+    #[must_use]
+    pub fn user_deny_whisper_msg(&self) -> &str {
+        self.user_deny_whisper_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_USER_DENY_WHISPER_MSG)
+    }
+
+    /// `[String] UserNotOnLine`（目标不在线；缺键回落 `MessageSettings.cs:225`）。
+    #[must_use]
+    pub fn user_not_on_line(&self) -> &str {
+        self.user_not_on_line
+            .as_deref()
+            .unwrap_or(DEFAULT_USER_NOT_ON_LINE)
+    }
+
+    /// `[String] YouCanotDisableSayMsg`（刷屏禁言触发提示；缺键回落 `MessageSettings.cs:255`）。
+    #[must_use]
+    pub fn you_canot_disable_say_msg(&self) -> &str {
+        self.you_canot_disable_say_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_CANOT_DISABLE_SAY_MSG)
+    }
+
+    /// `[String] YouIsDisableSendMsg`（已禁言红字；缺键回落 `MessageSettings.cs:261`）。
+    #[must_use]
+    pub fn you_is_disable_send_msg(&self) -> &str {
+        self.you_is_disable_send_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_IS_DISABLE_SEND_MSG)
+    }
+
     /// `[String] RevivalRecoverMsg`（P32 复活提示；缺键回落 `MessageSettings.cs:226`）。
     #[must_use]
     pub fn revival_recover(&self) -> &str {
@@ -963,6 +1028,11 @@ pub fn parse(bytes: &[u8]) -> StringConf {
                 &mut conf.this_map_disable_send_cycy_msg
             }
             (Section::String, "YOUCANSENDCYCYLATERMSG") => &mut conf.you_can_send_cycy_later_msg,
+            (Section::String, "CANOTSENDMSG") => &mut conf.canot_sendmsg,
+            (Section::String, "USERDENYWHISPERMSG") => &mut conf.user_deny_whisper_msg,
+            (Section::String, "USERNOTONLINE") => &mut conf.user_not_on_line,
+            (Section::String, "YOUCANOTDISABLESAYMSG") => &mut conf.you_canot_disable_say_msg,
+            (Section::String, "YOUISDISABLESENDMSG") => &mut conf.you_is_disable_send_msg,
             (Section::Guild, "GUILDNOTICE") => &mut conf.guild_notice,
             (Section::Guild, "GUILDWAR") => &mut conf.guild_war,
             (Section::Guild, "GUILDALL") => &mut conf.guild_all,
@@ -1338,5 +1408,61 @@ Other=1
             d.download_and_use_new_client(),
             crate::strings::DEFAULT_DOWNLOAD_AND_USE_NEW_CLIENT
         );
+    }
+
+    /// **chat-parity（S1 #2/#3/#4）**：私聊三提示 + 刷屏两条模板（键名照
+    /// `StringConf.cs:231-233/254/260`；缺键回落 `MessageSettings.cs:223-225/255/261` 的源码默认）。
+    /// 部署 `String.conf:218-220/241/247`。
+    ///
+    /// 牙：删 parse 任一臂 ⇒ 该键断言红；缺省值改掉 ⇒ 缺键断言红（前导空格 / `%d` / `{0}` 都在断言里）。
+    /// 值一律经 `Trim`（`ConfigFile.cs:326`）⇒ 部署键的「前导空格」不上线，只有缺键默认值带。
+    #[test]
+    fn parses_whisper_and_antiflood_keys_with_oracle_defaults() {
+        let mut bytes = b"[String]".to_vec();
+        for (k, v) in [
+            ("CanotSendmsg", "无法发送信息."),
+            ("UserDenyWhisperMsg", " 拒绝私聊!!!"),
+            ("UserNotOnLine", "  没有在线!!!"),
+            (
+                "YouCanotDisableSayMsg",
+                "[由于你重复发相同的内容，%d分钟内你将被禁止发言...]",
+            ),
+            ("YouIsDisableSendMsg", "禁止聊天!!!"),
+        ] {
+            bytes.extend_from_slice(b"\n");
+            bytes.extend_from_slice(k.as_bytes());
+            bytes.push(b'=');
+            bytes.extend_from_slice(&crate::downlink::gbk(v));
+        }
+        bytes.push(b'\n');
+        let c = parse(&bytes);
+        assert_eq!(c.canot_sendmsg(), "无法发送信息.");
+        // `ConfigFile.Load` 会 **Trim 值**（`ConfigFile.cs:326`）⇒ 部署件值里的前导空格在线上
+        // 不存在（` 拒绝私聊!!!` → `拒绝私聊!!!`）；带空格的形式只出现在「缺键回落源码默认」时。
+        assert_eq!(c.user_deny_whisper_msg(), "拒绝私聊!!!");
+        assert_eq!(c.user_not_on_line(), "没有在线!!!");
+        assert_eq!(
+            c.you_canot_disable_say_msg(),
+            "[由于你重复发相同的内容，%d分钟内你将被禁止发言...]"
+        );
+        assert_eq!(c.you_is_disable_send_msg(), "禁止聊天!!!");
+        // 缺键 ⇒ `MessageSettings` 源码默认（与部署件的差异只在占位符写法：`{0}` vs `%d`）。
+        let d = parse(b"[String]\n");
+        assert_eq!(d.canot_sendmsg(), DEFAULT_CANOT_SENDMSG);
+        assert_eq!(d.canot_sendmsg(), "无法发送信息.");
+        assert_eq!(d.user_deny_whisper_msg(), DEFAULT_USER_DENY_WHISPER_MSG);
+        assert_eq!(d.user_deny_whisper_msg(), " 拒绝私聊!!!");
+        assert_eq!(d.user_not_on_line(), DEFAULT_USER_NOT_ON_LINE);
+        assert_eq!(d.user_not_on_line(), "  没有在线!!!");
+        assert_eq!(
+            d.you_canot_disable_say_msg(),
+            DEFAULT_YOU_CANOT_DISABLE_SAY_MSG
+        );
+        assert_eq!(
+            d.you_canot_disable_say_msg(),
+            "[由于你重复发相同的内容，{0}分钟内你将被禁止发言...]"
+        );
+        assert_eq!(d.you_is_disable_send_msg(), DEFAULT_YOU_IS_DISABLE_SEND_MSG);
+        assert_eq!(d.you_is_disable_send_msg(), "禁止聊天!!!");
     }
 }
