@@ -144,21 +144,28 @@ pub fn recalc_hit_speed_skills(
     out
 }
 
-/// `GetHitMode` 的**技能态**（`PlayObject.Attack.cs:78-120`）：本批只接 `MagicArr` 的
-/// `ergum/banwol/crossmoon` 三个条件（`arr[id].is_some()`）；`PowerHit/FireHitSkill`（攻杀/烈火的
-/// **战斗态**）**不在本批**，恒 `false`（另计，见卡 §6）。
+/// `GetHitMode` 的**技能态**（`PlayObject.Attack.cs:80-138`）——**命令时刻**会话里的六个条件项：
+/// `MagicArr` 的 `ergum/banwol/crossmoon`（`arr[id].is_some()`；IT-17b）+ 三个战斗态
+/// `PowerHit` / `FireHitSkill` / `TwinHitSkill`（卡 `openmir2-attack-battle-state`）。
+///
+/// 返回的是**消费前**的值（oracle `AttackDir` 走到 `:73` 之前的状态）。发帧必须过
+/// [`game_svr::attackwire::action_sm_ident`]——它按 oracle 的语句序先推「`GetAttackPowerHit` 之后」的值。
 #[must_use]
-pub fn hit_skill_state(arr: &[Option<MagicRcd>]) -> game_svr::attackwire::HitSkillState {
+pub fn hit_skill_state(magic: &crate::readbook::MagicState) -> game_svr::attackwire::HitSkillState {
     game_svr::attackwire::HitSkillState {
-        power_hit: false,
-        fire_hit_skill: false,
-        ergum: arr
+        power_hit: magic.power_hit,
+        fire_hit_skill: magic.fire_hit_skill,
+        twin_hit_skill: magic.twin_hit_skill,
+        ergum: magic
+            .arr
             .get(usize::from(SKILL_ERGUM))
             .is_some_and(Option::is_some),
-        banwol: arr
+        banwol: magic
+            .arr
             .get(usize::from(SKILL_BANWOL))
             .is_some_and(Option::is_some),
-        crossmoon: arr
+        crossmoon: magic
+            .arr
             .get(usize::from(SKILL_CROSSMOON))
             .is_some_and(Option::is_some),
     }
@@ -360,15 +367,54 @@ mod tests {
         );
     }
 
-    /// `hit_skill_state` 只认 `MagicArr` 三个条件（12/25/34），`PowerHit/FireHitSkill` 恒 false。
+    /// `hit_skill_state` = `MagicArr` 三条件（12/25/34）+ 三个战斗态（取会话 `MagicState`）。
+    ///
+    /// **旧期望错在哪**（卡 `openmir2-attack-battle-state`）：v1 用例名 `hit_skill_state_reads_magic_arr_only`，
+    /// 断言 `!st.power_hit && !st.fire_hit_skill`（"战斗态不在本批"），把函数里写死的两个 `false` 钉住——
+    /// 那是 IT-17b 当时的批次边界，不是 oracle 行为（`GetHitMode` 的 `case 3/7/9` 各读各的战斗态）。
+    /// 自本卡起三个战斗态由会话的 `power_hit` / `fire_hit_skill` / `twin_hit_skill` 供给。
+    ///
+    /// 红检：任一字段回 `false` 或接错会话字段（如 `fire_hit_skill: magic.twin_hit_skill`）⇒ 对应行红。
     #[test]
-    fn hit_skill_state_reads_magic_arr_only() {
-        let mut a = arr();
-        a[usize::from(SKILL_ERGUM)] = m(SKILL_ERGUM, 1);
-        let st = hit_skill_state(&a);
-        assert!(st.ergum && !st.banwol && !st.crossmoon);
-        assert!(!st.power_hit && !st.fire_hit_skill, "战斗态不在本批");
-        let empty = arr();
+    fn hit_skill_state_reads_magic_arr_and_battle_state() {
+        let mut sg = crate::readbook::MagicState::default();
+        sg.arr[usize::from(SKILL_ERGUM)] = m(SKILL_ERGUM, 1);
+        let st = hit_skill_state(&sg);
+        assert!(st.ergum && !st.banwol && !st.crossmoon, "MagicArr 三条件");
+        assert!(
+            !st.power_hit && !st.fire_hit_skill && !st.twin_hit_skill,
+            "没充能 ⇒ 三个战斗态都假"
+        );
+        // 逐个置位（防串线）。
+        sg.power_hit = true;
+        let st = hit_skill_state(&sg);
+        assert!(
+            st.power_hit && !st.fire_hit_skill && !st.twin_hit_skill,
+            "只置 PowerHit"
+        );
+        sg.fire_hit_skill = true;
+        let st = hit_skill_state(&sg);
+        assert!(
+            st.power_hit && st.fire_hit_skill && !st.twin_hit_skill,
+            "PowerHit + FireHitSkill"
+        );
+        sg.twin_hit_skill = true;
+        let st = hit_skill_state(&sg);
+        assert!(
+            st.twin_hit_skill,
+            "TwinHitSkill 取会话 magic.twin_hit_skill"
+        );
+        assert!(
+            st.ergum && !st.banwol && !st.crossmoon,
+            "战斗态不串进 MagicArr 三条件"
+        );
+        // `MagicArr` 全空的三条件照旧为假（战斗态不影响）。
+        let empty = crate::readbook::MagicState {
+            power_hit: true,
+            fire_hit_skill: true,
+            twin_hit_skill: true,
+            ..crate::readbook::MagicState::default()
+        };
         let st = hit_skill_state(&empty);
         assert!(!st.ergum && !st.banwol && !st.crossmoon);
     }

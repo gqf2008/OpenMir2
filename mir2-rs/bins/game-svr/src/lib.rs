@@ -17574,12 +17574,15 @@ fn handle_hit_cmd(
     }
     // 动作帧：`SendAttackMsg(GetHitMode, Dir, CurrX, CurrY)` → `SendRefMsg` ⇒ 附近观察者（排除自己）。
     if let Some(d) = displays.get(actor_id) {
-        // **IT-17b**：`GetHitMode` 的技能态由会话 `MagicArr` 派生（本批只接 12/25/34 三条件；
-        // `PowerHit/FireHitSkill` 战斗态不在本批，恒 false）。
+        // **IT-17b + 卡 `openmir2-attack-battle-state`**：`GetHitMode` 的技能态由会话派生（`MagicArr` 的
+        // 12/25/34 三条件 + 战斗态 `PowerHit` / `FireHitSkill` / `TwinHitSkill`），取**命令时刻**的值。
+        // `action_sm_ident` 内含 oracle 的语句序（`PlayObject.Attack.cs:73` 的 `GetAttackPowerHit`
+        // 先清标志、`:76` 的 `GetHitMode` 后读）⇒ 3 / 7 / 9 的消费击恒 `SM_HIT`；12 / 25 / 34
+        // 三条件不是战斗态，不受语句序影响。
         let skill_state = sessions
             .get(chr_name)
             .map_or_else(game_svr::attackwire::HitSkillState::default, |sg| {
-                game_svr::skill_ability::hit_skill_state(&sg.magic.arr)
+                game_svr::skill_ability::hit_skill_state(&sg.magic)
             });
         let sm = game_svr::attackwire::action_sm_ident(mode, skill_state);
         let body = game_svr::smframe::sm_action_hit(
@@ -62170,7 +62173,8 @@ break
 
     // ----------------------------------------------------------------------
     // 攻击批 B 段 3+4（卡 `openmir2-attack-battle-state`）：战士攻击技能的战斗态消费。
-    // oracle：`PlayObject.Attack.cs:579-627` `GetAttackPowerHit`、`:24-78` `AttackDir`。
+    // oracle：`PlayObject.Attack.cs:579-627` `GetAttackPowerHit`、`:80-138` `GetHitMode`、
+    // `:24-78` `AttackDir`（`:73` 消费先于 `:76` 的帧判定）。
     // ----------------------------------------------------------------------
 
     /// 宿主级夹具：攻方 `atk` @ (10,10) 朝下（dir=4），怪 `mon` @ (10,11)（前方格 ⇒ 有目标支），
@@ -62183,6 +62187,7 @@ break
         rx: mpsc::UnboundedReceiver<SimToGate>,
         sessions: HashMap<String, SessionGround>,
         catalog: game_svr::ability::StdItemCatalog,
+        attacker: i32,
     }
 
     impl AbsHitFixture {
@@ -62252,6 +62257,7 @@ break
                 rx,
                 sessions,
                 catalog: game_svr::ability::StdItemCatalog::new(),
+                attacker,
             };
             fx.drain_gate();
             fx
@@ -62294,6 +62300,202 @@ break
             );
             drain_skill_train_events(&mut self.world, &self.online, &mut self.sessions, now);
             self.drain_gate()
+        }
+
+        /// 旁观者（socket 902）收到的、动作主体是 `attacker` 的帧体（按 `CommandMessage.recog` 筛；
+        /// 同一 tick 里怪物自己的动作帧主体不是它，不计）。
+        fn observer_action_frames(msgs: &[SimToGate], attacker: i32) -> Vec<Vec<u8>> {
+            msgs.iter()
+                .filter_map(|m| match m {
+                    SimToGate::SendFrame { socket, body } if *socket == 902 => {
+                        let cm =
+                            mir2_protocol::frame::CommandMessage::from_bytes(body).expect(">=12B");
+                        (cm.recog == attacker).then(|| body.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// 线上（任何收件人）出现过的全部 `SM_*` ident。
+        fn all_sm_idents(msgs: &[SimToGate]) -> Vec<u16> {
+            msgs.iter()
+                .filter_map(|m| match m {
+                    SimToGate::SendFrame { body, .. } => Some(
+                        mir2_protocol::frame::CommandMessage::from_bytes(body)
+                            .expect(">=12B")
+                            .ident,
+                    ),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// **帧级 · case 9 反向臂（线缆体逐字节）**：没放狂风斩时 `CM_TWINHIT` 的动作帧是 `SM_HIT`——
+    /// 旁观者收到的帧体与 `sm_action_hit(SM_HIT, …)` 逐字节相等，且线上没有 `SM_TWINHIT(26)`。
+    ///
+    /// oracle `PlayObject.Attack.cs:124-128`：`case 9: if (TwinHitSkill) wIdent = RM_TWINHIT;`
+    /// （否则保留初值 `RM_HIT`）。master `9e124ad2c` 的 `rm_action_ident` 无条件发 `RM_TWINHIT`
+    /// ⇒ 本用例在 master 上**红**——合并前后线缆上唯一的变化就是它。
+    #[test]
+    fn abs_hit_frame_twin_hit_unarmed_sends_plain_hit() {
+        use mir2_protocol::messages::{CM_TWINHIT, SM_HIT, SM_TWINHIT};
+        let mut fx = AbsHitFixture::new(|sg| {
+            assert!(!sg.magic.twin_hit_skill, "前提：没放狂风斩");
+        });
+        let msgs = fx.hit(CM_TWINHIT, 1_000);
+        let frames = AbsHitFixture::observer_action_frames(&msgs, fx.attacker);
+        let want = game_svr::smframe::sm_action_hit(
+            SM_HIT,
+            fx.attacker,
+            wire_coord(10),
+            wire_coord(10),
+            4,
+            &[],
+        );
+        assert_eq!(
+            frames,
+            vec![want],
+            "CM_TWINHIT 未充能 ⇒ 旁观者恰收到一帧 SM_HIT（帧体逐字节）"
+        );
+        assert!(
+            !AbsHitFixture::all_sm_idents(&msgs).contains(&SM_TWINHIT),
+            "未充能的 CM_TWINHIT 线上不得出现 SM_TWINHIT(26)"
+        );
+    }
+
+    /// **帧级 · case 9 正向臂（孤立语义的线上对照）**：`GetHitMode(9)` 只有在 `TwinHitSkill` 为真时
+    /// 才给 `RM_TWINHIT`——而那一击恰好是消费击，oracle 的语句序让它回落 `RM_HIT`。所以这里断言的是
+    /// 「充能 + `CM_TWINHIT` 的帧**也是** `SM_HIT`，且伤害那一侧确实消费了」：帧不变、消费发生。
+    #[test]
+    fn abs_hit_frame_twin_hit_charged_consumes_but_still_sends_plain_hit() {
+        use mir2_protocol::messages::{CM_TWINHIT, SM_HIT, SM_TWINHIT};
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.magic.twin_hit_skill = true;
+            sg.magic.latest_twin_hit_tick = 7;
+        });
+        let msgs = fx.hit(CM_TWINHIT, 2_000);
+        // 消费那一侧：标志清零 + 刷戳（伤害级加成的世界结算见 `crates/world-bevy` 的
+        // `twin_hit_boosts_damage_once_across_two_attacks`）。
+        assert!(
+            !fx.sessions["atk"].magic.twin_hit_skill,
+            "充能的 CM_TWINHIT ⇒ 会话 TwinHitSkill 清零"
+        );
+        assert_eq!(fx.sessions["atk"].magic.latest_twin_hit_tick, 2_000);
+        // 帧那一侧：仍是 SM_HIT。
+        let frames = AbsHitFixture::observer_action_frames(&msgs, fx.attacker);
+        let want = game_svr::smframe::sm_action_hit(
+            SM_HIT,
+            fx.attacker,
+            wire_coord(10),
+            wire_coord(10),
+            4,
+            &[],
+        );
+        assert_eq!(
+            frames,
+            vec![want],
+            "充能的 CM_TWINHIT ⇒ 旁观者恰收到一帧 SM_HIT"
+        );
+        assert!(
+            !AbsHitFixture::all_sm_idents(&msgs).contains(&SM_TWINHIT),
+            "oracle PlayObject.Attack.cs:73 GetAttackPowerHit（清标志）先于 :76 GetHitMode（读标志）⇒ RM_HIT"
+        );
+    }
+
+    /// **帧级 · X1 牙**：三个标志全充能时，`CM_POWERHIT` / `CM_FIREHIT` / `CM_TWINHIT` 的动作帧
+    /// **仍是** `SM_HIT`（帧体逐字节）——哪怕消费确实发生了。
+    ///
+    /// 这颗牙咬的是「看起来像修复」的改动：有人把宿主发帧改成直接用命令时刻的标志
+    /// （"充能了就该发烈火帧"）⇒ 本用例红。那不是修复：oracle `PlayObject.Attack.cs:73` 的
+    /// `GetAttackPowerHit` 先把标志清掉，`:76` 的 `GetHitMode` 读到的是 false ⇒ `RM_HIT`。
+    /// 合并前后线缆上唯一的变化是 case 9 不再无条件发 `SM_TWINHIT`。
+    #[test]
+    fn abs_hit_frame_charged_hit_follows_oracle_statement_order() {
+        use mir2_protocol::messages::{
+            CM_FIREHIT, CM_POWERHIT, CM_TWINHIT, SM_FIREHIT, SM_HIT, SM_POWERHIT, SM_TWINHIT,
+        };
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.magic.power_hit = true;
+            sg.magic.fire_hit_skill = true;
+            sg.magic.twin_hit_skill = true;
+        });
+        let want = game_svr::smframe::sm_action_hit(
+            SM_HIT,
+            fx.attacker,
+            wire_coord(10),
+            wire_coord(10),
+            4,
+            &[],
+        );
+        for (cmd, name) in [
+            (CM_POWERHIT, "CM_POWERHIT"),
+            (CM_FIREHIT, "CM_FIREHIT"),
+            (CM_TWINHIT, "CM_TWINHIT"),
+        ] {
+            let msgs = fx.hit(cmd, 3_000);
+            let idents = AbsHitFixture::all_sm_idents(&msgs);
+            assert!(
+                !idents.contains(&SM_POWERHIT) && !idents.contains(&SM_FIREHIT) && !idents.contains(&SM_TWINHIT),
+                "{name}：oracle PlayObject.Attack.cs:73 GetAttackPowerHit（清标志）先于 :76 GetHitMode（读标志）⇒ RM_HIT；用「命令时刻 / 消费前」的标志发特技帧是偏离 oracle，实际线上 {idents:?}"
+            );
+            assert_eq!(
+                AbsHitFixture::observer_action_frames(&msgs, fx.attacker),
+                vec![want.clone()],
+                "{name} 充能击 ⇒ 旁观者恰收到一帧 SM_HIT（帧体逐字节）"
+            );
+        }
+        // 对照：三击都真的消费了（否则上面的帧断言什么也没证明）。
+        let sg = &fx.sessions["atk"];
+        assert!(!sg.magic.power_hit && !sg.magic.fire_hit_skill && !sg.magic.twin_hit_skill);
+    }
+
+    /// **帧级 · 对照**：`MagicArr` 三条件（12/25/34）不是战斗态，不受语句序影响——充能与否都照发
+    /// `SM_LONGHIT` / `SM_WIDEHIT` / `SM_CRSHIT`（IT-17b 的口径不变）。
+    ///
+    /// 红检：把语句序函数写成「六个条件全清」⇒ 本用例红。
+    #[test]
+    fn abs_hit_frame_magic_arr_conditions_unaffected_by_statement_order() {
+        use mir2_protocol::messages::{
+            CM_CRSHIT, CM_LONGHIT, CM_WIDEHIT, SM_CRSHIT, SM_LONGHIT, SM_WIDEHIT,
+        };
+        let mut fx = AbsHitFixture::new(|sg| {
+            for id in [
+                game_svr::skill_ability::SKILL_ERGUM,
+                game_svr::skill_ability::SKILL_BANWOL,
+                game_svr::skill_ability::SKILL_CROSSMOON,
+            ] {
+                sg.magic.arr[usize::from(id)] = Some(record::MagicRcd {
+                    mag_idx: id,
+                    level: 1,
+                    magic_key: 0,
+                    tran_point: 0,
+                });
+            }
+            sg.magic.power_hit = true;
+            sg.magic.fire_hit_skill = true;
+            sg.magic.twin_hit_skill = true;
+        });
+        for (cmd, want, name) in [
+            (CM_LONGHIT, SM_LONGHIT, "CM_LONGHIT"),
+            (CM_WIDEHIT, SM_WIDEHIT, "CM_WIDEHIT"),
+            (CM_CRSHIT, SM_CRSHIT, "CM_CRSHIT"),
+        ] {
+            let msgs = fx.hit(cmd, 4_000);
+            let body = game_svr::smframe::sm_action_hit(
+                want,
+                fx.attacker,
+                wire_coord(10),
+                wire_coord(10),
+                4,
+                &[],
+            );
+            assert_eq!(
+                AbsHitFixture::observer_action_frames(&msgs, fx.attacker),
+                vec![body],
+                "{name} ⇒ 旁观者恰收到一帧（帧体逐字节）"
+            );
         }
     }
 
