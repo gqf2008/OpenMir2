@@ -15443,14 +15443,13 @@ fn run_merchant_goto(
         // **A-26/T-207（CHANGEEXP）**：经验写回会话两个同源字段（脚本帧排水读 `state.wabil.exp`）。
         write_back_player_abil_exp(&player, sg);
         // **卡 `openmir2-marry-pose`**：自方婚姻/师徒字段写回（oracle 同一个 `PlayObject`；
-        // 存档/登录展示名/后续脚本都读会话这一份）。GM 跳线接线时 `sg.gm` 在块内是占位 ⇒
-        // 写移出的 `gm_sess`，块尾随它归位。
-        {
-            let gm_target = gm_sess.as_mut().unwrap_or(&mut sg.gm);
-            gm_target.dear_name = player.dear_name.clone();
-            gm_target.master_name = player.master_name.clone();
-            gm_target.is_master = player.is_master;
-        }
+        // 存档/登录展示名/后续脚本都读会话这一份）。GM 跳线接线时 `sg.gm` 在块内是占位、
+        // 真值在移出的 `gm_sess`（且被 `player.gm` 的桥借住）⇒ 先取快照，块尾归位后再写。
+        let marry_back = (
+            player.dear_name.clone(),
+            player.master_name.clone(),
+            player.is_master,
+        );
         session.is_start_marry = player.is_start_marry;
         session.is_start_un_marry = player.is_start_un_marry;
         session.marry_count = player.marry_count;
@@ -15488,6 +15487,10 @@ fn run_merchant_goto(
         if let Some(s) = gm_sess {
             sg.gm = s;
         }
+        // 婚姻/师徒字段写回（GM 态归位之后 ⇒ 目标恒为会话 `sg.gm`）。
+        sg.gm.dear_name = marry_back.0;
+        sg.gm.master_name = marry_back.1;
+        sg.gm.is_master = marry_back.2;
         out
     };
     // 背包的脚本副作用（`GotoLableTakeItem`/`GotoLableGiveItem`）与上面同一位置回写；
@@ -41506,7 +41509,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     socket,
                                                     own_tx,
                                                     sg,
-                                                    &mut world,
+                                                    world,
                                                     &online,
                                                     &gates,
                                                     &enter_cfg,
@@ -41519,7 +41522,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     socket,
                                                     own_tx,
                                                     sg,
-                                                    &mut world,
+                                                    world,
                                                     &online,
                                                     &gates,
                                                     &enter_cfg,
