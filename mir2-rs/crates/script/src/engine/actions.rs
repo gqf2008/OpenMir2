@@ -2291,12 +2291,21 @@ impl Engine<'_, '_> {
             && self.player.gender() == crate::engine::GENDER_MAN
             && pose.gender == crate::engine::GENDER_WOMAN
         {
-            // C# 对 `{0}` 模板做 `%n/%s/%d` Replace（无命中）⇒ 原文广播
-            let msg =
-                "[{0}]: 我愿意!!!，{1} 小姐我会尽我一生的时间来照顾您，让您过上快乐美满的日子的。";
-            self.player.world_broadcast(msg, MSG_TYPE_SAY);
-            let msg = "[{0}]: {1} 你愿意嫁给 {2} 先生为妻，并照顾他一生一世吗？";
-            self.player.world_broadcast(msg, MSG_TYPE_SAY);
+            // oracle：`MarryManAnswerQuestionMsg` / `MarryManAskQuestionMsg` 走 `.Replace` 链
+            // （`%n` → NPC 名、`%s` → playerActor.ChrName、`%d` → poseHuman.ChrName）。现网
+            // `String.conf` 的两条模板是 `%s` / `%d` 写法 ⇒ 三个占位符都替换成真名；只有 C# 源码
+            // 缺省的 `{0}` 模板才会「Replace 无命中、原文广播」。这里按**现网配置**下的 oracle 输出
+            // 写死（同函数其余 8 行同口径；卡 `openmir2-string-template-delphi-followups`）。
+            let msg = format!(
+                "[{}]: 我愿意!!!，{} 小姐我会尽我一生的时间来照顾您，让您过上快乐美满的日子的.",
+                me_name, pose_name
+            );
+            self.player.world_broadcast(&msg, MSG_TYPE_SAY);
+            let msg = format!(
+                "[{}]: {} 你愿意嫁给 {} 先生为妻，并照顾他一生一世吗？",
+                npc_name, pose_name, me_name
+            );
+            self.player.world_broadcast(&msg, MSG_TYPE_SAY);
             self.goto_label("@WateMarry", false);
             self.player.pose_goto_label("@RevMarry");
         }

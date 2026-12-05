@@ -2963,6 +2963,62 @@ fn marry_and_unmarry_reachable_branches() {
     assert_eq!(player.marry_count, 1);
 }
 
+/// 卡 `openmir2-string-template-delphi-followups`（普查修复 a）：`MARRY REQUESTMARRY` 的两行全服
+/// 广播 = oracle `ActionOfMarry` 对**现网 `String.conf`** 模板做 `%n` / `%s` / `%d` Replace 链的
+/// 结果（`ExecutionProcessingSys.cs`）：
+///
+/// - `MarryManAnswerQuestionMsg=[%s]: 我愿意!!!，%d 小姐…的日的.` ⇒ `%n` 无命中、`%s` →
+///   `playerActor.ChrName`、`%d` → `poseHuman.ChrName`；
+/// - `MarryManAskQuestionMsg=[%n]: %d 你愿意嫁给 %s 先生…` ⇒ `%n` → NPC 名、`%d` →
+///   `poseHuman.ChrName`、`%s` → `playerActor.ChrName`。
+///
+/// 期望按上述语义手写，不取自被测函数；断言落在脚本引擎接缝（传给 `SendBroadCastMsg` 的字符串
+/// 与类型）。只有 C# **源码缺省**的 `{0}` 模板才会「Replace 无命中、原文广播」——改前这里就是
+/// 那种输出（`[{0}]: 我愿意!!!，{1} 小姐…`）。
+///
+/// 生产不可达的事实（不豁免）：生产适配层 `NpcPlayer` 未覆写 `pose()`，`MARRY` 动作恒走
+/// `@MarryCheckDir` 后返回。
+#[test]
+fn marry_request_broadcasts_match_oracle_with_deployed_templates() {
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.gender = mir2_script::engine::GENDER_MAN;
+    player.is_start_marry = true;
+    player.pose = Some(mir2_script::engine::PoseInfo {
+        race: mir2_script::engine::ACTOR_RACE_PLAY,
+        gender: mir2_script::engine::GENDER_WOMAN,
+        chr_name: "女方".into(),
+        is_mutual: true,
+        ..Default::default()
+    });
+    player.pose_state.borrow_mut().is_start_marry = true;
+    player.events.clear();
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(175, &["REQUESTMARRY", ""], &[]),
+    );
+    let broadcasts: Vec<String> = player
+        .events
+        .iter()
+        .filter(|e| e.starts_with("broadcast "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        broadcasts,
+        vec![
+            "broadcast 3 [测试玩家]: 我愿意!!!，女方 小姐我会尽我一生的时间来照顾您，让您过上快乐美满的日子的."
+                .to_string(),
+            "broadcast 3 [测试NPC]: 女方 你愿意嫁给 测试玩家 先生为妻，并照顾他一生一世吗？".to_string(),
+        ],
+        "两行广播 = oracle 配现网 String.conf 的输出（逐字节）"
+    );
+    assert_eq!(
+        player.events.len(),
+        broadcasts.len(),
+        "本步除两行广播外无其它输出"
+    );
+}
+
 // ---- M3⑥-2：CHECKUNIT / CHECKOPEN（`ConditionProcessingSys.cs:4104` / `:199`）----
 
 /// `CHECKUNIT`：`#IF / CHECKUNIT [flag] [value]` 按 `GetQuestUnitStatus` 比较。
