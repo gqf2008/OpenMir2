@@ -172,7 +172,7 @@ if ((Race == Play) || (target.Race == Play) || !(InSafeZone() && target.InSafeZo
 2. `IsAttackTarget` `src/M2Server/Player/PlayObject.Attack.cs:627-753`：按 `AttatckMode` 七种模式分派（`HAM_ALL` / `HAM_PEACE` / `HAM_DEAR` / `HAM_MASTER` / `HAM_GROUP` / `HAM_GUILD` / `HAM_PKATTACK`）。
 3. 结果为真时：目标是玩家 ⇒ 直接返回 `IsProtectTarget` `src/M2Server/Player/PlayObject.cs:1935`；目标是别人的召唤物 ⇒ 再过基版与 `IsProtectTarget`。
 4. `IsProtectTarget` `src/M2Server/Actor/BaseObject.Base.cs:360-371`：`InSafeZone() || target.InSafeZone()` ⇒ 假（受保护）。
-5. `InSafeZone` `src/M2Server/Actor/BaseObject.cs:1777-1808`：**返回值恒等于地图 `SafeArea` 旗标**（`Envir == null` 时为真）。初值是 `result = Envir.Flag.SafeArea`，而 `:1784` 的 `if (result)` 整块里只有置真的赋值（红名村一支 `result` `src/M2Server/Actor/BaseObject.cs:1804`、出生点一支 `:1796`），没有任何一处把它置假 ⇒ 红名村与出生点半径两段**改变不了结果**。
+5. `InSafeZone` `src/M2Server/Actor/BaseObject.cs:1777-1808`：**返回值恒等于地图 `SafeArea` 旗标**（`Envir == null` 时为真）。初值是 `result = Envir.Flag.SafeArea`，而 `:1784` 的 `if (result)` 整块里只有置真的赋值（红名村一支 `result` `src/M2Server/Actor/BaseObject.cs:1804`、出生点一支 `:1796`），没有任何一处把它置假 ⇒ 红名村与出生点半径两段**改变不了结果**。 带坐标的三参重载 `InSafeZone` `src/M2Server/Actor/BaseObject.cs:1810-1844` 是另一套逻辑：旗标为真即真，否则红名村或同图出生点 `SafeZoneSize` 范围内为真（`result` `src/M2Server/Actor/BaseObject.cs:1825` 处会置假）——四步都有效；全仓只有 22 火墙一处调用（`InSafeZone` `src/M2Server/Magic/MagicManager.cs:1067`）。
    ② 红名村（`RedHomeMap` `src/M2Server/Actor/BaseObject.cs:1786`，带 `SafeZoneSize` 半径）⇒ 真；③ 各出生点（`StartPointList` `src/M2Server/Actor/BaseObject.cs:1788`）
    `SafeZoneSize` 方形半径内 ⇒ 真；④ 都不是 ⇒ 假（初值真被留到最后的返回）。
 
@@ -248,7 +248,7 @@ if (!SwordLongAttack(ref nSecPwr) && SystemShare.Config.LimitSwordLong)
 | `Envirnoment.GetMovingObject(x, y, true)` | `World::moving_object_at_impl`（逐行移植，按格子对象表插入序） | 怪物 AI 段共用（注释标 P6b2） | 可直接照搬（`exclude_dead = true`） |
 | `PlayObject.IsProperTarget`（玩家攻方） | `combat::is_proper_target_grouped_direct` + `World::attacker_group_members_impl` | `mir2-rs/crates/world-bevy/src/world.rs` 两处范围魔法（带组队表）、`monai.rs` 多处（怪攻怪 / 怪攻人） | 可直接照搬（不走折入版 `is_proper_target_grouped`：那版顶部多折了 Death / Ghost / Invisible） |
 | `IsProtectTarget` | `combat::is_protect_target` | 经上一条间接调用 | **读的旗标在生产没有写点**（§3.3）⇒ 见 R1 |
-| `InSafeZone()` | 不需要移植：oracle 的返回值恒等于地图 `safe_area` 旗标（§2.7 第 5 步）；本仓在掉落 / 用药等处已按 `flag.safe_area` 现算后传参 | 宿主 `lib.rs` 的掉落 / 用药规则入参 | 见 R1 |
+| `InSafeZone()`（无参重载） | 不需要移植：oracle 的返回值恒等于地图 `safe_area` 旗标（§2.7 第 5 步）；本仓在掉落 / 用药 / 挂机经验等处已按 `flag.safe_area` 现算后传参 | 宿主 `lib.rs` 的掉落 / 用药规则入参 | 见 R1 |
 | `AttackDirect` 的命中骰 | 无（主击版带 `hit_point > 0` 门） | — | **新写一行**：`rng.random_byte(target.speed_point) < attacker.hit_point` |
 | `target.StruckDamage(nSecPwr)` | `combat::struck_damage_apply`（不减 AC 的那半边；主击用的是先减 AC 的 `combat::apply_struck_damage_detail`） | 魔法命中路径共用 | 可直接照搬 |
 | `SendStruckDelayMsg(RM_REFMESSAGE, …, 500)` | `slave::send_struck_delay_msg_refmessage_impl`（延时是入参；主击传 `monai::ATTACK_STRUCK_DELAY_MS` = 200） | `World::attack_once_impl` | 可直接照搬，传 500 |
@@ -300,7 +300,7 @@ if (!SwordLongAttack(ref nSecPwr) && SystemShare.Config.LimitSwordLong)
 
 作者的观察（不是建议）：R1-b 超出 C 的写集，且会改主击行为，需要单独立卡或作为 C 的前置片；R1-a 不引入新的偏差类别。
 
-顺带一条：`World::auto_get_exp` 的文档注释把「第 2–4 步」写成未建模并指向白名单 T-75；按 §2.7 第 5 步，这几步在 oracle 里是空操作。该注释与那条登记要不要订正，由总监定（本文没读 T-75 原文，也没改白名单）。
+顺带一条：`World::auto_get_exp` 的文档注释把「第 2–4 步」写成未建模并指向白名单 T-75；按 §2.7 第 5 步，这几步在 oracle 里是空操作。该注释与那条登记要不要订正，由总监定（本文没读 T-75 原文，也没改白名单）。 **（订正，20:50 读过 T-75 原文与三参重载之后）**：这一段说得不准——T-75 引用的 `InSafeZone` `src/M2Server/Actor/BaseObject.cs:1810-1844` 是**三参重载**，那两步在三参重载里是有效逻辑，T-75 本身没有错；「空操作」只对无参重载成立。详见 §13 与 C0 卡面。
 
 **R2 模式 12 的三处死支**
 
@@ -436,7 +436,7 @@ oracle 同步结算，不分有无目标。本仓今天：有目标支在下一 
 | 同队 / 师徒 / 行会 | 被波及 | — | 按既有攻击模式筛选（`combat::is_attack_target_player_grouped`）：与主击同一套规则；行会 / 师徒名单的既有登记不变 |
 | 红半月（56） | — | 不可达 | 不可达（R2） |
 
-范围外但相邻、顺手登记（事实）：`attackwire::hit_mode` 没有 `CM_42HIT` 支 ⇒ 破空剑的攻击命令在本仓被整条丢弃；oracle 做两次
+范围外、已有登记（白名单 T-297「`CM_42HIT` 不可达」，本卡不处理）：`attackwire::hit_mode` 没有 `CM_42HIT` 支 ⇒ 破空剑的攻击命令在本仓被整条丢弃；oracle 做两次
 `AttackDir` `src/M2Server/Player/PlayObject.Attack.cs:936-939`。不属于 C，是否开卡由总监定。
 
 ## 9. 风险
@@ -444,7 +444,7 @@ oracle 同步结算，不分有无目标。本仓今天：有目标支在下一 
 1. **RNG 账本位移**（§2.8）：接上之后，含这三种技能的对拍场景与 Rust 侧自产夹具会变。处置见 R7。
 2. **安全区**：见 R1。任一选项都需要在卡面写明现网后果。
 3. **性能**：逐日每次攻击多七次格子查询与至多七次结算；有目标支在攻击段内同步执行，量级与既有范围魔法（九格）相同（**推断**，没测）。
-4. **范围外发现**：`CM_42HIT` 被丢弃（§8 末）；`IsCanHit` 与超速检测不在 `handle_hit_cmd` 内（§2.2）——都只读了 `handle_hit_cmd`，是否在别处实现本文没核。
+4. **范围外**：`CM_42HIT` 被丢弃（§8 末；白名单 T-297 已登记，非新缺口）；`IsCanHit` 与超速检测不在 `handle_hit_cmd` 内（§2.2）——都只读了 `handle_hit_cmd`，是否在别处实现本文没核。
 
 ## 10. 没读 / 没核到的（如实）
 
@@ -492,7 +492,25 @@ oracle 同步结算，不分有无目标。本仓今天：有目标支在下一 
 
 **没跑的**：`cargo` 各门（本分支没有 Rust 改动；合并时随段 3+4 卡的最终头由总监跑）、`tool_selftest_gate.py` 全量（本分支没碰工具）。
 
-## 13. 待裁定索引
+**第二轮（裁定记录 + C0 卡面 + aoi 小卡卡面，2026-12-05 20:50）**：三份文档合计，散文锚门对本卡分支 检查 153 / 悬空 0 / 越界 0 / 符号缺失 0 / 高 churn 0、对 master 165 / 0 / 0 / 0 / 0（`c3d-*`），预约门 299 / 299（`c3b-t-reservation.txt`），白名单锚门 672（`c4b-whitelist-anchor.txt`），rc 全 0。首跑 rc=1（符号缺失 3，都在 C0 卡面：把方法名写在了它的调用行上），换符号后复跑绿，记录在 C0 卡面 §11。
+
+## 13. 裁定记录（总监 opc-fb，2026-12-05 20:34；被否的选项保留在 §4.2，不删）
+
+| 号 | 裁定 | 带来的后续 |
+| --- | --- | --- |
+| R1 | **R1-a**：C 批不扩大写集，次级攻击沿用现有 `combat::is_proper_target_grouped_direct`。R1-b 的内容**另立卡 C0**，排在 C1 之前 | 卡面 `docs/issues/openmir2-safe-zone-flag-writepoint.md`（带三样清单：调用点 ↔ 读点对照、现网安全区地图清单、判据草案与牙） |
+| T-75 与 `auto_get_exp` 注释 | 随 C0 订正：T-75 原文加一条带日期的订正（不删 T 号、不改判据），`World::auto_get_exp` 的文档注释同步改。总监注明这条是按作者的读码结论裁的，要求先读 T-75 原文与三参重载再落笔 | **读过之后的订正（事实）**：T-75 引用的是**三参重载**，那两步在三参重载里是有效逻辑；空操作的只有**无参重载**。⇒ 裁定里「第 2–4 步是空操作」只对无参重载成立，T-75 本身没有错。订正文本的草案改写在 C0 卡面 §9，**待总监确认后再落笔**；本设计件 §4.2 的那条观察已就地标注订正 |
+| R2 | **R2-a**：不实现 + 登记 | 照白名单 T-297 的「不可达分支登记」先例，卡面 + 白名单各一条；T 号走 `next_t.py` 预约 |
+| R3 | **R3-a**：不接配置键，登记「按值参数 ⇒ 死赋值」 | 随 C2 登记 |
+| R4 | **R4-a**：接配置键，默认 100，文档与示例同步。实现前先核现网值 | **现网值已核（2026-12-05 20:38）**：`SwordLongPowerRate=110`、`LimitSwordLong=0`——`E:/MirServer` 下四套 C# 部署与测试根 `E:/OPC/teststack/rust-root/M2GameSvr/` 的 `Server.conf` / `Server1.conf` 一致（第 401–402 行）。只按键名取了这两行，没有读文件别的内容。⇒ 现网刺杀次级威力是 1.1 倍，不是默认的 1.0 |
+| R5 | **R5-a**：与取目标共用同一个命令前朝向，随命令入队，继承既有登记。R5-b 另议，不阻塞 C | 随 C3 |
+| R6 | **R6-a**：跟随现有两分支，不动既有空挥的抽数时机 | — |
+| R7 | **R7-a**，但**不为等清单停工**：实现代码照常推进；凡要改既有夹具 / golden / 对拍产物的地方一律扣住——先报「受影响清单 + 每条归因 + 重生成方案」，批了再动；清单没批之前不许就地改数 | 适用于 C1–C4 全部 |
+| 「先砍后放」 | **开，并入 C3**（不单独开卡）：那一片本来就要把朝向随命令入队——三个战斗态标志一起入队、排水停止写会话，同一处代码一次做完 | C3 交件时带同批「攻击后紧跟施放」的用例：双刃终态（重新充能）与烈火门（红字拒绝）。背景见段 3+4 卡面 §9.3 |
+| `CM_42HIT` | 不是新缺口：白名单 T-297「不可达分支登记」早已登记，Rust 不实现 | 范围外的顺手发现以后先搜白名单再报 |
+| 切分 | 批准 **（C0）→ C1 → C2 → C3 → C4**。一人串行（每片都动 `lib.rs` / `world.rs` 核心，不并第二个人）；每片全量重跑；段 3+4 的 63 个变异在最终 Rust 树上整套重放 | 合并后的开工顺序：aoi 小卡 → C0 → C1 |
+
+## 14. 待裁定索引
 
 | 号 | 一句话 | 作者观察（非建议） |
 | --- | --- | --- |
