@@ -13137,7 +13137,7 @@ fn handle_shop_cmd(
     // **卡 `openmir2-marry-pose`**：婚姻/师徒效应批在**其它 deferred 之前**应用（`pose` 标签
     // 脚本可能再 `SENDMSG` 扇出，下面的统一扇出要看见它们；发送者队列已 flush = oracle
     // 「发送者 `Run` 先排空」）。
-    let mut all = std::mem::take(&mut deferred);
+    let all = std::mem::take(&mut deferred);
     let mut marry: Vec<MarryDeferred> = Vec::new();
     for d in all {
         match d {
@@ -162026,8 +162026,8 @@ mod marry_pose_wiring {
                 assert_eq!(cm.param, red(&colors));
                 assert_eq!(
                     msg_text(&body),
-                    b"husband@(10:10)".to_vec(),
-                    "Replace 臂：%d→DearName、%x/%y→坐标、%m→地图描述（无注册表 ⇒ 空）"
+                    b"wife@(10:10)".to_vec(),
+                    "Replace 臂：%d→DearName（= 在线配偶名 wife）、%x/%y→坐标、%m→地图描述（无注册表 ⇒ 空）"
                 );
             }
             other => panic!("期望 SendFrame，得到 {other:?}"),
