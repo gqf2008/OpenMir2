@@ -19,7 +19,9 @@
       —— 自检会失败并点名（本包装的部署判据就是 delphi）。只是想按参考口径起栈而不做部署判定，
          请直接调启动器：tools\m2-acceptance\start_mir2_server.ps1（缺省即 dotnet）。
 
-  透传给启动器的参数：-Root（缺省 = 本包根，按本脚本位置解析）/ -LogDir / -WaitSeconds / -Seed / -WhatIf。
+  透传给启动器的参数：-Root（缺省 = 本包根，按本脚本位置解析）/ -LogDir / -WaitSeconds / -Seed /
+  -PortsProfile / -WhatIf。-PortsProfile 用于包内配置不是标准端口的场合（例如备用端口私有栈）：它是
+  启动器的忙检 / 就绪端口表，不给就按标准端口 5000/6000/7000/7100/7200 判。
   -WhatIf 只打印计划（其中含 NAME_TEMPLATE_FORMAT delphi），不起栈、不做自检。
   -SkipVerify 显式跳过第 3 步（会打印 SKIPPED；仅限排查）。
 
@@ -43,6 +45,7 @@ param(
   [string]$LogDir = '',
   [int]$WaitSeconds = 60,
   [string]$Seed = '',
+  [string]$PortsProfile = '',
   [switch]$WhatIf,
   [switch]$SkipVerify
 )
@@ -76,6 +79,7 @@ $launcherArgs = @{
   WaitSeconds         = $WaitSeconds
 }
 if (-not [string]::IsNullOrWhiteSpace($Seed)) { $launcherArgs['Seed'] = $Seed }
+if (-not [string]::IsNullOrWhiteSpace($PortsProfile)) { $launcherArgs['PortsProfile'] = $PortsProfile }
 if ($WhatIf) { $launcherArgs['WhatIf'] = $true }
 
 & $launcher @launcherArgs
