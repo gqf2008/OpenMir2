@@ -23,7 +23,7 @@ master `9e124ad2c` 上，玩家放了烈火 / 狂风斩再砍：**没有伤害�
 | **H4 真** | 现有 9 臂浮点除法且无 `(ushort)` 截断（150 / HitDouble 8 ⇒ 本仓 270、oracle 230）⇒ 接线时按 oracle 改：整除 + `Round(整数 × HitDouble × 10.0)` + `(ushort)`，复用 `hit_double_power` | §5.2 |
 | **顺序** | 核心（H4 + 7 臂 + 接线 + 消费落回 + X1）先做先提交；①、② 随后各自独立提交；② 若要改到期阶段系统本身，停下报总监 | §4（② 没有改到期阶段系统） |
 | **两份 `GetAttackPowerHit`**（d9 报，总监裁） | 本卡**不合成**：补生产路径那份（`apply_get_attack_power_hit`），再用全网格交叉用例钉住它与逐行移植那份（`get_attack_power_hit`）逐格相等；合并是重构、会动 `HitModeEffect` / `HitModeResult` 接口 ⇒ 登记为后续项 | §5.2、§9.6 |
-| **复算口径** | 变异证据（世界侧 + 宿主侧）与工作区级全量门分开要窗口；全量门交件前单独申请 | §7.3、§8.4 |
+| **构建窗口**（当日多次，非技术裁定） | 轻量构建随时可跑、前台；工作区级全量门（`clippy --workspace` / `test --workspace`）先要窗口——变异跑完、跑全量门之前单独申请 | §7.3、§8.4 |
 
 ## 2. oracle 锚（冻结面；开工时逐条重读）
 
@@ -68,7 +68,8 @@ master `9e124ad2c` 上，玩家放了烈火 / 狂风斩再砍：**没有伤害�
 | `43f16c1e5` fix(world,game-svr) | **①** 空挥也消费战斗态：`attack_swing_with_mode` + `swing_consume_battle_state`；宿主空挥支共用 `sync_attack_battle_state` | `world.rs`、`lib.rs` |
 | `16c83c5a5` fix(world,game-svr) | **②** 充能态投影到实体（`project_fire_hit` / `project_twin_hit`、两个消费点）+ 到期回清会话（`drain_run_state_expiries` 增 `sessions`） | `world.rs`、`warrskill.rs`、`lib.rs` |
 | `4daa72749` docs(world) | 订正 `project_fire_hit` 的文档注释（只动两行 `///`；见 §5.5） | `world.rs` |
-| （本提交）docs(issues) | 卡面 + 白名单 B-120 + B 卡末尾指针 | `docs/issues/*`、`whitelist.md` |
+| `e4d8852da` docs(issues) | 卡面 + 白名单 B-120 + B 卡末尾指针 | `docs/issues/*`、`whitelist.md` |
+| （本提交）docs(issues) | 回填 §8.4 的门禁结果与已知抖动项（只动本文件） | 本文件 |
 
 **「提交的树 = 已测的树」**（sha256 对照，均在证据目录 `snap/` 下）：
 
@@ -251,7 +252,8 @@ Rust 文件与改后树上；每个 CASE 一个干净夹具，经 `handle_hit_cm
 
 **先红后绿**：核心的帧用例在 master 上实跑为红（`red-master-abs-hit-frame.txt`：rc=101，1 passed 3 failed）；
 ①② 的用例用了新 API（`attack_swing_with_mode` / `project_*_hit`），在 master 上编不过，其「等价于 master 行为」的
-红由变异承担：S01 / S05（空挥不消费）、P01 / P02（施放不投影）、P08 / P09（到期不清会话）全部 KILLED。
+红由变异承担：伤害核心 W02（删 7 臂）/ W07（9 臂改回浮点除法）/ W10 / W14（接线处充能态写死 `false`）；①② 的
+S01 / S05（空挥不消费）、P01 / P02（施放不投影）、P08 / P09（到期不清会话）——全部 KILLED。
 
 ### 7.2 变异表（63 个，**全部 KILLED、还原后 sha256 相等**）
 
@@ -329,7 +331,41 @@ world-bevy 包整包 rc=0、**1163 / 0 / 0**（其中 lib 955；`baseline-worldb
 
 ### 8.4 门禁（最终 head；每门单独跑、判 rc、不接管道）
 
-【交件前回填：章程五门 + 三附带门的 rc 与计数；工作区级全量门另要窗口】
+工作区级两项跑在 `e4d8852da`（回填本节的提交只动本卡文件：其后的 head 与 `e4d8852da` 的 Rust 与白名单文件逐字节相同）。
+
+| 门 | rc | 计数 | 证据 |
+| --- | --- | --- | --- |
+| `cargo fmt --all -- --check`（在 `mir2-rs/` 下） | 0 | 无输出 | `g4-fmt-check.txt` |
+| `cargo clippy --workspace --all-targets -j 4 -- -D warnings` | 0 | 0 warning / 0 error（51 s） | `g7-clippy-workspace.txt`、`logs/g7-clippy-workspace.err` |
+| `cargo test --workspace -j 4` | 0 | **5060 / 0 / 376**（165 段，非 ok 段 0；其中 game-svr `--lib` 2697 / 0 / 250、world-bevy `--lib` 970 / 0 / 0；编译 2 m 44 s，全程 5 m 28 s） | `g8-test-workspace.txt`、`logs/g8-test-workspace.err`、`g8-test-workspace-sections.txt` |
+| `cargo run -p msgcodegen -- --check` | 0 | 604 条常量（Messages.cs 594 + Grobal2 白名单 10）与 C# 源一致 | `g5-msgcodegen.txt` |
+| `tools/hygiene/docs_anchor_gate.py --prose --base walgit/master` | 0 | 检查 12 / 悬空 0 / 越界 0 / 符号缺失 0 / 高 churn 0 | `g1-docs-anchor.txt` |
+| `tools/whitelist/t_reservation_gate.py check` | 0 | 预约表 299 行 / whitelist 299 号（①–⑤ 与 ⓪ 全过） | `g2-t-reservation.txt` |
+| `mir2-rs/tests/parity/m3/whitelist_anchor_gate.py check` | 0 | 672 条锚 ALL PASS（B-120 的两个锚按冻结面只核文件 + 行号） | `g3-whitelist-anchor.txt` |
+| `tools/hygiene/tool_selftest_gate.py`（全量，无 `--only`） | 0 | 82 项：绿 82 / 红 0 / 需人工 0 / 跳过 0 | `g6-tool-selftest.txt` |
+
+`walgit/master` 仍是 `9e124ad2c`（= 本卡基线，`merge-base` 相同）⇒ 上面两张「在合并目标 ref 上」的门（docs 锚门、t_reservation）
+等价于在合并结果树上跑。
+
+**已知抖动项**（合并时按已知抖动处理，不当新红——总监 2026-12-05 19:45 同意）：world-bevy `--lib` 的两条既有用例
+`aoi::tests::insert_does_not_silently_drop_cap_exceeded_marks` 与 `aoi::tests::departure_mark_hard_cap_drops_and_counts`
+共用进程级计数器 `DEPARTURE_MARK_HELD_PAST_CAP`（`aoi.rs` 的 static），libtest 并行下偶发互相串。失败原文：
+
+```text
+assertion `left == right` failed: 超上限被强制丢弃必须计数到 1
+  left: 2
+ right: 1
+assertion `left == right` failed: 超硬上限被强制丢弃必须计数
+  left: 2
+ right: 1
+```
+
+① 树上连跑 4 次遇到 1 次（`s1-worldbevy-lib.txt`），同一份源码重跑 3 次（`s1-worldbevy-lib-rerun1..3.txt`，969 / 0 / 0）与
+`aoi::tests` 串行（`s1-worldbevy-aoi-serial.txt`，53 / 0 / 0）均绿；此后非变异的整包 / 全量跑（`s2c-*`、`s3-worldbevy-pkg`、
+这次全量门）与最终树上的变异重放（`logs/mutations.txt` 的变红清单里没有 `aoi::tests` 的用例）都没再出现。`aoi.rs` 本卡一行没动；
+处置口径 = 原样上报失败输出 + 同一份源码重跑定性 + `--lib` 单独跑的计数，不改用例。
+
+**白名单号**：B 号没有预约工具；B-120 由总监在**合并结果树上**核对不撞号（合并时）。
 
 ## 9. 已知偏差 / 残留（如实登记，未修）
 
