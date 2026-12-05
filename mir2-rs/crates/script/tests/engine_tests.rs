@@ -121,6 +121,8 @@ struct MockPlayer {
     is_start_marry: bool,
     is_start_un_marry: bool,
     marry_count: i32,
+    /// `DearHuman` 引用侧绑定次数（`bind_dear_human`；oracle `ExecutionProcessingSys.cs:3310`）。
+    dear_human_bound: i32,
     pose_state: std::cell::RefCell<PoseState>,
     cleared_map: Option<String>,
     regen: Vec<String>,
@@ -142,6 +144,8 @@ struct PoseState {
     is_start_marry: bool,
     is_start_un_marry: bool,
     marry_count: i32,
+    /// 对方侧 `DearHuman` 绑定次数（`bind_pose_dear_human`；oracle `:3312`）。
+    dear_human_bound: i32,
     goto: Vec<String>,
     ref_show_name: i32,
 }
@@ -247,6 +251,7 @@ impl MockPlayer {
             is_start_marry: false,
             is_start_un_marry: false,
             marry_count: 0,
+            dear_human_bound: 0,
             pose_state: std::cell::RefCell::new(PoseState::default()),
             cleared_map: None,
             regen: Vec::new(),
@@ -473,6 +478,9 @@ impl ScriptPlayer for MockPlayer {
     fn set_dear_name(&mut self, v: &str) {
         self.dear_name = v.to_string();
     }
+    fn bind_dear_human(&mut self) {
+        self.dear_human_bound += 1;
+    }
     fn inc_marry_count(&mut self) {
         self.marry_count += 1;
     }
@@ -484,6 +492,9 @@ impl ScriptPlayer for MockPlayer {
     }
     fn set_pose_dear_name(&mut self, v: &str) {
         self.pose_state.borrow_mut().dear_name = v.to_string();
+    }
+    fn bind_pose_dear_human(&mut self) {
+        self.pose_state.borrow_mut().dear_human_bound += 1;
     }
     fn pose_is_start_marry(&self) -> bool {
         self.pose_state.borrow().is_start_marry
@@ -2969,6 +2980,64 @@ fn marry_and_unmarry_reachable_branches() {
     );
     assert!(player.dear_name.is_empty());
     assert_eq!(player.marry_count, 1);
+}
+
+/// `RESPONSEMARRY OK` 的 `DearHuman` 引用绑定（`ExecutionProcessingSys.cs:3308-3312`）：
+/// 只有「女对男 + OK + 双方 IsStartMarry」的成功分支才把两侧引用互相绑上（各 1 次）；
+/// 拒绝分支（`@EndMarryFail`）不绑。`UNMARRY` 依 oracle **不清引用**（`:3634-3641` 只清
+/// `DearName` / `IsStartUnMarry`）——引用侧残留是 C# 原样，行为等价照搬、不修。
+#[test]
+fn marry_response_ok_binds_dear_human_only_on_success() {
+    let (mut npc, mut player) = setup(
+        "[@main]
+#SAY
+x
+",
+    );
+    let pose_man = || mir2_script::engine::PoseInfo {
+        race: mir2_script::engine::ACTOR_RACE_PLAY,
+        gender: mir2_script::engine::GENDER_MAN,
+        chr_name: "男方".into(),
+        is_mutual: true,
+        ..Default::default()
+    };
+    // 拒绝分支（sParam2 != OK）且双方 IsStartMarry 为真 ⇒ @EndMarryFail，不绑引用。
+    player.gender = mir2_script::engine::GENDER_WOMAN;
+    player.is_start_marry = true;
+    player.pose = Some(pose_man());
+    player.pose_state.borrow_mut().is_start_marry = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(175, &["RESPONSEMARRY", "NO"], &[]),
+    );
+    assert_eq!(player.dear_human_bound, 0, "拒绝分支不绑 DearHuman");
+    assert_eq!(player.pose_state.borrow().dear_human_bound, 0);
+    assert!(player.dear_name.is_empty());
+
+    // 成功分支：两侧各绑 1 次，DearName 互相写。
+    player.is_start_marry = true;
+    player.pose_state.borrow_mut().is_start_marry = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(175, &["RESPONSEMARRY", "OK"], &[]),
+    );
+    assert_eq!(player.dear_human_bound, 1);
+    assert_eq!(player.pose_state.borrow().dear_human_bound, 1);
+    assert_eq!(player.dear_name, "男方");
+    assert_eq!(player.pose_dear_name(), "测试玩家");
+
+    // UNMARRY 成功不碰引用侧（oracle `:3634-3641`）。
+    player.pose_state.borrow_mut().is_start_un_marry = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(176, &["REQUESTUNMARRY", ""], &[]),
+    );
+    assert!(player.dear_name.is_empty());
+    assert_eq!(player.dear_human_bound, 1, "oracle 不在此清 DearHuman");
+    assert_eq!(player.pose_state.borrow().dear_human_bound, 1);
 }
 
 /// 卡 `openmir2-string-template-delphi-followups`（普查修复 a）：`MARRY REQUESTMARRY` 的两行全服

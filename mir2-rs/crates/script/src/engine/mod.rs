@@ -772,6 +772,11 @@ pub trait ScriptPlayer {
     fn set_is_start_un_marry(&mut self, _v: bool) {}
     /// `playerActor.DearName = v`
     fn set_dear_name(&mut self, _v: &str) {}
+    /// `playerActor.DearHuman = poseHuman`（`ExecutionProcessingSys.cs:3310`）。
+    ///
+    /// 与 `DearName` 分开成钩子：`DearHuman` 是**对象引用**，生命周期与 `DearName`（存档字段）
+    /// 不同——`MakeGhost` 清空、登录时按名字重解、30s 无效判定都只看引用侧。
+    fn bind_dear_human(&mut self) {}
     /// `playerActor.MarryCount++`
     fn inc_marry_count(&mut self) {}
     /// `playerActor.GetPoseCreate().ActorId`
@@ -783,6 +788,8 @@ pub trait ScriptPlayer {
         String::new()
     }
     fn set_pose_dear_name(&mut self, _v: &str) {}
+    /// `poseHuman.DearHuman = playerActor`（`ExecutionProcessingSys.cs:3312`）。
+    fn bind_pose_dear_human(&mut self) {}
     fn pose_is_start_marry(&self) -> bool {
         false
     }
@@ -793,6 +800,11 @@ pub trait ScriptPlayer {
     fn set_pose_is_start_un_marry(&mut self, _v: bool) {}
     fn inc_pose_marry_count(&mut self) {}
     fn pose_ref_show_name(&mut self) {}
+    /// `ActionOfUnMarry` FORCE 支的 `poseHuman = GetPlayObject(DearName)`
+    /// （`ExecutionProcessingSys.cs:3663-3671`）：对方**在线**时清其 `DearName`、
+    /// `MarryCount++`、`RefShowName()`。离线 ⇒ 无动作（oracle 的 `UnMarry.txt` 追加整段
+    /// 被注释）。缺省 no-op（C# flow 夹具口径）。
+    fn clear_force_un_marry_dear(&mut self) {}
     /// `normNpc.GotoLable(poseHuman, label, false)`
     fn pose_goto_label(&mut self, _label: &str) {}
 }

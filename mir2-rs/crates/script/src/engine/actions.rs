@@ -2330,7 +2330,9 @@ impl Engine<'_, '_> {
                     self.player.set_is_start_marry(false);
                     self.player.set_pose_is_start_marry(false);
                     self.player.set_dear_name(&pose_name);
+                    self.player.bind_dear_human();
                     self.player.set_pose_dear_name(&me_name);
+                    self.player.bind_pose_dear_human();
                     self.player.ref_show_name();
                     self.player.pose_ref_show_name();
                 }
@@ -2415,8 +2417,10 @@ impl Engine<'_, '_> {
                     npc_name, me_name, dear
                 );
                 self.player.world_broadcast(&msg, MSG_TYPE_SAY);
-                // C# `poseHuman = GetPlayObject(DearName)`：世界层未接入时按「对方不在线」
-                // 走 else 分支（仅写 UnMarry.txt，此处不落盘，原文已注释）
+                // C# `poseHuman = GetPlayObject(DearName)`（`:3663`）：在线则清对方
+                // `DearName`/`MarryCount++`/`RefShowName`；离线 ⇒ 无动作（`UnMarry.txt`
+                // 追加整段在 oracle 里已注释）。卡 `openmir2-marry-pose` 接线。
+                self.player.clear_force_un_marry_dear();
                 self.player.set_dear_name("");
                 self.player.inc_marry_count();
                 self.goto_label("@UnMarryEnd", false);
