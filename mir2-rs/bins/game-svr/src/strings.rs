@@ -853,6 +853,8 @@ impl StringConf {
         self.you_is_disable_send_msg
             .as_deref()
             .unwrap_or(DEFAULT_YOU_IS_DISABLE_SEND_MSG)
+    }
+
     /// `[String] ForceUnMarryManLoginMsg`（`MessageSettings.fUnMarryManLoginMsg`）。
     #[must_use]
     pub fn force_un_marry_man_login_msg(&self) -> &str {
