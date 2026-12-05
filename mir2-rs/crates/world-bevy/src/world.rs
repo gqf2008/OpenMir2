@@ -22264,7 +22264,13 @@ mod weapon_durability_tests {
         assert_eq!(r, HitModeResult::default(), "模式 9 不消费别的标志");
     }
 
-    /// **段 3 · 模式 9 反向臂（独立 test）**：没充能 ⇒ 不加成、不消费；双刃充能挂在别的模式上不吃。
+    /// **段 3 · 模式 9 反向臂（独立 test）**：没充能 / 别的标志顶替 / 双刃充能挂在别的模式上 ⇒
+    /// 原样不动、不消费（目标非空与为空两支都查）。
+    ///
+    /// 红检：把 9 臂的守卫换成 `effect.fire_hit_skill` ⇒ 「别的标志不顶替」红；去掉模式匹配 ⇒ 末段红。
+    ///
+    /// 变异 W17 的订正（卡 `openmir2-attack-battle-state`）：v1 没有「别的标志顶替」这一格、
+    /// 「挂在别的模式上」只查了目标非空——9 臂守卫读成 `FireHitSkill` 的变异体只能靠正向臂咬住。
     #[test]
     fn get_attack_power_hit_mode9_unarmed_or_misplaced_consumes_nothing() {
         use crate::combat::{apply_get_attack_power_hit, HitModeEffect, HitModeResult};
@@ -22279,16 +22285,106 @@ mod weapon_durability_tests {
             assert_eq!(p, 150, "没充能 ⇒ 不加成（has_target={has_target}）");
             assert_eq!(r, HitModeResult::default(), "没充能 ⇒ 不消费");
         }
-        for mode in [0, 3, 7, 8] {
+        // 攻杀 / 烈火的标志不顶替双刃。
+        let wrong = HitModeEffect {
+            mode: 9,
+            power_hit: true,
+            fire_hit_skill: true,
+            twin_hit_skill: false,
+            hit_double: 8,
+            ..Default::default()
+        };
+        for has_target in [true, false] {
+            let (p, r) = apply_get_attack_power_hit(wrong, 150, has_target);
+            assert_eq!(p, 150, "别的标志不顶替（has_target={has_target}）");
+            assert_eq!(r, HitModeResult::default(), "模式 9 不消费别的标志");
+        }
+        // 双刃充能挂在别的模式上：不吃。
+        for mode in [0, 1, 2, 3, 4, 5, 7, 8, 12] {
             let misplaced = HitModeEffect {
                 mode,
                 twin_hit_skill: true,
                 hit_double: 8,
                 ..Default::default()
             };
-            let (p, r) = apply_get_attack_power_hit(misplaced, 150, true);
-            assert_eq!(p, 150, "mode={mode} 不吃双刃充能");
-            assert_eq!(r, HitModeResult::default(), "mode={mode} 不消费");
+            for has_target in [true, false] {
+                let (p, r) = apply_get_attack_power_hit(misplaced, 150, has_target);
+                assert_eq!(p, 150, "mode={mode} 不吃双刃充能");
+                assert_eq!(
+                    r,
+                    HitModeResult::default(),
+                    "mode={mode} 不消费（has_target={has_target}）"
+                );
+            }
+        }
+    }
+
+    /// **段 3+4 · 纯函数交叉格**：三个战斗态两两不顶替——模式 3 / 7 / 9 各配上「别的两个标志」
+    /// 共 6 个离对角格，目标非空 / 为空都查：不加成、不消费、不置 `canHit`。
+    ///
+    /// 红检：任一臂的守卫换成别的标志（变异 W06 / W17）⇒ 对应格红。
+    #[test]
+    fn battle_flags_do_not_substitute_across_modes() {
+        use crate::combat::{apply_get_attack_power_hit, HitModeEffect, HitModeResult};
+        let cells: [(i16, HitModeEffect); 6] = [
+            (
+                3,
+                HitModeEffect {
+                    fire_hit_skill: true,
+                    hit_double: 8,
+                    ..Default::default()
+                },
+            ),
+            (
+                3,
+                HitModeEffect {
+                    twin_hit_skill: true,
+                    hit_double: 8,
+                    ..Default::default()
+                },
+            ),
+            (
+                7,
+                HitModeEffect {
+                    power_hit: true,
+                    hit_plus: 5,
+                    ..Default::default()
+                },
+            ),
+            (
+                7,
+                HitModeEffect {
+                    twin_hit_skill: true,
+                    hit_double: 8,
+                    ..Default::default()
+                },
+            ),
+            (
+                9,
+                HitModeEffect {
+                    power_hit: true,
+                    hit_plus: 5,
+                    ..Default::default()
+                },
+            ),
+            (
+                9,
+                HitModeEffect {
+                    fire_hit_skill: true,
+                    hit_double: 8,
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (mode, flags) in cells {
+            let effect = HitModeEffect { mode, ..flags };
+            for has_target in [true, false] {
+                assert_eq!(
+                    apply_get_attack_power_hit(effect, 150, has_target),
+                    (150, HitModeResult::default()),
+                    "mode={mode} 别的标志不顶替（has_target={has_target}）"
+                );
+            }
         }
     }
 
