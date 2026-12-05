@@ -348,3 +348,4 @@
 | T-314 | openmir2-string-template-delphi-followups#L239 | 2026-12-05T00:26:04Z | 在用 |
 | T-315 | openmir2-string-template-delphi-followups#L240 | 2026-12-05T00:26:05Z | 在用 |
 | T-317 | openmir2-oracle-defect-gm-script#A12 | 2026-12-05T15:16:35Z | 在用 |
+| T-318 | openmir2-oracle-defect-gm-script#A20 | 2026-12-05T15:16:36Z | 在用 |
