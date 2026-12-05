@@ -197,6 +197,7 @@ while (@($watch).Count -gt 0 -and (Get-Date) -lt $deadline) {
   foreach ($w in @($watch)) {
     $rc = [Mir2ExitWatchWin32]::WaitForSingleObject($w.handle, 500)
     if ($rc -eq $WAIT_TIMEOUT) { continue }
+    if ($rc -ne 0) { continue }   # 只认 WAIT_OBJECT_0；WAIT_FAILED 等其它码不当「已退出」（MaxHours 兜底）
     $code = [uint32]0
     $ok = [Mir2ExitWatchWin32]::GetExitCodeProcess($w.handle, [ref]$code)
     $ct2 = [long]0; $xt2 = [long]0; $kt2 = [long]0; $ut2 = [long]0
@@ -225,7 +226,7 @@ while (@($watch).Count -gt 0 -and (Get-Date) -lt $deadline) {
       stderr_delta_bytes  = $errDelta
       stderr_file         = $w.errPath
       stdout_delta_bytes  = $(if ($w.outStart -ge 0 -and $outNow -ge 0) { $outNow - $w.outStart } else { [long]-1 })
-      watched_seconds     = $watchSeconds
+      process_age_seconds = $watchSeconds
     }
     $null = [Mir2ExitWatchWin32]::CloseHandle($w.handle)
     $watch = @($watch | Where-Object { -not ($_.pid -eq $w.pid -and $_.role -eq $w.role) })
