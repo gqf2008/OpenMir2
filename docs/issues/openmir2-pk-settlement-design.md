@@ -181,6 +181,7 @@ private void DecPkPoint(int nPoint)
 - `mir2-rs/crates/world-bevy/src/world.rs` 的 `settle_deaths_impl`：有 `Death/DeathTick` 置位、经验（`gain_exp_impl`，按 `ExpHitter`）、两段 `drop_use_items_on_death_impl`、退组、`ZilKinZombi`、奴隶自投递；**没有 PK 块、没有两条红字、没有武器诅咒、没有武运尾段、没有 `PkDieLost*`**。
 - 注释已逐点对齐 oracle：`KillFunc` 的 `ExpHitter.Master` / `ExpHitter.Race == Play` 两支、第二段 `DropUseItems` 的 `KillTargetTrigger` 尾（`:1787-1798`）都写在结算函数里——PK 块正好接在同一处。
 - `mir2-rs/crates/world-bevy/src/death_drop.rs` 的 `settle_deaths_pvp_calls_drop_use_items_twice` 等已有两段掉落的用例；`pvp_level` 用于红名全爆（`death_drop.rs` 的 `pvp` 门）。
+- **PK 结算的入口是 `exp_hitter`**（`settle_deaths_impl` 读 `e.exp_hitter`）。物理 PvP 的登记链（`RM_REFMESSAGE` → 受击者 `RM_STRUCK` 自收支 → `SetLastHiter`）本次只读未重核；实现卡开工前必须先确认物理主击会写 `exp_hitter`，否则 PK 块不触发（若缺，属于攻击/受击登记的先行项）。
 
 ### 3.2 PK 值 / `PvpFlag`
 
@@ -188,7 +189,7 @@ private void DecPkPoint(int nPoint)
 - `pk_point` 的**生产写点：没有**。全部非测试出现是读（`combat` 的攻击模式门、`monai` 守卫、`castle` 名字色、`death_drop` 红名全爆、回城点）与存档装载；测试夹具除外。
 - `gmcmd.rs` 的 `inc_pk_point`（`@增加PK`）接收 `&GmWorld`（不可变）且只 `noted(...)` 文本，**不写值**；`pk_point`（`@查看PK`）复刻 oracle 的怪门（给了名字就恒红字）。
 - 脚本 `CHANGEPKPOINT`：`crates/script/src/engine/actions.rs` 会调 `set_pk_point`，但 `crates/script/src/engine/mod.rs` 的 `ScriptPlayer::set_pk_point` 是**默认空体**；生产宿主 `NpcPlayer` 未覆写（G3 已登记，车道 S4 在接）。
-- `PvpFlag`：`World::set_pk_flag`（world.rs）实现 oracle `SetPkFlag`，生产调用点在攻击/魔法结算（`attack_once` 内的 `set_pk_flag`）；过期 `World::check_pk_status` + 宿主 `drain_pk_flag_downlink` 发 656（T-78）。
+- `PvpFlag`：`World::set_pk_flag` 实现 oracle `SetPkFlag`；本次读到的生产调用点在魔法/中毒路——`cast_mab_mabe_spell`、`deliver_mag_struck`、`slave.rs` 的 RM_POISON 等价路径；过期 `World::check_pk_status` + 宿主 `drain_pk_flag_downlink` 发 656（T-78）。物理主击的灰名挂接不在本卡范围，未重核。
 
 ### 3.3 名字色
 
@@ -239,6 +240,7 @@ private void DecPkPoint(int nPoint)
 4. **脚本 `CHANGEPKPOINT` 依赖 S4 车道（`set_pk_point` 覆写）**：本卡不碰 `crates/script`；卡面登记依赖。
 5. **开关的读点**：建议由宿主启动时读一次、经 config 传入世界（纯函数消费，测试不读环境），与 `MIR2_NAME_TEMPLATE_FORMAT` 的形态一致；具体落点由实现卡定。
 6. **`PvpLevel` 的 >255 边界**：oracle `(byte)(PkPoint/100)` 是截断；Rust `u8::try_from(...).unwrap_or(0)` 在 `>=25600` 时回 0。现网不可达（256 杀），本卡不修，登记边界即可。
+7. **物理 PvP 的 `exp_hitter` 登记前置**：见 §3.1；若未到位，实现卡先补登记还是先做 PK 块，请总监定。
 
 ## 5. ⑤ 判据草案与牙
 
@@ -314,7 +316,7 @@ private void DecPkPoint(int nPoint)
 3. **`DecPkPoint` 周期**：`World` 侧按 `SimState.clock_ms` 每 60000ms 减 1（`>` 门、重设 tick、钳 0）；登录初始化 tick；跨档 656。
 4. **判据与牙**：§5 的两臂用例 + T1–T12 变异。
 
-工作量估计：**中**（一个宿主/世界卡，约 3–4 个提交；R 级窗口证据：1 次真机 PK 观察 656 + 红字 + 武器 Desc 变化）。风险点：`settle_deaths_impl` 与 `card/attack-battle-state` 的死亡/掉落改动可能同文件（对齐时按总监通知处理）；`MakeWeaponUnlock` 的 `RecalcAbilitys` 帧链与 657 族（G1 #13）相交，需按既有 oil 路径的帧序复用。
+工作量估计：**中**（一个宿主/世界卡，约 3–4 个提交；R 级窗口证据：1 次真机 PK 观察 656 + 红字 + 武器 Desc 变化）。风险点：`settle_deaths_impl` 与 `card/attack-battle-state` 的死亡/掉落改动可能同文件（对齐时按总监通知处理）；`MakeWeaponUnlock` 的 `RecalcAbilitys` 帧链与 657 族（G1 #13）相交，需按既有 oil 路径的帧序复用。另：物理 PvP 的 `exp_hitter` 登记若缺，PK 块不会触发（§3.1 / §4.3-7）。
 
 ## 8. 已知偏差登记（deviation from oracle literal）
 
