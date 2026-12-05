@@ -62505,8 +62505,9 @@ break
     ///
     /// oracle `PlayObject.Attack.cs:591-596`：`FireHitSkill = false; LatestFireHitTick = GetTickCount();`
     ///
-    /// 红检：`attack_skill_input` 的 `fire_hit_skill` 回写死 `false`（= master）⇒ 第一条断言红；
-    /// 删排水里的 `latest_fire_hit_tick = now` ⇒ 刷戳断言红。
+    /// 红检：`handle_hit_cmd` 里 `set_attack_flags` 的烈火实参写死 `false`（= master）⇒ 清零断言红；
+    /// 删排水里的 `latest_fire_hit_tick = now` ⇒ 刷戳断言红。（冷启动快照 `attack_skill_input` 里的
+    /// 同名字段随后必被 `set_attack_flags` 覆盖，改它不可观测。）
     #[test]
     fn abs_fire_hit_consumption_clears_session_flag_and_refreshes_tick() {
         use mir2_protocol::messages::CM_FIREHIT;
@@ -62539,7 +62540,7 @@ break
     ///
     /// oracle `PlayObject.Attack.cs:597-601`：`TwinHitSkill = false; LatestTwinHitTick = GetTickCount();`
     ///
-    /// 红检：`attack_skill_input` 的 `twin_hit_skill` 回写死 `false`（= master）⇒ 第一条断言红。
+    /// 红检：`handle_hit_cmd` 里 `set_attack_flags` 的双刃实参写死 `false`（= master）⇒ 清零断言红。
     #[test]
     fn abs_twin_hit_consumption_clears_session_flag_and_refreshes_tick() {
         use mir2_protocol::messages::CM_TWINHIT;
