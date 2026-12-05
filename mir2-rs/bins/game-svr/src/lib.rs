@@ -12767,6 +12767,10 @@ fn write_back_player_gold_deal(
     sg.game_gold = p.game_gold;
     // `GAMEPOINT` 动作（`ExecutionProcessingSys.cs:3095-3122`）写同一个 `PlayObject.GamePoint`。
     sg.game_point = p.game_point;
+    // `ActionOfChangeCreditPoint`（`ExecutionProcessingSys.cs:2756-2800`）写同一个
+    // `PlayObject.CreditPoint`（C# `byte`，引擎已截断到 0..=255）⇒ 回写会话源字段
+    // `equip.credit_point`（登录载入 `WorldServer.cs:1132`、存档 `:1287`）。
+    sg.equip.credit_point = u16::try_from(p.credit_point.clamp(0, 255)).unwrap_or(0);
     // `GotoLableTakeItem`/`GotoLableGiveItem` 的金币支（`ScriptEngine.cs:657-660/694-697`）走
     // `DecGold`/`IncGold`，改的是同一个 `PlayObject.Gold`（`MakeSaveRcd` 读它落库）；本仓
     // `NpcPlayer.gold` 是快照 ⇒ 与 `GameGold` 同一位置回写（`take 金币` / `GIVE 金币`）。
@@ -13307,6 +13311,8 @@ struct LoginScriptWriteBack {
     gold: i32,
     game_gold: i32,
     game_point: i32,
+    /// `PlayObject.CreditPoint`（`WorldServer.cs:1287` 落库；脚本 `CREDITPOINT` 写面）。
+    credit_point: i32,
     quest_flag: Vec<u8>,
     auto_get_exp_in_safe_zone: bool,
     auto_get_exp_envir: Option<String>,
@@ -16387,6 +16393,10 @@ fn build_save_record_with_map_name(
     rec.data.game_gold = sg.game_gold;
     // `WorldServer.cs:1293`：`playerInfo.GamePoint = playObject.GamePoint`（`$GAMEPOINT` 落库）。
     rec.data.game_point = sg.game_point;
+    // `MakeSaveRcd`（`WorldServer.cs:1287`）：`playerInfo.CreditPoint = playObject.CreditPoint`
+    // （C# 字段类型 `byte`）。脚本 `CREDITPOINT` 的写面经 `NpcPlayer → SessionGround.equip`
+    // 回写到这里；登录载入见 `WorldServer.cs:1132`。
+    rec.data.credit_point = u8::try_from(sg.equip.credit_point).unwrap_or(0);
     // `MakeSaveRcd` `:1285`：`playerInfo.BonusPoint = playObject.BonusPoint`（唯一写点=CM_ADJUST_BONUS）。
     rec.data.bonus_point = sg.bonus_point;
     // `MakeSaveRcd` `:1236`：`playerInfo.ServerIndex = M2Share.ServerIndex`。
@@ -38489,6 +38499,12 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     player.off_line_flag = sg.off_line_flag;
                                                     player.kick_off_line_tick =
                                                         sg.kick_off_line_tick;
+                                                    // `WorldServer.cs:1132`：
+                                                    // `playObject.CreditPoint = humData.CreditPoint`
+                                                    // ⇒ `@Login` 脚本的
+                                                    // `$CREDITPOINT`/`CHECKCREDITPOINT` 读会话值。
+                                                    player.credit_point =
+                                                        i32::from(sg.equip.credit_point);
                                                 }
                                                 // **A-26/T-207**：`Abil.Exp` 的登录侧 seed 取角色记录里的
                                                 // `Ability.Exp`（oracle 此时读的是 `PlayObject.Abil.Exp` 初值；
@@ -38585,6 +38601,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     gold: player.gold,
                                                     game_gold: player.game_gold,
                                                     game_point: player.game_point,
+                                                    credit_point: player.credit_point,
                                                     quest_flag: player
                                                         .quest_flag
                                                         .as_bytes()
@@ -38751,6 +38768,10 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 ground_sessions.get_mut(&head.chr_name)
                                             {
                                                 sg.state.gold = wb.gold;
+                                                // `WorldServer.cs:1287` 的同源写回（脚本 `CREDITPOINT`）。
+                                                sg.equip.credit_point =
+                                                    u16::try_from(wb.credit_point.clamp(0, 255))
+                                                        .unwrap_or(0);
                                                 // **PL-2 / P31**：脚本写回。
                                                 sg.auto_get_exp_in_safe_zone =
                                                     wb.auto_get_exp_in_safe_zone;
@@ -122243,6 +122264,59 @@ GMEXECUTE f
                 .map(|b| gnp_tail_text(b))
                 .collect()
         }
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`CREDITPOINT` 的宿主写面（会话 + 存档）。
+    ///
+    /// oracle `ActionOfChangeCreditPoint`（`ExecutionProcessingSys.cs:2756`）写
+    /// `PlayObject.CreditPoint`（C# `byte`）；`MakeSaveRcd`（`WorldServer.cs:1287`）落库。
+    /// 生产链：固定 NPC `@main` 脚本 → `NpcPlayer::set_credit_point` →
+    /// `write_back_player_gold_deal` → `SessionGround.equip.credit_point` → `build_save_record`。
+    ///
+    /// 牙（改坏必红）：把 `NpcPlayer::set_credit_point` 改回空体 ⇒ 会话与存档都仍是 30。
+    #[test]
+    fn script_credit_point_writes_session_and_save_record() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+#SAY
+你好\
+",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CREDITPOINT - 20
+",
+                ),
+            ],
+            2,
+        );
+        f.sessions.get_mut("hero").unwrap().equip.credit_point = 30;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        let sg = &f.sessions["hero"];
+        assert_eq!(
+            sg.equip.credit_point, 10,
+            "CREDITPOINT - 20 必须写回会话（30 - 20）"
+        );
+        let saved = SavedHuman {
+            account: "ua".to_string(),
+            record: record::PlayerRecord::default(),
+            enter_map: "0".to_string(),
+            derived: None,
+        };
+        let rec = build_save_record_with_map_name(&saved, "hero", &f.world, sg, Some("0"));
+        assert_eq!(
+            rec.data.credit_point, 10,
+            "存档必须落 playerInfo.CreditPoint"
+        );
     }
 
     /// **判据 (a)**：点击固定 NPC（`Npcs.txt` 的 `老人`，**type=0 ⇒ `Merchant`**）⇒ `@main` 说词经

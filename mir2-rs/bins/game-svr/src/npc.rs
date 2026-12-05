@@ -2088,6 +2088,15 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     fn credit_point(&self) -> i32 {
         self.credit_point
     }
+    /// `playerActor.CreditPoint = v`（`ActionOfChangeCreditPoint`，`ExecutionProcessingSys.cs:2756`；
+    /// C# 字段类型 `byte`，引擎侧已按 oracle 截断到 0..=255）。
+    ///
+    /// 宿主 `write_back_player_gold_deal` 回写 `SessionGround.equip.credit_point`；
+    /// 存档由 `build_save_record` 落 `playerInfo.CreditPoint`（`WorldServer.cs:1287`），
+    /// 登录侧种入见 `WorldServer.cs:1132`。
+    fn set_credit_point(&mut self, v: i32) {
+        self.credit_point = v;
+    }
     fn re_level(&self) -> i32 {
         self.re_level
     }
