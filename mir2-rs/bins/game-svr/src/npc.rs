@@ -1080,6 +1080,16 @@ pub struct NpcPlayer<'r, 'g> {
     pub game_point: i32,
     /// `playerActor.CreditPoint`（`$CREDITPOINT`）。
     pub credit_point: i32,
+    /// `playerActor.PkPoint`（`PlayObject.cs:239`，`int`）。
+    ///
+    /// **生活态权威 = 实体 `pvp_state.pk_point`**（战斗结算 / GM / 脚本写穿同源，与 1d 的
+    /// PK 结算卡对齐）；本字段是脚本执行期的快照：宿主脚本前从实体 seed、脚本后写回
+    /// （`ShopSession::pending_pk_point` → 实体）。登录/存档两端见 `lib.rs` 的
+    /// `apply_login_record_scalars`（`WorldServer.cs:1145`）与 `build_save_record`（`:1283`）。
+    pub pk_point: i32,
+    /// `playerActor.RefNameColor()`（`BaseObject.cs:730-733`）的请求位：引擎在 `CHANGEPKPOINT`
+    /// 跨 `PvpLevel` 档时调用；宿主写回后据此发 `SM_CHANGENAMECOLOR(656)`（含发送者自己）。
+    pub ref_name_color_requested: bool,
     /// `playerActor.ReLevel`（`$RELEVEL`）。
     pub re_level: i32,
     /// `playerActor.Abil.Exp`（`$EXP` 与 `SM_WINEXP.Recog` 的读源，T-207）。
@@ -1281,6 +1291,9 @@ impl NpcPlayer<'_, '_> {
             game_gold: 0,
             game_point: 0,
             credit_point: 0,
+            // `PlayObject.PkPoint`（`PlayObject.cs:239`，未初始化自动属性 ⇒ ctor 0）。
+            pk_point: 0,
+            ref_name_color_requested: false,
             re_level: 0,
             abil_exp: 0,
             vars: NpcVars::default(),
@@ -2096,6 +2109,27 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     /// 登录侧种入见 `WorldServer.cs:1132`。
     fn set_credit_point(&mut self, v: i32) {
         self.credit_point = v;
+    }
+    /// `playerActor.PkPoint`（`PlayObject.cs:239`）。
+    fn pk_point(&self) -> i32 {
+        self.pk_point
+    }
+    /// `playerActor.PkPoint = v`（`ActionOfChangePkPoint`，`ExecutionProcessingSys.cs:2949`；
+    /// C# `int`，边界处理在引擎侧照抄 `_MAX(0, …)`）。
+    fn set_pk_point(&mut self, v: i32) {
+        self.pk_point = v;
+    }
+    /// `playerActor.PvpLevel()`（`PlayObject.cs:4352-4355`）：C# `(byte)(PkPoint / 100)`。
+    ///
+    /// 除法向零截断 + unchecked 取低 8 位（负值 ⇒ 231..255 仍红名；25600 ⇒ 0 不红），
+    /// 与 `lib.rs::apply_get_start_point_to_record` 的 `rem_euclid(256)` 逐位等价。
+    fn pvp_level(&self) -> i32 {
+        (self.pk_point / 100).rem_euclid(256)
+    }
+    /// `playerActor.RefNameColor()`（`BaseObject.cs:730-733`）：只置请求位，宿主在脚本写回后
+    /// 按 oracle 的 `SendRefMsg(RM_CHANGENAMECOLOR)` 发 `SM_CHANGENAMECOLOR(656)`。
+    fn ref_name_color(&mut self) {
+        self.ref_name_color_requested = true;
     }
     fn re_level(&self) -> i32 {
         self.re_level

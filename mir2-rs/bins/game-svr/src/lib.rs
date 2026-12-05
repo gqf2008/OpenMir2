@@ -10264,6 +10264,9 @@ fn handle_click_npc_cmd(
         // **卡 `openmir2-clearmapmon-impl`**：脚本世界副作用按**动作序**在同一队列上应用
         // （oracle 是动作内同步；RNG 面差异见 `NpcPlayer::mon_gen_enabled` 登记）。
         apply_script_world_actions(world, &mut script_world, world_actions);
+        // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+        // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+        apply_script_pk_writeback(&*sg, session, world, online, gates);
         // **卡 `openmir2-npc-script-teleport-wiring`**：`@main` 的 `MAPMOVE`/`MAP` 按动作序落地
         // （在脚本帧排水之前；oracle 是动作内同步）。帧序见 [`apply_pending_space_moves`]。
         apply_pending_space_moves(
@@ -11454,6 +11457,9 @@ fn handle_shop_cmd_inner(
             );
             world.rng = rng;
             apply_script_world_actions(world, &mut script_world, world_actions);
+            // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+            // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+            apply_script_pk_writeback(&*sg, session, world, online, gates);
             // **卡 `openmir2-npc-script-teleport-wiring`**：`MAPMOVE`/`MAP` 按动作序落地
             // （脚本帧排水之前；帧序见 [`apply_pending_space_moves`]）。
             apply_pending_space_moves(
@@ -11874,6 +11880,9 @@ fn handle_shop_cmd_inner(
                             );
                             world.rng = rng;
                             apply_script_world_actions(world, &mut script_world, world_actions);
+                            // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+                            // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+                            apply_script_pk_writeback(&*sg, session, world, online, gates);
                             // **卡 `openmir2-npc-script-teleport-wiring`**：`@upgradenow_*`
                             // 脚本里的 `MAPMOVE`/`MAP` 同样按动作序落地。
                             apply_pending_space_moves(
@@ -11989,6 +11998,9 @@ fn handle_shop_cmd_inner(
                             );
                             world.rng = rng;
                             apply_script_world_actions(world, &mut script_world, world_actions);
+                            // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+                            // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+                            apply_script_pk_writeback(&*sg, session, world, online, gates);
                             // **卡 `openmir2-npc-script-teleport-wiring`**：`@getbackupgnow_*`
                             // 脚本里的 `MAPMOVE`/`MAP` 同样按动作序落地。
                             apply_pending_space_moves(
@@ -12189,6 +12201,9 @@ fn handle_shop_cmd_inner(
                 );
                 world.rng = rng;
                 apply_script_world_actions(world, &mut script_world, world_actions);
+                // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+                // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+                apply_script_pk_writeback(&*sg, session, world, online, gates);
                 // **卡 `openmir2-npc-script-teleport-wiring`**：修理后 `@REPAIROK` 脚本里的
                 // `MAPMOVE`/`MAP` 同样按动作序落地。
                 apply_pending_space_moves(
@@ -13313,6 +13328,10 @@ struct LoginScriptWriteBack {
     game_point: i32,
     /// `PlayObject.CreditPoint`（`WorldServer.cs:1287` 落库；脚本 `CREDITPOINT` 写面）。
     credit_point: i32,
+    /// `PlayObject.PkPoint`（`WorldServer.cs:1283` 落库；脚本 `CHANGEPKPOINT` 写面）。
+    pk_point: i32,
+    /// `RefNameColor()` 的待发帧位（`@Login` 脚本 `CHANGEPKPOINT` 跨档时 ⇒ 656）。
+    pk_refresh: bool,
     quest_flag: Vec<u8>,
     auto_get_exp_in_safe_zone: bool,
     auto_get_exp_envir: Option<String>,
@@ -13857,6 +13876,15 @@ fn run_merchant_goto(
         // 宿主在脚本尾按同一队列应用（oracle 是动作内同步执行；RNG 面差异见 `NpcPlayer`
         // 字段 `mon_gen_enabled` 的文档与卡面 `window_items`）。
         player.mon_gen_enabled = mon_gen_enabled;
+        // **卡 `openmir2-script-host-setters`**：`PkPoint` 的生活态权威 = 实体
+        // `pvp_state.pk_point`（战斗结算/GM/脚本写穿同一字段，与 1d 的 PK 结算卡对齐）
+        // ⇒ 脚本前 seed 快照；脚本后的差量由 `ShopSession::pending_pk_point` 落实体。
+        if let Some(w) = world {
+            if let Some(e) = w.entities.get(sg.actor_id) {
+                player.pk_point = e.pk_point;
+            }
+        }
+        let pk_seeded = player.pk_point;
         // **CastleOfficial**：`NormNpc.Castle` 在 oracle 里是**对象引用**，展开时刻读实时值
         // ⇒ 每次脚本入口按 `CastleMgr.InCastleWarArea(this)`（`NormNpc.cs:1674-1678`）重算快照；
         // `$DATETIME` 的墙钟同点注入（`NormNpc.cs:356-359` 在展开时刻读 `DateTime.Now`）。
@@ -13910,6 +13938,14 @@ fn run_merchant_goto(
         write_back_player_offline(&player, sg);
         // **A-26/T-207（CHANGEEXP）**：经验写回会话两个同源字段（脚本帧排水读 `state.wabil.exp`）。
         write_back_player_abil_exp(&player, sg);
+        // `CHANGEPKPOINT` 的写穿：pk 由实体承载（登录/存档在 lib 顶层），快照只记差；
+        // 名色请求位由引擎在跨 `PvpLevel` 档时置位（`ActionOfChangePkPoint`）。
+        if player.pk_point != pk_seeded {
+            session.pending_pk_point = Some(player.pk_point);
+        }
+        if player.ref_name_color_requested {
+            session.pending_name_color_refresh = true;
+        }
         // **A-21/T-85（SETMPAMODE）**：脚本动作只记录、宿主落库（同一 tick 的 P25 之前）。
         // oracle 是同一个 `Envirnoment.Flag`；本宿主按「命令处理完 → 落库 → 消费」等价。
         session
@@ -15907,6 +15943,10 @@ struct EntityDerived {
     /// [`use_items_loaded`]** 再采用，禁止直接写库——否则会把会话里已装备的物品写成
     /// `Index=0/Dura=0`（G-06 物资丢失形态）。接缝无条件拷 `e.use_items`，本不变量不在接缝里。
     use_items: [mir2_world_bevy::entity::UseItemSlot; mir2_world_bevy::entity::USE_ITEM_SLOTS],
+    /// `PlayObject.PkPoint`（`PlayObject.cs:239`）：生活态权威在实体 `pvp_state.pk_point`
+    /// （战斗结算 / GM / 脚本写穿同源）。存档 `MakeSaveRcd`（`WorldServer.cs:1283`）
+    /// `playerInfo.PKPoint = playObject.PkPoint`；登录载入在 `WorldServer.cs:1145`。
+    pk_point: i32,
 }
 
 /// **单一接缝**：实体 → 派生快照。全部派生字段一次取全（`x/y/dir/attack_mode/allow_group/allow_group_re_call/use_items`）。
@@ -15921,6 +15961,7 @@ fn entity_derived_snapshot(e: mir2_world_bevy::EntityRef<'_>) -> EntityDerived {
         allow_group_re_call: e.allow_group_re_call,
         allow_group: e.allow_group,
         use_items: *e.use_items,
+        pk_point: e.pk_point,
     }
 }
 
@@ -16391,6 +16432,11 @@ fn build_save_record_with_map_name(
     }
     rec.data.gold = sg.state.gold;
     rec.data.game_gold = sg.game_gold;
+    // `MakeSaveRcd`（`WorldServer.cs:1283`）：`playerInfo.PKPoint = playObject.PkPoint`。
+    // 实体是生活态权威（战斗/GM/脚本都写它）⇒ 存档取派生快照；登录载入见 `WorldServer.cs:1145`。
+    if let Some(d) = derived {
+        rec.data.pk_point = d.pk_point;
+    }
     // `WorldServer.cs:1293`：`playerInfo.GamePoint = playObject.GamePoint`（`$GAMEPOINT` 落库）。
     rec.data.game_point = sg.game_point;
     // `MakeSaveRcd`（`WorldServer.cs:1287`）：`playerInfo.CreditPoint = playObject.CreditPoint`
@@ -23589,6 +23635,11 @@ pub(crate) trait LoginScalarTarget {
     fn set_login_attack_mode(&mut self, mode: u8);
     fn set_login_allow_group_re_call(&mut self, allow: bool);
     fn set_login_allow_group(&mut self, allow: bool);
+    /// `WorldServer.cs:1145`：`playObject.PkPoint = humData.PKPoint;`。
+    ///
+    /// 缺省空实现：`EntityMut` 路径不暴露 `PvpState` 且**不是**登录构造点（生产登录走
+    /// `EntitySpawn`，见 `apply_login_record_scalars` 的调用点）；该路径登记为空实现。
+    fn set_login_pk_point(&mut self, _pk: i32) {}
 }
 
 impl LoginScalarTarget for mir2_world_bevy::EntitySpawn {
@@ -23603,6 +23654,9 @@ impl LoginScalarTarget for mir2_world_bevy::EntitySpawn {
     }
     fn set_login_allow_group(&mut self, allow: bool) {
         self.allow_group = allow;
+    }
+    fn set_login_pk_point(&mut self, pk: i32) {
+        self.pk_point = pk;
     }
 }
 
@@ -23635,6 +23689,9 @@ fn apply_login_record_scalars(
     // `WorldServer.cs:1146`：`playObject.AllowGroup = humData.AllowGroup > 0;`——载侧缺口
     // 修复（卡 `docs/issues/login-allowgroup-load-gap-20261129.md`，总监授权 2026-11-29）。
     ent.set_login_allow_group(data.is_some_and(|d| d.allow_group > 0));
+    // `WorldServer.cs:1145`：`playObject.PkPoint = humData.PKPoint;`（实体是生活态权威；
+    // 存档回写见 `build_save_record`，卡 `openmir2-script-host-setters`）。
+    ent.set_login_pk_point(data.map_or(0, |d| d.pk_point));
 }
 
 /// 帮 `ActorDisplay.dir` 随转向/走步更新（展示字段在 `bins/game-svr` 的展示表里，不进 `crates/world-bevy`）。
@@ -27676,6 +27733,41 @@ fn weapon_broken_body(
     game_svr::slave::deleted_amulet_body(actor_id, &item, catalog)
 }
 
+/// **卡 `openmir2-script-host-setters`**：脚本 `CHANGEPKPOINT` 的宿主落地。
+///
+/// oracle `ActionOfChangePkPoint`（`ExecutionProcessingSys.cs:2949-2980`）写
+/// `playObject.PkPoint`；跨 `PvpLevel` 档时 `RefNameColor()`（`BaseObject.cs:730-733`）。
+/// 本仓生活态权威 = 实体 `pvp_state.pk_point`（与战斗结算/GM 同一字段）⇒ 脚本快照的差量
+/// 在这里落实体；名色帧按 `SendRefMsg(RM_CHANGENAMECOLOR)` 口径发
+/// `SM_CHANGENAMECOLOR(656)`（**含发送者自己**，与 [`drain_pk_flag_downlink`] 同口径；
+/// 单帧单色是既有近似，登记 T-128）。
+fn apply_script_pk_writeback(
+    sg: &SessionGround,
+    session: &mut ShopSession,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+) {
+    if let Some(pk) = session.pending_pk_point.take() {
+        if let Some(p) = world.entities.pvp_state_mut(sg.actor_id) {
+            p.pk_point = pk;
+        }
+    }
+    if !session.pending_name_color_refresh {
+        return;
+    }
+    session.pending_name_color_refresh = false;
+    let Some(t) = world.entities.get(sg.actor_id) else {
+        return;
+    };
+    let color =
+        crate::castle::query_user_name_color(world, None, None, t, t.name_color, false, false)
+            .unwrap_or(t.name_color);
+    let mut buf = SpellFrameBuf::new();
+    push_name_color_self(&mut buf, world, online, sg.actor_id, color);
+    buf.flush(online, gates);
+}
+
 /// **P3 收尾残余**：`PlayObject.CheckPkStatus()`（`PlayObject.cs:4357-4364`）的宿主出帧。
 ///
 /// 世界侧 [`mir2_world_bevy::World::check_pk_status`] 按 `DecLightItemDrugTime` 周期（缺省 500ms）
@@ -31544,6 +31636,13 @@ struct ShopSession {
     /// `&mut World` ⇒ 先收进这里，由 [`apply_pending_space_moves`] 在脚本跑完后按**动作序**
     /// 应用（同一 handler 内，`@back` 两轮脚本共用一条队列）。
     pending_space_moves: Vec<game_svr::npc::PendingSpaceMove>,
+    /// 脚本 `CHANGEPKPOINT`（`ActionOfChangePkPoint`）的待落 pk 值（卡
+    /// `openmir2-script-host-setters`）。oracle 是同一个 `PlayObject.PkPoint`；本仓生活态
+    /// 权威在实体 `pvp_state.pk_point` ⇒ 脚本快照只记差，由 [`apply_script_pk_writeback`]
+    /// 在脚本返回后落实体（与 1d 的 PK 结算卡同一字段、不同写点）。
+    pending_pk_point: Option<i32>,
+    /// `RefNameColor()` 的待发帧位（跨 `PvpLevel` 档时引擎置位）⇒ `SM_CHANGENAMECOLOR(656)`。
+    pending_name_color_refresh: bool,
 }
 
 /// 一个在线角色的**地面交互会话态**（`CM_PICKUP`/`CM_DROPITEM` 用）。
@@ -38512,6 +38611,10 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 player.abil_exp = data
                                                     .and_then(|d| d.abil.as_ref())
                                                     .map_or(0, |a| a.exp);
+                                                // `WorldServer.cs:1145`：`playObject.PkPoint =
+                                                // humData.PKPoint`（实体由
+                                                // `apply_login_record_scalars` 同源种入）。
+                                                player.pk_point = data.map_or(0, |d| d.pk_point);
                                                 // **卡 `openmir2-script-user-account`**：
                                                 // `playerActor.UserAccount`（`CHECKACCOUNTLIST` 读源）。
                                                 player.user_account = head.account.clone();
@@ -38602,6 +38705,8 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     game_gold: player.game_gold,
                                                     game_point: player.game_point,
                                                     credit_point: player.credit_point,
+                                                    pk_point: player.pk_point,
+                                                    pk_refresh: player.ref_name_color_requested,
                                                     quest_flag: player
                                                         .quest_flag
                                                         .as_bytes()
@@ -38795,6 +38900,32 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     wb.kill_mon_exp_rate_time;
                                                 e.player_run.power_rate = wb.power_rate;
                                                 e.player_run.power_rate_time = wb.power_rate_time;
+                                            }
+                                            // `@Login` 脚本 `CHANGEPKPOINT` 的写穿（同一个
+                                            // `PlayObject.PkPoint`；实体是生活态权威）。
+                                            if let Some(p) = world.entities.pvp_state_mut(id) {
+                                                p.pk_point = wb.pk_point;
+                                            }
+                                            if wb.pk_refresh {
+                                                let color = world.entities.get(id).map(|t| {
+                                                    crate::castle::query_user_name_color(
+                                                        &*world,
+                                                        None,
+                                                        None,
+                                                        t,
+                                                        t.name_color,
+                                                        false,
+                                                        false,
+                                                    )
+                                                    .unwrap_or(t.name_color)
+                                                });
+                                                if let Some(color) = color {
+                                                    let mut buf = SpellFrameBuf::new();
+                                                    push_name_color_self(
+                                                        &mut buf, &*world, &online, id, color,
+                                                    );
+                                                    buf.flush(&online, &gates);
+                                                }
                                             }
                                         }
                                         world.rng = rng;
@@ -70365,6 +70496,48 @@ break
         assert_eq!(
             rec.data.attatck_mode, 6,
             "MakeSaveRcd :1296：存档写 playObject.AttatckMode（@AttackMode 不再登出即丢）"
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）· `PkPoint` 的登录装载与落库**
+    ///（`WorldServer.cs:1145` / `:1283`）：记录 → `Entity`（登录）与
+    /// `Entity` → 存档（`MakeSaveRcd`）两段都要在；生活态权威 = `pvp_state.pk_point`
+    ///（与 PK 结算卡 openmir2-1d 对齐）。
+    ///
+    /// 牙：删 `apply_login_record_scalars` 里的 `set_login_pk_point` 行 / 删
+    /// `build_save_record_with_map_name` 里的 `rec.data.pk_point = d.pk_point` ⇒ 红。
+    #[test]
+    fn pk_point_round_trips_through_login_and_save() {
+        // ① 登录：`GetHumData` → `playObject.PkPoint`（本仓 = 实体 `pk_point`）。
+        let mut ent = new_player_entity("hero".to_string(), 10, 10);
+        assert_eq!(ent.pk_point, 0, "`EntitySpawn::new` 缺省 0");
+        let data = record::CharacterData {
+            pk_point: 250,
+            ..record::CharacterData::default()
+        };
+        apply_login_record_scalars(&mut ent, Some(&data));
+        assert_eq!(ent.pk_point, 250, "WorldServer.cs:1145：登录即装入 PkPoint");
+        apply_login_record_scalars(&mut ent, None);
+        assert_eq!(ent.pk_point, 0, "无记录 ⇒ 0（不进 GetHumData）");
+
+        // ② 存档：`MakeSaveRcd` 写 `playObject.PkPoint`（本仓 = 实体权威值）。
+        let saved = SavedHuman {
+            account: "acct".into(),
+            record: stage6_record(),
+            enter_map: "0".into(),
+            derived: None,
+        };
+        let mut world = mir2_world_bevy::World::with_maps(vec![(100, 100)]);
+        world.open_session("pk");
+        let id = world
+            .enter_map("pk", new_player_entity("pk".to_string(), 11, 22), 0)
+            .expect("进世界");
+        world.entities.pvp_state_mut(id).unwrap().pk_point = 250;
+        let sg = test_session_ground(id);
+        let rec = build_save_record(&saved, "pk", &world, &sg, None);
+        assert_eq!(
+            rec.data.pk_point, 250,
+            "MakeSaveRcd :1283：存档写 playObject.PkPoint"
         );
     }
 
@@ -122316,6 +122489,58 @@ CREDITPOINT - 20
         assert_eq!(
             rec.data.credit_point, 10,
             "存档必须落 playerInfo.CreditPoint"
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`CHANGEPKPOINT` 的宿主写面（实体 + 656）。
+    ///
+    /// oracle `ActionOfChangePkPoint`（`ExecutionProcessingSys.cs:2949-2980`）写
+    /// `PlayObject.PkPoint`；跨 `PvpLevel`（`(byte)(PkPoint/100)`，`PlayObject.cs:4352-4355`）
+    /// 档时 `RefNameColor()` ⇒ `SendRefMsg(RM_CHANGENAMECOLOR)` ⇒ `SM_CHANGENAMECOLOR(656)`。
+    /// 生产链：固定 NPC `@main` → `NpcPlayer::{pk_point,set_pk_point,pvp_level,ref_name_color}`
+    /// → `run_merchant_goto` 种子/差量 → `apply_script_pk_writeback`（实体 `pvp_state.pk_point`
+    /// + 656）。
+    ///
+    /// 牙：把 `apply_script_pk_writeback` 的实体写回删掉 ⇒ pk 停在 100；
+    /// 把 `ref_name_color` 覆写删掉 ⇒ 无 656。
+    #[test]
+    fn script_change_pk_point_writes_entity_and_emits_656() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CHANGEPKPOINT - 100
+",
+                ),
+            ],
+            2,
+        );
+        let hero = f.sessions["hero"].actor_id;
+        f.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        let pk = f.world.entities.pvp_state(hero).unwrap().pk_point;
+        assert_eq!(
+            pk, 0,
+            "CHANGEPKPOINT - 100 必须写穿实体 pvp_state.pk_point（100 → 0）"
+        );
+        let frames = f.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "跨 PvpLevel 档（1 → 0）⇒ RefNameColor ⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
+            frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
         );
     }
 
