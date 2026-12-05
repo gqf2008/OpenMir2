@@ -121,7 +121,7 @@ YouprotectedByLawOfDefense = "[你受到正当规则保护。]"; (MessageSetting
 
 ### 1.6 `PvpDie` 副本（同构、不可达）
 
-- `src/M2Server/Player/PlayObject.Base.cs:1231-1268` `PvpDie` —— 同一个反向绑定：`playObject.IncPkPoint(...)` / `playObject.SysMsg(YouMurderedMsg)` / `SysMsg(YouKilledByMsg, LastHiter.ChrName)` / `playObject.AddBodyLuck(...)` / `playObject.MakeWeaponUnlock()`。
+- `src/M2Server/Player/PlayObject.Base.cs:1212-1337` `PvpDie` —— 同一个反向绑定：`playObject.IncPkPoint(...)` / `playObject.SysMsg(YouMurderedMsg)` / `SysMsg(YouKilledByMsg, LastHiter.ChrName)` / `playObject.AddBodyLuck(...)` / `playObject.MakeWeaponUnlock()`。
 - 可达性：`PvpDie` 唯一调用点是 `:1724`，门 `IsKillHumanWinLevel || IsKillHumanWinExp || 地图 PKWIN/PKLOST`；缺省 false、部署 `Server.conf` 无这两个键、`MapInfo.txt` 抽查无 PKWIN/PKLOST（U5）。
 - **裁定**：同样按意图读；**不为它加生产路径**（§4.2）。
 
@@ -357,4 +357,5 @@ private void DecPkPoint(int nPoint)
 python -I -B tools/hygiene/docs_anchor_gate.py --prose --base fd476919f --paths docs/issues/openmir2-pk-settlement-design.md
 ```
 
-- 结果：待首跑回填。
+- 结果：首跑 **RED**——`PvpDie` 锚沿用了工作令给的 `:1231-1268`，实际函数从 `:1212` 起（`PROSE_ANCHOR_SYMBOL_MISSING`）；订正为 `:1212-1337` 后复跑 **GREEN**：
+  `检查 35 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0`，rc=0。
