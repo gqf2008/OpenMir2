@@ -55,13 +55,13 @@ $pidDir = Split-Path -Parent (Resolve-Path -LiteralPath $PidFile).Path
 if ([string]::IsNullOrWhiteSpace($ExitLog)) { $ExitLog = Join-Path $pidDir 'exit-codes.jsonl' }
 if ([string]::IsNullOrWhiteSpace($LogDir))  { $LogDir  = $pidDir }
 
-$script:utf8 = New-Object System.Text.UTF8Encoding($false)
+$script:utf8 = [System.Text.UTF8Encoding]::new($false)
 
 function Write-JsonLine {
   param([string]$Path, [hashtable]$Obj)
   $line = (ConvertTo-Json -InputObject $Obj -Compress -Depth 6) + "`n"
   $bytes = $script:utf8.GetBytes($line)
-  $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+  $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
   try { $fs.Write($bytes, 0, $bytes.Length); $fs.Flush() } finally { $fs.Dispose() }
 }
 
