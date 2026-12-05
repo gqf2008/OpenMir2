@@ -345,3 +345,7 @@ M1/M2/M6 是**三颗牙各改不同代码、都收敛到同一条断言**（模�
 反向臂的 `assert!(!ev_big[0].1.level_up, …)`；③旧单臂（`max_train=0`）是退化形态，已实测不咬，不再单独承担判据证据。
 
 **未做（段 2 起）**：640 帧与 800/3000ms 延时（§3bis）、`TwinHitSkill`/case 9（段 3）、模式 7（段 4）。
+
+**段 3 / 4 由卡 `openmir2-attack-battle-state` 承接**（2026-12-05，作者 `openmir2-d9`）：`TwinHitSkill` / case 9 与模式 7 的充能态接线、
+消费落回会话、空挥消费、充能到期清会话，以及动作帧口径（3 / 7 / 9 恒 `SM_HIT`，白名单 B-120）——卡面
+`docs/issues/openmir2-attack-battle-state.md`。
