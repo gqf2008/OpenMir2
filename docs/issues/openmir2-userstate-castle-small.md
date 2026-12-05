@@ -56,9 +56,9 @@
 
 | 用例 | 调用的生产函数 | 期望值 oracle 锚 | 牙（改坏 ⇒ 红在哪） |
 | --- | --- | --- | --- |
-| `tests::query_user_state_uses_target_guild_and_item_xforms` | `handle_query_user_state_cmd` | `Operate.cs:82-86`（会名/封号）、`BaseObject.Abil.cs:99`（45 级 40..50 档）、`PlayObject.cs:4711`（战士龙戒） | 去 `change_item_by_job` ⇒ 龙戒段断言红（`red-A-no-byjob.out`）；禁 `change_item_with_level` ⇒ 衣段红（`red-B-no-withlevel.out`）；读 viewer 会话 ⇒ 会名红（`red-C-viewer-session.out`） |
+| `tests::query_user_state_uses_target_guild_and_item_xforms` | `handle_query_user_state_cmd` | `src/M2Server/Player/PlayObject.Operate.cs:82-86`（会名/封号）、`BaseObject.Abil.cs:99`（45 级 40..50 档）、`PlayObject.cs:4711`（战士龙戒） | 去 `change_item_by_job` ⇒ 龙戒段断言红（`red-A-no-byjob.out`）；禁 `change_item_with_level` ⇒ 衣段红（`red-B-no-withlevel.out`）；读 viewer 会话 ⇒ 会名红（`red-C-viewer-session.out`） |
 | `tests::query_user_state_frame_fields_and_non_player_guard`（既有） | 同上 | 字段序/非玩家门（原样） | 保持绿（与 #5 无回归） |
-| `zone_command_tests::shop_castle_member_discount_buy_path` | `handle_zone_command_with_tail_and_shared(CM_USERBUYITEM)` → `handle_shop_cmd_inner` | `Merchant.cs:767`（城主 8 折 = 80） | 宿主把 `castle_member` 写死 `false` ⇒ 城主臂 420→400 红（`red-D-member-false.out`）；`member_price_applies` 取反 ⇒ 城主臂红 |
+| `zone_command_tests::shop_castle_member_discount_buy_path` | `handle_zone_command_with_tail_and_shared(CM_USERBUYITEM)` → `handle_shop_cmd_inner` | `src/GameSrv/Npc/Merchant.cs:767`（城主 8 折 = 80） | 宿主把 `castle_member` 写死 `false` ⇒ 城主臂 420→400 红（`red-D-member-false.out`）；`member_price_applies` 取反 ⇒ 城主臂红 |
 
 用例 1 显式建**两个不同会话**（viewer `hero` 有 `hero会`/10 级/法师；被查询者 `tgt` 有 `沙巴克`/45 级/战士、
 Dress 槽 wing 衣 + 槽 7 龙戒），读错会话必红。
