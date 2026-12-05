@@ -169,6 +169,19 @@ pub fn hear_text(chr_name: &[u8], say: &[u8]) -> Vec<u8> {
     v
 }
 
+/// `PlayObject.Base.cs:230-242` 的 `IsBlockWhisper`：目标的拒绝名单里是否有 `s_name` 命中——
+/// 逐项 `string.Compare(名单项, s_name, OrdinalIgnoreCase) == 0`。
+///
+/// 名单项 = `@拒绝 名字` 里**原样键入**的名字（`PrvMsgCommand.cs:38` 只加不删）⇒ 比较必须
+/// 折大小写，否则 `@拒绝 AAA` 挡不住 `aaa` 发来的私聊（oracle 里能挡住）。
+#[must_use]
+pub fn is_block_whisper(lock_list: &[String], s_name: &str) -> bool {
+    let upper = mir2_shared::hutil32::to_upper(s_name);
+    lock_list
+        .iter()
+        .any(|entry| mir2_shared::hutil32::to_upper(entry) == upper)
+}
+
 /// `SendRefMsg` 的收件人集合（`BaseObject.Message.cs:395-440`）：
 /// 以说话者为中心 ±`range` 格的方格内、`Race==Play && !Ghost` 的 actor，**含说话者自己**。
 /// `ObMode || FixedHideMode` ⇒ 只发自己（`Message.cs:390-394`）。
@@ -620,6 +633,20 @@ mod tests {
         );
         assert_eq!(parse_whisper("hello"), None);
         assert_eq!(parse_whisper(""), None);
+    }
+
+    /// `IsBlockWhisper`（`PlayObject.Base.cs:230-242`）：`OrdinalIgnoreCase`（`@拒绝` 名单项是
+    /// 原样键入的名字，大小写必须折叠）。
+    ///
+    /// 红检：把 [`is_block_whisper`] 改成逐字节 `==` ⇒ 本用例红。
+    #[test]
+    fn is_block_whisper_is_ordinal_ignore_case() {
+        let list = vec!["ZhaoSan".to_string(), "李四".to_string()];
+        assert!(is_block_whisper(&list, "zhaosan"));
+        assert!(is_block_whisper(&list, "ZHaoSAN"));
+        assert!(is_block_whisper(&list, "李四"), "非 ASCII 相同串必中");
+        assert!(!is_block_whisper(&list, "wangwu"));
+        assert!(!is_block_whisper(&[], "zhaosan"), "空名单不挡");
     }
 
     #[test]

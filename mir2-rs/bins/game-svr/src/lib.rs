@@ -2240,7 +2240,16 @@ fn handle_zone_command_on(
                 return ZoneCmdOutcome::Dispatched;
             }
             if let Some(speaker) = online.find_by_chr(chr_name) {
-                handle_plain_or_whisper(&*online, &*world, gates, env.colors, speaker, line);
+                handle_plain_or_whisper(
+                    &*online,
+                    &*world,
+                    gates,
+                    &*ground_sessions,
+                    &env.enter_cfg.string_conf,
+                    env.colors,
+                    speaker,
+                    line,
+                );
             }
         }
         return ZoneCmdOutcome::Dispatched;
@@ -5572,6 +5581,9 @@ fn handle_plain_or_whisper(
     online: &OnlineRegistry,
     world: &mir2_world_bevy::World,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    // **chat-parity（S1 #2/#3）**：私聊拒收名单与失败提示的读源（区 0 = 本区会话；区 k = 本区）。
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    strings: &strings::StringConf,
     colors: &MsgColors,
     speaker: &OnlineEntry,
     line: &str,
@@ -5579,7 +5591,9 @@ fn handle_plain_or_whisper(
     // **orphan 编码器接线首批**：`/` 私聊（oracle `PlayObject.Chat.cs:157-166` 的 `case '/'`）
     // ⇒ `SM_WHISPER(103)`（见 [`handle_whisper`]）。首字符 `/` 时 `is_plain_say` 亦为 false。
     if let Some((who, text)) = chat::parse_whisper(line) {
-        handle_whisper(online, world, gates, speaker, *colors, &who, &text);
+        handle_whisper(
+            online, world, gates, sessions, strings, speaker, *colors, &who, &text,
+        );
         return;
     }
     if !chat::is_plain_say(line) {
@@ -5664,6 +5678,8 @@ fn handle_say_with_saves(
         host.online,
         host.world,
         host.gates,
+        &*sessions,
+        host.strings,
         host.colors,
         speaker,
         line,
@@ -6949,47 +6965,99 @@ fn send_self_sysmsg_color(
     }
 }
 
-/// **orphan 编码器接线首批**：`/目标名 正文` 私聊 ⇒ `SM_WHISPER(103)`
+/// **orphan 编码器接线首批 + chat-parity（S1 #2/#3）**：`/目标名 正文` 私聊 ⇒ `SM_WHISPER(103)`
 /// （oracle `PlayObject.Whisper`，`src/M2Server/Player/PlayObject.Chat.cs:15-78`）。
 ///
-/// oracle 逐条（非 GM 支 `:57`，本宿主无 `Permission` ⇒ 恒走此支）：
-/// - 目标 = `WorldEngine.GetPlayObject(whostr)`（按 `ChrName`）；找不到 ⇒ `SysMsg(...UserNotOnLine)`
-///   （本宿主无跨服 MQTT，登记不猜）；
-/// - 目标 `!BoReadyRun` ⇒ `SysMsg(...CanotSendmsg)`；本宿主以「在线且已进世界」近似；
-/// - `HearWhisper`/`IsBlockWhisper`/`OffLineLeaveWord`/`WhisperHuman` 面未建模 ⇒ 登记（见模块头）；
+/// oracle 逐条（非 GM 支 `:55-66`；`Permission` 生产恒 0 ⇒ 恒走此支）：
+/// - 目标 = `WorldEngine.GetPlayObject(whostr)`（`WorldServer.cs:937-956`：**`OrdinalIgnoreCase`** +
+///   跳过 `Ghost`）⇒ 找不到（且非跨服：`FindOtherServerUser` 单服无对端）⇒
+///   `SysMsg(whostr + UserNotOnLine, Red, Hint)`（`:74-77`）；
+/// - 目标 `!BoReadyRun` ⇒ `SysMsg(whostr + CanotSendmsg, Red, Hint)`（`:21-25`）；本宿主以
+///   「在线且已进世界」为等价物（oracle 置真点 `WorldServer.cs:656-660`）；
+/// - `!PlayObject.HearWhisper || PlayObject.IsBlockWhisper(ChrName)` ⇒
+///   `SysMsg(whostr + UserDenyWhisperMsg, Red, Hint)`（`:26-30`；名单比较 `OrdinalIgnoreCase`）；
 /// - 发帧：`PlayObject.SendMsg(PlayObject, RM_WHISPER, 0, fcolor, bcolor, 0, ChrName + "=> " + saystr)`
 ///   ⇒ 6 参 `SendMsg(IActor baseObject=…, …)`（`BaseObject.Message.cs:98-158`）把 `ActorId` 置为
 ///   **收件人自己**的 `ActorId`；`PlayObject.Message.cs:1709` 转
 ///   `MakeMessage(SM_WHISPER, ActorId, MakeWord(fcolor,bcolor), 0, 1)` + 尾 `EncodeString(Msg)`
 ///   ⇒ **只发收件人**（`SelfOnly`），`Recog` = 收件人 ActorId、`Param` = 颜色词、`Series = 1`、尾 = GBK 文本。
 ///
-/// 红检：把 [`chat::parse_whisper`] 的名字/正文切反，或把收件人改成说话者（`Recog` 用 sender）
-/// ⇒ 进程级私聊判据必红。
+/// **登记（不建模）**：`OffLineFlag` 自动回复（`:31-42`；读侧按 T-100 未接线）、GM 权限支
+/// （`:43-54` 的 `btGMWhisperMsg*` 颜色 + 两路 `WhisperHuman` 帧；`Permission` 恒 0）、
+/// password-locked-admin 的 `GetPlayObject` 排除（`AdminMode` 恒 false）。
+///
+/// 红检：把 [`chat::parse_whisper`] 的名字/正文切反，或把收件人改成说话者（`Recog` 用 sender）；
+/// 把两处失败门的**顺序**对调（ready 门在 deny 门之后）⇒ `whisper_ready_gate_precedes_deny_gate` 红。
+#[allow(clippy::too_many_arguments)]
 fn handle_whisper(
     online: &OnlineRegistry,
     world: &mir2_world_bevy::World,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    // **chat-parity（S1 #2）**：目标会话的 `HearWhisper`/`LockWhisperList`（`GmSession`）读源。
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    // **chat-parity（S1 #3）**：三处失败提示的 `String.conf` 模板读源。
+    strings: &strings::StringConf,
     speaker: &OnlineEntry,
     colors: MsgColors,
     who: &str,
     text: &str,
 ) {
-    // `GetPlayObject(whostr)`：按 `ChrName` 找在线目标（同名唯一）。
-    let Some(target) = online.find_by_chr(who) else {
+    // `GetPlayObject(whostr)`（`WorldServer.cs:937-956`）：`OrdinalIgnoreCase` + 跳过 `Ghost`
+    // （oracle 对 password-locked && ObMode && AdminMode 的排除不建模：`AdminMode` 恒 false，登记）。
+    let Some(target) = guild_cmd::find_play_object(online, world, who) else {
+        // `:74-77`：GetPlayObject 为空且非跨服 ⇒ 红字 `whostr + UserNotOnLine`。
+        send_self_sysmsg(
+            gates,
+            &colors,
+            speaker,
+            &format!("{who}{}", strings.user_not_on_line()),
+        );
         glog!(
-            "DBG",
-            "私聊：目标 {who} 不在线 ⇒ 丢弃（oracle `SysMsg(...UserNotOnLine)` 未建模，登记）"
+            "INF",
+            "私聊：目标 {who} 不在线 ⇒ 红字提示 ChrName={}",
+            speaker.chr_name
         );
         return;
     };
-    // 近似 `BoReadyRun`：目标必须已在世界（`WorldStage::InWorld`）。
+    // `:21-25`：目标 `!BoReadyRun` ⇒ 红字 `whostr + CanotSendmsg`。本仓等价物 = 已进世界。
     let ready = world
         .session(&target.chr_name)
         .is_some_and(|s| s.stage == mir2_world_bevy::WorldStage::InWorld);
     if !ready {
+        send_self_sysmsg(
+            gates,
+            &colors,
+            speaker,
+            &format!("{who}{}", strings.canot_sendmsg()),
+        );
         glog!(
-            "DBG",
-            "私聊：目标 {who} 未进世界 ⇒ 丢弃（oracle `SysMsg(...CanotSendmsg)` 未建模，登记）"
+            "INF",
+            "私聊：目标 {} 未进世界 ⇒ 红字提示 ChrName={}",
+            target.chr_name,
+            speaker.chr_name
+        );
+        return;
+    }
+    // `:26-30`：`!HearWhisper || IsBlockWhisper(ChrName)` ⇒ 红字 `whostr + UserDenyWhisperMsg`。
+    // 会话缺（不变量外的退化）⇒ 取 `GmSession` 缺省（`hear=true`/空名单），与「字段恒存在」等价。
+    let (hear_whisper, blocked) = sessions.get(&target.chr_name).map_or((true, false), |sg| {
+        (
+            sg.gm.hear_whisper,
+            chat::is_block_whisper(&sg.gm.lock_whisper_list, &speaker.chr_name),
+        )
+    });
+    if !hear_whisper || blocked {
+        send_self_sysmsg(
+            gates,
+            &colors,
+            speaker,
+            &format!("{who}{}", strings.user_deny_whisper_msg()),
+        );
+        glog!(
+            "INF",
+            "私聊：目标 {} 拒收（hear={hear_whisper} blocked={blocked}）⇒ 红字提示 ChrName={}",
+            target.chr_name,
+            speaker.chr_name
         );
         return;
     }
@@ -73316,6 +73384,254 @@ SendRefMsgRange=15
             }
             other => panic!("目标应收到 SendFrame，实收 {other:?}"),
         }
+    }
+
+    // ==================== chat-parity（S1 #2/#3）· 私聊拒收与失败提示 ====================
+
+    /// 部署形态的 `String.conf` 五键（值经 `ConfigFile.Load` Trim ⇒ **无前导空格**；
+    /// 与 `strings::tests::parses_whisper_and_antiflood_keys_with_oracle_defaults` 的缺键默认相对）。
+    fn deployed_chat_strings() -> crate::strings::StringConf {
+        let mut b = b"[String]".to_vec();
+        for (k, v) in [
+            ("CanotSendmsg", "无法发送信息."),
+            ("UserDenyWhisperMsg", "拒绝私聊!!!"),
+            ("UserNotOnLine", "没有在线!!!"),
+            (
+                "YouCanotDisableSayMsg",
+                "[由于你重复发相同的内容，%d分钟内你将被禁止发言...]",
+            ),
+            ("YouIsDisableSendMsg", "禁止聊天!!!"),
+        ] {
+            b.extend_from_slice(b"\n");
+            b.extend_from_slice(k.as_bytes());
+            b.push(b'=');
+            b.extend_from_slice(&crate::downlink::gbk(v));
+        }
+        b.push(b'\n');
+        crate::strings::parse(&b)
+    }
+
+    /// `SM_SYSMESSAGE(100)` 的 `(Recog, Param, 正文)`（GBK 解码；`Ident`/`Series` 一并断言）。
+    fn sysmsg_parts(body: &[u8]) -> (i32, u16, String) {
+        assert_eq!(
+            u16::from_le_bytes([body[4], body[5]]),
+            mir2_protocol::messages::SM_SYSMESSAGE,
+            "Ident = SM_SYSMESSAGE(100)"
+        );
+        assert_eq!(u16::from_le_bytes([body[10], body[11]]), 1, "Series=1");
+        let recog = i32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        let param = u16::from_le_bytes([body[6], body[7]]);
+        let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+        (recog, param, text)
+    }
+
+    enum TargetSetup {
+        /// 目标已进世界（`WorldStage::InWorld` ⇒ `BoReadyRun` 等价物为真）。
+        Ready,
+        /// 目标已开会话但未进世界（≠ `InWorld`）。
+        Unready,
+        /// 目标根本不在线。
+        Absent,
+    }
+
+    /// chat-parity 私聊面夹具：说话者 `aaa`（gate 0/socket 901）+ 目标 `bbb`（gate 1/socket 902）。
+    /// `say` 走**生产入口** [`handle_say`]，返回（说话者收帧, 目标收帧）。
+    struct WhisperRig {
+        world: mir2_world_bevy::World,
+        online: OnlineRegistry,
+        sessions: std::collections::HashMap<String, SessionGround>,
+        gates: std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        rx0: mpsc::UnboundedReceiver<SimToGate>,
+        rx1: mpsc::UnboundedReceiver<SimToGate>,
+        strings: crate::strings::StringConf,
+        a: i32,
+        b: i32,
+    }
+
+    impl WhisperRig {
+        fn new(setup: TargetSetup) -> Self {
+            let (tx0, rx0) = mpsc::unbounded_channel::<SimToGate>();
+            let (tx1, rx1) = mpsc::unbounded_channel::<SimToGate>();
+            let mut gates = std::collections::HashMap::new();
+            gates.insert(0, tx0);
+            gates.insert(1, tx1);
+            let mut world = mir2_world_bevy::World::new(64, 64);
+            world.open_session("aaa");
+            let a = world
+                .enter_map(
+                    "aaa",
+                    mir2_world_bevy::EntitySpawn::new(0, "aaa".to_string(), 10, 10),
+                    0,
+                )
+                .expect("说话者进图");
+            let mut online: OnlineRegistry = OnlineRegistry::new();
+            online_set(&mut online, entry("a", "aaa", 1, 0, 901, a));
+            let mut sessions: std::collections::HashMap<String, SessionGround> =
+                std::collections::HashMap::new();
+            sessions.insert("aaa".to_string(), test_session_ground(a));
+            let b = match setup {
+                TargetSetup::Ready => {
+                    world.open_session("bbb");
+                    let b = world
+                        .enter_map(
+                            "bbb",
+                            mir2_world_bevy::EntitySpawn::new(0, "bbb".to_string(), 30, 30),
+                            0,
+                        )
+                        .expect("目标进图");
+                    online_set(&mut online, entry("b", "bbb", 2, 1, 902, b));
+                    sessions.insert("bbb".to_string(), test_session_ground(b));
+                    b
+                }
+                TargetSetup::Unready => {
+                    // 会话在、实体在（非 Ghost ⇒ `GetPlayObject` 找得到），但未进世界。
+                    world.open_session("bbb");
+                    let b = world.add_entity(mir2_world_bevy::EntitySpawn::new(
+                        0,
+                        "bbb".to_string(),
+                        30,
+                        30,
+                    ));
+                    online_set(&mut online, entry("b", "bbb", 2, 1, 902, b));
+                    sessions.insert("bbb".to_string(), test_session_ground(b));
+                    b
+                }
+                TargetSetup::Absent => -1,
+            };
+            Self {
+                world,
+                online,
+                sessions,
+                gates,
+                rx0,
+                rx1,
+                strings: deployed_chat_strings(),
+                a,
+                b,
+            }
+        }
+
+        /// 走生产入口 [`handle_say`]：`(说话者 socket 901 收帧, 目标 socket 902 收帧)`。
+        fn say(&mut self, line: &str) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+            let colors = w_colors();
+            let ctx = TestChatCtx {
+                strings: self.strings.clone(),
+                ..TestChatCtx::new()
+            };
+            let host = ctx.host(&self.online, &self.world, &self.gates, &colors);
+            handle_say(&host, &mut self.sessions, "aaa", 901, Some(line));
+            (w_collect(&mut self.rx0), w_collect(&mut self.rx1))
+        }
+    }
+
+    /// **S1 #2**：目标 `HearWhisper == false`（`@拒绝私聊` 翻过）⇒ 说话者收红字
+    /// `whostr + UserDenyWhisperMsg`，目标收不到 103（`PlayObject.Chat.cs:26-30`）。
+    ///
+    /// 牙：删掉 `!hear_whisper` 那一支 ⇒ 本用例红（103 会送达、红字消失）。
+    #[test]
+    fn whisper_denied_by_hear_whisper_gets_red_hint() {
+        let mut rig = WhisperRig::new(TargetSetup::Ready);
+        rig.sessions
+            .get_mut("bbb")
+            .expect("目标会话")
+            .gm
+            .hear_whisper = false;
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty(), "拒收支不得投递 SM_WHISPER");
+        assert_eq!(mine.len(), 1, "说话者恰收一条红字；实得 {}", mine.len());
+        let (recog, param, text) = sysmsg_parts(&mine[0]);
+        assert_eq!(recog, rig.a, "Recog = 说话者自己的 ActorId");
+        assert_eq!(
+            param, 0x38FF,
+            "Red = MakeWord(255,56)（部署 [Setup] RedMsgFColor/BColor）"
+        );
+        assert_eq!(
+            text, "bbb拒绝私聊!!!",
+            "`:28` whostr + UserDenyWhisperMsg（部署值经 Trim，无前导空格）"
+        );
+    }
+
+    /// **S1 #2**：拒绝名单命中 ⇒ 同样红字；比较 `OrdinalIgnoreCase`
+    /// （`PlayObject.Base.cs:230-242`；`@拒绝 AAA` 挡 `aaa` 发来的私聊）。
+    ///
+    /// 牙：把 [`chat::is_block_whisper`] 改成大小写敏感 ⇒ 本用例红。
+    #[test]
+    fn whisper_denied_by_block_list_is_case_insensitive() {
+        let mut rig = WhisperRig::new(TargetSetup::Ready);
+        rig.sessions
+            .get_mut("bbb")
+            .expect("目标会话")
+            .gm
+            .lock_whisper_list = vec!["AAA".to_string()];
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty(), "名单命中不投递");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb拒绝私聊!!!");
+    }
+
+    /// **S1 #3**：目标在线但未进世界（`!BoReadyRun`）⇒ 红字 `whostr + CanotSendmsg`
+    /// （`PlayObject.Chat.cs:21-25`）。
+    ///
+    /// 牙：删掉 `!ready` 那一支 ⇒ 本用例红。
+    #[test]
+    fn whisper_unready_target_gets_cannot_send_hint() {
+        let mut rig = WhisperRig::new(TargetSetup::Unready);
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty(), "未就绪不得投递");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb无法发送信息.");
+    }
+
+    /// **S1 #3**：目标不在线 ⇒ 红字 `whostr + UserNotOnLine`（`PlayObject.Chat.cs:74-77`）。
+    ///
+    /// 牙：把 `find_play_object` 的空支改回只打日志 ⇒ 本用例红。
+    #[test]
+    fn whisper_offline_target_gets_not_online_hint() {
+        let mut rig = WhisperRig::new(TargetSetup::Absent);
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty());
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb没有在线!!!");
+    }
+
+    /// **S1 #2/#3 判定序**：`BoReadyRun` 门在 `HearWhisper/IsBlockWhisper` 门**之前**
+    /// （`PlayObject.Chat.cs:21` vs `:26`）——目标同时「未就绪 + 拒收」⇒ 出 `CanotSendmsg`。
+    ///
+    /// 牙：对调两支 ⇒ 本用例红（会出 `拒绝私聊!!!` 或投递）。
+    #[test]
+    fn whisper_ready_gate_precedes_deny_gate() {
+        let mut rig = WhisperRig::new(TargetSetup::Unready);
+        rig.sessions
+            .get_mut("bbb")
+            .expect("目标会话")
+            .gm
+            .hear_whisper = false;
+        let (mine, _) = rig.say("/bbb 你好");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb无法发送信息.");
+    }
+
+    /// **S1 #2 查找口径**：`GetPlayObject` 是 `OrdinalIgnoreCase`（`WorldServer.cs:937-942`）——
+    /// `/BBB` 要能找到 `bbb` 并投递。
+    ///
+    /// 牙：把目标查找改回 `find_by_chr`（精确匹配）⇒ 本用例红（会变红字、无 103）。
+    #[test]
+    fn whisper_target_lookup_is_case_insensitive() {
+        let mut rig = WhisperRig::new(TargetSetup::Ready);
+        let (mine, theirs) = rig.say("/BBB 你好");
+        assert!(mine.is_empty(), "找到目标 ⇒ 无声者侧红字");
+        assert_eq!(theirs.len(), 1, "目标必须收到 SM_WHISPER");
+        let body = &theirs[0];
+        assert_eq!(
+            u16::from_le_bytes([body[4], body[5]]),
+            mir2_protocol::messages::SM_WHISPER,
+            "Ident = SM_WHISPER(103)"
+        );
+        assert_eq!(
+            i32::from_le_bytes([body[0], body[1], body[2], body[3]]),
+            rig.b,
+            "Recog = 收件人 ActorId"
+        );
     }
 
     /// **`openmir2-channel-chat` 判据①**：`!!正文` ⇒ `SendGroupText(ChrName + ": " + sText)`
