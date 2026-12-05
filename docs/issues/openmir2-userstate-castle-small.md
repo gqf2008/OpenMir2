@@ -118,8 +118,17 @@ CARGO_TARGET_DIR=E:/UserTemp/s3-userstate-target cargo test -p game-svr --lib -j
 CARGO_TARGET_DIR=E:/UserTemp/s3-userstate-target cargo test -p game-svr --lib -j 4 make_drug
 ```
 
-文档门（在本分支 head 上）：散文锚门 `python -I -B tools/hygiene/docs_anchor_gate.py --prose --base walgit/master`
-+ 预约门 + 白名单锚门（结果见交付报告）。
+**rebase 到 `walgit/master 90f62ca00` 后的回放**（代码树 = 交付 head 的树；输出 `green-rebased-*.out`）：
+
+| 过滤 | 结果 |
+| --- | --- |
+| `query_user_state` | 2 passed / 0 failed |
+| `shop_castle_member` | 1 passed / 0 failed |
+| `a34_slice2` | 7 passed / 0 failed |
+| `make_drug` | 6 passed / 0 failed |
+
+文档 / 格式门（在交付 head 上）：`cargo fmt --check` rc=0；散文锚门 GREEN（检查 8 / 悬空 0 / 越界 0 /
+符号缺失 0 / 高churn 0）；预约门 GREEN（299 行）；白名单锚门 ALL PASS（671 条）。
 
 ## 9. 残留物清单
 
