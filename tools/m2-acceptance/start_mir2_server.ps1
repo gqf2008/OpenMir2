@@ -86,8 +86,40 @@
           端口剖面非法 / pid 文件无法确认 / pid 路径不可用 / ServerExe 缺失）。
           **任何 RED/未确认都不返回 0**。
 
+  名字模板占位符语义（卡 openmir2-launcher-name-format）：
+      -NameTemplateFormat dotnet|delphi    缺省 dotnet（= 参考服务端 C# oracle 口径）
+      现网 String.conf 的名字模板与喊话提示模板是 Delphi 的 %s / %d 写法；引擎默认按 C# 的
+      string.Format 语义（只认花括号）处理 ⇒ 玩家头顶名字显示成字面量 %s、喊话提示显示成字面量 %d。
+      取 delphi 即原版服务端语义（显示真名 / 真数）。
+      · 本参数是**权威值**：不看调用方环境变量（与 -Seed 的「环境变量回退」不同——部署默认必须由
+        参数显式决定，否则对拍轴会被机器级环境变量悄悄带偏）。
+      · 只在起 game-svr 时向子进程注入 MIR2_NAME_TEMPLATE_FORMAT=<参数值>；Start-Process 返回后
+        立即恢复本脚本自身的环境（子进程已拿到自己那一份）。
+      · 非法取值（大小写不同 / 带空白 / 其它值 / 空串）⇒ RED + 退出 2，不猜。
+      · game-svr 端口就绪后，从 <LogDir>\game-svr.out.log 读回生效值——
+        「头顶名字模板占位符语义：<mode>（MIR2_NAME_TEMPLATE_FORMAT=<值>）…」一行：
+        读不到（例如二进制不含该功能）、或与参数不符 ⇒ RED + 回滚已起角色 + 退出 1。
+        本次 -Roles 不含 game-svr ⇒ 打印 NAME_TEMPLATE_EFFECTIVE SKIPPED。
+        数据来源：那一行是 game-svr **进程自己**在启动时写的 stdout（加载 String.conf 之后的一行 INF，
+        早于监听端口），由本脚本的 Start-ChildProcess 重定向落盘；本脚本用 Test-NameTemplateLine
+        自己解析。发布套件的 verify_deploy.ps1 另有一份相同的正则、独立地重新读同一个文件——
+        两处不互相调用、不共用解析结果。
+      · 读回是无条件的：缺省（dotnet）与 delphi 都要求读到那一行。早于「头顶名字卡」的服务端二进制
+        （master 上早于 03283f033、现网线上早于 778cb7238 的构建）不会打印这一行 ⇒ 用本启动器起不了
+        它们（RED + 回滚 + 退出 1）。回滚到旧 exe 必须连同旧启动器 / 旧发布包一起回滚。
+      · 输出：NAME_TEMPLATE_FORMAT <参数值> / NAME_TEMPLATE_EFFECTIVE <生效值>。
+        部署默认（delphi）由发布套件的启动包装承担，不在本脚本的缺省里。
+
+  -ServerExe 与 -RequireRelease 互斥：显式 -ServerExe 的构建类型记为 Explicit，而 -RequireRelease
+  只放行 Release ⇒ 两者同给必 RED + 退出 2。要「指定二进制并确认是 release」：不传 -ServerExe，
+  让本脚本按所在仓库的 mir2-rs\target\release 解析；或传 -ServerExe 后自行核对 SERVER_EXE_SHA256。
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/m2-acceptance/start_mir2_server.ps1 -WhatIf
+
+.EXAMPLE
+  # 原版语义（真名）：显式传 delphi；启动器会从 game-svr 日志读回生效值，对不上即红。
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/m2-acceptance/start_mir2_server.ps1 -NameTemplateFormat delphi
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/m2-acceptance/start_mir2_server.ps1 -Seed 42
@@ -117,7 +149,9 @@ param(
   [hashtable]$Ports = $null,
   [switch]$WhatIf,
   [switch]$RequireRelease,
-  [switch]$ResetStalePid
+  [switch]$ResetStalePid,
+  # 名字模板占位符语义：dotnet（缺省，参考服务端口径）| delphi（原版语义）。只认字面值，非法即退出 2。
+  [string]$NameTemplateFormat = 'dotnet'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -212,6 +246,15 @@ if ($null -ne $Ports) {
   $portsSource = 'commandline:-Ports'
 }
 
+# ---- 名字模板占位符语义（卡 openmir2-launcher-name-format）：只认字面 dotnet / delphi。----
+# 引擎的开关规则是「环境变量恰等于 delphi 才启用」（大小写敏感、不 trim）；这里同口径，非法值不猜。
+$NameTemplateFormatKey = 'MIR2_NAME_TEMPLATE_FORMAT'
+if (($NameTemplateFormat -cne 'dotnet') -and ($NameTemplateFormat -cne 'delphi')) {
+  $shown = if ($null -eq $NameTemplateFormat) { '<null>' } else { ("'" + $NameTemplateFormat + "'") }
+  Write-Output ("RED: -NameTemplateFormat 非法：{0}（只允许 dotnet | delphi；大小写敏感、不 trim、不接受空串——不猜）" -f $shown)
+  exit 2
+}
+
 if ([string]::IsNullOrWhiteSpace($LogDir)) {
   $LogDir = Join-Path $Root 'logs\mir2-server'
 }
@@ -270,6 +313,50 @@ function Wait-RolePorts {
     Start-Sleep -Milliseconds 500
   }
   return (@($Ports | Where-Object { -not (Test-Port $_) }).Count -eq 0)
+}
+
+function Read-SharedText {
+  # 读「正被别的进程写」的日志文件（game-svr 存活期间，它的 stdout 句柄由 Start-Process
+  # -RedirectStandardOutput 留给它）。此时 ReadAllText（FileShare.Read）必抛共享冲突（总监 2026-12-05
+  # 对现网日志实测）⇒ 必须显式用 FileShare.ReadWrite 打开。.NET 写法，不依赖 cmdlet / 模块。
+  # IO 异常原样抛给调用方（由调用方决定重试还是下结论）。
+  param([string]$Path)
+  $share = ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+  $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+  try {
+    $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+    try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+  } finally {
+    $fs.Dispose()
+  }
+}
+
+function Get-NameTemplateEffective {
+  # 从 game-svr 启动日志读回「模板占位符语义」的生效值（卡 openmir2-launcher-name-format），判定口径见
+  # Test-NameTemplateLine。文件缺失 / 读不到那一行 ⇒ $null；IO 异常（被占用等）原样抛给调用方（由调用方重试）。
+  param([string]$Path, [string]$Expected)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  $text = Read-SharedText -Path $Path
+  return (Test-NameTemplateLine -Text $text -Expected $Expected)
+}
+
+function Test-NameTemplateLine {
+  # 判定「读回的生效值」与期望是否一致（启动器读回与发布套件的部署自检共用同一口径）：
+  # 行形如：  01:33:59.178 [INF] 头顶名字模板占位符语义：delphi（MIR2_NAME_TEMPLATE_FORMAT=delphi）；覆盖：…
+  # 只用 ASCII 模式匹配，不依赖脚本 / 控制台编码：模式 = 一个字母串 + 紧随的若干非 ASCII 字符 +
+  #            字面 MIR2_NAME_TEMPLATE_FORMAT= + 回显值（到第一个非 [A-Za-z0-9_-] 为止）。
+  # 模式词（冒号后）与回显值（等号后）都必须逐字符等于 $Expected 才算 ok。
+  param([string]$Text, [string]$Expected)
+  $rx = New-Object System.Text.RegularExpressions.Regex('([A-Za-z]+)[^\x00-\x7F]+MIR2_NAME_TEMPLATE_FORMAT=([A-Za-z0-9_-]*)')
+  $m = $rx.Match([string]$Text)
+  if (-not $m.Success) { return $null }
+  $mode = $m.Groups[1].Value
+  $shown = $m.Groups[2].Value
+  return [pscustomobject]@{
+    mode  = $mode
+    shown = $shown
+    ok    = (($mode -ceq $Expected) -and ($shown -ceq $Expected))
+  }
 }
 
 function Stop-Gracefully {
@@ -577,6 +664,8 @@ if ($dbNameText) {
 } else {
   Write-Output 'DB_NAME: 未指定（不注入 MIR2_DB_NAME；库名由各配置文件决定）'
 }
+Write-Output ("NAME_TEMPLATE_FORMAT {0}" -f $NameTemplateFormat)
+Write-Output ("NAME_TEMPLATE_FORMAT_NOTE 将向 game-svr 注入 {0}={1}（显式参数是唯一入口，不看调用方环境变量；缺省 dotnet = 参考服务端口径；Start-Process 返回后即恢复本脚本自身的环境）" -f $NameTemplateFormatKey, $NameTemplateFormat)
 
 # ---- -WhatIf：只打印计划，不启动任何进程。----
 if ($WhatIf) {
@@ -591,6 +680,11 @@ if ($WhatIf) {
     $order++
   }
   Write-Output 'MYSQL_EXTERNAL: 3306（外部依赖，不由本脚本启动/停止）'
+  if (@($plan | Where-Object { $_.role -eq 'game-svr' }).Count -gt 0) {
+    Write-Output ("WHATIF_NAME_TEMPLATE_FORMAT game-svr 将注入 {0}={1}" -f $NameTemplateFormatKey, $NameTemplateFormat)
+  } else {
+    Write-Output 'WHATIF_NAME_TEMPLATE_FORMAT SKIPPED（-Roles 不含 game-svr，不注入也不读回）'
+  }
   Write-Output ('WHATIF: {0} 个角色；启动顺序 {1}；停止顺序 {2}' -f $plan.Count,
     (($plan | ForEach-Object { $_.role }) -join ' -> '),
     ((@($plan | Sort-Object { [int]$_.stop_order } -Descending | ForEach-Object { $_.role })) -join ' -> '))
@@ -682,7 +776,14 @@ try {
     $err = Join-Path $LogDir ($p.role + '.err.log')
     Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
     $argList = @($p.role, $confPath)
-    $proc = Start-ChildProcess -Exe $ServerExe -ArgList $argList -WorkDir $workDir -Out $out -Err $err -ChildEnv $childEnv
+    # 名字模板占位符语义：只有 game-svr 消费 MIR2_NAME_TEMPLATE_FORMAT（String.conf 加载点）⇒ 只给它注入；
+    # Start-ChildProcess 在 Start-Process 返回后即恢复本脚本自身的环境。
+    $roleEnv = $childEnv
+    if ($p.role -eq 'game-svr') {
+      $roleEnv = $childEnv.Clone()
+      $roleEnv[$NameTemplateFormatKey] = $NameTemplateFormat
+    }
+    $proc = Start-ChildProcess -Exe $ServerExe -ArgList $argList -WorkDir $workDir -Out $out -Err $err -ChildEnv $roleEnv
     $entry = [pscustomobject]@{
       role       = $p.role
       pid        = [int]$proc.Id
@@ -701,6 +802,32 @@ try {
       throw ("角色 {0} 启动失败（fail-closed）" -f $p.role)
     }
     Write-Output ("CORE_UP {0} ports={1}" -f $p.role, (($p.ports) -join ','))
+    if ($p.role -eq 'game-svr') {
+      # ---- 读回生效值（卡 openmir2-launcher-name-format）：对不上即红，不猜。----
+      # 那一行在 game-svr 绑端口之前就已写出；留 5 秒窗口应对文件落盘 / 被占用的瞬时情况
+      # （读法是 FileShare.ReadWrite 的显式打开——game-svr 还活着、句柄还在被写，见 Read-SharedText）。
+      $eff = $null
+      $readErr = ''
+      $deadline = (Get-Date).AddSeconds(5)
+      while ($null -eq $eff -and (Get-Date) -lt $deadline) {
+        try {
+          $eff = Get-NameTemplateEffective -Path $out -Expected $NameTemplateFormat
+        } catch {
+          $readErr = $_.Exception.Message
+          $eff = $null
+        }
+        if ($null -eq $eff) { Start-Sleep -Milliseconds 250 }
+      }
+      if ($null -eq $eff) {
+        Write-Output ("RED: 读不到 game-svr 的「名字模板占位符语义」生效行（日志 {0}；参数 -NameTemplateFormat {1}{2}）—— 二进制可能不含该功能，不猜" -f $out, $NameTemplateFormat, $(if ($readErr) { '；读取出错：' + $readErr } else { '' }))
+        throw 'game-svr 名字模板占位符语义读回失败（fail-closed）'
+      }
+      Write-Output ("NAME_TEMPLATE_EFFECTIVE {0}（日志回显 MIR2_NAME_TEMPLATE_FORMAT={1}）" -f $eff.mode, $eff.shown)
+      if (-not $eff.ok) {
+        Write-Output ("RED: 名字模板占位符语义生效值与参数不符：参数 -NameTemplateFormat {0}，生效 {1}（回显 {2}）" -f $NameTemplateFormat, $eff.mode, $eff.shown)
+        throw 'game-svr 名字模板占位符语义与 -NameTemplateFormat 不符（fail-closed）'
+      }
+    }
   }
 } catch {
   Write-Output ("RED: " + $_.Exception.Message)
@@ -710,6 +837,9 @@ try {
   exit 1
 }
 
+if (@($plan | Where-Object { $_.role -eq 'game-svr' }).Count -eq 0) {
+  Write-Output 'NAME_TEMPLATE_EFFECTIVE SKIPPED（本次未起 game-svr，无读回）'
+}
 Save-PidFile -Entries $started
 Write-Output ("PIDFILE " + $PidFile)
 Write-Output ('MIR2_SERVER_STACK_OK ' + $PidFile)

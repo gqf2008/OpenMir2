@@ -218,6 +218,11 @@ REGISTRY = [
     # `finish_login` 函数体；去空白正文逐字符相等 + 字符串字面量多重集相等；已知适配归一：
     # reborrow/前导/写回/Copy 拷贝、rustfmt 花括号折叠与尾逗号/臂逗号增删。
     ("finish_login_move_diff", ["tools/hygiene/finish_login_move_diff.py", "--selftest"], False),
+    # 卡 openmir2-launcher-name-format：发布套件装配的**生成物**断言——包内启动包装缺省 delphi（静态 +
+    # `-WhatIf` 行为两层，含 dotnet 覆盖与 DELPHI 非法值两个反例）、README 首条启动命令是启动包装、
+    # MANIFEST 收录两个新脚本且逐行可验、启动器是仓库件的原样副本且缺省 dotnet、部署自检对合成日志的
+    # 三态、幂等保护。离线合成夹具（临时目录，创建方自清）；找不到 PowerShell ⇒ rc=2（NEED，不是证伪）。
+    ("release_kit", ["tools/release-kit/package_server.py", "--selftest"], False),
 ]
 
 #: 清点用：仓库内其余带 selftest 的工具 → 为何**不**纳入本门禁（人工复核过的分类）。

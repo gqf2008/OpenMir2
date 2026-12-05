@@ -1,6 +1,7 @@
 # mir2-server 服务器端发布包
 
-包名：`mir2-server-<yyyymmdd>-<master短sha>.zip`（本包构建自 master `0cbab4298`，release profile）。
+包名：`mir2-server-<yyyymmdd>-<master短sha>.zip`（release profile；构建自哪个提交以
+`mir2-rs\target\release\mir2-server.exe --version` 自报的 `rev=` 为准）。
 
 ## 包内容
 
@@ -15,6 +16,7 @@
 | `RunGate/` | game-gate（运行网关）配置（config.conf：7200/7201/7202） |
 | `sql/` | 三库建表+种子（mir2_account / mir2_data / mir2_db）+ migrations |
 | `tools/` | 起停脚本（start/stop/preflight，未修改副本）+ account_provision.ps1（账号供给，account 与 account_protection 两表同写） |
+| `tools/release-kit/` | 启动包装 `start_server.ps1`（部署默认 = 原版语义：固定传 `-NameTemplateFormat delphi`，起栈后自动做部署自检）+ `verify_deploy.ps1`（部署自检：game-svr 实际生效的名字模板占位符语义不是 delphi 即失败） |
 | `MANIFEST.sha256` | 每文件一行 sha256（含自身行）；自身行哈希 = 整文件字节内容中把自身行哈希位替换为 64 个 `0` 后的 sha256（自哈希无不动点的可验证约定）。校验脚本见下 |
 
 角色 exe 与目录对应：game-gate.exe = RunGate（运行网关；同一二进制、独立 config.conf）。
@@ -55,10 +57,54 @@ powershell -ExecutionPolicy Bypass -File tools\client\account_provision.ps1 -Acc
 
 ## 起栈（固定顺序，fail-closed）
 
+**首条命令——用启动包装（部署默认 = 原版语义）：**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\release-kit\start_server.ps1 -Root <本包解包根>
+```
+
+启动包装做三件事：调随包的 `tools\m2-acceptance\start_mir2_server.ps1` 起栈；固定传
+`-NameTemplateFormat delphi`；起栈成功后跑部署自检（读 game-svr 启动日志里的生效值，不是 delphi 即失败）。
+`-Root` 缺省就是包根（按脚本位置解析），可以省略。
+
+**名字模板占位符语义（必读）**：现网 `String.conf` 的名字模板与喊话提示模板是 Delphi 的 `%s` / `%d`
+写法。引擎缺省按参考服务端（C#）口径只认 `{0}` ⇒ 玩家头顶名字显示成字面量 `%s`、喊话提示显示成字面量
+`%d`；`delphi` 才是原版语义（真名 / 真数）。生效值在 game-svr 启动日志的第一屏：
+
+```
+头顶名字模板占位符语义：delphi（MIR2_NAME_TEMPLATE_FORMAT=delphi）；覆盖：头顶名字五模板、喊话两道门提示
+```
+
+- **关闭原版语义**（回到参考服务端口径）：`start_server.ps1 -NameTemplateFormat dotnet`。包装仍会跑部署
+  自检并**失败**——部署判据就是 delphi，关闭必须可见。只想按参考口径起栈、不做部署判定，请直接调下面的
+  裸启动器。
+- **机器重启后**照本节首条命令起栈即可（默认随命令走，不依赖任何环境变量）。事后核对：
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools\release-kit\verify_deploy.ps1 -LogDir <本包解包根>\logs\mir2-server
+  # 退出 0 = delphi；1 = 不是 delphi / 日志里读不到；2 = 目录或文件缺失
+  ```
+- **不要**靠机器级 / 会话级环境变量 `MIR2_NAME_TEMPLATE_FORMAT` 启用：启动器的 `-NameTemplateFormat`
+  参数是权威值，不看调用方环境变量。
+- **生效值的来源**：上面那一行是 game-svr 进程自己在启动时写的（加载 `String.conf` 之后、监听端口之前），
+  由启动器重定向到 `<LogDir>\game-svr.out.log`。启动器的读回和 `verify_deploy.ps1` 各自独立地读这个
+  文件的这一行，互不调用。
+- **新启动器起不了旧 exe**：读回是无条件的（缺省模式也要求读到那一行）。早于「头顶名字卡」的服务端
+  二进制（master 上早于 `03283f033`、现网线上早于 `778cb7238` 的构建）不打印这一行 ⇒ 用本包的启动器
+  起它们会 RED 并回滚。**回滚到旧 exe 必须连同旧发布包（旧启动器）一起回滚。**
+
+**裸启动器 = 参考服务端口径。不带 `-NameTemplateFormat` 参数就是 dotnet，玩家名字会是字面量 `%s`——
+部署不要用这条，对拍 / 窗口才用：**
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\m2-acceptance\start_mir2_server.ps1 `
     -Root <本包解包根> -RequireRelease
 ```
+
+启动器参数：`-NameTemplateFormat dotnet|delphi`（缺省 `dotnet`；非法取值直接退出 2，不猜）、
+`-RequireRelease`、`-LogDir`、`-Seed` 等。**`-ServerExe` 与 `-RequireRelease` 互斥**：显式 `-ServerExe`
+的构建类型记为 Explicit，`-RequireRelease` 只放行 Release，两者同给必红（退出 2）。启动器在 game-svr
+就绪后会从日志读回生效值（`NAME_TEMPLATE_EFFECTIVE` 行），与参数不符即红并回滚。
 
 固定启动顺序（MySQL 为外部依赖，脚本不启动）：1 db-srv → 2 login-srv → 3 game-svr →
 4 login-gate → 5 sel-gate → 6 game-gate；任一角色未就绪即 RED 并反向回滚已起角色。
