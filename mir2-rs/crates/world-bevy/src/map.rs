@@ -241,6 +241,13 @@ pub struct MapGrid {
     /// `Envir.Flag.NoDropItem`（`MapInfo.txt` 的 `NODROPITEM` 段）——
     /// `KillTargetTrigger` 第二段 `!NoItem || !NoDropItem` 的地图侧门。
     no_drop_item: bool,
+    /// `Envir.Flag.Mine`（`MapInfo.txt` 的 `MINE` 段）——`PlayObject.Base.cs:1564`
+    /// `PileStones` 里 `MakeMine()` 的地图门。宿主按注册表逐图灌入；缺省 `false`。
+    mine: bool,
+    /// `Envir.Flag.boMINE2`（`MapInfo.txt` 的 `MINE2` 段）——同处 `MakeMine2()` 的地图门。
+    /// 部署无 MINE2 图（唯一 MINE 图 D401）⇒ 生产不可达；本仓只存旗标、不实现 MakeMine2
+    /// （卡 `openmir2-mining` 登记）。
+    mine2: bool,
     /// 每图门表（`Envirnoment.DoorList`，`:48`/`:64`）。由宿主从注册表
     /// （`MapFile.doors`）灌入；缺省空 ⇒ [`MapGrid::arround_door_opened`] 恒 `true`（改动前行为不变）。
     doors: Vec<MapDoor>,
@@ -268,6 +275,8 @@ impl MapGrid {
             fight_zone: false,
             fight3_zone: false,
             no_drop_item: false,
+            mine: false,
+            mine2: false,
             doors: Vec::new(),
             door_status: Vec::new(),
         }
@@ -305,6 +314,24 @@ impl MapGrid {
     #[must_use]
     pub fn no_drop_item(&self) -> bool {
         self.no_drop_item
+    }
+
+    /// 设 `Envir.Flag.Mine` / `boMINE2`（`MapInfo.txt` 的 `MINE`/`MINE2` 段；宿主逐图灌入，幂等）。
+    pub fn set_mine(&mut self, mine: bool, mine2: bool) {
+        self.mine = mine;
+        self.mine2 = mine2;
+    }
+
+    /// 读 `Envir.Flag.Mine`（`PileStones` 的 `MakeMine()` 门）。
+    #[must_use]
+    pub fn is_mine(&self) -> bool {
+        self.mine
+    }
+
+    /// 读 `Envir.Flag.boMINE2`（`MakeMine2()` 门；部署不可达）。
+    #[must_use]
+    pub fn is_mine2(&self) -> bool {
+        self.mine2
     }
 
     /// 对应 `CellMatch(nX, nY) => nX >= 0 && nX < Width && nY >= 0 && nY < Height`。

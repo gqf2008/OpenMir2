@@ -1597,6 +1597,18 @@ pub struct SimState {
     /// `Envir.GetEvent(x,y)` 的判据 = 「该格有 `CellType::Event` 对象」**且**本标记为真
     /// （`:1344-1360` 先找格对象，再 `CellObjectMgr.Get<MapEvent>(0)`）。
     pub event_registered: bool,
+    /// **卡 `openmir2-mining`**：矿脉事件表（`ET_MINE`，按格；意图读实现）。
+    ///
+    /// 字面 oracle 因 `GetCellInfo`/`Valid` 矛盾**从不建矿**（见 [`crate::stone_mine`] 模块头）；
+    /// 默认实现按意图逐格建，`map_event_slot_oracle == true` 时为字面臂（空表）。
+    pub stone_mines: Vec<crate::stone_mine::StoneMineEvent>,
+    /// **卡 `openmir2-mining`**：脚下矿石堆事件（`ET_PILESTONES`，5 分钟，按格）。
+    pub pile_stones: Vec<crate::stone_mine::PileStoneEvent>,
+    /// **卡 `openmir2-mining`**：`PileStones`/`MakeMine` 的配置（宿主从 `Server.conf` 灌入；
+    /// 缺省 = C# `GameSvrConf.cs:1653-1668`）。
+    pub mine_cfg: crate::stone_mine::StoneMineConfig,
+    /// **卡 `openmir2-mining`**：事件槽模式。`true` = 字面 oracle（放置恒失败 ⇒ 无矿事件）。
+    pub map_event_slot_oracle: bool,
     /// 自身延时消息队列（oracle `BaseObject.MsgQueue` 的已建模子集，**每 actor 一把**）。
     ///
     /// [`crate::slave::SelfDelayQueue`] 是**四叉堆（.NET 8 `Arity=4`）**，与
@@ -1914,6 +1926,10 @@ impl SimState {
             event_sight: (0, 0),
             dig_out_events: Vec::new(),
             event_registered: false,
+            stone_mines: Vec::new(),
+            pile_stones: Vec::new(),
+            mine_cfg: crate::stone_mine::StoneMineConfig::default(),
+            map_event_slot_oracle: false,
             self_delay_msgs: crate::slave::SelfDelayQueue::new(),
             refmsg_queues: crate::refmsg_queue::RefMsgQueues::new(),
             msg_order: 0,
@@ -2670,6 +2686,7 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
             maps,
             fire_burn_events,
             dig_out_events,
+            pile_stones,
             ..
         } = &mut *sim_guard;
         let len = fire_burn_events.len();
@@ -2713,6 +2730,20 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
                 }
             }
             dig_out_events.retain(|e| !e.closed);
+        }
+        // `ET_PILESTONES`（挖矿脚下矿石堆）：同一条 `EventProcessor` 节奏——`RunTick=500ms`
+        // 门 + 5 分钟关闭门（严格 `>`），`Closed` 即 `DeleteFromMap` 后从表里移除。
+        if !pile_stones.is_empty() {
+            for ev in pile_stones.iter_mut() {
+                if ev.closed || now - ev.run_start_ms <= ev.run_tick_ms {
+                    continue;
+                }
+                ev.run_start_ms = now;
+                if now - ev.open_start_ms > ev.continue_ms {
+                    ev.closed = true;
+                }
+            }
+            pile_stones.retain(|e| !e.closed);
         }
     }
 
