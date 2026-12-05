@@ -1,6 +1,6 @@
 # openmir2-launcher-name-format — 启动器参数 + 发布套件承担部署默认
 
-> 状态：**已实现，待机器窗口跑实证与五门禁**（2026-12-05，openmir2-1e；总监 opc-fb 派工）。
+> 状态：**已实现并真机实证，待审**（2026-12-05，openmir2-1e；总监 opc-fb 派工）。
 > 车道：`.worktrees/launcher-name-format`，分支 `card/launcher-name-format`，基线 = master `0c00069ed`。
 > 不动引擎默认值，不动开关取值规则（环境变量恰等于 `delphi` 才启用）；不重启现网栈。
 
@@ -72,11 +72,11 @@
 
 | # | 判据 | 反例 | 证据 |
 | --- | --- | --- | --- |
-| ① | 不传参 ⇒ 日志行是 dotnet | 机器级 / 会话级环境变量设了 `delphi` 时仍应是 dotnet（参数是权威值） | 待填 |
-| ② | 传 delphi ⇒ 是 delphi | — | 待填 |
-| ③ | 传非法值 ⇒ 报错退出，不猜 | `DELPHI`（大小写不同）⇒ 退出 2，不起任何进程 | 待填 |
-| ④ | 发布套件产出的启动包装默认带 delphi | 显式 `-NameTemplateFormat dotnet` ⇒ 输出 dotnet；包装缺省被改成 dotnet ⇒ selftest A1–A4 红 | selftest 21/21 + 变异 M1 / M4 / M5 |
-| ⑤ | 日志行与参数不符 ⇒ 红 | 二进制早于头顶名字卡（rev `294920562`，没有那一行）⇒ 启动器 RED + 回滚 + 退出 1；部署自检对 dotnet 日志 ⇒ 退出 1 | 待填 |
+| ① | 不传参 ⇒ 日志行是 dotnet | 会话环境变量设了 `delphi` 时仍应是 dotnet（参数是权威值） | 真机：`NAME_TEMPLATE_FORMAT dotnet`，读回 `NAME_TEMPLATE_EFFECTIVE dotnet（…=dotnet）`，rc=0 |
+| ② | 传 delphi ⇒ 是 delphi | — | 真机：读回 `NAME_TEMPLATE_EFFECTIVE delphi（…=delphi）`，rc=0；部署自检 rc=0 |
+| ③ | 传非法值 ⇒ 报错退出，不猜 | `DELPHI`（大小写不同）⇒ 退出 2，不起任何进程 | 真机：rc=2，点名 `RED: -NameTemplateFormat`；端口全空、无 pid 文件 |
+| ④ | 发布套件产出的启动包装默认带 delphi | 显式 `-NameTemplateFormat dotnet` ⇒ 输出 dotnet；包装缺省被改成 dotnet ⇒ selftest A1–A4 红 | selftest 27/27 + 变异 M1 / M4 / M5；真机：真实装配的包（1007 个文件）上启动包装 `-WhatIf` ⇒ delphi，真起 ⇒ `DEPLOY_CHECK OK` |
+| ⑤ | 日志行与参数不符 ⇒ 红 | 二进制早于头顶名字卡（rev `294920562`，没有那一行）⇒ 启动器 RED + 回滚 + 退出 1；部署自检对 dotnet 日志 ⇒ 退出 1 | 真机：旧二进制起栈 ⇒ game-svr 端口就绪后读不到 ⇒ RED 点名 ⇒ 启动器回滚，rc=1，端口全空；部署自检对 dotnet 日志 ⇒ rc=1；启动包装显式 dotnet ⇒ 栈起来但 rc=1 + `DEPLOY_CHECK FAILED` |
 
 离线层已跑（证据目录 `E:/UserTemp/launcher-name-format-evidence/`）：
 
@@ -107,7 +107,35 @@
 | `DEPLOY_CHECK OK（game-svr 生效的名字模板占位符语义 = delphi）` | 部署自检通过 |
 | `DEPLOY_CHECK FAILED: …` | 部署自检不通过（生效值不是期望，或日志里读不到） |
 
-## 6. 真机证据与门禁
+## 6. 真机证据与门禁（2026-12-05，证据目录 `E:/UserTemp/launcher-name-format-evidence/`）
 
-待机器窗口后填写（计划：备用端口私有栈上跑启动器 ① ② ③ ⑤ 与旧二进制反例；从该部署根装配一个真实发布包，
-用启动包装真起一次并取部署自检输出；五门禁 + 工具门全量）。
+**环境**：备用端口私有栈——`alt_port_profile.py generate --deploy`（默认 `--db-mode test`，连 `mir2_test_*`
+测试库）从现网部署根只读复制出 `E:\UserTemp\launcher-name-format-private-root\alt-deploy-root`
+（15xxx / 17xxx）；启动器一律带 `-PortsProfile` 指向该根里的 `alt-port-profile.json`（不带就按标准端口判忙检，
+看到现网栈即 fail-closed 拒起）。现网端口与现网库未被触碰；私有根用完保留（不删）。
+驱动是 `window_ab.ps1`（每次调用一个独立的 Windows PowerShell 5.1 子进程，rc 取进程退出码），逐条判据在
+`window-summary.txt`。
+
+| 判据 | 实际输出摘录 | rc |
+| --- | --- | --- |
+| ① 不传参（会话环境变量设 `delphi`） | `NAME_TEMPLATE_FORMAT dotnet`；`NAME_TEMPLATE_EFFECTIVE dotnet（日志回显 MIR2_NAME_TEMPLATE_FORMAT=dotnet）`；六角色 `CORE_UP` | 0 |
+| ① 的部署自检（反例） | `DEPLOY_CHECK FAILED: … = dotnet（回显 dotnet），期望 delphi` | 1 |
+| ② `-NameTemplateFormat delphi` | `NAME_TEMPLATE_EFFECTIVE delphi（日志回显 MIR2_NAME_TEMPLATE_FORMAT=delphi）`；自检 `DEPLOY_CHECK OK` | 0 / 0 |
+| ③ `-NameTemplateFormat DELPHI` | `RED: -NameTemplateFormat 非法：'DELPHI'（…不猜）`；未起任何进程 | 2 |
+| ⑤ 旧二进制（rev `294920562`）+ delphi | game-svr 端口就绪后 `RED: 读不到 game-svr 的「名字模板占位符语义」生效行（… -NameTemplateFormat delphi）` ⇒ `RED: 回滚已启动角色`；该二进制的日志里确无那一行 | 1 |
+| ④ 发布包启动包装 `-WhatIf` | `NAME_TEMPLATE_FORMAT delphi`；`WHATIF_NAME_TEMPLATE_FORMAT game-svr 将注入 MIR2_NAME_TEMPLATE_FORMAT=delphi` | 0 |
+| ④ 发布包启动包装真起（缺省） | `LAUNCHER_RC 0`；读回 delphi；`DEPLOY_CHECK OK（game-svr 生效的名字模板占位符语义 = delphi）` | 0 |
+| ⑤ 启动包装显式 `-NameTemplateFormat dotnet` | 栈起来（读回 dotnet）但 `DEPLOY_CHECK FAILED`（包装不自动停栈，由驱动停） | 1 |
+
+- 运行时判据 33 条通过 30 条；3 条红（①-c / ②-c / ④-e）是**驱动的整行匹配没算上行尾括注**，产品输出本身正确
+  （见上表摘录）；用修正后的判据对同一批日志重判 3/3（`window-eval.txt`）。原判据表 `window-summary.txt` 原样保留。
+- 起停：私有栈起 6 次、停 5 次、启动器自己回滚 1 次。其中一次是驱动读输出时踩了同一个共享冲突
+  （驱动自己也持有重定向句柄）崩了、没走到停栈——栈随后用停栈脚本按 pid 文件正常停掉（game-svr graceful）。
+- 发布包：从该私有根真实装配（`package_server.py`，1007 个文件，含启动包装与部署自检；装配根用目录联接
+  把 `DBSrv` 对齐成打包脚本要求的 `DBServer`）。包内 login-srv 实际选用的是 `logsrv.conf`（测试库；启动器
+  候选序在前），未被用到的 `config.conf` 保持打包脚本的原样口径。
+- 实证过程中夹具暴露并补掉的一个真实缺口：启动包装原先不透传 `-PortsProfile`（已补，见提交）。
+
+**门禁（车道头）**：fmt / msgcodegen / `cargo test --workspace` / clippy / 文档锚门、预约门、whitelist 锚门
+（基线既有 4 条）、工具门全量——各 rc 与计数在交件报告里给；本卡只动 `tools/` 与 `docs/`，Rust 源与
+master `0c00069ed` 逐字节相同。
