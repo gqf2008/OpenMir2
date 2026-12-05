@@ -1,6 +1,8 @@
 # openmir2-string-template-delphi-followups — `String.conf` 占位符语义跟进
 
-> 状态：**已实现送审**（2026-12-05，openmir2-1e；总监 opc-fb 裁定）。
+> 状态：**已合并 master**（2026-12-05，openmir2-1e；总监 opc-fb 裁定）。
+> 合并记录：车道头 `0c00069edb91d050680eb9ea55f81015928eb1d6` 由总监快进进 master（2026-12-05 09:56，
+> 推 walgit 与 origin），合并前总监在最终头的游离 worktree 上独立复核通过；该头的 release exe 已冻结并在现网运行。
 > 车道：`.worktrees/string-template-delphi-followups`，分支 `card/string-template-delphi-followups`。
 > 先在现网线 `778cb7238`（现网 rev `294920562` + 头顶名字卡）上写好，2026-12-05 rebase 到头顶名字卡的
 > 合并提交 `03283f033`（= 该卡进 master 之后的 master）之上——进 master 的是基于 master 的树。
@@ -176,3 +178,7 @@ T-302 … T-315 各行里。
 `t_reservation_gate.py check` 在 rebase 后的头（= master + 头顶名字卡 + 本卡）上跑，release exe 也从该头
 构建。登记行里的 Rust 行号口径是 rebase 后的树；白名单行对 Rust 只用符号，行号锚只用于 oracle `src/**`
 冻结面。现网线上的原始提交留在 reflog，以后要给现网栈单独叠加时可据此重建。
+
+**合并结果（2026-12-05）**：车道头 `0c00069edb91d050680eb9ea55f81015928eb1d6` 已由总监快进进 master
+（09:56）。合并前总监在最终头的游离 worktree 上独立复核：五门禁、`cargo test --workspace` 165 套件
+（passed=5024 failed=0 ignored=376）与交件逐项相同；该头的 release exe 随后在现网运行。

@@ -1,6 +1,7 @@
 # anchor-freshness-baseline — 白名单锚门四条漂移 + 工具门认树锚的基线红
 
-> 状态：**已实现送审**（2026-12-05，openmir2-7d；派工与裁定：总监 opc-fb）。
+> 状态：**已合并 master**（2026-12-05，openmir2-7d；派工与裁定：总监 opc-fb）。
+> 合并记录：卡面提交 `9e124ad2c820d67ccb70ec8dfc4da5ab1af37e94` 即 master 头（主干快进 2026-12-05 15:13）。
 > 车道：`.worktrees/anchor-freshness`，分支 `card/anchor-freshness-baseline`；已 rebase 到
 > master `6c2f2617b26fd70e66a771146f402e3c2022ae97`（1e 的 launcher-name-format 合并之后），merge-base 与之相同。
 > 范围：纯文档与工具层——`mir2-rs/tests/parity/whitelist.md`、`tools/hygiene/tool_selftest_gate.py`、
