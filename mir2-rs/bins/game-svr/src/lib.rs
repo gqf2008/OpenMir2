@@ -2255,6 +2255,8 @@ fn handle_zone_command_on(
             gates,
             &env.enter_cfg.catalog,
             &*world,
+            env.colors,
+            env.enter_cfg.string_conf.query_bag_items(),
         );
         return ZoneCmdOutcome::Dispatched;
     }
@@ -9328,6 +9330,9 @@ fn handle_query_bag_cmd(
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     catalog: &game_svr::ability::StdItemCatalog,
     world: &mir2_world_bevy::World,
+    // 卡 `small-parity-1`（G3 §2 #6）：限频臂要回 `SysMsg(QUERYBAGITEMS, Red, Hint)`。
+    colors: &MsgColors,
+    query_bag_message: &str,
 ) {
     let Some(entry) = online.find_by_chr(chr_name) else {
         glog!(
@@ -9348,9 +9353,22 @@ fn handle_query_bag_cmd(
     let now = world.clock_ms;
     if let Some(t) = sg.query_bag_items_tick {
         if now - t <= 30_000 {
+            // `PlayObject.Message.cs:793`：限频内 `SysMsg(MessageSettings.QUERYBAGITEMS,
+            // MsgColor.Red, MsgType.Hint)` ⇒ `RM_SYSMESSAGE` ⇒ `SM_SYSMESSAGE(100)`，
+            // `Recog` = 自己、`Param = MakeWord(RedMsgFColor, RedMsgBColor)`、`Series=1`。
+            let body = smframe::sm_sysmessage(
+                sg.actor_id,
+                u16::from(colors.red_f),
+                u16::from(colors.red_b),
+                &gbk_encode(query_bag_message),
+            );
+            if let Some(tx) = route_to_gate(gates, gate_idx, socket, "CM_QUERYBAGITEMS 限频提示")
+            {
+                let _ = tx.send(SimToGate::SendFrame { socket, body });
+            }
             glog!(
                 "WRN",
-                "CM_QUERYBAGITEMS：30s 限频内重复查询 ChrName={chr_name} ⇒ 照 oracle 回 SysMsg（文案未建模，登记）"
+                "CM_QUERYBAGITEMS：30s 限频内重复查询 ChrName={chr_name} ⇒ 回 SysMsg 红字"
             );
             return;
         }
@@ -42281,6 +42299,8 @@ impl HostLoop {
                                     &gates,
                                     &enter_cfg.catalog,
                                     &world,
+                                    &colors,
+                                    enter_cfg.string_conf.query_bag_items(),
                                 );
                             } else if cmd.ident == mir2_protocol::messages::CM_CLICKNPC {
                                 // **卡 `openmir2-gm-script-exec-seams`**：点击 NPC 的 `@main` 与商人对框
@@ -78772,7 +78792,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-        );
+                    &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+);
         let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("必须回 SM_BAGITEMS")
         else {
             panic!("应为 SendFrame")
@@ -78795,7 +78817,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-        );
+                    &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+);
         assert!(
             matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
             "空背包不得发 SM_BAGITEMS"
@@ -78810,10 +78834,41 @@ SendRefMsgRange=15
     /// ① 删 [`handle_query_bag_cmd`] 限频守卫（`lib.rs:4413-4421`）⇒ 窗口内/边界臂红；
     /// ② `lib.rs:4414` `<=` 改 `<` ⇒ 精确边界臂红；
     /// ③ 删 `lib.rs:4422` 回帧后刷新 ⇒ 刷新断言 + 末臂红（窗口外二查仍过）。
+    ///
+    /// **卡 `small-parity-1`（G3 §2 #6）**：oracle else 臂的
+    /// `SysMsg(MessageSettings.QUERYBAGITEMS, Red, Hint)`（`PlayObject.Message.cs:793`）已建模 ⇒
+    /// 窗口内/边界的期望从「零帧」改为「一条 `SM_SYSMESSAGE(100)` 红字」；第四条牙
+    /// 把文案/颜色/Recog 钉住（置空文本或取错色 ⇒ 红）。
     #[test]
     fn query_bagitems_throttle_30s() {
         use mir2_protocol::frame::CommandMessage;
         use std::collections::HashMap;
+
+        /// 限频臂必须回一条 `SM_SYSMESSAGE(100)`：`Recog=自己`、`Series=1`、
+        /// `Param=MakeWord(RedMsgFColor, RedMsgBColor)`、尾 = GBK 的 `sQUERYBAGITEMS` 缺省文本。
+        fn expect_throttle_sysmsg(rx: &mut mpsc::UnboundedReceiver<SimToGate>) {
+            let SimToGate::SendFrame { body, .. } =
+                rx.try_recv().expect("限频臂必须回 SM_SYSMESSAGE(100)")
+            else {
+                panic!("应为 SendFrame")
+            };
+            let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+            assert_eq!(
+                cm.ident,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+                "ident=100"
+            );
+            assert_eq!(cm.recog, 7, "Recog=ActorId");
+            assert_eq!(cm.series, 1, "Series=1");
+            let colors = MsgColors::default();
+            assert_eq!(
+                cm.param,
+                u16::from(colors.red_f) | (u16::from(colors.red_b) << 8),
+                "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
+            );
+            let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+            assert_eq!(text, crate::strings::DEFAULT_QUERY_BAG_ITEMS, "文案=QUERYBAGITEMS");
+        }
 
         let catalog = newbie_catalog();
         let names = newbie_names();
@@ -78843,7 +78898,7 @@ SendRefMsgRange=15
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
         gates.insert(0, tx0);
 
-        // ① 窗口内二查（tick=now）⇒ 不回 201（oracle else 臂 `SysMsg`，文案未建模）。
+        // ① 窗口内二查（tick=now）⇒ 不回 201，改回 oracle else 臂的 `SysMsg` 红字。
         sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(world.clock_ms);
         handle_query_bag_cmd(
             "hero",
@@ -78853,11 +78908,10 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-        );
-        assert!(
-            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "30s 窗口内二查不得回 SM_BAGITEMS"
-        );
+                    &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+);
+        expect_throttle_sysmsg(&mut rx0);
 
         // ② 精确边界 now-t=30_000 ⇒ 仍被抑制（oracle `> 30*1000` 不成立）。
         sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(world.clock_ms - 30_000);
@@ -78869,11 +78923,10 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-        );
-        assert!(
-            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "now-t=30_000 边界不得回 SM_BAGITEMS"
-        );
+                    &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+);
+        expect_throttle_sysmsg(&mut rx0);
 
         // ③ 窗口外 now-t=30_001 ⇒ 回 201，且回后刷新限频基准（`Message.cs:787`）。
         sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(world.clock_ms - 30_001);
@@ -78885,7 +78938,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-        );
+                    &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+);
         let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("窗口外必须回 SM_BAGITEMS")
         else {
             panic!("应为 SendFrame")
@@ -78911,11 +78966,10 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-        );
-        assert!(
-            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "回帧刷新基准后 1s 内再查不得回 SM_BAGITEMS"
-        );
+                    &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+);
+        expect_throttle_sysmsg(&mut rx0);
     }
 
     // ── 卡 `openmir2-bagitems-201-ordering`（tier=R）：201 与登录尾段的相对序 ──────────────
@@ -79136,7 +79190,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-        );
+                    &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+);
         let first = match rx0.try_recv().expect("命令派发必须当场回 SM_BAGITEMS") {
             SimToGate::SendFrame { body, .. } => CommandMessage::from_bytes(&body).expect("≥12B"),
             other => panic!("期望 SendFrame，得到 {other:?}"),
