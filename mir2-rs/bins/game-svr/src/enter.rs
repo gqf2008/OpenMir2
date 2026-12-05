@@ -350,8 +350,68 @@ fn dotnet_format_1(fmt: &str, arg: &str) -> Option<String> {
 /// 按 Unicode 字符计——只在「带显式精度/宽度 **且** 名字含多字节字符」时分叉（原版会把一个
 /// 汉字截成半个字节，属垃圾输出，不复刻；现网五模板无宽度/精度 ⇒ 不可达）。
 fn delphi_format_1(fmt: &str, arg: &str) -> Option<String> {
-    /// Delphi `FormatBuf`：说明符里的数字 > 9999 ⇒ `ConversionError`。
-    const MAX_SPEC_NUM: usize = 9999;
+    delphi_format_with(fmt, |spec| {
+        // ⑤ 转换符：只有 `s` 配字符串实参合法；其余 ⇒ 类型错。
+        if spec.conv != 's' {
+            return None;
+        }
+        let mut s: String = match spec.prec {
+            Some(p) => arg.chars().take(p).collect(),
+            None => arg.to_string(),
+        };
+        pad_width(&mut s, spec);
+        Some(s)
+    })
+}
+
+/// Delphi `SysUtils.Format(模板, [单个整数实参])` 的 1:1 子集（白名单 D-22：喊话两道门提示的
+/// `delphi` 模式——原版 `EM2Engine/ObjBase.pas` 喊话两道门的 `format(g_sYouNeedLevelMsg, [等级])` 与
+/// `format(g_sYouCanSendCyCyLaterMsg, [秒])`）。
+///
+/// - 只建模 `%d`（原版两个调用点的写法）：可带索引 `0:`、`-`、宽度（空格补白，同字符串分支）；
+/// - `%%` ⇒ 字面 `%`；`{` `}` 不是占位符，原样输出；模板里没有 `%` 说明符 ⇒ 原样返回
+///   （实参未被消费，不报错）；
+/// - 其余一切 ⇒ `None`（= Delphi `EConvertError`）：转换符不是 `d`（`%s` / `%u` / `%x` / 大写 `D`
+///   等配整数实参的类型规则未逐一核实，一律按异常分支）、带精度（`%.2d`）、补零宽度（`%05d`——
+///   Delphi 侧语义未核实）、`%*d`、数字 > 9999、说明符在串尾截断、串尾孤立 `%`、实参索引 ≠ 0、
+///   第二个要实参的说明符。
+///
+/// 原版这两处 `SysMsg(format(...))` 外没有 `try/except`：`format` 抛异常 ⇒ 那条提示**不发**
+/// （调用方按 `None` 不出帧）。
+pub(crate) fn delphi_format_int(fmt: &str, arg: i32) -> Option<String> {
+    delphi_format_with(fmt, |spec| {
+        if spec.conv != 'd' || spec.prec.is_some() || spec.zero_pad {
+            return None;
+        }
+        let mut s = arg.to_string();
+        pad_width(&mut s, spec);
+        Some(s)
+    })
+}
+
+/// Delphi `FormatBuf`：说明符里的数字 > 9999 ⇒ `ConversionError`。
+const DELPHI_MAX_SPEC_NUM: usize = 9999;
+
+/// Delphi `FormatBuf` 解析出的一个说明符（`%` 之后、转换符为止）：
+/// `[index ':'] ['-'] [width] ['.' prec] conv`。
+struct DelphiSpec {
+    index: Option<usize>,
+    left_align: bool,
+    /// 宽度数字的首位是 `0`（Delphi 对数值转换的补零标志；字符串转换不用）。
+    zero_pad: bool,
+    width: usize,
+    prec: Option<usize>,
+    conv: char,
+}
+
+/// Delphi `Format(模板, [单个实参])` 的扫描器：`%%` ⇒ 字面 `%`；其余说明符逐个经
+/// [`parse_delphi_spec`] 解析，实参由 `render` 按类型渲染（字符串 = [`delphi_format_1`]，
+/// 整数 = [`delphi_format_int`]）。
+///
+/// 返回 `None` 的情形（= Delphi `EConvertError`）：串尾孤立 `%`、`%*`（宽度取自实参——Delphi 侧
+/// 读变体整数槽属未定义行为，不做垃圾复刻，按异常分支同效）、说明符里的数字 > 9999、说明符在
+/// 串尾截断、实参索引不是 0、唯一的实参已被消费后还要实参、`render` 判类型错。
+fn delphi_format_with(fmt: &str, render: impl Fn(&DelphiSpec) -> Option<String>) -> Option<String> {
     let src: Vec<char> = fmt.chars().collect();
     let mut out = String::new();
     let mut i = 0usize;
@@ -365,7 +425,7 @@ fn delphi_format_1(fmt: &str, arg: &str) -> Option<String> {
             continue;
         }
         // 串尾孤立 `%` ⇒ `EConvertError`。
-        let mut spec = *src.get(i)?;
+        let spec = *src.get(i)?;
         i += 1;
         if spec == '%' {
             out.push('%');
@@ -375,101 +435,111 @@ fn delphi_format_1(fmt: &str, arg: &str) -> Option<String> {
         if spec == '*' {
             return None;
         }
-        let mut index: Option<usize> = None;
-        let mut left_align = false;
-        let mut width = 0usize;
-        let mut prec: Option<usize> = None;
-        // ① 首段数字：后跟 `:` ⇒ 实参索引；否则 ⇒ 宽度。
-        if spec.is_ascii_digit() {
-            let mut num = 0usize;
-            while spec.is_ascii_digit() {
-                num = num
-                    .checked_mul(10)?
-                    .checked_add(usize::from(spec as u8 - b'0'))?;
-                if num > MAX_SPEC_NUM {
-                    return None;
-                }
-                spec = *src.get(i)?;
-                i += 1;
-            }
-            if spec == ':' {
-                index = Some(num);
-                spec = *src.get(i)?;
-                i += 1;
-            } else {
-                width = num;
-            }
-        }
-        // ② 左对齐标志。
-        if spec == '-' {
-            left_align = true;
-            spec = *src.get(i)?;
-            i += 1;
-        }
-        // ③ 第二段宽度（`%5-3s` 形态：后者覆盖前者，`FormatBuf` 同）。
-        if spec.is_ascii_digit() {
-            let mut num = 0usize;
-            while spec.is_ascii_digit() {
-                num = num
-                    .checked_mul(10)?
-                    .checked_add(usize::from(spec as u8 - b'0'))?;
-                if num > MAX_SPEC_NUM {
-                    return None;
-                }
-                spec = *src.get(i)?;
-                i += 1;
-            }
-            width = num;
-        }
-        // ④ 精度：`.` 后无数字 ⇒ 精度 0（`FormatBuf` 的 `Prec := 0`）。
-        if spec == '.' {
-            prec = Some(0);
-            if let Some(&d) = src.get(i) {
-                if d.is_ascii_digit() {
-                    let mut num = 0usize;
-                    while let Some(&d) = src.get(i) {
-                        if !d.is_ascii_digit() {
-                            break;
-                        }
-                        num = num
-                            .checked_mul(10)?
-                            .checked_add(usize::from(d as u8 - b'0'))?;
-                        if num > MAX_SPEC_NUM {
-                            return None;
-                        }
-                        i += 1;
-                    }
-                    prec = Some(num);
-                }
-            }
-            spec = *src.get(i)?;
-            i += 1;
-        }
-        // ⑤ 转换符：只有 `s` 配字符串实参合法；其余 ⇒ 类型错。
-        if spec != 's' {
-            return None;
-        }
+        let parsed = parse_delphi_spec(&src, &mut i, spec)?;
         // 实参越界：索引形式给的不是 0，或唯一的实参已被消费。
-        if index.unwrap_or(0) != 0 || arg_used {
+        if parsed.index.unwrap_or(0) != 0 || arg_used {
             return None;
         }
         arg_used = true;
-        let mut s: String = match prec {
-            Some(p) => arg.chars().take(p).collect(),
-            None => arg.to_string(),
-        };
-        let len = s.chars().count();
-        if len < width {
-            let pad = " ".repeat(width - len);
-            if left_align {
-                s.push_str(&pad);
-            } else {
-                s = pad + &s;
-            }
-        }
-        out.push_str(&s);
+        out.push_str(&render(&parsed)?);
     }
     Some(out)
+}
+
+/// 从 `spec`（`%` 的下一个字符，已排除 `%%` 与 `*`）起解析说明符的剩余部分；成功时 `i` 指向
+/// 转换符之后。说明符里的数字 > 9999（`FormatBuf` 同判）或说明符在串尾截断 ⇒ `None`。
+fn parse_delphi_spec(src: &[char], i: &mut usize, mut spec: char) -> Option<DelphiSpec> {
+    /// 读一段十进制数字 ⇒ `(值, 首位是否为 0)`；结束时 `spec` 是数字后的第一个字符、`i` 在它之后。
+    fn read_num(src: &[char], i: &mut usize, spec: &mut char) -> Option<(usize, bool)> {
+        let leading_zero = *spec == '0';
+        let mut num = 0usize;
+        while spec.is_ascii_digit() {
+            num = num
+                .checked_mul(10)?
+                .checked_add(usize::from(*spec as u8 - b'0'))?;
+            if num > DELPHI_MAX_SPEC_NUM {
+                return None;
+            }
+            *spec = *src.get(*i)?;
+            *i += 1;
+        }
+        Some((num, leading_zero))
+    }
+
+    let mut index: Option<usize> = None;
+    let mut left_align = false;
+    let mut zero_pad = false;
+    let mut width = 0usize;
+    let mut prec: Option<usize> = None;
+    // ① 首段数字：后跟 `:` ⇒ 实参索引；否则 ⇒ 宽度（首位 `0` = 数值转换的补零标志）。
+    if spec.is_ascii_digit() {
+        let (num, lead0) = read_num(src, i, &mut spec)?;
+        if spec == ':' {
+            index = Some(num);
+            spec = *src.get(*i)?;
+            *i += 1;
+        } else {
+            width = num;
+            zero_pad = lead0;
+        }
+    }
+    // ② 左对齐标志。
+    if spec == '-' {
+        left_align = true;
+        spec = *src.get(*i)?;
+        *i += 1;
+    }
+    // ③ 第二段宽度（`%5-3s` 形态：后者覆盖前者，`FormatBuf` 同）。
+    if spec.is_ascii_digit() {
+        let (num, lead0) = read_num(src, i, &mut spec)?;
+        width = num;
+        zero_pad |= lead0;
+    }
+    // ④ 精度：`.` 后无数字 ⇒ 精度 0（`FormatBuf` 的 `Prec := 0`）。
+    if spec == '.' {
+        prec = Some(0);
+        if let Some(&d) = src.get(*i) {
+            if d.is_ascii_digit() {
+                let mut num = 0usize;
+                while let Some(&d) = src.get(*i) {
+                    if !d.is_ascii_digit() {
+                        break;
+                    }
+                    num = num
+                        .checked_mul(10)?
+                        .checked_add(usize::from(d as u8 - b'0'))?;
+                    if num > DELPHI_MAX_SPEC_NUM {
+                        return None;
+                    }
+                    *i += 1;
+                }
+                prec = Some(num);
+            }
+        }
+        spec = *src.get(*i)?;
+        *i += 1;
+    }
+    Some(DelphiSpec {
+        index,
+        left_align,
+        zero_pad,
+        width,
+        prec,
+        conv: spec,
+    })
+}
+
+/// 宽度不足时补空格（默认右对齐＝左侧补；`-` ⇒ 右侧补）。长度按 Unicode 字符计。
+fn pad_width(s: &mut String, spec: &DelphiSpec) {
+    let len = s.chars().count();
+    if len < spec.width {
+        let pad = " ".repeat(spec.width - len);
+        if spec.left_align {
+            s.push_str(&pad);
+        } else {
+            *s = pad + s.as_str();
+        }
+    }
 }
 
 /// `PlayObject.GetShowName()`（`PlayObject.cs:3300-3388`）的 1:1。

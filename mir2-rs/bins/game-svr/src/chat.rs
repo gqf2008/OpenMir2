@@ -544,10 +544,33 @@ pub fn shout_decision(
 ///
 /// C# 的 `string.Format` 对**没有** `{0}` 占位符的模板原样返回——现网 `String.conf:244-246`
 /// 用的是 `%d`（`YouCanSendCyCyLaterMsg=%d秒后...`）⇒ oracle 的提示文本里 `%d` **不被替换**。
-/// 本函数同样不碰 `%`。
+/// 本函数同样不碰 `%`。这是**默认模式**的渲染器（白名单 D-22）；带模式分派的入口是
+/// [`format_int_with`]。
 #[must_use]
 pub fn format_int(template: &str, value: i32) -> String {
     template.replace("{0}", &value.to_string())
+}
+
+/// 喊话两道门提示（`ShoutDecision::TooSoon` / `LevelTooLow`）的渲染入口——白名单 D-22，部署
+/// 开关 `MIR2_NAME_TEMPLATE_FORMAT`（模式随 `StringConf` 入参传入；本函数保持纯函数，不读进程环境）。
+///
+/// - `NameTemplateFormat::DotNet`（默认）= [`format_int`]（只换 `{0}`），**逐字节不变**：现网
+///   `String.conf` 的两条模板是 `%d` 写法 ⇒ 提示文本里 `%d` 原样出现（C# oracle 的缺陷复刻）；
+/// - `NameTemplateFormat::Delphi` = 原版服务端的 `format(模板, [整数])` 语义
+///   （[`crate::enter::delphi_format_int`]：`%d` 替换为整数）。原版这两处 `SysMsg(format(...))`
+///   外没有 `try/except`，`format` 抛 `EConvertError` ⇒ 那条提示不发 ⇒ 这里返回 `None`，调用方
+///   不出帧。
+pub fn format_int_with(
+    template: &str,
+    value: i32,
+    format: crate::strings::NameTemplateFormat,
+) -> Option<String> {
+    match format {
+        crate::strings::NameTemplateFormat::DotNet => Some(format_int(template, value)),
+        crate::strings::NameTemplateFormat::Delphi => {
+            crate::enter::delphi_format_int(template, value)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1052,6 +1075,95 @@ mod tests {
             "现网 String.conf 的 `%d` 在 C# string.Format 下不被替换"
         );
         assert_eq!(format_int("no placeholder", 1), "no placeholder");
+    }
+
+    /// **白名单 D-22（喊话两道门）· 默认模式逐字节不变**：`format_int_with` 的 `DotNet` 臂 ≡
+    /// [`format_int`]；现网两条模板（`%d` 写法）原样输出。期望手写。
+    #[test]
+    fn format_int_with_dotnet_mode_keeps_deployed_templates_verbatim() {
+        use crate::strings::NameTemplateFormat::DotNet;
+        const LATER: &str = "%d秒后才可以再发文字!!!";
+        const NEED: &str = "你的等级要在%d级以上才能用此功能!!!";
+        assert_eq!(format_int_with(LATER, 7, DotNet).as_deref(), Some(LATER));
+        assert_eq!(format_int_with(NEED, 35, DotNet).as_deref(), Some(NEED));
+        assert_eq!(
+            format_int_with("{0}秒后", 3, DotNet).as_deref(),
+            Some("3秒后")
+        );
+        assert_eq!(
+            format_int_with("no placeholder", 1, DotNet).as_deref(),
+            Some("no placeholder")
+        );
+        for t in [LATER, NEED, "{0}秒后", "no placeholder"] {
+            assert_eq!(
+                format_int_with(t, 9, DotNet),
+                Some(format_int(t, 9)),
+                "`DotNet` 臂必须就是 `format_int`：{t:?}"
+            );
+        }
+    }
+
+    /// **白名单 D-22（喊话两道门）· `delphi` 模式**：`%d` 按整数替换——期望按原版
+    /// `format(g_sYouCanSendCyCyLaterMsg, [秒])` / `format(g_sYouNeedLevelMsg, [等级])` 手写。
+    #[test]
+    fn format_int_with_delphi_mode_substitutes_percent_d_as_integer() {
+        use crate::strings::NameTemplateFormat::Delphi;
+        assert_eq!(
+            format_int_with("%d秒后才可以再发文字!!!", 7, Delphi).as_deref(),
+            Some("7秒后才可以再发文字!!!")
+        );
+        assert_eq!(
+            format_int_with("你的等级要在%d级以上才能用此功能!!!", 35, Delphi).as_deref(),
+            Some("你的等级要在35级以上才能用此功能!!!")
+        );
+        // 边界：索引 0 / 左对齐 / 右对齐宽度 / 负数 / `%%` / 花括号非占位符 / 无说明符。
+        assert_eq!(format_int_with("%0:d", 5, Delphi).as_deref(), Some("5"));
+        assert_eq!(
+            format_int_with("[%-4d]", 7, Delphi).as_deref(),
+            Some("[7   ]")
+        );
+        assert_eq!(
+            format_int_with("[%4d]", 7, Delphi).as_deref(),
+            Some("[   7]")
+        );
+        assert_eq!(format_int_with("%d", -3, Delphi).as_deref(), Some("-3"));
+        assert_eq!(
+            format_int_with("%%done=%d%%", 9, Delphi).as_deref(),
+            Some("%done=9%")
+        );
+        assert_eq!(
+            format_int_with("{0}秒后", 3, Delphi).as_deref(),
+            Some("{0}秒后"),
+            "Delphi `Format` 里花括号不是占位符"
+        );
+        assert_eq!(
+            format_int_with("没有说明符", 3, Delphi).as_deref(),
+            Some("没有说明符"),
+            "实参未被消费不报错"
+        );
+    }
+
+    /// **白名单 D-22（喊话两道门）· `delphi` 模式的异常模板 ⇒ `None`**（原版 `format` 抛
+    /// `EConvertError`，`SysMsg` 不执行、这条提示不发）：逐类各留一条；默认模式对同一批模板不受影响。
+    #[test]
+    fn format_int_with_delphi_mode_abnormal_templates_yield_none() {
+        use crate::strings::NameTemplateFormat::{Delphi, DotNet};
+        // 依次覆盖：字符串转换符配整数实参（`%s`、大写 `%S`）、未核实的数值转换符（`%u` / `%x` /
+        // `%f`）、宽度取自实参（`%*d`）、实参索引越界（`%1:d`）、第二个要实参的说明符（`%d %d`、
+        // `%d%s`）、串尾孤立 `%`、说明符在串尾截断（`%5`、`%0:`、`%-`）、带精度（`%.2d`、`%.d`、
+        // `%.10000d`）、补零宽度（`%05d`）、数字 > 9999（`%10000d`）。
+        let abnormal: [&str; 18] = [
+            "%s", "%S", "%u", "%x", "%f", "%*d", "%1:d", "%d %d", "%d%s", "%", "%5", "%0:", "%.2d",
+            "%05d", "%10000d", "%.10000d", "%.d", "%-",
+        ];
+        for t in abnormal {
+            assert_eq!(format_int_with(t, 3, Delphi), None, "模板 {t:?}");
+            assert_eq!(
+                format_int_with(t, 3, DotNet),
+                Some(format_int(t, 3)),
+                "默认模式不受影响：{t:?}"
+            );
+        }
     }
 
     /// **卡 `openmir2-sendrefmsg-range-config` 判据③**：未安装（未走 `sim_loop`）⇒ 生效值是

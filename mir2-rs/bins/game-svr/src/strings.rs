@@ -174,19 +174,29 @@ pub const DEFAULT_CANOT_DROP_IN_SAFE_ZONE_MSG: &str = "安全区不允许扔东�
 /// ——`!IsCanDrop || Envir.Flag.NoThrowItem` 守卫。
 pub const DEFAULT_CANOT_DROP_ITEM_MSG: &str = "当前无法进行此操作!!!";
 
-/// 头顶名字五模板（`RankLevelName` / `ManDearName` / `WoManDearName` / `MasterName` /
-/// `NoMasterName`）的**占位符语义**——部署开关 `MIR2_NAME_TEMPLATE_FORMAT`（白名单 D-*）。
+/// 部署 `String.conf` 模板的**占位符语义**——部署开关 `MIR2_NAME_TEMPLATE_FORMAT`（白名单 D-22）。
+///
+/// 背景：现网 `String.conf` 沿用 Delphi 时代的 `%` 写法（`RankLevelName=%s\`、
+/// `YouCanSendCyCyLaterMsg=%d秒后…` 等），C# oracle 经 `.NET string.Format` 消费（只认 `{0}`）
+/// ⇒ 占位符原样出现在玩家屏幕上；原版服务端（Delphi `SysUtils.Format`）会替换。
+///
+/// **覆盖面**（同一模式、同一开关）：
+/// - ① 头顶名字五模板（`RankLevelName` / `ManDearName` / `WoManDearName` / `MasterName` /
+///   `NoMasterName`）——消费面 `enter::show_name`；
+/// - ② 喊话两道门提示（`YouCanSendCyCyLaterMsg` / `YouNeedLevelSendMsg`）——消费面
+///   `chat::format_int_with`。
 ///
 /// - 现状（未设 / 空串 / 其它值）= [`NameTemplateFormat::DotNet`]：复刻 C# oracle 的
-///   `.NET string.Format` 语义——`%s` **不是**占位符，原样输出（玩家头顶名字显示成字面量
-///   `%s` 的成因）。**默认行为逐字节不变**，既有对拍/金标准预期零改动。
-/// - `delphi` = [`NameTemplateFormat::Delphi`]：原版服务端（Delphi `TPlayObject.GetShowName`
-///   的五处 `format(模板, [名字])`，`SysUtils.Format`）语义——`%s` 是占位符 ⇒ 显示真名。
+///   `.NET string.Format` 语义——`%s` / `%d` **不是**占位符，原样输出（玩家头顶名字显示成字面量
+///   `%s`、喊话提示显示成字面量 `%d` 的成因）。**默认行为逐字节不变**，既有对拍/金标准预期零改动。
+/// - `delphi` = [`NameTemplateFormat::Delphi`]：原版服务端语义（Delphi `SysUtils.Format`——
+///   `TPlayObject.GetShowName` 的五处 `format(模板, [名字])`、喊话两道门的两处 `format(模板, [整数])`）
+///   ——`%s` / `%d` 是占位符 ⇒ 真名 / 真数；`{` `}` 在 Delphi `Format` 里不是占位符。
 ///
 /// 取值判定：**恰等于** `delphi`（大小写敏感；`DELPHI`/带空白 ⇒ 现状）。
 /// 生产启动路径用 `std::env::var(ENV_KEY)` 读**一次**、经 [`NameTemplateFormat::from_env_value`]
-/// 写入 [`StringConf`]；消费面（`enter::show_name`）是纯函数——模式随 `cfg` 入参传入，
-/// **不读进程环境**（测试直接构造枚举，不依赖环境变量）。
+/// 写入 [`StringConf`]；消费面是纯函数——模式随 `cfg` 入参传入，**不读进程环境**
+/// （测试直接构造枚举，不依赖环境变量）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NameTemplateFormat {
     /// 现状：`.NET string.Format` 语义（C# oracle 1:1，`%s` 不是占位符）。

@@ -3765,10 +3765,12 @@ async fn run_inner(args: &[String]) -> Result<()> {
             strings::StringConf::defaults()
         }
     };
-    // **白名单 D-*（头顶名字模板占位符语义）**：部署开关 `MIR2_NAME_TEMPLATE_FORMAT`——进程
-    // 启动时读**一次**并写入配置（`show_name` 是纯函数，模式随 `cfg` 入参，不读环境）。
-    // 未设 / 空串 / 其它值 = 现状（`.NET string.Format` 语义：`%s` 不是占位符——C# oracle 的
-    // 缺陷复刻，默认行为逐字节不变）；`delphi` = 原版服务端语义（`%s` 是占位符 ⇒ 显示真名）。
+    // **白名单 D-22（`String.conf` 模板的占位符语义）**：部署开关 `MIR2_NAME_TEMPLATE_FORMAT`——
+    // 进程启动时读**一次**并写入配置（消费面都是纯函数，模式随 `cfg` 入参，不读环境）。
+    // 未设 / 空串 / 其它值 = 现状（`.NET string.Format` 语义：只认 `{0}`，`%s` / `%d` 不是占位符
+    // ——C# oracle 的缺陷复刻，默认行为逐字节不变）；`delphi` = 原版服务端语义（Delphi `Format`：
+    // `%s` / `%d` 是占位符 ⇒ 真名 / 真数）。
+    // **覆盖面**：① 头顶名字五模板（`enter::show_name`）；② 喊话两道门提示（`chat::format_int_with`）。
     // 环境变量取值**恰等于** `delphi` 才启用（大小写敏感、不 trim）——拼错的取值在这里可见。
     let name_template_raw = std::env::var(strings::NameTemplateFormat::ENV_KEY);
     let name_template_format =
@@ -3781,7 +3783,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
     };
     glog!(
         "INF",
-        "头顶名字模板占位符语义：{}（{}={}）",
+        "头顶名字模板占位符语义：{}（{}={}）；覆盖：头顶名字五模板、喊话两道门提示",
         name_template_format.as_str(),
         strings::NameTemplateFormat::ENV_KEY,
         name_template_shown
@@ -6059,7 +6061,8 @@ fn handle_channel_say(
 /// 区 0（[`handle_channel_say`] 的 `ChannelSay::Shout` 臂）与区 k
 /// （[`handle_zone_command_on`] 的 `CM_SAY` 本地臂）共用**同一份**实现：
 /// 三门 `!boQUIZ` → `now - ShoutMsgTick > 10_000`（严格 `>`）→ `Abil.Level > CanShoutMsgLevel`；
-/// 失败各回**自己**一条 `SM_SYSMESSAGE(100)`（红字、`Recog` = 自己），且**不写** `ShoutMsgTick`；
+/// 失败各回**自己**一条 `SM_SYSMESSAGE(100)`（红字、`Recog` = 自己；提示文本按 `String.conf` 模板的
+/// 占位符语义渲染，白名单 D-22——`delphi` 模式下模板畸形则这条不发），且**不写** `ShoutMsgTick`；
 /// 全过后在发帧**之前**写 `shout_msg_tick`（`PlayObject.Chat.cs:190`），随后按 oracle NRE 1:1
 /// **零帧**（T-118）——收件人非空时记同一条 ERR 日志（`CryCry` 的 `SendMsg(null, RM_CRY, …)` NRE）。
 ///
@@ -6098,14 +6101,26 @@ fn handle_local_shout(
         .is_some_and(|flag| flag.bo_quiz);
     match chat::shout_decision(world.clock_ms, last_tick, level, can_shout_level, map_quiz) {
         chat::ShoutDecision::Send => {}
+        // 提示文本按 `String.conf` 模板的占位符语义渲染（白名单 D-22）：默认模式逐字节同改前；
+        // `delphi` 模式下模板畸形 ⇒ 原版 `format` 抛异常、这条提示不发（`None` ⇒ 不出帧）。
         chat::ShoutDecision::TooSoon(secs) => {
-            let msg = chat::format_int(strings.you_can_send_cycy_later_msg(), secs);
-            send_self_sysmsg(gates, colors, speaker, &msg);
+            if let Some(msg) = chat::format_int_with(
+                strings.you_can_send_cycy_later_msg(),
+                secs,
+                strings.name_template_format(),
+            ) {
+                send_self_sysmsg(gates, colors, speaker, &msg);
+            }
             return;
         }
         chat::ShoutDecision::LevelTooLow(need) => {
-            let msg = chat::format_int(strings.you_need_level_msg(), need);
-            send_self_sysmsg(gates, colors, speaker, &msg);
+            if let Some(msg) = chat::format_int_with(
+                strings.you_need_level_msg(),
+                need,
+                strings.name_template_format(),
+            ) {
+                send_self_sysmsg(gates, colors, speaker, &msg);
+            }
             return;
         }
         chat::ShoutDecision::MapDisable => {
@@ -19830,7 +19845,7 @@ fn handle_spell_cmd_with_magic(
                             // oracle `DefenceUp`/`MagDefenceUp`（`BaseObject.cs:2159/2165-2186`）恒发
                             // `SysMsg(...)`（100，仅自己）+ `RecalcAbilitys()`（`StatusChanged()` 广播含自
                             // + `SendUpdateMsg` 自更新 ⇒ 657×2）+ `SendMsg(RM_ABILITY)`（52，仅自己）。
-                            // 文案取自 `MessageSettings` 源码缺省（`防御力增加{0}秒`/`魔法防御力增加{0}秒`；
+                            // 文案取自 `MessageSettings` 源码缺省（`防御力增加{0}秒`/`魔法防御力增加{0}秒`;
                             // 部署 `String.conf` 同串，配置面未接入 `handle_spell_cmd`——登记）；
                             // 绿色 `[Setup] GreenMsgFColor/BColor = 219/255`（部署值）。
                             for ev in world.take_buff_applies() {
@@ -142927,6 +142942,139 @@ mod zone_command_tests {
             perf_counters::zone_cmd_unsupported(),
             u0,
             "本地执行不得计 zone_cmd_unsupported"
+        );
+    }
+
+    /// **白名单 D-22 · 喊话两道门提示的占位符语义（卡 `openmir2-string-template-delphi-followups`）**：
+    /// 现网 `String.conf` 的两条模板是 `%d` 写法。同一模板、同一输入，两种模式的 `SM_SYSMESSAGE(100)`
+    /// 线缆体不同——期望全部手写（不取自 `chat::format_int*`），经生产入口 `handle_local_shout`
+    /// 出帧后逐字节比较。
+    ///
+    /// 牙①（默认面）：`format_int_with` 的 `DotNet` 臂被改成 `delphi` 渲染 ⇒ (1a)(2a) 红；
+    /// 牙②（delphi 面）：`Delphi` 臂被改成 `format_int` ⇒ (1b)(2b) 红；
+    /// 牙③：`delphi` 模式畸形模板 ⇒ 不出帧（原版 `format` 抛异常、`SysMsg` 不执行）；
+    /// 牙④：`delphi` 模式下 `{0}` 不是占位符（C# 写法的模板请用默认模式）。
+    #[test]
+    fn shout_gate_prompts_follow_name_template_format_switch() {
+        use crate::strings::NameTemplateFormat::{Delphi, DotNet};
+        // 现网 `String.conf` 两条模板的原文（GBK 解码后的 UTF-8 形态，喂给 `strings::parse` 前再编码）。
+        const DEPLOYED: &str = "[String]\nYouCanSendCyCyLaterMsg=%d秒后才可以再发文字!!!\nYouNeedLevelSendMsg=你的等级要在%d级以上才能用此功能!!!\n";
+        // C# 源码缺省写法（花括号）。
+        const BRACED: &str = "[String]\nYouCanSendCyCyLaterMsg={0}秒后才可以再发文字!!!\n";
+        // `delphi` 模式下会抛 `EConvertError` 的畸形模板（字符串转换符配整数实参 / 第二个要实参）。
+        const MALFORMED: &str = "[String]\nYouCanSendCyCyLaterMsg=%s秒后才可以再发文字!!!\nYouNeedLevelSendMsg=%d级以上 %d级!!!\n";
+
+        /// 发一次 `!hi` ⇒ `(actor, 首帧线缆体, 之后的 shout_msg_tick)`。
+        /// `shout_msg_tick = 17_000` 配 `clock_ms = 20_000` ⇒ TooSoon(7)；`0` ⇒ 走等级门。
+        fn shout_once(
+            tag: &str,
+            mode: crate::strings::NameTemplateFormat,
+            templates: &str,
+            level: u8,
+            shout_msg_tick: i64,
+        ) -> (i32, Option<Vec<u8>>, i64) {
+            let (mut state, actor) = landed(tag, zone::ZoneId::new(1));
+            let (gates, mut rx) = gates_and_rx();
+            let mut shared = SharedServices::for_test();
+            shared.enter_cfg.can_shout_msg_level = 34;
+            shared.enter_cfg.string_conf =
+                crate::strings::parse(&enter::gbk(templates)).with_name_template_format(mode);
+            state.host.world.clock_ms = 20_000;
+            let mut sg = crate::tests::test_session_ground(actor);
+            sg.equip.abil.level = level;
+            sg.shout_msg_tick = shout_msg_tick;
+            state.host.ground_sessions.insert("hero".to_string(), sg);
+            assert_eq!(
+                handle_zone_command_with_tail_and_shared(
+                    &mut state,
+                    &gates,
+                    "hero",
+                    7,
+                    &cmd(chat::CM_SAY, 0, 0, 0),
+                    Some("!hi"),
+                    &shared,
+                ),
+                ZoneCmdOutcome::Dispatched
+            );
+            let body = match rx.try_recv() {
+                Ok(SimToGate::SendFrame { socket, body }) => {
+                    assert_eq!(socket, 7);
+                    Some(body)
+                }
+                Ok(other) => panic!("期望 SendFrame，得到 {other:?}"),
+                Err(_) => None,
+            };
+            assert!(rx.try_recv().is_err(), "提示之外不得有帧");
+            (
+                actor,
+                body,
+                state.host.ground_sessions["hero"].shout_msg_tick,
+            )
+        }
+
+        /// 手写期望帧：`SM_SYSMESSAGE(100)`，红字（`RedMsgFColor/RedMsgBColor`），GBK 正文。
+        fn want(actor: i32, text: &str) -> Vec<u8> {
+            let shared = SharedServices::for_test();
+            game_svr::smframe::sm_sysmessage(
+                actor,
+                u16::from(shared.colors.red_f),
+                u16::from(shared.colors.red_b),
+                &enter::gbk(text),
+            )
+        }
+
+        // (1) TooSoon：3 秒前刚喊过 ⇒ 剩余 7 秒。
+        let (actor, body, tick) =
+            shout_once("ntf_shout_toosoon_dotnet", DotNet, DEPLOYED, 40, 17_000);
+        assert_eq!(
+            body.as_deref(),
+            Some(want(actor, "%d秒后才可以再发文字!!!").as_slice()),
+            "(1a) 默认模式：现网模板的 `%d` 原样出现（C# oracle 缺陷复刻，逐字节不变）"
+        );
+        assert_eq!(tick, 17_000, "被时间门拒绝不写 tick");
+        let (actor, body, tick) =
+            shout_once("ntf_shout_toosoon_delphi", Delphi, DEPLOYED, 40, 17_000);
+        assert_eq!(
+            body.as_deref(),
+            Some(want(actor, "7秒后才可以再发文字!!!").as_slice()),
+            "(1b) delphi 模式：`%d` 按整数替换（原版 format 语义）"
+        );
+        assert_eq!(tick, 17_000, "被时间门拒绝不写 tick");
+        // (2) 等级门：等级 34 == CanShoutMsgLevel ⇒ 拒，need = 35。
+        let (actor, body, tick) = shout_once("ntf_shout_level_dotnet", DotNet, DEPLOYED, 34, 0);
+        assert_eq!(
+            body.as_deref(),
+            Some(want(actor, "你的等级要在%d级以上才能用此功能!!!").as_slice()),
+            "(2a) 默认模式：现网模板的 `%d` 原样出现"
+        );
+        assert_eq!(tick, 0);
+        let (actor, body, tick) = shout_once("ntf_shout_level_delphi", Delphi, DEPLOYED, 34, 0);
+        assert_eq!(
+            body.as_deref(),
+            Some(want(actor, "你的等级要在35级以上才能用此功能!!!").as_slice()),
+            "(2b) delphi 模式：`%d` 按整数替换"
+        );
+        assert_eq!(tick, 0);
+        // (3) delphi 模式 + 畸形模板 ⇒ 不出帧（原版 format 抛 EConvertError）。
+        let (actor, body, tick) =
+            shout_once("ntf_shout_bad_toosoon", Delphi, MALFORMED, 40, 17_000);
+        assert!(
+            body.is_none(),
+            "(3a) 畸形模板不发提示，得到 {body:?}（actor {actor}）"
+        );
+        assert_eq!(tick, 17_000);
+        let (actor, body, tick) = shout_once("ntf_shout_bad_level", Delphi, MALFORMED, 34, 0);
+        assert!(
+            body.is_none(),
+            "(3b) 畸形模板不发提示，得到 {body:?}（actor {actor}）"
+        );
+        assert_eq!(tick, 0);
+        // (4) delphi 模式下 `{0}` 不是占位符（登记的边界）。
+        let (actor, body, _) = shout_once("ntf_shout_braced_delphi", Delphi, BRACED, 40, 17_000);
+        assert_eq!(
+            body.as_deref(),
+            Some(want(actor, "{0}秒后才可以再发文字!!!").as_slice()),
+            "(4) delphi 模式按 Delphi Format 语义：花括号原样输出"
         );
     }
 
