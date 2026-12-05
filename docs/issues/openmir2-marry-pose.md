@@ -24,12 +24,12 @@
 2. 命令入口快照 `GetPoseCreate()`（宿主拿不到别的会话的 `&mut`，脚本侧是快照）；
 3. 脚本对**其它会话/世界**的写走有序效应队列，在发送者帧队列 flush 之后按动作序落地
    （含 `pose` 标签脚本递归，与 oracle 的 per-recipient `MsgQueue` 同结构）；
-4. #7 登录尾段 `CheckMarry()` / `CheckMaster()`（`PlayObject.cs:1443-1446`）——只做
+4. #7 登录尾段 `CheckMarry()` / `CheckMaster()`（`src/M2Server/Player/PlayObject.cs:1443-1447`）——只做
    **已有记录的提示/绑定**；师徒关系的**建立**仍不可达（P11，见 §5）；
 5. `MakeGhost()` 配偶段（下线红字 + 清双方 `DearHuman`）；
 6. `RefShowName()`：展示名重算 + 同屏 `SM_USERNAME(42)`；
 7. 存档三字段回写/装载（`DearName`/`MasterName`/`IsMaster`）；
-8. `strings.rs` 新增 oracle 同源 Key 18 个（`MessageSettings.cs:155-181`），
+8. `strings.rs` 新增 oracle 同源 Key 18 个（`src/Modules/SystemModule/MessageSettings.cs:155-181`），
    两臂语义（`string.Format` / `.Replace`）逐键对照（§3）。
 
 ## 1. 写集（实际改动）
@@ -37,11 +37,11 @@
 | 文件 | 改动 |
 | --- | --- |
 | `mir2-rs/crates/script/src/engine/mod.rs` | `ScriptPlayer` 新增 3 个缺省空 hook：`bind_dear_human`（`:779`）、`bind_pose_dear_human`（`:792`）、`clear_force_un_marry_dear`（`:807`） |
-| `mir2-rs/crates/script/src/engine/actions.rs` | `RESPONSEMARRY OK` 支补 `bind_dear_human`/`bind_pose_dear_human`（`ExecutionProcessingSys.cs:3309/3311`）；`FORCE` 支补 `clear_force_un_marry_dear`（`:3663-3682`） |
+| `mir2-rs/crates/script/src/engine/actions.rs` | `RESPONSEMARRY OK` 支补 `bind_dear_human`/`bind_pose_dear_human`（`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3309/3311`）；`FORCE` 支补 `clear_force_un_marry_dear`（`:3663-3682`） |
 | `mir2-rs/crates/script/tests/engine_tests.rs` | `MockPlayer` 计数 + 用例 `marry_response_ok_binds_dear_human_only_on_success`（拒绝不绑、OK 各绑一次、UNMARRY 不清引用——`:3634-3641` 口径） |
 | `mir2-rs/bins/game-svr/src/npc.rs` | `PoseHostPlayer`/`MarryEffect`/`MarryOp`；`NpcPlayer` 20 项婚姻覆写（见 §2） |
 | `mir2-rs/bins/game-svr/src/strings.rs` | 18 个 `[String]` 键 + `format_dotnet`（`{n}` 最小 `string.Format` 等价）+ `marry_pose_format_arm_tests` |
-| `mir2-rs/bins/game-svr/src/lib.rs` | `DeferredSend::Marry`/`MarryDeferred`/`ShopSession` 5 字段；`run_merchant_goto` 播种与写回；`push_marry_deferred`/`apply_marry_deferred`/`apply_marry_effects`/`run_pose_label`（`12478-12760`）；`login_check_marry`（`13076`）/`login_check_master`（`13165`）/`notify_spouse_on_leave`（`13241`）/`get_play_object_id`（`12994`）；`pose_host_snapshot`（`13297`）；`drain_show_name_refresh`（`26003`，sim 循环 `HostMarryShowName` 段）；存档回写（`17160-17165`）、登录 `master_name` 装载（`session_ground_from_login`）、登录 Ok 尾段调用、区 0 `Closed` 臂配偶通知 |
+| `mir2-rs/bins/game-svr/src/lib.rs` | `DeferredSend::Marry`/`MarryDeferred`/`ShopSession` 5 字段；`run_merchant_goto` 播种与写回；`push_marry_deferred`/`apply_marry_deferred`/`apply_marry_effects`/`run_pose_label`；`login_check_marry`/`login_check_master`/`notify_spouse_on_leave`/`get_play_object_id`；`pose_host_snapshot`；`drain_show_name_refresh`（`26003`，sim 循环 `HostMarryShowName` 段）；存档回写、登录 `master_name` 装载（`session_ground_from_login`）、登录 Ok 尾段调用、区 0 `Closed` 臂配偶通知 |
 | `mir2-rs/tests/parity/coverage/script_host_noop_audit.json` / `.py` | 22 行翻 `safe/overridden` + 3 行新增（`bind_dear_human`/`bind_pose_dear_human`/`clear_force_un_marry_dear`）；计数 171/168/3（safe 96 / needs_card 73 / covered 2；safe_kind overridden 93 / equivalent 2 / approximation 1） |
 | 白名单 | T-306…T-313 各行加 2026-12-05 订正（可达性恢复）；新增 T-319（pose 侧标签执行点，见 §4.3） |
 
@@ -51,23 +51,23 @@
 
 | 缝 | oracle | 生产实现 |
 | --- | --- | --- |
-| `pose()`/`pose_actor_id`/`pose_dear_name` | `BaseObject.GetPoseCreate()`（`BaseObject.cs:1253-1263`） | `handle_shop_cmd_inner`/`handle_click_npc_cmd` 在取 `sessions.get_mut` **之前**算 `pose_host_snapshot`（前方格首个 `!Ghost && !Death`，`is_mutual` = 对方也面朝自己），存 `ShopSession.pose_host`，`run_merchant_goto` 灌进 `NpcPlayer` |
-| `gender`/`dear_name`/`master_name`/`is_master` | `PlayObject.cs:26/645/674`、`WorldServer.cs:1134-1136` | 读 `SessionGround.gm`（`GmSession`）；登录装载含 `master_name`（补装载面） |
-| `set_dear_name`/`set_pose_dear_name` | `ExecutionProcessingSys.cs:3313/3315/3654-3655` | 自方写 `NpcPlayer.dear_name` + 脚本尾写回 `gm.dear_name`；对方入队 `SetDearName` |
-| `is_start_marry`/`set_is_start_marry`/`set_pose_is_start_marry` | `PlayObject.cs:709`、`ExecutionProcessingSys.cs:3254-3255/3306-3307` | 自方 `ShopSession.is_start_marry`；对方入队 `SetIsStartMarry`（目标在线即补建会话条目） |
-| `is_start_un_marry` 三件 | `PlayObject.cs:711`、`:3619-3648` | 同上（`SetIsStartUnMarry`） |
-| `inc_marry_count`/`inc_pose_marry_count` | `PlayObject.cs:674`（`byte`）、`:3640/3642` | 自方 `wrapping_add`；对方入队 `IncMarryCount` |
-| `bind_dear_human`/`bind_pose_dear_human` | `ExecutionProcessingSys.cs:3309/3311` | 入队 `BindDearHuman{counterpart}` ⇒ 宿主写 `Entity.pvp_state.dear_human`（`combat.rs:505/625` 的 HAM_DEAR 读它） |
-| `ref_show_name`/`pose_ref_show_name` | `BaseObject.Base.cs:1174-1177` | 入队 `RefShowName` ⇒ 置 `pending_show_name_refresh`，sim 循环 `drain_show_name_refresh` 重算 `GetShowName()` + 同屏 42 |
-| `pose_goto_label` | `ExecutionProcessingSys.cs:3239/3286/3305/3321/3619/3648`（`GotoLable(poseHuman, label, false)`） | 入队 `GotoLabel`；命令尾 `run_pose_label` 用**同一**商人脚本给对方跑该标签（偏差 §4.3 / T-319） |
-| `clear_force_un_marry_dear` | `ExecutionProcessingSys.cs:3663-3682`（FORCE 支 `GetPlayObject(DearName)`） | 入队三条按名效应（`SetDearName("")`/`IncMarryCount`/`RefShowName`）；离线 ⇒ 丢弃（oracle 的 `UnMarry.txt` 追加整段被注释） |
-| 登录 `CheckMarry` | `PlayObject.Base.cs:2884-2948`，调用点 `PlayObject.cs:1443-1446` | `login_check_marry`（`lib.rs:13076`）：配偶在线 ⇒ 双方蓝字 + `DearHuman.DearHuman = this`；离线 ⇒ 单条红字 |
-| 登录 `CheckMaster` 通知段 | `PlayObject.Base.cs:3069-3111` | `login_check_master`（`lib.rs:13165`）：`IsMaster` 选 `MasterOnline*` / `MasterListOnline*`；离线红字。出师/名单支见 §5 |
-| `MakeGhost` 配偶段 | `PlayObject.cs:3452-3475` | 区 0 `GateEvent::Closed` 臂在 `online_take` 之前 `notify_spouse_on_leave`（`lib.rs:13241`）：红字 + 双方 `dear_human = None` |
-| 存档三字段 | `WorldServer.cs:1289-1291`（`MakeSaveRcd`） | `build_save_record_with_map_name`：`master_name`/`is_master`/`dear_name` 取 `gm` 活值（空串落 `None`） |
-| 登录装载 | `WorldServer.cs:1134` | `session_ground_from_login`：`gm.master_name = d.master_name`（`from_character` 未收该字段） |
+| `pose()`/`pose_actor_id`/`pose_dear_name` | `BaseObject.GetPoseCreate()`（`src/M2Server/Actor/BaseObject.cs:1253-1263`） | `handle_shop_cmd_inner`/`handle_click_npc_cmd` 在取 `sessions.get_mut` **之前**算 `pose_host_snapshot`（前方格首个 `!Ghost && !Death`，`is_mutual` = 对方也面朝自己），存 `ShopSession.pose_host`，`run_merchant_goto` 灌进 `NpcPlayer` |
+| `gender`/`dear_name`/`master_name`/`is_master` | `src/M2Server/Player/PlayObject.cs:26/645/674`、`src/GameSrv/Word/WorldServer.cs:1134-1136` | 读 `SessionGround.gm`（`GmSession`）；登录装载含 `master_name`（补装载面） |
+| `set_dear_name`/`set_pose_dear_name` | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3313/3315/3654-3655` | 自方写 `NpcPlayer.dear_name` + 脚本尾写回 `gm.dear_name`；对方入队 `SetDearName` |
+| `is_start_marry`/`set_is_start_marry`/`set_pose_is_start_marry` | `src/M2Server/Player/PlayObject.cs:709`、`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3254-3255/3306-3307` | 自方 `ShopSession.is_start_marry`；对方入队 `SetIsStartMarry`（目标在线即补建会话条目） |
+| `is_start_un_marry` 三件 | `src/M2Server/Player/PlayObject.cs:711`、`:3619-3648` | 同上（`SetIsStartUnMarry`） |
+| `inc_marry_count`/`inc_pose_marry_count` | `src/M2Server/Player/PlayObject.cs:674`（`byte`）、`:3640/3642` | 自方 `wrapping_add`；对方入队 `IncMarryCount` |
+| `bind_dear_human`/`bind_pose_dear_human` | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3309/3311` | 入队 `BindDearHuman{counterpart}` ⇒ 宿主写 `Entity.pvp_state.dear_human`（`combat.rs:505/625` 的 HAM_DEAR 读它） |
+| `ref_show_name`/`pose_ref_show_name` | `src/M2Server/Actor/BaseObject.cs:1174-1177` | 入队 `RefShowName` ⇒ 置 `pending_show_name_refresh`，sim 循环 `drain_show_name_refresh` 重算 `GetShowName()` + 同屏 42 |
+| `pose_goto_label` | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3239/3286/3305/3321/3619/3648`（`GotoLable(poseHuman, label, false)`） | 入队 `GotoLabel`；命令尾 `run_pose_label` 用**同一**商人脚本给对方跑该标签（偏差 §4.3 / T-319） |
+| `clear_force_un_marry_dear` | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3663-3682`（FORCE 支 `GetPlayObject(DearName)`） | 入队三条按名效应（`SetDearName("")`/`IncMarryCount`/`RefShowName`）；离线 ⇒ 丢弃（oracle 的 `UnMarry.txt` 追加整段被注释） |
+| 登录 `CheckMarry` | `src/M2Server/Player/PlayObject.Base.cs:2884-2948`，调用点 `src/M2Server/Player/PlayObject.cs:1443-1447` | `login_check_marry`（`login_check_marry`（`lib.rs` 符号锚））：配偶在线 ⇒ 双方蓝字 + `DearHuman.DearHuman = this`；离线 ⇒ 单条红字 |
+| 登录 `CheckMaster` 通知段 | `src/M2Server/Player/PlayObject.Base.cs:3069-3111` | `login_check_master`（`login_check_master`（`lib.rs` 符号锚））：`IsMaster` 选 `MasterOnline*` / `MasterListOnline*`；离线红字。出师/名单支见 §5 |
+| `MakeGhost` 配偶段 | `src/M2Server/Player/PlayObject.cs:3452-3475` | 区 0 `GateEvent::Closed` 臂在 `online_take` 之前 `notify_spouse_on_leave`（`notify_spouse_on_leave`（`lib.rs` 符号锚））：红字 + 双方 `dear_human = None` |
+| 存档三字段 | `src/GameSrv/Word/WorldServer.cs:1289-1291`（`MakeSaveRcd`） | `build_save_record_with_map_name`：`master_name`/`is_master`/`dear_name` 取 `gm` 活值（空串落 `None`） |
+| 登录装载 | `src/GameSrv/Word/WorldServer.cs:1134` | `session_ground_from_login`：`gm.master_name = d.master_name`（`from_character` 未收该字段） |
 
-`GetPlayObject(name)`（`WorldServer.cs:937-957`）等价 = `get_play_object_id`：`ChrName`
+`GetPlayObject(name)`（`src/GameSrv/Word/WorldServer.cs:937-957`）等价 = `get_play_object_id`：`ChrName`
 **OrdinalIgnoreCase** 首个、`!Ghost`；`IsPasswordLocked`/`ObMode`/`AdminMode` 三门本骨架无生产写点，
 合取后仍是 `!Ghost` 一道门（登记）。
 
@@ -75,9 +75,9 @@
 
 oracle 的两条臂**不同**，必须分开实现：
 
-- **`string.Format` 臂**：`CheckMarry`/`CheckMaster` 的四组提示（`PlayObject.Base.cs:2895-3111`）。
+- **`string.Format` 臂**：`CheckMarry`/`CheckMaster` 的四组提示（`src/M2Server/Player/PlayObject.Base.cs:2895-3111`）。
   模板里的 `{n}` 被替换，`%d`/`%m`/`%s` **不是占位符**。实现 = `strings::format_dotnet`。
-- **`.Replace` 臂**：`MakeGhost` 配偶段（`PlayObject.cs:3452-3475`）：`%d`→`DearName`、
+- **`.Replace` 臂**：`MakeGhost` 配偶段（`src/M2Server/Player/PlayObject.cs:3452-3475`）：`%d`→`DearName`、
   `%s`→`ChrName`、`%m`→`MapDesc`、`%x`/`%y`→坐标，**真替换**。
 
 部署 `E:/MirServer/M2GameSvr/String.conf` 中 18 键**全部存在**（第 129-138、148-155 行），全部是
@@ -104,7 +104,7 @@ oracle 的两条臂**不同**，必须分开实现：
 | `MasterListNotOnlineMsg`(154) | `你的师父现不在线!!!` | 原样 |
 | `MasterNotOnlineMsg`(155) | `你的徒弟现不在线!!!` | 原样 |
 
-**缺键行为**：`[String]` 段无该键 ⇒ 回落 C# 源码默认（`MessageSettings.cs:155-181`，`{0}` 写法，
+**缺键行为**：`[String]` 段无该键 ⇒ 回落 C# 源码默认（`src/Modules/SystemModule/MessageSettings.cs:155-181`，`{0}` 写法，
 Format 臂下会真替换）。与既有 40+ 个 `[String]` 键同口径（`strings.rs` 的 `Option` + `unwrap_or`）。
 键名大小写不敏感（`ConfigFile` 段/键 `OrdinalIgnoreCase`）。
 
@@ -145,7 +145,7 @@ oracle 动作里 `poseHuman.DearName = …`、`poseHuman.IsStartMarry = …` 写
 
 ### 4.3 T-319：`pose` 侧标签执行点
 
-- **oracle 调用点**：`ExecutionProcessingSys.cs:3239`（MARRY 开局 `GotoLable(poseHuman, "@StartMarry", false)`）、
+- **oracle 调用点**：`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3239`（MARRY 开局 `GotoLable(poseHuman, "@StartMarry", false)`）、
   `:3286`（REQUESTMARRY `@RevMarry`）、`:3305`（RESPONSEMARRY OK `@EndMarry`）、`:3321`（拒绝 `@EndMarryFail`）、
   `:3619`（UNMARRY 开局 `@StartUnMarry`）、`:3648`（`@UnMarryEnd`）。触发条件 = 上述动作分支命中。
   oracle 在这些调用点**立即**用同一 `Merchant.ScriptList` 给对方玩家跑标签。
@@ -160,11 +160,11 @@ oracle 动作里 `poseHuman.DearName = …`、`poseHuman.IsStartMarry = …` 写
 
 | 项 | 状态 | 依据 |
 | --- | --- | --- |
-| `UnMarry.txt` 支（`PlayObject.Base.cs:2888-2915`） | 不可达，未实现 | 部署文件 0 字节；oracle 唯一写点（FORCE 离线追加）**整段被注释**（`ExecutionProcessingSys.cs:3675-3682`）⇒ 恒空 |
-| `UnForceMasterList` 支（`:2954-2974`） | 不可达，未实现 | 部署无 `UnForceMasterList.txt`；`SaveUnForceMasterList` 函数体被注释（`M2Share.cs:1240`）⇒ 运行期无写点 |
+| `UnMarry.txt` 支（`src/M2Server/Player/PlayObject.Base.cs:2888-2915`） | 不可达，未实现 | 部署文件 0 字节；oracle 唯一写点（FORCE 离线追加）**整段被注释**（`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3675-3682`）⇒ 恒空 |
+| `UnForceMasterList` 支（`:2954-2974`） | 不可达，未实现 | 部署无 `UnForceMasterList.txt`；`SaveUnForceMasterList` 函数体被注释（`src/M2Server/M2Share.cs:1240`）⇒ 运行期无写点 |
 | `CheckMaster` 出师支（`:2976-3051`） | **登记：记录可达、本卡未实现** | 触发 = 徒弟记录（`MasterName` 非空、`!IsMaster`）登录且 `Abil.Level >= MasterOKLevel`（部署 30）。在线师父支要 `MasterHuman.MasterList`（对象引用，T-168）与师父侧 `MasterName` 清写；离线师父支要写 `UnMasterList.txt` 文件（新文件管理）。二者都超出 #7「登录提示」范围 ⇒ 交总监裁定是否另开卡 |
 | `CheckMaster` 通知段的 `MasterHuman`/`MasterList` 引用链（`:3069-3111` 的 `MasterHuman.MasterHuman = this` 等） | 未建模（T-168） | 只做「按名解析 + 双方 sysmsg」；对象引用无对等物，引用链本身无客户端可见行为 |
-| `MakeGhost` 师徒段（`PlayObject.cs:3476-3510`） | 未建模（T-168 同因） | 只做配偶段 |
+| `MakeGhost` 师徒段（`src/M2Server/Player/PlayObject.cs:3476-3510`） | 未建模（T-168 同因） | 只做配偶段 |
 | 拜师/出师脚本动作的生产可达 | 不在本卡 | P11：`ActionOfMaster` 族未接 `NpcPlayer`；工作令明确「不为 #7 新开入口」 |
 | 30s `DearHuman` 复查、`GetChrColor` 逐观察者、区 k 展示名段 | 见 §4.2 | — |
 
@@ -188,7 +188,7 @@ pre-existing 红**（`space_move`、`send_update_item`、`set_use_item_desc`、`
 ## 7. 测试与变异牙（代码已写，等窗口跑红→绿）
 
 用例都在生产函数上（不走 mock 替身）：`bins/game-svr/src/lib.rs` 的 `mod marry_pose_wiring`
-（`lib.rs:154300+`）+ `strings.rs::marry_pose_format_arm_tests` + `engine_tests.rs` 的绑定用例。
+（`mod marry_pose_wiring`（`lib.rs` 符号锚））+ `strings.rs::marry_pose_format_arm_tests` + `engine_tests.rs` 的绑定用例。
 
 | 用例 | 断言要点 | 牙（删/改哪行 ⇒ 红） |
 | --- | --- | --- |
