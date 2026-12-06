@@ -593,6 +593,7 @@ pub struct EntitySpawn {
     pub pk_point: i32,
     pub pvp_flag: bool,
     pub pvp_name_color_tick: i64,
+    pub dec_pk_point_tick: i64,
     pub die_in_fight3_zone: bool,
     // ---- S4b-1：状态位/生命周期/外观/类专用状态（`insert` 时落成对应组件）----
     // 生成期写入（如 `e.race = …`）保持平铺写法；插入后真值只在组件里。
@@ -1022,6 +1023,7 @@ impl EntitySpawn {
                 pk_point: self.pk_point,
                 pvp_flag: self.pvp_flag,
                 pvp_name_color_tick: self.pvp_name_color_tick,
+                dec_pk_point_tick: self.dec_pk_point_tick,
                 die_in_fight3_zone: self.die_in_fight3_zone,
             },
             flags,
@@ -1147,6 +1149,7 @@ pub struct EntityRef<'a> {
     pub pk_point: i32,
     pub pvp_flag: bool,
     pub pvp_name_color_tick: i64,
+    pub dec_pk_point_tick: i64,
     pub die_in_fight3_zone: bool,
     // ---- S4b-1：状态位/生命周期/外观/类状态的只读投影 ----
     pub invisible: bool,
@@ -1342,6 +1345,7 @@ impl<'a> EntityRef<'a> {
             pk_point: pvp.pk_point,
             pvp_flag: pvp.pvp_flag,
             pvp_name_color_tick: pvp.pvp_name_color_tick,
+            dec_pk_point_tick: pvp.dec_pk_point_tick,
             die_in_fight3_zone: pvp.die_in_fight3_zone,
             invisible: flags.invisible,
             hide_mode: flags.hide_mode,
@@ -1598,6 +1602,7 @@ impl PvpView for EntitySpawn {
             pk_point: self.pk_point,
             pvp_flag: self.pvp_flag,
             pvp_name_color_tick: self.pvp_name_color_tick,
+            dec_pk_point_tick: self.dec_pk_point_tick,
             die_in_fight3_zone: self.die_in_fight3_zone,
         }
     }
@@ -1658,6 +1663,7 @@ impl PvpView for EntityRef<'_> {
             pk_point: self.pk_point,
             pvp_flag: self.pvp_flag,
             pvp_name_color_tick: self.pvp_name_color_tick,
+            dec_pk_point_tick: self.dec_pk_point_tick,
             die_in_fight3_zone: self.die_in_fight3_zone,
         }
     }
@@ -1942,6 +1948,7 @@ impl EntitySpawn {
             pk_point: 0,
             pvp_flag: false,
             pvp_name_color_tick: 0,
+            dec_pk_point_tick: 0,
             die_in_fight3_zone: false,
             // S4b-1 ctor 缺省（与迁移前 `EntitySpawn::new` 逐字段一致；`name_color=255`、
             // `race=ACTOR_RACE_PLAY` 是 ctor 覆盖值，见迁移文档 §3.4）。
@@ -2889,6 +2896,7 @@ impl EntityStore {
             pk_point: spawn.pk_point,
             pvp_flag: spawn.pvp_flag,
             pvp_name_color_tick: spawn.pvp_name_color_tick,
+            dec_pk_point_tick: spawn.dec_pk_point_tick,
             die_in_fight3_zone: spawn.die_in_fight3_zone,
         };
         let flags = spawn.flags_component();
@@ -3259,6 +3267,7 @@ impl EntityStore {
             pk_point: pvp.pk_point,
             pvp_flag: pvp.pvp_flag,
             pvp_name_color_tick: pvp.pvp_name_color_tick,
+            dec_pk_point_tick: pvp.dec_pk_point_tick,
             die_in_fight3_zone: pvp.die_in_fight3_zone,
             invisible: flags.invisible,
             hide_mode: flags.hide_mode,

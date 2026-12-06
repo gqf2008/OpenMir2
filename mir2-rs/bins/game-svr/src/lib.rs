@@ -4537,6 +4537,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         kill_human_add_pk_point: cfg.kill_human_add_pk_point,
         kill_human_dec_luck_point: cfg.kill_human_dec_luck_point,
         pk_settlement_oracle: pk_settlement_oracle_mode,
+        pk_level1_name_color: cfg.pk_level1_name_color,
+        pk_level2_name_color: cfg.pk_level2_name_color,
         upgrade_weapon_max_point: cfg.upgrade_weapon_max_point,
         dec_lamp_dura: cfg.dec_lamp_dura,
         console_show_user_count_time: game_svr::castle::load_console_show_user_count_time(&conf),
@@ -27990,7 +27992,11 @@ fn drain_pk_flag_downlink(
     online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
 ) {
-    let expiries = world.check_pk_status();
+    // oracle `PlayObject.Run()` 的行序：`DecPkPoint` 块（`:249-255`）在
+    // `DecLightItemDrugTime` 块（`:257-262`，含 `CheckPkStatus`）**之前** ⇒ 同一 tick 内
+    // PK 衰减的 656 先入队。
+    let mut expiries = world.dec_pk_points();
+    expiries.extend(world.check_pk_status());
     if expiries.is_empty() {
         return;
     }
@@ -34591,6 +34597,10 @@ struct EnterConfig {
     /// **卡 `openmir2-pk-settlement`**：`MIR2_PK_SETTLEMENT`（进程启动读**一次**，恰等 `oracle`）
     /// 的双臂开关；`false` = 默认臂（罚击杀者），`true` = oracle 字面（罚 `targetObject`）。
     pk_settlement_oracle: bool,
+    /// **卡 `openmir2-pk-settlement`**：`[Setup] PKLevel1NameColor/PKLevel2NameColor`
+    /// （`ServerConf.cs:513-514`；缺省 `0xFB`/`0xF9`）——`GetNameColor()` 的黄/红名色。
+    pk_level1_name_color: u8,
+    pk_level2_name_color: u8,
     /// **卡 `openmir2-weapon-durability-frames`**：`[Setup] UpgradeWeaponMaxPoint`
     /// （缺省 20，部署件 7）——`CheckWeaponUpgradeStatus` 的破碎门。
     upgrade_weapon_max_point: i32,
@@ -34799,6 +34809,8 @@ impl EnterConfig {
             kill_human_add_pk_point: 100,
             kill_human_dec_luck_point: 500,
             pk_settlement_oracle: false,
+            pk_level1_name_color: 0xFB,
+            pk_level2_name_color: 0xF9,
             upgrade_weapon_max_point: 20,
             dec_lamp_dura: true,
             cry_msg_f_color: 0,
@@ -39605,6 +39617,13 @@ fn sim_loop(
         enter_cfg.kill_human_add_pk_point,
         enter_cfg.kill_human_dec_luck_point,
         enter_cfg.pk_settlement_oracle,
+    );
+    // `DecPkPoint` 周期（`PlayObject.Message.cs:249-255`）与 `GetNameColor` 的黄/红名色
+    // （`PlayObject.cs:3575-3582`）。
+    world.set_pk_decay_config(enter_cfg.dec_pk_point_time, enter_cfg.dec_pk_point_count);
+    world.set_pk_level_name_colors(
+        enter_cfg.pk_level1_name_color,
+        enter_cfg.pk_level2_name_color,
     );
     // 罚则块的三条 `String.conf` 文本 + D-22 模式（与头顶名字同一开关、同一解析结果）。
     world.set_pk_text_config(
@@ -83286,6 +83305,38 @@ SendRefMsgRange=15
                 .desc[3],
             0,
             "诅咒改了被杀者武器的 Desc[3]"
+        );
+    }
+
+    /// 判据 T8/T9 的宿主接线：`drain_pk_flag_downlink` 先跑 `DecPkPoint`（oracle `Run` 行序
+    /// `:249` 在 `:257` 之前），跨档 ⇒ `SM_CHANGENAMECOLOR(656)` 广播（含被改者自己）。
+    /// 牙：删掉 `world.dec_pk_points()` 调用 ⇒ 零帧，断言红。
+    #[test]
+    fn pk_decay_downlink_emits_changenamecolor() {
+        let (mut world, _displays, online, _sessions, gates, mut rx, killer, _victim) =
+            pk_host_fixture();
+        world.set_pk_decay_config(60_000, 1);
+        world.set_pk_level_name_colors(0xFB, 0xF9);
+        world.clock_ms = 1_000;
+        drain_pk_flag_downlink(&mut world, &online, &gates);
+        assert!(drain_pk_frames(&mut rx).is_empty(), "首调只初始化游标");
+        {
+            let ps = world.entities.pvp_state_mut(killer).unwrap();
+            ps.pk_point = 100;
+            ps.dec_pk_point_tick = 1_000;
+        }
+        world.clock_ms = 61_001;
+        drain_pk_flag_downlink(&mut world, &online, &gates);
+        let frames = drain_pk_frames(&mut rx);
+        assert_eq!(world.entities.get(killer).unwrap().pk_point, 99);
+        assert!(
+            idents_of(&frames, 901).contains(&mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "被改者自己收 656：{:?}",
+            idents_of(&frames, 901)
+        );
+        assert!(
+            idents_of(&frames, 902).contains(&mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "±SendRefMsgRange 内的观察者也收 656"
         );
     }
 

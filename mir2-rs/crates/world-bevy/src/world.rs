@@ -1448,6 +1448,20 @@ pub struct SimState {
     /// **P3 收尾残余**：`SystemShare.Config.dwPKFlagTime`（`GameSvrConf.cs:1395` 缺省 `60 * 1000`）
     /// —— [`World::check_pk_status`] 的 `PvpFlag` 过期门（`PlayObject.cs:4359`）。
     pub pk_flag_time_ms: i64,
+    /// `SystemShare.Config.DecPkPointTime`（`GameSvrConf.cs:1393` 缺省 `120 * 1000` 毫秒；
+    /// `ServerConf.cs:156` 读 `[Setup] DecPkPointTime`，部署件 = 60000）——`DecPkPoint`
+    /// 的**严格 `>`** 周期门（`PlayObject.Message.cs:249-255`；到点把 tick **重设**为当前时刻）。
+    pub dec_pk_point_time_ms: i32,
+    /// `SystemShare.Config.DecPkPointCount`（`GameSvrConf.cs:1397` 缺省 `1`；
+    /// `ServerConf.cs:157`）——每次衰减量（`PlayObject.Message.cs:252`）。
+    pub dec_pk_point_count: i32,
+    /// `SystemShare.Config.PKLevel1NameColor`（`GameSvrConf.cs:1732` 缺省 `0xFB` = 251；
+    /// `ServerConf.cs:513`）——`GetNameColor()` 在 `PvpLevel()==1` 时返回它
+    /// （`PlayObject.cs:3575-3582`）。
+    pub pk_level1_name_color: u8,
+    /// `SystemShare.Config.PKLevel2NameColor`（`GameSvrConf.cs:1733` 缺省 `0xF9` = 249；
+    /// `ServerConf.cs:514`）——`PvpLevel()>=2`。
+    pub pk_level2_name_color: u8,
     /// `SystemShare.Config.DecLightItemDrugTime`（`GameSvrConf.cs:1398` 缺省 `500`）——
     /// oracle 里 `CheckPkStatus()` 挂在玩家 `Run()` 的该周期块内（`PlayObject.Message.cs:257-262`）。
     /// 本骨架按同一周期在 [`World::check_pk_status`] 内节流。
@@ -1961,6 +1975,10 @@ impl SimState {
             b5_cfg: crate::magic_effect::B5Config::default(),
             mag_turn_undead_level: 50,
             pk_flag_time_ms: 60 * 1000,
+            dec_pk_point_time_ms: 120 * 1000,
+            dec_pk_point_count: 1,
+            pk_level1_name_color: 0xFB,
+            pk_level2_name_color: 0xF9,
             dec_light_item_drug_time_ms: 500,
             pk_check_tick: 0,
             pk_check_tick_initialized: false,
@@ -4878,6 +4896,20 @@ impl World {
     /// `pk_flag_time_ms` = `Config.dwPKFlagTime`（缺省 60_000）；
     /// `dec_light_item_drug_time_ms` = `Config.DecLightItemDrugTime`（缺省 500，`CheckPkStatus`
     /// 的调用周期）。
+    /// **卡 `openmir2-pk-settlement`**：`[Setup] DecPkPointTime/DecPkPointCount`
+    /// （缺省 = oracle 源码缺省 120000/1；部署 60000/1）。
+    pub fn set_pk_decay_config(&mut self, dec_pk_point_time: i32, dec_pk_point_count: i32) {
+        self.dec_pk_point_time_ms = dec_pk_point_time;
+        self.dec_pk_point_count = dec_pk_point_count;
+    }
+
+    /// **卡 `openmir2-pk-settlement`**：`[Setup] PKLevel1NameColor/PKLevel2NameColor`
+    /// （缺省 = oracle 源码缺省 0xFB/0xF9）。
+    pub fn set_pk_level_name_colors(&mut self, level1: u8, level2: u8) {
+        self.pk_level1_name_color = level1;
+        self.pk_level2_name_color = level2;
+    }
+
     pub fn set_pk_flag_config(&mut self, pk_flag_time_ms: i64, dec_light_item_drug_time_ms: i64) {
         self.pk_flag_time_ms = pk_flag_time_ms;
         self.dec_light_item_drug_time_ms = dec_light_item_drug_time_ms;
@@ -5129,6 +5161,76 @@ impl World {
             if let Some(p) = self.entities.pvp_state_mut(id) {
                 p.pvp_flag = false;
             }
+            out.push(crate::slave::NameColorDelivery {
+                target_id: id,
+                color,
+            });
+        }
+        out
+    }
+
+    /// **卡 `openmir2-pk-settlement`**：`PlayObject.Run()` 的 `DecPkPoint` 块
+    /// （`PlayObject.Message.cs:249-255` + `PlayObject.cs:4379-4391`）。
+    ///
+    /// 每玩家独立游标 `PvpState::dec_pk_point_tick`（oracle `DecPkPointTick`，构造时 =
+    /// `GetTickCount()`；本仓 `0` = 未初始化 ⇒ 首调记为 now 并跳过，等价于构造即起算）：
+    /// - 门 = `now - tick > DecPkPointTime`（**严格 `>`**；到点把 tick **重设**为 now，不是 `+=`）；
+    /// - `PkPoint > 0` 才减 `DecPkPointCount`，并钳到 0；
+    /// - 旧等级在 `1..=2` 且跨档 ⇒ `RefNameColor` 观察值（宿主出 656，颜色按
+    ///   [`Self::pk_name_color_for_level`] 的 `GetNameColor` 映射）。
+    ///
+    /// 返回空 = 本趟无跨档（含周期未到、`PkPoint==0`、同档）。不抽 RNG。
+    pub fn dec_pk_points(&mut self) -> Vec<crate::slave::NameColorDelivery> {
+        let now = self.clock_ms;
+        let period = i64::from(self.dec_pk_point_time_ms);
+        let count = self.dec_pk_point_count;
+        let level1 = self.pk_level1_name_color;
+        let level2 = self.pk_level2_name_color;
+        let mut out = Vec::new();
+        for id in self.entities.ids_sorted() {
+            let Some((race, tick, pk_point, base_color)) = self
+                .entities
+                .get(id)
+                .map(|e| (e.race, e.dec_pk_point_tick, e.pk_point, e.name_color))
+            else {
+                continue;
+            };
+            if race != crate::entity::ACTOR_RACE_PLAY {
+                continue;
+            }
+            if tick == 0 {
+                if let Some(p) = self.entities.pvp_state_mut(id) {
+                    p.dec_pk_point_tick = now;
+                }
+                continue;
+            }
+            if now - tick <= period {
+                continue;
+            }
+            let old_level = Self::pvp_level(pk_point);
+            let new_level = {
+                let Some(p) = self.entities.pvp_state_mut(id) else {
+                    continue;
+                };
+                p.dec_pk_point_tick = now;
+                if p.pk_point <= 0 {
+                    continue;
+                }
+                p.pk_point -= count;
+                if p.pk_point < 0 {
+                    p.pk_point = 0;
+                }
+                Self::pvp_level(p.pk_point)
+            };
+            // `(PvpLevel() != pvpLevel) && (pvpLevel > 0) && (pvpLevel <= 2)`
+            if new_level == old_level || !(1..=2).contains(&old_level) {
+                continue;
+            }
+            let color = match new_level {
+                1 => level1,
+                0 => base_color,
+                _ => level2,
+            };
             out.push(crate::slave::NameColorDelivery {
                 target_id: id,
                 color,
@@ -5584,12 +5686,30 @@ impl World {
     /// oracle 原样：**旧等级 ≠ 新等级且新等级 `<= 2`** 才 `RefNameColor()`（`2→3` 不发）。
     /// `PvpLevel` 的越界口径见 [`World::pvp_level`]（`>25500` 回 0 与 oracle `(byte)` 截断不同，
     /// 现网不可达，已登记）。
+    /// 卡 `openmir2-pk-settlement`：`GetNameColor()` 的 `PvpLevel` 映射
+    /// （`PlayObject.cs:3575-3582`）：0 ⇒ 基础名色；1 ⇒ `PKLevel1NameColor`；>=2 ⇒
+    /// `PKLevel2NameColor`。`IncPkPoint`/`DecPkPoint` 的 `RefNameColor` 观察值走这里
+    /// （观察者侧的 `GetChrColor` **不用**这两个键，见 `get_chr_color` 的卡面结论）。
+    #[must_use]
+    pub(crate) fn pk_name_color_for_level(
+        e: &impl crate::entity::PvpView,
+        level1: u8,
+        level2: u8,
+    ) -> u8 {
+        match Self::pvp_level(e.pk_point) {
+            0 => crate::slave::get_chr_color(e, &[], 0),
+            1 => level1,
+            _ => level2,
+        }
+    }
+
     pub(crate) fn inc_pk_point_impl<
         A: crate::entity::EntityAccess + crate::entity::PvpStateAccess,
     >(
         access: &mut A,
         id: i32,
         n_point: i32,
+        level_colors: (u8, u8),
     ) -> Option<crate::slave::NameColorDelivery> {
         let old_level = access.get(id).map(|e| Self::pvp_level(e.pk_point))?;
         {
@@ -5601,7 +5721,7 @@ impl World {
             return None;
         }
         let e = access.get(id)?;
-        let color = crate::slave::get_chr_color(&e, &[], 0);
+        let color = Self::pk_name_color_for_level(&e, level_colors.0, level_colors.1);
         Some(crate::slave::NameColorDelivery {
             target_id: id,
             color,
@@ -5614,7 +5734,12 @@ impl World {
         id: i32,
         n_point: i32,
     ) -> Option<crate::slave::NameColorDelivery> {
-        Self::inc_pk_point_impl(&mut self.entities, id, n_point)
+        Self::inc_pk_point_impl(
+            &mut self.entities,
+            id,
+            n_point,
+            (self.pk_level1_name_color, self.pk_level2_name_color),
+        )
     }
 
     /// `GetGuildRelation`（`PlayObject.Base.cs:3529-3559`）：互宣战 = 2 / 同行会 = 1 /
@@ -5772,8 +5897,12 @@ impl World {
             };
             if !killer_flagged {
                 rec.pk_point_target = Some((target, sim.kill_human_add_pk_point));
-                rec.name_color =
-                    Self::inc_pk_point_impl(access, target, sim.kill_human_add_pk_point);
+                rec.name_color = Self::inc_pk_point_impl(
+                    access,
+                    target,
+                    sim.kill_human_add_pk_point,
+                    (sim.pk_level1_name_color, sim.pk_level2_name_color),
+                );
                 rec.murdered_msg_to = Some(target);
                 rec.killed_by_msg_to = Some(killed_by);
                 rec.dec_luck = Some((target, -sim.kill_human_dec_luck_point));
@@ -22750,14 +22879,95 @@ mod weapon_durability_tests {
         assert_eq!(pk.tail_luck, Some((killer, -50)), "尾段仍落击杀者");
     }
 
-    /// `IncPkPoint` 的跨档 `RefNameColor` 规则（oracle `:4366-4377`）：
-    /// 0→1 / 1→2 发；2→3 及更高不发；同档不发。
+    /// 判据 T8 + T9（`DecPkPoint` 本体，`PlayObject.cs:4379-4391` +
+    /// `PlayObject.Message.cs:249-255`）：严格 `>` 门（恰 60000ms 不减、60001ms 减）、
+    /// 到点把 tick **重设**为 now、`PkPoint > 0` 才减、**钳到 0**；旧等级 `1..=2` 且跨档
+    /// 才发 656（`2→1` 黄 251、`1→0` 基础名色）。
+    ///
+    /// 牙：T8 去掉 `< 0 ⇒ 0` 钳位 ⇒ 钳位断言红；T9 把 `>` 改 `>=` ⇒ 恰 60000 的断言红；
+    /// 把 tick 改成 `+=` ⇒ 重设/后续门断言红。
+    #[test]
+    fn dec_pk_point_strict_gate_clamps_and_emits_656_across_tiers() {
+        let mut w = World::new(16, 16);
+        w.set_pk_decay_config(60_000, 1);
+        w.set_pk_level_name_colors(0xFB, 0xF9);
+        let p = player(&mut w, "p", 5, 5);
+        let base_color = w.entities.get(p).unwrap().name_color;
+        w.clock_ms = 1_000;
+        assert!(w.dec_pk_points().is_empty(), "首调只初始化游标");
+        // 红名 200：`2→1` 跨档 ⇒ 656 黄名色。
+        {
+            let ps = w.entities.pvp_state_mut(p).unwrap();
+            ps.pk_point = 200;
+            ps.dec_pk_point_tick = 1_000;
+        }
+        w.clock_ms = 61_000;
+        assert!(w.dec_pk_points().is_empty(), "恰 60000ms：严格 `>` 不减");
+        assert_eq!(w.entities.get(p).unwrap().pk_point, 200);
+        w.clock_ms = 61_001;
+        let out = w.dec_pk_points();
+        assert_eq!(w.entities.get(p).unwrap().pk_point, 199, "减 1");
+        assert_eq!(
+            w.entities.get(p).unwrap().dec_pk_point_tick,
+            61_001,
+            "tick 重设为 now（不是 +=）"
+        );
+        assert_eq!(
+            out,
+            vec![crate::slave::NameColorDelivery {
+                target_id: p,
+                color: 0xFB,
+            }],
+            "2→1 跨档发黄名色"
+        );
+        // 黄名 100 + 一次减 150 ⇒ 钳到 0；`1→0` 跨档 ⇒ 基础名色。
+        {
+            let ps = w.entities.pvp_state_mut(p).unwrap();
+            ps.pk_point = 100;
+            ps.dec_pk_point_tick = 61_001;
+        }
+        w.set_pk_decay_config(60_000, 150);
+        w.clock_ms = 121_002;
+        let out = w.dec_pk_points();
+        assert_eq!(w.entities.get(p).unwrap().pk_point, 0, "T8：钳到 0");
+        assert_eq!(
+            out,
+            vec![crate::slave::NameColorDelivery {
+                target_id: p,
+                color: base_color,
+            }],
+            "1→0 跨档回基础名色"
+        );
+        // `PkPoint == 0`：再过周期只重设 tick、不减、不发 656（`PkPoint > 0` 门）。
+        w.clock_ms = 200_000;
+        let out = w.dec_pk_points();
+        assert_eq!(w.entities.get(p).unwrap().pk_point, 0);
+        assert!(out.is_empty(), "0 点不调 DecPkPoint、不发包");
+        assert_eq!(w.entities.get(p).unwrap().dec_pk_point_tick, 200_000);
+        // 旧等级 0 的场景：从 0 抬到 50（等级 0）再衰减到 0 —— 同档不发包。
+        {
+            let ps = w.entities.pvp_state_mut(p).unwrap();
+            ps.pk_point = 50;
+            ps.dec_pk_point_tick = 200_000;
+        }
+        w.clock_ms = 260_001;
+        let out = w.dec_pk_points();
+        assert_eq!(w.entities.get(p).unwrap().pk_point, 49);
+        assert!(out.is_empty(), "旧等级 0 ⇒ 跨档也不发（pvpLevel > 0 门）");
+    }
+
+    /// 判据 T10：`IncPkPoint` 的跨档 `RefNameColor` 规则（oracle `:4366-4377`）——
+    /// 0→1 / 1→2 发；2→3 及更高不发；同档不发。颜色按 `GetNameColor`（`:3575-3582`）：
+    /// 新等级 1 ⇒ `PKLevel1NameColor`(251)、2 ⇒ `PKLevel2NameColor`(249)。
     #[test]
     fn inc_pk_point_refnamecolor_only_when_crossing_into_low_tier() {
         let mut w = World::new(16, 16);
+        w.set_pk_level_name_colors(0xFB, 0xF9);
         let p = player(&mut w, "p", 5, 5);
-        assert!(w.inc_pk_point(p, 100).is_some(), "0→1 发");
-        assert!(w.inc_pk_point(p, 100).is_some(), "1→2 发");
+        let c1 = w.inc_pk_point(p, 100).expect("0→1 发");
+        assert_eq!(c1.color, 0xFB, "黄名色 = PKLevel1NameColor");
+        let c2 = w.inc_pk_point(p, 100).expect("1→2 发");
+        assert_eq!(c2.color, 0xF9, "红名色 = PKLevel2NameColor");
         assert!(w.inc_pk_point(p, 0).is_none(), "同档不发");
         assert!(w.inc_pk_point(p, 100).is_none(), "2→3 不发");
         assert_eq!(w.entities.get(p).unwrap().pk_point, 300);

@@ -239,6 +239,13 @@ pub struct GateConfig {
     pub war_guild_name_color: u8,
     /// `[Setup] InFreePKAreaNameColor`（`ServerConf.cs:512`；`GameSvrConf.cs:1736` 缺省 `0xDD`=221）。
     pub in_free_pk_area_name_color: u8,
+    /// `[Setup] PKLevel1NameColor`（`ServerConf.cs:513`；`GameSvrConf.cs:1732` 缺省 `0xFB`=251）——
+    /// `GetNameColor()` 在 `PvpLevel()==1` 时的返回值（**自己**的名字色；观察者 `GetChrColor`
+    /// 不用它，见 `openmir2-pk-settlement-design` §2.3）。
+    pub pk_level1_name_color: u8,
+    /// `[Setup] PKLevel2NameColor`（`ServerConf.cs:514`；`GameSvrConf.cs:1733` 缺省 `0xF9`=249）——
+    /// `PvpLevel()>=2`。
+    pub pk_level2_name_color: u8,
     /// `[Setup] GroupMembersMax`（`ServerConf.cs:225` 的 `ReadWriteByte`，`GameSvrConf.cs:1402` 缺省 `10`）。
     /// M3⑦-实现 2：组队状态机的成员上限门（`PlayObject.Operate.cs:855` 的严格大于）。
     pub group_members_max: u8,
@@ -597,6 +604,8 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut ally_and_guild_name_color: Option<u8> = None;
     let mut war_guild_name_color: Option<u8> = None;
     let mut in_free_pk_area_name_color: Option<u8> = None;
+    let mut pk_level1_name_color: Option<u8> = None;
+    let mut pk_level2_name_color: Option<u8> = None;
     let mut group_members_max: Option<u8> = None;
     let mut group_msg_f_color: Option<u8> = None;
     let mut group_msg_b_color: Option<u8> = None;
@@ -1040,6 +1049,19 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                         Some(v.parse().with_context(|| {
                             format!("InFreePKAreaNameColor 不是合法字节：{v:?}")
                         })?);
+                }
+                // `ServerConf.cs:513-514` 的两条 PK 等级名字色（`ReadWriteByte`）。
+                "PKLEVEL1NAMECOLOR" => {
+                    pk_level1_name_color = Some(
+                        v.parse()
+                            .with_context(|| format!("PKLevel1NameColor 不是合法字节：{v:?}"))?,
+                    );
+                }
+                "PKLEVEL2NAMECOLOR" => {
+                    pk_level2_name_color = Some(
+                        v.parse()
+                            .with_context(|| format!("PKLevel2NameColor 不是合法字节：{v:?}"))?,
+                    );
                 }
                 // `ServerConf.cs:308-311` 的四条交易配置（M3⑦-实现 3）。
                 "TRYDEALTIME" => {
@@ -1549,6 +1571,9 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         ally_and_guild_name_color: ally_and_guild_name_color.unwrap_or(0xB4),
         war_guild_name_color: war_guild_name_color.unwrap_or(0x45),
         in_free_pk_area_name_color: in_free_pk_area_name_color.unwrap_or(0xDD),
+        // oracle 缺省（`GameSvrConf.cs:1732-1733`）：`PKLevel1NameColor=0xFB` / `PKLevel2NameColor=0xF9`。
+        pk_level1_name_color: pk_level1_name_color.unwrap_or(0xFB),
+        pk_level2_name_color: pk_level2_name_color.unwrap_or(0xF9),
         try_deal_time: try_deal_time.unwrap_or(3_000),
         // ctor 缺省 1800000（GameSvrConf.cs:1738）；部署 Server.conf:747=600000 由解析覆盖。
         spirit_mutiny_time: spirit_mutiny_time.unwrap_or(1_800_000),
@@ -2930,6 +2955,60 @@ HungerSystem=garbage
         assert!(load(&write(
             &dir,
             &format!("{base}[Setup]\nPKFlagNameColor=abc\n")
+        ))
+        .is_err());
+    }
+
+    /// **卡 `openmir2-pk-settlement`**：`[Setup] PKLevel1/2NameColor`（`ServerConf.cs:513-514`；
+    /// `GameSvrConf.cs:1732-1733` 缺省 `0xFB`=251 / `0xF9`=249）。缺键 ⇒ oracle 缺省；
+    /// 写了 ⇒ 照读；非法 ⇒ fail-closed（oracle `Convert.ToByte` 抛）。
+    ///
+    /// 牙：把任一 `unwrap_or` 缺省改掉 / 删解析臂 ⇒ 断言必红。
+    #[test]
+    fn parses_setup_pk_level_name_colors_with_oracle_defaults() {
+        let dir = std::env::temp_dir().join(format!("gs-setup-pk-colors-{}", std::process::id()));
+        let base = "[Server]
+GateAddr=127.0.0.1
+GatePort=5000
+CheckBlock=1
+                    IDSAddr=127.0.0.1
+IDSPort=5600
+DBAddr=127.0.0.1
+DBPort=6000
+";
+        let c = load(&write(&dir, base)).unwrap();
+        assert_eq!(
+            (c.pk_level1_name_color, c.pk_level2_name_color),
+            (251, 249),
+            "GameSvrConf.cs:1732-1733 缺省"
+        );
+        let c2 = load(&write(
+            &dir,
+            &format!(
+                "{base}[Setup]
+PKLevel1NameColor=11
+PKLevel2NameColor=12
+"
+            ),
+        ))
+        .unwrap();
+        assert_eq!((c2.pk_level1_name_color, c2.pk_level2_name_color), (11, 12));
+        assert!(load(&write(
+            &dir,
+            &format!(
+                "{base}[Setup]
+PKLevel1NameColor=300
+"
+            )
+        ))
+        .is_err());
+        assert!(load(&write(
+            &dir,
+            &format!(
+                "{base}[Setup]
+PKLevel2NameColor=abc
+"
+            )
         ))
         .is_err());
     }
