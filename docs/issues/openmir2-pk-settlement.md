@@ -83,7 +83,7 @@ review 里写 `tier` / `tier_why`。
 - 文本：默认 `DotNet` 面露字面 `%s`（既有 D-22 行为）；`MIR2_NAME_TEMPLATE_FORMAT=delphi`
   启用后显示真名。
 
-## 6. 实现状态（2026-12-06；五个提交均**未编译**，等构建窗口）
+## 6. 实现状态（2026-12-06；编译窗口已过：check/fmt/clippy/msgcodegen/登记门全绿；workspace 全量测试待复跑）
 
 | 提交 | 内容 | 判据 |
 | --- | --- | --- |
@@ -101,6 +101,11 @@ review 里写 `tier` / `tier_why`。
   oracle 臂的 `IncPkPoint`（`PlayObject.cs:1730`）打在被杀者身上 ⇒ 击杀者等级在门口不变；
   默认臂若按「增量后等级」读，白名击杀者 +100 后等级 1 ⇒ 武器诅咒不可达（与设计 §6.1
   「白名 20%」矛盾）且两臂抽数不同（T12 红）。校正后白名 20% 可达、两臂同门同抽。
+- **RNG 行序（编译窗口订正）**：PK 罚则块在 `settle_deaths_impl` 里位于 exp 段之后、
+  两段 `DropUseItems` **之前**，对齐 oracle `KillTargetTrigger` 行序
+  `GainExp`（`PlayObject.cs:1648`）→ PK 块（`:1686-1744`）→ `DropUseItems`（`:1779`）→
+  尾段武运（`:1808`）；`Random(5)` 因此先于两段掉落抽数（`death_drop.rs` 两用例期望改为
+  `[5] ++ [1;26]` / `[5] ++ [1;13]`）。`DieDropItems` 的抽数属另一 actor 队列相位（T-81 口径）。
 - **行会 / 安全区**（并线 `3a58ce34c` 时与 S7 `small-parity-1` 冲突，总监裁 A）：`guild_wars`
   采用 S7 形状「行会 → 交战表」，唯一写入口 = `World::set_guild_wars(guild, &[targets])`；
   本卡 `GetGuildRelation` 按 oracle 读向**只读查询方自己的表**（`at_war(a,b)` = `a` 的表含
@@ -116,5 +121,12 @@ review 里写 `tier` / `tier_why`。
   `DecPkPointTime/Count`（416-417 行）、`KillHumanAddPKPoint`（419 行）、
   `PKLevel1/2NameColor`（744-745 行）；Rust 缺省按 oracle 源码缺省（120000/1/100/500/251/249）。
 - **已知偏差登记**：whitelist **T-327**（id `PK-SETTLEMENT-INTENT`，`t_reservation_gate` 绿）。
-- **门禁状态**：`cargo fmt --all -- --check` 每笔提交前已绿；`docs_anchor_gate.py --prose`
-  与 `t_reservation_gate check` 已绿；clippy / workspace test / msgcodegen / 真机对拍待窗口。
+- **门禁状态（2026-12-06 编译窗口，私有 `CARGO_TARGET_DIR=E:/UserTemp/s6-pk-target`）**：
+  `cargo check -p mir2-world-bevy --all-targets` rc=0；`cargo test -p mir2-world-bevy --lib -j 4`
+  1004/1004；`cargo fmt --all -- --check` rc=0；`cargo clippy --workspace --all-targets -- -D warnings`
+  rc=0；`cargo run -p msgcodegen -- --check` rc=0（604 条）；`docs_anchor_gate.py --prose --base
+  3a58ce34c` GREEN；`conflict_marker_gate.py` rc=0；`stale_pointer_gate.py` rc=0；
+  `t_reservation_gate.py check` GREEN（309/309，max=T-327）。
+  **`cargo test --workspace` 尚未跑完**：后台任务在编译阶段被宿主内存压力回收（0 行
+  `test result`），未自行复跑；game-svr 宿主侧用例（T6/T11/T17/衰减）待全量跑复验。
+  真机对拍按 review 的 tier 决定。
