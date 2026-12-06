@@ -334,6 +334,11 @@ enum GateEvent {
         socket: i32,
         cmd: CommandMessage,
         tail: Option<String>,
+        /// **A04（卡 `openmir2-oracle-defect-chat-abil`）**：EDCode 解码后、GBK 解码**之前**的
+        /// 原始体字节。`tail` 是 `gbk_decode(tail_raw)`（有损，赋值 >127 的字节会坏）；
+        /// `CM_ADJUST_BONUS` 的 20 字节 `TNakedAbility` 只从本字段取。
+        /// 纯增量字段：其余命令一律不用它（`None` 时行为与改前逐字节相同）。
+        tail_raw: Option<Vec<u8>>,
     },
     /// 没通过认证的会话收到的帧：oracle 在这一支走 `DoClientCertification` 的空转（`Account` 为空才真认证）。
     ///
@@ -1946,6 +1951,7 @@ fn handle_zone_command_with_tail_and_shared(
         socket,
         cmd,
         tail,
+        None, // A04：本测试入口无原始体（`CM_ADJUST_BONUS` 走生产派发臂）
         &env,
         mon_gen_host.as_mut(),
     )
@@ -2117,6 +2123,8 @@ fn handle_zone_command_on(
     socket: i32,
     cmd: &CommandMessage,
     tail: Option<&str>,
+    // **A04**：EDCode 解码后的原始体（`GateEvent::Command.tail_raw`；区 0 与区 k 同一语义）。
+    tail_raw: Option<&[u8]>,
     env: &ZoneCmdEnv<'_>,
     // **DEV-MG-34**：区施法里 20 受奴的 `MonGen` 表侧宿主（本区自己的；测试/无表 ⇒ None）。
     mon_gen_host: Option<&mut game_svr::mongen::MonGenHost>,
@@ -2428,6 +2436,7 @@ fn handle_zone_command_on(
             red: (env.enter_cfg.red_msg_f_color, env.enter_cfg.red_msg_b_color),
             ref_msg_range: env.enter_cfg.ref_msg_range,
             msg: &msg_texts,
+            defects: env.enter_cfg.oracle_defects,
         };
         // 本分组不含 `CM_PASSWORD`（见上）；scratch 只为满足签名。
         let mut pwd_scratch: std::collections::HashMap<String, game_svr::inbound::PwdSession> =
@@ -2435,6 +2444,7 @@ fn handle_zone_command_on(
         handle_inbound_cmd(
             cmd,
             tail,
+            tail_raw,
             chr_name,
             socket,
             &*online,
@@ -7723,6 +7733,8 @@ struct InboundFramesCtx<'a> {
     ref_msg_range: i32,
     /// 卡 `openmir2-menu-ok-text`：`RM_MENU_OK` 的尾文案来源（第 4 个生产者 `CM_DROPGOLD`）。
     msg: &'a game_svr::useitem::SysMsgTexts<'a>,
+    /// 原版缺陷复刻模式（`MIR2_ORACLE_DEFECTS`；A04 的 `CM_ADJUST_BONUS` 字面臂）。
+    defects: oracle_defects::OracleDefects,
 }
 
 /// R1 入站派发余 10 条（Task C / 片 76）的接线臂。
@@ -7748,6 +7760,9 @@ struct InboundFramesCtx<'a> {
 fn handle_inbound_cmd(
     cmd: &CommandMessage,
     tail: Option<&str>,
+    // **A04**：EDCode 解码后、GBK 之前的原始体字节（`CM_ADJUST_BONUS` 的 20B 加点体）。
+    // 其余命令不读；`None` 时行为与改前逐字节相同。
+    tail_raw: Option<&[u8]>,
     chr_name: &str,
     socket: i32,
     online: &OnlineRegistry,
@@ -7808,7 +7823,10 @@ fn handle_inbound_cmd(
         messages::CM_ADJUST_BONUS => {
             // `PlayObject.Message.cs:999-1001`：`ClientAdjustBonus(processMsg.nParam1, processMsg.Msg)`。
             // 收包口径（`WorldServer.cs:827-829` 的 `SendMsg(..., Series, Recog, Param, Tag, sMsg)`）：
-            // `nParam1 = Recog`（b0-3）、`sMsg` = 尾串——**本支 oracle 不读尾串**（BUG-REPLICA 3）。
+            // `nParam1 = Recog`（b0-3）、`sMsg` = 体（客户端 `EncodeBuffer(@babil, 20)` 的
+            // `TNakedAbility` 10×Word LE；`GateEvent::Command.tail_raw` = EDCode 解码后的原始字节）。
+            // **A04（卡 `openmir2-oracle-defect-chat-abil`）**：默认按原版 Delphi 语义解出增量并
+            // 应用；`MIR2_ORACLE_DEFECTS=literal` 复刻 C# 移植缺陷（不读体、门 = `nPoint == BonusPoint`）。
             let Some(sg) = sessions.get_mut(chr_name) else {
                 glog!(
                     "WRN",
@@ -7816,10 +7834,16 @@ fn handle_inbound_cmd(
                 );
                 return;
             };
-            let out = inbound::client_adjust_bonus(cmd.recog, sg.bonus_point);
-            if !out.applied {
-                // 失败支（`PlayObject.Base.cs:1177-1179`）：**零** 52/752/657，只有一条红色
-                // `SysMsg("非法数据调整!!!", MsgColor.Red, MsgType.Hint)`（`BaseObject.cs:1678-1682`
+            let out = inbound::client_adjust_bonus(
+                cmd.recog,
+                sg.bonus_point,
+                tail_raw,
+                frames_ctx.defects,
+            );
+            if out.sysmsg_invalid {
+                // 非法支（`PlayObject.Base.cs:1177-1179` / 原版 `ObjBase.pas:16501-16503`）：
+                // **零** 52/752/657，只有一条红色 `SysMsg("非法数据调整!!!", MsgColor.Red,
+                // MsgType.Hint)`（`BaseObject.cs:1678-1682`
                 // ⇒ `SendMsg(RM_SYSMESSAGE, 0, RedMsgFColor, RedMsgBColor, 0, sMsg)`）。
                 let body = game_svr::smframe::sm_sysmessage(
                     sg.actor_id,
@@ -7833,11 +7857,34 @@ fn handle_inbound_cmd(
                 }
                 return;
             }
-            // 合法支起点（`PlayObject.Base.cs:1162`）：`BonusPoint = nPoint`。门是
-            // `nPoint + 0 == BonusPoint` ⇒ 本行恒等赋值（oracle 原样，BUG-REPLICA 3）。
+            if !out.applied {
+                // 原版内层 `if nTotleUsePoint > 0` 不成立（`ObjBase.pas:16485`）：合法但零增量 ⇒
+                // 静默 no-op（不改点、不重算、不出帧、不红字）。字面臂不会走到这里（无内层门）。
+                glog!(
+                    "DBG",
+                    "CM_ADJUST_BONUS：零增量/未应用 ChrName={chr_name} nPoint={} BonusPoint={}",
+                    cmd.recog,
+                    out.new_bonus_point
+                );
+                return;
+            }
+            // 合法支起点（原版 `ObjBase.pas:16486`）：`BonusPoint = nPoint`。
             sg.bonus_point = out.new_bonus_point;
-            // `BonusAbil.* += bonusAbil.*`：`bonusAbil` 是 fresh `NakedAbility`（全零）⇒ 逐项 +0，
-            // 净变化为零 ⇒ `BonusAbil` 不动（[`inbound::client_adjust_bonus`] 的 `bonus_abil_changed`）。
+            // `Inc(m_BonusAbil.*, BonusAbil.*)`（`ObjBase.pas:16487-16496`）：逐字段 `wrapping_add`
+            // （Delphi `Inc(Word)` / C# `ushort +=` 都是按宽回绕）。字面臂 `bonus_abil_delta == None`。
+            if let Some(d) = out.bonus_abil_delta {
+                let b = &mut sg.equip.bonus_abil;
+                b.dc = b.dc.wrapping_add(d.dc);
+                b.mc = b.mc.wrapping_add(d.mc);
+                b.sc = b.sc.wrapping_add(d.sc);
+                b.ac = b.ac.wrapping_add(d.ac);
+                b.mac = b.mac.wrapping_add(d.mac);
+                b.hp = b.hp.wrapping_add(d.hp);
+                b.mp = b.mp.wrapping_add(d.mp);
+                b.hit = b.hit.wrapping_add(d.hit);
+                b.speed = b.speed.wrapping_add(d.speed);
+                b.reserved = b.reserved.wrapping_add(d.reserved);
+            }
             let actor_id = sg.actor_id;
             // `RecalcAbilitys()`（`PlayObject.Base.cs:1173`）。oracle 在 `UseItems` 不变时重算出的
             // `WAbil`/`SubAbility` 与重算前**逐字段相同**（`RecalcAdjusBonus` 的 `WAbil` 写被尾段
@@ -42110,6 +42157,7 @@ impl HostLoop {
                                 socket,
                                 cmd,
                                 tail,
+                                tail_raw,
                                 ..
                             } = ev
                             {
@@ -42128,6 +42176,7 @@ impl HostLoop {
                                     *socket,
                                     cmd,
                                     tail.as_deref(),
+                                    tail_raw.as_deref(),
                                     &env,
                                     mon_gen_host.as_mut(),
                                 );
@@ -42207,6 +42256,7 @@ impl HostLoop {
                             socket,
                             cmd,
                             tail,
+                            tail_raw,
                             ..
                         } => {
                             if world_start.is_aborted() {
@@ -42918,6 +42968,7 @@ impl HostLoop {
                                 handle_inbound_cmd(
                                     &cmd,
                                     tail.as_deref(),
+                                    tail_raw.as_deref(),
                                     &chr_name,
                                     socket,
                                     &online,
@@ -42938,6 +42989,7 @@ impl HostLoop {
                                         msg: &game_svr::useitem::SysMsgTexts::from_conf(
                                             &enter_cfg.string_conf,
                                         ),
+                                        defects: enter_cfg.oracle_defects,
                                     },
                                 );
                             }
@@ -48176,14 +48228,17 @@ async fn dispatch(
                 return Ok(());
             };
             // `:211-218`：`nMsgLen == 12` ⇒ 尾为 None；否则 `EDCode.DeCodeString(msgBuff[12..^1])`
-            let tail = if body.len() == COMMAND_MESSAGE_SIZE {
+            // `:211-218`：`nMsgLen == 12` ⇒ 尾为 None；否则 `EDCode.DeCodeString(msgBuff[12..^1])`。
+            // **A04（卡 `openmir2-oracle-defect-chat-abil`）**：原始字节保留进 `tail_raw`
+            // （GBK 有损，加点值 >127 时 `tail` 字符串 round-trip 不安全）。
+            let tail_raw = if body.len() == COMMAND_MESSAGE_SIZE {
                 None
             } else {
                 Some(mir2_protocol::edcode::decode(
                     &body[COMMAND_MESSAGE_SIZE..body.len() - 1],
                 ))
             };
-            let tail = tail.map(|bytes| gbk_decode(&bytes));
+            let tail = tail_raw.as_deref().map(gbk_decode);
             emit_gate_event(
                 ev_tx,
                 ev_ctl_tx,
@@ -48194,6 +48249,7 @@ async fn dispatch(
                     socket: msg.socket,
                     cmd,
                     tail,
+                    tail_raw,
                 },
             );
         }
@@ -57784,12 +57840,21 @@ mod tests {
     fn test_frames_ctx<'a>(
         catalog: &'a dyn game_svr::ability::ItemCatalog,
     ) -> InboundFramesCtx<'a> {
+        test_frames_ctx_with_defects(catalog, oracle_defects::OracleDefects::Fixed)
+    }
+
+    /// 同 [`test_frames_ctx`]，显式指定原版缺陷复刻模式（A04 字面臂端到端用例）。
+    fn test_frames_ctx_with_defects<'a>(
+        catalog: &'a dyn game_svr::ability::ItemCatalog,
+        defects: oracle_defects::OracleDefects,
+    ) -> InboundFramesCtx<'a> {
         InboundFramesCtx {
             catalog,
             client_layout: false,
             red: (253, 0),
             ref_msg_range: 12,
             msg: default_sysmsg_texts(),
+            defects,
         }
     }
 
@@ -59519,6 +59584,7 @@ break
                         socket: 901,
                         cmd: c,
                         tail: tail.map(str::to_string),
+                        tail_raw: None,
                     },
                 },
                 ZoneCmdClass::Process,
@@ -86269,6 +86335,7 @@ SendRefMsgRange=15
                 series: 4,
             },
             None,
+            None,
             "hero",
             901,
             &online,
@@ -86394,6 +86461,7 @@ SendRefMsgRange=15
                 series: 5,
             },
             None,
+            None,
             "hero",
             901,
             &online,
@@ -86441,6 +86509,7 @@ SendRefMsgRange=15
                 tag: 10,
                 series: 7,
             },
+            None,
             None,
             "hero",
             901,
@@ -88409,6 +88478,7 @@ SendRefMsgRange=15
         handle_inbound_cmd(
             &cmd,
             None,
+            None,
             "hero",
             901,
             &online,
@@ -88436,6 +88506,7 @@ SendRefMsgRange=15
         handle_inbound_cmd(
             &cmd,
             None,
+            None,
             "hero",
             901,
             &online,
@@ -88461,6 +88532,7 @@ SendRefMsgRange=15
         // ③ 无 `MiniMap.txt`（注册表 None）⇒ 同上 FAIL 支。
         handle_inbound_cmd(
             &cmd,
+            None,
             None,
             "hero",
             901,
@@ -88558,7 +88630,20 @@ SendRefMsgRange=15
         }
 
         /// 发一条 `CM_ADJUST_BONUS`（`nPoint` 在 `Recog`，见 `WorldServer.cs:827-829`）并取走本批帧。
+        ///
+        /// 默认 = 修复臂 + 无体（= 空加点）；字面臂/带体用 [`Self::send_with`]。
         fn send(&mut self, n_point: i32) -> Vec<Vec<u8>> {
+            self.send_with(n_point, None, oracle_defects::OracleDefects::Fixed)
+        }
+
+        /// [`Self::send`] 的全参版：`body` = 客户端 EDCode 解码后的 20B `TNakedAbility`，
+        /// `defects` = 原版缺陷复刻模式（`MIR2_ORACLE_DEFECTS` 的等价入参）。
+        fn send_with(
+            &mut self,
+            n_point: i32,
+            body: Option<&[u8]>,
+            defects: oracle_defects::OracleDefects,
+        ) -> Vec<Vec<u8>> {
             let cmd = CommandMessage {
                 recog: n_point,
                 ident: mir2_protocol::messages::CM_ADJUST_BONUS,
@@ -88580,6 +88665,7 @@ SendRefMsgRange=15
             handle_inbound_cmd(
                 &cmd,
                 None,
+                body,
                 "hero",
                 901,
                 &self.online,
@@ -88591,30 +88677,37 @@ SendRefMsgRange=15
                 &mut pwd_sessions,
                 &cfg,
                 &displays,
-                &test_frames_ctx(&self.catalog),
+                &test_frames_ctx_with_defects(&self.catalog, defects),
             );
             drain_frames(&mut self.rx)
         }
     }
 
-    /// **`CM_ADJUST_BONUS` ①（合法支）**：`nPoint == BonusPoint` ⇒ `BonusPoint = nPoint`（**等值**，
-    /// 门是 `nPoint + 0 == BonusPoint`）、真跑 `RecalcAbilitys()`、线上
-    /// **`752 → 52 → 657`（各 1 条）**——优先级 `RM_SUBABILITY=62 < RM_ABILITY=67 <
-    /// RM_CHARSTATUSCHANGED=155`；657 之所以只 1 条是 `SendUpdateMsg` 的**头-only 去重**
-    /// （`BaseObject.Message.cs:283-303`）删掉了 `StatusChanged()` 刚入的那条。
+    /// 客户端 `CM_ADJUST_BONUS` 的 20B 体：`TNakedAbility` 10 × Word LE
+    /// （`DC MC SC AC MAC HP MP Hit Speed X2`，见 `inbound::decode_naked_ability`）。
+    fn abil_body(src: [u16; 10]) -> Vec<u8> {
+        src.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// **`CM_ADJUST_BONUS` ①（字面臂，`MIR2_ORACLE_DEFECTS=literal`）**：`nPoint == BonusPoint`
+    /// ⇒ `BonusPoint = nPoint`（**等值**，门是 `nPoint + 0 == BonusPoint`）、真跑
+    /// `RecalcAbilitys()`、线上 **`752 → 52 → 657`（各 1 条）**——优先级
+    /// `RM_SUBABILITY=62 < RM_ABILITY=67 < RM_CHARSTATUSCHANGED=155`；657 之所以只 1 条是
+    /// `SendUpdateMsg` 的**头-only 去重**（`BaseObject.Message.cs:283-303`）删掉了
+    /// `StatusChanged()` 刚入的那条。
     ///
     /// 红检（复审 `124fe49e` I-1/I-2 的证伪牙）：改成「源码序 52→752」或「657×2」⇒ 本用例红。
     ///
     /// **牙 1「撤会话态」**：把派发臂的 `sg.bonus_point` 换回常量 0（旧缺陷）⇒ 本用例
     /// （`BonusPoint=3`、`nPoint=3`）落到非法支 ⇒ 帧面与属性断言全红。
     #[test]
-    fn adjust_bonus_valid_equal_point_emits_752_52_and_one_657() {
+    fn adjust_bonus_literal_arm_equal_point_emits_752_52_and_one_657() {
         let mut fix = AdjustBonusFix::new(3);
         let (wabil0, sub0, hit0) = {
             let sg = &fix.sessions["hero"];
             (sg.state.wabil.clone(), sg.sub, sg.hit_speed)
         };
-        let frames = fix.send(3);
+        let frames = fix.send_with(3, None, oracle_defects::OracleDefects::Literal);
         let ids: Vec<u16> = frames.iter().map(|f| hdr(f).0).collect();
         assert_eq!(
             ids,
@@ -88712,7 +88805,9 @@ SendRefMsgRange=15
     #[test]
     fn adjust_bonus_recalc_matches_oracle_pinned_ability() {
         let mut fix = AdjustBonusFix::new(0);
-        let frames = fix.send(0);
+        // 本用例钉 52/752 载荷口径，与加点门无关 ⇒ 取字面臂（`BonusPoint=0` 在修复臂会被
+        // `m_nBonusPoint > 0` 门拒为红字）。
+        let frames = fix.send_with(0, None, oracle_defects::OracleDefects::Literal);
         assert_eq!(frames.len(), 3, "合法支出 752/52/657");
         let w = &fix.sessions["hero"].state.wabil;
         assert_eq!(
@@ -88751,6 +88846,184 @@ SendRefMsgRange=15
             ),
             "752 帧 = SubAbility 的 7 项（AntiMagic/HitPoint/SpeedPoint/…）"
         );
+    }
+
+    /// **`CM_ADJUST_BONUS` ④（修复臂：加点生效，工作令判据 `add_points_increases_ability`）**：
+    /// `BonusPoint=72`、`nPoint=0`、体 = `TNakedAbility{DC=17, Hit=20, Speed=35}`（和 = 72）
+    /// ⇒ 原版门 `(0+72)=72 && 72>0 && 0>=0 && 72>=0` 通过、内层 `total>0` 通过 ⇒
+    /// `BonusPoint=0`、`BonusAbil += 体`、`RecalcAbilitys()` 重算、出 `752 → 52 → 657`。
+    ///
+    /// HUD 侧：`SubAbility.HitPoint = DEFHIT(5) + Hit(20)/tick.Hit(20) = 6`、
+    /// `SpeedPoint = DEFSPEED(15) + Speed(35)/tick.Speed(35) = 16`；`WAbil` 逐字段不变
+    /// （`RecalcAdjusBonus` 写 `WAbil` 的段被 `Abil + AddAbil` 尾段整体覆盖，见 `ability.rs`
+    /// 模块头第 6 条——oracle 既有形态，不是本修复的偏差）。
+    ///
+    /// **牙 1「不读体」**：修复臂把体退回全零（= 字面缺陷）⇒ 门 `0+0 == 72` 不成立 ⇒ 只红字
+    /// ⇒ 帧序/属性断言全红。
+    /// 牙 2「`+=` 写成赋值」：见 ⑤ `add_points_accumulate`（两次加点累加）。
+    #[test]
+    fn add_points_increases_ability() {
+        let mut fix = AdjustBonusFix::new(72);
+        // DC=17、Hit=20、Speed=35（第 0/7/8 个 Word），和 = 72 = BonusPoint（nPoint=0）。
+        let body = abil_body([17, 0, 0, 0, 0, 0, 0, 20, 35, 0]);
+        let frames = fix.send_with(0, Some(&body), oracle_defects::OracleDefects::Fixed);
+        assert_eq!(
+            frames.iter().map(|f| hdr(f).0).collect::<Vec<_>>(),
+            vec![
+                mir2_protocol::messages::SM_SUBABILITY,
+                mir2_protocol::messages::SM_ABILITY,
+                mir2_protocol::messages::SM_CHARSTATUSCHANGED,
+            ],
+            "修复臂与字面臂出队序相同：752 → 52 → 657"
+        );
+        let sg = &fix.sessions["hero"];
+        assert_eq!(sg.bonus_point, 0, "BonusPoint = nPoint（0；72 点全部花掉）");
+        assert_eq!(
+            (
+                sg.equip.bonus_abil.dc,
+                sg.equip.bonus_abil.hit,
+                sg.equip.bonus_abil.speed,
+            ),
+            (17, 20, 35),
+            "`Inc(m_BonusAbil.*, BonusAbil.*)`：客户端增量按字段加上"
+        );
+        assert_eq!(sg.sub.hit_point, 6, "DEFHIT(5) + Hit(20)/tick.Hit(20)");
+        assert_eq!(
+            sg.sub.speed_point, 16,
+            "DEFSPEED(15) + Speed(35)/tick.Speed(35)"
+        );
+        assert_eq!(sg.sub.anti_magic, 1, "AntiMagic 不受加点影响");
+        assert_eq!(
+            (sg.state.wabil.max_hp, sg.state.wabil.dc, sg.state.wabil.ac,),
+            (19u16, 257u16, 0u16),
+            "WAbil 与加点前相同（oracle 尾段覆盖：BonusAbil 不进最终的 WAbil）"
+        );
+        // 逐字节重建 752/52：载荷必须来自重算后的 `sub`/`wabil`。
+        let sb = sg.sub.to_frame_bytes();
+        assert_eq!(
+            frames[0],
+            game_svr::smframe::sm_subability(
+                sb[0],
+                u8::try_from(sb[1]).unwrap_or(0),
+                u8::try_from(sb[2]).unwrap_or(0),
+                u8::try_from(sb[3]).unwrap_or(0),
+                u8::try_from(sb[4]).unwrap_or(0),
+                u8::try_from(sb[5]).unwrap_or(0),
+                u8::try_from(sb[6]).unwrap_or(0),
+            ),
+            "752 = 重算后的 SubAbility（HitPoint 6 / SpeedPoint 16）"
+        );
+        assert_eq!(
+            frames[1],
+            game_svr::smframe::sm_ability(0, 0, 0, &record::encode_ability(&sg.state.wabil)),
+            "52 = 重算后的 WAbil（尾段覆盖口径）"
+        );
+        assert_eq!(
+            hdr(&frames[2]).0,
+            mir2_protocol::messages::SM_CHARSTATUSCHANGED
+        );
+        assert_eq!(hdr(&frames[2]).3, fix.actor);
+        assert_eq!(
+            u16::from_le_bytes([frames[2][10], frames[2][11]]),
+            sg.hit_speed,
+            "657 的 Series = 重算后的 HitSpeed"
+        );
+        // 实体侧（战斗权威值）与 752 同源：`apply_ability_to_entity` 已装载 6/16。
+        let e = fix.world.entities.get(fix.actor).unwrap();
+        assert_eq!((e.hit_point, e.speed_point), (6u8, 16u8));
+    }
+
+    /// **`CM_ADJUST_BONUS` ⑤（修复臂：`+=` 不是赋值）**：同一会话两次加点，`BonusAbil`
+    /// 必须累加（原版 `Inc(m_BonusAbil.*, BonusAbil.*)`）——写成赋值只留最后一次。
+    ///
+    /// **牙**：把 `sg.equip.bonus_abil` 的应用改成赋值 ⇒ 本用例的 `dc == 34` 变 17 ⇒ 红。
+    #[test]
+    fn add_points_accumulate() {
+        let mut fix = AdjustBonusFix::new(34);
+        let body = abil_body([17, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // DC=17，和 17
+        assert_eq!(
+            fix.send_with(17, Some(&body), oracle_defects::OracleDefects::Fixed)
+                .len(),
+            3,
+            "第一次：BonusPoint 34 → 17，DC +17"
+        );
+        assert_eq!(fix.sessions["hero"].bonus_point, 17);
+        assert_eq!(fix.sessions["hero"].equip.bonus_abil.dc, 17);
+        assert_eq!(
+            fix.send_with(0, Some(&body), oracle_defects::OracleDefects::Fixed)
+                .len(),
+            3,
+            "第二次：BonusPoint 17 → 0，DC 再 +17"
+        );
+        assert_eq!(fix.sessions["hero"].bonus_point, 0);
+        assert_eq!(
+            fix.sessions["hero"].equip.bonus_abil.dc, 34,
+            "两次 +17 必须累加（赋值 ⇒ 17）"
+        );
+    }
+
+    /// **`CM_ADJUST_BONUS` ⑥（字面臂：加点不生效 = 工作令「单开关复刻字面」）**：
+    /// `MIR2_ORACLE_DEFECTS=literal` + 合法加点（`nPoint=0`、体和 72）⇒ 体被忽略、
+    /// 门退化为 `0 == 72` 不成立 ⇒ **只红字**、属性不动。
+    ///
+    /// `tail_raw` 断言：字面臂对「有体 / 无体」逐字节相同（新字段 `tail_raw` 不改变旧行为）。
+    ///
+    /// **牙**：字面臂误读体（按修复臂放行）⇒ 出 3 帧 ⇒ 本用例红。
+    #[test]
+    fn add_points_ignored_in_literal_mode() {
+        let mut fix = AdjustBonusFix::new(72);
+        let (wabil0, bonus0) = {
+            let sg = &fix.sessions["hero"];
+            (sg.state.wabil.clone(), sg.equip.bonus_abil.clone())
+        };
+        let body = abil_body([17, 0, 0, 0, 0, 0, 0, 20, 35, 0]);
+        let with_body = fix.send_with(0, Some(&body), oracle_defects::OracleDefects::Literal);
+        assert_eq!(
+            with_body.len(),
+            1,
+            "字面臂：合法加点请求 ⇒ 只红字（加点不生效）"
+        );
+        assert_eq!(
+            with_body[0],
+            game_svr::smframe::sm_sysmessage(
+                fix.actor,
+                253,
+                0,
+                &gbk_encode(ADJUST_BONUS_INVALID_MSG),
+            ),
+            "红字 = 「非法数据调整!!!」红 253/0"
+        );
+        assert_eq!(
+            fix.sessions["hero"].bonus_point, 72,
+            "字面臂不动 BonusPoint"
+        );
+        assert_eq!(fix.sessions["hero"].state.wabil, wabil0);
+        assert_eq!(fix.sessions["hero"].equip.bonus_abil, bonus0);
+        // `tail_raw` 不影响字面臂：无体重发 ⇒ 逐字节相同的红字（= A04 之前的旧行为）。
+        let none_body = fix.send_with(0, None, oracle_defects::OracleDefects::Literal);
+        assert_eq!(none_body, with_body, "字面臂对有无 tail_raw 逐字节相同");
+    }
+
+    /// **`CM_ADJUST_BONUS` ⑦（修复臂：`BonusPoint=0` 拒）**：原版门含 `m_nBonusPoint > 0`
+    /// （`ObjBase.pas:16484`）⇒ 无可分配点数时即使 `nPoint == BonusPoint` 也走非法支；
+    /// 字面臂（C# 移植缺陷）会放行——本用例钉住修复臂的门。
+    ///
+    /// **牙**：漏掉 `bonus_point > 0` 项 ⇒ 本用例出 3 帧 ⇒ 红。
+    #[test]
+    fn add_points_zero_bonus_point_is_rejected() {
+        let mut fix = AdjustBonusFix::new(0);
+        let frames = fix.send_with(0, None, oracle_defects::OracleDefects::Fixed);
+        assert_eq!(frames.len(), 1, "BonusPoint=0 ⇒ 只红字");
+        assert_eq!(
+            frames[0],
+            game_svr::smframe::sm_sysmessage(
+                fix.actor,
+                253,
+                0,
+                &gbk_encode(ADJUST_BONUS_INVALID_MSG),
+            )
+        );
+        assert_eq!(fix.sessions["hero"].bonus_point, 0, "失败支不动 BonusPoint");
     }
 
     /// **接线批 A 端到端（SM_PASSWORD）**：`CM_PASSWORD` 命中 `ProcessClientPassword` 的重设支
@@ -88809,6 +89082,7 @@ SendRefMsgRange=15
         handle_inbound_cmd(
             &cmd,
             Some("abcd"),
+            None,
             "hero",
             901,
             &online,
@@ -88895,6 +89169,7 @@ SendRefMsgRange=15
         handle_inbound_cmd(
             &cmd,
             Some("abcd"),
+            None,
             "hero",
             901,
             &online,
@@ -128182,6 +128457,7 @@ fn ",
                 series: 0,
             },
             None,
+            None,
             "hero",
             901,
             &online,
@@ -128606,6 +128882,7 @@ fn ",
                 series: 9, // 不参与
             },
             None,
+            None,
             "hero",
             901,
             &online,
@@ -128660,6 +128937,7 @@ fn ",
                 series: 0,
             },
             None,
+            None,
             "hero",
             901,
             &online,
@@ -128689,6 +128967,7 @@ fn ",
                 tag: 0,
                 series: 0,
             },
+            None,
             None,
             "hero",
             901,
@@ -128750,6 +129029,7 @@ fn ",
                 series: 4,
             },
             None,
+            None,
             "hero",
             901,
             &online,
@@ -128802,6 +129082,7 @@ fn ",
                 tag: 9,
                 series: 4,
             },
+            None,
             None,
             "hero",
             901,
@@ -129029,6 +129310,7 @@ fn ",
                     tag: 9,
                     series: 4,
                 },
+                None,
                 None,
                 "hero",
                 901,
@@ -137629,6 +137911,7 @@ mod tick_starvation {
                 series: 0,
             },
             tail: None,
+            tail_raw: None,
         }
     }
 
@@ -138530,6 +138813,7 @@ mod zone_assembly_tests {
             socket: 700,
             cmd: dummy_cmd(),
             tail: None,
+            tail_raw: None,
         };
         assert_eq!(route_zone_target(&ev, &router, false), ZoneTarget::Zone(1));
         // 同 socket 另一条线未登记 ⇒ 区 0（socket 跨线会重复）。
@@ -138540,6 +138824,7 @@ mod zone_assembly_tests {
             socket: 700,
             cmd: dummy_cmd(),
             tail: None,
+            tail_raw: None,
         };
         assert_eq!(
             route_zone_target(&other_line, &router, false),
@@ -141912,6 +142197,7 @@ mod zone_command_tests {
                 socket: 7,
                 cmd: cmd(ident, 0, 0, 0),
                 tail: tail.map(str::to_string),
+                tail_raw: None,
             },
         }
     }
@@ -142462,6 +142748,7 @@ mod zone_command_tests {
                 socket: 7,
                 cmd: cmd(chat::CM_SAY, 0, 0, 0),
                 tail: Some("!~x".to_string()),
+                tail_raw: None,
             };
             let mut pending = std::collections::BTreeMap::new();
             let mut buffer = std::collections::VecDeque::from([SeqEvent { seq, ev }]);
@@ -142491,6 +142778,7 @@ mod zone_command_tests {
                             socket,
                             cmd,
                             tail,
+                            tail_raw,
                             ..
                         } = ev
                         {
@@ -142507,6 +142795,7 @@ mod zone_command_tests {
                                 *socket,
                                 cmd,
                                 tail.as_deref(),
+                                tail_raw.as_deref(),
                                 &env,
                                 None,
                             );
@@ -142917,15 +143206,25 @@ mod zone_command_tests {
     }
 
     /// **A34 片 1**：`CM_ADJUST_BONUS(1043)` ⇒ 752/52/657 三帧（657 仅 1 条）。
+    ///
+    /// **A04（卡 `openmir2-oracle-defect-chat-abil`）**：本用例钉的是**字面臂**
+    /// （`MIR2_ORACLE_DEFECTS=literal` 的 C# 移植缺陷：门 = `nPoint == BonusPoint`、`BonusPoint=0`
+    /// 也放行）；修复臂在同一个 `handle_inbound_cmd` 分支上由 zone 0 的
+    /// `add_points_increases_ability` / `add_points_accumulate` 覆盖（区 k 测试入口不带 `tail_raw`，
+    /// 见 `handle_zone_command_with_tail_and_shared` 的 `None` 实参）。
     #[test]
     fn a34_slice1_adjust_bonus_zone_k_emits_752_52_657() {
         let (mut state, _actor, gates, mut rx) = a34_ready("a34_bonus");
-        let out = handle_zone_command(
+        let mut shared = SharedServices::for_test();
+        shared.enter_cfg.oracle_defects = oracle_defects::OracleDefects::Literal;
+        let out = handle_zone_command_with_tail_and_shared(
             &mut state,
             &gates,
             "hero",
             901,
             &a34_msg(mir2_protocol::messages::CM_ADJUST_BONUS, 0, 0, 0),
+            None,
+            &shared,
         );
         assert_eq!(out, ZoneCmdOutcome::Dispatched);
         let frames = a34_frames(&mut rx);
@@ -143629,6 +143928,7 @@ mod zone_command_tests {
                 series: 0,
             },
             tail: Some("金创药(小量)".to_string()),
+            tail_raw: None,
         };
         for ident in [
             game_svr::shop::CM_MERCHANTQUERYSELLPRICE,
@@ -144342,6 +144642,7 @@ mod zone_command_tests {
             socket: 7,
             cmd: cmd(game_svr::useitem::CM_EAT, 0, 0, 0),
             tail: None,
+            tail_raw: None,
         };
         if let GateEvent::Command { cmd, .. } = &mut ev {
             cmd.recog = recog;
@@ -144682,6 +144983,7 @@ mod zone_command_tests {
             socket: 7,
             cmd: cmd(chat::CM_SAY, 0, 0, 0),
             tail: Some("!!x".to_string()),
+            tail_raw: None,
         };
         assert_eq!(
             classify_local_event(
@@ -145400,6 +145702,7 @@ mod zone_command_tests {
                 socket: 7,
                 cmd: cmd(mir2_protocol::messages::CM_GUILDHOME, 0, 0, 0),
                 tail: Some(String::new()),
+                tail_raw: None,
             },
         }]);
         let u0 = perf_counters::zone_cmd_unsupported();
@@ -145798,6 +146101,7 @@ mod zone_command_tests {
                 socket: 7,
                 cmd: cmd(mir2_protocol::messages::CM_SELLOFFEND, 0, 0, 0),
                 tail: Some("买家".to_string()),
+                tail_raw: None,
             },
         }]);
         let u0 = perf_counters::zone_cmd_unsupported();
@@ -146123,6 +146427,7 @@ mod zone_command_tests {
             socket: 7,
             cmd: cmd(game_svr::useitem::CM_EAT, 0, 0, 0),
             tail: None,
+            tail_raw: None,
         };
         // 会话缺。
         let empty: std::collections::HashMap<String, SessionGround> =
@@ -146148,6 +146453,7 @@ mod zone_command_tests {
             socket: 7,
             cmd: cmd(game_svr::ground::CM_PICKUP, 0, 0, 0),
             tail: None,
+            tail_raw: None,
         };
         assert_eq!(
             classify_local_event(&ev_pick, &sessions, &catalog, &world),
@@ -146268,6 +146574,7 @@ mod zone_command_tests {
                 socket: 7,
                 cmd: cmd(game_svr::useitem::CM_EAT, 0, 0, 0),
                 tail: Some("木剑".to_string()),
+                tail_raw: None,
             },
         };
         let disp = a6_dispatch_local_test(
@@ -146325,6 +146632,7 @@ mod zone_command_tests {
                 socket: 7,
                 cmd: cmd(game_svr::useitem::CM_EAT, 0, 0, 0),
                 tail: None,
+                tail_raw: None,
             },
         };
         let budget = A6BatchBudget {
@@ -148293,6 +148601,7 @@ mod l2_handoff_tests {
                     series: 0,
                 },
                 tail: None,
+                tail_raw: None,
             },
             at_tick: 0,
         }
@@ -151933,6 +152242,7 @@ mod l2_s3_cross_recipient_tests {
                 series: 0,
             },
             tail: None,
+            tail_raw: None,
         }
     }
 
@@ -152559,6 +152869,7 @@ mod l2_s3_cross_recipient_tests {
                 series: 0,
             },
             tail: Some(at.to_string()),
+            tail_raw: None,
         }
     }
 
@@ -154595,6 +154906,7 @@ mod a43_inbound_obs_tests {
                 series: 0,
             },
             tail: None,
+            tail_raw: None,
         }
     }
 
@@ -154776,6 +155088,7 @@ mod a43c_exec_wall_tests {
                     series: 0,
                 },
                 tail: None,
+                tail_raw: None,
             },
         }
     }
@@ -154936,6 +155249,7 @@ mod a43d_exec_cpu_tests {
                     series: 0,
                 },
                 tail: None,
+                tail_raw: None,
             },
         }
     }
@@ -155056,6 +155370,7 @@ mod a43h_top_slow_tests {
                     series: 0,
                 },
                 tail: None,
+                tail_raw: None,
             },
         }
     }
