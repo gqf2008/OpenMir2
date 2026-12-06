@@ -60572,7 +60572,11 @@ break
         // 的标签」可派发。用 `@main` 的菜单说词把 `@on`/`@off` 授一次跳转权（与生产脚本的
         // `<开/@on>` 同形）；`@on` 自身的空说词会清掉授权 ⇒ 翻回前再走一次 `@main`。
         let mut rig = T142Rig::new(vec![
-            t142_record("@main", r"请选择\<开/@on> \<关/@off>", vec![sendmsg_act(5, "菜单")]),
+            t142_record(
+                "@main",
+                r"请选择\<开/@on> \<关/@off>",
+                vec![sendmsg_act(5, "菜单")],
+            ),
             t142_record("@on", "", vec![setmapamode_act("A", "SAFE", "1", "")]),
             t142_record("@off", "", vec![setmapamode_act("A", "SAFE", "", "")]),
         ]);
