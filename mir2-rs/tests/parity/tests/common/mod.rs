@@ -16,8 +16,8 @@
 //! ent <id> <map> <x> <y> <hp> <level> <exp> vis <目标id>:<flag> ...
 //! atk <攻击方> <目标> <攻击力> <结算后目标HP>
 //! death <id> <落地件数> <金币> <经验归属者|-1> <获得经验>
-//! floor <map> <x> <y> <obj_id>   （oracle `AddItemToMap` 门 ⇒ 死亡掉落恒不落地，
-//!                                   落地面只得由显式注入产生）
+//! floor <map> <x> <y> <obj_id>   （literal 臂：oracle `AddItemToMap` 门 ⇒ 死亡掉落恒不落地，
+//!                                   落地面只得由显式注入产生；本目录 golden 全按 literal 臂跑）
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -178,6 +178,11 @@ pub fn run_scenario(name: &str) -> String {
 
     let sizes: Vec<(i32, i32)> = sc.maps.iter().map(|m| (m.width, m.height)).collect();
     let mut world = World::with_maps(sizes);
+    // 卡 `openmir2-oracle-defect-drop`：本目录的 golden 全部由 **literal oracle** 产出
+    // （`MapItem.ItemId == 0` ⇒ 死亡掉落恒不落地，`death` 行第 3 列恒 0、无 `floor` 行）。
+    // 对拍臂必须显式跑 literal；默认臂（修好）的新用例在 `crates/world-bevy`/`bins/game-svr`
+    // 的单测里，**不用本 golden 充当两臂**。
+    world.set_oracle_defects_literal(true);
     world.mon_random_add_value = sc.mon_random_add_value;
     world.combat_config.high_level_kill_mon_fix_exp = sc.high_level_kill_mon_fix_exp;
     world.item_catalog = sc

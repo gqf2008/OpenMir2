@@ -47,6 +47,12 @@ pub trait AoiStore {
     /// **离场标记维护**（每次扫描入口调一次）：到期标记做「还有没有观察者持有」检查——
     /// 仍被持有 ⇒ 续期；无人持有 ⇒ 丢弃；超过硬上限 ⇒ 丢弃并计数。缺省 no-op。
     fn sweep_departure_marks(&mut self, _now_ms: i64) {}
+
+    /// 本表的「超硬上限仍被持有、强制丢弃」计数（[`DepartureMarks::departure_mark_held_past_cap`]）。
+    /// 缺省 0（测试桩不参与）。
+    fn departure_mark_held_past_cap(&self) -> u64 {
+        0
+    }
 }
 
 /// 实体**从实体表删除**的瞬间记下的离场位。
@@ -75,27 +81,16 @@ pub struct DepartureMark {
 pub const DEPARTURE_MARK_TTL_MS: i64 = 2 * crate::entity::PLAYER_SEARCH_TIME;
 
 /// **硬上限**：标记最多保留这么久（防脏数据永久留住）。超上限仍被持有 ⇒ 强制丢弃并计数
-/// [`departure_mark_held_past_cap`]（正常恒 0；真触发 = 观察者冻结 >30s 的已登记差异）。
+/// [`DepartureMarks::departure_mark_held_past_cap`]（正常恒 0；真触发 = 观察者冻结 >30s 的已登记差异）。
 pub const DEPARTURE_MARK_HARD_CAP_MS: i64 = 30_000;
-
-static DEPARTURE_MARK_HELD_PAST_CAP: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// 超硬上限仍被持有、被强制丢弃的次数（正常恒 0）。
-#[must_use]
-pub fn departure_mark_held_past_cap() -> u64 {
-    DEPARTURE_MARK_HELD_PAST_CAP.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// 测试复位。
-pub fn reset_departure_mark_held_past_cap_for_tests() {
-    DEPARTURE_MARK_HELD_PAST_CAP.store(0, std::sync::atomic::Ordering::Relaxed);
-}
 
 /// 离场标记表（bevy 资源；实体表与 `OutputAoi` 段共享同一个 bevy `World`）。
 #[derive(bevy_ecs::prelude::Resource, Debug, Default)]
 pub struct DepartureMarks {
     marks: std::collections::HashMap<i32, DepartureMark>,
+    /// 超硬上限仍被持有、被强制丢弃的累计次数。**随表计数，不做进程级计数**：并行的用例、
+    /// 多个世界实例各有各的表，读数互不串（见 [`Self::departure_mark_held_past_cap`]）。
+    held_past_cap: u64,
 }
 
 impl DepartureMarks {
@@ -151,11 +146,19 @@ impl DepartureMarks {
             }
             if now_ms.saturating_sub(m.created_ms) > DEPARTURE_MARK_HARD_CAP_MS {
                 self.marks.remove(id);
-                DEPARTURE_MARK_HELD_PAST_CAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.held_past_cap = self.held_past_cap.saturating_add(1);
             } else {
                 m.checked_ms = now_ms;
             }
         }
+    }
+
+    /// 超硬上限仍被持有、被强制丢弃的累计次数（正常恒 0；真触发 = 观察者冻结 >30s 的已登记差异）。
+    ///
+    /// 读数属于**这张表**：别的表（别的世界实例、别的用例）的强制丢弃不计入这里，也不需要复位。
+    #[must_use]
+    pub fn departure_mark_held_past_cap(&self) -> u64 {
+        self.held_past_cap
     }
 }
 
@@ -174,6 +177,11 @@ impl AoiStore for EntityStore {
     }
     fn sweep_departure_marks(&mut self, now_ms: i64) {
         self.inner_sweep_departure_marks(now_ms);
+    }
+    fn departure_mark_held_past_cap(&self) -> u64 {
+        self.world()
+            .get_resource::<DepartureMarks>()
+            .map_or(0, |m| m.departure_mark_held_past_cap())
     }
 }
 
@@ -2939,7 +2947,6 @@ mod tests {
     /// 红检：把 `insert` 的 `retain` 加回去 ⇒ 第一条断言红（标记已被静默丢弃）。
     #[test]
     fn insert_does_not_silently_drop_cap_exceeded_marks() {
-        reset_departure_mark_held_past_cap_for_tests();
         let (mut map, mut store, t) = departure_fixture();
         legacy_first_scan(&mut map, &mut store);
         store.record_departure(t, false, false, 1100);
@@ -2953,19 +2960,21 @@ mod tests {
         );
         // 统一由 sweep 处理：t 仍被持有且超上限 ⇒ 丢弃 + 计数。
         store.sweep_departure_marks(past_cap);
+        // 计数随表：夹具是新建的表，读数从 0 起，不需要复位。
         assert_eq!(
-            departure_mark_held_past_cap(),
+            store.departure_mark_held_past_cap(),
             1,
             "超上限被强制丢弃必须计数到 1"
         );
         assert!(store.departure_mark(t, 0).is_none(), "sweep 必须丢弃它");
-        reset_departure_mark_held_past_cap_for_tests();
     }
 
     /// **硬上限**：超 `DEPARTURE_MARK_HARD_CAP_MS` 仍被持有 ⇒ 强制丢弃 + 计数（防脏数据永久留住）。
+    ///
+    /// 计数随表（卡 `openmir2-aoi-held-past-cap-flake`）：末尾的隔离断言是牙——把计数改回进程级
+    /// static 即红（另一张表的读数会被本表那一次污染）。两条既有断言的期望值与消息不变。
     #[test]
     fn departure_mark_hard_cap_drops_and_counts() {
-        reset_departure_mark_held_past_cap_for_tests();
         let (mut map, mut store, t) = departure_fixture();
         legacy_first_scan(&mut map, &mut store);
         store.record_departure(t, false, false, 1100);
@@ -2974,7 +2983,7 @@ mod tests {
         // 直接跑维护（不扫描）：观察者仍持有 ⇒ 本会被续期，但超硬上限 ⇒ 丢弃并计数。
         store.sweep_departure_marks(past_cap);
         assert_eq!(
-            departure_mark_held_past_cap(),
+            store.departure_mark_held_past_cap(),
             1,
             "超硬上限被强制丢弃必须计数"
         );
@@ -2984,7 +2993,13 @@ mod tests {
             out.removed.is_empty(),
             "标记已丢弃 ⇒ 不发（登记为已知差异）"
         );
-        reset_departure_mark_held_past_cap_for_tests();
+        // 牙：计数随表隔离。本表刚丢弃过 1 条超上限标记；此后新建的另一张表从没丢弃过，读数必须仍是 0。
+        let (_map_b, store_b, _t_b) = departure_fixture();
+        assert_eq!(
+            store_b.departure_mark_held_past_cap(),
+            0,
+            "计数必须随表隔离：别的表的强制丢弃不得计入这里"
+        );
     }
 
     /// **无标记（未走删除入口）⇒ 维持旧口径**（负对照：证明牙来自标记，不是别的路径）。
