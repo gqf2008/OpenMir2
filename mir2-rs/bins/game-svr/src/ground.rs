@@ -70,6 +70,23 @@
 //! **Rust 1:1 复刻**（不是本片引入的差异；登记见 whitelist T-19）。拾取则不受影响：地面物品是
 //! 以「已存在于格子、且 `ItemId != 0`」为前提进入 `GetItem` 的。
 //!
+//! # 卡 `openmir2-oracle-defect-drop`（2026-12-05）：默认修，单开关复刻字面
+//!
+//! 总监裁定「默认修」：地图物品要带有效 `ItemId`（oracle 意图：`ItemId` 是地图物品唯一键；
+//! `MapItem.cs:41` 被注释的那行是移植缺陷）。本接缝的落地口径：
+//! - **默认臂**（生产，`MIR2_ORACLE_DEFECTS` 未设）：普通物品 `ItemId = UserItem.MakeIndex`
+//!   （与 Rust 地面物键/拾取回装口径一致；oracle 注释行 `GetNextIdentity()` 的迁移原意是
+//!   「全局唯一键」），金币由 `World::alloc_map_item_id` 发单调号（`drop_gold`）⇒
+//!   `DropItemDown`/`DropGoldDown` 成功，物品/金币落地；
+//! - **literal 臂**（`MIR2_ORACLE_DEFECTS=literal`）：`ItemId = 0`，`AddItemToMap` 首行门照旧
+//!   ⇒ 复刻 oracle 字面（三条全部不落地）。夹具回放（`ground_vectors.json` 来自 literal
+//!   oracle）与 `tests/parity` 的 golden 场景都在 literal 臂跑。
+//!
+//! 边界（未做，登记在卡面）：`RM_ITEMSHOW` 广播未接线；`AddItemToMap` 的金币合并分支
+//! （oracle 自身的 `nGoldCount = mapItem.Count + mapItem.Count` bug）与 5 件上限未建模
+//! （落地打开后该分支变可达）；`GroundMap` 不建模「活体演员占格」，`GetDropPosition` 只按
+//! 墙格（`mark_invalid`）过滤。
+//!
 //! # 两类下行（本接缝把它们分开产出，别混成一条流）
 //!
 //! 1. **即时帧** `immediate_frames`：`SendDefMessage`→`SendSocket` 直接写 gate buffer：
@@ -208,6 +225,12 @@ pub struct GroundMap {
     /// `CM_DROPITEM` 每条事件都建 ⇒ 单条 ~40 ms 的主因。稀疏后只为本图真有物品的格子分配。
     /// 语义不变：越界仍由 [`Self::idx`] 判；在界内但无物品的格子 == 空 `Vec`。
     cells: std::collections::HashMap<usize, Vec<GroundItem>>,
+    /// **卡 `openmir2-oracle-defect-drop`**：不可走格（oracle `cellInfo.Valid == false`）。
+    ///
+    /// 只在**丢弃/丢金币**装配时由接线层按世界格属性灌入（`build_ground_map` 的可选参数）；
+    /// 拾取热路径不灌（保持 A43i 的零全图扫描）。`GetItemEx` 对这些格返回 `ChFlag = false`，
+    /// `AddItemToMap` 拒绝落格 —— 避免把物品丢进墙格（世界里 `add_floor_item` 会失败 ⇒ 物品消失）。
+    invalid: std::collections::HashSet<(i32, i32)>,
 }
 
 impl GroundMap {
@@ -217,7 +240,13 @@ impl GroundMap {
             width,
             height,
             cells: std::collections::HashMap::new(),
+            invalid: std::collections::HashSet::new(),
         }
+    }
+
+    /// 标记一格不可走（`cellInfo.Valid == false`，见 [`Self::invalid`]）。
+    pub fn mark_invalid(&mut self, x: i32, y: i32) {
+        self.invalid.insert((x, y));
     }
 
     fn idx(&self, x: i32, y: i32) -> Option<usize> {
@@ -243,11 +272,13 @@ impl GroundMap {
 
     /// `Envirnoment.GetItemEx`（`:723`）→ `(CellObjId, Count, ChFlag)`。
     ///
-    /// `ChFlag` 在格子越界/不可用/有活的演员时为 false；本模型格子恒可用、且不放演员。
+    /// `ChFlag` 在格子越界/不可用/有活的演员时为 false；本模型不放演员（演员占用登记在卡面）。
+    /// 「不可用」= 越界或 [`Self::invalid`]（接线层按世界格属性灌入的墙/门格）。
     #[must_use]
     pub fn get_item_ex(&self, x: i32, y: i32) -> (i32, i32, bool) {
         match self.idx(x, y) {
             None => (0, 0, false),
+            Some(_) if self.invalid.contains(&(x, y)) => (0, 0, false),
             Some(i) => {
                 // 在界内但无物品 == 空格（与密集实现一致：`(0, 0, true)`）。
                 let Some(cell) = self.cells.get(&i) else {
@@ -287,6 +318,9 @@ impl GroundMap {
     /// （见模块头「正常 CM_DROPITEM 恒失败」）。金币合并/容量上限分支未建模（见未做清单）。
     pub fn put_item(&mut self, x: i32, y: i32, item: GroundItem) -> bool {
         if item.item_id == 0 {
+            return false;
+        }
+        if self.invalid.contains(&(x, y)) {
             return false;
         }
         match self.idx(x, y) {
@@ -663,6 +697,22 @@ pub struct DropContext<'a> {
     pub can_drop_price: i32,
     /// `SystemShare.Config.DropItemRage`（实际散布半径取 `MIN(…,3)`）。
     pub drop_item_rage: u8,
+    /// **卡 `openmir2-oracle-defect-drop`**：literal 臂（`MIR2_ORACLE_DEFECTS=literal`）。
+    ///
+    /// `true` = 复刻 oracle 字面缺陷：造出的 `MapItem.ItemId` 恒 0（`MapItem.cs:41` 赋值被注释）
+    /// ⇒ `AddItemToMap` 首行拒绝 ⇒ 丢弃恒失败。`false`（生产默认）= 物品 `ItemId =
+    /// UserItem.MakeIndex`，丢弃真正落地。
+    pub oracle_defects_literal: bool,
+}
+
+/// **卡 `openmir2-oracle-defect-drop`**：一次成功落地的地面物（`DropItemDown` 成功支的
+/// `mapItem` + `GetDropPosition` 选中的格）。接线层拿它写回世界地面表
+/// （`MapGrid::add_item_to_map`，obj_id = `item.item_id`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedItem {
+    pub x: i32,
+    pub y: i32,
+    pub item: GroundItem,
 }
 
 /// [`drop_item`] 的结果。
@@ -674,6 +724,8 @@ pub struct DropOutcome {
     pub immediate_frames: Vec<Frame>,
     /// 进 `MsgQueue` 的延时通知（按出队序）。
     pub notices: Vec<QueuedNotice>,
+    /// **卡 `openmir2-oracle-defect-drop`**：成功落地的那一件（literal 臂/失败恒 `None`）。
+    pub placed: Option<PlacedItem>,
 }
 
 /// `BaseObject.GetDropPosition(nOrgX, nOrgY, nRange, ref pX, ref pY)`（`BaseObject.cs:470`）。
@@ -707,9 +759,12 @@ fn get_drop_position(map: &GroundMap, org_x: i32, org_y: i32, range: i32) -> (i3
 
 /// `BaseObject.DropItemDown(userItem, nScatterRange, boDieDrop, itemOfCreat, dropCreat)`（`BaseObject.cs:529`）。
 ///
-/// 返回 false ⇔ `Envir.AddItemToMap` 失败。**oracle 造出的 `MapItem.ItemId` 恒 0**（模块头）⇒
-/// 本函数在本仓当前 oracle 下**恒返回 false**；`looks`/`get_drop_position` 仍按真身走一遍，
-/// 以便 oracle 一旦补上 `ItemId` 赋值时这里的语义自然跟上。
+/// 返回 **成功落地的那一件**（`None` ⇔ `Envir.AddItemToMap` 失败）。
+///
+/// **卡 `openmir2-oracle-defect-drop`**：默认臂 `item_id = UserItem.MakeIndex`（非 0 唯一键，
+/// 与 Rust 地面物键/拾取回装口径一致）；literal 臂 `item_id = 0` ⇒ 首行门拒绝 ⇒ 恒 `None`
+/// （oracle 字面形态，`MapItem.cs:41` 的赋值被注释）。`looks`/`get_drop_position` 两臂都照走
+/// （oracle 的 `StdMode 45` 抽数在门之前）。
 fn drop_item_down(
     ctx: &DropContext<'_>,
     map: &mut GroundMap,
@@ -717,15 +772,19 @@ fn drop_item_down(
     item_of_creat: i32,
     drop_creat: i32,
     scatter_range: i32,
-) -> bool {
-    let Some(tpl) = ctx.catalog.get(user_item.index) else {
-        return false;
-    };
+) -> Option<PlacedItem> {
+    let tpl = ctx.catalog.get(user_item.index)?;
     // `StdMode 45` 的 `GetRandomLook` 抽数在 P21 的 `drop_item_down_p21` 里补（复验 F6）；
     // 本通用路径暂未建模（`AddItemToMap` 恒失败使其 Looks 不可观测）。
     let map_item = GroundItem {
-        // ⚠️ oracle 无任何 `MapItem.ItemId = …` 赋值点 ⇒ 恒 0（`MapItem.cs:41` 的赋值被注释）。
-        item_id: 0,
+        // 默认臂 = `UserItem.MakeIndex`（迁移原意是「全局唯一键」；oracle 注释行的
+        // `GetNextIdentity()` 在本仓取最接近的等价物 = 物品自身的非 0 唯一号）。
+        // literal 臂 = 0（oracle 字面：`MapItem.cs:41` 的赋值被注释）。
+        item_id: if ctx.oracle_defects_literal {
+            0
+        } else {
+            user_item.make_index
+        },
         name: item_display_name(ctx.catalog, user_item),
         looks: tpl.looks,
         ani_count: tpl.ani_count,
@@ -737,11 +796,75 @@ fn drop_item_down(
         user_item: Some(user_item.clone()),
     };
     let (dx, dy) = get_drop_position(map, ctx.curr_x, ctx.curr_y, scatter_range);
-    if map.put_item(dx, dy, map_item) {
+    if map.put_item(dx, dy, map_item.clone()) {
         // oracle 成功分支 `SendRefMsg(RM_ITEMSHOW, …)` 是广播（不含自己）⇒ 不是 self notice。
-        true
+        Some(PlacedItem {
+            x: dx,
+            y: dy,
+            item: map_item,
+        })
     } else {
-        false
+        None
+    }
+}
+
+/// `BaseObject.DropGoldDown(nGold, …, goldOfCreat, dropGoldCreat)`（`BaseObject.cs:735-771`）的
+/// 纯函数等价物：造金币 `MapItem`（`Name = 金币`、`Looks = GetGoldShape(nGold)`）→
+/// `GetDropPosition(…, 3)` → `AddItemToMap`。
+///
+/// **卡 `openmir2-oracle-defect-drop`**：默认臂 `item_id` 由调用方发（`World::alloc_map_item_id`
+/// 的单调号——oracle 注释行 `GetNextIdentity()` 的确定性等价物）；literal 臂传 0 即复刻字面。
+/// oracle 成功支的 `SendRefMsg(RM_ITEMSHOW, …)` 广播未接线（登记在卡面）。
+// oracle `DropGoldDown(nGold, boFalg, goldOfCreat, dropGoldCreat)`（`BaseObject.cs:735`）的逐项
+// 等价物：`map/curr_x/curr_y` = 受体坐标（`GetDropPosition(CurrX, CurrY, 3, …)`），`item_id`
+// = 本仓默认臂的 `MapItem.ItemId`，`now_tick` = `CanPickUpTick`。参数逐个照抄 oracle 实参。
+#[allow(clippy::too_many_arguments)] // 8 个实参全部来自 oracle `DropGoldDown` 调用点
+pub fn drop_gold(
+    map: &mut GroundMap,
+    curr_x: i32,
+    curr_y: i32,
+    n_gold: i32,
+    item_id: i32,
+    of_base_object: i32,
+    drop_base_object: i32,
+    now_tick: i32,
+) -> Option<PlacedItem> {
+    let map_item = GroundItem {
+        item_id,
+        name: GOLD_NAME.to_string(),
+        looks: gold_shape(n_gold),
+        ani_count: 0,
+        reserved: 0,
+        count: n_gold,
+        drop_base_object,
+        of_base_object,
+        can_pick_up_tick: now_tick,
+        user_item: None,
+    };
+    let (dx, dy) = get_drop_position(map, curr_x, curr_y, 3);
+    if map.put_item(dx, dy, map_item.clone()) {
+        Some(PlacedItem {
+            x: dx,
+            y: dy,
+            item: map_item,
+        })
+    } else {
+        None
+    }
+}
+
+/// `M2Share.GetGoldShape(nGold)`（`M2Share.cs:498-518` / `SystemShare.cs:400-420`，两份同值）。
+fn gold_shape(n_gold: i32) -> u16 {
+    if n_gold >= 1000 {
+        116
+    } else if n_gold >= 300 {
+        115
+    } else if n_gold >= 70 {
+        114
+    } else if n_gold >= 30 {
+        113
+    } else {
+        112
     }
 }
 
@@ -768,6 +891,7 @@ pub fn drop_item(
             success: false,
             immediate_frames: vec![fail_frame(ctx.make_index)],
             notices: dequeue_order(notices),
+            placed: None,
         };
     }
     if !ctx.is_can_drop || ctx.no_throw_item {
@@ -783,6 +907,7 @@ pub fn drop_item(
             success: false,
             immediate_frames: vec![fail_frame(ctx.make_index)],
             notices: dequeue_order(notices),
+            placed: None,
         };
     }
 
@@ -799,6 +924,7 @@ pub fn drop_item(
     }
 
     let mut result = false;
+    let mut placed: Option<PlacedItem> = None;
     if ctx.now_tick - ctx.deal_last_tick > 3000 {
         let mut i = 0usize;
         while i < state.item_list.len() {
@@ -823,9 +949,10 @@ pub fn drop_item(
                         let scatter = i32::from(ctx.drop_item_rage).min(3);
                         // `PlayObject.Operate.cs:251`：`DropItemDown(userItem, dropWide, false, 0, ActorId)`
                         // ⇒ itemOfCreat=0（`mapItem.OfBaseObject`），dropCreat=ActorId。
-                        if drop_item_down(ctx, map, &item, 0, ctx.actor_id, scatter) {
+                        if let Some(p) = drop_item_down(ctx, map, &item, 0, ctx.actor_id, scatter) {
                             state.item_list.remove(i);
                             result = true;
+                            placed = Some(p);
                             break;
                         }
                     }
@@ -854,6 +981,7 @@ pub fn drop_item(
         success: result,
         immediate_frames: vec![frame],
         notices: dequeue_order(notices),
+        placed,
     }
 }
 
@@ -920,6 +1048,7 @@ pub fn drop_item_down_p21(
         sysmsg: SysMsgTexts::default(),
         can_drop_price: 0,
         drop_item_rage,
+        oracle_defects_literal: false,
     };
     let mut map = GroundMap::new(0, 0);
     drop_item_down(
@@ -930,6 +1059,7 @@ pub fn drop_item_down_p21(
         actor_id,
         i32::from(drop_item_rage).min(3),
     )
+    .is_some()
 }
 
 /// `DropItemDown(userItem, 3, false, playerActor.ActorId, 0)`——`GotoLableGiveItem` 的
@@ -974,9 +1104,10 @@ pub fn drop_item_down_give(
         sysmsg: SysMsgTexts::default(),
         can_drop_price: 0,
         drop_item_rage: 3,
+        oracle_defects_literal: false,
     };
     let mut map = GroundMap::new(0, 0);
-    drop_item_down(&ctx, &mut map, item, actor_id, 0, 3)
+    drop_item_down(&ctx, &mut map, item, actor_id, 0, 3).is_some()
 }
 
 #[cfg(test)]
@@ -1135,6 +1266,9 @@ mod tests {
             sysmsg: SysMsgTexts::default(),
             can_drop_price: 500,
             drop_item_rage: 3,
+            // 夹具来自 **literal oracle** ⇒ 本臂按字面跑（默认臂的新用例见
+            // `drop_and_pickup_land_in_fixed_arm`）。
+            oracle_defects_literal: true,
             item_name: "ring",
         };
         let state0 = || GroundState {
@@ -1275,6 +1409,8 @@ mod tests {
                         sysmsg: SysMsgTexts::default(),
                         can_drop_price: i32v(&c["can_drop_price"]),
                         drop_item_rage: u8v(&c["drop_item_rage"]),
+                        // 夹具来自 **literal oracle** ⇒ 本臂按字面跑。
+                        oracle_defects_literal: true,
                         item_name: case["request"]["name"].as_str().unwrap(),
                     };
                     let out = drop_item(&ctx, &mut map, &mut state);
@@ -1356,10 +1492,11 @@ mod tests {
             sysmsg: SysMsgTexts::default(),
             can_drop_price: 500,
             drop_item_rage: 3,
+            oracle_defects_literal: true,
             item_name: "ring",
         };
         let out = drop_item(&ctx, &mut map, &mut state);
-        assert!(!out.success, "ItemId 恒 0 ⇒ 丢弃必失败");
+        assert!(!out.success, "literal 臂：ItemId 恒 0 ⇒ 丢弃必失败");
         assert_eq!(out.immediate_frames[0].ident, SM_DROPITEM_FAIL);
         assert_eq!(out.immediate_frames[0].recog, 51);
         assert_eq!(state.item_list, before, "失败不许动背包");
@@ -1368,6 +1505,125 @@ mod tests {
         let mut m2 = GroundMap::new(8, 8);
         assert!(!m2.put_item(1, 1, GroundItem::gold(0, 100, 0, 0)));
         assert!(m2.put_item(1, 1, GroundItem::gold(7, 100, 0, 0)));
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop` 默认臂（修）**：`CM_DROPITEM` 的接缝半边——
+    /// `drop_item` 造出的 `MapItem.ItemId = UserItem.MakeIndex`（非 0）⇒ 落格、背包 -1、
+    /// `SM_DROPITEM_SUCCESS(600)`；同一格再 `pick_up` 能拾回**同一实例**
+    /// （判据 `drop_item_lands_on_map` 的纯函数半边；生产入口版见 `lib.rs`）。
+    ///
+    /// 变异：把 `drop_item_down` 的 `item_id` 改回 0（literal 形态）⇒ `success`/`placed` 必红。
+    #[test]
+    fn drop_item_and_pickup_land_in_fixed_arm() {
+        let cat = StdItemCatalog::from_items([(
+            1u16,
+            StdItem {
+                name: "ring".to_string(),
+                std_mode: 5,
+                weight: 1,
+                dura_max: 10,
+                ..StdItem::default()
+            },
+        )]);
+        let mut map = GroundMap::new(8, 8);
+        let mut state = GroundState {
+            item_list: vec![BagItem {
+                make_index: 51,
+                index: 1,
+                dura: 9,
+                dura_max: 10,
+                desc: [0; 14],
+            }],
+            gold: 0,
+            wabil: Ability {
+                max_weight: 100,
+                max_hand_weight: 20,
+                ..Ability::default()
+            },
+        };
+        let ctx = DropContext {
+            catalog: &cat,
+            actor_id: 7,
+            curr_x: 4,
+            curr_y: 4,
+            // `now_tick - DealLastTick > 3000` 门（新会话 DealLastTick=0）。
+            now_tick: 4000,
+            deal_last_tick: 0,
+            make_index: 51,
+            item_name: "ring",
+            in_safe_disable_drop: false,
+            in_safe_zone: false,
+            is_can_drop: true,
+            no_throw_item: false,
+            control_drop_item: false,
+            sysmsg: SysMsgTexts::default(),
+            can_drop_price: 0,
+            drop_item_rage: 3,
+            oracle_defects_literal: false,
+        };
+        let out = drop_item(&ctx, &mut map, &mut state);
+        assert!(out.success, "默认臂：ItemId = MakeIndex ⇒ 落格成功");
+        assert_eq!(out.immediate_frames[0].ident, SM_DROPITEM_SUCCESS);
+        assert!(out.immediate_frames[0].recog == 51);
+        assert!(state.item_list.is_empty(), "成功后背包 -1");
+        let placed = out.placed.expect("成功必须上报落地件");
+        assert_eq!(placed.item.item_id, 51, "ItemId = UserItem.MakeIndex");
+        assert_eq!(placed.item.of_base_object, 0, "CM_DROPITEM：itemOfCreat=0");
+        assert_eq!(
+            map.get_item(placed.x, placed.y).map(|i| i.item_id),
+            Some(51),
+            "地面物必须带有效 ItemId"
+        );
+        // 同格拾回（同一实例）。
+        let pctx = PickUpContext {
+            catalog: &cat,
+            actor_id: 7,
+            curr_x: placed.x,
+            curr_y: placed.y,
+            now_tick: 1000,
+            dealing: false,
+            floor_item_can_pick_up_time: 120_000,
+            human_max_gold: 10_000_000,
+            race_is_play: true,
+            group_owner: 0,
+            group_member_actor_ids: &[],
+            red_msg_f_color: 255,
+            red_msg_b_color: 56,
+        };
+        let pout = pick_up(&pctx, &mut map, &mut state);
+        assert_eq!(state.item_list.len(), 1, "拾回入包");
+        assert_eq!(state.item_list[0].make_index, 51, "拾回同一实例");
+        assert!(pout.picked.is_some(), "拾取必须上报删格");
+        assert_eq!(map.item_count(), 0, "拾取后地面 -1");
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop` 默认臂**：`drop_gold`（`DropGoldDown` 等价物）——
+    /// 有效 `ItemId` ⇒ 金币地面物落地（`Looks = GetGoldShape(nGold)`、`Count = nGold`）；
+    /// literal 臂（id=0）与「整图墙格」都必须落空。
+    ///
+    /// 变异：把 `drop_gold` 的 id 置 0 ⇒ 第一条 `expect` 必红。
+    #[test]
+    fn drop_gold_lands_in_fixed_arm_and_literal_or_walls_stay_empty() {
+        let mut map = GroundMap::new(8, 8);
+        let placed = drop_gold(&mut map, 4, 4, 100, 7, 0, 9, 1234).expect("默认臂必须落地");
+        assert_eq!(placed.item.item_id, 7);
+        assert_eq!(placed.item.count, 100);
+        assert_eq!(placed.item.looks, 114, "GetGoldShape(100) = 114");
+        assert_eq!(placed.item.of_base_object, 0, "CM_DROPGOLD：goldOfCreat=0");
+        assert_eq!(placed.item.drop_base_object, 9);
+        assert_eq!(map.item_count(), 1);
+        // literal 臂：item_id = 0 ⇒ AddItemToMap 首行门拒绝。
+        let mut m2 = GroundMap::new(8, 8);
+        assert!(drop_gold(&mut m2, 4, 4, 100, 0, 0, 9, 1234).is_none());
+        assert_eq!(m2.item_count(), 0);
+        // 整图墙格（接线层按世界格属性灌入）⇒ GetDropPosition 无可用格、put_item 拒绝。
+        let mut m3 = GroundMap::new(8, 8);
+        for x in 0..8 {
+            for y in 0..8 {
+                m3.mark_invalid(x, y);
+            }
+        }
+        assert!(drop_gold(&mut m3, 4, 4, 100, 7, 0, 9, 1234).is_none());
     }
 
     /// **StdMode 40 的耐久语义钉住**（reviewer-6 `8060a856` 的 P-1）：oracle `BaseObject.cs:541-548`
@@ -1411,11 +1667,13 @@ mod tests {
                 sysmsg: SysMsgTexts::default(),
                 can_drop_price: 500,
                 drop_item_rage: 3,
+                // 夹具来自 **literal oracle** ⇒ 本臂按字面跑。
+                oracle_defects_literal: true,
                 item_name: case["request"]["name"].as_str().unwrap(),
             };
             let out = drop_item(&ctx, &mut map, &mut state);
-            // T-19：ItemId 恒 0 ⇒ 丢弃仍失败、物品留在背包（但 Dura 已被原地扣减）。
-            assert!(!out.success, "{name}: ItemId 恒 0 ⇒ 丢弃必失败");
+            // literal 臂：ItemId 恒 0 ⇒ 丢弃仍失败、物品留在背包（但 Dura 已被原地扣减）。
+            assert!(!out.success, "{name}: literal 臂 ItemId 恒 0 ⇒ 丢弃必失败");
             assert_eq!(out.immediate_frames[0].ident, SM_DROPITEM_FAIL);
             assert_eq!(state.item_list.len(), 1, "{name}: 物品应留在背包");
             assert_eq!(
@@ -1600,11 +1858,15 @@ mod tests {
         assert!(out.picked.is_none(), "超上限放回支不得上报删格");
     }
 
-    /// **PL-1 / P21**：`drop_item_down_p21` 的 StdMode 40 耐久回绕 + 恒 false（T-19）。
-    /// 红检：把返回改成 `true` ⇒ 第二条断言必红；把 `wrapping_sub` 改成 `saturating_sub`
-    /// ⇒ 第一条断言（Dura=10 ⇒ 63546）必红。
+    /// **PL-1 / P21**：`drop_item_down_p21` 的 StdMode 40 耐久回绕 + **0×0 地图不可落**。
+    ///
+    /// P21/Give 两条接缝传 0×0 的 [`GroundMap`]（未接线到真实世界地图）⇒ `GetDropPosition`
+    /// 全部越界、`put_item` 首行越界拒绝 ⇒ 恒 `false`。**注意：这不是 `ItemId` 门**——
+    /// 默认臂照常给 `MapItem.ItemId = MakeIndex`，失败纯由 0×0 地图决定（卡
+    /// `openmir2-oracle-defect-drop` 的边界登记）。红检：把返回改成 `true` ⇒ 第二条断言必红；
+    /// 把 `wrapping_sub` 改成 `saturating_sub` ⇒ 第一条断言（Dura=10 ⇒ 63546）必红。
     #[test]
-    fn p21_drop_item_down_keeps_item_and_wraps_stdmode40_dura() {
+    fn p21_drop_item_down_zero_size_map_cannot_place_and_wraps_stdmode40_dura() {
         let cat = StdItemCatalog::from_items([(
             1u16,
             StdItem {
@@ -1623,7 +1885,7 @@ mod tests {
         let mut rng = RandomNumber::with_seed(7);
         assert!(
             !drop_item_down_p21(&cat, &mut item, 40, 3, 42, &mut rng),
-            "MapItem.ItemId 恒 0 ⇒ AddItemToMap 必失败 ⇒ false"
+            "0×0 地图不可落（GetDropPosition 越界 ⇒ put_item 拒绝）⇒ false"
         );
         assert_eq!(item.dura, 63546, "StdMode 40：10 - 2000 按 ushort 回绕");
         assert_eq!(item.index, 1, "失败时槽位物品原样保留");
