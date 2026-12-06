@@ -150,6 +150,7 @@ mod tests {
                 series: 0,
             },
             tail: None,
+            tail_raw: None,
         }
     }
 

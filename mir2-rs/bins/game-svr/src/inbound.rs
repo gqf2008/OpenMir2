@@ -31,9 +31,11 @@
 //!    `MapItem.ItemId` 恒 0（`MapItem.cs:41` 赋值被注释），`AddItemToMap` 首行
 //!    `if (ItemId==0) return false` ⇒ 恒 false ⇒ `Gold += nGold` 回滚 ⇒ **净金币不变**，但仍发
 //!    `SM_GOLDCHANGED`。默认臂给有效 `ItemId`（`World::alloc_map_item_id`）⇒ 真落地、金币真减。
-//! 3. `CM_ADJUST_BONUS`：`ClientAdjustBonus` 里 `NakedAbility bonusAbil = new NakedAbility()` **从不**由
-//!    `sMsg` 灌值 ⇒ `nTotleUsePoint == 0`、`BonusAbil.* += 0` 全为 no-op ⇒ 实际门是 `nPoint == BonusPoint`
-//!    （[`client_adjust_bonus`]）。
+//! 3. `CM_ADJUST_BONUS`：C# 移植漏了 Delphi 原版 `DecodeBuffer(sMsg, @BonusAbil, …)`
+//!    （`EM2Engine/ObjBase.pas:16472-16473`）⇒ `nTotleUsePoint == 0`、`BonusAbil.* += 0` 全为 no-op
+//!    ⇒ 实际门退化为 `nPoint == BonusPoint`、加点不生效。**已按总监裁定修复**（卡
+//!    `openmir2-oracle-defect-chat-abil` A04）：默认按原版语义解出客户端增量并应用；
+//!    `MIR2_ORACLE_DEFECTS=literal` 复刻上述字面缺陷（[`client_adjust_bonus`]）。
 //! 4. `CM_SITDOWN`：`ClientSitDownHit` **不改任何姿态/属性字段**，只 `SendRefMsg(RM_POWERHIT)`（任务书
 //!    「oracle 改了哪些属性」的答案：**一个都没改**）。
 //! 5. `CM_PASSWORD` 的 `IsCheckOldPwd` 支用 `StoragePwd == sData`（**区分大小写**），而同函数
@@ -56,6 +58,7 @@
 //!   `MakeItem` 配方 + 背包/元宝，归商店车道 ⇒ 本模块只产出商人与距离门。
 
 use mir2_protocol::messages;
+use mir2_shared::oracle_defects::OracleDefects;
 
 /// R1 余 10 条入站消息号（`lib.rs` 的派发臂按此表判定，见模块头）。
 pub const INBOUND_IDENTS: [u16; 10] = [
@@ -234,10 +237,14 @@ pub fn client_open_door(has_door_at_target: bool) -> (OpenDoorDecision, Vec<DefF
 
 // ───────────────────────── CM_ADJUST_BONUS(1043) ─────────────────────────
 
-/// `ClientAdjustBonus`（`PlayObject.Base.cs:1156-1180`）的决策结果。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `ClientAdjustBonus`（`PlayObject.Message.cs:999-1001` → `PlayObject.Base.cs:1156-1180`；
+/// 原版语义 = `MirServer-Delphi/EM2Engine/ObjBase.pas:16466-16504`）的决策结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdjustBonus {
-    /// 是否命中 `nPoint + nTotleUsePoint == BonusPoint`（合法）分支。
+    /// 是否进入「应用」支（改 `BonusPoint` / `RecalcAbilitys` / 出帧）。
+    ///
+    /// 合法但零增量（原版内层 `if nTotleUsePoint > 0` 不成立）⇒ `false` 且
+    /// [`Self::sysmsg_invalid`] 也为 `false`（静默 no-op）。
     pub applied: bool,
     /// `applied` 时置 `BonusPoint = nPoint`。
     pub new_bonus_point: i32,
@@ -247,44 +254,151 @@ pub struct AdjustBonus {
     pub send_ability: bool,
     /// `applied` 时 `SendMsg(RM_SUBABILITY)` → `SM_SUBABILITY(752)`。
     pub send_subability: bool,
-    /// `BonusAbil.*` 逐项 `+= 0`（BUG-REPLICA 3）——恒不发生净变化，显式建模为 `false`（未变）。
-    pub bonus_abil_changed: bool,
-    /// 非法分支 `SysMsg("非法数据调整!!!", Red, Hint)`。
+    /// 通过门且 `total > 0` 时 = 要逐项 `wrapping_add` 进 `BonusAbil` 的增量；
+    /// 字面臂 / 零增量 / 未通过门 ⇒ `None`。
+    pub bonus_abil_delta: Option<game_svr::ability::NakedAbility>,
+    /// 非法输入 ⇒ `SysMsg("非法数据调整!!!", Red, Hint)`。
     pub sysmsg_invalid: bool,
+}
+
+/// 客户端 `CM_ADJUST_BONUS` 的体 ⇒ `NakedAbility`。
+///
+/// 客户端协议：`ClMain.pas:3376-3381` 的 `SendAdjustBonus(remain, babil)` =
+/// `MakeDefaultMsg(CM_ADJUST_BONUS, remain, 0,0,0) + EncodeBuffer(@babil, sizeof(TNakedAbility))`；
+/// `TNakedAbility`（`MirClient/Common/Grobal2.pas:1095-1105`）= **10 × Word LE**：
+/// `DC MC SC AC MAC HP MP Hit Speed X2`。调用方传入的 `body` 已是 EDCode 解码后的 20 字节
+/// （`lib.rs` 的派发点先 `edcode::decode` 再 GBK 解成尾串——本支改用原始字节，见
+/// `GateEvent::Command.tail_raw`）。
+///
+/// 字段宽度按 oracle `NakedAbility`（`src/OpenMir2/Packets/ClientPackets/NakedAbility.cs`）：
+/// `Hit`/`Reserved` 是 `byte`、`Speed` 是 `int` ⇒ 超出宽度的畸形值按截断处理（卡面登记）。
+/// `body.len() < 20` ⇒ `None`（调用方按全零处理 = 原版 `FillChar` 的缺省）。
+#[must_use]
+pub fn decode_naked_ability(body: &[u8]) -> Option<game_svr::ability::NakedAbility> {
+    if body.len() < 20 {
+        return None;
+    }
+    let w = |i: usize| u16::from_le_bytes([body[2 * i], body[2 * i + 1]]);
+    Some(game_svr::ability::NakedAbility {
+        dc: w(0),
+        mc: w(1),
+        sc: w(2),
+        ac: w(3),
+        mac: w(4),
+        hp: w(5),
+        mp: w(6),
+        hit: w(7) as u8,
+        speed: i32::from(w(8)),
+        reserved: w(9) as u8,
+    })
+}
+
+/// 全零 `NakedAbility`（= 原版 `FillChar(BonusAbil, SizeOf(TNakedAbility), #0)` 的缺省）。
+fn naked_zero() -> game_svr::ability::NakedAbility {
+    game_svr::ability::NakedAbility {
+        dc: 0,
+        mc: 0,
+        sc: 0,
+        ac: 0,
+        mac: 0,
+        hp: 0,
+        mp: 0,
+        hit: 0,
+        speed: 0,
+        reserved: 0,
+    }
+}
+
+/// `nTotleUsePoint`（`ObjBase.pas:16474-16483`）：解出增量的 10 字段和（按 oracle 字段宽度）。
+#[must_use]
+fn naked_total(n: &game_svr::ability::NakedAbility) -> i32 {
+    i32::from(n.dc)
+        + i32::from(n.mc)
+        + i32::from(n.sc)
+        + i32::from(n.ac)
+        + i32::from(n.mac)
+        + i32::from(n.hp)
+        + i32::from(n.mp)
+        + i32::from(n.hit)
+        + n.speed
+        + i32::from(n.reserved)
 }
 
 /// `CM_ADJUST_BONUS(1043)`：`PlayObject.Message.cs:999-1001` → `ClientAdjustBonus(nParam1, Msg)`。
 ///
 /// 调用点：`lib.rs::handle_inbound_cmd` 的 1043 支（`n_point` = 消息 `Recog`、
-/// `bonus_point` = 会话 `PlayObject.BonusPoint`，`WorldServer.cs:1131` 由记录装入）。
+/// `bonus_point` = 会话 `PlayObject.BonusPoint`，`WorldServer.cs:1131` 由记录装入；
+/// `body` = `tail_raw`，客户端 20 字节 `TNakedAbility`）。
 ///
-/// **BUG-REPLICA 3**：oracle 里 `NakedAbility bonusAbil = new NakedAbility()` 从不被 `sMsg` 灌值
-/// ⇒ `nTotleUsePoint = DC+MC+SC+AC+MAC+HP+MP+Hit+Speed+Reserved = 0`，`BonusAbil.* += 0` 全 no-op
-/// ⇒ 门退化为 `nPoint == BonusPoint`。`sMsg` 在本支**完全不被消费**（不是忽略参数，是 oracle 就没读）。
+/// **两臂**（卡 `openmir2-oracle-defect-chat-abil` A04）：
+/// - 默认（修复）：原版 Delphi 语义——`DecodeBuffer(sMsg)` 解出增量求和；
+///   门 `(nPoint+total) = m_nBonusPoint && m_nBonusPoint > 0 && nPoint >= 0 &&
+///   m_nBonusPoint >= nPoint`；内层 `total > 0` 才应用（`BonusAbil += delta`）。
+/// - `MIR2_ORACLE_DEFECTS=literal`：C# 移植缺陷字面——`new NakedAbility()` 全零、`sMsg` 从不灌值
+///   ⇒ `nTotleUsePoint == 0`、门退化为 `nPoint == BonusPoint`、内层 `total > 0` 门缺失
+///   ⇒ 只等值重算、加点不生效（[`OracleDefects`]）。
 #[must_use]
-pub fn client_adjust_bonus(n_point: i32, bonus_point: i32) -> AdjustBonus {
-    // `nTotleUsePoint` 恒 0（fresh `NakedAbility`）。
-    let n_totle_use_point = 0;
-    if n_point + n_totle_use_point == bonus_point {
-        AdjustBonus {
-            applied: true,
-            new_bonus_point: n_point,
-            recalc: true,
-            send_ability: true,
-            send_subability: true,
-            bonus_abil_changed: false,
-            sysmsg_invalid: false,
-        }
+pub fn client_adjust_bonus(
+    n_point: i32,
+    bonus_point: i32,
+    body: Option<&[u8]>,
+    defects: OracleDefects,
+) -> AdjustBonus {
+    // 字面臂：`new NakedAbility()`（全零）；修复臂：客户端增量（缺体/短体 ⇒ 全零 = FillChar）。
+    let bonus_abil = if matches!(defects, OracleDefects::Literal) {
+        naked_zero()
     } else {
-        AdjustBonus {
+        body.and_then(decode_naked_ability)
+            .unwrap_or_else(naked_zero)
+    };
+    let n_totle_use_point = naked_total(&bonus_abil);
+    let legal = if matches!(defects, OracleDefects::Literal) {
+        // C# 移植字面：唯一的门 `nPoint + 0 == BonusPoint`。
+        n_point + n_totle_use_point == bonus_point
+    } else {
+        // 原版门（`ObjBase.pas:16484`）。
+        n_point + n_totle_use_point == bonus_point
+            && bonus_point > 0
+            && n_point >= 0
+            && bonus_point >= n_point
+    };
+    if !legal {
+        return AdjustBonus {
             applied: false,
             new_bonus_point: bonus_point,
             recalc: false,
             send_ability: false,
             send_subability: false,
-            bonus_abil_changed: false,
+            bonus_abil_delta: None,
             sysmsg_invalid: true,
-        }
+        };
+    }
+    // 原版内层 `if nTotleUsePoint > 0`（`ObjBase.pas:16485`）：合法但零增量 ⇒ 静默 no-op。
+    // C# 移植字面没有内层门 ⇒ 字面臂照旧「重算 + 出帧」。
+    let apply = matches!(defects, OracleDefects::Literal) || n_totle_use_point > 0;
+    if !apply {
+        return AdjustBonus {
+            applied: false,
+            new_bonus_point: bonus_point,
+            recalc: false,
+            send_ability: false,
+            send_subability: false,
+            bonus_abil_delta: None,
+            sysmsg_invalid: false,
+        };
+    }
+    AdjustBonus {
+        applied: true,
+        new_bonus_point: n_point,
+        recalc: true,
+        send_ability: true,
+        send_subability: true,
+        bonus_abil_delta: if matches!(defects, OracleDefects::Literal) {
+            None
+        } else {
+            Some(bonus_abil)
+        },
+        sysmsg_invalid: false,
     }
 }
 
@@ -930,19 +1044,81 @@ mod tests {
         assert!(f2.is_empty(), "无门时 OpenDoor 也是 no-op，零出帧");
     }
 
-    // ── CM_ADJUST_BONUS：BUG-REPLICA 3 ──
+    // ── CM_ADJUST_BONUS：A04 修复 / 字面两臂 ──
+
+    /// 客户端 20 字节体（`TNakedAbility` = 10×Word LE）。
+    fn abil_body(words: [u16; 10]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
     #[test]
-    fn cm_adjust_bonus_gate_is_npoint_eq_bonuspoint() {
-        // nPoint == BonusPoint ⇒ 合法：set BonusPoint + RecalcAbilitys + RM_ABILITY/RM_SUBABILITY。
-        let ok = client_adjust_bonus(5, 5);
+    fn cm_adjust_bonus_literal_arm_is_npoint_eq_bonuspoint() {
+        // 字面臂：`new NakedAbility()` 全零、body 从不灌值。
+        let ok = client_adjust_bonus(
+            5,
+            5,
+            Some(&abil_body([3, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            OracleDefects::Literal,
+        );
         assert!(ok.applied && ok.recalc && ok.send_ability && ok.send_subability);
         assert_eq!(ok.new_bonus_point, 5);
-        assert!(!ok.sysmsg_invalid && !ok.bonus_abil_changed);
-        // nPoint != BonusPoint ⇒ SysMsg 非法，零出帧。
-        let bad = client_adjust_bonus(4, 5);
-        assert!(!bad.applied && bad.sysmsg_invalid);
-        assert_eq!(bad.new_bonus_point, 5, "非法分支不改 BonusPoint");
-        assert!(!bad.send_ability && !bad.send_subability);
+        assert!(ok.bonus_abil_delta.is_none(), "字面臂不加点");
+        assert!(!ok.sysmsg_invalid);
+        // 带真加点请求也按 body 被忽略的 `nPoint == BonusPoint` 判。
+        let bad = client_adjust_bonus(
+            0,
+            5,
+            Some(&abil_body([5, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            OracleDefects::Literal,
+        );
+        assert!(!bad.applied && bad.sysmsg_invalid, "nPoint 0 != 5 ⇒ 红字");
+        assert_eq!(bad.new_bonus_point, 5);
+    }
+
+    #[test]
+    fn cm_adjust_bonus_fixed_arm_applies_client_delta() {
+        // 原版语义：nPoint=0、total=5、BonusPoint=5 ⇒ 应用；delta = body。
+        let d = client_adjust_bonus(
+            0,
+            5,
+            Some(&abil_body([3, 2, 0, 0, 0, 0, 0, 0, 0, 0])),
+            OracleDefects::Fixed,
+        );
+        assert!(d.applied && d.recalc && d.send_ability && d.send_subability);
+        assert_eq!(d.new_bonus_point, 0);
+        assert_eq!(d.bonus_abil_delta.expect("必须带增量").dc, 3);
+        assert!(!d.sysmsg_invalid);
+        // 合法但零增量（nPoint == BonusPoint、空体）⇒ 静默 no-op（不红字、不出帧）。
+        let noop = client_adjust_bonus(5, 5, None, OracleDefects::Fixed);
+        assert!(!noop.applied && !noop.sysmsg_invalid);
+        // 原版额外门：BonusPoint=0 / nPoint<0 / nPoint>BonusPoint / total 不匹配 ⇒ 红字。
+        for (n_point, bonus_point, body) in [
+            (0i32, 0i32, None),
+            (-1, 5, Some(abil_body([6, 0, 0, 0, 0, 0, 0, 0, 0, 0]))),
+            (6, 5, Some(abil_body([0; 10]))),
+            (0, 5, Some(abil_body([4, 0, 0, 0, 0, 0, 0, 0, 0, 0]))),
+        ] {
+            let r =
+                client_adjust_bonus(n_point, bonus_point, body.as_deref(), OracleDefects::Fixed);
+            assert!(
+                r.sysmsg_invalid && !r.applied,
+                "n={n_point} bp={bonus_point} 必须红字"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_naked_ability_is_10_words_le() {
+        let d = decode_naked_ability(&abil_body([1, 2, 3, 4, 5, 6, 7, 0x100, 0x0201, 0x103]))
+            .expect("20 字节");
+        assert_eq!(
+            (d.dc, d.mc, d.sc, d.ac, d.mac, d.hp, d.mp),
+            (1, 2, 3, 4, 5, 6, 7)
+        );
+        assert_eq!(d.hit, 0, "0x100 按 oracle byte 宽截断");
+        assert_eq!(d.speed, 0x0201);
+        assert_eq!(d.reserved, 3, "0x103 按 oracle byte 宽截断");
+        assert!(decode_naked_ability(&[0u8; 19]).is_none(), "短体 ⇒ None");
     }
 
     // ── CM_SITDOWN：BUG-REPLICA 4 ──
