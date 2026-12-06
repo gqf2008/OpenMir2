@@ -21928,6 +21928,120 @@ mod weapon_durability_tests {
         assert_eq!(t.exp_hitter, Some(caster), "首登同时落 exp_hitter");
     }
 
+    // ---------- 卡 `openmir2-pk-settlement` 第一笔：物理灰名挂接（+200ms RM_REFMESSAGE 支） ----------
+
+    /// 物理 PvP 夹具：两个白名玩家、非战斗图、开启 RM_REFMESSAGE 延时（生产宿主同款）。
+    fn pvp_pair() -> (World, i32, i32) {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        w.enable_refmessage_delay();
+        let killer = player(&mut w, "killer", 10, 10);
+        let victim = player(&mut w, "victim", 10, 11);
+        w.entities.get_mut(killer).unwrap().vitals.dc = 0x0A14;
+        w.entities.get_mut(killer).unwrap().vitals.hit_point = 100;
+        w.entities.get_mut(victim).unwrap().vitals.hp = 200;
+        w.entities.get_mut(victim).unwrap().vitals.max_hp = 200;
+        (w, killer, victim)
+    }
+
+    /// 判据 T13/T14（正例）：物理命中结算处**不得**置灰名；+200ms 的 `RM_REFMESSAGE`
+    /// 自投支才给攻方置 `PvpFlag` + 产出 656（色 47），受击方自己不置位。
+    ///
+    /// oracle：`SetStruckDelayMsg(RM_REFMESSAGE, …, 200)`（`BaseObject.Attack.cs:57`）→
+    /// 受害者 `SendRefMsg(RM_STRUCK, …)`（`BaseObject.Base.cs:701-702`）→ 自己的
+    /// `RM_STRUCK` 支 `wParam > 0` 时 `SetPkFlag(攻方)`（`PlayObject.Message.cs:1572`）。
+    ///
+    /// 牙：把 `set_pk_flag_impl` 挪进 `attack_once_impl`/settle（同 tick）⇒ 第一条断言红。
+    #[test]
+    fn physical_pvp_sets_attacker_flag_only_at_200ms_refmessage() {
+        let (mut w, killer, victim) = pvp_pair();
+        let out = w.attack_once(killer, victim).expect("结算");
+        assert!(out.hit && out.damage > 0, "夹具必须命中");
+        assert!(
+            !w.entities.get(killer).unwrap().pvp_flag,
+            "攻击结算处不得置灰名（T13：罚则要读到 flag=false）"
+        );
+        assert_eq!(w.entities.get(victim).unwrap().last_hiter, Some(killer));
+
+        w.clock_ms += 200;
+        let outs = w.deliver_self_delay_msgs();
+        let delivered: Vec<crate::slave::NameColorDelivery> =
+            outs.iter().filter_map(|o| o.name_color.clone()).collect();
+        assert_eq!(
+            delivered,
+            vec![crate::slave::NameColorDelivery {
+                target_id: killer,
+                color: World::PK_FLAG_NAME_COLOR,
+            }],
+            "656 由**攻方**发、色 47（oracle SetPkFlag → RefNameColor）"
+        );
+        let k = w.entities.get(killer).unwrap();
+        assert!(k.pvp_flag, "攻方 PvpFlag 置位");
+        assert_eq!(k.pvp_name_color_tick, 1_200, "计时 = 到点时刻");
+        assert!(
+            !w.entities.get(victim).unwrap().pvp_flag,
+            "受击方自己**不**置位"
+        );
+    }
+
+    /// 判据 T14（负例）：战斗图 / 任一方 `pvp_level >= 2` / 攻方已 flag ⇒ 零 656。
+    /// 已 flag 时 `pvp_name_color_tick` 仍刷新（oracle `SetPkFlag` 原样，不许早退）。
+    #[test]
+    fn physical_pvp_flag_gates_match_oracle_setpkflag() {
+        // ① 战斗图
+        let (mut w, killer, victim) = pvp_pair();
+        w.set_map_fight_zone(0, true, false);
+        w.attack_once(killer, victim).expect("结算");
+        w.clock_ms += 200;
+        assert!(w
+            .deliver_self_delay_msgs()
+            .iter()
+            .all(|o| o.name_color.is_none()));
+        assert!(!w.entities.get(killer).unwrap().pvp_flag);
+
+        // ② 攻方 pvp_level >= 2（pk_point=200）
+        let (mut w, killer, victim) = pvp_pair();
+        w.entities.pvp_state_mut(killer).unwrap().pk_point = 200;
+        w.attack_once(killer, victim).expect("结算");
+        w.clock_ms += 200;
+        assert!(w
+            .deliver_self_delay_msgs()
+            .iter()
+            .all(|o| o.name_color.is_none()));
+        assert!(!w.entities.get(killer).unwrap().pvp_flag);
+
+        // ③ 受击方 pvp_level >= 2（oracle 的 `PvpLevel()` 是受害者）
+        let (mut w, killer, victim) = pvp_pair();
+        w.entities.pvp_state_mut(victim).unwrap().pk_point = 200;
+        w.attack_once(killer, victim).expect("结算");
+        w.clock_ms += 200;
+        assert!(w
+            .deliver_self_delay_msgs()
+            .iter()
+            .all(|o| o.name_color.is_none()));
+        assert!(!w.entities.get(killer).unwrap().pvp_flag);
+
+        // ④ 攻方已 flag：零 656，但计时刷新
+        let (mut w, killer, victim) = pvp_pair();
+        {
+            let p = w.entities.pvp_state_mut(killer).unwrap();
+            p.pvp_flag = true;
+            p.pvp_name_color_tick = 0;
+        }
+        w.attack_once(killer, victim).expect("结算");
+        w.clock_ms += 200;
+        assert!(w
+            .deliver_self_delay_msgs()
+            .iter()
+            .all(|o| o.name_color.is_none()));
+        let k = w.entities.get(killer).unwrap();
+        assert!(k.pvp_flag);
+        assert_eq!(
+            k.pvp_name_color_tick, 1_200,
+            "已 flag 也要刷新过期计时（oracle 原样）"
+        );
+    }
+
     // ---------- 攻击批 A：攻杀剑法计数（`PlayObject.Attack.cs:942-956`） ----------
     /// 用例靶怪的 HP：**远高于本批任何伤害上界的保险值**，只为保证「整段用例里目标不会被打死」。
     ///
