@@ -78,9 +78,10 @@
 
 ## 7. 白名单登记
 
-本卡对 oracle 字面（两处注释 `Add`）是**有意的意图臂偏离**。`mir2-rs/tests/parity/whitelist.md`
-目前没有 `S-*` 行（既有为 `T-*` / `B-*`）；按总监口径「不自造号」，本卡交付时
-**待总监分配 S-* 号**后补一行登记（含两条牙与 §3 不可达证明），或由总监裁定无需登记。
+本卡对 oracle 字面（两处注释 `Add`）是**有意的意图臂偏离**，已按总监口径用
+`tools/whitelist/next_t.py --card openmir2-guild-ally-model-write` 取号，登记为
+**T-328**（`mir2-rs/tests/parity/whitelist.md` 新节，含两条牙与 §3 不可达证明；
+设计件里的 `S-*` 只是概念名，本表实际编号为 `T-*` / `D-*`）。合并前由总监复核该行。
 
 ## 8. 提交与证据
 
