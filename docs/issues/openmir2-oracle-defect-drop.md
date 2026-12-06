@@ -11,7 +11,7 @@
 
 oracle 全仓没有任何 `MapItem.ItemId = …` 赋值点（`src/Modules/SystemModule/Data/MapItem.cs:41`
 的 `// this.ItemId = M2Share.ActorMgr.GetNextIdentity();` 是**注释**），而
-`Envirnoment.AddItemToMap` 首行 `if (mapItem.ItemId == 0) return false;`（`Envirnoment.cs:90-93`）
+`Envirnoment.AddItemToMap` 首行 `if (mapItem.ItemId == 0) return false;`（`src/M2Server/Maps/Envirnoment.cs:90-93`）
 ⇒ 丢弃物品、丢金币、死亡掉落**全部恒不落地**。本卡按总监裁定**默认修**（地图物品带有效 `ItemId`），
 并保留单开关 `MIR2_ORACLE_DEFECTS=literal` 逐字节复刻 oracle 字面形态（供对拍/对照）。
 
@@ -35,9 +35,9 @@ oracle 全仓没有任何 `MapItem.ItemId = …` 赋值点（`src/Modules/System
 ## 3. `ItemId` 等价物选择（迁移原意 + 依据）
 
 oracle 注释行给出的生成器是 `M2Share.ActorMgr.GetNextIdentity()`。本 fork 的 `M2Share` 无 `ActorMgr`；
-活体等价物 = `SystemShare.ActorMgr.GetNextIdentity()`（`Modules/SystemModule/ActorManager.cs:31-38`
+活体等价物 = `SystemShare.ActorMgr.GetNextIdentity()`（`src/Modules/SystemModule/ActorManager.cs:31-38`
 = 回收队列出队、否则 `HUtil32.Sequence()`＝`Guid` 前 4 字节的非负 `int`）。同一生成器发
-`ActorId`（`ActorEntity.cs:20`）与 `RouteId`（`GameSrv/Maps/MapManager.cs:134`）⇒ **迁移原意是
+`ActorId`（`ActorEntity.cs:20`）与 `RouteId`（`src/GameSrv/Maps/MapManager.cs:134`）⇒ **迁移原意是
 「全局唯一键」，不是 `MakeIndex`**。本仓取最接近的等价物：
 
 | 地面物 | 默认臂 | 依据 |
@@ -63,8 +63,10 @@ literal 臂：两处都回 `0`，保留 `AddItemToMap` 首行门（`MapGrid::add
   `Looks = GetGoldShape`）；`GroundMap` 增不可走格集合（`GetDropPosition` 的 `cellInfo.Valid` 门）。
 - `bins/game-svr/src/inbound.rs`：`DropGoldOutcome::Allowed`（过门后由派发层执行落地/回滚）。
 - `bins/game-svr/src/lib.rs`：`CM_DROPITEM` 成功 → `world.maps[map_id].add_item_to_map` 写回；
-  `CM_DROPGOLD` 落地 + `Gold -= n`（失败回滚，净不变）；启动读 `MIR2_ORACLE_DEFECTS=literal`
-  下发到区 0 / 区 k 的 `World`（`production_world` / `new_zone_state`）。
+  `CM_DROPGOLD` 落地 + `Gold -= n`（失败回滚，净不变）；literal 臂取共享单开关
+  `mir2_shared::oracle_defects`（2026-12-06 与卡 `openmir2-oracle-defect-gm-script` 收敛，
+  启动期 `install_from_env()` 安装一次），`production_world` / `new_zone_state` 用 `current()`
+  下发到区 0 / 区 k 的 `World`。
 - `tests/parity/tests/common/mod.rs`：世界 golden 场景**显式置 literal**（golden 全部是 literal oracle 产物）。
 
 ## 5. 判据与牙（两臂分开列，不共用 golden）
