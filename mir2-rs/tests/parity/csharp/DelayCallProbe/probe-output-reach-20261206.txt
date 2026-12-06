@@ -1,0 +1,19 @@
+E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\src\GameSrv\GameSrv.csproj : warning NU1902: 包 "MySqlConnector" 2.3.5 具有已知的 中 严重性漏洞，https://github.com/advisories/GHSA-473q-m89c-ghf8 [E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\mir2-rs\tests\parity\csharp\DelayCallProbe\DelayCallProbe.csproj]
+E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\src\M2Server\M2Server.csproj : warning NU1902: 包 "MySqlConnector" 2.3.5 具有已知的 中 严重性漏洞，https://github.com/advisories/GHSA-473q-m89c-ghf8 [E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\mir2-rs\tests\parity\csharp\DelayCallProbe\DelayCallProbe.csproj]
+E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\src\GameSrv\GameSrv.csproj : warning NU1902: 包 "MySqlConnector" 2.3.5 具有已知的 中 严重性漏洞，https://github.com/advisories/GHSA-473q-m89c-ghf8
+E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\src\M2Server\M2Server.csproj : warning NU1902: 包 "MySqlConnector" 2.3.5 具有已知的 中 严重性漏洞，https://github.com/advisories/GHSA-473q-m89c-ghf8
+E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\mir2-rs\tests\parity\csharp\DelayCallProbe\Program.cs(131,17): warning CS0649: 从未对字段“CaseSpec.DirectGotoX”赋值，字段将一直保持其默认值 false [E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\oracle-defect-gm-script\mir2-rs\tests\parity\csharp\DelayCallProbe\DelayCallProbe.csproj]
+REACH Market_Def/盟重土城/铁匠铺-0159: records=21 procs=21 actions=36 | DelayCall total=15 reachable=15 | DelayGoto total=0 reachable=0
+REACH Market_Def/QFunction-0: records=84 procs=195 actions=808 | DelayCall total=11 reachable=1 | DelayGoto total=0 reachable=0
+REACH MapQuest_def/QManage: records=36 procs=38 actions=179 | DelayCall total=1 reachable=0 | DelayGoto total=0 reachable=0
+REACH Market_Def/封魔谷/月老-M101: records=34 procs=49 actions=131 | DelayCall total=7 reachable=0 | DelayGoto total=0 reachable=0
+REACH Market_Def/QFunction-0 - 副本: records=80 procs=188 actions=780 | DelayCall total=6 reachable=0 | DelayGoto total=0 reachable=0
+REACH Market_Def/比奇城/项链店-0105: records=11 procs=12 actions=22 | DelayCall total=4 reachable=3 | DelayGoto total=0 reachable=0
+REACH Market_Def/盟重土城/手镯店-0158: records=7 procs=7 actions=9 | DelayCall total=2 reachable=1 | DelayGoto total=0 reachable=0
+REACH Market_Def/比奇城/不法-DM001: records=10 procs=10 actions=26 | DelayCall total=2 reachable=1 | DelayGoto total=0 reachable=0
+REACH Market_Def/任务NPC/衣服-2: records=6 procs=6 actions=12 | DelayCall total=0 reachable=0 | DelayGoto total=1 reachable=1
+REACH Market_Def/功能NPC/桃源-N109: records=21 procs=21 actions=206 | DelayCall total=0 reachable=0 | DelayGoto total=2 reachable=2
+REACH Market_Def/功能NPC/真爱-G002: records=32 procs=77 actions=287 | DelayCall total=0 reachable=0 | DelayGoto total=1 reachable=1
+REACH Market_Def/功能NPC/真爱666-G002: records=32 procs=77 actions=287 | DelayCall total=0 reachable=0 | DelayGoto total=1 reachable=1
+REACH QuestDiary/LEGM2.CC假人系统/假人登录脚本: records=77 procs=96 actions=396 | DelayCall total=12 reachable=3 | DelayGoto total=0 reachable=0
+REACH TOTAL: DelayCall total=60 reachable=24 | DelayGoto total=5 reachable=5

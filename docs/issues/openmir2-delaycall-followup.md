@@ -99,11 +99,46 @@ TimeGoto 半边，**取消不了** DelayCall 半边。
 | `timegoto_non_merchant_next_tick`（上接，再跑一次） | Golds=[0,**1**] | 异常只**推迟**一个 tick，不取消 |
 | `not_due_control` / `direct_y_control` | 未到点零执行；`@y` 直调可跑 | 对照通过 |
 
-**同时发现（影响面，需在阶段 2 量化）**：`GotoLableQuestActionProcess` 执行**第一个已注册动作后立即
-返回**（`src/Modules/ScriptEngine/ScriptEngine.cs:884-894`；Rust `run_actions` 已 1:1 照搬并注释）。
-⇒ 56 处 `DelayCall` 中，只有「**其所在 procedure 的第一个已注册动作就是它**」的那些才会执行；
-前面还有任何已注册动作（如 `INC`/`GIVE`/`GMEXECUTE`）时，DelayCall 永远走不到。阶段 2 必须按这条
-口径逐文件统计「实际可达」处数（A20 卡 §3.3 的 56 是**出现次数**，不是可达次数）。
+**「出现次数 ≠ 可达次数」量化（同日 `--reach` 模式；输出原文 `probe-output-reach-20261206.txt`）**
+
+规则来源：`GotoLableQuestActionProcess` 只执行动作表中**第一个已注册动作**后立即返回
+（`src/Modules/ScriptEngine/ScriptEngine.cs:884-894`；Rust `run_actions` 已 1:1 照搬并注释）。
+统计口径：**过程内位置可达性** —— `DelayCall`/`DelayGoto` 只有在「其所在动作表
+（`ActionList` 或 `ElseActionList`）里它之前没有已注册动作」时才算可达；不评估「该标签会不会被
+触发」（条件表另维）。
+
+| 文件 | `DelayCall` 出现/位置可达 | `DelayGoto` 出现/位置可达 |
+| --- | --- | --- |
+| `Market_Def/盟重土城/铁匠铺-0159` | 15 / 15 | 0 / 0 |
+| `Market_Def/QFunction-0` | 11 / 1 | 0 / 0 |
+| `Market_Def/QFunction-0 - 副本` | 6 / 0 | 0 / 0 |
+| `MapQuest_def/QManage` | 1 / 0（自写 9 行全在加载期被丢，见下） | 0 / 0 |
+| `Market_Def/封魔谷/月老-M101` | 7 / 0 | 0 / 0 |
+| `Market_Def/比奇城/项链店-0105` | 4 / 3 | 0 / 0 |
+| `Market_Def/盟重土城/手镯店-0158` | 2 / 1 | 0 / 0 |
+| `Market_Def/比奇城/不法-DM001` | 2 / 1 | 0 / 0 |
+| `QuestDiary/LEGM2.CC假人系统/假人登录脚本`（6 自写 + 6 经她自己的 #CALL 展开） | 12 / 3 | 0 / 0 |
+| `Market_Def/任务NPC/衣服-2` | 0 / 0 | 1 / 1 |
+| `Market_Def/功能NPC/桃源-N109` | 0 / 0 | 2 / 2 |
+| `Market_Def/功能NPC/真爱-G002` | 0 / 0 | 1 / 1 |
+| `Market_Def/功能NPC/真爱666-G002` | 0 / 0 | 1 / 1 |
+| **合计（解析后 13 文件）** | **60 / 24** | **5 / 5** |
+
+（语料原文字面共 62 行含 `DelayCall`、9 文件——A20 卡 §3.3 的「56 处」是其中 8 个
+`Market_Def`/`MapQuest_def` 文件的行数，是**出现次数**，不是可达次数。）
+
+两处解析层事实（不是本卡实现缺陷，但会缩小「游戏里真能看到」的面）：
+1. **QManage 截断缺陷**：同一文件第二次 `#CALL` 时 `LoadCallScript` 直接 `break` 并丢弃父脚本其余行
+   （`src/Modules/ScriptEngine/ScriptParsers.cs:160-166`）。QManage 第 21/26 行两次 `#CALL`
+   同一 `假人登录脚本.txt` ⇒ 第 26 行之后（含自写 9 处 `DelayCall` 所在的 88/89/96/101/102/118/123/
+   128/137 行）**加载期即消失**；解析后只剩 `@假人执行` 展开块里的 1 处。Rust 解析器同口径
+   （`mir2-script-tool parse-stats` 的 QManage 摘要与 C# 探针一致：36 records / 38 procs）。
+2. 月老 7 处、项链店完成分支等，`DelayCall` 前有已注册动作（`INC`/`MOV`/`GIVE`…），链早退，
+   位置不可达（月老全灭、项链店 4 中 3 可达即此消彼长）。
+
+**范围结论**：游戏内**可能到点触发**的 `DelayCall` 位置至多 24 处（上限；标签触发维度另计），
+`DelayGoto` 5 处全部位置可达。宿主实现按「注册就派发」的机制照抄，不按可达性裁剪——可达性只是
+用来校准「玩家可见面」的说法，不是实现开关。
 
 **阶段 1 结论**：双触发**证实**。按总监 2026-12-06 裁定：默认（Fixed）臂 = 一次调用只触发一次、
 `ClearDelayGoto` 同时清两半；`literal` 臂 = 照搬（双触发 + 只清 TimeGoto）；登记反向偏差（§8）。
@@ -242,7 +277,7 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
 
 | 阶段 | 内容 | 产出 | 门 |
 | --- | --- | --- | --- |
-| 1 实验 ✅ | C# 侧探针 `DelayCallProbe` 证双触发/清单边/强转跳过（§1.5b）；另证「首动作 only」影响面 | `mir2-rs/tests/parity/csharp/DelayCallProbe` + `probe-output-20261206.txt`，结论入卡 | 已完成（2026-12-06，真 `Run()`） |
+| 1 实验 ✅ | C# 侧探针 `DelayCallProbe` 证双触发/清单边/强转跳过（§1.5b）；`--reach` 量化「出现≠可达」 | `mir2-rs/tests/parity/csharp/DelayCallProbe` + `probe-output-20261206.txt` + `probe-output-reach-20261206.txt`，结论入卡 | 已完成（2026-12-06，真 `Run()`） |
 | 2 状态层 | `DelayState` + `NpcPlayer` 镜像 + 入口 seed/写回（点击/商店/固定 NPC/组队/QFunction/@Login 六路） | 代码 + P1/P4 用例 | 五门（见工单） |
 | 3 驱动层 | `drain_delay_callbacks` + 落位 ① + `run_merchant_goto` 回调执行与守卫 | 代码 + P2/P3/P5 | 五门 |
 | 4 开关与字面臂 | 346 开关联动（P6）+ 白名单（T-31x 预约） | 代码 + 登记行 | 五门 |

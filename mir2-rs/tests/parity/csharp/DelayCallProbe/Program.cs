@@ -25,6 +25,7 @@ using OpenMir2.Enums;
 using OpenMir2.Packets.ClientPackets;
 using OpenMir2.Packets.ServerPackets;
 using ScriptSystem;
+using ScriptSystem.Processings;
 using Serilog;
 using SystemModule;
 using SystemModule.Actors;
@@ -245,10 +246,96 @@ internal static class Program
         return $"[{spec.Name}]\n  {pre}\n  {post}";
     }
 
+    private static int Reach()
+    {
+        // 「出现次数 ≠ 可达次数」两把尺：
+        //  ① GotoLableQuestActionProcess 只执行**第一个已注册动作**后立即返回
+        //     （ScriptEngine.cs:884-894）⇒ 同一动作表里前面有已注册动作时，346/345 永远走不到。
+        //  ② 同一文件第二次 #CALL 时 LoadCallScript 直接 break，父脚本其余行全部丢弃
+        //     （ScriptParsers.cs:160-166）⇒ QManage 第 26 行之后（含 9 处 DelayCall 中第 26 行以后的 8 处）
+        //     在加载期就不存在；这是 oracle 解析器缺陷，Rust 解析器同口径（parse-stats 摘要一致）。
+        // 口径：可达性只在「过程内位置」维度判定（动作表内前序已注册动作），不含标签本身是否被触发。
+        var envirRoot = @"E:/MirServer/M2GameSvr/Envir";
+        SystemShare.Config.EnvirDir = envirRoot;
+        var exec = new ExecutionProcessingSys();
+        exec.Initialize();
+        var files = new (string Dir, string Rel, bool IsQuest)[]
+        {
+            ("Market_Def", "盟重土城/铁匠铺-0159", false),
+            ("Market_Def", "QFunction-0", false),
+            ("MapQuest_def", "QManage", true),
+            ("Market_Def", "封魔谷/月老-M101", false),
+            ("Market_Def", "QFunction-0 - 副本", false),
+            ("Market_Def", "比奇城/项链店-0105", false),
+            ("Market_Def", "盟重土城/手镯店-0158", false),
+            ("Market_Def", "比奇城/不法-DM001", false),
+            // DelayGoto(345) 全部 5 处所在文件
+            ("Market_Def", "任务NPC/衣服-2", false),
+            ("Market_Def", "功能NPC/桃源-N109", false),
+            ("Market_Def", "功能NPC/真爱-G002", false),
+            ("Market_Def", "功能NPC/真爱666-G002", false),
+            // DelayCall 语料另 1 文件（作为 #CALL 目标被载入 QManage；此处单独解析统计其 6 处）
+            ("QuestDiary", "LEGM2.CC假人系统/假人登录脚本", false),
+        };
+        int totalDc = 0, reachDc = 0, totalDg = 0, reachDg = 0;
+        foreach (var (dir, rel, isQuest) in files)
+        {
+            var npc = new Merchant { ActorId = _npcSeq++, ChrName = "reach", MapName = "0" };
+            if (!isQuest)
+            {
+                new ScriptParsers().LoadScriptFile(npc, dir, rel, true);
+            }
+            else
+            {
+                new ScriptParsers().LoadScript(npc, dir, rel);
+            }
+            int fTdc = 0, fRdc = 0, fTdg = 0, fRdg = 0;
+            int recs = 0, procs = 0, actsCount = 0;
+            foreach (var si in npc.ScriptList)
+            {
+                foreach (var kv in si.RecordList)
+                {
+                    recs++;
+                    foreach (var pr in kv.Value.ProcedureList)
+                    {
+                        procs++;
+                        actsCount += pr.ActionList.Count + pr.ElseActionList.Count;
+                        CountReach(pr.ActionList, exec, ref fTdc, ref fRdc, ref fTdg, ref fRdg);
+                        CountReach(pr.ElseActionList, exec, ref fTdc, ref fRdc, ref fTdg, ref fRdg);
+                    }
+                }
+            }
+            Console.WriteLine($"REACH {dir}/{rel}: records={recs} procs={procs} actions={actsCount} | DelayCall total={fTdc} reachable={fRdc} | DelayGoto total={fTdg} reachable={fRdg}");
+            totalDc += fTdc; reachDc += fRdc; totalDg += fTdg; reachDg += fRdg;
+        }
+        Console.WriteLine($"REACH TOTAL: DelayCall total={totalDc} reachable={reachDc} | DelayGoto total={totalDg} reachable={reachDg}");
+        return 0;
+    }
+
+    private static void CountReach(IList<QuestActionInfo> list, ExecutionProcessingSys exec, ref int tdc, ref int rdc, ref int tdg, ref int rdg)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            int code = list[i].nCmdCode;
+            if (code != 346 && code != 345) continue;
+            bool blocked = false;
+            for (int j = 0; j < i; j++)
+            {
+                if (exec.IsRegister(list[j].nCmdCode)) { blocked = true; break; }
+            }
+            if (code == 346) { tdc++; if (!blocked) rdc++; }
+            else { tdg++; if (!blocked) rdg++; }
+        }
+    }
+
     private static int Main(string[] args)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         LogService.Logger = new LoggerConfiguration().CreateLogger();
+        if (args.Length > 0 && args[0] == "--reach")
+        {
+            return Reach();
+        }
         var tmp = Path.Combine(Path.GetTempPath(), "delaycall-probe-" + Environment.ProcessId);
         Directory.CreateDirectory(Path.Combine(tmp, "Market_Def"));
         SystemShare.Config.EnvirDir = tmp;

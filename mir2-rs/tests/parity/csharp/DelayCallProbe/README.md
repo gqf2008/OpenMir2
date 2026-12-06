@@ -17,10 +17,19 @@
 
 ```powershell
 dotnet run --project mir2-rs/tests/parity/csharp/DelayCallProbe -c Release
+dotnet run --project mir2-rs/tests/parity/csharp/DelayCallProbe -c Release -- --reach
 ```
 
-输出逐用例：`pre:`（动作执行后的字段快照）、`post:`（每个 `Run` 后的 Gold 序列 + 字段 + 脚本
-动作表 + frames + 异常）。2026-12-06 的实测原文见 [`probe-output-20261206.txt`](probe-output-20261206.txt)。
+默认模式逐用例输出：`pre:`（动作执行后的字段快照）、`post:`（每个 `Run` 后的 Gold 序列 + 字段 +
+脚本动作表 + frames + 异常）。2026-12-06 的实测原文见
+[`probe-output-20261206.txt`](probe-output-20261206.txt)。
+
+`--reach` 模式只读现网 `Envir`，按「过程内只有第一个已注册动作会执行」的口径逐文件统计
+`DelayCall`/`DelayGoto` 的**出现次数 vs 位置可达次数**（2026-12-06 原文见
+[`probe-output-reach-20261206.txt`](probe-output-reach-20261206.txt)）：13 文件合计
+`DelayCall` 60/24、`DelayGoto` 5/5。其中 `QManage` 自写 9 行 `DelayCall` 只有 0 行进入运行时——
+同一文件第二次 `#CALL` 时 `LoadCallScript` 直接 `break` 丢掉父脚本其余行
+（`src/Modules/ScriptEngine/ScriptParsers.cs:160-166`），第 26 行之后全部消失。
 
 ## 用例与结论（2026-12-06）
 
