@@ -236,6 +236,26 @@ pub struct AttackSkillInput {
     pub hit_double: u8,
 }
 
+/// **卡 `openmir2-attack-same-batch`**：一条攻击命令的**按击战斗态快照**（命令时刻的会话值）。
+///
+/// 消费由宿主在命令时刻完成（会话权威）；世界结算只读这份快照 ⇒ 同批后一命令改共享副本
+/// （`attack_skill_train`）或会话都不影响已入队的攻击。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AttackBattleState {
+    /// 本击的 `wHitMode`（`ClientHitXY` 的 `ident → mode` 表）。
+    pub mode: i16,
+    /// `PlayObject.PowerHit`（命令时刻）。
+    pub power_hit: bool,
+    /// `PlayObject.FireHitSkill`（命令时刻）。
+    pub fire_hit_skill: bool,
+    /// `PlayObject.TwinHitSkill`（命令时刻）。
+    pub twin_hit_skill: bool,
+    /// `PlayObject.HitPlus`（命令时刻）。
+    pub hit_plus: u8,
+    /// `PlayObject.HitDouble`（命令时刻）。
+    pub hit_double: u8,
+}
+
 /// **攻击批 B（段 1）**：一次训练（`TrainSkill`+`CheckMagicLevelUp`）的结果，按发生序回传宿主。
 ///
 /// 宿主据它更新 `MagicState.list`（权威）、重填 `magic.arr`（派生），并按 `levelup_msg`
@@ -255,6 +275,9 @@ pub struct SkillTrainEvent {
 }
 
 /// **攻击批 B（段 1）**：一次命中里 `GetAttackPowerHit` 的结算结果（`canHit` 与标志消费）。
+///
+/// **卡 `openmir2-attack-same-batch`**：消费已由宿主在命令时刻落到会话；本事件是观测面
+/// （世界按击快照重算的结果），宿主排水时只排空、不再回写会话。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HitModeEvent {
     pub actor_id: i32,
@@ -1396,9 +1419,11 @@ pub struct SimState {
     /// 宿主每次 `tick_head` / 空挥之后排空。**不放进 `TickRecord`**：宿主与空挥支共用同一个
     /// 排水口，避免两套通道。
     pub(crate) pending_yedo: Vec<YedoEvent>,
-    /// **攻击批 B（段 1）**：每条攻击命令的 `wHitMode`（按 actor FIFO，与命令同序弹出）。
-    /// 宿主在 `attack_cmd` 前 [`World::push_hit_mode`]；空挥支不入队。
-    pub(crate) pending_hit_modes: std::collections::HashMap<i32, VecDeque<i16>>,
+    /// **攻击批 B（段 1）/ 卡 `openmir2-attack-same-batch`**：每条攻击命令的**按击战斗态快照**
+    /// （模式 + 命令时刻的三个标志 + 两个被动；按 actor FIFO，与命令同序弹出）。
+    /// 宿主在 `attack_cmd` 前 [`World::push_attack_battle_state`]（或兼容包装 [`World::push_hit_mode`]）；
+    /// 空挥支不入队（宿主在命令时刻同步消费）。
+    pub(crate) pending_hit_modes: std::collections::HashMap<i32, VecDeque<AttackBattleState>>,
     /// **攻击批 B（段 1）**：技能训练 + 战斗态的运行副本（宿主在同步点注入，见 [`AttackSkillInput`]）。
     pub attack_skill_train: HashMap<i32, AttackSkillInput>,
     /// 训练事件（[`SkillTrainEvent`]），宿主 [`World::drain_skill_train`]。
@@ -9384,8 +9409,9 @@ impl World {
         }
     }
 
-    /// **攻击批 B（段 1 / 段 3+4）**：每条命中刷新战斗态（`PowerHit` 由 A 批 `+PWR` 置位；
-    /// `FireHitSkill` / `TwinHitSkill` 由战士技施放臂置位——三者都由本击消费清零）。
+    /// **攻击批 B（段 1 / 段 3+4）**：刷新共享副本的战斗态字段（**仅供兼容包装
+    /// [`Self::push_hit_mode`] 与冷启动 / 世界侧观测**；卡 `openmir2-attack-same-batch` 起，
+    /// 攻击效果改读宿主随命令入队的 [`AttackBattleState`] 快照，消费由宿主在命令时刻落会话）。
     /// 技能表（`skills`）**不动**——那是世界的权威副本。
     #[allow(clippy::too_many_arguments)] // 三个标志 + 两个被动 + 等级 + actor：与 `AttackSkillInput` 的战斗态字段一一对应
     pub fn set_attack_flags(
@@ -9408,13 +9434,36 @@ impl World {
         }
     }
 
-    /// **攻击批 B（段 1）**：登记一条攻击命令的 `wHitMode`（与 `attack_cmd` 同序）。
+    /// **攻击批 B（段 1）兼容包装**：按**当前共享副本**取按击快照后入队
+    /// （卡 `openmir2-attack-same-batch`；宿主生产路径改用 [`Self::push_attack_battle_state`]）。
     pub fn push_hit_mode(&mut self, actor_id: i32, mode: i16) {
+        let state = self.sim.attack_skill_train.get(&actor_id).map_or(
+            AttackBattleState {
+                mode,
+                ..Default::default()
+            },
+            |i| AttackBattleState {
+                mode,
+                power_hit: i.power_hit,
+                fire_hit_skill: i.fire_hit_skill,
+                twin_hit_skill: i.twin_hit_skill,
+                hit_plus: i.hit_plus,
+                hit_double: i.hit_double,
+            },
+        );
+        self.push_attack_battle_state(actor_id, state);
+    }
+
+    /// **卡 `openmir2-attack-same-batch`**：登记一条攻击命令的**按击战斗态快照**（与 `attack_cmd` 同序）。
+    ///
+    /// 消费由宿主在命令时刻完成（会话权威）；世界结算只读这份快照 ⇒ 同批后一命令改共享副本 /
+    /// 会话都不影响已入队的攻击（J2），同击「消费 + arm」的落地序也不再依赖两条事件队列（J1）。
+    pub fn push_attack_battle_state(&mut self, actor_id: i32, state: AttackBattleState) {
         self.sim
             .pending_hit_modes
             .entry(actor_id)
             .or_default()
-            .push_back(mode);
+            .push_back(state);
     }
 
     /// **攻击批 B（段 1）**：排空训练事件（按发生序）。
@@ -11921,11 +11970,24 @@ impl World {
     ) -> Option<AttackOutcome> {
         // **攻击批 B（段 1）**：本击的 `wHitMode`（宿主在 `attack_cmd` 前 push）。**先弹**，任何
         // 早退分支都不会把队列留残（下一击读到上一击的模式）。
-        let hit_mode = sim
+        let popped = sim
             .pending_hit_modes
             .get_mut(&actor_id)
-            .and_then(std::collections::VecDeque::pop_front)
-            .unwrap_or(0);
+            .and_then(std::collections::VecDeque::pop_front);
+        // 队列为空 ⇒ 与旧口径等价：模式 0 + 共享副本的当前标志（世界侧单测 / 旧调用方）。
+        let battle = popped.unwrap_or_else(|| {
+            sim.attack_skill_train
+                .get(&actor_id)
+                .map_or(AttackBattleState::default(), |i| AttackBattleState {
+                    mode: 0,
+                    power_hit: i.power_hit,
+                    fire_hit_skill: i.fire_hit_skill,
+                    twin_hit_skill: i.twin_hit_skill,
+                    hit_plus: i.hit_plus,
+                    hit_double: i.hit_double,
+                })
+        });
+        let hit_mode = battle.mode;
         if access.get(actor_id).is_none() || access.get(target_id).is_none() {
             return None;
         }
@@ -11944,21 +12006,14 @@ impl World {
         // Desc[10]>0` 且 `attackTarget != null`——本函数按构造恒有目标；空挥走
         // [`World::attack_swing`]，**不**结算）。它不抽 RNG ⇒ 取数账本不变；但会改
         // `UseItems[Weapon]`（碎 / 强化）⇒ 攻击结算后必须写回实体（oracle 改的是同一对象）。
-        let skill_input = sim.attack_skill_train.get(&actor_id).cloned();
-        let effect = skill_input.as_ref().map_or(
-            crate::combat::HitModeEffect {
-                mode: hit_mode,
-                ..Default::default()
-            },
-            |i| crate::combat::HitModeEffect {
-                mode: hit_mode,
-                power_hit: i.power_hit,
-                fire_hit_skill: i.fire_hit_skill,
-                twin_hit_skill: i.twin_hit_skill,
-                hit_plus: i.hit_plus,
-                hit_double: i.hit_double,
-            },
-        );
+        let effect = crate::combat::HitModeEffect {
+            mode: battle.mode,
+            power_hit: battle.power_hit,
+            fire_hit_skill: battle.fire_hit_skill,
+            twin_hit_skill: battle.twin_hit_skill,
+            hit_plus: battle.hit_plus,
+            hit_double: battle.hit_double,
+        };
         let weapon_outcome: Option<WeaponUpgradeOutcome> =
             if attacker.race == crate::entity::ACTOR_RACE_PLAY {
                 Self::check_weapon_upgrade_status_impl(
@@ -12033,9 +12088,10 @@ impl World {
             weapon_strong,
             effect,
         );
-        // **攻击批 B（段 1 / 段 3+4）**：`GetAttackPowerHit` 的消费回写世界副本（同 tick 第二击读到
-        // 已清的标志，= oracle 同一对象上「第一击消费、第二击不再加成」）+ 回传宿主（宿主据此清零
-        // 会话的 `PowerHit` / `FireHitSkill` / `TwinHitSkill`，后两者另刷限速戳）。
+        // **攻击批 B（段 1 / 段 3+4）**：`GetAttackPowerHit` 的消费结果回写世界副本（同 tick 第二击
+        // 读到已清的标志，= oracle 同一对象上「第一击消费、第二击不再加成」）；`HitModeEvent` 只作
+        // 观测面——卡 `openmir2-attack-same-batch` 起消费已由宿主在**命令时刻**落会话，宿主排水
+        // 不再据此回写。
         if let Some(input) = sim.attack_skill_train.get_mut(&actor_id) {
             if mode_result.power_hit_consumed {
                 input.power_hit = false;
@@ -23342,6 +23398,37 @@ mod weapon_durability_tests {
         let evs = w.drain_hit_mode();
         assert_eq!(evs.len(), 1);
         assert!(!evs[0].fire_hit_consumed && !evs[0].can_hit, "第二击无消费");
+    }
+
+    /// **同批语义 · 世界侧（按击快照免疫）**：入队时冻结的战斗态不受同批后续命令的共享副本改写影响——
+    /// 旧实现 tick 时从共享副本组 effect ⇒ 副本被后一条命令清掉后本击不加成（红）。
+    #[test]
+    fn queued_attack_battle_state_is_immune_to_later_flag_sync() {
+        let (mut w, p, mid) = battle_state_world(AttackSkillInput {
+            abil_level: 10,
+            fire_hit_skill: true,
+            hit_double: 12,
+            ..Default::default()
+        });
+        w.push_hit_mode(p, 7);
+        w.attack_cmd(p, mid);
+        // 同批后一条命令的同步（模拟空挥 / 施放支）把共享副本改成未充能。
+        w.set_attack_flags(p, false, false, false, 0, 12, 10);
+        let rec = w.tick();
+        let (_, tid, o1) = rec.attacks[0];
+        assert_eq!(tid, mid);
+        assert!(o1.hit, "前提：命中");
+        assert_eq!(
+            i32::from(o1.struck_power),
+            oracle_hit_double_power(1000, 12),
+            "入队快照里的烈火仍然加成（不被同批后续同步抢走）"
+        );
+        let evs = w.drain_hit_mode();
+        assert!(
+            evs.iter()
+                .any(|e| e.actor_id == p && e.mode == 7 && e.fire_hit_consumed && e.can_hit),
+            "本击消费 + canHit 来自快照"
+        );
     }
 
     /// **段 4 · 伤害级反向臂（独立 test）**：没充能的模式 7 ⇒ 不加成、不消费、不置 `canHit`。

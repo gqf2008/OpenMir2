@@ -2162,6 +2162,7 @@ fn handle_zone_command_on(
             ground_sessions,
             gates,
             &env.enter_cfg.catalog,
+            now_ms(),
         );
         return ZoneCmdOutcome::Dispatched;
     }
@@ -17563,6 +17564,67 @@ fn front_target(
         .map(|t| t.id)
 }
 
+/// **卡 `openmir2-attack-same-batch`**：攻击命令的**命令时刻战斗态消费**（oracle
+/// `PlayObject.Attack.cs:73` 的同步语义）。返回**消费前**的按击快照（世界按击结算用）；
+/// 消费立即落会话（会话权威）+ 投影实体。
+///
+/// - 有目标支（`:584-603`）：3 清 `PowerHit` + `nPower += HitPlus`；7 / 9 清标志 + 刷 `Latest*Tick` + 加成；
+/// - 目标为空支（`:605-622`）：3 仍 `nPower += HitPlus; canHit=true`（空挥不可观测）；7 / 9 只清标志 + 刷戳。
+///
+/// `now` = 宿主墙钟（与 `warrskill` 的 10 s 门同一时钟）；实体投影的戳走世界时钟
+/// （`project_*_hit`，两钟登记不变）。
+#[allow(clippy::too_many_arguments)]
+fn consume_attack_battle_state_at_command(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    chr_name: &str,
+    actor_id: i32,
+    mode: i16,
+    has_target: bool,
+    now: i64,
+) -> Option<mir2_world_bevy::AttackBattleState> {
+    let sg = sessions.get_mut(chr_name)?;
+    let battle = mir2_world_bevy::AttackBattleState {
+        mode,
+        power_hit: sg.magic.power_hit,
+        fire_hit_skill: sg.magic.fire_hit_skill,
+        twin_hit_skill: sg.magic.twin_hit_skill,
+        hit_plus: sg.magic.passives.hit_plus,
+        hit_double: sg.magic.passives.hit_double,
+    };
+    let (_, consumed) = mir2_world_bevy::combat::apply_get_attack_power_hit(
+        mir2_world_bevy::combat::HitModeEffect {
+            mode,
+            power_hit: battle.power_hit,
+            fire_hit_skill: battle.fire_hit_skill,
+            twin_hit_skill: battle.twin_hit_skill,
+            hit_plus: battle.hit_plus,
+            hit_double: battle.hit_double,
+        },
+        0,
+        has_target,
+    );
+    if consumed.power_hit_consumed {
+        sg.magic.power_hit = false;
+    }
+    if consumed.fire_hit_consumed {
+        sg.magic.fire_hit_skill = false;
+        sg.magic.latest_fire_hit_tick = now;
+    }
+    if consumed.twin_hit_consumed {
+        sg.magic.twin_hit_skill = false;
+        sg.magic.latest_twin_hit_tick = now;
+    }
+    // 实体投影（到期阶段读 `player_run`；与施放臂同一口径）。
+    if consumed.fire_hit_consumed {
+        world.project_fire_hit(actor_id, false);
+    }
+    if consumed.twin_hit_consumed {
+        world.project_twin_hit(actor_id, false);
+    }
+    Some(battle)
+}
+
 /// `openmir2-m3-attack-magic-wiring`（第一片）——`CM_HIT`/`CM_HEAVYHIT`/`CM_BIGHIT`/
 /// `CM_POWERHIT`/`CM_LONGHIT`/`CM_WIDEHIT`/`CM_FIREHIT`/`CM_CRSHIT`/`CM_TWINHIT` 9 条攻击命令的派发。
 ///
@@ -17600,6 +17662,7 @@ fn handle_hit_cmd(
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     catalog: &dyn game_svr::ability::ItemCatalog,
+    now: i64,
 ) -> bool {
     let Some(entry) = online.find_by_chr(chr_name) else {
         glog!(
@@ -17721,9 +17784,14 @@ fn handle_hit_cmd(
         // 训练会就地改它 ⇒ 宿主不得用旧快照覆盖）+ 本击战斗态（三个标志 + 两个被动，取**命令时刻**
         // 会话里的值；`twin` / `fire` 不再写死，卡 `openmir2-attack-battle-state`）。
         sync_attack_battle_state(world, sessions, chr_name, actor_id);
-        // **攻击批 B（段 1）**：本击的 `wHitMode` 与战斗态。模式**随命令入队**（与 `attack_cmd`
-        // 同序弹），不能放按键的注入表里——同一 tick 两击的 `ClientHitXY` 都在 tick 之前。
-        world.push_hit_mode(actor_id, mode);
+        // **卡 `openmir2-attack-same-batch`**：模式与**命令时刻的战斗态快照**随命令入队（与 `attack_cmd`
+        // 同序弹），消费在同一刻落到会话（会话权威）；世界结算只读快照 ⇒ 同批后一命令改共享副本 /
+        // 会话都不影响本击（J2）。同一 tick 两击的 `ClientHitXY` 都在 tick 之前。
+        if let Some(battle) = consume_attack_battle_state_at_command(
+            world, sessions, chr_name, actor_id, mode, true, now,
+        ) {
+            world.push_attack_battle_state(actor_id, battle);
+        }
         world.attack_cmd(actor_id, tid);
     } else {
         // oracle `PlayObject.AttackDir(targetObject = null)`（`PlayObject.Attack.cs:25`）：
@@ -17737,14 +17805,19 @@ fn handle_hit_cmd(
         // 缺这一段 ⇒ 真机「有攻击命令、无目标」的 84 击取数整段缺失（C# 120 段 vs Rust 36 段）。
         // 卡 `openmir2-attack-battle-state` ①：空挥同样带本击的战斗态与模式——`GetAttackPowerHit`
         // 在 `:73` 就调了，目标为空照样清标志（3 / 7 / 9，`PlayObject.Attack.cs:605-622`）。
-        // 与有目标支走同一个同步，世界按目标为空支消费并推 `HitModeEvent`，下方排水落到会话。
+        // 与有目标支走同一个同步；消费在命令时刻由宿主落会话（卡 `openmir2-attack-same-batch`），
+        // 世界的空挥消费只动共享副本（兼容世界侧单测），下方排水不再回写会话。
         sync_attack_battle_state(world, sessions, chr_name, actor_id);
+        // **卡 `openmir2-attack-same-batch`**：空挥同走命令时刻消费（oracle 目标为空支 `:605-622`）。
+        let _ = consume_attack_battle_state_at_command(
+            world, sessions, chr_name, actor_id, mode, false, now,
+        );
         let _ = world.attack_swing_with_mode(actor_id, mode);
         // **攻击批 A**：空挥支（`_Attack(null)`）的攻杀计数块与有目标支**同一条尾巴**
         // （oracle `ClientHitXY:942-956` 与目标无关）。空挥是同步结算 ⇒ 事件此刻已产生，
         // 立即排空；有目标支要等下一 `tick_head`（见 `sim_loop` 的排水点）。
         drain_yedo_events(world, online, sessions, gates);
-        drain_skill_train_events(world, online, sessions, now_ms());
+        drain_skill_train_events(world, online, sessions);
         glog!(
             "DBG",
             "攻击：actor_id={actor_id} 前方格 ({fx},{fy}) 无目标 ⇒ 仍按 oracle 抽攻击力（attack_swing）+ 只播动作帧（`_Attack(null)` 返回 false）"
@@ -17864,14 +17937,11 @@ fn attack_skill_input(sg: &SessionGround, abil_level: u8) -> mir2_world_bevy::At
     }
 }
 
-/// **攻击批 B（段 1 / 段 3+4）**：把训练事件落到会话（`list` 权威）并重填 `arr`（派生、只写不清），
-/// 再把 `GetAttackPowerHit` 的消费落到会话战斗态（`PlayObject.Attack.cs:586-601` / `:608-622`）：
-/// `PowerHit` / `FireHitSkill` / `TwinHitSkill` 清零；后两者同时刷
-/// `latest_fire_hit_tick` / `latest_twin_hit_tick = now`（卡 `openmir2-attack-battle-state`）。
+/// **攻击批 B（段 1 / 段 3+4）**：把训练事件落到会话（`list` 权威）并重填 `arr`（派生、只写不清）。
 ///
-/// `now` 必须是**宿主时钟**（调用点传 `now_ms()`）：会话戳的唯一读者是 `warrskill` 施放臂的
-/// `AllowFireHitSkill` 10 s 门（`PlayObject.Base.cs:653-664`，同一宿主时钟）⇒
-/// 「砍出一刀烈火后 10 s 内放不出第二刀」。它**不是**世界时钟 `clock_ms`（两者起点不同）。
+/// **卡 `openmir2-attack-same-batch`**：`GetAttackPowerHit` 的消费已在**命令时刻**由
+/// [`consume_attack_battle_state_at_command`] 落到会话（oracle 同步语义）⇒ 这里**不再回写**
+/// 战斗态标志 / 戳，只把 [`mir2_world_bevy::HitModeEvent`] 从队列里排掉（观测面保留，防积压）。
 ///
 /// 640 帧（`levelup_msg`）属**段 2**，本函数**不发帧**（事件里的 `levelup_msg`/`level_up` 先保留，
 /// 段 2 接 `SM_MAGIC_LVEXP` 与 800/3000ms 延时）。
@@ -17879,7 +17949,6 @@ fn drain_skill_train_events(
     world: &mut mir2_world_bevy::World,
     online: &OnlineRegistry,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
-    now: i64,
 ) {
     for ev in world.drain_skill_train() {
         let Some(me) = online.find_by_actor(ev.actor_id) else {
@@ -17901,32 +17970,8 @@ fn drain_skill_train_events(
         // `arr` **只写不清**（清空会让 `present` 变假、动作帧回落到 `SM_HIT`）⇒ 从 `list` 重填。
         game_svr::skill_ability::fill_magic_arr(&mut sg.magic.arr, &sg.magic.list);
     }
-    for ev in world.drain_hit_mode() {
-        if !(ev.power_hit_consumed || ev.fire_hit_consumed || ev.twin_hit_consumed) {
-            continue;
-        }
-        let Some(me) = online.find_by_actor(ev.actor_id) else {
-            continue;
-        };
-        let Some(sg) = sessions.get_mut(&me.chr_name) else {
-            continue;
-        };
-        // 逐臂照 oracle（三臂互斥：一次攻击只挂一个模式）：
-        //   3 ⇒ `PowerHit = false`；
-        //   7 ⇒ `FireHitSkill = false; LatestFireHitTick = GetTickCount()`（`:592-593`）；
-        //   9 ⇒ `TwinHitSkill = false; LatestTwinHitTick = GetTickCount()`（`:598-599`）。
-        if ev.power_hit_consumed {
-            sg.magic.power_hit = false;
-        }
-        if ev.fire_hit_consumed {
-            sg.magic.fire_hit_skill = false;
-            sg.magic.latest_fire_hit_tick = now;
-        }
-        if ev.twin_hit_consumed {
-            sg.magic.twin_hit_skill = false;
-            sg.magic.latest_twin_hit_tick = now;
-        }
-    }
+    // 消费已落会话（命令时刻）；这里只排空，避免队列无界增长。
+    let _ = world.drain_hit_mode();
 }
 
 /// **攻击批 A**：把世界排出的攻杀结算事件（[`mir2_world_bevy::YedoEvent`]）落到会话态与线上。
@@ -42855,6 +42900,7 @@ impl HostLoop {
                                     &mut ground_sessions,
                                     &gates,
                                     &enter_cfg.catalog,
+                                    now_ms(),
                                 );
                                 if attacked {
                                     state_log.record(&world, &displays, registry.as_ref());
@@ -44722,7 +44768,7 @@ impl HostLoop {
             // 在这里排水。`SendSocket("+PWR")` 是直发短包（不经 MsgQueue）⇒ 紧跟 `tick_head` 发最接近
             // oracle 的时序。
             drain_yedo_events(&mut world, &online, &mut ground_sessions, &gates);
-            drain_skill_train_events(&mut world, &online, &mut ground_sessions, now_ms());
+            drain_skill_train_events(&mut world, &online, &mut ground_sessions);
             // **18 的状态变化观测有界**（卡 `openmir2-magic-parity` §26）：每 tick 清空一次；
             // 本观测面**只记录**，任何帧仍由各生产点的既有返回值出（此处清空不影响帧面）。
             world.clear_status_changes();
@@ -62177,6 +62223,7 @@ break
                 &mut sessions,
                 &gates,
                 &catalog,
+                now_ms()
             ),
             "进入攻击路径"
         );
@@ -62209,6 +62256,7 @@ break
                 &mut sessions,
                 &gates,
                 &catalog,
+                now_ms()
             ),
             "进入攻击路径"
         );
@@ -62305,6 +62353,7 @@ break
                 sessions,
                 &gates,
                 &catalog,
+                now_ms()
             ));
             world.tick();
             drain_yedo_events(world, &online, sessions, &gates);
@@ -62425,6 +62474,7 @@ break
             &mut sessions,
             &gates,
             &catalog,
+            now_ms()
         ));
         world.tick();
         drain_yedo_events(&mut world, &online, &mut sessions, &gates);
@@ -62606,6 +62656,7 @@ break
                     &mut self.sessions,
                     &self.gates,
                     &self.catalog,
+                    now
                 ),
                 "进入攻击路径"
             );
@@ -62616,7 +62667,7 @@ break
                 &mut self.sessions,
                 &self.gates,
             );
-            drain_skill_train_events(&mut self.world, &self.online, &mut self.sessions, now);
+            drain_skill_train_events(&mut self.world, &self.online, &mut self.sessions);
             self.drain_gate()
         }
 
@@ -62643,6 +62694,7 @@ break
                     &mut self.sessions,
                     &self.gates,
                     &self.catalog,
+                    now_ms()
                 ),
                 "进入攻击路径"
             );
@@ -63590,6 +63642,203 @@ break
         assert_eq!(fire_tick, world_tick_now, "实体戳 = 此刻的世界时钟");
     }
 
+    /// **同批语义 · ①（命令级复现；总监要求先造出真实触发）**：同一批（无 tick）里
+    /// 「有目标 `CM_FIREHIT` → `CM_WALK` 走位使前方格清空 → 空挥 `CM_FIREHIT`（充能模式；模式 0 不消费）」——旧实现下空挥在命令时刻
+    /// 消费了世界副本，有目标击在 tick 结算时加成丢失；oracle 是前一命令同步消费、后一命令读到已清。
+    ///
+    /// 红检（旧实现）：`fire_hit_consumed=false / can_hit=false` ⇒ 两条断言红。
+    #[test]
+    fn same_batch_targeted_then_swing_keeps_charged_bonus() {
+        use mir2_protocol::messages::{CM_FIREHIT, CM_WALK};
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.magic.fire_hit_skill = true;
+            sg.magic.latest_fire_hit_tick = 1;
+            sg.magic.passives.hit_double = 8;
+        });
+        // ① 有目标击：前方格 (10,11) 有怪、攻方 dir=4 ⇒ 进入有目标支，命令入队。
+        assert!(handle_hit_cmd(
+            CM_FIREHIT,
+            game_svr::feature::make_long(10, 10),
+            4,
+            "atk",
+            901,
+            &fx.online,
+            &mut fx.world,
+            &mut fx.displays,
+            &mut fx.sessions,
+            &fx.gates,
+            &fx.catalog,
+            now_ms()
+        ));
+        // ② 同批走位：左走一格到 (9,10)，Dir=左(6) ⇒ 前方格 (8,10) 空。
+        handle_move_cmd(
+            CM_WALK,
+            game_svr::feature::make_long(9, 10),
+            0,
+            "atk",
+            901,
+            &fx.online,
+            &mut fx.sessions,
+            &mut fx.world,
+            &mut fx.displays,
+            &fx.gates,
+            None,
+        );
+        {
+            let e = fx.world.entities.get(fx.attacker).unwrap();
+            assert_eq!(
+                (e.x, e.y),
+                (9, 10),
+                "前提：走位成功（前方格由有目标变无目标）"
+            );
+            assert_eq!(e.ai.dir, 6, "前提：走位后朝向=左");
+        }
+        // ③ 同批空挥（充能模式 CM_FIREHIT）：目标格改成本格 (9,10)、dir=6 ⇒ 空挥支。
+        assert!(handle_hit_cmd(
+            CM_FIREHIT,
+            game_svr::feature::make_long(9, 10),
+            6,
+            "atk",
+            901,
+            &fx.online,
+            &mut fx.world,
+            &mut fx.displays,
+            &mut fx.sessions,
+            &fx.gates,
+            &fx.catalog,
+            now_ms()
+        ));
+        // ④ 下一 tick 结算第 ① 击；排水前看它的 HitModeEvent。
+        fx.world.tick();
+        let evs = fx.world.drain_hit_mode();
+        let ev = evs
+            .iter()
+            .find(|e| e.actor_id == fx.attacker && e.mode == 7)
+            .expect("有目标烈火击必须有 HitModeEvent");
+        assert!(ev.fire_hit_consumed, "同批空挥不得抢走有目标击的烈火消费");
+        assert!(ev.can_hit, "有目标烈火击必须走加成支（canHit=true）");
+    }
+
+    /// **同批语义 · ②（J1，命令 → tick → 排水）**：会话 `power_hit=true`、攻杀 `count=2 / point=1`
+    /// ⇒ 本击递减后 `1 == point` 重新 arm。oracle：同一击先消费（`:73`）后 arm（`:946`）⇒ 终态=充能。
+    /// 旧实现：排水「先 yedo 置真、后 skill_train 清假」⇒ false。
+    #[test]
+    fn same_attack_consume_and_rearm_ends_charged() {
+        use mir2_protocol::messages::CM_POWERHIT;
+        const NOW: i64 = 710_000;
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.magic.power_hit = true;
+            sg.magic.passives.attack_skill_count = 2;
+            sg.magic.passives.attack_skill_point_count = 1;
+            sg.magic.passives.hit_plus = 10;
+            sg.magic.arr[usize::from(game_svr::skill_ability::SKILL_YEDO)] =
+                Some(record::MagicRcd {
+                    mag_idx: game_svr::skill_ability::SKILL_YEDO,
+                    level: 0,
+                    magic_key: 0,
+                    tran_point: 0,
+                });
+        });
+        fx.world
+            .entities
+            .get_mut(fx.attacker)
+            .unwrap()
+            .inventory
+            .use_items[mir2_world_bevy::world::ITEM_LOCATION_WEAPON] =
+            mir2_world_bevy::entity::UseItemSlot {
+                make_index: 1,
+                index: 10,
+                dura: 5000,
+                dura_max: 10_000,
+                desc: [0u8; 14],
+            };
+        let msgs = fx.hit(CM_POWERHIT, NOW);
+        assert!(
+            fx.sessions["atk"].magic.power_hit,
+            "同击消费 + 重新 arm ⇒ 终态=充能（oracle 语句序）"
+        );
+        assert!(
+            AbsHitFixture::raws(&msgs).contains(&b"+PWR".to_vec()),
+            "+PWR 已发"
+        );
+    }
+
+    /// **同批语义 · ③a（§9.3 烈火门）**：同批「有目标命中 → 施放烈火」——oracle 的 `LatestFireHitTick`
+    /// 在命中命令里刷新（`:593`）⇒ 10 s 门拒绝；旧实现要等 tick 排水才刷戳 ⇒ 误放行（`+FIR`）。
+    #[test]
+    fn same_batch_fire_cast_after_charged_hit_is_refused() {
+        use mir2_protocol::messages::CM_FIREHIT;
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.magic.fire_hit_skill = true;
+            sg.magic.latest_fire_hit_tick = 1;
+            sg.state.wabil.mp = 1000;
+        });
+        assert!(handle_hit_cmd(
+            CM_FIREHIT,
+            game_svr::feature::make_long(10, 10),
+            4,
+            "atk",
+            901,
+            &fx.online,
+            &mut fx.world,
+            &mut fx.displays,
+            &mut fx.sessions,
+            &fx.gates,
+            &fx.catalog,
+            now_ms()
+        ));
+        // 收掉命中命令自己的 `+GD` / 动作帧；再放烈火（真实时间只差毫秒）。
+        let _ = fx.drain_gate();
+        let msgs = fx.cast_arm(game_svr::skill_ability::SKILL_FIRESWORD, now_ms());
+        assert!(
+            !AbsHitFixture::raws(&msgs).contains(&b"+FIR".to_vec()),
+            "同批再放不得 +FIR（10 s 门）"
+        );
+        assert_eq!(
+            AbsHitFixture::sys_msgs(&msgs).len(),
+            1,
+            "红字拒绝 FireSpiritsFail"
+        );
+    }
+
+    /// **同批语义 · ③b（§9.3 双刃终态）**：同批「有目标命中（CM_TWINHIT） → 再放双刃」——
+    /// oracle：命中消费、施放置位 ⇒ 终态=充能；旧实现：施放置位后被命中结算的排水清掉 ⇒ false。
+    #[test]
+    fn same_batch_twin_cast_after_charged_hit_ends_charged() {
+        use mir2_protocol::messages::CM_TWINHIT;
+        const NOW: i64 = 730_000;
+        let mut fx = AbsHitFixture::new(|sg| {
+            sg.magic.twin_hit_skill = true;
+            sg.state.wabil.mp = 1000;
+        });
+        assert!(handle_hit_cmd(
+            CM_TWINHIT,
+            game_svr::feature::make_long(10, 10),
+            4,
+            "atk",
+            901,
+            &fx.online,
+            &mut fx.world,
+            &mut fx.displays,
+            &mut fx.sessions,
+            &fx.gates,
+            &fx.catalog,
+            NOW
+        ));
+        let _ = fx.drain_gate();
+        let msgs = fx.cast_arm(game_svr::skill_ability::SKILL_TWINBLADE, NOW);
+        assert!(
+            AbsHitFixture::raws(&msgs).contains(&b"+TWN".to_vec()),
+            "施放成功（+TWN）"
+        );
+        fx.world.tick();
+        drain_yedo_events(&mut fx.world, &fx.online, &mut fx.sessions, &fx.gates);
+        drain_skill_train_events(&mut fx.world, &fx.online, &mut fx.sessions);
+        assert!(
+            fx.sessions["atk"].magic.twin_hit_skill,
+            "双刃终态=充能（oracle：施放在消费之后）"
+        );
+    }
     /// **F1（`openmir2-persist-f1f2-fix`）· `CM_SPELL` default 支**：
     /// `PlayObject.Attack.cs:1270` 的 `Dir = M2Share.GetNextDirection(CurrX, CurrY, nTargetX,
     /// nTargetY)` 改的是 `playObject.Dir` ⇒ 实体同步，`MakeSaveRcd` 落库的是目标方向。
@@ -79540,6 +79789,7 @@ SendRefMsgRange=15
             &mut sessions,
             &gates,
             &game_svr::ability::StdItemCatalog::new(),
+            now_ms(),
         );
         assert!(rx0.try_recv().is_err(), "目标≠自身 ⇒ 不得回 ack / 发帧");
         assert!(
@@ -79561,6 +79811,7 @@ SendRefMsgRange=15
             &mut sessions,
             &gates,
             &game_svr::ability::StdItemCatalog::new(),
+            now_ms(),
         );
         let (mut frames, mut ack) = (Vec::new(), None);
         while let Ok(m) = rx0.try_recv() {
@@ -79628,6 +79879,7 @@ SendRefMsgRange=15
             &mut sessions,
             &gates,
             &game_svr::ability::StdItemCatalog::new(),
+            now_ms(),
         );
         let mut heavy = None;
         while let Ok(m) = rx0.try_recv() {
@@ -79656,6 +79908,7 @@ SendRefMsgRange=15
             &mut sessions,
             &gates,
             &game_svr::ability::StdItemCatalog::new(),
+            now_ms(),
         );
         assert!(rx0.try_recv().is_err(), "Death ⇒ 不得发帧/回 ack");
     }
@@ -79785,6 +80038,7 @@ SendRefMsgRange=15
                 &mut sessions,
                 &gates,
                 &game_svr::ability::StdItemCatalog::new(),
+                now_ms(),
             );
             let mut idents = Vec::new();
             while let Ok(m) = rx0.try_recv() {
@@ -79877,6 +80131,7 @@ SendRefMsgRange=15
                 &mut sessions,
                 &gates,
                 &game_svr::ability::StdItemCatalog::new(),
+                now_ms(),
             );
             let mut idents = Vec::new();
             while let Ok(m) = rx0.try_recv() {
@@ -79967,6 +80222,7 @@ SendRefMsgRange=15
             &mut sessions,
             &gates,
             &game_svr::ability::StdItemCatalog::new(),
+            now_ms(),
         );
         // 改后读数：无目标一击 = 玩家 `GetBaseAttackPoewr` **恰 2 抽**（= 账本的一段）；
         // 改回「只记日志」⇒ 此值为 0（红检实测见证据 `05-redcheck-remove-swing.txt`）。
@@ -79993,6 +80249,7 @@ SendRefMsgRange=15
                 &mut sessions,
                 &gates,
                 &game_svr::ability::StdItemCatalog::new(),
+                now_ms(),
             );
         }
         let seq = draws_between(&before_seq, &world.rng);
