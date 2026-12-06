@@ -353,6 +353,12 @@ K2 草案的「逐个换图入口各一颗」并入 K16；K1 由 K12 细化。K3
 | 宿主 `lib.rs` | `push_map_flags`（五旗标，H1 `sim_loop` 与 H2 `sync_map_flags_into_world` 共用）+ 两处调用 + 注释更新（「四项」→「五项」） |
 | 用例 | world-bevy 新模块 `safe_zone_flag_tests`（14 条：K12 ×8、K16 ×5、K15 ×1）；宿主两条（K13 / K15）⇒ 共 16 条 |
 
+**并线（2026-12-06，master `886d8875c`；未编译）**：两处代码冲突已解——
+`map.rs` 的 `safe_area` 与挖矿的 `mine`/`mine2` 字段与访问器**并存**（`MINE` 段已在现网地图里出现）；
+宿主 `push_map_flags` **吸收并线的 `set_map_mine(map_id, f.mine, f.bo_mine2)`**（六个旗标），
+`sim_loop` 与 `sync_map_flags_into_world` 继续共用它（并线前 master 在每处各写一份）。
+K13 宿主用例扩成六旗标断言（含 `MINE`；`MINE2` 断言为假）。
+
 **新增用例名**（牙口径逐条写在 §12.6 表里）：
 `safe_zone_flag_set_on_insert_by_map_flag`、`safe_zone_flag_set_on_add_entity`、
 `safe_zone_flag_set_on_insert_foreign`、`safe_zone_flag_set_on_merchant_insert`、
@@ -361,7 +367,7 @@ K2 草案的「逐个换图入口各一颗」并入 K16；K1 由 K12 细化。K3
 `safe_zone_flag_follows_map_change_switch_map`、`safe_zone_flag_follows_map_change_switch_map_rollback`、
 `safe_zone_flag_follows_map_change_monster_space_move`、`safe_zone_flag_follows_map_change_recall_slave`、
 `safe_zone_flag_follows_map_change_upsert_mirror`、`safe_zone_flag_resyncs_live_entities_on_runtime_flip`、
-`push_map_flags_pushes_all_five_including_safe`、`setmpamode_safe_resyncs_live_entities_on_runtime_flip`。
+`push_map_flags_pushes_all_six_including_safe`、`setmpamode_safe_resyncs_live_entities_on_runtime_flip`。
 
 ### 12.8.4 缺口（如实）
 
@@ -380,6 +386,7 @@ K2 草案的「逐个换图入口各一颗」并入 K16；K1 由 K12 细化。K3
 | `mir2-rs/tests/parity/m3/whitelist_anchor_gate.py check` | 0 | 698 条锚 ALL PASS（T-75 订正新增两条 oracle 锚）`c0-whitelist-anchor2.txt` |
 | `tools/whitelist/t_reservation_gate.py check` | 0 | 预约表 305 行 / whitelist 305 号 `c0-t-reservation2.txt` |
 | `docs_anchor_gate.py --prose --base walgit/master` | 0 | 本卡 §12 首版：检查 1 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0（`c0-docs-anchor.txt`）；§12.8 追加后重跑 |
+| 并线树复跑（master `886d8875c`） | 0 / 0 / 0 | t_reservation 309 / 309（`c0-merge-tres.txt`）；白名单锚 704 ALL PASS（`c0-merge-wla.txt`）；散文锚 检查 76 / 五档全 0（`c0-merge-anchor.txt`） |
 | `cargo clippy` / `cargo test --workspace` / `cargo run -p msgcodegen -- --check` | 〈窗口〉 | **未编译**（总监指令：窗口排在本批总监门之后） |
 
 **红过留痕**：fmt 首跑红是本批自己造成的（只影响格式，没有改判据）；处置 = `cargo fmt --all`。

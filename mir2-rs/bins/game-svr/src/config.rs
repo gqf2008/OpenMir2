@@ -254,6 +254,19 @@ pub struct GateConfig {
     /// `[Setup] CanShoutMsgLevel`（`ServerConf.cs:278`，`GameSvrConf.cs:1455` 缺省 `7`）——
     /// `!` 喊话的等级门：`Abil.Level <= CanShoutMsgLevel` ⇒ 拒（`PlayObject.Chat.cs:185`）。现网 `=34`。
     pub can_shout_msg_level: i32,
+    /// `[Setup] SayMsgMaxLen`（oracle `GameSvrConf.cs:370` 的 `byte`，缺省 80；
+    /// `ServerConf.cs:273` 的 `ReadWriteByte`；部署 `Server.conf:362` = 80）——`ProcessSayMsg`
+    /// 的超长截断长度（`PlayObject.Chat.cs:113-116`，按 C# UTF-16 码元计）。
+    pub say_msg_max_len: u8,
+    /// `[Setup] SayMsgTime`（`GameSvrConf.cs:371` 的 `int`，缺省 `3 * 1000`；`ServerConf.cs:274`；
+    /// 部署 `Server.conf:575` = 3000）——刷屏窗口毫秒（`PlayObject.Chat.cs:117`，严格 `<`）。
+    pub say_msg_time: i32,
+    /// `[Setup] SayMsgCount`（`GameSvrConf.cs:372` 的 `byte`，缺省 2；`ServerConf.cs:275`；
+    /// 部署 `Server.conf:576` = 2）——窗口内计数阈值（`PlayObject.Chat.cs:120`，`>=`）。
+    pub say_msg_count: u8,
+    /// `[Setup] DisableSayMsgTime`（`GameSvrConf.cs:373` 的 `int`，缺省 `60 * 1000`；
+    /// `ServerConf.cs:276`；部署 `Server.conf:577` = 60000）——禁言时长（`PlayObject.Chat.cs:123`）。
+    pub disable_say_msg_time: i32,
     /// `[Server] ServerName`（`ServerConf.cs:19` 的 `ReadWriteString("Server","ServerName",…)`；
     /// `GameSvrConf.cs:1233` 缺省 `SKY引擎`）。说词变量 `<$SERVERNAME>` 的取值。
     pub server_name: String,
@@ -378,6 +391,10 @@ pub struct GateConfig {
     /// 武器升级的材料名（`Merchant.cs:537/408`，提交端**精确 `==`**、`CheckItems` 用
     /// `OrdinalIgnoreCase`）。
     pub black_stone: String,
+    /// 卡 `openmir2-mining`：`[Setup]` 挖矿 15 键 + `[Names]` 5 矿名
+    /// （oracle `ServerConf.cs:444-461`；缺省 `GameSvrConf.cs:1653-1668 / :1306-1310`）。
+    /// `[Names] BlackStone` 与上面的武器升级材料同名同键（oracle 同一个字段）。
+    pub mining: mir2_world_bevy::stone_mine::StoneMineConfig,
     /// `[Setup] UpgradeWeaponPrice`（`ServerConf.cs:232`，`ReadWriteInteger`，缺省 `10000`）。
     pub upgrade_weapon_price: i32,
     /// `[Setup] UPgradeWeaponGetBackTime`（`ServerConf.cs:230`，缺省 `60*60*1000` 毫秒；
@@ -461,6 +478,17 @@ pub struct GateConfig {
     /// `ServerConf.cs:566` 的 `ReadWriteInteger("Setup", "SaveHumanRcdTime", …)`）——
     /// `WorldServer.ProcessPlayObjectData`（`WorldServer.cs:698-703`）的**周期存档**间隔。
     pub save_human_rcd_time: i32,
+    /// `[Setup] AttackPosionTime`（oracle `GameSvrConf.cs:800/1724` 缺省 `5`；
+    /// `ServerConf.cs:502` 的 `ReadWriteInteger` 后强转 `(ushort)`，**部署件 = 4**）——
+    /// `AttackSuccess` 命中麻痹门时 `MakePosion(PoisonState.STONE, AttackPosionTime, 0)`
+    /// 的麻醉时长（`PlayObject.Attack.cs:223`）。
+    ///
+    /// oracle 是 `ushort`：读入值按 `(v as u16) as i32` 截断（与 C# `unchecked` 强转同型）。
+    pub attack_poison_time: i32,
+    /// `[Setup] PosionDecHealthTime`（oracle `GameSvrConf.cs:893/1766` 缺省 `2500`；
+    /// `ServerConf.cs:544` 的 `ReadWriteInteger`，**部署件 = 2000**）——绿毒周期掉血的间隔
+    /// （`ActorBuffSystem.cs:235`，**严格 `>`**）。
+    pub poison_dec_health_time: i32,
     /// `[Setup] HealthFillTime`（oracle `GameSvrConf.cs:170/1323`，缺省 `300`；
     /// `ServerConf.cs:152` 的 `ReadWriteInteger("Setup", "HealthFillTime", …)`）——
     /// `BaseObject.Run()`（`BaseObject.Base.cs:44/74/105`）的体力点回血/掉血阈值。
@@ -592,6 +620,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut cry_msg_f_color: Option<u8> = None;
     let mut cry_msg_b_color: Option<u8> = None;
     let mut can_shout_msg_level: Option<i32> = None;
+    let mut say_msg_max_len: Option<u8> = None;
+    let mut say_msg_time: Option<i32> = None;
+    let mut say_msg_count: Option<u8> = None;
+    let mut disable_say_msg_time: Option<i32> = None;
     let mut show_rank_level_name: Option<bool> = None;
     let mut human_max_gold: Option<i32> = None;
     let mut floor_item_can_pick_up_time: Option<i32> = None;
@@ -632,6 +664,26 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut weapon_make_luck_point3_rate: Option<i32> = None;
     let mut make_durg_price: Option<i32> = None;
     let mut black_stone: Option<String> = None;
+    // 卡 `openmir2-mining`：`[Setup]` 挖矿 15 键 + `[Names]` 4 个矿名（BlackStone 复用上面）。
+    let mut make_mine_hit_rate: Option<i32> = None;
+    let mut make_mine_rate: Option<i32> = None;
+    let mut stone_type_rate: Option<i32> = None;
+    let mut gold_stone_min: Option<i32> = None;
+    let mut gold_stone_max: Option<i32> = None;
+    let mut silver_stone_min: Option<i32> = None;
+    let mut silver_stone_max: Option<i32> = None;
+    let mut steel_stone_min: Option<i32> = None;
+    let mut steel_stone_max: Option<i32> = None;
+    let mut black_stone_min: Option<i32> = None;
+    let mut black_stone_max: Option<i32> = None;
+    let mut stone_min_dura: Option<i32> = None;
+    let mut stone_general_dura_rate: Option<i32> = None;
+    let mut stone_add_dura_rate: Option<i32> = None;
+    let mut stone_add_dura_max: Option<i32> = None;
+    let mut gold_stone: Option<String> = None;
+    let mut silver_stone: Option<String> = None;
+    let mut steel_stone: Option<String> = None;
+    let mut copper_stone: Option<String> = None;
     let mut upgrade_weapon_price: Option<i32> = None;
     let mut upgrade_weapon_get_back_time: Option<i32> = None;
     let mut clear_expire_upgrade_weapon_days: Option<u8> = None;
@@ -659,6 +711,8 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut make_random_add_value: Option<u8> = None;
     let mut item_number_ex: Option<i32> = None;
     let mut save_human_rcd_time: Option<i32> = None;
+    let mut attack_poison_time: Option<i32> = None;
+    let mut poison_dec_health_time: Option<i32> = None;
     let mut health_fill_time: Option<i32> = None;
     let mut spell_fill_time: Option<i32> = None;
     let mut revival_time: Option<i32> = None;
@@ -811,6 +865,41 @@ pub fn load(path: &Path) -> Result<GateConfig> {
             let up = v.to_uppercase();
             lock_human_login = Some(up == "是" || up == "YES" || up == "1" || up == "TRUE");
         }
+        // 卡 `openmir2-mining`：`[Setup]` 挖矿 15 键（`ServerConf.cs:444-459` 的
+        // `ReadWriteInteger`；缺省 `GameSvrConf.cs:1653-1668`）。放在共享大 `"SETUP"` match
+        // 之前的原因同 `ScriptGotoCountLimit`（给大 match 加臂会让 rustfmt 重排整段）。
+        // 空值 == 缺键 ⇒ 保持 `None` ⇒ 回落 `StoneMineConfig::default()`
+        // （`ConfigFile.cs:126-140`：空串返回 defValue）。oracle 同节还读
+        // `StoneTypeRateMin`（`ServerConf.cs:447`），但 `MakeMine`/`MakeMine2` 均未引用
+        // ⇒ 不建模（登记进卡面）。
+        if section == "SETUP" {
+            let mining_slot: Option<&mut Option<i32>> = match k.as_str() {
+                "MAKEMINEHITRATE" => Some(&mut make_mine_hit_rate),
+                "MAKEMINERATE" => Some(&mut make_mine_rate),
+                "STONETYPERATE" => Some(&mut stone_type_rate),
+                "GOLDSTONEMIN" => Some(&mut gold_stone_min),
+                "GOLDSTONEMAX" => Some(&mut gold_stone_max),
+                "SILVERSTONEMIN" => Some(&mut silver_stone_min),
+                "SILVERSTONEMAX" => Some(&mut silver_stone_max),
+                "STEELSTONEMIN" => Some(&mut steel_stone_min),
+                "STEELSTONEMAX" => Some(&mut steel_stone_max),
+                "BLACKSTONEMIN" => Some(&mut black_stone_min),
+                "BLACKSTONEMAX" => Some(&mut black_stone_max),
+                "STONEMINDURA" => Some(&mut stone_min_dura),
+                "STONEGENERALDURARATE" => Some(&mut stone_general_dura_rate),
+                "STONEADDDURARATE" => Some(&mut stone_add_dura_rate),
+                "STONEADDDURAMAX" => Some(&mut stone_add_dura_max),
+                _ => None,
+            };
+            if let Some(slot) = mining_slot {
+                if !v.is_empty() {
+                    *slot = Some(
+                        v.parse()
+                            .with_context(|| format!("{k} 不是合法整数：{v:?}"))?,
+                    );
+                }
+            }
+        }
         // `[Setup] StartPermission`（`ServerConf.cs:279` 的 `ReadWriteByte`，缺省 0）。
         // `ReadWriteByte` 口径：缺键 ⇒ 缺省；写了但非法 ⇒ 报错（与上面各字节键一致）。
         if section == "SETUP" && k == "STARTPERMISSION" {
@@ -897,12 +986,18 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                 }
                 _ => {}
             },
-            // `[Names] BlackStone`（`ServerConf.cs:91` 的 `ReadWriteString("Names", …)`）。
-            "NAMES" => {
-                if k == "BLACKSTONE" {
-                    black_stone = Some(v.to_string());
-                }
-            }
+            // `[Names]` 矿名 5 键（`ServerConf.cs:87-91` 的 `ReadWriteString("Names", …)`；
+            // 卡 `openmir2-mining`）。`BlackStone` 同时也是武器升级材料名（同一字段）。
+            // 空值 == 缺键：oracle `ReadString`（`ConfigFile.cs:237-241`）对空串返回 defValue
+            // ⇒ 保持 `None` 回落缺省（不得把空名当矿名）。
+            "NAMES" => match k.as_str() {
+                "GOLDSTONE" if !v.is_empty() => gold_stone = Some(v.to_string()),
+                "SILVERSTONE" if !v.is_empty() => silver_stone = Some(v.to_string()),
+                "STEELSTONE" if !v.is_empty() => steel_stone = Some(v.to_string()),
+                "COPPERSTONE" if !v.is_empty() => copper_stone = Some(v.to_string()),
+                "BLACKSTONE" if !v.is_empty() => black_stone = Some(v.to_string()),
+                _ => {}
+            },
             // oracle 的取图目录（`ServerConf.cs:75-76` 从 `[Share]` 读，缺省 Envir/Map）。
             "SHARE" => match k.as_str() {
                 "ENVIRDIR" => envir_dir = Some(v.to_string()),
@@ -1094,6 +1189,32 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                             .with_context(|| format!("CanShoutMsgLevel 不是合法整数：{v:?}"))?,
                     );
                 }
+                // `ServerConf.cs:273-276` 的刷屏四键（`GameSvrConf.cs:370-373` 的类型：
+                // 两个 `byte` + 两个 `int`）。部署 `Server.conf:362/575-577`。
+                "SAYMSGMAXLEN" => {
+                    say_msg_max_len = Some(
+                        v.parse()
+                            .with_context(|| format!("SayMsgMaxLen 不是合法字节：{v:?}"))?,
+                    );
+                }
+                "SAYMSGTIME" => {
+                    say_msg_time = Some(
+                        v.parse()
+                            .with_context(|| format!("SayMsgTime 不是合法整数：{v:?}"))?,
+                    );
+                }
+                "SAYMSGCOUNT" => {
+                    say_msg_count = Some(
+                        v.parse()
+                            .with_context(|| format!("SayMsgCount 不是合法字节：{v:?}"))?,
+                    );
+                }
+                "DISABLESAYMSGTIME" => {
+                    disable_say_msg_time = Some(
+                        v.parse()
+                            .with_context(|| format!("DisableSayMsgTime 不是合法整数：{v:?}"))?,
+                    );
+                }
                 // `ServerConf.cs:225/337/338` 的组队配置（M3⑦-实现 2）。
                 "GROUPMEMBERSMAX" => {
                     group_members_max = Some(
@@ -1235,6 +1356,17 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                         v.parse()
                             .with_context(|| format!("SaveHumanRcdTime 不是合法整数：{v:?}"))?,
                     );
+                }
+                // 麻痹时长（`ServerConf.cs:502`；oracle 强转 `(ushort)`；部署件 4）。
+                // 空值口径同 `ReadWriteInteger`：回落构造器缺省（`GameSvrConf.cs:1724` 的 5）。
+                "ATTACKPOSIONTIME" => {
+                    let n = read_i32_or_default(v, 5, "AttackPosionTime")?;
+                    attack_poison_time = Some((n as u16) as i32);
+                }
+                // 绿毒周期（`ServerConf.cs:544`；部署件 2000；空值回落 2500）。
+                "POSIONDECHEALTHTIME" => {
+                    poison_dec_health_time =
+                        Some(read_i32_or_default(v, 2_500, "PosionDecHealthTime")?);
                 }
                 // 体力/魔力点阈值（`ServerConf.cs:152-153`）：现网 `Server.conf:785-786` 写了
                 // `HealthFillTime=300` / `SpellFillTime=800`；缺键时 oracle 用
@@ -1540,6 +1672,12 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         cry_msg_b_color: cry_msg_b_color.unwrap_or(0x97),
         // oracle 缺省（`GameSvrConf.cs:1455`）：`CanShoutMsgLevel=7`。
         can_shout_msg_level: can_shout_msg_level.unwrap_or(7),
+        // oracle 缺省值（`GameSvrConf.cs:1458-1461`）：`SayMsgMaxLen=80` / `SayMsgTime=3*1000` /
+        // `SayMsgCount=2` / `DisableSayMsgTime=60*1000`。
+        say_msg_max_len: say_msg_max_len.unwrap_or(80),
+        say_msg_time: say_msg_time.unwrap_or(3_000),
+        say_msg_count: say_msg_count.unwrap_or(2),
+        disable_say_msg_time: disable_say_msg_time.unwrap_or(60_000),
         // oracle 缺省值（`GameSvrConf.cs:1464`）：`[Setup]` 里没写不算错。
         show_rank_level_name: show_rank_level_name.unwrap_or(false),
         // oracle 缺省值（`GameSvrConf.cs:1451/1488/1703/1704/1706/1754`）：`[Setup]` 里没写不算错。
@@ -1585,7 +1723,35 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         // oracle 缺省值（`GameSvrConf.cs:1450`）：`[Setup]` 里没写不算错。
         make_durg_price: make_durg_price.unwrap_or(100),
         // oracle 缺省值（`GameSvrConf.cs:1310/1419-1432`；部署不同值见 `Server.conf`）。
-        black_stone: black_stone.unwrap_or_else(|| "黑铁矿".to_string()),
+        black_stone: black_stone.clone().unwrap_or_else(|| "黑铁矿".to_string()),
+        // 卡 `openmir2-mining`：缺键/空值回落 `StoneMineConfig::default()`
+        // （`GameSvrConf.cs:1653-1668 / :1306-1310`）。
+        mining: {
+            let d = mir2_world_bevy::stone_mine::StoneMineConfig::default();
+            mir2_world_bevy::stone_mine::StoneMineConfig {
+                make_mine_hit_rate: make_mine_hit_rate.unwrap_or(d.make_mine_hit_rate),
+                make_mine_rate: make_mine_rate.unwrap_or(d.make_mine_rate),
+                stone_type_rate: stone_type_rate.unwrap_or(d.stone_type_rate),
+                gold_stone: gold_stone.unwrap_or(d.gold_stone),
+                gold_stone_min: gold_stone_min.unwrap_or(d.gold_stone_min),
+                gold_stone_max: gold_stone_max.unwrap_or(d.gold_stone_max),
+                silver_stone: silver_stone.unwrap_or(d.silver_stone),
+                silver_stone_min: silver_stone_min.unwrap_or(d.silver_stone_min),
+                silver_stone_max: silver_stone_max.unwrap_or(d.silver_stone_max),
+                steel_stone: steel_stone.unwrap_or(d.steel_stone),
+                steel_stone_min: steel_stone_min.unwrap_or(d.steel_stone_min),
+                steel_stone_max: steel_stone_max.unwrap_or(d.steel_stone_max),
+                black_stone: black_stone.unwrap_or(d.black_stone),
+                black_stone_min: black_stone_min.unwrap_or(d.black_stone_min),
+                black_stone_max: black_stone_max.unwrap_or(d.black_stone_max),
+                copper_stone: copper_stone.unwrap_or(d.copper_stone),
+                stone_min_dura: stone_min_dura.unwrap_or(d.stone_min_dura),
+                stone_general_dura_rate: stone_general_dura_rate
+                    .unwrap_or(d.stone_general_dura_rate),
+                stone_add_dura_rate: stone_add_dura_rate.unwrap_or(d.stone_add_dura_rate),
+                stone_add_dura_max: stone_add_dura_max.unwrap_or(d.stone_add_dura_max),
+            }
+        },
         upgrade_weapon_price: upgrade_weapon_price.unwrap_or(10_000),
         upgrade_weapon_get_back_time: upgrade_weapon_get_back_time.unwrap_or(60 * 60 * 1000),
         clear_expire_upgrade_weapon_days: clear_expire_upgrade_weapon_days.unwrap_or(8),
@@ -1616,6 +1782,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         item_number_ex: item_number_ex.unwrap_or(i32::MAX / 2),
         // oracle 缺省值（`GameSvrConf.cs:1484` 的 `SaveHumanRcdTime = 10 * 60 * 1000`）。
         save_human_rcd_time: save_human_rcd_time.unwrap_or(10 * 60 * 1000),
+        // oracle 缺省值（`GameSvrConf.cs:1724` 的 `AttackPosionTime = 5`；
+        // `:1766` 的 `PosionDecHealthTime = 2500`）。
+        attack_poison_time: attack_poison_time.unwrap_or(5),
+        poison_dec_health_time: poison_dec_health_time.unwrap_or(2500),
         // oracle 缺省值（`GameSvrConf.cs:1323-1324` 的 `HealthFillTime = 300` / `SpellFillTime = 800`）。
         health_fill_time: health_fill_time.unwrap_or(300),
         spell_fill_time: spell_fill_time.unwrap_or(800),
@@ -2473,6 +2643,40 @@ CryMsgBColor=151
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// **chat-parity（S1 #4/#6）**：`[Setup] SayMsgMaxLen/SayMsgTime/SayMsgCount/DisableSayMsgTime`
+    /// （`ServerConf.cs:273-276`；`GameSvrConf.cs:370-373` 的类型 = byte/int/byte/int）——刷屏门与
+    /// 超长截断的输入。
+    ///
+    /// 牙：删掉四臂任一 ⇒ 现网值断言红；缺省改错 ⇒ 缺键断言红；`SayMsgMaxLen=300` 超 byte ⇒ 必须报错。
+    #[test]
+    fn parses_setup_say_limits_with_oracle_defaults() {
+        let dir = std::env::temp_dir().join(format!("gs-setup-saylim-{}", std::process::id()));
+        let base = "[Server]\nGateAddr=127.0.0.1\nGatePort=5000\nCheckBlock=1\nIDSAddr=127.0.0.1\nIDSPort=5600\nDBAddr=127.0.0.1\nDBPort=6000\n";
+        // 不写 ⇒ oracle ctor 缺省（`GameSvrConf.cs:1458-1461`）。
+        let p = write(&dir, base);
+        let c = load(&p).unwrap();
+        assert_eq!(c.say_msg_max_len, 80, "GameSvrConf.cs:1458 缺省");
+        assert_eq!(c.say_msg_time, 3_000, "GameSvrConf.cs:1459 缺省");
+        assert_eq!(c.say_msg_count, 2, "GameSvrConf.cs:1460 缺省");
+        assert_eq!(c.disable_say_msg_time, 60_000, "GameSvrConf.cs:1461 缺省");
+        // 写另一组数（不是部署值）才咬得住「读了配置」而不是回落到缺省。
+        let p2 = write(
+            &dir,
+            &format!(
+                "{base}[Setup]\nSayMsgMaxLen=60\nSayMsgTime=2500\nSayMsgCount=3\nDisableSayMsgTime=30000\n"
+            ),
+        );
+        let c2 = load(&p2).unwrap();
+        assert_eq!(c2.say_msg_max_len, 60);
+        assert_eq!(c2.say_msg_time, 2_500);
+        assert_eq!(c2.say_msg_count, 3);
+        assert_eq!(c2.disable_say_msg_time, 30_000);
+        // `SayMsgMaxLen` 是 byte（`GameSvrConf.cs:370`）：300 超出 ⇒ 必须报错（不静默截断）。
+        let p3 = write(&dir, &format!("{base}[Setup]\nSayMsgMaxLen=300\n"));
+        assert!(load(&p3).is_err(), "SayMsgMaxLen=300 超出 byte ⇒ 必须报错");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// **`openmir2-m2-session-lifecycle`**：`[Setup] RedMsgFColor/RedMsgBColor` 照
     /// `ServerConf.cs:333-334` 的 `ReadWriteByte` 读；**缺键用 oracle 缺省**（0xFF/0x38）不自造。
     #[test]
@@ -3193,6 +3397,172 @@ mod weapon_make_luck_config_tests {
                 ..WeaponMakeLuckCfg::default()
             }
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod combat_timing_config_tests {
+    use super::*;
+
+    fn write(dir: &Path, body: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("Server.conf");
+        let full = format!(
+            "[Server]\nCheckBlock=12288\nGateAddr=127.0.0.1\nGatePort=5000\n\
+             IDSAddr=127.0.0.1\nIDSPort=5600\nDBAddr=127.0.0.1\nDBPort=6000\n{body}"
+        );
+        std::fs::write(&p, mir2_script::cp936::encode_gb2312_dotnet(&full)).unwrap();
+        p
+    }
+
+    /// 卡 `small-parity-1`（G1 §2 #12）：`AttackPosionTime` / `PosionDecHealthTime` 两个部署键。
+    ///
+    /// oracle 锚：`ServerConf.cs:502/544` 的 `ReadWriteInteger`；缺省 `GameSvrConf.cs:1724/1766`
+    /// （5 / 2500）；部署 `Server.conf:738/757`（4 / 2000）。`AttackPosionTime` 在 C# 里是
+    /// `ushort`（`(ushort)ReadWriteInteger`）⇒ 超界按截断，不报错。
+    ///
+    /// 改坏必红：把 `attack_poison_time` 的缺省写成 2500、或把两键解析对调 ⇒ 下列断言红。
+    #[test]
+    fn parses_deployed_combat_timing_keys() {
+        let dir =
+            std::env::temp_dir().join(format!("gs-conf-combat-timing-{}", std::process::id()));
+        let p = write(
+            &dir,
+            "[Setup]\nAttackPosionTime=4\nPosionDecHealthTime=2000\n",
+        );
+        let c = load(&p).unwrap();
+        assert_eq!(c.attack_poison_time, 4, "部署件 AttackPosionTime=4");
+        assert_eq!(
+            c.poison_dec_health_time, 2_000,
+            "部署件 PosionDecHealthTime=2000"
+        );
+
+        // 缺键 ⇒ oracle 构造器缺省。
+        let p = write(&dir, "[Setup]\n");
+        let c = load(&p).unwrap();
+        assert_eq!(
+            c.attack_poison_time, 5,
+            "缺键 ⇒ 缺省 5（GameSvrConf.cs:1724）"
+        );
+        assert_eq!(
+            c.poison_dec_health_time, 2_500,
+            "缺键 ⇒ 缺省 2500（GameSvrConf.cs:1766）"
+        );
+
+        // 空值 ⇒ 回落缺省（与 ReadWriteInteger 的空串口径一致）。
+        let p = write(&dir, "[Setup]\nAttackPosionTime=\nPosionDecHealthTime=\n");
+        let c = load(&p).unwrap();
+        assert_eq!(c.attack_poison_time, 5, "空值 ⇒ 缺省 5");
+        assert_eq!(c.poison_dec_health_time, 2_500, "空值 ⇒ 缺省 2500");
+
+        // oracle 是 `(ushort)` 强转：65541 = 0x1_0005 ⇒ 5。
+        let p = write(&dir, "[Setup]\nAttackPosionTime=65541\n");
+        let c = load(&p).unwrap();
+        assert_eq!(c.attack_poison_time, 5, "ushort 截断 ⇒ 5");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// 卡 `openmir2-mining`：`[Setup]` 挖矿 15 键 + `[Names]` 5 矿名的装载。
+///
+/// 三档判据：部署值（`Server.conf:683-698 / :83-87`）/ 缺键 / 空值。缺键与空值都必须
+/// 回落 oracle 缺省（`GameSvrConf.cs:1653-1668 / :1306-1310`），不得静默给 0。
+/// 牙：删掉 `MAKEMINEHITRATE` 解析臂 ⇒ 部署值用例读成缺省 4 ⇒ 必红。
+#[cfg(test)]
+mod mining_config_tests {
+    use super::*;
+
+    fn write_conf(dir: &Path, body: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("Server.conf");
+        std::fs::write(&p, mir2_script::cp936::encode_gb2312_dotnet(body)).unwrap();
+        p
+    }
+
+    fn base(nl: &str) -> String {
+        format!(
+            "[Server]{nl}GateAddr=127.0.0.1{nl}GatePort=5000{nl}CheckBlock=12288{nl}\
+             IDSAddr=127.0.0.1{nl}IDSPort=5600{nl}DBAddr=127.0.0.1{nl}DBPort=6000{nl}"
+        )
+    }
+
+    #[test]
+    fn mining_keys_read_deployed_values() {
+        let dir = std::env::temp_dir().join(format!("gs-conf-mining-{}", std::process::id()));
+        let nl = "\n";
+        let p = write_conf(
+            &dir,
+            &format!(
+                "{}[Setup]{nl}MakeMineHitRate=2{nl}MakeMineRate=6{nl}StoneTypeRate=120{nl}\
+                 GoldStoneMin=1{nl}GoldStoneMax=2{nl}SilverStoneMin=3{nl}SilverStoneMax=20{nl}\
+                 SteelStoneMin=21{nl}SteelStoneMax=45{nl}BlackStoneMin=46{nl}BlackStoneMax=56{nl}\
+                 StoneMinDura=3000{nl}StoneGeneralDuraRate=13000{nl}StoneAddDuraRate=20{nl}\
+                 StoneAddDuraMax=10000{nl}\
+                 [Names]{nl}GoldStone=金矿{nl}SilverStone=银矿{nl}SteelStone=铁矿{nl}\
+                 CopperStone=铜矿{nl}BlackStone=黑铁矿石{nl}",
+                base(nl)
+            ),
+        );
+        let c = load(&p).unwrap();
+        assert_eq!(c.mining.make_mine_hit_rate, 2, "部署件 2（不是缺省 4）");
+        assert_eq!(c.mining.make_mine_rate, 6, "部署件 6（不是缺省 12）");
+        assert_eq!(c.mining.stone_type_rate, 120);
+        assert_eq!((c.mining.gold_stone_min, c.mining.gold_stone_max), (1, 2));
+        assert_eq!(
+            (c.mining.silver_stone_min, c.mining.silver_stone_max),
+            (3, 20)
+        );
+        assert_eq!(
+            (c.mining.steel_stone_min, c.mining.steel_stone_max),
+            (21, 45)
+        );
+        assert_eq!(
+            (c.mining.black_stone_min, c.mining.black_stone_max),
+            (46, 56)
+        );
+        assert_eq!(c.mining.stone_min_dura, 3000);
+        assert_eq!(c.mining.stone_general_dura_rate, 13_000);
+        assert_eq!(c.mining.stone_add_dura_rate, 20);
+        assert_eq!(c.mining.stone_add_dura_max, 10_000);
+        assert_eq!(c.mining.gold_stone, "金矿");
+        assert_eq!(c.mining.silver_stone, "银矿");
+        assert_eq!(c.mining.steel_stone, "铁矿");
+        assert_eq!(c.mining.copper_stone, "铜矿");
+        assert_eq!(c.mining.black_stone, "黑铁矿石");
+        assert_eq!(
+            c.black_stone, "黑铁矿石",
+            "与武器升级共用 [Names] BlackStone 同一字段"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mining_keys_default_when_missing_or_empty() {
+        let dir = std::env::temp_dir().join(format!("gs-conf-mining-d-{}", std::process::id()));
+        let nl = "\n";
+        let d = mir2_world_bevy::stone_mine::StoneMineConfig::default();
+        // 缺键：整段都不写。
+        let p = write_conf(
+            &dir,
+            &format!("{}[Setup]{nl}ShowRankLevelName=1{nl}", base(nl)),
+        );
+        let c = load(&p).unwrap();
+        assert_eq!(c.mining, d, "缺键 ⇒ 全 15 键 + 5 名回落 oracle 缺省");
+        assert_eq!(c.mining.make_mine_hit_rate, 4, "GameSvrConf.cs:1653");
+        assert_eq!(c.mining.make_mine_rate, 12, "GameSvrConf.cs:1654");
+        assert_eq!(c.mining.black_stone, "黑铁矿", "GameSvrConf.cs:1310");
+        // 空值：键在但值为空 ⇒ 同缺键（`ConfigFile.cs:126-140` 空串返回 defValue）。
+        let p = write_conf(
+            &dir,
+            &format!(
+                "{}[Setup]{nl}MakeMineHitRate={nl}StoneAddDuraMax={nl}\
+                 [Names]{nl}GoldStone={nl}BlackStone={nl}",
+                base(nl)
+            ),
+        );
+        let c = load(&p).unwrap();
+        assert_eq!(c.mining, d, "空值 ⇒ 回落缺省（不得当成 0）");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -352,4 +352,8 @@
 | T-318 | openmir2-oracle-defect-gm-script#A20 | 2026-12-05T15:16:36Z | 在用 |
 | T-320 | oracle-defect-chat-abil | 2026-12-05T15:35:56Z | 在用 |
 | T-321 | openmir2-oracle-defect-drop | 2026-12-05T15:47:52Z | 在用 |
+| T-322 | chat-parity | 2026-12-05T15:58:49Z | 在用 |
+| T-323 | openmir2-small-parity-1 | 2026-12-06T00:42:10Z | 在用 |
 | T-324 | openmir2-pvp-struck-hitter | 2026-12-06T01:15:23Z | 在用 |
+| T-325 | openmir2-delaycall-followup | 2026-12-06T01:40:18Z | 在用 |
+| T-326 | openmir2-delaycall-followup#delay-trigger | 2026-12-06T01:40:53Z | 在用 |
