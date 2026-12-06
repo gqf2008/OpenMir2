@@ -1,6 +1,6 @@
 # openmir2-delaycall-followup — `set_delay_call` 到点回调 + `DelayGoto(345)` 语义（阶段 0 设计件）
 
-> 状态：**阶段 0（设计/勘察，未实现）**，2026-12-06，作者 openmir2-orchestrator；分支
+> 状态：**阶段 0 + 阶段 1 探针已完成（未实现）**，2026-12-06，作者 openmir2-orchestrator；分支
 > `card/delaycall-followup`，base `586d10abe` = `walgit/master`（A12/A20 已合入）。
 > 来源：总监 opc-fb 派工（承接卡 `openmir2-oracle-defect-gm-script` §3.6 的边界）：A20 只交付了
 > **派发语义**（`DELAYCALL(346)` 补注册），生产 `ScriptPlayer::set_delay_call` 仍是空默认、game-svr
@@ -82,9 +82,31 @@ oracle 里 346 从未注册 ⇒ 这半套字段在生产永远不触发，清不
 同理，目标的 `#ELSEAct` 里写 `ClearDelayGoto`（月老/项链店/`QFunction-0` 都是这个写法）只能取消
 TimeGoto 半边，**取消不了** DelayCall 半边。
 
-这是**推断**，不是实测。出现双触发的先决条件：第一条 `GotoLable` 没有把 `IsDelayCall` 或对局
-状态改掉（它只清 `IsTimeGoto`）、且两次检查落在同一 tick。**阶段 1 必须先用 C# 侧探针证实/证伪**
-（见 §7 实验 1），再决定实现口径。
+### 1.5b 实测（2026-12-06，`DelayCallProbe`，真 `PlayObject.Run()`）
+
+探针：`mir2-rs/tests/parity/csharp/DelayCallProbe`（输出原文 `probe-output-20261206.txt`），
+真 `PlayObject` + 真 `ScriptEngine` + 真 `Run()`，观测手段 = 标签每次执行 `GIVE 金币 1`（数 `Gold`）。
+
+| 用例 | 结果 | 结论 |
+| --- | --- | --- |
+| `delaycall_unregistered_control`（346） | 字段全未写、Gold=0 | **346 在 oracle 未注册**（A20 前提成立） |
+| `delaygoto_terminal`（345，终端标签） | 一次 `Run` 内 **Gold=2**，两标志全清 | **双触发确认**：同一动作到点后 label 跑两遍 |
+| `delaygoto_rearm_first`（标签首动作再发 DelayGoto） | Gold=0、pending 改指新标签、第二检查被刷新为假 | 自我重排可抑制**当 tick** 的第二发 |
+| `delaygoto_rearm_first_two_runs`（上接，连跑两次） | Golds=[0,**2**] | 终端跳仍**双触发**（链尾每次都双发） |
+| `clear_isolated`（单独执行 ClearDelayGoto） | `IsTimeGoto=False`、`IsDelayCall=True` | **ClearDelayGoto 清不掉 DelayCall 半边** |
+| `clear_delaygoto_first`（标签首动作 ClearDelayGoto） | 一次 `Run` 后 `IsDelayCall=False` | 即便标签里清了 TimeGoto，DelayCall 半边仍触发 |
+| `timegoto_non_merchant`（TimeGotoNpc 换 NormNpc） | Gold=0、`IsDelayCall` 仍 true | 强转抛异常被吞，**当 tick 跳过 DelayCall 检查** |
+| `timegoto_non_merchant_next_tick`（上接，再跑一次） | Golds=[0,**1**] | 异常只**推迟**一个 tick，不取消 |
+| `not_due_control` / `direct_y_control` | 未到点零执行；`@y` 直调可跑 | 对照通过 |
+
+**同时发现（影响面，需在阶段 2 量化）**：`GotoLableQuestActionProcess` 执行**第一个已注册动作后立即
+返回**（`src/Modules/ScriptEngine/ScriptEngine.cs:884-894`；Rust `run_actions` 已 1:1 照搬并注释）。
+⇒ 56 处 `DelayCall` 中，只有「**其所在 procedure 的第一个已注册动作就是它**」的那些才会执行；
+前面还有任何已注册动作（如 `INC`/`GIVE`/`GMEXECUTE`）时，DelayCall 永远走不到。阶段 2 必须按这条
+口径逐文件统计「实际可达」处数（A20 卡 §3.3 的 56 是**出现次数**，不是可达次数）。
+
+**阶段 1 结论**：双触发**证实**。按总监 2026-12-06 裁定：默认（Fixed）臂 = 一次调用只触发一次、
+`ClearDelayGoto` 同时清两半；`literal` 臂 = 照搬（双触发 + 只清 TimeGoto）；登记反向偏差（§8）。
 
 ### 1.6 与「自投 RM 延迟消息」层的关系
 
@@ -189,8 +211,10 @@ oracle 每 tick 次序：P1/P2（恢复/到期）→ **到点检查** → P21…
 Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_TAIL` → `RECOVERY`（P1/P2）→
 `FRAMES`。没有任何单一位置能同时匹配「先于 P21…P32」与「先于 INBOUND」：
 
-- **位置 ①`RECOVERY` 段尾（P2 之后）**：与 P1/P2 的相对次序正确；但晚于本 tick 的 INBOUND/
-  PLAYER_RUN ⇒ 到点回调产生的说词帧会排在本 tick 的 P21 帧之后（oracle 是之前）。
+- **位置 ①`RECOVERY` 段尾（P2 之后）——总监 2026-12-06 已接受采用**：与 P1/P2 的相对次序正确；
+  **次序差必须写明**：oracle 在 P1/P2 之后、`base.Run()` 消息泵之前；宿主是 `INBOUND →
+  PLAYER_RUN → WORLD_TAIL → RECOVERY`，即本段的到点回调**晚于**本 tick 的客户端命令与 P21…P32。
+  到点回调产生的说词/帧因此可能排在本 tick 的 P21 帧之后；**帧序差列为 R 窗口判据**（§6）。
 - **位置 ②`PLAYER_RUN` 段首**（`host_now` 取得之后）：与 P21…P32 的次序正确；但仍晚于 INBOUND。
 - **位置 ③`INBOUND` 段前（tick 头部）**：与「先于客户端命令」正确；但早于 P1/P2 与 P21…P32。
 
@@ -209,14 +233,16 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
 | P6 字面臂：`MIR2_ORACLE_DEFECTS=literal` 下 346 不触发（A20 字面臂） | 独立进程集成测试 | 去掉开关判断 ⇒ 红 |
 | P7 四链回归：项链店/铁匠铺/月老/QManage 各一条端到端（见 §7 阶段 2 的脚本夹具） | 宿主级 | 见各用例 |
 
-tier：**R**（真机对拍：`DelayCall` 链路至少 1 条窗口证据，判据 = 两次 `SM_MERCHANTSAY` 正文/次序
-或「一次」按实测口径；窗口未跑前不得 `closed`）。白名单号落地时用 `next_t.py` 预约。
+**不变量（写进每条用例的判据）**：到点比较严格 `>`（到点当刻不触发）；每 tick 轮询（不是消息驱动）；
+**不动** `refmsg_queue`（不新增 RM 项、不改堆序）。tier：**R**（真机对拍：`DelayCall` 链路至少 1 条
+窗口证据，判据 = 两次 `SM_MERCHANTSAY` 正文/次序或「一次」按 Fixed 口径；帧序差按 §5.3 的序号差
+举证；窗口未跑前不得 `closed`）。白名单号落地时用 `next_t.py` 预约。
 
 ## 7. 工作量切分
 
 | 阶段 | 内容 | 产出 | 门 |
 | --- | --- | --- | --- |
-| 1 实验 | C# 侧探针证 §1.5 双触发与 §5.3 帧序（构造一条 `DelayGoto 50 @x` 链，`@x` 发 `SysMsg`/`SENDMSG`，数次数与次序）；顺带证 `ClearDelayGoto` 半边语义 | `probe` 产物 + 结论入卡 | 不编译 Rust；C# 侧探针跑在 oracle 栈 |
+| 1 实验 ✅ | C# 侧探针 `DelayCallProbe` 证双触发/清单边/强转跳过（§1.5b）；另证「首动作 only」影响面 | `mir2-rs/tests/parity/csharp/DelayCallProbe` + `probe-output-20261206.txt`，结论入卡 | 已完成（2026-12-06，真 `Run()`） |
 | 2 状态层 | `DelayState` + `NpcPlayer` 镜像 + 入口 seed/写回（点击/商店/固定 NPC/组队/QFunction/@Login 六路） | 代码 + P1/P4 用例 | 五门（见工单） |
 | 3 驱动层 | `drain_delay_callbacks` + 落位 ① + `run_merchant_goto` 回调执行与守卫 | 代码 + P2/P3/P5 | 五门 |
 | 4 开关与字面臂 | 346 开关联动（P6）+ 白名单（T-31x 预约） | 代码 + 登记行 | 五门 |
@@ -224,20 +250,25 @@ tier：**R**（真机对拍：`DelayCall` 链路至少 1 条窗口证据，判�
 
 ## 8. 偏差与开关
 
-- 若 §1.5 实测为「oracle 双触发」：实现照搬双触发（默认 Fixed 臂 = oracle 真行为）；**不**额外
-  加语义修（修掉双触发会让 `GIVE` 只发一次，与 oracle 字面不同，需 Owner 裁定并另立 T 号）。
-- 若裁决「清半边修掉」（`ClearDelayGoto` 两边都清）：属反向偏离，加 `MIR2_ORACLE_DEFECTS` 新臂
-  语义并登记白名单（与 T-317/T-318 同一开关，落地时在开关模块里加消费点，**不**新开环境变量）。
+- **已实测双触发（§1.5b）**，按总监 2026-12-06 裁定落地：**默认 Fixed 臂 = 一次调用只触发一次**
+  （同一动作只走一条半边；实现上 `set_delay_call` 写两半、到点分支去重）＋ `ClearDelayGoto`
+  **同时清两半**；**`literal` 臂 = 照搬**（双触发 + 只清 TimeGoto）。两臂共用
+  `MIR2_ORACLE_DEFECTS` 单开关，**两处必须一致**：346 注册（T-318）与回调语义同臂，不许只做一半。
+- 反向偏差登记（落地时预约 T 号）：玩家可见变化 = 修复臂下 `DelayCall`/`DelayGoto` 终端标签只跑
+  一次（oracle 跑两次，`GIVE` 类副作用双发）；引 `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3754-3780`、
+  `src/M2Server/Player/PlayObject.Message.cs:229-248`、`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2125-2130`；写进已知问题清单。
 - 固定 NPC 强转（§1.3）：部署不可达 ⇒ **照搬「仅商人可 TimeGoto」的可见结果**（固定 NPC 不跳），
   不模拟异常跳过整段的后效；登记为「oracle 异常路径未建模」。
 - 位置 ① 的帧序差（§5.3）：若对拍出现差异，先以 R 窗口证据裁决，再决定挪位；挪位本身不改语义。
 
-## 9. 未决问题（阶段 1 必须回答）
+## 9. 未决问题
 
-1. 同一动作是否**双触发**？（§1.5；决定所有用例的「恰好一次」还是「两次」口径）
-2. 双触发时两次 `GotoLable` 的**先后**与 `IsDelayCall`/`IsTimeGoto` 清除次序（代码表明同一
-   `Run` 内先 TimeGoto 后 DelayCall；需实测确认没有中间态阻断）。
-3. `ClearDelayGoto` 之后 `DelayCall` 半边是否仍触发？（代码推演：是；需实测）
+**阶段 1 已答（2026-12-06 探针，原文见 `probe-output-20261206.txt`）**：
+1. **是双触发**（`delaygoto_terminal` 一次 `Run` Gold=2；链尾 `..._two_runs` Golds=[0,2]）。
+2. 同一 `Run` 内先 TimeGoto 后 DelayCall；标签若首动作再发 DelayGoto 可刷新第二检查（当 tick 只一发）。
+3. **ClearDelayGoto 不清 DelayCall 半边**（`clear_isolated`：`IsTimeGoto=False`、`IsDelayCall=True`）。
+
+**仍待答**：
 4. 到点回调的**帧序**相对 P21…P32 与客户端命令（§5.3）——决定 drain 落位。
 5. `DelayCallNpc` 指向的 NPC 在换图/消失后的行为（`FindMerchant ?? FindNpc` 为空 ⇒ 静默）。
 6. 重连/存档：oracle 不持久化 ⇒ Rust 也不入档；但 `DB_SAVEHUMANRCD` 的字段面是否需要
