@@ -428,7 +428,11 @@ mod tests {
         let rec = w.tick();
         // `ItemDesc&8` 的 StdMode45 在第一段就被清 `Index` ⇒ 两轮都只有逐槽 `Random(1)`，
         // 没有 `Random(Shape)`（第二段 `GetStdItem(0)` 不可达）。
-        let maxes = vec![1; 26];
+        // 首抽的 `5` = 卡 `openmir2-pk-settlement` 的 `Random(5)`：oracle `KillTargetTrigger`
+        // 行序 GainExp（`:1648`）→ PK 块（`:1686-1744`）→ DropUseItems（`:1779`）⇒ PK 块在
+        // **两段 DropUseItems 之前**，白名击杀者过 `PvpLevel()<1` 门 ⇒ 恰 1 抽（不抽武器：
+        // `MakeWeaponUnlock` 自身不抽数）。
+        let maxes = [5].into_iter().chain(vec![1; 26]).collect::<Vec<_>>();
         assert_eq!(
             format!("{:?}", w.rng),
             format!("{:?}", draws_after(seed, &maxes)),
@@ -455,7 +459,8 @@ mod tests {
         w.set_death_drop_kill_config(false, true);
         w.rng = RandomNumber::with_seed(seed);
         let _ = w.tick();
-        let maxes = vec![1; 13];
+        // 同前：PK 块的 `Random(5)` 在掉落轮之前。
+        let maxes = [5].into_iter().chain(vec![1; 13]).collect::<Vec<_>>();
         assert_eq!(
             format!("{:?}", w.rng),
             format!("{:?}", draws_after(seed, &maxes)),
@@ -609,6 +614,8 @@ mod tests {
             let seed = 901;
             w.rng = RandomNumber::with_seed(seed);
             let _ = w.tick();
+            // PK 罚则块的 `Random(5)`（白名击杀者、非战斗图 ⇒ 恰 1 抽）在掉落轮之前。
+            let maxes = std::iter::once(5).chain(maxes).collect::<Vec<_>>();
             assert_eq!(
                 format!("{:?}", w.rng),
                 format!("{:?}", draws_after(seed, &maxes)),

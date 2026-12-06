@@ -3215,7 +3215,6 @@ trait FullAccessSpec:
     + crate::tick::Reads<CombatAttribution>
     + crate::tick::Reads<crate::entity::Recovery>
     + crate::tick::Reads<crate::entity::PvpState>
-    + crate::tick::Writes<crate::entity::PvpState>
     + crate::tick::Reads<Flags>
     + crate::tick::Reads<LifeCycle>
     + crate::tick::Reads<Appearance>
@@ -3244,7 +3243,6 @@ impl<T> FullAccessSpec for T where
         + crate::tick::Reads<CombatAttribution>
         + crate::tick::Reads<crate::entity::Recovery>
         + crate::tick::Reads<crate::entity::PvpState>
-        + crate::tick::Writes<crate::entity::PvpState>
         + crate::tick::Reads<Flags>
         + crate::tick::Reads<LifeCycle>
         + crate::tick::Reads<Appearance>
@@ -3265,7 +3263,7 @@ impl<T> FullAccessSpec for T where
 ///
 /// 借用形状按 2026-11-13 裁决：`remove_resource::<SimState>()` 取 owned SimState →
 /// `StageEntities` 借 bevy World → 段尾归还；`TickRecordRes` 由段边界插入/段内取用后再放回。
-fn settle_deaths_stage_core<S: FullAccessSpec>(
+fn settle_deaths_stage_core<S: FullAccessSpec + crate::tick::Writes<crate::entity::PvpState>>(
     world: &mut bevy_ecs::world::World,
     only_players: bool,
 ) {
@@ -5818,7 +5816,7 @@ impl World {
         level1: u8,
         level2: u8,
     ) -> u8 {
-        match Self::pvp_level(e.pk_point) {
+        match Self::pvp_level(e.pvp_state().pk_point) {
             0 => crate::slave::get_chr_color(e, &[], 0),
             1 => level1,
             _ => level2,
@@ -5856,12 +5854,8 @@ impl World {
         id: i32,
         n_point: i32,
     ) -> Option<crate::slave::NameColorDelivery> {
-        Self::inc_pk_point_impl(
-            &mut self.entities,
-            id,
-            n_point,
-            (self.pk_level1_name_color, self.pk_level2_name_color),
-        )
+        let level_colors = (self.pk_level1_name_color, self.pk_level2_name_color);
+        Self::inc_pk_point_impl(&mut self.entities, id, n_point, level_colors)
     }
 
     /// `GetGuildRelation`（`PlayObject.Base.cs:3529-3559`）：互宣战 = 2 / 同行会 = 1 /
@@ -5957,6 +5951,7 @@ impl World {
     /// - **oracle 臂**（`MIR2_PK_SETTLEMENT=oracle`）：复刻字面 —— 死者的玩家主人先重绑成
     ///   `targetObject`（`PlayObject.cs:1694-1698`），罚则落 `targetObject`；`YouKilledByMsg`
     ///   投给击杀者、名字实参 = `targetObject`。鱼饵（杀宝宝罚主人）在这里是可复现行为。
+    ///
     /// 块外尾段 `-Level*5`（`:1808`）两臂都落击杀者。
     ///
     /// 返回 `None` = 无收件人 / 无任何效果（门全不过且无尾段武运）。
@@ -10306,6 +10301,7 @@ impl World {
             weapon_breaks: Vec::new(),
             weapon_wears: Vec::new(),
             deaths: Vec::new(),
+            pk_settlements: Vec::new(),
             death_use_item_drops: Vec::new(),
             exp_awards: Vec::new(),
             merchants_run: Vec::new(),
@@ -12526,6 +12522,13 @@ impl World {
                     }
                 }
             }
+            // **卡 `openmir2-pk-settlement`**：`KillTargetTrigger` 的 PK 罚则块（死亡结算点折叠）。
+            // oracle 行序：`GainExp`（`:1648`）→ PK 块（`:1686-1744`）→ `DropUseItems`（`:1779`）
+            // → 尾段武运（`:1808`）⇒ `Random(5)` **先于**两段 `DropUseItems` 的抽数（同一
+            // killer 队列处理器内）。DieDropItems 的随机数是另一 actor 的队列相位（T-81 口径）。
+            if let Some(pk) = Self::pk_settlement_impl(access, sim, id, is_play, exp_hitter) {
+                record.pk_settlements.push(pk);
+            }
             // **`openmir2-player-drop-useitems`**：玩家死亡 `DropUseItems`
             // （`PlayObject.Message.cs:2152-2228`）。oracle 的触发链是
             // `Die()` → `KillFunc()` → `SendMsg(RM_DIEDROPITEM)` → `Operate` →
@@ -12599,11 +12602,6 @@ impl World {
                     // `OfBaseObject = 0`（任何人可拾）。
                     let _ = crate::death_drop::drop_use_items_on_death_impl(access, sim, id, 0);
                 }
-            }
-            // **卡 `openmir2-pk-settlement`**：`KillTargetTrigger` 罚则块（死亡结算点折叠；
-            // RNG 取数在两段 `DropUseItems` 之后，oracle 的队列相位差见卡面 §1）。
-            if let Some(pk) = Self::pk_settlement_impl(access, sim, id, is_play, exp_hitter) {
-                record.pk_settlements.push(pk);
             }
             record.deaths.push((id, placed, gold, exp_hitter, gained));
             // **MB-2（R43）**：`ZilKinZombi.Die()` 覆写（`ZilKinZombi.cs:24-33`）——在 `base.Die()`
@@ -22990,6 +22988,13 @@ mod weapon_durability_tests {
         w.enable_refmessage_delay();
         let killer = player(&mut w, "killer", 10, 10);
         let victim = player(&mut w, "victim", 10, 11);
+        {
+            // 尾段 `-Level*5` 取 WAbil.Level；`max_exp` 必须为正，否则击杀玩家的
+            // `CalcGetExp(…, 0)` 下限 1 点会让 0/0 的退化档升级（夹具伪影，非 oracle 路径）。
+            let k = w.entities.get_mut(killer).unwrap();
+            k.progression.level = 10;
+            k.progression.max_exp = 1_000_000;
+        }
         w.entities.get_mut(killer).unwrap().vitals.dc = 0x0A14;
         w.entities.get_mut(killer).unwrap().vitals.hit_point = 100;
         w.entities.get_mut(victim).unwrap().vitals.hp = 200;
@@ -23019,7 +23024,7 @@ mod weapon_durability_tests {
         w.clock_ms += 200;
         let outs = w.deliver_self_delay_msgs();
         let delivered: Vec<crate::slave::NameColorDelivery> =
-            outs.iter().filter_map(|o| o.name_color.clone()).collect();
+            outs.iter().filter_map(|o| o.name_color).collect();
         assert_eq!(
             delivered,
             vec![crate::slave::NameColorDelivery {
@@ -23105,9 +23110,15 @@ mod weapon_durability_tests {
         w.rng = RandomNumber::with_seed(20261206);
         let killer = player(&mut w, "killer", 10, 10);
         let victim = player(&mut w, "victim", 10, 11);
-        w.entities.get_mut(killer).unwrap().progression.level = level;
         {
-            let v = w.entities.get_mut(victim).unwrap();
+            // `max_exp` 为正，避免「击杀玩家 ⇒ CalcGetExp 下限 1 点」在 0/0 退化档升级
+            // （否则尾段读到 Level+1，`-Level*5` 变 -55；生产 `Exps.conf` 恒正）。
+            let k = w.entities.get_mut(killer).unwrap();
+            k.progression.level = level;
+            k.progression.max_exp = 1_000_000;
+        }
+        {
+            let mut v = w.entities.get_mut(victim).unwrap();
             v.vitals.hp = 0;
             v.set_last_hiter(killer, 5_000);
         }
@@ -23127,22 +23138,27 @@ mod weapon_durability_tests {
             let (mut w, killer, victim) = pvp_pair();
             w.rng = RandomNumber::with_seed(20261206);
             w.attack_once(killer, victim).expect("命中结算");
-            // +200ms `RM_REFMESSAGE` 支置灰名（`IsGoodKilling` 在结算点仍读到 false）。
+            // 致死（夹具直接置 0：伤害数值与 PK 判据无关）并**同 tick 结算**：
+            // `RM_REFMESSAGE` 的 +200ms 自投尚未到点 ⇒ `IsGoodKilling` 读到 false（T13）。
+            w.entities.get_mut(victim).unwrap().vitals.hp = 0;
+            let mut rec = TickRecord::default();
+            w.settle_deaths(&mut rec, true);
+            assert!(
+                !w.entities.get(killer).unwrap().pvp_flag,
+                "结算时灰名尚未置位（罚则必须执行）"
+            );
+            // 结算后才到 +200ms：灰名置位（不回溯已算完的罚则）。
             w.clock_ms += 200;
             let _ = w.deliver_self_delay_msgs();
             assert!(
                 w.entities.get(killer).unwrap().pvp_flag,
-                "灰名已在 +200ms 置位"
+                "灰名在 +200ms `RM_REFMESSAGE` 支置位"
             );
-            // 致死（夹具直接置 0：伤害数值与 PK 判据无关）。
-            w.entities.get_mut(victim).unwrap().vitals.hp = 0;
-            let mut rec = TickRecord::default();
-            w.settle_deaths(&mut rec, true);
             (w, killer, victim, rec)
         }
 
         let (w1, k1, v1, r1) = run();
-        let (w2, k2, v2, r2) = run();
+        let (w2, k2, _v2, r2) = run();
 
         // 默认臂对象：击杀者 +100，被杀者不变。
         assert_eq!(w1.entities.get(k1).unwrap().pk_point, 100);
@@ -23285,14 +23301,20 @@ mod weapon_durability_tests {
         w.clock_ms = 5_000;
         w.rng = RandomNumber::with_seed(20261206);
         let killer = player(&mut w, "killer", 10, 10);
-        w.entities.get_mut(killer).unwrap().progression.level = 10;
+        {
+            // 同 `pk_death_pair`：`max_exp` 为正，避免击杀宝宝的 1 点下限经验在 0/0 档
+            // 升级，尾段读到 Level+1（夹具伪影）。
+            let k = w.entities.get_mut(killer).unwrap();
+            k.progression.level = 10;
+            k.progression.max_exp = 1_000_000;
+        }
         let owner = player(&mut w, "owner", 12, 12);
         let mut pet = crate::EntitySpawn::new(0, "pet", 10, 11);
         pet.race = crate::entity::ACTOR_RACE_MONSTER;
         pet.master = Some(owner);
         let pet_id = w.add_entity(pet);
         {
-            let p = w.entities.get_mut(pet_id).unwrap();
+            let mut p = w.entities.get_mut(pet_id).unwrap();
             p.vitals.hp = 0;
             p.set_last_hiter(killer, 5_000);
         }
@@ -23325,7 +23347,7 @@ mod weapon_durability_tests {
     /// 两元组对调 ⇒ 收件人/名字断言红；把 `weapon_unlock_target` 写死击杀者 ⇒ 诅咒断言红。
     #[test]
     fn pk_settlement_oracle_arm_penalizes_victim_with_same_draws() {
-        fn run(oracle: bool) -> (World, i32, i32, TickRecord, u32) {
+        fn run(oracle: bool) -> (World, i32, i32, TickRecord, u64) {
             let (mut w, killer, victim) = pk_death_pair(10);
             w.set_pk_settlement_config(100, 500, oracle);
             let before = w.sim.rng.draws();
@@ -23379,14 +23401,20 @@ mod weapon_durability_tests {
         w.rng = RandomNumber::with_seed(20261206);
         w.set_pk_settlement_config(100, 500, true);
         let killer = player(&mut w, "killer", 10, 10);
-        w.entities.get_mut(killer).unwrap().progression.level = 10;
+        {
+            // 同 `pk_death_pair`：`max_exp` 为正，避免击杀宝宝的 1 点下限经验在 0/0 档
+            // 升级，尾段读到 Level+1（夹具伪影）。
+            let k = w.entities.get_mut(killer).unwrap();
+            k.progression.level = 10;
+            k.progression.max_exp = 1_000_000;
+        }
         let owner = player(&mut w, "owner", 12, 12);
         let mut pet = crate::EntitySpawn::new(0, "pet", 10, 11);
         pet.race = crate::entity::ACTOR_RACE_MONSTER;
         pet.master = Some(owner);
         let pet_id = w.add_entity(pet);
         {
-            let p = w.entities.get_mut(pet_id).unwrap();
+            let mut p = w.entities.get_mut(pet_id).unwrap();
             p.vitals.hp = 0;
             p.set_last_hiter(killer, 5_000);
         }
@@ -23474,6 +23502,7 @@ mod weapon_durability_tests {
         assert!(out.is_empty(), "0 点不调 DecPkPoint、不发包");
         assert_eq!(w.entities.get(p).unwrap().dec_pk_point_tick, 200_000);
         // 旧等级 0 的场景：从 0 抬到 50（等级 0）再衰减到 0 —— 同档不发包。
+        w.set_pk_decay_config(60_000, 1);
         {
             let ps = w.entities.pvp_state_mut(p).unwrap();
             ps.pk_point = 50;
