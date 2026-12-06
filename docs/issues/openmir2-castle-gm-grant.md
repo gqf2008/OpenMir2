@@ -92,7 +92,7 @@ SS_204 日志；末尾绿字照 oracle 命令原文。GM 授城后：A10 成员�
   workspace 级 clippy/test 交总监统一门。
 - `cargo run -p msgcodegen -- --check`：rc=0，604 条常量一致（`s1-gate-msgcodegen.txt`）。
 - 白名单锚门 `whitelist_anchor_gate.py check`：**ALL PASS（712 条锚）**（`s1-gate-whitelist-anchor.txt`）。
-- 散文锚 `docs_anchor_gate.py --prose --base walgit/master`：结果随交件回填（`s1-gate-docs-anchor.txt`）。
+- 散文锚 `docs_anchor_gate.py --prose --base walgit/master`：**rc=0，GREEN**（4 检查 / 0 悬空 / 0 越界；`s1-gate-docs-anchor.txt`）。
 
 ## 5. 不做 / 残留
 
