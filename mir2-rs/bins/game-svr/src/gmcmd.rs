@@ -363,12 +363,6 @@ pub const START_WAR_MSG_FMT: &str = "[{0} 攻城战已经开始]";
 /// ⇒ 无参支零帧（源码文本「列全部城堡金库」真机不可达）。
 pub const NOTE_SBK_GOLD_NO_ARG: &str =
     "SabukWallGold 无参：CastleManager.GetCastleGoldInfo 的 List.Add 被注释 ⇒ list 恒空 ⇒ 零帧";
-/// `ChangeSabukLordCommand.cs:35` 的 `castle.GetCastle(guild)`：`castle` 静态类型 `IUserCastle`，
-/// 接口只声明 `GetCastle(IGuild)`（`IUserCastle.cs:130`），而 `UserCastle.GetCastle(IGuild)`
-/// 是 `throw new NotImplementedException()`（`UserCastle.cs:644-647`）⇒ 外层 catch 吞 ⇒
-/// 零帧且**无状态改**；其后的 SS_211/绿字不可达。
-pub const NOTE_GET_CASTLE_NOT_IMPL: &str =
-    "沙城：UserCastle.GetCastle(IGuild) 抛 NotImplementedException（UserCastle.cs:644-647）⇒ 零帧、无状态改；SS_211/绿字不可达";
 /// `ChangeSabukLordCommand.cs:22` 的 `bool.Parse(@params[2])` 失败（FormatException）被 catch 吞。
 pub const NOTE_BOOL_PARSE: &str =
     "沙城：bool.Parse(第三参) 失败 ⇒ FormatException 被 catch 吞 ⇒ 零帧（先于空名/城堡/行会检查）";
@@ -1251,6 +1245,22 @@ pub struct GmCastleWarRequest {
     pub start: bool,
 }
 
+/// `@沙城` 的授城请求（`ChangeSabukLordCommand.cs:39` 的 `castle.GetCastle(guild)`）。
+///
+/// oracle 这一跳落在接口桩 `UserCastle.GetCastle(IGuild)`（`UserCastle.cs:644-647`，throw）
+/// 上被 catch 吞 ⇒ 零帧、无状态改；本仓反向（卡 `openmir2-castle-gm-grant`，白名单 T-38
+/// 末句）：命令体只装请求，宿主 [crate::apply_pending_gm_castle_commands] 执行真实
+/// `GetCastle(GuildInfo)` 链（状态 + 落盘 + 双 `RefMemberName` + 全服广播 + SS_204）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GmChangeLordRequest {
+    /// `CastleMgr.Find(name)` 命中的下标（`world.castles` 序）。
+    pub castle_index: usize,
+    /// `FindGuild` 命中的会名（精确比较；宿主按名取 `GuildState` 做 `RefMemberName`）。
+    pub guild_name: String,
+    /// 第三参 `bool.Parse` 的结果（true ⇒ 额外 `SS_211`，单服只记日志）。
+    pub bo_flag: bool,
+}
+
 /// `@SabukWallGold` 对 `castle.TotalGold` 的写（宿主落地）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GmSbkGoldRequest {
@@ -1584,6 +1594,11 @@ pub struct GmSession {
     pub pending_sbk_gold: Option<GmSbkGoldRequest>,
     /// `@StartContest`：范围 1000 内玩家的 `FightZoneDieCount=0`（宿主写 `saves`）。
     pub pending_start_contest: Option<GmStartContestRequest>,
+    /// **待落地的授城**（卡 `openmir2-castle-gm-grant`，S1/D1-B1）：`@沙城` 的
+    /// `castle.GetCastle(guild)` 在 oracle 落接口桩被吞；本仓命令体只装请求，宿主执行
+    /// `UserCastle::get_castle` + 落盘 + 双 `RefMemberName`(42) + 全服广播(252) + SS_204，
+    /// `bo_flag` 的 SS_211 只记日志（单服无 planes 对端）。
+    pub pending_change_lord: Option<GmChangeLordRequest>,
 
     // ---- 族 W · 行会（4 条）----
     /// `@创建行会`：`GuildMgr.AddGuild` + SS_205 + 绿字（宿主落地）。
@@ -1659,6 +1674,7 @@ impl Default for GmSession {
             pending_castle_war: None,
             pending_sbk_gold: None,
             pending_start_contest: None,
+            pending_change_lord: None,
             pending_add_guild: None,
             pending_del_guild: None,
             pending_end_guild: None,
@@ -3440,15 +3456,18 @@ fn sbk_gold(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> GmRe
 ///
 /// 第三参**存在**时先 `bool.Parse`（非法 ⇒ FormatException 被吞 ⇒ 零帧，先于空名检查）；
 /// 空名 ⇒ 红 Help；城堡不存在 ⇒ 红；行会不存在 ⇒ 红 `行会 X还没建立!!!`；
-/// 两者都在 ⇒ `castle.GetCastle(guild)`——`castle` 静态类型 `IUserCastle` 只声明
-/// `GetCastle(IGuild)`，其实现是 `throw new NotImplementedException()`
-/// （`UserCastle.cs:644-647`）⇒ **零帧、无状态改**，绿字/SS_211 不可达。
-fn change_sabuk_lord(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+/// 两者都在 ⇒ `castle.GetCastle(guild)`——oracle 这一跳落在接口桩
+/// `UserCastle.GetCastle(IGuild)`（`UserCastle.cs:644-647`，throw）上被 catch 吞 ⇒ 零帧、
+/// 无状态改。**本仓反向（卡 `openmir2-castle-gm-grant`，S1/D1-B1，白名单 T-38 末句）**：
+/// 装一次性 `pending_change_lord`，由宿主执行真实 `GetCastle(GuildInfo)` 链（状态写入 +
+/// 落盘 + 旧/新行会双 `RefMemberName` + 全服广播 + SS_204）；末尾绿字照 oracle
+/// `PlayerActor.SysMsg(castle.sName + " 所属行会已经更改为 " + sGuildName, Green, Hint)`。
+fn change_sabuk_lord(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> GmResult {
     let params = split_params(parameters);
     let s_castle = params.first().copied().unwrap_or("");
     let s_guild = params.get(1).copied().unwrap_or("");
     // `bool boFlag = @params.Length > 2 && bool.Parse(@params[2]);`（先 Parse，后空名检查）。
-    let _bo_flag = if params.len() > 2 {
+    let bo_flag = if params.len() > 2 {
         match parse_dotnet_bool(params[2]) {
             Some(v) => v,
             None => return no_frames(NOTE_BOOL_PARSE),
@@ -3459,18 +3478,26 @@ fn change_sabuk_lord(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     if s_castle.is_empty() || s_guild.is_empty() {
         return red(CHANGE_LORD_HELP.to_string());
     }
-    if world.castle_index(s_castle).is_none() {
+    let Some(castle_index) = world.castle_index(s_castle) else {
         return red(dotnet_format(CASTLE_NOT_FOUND_FMT, &[s_castle.to_string()]));
-    }
+    };
     if !world.guild_exists(s_guild) {
         return red(dotnet_format(
             CHANGE_LORD_GUILD_MISSING_FMT,
             &[s_guild.to_string()],
         ));
     }
-    // 两门都过 ⇒ `GetCastle(IGuild)` 抛 NotImplementedException；`GetCastle(GuildInfo)` 的
-    // 归属改写/广播（SS_204/绿字）不可达。`boFlag` 下的 SS_211 同样不可达。
-    no_frames(NOTE_GET_CASTLE_NOT_IMPL)
+    // `GetCastle(GuildInfo)` 的绿字用 `castle.sName`（配置里的城堡名），不是参数原串。
+    let castle_name = world
+        .world
+        .and_then(|w| w.castles.get(castle_index))
+        .map_or_else(|| s_castle.to_string(), |c| c.name.clone());
+    sess.pending_change_lord = Some(GmChangeLordRequest {
+        castle_index,
+        guild_name: s_guild.to_string(),
+        bo_flag,
+    });
+    green(format!("{castle_name} 所属行会已经更改为 {s_guild}"))
 }
 
 /// `ForcedWallconquestWarCommand.Execute`（`ForcedWallconquestWarCommand.cs:14-56`，
@@ -5398,6 +5425,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
     sess.pending_castle_war = None;
     sess.pending_sbk_gold = None;
     sess.pending_start_contest = None;
+    sess.pending_change_lord = None;
     sess.pending_add_guild = None;
     sess.pending_del_guild = None;
     sess.pending_end_guild = None;
@@ -5649,7 +5677,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
         // ---- 族 C · 城堡/赛事（5）----
         Imp::ContestPoint => contest_point(parameters, world),
         Imp::SbkGold => sbk_gold(parameters, world, sess),
-        Imp::ChangeLord => change_sabuk_lord(parameters, world),
+        Imp::ChangeLord => change_sabuk_lord(parameters, world, sess),
         Imp::ForcedWallWar => forced_wallconquest_war(parameters, world, sess),
         Imp::StartContestCmd => start_contest(world, sess),
 
@@ -13775,10 +13803,10 @@ mod tests {
     }
 
     /// `@沙城`：第三参 `bool.Parse` 非法 ⇒ **零帧**（先于空名/城堡/行会检查）；
-    /// 空名 ⇒ 红 Help；城堡/行会不存在 ⇒ 红；两者都在 ⇒ **零帧无状态改**
-    /// （`UserCastle.GetCastle(IGuild)` 抛 NotImplementedException）。
+    /// 空名 ⇒ 红 Help；城堡/行会不存在 ⇒ 红；两者都在 ⇒ 装一次性授城请求 + 绿字
+    /// （S1 反向，白名单 T-38 末句；oracle 原文落接口桩被吞）。`bo_flag` 随第三参。
     #[test]
-    fn c_change_sabuk_lord_not_impl() {
+    fn c_change_sabuk_lord_stages_grant() {
         let mut guilds = mir2_world_bevy::GuildManager::new();
         assert!(guilds.add_guild("测试会", "boss", &mir2_world_bevy::GuildConfig::default()));
         let mut world = c_world();
@@ -13826,16 +13854,31 @@ mod tests {
             )),
             vec![(GmColor::Red, "行会 无此会还没建立!!!")]
         );
-        // 两者都在 ⇒ GetCastle(IGuild) NotImpl ⇒ 零帧 + note；合法 bool 三形态都仍零帧。
-        for third in [None, Some("True"), Some("false")] {
+        // 两者都在 ⇒ 装一次性授城请求 + 绿字（`castle.sName` 取自世界，不是参数原串）。
+        for (third, bo_flag) in [(None, false), (Some("True"), true), (Some("false"), false)] {
             let line = match third {
                 Some(v) => format!("@沙城 沙巴克 测试会 {v}"),
                 None => "@沙城 沙巴克 测试会".to_string(),
             };
             let r = execute(&mut sess, &GmConfig::default(), &view, &line);
-            assert!(r.msgs.is_empty() && r.frames.is_empty(), "{line} 零帧");
-            let note = r.log_note.expect("NotImpl 登记");
-            assert!(note.contains("NotImplemented"), "{line}: {note}");
+            assert_eq!(
+                texts(&r),
+                vec![(GmColor::Green, "沙巴克 所属行会已经更改为 测试会")],
+                "{line}"
+            );
+            assert!(r.frames.is_empty(), "{line} 无直发帧");
+            assert_eq!(
+                sess.pending_change_lord,
+                Some(GmChangeLordRequest {
+                    castle_index: 0,
+                    guild_name: "测试会".to_string(),
+                    bo_flag,
+                }),
+                "{line}"
+            );
+            // `execute` 入口清空全部一次性 pending：下一条命令（红 Help）不得带走上一笔。
+            let _ = execute(&mut sess, &GmConfig::default(), &view, "@沙城");
+            assert!(sess.pending_change_lord.is_none(), "{line} 入口清空");
         }
     }
 

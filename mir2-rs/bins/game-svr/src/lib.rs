@@ -6008,6 +6008,8 @@ struct SayEnv<'a> {
     guilds: &'a mut mir2_world_bevy::GuildManager,
     guild_cfg: &'a mir2_world_bevy::GuildConfig,
     guild_store: Option<&'a mir2_data::guild::GuildStore>,
+    /// 城堡落盘通道（`@沙城` 的 `SaveConfigFile`；`None` = 本事件路径未接 store ⇒ 只记日志）。
+    castle_store: Option<&'a game_svr::castle::CastleStore>,
     castle_war_states: &'a std::collections::HashMap<i32, mir2_world_bevy::castle::CastleWarState>,
     pending_gm_castle_broadcasts: &'a mut Vec<String>,
     pwd_sessions: &'a mut std::collections::HashMap<String, game_svr::inbound::PwdSession>,
@@ -6216,6 +6218,9 @@ fn handle_say_event(env: SayEnv<'_>, chr_name: &str, socket: i32, tail: Option<&
             env.online,
             env.gates,
             env.pending_gm_castle_broadcasts,
+            env.guilds,
+            env.castle_store,
+            env.enter_cfg.shop.send_ref_msg_range,
         );
         // **族 W**：行会 4 条的宿主落地（GuildMgr 写 + 行会文件/列表落盘 +
         // SS_205/206/207 单服登记 + 750/42/100 帧序）。
@@ -34407,6 +34412,9 @@ fn apply_pending_gm_castle_commands(
     online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     pending_broadcasts: &mut Vec<String>,
+    guilds: &mir2_world_bevy::GuildManager,
+    castle_store: Option<&game_svr::castle::CastleStore>,
+    ref_range: i32,
 ) {
     let Some(sg) = sessions.get_mut(chr_name) else {
         return;
@@ -34414,7 +34422,8 @@ fn apply_pending_gm_castle_commands(
     let war = sg.gm.pending_castle_war.take();
     let sbk = sg.gm.pending_sbk_gold.take();
     let contest = sg.gm.pending_start_contest.take();
-    if war.is_none() && sbk.is_none() && contest.is_none() {
+    let lord = sg.gm.pending_change_lord.take();
+    if war.is_none() && sbk.is_none() && contest.is_none() && lord.is_none() {
         return;
     }
 
@@ -34528,6 +34537,103 @@ fn apply_pending_gm_castle_commands(
                     _ => {}
                 }
             }
+        }
+    }
+
+    // ---- ④ @沙城：`GetCastle(GuildInfo)` 全链（卡 `openmir2-castle-gm-grant`，S1/D1-B1） ----
+    //
+    // oracle `UserCastle.GetCastle`（`UserCastle.cs:539-562`）：`OldGuild = MasterGuild` →
+    // `MasterGuild = Guild; OwnGuild = Guild.GuildName; ChangeDate = now; SaveConfigFile()` →
+    // `OldGuild?.RefMemberName()` → `MasterGuild?.RefMemberName()` → 全服
+    // `[{城} 已被 {会} 占领]`（`SendBroadCastMsgExt`）→ SS_204 → `LogService.Info`。
+    // 命令尾（`ChangeSabukLordCommand.cs:40-44`）：`boFlag` ⇒ SS_211；绿字由命令体发出。
+    // `ChangeDate` 的时分秒照模型现状 `HH:00:00`（白名单 T-152 登记不变）。
+    if let Some(req) = lord {
+        let idx = req.castle_index;
+        if idx >= world.castles.len() {
+            return;
+        }
+        // `OldGuild = MasterGuild`（对象引用；`master_guild == None` ⇒ 无旧会，不刷名）。
+        let old_guild = if world.castles[idx].master_guild.is_some() {
+            world.castles[idx].own_guild.clone()
+        } else {
+            None
+        };
+        let local = chrono::Local::now();
+        let now = mir2_world_bevy::castle::CastleNow::new(
+            mir2_world_bevy::castle::CastleDate::new(
+                chrono::Datelike::year(&local),
+                chrono::Datelike::month(&local),
+                chrono::Datelike::day(&local),
+            ),
+            chrono::Timelike::hour(&local) as i32,
+            world.clock_ms,
+        );
+        // **会名 → `GuildId` 用稳定哈希**（与 S6 的再解析同一映射；运行期下标会在重启后漂）。
+        let guild_id = game_svr::castle::guild_id_of_name(&req.guild_name);
+        world.castles[idx].get_castle(guild_id, &req.guild_name, now);
+        // `SaveConfigFile()`（`CastleConf.cs:96` 的 `SaveConfig`）：复用宿主 `save_all`
+        // （与 PERIODIC 10min 块同一调用形态）；`None` = 脚本桥/测试路径未接 store ⇒ 记日志。
+        if let Some(store) = castle_store {
+            let report = game_svr::castle::save_all(store, &world.castles);
+            if let Some(e) = &report.list_error {
+                glog!("ERR", "城堡列表存档失败：{e}");
+            }
+            for outcome in &report.castles {
+                if let game_svr::castle::CastleFileOutcome::Failed(e) = &outcome.sabuk {
+                    glog!("ERR", "城堡 {} 写 SabukW 失败：{e}", outcome.index);
+                }
+            }
+        } else {
+            glog!("WRN", "@沙城：本路径无 CastleStore ⇒ 未落盘（登记）");
+        }
+        // 旧会 / 新会各一次 `RefMemberName()`：逐 rank/成员，仅在线成员 `RefShowName()`
+        // ⇒ `SM_USERNAME(42)`（收件人 = `SendRefMsg` 方格扫描，含自己）。旧会 == 新会时
+        // oracle 也调两次 ⇒ 照发两遍。
+        for guild_name in old_guild.iter().chain(std::iter::once(&req.guild_name)) {
+            let Some(guild) = guilds.find_guild(guild_name) else {
+                continue;
+            };
+            let members = guild.ref_member_name(|n| {
+                online
+                    .iter()
+                    .any(|e| game_svr::shop::eq_label(&e.chr_name, n))
+            });
+            for member in members {
+                let Some(e) = online
+                    .iter()
+                    .find(|e| game_svr::shop::eq_label(&e.chr_name, &member))
+                else {
+                    continue;
+                };
+                let Some(display) = displays.get(e.actor_id) else {
+                    glog!(
+                        "WRN",
+                        "@沙城 RefMemberName：{member} 无展示表条目 ⇒ 42 不产帧"
+                    );
+                    continue;
+                };
+                let body = smframe::sm_username(e.actor_id, display.name_color, &display.show_name);
+                for recipient in ref_msg_cache::targets(world, e.actor_id, ref_range) {
+                    let Some(t) = online.find_linear_actor(recipient) else {
+                        continue;
+                    };
+                    if let Some(tx) = route_to_gate(gates, t.gate_idx, t.socket, "@沙城 42") {
+                        let _ = tx.send(SimToGate::SendFrame {
+                            socket: t.socket,
+                            body: body.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        // 全服 `SendBroadCastMsgExt`：正文压队，tick head 之后按 252 红字扇出（同 `@开始攻城`）。
+        let msg = format!("[{} 已被 {} 占领]", world.castles[idx].name, req.guild_name);
+        glog!("INF", "SS_204（单服无接收端）: {msg}");
+        pending_broadcasts.push(msg);
+        // `boFlag` ⇒ `SendServerGroupMsg(SS_211, ServerIndex, sGuildName)`：跨服 planes。
+        if req.bo_flag {
+            glog!("INF", "SS_211（单服无接收端）: {}", req.guild_name);
         }
     }
 
@@ -34880,6 +34986,7 @@ fn drain_script_gm_pendings(
     guilds: &mut mir2_world_bevy::GuildManager,
     guild_cfg: &mir2_world_bevy::GuildConfig,
     guild_store: Option<&mir2_data::guild::GuildStore>,
+    castle_store: Option<&game_svr::castle::CastleStore>,
     colors: &MsgColors,
     enter_cfg: &EnterConfig,
     chr_name: &str,
@@ -35012,6 +35119,9 @@ fn drain_script_gm_pendings(
         online,
         gates,
         castle_broadcasts,
+        guilds,
+        castle_store,
+        enter_cfg.shop.send_ref_msg_range,
     );
     // ⑩ 族 W 行会。
     apply_pending_gm_guild_commands(
@@ -35054,6 +35164,7 @@ fn command_event_tail_gm_drain(
     guilds: &mut mir2_world_bevy::GuildManager,
     guild_cfg: &mir2_world_bevy::GuildConfig,
     guild_store: Option<&mir2_data::guild::GuildStore>,
+    castle_store: Option<&game_svr::castle::CastleStore>,
     colors: &MsgColors,
     enter_cfg: &EnterConfig,
     chr_name: &str,
@@ -35076,6 +35187,7 @@ fn command_event_tail_gm_drain(
         guilds,
         guild_cfg,
         guild_store,
+        castle_store,
         colors,
         enter_cfg,
         chr_name,
@@ -35121,6 +35233,7 @@ fn execute_admin_gm_command(
     guilds: &mut mir2_world_bevy::GuildManager,
     guild_cfg: &mir2_world_bevy::GuildConfig,
     guild_store: Option<&mir2_data::guild::GuildStore>,
+    castle_store: Option<&game_svr::castle::CastleStore>,
     colors: &MsgColors,
     enter_cfg: &EnterConfig,
     chr: &str,
@@ -35195,6 +35308,7 @@ fn execute_admin_gm_command(
         guilds,
         guild_cfg,
         guild_store,
+        castle_store,
         colors,
         enter_cfg,
         chr,
@@ -43513,6 +43627,7 @@ impl HostLoop {
                 let mut guilds = &mut svc.guilds;
                 let guild_cfg = &mut svc.guild_cfg;
                 let guild_store = &mut svc.guild_store;
+                let castle_store = &mut svc.castle_store;
                 let castle_war_states = &mut svc.castle_war_states;
                 let mut pending_gm_castle_broadcasts = &mut svc.pending_gm_castle_broadcasts;
                 let npc_host = &mut svc.npc_host;
@@ -43613,6 +43728,7 @@ impl HostLoop {
                                         guilds: &mut *guilds,
                                         guild_cfg: &*guild_cfg,
                                         guild_store: guild_store.as_ref(),
+                                        castle_store: castle_store.as_ref(),
                                         castle_war_states: &*castle_war_states,
                                         pending_gm_castle_broadcasts:
                                             &mut *pending_gm_castle_broadcasts,
@@ -44331,6 +44447,7 @@ impl HostLoop {
                                 &mut guilds,
                                 &guild_cfg,
                                 guild_store.as_ref(),
+                                castle_store.as_ref(),
                                 &colors,
                                 &enter_cfg,
                                 &chr_name,
@@ -44606,6 +44723,7 @@ impl HostLoop {
                                 &mut guilds,
                                 &guild_cfg,
                                 guild_store.as_ref(),
+                                castle_store.as_ref(),
                                 &colors,
                                 &enter_cfg,
                                 &chr,
@@ -44660,6 +44778,7 @@ impl HostLoop {
                 let guilds = &mut svc.guilds;
                 let guild_cfg = &svc.guild_cfg;
                 let guild_store = &mut svc.guild_store;
+                let castle_store = &mut svc.castle_store;
                 let castle_war_states = &svc.castle_war_states;
                 let pending_gm_castle_broadcasts = &mut svc.pending_gm_castle_broadcasts;
                 let pwd_sessions = &mut svc.pwd_sessions;
@@ -44759,6 +44878,7 @@ impl HostLoop {
                                             guilds: &mut *guilds,
                                             guild_cfg: &*guild_cfg,
                                             guild_store: guild_store.as_ref(),
+                                            castle_store: castle_store.as_ref(),
                                             castle_war_states: &*castle_war_states,
                                             pending_gm_castle_broadcasts:
                                                 &mut *pending_gm_castle_broadcasts,
@@ -73648,6 +73768,7 @@ break
         });
 
         // 相位①：RefShowName 立即发（优先级 165）。
+        let guilds = mir2_world_bevy::GuildManager::new();
         apply_pending_gm_castle_commands(
             &mut sessions,
             "hero",
@@ -73658,6 +73779,9 @@ break
             &online,
             &gates,
             &mut broadcasts,
+            &guilds,
+            None,
+            30,
         );
         // **review I1 牙**：`MainDoorControl(true)` 的 `door_close()` 返回 12 条
         // `SetMapXyFlag(1)`（`door_map_xy_flag_ops(1)` 把九格置 walk=false）——宿主必须按
@@ -73736,6 +73860,7 @@ break
             castle_index: 0,
             start: false,
         });
+        let guilds = mir2_world_bevy::GuildManager::new();
         apply_pending_gm_castle_commands(
             &mut sessions,
             "hero",
@@ -73746,6 +73871,9 @@ break
             &online,
             &gates,
             &mut broadcasts,
+            &guilds,
+            None,
+            30,
         );
         assert!(c_drain(&mut rx).is_empty(), "停战支命令阶段零帧");
         assert!(!world.castles[0].under_war);
@@ -73792,6 +73920,7 @@ break
                 op,
                 gold,
             });
+            let guilds = mir2_world_bevy::GuildManager::new();
             apply_pending_gm_castle_commands(
                 &mut sessions,
                 "hero",
@@ -73802,6 +73931,9 @@ break
                 &online,
                 &gates,
                 &mut broadcasts,
+                &guilds,
+                None,
+                30,
             );
         };
         apply(&mut world, '=', 500);
@@ -73815,6 +73947,156 @@ break
         apply(&mut world, '=', 0);
         apply(&mut world, '-', 0);
         assert_eq!(world.castles[0].total_gold, 0, "TotalGold<0 ⇒ 钳 0");
+    }
+
+    /// `@沙城` 宿主（卡 `openmir2-castle-gm-grant`，S1/D1-B1）：`GetCastle(GuildInfo)` 全链。
+    ///
+    /// 判据：① `master_guild` 用 **FNV 稳定映射**（与 S6 重启再解析同一 `guild_id_of_name`；
+    /// 运行期下标会在重启后漂）+ `own_guild`/`change_date` 写入；② `save_all` 落盘——
+    /// `Castle/Castle/SabukW.txt` 的 `OwnGuild` 读回为新会名；③ 旧/新会在线成员各一次
+    /// `RefMemberName` ⇒ 两成员互为收件人的 `SM_USERNAME(42)` 共 4 条；④ 全服
+    /// `[城 已被 会 占领]` 压队（tick head 后按 252 扇出）。
+    ///
+    /// 牙：删掉 apply 的 `lord` 落地支 ⇒ ①–④ 全红；`guild_id_of_name` 换成运行期下标 ⇒
+    /// ① 的 `master_guild` 断言红（与 S6 牙同口径：重启后 id 会漂）。
+    #[test]
+    fn gm_c_change_lord_grants_castle() {
+        fn hex_bytes(hex: &str) -> Vec<u8> {
+            let digits: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+            digits
+                .chunks(2)
+                .map(|c| {
+                    let hi = (c[0] as char).to_digit(16).expect("hex 高位") as u8;
+                    let lo = (c[1] as char).to_digit(16).expect("hex 低位") as u8;
+                    (hi << 4) | lo
+                })
+                .collect()
+        }
+        let root = std::env::temp_dir().join(format!("s1-change-lord-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let loader = mir2_envir::MapLoader::new(&root, "Map", "Envir");
+        let store_cfg = mir2_data::guild_castle::GuildCastleConfig {
+            castle_dir: "Castle".to_string(),
+            castle_file: "Castle/List.txt".to_string(),
+            ..mir2_data::guild_castle::GuildCastleConfig::default()
+        };
+        let store = game_svr::castle::CastleStore::from_loader(&loader, &store_cfg, 0);
+        // oracle `StringList.SaveToFile` 只写**已存在**的文件（`CastleConf` 家族怪行为）⇒
+        // 与部署件同形预置 `Castle/List.txt`，否则整条 `Save` 在列表步就中断。
+        std::fs::create_dir_all(root.join("Castle")).expect("建夹具目录");
+        std::fs::write(root.join("Castle/List.txt"), b"").expect("预置 List.txt");
+        let sabuk = mir2_envir::castle::parse_sabuk_w_bytes(&hex_bytes(include_str!(
+            "../../../crates/envir/tests/fixtures/SabukW-Castle.hex"
+        )));
+        let mut castle = mir2_world_bevy::UserCastle::new(
+            sabuk.castle_name.clone(),
+            mir2_world_bevy::CastleSiegeConfig::default(),
+        );
+        castle.specs = Some(game_svr::castle::specs_from_sabuk(&sabuk));
+        castle.config_dir = "0".to_string();
+        castle.ctor_config_dir = "Castle".to_string();
+        castle.own_guild = Some("旧会".to_string());
+        castle.master_guild = Some(game_svr::castle::guild_id_of_name("旧会"));
+        let castle_name = castle.name.clone();
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        world.castles.push(castle);
+
+        let mut hero = mir2_world_bevy::EntitySpawn::new(0, "hero".to_string(), 5, 5);
+        hero.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let hero_id = world.add_entity(hero);
+        assert!(world.enter_world(hero_id), "hero 落格");
+        let mut oldmate = mir2_world_bevy::EntitySpawn::new(0, "oldmate".to_string(), 6, 5);
+        oldmate.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let oldmate_id = world.add_entity(oldmate);
+        assert!(world.enter_world(oldmate_id), "oldmate 落格");
+
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        let gcfg = mir2_world_bevy::GuildConfig::default();
+        assert!(guilds.add_guild("旧会", "oldmate", &gcfg));
+        assert!(guilds.add_guild("新会", "hero", &gcfg));
+
+        let mut sessions = std::collections::HashMap::new();
+        sessions.insert("hero".to_string(), test_session_ground(hero_id));
+        sessions.insert("oldmate".to_string(), test_session_ground(oldmate_id));
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("h", "hero", 1, 0, 901, hero_id));
+        online_set(&mut online, entry("o", "oldmate", 2, 0, 902, oldmate_id));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates = std::collections::HashMap::new();
+        gates.insert(0, tx);
+        let mut saves: std::collections::HashMap<String, SavedHuman> =
+            std::collections::HashMap::new();
+        let war_states = std::collections::HashMap::new();
+        let mut displays = downlink::DisplayTable::new();
+        for (id, name) in [(hero_id, "hero"), (oldmate_id, "oldmate")] {
+            displays.set(
+                id,
+                downlink::ActorDisplay {
+                    dir: 0,
+                    light: 3,
+                    feature: 0,
+                    feature_ex: 0,
+                    status: 0,
+                    name_color: 255,
+                    show_name: name.as_bytes().to_vec(),
+                    mount_id: 0,
+                },
+            );
+        }
+        let mut broadcasts: Vec<String> = Vec::new();
+        sessions.get_mut("hero").unwrap().gm.pending_change_lord =
+            Some(gmcmd::GmChangeLordRequest {
+                castle_index: 0,
+                guild_name: "新会".to_string(),
+                bo_flag: true,
+            });
+        apply_pending_gm_castle_commands(
+            &mut sessions,
+            "hero",
+            &mut world,
+            &mut displays,
+            &mut saves,
+            &war_states,
+            &online,
+            &gates,
+            &mut broadcasts,
+            &guilds,
+            Some(&store),
+            30,
+        );
+
+        // ① 状态写入：`master_guild` = FNV 稳定映射（不是运行期下标）。
+        let c = &world.castles[0];
+        assert_eq!(c.own_guild.as_deref(), Some("新会"));
+        assert_eq!(
+            c.master_guild,
+            Some(game_svr::castle::guild_id_of_name("新会"))
+        );
+        assert!(c.change_date.is_some(), "ChangeDate 写入");
+
+        // ② 落盘读回：`Castle/Castle/SabukW.txt` 的 OwnGuild = 新会（`SaveConfigFile`）。
+        let saved = std::fs::read(root.join("Castle/Castle/SabukW.txt")).expect("SabukW 已写");
+        assert_eq!(
+            mir2_envir::castle::parse_sabuk_w_bytes(&saved).own_guild,
+            "新会"
+        );
+
+        // ③ 旧会/新会各一次 `RefMemberName`（42）：两成员互为收件人 ⇒ 4 条。
+        let frames = c_drain(&mut rx);
+        assert_eq!(frames.len(), 4, "旧会 2 + 新会 2 条 SM_USERNAME");
+        for f in &frames {
+            assert_eq!(c_ident(f), mir2_protocol::messages::SM_USERNAME);
+        }
+
+        // ④ 全服广播压队（tick head 后扇出）。
+        assert_eq!(broadcasts, vec![format!("[{castle_name} 已被 新会 占领]")]);
+        assert!(sessions
+            .get("hero")
+            .unwrap()
+            .gm
+            .pending_change_lord
+            .is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `@StartContest` 宿主：范围 1000（闭区间）内 `!Death && !Ghost` 玩家在
@@ -73888,6 +74170,7 @@ break
                 x: 5,
                 y: 5,
             });
+        let guilds = mir2_world_bevy::GuildManager::new();
         apply_pending_gm_castle_commands(
             &mut sessions,
             "hero",
@@ -73898,6 +74181,9 @@ break
             &online,
             &gates,
             &mut broadcasts,
+            &guilds,
+            None,
+            30,
         );
         let count = |name: &str| saves[name].record.data.fight_zone_die_count;
         assert_eq!(count("hero"), 0, "同图近距 + !ob ⇒ 清 0");
@@ -132827,6 +133113,7 @@ fn ",
                 &mut self.guilds,
                 &self.guild_cfg,
                 None,
+                None,
                 &self.colors,
                 &self.enter_cfg,
                 "hero",
@@ -138437,6 +138724,7 @@ mod admin_channel_tests {
                 &HashMap::new(),
                 &mut self.guilds,
                 &self.guild_cfg,
+                None,
                 None,
                 &self.colors,
                 &self.enter_cfg,
