@@ -41166,6 +41166,7 @@ fn sim_loop(
                         &mut world.castles[default_index],
                         &cfg,
                         Some(reg),
+                        Some(&guilds),
                         &castle_dir,
                         now_date,
                         &wall_clock,
