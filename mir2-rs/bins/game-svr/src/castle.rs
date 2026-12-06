@@ -915,22 +915,65 @@ fn owner_server_index(registry: Option<&MapRegistry>, map_name: &str) -> i32 {
     })
 }
 
+/// **卡 `openmir2-castle-owner-reload`**：会名 → 稳定 `GuildId`（FNV-1a 64）。
+///
+/// oracle 的 `MasterGuild` 是对象引用（同一个 `GuildMgr` 解析 ⇒ 同名即同对象）；本仓没有
+/// 会 id 体系，S6 引入这张稳定映射：**同名跨重启 / 跨装载顺序必须同 id**（运行期下标会让
+/// 重启后的 id 漂移，见本文件用例的牙）。`is_master_guild_name` 仍按名字比较（`own_guild`），
+/// 本函数只负责 `master_guild.is_some()` 与将来按 id 的消费点。
+#[must_use]
+pub fn guild_id_of_name(name: &str) -> mir2_world_bevy::castle::GuildId {
+    // FNV-1a 64：常量与迭代序固定 ⇒ 同名恒同 id。
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for byte in name.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    mir2_world_bevy::castle::GuildId(hash)
+}
+
 /// `CastleConf.LoadConfig`（`CastleConf.cs:15-94`）的宿主侧：把读侧 `SabukWConfig` 的
 /// **落盘状态**灌进 P1 新增字段（`UserCastle.cs:17-23` 的 `TotalGold/TodayIncome/WarDate/IncomeToday`
 /// 此前被丢弃，设计 §3.4 的实质缺口）。
 ///
 /// 调用序 = oracle：`LoadConfig` →（归属门）→ `ConfigDir="0"` → `EnvirList.Add("0151".."0156")`。
+/// `guilds` 是**宿主顺序修正**（S6）：oracle 在行会表装载前解析城主恒 null，本仓在装载后
+/// 按 `OwnGuild` 再解析（未找到会 ⇒ null，等价 `FindGuild` 语义；见函数尾注释）。
 /// `now_date` / `wall_clock` 是宿主注入的墙钟（`chrono::Local::now()`）：日期键缺键时 oracle 取
 /// `DateTime.Now`（`CastleConf.cs:19-21`）。
+/// `hydrate_castle` 的宿主注入入参（收进结构体守住 `clippy::too_many_arguments`，同
+/// `ShopPriceInputs` 先例）；`castle` / `cfg` 仍按位置传：主对象与落盘状态源。
+#[derive(Clone, Copy, Debug)]
+pub struct HydrateCastleInputs<'a> {
+    /// `MapMgr` 注册表（`owner_server_index` 与六张攻城图的 id 解析）。
+    pub registry: Option<&'a MapRegistry>,
+    /// 宿主行会表（S6）：`None` = 未装载，城主保持无主。
+    pub guilds: Option<&'a mir2_world_bevy::GuildManager>,
+    /// `CastleDir`（ctor 绑定目录，`UserCastle.cs:50-55`）。
+    pub castle_dir: &'a str,
+    /// 日期键缺键时的兜底（`CastleConf.cs:19-21` 的 `DateTime.Now`）。
+    pub now_date: CastleDate,
+    /// 同一墙钟的文本形（`*_text` 字段）。
+    pub wall_clock: &'a str,
+    /// `MapMgr.GetMapOfServerIndex` 的宿主取值。
+    pub server_index: i32,
+}
+
 pub fn hydrate_castle(
     castle: &mut UserCastle,
     cfg: &SabukWConfig,
-    registry: Option<&MapRegistry>,
-    castle_dir: &str,
-    now_date: CastleDate,
-    wall_clock: &str,
-    server_index: i32,
+    inputs: HydrateCastleInputs<'_>,
 ) {
+    let HydrateCastleInputs {
+        registry,
+        guilds,
+        castle_dir,
+        now_date,
+        wall_clock,
+        server_index,
+    } = inputs;
     // [Setup]（`CastleConf.cs:17-23`）
     castle.name = cfg.castle_name.clone();
     castle.own_guild = Some(cfg.own_guild.clone());
@@ -977,6 +1020,21 @@ pub fn hydrate_castle(
             }
         }
     }
+    // **卡 `openmir2-castle-owner-reload`（S6 / D2-B）**：重启后再解析城主。
+    // oracle 的 `MasterGuild = GuildMgr.FindGuild(OwnGuild)`（`UserCastle.cs:231`）在
+    // `CastleMgr.Initialize`（`GameApp.cs:213`）里执行，早于 `GuildMgr.LoadGuildInfo`
+    // （`:245`）⇒ 即使 `OwnGuild` 非空也解析成 null（白名单 T-131 的相位事实）。本仓宿主
+    // 的装载顺序本来就是**行会先、城堡后**（`guild_runtime::startup` 在前）⇒ 这里按名字补
+    // 解析（**反向偏差**，T-131 末句）：仅当行会存在（= `FindGuild != null`）时挂，id 用
+    // 稳定哈希（[`guild_id_of_name`]），重启/装载顺序变化都不漂。
+    castle.master_guild = match guilds {
+        Some(guilds)
+            if !cfg.own_guild.is_empty() && guilds.find_guild(&cfg.own_guild).is_some() =>
+        {
+            Some(guild_id_of_name(&cfg.own_guild))
+        }
+        _ => None,
+    };
 }
 
 /// `CastleManager.LoadCastleList`（`CastleManager.cs:154-176`）：读 `List.txt`，逐行
@@ -1778,11 +1836,14 @@ mod persist_tests {
         hydrate_castle(
             castle,
             cfg,
-            None,
-            "Castle",
-            CastleDate::new(2026, 10, 21),
-            "2026-10-21 12:00:00",
-            0,
+            HydrateCastleInputs {
+                registry: None,
+                guilds: None,
+                castle_dir: "Castle",
+                now_date: CastleDate::new(2026, 10, 21),
+                wall_clock: "2026-10-21 12:00:00",
+                server_index: 0,
+            },
         );
     }
 
@@ -2512,5 +2573,110 @@ mod persist_tests {
             sha256_hex(&zero),
             "6021523b8bc4ada412588109c4417a9876dc30f62a6b086b18ec9cc230eb78ed"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // S6（卡 `openmir2-castle-owner-reload`）：重启后再解析城主（T-131 反向）
+    // ------------------------------------------------------------------
+
+    /// 夹具：部署零值形状 + 指定 `OwnGuild`（直接改结构体字段，绕开 GBK 编码）。
+    fn sabuk_with_own_guild(own: &str) -> SabukWConfig {
+        let mut cfg = parse_sabuk_w_bytes(&deployed_zero_sabuk());
+        cfg.own_guild = own.to_string();
+        cfg
+    }
+
+    fn guilds_with(names: &[&str]) -> mir2_world_bevy::GuildManager {
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = mir2_world_bevy::GuildConfig::default();
+        for name in names {
+            assert!(guilds.add_guild(name, "boss", &cfg), "夹具建会 {name}");
+        }
+        guilds
+    }
+
+    fn hydrate_with_guilds(
+        castle: &mut UserCastle,
+        cfg: &SabukWConfig,
+        guilds: Option<&mir2_world_bevy::GuildManager>,
+    ) {
+        hydrate_castle(
+            castle,
+            cfg,
+            HydrateCastleInputs {
+                registry: None,
+                guilds,
+                castle_dir: "Castle",
+                now_date: CastleDate::new(2026, 12, 6),
+                wall_clock: "2026-12-06 12:00:00",
+                server_index: 0,
+            },
+        );
+    }
+
+    /// **S6 主判据**：`OwnGuild` 非空且行会存在 ⇒ 重启（hydrate）后城主在位：
+    /// `is_master_guild_name` 为真（管理菜单/名字口径）；A10 折扣门
+    /// `member_price_applies` 随之为真；`own_guild` 原样保留（`$OWNERGUILD` 变量源）。
+    ///
+    /// 牙：删掉 `hydrate_castle` 末尾的再解析块 ⇒ 三条断言全红（`master_guild=None`）。
+    #[test]
+    fn hydrate_restores_master_guild_from_own_guild() {
+        let cfg = sabuk_with_own_guild("GuildA");
+        let guilds = guilds_with(&["GuildA"]);
+        let mut castle = ready_castle(&cfg);
+        hydrate_with_guilds(&mut castle, &cfg, Some(&guilds));
+        assert_eq!(
+            castle.own_guild.as_deref(),
+            Some("GuildA"),
+            "$OWNERGUILD 源不变"
+        );
+        assert_eq!(
+            castle.master_guild,
+            Some(guild_id_of_name("GuildA")),
+            "重启后 master_guild 由 OwnGuild 再解析（S6 反向偏差）"
+        );
+        assert!(
+            castle.is_master_guild_name(Some("GuildA")),
+            "名字口径的城主判定为真（管理菜单 Click 门/折扣门同用）"
+        );
+        let binding = mir2_world_bevy::castle_tax::MerchantCastleBinding::new(true, Some(0));
+        assert!(
+            binding.member_price_applies(std::slice::from_ref(&castle), Some("GuildA")),
+            "A10 折扣门随城主生效"
+        );
+    }
+
+    /// 反向臂：`OwnGuild` 为空 / 行会不存在 ⇒ `None`（= `FindGuild == null` 语义；
+    /// 不给幽灵城主）。oracle 的空串 ⇒ null 与本卡一致，只有非空且存在的会才挂。
+    #[test]
+    fn hydrate_master_guild_none_when_empty_or_missing() {
+        let guilds = guilds_with(&["GuildA"]);
+        let cfg_empty = sabuk_with_own_guild("");
+        let mut c1 = ready_castle(&cfg_empty);
+        hydrate_with_guilds(&mut c1, &cfg_empty, Some(&guilds));
+        assert_eq!(c1.master_guild, None, "OwnGuild 空 ⇒ 无主");
+
+        let cfg_missing = sabuk_with_own_guild("GuildB");
+        let mut c2 = ready_castle(&cfg_missing);
+        hydrate_with_guilds(&mut c2, &cfg_missing, Some(&guilds));
+        assert_eq!(
+            c2.master_guild, None,
+            "行会不存在 ⇒ 无主（FindGuild(null) 语义）"
+        );
+    }
+
+    /// **牙（共同前提）**：id 由**名字稳定哈希**给出，与装载顺序无关。
+    /// 把 FNV 换成运行期下标 ⇒ 两个顺序下 `GuildA` 的下标不同 ⇒ 两条断言红。
+    #[test]
+    fn guild_id_is_name_stable_across_manager_order() {
+        let cfg = sabuk_with_own_guild("GuildA");
+        let g1 = guilds_with(&["GuildA", "GuildB"]);
+        let g2 = guilds_with(&["GuildB", "GuildA"]);
+        let mut c1 = ready_castle(&cfg);
+        hydrate_with_guilds(&mut c1, &cfg, Some(&g1));
+        let mut c2 = ready_castle(&cfg);
+        hydrate_with_guilds(&mut c2, &cfg, Some(&g2));
+        assert_eq!(c1.master_guild, c2.master_guild, "装载顺序不得改 id");
+        assert_eq!(c1.master_guild, Some(guild_id_of_name("GuildA")));
     }
 }

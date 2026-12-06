@@ -41232,11 +41232,14 @@ fn sim_loop(
                     game_svr::castle::hydrate_castle(
                         &mut world.castles[default_index],
                         &cfg,
-                        Some(reg),
-                        &castle_dir,
-                        now_date,
-                        &wall_clock,
-                        i32::from(enter_cfg.server_index),
+                        game_svr::castle::HydrateCastleInputs {
+                            registry: Some(reg),
+                            guilds: Some(&guilds),
+                            castle_dir: &castle_dir,
+                            now_date,
+                            wall_clock: &wall_clock,
+                            server_index: i32::from(enter_cfg.server_index),
+                        },
                     );
                     match store.load_base(&castle_dir) {
                         Ok(base) => store.push_base(base),
