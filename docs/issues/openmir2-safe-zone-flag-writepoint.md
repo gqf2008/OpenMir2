@@ -360,6 +360,14 @@ K2 草案的「逐个换图入口各一颗」并入 K16；K1 由 K12 细化。K3
 `sim_loop` 与 `sync_map_flags_into_world` 继续共用它（并线前 master 在每处各写一份）。
 K13 宿主用例扩成六旗标断言（含 `MINE`；`MINE2` 断言为假）。
 
+**再并 PK（2026-12-06，master `f034f4ae2`；未编译）**：`map.rs` 与 `world.rs` 两处冲突是**同义重叠**——
+PK 也给 `MapGrid` 加了 `safe_area` 字段与 `set_safe_area`/`is_safe_area`，与 C0 的字段/访问器语义相同
+（无参 `InSafeZone()` 恒等于地图旗标）。按总监裁定保留一份：用 C0 的 `safe_area()`，删掉 PK 的同名重复
+`set_safe_area`/`is_safe_area`（自动合并曾把两对访问器并成重复定义，已删一份、字段初始化去重），
+PK 的唯一消费点 `get_guild_relation_impl` 的安全区门改读 `safe_area()`。
+`World::set_map_safe_area` 取其并集（PK 写地图值 + C0 的活实体重同步），文档同时记两个消费方
+（主击/火墙；`GetGuildRelation`）。
+
 **新增用例名**（牙口径逐条写在 §12.6 表里）：
 `safe_zone_flag_set_on_insert_by_map_flag`、`safe_zone_flag_set_on_add_entity`、
 `safe_zone_flag_set_on_insert_foreign`、`safe_zone_flag_set_on_merchant_insert`、
@@ -388,6 +396,7 @@ K13 宿主用例扩成六旗标断言（含 `MINE`；`MINE2` 断言为假）。
 | `tools/whitelist/t_reservation_gate.py check` | 0 | 预约表 305 行 / whitelist 305 号 `c0-t-reservation2.txt` |
 | `docs_anchor_gate.py --prose --base walgit/master` | 0 | 本卡 §12 首版：检查 1 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0（`c0-docs-anchor.txt`）；§12.8 追加后重跑 |
 | 并线树复跑（master `886d8875c`） | 0 / 0 / 0 | t_reservation 309 / 309（`c0-merge-tres.txt`）；白名单锚 704 ALL PASS（`c0-merge-wla.txt`）；散文锚 检查 76 / 五档全 0（`c0-merge-anchor.txt`） |
+| 再并 PK 树复跑（master `f034f4ae2`） | 0 / 0 / 0 | t_reservation 310 / 310（`c0-pkmerge-tres.txt`）；白名单锚 705 ALL PASS（`c0-pkmerge-wla.txt`）；散文锚 检查 10 / 五档全 0（`c0-pkmerge-anchor.txt`） |
 | `cargo clippy` / `cargo test --workspace` / `cargo run -p msgcodegen -- --check` | 〈窗口〉 | **未编译**（总监指令：窗口排在本批总监门之后） |
 
 **红过留痕**：fmt 首跑红是本批自己造成的（只影响格式，没有改判据）；处置 = `cargo fmt --all`。

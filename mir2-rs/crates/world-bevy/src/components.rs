@@ -197,6 +197,10 @@ pub struct PvpState {
     pub pk_point: i32,
     pub pvp_flag: bool,
     pub pvp_name_color_tick: i64,
+    /// `DecPkPointTick`（`PlayObject.cs:235/1010`，构造时 = 当前时刻）：`DecPkPoint` 的
+    /// 「上次检查」时刻（`PlayObject.Message.cs:249-255`，**严格 `>`** 门、到点重设为 now）。
+    /// `0` = 尚未初始化（首调记 now 并跳过，等价于「构造即起算」）；不落存档。
+    pub dec_pk_point_tick: i64,
     pub die_in_fight3_zone: bool,
 }
 

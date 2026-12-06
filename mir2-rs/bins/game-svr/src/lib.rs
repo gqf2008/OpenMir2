@@ -3885,6 +3885,28 @@ async fn run_inner(args: &[String]) -> Result<()> {
         strings::NameTemplateFormat::ENV_KEY,
         name_template_shown
     );
+    // **卡 `openmir2-pk-settlement`**：PK 结算双臂开关 `MIR2_PK_SETTLEMENT`——进程启动读**一次**。
+    // 恰等 `oracle`（大小写敏感、不 trim）才复刻 oracle 字面行为（罚则落被杀者、杀宝宝罚主人），
+    // 仅供对拍/对照；未设 / 空串 / 其它值 = 默认臂（总监 2026-12-05 裁定：罚击杀者）。
+    let pk_settlement_raw = std::env::var(PK_SETTLEMENT_ENV_KEY);
+    let pk_settlement_oracle_mode =
+        pk_settlement_oracle_from_env_value(pk_settlement_raw.as_deref().ok());
+    let pk_settlement_shown = match pk_settlement_raw.as_deref() {
+        Ok(v) => v.to_string(),
+        Err(std::env::VarError::NotPresent) => "<未设>".to_string(),
+        Err(std::env::VarError::NotUnicode(_)) => "<非 Unicode>".to_string(),
+    };
+    glog!(
+        "INF",
+        "PK 结算臂：{}（{}={}）；oracle 臂仅供对拍，生产用默认臂",
+        if pk_settlement_oracle_mode {
+            "oracle（字面复刻）"
+        } else {
+            "intent（默认：罚击杀者）"
+        },
+        PK_SETTLEMENT_ENV_KEY,
+        pk_settlement_shown
+    );
     // 卡 `openmir2-oracle-defect-chat-abil`：复用上面 `mir2_shared::oracle_defects::install_from_env()`
     // 已安装的**同一份**模式（进程只读一次环境）；A03 喊话帧与 A04 加点按它选臂。
     glog!(
@@ -4600,6 +4622,13 @@ async fn run_inner(args: &[String]) -> Result<()> {
         elec_blizzard_range: i32::from(cfg.elec_blizzard_range),
         mag_turn_undead_level: cfg.mag_turn_undead_level,
         pk_flag_time: cfg.pk_flag_time,
+        dec_pk_point_time: cfg.dec_pk_point_time,
+        dec_pk_point_count: cfg.dec_pk_point_count,
+        kill_human_add_pk_point: cfg.kill_human_add_pk_point,
+        kill_human_dec_luck_point: cfg.kill_human_dec_luck_point,
+        pk_settlement_oracle: pk_settlement_oracle_mode,
+        pk_level1_name_color: cfg.pk_level1_name_color,
+        pk_level2_name_color: cfg.pk_level2_name_color,
         upgrade_weapon_max_point: cfg.upgrade_weapon_max_point,
         dec_lamp_dura: cfg.dec_lamp_dura,
         console_show_user_count_time: game_svr::castle::load_console_show_user_count_time(&conf),
@@ -26999,6 +27028,209 @@ fn drain_combat_downlink(
             });
         }
     }
+    // ④ PK 结算（卡 `openmir2-pk-settlement`）：`rec.exp_awards` 之后应用（oracle
+    // `KillTargetTrigger` 里 `GainExp` 在罚则块之前；武运/帧的对象与收件人由世界记录给定）。
+    apply_pk_settlements(rec, world, online, sessions, gates);
+}
+
+/// **卡 `openmir2-pk-settlement`**：`TickRecord.pk_settlements` 的宿主应用
+/// （oracle `KillTargetTrigger` 罚则块，`PlayObject.cs:1728-1738` 与尾段 `:1808`）。
+///
+/// 帧集合（世界侧已按臂定好对象/收件人）：
+/// 656（`IncPkPoint` 跨档 ⇒ `RefNameColor`，`SendRefMsg` 观察者广播含自己）→ 两条 11004
+/// 红字（谋杀/被杀害）或绿字（正当规则保护）→ 武器诅咒的 752/52 与 `TheWeaponIsCursed` 红字。
+/// 武运无帧，直接落会话（`dec_luck` 先于 `tail_luck`，oracle `:1733` / `:1808` 的语句序）。
+///
+/// 所有帧进**同一个** [`SpellFrameBuf`]：每个收件人按 `(byte)RM_*` 的四叉堆出队
+/// （`RM_SUBABILITY`=62 < `RM_ABILITY`=67 < `RM_CHANGENAMECOLOR`=154 < `RM_SYSMESSAGE`=252），
+/// 与 oracle `MsgQueue` 同键——直发会按本函数书写序上线，不是泵序。
+///
+/// 武器 `Desc[3..5]` 迁移不改变任何属性输入（`RecalcAbilitys` 不读 `Desc`）⇒ 52/752 用会话
+/// 现值即可；`RecalcAbilitys` 尾的 657 与祝福油路径（`IT-12`）同口径未建模（登记）。
+fn apply_pk_settlements(
+    rec: &mir2_world_bevy::TickRecord,
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+) {
+    if rec.pk_settlements.is_empty() {
+        return;
+    }
+    let mut buf = SpellFrameBuf::new();
+    for pk in &rec.pk_settlements {
+        // ① 武运（无帧）：`AddBodyLuck(-KillHumanDecLuckPoint)`（`:1733`）先于尾段（`:1808`）。
+        for (id, delta) in [pk.dec_luck, pk.tail_luck].into_iter().flatten() {
+            let Some(entry) = online.find_by_actor(id) else {
+                continue;
+            };
+            let Some(sg) = sessions.get_mut(&entry.chr_name) else {
+                continue;
+            };
+            add_body_luck(
+                &mut sg.equip.body_luck,
+                &mut sg.equip.body_luck_level,
+                f64::from(delta),
+            );
+        }
+        // ② 656（跨档 `RefNameColor`；收件人 = `SendRefMsg` 半径，含自己）。
+        if let Some(nc) = &pk.name_color {
+            push_name_color_self(&mut buf, world, online, nc.target_id, nc.color);
+        }
+        // ③ 两条 11004（对象/收件人由臂决定，见 `PkSettlement` 字段文档）。
+        if let Some(to) = pk.murdered_msg_to {
+            push_pk_sysmsg(
+                &mut buf,
+                online,
+                to,
+                world.pk_msg_red,
+                &world.pk_you_murdered_msg,
+            );
+        }
+        if let Some((to, name_of)) = pk.killed_by_msg_to {
+            let name = world
+                .entities
+                .get(name_of)
+                .map(|e| e.entity().name.clone())
+                .unwrap_or_default();
+            // D-22：`Format(YouKilledByMsg, 名字)` 的占位符语义随模式（默认 DotNet 留 `%s` 字面）。
+            let formatted = if world.pk_name_format_delphi {
+                crate::enter::delphi_format_1(&world.pk_you_killed_by_msg, &name)
+            } else {
+                crate::enter::dotnet_format_1(&world.pk_you_killed_by_msg, &name)
+            };
+            match formatted {
+                Some(text) => push_pk_sysmsg(&mut buf, online, to, world.pk_msg_red, &text),
+                None => glog!(
+                    "WRN",
+                    "PK：YouKilledByMsg 模板格式化失败（delphi={}）⇒ 本条不发（登记）",
+                    world.pk_name_format_delphi
+                ),
+            }
+        }
+        if let Some(to) = pk.protected_msg_to {
+            push_pk_sysmsg(
+                &mut buf,
+                online,
+                to,
+                world.pk_msg_green,
+                &world.pk_you_protected_msg,
+            );
+        }
+        // ④ 武器诅咒（`MakeWeaponUnlock`，`PlayObject.cs:1601-1631`）。
+        if let Some(target) = pk.weapon_unlock_target {
+            apply_pk_weapon_unlock(&mut buf, world, online, sessions, target);
+        }
+    }
+    buf.flush(online, gates);
+}
+
+/// [`apply_pk_settlements`] 的单条 `SysMsg` 入队（`SendMsg(RM_SYSMESSAGE, 0, f, b, 0, s)`，
+/// 收件人侧 handler 用**自己**的 `ActorId` 当 `Recog`）。
+fn push_pk_sysmsg(
+    buf: &mut SpellFrameBuf,
+    online: &OnlineRegistry,
+    to: i32,
+    colors: (u8, u8),
+    text: &str,
+) {
+    let Some(entry) = online.find_by_actor(to) else {
+        return;
+    };
+    let body = crate::smframe::sm_sysmessage(
+        to,
+        u16::from(colors.0),
+        u16::from(colors.1),
+        &crate::enter::gbk(text),
+    );
+    buf.push_addressed(
+        to,
+        entry.socket,
+        (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+        body,
+    );
+}
+
+/// `PlayObject.MakeWeaponUnlock()`（`PlayObject.cs:1601-1631`）的宿主半：
+/// 武器 `Desc[3] > 0 ⇒ -1`，否则 `Desc[4] < 10 ⇒ +1`；两支都发红字，`Desc[3]==0 && Desc[4]>=10`
+/// 时**静默**但 52/752 照发（oracle 的 `RecalcAbilitys` + 两条 `SendMsg` 在 if 之外）。
+fn apply_pk_weapon_unlock(
+    buf: &mut SpellFrameBuf,
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    target: i32,
+) {
+    let Some(entry) = online.find_by_actor(target) else {
+        return;
+    };
+    let Some(sg) = sessions.get_mut(&entry.chr_name) else {
+        return;
+    };
+    let Some(w) = sg
+        .use_items
+        .get(game_svr::ability::SLOT_WEAPON)
+        .cloned()
+        .flatten()
+    else {
+        return;
+    };
+    // `UseItems[Weapon].Index <= 0` ⇒ 整个函数早退（无红字、无 52/752）。
+    if w.index == 0 {
+        return;
+    }
+    let (desc3, desc4, moved) = if w.desc[3] > 0 {
+        (w.desc[3] - 1, w.desc[4], true)
+    } else if w.desc[4] < 10 {
+        (w.desc[3], w.desc[4] + 1, true)
+    } else {
+        (w.desc[3], w.desc[4], false)
+    };
+    if let Some(Some(slot)) = sg.use_items.get_mut(game_svr::ability::SLOT_WEAPON) {
+        slot.desc[3] = desc3;
+        slot.desc[4] = desc4;
+    }
+    // 52/752 的取值源与会话通知路径同源（`pickwire::notice_frame` + `WireSession`）。
+    let wire = game_svr::pickwire::WireSession {
+        actor_id: target,
+        gold: sg.state.gold,
+        game_gold: sg.game_gold,
+        wabil: sg.state.wabil.clone(),
+        abil_exp: sg.equip.abil.exp,
+        sys_msg: None,
+        job: sg.equip.job,
+        ability_tail: ability_tail(&sg.state.wabil, mir2_client_ability_layout()),
+        sub_bytes: sg.sub.to_frame_bytes(),
+        hunger_status: sg.hunger_status,
+        hit_speed: sg.hit_speed,
+    };
+    // oracle 源序：诅咒红字 `SysMsg(TheWeaponIsCursed)`（`:1614/:1621`）**先于**
+    // `RM_ABILITY` → `RM_SUBABILITY`（`:1625/1626`）；线上出队序由每收件人的队列键给出。
+    if moved {
+        push_pk_sysmsg(
+            buf,
+            online,
+            target,
+            world.pk_msg_red,
+            &world.pk_weapon_cursed_msg,
+        );
+    }
+    for ident in [
+        mir2_protocol::messages::RM_ABILITY,
+        mir2_protocol::messages::RM_SUBABILITY,
+    ] {
+        let notice = game_svr::useitem::QueuedNotice {
+            ident: i32::from(ident),
+            w_param: 0,
+            n_param1: 0,
+            n_param2: 0,
+            n_param3: 0,
+            text: game_svr::useitem::NoticeText::None,
+        };
+        if let Some(body) = game_svr::pickwire::notice_frame(&notice, &wire) {
+            buf.push_addressed(target, entry.socket, (ident & 0xFF) as u8, body);
+        }
+    }
 }
 
 /// **D②（升级链下行 · 第 1 段 = `SM_HEALTHSPELLCHANGED(53)`）**：`TickRecord::exp_awards` 中
@@ -28627,7 +28859,11 @@ fn drain_pk_flag_downlink(
     online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
 ) {
-    let expiries = world.check_pk_status();
+    // oracle `PlayObject.Run()` 的行序：`DecPkPoint` 块（`:249-255`）在
+    // `DecLightItemDrugTime` 块（`:257-262`，含 `CheckPkStatus`）**之前** ⇒ 同一 tick 内
+    // PK 衰减的 656 先入队。
+    let mut expiries = world.dec_pk_points();
+    expiries.extend(world.check_pk_status());
     if expiries.is_empty() {
         return;
     }
@@ -35237,6 +35473,19 @@ struct EnterConfig {
     /// （`PlayObject.cs:4359`）；`DecLightItemDrugTime` 仍取 oracle 缺省 500
     /// （本仓未解析该键，登记）。
     pk_flag_time: i32,
+    /// **卡 `openmir2-pk-settlement`**：`[Setup]` 的四个 PK 键
+    /// （`ServerConf.cs:154-158`；缺省 = `GameSvrConf.cs:1393-1397`）。
+    dec_pk_point_time: i32,
+    dec_pk_point_count: i32,
+    kill_human_add_pk_point: i32,
+    kill_human_dec_luck_point: i32,
+    /// **卡 `openmir2-pk-settlement`**：`MIR2_PK_SETTLEMENT`（进程启动读**一次**，恰等 `oracle`）
+    /// 的双臂开关；`false` = 默认臂（罚击杀者），`true` = oracle 字面（罚 `targetObject`）。
+    pk_settlement_oracle: bool,
+    /// **卡 `openmir2-pk-settlement`**：`[Setup] PKLevel1NameColor/PKLevel2NameColor`
+    /// （`ServerConf.cs:513-514`；缺省 `0xFB`/`0xF9`）——`GetNameColor()` 的黄/红名色。
+    pk_level1_name_color: u8,
+    pk_level2_name_color: u8,
     /// **卡 `openmir2-weapon-durability-frames`**：`[Setup] UpgradeWeaponMaxPoint`
     /// （缺省 20，部署件 7）——`CheckWeaponUpgradeStatus` 的破碎门。
     upgrade_weapon_max_point: i32,
@@ -35449,6 +35698,13 @@ impl EnterConfig {
             elec_blizzard_range: 2,
             mag_turn_undead_level: 50,
             pk_flag_time: 60_000,
+            dec_pk_point_time: 120_000,
+            dec_pk_point_count: 1,
+            kill_human_add_pk_point: 100,
+            kill_human_dec_luck_point: 500,
+            pk_settlement_oracle: false,
+            pk_level1_name_color: 0xFB,
+            pk_level2_name_color: 0xF9,
             upgrade_weapon_max_point: 20,
             dec_lamp_dura: true,
             cry_msg_f_color: 0,
@@ -40306,6 +40562,32 @@ fn sim_loop(
     world.set_pk_flag_config(
         i64::from(enter_cfg.pk_flag_time),
         500, // `DecLightItemDrugTime` 缺省（`GameSvrConf.cs:1398`；本仓未解析该键，登记）。
+    );
+    // **卡 `openmir2-pk-settlement`**：`KillTargetTrigger` 罚则块的配置
+    // （`Server.conf [Setup] KillHumanAddPKPoint/KillHumanDecLuckPoint`；缺省 100/500）。
+    world.set_pk_settlement_config(
+        enter_cfg.kill_human_add_pk_point,
+        enter_cfg.kill_human_dec_luck_point,
+        enter_cfg.pk_settlement_oracle,
+    );
+    // `DecPkPoint` 周期（`PlayObject.Message.cs:249-255`）与 `GetNameColor` 的黄/红名色
+    // （`PlayObject.cs:3575-3582`）。
+    world.set_pk_decay_config(enter_cfg.dec_pk_point_time, enter_cfg.dec_pk_point_count);
+    world.set_pk_level_name_colors(
+        enter_cfg.pk_level1_name_color,
+        enter_cfg.pk_level2_name_color,
+    );
+    // 罚则块的三条 `String.conf` 文本 + D-22 模式（与头顶名字同一开关、同一解析结果）。
+    world.set_pk_text_config(
+        enter_cfg.string_conf.you_murdered_msg(),
+        enter_cfg.string_conf.you_killed_by_msg(),
+        enter_cfg.string_conf.you_protected_msg(),
+        enter_cfg.string_conf.the_weapon_is_cursed(),
+        enter_cfg.string_conf.name_template_format() == crate::strings::NameTemplateFormat::Delphi,
+    );
+    world.set_pk_msg_colors(
+        (colors.red_f, colors.red_b),
+        (colors.green_f, colors.green_b),
     );
     // **卡 `openmir2-weapon-durability-frames`**：`[Setup] DecLampDura` /
     // `UpgradeWeaponMaxPoint`（`ServerConf.cs:281/233`；部署件 `1` / `7`）。
@@ -49207,6 +49489,17 @@ async fn send_raw(tx: &Arc<Mutex<OwnedWriteHalf>>, wire: &[u8]) -> Result<()> {
 
 /// 旧二进制入口（`game-svr.exe`）：argv 语义与改造前一致（`env::args().skip(1)`）。
 ///
+/// 卡 `openmir2-pk-settlement`：`MIR2_PK_SETTLEMENT` 的开关名。
+pub const PK_SETTLEMENT_ENV_KEY: &str = "MIR2_PK_SETTLEMENT";
+
+/// 卡 `openmir2-pk-settlement`：`MIR2_PK_SETTLEMENT` 的取值解析。
+/// **恰等** `oracle` 才启用字面臂（大小写敏感、不 trim）；其余（含未设 / 空串 / `ORACLE` /
+/// ` oracle `）都是默认臂。启动期读一次，结果随 `EnterConfig` 进世界（消费面不读环境）。
+#[must_use]
+pub fn pk_settlement_oracle_from_env_value(value: Option<&str>) -> bool {
+    value == Some("oracle")
+}
+
 /// 单测/`mir2-server` 都走 [`run_with_args`]，本函数只负责取进程 argv。
 #[must_use]
 pub fn run() -> i32 {
@@ -49418,6 +49711,27 @@ fn char_literal_len(c: &[char], i: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// 判据 T11（开关解析恰等）：`MIR2_PK_SETTLEMENT` 只认字面 `oracle`；大小写/空白/空串/
+    /// 未设/近义词都落默认臂——防手误静默切到字面臂（生产默认必须可预期）。
+    #[test]
+    fn pk_settlement_switch_requires_exact_oracle_token() {
+        assert!(pk_settlement_oracle_from_env_value(Some("oracle")));
+        for v in [
+            None,
+            Some(""),
+            Some("ORACLE"),
+            Some("Oracle"),
+            Some("oracle "),
+            Some(" oracle"),
+            Some("literal"),
+        ] {
+            assert!(
+                !pk_settlement_oracle_from_env_value(v),
+                "{v:?} 必须落默认臂（恰等 `oracle` 才启用字面臂）"
+            );
+        }
+    }
 
     /// 卡 `openmir2-missing-socket-warn-storm` 牙③（活槽）：槽存在 ⇒ 正常命中、**0 条 WRN**、
     /// 计数不变。退化对照在 [`downlink_slot_no_send_empty_round_changes_nothing`]。
@@ -84950,6 +85264,477 @@ SendRefMsgRange=15
             &death[12..],
             &mir2_protocol::edcode::encode(&downlink::char_desc(111, 0)),
             "死亡尾 = Encode(8B CharDesc)"
+        );
+    }
+
+    // ---------- 卡 `openmir2-pk-settlement`：宿主应用（罚则块帧与会话量） ----------
+
+    /// 宿主链夹具：killer（socket 901）+ victim（socket 902），相邻同图两玩家，均在登记表。
+    #[allow(clippy::type_complexity)]
+    fn pk_host_fixture() -> (
+        mir2_world_bevy::World,
+        downlink::DisplayTable,
+        OnlineRegistry,
+        std::collections::HashMap<String, SessionGround>,
+        std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        mpsc::UnboundedReceiver<SimToGate>,
+        i32,
+        i32,
+    ) {
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let killer = {
+            let mut e = mir2_world_bevy::EntitySpawn::new(0, "killer".to_string(), 10, 10);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            world.add_entity(e)
+        };
+        let victim = {
+            let mut e = mir2_world_bevy::EntitySpawn::new(0, "victim".to_string(), 10, 11);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            world.add_entity(e)
+        };
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "k".into(),
+                chr_name: "killer".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: killer,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "v".into(),
+                chr_name: "victim".into(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 902,
+                actor_id: victim,
+            },
+        );
+        let (tx0, rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        sessions.insert("killer".into(), test_session_ground(killer));
+        sessions.insert("victim".into(), test_session_ground(victim));
+        (
+            world,
+            downlink::DisplayTable::new(),
+            online,
+            sessions,
+            gates,
+            rx0,
+            killer,
+            victim,
+        )
+    }
+
+    fn drain_pk_frames(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> Vec<(i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            if let SimToGate::SendFrame { socket, body } = m {
+                out.push((socket, body));
+            }
+        }
+        out
+    }
+
+    fn idents_of(frames: &[(i32, Vec<u8>)], socket: i32) -> Vec<u16> {
+        frames
+            .iter()
+            .filter(|(s, _)| *s == socket)
+            .map(|(_, b)| CommandMessage::from_bytes(b).expect("12B").ident)
+            .collect()
+    }
+
+    fn sysmsgs_of(frames: &[(i32, Vec<u8>)], socket: i32) -> Vec<Vec<u8>> {
+        frames
+            .iter()
+            .filter(|(s, _)| *s == socket)
+            .filter(|(_, b)| {
+                CommandMessage::from_bytes(b).map(|m| m.ident)
+                    == Some(mir2_protocol::messages::SM_SYSMESSAGE)
+            })
+            .map(|(_, b)| mir2_protocol::edcode::decode(&b[12..]).to_vec())
+            .collect()
+    }
+
+    /// 判据 T1/T2/T3/T17（默认 DotNet 面）：世界记录 → 帧与会话量。
+    /// 帧序 = 每收件人 `(byte)RM_*` 四叉堆：752(62) → 52(67) → 656(154) → 11004(252)。
+    /// 文本用部署模板 `你被%s杀害了!!!`：DotNet 面**字面 `%s`**（复刻 C# 缺陷）；
+    /// 牙：把收件人对调（T2）⇒ killer 侧文本变「被自己杀害」断言红；把 dec_luck 改到 victim ⇒ 武运断言红。
+    #[test]
+    fn pk_downlink_default_arm_frames_texts_and_dotnet_face() {
+        let (mut world, displays, online, mut sessions, gates, mut rx, killer, victim) =
+            pk_host_fixture();
+        world.set_pk_text_config(
+            "你犯了谋杀罪!!!",
+            "你被%s杀害了!!!",
+            "[你受到正当规则保护。]",
+            "你的武器被诅咒了!!!",
+            false, // DotNet（生产默认）
+        );
+        world.set_pk_msg_colors((0xFF, 0x38), (0xDB, 0xFF));
+        {
+            let sg = sessions.get_mut("killer").unwrap();
+            let mut desc = [0u8; 14];
+            desc[3] = 1; // 幸运 1 ⇒ MakeWeaponUnlock 走 `Desc[3] > 0` 支（-1 + 红字）
+            sg.use_items[game_svr::ability::SLOT_WEAPON] = Some(game_svr::bag::BagItem {
+                make_index: 1,
+                index: 77,
+                dura: 1000,
+                dura_max: 1000,
+                desc,
+            });
+        }
+        let rec = mir2_world_bevy::TickRecord {
+            pk_settlements: vec![mir2_world_bevy::PkSettlement {
+                killer,
+                victim,
+                pk_point_target: Some((killer, 100)),
+                murdered_msg_to: Some(killer),
+                killed_by_msg_to: Some((victim, killer)),
+                protected_msg_to: None,
+                dec_luck: Some((killer, -500)),
+                weapon_unlock_roll: Some(0),
+                weapon_unlock_target: Some(killer),
+                tail_luck: Some((killer, -50)),
+                name_color: Some(mir2_world_bevy::slave::NameColorDelivery {
+                    target_id: killer,
+                    color: 255,
+                }),
+            }],
+            ..Default::default()
+        };
+        drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
+        let frames = drain_pk_frames(&mut rx);
+
+        // killer：752 → 52 → 656 → 诅咒红字 → 谋杀红字。
+        // 源序（入队序）= 谋杀（`PlayObject.cs:1729`）→ 诅咒（`:1736` → `:1614`）；两条
+        // 11004 同键 `(byte)RM_SYSMESSAGE = 252`，线上序由每收件人的 .NET 四叉堆
+        // （`NetPriorityQueue`，**非稳定**）决定：本队列 5 条
+        // `[656(144), 谋杀(252), 诅咒(252), 52(67), 752(62)]` 依次出 `62→67→144` 后
+        // `swap_remove(0)` 把末元素（诅咒）落根 ⇒ 诅咒先于谋杀。这是 oracle `MsgQueue`
+        // 自身行为（`BaseObject.Run` 最小键出队），不是实现侧排序。
+        assert_eq!(
+            idents_of(&frames, 901),
+            vec![
+                mir2_protocol::messages::SM_SUBABILITY,
+                mir2_protocol::messages::SM_ABILITY,
+                mir2_protocol::messages::SM_CHANGENAMECOLOR,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+            ],
+            "killer 侧泵序"
+        );
+        let k_texts = sysmsgs_of(&frames, 901);
+        assert_eq!(
+            k_texts[0],
+            crate::enter::gbk("你的武器被诅咒了!!!"),
+            "同键 11004 的四叉堆出队序先到诅咒"
+        );
+        assert_eq!(
+            k_texts[1],
+            crate::enter::gbk("你犯了谋杀罪!!!"),
+            "T2：谋杀红字随后（源序在先、线上序在后）"
+        );
+        // victim：656（观察者广播）+「你被%s杀害了!!!」（DotNet 面：`%s` 字面，T17）。
+        assert_eq!(
+            idents_of(&frames, 902),
+            vec![
+                mir2_protocol::messages::SM_CHANGENAMECOLOR,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+            ]
+        );
+        assert_eq!(
+            sysmsgs_of(&frames, 902),
+            vec![crate::enter::gbk("你被%s杀害了!!!")],
+            "T17 DotNet 面：部署模板的 `%s` 原样（复刻 oracle 缺陷）"
+        );
+        // 武运：`-500`（:1733）后 `-50`（:1808）⇒ -550；武器 Desc[3] 1→0。
+        let sg = sessions.get("killer").unwrap();
+        assert_eq!(sg.equip.body_luck, -550.0, "T3：两笔武运都落击杀者");
+        assert_eq!(
+            sg.use_items[game_svr::ability::SLOT_WEAPON]
+                .as_ref()
+                .unwrap()
+                .desc[3],
+            0
+        );
+        assert_eq!(
+            sessions.get("victim").unwrap().equip.body_luck,
+            0.0,
+            "被杀者武运不变"
+        );
+    }
+
+    /// 判据 T17（delphi 面）：同一部署模板 `你被%s杀害了!!!` ⇒ 真名替换。
+    /// 牙：把分派写死 DotNet（或反）⇒ 本用例与上一用例各红一面。
+    #[test]
+    fn pk_downlink_delphi_face_substitutes_real_name() {
+        let (mut world, displays, online, mut sessions, gates, mut rx, killer, victim) =
+            pk_host_fixture();
+        world.set_pk_text_config(
+            "你犯了谋杀罪!!!",
+            "你被%s杀害了!!!",
+            "[你受到正当规则保护。]",
+            "你的武器被诅咒了!!!",
+            true, // Delphi（MIR2_NAME_TEMPLATE_FORMAT=delphi）
+        );
+        world.set_pk_msg_colors((0xFF, 0x38), (0xDB, 0xFF));
+        let rec = mir2_world_bevy::TickRecord {
+            pk_settlements: vec![mir2_world_bevy::PkSettlement {
+                killer,
+                victim,
+                killed_by_msg_to: Some((victim, killer)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
+        let frames = drain_pk_frames(&mut rx);
+        assert_eq!(
+            sysmsgs_of(&frames, 902),
+            vec![crate::enter::gbk("你被killer杀害了!!!")],
+            "T17 Delphi 面：`%s` ⇒ 真名"
+        );
+    }
+
+    /// 武器诅咒的三态：`Desc[3]==0 && Desc[4]>=10` ⇒ **静默**但 52/752 照发；
+    /// 无武器（`Index==0`）⇒ 整个函数早退（零帧）。
+    #[test]
+    fn pk_weapon_unlock_silent_and_no_weapon_cases() {
+        // ① Desc[3]=0, Desc[4]=10 ⇒ 两支都不进：无红字，但 52/752 仍在。
+        let (mut world, displays, online, mut sessions, gates, mut rx, killer, _victim) =
+            pk_host_fixture();
+        {
+            let sg = sessions.get_mut("killer").unwrap();
+            let mut desc = [0u8; 14];
+            desc[4] = 10;
+            sg.use_items[game_svr::ability::SLOT_WEAPON] = Some(game_svr::bag::BagItem {
+                make_index: 1,
+                index: 77,
+                dura: 1000,
+                dura_max: 1000,
+                desc,
+            });
+        }
+        let rec = mir2_world_bevy::TickRecord {
+            pk_settlements: vec![mir2_world_bevy::PkSettlement {
+                killer,
+                weapon_unlock_target: Some(killer),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
+        let frames = drain_pk_frames(&mut rx);
+        assert_eq!(
+            idents_of(&frames, 901),
+            vec![
+                mir2_protocol::messages::SM_SUBABILITY,
+                mir2_protocol::messages::SM_ABILITY,
+            ],
+            "静默形态：无 11004，52/752 照发"
+        );
+
+        // ② 无武器（槽为 None）⇒ 无 52/752、无红字。
+        let (mut world, displays, online, mut sessions, gates, mut rx, killer, _victim) =
+            pk_host_fixture();
+        let rec = mir2_world_bevy::TickRecord {
+            pk_settlements: vec![mir2_world_bevy::PkSettlement {
+                killer,
+                weapon_unlock_target: Some(killer),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
+        let frames = drain_pk_frames(&mut rx);
+        assert!(
+            frames.is_empty(),
+            "无武器 ⇒ MakeWeaponUnlock 早退（零帧）：{frames:?}"
+        );
+    }
+
+    /// 判据 T13b 的宿主面：正当防卫 ⇒ 被罚方收绿字（`GreenMsgFColor/BColor`）且无 52/752/武运。
+    #[test]
+    fn pk_downlink_protected_sends_green_text_only() {
+        let (mut world, displays, online, mut sessions, gates, mut rx, killer, victim) =
+            pk_host_fixture();
+        world.set_pk_text_config(
+            "你犯了谋杀罪!!!",
+            "你被%s杀害了!!!",
+            "[你受到正当规则保护。]",
+            "你的武器被诅咒了!!!",
+            false,
+        );
+        world.set_pk_msg_colors((0xFF, 0x38), (0xDB, 0xFF));
+        let rec = mir2_world_bevy::TickRecord {
+            pk_settlements: vec![mir2_world_bevy::PkSettlement {
+                protected_msg_to: Some(victim),
+                tail_luck: Some((killer, -50)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
+        let frames = drain_pk_frames(&mut rx);
+        assert_eq!(
+            idents_of(&frames, 902),
+            vec![mir2_protocol::messages::SM_SYSMESSAGE]
+        );
+        assert_eq!(
+            sysmsgs_of(&frames, 902),
+            vec![crate::enter::gbk("[你受到正当规则保护。]")]
+        );
+        let cm = frames
+            .iter()
+            .find(|(s, _)| *s == 902)
+            .map(|(_, b)| CommandMessage::from_bytes(b).unwrap())
+            .unwrap();
+        // `SM_SYSMESSAGE` 的 `Param = MakeWord(f, b)`（`GreenMsgFColor/BColor = 0xDB/0xFF`）：
+        // 低字节 = 前景、高字节 = 背景（`smframe::make_word16`）。
+        assert_eq!(
+            cm.param,
+            u16::from(0xDBu8) | (u16::from(0xFFu8) << 8),
+            "Param = MakeWord(GreenF, GreenB)"
+        );
+        assert_eq!(
+            sessions.get("killer").unwrap().equip.body_luck,
+            -50.0,
+            "尾段武运照发"
+        );
+    }
+
+    /// 判据 T6（宿主面 · oracle 臂）：世界记录换成 oracle 对象后，帧的**收件人**随之换向——
+    /// 被罚方（被杀者 902）收 752/52/656/谋杀红字/武器诅咒；击杀者（901）只收
+    /// 「你被<被杀者>杀害」。牙：把记录里 `pk_point_target`/`dec_luck` 换回击杀者 ⇒ 武运与
+    /// 帧向断言红。
+    #[test]
+    fn pk_downlink_oracle_arm_swaps_recipients() {
+        let (mut world, displays, online, mut sessions, gates, mut rx, killer, victim) =
+            pk_host_fixture();
+        world.set_pk_text_config(
+            "你犯了谋杀罪!!!",
+            "你被%s杀害了!!!",
+            "[你受到正当规则保护。]",
+            "你的武器被诅咒了!!!",
+            true, // Delphi：名字可读，便于断言名字实参 = 被杀者
+        );
+        world.set_pk_msg_colors((0xFF, 0x38), (0xDB, 0xFF));
+        {
+            let sg = sessions.get_mut("victim").unwrap();
+            let mut desc = [0u8; 14];
+            desc[3] = 1; // 幸运 1 ⇒ 诅咒支（-1 + 红字）
+            sg.use_items[game_svr::ability::SLOT_WEAPON] = Some(game_svr::bag::BagItem {
+                make_index: 1,
+                index: 77,
+                dura: 1000,
+                dura_max: 1000,
+                desc,
+            });
+        }
+        let rec = mir2_world_bevy::TickRecord {
+            pk_settlements: vec![mir2_world_bevy::PkSettlement {
+                killer,
+                victim,
+                pk_point_target: Some((victim, 100)),
+                murdered_msg_to: Some(victim),
+                killed_by_msg_to: Some((killer, victim)),
+                protected_msg_to: None,
+                dec_luck: Some((victim, -500)),
+                weapon_unlock_roll: Some(0),
+                weapon_unlock_target: Some(victim),
+                tail_luck: Some((killer, -50)),
+                name_color: Some(mir2_world_bevy::slave::NameColorDelivery {
+                    target_id: victim,
+                    color: 255,
+                }),
+            }],
+            ..Default::default()
+        };
+        drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
+        let frames = drain_pk_frames(&mut rx);
+
+        // 被杀者（被罚方）：752 → 52 → 656 → 诅咒红字 → 谋杀红字。
+        // 同默认臂：源序谋杀 ``:1729`` → 诅咒 ``:1736``，同键 11004 的线上序由四叉堆
+        // 决定（5 条队列 [656(144), 谋杀(252), 诅咒(252), 52(67), 752(62)] ⇒ 诅咒先出）。
+        assert_eq!(
+            idents_of(&frames, 902),
+            vec![
+                mir2_protocol::messages::SM_SUBABILITY,
+                mir2_protocol::messages::SM_ABILITY,
+                mir2_protocol::messages::SM_CHANGENAMECOLOR,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+            ],
+            "oracle 臂：罚则帧投被杀者"
+        );
+        let v_texts = sysmsgs_of(&frames, 902);
+        assert_eq!(v_texts[0], crate::enter::gbk("你的武器被诅咒了!!!"));
+        assert_eq!(v_texts[1], crate::enter::gbk("你犯了谋杀罪!!!"));
+        // 击杀者收「你被<被杀者>杀害」；另收被罚方 656 的观察者广播（`SendRefMsg` 半径内，
+        // `IncPkPoint → RefNameColor`，`PlayObject.cs:4385` 同链）。
+        assert_eq!(
+            idents_of(&frames, 901),
+            vec![
+                mir2_protocol::messages::SM_CHANGENAMECOLOR,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+            ]
+        );
+        assert_eq!(
+            sysmsgs_of(&frames, 901),
+            vec![crate::enter::gbk("你被victim杀害了!!!")],
+            "名字实参 = 被杀者（targetObject）"
+        );
+        // 武运：被杀者 -500（罚则）；击杀者 -50（尾段，块外两臂都落击杀者）。
+        assert_eq!(sessions.get("victim").unwrap().equip.body_luck, -500.0);
+        assert_eq!(sessions.get("killer").unwrap().equip.body_luck, -50.0);
+        assert_eq!(
+            sessions.get("victim").unwrap().use_items[game_svr::ability::SLOT_WEAPON]
+                .as_ref()
+                .unwrap()
+                .desc[3],
+            0,
+            "诅咒改了被杀者武器的 Desc[3]"
+        );
+    }
+
+    /// 判据 T8/T9 的宿主接线：`drain_pk_flag_downlink` 先跑 `DecPkPoint`（oracle `Run` 行序
+    /// `:249` 在 `:257` 之前），跨档 ⇒ `SM_CHANGENAMECOLOR(656)` 广播（含被改者自己）。
+    /// 牙：删掉 `world.dec_pk_points()` 调用 ⇒ 零帧，断言红。
+    #[test]
+    fn pk_decay_downlink_emits_changenamecolor() {
+        let (mut world, _displays, online, _sessions, gates, mut rx, killer, _victim) =
+            pk_host_fixture();
+        world.set_pk_decay_config(60_000, 1);
+        world.set_pk_level_name_colors(0xFB, 0xF9);
+        world.clock_ms = 1_000;
+        drain_pk_flag_downlink(&mut world, &online, &gates);
+        assert!(drain_pk_frames(&mut rx).is_empty(), "首调只初始化游标");
+        {
+            let ps = world.entities.pvp_state_mut(killer).unwrap();
+            ps.pk_point = 100;
+            ps.dec_pk_point_tick = 1_000;
+        }
+        world.clock_ms = 61_001;
+        drain_pk_flag_downlink(&mut world, &online, &gates);
+        let frames = drain_pk_frames(&mut rx);
+        assert_eq!(world.entities.get(killer).unwrap().pk_point, 99);
+        assert!(
+            idents_of(&frames, 901).contains(&mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "被改者自己收 656：{:?}",
+            idents_of(&frames, 901)
+        );
+        assert!(
+            idents_of(&frames, 902).contains(&mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "±SendRefMsgRange 内的观察者也收 656"
         );
     }
 
