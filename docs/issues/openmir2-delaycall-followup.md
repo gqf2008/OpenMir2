@@ -289,9 +289,21 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
   （同一动作只走一条半边；实现上 `set_delay_call` 写两半、到点分支去重）＋ `ClearDelayGoto`
   **同时清两半**；**`literal` 臂 = 照搬**（双触发 + 只清 TimeGoto）。两臂共用
   `MIR2_ORACLE_DEFECTS` 单开关，**两处必须一致**：346 注册（T-318）与回调语义同臂，不许只做一半。
-- 反向偏差登记（落地时预约 T 号）：玩家可见变化 = 修复臂下 `DelayCall`/`DelayGoto` 终端标签只跑
-  一次（oracle 跑两次，`GIVE` 类副作用双发）；引 `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3754-3780`、
-  `src/M2Server/Player/PlayObject.Message.cs:229-248`、`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2125-2130`；写进已知问题清单。
+- 反向偏差登记 **T-326**（已由 `next_t.py` 预约；whitelist 行随实现提交落地，届时补 Rust 锚；探针输出原文
+  `mir2-rs/tests/parity/csharp/DelayCallProbe/probe-output-20261206.txt`）：玩家可见变化 = 修复臂下
+  `DelayCall`/`DelayGoto` 终端标签只跑一次（oracle 跑两次，`GIVE` 类副作用双发；
+  literal 臂会造成 `GIVE` 双发、`ClearDelayGoto` 取消不生效、非 Merchant 的 `TimeGotoNpc` 延后
+  一 tick）；引 `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3754-3780` 的 `ActionOfDelayCall`、
+  `src/M2Server/Player/PlayObject.Message.cs:229-248` 的双检查、`ExecutionProcessingSys.cs:2125-2130`
+  的 `ActionOfClearDelayGoto`；写进已知问题清单（`mir2-rs/tests/parity/whitelist.md`）。
+- **QManage 截断缺陷（已登记 T-325，本卡不修）**：同一文件第二次 `#CALL` 时解析器直接 `break`
+  丢父脚本其余行（`src/Modules/ScriptEngine/ScriptParsers.cs:160` 的 `CallScriptDict` 命中支）
+  ⇒ `MapQuest_def/QManage.txt` 第 26 行之后自写 9 处 `DelayCall` 加载期即消失。默认（修复）臂与
+  `literal` 臂**都照搬当前解析语义**；修它要改 `#CALL` 语义、波及全量脚本，将来单开解析器卡再议
+  （总监 2026-12-06 裁定）。
+- **A20 卡口径订正（docs-only 提交）**：A20 卡 §3.3 的「56 处 / 8 文件」读作**出现次数**；本卡复核为
+  **原文字面 62 行 / 9 文件、解析后出现 60、过程内位置可达至多 24，QManage 截断再减 9**（§1.5b）。
+  A20 卡已加 §3.3b 订正段并指回本卡。
 - 固定 NPC 强转（§1.3）：部署不可达 ⇒ **照搬「仅商人可 TimeGoto」的可见结果**（固定 NPC 不跳），
   不模拟异常跳过整段的后效；登记为「oracle 异常路径未建模」。
 - 位置 ① 的帧序差（§5.3）：若对拍出现差异，先以 R 窗口证据裁决，再决定挪位；挪位本身不改语义。
