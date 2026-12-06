@@ -66,9 +66,13 @@ null**（白名单 T-131 登记的相位事实）。本卡按 D2-B 反向：本�
 
 - `cargo test -p game-svr --lib`：**2782 passed / 0 failed / 250 ignored**，rc=0（`green-lib.txt`；含本卡 3 条新用例）。
 - `cargo fmt --all -- --check`：rc=0。
-- `clippy --workspace --all-targets -- -D warnings`：**未完成**——进程被运行环境以「系统内存临界」杀掉
-  （非编译错误；被杀前日志末尾无任何 `error`/`warning`，`gate-clippy.txt` 为截断件）。按规则未自行重启，
-  交总监统一门复核。
+- `clippy --workspace --all-targets -- -D warnings`：首轮本机进程被环境内存杀（截断件 `gate-clippy.txt`）；
+  总监统一门跑出唯一红 —— `castle.rs` 的 `hydrate_castle` 8 参触发 `clippy::too_many_arguments`。
+  修法按仓内先例（`ShopPriceInputs`）把注入参数收进 `HydrateCastleInputs<'_>`（`castle`/`cfg` 仍按位置传），
+  不用 `#[allow]`；行为与测试期望不变。复跑 `cargo clippy -p game-svr --all-targets -- -D warnings`：
+  **rc=0**（`gate-clippy-pkg.txt`）；workspace 级仍交总监统一门复核。
+- 重构后复跑 `cargo test -p game-svr --lib`：2782 passed / 0 failed / 250 ignored，rc=0
+  （`green-lib-after-refactor.txt`）；`cargo fmt --all -- --check` rc=0。
 
 ## 5. 明确不做 / 残留
 

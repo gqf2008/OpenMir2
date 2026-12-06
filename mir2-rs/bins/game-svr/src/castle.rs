@@ -943,16 +943,37 @@ pub fn guild_id_of_name(name: &str) -> mir2_world_bevy::castle::GuildId {
 /// 按 `OwnGuild` 再解析（未找到会 ⇒ null，等价 `FindGuild` 语义；见函数尾注释）。
 /// `now_date` / `wall_clock` 是宿主注入的墙钟（`chrono::Local::now()`）：日期键缺键时 oracle 取
 /// `DateTime.Now`（`CastleConf.cs:19-21`）。
+/// `hydrate_castle` 的宿主注入入参（收进结构体守住 `clippy::too_many_arguments`，同
+/// `ShopPriceInputs` 先例）；`castle` / `cfg` 仍按位置传：主对象与落盘状态源。
+#[derive(Clone, Copy, Debug)]
+pub struct HydrateCastleInputs<'a> {
+    /// `MapMgr` 注册表（`owner_server_index` 与六张攻城图的 id 解析）。
+    pub registry: Option<&'a MapRegistry>,
+    /// 宿主行会表（S6）：`None` = 未装载，城主保持无主。
+    pub guilds: Option<&'a mir2_world_bevy::GuildManager>,
+    /// `CastleDir`（ctor 绑定目录，`UserCastle.cs:50-55`）。
+    pub castle_dir: &'a str,
+    /// 日期键缺键时的兜底（`CastleConf.cs:19-21` 的 `DateTime.Now`）。
+    pub now_date: CastleDate,
+    /// 同一墙钟的文本形（`*_text` 字段）。
+    pub wall_clock: &'a str,
+    /// `MapMgr.GetMapOfServerIndex` 的宿主取值。
+    pub server_index: i32,
+}
+
 pub fn hydrate_castle(
     castle: &mut UserCastle,
     cfg: &SabukWConfig,
-    registry: Option<&MapRegistry>,
-    guilds: Option<&mir2_world_bevy::GuildManager>,
-    castle_dir: &str,
-    now_date: CastleDate,
-    wall_clock: &str,
-    server_index: i32,
+    inputs: HydrateCastleInputs<'_>,
 ) {
+    let HydrateCastleInputs {
+        registry,
+        guilds,
+        castle_dir,
+        now_date,
+        wall_clock,
+        server_index,
+    } = inputs;
     // [Setup]（`CastleConf.cs:17-23`）
     castle.name = cfg.castle_name.clone();
     castle.own_guild = Some(cfg.own_guild.clone());
@@ -1815,12 +1836,14 @@ mod persist_tests {
         hydrate_castle(
             castle,
             cfg,
-            None,
-            None,
-            "Castle",
-            CastleDate::new(2026, 10, 21),
-            "2026-10-21 12:00:00",
-            0,
+            HydrateCastleInputs {
+                registry: None,
+                guilds: None,
+                castle_dir: "Castle",
+                now_date: CastleDate::new(2026, 10, 21),
+                wall_clock: "2026-10-21 12:00:00",
+                server_index: 0,
+            },
         );
     }
 
@@ -2580,12 +2603,14 @@ mod persist_tests {
         hydrate_castle(
             castle,
             cfg,
-            None,
-            guilds,
-            "Castle",
-            CastleDate::new(2026, 12, 6),
-            "2026-12-06 12:00:00",
-            0,
+            HydrateCastleInputs {
+                registry: None,
+                guilds,
+                castle_dir: "Castle",
+                now_date: CastleDate::new(2026, 12, 6),
+                wall_clock: "2026-12-06 12:00:00",
+                server_index: 0,
+            },
         );
     }
 
