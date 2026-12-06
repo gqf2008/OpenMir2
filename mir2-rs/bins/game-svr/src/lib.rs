@@ -27047,6 +27047,59 @@ fn drain_combat_downlink(
 ///
 /// 武器 `Desc[3..5]` 迁移不改变任何属性输入（`RecalcAbilitys` 不读 `Desc`）⇒ 52/752 用会话
 /// 现值即可；`RecalcAbilitys` 尾的 657 与祝福油路径（`IT-12`）同口径未建模（登记）。
+/// **卡 `openmir2-pk-obs-lines`（真机窗口观测线）**：`SystemTime` epoch 毫秒——两条 PK 观测
+/// 日志共用同一时钟；窗口判据 `PKFLAG_SET.t_ms - PK_SETTLE.t_ms ∈ [150,300]` 记 PASS。
+fn epoch_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+/// `INF PK_SETTLE killer=<名> target=<名> point=<i32> roll=<i32> t_ms=<epoch_ms>`。
+///
+/// - `point` = 结算后**目标实体**的 `PvpState.pk_point` 总值（不是增量；100→200 可直接对上
+///   档位/颜色阈值）；
+/// - `roll` = 武器诅咒 `Random(5)` 结果；未抽（`PvpLevel()<1` 门不过 / good-killing）= `-1`。
+fn pk_settle_log_line(killer: &str, target: &str, point: i32, roll: i32, t_ms: u128) -> String {
+    format!("PK_SETTLE killer={killer} target={target} point={point} roll={roll} t_ms={t_ms}")
+}
+
+/// `INF PKFLAG_SET actor=<名> color=<u32 十进制> t_ms=<epoch_ms>`（+200ms `RM_REFMESSAGE` 置灰）。
+fn pk_flag_set_log_line(actor: &str, color: u32, t_ms: u128) -> String {
+    format!("PKFLAG_SET actor={actor} color={color} t_ms={t_ms}")
+}
+
+#[cfg(test)]
+mod pk_obs_lines_tests {
+    use super::*;
+
+    /// 字段序 / 名字 / 分隔逐字钉住（窗口侧按空格与 `=` 解析，格式是契约）。
+    #[test]
+    fn pk_obs_lines_field_order_is_pinned() {
+        assert_eq!(
+            pk_settle_log_line("甲", "乙", 100, 0, 1_700_000_000_000),
+            "PK_SETTLE killer=甲 target=乙 point=100 roll=0 t_ms=1700000000000"
+        );
+        assert_eq!(
+            pk_settle_log_line("甲", "乙", 200, -1, 1_700_000_000_200),
+            "PK_SETTLE killer=甲 target=乙 point=200 roll=-1 t_ms=1700000000200"
+        );
+        assert_eq!(
+            pk_flag_set_log_line("甲", 47, 1_700_000_000_200),
+            "PKFLAG_SET actor=甲 color=47 t_ms=1700000000200"
+        );
+    }
+
+    /// 同一时钟（`SystemTime` epoch 毫秒）：为正且单调不减（两次采样允许同毫秒）。
+    #[test]
+    fn epoch_ms_is_monotonic_and_positive() {
+        let a = epoch_ms();
+        let b = epoch_ms();
+        assert!(a > 1_600_000_000_000, "应在 2020 之后：{a}");
+        assert!(b >= a, "单调不减：{a} → {b}");
+    }
+}
+
 fn apply_pk_settlements(
     rec: &mir2_world_bevy::TickRecord,
     world: &mir2_world_bevy::World,
@@ -27071,6 +27124,29 @@ fn apply_pk_settlements(
                 &mut sg.equip.body_luck,
                 &mut sg.equip.body_luck_level,
                 f64::from(delta),
+            );
+        }
+        // **卡 `openmir2-pk-obs-lines`**：只在真实 `IncPkPoint` 记录（`pk_point_target.is_some()`）
+        // 打一行；good-killing / 受保护记录没有 PK 罚则，不记（避免伪造 point/roll）。
+        if let Some((target_id, _n_point)) = pk.pk_point_target {
+            let name_of = |id: i32| {
+                world
+                    .entities
+                    .get(id)
+                    .map(|e| e.entity().name.clone())
+                    .unwrap_or_default()
+            };
+            let point = world.entities.get(target_id).map_or(0, |e| e.pk_point);
+            glog!(
+                "INF",
+                "{}",
+                pk_settle_log_line(
+                    &name_of(pk.killer),
+                    &name_of(target_id),
+                    point,
+                    pk.weapon_unlock_roll.unwrap_or(-1),
+                    epoch_ms(),
+                )
             );
         }
         // ② 656（跨档 `RefNameColor`；收件人 = `SendRefMsg` 半径，含自己）。
@@ -29114,6 +29190,20 @@ fn b3_outcome_frames_queue(
         }
     }
     if let Some(n) = o.name_color {
+        // **卡 `openmir2-pk-obs-lines`**：只有 +200ms `RM_REFMESSAGE` 置灰才记（同 ident 的
+        // `RM_MAKEHOLYSEIZEMODE` 656 不是 PK flag，不记）。
+        if o.ident == mir2_world_bevy::slave::RM_REFMESSAGE {
+            let actor = world
+                .entities
+                .get(n.target_id)
+                .map(|e| e.entity().name.clone())
+                .unwrap_or_default();
+            glog!(
+                "INF",
+                "{}",
+                pk_flag_set_log_line(&actor, u32::from(n.color), epoch_ms())
+            );
+        }
         // include_self=false（自己那份由调用方另发的既有口径，buf 面同参）。
         for t in ref_msg_cache::targets(world, n.target_id, chat::send_ref_msg_range()) {
             if t == n.target_id {
@@ -29164,6 +29254,19 @@ fn b3_outcome_frames(
         }
     }
     if let Some(n) = o.name_color {
+        // **卡 `openmir2-pk-obs-lines`**：同队列路面（DIRECT=1 时才走这里）。
+        if o.ident == mir2_world_bevy::slave::RM_REFMESSAGE {
+            let actor = world
+                .entities
+                .get(n.target_id)
+                .map(|e| e.entity().name.clone())
+                .unwrap_or_default();
+            glog!(
+                "INF",
+                "{}",
+                pk_flag_set_log_line(&actor, u32::from(n.color), epoch_ms())
+            );
+        }
         push_name_color(buf, world, online, n.target_id, n.color);
     }
 }
