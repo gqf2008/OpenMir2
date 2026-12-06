@@ -324,7 +324,7 @@ private void DecPkPoint(int nPoint)
 
 | 项 | 内容 |
 | --- | --- |
-| 偏差 id | `PK-SETTLEMENT-INTENT`（实现卡落地时用 `python -I tools/whitelist/next_t.py --card <卡 id>` 取正式 T 号，本卡不手写） |
+| 偏差 id | `PK-SETTLEMENT-INTENT` = **T-327**（实现卡 `openmir2-pk-settlement` 经 `next_t.py` 取号，whitelist 已登记） |
 | 偏离面 | oracle 字面：`PlayObject.cs:1730-1738` 把 PK 值/武运/武器诅咒/谋杀红字落在**被杀者**；本仓默认落在**击杀者** |
 | 开关 | `MIR2_PK_SETTLEMENT=oracle` 复刻字面；默认不设 = 意图读 |
 | 可达性 | 默认臂：生产可达（部署 `VentureServer=FALSE`、非战斗图、双方白名）；oracle 臂：仅开关显式启用 |

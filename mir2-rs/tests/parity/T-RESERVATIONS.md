@@ -350,3 +350,4 @@
 | T-317 | openmir2-oracle-defect-gm-script#A12 | 2026-12-05T15:16:35Z | 在用 |
 | T-318 | openmir2-oracle-defect-gm-script#A20 | 2026-12-05T15:16:36Z | 在用 |
 | T-324 | openmir2-pvp-struck-hitter | 2026-12-06T01:15:23Z | 在用 |
+| T-327 | openmir2-pk-settlement | 2026-12-06T02:03:46Z | 在用 |

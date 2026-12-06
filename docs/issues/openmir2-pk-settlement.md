@@ -48,8 +48,11 @@
    `wepmake_luck` 的 Desc 迁移 + `TheWeaponIsCursed` + Recalc/ABILITY/SUBABILITY）、两条红字、
    跨档 656；配置与文本解析（D-22 双模式）。
 4. **oracle 臂**：`MIR2_PK_SETTLEMENT=oracle`（宿主启动读一次，恰等、大小写敏感、不 trim）。
-5. **衰减**：`PvpState` 新增运行时 `dec_pk_point_tick`（不入存档，落图按 `clock_ms` 盖初值）；
-   `SimPlayerRunExpiry` 段内 `>` 严格门、到点重置、`PkPoint > 0` 才减、钳 0、旧等级 1..=2 跨档发 656。
+5. **衰减**：`PvpState` 新增运行时 `dec_pk_point_tick`（不入存档；`0` = 未初始化 ⇒ 首调记
+   now，等价 oracle 构造即起算）；`World::dec_pk_points` 逐玩家 `>` 严格门、到点重置、
+   `PkPoint > 0` 才减、钳 0、旧等级 1..=2 跨档发 656。**落点**：与 `World::check_pk_status`
+   同形（宿主 `drain_pk_flag_downlink` 每 tick 调用，块序在 `CheckPkStatus` 之前对齐 oracle
+   `PlayObject.Message.cs:249 < 257`）；不新增 ECS 段。
 6. **文档**：偏差登记 `PK-SETTLEMENT-INTENT`（`next_t.py` 取号）+ CHANGELOG/示例配置。
 
 ## 3. 判据与牙
@@ -79,3 +82,34 @@ review 里写 `tier` / `tier_why`。
 - oracle 臂（对拍）：对象全部镜像（罚被杀者），含「杀宝宝陷害主人」的字面后果。
 - 文本：默认 `DotNet` 面露字面 `%s`（既有 D-22 行为）；`MIR2_NAME_TEMPLATE_FORMAT=delphi`
   启用后显示真名。
+
+## 6. 实现状态（2026-12-06；五个提交均**未编译**，等构建窗口）
+
+| 提交 | 内容 | 判据 |
+| --- | --- | --- |
+| `f4272af99` | 物理 PvP 灰名：+200ms `RM_REFMESSAGE` 支给攻方 `SetPkFlag` | T13 / T14 |
+| `586748a97` | 结算块（默认臂）+ `IncPkPoint` + 结算段写 `PvpState` + `PkSettlement` 记录 | T1–T5 / T13b / T16 |
+| `143de0775` | 宿主应用：武运 / 武器诅咒 / 两条红字 / 656；四个配置键与三条文本（D-22 双模式） | T1–T3 / T17 |
+| `d9968c0a7` | oracle 臂 `MIR2_PK_SETTLEMENT=oracle` + `Random(5)` 门校正 | T6 / T7 / T11 / T12 |
+| `ee5b64660` | `DecPkPoint` 周期衰减 + `PKLevel1/2NameColor` | T8–T10 |
+
+- **记录面**：`TickRecord.pk_settlements: Vec<PkSettlement>`（killer / victim / 罚则目标 /
+  两条红字 / 武运 / 诅咒 roll 与目标 / 尾段武运 / 名字色），宿主在 `drain_combat_downlink`
+  的 `rec.exp_awards` 之后逐条应用；同一收件人的帧走一个 `SpellFrameBuf` 四叉堆
+  （752 < 52 < 656 < 11004），与 oracle `MsgQueue` 键一致。
+- **`Random(5)` 门校正（d9968c0a7）**：门 = `PvpLevel() < 1` 且读**击杀者进场**等级。
+  oracle 臂的 `IncPkPoint`（`PlayObject.cs:1730`）打在被杀者身上 ⇒ 击杀者等级在门口不变；
+  默认臂若按「增量后等级」读，白名击杀者 +100 后等级 1 ⇒ 武器诅咒不可达（与设计 §6.1
+  「白名 20%」矛盾）且两臂抽数不同（T12 红）。校正后白名 20% 可达、两臂同门同抽。
+- **行会 / 安全区**：`SimState.guild_wars`（有向对）+ `MapGrid::safe_area` 由接线层灌入
+  （`World::set_guild_wars` / `World::set_map_safe_area`）；`InGuildWarArea` 全仓无写点
+  ⇒ 恒 `false`（登记，等行会接线车道）。
+- **未建模（登记）**：`VentureServer`（部署 FALSE ⇒ 该门恒真）；`RecalcAbilitys` 后随的
+  657 帧族与既有祝福油路径同缺口（G1 #13）；`PvpDie`（U5）/ `PkDieLost*`（U6）不可达；
+  `PvpLevel > 255` 边界（`>= 25600` 回 0，现网不可达）；`pk_point` 存档回写依赖 S4 车道。
+- **配置示例**：`mir2-rs/tests/parity/fixtures/serverconf/nondefault/Server.conf` 已含
+  `DecPkPointTime/Count`（416-417 行）、`KillHumanAddPKPoint`（419 行）、
+  `PKLevel1/2NameColor`（744-745 行）；Rust 缺省按 oracle 源码缺省（120000/1/100/500/251/249）。
+- **已知偏差登记**：whitelist **T-327**（id `PK-SETTLEMENT-INTENT`，`t_reservation_gate` 绿）。
+- **门禁状态**：`cargo fmt --all -- --check` 每笔提交前已绿；`docs_anchor_gate.py --prose`
+  与 `t_reservation_gate check` 已绿；clippy / workspace test / msgcodegen / 真机对拍待窗口。
