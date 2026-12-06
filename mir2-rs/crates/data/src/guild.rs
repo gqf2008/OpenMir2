@@ -747,13 +747,9 @@ mod tests {
             mir2_encoding::decode_string_list(&bytes).contains("+丙会"),
             "保存侧写 `+名`"
         );
-        let back = parse_guild_file(
-            &bytes,
-            &GuildFileSections::oracle_defaults(),
-            16,
-            0,
-            |_| true,
-        );
+        let back = parse_guild_file(&bytes, &GuildFileSections::oracle_defaults(), 16, 0, |_| {
+            true
+        });
         assert_eq!(back.allies, body.allies, "读档恢复联盟");
     }
 }

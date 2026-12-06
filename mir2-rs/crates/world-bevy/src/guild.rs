@@ -1508,7 +1508,11 @@ mod tests {
         g.ally_guild("友");
         assert!(g.is_ally_guild("友"), "意图臂：Add 入表");
         g.ally_guild("友");
-        assert_eq!(g.allies, vec!["友".to_string()], "已在表 ⇒ 直接 return（去重）");
+        assert_eq!(
+            g.allies,
+            vec!["友".to_string()],
+            "已在表 ⇒ 直接 return（去重）"
+        );
         assert!(g.del_ally_guild("友"), "命中 ⇒ 删");
         assert!(!g.is_ally_guild("友"));
         assert!(
