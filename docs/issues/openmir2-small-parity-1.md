@@ -69,6 +69,17 @@ Rust 限频臂此前只记日志、不发任何帧。部署 `String.conf` **没�
 `Param=MakeWord(RedF,RedB)`、GBK 正文。牙：限频支不发帧 ⇒
 `限频臂必须回 SM_SYSMESSAGE(100): Empty`，rc=101；还原 sha 相等后绿。
 
+**旧断言为何错（两条既有用例，都是把缺陷钉成期望）**：
+- 区 0 `tests::query_bagitems_throttle_30s` 原在限频支断言「收不到任何帧」——即把修复前
+  「限频内静默丢弃」的缺陷行为当成预期；oracle 在限频内明确定发一条红字
+  `SysMsg(MessageSettings.QUERYBAGITEMS, Red, Hint)`（`src/M2Server/Player/PlayObject.Message.cs:784-795`），
+  该用例在 `db1724e86` 已改写为断言红字帧。
+- 区 k `zone_command_tests::zonek_querybag_bagitems` 原同样断言「限频窗口内不得回帧」，
+  是同一缺陷在区 k 路径上的翻版；首次交付时漏改，由总监门（`8b5a04157`，test rc=101）抓到。
+  现已按 oracle 更新为：限频内**只回一帧红字 `SM_SYSMESSAGE(100)`**（逐字段断言同区 0 用例），
+  **不重发 `SM_BAGITEMS(201)`**。两条路径（区 0 / 区 k）共用同一 `handle_query_bag_cmd`，
+  生产调用点分别传 `colors` / `string_conf.query_bag_items()`，行为一致。
+
 ## 3. 项 e（G3 §2 #7）：周期存档前取消交易
 
 **事实**：oracle 周期存档到点先 `DealCancelA()` 再 `SaveHumanRcd()`（下线支同样）；Rust 周期存档

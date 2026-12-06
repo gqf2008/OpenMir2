@@ -145590,9 +145590,12 @@ mod zone_command_tests {
 
     /// **M1c-2b 牙 `zonek_querybag_bagitems`**：区 k 的 `CM_QUERYBAGITEMS` 派发到**与区 0 同一**
     /// `handle_query_bag_cmd`；可观测副作用 = `SM_BAGITEMS(201)`（`Recog=ActorId`、`Series=件数`、
-    /// 带尾），30s 内二次查询**回零帧**（oracle 限频臂）。
+    /// 带尾）；30s 内二次查询回**红字 `SM_SYSMESSAGE(100)`**（oracle 限频臂
+    /// `PlayObject.Message.cs:784-795`），且**不重发** `SM_BAGITEMS`（卡 `small-parity-1` G3 §2 #6）。
     ///
-    /// 变异：删臂 / 臂内直接 `return Dispatched` ⇒ 无 201 ⇒ 红。
+    /// 旧断言「限频窗口内回零帧」编码的正是修复前「静默丢弃」的缺陷行为（与区 0 用例同一错误），
+    /// 已按 oracle 更新；变异：删臂 / 臂内直接 `return Dispatched` ⇒ 无 201 ⇒ 红；
+    /// 限频臂不发帧 ⇒ 「必须回 SM_SYSMESSAGE(100)」红。
     #[test]
     fn zonek_querybag_bagitems() {
         let (mut state, actor) = landed("cmd_querybag", zone::ZoneId::new(1));
@@ -145651,7 +145654,7 @@ mod zone_command_tests {
         assert_eq!(cm.recog, actor, "recog=ActorId");
         assert_eq!(cm.series, 1, "series=ItemList.Count=1");
         assert!(body.len() > 12, "必须带尾");
-        // 30s 内二次查询 ⇒ 回零帧（oracle 限频臂；本仓只打 WRN）。
+        // 30s 内二次查询 ⇒ 回红字 SM_SYSMESSAGE(100)（oracle 限频臂），且不重发 SM_BAGITEMS。
         let _ = handle_zone_command_with_tail_and_shared(
             &mut state,
             &gates,
@@ -145661,7 +145664,37 @@ mod zone_command_tests {
             None,
             &shared,
         );
-        assert!(rx.try_recv().is_err(), "限频窗口内不得回帧");
+        let SimToGate::SendFrame { socket, body } = rx
+            .try_recv()
+            .expect("限频窗口内必须回 SM_SYSMESSAGE(100)")
+        else {
+            panic!("应为 SendFrame")
+        };
+        assert_eq!(socket, 7);
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(
+            cm.ident,
+            mir2_protocol::messages::SM_SYSMESSAGE,
+            "ident=100"
+        );
+        assert_eq!(cm.recog, actor, "Recog=ActorId");
+        assert_eq!(cm.series, 1, "Series=1");
+        let colors = MsgColors::default();
+        assert_eq!(
+            cm.param,
+            u16::from(colors.red_f) | (u16::from(colors.red_b) << 8),
+            "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
+        );
+        let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+        assert_eq!(
+            text,
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+            "文案=QUERYBAGITEMS"
+        );
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "限频窗口内不得重发 SM_BAGITEMS(201)"
+        );
     }
 
     /// **M1c-2c 段 5** 测试用：enable perf 计数（与 `l2_s3_cross_recipient_tests::zonek_arm_counters`
