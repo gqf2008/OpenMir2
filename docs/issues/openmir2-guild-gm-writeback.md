@@ -9,7 +9,7 @@
 
 ## 0. 一句话
 
-oracle 的命令体翻的是**同一个** `PlayObject` 字段（`LetGuildCommand.cs:12` / `BanGuildChatCommand.cs`），
+oracle 的命令体翻的是**同一个** `PlayObject` 字段（`src/Modules/GameCommand/Commands/LetGuildCommand.cs:12` / `src/Modules/GameCommand/Commands/BanGuildChatCommand.cs`），
 消费侧直接读它；本仓的消费侧读的是 `SessionGround.guild` 缓存（1038 门 `guild_cmd::Ctx::allow_guild`、
 行会聊天门 `sg.guild.ban_guild_chat`）⇒ 命令体翻 `GmSession` 镜像后**从不落地**。
 本卡按仓库既有的 `pending_*` 收口法补一跳：命令体装一次性标记，宿主在
@@ -35,7 +35,7 @@ oracle 的命令体翻的是**同一个** `PlayObject` 字段（`LetGuildCommand
   「绿字了但加人仍 758/5」，与 oracle 在可达域内**不等价**。S1 把缓存同步到镜像 ⇒ 等价。
 - 默认行为不变：现网 `Permission` 0 ⇒ 命令停在 `权限不够!!!`、不装标记 ⇒ 两字段与今日完全一致
   （用例 `gm_let_guild_permission_zero_keeps_add_member_at_758_5` 钉住）。
-- 不持久化：oracle 两字段都不落库（`PlayObject.cs:903/1007` 的 ctor；`WorldServer.cs` 的落库面只碰
+- 不持久化：oracle 两字段都不落库（`src/M2Server/Player/PlayObject.cs:903`（AllowGuild）与 `src/M2Server/Player/PlayObject.cs:1007`（BanGuildChat）的 ctor；`src/GameSrv/Word/WorldServer.cs` 的落库面只碰
   `AllowGuildReCall`）⇒ 重登回缺省 false / true；`guild_cmd::materialize` 用 `GuildSession::default()`
   的 `..` 展开，天然满足；用例断言。
 
@@ -73,8 +73,12 @@ oracle 的命令体翻的是**同一个** `PlayObject` 字段（`LetGuildCommand
 
 ### 4.2 散文锚
 
-`python -I -B tools/hygiene/docs_anchor_gate.py --prose --base 091a4893a` → **rc=0**（`RESULT: GREEN`；
-输出「检查 0」= 本卡与设计件都不在 `docs_anchor_registry.toml`，对新增行没有可判的 `path:line` 锚）。
+`python -I -B tools/hygiene/docs_anchor_gate.py --prose --base 091a4893a --paths docs/issues/openmir2-guild-gm-writeback.md`
+→ **rc=0**，原文：`prose-anchor gate：检查 3 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0` / `RESULT: GREEN`。
+（初版卡面写裸文件名 `LetGuildCommand.cs:12` 被同一门判 `PROSE_ANCHOR_PATH_MISSING` 红；已全部改为
+相对仓库根全路径：`src/Modules/GameCommand/Commands/LetGuildCommand.cs:12`、
+`src/Modules/GameCommand/Commands/BanGuildChatCommand.cs`、`src/M2Server/Player/PlayObject.cs:903/1007`、
+`src/GameSrv/Word/WorldServer.cs`。）
 白名单侧：`python -I -B tools/whitelist/t_reservation_gate.py check` → rc=0
 （`rows=310 whitelist=310 live=102 landed=208`，本卡未加 T 号、未改白名单）。
 
