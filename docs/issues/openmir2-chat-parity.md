@@ -164,8 +164,9 @@ oracle 的两层顺序：
   （第三次 `!hi` 期望成功支零帧，实际先撞 3s 刷屏门出两条红字）。
 - 编译过程留痕：`a6_dispatch_local` 新增 `say` 参数后，3 处既有直调用点 + 2 处新写位置的
   E0061/E0308 逐一修正（`None` 实参、本地 `CommandMessage` 类型、`format!` 占位符转义）。
-- 白名单锚门首跑：`RESULT: FAILED`，`RED ANCHOR_DRIFT D-13`（`chat.rs:198` 的 `hear_targets_at`
-  被本卡插入前移）→ 重钉 `chat.rs:217` → `ALL PASS（673 条锚）` rc=0（提交 `4ed251904`）。
+- 白名单锚门首跑：`RESULT: FAILED`，`RED ANCHOR_DRIFT D-13`（`chat.rs` 的 `hear_targets_at`
+  行号锚被本卡插入前移）→ 重钉到新行 → `ALL PASS（673 条锚）` rc=0（提交 `4ed251904`；
+  散文锚门禁高 churn 行号锚，卡面按此只写符号与文件、不写行号）。
 - 包级 clippy 首跑：`error: this function has too many arguments (8/7)`（`handle_plain_or_whisper`，
   c2 补两读源后 8 参）→ 就地 `#[allow(clippy::too_many_arguments)]` + 理由 →
   `cargo clippy -p game-svr --all-targets -- -D warnings` rc=0（提交 `d4ba6e870`）。
