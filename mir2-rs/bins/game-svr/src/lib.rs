@@ -17504,9 +17504,24 @@ fn handle_hit_cmd(
     let nx = i32::from(game_svr::feature::lo_word(recog) as i16);
     let ny = i32::from(game_svr::feature::hi_word(recog) as i16);
     if !game_svr::attackwire::at_self(nx, ny, cur_x, cur_y) {
+        // `PlayObject.Message.cs:1231-1239`：`ClientHitXY` 失败且 `delayTime == 0`
+        // ⇒ `SendRefMsg(RM_MOVEFAIL, …)` ⇒ `SM_MOVEFAIL(28)`（`:1468-1474`，带服务器坐标/朝向）。
+        // `delayTime != 0` 只在 `!CloseSpeedHackCheck` 的限速段写（`PlayObject.Attack.cs:845-895`）；
+        // 本仓不建模该段（G1 U14：缺省 true、无配置读点）⇒ 可达面恒 `delayTime == 0`。
+        // oracle 在此支**不改** `Dir`（`nX == CurrX && nY == CurrY` 才走 `AttackDir`）⇒ 用实体当前朝向。
+        let fail_dir = world.entities.get(actor_id).map_or(0, |e| e.ai.dir);
+        send_movefail(
+            gates,
+            displays,
+            world,
+            actor_id,
+            socket,
+            entry.gate_idx,
+            fail_dir,
+        );
         glog!(
             "DBG",
-            "攻击：目标 ({nx},{ny}) != 当前位置 ({cur_x},{cur_y}) ⇒ 不攻击（oracle 回 RM_MOVEFAIL，登记未接）ChrName={chr_name} ident={ident}"
+            "攻击：目标 ({nx},{ny}) != 当前位置 ({cur_x},{cur_y}) ⇒ 不攻击，回 SM_MOVEFAIL(28) ChrName={chr_name} ident={ident}"
         );
         return false;
     }
@@ -62121,6 +62136,87 @@ break
         );
         let rec = build_save_record(&saved, "atk", &world, &sessions["atk"], None);
         assert_eq!(rec.data.dir, 2, "F1：命中后立刻存档 ⇒ Dir = 尝试方向（右）");
+    }
+
+    /// **卡 `small-parity-1`（G1 §1 #10）**：`ClientHitXY` 坐标不符支回 `SM_MOVEFAIL(28)`。
+    ///
+    /// oracle `PlayObject.Message.cs:1231-1239`：`ClientHitXY` 失败且 `delayTime == 0`
+    /// ⇒ `SendRefMsg(RM_MOVEFAIL)` ⇒ `:1468-1474` 的 `SM_MOVEFAIL(ActorId, CurrX, CurrY, Dir)`
+    /// + `CharDesc` 尾。坐标不符支**不改** `Dir`（`AttackDir` 只在 `nX==CurrX && nY==CurrY` 内）。
+    ///
+    /// 红检：删 `send_movefail(...)` ⇒ 收不到 28 ⇒ 红；把 `fail_dir` 改成消息里的 `nDir`
+    /// （=4）⇒ series 低字节断言红（oracle 保持旧朝向 2）。
+    #[test]
+    fn attack_coordinate_mismatch_sends_movefail() {
+        use mir2_protocol::frame::CommandMessage;
+        use mir2_protocol::messages::{CM_HIT, SM_MOVEFAIL};
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.open_session("atk");
+        let mut atk_ent = mir2_world_bevy::EntitySpawn::new(0, "atk".to_string(), 10, 10);
+        atk_ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let attacker = world.enter_map("atk", atk_ent, 0).expect("进世界");
+        world.tick();
+        // 状态化朝向 2（右）；消息里的 nDir=4（下）只是尝试方向，失败支不得改朝向。
+        world.entities.get_mut(attacker).unwrap().ai.dir = 2;
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            attacker,
+            downlink::ActorDisplay::new(2, 0, 111, 0, 0, 255, b"atk".to_vec()),
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ua".into(),
+                chr_name: "atk".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: attacker,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        sessions.insert("atk".into(), test_session_ground(attacker));
+        let catalog = game_svr::ability::StdItemCatalog::new();
+
+        // 请求坐标 (11,11) ≠ 当前 (10,10) ⇒ 拒攻击 + SM_MOVEFAIL。
+        assert!(
+            !handle_hit_cmd(
+                CM_HIT,
+                game_svr::feature::make_long(11, 11),
+                4,
+                "atk",
+                901,
+                &online,
+                &mut world,
+                &mut displays,
+                &mut sessions,
+                &gates,
+                &catalog,
+            ),
+            "坐标不符 ⇒ 不进攻击"
+        );
+        let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("必须回 SM_MOVEFAIL(28)")
+        else {
+            panic!("应为 SendFrame")
+        };
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(cm.ident, SM_MOVEFAIL, "ident=28");
+        assert_eq!(cm.recog, attacker, "Recog=ActorId");
+        assert_eq!((cm.param, cm.tag), (10, 10), "Param/Tag=服务器 CurrX/CurrY");
+        assert_eq!(cm.series & 0xFF, 2, "Dir=当前朝向（失败支不改向）");
+        assert!(
+            world.entities.get(attacker).unwrap().ai.dir == 2,
+            "实体朝向保持 2（oracle 失败支不改 Dir）"
+        );
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "只回一条 28"
+        );
     }
 
     /// **攻击批 A 用例⑦（宿主排水 · 正常支）**：`drain_yedo_events` 把世界的攻杀事件落到
