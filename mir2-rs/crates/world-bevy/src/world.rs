@@ -5995,7 +5995,12 @@ impl World {
             let Some(t) = self.entities.spawn_cloned(tid) else {
                 continue;
             };
-            if crate::combat::is_proper_target_grouped_direct(&caster, &t, &group) {
+            if crate::combat::is_proper_target_grouped_direct_guild(
+                &caster,
+                &t,
+                &group,
+                self.guild_relation(caster_id, tid),
+            ) {
                 let (power, damage_u16) =
                     crate::combat::group_melee_damage(&mut self.rng, &caster, &t, atk);
                 let damage = i32::from(damage_u16);
@@ -7890,7 +7895,12 @@ impl World {
         for _ in 0..12 {
             if let Some(obj_id) = self.moving_object_at(map_id, sx, sy, true) {
                 let proper = self.entities.get(obj_id).is_some_and(|t| {
-                    crate::combat::is_proper_target_grouped_direct(&caster, &t, &group)
+                    crate::combat::is_proper_target_grouped_direct_guild(
+                        &caster,
+                        &t,
+                        &group,
+                        self.guild_relation(caster_id, obj_id),
+                    )
                 });
                 if proper {
                     let anti = self
@@ -19767,6 +19777,55 @@ mod tests {
             def_max_power: 1, // `GetPower` 的 `random_below(def_max_power - def_power)` 分界 > 0
             ..Default::default()
         }
+    }
+
+    /// **卡 `small-parity-1`（G1 §1 #2 接线）**：`cast_pass_through_spell` 的直通判定
+    /// 必须带行会关系——`HAM_GUILD` 下同会目标不可命中、异会目标照中。
+    /// 改回 `is_proper_target_grouped_direct`（NONE）⇒ 同会目标进入 `hits` ⇒ 红。
+    #[test]
+    fn pass_through_spell_uses_guild_relation_for_ham_guild() {
+        let mut w = World::new(64, 64);
+        let mut c = ent(1, "caster", 10, 10, ACTOR_RACE_PLAY);
+        c.attack_mode = crate::combat::ATTACK_MODE_HAM_GUILD;
+        w.add_entity(c);
+        w.add_entity(ent(2, "same", 12, 10, ACTOR_RACE_PLAY));
+        w.add_entity(ent(3, "other", 14, 10, ACTOR_RACE_PLAY));
+        w.tick();
+        let g1 = crate::castle::GuildId(1);
+        w.set_actor_guild(1, g1);
+        w.set_actor_guild(2, g1);
+        w.set_actor_guild(3, crate::castle::GuildId(2));
+        let m = magic(9);
+        let out = w.cast_pass_through_spell(1, &m, 2, 20, 10, 0x0A06, 8, false);
+        let hit: Vec<i32> = out.hits.iter().map(|h| h.target_id).collect();
+        assert_eq!(
+            hit,
+            vec![3],
+            "HAM_GUILD：同会(2)不可命中、异会(3)照中；实际 {hit:?}"
+        );
+    }
+
+    /// 同上：`cast_group_melee_spell` 的直通判定同样带行会关系。
+    #[test]
+    fn group_melee_spell_uses_guild_relation_for_ham_guild() {
+        let mut w = World::new(64, 64);
+        let mut c = ent(1, "caster", 10, 10, ACTOR_RACE_PLAY);
+        c.attack_mode = crate::combat::ATTACK_MODE_HAM_GUILD;
+        w.add_entity(c);
+        w.add_entity(ent(2, "same", 12, 10, ACTOR_RACE_PLAY));
+        w.add_entity(ent(3, "other", 13, 10, ACTOR_RACE_PLAY));
+        w.tick();
+        let g1 = crate::castle::GuildId(1);
+        w.set_actor_guild(1, g1);
+        w.set_actor_guild(2, g1);
+        w.set_actor_guild(3, crate::castle::GuildId(2));
+        let out = w.cast_group_melee_spell(1, 1, 12, 10);
+        let ids: Vec<i32> = out.targets.iter().map(|t| t.target_id).collect();
+        assert_eq!(
+            ids,
+            vec![3],
+            "HAM_GUILD：同会(2)不可命中、异会(3)照中；实际 {ids:?}"
+        );
     }
 
     /// **A-5 技能 15（`SKILL_DEJIWONHO`）→ `defence_up` + oracle 的中心格 bug**：
