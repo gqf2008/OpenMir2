@@ -359,3 +359,4 @@
 | T-326 | openmir2-delaycall-followup#delay-trigger | 2026-12-06T01:40:53Z | 在用 |
 | T-327 | openmir2-pk-settlement | 2026-12-06T02:03:46Z | 在用 |
 | T-328 | openmir2-guild-ally-model-write | 2026-12-06T05:25:19Z | 在用 |
+| T-331 | openmir2-pk-settlement-window-orchestration | 2026-12-06T12:27:48Z | 在用 |
