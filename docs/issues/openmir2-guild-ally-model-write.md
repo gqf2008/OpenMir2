@@ -88,7 +88,8 @@
 - `a46e7cc22` feat(guild)：`ally_guild` 恢复 `Add` + K1/K2 + 旧断言订正。
 - `e6db05826` feat(data)：读档 case 3 恢复 `Add` + K3 + 旧断言订正。
 - `cb4d69348` style(guild)：fmt 折行（用例两处）。
-- 本卡面提交（本条）：卡面 + `whitelist.md` A-14 锚行随 `gbk` 位移 678→685。
+- 本卡面提交：卡面 + `whitelist.md` A-14 锚行随 `gbk` 位移 678→685（`fcd54e9a7`）。
+- `d09821ee1` / `146449aee` docs(whitelist)：T-328 登记行 + `T-RESERVATIONS.md` 预约行。
 - 定向测试：`cargo test -p mir2-data --lib guild` = 9 passed / 0 failed；
   `cargo test -p mir2-world-bevy --lib guild` = 55 passed / 0 failed；
   `cargo test -p mir2-world-bevy --lib ally_guild` = 3 passed / 0 failed。
