@@ -128,13 +128,17 @@ literal 臂（对照）：
 | --- | --- | --- |
 | fmt | `cargo fmt --all -- --check` | rc=0 |
 | clippy | `cargo clippy --workspace --all-targets -- -D warnings` | rc=0 |
-| 单测（game-svr） | `cargo test -p game-svr --lib -j 4` | 2701 passed / 0 failed / 250 ignored |
-| 单测（world-bevy） | `cargo test -p mir2-world-bevy --lib -j 4` | 972 passed / 0 failed |
+| 单测（game-svr） | `cargo test -p game-svr --lib -j 4` | 2709 passed / 0 failed / 250 ignored |
+| 单测（world-bevy） | `cargo test -p mir2-world-bevy --lib -j 4` | 974 passed / 0 failed |
 | 对拍 | `cargo test -p mir2-parity-tests -j 4` | 14 个测试二进制全 ok，67 passed / 0 failed |
 | 消息码 | `cargo run -p msgcodegen -- --check` | OK：604 条常量与 C# 源一致 |
-| 文档锚 | `python -I -B tools/hygiene/docs_anchor_gate.py --prose --base ffe340633` | GREEN |
-| T 号预约 | `python -I tools/whitelist/t_reservation_gate.py check` | GREEN（300 行 / 300 号 / max=T-321） |
-| 白名单审计 | `python -I -B mir2-rs/tests/parity/m3/m3_whitelist_registry_audit.py audit` | GREEN（entries=300，无重复） |
+| 文档锚 | `python -I -B tools/hygiene/docs_anchor_gate.py --prose --base 6a2d5adc9` | GREEN（检查 12 / 悬空 0 / 越界 0） |
+| T 号预约 | `python -I tools/whitelist/t_reservation_gate.py check` | GREEN（303 行 / 303 号 / max=T-324） |
+| 白名单审计 | `python -I -B mir2-rs/tests/parity/m3/m3_whitelist_registry_audit.py audit` | GREEN（entries=303，无重复） |
+
+> 2026-12-06 二轮复跑口径：分支先 rebase 到 `586d10abe`（29 卡共享模块）并按总监裁决收敛
+> literal 臂开关，再 merge `walgit/master=6a2d5adc9`（合并冲突仅两份登记表），
+> 上表全部在新树上重跑（merge-base = 6a2d5adc9 = master tip）。
 
 两臂用例逐名（均为 `ok`，见 `gs-lib.out` / `wb-lib.out`）：
 
