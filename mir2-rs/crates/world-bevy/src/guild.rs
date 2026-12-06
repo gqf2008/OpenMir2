@@ -133,6 +133,12 @@ pub struct GuildConfig {
     /// 宿主把结果放进本字段，模型/会话层只读它，不各自读环境变量。
     /// **缺省 `false` = oracle 字面臂**（1044 恒 `-4`、1045 恒 `0`、`@允许联盟` 零帧）。
     pub guild_intent: bool,
+    /// **行会战宣战意图臂**（卡 `openmir2-guild-war-intent`，T-334）：`true` = 意图臂。
+    ///
+    /// 开关在 `mir2_shared::guild_war_intent`（`MIR2_GUILD_WAR_INTENT=intent`，启动期读一次）；
+    /// 宿主把结果放进本字段，模型/宿主层只读它，不各自读环境变量。
+    /// **缺省 `false` = oracle 字面臂**（N2 反置 / 读档 `WarTime=0` / N6 先扣钱 / type=1 零帧）。
+    pub guild_war_intent: bool,
 }
 
 impl Default for GuildConfig {
@@ -148,6 +154,7 @@ impl Default for GuildConfig {
             guild_msg_b_color: GUILD_MSG_B_COLOR_DEFAULT,
             guild_recall_time: GUILD_RECALL_TIME_DEFAULT,
             guild_intent: false,
+            guild_war_intent: false,
         }
     }
 }
@@ -693,6 +700,43 @@ impl GuildState {
                 messages.push(format!("***{guild_name}行会战争开始(三个小时)"));
             }
             result = war_guild;
+        }
+        self.update_guild_file(now_tick);
+        AddWarGuildOutcome { result, messages }
+    }
+
+    /// `AddWarGuild` 的**意图臂**（卡 `openmir2-guild-war-intent`，T-334；B1 / D3=A 刷新）：
+    ///
+    /// - 找到既有战表项 ⇒ **写回该项**（`WarTick=now`、`WarTime=cfg`），发
+    ///   `***{名}行会战争将持续三个小时。` 一条，**不新增条目**；
+    /// - 没找到 ⇒ 新建一条（`WarTick=now`、`WarTime=cfg`），发
+    ///   `***{名}行会战争开始(三个小时)` 一条。
+    ///
+    /// 副作用（已为盟友 ⇒ 不建不刷新）与字面臂一致；`UpdateGuildFile` 照旧无条件。
+    /// 字面臂 [`Self::add_war_guild`]（N2 副本语义 + 重复追加）逐字节不变。
+    pub fn add_war_guild_intent(
+        &mut self,
+        guild_name: &str,
+        cfg: &GuildConfig,
+        now_tick: i32,
+    ) -> AddWarGuildOutcome {
+        let mut result = WarGuild::default();
+        let mut messages = Vec::new();
+        if !self.is_ally_guild(guild_name) {
+            if let Some(war) = self.wars.iter_mut().find(|w| w.guild_name == guild_name) {
+                war.war_tick = now_tick;
+                war.war_time = cfg.guild_war_time;
+                result = war.clone();
+                messages.push(format!("***{guild_name}行会战争将持续三个小时。"));
+            } else {
+                result = WarGuild {
+                    guild_name: guild_name.to_string(),
+                    war_tick: now_tick,
+                    war_time: cfg.guild_war_time,
+                };
+                self.wars.push(result.clone());
+                messages.push(format!("***{guild_name}行会战争开始(三个小时)"));
+            }
         }
         self.update_guild_file(now_tick);
         AddWarGuildOutcome { result, messages }
@@ -1283,6 +1327,138 @@ impl GuildManager {
             // else：oracle `warGuild.WarTick = 0;`（`:3373`）是对 **本地副本** 赋值
             //（`WarGuild` 是 record struct）⇒ 列表零副作用，仅令 `boReQuestOk` 保持 false。
         }
+        if request_ok {
+            events.push(GuildWarEvent::ServerGroupMsg {
+                guild: my_name.to_string(),
+            });
+            events.push(GuildWarEvent::ServerGroupMsg {
+                guild: req.target_guild.to_string(),
+            });
+        }
+        GuildWarOutcome {
+            events,
+            gold_spent,
+            request_ok,
+        }
+    }
+
+    /// 行会战宣战全链的**意图臂**（卡 `openmir2-guild-war-intent`，T-334；B1+B2+B3，D3=A 刷新）。
+    ///
+    /// 与字面臂 [`Self::request_guild_war`] 的文字与帧面同源，但门序按 B3 修 N6：
+    /// **先判目标 / 掌门 / 0 区 / 钱，再扣钱**（非掌门 / 非 0 区 / 目标缺失不再白扣）。
+    /// 双向 `AddWarGuild` 走 [`GuildState::add_war_guild_intent`]（B1：找到 ⇒ 刷新该项、
+    /// 没找到 ⇒ 新建；均只发一条消息、**不追加重复条目**）。`SS_207` 在双向都成功后发两条。
+    ///
+    /// **接受的副作用**（D3=A 刷新的直接结果，卡面写明）：交战中重复宣战会付 `GuildWarPrice`
+    /// 把战争续满（可无限延长）。
+    pub fn request_guild_war_intent(
+        &mut self,
+        req: &GuildWarRequest<'_>,
+        cfg: &GuildConfig,
+        now_tick: i32,
+        online: impl Fn(&str) -> bool,
+    ) -> GuildWarOutcome {
+        let mut events = Vec::new();
+        // ---- 第 1 层（B3 门序）：目标存在 ----
+        if self.find_guild(req.target_guild).is_none() {
+            events.push(GuildWarEvent::SysMsg {
+                text: format!("行会 {} 不存在!!!", req.target_guild),
+            });
+            return GuildWarOutcome {
+                events,
+                gold_spent: 0,
+                request_ok: false,
+            };
+        }
+        // ---- 第 2 层：`PlayObject.ReQuestGuildWar` 的三道门（B3：全部先于扣钱）----
+        if req.requester_guild.is_none() || req.requester_rank_no != 1 {
+            events.push(GuildWarEvent::SysMsg {
+                text: "只有行会掌门人才能申请!!!".to_string(),
+            });
+            return GuildWarOutcome {
+                events,
+                gold_spent: 0,
+                request_ok: false,
+            };
+        }
+        if req.server_index != 0 {
+            events.push(GuildWarEvent::SysMsg {
+                text: "这个命令不能在本服务器上使用!!!".to_string(),
+            });
+            return GuildWarOutcome {
+                events,
+                gold_spent: 0,
+                request_ok: false,
+            };
+        }
+        if self.find_guild(req.target_guild).is_none() {
+            events.push(GuildWarEvent::SysMsg {
+                text: "行会不存在!!!".to_string(),
+            });
+            return GuildWarOutcome {
+                events,
+                gold_spent: 0,
+                request_ok: false,
+            };
+        }
+        // ---- 金币门（NPC 层）：过了才扣（B3）----
+        if req.gold < req.war_price {
+            events.push(GuildWarEvent::SysMsg {
+                text: "你没有足够的金币!!!".to_string(),
+            });
+            return GuildWarOutcome {
+                events,
+                gold_spent: 0,
+                request_ok: false,
+            };
+        }
+        let gold_spent = req.war_price;
+
+        let my_name = req.requester_guild.unwrap_or_default();
+        let Some(my_idx) = self.guilds.iter().position(|g| g.name == my_name) else {
+            return GuildWarOutcome {
+                events,
+                gold_spent,
+                request_ok: false,
+            };
+        };
+        let target_idx = self
+            .guilds
+            .iter()
+            .position(|g| g.name == req.target_guild)
+            .expect("target checked above");
+
+        let first = self.guilds[my_idx].add_war_guild_intent(req.target_guild, cfg, now_tick);
+        for text in &first.messages {
+            events.push(GuildWarEvent::GuildMsg {
+                guild: my_name.to_string(),
+                text: text.clone(),
+            });
+        }
+        for member in self.guilds[my_idx].ref_member_name(&online) {
+            events.push(GuildWarEvent::RefShowName {
+                guild: my_name.to_string(),
+                member,
+            });
+        }
+
+        // 双向：目标会也建/刷新对本会的战表项（意图臂下每次都返回真实条目）。
+        let second = self.guilds[target_idx].add_war_guild_intent(my_name, cfg, now_tick);
+        for text in &second.messages {
+            events.push(GuildWarEvent::GuildMsg {
+                guild: req.target_guild.to_string(),
+                text: text.clone(),
+            });
+        }
+        for member in self.guilds[target_idx].ref_member_name(&online) {
+            events.push(GuildWarEvent::RefShowName {
+                guild: req.target_guild.to_string(),
+                member,
+            });
+        }
+        // 字面臂的 `boReQuestOk` 条件（反向后战表本不存在 ⇒ 目标会返回 default）在意图臂下
+        // 退化为「反向条目是否真的写入」——写入了（非盟友）就是成功。
+        let request_ok = !second.result.guild_name.is_empty();
         if request_ok {
             events.push(GuildWarEvent::ServerGroupMsg {
                 guild: my_name.to_string(),
@@ -2096,6 +2272,252 @@ mod tests {
         assert_eq!(ended[0].2, "***会B行会战争结束");
         assert!(mgr.guilds[0].wars.is_empty());
         assert!(mgr.guilds[0].bo_changed, "Run 到期 ⇒ UpdateGuildFile 置脏");
+    }
+
+    // ---- 意图臂（T-334）：B1 刷新 / B3 先判后扣 ----
+
+    #[test]
+    fn add_war_guild_intent_first_creates_single_entry() {
+        let mut g = GuildState::new("会");
+        let out = g.add_war_guild_intent("敌", &cfg(), 500);
+        assert_eq!(g.wars.len(), 1, "意图臂：未在战 ⇒ 建一条");
+        assert_eq!(g.wars[0].war_tick, 500);
+        assert_eq!(g.wars[0].war_time, cfg().guild_war_time);
+        assert_eq!(out.result.guild_name, "敌");
+        assert_eq!(out.messages, vec!["***敌行会战争开始(三个小时)".to_string()]);
+        assert!(g.bo_changed);
+    }
+
+    #[test]
+    fn add_war_guild_intent_repeat_refreshes_same_entry() {
+        let mut g = GuildState::new("会");
+        g.wars.push(WarGuild {
+            guild_name: "敌".into(),
+            war_tick: 1,
+            war_time: 100,
+        });
+        let out = g.add_war_guild_intent("敌", &cfg(), 500);
+        assert_eq!(g.wars.len(), 1, "D3=A 刷新：不追加重复条目");
+        assert_eq!(g.wars[0].war_tick, 500, "列表项被真正写回（不是副本语义）");
+        assert_eq!(g.wars[0].war_time, cfg().guild_war_time);
+        assert_eq!(out.result.war_tick, 500);
+        assert_eq!(out.messages, vec!["***敌行会战争将持续三个小时。".to_string()]);
+    }
+
+    #[test]
+    fn request_guild_war_intent_non_master_pays_nothing() {
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        let out = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 99, 0, "会B", 30_000, 30_000),
+            &cfg(),
+            1_000,
+            |_| true,
+        );
+        assert_eq!(
+            out.events,
+            vec![GuildWarEvent::SysMsg {
+                text: "只有行会掌门人才能申请!!!".into()
+            }]
+        );
+        assert_eq!(out.gold_spent, 0, "B3：判掌门在扣钱之前 ⇒ 不白扣");
+        assert!(!out.request_ok);
+        assert!(mgr.guilds[0].wars.is_empty());
+    }
+
+    #[test]
+    fn request_guild_war_intent_no_guild_pays_nothing() {
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        let out = mgr.request_guild_war_intent(
+            &war_req(None, 1, 0, "会B", 30_000, 30_000),
+            &cfg(),
+            1_000,
+            |_| true,
+        );
+        assert_eq!(out.gold_spent, 0);
+        assert_eq!(
+            out.events,
+            vec![GuildWarEvent::SysMsg {
+                text: "只有行会掌门人才能申请!!!".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn request_guild_war_intent_non_zero_server_pays_nothing() {
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        let out = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 1, 3, "会B", 30_000, 30_000),
+            &cfg(),
+            1_000,
+            |_| true,
+        );
+        assert_eq!(out.gold_spent, 0);
+        assert_eq!(
+            out.events,
+            vec![GuildWarEvent::SysMsg {
+                text: "这个命令不能在本服务器上使用!!!".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn request_guild_war_intent_target_missing_pays_nothing() {
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        let out = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 1, 0, "无此会", 50_000, 30_000),
+            &cfg(),
+            1_000,
+            |_| true,
+        );
+        assert_eq!(out.gold_spent, 0);
+        assert_eq!(
+            out.events,
+            vec![GuildWarEvent::SysMsg {
+                text: "行会 无此会 不存在!!!".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn request_guild_war_intent_insufficient_gold_pays_nothing() {
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        let out = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 1, 0, "会B", 29_999, 30_000),
+            &cfg(),
+            1_000,
+            |_| true,
+        );
+        assert_eq!(out.gold_spent, 0);
+        assert_eq!(
+            out.events,
+            vec![GuildWarEvent::SysMsg {
+                text: "你没有足够的金币!!!".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn request_guild_war_intent_first_declaration_creates_both_and_ss207() {
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        let out = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 1, 0, "会B", 30_000, 30_000),
+            &cfg(),
+            1_000,
+            |_| true,
+        );
+        assert_eq!(out.gold_spent, 30_000);
+        assert!(out.request_ok, "双向建表成功 ⇒ SS_207");
+        assert_eq!(mgr.guilds[0].wars.len(), 1);
+        assert_eq!(mgr.guilds[1].wars.len(), 1);
+        assert_eq!(mgr.guilds[0].wars[0].guild_name, "会B");
+        assert_eq!(mgr.guilds[1].wars[0].guild_name, "会A");
+        assert_eq!(mgr.guilds[0].wars[0].war_tick, 1_000);
+        assert_eq!(mgr.guilds[1].wars[0].war_tick, 1_000);
+        let msgs: Vec<(&str, &str)> = out
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                GuildWarEvent::GuildMsg { guild, text } => Some((guild.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            msgs,
+            vec![
+                ("会A", "***会B行会战争开始(三个小时)"),
+                ("会B", "***会A行会战争开始(三个小时)"),
+            ]
+        );
+        let ss207 = out
+            .events
+            .iter()
+            .filter(|e| matches!(e, GuildWarEvent::ServerGroupMsg { .. }))
+            .count();
+        assert_eq!(ss207, 2, "SS_207 ×2（本会 + 目标会）");
+    }
+
+    #[test]
+    fn request_guild_war_intent_repeat_refreshes_both_sides_single_entry() {
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        let first = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 1, 0, "会B", 60_000, 30_000),
+            &cfg(),
+            1_000,
+            |_| true,
+        );
+        assert!(first.request_ok);
+        // 第二次宣战（tick 1_500）：两面各刷新一条，不新增。
+        let second = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 1, 0, "会B", 60_000, 30_000),
+            &cfg(),
+            1_500,
+            |_| true,
+        );
+        assert_eq!(second.gold_spent, 30_000, "刷新语义下重复宣战照收 3 万（卡面写明）");
+        assert_eq!(mgr.guilds[0].wars.len(), 1);
+        assert_eq!(mgr.guilds[1].wars.len(), 1);
+        assert_eq!(mgr.guilds[0].wars[0].war_tick, 1_500);
+        assert_eq!(mgr.guilds[1].wars[0].war_tick, 1_500);
+        let msgs: Vec<(&str, &str)> = second
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                GuildWarEvent::GuildMsg { guild, text } => Some((guild.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            msgs,
+            vec![
+                ("会A", "***会B行会战争将持续三个小时。"),
+                ("会B", "***会A行会战争将持续三个小时。"),
+            ]
+        );
+    }
+
+    #[test]
+    fn request_guild_war_intent_then_run_expires_single_entry() {
+        let mut conf = cfg();
+        conf.guild_war_time = 1_000;
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        let out = mgr.request_guild_war_intent(
+            &war_req(Some("会A"), 1, 0, "会B", 30_000, 30_000),
+            &conf,
+            2_000,
+            |_| true,
+        );
+        assert!(out.request_ok);
+        assert_eq!(mgr.guilds[0].wars.len(), 1);
+        assert!(mgr.run(3_000).is_empty(), "差 == WarTime 不过期");
+        let events = mgr.run(3_001);
+        let ended: Vec<(&str, &str, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                GuildRunEvent::WarEnded {
+                    guild,
+                    enemy,
+                    message,
+                } => Some((guild.as_str(), enemy.as_str(), message.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended.len(), 2, "两面各到期一条（每面单条）");
+        assert_eq!(ended[0], ("会A", "会B", "***会B行会战争结束"));
+        assert!(mgr.guilds[0].wars.is_empty());
     }
 
     /// T6（简报 §4）：公告分段 = `GetValidStr3(..., '\r')` + `RemoveEmptyEntries` 语义。
