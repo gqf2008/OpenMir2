@@ -7,9 +7,13 @@
 > ③判读器要求。PK 结算实现（默认 `intent` 臂 + 观测线）已合 master，本卡只解决
 > 「怎么在真机上把结算路走通并取证」。
 >
-> **v3 版（2026-12-07 夜）**：追加**登录落点随机**机制与「登录→走位→核位」前缀（§3、§7.3）；
-> 2026-12-07 01:25 窗口在 B 首登位置门 BLOCKED，固定战区说法作废。关联工具卡
+> **v4 版（2026-12-07 夜）**：订正登录落点机制——**只有 `HP<=0` 的死亡改写支才随机**；
+> `HP>0` 登录精确落记录格（§3 引言、§7.3）。开窗前用 `hp_preset` 把 B/F1 的存档 HP 写回
+> MaxHP ⇒ 登录即精确落位、walk 0 步；走位降为死亡路径/移位/安全垫。关联工具卡
 > `openmir2-probe-walk-step`（f9，L 级：waypoints 走位 + pk2 编排接线）。
+>
+> **v3 版（2026-12-07 夜）**：追加「登录→走位→核位」前缀（§3、§7.3）；
+> 2026-12-07 01:25 窗口在 B 首登位置门 BLOCKED，固定战区说法作废。
 >
 > **v2 版（2026-12-06 夜）**：§3 配方**整节重写**。原「A1 铺垫 + F1 单刀处决」配方经 23:07
 > 实证**作废**——结算归属不是致命刀者，而是受害者 6s 内**首个命中者 `ExpHitter`**（§2.2）；
@@ -116,17 +120,25 @@
 **F1**（处决者，**全程白名**，同会话完成两杀）。同图非 SAFE/FIGHT（现成点：3 号图
 `(350,148)/(351,148)`，2026-12-06 窗口 s4/s6 已验可走、可打真伤害）。
 
-> **登录落点（2026-12-07 实测）**：登录出生在 **StartPoint 半径内随机格**——`GetStartPoint()`
-> 只把 Home 覆盖为 StartPoint 表坐标（330,330），**不决定落点**；DB 的 MapName/CX/CY/Home*
-> 也不决定。实测两轮不同：2026-12-06 落 `(332,331)`、2026-12-07 落 `(328,328)`。
-> ⇒「StartPoint 一带固定战区、零成本开打」**不成立**；所有角色一律
-> **登录 → 走位到目标格 → 核位** 后才进入置灰/出刀步骤。
+> **登录落点（按存档 HP 分路径，2026-12-07 订正）**：
+> - **`HP > 0`**：登录**精确落在记录格**——`MapName/CurrX/CurrY` 直接取存档
+>   （`src/GameSrv/Word/WorldServer.cs:1105` `MapName`、`src/GameSrv/Word/WorldServer.cs:1106` `CurrX`、
+>   `src/GameSrv/Word/WorldServer.cs:1107` `CurrY`），HP 取存档（`src/GameSrv/Word/WorldServer.cs:1114` `Abil`），**无随机**。
+> - **`HP <= 0`**：走**死亡改写支**（`src/GameSrv/Word/WorldServer.cs:324` `Abil` 门 → `src/GameSrv/Word/WorldServer.cs:349`
+>   `Abil` 写 14），落点 = `Home` −2 + Random(5)（±2 随机，`src/GameSrv/Word/WorldServer.cs:339` `CurrX`、
+>   `src/GameSrv/Word/WorldServer.cs:340` `CurrY`），且 `Home` 已被 `GetStartPoint()` 覆盖为出生点表坐标（330,330）。
+> ⇒ 2026-12-07 01:25 的 BLOCKED 根因是 **B 的存档 HP=0 触发了死亡支**，不是「所有登录都随机」。
+> ⇒ 开窗前用 `hp_preset` 把 B/F1 的 `characters_ablity.Hp` 写回 MaxHP ⇒ 登录即精确落位、
+>   walk 0 步；走位只用于死亡路径/移位/安全垫（Rust 侧同源 `relocate_on_death`，world-bevy）。
 
 1. **前置登记（硬门，不做不许开打）**：
-   - **走位能力**：probe 当前无 walk 动作（缺口卡 `openmir2-probe-walk-step`，f9，L 级：
-     waypoints 走位 + pk2 编排接线）；开打前必须实现/接入，或改用带走位的驱动；
-   - **登录后核位**：每个人登录后先读自己的坐标帧，走到 V/诱饵格/exec 格并复核，
-     不得沿用 DB 预置格的「以为在位」（见本节引言与 §7.3）；
+   - **`hp_preset`（硬门）**：开窗前把 B/F1（及需要精确落位的角色）的 `characters_ablity.Hp`
+     写回 `MaxHP`（护栏同 `db_preset`：前后全表 MD5、仅 `--allow-row` 行可变、失败回滚）；
+     `HP>0` 登录即精确落 `CurrMap/CX/CY`，walk 0 步；
+   - **走位能力（降级为安全垫）**：仅死亡路径、移位或核位失败时使用（缺口卡
+     `openmir2-probe-walk-step`，f9，L 级：waypoints 走位 + pk2 编排接线）；
+   - **登录后核位**：读自己坐标帧确认在 V/诱饵格/exec 格（`HP>0` 路径应为精确格）；
+     不得沿用 DB 预置格的「以为在位」；
    - **武器 DC 区间**：登记 B 与 F1 的武器 DC（例：2026-12-06 事故 `loadbot10` 带皓月神剑
      DC18–130，**8 刀打死 19HP 诱饵**，产生非目标 settle）；
    - **诱饵 HP**：A1 必须用高 HP 站桩（≥271，最好 989），且 **A1 全程不得命中 B**；
@@ -141,10 +153,11 @@
    - B 死亡 ⇒ `PK_SETTLE killer=F1 point=100` + F1 的 `656(251)`（0→1 档）；
    - F1 的刀若没杀死 B 而在 6s 内停手，B 的灰还在，可继续补刀；
    - 旁证：F1 的首刀在 B 的流里是 `SM_STRUCK`（hitter=F1），B 的 `SM_NOWDEATH(34)` 对齐 F1 刀链。
-4. **二杀（同一会话）**：B 死亡后重登、回预置点（B 重登清灰）⇒ 重走第 2 步（B 再打 A1 置灰）
-   ⇒ F1 再连续多刀杀 B ⇒ `PK_SETTLE killer=F1 point=200` + `656(249)`。
-   **F1 不得重登**（重登 PkPoint 归 0，200 拿不到）；两杀之间 F1 可以等待，但 B 的灰
-   （每次 ≤60s）与 `ExpHitter`（6s）按第 2、3 步重新建立。
+4. **二杀（同一会话）**：B 死亡 → 确认 B 的存档 `Hp=0`（死亡落库）→ B 登出 →
+   `hp_preset` 把 B 的 `characters_ablity.Hp` 写回 271 → B 重新登录（`HP>0` ⇒ **精确落 V**，
+   无随机、不回 HP=14）→ 重走第 2 步（B 再打 A1 置灰）→ F1 再连续多刀杀 B ⇒
+   `PK_SETTLE killer=F1 point=200` + `656(249)`。**F1 不得重登**（重登 PkPoint 归 0，200 拿不到）；
+   两杀之间 F1 可以等待，但 B 的灰（每次 ≤60s）与 `ExpHitter`（6s）按第 2、3 步重新建立。
 5. **收尾**：三端 `frames.ndjson` 的 656 行（并集，47 属于 B、251/249 属于 F1）、`c2s.ndjson`
    的攻击帧、服务端日志（每事件一条 `PK_SETTLE` + B 的 `PKFLAG_SET`）、`run.json` 入档。
 
@@ -187,8 +200,8 @@ A1 的第一刀即占住受害者的 `ExpHitter`（§2.2），且 A1 打白名 B
 ## 5. 预置/驱动脚本要求（本卡交付物之一）
 
 1. `db_preset`：N 行位置（B、A1、F1..F2）；`--allow-row` 覆盖这些角色的非位置列；
-   其它行零 diff（全表 MD5）。**注意：预置只写记录，不决定登录落点**（登录出生是 StartPoint
-   半径内随机格，§3 引言）——必须配合走位步与登录后核位。
+   其它行零 diff（全表 MD5）。**注意：预置只写 Map/CX/CY/Home*；登录落点由存档 `Hp` 分路径**
+   （`HP>0` 精确落记录格，`HP<=0` 走死亡支随机落 Home±2，§3 引言）——必须配合 `hp_preset`。
 2. probe 能力缺口（需工具卡补，或在驱动脚本里绕过）：
    - **「打一刀就停 / 打到 HP 阈值就停」**：现有 `kill` 步只有 `max_swings`，没有 HP 阈值。
      两条路：① 给 probe 加「读自身流里某 ActorId 的 `SM_STRUCK.param`，≤阈值停」的步；
@@ -253,18 +266,25 @@ A1 的第一刀即占住受害者的 `ExpHitter`（§2.2），且 A1 打白名 B
 
 - 结果行原文：`RESULT pk2 BLOCKED b_login_pos={'x': 328, 'y': 328, 'actor': 37058} want=(332, 331)`
   （B 首登 1.5s 后即被位置门拦下）。
-- 机制归因（权威）：登录出生 = **StartPoint 半径内随机格**；`GetStartPoint()` 只把 Home 覆盖为
-  StartPoint 表坐标（330,330），**不决定落点**；DB 的 MapName/CX/CY/Home* 同样不决定。
-  两轮实测不同：2026-12-06 落 `(332,331)`、2026-12-07 落 `(328,328)`。
+- 机制归因（权威）：**B 的存档 HP=0 → 登录走死亡改写支**（`src/GameSrv/Word/WorldServer.cs:324`
+  `Abil` 门 → `src/GameSrv/Word/WorldServer.cs:349` 写 14），落点 = `Home` −2 + Random(5)
+  （±2 随机，`src/GameSrv/Word/WorldServer.cs:339` `CurrX`；`GetStartPoint()` 已把 Home 覆盖为
+  出生点表坐标 330,330）。`HP>0` 登录是**精确记录格、无随机**（§3 引言）。
+  两轮实测不同：2026-12-06 落 `(332,331)`、2026-12-07 落 `(328,328)`——两次都是**死亡后重登
+  （存档 HP=0）**，正是死亡支的随机落点。
 - 零消耗：事件 1 未开始（诱饵/F1 从未登录、零出手）；自 START_MS 之后
   `PK_SETTLE`/`PKFLAG_SET` **0 行**，无 `SM_STRUCK(31)`、无 656 帧；三账号 `PkPoint=0`。
 - DB 指纹：01:14 pair 299260b0→9ae81374；01:14 exec →8573a58a；01:25 两次预置
   before/after 均 8573a58a（changed_ids=[]，目标已在位）；窗口后 **1df2051e**——仅
   **12246（loadbot10）一行**变化（服务端登录存档把 MapName/CX/CY 332,331→328,328、
   Home*→330,330），其余 11840 行零变化。
-- 对配方的修正：§3 改为「登录→走位→核位→置灰/出刀」；固定战区说法删除（§3 引言）。
-- **B 重登 HP=14 仍为「待实测」**：本窗未出刀，登录死亡改写后的 HP 与首刀门要等
-  走位落地后的首刀验证；回血门（≥2× 实测单刀上限）保留。
+- 对配方的修正：§3 改为「`hp_preset` 精确落位（走位为安全垫）→ 核位 → 置灰/出刀」；
+  固定战区说法删除（§3 引言）。
+- **根因订正（v4）**：BLOCKED 的直接根因是 **B 的存档 HP=0 触发了死亡改写支**——`HP>0`
+  登录是**精确记录格、无随机**（`src/GameSrv/Word/WorldServer.cs:1105` `MapName` 等），随机只发生在
+  `HP<=0` 支（`src/GameSrv/Word/WorldServer.cs:324` `Abil` 门 → `src/GameSrv/Word/WorldServer.cs:349` 写 14）。
+- **B 重登 HP=14 风险改由 `hp_preset` 规避**：开窗前把 B 的存档 HP 写回 271，即走 `HP>0`
+  精确落位路径，**不再依赖回血等待**；首刀门仍按实测刀伤定阈。
 - 证据：`E:/UserTemp/window-20261207/`（RESULT.log、pk2/victim 21 帧登录流、db-backup 指纹）。
 
 ## 8. 判据值速查
