@@ -16656,7 +16656,7 @@ fn use_items_from(
 /// **实体 → 快照 → 载入记录**（第三档 WRN，见 [`warn_save_fallback`]）。
 /// (b′) 的 MakeGhost 非销毁改造另开卡 `openmir2-makeghost-lifecycle`，它落地后本快照层可删。
 ///
-/// **全部派生字段一次取全**（`x/y/dir/attack_mode/allow_group/allow_group_re_call/use_items`；只快照 `Dir` = 只修今天现形的那一个；同族字段只是被 placement 掩盖了）：
+/// **全部派生字段一次取全**（`x/y/dir/attack_mode/pk_point/allow_group/allow_group_re_call/use_items`；只快照 `Dir` = 只修今天现形的那一个；同族字段只是被 placement 掩盖了）：
 /// `x/y/dir/attack_mode` 回落的是**载入记录**；`use_items` 的兜底是会话克隆（每 tick 回写，
 /// 只丢 ≤1 tick），快照只为覆盖离世那一刻的精确值（§11.1）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16665,6 +16665,10 @@ struct EntityDerived {
     y: i32,
     dir: u8,
     attack_mode: u8,
+    /// `PlayObject.PKPoint`：oracle `MakeSaveRcd`（`WorldServer.cs:1283`）
+    /// `playerInfo.PKPoint = playObject.PkPoint;`（与 `:1284`/`:1285` 的 BonusAbil/BonusPoint 同段）。
+    /// 实体投影来自 S4a 独立组件 `PvpState.pk_point`（`EntityRef.pk_point` 是它的只读视图字段）。
+    pk_point: i32,
     /// `PlayObject.AllowGroupReCall`（`AllowGroupReCallCommand.cs:14` 的唯一生产写点；
     /// 登录从记录装入、存档写回 `PlayerRecordData.allow_group_re_call`——族 W 的 R 级落库面；
     /// DB 列绑定见 whitelist T-272）。
@@ -16680,7 +16684,7 @@ struct EntityDerived {
     use_items: [mir2_world_bevy::entity::UseItemSlot; mir2_world_bevy::entity::USE_ITEM_SLOTS],
 }
 
-/// **单一接缝**：实体 → 派生快照。全部派生字段一次取全（`x/y/dir/attack_mode/allow_group/allow_group_re_call/use_items`）。
+/// **单一接缝**：实体 → 派生快照。全部派生字段一次取全（`x/y/dir/attack_mode/pk_point/allow_group/allow_group_re_call/use_items`）。
 ///
 /// 禁止在 soft-close / 存档处散写这些字段（散写必然与实体漂移，也必然漏字段）。
 fn entity_derived_snapshot(e: mir2_world_bevy::EntityRef<'_>) -> EntityDerived {
@@ -16689,6 +16693,7 @@ fn entity_derived_snapshot(e: mir2_world_bevy::EntityRef<'_>) -> EntityDerived {
         y: e.y,
         dir: e.dir(),
         attack_mode: e.attack_mode,
+        pk_point: e.pk_point,
         allow_group_re_call: e.allow_group_re_call,
         allow_group: e.allow_group,
         use_items: *e.use_items,
@@ -17156,6 +17161,12 @@ fn build_save_record_with_map_name(
         // （绑 `hd.AllowGroup`，bug-for-bug 见 whitelist T-272）落库取陈旧值。
         // 卡 `openmir2-save-allowgroup-writeback`。
         rec.data.allow_group = u8::from(d.allow_group);
+        // `MakeSaveRcd` `:1283`：`playerInfo.PKPoint = playObject.PkPoint;`（与 `:1284`/`:1285`
+        // 的 BonusAbil/BonusPoint 同段）。旧实现从不写 ⇒ `characters.PKPoint` 停留载入值；
+        // 生产载入值恒 0 是 oracle 载入侧口径（`PlayDataStorage.Query.cs:196` 不 SELECT PKPoint，
+        // 本侧 `get_chr_record` 同），运行期唯一写源是 `inc_pk_point_impl` ⇒ 不写回则永远落 0。
+        // 卡 `openmir2-save-pk-point-writeback`。
+        rec.data.pk_point = d.pk_point;
     } else if world.session(chr_name).is_some() {
         // 第三档：会话在、实体无、快照无 ⇒ 只能回落载入记录（必须留 WRN 痕迹）。
         warn_save_fallback(chr_name);
@@ -66654,6 +66665,79 @@ break
             (rec.data.cur_x, rec.data.cur_y),
             (12, 22),
             "两源同存时必须以**实体**为准（快照只是离世那一刻的替身）"
+        );
+    }
+
+    /// **卡 `openmir2-save-pk-point-writeback`（R，实体档）**：实体在场 ⇒ 存档把实时
+    /// `PkPoint` 写回记录（oracle `WorldServer.cs:1283`：`playerInfo.PKPoint = playObject.PkPoint;`）。
+    ///
+    /// 载入记录故意留在 `7`（≠ 实时值）⇒ 撤销 `rec.data.pk_point = d.pk_point;` ⇒ 落 `7` ⇒ 必红。
+    #[test]
+    fn save_pk_point_persists_live_entity_value() {
+        let mut rig = SoftCloseRig::new();
+        rig.saves
+            .get_mut("hero")
+            .expect("存档底稿在")
+            .record
+            .data
+            .pk_point = 7;
+        rig.world
+            .entities
+            .pvp_state_mut(rig.actor)
+            .expect("实体在场")
+            .pk_point = 100;
+        assert_eq!(
+            rig.world
+                .entities
+                .pvp_state(rig.actor)
+                .expect("实体在场")
+                .pk_point,
+            100,
+            "前置：实体实时 PKPoint=100"
+        );
+        let rec = rig.save();
+        assert_eq!(
+            rec.data.pk_point, 100,
+            "实体 PKPoint 必须回写记录（WorldServer.cs:1283）"
+        );
+    }
+
+    /// **卡 `openmir2-save-pk-point-writeback`（R，离世快照档）**：`CM_SOFTCLOSE` 写离世快照，
+    /// 移除门摘掉实体后存档 ⇒ 仍取快照里的 `PkPoint`（不是载入值 `7`）。
+    ///
+    /// 牙：`entity_derived_snapshot` 漏 `pk_point`（快照恒 0）或存档支不写 ⇒ 回落载入值 `7` ⇒ 必红。
+    #[test]
+    fn soft_close_snapshot_keeps_pk_point_after_entity_removed() {
+        let mut rig = SoftCloseRig::new();
+        rig.saves
+            .get_mut("hero")
+            .expect("存档底稿在")
+            .record
+            .data
+            .pk_point = 7;
+        rig.world
+            .entities
+            .pvp_state_mut(rig.actor)
+            .expect("实体在场")
+            .pk_point = 100;
+        rig.soft_close();
+        assert_eq!(
+            rig.saves["hero"]
+                .derived
+                .expect("CM_SOFTCLOSE 已写快照")
+                .pk_point,
+            100,
+            "前置：离世快照捕获实时 PKPoint"
+        );
+        rig.world.disconnect("hero").expect("移除门");
+        assert!(
+            rig.world.entities.get(rig.actor).is_none(),
+            "前置：disconnect 已摘掉 ghost 实体"
+        );
+        let rec = rig.save();
+        assert_eq!(
+            rec.data.pk_point, 100,
+            "快照支：实体已摘时仍取离世快照的 PKPoint（删快照字段/存档支 ⇒ 回落 7 必红）"
         );
     }
 
