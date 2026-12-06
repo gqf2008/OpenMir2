@@ -132,7 +132,7 @@ fn w1_shadow() -> Shadow {
 fn g3_w1_startup_loads_in_list_order_and_rewrites_list() {
     let sh = w1_shadow();
     let store = sh.store();
-    let m = startup(Some(&store), &sections(), 16, 12_345, 0);
+    let m = startup(Some(&store), &sections(), 16, 12_345, 0, false);
 
     // 1. 存活表 = 名单序 [B, A]（不是字母序）。
     assert_eq!(m.names(), vec!["B".to_string(), "A".to_string()]);
@@ -176,7 +176,7 @@ fn g3_w1_startup_loads_in_list_order_and_rewrites_list() {
 fn g3_w1_missing_list_file_is_empty_not_fatal() {
     let sh = Shadow::new("w1-missing");
     let store = sh.store();
-    let m = startup(Some(&store), &sections(), 16, 0, 0);
+    let m = startup(Some(&store), &sections(), 16, 0, 0, false);
     assert!(m.guilds.is_empty(), "MissingListFile ⇒ 空表、不 panic");
 }
 
@@ -235,7 +235,7 @@ fn no_recipients(_: &str) -> Option<(i32, bool)> {
 fn g3_w2_case_a_strict_10s_gate_and_30s_check_save() {
     let sh = w2_shadow();
     let store = sh.store();
-    let mut m = startup(Some(&store), &sections(), 16, 0, 0);
+    let mut m = startup(Some(&store), &sections(), 16, 0, 0, false);
     m.find_guild_mut("G").unwrap().notices = vec!["N2".to_string()];
     let mut run_tick = 0i32;
 
@@ -312,7 +312,7 @@ fn g3_w2_case_a_strict_10s_gate_and_30s_check_save() {
 fn g3_w2_case_b_injected_clock_origin() {
     let sh = w2_shadow();
     let store = sh.store();
-    let mut m = startup(Some(&store), &sections(), 16, 0, 0);
+    let mut m = startup(Some(&store), &sections(), 16, 0, 0, false);
     assert!(m.find_guild("G").unwrap().bo_changed);
     let mut run_tick = 3_600_000i32;
 
@@ -496,7 +496,7 @@ impl CmdRig {
         let store = sh.store();
         let sections = sections();
         let cfg = cfg();
-        let guilds = startup(Some(&store), &sections, cfg.guild_rank_name_len, 0, 0);
+        let guilds = startup(Some(&store), &sections, cfg.guild_rank_name_len, 0, 0, false);
         let mut world = World::with_maps(vec![(20, 20)]);
         let mut displays = game_svr::downlink::DisplayTable::new();
         let mut online: crate::OnlineRegistry = crate::OnlineRegistry::new();

@@ -123,12 +123,19 @@ pub(crate) fn startup(
     rank_name_len: u8,
     now_tick: i32,
     server_index: i32,
+    // 卡 `openmir2-guild-war-intent`（T-334，B2）：意图臂读回战表剩余毫秒；字面臂恒 0。
+    war_intent: bool,
 ) -> GuildManager {
     let mut manager = GuildManager::new();
     let Some(store) = store else {
         return manager;
     };
-    match store.load_guild_info(sections, rank_name_len, now_tick, server_index) {
+    let loaded = if war_intent {
+        store.load_guild_info_war_intent(sections, rank_name_len, now_tick, server_index)
+    } else {
+        store.load_guild_info(sections, rank_name_len, now_tick, server_index)
+    };
+    match loaded {
         Ok(load) => manager.load_guild_info(&load.guilds),
         Err(GuildStoreError::MissingListFile(path)) => crate::glog!(
             "WRN",
