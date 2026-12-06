@@ -40660,7 +40660,7 @@ fn sim_loop(
             if let Some(f) = reg.flag_of(map_id) {
                 // 六个 setter（七个旗标名；含 `MINE`/`MINE2` 与 `SafeArea`；卡
                 // `openmir2-mining` / `openmir2-safe-zone-flag-writepoint`）。
-                push_map_flags(world, map_id, f);
+                push_map_flags(&mut world, map_id, f);
             }
         }
         // **片 `openmir2-mapcell-attributes-loading`（静态装载，tier=R）**：把每张 `.map` 的
@@ -60568,7 +60568,11 @@ break
     /// 删 `World::set_map_safe_area` 的活实体重同步 ⇒ 本用例红）。
     #[test]
     fn setmpamode_safe_resyncs_live_entities_on_runtime_flip() {
+        // `LableIsCanJmp` 门（`Merchant.cs:800-806`）：只有 `@main` 或「最近一次说词里出现过
+        // 的标签」可派发。用 `@main` 的菜单说词把 `@on`/`@off` 授一次跳转权（与生产脚本的
+        // `<开/@on>` 同形）；`@on` 自身的空说词会清掉授权 ⇒ 翻回前再走一次 `@main`。
         let mut rig = T142Rig::new(vec![
+            t142_record("@main", r"请选择\<开/@on> \<关/@off>", vec![sendmsg_act(5, "菜单")]),
             t142_record("@on", "", vec![setmapamode_act("A", "SAFE", "1", "")]),
             t142_record("@off", "", vec![setmapamode_act("A", "SAFE", "", "")]),
         ]);
@@ -60589,6 +60593,7 @@ break
             "前置：实体旗标为假"
         );
 
+        rig.dlg_select("@main"); // 授 @on/@off 跳转权（CanJmpScriptLableMap）
         rig.dlg_select("@on");
         assert_eq!(
             flush_map_mode_writes_into_world(
@@ -60606,6 +60611,7 @@ break
             "运行时翻转：已在图实体必须立刻跟随（K15 牙）"
         );
 
+        rig.dlg_select("@main"); // `@on` 的空说词已清掉授权 ⇒ 再授一次
         rig.dlg_select("@off");
         assert_eq!(
             flush_map_mode_writes_into_world(
