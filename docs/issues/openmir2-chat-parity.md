@@ -3,7 +3,7 @@
 > 状态：**待审（未合并）**。车道 `.worktrees/chat-parity`，分支 `card/chat-parity`，作者 `openmir2-f2`（tier=L）。
 > 派工：总监 `opc-fb`，工作令 `E:/OPC/docs/handoffs/server-g2-impl-order-20261205.md` 车道 S1；
 > 缺口总表 `E:/OPC/docs/handoffs/server-gameplay-gaps-social-20261205.md` §1 的 **#2 / #3 / #4 / #6**。
-> 基线：`fd476919f` 起工；交付前 rebase 到 `walgit/master`（交付时点 `90f62ca00`）。白名单登记：T-322。
+> 基线：`fd476919f` 起工，交付前已 rebase 到 `walgit/master`（`90f62ca00`）之上；**代码树 head = `d4ba6e870`**（其后仅本卡面与证据的文档提交）。白名单登记：T-322。
 > 写集：`mir2-rs/bins/game-svr/src/{chat.rs,lib.rs,config.rs,strings.rs}`、本卡面、白名单一行。
 > 不动攻击 / NPC / 战斗函数。
 
@@ -33,9 +33,9 @@
 
 | 提交 | 内容 |
 | --- | --- |
-| `d15231a09` c1 | 配置管线：`config.rs` 四键解析（缺省 80/3000/2/60000；`SayMsgMaxLen=300` 拒绝——byte）；`strings.rs` 五键 + getter；两条解析单测 |
-| `b46dc9de3` c2 | 私聊面：`handle_whisper` 三道门 + 两种失败提示；目标查找改 `guild_cmd::find_play_object`（OrdinalIgnoreCase + 跳过 Ghost，= `GetPlayObject`，`src/GameSrv/Word/WorldServer.cs:937-956`）；`chat::is_block_whisper`；6 条私聊用例 |
-| c3 | say 面：`chat::{truncate_say, SayFloodState, say_flood_step, SayLimits}` + `lib.rs::say_gate`/`speaker_nochat`/`ChannelSayGate`；区 0 与区 k 两条路径接线；6 条纯函数单测 + 6 条区 0 集成用例 + 1 条区 k `Channel` 用例 |
+| `fcd38df6a` c1 | 配置管线：`config.rs` 四键解析（缺省 80/3000/2/60000；`SayMsgMaxLen=300` 拒绝——byte）；`strings.rs` 五键 + getter；两条解析单测 |
+| `ef0e4ea51` c2 | 私聊面：`handle_whisper` 三道门 + 两种失败提示；目标查找改 `guild_cmd::find_play_object`（OrdinalIgnoreCase + 跳过 Ghost，= `GetPlayObject`，`src/GameSrv/Word/WorldServer.cs:937-956`）；`chat::is_block_whisper`；6 条私聊用例 |
+| `8e4cdd1dd` c3 | say 面：`chat::{truncate_say, SayFloodState, say_flood_step, SayLimits}` + `lib.rs::say_gate`/`speaker_nochat`/`ChannelSayGate`；区 0 与区 k 两条路径接线；6 条纯函数单测 + 6 条区 0 集成用例 + 1 条区 k `Channel` 用例 |
 
 ## 3. 判定序（1:1）与「每条恰一次门、一次截断」
 
@@ -131,16 +131,18 @@ oracle 的两层顺序：
 
 ## 7. 证据
 
-定向过滤实测（`CARGO_TARGET_DIR=E:/UserTemp/s1-chat-target cargo test -p game-svr --lib -j 4 <filter>`）：
+定向过滤实测（`CARGO_TARGET_DIR=E:/UserTemp/s1-chat-target cargo test -p game-svr --lib -j 4 <filter>`；
+「改前」= 在 `walgit/master`（`90f62ca00`）的 detached 树上同 target 重编重跑）：
 
-| 过滤 | 结果 |
-| --- | --- |
-| `whisper_` | 14 passed / 0 failed（含 c2 新增 6 条） |
-| `say_` | 35 passed / 0 failed（含 c3 区 0 新增 6 条） |
-| `truncate_` | 3 passed / 0 failed |
-| `flood_` | 8 passed / 0 failed |
-| `zone_k_channel` | 1 passed / 0 failed |
-| 全量 `--lib`（不接过滤） | 首红：2718 passed / 1 failed（既有 `shout_second_within_10s_sends_hint_and_no_hear`，模拟时间与刷屏门墙钟不同步，见 §4.4）→ 适配后复跑 **2719 passed / 0 failed / 250 ignored** |
+| 过滤 | 改前（master 90f62ca00） | 改后（head `d4ba6e870`） |
+| --- | --- | --- |
+| `whisper_` | 6 passed / 0 failed | 15 passed / 0 failed |
+| `say_` | 25 passed / 0 failed | 35 passed / 0 failed |
+| `truncate_` | 1 passed / 0 failed | 3 passed / 0 failed |
+| `flood_` | 2 passed / 0 failed | 8 passed / 0 failed |
+| `zone_k_channel` | 1 passed / 0 failed | 1 passed / 0 failed |
+| 全量 `--lib` | **2697 passed / 0 failed / 250 ignored** | **2719 passed / 0 failed / 250 ignored** |
+| 全量 `--lib`（不接过滤，rebase 后） | 首红：2718 passed / 1 failed（既有 `shout_second_within_10s_sends_hint_and_no_hear`，模拟时间与刷屏门墙钟不同步，见 §4.4）→ 适配后 **2719 passed / 0 failed / 250 ignored**（rc=0） |
 
 逐名 diff（口径：基线 `walgit/master` 与本头按源码枚举 `#[test]` 名；missing = 0，green→red = 0）：
 
@@ -162,5 +164,12 @@ oracle 的两层顺序：
   （第三次 `!hi` 期望成功支零帧，实际先撞 3s 刷屏门出两条红字）。
 - 编译过程留痕：`a6_dispatch_local` 新增 `say` 参数后，3 处既有直调用点 + 2 处新写位置的
   E0061/E0308 逐一修正（`None` 实参、本地 `CommandMessage` 类型、`format!` 占位符转义）。
+- 白名单锚门首跑：`RESULT: FAILED`，`RED ANCHOR_DRIFT D-13`（`chat.rs:198` 的 `hear_targets_at`
+  被本卡插入前移）→ 重钉 `chat.rs:217` → `ALL PASS（673 条锚）` rc=0（提交 `4ed251904`）。
+- 包级 clippy 首跑：`error: this function has too many arguments (8/7)`（`handle_plain_or_whisper`，
+  c2 补两读源后 8 参）→ 就地 `#[allow(clippy::too_many_arguments)]` + 理由 →
+  `cargo clippy -p game-svr --all-targets -- -D warnings` rc=0（提交 `d4ba6e870`）。
+- 三处文档门（最终 head）：散文锚门 GREEN（检查 14 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0）；
+  预约门 GREEN（300 行，max=T-322）；白名单锚门 ALL PASS（673 锚）。
 
 > 证据目录：`E:/UserTemp/s1-chat-target`（私有 CARGO_TARGET_DIR，不与总监/其他车道共用）。
