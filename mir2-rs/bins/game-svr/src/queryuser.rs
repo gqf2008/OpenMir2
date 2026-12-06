@@ -81,10 +81,13 @@ pub fn null_item_buffer() -> Vec<u8> {
 /// WriteAsciiString(LoverName,     14)
 /// ```
 ///
-/// `use_item_segments` 必须是 **13** 段（调用方保证：有件 = `encode_client_item`，空槽 = 空缓冲）。
-/// **登记**：`ChangeItemWithLevel`（`Dress` 槽按等级改名）/`ChangeItemByJob`（按职业改属性）两个
-/// 变换未建模（`UserStateInfo.cs` 之外，`PlayObject.Operate.cs:95-102`）；Dress/Weapon 槽带件时
+/// `use_item_segments` 必须是 **13** 段（调用方保证：有件 = 已变换的 `ClientItem` 编码，空槽 = 空缓冲）。
+/// **登记**：`ChangeItemWithLevel`（`Dress` 槽按等级）/`ChangeItemByJob`（按职业改属性）两个变换
+/// 未建模（`UserStateInfo.cs` 之外，`PlayObject.Operate.cs:95-102`）；Dress/Weapon 槽带件时
 /// 与 oracle 存在差异，空背包（13 空槽）路径逐字节一致。
+/// **2026-12-05 订正（卡 `openmir2-userstate-castle-small`）**：两个变换已由调用方
+/// （`handle_query_user_state_cmd`）按 oracle 顺序施加（`upgrade_std_item` → `ChangeItemWithLevel`
+/// → `ChangeItemByJob`，再以 `encode_client_item_prepared` 编码）；本缓冲构造只拼字段，不含变换。
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn build_user_state_buffer(

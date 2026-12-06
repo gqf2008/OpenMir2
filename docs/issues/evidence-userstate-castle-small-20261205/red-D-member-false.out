@@ -1,0 +1,29 @@
+   Compiling game-svr v0.1.0 (E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\userstate-castle-small\mir2-rs\bins\game-svr)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 52s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 1 test
+test zone_command_tests::shop_castle_member_discount_buy_path ... FAILED
+
+failures:
+
+---- zone_command_tests::shop_castle_member_discount_buy_path stdout ----
+15:34:40.326 [INF] 进世界 ChrName:hero CurMap:0 (14,6) Dir:0 entity=4194305
+15:34:40.328 [WRN] 入图帧输入：未加载 Server.conf（GameSvrConf）⇒ 帧 11029/1106/5008/811 跳过（登记）；G3 在线人数门同跳过
+15:34:40.328 [WRN] 入图帧输入：帧 52/752 输入不足（角色 Abil/BonusAbil 或 stditems 目录缺失）⇒ 两条同组跳过（登记）
+15:34:40.328 [DBG] 同屏展示表登记：actor=4194305 dir=0 light=0 feature=0
+15:34:40.329 [INF] 进世界帧下发：socket=7 共 9 条（输入齐备的），延迟段 4 条
+
+thread 'zone_command_tests::shop_castle_member_discount_buy_path' (51984) panicked at bins\game-svr\src\lib.rs:142132:9:
+assertion `left == right` failed: 城主行会成员：100 → 80（500 - 80）
+  left: 400
+ right: 420
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    zone_command_tests::shop_castle_member_discount_buy_path
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2927 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p game-svr --lib`
