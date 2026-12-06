@@ -26,7 +26,7 @@ oracle 的皇宫自动占领链在 `castle.IsAttackGuild(MyGuild)` 一步落在�
   `IsAttackGuild(MyGuild)` → `CanGetCastle(MyGuild)` → `GetCastle(MyGuild)` →
   `SendServerGroupMsg(SS_211, ServerIndex, MyGuild.GuildName)` →
   `if (castle.InPalaceGuildCount() <= 1) castle.StopWallconquestWar();`。
-  接口静态类型 `IUserCastle` ⇒ oracle 实际绑定桩（`UserCastle.cs:671-678` 的
+  接口静态类型 `IUserCastle` ⇒ oracle 实际绑定桩（`src/M2Server/Castle/UserCastle.cs:671-678` 的
   `CanGetCastle(IGuild)`/`GetCastle(IGuild)` 与 `:1047` 的 `IsAttackGuild(IGuild)`，均 throw），
   外层 `catch` 吞掉 ⇒ 该链在 oracle 里不可达、且本 tick 的 `NameColorChanged` 块被跳过。
 - 真实实现（`GuildInfo` 重载，本卡取语义）：
@@ -46,7 +46,7 @@ oracle 的皇宫自动占领链在 `castle.IsAttackGuild(MyGuild)` 一步落在�
     `ListC` 恒空 ⇒ `ChangePkStatus(false)` / `MapRandomMove` **从不执行**（D7 照搬）；
     广播 `[{castle} 攻城战已经结束]`（252）+ SS_204 + `LogService.Info`。
   - `InPalaceGuildCount`（`src/M2Server/Castle/UserCastle.cs:604-607`）= `AttackGuildList.Count`；
-    开战时 `Run` 无条件 `AttackGuildList.Add(MasterGuild)`（`UserCastle.cs:366` 附近）——
+    开战时 `Run` 无条件 `AttackGuildList.Add(MasterGuild)`（`src/M2Server/Castle/UserCastle.cs:366` 附近）——
     `MasterGuild == null` 时 `List<IGuild>` 也入列一个 **null 项**（Count 照加）。
 - `RefMemberName`（`src/M2Server/Guild/GuildInfo.cs:350-364`）：在线成员逐个 `RefShowName()`
   ⇒ `RM_USERNAME(42)` 逐观察者重发（S1 已验证的接线口径）。
