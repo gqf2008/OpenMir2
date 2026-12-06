@@ -360,7 +360,7 @@
 | T-327 | openmir2-pk-settlement | 2026-12-06T02:03:46Z | 在用 |
 | T-328 | openmir2-guild-ally-model-write | 2026-12-06T05:25:19Z | 在用 |
 | T-330 | openmir2-bonus-abil-writeback | 2026-12-06T12:24:43Z | 已落地 |
-| T-331 | openmir2-pk-settlement-window-orchestration | 2026-12-06T12:27:48Z | 在用 |
+| T-331 | openmir2-pk-settlement-window-orchestration | 2026-12-06T12:27:48Z | 已落地 |
 | T-332 | openmir2-guild-ally-intent | 2026-12-06T12:58:22Z | 在用 |
 | T-333 | openmir2-castle-request-war | 2026-12-06T12:59:54Z | 在用 |
 | T-334 | openmir2-guild-war-intent | 2026-12-06T14:28:54Z | 在用 |
