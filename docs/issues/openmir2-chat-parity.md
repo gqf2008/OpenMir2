@@ -1,6 +1,6 @@
 # openmir2-chat-parity — 私聊拒绝与失败提示 / 刷屏禁言 / 超长截断（S1）
 
-> 状态：**待审（未合并）**。车道 `.worktrees/chat-parity`，分支 `card/chat-parity`，作者 `openmir2-f2`（tier=L）。
+> 状态：**已合并；master `886d8875c`；门 8/8**。车道 `.worktrees/chat-parity`，分支 `card/chat-parity`，作者 `openmir2-f2`（tier=L）。
 > 派工：总监 `opc-fb`，工作令 `E:/OPC/docs/handoffs/server-g2-impl-order-20261205.md` 车道 S1；
 > 缺口总表 `E:/OPC/docs/handoffs/server-gameplay-gaps-social-20261205.md` §1 的 **#2 / #3 / #4 / #6**。
 > 基线：`fd476919f` 起工 → rebase 到 `walgit/master`（`90f62ca00`）→ 交付前按总监指令把 master `6a2d5adc9` **合入**本分支（merge，冲突仅 `T-RESERVATIONS.md`/`whitelist.md`，两侧都保留）→ 再合入 master `7c3768b0d`（merge `bd2ab5fa4`；冲突：`lib.rs` 的 `ChatHost`/`handle_say_event`/`TestChatCtx` 三处字段取并集〔master 的 A03 `cry_msg_*`/`defects` + 本卡 `say_limits`〕、区 k `CM_SAY` 臂取 master 的 A03 注释 + 本卡的 `&line`〔Cow〕；两登记表并集，D-13 按合并后真实行重钉）。白名单登记：T-322。
