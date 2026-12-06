@@ -1207,6 +1207,12 @@ fn new_zone_state(
     // **M1c-2a**：区 k 的 World 由 `ZoneState::new` → `HostLoop::for_zone` 注入**同一**计数器
     // （掉落/商人 → 与商店/脚本/GM/使用物品共用号段；③ 不再 per-World 从 0 起）。
     let mut state = ZoneState::new(zone_id, map_sizes, rng_seed, counter);
+    // 卡 `openmir2-oracle-defect-drop`：区 k 与区 0 同一 literal 臂口径（共用 `mir2_shared`
+    // 单开关；`run_inner` 的 `install_from_env` 先于本函数执行）。
+    state.host.world.set_oracle_defects_literal(
+        mir2_shared::oracle_defects::current()
+            == mir2_shared::oracle_defects::OracleDefects::Literal,
+    );
     debug_assert!(
         std::sync::Arc::ptr_eq(&state.host.world.item_number_shared(), counter),
         "M1c-2a：区 k 的 World 必须与宿主共用同一个 MakeIndex 计数器"
@@ -7903,11 +7909,13 @@ fn handle_inbound_cmd(
             }
         }
         messages::CM_DROPGOLD => {
-            let Some(sg) = sessions.get(chr_name) else {
+            let Some((actor_id, gold_before, game_gold)) = sessions
+                .get(chr_name)
+                .map(|sg| (sg.actor_id, sg.state.gold, sg.game_gold))
+            else {
                 glog!("WRN", "CM_DROPGOLD：ChrName={chr_name} 无会话态 ⇒ 丢弃");
                 return;
             };
-            let actor_id = sg.actor_id;
             let map_id = world
                 .entities
                 .get(actor_id)
@@ -7915,8 +7923,8 @@ fn handle_inbound_cmd(
             let flag = registry.and_then(|r| r.flag_of(map_id));
             let i = inbound::DropGoldInputs {
                 n_gold: cmd.recog,
-                gold: sg.state.gold,
-                game_gold: sg.game_gold,
+                gold: gold_before,
+                game_gold,
                 in_safe_disable_drop: cfg.in_safe_disable_drop,
                 in_safe_zone: flag.as_ref().is_some_and(|f| f.safe_area),
                 control_drop_item: cfg.control_drop_item,
@@ -7954,13 +7962,76 @@ fn handle_inbound_cmd(
                         let _ = tx.send(SimToGate::SendFrame { socket, body });
                     }
                 }
-                inbound::DropGoldOutcome::Dropped { gold, frame } => {
-                    // BUG-REPLICA 2：净金币不变 ⇒ 不改会话态。
+                inbound::DropGoldOutcome::Allowed => {
+                    // 卡 `openmir2-oracle-defect-drop`：oracle 过门后做
+                    // `Gold -= nGold; if (!DropGoldDown(...)) Gold += nGold; GoldChanged();`
+                    // ——落地在本区真实地图上执行，失败回滚（净不变）。
+                    // literal 臂（`MIR2_ORACLE_DEFECTS=literal`）不落地 = 原「净金币不变」形态。
+                    let literal = world.oracle_defects_literal();
+                    let now_tick = world.clock_ms as i32;
+                    let mut landed = false;
+                    if !literal {
+                        if let Some((cx, cy)) = world.entities.get(actor_id).map(|e| (e.x, e.y)) {
+                            let view = world.floor_items_view_sorted();
+                            let mut map = {
+                                let Some(grid) = world.maps.get(map_id) else {
+                                    glog!(
+                                        "WRN",
+                                        "CM_DROPGOLD：ChrName={chr_name} map_id={map_id} 越界 ⇒ 不落地"
+                                    );
+                                    return;
+                                };
+                                game_svr::pickwire::build_ground_map(
+                                    &view,
+                                    map_id,
+                                    grid.width,
+                                    grid.height,
+                                    frames_ctx.catalog,
+                                    Some(grid),
+                                )
+                            };
+                            // 金币地面物的 `ItemId`：专用单调号（oracle 注释行
+                            // `GetNextIdentity()` 的确定性等价物；不占 MakeIndex 号段）。
+                            let item_id = world.alloc_map_item_id();
+                            if let Some(p) = game_svr::ground::drop_gold(
+                                &mut map, cx, cy, i.n_gold, item_id,
+                                0,        // `goldOfCreat`（CM_DROPGOLD 传 0 ⇒ 任何人可拾）
+                                actor_id, // `dropGoldCreat`
+                                now_tick,
+                            ) {
+                                let meta = mir2_world_bevy::map::FloorItemMeta {
+                                    kind: mir2_world_bevy::FloorItemKind::Gold,
+                                    index: 0,
+                                    count: i.n_gold,
+                                    item_id: p.item.item_id,
+                                    of_base_object: 0,
+                                };
+                                landed = world.maps.get_mut(map_id).is_some_and(|g| {
+                                    g.add_item_to_map(
+                                        p.x,
+                                        p.y,
+                                        p.item.item_id,
+                                        meta,
+                                        now_tick as i64,
+                                    )
+                                });
+                            }
+                        }
+                    }
+                    let gold_after = if landed {
+                        gold_before - i.n_gold
+                    } else {
+                        gold_before
+                    };
+                    if let Some(sg) = sessions.get_mut(chr_name) {
+                        sg.state.gold = gold_after;
+                    }
                     glog!(
                         "INF",
-                        "CM_DROPGOLD：ChrName={chr_name} nGold={} 净金币不变={gold}（BUG-REPLICA 2）",
+                        "CM_DROPGOLD：ChrName={chr_name} nGold={} 落地={landed} 金币={gold_after}（literal={literal}）",
                         cmd.recog
                     );
+                    let frame = inbound::sm_goldchanged(gold_after, game_gold);
                     emit_def_frames(gates, gate_idx, socket, &[frame], "CM_DROPGOLD/金币变更");
                 }
             }
@@ -8316,8 +8387,21 @@ fn handle_ground_cmd(
     } else {
         world.floor_items_view_sorted()
     };
-    let mut map =
-        game_svr::pickwire::build_ground_map(&view, map_id, grid.width, grid.height, catalog);
+    // 卡 `openmir2-oracle-defect-drop`：丢弃路径把世界格属性（墙/门）灌进 `GroundMap`，
+    // 使 `GetDropPosition` 不选不可走格（oracle `cellInfo.Valid` 门）；拾取热路径不灌
+    // （A43i：不做全图扫描）。
+    let mut map = if ident == game_svr::ground::CM_PICKUP {
+        game_svr::pickwire::build_ground_map(&view, map_id, grid.width, grid.height, catalog, None)
+    } else {
+        game_svr::pickwire::build_ground_map(
+            &view,
+            map_id,
+            grid.width,
+            grid.height,
+            catalog,
+            Some(grid),
+        )
+    };
     let now_tick = world.clock_ms as i32;
     // `PlayObject.Dealing`（M3⑦-实现 3）：交易中禁拾取/禁丢弃。
     // `PlayObject.DealLastTick`（M3⑦-实现 4；`handle_deal_cmd` 用 `world.clock_ms` 写入）：
@@ -8410,8 +8494,34 @@ fn handle_ground_cmd(
             control_drop_item: cfg.control_drop_item,
             can_drop_price: cfg.can_drop_price,
             drop_item_rage: cfg.drop_item_rage,
+            // 卡 `openmir2-oracle-defect-drop`：literal 臂复刻字面（ItemId=0 ⇒ 丢弃恒失败）。
+            oracle_defects_literal: world.oracle_defects_literal(),
         };
         let out = game_svr::ground::drop_item(&ctx, &mut map, &mut sg.state);
+        // 卡 `openmir2-oracle-defect-drop`：默认臂成功落地 ⇒ 写回本区 world 地面表
+        // （oracle `Envir.AddItemToMap` 的落格半边；`CellObjId = MapItem.ItemId`）。
+        if let Some(p) = out.placed.as_ref() {
+            let index = p.item.user_item.as_ref().map_or(0, |u| u.index);
+            let meta = mir2_world_bevy::map::FloorItemMeta {
+                kind: mir2_world_bevy::FloorItemKind::Item,
+                index,
+                count: 1,
+                item_id: p.item.item_id,
+                of_base_object: p.item.of_base_object,
+            };
+            let ok = world.maps.get_mut(map_id).is_some_and(|g| {
+                g.add_item_to_map(p.x, p.y, p.item.item_id, meta, now_tick as i64)
+            });
+            if !ok {
+                glog!(
+                    "WRN",
+                    "CM_DROPITEM：地面写回失败（map={map_id} ({},{}) item_id={}）⇒ 物品未落地",
+                    p.x,
+                    p.y,
+                    p.item.item_id
+                );
+            }
+        }
         (
             out.immediate_frames,
             out.notices,
@@ -36758,6 +36868,13 @@ fn production_world(
     item_catalog: &mut Vec<mir2_data::StdItem>,
 ) -> mir2_world_bevy::World {
     let mut world = mir2_world_bevy::World::with_maps(map_sizes);
+    // 卡 `openmir2-oracle-defect-drop`：literal 臂由共享单开关决定
+    // （`mir2_shared::oracle_defects`，`run_inner` 的 `install_from_env` 在 `sim_loop` 之前；
+    // 默认 = 修好）。
+    world.set_oracle_defects_literal(
+        mir2_shared::oracle_defects::current()
+            == mir2_shared::oracle_defects::OracleDefects::Literal,
+    );
     // **M1c-2a 三→一**：区 0 的 World 接宿主同一个计数器（在任何装载/造件之前）。
     world.set_item_number_counter(mir2_formula::drop::ItemNumberCounter::from_shared(
         std::sync::Arc::clone(counter),
@@ -83997,6 +84114,10 @@ SendRefMsgRange=15
 
         let mut world = mir2_world_bevy::World::new(32, 32);
         world.clock_ms = 10_000;
+        // **literal 臂**（卡 `openmir2-oracle-defect-drop`）：本用例钉 oracle 字面形态——
+        // `AddItemToMap` 首行门拒绝 ⇒ 物品留在背包、Dura 原地被扣。默认臂下物品真落地并从背包移除，
+        // 末行 `item_list[0].dura` 断言不适用。
+        world.set_oracle_defects_literal(true);
         let hero = world.add_entity({
             let mut e = mir2_world_bevy::EntitySpawn::new(1, "hero", 10, 10);
             e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
@@ -84324,6 +84445,9 @@ SendRefMsgRange=15
             let c = &case["ctx"];
             let mut world = mir2_world_bevy::World::new(64, 64);
             world.clock_ms = case["now_tick"].as_i64().unwrap();
+            // **literal 臂**（卡 `openmir2-oracle-defect-drop`）：`ground_vectors.json` 的期望
+            // 全部是 literal oracle 产物（丢弃恒回 FAIL、地图无残留）⇒ 回放必须显式走 literal 臂。
+            world.set_oracle_defects_literal(true);
             let p = world.add_entity({
                 let mut e = mir2_world_bevy::EntitySpawn::new(
                     1,
@@ -128370,7 +128494,7 @@ fn ",
         (0..n).map(|_| rng.random_below(1_000_000)).collect()
     }
 
-    /// **判据 A（R 片）**：`CM_DROPGOLD` 深体**零抽数**——oracle `ClientDropGold`
+    /// **判据 A（R 片，literal 臂）**：`CM_DROPGOLD` 深体**零抽数**——oracle `ClientDropGold`
     /// （`PlayObject.Operate.cs:222-249`）→ `DropGoldDown`（`BaseObject.cs:735-771`）→
     /// `GetDropPosition`（`BaseObject.cs:470-527`，纯确定性格扫，**无 `Random`**）→
     /// `AddItemToMap`（`Envirnoment.cs:88-96`）**首行 `ItemId == 0 ⇒ false`**，而
@@ -128398,6 +128522,10 @@ fn ",
             displays,
             mut pwd,
         ) = dropgold_butch_rig(SEED, false);
+        // **literal 臂**（卡 `openmir2-oracle-defect-drop`）：本用例钉的是 oracle 字面
+        // （`MapItem.ItemId == 0` ⇒ 金币净不变）；默认臂的落地/扣金用例见
+        // `zonek_dropgold_lands_in_fixed_arm_and_pickup_succeeds`。
+        world.set_oracle_defects_literal(true);
         let mut probe = world.rng.clone();
 
         handle_inbound_cmd(
@@ -143639,6 +143767,11 @@ mod zone_command_tests {
             });
             state.host.ground_sessions.insert("hero".to_string(), sg);
         }
+        // **literal 臂**（卡 `openmir2-oracle-defect-drop`）：`MIR2_ORACLE_DEFECTS=literal`
+        // 复刻 oracle 字面（`ItemId = 0` ⇒ 首行门拒绝）。时钟过 3000ms 门，确保失败来自 Id 门
+        // 而不是 `DealLastTick` 限速。
+        state.host.world.set_oracle_defects_literal(true);
+        state.host.world.clock_ms = 4000;
         let mut cmd_drop = cmd(game_svr::ground::CM_DROPITEM, 0, 0, 0);
         cmd_drop.recog = 9001;
         assert_eq!(
@@ -143664,10 +143797,212 @@ mod zone_command_tests {
         }
         assert!(
             saw_fail,
-            "oracle 既有形态：普通丢弃恒回 SM_DROPITEM_FAIL(601)"
+            "literal 臂：ItemId 恒 0 ⇒ 普通丢弃回 SM_DROPITEM_FAIL(601)"
         );
         let sg = &state.host.ground_sessions["hero"];
-        assert_eq!(sg.state.item_list.len(), 1, "丢弃失败 ⇒ 背包不动");
+        assert_eq!(sg.state.item_list.len(), 1, "literal 臂 ⇒ 背包不动");
+        assert!(
+            state.host.world.floor_items_view_sorted().is_empty(),
+            "literal 臂 ⇒ 地面表为空"
+        );
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop` 默认臂（生产入口）**：区 k 的 `CM_DROPITEM` 成功分支——
+    /// 过 3000ms 门后 `DropItemDown` 造 `ItemId = MakeIndex` 的 `MapItem` ⇒ 回
+    /// `SM_DROPITEM_SUCCESS`、背包 -1、**世界地面表**出现该件（`item_id = MakeIndex`）；
+    /// 玩家站到该格再 `CM_PICKUP` ⇒ 同一实例入包、地面 -1。
+    ///
+    /// 变异：把 `drop_item_down` 的 `item_id` 改回 0（literal 形态）⇒ 第一条断言必红。
+    #[test]
+    fn zonek_ground_drop_lands_in_fixed_arm_and_pickup_gets_it() {
+        let (mut state, actor) = landed("cmd_drop_land", zone::ZoneId::new(1));
+        let (gates, mut rx) = gates_and_rx();
+        let mut shared = SharedServices::for_test();
+        shared.enter_cfg.catalog.insert(
+            1,
+            mir2_data::StdItem {
+                name: "木剑".to_string(),
+                std_mode: 5,
+                dura_max: 10,
+                weight: 1,
+                ..Default::default()
+            },
+        );
+        {
+            let mut sg = crate::tests::test_session_ground(actor);
+            // 拾取负重门（`test_ability` 的 max_weight 是 0）。
+            sg.state.wabil.max_weight = 1000;
+            sg.state.wabil.max_hand_weight = 100;
+            sg.state.wabil.weight = 0;
+            sg.state.item_list.push(game_svr::bag::BagItem {
+                make_index: 9001,
+                index: 1,
+                dura: 10,
+                dura_max: 10,
+                desc: [0; 14],
+            });
+            state.host.ground_sessions.insert("hero".to_string(), sg);
+        }
+        // 过 `now_tick - DealLastTick > 3000` 门（新会话 DealLastTick = 0）。
+        state.host.world.clock_ms = 4000;
+        let mut cmd_drop = cmd(game_svr::ground::CM_DROPITEM, 0, 0, 0);
+        cmd_drop.recog = 9001;
+        assert_eq!(
+            handle_zone_command_with_tail_and_shared(
+                &mut state,
+                &gates,
+                "hero",
+                7,
+                &cmd_drop,
+                Some("木剑"),
+                &shared,
+            ),
+            ZoneCmdOutcome::Dispatched,
+            "CM_DROPITEM 必须已接线"
+        );
+        let mut saw_ok = false;
+        while let Ok(SimToGate::SendFrame { body, .. }) = rx.try_recv() {
+            if body.len() >= 6
+                && u16::from_le_bytes([body[4], body[5]]) == game_svr::ground::SM_DROPITEM_SUCCESS
+            {
+                saw_ok = true;
+            }
+        }
+        assert!(saw_ok, "默认臂：丢弃必须回 SM_DROPITEM_SUCCESS(600)");
+        assert!(
+            state.host.ground_sessions["hero"]
+                .state
+                .item_list
+                .is_empty(),
+            "成功后背包 -1"
+        );
+        let placed = state
+            .host
+            .world
+            .floor_items_view_sorted()
+            .into_iter()
+            .find(|v| v.item_id == 9001)
+            .expect("世界地面表必须出现该件（item_id = MakeIndex）");
+        assert_eq!(placed.index, 1, "落地的是该模板");
+        assert_eq!(placed.of_base_object, 0, "CM_DROPITEM：itemOfCreat = 0");
+        // 站到落地格再拾取（同一实例）。
+        {
+            let t = state
+                .host
+                .world
+                .entities
+                .transform_mut(actor)
+                .expect("player 必在实体表");
+            t.x = placed.x;
+            t.y = placed.y;
+        }
+        let mut cmd_pick = cmd(game_svr::ground::CM_PICKUP, 0, 0, 0);
+        cmd_pick.param = u16::try_from(placed.x).unwrap();
+        cmd_pick.tag = u16::try_from(placed.y).unwrap();
+        assert_eq!(
+            handle_zone_command_with_tail_and_shared(
+                &mut state, &gates, "hero", 7, &cmd_pick, None, &shared,
+            ),
+            ZoneCmdOutcome::Dispatched,
+            "CM_PICKUP 必须已接线"
+        );
+        let sg = &state.host.ground_sessions["hero"];
+        assert_eq!(sg.state.item_list.len(), 1, "拾回入包");
+        assert_eq!(sg.state.item_list[0].make_index, 9001, "同一实例");
+        assert!(
+            state
+                .host
+                .world
+                .floor_items_view_sorted()
+                .iter()
+                .all(|v| v.item_id != 9001),
+            "拾取后地面 -1"
+        );
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop` 默认臂（生产入口）**：区 k 的 `CM_DROPGOLD`——
+    /// 过门后金币按 `DropGoldDown` 落地（`ItemId = alloc_map_item_id`、`OfBaseObject = 0`）、
+    /// 会话金币 `1000 → 700`、`SM_GOLDCHANGED` 的 `Recog = 700`；站到金币格 `CM_PICKUP`
+    /// ⇒ 金币回到 1000、地面 -1。
+    ///
+    /// 变异：把 `alloc_map_item_id` 的结果置 0（literal 形态）⇒ 金币不落地 ⇒ 第一条断言必红。
+    #[test]
+    fn zonek_dropgold_lands_in_fixed_arm_and_pickup_succeeds() {
+        let (mut state, actor) = landed("cmd_dropgold_land", zone::ZoneId::new(1));
+        let (gates, mut rx) = gates_and_rx();
+        let shared = SharedServices::for_test();
+        {
+            let mut sg = crate::tests::test_session_ground(actor);
+            sg.state.gold = 1000;
+            sg.state.wabil.max_weight = 1000;
+            sg.state.wabil.max_hand_weight = 100;
+            sg.state.wabil.weight = 0;
+            state.host.ground_sessions.insert("hero".to_string(), sg);
+        }
+        let mut cmd_gold = cmd(mir2_protocol::messages::CM_DROPGOLD, 300, 0, 0);
+        cmd_gold.recog = 300;
+        assert_eq!(
+            handle_zone_command_with_tail_and_shared(
+                &mut state, &gates, "hero", 7, &cmd_gold, None, &shared,
+            ),
+            ZoneCmdOutcome::Dispatched,
+            "CM_DROPGOLD 必须已接线"
+        );
+        assert_eq!(
+            state.host.ground_sessions["hero"].state.gold, 700,
+            "默认臂：DropGoldDown 成功 ⇒ Gold -= nGold"
+        );
+        let mut gold_recog = None;
+        while let Ok(SimToGate::SendFrame { body, .. }) = rx.try_recv() {
+            if body.len() >= 6
+                && u16::from_le_bytes([body[4], body[5]]) == mir2_protocol::messages::SM_GOLDCHANGED
+            {
+                gold_recog = Some(i32::from_le_bytes([body[0], body[1], body[2], body[3]]));
+            }
+        }
+        assert_eq!(gold_recog, Some(700), "SM_GOLDCHANGED 用改后值");
+        let pile = state
+            .host
+            .world
+            .floor_items_view_sorted()
+            .into_iter()
+            .find(|v| v.kind == mir2_world_bevy::FloorItemKind::Gold)
+            .expect("金币堆必须落地");
+        assert_eq!(pile.count, 300);
+        assert_eq!(pile.of_base_object, 0, "CM_DROPGOLD：goldOfCreat = 0");
+        {
+            let t = state
+                .host
+                .world
+                .entities
+                .transform_mut(actor)
+                .expect("player 必在实体表");
+            t.x = pile.x;
+            t.y = pile.y;
+        }
+        let mut cmd_pick = cmd(game_svr::ground::CM_PICKUP, 0, 0, 0);
+        cmd_pick.param = u16::try_from(pile.x).unwrap();
+        cmd_pick.tag = u16::try_from(pile.y).unwrap();
+        assert_eq!(
+            handle_zone_command_with_tail_and_shared(
+                &mut state, &gates, "hero", 7, &cmd_pick, None, &shared,
+            ),
+            ZoneCmdOutcome::Dispatched,
+            "CM_PICKUP 必须已接线"
+        );
+        assert_eq!(
+            state.host.ground_sessions["hero"].state.gold, 1000,
+            "拾回 300 ⇒ 1000"
+        );
+        assert!(
+            state
+                .host
+                .world
+                .floor_items_view_sorted()
+                .iter()
+                .all(|v| v.kind != mir2_world_bevy::FloorItemKind::Gold),
+            "拾取后金币堆地面 -1"
+        );
     }
 
     /// **M1c-2b 牙 `zonek_ground_pickup_adds_item`**：区 k 的 `CM_PICKUP` **成功分支**——
