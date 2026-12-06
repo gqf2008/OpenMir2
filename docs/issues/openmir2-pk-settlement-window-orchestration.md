@@ -1,11 +1,17 @@
 # openmir2-pk-settlement-window-orchestration：PK 结算真机编排配方（受害者先灰 + 同会话多刀连杀 + 656 全序）
 
 > 卡：`openmir2-pk-settlement-window-orchestration`（作者 `openmir2-48`；tier=R，判级理由见 §1）。
-> 起点：`walgit/master` = `8575b35c9`（2026-12-06）。白名单：**T-331**（`next_t.py` 预约，
-> 2026-12-06T12:27:48Z「在用」；见 `mir2-rs/tests/parity/T-RESERVATIONS.md`）。
+> 起点：`walgit/master` = `73ad1d2df`（2026-12-07）。白名单：**T-331**（`next_t.py` 预约，
+> 2026-12-06T12:27:48Z「已落地」——2026-12-07 事件 1+2 双证完成；
+> 见 `mir2-rs/tests/parity/T-RESERVATIONS.md`）。
 > **性质：本卡不改产品代码**。交付物 = ①可真机复现的编排配方；②预置/驱动脚本要求；
 > ③判读器要求。PK 结算实现（默认 `intent` 臂 + 观测线）已合 master，本卡只解决
 > 「怎么在真机上把结算路走通并取证」。
+>
+> **v5 版（2026-12-07 夜）**：新增 §2.5 **PkPoint 衰减相位**（两杀跨 60s 刻度 ⇒ 199 且无 249，
+> 判据缺陷、非产品）；§3 二杀预期改为「[100,200] 且两杀落在 F1 登录后同一 60s 衰减窗」，
+> B `Hp` 预置 120（工具 `--pk2-victim-hp` 拒绝 <64/>MaxHP），节奏 `--pk2-settle-ms 2000`；
+> §7.4 记录 r1（BLOCKED-by-decay-phase）/r2（PASS）。T-331 已落地。
 >
 > **v4 版（2026-12-07 夜）**：订正登录落点机制——**只有 `HP<=0` 的死亡改写支才随机**；
 > `HP>0` 登录精确落记录格（§3 引言、§7.3）。开窗前用 `hp_preset` 把 B/F1 的存档 HP 写回
@@ -101,7 +107,22 @@
 - ⇒ **二杀 200 必须与首杀在同一会话内完成**（F1 不重登）。B 死亡要重登是允许的，
   但 B 重登会清掉 B 的灰，**必须重新置灰**再杀。
 
-### 2.5 本仓实现与观测线（高 churn 文件，仅符号锚）
+### 2.5 PkPoint 衰减相位（判据关键）
+
+- `DecPkPoint`：每 **`DecPkPointTime=60000` 毫秒**（**严格 `>`**，到点重设游标）扣
+  `DecPkPointCount=1` 点；游标是**每玩家**的，自登录（首次运行时初始化为 now）起算。
+  Rust `dec_pk_points`（world-bevy，符号锚）；oracle
+  `src/M2Server/Player/PlayObject.Message.cs:249` `DecPkPointTime` 门、
+  `src/M2Server/Player/PlayObject.cs:4379` `DecPkPoint`。
+- ⇒ **两杀跨 60s 刻度 ⇒ 二杀结算 = 100−1+100 = 199**（不是 200）。
+  `PvpLevel = PkPoint/100`：199/100=1 ⇒ 仍 1 级 ⇒ **`656(249)` 不出现**。
+  「等 ≥60.5s 再二杀」的旧口径下，200 与 249 **结构性不可达**——这是判据设计缺陷，
+  产品行为与 oracle 一致（2026-12-07 r1 实证）。
+- ⇒ 干净 200 的硬约束：**两杀都落在 F1 登录后同一个 60s 衰减窗内**（二杀 < 登录+60s，
+  严格小于下一个刻度）。200 ⇒ 跨到 2 级 ⇒ 656(251)→656(249)。
+- 跨刻度得到的 **199 是已记录语义**（非红）；不得用它宣称 200/249 已达成。
+
+### 2.6 本仓实现与观测线（高 churn 文件，仅符号锚）
 
 - `mir2-rs/crates/world-bevy/src/world.rs`：`PkSettlement` / `pk_point_target` / `set_pk_flag_impl`
   （默认臂 `killer_flagged` 门 = §2.1 的 `IsGoodKilling` 同源；`MIR2_PK_SETTLEMENT=oracle` 切字面臂）。
@@ -132,9 +153,11 @@
 >   walk 0 步；走位只用于死亡路径/移位/安全垫（Rust 侧同源 `relocate_on_death`，world-bevy）。
 
 1. **前置登记（硬门，不做不许开打）**：
-   - **`hp_preset`（硬门）**：开窗前把 B/F1（及需要精确落位的角色）的 `characters_ablity.Hp`
-     写回 `MaxHP`（护栏同 `db_preset`：前后全表 MD5、仅 `--allow-row` 行可变、失败回滚）；
-     `HP>0` 登录即精确落 `CurrMap/CX/CY`，walk 0 步；
+   - **`hp_preset`（硬门）**：开窗前把 B 的 `characters_ablity.Hp` 写 **120**（MaxHP 保留 271；
+     工具 `--pk2-victim-hp` 拒绝 `<64` 或 `>MaxHP`）；F1 保持满血（989）。护栏同 `db_preset`：
+     前后全表 MD5、仅目标行可变、失败回滚；`HP>0` 登录即精确落 `CurrMap/CX/CY`，walk 0 步；
+   - **衰减窗（硬门）**：两杀必须落在 **F1 登录后同一个 60s 衰减窗**内（§2.5），节奏参数
+     `--pk2-settle-ms 2000`；否则二杀只得 199（记录语义，见 §7.4 r1）；
    - **走位能力（降级为安全垫）**：仅死亡路径、移位或核位失败时使用（缺口卡
      `openmir2-probe-walk-step`，f9，L 级：waypoints 走位 + pk2 编排接线）；
    - **登录后核位**：读自己坐标帧确认在 V/诱饵格/exec 格（`HP>0` 路径应为精确格）；
@@ -142,7 +165,8 @@
    - **武器 DC 区间**：登记 B 与 F1 的武器 DC（例：2026-12-06 事故 `loadbot10` 带皓月神剑
      DC18–130，**8 刀打死 19HP 诱饵**，产生非目标 settle）；
    - **诱饵 HP**：A1 必须用高 HP 站桩（≥271，最好 989），且 **A1 全程不得命中 B**；
-   - **受害者 HP 档**：B 必须扛得住第一刀（首刀不得致命，§2.2），271/989 档任选；
+   - **受害者 HP 档**：B 必须扛得住第一刀（首刀不得致命，§2.2）——r2 用 `Hp=120` 预置，
+     实测首刀 21（剩 99），两杀刀数压到 7/5；
    - 位置预置（三人以上，±12 格视野内）、只读核 `pk_point` 全 0（§5.3）。
 2. **B 置灰**：B 对 A1 打出**至少一次带伤害命中**（A1 的 `SM_STRUCK(31)` 出现在 B 自己的流里，
    `series`>0）⇒ +200ms 后 A1 对 B 调 `SetPkFlag` ⇒ B 灰：日志
@@ -154,9 +178,10 @@
    - F1 的刀若没杀死 B 而在 6s 内停手，B 的灰还在，可继续补刀；
    - 旁证：F1 的首刀在 B 的流里是 `SM_STRUCK`（hitter=F1），B 的 `SM_NOWDEATH(34)` 对齐 F1 刀链。
 4. **二杀（同一会话）**：B 死亡 → 确认 B 的存档 `Hp=0`（死亡落库）→ B 登出 →
-   `hp_preset` 把 B 的 `characters_ablity.Hp` 写回 271 → B 重新登录（`HP>0` ⇒ **精确落 V**，
-   无随机、不回 HP=14）→ 重走第 2 步（B 再打 A1 置灰）→ F1 再连续多刀杀 B ⇒
-   `PK_SETTLE killer=F1 point=200` + `656(249)`。**F1 不得重登**（重登 PkPoint 归 0，200 拿不到）；
+   `hp_preset` 把 B 的 `characters_ablity.Hp` 写回 **120**（`--pk2-victim-hp`）→ B 重新登录
+   （`HP>0` ⇒ **精确落 V**，无随机、不回 HP=14）→ 重走第 2 步（B 再打 A1 置灰）→ F1 再连续
+   多刀杀 B ⇒ `PK_SETTLE killer=F1 point=200` + `656(249)`。**两杀都必须压在 F1 登录后同一
+   60s 衰减窗内**（§2.5）；跨刻度则得 199（无 249），属记录语义、不判红。**F1 不得重登**（重登 PkPoint 归 0，200 拿不到）；
    两杀之间 F1 可以等待，但 B 的灰（每次 ≤60s）与 `ExpHitter`（6s）按第 2、3 步重新建立。
 5. **收尾**：三端 `frames.ndjson` 的 656 行（并集，47 属于 B、251/249 属于 F1）、`c2s.ndjson`
    的攻击帧、服务端日志（每事件一条 `PK_SETTLE` + B 的 `PKFLAG_SET`）、`run.json` 入档。
@@ -202,7 +227,10 @@ A1 的第一刀即占住受害者的 `ExpHitter`（§2.2），且 A1 打白名 B
 1. `db_preset`：N 行位置（B、A1、F1..F2）；`--allow-row` 覆盖这些角色的非位置列；
    其它行零 diff（全表 MD5）。**注意：预置只写 Map/CX/CY/Home*；登录落点由存档 `Hp` 分路径**
    （`HP>0` 精确落记录格，`HP<=0` 走死亡支随机落 Home±2，§3 引言）——必须配合 `hp_preset`。
-2. probe 能力缺口（需工具卡补，或在驱动脚本里绕过）：
+2. 驱动参数（2026-12-07 终稿）：`--pk2-victim-hp 120`（Hp 预置，拒绝 `<64/>MaxHP`）、
+   `--pk2-settle-ms 2000`（压缩两杀节奏、压进同一 60s 衰减窗）、`--pk2-wait-bait-ms` 按需回血；
+   f9 终稿 sha：`run_window.py` `3ca6d0a0`、`run_pk2.sh` `ec43e1b1`、`hp_preset.py` `faa939a4`。
+3. probe 能力缺口（需工具卡补，或在驱动脚本里绕过）：
    - **「打一刀就停 / 打到 HP 阈值就停」**：现有 `kill` 步只有 `max_swings`，没有 HP 阈值。
      两条路：① 给 probe 加「读自身流里某 ActorId 的 `SM_STRUCK.param`，≤阈值停」的步；
      ② 驱动脚本逐刀驱动（每刀后读 `frames.ndjson`）。
@@ -211,8 +239,8 @@ A1 的第一刀即占住受害者的 `ExpHitter`（§2.2），且 A1 打白名 B
      流里读（`SM_STRUCK` 的 `param`=结算后 HP）；
    - **B 重登**：B 死亡后 `relogin` + 回预置点；`kill` 步未致死时 probe 报
      `target alive after N swing(s)`，驱动须当正常分支处理。
-3. 只读前置：三个以上账号 `pk_point` 全 0；复跑前确认上一轮没有产生非预期 100 点（§6）。
-4. 判读器：`E:/OPC/docs/handoffs/window-20261206-tools/frames48_pk_x.py`（不进仓）——用法与语义：
+4. 只读前置：三个以上账号 `pk_point` 全 0；复跑前确认上一轮没有产生非预期 100 点（§6）。
+5. 判读器：`E:/OPC/docs/handoffs/window-20261206-tools/frames48_pk_x.py`（不进仓）——用法与语义：
    - `--recipe flagged`（新配方）、`--events 1|2`、`--victim-name B`、`--killer-name F1`、
      `--victim-max-hp <B 的 max HP>`（受害者 id 指纹）、`--killer-id <F1 actor id>`（可省，自动按死亡推断）、
      `--align-ms`（死亡与末刀的容差）、`--since-ms`（日志游标）；
@@ -220,7 +248,7 @@ A1 的第一刀即占住受害者的 `ExpHitter`（§2.2），且 A1 打白名 B
      `pkx-grey`（F1 的 656 子序 251→249）、`pkx-deaths`（34 与 F1 刀对齐）、`pkx-killhit`
      （每事件 F1 ≥2 刀、首刀非致命、刀距 ≤6s、非 F1 命中 B=0）、`pkx-victimgrey`（B 灰覆盖首刀）；
    - `--selftest` 内置正负例（含 A1 命中 B ⇒ 红、B 未灰 ⇒ 红、首刀即致命 ⇒ 红）。
-5. 证据目录：**成功轮与失败轮分目录**（如 `window-YYYYMMDD/pk/<轮>/`），失败轮原样保留、不覆盖。
+6. 证据目录：**成功轮与失败轮分目录**（如 `window-YYYYMMDD/pk/<轮>/`），失败轮原样保留、不覆盖。
 
 ## 6. 一次性消耗与重跑纪律
 
@@ -287,6 +315,30 @@ A1 的第一刀即占住受害者的 `ExpHitter`（§2.2），且 A1 打白名 B
   精确落位路径，**不再依赖回血等待**；首刀门仍按实测刀伤定阈。
 - 证据：`E:/UserTemp/window-20261207/`（RESULT.log、pk2/victim 21 帧登录流、db-backup 指纹）。
 
+### 7.4 2026-12-07 02:15 HP 预置版：r1 BLOCKED-by-decay-phase / r2 **PASS**
+
+- **r1（BLOCKED，判据缺陷）**：证据 `E:/UserTemp/window-20261207-pk2hp/`。两笔 settle 原文：
+  `18:15:49.089 PK_SETTLE killer=loadbot12 point=100 roll=0 t_ms=1796580949089`、
+  `18:16:21.564 PK_SETTLE killer=loadbot12 point=199 roll=1 t_ms=1796580981564`（差 **32.475s**）。
+  F1 登录 02:15:18.234 ⇒ 首个 60s 刻度（严格 `>`）落在两杀之间（100−1=99，+100=199）；
+  `199/100=1` ⇒ 无 656(249)。**判据设计缺陷、非产品红**：产品行为与 oracle 一致；
+  「等 ≥60.5s 再二杀」的旧口径结构性不可达 200/249（§2.5）。
+- **r2（PASS）**：证据 `E:/UserTemp/window-20261207-pk2hp-r2/`（判读全文 `pk2-judge/RESULT-48.log`）。
+  窗口内日志恰 4 行：
+  `18:18:48.705 PKFLAG_SET actor=loadbot10 color=47`、
+  `18:19:05.143 PK_SETTLE killer=loadbot12 point=100 roll=1`、
+  `18:19:13.957 PKFLAG_SET actor=loadbot10 color=47`、
+  `18:19:23.980 PK_SETTLE killer=loadbot12 point=200 roll=-1`。
+  判据 6/6：settle [100,200]；B 每事件一笔 47；F1 无 PKFLAG_SET；F1 的 656 子序 251→249
+  （recog=F1，B 的 47 行按 recog 过滤不计入）；deaths=2 均在 V(332,331)；首刀非致命
+  （事件 1 dmg=21、事件 2 dmg=18，B 首刀前 HP≈120）；刀距 ≤6s；非 F1 命中=0。
+  F1 登录 02:18:49.064，两杀 +16.1s/+34.9s ⇒ 同一 60s 衰减窗 ⇒ 200 ⇒ 2 级 ⇒ 249。
+  HP 预置报告：`db-preset/pk2-hp-021838.json`（loadbot10 0→120，changed_ids=[12246]，
+  unexpected_diff=[]，column_changes 仅 Hp；loadbot12 skip=989）与 `pk2-hp-re-021907.json`。
+- 判读器本轮修正（仓外）：flagged 配方 victimgrey 改**日志口径**（B 重登换 actor id、
+  47 帧只出现在观察者流；灰持续 60s ⇒ 结算前 60s 内的 `PKFLAG_SET actor=B` 即证覆盖），
+  `--selftest` 20 例 PASS；判据语义未变。
+
 ## 8. 判据值速查
 
 | 项 | 值 | 来源 |
@@ -299,6 +351,8 @@ A1 的第一刀即占住受害者的 `ExpHitter`（§2.2），且 A1 打白名 B
 | 二杀 | `point=200`、`656(249)`、**同一会话** | §2.4、§3.4 |
 | 罚点 | `KillHumanAddPKPoint=100`；`PvpLevel=PkPoint/100`，`<2` 才有罚则/置灰 | 部署 `Server.conf` 419；§2.1 |
 | 衰减 | 1 点 / 60000ms（Count=1） | 部署 `Server.conf` 416/417 |
+| 衰减相位（判据） | 1 点/60000ms（严格 `>`），游标自登录起算；同窗两杀=200、跨刻度=199（无 249） | §2.5；r1/r2 |
+| B Hp 预置 | `Hp=120`（MaxHP 271；工具拒绝 `<64/>MaxHP`）；首刀非致命（实测 21） | §3；r2 |
 
 ## 9. 不在本卡范围
 

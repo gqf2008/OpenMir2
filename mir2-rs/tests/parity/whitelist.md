@@ -1225,6 +1225,15 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | --- | --- | --- | --- |
 | T-330 | **存档构造器回写 `rec.data.bonus_abil`（= oracle `MakeSaveRcd` 的 `playerInfo.BonusAbil = playObject.BonusAbil`，`src/GameSrv/Word/WorldServer.cs:1284` `BonusAbil`）**：修复前 `mir2-rs/bins/game-svr/src/lib.rs` 的 `build_save_record_with_map_name` 只写 `rec.data.bonus_point`（`:1285`）、无 `bonus_abil` 写点 ⇒ `characters_bonusability` 的 UPDATE 写回登录载入旧值（db-srv `mir2-rs/bins/db-srv/src/playdata.rs:728` `save_bonusability` 的 UPDATE-only 语义 1:1，不改）。修复 = 在 `rec.data.bonus_point = sg.bonus_point;` 同段加 `rec.data.bonus_abil = Some(sg.equip.bonus_abil.clone());`（记录侧与会话侧 `NakedAbility` 同型，直接 clone）。 | **已收敛**：修复后 `rec.data.bonus_abil` 与 `sg.equip.bonus_abil` 一致（单测 `w_bonus_abil_persists_live_bonus_abil_to_record`；红牙：撤写行 ⇒ `left Some(dc:1…)` 红、还原后 sha256 一致复绿）。修复前真机证据：2026-12-06 窗口 `E:/UserTemp/window-20261206/s3/`（`BonusPoint 15→9`、`characters_bonusability` 不变）。 | 作者登记（`openmir2-48`，卡 `openmir2-bonus-abil-writeback`，tier=L）；总监 `opc-fb` 2026-12-06 裁定：whitelist 行「已收敛」+ 预约表「已落地」。 |
 
+## PK 结算真机编排配方（2026-12-07；卡 `openmir2-pk-settlement-window-orchestration`，tier=R）
+
+> 工作令：卡面 `docs/issues/openmir2-pk-settlement-window-orchestration.md`。本卡**不改产品代码**；
+> 真机事件 1+2 双证完成（2026-12-06/07），预约号转「已落地」，按登记门规则 ③ 在此登记。
+
+| 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
+| --- | --- | --- | --- |
+| T-331 | **PK 结算真机编排配方（无产品差异）**：配方 v5 = 受害者先灰 + 同一攻方同会话多刀连杀，两杀压进 F1 登录后同一 60s 衰减窗；真机事件 1 `point=100`、事件 2 `point=200`（656 子序 251→249）均 PASS。 | **无差异**：结算归属（`ExpHitter`）、置灰（`SetPkFlag`）、`PkPoint` 登录置 0 与会话内存态、衰减 1 点/60000ms 均为 oracle 语义；跨衰减刻度得 199（且无 249）是判据设计缺陷（r1 记录），产品行为与 oracle 一致。 | 作者登记（`openmir2-48`，卡 `openmir2-pk-settlement-window-orchestration`，tier=R）；总监 `opc-fb` 2026-12-07 收窗，whitelist 行按 T-330 先例补登。 |
+
 ## 玩家受击登记链的折叠口径（2026-12-06；卡 `openmir2-pvp-struck-hitter`，tier 由 review 定）
 
 | 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
