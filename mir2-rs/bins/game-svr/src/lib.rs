@@ -2307,6 +2307,8 @@ fn handle_zone_command_on(
             gates,
             &env.enter_cfg.catalog,
             &*world,
+            env.colors,
+            env.enter_cfg.string_conf.query_bag_items(),
         );
         return ZoneCmdOutcome::Dispatched;
     }
@@ -4636,6 +4638,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         service_mode: cfg.service_mode,
         disable_in_safe_zone_fire_cross: cfg.disable_in_safe_zone_fire_cross,
         save_human_rcd_time: i64::from(cfg.save_human_rcd_time),
+        attack_poison_time: cfg.attack_poison_time,
+        poison_dec_health_time: cfg.poison_dec_health_time,
         health_fill_time: cfg.health_fill_time,
         spell_fill_time: cfg.spell_fill_time,
         // **PL-1 / P32**：`[Setup] RevivalTime`（`GameSvrConf.cs:804/1725`，缺省 60000ms）。
@@ -4832,7 +4836,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             zone::ZoneId::new(u32::try_from(index).expect("区数 <= u32::MAX"));
                         // **L2-5 ④a**：边界 + 静态地图数据（格子属性/传送点/门）一次构造。
                         // `need_exps` 与区 0 同源（`sim_enter_cfg.need_exps`），修复区 k `MaxExp=0`。
-                        let state = new_zone_state(
+                        let mut state = new_zone_state(
                             zone_id,
                             &layout,
                             &map_sizes,
@@ -4844,6 +4848,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             &sim_enter_cfg.mining,
                             &item_number,
                         );
+                        // 卡 `small-parity-1`（G1 §2 #12）：区 k 的 World 与区 0 同源注入战斗时序两键。
+                        apply_combat_timing_config(&mut state.host.world, &sim_enter_cfg);
                         *slot = Some(Arc::new(std::sync::Mutex::new(state)));
                     }
                 }
@@ -9025,6 +9031,52 @@ fn deal_cancel_between(
     );
 }
 
+/// 周期存档到点时 `PlayObject.DealCancelA()`（`PlayObject.Base.cs:748-752`）的宿主环境。
+///
+/// oracle `WorldServer.cs:700-702`：到点 ⇒ 先重置 `SaveRcdTick`，再 `DealCancelA()`，最后
+/// `SaveHumanRcd()`。取消必须发生在**编码存档体之前**（`DealCancel` 的 `GetBackDealItems`
+/// 把交易栏物品放回背包，存档才写得到它们；顺序反了会漏写）。
+///
+/// 只承载 `deal_cancel_between` 需要、而周期存档函数本身不持有的容器；世界与地面会话由调用点
+/// 传参（这两个是存档路径本来就在用的借用）。
+struct PeriodicDealCancel<'a> {
+    online: &'a OnlineRegistry,
+    displays: &'a downlink::DisplayTable,
+    trade_sessions: &'a mut std::collections::HashMap<String, game_svr::trade::DealState>,
+    gates: &'a std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    cfg: &'a game_svr::trade::DealConfig,
+    catalog: &'a dyn game_svr::ability::ItemCatalog,
+}
+
+impl PeriodicDealCancel<'_> {
+    /// `DealCancelA()` = `Abil.HP = WAbil.HP; DealCancel();`（`PlayObject.Base.cs:748-752`）。
+    ///
+    /// 本仓 `Abil` 的权威在 `sg.equip.abil`、`WAbil` 在 `sg.state.wabil`（与 `MakeSaveRcd`
+    /// 读 `WAbil.HP` 同源）⇒ 这里照抄 HP 同步；随后递归取消双方（`DealCancel` 走
+    /// [`handle_deal_cmd`] 的 `CM_DEALCANCEL` 支）。
+    fn deal_cancel_a(
+        &mut self,
+        chr_name: &str,
+        world: &mir2_world_bevy::World,
+        sessions: &mut std::collections::HashMap<String, SessionGround>,
+    ) {
+        if let Some(sg) = sessions.get_mut(chr_name) {
+            sg.equip.abil.hp = sg.state.wabil.hp;
+        }
+        deal_cancel_between(
+            chr_name,
+            self.online,
+            world,
+            self.displays,
+            sessions,
+            self.trade_sessions,
+            self.gates,
+            self.cfg,
+            self.catalog,
+        );
+    }
+}
+
 /// `PlayObject.Run()` 每 tick 的交易自动取消（`PlayObject.Message.cs:30-36`）：
 /// `Dealing` 且（`GetPoseCreate() != DealCreat` 或 `DealCreat == this` 或 `DealCreat == null`）
 /// ⇒ `DealCancel()`。遍历前先按 `ChrName` 排序（确定性；`HashMap` 迭代序不是契约）。
@@ -9602,6 +9654,9 @@ fn handle_query_bag_cmd(
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     catalog: &game_svr::ability::StdItemCatalog,
     world: &mir2_world_bevy::World,
+    // 卡 `small-parity-1`（G3 §2 #6）：限频臂要回 `SysMsg(QUERYBAGITEMS, Red, Hint)`。
+    colors: &MsgColors,
+    query_bag_message: &str,
 ) {
     let Some(entry) = online.find_by_chr(chr_name) else {
         glog!(
@@ -9622,9 +9677,22 @@ fn handle_query_bag_cmd(
     let now = world.clock_ms;
     if let Some(t) = sg.query_bag_items_tick {
         if now - t <= 30_000 {
+            // `PlayObject.Message.cs:793`：限频内 `SysMsg(MessageSettings.QUERYBAGITEMS,
+            // MsgColor.Red, MsgType.Hint)` ⇒ `RM_SYSMESSAGE` ⇒ `SM_SYSMESSAGE(100)`，
+            // `Recog` = 自己、`Param = MakeWord(RedMsgFColor, RedMsgBColor)`、`Series=1`。
+            let body = smframe::sm_sysmessage(
+                sg.actor_id,
+                u16::from(colors.red_f),
+                u16::from(colors.red_b),
+                &gbk_encode(query_bag_message),
+            );
+            if let Some(tx) = route_to_gate(gates, gate_idx, socket, "CM_QUERYBAGITEMS 限频提示")
+            {
+                let _ = tx.send(SimToGate::SendFrame { socket, body });
+            }
             glog!(
                 "WRN",
-                "CM_QUERYBAGITEMS：30s 限频内重复查询 ChrName={chr_name} ⇒ 照 oracle 回 SysMsg（文案未建模，登记）"
+                "CM_QUERYBAGITEMS：30s 限频内重复查询 ChrName={chr_name} ⇒ 回 SysMsg 红字"
             );
             return;
         }
@@ -17866,9 +17934,24 @@ fn handle_hit_cmd(
     let nx = i32::from(game_svr::feature::lo_word(recog) as i16);
     let ny = i32::from(game_svr::feature::hi_word(recog) as i16);
     if !game_svr::attackwire::at_self(nx, ny, cur_x, cur_y) {
+        // `PlayObject.Message.cs:1231-1239`：`ClientHitXY` 失败且 `delayTime == 0`
+        // ⇒ `SendRefMsg(RM_MOVEFAIL, …)` ⇒ `SM_MOVEFAIL(28)`（`:1468-1474`，带服务器坐标/朝向）。
+        // `delayTime != 0` 只在 `!CloseSpeedHackCheck` 的限速段写（`PlayObject.Attack.cs:845-895`）；
+        // 本仓不建模该段（G1 U14：缺省 true、无配置读点）⇒ 可达面恒 `delayTime == 0`。
+        // oracle 在此支**不改** `Dir`（`nX == CurrX && nY == CurrY` 才走 `AttackDir`）⇒ 用实体当前朝向。
+        let fail_dir = world.entities.get(actor_id).map_or(0, |e| e.ai.dir);
+        send_movefail(
+            gates,
+            displays,
+            world,
+            actor_id,
+            socket,
+            entry.gate_idx,
+            fail_dir,
+        );
         glog!(
             "DBG",
-            "攻击：目标 ({nx},{ny}) != 当前位置 ({cur_x},{cur_y}) ⇒ 不攻击（oracle 回 RM_MOVEFAIL，登记未接）ChrName={chr_name} ident={ident}"
+            "攻击：目标 ({nx},{ny}) != 当前位置 ({cur_x},{cur_y}) ⇒ 不攻击，回 SM_MOVEFAIL(28) ChrName={chr_name} ident={ident}"
         );
         return false;
     }
@@ -27870,10 +27953,16 @@ fn drain_mag_healing_delivery(
 ///   泄漏会让该角色**永久**停掉周期存档。两条都与 oracle 不符，本片按 oracle 修正。
 ///   **登记**：`TimedService` 的全局 10 分钟触发器尚未单独建模（本仓只有逐角色触发这一条）。
 ///
+/// # 交易取消（卡 `small-parity-1`，G3 §2 #7）
+///
+/// - `playObject.DealCancelA()`（`PlayObject.Base.cs:748-752`）= `Abil.HP = WAbil.HP; DealCancel();`
+///   已按 `:701` 的位置接上：到点（先重置 tick）⇒ [`PeriodicDealCancel::deal_cancel_a`] ⇒ 再编码
+///   存档体。取消产生的 `SM_DEALCANCEL` + 绿字经既有 `deal_cancel_between` 发出。
+/// - `MakeSaveRcd` 读的是 `WAbil.HP`（`WorldServer.cs:1247`）；`Abil.HP` 的同步照抄 oracle，
+///   对存档体无影响，仅为 `Abil`/`WAbil` 两态一致。
+///
 /// # 登记（未建模，不静默）
 ///
-/// - `playObject.DealCancelA()`（`PlayObject.Base.cs:748-752`）= `Abil.HP = WAbil.HP; DealCancel();`：
-///   交易层未移植，且 `MakeSaveRcd` 读的是 `WAbil.HP`（`WorldServer.cs:1247`）⇒ 对存档体无影响。
 /// - oracle 的 `SaveHumanRcd` 里 `IsRobot` 早返回：本宿主不建机器人会话（`RobotProcessor` 未移植）。
 ///
 /// **A32**：周期存档的**收集面**（区 0 与区 k 共用）。语义逐条来自原
@@ -27886,6 +27975,8 @@ fn collect_due_zone_saves(
     registry: Option<&mir2_envir::MapRegistry>,
     save_time: i64,
     now: i64,
+    // 卡 `small-parity-1`（G3 §2 #7）：到点先 `DealCancelA()` 再编码存档体。
+    mut deal: Option<&mut PeriodicDealCancel<'_>>,
 ) -> Vec<ZoneSaveRequest> {
     let mut names: Vec<String> = sessions.keys().cloned().collect();
     // **B4 #5**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数虽只每 10 分钟真正存档一次，
@@ -27915,7 +28006,16 @@ fn collect_due_zone_saves(
         if !periodic_save_due(&mut sg.save_rcd_tick, save_time, now) {
             continue;
         }
-        // 计时已重置（oracle `:700` 先重置再存档）；没留下登入记录底稿的会话无法合成存档体。
+        // 计时已重置（oracle `:700` 先重置再存档）。**卡 `small-parity-1`（G3 §2 #7）**：
+        // oracle `:701` 紧接着 `DealCancelA()` ⇒ 取消进行中的交易（帧 + 绿字 + 物品回包），
+        // 且必须早于存档体编码（交易栏物品要先回背包）。
+        if let Some(cancel) = deal.as_deref_mut() {
+            cancel.deal_cancel_a(&name, world, sessions);
+        }
+        // 没留下登入记录底稿的会话无法合成存档体（oracle 仍有 PlayObject ⇒ DealCancelA 已在上一步执行）。
+        let Some(sg) = sessions.get(&name) else {
+            continue;
+        };
         let Some(saved) = saves.get(&name) else {
             glog!(
                 "WRN",
@@ -27938,13 +28038,14 @@ fn drain_periodic_save(
     registry: Option<&mir2_envir::MapRegistry>,
     save_time: i64,
     now: i64,
+    deal: Option<&mut PeriodicDealCancel<'_>>,
 ) -> usize {
     // oracle `:698` 的 `!FrontEngine.IsFull()`：`m_SaveRcdList.Count >= int.MaxValue`
     // （`FrnEngn.cs:120-133`）⇒ 恒 false。查一次与逐角色查等价（本宿主每 tick 调用一次）。
     if engine.is_full() {
         return 0;
     }
-    let reqs = collect_due_zone_saves(sessions, saves, world, registry, save_time, now);
+    let reqs = collect_due_zone_saves(sessions, saves, world, registry, save_time, now, deal);
     let mut fired = 0usize;
     for req in reqs {
         if send_save_packet(db, engine, &req.chr_name, &req.packet).is_some() {
@@ -34940,6 +35041,12 @@ struct EnterConfig {
     /// `[Setup] SaveHumanRcdTime`（oracle `GameSvrConf.cs:423/1484`，缺省 `600000`ms）：
     /// 周期存档间隔（`WorldServer.cs:698-703`）；见 [`drain_periodic_save`]。
     save_human_rcd_time: i64,
+    /// `[Setup] AttackPosionTime`（部署 4；缺省 5）——命中麻痹时 `MakePosion(STONE, …)` 的时长
+    /// （`PlayObject.Attack.cs:223`）。灌进 `World.combat_config.attack_poison_time`。
+    attack_poison_time: i32,
+    /// `[Setup] PosionDecHealthTime`（部署 2000；缺省 2500）——绿毒周期掉血间隔
+    /// （`ActorBuffSystem.cs:235`，严格 `>`）。灌进 `World.poison_dec_health_time`。
+    poison_dec_health_time: i32,
     /// `[Setup] HealthFillTime`（oracle `GameSvrConf.cs:1323`，缺省 `300`）：
     /// 体力点回血/掉血阈值（`BaseObject.Base.cs:44/74/105`）；见 [`game_svr::stamina`]。
     health_fill_time: i32,
@@ -35118,6 +35225,8 @@ impl EnterConfig {
             service_mode: false,
             disable_in_safe_zone_fire_cross: false,
             save_human_rcd_time: 600_000,
+            attack_poison_time: 5,
+            poison_dec_health_time: 2500,
             health_fill_time: 300,
             spell_fill_time: 800,
             revival_time: 60_000,
@@ -37298,6 +37407,20 @@ fn production_world(
     ));
     world.set_item_catalog(std::mem::take(item_catalog));
     world
+}
+
+/// 把 `[Setup]` 的战斗时序两键灌进世界（卡 `small-parity-1`，G1 §2 #12；区 0 / 区 k 同源）。
+///
+/// - `AttackPosionTime`（部署 4 / 缺省 5）⇒ `CombatConfig::attack_poison_time`
+///   （`PlayObject.Attack.cs:223` 的 `MakePosion(STONE, …)` 时长）。
+/// - `PosionDecHealthTime`（部署 2000 / 缺省 2500）⇒ `World::poison_dec_health_time`
+///   （`ActorBuffSystem.cs:235` 的绿毒周期门）。
+///
+/// 两类值都只在世界侧消费（buff tick / 命中中毒），宿主只做一次性注入 ⇒ 抽成单一函数，
+/// 区 0 与区 k 的 World 不可能拿到不同的值。
+fn apply_combat_timing_config(world: &mut mir2_world_bevy::World, cfg: &EnterConfig) {
+    world.combat_config.attack_poison_time = cfg.attack_poison_time;
+    world.poison_dec_health_time = cfg.poison_dec_health_time;
 }
 
 /// oracle `WorldServer.cs:298-350` 的进图/死亡落点与 `Abil` 改写（**生产路径**：
@@ -39730,6 +39853,9 @@ fn sim_loop(
     // 真初值由下面的 `store` 写入（早于 `mark_ready` 与首 tick）。
     let counter = std::sync::Arc::clone(&item_number);
     let mut world = production_world(map_sizes, &counter, &mut enter_cfg.world_item_catalog);
+    // 卡 `small-parity-1`（G1 §2 #12）：`AttackPosionTime` / `PosionDecHealthTime` 两个
+    // 部署键灌入世界（此前宿主从不写 `combat_config` / `poison_dec_health_time`）。
+    apply_combat_timing_config(&mut world, &enter_cfg);
     debug_assert!(
         std::sync::Arc::ptr_eq(&world.item_number_shared(), &item_number),
         "M1c-2a：区 0 的 World 必须与宿主共用同一个 MakeIndex 计数器"
@@ -42940,6 +43066,8 @@ impl HostLoop {
                                     &gates,
                                     &enter_cfg.catalog,
                                     &world,
+                                    &colors,
+                                    enter_cfg.string_conf.query_bag_items(),
                                 );
                             } else if cmd.ident == mir2_protocol::messages::CM_CLICKNPC {
                                 // **卡 `openmir2-gm-script-exec-seams`**：点击 NPC 的 `@main` 与商人对框
@@ -45868,6 +45996,16 @@ impl HostLoop {
             // 周期存档（oracle `WorldServer.cs:698-703` / `ProcessHumans`）：oracle 在
             // `playObject.Run()` **之后**才查 `SaveRcdTick` ⇒ 本段必须在 [`drain_run_downlinks`] 之后，
             // 存档体才读到本 tick 的升级/恢复/体力点后的 `WAbil`（reviewer-5 O-1 收口）。
+            // 卡 `small-parity-1`（G3 §2 #7）：周期存档到点先取消进行中的交易
+            // （oracle `WorldServer.cs:701` 的 `DealCancelA()`）。
+            let mut periodic_deal = PeriodicDealCancel {
+                online: &online,
+                displays: &displays,
+                trade_sessions: &mut trade_sessions,
+                gates: &gates,
+                cfg: &enter_cfg.trade,
+                catalog: &enter_cfg.catalog,
+            };
             let _ = drain_periodic_save(
                 &mut ground_sessions,
                 &saves,
@@ -45877,6 +46015,7 @@ impl HostLoop {
                 registry.as_ref(),
                 enter_cfg.save_human_rcd_time,
                 now_ms(),
+                Some(&mut periodic_deal),
             );
             host_prof.end("HostPersist", t);
         }
@@ -45887,6 +46026,16 @@ impl HostLoop {
             #[cfg(test)]
             RAN_SEGMENTS.with(|c| c.set(c.get() | PhaseSet::PERSIST_LOCAL));
             let t = host_prof.begin();
+            // 卡 `small-parity-1`（G3 §2 #7）：区 k 与区 0 同序——到点先 `DealCancelA()`
+            // 再编码存档体（帧仍然走本区 gates/online）。
+            let mut periodic_deal = PeriodicDealCancel {
+                online: &online,
+                displays: &displays,
+                trade_sessions: &mut trade_sessions,
+                gates: &gates,
+                cfg: &enter_cfg.trade,
+                catalog: &enter_cfg.catalog,
+            };
             let reqs = collect_due_zone_saves(
                 &mut ground_sessions,
                 saves,
@@ -45894,6 +46043,7 @@ impl HostLoop {
                 registry.as_ref(),
                 enter_cfg.save_human_rcd_time,
                 now_ms(),
+                Some(&mut periodic_deal),
             );
             for req in &reqs {
                 if let Some(sg) = ground_sessions.get_mut(&req.chr_name) {
@@ -62734,6 +62884,88 @@ break
         assert_eq!(rec.data.dir, 2, "F1：命中后立刻存档 ⇒ Dir = 尝试方向（右）");
     }
 
+    /// **卡 `small-parity-1`（G1 §1 #10）**：`ClientHitXY` 坐标不符支回 `SM_MOVEFAIL(28)`。
+    ///
+    /// oracle `PlayObject.Message.cs:1231-1239`：`ClientHitXY` 失败且 `delayTime == 0`
+    /// ⇒ `SendRefMsg(RM_MOVEFAIL)` ⇒ `:1468-1474` 的 `SM_MOVEFAIL(ActorId, CurrX, CurrY, Dir)`
+    /// + `CharDesc` 尾。坐标不符支**不改** `Dir`（`AttackDir` 只在 `nX==CurrX && nY==CurrY` 内）。
+    ///
+    /// 红检：删 `send_movefail(...)` ⇒ 收不到 28 ⇒ 红；把 `fail_dir` 改成消息里的 `nDir`
+    /// （=4）⇒ series 低字节断言红（oracle 保持旧朝向 2）。
+    #[test]
+    fn attack_coordinate_mismatch_sends_movefail() {
+        use mir2_protocol::frame::CommandMessage;
+        use mir2_protocol::messages::{CM_HIT, SM_MOVEFAIL};
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.open_session("atk");
+        let mut atk_ent = mir2_world_bevy::EntitySpawn::new(0, "atk".to_string(), 10, 10);
+        atk_ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let attacker = world.enter_map("atk", atk_ent, 0).expect("进世界");
+        world.tick();
+        // 状态化朝向 2（右）；消息里的 nDir=4（下）只是尝试方向，失败支不得改朝向。
+        world.entities.get_mut(attacker).unwrap().ai.dir = 2;
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            attacker,
+            downlink::ActorDisplay::new(2, 0, 111, 0, 0, 255, b"atk".to_vec()),
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ua".into(),
+                chr_name: "atk".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: attacker,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        sessions.insert("atk".into(), test_session_ground(attacker));
+        let catalog = game_svr::ability::StdItemCatalog::new();
+
+        // 请求坐标 (11,11) ≠ 当前 (10,10) ⇒ 拒攻击 + SM_MOVEFAIL。
+        assert!(
+            !handle_hit_cmd(
+                CM_HIT,
+                game_svr::feature::make_long(11, 11),
+                4,
+                "atk",
+                901,
+                &online,
+                &mut world,
+                &mut displays,
+                &mut sessions,
+                &gates,
+                &catalog,
+                now_ms(),
+            ),
+            "坐标不符 ⇒ 不进攻击"
+        );
+        let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("必须回 SM_MOVEFAIL(28)")
+        else {
+            panic!("应为 SendFrame")
+        };
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(cm.ident, SM_MOVEFAIL, "ident=28");
+        assert_eq!(cm.recog, attacker, "Recog=ActorId");
+        assert_eq!((cm.param, cm.tag), (10, 10), "Param/Tag=服务器 CurrX/CurrY");
+        assert_eq!(cm.series & 0xFF, 2, "Dir=当前朝向（失败支不改向）");
+        assert!(
+            world.entities.get(attacker).unwrap().ai.dir == 2,
+            "实体朝向保持 2（oracle 失败支不改 Dir）"
+        );
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "只回一条 28"
+        );
+    }
+
     /// **攻击批 A 用例⑦（宿主排水 · 正常支）**：`drain_yedo_events` 把世界的攻杀事件落到
     /// 会话态（`MagicState.passives` + `power_hit`）并在 arm 时发 `SendSocket("+PWR")`
     /// （`SimToGate::SendRaw`）。oracle：`PlayObject.Attack.cs:942-956`。
@@ -65732,6 +65964,7 @@ break
             None,
             5_000,
             6_001,
+            None,
         );
         assert_eq!(
             fired, 1,
@@ -65760,6 +65993,7 @@ break
             None,
             5_000,
             11_002,
+            None,
         );
         assert_eq!(
             fired2, 1,
@@ -65836,6 +66070,7 @@ break
                 None,
                 5_000,
                 now,
+                None,
             );
             // 现实链路里 DBSvr 的成功应答（`DBR_SAVEHUMANRCD recog=1`）会清掉
             // `InSaveRcdList`；本用例保持这一现实配对。注意 F2 之后周期存档本身**不依赖**
@@ -65877,6 +66112,137 @@ break
         }
         // 计时器已推进到第二次触发时刻（重置写回了会话态）。
         assert_eq!(sessions.get("hero").unwrap().save_rcd_tick, 11_002);
+    }
+
+    /// **卡 `small-parity-1`（G3 §2 #7）**：周期存档到点先取消进行中的交易
+    /// （oracle `WorldServer.cs:700-703` 的 `SaveRcdTick = now; DealCancelA(); SaveHumanRcd();`）。
+    ///
+    /// 走生产链 [`drain_periodic_save`] → [`collect_due_zone_saves`]：
+    /// - 两个会话都到期、且正在交易 ⇒ 两边 `DealCancel`（各一条 `SM_DEALCANCEL(681)` + 绿字 100）；
+    /// - `DealCancelA` 的 `Abil.HP = WAbil.HP` 落到 `sg.equip.abil.hp`；
+    /// - 存档请求仍各发一条（取消不影响本 tick 存档）。
+    ///
+    /// 红检：删 `collect_due_zone_saves` 的 `cancel.deal_cancel_a(...)` ⇒ `dealing` 仍真、
+    /// 两边收不到 681/100 ⇒ 必红；删 `equip.abil.hp` 同步 ⇒ HP 断言红。
+    #[test]
+    fn periodic_save_cancels_active_deal_before_saving() {
+        use mir2_protocol::frame::CommandMessage;
+        use std::collections::HashMap;
+
+        let (world, mut sessions, saves) = two_player_world();
+        let alpha = sessions["alpha"].actor_id;
+        let beta = sessions["beta"].actor_id;
+        // 前置：`Abil.HP` 与 `WAbil.HP` 故意不同，钉 DealCancelA 的同步行。
+        sessions.get_mut("alpha").unwrap().equip.abil.hp = 3;
+        sessions.get_mut("alpha").unwrap().state.wabil.hp = 77;
+
+        let mut trade_sessions: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        trade_sessions.insert(
+            "alpha".into(),
+            game_svr::trade::DealState {
+                dealing: true,
+                deal_creature: Some(beta),
+                ..Default::default()
+            },
+        );
+        trade_sessions.insert(
+            "beta".into(),
+            game_svr::trade::DealState {
+                dealing: true,
+                deal_creature: Some(alpha),
+                ..Default::default()
+            },
+        );
+
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "acct-a".into(),
+                chr_name: "alpha".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: alpha,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "acct-b".into(),
+                chr_name: "beta".into(),
+                session_id: 2,
+                gate_idx: 1,
+                socket: 902,
+                actor_id: beta,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let (tx1, mut rx1) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        gates.insert(1, tx1);
+        let displays = downlink::DisplayTable::new();
+        let cfg = game_svr::trade::DealConfig::default();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = load::FrontEngine::new();
+        let mut deal = PeriodicDealCancel {
+            online: &online,
+            displays: &displays,
+            trade_sessions: &mut trade_sessions,
+            gates: &gates,
+            cfg: &cfg,
+            catalog: &catalog,
+        };
+        let fired = drain_periodic_save(
+            &mut sessions,
+            &saves,
+            &world,
+            &mut db,
+            &mut engine,
+            None,
+            5_000,
+            6_001,
+            Some(&mut deal),
+        );
+        assert_eq!(fired, 2, "两个到期会话各发一条存档请求");
+        assert_eq!(
+            sessions["alpha"].equip.abil.hp, 77,
+            "DealCancelA：Abil.HP 必须同步成 WAbil.HP"
+        );
+        assert!(!trade_sessions["alpha"].dealing, "alpha 侧交易必须已取消");
+        assert!(!trade_sessions["beta"].dealing, "beta 侧交易必须已取消");
+        assert!(
+            trade_sessions["alpha"].deal_creature.is_none(),
+            "DealCreat 必须清空"
+        );
+
+        let idents = |rx: &mut mpsc::UnboundedReceiver<SimToGate>| -> Vec<u16> {
+            let mut v = Vec::new();
+            while let Ok(SimToGate::SendFrame { body, .. }) = rx.try_recv() {
+                v.push(CommandMessage::from_bytes(&body).expect("至少 12B").ident);
+            }
+            v
+        };
+        for (side, rx) in [("alpha", &mut rx0), ("beta", &mut rx1)] {
+            let v = idents(rx);
+            assert!(
+                v.contains(&mir2_protocol::messages::SM_DEALCANCEL),
+                "{side} 必须收到 SM_DEALCANCEL(681)：{v:?}"
+            );
+            assert!(
+                v.contains(&mir2_protocol::messages::SM_SYSMESSAGE),
+                "{side} 必须收到绿字提示：{v:?}"
+            );
+        }
+        let mut requests = 0;
+        while rx.try_recv().is_ok() {
+            requests += 1;
+        }
+        assert_eq!(requests, 2, "取消不吞存档请求：仍各发一条 DB_SAVEHUMANRCD");
     }
 
     /// 用例用已连接 DB 链路：请求落到 `rx`，应答表交给调用方/喂数线程。
@@ -65981,6 +66347,7 @@ break
             None,
             5_000,
             6_001,
+            None,
         );
         assert_eq!(periodic_fired, 2, "两个会话都到期 ⇒ 周期存档发起 2 次");
         let mut periodic = std::collections::HashMap::new();
@@ -77577,6 +77944,7 @@ SendRefMsgRange=15
             None,
             5_000,
             6_001,
+            None,
         );
         assert_eq!(fired, names.len(), "8 个到期会话各发起一次周期存档");
         let mut got: Vec<String> = Vec::new();
@@ -77665,6 +78033,7 @@ SendRefMsgRange=15
                 None,
                 5_000,
                 6_001,
+                None,
             );
             assert_eq!(
                 fired, 0,
@@ -77702,6 +78071,7 @@ SendRefMsgRange=15
                 None,
                 5_000,
                 6_001,
+                None,
             );
             assert_eq!(fired, 0, "实体 ghost 位同样挡周期存档（M-3 形态）");
             assert!(rx.try_recv().is_err(), "实体 ghost 位不得发周期存档请求");
@@ -79810,6 +80180,8 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
         let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("必须回 SM_BAGITEMS")
         else {
@@ -79833,6 +80205,8 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
         assert!(
             matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
@@ -79848,10 +80222,45 @@ SendRefMsgRange=15
     /// ① 删 [`handle_query_bag_cmd`] 限频守卫（`lib.rs:4413-4421`）⇒ 窗口内/边界臂红；
     /// ② `lib.rs:4414` `<=` 改 `<` ⇒ 精确边界臂红；
     /// ③ 删 `lib.rs:4422` 回帧后刷新 ⇒ 刷新断言 + 末臂红（窗口外二查仍过）。
+    ///
+    /// **卡 `small-parity-1`（G3 §2 #6）**：oracle else 臂的
+    /// `SysMsg(MessageSettings.QUERYBAGITEMS, Red, Hint)`（`PlayObject.Message.cs:793`）已建模 ⇒
+    /// 窗口内/边界的期望从「零帧」改为「一条 `SM_SYSMESSAGE(100)` 红字」；第四条牙
+    /// 把文案/颜色/Recog 钉住（置空文本或取错色 ⇒ 红）。
     #[test]
     fn query_bagitems_throttle_30s() {
         use mir2_protocol::frame::CommandMessage;
         use std::collections::HashMap;
+
+        /// 限频臂必须回一条 `SM_SYSMESSAGE(100)`：`Recog=自己`、`Series=1`、
+        /// `Param=MakeWord(RedMsgFColor, RedMsgBColor)`、尾 = GBK 的 `sQUERYBAGITEMS` 缺省文本。
+        fn expect_throttle_sysmsg(rx: &mut mpsc::UnboundedReceiver<SimToGate>) {
+            let SimToGate::SendFrame { body, .. } =
+                rx.try_recv().expect("限频臂必须回 SM_SYSMESSAGE(100)")
+            else {
+                panic!("应为 SendFrame")
+            };
+            let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+            assert_eq!(
+                cm.ident,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+                "ident=100"
+            );
+            assert_eq!(cm.recog, 7, "Recog=ActorId");
+            assert_eq!(cm.series, 1, "Series=1");
+            let colors = MsgColors::default();
+            assert_eq!(
+                cm.param,
+                u16::from(colors.red_f) | (u16::from(colors.red_b) << 8),
+                "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
+            );
+            let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+            assert_eq!(
+                text,
+                crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+                "文案=QUERYBAGITEMS"
+            );
+        }
 
         let catalog = newbie_catalog();
         let names = newbie_names();
@@ -79881,7 +80290,7 @@ SendRefMsgRange=15
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
         gates.insert(0, tx0);
 
-        // ① 窗口内二查（tick=now）⇒ 不回 201（oracle else 臂 `SysMsg`，文案未建模）。
+        // ① 窗口内二查（tick=now）⇒ 不回 201，改回 oracle else 臂的 `SysMsg` 红字。
         sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(world.clock_ms);
         handle_query_bag_cmd(
             "hero",
@@ -79891,11 +80300,10 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        assert!(
-            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "30s 窗口内二查不得回 SM_BAGITEMS"
-        );
+        expect_throttle_sysmsg(&mut rx0);
 
         // ② 精确边界 now-t=30_000 ⇒ 仍被抑制（oracle `> 30*1000` 不成立）。
         sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(world.clock_ms - 30_000);
@@ -79907,11 +80315,10 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        assert!(
-            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "now-t=30_000 边界不得回 SM_BAGITEMS"
-        );
+        expect_throttle_sysmsg(&mut rx0);
 
         // ③ 窗口外 now-t=30_001 ⇒ 回 201，且回后刷新限频基准（`Message.cs:787`）。
         sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(world.clock_ms - 30_001);
@@ -79923,6 +80330,8 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
         let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("窗口外必须回 SM_BAGITEMS")
         else {
@@ -79949,11 +80358,10 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        assert!(
-            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "回帧刷新基准后 1s 内再查不得回 SM_BAGITEMS"
-        );
+        expect_throttle_sysmsg(&mut rx0);
     }
 
     // ── 卡 `openmir2-bagitems-201-ordering`（tier=R）：201 与登录尾段的相对序 ──────────────
@@ -80174,6 +80582,8 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
         let first = match rx0.try_recv().expect("命令派发必须当场回 SM_BAGITEMS") {
             SimToGate::SendFrame { body, .. } => CommandMessage::from_bytes(&body).expect("≥12B"),
@@ -80289,7 +80699,7 @@ SendRefMsgRange=15
     /// `nX==CurrX && nY==CurrY` 成功门、`Death` 守卫、前方格取目标并 `attack_cmd`、
     /// 给附近观察者发 `SM_HIT` 族动作帧（无尾，排除自己）、给自己回 `+GD`。
     ///
-    /// 红检：① `attackwire::at_self` 改成恒 `true` ⇒ 段 ① 的「不回 ack」必红；
+    /// 红检：① `attackwire::at_self` 改成恒 `true` ⇒ 段 ① 的「不回 SM_MOVEFAIL(28)」必红；
     /// ② `attackwire::hit_mode` 把 `CM_HEAVYHIT` 映射成 0 ⇒ 段 ③ 的 `SM_HEAVYHIT` 断言必红；
     /// ③ `attackwire::front_position` 的 `DIR_UP` 支改成 `(x, y - 2)`（或
     /// `smframe::sm_action_hit` 头字段互换）⇒ 段 ② 的「目标被击中」/帧头断言必红；
@@ -80298,7 +80708,8 @@ SendRefMsgRange=15
     /// `PlayObject.Attack.cs:26` 在 `BaseObject.Attack.cs:12` 的 `Dir = nDir` 之前取目标）。
     #[test]
     fn hit_cmd_dispatches_ack_action_frame_and_world_attack() {
-        use mir2_protocol::messages::{CM_HEAVYHIT, CM_HIT, SM_HEAVYHIT, SM_HIT};
+        use mir2_protocol::frame::CommandMessage;
+        use mir2_protocol::messages::{CM_HEAVYHIT, CM_HIT, SM_HEAVYHIT, SM_HIT, SM_MOVEFAIL};
         use std::collections::HashMap;
         let mut world = mir2_world_bevy::World::new(64, 64);
         let attacker = {
@@ -80361,7 +80772,8 @@ SendRefMsgRange=15
         let mut sessions: HashMap<String, SessionGround> = HashMap::new();
         sessions.insert("atk".into(), test_session_ground(attacker));
 
-        // ① 目标格 != 自身（(11,10)）⇒ 不攻击、不回 ack、不发帧。
+        // ① 目标格 != 自身（(11,10)）⇒ 不攻击、无 ack/动作帧，但回一帧 SM_MOVEFAIL(28)
+        // （oracle `PlayObject.Message.cs:1231-1239` ⇒ `:1468-1474`；`small-parity-1` 项 b）。
         let rejected = handle_hit_cmd(
             CM_HIT,
             game_svr::feature::make_long(11, 10),
@@ -80376,7 +80788,21 @@ SendRefMsgRange=15
             &game_svr::ability::StdItemCatalog::new(),
             now_ms(),
         );
-        assert!(rx0.try_recv().is_err(), "目标≠自身 ⇒ 不得回 ack / 发帧");
+        let SimToGate::SendFrame { socket, body } =
+            rx0.try_recv().expect("坐标不符 ⇒ 必须回 SM_MOVEFAIL(28)")
+        else {
+            panic!("应为 SendFrame")
+        };
+        assert_eq!(socket, 901, "SM_MOVEFAIL 只给发起者");
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(cm.ident, SM_MOVEFAIL, "ident=28");
+        assert_eq!(cm.recog, attacker, "Recog=ActorId");
+        assert_eq!((cm.param, cm.tag), (10, 10), "Param/Tag=服务器 CurrX/CurrY");
+        assert_eq!(cm.series & 0xFF, 0, "Dir=实体当前朝向（失败支不改向）");
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "坐标不符只回一条 28，不夹带别帧"
+        );
         assert!(
             !rejected,
             "被守卫拒的一击必须返回 false（无攻击单元 ⇒ 调用方不落服务端状态 dump 行）"
@@ -145605,9 +146031,12 @@ mod zone_command_tests {
 
     /// **M1c-2b 牙 `zonek_querybag_bagitems`**：区 k 的 `CM_QUERYBAGITEMS` 派发到**与区 0 同一**
     /// `handle_query_bag_cmd`；可观测副作用 = `SM_BAGITEMS(201)`（`Recog=ActorId`、`Series=件数`、
-    /// 带尾），30s 内二次查询**回零帧**（oracle 限频臂）。
+    /// 带尾）；30s 内二次查询回**红字 `SM_SYSMESSAGE(100)`**（oracle 限频臂
+    /// `PlayObject.Message.cs:784-795`），且**不重发** `SM_BAGITEMS`（卡 `small-parity-1` G3 §2 #6）。
     ///
-    /// 变异：删臂 / 臂内直接 `return Dispatched` ⇒ 无 201 ⇒ 红。
+    /// 旧断言「限频窗口内回零帧」编码的正是修复前「静默丢弃」的缺陷行为（与区 0 用例同一错误），
+    /// 已按 oracle 更新；变异：删臂 / 臂内直接 `return Dispatched` ⇒ 无 201 ⇒ 红；
+    /// 限频臂不发帧 ⇒ 「必须回 SM_SYSMESSAGE(100)」红。
     #[test]
     fn zonek_querybag_bagitems() {
         let (mut state, actor) = landed("cmd_querybag", zone::ZoneId::new(1));
@@ -145666,7 +146095,7 @@ mod zone_command_tests {
         assert_eq!(cm.recog, actor, "recog=ActorId");
         assert_eq!(cm.series, 1, "series=ItemList.Count=1");
         assert!(body.len() > 12, "必须带尾");
-        // 30s 内二次查询 ⇒ 回零帧（oracle 限频臂；本仓只打 WRN）。
+        // 30s 内二次查询 ⇒ 回红字 SM_SYSMESSAGE(100)（oracle 限频臂），且不重发 SM_BAGITEMS。
         let _ = handle_zone_command_with_tail_and_shared(
             &mut state,
             &gates,
@@ -145676,7 +146105,36 @@ mod zone_command_tests {
             None,
             &shared,
         );
-        assert!(rx.try_recv().is_err(), "限频窗口内不得回帧");
+        let SimToGate::SendFrame { socket, body } =
+            rx.try_recv().expect("限频窗口内必须回 SM_SYSMESSAGE(100)")
+        else {
+            panic!("应为 SendFrame")
+        };
+        assert_eq!(socket, 7);
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(
+            cm.ident,
+            mir2_protocol::messages::SM_SYSMESSAGE,
+            "ident=100"
+        );
+        assert_eq!(cm.recog, actor, "Recog=ActorId");
+        assert_eq!(cm.series, 1, "Series=1");
+        let colors = MsgColors::default();
+        assert_eq!(
+            cm.param,
+            u16::from(colors.red_f) | (u16::from(colors.red_b) << 8),
+            "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
+        );
+        let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+        assert_eq!(
+            text,
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+            "文案=QUERYBAGITEMS"
+        );
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "限频窗口内不得重发 SM_BAGITEMS(201)"
+        );
     }
 
     /// **M1c-2c 段 5** 测试用：enable perf 计数（与 `l2_s3_cross_recipient_tests::zonek_arm_counters`
@@ -156658,5 +157116,39 @@ mod a43n_aoi_dl_probe_tests {
         if std::env::var("MIR2_AOI_DL_PROBE").is_err() {
             assert!(!crate::aoi_dl_probe::enabled(), "未设 env ⇒ 探针必须关闭");
         }
+    }
+}
+
+#[cfg(test)]
+mod small_parity_1_tests {
+    use super::*;
+
+    /// 卡 `small-parity-1`（G1 §2 #12）：两个 `[Setup]` 键必须落到世界侧的两个字段上。
+    ///
+    /// 改坏必红：把两处赋值对调 / 只写一个 / 把缺省值写错 ⇒ 下列断言红。
+    #[test]
+    fn apply_combat_timing_config_wires_both_world_fields() {
+        let mut w = mir2_world_bevy::World::with_maps(vec![(8, 8)]);
+        let cfg = EnterConfig::for_test(crate::strings::StringConf::defaults());
+        assert_eq!(
+            w.combat_config.attack_poison_time, 5,
+            "World 初值 = oracle 缺省"
+        );
+        assert_eq!(w.poison_dec_health_time, 2500, "World 初值 = oracle 缺省");
+        let cfg = EnterConfig {
+            attack_poison_time: 4,
+            poison_dec_health_time: 2000,
+            ..cfg
+        };
+        apply_combat_timing_config(&mut w, &cfg);
+        assert_eq!(
+            w.combat_config.attack_poison_time, 4,
+            "AttackPosionTime ⇒ combat_config.attack_poison_time"
+        );
+        assert_eq!(
+            w.poison_dec_health_time, 2000,
+            "PosionDecHealthTime ⇒ world.poison_dec_health_time"
+        );
+        assert_ne!(w.poison_dec_health_time, 4, "两键不得写串");
     }
 }

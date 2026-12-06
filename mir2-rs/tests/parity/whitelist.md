@@ -1210,3 +1210,13 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
 | --- | --- | --- | --- |
 | T-316 | **烈火 20 s 到期的线上帧序与 oracle 相反**：oracle 在 `PlayObject.Message.cs` 的到期块里先 `SysMsg(SpiritsGone, Red, Hint)`（`SysMsg` 经 `SendMsg` 入 `MsgQueue`，`BaseObject.Message.cs:30` 的 `MsgQueue.Enqueue`）再 `SendSocket("+UFIR")`（`PlayObject.Socket.cs:48-71` 的 `SendSocket` 直写 `M2Share.NetChannel.AddGateBuffer`），队列在 `Run()` 尾部 `GetMessage` 循环（`PlayObject.Message.cs:356-366`）才冲刷 ⇒ 线上 **`+UFIR` 先、红字后**（`FireHitSkill` 到期块，`PlayObject.Message.cs:54-58`）；本仓按世界事件序先 `SM_SYSMESSAGE(100)`、后 `+UFIR`。双刃到期只有 `+UTWN`（`TwinHitSkill` 块，`PlayObject.Message.cs:60-64`），两侧一致。 | 两帧都只发给到期者本人、相隔亚 tick，先后不可感；差异是逐帧线缆等价——将来给「20 s 到期」做 R 级真机对拍时按本行判据。现网（`ab459eaf2` 起）已带该偏差。**登记不修**（总监 2026-12-05 裁定）；判据（L 级：`tick_head` 后按序捕获两条 `SimToGate`，断言 `+UFIR` 在 `SM_SYSMESSAGE(100)` 之前）留给将来修卡先红后绿。 | 作者 `openmir2-84` 登记；总监 `opc-fb` 2026-12-05 裁定（卡 `openmir2-attack-expiry-frame-order`；`next_t.py` 预约 T-316；B-120 不动） |
+
+## 行会攻击模式：火墙事件段残余缺口（2026-12-06；卡 `openmir2-small-parity-1`，tier=L）
+
+> 背景：卡 `openmir2-small-parity-1` 项 c（G1 §1 #2）把 `HAM_GUILD` 的本会 / 行会战盟友剔除接到
+> `attack_once_impl`、`cast_pass_through_spell`、`cast_group_melee_spell` 等有超强上下文的路径；
+> 火墙事件段仍走 `GuildRelation::NONE` 包装，登记的是**缺口**，不是豁免。
+
+| 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
+| --- | --- | --- | --- |
+| T-323 | **`World::sim_map_events_stage_system`（火墙 / 地图事件伤害）的目标过滤仍走 `combat::is_proper_target_grouped_direct`（`GuildRelation::NONE`），不带行会关系**：oracle 该路径经 `PlayObject.IsProperTarget` 虚分派，玩家施法者在 `HAM_GUILD` 下同会成员 / 行会战盟友应被剔除；Rust 侧该段 Phase 2 在 `StageEntities` 借用下无法同时读 `SimState`（`actor_guilds` / `guild_allies` / `guild_wars`），本卡只接了两处有完整施法者 / 目标上下文的 facade 调用点。调用路径点名：tick 的 `SimMapEvents` 阶段驱动 `sim_map_events_stage_system` → 其 Phase 2 循环对每个 `(owner, target)` 调 `is_proper_target_grouped_direct`（`world.rs` 约 2749 行邻域）。`monai.rs` 的直通调用点攻方恒为怪（`is_attack_target_base` 不读行会），不是缺口。 | **当前生产不可达**：`actor_guilds` / `guild_allies` / `guild_wars` 在 game-svr 生产侧无写点（行会写侧车道未落地），攻击模式也需 GM 切换。**行会写侧落地后本缺口即玩家可见**（`HAM_GUILD` 火墙会伤到同会 / 战盟玩家），必须先修本段再启用。 | 作者登记（S7 `small-parity-1`）；**待总监裁定**（opc-fb 要求点名具体调用路径） |
