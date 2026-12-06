@@ -143,9 +143,17 @@ Rust 限频臂此前只记日志、不发任何帧。部署 `String.conf` **没�
 消息 `nDir=4`、实体朝向 2 ⇒ 断言 ident=28、`Recog`=攻击者、`Param/Tag=(10,10)`、`Series` 低字节=2、
 实体朝向保持 2、只回一帧）。牙：删掉 `send_movefail` 调用 ⇒
 `必须回 SM_MOVEFAIL(28): Empty`，rc=101；还原 sha 相等后绿。
-旧用例 `tests::hit_cmd_dispatches_ack_action_frame_and_world_attack` 段①原先断言「坐标不符 ⇒ 不发任何帧」
-（编码的正是被修掉的旧行为），已按 oracle 更新为「只回一帧 28，无 ack/动作帧」（`591b20819`），
-红检注释同步更新。
+旧用例 `tests::hit_cmd_dispatches_ack_action_frame_and_world_attack` 的段①（目标格 (11,10) ≠ 自身 (10,10)）
+**改前期望为何错**：它只断言 `rx0.try_recv().is_err()`，即「失败支不回 ack、不发任何帧」——这把当时 Rust
+的缺陷行为（失败支只记日志、什么都不发）钉成了断言。但 oracle 在 `ClientHitXY` 返回 false 且
+`delayTime == 0` 时**必定**经 `SendRefMsg(RM_MOVEFAIL)` 回一条 `SM_MOVEFAIL(28)`
+（`src/M2Server/Player/PlayObject.Message.cs:1231-1239` 的失败分支 → `src/M2Server/Player/PlayObject.Message.cs:1468-1474`
+的编码），不存在「失败且零帧」的路径；旧断言把「失败零帧」与「不发 ack / 动作帧」混成一条，粒度太粗。
+它的红检①依赖「`at_self` 改恒 true ⇒ 段①红」，所以按 oracle 补发 28 后它会先红——红的是旧缺陷期望，
+不是新实现。**更新（`591b20819`）**：段①改为按 socket 区分——只收发给发起者（901）的一帧 28
+（`Recog` / `Param` / `Tag` / `Series` 逐字段断言），并断言没有别帧（`TryRecvError::Empty`）；
+段② 成功支的「动作帧只给观察者 902、`+GD` 只给 901」原样保留；红检注释①同步改为
+「`at_self` 恒 true ⇒ 段① 不回 28 必红」。生产行为不受此更新影响（生产改动在同项 `d67d46a0e`）。
 
 ## 6. 已知限制 / 可达性前提（都不是豁免）
 
