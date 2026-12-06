@@ -3577,6 +3577,17 @@ async fn run_inner(args: &[String]) -> Result<()> {
             "RUST_TEST_PERMISSION_INJECTED={test_permission}（MIR2_TEST_PERMISSION；测试缝：所有会话初始权限；默认关时本行不出现）"
         );
     }
+    // **卡 `openmir2-oracle-defect-gm-script`（T-317/T-318）**：原版缺陷修复单开关。
+    // 默认修复臂（Owner 2026-12-05 裁定修 A12/A20）；`MIR2_ORACLE_DEFECTS=literal` 回 oracle
+    // 字面臂供对拍。启动期安装一次，登录/脚本消费面读这份（与 `MIR2_TEST_PERMISSION` 同形）。
+    let oracle_defects_mode =
+        mir2_shared::oracle_defects::install_from_env().map_err(anyhow::Error::msg)?;
+    if oracle_defects_mode == mir2_shared::oracle_defects::OracleDefects::Literal {
+        glog!(
+            "INF",
+            "MIR2_ORACLE_DEFECTS=literal（原版缺陷字面臂；默认修复臂时本行不出现）"
+        );
+    }
     // **G11 / A3-2b**：跨服链路。设计文档 §5.2 的实测结论：oracle 主服只 `Setup` 不 `Start`
     // ⇒ `ServerIndex == 0` 时 `start` 返回 `None`（不监听、无日志）；分服侧起客户端任务，
     // 按 `src/GameSrv/TimedService.cs:63` 的 1s/10s 节拍重连。
@@ -4485,6 +4496,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         level_rank_on_login: cfg.level_rank_on_login,
         server_index: cfg.server_index,
         lock_human_login: cfg.lock_human_login,
+        start_permission: cfg.start_permission,
+        oracle_defects: oracle_defects_mode,
         spirit_mutiny_time: cfg.spirit_mutiny_time,
         guild_castle_cfg,
         catalog: item_catalog,
@@ -34287,6 +34300,15 @@ struct EnterConfig {
     /// `[Setup] PasswordLockHumanLogin`（`Config.LockHumanLogin`，`ServerConf.cs:574`；
     /// `GameSvrConf.cs:1493` 缺省 false、部署 = 0）：`@LockLogin` 的第一道门。
     lock_human_login: bool,
+    /// `[Setup] StartPermission`（`ServerConf.cs:279` 的 `ReadWriteByte`；`GameSvrConf.cs:1466`
+    /// 缺省 0；部署 `Server.conf:365` = 0）——登录权限回填的**未命中缺省**
+    /// （卡 `openmir2-oracle-defect-gm-script`，T-317）。
+    start_permission: u8,
+    /// 原版缺陷修复臂（`MIR2_ORACLE_DEFECTS`；卡 `openmir2-oracle-defect-gm-script`，T-317/T-318）。
+    ///
+    /// 启动期安装一次（`mir2_shared::oracle_defects::install_from_env`）；登录权限回填与脚本
+    /// `DELAYCALL` 注册按它选臂。
+    oracle_defects: mir2_shared::oracle_defects::OracleDefects,
     /// `[Setup] SpiritMutinyTime`（部署 600000；`@祈祷生效` 的缺省持续时长，review M3）。
     spirit_mutiny_time: i32,
     /// **G2**：同一份 `Server.conf` 的行会/城堡配置（`mir2_data::guild_castle::GuildCastleConfig::load`）。
@@ -34497,6 +34519,8 @@ impl EnterConfig {
     fn for_test(string_conf: crate::strings::StringConf) -> Self {
         Self {
             game_conf: None,
+            start_permission: 0,
+            oracle_defects: mir2_shared::oracle_defects::OracleDefects::Fixed,
             repair_item_dec_dura: 90,
             // **G2**：蓝字色词（缺省 = oracle `GameSvrConf.cs:1538-1539`）。
             blue_msg_f_color: 0xFF,
@@ -36911,6 +36935,11 @@ struct SessionGroundInputs<'a> {
     /// **G4/G3 批**：`PlayObject.GoldMax` 种子 = `Config.HumanMaxGold`（ctor `PlayObject.cs:1037`；
     /// 生产传 `enter_cfg.ground.human_max_gold`，与既有各上限消费面同一 `cfg` 源）。
     gold_max: i32,
+    /// 登录时 `PlayObject.Permission`（卡 `openmir2-oracle-defect-gm-script`，T-317）。
+    ///
+    /// 生产 = `adminlist::login_permission(...)`（`AdminList` 命中 ⇒ 该行等级；未命中 ⇒
+    /// `[Setup] StartPermission`；字面臂恒 `StartPermission`）；测试直接给值。
+    permission: u8,
 }
 
 /// **T-279**（卡 `openmir2-t283-wings-server`）：登录/重连时 `DressEffType` 的来源。
@@ -36969,18 +36998,24 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
         // `GetHumData` 写进 `PlayObject` 的
         // 夫妻/性别/师徒/行会合一/组队传送冷却
         // （批次 3 传送/召唤族的读点）。
-        gm: gmcmd::GmSession::from_character(
-            d.dear_name.as_deref().unwrap_or(""),
-            d.sex,
-            d.is_master,
-            d.allow_guild_re_call,
-            d.allow_group_re_call,
-            d.group_rcall_time,
-            // `AttatckMode`（`WorldServer.cs:1148`）
-            // 与 `ReLevel`（`:1133`）同由 `GetHumData` 装入。
-            d.attatck_mode,
-            d.re_level,
-        ),
+        // **T-317（A12）**：`from_character` 的 `startup_permission()` 是测试缝缺省；
+        // 登录权限以 `i.permission` 为准（生产 = AdminList 回填 / `[Setup] StartPermission`）。
+        gm: {
+            let mut gm = gmcmd::GmSession::from_character(
+                d.dear_name.as_deref().unwrap_or(""),
+                d.sex,
+                d.is_master,
+                d.allow_guild_re_call,
+                d.allow_group_re_call,
+                d.group_rcall_time,
+                // `AttatckMode`（`WorldServer.cs:1148`）
+                // 与 `ReLevel`（`:1133`）同由 `GetHumData` 装入。
+                d.attatck_mode,
+                d.re_level,
+            );
+            gm.permission = i.permission;
+            gm
+        },
         state: game_svr::ground::GroundState {
             item_list: bag_items_from(d.bag_items.as_deref()),
             gold: d.gold,
@@ -38109,6 +38144,17 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                             client_ability_layout: mir2_client_ability_layout(),
                                         })
                                     });
+                                // **卡 `openmir2-oracle-defect-gm-script`（A12/T-317）**：登录权限回填。
+                                // 修复臂 = AdminList 命中 ⇒ 该行等级，否则 `[Setup] StartPermission`；
+                                // 字面臂 = 恒 `StartPermission`。测试缝 `MIR2_TEST_PERMISSION` 安装时
+                                // 以注入值为 `StartPermission`（与既有各类用例同源）。
+                                let login_permission = game_svr::adminlist::login_permission(
+                                    enter_cfg.admin_list.as_ref(),
+                                    &head.chr_name,
+                                    gmcmd::installed_test_permission()
+                                        .unwrap_or(enter_cfg.start_permission),
+                                    enter_cfg.oracle_defects,
+                                );
                                 let wx = enter::WorldFrameInputs {
                                     flag: registry.as_ref().and_then(|r| r.flag_of(map_id)),
                                     map_desc: registry.as_ref().and_then(|r| r.map_desc_of(map_id)),
@@ -38152,11 +38198,9 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                     // `UserLogon` 前已进列表；本宿主 `online_set` 已先于本点）。
                                     play_object_count: i32::try_from(online.iter().count())
                                         .unwrap_or(i32::MAX),
-                                    // **G3**：登录时刻的 `PlayObject.Permission`——oracle 内联
-                                    // `GetHumPermission` 调用被注释（`PlayObject.cs:1188`）⇒ 恒初始值；
-                                    // 与 `SessionGround` 同源（`gmcmd::startup_permission`，
-                                    // `MIR2_TEST_PERMISSION` 测试缝默认关）。
-                                    permission: gmcmd::startup_permission(),
+                                    // **G3 / A12（T-317）**：登录时刻的 `PlayObject.Permission`。
+                                    // 修复臂按 AdminList 回填（与 `SessionGround` 同一份 `login_permission`）。
+                                    permission: login_permission,
                                     // **G3**：两条红字的 `MsgColor.Red` 色词对。
                                     red_msg: (enter_cfg.red_msg_f_color, enter_cfg.red_msg_b_color),
                                     // **G2**：蓝字色词（槽 9 的 `MsgColor.Blue`）。
@@ -38290,6 +38334,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                             actor_id: id,
                                             server_index: enter_cfg.server_index,
                                             gold_max: enter_cfg.ground.human_max_gold,
+                                            permission: login_permission,
                                             magic: readbook::MagicState {
                                                 list: login_magic_list.clone(),
                                                 table: Some(std::sync::Arc::clone(
@@ -120993,6 +121038,7 @@ GMEXECUTE f
         let guild_session = guild_cmd::GuildSession::default();
         session_ground_from_login(SessionGroundInputs {
             gold_max: 10_000_000,
+            permission: 0,
             login_account,
             record: &rec.data,
             recalc: &recalc,
@@ -121032,6 +121078,7 @@ GMEXECUTE f
         let guild_session = guild_cmd::GuildSession::default();
         session_ground_from_login(SessionGroundInputs {
             gold_max: 10_000_000,
+            permission: 0,
             login_account: "acct",
             record: data,
             recalc: &recalc,

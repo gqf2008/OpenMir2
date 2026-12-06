@@ -1170,3 +1170,16 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | T-313 | 第 128 行 `MarryWoManCancelMsg=[%n]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!` | 「[<NPC>]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!」（`action_of_marry`，2347–2351 行） | 字面「[%n]: 真是可惜，…」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3326`（`MarryWoManCancelMsg`） | `EM2Engine/ObjNpc.pas` 第 3549 行 `AnsiReplaceText(g_sMarryWoManCancelMsg, '%n', …)` 链 | 同 T-306 | 同 T-306 |
 | T-314 | 第 239 行 `ScriptChangeHumanHPMsg=当前HP值为:%d` | 「当前HP值为:<HP 上限>」——`mir2-rs/crates/script/src/engine/actions.rs` 的脚本动作分派（`CHANGEHUMANHP` 臂，511 行）：写死并代入真值，受 `config_show_script_action_msg()` 门控 | 字面「当前HP值为:%d」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:5221`（`ScriptChangeHumanHPMsg`）`SysMsg(string.Format(模板, MaxHP), Green, Hint)` | `EM2Engine/ObjNpc.pas` 第 10592 行 `SysMsg(format(g_sScriptChangeHumanHPMsg, [MaxHP]), …)` | 生产不可达：`NpcPlayer` 未覆写 `config_show_script_action_msg()`（trait 缺省 false）⇒ 提示不发 | 保持；接该配置键时按真值口径复核 |
 | T-315 | 第 240 行 `ScriptChangeHumanMPMsg=当前MP值为:%d` | 「当前MP值为:<MP 上限>」——同上函数的 `CHANGEHUMANMP` 臂（513 行） | 字面「当前MP值为:%d」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:5261`（`ScriptChangeHumanMPMsg`） | `EM2Engine/ObjNpc.pas` 第 10627 行 `SysMsg(format(g_sScriptChangeHumanMPMsg, [MaxMP]), …)` | 同 T-314 | 同 T-314 |
+
+## 原版缺陷修复批（2026-12-05；卡 `openmir2-oracle-defect-gm-script`，tier=R）
+
+> Owner 2026-12-05 裁定（总监 opc-fb 转达）：A12/A20 是 **oracle 自身缺陷**，修复使 Rust 与 oracle
+> **字面不同**。字面臂开关 `MIR2_ORACLE_DEFECTS=literal`
+> （`mir2-rs/crates/shared/src/oracle_defects.rs`）；两臂各一条牙。依据交付件
+> `E:/OPC/docs/handoffs/oracle-broken-features-20261205.md` 的 A12 / A20 行；卡面
+> `docs/issues/openmir2-oracle-defect-gm-script.md`。
+
+| 编号 | 差异/豁免点 | 为什么这么做 | 谁审的 |
+| --- | --- | --- | --- |
+| T-317 | **A12 GM 权限登录回填（修复臂）**：`PlayObject.Permission` 按 `AdminList` 回填（命中 ⇒ 该行等级；未命中 / 无表 ⇒ `[Setup] StartPermission`）；oracle 字面恒 `StartPermission`（`PlayObject.cs:1188-1195` 的 `GetHumPermission` 调用被注释）。字面臂可复现 oracle 缺陷。Rust 锚：`bins/game-svr/src/adminlist.rs::login_permission`、`lib.rs::session_ground_from_login`、`gmcmd.rs::installed_test_permission`。**未建模**：`PermissionSystem` 的 IP 不匹配踢线分支（Rust 会话无登录 IP；oracle 缺省 false，部署无该键）。 | 权限恒 0 让一切 perm≥10 的命令（`@ReAlive` / `@LetGuild` / 传送族等）在生产不可用；Owner 裁定修（裁定表 A12）。 | 作者 openmir2-orchestrator；Owner 2026-12-05 裁定（卡 `openmir2-oracle-defect-gm-script`） |
+| T-318 | **A20 脚本 `DELAYCALL` 补注册（修复臂）**：`DELAYCALL(346)` 补注册到 `ActionOfDelayCall`（`crates/script/src/engine/dispatch.rs::ORACLE_DEFECT_EXECUTIONS`）；oracle 只注册 `DelayGoto(345)`（`ExecutionCode.cs:733/738`，属性行 `:732/:737`；`ExecutionProcessingSys.cs:124`）⇒ 部署语料 56 处 / 8 文件的 `DelayCall` 链被 `Execute` 静默跳过（`ExecutionProcessingSys.cs:174-180`）。字面臂回 oracle 未注册。`handlers.rs` 机械表**不动**（`script-tool` 的 `codegen_drift` 门禁）。 | 矿石冶炼（扣材料不完成）/ 比奇项链店任务链 / 封魔谷月老婚礼庆典 / QManage 假人定时器全断在这一步；Owner 裁定修（裁定表 A20）。 | 作者 openmir2-orchestrator；Owner 2026-12-05 裁定（卡 `openmir2-oracle-defect-gm-script`） |

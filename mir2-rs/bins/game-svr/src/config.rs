@@ -141,6 +141,13 @@ pub struct GateConfig {
     /// `[Setup] PasswordLockHumanLogin`（`ServerConf.cs:574`；`GameSvrConf.cs:1493` 缺省 false，
     /// 部署 `Server.conf:386` = 0）：`@LockLogin` 的第一道门。
     pub lock_human_login: bool,
+    /// `[Setup] StartPermission`（`ServerConf.cs:279` 的 `ReadWriteByte("Setup","StartPermission", …)`；
+    /// `GameSvrConf.cs:1466` 缺省 0；部署 `Server.conf:365` = 0）——登录权限回填的**未命中缺省**
+    /// （oracle `WorldServer.GetHumPermission` 在循环前先赋该值，`WorldServer.cs:1024`）。
+    ///
+    /// 卡 `openmir2-oracle-defect-gm-script`（T-317）：本仓此前不解析该键、调用方恒传 0；
+    /// A12 修复后它作为 AdminList 未命中时的权限（`adminlist::login_permission`）。
+    pub start_permission: u8,
     /// `[Server] TestServer`（`ServerConf.cs:23`：`ReadWriteString("Server","TestServer","FALSE")`
     /// 与 `"TRUE"` 做 **OrdinalIgnoreCase** 比较）。登录 `UserLogon` 的第三条 `SysMsg`
     /// （`StartNoticeMsg`，`PlayObject.cs:1372`）与 `PayMent=3` 覆盖都看它
@@ -550,6 +557,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut server_number: Option<i32> = None;
     let mut payment_mode: Option<u8> = None;
     let mut lock_human_login: Option<bool> = None;
+    let mut start_permission: Option<u8> = None;
     let mut test_server: Option<bool> = None;
     let mut service_mode: Option<bool> = None;
     let mut maps: Option<Vec<(i32, i32)>> = None;
@@ -802,6 +810,14 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         if section == "SETUP" && k == "PASSWORDLOCKHUMANLOGIN" {
             let up = v.to_uppercase();
             lock_human_login = Some(up == "是" || up == "YES" || up == "1" || up == "TRUE");
+        }
+        // `[Setup] StartPermission`（`ServerConf.cs:279` 的 `ReadWriteByte`，缺省 0）。
+        // `ReadWriteByte` 口径：缺键 ⇒ 缺省；写了但非法 ⇒ 报错（与上面各字节键一致）。
+        if section == "SETUP" && k == "STARTPERMISSION" {
+            start_permission = Some(
+                v.parse()
+                    .with_context(|| format!("StartPermission 不是合法字节：{v:?}"))?,
+            );
         }
         match section.as_str() {
             // 网关链路真正需要的键（本切片读这些）。
@@ -1474,6 +1490,8 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         payment_mode: payment_mode.unwrap_or(DEFAULT_PAYMENT_MODE),
         // oracle 缺省 `false`（`GameSvrConf.cs:1493`）：缺键不算错。
         lock_human_login: lock_human_login.unwrap_or(false),
+        // oracle 缺省 0（`GameSvrConf.cs:1466`）：缺键不算错。
+        start_permission: start_permission.unwrap_or(0),
         maps,
         // oracle 缺省 `FALSE`（`ServerConf.cs:23/27`）：缺键不算错。
         test_server: test_server.unwrap_or(false),
@@ -2804,6 +2822,27 @@ HungerSystem=garbage
         }
         std::fs::remove_dir_all(&dir).ok();
     }
+    /// 卡 `openmir2-oracle-defect-gm-script`（T-317）：`[Setup] StartPermission` 解析。
+    ///
+    /// `ServerConf.cs:279` 的 `ReadWriteByte("Setup","StartPermission", …)`；`GameSvrConf.cs:1466`
+    /// 缺省 0；部署 `Server.conf:365` = 0。缺键 ⇒ oracle 缺省；写了 ⇒ 照读；非法 ⇒ fail-closed。
+    ///
+    /// 牙：把 `start_permission.unwrap_or(0)` 的缺省改成非 0 ⇒ 第一条断言必红。
+    #[test]
+    fn parses_setup_start_permission_with_oracle_default() {
+        let dir = std::env::temp_dir().join(format!("gs-setup-start-perm-{}", std::process::id()));
+        let base = "[Server]\nGateAddr=127.0.0.1\nGatePort=5000\nCheckBlock=1\n                    IDSAddr=127.0.0.1\nIDSPort=5600\nDBAddr=127.0.0.1\nDBPort=6000\n";
+        let c = load(&write(&dir, base)).unwrap();
+        assert_eq!(c.start_permission, 0, "缺键 = GameSvrConf.cs:1466 缺省 0");
+        let conf7 = format!("{base}[Setup]\nStartPermission=7\n");
+        let c = load(&write(&dir, &conf7)).unwrap();
+        assert_eq!(c.start_permission, 7, "写了必须照读");
+        let conf300 = format!("{base}[Setup]\nStartPermission=300\n");
+        let err = load(&write(&dir, &conf300));
+        assert!(err.is_err(), "越界必须 fail-closed");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// **T-132**：`[Setup]` 的四个名字色（`ServerConf.cs:509-512`；`GameSvrConf.cs:1731-1736`
     /// 缺省 47/180/69/221）。缺键 ⇒ oracle 缺省；写了 ⇒ 照读；非法 ⇒ fail-closed
     /// （oracle `Convert.ChangeType` 抛）。`castle_name_colors()` 是唯一映射点。
