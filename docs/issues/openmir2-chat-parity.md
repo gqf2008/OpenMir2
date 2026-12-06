@@ -60,6 +60,12 @@ oracle 的两层顺序：
 - 区 k `Channel` 门需要 `online`/`world`，而 `exec` 对它们是 `&mut` 借用 ⇒ 门输入以**说话者快照**
   （`OnlineEntry: Clone` + `nochat`）在 `exec` 创建前取好；`gates`/`colors`/`strings` 是共享借用，可与 `exec` 共存。
 
+**时钟域（oracle 依据）**：刷屏门里每个 `now` 都是 `HUtil32.GetTickCount()`——定义见
+`src/OpenMir2/HUtil32.cs:42-45`（返回 `Environment.TickCount`：i32 毫秒、约 24.8 天回绕），
+读点见 `src/M2Server/Player/PlayObject.Chat.cs:117-132`；**不是**世界 tick（`Run`/`world.clock_ms`）。
+本仓对应 `now_ms() as i32`（差分口径一致、`wrapping_sub`），与喊话门用的 `world.clock_ms`
+是两个域，不得混用。
+
 禁言提示的渲染：`Format(DisableSayMsg, DisableSayMsgTime / 60000)`（`src/M2Server/Player/PlayObject.Chat.cs:124`）
 走既有的 D-22 两臂渲染器 `chat::format_int_with` + `NameTemplateFormat`（dotnet 臂只认 `{0}`；delphi 臂
 `%d` 真数，模板畸形则这条不发）——与喊话两道门同源，不新开开关。
@@ -94,11 +100,18 @@ oracle 的两层顺序：
 | --- | --- | --- |
 | `zonek_channel_say_truncated_and_gated_before_enqueue` | `!!` 入队前过门（被挡 ⇒ 队列空 + 两条红字）；整行截 80 后入队正文 78 字 | 删 `Channel` 臂的门；删截断 |
 
+### 4.3b `handle_plain_or_whisper` 的 8 参 allow
+
+`#[allow(clippy::too_many_arguments)]`（提交 `d4ba6e870`）与同族 handler（`handle_local_shout`、
+`a6_dispatch_local`）**同款**；8 参来自既有函数的读源增长（c2 补 `sessions`/`strings` 两个读源），
+不是新造的数据簇。**参数再长必须回看是否该把读源收成一个上下文结构体**。
+
 ### 4.4 既有用例的适配（不是放宽）
 
-- `shout_second_within_10s_sends_hint_and_no_hear`：该用例用 `world.clock_ms` 模拟两次喊话间隔 9.999s/10.001s，
-  而刷屏门读墙钟（oracle 同域）。真实 10s 间隔必然越过 3s 刷屏窗口 ⇒ 用例在每次模拟推进时把
-  `say_flood.say_msg_tick` 同步拨到窗口外（一行注释说明），断言与意图不变。
+- `shout_second_within_10s_sends_hint_and_no_hear`：该用例用 `world.clock_ms` 模拟两次喊话间隔
+  9.999s/10.001s，而刷屏门读墙钟（见 §3 的 oracle 依据）。**这是「模拟时间与真实 10 秒间隔对齐」**：
+  真实世界里间隔 9.999s 的两次喊话必然已越过 3s 刷屏窗口，因此用例在每次模拟推进时把
+  `say_flood.say_msg_tick` 同步拨到窗口外；断言与意图不变，**不是放宽判据**。
 - 其余 `say*`/`shout*`/`whisper*` 既有用例零改动通过。
 
 ## 5. 已知偏差与登记
