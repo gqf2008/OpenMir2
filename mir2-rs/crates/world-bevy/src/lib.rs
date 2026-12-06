@@ -412,6 +412,7 @@ pub mod session;
 pub mod slave;
 pub mod space_move;
 pub mod special_monster;
+pub mod stone_mine;
 pub mod world;
 
 /// **P2-3a**：`map_id` 归属模型（stub 禁止实体、换图入口 fail-closed、不变式牙）的用例。
@@ -518,6 +519,9 @@ pub use special_monster::{
     special_spawn_request, SpecialKind, SpecialRefMsg, SpecialSpawnOutcome, SpecialSpawnRequest,
     SpecialSpawner, CHILD_LIMIT, RACE_BEE_QUEEN, RACE_CLONE_MONSTER, RACE_SPIDER_HOUSE,
     RM_MAGSTRUCK, RM_MAGSTRUCK_MINE, RM_SPELL, RM_STRUCK, RM_ZEN_BEE, ZEN_BEE_DELAY_MS,
+};
+pub use stone_mine::{
+    MapEventSlotMode, MineSwingOutcome, PileStoneEvent, StoneDrop, StoneMineConfig, StoneMineEvent,
 };
 pub use world::{
     ownership_table_miss_first_map_id, ownership_table_misses, AttackBattleState, AttackSkillInput,

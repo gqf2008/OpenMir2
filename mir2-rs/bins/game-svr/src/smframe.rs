@@ -793,7 +793,8 @@ pub fn sm_horserun(actor_id: i32, x: u16, y: u16, dir: u8, light: u8, char_desc:
 /// `MakeMessage(SM_*, processMsg.ActorId, nParam1 /*= 攻方 CurrX */, nParam2 /*= 攻方 CurrY */, wParam /*= Dir */)`，
 /// **尾**（`SendSocket(ClientMsg, processMsg.Msg)`）：普通攻击的 `SendRefMsg(..., "")` 恒空；
 /// `SM_HEAVYHIT` 由挖矿（`PlayObject.Base.cs:1586` 的 `PileStones`）命中时 `s1C = "1"` ⇒ 尾 `b"1"`。
-/// 本仓世界侧尚未建模 `PileStones`（登记为不可达）；编码器/`tail` 参数先按 oracle 留口。
+/// 本仓世界侧已建模 `PileStones`（卡 `openmir2-mining`，`world-bevy::stone_mine`）；宿主攻击支
+/// （`handle_hit_cmd` 的挖矿分支）仍待总监对齐通知后接——在那之前 `tail` 恒空（编码器按 oracle 留口）。
 #[must_use]
 pub fn sm_action_hit(ident: u16, actor_id: i32, x: u16, y: u16, dir: u8, tail: &[u8]) -> Vec<u8> {
     let header = command_header(actor_id, ident, x, y, u16::from(dir));

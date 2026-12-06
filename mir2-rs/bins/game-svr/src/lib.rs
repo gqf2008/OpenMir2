@@ -1154,19 +1154,21 @@ impl ZoneState {
 
 /// **L2-5 ④a**：把静态地图数据灌进**区 k 的 World**——与区 0 同一组 loader、同一份注册表。
 ///
-/// 区 0 的 `sim_loop` 从注册表灌三样：格子属性（[`mapwire::apply_map_cells_owned`]）、传送点
-/// （[`mir2_world_bevy::World::add_map_routes`]）、门（[`game_svr::mapdoor::apply_map_doors_owned`]）。
+/// 区 0 的 `sim_loop` 从注册表灌四样：格子属性（[`mapwire::apply_map_cells_owned`]）、传送点
+/// （[`mir2_world_bevy::World::add_map_routes`]）、门（[`game_svr::mapdoor::apply_map_doors_owned`]）、
+/// 启动矿脉（卡 `openmir2-mining`，[`mir2_world_bevy::World::create_stone_mines`]）。
 /// 区 k 的 [`ZoneState::new`] 此前只有 `World::with_maps`（全 `Walk`）⇒ **区 k 玩家穿墙走**
 /// （移动/碰撞/视野全被污染），外在症状 = handoff 落到真墙格时目标区 `RefusedCell`。
 /// 本函数让区 k 与区 0 看到同一张地图。
 ///
 /// 归属表传 `&[]`（空 = 全图）：区 k 拥有全部图（与片所有权正交——多区与多片互斥）。
 /// 次序与区 0 相同：**先格子属性、再传送点、最后门**（`add_map_routes` 的 `Valid` 门依赖属性）。
-/// 返回 `(cells, routes, doors)` 供启动日志对账。
+/// 返回 `(cells, routes, doors, mines)` 供启动日志对账。
 fn load_zone_map_data(
     reg: &mir2_envir::MapRegistry,
     world: &mut mir2_world_bevy::World,
-) -> (usize, usize, usize) {
+    mining: &mir2_world_bevy::stone_mine::StoneMineConfig,
+) -> (usize, usize, usize, usize) {
     let cells = mapwire::apply_map_cells_all(reg, world);
     let routes: Vec<mir2_world_bevy::map::MapRouteSpec> = reg
         .routes()
@@ -1185,7 +1187,24 @@ fn load_zone_map_data(
         .collect();
     let routes = world.add_map_routes(routes);
     let doors = game_svr::mapdoor::apply_map_doors_owned(reg, world, &[]);
-    (cells, routes, doors)
+    // 卡 `openmir2-mining`：区 k 与区 0 同口径的 `MINE`/`MINE2` 旗标 + 启动建矿（同一 setter、
+    // 同一谓词；其它 Flag 仍只由区 0 镜像——登记在卡面）。次序与区 0 相同：
+    // 格子属性 → 传送点 → 门 → 建矿。
+    for map_id in 0..world.maps.len() {
+        if let Some(f) = reg.flag_of(map_id) {
+            world.set_map_mine(map_id, f.mine, f.bo_mine2);
+        }
+    }
+    world.set_mine_config(mining.clone());
+    world.set_map_event_slot_mode(
+        mir2_world_bevy::stone_mine::MapEventSlotMode::from_env_value(
+            std::env::var(mir2_world_bevy::stone_mine::MapEventSlotMode::ENV_KEY)
+                .ok()
+                .as_deref(),
+        ),
+    );
+    let mines = world.create_stone_mines();
+    (cells, routes, doors, mines)
 }
 
 /// **L2-5 ④a**：区 k 的完整世界侧状态（真 World + handoff 边界 + **静态地图数据**）。
@@ -1207,6 +1226,9 @@ fn new_zone_state(
     // ⇒ 区 k 与区 0 的组队帧字节漂移）。
     party_cfg: &mir2_world_bevy::PartyConfig,
     pet_cfg: &mir2_data::pet_slave::PetSlaveConfig,
+    // 卡 `openmir2-mining`：与区 0 同源的挖矿配置（`enter_cfg.mining`；矿区旗标与建矿在
+    // [`load_zone_map_data`] 里、与区 0 同一 setter 同一谓词同一次序）。
+    mining: &mir2_world_bevy::stone_mine::StoneMineConfig,
     // **M1c-2a**：进程唯一的 `MakeIndex` 计数器（与区 0/宿主同一 `Arc`；三→一）。
     counter: &std::sync::Arc<std::sync::atomic::AtomicI32>,
 ) -> ZoneState {
@@ -1268,10 +1290,10 @@ fn new_zone_state(
     // **L2-5 ④a（产品缺陷修复）**：区 k 的 World 必须与区 0 是同一份静态地图数据
     // （格子属性/传送点/门）——否则区 k 玩家穿墙走，handoff 落到真墙格被目标区拒绝。
     if let Some(reg) = registry {
-        let (cells, routes, doors) = load_zone_map_data(reg, &mut state.host.world);
+        let (cells, routes, doors, mines) = load_zone_map_data(reg, &mut state.host.world, mining);
         glog!(
             "INF",
-            "区 {zone_id} 静态地图数据已灌入（cells={cells} routes={routes} doors={doors}；与区 0 同源同函数）"
+            "区 {zone_id} 静态地图数据已灌入（cells={cells} routes={routes} doors={doors} mines={mines}；与区 0 同源同函数）"
         );
     } else {
         glog!(
@@ -4522,6 +4544,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
     // **P2-3b**：每片一份 sim 输入模板。N=1 时字段与原来的单份逐项相同（后面只 clone 一次）。
     let sim_enter_cfg = EnterConfig {
         repair_item_dec_dura: cfg.repair_item_dec_dura,
+        mining: cfg.mining.clone(),
         win_lottery: cfg.win_lottery,
         weapon_make_luck: cfg.weapon_make_luck,
         home_start_points: home_fallback.start_points.clone(),
@@ -4846,6 +4869,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             &sim_enter_cfg.need_exps,
                             &sim_party_cfg,
                             &sim_enter_cfg.pet_cfg,
+                            &sim_enter_cfg.mining,
                             &item_number,
                         );
                         *slot = Some(Arc::new(std::sync::Mutex::new(state)));
@@ -34788,6 +34812,10 @@ struct EnterConfig {
     game_conf: Option<mir2_envir::GameSvrConf>,
     /// IT-14 修复油：`[Setup] RepairItemDecDura`（缺省30/现网90，`config.rs`）。
     repair_item_dec_dura: i32,
+    /// 卡 `openmir2-mining`：`[Setup]` 挖矿 15 键 + `[Names]` 5 矿名（`GateConfig::mining`）。
+    /// `sim_loop` 在格子属性装载后经 `World::set_mine_config` 灌入并 `create_stone_mines()`；
+    /// 区 k 由 [`load_zone_map_data`] 同一路径灌入。
+    mining: mir2_world_bevy::stone_mine::StoneMineConfig,
     /// **IT-16**：`[Setup]` 彩票 27 键（`Config.WinLottery*`）。`handle_eat_cmd` 的
     /// `WinLottery()` 读 19 个参数；8 个初值已在 `run_inner` 建共享计数时消费。
     win_lottery: crate::config::WinLotteryCfg,
@@ -35044,6 +35072,7 @@ impl EnterConfig {
             start_permission: 0,
             oracle_defects: mir2_shared::oracle_defects::OracleDefects::Fixed,
             repair_item_dec_dura: 90,
+            mining: mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **G2**：蓝字色词（缺省 = oracle `GameSvrConf.cs:1538-1539`）。
             blue_msg_f_color: 0xFF,
             blue_msg_b_color: 0xFC,
@@ -36046,7 +36075,9 @@ fn flush_map_mode_writes(
 /// 落地门（`PlayObject.cs:1874`）、`EXPRATE` 杀怪经验（`BaseObject.GetExp` 系）。
 /// 不回填 ⇒ 这些消费者永远拿启动时的旧 Flag。
 ///
-/// 只镜像**世界建了对应存储的四项**（与启动灌入同一组 setter、同一取数）；其它 Flag
+/// 只镜像**世界建了对应存储的五项**（与启动灌入同一组 setter、同一取数；卡
+/// `openmir2-mining` 加 `MINE` 旗标——它与其它 Flag 一样只由注册表变，收进同一组 setter
+/// 以免两处装配漂移）；其它 Flag
 /// （SAFE/DARK/DECHP/…）本来就只由宿主读注册表，不需要镜像。
 fn sync_map_flags_into_world(
     world: &mut mir2_world_bevy::World,
@@ -36060,6 +36091,8 @@ fn sync_map_flags_into_world(
         world.set_map_need_hole(map_id, f.bo_needhole);
         world.set_map_fight_zone(map_id, f.fight_zone, f.fight3_zone);
         world.set_map_no_drop_item(map_id, f.no_drop_item);
+        // 卡 `openmir2-mining`：`MapInfo.txt` 的 `MINE`/`MINE2` 旗标（`Maps.cs:289-292`）。
+        world.set_map_mine(map_id, f.mine, f.bo_mine2);
     }
 }
 
@@ -39994,6 +40027,9 @@ fn sim_loop(
                 // `BaseObject.cs:2452`）。
                 world.set_map_fight_zone(map_id, f.fight_zone, f.fight3_zone);
                 world.set_map_no_drop_item(map_id, f.no_drop_item);
+                // 卡 `openmir2-mining`：`MapInfo.txt` 的 `MINE`/`MINE2` 旗标（`Maps.cs:289-292`；
+                // 部署件 `Envir/MapInfo.txt:636` 的 `[D401 废矿入口] MINE`）。
+                world.set_map_mine(map_id, f.mine, f.bo_mine2);
             }
         }
         // **片 `openmir2-mapcell-attributes-loading`（静态装载，tier=R）**：把每张 `.map` 的
@@ -40092,6 +40128,24 @@ fn sim_loop(
         );
         glog!("INF", "地图门数据已灌入（MapDoor）doors={door_total}");
     }
+    // 卡 `openmir2-mining`：启动建矿（oracle `Maps.MakeStoneMines`，`src/GameSrv/Maps/Maps.cs:426-448`）。
+    // **次序硬约束**：放置谓词读格子 `Valid`，必须在上面 `apply_map_cells_owned` 之后
+    // （oracle `LoadMapInfo` 先 `LoadMapData` 写格子属性、尾段才 `MakeStoneMines`）。
+    // 配置/槽模式先灌、再建矿；字面 oracle 臂（`MIR2_MAP_EVENT_SLOT=oracle`）在
+    // `create_stone_mines` 内直接返回 0（oracle 因 `GetCellInfo` 的 `success && !Valid`
+    // 恒假而从不建矿，见卡面「字面死矿」）。
+    world.set_mine_config(enter_cfg.mining.clone());
+    let slot_mode = mir2_world_bevy::stone_mine::MapEventSlotMode::from_env_value(
+        std::env::var(mir2_world_bevy::stone_mine::MapEventSlotMode::ENV_KEY)
+            .ok()
+            .as_deref(),
+    );
+    world.set_map_event_slot_mode(slot_mode);
+    let stone_mines = world.create_stone_mines();
+    glog!(
+        "INF",
+        "矿脉事件已建（StoneMine）mines={stone_mines} slot_mode={slot_mode:?}（MIR2_MAP_EVENT_SLOT=oracle ⇒ 0；缺省=意图读）"
+    );
     // **M3④-实现 C 第 ② 片**：生产宿主启用怪物 AI（oracle `ProcessMonsters` 线程的单线程等价物）。
     // 生成路径已按 oracle 把 `cert.Dir`/`CoolEye`/构造链抽数写进 `Entity.ai`
     // （`World::spawn_monster_precomputed` → `AnimalState::seed_from_spawn`），这里只开闸；
@@ -142570,6 +142624,8 @@ mod zone_map_data_tests {
             &[],
             &mir2_world_bevy::PartyConfig::default(),
             &mir2_data::pet_slave::PetSlaveConfig::default(),
+            // 卡 `openmir2-mining`：本批用例不关心矿配置 ⇒ oracle 缺省。
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         )
@@ -142596,6 +142652,8 @@ mod zone_map_data_tests {
             &table,
             &mir2_world_bevy::PartyConfig::default(),
             &mir2_data::pet_slave::PetSlaveConfig::default(),
+            // 卡 `openmir2-mining`：本批用例不关心矿配置 ⇒ oracle 缺省。
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         );
@@ -142627,6 +142685,8 @@ mod zone_map_data_tests {
             &[],
             &mir2_world_bevy::PartyConfig::default(),
             &mir2_data::pet_slave::PetSlaveConfig::default(),
+            // 卡 `openmir2-mining`：本批用例不关心矿配置 ⇒ oracle 缺省。
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         );
@@ -142662,6 +142722,7 @@ mod zone_map_data_tests {
             &[],
             &cfg,
             &mir2_data::pet_slave::PetSlaveConfig::default(),
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         );
         assert_eq!(st.host.world.party_cfg.group_members_max, 7);
@@ -142686,6 +142747,7 @@ mod zone_map_data_tests {
             &[],
             &mir2_world_bevy::PartyConfig::default(),
             &mir2_data::pet_slave::PetSlaveConfig::default(),
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &shared,
         );
         assert!(
@@ -142717,6 +142779,7 @@ mod zone_map_data_tests {
             &[],
             &mir2_world_bevy::PartyConfig::default(),
             &mir2_data::pet_slave::PetSlaveConfig::default(),
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &shared,
         );
         // `sim_loop` 的 store（`[Setup]ItemNumber + 屏障A`）之后的任何造件。
@@ -142756,6 +142819,8 @@ mod zone_map_data_tests {
             &[],
             &mir2_world_bevy::PartyConfig::default(),
             &mir2_data::pet_slave::PetSlaveConfig::default(),
+            // 卡 `openmir2-mining`：本批用例不关心矿配置 ⇒ oracle 缺省。
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         );
