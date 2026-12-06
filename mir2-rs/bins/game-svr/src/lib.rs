@@ -35781,6 +35781,23 @@ fn flush_map_mode_writes(
     applied
 }
 
+/// **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：把一张地图的注册表 Flag 推给世界镜像。
+///
+/// 五个旗标（启动灌入与 `SETMAPMODE` 落库后的回填共用本函数，两处入口不再各抄一份）：
+/// `boEXPRATE`/`ExpRate`、`boNEEDHOLE`、`FightZone`/`Fight3Zone`、`NoDropItem`、
+/// `SafeArea`（后者只供实体 `Flags.in_safe_zone` 派生；无参 `InSafeZone()` 恒等于地图
+/// `SafeArea` 旗标，oracle `BaseObject.cs:1783`）。
+fn push_map_flags(world: &mut mir2_world_bevy::World, map_id: usize, f: &mir2_envir::MapInfoFlag) {
+    world.set_map_exp_rate(map_id, f.bo_exprate.then_some(f.exp_rate));
+    // `Envir.Flag.boNEEDHOLE`（route 落地门；`PlayObject.cs:1874` 作为目标图读）。
+    world.set_map_need_hole(map_id, f.bo_needhole);
+    // `Envir.Flag.FightZone`/`Fight3Zone`（`DieDropItems` 的地图门，`BaseObject.cs:2452`）。
+    world.set_map_fight_zone(map_id, f.fight_zone, f.fight3_zone);
+    world.set_map_no_drop_item(map_id, f.no_drop_item);
+    // `Envir.Flag.SafeArea`（安全区旗标；卡 `openmir2-safe-zone-flag-writepoint`）。
+    world.set_map_safe_area(map_id, f.safe_area);
+}
+
 /// **卡 `openmir2-setmapmode-map-refresh`**：把注册表的 `Envir.Flag` 回填进世界镜像。
 ///
 /// oracle 只有**一份** `Envir.Flag`：脚本动作 `ActionOfSetMapMode`
@@ -35788,11 +35805,14 @@ fn flush_map_mode_writes(
 /// 本仓世界侧消费者读的是 `world.maps` / `world.map_exp_rate`（启动时由注册表灌入一次）：
 /// `SetPkFlag` 的战区门（`PlayObject.cs:4331`）、`DieDropItems` 的
 /// `!FightZone && !Fight3Zone` 与 `NoDropItem`（`BaseObject.cs:2452`）、`NEEDHOLE`
-/// 落地门（`PlayObject.cs:1874`）、`EXPRATE` 杀怪经验（`BaseObject.GetExp` 系）。
+/// 落地门（`PlayObject.cs:1874`）、`EXPRATE` 杀怪经验（`BaseObject.GetExp` 系）、
+/// `SafeArea` 安全区门（`InSafeZone()`；主击保护与 22 火墙，卡 `openmir2-safe-zone-flag-writepoint`）。
 /// 不回填 ⇒ 这些消费者永远拿启动时的旧 Flag。
 ///
-/// 只镜像**世界建了对应存储的四项**（与启动灌入同一组 setter、同一取数）；其它 Flag
-/// （SAFE/DARK/DECHP/…）本来就只由宿主读注册表，不需要镜像。
+/// 镜像**世界建了对应存储的五项**（与启动灌入同一组 setter、同一取数，共用 [`push_map_flags`]）；
+/// 其中 `SafeArea` 供实体 `in_safe_zone` 派生：脚本 `SETMAPMODE SAFE` 的运行时翻转由
+/// `World::set_map_safe_area` 重同步该图活实体（卡 `openmir2-safe-zone-flag-writepoint`）。
+/// 其它 Flag（DARK/DECHP/…）只由宿主读注册表，不需要镜像。
 fn sync_map_flags_into_world(
     world: &mut mir2_world_bevy::World,
     registry: &mir2_envir::MapRegistry,
@@ -35801,10 +35821,7 @@ fn sync_map_flags_into_world(
         let Some(f) = registry.flag_of(map_id) else {
             continue;
         };
-        world.set_map_exp_rate(map_id, f.bo_exprate.then_some(f.exp_rate));
-        world.set_map_need_hole(map_id, f.bo_needhole);
-        world.set_map_fight_zone(map_id, f.fight_zone, f.fight3_zone);
-        world.set_map_no_drop_item(map_id, f.no_drop_item);
+        push_map_flags(world, map_id, f);
     }
 }
 
@@ -39706,13 +39723,8 @@ fn sim_loop(
         // **P2-3a**：只给本片拥有的图灌 Flag（stub 不参与；单片 = 全部 ⇒ 逐字节不变）。
         for &map_id in shard_runtime.layout().maps_of(local_shard) {
             if let Some(f) = reg.flag_of(map_id) {
-                world.set_map_exp_rate(map_id, f.bo_exprate.then_some(f.exp_rate));
-                // `Envir.Flag.boNEEDHOLE`（route 落地门；`PlayObject.cs:1874` 作为目标图读）。
-                world.set_map_need_hole(map_id, f.bo_needhole);
-                // `Envir.Flag.FightZone`/`Fight3Zone`（`DieDropItems` 的地图门，
-                // `BaseObject.cs:2452`）。
-                world.set_map_fight_zone(map_id, f.fight_zone, f.fight3_zone);
-                world.set_map_no_drop_item(map_id, f.no_drop_item);
+                // 五个地图旗标（含 `SafeArea`；卡 `openmir2-safe-zone-flag-writepoint`）。
+                push_map_flags(world, map_id, f);
             }
         }
         // **片 `openmir2-mapcell-attributes-loading`（静态装载，tier=R）**：把每张 `.map` 的
@@ -59442,6 +59454,85 @@ break
             "HP -= nDECHPPOINT（:572-574）"
         );
         assert_eq!(rig.sessions["hero"].state.wabil.hp, 90, "53 投影同步");
+    }
+
+    /// **C0 判据 K13**：`push_map_flags` 一次推五个旗标（含 `SafeArea`）——
+    /// `sim_loop`（启动灌入）与 `sync_map_flags_into_world`（SETMAPMODE 回填）共用本函数。
+    #[test]
+    fn push_map_flags_pushes_all_five_including_safe() {
+        let (registry, _dir) = pl3_registry("SAFE NEEDHOLE FIGHT NODROPITEM EXPRATE(3)");
+        let mut world = mir2_world_bevy::World::new(16, 16);
+        push_map_flags(&mut world, 0, registry.flag_of(0).unwrap());
+        let m = &world.maps[0];
+        assert!(
+            m.safe_area(),
+            "SAFE 必须推给世界（卡 `openmir2-safe-zone-flag-writepoint`）"
+        );
+        assert!(m.need_hole(), "NEEDHOLE 仍在推（本卡不回归既有四项）");
+        assert!(m.is_fight_zone(), "FIGHT 仍在推");
+        assert!(m.no_drop_item(), "NODROPITEM 仍在推");
+        assert_eq!(world.map_exp_rate[0], Some(3), "EXPRATE 仍在推");
+    }
+
+    /// **C0 判据 K15**：`SETMAPMODE SAFE` 的运行时翻转——注册表与世界镜像同步，
+    /// **已在图上的实体立刻跟随**（oracle `InSafeZone()` 每次读当前 `Envir.Flag.SafeArea`；
+    /// 删 `World::set_map_safe_area` 的活实体重同步 ⇒ 本用例红）。
+    #[test]
+    fn setmpamode_safe_resyncs_live_entities_on_runtime_flip() {
+        let mut rig = T142Rig::new(vec![
+            t142_record("@on", "", vec![setmapamode_act("A", "SAFE", "1", "")]),
+            t142_record("@off", "", vec![setmapamode_act("A", "SAFE", "", "")]),
+        ]);
+        rig.npc_vars.map_names = vec!["A".to_string()];
+        rig.npc_vars.sys_msg = game_svr::npc::SysMsgCfg::default();
+        let hero = rig.world.add_entity({
+            let mut e = mir2_world_bevy::EntitySpawn::new(0, "live", 4, 4);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            e
+        });
+        let (mut registry, _dir) = pl3_registry("");
+        assert!(
+            !registry.flag_of(0).unwrap().safe_area,
+            "前置：注册表未设 SAFE"
+        );
+        assert!(
+            !rig.world.entities.flags(hero).unwrap().in_safe_zone,
+            "前置：实体旗标为假"
+        );
+
+        rig.dlg_select("@on");
+        assert_eq!(
+            flush_map_mode_writes_into_world(
+                &mut rig.shop_sessions,
+                Some(&mut registry),
+                &mut rig.world
+            ),
+            1,
+            "一条 SAFE 写必须落库"
+        );
+        assert!(registry.flag_of(0).unwrap().safe_area, "注册表置真");
+        assert!(rig.world.maps[0].safe_area(), "世界地图镜像置真");
+        assert!(
+            rig.world.entities.flags(hero).unwrap().in_safe_zone,
+            "运行时翻转：已在图实体必须立刻跟随（K15 牙）"
+        );
+
+        rig.dlg_select("@off");
+        assert_eq!(
+            flush_map_mode_writes_into_world(
+                &mut rig.shop_sessions,
+                Some(&mut registry),
+                &mut rig.world
+            ),
+            1,
+            "一条 SAFE 写（置假）必须落库"
+        );
+        assert!(!registry.flag_of(0).unwrap().safe_area);
+        assert!(!rig.world.maps[0].safe_area());
+        assert!(
+            !rig.world.entities.flags(hero).unwrap().in_safe_zone,
+            "翻回假 ⇒ 已在图实体立刻跟随"
+        );
     }
 
     /// **`openmir2-setmapmode-map-refresh`（证伪/修复面）**：脚本动作 `SETMPAMODE FIGHT`

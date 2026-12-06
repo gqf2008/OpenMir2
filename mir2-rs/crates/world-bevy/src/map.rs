@@ -241,6 +241,9 @@ pub struct MapGrid {
     /// `Envir.Flag.NoDropItem`（`MapInfo.txt` 的 `NODROPITEM` 段）——
     /// `KillTargetTrigger` 第二段 `!NoItem || !NoDropItem` 的地图侧门。
     no_drop_item: bool,
+    /// `Envir.Flag.SafeArea`（`MapInfo.txt` 的 `SAFE` 段）——无参 `InSafeZone()` 的真值源
+    /// （卡 `openmir2-safe-zone-flag-writepoint`）。由宿主按注册表逐图灌入；缺省 `false`。
+    safe_area: bool,
     /// 每图门表（`Envirnoment.DoorList`，`:48`/`:64`）。由宿主从注册表
     /// （`MapFile.doors`）灌入；缺省空 ⇒ [`MapGrid::arround_door_opened`] 恒 `true`（改动前行为不变）。
     doors: Vec<MapDoor>,
@@ -268,6 +271,7 @@ impl MapGrid {
             fight_zone: false,
             fight3_zone: false,
             no_drop_item: false,
+            safe_area: false,
             doors: Vec::new(),
             door_status: Vec::new(),
         }
@@ -305,6 +309,17 @@ impl MapGrid {
     #[must_use]
     pub fn no_drop_item(&self) -> bool {
         self.no_drop_item
+    }
+
+    /// 设置 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的真值源；宿主逐图灌入，幂等）。
+    pub fn set_safe_area(&mut self, safe_area: bool) {
+        self.safe_area = safe_area;
+    }
+
+    /// 读 `Envir.Flag.SafeArea`。
+    #[must_use]
+    pub fn safe_area(&self) -> bool {
+        self.safe_area
     }
 
     /// 对应 `CellMatch(nX, nY) => nX >= 0 && nX < Width && nY >= 0 && nY < Height`。

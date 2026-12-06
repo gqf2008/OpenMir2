@@ -505,7 +505,7 @@ pub struct BaseAbil {
 /// `crate::Transform`，`Entity` 已删除这四个字段。
 ///
 /// 读：`EntityStore::transform(id)`；写：`EntityStore::transform_mut(id)`（或
-/// `set_xy` / `set_map_id` 等受控入口）。格子登记与组件更新必须同一段代码内完成。
+/// `retarget_map` / `set_xy` 等受控入口）。格子登记与组件更新必须同一段代码内完成。
 pub use crate::Transform;
 
 /// **S4a**：属性/成长组件的 world 侧实例化（真值在 `mir2_world_bevy` 组件，`Entity` 已删字段）。
@@ -2220,6 +2220,40 @@ type SendRefTargetQuery = bevy_ecs::query::QueryState<(
     &'static LifeCycle,
 )>;
 
+/// **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：地图 `SAFE` 旗标的镜像（bevy 资源）。
+///
+/// 无参 `InSafeZone()` 恒等于地图 `SafeArea` 旗标（oracle `BaseObject.cs:1783`）；实体落图时要把
+/// 真值写进 `Flags.in_safe_zone`，而插入漏斗（[`EntityStore::insert_parts_inner`] 与段
+/// [`StructuralAccess`] 的插入）看不到 `World::maps` ⇒ 由 [`crate::world::World::set_map_safe_area`]
+/// 维护本表，插入时按 `Transform.map_id` 派生。资源缺席 ⇒ 全 `false`（与合入前行为一致）。
+#[derive(bevy_ecs::prelude::Resource, Debug, Default, Clone)]
+pub struct MapSafeAreas {
+    areas: Vec<bool>,
+}
+
+impl MapSafeAreas {
+    /// 地图下标越界 / 资源缺席 ⇒ `false`。
+    #[must_use]
+    pub fn get(&self, map_id: usize) -> bool {
+        self.areas.get(map_id).copied().unwrap_or(false)
+    }
+
+    /// 写一张图的旗标（越界自动扩容）。
+    pub fn set(&mut self, map_id: usize, safe_area: bool) {
+        if self.areas.len() <= map_id {
+            self.areas.resize(map_id + 1, false);
+        }
+        self.areas[map_id] = safe_area;
+    }
+}
+
+/// 按 `MapSafeAreas` 派生落图实体的 `Flags.in_safe_zone`（facade 与段两条插入漏斗共用）。
+fn derive_in_safe_zone(parts: &mut SpawnParts, world: &bevy_ecs::world::World) {
+    parts.flags.in_safe_zone = world
+        .get_resource::<MapSafeAreas>()
+        .is_some_and(|areas| areas.get(parts.transform.map_id));
+}
+
 pub struct EntityStore {
     inner: crate::EcsStore<CoreIdentity>,
     /// 读路径的缓存查询（S3b/S4a）：一次按句柄取齐 `Entity` + 位置/绑定 + 属性/成长组件，
@@ -2454,9 +2488,13 @@ impl EntityStore {
     /// 组件已拆好的插入入口（克隆/迁移路径用，避免再拼一个 `EntitySpawn`）。
     ///
     /// **整 bundle 插入**：任一可选组件缺失都立即 panic（半实体不得进入 AOI/重叠检查）。
-    fn insert_parts_inner(&mut self, parts: SpawnParts, advance: bool) -> i32 {
+    fn insert_parts_inner(&mut self, mut parts: SpawnParts, advance: bool) -> i32 {
         // **M1b-5b5**：facade 结构变更 ⇒ 段入口必须刷新段侧查询缓存（见 `staging_dirty`）。
         self.staging_dirty = true;
+        // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：落图入口写 `Flags.in_safe_zone`——
+        // 无参 `InSafeZone()` 恒等于地图 `SafeArea` 旗标（oracle `BaseObject.cs:1783`），
+        // 插入漏斗看不到 `World::maps` ⇒ 按 `MapSafeAreas` 镜像派生（见 [`derive_in_safe_zone`]）。
+        derive_in_safe_zone(&mut parts, self.world());
         let id = if advance {
             self.inner.insert(parts.entity.id, parts.entity)
         } else {
@@ -2704,13 +2742,50 @@ impl EntityStore {
         }
     }
 
-    pub fn set_map_id(&mut self, id: i32, map_id: usize) -> bool {
-        match self.transform_mut(id) {
-            Some(t) => {
-                t.map_id = map_id;
-                true
+    /// **换图重定位（带 SAFE 旗标同步）**：写 `Transform.map_id` 与 `Flags.in_safe_zone`。
+    ///
+    /// 语义 = 旧 `set_map_id` + 安全区旗标（卡 `openmir2-safe-zone-flag-writepoint`）。
+    /// 旧方法 `set_map_id` 已删除（无生产调用方，唯一调用是 `monai.rs` 的一条用例，改用本方法）。
+    pub fn retarget_map(&mut self, id: i32, map_id: usize, safe_area: bool) -> bool {
+        let Some(t) = self.transform_mut(id) else {
+            return false;
+        };
+        t.map_id = map_id;
+        if let Some(f) = self.flags_mut(id) {
+            f.in_safe_zone = safe_area;
+        }
+        true
+    }
+
+    /// **运行时翻转**（卡 `openmir2-safe-zone-flag-writepoint`）：写 `MapSafeAreas` 镜像，
+    /// 并把**该图上所有活实体**的 `Flags.in_safe_zone` 重同步（oracle `InSafeZone()` 每次读当前值）。
+    pub fn set_map_safe_area(&mut self, map_id: usize, safe_area: bool) {
+        // 幂等快径：镜像里已是同一个值 ⇒ 该图实体的旗标在插入/换图时都已同步，无需再扫一遍
+        // （启动逐图灌入时这张快径让「未设 SAFE 的图」不产生 O(实体数) 扫描）。
+        let unchanged = self
+            .world()
+            .get_resource::<MapSafeAreas>()
+            .map_or(!safe_area, |areas| areas.get(map_id) == safe_area);
+        if unchanged {
+            return;
+        }
+        {
+            let world = self.world_mut();
+            if world.get_resource::<MapSafeAreas>().is_none() {
+                world.insert_resource(MapSafeAreas::default());
             }
-            None => false,
+            if let Some(mut areas) = world.get_resource_mut::<MapSafeAreas>() {
+                areas.set(map_id, safe_area);
+            }
+        }
+        for id in self.order_index() {
+            let on_map = self.transform_mut(id).is_some_and(|t| t.map_id == map_id);
+            if !on_map {
+                continue;
+            }
+            if let Some(f) = self.flags_mut(id) {
+                f.in_safe_zone = safe_area;
+            }
         }
     }
 
@@ -3591,6 +3666,8 @@ pub trait EntityAccess {
     fn dup_state_mut(&mut self, id: i32) -> Option<&mut crate::DupState>;
     /// `Transform` 可变视图（`EntityMut` 不含该组件；`char_pushed_core` 逐格推进写坐标）。
     fn transform_mut(&mut self, id: i32) -> Option<&mut Transform>;
+    /// `Flags` 可变视图（换图重定位时同步 `in_safe_zone`；卡 `openmir2-safe-zone-flag-writepoint`）。
+    fn flags_mut(&mut self, id: i32) -> Option<&mut Flags>;
     /// `Recovery` 可变视图（`EntityMut` 不含该组件；`SimBuff` 毒伤段写 `health_tick`/`spell_tick`）。
     fn recovery_mut(&mut self, id: i32) -> Option<&mut Recovery>;
     /// `AiState` 内层 `AnimalState` 的可变视图（`SimNpc` 段的 `update_monster_visible` 写
@@ -3628,6 +3705,9 @@ impl EntityAccess for EntityStore {
     }
     fn transform_mut(&mut self, id: i32) -> Option<&mut Transform> {
         EntityStore::transform_mut(self, id)
+    }
+    fn flags_mut(&mut self, id: i32) -> Option<&mut Flags> {
+        EntityStore::flags_mut(self, id)
     }
     fn recovery_mut(&mut self, id: i32) -> Option<&mut Recovery> {
         EntityStore::recovery_mut(self, id)
@@ -3878,6 +3958,11 @@ where
         let view = self.ad.view_mut::<(&'static mut Transform,)>(id)?;
         Some(view.0.into_inner())
     }
+    fn flags_mut(&mut self, id: i32) -> Option<&mut Flags> {
+        // 单组件组合视图：运行期白名单核对照常生效（spec 需声明写 `Flags`；`SimMonsterAi` 已声明）。
+        let view = self.ad.view_mut::<(&'static mut Flags,)>(id)?;
+        Some(view.0.into_inner())
+    }
     fn recovery_mut(&mut self, id: i32) -> Option<&mut Recovery> {
         // 单组件组合视图：`view_mut` 的运行期白名单核对照常生效（spec 需声明写 `Recovery`）。
         let view = self.ad.view_mut::<(&'static mut Recovery,)>(id)?;
@@ -4017,7 +4102,13 @@ where
         + crate::tick::Reads<AiState>,
 {
     fn insert(&mut self, spawn: EntitySpawn) -> i32 {
-        let parts = spawn.into_parts();
+        let mut parts = spawn.into_parts();
+        // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：段插入漏斗与 facade 同口径派生
+        // `Flags.in_safe_zone`（否则 `Command::SpawnMonster` 一类的段内插入会漏写）。
+        {
+            let world: &bevy_ecs::world::World = self.ad.world_mut();
+            derive_in_safe_zone(&mut parts, world);
+        }
         // 25 组件 = 3 段嵌套元组（bevy 扁平 Bundle 上限 15）；组件集与
         // `EntityStore::insert_parts` 逐项相同，DupState 取 ctor 缺省（与 facade 插入一致）。
         let id = parts.entity.id;

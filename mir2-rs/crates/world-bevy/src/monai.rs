@@ -10988,7 +10988,8 @@ mod tests {
             let m = world.entities.get_mut(master).unwrap();
             m.ai.dir = DIR_UP; // 身后 = (10,11)
         }
-        world.entities.set_map_id(master, 1);
+        let safe = world.maps[1].safe_area();
+        world.entities.retarget_map(master, 1, safe);
         assert!(world.enter_world(master));
         let id = monster(&mut world, 10, 10);
         assert!(world.enter_world(id));
@@ -17604,7 +17605,7 @@ mod mb89_tests {
 #[cfg(test)]
 mod death_branch_count_tests {
     use super::*;
-    use crate::components::{Progression, Recovery, Transform};
+    use crate::components::{Flags, Progression, Recovery, Transform};
     use crate::entity::{AnimalState, EntityMut, EntityRef, EntitySpawn, EntityStore, MapBinding};
     use crate::world::World;
     use mir2_shared::rng::RandomNumber;
@@ -17644,6 +17645,9 @@ mod death_branch_count_tests {
         }
         fn transform_mut(&mut self, id: i32) -> Option<&mut Transform> {
             self.inner.transform_mut(id)
+        }
+        fn flags_mut(&mut self, id: i32) -> Option<&mut Flags> {
+            self.inner.flags_mut(id)
         }
         fn recovery_mut(&mut self, id: i32) -> Option<&mut Recovery> {
             self.inner.recovery_mut(id)
