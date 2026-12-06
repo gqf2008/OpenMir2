@@ -126,8 +126,10 @@ oracle 的皇宫自动占领链在 `castle.IsAttackGuild(MyGuild)` 一步落在�
 - `t_reservation_gate.py check`：**GREEN**（预约表 316 行 / whitelist 315 号，max T-335）（`b3-gate-t-reservation.txt`）。
 - 白名单锚门：**ALL PASS（727 条锚）**（`b3-gate-whitelist-anchor.txt`）。
 - 散文锚 `docs_anchor_gate.py --prose --base walgit/master`：**rc=0，GREEN**（检查 0 / 悬空 0 / 越界 0）（`b3-gate-docs-anchor.txt`）。
-- `cargo clippy -p game-svr --all-targets -- -D warnings` / `cargo run -p msgcodegen -- --check`：提交后在本地运行，rc 原文随交件消息报告（总监 8 门为准）。
-- workspace 级 clippy/test：由总监统一门。
+- `cargo clippy -p mir2-world-bevy --all-targets -- -D warnings`：rc=0（`b3-gate-clippy-world.txt`）。
+- `cargo clippy -p game-svr --all-targets -- -D warnings`：rc=0（`b3-gate-clippy-gamesvr.txt`）。
+- `cargo run -p msgcodegen -- --check`：rc=0，604 条常量一致（`b3-gate-msgcodegen.txt`）。
+- workspace 级 clippy/test 8 门：由总监在最终 head 上统一跑。
 
 ## 5. 不做 / 残留
 
