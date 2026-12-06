@@ -145664,9 +145664,8 @@ mod zone_command_tests {
             None,
             &shared,
         );
-        let SimToGate::SendFrame { socket, body } = rx
-            .try_recv()
-            .expect("限频窗口内必须回 SM_SYSMESSAGE(100)")
+        let SimToGate::SendFrame { socket, body } =
+            rx.try_recv().expect("限频窗口内必须回 SM_SYSMESSAGE(100)")
         else {
             panic!("应为 SendFrame")
         };
