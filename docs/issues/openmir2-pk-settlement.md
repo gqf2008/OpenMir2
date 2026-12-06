@@ -101,6 +101,12 @@ review 里写 `tier` / `tier_why`。
   oracle 臂的 `IncPkPoint`（`PlayObject.cs:1730`）打在被杀者身上 ⇒ 击杀者等级在门口不变；
   默认臂若按「增量后等级」读，白名击杀者 +100 后等级 1 ⇒ 武器诅咒不可达（与设计 §6.1
   「白名 20%」矛盾）且两臂抽数不同（T12 红）。校正后白名 20% 可达、两臂同门同抽。
+- **红字出队序（T2 订正）**：源序谋杀（`PlayObject.cs:1729`）在前、诅咒（`:1736` → `:1614`）
+  在后；两条 11004 同键 `(byte)RM_SYSMESSAGE = 252`，线上出队序由每收件人的 .NET 四叉堆
+  （`NetPriorityQueue`，非稳定）决定：本队列 5 条 `[656(144), 谋杀(252), 诅咒(252), 52(67),
+  752(62)]` 依次出 `62→67→144` 后 `swap_remove(0)` 把末元素（诅咒）落根 ⇒ 诅咒先于谋杀。
+  用例按堆序钉住，推导与 oracle 行号写在 `pk_downlink_default_arm_frames_texts_and_dotnet_face`
+  注释里；`apply_pk_weapon_unlock` 的红字入队也移到 52/752 之前对齐源序。
 - **RNG 行序（编译窗口订正）**：PK 罚则块在 `settle_deaths_impl` 里位于 exp 段之后、
   两段 `DropUseItems` **之前**，对齐 oracle `KillTargetTrigger` 行序
   `GainExp`（`PlayObject.cs:1648`）→ PK 块（`:1686-1744`）→ `DropUseItems`（`:1779`）→
