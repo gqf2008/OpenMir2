@@ -229,10 +229,25 @@ gbk_decode 2 / dispatch_map 1 / quest_state_vectors 3），0 failed。
 | --- | --- | --- |
 | fmt | `cargo fmt --all -- --check` | RC=0 |
 | clippy | `cargo clippy --workspace --all-targets -- -D warnings` | RC=0（`Finished dev profile … 1m 44s`；首跑红 1 条 `redundant_static_lifetimes`，已改 `&[(i32, &str)]` 对齐 `handlers.rs`） |
-| test | `cargo test --workspace` | 待跑（内存门 `free_mb<5000`，系统低内存暂停；见交付报告） |
+| test | `cargo test --workspace -j 4`（私有 target，总监放行窗口） | **RC=0**；166 个测试段全部 `ok`：5073 passed / 0 failed / 376 ignored |
 | msgcodegen | `cargo run -p msgcodegen -- --check` | `msgcodegen --check OK: 604 条常量（Messages.cs 594 条 + Grobal2 白名单 10 条）与 C# 源一致。` |
 | docs-anchor | `python -I -B tools/hygiene/docs_anchor_gate.py --prose --base 90f62ca00` | `检查 8 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0`，GREEN |
 | T 预约 | `python -I tools/whitelist/t_reservation_gate.py check` | `rows=301 whitelist=301 live=93 landed=208 released=0 malformed=0 wl_dups=0 fence_ok=True/True max=T-318`，GREEN |
+
+workspace 全量原文摘录（`/tmp/ws-test-a12a20.log`，rc=0；最大段 + 本卡新增用例）：
+
+```text
+test result: ok. 2703 passed; 0 failed; 250 ignored; 0 measured; 0 filtered out; finished in 10.22s
+test adminlist::tests::login_permission_fixed_arm_hit_grants_admin_level ... ok
+test adminlist::tests::login_permission_empty_or_missing_admin_list_keeps_zero ... ok
+test adminlist::tests::login_permission_passes_gm_command_gate ... ok
+test config::tests::parses_setup_start_permission_with_oracle_default ... ok
+test engine::dispatch::tests::delaycall_registered_only_in_fixed_arm ... ok
+test engine::dispatch::tests::oracle_defect_overlay_scope_is_pinned ... ok
+test map_and_timer_actions ... ok
+test literal_env_arm_disables_oracle_defect_fixes ... ok
+test delay_goto_and_delay_call_parse_to_their_own_codes ... ok
+```
 
 A20 相关测试逐个已在私有 target 目录跑绿：`cargo test -p mir2-script` 全量 122 passed（lib 21 /
 engine_tests 71 / parser_tests 16 / oracle_defects_literal 1 / cp936_encode 7 / gbk_decode 2 /
