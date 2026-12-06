@@ -25,9 +25,10 @@
 //! 3. **行会战 `WarTime` 加载恒为 0**：`LoadGuildFile` 的行会战分支把剩余时长读进**上一行残留**的
 //!    `s20`（该段从不赋值，初值 `string.Empty`）⇒ `HUtil32.StrToInt("") == 0`。本模块照搬
 //!    「跨行可变 `s20`」。
-//! 4. **联盟表恒空**：`case 3` 的 `//GuildAllList.Add(guild)` 与 `Operate.cs:1016` 的同类行都被注释
-//!    ⇒ 加载时解析出来的联盟名**被丢弃**（保存时 `GuildAllList` 也恒空）。本模块解析该段但**不落入
-//!    `allies`**，并在保存侧保留 `+<名>` 的写法（不可达分支的形态）。
+//! 4. **联盟表（oracle 注释态）**：`case 3` 的 `//GuildAllList.Add(guild)` 与
+//!    `Operate.cs:1016` 的同类行都被注释 ⇒ oracle 加载时把联盟名**丢弃**（保存侧也恒空）。
+//!    本模块按卡 `openmir2-guild-ally-model-write`（S3，意图臂）恢复读档 `Add`（保留
+//!    `FindGuild(s1C) != null` 门），保存侧沿用 `+<名>` 写法；缺省不可达见卡面。
 //! 5. **职名截断只在 `s24.Length > 30` 时发生**，且截到 `GuildRankNameLen`（现网默认 16）。
 //! 6. 文本一律 **GBK 字节** + `WriteLine` 的 **CRLF**；`.ini` 读取走 `ConfigFile.Load`
 //!    （`StreamReader(..., Encoding.GetEncoding("GB2312"))`，构造参数默认 `detectEncodingFromByteOrderMarks: true`）。
@@ -492,7 +493,7 @@ pub fn parse_guild_conf(bytes: &[u8]) -> GuildConfValues {
 }
 
 /// `GuildInfo.LoadGuildFile`（`:209-346`）的纯解析：四段、`+`/`#`、`;` 行、`s20` 残留（见模块头 ③）
-/// 与联盟段丢弃（模块头 ④）。
+/// 与联盟段 `Add`（oracle 注释态，本仓意图臂恢复；见模块头 ④）。
 ///
 /// `now_tick` = oracle 在本刻的 `HUtil32.GetTickCount()`（加载出的 `WarTick`）；
 /// `guild_exists` = oracle 的 `SystemShare.GuildMgr.FindGuild(name) != null`（查**当前存活集**：
@@ -568,7 +569,12 @@ pub fn parse_guild_file(
                     if s1c.is_empty() {
                         break;
                     }
-                    // oracle `//GuildAllList.Add(guild);` 被注释 ⇒ 联盟名被丢弃（模块头 ④）。
+                    // 卡 `openmir2-guild-ally-model-write`（S3）：按意图臂恢复
+                    // `//GuildAllList.Add(guild);`（oracle `GuildInfo.cs:305`），
+                    // 保留 `FindGuild(s1C) != null` 门（不存活的会名不入表）。
+                    if guild_exists(&s1c) {
+                        body.allies.push(s1c.clone());
+                    }
                 }
             }
             4 => {
@@ -717,15 +723,37 @@ mod tests {
         assert_eq!(body.wars[0].war_tick, 777);
     }
 
+    /// 卡 `openmir2-guild-ally-model-write`（S3）：读档 case 3 的 `Add` 按意图臂恢复
+    /// （oracle `GuildInfo.cs:305` 的 `//GuildAllList.Add(guild);`）。旧断言
+    /// `allies_section_is_discarded` 钉的是该注释态——本卡是缺陷态订正，不是迁就实现。
     #[test]
-    fn allies_section_is_discarded() {
+    fn allies_section_round_trips() {
+        // 读：`FindGuild(s1C) != null` 门（存活会名入表，落空丢弃）。
         let body = parse_guild_file(
-            &gbk("联盟行会\n+丙会\n"),
+            &gbk("联盟行会\n+丙会\n+丁会\n"),
+            &GuildFileSections::oracle_defaults(),
+            16,
+            0,
+            |name| name == "丙会",
+        );
+        assert_eq!(
+            body.allies,
+            vec!["丙会".to_string()],
+            "存活 ⇒ Add；FindGuild 落空 ⇒ 丢弃"
+        );
+        // 写：保存侧 `+名`，再解析回同一联盟表（自身往返）。
+        let bytes = serialize_guild_file(&body, &GuildFileSections::oracle_defaults(), 0);
+        assert!(
+            mir2_encoding::decode_string_list(&bytes).contains("+丙会"),
+            "保存侧写 `+名`"
+        );
+        let back = parse_guild_file(
+            &bytes,
             &GuildFileSections::oracle_defaults(),
             16,
             0,
             |_| true,
         );
-        assert!(body.allies.is_empty(), "oracle 的 Add 被注释 ⇒ 联盟恒空");
+        assert_eq!(back.allies, body.allies, "读档恢复联盟");
     }
 }
