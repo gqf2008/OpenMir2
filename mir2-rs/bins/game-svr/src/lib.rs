@@ -3681,6 +3681,18 @@ async fn run_inner(args: &[String]) -> Result<()> {
             "MIR2_GUILD_INTENT=intent（行会意图臂；默认字面臂时本行不出现）"
         );
     }
+    // **卡 `openmir2-guild-war-intent`（T-334）**：行会战宣战意图臂单开关。
+    // `MIR2_GUILD_WAR_INTENT=intent` ⇒ 意图臂（B1 刷新 / B2 读档剩余 / B3 先判后扣 /
+    // type=1 NPC 派发可达）；缺省/其它值 ⇒ oracle 字面臂（T-39/T-54/T-140 逐字节不变）。
+    // 启动期安装一次；宿主把结果放进 `GuildConfig.guild_war_intent`，模型/宿主层只读它。
+    let guild_war_intent_mode =
+        mir2_shared::guild_war_intent::install_from_env().map_err(anyhow::Error::msg)?;
+    if guild_war_intent_mode.is_intent() {
+        glog!(
+            "INF",
+            "MIR2_GUILD_WAR_INTENT=intent（行会战意图臂；默认字面臂时本行不出现）"
+        );
+    }
     // **G11 / A3-2b**：跨服链路。设计文档 §5.2 的实测结论：oracle 主服只 `Setup` 不 `Start`
     // ⇒ `ServerIndex == 0` 时 `start` 返回 `None`（不监听、无日志）；分服侧起客户端任务，
     // 按 `src/GameSrv/TimedService.cs:63` 的 1s/10s 节拍重连。
@@ -10438,10 +10450,10 @@ fn handle_query_val_cmd(
 /// * [`mir2_world_bevy::npc::MerchantLookup::Merchant`] ⇒ 正常按**实际类**虚调用 `UserSelect`：
 ///   `Npcs.txt` type 0/2 与 `MerChant` 商人走 `handle_shop_cmd` 的固定 NPC / 商店臂。
 ///
-/// **注意（本卡结论）**：`merchant_lookup` 对 `npc_type=1` 返回 `NotMerchant` ⇒
-/// [`DlgSelectRoute::GuildOfficial`] 在当前实体模型下**构造上不可达**（同一实体不会既有
-/// `merchant` 态又是 `npc_type=1`）。保留该分支是为了与 oracle 的类枚举对齐、并标明
-/// `guild_official::handle_select` 已无生产入口（whitelist T-140 已按此重登记为死代码）。
+/// **注意**：`merchant_lookup` 对 `npc_type=1` 返回 `NotMerchant` ⇒ 字面臂下
+/// [`DlgSelectRoute::GuildOfficial`] **构造上不可达**（同一实体不会既有 `merchant` 态又是
+/// `npc_type=1`；whitelist T-140 按死代码登记）。**意图臂**（卡 `openmir2-guild-war-intent`，
+/// T-334）在 `npc_type=1` 处提前放行 ⇒ 部署「比奇国王」的 `@@guildwar` 入口可达。
 ///
 /// 本函数是**纯函数**（判据 A2③ 的牙直接钉它）：`Absent` 与 `NotMerchant` **不许并成同一臂**——
 /// 帧面都是零帧，但路径不同（null vs 抛异常），合并后这个区别就再也测不出来了。
@@ -10457,10 +10469,19 @@ enum DlgSelectRoute {
     Shop,
 }
 
+/// 派发判据（意图臂参数显式传入，便于单测两臂）。
+///
+/// **意图臂**（卡 `openmir2-guild-war-intent`，T-334）：`npc_type=1`（`GuildOfficial`）直接派
+/// `GuildOfficial`——等价于 oracle `FindMerchant(nParam1) ?? FindNpc(nParam1)` 第二臂的**原意**
+/// （客户端点对话框链接）。字面臂保持 oracle 硬转缺陷：`merchant_lookup` 给 `NotMerchant` ⇒ 零帧。
 fn merchant_dlgselect_route(
     lookup: mir2_world_bevy::npc::MerchantLookup,
     npc_type: Option<i32>,
+    war_intent: bool,
 ) -> DlgSelectRoute {
+    if war_intent && npc_type == Some(mir2_world_bevy::npc::NPC_TYPE_GUILD_OFFICIAL) {
+        return DlgSelectRoute::GuildOfficial;
+    }
     match lookup {
         mir2_world_bevy::npc::MerchantLookup::NotMerchant => DlgSelectRoute::NotMerchant,
         mir2_world_bevy::npc::MerchantLookup::Absent => DlgSelectRoute::Absent,
@@ -10480,13 +10501,14 @@ fn merchant_dlgselect_route(
 fn dlgselect_route_for(
     ident: u16,
     entity: Option<mir2_world_bevy::EntityRef<'_>>,
+    war_intent: bool,
 ) -> DlgSelectRoute {
     if ident != game_svr::shop::CM_MERCHANTDLGSELECT {
         return DlgSelectRoute::Shop;
     }
     let lookup = mir2_world_bevy::npc::merchant_lookup(entity);
     let npc_type = entity.and_then(|e| e.npc).map(|st| st.npc_type);
-    merchant_dlgselect_route(lookup, npc_type)
+    merchant_dlgselect_route(lookup, npc_type, war_intent)
 }
 
 /// **M1c-3b**：`ScriptProcess` 请求的进程态（区 0 drain 内构造；五项，**无 `npc_host`**——
@@ -10502,6 +10524,8 @@ struct ScriptProcessEnv<'a> {
     gm: Option<&'a ScriptGmEnv<'a>>,
     /// 脚本世界副作用上下文（`CLEARMAPMON`/`MONGENEX`）；**drain 内按区 k 构造**，enqueue 不携带。
     script_world: Option<&'a mut ScriptWorldCtx<'a>>,
+    /// 行会战宣战意图臂（卡 `openmir2-guild-war-intent`，T-334；= `GuildConfig.guild_war_intent`）。
+    war_intent: bool,
 }
 
 /// A34 片 4：行会 9 条命令的**唯一装配点**——区 0 `INBOUND_PROCESS` 与区 k 控制邮箱 drain
@@ -10605,10 +10629,11 @@ fn run_script_process_request(
                 gates,
                 proc.gm,
                 proc.script_world,
+                proc.war_intent,
             );
         }
         game_svr::shop::CM_MERCHANTDLGSELECT => {
-            match dlgselect_route_for(ident, world.entities.get(recog)) {
+            match dlgselect_route_for(ident, world.entities.get(recog), proc.war_intent) {
                 DlgSelectRoute::Shop => handle_shop_cmd(
                     ident,
                     recog,
@@ -10645,7 +10670,7 @@ fn run_script_process_request(
                 ),
                 DlgSelectRoute::GuildOfficial => glog!(
                     "DBG",
-                    "CM_MERCHANTDLGSELECT（drain）：({recog}) npc_type=1 按 T-140 构造不可达 ⇒ 零帧 ChrName={chr_name}"
+                    "CM_MERCHANTDLGSELECT（drain）：({recog}) npc_type=1；本 drain 路径不搬 guild 状态 ⇒ 零帧（T-334 残余）ChrName={chr_name}"
                 ),
             }
         }
@@ -10733,6 +10758,10 @@ fn handle_click_npc_cmd(
     // **卡 `openmir2-clearmapmon-impl`**：脚本世界副作用（`CLEARMAPMON`/`MONGENEX`）的应用上下文；
     // `None` = 未接线（请求丢弃，且脚本期 `mon_gen_enabled=false` 与旧行为逐字节相同）。
     mut script_world: Option<&mut ScriptWorldCtx<'_>>,
+    // **卡 `openmir2-guild-war-intent`（T-334）**：意图臂（`GuildConfig.guild_war_intent`）。
+    // 只影响 `NotMerchant` 且 `npc_type=1` 的查找结果：意图臂放行到 `NormNpc.Click`（`@main`），
+    // 字面臂保持 oracle `(IMerchant)actor` 硬转缺陷 ⇒ 零帧。
+    war_intent: bool,
 ) -> bool {
     let Some(entry) = online.find_by_chr(chr_name) else {
         glog!(
@@ -10805,11 +10834,21 @@ fn handle_click_npc_cmd(
             return false;
         }
         mir2_world_bevy::npc::MerchantLookup::NotMerchant => {
-            glog!(
-                "DBG",
-                "CM_CLICKNPC：({npc_actor_id}) 不是 IMerchant ⇒ oracle 的 (IMerchant)actor 硬转抛 InvalidCastException、被 PlayObject.Run 吞掉 ⇒ 零帧 ChrName={chr_name}"
-            );
-            return false;
+            // **卡 `openmir2-guild-war-intent`（T-334）意图臂**：`Npcs.txt type=1`
+            // （`GuildOfficial`）按 oracle `FindMerchant(nParam1) ?? FindNpc(nParam1)` 第二臂的
+            // **原意**放行到 `NormNpc.Click`（`@main` 说词）；字面臂保持硬转缺陷 ⇒ 零帧。
+            let type1_guild_official = world
+                .entities
+                .get(npc_actor_id)
+                .and_then(|e| e.npc)
+                .is_some_and(|st| st.npc_type == mir2_world_bevy::npc::NPC_TYPE_GUILD_OFFICIAL);
+            if !(type1_guild_official && war_intent) {
+                glog!(
+                    "DBG",
+                    "CM_CLICKNPC：({npc_actor_id}) 不是 IMerchant ⇒ oracle 的 (IMerchant)actor 硬转抛 InvalidCastException、被 PlayObject.Run 吞掉 ⇒ 零帧 ChrName={chr_name}"
+                );
+                return false;
+            }
         }
         mir2_world_bevy::npc::MerchantLookup::Merchant => {}
     }
@@ -40861,6 +40900,8 @@ fn sim_loop(
     guild_cfg.guild_msg_b_color = enter_cfg.guild_msg_cfg.b_color;
     // **卡 `openmir2-guild-ally-intent`（T-332，D6=A）**：意图臂开关（启动期读一次）。
     guild_cfg.guild_intent = mir2_shared::guild_intent::current().is_intent();
+    // **卡 `openmir2-guild-war-intent`（T-334）**：宣战意图臂开关（启动期读一次）。
+    guild_cfg.guild_war_intent = mir2_shared::guild_war_intent::current().is_intent();
     // **G3**：启动加载（`GuildManager.LoadGuildInfo`）：名单缺失 ⇒ WRN + 空表、不拒启。
     let guild_store = enter_cfg.guild_store.clone();
     // **P2-3b**：行会管理是进程级服务（文件写/存档），只在片 0 装载；非 0 片传 `None` ⇒ 空表。
@@ -40872,6 +40913,7 @@ fn sim_loop(
         guild_cfg.guild_rank_name_len,
         world.clock_ms as i32,
         i32::from(enter_cfg.server_index),
+        guild_cfg.guild_war_intent,
     );
     let guild_run_tick = world.clock_ms as i32;
     // **A-22 P3**：城堡宿主的两道门（`SystemProcessor.cs`）：`ShowOnline` 的落盘门
@@ -43742,8 +43784,11 @@ impl HostLoop {
                             // 由两条臂的 `fixed_npc_script_allowed` 类型门拦下 ⇒ 零帧零副作用。
                             // **卡 `openmir2-merchant-dlgselect-type1`**：按 `merchant_lookup`（与点击路径同一
                             // 分类点）算出去向；`NotMerchant`/`Absent` 两臂**都零帧但路径不同**，不许合并。
-                            let select_route =
-                                dlgselect_route_for(cmd.ident, world.entities.get(cmd.recog));
+                            let select_route = dlgselect_route_for(
+                                cmd.ident,
+                                world.entities.get(cmd.recog),
+                                guild_cfg.guild_war_intent,
+                            );
                             let fixed_npc_dialog = select_route == DlgSelectRoute::GuildOfficial;
                             // `CM_SAY`：`/` 私聊、`!` 频道（`!!`/`!~`/`!`）、普通说话（`@` 仍不接）。
                             if cmd.ident == chat::CM_SAY {
@@ -44026,6 +44071,7 @@ impl HostLoop {
                                     &gates,
                                     Some(&script_gm),
                                     script_world.as_mut(),
+                                    guild_cfg.guild_war_intent,
                                 );
                             } else if dispatch_inbound_p0(
                                 &cmd,
@@ -45067,6 +45113,7 @@ impl HostLoop {
                                                 sell_off_book,
                                                 gm: Some(&script_gm),
                                                 script_world: script_world.as_mut(),
+                                                war_intent: guild_cfg.guild_war_intent,
                                             },
                                         );
                                     });
@@ -59812,6 +59859,7 @@ mod tests {
                 &self.gates,
                 gm,
                 script_world,
+                false,
             )
         }
 
@@ -61365,6 +61413,7 @@ break
                 sell_off_book: &mut rig.sell_off_book,
                 gm: None,
                 script_world: None,
+                war_intent: false,
             },
         );
         let bag = &rig.sessions["hero"].state.item_list;
@@ -61451,6 +61500,7 @@ break
                 sell_off_book: &mut rig.sell_off_book,
                 gm: None,
                 script_world: None,
+                war_intent: false,
             },
         );
         assert!(
@@ -61485,6 +61535,7 @@ break
                 sell_off_book: &mut rig.sell_off_book,
                 gm: None,
                 script_world: None,
+                war_intent: false,
             },
         );
         assert_eq!(
@@ -91081,6 +91132,7 @@ SendRefMsgRange=15
                 &gates,
                 None,
                 None,
+                false,
             ),
             "IsCanDeal=false ⇒ 不点"
         );
@@ -91104,6 +91156,7 @@ SendRefMsgRange=15
                 &gates,
                 None,
                 None,
+                false,
             ),
             "商人在 ±15 ⇒ 到达 Click 点"
         );
@@ -91131,6 +91184,7 @@ SendRefMsgRange=15
                 &gates,
                 None,
                 None,
+                false,
             ),
             "NPC 超 ±15 ⇒ 不点"
         );
@@ -91159,6 +91213,7 @@ SendRefMsgRange=15
                 &gates,
                 None,
                 None,
+                false,
             ),
             "限频内 ⇒ 不点"
         );
@@ -91181,6 +91236,7 @@ SendRefMsgRange=15
                 &gates,
                 None,
                 None,
+                false,
             ),
             "超出限频窗 ⇒ 可点"
         );
@@ -125916,6 +125972,133 @@ GMEXECUTE f
         assert!(a_text.contains('B'), "A 会战表含 B");
     }
 
+    /// **意图臂（T-334，B1+B3）**：首次宣战在部署 NPC 入口真实可达——双方各建一条战表、
+    /// 各收一条「开始」、扣一次钱、两侧文件当场重写；重复宣战**刷新同一项**、只发「将持续」。
+    ///
+    /// 改坏必红：重复宣战走回 N2 追加 ⇒ 战表变 2 条；消息文案换成「开始」⇒ 文本断言红；
+    /// 双向只建一侧 ⇒ 任一侧条目数断言红；扣钱挪回掌门判定之前 ⇒ 非掌门用例红（下方）。
+    #[test]
+    fn guild_official_war_intent_first_declare_then_refresh_single_entry() {
+        let mut f = GuildNpcFixture::new();
+        f.guild_cfg.guild_war_intent = true;
+        f.add_player("boss", 3, 10, 11, 902);
+        assert!(f.guilds.add_guild("A", "hero", &f.guild_cfg.clone()));
+        assert!(f.guilds.add_guild("B", "boss", &f.guild_cfg.clone()));
+        f.set_hero_guild("A", 1);
+        {
+            let boss = f.sessions.get_mut("boss").unwrap();
+            boss.guild.guild_name = Some("B".to_string());
+            boss.guild.rank_no = 1;
+            boss.guild.rank_name = "掌门人".to_string();
+        }
+        std::fs::write(f.store_dir.join("Guilds").join("A.txt"), b"dummy-A").unwrap();
+        std::fs::write(f.store_dir.join("Guilds").join("B.txt"), b"dummy-B").unwrap();
+        f.hero_session_mut().state.gold = 100_000;
+        f.allow_labels(&["@@guildwar"]);
+
+        // ---- ① 首次宣战：双向建表 + 各一条「开始」+ 扣 3 万 ----
+        f.call("@@guildwar\rB");
+        let frames = f.drain();
+        let hero = gnp_on(&frames, 901);
+        assert_eq!(
+            gnp_idents(&hero),
+            vec![653, 42, 42, 104],
+            "意图臂帧序：653 → 42×2 → 104×1（本会只收一条「开始」）"
+        );
+        assert_eq!(gnp_recog(&hero[0]), 70_000, "653 Recog = 100,000-30,000");
+        assert_eq!(gnp_tail_text(&hero[3]), "***B行会战争开始(三个小时)");
+        let boss_frames = gnp_on(&frames, 902);
+        let boss_104: Vec<String> = boss_frames
+            .iter()
+            .filter(|b| gnp_ident(b) == 104)
+            .map(|b| gnp_tail_text(b))
+            .collect();
+        assert_eq!(
+            boss_104,
+            vec!["***A行会战争开始(三个小时)"],
+            "目标会各收一条"
+        );
+        assert_eq!(f.hero_session_mut().state.gold, 70_000);
+        {
+            let a = f.guilds.find_guild("A").unwrap();
+            let b = f.guilds.find_guild("B").unwrap();
+            assert_eq!(a.wars.len(), 1, "意图臂：首次宣战建一条");
+            assert_eq!(b.wars.len(), 1, "双向各一条");
+            assert_eq!(a.wars[0].guild_name, "B");
+            assert_eq!(b.wars[0].guild_name, "A");
+            assert_eq!(a.wars[0].war_tick, f.now_tick);
+            assert_eq!(b.wars[0].war_tick, f.now_tick);
+        }
+        let a_txt = std::fs::read(f.store_dir.join("Guilds").join("A.txt")).unwrap();
+        let b_txt = std::fs::read(f.store_dir.join("Guilds").join("B.txt")).unwrap();
+        assert_ne!(a_txt, b"dummy-A", "A 会当场重写");
+        assert_ne!(
+            b_txt, b"dummy-B",
+            "B 会当场重写（意图臂双向都 UpdateGuildFile）"
+        );
+
+        // ---- ② 重复宣战（同刻）：刷新同一项、只发「将持续」、不追加 ----
+        f.hero_session_mut().state.gold = 100_000;
+        f.call("@@guildwar\rB");
+        let hero2 = gnp_on(&f.drain(), 901);
+        assert_eq!(gnp_idents(&hero2), vec![653, 42, 42, 104]);
+        assert_eq!(gnp_tail_text(&hero2[3]), "***B行会战争将持续三个小时。");
+        assert_eq!(f.hero_session_mut().state.gold, 70_000);
+        assert_eq!(
+            f.guilds.find_guild("A").unwrap().wars.len(),
+            1,
+            "刷新不追加"
+        );
+        assert_eq!(
+            f.guilds.find_guild("B").unwrap().wars.len(),
+            1,
+            "刷新不追加"
+        );
+    }
+
+    /// **意图臂（T-334，B3）**：非掌门 / 非 0 区 / 目标不存在都不再白扣 `GuildWarPrice`。
+    ///
+    /// 改坏必红：把意图臂的扣钱挪回掌门判定之前 ⇒ 三条 gold 断言全红。
+    #[test]
+    fn guild_official_war_intent_gates_pay_nothing() {
+        fn setup(rank: i16, server_index: i32) -> GuildNpcFixture {
+            let mut f = GuildNpcFixture::new();
+            f.guild_cfg.guild_war_intent = true;
+            assert!(f.guilds.add_guild("B", "boss", &f.guild_cfg.clone()));
+            assert!(f.guilds.add_guild("A", "other", &f.guild_cfg.clone()));
+            f.set_hero_guild("A", rank);
+            f.server_index = server_index;
+            f.hero_session_mut().state.gold = 100_000;
+            f.allow_labels(&["@@guildwar"]);
+            f
+        }
+
+        // ① 非掌门 ⇒ 红字「只有行会掌门人才能申请!!!」，不扣钱。
+        let mut f = setup(99, 0);
+        f.call("@@guildwar\rB");
+        let me = gnp_on(&f.drain(), 901);
+        assert_eq!(gnp_idents(&me), vec![100]);
+        assert_eq!(gnp_tail_text(&me[0]), "只有行会掌门人才能申请!!!");
+        assert_eq!(f.hero_session_mut().state.gold, 100_000, "B3：不白扣");
+        assert!(f.guilds.find_guild("A").unwrap().wars.is_empty());
+
+        // ② 非 0 区 ⇒ 红字「这个命令不能在本服务器上使用!!!」，不扣钱。
+        let mut f = setup(1, 3);
+        f.call("@@guildwar\rB");
+        let me = gnp_on(&f.drain(), 901);
+        assert_eq!(gnp_idents(&me), vec![100]);
+        assert_eq!(gnp_tail_text(&me[0]), "这个命令不能在本服务器上使用!!!");
+        assert_eq!(f.hero_session_mut().state.gold, 100_000, "B3：不白扣");
+
+        // ③ 目标不存在 ⇒ 红字「行会 X 不存在!!!」，不扣钱。
+        let mut f = setup(1, 0);
+        f.call("@@guildwar\rNoSuch");
+        let me = gnp_on(&f.drain(), 901);
+        assert_eq!(gnp_idents(&me), vec![100]);
+        assert_eq!(gnp_tail_text(&me[0]), "行会 NoSuch 不存在!!!");
+        assert_eq!(f.hero_session_mut().state.gold, 100_000, "B3：不白扣");
+    }
+
     /// **判据 5（宣战失败/怪分支）**：NPC 层与 `PlayObject` 层的门，含「金币先扣后判掌门」的
     /// oracle 怪行为（`GuildOfficial.cs:186` 在 `PlayObject.Base.cs:3351` 之前）。
     ///
@@ -126389,6 +126572,12 @@ GMEXECUTE f
 
         /// 生产入口 ①：`CM_CLICKNPC`（`NormNpc.Click` → `GotoLable("@main")`）。
         fn click(&mut self, npc_id: i32) -> bool {
+            self.click_war(npc_id, false)
+        }
+
+        /// 同 [`Self::click`]，显式指定行会战意图臂（T-334：type=1 的 `NotMerchant` 查找结果
+        /// 在意图臂下按 oracle `FindMerchant ?? FindNpc` 第二臂的原意放行）。
+        fn click_war(&mut self, npc_id: i32, war_intent: bool) -> bool {
             handle_click_npc_cmd(
                 npc_id,
                 "hero",
@@ -126405,6 +126594,7 @@ GMEXECUTE f
                 &self.gates,
                 None,
                 None,
+                war_intent,
             )
         }
 
@@ -127348,6 +127538,7 @@ break
                 &self.gates,
                 None,
                 None,
+                false,
             )
         }
 
@@ -128584,7 +128775,8 @@ break
         assert_eq!(
             dlgselect_route_for(
                 game_svr::shop::CM_MERCHANTDLGSELECT,
-                rig.world.entities.get(king_id)
+                rig.world.entities.get(king_id),
+                false
             ),
             DlgSelectRoute::NotMerchant,
             "Npcs.txt type=1（GuildOfficial）只实现 INormNpc ⇒ oracle (IMerchant)actor 抛 ⇒ 零帧"
@@ -128594,10 +128786,78 @@ break
         assert_eq!(
             merchant_dlgselect_route(
                 mir2_world_bevy::npc::MerchantLookup::Merchant,
-                Some(mir2_world_bevy::npc::NPC_TYPE_GUILD_OFFICIAL)
+                Some(mir2_world_bevy::npc::NPC_TYPE_GUILD_OFFICIAL),
+                false
             ),
             DlgSelectRoute::GuildOfficial,
             "分支保留（对齐 oracle 类枚举 + 标明 T-140 死代码），但实体模型下不可达"
+        );
+    }
+
+    /// **意图臂（T-334，type=1 派发）**：`npc_type=1` 在意图臂下按 oracle
+    /// `FindMerchant(nParam1) ?? FindNpc(nParam1)` 第二臂的**原意**直达 `GuildOfficial`；
+    /// 字面臂仍是 `NotMerchant`（T-140 硬转缺陷）。
+    ///
+    /// 改坏必红：意图臂下删 type=1 提前分支 ⇒ 第一断言红；字面臂也被放行 ⇒ 第二断言红。
+    #[test]
+    fn dlgselect_route_type1_intent_arm_reaches_guild_official() {
+        let rig = T137Rig::new();
+        let king_id = rig.king_id;
+        assert_eq!(
+            dlgselect_route_for(
+                game_svr::shop::CM_MERCHANTDLGSELECT,
+                rig.world.entities.get(king_id),
+                true
+            ),
+            DlgSelectRoute::GuildOfficial,
+            "意图臂：type=1 直达 GuildOfficial（部署 比奇国王-0122 的 @@guildwar 入口）"
+        );
+        assert_eq!(
+            dlgselect_route_for(
+                game_svr::shop::CM_MERCHANTDLGSELECT,
+                rig.world.entities.get(king_id),
+                false
+            ),
+            DlgSelectRoute::NotMerchant,
+            "字面臂：T-140 硬转缺陷不变"
+        );
+        // 意图臂不改变其它两类：type=0 仍 Shop、缺失仍 Absent。
+        assert_eq!(
+            dlgselect_route_for(
+                game_svr::shop::CM_MERCHANTDLGSELECT,
+                rig.world.entities.get(rig.elder_id),
+                true
+            ),
+            DlgSelectRoute::Shop
+        );
+        assert_eq!(
+            dlgselect_route_for(game_svr::shop::CM_MERCHANTDLGSELECT, None, true),
+            DlgSelectRoute::Absent
+        );
+    }
+
+    /// **意图臂（T-334）点击支**：type=1 NPC 的 `CM_CLICKNPC`——字面臂零帧（oracle 硬转缺陷）；
+    /// 意图臂放行到 `NormNpc.Click` → `GotoLable(@main)`（说词 643）。
+    ///
+    /// 改坏必红：意图臂把点击仍挡在 `NotMerchant` ⇒ 第二断言红；字面臂放行 ⇒ 第一断言红。
+    #[test]
+    fn click_npc_type1_intent_arm_opens_dialog() {
+        let mut rig = T137Rig::new();
+        let king_id = rig.king_id;
+        assert!(
+            !rig.click_war(king_id, false),
+            "字面臂：type=1 硬转缺陷 ⇒ 零帧、不进任何脚本"
+        );
+        assert!(rig.drain().is_empty(), "字面臂零帧");
+        // 复位限频（同 tick 第二次点击会被 `ClickNpcTime` 门挡）。
+        rig.sessions.get_mut("hero").unwrap().click_npc_time = None;
+        assert!(rig.click_war(king_id, true), "意图臂：到达 Click 点");
+        let frames = rig.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| hdr(b.as_slice()).0 == mir2_protocol::messages::SM_MERCHANTSAY),
+            "意图臂：@main 说词 ⇒ 643：{frames:?}"
         );
     }
 
@@ -128613,13 +128873,14 @@ break
         assert_eq!(
             dlgselect_route_for(
                 game_svr::shop::CM_MERCHANTDLGSELECT,
-                rig.world.entities.get(elder_id)
+                rig.world.entities.get(elder_id),
+                false
             ),
             DlgSelectRoute::Shop,
             "type=0 是 IMerchant ⇒ 仍走 handle_shop_cmd"
         );
         assert_eq!(
-            dlgselect_route_for(chat::CM_SAY, rig.world.entities.get(elder_id)),
+            dlgselect_route_for(chat::CM_SAY, rig.world.entities.get(elder_id), false),
             DlgSelectRoute::Shop,
             "非 CM_MERCHANTDLGSELECT 的命令不参与本分类"
         );
@@ -128633,10 +128894,11 @@ break
     fn merchant_dlgselect_absent_differs_from_not_merchant() {
         let rig = T137Rig::new();
         let king_id = rig.king_id;
-        let absent = dlgselect_route_for(game_svr::shop::CM_MERCHANTDLGSELECT, None);
+        let absent = dlgselect_route_for(game_svr::shop::CM_MERCHANTDLGSELECT, None, false);
         let not_merchant = dlgselect_route_for(
             game_svr::shop::CM_MERCHANTDLGSELECT,
             rig.world.entities.get(king_id),
+            false,
         );
         assert_eq!(absent, DlgSelectRoute::Absent, "id 不存在 ⇒ C3");
         // ③ **只钉「两支不混」**，不重复钉 type=1 的绝对值（那是 ① 的判据）——否则 ① 的变异
@@ -128670,11 +128932,10 @@ break
             assert_eq!(hits.len(), 1, "必须恰有一处 `{}`，实际 {hits:?}", needle);
             hits[0]
         };
-        let route_call = find_once("let select_route =");
-        assert!(
-            lines[route_call + 1]
-                .trim()
-                .starts_with("dlgselect_route_for(cmd.ident, world.entities.get(cmd.recog));"),
+        let route_call = find_once("let select_route = dlgselect_route_for(");
+        assert_eq!(
+            lines[route_call + 1].trim(),
+            "cmd.ident,",
             "派发决定必须来自 `dlgselect_route_for(...)`：{:?}",
             lines[route_call + 1]
         );
@@ -128833,6 +129094,7 @@ break
                 &self.gates,
                 None,
                 None,
+                false,
             )
         }
 
@@ -140199,6 +140461,7 @@ mod t279_dress_eff_tests {
                 &self.gates,
                 None,
                 None,
+                false,
             )
         }
 

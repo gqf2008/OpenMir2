@@ -1105,18 +1105,67 @@ fn war_select(
         war_price,
     };
     let world_ref = &*world;
-    let outcome = guilds.request_guild_war(&req, guild_cfg, now_tick, |name| {
-        online.iter().any(|e| {
-            e.chr_name == name && world_ref.entities.get(e.actor_id).is_some_and(|x| !x.ghost)
+    let war_intent = guild_cfg.guild_war_intent;
+    let outcome = if war_intent {
+        // **卡 `openmir2-guild-war-intent`（T-334，B1+B3）**：B3 门序（先判掌门/0 区/目标/钱，
+        // 再扣）+ B1 双向「找到⇒刷新，没找到⇒新建」。字面臂走下方原链，逐字节不变。
+        guilds.request_guild_war_intent(&req, guild_cfg, now_tick, |name| {
+            online.iter().any(|e| {
+                e.chr_name == name && world_ref.entities.get(e.actor_id).is_some_and(|x| !x.ghost)
+            })
         })
-    });
-    // `DecGold` 先于掌门判定（`GuildOfficial.cs:186`）⇒ 非掌门/非 0 区也白扣。
-    if price_gate {
+    } else {
+        guilds.request_guild_war(&req, guild_cfg, now_tick, |name| {
+            online.iter().any(|e| {
+                e.chr_name == name && world_ref.entities.get(e.actor_id).is_some_and(|x| !x.ghost)
+            })
+        })
+    };
+    // 意图臂的全部门（B3）：过了才扣钱 ⇒ 非掌门/非 0 区/目标缺失/钱不够都不扣。
+    let intent_gate_ok = target_exists
+        && my_guild.is_some()
+        && rank_no == 1
+        && server_index == 0
+        && gold_before >= war_price;
+    if war_intent {
+        if intent_gate_ok {
+            sg.state.gold -= outcome.gold_spent;
+        }
+    } else if price_gate {
+        // `DecGold` 先于掌门判定（`GuildOfficial.cs:186`）⇒ 非掌门/非 0 区也白扣（字面臂）。
         sg.state.gold -= outcome.gold_spent;
     }
     // `AddWarGuild` 尾的 `UpdateGuildFile()`：本会（`MyGuild.AddWarGuild`）始终执行；
     // 目标会只在 `first.result.WarTick > 0`（= 本会已在战且 now > 0）时进入第二层。
-    if play_ok {
+    if war_intent {
+        // 意图臂：双向 `add_war_guild_intent` 都跑了 `UpdateGuildFile` ⇒ 两边都当场写。
+        if intent_gate_ok {
+            if let Some(g) = my_guild.as_deref() {
+                if let Some(state) = guilds.find_guild(g) {
+                    if let Err(e) = guild_runtime::save_one(
+                        guild_store,
+                        guild_sections,
+                        state,
+                        now_tick,
+                        server_index,
+                    ) {
+                        glog!("ERR", "保存行会信息失败!!! {e}");
+                    }
+                }
+            }
+            if let Some(state) = guilds.find_guild(target) {
+                if let Err(e) = guild_runtime::save_one(
+                    guild_store,
+                    guild_sections,
+                    state,
+                    now_tick,
+                    server_index,
+                ) {
+                    glog!("ERR", "保存行会信息失败!!! {e}");
+                }
+            }
+        }
+    } else if play_ok {
         if let Some(g) = my_guild.as_deref() {
             if let Some(state) = guilds.find_guild(g) {
                 if let Err(e) = guild_runtime::save_one(
@@ -1144,7 +1193,12 @@ fn war_select(
             }
         }
     }
-    if price_gate {
+    let gold_changed = if war_intent {
+        intent_gate_ok
+    } else {
+        price_gate
+    };
+    if gold_changed {
         push_frame(
             queue,
             PRI_GOLDCHANGED,
