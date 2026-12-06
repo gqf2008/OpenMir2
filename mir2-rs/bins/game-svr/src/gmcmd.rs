@@ -7918,9 +7918,15 @@ mod tests {
             "@GuildWar",
             "@SbkDoor",
         ] {
-            let (r, _) = run(cmd);
+            let (r, sess) = run(cmd);
             assert_eq!(texts(&r), vec![(GmColor::Red, PERMISSION_TOO_LOW)], "{cmd}");
             assert!(r.frames.is_empty(), "{cmd}");
+            // S2 负向：权限门在命令体之前，`pending_*` 一个都不许被置上。
+            assert!(!sess.pending_ally, "{cmd} 权限不足不许装联盟标记");
+            assert!(
+                sess.pending_break_ally.is_none(),
+                "{cmd} 权限不足不许装断盟标记"
+            );
         }
         // 权限满足：4 条真 no-op + 联盟/取消联盟 的非会长路径 ⇒ 零帧零消息
         for cmd in [
@@ -7932,13 +7938,19 @@ mod tests {
             "@取消联盟",
             "@取消联盟 某会",
         ] {
-            let (r, _) = run_gm(cmd);
+            let (r, sess) = run_gm(cmd);
             assert!(r.found && r.parsed, "{cmd}");
             assert!(
                 r.msgs.is_empty() && r.frames.is_empty(),
                 "{cmd} 应零帧零消息"
             );
             assert!(r.log_note.is_some(), "{cmd} 必须留 oracle 出处 note");
+            // S2 负向：非会长 / 空参支不得装标记（否则宿主会替 oracle 多出一帧）。
+            assert!(!sess.pending_ally, "{cmd} 非会长支不许装联盟标记");
+            assert!(
+                sess.pending_break_ally.is_none(),
+                "{cmd} 非会长支不许装断盟标记"
+            );
         }
     }
 
