@@ -12,6 +12,7 @@
 /// 正确判据**。行为面只判批次类（施法批 0 vs 交付批 >0），毫秒按 `|Δ| ≤ 32`（2×粒度）。
 pub const DUE_MS_TOLERANCE_MS: i64 = 32;
 
+pub mod guild_intent;
 pub mod hutil;
 /// `src/OpenMir2/HUtil32.cs` 的 1:1 逐函数移植（含原实现缺陷，见各函数文档）。
 pub mod hutil32;
