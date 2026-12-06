@@ -174,7 +174,7 @@ SENDMSG 的 `nParam1` 分档（决定命中的宿主）：`0`=72、`1`=246、`4`
 | 65 | `set_pose_is_start_un_marry` | player | 空实现（no-op） | Processings/ExecutionProcessingSys.cs:3644 | 8 | **否** | 需开卡（P3） |
 | 66 | `set_re_level` | player | 空实现（no-op） | ProcessingBase.cs:292 | 8 | **否** | 需开卡（P3） |
 | 67 | `target_name` | player | 恒 None | ScriptEngine.cs:343 | 8 | **否** | 需开卡（P3） |
-| 68 | `set_delay_call` | player | 空实现（no-op） | Processings/ExecutionProcessingSys.cs:3757 | 5 | **否** | 需开卡（P3） |
+| 68 | `set_delay_call` | player | ~~空实现（no-op）~~ **已接线**（卡 `openmir2-delaycall-followup`，2026-12-06：`NpcPlayer.delay` + RECOVERY 段尾 `drain_delay_callbacks`；两臂语义 T-326） | Processings/ExecutionProcessingSys.cs:3757 | 5 | **是**（含 346 修复臂注册 T-318；位置可达 5/5） | 已闭环（P3 关） |
 | 69 | `set_dlg_query` | player | 空实现（no-op） | Processings/ExecutionProcessingSys.cs:2236 | 5 | **否** | 需开卡（P3） |
 | 70 | `set_use_item_dura` | player | 空实现（no-op） | ProcessingBase.cs:457 | 5 | **否** | 需开卡（P3） |
 | 71 | `use_item_dura_max` | player | 恒 0 | Processings/ExecutionProcessingSys.cs:3944 | 5 | **否** | 需开卡（P3） |
