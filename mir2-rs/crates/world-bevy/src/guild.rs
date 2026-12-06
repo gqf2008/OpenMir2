@@ -14,7 +14,7 @@
 //! | [`GuildState::del_member`] | `GuildInfo.cs:653-679`（首个 `==` 命中移除 + `UpdateGuildFile`） |
 //! | [`GuildState::cancel_guld`] | `GuildInfo.cs:680-698`（单 rank 单成员 + `OrdinalIgnoreCase` ⇒ `BackupGuildFile`） |
 //! | [`GuildState::update_rank`] | `GuildInfo.cs:708-993`（返回码 `-1..-7`；**N3**：成功路径 `RankList = 空表`） |
-//! | [`GuildState::ally_guild`] / [`GuildState::del_ally_guild`] / [`GuildState::is_ally_guild`] | `GuildInfo.cs:129-159`/`:1007-1019`（`GuildAllList.Add` 被注释 ⇒ **联盟恒空**） |
+//! | [`GuildState::ally_guild`] / [`GuildState::del_ally_guild`] / [`GuildState::is_ally_guild`] | `GuildInfo.cs:129-159`/`:1007-1019`（`Add` 被注释 ⇒ oracle 恒空；卡 `openmir2-guild-ally-model-write` 按意图臂恢复，缺省不可达见卡面） |
 //! | [`GuildState::add_war_guild`] | `GuildInfo.cs:1020-1056`（**N2**：条件反置 ⇒ 未战不生效 / 已战追加重复） |
 //! | [`GuildState::end_guild_war`] | `GuildInfo.cs:1058-1061` |
 //! | [`GuildState::check_save_guild_file`] | `GuildInfo.cs:525-533`（`BoChanged && >30s` ⇒ 落盘） |
@@ -39,7 +39,9 @@
 //!    实际 `RankList = rankListTmp`（空表）⇒ 成功路径把 `ranks` 置空。
 //! 3. **N4 `CheckGuildName` 漏比末字符**（`M2Share.cs:536`）：循环上界 `Length-1`。
 //! 4. **`DelHumanObj` 的 `Compare(...)==1`**（`GuildInfo.cs:540`）：只命中「大于」，等值/小于都不动。
-//! 5. **`GuildAllList` 恒空**（`GuildInfo.cs:1016` 的 `Add` 被注释；加载分支 `:311` 同）：`ally_guild` 只落盘不登记。
+//! 5. **`GuildAllList` 恒空**（`GuildInfo.cs:1016` 的 `Add` 被注释；加载分支 `:305` 同）：oracle 下
+//!    `ally_guild` 只落盘不登记。本仓按卡 `openmir2-guild-ally-model-write`（S3，意图臂）恢复两处
+//!    `Add`；缺省不可达（生产无调用点 + `EnableAuthAlly` 恒 false），见卡面证明。
 //!
 //! 这些将来若要「修好」，另开 `S-*` 卡，**不在本卡**。
 //!
@@ -635,9 +637,16 @@ impl GuildState {
         !self.is_war_guild(name)
     }
 
-    /// `GuildInfo.cs:1007-1019` 的 `AllyGuild`：oracle 的 `GuildAllList.Add` 被注释（联盟恒空），
-    /// 末尾只 `SaveGuildInfoFile()`、不碰 `BoChanged`/`DwSaveTick` ⇒ 本片为可观测 no-op（IO 归 第②片）。
-    pub fn ally_guild(&mut self, _name: &str) {}
+    /// `GuildInfo.cs:1007-1019` 的 `AllyGuild`：遍历 `GuildAllList` 命中 ⇒ 直接 `return`；
+    /// 否则 `Add`（oracle 该行被注释，本仓按卡 `openmir2-guild-ally-model-write` 的意图臂恢复）。
+    /// 末尾 oracle 调 `SaveGuildInfoFile()`——本函数不碰 `BoChanged`/`DwSaveTick`（落盘 IO 在
+    /// `mir2-data`，与 `del_ally_guild` 同口径）。
+    pub fn ally_guild(&mut self, name: &str) {
+        if self.is_ally_guild(name) {
+            return;
+        }
+        self.allies.push(name.to_string());
+    }
 
     /// `GuildInfo.cs:1020-1056` 的 `AddWarGuild`（**N2 反逻辑照搬**，见模块头 1）。
     pub fn add_war_guild(
@@ -1488,13 +1497,33 @@ mod tests {
         assert_eq!(out.messages[1], "***敌行会战争开始(三个小时)");
     }
 
+    /// 卡 `openmir2-guild-ally-model-write`（S3）：`ally_guild` 按意图臂恢复 `Add`。
+    ///
+    /// 旧断言（`!is_ally_guild("友")`）钉的是 oracle **注释态**（`GuildInfo.cs:1016`
+    /// 的 `//GuildAllList.Add(guild);`）——本卡是缺陷态订正，不是为迁就实现改期望；
+    /// 「缺省仍不可达」的证明在卡面（生产无调用点 + `EnableAuthAlly` 恒 false）。
     #[test]
-    fn ally_guild_is_not_registered() {
+    fn ally_guild_registers_and_dedupes() {
         let mut g = GuildState::new("会");
         g.ally_guild("友");
-        assert!(!g.is_ally_guild("友"), "GuildAllList.Add 被注释 ⇒ 联盟恒空");
-        // DelAllyGuild 对不存在的项返回 false。
-        assert!(!g.del_ally_guild("友"));
+        assert!(g.is_ally_guild("友"), "意图臂：Add 入表");
+        g.ally_guild("友");
+        assert_eq!(g.allies, vec!["友".to_string()], "已在表 ⇒ 直接 return（去重）");
+        assert!(g.del_ally_guild("友"), "命中 ⇒ 删");
+        assert!(!g.is_ally_guild("友"));
+        assert!(
+            !g.del_ally_guild("友"),
+            "未命中 ⇒ false（oracle RemoveAt 分支不命中）"
+        );
+    }
+
+    /// 落盘面：`to_record` 把 `GuildAllList` 透传给 `mir2-data` 的保存体
+    /// （`+名` 字节与读档往返见 `mir2-data` 的 `allies_section_round_trips`）。
+    #[test]
+    fn ally_guild_reaches_record_body() {
+        let mut g = GuildState::new("会");
+        g.ally_guild("友");
+        assert_eq!(g.to_record().body.allies, vec!["友".to_string()]);
     }
 
     // ---- UpdateRank ----
