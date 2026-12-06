@@ -1207,11 +1207,12 @@ fn new_zone_state(
     // **M1c-2a**：区 k 的 World 由 `ZoneState::new` → `HostLoop::for_zone` 注入**同一**计数器
     // （掉落/商人 → 与商店/脚本/GM/使用物品共用号段；③ 不再 per-World 从 0 起）。
     let mut state = ZoneState::new(zone_id, map_sizes, rng_seed, counter);
-    // 卡 `openmir2-oracle-defect-drop`：区 k 与区 0 同一 literal 臂口径。
-    state
-        .host
-        .world
-        .set_oracle_defects_literal(oracle_defects_literal_from_env());
+    // 卡 `openmir2-oracle-defect-drop`：区 k 与区 0 同一 literal 臂口径（共用 `mir2_shared`
+    // 单开关；`run_inner` 的 `install_from_env` 先于本函数执行）。
+    state.host.world.set_oracle_defects_literal(
+        mir2_shared::oracle_defects::current()
+            == mir2_shared::oracle_defects::OracleDefects::Literal,
+    );
     debug_assert!(
         std::sync::Arc::ptr_eq(&state.host.world.item_number_shared(), counter),
         "M1c-2a：区 k 的 World 必须与宿主共用同一个 MakeIndex 计数器"
@@ -36859,18 +36860,6 @@ fn drain_run_state_expiries(
 /// `items::catalog_from` 的 1-based 口径同源）。`std::mem::take` 把表移进世界，
 /// 避免复制整张模板表；未接线（空表）时 `VecItemCatalog` 查表恒 `None`
 /// ⇒ 玩家死亡 `DropUseItems` 的第一段（`ItemDesc & 8`）永不可达。
-/// 卡 `openmir2-oracle-defect-drop`：`MIR2_ORACLE_DEFECTS=literal` ⇒ 复刻 oracle 字面缺陷
-/// （`MapItem.ItemId == 0` ⇒ 丢弃物品/丢金币/死亡掉落三条全部不落地）。
-///
-/// 唯一读取点（进程级缓存一次）；`production_world`（区 0）与 `new_zone_state`（区 k）
-/// 都把它下发到对应的 `World`。**默认（未设/其他值）＝修好**。
-fn oracle_defects_literal_from_env() -> bool {
-    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(|| {
-        std::env::var("MIR2_ORACLE_DEFECTS").is_ok_and(|v| v.eq_ignore_ascii_case("literal"))
-    })
-}
-
 fn production_world(
     map_sizes: Vec<(i32, i32)>,
     // **M1c-2a**：进程唯一的 `MakeIndex` 计数器（放 `item_catalog` 的**可变借用之前**：两者互不
@@ -36879,8 +36868,13 @@ fn production_world(
     item_catalog: &mut Vec<mir2_data::StdItem>,
 ) -> mir2_world_bevy::World {
     let mut world = mir2_world_bevy::World::with_maps(map_sizes);
-    // 卡 `openmir2-oracle-defect-drop`：literal 臂由宿主环境开关决定（默认 = 修好）。
-    world.set_oracle_defects_literal(oracle_defects_literal_from_env());
+    // 卡 `openmir2-oracle-defect-drop`：literal 臂由共享单开关决定
+    // （`mir2_shared::oracle_defects`，`run_inner` 的 `install_from_env` 在 `sim_loop` 之前；
+    // 默认 = 修好）。
+    world.set_oracle_defects_literal(
+        mir2_shared::oracle_defects::current()
+            == mir2_shared::oracle_defects::OracleDefects::Literal,
+    );
     // **M1c-2a 三→一**：区 0 的 World 接宿主同一个计数器（在任何装载/造件之前）。
     world.set_item_number_counter(mir2_formula::drop::ItemNumberCounter::from_shared(
         std::sync::Arc::clone(counter),
