@@ -161,6 +161,17 @@ pub const DEFAULT_WIN_LOTTERY_MSGS: [&str; 6] = [
 /// ——未中/闸闭的 `SysMsg(Red)` 文本（IT-16）。
 pub const DEFAULT_NOT_WIN_LOTTERY_MSG: &str = "等下次机会吧!!!";
 
+/// oracle `MessageSettings.YouMurderedMsg`（`MessageSettings.cs:262`；`StringConf.cs:261` 读键
+/// `YouMurderedMsg`）——`KillTargetTrigger` 罚则块的红字（`PlayObject.cs:1731`；无参 `SysMsg`）。
+pub const DEFAULT_YOU_MURDERED_MSG: &str = "你犯了谋杀罪!!!";
+/// oracle `MessageSettings.YouKilledByMsg`（`MessageSettings.cs:263`；`StringConf.cs:262` 读键）
+/// ——`Format(模板, 名字)` 的红字（`PlayObject.cs:1732`）。缺省占位符是 `{0}`（DotNet）；
+/// 部署 `String.conf:249` 为 `你被%s杀害了!!!`（D-22：默认模式下 `%s` 原样显示）。
+pub const DEFAULT_YOU_KILLED_BY_MSG: &str = "你被{0}杀害了!!!";
+/// oracle `MessageSettings.YouprotectedByLawOfDefense`（`MessageSettings.cs:264`；
+/// `StringConf.cs:263` 读键）——`IsGoodKilling` 支的绿字（`PlayObject.cs:1744`）。
+pub const DEFAULT_YOU_PROTECTED_BY_LAW_OF_DEFENSE: &str = "[你受到正当规则保护。]";
+
 /// oracle `MessageSettings.CanotUseItemMsg`（`MessageSettings.cs:129`；`StringConf.cs:154` 读键
 /// `CanotUseItemMsg`）——`ClientUseItems` 的 `BoCanUseItem` 守卫（`Operate.cs:685`）。
 pub const DEFAULT_CANOT_USE_ITEM_MSG: &str = "当前无法进行此操作!!!";
@@ -272,6 +283,10 @@ pub struct StringConf {
     weapton_make_luck: Option<String>,
     weapton_not_make_luck: Option<String>,
     the_weapon_is_cursed: Option<String>,
+    // 卡 `openmir2-pk-settlement`：`KillTargetTrigger` 罚则块三条（`StringConf.cs:261-263`）。
+    you_murdered_msg: Option<String>,
+    you_killed_by_msg: Option<String>,
+    you_protected_msg: Option<String>,
     // 卡 `openmir2-menu-ok-text`：`RM_MENU_OK` 的尾文案（四个生产者）。
     canot_use_item_msg: Option<String>,
     canot_drop_gold_msg: Option<String>,
@@ -477,6 +492,30 @@ impl StringConf {
         self.the_weapon_is_cursed
             .as_deref()
             .unwrap_or(DEFAULT_THE_WEAPON_IS_CURSED)
+    }
+
+    /// `[String] YouMurderedMsg`（`StringConf.cs:261`；`MessageSettings.cs:262`）。
+    #[must_use]
+    pub fn you_murdered_msg(&self) -> &str {
+        self.you_murdered_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_MURDERED_MSG)
+    }
+
+    /// `[String] YouKilledByMsg`（`StringConf.cs:262`；`MessageSettings.cs:263`）。
+    #[must_use]
+    pub fn you_killed_by_msg(&self) -> &str {
+        self.you_killed_by_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_KILLED_BY_MSG)
+    }
+
+    /// `[String] YouprotectedByLawOfDefense`（`StringConf.cs:263`；`MessageSettings.cs:264`）。
+    #[must_use]
+    pub fn you_protected_msg(&self) -> &str {
+        self.you_protected_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_PROTECTED_BY_LAW_OF_DEFENSE)
     }
 
     /// `[String] WinLottery1Msg..=WinLottery6Msg`（`StringConf.cs:212-217`），idx0 = 一等奖。
@@ -932,6 +971,9 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             (Section::String, "WEAPTONMAKELUCK") => &mut conf.weapton_make_luck,
             (Section::String, "WEAPTONNOTMAKELUCK") => &mut conf.weapton_not_make_luck,
             (Section::String, "THEWEAPONISCURSED") => &mut conf.the_weapon_is_cursed,
+            (Section::String, "YOUMURDEREDMSG") => &mut conf.you_murdered_msg,
+            (Section::String, "YOUKILLEDBYMSG") => &mut conf.you_killed_by_msg,
+            (Section::String, "YOUPROTECTEDBYLAWOFDEFENSE") => &mut conf.you_protected_msg,
             (Section::String, "CANOTUSEITEMMSG") => &mut conf.canot_use_item_msg,
             (Section::String, "CANOTDROPGOLDMSG") => &mut conf.canot_drop_gold_msg,
             (Section::String, "CANOTDROPINSAFEZONEMSG") => &mut conf.canot_drop_in_safe_zone_msg,

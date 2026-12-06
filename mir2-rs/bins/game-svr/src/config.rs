@@ -338,6 +338,17 @@ pub struct GateConfig {
     /// `ServerConf.cs:156` 的 `ReadWriteInteger("Setup", "PKFlagTime", …)`）——
     /// `PlayObject.CheckPkStatus`（`PlayObject.cs:4357-4364`）的 `PvpFlag` 过期门。
     pub pk_flag_time: i32,
+    /// `[Setup] DecPkPointTime`（`GameSvrConf.cs:226/1393` 缺省 `2*60*1000`；
+    /// `ServerConf.cs:154`，部署件 `=60000`）——`DecPkPoint` 的周期门（卡 `openmir2-pk-settlement`）。
+    pub dec_pk_point_time: i32,
+    /// `[Setup] DecPkPointCount`（`GameSvrConf.cs:227/1394` 缺省 `1`；`ServerConf.cs:155`，部署 `=1`）。
+    pub dec_pk_point_count: i32,
+    /// `[Setup] KillHumanAddPKPoint`（`GameSvrConf.cs:229/1396` 缺省 `100`；
+    /// `ServerConf.cs:157`，部署件 `=100`）。
+    pub kill_human_add_pk_point: i32,
+    /// `[Setup] KillHumanDecLuckPoint`（`GameSvrConf.cs:230/1397` 缺省 `500`；
+    /// `ServerConf.cs:158`，部署件 `=500`）。
+    pub kill_human_dec_luck_point: i32,
     /// `[Setup] UpgradeWeaponMaxPoint`（`GameSvrConf.cs:1419` 缺省 `20`；
     /// `ServerConf.cs:233` 的 `ReadWriteByte`，**oracle 字段是 `byte`**（`GameSvrConf.cs:271`），
     /// **部署件 = 7**）——
@@ -611,6 +622,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut elec_blizzard_range: Option<u8> = None;
     let mut mag_turn_undead_level: Option<i32> = None;
     let mut pk_flag_time: Option<i32> = None;
+    let mut dec_pk_point_time: Option<i32> = None;
+    let mut dec_pk_point_count: Option<i32> = None;
+    let mut kill_human_add_pk_point: Option<i32> = None;
+    let mut kill_human_dec_luck_point: Option<i32> = None;
     let mut upgrade_weapon_max_point: Option<i32> = None;
     let mut dec_lamp_dura: Option<bool> = None;
     let mut mab_mabe_hit_rand_rate: Option<i32> = None;
@@ -784,6 +799,21 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                 v.parse()
                     .with_context(|| format!("PKFlagTime 不是合法整数：{v:?}"))?,
             );
+        }
+        // **卡 `openmir2-pk-settlement`**：`ServerConf.cs:154-158` 的四个 PK 键。
+        // 空值 ⇒ 保持 `None` ⇒ 回落 oracle 缺省（`GameSvrConf.cs:1393-1397`）。
+        for (key, slot) in [
+            ("DECPKPOINTTIME", &mut dec_pk_point_time),
+            ("DECPKPOINTCOUNT", &mut dec_pk_point_count),
+            ("KILLHUMANADDPKPOINT", &mut kill_human_add_pk_point),
+            ("KILLHUMANDECLUCKPOINT", &mut kill_human_dec_luck_point),
+        ] {
+            if section == "SETUP" && k == key && !v.is_empty() {
+                *slot = Some(
+                    v.parse()
+                        .with_context(|| format!("{key} 不是合法整数：{v:?}"))?,
+                );
+            }
         }
         // 卡 `openmir2-weapon-durability-frames`：`ServerConf.cs:233` 的 `ReadWriteByte`
         // （部署件 `Server.conf:293` = 7）。空值 ⇒ 保持 `None` ⇒ 回落 oracle 缺省 20。
@@ -1568,6 +1598,11 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         mag_turn_undead_level: mag_turn_undead_level.unwrap_or(50),
         // oracle 缺省值（`GameSvrConf.cs:1395`）：`PKFlagTime = 60 * 1000`。
         pk_flag_time: pk_flag_time.unwrap_or(60 * 1000),
+        // oracle 缺省值（`GameSvrConf.cs:1393-1397`）。
+        dec_pk_point_time: dec_pk_point_time.unwrap_or(2 * 60 * 1000),
+        dec_pk_point_count: dec_pk_point_count.unwrap_or(1),
+        kill_human_add_pk_point: kill_human_add_pk_point.unwrap_or(100),
+        kill_human_dec_luck_point: kill_human_dec_luck_point.unwrap_or(500),
         // oracle 缺省值（`GameSvrConf.cs:1419`）：`UpgradeWeaponMaxPoint = 20`。
         upgrade_weapon_max_point: upgrade_weapon_max_point.unwrap_or(20),
         // oracle 缺省值（`GameSvrConf.cs:1504`）：`DecLampDura = true`。

@@ -288,7 +288,7 @@ pub fn game_time_now() -> u8 {
 /// （`%s` 不是占位符），本函数按同一结果返回——**这是默认模式**（`MIR2_NAME_TEMPLATE_FORMAT`
 /// 未设/非 `delphi`，白名单 D-*：默认行为逐字节不变）。原版服务端（Delphi）里 `%s` 是占位符
 /// ⇒ 显示真名；`delphi` 模式改走 [`delphi_format_1`]。
-fn dotnet_format_1(fmt: &str, arg: &str) -> Option<String> {
+pub(crate) fn dotnet_format_1(fmt: &str, arg: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = fmt.chars().peekable();
     while let Some(c) = chars.next() {
@@ -349,7 +349,7 @@ fn dotnet_format_1(fmt: &str, arg: &str) -> Option<String> {
 /// **登记不改的边界**：原版是 AnsiString（GBK 字节），精度截断/宽度补白按**字节**计；本函数
 /// 按 Unicode 字符计——只在「带显式精度/宽度 **且** 名字含多字节字符」时分叉（原版会把一个
 /// 汉字截成半个字节，属垃圾输出，不复刻；现网五模板无宽度/精度 ⇒ 不可达）。
-fn delphi_format_1(fmt: &str, arg: &str) -> Option<String> {
+pub(crate) fn delphi_format_1(fmt: &str, arg: &str) -> Option<String> {
     delphi_format_with(fmt, |spec| {
         // ⑤ 转换符：只有 `s` 配字符串实参合法；其余 ⇒ 类型错。
         if spec.conv != 's' {

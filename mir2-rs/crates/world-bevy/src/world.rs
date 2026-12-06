@@ -1392,6 +1392,25 @@ pub struct SimState {
     /// `ServerConf.cs:158`，部署件 `=500`）——罚则块的 `AddBodyLuck(-…)`
     /// （`PlayObject.cs:1733`）。
     pub kill_human_dec_luck_point: i32,
+    /// `String.conf YouMurderedMsg`（缺省「你犯了谋杀罪!!!」）——罚则块红字
+    /// （`PlayObject.cs:1731`）。oracle 对它有**无参** `SysMsg`（不经 `Format`）⇒ 两模式原样。
+    pub pk_you_murdered_msg: String,
+    /// `String.conf YouKilledByMsg`（缺省「你被{0}杀害了!!!」；部署 `你被%s杀害了!!!`）——
+    /// `Format(模板, 名字)`（`PlayObject.cs:1732`），占位符语义随 D-22（[`Self::pk_name_format_delphi`]）。
+    pub pk_you_killed_by_msg: String,
+    /// `String.conf YouprotectedByLawOfDefense`（缺省「[你受到正当规则保护。]」）——
+    /// `IsGoodKilling` 支的绿字（`PlayObject.cs:1744`）。
+    pub pk_you_protected_msg: String,
+    /// `String.conf TheWeaponIsCursed`（缺省「您的武器被诅咒了。」）——`MakeWeaponUnlock`
+    /// 的红字（`PlayObject.cs:1615/1622`；祝福油诅咒支共用同一条文本源）。
+    pub pk_weapon_cursed_msg: String,
+    /// D-22 模式：`true` = Delphi（`pk_you_killed_by_msg` 的 `%s` 替换真名）；`false` = 默认
+    /// DotNet（只认 `{0}`，`%s` 原样——复刻 C# oracle 缺陷）。
+    pub pk_name_format_delphi: bool,
+    /// `SysMsg(MsgColor.Red)` 的 `SM_SYSMESSAGE` 色词 `(f, b)`（`[Setup] RedMsgFColor/BColor`）。
+    pub pk_msg_red: (u8, u8),
+    /// `SysMsg(MsgColor.Green)` 的色词（`[Setup] GreenMsgFColor/BColor`）。
+    pub pk_msg_green: (u8, u8),
     /// 物品目录（掉落生成按名查 `StdItem`）
     pub item_catalog: Vec<StdItem>,
     /// 怪物极品掉落几率（`Config.MonRandomAddValue`）
@@ -1916,6 +1935,15 @@ impl SimState {
             kill_by_monst_drop_use_item: true,
             kill_human_add_pk_point: 100,
             kill_human_dec_luck_point: 500,
+            pk_you_murdered_msg: "你犯了谋杀罪!!!".to_string(),
+            pk_you_killed_by_msg: "你被{0}杀害了!!!".to_string(),
+            pk_you_protected_msg: "[你受到正当规则保护。]".to_string(),
+            pk_weapon_cursed_msg: "您的武器被诅咒了。".to_string(),
+            pk_name_format_delphi: false,
+            // oracle 缺省（`GameSvrConf.cs:1540-1543`）：`RedMsgFColor/BColor = 0xFF/0x38`、
+            // `GreenMsgFColor/BColor = 0xDB/0xFF`。
+            pk_msg_red: (0xFF, 0x38),
+            pk_msg_green: (0xDB, 0xFF),
             item_catalog: Vec::new(),
             mon_random_add_value: 40,
             need_exps: vec![0; 1000],
@@ -8771,6 +8799,29 @@ impl World {
     pub fn set_pk_settlement_config(&mut self, add_pk_point: i32, dec_luck_point: i32) {
         self.kill_human_add_pk_point = add_pk_point;
         self.kill_human_dec_luck_point = dec_luck_point;
+    }
+
+    /// **卡 `openmir2-pk-settlement`**：灌入罚则块的文本（`String.conf`）与 D-22 模式。
+    /// 缺省 = oracle `MessageSettings`/`StringConf` 源码缺省（见字段文档）。
+    pub fn set_pk_text_config(
+        &mut self,
+        you_murdered: &str,
+        you_killed_by: &str,
+        you_protected: &str,
+        weapon_cursed: &str,
+        name_format_delphi: bool,
+    ) {
+        self.pk_you_murdered_msg = you_murdered.to_string();
+        self.pk_you_killed_by_msg = you_killed_by.to_string();
+        self.pk_you_protected_msg = you_protected.to_string();
+        self.pk_weapon_cursed_msg = weapon_cursed.to_string();
+        self.pk_name_format_delphi = name_format_delphi;
+    }
+
+    /// **卡 `openmir2-pk-settlement`**：灌入 `SysMsg` 的红/绿色词（`[Setup] *MsgFColor/BColor`）。
+    pub fn set_pk_msg_colors(&mut self, red: (u8, u8), green: (u8, u8)) {
+        self.pk_msg_red = red;
+        self.pk_msg_green = green;
     }
 
     /// **卡 `openmir2-pk-settlement`**：灌入 `GuildInfo.GuildWarList` 的等价物（有向对）。
