@@ -35,9 +35,15 @@
 //! `BanShout` 唯一写点是 GM 命令/跨服 `SwitchData`（未移植）⇒ 恒 true
 //! （`PlayObject.cs:1006`），本仓不建模该门。
 //!
-//! **仍未接（登记）**：`@` 命令系统、GM 红字、`SayMsgTime/SayMsgCount/DisableSayMsg` 频率限制、
-//! `FilterSendMsg`、`DenySayMsgList`、地图 `boNOCHAT`、`SayMsgMaxLen` 截断、`@@加速处理` 特判、
-//! 怪物 `WantRefMsg` 支；`SS_208` 跨服无接收端（T-113）。**`SendRefMsgTick` 的 500ms 收件人缓存
+//! **仍未接（登记）**（列表于 2026-12-05 订正，见下段）：GM 红字（`sData[2] == GMRedMsgCmd` 支）、
+//! `FilterSendMsg`、`DenySayMsgList`（唯一写点 `ShutupCommand` 整段被注释 ⇒ 恒空）、`@@加速处理`
+//! 特判、怪物 `WantRefMsg` 支；`SS_208` 跨服无接收端（T-113）。
+//!
+//! **2026-12-05 订正（卡 `openmir2-chat-parity`）**：旧版本段把 `@` 命令系统也列为「仍未接」——
+//! 该条已过时（`@` 在 `ProcessUserLineMsg` 里先于 `ProcessSayMsg` 分流，本仓已接入，见
+//! `lib.rs::handle_gm_command`）。同批接入：`SayMsgTime/SayMsgCount/DisableSayMsg` 频率门
+//! （[`say_flood_step`]；`PlayObject.Chat.cs:117-141`）、`SayMsgMaxLen` 截断（[`truncate_say`]；
+//! `:113-116`）、地图 `boNOCHAT` 门（`:141`）。**`SendRefMsgTick` 的 500ms 收件人缓存
 //! 已接入（T-287 C2 批 1 #7）**：普通说词的观察者集合经 `ref_msg_cache::targets`（冷路径 `<= 12`
 //! 格；同窗命中改用 `< 11` 格），两者只在**恰好 11/12 格**的近邻上收件人集合不同。
 //!
@@ -352,10 +358,146 @@ pub(crate) fn hear_targets_at_legacy(
 /// 喊话的 10s 门（`PlayObject.Chat.cs:183`：`(GetTickCount() - ShoutMsgTick) > 10 * 1000`，**严格大于**）。
 pub const SHOUT_INTERVAL_MS: i64 = 10_000;
 
+/// `[Setup]` 的刷屏/截断四键（`GameSvrConf.cs:370-373` 的字段，`ServerConf.cs:273-276` 的
+/// `ReadWriteByte`/`ReadWriteInteger` 读点）：`SayMsgMaxLen` / `SayMsgTime` / `SayMsgCount` /
+/// `DisableSayMsgTime`。
+///
+/// 类型照 oracle：`SayMsgMaxLen` / `SayMsgCount` 是 **`byte`**（`GameSvrConf.cs:370/372`），
+/// `SayMsgTime` / `DisableSayMsgTime` 是 `int`（`:371/373`）。缺省 = oracle ctor 缺省
+/// （`GameSvrConf.cs:1458-1461`：80 / `3 * 1000` / 2 / `60 * 1000`）；部署
+/// `E:/MirServer/M2GameSvr/Server.conf:362/575-577` 同值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SayLimits {
+    /// `SayMsgMaxLen`：`ProcessSayMsg` 的超长截断长度（`PlayObject.Chat.cs:113-116`）。
+    pub max_len: u8,
+    /// `SayMsgTime`：刷屏窗口毫秒（`:117`，严格 `<` 比较）。
+    pub time_ms: i32,
+    /// `SayMsgCount`：窗口内计数阈值（`:120`，`>=` 比较）。
+    pub count: u8,
+    /// `DisableSayMsgTime`：禁言时长毫秒（`:123`；提示里的分钟数 = 它 / 60000）。
+    pub disable_time_ms: i32,
+}
+
+impl Default for SayLimits {
+    /// oracle ctor 缺省（`GameSvrConf.cs:1458-1461`）；部署件同值。
+    fn default() -> Self {
+        Self {
+            max_len: 80,
+            time_ms: 3_000,
+            count: 2,
+            disable_time_ms: 60_000,
+        }
+    }
+}
+
 /// `CryCry(..., nWide=50, ...)` 的喊话半径（`PlayObject.Chat.cs:199`）。判定是
 /// `|dx| < nWide && |dy| < nWide`（`src/GameSrv/Word/WorldServer.cs:755-764`，**严格小于**，
 /// 与 `SendRefMsg` 的 `<=` 不同）。
 pub const SEND_CRY_RANGE: i32 = 50;
+
+/// `ProcessSayMsg` 的超长截断（`PlayObject.Chat.cs:113-116`：`sData.Length > SayMsgMaxLen`
+/// ⇒ `sData[..SayMsgMaxLen]`）。
+///
+/// `string.Length` 与 `sData[..n]` 都是 **UTF-16 码元**口径；本层文本由 GBK 解码而来
+/// （GBK 只映射 BMP 字符、无代理对）⇒ 码元数 == 字符数，`chars()` 即等价，切点不会落在
+/// 代理对中间。`max_len == 0` ⇒ 恒空串（oracle 同样截成空串；随后 `sData[0]` 抛
+/// `IndexOutOfRangeException` 被 `:222-226` 的 catch 吞掉 ⇒ 零帧）。
+#[must_use]
+pub fn truncate_say(line: &str, max_len: u8) -> std::borrow::Cow<'_, str> {
+    let max = usize::from(max_len);
+    if line.chars().count() > max {
+        std::borrow::Cow::Owned(line.chars().take(max).collect())
+    } else {
+        std::borrow::Cow::Borrowed(line)
+    }
+}
+
+/// `PlayObject` 的刷屏门四字段（`PlayObject.cs:254-257`）：`SayMsgCount`（`int`）/
+/// `SayMsgTick`（`int`）/ `DisableSayMsg`（`bool`）/ `DisableSayMsgTick`（`int`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SayFloodState {
+    /// `PlayObject.SayMsgCount`。
+    pub say_msg_count: i32,
+    /// `PlayObject.SayMsgTick`。
+    pub say_msg_tick: i32,
+    /// `PlayObject.DisableSayMsg`。
+    pub disable_say_msg: bool,
+    /// `PlayObject.DisableSayMsgTick`。
+    pub disable_say_msg_tick: i32,
+}
+
+impl SayFloodState {
+    /// ctor 值（`PlayObject.cs:927-929`）：两个 tick 都取**构造时刻**的
+    /// `HUtil32.GetTickCount()`，`DisableSayMsg = false`；`SayMsgCount` 是 `int` 自动属性 ⇒ 0。
+    ///
+    /// 本仓在**会话建立**（[`SessionGround`](crate::SessionGround) 构造，即登录/进图）时取这一刻，
+    /// 而 oracle 在 `PlayObject` ctor（进世界）——差异窗口内的首句可能少吃/多吃一次计数，
+    /// 登记在卡面「已知偏差」（ctor 时机）。
+    #[must_use]
+    pub fn new(now: i32) -> Self {
+        Self {
+            say_msg_count: 0,
+            say_msg_tick: now,
+            disable_say_msg: false,
+            disable_say_msg_tick: now,
+        }
+    }
+}
+
+impl Default for SayFloodState {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+/// 一次 `ProcessSayMsg` 过门的判定结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SayGateVerdict {
+    /// 本次刚触发禁言 ⇒ 先发 `DisableSayMsg` 红字（`PlayObject.Chat.cs:122-124`）。
+    pub ban_triggered: bool,
+    /// 本条消息被挡 ⇒ 发 `YouIsDisableSendMsg` 红字（`:220`）且**不投递**。
+    pub blocked: bool,
+}
+
+/// `ProcessSayMsg` 的频率门本体（`PlayObject.Chat.cs:117-141`），逐句照抄。
+///
+/// - 时钟 = `HUtil32.GetTickCount()` 的等价物：**i32**（`Environment.TickCount`）、减法按
+///   C# `unchecked` 回绕（`now.wrapping_sub`）；`:132` 的 `>=` 是有符号比较、不回绕。
+/// - `deny_listed` = `M2Share.DenySayMsgList.ContainsKey(ChrName)`（`:137-139`）：唯一写点
+///   `ShutupCommand` 整段被注释、启动建空表 ⇒ 生产恒 `false`（调用方传 `false`；登记在卡面）。
+/// - `nochat` = `Envir.Flag.boNOCHAT`（`:141`；**没有 AdminMode 豁免**——与其它 NOCHAT 判点不同）。
+///
+/// 注意 oracle 的行为（含「禁言期再刷 = 续期并重发提示」）：窗口内每条消息都走
+/// `SayMsgCount++` 支，`SayMsgTick` 只在窗口外重置；因此禁言期内继续发（仍处原窗口）会
+/// **再次** `DisableSayMsgTick = now + 60s` 并再发一条 `DisableSayMsg` 提示。照搬。
+#[must_use]
+pub fn say_flood_step(
+    now: i32,
+    st: &mut SayFloodState,
+    limits: SayLimits,
+    deny_listed: bool,
+    nochat: bool,
+) -> SayGateVerdict {
+    let mut ban_triggered = false;
+    if now.wrapping_sub(st.say_msg_tick) < limits.time_ms {
+        st.say_msg_count = st.say_msg_count.wrapping_add(1);
+        if st.say_msg_count >= i32::from(limits.count) {
+            st.disable_say_msg = true;
+            st.disable_say_msg_tick = now.wrapping_add(limits.disable_time_ms);
+            ban_triggered = true;
+        }
+    } else {
+        st.say_msg_tick = now;
+        st.say_msg_count = 0;
+    }
+    if now >= st.disable_say_msg_tick {
+        st.disable_say_msg = false;
+    }
+    SayGateVerdict {
+        ban_triggered,
+        blocked: st.disable_say_msg || deny_listed || nochat,
+    }
+}
 
 /// `ProcessSayMsg` 的 `switch (sData[0])` 的 `'!'` 支（`PlayObject.Chat.cs:163-208`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1235,6 +1377,153 @@ mod tests {
             send_ref_msg_range(),
             SEND_REF_MSG_RANGE,
             "本线程覆盖退出后回到缺省 12"
+        );
+    }
+
+    // ==================== chat-parity（S1 #4/#6）· 截断与刷屏门 ====================
+
+    /// **S1 #6**：`SayMsgMaxLen` 截断按**字符**切（GBK 解码只出 BMP ⇒ 字符数 == UTF-16 码元数）；
+    /// 未超长时零拷贝（`Cow::Borrowed`）。
+    ///
+    /// 牙：把 `>` 改成 `>=` ⇒ 恰 80 字返回 `Owned`/空串断言红；按字节切 ⇒ 汉字数断言红。
+    #[test]
+    fn truncate_say_matches_oracle_utf16_length() {
+        let at = "啊".repeat(80);
+        assert!(
+            matches!(truncate_say(&at, 80), std::borrow::Cow::Borrowed(_)),
+            "恰好 80 字（`Length > MaxLen` 不成立）⇒ 原样借用"
+        );
+        let over = "啊".repeat(81);
+        let cut = truncate_say(&over, 80);
+        assert_eq!(cut.chars().count(), 80, "截到恰 80 个字符");
+        assert_eq!(cut.as_ref(), "啊".repeat(80).as_str());
+        assert_ne!(cut.len(), 80, "不是字节口径（80 字节切不到字边界）");
+    }
+
+    /// `max_len == 0` ⇒ 恒空串（oracle 截成空串后 `sData[0]` 越界被 catch ⇒ 零帧）。
+    #[test]
+    fn truncate_say_zero_max_is_empty() {
+        assert!(truncate_say("abc", 0).is_empty());
+        assert!(truncate_say("", 0).is_empty());
+    }
+
+    /// **S1 #4**：3 秒窗口内的第 3 句触发禁言（`PlayObject.Chat.cs:117-124`，部署
+    /// `SayMsgTime=3000` / `SayMsgCount=2` / `DisableSayMsgTime=60000`）；触发禁言的**那一句本身**
+    /// 也被挡（`:136-141` 随后判 `boDisableSayMsg`）。禁言期内继续发（仍处原窗口）⇒ 计数继续 +1、
+    /// **再次**续期 60s 并重发提示（oracle 原样，`:117-124`）。
+    ///
+    /// 牙：阈值 `>=` 改 `>` ⇒ 第 3 句不再禁言；`time_ms` 方向反 ⇒ 第 2 句断言红。
+    #[test]
+    fn flood_third_message_in_window_bans_for_sixty_seconds() {
+        let mut st = SayFloodState::new(0);
+        let l = SayLimits::default();
+        let v1 = say_flood_step(10_000, &mut st, l, false, false);
+        assert_eq!(
+            v1,
+            SayGateVerdict {
+                ban_triggered: false,
+                blocked: false
+            }
+        );
+        assert_eq!(
+            (st.say_msg_tick, st.say_msg_count),
+            (10_000, 0),
+            "窗口外 ⇒ 重置 tick、计数清零（:127-130）"
+        );
+        let v2 = say_flood_step(10_800, &mut st, l, false, false);
+        assert_eq!(
+            v2,
+            SayGateVerdict {
+                ban_triggered: false,
+                blocked: false
+            },
+            "第 2 句：计数 1 < 2 ⇒ 放行"
+        );
+        assert_eq!(st.say_msg_count, 1);
+        let v3 = say_flood_step(11_600, &mut st, l, false, false);
+        assert_eq!(
+            v3,
+            SayGateVerdict {
+                ban_triggered: true,
+                blocked: true
+            },
+            "第 3 句：计数 2 >= 2 ⇒ 禁言 + 本条被挡"
+        );
+        assert!(st.disable_say_msg);
+        assert_eq!(st.disable_say_msg_tick, 11_600 + 60_000);
+        let v4 = say_flood_step(12_000, &mut st, l, false, false);
+        assert_eq!(
+            v4,
+            SayGateVerdict {
+                ban_triggered: true,
+                blocked: true
+            },
+            "禁言期内仍处原窗口 ⇒ 再次触发（续期 + 重发提示）"
+        );
+        assert_eq!(st.disable_say_msg_tick, 12_000 + 60_000, "续期 = now + 60s");
+    }
+
+    /// `:132` 的 `GetTickCount() >= DisableSayMsgTick` ⇒ 解除（**恰好到点**即解除，`>=`；
+    /// 有符号比较、不回绕）。
+    ///
+    /// 牙：`>=` 改 `>` ⇒ 恰好到点那条断言红。
+    #[test]
+    fn flood_unbans_at_disable_tick() {
+        let mut st = SayFloodState {
+            say_msg_count: 0,
+            say_msg_tick: 0,
+            disable_say_msg: true,
+            disable_say_msg_tick: 60_000,
+        };
+        let v = say_flood_step(60_000, &mut st, SayLimits::default(), false, false);
+        assert!(!v.blocked);
+        assert!(!v.ban_triggered);
+        assert!(!st.disable_say_msg);
+        assert_eq!(
+            (st.say_msg_tick, st.say_msg_count),
+            (60_000, 0),
+            "同一次判定里窗口也是新的"
+        );
+    }
+
+    /// `boNOCHAT` 与 `DenySayMsgList` 只挡投递：计数逻辑**无条件**先跑（`:117-141` 的顺序 ⇒
+    /// 在禁言地图说话也算进窗口）。
+    #[test]
+    fn flood_nochat_and_deny_list_block_after_counting() {
+        let mut st = SayFloodState::new(0);
+        let v = say_flood_step(5_000, &mut st, SayLimits::default(), false, true);
+        assert!(v.blocked, "`boNOCHAT` ⇒ 挡（提示 YouIsDisableSendMsg）");
+        assert!(!v.ban_triggered, "本次不触发禁言（计数 1 < 2）");
+        assert_eq!(st.say_msg_count, 0, "窗口外重置在计数之前");
+        let v2 = say_flood_step(5_500, &mut st, SayLimits::default(), false, true);
+        assert_eq!(st.say_msg_count, 1, "NOCHAT 不短路计数");
+        assert!(v2.blocked && !v2.ban_triggered);
+
+        let mut st2 = SayFloodState::new(0);
+        let v3 = say_flood_step(5_000, &mut st2, SayLimits::default(), true, false);
+        assert!(
+            v3.blocked,
+            "`DenySayMsgList` 命中 ⇒ 挡（生产恒空，见卡面登记）"
+        );
+        assert!(!v3.ban_triggered);
+        assert!(!st2.disable_say_msg);
+    }
+
+    /// `HUtil32.GetTickCount()` 是 `Environment.TickCount`（i32，约 24.8 天回绕）；`:117` 的减法
+    /// 在 C# `unchecked` 下**回绕**。跨回绕的 1000ms 间隔必须仍判「窗口内」。
+    ///
+    /// 牙：`wrapping_sub` 改成裸 `-`（debug 溢出 panic）或 saturating ⇒ 计数断言红。
+    #[test]
+    fn flood_window_subtraction_wraps_like_csharp() {
+        let tick = i32::MAX - 500;
+        let mut st = SayFloodState::new(tick);
+        let now = tick.wrapping_add(1_000);
+        assert!(now < 0, "构造到回绕后的负毫秒");
+        let v = say_flood_step(now, &mut st, SayLimits::default(), false, false);
+        assert!(!v.blocked);
+        assert_eq!(
+            st.say_msg_count, 1,
+            "回绕后仍距上一句 1000ms < 3000 ⇒ 窗口内"
         );
     }
 }

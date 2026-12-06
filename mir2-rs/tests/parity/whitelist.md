@@ -1170,3 +1170,12 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | T-313 | 第 128 行 `MarryWoManCancelMsg=[%n]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!` | 「[<NPC>]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!」（`action_of_marry`，2347–2351 行） | 字面「[%n]: 真是可惜，…」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3326`（`MarryWoManCancelMsg`） | `EM2Engine/ObjNpc.pas` 第 3549 行 `AnsiReplaceText(g_sMarryWoManCancelMsg, '%n', …)` 链 | 同 T-306 | 同 T-306 |
 | T-314 | 第 239 行 `ScriptChangeHumanHPMsg=当前HP值为:%d` | 「当前HP值为:<HP 上限>」——`mir2-rs/crates/script/src/engine/actions.rs` 的脚本动作分派（`CHANGEHUMANHP` 臂，511 行）：写死并代入真值，受 `config_show_script_action_msg()` 门控 | 字面「当前HP值为:%d」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:5221`（`ScriptChangeHumanHPMsg`）`SysMsg(string.Format(模板, MaxHP), Green, Hint)` | `EM2Engine/ObjNpc.pas` 第 10592 行 `SysMsg(format(g_sScriptChangeHumanHPMsg, [MaxHP]), …)` | 生产不可达：`NpcPlayer` 未覆写 `config_show_script_action_msg()`（trait 缺省 false）⇒ 提示不发 | 保持；接该配置键时按真值口径复核 |
 | T-315 | 第 240 行 `ScriptChangeHumanMPMsg=当前MP值为:%d` | 「当前MP值为:<MP 上限>」——同上函数的 `CHANGEHUMANMP` 臂（513 行） | 字面「当前MP值为:%d」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:5261`（`ScriptChangeHumanMPMsg`） | `EM2Engine/ObjNpc.pas` 第 10627 行 `SysMsg(format(g_sScriptChangeHumanMPMsg, [MaxMP]), …)` | 同 T-314 | 同 T-314 |
+
+## chat-parity 登记（2026-12-05；卡 `openmir2-chat-parity`，tier=L）
+
+> 背景：本卡照 oracle 接通私聊拒收/失败提示（`PlayObject.Chat.cs` 的 `Whisper`）、刷屏禁言与超长截断（`ProcessSayMsg`，`:106-226`）。下表登记唯一的实现级差异。
+> `tier=L`；`tier_why`：纯逻辑分支与配置项，无 RNG / 时序 / 落库面；真机抽样冒烟由总监的窗口批次覆盖。
+
+| 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
+| --- | --- | --- | --- |
+| T-322 | **刷屏门四字段（`SayMsgCount`/`SayMsgTick`/`DisableSayMsg`/`DisableSayMsgTick`）的初始化时机 = 会话建立（登录/进图，`session_ground_from_login`），oracle 是 `PlayObject` ctor（`PlayObject.cs:927-929`，进世界时）**。两侧都取构造成刻（`i.now` ↔ `HUtil32.GetTickCount()`；时钟域同为 i32 毫秒、减法按 C# unchecked 回绕）。 | 生产里两事件同拍（同一次登录事件内完成）⇒ 差异只可能落在「初始化后 3s 内的首句」的计数起点上差 1（最多让首条喷子提前/推迟 1 句触发禁言），不改变禁言时长、提示文本与投递判定序列；`DisableSayMsgTick` 同取初始化刻 ⇒ 首条判定走 `:132` 的解除支。验收面：`chat::tests::flood_*`（纯函数逐支）+ `say_third_message_in_window_gets_ban_hint_and_block`（生产入口）。 | 作者登记（`openmir2-f2`，S1 chat-parity 阶段 0 报总监 `opc-fb`） |
