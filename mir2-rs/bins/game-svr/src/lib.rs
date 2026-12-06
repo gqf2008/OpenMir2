@@ -123730,6 +123730,9 @@ GAMEGOLD + 5
             2,
         );
         rig.direct_goto("@main");
+        // 夹具 `new_with_king_type` 给 hero 的初始金币是 10（买/卖/元宝用例的口径）
+        // ⇒ 本用例一律按**增量**断言，不假设 0。
+        let gold0 = rig.game_gold();
         {
             let st = &rig.sessions["hero"].delay;
             assert!(
@@ -123742,7 +123745,7 @@ GAMEGOLD + 5
         }
         // 未到点：零执行、状态原样（strict `>`）。
         rig.drain_delay();
-        assert_eq!(rig.game_gold(), 0);
+        assert_eq!(rig.game_gold(), gold0);
         assert!(rig.sessions["hero"].delay.is_delay_call);
         // 强制到点（两半都拨回 10s）。
         {
@@ -123751,7 +123754,7 @@ GAMEGOLD + 5
             st.time_goto_tick = st.time_goto_tick.wrapping_sub(10_000);
         }
         rig.drain_delay();
-        assert_eq!(rig.game_gold(), 5, "@later 执行一次（GAMEGOLD +5）");
+        assert_eq!(rig.game_gold(), gold0 + 5, "@later 执行一次（GAMEGOLD +5）");
         assert_eq!(
             rig.sessions["hero"].delay,
             game_svr::delaycall::DelayState::default(),
@@ -123759,7 +123762,7 @@ GAMEGOLD + 5
         );
         // 再轮询一次不重复触发（双触发已被消灭）。
         rig.drain_delay();
-        assert_eq!(rig.game_gold(), 5);
+        assert_eq!(rig.game_gold(), gold0 + 5);
     }
 
     /// **卡 `openmir2-delaycall-followup`（宿主级，修复臂）**：`ClearDelayGoto` 取消在飞回调
@@ -123801,6 +123804,8 @@ break
         );
         rig.direct_goto("@main");
         assert!(rig.sessions["hero"].delay.is_delay_call);
+        // 同 `delaycall_host_round_trip_single_fire`：夹具初始金币 10，按增量断言。
+        let gold0 = rig.game_gold();
         rig.direct_goto("@cancel");
         assert_eq!(
             rig.sessions["hero"].delay,
@@ -123808,7 +123813,7 @@ break
             "修复臂：ClearDelayGoto 同时清掉 DelayCall 半边（取消生效）"
         );
         rig.drain_delay();
-        assert_eq!(rig.game_gold(), 0);
+        assert_eq!(rig.game_gold(), gold0, "取消后轮询零执行");
     }
 
     /// **判据 (a)**：点击固定 NPC（`Npcs.txt` 的 `老人`，**type=0 ⇒ `Merchant`**）⇒ `@main` 说词经

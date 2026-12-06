@@ -306,6 +306,15 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
 | 4 开关与字面臂 ✅代码 | 与 A20 共用 `MIR2_ORACLE_DEFECTS`（注册与回调语义同臂）+ 白名单 **T-326** | 代码 + 登记行 | 五门待窗口 |
 | 5 对拍 | 四链夹具 + R 窗口 | 窗口证据 + 卡面回填 | 真机 |
 
+**总监门 #1（2026-12-06，head `1e14d1147`）红→绿留痕**：七门绿；`cargo test --workspace` rc=101，
+game-svr lib 2731 passed / 2 failed —— 恰是 §6 的两条宿主级用例
+`delaycall_host_round_trip_single_fire`、`cleardelaygoto_cancels_pending_callback_in_fixed_arm`，
+且都停在**各自第一条金币断言**（`left: 10  right: 0`）。根因不是延时语义：夹具
+`new_with_king_type` 历来给 hero 初始金币 **10**（买/卖/元宝用例共用该口径），两条新用例误按 0 断言；
+`left: 10` 即初始值，并非「`GAMEGOLD +5` 跑两次」。处置：**不动夹具**，两条用例一律改为按
+`gold0 = rig.game_gold()` 的**增量**断言（首次 drain 不变、到点 +5、再轮询仍 +5 / 取消后不变），
+语义与判据未放宽。待窗口在私有 target 上复跑这两条 + `delaycall.rs` 单元用例。
+
 ## 8. 偏差与开关
 
 - **已实测双触发（§1.5b）**，按总监 2026-12-06 裁定落地：**默认 Fixed 臂 = 一次调用只触发一次**
