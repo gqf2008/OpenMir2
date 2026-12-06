@@ -347,8 +347,10 @@
 | T-313 | openmir2-string-template-delphi-followups#L128 | 2026-12-05T00:26:03Z | 在用 |
 | T-314 | openmir2-string-template-delphi-followups#L239 | 2026-12-05T00:26:04Z | 在用 |
 | T-315 | openmir2-string-template-delphi-followups#L240 | 2026-12-05T00:26:05Z | 在用 |
+| T-316 | openmir2-attack-expiry-frame-order | 2026-12-05T15:13:59Z | 在用 |
 | T-317 | openmir2-oracle-defect-gm-script#A12 | 2026-12-05T15:16:35Z | 在用 |
 | T-318 | openmir2-oracle-defect-gm-script#A20 | 2026-12-05T15:16:36Z | 在用 |
+| T-320 | oracle-defect-chat-abil | 2026-12-05T15:35:56Z | 在用 |
 | T-321 | openmir2-oracle-defect-drop | 2026-12-05T15:47:52Z | 在用 |
 | T-324 | openmir2-pvp-struck-hitter | 2026-12-06T01:15:23Z | 在用 |
 | T-327 | openmir2-pk-settlement | 2026-12-06T02:03:46Z | 在用 |
