@@ -24,7 +24,7 @@ null**（白名单 T-131 登记的相位事实）。本卡按 D2-B 反向：本�
 - ⇒ 两个后果：①`OwnGuild` 为空（部署 `Castle/Castle/SabukW.txt:3` `OwnGuild=`）时 `FindGuild("")`
   为 null；②即使非空，装载期行会表也为空 ⇒ 仍 null。oracle 运行期唯一非 null 路径是
   `GetCastle(GuildInfo)`，而它经接口桩不可达（设计件 §1.2）。
-- `FindGuild` 是**精确名字比较**（`GuildManager.cs:66-76`）⇒ 行会不存在时返 null，不给幽灵城主。
+- `FindGuild` 是**精确名字比较**（`src/M2Server/Guild/GuildManager.cs:66-76`）⇒ 行会不存在时返 null，不给幽灵城主。
 
 ## 2. 实现（写集：2 个源文件 + 白名单 + 本卡）
 
