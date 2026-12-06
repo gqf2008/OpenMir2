@@ -2239,14 +2239,35 @@ fn handle_zone_command_on(
                 perf_counters::note_zone_cmd_unsupported(cmd.ident);
                 return ZoneCmdOutcome::Unsupported;
             }
+            // **chat-parity（S1 #4/#6）**：截断 + 刷屏门（oracle `PlayObject.Chat.cs:113-141`，
+            // 在 `switch (sData[0])` **之前** ⇒ `!`/`!~`/`/`/空白行全过）。分类为 `Channel` 的
+            // `!!`/`!~` 由 `a6_dispatch_local` 在入队前过同一道门；本臂只收 `Local` 与回落形态
+            // ⇒ 每条消息**恰过一次门、一次截断**。
+            let line = chat::truncate_say(line, env.enter_cfg.say_limits.max_len);
+            if let Some(speaker) = online.find_by_chr(chr_name) {
+                let say_ctx = SayGateCtx {
+                    gates,
+                    colors: env.colors,
+                    strings: &env.enter_cfg.string_conf,
+                    limits: env.enter_cfg.say_limits,
+                };
+                if say_gate(
+                    &say_ctx,
+                    ground_sessions,
+                    speaker,
+                    speaker_nochat(&*world, env.registry, speaker),
+                ) {
+                    return ZoneCmdOutcome::Dispatched;
+                }
+            }
             // **A20 片 2**：`!~` **无行会** ⇒ oracle `parse_channel(has_guild=false)` 落**喊话**
             // （与 `!` 同一执行体）。有行会的 `!~` 与 `!!` 由分类器归 `Channel`，正常不会到
             // 本地；若到达按未接线处置（计数 + 丢弃，防御路径）。
-            if say_payload_is_channel_command(line) && !say_payload_is_shout(line) {
+            if say_payload_is_channel_command(&line) && !say_payload_is_shout(&line) {
                 let has_guild = ground_sessions
                     .get(chr_name)
                     .is_some_and(|sg| sg.guild.guild_name.is_some());
-                if say_payload_is_guild_channel(line) && !has_guild {
+                if say_payload_is_guild_channel(&line) && !has_guild {
                     if let Some(speaker) = online.find_by_chr(chr_name) {
                         handle_local_shout(
                             &*world,
@@ -2261,7 +2282,7 @@ fn handle_zone_command_on(
                             env.enter_cfg.can_shout_msg_level,
                             env.registry,
                             speaker,
-                            line,
+                            &line,
                         );
                     }
                     return ZoneCmdOutcome::Dispatched;
@@ -2271,7 +2292,7 @@ fn handle_zone_command_on(
             }
             // **A20 片 1**：`!` 喊话——区 k 本地执行（与区 0 同一份 `handle_local_shout`；
             // 成功支按 A03 修复投递 SM_HEAR（`literal` 模式零帧）；单 `!` 只打诊断日志、零帧零状态变更）。
-            if say_payload_is_shout(line) {
+            if say_payload_is_shout(&line) {
                 if let Some(speaker) = online.find_by_chr(chr_name) {
                     handle_local_shout(
                         &*world,
@@ -2286,13 +2307,22 @@ fn handle_zone_command_on(
                         env.enter_cfg.can_shout_msg_level,
                         env.registry,
                         speaker,
-                        line,
+                        &line,
                     );
                 }
                 return ZoneCmdOutcome::Dispatched;
             }
             if let Some(speaker) = online.find_by_chr(chr_name) {
-                handle_plain_or_whisper(&*online, &*world, gates, env.colors, speaker, line);
+                handle_plain_or_whisper(
+                    &*online,
+                    &*world,
+                    gates,
+                    &*ground_sessions,
+                    &env.enter_cfg.string_conf,
+                    env.colors,
+                    speaker,
+                    &line,
+                );
             }
         }
         return ZoneCmdOutcome::Dispatched;
@@ -4576,6 +4606,12 @@ async fn run_inner(args: &[String]) -> Result<()> {
         cry_msg_f_color: cfg.cry_msg_f_color,
         cry_msg_b_color: cfg.cry_msg_b_color,
         can_shout_msg_level: cfg.can_shout_msg_level,
+        say_limits: chat::SayLimits {
+            max_len: cfg.say_msg_max_len,
+            time_ms: cfg.say_msg_time,
+            count: cfg.say_msg_count,
+            disable_time_ms: cfg.disable_say_msg_time,
+        },
         b4: mir2_world_bevy::magic_effect::MabMabeConfig {
             hit_rand_rate: cfg.mab_mabe_hit_rand_rate,
             hit_min_lv_limit: cfg.mab_mabe_hit_min_lv_limit,
@@ -5608,6 +5644,9 @@ struct ChatHost<'a> {
     cry_msg_b_color: u8,
     /// 原版缺陷复刻模式（`MIR2_ORACLE_DEFECTS`；A03 字面臂 = 成功喊话零帧）。
     defects: oracle_defects::OracleDefects,
+    /// `[Setup]` 的刷屏/截断四键（`SayMsgMaxLen`/`SayMsgTime`/`SayMsgCount`/`DisableSayMsgTime`；
+    /// `GameSvrConf.cs:370-373`）。`ProcessSayMsg` 的门与截断读这里（`PlayObject.Chat.cs:113-141`）。
+    say_limits: crate::chat::SayLimits,
     /// `Envir.Flag` 来源；`None`（S1 占位世界）⇒ `boQUIZ=false`（登记）。
     registry: Option<&'a mir2_envir::MapRegistry>,
     /// **T-277**：物品目录（`stditems`）——`@OnHorse` 要用它把背包里的马牌 `StdIndex`
@@ -5657,10 +5696,14 @@ fn handle_say(
 /// 行为与抽取前逐字相同：首字符 `/` ⇒ [`handle_whisper`]（`SM_WHISPER(103)`）；非普通说话
 /// （空白/异常行）⇒ DBG 丢弃；否则 `GBK(ChrName:Msg)` ⇒ `SM_HEAR(40)` 发给
 /// `ref_msg_cache::targets`（500ms 缓存口径不变）。
+#[allow(clippy::too_many_arguments)] // 8 参：在线表/世界/网关/会话/文案/颜色/说话者/正文——区 0 与区 k 共用同一份实现
 fn handle_plain_or_whisper(
     online: &OnlineRegistry,
     world: &mir2_world_bevy::World,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    // **chat-parity（S1 #2/#3）**：私聊拒收名单与失败提示的读源（区 0 = 本区会话；区 k = 本区）。
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    strings: &strings::StringConf,
     colors: &MsgColors,
     speaker: &OnlineEntry,
     line: &str,
@@ -5668,7 +5711,9 @@ fn handle_plain_or_whisper(
     // **orphan 编码器接线首批**：`/` 私聊（oracle `PlayObject.Chat.cs:157-166` 的 `case '/'`）
     // ⇒ `SM_WHISPER(103)`（见 [`handle_whisper`]）。首字符 `/` 时 `is_plain_say` 亦为 false。
     if let Some((who, text)) = chat::parse_whisper(line) {
-        handle_whisper(online, world, gates, speaker, *colors, &who, &text);
+        handle_whisper(
+            online, world, gates, sessions, strings, speaker, *colors, &who, &text,
+        );
         return;
     }
     if !chat::is_plain_say(line) {
@@ -5712,6 +5757,141 @@ fn handle_plain_or_whisper(
     );
 }
 
+/// **chat-parity（S1 #4）**：`ProcessSayMsg` 的刷屏门上下文（区 0 / 区 k 共用）。
+///
+/// 只收「发提示」所需的四样；判定本体是纯函数 [`chat::say_flood_step`]，状态存会话
+/// （`SessionGround::say_flood`）。
+struct SayGateCtx<'a> {
+    gates: &'a std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    colors: &'a MsgColors,
+    strings: &'a strings::StringConf,
+    limits: chat::SayLimits,
+}
+
+/// 区 k `Channel` 类消息（`!!`/`!~`）的门输入（入队前判一次）。
+///
+/// 说话者是**快照**（`OnlineEntry: Clone`）：`a6_dispatch_local` 的 `exec` 对
+/// `online`/`world` 持有 `&mut` 借用，门所需的只读取值必须在 `exec` 创建**之前**完成。
+/// `gates`/`colors`/`strings` 是共享借用，可与 `exec` 共存。
+struct ChannelSayGate<'a> {
+    speaker: OnlineEntry,
+    nochat: bool,
+    gates: &'a std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    colors: &'a MsgColors,
+    strings: &'a strings::StringConf,
+    limits: chat::SayLimits,
+}
+
+/// `Envir.Flag.boNOCHAT` 的等价物：说话者所在图 Flag 的 `NOCHAT` 位
+/// （`PlayObject.Chat.cs:141`；**无 AdminMode 豁免**——与其它 NOCHAT 判点不同）。
+///
+/// 与 [`handle_local_shout`] 的 `boQUIZ` 取法同源（实体 `map_id` → `registry.flag_of`）。
+fn speaker_nochat(
+    world: &mir2_world_bevy::World,
+    registry: Option<&mir2_envir::MapRegistry>,
+    speaker: &OnlineEntry,
+) -> bool {
+    registry
+        .and_then(|reg| {
+            world
+                .entities
+                .get(speaker.actor_id)
+                .and_then(|e| reg.flag_of(e.map_id))
+        })
+        .is_some_and(|flag| flag.bo_nochat)
+}
+
+/// **chat-parity（S1 #4）**：一次 `ProcessSayMsg` 过门（`PlayObject.Chat.cs:117-141`）。
+///
+/// 1. 取会话的 [`chat::SayFloodState`]（缺会话 ⇒ 以 ctor 缺省态就地判定、不落盘——登录态
+///    不变量外，生产不可达）；
+/// 2. [`chat::say_flood_step`] 跑 oracle 的判定序并写回；
+/// 3. 触发禁言 ⇒ 先发 `Format(DisableSayMsg, DisableSayMsgTime / 60000)` 红字（`:122-124`；
+///    模板占位符按 D-22 两臂，`delphi` 臂模板畸形 ⇒ 这条不发）；
+/// 4. `blocked` ⇒ 再发 `YouIsDisableSendMsg` 红字（`:220`）并返回 `true`
+///    （调用方**不得投递**）。
+///
+/// `DenySayMsgList`（`:137-139`）恒传 `false`：唯一写点 `ShutupCommand` 整段被注释、启动建
+/// 空表 ⇒ 生产恒空（卡面登记）。
+fn say_gate(
+    ctx: &SayGateCtx<'_>,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    speaker: &OnlineEntry,
+    nochat: bool,
+) -> bool {
+    let now = now_ms() as i32;
+    let mut local;
+    let st: &mut chat::SayFloodState = match sessions.get_mut(&speaker.chr_name) {
+        Some(sg) => &mut sg.say_flood,
+        None => {
+            local = chat::SayFloodState::new(now);
+            &mut local
+        }
+    };
+    let verdict = chat::say_flood_step(now, st, ctx.limits, false, nochat);
+    if verdict.ban_triggered {
+        // `:124`：`Format(MessageSettings.DisableSayMsg, DisableSayMsgTime / (60 * 1000))`。
+        // C# 的整数除法向零截断，与 Rust `/` 一致。
+        let minutes = ctx.limits.disable_time_ms / (60 * 1000);
+        if let Some(msg) = chat::format_int_with(
+            ctx.strings.you_canot_disable_say_msg(),
+            minutes,
+            ctx.strings.name_template_format(),
+        ) {
+            send_self_sysmsg(ctx.gates, ctx.colors, speaker, &msg);
+        }
+    }
+    if verdict.blocked {
+        send_self_sysmsg(
+            ctx.gates,
+            ctx.colors,
+            speaker,
+            ctx.strings.you_is_disable_send_msg(),
+        );
+        return true;
+    }
+    false
+}
+
+/// [`ChannelSayGate`] 的采集：非 `Channel` 类（或非 `CM_SAY` 正文）⇒ `None`。
+///
+/// 分类器已把 `@` 归 `Process`；这里对 `@` 再兜一层（`None` ⇒ 执行体按未接线处置），保证
+/// 「`@` 永不过刷屏门」与 oracle `ProcessUserLineMsg:363-367` 一致。
+fn channel_say_gate<'e>(
+    item: &SeqEvent,
+    class: ZoneCmdClass,
+    online: &OnlineRegistry,
+    world: &mir2_world_bevy::World,
+    env: &'e ZoneCmdEnv<'_>,
+    gates: &'e std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    colors: &'e MsgColors,
+) -> Option<ChannelSayGate<'e>> {
+    if class != ZoneCmdClass::Channel {
+        return None;
+    }
+    let GateEvent::Command {
+        chr_name,
+        tail: Some(line),
+        ..
+    } = &item.ev
+    else {
+        return None;
+    };
+    if line.starts_with('@') {
+        return None;
+    }
+    let speaker = online.find_by_chr(chr_name)?.clone();
+    let nochat = speaker_nochat(world, env.registry, &speaker);
+    Some(ChannelSayGate {
+        speaker,
+        nochat,
+        gates,
+        colors,
+        strings: &env.enter_cfg.string_conf,
+        limits: env.enter_cfg.say_limits,
+    })
+}
+
 /// `CM_SAY` 的生产入口（含会话任务态读源）。
 fn handle_say_with_saves(
     host: &ChatHost<'_>,
@@ -5735,27 +5915,48 @@ fn handle_say_with_saves(
     let Some(line) = tail else {
         return (Vec::new(), Vec::new());
     };
-    // **M1b 第 5b 步**：`!`/`@` 分支**留在本函数**（需要进程态：`guilds`/`party_cfg`/GM 全量）；
+    // **M1b 第 5b 步**：`@`/`!` 分支**留在本函数**（需要进程态：`guilds`/`party_cfg`/GM 全量）；
     // 普通说话与 `/` 私聊抽到 [`handle_plain_or_whisper`]，**区 k 共用同一份**。
-    // 顺序说明：`parse_whisper` 只认首字符 `/`，与 `!`/`@` 互斥 ⇒ 把 whisper 移到这两个分支之后
-    // 行为等价（`handle_plain_or_whisper` 内部仍是"whisper 优先于 plain"的原序）。
-    // **openmir2-channel-chat**：`!` 支（`!!` 组队 / `!~` 行会 / `!` 喊话）。
-    if line.starts_with('!') {
-        handle_channel_say(host, sessions, speaker, line);
-        return (Vec::new(), Vec::new());
-    }
     // `@` 命令（oracle `PlayObject.Chat.cs:363-400`）：命中即整条 `CM_SAY` 结束，**不**回落喊话；
     // 未命中 ⇒ `CommandSystem.Execute` 先发一条 `未知命令: …`，回落再补一条（见 [`gmcmd`]）。
+    // **chat-parity（S1 #4/#6）**：`@` 在 `ProcessUserLineMsg` 里先于 `ProcessSayMsg` 分流
+    // （`PlayObject.Chat.cs:363-367`）⇒ **既不过刷屏门也不截断**；本分支必须排第一。
     if line.starts_with('@') {
         return handle_gm_command(host, sessions, saves, speaker, line);
+    }
+    // **chat-parity（S1 #6）**：超长截断（`PlayObject.Chat.cs:113-116`）。
+    let line = chat::truncate_say(line, host.say_limits.max_len);
+    // **chat-parity（S1 #4）**：刷屏门在 `switch (sData[0])` **之前**（`PlayObject.Chat.cs:117-141`）
+    // ⇒ 管 `/`、`!`、`!!`、`!~` 与普通行（空白/异常行也计数——`sData[0]` 的越界异常发生在门之后）。
+    // 区 0 全部 `CM_SAY` 都走本函数 ⇒ 每条消息在此**恰过一次门、一次截断**。
+    let say_ctx = SayGateCtx {
+        gates: host.gates,
+        colors: host.colors,
+        strings: host.strings,
+        limits: host.say_limits,
+    };
+    if say_gate(
+        &say_ctx,
+        sessions,
+        speaker,
+        speaker_nochat(host.world, host.registry, speaker),
+    ) {
+        return (Vec::new(), Vec::new());
+    }
+    // **openmir2-channel-chat**：`!` 支（`!!` 组队 / `!~` 行会 / `!` 喊话）。
+    if line.starts_with('!') {
+        handle_channel_say(host, sessions, speaker, &line);
+        return (Vec::new(), Vec::new());
     }
     handle_plain_or_whisper(
         host.online,
         host.world,
         host.gates,
+        &*sessions,
+        host.strings,
         host.colors,
         speaker,
-        line,
+        &line,
     );
     (Vec::new(), Vec::new())
 }
@@ -5817,6 +6018,7 @@ fn handle_say_event(env: SayEnv<'_>, chr_name: &str, socket: i32, tail: Option<&
         cry_msg_f_color: env.enter_cfg.cry_msg_f_color,
         cry_msg_b_color: env.enter_cfg.cry_msg_b_color,
         defects: env.enter_cfg.oracle_defects,
+        say_limits: env.enter_cfg.say_limits,
         registry: env.registry,
         filter_word: env.gm_filter_word,
         mission: env.gm_mission,
@@ -7088,47 +7290,99 @@ fn send_self_sysmsg_color(
     }
 }
 
-/// **orphan 编码器接线首批**：`/目标名 正文` 私聊 ⇒ `SM_WHISPER(103)`
+/// **orphan 编码器接线首批 + chat-parity（S1 #2/#3）**：`/目标名 正文` 私聊 ⇒ `SM_WHISPER(103)`
 /// （oracle `PlayObject.Whisper`，`src/M2Server/Player/PlayObject.Chat.cs:15-78`）。
 ///
-/// oracle 逐条（非 GM 支 `:57`，本宿主无 `Permission` ⇒ 恒走此支）：
-/// - 目标 = `WorldEngine.GetPlayObject(whostr)`（按 `ChrName`）；找不到 ⇒ `SysMsg(...UserNotOnLine)`
-///   （本宿主无跨服 MQTT，登记不猜）；
-/// - 目标 `!BoReadyRun` ⇒ `SysMsg(...CanotSendmsg)`；本宿主以「在线且已进世界」近似；
-/// - `HearWhisper`/`IsBlockWhisper`/`OffLineLeaveWord`/`WhisperHuman` 面未建模 ⇒ 登记（见模块头）；
+/// oracle 逐条（非 GM 支 `:55-66`；`Permission` 生产恒 0 ⇒ 恒走此支）：
+/// - 目标 = `WorldEngine.GetPlayObject(whostr)`（`WorldServer.cs:937-956`：**`OrdinalIgnoreCase`** +
+///   跳过 `Ghost`）⇒ 找不到（且非跨服：`FindOtherServerUser` 单服无对端）⇒
+///   `SysMsg(whostr + UserNotOnLine, Red, Hint)`（`:74-77`）；
+/// - 目标 `!BoReadyRun` ⇒ `SysMsg(whostr + CanotSendmsg, Red, Hint)`（`:21-25`）；本宿主以
+///   「在线且已进世界」为等价物（oracle 置真点 `WorldServer.cs:656-660`）；
+/// - `!PlayObject.HearWhisper || PlayObject.IsBlockWhisper(ChrName)` ⇒
+///   `SysMsg(whostr + UserDenyWhisperMsg, Red, Hint)`（`:26-30`；名单比较 `OrdinalIgnoreCase`）；
 /// - 发帧：`PlayObject.SendMsg(PlayObject, RM_WHISPER, 0, fcolor, bcolor, 0, ChrName + "=> " + saystr)`
 ///   ⇒ 6 参 `SendMsg(IActor baseObject=…, …)`（`BaseObject.Message.cs:98-158`）把 `ActorId` 置为
 ///   **收件人自己**的 `ActorId`；`PlayObject.Message.cs:1709` 转
 ///   `MakeMessage(SM_WHISPER, ActorId, MakeWord(fcolor,bcolor), 0, 1)` + 尾 `EncodeString(Msg)`
 ///   ⇒ **只发收件人**（`SelfOnly`），`Recog` = 收件人 ActorId、`Param` = 颜色词、`Series = 1`、尾 = GBK 文本。
 ///
-/// 红检：把 [`chat::parse_whisper`] 的名字/正文切反，或把收件人改成说话者（`Recog` 用 sender）
-/// ⇒ 进程级私聊判据必红。
+/// **登记（不建模）**：`OffLineFlag` 自动回复（`:31-42`；读侧按 T-100 未接线）、GM 权限支
+/// （`:43-54` 的 `btGMWhisperMsg*` 颜色 + 两路 `WhisperHuman` 帧；`Permission` 恒 0）、
+/// password-locked-admin 的 `GetPlayObject` 排除（`AdminMode` 恒 false）。
+///
+/// 红检：把 [`chat::parse_whisper`] 的名字/正文切反，或把收件人改成说话者（`Recog` 用 sender）；
+/// 把两处失败门的**顺序**对调（ready 门在 deny 门之后）⇒ `whisper_ready_gate_precedes_deny_gate` 红。
+#[allow(clippy::too_many_arguments)]
 fn handle_whisper(
     online: &OnlineRegistry,
     world: &mir2_world_bevy::World,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    // **chat-parity（S1 #2）**：目标会话的 `HearWhisper`/`LockWhisperList`（`GmSession`）读源。
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    // **chat-parity（S1 #3）**：三处失败提示的 `String.conf` 模板读源。
+    strings: &strings::StringConf,
     speaker: &OnlineEntry,
     colors: MsgColors,
     who: &str,
     text: &str,
 ) {
-    // `GetPlayObject(whostr)`：按 `ChrName` 找在线目标（同名唯一）。
-    let Some(target) = online.find_by_chr(who) else {
+    // `GetPlayObject(whostr)`（`WorldServer.cs:937-956`）：`OrdinalIgnoreCase` + 跳过 `Ghost`
+    // （oracle 对 password-locked && ObMode && AdminMode 的排除不建模：`AdminMode` 恒 false，登记）。
+    let Some(target) = guild_cmd::find_play_object(online, world, who) else {
+        // `:74-77`：GetPlayObject 为空且非跨服 ⇒ 红字 `whostr + UserNotOnLine`。
+        send_self_sysmsg(
+            gates,
+            &colors,
+            speaker,
+            &format!("{who}{}", strings.user_not_on_line()),
+        );
         glog!(
-            "DBG",
-            "私聊：目标 {who} 不在线 ⇒ 丢弃（oracle `SysMsg(...UserNotOnLine)` 未建模，登记）"
+            "INF",
+            "私聊：目标 {who} 不在线 ⇒ 红字提示 ChrName={}",
+            speaker.chr_name
         );
         return;
     };
-    // 近似 `BoReadyRun`：目标必须已在世界（`WorldStage::InWorld`）。
+    // `:21-25`：目标 `!BoReadyRun` ⇒ 红字 `whostr + CanotSendmsg`。本仓等价物 = 已进世界。
     let ready = world
         .session(&target.chr_name)
         .is_some_and(|s| s.stage == mir2_world_bevy::WorldStage::InWorld);
     if !ready {
+        send_self_sysmsg(
+            gates,
+            &colors,
+            speaker,
+            &format!("{who}{}", strings.canot_sendmsg()),
+        );
         glog!(
-            "DBG",
-            "私聊：目标 {who} 未进世界 ⇒ 丢弃（oracle `SysMsg(...CanotSendmsg)` 未建模，登记）"
+            "INF",
+            "私聊：目标 {} 未进世界 ⇒ 红字提示 ChrName={}",
+            target.chr_name,
+            speaker.chr_name
+        );
+        return;
+    }
+    // `:26-30`：`!HearWhisper || IsBlockWhisper(ChrName)` ⇒ 红字 `whostr + UserDenyWhisperMsg`。
+    // 会话缺（不变量外的退化）⇒ 取 `GmSession` 缺省（`hear=true`/空名单），与「字段恒存在」等价。
+    let (hear_whisper, blocked) = sessions.get(&target.chr_name).map_or((true, false), |sg| {
+        (
+            sg.gm.hear_whisper,
+            chat::is_block_whisper(&sg.gm.lock_whisper_list, &speaker.chr_name),
+        )
+    });
+    if !hear_whisper || blocked {
+        send_self_sysmsg(
+            gates,
+            &colors,
+            speaker,
+            &format!("{who}{}", strings.user_deny_whisper_msg()),
+        );
+        glog!(
+            "INF",
+            "私聊：目标 {} 拒收（hear={hear_whisper} blocked={blocked}）⇒ 红字提示 ChrName={}",
+            target.chr_name,
+            speaker.chr_name
         );
         return;
     }
@@ -32343,6 +32597,11 @@ struct SessionGround {
     /// `now - 0 > 10s` 在 uptime > 10s 时恒真；本仓 `world.clock_ms` 未注入时从 0 起，
     /// 故以 0 作哨兵直接放行（见 [`chat::shout_decision`]）。
     shout_msg_tick: i64,
+    /// **chat-parity（S1 #4）**：`PlayObject` 的刷屏门四字段（`PlayObject.cs:254-257`；ctor 值见
+    /// `:927-929`）。时钟域 = `now_ms() as i32`（`HUtil32.GetTickCount()` 的等价物——
+    /// `Environment.TickCount` 是 i32、减法按 C# unchecked 回绕；本仓取墙钟毫秒再截 i32，
+    /// 差分口径一致）。
+    say_flood: chat::SayFloodState,
     /// `PlayObject.BoReconnection`（`PlayObject.cs:376`）：`CM_SOFTCLOSE` 置真 ⇒ 小退后允许重连。
     bo_reconnection: bool,
     /// `PlayObject.BoSoftClose`（`PlayObject.cs:368`）：`CM_SOFTCLOSE` 置真 ⇒ `RunNotice` 的 `MakeGhost()`。
@@ -34992,6 +35251,8 @@ struct EnterConfig {
     cry_msg_b_color: u8,
     /// `[Setup] CanShoutMsgLevel`（`!` 喊话等级门；缺省 7，部署件 34）。
     can_shout_msg_level: i32,
+    /// `[Setup]` 的刷屏/截断四键（`GameSvrConf.cs:370-373`；部署 `Server.conf:362/575-577`）。
+    say_limits: crate::chat::SayLimits,
     /// **P3-B4**：`[Setup]` 的 `MabMabe*` / `AmyOunsulPoint`（缺省 = oracle 缺省）。
     b4: mir2_world_bevy::magic_effect::MabMabeConfig,
     /// `CM_PICKUP`/`CM_DROPITEM` 的 `[Setup]` 输入。
@@ -35163,6 +35424,8 @@ impl EnterConfig {
             // RedHome* 不在这里存 —— 唯一配置源是 `game_conf`（`None` ⇒ ctor 默认值）。
             home_start_points: Vec::new(),
             string_conf,
+            // chat-parity：刷屏/截断四键的 oracle 缺省（`GameSvrConf.cs:1458-1461`）。
+            say_limits: crate::chat::SayLimits::default(),
             show_rank_level_name: false,
             level_rank_on_login: false,
             server_index: 0,
@@ -37751,6 +38014,7 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
         query_bag_items_tick: None,
         bo_reconnection: false,
         shout_msg_tick: 0,
+        say_flood: chat::SayFloodState::new(i.now as i32),
         bo_soft_close: false,
         bo_emergency_close: false,
         is_can_deal: true,
@@ -42704,6 +42968,10 @@ impl HostLoop {
                     limits,
                     &classify,
                     |item, class, pending, batch_budget| {
+                        // **chat-parity（S1 #4/#6）**：`Channel` 消息的说话者快照与共享借用必须
+                        // 在 `exec` 创建**之前**取（`exec` 对 `online`/`world` 持 `&mut`）。
+                        let channel_say =
+                            channel_say_gate(&item, class, online, world, &env, gates, colors);
                         // 执行体 = **同一路径** `handle_zone_command_on`；A6 的分类/暂缓/溢出/邮箱
                         // 分派在 [`a6_dispatch_local`]（可单测）。
                         let mut exec = |ev: &GateEvent,
@@ -42751,6 +43019,7 @@ impl HostLoop {
                             zone,
                             a6_tick,
                             batch_budget,
+                            channel_say.as_ref(),
                             &mut exec,
                         )
                     },
@@ -46876,7 +47145,7 @@ fn a6_enqueue_control(
 /// - `Channel`（A20 片 2）⇒ 入**独立频道队列**（`channel_enqueue`）：**不**置 `control_pending`、
 ///   **不**碰 `deferred_local`；`!~` 无行会 ⇒ 交执行体（本地喊话，oracle 回落）；
 /// - `Unsupported` ⇒ 仍交执行体（与第 3 步一致）。
-#[allow(clippy::too_many_arguments)] // 10 参：命令/分类/邮箱/频道邮箱/会话/等待队列/区/tick/预算视图/执行体
+#[allow(clippy::too_many_arguments)] // 11 参：命令/分类/邮箱/频道邮箱/会话/等待队列/区/tick/预算视图/门/执行体
 fn a6_dispatch_local(
     item: SeqEvent,
     class: ZoneCmdClass,
@@ -46888,6 +47157,9 @@ fn a6_dispatch_local(
     zone: zone::ZoneId,
     tick: u64,
     budget: A6BatchBudget,
+    // **chat-parity（S1 #4/#6）**：`Channel` 消息入队前的截断/刷屏门输入
+    // （说话者快照 + 共享借用；`None` = 测试薄封装，不做截断/门）。
+    say: Option<&ChannelSayGate<'_>>,
     exec: &mut dyn FnMut(&GateEvent, &mut std::collections::HashMap<String, SessionGround>),
 ) -> LocalDisposition {
     match class {
@@ -46964,13 +47236,20 @@ fn a6_dispatch_local(
         }
         ZoneCmdClass::Channel => {
             // 正文与会话派生物先取（结束对 `item.ev` 的借用，`exec` 分支要整体移动它）。
-            let (chr_name, line) = match &item.ev {
+            let (chr_name, raw_line) = match &item.ev {
                 GateEvent::Command {
                     chr_name,
                     tail: Some(tail),
                     ..
                 } => (chr_name.clone(), tail.clone()),
                 _ => return LocalDisposition::Drained,
+            };
+            // **chat-parity（S1 #6）**：截断在**解析前**（oracle `PlayObject.Chat.cs:113-116` 在
+            // `switch (sData[0])` 之前）——`!!`/`!~` 的正文与整行长度都按截断后计。回落臂
+            // （喊话/单 `!`）进 `handle_zone_command_on` 会再截一次；截断幂等，无副作用。
+            let line = match say {
+                Some(g) => chat::truncate_say(&raw_line, g.limits.max_len).into_owned(),
+                None => raw_line,
             };
             let has_guild = sessions
                 .get(&chr_name)
@@ -47000,6 +47279,20 @@ fn a6_dispatch_local(
                     return LocalDisposition::Drained;
                 }
             };
+            // **chat-parity（S1 #4）**：组队/行会消息在**入队前**过刷屏门（oracle 的门在
+            // `switch (sData[0])` 之前、每条恰一次）。`Shout`/单 `!` 的回落臂由
+            // `handle_zone_command_on` 过门（见该臂注释）——此处**不得**重复。
+            if let Some(g) = say {
+                let ctx = SayGateCtx {
+                    gates: g.gates,
+                    colors: g.colors,
+                    strings: g.strings,
+                    limits: g.limits,
+                };
+                if say_gate(&ctx, sessions, &g.speaker, g.nochat) {
+                    return LocalDisposition::Drained;
+                }
+            }
             let Some(channel_inbox) = channel_inbox else {
                 // 区 0/N=1 不进 LOCAL 段 ⇒ 不可达；保守按已处置计（不静默）。
                 debug_assert!(false, "区 k LOCAL 段必须带频道邮箱");
@@ -47117,6 +47410,7 @@ fn a6_dispatch_local_test(
         zone,
         tick,
         budget,
+        None,
         exec,
     )
 }
@@ -58424,6 +58718,7 @@ mod tests {
             query_bag_items_tick: None,
             bo_reconnection: false,
             shout_msg_tick: 0,
+            say_flood: chat::SayFloodState::default(),
             bo_soft_close: false,
             bo_emergency_close: false,
             is_can_deal: true,
@@ -62638,6 +62933,7 @@ break
             query_bag_items_tick: None,
             bo_reconnection: false,
             shout_msg_tick: 0,
+            say_flood: chat::SayFloodState::default(),
             bo_soft_close: false,
             bo_emergency_close: false,
             is_can_deal: true,
@@ -67606,6 +67902,7 @@ break
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -67831,6 +68128,7 @@ break
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -68020,6 +68318,7 @@ break
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -68186,6 +68485,7 @@ break
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -68374,6 +68674,7 @@ break
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -69033,6 +69334,8 @@ break
         cry_msg_b_color: u8,
         /// 原版缺陷复刻模式（A03 字面臂 = 成功喊话零帧）。
         defects: oracle_defects::OracleDefects,
+        /// `[Setup]` 刷屏/截断四键（`GameSvrConf.cs:370-373` 缺省；用例可覆盖）。
+        say_limits: crate::chat::SayLimits,
         /// `SystemShare.FilterWord` 全局位（部署启动 true；`@DisableFilter` 翻转）。
         filter_word: std::cell::Cell<bool>,
         /// **族 X2**：全局任务目标四元与 `SpiritMutinyTick`（@Mission/@祈祷生效/@停止叛变）。
@@ -69062,6 +69365,7 @@ break
                 cry_msg_f_color: 0x00,
                 cry_msg_b_color: 0x97,
                 defects: oracle_defects::OracleDefects::Fixed,
+                say_limits: crate::chat::SayLimits::default(),
                 filter_word: std::cell::Cell::new(true),
                 mission: std::cell::RefCell::new(gmcmd::GmMissionState::default()),
                 spirit_mutiny_tick: std::cell::Cell::new(0),
@@ -69086,6 +69390,7 @@ break
                 guild_msg_cfg: &self.guild_msg_cfg,
                 party_cfg: &self.party_cfg,
                 strings: &self.strings,
+                say_limits: self.say_limits,
                 colors,
                 gm_cfg: gmcmd::GmConfig::default(),
                 can_shout_level: self.can_shout_level,
@@ -74648,6 +74953,586 @@ SendRefMsgRange=15
         }
     }
 
+    // ==================== chat-parity（S1 #2/#3）· 私聊拒收与失败提示 ====================
+
+    /// 部署形态的 `String.conf` 五键（值经 `ConfigFile.Load` Trim ⇒ **无前导空格**；
+    /// 与 `strings::tests::parses_whisper_and_antiflood_keys_with_oracle_defaults` 的缺键默认相对）。
+    fn deployed_chat_strings() -> crate::strings::StringConf {
+        let mut b = b"[String]".to_vec();
+        for (k, v) in [
+            ("CanotSendmsg", "无法发送信息."),
+            ("UserDenyWhisperMsg", "拒绝私聊!!!"),
+            ("UserNotOnLine", "没有在线!!!"),
+            (
+                "YouCanotDisableSayMsg",
+                "[由于你重复发相同的内容，%d分钟内你将被禁止发言...]",
+            ),
+            ("YouIsDisableSendMsg", "禁止聊天!!!"),
+        ] {
+            b.extend_from_slice(b"\n");
+            b.extend_from_slice(k.as_bytes());
+            b.push(b'=');
+            b.extend_from_slice(&crate::downlink::gbk(v));
+        }
+        b.push(b'\n');
+        crate::strings::parse(&b)
+    }
+
+    /// `SM_SYSMESSAGE(100)` 的 `(Recog, Param, 正文)`（GBK 解码；`Ident`/`Series` 一并断言）。
+    fn sysmsg_parts(body: &[u8]) -> (i32, u16, String) {
+        assert_eq!(
+            u16::from_le_bytes([body[4], body[5]]),
+            mir2_protocol::messages::SM_SYSMESSAGE,
+            "Ident = SM_SYSMESSAGE(100)"
+        );
+        assert_eq!(u16::from_le_bytes([body[10], body[11]]), 1, "Series=1");
+        let recog = i32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+        let param = u16::from_le_bytes([body[6], body[7]]);
+        let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+        (recog, param, text)
+    }
+
+    enum TargetSetup {
+        /// 目标已进世界（`WorldStage::InWorld` ⇒ `BoReadyRun` 等价物为真）。
+        Ready,
+        /// 目标已开会话但未进世界（≠ `InWorld`）。
+        Unready,
+        /// 目标根本不在线。
+        Absent,
+    }
+
+    /// chat-parity 私聊面夹具：说话者 `aaa`（gate 0/socket 901）+ 目标 `bbb`（gate 1/socket 902）。
+    /// `say` 走**生产入口** [`handle_say`]，返回（说话者收帧, 目标收帧）。
+    struct WhisperRig {
+        world: mir2_world_bevy::World,
+        online: OnlineRegistry,
+        sessions: std::collections::HashMap<String, SessionGround>,
+        gates: std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        rx0: mpsc::UnboundedReceiver<SimToGate>,
+        rx1: mpsc::UnboundedReceiver<SimToGate>,
+        strings: crate::strings::StringConf,
+        a: i32,
+        b: i32,
+    }
+
+    impl WhisperRig {
+        fn new(setup: TargetSetup) -> Self {
+            let (tx0, rx0) = mpsc::unbounded_channel::<SimToGate>();
+            let (tx1, rx1) = mpsc::unbounded_channel::<SimToGate>();
+            let mut gates = std::collections::HashMap::new();
+            gates.insert(0, tx0);
+            gates.insert(1, tx1);
+            let mut world = mir2_world_bevy::World::new(64, 64);
+            world.open_session("aaa");
+            let a = world
+                .enter_map(
+                    "aaa",
+                    mir2_world_bevy::EntitySpawn::new(0, "aaa".to_string(), 10, 10),
+                    0,
+                )
+                .expect("说话者进图");
+            let mut online: OnlineRegistry = OnlineRegistry::new();
+            online_set(&mut online, entry("a", "aaa", 1, 0, 901, a));
+            let mut sessions: std::collections::HashMap<String, SessionGround> =
+                std::collections::HashMap::new();
+            sessions.insert("aaa".to_string(), test_session_ground(a));
+            let b = match setup {
+                TargetSetup::Ready => {
+                    world.open_session("bbb");
+                    let b = world
+                        .enter_map(
+                            "bbb",
+                            mir2_world_bevy::EntitySpawn::new(0, "bbb".to_string(), 30, 30),
+                            0,
+                        )
+                        .expect("目标进图");
+                    online_set(&mut online, entry("b", "bbb", 2, 1, 902, b));
+                    sessions.insert("bbb".to_string(), test_session_ground(b));
+                    b
+                }
+                TargetSetup::Unready => {
+                    // 会话在、实体在（非 Ghost ⇒ `GetPlayObject` 找得到），但未进世界。
+                    world.open_session("bbb");
+                    let b = world.add_entity(mir2_world_bevy::EntitySpawn::new(
+                        0,
+                        "bbb".to_string(),
+                        30,
+                        30,
+                    ));
+                    online_set(&mut online, entry("b", "bbb", 2, 1, 902, b));
+                    sessions.insert("bbb".to_string(), test_session_ground(b));
+                    b
+                }
+                TargetSetup::Absent => -1,
+            };
+            Self {
+                world,
+                online,
+                sessions,
+                gates,
+                rx0,
+                rx1,
+                strings: deployed_chat_strings(),
+                a,
+                b,
+            }
+        }
+
+        /// 走生产入口 [`handle_say`]：`(说话者 socket 901 收帧, 目标 socket 902 收帧)`。
+        fn say(&mut self, line: &str) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+            let colors = w_colors();
+            let ctx = TestChatCtx {
+                strings: self.strings.clone(),
+                ..TestChatCtx::new()
+            };
+            let host = ctx.host(&self.online, &self.world, &self.gates, &colors);
+            handle_say(&host, &mut self.sessions, "aaa", 901, Some(line));
+            (w_collect(&mut self.rx0), w_collect(&mut self.rx1))
+        }
+    }
+
+    /// **S1 #2**：目标 `HearWhisper == false`（`@拒绝私聊` 翻过）⇒ 说话者收红字
+    /// `whostr + UserDenyWhisperMsg`，目标收不到 103（`PlayObject.Chat.cs:26-30`）。
+    ///
+    /// 牙：删掉 `!hear_whisper` 那一支 ⇒ 本用例红（103 会送达、红字消失）。
+    #[test]
+    fn whisper_denied_by_hear_whisper_gets_red_hint() {
+        let mut rig = WhisperRig::new(TargetSetup::Ready);
+        rig.sessions
+            .get_mut("bbb")
+            .expect("目标会话")
+            .gm
+            .hear_whisper = false;
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty(), "拒收支不得投递 SM_WHISPER");
+        assert_eq!(mine.len(), 1, "说话者恰收一条红字；实得 {}", mine.len());
+        let (recog, param, text) = sysmsg_parts(&mine[0]);
+        assert_eq!(recog, rig.a, "Recog = 说话者自己的 ActorId");
+        assert_eq!(
+            param, 0x38FF,
+            "Red = MakeWord(255,56)（部署 [Setup] RedMsgFColor/BColor）"
+        );
+        assert_eq!(
+            text, "bbb拒绝私聊!!!",
+            "`:28` whostr + UserDenyWhisperMsg（部署值经 Trim，无前导空格）"
+        );
+    }
+
+    /// **S1 #2**：拒绝名单命中 ⇒ 同样红字；比较 `OrdinalIgnoreCase`
+    /// （`PlayObject.Base.cs:230-242`；`@拒绝 AAA` 挡 `aaa` 发来的私聊）。
+    ///
+    /// 牙：把 [`chat::is_block_whisper`] 改成大小写敏感 ⇒ 本用例红。
+    #[test]
+    fn whisper_denied_by_block_list_is_case_insensitive() {
+        let mut rig = WhisperRig::new(TargetSetup::Ready);
+        rig.sessions
+            .get_mut("bbb")
+            .expect("目标会话")
+            .gm
+            .lock_whisper_list = vec!["AAA".to_string()];
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty(), "名单命中不投递");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb拒绝私聊!!!");
+    }
+
+    /// **S1 #3**：目标在线但未进世界（`!BoReadyRun`）⇒ 红字 `whostr + CanotSendmsg`
+    /// （`PlayObject.Chat.cs:21-25`）。
+    ///
+    /// 牙：删掉 `!ready` 那一支 ⇒ 本用例红。
+    #[test]
+    fn whisper_unready_target_gets_cannot_send_hint() {
+        let mut rig = WhisperRig::new(TargetSetup::Unready);
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty(), "未就绪不得投递");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb无法发送信息.");
+    }
+
+    /// **S1 #3**：目标不在线 ⇒ 红字 `whostr + UserNotOnLine`（`PlayObject.Chat.cs:74-77`）。
+    ///
+    /// 牙：把 `find_play_object` 的空支改回只打日志 ⇒ 本用例红。
+    #[test]
+    fn whisper_offline_target_gets_not_online_hint() {
+        let mut rig = WhisperRig::new(TargetSetup::Absent);
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty());
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb没有在线!!!");
+    }
+
+    /// **S1 #2/#3 判定序**：`BoReadyRun` 门在 `HearWhisper/IsBlockWhisper` 门**之前**
+    /// （`PlayObject.Chat.cs:21` vs `:26`）——目标同时「未就绪 + 拒收」⇒ 出 `CanotSendmsg`。
+    ///
+    /// 牙：对调两支 ⇒ 本用例红（会出 `拒绝私聊!!!` 或投递）。
+    #[test]
+    fn whisper_ready_gate_precedes_deny_gate() {
+        let mut rig = WhisperRig::new(TargetSetup::Unready);
+        rig.sessions
+            .get_mut("bbb")
+            .expect("目标会话")
+            .gm
+            .hear_whisper = false;
+        let (mine, _) = rig.say("/bbb 你好");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(sysmsg_parts(&mine[0]).2, "bbb无法发送信息.");
+    }
+
+    // ==================== chat-parity（S1 #4/#6）· 截断与刷屏门 ====================
+
+    /// chat-parity 说话面夹具：`aaa`（gate 0/socket 901）在 map 0 的 (11,22)；`handle_say`
+    /// 走**生产入口**。刷屏门状态在 `sessions["aaa"].say_flood`，用例可预置/断言。
+    ///
+    /// **出厂状态 = 「窗口早已过去」**（`say_msg_tick = now - 10s`）：生产里 oracle 的 ctor 与
+    /// 第一句之间通常远大于 3s（窗口已过期、走 `:127-130` 的重置支），这样每条用例的计数都从
+    /// 0 起算，与「窗口内第 N 句」的判据对齐，且**不吃墙钟**（相对戳取活钟）。
+    struct SayRig {
+        ctx: TestChatCtx,
+        world: mir2_world_bevy::World,
+        online: OnlineRegistry,
+        sessions: std::collections::HashMap<String, SessionGround>,
+        gates: std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        rx: mpsc::UnboundedReceiver<SimToGate>,
+        colors: MsgColors,
+    }
+
+    impl SayRig {
+        fn new() -> Self {
+            let (tx, rx) = mpsc::unbounded_channel::<SimToGate>();
+            let mut gates = std::collections::HashMap::new();
+            gates.insert(0, tx);
+            let mut world = mir2_world_bevy::World::new(64, 64);
+            world.open_session("aaa");
+            let mut spawn = mir2_world_bevy::EntitySpawn::new(0, "aaa".to_string(), 11, 22);
+            spawn.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            let actor = world.enter_map("aaa", spawn, 0).expect("说话者进图");
+            let mut online: OnlineRegistry = OnlineRegistry::new();
+            online_set(&mut online, entry("a", "aaa", 1, 0, 901, actor));
+            let mut sessions = std::collections::HashMap::new();
+            let mut sg = test_session_ground(actor);
+            let now = now_ms() as i32;
+            sg.say_flood = chat::SayFloodState {
+                say_msg_count: 0,
+                say_msg_tick: now.wrapping_sub(10_000),
+                disable_say_msg: false,
+                disable_say_msg_tick: now.wrapping_sub(10_000),
+            };
+            sessions.insert("aaa".to_string(), sg);
+            Self {
+                ctx: TestChatCtx::new(),
+                world,
+                online,
+                sessions,
+                gates,
+                rx,
+                colors: w_colors(),
+            }
+        }
+
+        fn flood(&mut self) -> &mut chat::SayFloodState {
+            &mut self.sessions.get_mut("aaa").expect("说话者会话").say_flood
+        }
+
+        fn say(&mut self, line: &str) -> Vec<Vec<u8>> {
+            let host = self
+                .ctx
+                .host(&self.online, &self.world, &self.gates, &self.colors);
+            handle_say(&host, &mut self.sessions, "aaa", 901, Some(line));
+            w_collect(&mut self.rx)
+        }
+    }
+
+    /// `SM_HEAR(40)` 正文（12B 头之后，`EncodeString` 尾按 GBK 解码）。
+    fn hear_text_of(body: &[u8]) -> String {
+        assert_eq!(
+            u16::from_le_bytes([body[4], body[5]]),
+            mir2_protocol::messages::SM_HEAR,
+            "Ident = SM_HEAR(40)"
+        );
+        gbk_decode(&mir2_protocol::edcode::decode(&body[12..]))
+    }
+
+    /// **S1 #6**：超长行按 `SayMsgMaxLen`（缺省 80）截断（`PlayObject.Chat.cs:113-116`），
+    /// `SM_HEAR` 正文 = `ChrName:` + 截断后的行（`BaseObject.Base.cs:478`）。
+    ///
+    /// 牙：删掉 `handle_say_with_saves` 的 `truncate_say` 行 ⇒ 正文 100 字，断言红。
+    #[test]
+    fn say_long_line_is_truncated_at_say_msg_max_len() {
+        let mut rig = SayRig::new();
+        let frames = rig.say(&"字".repeat(100));
+        assert_eq!(frames.len(), 1, "普通行 ⇒ 恰一帧 SM_HEAR（观察者含自己）");
+        assert_eq!(hear_text_of(&frames[0]), format!("aaa:{}", "字".repeat(80)));
+    }
+
+    /// **S1 #6**：截断长度读 `[Setup] SayMsgMaxLen`（配置值，不是常量）。
+    ///
+    /// 牙：把 `host.say_limits.max_len` 写回字面量 80 ⇒ 本用例红（正文 6 字）。
+    #[test]
+    fn say_truncation_follows_configured_say_msg_max_len() {
+        let mut rig = SayRig::new();
+        rig.ctx.say_limits = chat::SayLimits {
+            max_len: 5,
+            ..chat::SayLimits::default()
+        };
+        let frames = rig.say("一二三四五六");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(hear_text_of(&frames[0]), "aaa:一二三四五");
+    }
+
+    /// **S1 #4**：3 秒窗口内第 3 句 ⇒ 禁言 60s：**本条不投递**，先发
+    /// `Format(YouCanotDisableSayMsg, 1)`、再发 `YouIsDisableSendMsg`（`PlayObject.Chat.cs:117-141`
+    /// 与 `:220`；部署值 3000/2/60000）。
+    ///
+    /// 牙：把阈值 `>=` 改 `>` ⇒ 第 3 句被投递，断言红；把禁言分支删掉 ⇒ 红字断言红。
+    #[test]
+    fn say_third_message_in_window_gets_ban_hint_and_block() {
+        let mut rig = SayRig::new();
+        assert_eq!(rig.say("第一句").len(), 1, "窗口外重置 ⇒ 第 1 句放行");
+        assert_eq!(rig.say("第二句").len(), 1, "窗口内计数 1 < 2 ⇒ 第 2 句放行");
+        let frames = rig.say("第三句");
+        assert_eq!(
+            frames.len(),
+            2,
+            "第 3 句：两条红字（禁言提示 + 禁止聊天），不投递"
+        );
+        let first = sysmsg_parts(&frames[0]);
+        assert_eq!(
+            first.2, "[由于你重复发相同的内容，1分钟内你将被禁止发言...]",
+            "`:124` Format(DisableSayMsg, DisableSayMsgTime / 60000)（oracle 缺省模板，String.Format 单占位符臂）"
+        );
+        assert_eq!(
+            sysmsg_parts(&frames[1]).2,
+            "禁止聊天!!!",
+            "`:220` YouIsDisableSendMsg"
+        );
+        assert!(rig.sessions["aaa"].say_flood.disable_say_msg);
+    }
+
+    /// **S1 #4**：禁言期内（本轮窗口仍在）再发 ⇒ 续期 60s **并再发两条提示**（oracle 原样：
+    /// `:117` 的窗口基准 `SayMsgTick` 只在窗口外更新）。
+    ///
+    /// 牙：把窗口内分支改成「只挡不再判」⇒ 续期断言红。
+    #[test]
+    fn say_spam_while_banned_extends_ban_and_repeats_hints() {
+        let mut rig = SayRig::new();
+        let _ = rig.say("一");
+        let _ = rig.say("二");
+        let banned = rig.say("三");
+        assert_eq!(banned.len(), 2);
+        let first_tick = rig.sessions["aaa"].say_flood.disable_say_msg_tick;
+        let again = rig.say("四");
+        assert_eq!(again.len(), 2, "禁言期再发 ⇒ 同样两条提示");
+        let second_tick = rig.sessions["aaa"].say_flood.disable_say_msg_tick;
+        assert!(
+            second_tick >= first_tick,
+            "禁言期再发 ⇒ DisableSayMsgTick 续期（不回退）"
+        );
+    }
+
+    /// **S1 #4/#6**：`@` 命令先于 `ProcessSayMsg` 分流（`PlayObject.Chat.cs:363-367`）⇒ 禁言期内
+    /// 照常执行、**不过门不掉帧**，且**不动**刷屏状态。
+    ///
+    /// 牙：把 `@` 分支挪到门之后 ⇒ 本用例红（收到「禁止聊天!!!」）。
+    #[test]
+    fn say_at_command_bypasses_flood_gate() {
+        let mut rig = SayRig::new();
+        {
+            let now = now_ms() as i32;
+            let f = rig.flood();
+            f.disable_say_msg = true;
+            f.disable_say_msg_tick = now.wrapping_add(60_000);
+            f.say_msg_count = 0;
+            f.say_msg_tick = now;
+        }
+        let before = *rig.flood();
+        let frames = rig.say("@不存在的命令");
+        assert!(
+            !frames.iter().any(|b| sysmsg_parts(b).2 == "禁止聊天!!!"),
+            "`@` 不得过刷屏门"
+        );
+        assert_eq!(*rig.flood(), before, "`@` 不得改刷屏门状态（也不计数）");
+    }
+
+    /// **S1 #4/#6（区 k `Channel` 路径）**：`!!` 组队消息在**入队前**截断 + 过刷屏门
+    /// （oracle `PlayObject.Chat.cs:113-141` 在 `switch` 之前）；回落的喊话/单 `!` 不在此门
+    /// （由 `handle_zone_command_on` 过一次）。
+    ///
+    /// 牙：删掉 `a6_dispatch_local` Channel 臂的门 ⇒ 门用例红；删掉截断 ⇒ 正文断言红
+    /// （入队正文 98 字）。
+    #[test]
+    fn zonek_channel_say_truncated_and_gated_before_enqueue() {
+        use std::collections::{BTreeMap, HashMap, VecDeque};
+        use std::sync::Mutex;
+        let zone = crate::zone::ZoneId::new(1);
+        let make_ev = |line: &str| GateEvent::Command {
+            line: 0,
+            index: 0,
+            chr_name: "aaa".to_string(),
+            socket: 901,
+            cmd: CommandMessage {
+                ident: chat::CM_SAY,
+                recog: 0,
+                param: 0,
+                tag: 0,
+                series: 0,
+            },
+            tail: Some(line.to_string()),
+            // **A04**（卡 48）给 `GateEvent::Command` 加了 `tail_raw`：CM_SAY 不读它，
+            // 测试夹具按仓库惯例给 `None`（同 `a6_dispatch_local_test` 的构造）。
+            tail_raw: None,
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx);
+        let colors = w_colors();
+        let strings = crate::strings::StringConf::defaults();
+        let limits = chat::SayLimits::default();
+        let now = now_ms() as i32;
+        let say = ChannelSayGate {
+            speaker: entry("a", "aaa", 1, 0, 901, 11),
+            nochat: false,
+            gates: &gates,
+            colors: &colors,
+            strings: &strings,
+            limits,
+        };
+
+        // ① 门：窗口内计数预置 1 ⇒ 本条到 2 触发禁言 + 被挡，队列空、执行体不跑。
+        let mut sessions = HashMap::new();
+        let mut sg = test_session_ground(11);
+        sg.say_flood = chat::SayFloodState {
+            say_msg_count: 1,
+            say_msg_tick: now,
+            disable_say_msg: false,
+            disable_say_msg_tick: now,
+        };
+        sessions.insert("aaa".to_string(), sg);
+        let inbox = Mutex::new(VecDeque::new());
+        let mut pending = BTreeMap::new();
+        let mut exec_called = false;
+        {
+            let mut exec = |_e: &GateEvent, _s: &mut HashMap<String, SessionGround>| {
+                exec_called = true;
+            };
+            let disp = a6_dispatch_local(
+                SeqEvent {
+                    seq: 1,
+                    ev: make_ev("!!你好"),
+                },
+                ZoneCmdClass::Channel,
+                None,
+                Some(&inbox),
+                &mut sessions,
+                &mut pending,
+                zone,
+                9,
+                A6BatchBudget {
+                    remaining_events: 10,
+                    wall_ok: true,
+                },
+                Some(&say),
+                &mut exec,
+            );
+            assert_eq!(disp, LocalDisposition::Drained);
+        }
+        assert!(!exec_called, "组队消息被挡时不得回落执行体");
+        assert!(inbox.lock().expect("inbox").is_empty(), "被挡 ⇒ 不得入队");
+        let frames = w_collect(&mut rx);
+        assert_eq!(frames.len(), 2, "禁言提示 + 禁止聊天两条红字");
+        assert_eq!(
+            sysmsg_parts(&frames[1]).2,
+            "禁止聊天!!!",
+            "第 2 条 = YouIsDisableSendMsg（`:220`）"
+        );
+
+        // ② 截断：干净状态（窗口已过）⇒ 放行；整行先截到 80 字，正文 = 前 2 字之外的 78 字。
+        let mut sg = test_session_ground(11);
+        sg.say_flood = chat::SayFloodState {
+            say_msg_count: 0,
+            say_msg_tick: now.wrapping_sub(10_000),
+            disable_say_msg: false,
+            disable_say_msg_tick: now.wrapping_sub(10_000),
+        };
+        let mut sessions = HashMap::new();
+        sessions.insert("aaa".to_string(), sg);
+        let inbox = Mutex::new(VecDeque::new());
+        {
+            let mut exec = |_e: &GateEvent, _s: &mut HashMap<String, SessionGround>| {};
+            let disp = a6_dispatch_local(
+                SeqEvent {
+                    seq: 2,
+                    ev: make_ev(&format!("!!{}", "字".repeat(100))),
+                },
+                ZoneCmdClass::Channel,
+                None,
+                Some(&inbox),
+                &mut sessions,
+                &mut pending,
+                zone,
+                9,
+                A6BatchBudget {
+                    remaining_events: 10,
+                    wall_ok: true,
+                },
+                Some(&say),
+                &mut exec,
+            );
+            assert_eq!(disp, LocalDisposition::Drained);
+        }
+        let q = inbox.lock().expect("inbox");
+        assert_eq!(q.len(), 1, "组队消息入队 1 条");
+        assert_eq!(
+            q[0].text,
+            "字".repeat(78),
+            "入队正文 = 整行截到 80 字后去掉 `!!` 的 78 字（`:115` 按整行截）"
+        );
+        assert!(matches!(q[0].kind, ChannelKind::Group));
+    }
+
+    /// **S1 #4**：私聊 `/` 也在门后（oracle 的门在 `switch (sData[0])` 之前）——禁言期发私聊
+    /// ⇒ 目标收不到 103，说话者收「禁止聊天!!!」。
+    ///
+    /// 牙：把门挪到 `parse_whisper` 之后（只挡普通行）⇒ 目标收到 103，断言红。
+    #[test]
+    fn say_whisper_is_also_gated() {
+        let mut rig = WhisperRig::new(TargetSetup::Ready);
+        {
+            let now = now_ms() as i32;
+            let f = &mut rig.sessions.get_mut("aaa").expect("说话者会话").say_flood;
+            f.disable_say_msg = true;
+            f.disable_say_msg_tick = now.wrapping_add(60_000);
+            f.say_msg_tick = now;
+            f.say_msg_count = 0;
+        }
+        let (mine, theirs) = rig.say("/bbb 你好");
+        assert!(theirs.is_empty(), "禁言期私聊不得投递");
+        assert_eq!(mine.len(), 1, "说话者恰收一条红字");
+        assert_eq!(sysmsg_parts(&mine[0]).2, "禁止聊天!!!");
+    }
+
+    /// **S1 #2 查找口径**：`GetPlayObject` 是 `OrdinalIgnoreCase`（`WorldServer.cs:937-942`）——
+    /// `/BBB` 要能找到 `bbb` 并投递。
+    ///
+    /// 牙：把目标查找改回 `find_by_chr`（精确匹配）⇒ 本用例红（会变红字、无 103）。
+    #[test]
+    fn whisper_target_lookup_is_case_insensitive() {
+        let mut rig = WhisperRig::new(TargetSetup::Ready);
+        let (mine, theirs) = rig.say("/BBB 你好");
+        assert!(mine.is_empty(), "找到目标 ⇒ 无声者侧红字");
+        assert_eq!(theirs.len(), 1, "目标必须收到 SM_WHISPER");
+        let body = &theirs[0];
+        assert_eq!(
+            u16::from_le_bytes([body[4], body[5]]),
+            mir2_protocol::messages::SM_WHISPER,
+            "Ident = SM_WHISPER(103)"
+        );
+        assert_eq!(
+            i32::from_le_bytes([body[0], body[1], body[2], body[3]]),
+            rig.b,
+            "Recog = 收件人 ActorId"
+        );
+    }
+
     /// **`openmir2-channel-chat` 判据①**：`!!正文` ⇒ `SendGroupText(ChrName + ": " + sText)`
     /// （`PlayObject.Chat.cs:167-169` + `PlayObject.cs:5185-5197`）⇒ 逐成员 `SM_SYSMESSAGE(100)`：
     /// `Recog` = **说话者** ActorId、`Param` = `MakeWord(GroupMsgFColor, GroupMsgBColor)`、
@@ -75124,6 +76009,14 @@ SendRefMsgRange=15
         assert_eq!(sessions["aaa"].shout_msg_tick, 20_000);
 
         world.clock_ms = 29_999; // 9.999s ⇒ 10 - 9 = 1
+                                 // **chat-parity（S1 #4）**：本用例用 `world.clock_ms` 模拟 9.999s，而刷屏门读的是墙钟
+                                 // `now_ms()`（oracle `HUtil32.GetTickCount()` 同域）⇒ 把门的窗口基准同步拨到 3s 之外，
+                                 // 否则连续三次 `!` 会先撞 3s 刷屏门（真实 9.999s 间隔下不会）。
+        sessions
+            .get_mut("aaa")
+            .expect("会话")
+            .say_flood
+            .say_msg_tick = now_ms() as i32 - 10_000;
         {
             let host = ctx.host(&online, &world, &gates, &colors);
             handle_say(&host, &mut sessions, "aaa", 901, Some("!hi again"));
@@ -75159,6 +76052,11 @@ SendRefMsgRange=15
         );
 
         world.clock_ms = 30_001; // 10.001s ⇒ 过门
+        sessions
+            .get_mut("aaa")
+            .expect("会话")
+            .say_flood
+            .say_msg_tick = now_ms() as i32 - 10_000;
         {
             let host = ctx.host(&online, &world, &gates, &colors);
             handle_say(&host, &mut sessions, "aaa", 901, Some("!hi 3"));
@@ -76705,6 +77603,7 @@ SendRefMsgRange=15
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -78313,6 +79212,7 @@ SendRefMsgRange=15
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -80130,6 +81030,7 @@ SendRefMsgRange=15
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -85088,6 +85989,7 @@ SendRefMsgRange=15
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -85284,6 +86186,7 @@ SendRefMsgRange=15
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -85442,6 +86345,7 @@ SendRefMsgRange=15
                 query_bag_items_tick: None,
                 bo_reconnection: false,
                 shout_msg_tick: 0,
+                say_flood: chat::SayFloodState::default(),
                 bo_soft_close: false,
                 bo_emergency_close: false,
                 is_can_deal: true,
@@ -143565,6 +144469,7 @@ mod zone_command_tests {
                     zone::ZoneId::new(1),
                     9,
                     budget,
+                    None,
                     &mut walk_exec,
                 )
             },
@@ -144111,6 +145016,7 @@ mod zone_command_tests {
                         zone::ZoneId::new(1),
                         9,
                         b,
+                        None,
                         &mut exec,
                     )
                 },
@@ -146568,6 +147474,7 @@ mod zone_command_tests {
                     zone::ZoneId::new(1),
                     5,
                     b,
+                    None,
                     &mut exec,
                 )
             },

@@ -254,6 +254,19 @@ pub struct GateConfig {
     /// `[Setup] CanShoutMsgLevel`（`ServerConf.cs:278`，`GameSvrConf.cs:1455` 缺省 `7`）——
     /// `!` 喊话的等级门：`Abil.Level <= CanShoutMsgLevel` ⇒ 拒（`PlayObject.Chat.cs:185`）。现网 `=34`。
     pub can_shout_msg_level: i32,
+    /// `[Setup] SayMsgMaxLen`（oracle `GameSvrConf.cs:370` 的 `byte`，缺省 80；
+    /// `ServerConf.cs:273` 的 `ReadWriteByte`；部署 `Server.conf:362` = 80）——`ProcessSayMsg`
+    /// 的超长截断长度（`PlayObject.Chat.cs:113-116`，按 C# UTF-16 码元计）。
+    pub say_msg_max_len: u8,
+    /// `[Setup] SayMsgTime`（`GameSvrConf.cs:371` 的 `int`，缺省 `3 * 1000`；`ServerConf.cs:274`；
+    /// 部署 `Server.conf:575` = 3000）——刷屏窗口毫秒（`PlayObject.Chat.cs:117`，严格 `<`）。
+    pub say_msg_time: i32,
+    /// `[Setup] SayMsgCount`（`GameSvrConf.cs:372` 的 `byte`，缺省 2；`ServerConf.cs:275`；
+    /// 部署 `Server.conf:576` = 2）——窗口内计数阈值（`PlayObject.Chat.cs:120`，`>=`）。
+    pub say_msg_count: u8,
+    /// `[Setup] DisableSayMsgTime`（`GameSvrConf.cs:373` 的 `int`，缺省 `60 * 1000`；
+    /// `ServerConf.cs:276`；部署 `Server.conf:577` = 60000）——禁言时长（`PlayObject.Chat.cs:123`）。
+    pub disable_say_msg_time: i32,
     /// `[Server] ServerName`（`ServerConf.cs:19` 的 `ReadWriteString("Server","ServerName",…)`；
     /// `GameSvrConf.cs:1233` 缺省 `SKY引擎`）。说词变量 `<$SERVERNAME>` 的取值。
     pub server_name: String,
@@ -607,6 +620,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut cry_msg_f_color: Option<u8> = None;
     let mut cry_msg_b_color: Option<u8> = None;
     let mut can_shout_msg_level: Option<i32> = None;
+    let mut say_msg_max_len: Option<u8> = None;
+    let mut say_msg_time: Option<i32> = None;
+    let mut say_msg_count: Option<u8> = None;
+    let mut disable_say_msg_time: Option<i32> = None;
     let mut show_rank_level_name: Option<bool> = None;
     let mut human_max_gold: Option<i32> = None;
     let mut floor_item_can_pick_up_time: Option<i32> = None;
@@ -1172,6 +1189,32 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                             .with_context(|| format!("CanShoutMsgLevel 不是合法整数：{v:?}"))?,
                     );
                 }
+                // `ServerConf.cs:273-276` 的刷屏四键（`GameSvrConf.cs:370-373` 的类型：
+                // 两个 `byte` + 两个 `int`）。部署 `Server.conf:362/575-577`。
+                "SAYMSGMAXLEN" => {
+                    say_msg_max_len = Some(
+                        v.parse()
+                            .with_context(|| format!("SayMsgMaxLen 不是合法字节：{v:?}"))?,
+                    );
+                }
+                "SAYMSGTIME" => {
+                    say_msg_time = Some(
+                        v.parse()
+                            .with_context(|| format!("SayMsgTime 不是合法整数：{v:?}"))?,
+                    );
+                }
+                "SAYMSGCOUNT" => {
+                    say_msg_count = Some(
+                        v.parse()
+                            .with_context(|| format!("SayMsgCount 不是合法字节：{v:?}"))?,
+                    );
+                }
+                "DISABLESAYMSGTIME" => {
+                    disable_say_msg_time = Some(
+                        v.parse()
+                            .with_context(|| format!("DisableSayMsgTime 不是合法整数：{v:?}"))?,
+                    );
+                }
                 // `ServerConf.cs:225/337/338` 的组队配置（M3⑦-实现 2）。
                 "GROUPMEMBERSMAX" => {
                     group_members_max = Some(
@@ -1629,6 +1672,12 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         cry_msg_b_color: cry_msg_b_color.unwrap_or(0x97),
         // oracle 缺省（`GameSvrConf.cs:1455`）：`CanShoutMsgLevel=7`。
         can_shout_msg_level: can_shout_msg_level.unwrap_or(7),
+        // oracle 缺省值（`GameSvrConf.cs:1458-1461`）：`SayMsgMaxLen=80` / `SayMsgTime=3*1000` /
+        // `SayMsgCount=2` / `DisableSayMsgTime=60*1000`。
+        say_msg_max_len: say_msg_max_len.unwrap_or(80),
+        say_msg_time: say_msg_time.unwrap_or(3_000),
+        say_msg_count: say_msg_count.unwrap_or(2),
+        disable_say_msg_time: disable_say_msg_time.unwrap_or(60_000),
         // oracle 缺省值（`GameSvrConf.cs:1464`）：`[Setup]` 里没写不算错。
         show_rank_level_name: show_rank_level_name.unwrap_or(false),
         // oracle 缺省值（`GameSvrConf.cs:1451/1488/1703/1704/1706/1754`）：`[Setup]` 里没写不算错。
@@ -2591,6 +2640,40 @@ CryMsgBColor=151
         assert_eq!(c2.can_shout_msg_level, 34);
         assert_eq!(c2.cry_msg_f_color, 0);
         assert_eq!(c2.cry_msg_b_color, 151);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **chat-parity（S1 #4/#6）**：`[Setup] SayMsgMaxLen/SayMsgTime/SayMsgCount/DisableSayMsgTime`
+    /// （`ServerConf.cs:273-276`；`GameSvrConf.cs:370-373` 的类型 = byte/int/byte/int）——刷屏门与
+    /// 超长截断的输入。
+    ///
+    /// 牙：删掉四臂任一 ⇒ 现网值断言红；缺省改错 ⇒ 缺键断言红；`SayMsgMaxLen=300` 超 byte ⇒ 必须报错。
+    #[test]
+    fn parses_setup_say_limits_with_oracle_defaults() {
+        let dir = std::env::temp_dir().join(format!("gs-setup-saylim-{}", std::process::id()));
+        let base = "[Server]\nGateAddr=127.0.0.1\nGatePort=5000\nCheckBlock=1\nIDSAddr=127.0.0.1\nIDSPort=5600\nDBAddr=127.0.0.1\nDBPort=6000\n";
+        // 不写 ⇒ oracle ctor 缺省（`GameSvrConf.cs:1458-1461`）。
+        let p = write(&dir, base);
+        let c = load(&p).unwrap();
+        assert_eq!(c.say_msg_max_len, 80, "GameSvrConf.cs:1458 缺省");
+        assert_eq!(c.say_msg_time, 3_000, "GameSvrConf.cs:1459 缺省");
+        assert_eq!(c.say_msg_count, 2, "GameSvrConf.cs:1460 缺省");
+        assert_eq!(c.disable_say_msg_time, 60_000, "GameSvrConf.cs:1461 缺省");
+        // 写另一组数（不是部署值）才咬得住「读了配置」而不是回落到缺省。
+        let p2 = write(
+            &dir,
+            &format!(
+                "{base}[Setup]\nSayMsgMaxLen=60\nSayMsgTime=2500\nSayMsgCount=3\nDisableSayMsgTime=30000\n"
+            ),
+        );
+        let c2 = load(&p2).unwrap();
+        assert_eq!(c2.say_msg_max_len, 60);
+        assert_eq!(c2.say_msg_time, 2_500);
+        assert_eq!(c2.say_msg_count, 3);
+        assert_eq!(c2.disable_say_msg_time, 30_000);
+        // `SayMsgMaxLen` 是 byte（`GameSvrConf.cs:370`）：300 超出 ⇒ 必须报错（不静默截断）。
+        let p3 = write(&dir, &format!("{base}[Setup]\nSayMsgMaxLen=300\n"));
+        assert!(load(&p3).is_err(), "SayMsgMaxLen=300 超出 byte ⇒ 必须报错");
         std::fs::remove_dir_all(&dir).ok();
     }
 
