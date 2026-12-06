@@ -9554,8 +9554,10 @@ impl World {
                 }
                 // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：镜像换图同口径同步 SAFE 旗标
                 // （镜像不参与模拟 ⇒ 不读，但保持一致、避免将来复用镜像状态时漂移）。
+                // 先取地图旗标再借 `entities`（两处借用不对叠：`flags_mut` 期间不能再 Deref self）。
+                let safe = self.maps.get(spec.map_id).is_some_and(|m| m.safe_area());
                 if let Some(f) = self.entities.flags_mut(spec.id) {
-                    f.in_safe_zone = self.maps.get(spec.map_id).is_some_and(|m| m.safe_area());
+                    f.in_safe_zone = safe;
                 }
             } else {
                 // 原地：续期格内 `AddTime`（owner 侧由 `verify_map_time` 每 30s 续期 ⇒
