@@ -78077,7 +78077,10 @@ SendRefMsgRange=15
     /// `ProcessServices` 持哪些字段无关；`proc_svc!` 入口断言只查 `Option` 存在性）。
     /// 此牙钉住位值（`SHUTDOWN|INBOUND_PROCESS|DB_POLL|PERIODIC|PLANES|PERSIST|SWITCH|RECOVERY`
     /// = `156_429` = `0x2630d`；`RECOVERY` 位是卡 `openmir2-delaycall-followup` 的延时回调
-    /// 段，唯一一次经卡的位增）；若误改段位/掩码 ⇒ 红。
+    /// 段，唯一一次经卡的位增，依据 = 该段尾 `drain_delay_callbacks` 必须读进程态脚本宿主；
+    /// 区 k 的段集 `M1A_PROD`/`M1A_ZONE_REST` **不含** `RECOVERY`（`PhaseSet` 常量引用的同一
+    /// 事实，`m1a_bits_do_not_intersect_process_only` 覆盖）⇒ `process=None` 分支不受影响）。
+    /// 若误改段位/掩码 ⇒ 红。
     #[test]
     fn process_only_mask_unchanged_after_item_number_move() {
         assert_eq!(

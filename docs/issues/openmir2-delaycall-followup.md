@@ -318,7 +318,7 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
   `DelayCall`/`DelayGoto` 终端标签只跑一次（oracle 跑两次，`GIVE` 类副作用双发；
   literal 臂会造成 `GIVE` 双发、`ClearDelayGoto` 取消不生效、非 Merchant 的 `TimeGotoNpc` 延后
   一 tick）；引 `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3754-3780` 的 `ActionOfDelayCall`、
-  `src/M2Server/Player/PlayObject.Message.cs:229-248` 的双检查、`ExecutionProcessingSys.cs:2125-2130`
+  `src/M2Server/Player/PlayObject.Message.cs:229-248` 的双检查、`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2125-2130`
   的 `ActionOfClearDelayGoto`；写进已知问题清单（`mir2-rs/tests/parity/whitelist.md`）。
 - **实现口径登记（`drain_delay_callbacks`，2026-12-06）**：① 每 tick 只取**一次** `now`
   （oracle 每条检查各自 `GetTickCount()`；边界 tick 至多差一 tick，不改变 strict `>` 语义）；
@@ -346,6 +346,25 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
 - 固定 NPC 强转（§1.3）：部署不可达 ⇒ **照搬「仅商人可 TimeGoto」的可见结果**（固定 NPC 不跳），
   不模拟异常跳过整段的后效；登记为「oracle 异常路径未建模」。
 - 位置 ① 的帧序差（§5.3）：若对拍出现差异，先以 R 窗口证据裁决，再决定挪位；挪位本身不改语义。
+
+### 8.1 两臂差异表（逐行；验收对照用）
+
+单开关 `MIR2_ORACLE_DEFECTS`（**恰等 `literal`** ⇒ 字面臂；其余 ⇒ 修复臂）。**注册（T-318）与回调语义同臂**，
+不许只做一半。3 个 oracle 锚：`ActionOfDelayCall`（`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3754-3780`）、
+`PlayObject.Run` 双检查（`src/M2Server/Player/PlayObject.Message.cs:229-248`）、`ActionOfClearDelayGoto`
+（`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2125-2130`）。
+
+| # | 行为点 | oracle 字面 | 修复臂（默认） | literal 臂 | 玩家可见差（默认 vs oracle） |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 一次 `DelayCall`/`DelayGoto` 的字段写入 | 两半全量写 | 同 | 同 | 无 |
+| 2 | 同一动作到点后的执行次数 | **同 tick 双触发**（先 TimeGoto 后 DelayCall，label 跑两遍） | **只一次**（谁先到点谁发、两半同清） | 双触发 | 终端 label 的 `GIVE`/`GAMEGOLD`/`showeffect`/对话框等副作用一次 vs 两次 |
+| 3 | 两半到点时刻不同（`<变量>` 延迟） | 两次分别在各自时刻执行 | 先到点者执行一次、两半同清 | 同 oracle | 第二次执行被取消 |
+| 4 | `ClearDelayGoto` | 只清 TimeGoto 半边，DelayCall 仍到点执行 | 两半一起清（取消生效） | 只清 TimeGoto | 取消真生效 vs 假取消（DelayCall 半边仍触发） |
+| 5 | `TimeGotoNpc` 非商人（`GuildOfficial`） | `(IMerchant)` 强转抛异常被 `Run` 的 catch 吞：当 tick 余下检查（DelayCall）跳过、**该 tick `Run` 余下段也跳过**（P21…P32/base.Run），DelayCall 下一 tick 补触发 | 不区分 NPC 类型，照常到点执行一次 | 只建模「当 tick 跳过 DelayCall、下一 tick 补触发」；**`Run` 其余段被跳过这点未建模** | 非商人 NPC 的延时回调不推迟一 tick。**部署语料不可达**：345/346 的执行者 NPC 全是 Merchant（QManage/QFunction 是隐藏 `Merchant`，Market_Def 是 `MerChant`）⇒ 构造级可达 |
+| 6 | 目标 NPC 已不在 | TimeGoto 半边是对象引用仍可执行；DelayCall 半边 `FindMerchant ?? FindNpc` 为 null ⇒ 零执行 | 世界实体探针（`merchant_lookup`+`npc` 态）：缺失 ⇒ 零执行、状态照清 | 同 oracle 分支形态（Absent ⇒ TimeGoto no-op；DelayCall 零执行） | 部署不可达（NPC 静态装载、运行期不移除） |
+| 7 | 346 与回调的联动 | 346 未注册 ⇒ DelayCall 链静默跳过 | 346 注册（A20 T-318）+ 本卡回调语义 | 346 不注册（A20 字面）+ 回调照搬 | 修复臂下 DelayCall 链第一次真正派发；literal 臂全链仍断 |
+| 8 | tick 内时序 | P1/P2 之后、P21…P32 之前 | RECOVERY 段尾（P21…P32 之后） | 同修复臂 | 回调的脚本帧晚一批（R 窗口判据，§5.3） |
+| 9 | 每 tick 时间基准 | 每条检查各自 `GetTickCount()` | 每 tick 取一次 `now` | 同修复臂 | 边界 tick 至多差一 tick，不改变 strict `>` 语义 |
 
 ## 9. 未决问题
 
