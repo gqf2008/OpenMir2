@@ -1,0 +1,26 @@
+   Compiling game-svr v0.1.0 (E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\userstate-castle-small\mir2-rs\bins\game-svr)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 37s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 2 tests
+test tests::query_user_state_uses_target_guild_and_item_xforms ... FAILED
+test tests::query_user_state_frame_fields_and_non_player_guard ... ok
+
+failures:
+
+---- tests::query_user_state_uses_target_guild_and_item_xforms stdout ----
+15:32:41.663 [INF] CM_QUERYUSERSTATE：ChrName=hero target=2 请求=(10,10) → SM_SENDUSERSTATE（2263 字节）
+
+thread 'tests::query_user_state_uses_target_guild_and_item_xforms' (22352) panicked at bins\game-svr\src\lib.rs:85337:9:
+assertion `left == right` failed: GuildName = 目标的会名
+  left: [104, 101, 114, 111, 187, 225]
+ right: [201, 179, 176, 205, 191, 203]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::query_user_state_uses_target_guild_and_item_xforms
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 2926 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p game-svr --lib`

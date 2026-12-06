@@ -9,6 +9,19 @@
 use crate::handlers::{
     CONDITION_HANDLERS, ENGINE_SWITCH_CONDITIONS, ENGINE_SWITCH_EXECUTIONS, EXECUTION_HANDLERS,
 };
+use mir2_shared::oracle_defects::{self, OracleDefects};
+
+/// **原版缺陷修复的补注册**（卡 `openmir2-oracle-defect-gm-script`，白名单 T-318）。
+///
+/// oracle 只把 `DelayGoto`（`ExecutionCode.cs:733`，属性行 `:732`）注册给 `ActionOfDelayCall`
+/// （`ExecutionProcessingSys.cs:124`）；`DELAYCALL`（`:738`，属性行 `:737`）未注册 ⇒ 脚本里 56 处
+/// `DelayCall` 被 `Execute` 静默跳过（`ExecutionProcessingSys.cs:174-180`）。Owner 2026-12-05 裁定修复（A20）⇒
+/// 修复臂把 `DELAYCALL(346)` 补注册到同一处理器；字面臂（`MIR2_ORACLE_DEFECTS=literal`）
+/// 返回 oracle 字面行为（未注册）。
+///
+/// **不**改 `handlers.rs`：它是 `script-tool gen-codes` 的机械产物，有
+/// `codegen_drift::handlers_rs_matches_csharp_source` 门禁；补注册放在本表、只在查表时合并。
+pub static ORACLE_DEFECT_EXECUTIONS: &[(i32, &str)] = &[(346, "ActionOfDelayCall")];
 
 /// `ScriptEngine` 动作 switch 命中项（键 = CmdCode 直接等于 case 的枚举值）。
 pub fn engine_switch_execution(code: i32) -> Option<&'static str> {
@@ -168,11 +181,29 @@ pub fn condition_handler(code: i32) -> Option<&'static str> {
         .map(|(_, h)| *h)
 }
 
-pub fn execution_handler(code: i32) -> Option<&'static str> {
-    EXECUTION_HANDLERS
+/// 按给定臂查动作处理器（纯函数；测试两臂直接传枚举，不依赖进程环境）。
+///
+/// 注册表优先（C# 机械产物）；查不到时，修复臂追加 [`ORACLE_DEFECT_EXECUTIONS`] 的补注册，
+/// 字面臂不追加（oracle 字面行为）。
+pub fn execution_handler_for(code: i32, mode: OracleDefects) -> Option<&'static str> {
+    if let Some(h) = EXECUTION_HANDLERS
         .iter()
         .find(|(k, _)| *k == code)
         .map(|(_, h)| *h)
+    {
+        return Some(h);
+    }
+    if mode == OracleDefects::Literal {
+        return None;
+    }
+    ORACLE_DEFECT_EXECUTIONS
+        .iter()
+        .find(|(k, _)| *k == code)
+        .map(|(_, h)| *h)
+}
+
+pub fn execution_handler(code: i32) -> Option<&'static str> {
+    execution_handler_for(code, oracle_defects::current())
 }
 
 /// C# 侧是否注册了该动作（不看 Rust 是否实现）。
@@ -301,6 +332,46 @@ mod tests {
             assert!(
                 EXECUTION_HANDLERS.iter().any(|(_, x)| x == h),
                 "已实现动作处理器 {h} 不在 C# 注册表中"
+            );
+        }
+    }
+    /// **T-318（A20）两臂**：修复臂 `DELAYCALL(346)` 补注册到 `ActionOfDelayCall`，
+    /// 字面臂保持 oracle 未注册；`DelayGoto(345)` 两臂都在（机械表）。
+    #[test]
+    fn delaycall_registered_only_in_fixed_arm() {
+        assert_eq!(
+            execution_handler_for(346, OracleDefects::Fixed),
+            Some("ActionOfDelayCall"),
+            "修复臂：DELAYCALL 补注册"
+        );
+        assert_eq!(
+            execution_handler_for(346, OracleDefects::Literal),
+            None,
+            "字面臂：oracle 未注册"
+        );
+        for mode in [OracleDefects::Fixed, OracleDefects::Literal] {
+            assert_eq!(
+                execution_handler_for(345, mode),
+                Some("ActionOfDelayCall"),
+                "DelayGoto 两臂都走机械表"
+            );
+        }
+        // 修复臂的补注册目标必须真在已实现集合里（否则 `run_actions` 会报 NotImplemented）。
+        assert!(
+            IMPLEMENTED_EXECUTIONS.contains(&"ActionOfDelayCall"),
+            "补注册的处理器必须已实现"
+        );
+    }
+
+    /// 补注册只限本卡登记的那几个码：字面臂与修复臂在**其它**未注册码上一致（None）。
+    #[test]
+    fn oracle_defect_overlay_scope_is_pinned() {
+        assert_eq!(ORACLE_DEFECT_EXECUTIONS, &[(346, "ActionOfDelayCall")]);
+        for code in [0, 344, 347, 400] {
+            assert_eq!(
+                execution_handler_for(code, OracleDefects::Fixed),
+                execution_handler_for(code, OracleDefects::Literal),
+                "码 {code} 不受补注册影响"
             );
         }
     }
