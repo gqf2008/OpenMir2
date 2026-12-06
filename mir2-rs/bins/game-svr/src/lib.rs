@@ -5607,6 +5607,7 @@ fn handle_say(
 /// 行为与抽取前逐字相同：首字符 `/` ⇒ [`handle_whisper`]（`SM_WHISPER(103)`）；非普通说话
 /// （空白/异常行）⇒ DBG 丢弃；否则 `GBK(ChrName:Msg)` ⇒ `SM_HEAR(40)` 发给
 /// `ref_msg_cache::targets`（500ms 缓存口径不变）。
+#[allow(clippy::too_many_arguments)] // 8 参：在线表/世界/网关/会话/文案/颜色/说话者/正文——区 0 与区 k 共用同一份实现
 fn handle_plain_or_whisper(
     online: &OnlineRegistry,
     world: &mir2_world_bevy::World,
