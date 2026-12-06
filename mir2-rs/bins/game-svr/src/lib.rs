@@ -17111,6 +17111,9 @@ fn build_save_record_with_map_name(
     rec.data.game_gold = sg.game_gold;
     // `WorldServer.cs:1293`：`playerInfo.GamePoint = playObject.GamePoint`（`$GAMEPOINT` 落库）。
     rec.data.game_point = sg.game_point;
+    // `MakeSaveRcd` `:1284`：`playerInfo.BonusAbil = playObject.BonusAbil`（`characters_bonusability`
+    // 的唯一存档写点；与下一行 BonusPoint 成对回写。卡 `openmir2-bonus-abil-writeback`）。
+    rec.data.bonus_abil = Some(sg.equip.bonus_abil.clone());
     // `MakeSaveRcd` `:1285`：`playerInfo.BonusPoint = playObject.BonusPoint`（唯一写点=CM_ADJUST_BONUS）。
     rec.data.bonus_point = sg.bonus_point;
     // `MakeSaveRcd` `:1236`：`playerInfo.ServerIndex = M2Share.ServerIndex`。
@@ -74369,6 +74372,71 @@ break
             None,
         );
         assert_eq!(rec.data.allow_group, 1, "第三档回落载入值（不误清）");
+    }
+
+    /// 卡 `openmir2-bonus-abil-writeback`：`MakeSaveRcd` 的
+    /// `playerInfo.BonusAbil = playObject.BonusAbil`（`src/GameSrv/Word/WorldServer.cs:1284`）
+    /// 是 `characters_bonusability` 的唯一存档写点；构造器必须与
+    /// `rec.data.bonus_point`（`:1285`）成对回写。
+    ///
+    /// 牙（实测）：删掉构造器里的 `rec.data.bonus_abil = Some(sg.equip.bonus_abil.clone());`
+    /// ⇒ ①② 断言红（记录停在登录载入值 / 仍为 None）。
+    #[test]
+    fn w_bonus_abil_persists_live_bonus_abil_to_record() {
+        let (world, actor) = w_session_world("hero");
+        let mut sessions = std::collections::HashMap::new();
+        sessions.insert("hero".to_string(), test_session_ground(actor));
+        let live = record::NakedAbility {
+            dc: 3,
+            mc: 0,
+            sc: 0,
+            ac: 0,
+            mac: 0,
+            hp: 2,
+            mp: 1,
+            hit: 7,
+            speed: 5,
+            reserved: 0,
+        };
+        {
+            let sg = sessions.get_mut("hero").expect("会话");
+            sg.bonus_point = 9;
+            sg.equip.bonus_abil = live.clone();
+        }
+        // ① 载入值与会话值不同（防「记录本来就等于会话值」假绿）。
+        let mut saved = SavedHuman {
+            account: "h".into(),
+            record: record::PlayerRecord::default(),
+            enter_map: "0".into(),
+            derived: None,
+        };
+        saved.record.data.bonus_abil = Some(record::NakedAbility {
+            dc: 1,
+            mc: 0,
+            sc: 0,
+            ac: 0,
+            mac: 0,
+            hp: 0,
+            mp: 0,
+            hit: 0,
+            speed: 0,
+            reserved: 0,
+        });
+        let rec = build_save_record(&saved, "hero", &world, &sessions["hero"], None);
+        assert_eq!(
+            rec.data.bonus_abil,
+            Some(live.clone()),
+            "live BonusAbil 必须回写记录（WorldServer.cs:1284）"
+        );
+        assert_eq!(rec.data.bonus_point, 9, "同段 BonusPoint 回写（:1285）");
+        // ② 载入无行（None；无 bonusability 行的角色）⇒ 也必须以线值落 Some。
+        saved.record.data.bonus_abil = None;
+        let rec = build_save_record(&saved, "hero", &world, &sessions["hero"], None);
+        assert_eq!(
+            rec.data.bonus_abil,
+            Some(live),
+            "载入 None 也必须落线值（否则 db-srv 只记异常、该表一行不改）"
+        );
     }
 
     /// **A3 宿主**：`@退出门派` 成功 ⇒ DelMember + SS_207 登记 + 会话清 `MyGuild` +

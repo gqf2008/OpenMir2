@@ -1217,6 +1217,14 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 
 | T-321 | **卡 `openmir2-oracle-defect-drop`：A01/A02 默认修（与 oracle 字面有意偏差）**——oracle 全仓无 `MapItem.ItemId = …` 赋值点（`Data/MapItem.cs:41` 注释）⇒ `Envirnoment.AddItemToMap` 首行 `ItemId == 0` 拒绝 ⇒ 丢弃物品/丢金币/死亡掉落恒不落地（T-19/T-25/T-82）。默认臂：物品 `ItemId = UserItem.MakeIndex`；金币 `ItemId = World::alloc_map_item_id()`（`SimState` 专用单调正数；oracle 注释行的 `ActorMgr.GetNextIdentity()` 是 Guid 随机，本仓以确定性计数器替代、值不可观测）。literal 臂 `MIR2_ORACLE_DEFECTS=literal` 逐字节复刻字面。 | **有意的玩家可见差异**：默认臂丢东西/丢钱/死亡掉落会发生（literal 臂不发生）。未接线：`RM_ITEMSHOW` 广播（T-179）、金币合并分支/5 件上限、脚本掉落。 | 总监 `opc-fb` 2026-12-05 裁定（工作令 `oracle-defect-drop-order-20261205.md`）；作者 `openmir2-b9a`；tier=L（确定性门禁 + 两臂用例） |
 
+## 加点回写：存档构造器回写 `BonusAbil`（2026-12-06；卡 `openmir2-bonus-abil-writeback`，tier=L）
+
+> 工作令：卡面 `docs/issues/openmir2-bonus-abil-writeback.md`（P1）。修复臂**已收敛**（本行登记修复本身）：
+
+| 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
+| --- | --- | --- | --- |
+| T-330 | **存档构造器回写 `rec.data.bonus_abil`（= oracle `MakeSaveRcd` 的 `playerInfo.BonusAbil = playObject.BonusAbil`，`src/GameSrv/Word/WorldServer.cs:1284` `BonusAbil`）**：修复前 `mir2-rs/bins/game-svr/src/lib.rs` 的 `build_save_record_with_map_name` 只写 `rec.data.bonus_point`（`:1285`）、无 `bonus_abil` 写点 ⇒ `characters_bonusability` 的 UPDATE 写回登录载入旧值（db-srv `mir2-rs/bins/db-srv/src/playdata.rs:728` `save_bonusability` 的 UPDATE-only 语义 1:1，不改）。修复 = 在 `rec.data.bonus_point = sg.bonus_point;` 同段加 `rec.data.bonus_abil = Some(sg.equip.bonus_abil.clone());`（记录侧与会话侧 `NakedAbility` 同型，直接 clone）。 | **已收敛**：修复后 `rec.data.bonus_abil` 与 `sg.equip.bonus_abil` 一致（单测 `w_bonus_abil_persists_live_bonus_abil_to_record`；红牙：撤写行 ⇒ `left Some(dc:1…)` 红、还原后 sha256 一致复绿）。修复前真机证据：2026-12-06 窗口 `E:/UserTemp/window-20261206/s3/`（`BonusPoint 15→9`、`characters_bonusability` 不变）。 | 作者登记（`openmir2-48`，卡 `openmir2-bonus-abil-writeback`，tier=L）；总监 `opc-fb` 2026-12-06 裁定：whitelist 行「已收敛」+ 预约表「已落地」。 |
+
 ## 玩家受击登记链的折叠口径（2026-12-06；卡 `openmir2-pvp-struck-hitter`，tier 由 review 定）
 
 | 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
