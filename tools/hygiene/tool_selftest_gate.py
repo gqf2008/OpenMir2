@@ -160,6 +160,11 @@ REGISTRY = [
     ("count_m1_logs", ["tools/m1-acceptance/count_m1_logs.py", "--selftest"], False),
     ("selftest_proxy", ["tools/capture/selftest_proxy.py", "--selftest"], False),
     ("selftest_gate_shadow", ["tools/gw-capture/selftest_gate_shadow.py", "--selftest"], False),
+    # 卡 client-ability-layout（811 布局窗口，2026-12-06）：三条抓包/解码工具都是离线自测
+    # （合成帧：oracle 串读成 8980/0、客户端串读成 20/35，B/C 逐字节回读），<1s。
+    ("pcapng_811", ["tools/gw-capture/pcapng_811.py", "--selftest"], False),
+    ("probe_811", ["tools/gw-capture/probe_811.py", "--selftest"], False),
+    ("proxy_811", ["tools/gw-capture/proxy_811.py", "--selftest"], False),
     ("load_report", ["tools/botload/load_report.py", "selftest"], False),
     # 卡 openmir2-botsrv-loh-growth：counters CSV -> A8-trend 复算（合成夹具 13 条；缺计数器/空样本/坏时间戳 fail-closed）。
     ("counters_series", ["tools/botload/counters_series.py", "--selftest"], False),
@@ -251,6 +256,12 @@ OUT_OF_SCOPE = {
         "无独立 CLI 入口（`--selftest` 空转 rc=0、无输出）：它是 `compare_runs selftest` 的实现模块，已被 compare_runs 覆盖 ⇒ 单列会假绿",
     "tools/db-parity/newchr_delchr_selchr_probe.py":
         "需要真实 MySQL 与建/删/选角色状态（真机），不能离线判红",
+    "tools/gw-capture/capture_811_pktmon.ps1":
+        "管理员 pktmon 抓包（UAC + 实时登录流量 + pktmon/etl2pcap 工具链），无 -Selftest 入口、无可离线复跑的判据"
+        "（外部产物 ETL），故出域；判据离线部分由 pcapng_811.py 的 --selftest 覆盖",
+    "tools/gw-capture/run_proxy_811_window.ps1":
+        "窗口编排：起影子代理 + 真实客户端登录现网栈（占 7200 / 真实登录），无 -Selftest 入口、不能离线判红；"
+        "代理与 811 解析的离线牙由 proxy_811.py / pcapng_811.py 的 --selftest 覆盖",
 }
 
 
