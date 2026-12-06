@@ -26950,7 +26950,17 @@ fn apply_pk_weapon_unlock(
         hunger_status: sg.hunger_status,
         hit_speed: sg.hit_speed,
     };
-    // oracle 发送序 `RM_ABILITY` → `RM_SUBABILITY`（`:1625/1626`）；线上序由队列键给出。
+    // oracle 源序：诅咒红字 `SysMsg(TheWeaponIsCursed)`（`:1614/:1621`）**先于**
+    // `RM_ABILITY` → `RM_SUBABILITY`（`:1625/1626`）；线上出队序由每收件人的队列键给出。
+    if moved {
+        push_pk_sysmsg(
+            buf,
+            online,
+            target,
+            world.pk_msg_red,
+            &world.pk_weapon_cursed_msg,
+        );
+    }
     for ident in [
         mir2_protocol::messages::RM_ABILITY,
         mir2_protocol::messages::RM_SUBABILITY,
@@ -26966,15 +26976,6 @@ fn apply_pk_weapon_unlock(
         if let Some(body) = game_svr::pickwire::notice_frame(&notice, &wire) {
             buf.push_addressed(target, entry.socket, (ident & 0xFF) as u8, body);
         }
-    }
-    if moved {
-        push_pk_sysmsg(
-            buf,
-            online,
-            target,
-            world.pk_msg_red,
-            &world.pk_weapon_cursed_msg,
-        );
     }
 }
 
@@ -84417,7 +84418,13 @@ SendRefMsgRange=15
         drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
         let frames = drain_pk_frames(&mut rx);
 
-        // killer：752 → 52 → 656 → 谋杀红字 → 诅咒红字（两条 11004 同键，按入队序出队）。
+        // killer：752 → 52 → 656 → 诅咒红字 → 谋杀红字。
+        // 源序（入队序）= 谋杀（`PlayObject.cs:1729`）→ 诅咒（`:1736` → `:1614`）；两条
+        // 11004 同键 `(byte)RM_SYSMESSAGE = 252`，线上序由每收件人的 .NET 四叉堆
+        // （`NetPriorityQueue`，**非稳定**）决定：本队列 5 条
+        // `[656(144), 谋杀(252), 诅咒(252), 52(67), 752(62)]` 依次出 `62→67→144` 后
+        // `swap_remove(0)` 把末元素（诅咒）落根 ⇒ 诅咒先于谋杀。这是 oracle `MsgQueue`
+        // 自身行为（`BaseObject.Run` 最小键出队），不是实现侧排序。
         assert_eq!(
             idents_of(&frames, 901),
             vec![
@@ -84430,11 +84437,15 @@ SendRefMsgRange=15
             "killer 侧泵序"
         );
         let k_texts = sysmsgs_of(&frames, 901);
-        assert_eq!(k_texts[0], crate::enter::gbk("你犯了谋杀罪!!!"), "T2");
+        assert_eq!(
+            k_texts[0],
+            crate::enter::gbk("你的武器被诅咒了!!!"),
+            "同键 11004 的四叉堆出队序先到诅咒"
+        );
         assert_eq!(
             k_texts[1],
-            crate::enter::gbk("你的武器被诅咒了!!!"),
-            "武器诅咒红字"
+            crate::enter::gbk("你犯了谋杀罪!!!"),
+            "T2：谋杀红字随后（源序在先、线上序在后）"
         );
         // victim：656（观察者广播）+「你被%s杀害了!!!」（DotNet 面：`%s` 字面，T17）。
         assert_eq!(
@@ -84655,7 +84666,9 @@ SendRefMsgRange=15
         drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
         let frames = drain_pk_frames(&mut rx);
 
-        // 被杀者（被罚方）：752 → 52 → 656 → 谋杀红字 → 诅咒红字。
+        // 被杀者（被罚方）：752 → 52 → 656 → 诅咒红字 → 谋杀红字。
+        // 同默认臂：源序谋杀 ``:1729`` → 诅咒 ``:1736``，同键 11004 的线上序由四叉堆
+        // 决定（5 条队列 [656(144), 谋杀(252), 诅咒(252), 52(67), 752(62)] ⇒ 诅咒先出）。
         assert_eq!(
             idents_of(&frames, 902),
             vec![
@@ -84668,12 +84681,16 @@ SendRefMsgRange=15
             "oracle 臂：罚则帧投被杀者"
         );
         let v_texts = sysmsgs_of(&frames, 902);
-        assert_eq!(v_texts[0], crate::enter::gbk("你犯了谋杀罪!!!"));
-        assert_eq!(v_texts[1], crate::enter::gbk("你的武器被诅咒了!!!"));
-        // 击杀者只收「你被<被杀者>杀害」。
+        assert_eq!(v_texts[0], crate::enter::gbk("你的武器被诅咒了!!!"));
+        assert_eq!(v_texts[1], crate::enter::gbk("你犯了谋杀罪!!!"));
+        // 击杀者收「你被<被杀者>杀害」；另收被罚方 656 的观察者广播（`SendRefMsg` 半径内，
+        // `IncPkPoint → RefNameColor`，`PlayObject.cs:4385` 同链）。
         assert_eq!(
             idents_of(&frames, 901),
-            vec![mir2_protocol::messages::SM_SYSMESSAGE]
+            vec![
+                mir2_protocol::messages::SM_CHANGENAMECOLOR,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+            ]
         );
         assert_eq!(
             sysmsgs_of(&frames, 901),
