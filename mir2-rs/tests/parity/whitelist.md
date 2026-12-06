@@ -1186,7 +1186,7 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 ## 原版缺陷修复：喊话 `!` 出帧 + 属性点加点生效（2026-12-05；卡 `openmir2-oracle-defect-chat-abil`，tier=R）
 
 > 工作令：`E:/OPC/docs/handoffs/oracle-defect-chat-abil-order-20261205.md`（A03/A04）。两笔都是**默认修复**，
-> 单开关 `MIR2_ORACLE_DEFECTS=literal`（进程启动读一次，`oracle_defects::OracleDefects`）整体退回字面复刻；
+> 单开关 `MIR2_ORACLE_DEFECTS=literal`（共享模块 `mir2_shared::oracle_defects`，进程启动 `install_from_env` 读一次）整体退回字面复刻；
 > 未设/其它值 = 修复臂。**T-118 的行为判据自本卡起以本行为准**（T-118 原文保留作历史依据，不改其行）。
 > `tier_why`：喊话投递与加点 HUD 都是真机可见行为面 ⇒ R 级，`window_required: true`。
 

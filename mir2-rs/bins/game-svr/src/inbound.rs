@@ -55,8 +55,8 @@
 //! - **`CM_USERMAKEDRUGITEM` 的 `Merchant.ClientMakeDrugItem` 体**（`Merchant.cs:1432`）：依赖
 //!   `MakeItem` 配方 + 背包/元宝，归商店车道 ⇒ 本模块只产出商人与距离门。
 
-use crate::oracle_defects::OracleDefects;
 use mir2_protocol::messages;
+use mir2_shared::oracle_defects::OracleDefects;
 
 /// R1 余 10 条入站消息号（`lib.rs` 的派发臂按此表判定，见模块头）。
 pub const INBOUND_IDENTS: [u16; 10] = [
@@ -343,14 +343,14 @@ pub fn client_adjust_bonus(
     defects: OracleDefects,
 ) -> AdjustBonus {
     // 字面臂：`new NakedAbility()`（全零）；修复臂：客户端增量（缺体/短体 ⇒ 全零 = FillChar）。
-    let bonus_abil = if defects.is_literal() {
+    let bonus_abil = if matches!(defects, OracleDefects::Literal) {
         naked_zero()
     } else {
         body.and_then(decode_naked_ability)
             .unwrap_or_else(naked_zero)
     };
     let n_totle_use_point = naked_total(&bonus_abil);
-    let legal = if defects.is_literal() {
+    let legal = if matches!(defects, OracleDefects::Literal) {
         // C# 移植字面：唯一的门 `nPoint + 0 == BonusPoint`。
         n_point + n_totle_use_point == bonus_point
     } else {
@@ -373,7 +373,7 @@ pub fn client_adjust_bonus(
     }
     // 原版内层 `if nTotleUsePoint > 0`（`ObjBase.pas:16485`）：合法但零增量 ⇒ 静默 no-op。
     // C# 移植字面没有内层门 ⇒ 字面臂照旧「重算 + 出帧」。
-    let apply = defects.is_literal() || n_totle_use_point > 0;
+    let apply = matches!(defects, OracleDefects::Literal) || n_totle_use_point > 0;
     if !apply {
         return AdjustBonus {
             applied: false,
@@ -391,7 +391,7 @@ pub fn client_adjust_bonus(
         recalc: true,
         send_ability: true,
         send_subability: true,
-        bonus_abil_delta: if defects.is_literal() {
+        bonus_abil_delta: if matches!(defects, OracleDefects::Literal) {
             None
         } else {
             Some(bonus_abil)

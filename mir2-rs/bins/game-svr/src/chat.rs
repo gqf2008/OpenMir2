@@ -33,7 +33,7 @@
 //! **说话者 ActorId**（同族广播 `SendRefMsg` 一律 `targetObject.SendMsg(this, …)`，
 //! `BaseObject.Message.cs:433/440/464/470`；`RM_CRY`⇒`SM_HEAR` 用 `processMsg.ActorId`，
 //! `PlayObject.Message.cs:1712`）。
-//! `MIR2_ORACLE_DEFECTS=literal`（[`crate::oracle_defects::OracleDefects`]）复刻字面：零帧 +
+//! `MIR2_ORACLE_DEFECTS=literal`（[`mir2_shared::oracle_defects::OracleDefects`]）复刻字面：零帧 +
 //! 仅当收件人非空时记一条 ERR（oracle 进循环才会抛）。`FilterSendMsg` 支（`PlayObject.Chat.cs:195`）
 //! 本仓未建模，不在本卡范围；行会战比分的第二处 `CryCry`（`PlayObject.Message.cs:544`）与
 //! 死代码 `HearMsg`（`BaseObject.cs:1427`）只登记、不动。
@@ -393,7 +393,7 @@ pub fn cry_text(chr_name: &[u8], say: &[u8]) -> Vec<u8> {
 
 /// `RM_CRY` 投递产生的帧（`PlayObject.Message.cs:1712` 的 `RM_CRY` 支）：
 /// `SM_HEAR(40)`、`Recog = processMsg.ActorId`（= `CryCry` 的 `baseObject.ActorId`；维修后
-/// 传**说话者**，见模块头与 [`crate::oracle_defects`]）、`Param=MakeWord(f_color, b_color)`、
+/// 传**说话者**，见模块头与 [`mir2_shared::oracle_defects`]）、`Param=MakeWord(f_color, b_color)`、
 /// `Tag=0`、`Series=1`、尾 `EncodeString("(!)"+ChrName+": "+sText)`。
 ///
 /// 默认模式由 `lib.rs::handle_local_shout` 对 [`cry_targets`] 逐人投递；`literal` 模式不投递

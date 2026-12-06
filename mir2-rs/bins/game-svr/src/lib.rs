@@ -159,7 +159,7 @@ mod magicaudit;
 mod magicwire;
 mod mapwire;
 mod notice;
-mod oracle_defects;
+use mir2_shared::oracle_defects;
 /// 卡 `openmir2-magic-serverconf-batch-plan`：magic 驱动的 ServerConf 共享入口（只读 golden，
 /// 不读 `Server.conf`；细节见文件头）。测试/驱动用 `crate::parity_serverconf::apply_serverconf_fixture`。
 /// **只在测试构建存在**：消费方（magic 驱动）全在 `#[cfg(test)] mod tests` 里，非测试构建若
@@ -3823,24 +3823,13 @@ async fn run_inner(args: &[String]) -> Result<()> {
         strings::NameTemplateFormat::ENV_KEY,
         name_template_shown
     );
-    // 卡 `openmir2-oracle-defect-chat-abil`：原版缺陷复刻开关 `MIR2_ORACLE_DEFECTS`——
-    // 进程启动时读**一次**并写入配置（消费面都是纯函数/配置字段，不读环境）。
-    // 未设 / 空串 / 其它值 = 两笔修复生效；**恰等于** `literal` ⇒ A03 喊话零帧 + A04 加点
-    // 不生效两笔字面复刻（拼错的取值在这里可见）。
-    let oracle_defects_raw = std::env::var(oracle_defects::OracleDefects::ENV_KEY);
-    let oracle_defects_mode =
-        oracle_defects::OracleDefects::from_env_value(oracle_defects_raw.as_deref().ok());
-    let oracle_defects_shown = match oracle_defects_raw.as_deref() {
-        Ok(v) => v.to_string(),
-        Err(std::env::VarError::NotPresent) => "<未设>".to_string(),
-        Err(std::env::VarError::NotUnicode(_)) => "<非 Unicode>".to_string(),
-    };
+    // 卡 `openmir2-oracle-defect-chat-abil`：复用上面 `mir2_shared::oracle_defects::install_from_env()`
+    // 已安装的**同一份**模式（进程只读一次环境）；A03 喊话帧与 A04 加点按它选臂。
     glog!(
         "INF",
-        "原版缺陷复刻模式：{}（{}={}）；覆盖：A03 喊话帧、A04 加点",
+        "原版缺陷复刻模式：{}（{}）；覆盖：A03 喊话帧、A04 加点",
         oracle_defects_mode.as_str(),
-        oracle_defects::OracleDefects::ENV_KEY,
-        oracle_defects_shown
+        mir2_shared::oracle_defects::OracleDefects::ENV_KEY
     );
     // 拷出（`bool`）供 `move` 闭包使用；`cfg` 在 spawn 之后还要用（IDS/DB 端点）。
     let show_rank_level_name = cfg.show_rank_level_name;
@@ -4554,7 +4543,6 @@ async fn run_inner(args: &[String]) -> Result<()> {
         cry_msg_f_color: cfg.cry_msg_f_color,
         cry_msg_b_color: cfg.cry_msg_b_color,
         can_shout_msg_level: cfg.can_shout_msg_level,
-        oracle_defects: oracle_defects_mode,
         b4: mir2_world_bevy::magic_effect::MabMabeConfig {
             hit_rand_rate: cfg.mab_mabe_hit_rand_rate,
             hit_min_lv_limit: cfg.mab_mabe_hit_min_lv_limit,
@@ -6214,7 +6202,7 @@ fn handle_local_shout(
     }
     // 收件人集合按 oracle `CryCry`（同图、`!Ghost`、`|dx|,|dy| < 50`，含说话者自己）。
     let targets = chat::cry_targets(world, speaker.actor_id, chat::SEND_CRY_RANGE);
-    if defects.is_literal() {
+    if defects == oracle_defects::OracleDefects::Literal {
         // **oracle NRE 字面复刻（T-118）**：`CryCry` 对每个收件人调
         // `SendMsg(null, RM_CRY, …)`，`BaseObject.SendMsg` 在
         // `ActorId = baseObject.ActorId`（`BaseObject.Message.cs:154`）抛 NRE，被
@@ -34498,10 +34486,6 @@ struct EnterConfig {
     /// `lib.rs::handle_local_shout` 线上消费；`literal` 模式零帧，不读。
     cry_msg_f_color: u8,
     cry_msg_b_color: u8,
-    /// **原版缺陷复刻模式**（`MIR2_ORACLE_DEFECTS`，进程启动读一次）：
-    /// `literal` ⇒ 卡 `openmir2-oracle-defect-chat-abil` 的两笔修复（A03 喊话帧 / A04 加点）
-    /// 退回 oracle 字面缺陷；未设/其它值 = 修复生效。
-    oracle_defects: oracle_defects::OracleDefects,
     /// `[Setup] CanShoutMsgLevel`（`!` 喊话等级门；缺省 7，部署件 34）。
     can_shout_msg_level: i32,
     /// **P3-B4**：`[Setup]` 的 `MabMabe*` / `AmyOunsulPoint`（缺省 = oracle 缺省）。
@@ -34696,7 +34680,6 @@ impl EnterConfig {
             cry_msg_f_color: 0,
             cry_msg_b_color: 0x97,
             can_shout_msg_level: 7,
-            oracle_defects: oracle_defects::OracleDefects::Fixed,
             b4: mir2_world_bevy::magic_effect::MabMabeConfig::default(),
             ground: GroundCfg {
                 human_max_gold: 5_000_000,

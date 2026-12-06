@@ -9,7 +9,7 @@
 ## 1. 范围与裁定
 
 两笔 oracle 移植缺陷，均**默认修复**；单开关 `MIR2_ORACLE_DEFECTS=literal`（进程启动读一次，
-`oracle_defects::OracleDefects`；只有恰等于 `literal` 才进字面臂，大小写敏感、不 trim，与
+`mir2_shared::oracle_defects::OracleDefects`（`install_from_env` 启动安装一次）；只有恰等于 `literal` 才进字面臂，大小写敏感、不 trim，与
 `MIR2_NAME_TEMPLATE_FORMAT` 同解析口径）把两笔整体退回字面复刻。
 
 | 片 | 缺陷（oracle / C#） | 裁定 | 工作令判据（本卡落地的用例） |
@@ -59,8 +59,11 @@
 
 ## 3. 实现（符号锚；`bins/game-svr/**` 是高 churn 文件，按规定不写行号）
 
-- 新增 `mir2-rs/bins/game-svr/src/oracle_defects.rs`：`OracleDefects{Fixed, Literal}`、`ENV_KEY`、
-  `from_env_value`、`as_str`、`is_literal`（2 条单测）。
+- 开关语义由**共享模块** `mir2_shared::oracle_defects`（卡 `openmir2-oracle-defect-gm-script` 的 `499beafe4`，
+  T-317/T-318）提供：`OracleDefects{Fixed, Literal}`、`install_from_env()`（启动安装一次；`var_os`，
+  非 UTF-8 即报错）、`current()`、`ENV_KEY`、`from_env_value`、`as_str`。本卡初版曾自带
+  `bins/game-svr/src/oracle_defects.rs`，rebase 到 `586d10abe` 时已删除并改为引用共享模块
+  （语义只留一份，见 §7 收敛提交）。
 - A03：`mir2-rs/bins/game-svr/src/chat.rs` 的 `cry_text` / `cry_hear_frame` 转生产（`cry_targets`
   语义不变）；`lib.rs::handle_local_shout` 按 `cry_targets` 逐人投递
   （`Recog = speaker.actor_id`），字面臂只写 tick + ERR；`ChatHost.cry_msg_f_color/cry_msg_b_color/defects`、
@@ -84,7 +87,7 @@
 
 ## 5. 用例与牙（每条牙实跑红 → sha256 还原）
 
-### A03（rebase 后提交 `39f72e153`；rebase 前 `02a4877dc`）
+### A03（rebase 到 `586d10abe` 后提交 `2d463decc`；此前 `39f72e153`/`02a4877dc`）
 
 | 用例 | 断言 | 牙（实跑红） |
 | --- | --- | --- |
@@ -130,8 +133,9 @@
 
 | 提交 | 内容 | 门禁 |
 | --- | --- | --- |
-| `39f72e153`（rebase 前 `02a4877dc`） | A03 喊话投递（4 文件 +427/−65） | 定向测试全绿；两条牙红→sha256 还原 |
-| 本提交 | A04 加点两臂 + 测试 + T-320 登记 + 本卡；附带 D-13 行号锚 `198`→`202`（A03 副作用的收口，`whitelist_anchor_gate.py check` 绿） | 见下方回填 |
+| `2d463decc`（rebase 到 `586d10abe`；此前 `39f72e153`/`02a4877dc`） | A03 喊话投递（4 文件 +427/−65） | 定向测试全绿；两条牙红→sha256 还原 |
+| `bd64bf45a`（rebase 到 `586d10abe`） | A04 加点两臂 + 测试 + T-320 登记 + 本卡；附带 D-13 行号锚 `198`→`202`（A03 副作用的收口，`whitelist_anchor_gate.py check` 绿） | 见下方回填 |
+| 收敛提交 | 删 `bins/game-svr/src/oracle_defects.rs`，`EnterConfig/ChatHost/InboundFramesCtx` 统一引用 `mir2_shared::oracle_defects`（总监指令；master `586d10abe` 已含 `499beafe4` 共享模块） | 待编译窗口回填 |
 
 门禁证据（2026-12-06，`CARGO_TARGET_DIR=E:/UserTemp/b9b-chat-abil-target`）：
 
@@ -157,5 +161,7 @@
 
 ## 9. 状态
 
-`needs-review`：A03/A04 两笔已提交并 rebase 到 `walgit/master`（`90f62ca00`）；
-定向用例、四条牙与全量门禁见 §5/§7；真机窗口证据（§8）另批回填。
+`needs-review`：A03/A04 两笔已提交并 rebase 到 `walgit/master`（`586d10abe`）；
+定向用例、四条牙与全量门禁见 §5/§7。按总监收敛指令，开关语义已改为引用共享模块
+`mir2_shared::oracle_defects`（本地实现已删，见 §7 收敛提交）；收敛后的门禁待编译窗口
+（总监要求 1d 总监门跑完前不起编译）回填。真机窗口证据（§8）另批回填。
