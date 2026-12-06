@@ -355,7 +355,8 @@ K2 草案的「逐个换图入口各一颗」并入 K16；K1 由 K12 细化。K3
 
 **并线（2026-12-06，master `886d8875c`；未编译）**：两处代码冲突已解——
 `map.rs` 的 `safe_area` 与挖矿的 `mine`/`mine2` 字段与访问器**并存**（`MINE` 段已在现网地图里出现）；
-宿主 `push_map_flags` **吸收并线的 `set_map_mine(map_id, f.mine, f.bo_mine2)`**（六个旗标），
+宿主 `push_map_flags` **吸收并线的 `set_map_mine(map_id, f.mine, f.bo_mine2)`**（六个 setter、七个旗标名：
+`FIGHT3` 并在 `set_map_fight_zone` 的入参、`MINE2` 并在 `set_map_mine` 的入参），
 `sim_loop` 与 `sync_map_flags_into_world` 继续共用它（并线前 master 在每处各写一份）。
 K13 宿主用例扩成六旗标断言（含 `MINE`；`MINE2` 断言为假）。
 

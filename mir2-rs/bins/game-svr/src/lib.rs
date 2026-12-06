@@ -36404,10 +36404,12 @@ fn flush_map_mode_writes(
 
 /// **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：把一张地图的注册表 Flag 推给世界镜像。
 ///
-/// 六个旗标（启动灌入与 `SETMAPMODE` 落库后的回填共用本函数，两处入口不再各抄一份）：
-/// `boEXPRATE`/`ExpRate`、`boNEEDHOLE`、`FightZone`/`Fight3Zone`、`NoDropItem`、
-/// `MINE`/`MINE2`（卡 `openmir2-mining`）、`SafeArea`（只供实体 `Flags.in_safe_zone` 派生；
-/// 无参 `InSafeZone()` 恒等于地图 `SafeArea` 旗标，oracle `BaseObject.cs:1783`）。
+/// **六个 setter**、覆盖**七个旗标名**（`FIGHT3` 并在 `set_map_fight_zone` 的入参里，
+/// `MINE2` 并在 `set_map_mine` 的入参里）。启动灌入与 `SETMAPMODE` 落库后的回填共用本函数，
+/// 两处入口不再各抄一份。旗标：`boEXPRATE`/`ExpRate`、`boNEEDHOLE`、`FightZone`(`+FIGHT3`)、
+/// `NoDropItem`、`MINE`(`+MINE2`，卡 `openmir2-mining`)、`SafeArea`（只供实体
+/// `Flags.in_safe_zone` 派生；无参 `InSafeZone()` 恒等于地图 `SafeArea` 旗标，oracle
+/// `BaseObject.cs:1783`）。
 fn push_map_flags(world: &mut mir2_world_bevy::World, map_id: usize, f: &mir2_envir::MapInfoFlag) {
     world.set_map_exp_rate(map_id, f.bo_exprate.then_some(f.exp_rate));
     // `Envir.Flag.boNEEDHOLE`（route 落地门；`PlayObject.cs:1874` 作为目标图读）。
@@ -40374,8 +40376,8 @@ fn sim_loop(
         // **P2-3a**：只给本片拥有的图灌 Flag（stub 不参与；单片 = 全部 ⇒ 逐字节不变）。
         for &map_id in shard_runtime.layout().maps_of(local_shard) {
             if let Some(f) = reg.flag_of(map_id) {
-                // 六个地图旗标（含 `MINE`/`MINE2` 与 `SafeArea`；卡 `openmir2-mining` /
-                // `openmir2-safe-zone-flag-writepoint`）。
+                // 六个 setter（七个旗标名；含 `MINE`/`MINE2` 与 `SafeArea`；卡
+                // `openmir2-mining` / `openmir2-safe-zone-flag-writepoint`）。
                 push_map_flags(world, map_id, f);
             }
         }
@@ -60224,7 +60226,7 @@ break
         assert_eq!(rig.sessions["hero"].state.wabil.hp, 90, "53 投影同步");
     }
 
-    /// **C0 判据 K13**：`push_map_flags` 一次推六个旗标（含 `MINE` 与 `SafeArea`）——
+    /// **C0 判据 K13**：`push_map_flags` 一次推六个 setter（七个旗标名；含 `MINE` 与 `SafeArea`）——
     /// `sim_loop`（启动灌入）与 `sync_map_flags_into_world`（SETMAPMODE 回填）共用本函数。
     #[test]
     fn push_map_flags_pushes_all_six_including_safe() {
