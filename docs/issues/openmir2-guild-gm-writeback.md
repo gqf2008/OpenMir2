@@ -75,8 +75,8 @@ oracle 的命令体翻的是**同一个** `PlayObject` 字段（`src/Modules/Gam
 
 `python -I -B tools/hygiene/docs_anchor_gate.py --prose --base 091a4893a --paths docs/issues/openmir2-guild-gm-writeback.md`
 → **rc=0**，原文：`prose-anchor gate：检查 3 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0` / `RESULT: GREEN`。
-（初版卡面写裸文件名 `LetGuildCommand.cs:12` 被同一门判 `PROSE_ANCHOR_PATH_MISSING` 红；已全部改为
-相对仓库根全路径：`src/Modules/GameCommand/Commands/LetGuildCommand.cs:12`、
+（初版卡面的 oracle 命令文件锚写成裸文件名（无 `src/...` 前缀）被同一门判
+`PROSE_ANCHOR_PATH_MISSING` 红；已全部改为相对仓库根全路径：`src/Modules/GameCommand/Commands/LetGuildCommand.cs:12`、
 `src/Modules/GameCommand/Commands/BanGuildChatCommand.cs`、`src/M2Server/Player/PlayObject.cs:903/1007`、
 `src/GameSrv/Word/WorldServer.cs`。）
 白名单侧：`python -I -B tools/whitelist/t_reservation_gate.py check` → rc=0
