@@ -22654,7 +22654,7 @@ mod weapon_durability_tests {
             w1.entities.get(k1).unwrap().pvp_flag,
             w2.entities.get(k2).unwrap().pvp_flag
         );
-        assert_eq!(w1.sim.rng.drawn(), w2.sim.rng.drawn(), "取数次数一致");
+        assert_eq!(w1.sim.rng.draws(), w2.sim.rng.draws(), "取数次数一致");
         let mut a = w1.sim.rng.clone();
         let mut b = w2.sim.rng.clone();
         assert_eq!(a.random(), b.random(), "RNG 流位置/状态一致");
@@ -22670,10 +22670,10 @@ mod weapon_durability_tests {
         fn draws_for(entry_pk_point: i32) -> (i32, usize, Option<i32>) {
             let (mut w, killer, _victim) = pk_death_pair(10);
             w.entities.pvp_state_mut(killer).unwrap().pk_point = entry_pk_point;
-            let before = w.sim.rng.drawn();
+            let before = w.sim.rng.draws();
             let mut rec = TickRecord::default();
             w.settle_deaths(&mut rec, true);
-            let used = (w.sim.rng.drawn() - before) as usize;
+            let used = (w.sim.rng.draws() - before) as usize;
             let roll = rec
                 .pk_settlements
                 .first()
@@ -22799,10 +22799,10 @@ mod weapon_durability_tests {
         fn run(oracle: bool) -> (World, i32, i32, TickRecord, u32) {
             let (mut w, killer, victim) = pk_death_pair(10);
             w.set_pk_settlement_config(100, 500, oracle);
-            let before = w.sim.rng.drawn();
+            let before = w.sim.rng.draws();
             let mut rec = TickRecord::default();
             w.settle_deaths(&mut rec, true);
-            let used = w.sim.rng.drawn() - before;
+            let used = w.sim.rng.draws() - before;
             (w, killer, victim, rec, used)
         }
 
