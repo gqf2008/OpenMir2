@@ -32,10 +32,10 @@ oracle 的掌门申请攻城在 `Castle.AddAttackerInfo(MyGuild)` 一步落在�
   `InAttackerList(Guild)` 命中 ⇒ false；否则 `AttackDate = M2Share.AddDateTimeOfDay(now, StartCastleWarDays)`
   （`src/M2Server/M2Share.cs:458-493` 函数体整段注释、只 `return DateTime.Now` ⇒ **申请日 = 当天**，照搬）
   + `AttackWarList.Add` + `SaveAttackSabukWall()` + `SendServerGroupMsg(SS_212, …)`。
-- 申请表写 `Castle/<ConfigDir>/AttackSabukWall.txt`（`UserCastle.cs:243-296`）；行格式
+- 申请表写 `Castle/<ConfigDir>/AttackSabukWall.txt`（`src/M2Server/Castle/UserCastle.cs:243-296`）；行格式
   `<会名>       "<DateTime>"`（`src/Modules/...` 侧 `StringList.SaveToFile` 只写**已存在**的文件）。
 - `~@request_ok` 是固定 NPC 脚本标签（部署 `Envir/Npc_Def/比奇国王-0122.txt` 内有该标签；
-  `$CASTLEWARDATE` 展开走既有脚本引擎 `NormNpc.cs:805-831` 同口径）。
+  `$CASTLEWARDATE` 展开走既有脚本引擎 `src/M2Server/Npc/NormNpc.cs:805-831` 同口径）。
 
 ## 2. 实现（写集：`guild_official.rs` + `lib.rs` + 白名单 + 本卡）
 
@@ -94,7 +94,7 @@ oracle 的掌门申请攻城在 `Castle.AddAttackerInfo(MyGuild)` 一步落在�
 - `cargo run -p msgcodegen -- --check`：rc=0，604 条常量一致（`s2-gate-msgcodegen.txt`）。
 - `t_reservation_gate.py check`：**GREEN**（预约表 314 行 / whitelist 312 号，max T-333）（`s2-gate-t-reservation.txt`）。
 - 白名单锚门：**ALL PASS（715 条锚）**（`s2-gate-whitelist-anchor.txt`）。
-- 散文锚 `docs_anchor_gate.py --prose --base walgit/master`：结果随交件回填（`s2-gate-docs-anchor.txt`）。
+- 散文锚 `docs_anchor_gate.py --prose --base walgit/master`：**rc=0，GREEN**（6 检查 / 0 悬空 / 0 越界；`s2-gate-docs-anchor.txt`）。
 
 ## 5. 不做 / 残留
 
