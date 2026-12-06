@@ -34404,6 +34404,156 @@ fn apply_pending_gm_m_commands(
     }
 }
 
+/// **B3（卡 `openmir2-castle-claim`，T-335）**：`castle_war_tick` 的事件排水。
+///
+/// 模型已落状态半（授城字段 / 停战字段）；本函数只做 oracle 的宿主侧：
+/// - `AreaState` ⇒ 本人 `SM_AREASTATE(766)`（`registry.flag_of` 的 bit4 口径）；
+/// - `GrantCastle` ⇒ `SaveConfigFile`（`save_all`）→ 旧/新会 `RefMemberName`（42）→
+///   全服 `[{城} 已被 {会} 占领]`（252 压队）→ SS_204 → SS_211（单服跨服通道，只记日志）；
+/// - `StopWall` ⇒ 全服 `[{城} 攻城战已经结束]`（252 压队）+ SS_204（D7：`ListC` 恒空）。
+#[allow(clippy::too_many_arguments)]
+fn drain_castle_war_events(
+    events: Vec<mir2_world_bevy::castle::CastleWarEvent>,
+    world: &mir2_world_bevy::World,
+    registry: Option<&mir2_envir::MapRegistry>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    displays: &downlink::DisplayTable,
+    guilds: &mir2_world_bevy::GuildManager,
+    castle_store: Option<&game_svr::castle::CastleStore>,
+    castle_broadcast_texts: &mut Vec<String>,
+) {
+    for ev in events {
+        match ev {
+            mir2_world_bevy::castle::CastleWarEvent::AreaState {
+                actor_id,
+                in_guild_war_area,
+            } => {
+                let Some(entry) = online.find_linear_actor(actor_id) else {
+                    continue;
+                };
+                let map_id = world.entities.get(actor_id).map_or(0, |e| e.map_id);
+                let flag = registry
+                    .and_then(|r| r.flag_of(map_id))
+                    .cloned()
+                    .unwrap_or_default();
+                let recog = game_svr::castle::area_state_with(&flag, in_guild_war_area);
+                let body = game_svr::smframe::sm_areastate(recog);
+                if let Some(tx) =
+                    route_to_gate(gates, entry.gate_idx, entry.socket, "766 攻城区状态")
+                {
+                    let _ = tx.send(SimToGate::SendFrame {
+                        socket: entry.socket,
+                        body,
+                    });
+                }
+            }
+            // `RefShowName` 的逐观察者重发属 AOI 侧（`GetChrColor` 按观察者语义），
+            // 本片只产事件，接线登记 T-128。
+            mir2_world_bevy::castle::CastleWarEvent::ShowName { .. } => {}
+            // **B3**：`GetCastle(GuildInfo)` 的状态半已在模型落；宿主侧照 oracle
+            // `UserCastle.cs:539-562` + `PlayObject.Message.cs:330-337`。
+            mir2_world_bevy::castle::CastleWarEvent::GrantCastle {
+                castle_name,
+                guild: _,
+                guild_name,
+                old_guild,
+                ..
+            } => {
+                if let Some(store) = castle_store {
+                    let report = game_svr::castle::save_all(store, &world.castles);
+                    if let Some(e) = &report.list_error {
+                        glog!("ERR", "城堡列表存档失败：{e}");
+                    }
+                    for outcome in &report.castles {
+                        if let game_svr::castle::CastleFileOutcome::Failed(e) = &outcome.sabuk {
+                            glog!("ERR", "城堡 {} 写 SabukW 失败：{e}", outcome.index);
+                        }
+                    }
+                } else {
+                    glog!("WRN", "城堡自动占领：本路径无 CastleStore ⇒ 未落盘（登记）");
+                }
+                let ref_range = chat::send_ref_msg_range();
+                for name in old_guild.iter().chain(std::iter::once(&guild_name)) {
+                    refresh_castle_guild_member_names(
+                        guilds,
+                        name,
+                        online,
+                        world,
+                        displays,
+                        gates,
+                        ref_range,
+                        "城堡自动占领 42",
+                    );
+                }
+                // D8：文案写死 `[{城} 已被 {会} 占领]`（`SendBroadCastMsgExt` ⇒ 252 红字）。
+                let msg = format!("[{castle_name} 已被 {guild_name} 占领]");
+                glog!("INF", "SS_204（单服无接收端）: {msg}");
+                castle_broadcast_texts.push(msg);
+                glog!("INF", "SS_211（单服无接收端）: {guild_name}");
+            }
+            // **B3**：`StopWallconquestWar()` 的状态半已在模型落；宿主只发广播 + SS_204。
+            mir2_world_bevy::castle::CastleWarEvent::StopWall { text, .. } => {
+                glog!("INF", "SS_204（单服无接收端）: {text}");
+                castle_broadcast_texts.push(text);
+            }
+        }
+    }
+}
+
+/// 城堡换主时的「旧会 / 新会各一次 `RefMemberName()`」宿主落地
+/// （oracle `GuildInfo.RefMemberName`，`src/M2Server/Guild/GuildInfo.cs:350-364`：
+/// 逐 rank/成员，仅在线成员 `RefShowName()` ⇒ `SM_USERNAME(42)`，收件人 = `SendRefMsg` 方格扫描，含自己）。
+///
+/// S1（`@沙城`）与 B3（皇宫自动占领）共用；旧会 == 新会时调用方也传两次 ⇒ 照发两遍（oracle 同）。
+#[allow(clippy::too_many_arguments)]
+fn refresh_castle_guild_member_names(
+    guilds: &mir2_world_bevy::GuildManager,
+    guild_name: &str,
+    online: &OnlineRegistry,
+    world: &mir2_world_bevy::World,
+    displays: &downlink::DisplayTable,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    ref_range: i32,
+    log_tag: &str,
+) {
+    let Some(guild) = guilds.find_guild(guild_name) else {
+        return;
+    };
+    let members = guild.ref_member_name(|n| {
+        online
+            .iter()
+            .any(|e| game_svr::shop::eq_label(&e.chr_name, n))
+    });
+    for member in members {
+        let Some(e) = online
+            .iter()
+            .find(|e| game_svr::shop::eq_label(&e.chr_name, &member))
+        else {
+            continue;
+        };
+        let Some(display) = displays.get(e.actor_id) else {
+            glog!(
+                "WRN",
+                "{log_tag} RefMemberName：{member} 无展示表条目 ⇒ 42 不产帧"
+            );
+            continue;
+        };
+        let body = smframe::sm_username(e.actor_id, display.name_color, &display.show_name);
+        for recipient in ref_msg_cache::targets(world, e.actor_id, ref_range) {
+            let Some(t) = online.find_linear_actor(recipient) else {
+                continue;
+            };
+            if let Some(tx) = route_to_gate(gates, t.gate_idx, t.socket, log_tag) {
+                let _ = tx.send(SimToGate::SendFrame {
+                    socket: t.socket,
+                    body: body.clone(),
+                });
+            }
+        }
+    }
+}
+
 /// 族 C（城堡/赛事）的宿主落地段（卡 `openmir2-gm-family-c-castle`，tier=R）。
 ///
 /// - `@SabukWallGold`：`castle.TotalGold` 的 `=`/`-`/`+` + `<0` 钳 0（`-=1` 照抄忽略 nGold）。
@@ -34604,45 +34754,18 @@ fn apply_pending_gm_castle_commands(
         } else {
             glog!("WRN", "@沙城：本路径无 CastleStore ⇒ 未落盘（登记）");
         }
-        // 旧会 / 新会各一次 `RefMemberName()`：逐 rank/成员，仅在线成员 `RefShowName()`
-        // ⇒ `SM_USERNAME(42)`（收件人 = `SendRefMsg` 方格扫描，含自己）。旧会 == 新会时
-        // oracle 也调两次 ⇒ 照发两遍。
+        // 旧会 / 新会各一次 `RefMemberName()`（旧会 == 新会时也调两次，oracle 同）。
         for guild_name in old_guild.iter().chain(std::iter::once(&req.guild_name)) {
-            let Some(guild) = guilds.find_guild(guild_name) else {
-                continue;
-            };
-            let members = guild.ref_member_name(|n| {
-                online
-                    .iter()
-                    .any(|e| game_svr::shop::eq_label(&e.chr_name, n))
-            });
-            for member in members {
-                let Some(e) = online
-                    .iter()
-                    .find(|e| game_svr::shop::eq_label(&e.chr_name, &member))
-                else {
-                    continue;
-                };
-                let Some(display) = displays.get(e.actor_id) else {
-                    glog!(
-                        "WRN",
-                        "@沙城 RefMemberName：{member} 无展示表条目 ⇒ 42 不产帧"
-                    );
-                    continue;
-                };
-                let body = smframe::sm_username(e.actor_id, display.name_color, &display.show_name);
-                for recipient in ref_msg_cache::targets(world, e.actor_id, ref_range) {
-                    let Some(t) = online.find_linear_actor(recipient) else {
-                        continue;
-                    };
-                    if let Some(tx) = route_to_gate(gates, t.gate_idx, t.socket, "@沙城 42") {
-                        let _ = tx.send(SimToGate::SendFrame {
-                            socket: t.socket,
-                            body: body.clone(),
-                        });
-                    }
-                }
-            }
+            refresh_castle_guild_member_names(
+                guilds,
+                guild_name,
+                online,
+                world,
+                displays,
+                gates,
+                ref_range,
+                "@沙城 42",
+            );
         }
         // 全服 `SendBroadCastMsgExt`：正文压队，tick head 之后按 252 红字扇出（同 `@开始攻城`）。
         let msg = format!("[{} 已被 {} 占领]", world.castles[idx].name, req.guild_name);
@@ -46057,57 +46180,52 @@ impl HostLoop {
                     .iter()
                     .filter_map(|e| {
                         let ent = world.entities.get(e.actor_id)?;
+                        let guild_name = ground_sessions
+                            .get(&e.chr_name)
+                            .and_then(|s| s.guild.guild_name.clone());
+                        // `MyGuild` 的对象身份：稳定 FNV（与 S6/S1/S2 同源，不用运行期下标）。
+                        let guild_id = guild_name
+                            .as_deref()
+                            .map(game_svr::castle::guild_id_of_name);
                         Some(mir2_world_bevy::castle::CastleWarPlayer {
                             actor_id: e.actor_id,
                             map_id: ent.map_id,
                             x: ent.x,
                             y: ent.y,
-                            guild_name: ground_sessions
-                                .get(&e.chr_name)
-                                .and_then(|s| s.guild.guild_name.clone()),
+                            death: ent.death,
+                            ghost: ent.ghost,
+                            guild_name,
+                            guild_id,
                         })
                     })
                     .collect();
-                let events = mir2_world_bevy::castle::castle_war_tick(
-                    &world.castles,
-                    &players,
-                    &mut castle_war_states,
+                let local = chrono::Local::now();
+                let castle_now = mir2_world_bevy::castle::CastleNow::new(
+                    mir2_world_bevy::castle::CastleDate::new(
+                        chrono::Datelike::year(&local),
+                        chrono::Datelike::month(&local),
+                        chrono::Datelike::day(&local),
+                    ),
+                    chrono::Timelike::hour(&local) as i32,
                     world.clock_ms,
                 );
-                for ev in events {
-                    match ev {
-                        mir2_world_bevy::castle::CastleWarEvent::AreaState {
-                            actor_id,
-                            in_guild_war_area,
-                        } => {
-                            let Some(entry) = online.find_linear_actor(actor_id) else {
-                                continue;
-                            };
-                            let map_id = world.entities.get(actor_id).map_or(0, |e| e.map_id);
-                            let flag = registry
-                                .as_ref()
-                                .and_then(|r| r.flag_of(map_id))
-                                .cloned()
-                                .unwrap_or_default();
-                            let recog = game_svr::castle::area_state_with(&flag, in_guild_war_area);
-                            let body = game_svr::smframe::sm_areastate(recog);
-                            if let Some(tx) = route_to_gate(
-                                &gates,
-                                entry.gate_idx,
-                                entry.socket,
-                                "766 攻城区状态",
-                            ) {
-                                let _ = tx.send(SimToGate::SendFrame {
-                                    socket: entry.socket,
-                                    body,
-                                });
-                            }
-                        }
-                        // `RefShowName` 的逐观察者重发属 AOI 侧（`GetChrColor` 按观察者语义），
-                        // 本片只产事件，接线登记 T-128。
-                        mir2_world_bevy::castle::CastleWarEvent::ShowName { .. } => {}
-                    }
-                }
+                let events = mir2_world_bevy::castle::castle_war_tick(
+                    &mut world.castles,
+                    &players,
+                    &mut castle_war_states,
+                    castle_now,
+                );
+                drain_castle_war_events(
+                    events,
+                    &world,
+                    registry.as_ref(),
+                    &online,
+                    &gates,
+                    &displays,
+                    &guilds,
+                    castle_store.as_ref(),
+                    &mut castle_broadcast_texts,
+                );
             }
             host_prof.end("HostPeriodic", t);
             scratch.castle_broadcast_texts = castle_broadcast_texts;
@@ -74132,6 +74250,158 @@ break
             .gm
             .pending_change_lord
             .is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **B3（卡 `openmir2-castle-claim`，T-335）**：`drain_castle_war_events` 的授城/停战宿主落地。
+    ///
+    /// 授城 ⇒ `SaveConfigFile`（`Castle/Castle/SabukW.txt` 的 `OwnGuild` 落盘）+ 旧/新会
+    /// 各一次 `RefMemberName`（两成员互为收件人 ⇒ 4 条 42）+ 全服红字压队 + SS_204/SS_211 日志；
+    /// 停战 ⇒ 只压广播（D7：`ListC` 恒空，不换 PK/不移送）。
+    ///
+    /// 牙：跳过 `save_all` ⇒ 落盘断言红；停战不压广播 ⇒ 第二段断言红。
+    #[test]
+    fn castle_claim_grants_castle_on_host() {
+        fn hex_bytes(hex: &str) -> Vec<u8> {
+            let digits: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+            digits
+                .chunks(2)
+                .map(|c| {
+                    let hi = (c[0] as char).to_digit(16).expect("hex 高位") as u8;
+                    let lo = (c[1] as char).to_digit(16).expect("hex 低位") as u8;
+                    (hi << 4) | lo
+                })
+                .collect()
+        }
+        let root = std::env::temp_dir().join(format!("b3-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let loader = mir2_envir::MapLoader::new(&root, "Map", "Envir");
+        let store_cfg = mir2_data::guild_castle::GuildCastleConfig {
+            castle_dir: "Castle".to_string(),
+            castle_file: "Castle/List.txt".to_string(),
+            ..mir2_data::guild_castle::GuildCastleConfig::default()
+        };
+        let store = game_svr::castle::CastleStore::from_loader(&loader, &store_cfg, 0);
+        // oracle `StringList.SaveToFile` 只写**已存在**的文件 ⇒ 与部署件同形预置 `List.txt`。
+        std::fs::create_dir_all(root.join("Castle")).expect("建夹具目录");
+        std::fs::write(root.join("Castle/List.txt"), b"").expect("预置 List.txt");
+        let sabuk = mir2_envir::castle::parse_sabuk_w_bytes(&hex_bytes(include_str!(
+            "../../../crates/envir/tests/fixtures/SabukW-Castle.hex"
+        )));
+        let mut castle = mir2_world_bevy::UserCastle::new(
+            sabuk.castle_name.clone(),
+            mir2_world_bevy::CastleSiegeConfig::default(),
+        );
+        castle.specs = Some(game_svr::castle::specs_from_sabuk(&sabuk));
+        castle.config_dir = "0".to_string();
+        castle.ctor_config_dir = "Castle".to_string();
+        castle.own_guild = Some("守方".to_string());
+        castle.master_guild = Some(game_svr::castle::guild_id_of_name("守方"));
+        let castle_name = castle.name.clone();
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        world.castles.push(castle);
+
+        let mut hero = mir2_world_bevy::EntitySpawn::new(0, "hero".to_string(), 5, 5);
+        hero.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let hero_id = world.add_entity(hero);
+        assert!(world.enter_world(hero_id), "hero 落格");
+        let mut oldmate = mir2_world_bevy::EntitySpawn::new(0, "oldmate".to_string(), 6, 5);
+        oldmate.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let oldmate_id = world.add_entity(oldmate);
+        assert!(world.enter_world(oldmate_id), "oldmate 落格");
+
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        let gcfg = mir2_world_bevy::GuildConfig::default();
+        assert!(guilds.add_guild("守方", "oldmate", &gcfg));
+        assert!(guilds.add_guild("攻方", "hero", &gcfg));
+
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("h", "hero", 1, 0, 901, hero_id));
+        online_set(&mut online, entry("o", "oldmate", 2, 0, 902, oldmate_id));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates = std::collections::HashMap::new();
+        gates.insert(0, tx);
+        let mut displays = downlink::DisplayTable::new();
+        for (id, name) in [(hero_id, "hero"), (oldmate_id, "oldmate")] {
+            displays.set(
+                id,
+                downlink::ActorDisplay {
+                    dir: 0,
+                    light: 3,
+                    feature: 0,
+                    feature_ex: 0,
+                    status: 0,
+                    name_color: 255,
+                    show_name: name.as_bytes().to_vec(),
+                    mount_id: 0,
+                },
+            );
+        }
+        let mut broadcasts: Vec<String> = Vec::new();
+
+        // ① 授城事件：状态半由模型先落（`get_castle`），这里只验证宿主侧。
+        let local = chrono::Local::now();
+        let now = mir2_world_bevy::castle::CastleNow::new(
+            mir2_world_bevy::castle::CastleDate::new(
+                chrono::Datelike::year(&local),
+                chrono::Datelike::month(&local),
+                chrono::Datelike::day(&local),
+            ),
+            chrono::Timelike::hour(&local) as i32,
+            world.clock_ms,
+        );
+        let new_guild = game_svr::castle::guild_id_of_name("攻方");
+        world.castles[0].get_castle(new_guild, "攻方", now);
+        drain_castle_war_events(
+            vec![mir2_world_bevy::castle::CastleWarEvent::GrantCastle {
+                castle_index: 0,
+                castle_name: castle_name.clone(),
+                guild: new_guild,
+                guild_name: "攻方".to_string(),
+                old_guild: Some("守方".to_string()),
+            }],
+            &world,
+            None,
+            &online,
+            &gates,
+            &displays,
+            &guilds,
+            Some(&store),
+            &mut broadcasts,
+        );
+        let saved = std::fs::read(root.join("Castle/Castle/SabukW.txt")).expect("SabukW 已写");
+        assert_eq!(
+            mir2_envir::castle::parse_sabuk_w_bytes(&saved).own_guild,
+            "攻方"
+        );
+        let frames = c_drain(&mut rx);
+        assert_eq!(frames.len(), 4, "旧会/新会各一条正文 × 两观察者");
+        for f in &frames {
+            assert_eq!(c_ident(f), mir2_protocol::messages::SM_USERNAME);
+        }
+        assert_eq!(broadcasts, vec![format!("[{castle_name} 已被 攻方 占领]")]);
+
+        // ② 停战事件：只压广播（D7 照抄：不换 PK、不移送）。
+        let mut stop_broadcasts: Vec<String> = Vec::new();
+        drain_castle_war_events(
+            vec![mir2_world_bevy::castle::CastleWarEvent::StopWall {
+                castle_index: 0,
+                text: format!("[{castle_name} 攻城战已经结束]"),
+            }],
+            &world,
+            None,
+            &online,
+            &gates,
+            &displays,
+            &guilds,
+            Some(&store),
+            &mut stop_broadcasts,
+        );
+        assert_eq!(
+            stop_broadcasts,
+            vec![format!("[{castle_name} 攻城战已经结束]")]
+        );
+        assert!(c_drain(&mut rx).is_empty(), "停战不产 42/766");
         let _ = std::fs::remove_dir_all(&root);
     }
 

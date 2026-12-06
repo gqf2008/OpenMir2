@@ -558,6 +558,14 @@ fn castle_production_call_order_is_wired() {
             .find("let mut rec = tick_world_head_with_specials(")
             .expect("sim_loop 内 world tick 必须存在");
     assert!(tick < tick_head, "每 tick 城堡检查在 world tick 之前");
+    // **B3（T-335）**：tick 产出的事件必须交给 `drain_castle_war_events` 排水（授城/停战宿主侧）。
+    let drain = main_rs
+        .find("\n                drain_castle_war_events(\n")
+        .expect("城堡 tick 事件排水调用必须存在");
+    assert!(
+        tick < drain && drain < tick_head,
+        "tick → drain 的接线必须在同一个 PERIODIC 块内"
+    );
 
     let apply = main_rs
         .find("for w in enter::apply(&mut inputs, &wx)")
