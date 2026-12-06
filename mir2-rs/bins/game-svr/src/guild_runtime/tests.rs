@@ -496,7 +496,14 @@ impl CmdRig {
         let store = sh.store();
         let sections = sections();
         let cfg = cfg();
-        let guilds = startup(Some(&store), &sections, cfg.guild_rank_name_len, 0, 0, false);
+        let guilds = startup(
+            Some(&store),
+            &sections,
+            cfg.guild_rank_name_len,
+            0,
+            0,
+            false,
+        );
         let mut world = World::with_maps(vec![(20, 20)]);
         let mut displays = game_svr::downlink::DisplayTable::new();
         let mut online: crate::OnlineRegistry = crate::OnlineRegistry::new();

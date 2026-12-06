@@ -297,14 +297,7 @@ impl GuildStore {
         now_tick: i32,
         guild_exists: impl Fn(&str) -> bool,
     ) -> Result<GuildRecord, GuildStoreError> {
-        self.load_guild_impl(
-            name,
-            sections,
-            rank_name_len,
-            now_tick,
-            guild_exists,
-            false,
-        )
+        self.load_guild_impl(name, sections, rank_name_len, now_tick, guild_exists, false)
     }
 
     /// [`Self::load_guild`] 的意图臂（卡 `openmir2-guild-war-intent`，T-334；B2）：
@@ -320,14 +313,7 @@ impl GuildStore {
         now_tick: i32,
         guild_exists: impl Fn(&str) -> bool,
     ) -> Result<GuildRecord, GuildStoreError> {
-        self.load_guild_impl(
-            name,
-            sections,
-            rank_name_len,
-            now_tick,
-            guild_exists,
-            true,
-        )
+        self.load_guild_impl(name, sections, rank_name_len, now_tick, guild_exists, true)
     }
 
     fn load_guild_impl(
@@ -604,14 +590,7 @@ pub fn parse_guild_file_war_intent(
     now_tick: i32,
     guild_exists: impl Fn(&str) -> bool,
 ) -> GuildFileBody {
-    parse_guild_file_inner(
-        bytes,
-        sections,
-        rank_name_len,
-        now_tick,
-        guild_exists,
-        true,
-    )
+    parse_guild_file_inner(bytes, sections, rank_name_len, now_tick, guild_exists, true)
 }
 
 fn parse_guild_file_inner(

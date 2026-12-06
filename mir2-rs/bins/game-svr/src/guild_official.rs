@@ -1193,7 +1193,11 @@ fn war_select(
             }
         }
     }
-    let gold_changed = if war_intent { intent_gate_ok } else { price_gate };
+    let gold_changed = if war_intent {
+        intent_gate_ok
+    } else {
+        price_gate
+    };
     if gold_changed {
         push_frame(
             queue,

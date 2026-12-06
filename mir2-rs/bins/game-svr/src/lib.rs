@@ -10841,9 +10841,7 @@ fn handle_click_npc_cmd(
                 .entities
                 .get(npc_actor_id)
                 .and_then(|e| e.npc)
-                .is_some_and(|st| {
-                    st.npc_type == mir2_world_bevy::npc::NPC_TYPE_GUILD_OFFICIAL
-                });
+                .is_some_and(|st| st.npc_type == mir2_world_bevy::npc::NPC_TYPE_GUILD_OFFICIAL);
             if !(type1_guild_official && war_intent) {
                 glog!(
                     "DBG",
@@ -126015,7 +126013,11 @@ GMEXECUTE f
             .filter(|b| gnp_ident(b) == 104)
             .map(|b| gnp_tail_text(b))
             .collect();
-        assert_eq!(boss_104, vec!["***A行会战争开始(三个小时)"], "目标会各收一条");
+        assert_eq!(
+            boss_104,
+            vec!["***A行会战争开始(三个小时)"],
+            "目标会各收一条"
+        );
         assert_eq!(f.hero_session_mut().state.gold, 70_000);
         {
             let a = f.guilds.find_guild("A").unwrap();
@@ -126030,7 +126032,10 @@ GMEXECUTE f
         let a_txt = std::fs::read(f.store_dir.join("Guilds").join("A.txt")).unwrap();
         let b_txt = std::fs::read(f.store_dir.join("Guilds").join("B.txt")).unwrap();
         assert_ne!(a_txt, b"dummy-A", "A 会当场重写");
-        assert_ne!(b_txt, b"dummy-B", "B 会当场重写（意图臂双向都 UpdateGuildFile）");
+        assert_ne!(
+            b_txt, b"dummy-B",
+            "B 会当场重写（意图臂双向都 UpdateGuildFile）"
+        );
 
         // ---- ② 重复宣战（同刻）：刷新同一项、只发「将持续」、不追加 ----
         f.hero_session_mut().state.gold = 100_000;
@@ -126039,8 +126044,16 @@ GMEXECUTE f
         assert_eq!(gnp_idents(&hero2), vec![653, 42, 42, 104]);
         assert_eq!(gnp_tail_text(&hero2[3]), "***B行会战争将持续三个小时。");
         assert_eq!(f.hero_session_mut().state.gold, 70_000);
-        assert_eq!(f.guilds.find_guild("A").unwrap().wars.len(), 1, "刷新不追加");
-        assert_eq!(f.guilds.find_guild("B").unwrap().wars.len(), 1, "刷新不追加");
+        assert_eq!(
+            f.guilds.find_guild("A").unwrap().wars.len(),
+            1,
+            "刷新不追加"
+        );
+        assert_eq!(
+            f.guilds.find_guild("B").unwrap().wars.len(),
+            1,
+            "刷新不追加"
+        );
     }
 
     /// **意图臂（T-334，B3）**：非掌门 / 非 0 区 / 目标不存在都不再白扣 `GuildWarPrice`。

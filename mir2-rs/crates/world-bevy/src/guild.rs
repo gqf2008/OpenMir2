@@ -2284,7 +2284,10 @@ mod tests {
         assert_eq!(g.wars[0].war_tick, 500);
         assert_eq!(g.wars[0].war_time, cfg().guild_war_time);
         assert_eq!(out.result.guild_name, "敌");
-        assert_eq!(out.messages, vec!["***敌行会战争开始(三个小时)".to_string()]);
+        assert_eq!(
+            out.messages,
+            vec!["***敌行会战争开始(三个小时)".to_string()]
+        );
         assert!(g.bo_changed);
     }
 
@@ -2301,7 +2304,10 @@ mod tests {
         assert_eq!(g.wars[0].war_tick, 500, "列表项被真正写回（不是副本语义）");
         assert_eq!(g.wars[0].war_time, cfg().guild_war_time);
         assert_eq!(out.result.war_tick, 500);
-        assert_eq!(out.messages, vec!["***敌行会战争将持续三个小时。".to_string()]);
+        assert_eq!(
+            out.messages,
+            vec!["***敌行会战争将持续三个小时。".to_string()]
+        );
     }
 
     #[test]
@@ -2465,7 +2471,10 @@ mod tests {
             1_500,
             |_| true,
         );
-        assert_eq!(second.gold_spent, 30_000, "刷新语义下重复宣战照收 3 万（卡面写明）");
+        assert_eq!(
+            second.gold_spent, 30_000,
+            "刷新语义下重复宣战照收 3 万（卡面写明）"
+        );
         assert_eq!(mgr.guilds[0].wars.len(), 1);
         assert_eq!(mgr.guilds[1].wars.len(), 1);
         assert_eq!(mgr.guilds[0].wars[0].war_tick, 1_500);
