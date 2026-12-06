@@ -3,7 +3,8 @@
 > 状态：**实现中（2026-12-05，作者 `openmir2-84`，派工 / 裁定 `opc-fb`）**。
 > 攻击批**同批语义**：在途消费与事件落地序。合并对象：主卡 `openmir2-attack-battle-state` 的 §9.3（先砍后放）
 > + 跟进卡 J1（同击「消费 + 重新 arm」终态） + J2（同批「有目标击 → 空挥击」抢加成）。
-> 依据：`docs/issues/openmir2-attack-battle-state-followups.md` §7 裁定（总监 2026-12-05）。tier = **L**。
+> 依据：跟进卡 `openmir2-attack-battle-state-followups` §7 裁定（总监 2026-12-05；该卡在分支
+> `card/attack-battle-state-followups`，walgit head `91d1bb899`，与 master 的合并由总监排）。tier = **L**。
 > 基线 `fd476919f`；分支 `card/attack-same-batch`。
 
 ## 0. 一句话
@@ -81,8 +82,8 @@ oracle 的攻击在**命令处理里同步**消费战斗态（`PlayObject.Attack
 ## 5. 判据（三条，缺一不可；每条都要能红的牙）
 
 1. **① 同批「有目标击 → 空挥击」不丢加成**：用**真实命令组合**造（有目标 `CM_FIREHIT` → `CM_WALK` 走位使前方格清空 →
-   空挥 `CM_HIT`，同一批、无 tick）：有目标击的 `HitModeEvent.fire_hit_consumed = true`、`can_hit = true`；
-   旧实现 `false / false`。
+   空挥 `CM_FIREHIT`，同一批、无 tick；`CM_HIT` 是模式 0 **不消费**，造不出触发）：有目标击的
+   `HitModeEvent.fire_hit_consumed = true`、`can_hit = true`；旧实现 `false / false`。
 2. **② 同击「消费 + 重新 arm」终态 = 充能**：会话 `power_hit` 预置真、攻杀 `count=2 / point=1` ⇒ 本击递减后 arm；
    发有目标 `CM_POWERHIT`，tick + 排水后会话 `power_hit = true` 且 `+PWR` 恰一帧；旧实现为 `false`。
 3. **③ §9.3「先砍后放」窗口关掉**：同批「有目标命中 → 施放」——烈火 10 s 门红字拒绝（旧实现放行 `+FIR`）；
@@ -112,14 +113,34 @@ oracle 的攻击在**命令处理里同步**消费战斗态（`PlayObject.Attack
 
 - `cargo test -p game-svr --lib same_`：**39 passed / 0 failed**（含 4 条新用例），`green-host.txt`。
 - `cargo test -p mir2-world-bevy --lib`：**971 passed / 0 failed / 0 ignored**，`green-world-lib.txt`（基线 970 + 新增 1）。
-- `cargo test -p game-svr --lib`：**2700 passed / 1 failed / 250 ignored**，`green-game-svr-lib.txt`；
+- `cargo test -p game-svr --lib`（首轮，最终见 §6.3）：**2700 passed / 1 failed / 250 ignored**，`green-game-svr-lib.txt`；
   唯一失败 `a43d_exec_cpu_tests::busy_fixture_has_cpu_close_to_wall` 是**负载红**（100% CPU / 33 build 进程下
   `cpu=31250 wall=60157`；该用例探忙等线程的 CPU 时间片，与本卡无关，`cpu-timing-rerun.txt`），安静窗口复跑。
 - `cargo fmt --all -- --check`：rc=0。
 
-### 6.3 门（待回填最终 head）
+### 6.3 门
 
-head / clippy / workspace test / msgcodegen / docs 锚门 / t_reservation / whitelist 锚门 / tool_selftest / 逐名 diff。
+- head：`7595edee2`（rebase 到 `walgit/master` = `90f62ca00` 后；`c961f8437` 卡面 + `7595edee2` 实现）。
+- `cargo fmt --all -- --check`：rc=0（空输出），`gate-fmt.txt`。
+- `docs_anchor_gate --prose --base walgit/master`：rc=0，检查 9 / 悬空 0 / 越界 0 / 符号缺失 0，`gate-docs-anchor.txt`。
+- `t_reservation_gate check`：rc=0，rows=300 / whitelist=299 / max=T-316，`gate-t-reservation.txt`。
+- `whitelist_anchor_gate check`：rc=0，672 条锚全过，`gate-whitelist-anchor.txt`。
+- `tool_selftest_gate`（全量）首轮：**rc=2**（37 绿 / 2 红 / 48 NOT-RUN——420 s 总墙钟在 S3 工作区门负载下用尽），
+  `gate-tool-selftest.txt`。两红均**非本改动面**：`oid_gate` 报 baseline 条目引用未登记 principal `l25-step5-5b`
+  （`tools/collab/oid_gate_baseline.json` 本卡未动；本仓 refs 库 `refs/collab/meta/principals/` 本地 0 条 ⇒ 环境/全局状态），
+  `dbsnap` 15.8 s 超时（负载）。**复跑（安静窗口）：rc=0，TOTAL 82 项全绿（82/0/0/0）**，`gate-tool-selftest-rerun.txt`
+  ——首轮两红确认是并发自测抢资源（另一会话同跑该门）+ 420 s 墙钟用尽所致，非本改动面。
+- `cargo test -p game-svr --lib`（工作区窗口，`-j 4`，私有 target）：rc=0，**2701 passed / 0 failed / 250 ignored**，
+  `gate-game-svr-lib.txt`（上次的 `a43d_exec_cpu_tests::busy_fixture_has_cpu_close_to_wall` 负载红未复现；总监另在空载单跑
+  该条 `ok`（0.07 s），确认为负载红）。
+- `cargo test -p mir2-world-bevy --lib`：rc=0，**971 passed / 0 failed**，`gate-world-bevy-lib.txt`。
+- `cargo clippy --workspace --all-targets -j 4 -- -D warnings`：rc=0，0 条 warning/error，`gate-clippy.txt`。
+- `cargo test --workspace -j 4`：rc=0，**5065 passed / 0 failed / 376 ignored**；段对齐 144 `Running` + 21 `Doc-tests` =
+  165 个 `test result:` 段（stdout/stderr 分开落盘，`gate-test-workspace.txt` / `.err`）。
+- `cargo run -p msgcodegen -- --check`：rc=0（604 条常量与 C# 源一致），`gate-msgcodegen.txt`。
+- 逐名 diff（静态提取 `#[test]` 函数名集合，HEAD vs `90f62ca00`，`test-name-diff-vs-90f62ca00.txt`）：
+  `game-svr/src` 2936 → 2940（+4 新用例、−0）；`world-bevy/src` 980 → 981（+1、−0）——**无 test 缺失**，
+  多出的恰是本卡五条用例。
 
 ## 7. 明确不做 / 残留
 
