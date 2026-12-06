@@ -313,7 +313,10 @@ game-svr lib 2731 passed / 2 failed —— 恰是 §6 的两条宿主级用例
 `new_with_king_type` 历来给 hero 初始金币 **10**（买/卖/元宝用例共用该口径），两条新用例误按 0 断言；
 `left: 10` 即初始值，并非「`GAMEGOLD +5` 跑两次」。处置：**不动夹具**，两条用例一律改为按
 `gold0 = rig.game_gold()` 的**增量**断言（首次 drain 不变、到点 +5、再轮询仍 +5 / 取消后不变），
-语义与判据未放宽。待窗口在私有 target 上复跑这两条 + `delaycall.rs` 单元用例。
+语义与判据未放宽。**窗口复跑（2026-12-06，head `7c0546b6b`，私有 target，-j 4）全绿**：
+`cargo test -p game-svr --lib -- delaycall` = 11 passed / 0 failed（`delaycall::tests` 10 条单测 +
+`tests::delaycall_host_round_trip_single_fire`）；两条全名 `--exact` 各 `running 1 test` / `1 passed`
+（rc=0）。至此红→绿闭环。
 
 ## 8. 偏差与开关
 
