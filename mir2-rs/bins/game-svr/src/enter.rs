@@ -999,17 +999,37 @@ fn bag_indices(items: Option<&[Option<ServerUserItem>]>) -> Vec<u16> {
         .collect()
 }
 
-/// `SendAdjustBonus()`（`PlayObject.Base.cs:1193-1210`）的三段 `(A, B, C)`（各自 MemoryPack 原文，20B）。
+/// `SendAdjustBonus()`（`PlayObject.Base.cs:1193-1210`）的三段 `(A, B, C)`。
 ///
 /// - `A` = `Config.BonusAbilofXxx`；`B` = 角色 `BonusAbil`；`C` = `Config.NakedAbilofXxx`；
 /// - `Job` 不在 `{0,1,2}` 或 `BonusAbil` 缺失 ⇒ `None`。oracle 此时 `sSendMsg` 保持空串，
 ///   `SendSocket(defMsg, "")` 在 `string.IsNullOrEmpty(sMsg)` 时**直接 return**（`PlayObject.Socket.cs:111-114`）
 ///   ⇒ **一帧都不发**，故 `None`（跳过）是 1:1，不是偏差。
+/// - 线的**布局**由 [`adjust_bonus_parts_with_layout`] 决定：生产默认冻结客户端 `TNakedAbility`
+///   10×Word（`NakedAbility::to_client_bytes`），`MIR2_CLIENT_ABILITY_LAYOUT=0|false` 回 oracle 的
+///   MemoryPack 成员序（`NakedAbility::to_bytes`）——与 D-9 的 52/53 同一开关、同一口径。
 #[must_use]
 pub fn adjust_bonus_parts(
     conf: &GameSvrConf,
     job: u8,
     bonus_abil: Option<&NakedAbility>,
+) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    adjust_bonus_parts_with_layout(
+        conf,
+        job,
+        bonus_abil,
+        game_svr::smframe::client_layout_enabled(),
+    )
+}
+
+/// [`adjust_bonus_parts`] 的**纯函数内核**：布局作为实参注入，测试两臂不改进程级环境变量
+/// （D-9 全局口径：并行用例不得靠 `set_var` 切布局，见 `lib.rs` MG-57 P2 的注记）。
+#[must_use]
+pub fn adjust_bonus_parts_with_layout(
+    conf: &GameSvrConf,
+    job: u8,
+    bonus_abil: Option<&NakedAbility>,
+    client_layout: bool,
 ) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     let player = bonus_abil?;
     let (a, c) = match job {
@@ -1018,7 +1038,14 @@ pub fn adjust_bonus_parts(
         2 => (&conf.bonus_abil_taos, &conf.naked_abil_taos),
         _ => return None,
     };
-    Some((a.to_bytes(), conf_naked(player).to_bytes(), c.to_bytes()))
+    let encode = |n: &ConfNakedAbility| {
+        if client_layout {
+            n.to_client_bytes()
+        } else {
+            n.to_bytes()
+        }
+    };
+    Some((encode(a), encode(&conf_naked(player)), encode(c)))
 }
 
 /// `PlayObject.SendUseItems()`（`PlayObject.Base.cs:1019-1050`）的尾：
@@ -1700,6 +1727,9 @@ mod tests {
     }
 
     /// 帧 811 按 `Job` 取模板：0 战士 / 1 法师 / 2 道士；越界/缺输入 ⇒ `None`（不猜）。
+    ///
+    /// 本用例钉**模板选路**，显式走 oracle 布局臂（`false`）；两臂布局由
+    /// [`adjust_bonus_layout_arms_split_hit_speed`] 覆盖。
     #[test]
     fn adjust_bonus_selects_template_by_job() {
         let conf = GameSvrConf::from_bytes(b"[Server]\nGatePort=5000\n");
@@ -1707,11 +1737,11 @@ mod tests {
             dc: 111,
             ..rec_naked()
         };
-        let warr = adjust_bonus_parts(&conf, 0, Some(&rec)).expect("战士");
+        let warr = adjust_bonus_parts_with_layout(&conf, 0, Some(&rec), false).expect("战士");
         assert_eq!(
             warr.0,
             conf.bonus_abil_warr.to_bytes(),
-            "A = BonusAbilofWarr"
+            "A = BonusAbilofWarr（oracle 布局臂）"
         );
         assert_eq!(warr.1, conf_naked(&rec).to_bytes(), "B = 角色 BonusAbil");
         assert_eq!(
@@ -1719,18 +1749,61 @@ mod tests {
             conf.naked_abil_warr.to_bytes(),
             "C = NakedAbilofWarr"
         );
-        let wiz = adjust_bonus_parts(&conf, 1, Some(&rec)).expect("法师");
+        let wiz = adjust_bonus_parts_with_layout(&conf, 1, Some(&rec), false).expect("法师");
         assert_eq!(wiz.0, conf.bonus_abil_wizard.to_bytes());
         assert_ne!(warr.0, wiz.0, "不同职业的 A 段模板不同");
-        let tao = adjust_bonus_parts(&conf, 2, Some(&rec)).expect("道士");
+        let tao = adjust_bonus_parts_with_layout(&conf, 2, Some(&rec), false).expect("道士");
         assert_eq!(tao.0, conf.bonus_abil_taos.to_bytes());
         assert!(
-            adjust_bonus_parts(&conf, 9, Some(&rec)).is_none(),
+            adjust_bonus_parts_with_layout(&conf, 9, Some(&rec), false).is_none(),
             "越界 Job ⇒ 不猜"
         );
         assert!(
-            adjust_bonus_parts(&conf, 0, None).is_none(),
+            adjust_bonus_parts_with_layout(&conf, 0, None, false).is_none(),
             "缺 BonusAbil ⇒ 不猜"
+        );
+    }
+
+    /// **811 两臂布局（D-9 家族第 5 帧）**：默认（客户端 10×Word）与 `MIR2_CLIENT_ABILITY_LAYOUT=0`
+    /// （oracle MemoryPack）**逐字节**不同，且 B 段 Hit/Speed 非零时同样分叉。
+    ///
+    /// 牙：①把 `adjust_bonus_parts_with_layout` 改回永远 `to_bytes()` ⇒ 客户端臂红；
+    /// ②把 `client_layout` 解释读反 ⇒ 两臂都红；③把 `to_client_bytes` 的 Speed 写成 u8 ⇒ 客户端臂红。
+    #[test]
+    fn adjust_bonus_layout_arms_split_hit_speed() {
+        let conf = GameSvrConf::from_bytes(b"[Server]\nGatePort=5000\n");
+        let rec = NakedAbility {
+            dc: 111,
+            hit: 20,
+            speed: 35,
+            ..rec_naked()
+        };
+        let client = adjust_bonus_parts_with_layout(&conf, 0, Some(&rec), true).expect("战士");
+        let oracle = adjust_bonus_parts_with_layout(&conf, 0, Some(&rec), false).expect("战士");
+        assert_eq!(client.0, conf.bonus_abil_warr.to_client_bytes());
+        assert_eq!(client.1, conf_naked(&rec).to_client_bytes());
+        assert_eq!(client.2, conf.naked_abil_warr.to_client_bytes());
+        assert_eq!(oracle.0, conf.bonus_abil_warr.to_bytes());
+        assert_eq!(oracle.1, conf_naked(&rec).to_bytes());
+        assert_eq!(oracle.2, conf.naked_abil_warr.to_bytes());
+        // A 段带出的 Hit/Speed 非零 ⇒ 14..19 必不同（前 14 字节同形）。
+        assert_eq!(client.0[..14], oracle.0[..14]);
+        assert_ne!(client.0[14..], oracle.0[14..], "A 段 Hit/Speed 分叉");
+        // B 段（角色 BonusAbil）同样按各自布局分叉，不是只有模板段分叉。
+        assert_ne!(client.1[14..], oracle.1[14..], "B 段 Hit/Speed 分叉");
+        // 客户端臂的 Hit/Speed 就是 10×Word 读法。
+        let words = |b: &[u8]| -> Vec<u16> {
+            (0..b.len() / 2)
+                .map(|i| u16::from_le_bytes([b[2 * i], b[2 * i + 1]]))
+                .collect()
+        };
+        let cw = words(&client.0);
+        assert_eq!((cw[7], cw[8]), (20, 35), "客户端读到 Hit=20 Speed=35");
+        let ow = words(&oracle.0);
+        assert_eq!(
+            (ow[7], ow[8]),
+            (0x2314, 0),
+            "oracle 串按 Word 读即 8980/0（负例）"
         );
     }
 

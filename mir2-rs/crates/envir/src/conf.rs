@@ -263,6 +263,36 @@ impl NakedAbility {
         v.push(self.reserved);
         v
     }
+
+    /// **冻结客户端布局**（811 帧 A/B/C 段的线上形态）：`TNakedAbility` = `10×Word LE`
+    /// （`MirClient/Source/Common/Grobal2.pas:2467`；原版 Delphi 服务端 `Common/Grobal2.pas:1063`
+    /// 的 `packed record //Size 20` 同形）。与 [`NakedAbility::to_bytes`] 的区别**只在偏移 14..19**：
+    /// `Hit` 是 Word（低字节同 oracle）、`Speed` 是 Word（oracle 是 i32）、`X2` 是 Word（oracle 是 `Reserved` u8）。
+    ///
+    /// `Speed` 按 `i32 as u16` 截断——与原版 Delphi 服务端把 `Word` 值写进记录、以及冻结客户端按
+    /// `Word` 读回的语义一致（现网值域 ≤ 35；截断只在越界输入上可观测）。
+    ///
+    /// 选路由 `bins/game-svr/src/enter.rs::adjust_bonus_parts`（`MIR2_CLIENT_ABILITY_LAYOUT`，
+    /// 默认客户端布局、`=0` 回 oracle）；oracle 逐字节对拍必须显式 pin `=0`（D-9 全局口径）。
+    #[must_use]
+    pub fn to_client_bytes(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(20);
+        for word in [
+            self.dc,
+            self.mc,
+            self.sc,
+            self.ac,
+            self.mac,
+            self.hp,
+            self.mp,
+            u16::from(self.hit),
+            self.speed as u16,
+            u16::from(self.reserved),
+        ] {
+            v.extend_from_slice(&word.to_le_bytes());
+        }
+        v
+    }
 }
 
 impl GameSvrConf {
@@ -583,7 +613,48 @@ HealSkill=Heal
         assert_eq!(c2.heal_skill, "Heal");
     }
 
-    /// `NakedAbility` 序列化原文 = 20 字节（`DC..MP` 7×u16 LE + `Hit` u8 + `Speed` i32 LE + `Reserved` u8）。
+    /// **811 的冻结客户端布局**：`TNakedAbility` = 10×Word LE（`Grobal2.pas:2467`）。
+    ///
+    /// 用现网 `Server.conf` 的 A 段值（DC=17 MC=20 SC=20 AC=20 MAC=20 HP=1 MP=1 Hit=20 Speed=35）
+    /// 钉死 20 字节 golden；前 14 字节与 oracle（MemoryPack）相同，**14..19 分叉**是牙。
+    #[test]
+    fn naked_ability_client_bytes_is_ten_words() {
+        let a = NakedAbility {
+            dc: 17,
+            mc: 20,
+            sc: 20,
+            ac: 20,
+            mac: 20,
+            hp: 1,
+            mp: 1,
+            hit: 20,
+            speed: 35,
+            reserved: 0,
+        };
+        let client = a.to_client_bytes();
+        assert_eq!(client.len(), 20);
+        assert_eq!(
+            client,
+            vec![
+                0x11, 0x00, 0x14, 0x00, 0x14, 0x00, 0x14, 0x00, 0x14, 0x00, 0x01, 0x00, 0x01, 0x00,
+                0x14, 0x00, 0x23, 0x00, 0x00, 0x00
+            ],
+            "客户端 10×Word：Hit@14=20、Speed@16=35"
+        );
+        assert_eq!(a.to_bytes()[..14], client[..14], "前 14 字节两布局同形");
+        assert_ne!(
+            a.to_bytes()[14..],
+            client[14..],
+            "Hit/Speed 非零时两种布局必然分叉（牙：改回 MemoryPack ⇒ 本断言两侧相等而红）"
+        );
+        // 客户端读法（10×Word）与 oracle 读法（MemoryPack）对同一串的解释：
+        let read_words: Vec<u16> = (0..client.len() / 2)
+            .map(|i| u16::from_le_bytes([client[2 * i], client[2 * i + 1]]))
+            .collect();
+        assert_eq!(read_words[7], 20, "客户端 Hit=20");
+        assert_eq!(read_words[8], 35, "客户端 Speed=35");
+    }
+
     #[test]
     fn naked_ability_serializes_to_20_bytes() {
         let a = NakedAbility {
