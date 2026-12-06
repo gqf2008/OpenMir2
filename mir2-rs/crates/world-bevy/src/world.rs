@@ -6549,6 +6549,12 @@ impl World {
                         &mut t.use_items,
                         target_race,
                     );
+                    // 卡 `openmir2-pvp-struck-hitter`：`RM_STRUCK_MAG` 与 `RM_STRUCK` 共用
+                    // 受害者处理器（`PlayObject.Message.cs:1562-1574`）；`wParam > 0` 时除了
+                    // 置攻方 `PvpFlag` 还要 `SetLastHiter(nParam3)`。本支只在 `damage > 0`
+                    // 内 ⇒ 与 oracle 的 `wParam > 0` 门同口径。漏登记则魔法击杀的
+                    // `ExpHitter` 恒空（`KillFunc` 读不到攻击者）。
+                    t.set_last_hiter(msg.caster_id, self.clock_ms);
                     // `BaseObject.Base.cs:629` 的 `SendRefMsg(RM_STRUCK_MAG, nDamage, …)` 也回投
                     // 受击者自己；受击玩家在 `PlayObject.Message.cs:1562-1572` 的
                     // `wParam(nDamage) > 0 && ActorId == ActorId` 支里对 `nParam3`（攻击方）
@@ -11960,10 +11966,14 @@ impl World {
             // 只回写 `hp` 会把磨损/破零整段丢掉（实体槽永远停在受击前）。oracle 改的是会话
             // `UseItems` 对象本身 ⇒ 这里必须把 `use_items` 一并写回实体。
             e.inventory.use_items = target.use_items;
-            // 命中者登记的**折叠**：C# 在 `_Attack` 里对 `Race > ActorRace.Play` 的目标
+            // 命中者登记的**折叠**：怪物侧 C# 在 `_Attack` 里对 `Race > ActorRace.Play` 的目标
             // `SendMsg(RM_STRUCK)`（`BaseObject.Attack.cs:61-64`），由目标在自己的 `Run()` 里
-            // `SetLastHiter(攻击方)`（`AnimalObject.cs:118-124`）。这里在结算之后立刻登记：
-            // 本次 `_Attack` 期间的 `StruckDamage` 仍看到旧的 `LastHiter`，与 C# 同序。
+            // `SetLastHiter(攻击方)`（`AnimalObject.cs:118-124`）。玩家侧走延迟链：
+            // `SendStruckDelayMsg(RM_REFMESSAGE, …)`（`BaseObject.Attack.cs:57`）→ 受害者到点
+            // `SendRefMsg(RM_STRUCK, …)`（`BaseObject.Base.cs:701-702`）→ 自己的 `RM_STRUCK`
+            // 支在 `wParam > 0` 时 `SetLastHiter(nParam3)`（`PlayObject.Message.cs:1564-1574`）。
+            // 两条链都在结算之后立刻登记：本次 `_Attack` 期间的 `StruckDamage` 仍看到旧的
+            // `LastHiter`，与 C# 同序。
             if target.race > crate::entity::ACTOR_RACE_PLAY {
                 // `CloneMonster.Operate` 覆盖了 `RM_STRUCK` 的 `base.Operate`
                 // （`Clone.cs:14-30` 恒 `return false`）⇒ `AnimalObject.Operate` 的
@@ -11984,6 +11994,17 @@ impl World {
                         w_param: i32::from(outcome.struck_power),
                     });
                 }
+            } else if target.race == crate::entity::ACTOR_RACE_PLAY && outcome.struck_power > 0 {
+                // 玩家受击（卡 `openmir2-pvp-struck-hitter`）：oracle 的 `RM_STRUCK` 来自
+                // `SendStruckDelayMsg(RM_REFMESSAGE, …)`（`BaseObject.Attack.cs:57`，门 =
+                // `GetHitStruckDamage` 之后 `nPower > 0`）的 +200ms 到点链；伤害结算与死亡
+                // 判定都发生在它之前，故登记**折叠**到结算后立即执行（与怪物侧同一折叠口径）。
+                // 不折叠则致死一击的 `ExpHitter` 恒空 —— `KillFunc`（`BaseObject.cs:2429-2444`）
+                // 在 `Die()` 里即时读它，+200ms 的 `RM_STRUCK` 永远赶不上。
+                // 玩家处理器（`PlayObject.Message.cs:1562-1574`）只做 `SetPkFlag` +
+                // `SetLastHiter`，**不**跑 `AnimalObject` 的 `Struck`（`Random(6)`/`Random(300)`）
+                // ⇒ 不入 `pending_struck`。
+                e.set_last_hiter(actor_id, now);
             }
         }
         // **卡 `openmir2-rm-refmessage-delay-layer`**：`_Attack` 的
@@ -21870,6 +21891,97 @@ mod weapon_durability_tests {
     fn attack_once(w: &mut World, p: i32, mid: i32) -> TickRecord {
         w.attack_cmd(p, mid);
         w.tick()
+    }
+
+    // ---------- 卡 `openmir2-pvp-struck-hitter`：玩家受击登记链 ----------
+
+    /// 判据 ①：玩家被物理主击 ⇒ 受害者 `last_hiter`、`exp_hitter` 与死亡结算里的
+    /// 归属者都 = 攻击者。
+    ///
+    /// oracle 链：`_Attack` 的 `SendStruckDelayMsg(RM_REFMESSAGE, …)`
+    /// （`BaseObject.Attack.cs:57`）→ 受害者 `Operate(RM_REFMESSAGE)` 的
+    /// `SendRefMsg(RM_STRUCK, …)`（`BaseObject.Base.cs:701-702`）→ 受害者自己的
+    /// `RM_STRUCK` 支 `SetLastHiter(nParam3)`（`PlayObject.Message.cs:1564-1574`）。
+    /// Rust 侧折叠到 `attack_once_impl` 结算后立即登记（见该处注释）。
+    ///
+    /// 牙：删 `attack_once_impl` 玩家支的 `e.set_last_hiter(actor_id, now)` ⇒
+    /// `last_hiter`/`exp_hitter` 均 `None`、死亡 5 元组第 4 位 `None` ⇒ 三处断言全红。
+    #[test]
+    fn physical_pvp_registers_player_last_hiter_for_death_settlement() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let killer = player(&mut w, "killer", 10, 10);
+        let victim = player(&mut w, "victim", 10, 11);
+        w.entities.get_mut(killer).unwrap().vitals.dc = 0x0A14;
+        w.entities.get_mut(killer).unwrap().vitals.hit_point = 100;
+        w.entities.get_mut(victim).unwrap().vitals.hp = 1;
+        w.entities.get_mut(victim).unwrap().vitals.max_hp = 1;
+
+        let rec = attack_once(&mut w, killer, victim);
+
+        let v = w.entities.get(victim).unwrap();
+        assert_eq!(v.hp, 0, "夹具前置：一击必杀");
+        assert_eq!(
+            v.last_hiter,
+            Some(killer),
+            "玩家物理受击必须登记 last_hiter（删玩家支 set_last_hiter 即红）"
+        );
+        assert_eq!(
+            v.exp_hitter,
+            Some(killer),
+            "首登必须同时落到 exp_hitter（set_last_hiter 首登语义）"
+        );
+        assert!(
+            v.ai.pending_struck.is_empty(),
+            "玩家处理器不跑 AnimalObject::Struck ⇒ 不得入怪物受击队列"
+        );
+        assert!(
+            rec.deaths
+                .iter()
+                .any(|d| d.0 == victim && d.3 == Some(killer)),
+            "死亡结算必须带出攻击者 exp_hitter：{:?}",
+            rec.deaths
+        );
+    }
+
+    /// 判据 ②：玩家吃直接魔法伤害（`RM_MAGSTRUCK`）⇒ `last_hiter` = 施法者。
+    ///
+    /// `RM_STRUCK_MAG` 与 `RM_STRUCK` 共用受害者处理器（`PlayObject.Message.cs:1562-1574`），
+    /// `wParam > 0` 时同样 `SetLastHiter(nParam3)`；`deliver_mag_struck` 的玩家支
+    /// 只在 `damage > 0` 内 ⇒ 与 oracle 同门。
+    ///
+    /// 牙：删玩家支的 `t.set_last_hiter(msg.caster_id, self.clock_ms)` ⇒ `last_hiter` 仍
+    /// `None` ⇒ 红。
+    #[test]
+    fn mag_struck_registers_player_last_hiter() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        w.rng = RandomNumber::with_seed(42);
+        let caster = player(&mut w, "caster", 10, 10);
+        let target = player(&mut w, "target", 10, 11);
+        w.entities.get_mut(target).unwrap().vitals.hp = 100;
+        w.entities.get_mut(target).unwrap().vitals.max_hp = 100;
+        w.entities.get_mut(target).unwrap().vitals.mac = 0;
+
+        w.pending_mag_struck.push(PendingMagStruck {
+            target_id: target,
+            caster_id: caster,
+            power: 10,
+            mine: false,
+            order: 0,
+        });
+        let out = w.deliver_mag_struck();
+
+        assert_eq!(out.len(), 1, "恰一条待处理");
+        assert!(out[0].damage > 0, "夹具必须造成魔法伤害：{:?}", out[0]);
+        let t = w.entities.get(target).unwrap();
+        assert_eq!(i32::from(t.hp), 100 - out[0].damage, "伤害必须回写目标 HP");
+        assert_eq!(
+            t.last_hiter,
+            Some(caster),
+            "玩家魔法受击必须登记 last_hiter（删玩家支 set_last_hiter 即红）"
+        );
+        assert_eq!(t.exp_hitter, Some(caster), "首登同时落 exp_hitter");
     }
 
     // ---------- 攻击批 A：攻杀剑法计数（`PlayObject.Attack.cs:942-956`） ----------

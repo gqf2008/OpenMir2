@@ -289,3 +289,18 @@ fn quest_gate_is_dead_in_oracle_like_oracle() {
         "QuestInfo 应保持默认（死分支不执行）"
     );
 }
+
+/// **T-318（A20）前提**：脚本关键字 `DelayGoto` / `DelayCall` 解析成 345 / 346
+/// （`ExecutionCode.cs:732/737`；S3/B-8 后解析器存**字段序号本身**）。修复只在派发侧补注册。
+#[test]
+fn delay_goto_and_delay_call_parse_to_their_own_codes() {
+    let fs = MemFs::new().with(
+        "root/market_def/t.txt",
+        "[@main]\n#ACT\nDelayGoto 3 @a\nDelayCall 4 @b\n",
+    );
+    let out = load(&fs, "market_def", "t", false);
+    let proc_ = &out.scripts[0].record_list[0].procedure_list[0];
+    let codes: Vec<i32> = proc_.action_list.iter().map(|a| a.n_cmd_code).collect();
+    assert_eq!(codes, vec![345, 346], "DelayGoto=345 / DelayCall=346");
+    assert_eq!(out.stats.parse_errors, 0);
+}

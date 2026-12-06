@@ -1735,6 +1735,14 @@ fn map_and_timer_actions() {
     // DelayCall：DelayCall=max(1,nParam1)，行变量取不到数时按 nParam1 毫秒后跳转
     let _ = run_act(&mut npc, &mut player, act(345, "P1", "@lbl", 3, 0));
     assert_eq!(player.delay_call, Some((3, "@lbl".into(), 7, 1_003)));
+    // **T-318（A20）**：`DELAYCALL(346)` 在修复臂（本进程默认）补注册到同一处理器。
+    // 牙：删掉 `ORACLE_DEFECT_EXECUTIONS` 的 (346, …) ⇒ 346 未注册 ⇒ 不写 delay_call ⇒ 本断言红。
+    let _ = run_act(&mut npc, &mut player, act(346, "P2", "@lbl2", 4, 0));
+    assert_eq!(
+        player.delay_call,
+        Some((4, "@lbl2".into(), 7, 1_004)),
+        "DELAYCALL 修复臂必须执行 ActionOfDelayCall"
+    );
 }
 
 #[test]

@@ -1,0 +1,26 @@
+   Compiling game-svr v0.1.0 (E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\userstate-castle-small\mir2-rs\bins\game-svr)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 55s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 2 tests
+test tests::query_user_state_frame_fields_and_non_player_guard ... ok
+test tests::query_user_state_uses_target_guild_and_item_xforms ... FAILED
+
+failures:
+
+---- tests::query_user_state_uses_target_guild_and_item_xforms stdout ----
+15:30:18.006 [INF] CM_QUERYUSERSTATE：ChrName=hero target=2 请求=(10,10) → SM_SENDUSERSTATE（2263 字节）
+
+thread 'tests::query_user_state_uses_target_guild_and_item_xforms' (3584) panicked at bins\game-svr\src\lib.rs:85366:9:
+assertion `left == right` failed: Dress 槽 = wing 衣 40..50 档（目标 45 级；viewer 10 级不满足 >20）
+  left: [4, 210, 237, 210, 194, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 9, 0, 0, 0, 0, 0, 0, 0, 10, 0, 2, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 111, 0, 0, 0, 5, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+ right: [4, 210, 237, 210, 194, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 9, 0, 0, 0, 0, 0, 0, 0, 10, 0, 7, 7, 1, 2, 0, 4, 0, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 111, 0, 0, 0, 5, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::query_user_state_uses_target_guild_and_item_xforms
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 2926 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p game-svr --lib`
