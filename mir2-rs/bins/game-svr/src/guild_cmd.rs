@@ -28,13 +28,18 @@
 //!
 //! - 默认 `guild_name=None, rank_no=0, rank_name="", allow_guild=false, ban_guild_chat=true`
 //!   （`PlayObject.cs:903/1007` 的 ctor 初值）；
-//! - `allow_guild` 唯一生产写点是 GM `@Letguild`（`LetGuildCommand.cs:12`），本仓未接 ⇒ **恒 false**，
-//!   加成员生产恒 `758/5`；判据用测试夹具直接置位覆盖成功路径，**不改默认值**；
-//! - `ban_guild_chat` 唯一写点是 GM `@BanGuildChat` 与跨服 `SwitchData`（本仓未移植）⇒ **恒 true**
-//!   （名字是反向的：`true` = **允许**收行会消息，见 `PlayObject.cs:1007`）。
+//! - `allow_guild` 唯一生产写点是 GM `@加入门派`（`LetGuildCommand.cs:12`，perm 10）；
+//!   卡 `openmir2-guild-gm-writeback`（S1）起，命令体翻 `GmSession` 镜像后由宿主落在本字段
+//!   （`lib.rs::apply_pending_gm_guild_commands`）⇒ 权限 0 的生产路径仍 **恒 false**、加人恒
+//!   `758/5`（A12 修复后 GM/AdminList 可开）；判据用测试夹具直接置位覆盖成功路径，**不改默认值**；
+//! - `ban_guild_chat` 唯一生产写点是 GM `@禁止行会信息` 与跨服 `SwitchData`（本仓未移植）；
+//!   S1 起命令体同样经 `pending_ban_guild_chat` 落到本字段（缺省 `true` = **允许**收行会消息，
+//!   名字是反向的，见 `PlayObject.cs:1007`）。
 //!
 //! 管理器 `mir2_world_bevy::GuildManager` 才是真源；会话字段是 `PlayObject` 侧缓存。G2 的写点只有
-//! 登录物化（[`materialize`]）、1038 成功（目标）、1039 删人/自删（目标/自己）。
+//! 登录物化（[`materialize`]）、1038 成功（目标）、1039 删人/自删（目标/自己）；
+//! `allow_guild` / `ban_guild_chat` 两字段另由 GM 命令经 `pending_*` 在
+//! `lib.rs::apply_pending_gm_guild_commands` 落地（卡 `openmir2-guild-gm-writeback`）。
 //!
 //! # 回帧的「直发 vs 排队」口径
 //!

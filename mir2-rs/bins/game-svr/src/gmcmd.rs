@@ -1483,6 +1483,15 @@ pub struct GmSession {
     /// `SendMsg(RM_LEVELUP)`（泵发 `SM_LEVELUP`/`SM_ABILITY`/`SM_SUBABILITY` 三条直连帧）。
     /// 本仓命令体纯 ⇒ 宿主在同一事件内按本标记落地。
     pub pending_level_up: Option<u8>,
+    /// **`@加入门派` 的会话态落地标记**（卡 `openmir2-guild-gm-writeback`，S1）：
+    /// oracle 命令体翻的是**同一个** `PlayObject.AllowGuild`（`LetGuildCommand.cs:12`），
+    /// 而本仓消费侧（`guild_cmd::Ctx::allow_guild` 的 1038 门）读的是 `SessionGround.guild`
+    /// 缓存 ⇒ 命令体仍只翻 [`Self::allow_guild`] 镜像，宿主在同一事件内按本标记把镜像落到
+    /// 消费侧（`lib.rs::apply_pending_gm_guild_commands`）。一次性语义：`execute` 入口清空。
+    pub pending_allow_guild: bool,
+    /// **`@禁止行会信息` 的会话态落地标记**（卡 `openmir2-guild-gm-writeback`，S1）：
+    /// 同上；消费侧是本仓的行会聊天门（`SessionGround.guild.ban_guild_chat`，`true` = 允许）。
+    pub pending_ban_guild_chat: bool,
 
     // ---- 族 T · 会话开关/骑马（`PlayObject` 同生命周期字段；ctor 缺省见 `Default`）----
     /// `PlayObject.AllowDeal`（ctor true，`PlayObject.cs:1008`；`@交易` 翻转）。
@@ -1611,6 +1620,8 @@ impl Default for GmSession {
             pending_use_item: None,
             pending_clear_bag: None,
             pending_level_up: None,
+            pending_allow_guild: false,
+            pending_ban_guild_chat: false,
             allow_deal: true,
             allow_guild: false,
             ban_shout: true,
@@ -2473,7 +2484,11 @@ fn password_lock_gate(parameters: &str, cfg: &GmConfig) -> GmResult {
 // `if (BanGuildChat) → EnableGuildChat` —— 「拒聊位开」显示「允许群聊」。1:1 照抄不修。
 //
 // 消费点（`PlayObject.Operate` 交易门/加会门等）语义本卡**不改**（卡面 forbidden）：
-// 命令体只翻转会话镜像 + 回执。
+// 命令体只翻转会话镜像 + 回执。其中 `AllowGuild`（加人门）与 `BanGuildChat`（行会聊天门）的
+// **会话落地**由卡 `openmir2-guild-gm-writeback`（S1）补齐：命令体仍只翻镜像 + 装
+// `pending_allow_guild` / `pending_ban_guild_chat`，宿主在 `apply_pending_gm_guild_commands`
+// 里落到 `SessionGround.guild`；`AllowDeal` 仍不落地（交易门读 `trade::DealState`），
+// `BanShout` 由喊话门直读本镜像（已落地）。
 
 /// `LetTradeCommand.Execute`（`LetTradeCommand.cs:10-22`，现网 `@交易`）。
 fn let_trade(sess: &mut GmSession) -> GmResult {
@@ -2488,6 +2503,8 @@ fn let_trade(sess: &mut GmSession) -> GmResult {
 /// `LetGuildCommand.Execute`（`LetGuildCommand.cs:10-23`，现网 `@加入门派`）。
 fn let_guild(sess: &mut GmSession) -> GmResult {
     sess.allow_guild = !sess.allow_guild;
+    // 消费侧是 `SessionGround.guild`（1038 门）⇒ 装落地标记（卡 `openmir2-guild-gm-writeback`）。
+    sess.pending_allow_guild = true;
     green(if sess.allow_guild {
         ENABLE_JOIN_GUILD
     } else {
@@ -2508,6 +2525,8 @@ fn let_shout(sess: &mut GmSession) -> GmResult {
 /// `BanGuildChatCommand.Execute`（`BanGuildChatCommand.cs:10-22`，现网 `@禁止行会信息`）。
 fn ban_guild_chat(sess: &mut GmSession) -> GmResult {
     sess.ban_guild_chat = !sess.ban_guild_chat;
+    // 消费侧是 `SessionGround.guild.ban_guild_chat`（行会聊天门）⇒ 装落地标记（同卡）。
+    sess.pending_ban_guild_chat = true;
     green(if sess.ban_guild_chat {
         ENABLE_GUILD_CHAT
     } else {
@@ -5361,6 +5380,8 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
     sess.pending_add_guild = None;
     sess.pending_del_guild = None;
     sess.pending_end_guild = None;
+    sess.pending_allow_guild = false;
+    sess.pending_ban_guild_chat = false;
     let Some((command, parameters)) = parse_command(line) else {
         return GmResult::default();
     };

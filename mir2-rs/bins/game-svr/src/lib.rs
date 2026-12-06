@@ -34509,6 +34509,18 @@ fn apply_pending_gm_guild_commands(
     let Some(sg) = sessions.get_mut(chr_name) else {
         return;
     };
+    // **卡 `openmir2-guild-gm-writeback`（S1）**：族 T 的两条会话开关在 oracle 里翻的是
+    // **同一个** `PlayObject` 字段，消费侧直接读它；本仓的消费侧（1038 门 `Ctx::allow_guild` /
+    // 行会聊天门）读的是 `SessionGround.guild` 缓存 ⇒ 命令体翻完镜像后由宿主在**同一事件**
+    // 落到缓存。纯会话写：不依赖在线表/帧；`pending_*` 一次性（`execute` 入口清空）。
+    if sg.gm.pending_allow_guild {
+        sg.gm.pending_allow_guild = false;
+        sg.guild.allow_guild = sg.gm.allow_guild;
+    }
+    if sg.gm.pending_ban_guild_chat {
+        sg.gm.pending_ban_guild_chat = false;
+        sg.guild.ban_guild_chat = sg.gm.ban_guild_chat;
+    }
     let add = sg.gm.pending_add_guild.take();
     let del = sg.gm.pending_del_guild.take();
     let end = sg.gm.pending_end_guild.take();
