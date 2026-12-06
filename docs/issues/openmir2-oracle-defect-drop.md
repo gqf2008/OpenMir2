@@ -117,7 +117,38 @@ literal 臂（对照）：
    会归零，本仓无消费点 ⇒ 无可见差异（登记）。
 7. 玩家死亡 `DropUseItems` 的 `ItemDesc & 10 != 0` 槽：oracle 落地但**不清槽**（dup 形态）——本卡照抄。
 
-## 9. 证据（回填）
+## 9. 证据（2026-12-06 回填）
 
-见交付报告（证据目录 `E:/UserTemp/b9a-drop-evidence/`）：定向测试计数与逐名 diff、两臂用例红绿、
-`MIR2_ORACLE_DEFECTS=literal` 的宿主读取、五门结果。
+工作树 `.worktrees/oracle-defect-drop`，分支 `card/oracle-defect-drop`；
+原始输出在 `E:/UserTemp/b9a-drop-evidence/`（`*.out` / `*.err`）。
+
+| 门 | 命令 | 结果 |
+| --- | --- | --- |
+| fmt | `cargo fmt --all -- --check` | rc=0 |
+| clippy | `cargo clippy --workspace --all-targets -- -D warnings` | rc=0 |
+| 单测（game-svr） | `cargo test -p game-svr --lib -j 4` | 2701 passed / 0 failed / 250 ignored |
+| 单测（world-bevy） | `cargo test -p mir2-world-bevy --lib -j 4` | 972 passed / 0 failed |
+| 对拍 | `cargo test -p mir2-parity-tests -j 4` | 14 个测试二进制全 ok，67 passed / 0 failed |
+| 消息码 | `cargo run -p msgcodegen -- --check` | OK：604 条常量与 C# 源一致 |
+| 文档锚 | `python -I -B tools/hygiene/docs_anchor_gate.py --prose --base ffe340633` | GREEN |
+| T 号预约 | `python -I tools/whitelist/t_reservation_gate.py check` | GREEN（300 行 / 300 号 / max=T-321） |
+| 白名单审计 | `python -I -B mir2-rs/tests/parity/m3/m3_whitelist_registry_audit.py audit` | GREEN（entries=300，无重复） |
+
+两臂用例逐名（均为 `ok`，见 `gs-lib.out` / `wb-lib.out`）：
+
+- 默认臂：`zone_command_tests::zonek_ground_drop_lands_in_fixed_arm_and_pickup_gets_it`、
+  `zone_command_tests::zonek_dropgold_lands_in_fixed_arm_and_pickup_succeeds`、
+  `ground::tests::drop_item_and_pickup_land_in_fixed_arm`、
+  `ground::tests::drop_gold_lands_in_fixed_arm_and_literal_or_walls_stay_empty`、
+  `world::tests::monster_death_item_drops_land_with_make_index_key`、
+  `death_drop::tests::drop_use_items_lands_in_fixed_arm`
+- literal 臂：`zone_command_tests::zonek_ground_drop_is_oracle_fail`、
+  `tests::cm_dropgold_deep_body_draws_zero_rng_and_emits_goldchanged`、
+  `tests::drop_blocked_by_fresh_deal_last_tick`（显式 literal）、
+  `tests::dropitem_reply_recog_is_wire_recog_not_param`（`ground_vectors.json` 回放，显式 literal）、
+  `death_drop::tests::drop_use_items_draws_thirteen_plus_shape_and_clears_only_item_desc_8`
+
+过程记录：中途一次 `cargo fmt --check` 触发 rustfmt 1.9.0 的 check 模式
+`memory allocation of 73485450468 bytes failed`（写模式正常、格式化后 check 通过，确定性复现，
+与业务代码无关）；另有 11 个源码切片元测试因文件被写成 CRLF 而红——已把所有改动文件统一转 LF
+（仓库 attr 即 `eol=lf`）后全绿。
