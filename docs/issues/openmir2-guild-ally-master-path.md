@@ -20,6 +20,13 @@ S2 把命令体改成一次性 `pending_ally` / `pending_break_ally`，宿主复
 | `mir2-rs/bins/game-svr/src/lib.rs` | `apply_pending_gm_guild_commands` 在会话借用块里取出两个标记；有标记时按 `CM_GUILDALLY` / `CM_GUILDBREAKALLY` 调 `guild_cmd::handle_guild_cmd`（`msg_cfg` 由 `GuildConfig` 构造，本臂不消费 104 前缀），`SS_207` 事件只记日志。**帧构造只有 `guild_cmd::handle_guild_cmd` 一处，GM 臂无第二份逻辑** |
 | `mir2-rs/tests/parity/whitelist.md` / `T-RESERVATIONS.md` | T-263 收口注记；预约表状态 `在用` → `已落地`（不新取 T 号） |
 
+两处生产 call site（符号锚，高 churn 文件不写行号）：
+`mir2-rs/bins/game-svr/src/lib.rs::run_guild_command`（CM 1044/1045 共用装配点，1 次调用）
+与 `mir2-rs/bins/game-svr/src/lib.rs::apply_pending_gm_guild_commands`（GM 落地，1044/1045 各一次）。
+锚卫 `guild_runtime::tests::g3_anchor_a4_production_wiring` 由「全局恰一处」改为**点名集合恰两处**
+（第三处调用 ⇒ 红；删掉 GM 新点 ⇒ 红），并断言帧构造实现 `mir2-rs/bins/game-svr/src/guild_cmd.rs::handle_guild_cmd`
+只有一份定义、GM 函数体内不得出现 `SM_GUILDMAKEALLY*` 手搓帧。
+
 默认臂不变：`EnableAuthAlly` 生产恒 false（`src/M2Server/Guild/GuildInfo.cs:71/118`）⇒ `@联盟`
 停在 `769/-4`（面前有会）/`769/-1`（无会/未回面）；`@取消联盟` 掌门 ⇒ `769/0`；`768`/`770` 与
 `-2`/`-3` 仍不可达、不建模。`MIR2_ORACLE_DEFECTS` 未触碰。
@@ -28,6 +35,7 @@ S2 把命令体改成一次性 `pending_ally` / `pending_break_ally`，宿主复
 
 | 用例 | 断言 | 变异（已实测红） |
 | --- | --- | --- |
+| `guild_runtime::tests::g3_anchor_a4_production_wiring` | `handle_guild_cmd` 生产调用点 = 点名集合 `{run_guild_command × 1, apply_pending_gm_guild_commands × 2}`，帧构造定义恰一份 | 注释掉 GM 联盟调用 ⇒ 红（in_gm=1） |
 | `gmcmd::tests::batch5a_guild_master_path_is_registered_not_silent` | 会长支 `@联盟`/`@取消联盟 测试会`：命中、零帧、**note 为空**；前者装 `pending_ally`，后者装 `pending_break_ally=@params[0]`；第二条清空第一条 | 删 `sess.pending_ally = true;` ⇒ 红 |
 | `zone_command_tests::gm_ally_master_path_reuses_cm_frames` | 命令路径经宿主落地后，`769` 帧**逐字节**等于 CM 1044 / CM 1045 路径（默认臂：`-4` 与 `0`） | 把 apply 的联盟分支禁用 ⇒ 红（帧集合不等） |
 | `gmcmd::tests::batch5a_noops_permission_gate_and_zero_frames` | perm 0 六条仍只回 `权限不够!!!`；非会长/空参仍零帧零消息 + note；**两段都断言 `pending_ally=false` 且 `pending_break_ally=None`**（默认臂零变化） | 把 `@联盟` 的会长判定改成恒真 ⇒ 红 |
