@@ -79631,7 +79631,7 @@ SendRefMsgRange=15
     /// `nX==CurrX && nY==CurrY` 成功门、`Death` 守卫、前方格取目标并 `attack_cmd`、
     /// 给附近观察者发 `SM_HIT` 族动作帧（无尾，排除自己）、给自己回 `+GD`。
     ///
-    /// 红检：① `attackwire::at_self` 改成恒 `true` ⇒ 段 ① 的「不回 ack」必红；
+    /// 红检：① `attackwire::at_self` 改成恒 `true` ⇒ 段 ① 的「不回 SM_MOVEFAIL(28)」必红；
     /// ② `attackwire::hit_mode` 把 `CM_HEAVYHIT` 映射成 0 ⇒ 段 ③ 的 `SM_HEAVYHIT` 断言必红；
     /// ③ `attackwire::front_position` 的 `DIR_UP` 支改成 `(x, y - 2)`（或
     /// `smframe::sm_action_hit` 头字段互换）⇒ 段 ② 的「目标被击中」/帧头断言必红；
@@ -79640,7 +79640,8 @@ SendRefMsgRange=15
     /// `PlayObject.Attack.cs:26` 在 `BaseObject.Attack.cs:12` 的 `Dir = nDir` 之前取目标）。
     #[test]
     fn hit_cmd_dispatches_ack_action_frame_and_world_attack() {
-        use mir2_protocol::messages::{CM_HEAVYHIT, CM_HIT, SM_HEAVYHIT, SM_HIT};
+        use mir2_protocol::frame::CommandMessage;
+        use mir2_protocol::messages::{CM_HEAVYHIT, CM_HIT, SM_HEAVYHIT, SM_HIT, SM_MOVEFAIL};
         use std::collections::HashMap;
         let mut world = mir2_world_bevy::World::new(64, 64);
         let attacker = {
@@ -79703,7 +79704,8 @@ SendRefMsgRange=15
         let mut sessions: HashMap<String, SessionGround> = HashMap::new();
         sessions.insert("atk".into(), test_session_ground(attacker));
 
-        // ① 目标格 != 自身（(11,10)）⇒ 不攻击、不回 ack、不发帧。
+        // ① 目标格 != 自身（(11,10)）⇒ 不攻击、无 ack/动作帧，但回一帧 SM_MOVEFAIL(28)
+        // （oracle `PlayObject.Message.cs:1231-1239` ⇒ `:1468-1474`；`small-parity-1` 项 b）。
         let rejected = handle_hit_cmd(
             CM_HIT,
             game_svr::feature::make_long(11, 10),
@@ -79717,7 +79719,21 @@ SendRefMsgRange=15
             &gates,
             &game_svr::ability::StdItemCatalog::new(),
         );
-        assert!(rx0.try_recv().is_err(), "目标≠自身 ⇒ 不得回 ack / 发帧");
+        let SimToGate::SendFrame { socket, body } =
+            rx0.try_recv().expect("坐标不符 ⇒ 必须回 SM_MOVEFAIL(28)")
+        else {
+            panic!("应为 SendFrame")
+        };
+        assert_eq!(socket, 901, "SM_MOVEFAIL 只给发起者");
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(cm.ident, SM_MOVEFAIL, "ident=28");
+        assert_eq!(cm.recog, attacker, "Recog=ActorId");
+        assert_eq!((cm.param, cm.tag), (10, 10), "Param/Tag=服务器 CurrX/CurrY");
+        assert_eq!(cm.series & 0xFF, 0, "Dir=实体当前朝向（失败支不改向）");
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "坐标不符只回一条 28，不夹带别帧"
+        );
         assert!(
             !rejected,
             "被守卫拒的一击必须返回 false（无攻击单元 ⇒ 调用方不落服务端状态 dump 行）"
