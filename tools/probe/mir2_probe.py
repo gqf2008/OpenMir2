@@ -110,6 +110,8 @@ SM_HIT = 14                   # SM_HIT：攻击者动作广播（recog=攻击者
 SM_STRUCK = 31                # SM_STRUCK：受击广播（recog=被打对象的 ActorId；param=HP、tag=MaxHP、series=伤害）
 CM_TURN = 3010                # src/OpenMir2/Messages.cs:120 → PlayObject.Message.cs:1218-1220 → ClientChangeDir
 CM_HIT = 3014                 # Messages.cs:136 → PlayObject.Message.cs:1221-1230 → ClientHitXY（recog=**自身**坐标、tag=朝向）
+CM_WALK = 3011                # Messages.cs → PlayObject.Message.cs:1059-1063 → ClientWalkXY（recog=目标格 (Y<<16)|X；成功回明文 +GD，失败回 SM_MOVEFAIL）
+SM_MOVEFAIL = 28              # RM_MOVEFAIL → SM_MOVEFAIL：帧头 param/tag = 服务端认可的 x/y（Rust lib.rs:8716-8745；smframe.rs:702-713）
 SM_DEATH = 32                 # 可见性刷新时的死亡帧（PlayObject.Message.cs:1642-1646；来自 PlayObject.cs:3235，nParam3=0）
 SM_NOWDEATH = 34              # **真死亡广播**（BaseObject.Base.cs:351 RM_DEATH nParam3=1 → PlayObject.Message.cs:1632-1634）
 #: 八向朝向：`(dx, dy) -> Dir`（Direction.cs：Up=0/UpRight=1/Right=2/DownRight=3/Down=4/DownLeft=5/Left=6/UpLeft=7）。
@@ -469,7 +471,7 @@ class Conn:
 STEP_META_KEYS = {"timeout_ms", "note", "delay_ms"}
 ACTION_KEYS = {"send", "wait_for", "wait_frames", "wait_idents", "sleep",
                "say", "click_npc", "dlg_select", "dlg_select_any", "repeat", "newchr",
-               "kill", "relogin", "eat_additems"}
+               "kill", "relogin", "eat_additems", "walk"}
 #: `ClientItem.WritePacket`（`src/OpenMir2/Packets/ClientPackets/ClientItem.cs`）定长 124B：
 #: `Name`@0 = 1B 长度 + 14B 定长 GBK、`MakeIndex`@100 = i32 LE。
 #: **与 `tools/probe/param_discovery.py` 同一契约**；`--selftest` 的 `dsl-eat-additems`
@@ -813,11 +815,17 @@ def compile_frame_predicate(plan):
     """
     fc = plan.get("frame_class")
     needle = plan.get("body_text_contains")
-    if fc is None and needle is None:
+    want_param = plan.get("param")
+    want_tag = plan.get("tag")
+    if fc is None and needle is None and want_param is None and want_tag is None:
         return None
 
     def match(fr):
         if fc is not None and fr.frame_class != fc:
+            return False
+        if want_param is not None and fr.param != want_param:
+            return False
+        if want_tag is not None and fr.tag != want_tag:
             return False
         if needle is not None and needle not in decode_text(fr.body_decoded, "gbk", "replace"):
             return False
@@ -1249,6 +1257,44 @@ def plan_step(step, index, params, depth=0):
             raise ScenarioError("%s.relogin.assert_same_actor must be a bool, got %r"
                                 % (where, asa))
         out["assert_same_actor"] = asa
+    elif action == "walk":
+        # 走位步（卡 `openmir2-probe-walk-step`）：DSL 只给**目标格**，运行期按实测自身格
+        # 动态生成 8 向单格 `CM_WALK(3011)`。为什么需要它：登录/重登落点是出生点 ±2 的随机格
+        # （`src/GameSrv/Word/WorldServer.cs:339-340`），`MapName/CX/CY/Home*` 写库都不决定落点
+        # ⇒ 场景里的 `send 3011` 常量坐标到不了指定格。
+        _need_keys(val, where + ".walk", required=(),
+                   optional=("to", "waypoints", "interval_ms", "max_steps"))
+        has_to, has_wp = "to" in val, "waypoints" in val
+        if has_to == has_wp:
+            raise ScenarioError(
+                "%s.walk: `to` 与 `waypoints` 必须二选一（有且只有一个）" % where)
+
+        def _xy(raw, what):
+            if not isinstance(raw, list) or len(raw) != 2:
+                raise ScenarioError("%s: 必须是 [x, y] 两个整数，得到 %r" % (what, raw))
+            if isinstance(raw[0], bool) or isinstance(raw[1], bool):
+                raise ScenarioError("%s: bool 不是坐标" % what)
+            return [_need_int(raw[0], what + ".x", 0, 0xFFFF),
+                    _need_int(raw[1], what + ".y", 0, 0xFFFF)]
+
+        if has_to:
+            out["waypoints"] = [_xy(val["to"], where + ".walk.to")]
+        else:
+            wps = val["waypoints"]
+            if not isinstance(wps, list) or not wps:
+                raise ScenarioError("%s.walk.waypoints 必须是非空 [[x,y], ...]" % where)
+            out["waypoints"] = [_xy(w, "%s.walk.waypoints[%d]" % (where, i))
+                                for i, w in enumerate(wps)]
+        # 部署 `WalkIntervalTime=600`（Server.conf:328）；低于它 oracle 回 movfail，且
+        # `MaxWalkMsgCount=1`+`KickOverSpeed=1`+`OverSpeedKickCount=2`（Server.conf:321/406/407）
+        # ⇒ 连续超速会被踢。下限钉 600。
+        out["interval_ms"] = _need_int(val.get("interval_ms", 700),
+                                       where + ".walk.interval_ms", 600, 5000)
+        out["max_steps"] = _need_int(val.get("max_steps", 64),
+                                     where + ".walk.max_steps", 1, 512)
+        out["ident"] = CM_WALK
+        if timeout_ms is not None:
+            out["timeout_ms"] = timeout_ms
     elif action == "send":
         _need_keys(val, where + ".send", required=("ident",),
                    optional=("recog", "param", "tag", "series", "text", "raw_hex", "text_from"))
@@ -1540,6 +1586,7 @@ def plan_step(step, index, params, depth=0):
         # idents 变成可选，但**三者至少给一个**（不许「等任意帧」）。
         if isinstance(val, dict):
             _need_keys(val, where + ".wait_for", optional=("idents", "recog", "recog_is",
+                                                          "param", "tag",
                                                           "frame_class", "body_text_contains"))
             idents_val = val.get("idents", [])
         else:
@@ -1566,6 +1613,12 @@ def plan_step(step, index, params, depth=0):
                 if not isinstance(needle, str) or not needle:
                     raise ScenarioError("%s.wait_for.body_text_contains must be a non-empty string" % where)
                 out["body_text_contains"] = needle
+            # 可选帧头精确过滤（卡 openmir2-probe-walk-step 的同批需求：pk2 要等
+            # SM_CHANGENAMECOLOR(656).param==47 的**灰名**边沿，区分 255 白名补发帧）。
+            for _k in ("param", "tag"):
+                if _k in val:
+                    out[_k] = _need_int(val[_k], where + ".wait_for." + _k,
+                                        -0x80000000, 0x7FFFFFFF)
             if not idents and "frame_class" not in out and "body_text_contains" not in out:
                 raise ScenarioError(
                     "%s.wait_for needs idents / frame_class / body_text_contains "
@@ -1642,7 +1695,7 @@ MESSAGES_RS = os.path.join(REPO_ROOT, *MESSAGES_RS_REL.split("/"))
 # 发帧动作：在 GameGate 连接上真的写出 c2s 帧（say/click_npc/dlg_select 分别展开成
 # CM_SAY / CM_CLICKNPC / CM_MERCHANTDLGSELECT）。`send` 只是其中最通用的一个。
 SEND_KINDS = frozenset({"send", "say", "click_npc", "dlg_select", "dlg_select_any",
-                        "newchr", "kill"})
+                        "newchr", "kill", "walk"})
 # 累计观察动作：等的是「累计出现过」而不是「本步之后的第一条回包」——驱动器的登录链
 # （CM_IDPASSWORD/SELECTSERVER/QUERYCHR/SELCHR + GameGate 登录）与自动握手
 # （CM_LOGINNOTICEOK / CM_QUERYBAGITEMS）本来就会发帧，所以纯观察场景（login_only）合法。
@@ -2248,6 +2301,120 @@ class Run:
         return "、".join("actor=%s@(%d,%d) cheb=%d manhattan=%d"
                          % (r["actor"], r["x"], r["y"], r["_cheb"], r["_dist"]) for r in rows)
 
+    # ---- 走位步（卡 openmir2-probe-walk-step） ----
+    def _walk_start_xy(self, conn, idx):
+        """walk 起点：本连接里**最新**自己的 `SM_LOGON(50)`/`SM_NEWMAP(51)`（param=x、tag=y）。
+
+        登录/重登落点是出生点 ±2 的随机格（`WorldServer.cs:339-340`）⇒ 不能用场景常量；
+        没有自身地图帧时退回 `scenario.placement`（只是声明）；两者都无 ⇒ ScenarioError。
+        """
+        actor = self.state.get("self_actor")
+        if actor is None:
+            raise ScenarioError(
+                "steps[%s].walk: 自身 ActorId 未知（SM_LOGON 未到）⇒ 定位不了起点（fail-closed）"
+                % idx)
+        x = y = None
+        for _seq, fr in conn.frames:
+            if fr.recog == actor and fr.ident in (SM_LOGON, SM_NEWMAP):
+                x, y = fr.param, fr.tag
+        if x is None:
+            pl = self.state.get("placement")
+            if isinstance(pl, dict) and "x" in pl and "y" in pl:
+                x, y = pl["x"], pl["y"]
+        if x is None:
+            raise ScenarioError(
+                "steps[%s].walk: 本连接没有自己的 SM_LOGON/SM_NEWMAP，也没有 "
+                "scenario.placement ⇒ 起点未知（fail-closed）" % idx)
+        return int(x), int(y)
+
+    def _execute_walk(self, conn, plan):
+        """8 向单格走位：`CM_WALK(3011)` 的 recog=(目标Y<<16)|目标X（Rust lib.rs:17711-17712）。
+
+        每步只等「本步之后的第一条」`+GD` ack（`MessageSettings.sSTATUS_GOOD`，
+        成功支 `PlayObject.Message.cs:1059-1063`）或 `SM_MOVEFAIL(28)`（失败支；帧头
+        param/tag 是服务端认可位，`smframe.rs:702-713`）。走路失败**不猜**：直接 StepFailure；
+        ack 超时同样失败。步间隔 ≥ `interval_ms`（部署 WalkIntervalTime=600，低于它回
+        movfail 且可能超速踢）。自身走路没有回声帧（`PlayObject.Message.cs:1403-1412`），
+        ack 是唯一的到达凭据 ⇒ 本地推步与 ack 一一对应。
+        """
+        idx = plan["index"]
+        sx, sy = self._walk_start_xy(conn, idx)
+        interval = plan["interval_ms"]
+        max_steps = plan["max_steps"]
+        budget_ms = plan["timeout_ms"] if plan["timeout_ms"] is not None else 60000
+        t_start = now_ms()
+        last_send = None
+        rec = {"index": idx, "kind": "walk", "from": [sx, sy],
+               "waypoints": [list(w) for w in plan["waypoints"]],
+               "interval_ms": interval, "steps": [], "note": plan.get("note", "")}
+        cur = [sx, sy]
+
+        def ack_or_fail(fr):
+            if fr.ident == SM_MOVEFAIL:
+                return True
+            return fr.frame_class == "server_ack_time" and fr.body.startswith(b"+GD/")
+
+        for tx, ty in plan["waypoints"]:
+            while cur[0] != tx or cur[1] != ty:
+                if len(rec["steps"]) >= max_steps:
+                    rec.update(t_ms=now_ms() - t_start, result="max_steps", at=list(cur))
+                    self.steps.append(rec)
+                    raise StepFailure(
+                        "steps[%s].walk: 走了 max_steps=%d 步仍未到 (%d,%d)（起点 (%d,%d)，"
+                        "当前 (%d,%d)）" % (idx, max_steps, tx, ty, sx, sy, cur[0], cur[1]))
+                if now_ms() - t_start > budget_ms:
+                    rec.update(t_ms=now_ms() - t_start, result="timeout", at=list(cur),
+                               want=[tx, ty])
+                    self.steps.append(rec)
+                    raise StepFailure(
+                        "steps[%s].walk: 总预算 %dms 用尽仍未到 (%d,%d)（当前 (%d,%d)）"
+                        % (idx, budget_ms, tx, ty, cur[0], cur[1]))
+                if last_send is not None:
+                    gap = now_ms() - last_send
+                    if gap < interval:
+                        conn.pump(interval - gap)
+                dx = (tx > cur[0]) - (tx < cur[0])
+                dy = (ty > cur[1]) - (ty < cur[1])
+                dest = [cur[0] + dx, cur[1] + dy]
+                packed = ((dest[1] << 16) | (dest[0] & 0xFFFF)) & 0xFFFFFFFF
+                after = conn.recorder.seq
+                last_send = now_ms()
+                raw = conn.send(packed, CM_WALK, 0, 0, 0, b"")
+                self._log_send(conn, raw, {"index": idx, "kind": "walk.step",
+                                           "ident": CM_WALK, "recog": packed,
+                                           "from": list(cur), "to": list(dest),
+                                           "note": plan.get("note", "")},
+                               now_ms() - self.t0_ms)
+                got = conn.wait_for(None, max(2500, interval + 2000), after,
+                                    None, ack_or_fail)
+                if got is None:
+                    rec.update(t_ms=now_ms() - t_start, result="ack_timeout",
+                               at=list(cur), want=list(dest))
+                    self.steps.append(rec)
+                    raise StepFailure(
+                        "steps[%s].walk: (%d,%d)->(%d,%d) 之后 %dms 内既无 +GD ack 也无 "
+                        "SM_MOVEFAIL（ack 丢失/掉线；不猜位置）"
+                        % (idx, cur[0], cur[1], dest[0], dest[1],
+                           max(2500, interval + 2000)))
+                seq, fr = got
+                if fr.ident == SM_MOVEFAIL:
+                    server_pos = [int(fr.param), int(fr.tag)]
+                    rec.update(t_ms=now_ms() - t_start, result="movefail",
+                               at=list(cur), want=list(dest),
+                               server_pos=server_pos, body_hex=fr.body.hex())
+                    self.steps.append(rec)
+                    raise StepFailure(
+                        "steps[%s].walk: 移动被拒 (%d,%d)->(%d,%d)，服务端认可位 (%d,%d)，"
+                        "body=%s（障碍/超速/门控；walk 不猜，直接失败）"
+                        % (idx, cur[0], cur[1], dest[0], dest[1], server_pos[0], server_pos[1],
+                           fr.body.hex()))
+                rec["steps"].append({"from": list(cur), "to": list(dest), "ack_seq": seq,
+                                     "ack_body": fr.body.decode("ascii", "replace")})
+                cur = dest
+        rec.update(t_ms=now_ms() - t_start, result="arrived", at=list(cur))
+        self.steps.append(rec)
+        return rec
+
     def _execute_kill_track(self, conn, plan, idx):
         """寻靶模式（卡 `openmir2-probe-kill-track-target`）：按目标**当前**坐标转身 → 出手前复核 → 连击。
 
@@ -2576,6 +2743,9 @@ class Run:
         default_timeout = self.args.timeout_ms
         if kind == "kill":
             self._execute_kill(conn, plan)
+            return
+        if kind == "walk":
+            self._execute_walk(conn, plan)
             return
         if kind == "sleep":
             time.sleep(plan["ms"] / 1000.0)
@@ -3323,6 +3493,8 @@ def main(argv=None):
         data = load_scenario(args.scenario)
         plans, params = expand_scenario(data, parse_vars(args.var))
         scenario = {"path": args.scenario, "data": data}
+        # walk 步的起点回退源（自身 SM_LOGON/SM_NEWMAP 缺失时）——placement 只是声明，不预置位。
+        run.state["placement"] = data.get("placement")
 
         login_conn, selgate_addr, session = do_login_gate(run, args)
         sg_conn, char_name, gg_addr = do_select_char(run, args, selgate_addr, session, plans)
@@ -4706,6 +4878,27 @@ def _selftest_wait_recog_filter():
                 continue
             raise AssertionError("bad wait_for accepted: %r" % (bad,))
 
+        # ③b 帧头精确过滤 param/tag（卡 openmir2-probe-walk-step 同批：pk2 只认灰名 656(47)，
+        #     255 白名补发帧不命中）。不带 param 时先到的 255 会被命中 ⇒ 证明过滤真的起作用。
+        grey_frames = [build_s2c_frame(other_actor, 656, 255, 0, 0, b""),
+                       build_s2c_frame(other_actor, 656, 47, 0, 0, b"")]
+        conn_g = Conn("gamegate", run.recorder, on_frame=run.on_frame)
+        conn_g.phase = "gamegate"
+        conn_g.sock = _FakeSock(grey_frames)
+        conn_g.pump(50)
+        pg = plan_step({"wait_for": {"idents": [656], "recog_is": "other", "param": 47}}, 0, {})
+        assert pg["param"] == 47 and pg["idents"] == [656], pg
+        got = conn_g.wait_for([656], 30, 0, None, compile_frame_predicate(pg))
+        assert got is not None and got[1].param == 47, got
+        got = conn_g.wait_for([656], 30, 0)
+        assert got is not None and got[1].param == 255, got
+        try:
+            plan_step({"wait_for": {"idents": [656], "param": "x"}}, 0, {})
+        except ScenarioError:
+            pass
+        else:
+            raise AssertionError("bad param accepted")
+
         # ④ wait_idents / wait_frames 的过滤只作用于 ident 覆盖判定（count 仍是总帧数）。
         missing, _ = conn.wait_idents([SM_STRUCK], 20, lambda fr: fr.recog == other_actor)
         assert missing == [], missing
@@ -5341,6 +5534,169 @@ def _selftest_newchr():
 
     return ("形状 2 正 + %d 坏例；位置 2 坏例；reuse 4 象限；运行期 created/reused/fail(code2)/code3 4 例；"
             "S-2 与 B1 各 1 钉；F2 载荷序 + first_pack(51/位拆) 各 1" % len(bad))
+
+
+def _selftest_walk():
+    """`walk` 步（卡 `openmir2-probe-walk-step`）：
+
+    * schema：`to`/`waypoints` 二选一、坐标 0..65535、interval ∈ 600..5000（部署
+      WalkIntervalTime=600，低于它回 movfail 且可能超速踢）、max_steps ∈ 1..512；
+    * check_scenario：walk 计入发帧动作，ident=CM_WALK(3011) 方向合法；
+    * 运行期：按 self SM_LOGON(50) 的 param/tag 定起点，8 向单格 `recog=(Y<<16)|X`；
+      `+GD` ack 逐条推进；`SM_MOVEFAIL(28)` ⇒ StepFailure（服务端认可位入错误、不再发 3011）；
+      ack 丢失 ⇒ 单步超时 StepFailure；无自身地图帧且无 placement ⇒ ScenarioError。
+    """
+    import argparse as _argparse
+    import shutil
+    import tempfile
+
+    checks = []
+    plan = plan_step({"walk": {"to": [331, 328]}}, 0, {})
+    checks.append((plan["waypoints"] == [[331, 328]] and plan["interval_ms"] == 700
+                   and plan["max_steps"] == 64 and plan["ident"] == CM_WALK,
+                   "walk 默认值：to 归一成 waypoints、interval=700、max_steps=64、ident=3011"))
+    bads = [({"walk": {}}, "二选一"),
+            ({"walk": {"to": [1, 2], "waypoints": [[1, 2]]}}, "二选一"),
+            ({"walk": {"to": [1]}}, "必须是 [x, y]"),
+            ({"walk": {"to": [1, 2], "interval_ms": 599}}, "out of range"),
+            ({"walk": {"to": [1, 2], "max_steps": 0}}, "out of range"),
+            ({"walk": {"waypoints": []}}, "非空"),
+            ({"walk": {"to": [70000, 2]}}, "out of range")]
+    ok, detail = True, ""
+    for step, needle in bads:
+        try:
+            plan_step(step, 0, {})
+            ok, detail = False, "accepted %r" % (step,)
+            break
+        except ScenarioError as ex:
+            if needle not in str(ex):
+                ok, detail = False, "%r not in %s" % (needle, ex)
+                break
+    checks.append((ok, "walk 坏例全拒（二选一/坐标形状/越界/空 waypoints）%s"
+                   % ("" if ok else detail)))
+
+    msgs = load_message_constants()
+    doc = {"name": "selftest_walk_doc",
+           "steps": [{"walk": {"to": [331, 328]}}, {"wait_for": SM_TURN}]}
+    try:
+        plans, _ = expand_scenario(doc)
+        check_scenario(doc, plans, None, msgs)
+        ok, detail = True, ""
+    except ScenarioError as ex:
+        ok, detail = False, str(ex)
+    checks.append((ok, "check_scenario R1/R3：walk ∈ SEND_KINDS 计入发帧，CM_WALK=3011 方向合法%s"
+                   % ("" if ok else detail)))
+
+    tmp = tempfile.mkdtemp(prefix="mir2probe-walk-")
+    try:
+        args = _argparse.Namespace(out=tmp, no_auto_handshake=True, timeout_ms=8000)
+        actor = 4242
+
+        class _WalkSock(_FakeSock):
+            def __init__(self, plan_):
+                # 首帧：自己的 SM_LOGON(50)（param=x、tag=y），walk 起点就靠它
+                super().__init__([build_s2c_frame(actor, SM_LOGON, 328, 328, 0, b"")])
+                self.plan = list(plan_)
+                self.walks = []
+
+            def sendall(self, data):
+                super().sendall(data)
+                if not data.startswith(b"#1"):
+                    return
+                inner = decode_bytes(data[2:-1])
+                ident = inner[4] | (inner[5] << 8)
+                if ident != CM_WALK:
+                    return
+                self.walks.append(int.from_bytes(inner[0:4], "little", signed=False))
+                kind = self.plan.pop(0) if self.plan else "ack"
+                if kind == "ack":
+                    self.chunks.append(b"#+GD/123456789!")
+                elif kind == "fail":
+                    self.chunks.append(build_s2c_frame(actor, SM_MOVEFAIL, 330, 329, 4, b""))
+                # "drop" ⇒ 不回包
+
+        def fresh(sock_plan):
+            run = Run(args)
+            run.state["self_actor"] = actor
+            conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
+            conn.phase = "gamegate"
+            sock = _WalkSock(sock_plan)
+            conn.sock = sock
+            conn.pump(60)
+            return run, conn, sock
+
+        # ① 三格走（328,328 -> 331,328）：recog 逐条 =(Y<<16)|X，终格 arrived
+        run, conn, sock = fresh(["ack", "ack", "ack"])
+        run.execute_step(conn, plan_step({"walk": {"to": [331, 328]},
+                                          "timeout_ms": 20000}, 0, {}))
+        rec = run.steps[-1]
+        want = [(328 << 16) | 329, (328 << 16) | 330, (328 << 16) | 331]
+        checks.append((rec["result"] == "arrived" and rec["at"] == [331, 328]
+                       and sock.walks == want and len(rec["steps"]) == 3,
+                       "运行期三格走：recog=(Y<<16)|X 逐条正确、终格 (331,328)、arrived"))
+
+        # ② 障碍失败：第二步 movfail(330,329) ⇒ StepFailure，错误含服务端位，不再发 3011
+        run, conn, sock = fresh(["ack", "fail", "ack"])
+        try:
+            run.execute_step(conn, plan_step({"walk": {"to": [331, 328]},
+                                              "timeout_ms": 20000}, 0, {}))
+            ok, detail = False, "movfail accepted"
+        except StepFailure as ex:
+            msg = str(ex)
+            ok = ("移动被拒" in msg and "(330,329)" in msg and len(sock.walks) == 2
+                  and run.steps[-1]["result"] == "movefail"
+                  and run.steps[-1]["server_pos"] == [330, 329])
+            detail = "" if ok else msg
+        checks.append((ok, "障碍失败：SM_MOVEFAIL ⇒ StepFailure（服务端认可位入错误、不再发 3011）%s"
+                       % ("" if ok else detail)))
+
+        # ③ ack 丢失：第一步 ack、第二步静默 ⇒ 单步超时 StepFailure（不当成功）
+        run, conn, sock = fresh(["ack", "drop", "ack"])
+        try:
+            run.execute_step(conn, plan_step({"walk": {"to": [331, 328], "interval_ms": 600},
+                                              "timeout_ms": 30000}, 0, {}))
+            ok, detail = False, "missing ack accepted"
+        except StepFailure as ex:
+            ok = "ack" in str(ex) and len(sock.walks) == 2
+            detail = "" if ok else str(ex)
+        checks.append((ok, "ack 丢失：单步超时 ⇒ StepFailure（不把无回执当成功）%s"
+                       % ("" if ok else detail)))
+
+        # ④ 起点 fail-closed：无自身地图帧且无 placement
+        run4 = Run(args)
+        run4.state["self_actor"] = actor
+        conn4 = Conn("gamegate", run4.recorder, on_frame=run4.on_frame)
+        conn4.phase = "gamegate"
+        try:
+            run4.execute_step(conn4, plan_step({"walk": {"to": [1, 2]}}, 0, {}))
+            ok, detail = False, "unknown start accepted"
+        except ScenarioError as ex:
+            ok = "起点未知" in str(ex)
+            detail = "" if ok else str(ex)
+        checks.append((ok, "无 SM_LOGON/SM_NEWMAP 且无 placement ⇒ ScenarioError（fail-closed）%s"
+                       % ("" if ok else detail)))
+        # ⑤ 起点取**本连接**最新 self 地图帧：relogin 后新连接落到 (330,330) 也从那里算
+        run5 = Run(args)
+        run5.state["self_actor"] = actor
+        conn5 = Conn("gamegate", run5.recorder, on_frame=run5.on_frame)
+        conn5.phase = "gamegate2"
+        sock5 = _WalkSock([])
+        sock5.chunks = [build_s2c_frame(actor, SM_NEWMAP, 330, 330, 0, b"0114")]
+        conn5.sock = sock5
+        conn5.pump(60)
+        sock5.plan = ["ack", "ack"]
+        run5.execute_step(conn5, plan_step({"walk": {"to": [332, 331], "interval_ms": 600},
+                                            "timeout_ms": 30000}, 0, {}))
+        rec5 = run5.steps[-1]
+        checks.append((rec5["from"] == [330, 330] and rec5["at"] == [332, 331]
+                       and len(rec5["steps"]) == 2 and sock5.walks[0] == (331 << 16) | 331,
+                       "起点取本连接最新 SM_NEWMAP（重登新连接）：斜走 2 格到 (332,331)"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    bad = [msg for good, msg in checks if not good]
+    assert not bad, "；".join(bad)
+    return "%d 牙：schema/发帧口径/三格走/movfail/ack 丢失/起点 fail-closed" % len(checks)
 
 
 def _selftest_kill():
@@ -7053,6 +7409,7 @@ def run_selftest():
     check("dsl-dlg-select-any", _selftest_dlg_select_any)
     check("dsl-newchr", _selftest_newchr)
     check("dsl-kill", _selftest_kill)
+    check("dsl-walk", _selftest_walk)
     check("dsl-kill-track", _selftest_kill_track)
     check("dsl-relogin", _selftest_relogin)
     check("dsl-runtime-token", _selftest_runtime_token)
