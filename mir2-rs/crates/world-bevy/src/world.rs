@@ -1392,6 +1392,13 @@ pub struct SimState {
     /// `ServerConf.cs:158`，部署件 `=500`）——罚则块的 `AddBodyLuck(-…)`
     /// （`PlayObject.cs:1733`）。
     pub kill_human_dec_luck_point: i32,
+    /// 卡 `openmir2-pk-settlement` 的双臂开关：`MIR2_PK_SETTLEMENT` 在宿主启动读**一次**、
+    /// 恰等 `oracle` 才为 `true`（大小写敏感、不 trim）。
+    ///
+    /// `false`（缺省）= **默认臂**（总监 2026-12-05 裁定：罚则按意图落**击杀者**）；
+    /// `true` = 复刻 oracle 字面（罚则落**被杀者**；杀宝宝 ⇒ 主人被罚），仅供对拍/对照。
+    /// 开关**不得改变 RNG 流**：`Random(5)` 的门读击杀者进场等级、两臂同门同抽（设计件 T12）。
+    pub pk_settlement_oracle: bool,
     /// `String.conf YouMurderedMsg`（缺省「你犯了谋杀罪!!!」）——罚则块红字
     /// （`PlayObject.cs:1731`）。oracle 对它有**无参** `SysMsg`（不经 `Format`）⇒ 两模式原样。
     pub pk_you_murdered_msg: String,
@@ -1935,6 +1942,7 @@ impl SimState {
             kill_by_monst_drop_use_item: true,
             kill_human_add_pk_point: 100,
             kill_human_dec_luck_point: 500,
+            pk_settlement_oracle: false,
             pk_you_murdered_msg: "你犯了谋杀罪!!!".to_string(),
             pk_you_killed_by_msg: "你被{0}杀害了!!!".to_string(),
             pk_you_protected_msg: "[你受到正当规则保护。]".to_string(),
@@ -5680,8 +5688,14 @@ impl World {
     /// **卡 `openmir2-pk-settlement`**：`KillTargetTrigger` 罚则块（默认臂 · 意图读）。
     ///
     /// 收件人 = `KillFunc` 的两支（`ExpHitter.Master ?? ExpHitter`，`BaseObject.cs:2429-2444`），
-    /// `this` = 击杀方。默认臂按总监 2026-12-05 裁定把 `IncPkPoint`/谋杀红字/武运/诅咒落在
-    /// **击杀者**；`YouKilledByMsg` 投给被杀者、名字实参 = 击杀者。字面臂在后续提交接线。
+    /// `this` = 击杀方。两臂只差**罚则对象**与「被杀」红字的收件人/名字实参：
+    /// - **默认臂**（`pk_settlement_oracle == false`，总监 2026-12-05 裁定）：`IncPkPoint`/
+    ///   谋杀红字/武运/诅咒落在**击杀者**；`YouKilledByMsg` 投给被杀者、名字实参 = 击杀者；
+    ///   死者不重绑主人（杀宝宝不罚主人）。
+    /// - **oracle 臂**（`MIR2_PK_SETTLEMENT=oracle`）：复刻字面 —— 死者的玩家主人先重绑成
+    ///   `targetObject`（`PlayObject.cs:1694-1698`），罚则落 `targetObject`；`YouKilledByMsg`
+    ///   投给击杀者、名字实参 = `targetObject`。鱼饵（杀宝宝罚主人）在这里是可复现行为。
+    /// 块外尾段 `-Level*5`（`:1808`）两臂都落击杀者。
     ///
     /// 返回 `None` = 无收件人 / 无任何效果（门全不过且无尾段武运）。
     fn pk_settlement_impl<A: crate::entity::EntityAccess + crate::entity::PvpStateAccess>(
@@ -5712,6 +5726,15 @@ impl World {
                 .and_then(|m| access.get(m))
                 .is_some_and(|m| m.race == crate::entity::ACTOR_RACE_PLAY)
         });
+        // oracle 字面臂的 `killObject` 重绑（`PlayObject.cs:1694-1698`）：死者的主人是玩家 ⇒
+        // 换成主人（杀宝宝 ⇒ 主人当 `targetObject`）。重绑位置在 `PvpLevel() < 2` 门内
+        // （设计件 §1.3）；默认臂**不重绑**（否则就是杀宝宝陷害主人）。
+        let rebound = if sim.pk_settlement_oracle && killer_level < 2 && dead_master_play {
+            access.get(dead_id).and_then(|d| d.master)
+        } else {
+            None
+        };
+        let victim_id = rebound.unwrap_or(dead_id);
         let killer_fight_zone = sim
             .maps
             .get(killer_map_id)
@@ -5719,33 +5742,46 @@ impl World {
 
         let mut rec = PkSettlement {
             killer: killer_id,
-            victim: dead_id,
+            victim: victim_id,
             ..PkSettlement::default()
         };
 
-        // ① 罚则块：`boPK && Race == Play && killObject.Race == Play`。
+        // ① 罚则块：`boPK && Race == Play && killObject.Race == Play`（`killObject` 用重绑后的
+        //    `victim_id`；默认臂无重绑 ⇒ 与「死者自己是玩家」同判）。
         //    `IsKillHumanWinLevel/Exp`（U5）与 `PkDieLost*`（U6）不可达，不建路径。
-        let bo_pk = !killer_fight_zone && killer_level < 2 && is_play;
+        let victim_is_play = is_play || rebound.is_some();
+        let bo_pk = !killer_fight_zone && killer_level < 2 && victim_is_play;
         if bo_pk
             && access
-                .get(dead_id)
+                .get(victim_id)
                 .is_some_and(|v| v.race == crate::entity::ACTOR_RACE_PLAY)
-            && !Self::guild_warkill_impl(&*access, &*sim, killer_id, dead_id)
+            && !Self::guild_warkill_impl(&*access, &*sim, killer_id, victim_id)
         {
+            // 罚则对象（`IncPkPoint`/谋杀红字/武运/诅咒）与「被杀」红字的收件人/名字实参：
+            // 默认臂 = 击杀者/（被杀者收，名字=击杀者）；oracle 臂 = 被杀方/（击杀者收，
+            // 名字=被杀方）。
+            let target = if sim.pk_settlement_oracle {
+                victim_id
+            } else {
+                killer_id
+            };
+            let killed_by = if sim.pk_settlement_oracle {
+                (killer_id, victim_id)
+            } else {
+                (victim_id, killer_id)
+            };
             if !killer_flagged {
-                let target = killer_id;
                 rec.pk_point_target = Some((target, sim.kill_human_add_pk_point));
                 rec.name_color =
                     Self::inc_pk_point_impl(access, target, sim.kill_human_add_pk_point);
                 rec.murdered_msg_to = Some(target);
-                rec.killed_by_msg_to = Some((dead_id, target));
+                rec.killed_by_msg_to = Some(killed_by);
                 rec.dec_luck = Some((target, -sim.kill_human_dec_luck_point));
-                // `Random(5)` 门读**增量之后**的击杀者等级（oracle 顺序：`:1730` 先 `IncPkPoint`，
-                // `:1734` 再判 `PvpLevel() < 1`）。
-                let level_after = access
-                    .get(killer_id)
-                    .map_or(0, |k| Self::pvp_level(k.pk_point));
-                if level_after < 1 {
+                // `Random(5)` 门 = `PvpLevel() < 1`（`:1734`），`PvpLevel()` 是**击杀者**的。
+                // oracle 臂的 `IncPkPoint`（`:1730`）打在被杀者身上 ⇒ 击杀者等级不变；
+                // 默认臂把罚则移到击杀者，但门仍按**进场**等级读（`killer_level`）——两臂
+                // 同门同抽（设计件 §1.2「同门同抽」/§5.1-5、T12：开关不得改变 RNG 流）。
+                if killer_level < 1 {
                     let roll = sim.rng.random_below(5);
                     rec.weapon_unlock_roll = Some(roll);
                     if roll == 0 {
@@ -5753,7 +5789,7 @@ impl World {
                     }
                 }
             } else {
-                rec.protected_msg_to = Some(dead_id);
+                rec.protected_msg_to = Some(victim_id);
             }
         }
 
@@ -8795,10 +8831,17 @@ impl World {
     }
 
     /// **卡 `openmir2-pk-settlement`**：灌入 `KillHumanAddPKPoint` / `KillHumanDecLuckPoint`
-    /// （`Server.conf [Setup]`；缺省 = oracle 源码缺省 100/500）。
-    pub fn set_pk_settlement_config(&mut self, add_pk_point: i32, dec_luck_point: i32) {
+    /// （`Server.conf [Setup]`；缺省 = oracle 源码缺省 100/500）与双臂开关（见
+    /// [`SimState::pk_settlement_oracle`]）。
+    pub fn set_pk_settlement_config(
+        &mut self,
+        add_pk_point: i32,
+        dec_luck_point: i32,
+        oracle: bool,
+    ) {
         self.kill_human_add_pk_point = add_pk_point;
         self.kill_human_dec_luck_point = dec_luck_point;
+        self.pk_settlement_oracle = oracle;
     }
 
     /// **卡 `openmir2-pk-settlement`**：灌入罚则块的文本（`String.conf`）与 D-22 模式。
@@ -22488,11 +22531,13 @@ mod weapon_durability_tests {
         assert_eq!(a.random(), b.random(), "RNG 流位置/状态一致");
     }
 
-    /// 判据 T4（`PvpLevel()<1` 门读**增量之后**的击杀者等级；oracle 顺序 `IncPkPoint` 先于
-    /// `Random(5)`）：进场 `pk_point=100`（等级 1 < 2 ⇒ 罚则块执行）⇒ 加 100 后等级 2 ⇒
-    /// **零抽数**、不诅咒；白名击杀者同夹具恰 1 抽。
+    /// 判据 T4（`PvpLevel()<1` 门读**击杀者进场**等级）：oracle 臂的 `IncPkPoint`
+    /// （`PlayObject.cs:1730`）打在被杀者身上 ⇒ 击杀者等级在门口与进场时相同；默认臂把罚则
+    /// 移到击杀者，但门仍按进场值读 —— 两臂同门同抽（设计件 §1.2、§5.1-5、T12）。
+    /// 进场 `pk_point=0`（白名）⇒ 恰 1 抽；进场 `pk_point=100`（等级 1）⇒ 0 抽，
+    /// 尽管罚则块本身照执行（等级 1 < 2）。
     #[test]
-    fn pk_settlement_random5_gate_reads_post_increment_level() {
+    fn pk_settlement_random5_gate_reads_killer_entry_level() {
         fn draws_for(entry_pk_point: i32) -> (i32, usize, Option<i32>) {
             let (mut w, killer, _victim) = pk_death_pair(10);
             w.entities.pvp_state_mut(killer).unwrap().pk_point = entry_pk_point;
@@ -22514,14 +22559,14 @@ mod weapon_durability_tests {
         assert_eq!(pk_one, 200, "等级 1 进场 ⇒ 罚则仍执行（<2）");
         assert!(
             roll_one.is_none(),
-            "加后等级 2 ⇒ Random(5) 门不过、没有抽数记录"
+            "进场等级 1 ⇒ Random(5) 门不过、没有抽数记录"
         );
         // 两跑夹具相同（仅进场 pk_point 不同）⇒ 取数差恰 = 那一次 `Random(5)`。
         // 掉落段空槽也抽 13 次（`death_drop` 第 2 段循环），所以不比绝对值、只比差。
         assert_eq!(
             used_white,
             used_one + 1,
-            "白名击杀者恰多抽一次 Random(5)（T4：门读增量后等级）"
+            "白名击杀者恰多抽一次 Random(5)（T4：门读进场等级）"
         );
     }
 
@@ -22612,6 +22657,97 @@ mod weapon_durability_tests {
             Some((killer, -50)),
             "尾段与臂无关：死者主人是 Play ⇒ 击杀者 -Level*5"
         );
+    }
+
+    /// 判据 T6 + T12（oracle 臂）：`MIR2_PK_SETTLEMENT=oracle` 时 `IncPkPoint` / 谋杀红字 /
+    /// `-500` 武运 / 武器诅咒都落**被杀者**；击杀者收「你被<被杀者>杀害」。抽数与默认臂
+    /// **相同**（门都在击杀者进场等级上 ⇒ 开关不改变 RNG 流）。
+    ///
+    /// 牙：把 `target` 改回 `killer_id`（默认臂对象）⇒ 第一条 PK 断言红；把 `killed_by` 的
+    /// 两元组对调 ⇒ 收件人/名字断言红；把 `weapon_unlock_target` 写死击杀者 ⇒ 诅咒断言红。
+    #[test]
+    fn pk_settlement_oracle_arm_penalizes_victim_with_same_draws() {
+        fn run(oracle: bool) -> (World, i32, i32, TickRecord, u32) {
+            let (mut w, killer, victim) = pk_death_pair(10);
+            w.set_pk_settlement_config(100, 500, oracle);
+            let before = w.sim.rng.drawn();
+            let mut rec = TickRecord::default();
+            w.settle_deaths(&mut rec, true);
+            let used = w.sim.rng.drawn() - before;
+            (w, killer, victim, rec, used)
+        }
+
+        let (w, killer, victim, rec, used_oracle) = run(true);
+        assert_eq!(
+            w.entities.get(victim).unwrap().pk_point,
+            100,
+            "T6：罚被杀者"
+        );
+        assert_eq!(w.entities.get(killer).unwrap().pk_point, 0, "击杀者不涨 PK");
+        let pk = &rec.pk_settlements[0];
+        assert_eq!(pk.killer, killer);
+        assert_eq!(pk.victim, victim);
+        assert_eq!(pk.pk_point_target, Some((victim, 100)));
+        assert_eq!(pk.murdered_msg_to, Some(victim), "谋杀红字给被杀者");
+        assert_eq!(
+            pk.killed_by_msg_to,
+            Some((killer, victim)),
+            "击杀者收「你被<被杀者>杀害」"
+        );
+        assert_eq!(pk.dec_luck, Some((victim, -500)));
+        let roll = pk.weapon_unlock_roll.expect("白名击杀者恰抽一次");
+        assert!((0..5).contains(&roll));
+        assert_eq!(
+            pk.weapon_unlock_target,
+            (roll == 0).then_some(victim),
+            "诅咒落被杀者"
+        );
+        assert_eq!(pk.tail_luck, Some((killer, -50)), "尾段两臂都落击杀者");
+        let nc = pk.name_color.expect("被杀者 0→1 跨档");
+        assert_eq!(nc.target_id, victim);
+
+        // T12：开关不改变 RNG 流（同夹具默认臂的抽数逐值相同）。
+        let (_w2, _k2, _v2, _r2, used_default) = run(false);
+        assert_eq!(used_oracle, used_default, "两臂抽数相同");
+    }
+
+    /// 判据 T7（oracle 臂 · 杀宝宝罚主人）：字面重绑把死者的**玩家主人**当 `targetObject`
+    /// ⇒ 主人 +100 PK、收谋杀红字、掉 500 武运、武器可被诅咒；击杀者收「你被<主人>杀害」。
+    /// 这是 `MIR2_PK_SETTLEMENT=oracle` 下**刻意复刻**的 oracle 鱼饵（设计件 §0-1），默认臂不这样。
+    #[test]
+    fn pk_settlement_oracle_arm_killing_pet_penalizes_owner() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 5_000;
+        w.rng = RandomNumber::with_seed(20261206);
+        w.set_pk_settlement_config(100, 500, true);
+        let killer = player(&mut w, "killer", 10, 10);
+        w.entities.get_mut(killer).unwrap().progression.level = 10;
+        let owner = player(&mut w, "owner", 12, 12);
+        let mut pet = crate::EntitySpawn::new(0, "pet", 10, 11);
+        pet.race = crate::entity::ACTOR_RACE_MONSTER;
+        pet.master = Some(owner);
+        let pet_id = w.add_entity(pet);
+        {
+            let p = w.entities.get_mut(pet_id).unwrap();
+            p.vitals.hp = 0;
+            p.set_last_hiter(killer, 5_000);
+        }
+        let mut rec = TickRecord::default();
+        w.settle_deaths(&mut rec, false);
+
+        assert_eq!(w.entities.get(owner).unwrap().pk_point, 100, "主人被 +100");
+        assert_eq!(w.entities.get(killer).unwrap().pk_point, 0, "击杀者不涨");
+        let pk = &rec.pk_settlements[0];
+        assert_eq!(pk.victim, owner, "记录里的 victim = 重绑后的 targetObject");
+        assert_eq!(pk.pk_point_target, Some((owner, 100)));
+        assert_eq!(pk.murdered_msg_to, Some(owner));
+        assert_eq!(pk.killed_by_msg_to, Some((killer, owner)));
+        assert_eq!(pk.dec_luck, Some((owner, -500)));
+        assert_eq!(
+            pk.weapon_unlock_target.is_none(),
+            pk.weapon_unlock_roll != Some(0)
+        );
+        assert_eq!(pk.tail_luck, Some((killer, -50)), "尾段仍落击杀者");
     }
 
     /// `IncPkPoint` 的跨档 `RefNameColor` 规则（oracle `:4366-4377`）：

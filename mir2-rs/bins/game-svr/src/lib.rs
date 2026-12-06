@@ -3804,6 +3804,28 @@ async fn run_inner(args: &[String]) -> Result<()> {
         strings::NameTemplateFormat::ENV_KEY,
         name_template_shown
     );
+    // **卡 `openmir2-pk-settlement`**：PK 结算双臂开关 `MIR2_PK_SETTLEMENT`——进程启动读**一次**。
+    // 恰等 `oracle`（大小写敏感、不 trim）才复刻 oracle 字面行为（罚则落被杀者、杀宝宝罚主人），
+    // 仅供对拍/对照；未设 / 空串 / 其它值 = 默认臂（总监 2026-12-05 裁定：罚击杀者）。
+    let pk_settlement_raw = std::env::var(PK_SETTLEMENT_ENV_KEY);
+    let pk_settlement_oracle_mode =
+        pk_settlement_oracle_from_env_value(pk_settlement_raw.as_deref().ok());
+    let pk_settlement_shown = match pk_settlement_raw.as_deref() {
+        Ok(v) => v.to_string(),
+        Err(std::env::VarError::NotPresent) => "<未设>".to_string(),
+        Err(std::env::VarError::NotUnicode(_)) => "<非 Unicode>".to_string(),
+    };
+    glog!(
+        "INF",
+        "PK 结算臂：{}（{}={}）；oracle 臂仅供对拍，生产用默认臂",
+        if pk_settlement_oracle_mode {
+            "oracle（字面复刻）"
+        } else {
+            "intent（默认：罚击杀者）"
+        },
+        PK_SETTLEMENT_ENV_KEY,
+        pk_settlement_shown
+    );
     // 拷出（`bool`）供 `move` 闭包使用；`cfg` 在 spawn 之后还要用（IDS/DB 端点）。
     let show_rank_level_name = cfg.show_rank_level_name;
     // 公告文本（658 `SM_SENDNOTICE` 的配置层输入）：`<base>/<NoticeDir>/Notice.txt`。
@@ -4514,6 +4536,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
         dec_pk_point_count: cfg.dec_pk_point_count,
         kill_human_add_pk_point: cfg.kill_human_add_pk_point,
         kill_human_dec_luck_point: cfg.kill_human_dec_luck_point,
+        pk_settlement_oracle: pk_settlement_oracle_mode,
         upgrade_weapon_max_point: cfg.upgrade_weapon_max_point,
         dec_lamp_dura: cfg.dec_lamp_dura,
         console_show_user_count_time: game_svr::castle::load_console_show_user_count_time(&conf),
@@ -34565,6 +34588,9 @@ struct EnterConfig {
     dec_pk_point_count: i32,
     kill_human_add_pk_point: i32,
     kill_human_dec_luck_point: i32,
+    /// **卡 `openmir2-pk-settlement`**：`MIR2_PK_SETTLEMENT`（进程启动读**一次**，恰等 `oracle`）
+    /// 的双臂开关；`false` = 默认臂（罚击杀者），`true` = oracle 字面（罚 `targetObject`）。
+    pk_settlement_oracle: bool,
     /// **卡 `openmir2-weapon-durability-frames`**：`[Setup] UpgradeWeaponMaxPoint`
     /// （缺省 20，部署件 7）——`CheckWeaponUpgradeStatus` 的破碎门。
     upgrade_weapon_max_point: i32,
@@ -34772,6 +34798,7 @@ impl EnterConfig {
             dec_pk_point_count: 1,
             kill_human_add_pk_point: 100,
             kill_human_dec_luck_point: 500,
+            pk_settlement_oracle: false,
             upgrade_weapon_max_point: 20,
             dec_lamp_dura: true,
             cry_msg_f_color: 0,
@@ -39577,6 +39604,7 @@ fn sim_loop(
     world.set_pk_settlement_config(
         enter_cfg.kill_human_add_pk_point,
         enter_cfg.kill_human_dec_luck_point,
+        enter_cfg.pk_settlement_oracle,
     );
     // 罚则块的三条 `String.conf` 文本 + D-22 模式（与头顶名字同一开关、同一解析结果）。
     world.set_pk_text_config(
@@ -48370,6 +48398,17 @@ async fn send_raw(tx: &Arc<Mutex<OwnedWriteHalf>>, wire: &[u8]) -> Result<()> {
 
 /// 旧二进制入口（`game-svr.exe`）：argv 语义与改造前一致（`env::args().skip(1)`）。
 ///
+/// 卡 `openmir2-pk-settlement`：`MIR2_PK_SETTLEMENT` 的开关名。
+pub const PK_SETTLEMENT_ENV_KEY: &str = "MIR2_PK_SETTLEMENT";
+
+/// 卡 `openmir2-pk-settlement`：`MIR2_PK_SETTLEMENT` 的取值解析。
+/// **恰等** `oracle` 才启用字面臂（大小写敏感、不 trim）；其余（含未设 / 空串 / `ORACLE` /
+/// ` oracle `）都是默认臂。启动期读一次，结果随 `EnterConfig` 进世界（消费面不读环境）。
+#[must_use]
+pub fn pk_settlement_oracle_from_env_value(value: Option<&str>) -> bool {
+    value == Some("oracle")
+}
+
 /// 单测/`mir2-server` 都走 [`run_with_args`]，本函数只负责取进程 argv。
 #[must_use]
 pub fn run() -> i32 {
@@ -48581,6 +48620,27 @@ fn char_literal_len(c: &[char], i: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// 判据 T11（开关解析恰等）：`MIR2_PK_SETTLEMENT` 只认字面 `oracle`；大小写/空白/空串/
+    /// 未设/近义词都落默认臂——防手误静默切到字面臂（生产默认必须可预期）。
+    #[test]
+    fn pk_settlement_switch_requires_exact_oracle_token() {
+        assert!(pk_settlement_oracle_from_env_value(Some("oracle")));
+        for v in [
+            None,
+            Some(""),
+            Some("ORACLE"),
+            Some("Oracle"),
+            Some("oracle "),
+            Some(" oracle"),
+            Some("literal"),
+        ] {
+            assert!(
+                !pk_settlement_oracle_from_env_value(v),
+                "{v:?} 必须落默认臂（恰等 `oracle` 才启用字面臂）"
+            );
+        }
+    }
 
     /// 卡 `openmir2-missing-socket-warn-storm` 牙③（活槽）：槽存在 ⇒ 正常命中、**0 条 WRN**、
     /// 计数不变。退化对照在 [`downlink_slot_no_send_empty_round_changes_nothing`]。
@@ -83138,6 +83198,94 @@ SendRefMsgRange=15
             sessions.get("killer").unwrap().equip.body_luck,
             -50.0,
             "尾段武运照发"
+        );
+    }
+
+    /// 判据 T6（宿主面 · oracle 臂）：世界记录换成 oracle 对象后，帧的**收件人**随之换向——
+    /// 被罚方（被杀者 902）收 752/52/656/谋杀红字/武器诅咒；击杀者（901）只收
+    /// 「你被<被杀者>杀害」。牙：把记录里 `pk_point_target`/`dec_luck` 换回击杀者 ⇒ 武运与
+    /// 帧向断言红。
+    #[test]
+    fn pk_downlink_oracle_arm_swaps_recipients() {
+        let (mut world, displays, online, mut sessions, gates, mut rx, killer, victim) =
+            pk_host_fixture();
+        world.set_pk_text_config(
+            "你犯了谋杀罪!!!",
+            "你被%s杀害了!!!",
+            "[你受到正当规则保护。]",
+            "你的武器被诅咒了!!!",
+            true, // Delphi：名字可读，便于断言名字实参 = 被杀者
+        );
+        world.set_pk_msg_colors((0xFF, 0x38), (0xDB, 0xFF));
+        {
+            let sg = sessions.get_mut("victim").unwrap();
+            let mut desc = [0u8; 14];
+            desc[3] = 1; // 幸运 1 ⇒ 诅咒支（-1 + 红字）
+            sg.use_items[game_svr::ability::SLOT_WEAPON] = Some(game_svr::bag::BagItem {
+                make_index: 1,
+                index: 77,
+                dura: 1000,
+                dura_max: 1000,
+                desc,
+            });
+        }
+        let rec = mir2_world_bevy::TickRecord {
+            pk_settlements: vec![mir2_world_bevy::PkSettlement {
+                killer,
+                victim,
+                pk_point_target: Some((victim, 100)),
+                murdered_msg_to: Some(victim),
+                killed_by_msg_to: Some((killer, victim)),
+                protected_msg_to: None,
+                dec_luck: Some((victim, -500)),
+                weapon_unlock_roll: Some(0),
+                weapon_unlock_target: Some(victim),
+                tail_luck: Some((killer, -50)),
+                name_color: Some(mir2_world_bevy::slave::NameColorDelivery {
+                    target_id: victim,
+                    color: 255,
+                }),
+            }],
+            ..Default::default()
+        };
+        drain_combat_downlink(&rec, &mut world, &displays, &online, &mut sessions, &gates);
+        let frames = drain_pk_frames(&mut rx);
+
+        // 被杀者（被罚方）：752 → 52 → 656 → 谋杀红字 → 诅咒红字。
+        assert_eq!(
+            idents_of(&frames, 902),
+            vec![
+                mir2_protocol::messages::SM_SUBABILITY,
+                mir2_protocol::messages::SM_ABILITY,
+                mir2_protocol::messages::SM_CHANGENAMECOLOR,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+            ],
+            "oracle 臂：罚则帧投被杀者"
+        );
+        let v_texts = sysmsgs_of(&frames, 902);
+        assert_eq!(v_texts[0], crate::enter::gbk("你犯了谋杀罪!!!"));
+        assert_eq!(v_texts[1], crate::enter::gbk("你的武器被诅咒了!!!"));
+        // 击杀者只收「你被<被杀者>杀害」。
+        assert_eq!(
+            idents_of(&frames, 901),
+            vec![mir2_protocol::messages::SM_SYSMESSAGE]
+        );
+        assert_eq!(
+            sysmsgs_of(&frames, 901),
+            vec![crate::enter::gbk("你被victim杀害了!!!")],
+            "名字实参 = 被杀者（targetObject）"
+        );
+        // 武运：被杀者 -500（罚则）；击杀者 -50（尾段，块外两臂都落击杀者）。
+        assert_eq!(sessions.get("victim").unwrap().equip.body_luck, -500.0);
+        assert_eq!(sessions.get("killer").unwrap().equip.body_luck, -50.0);
+        assert_eq!(
+            sessions.get("victim").unwrap().use_items[game_svr::ability::SLOT_WEAPON]
+                .as_ref()
+                .unwrap()
+                .desc[3],
+            0,
+            "诅咒改了被杀者武器的 Desc[3]"
         );
     }
 
