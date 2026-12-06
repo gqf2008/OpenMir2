@@ -419,6 +419,10 @@ pub mod world;
 #[cfg(test)]
 mod map_ownership_tests;
 
+/// **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：实体 `in_safe_zone` 生产写点（K12/K15/K16）。
+#[cfg(test)]
+mod safe_zone_flag_tests;
+
 pub use action::{ButchEvent, PushEvent, RushEvent, RushFrame, SkeletonEvent};
 pub use aoi::{
     search_view_range, search_view_range_death, search_view_range_events,

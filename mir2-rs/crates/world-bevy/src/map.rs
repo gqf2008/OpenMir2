@@ -241,10 +241,10 @@ pub struct MapGrid {
     /// `Envir.Flag.NoDropItem`（`MapInfo.txt` 的 `NODROPITEM` 段）——
     /// `KillTargetTrigger` 第二段 `!NoItem || !NoDropItem` 的地图侧门。
     no_drop_item: bool,
-    /// `Envir.Flag.SafeArea`（`MapInfo.txt` 的 `SAFE` 段）——无参 `InSafeZone()` 的等价物
-    /// （内存事实：无参重载恒等于地图旗标）。当前唯一读点 = `GetGuildRelation` 的安全区门
-    /// （`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。宿主按注册表灌入；
-    /// 缺省 `false`（合成 golden 行为不变）。
+    /// `Envir.Flag.SafeArea`（`MapInfo.txt` 的 `SAFE` 段）——无参 `InSafeZone()` 的真值源
+    /// （内存事实：无参重载恒等于地图旗标）。由宿主按注册表逐图灌入；缺省 `false`。
+    /// 消费方：主击保护 / 22 火墙（卡 `openmir2-safe-zone-flag-writepoint`）、
+    /// `GetGuildRelation` 的安全区门（`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
     safe_area: bool,
     /// `Envir.Flag.Mine`（`MapInfo.txt` 的 `MINE` 段）——`PlayObject.Base.cs:1564`
     /// `PileStones` 里 `MakeMine()` 的地图门。宿主按注册表逐图灌入；缺省 `false`。
@@ -279,8 +279,8 @@ impl MapGrid {
             need_hole: false,
             fight_zone: false,
             fight3_zone: false,
-            safe_area: false,
             no_drop_item: false,
+            safe_area: false,
             mine: false,
             mine2: false,
             doors: Vec::new(),
@@ -311,17 +311,6 @@ impl MapGrid {
         self.fight_zone || self.fight3_zone
     }
 
-    /// 设置 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的等价物；`GetGuildRelation` 安全区门）。
-    pub fn set_safe_area(&mut self, safe_area: bool) {
-        self.safe_area = safe_area;
-    }
-
-    /// 读 `Envir.Flag.SafeArea`。
-    #[must_use]
-    pub fn is_safe_area(&self) -> bool {
-        self.safe_area
-    }
-
     /// 设置 `Envir.Flag.NoDropItem`（`KillTargetTrigger` 第二段的地图门）。
     pub fn set_no_drop_item(&mut self, no_drop_item: bool) {
         self.no_drop_item = no_drop_item;
@@ -331,6 +320,19 @@ impl MapGrid {
     #[must_use]
     pub fn no_drop_item(&self) -> bool {
         self.no_drop_item
+    }
+
+    /// 设置 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的真值源；宿主逐图灌入，幂等）。
+    pub fn set_safe_area(&mut self, safe_area: bool) {
+        self.safe_area = safe_area;
+    }
+
+    /// 读 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 恒等于它）。消费方：主击保护 / 22 火墙
+    /// （卡 `openmir2-safe-zone-flag-writepoint`）、`GetGuildRelation` 安全区门
+    /// （`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
+    #[must_use]
+    pub fn safe_area(&self) -> bool {
+        self.safe_area
     }
 
     /// 设 `Envir.Flag.Mine` / `boMINE2`（`MapInfo.txt` 的 `MINE`/`MINE2` 段；宿主逐图灌入，幂等）。

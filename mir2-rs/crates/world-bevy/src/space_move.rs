@@ -145,6 +145,10 @@ pub(crate) fn monster_space_move_impl<A: crate::entity::EntityAccess>(
         e.x = n_x;
         e.y = n_y;
     }
+    // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：换图写 SAFE 旗标（成功支）。
+    if let Some(f) = access.flags_mut(actor_id) {
+        f.in_safe_zone = sim.maps.get(dest_map_id).is_some_and(|m| m.safe_area());
+    }
 
     // 4. `SpaceMoveGetRandXY(Envir, ref tempX, ref tempY)`——取数点。
     let found = {
@@ -171,6 +175,10 @@ pub(crate) fn monster_space_move_impl<A: crate::entity::EntityAccess>(
                 e.map_id = old_map_id;
                 e.x = old_x;
                 e.y = old_y;
+            }
+            // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：回滚支同样同步 SAFE 旗标。
+            if let Some(f) = access.flags_mut(actor_id) {
+                f.in_safe_zone = sim.maps.get(old_map_id).is_some_and(|m| m.safe_area());
             }
             sim.maps[old_map_id].add_map_object(old_x, old_y, CellType::Monster, actor_id, now)
         }

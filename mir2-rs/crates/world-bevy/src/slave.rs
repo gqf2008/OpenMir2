@@ -926,10 +926,13 @@ impl World {
         if !moved {
             return None;
         }
-        if let Some(e) = self.entities.transform_mut(target) {
-            e.x = nx;
-            e.y = ny;
-            e.map_id = map_id;
+        // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：宝宝换图写 SAFE 旗标。
+        let safe = self.maps.get(map_id).is_some_and(|m| m.safe_area());
+        if self.entities.retarget_map(target, map_id, safe) {
+            if let Some(e) = self.entities.transform_mut(target) {
+                e.x = nx;
+                e.y = ny;
+            }
         }
         // **MG-41**：`BaseObject.cs:1137`（`SpaceMove` `nInt==1` 回召支）——
         // `SendRefMsg(RM_SPACEMOVE_SHOW2, Dir, CurrX, CurrY, 0, "")`；`Dir` = 奴隶自 Dir

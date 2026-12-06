@@ -5879,7 +5879,7 @@ impl World {
         play_guild: crate::castle::GuildId,
         target_guild: crate::castle::GuildId,
     ) -> i32 {
-        let safe = |map_id: usize| sim.maps.get(map_id).is_some_and(|m| m.is_safe_area());
+        let safe = |map_id: usize| sim.maps.get(map_id).is_some_and(|m| m.safe_area());
         if safe(play_map_id) || safe(target_map_id) {
             return 0;
         }
@@ -9281,12 +9281,18 @@ impl World {
         }
     }
 
-    /// 设置某张地图的 `Envir.Flag.SafeArea`（无参 `InSafeZone()`；
-    /// `GetGuildRelation` 的安全区门，`PlayObject.Base.cs:3536-3539`）。
+    /// 设置某张地图的 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的真值源）。越界 `map_id`
+    /// 静默忽略。幂等。消费方：主击保护 / 22 火墙（卡 `openmir2-safe-zone-flag-writepoint`）、
+    /// `GetGuildRelation` 的安全区门（`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
+    ///
+    /// **运行时翻转**：oracle 的 `InSafeZone()` 每次读**当前**地图旗标（脚本 `SETMAPMODE SAFE`
+    /// 可翻转）⇒ 这里除写地图值外，还把该图上所有活实体的 `Flags.in_safe_zone` 重同步。
     pub fn set_map_safe_area(&mut self, map_id: usize, safe_area: bool) {
-        if let Some(map) = self.maps.get_mut(map_id) {
-            map.set_safe_area(safe_area);
+        if self.maps.get_mut(map_id).is_none() {
+            return;
         }
+        self.maps[map_id].set_safe_area(safe_area);
+        self.entities.set_map_safe_area(map_id, safe_area);
     }
 
     /// 把注册表 `MapFile.doors`/`door_status` 搬进某图（`Envirnoment.cs:934-991` 加载即建 `DoorList`）。
@@ -9545,6 +9551,13 @@ impl World {
                     t.y = spec.y;
                     t.map_id = spec.map_id;
                     t.view_range = spec.view_range;
+                }
+                // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：镜像换图同口径同步 SAFE 旗标
+                // （镜像不参与模拟 ⇒ 不读，但保持一致、避免将来复用镜像状态时漂移）。
+                // 先取地图旗标再借 `entities`（两处借用不对叠：`flags_mut` 期间不能再 Deref self）。
+                let safe = self.maps.get(spec.map_id).is_some_and(|m| m.safe_area());
+                if let Some(f) = self.entities.flags_mut(spec.id) {
+                    f.in_safe_zone = safe;
                 }
             } else {
                 // 原地：续期格内 `AddTime`（owner 侧由 `verify_map_time` 每 30s 续期 ⇒
@@ -13326,10 +13339,13 @@ impl World {
         let cur_map = e.map_id;
         // 从当前格摘除（可能是目标图，也可能是同图的目标格）。
         self.remove_from_map(actor_id, cur_map);
-        if let Some(t) = self.entities.transform_mut(actor_id) {
-            t.map_id = map_id;
-            t.x = fx;
-            t.y = fy;
+        // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：回滚换图同口径同步 SAFE 旗标。
+        let safe = self.maps.get(map_id).is_some_and(|m| m.safe_area());
+        if self.entities.retarget_map(actor_id, map_id, safe) {
+            if let Some(t) = self.entities.transform_mut(actor_id) {
+                t.x = fx;
+                t.y = fy;
+            }
         }
         let now = self.clock_ms;
         self.maps[map_id].add_map_object(fx, fy, CellType::Play, actor_id, now);
