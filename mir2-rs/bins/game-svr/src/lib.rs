@@ -74678,6 +74678,9 @@ SendRefMsgRange=15
                 series: 0,
             },
             tail: Some(line.to_string()),
+            // **A04**（卡 48）给 `GateEvent::Command` 加了 `tail_raw`：CM_SAY 不读它，
+            // 测试夹具按仓库惯例给 `None`（同 `a6_dispatch_local_test` 的构造）。
+            tail_raw: None,
         };
         let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
