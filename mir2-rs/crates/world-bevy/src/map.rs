@@ -241,6 +241,11 @@ pub struct MapGrid {
     /// `Envir.Flag.NoDropItem`（`MapInfo.txt` 的 `NODROPITEM` 段）——
     /// `KillTargetTrigger` 第二段 `!NoItem || !NoDropItem` 的地图侧门。
     no_drop_item: bool,
+    /// `Envir.Flag.SafeArea`（`MapInfo.txt` 的 `SAFE` 段）——无参 `InSafeZone()` 的等价物
+    /// （内存事实：无参重载恒等于地图旗标）。当前唯一读点 = `GetGuildRelation` 的安全区门
+    /// （`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。宿主按注册表灌入；
+    /// 缺省 `false`（合成 golden 行为不变）。
+    safe_area: bool,
     /// 每图门表（`Envirnoment.DoorList`，`:48`/`:64`）。由宿主从注册表
     /// （`MapFile.doors`）灌入；缺省空 ⇒ [`MapGrid::arround_door_opened`] 恒 `true`（改动前行为不变）。
     doors: Vec<MapDoor>,
@@ -267,6 +272,7 @@ impl MapGrid {
             need_hole: false,
             fight_zone: false,
             fight3_zone: false,
+            safe_area: false,
             no_drop_item: false,
             doors: Vec::new(),
             door_status: Vec::new(),
@@ -294,6 +300,17 @@ impl MapGrid {
     #[must_use]
     pub fn is_fight_zone(&self) -> bool {
         self.fight_zone || self.fight3_zone
+    }
+
+    /// 设置 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的等价物；`GetGuildRelation` 安全区门）。
+    pub fn set_safe_area(&mut self, safe_area: bool) {
+        self.safe_area = safe_area;
+    }
+
+    /// 读 `Envir.Flag.SafeArea`。
+    #[must_use]
+    pub fn is_safe_area(&self) -> bool {
+        self.safe_area
     }
 
     /// 设置 `Envir.Flag.NoDropItem`（`KillTargetTrigger` 第二段的地图门）。
