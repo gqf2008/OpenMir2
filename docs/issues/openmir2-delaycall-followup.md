@@ -327,6 +327,14 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
   `session_in_world` 的会话，`chr_name` 升序；④ 回调脚本的 `map_text` 取轮询时刻的实体
   `map_id`（同 tick 内先前的回调若已 `MAPMOVE`，字面臂第二条会读到新图——oracle 读的是
   `PlayObject.Envir`，语义一致）。
+- **literal 臂的异常后效只建模可见结果**：oracle 的非商人 `TimeGotoNpc` 强转异常会**跳过该 tick
+  `Run` 余下的全部段**（P21…P32 与 `base.Run()` 消息泵都在 try 块内）；本仓 drain 是独立段，
+  无法回滚式跳过，只建模对回调可见的后果（当 tick 跳过 DelayCall、下一 tick 补触发）。
+  登记为「oracle 异常路径未建模」；Fixed 臂无此路径。
+- **NPC 存在性口径**：oracle 的 TimeGoto 半边是**对象引用**（NPC 被移出世界后仍可 `GotoLable`），
+  DelayCall 半边走 `FindMerchant ?? FindNpc`（ActorMgr 注册表）。本仓探针用世界实体表
+  （`merchant_lookup` + `npc` 态）近似两者；部署 NPC 为静态装载、运行期不移除 ⇒ 差异不可达。
+  若目标缺失 ⇒ 按 P5 静默零帧、标志照清（与 oracle 的 null 查找分支同形）。
 - **QManage 截断缺陷（已登记 T-325，本卡不修）**：同一文件第二次 `#CALL` 时解析器直接 `break`
   丢父脚本其余行（`src/Modules/ScriptEngine/ScriptParsers.cs:160` 的 `CallScriptDict` 命中支）
   ⇒ `MapQuest_def/QManage.txt` 第 26 行之后自写 9 处 `DelayCall` 加载期即消失。默认（修复）臂与
