@@ -1677,11 +1677,18 @@ pub struct SimState {
     /// oracle 的两处 `GuildAllList.Add` 均被注释（`GuildInfo.cs` 的 `AllyGuild` 与加载分支）
     /// ⇒ 生产恒空；本表缺省空与之一致，写入点 = 行会接线车道。
     pub guild_allies: Vec<(crate::castle::GuildId, Vec<crate::castle::GuildId>)>,
-    /// `GuildInfo.GuildWarList` 的等价物（**有向**对：`(guild, war_guild)` =
-    /// `guild.GuildWarList` 含 `war_guild`），供 `GetGuildRelation` 的互宣战判定
-    /// （`PlayObject.Base.cs:3529-3559`）。生产无行会数据（`actor_guilds` 恒空）⇒ 缺省空 =
-    /// oracle 无色；写入点 = 行会接线车道（卡 `openmir2-pk-settlement` 新增接线口）。
-    pub guild_wars: Vec<(crate::castle::GuildId, crate::castle::GuildId)>,
+    /// **卡 `small-parity-1`（G1 §1 #2）**：`GuildInfo.GuildWarList` 的等价物
+    /// （行会 → 交战中行会表）。oracle `PlayObject.GuildWarArea` 由
+    /// `GetGuildRelation`（`PlayObject.Base.cs:3529-3546`）按「攻方 `GuildWarList.Count > 0`」置位。
+    ///
+    /// 与 [`Self::guild_allies`] 同口径：写侧 = 行会接线车道（`set_guild_wars`），缺省空
+    /// ⇔ 现网无行会战数据；空表时 `HAM_GUILD` 只做同会剔除，不剔除盟友。
+    ///
+    /// 读侧有两处，语义同源（跨卡未合并实现，口径互指）：本卡的
+    /// [`World::get_guild_relation_impl`]（`GetGuildRelation` 的 PK 行会战门，只读**查询方**
+    /// 自己的表）与 [`World::guild_relation_impl`]（`HAM_GUILD` 的 `GuildWarArea` 快照）。
+    /// **单向宣战不自动对称化**：`(g, [t])` 只让 `g` 侧看到与 `t` 交战，`t` 侧仍为空。
+    pub guild_wars: Vec<(crate::castle::GuildId, Vec<crate::castle::GuildId>)>,
     /// **卡 `guard-target`**：`GuardUnit.CrimeforCastle` / `CrimeforCastleTime`
     /// （`GuardUnit.cs:12-13`）的等价物（actor id → 置位时刻；**存在 = `CrimeforCastle=true`**）。
     ///
@@ -5404,7 +5411,12 @@ impl World {
                         continue;
                     }
                     let in_group = group_members.contains(&id);
-                    if !crate::combat::is_proper_friend(&caster, &obj, in_group) {
+                    if !crate::combat::is_proper_friend_guild(
+                        &caster,
+                        &obj,
+                        in_group,
+                        self.guild_relation(caster_id, id),
+                    ) {
                         continue;
                     }
                     if bt_state == 0 {
@@ -5473,10 +5485,11 @@ impl World {
         if !self.spell_can_hit(&caster, &t) {
             return SpellStrikeOutcome::default();
         }
-        if !crate::combat::is_proper_target_grouped(
+        if !crate::combat::is_proper_target_grouped_guild(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
+            self.guild_relation(caster_id, tid),
         ) {
             return SpellStrikeOutcome::default();
         }
@@ -5527,10 +5540,11 @@ impl World {
         let Some((caster, t, tid)) = self.spell_strike_targets(caster_id, target) else {
             return SpellStrikeOutcome::default();
         };
-        if !crate::combat::is_proper_target_grouped(
+        if !crate::combat::is_proper_target_grouped_guild(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
+            self.guild_relation(caster_id, tid),
         ) {
             return SpellStrikeOutcome::default();
         }
@@ -5595,10 +5609,11 @@ impl World {
             target: Some(tid),
             ..SpellStrikeOutcome::default()
         };
-        if !crate::combat::is_proper_target_grouped(
+        if !crate::combat::is_proper_target_grouped_guild(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
+            self.guild_relation(caster_id, tid),
         ) {
             return stayed;
         }
@@ -5657,10 +5672,11 @@ impl World {
         if !self.spell_can_hit(&caster, &t) {
             return SpellStrikeOutcome::default();
         }
-        if !crate::combat::is_proper_target_grouped(
+        if !crate::combat::is_proper_target_grouped_guild(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
+            self.guild_relation(caster_id, tid),
         ) {
             return SpellStrikeOutcome::default();
         }
@@ -5852,9 +5868,16 @@ impl World {
     /// 互相结盟 = 3 / 其余 0。
     ///
     /// 门序照 oracle：任一**无行会**的判定在调用方（`guild_warkill_impl`）；本函数假定两者
-    /// 都有行会。任一 `InSafeZone()`（无参重载 = 地图 `SAFE` 旗标）⇒ 0；己方
-    /// `GuildWarList.Count <= 0` ⇒ 0。`GuildWarList` 的等价物 = [`SimState::guild_wars`]
-    /// 的有向对，`IsAllyGuild` 读 [`SimState::guild_allies`]。
+    /// 都有行会。任一 `InSafeZone()`（无参重载 = 地图 `SAFE` 旗标）⇒ 0；
+    /// `play.MyGuild.GuildWarList.Count <= 0 ⇒ 0`（`:3541`）映射成「查询方行会表存在且非空」。
+    /// `GuildWarList` 的等价物 = [`SimState::guild_wars`]（行会 → 交战表，S7 `small-parity-1`
+    /// 形状），`IsAllyGuild` 读 [`SimState::guild_allies`]。
+    ///
+    /// **读向严格按 oracle**：`IsWarGuild` 只读**查询方**（`play`）自己的表 ⇒
+    /// `at_war(a, b)` = `a` 的表含 `b`；单向宣战不会自动对称化（`GetGuildRelation(A,B)` 与
+    /// `(B,A)` 的 `GuildWarArea`/门因此可以不同）。互宣战判定照抄 oracle 的**双向** AND。
+    /// 与 [`Self::guild_relation_impl`]（`HAM_GUILD` 快照，`small-parity-1`）同源但**未合并
+    /// 实现**（跨卡重构留后续）；两者读同一张表，口径互指。
     pub(crate) fn get_guild_relation_impl(
         sim: &SimState,
         play_map_id: usize,
@@ -5866,11 +5889,19 @@ impl World {
         if safe(play_map_id) || safe(target_map_id) {
             return 0;
         }
-        if !sim.guild_wars.iter().any(|(g, _)| *g == play_guild) {
+        let war_list = |guild: crate::castle::GuildId| {
+            sim.guild_wars
+                .iter()
+                .find(|(g, _)| *g == guild)
+                .map(|(_, wars)| wars.as_slice())
+        };
+        // `play.MyGuild.GuildWarList.Count <= 0`（`PlayObject.Base.cs:3541`）：
+        // 查询方自己的表必须存在且非空。
+        if !war_list(play_guild).is_some_and(|wars| !wars.is_empty()) {
             return 0;
         }
         let at_war = |a: crate::castle::GuildId, b: crate::castle::GuildId| {
-            sim.guild_wars.iter().any(|(g, w)| *g == a && *w == b)
+            war_list(a).is_some_and(|wars| wars.contains(&b))
         };
         let ally = |a: crate::castle::GuildId, b: crate::castle::GuildId| {
             Self::is_ally_guild_impl(sim, a, b)
@@ -6181,10 +6212,11 @@ impl World {
             if t.death || t.ghost {
                 continue;
             }
-            if !crate::combat::is_proper_target_grouped(
+            if !crate::combat::is_proper_target_grouped_guild(
                 &caster,
                 &t,
                 &self.attacker_group_members(&caster),
+                self.guild_relation(caster_id, tid),
             ) {
                 continue;
             }
@@ -6254,10 +6286,11 @@ impl World {
         };
         // `:1233 MagCanHitTarget` / `:1235 IsProperTarget`（纯门、零抽）。
         if !self.spell_can_hit(&caster, &t)
-            || !crate::combat::is_proper_target_grouped(
+            || !crate::combat::is_proper_target_grouped_guild(
                 &caster,
                 &t,
                 &self.attacker_group_members(&caster),
+                self.guild_relation(caster_id, tid),
             )
         {
             return out;
@@ -6466,10 +6499,11 @@ impl World {
             if t.death || t.ghost {
                 continue;
             }
-            if !crate::combat::is_proper_target_grouped(
+            if !crate::combat::is_proper_target_grouped_guild(
                 &caster,
                 &t,
                 &self.attacker_group_members(&caster),
+                self.guild_relation(caster_id, tid),
             ) {
                 continue;
             }
@@ -6547,7 +6581,12 @@ impl World {
             let Some(t) = self.entities.spawn_cloned(tid) else {
                 continue;
             };
-            if crate::combat::is_proper_target_grouped_direct(&caster, &t, &group) {
+            if crate::combat::is_proper_target_grouped_direct_guild(
+                &caster,
+                &t,
+                &group,
+                self.guild_relation(caster_id, tid),
+            ) {
                 let (power, damage_u16) =
                     crate::combat::group_melee_damage(&mut self.rng, &caster, &t, atk);
                 let damage = i32::from(damage_u16);
@@ -6710,7 +6749,12 @@ impl World {
         };
         let in_group = self.attacker_group_members(&caster).contains(&tid);
         // `:211` —— 门在**抽数之前**；失败 => `allowed=false`、`target` 保留（尾仍带该 id）。
-        if !crate::combat::is_proper_friend(&caster, &t, in_group) {
+        if !crate::combat::is_proper_friend_guild(
+            &caster,
+            &t,
+            in_group,
+            self.guild_relation(caster_id, tid),
+        ) {
             return out;
         }
         out.allowed = true;
@@ -6761,7 +6805,12 @@ impl World {
                 continue;
             };
             let in_group = group_members.contains(&tid);
-            if !crate::combat::is_proper_friend(&caster, &t, in_group) {
+            if !crate::combat::is_proper_friend_guild(
+                &caster,
+                &t,
+                in_group,
+                self.guild_relation(caster_id, tid),
+            ) {
                 continue;
             }
             // `:69-72` gauge **不看 HP**。
@@ -6815,7 +6864,12 @@ impl World {
             let Some(t) = self.entities.spawn_cloned(tid) else {
                 continue;
             };
-            if !crate::combat::is_proper_target_grouped(&caster, &t, &group_members) {
+            if !crate::combat::is_proper_target_grouped_guild(
+                &caster,
+                &t,
+                &group_members,
+                self.guild_relation(caster_id, tid),
+            ) {
                 continue;
             }
             last_target = Some(tid);
@@ -6883,7 +6937,12 @@ impl World {
             } else {
                 power
             };
-            if !crate::combat::is_proper_target_grouped(&caster, &t, &group_members) {
+            if !crate::combat::is_proper_target_grouped_guild(
+                &caster,
+                &t,
+                &group_members,
+                self.guild_relation(caster_id, tid),
+            ) {
                 continue;
             }
             out.targets.push(tid);
@@ -7428,8 +7487,12 @@ impl World {
                 continue;
             };
             let in_group = self.attacker_group_members(&caster).contains(&id);
-            if crate::combat::is_proper_friend(&caster, &obj, in_group)
-                && obj.status_time[crate::entity::POISON_STATETRANSPARENT] == 0
+            if crate::combat::is_proper_friend_guild(
+                &caster,
+                &obj,
+                in_group,
+                self.guild_relation(caster_id, id),
+            ) && obj.status_time[crate::entity::POISON_STATETRANSPARENT] == 0
             {
                 self.send_self_delay_msg_full(
                     id,
@@ -7688,7 +7751,12 @@ impl World {
         };
         let in_group = self.attacker_group_members(&caster).contains(&tid);
         let mut out = UnamyounsulOutcome::default();
-        if !crate::combat::is_proper_friend(&caster, &t, in_group) {
+        if !crate::combat::is_proper_friend_guild(
+            &caster,
+            &t,
+            in_group,
+            self.guild_relation(caster_id, tid),
+        ) {
             return out;
         }
         out.allowed = true;
@@ -8100,6 +8168,78 @@ impl World {
         Self::is_ally_guild_impl(&self.sim, guild, other)
     }
 
+    /// **卡 `small-parity-1`（G1 §1 #2）**：写 `GuildInfo.GuildWarList` 的等价物（行会 → 交战表）。
+    ///
+    /// 与 [`Self::set_guild_allies`] 同一接线口：行会车道宣战/停战时调用；缺省不调用 ⇔
+    /// 现网无行会战（`GuildWarArea` 恒 false）。
+    pub fn set_guild_wars(
+        &mut self,
+        guild: crate::castle::GuildId,
+        wars: &[crate::castle::GuildId],
+    ) {
+        if let Some(slot) = self.guild_wars.iter_mut().find(|(g, _)| *g == guild) {
+            slot.1 = wars.to_vec();
+        } else {
+            self.guild_wars.push((guild, wars.to_vec()));
+        }
+    }
+
+    /// `PlayObject.MyGuild` / `GuildWarArea` 的关系快照（oracle `PlayObject.Attack.cs:702-729` /
+    /// `PlayObject.cs:4259-4278` 的输入；见 [`crate::combat::GuildRelation`]）。
+    ///
+    /// 与 [`Self::get_guild_relation_impl`]（卡 `openmir2-pk-settlement` 的 `GetGuildRelation`
+    /// 整值门）读**同一张** [`SimState::guild_wars`]（行会 → 交战表，单向语义），本函数产出
+    /// `GuildWarArea` 快照与盟友表；跨卡未合并实现，口径互指（重构留后续）。
+    ///
+    /// `GuildWarArea` 按 `GetGuildRelation`（`PlayObject.Base.cs:3529-3546`）早段复刻：
+    /// 双方都有行会 + 都不在安全区（`InSafeArea()`，本仓读实体安全区位）+ 攻方
+    /// `GuildWarList.Count > 0`。三个输入当前都由行会/安全区接线车道写入，缺省空 ⇒ false。
+    #[must_use]
+    pub fn guild_relation(&self, attacker_id: i32, target_id: i32) -> crate::combat::GuildRelation {
+        Self::guild_relation_impl(&self.entities, &self.sim, attacker_id, target_id)
+    }
+
+    /// [`Self::guild_relation`] 的 facade/段共用实现（只读 `SimState` + `EntityAccess`）。
+    pub(crate) fn guild_relation_impl<A: crate::entity::EntityAccess>(
+        access: &A,
+        sim: &SimState,
+        attacker_id: i32,
+        target_id: i32,
+    ) -> crate::combat::GuildRelation {
+        let attacker_guild = Self::actor_guild_impl(sim, attacker_id);
+        let target_guild = Self::actor_guild_impl(sim, target_id);
+        let in_safe_zone = |id: i32| {
+            access
+                .get(id)
+                .is_some_and(|e| crate::entity::PvpView::flags(&e).in_safe_zone)
+        };
+        let guild_war_area = attacker_guild.is_some()
+            && target_guild.is_some()
+            && !in_safe_zone(attacker_id)
+            && !in_safe_zone(target_id)
+            && attacker_guild.is_some_and(|g| {
+                sim.guild_wars
+                    .iter()
+                    .find(|(w, _)| *w == g)
+                    .is_some_and(|(_, wars)| !wars.is_empty())
+            });
+        // 复制成拥有所有权的快照：调用点常与 `&mut sim`（RNG/写回）并存，借用不可共享。
+        let attacker_allies = attacker_guild
+            .and_then(|g| {
+                sim.guild_allies
+                    .iter()
+                    .find(|(x, _)| *x == g)
+                    .map(|(_, allies)| allies.clone())
+            })
+            .unwrap_or_default();
+        crate::combat::GuildRelation {
+            attacker_guild,
+            target_guild,
+            guild_war_area,
+            attacker_allies,
+        }
+    }
+
     /// `CastleManager.InCastleWarArea(IActor/IEnvir)`（`CastleManager.cs:38-59`）：
     /// 按 `CastleList` 顺序返回**首个**命中的城堡下标。
     ///
@@ -8351,7 +8491,12 @@ impl World {
         for _ in 0..12 {
             if let Some(obj_id) = self.moving_object_at(map_id, sx, sy, true) {
                 let proper = self.entities.get(obj_id).is_some_and(|t| {
-                    crate::combat::is_proper_target_grouped_direct(&caster, &t, &group)
+                    crate::combat::is_proper_target_grouped_direct_guild(
+                        &caster,
+                        &t,
+                        &group,
+                        self.guild_relation(caster_id, obj_id),
+                    )
                 });
                 if proper {
                     let anti = self
@@ -8594,7 +8739,12 @@ impl World {
             };
         };
         let in_group = self.attacker_group_members(&caster).contains(&tid);
-        if !crate::combat::is_proper_friend(&caster, &t, in_group) {
+        if !crate::combat::is_proper_friend_guild(
+            &caster,
+            &t,
+            in_group,
+            self.guild_relation(caster_id, tid),
+        ) {
             return UEnhancerOutcome {
                 allowed: false,
                 target: tid,
@@ -8691,7 +8841,12 @@ impl World {
             }
             // `PlayObject.IsProperTarget`：组队成员按 `HAM_GROUP` 剔除（oracle 读内存里的
             // `GroupOwner/GroupMembers`；本骨架同源字段在 `Entity::{group_owner,group_members}`）。
-            if !crate::combat::is_proper_target_grouped(&caster, &target, &group_members) {
+            if !crate::combat::is_proper_target_grouped_guild(
+                &caster,
+                &target,
+                &group_members,
+                self.guild_relation(actor_id, target_id),
+            ) {
                 continue;
             }
             let push = crate::magic_effect::push_steps(&mut self.rng, push_level);
@@ -8752,7 +8907,12 @@ impl World {
             return (false, Vec::new());
         }
         let group_members = self.attacker_group_members(&caster);
-        if !crate::combat::is_proper_target_grouped(&caster, &target, &group_members) {
+        if !crate::combat::is_proper_target_grouped_guild(
+            &caster,
+            &target,
+            &group_members,
+            self.guild_relation(actor_id, target_id),
+        ) {
             return (false, Vec::new());
         }
         if (caster.x - target.x).abs() > 1
@@ -9102,11 +9262,8 @@ impl World {
         self.pk_msg_green = green;
     }
 
-    /// **卡 `openmir2-pk-settlement`**：灌入 `GuildInfo.GuildWarList` 的等价物（有向对）。
-    /// 行会接线车道在开/停战时调用；缺省空 = oracle 无行会数据。
-    pub fn set_guild_wars(&mut self, wars: &[(crate::castle::GuildId, crate::castle::GuildId)]) {
-        self.sim.guild_wars = wars.to_vec();
-    }
+    // 行会战表的唯一写入口 = [`Self::set_guild_wars`]（per-guild，S7 `small-parity-1`）；
+    // 卡 `openmir2-pk-settlement` 原打算新增的 pair 版门面已删除（形状统一为行会 → 交战表）。
 
     /// **生产入口**：灌入 `stditems` 的**顺序表**作为物品目录。
     ///
@@ -12634,6 +12791,9 @@ impl World {
             .get(&actor_id)
             .copied()
             .unwrap_or(0);
+        // 卡 `small-parity-1`（G1 §1 #2）：`HAM_GUILD` 的剔除需要 `MyGuild`/`GuildWarArea` 输入
+        // （oracle `PlayObject.Attack.cs:702-729`）。关系是拥有所有权的快照，可与 `&mut sim` 并存。
+        let guild = Self::guild_relation_impl(access, sim, actor_id, target_id);
         let (outcome, poisoned, weapon_wear, mode_result) = attack_dir_grouped_poison_ws_mode(
             Self::attack_rng_of(sim),
             &mut attacker,
@@ -12644,6 +12804,7 @@ impl World {
             poison,
             weapon_strong,
             effect,
+            guild,
         );
         // **攻击批 B（段 1 / 段 3+4）**：`GetAttackPowerHit` 的消费结果回写世界副本（同 tick 第二击
         // 读到已清的标志，= oracle 同一对象上「第一击消费、第二击不再加成」）；`HitModeEvent` 只作
@@ -20497,6 +20658,55 @@ mod tests {
         }
     }
 
+    /// **卡 `small-parity-1`（G1 §1 #2 接线）**：`cast_pass_through_spell` 的直通判定
+    /// 必须带行会关系——`HAM_GUILD` 下同会目标不可命中、异会目标照中。
+    /// 改回 `is_proper_target_grouped_direct`（NONE）⇒ 同会目标进入 `hits` ⇒ 红。
+    #[test]
+    fn pass_through_spell_uses_guild_relation_for_ham_guild() {
+        let mut w = World::new(64, 64);
+        let mut c = ent(1, "caster", 10, 10, ACTOR_RACE_PLAY);
+        c.attack_mode = crate::combat::ATTACK_MODE_HAM_GUILD;
+        w.add_entity(c);
+        w.add_entity(ent(2, "same", 12, 10, ACTOR_RACE_PLAY));
+        w.add_entity(ent(3, "other", 14, 10, ACTOR_RACE_PLAY));
+        w.tick();
+        let g1 = crate::castle::GuildId(1);
+        w.set_actor_guild(1, g1);
+        w.set_actor_guild(2, g1);
+        w.set_actor_guild(3, crate::castle::GuildId(2));
+        let m = magic(9);
+        let out = w.cast_pass_through_spell(1, &m, 2, 20, 10, 0x0A06, 8, false);
+        let hit: Vec<i32> = out.hits.iter().map(|h| h.target_id).collect();
+        assert_eq!(
+            hit,
+            vec![3],
+            "HAM_GUILD：同会(2)不可命中、异会(3)照中；实际 {hit:?}"
+        );
+    }
+
+    /// 同上：`cast_group_melee_spell` 的直通判定同样带行会关系。
+    #[test]
+    fn group_melee_spell_uses_guild_relation_for_ham_guild() {
+        let mut w = World::new(64, 64);
+        let mut c = ent(1, "caster", 10, 10, ACTOR_RACE_PLAY);
+        c.attack_mode = crate::combat::ATTACK_MODE_HAM_GUILD;
+        w.add_entity(c);
+        w.add_entity(ent(2, "same", 12, 10, ACTOR_RACE_PLAY));
+        w.add_entity(ent(3, "other", 13, 10, ACTOR_RACE_PLAY));
+        w.tick();
+        let g1 = crate::castle::GuildId(1);
+        w.set_actor_guild(1, g1);
+        w.set_actor_guild(2, g1);
+        w.set_actor_guild(3, crate::castle::GuildId(2));
+        let out = w.cast_group_melee_spell(1, 1, 12, 10);
+        let ids: Vec<i32> = out.targets.iter().map(|t| t.target_id).collect();
+        assert_eq!(
+            ids,
+            vec![3],
+            "HAM_GUILD：同会(2)不可命中、异会(3)照中；实际 {ids:?}"
+        );
+    }
+
     /// **A-5 技能 15（`SKILL_DEJIWONHO`）→ `defence_up` + oracle 的中心格 bug**：
     /// `MagMakeDefenceArea` 的 `(2*3+1)^2 = 49` 个迭代全读**中心格** ⇒ 中心格的唯一友军被
     /// `DefenceUp` 49 次（`hits == 49`），邻格友军一次都不加。
@@ -23273,6 +23483,75 @@ mod weapon_durability_tests {
         let out = w.dec_pk_points();
         assert_eq!(w.entities.get(p).unwrap().pk_point, 49);
         assert!(out.is_empty(), "旧等级 0 ⇒ 跨档也不发（pvpLevel > 0 门）");
+    }
+
+    /// S7 冲突解法条件 3：`GetGuildRelation` 在五种情形下与 oracle
+    /// `PlayObject.Base.cs:3529-3546` 对齐，且**单向宣战非对称**（`IsWarGuild` 只读查询方
+    /// 自己的 `GuildWarList`；`GuildWarArea` 也随之可异）。
+    ///
+    /// 牙：把 `at_war` 对称化、或把「`GuildWarList.Count <= 0 ⇒ 0`」门改回「表存在即可」、
+    /// 或删安全区门 ⇒ 单向 / 同行会 / 安全区三段各红。
+    #[test]
+    fn guild_relation_five_cases_match_oracle_with_one_way_asymmetry() {
+        use crate::castle::GuildId;
+        let g1 = GuildId(1);
+        let g2 = GuildId(2);
+        let g3 = GuildId(3);
+        let mut w = World::new(16, 16);
+        let a = player(&mut w, "a", 10, 10);
+        let b = player(&mut w, "b", 10, 11);
+        w.set_actor_guild(a, g1);
+        w.set_actor_guild(b, g2);
+        let rel =
+            |w: &World, p: GuildId, t: GuildId| World::get_guild_relation_impl(&w.sim, 0, 0, p, t);
+        let warkill =
+            |w: &World, k: i32, v: i32| World::guild_warkill_impl(&w.entities, &w.sim, k, v);
+
+        // ① 互宣战：双向都列 ⇒ 2；warkill 两侧都过（PK 罚则豁免）。
+        w.set_guild_wars(g1, &[g2]);
+        w.set_guild_wars(g2, &[g1]);
+        assert_eq!(rel(&w, g1, g2), 2);
+        assert_eq!(rel(&w, g2, g1), 2);
+        assert!(warkill(&w, a, b) && warkill(&w, b, a));
+
+        // ② 单向：只 A→B ⇒ 互宣战不成立（oracle 双向 AND）⇒ 0；且**非对称**：
+        //    A 侧 `GuildWarArea` 为真（表非空），B 侧为假（门不过）。
+        w.set_guild_wars(g2, &[]);
+        assert_eq!(
+            rel(&w, g1, g2),
+            0,
+            "单向宣战不算互宣战（GetGuildRelation==2 需双向）"
+        );
+        assert_eq!(rel(&w, g2, g1), 0, "B 侧 GuildWarList 为空 ⇒ 门不过");
+        assert!(
+            w.guild_relation(a, b).guild_war_area,
+            "A 侧表非空 ⇒ GuildWarArea 真"
+        );
+        assert!(
+            !w.guild_relation(b, a).guild_war_area,
+            "B 侧表空 ⇒ 假（禁止自动对称化）"
+        );
+        assert!(!warkill(&w, a, b) && !warkill(&w, b, a));
+
+        // ③ 同行会：同会 = 1（门要求查询方表非空——与 g3 交战即可）。
+        w.set_actor_guild(b, g1);
+        w.set_guild_wars(g1, &[g3]);
+        assert_eq!(rel(&w, g1, g1), 1);
+        assert!(!warkill(&w, a, b), "同行会不是行会战，PK 照罚");
+
+        // ④ 互盟：表非空（与 g3 交战）+ 双向结盟 ⇒ 3。
+        w.set_actor_guild(b, g2);
+        w.set_guild_allies(g1, &[g2]);
+        w.set_guild_allies(g2, &[g1]);
+        assert_eq!(rel(&w, g1, g2), 3);
+        assert!(!warkill(&w, a, b));
+
+        // ⑤ 安全区：互宣战但地图 SAFE ⇒ 0（warkill 也不豁免）。
+        w.set_guild_wars(g1, &[g2]);
+        w.set_guild_wars(g2, &[g1]);
+        w.set_map_safe_area(0, true);
+        assert_eq!(rel(&w, g1, g2), 0);
+        assert!(!warkill(&w, a, b));
     }
 
     /// 判据 T10：`IncPkPoint` 的跨档 `RefNameColor` 规则（oracle `:4366-4377`）——

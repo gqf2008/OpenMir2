@@ -1158,6 +1158,15 @@ pub struct NpcPlayer<'r, 'g> {
     /// 宿主构造快照时注入 `now_ms() as i32`（**与 P31 的 `host_now = now_ms()` 同域**；
     /// 不是 `world.clock_ms`——后者未注入时钟时从 0 起）。缺省 0 = 未注入（用例可直接赋值）。
     pub tick: i32,
+    /// `PlayObject` 的脚本延时跳转两半（`IsTimeGoto/TimeGotoTick/TimeGotoLable/TimeGotoNpc` +
+    /// `DelayCall/DelayCallTick/IsDelayCall/DelayCallLabel/DelayCallNpc`，`PlayObject.cs:526-530/820-824`）。
+    ///
+    /// oracle 里这些是 `PlayObject` **自身**的字段：`ActionOfDelayCall`
+    /// （`ExecutionProcessingSys.cs:3754-3780`）写、`PlayObject.Run` 的到点检查
+    /// （`PlayObject.Message.cs:229-248`）读同一个对象。本仓 `NpcPlayer` 是每次脚本调用重建的
+    /// 快照 ⇒ 宿主 `SessionGround.delay` 是唯一真源：脚本跑前 seed、跑后写回
+    /// （与 `SETOFFLINE`/`SaleDeal` 同法）。轮询/清除的按臂语义见 `crate::delaycall`。
+    pub delay: crate::delaycall::DelayState,
     /// `PlayObject.BoIncGameGold`（`PlayObject.cs:772`；ctor false）：脚本 192
     /// `AUTOADDGAMEGOLD` 的 STOP 写点（START 在当前 oracle 源码下不可达，见 `actions.rs`）。
     /// 宿主 `SessionGround.p22` 是唯一真源：脚本跑前 seed、跑后写回。
@@ -1321,6 +1330,8 @@ impl NpcPlayer<'_, '_> {
             kick_off_line_tick: 0,
             // `HUtil32.GetTickCount()` 由宿主注入（`ScriptPlayer::tick_count()`）；用例缺省 0。
             tick: 0,
+            // `PlayObject` 的延时跳转两半：ctor 全零（与 oracle 未初始化/`ClearDelayGoto` 后同形）。
+            delay: crate::delaycall::DelayState::default(),
             // `PlayObject.cs:965/970` 的 ctor 初值。
             bo_inc_game_gold: false,
             bo_dec_game_gold: false,
@@ -2364,6 +2375,19 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     /// `HUtil32.GetTickCount()`：宿主注入的 [`NpcPlayer::tick`]（毫秒，`int` 域）。
     fn tick_count(&self) -> i32 {
         self.tick
+    }
+    /// `ActionOfDelayCall`（`ExecutionProcessingSys.cs:3754-3780`）：一次写**两半**字段
+    /// （见 `crate::delaycall::DelayState::set_delay_call`）。两次 `GetTickCount()` 在 oracle 里
+    /// 分开取；本仓用同一个 [`NpcPlayer::tick`]（同一脚本动作内差异不可观测，登记于卡面）。
+    fn set_delay_call(&mut self, delay: i32, label: &str, npc_id: i32, goto_tick: i32) {
+        self.delay
+            .set_delay_call(delay, label, npc_id, goto_tick, self.tick);
+    }
+
+    /// `ActionOfClearDelayGoto`（`ExecutionProcessingSys.cs:2125-2130`）：literal 只清
+    /// TimeGoto 半边（oracle 原文）；fixed 两半一起清（白名单 T-326）。
+    fn clear_delay_goto(&mut self) {
+        crate::delaycall::clear_delay_goto(&mut self.delay, mir2_shared::oracle_defects::current());
     }
     /// `SystemShare.MapMgr.FindMap(sMap) != null`（`ActionOfSetMapMode` 的第一道门，
     /// `ExecutionProcessingSys.cs:4429-4434`）。oracle 的 `FindMap` 按 ASCII 大小写不敏感

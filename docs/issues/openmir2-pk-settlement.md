@@ -101,9 +101,14 @@ review 里写 `tier` / `tier_why`。
   oracle 臂的 `IncPkPoint`（`PlayObject.cs:1730`）打在被杀者身上 ⇒ 击杀者等级在门口不变；
   默认臂若按「增量后等级」读，白名击杀者 +100 后等级 1 ⇒ 武器诅咒不可达（与设计 §6.1
   「白名 20%」矛盾）且两臂抽数不同（T12 红）。校正后白名 20% 可达、两臂同门同抽。
-- **行会 / 安全区**：`SimState.guild_wars`（有向对）+ `MapGrid::safe_area` 由接线层灌入
-  （`World::set_guild_wars` / `World::set_map_safe_area`）；`InGuildWarArea` 全仓无写点
-  ⇒ 恒 `false`（登记，等行会接线车道）。
+- **行会 / 安全区**（并线 `3a58ce34c` 时与 S7 `small-parity-1` 冲突，总监裁 A）：`guild_wars`
+  采用 S7 形状「行会 → 交战表」，唯一写入口 = `World::set_guild_wars(guild, &[targets])`；
+  本卡 `GetGuildRelation` 按 oracle 读向**只读查询方自己的表**（`at_war(a,b)` = `a` 的表含
+  `b`；单向宣战不自动对称化），门 = 查询方表**存在且非空**（`PlayObject.Base.cs:3541`）。
+  五情形判据见 `guild_relation_five_cases_match_oracle_with_one_way_asymmetry`（互宣/单向/
+  同行会/互盟/安全区，单向另断言 `GuildWarArea` 非对称）。两套 relation 实现（本卡整值门 /
+  S7 `HAM_GUILD` 快照）读同一张表、注释互指，**跨卡收敛实现留后续**。`MapGrid::safe_area` 由
+  `World::set_map_safe_area` 灌入；`InGuildWarArea` 全仓无写点 ⇒ 恒 `false`（登记，等行会接线车道）。
 - **未建模（登记）**：`VentureServer`（部署 FALSE ⇒ 该门恒真）；`RecalcAbilitys` 后随的
   657 帧族与既有祝福油路径同缺口（G1 #13）；`PvpDie`（U5）/ `PkDieLost*`（U6）不可达；
   `PvpLevel > 255` 边界（`>= 25600` 回 0，现网不可达）；`pk_point` 存档回写依赖 S4 车道。

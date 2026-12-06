@@ -483,6 +483,17 @@ pub struct GateConfig {
     /// `ServerConf.cs:566` 的 `ReadWriteInteger("Setup", "SaveHumanRcdTime", …)`）——
     /// `WorldServer.ProcessPlayObjectData`（`WorldServer.cs:698-703`）的**周期存档**间隔。
     pub save_human_rcd_time: i32,
+    /// `[Setup] AttackPosionTime`（oracle `GameSvrConf.cs:800/1724` 缺省 `5`；
+    /// `ServerConf.cs:502` 的 `ReadWriteInteger` 后强转 `(ushort)`，**部署件 = 4**）——
+    /// `AttackSuccess` 命中麻痹门时 `MakePosion(PoisonState.STONE, AttackPosionTime, 0)`
+    /// 的麻醉时长（`PlayObject.Attack.cs:223`）。
+    ///
+    /// oracle 是 `ushort`：读入值按 `(v as u16) as i32` 截断（与 C# `unchecked` 强转同型）。
+    pub attack_poison_time: i32,
+    /// `[Setup] PosionDecHealthTime`（oracle `GameSvrConf.cs:893/1766` 缺省 `2500`；
+    /// `ServerConf.cs:544` 的 `ReadWriteInteger`，**部署件 = 2000**）——绿毒周期掉血的间隔
+    /// （`ActorBuffSystem.cs:235`，**严格 `>`**）。
+    pub poison_dec_health_time: i32,
     /// `[Setup] HealthFillTime`（oracle `GameSvrConf.cs:170/1323`，缺省 `300`；
     /// `ServerConf.cs:152` 的 `ReadWriteInteger("Setup", "HealthFillTime", …)`）——
     /// `BaseObject.Run()`（`BaseObject.Base.cs:44/74/105`）的体力点回血/掉血阈值。
@@ -707,6 +718,8 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut make_random_add_value: Option<u8> = None;
     let mut item_number_ex: Option<i32> = None;
     let mut save_human_rcd_time: Option<i32> = None;
+    let mut attack_poison_time: Option<i32> = None;
+    let mut poison_dec_health_time: Option<i32> = None;
     let mut health_fill_time: Option<i32> = None;
     let mut spell_fill_time: Option<i32> = None;
     let mut revival_time: Option<i32> = None;
@@ -1353,6 +1366,17 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                             .with_context(|| format!("SaveHumanRcdTime 不是合法整数：{v:?}"))?,
                     );
                 }
+                // 麻痹时长（`ServerConf.cs:502`；oracle 强转 `(ushort)`；部署件 4）。
+                // 空值口径同 `ReadWriteInteger`：回落构造器缺省（`GameSvrConf.cs:1724` 的 5）。
+                "ATTACKPOSIONTIME" => {
+                    let n = read_i32_or_default(v, 5, "AttackPosionTime")?;
+                    attack_poison_time = Some((n as u16) as i32);
+                }
+                // 绿毒周期（`ServerConf.cs:544`；部署件 2000；空值回落 2500）。
+                "POSIONDECHEALTHTIME" => {
+                    poison_dec_health_time =
+                        Some(read_i32_or_default(v, 2_500, "PosionDecHealthTime")?);
+                }
                 // 体力/魔力点阈值（`ServerConf.cs:152-153`）：现网 `Server.conf:785-786` 写了
                 // `HealthFillTime=300` / `SpellFillTime=800`；缺键时 oracle 用
                 // `GameSvrConf.cs:1323-1324` 的源码缺省 `300`/`800`。
@@ -1769,6 +1793,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         item_number_ex: item_number_ex.unwrap_or(i32::MAX / 2),
         // oracle 缺省值（`GameSvrConf.cs:1484` 的 `SaveHumanRcdTime = 10 * 60 * 1000`）。
         save_human_rcd_time: save_human_rcd_time.unwrap_or(10 * 60 * 1000),
+        // oracle 缺省值（`GameSvrConf.cs:1724` 的 `AttackPosionTime = 5`；
+        // `:1766` 的 `PosionDecHealthTime = 2500`）。
+        attack_poison_time: attack_poison_time.unwrap_or(5),
+        poison_dec_health_time: poison_dec_health_time.unwrap_or(2500),
         // oracle 缺省值（`GameSvrConf.cs:1323-1324` 的 `HealthFillTime = 300` / `SpellFillTime = 800`）。
         health_fill_time: health_fill_time.unwrap_or(300),
         spell_fill_time: spell_fill_time.unwrap_or(800),
@@ -3400,6 +3428,69 @@ mod weapon_make_luck_config_tests {
                 ..WeaponMakeLuckCfg::default()
             }
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod combat_timing_config_tests {
+    use super::*;
+
+    fn write(dir: &Path, body: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("Server.conf");
+        let full = format!(
+            "[Server]\nCheckBlock=12288\nGateAddr=127.0.0.1\nGatePort=5000\n\
+             IDSAddr=127.0.0.1\nIDSPort=5600\nDBAddr=127.0.0.1\nDBPort=6000\n{body}"
+        );
+        std::fs::write(&p, mir2_script::cp936::encode_gb2312_dotnet(&full)).unwrap();
+        p
+    }
+
+    /// 卡 `small-parity-1`（G1 §2 #12）：`AttackPosionTime` / `PosionDecHealthTime` 两个部署键。
+    ///
+    /// oracle 锚：`ServerConf.cs:502/544` 的 `ReadWriteInteger`；缺省 `GameSvrConf.cs:1724/1766`
+    /// （5 / 2500）；部署 `Server.conf:738/757`（4 / 2000）。`AttackPosionTime` 在 C# 里是
+    /// `ushort`（`(ushort)ReadWriteInteger`）⇒ 超界按截断，不报错。
+    ///
+    /// 改坏必红：把 `attack_poison_time` 的缺省写成 2500、或把两键解析对调 ⇒ 下列断言红。
+    #[test]
+    fn parses_deployed_combat_timing_keys() {
+        let dir =
+            std::env::temp_dir().join(format!("gs-conf-combat-timing-{}", std::process::id()));
+        let p = write(
+            &dir,
+            "[Setup]\nAttackPosionTime=4\nPosionDecHealthTime=2000\n",
+        );
+        let c = load(&p).unwrap();
+        assert_eq!(c.attack_poison_time, 4, "部署件 AttackPosionTime=4");
+        assert_eq!(
+            c.poison_dec_health_time, 2_000,
+            "部署件 PosionDecHealthTime=2000"
+        );
+
+        // 缺键 ⇒ oracle 构造器缺省。
+        let p = write(&dir, "[Setup]\n");
+        let c = load(&p).unwrap();
+        assert_eq!(
+            c.attack_poison_time, 5,
+            "缺键 ⇒ 缺省 5（GameSvrConf.cs:1724）"
+        );
+        assert_eq!(
+            c.poison_dec_health_time, 2_500,
+            "缺键 ⇒ 缺省 2500（GameSvrConf.cs:1766）"
+        );
+
+        // 空值 ⇒ 回落缺省（与 ReadWriteInteger 的空串口径一致）。
+        let p = write(&dir, "[Setup]\nAttackPosionTime=\nPosionDecHealthTime=\n");
+        let c = load(&p).unwrap();
+        assert_eq!(c.attack_poison_time, 5, "空值 ⇒ 缺省 5");
+        assert_eq!(c.poison_dec_health_time, 2_500, "空值 ⇒ 缺省 2500");
+
+        // oracle 是 `(ushort)` 强转：65541 = 0x1_0005 ⇒ 5。
+        let p = write(&dir, "[Setup]\nAttackPosionTime=65541\n");
+        let c = load(&p).unwrap();
+        assert_eq!(c.attack_poison_time, 5, "ushort 截断 ⇒ 5");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

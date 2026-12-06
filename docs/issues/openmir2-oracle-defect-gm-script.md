@@ -91,8 +91,9 @@ IP 不匹配踢线分支——Rust 会话没有登录 IP，且部署无 `[Setup]
   `ExecutionCode.DelayGoto` 挂到 `ActionOfDelayCall`；`:174-180` 的 `Execute` 对未注册码直接跳过。
 - 解析器（S3/B-8 修复后）存**字段序号本身**（`src/Modules/ScriptEngine/ScriptParsers.cs:517-520`）⇒ `DELAYCALL` 产出
   `nCmdCode=346`，注册表查 346 落空 ⇒ 静默无行为。
-- 部署语料 **56 处 / 8 文件**（清单见 §3.3）——矿石冶炼、项链店任务链、婚礼庆典、假人定时器全断在
-  这一步。
+- 部署语料 **56 处 / 8 文件**（清单见 §3.3；＝**出现次数**。2026-12-06 复核口径见 §3.3b：
+  原文字面 62 行 / 9 文件，过程内位置可达至多 24 处，QManage 另有 9 处加载期被截断）——矿石冶炼、
+  项链店任务链、婚礼庆典、假人定时器全断在这一步。
 
 ### 3.2 修复（修复臂）
 
@@ -124,6 +125,24 @@ pub fn execution_handler_for(code: i32, mode: OracleDefects) -> Option<&'static 
 
 （复现命令：`printf 'DelayCall' > /tmp/dc; grep -rn -i -f /tmp/dc Market_Def MapQuest_def`，在
 `E:/MirServer/M2GameSvr/Envir` 下执行。）
+
+### 3.3b 口径订正（2026-12-06，卡 `openmir2-delaycall-followup` 探针 `--reach`）
+
+本节上文「56 处 / 8 文件」是**出现次数**（GBK 原文字面行），不是可达次数。补测（真 `ScriptEngine`
+解析 + `ExecutionProcessingSys.IsRegister`）：
+
+- **原文字面 62 行 / 9 文件**：上文 8 文件 56 行 + `QuestDiary/LEGM2.CC假人系统/假人登录脚本.txt` 6 行
+  （该文件是 `#CALL` 目标，上文未计入）。
+- **过程内位置可达至多 24 处**：`GotoLableQuestActionProcess` 只执行动作表里**第一个已注册动作**后
+  立即返回（`src/Modules/ScriptEngine/ScriptEngine.cs:884-894`），`DelayCall` 之前有已注册动作
+  （`INC`/`MOV`/`GIVE`…）的位置永远走不到（月老 7 处全灭、QFunction-0 11 处仅 1 处可达等）。
+- **QManage 截断再减 9**：同一文件第二次 `#CALL` 时解析器直接 `break` 丢父脚本其余行
+  （`src/Modules/ScriptEngine/ScriptParsers.cs:160` 的 `CallScriptDict` 命中支），该文件第 26 行之后
+  自写 9 处 `DelayCall` 加载期即消失（已登记 T-325，本卡与后续卡都不修）。
+- 逐文件表与原文见 `docs/issues/openmir2-delaycall-followup.md` §1.5b 与
+  `mir2-rs/tests/parity/csharp/DelayCallProbe/probe-output-reach-20261206.txt`。
+
+⇒ 本卡的派发修复照旧（注册即派发，不按可达性裁剪），但「玩家可见面」的说法以上表为准。
 
 ### 3.4 抽验链（逐条读过原文，≥3 条）
 
@@ -162,7 +181,7 @@ game-svr 也无到点回调驱动 —— 这是**本卡之前就登记过的缺�
 `mir2-rs/tests/parity/m3/audit-baseobject-run-coverage-20261018.md` P13）。
 同一条缺口也罩着 **345 `DelayGoto`**（oracle 已注册、Rust 写入端同样是空实现）。
 
-⇒ 本卡交付的是**派发语义**（修复臂：56 处 `DelayCall` 不再被静默跳过，动作确实抵达
+⇒ 本卡交付的是**派发语义**（修复臂：56 处 `DelayCall` 出现点不再被静默跳过，动作确实抵达
 `ActionOfDelayCall`）；玩家可见的「到点跳标签」要等 `set_delay_call` 生产接线那张卡。
 抽验（§3.4）按脚本链原文 + 引擎级录制玩家（`engine_tests` 的 `MockPlayer`）取证，不声称真机可见。
 

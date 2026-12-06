@@ -37,6 +37,10 @@ pub const DEFAULT_NO_MASTER_NAME: &str = "{0}的徒弟";
 /// oracle `MessageSettings.CanotPickUpItem`（`MessageSettings.cs:221`）——`ClientPickUpItem` 里
 /// “别人（或未过保护期）掉落物不可拾”的提示文本（`PlayObject.Base.cs:73`）。
 pub const DEFAULT_CANOT_PICK_UP_ITEM: &str = "在一定时间以内无法捡起此物品!!!";
+/// oracle `MessageSettings.QUERYBAGITEMS`（`MessageSettings.cs:222`）——`CM_QUERYBAGITEMS`
+/// 30 秒限频内 `SysMsg(QUERYBAGITEMS, Red, Hint)` 的文本（`PlayObject.Message.cs:793`）。
+/// `[String] sQUERYBAGITEMS`（`StringConf.cs:230`）缺键时的缺省；部署 `String.conf` 无该键。
+pub const DEFAULT_QUERY_BAG_ITEMS: &str = "一定时间内不能连续刷新背包物品...";
 /// oracle `MessageSettings.YouPoisoned`（`MessageSettings.cs:64`）——**源码默认值**。
 /// 现网四份 `String.conf` 均为 `YouPoisoned=您中毒了!!!`（`M2GameSvr/String.conf:31`），
 /// 经 `StringConf.cs:76`（`GameShare.cs:91`）读入后覆盖本默认 ⇒ 线上体字节
@@ -255,6 +259,8 @@ pub struct StringConf {
     master_name: Option<String>,
     no_master_name: Option<String>,
     canot_pick_up_item: Option<String>,
+    /// `[String] sQUERYBAGITEMS`（`StringConf.cs:230`；缺键 ⇒ `MessageSettings.cs:222` 缺省）。
+    query_bag_items: Option<String>,
     you_poisoned: Option<String>,
     /// `[String] ThrustingOn`（`MessageSettings.ThrustingOn`，`ThrustingOnOff(true)` 的绿字）。
     thrusting_on: Option<String>,
@@ -446,6 +452,14 @@ impl StringConf {
         self.canot_pick_up_item
             .as_deref()
             .unwrap_or(DEFAULT_CANOT_PICK_UP_ITEM)
+    }
+
+    /// `[String] sQUERYBAGITEMS`（`CM_QUERYBAGITEMS` 限频提示文本）。
+    #[must_use]
+    pub fn query_bag_items(&self) -> &str {
+        self.query_bag_items
+            .as_deref()
+            .unwrap_or(DEFAULT_QUERY_BAG_ITEMS)
     }
 
     /// `[String] YouPoisoned`（`SysMsg(YouPoisoned, Red, Hint)` 的文本）。
@@ -948,6 +962,7 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             (Section::String, "MASTERNAME") => &mut conf.master_name,
             (Section::String, "NOMASTERNAME") => &mut conf.no_master_name,
             (Section::String, "CANOTPICKUPITEM") => &mut conf.canot_pick_up_item,
+            (Section::String, "SQUERYBAGITEMS") => &mut conf.query_bag_items,
             (Section::String, "YOUPOISONED") => &mut conf.you_poisoned,
             (Section::String, "THRUSTINGON") => &mut conf.thrusting_on,
             (Section::String, "HALFMOONON") => &mut conf.half_moon_on,
@@ -1380,5 +1395,22 @@ Other=1
             d.download_and_use_new_client(),
             crate::strings::DEFAULT_DOWNLOAD_AND_USE_NEW_CLIENT
         );
+    }
+}
+
+#[cfg(test)]
+mod query_bag_items_key_tests {
+    use super::*;
+
+    /// 卡 `small-parity-1`（G3 §2 #6）：`[String] sQUERYBAGITEMS` 覆盖缺省；
+    /// 缺键 ⇒ `MessageSettings.cs:222` 的缺省文本。
+    ///
+    /// 改坏必红：置空 getter 的缺省 / 把键名写成 `QUERYBAGITEMS` ⇒ 缺键断言或覆盖断言红。
+    #[test]
+    fn query_bag_items_key_overrides_and_default_falls_back() {
+        let c = parse(b"[String]\nsQUERYBAGITEMS=refresh later\n");
+        assert_eq!(c.query_bag_items(), "refresh later");
+        let d = parse(b"[String]");
+        assert_eq!(d.query_bag_items(), DEFAULT_QUERY_BAG_ITEMS);
     }
 }
