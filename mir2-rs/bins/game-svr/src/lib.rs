@@ -149195,6 +149195,325 @@ mod zone_command_tests {
         std::fs::remove_dir_all(&rig.dir).ok();
     }
 
+    /// S1（卡 `openmir2-guild-gm-writeback`）用例用色（与本模块外的 `w_colors` 同值；
+    /// 该 helper 在兄弟模块不可见）。
+    fn s1_msg_colors() -> MsgColors {
+        MsgColors {
+            red_f: 255,
+            red_b: 56,
+            hear_f: 0,
+            hear_b: 255,
+            whisper_f: 0,
+            whisper_b: 0,
+            green_f: 219,
+            green_b: 255,
+            blue_f: 251,
+            blue_b: 252,
+        }
+    }
+
+    /// **S1（卡 `openmir2-guild-gm-writeback`）G1**：`@加入门派` 只翻 `GmSession` 镜像，宿主在
+    /// `apply_pending_gm_guild_commands` 里落到 `SessionGround.guild`；1038 的生产读点
+    /// （`Ctx::allow_guild`）必须看到它 ⇒ 掌门加人成功链（757 + 目标 750 → 42 → 100）。
+    /// 重登按 oracle 不持久化（`materialize` 回 ctor 缺省 false / true）。
+    /// 变异红：删落地块 ⇒ 目标仍 `758/5`；把落地方向写反 ⇒ 同上。
+    #[test]
+    fn gm_let_guild_lands_then_1038_succeeds() {
+        let mut rig = guild_rig("gm-let-land");
+        {
+            let sg = rig.state.host.ground_sessions.get_mut("B").expect("B 会话");
+            sg.guild.allow_guild = false; // 生产缺省（夹具默认置 true，先还原）
+            sg.gm.allow_guild = false;
+            sg.gm.permission = 10; // 等价 A12 修复后的 GM/AdminList
+        }
+        // 产出侧：命令体只翻镜像 + 装一次性落地标记。
+        let mut b_gm = rig.state.host.ground_sessions["B"].gm.clone();
+        let view = gmcmd::GmWorld::new(&rig.guilds)
+            .with_world(&rig.state.host.world)
+            .with_speaker("B");
+        let r = gmcmd::execute(&mut b_gm, &gmcmd::GmConfig::default(), &view, "@加入门派");
+        assert_eq!(r.msgs.len(), 1, "恰一条绿字；实得 {:?}", r.msgs);
+        assert_eq!(r.msgs[0].text, gmcmd::ENABLE_JOIN_GUILD);
+        assert!(b_gm.pending_allow_guild, "必须装落地标记");
+        rig.state.host.ground_sessions.get_mut("B").unwrap().gm = b_gm;
+        // 宿主落地（与 CM_SAY `@` 支同一收口函数）。
+        {
+            let (host, guilds, cfg, shared) =
+                (&mut rig.state.host, &mut rig.guilds, &rig.cfg, &rig.shared);
+            apply_pending_gm_guild_commands(
+                &mut host.ground_sessions,
+                "B",
+                &host.world,
+                guilds,
+                cfg,
+                Some(&rig.store),
+                &shared.enter_cfg.guild_sections,
+                i32::from(shared.enter_cfg.server_index),
+                &host.displays,
+                &host.online,
+                &rig.gates,
+                &s1_msg_colors(),
+                host.world.clock_ms as i32,
+                shared.enter_cfg.shop.send_ref_msg_range,
+            );
+        }
+        assert!(
+            rig.state.host.ground_sessions["B"].guild.allow_guild,
+            "落地必须写进 1038 读的会话字段"
+        );
+        assert!(
+            !rig.state.host.ground_sessions["B"].gm.pending_allow_guild,
+            "标记一次性"
+        );
+        // 生产读点：1038 成功链。
+        rig.run(mir2_protocol::messages::CM_GUILDADDMEMBER, "B");
+        let frames = rig.frames();
+        assert!(
+            frames
+                .iter()
+                .any(|(s, i, _)| *s == 7 && *i == mir2_protocol::messages::SM_GUILDADDMEMBER_OK),
+            "掌门必须收到 757；实得 {frames:?}"
+        );
+        let b_idents: Vec<u16> = frames
+            .iter()
+            .filter(|(s, _, _)| *s == 8)
+            .map(|(_, i, _)| *i)
+            .collect();
+        assert_eq!(
+            b_idents,
+            vec![
+                mir2_protocol::messages::SM_CHANGEGUILDNAME,
+                42,
+                mir2_protocol::messages::SM_SYSMESSAGE
+            ],
+            "目标帧序必须 750 → 42 → 100；实得 {b_idents:?}"
+        );
+        assert_eq!(
+            rig.state.host.ground_sessions["B"]
+                .guild
+                .guild_name
+                .as_deref(),
+            Some(GUILD_NAME),
+            "目标会话写 MyGuild"
+        );
+        // 重登：oracle 两个字段都不落库 ⇒ ctor 缺省。
+        let fresh = crate::guild_cmd::materialize(&rig.guilds, "B");
+        assert_eq!(fresh.guild_name.as_deref(), Some(GUILD_NAME));
+        assert!(!fresh.allow_guild, "AllowGuild 不落库，重登回 false");
+        assert!(
+            fresh.ban_guild_chat,
+            "BanGuildChat 不落库，重登回 true（允许）"
+        );
+        std::fs::remove_dir_all(&rig.dir).ok();
+    }
+
+    /// **S1 牙（默认行为不变）**：权限 0（现网生产缺省）下 `@加入门派` 停在 `权限不够!!!`，
+    /// 不翻镜像、不装标记；1038 仍是 `758/5`。G1 只把**已发生**的会话字段变更落地，
+    /// 不新增可达入口（A12 修复前 GM 也到不了 perm 10）。
+    #[test]
+    fn gm_let_guild_permission_zero_keeps_add_member_at_758_5() {
+        let mut rig = guild_rig("gm-let-gated");
+        {
+            let sg = rig.state.host.ground_sessions.get_mut("B").unwrap();
+            sg.guild.allow_guild = false;
+            sg.gm.allow_guild = false;
+            sg.gm.permission = 0;
+        }
+        let mut b_gm = rig.state.host.ground_sessions["B"].gm.clone();
+        let view = gmcmd::GmWorld::new(&rig.guilds)
+            .with_world(&rig.state.host.world)
+            .with_speaker("B");
+        let r = gmcmd::execute(&mut b_gm, &gmcmd::GmConfig::default(), &view, "@加入门派");
+        assert_eq!(r.msgs.len(), 1, "恰一条红字；实得 {:?}", r.msgs);
+        assert_eq!(r.msgs[0].text, gmcmd::PERMISSION_TOO_LOW);
+        assert!(!b_gm.allow_guild && !b_gm.pending_allow_guild);
+        rig.state.host.ground_sessions.get_mut("B").unwrap().gm = b_gm;
+        // 即便误调落地，无标记 ⇒ no-op。
+        let fresh_guilds = {
+            let (host, guilds, cfg, shared) =
+                (&mut rig.state.host, &mut rig.guilds, &rig.cfg, &rig.shared);
+            apply_pending_gm_guild_commands(
+                &mut host.ground_sessions,
+                "B",
+                &host.world,
+                guilds,
+                cfg,
+                Some(&rig.store),
+                &shared.enter_cfg.guild_sections,
+                i32::from(shared.enter_cfg.server_index),
+                &host.displays,
+                &host.online,
+                &rig.gates,
+                &s1_msg_colors(),
+                host.world.clock_ms as i32,
+                shared.enter_cfg.shop.send_ref_msg_range,
+            );
+            guilds.find_guild(GUILD_NAME).is_some()
+        };
+        assert!(fresh_guilds);
+        assert!(!rig.state.host.ground_sessions["B"].guild.allow_guild);
+        rig.run(mir2_protocol::messages::CM_GUILDADDMEMBER, "B");
+        let frames = rig.frames();
+        let fails: Vec<(i32, u16, i32)> = frames
+            .iter()
+            .copied()
+            .filter(|(_, i, _)| *i == mir2_protocol::messages::SM_GUILDADDMEMBER_FAIL)
+            .collect();
+        assert_eq!(fails.len(), 1, "恰一条 758；实得 {frames:?}");
+        assert_eq!(fails[0].2, 5, "nC=5（对方不允许加入行会）");
+        assert!(!rig
+            .guilds
+            .find_guild(GUILD_NAME)
+            .expect("会仍在")
+            .is_member("B"));
+        std::fs::remove_dir_all(&rig.dir).ok();
+    }
+
+    /// **S1（卡 `openmir2-guild-gm-writeback`）G2**：`@禁止行会信息` 落地后，行会聊天门读的
+    /// 字段（`SessionGround.guild.ban_guild_chat`，`true`=允许）必须断流：A 不收款、
+    /// 说话者 B 自己仍收 1 条 104。重登回 true（oracle 不落库）。
+    /// 变异红：删落地块 ⇒ A 仍收 104；门读错字段 ⇒ 红。
+    #[test]
+    fn gm_ban_guild_chat_lands_and_mutes_104() {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let mut ea = mir2_world_bevy::EntitySpawn::new(0, "A".to_string(), 5, 5);
+        ea.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let actor_a = world.add_entity(ea);
+        let mut eb = mir2_world_bevy::EntitySpawn::new(0, "B".to_string(), 6, 6);
+        eb.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let actor_b = world.add_entity(eb);
+        let mut online = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "acctA".to_string(),
+                chr_name: "A".to_string(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 801,
+                actor_id: actor_a,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "acctB".to_string(),
+                chr_name: "B".to_string(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 802,
+                actor_id: actor_b,
+            },
+        );
+        let cfg = mir2_world_bevy::GuildConfig::default();
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        assert!(guilds.add_guild("G", "A", &cfg));
+        guilds.find_guild_mut("G").unwrap().add_member("B", &cfg, 0);
+        let mut sessions = std::collections::HashMap::new();
+        for (name, actor) in [("A", actor_a), ("B", actor_b)] {
+            let mut sg = test_session_ground(actor);
+            sg.guild.guild_name = Some("G".to_string());
+            sg.guild.ban_guild_chat = true; // true = 允许（oracle 反向门）
+            sessions.insert(name.to_string(), sg);
+        }
+        let (gates, mut rx) = gates_and_rx();
+        let msg_cfg = guild_runtime::GuildMsgCfg::from_config(&cfg, false, "");
+        let party_cfg = mir2_world_bevy::PartyConfig::default();
+        let req = ChannelSayRequest {
+            zone: zone::ZoneId::new(0),
+            chr_name: "B".to_string(),
+            kind: ChannelKind::Guild {
+                guild_name: "G".to_string(),
+            },
+            text: "hi".to_string(),
+            at_tick: 0,
+            epoch: 0,
+        };
+        let zones: Vec<Option<std::sync::Arc<std::sync::Mutex<ZoneState>>>> = vec![None];
+        fn count104(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> usize {
+            let mut n = 0;
+            while let Ok(SimToGate::SendFrame { body, .. }) = rx.try_recv() {
+                if body.len() >= 6
+                    && u16::from_le_bytes([body[4], body[5]])
+                        == mir2_protocol::messages::SM_GUILDMESSAGE
+                {
+                    n += 1;
+                }
+            }
+            n
+        }
+        {
+            let ctx = ChannelDrainCtx {
+                world: &world,
+                online: &online,
+                ground_sessions: &sessions,
+                gates: &gates,
+                guilds: &guilds,
+                guild_msg_cfg: &msg_cfg,
+                party_cfg: &party_cfg,
+            };
+            drain_guild_say(&ctx, &zones, &req, "G");
+        }
+        assert_eq!(count104(&mut rx), 2, "缺省（允许）⇒ A/B 各一条 104");
+        // A 用 GM 命令关行会信息（perm 10），宿主落地。
+        let mut a_gm = sessions["A"].gm.clone();
+        a_gm.permission = 10;
+        {
+            let view = gmcmd::GmWorld::new(&guilds)
+                .with_world(&world)
+                .with_speaker("A");
+            let r = gmcmd::execute(
+                &mut a_gm,
+                &gmcmd::GmConfig::default(),
+                &view,
+                "@禁止行会信息",
+            );
+            assert_eq!(r.msgs.len(), 1, "恰一条绿字；实得 {:?}", r.msgs);
+            assert_eq!(r.msgs[0].text, gmcmd::DISABLE_GUILD_CHAT);
+            assert!(a_gm.pending_ban_guild_chat);
+        }
+        sessions.get_mut("A").unwrap().gm = a_gm;
+        let displays = downlink::DisplayTable::new();
+        apply_pending_gm_guild_commands(
+            &mut sessions,
+            "A",
+            &world,
+            &mut guilds,
+            &cfg,
+            None,
+            &mir2_data::guild::GuildFileSections::oracle_defaults(),
+            0,
+            &displays,
+            &online,
+            &gates,
+            &s1_msg_colors(),
+            0,
+            12,
+        );
+        assert!(
+            !sessions["A"].guild.ban_guild_chat,
+            "落地必须写进行会聊天门读的字段"
+        );
+        {
+            let ctx = ChannelDrainCtx {
+                world: &world,
+                online: &online,
+                ground_sessions: &sessions,
+                gates: &gates,
+                guilds: &guilds,
+                guild_msg_cfg: &msg_cfg,
+                party_cfg: &party_cfg,
+            };
+            drain_guild_say(&ctx, &zones, &req, "G");
+        }
+        assert_eq!(count104(&mut rx), 1, "A 断流；仅说话者 B 自己收 104");
+        let fresh = crate::guild_cmd::materialize(&guilds, "A");
+        assert!(
+            fresh.ban_guild_chat,
+            "BanGuildChat 不落库，重登回 true（允许）"
+        );
+    }
+
     /// **A34 片 4 · G5/G8/G9 形态**：删成员（759 + 目标 750/42）；自删（759 + 自己 750/42/100 红 +
     /// 会解散）；1044 ⇒ 769/-4；1045 掌门 ⇒ 769/0、非掌门零帧。
     #[test]

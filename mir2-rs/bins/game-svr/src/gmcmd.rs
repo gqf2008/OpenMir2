@@ -10998,6 +10998,33 @@ mod tests {
         }
     }
 
+    /// **S1（卡 `openmir2-guild-gm-writeback`）**：`@加入门派` / `@禁止行会信息` 翻转后必须装
+    /// **一次性**落地标记（宿主 `apply_pending_gm_guild_commands` 落到 `SessionGround.guild`）；
+    /// `execute` 入口清空旧标记 ⇒ 被权限门挡下或另一条命令不得把上一条的差量顺带落地。
+    /// 变异红：删置位 ⇒ 首段红；删入口清空 ⇒ 第二段红。
+    #[test]
+    fn guild_toggles_set_one_shot_landing_flags() {
+        let mut sess = GmSession {
+            permission: 10,
+            ..GmSession::default()
+        };
+        let r = exec(&mut sess, &GmConfig::default(), "@加入门派");
+        assert_eq!(texts(&r), vec![(GmColor::Green, ENABLE_JOIN_GUILD)]);
+        assert!(sess.pending_allow_guild, "翻完必须装落地标记");
+        assert!(!sess.pending_ban_guild_chat);
+        // 下一条命令（另一 toggle）⇒ 上一标记被入口清空，只保留本条。
+        let r = exec(&mut sess, &GmConfig::default(), "@禁止行会信息");
+        assert_eq!(texts(&r), vec![(GmColor::Green, DISABLE_GUILD_CHAT)]);
+        assert!(!sess.pending_allow_guild, "execute 入口必须清空旧标记");
+        assert!(sess.pending_ban_guild_chat);
+        // 权限 0（现网生产默认）：被门挡下 ⇒ 不翻、不装标记（G1 不新增可达入口）。
+        let mut gated = GmSession::default();
+        let r = exec(&mut gated, &GmConfig::default(), "@加入门派");
+        assert_eq!(texts(&r), vec![(GmColor::Red, PERMISSION_TOO_LOW)]);
+        assert!(!gated.allow_guild);
+        assert!(!gated.pending_allow_guild);
+    }
+
     /// 带参不影响 toggle（`Execute(IPlayerActor)` 单参 ⇒ `GameCommand.Handle` case 1 根本
     /// 不拆参数串）：`@交易 任意参数` 与 `@交易` 同答、同状态面。
     #[test]
