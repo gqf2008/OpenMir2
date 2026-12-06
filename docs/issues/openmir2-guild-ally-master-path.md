@@ -47,6 +47,7 @@ S2 把命令体改成一次性 `pending_ally` / `pending_break_ally`，宿主复
 | `cargo fmt --all -- --check` | rc=0 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | rc=0 |
 | `cargo run -p msgcodegen -- --check` | rc=0（604 条常量） |
+| `cargo test -p game-svr --lib` | rc=0，**2779 passed / 0 failed / 250 ignored**（2026-12-06 本机实跑；含锚卫 `g3_anchor_a4_production_wiring`） |
 | `cargo test --workspace -j 4` | **环境失败（未跑）**：S1 时该命令被系统以内存不足杀死；按派工约定报「环境失败」，由总监统一门跑 |
 | 散文锚（`--paths` 本卡） | rc=0，`检查 3 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0`，`RESULT: GREEN` |
 | `t_reservation_gate check` | rc=0（rows=311 / whitelist=311 / landed=209） |
