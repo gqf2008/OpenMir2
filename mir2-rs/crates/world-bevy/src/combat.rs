@@ -463,11 +463,38 @@ pub fn is_attack_target_base(attacker: &impl PvpView, target: &impl PvpView) -> 
     true
 }
 
+/// `PlayObject.MyGuild` / `GuildWarArea` 的只读关系输入（oracle `PlayObject.Attack.cs:702-729`
+/// 的 `HAM_GUILD` 支 + `PlayObject.cs:4259-4278` 的 `IsProperIsFriend` 支）。
+///
+/// - `attacker_guild` = 攻方 `MyGuild`（`None` ⇔ oracle `MyGuild == null`）；
+/// - `target_guild` = 目标行会（`None` ⇔ 目标无行会 / 不在行会名册）；
+/// - `guild_war_area` = oracle `PlayObject.GuildWarArea`（`PlayObject.Base.cs:3529-3546` 的
+///   `GetGuildRelation` 早段：双方都有行会、都不在安全区、攻方 `GuildWarList.Count > 0` ⇒ `true`）；
+/// - `attacker_allies` = 攻方行会的 `GuildAllList`（`GuildInfo.IsAllyGuild` 的查表源）。
+///
+/// `IsMember` 的等价：`target_guild == attacker_guild`（同一行会 id）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuildRelation {
+    pub attacker_guild: Option<crate::castle::GuildId>,
+    pub target_guild: Option<crate::castle::GuildId>,
+    pub guild_war_area: bool,
+    pub attacker_allies: Vec<crate::castle::GuildId>,
+}
+
+impl GuildRelation {
+    /// 无行会上下文（`MyGuild == null`）：`HAM_GUILD` 支不剔除任何玩家。
+    pub const NONE: GuildRelation = GuildRelation {
+        attacker_guild: None,
+        target_guild: None,
+        guild_war_area: false,
+        attacker_allies: Vec::new(),
+    };
+}
+
 /// `PlayObject.IsAttackTarget`（`PlayObject.Attack.cs:627`）——按 `AttatckMode` 分派的**玩家版**。
 ///
 /// 未建模分支（报告登记）：`PveServer`（现网 `Server.conf NonPKServer=FALSE` ⇒ 默认不触发）、
-/// `MyGuild`/`MasterList`（行会/师徒）。无组队注册表 ⇒ 等价于传空成员表（见
-/// [`is_attack_target_player_grouped`]）。
+/// `MasterList`（师徒）。无行会上下文 ⇒ [`GuildRelation::NONE`]。
 pub fn is_attack_target_player(attacker: &impl PvpView, target: &impl PvpView) -> bool {
     is_attack_target_player_grouped(attacker, target, &[])
 }
@@ -483,6 +510,22 @@ pub fn is_attack_target_player_grouped(
     attacker: &impl PvpView,
     target: &impl PvpView,
     attacker_group_members: &[i32],
+) -> bool {
+    is_attack_target_player_grouped_guild(
+        attacker,
+        target,
+        attacker_group_members,
+        GuildRelation::NONE,
+    )
+}
+
+/// [`is_attack_target_player_grouped`] 的**行会感知**版本（卡 `small-parity-1`，G1 §1 #2）：
+/// `HAM_GUILD` 支按 `guild` 剔除同会成员与行会战盟友（oracle `PlayObject.Attack.cs:702-729`）。
+pub fn is_attack_target_player_grouped_guild(
+    attacker: &impl PvpView,
+    target: &impl PvpView,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
 ) -> bool {
     // S4a：PK 字段在 `PvpState` 组件；判定期间不写 pvp ⇒ 按值取快照。
     // S4b-1：`race`/`attack_mode`/`group_owner` 在组件 ⇒ 经 `PvpView` 读取。
@@ -531,7 +574,22 @@ pub fn is_attack_target_player_grouped(
             if target.race() < ACTOR_RACE_NPC || target.race() > ACTOR_RACE_PEACE_NPC {
                 result = true;
             }
-            // `MyGuild` 未建模（无行会）⇒ 不剔除。
+            // `PlayObject.Attack.cs:709-724`：`MyGuild.IsMember(target.ChrName)` ⇒ 不可打；
+            // `GuildWarArea && target.MyGuild != null && MyGuild.IsAllyGuild(target.MyGuild)` ⇒ 不可打。
+            if target.race() == ACTOR_RACE_PLAY {
+                if let Some(my_guild) = guild.attacker_guild {
+                    if guild.target_guild == Some(my_guild) {
+                        result = false;
+                    }
+                    if guild.guild_war_area {
+                        if let Some(tg) = guild.target_guild {
+                            if guild.attacker_allies.contains(&tg) {
+                                result = false;
+                            }
+                        }
+                    }
+                }
+            }
         }
         ATTACK_MODE_HAM_PKATTACK => {
             if target.race() < ACTOR_RACE_NPC || target.race() > ACTOR_RACE_PEACE_NPC {
@@ -614,6 +672,20 @@ pub fn is_proper_is_friend(
     cret: &impl PvpView,
     is_group_member: bool,
 ) -> bool {
+    is_proper_is_friend_guild(caster, cret, is_group_member, GuildRelation::NONE)
+}
+
+/// [`is_proper_is_friend`] 的行会感知版本（卡 `small-parity-1`，G1 §1 #2）。
+///
+/// `HAM_GUILD` 支照 `PlayObject.cs:4259-4278`：`self == cret` ⇒ 友军；`MyGuild != null` 时
+/// `IsMember(cret)` 或 `GuildWarArea && target.MyGuild != null && IsAllyGuild(target.MyGuild)`
+/// ⇒ 友军。与 [`is_attack_target_player_grouped_guild`] 的剔除面**互为镜像**（两侧同一输入）。
+pub fn is_proper_is_friend_guild(
+    caster: &impl PvpView,
+    cret: &impl PvpView,
+    is_group_member: bool,
+    guild: GuildRelation,
+) -> bool {
     let cpvp = caster.pvp_state();
     let tpvp = cret.pvp_state();
     if cret.race() != ACTOR_RACE_PLAY {
@@ -626,7 +698,19 @@ pub fn is_proper_is_friend(
         }
         ATTACK_MODE_HAM_MASTER => caster.base().id == cret.base().id,
         ATTACK_MODE_HAM_GROUP => caster.base().id == cret.base().id || is_group_member,
-        ATTACK_MODE_HAM_GUILD => caster.base().id == cret.base().id,
+        ATTACK_MODE_HAM_GUILD => {
+            if caster.base().id == cret.base().id {
+                true
+            } else if let Some(my_guild) = guild.attacker_guild {
+                guild.target_guild == Some(my_guild)
+                    || (guild.guild_war_area
+                        && guild
+                            .target_guild
+                            .is_some_and(|tg| guild.attacker_allies.contains(&tg)))
+            } else {
+                false
+            }
+        }
         ATTACK_MODE_HAM_PKATTACK => {
             if caster.base().id == cret.base().id {
                 true
@@ -667,8 +751,19 @@ pub fn is_proper_friend(
     target: &impl PvpView,
     is_group_member: bool,
 ) -> bool {
+    is_proper_friend_guild(caster, target, is_group_member, GuildRelation::NONE)
+}
+
+/// [`is_proper_friend`] 的行会感知版本：玩家目标时把 `guild` 透传给
+/// [`is_proper_is_friend_guild`]；非玩家目标仍走基版（忽略 `guild`）。
+pub fn is_proper_friend_guild(
+    caster: &impl PvpView,
+    target: &impl PvpView,
+    is_group_member: bool,
+    guild: GuildRelation,
+) -> bool {
     if caster.race() == ACTOR_RACE_PLAY && target.race() == ACTOR_RACE_PLAY {
-        return is_proper_is_friend(caster, target, is_group_member);
+        return is_proper_is_friend_guild(caster, target, is_group_member, guild);
     }
     base_is_proper_friend(caster, target)
 }
@@ -679,8 +774,10 @@ fn is_proper_target_play_grouped(
     attacker: &impl PvpView,
     target: &impl PvpView,
     attacker_group_members: &[i32],
+    guild: GuildRelation,
 ) -> bool {
-    let mut result = is_attack_target_player_grouped(attacker, target, attacker_group_members);
+    let mut result =
+        is_attack_target_player_grouped_guild(attacker, target, attacker_group_members, guild);
     if result {
         if target.race() == ACTOR_RACE_PLAY {
             // `if (baseObject.Race == ActorRace.Play) return IsProtectTarget(baseObject);`
@@ -723,6 +820,22 @@ pub fn is_proper_target_grouped(
     target: &impl PvpView,
     attacker_group_members: &[i32],
 ) -> bool {
+    is_proper_target_grouped_guild(
+        attacker,
+        target,
+        attacker_group_members,
+        GuildRelation::NONE,
+    )
+}
+
+/// [`is_proper_target_grouped`] 的行会感知版本（`HAM_GUILD` 支见
+/// [`is_attack_target_player_grouped_guild`]）。
+pub fn is_proper_target_grouped_guild(
+    attacker: &impl PvpView,
+    target: &impl PvpView,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
+) -> bool {
     if attacker.base().id == target.base().id {
         return false;
     }
@@ -730,7 +843,7 @@ pub fn is_proper_target_grouped(
         return false;
     }
     if attacker.race() == ACTOR_RACE_PLAY {
-        return is_proper_target_play_grouped(attacker, target, attacker_group_members);
+        return is_proper_target_play_grouped(attacker, target, attacker_group_members, guild);
     }
     is_attack_target_base(attacker, target)
 }
@@ -748,6 +861,21 @@ pub fn is_proper_target_grouped_direct(
     target: &impl PvpView,
     attacker_group_members: &[i32],
 ) -> bool {
+    is_proper_target_grouped_direct_guild(
+        attacker,
+        target,
+        attacker_group_members,
+        GuildRelation::NONE,
+    )
+}
+
+/// [`is_proper_target_grouped_direct`] 的行会感知版本（攻击结算 `_Attack` 的直通调用点用）。
+pub fn is_proper_target_grouped_direct_guild(
+    attacker: &impl PvpView,
+    target: &impl PvpView,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
+) -> bool {
     if attacker.base().id == target.base().id {
         return false;
     }
@@ -756,7 +884,7 @@ pub fn is_proper_target_grouped_direct(
     // （`GetMovingObject(...,true)` 的 `!Ghost && !Death`、`GetBaseObjects(...,true)` 的 `!Death`）负责。
     // 折进来会让「枚举面漏掉 Death 过滤」的改坏不可见（B5-9-2 牙）。
     if attacker.race() == ACTOR_RACE_PLAY {
-        return is_proper_target_play_grouped(attacker, target, attacker_group_members);
+        return is_proper_target_play_grouped(attacker, target, attacker_group_members, guild);
     }
     is_attack_target_base(attacker, target)
 }
@@ -1107,6 +1235,7 @@ pub fn attack_with_grouped(
         power_mode,
         attacker_group_members,
         HitModeEffect::default(),
+        GuildRelation::NONE,
     )
     .0
 }
@@ -1123,6 +1252,7 @@ pub fn attack_with_grouped_mode(
     power_mode: AttackPowerMode,
     attacker_group_members: &[i32],
     effect: HitModeEffect,
+    guild: GuildRelation,
 ) -> (AttackOutcome, HitModeResult) {
     let power = match power_mode {
         AttackPowerMode::Base => get_base_attack_power(rng, attacker.dc),
@@ -1151,7 +1281,7 @@ pub fn attack_with_grouped_mode(
     // （`PlayObject.cs:1924-1962`）——**都不查 Death/Ghost/Invisible**（审计 G09）。
     // 用直通版以恢复 `RandomByte(target.SpeedPoint)` 与后续 `GetHitStruckDamage` 抽数；
     // 折入版 [`is_proper_target_grouped`] 仅供枚举/显示型调用点使用。
-    if is_proper_target_grouped_direct(attacker, target, attacker_group_members) {
+    if is_proper_target_grouped_direct_guild(attacker, target, attacker_group_members, guild) {
         // `if (targetObject.HitPoint > 0) { if (HitPoint < RandomByte(targetObject.SpeedPoint)) nPower = 0; }`
         if target.hit_point > 0 && attacker.hit_point < rng.random_byte(target.speed_point) {
             n_power = 0;
@@ -1393,6 +1523,7 @@ pub fn attack_dir_grouped_poison_ws(
         poison,
         weapon_strong,
         HitModeEffect::default(),
+        GuildRelation::NONE,
     );
     (outcome, poisoned, wear)
 }
@@ -1410,6 +1541,7 @@ pub fn attack_dir_grouped_poison_ws_mode(
     poison: Option<AttackPoisonState>,
     weapon_strong: u16,
     effect: HitModeEffect,
+    guild: GuildRelation,
 ) -> (
     AttackOutcome,
     bool,
@@ -1427,6 +1559,7 @@ pub fn attack_dir_grouped_poison_ws_mode(
         mode,
         attacker_group_members,
         effect,
+        guild,
     );
     if matches!(mode, AttackPowerMode::Player { .. }) {
         // `if (!targetObject.UnParalysis && Paralysis && (Random(targetObject.AntiPoison +
@@ -2201,6 +2334,68 @@ mod tests {
         );
         ply.dear_human = Some(4);
         assert!(is_proper_friend(&ply, &p2, false), "HAM_DEAR 配偶 ⇒ 友军");
+    }
+
+    /// **卡 `small-parity-1`（G1 §1 #2）**：`HAM_GUILD` 两侧镜像——可打面
+    /// [`is_attack_target_player_grouped_guild`] 与友军面 [`is_proper_is_friend_guild`]。
+    ///
+    /// oracle 锚：`PlayObject.Attack.cs:702-729`（`IsMember` ⇒ 不可打；`GuildWarArea &&
+    /// MyGuild.IsAllyGuild(target.MyGuild)` ⇒ 不可打）与 `PlayObject.cs:4259-4278`（同两条件 ⇒ 友军）。
+    ///
+    /// 改坏必红：① 只改一侧（两函数断言成对）；② 去掉 `guild_war_area` 门（盟友在非战状态被剔除）；
+    /// ③ 把 `IsMember` 写成 `attacker_guild == target_guild` 之外的条件。
+    #[test]
+    fn guild_attack_mode_is_mirrored_on_both_faces() {
+        let mut me = crate::EntitySpawn::new(1, "me", 0, 0);
+        me.race = ACTOR_RACE_PLAY;
+        me.attack_mode = ATTACK_MODE_HAM_GUILD;
+        let mut other = crate::EntitySpawn::new(2, "other", 1, 0);
+        other.race = ACTOR_RACE_PLAY;
+        let g1 = crate::castle::GuildId(1);
+        let g2 = crate::castle::GuildId(2);
+        let g3 = crate::castle::GuildId(3);
+
+        // 无行会：可打、非友军（oracle `MyGuild == null` ⇒ 两支都不生效）。
+        assert!(is_attack_target_player_grouped(&me, &other, &[]));
+        assert!(!is_proper_is_friend(&me, &other, false));
+
+        let check = |target_guild, war, allies: Vec<crate::castle::GuildId>| {
+            let rel = GuildRelation {
+                attacker_guild: Some(g1),
+                target_guild,
+                guild_war_area: war,
+                attacker_allies: allies,
+            };
+            (
+                is_attack_target_player_grouped_guild(&me, &other, &[], rel.clone()),
+                is_proper_is_friend_guild(&me, &other, false, rel),
+            )
+        };
+
+        // 同会：不可打、友军。
+        assert_eq!(
+            check(Some(g1), false, vec![]),
+            (false, true),
+            "IsMember 剔除"
+        );
+        // 异会、非战：可打、非友军（盟友表在非战状态不生效）。
+        assert_eq!(
+            check(Some(g2), false, vec![g2]),
+            (true, false),
+            "GuildWarArea=false ⇒ 盟友照打"
+        );
+        // 行会战中、异会且是盟友：不可打、友军。
+        assert_eq!(
+            check(Some(g2), true, vec![g2]),
+            (false, true),
+            "战中盟友剔除"
+        );
+        // 行会战中、非盟友：可打、非友军。
+        assert_eq!(
+            check(Some(g3), true, vec![g2]),
+            (true, false),
+            "战中非盟友照打"
+        );
     }
 
     /// 审计 G09 / MCS-A10：`_Attack`（`BaseObject.Attack.cs:37`）走虚函数 `IsProperTarget`
