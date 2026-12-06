@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.04s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 1 test
+test zone_command_tests::shop_castle_member_discount_buy_path ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2927 filtered out; finished in 0.08s
+
