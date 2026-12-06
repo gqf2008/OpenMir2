@@ -3,7 +3,7 @@
 > 状态：**待审（未合并）**。车道 `.worktrees/chat-parity`，分支 `card/chat-parity`，作者 `openmir2-f2`（tier=L）。
 > 派工：总监 `opc-fb`，工作令 `E:/OPC/docs/handoffs/server-g2-impl-order-20261205.md` 车道 S1；
 > 缺口总表 `E:/OPC/docs/handoffs/server-gameplay-gaps-social-20261205.md` §1 的 **#2 / #3 / #4 / #6**。
-> 基线：`fd476919f` 起工，交付前已 rebase 到 `walgit/master`（`90f62ca00`）之上；**代码树 head = `d4ba6e870`**（其后仅本卡面与证据的文档提交）。白名单登记：T-322。
+> 基线：`fd476919f` 起工 → rebase 到 `walgit/master`（`90f62ca00`）→ 交付前按总监指令把 master `6a2d5adc9` **合入**本分支（merge，预检冲突仅 `T-RESERVATIONS.md`/`whitelist.md`，已按「两侧都保留」解）。白名单登记：T-322。
 > 写集：`mir2-rs/bins/game-svr/src/{chat.rs,lib.rs,config.rs,strings.rs}`、本卡面、白名单一行。
 > 不动攻击 / NPC / 战斗函数。
 
@@ -147,7 +147,7 @@ oracle 的两层顺序：
 定向过滤实测（`CARGO_TARGET_DIR=E:/UserTemp/s1-chat-target cargo test -p game-svr --lib -j 4 <filter>`；
 「改前」= 在 `walgit/master`（`90f62ca00`）的 detached 树上同 target 重编重跑）：
 
-| 过滤 | 改前（master 90f62ca00） | 改后（head `d4ba6e870`） |
+| 过滤 | 改前（master 90f62ca00） | 改后（合并 master 前的代码树 `d4ba6e870`；合并后树待总监门复跑） |
 | --- | --- | --- |
 | `whisper_` | 6 passed / 0 failed | 15 passed / 0 failed |
 | `say_` | 25 passed / 0 failed | 35 passed / 0 failed |
