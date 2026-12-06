@@ -1170,3 +1170,13 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | T-313 | 第 128 行 `MarryWoManCancelMsg=[%n]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!` | 「[<NPC>]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!」（`action_of_marry`，2347–2351 行） | 字面「[%n]: 真是可惜，…」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3326`（`MarryWoManCancelMsg`） | `EM2Engine/ObjNpc.pas` 第 3549 行 `AnsiReplaceText(g_sMarryWoManCancelMsg, '%n', …)` 链 | 同 T-306 | 同 T-306 |
 | T-314 | 第 239 行 `ScriptChangeHumanHPMsg=当前HP值为:%d` | 「当前HP值为:<HP 上限>」——`mir2-rs/crates/script/src/engine/actions.rs` 的脚本动作分派（`CHANGEHUMANHP` 臂，511 行）：写死并代入真值，受 `config_show_script_action_msg()` 门控 | 字面「当前HP值为:%d」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:5221`（`ScriptChangeHumanHPMsg`）`SysMsg(string.Format(模板, MaxHP), Green, Hint)` | `EM2Engine/ObjNpc.pas` 第 10592 行 `SysMsg(format(g_sScriptChangeHumanHPMsg, [MaxHP]), …)` | 生产不可达：`NpcPlayer` 未覆写 `config_show_script_action_msg()`（trait 缺省 false）⇒ 提示不发 | 保持；接该配置键时按真值口径复核 |
 | T-315 | 第 240 行 `ScriptChangeHumanMPMsg=当前MP值为:%d` | 「当前MP值为:<MP 上限>」——同上函数的 `CHANGEHUMANMP` 臂（513 行） | 字面「当前MP值为:%d」——`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:5261`（`ScriptChangeHumanMPMsg`） | `EM2Engine/ObjNpc.pas` 第 10627 行 `SysMsg(format(g_sScriptChangeHumanMPMsg, [MaxMP]), …)` | 同 T-314 | 同 T-314 |
+
+## 行会攻击模式：火墙事件段残余缺口（2026-12-06；卡 `openmir2-small-parity-1`，tier=L）
+
+> 背景：卡 `openmir2-small-parity-1` 项 c（G1 §1 #2）把 `HAM_GUILD` 的本会 / 行会战盟友剔除接到
+> `attack_once_impl`、`cast_pass_through_spell`、`cast_group_melee_spell` 等有超强上下文的路径；
+> 火墙事件段仍走 `GuildRelation::NONE` 包装，登记的是**缺口**，不是豁免。
+
+| 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
+| --- | --- | --- | --- |
+| T-323 | **`World::sim_map_events_stage_system`（火墙 / 地图事件伤害）的目标过滤仍走 `combat::is_proper_target_grouped_direct`（`GuildRelation::NONE`），不带行会关系**：oracle 该路径经 `PlayObject.IsProperTarget` 虚分派，玩家施法者在 `HAM_GUILD` 下同会成员 / 行会战盟友应被剔除；Rust 侧该段 Phase 2 在 `StageEntities` 借用下无法同时读 `SimState`（`actor_guilds` / `guild_allies` / `guild_wars`），本卡只接了两处有完整施法者 / 目标上下文的 facade 调用点。调用路径点名：tick 的 `SimMapEvents` 阶段驱动 `sim_map_events_stage_system` → 其 Phase 2 循环对每个 `(owner, target)` 调 `is_proper_target_grouped_direct`（`world.rs` 约 2749 行邻域）。`monai.rs` 的直通调用点攻方恒为怪（`is_attack_target_base` 不读行会），不是缺口。 | **当前生产不可达**：`actor_guilds` / `guild_allies` / `guild_wars` 在 game-svr 生产侧无写点（行会写侧车道未落地），攻击模式也需 GM 切换。**行会写侧落地后本缺口即玩家可见**（`HAM_GUILD` 火墙会伤到同会 / 战盟玩家），必须先修本段再启用。 | 作者登记（S7 `small-parity-1`）；**待总监裁定**（opc-fb 要求点名具体调用路径） |
