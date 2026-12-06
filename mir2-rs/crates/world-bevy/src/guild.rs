@@ -127,6 +127,12 @@ pub struct GuildConfig {
     pub guild_msg_b_color: u8,
     /// `[Setup] GuildRecallTime`（`ServerConf.cs:479`）—— **O-1**。
     pub guild_recall_time: i32,
+    /// **行会意图臂**（卡 `openmir2-guild-ally-intent`，T-332；D6=A）：`true` = 意图臂。
+    ///
+    /// 开关在 `mir2_shared::guild_intent`（`MIR2_GUILD_INTENT=intent`，启动期读一次）；
+    /// 宿主把结果放进本字段，模型/会话层只读它，不各自读环境变量。
+    /// **缺省 `false` = oracle 字面臂**（1044 恒 `-4`、1045 恒 `0`、`@允许联盟` 零帧）。
+    pub guild_intent: bool,
 }
 
 impl Default for GuildConfig {
@@ -141,6 +147,7 @@ impl Default for GuildConfig {
             guild_msg_f_color: GUILD_MSG_F_COLOR_DEFAULT,
             guild_msg_b_color: GUILD_MSG_B_COLOR_DEFAULT,
             guild_recall_time: GUILD_RECALL_TIME_DEFAULT,
+            guild_intent: false,
         }
     }
 }
@@ -306,6 +313,12 @@ pub struct GuildState {
     pub wars: Vec<WarGuild>,
     /// `GuildAllList`（会名；oracle 恒空，见模块头 4）。
     pub allies: Vec<String>,
+    /// `GuildInfo.EnableAuthAlly`（`src/M2Server/Guild/GuildInfo.cs:71`，ctor false）。
+    ///
+    /// **不持久化**（D5=A）：`SaveGuildFile` 四段与 `GuildConf` 五键都不含本字段，
+    /// 读档重建后回到 `false`（与 oracle 重启一致）。意图臂（卡 `openmir2-guild-ally-intent`）
+    /// 下由 `@允许联盟` 翻转；字面臂下保持 `false` ⇒ 1044 恒 `-4`。
+    pub enable_auth_ally: bool,
     /// `RankList`。
     pub ranks: Vec<GuildRank>,
     /// `BoChanged`。
@@ -333,6 +346,7 @@ impl GuildState {
             notices: Vec::new(),
             wars: Vec::new(),
             allies: Vec::new(),
+            enable_auth_ally: false,
             ranks: Vec::new(),
             bo_changed: false,
             dw_save_tick: 0,
@@ -2162,5 +2176,27 @@ mod tests {
         g.ranks[0].members.push("A3".into());
         let out = g.ref_member_name(|n| n == "A1" || n == "A3");
         assert_eq!(out, vec!["A1".to_string(), "A3".to_string()]);
+    }
+
+    /// **卡 `openmir2-guild-ally-intent`（T-332；D5=A）**：`EnableAuthAlly` 缺省 false，
+    /// 且**不持久化**——读档重建后回 false（oracle `src/M2Server/Guild/GuildInfo.cs:71/118`；
+    /// `SaveGuildFile` 四段与 `GuildConf` 五键都没有该字段）。
+    #[test]
+    fn enable_auth_ally_defaults_false_and_is_not_persisted() {
+        let mut g = GuildState::new("会");
+        assert!(!g.enable_auth_ally, "ctor false");
+        g.enable_auth_ally = true;
+        let back = GuildState::from_record(&GuildRecord {
+            name: "会".to_string(),
+            conf: GuildConfValues::default(),
+            body: g.to_body(),
+        });
+        assert!(!back.enable_auth_ally, "读档重建必须回 false（不持久化）");
+    }
+
+    /// 开关默认值 = 字面臂（卡 `openmir2-guild-ally-intent`，D6=A）。
+    #[test]
+    fn guild_config_default_intent_is_literal() {
+        assert!(!GuildConfig::default().guild_intent, "缺省 = oracle 字面臂");
     }
 }
