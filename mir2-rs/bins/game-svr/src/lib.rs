@@ -2045,16 +2045,12 @@ fn make_drug_zone_local(
     let castle_member =
         mir2_world_bevy::castle_tax::MerchantCastleBinding::new(st.castle_merchant, mcastle_index)
             .member_price_applies(&world.castles, sg.guild.guild_name.as_deref());
-    let ctx = shop_context(
-        catalog,
-        st.price_rate,
-        st.castle_merchant,
+    let shop_pricing = ShopPriceInputs {
+        price_rate: st.price_rate,
+        castle_merchant: st.castle_merchant,
         castle_member,
-        shop_cfg,
-        &sl,
-        actor_id,
-        colors,
-    );
+    };
+    let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
     let Some(goods) = world.merchant_goods_groups(merchant_id) else {
         return;
     };
@@ -10588,12 +10584,25 @@ fn shop_script_lable(
         .unwrap_or_default()
 }
 
-/// 构造 `game_svr::shop::ShopContext`（`price_rate` 随商人；其余随 `[Setup]`）。
+/// `shop_context` 的商人侧定价入参：`Merchant.PriceRate` + `GetUserPrice` 的两扇门
+/// （`CastleMerchant` 外层门与 `CastleMember` 成员价门）。
+///
+/// 收进结构体是为了守住 `clippy::too_many_arguments`（≤7 个参数）；成员价门的判定统一由
+/// 调用方委托 `MerchantCastleBinding::member_price_applies`（`Merchant.cs:769` 三合取）算好。
+#[derive(Clone, Copy, Debug)]
+struct ShopPriceInputs {
+    /// `IMerchant.PriceRate`。
+    price_rate: i32,
+    /// `IMerchant.CastleMerchant`。
+    castle_merchant: bool,
+    /// `CastleMerchant && Castle != null && Castle.IsMasterGuild(MyGuild)`。
+    castle_member: bool,
+}
+
+/// 构造 `game_svr::shop::ShopContext`（商人侧定价随 `pricing`；其余随 `[Setup]`）。
 fn shop_context<'a>(
     catalog: &'a dyn game_svr::ability::ItemCatalog,
-    mprice: i32,
-    mcastle: bool,
-    castle_member: bool,
+    pricing: ShopPriceInputs,
     cfg: &ShopCfg,
     script_lable: &'a str,
     player_actor_id: i32,
@@ -10602,8 +10611,8 @@ fn shop_context<'a>(
     game_svr::shop::ShopContext {
         catalog,
         cfg: mir2_formula::shop::ShopConfig {
-            price_rate: mprice,
-            castle_merchant: mcastle,
+            price_rate: pricing.price_rate,
+            castle_merchant: pricing.castle_merchant,
             // `GetUserPrice` 的成员价门（`Merchant.cs:769`）：调用方按
             // `MerchantCastleBinding::member_price_applies`（`CastleMerchant && Castle != null &&
             // Castle.IsMasterGuild(MyGuild)`）算好传入。
@@ -10611,7 +10620,7 @@ fn shop_context<'a>(
             // 「城堡/行会未建模」已过时（行会已建模；城堡有 `master_guild` 门）。现网仍不可达——
             // 无城主（`castle.rs` 的 `is_master_guild_name` 生产恒 false，whitelist T-131）⇒ 生产值
             // 恒 false；分支正确性由「城主 + 城堡商人」夹具用例钉住。
-            castle_member,
+            castle_member: pricing.castle_member,
             castle_member_price_rate: cfg.castle_member_price_rate,
             super_repair_price_rate: cfg.super_repair_price_rate,
             repair_item_dec_dura: cfg.repair_item_dec_dura,
@@ -11391,6 +11400,11 @@ fn handle_shop_cmd_inner(
     let castle_member =
         mir2_world_bevy::castle_tax::MerchantCastleBinding::new(mcastle, mcastle_index)
             .member_price_applies(&world.castles, sg.guild.guild_name.as_deref());
+    let shop_pricing = ShopPriceInputs {
+        price_rate: mprice,
+        castle_merchant: mcastle,
+        castle_member,
+    };
     let view = game_svr::shop::MerchantView {
         actor_id: merchant_id,
         flags: mflags,
@@ -11678,9 +11692,7 @@ fn handle_shop_cmd_inner(
             }
             let ctx = shop_context(
                 catalog,
-                mprice,
-                mcastle,
-                castle_member,
+                shop_pricing,
                 shop_cfg,
                 &session.script_lable,
                 actor_id,
@@ -12091,16 +12103,7 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(
-                catalog,
-                mprice,
-                mcastle,
-                castle_member,
-                shop_cfg,
-                &sl,
-                actor_id,
-                colors,
-            );
+            let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
             out.push(game_svr::shop::query_sell_price(
                 &view,
                 &mut sg.state.item_list[pos],
@@ -12113,16 +12116,7 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(
-                catalog,
-                mprice,
-                mcastle,
-                castle_member,
-                shop_cfg,
-                &sl,
-                actor_id,
-                colors,
-            );
+            let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
             let Some(goods) = world.merchant_goods_groups_mut(merchant_id) else {
                 return;
             };
@@ -12137,16 +12131,7 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(
-                catalog,
-                mprice,
-                mcastle,
-                castle_member,
-                shop_cfg,
-                &sl,
-                actor_id,
-                colors,
-            );
+            let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
             let Some(goods) = world.merchant_goods_groups_mut(merchant_id) else {
                 return;
             };
@@ -12162,16 +12147,7 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(
-                catalog,
-                mprice,
-                mcastle,
-                castle_member,
-                shop_cfg,
-                &sl,
-                actor_id,
-                colors,
-            );
+            let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
             let Some(goods) = world.merchant_goods_groups_mut(merchant_id) else {
                 return;
             };
@@ -12194,16 +12170,7 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(
-                catalog,
-                mprice,
-                mcastle,
-                castle_member,
-                shop_cfg,
-                &sl,
-                actor_id,
-                colors,
-            );
+            let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
             out.push(game_svr::shop::query_repair_cost(
                 &view,
                 &mut sg.state.item_list[pos],
@@ -12226,16 +12193,7 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(
-                catalog,
-                mprice,
-                mcastle,
-                castle_member,
-                shop_cfg,
-                &sl,
-                actor_id,
-                colors,
-            );
+            let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
             let r = game_svr::shop::repair_item(&view, &mut sg.state, pos, &ctx);
             if let Some(f) = r.sent_to_user {
                 out.push(f);
@@ -12344,16 +12302,7 @@ fn handle_shop_cmd_inner(
                 return;
             }
             let sl = shop_script_lable(shop_sessions, chr_name);
-            let ctx = shop_context(
-                catalog,
-                mprice,
-                mcastle,
-                castle_member,
-                shop_cfg,
-                &sl,
-                actor_id,
-                colors,
-            );
+            let ctx = shop_context(catalog, shop_pricing, shop_cfg, &sl, actor_id, colors);
             let Some(goods) = world.merchant_goods_groups(merchant_id) else {
                 return;
             };
@@ -12570,7 +12519,18 @@ fn handle_storage_cmd(
     let raw_name = tail.unwrap_or("");
     // 仓库命令不读 `ScriptLable`（仅取回负重不足时用红字系统消息，颜色随 `[Setup]`）。
     // 仓库命令不走 `GetUserPrice`（`mcastle=false` 恒非成员）。
-    let ctx = shop_context(catalog, 0, false, false, shop_cfg, "", actor_id, colors);
+    let ctx = shop_context(
+        catalog,
+        ShopPriceInputs {
+            price_rate: 0,
+            castle_merchant: false,
+            castle_member: false,
+        },
+        shop_cfg,
+        "",
+        actor_id,
+        colors,
+    );
     let mut out: Vec<game_svr::shop::ShopFrame> = Vec::new();
     match ident {
         game_svr::shop::CM_USERSTORAGEITEM => {
