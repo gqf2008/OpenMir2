@@ -19,6 +19,13 @@ fn spawn_at(map_id: usize, name: &str) -> EntitySpawn {
     e
 }
 
+/// 直接 `entities.insert` 用例要给显式 id：`EntitySpawn::new` 的 id=0 连续插两次会按 id 覆盖
+/// （`EcsStore::insert` 按 id 落座，id 0 不触发分配），同场对照必须两条不同 id。
+fn with_id(mut e: EntitySpawn, id: i32) -> EntitySpawn {
+    e.id = id;
+    e
+}
+
 fn flag(w: &World, id: i32) -> bool {
     w.entities.flags(id).expect("实体必须存在").in_safe_zone
 }
@@ -29,8 +36,8 @@ fn flag(w: &World, id: i32) -> bool {
 fn safe_zone_flag_set_on_insert_by_map_flag() {
     let mut w = two_maps();
     w.set_map_safe_area(1, true);
-    let safe = w.entities.insert(spawn_at(1, "safe"));
-    let open = w.entities.insert(spawn_at(0, "open"));
+    let safe = w.entities.insert(with_id(spawn_at(1, "safe"), 1));
+    let open = w.entities.insert(with_id(spawn_at(0, "open"), 2));
     assert!(flag(&w, safe), "带 SAFE 旗标的地图 ⇒ 落图即真");
     assert!(!flag(&w, open), "不带 SAFE 旗标的地图 ⇒ 假");
 }
@@ -296,8 +303,8 @@ fn safe_zone_flag_follows_map_change_upsert_mirror() {
 #[test]
 fn safe_zone_flag_resyncs_live_entities_on_runtime_flip() {
     let mut w = two_maps();
-    let on1 = w.entities.insert(spawn_at(1, "on1"));
-    let on0 = w.entities.insert(spawn_at(0, "on0"));
+    let on1 = w.entities.insert(with_id(spawn_at(1, "on1"), 1));
+    let on0 = w.entities.insert(with_id(spawn_at(0, "on0"), 2));
     assert!(!flag(&w, on1) && !flag(&w, on0), "前置：都还没设 SAFE");
     w.set_map_safe_area(1, true);
     assert!(
