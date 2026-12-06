@@ -224,6 +224,11 @@ assertion `left == right` failed: 超上限被强制丢弃必须计数到 1（�
 | `cargo test --workspace -j 4` | 〈放行后〉 | | |
 | `cargo run -p msgcodegen -- --check` | 〈放行后〉 | | |
 
+**合 master 后（head `01d9827d3`，合入 `6a2d5adc9`）**：三条 python 门在合并树上复跑——散文锚门 rc=0（0 锚）、t_reservation rc=0（302 / 302）、
+whitelist 锚门 rc=0（680 条 ALL PASS，含 master 侧新登记的卡）；merge-tree 无冲突，`aoi.rs` 仍是本卡改后的内容（sha256 `48d21b369f…`）。
+§4.2 的 50 次并行证据跑在合并前的基 `90f62ca00` 上；本卡只动 AOI 计数，与 master 带进来的 `world.rs` / 白名单改动无交集，
+合并树上的工作区级三门由总监按他的口径直接跑。
+
 **红过留痕**：白名单锚门的红是**本卡自己造成的**（改 aoi.rs 导致行号平移）；处置只把 T-192 的行号锚从 556 移到 564（仍是同一行代码），没有改判据、没有放宽门槛、没有关任何检查。
 **没跑的**：`tool_selftest_gate.py`（本卡没碰工具）；A3 的两个既有红检变异（§8）；真机 / 对拍（§8）。
 
