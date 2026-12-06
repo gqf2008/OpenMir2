@@ -21,7 +21,7 @@ use crate::{
 use bevy_ecs::prelude::ResMut;
 use bevy_ecs::system::IntoSystem;
 use mir2_data::models::{MonsterDropItem, StdItem, STRING_GOLD_NAME};
-use mir2_formula::drop::{ItemNumberCounter, VecItemCatalog};
+use mir2_formula::drop::{ItemCatalog, ItemNumberCounter, VecItemCatalog};
 use mir2_shared::rng::{RandomNumber, RandomSource};
 
 use crate::aoi::CELL_OBJECT_EXPIRE_MS;
@@ -1316,6 +1316,12 @@ pub struct SimState {
     /// `Config.DropItemRage`（`GameSvrConf.cs:1754` 缺省 3，`Server.conf [Setup]`）——
     /// `DropUseItems` 的 `dropWide = MIN(DropItemRage, 3)`（`PlayObject.Message.cs:2194`）。
     pub drop_item_rage: i32,
+    /// `GameSvrConf.MonOneDropGoldCount`（`BaseObject.cs:1720` 的 `ScatterGolds` 分堆大小）。
+    ///
+    /// oracle 源码缺省 2000；部署件 `Server.conf:827` 同为 `MonOneDropGoldCount=2000`。
+    /// 卡 `openmir2-oracle-defect-drop` 起死亡掉落的金币按它分堆（每堆一次 `DropGoldDown`、
+    /// 最多 17 堆，见 `BaseObject.cs:1711-1750`）。
+    pub mon_one_drop_gold_count: i32,
     /// `M2Share.DisableTakeOffList` 的键集合（`M2Share.cs:1482`：`ContainsKey(Index - 1)`）——
     /// `DropUseItems` 的「禁止取下列表」门（`PlayObject.Message.cs:2191`）。
     ///
@@ -1667,6 +1673,21 @@ pub struct SimState {
     /// `ItemNumberCounter::from_shared(唯一 Arc)`（区 0 与各区 k 同一计数器）；
     /// [`ItemNumberCounter::default`] 只是测试/legacy 形态（新 `Arc(0)`）。
     pub(crate) item_number: ItemNumberCounter,
+    /// **卡 `openmir2-oracle-defect-drop`**：`MIR2_ORACLE_DEFECTS=literal` 复刻臂。
+    ///
+    /// 缺省 `false`（= 生产默认「修好」）：地图物品带有效 `ItemId`（普通物品 =
+    /// `UserItem.MakeIndex`；金币 = [`World::alloc_map_item_id`] 的单调号），丢弃物品 /
+    /// 丢金币 / 死亡掉落**真正落地**（`Envirnoment.AddItemToMap` 首行门不再截断）。
+    /// `true` = 复刻 oracle 字面缺陷（`MapItem.ItemId == 0` ⇒ 三条全部不落地），
+    /// 供对拍/对照。唯一置位点 = 宿主启动读环境变量 `MIR2_ORACLE_DEFECTS=literal`
+    /// （[`World::set_oracle_defects_literal`]）；夹具回放与 `run_scenario` 在 literal 臂跑。
+    pub oracle_defects_literal: bool,
+    /// **卡 `openmir2-oracle-defect-drop`**：金币地面物 `ItemId` 的发号器（单调正数）。
+    ///
+    /// oracle 注释行是 `MapItem.ItemId = M2Share.ActorMgr.GetNextIdentity()`（Guid 随机）；
+    /// 本仓用确定性单调号替代（值不可观测；**不占** `ItemNumberCounter`/`GetItemNumber`
+    /// 号段 ⇒ 不改变 MakeIndex 抽数次序）。1 起、溢出回 1；`0` 保留给「无效/字面」。
+    map_item_id_next: i32,
     /// 最近一次 tick 的记录
     pub last_tick: TickRecord,
     /// **W4 怪物 AI 攻击支**：本 tick 由 [`crate::monai::attack_target`]（怪物 AI）
@@ -1726,6 +1747,16 @@ pub fn reset_ownership_table_misses() {
 }
 
 impl SimState {
+    /// **卡 `openmir2-oracle-defect-drop`**：金币地面物 `ItemId` 发号（单调正数，1 起、
+    /// `i32::MAX` 后回 1）。见 [`SimState::map_item_id_next`] 的取值口径。
+    ///
+    /// 与 `MakeIndex`（[`ItemNumberCounter`]）**分号段**：oracle 的注释行用的是
+    /// `ActorMgr.GetNextIdentity()`（Guid 随机），本仓取确定性替代且不改 GetItemNumber 抽数。
+    pub fn alloc_map_item_id(&mut self) -> i32 {
+        let id = self.map_item_id_next.max(1);
+        self.map_item_id_next = id.checked_add(1).unwrap_or(1);
+        id
+    }
     /// **P2-3a**：`map_id` 是否归本 World 拥有。
     ///
     /// 越界 ⇒ `false`（越界另有 `NoSuchMap` 门；这里统一按「不拥有」拒绝，fail-closed）。
@@ -1843,10 +1874,13 @@ impl SimState {
             die_drop_use_item_rate: 30,
             die_red_drop_use_item_rate: 15,
             drop_item_rage: 3,
+            mon_one_drop_gold_count: 2000,
             disable_take_off_keys: Vec::new(),
             kill_by_human_drop_use_item: false,
             kill_by_monst_drop_use_item: true,
             item_catalog: Vec::new(),
+            oracle_defects_literal: false,
+            map_item_id_next: 1,
             mon_random_add_value: 40,
             need_exps: vec![0; 1000],
             combat_config: CombatConfig::default(),
@@ -3854,6 +3888,20 @@ impl World {
     /// **M1c-2a**：当前计数器的共享句柄（`Arc::ptr_eq` 断言「同一计数器」用）。
     pub fn item_number_shared(&self) -> std::sync::Arc<std::sync::atomic::AtomicI32> {
         std::sync::Arc::clone(self.item_number.shared())
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop`**：置/清 literal 臂（`MIR2_ORACLE_DEFECTS=literal`）。
+    ///
+    /// 唯一的生产置位点 = 宿主 `bins/game-svr` 启动时（`production_world` / `new_zone_state`），
+    /// world-bevy 本库不读环境；测试可直调本函数跑两臂。
+    pub fn set_oracle_defects_literal(&mut self, literal: bool) {
+        self.oracle_defects_literal = literal;
+    }
+
+    /// 当前是否在 literal 臂（`true` = 复刻 oracle 字面缺陷）。
+    #[must_use]
+    pub fn oracle_defects_literal(&self) -> bool {
+        self.oracle_defects_literal
     }
 }
 
@@ -11568,16 +11616,126 @@ impl World {
             // `ScatterBagItems`（`BaseObject.Base.cs:501-550`，**倒序**遍历 `ItemList`）
             // + `ScatterGolds`（`:1711`）逐件调 `DropItemDown`（`BaseObject.cs:522-580`）/
             // `DropGoldDown`（`:730-768`）：先 `GetDropPosition`（`:459-524`，**纯格子扫描、不消费
-            // RNG**），再 `Envir.AddItemToMap`（`Envirnoment.cs:88-130`）——而后者的**首行**是
-            // `if (mapItem.ItemId == 0) return false;`。
-            // oracle 全仓**无** `MapItem.ItemId` 赋值点（`MapItem.cs:41` 被注释；`rg 'ItemId\s*=' src`
-            // 其余 4 处全是 `ItemId == 0` 守卫）⇒ **死亡掉落（物品 + 金币）恒不落地**，
-            // `DropItemDown`/`DropGoldDown` 成功支的 `SendRefMsg(RM_ITEMSHOW,…)`（`:570`/`:752`）
-            // 与客户端 `SM_ITEMSHOW(610)` **恒不执行**（与 M3① 的 T-19/T-25 同根；owner 已在
-            // T-25 裁决「无地面物」为唯一可达形态）。
-            // ⇒ Rust 照抄：**不再**把 `e.drop_items`/`Gold` 写进地图（`placed` 恒 0）。
-            //    掉落**生成**（`MonGetRandomItems` 的预算）不受影响，仍是本卡判据要对比的「掉落列表」。
-            let placed = 0usize;
+            // RNG**），再 `Envir.AddItemToMap`（`Envirnoment.cs:88-130`）。
+            //
+            // **卡 `openmir2-oracle-defect-drop`（2026-12-05）**：oracle 的字面形态是
+            // `MapItem.ItemId` 恒 0（`MapItem.cs:41` 被注释）⇒ `AddItemToMap` 首行拒绝 ⇒
+            // 死亡掉落恒不落地。**默认臂**改为有效 `ItemId`（物品 = `UserItem.MakeIndex`；
+            // 金币 = [`SimState::alloc_map_item_id`]）⇒ 真落地；**literal 臂**
+            // （`MIR2_ORACLE_DEFECTS=literal`）仍造 id=0，`MapGrid::add_item_to_map` 首行门拒绝
+            // = 逐字节复刻字面形态。`SendRefMsg(RM_ITEMSHOW)` 广播未接线（登记在卡面）。
+            //
+            // 触发口径：`KillFunc`（`:2429-2447`）给 `ExpHitter`（或其主人）发 `RM_DIEDROPITEM`，
+            // 死亡者处理时 `DieDropItems(actorId)`；门 = `!FightZone && !Fight3Zone && !Animal`，
+            // 且 `ScatterBagItems`/`ScatterGolds` 要 `Master == null && (!NoItem || !地图NoDropItem)`。
+            // 本骨架 Play 实体不置 Master ⇒ `KillFunc` 两个 if 实际互斥（T-81）。
+            let mut placed = 0usize;
+            {
+                let owner = exp_hitter.and_then(|h| {
+                    let k = access.get(h)?;
+                    if k.master.is_some() || k.race == crate::entity::ACTOR_RACE_PLAY {
+                        Some(k.master.unwrap_or(h))
+                    } else {
+                        None
+                    }
+                });
+                let dead = access.get(id).map(|e| {
+                    (
+                        e.x,
+                        e.y,
+                        e.gold,
+                        e.drop_items.clone(),
+                        e.ai.animal,
+                        e.master,
+                        e.no_item,
+                    )
+                });
+                let map_fight = sim.maps.get(map_id).is_some_and(|m| m.is_fight_zone());
+                let map_no_drop = sim.maps.get(map_id).is_some_and(|m| m.no_drop_item());
+                if let (Some(owner), Some(dead)) = (owner, dead) {
+                    let (x, y, gold, drop_items, animal, master, no_item) = dead;
+                    if !map_fight && !animal && master.is_none() && (!no_item || !map_no_drop) {
+                        let literal = sim.oracle_defects_literal;
+                        let drop_wide = sim.drop_item_rage.min(7);
+                        let now = sim.clock_ms;
+                        let catalog_items = std::mem::take(&mut sim.item_catalog);
+                        let catalog = VecItemCatalog {
+                            items: &catalog_items,
+                        };
+                        // `ScatterBagItems`：**倒序**逐件 `DropItemDown(…, boDieDrop=true,
+                        // itemOfCreat=owner, dropCreat=this.ActorId)`。
+                        for item in drop_items.iter().rev() {
+                            let Some(tpl) = catalog.get_std_item(item.index) else {
+                                continue;
+                            };
+                            let mut dropped = item.clone();
+                            if tpl.std_mode == 40 {
+                                dropped.dura = dropped.dura.wrapping_sub(2000);
+                            }
+                            // `StdMode 45`：`GetRandomLook(Looks, Shape)` 一抽（两臂都抽；
+                            // oracle 在 `AddItemToMap` 门之前抽）。
+                            if tpl.std_mode == 45 {
+                                let _looks = u32::from(tpl.looks)
+                                    + (sim.rng.random_below(i32::from(tpl.shape)) as u32);
+                            }
+                            let item_id = if literal { 0 } else { item.make_index };
+                            let (px, py) = sim.maps.get(map_id).map_or((x, y), |m| {
+                                m.get_drop_position(x, y, drop_wide, |aid| {
+                                    access.get(aid).is_some_and(|e| !e.death && !e.ghost)
+                                })
+                            });
+                            let meta = crate::map::FloorItemMeta {
+                                kind: crate::map::FloorItemKind::Item,
+                                index: item.index,
+                                count: 1,
+                                item_id,
+                                of_base_object: owner,
+                            };
+                            let ok = sim
+                                .maps
+                                .get_mut(map_id)
+                                .is_some_and(|m| m.add_item_to_map(px, py, item_id, meta, now));
+                            if ok {
+                                placed += 1;
+                            }
+                        }
+                        // `ScatterGolds`：`Gold` 按 `MonOneDropGoldCount` 分堆、最多 17 堆；
+                        // 每堆 `DropGoldDown(nGold, true, goldOfCreat=owner, this.ActorId)`；
+                        // 失败 ⇒ oracle `Gold += nGold; break;`（预算留在怪物身上）。
+                        let chunk = sim.mon_one_drop_gold_count.max(1);
+                        let mut rest = gold;
+                        for _ in 0..17 {
+                            if rest <= 0 {
+                                break;
+                            }
+                            let n = rest.min(chunk);
+                            let item_id = if literal { 0 } else { sim.alloc_map_item_id() };
+                            let (px, py) = sim.maps.get(map_id).map_or((x, y), |m| {
+                                m.get_drop_position(x, y, 3, |aid| {
+                                    access.get(aid).is_some_and(|e| !e.death && !e.ghost)
+                                })
+                            });
+                            let meta = crate::map::FloorItemMeta {
+                                kind: crate::map::FloorItemKind::Gold,
+                                index: 0,
+                                count: n,
+                                item_id,
+                                of_base_object: owner,
+                            };
+                            let ok = sim
+                                .maps
+                                .get_mut(map_id)
+                                .is_some_and(|m| m.add_item_to_map(px, py, item_id, meta, now));
+                            if !ok {
+                                break;
+                            }
+                            placed += 1;
+                            rest -= n;
+                        }
+                        sim.item_catalog = catalog_items;
+                    }
+                }
+            }
             // 经验：`KillFunc`（`BaseObject.cs:2429`）认的是 `ExpHitter`，不是 `LastHiter`
             // —— `ExpHitter` 是**第一个**命中者（`SetLastHiter` 里 `if (ExpHitter == null)`）。
             // "命中者死亡/隐身后不再认领"由**每 tick 的 `expire_hitters()`** 按 oracle 的结构清理
@@ -11632,7 +11790,15 @@ impl World {
                 let fight_zone = sim.maps.get(map_id).is_some_and(|m| m.is_fight_zone());
                 let animal = access.get(id).is_some_and(|x| x.ai.animal);
                 if hitter_is_actor && !fight_zone && !animal {
-                    let deleted = crate::death_drop::drop_use_items_on_death_impl(access, sim, id);
+                    // `KillFunc` 的 `wParam` = `ExpHitter.Master.ActorId`（有主）否则
+                    // `ExpHitter.ActorId` ⇒ `DropUseItems(actorId)` 的 `baseObject`
+                    // = 落地物的 `OfBaseObject`。
+                    let drop_owner = exp_hitter
+                        .and_then(|h| access.get(h).map(|k| k.master.unwrap_or(h)))
+                        .unwrap_or(0);
+                    let deleted = crate::death_drop::drop_use_items_on_death_impl(
+                        access, sim, id, drop_owner,
+                    );
                     if !deleted.is_empty() {
                         record.death_use_item_drops.push((id, deleted));
                     }
@@ -11671,7 +11837,9 @@ impl World {
                 };
                 if hitter_is_actor && !killer_fight_zone && (!no_item || !map_no_drop) && kill_gate
                 {
-                    let _ = crate::death_drop::drop_use_items_on_death_impl(access, sim, id);
+                    // 第二段：`killObject.DropUseItems(0)`（`PlayObject.cs:1801`）⇒
+                    // `OfBaseObject = 0`（任何人可拾）。
+                    let _ = crate::death_drop::drop_use_items_on_death_impl(access, sim, id, 0);
                 }
             }
             record.deaths.push((id, placed, gold, exp_hitter, gained));
@@ -17046,7 +17214,13 @@ mod tests {
         let (dead_id, placed, gold, killer, gained) = rec.deaths[0];
         assert_eq!(dead_id, 2);
         assert!(gold > 0, "金币掉落应大于 0");
-        assert_eq!(placed, 0, "oracle 语义 ⇒ 掉落恒不落地（T-19/T-25 同根）");
+        // 卡 `openmir2-oracle-defect-drop` 默认臂：金币按 `MonOneDropGoldCount` 分堆落地（100 < 2000 ⇒ 1 堆）。
+        assert_eq!(placed, 1, "默认臂：100 金币成 1 堆落地");
+        let floors = w.floor_items_view_sorted();
+        assert_eq!(floors.len(), 1, "地面物表 1 堆: {floors:?}");
+        assert_eq!(floors[0].kind, crate::map::FloorItemKind::Gold);
+        assert_eq!(floors[0].count, gold, "落地金币数 = 掉落预算");
+        assert_eq!(floors[0].of_base_object, p, "归属 = 击杀者");
         assert_eq!(killer, Some(p));
         assert!(gained > 0, "击杀者应获得经验");
         assert_eq!(w.entities.get(p).unwrap().exp, exp_before + gained);
@@ -17054,6 +17228,59 @@ mod tests {
         // 再 tick 不重复结算
         let rec2 = w.tick();
         assert!(rec2.deaths.is_empty(), "死亡只能结算一次: {rec2:?}");
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop` 默认臂**：怪物死亡 `ScatterBagItems` 的普通物品
+    /// 真落地——`ItemId = UserItem.MakeIndex`、`OfBaseObject = 击杀者`（`itemOfCreat`）。
+    ///
+    /// 变异：把 `item_id` 改回 0（literal 形态）⇒ `add_item_to_map` 首行门拒绝 ⇒ 本用例必红。
+    #[test]
+    fn monster_death_item_drops_land_with_make_index_key() {
+        let mut w = World::new(32, 32);
+        // 1-based 查表：下标 0 → `index = 1`。
+        w.item_catalog = vec![StdItem {
+            name: "金创药(小量)".into(),
+            dura_max: 1,
+            ..Default::default()
+        }];
+        w.mon_random_add_value = 0;
+        let p = w.add_entity(player(1, "hero", 10, 10, 10));
+        w.spawn_monster(Command::SpawnMonster {
+            id: 2,
+            name: "僵尸".into(),
+            x: 11,
+            y: 10,
+            map_id: 0,
+            level: 1,
+            exp: 500,
+            hp: 3,
+            dc: 1,
+            ac: 0,
+            undead: 0,
+            hit_point: 5,
+            speed_point: 15,
+            drop_list: vec![MonsterDropItem {
+                sel_point: 9,
+                max_point: 10,
+                item_name: "金创药(小量)".into(),
+                count: 1,
+            }],
+        });
+        w.tick(); // 生成（掉落预算在这里抽 RNG）
+        let make_index = w.entities.get(2).unwrap().drop_items[0].make_index;
+        w.attack_cmd(p, 2);
+        let rec = w.tick();
+        assert_eq!(rec.deaths.len(), 1, "应有 1 次死亡结算: {rec:?}");
+        assert_eq!(rec.deaths[0].1, 1, "物品 1 件落地");
+        let floors = w.floor_items_view_sorted();
+        assert_eq!(floors.len(), 1, "地面 1 件: {floors:?}");
+        assert_eq!(floors[0].kind, crate::map::FloorItemKind::Item);
+        assert_eq!(
+            floors[0].item_id, make_index,
+            "ItemId = UserItem.MakeIndex（迁移原意：全局唯一键）"
+        );
+        assert_eq!(floors[0].of_base_object, p, "归属 = 击杀者（itemOfCreat）");
+        assert_eq!(floors[0].index, 1);
     }
 
     /// `KillFunc` 的 `ExpHitter.Master != null` 支（`BaseObject.cs:2434-2437`）：宠物/下属击杀 ⇒
@@ -17176,6 +17403,9 @@ mod tests {
     #[test]
     fn monster_death_drops_do_not_land_matches_oracle_add_item_to_map_gate() {
         let mut w = World::new(32, 32);
+        // **literal 臂**（卡 `openmir2-oracle-defect-drop`）：`MIR2_ORACLE_DEFECTS=literal`
+        // 复刻 oracle 字面（`MapItem.ItemId == 0` ⇒ `AddItemToMap` 首行门拒绝 ⇒ 全部不落地）。
+        w.set_oracle_defects_literal(true);
         // 1-based 查表：下标 0 → `index = 1`（与 `combat.json` 的 `金创药(小量)` 同口径）
         w.item_catalog = vec![StdItem {
             name: "金创药(小量)".into(),

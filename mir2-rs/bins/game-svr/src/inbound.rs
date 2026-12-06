@@ -27,9 +27,10 @@
 //! 1. `CM_OPENDOOR`：`ClientOpenDoor` 首行 `if (Envir.GetDoor(...)) return;` —— **门存在即早退**。
 //!    故唯一会调 `WorldEngine.OpenDoor` 的路径是「目标格**无**门」，而 `OpenDoor` 内又要求
 //!    `GetDoor(...) && !door.Status.Opened` ⇒ 恒不成立 ⇒ **CM_OPENDOOR 恒零出帧**（[`client_open_door`]）。
-//! 2. `CM_DROPGOLD`：`DropGoldDown` 造出的 `MapItem.ItemId` 恒 0（全仓无 `MapItem.ItemId=` 赋值点，
-//!    见 `ground.rs` 模块头同款登记），`Envir.AddItemToMap` 首行 `if (ItemId==0) return false`
-//!    ⇒ DropGoldDown 恒 false ⇒ `Gold += nGold` 回滚 ⇒ **净金币不变**，但仍发 `SM_GOLDCHANGED`。
+//! 2. `CM_DROPGOLD`（**literal 臂**，卡 `openmir2-oracle-defect-drop`）：`DropGoldDown` 造出的
+//!    `MapItem.ItemId` 恒 0（`MapItem.cs:41` 赋值被注释），`AddItemToMap` 首行
+//!    `if (ItemId==0) return false` ⇒ 恒 false ⇒ `Gold += nGold` 回滚 ⇒ **净金币不变**，但仍发
+//!    `SM_GOLDCHANGED`。默认臂给有效 `ItemId`（`World::alloc_map_item_id`）⇒ 真落地、金币真减。
 //! 3. `CM_ADJUST_BONUS`：C# 移植漏了 Delphi 原版 `DecodeBuffer(sMsg, @BonusAbil, …)`
 //!    （`EM2Engine/ObjBase.pas:16472-16473`）⇒ `nTotleUsePoint == 0`、`BonusAbil.* += 0` 全为 no-op
 //!    ⇒ 实际门退化为 `nPoint == BonusPoint`、加点不生效。**已按总监裁定修复**（卡
@@ -48,7 +49,8 @@
 //!   （`smframe::sm_ability`/`sm_subability`）。**已接**：`CM_ADJUST_BONUS` 的
 //!   `RecalcAbilitys` + 52/752/657×2（合法支）/ 红字 `SysMsg`（非法支）在 `lib.rs` 的 1043 支；
 //!   本模块仍只产出决策标志（无 I/O）。
-//! - **`RM_ITEMSHOW` 广播**（`DropGoldDown` 成功才发）：因 BUG-REPLICA 2 恒不发，本模块不产出。
+//! - **`RM_ITEMSHOW` 广播**（`DropGoldDown` 成功才发）：literal 臂恒不发；默认臂（卡
+//!   `openmir2-oracle-defect-drop`）本模块仍不产出（广播接线未做，登记在卡面）。
 //! - **各 `SysMsg` 的文案**（`MessageSettings.*`）：`String.conf` 无键，只记语义标签。
 //! - **`CM_BUTCH` 的 `MeatQuality`/`Skeleton` RNG 效果体**：`M2Share.RandomNumber` 序列 + 动物实体
 //!   未建模 ⇒ 只产出「是否进入屠宰体」「是否发 `RM_BUTCH`」标志。
@@ -541,9 +543,14 @@ pub enum DropGoldOutcome {
     Rejected(DropGoldReject, DefFrame),
     /// `nGold >= Gold` ⇒ 静默 return（零出帧）。
     NotEnoughGold,
-    /// 过了所有门 ⇒ `Gold -= nGold`；`DropGoldDown` 恒失败（BUG-REPLICA 2）⇒ `Gold += nGold`；
-    /// `GoldChanged()` ⇒ `SM_GOLDCHANGED`。**净金币不变**，但帧照发。
-    Dropped { gold: i32, frame: DefFrame },
+    /// 过了所有门 ⇒ oracle 接下来做 `Gold -= nGold; if (!DropGoldDown(...)) Gold += nGold;
+    /// GoldChanged();`。落地与否由调用方在**真实地图**上执行（`ground::drop_gold`）：
+    /// 失败 ⇒ 回滚 `Gold += nGold`（净不变）；成功 ⇒ `Gold -= nGold`。随后恒发
+    /// `SM_GOLDCHANGED`（用改后值）。
+    ///
+    /// **卡 `openmir2-oracle-defect-drop`**：literal 臂（`ItemId=0`）恒失败 ⇒ 净不变
+    /// （原 BUG-REPLICA 2 形态）；默认臂成功落地 ⇒ 金币真正减少。
+    Allowed,
 }
 
 /// `SM_GOLDCHANGED`（`PlayObject.Message.cs:1833-1835`）：
@@ -568,7 +575,8 @@ pub fn sm_menu_ok(n_param1: i32) -> DefFrame {
 
 /// `CM_DROPGOLD(1016)`：`PlayObject.Message.cs:903-908` → `if (nParam1 > 0) ClientDropGold(nParam1)`。
 ///
-/// 消息级门 + `ClientDropGold` 三段守卫 + `nGold>=Gold` 门 + 净金币不变（BUG-REPLICA 2）。
+/// 消息级门 + `ClientDropGold` 三段守卫 + `nGold>=Gold` 门。过门后返回 [`DropGoldOutcome::Allowed`]，
+/// 落地/回滚由派发层执行（literal 臂 = 原「净金币不变」形态）。
 #[must_use]
 pub fn client_drop_gold(i: &DropGoldInputs) -> DropGoldOutcome {
     if i.n_gold <= 0 {
@@ -586,13 +594,9 @@ pub fn client_drop_gold(i: &DropGoldInputs) -> DropGoldOutcome {
     if i.n_gold >= i.gold {
         return DropGoldOutcome::NotEnoughGold;
     }
-    // Gold -= nGold; if (!DropGoldDown(...)) Gold += nGold; GoldChanged();
-    // DropGoldDown 恒 false（BUG-REPLICA 2）⇒ 净不变。
-    let gold = i.gold - i.n_gold + i.n_gold;
-    DropGoldOutcome::Dropped {
-        gold,
-        frame: sm_goldchanged(gold, i.game_gold),
-    }
+    // oracle: `Gold -= nGold; if (!DropGoldDown(...)) Gold += nGold; GoldChanged();`
+    // 落地/回滚由派发层执行（`ground::drop_gold` + `MapGrid::add_item_to_map`）。
+    DropGoldOutcome::Allowed
 }
 
 // ──────────────────────────── CM_BUTCH(1007) ────────────────────────────
@@ -1174,7 +1178,7 @@ mod tests {
         );
     }
 
-    // ── CM_DROPGOLD：BUG-REPLICA 2 ──
+    // ── CM_DROPGOLD：门禁决策（literal 臂 = 原净金币不变形态）──
     fn drop_gold_defaults() -> DropGoldInputs {
         DropGoldInputs {
             n_gold: 100,
@@ -1191,16 +1195,12 @@ mod tests {
     }
 
     #[test]
-    fn cm_dropgold_net_gold_unchanged_bug_replica() {
-        let out = client_drop_gold(&drop_gold_defaults());
-        match out {
-            DropGoldOutcome::Dropped { gold, frame } => {
-                // 净不变（DropGoldDown 恒失败 ⇒ 回滚）。
-                assert_eq!(gold, 1000, "净金币不变（BUG-REPLICA 2）");
-                assert_eq!(frame, def(653, 1000, 0, 0, 0));
-            }
-            other => panic!("应走 Dropped，实得 {other:?}"),
-        }
+    fn cm_dropgold_passes_all_gates() {
+        // 过全部门 ⇒ `Allowed`；落地/回滚在派发层（`ground::drop_gold`）。
+        assert_eq!(
+            client_drop_gold(&drop_gold_defaults()),
+            DropGoldOutcome::Allowed
+        );
     }
 
     #[test]
