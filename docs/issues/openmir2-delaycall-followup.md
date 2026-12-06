@@ -256,6 +256,14 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
 先按 ① 实现（与 A20 卡 §3.6 的「派发语义」一致的最小改动），把「帧序与 oracle 差一个段」
 作为 R 窗口判据交对拍；若对拍出现可观察差异，再按探针结果挪位（②/③ 各有一条牙钉住段位）。
 
+**实现落点（2026-12-06，阶段 2/3）**：`tick_phase_rest` 的 `RECOVERY` 段尾调
+`drain_delay_callbacks`。该函数要进程态脚本宿主（`merchant_book`/`npc_vars_base`/GM 通道）⇒
+`PhaseSet::PROCESS_ONLY` 增加 `RECOVERY` 位（0x2610d → **0x2630d**，`process_only_mask_*`
+用例同步改pin）；区 k 的段集（`M1A_PROD`/`M1A_ZONE_REST`）不含 `RECOVERY` ⇒ `process=None`
+分支不受影响（`m1a_bits_do_not_intersect_process_only` 仍绿）。GM 跳线按与点击路径同一份
+快照口径装配（`ScriptGmHost` 逐通道）；`CLEARMAPMON`/`MONGENEX` 世界副作用**不接线**
+（与固定 NPC 路同口径，部署语料无该用法，非空则 WRN）。
+
 ## 6. 判据草案与牙（实现阶段用）
 
 | 判据 | 用例形态 | 牙（改回旧/变异 ⇒ 红） |
@@ -271,16 +279,31 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
 **不变量（写进每条用例的判据）**：到点比较严格 `>`（到点当刻不触发）；每 tick 轮询（不是消息驱动）；
 **不动** `refmsg_queue`（不新增 RM 项、不改堆序）。tier：**R**（真机对拍：`DelayCall` 链路至少 1 条
 窗口证据，判据 = 两次 `SM_MERCHANTSAY` 正文/次序或「一次」按 Fixed 口径；帧序差按 §5.3 的序号差
-举证；窗口未跑前不得 `closed`）。白名单号落地时用 `next_t.py` 预约。
+举证；窗口未跑前不得 `closed`）。
+
+**已落地的用例映射（阶段 2/3，2026-12-06；编译/门待窗口）**：
+
+| 判据 | 落点 |
+| --- | --- |
+| P1 状态写 | `delaycall::tests::set_delay_call_writes_both_halves` + `delaycall_host_round_trip_single_fire`（跑真脚本 `DelayCall 1000 @later` 后断言会话两半） |
+| P2 到点一次（修复臂） | `delaycall::tests::p1_fixed_fires_once_and_clears_both_halves` + 宿主级同用例（`GAMEGOLD +5` 只 +1 次、再 drain 不重复） |
+| P3 不早触发 | `delaycall::tests::p3_strict_greater_than` + 宿主级「未到点零执行」段 |
+| P4 清除按臂 | `delaycall::tests::p5_clear_delay_goto_arm_split` + `cleardelaygoto_cancels_pending_callback_in_fixed_arm` |
+| P5 目标缺失 | `delaycall::tests::absent_target_clears_state_without_firing` |
+| P6 字面臂 | 346 未注册由 A20 的独立进程用例（`tests/oracle_defects_literal.rs`）钉住；回调双触发/单边清/非商人推迟由 `delaycall::tests::p2_*`、`p5_*`、`p6_*` 按臂钉住 |
+| P7 四链回归 | **窗口阶段**（真机 R），卡面 §7 阶段 5 |
+
+牙（实现随代码落）：把 `poll_run_checks` 的 `>` 改 `>=`、把 `clear_delay_goto` 的 Fixed/ Literal
+分支互换、把 Fixed 分支的 `*state = DelayState::default()` 删掉（留双触发）⇒ 上述用例逐条红。
 
 ## 7. 工作量切分
 
 | 阶段 | 内容 | 产出 | 门 |
 | --- | --- | --- | --- |
 | 1 实验 ✅ | C# 侧探针 `DelayCallProbe` 证双触发/清单边/强转跳过（§1.5b）；`--reach` 量化「出现≠可达」 | `mir2-rs/tests/parity/csharp/DelayCallProbe` + `probe-output-20261206.txt` + `probe-output-reach-20261206.txt`，结论入卡 | 已完成（2026-12-06，真 `Run()`） |
-| 2 状态层 | `DelayState` + `NpcPlayer` 镜像 + 入口 seed/写回（点击/商店/固定 NPC/组队/QFunction/@Login 六路） | 代码 + P1/P4 用例 | 五门（见工单） |
-| 3 驱动层 | `drain_delay_callbacks` + 落位 ① + `run_merchant_goto` 回调执行与守卫 | 代码 + P2/P3/P5 | 五门 |
-| 4 开关与字面臂 | 346 开关联动（P6）+ 白名单（T-31x 预约） | 代码 + 登记行 | 五门 |
+| 2 状态层 ✅代码 | `DelayState`（`delaycall.rs`）+ `NpcPlayer` 镜像 + `SessionGround.delay` + 入口 seed/写回（商人/固定 NPC/组队/QFunction/@Login 五路；前四路共用 `npc_player_from_session`+`write_back_player_delay`，@Login 内联） | 代码 + P1/P4 用例 | 五门待窗口 |
+| 3 驱动层 ✅代码 | `drain_delay_callbacks` + 落位 ①（`RECOVERY` 段尾，`RECOVERY` 进 `PROCESS_ONLY`）+ `run_merchant_goto` 回调执行与守卫（`online`+`session_in_world` 过滤，`npc_probe_for_delay`） | 代码 + P2/P3/P5 | 五门待窗口 |
+| 4 开关与字面臂 ✅代码 | 与 A20 共用 `MIR2_ORACLE_DEFECTS`（注册与回调语义同臂）+ 白名单 **T-326** | 代码 + 登记行 | 五门待窗口 |
 | 5 对拍 | 四链夹具 + R 窗口 | 窗口证据 + 卡面回填 | 真机 |
 
 ## 8. 偏差与开关
@@ -289,13 +312,21 @@ Rust 宿主段序：`INBOUND` → … → `PLAYER_RUN`（P21…P32）→ `WORLD_
   （同一动作只走一条半边；实现上 `set_delay_call` 写两半、到点分支去重）＋ `ClearDelayGoto`
   **同时清两半**；**`literal` 臂 = 照搬**（双触发 + 只清 TimeGoto）。两臂共用
   `MIR2_ORACLE_DEFECTS` 单开关，**两处必须一致**：346 注册（T-318）与回调语义同臂，不许只做一半。
-- 反向偏差登记 **T-326**（已由 `next_t.py` 预约；whitelist 行随实现提交落地，届时补 Rust 锚；探针输出原文
+- 反向偏差登记 **T-326**（whitelist 行已随实现提交落地：`ExecuteProcessingSys`/`PlayObject.Message`
+  的 oracle 锚 + `delaycall.rs` 的 `poll_run_checks` 行号锚 + `npc.rs`/`lib.rs` 的符号锚；探针输出原文
   `mir2-rs/tests/parity/csharp/DelayCallProbe/probe-output-20261206.txt`）：玩家可见变化 = 修复臂下
   `DelayCall`/`DelayGoto` 终端标签只跑一次（oracle 跑两次，`GIVE` 类副作用双发；
   literal 臂会造成 `GIVE` 双发、`ClearDelayGoto` 取消不生效、非 Merchant 的 `TimeGotoNpc` 延后
   一 tick）；引 `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3754-3780` 的 `ActionOfDelayCall`、
   `src/M2Server/Player/PlayObject.Message.cs:229-248` 的双检查、`ExecutionProcessingSys.cs:2125-2130`
   的 `ActionOfClearDelayGoto`；写进已知问题清单（`mir2-rs/tests/parity/whitelist.md`）。
+- **实现口径登记（`drain_delay_callbacks`，2026-12-06）**：① 每 tick 只取**一次** `now`
+  （oracle 每条检查各自 `GetTickCount()`；边界 tick 至多差一 tick，不改变 strict `>` 语义）；
+  ② GM 跳线按点击路径的快照口径装配（`ScriptGmHost` 逐通道），`CLEARMAPMON`/`MONGENEX`
+  世界副作用**不接线**（与固定 NPC 路同口径，非空时 WRN）；③ 遍历面 = 在线（`online`）且
+  `session_in_world` 的会话，`chr_name` 升序；④ 回调脚本的 `map_text` 取轮询时刻的实体
+  `map_id`（同 tick 内先前的回调若已 `MAPMOVE`，字面臂第二条会读到新图——oracle 读的是
+  `PlayObject.Envir`，语义一致）。
 - **QManage 截断缺陷（已登记 T-325，本卡不修）**：同一文件第二次 `#CALL` 时解析器直接 `break`
   丢父脚本其余行（`src/Modules/ScriptEngine/ScriptParsers.cs:160` 的 `CallScriptDict` 命中支）
   ⇒ `MapQuest_def/QManage.txt` 第 26 行之后自写 9 处 `DelayCall` 加载期即消失。默认（修复）臂与
