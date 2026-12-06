@@ -644,6 +644,22 @@ def actor_show_name(frame):
     return name or None
 
 
+def display_name_key(name):
+    r"""`nearest:` 比较键：**两侧都剥尾部反斜杠**（delphi 名字模板的后缀，见卡
+    `openmir2-probe-nearest-name-normalization`）。
+
+    现网 `String.conf` 的 `[String] HumanShowName=%chrname\%guildname\%dearname`
+    在无行会/无配偶时把两个空字段也展开，`SM_TURN` 名尾的 ShowName 变成 `名\`（真机
+    实测为 `loadbot10\\\`）；oracle 客户端把它当展示名分隔符吃掉，但探针原先按
+    **全名精确相等**比较 `track.nearest:<名>` ⇒ 场景写 `loadbot10` 永远 0 候选、
+    kill 步拒空打（窗口 2026-12-06 证据 `window-20261206/s4-blocked-200847/`）。
+
+    归一**只在比较侧**：不做前缀/子串/包含匹配（`loadbot1` 不得命中 `loadbot10`），
+    也不改写帧里的原始名字（证据保持原文）。
+    """
+    return (name or "").rstrip("\\")
+
+
 def scan_actors(frames, self_actor):
     """扫一遍帧流，返回 `(rows, order)`：**当前可见**对象 + 每对象的动态证据。
 
@@ -2200,7 +2216,8 @@ class Run:
             if tr["kind"] == "actor":
                 if a != tr["actor"]:
                     continue
-            elif r.get("name") != tr["name"]:
+            elif display_name_key(r.get("name")) != display_name_key(tr["name"]):
+                # 比较侧归一（两侧剥尾部反斜杠）；仍是**全名相等**，不做前缀/子串。
                 continue
             dx, dy = abs(r["x"] - sx), abs(r["y"] - sy)
             r["_cheb"] = max(dx, dy)
@@ -6518,9 +6535,58 @@ def _selftest_kill_track():
                                    "interval_ms": 350}}, 0, {})
     assert old_mode["interval_ms"] == 350, old_mode   # 旧固定格模式不受影响
 
+    # 牙 k（卡 openmir2-probe-nearest-name-normalization）：delphi 展示名的**尾随反斜杠**只在
+    # 比较侧归一。现网 `[String] HumanShowName=%chrname\%guildname\%dearname` 在无行会/无
+    # 配偶时展开成 `名` + 尾随 `\`（真机实测 3 个），帧里原样保留；场景写干净名也必须命中。
+    def kill_plan_named(name, max_swings=1):
+        return plan_step({"kill": {"track": "nearest:" + name, "self_pos": self_xy,
+                                   "max_swings": max_swings, "interval_ms": 450}}, 0, {})
+    slash3 = "\\" * 3   # 三个字面反斜杠
+    run, conn, tmpd = run_with([turn_frame(701, 331, 330, "loadbot10" + slash3)])
+    try:
+        err = None
+        try:
+            run.execute_step(conn, kill_plan_named("loadbot10"))
+        except StepFailure as ex:
+            err = str(ex)
+        assert err is not None and "alive" in err, err   # 命中并出手，只是没有死亡帧
+        swings = [x for x in run.steps if x.get("kind") == "send" and x.get("ident") == CM_HIT]
+        assert swings and swings[-1]["tag"] == 2, swings   # (331,330) 在自身 (330,330) 正东
+    finally:
+        _shutil.rmtree(tmpd, ignore_errors=True)
+    # 反方向：帧里是干净名、选择器带尾随反斜杠 ⇒ 同样命中（两侧都归一）
+    run, conn, tmpd = run_with([turn_frame(701, 331, 330, "loadbot10")])
+    try:
+        err = None
+        try:
+            run.execute_step(conn, kill_plan_named("loadbot10" + slash3))
+        except StepFailure as ex:
+            err = str(ex)
+        assert err is not None and "alive" in err, err
+        swings = [x for x in run.steps if x.get("kind") == "send" and x.get("ident") == CM_HIT]
+        assert swings and swings[-1]["tag"] == 2, swings
+    finally:
+        _shutil.rmtree(tmpd, ignore_errors=True)
+
+    # 牙 l：归一**不是**前缀/子串匹配——`loadbot1` 不得命中 `loadbot10` / `loadbot11`
+    run, conn, tmpd = run_with([turn_frame(701, 331, 330, "loadbot10"),
+                                turn_frame(702, 330, 331, "loadbot11")])
+    try:
+        err = None
+        try:
+            run.execute_step(conn, kill_plan_named("loadbot1"))
+        except StepFailure as ex:
+            err = str(ex)
+        assert err is not None and "目标已消失/死亡" in err, err
+        hit_header = encode_bytes(pack_header(self_xy, CM_HIT))
+        assert all(hit_header not in x for x in conn.sock.sent), "前缀名误配却发了 CM_HIT"
+    finally:
+        _shutil.rmtree(tmpd, ignore_errors=True)
+
     return ("schema 4 反 + 牙 a(打新格)/b(消失不空打 + [已死] 标注)/c(同名选最近)/d(复核用尽带坐标)；"
             "e(等距按 actor 决胜)/f(只发死亡帧不空打)/g(max_retries 差一语义)/"
-            "h(距离优先于 actor)/i(成功路径 result=dead 不重算)/j(track interval 下限)")
+            "h(距离优先于 actor)/i(成功路径 result=dead 不重算)/j(track interval 下限)/"
+            "k(delphi 尾随反斜杠两侧归一)/l(前缀名不误配)")
 
 
 def _selftest_discovery_addressing():
