@@ -174,3 +174,17 @@ oracle 的两层顺序：
   预约门 GREEN（300 行，max=T-322）；白名单锚门 ALL PASS（673 锚）。
 
 > 证据目录：`E:/UserTemp/s1-chat-target`（私有 CARGO_TARGET_DIR，不与总监/其他车道共用）。
+
+## 8. 残留物清单（本线临时物，均在 `E:/UserTemp`，不入库）
+
+| 路径 | 为何保留 / 处置 |
+| --- | --- |
+| `E:/UserTemp/s1-chat-target` | 本线私有 `CARGO_TARGET_DIR`（证据可复跑；不与他人共用） |
+| `E:/UserTemp/chat-parity-before.txt` | 基线（90f62ca00）全量 `--lib` 原始输出 |
+| `E:/UserTemp/chat-parity-after.txt` | 交付树全量 `--lib` 原始输出 |
+| `E:/UserTemp/chat-parity-clippy.txt` / `chat-parity-clippy2.txt` | clippy 首红 / 复绿原始输出 |
+| `E:/UserTemp/chat-parity-wlag{,2,3}.txt` | 白名单锚门三次输出（含 D-13 首红） |
+| `E:/UserTemp/chat-parity-c1-lib.patch`、`chat-parity-{c2-tests,c3-chat,saylimits-block}.rs/txt`、`chat-parity-chat-c3-full.rs`、`chat-parity-lib-before-abc.rs` | 提交拆分时的中间快照（c1/c2/c3 三提交构造用）；内容已全部进入 git 历史，可按需删除 |
+| `E:/UserTemp/c3{a,b,c,d,e,f,g1,g2}.py` | 逐块拼接 lib.rs 的脚本（同上，已入历史） |
+
+本线未起停任何服务/客户端进程；未动 `E:\MirServer`；未在仓内留临时物。
