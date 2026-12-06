@@ -3136,7 +3136,9 @@ crate::stage_spec!(
 /// **P3b**：结算段 spec 的共同读集（[`crate::entity::StageAccess`] 的 24 个读组件）。
 ///
 /// 组合视图（`EntityRef`/`EntityMut`）要取齐整条记录，所以 spec 必须声明全集；写集 20 个
-/// 是 `EntityMut` 的可变字段（`Transform`/`MapBinding`/`Recovery`/`PvpState` 不在其中）。
+/// 是 `EntityMut` 的可变字段（`Transform`/`MapBinding`/`Recovery` 不在其中；`PvpState`
+/// 本不在 `EntityMut` 组合视图里，卡 `openmir2-pk-settlement` 起由结算段**显式**声明
+/// 读写（`PvpStateAccess` 单口写，见 [`crate::entity::PvpStateAccess`]）。
 trait FullAccessSpec:
     StageSpec
     + crate::tick::Reads<crate::entity::Entity>
