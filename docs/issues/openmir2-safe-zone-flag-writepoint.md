@@ -1,7 +1,8 @@
 # C0：安全区旗标的生产写点（`Entity.in_safe_zone`）
 
 > **卡**：`openmir2-safe-zone-flag-writepoint`（作者 `openmir2-d9`；总监 `opc-fb` 2026-12-05 20:34 裁定立卡）
-> **状态**：**卡面阶段，未开工**。开工顺序：aoi 小卡 → **本卡** → C1。卡面先放在设计分支 `card/attack-batch-c-design` 上。
+> **状态**：**实现已写、待编译窗口**（2026-12-06）。卡面在 `card/safe-zone-flag-writepoint`（基 `7c3768b0d`）；
+> 实现按总监三点裁定已落地（§12.8，**未编译**）；编译窗口排在本批总监门之后。
 > **总监确认（2026-12-05 20:58）**：写点取**案甲**（§6）；脚本 `CHECKINSAFEZONE` 本卡不接、登记（§5）；§8 的订正文本按改后的草案批。
 > **来源**：攻击批 C 设计件（`openmir2-attack-batch-c-design.md`）§4.2 的 R1。总监裁定：C 批取 R1-a（不扩大 C 的写集）；
 > R1-b 的内容另立本卡——「实体 `in_safe_zone` 在生产没有写点」是**既有的、玩家看得见的偏差**（带安全区旗标的地图上打得到人，主击今天就是这样），
@@ -309,3 +310,76 @@ K2 草案的「逐个换图入口各一颗」并入 K16；K1 由 K12 细化。K3
   `entity.rs` 里 aoi 那处旧字样（总监已并入另卡）。
 - **判级初判**：核心是玩家可见的行为变化（现网 7 张图上 PvP 与火墙从「放行」变「拦截」）⇒ **R 级候选**；
   真机对拍项见 §7 尾（K10 的线缆结果要在窗口里对拍一次）。最终判级留给 review。
+
+## 12.8 实现记录（2026-12-06，按总监三点裁定；**未编译**）
+
+> **总监 2026-12-06 三点裁定**：① 资源派生（`MapSafeAreas` + `insert_parts_inner` 单点）可以，但先证漏斗——
+> A1–A7 七条插入路径逐条追到插入漏斗（或给「绕开会红」的守卫 / 扫描），证不了就退回 A1–A6 逐点写；
+> 另须钉一条运行时翻转的活实体重同步用例（覆盖 `ActionOfSetMapMode` 翻转后已在图实体立刻跟随）。
+> ② `EntityStore::set_map_id` **删掉、不留别名**（无生产调用方、只一个测试点；代码整理，授权），
+> 唯一调用点改用 `retarget_map`，卡面记一句。③ 判级 R 认可；实现现在写（不编译），窗口在本批总监门之后。
+
+### 12.8.1 漏斗证明（判据 ①）
+
+- `EntityStore` 的**公开插入入口只有两个**：`insert`（advance）与 `insert_foreign`（外来 id）；
+  两者都进 `insert_parts_inner`，旗标派生就加在这一个函数里。`inner` 是私有字段 ⇒ 仓内没有第三条
+  直接插入路。
+- A1–A7 逐条落点（扫描证据 `E:/UserTemp/attack-battle-state-evidence/c0/c0-funnel-scan.txt`）：
+  A1 `World::add_entity` → `entities.insert`；A2 `insert_merchant` → `entities.insert`；
+  A3 `insert_npc_with_ctor` → `entities.insert`；A4 `World::enter_map_at` → `entities.insert`；
+  A5 `spawn_clone` → `entities.insert`；A6 `spawn_monster_precomputed` → `entities.insert`；
+  A7 `upsert_mirror` / `handoff_accept` → `insert_foreign`。
+- 段插入漏斗（`StructuralAccess for StageAccess`）**不是** A1–A7 的路径，但也一并派生
+  （`Command::SpawnMonster` 一类的段内插入不会漏写）；该漏斗只对声明 `Structural` 的段开放。
+- 守卫用例：K12 的八条（六条直接插入路 + 插入门面 + `insert_foreign`）各一颗；删
+  `insert_parts_inner` 的派生 ⇒ 全红。
+
+### 12.8.2 删除的 API 与唯一调用点（判据 ②）
+
+删除 `EntityStore::set_map_id`；全仓唯一调用点 = `monai.rs` 的用例 `master_on_other_map_triggers_space_move`
+（第 10991 行，测试），改用 `retarget_map(master, 1, safe)`。旧方法的文档引用（`entity.rs` 的 S3b 注释）
+同步改成 `retarget_map`。
+
+### 12.8.3 落地清单（代码已写、未编译）
+
+| 文件 | 改动 |
+| --- | --- |
+| `map.rs` | `MapGrid.safe_area` + `set_safe_area` / `safe_area`（与 `no_drop_item` 同形） |
+| `entity.rs` | `MapSafeAreas`（bevy 资源）+ `derive_in_safe_zone`（两漏斗共用）；`insert_parts_inner` 派生；`retarget_map`（删 `set_map_id`）；`EntityStore::set_map_safe_area`（镜像 + 活实体重同步 + 同值快径）；`EntityAccess::flags_mut`（三处实现：EntityStore / StageAccess / monai 计数包装） |
+| `world.rs` | `World::set_map_safe_area`；`upsert_mirror` 与 `rollback_move` 的换图支同步 |
+| `session.rs` | `switch_map_inner` 成功 / 回滚两支改用 `retarget_map` |
+| `space_move.rs` | `monster_space_move_impl` 成功 / 回滚两支经 `EntityAccess::flags_mut` 同步 |
+| `slave.rs` | `recall_slave` 改用 `retarget_map` |
+| 宿主 `lib.rs` | `push_map_flags`（五旗标，H1 `sim_loop` 与 H2 `sync_map_flags_into_world` 共用）+ 两处调用 + 注释更新（「四项」→「五项」） |
+| 用例 | world-bevy 新模块 `safe_zone_flag_tests`（14 条：K12 ×8、K16 ×5、K15 ×1）；宿主两条（K13 / K15）⇒ 共 16 条 |
+
+**新增用例名**（牙口径逐条写在 §12.6 表里）：
+`safe_zone_flag_set_on_insert_by_map_flag`、`safe_zone_flag_set_on_add_entity`、
+`safe_zone_flag_set_on_insert_foreign`、`safe_zone_flag_set_on_merchant_insert`、
+`safe_zone_flag_set_on_npc_insert`、`safe_zone_flag_set_on_monster_precomputed`、
+`safe_zone_flag_set_on_enter_map`、`safe_zone_flag_set_on_spawn_clone`、
+`safe_zone_flag_follows_map_change_switch_map`、`safe_zone_flag_follows_map_change_switch_map_rollback`、
+`safe_zone_flag_follows_map_change_monster_space_move`、`safe_zone_flag_follows_map_change_recall_slave`、
+`safe_zone_flag_follows_map_change_upsert_mirror`、`safe_zone_flag_resyncs_live_entities_on_runtime_flip`、
+`push_map_flags_pushes_all_five_including_safe`、`setmpamode_safe_resyncs_live_entities_on_runtime_flip`。
+
+### 12.8.4 缺口（如实）
+
+- K16 的 B4 `rollback_move` 与其它入口共用 `retarget_map`，但它是私有入口，没有单起 route 失败场景
+  （窗口里视成本补）；B3 是同图回召，只钉「不丢旗标」。
+- K14 的「实现前基点上命名用例全红」与「删写点复红」必须**窗口**里跑（现在不编译）；红→绿→复红三段输出留档。
+- 段插入漏斗的运行时白名单：`SimMonsterAi` 已声明写 `Flags`（本实现依赖）；其它段将来若调用
+  `monster_space_move_impl` 会因白名单 fail-closed（有意）。
+- 本批**没有编译**：语法/借用/白名单是否通过，以窗口里的 fmt/clippy/test 为准。
+
+## 12.9 本轮门禁（不编译）
+
+| 门 | rc | 结果 / 证据 |
+| --- | --- | --- |
+| `cargo fmt --all -- --check`（在 `mir2-rs/` 下） | **首跑 1 → 0** | 首跑红 3 处（纯格式化：断言拆行）⇒ `cargo fmt --all` 后复跑绿。`c0-fmt-check.txt`（红）、`c0-fmt-check5.txt`（绿） |
+| `mir2-rs/tests/parity/m3/whitelist_anchor_gate.py check` | 0 | 698 条锚 ALL PASS（T-75 订正新增两条 oracle 锚）`c0-whitelist-anchor2.txt` |
+| `tools/whitelist/t_reservation_gate.py check` | 0 | 预约表 305 行 / whitelist 305 号 `c0-t-reservation2.txt` |
+| `docs_anchor_gate.py --prose --base walgit/master` | 0 | 本卡 §12 首版：检查 1 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0（`c0-docs-anchor.txt`）；§12.8 追加后重跑 |
+| `cargo clippy` / `cargo test --workspace` / `cargo run -p msgcodegen -- --check` | 〈窗口〉 | **未编译**（总监指令：窗口排在本批总监门之后） |
+
+**红过留痕**：fmt 首跑红是本批自己造成的（只影响格式，没有改判据）；处置 = `cargo fmt --all`。
