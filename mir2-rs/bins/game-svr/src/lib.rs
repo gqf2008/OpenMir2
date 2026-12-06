@@ -34609,24 +34609,91 @@ fn apply_pending_gm_guild_commands(
     now_tick: i32,
     ref_range: i32,
 ) {
-    let Some(sg) = sessions.get_mut(chr_name) else {
-        return;
+    let (pending_ally, pending_break_ally, add, del, end) = {
+        let Some(sg) = sessions.get_mut(chr_name) else {
+            return;
+        };
+        // **卡 `openmir2-guild-gm-writeback`（S1）**：族 T 的两条会话开关在 oracle 里翻的是
+        // **同一个** `PlayObject` 字段，消费侧直接读它；本仓的消费侧（1038 门 `Ctx::allow_guild` /
+        // 行会聊天门）读的是 `SessionGround.guild` 缓存 ⇒ 命令体翻完镜像后由宿主在**同一事件**
+        // 落到缓存。纯会话写：不依赖在线表/帧；`pending_*` 一次性（`execute` 入口清空）。
+        if sg.gm.pending_allow_guild {
+            sg.gm.pending_allow_guild = false;
+            sg.guild.allow_guild = sg.gm.allow_guild;
+        }
+        if sg.gm.pending_ban_guild_chat {
+            sg.gm.pending_ban_guild_chat = false;
+            sg.guild.ban_guild_chat = sg.gm.ban_guild_chat;
+        }
+        (
+            std::mem::take(&mut sg.gm.pending_ally),
+            sg.gm.pending_break_ally.take(),
+            sg.gm.pending_add_guild.take(),
+            sg.gm.pending_del_guild.take(),
+            sg.gm.pending_end_guild.take(),
+        )
     };
-    // **卡 `openmir2-guild-gm-writeback`（S1）**：族 T 的两条会话开关在 oracle 里翻的是
-    // **同一个** `PlayObject` 字段，消费侧直接读它；本仓的消费侧（1038 门 `Ctx::allow_guild` /
-    // 行会聊天门）读的是 `SessionGround.guild` 缓存 ⇒ 命令体翻完镜像后由宿主在**同一事件**
-    // 落到缓存。纯会话写：不依赖在线表/帧；`pending_*` 一次性（`execute` 入口清空）。
-    if sg.gm.pending_allow_guild {
-        sg.gm.pending_allow_guild = false;
-        sg.guild.allow_guild = sg.gm.allow_guild;
+    // **卡 `openmir2-guild-ally-master-path`（S2）**：`@联盟`/`@取消联盟` 会长支——oracle
+    // 命令体直接调 `ClientGuildAlly`/`ClientGuildBreakAlly`；本仓复用**同一会话层实现**
+    // （`guild_cmd::handle_guild_cmd` 的 1044/1045 臂），帧面与门序逐字节同形（含 `769` 的
+    // `n8`/`Recog`）。`GuildMsgCfg`：本臂不消费 `104` 前缀（成功支在 `EnableAuthAlly` 恒 false
+    // 的生产臂不可达），按部署 `ShowPreFixMsg=0` 口径传 false。
+    if pending_ally || pending_break_ally.is_some() {
+        let socket = online.find_by_chr(chr_name).map_or(0, |e| e.socket);
+        let msg_cfg = guild_runtime::GuildMsgCfg::from_config(guild_cfg, false, "");
+        let green = (colors.green_f, colors.green_b);
+        let red = (colors.red_f, colors.red_b);
+        let mut events = Vec::new();
+        if pending_ally {
+            events.extend(guild_cmd::handle_guild_cmd(
+                mir2_protocol::messages::CM_GUILDALLY,
+                Some(""),
+                chr_name,
+                socket,
+                online,
+                world,
+                displays,
+                guilds,
+                guild_cfg,
+                sessions,
+                gates,
+                ref_range,
+                green,
+                red,
+                guild_store,
+                guild_sections,
+                &msg_cfg,
+                server_index,
+                now_tick,
+            ));
+        }
+        if let Some(name) = pending_break_ally {
+            events.extend(guild_cmd::handle_guild_cmd(
+                mir2_protocol::messages::CM_GUILDBREAKALLY,
+                Some(name.as_str()),
+                chr_name,
+                socket,
+                online,
+                world,
+                displays,
+                guilds,
+                guild_cfg,
+                sessions,
+                gates,
+                ref_range,
+                green,
+                red,
+                guild_store,
+                guild_sections,
+                &msg_cfg,
+                server_index,
+                now_tick,
+            ));
+        }
+        for ev in events {
+            glog!("INF", "SS 事件（单服无接收端）: {}", ev.describe());
+        }
     }
-    if sg.gm.pending_ban_guild_chat {
-        sg.gm.pending_ban_guild_chat = false;
-        sg.guild.ban_guild_chat = sg.gm.ban_guild_chat;
-    }
-    let add = sg.gm.pending_add_guild.take();
-    let del = sg.gm.pending_del_guild.take();
-    let end = sg.gm.pending_end_guild.take();
     if add.is_none() && del.is_none() && end.is_none() {
         return;
     }
@@ -149615,6 +149682,105 @@ mod zone_command_tests {
             fresh.ban_guild_chat,
             "BanGuildChat 不落库，重登回 true（允许）"
         );
+    }
+
+    /// **S2（卡 `openmir2-guild-ally-master-path`）**：`@联盟`/`@取消联盟` 会长支经宿主
+    /// `apply_pending_gm_guild_commands` 复用 `guild_cmd::handle_guild_cmd` 的 1044/1045 臂 ⇒
+    /// 帧**逐字节**与客户端 CM 路径相同（默认臂 `EnableAuthAlly` 恒 false ⇒ `769/-4`；
+    /// 断盟 NULL 盟友 ⇒ `769/0`）。变异红：把 apply 改回不出帧 / 换一套帧构造 ⇒ 字节比较红。
+    #[test]
+    fn gm_ally_master_path_reuses_cm_frames() {
+        fn drain_bodies(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> Vec<(i32, Vec<u8>)> {
+            let mut out = Vec::new();
+            while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+                out.push((socket, body));
+            }
+            out
+        }
+        let mut rig = guild_rig("gm-ally");
+        // 目标必须「有行会」才到 `EnableAuthAlly` 门（会话层读目标会话的 guild_name）。
+        rig.state
+            .host
+            .ground_sessions
+            .get_mut("B")
+            .expect("B 会话")
+            .guild
+            .guild_name = Some("另一会".to_string());
+        // 基线：CM 1044 路径。
+        rig.run(mir2_protocol::messages::CM_GUILDALLY, "");
+        let cm_ally = drain_bodies(&mut rig.rx);
+        assert_eq!(cm_ally.len(), 1, "CM 1044 ⇒ 恰一条 769；实得 {cm_ally:?}");
+        // 命令路径：装 pending（gmcmd 会长支的产出）后由宿主落地。
+        rig.state
+            .host
+            .ground_sessions
+            .get_mut("hero")
+            .unwrap()
+            .gm
+            .pending_ally = true;
+        {
+            let (host, guilds, cfg, shared) =
+                (&mut rig.state.host, &mut rig.guilds, &rig.cfg, &rig.shared);
+            apply_pending_gm_guild_commands(
+                &mut host.ground_sessions,
+                "hero",
+                &host.world,
+                guilds,
+                cfg,
+                Some(&rig.store),
+                &shared.enter_cfg.guild_sections,
+                i32::from(shared.enter_cfg.server_index),
+                &host.displays,
+                &host.online,
+                &rig.gates,
+                &s1_msg_colors(),
+                host.world.clock_ms as i32,
+                shared.enter_cfg.shop.send_ref_msg_range,
+            );
+        }
+        let gm_ally = drain_bodies(&mut rig.rx);
+        assert_eq!(gm_ally, cm_ally, "@联盟 会长支必须与 CM 1044 逐字节同形");
+        // 断盟：同样比对 CM 1045 路径。
+        rig.run(mir2_protocol::messages::CM_GUILDBREAKALLY, "另一会");
+        let cm_break = drain_bodies(&mut rig.rx);
+        assert_eq!(
+            cm_break.len(),
+            1,
+            "CM 1045 掌门 ⇒ 恰一条 769；实得 {cm_break:?}"
+        );
+        rig.state
+            .host
+            .ground_sessions
+            .get_mut("hero")
+            .unwrap()
+            .gm
+            .pending_break_ally = Some("另一会".to_string());
+        {
+            let (host, guilds, cfg, shared) =
+                (&mut rig.state.host, &mut rig.guilds, &rig.cfg, &rig.shared);
+            apply_pending_gm_guild_commands(
+                &mut host.ground_sessions,
+                "hero",
+                &host.world,
+                guilds,
+                cfg,
+                Some(&rig.store),
+                &shared.enter_cfg.guild_sections,
+                i32::from(shared.enter_cfg.server_index),
+                &host.displays,
+                &host.online,
+                &rig.gates,
+                &s1_msg_colors(),
+                host.world.clock_ms as i32,
+                shared.enter_cfg.shop.send_ref_msg_range,
+            );
+        }
+        let gm_break = drain_bodies(&mut rig.rx);
+        assert_eq!(
+            gm_break, cm_break,
+            "@取消联盟 会长支必须与 CM 1045 逐字节同形"
+        );
+        std::fs::remove_dir_all(&rig.dir).ok();
     }
 
     /// **A34 片 4 · G5/G8/G9 形态**：删成员（759 + 目标 750/42）；自删（759 + 自己 750/42/100 红 +

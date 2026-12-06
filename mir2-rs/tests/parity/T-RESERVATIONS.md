@@ -299,7 +299,7 @@
 | T-261 | openmir2-sm-additem-tail | 2026-10-23T15:28:16Z | 在用 |
 | T-262 | openmir2-db-error-reply | 2026-10-23T15:28:30Z | 在用 |
 | T-264 | openmir2-r-window-registry-closeout | 2026-10-23T15:47:13Z | 在用 |
-| T-263 | openmir2-gm-batch-5a-guild-impl | 2026-10-23T15:31:08Z | 在用 |
+| T-263 | openmir2-gm-batch-5a-guild-impl | 2026-10-23T15:31:08Z | 已落地 |
 | T-266 | openmir2-attack-weapon-wear-642 | 2026-10-23T18:21:35Z | 在用 |
 | T-267 | openmir2-sendmsg-login-qmanage-cases | 2026-10-23T19:27:46Z | 在用 |
 | T-268 | openmir2-gm-target-state-write | 2026-10-25T06:56:17Z | 在用 |
