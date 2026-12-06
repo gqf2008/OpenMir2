@@ -3669,6 +3669,18 @@ async fn run_inner(args: &[String]) -> Result<()> {
             "MIR2_ORACLE_DEFECTS=literal（原版缺陷字面臂；默认修复臂时本行不出现）"
         );
     }
+    // **卡 `openmir2-guild-ally-intent`（T-332，D6=A）**：行会意图臂单开关。
+    // `MIR2_GUILD_INTENT=intent` ⇒ 意图臂；缺省/其它值 ⇒ oracle 字面臂（逐字节不变）。
+    // 启动期安装一次；宿主把结果放进 `GuildConfig.guild_intent` 与 `GmWorld.guild_intent`，
+    // 模型/会话/命令层只读参数化结果，不各自读环境变量。
+    let guild_intent_mode =
+        mir2_shared::guild_intent::install_from_env().map_err(anyhow::Error::msg)?;
+    if guild_intent_mode.is_intent() {
+        glog!(
+            "INF",
+            "MIR2_GUILD_INTENT=intent（行会意图臂；默认字面臂时本行不出现）"
+        );
+    }
     // **G11 / A3-2b**：跨服链路。设计文档 §5.2 的实测结论：oracle 主服只 `Setup` 不 `Start`
     // ⇒ `ServerIndex == 0` 时 `start` 返回 `None`（不监听、无日志）；分服侧起客户端任务，
     // 按 `src/GameSrv/TimedService.cs:63` 的 1s/10s 节拍重连。
@@ -6619,6 +6631,7 @@ fn handle_gm_command(
         // 刷怪/造物（含 RNG）；`m_host` 只是「命令体可以装 pending」的接线标记。
         m_host: true,
         horse_plate_mount,
+        guild_intent: mir2_shared::guild_intent::current().is_intent(),
     };
     let result = gmcmd::execute(&mut sg.gm, &host.gm_cfg, &world_view, line);
     if let Some(note) = result.log_note {
@@ -14006,6 +14019,7 @@ impl ScriptGmEnv<'_> {
                 // **T-277**：脚本桥没有会话背包快照（`NpcGm` 只借 `&mut GmSession`）⇒ 不注入；
                 // 脚本 GMEXECUTE 的 `@OnHorse` 与 oracle 一样落红字支（登记，主路径是 CM_SAY）。
                 horse_plate_mount: None,
+                guild_intent: mir2_shared::guild_intent::current().is_intent(),
             },
             pwd_busy: self.pwd_busy(chr_name),
         }
@@ -34715,7 +34729,7 @@ fn apply_pending_gm_guild_commands(
     now_tick: i32,
     ref_range: i32,
 ) {
-    let (pending_ally, pending_break_ally, add, del, end) = {
+    let (pending_ally, pending_break_ally, ally_toggle, add, del, end) = {
         let Some(sg) = sessions.get_mut(chr_name) else {
             return;
         };
@@ -34734,11 +34748,23 @@ fn apply_pending_gm_guild_commands(
         (
             std::mem::take(&mut sg.gm.pending_ally),
             sg.gm.pending_break_ally.take(),
+            sg.gm.pending_ally_toggle.take(),
             sg.gm.pending_add_guild.take(),
             sg.gm.pending_del_guild.take(),
             sg.gm.pending_end_guild.take(),
         )
     };
+    // **卡 `openmir2-guild-ally-intent`（T-332，D6=A）**：`@允许联盟` 意图臂——命令体只算新值
+    // （`GuildInfo.EnableAuthAlly` 的取反），本宿主在**同一事件**翻会长行会的模型字段。
+    // D5=A：该字段**不持久化**（`SaveGuildFile`/`GuildConf` 都不含它），重启后随读档回 false。
+    if let Some(new_value) = ally_toggle {
+        // 先取名字再可变借（`member_of_guild` 的返回借自 `guilds`）。
+        if let Some(guild_name) = guilds.member_of_guild(chr_name).map(str::to_string) {
+            if let Some(guild) = guilds.find_guild_mut(&guild_name) {
+                guild.enable_auth_ally = new_value;
+            }
+        }
+    }
     // **卡 `openmir2-guild-ally-master-path`（S2）**：`@联盟`/`@取消联盟` 会长支——oracle
     // 命令体直接调 `ClientGuildAlly`/`ClientGuildBreakAlly`；本仓复用**同一会话层实现**
     // （`guild_cmd::handle_guild_cmd` 的 1044/1045 臂），帧面与门序逐字节同形（含 `769` 的
@@ -35282,6 +35308,7 @@ fn execute_admin_gm_command(
             // 宿主持有刷怪/造物落地通道 ⇒ 有副作用的 M 命令装 `pending_*`（与 CM_SAY 同）。
             m_host: true,
             horse_plate_mount,
+            guild_intent: mir2_shared::guild_intent::current().is_intent(),
         };
         let sg = ground_sessions.get_mut(chr).expect("上面已确认会话存在");
         let old = sg.gm.permission;
@@ -40168,6 +40195,9 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     m_host: false,
                                                     caller_guild: None,
                                                     horse_plate_mount: horse_plate_mount_for_login,
+                                                    guild_intent:
+                                                        mir2_shared::guild_intent::current()
+                                                            .is_intent(),
                                                 };
                                                 if let Some(sg) =
                                                     ground_sessions.get_mut(&head.chr_name)
@@ -40826,6 +40856,8 @@ fn sim_loop(
     guild_cfg.guild_member_rank = enter_cfg.string_conf.guild_member_rank().to_string();
     guild_cfg.guild_msg_f_color = enter_cfg.guild_msg_cfg.f_color;
     guild_cfg.guild_msg_b_color = enter_cfg.guild_msg_cfg.b_color;
+    // **卡 `openmir2-guild-ally-intent`（T-332，D6=A）**：意图臂开关（启动期读一次）。
+    guild_cfg.guild_intent = mir2_shared::guild_intent::current().is_intent();
     // **G3**：启动加载（`GuildManager.LoadGuildInfo`）：名单缺失 ⇒ WRN + 空表、不拒启。
     let guild_store = enter_cfg.guild_store.clone();
     // **P2-3b**：行会管理是进程级服务（文件写/存档），只在片 0 装载；非 0 片传 `None` ⇒ 空表。
@@ -150071,6 +150103,145 @@ mod zone_command_tests {
             gm_break, cm_break,
             "@取消联盟 会长支必须与 CM 1045 逐字节同形"
         );
+        std::fs::remove_dir_all(&rig.dir).ok();
+    }
+
+    /// **S5（卡 `openmir2-guild-ally-intent`，T-332）**：`@允许联盟` 意图臂——命令体算新值、
+    /// 宿主 `apply_pending_gm_guild_commands` 落 `GuildState::enable_auth_ally`；
+    /// 字面臂（缺省）零帧零标记、模型不变（默认臂负向）。
+    /// 牙：删落地块 ⇒ 模型不翻；把字面臂也出绿字 ⇒ 字面臂断言红。
+    #[test]
+    fn gm_authally_toggle_lands_on_guild_state_only_in_intent_arm() {
+        let mut rig = guild_rig("gm-ally-toggle");
+        rig.state
+            .host
+            .ground_sessions
+            .get_mut("hero")
+            .unwrap()
+            .gm
+            .permission = 10;
+        // 字面臂：`GmWorld::new` 缺省 `guild_intent=false`。
+        {
+            let mut hg = rig.state.host.ground_sessions["hero"].gm.clone();
+            let view = gmcmd::GmWorld::new(&rig.guilds).with_speaker("hero");
+            let r = gmcmd::execute(&mut hg, &gmcmd::GmConfig::default(), &view, "@允许联盟");
+            assert!(r.msgs.is_empty() && r.frames.is_empty(), "字面臂零帧");
+            assert!(r.log_note.is_some(), "字面臂留注释态 note");
+            assert_eq!(hg.pending_ally_toggle, None, "字面臂不许装标记");
+        }
+        // 意图臂：绿字 + 标记 → 宿主落地。
+        let mut hg = rig.state.host.ground_sessions["hero"].gm.clone();
+        {
+            let view = gmcmd::GmWorld::new(&rig.guilds)
+                .with_speaker("hero")
+                .with_guild_intent(true);
+            let r = gmcmd::execute(&mut hg, &gmcmd::GmConfig::default(), &view, "@允许联盟");
+            assert_eq!(r.msgs.len(), 1, "恰一条绿字；实得 {:?}", r.msgs);
+            assert_eq!(r.msgs[0].text, gmcmd::ENABLE_AUTH_ALLY_GUILD);
+            assert_eq!(hg.pending_ally_toggle, Some(true));
+        }
+        rig.state.host.ground_sessions.get_mut("hero").unwrap().gm = hg;
+        {
+            let (host, guilds, cfg, shared) =
+                (&mut rig.state.host, &mut rig.guilds, &rig.cfg, &rig.shared);
+            apply_pending_gm_guild_commands(
+                &mut host.ground_sessions,
+                "hero",
+                &host.world,
+                guilds,
+                cfg,
+                Some(&rig.store),
+                &shared.enter_cfg.guild_sections,
+                i32::from(shared.enter_cfg.server_index),
+                &host.displays,
+                &host.online,
+                &rig.gates,
+                &s1_msg_colors(),
+                host.world.clock_ms as i32,
+                shared.enter_cfg.shop.send_ref_msg_range,
+            );
+        }
+        assert!(
+            rig.guilds.find_guild(GUILD_NAME).unwrap().enable_auth_ally,
+            "意图臂落地必须翻模型字段"
+        );
+        // 再翻回：模型已 true ⇒ 命令回 [禁止行会联盟]，落地为 false。
+        let mut hg = rig.state.host.ground_sessions["hero"].gm.clone();
+        {
+            let view = gmcmd::GmWorld::new(&rig.guilds)
+                .with_speaker("hero")
+                .with_guild_intent(true);
+            let r = gmcmd::execute(&mut hg, &gmcmd::GmConfig::default(), &view, "@允许联盟");
+            assert_eq!(r.msgs[0].text, gmcmd::DISABLE_AUTH_ALLY_GUILD);
+            assert_eq!(hg.pending_ally_toggle, Some(false));
+        }
+        rig.state.host.ground_sessions.get_mut("hero").unwrap().gm = hg;
+        {
+            let (host, guilds, cfg, shared) =
+                (&mut rig.state.host, &mut rig.guilds, &rig.cfg, &rig.shared);
+            apply_pending_gm_guild_commands(
+                &mut host.ground_sessions,
+                "hero",
+                &host.world,
+                guilds,
+                cfg,
+                Some(&rig.store),
+                &shared.enter_cfg.guild_sections,
+                i32::from(shared.enter_cfg.server_index),
+                &host.displays,
+                &host.online,
+                &rig.gates,
+                &s1_msg_colors(),
+                host.world.clock_ms as i32,
+                shared.enter_cfg.shop.send_ref_msg_range,
+            );
+        }
+        assert!(!rig.guilds.find_guild(GUILD_NAME).unwrap().enable_auth_ally);
+        std::fs::remove_dir_all(&rig.dir).ok();
+    }
+
+    /// **S5 生产入口（CM 1044）**：意图臂下双方掌门互面、目标会开关开 ⇒ `768` + 双向 `104`，
+    /// 双向盟友入表（宿主路径，与 GM `@联盟` 同源）。默认臂用例 `g2_ally_unreachable_paths`
+    /// 仍断言 `769/-4`（同命令两臂各一套）。
+    #[test]
+    fn cm_guildally_intent_success_through_host() {
+        let mut rig = guild_rig("cm-ally-intent");
+        let cfg = rig.cfg.clone();
+        assert!(rig.guilds.add_guild("别会", "B", &cfg));
+        {
+            let sg = rig.state.host.ground_sessions.get_mut("B").expect("B 会话");
+            sg.guild.guild_name = Some("别会".to_string());
+            sg.guild.rank_no = 1;
+            sg.guild.rank_name = cfg.guild_chief.clone();
+        }
+        rig.guilds.find_guild_mut("别会").unwrap().enable_auth_ally = true;
+        rig.cfg.guild_intent = true;
+        rig.run(mir2_protocol::messages::CM_GUILDALLY, "");
+        let frames = rig.frames();
+        assert!(
+            frames
+                .iter()
+                .any(|(_, i, _)| *i == mir2_protocol::messages::SM_GUILDMAKEALLY_OK),
+            "768 必须出现；实得 {frames:?}"
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|(_, i, _)| *i == mir2_protocol::messages::SM_GUILDMESSAGE)
+                .count(),
+            2,
+            "双向 SendGuildMsg；实得 {frames:?}"
+        );
+        assert!(rig
+            .guilds
+            .find_guild(GUILD_NAME)
+            .unwrap()
+            .is_ally_guild("别会"));
+        assert!(rig
+            .guilds
+            .find_guild("别会")
+            .unwrap()
+            .is_ally_guild(GUILD_NAME));
         std::fs::remove_dir_all(&rig.dir).ok();
     }
 

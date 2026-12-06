@@ -796,11 +796,16 @@ impl<S: GuildSessions> Ctx<'_, S> {
                         && crate::pose_create(self.world, self.displays, pose)
                             == Some(self.me.actor_id)
                     {
-                        // `if (posePlayer.MyGuild.EnableAuthAlly)`：**生产恒 false**
-                        // （`GuildInfo.cs:71/118`；唯一取反点 `AuthallyCommand.cs:13` 被注释）
-                        // ⇒ 恒 -4；掌门/战态门（-3/-2）与成功路径（768 + 双向 SS_207）
-                        // **不可达、不建模**（简报 §1.2 #8）。
-                        n8 = -4;
+                        if self.cfg.guild_intent {
+                            n8 = self.ally_intent(&target_chr);
+                        } else {
+                            // **字面臂**：`GuildInfo.EnableAuthAlly` 构造恒 false
+                            // （`src/M2Server/Guild/GuildInfo.cs:71/118`；唯一取反点
+                            // `src/Modules/GameCommand/Commands/AuthallyCommand.cs:13` 被注释）
+                            // ⇒ 恒 -4；掌门/战态门（-3/-2）与成功路径（768 + 双向 SS_207）
+                            // 不可达、不建模（简报 §1.2 #8；T-263 邻域）。
+                            n8 = -4;
+                        }
                     }
                 }
             }
@@ -812,6 +817,119 @@ impl<S: GuildSessions> Ctx<'_, S> {
         }
     }
 
+    /// 1044 的**意图臂**（卡 `openmir2-guild-ally-intent`，T-332）：oracle 完整门序与成功支
+    /// （`src/M2Server/Player/PlayObject.Operate.cs:1465-1523`）。字面臂不进入本函数。
+    ///
+    /// 门序：目标行会无同意开关 ⇒ `-4`；双方非掌门 ⇒ `-3`；**双向** `IsNotWarGuild` 不成立
+    /// ⇒ `-2`；否则成功（双向 `AllyGuild` + 两条 `SendGuildMsg` + 双向 `RefMemberName`
+    /// + `SS_207`×2；`768` 由调用方在返回 0 后发）。
+    fn ally_intent(&mut self, target_chr: &str) -> i32 {
+        let Some(my_guild) = self.guild_name() else {
+            return -1;
+        };
+        let Some(target_guild) = self.target_guild_name(target_chr) else {
+            return -1;
+        };
+        // `if (posePlayer.MyGuild.EnableAuthAlly)`：读**目标行会**的同意开关。
+        if !self
+            .guilds
+            .find_guild(&target_guild)
+            .is_some_and(|g| g.enable_auth_ally)
+        {
+            return -4;
+        }
+        // `if (posePlayer.IsGuildMaster() && IsGuildMaster())`：双方掌门。
+        // oracle 的 `IsGuildMaster()` 读**目标 PlayObject 自己**的 `MyGuild != null && GuildRankNo == 1`
+        // （`src/M2Server/Player/PlayObject.cs:4402-4405`）⇒ 本仓读目标会话镜像（与 `self` 同源）。
+        let target_is_master = self
+            .sessions
+            .guild(target_chr)
+            .is_some_and(|s| s.guild_name.is_some() && s.rank_no == 1);
+        if !(self.is_guild_master() && target_is_master) {
+            return -3;
+        }
+        // `MyGuild.IsNotWarGuild(posePlayer.MyGuild) && posePlayer.MyGuild.IsNotWarGuild(MyGuild)`。
+        let my_not_war = self
+            .guilds
+            .find_guild(&my_guild)
+            .is_some_and(|g| g.is_not_war_guild(&target_guild));
+        let target_not_war = self
+            .guilds
+            .find_guild(&target_guild)
+            .is_some_and(|g| g.is_not_war_guild(&my_guild));
+        if !(my_not_war && target_not_war) {
+            return -2;
+        }
+        // 成功支：`AllyGuild` 在 oracle 内各自 `SaveGuildInfoFile()` ⇒ 本仓显式落两个会
+        // （联盟表**随 .txt 联盟段落盘**，是 oracle 原本就有的写；`EnableAuthAlly` 不落盘，D5=A）。
+        if let Some(g) = self.guilds.find_guild_mut(&my_guild) {
+            g.ally_guild(&target_guild);
+        }
+        if let Some(g) = self.guilds.find_guild_mut(&target_guild) {
+            g.ally_guild(&my_guild);
+        }
+        self.save_guild(&my_guild);
+        self.save_guild(&target_guild);
+        self.guild_message(
+            &my_guild,
+            &format!("{target_guild}行会已经和您的行会联盟成功。"),
+        );
+        self.guild_message(
+            &target_guild,
+            &format!("{my_guild}行会已经和您的行会联盟成功。"),
+        );
+        self.ref_member_names(&my_guild);
+        self.ref_member_names(&target_guild);
+        self.events.push(GuildServerEvent::ServerGroupMsg {
+            ident: messages::SS_207,
+            guild: my_guild,
+        });
+        self.events.push(GuildServerEvent::ServerGroupMsg {
+            ident: messages::SS_207,
+            guild: target_guild,
+        });
+        0
+    }
+
+    /// `GuildInfo.SendGuildMsg` 的 104 扇出（`src/M2Server/Guild/GuildInfo.cs:431-456`）：
+    /// 收件人 `!ghost` 且过 `BanGuildChat` 反向门（`true` = 允许，与 S1 落地同口径）。
+    fn guild_message(&self, guild_name: &str, text: &str) {
+        let sessions = &*self.sessions;
+        let online = self.online;
+        let world = self.world;
+        let recipients = move |name: &str| -> Option<(i32, bool)> {
+            let e = find_play_object(online, world, name)?;
+            let allow = sessions.guild(&e.chr_name).is_none_or(|s| s.ban_guild_chat);
+            Some((e.actor_id, allow))
+        };
+        for (recipient, body) in guild_runtime::guild_broadcast_104(
+            self.guilds,
+            guild_name,
+            text,
+            self.msg_cfg,
+            &recipients,
+            None,
+        ) {
+            self.send_to(recipient, body, "行会 104");
+        }
+    }
+
+    /// `GuildInfo.RefMemberName`（`src/M2Server/Guild/GuildInfo.cs:348-364`）：逐 rank/成员、
+    /// 仅在线者 `RefShowName()`（42，走 500ms 缓存）。
+    fn ref_member_names(&self, guild_name: &str) {
+        let Some(guild) = self.guilds.find_guild(guild_name) else {
+            return;
+        };
+        let online = self.online;
+        let world = self.world;
+        let names = guild.ref_member_name(|name| find_play_object(online, world, name).is_some());
+        for name in names {
+            if let Some(e) = online.find_by_chr(&name) {
+                self.ref_show_name(e.actor_id);
+            }
+        }
+    }
+
     // ---- 9. 1045 ----
 
     fn break_ally(&mut self) {
@@ -819,10 +937,60 @@ impl<S: GuildSessions> Ctx<'_, S> {
             // `Operate.cs:1527-1529`：非掌门静默（零帧）。
             return;
         }
-        // `FindGuild(sGuildName)` 大小写敏感；`IsAllyGuild` 恒 false（`GuildAllList` 恒空，
-        // `GuildInfo.cs:1016` 的 `Add` 被注释）⇒ 成功支（770）不可达。
-        // 失败：`SendDefMessage(SM_GUILDMAKEALLY_FAIL, 0, 0, 0, 0)` —— **769/Recog=0，不是 771**。
+        if self.cfg.guild_intent && self.break_ally_intent() {
+            return;
+        }
+        // 字面臂 / 意图臂未命中：`FindGuild(sGuildName)` 大小写敏感，目标不存在或
+        // `IsAllyGuild` 为假（字面臂下 `GuildAllList` 恒空，`GuildInfo.cs:1016` 的 `Add` 被注释）
+        // ⇒ 失败：`SendDefMessage(SM_GUILDMAKEALLY_FAIL, 0, 0, 0, 0)` —— **769/Recog=0，不是 771**。
         self.send_self(guild_frames::sm_guild_make_ally_fail_769(0));
+    }
+
+    /// 1045 的**意图臂**成功支（卡 `openmir2-guild-ally-intent`，T-332；
+    /// `src/M2Server/Player/PlayObject.Operate.cs:1525-1560`）：
+    /// 目标会存在且在本会联盟表 ⇒ 双向 `DelAllyGuild`（oracle 内含 `SaveGuildInfoFile`）+
+    /// 两条解除文案（104）+ 双向 `RefMemberName` + `SS_207`×2 + `770`。
+    /// 返回 `false` ⇒ 由调用方发 `769/0`（目标不存在 / 非盟友，oracle 同一失败支）。
+    fn break_ally_intent(&mut self) -> bool {
+        let Some(my_guild) = self.guild_name() else {
+            return false;
+        };
+        let target = self.tail;
+        if self.guilds.find_guild(target).is_none() {
+            return false;
+        }
+        if !self
+            .guilds
+            .find_guild(&my_guild)
+            .is_some_and(|g| g.is_ally_guild(target))
+        {
+            return false;
+        }
+        if let Some(g) = self.guilds.find_guild_mut(&my_guild) {
+            g.del_ally_guild(target);
+        }
+        if let Some(g) = self.guilds.find_guild_mut(target) {
+            g.del_ally_guild(&my_guild);
+        }
+        self.save_guild(&my_guild);
+        self.save_guild(target);
+        self.guild_message(
+            &my_guild,
+            &format!("{target} 行会与您的行会解除联盟成功!!!"),
+        );
+        self.guild_message(target, &format!("{my_guild} 行会解除了与您行会的联盟!!!"));
+        self.ref_member_names(&my_guild);
+        self.ref_member_names(target);
+        self.events.push(GuildServerEvent::ServerGroupMsg {
+            ident: messages::SS_207,
+            guild: my_guild,
+        });
+        self.events.push(GuildServerEvent::ServerGroupMsg {
+            ident: messages::SS_207,
+            guild: target.to_string(),
+        });
+        self.send_self(guild_frames::sm_guild_break_ally_ok_770());
+        true
     }
 }
 
@@ -1689,5 +1857,194 @@ mod tests {
         assert_eq!(per.get(&102), Some(&1), "隐藏：只自己收");
         assert_eq!(per.get(&911), None, "隐藏：+5 零帧");
         assert_eq!(per.get(&101), None, "隐藏：Δ1 的 GM 也零帧");
+    }
+
+    // ---- T332（卡 `openmir2-guild-ally-intent`）：联盟意图臂 ----
+
+    /// 意图臂 1044 的完整门序与成功支（oracle `Operate.cs:1465-1523`）：
+    /// 目标同意开关 false ⇒ `-4`；非双方掌门 ⇒ `-3`；双向战中 ⇒ `-2`；
+    /// 全过 ⇒ `768` + 双向 `104` 文案 + 双向盟友入表 + `SS_207`×2。
+    fn intent_rig() -> Rig {
+        let mut rig = Rig::new();
+        rig.give_guild();
+        let cfg = rig.cfg.clone();
+        assert!(rig.guilds.add_guild("别会", MEMBER, &cfg));
+        let s = rig.sessions.get_mut(MEMBER).unwrap();
+        s.guild_name = Some("别会".to_string());
+        s.rank_no = 1;
+        s.rank_name = cfg.guild_chief.clone();
+        rig.cfg.guild_intent = true;
+        rig
+    }
+
+    #[test]
+    fn g2_ally_intent_gate_order_and_success() {
+        // -4：目标行会 `EnableAuthAlly=false`（ctor 缺省）。
+        let mut rig = intent_rig();
+        rig.cmd(messages::CM_GUILDALLY, "");
+        let f = rig.drain();
+        assert_eq!(
+            (ident(&f[0].1), recog(&f[0].1)),
+            (messages::SM_GUILDMAKEALLY_FAIL, -4)
+        );
+
+        // -3：开关开，但目标封号不是掌门。
+        rig.guilds.find_guild_mut("别会").unwrap().enable_auth_ally = true;
+        rig.sessions.get_mut(MEMBER).unwrap().rank_no = 99;
+        rig.cmd(messages::CM_GUILDALLY, "");
+        let f = rig.drain();
+        assert_eq!(recog(&f[0].1), -3);
+
+        // -2：双方掌门，但目标会把本会列入战表（双向 IsNotWarGuild 不成立）。
+        rig.sessions.get_mut(MEMBER).unwrap().rank_no = 1;
+        rig.guilds
+            .find_guild_mut("别会")
+            .unwrap()
+            .wars
+            .push(mir2_world_bevy::guild::WarGuild {
+                guild_name: GUILD.to_string(),
+                war_tick: 0,
+                war_time: 100,
+            });
+        rig.cmd(messages::CM_GUILDALLY, "");
+        let f = rig.drain();
+        assert_eq!(recog(&f[0].1), -2);
+
+        // 成功：清战 ⇒ 768 + 双向 104 + 双向盟友入表 + SS_207×2。
+        rig.guilds.find_guild_mut("别会").unwrap().wars.clear();
+        let events = rig.cmd(messages::CM_GUILDALLY, "");
+        let f = rig.drain();
+        let ids: Vec<u16> = f.iter().map(|(_, b)| ident(b)).collect();
+        assert_eq!(
+            ids.iter()
+                .filter(|&&i| i == messages::SM_GUILDMESSAGE)
+                .count(),
+            2,
+            "双向 SendGuildMsg；实得 {ids:?}"
+        );
+        // 104 文案逐字节（`GuildInfo.SendGuildMsg` 调用序：先本会视角、后目标会视角）。
+        let texts: Vec<String> = f
+            .iter()
+            .filter(|(_, b)| ident(b) == messages::SM_GUILDMESSAGE)
+            .map(|(_, b)| {
+                encoding_rs::GBK
+                    .decode(&mir2_protocol::edcode::decode(&b[12..]))
+                    .0
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(texts.len(), 2);
+        assert!(texts.contains(&format!("{GUILD}行会已经和您的行会联盟成功。")));
+        assert!(texts.contains(&"别会行会已经和您的行会联盟成功。".to_string()));
+        assert_eq!(
+            ids.last().copied(),
+            Some(messages::SM_GUILDMAKEALLY_OK),
+            "768 在最后；实得 {ids:?}"
+        );
+        assert!(
+            rig.guilds.find_guild(GUILD).unwrap().is_ally_guild("别会"),
+            "本会盟友表"
+        );
+        assert!(
+            rig.guilds.find_guild("别会").unwrap().is_ally_guild(GUILD),
+            "目标会盟友表"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    GuildServerEvent::ServerGroupMsg { ident, .. } if *ident == messages::SS_207
+                ))
+                .count(),
+            2,
+            "SS_207 双向"
+        );
+    }
+
+    /// 意图臂 1045：非盟友/目标不存在 ⇒ `769/0`（与字面臂同）；结盟后断盟 ⇒ `770` +
+    /// 双向 `104` + 双向删除。
+    #[test]
+    fn g2_break_ally_intent_success_and_fallback() {
+        let mut rig = intent_rig();
+        rig.cmd(messages::CM_GUILDBREAKALLY, "别会");
+        let f = rig.drain();
+        assert_eq!(
+            (ident(&f[0].1), recog(&f[0].1)),
+            (messages::SM_GUILDMAKEALLY_FAIL, 0),
+            "非盟友 ⇒ 769/0"
+        );
+
+        // 结盟（复用 1044 成功支）后断盟。
+        rig.guilds.find_guild_mut("别会").unwrap().enable_auth_ally = true;
+        rig.cmd(messages::CM_GUILDALLY, "");
+        let _ = rig.drain();
+        assert!(rig.guilds.find_guild(GUILD).unwrap().is_ally_guild("别会"));
+        let events = rig.cmd(messages::CM_GUILDBREAKALLY, "别会");
+        let f = rig.drain();
+        let ids: Vec<u16> = f.iter().map(|(_, b)| ident(b)).collect();
+        assert_eq!(
+            ids.iter()
+                .filter(|&&i| i == messages::SM_GUILDMESSAGE)
+                .count(),
+            2,
+            "两条解除文案；实得 {ids:?}"
+        );
+        let texts: Vec<String> = f
+            .iter()
+            .filter(|(_, b)| ident(b) == messages::SM_GUILDMESSAGE)
+            .map(|(_, b)| {
+                encoding_rs::GBK
+                    .decode(&mir2_protocol::edcode::decode(&b[12..]))
+                    .0
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(texts.len(), 2);
+        assert!(texts.contains(&format!("{GUILD} 行会解除了与您行会的联盟!!!")));
+        assert!(texts.contains(&"别会 行会与您的行会解除联盟成功!!!".to_string()));
+        assert_eq!(
+            ids.last().copied(),
+            Some(messages::SM_GUILDBREAKALLY_OK),
+            "770 在最后；实得 {ids:?}"
+        );
+        assert!(!rig.guilds.find_guild(GUILD).unwrap().is_ally_guild("别会"));
+        assert!(!rig.guilds.find_guild("别会").unwrap().is_ally_guild(GUILD));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    GuildServerEvent::ServerGroupMsg { ident, .. } if *ident == messages::SS_207
+                ))
+                .count(),
+            2,
+            "SS_207 双向"
+        );
+    }
+
+    /// **默认臂逐字节不变**（同一条命令两臂对比）：目标无行会态/无盟友时，
+    /// 意图臂必须与字面臂发出完全相同的帧字节（1044 ⇒ `769/-4`；1045 ⇒ `769/0`）。
+    /// 牙：意图臂在 -4 前多出一帧 / 改变 Recog ⇒ 红。
+    #[test]
+    fn g2_ally_and_break_literal_arm_matches_intent_arm_bytes() {
+        fn run(intent: bool, ident: u16) -> Vec<Vec<u8>> {
+            let mut rig = Rig::new();
+            rig.give_guild();
+            rig.sessions.get_mut(MEMBER).unwrap().guild_name = Some("别会".to_string());
+            rig.cfg.guild_intent = intent;
+            rig.cmd(ident, "别会");
+            rig.drain().into_iter().map(|(_, b)| b).collect()
+        }
+        assert_eq!(
+            run(false, messages::CM_GUILDALLY),
+            run(true, messages::CM_GUILDALLY),
+            "1044 默认臂与意图臂在 -4 门必须逐字节相同"
+        );
+        assert_eq!(
+            run(false, messages::CM_GUILDBREAKALLY),
+            run(true, messages::CM_GUILDBREAKALLY),
+            "1045 默认臂与意图臂在 769/0 失败支必须逐字节相同"
+        );
     }
 }
