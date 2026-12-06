@@ -1,36 +1,51 @@
-# probe DSL 新增 `walk` 动作：登录/重登后在随机出生格内走到指定格（L 级）
+# probe DSL 新增 `walk` 动作：把角色走到指定格（登录落点分路：HP>0 精确格 / HP<=0 死亡改写）
 
-> 状态：**待实现**（2026-12-07 立卡，openmir2-f9）。来源：2026-12-07 01:25 pk2 窗口
-> `BLOCKED b_login_pos={'x':328,'y':328} want=(332,331)` —— 零 PK 消耗收窗。
-> 依赖方：`card/pk-window-recipe-v3`（openmir2-48）§3 已改为「登录→走位→核位」。
+> 状态：**实现已交**（2026-12-07 立卡+改卡，openmir2-f9）。来源：2026-12-07 01:25 pk2 窗口
+> `BLOCKED b_login_pos={'x':328,'y':328} want=(332,331)`（零 PK 消耗收窗）——该轮 B 入库 HP=0，
+> 登录走的是**死亡改写**路径才落到 `Home±2`；同夜后续代码核死 **HP>0 时落点=记录格、精确无随机**
+> （见 §1 第 1 条）。依赖方：`card/pk-window-recipe-v3`（openmir2-48）§3「登录→走位→核位」。
 
-## 1. 机制事实（目标树 `walgit/master` 10bbc48ed 上核过）
+## 1. 机制事实（目标树 `walgit/master` 10bbc48ed 上核过；2026-12-07 补 HP 分路）
 
-1. **登录落点不是 DB 预置格**。登录链路先 `GetStartPoint()` 把 `Home*` 覆盖为出生点表
-   （`src/M2Server/Player/PlayObject.Base.cs:704-722`）；落点再按 `Home ± 2` 随机：
-   `CurrX = HomeX - 2 + Random(5)`、`CurrY = HomeY - 2 + Random(5)`
-   （`src/GameSrv/Word/WorldServer.cs:339-340`，`Random(5)` ⇒ 半径 2 的 5 值）。
-   `MapName/CX/CY/Home*` 写库都不决定落点；登出/存档会把行位置写回实际落点、Home 写回出生点。
-2. **死亡重定向同支**：`Abil.HP <= 0` ⇒ 同一 `Home±2` 落点 + `Abil.HP = 14`
-   （`WorldServer.cs:349`）。⇒ 重登后要先走位到目标格，再按回血门站桩。
+1. **登录落点分两条路径，判据是 HP**：
+   - `HP > 0`：**原样装载**（`src/GameSrv/Word/WorldServer.cs:1114`），落点 = 记录
+     `CurMap/CX/CY` **精确格、无随机**（`WorldServer.cs:1104-1106`；Rust 只在 `home_empty`
+     新角色支抽数）。`GetStartPoint()` 仍会把 `Home*` 覆盖为出生点表坐标
+     （`src/M2Server/Player/PlayObject.Base.cs:704-722`），但不影响本路径的落点。
+   - `HP <= 0`：进入**死亡改写**——`WorldServer.cs:324` 的 `if (playObject.Abil.HP <= 0)`
+     门 → `:349` `Abil.HP = 14`，落点 `Home±2`（`:339-340`，`Random(5)`）；`Home*` 已被
+     `GetStartPoint()` 覆盖为出生点表坐标 ⇒ 实测 328,328 / 332,331 都是 330±2。
+     Rust 同构：`mir2-rs/crates/world-bevy/src/castle.rs` 的 `relocate_on_death`
+     （`hp > 0 ⇒ None`）。
+   - 存档写回当前 `WAbil.HP`（`WorldServer.cs:1265`/`:1277`）⇒ 死亡登出后库里是 0，
+     下一次登录才触发 14。
+2. **地形移位环**：落点格**不可走**时每轮 `-3 + Random(6)`（最多 5 轮）再回落 `[Setup] Home`
+   （`WorldServer.cs:373-380`；Rust `mapwire::shift_enter_position`）⇒ 目标格必须可走。
 3. **走路协议**：`CM_WALK(3011)` 的 `recog` 低 16 位 = 目标格 X、高 16 位 = 目标格 Y
-   （Rust 在 `mir2-rs/bins/game-svr/src/lib.rs` 的 `lo_word`/`hi_word` 解码；oracle `GetNextDirection(CurrX,CurrY,nX,nY)`
-   `src/M2Server/Player/PlayObject.Attack.cs:1365-1428`）。成功 ⇒ 明文 `+GD/<tick>`
-   （`PlayObject.Message.cs:1059-1063` → `src/M2Server/M2Share.cs:205` → `src/Modules/SystemModule/MessageSettings.cs:6`）；
-   失败 ⇒ `RM_MOVEFAIL` → `SM_MOVEFAIL(28)`，**帧头 param/tag 就是服务端认可的 x/y**
-   （Rust `mir2-rs/bins/game-svr/src/lib.rs` 的 `send_movefail` + `mir2-rs/bins/game-svr/src/smframe.rs` 的 `movefail_body`）。
+   （Rust 在 `mir2-rs/bins/game-svr/src/lib.rs` 的 `lo_word`/`hi_word` 解码；oracle
+   `GetNextDirection(CurrX,CurrY,nX,nY)` `src/M2Server/Player/PlayObject.Attack.cs:1365-1428`）。
+   成功 ⇒ 明文 `+GD/<tick>`（`PlayObject.Message.cs:1059-1063` → `src/M2Server/M2Share.cs:205`
+   → `src/Modules/SystemModule/MessageSettings.cs:6`）；失败 ⇒ `RM_MOVEFAIL` → `SM_MOVEFAIL(28)`，
+   **帧头 param/tag 就是服务端认可的 x/y**（Rust `mir2-rs/bins/game-svr/src/lib.rs` 的
+   `send_movefail` + `mir2-rs/bins/game-svr/src/smframe.rs` 的 `movefail_body`）。
 4. **自身走路没有回声**：`RM_WALK` 只发给 `ActorId != ActorId` 的旁观者
    （`PlayObject.Message.cs:1403-1412`）⇒ 客户端/探针只能「本地推步 + 逐步 ack」track 位置。
 5. **节拍是硬门**：部署 `WalkIntervalTime=600`（`E:/MirServer/M2GameSvr/Server.conf:328`；
-   默认值 `src/Modules/SystemModule/Conf/Model/GameSvrConf.cs:1813`）；间隔不足 ⇒ movfail，且 `MaxWalkMsgCount=1`、
-   `KickOverSpeed=1`、`OverSpeedKickCount=2`（`Server.conf:321/406/407`）⇒ 连续超速会被**踢下线**。
-   走位步距不得 `< 600ms`（本卡默认 700）。
+   默认值 `src/Modules/SystemModule/Conf/Model/GameSvrConf.cs:1813`）；间隔不足 ⇒ movfail，且
+   `MaxWalkMsgCount=1`、`KickOverSpeed=1`、`OverSpeedKickCount=2`（`Server.conf:321/406/407`）
+   ⇒ 连续超速会被**踢下线**。走位步距不得 `< 600ms`（本卡默认 700）。
 
-## 2. 现状缺口
+## 2. 现状缺口与 walk 的用途
 
 probe 无 `walk` 动作（`ACTION_KEYS` `tools/probe/mir2_probe.py:470-472`）；目前只能在场景里
 手写单格 `send 3011`（`tools/probe/scenarios/move_walk.json:38`），且 `send` 的坐标是**编译期
-常量/`--var`**，无法按登录后实测落点动态算路径 ⇒ 事件 2 的「登录→走位到 V」不可编排。
+常量/`--var`**，无法按登录后实测落点动态算路径。
+
+walk 的真实用途（按优先级）：
+1. **死亡路径兜底**：`HP<=0` 登录必落 `Home±2`（或红名 `RedDieHome+Random(13)`），要到位只能走；
+2. **不可走格移位**：落点被地形移位环挪开时，走回目标格；
+3. **安全垫**：编排在开窗前用 `hp_preset.py`（只写测试行）把角色 `characters_ablity.Hp` 预置为
+   MaxHP ⇒ `HP>0` 登录落点精确到格，walk 为 **0 步**（可选验证/防偏）。
 
 ## 3. 需求（DSL）
 
