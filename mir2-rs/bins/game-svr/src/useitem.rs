@@ -77,6 +77,9 @@
 //!   - IT-10 Shape2 随机传送（`:2238`，受 `boNORANDOMMOVE`）——未实现，T-17；
 //!   - IT-11 Shape3 地牢逃脱（`:2246`，`PvpLevel()<2` 回 Home，否则红名村）——未实现，T-17；
 //!   - **IT-13 Shape5 行会回城**（`:2264`，`CastleMgr.IsCastleMember`）——未实现，T-17；
+//!   - **2026-12-05 订正（卡 `openmir2-userstate-castle-small`，S3 车道）**：上面 IT-09/IT-10/IT-11/IT-13
+//!     四条「未实现，T-17」已过时——实现已落在 `crate::eat_move` 的 move 组（模块头 `eat_move.rs:1/15-17`
+//!     逐条列出 oracle 锚；宿主级对拍用例见 `eat_move.rs:547/879/889/913`）。原行保留作留痕，判据不变。
 //!   - **IT-14 Shape9 修复油 `RepairWeapon()`**（StdMode3 的 `default: EatUseItems(shape)` 的 case9，**非 StdMode0**）——**已实现**（`use_item` 的 `3 if tpl.shape == 9` 臂；oracle 对拍见卡 §9.9）；绿字文本已进队列（`NoticeText::Inline(WeaponRepairSuccess)`，卡 `openmir2-runtime-sysmsg-text-frames`）；
 //!   - **IT-15 Shape10 特修油 `SuperRepairWeapon()`**（StdMode3 的 `default: EatUseItems(shape)` 的 case10，**非 StdMode0**）——**已实现**（`use_item` 的 `3 if tpl.shape == 10` 臂；见卡 §9.10；**无"已满"守卫 ⇒ 已满仍吃**）；绿字文本同 IT-14；
 //!   - **IT-12 Shape4 祝福油 `WeaptonMakeLuck()`**（`:2259`）——**已实现**（本模块只判「有武器 ⇒ 吃」；抽取/`Desc[3]/[4]`/能力帧在宿主 `handle_eat_cmd`，见 `wepmake_luck`）；绿字/红字文本已进队列（`NoticeText::Inline`，卡 `openmir2-runtime-sysmsg-text-frames`）。

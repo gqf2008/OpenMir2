@@ -1,0 +1,14 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.94s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 7 tests
+test zone_command_tests::a34_slice2_repair_cost_query_zone_k_emits_cost ... ok
+test zone_command_tests::a34_slice2_sell_zone_k_removes_item_and_pays ... ok
+test zone_command_tests::a34_slice2_detail_zone_k_emits_goods_list ... ok
+test zone_command_tests::a34_slice2_shop_arms_ignore_process_args ... ok
+test zone_command_tests::a34_slice2_price_query_zone_k_emits_buy_price ... ok
+test zone_command_tests::a34_slice2_buy_zone_k_deducts_gold_and_adds_item ... ok
+test zone_command_tests::a34_slice2_shop_five_route_local_via_classify_event ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 2921 filtered out; finished in 0.08s
+

@@ -1,0 +1,10 @@
+   Compiling game-svr v0.1.0 (E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\userstate-castle-small\mir2-rs\bins\game-svr)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 13s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 2 tests
+test tests::query_user_state_uses_target_guild_and_item_xforms ... ok
+test tests::query_user_state_frame_fields_and_non_player_guard ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 2947 filtered out; finished in 0.05s
+

@@ -149,6 +149,15 @@ pub fn install_test_permission_from_env() -> Result<u8, String> {
 pub fn startup_permission() -> u8 {
     *TEST_PERMISSION.get().unwrap_or(&0)
 }
+
+/// 测试缝已安装时的权限（未安装 ⇒ `None`）。
+///
+/// 登录权限回填（卡 `openmir2-oracle-defect-gm-script`，A12/T-317）用它区分「缝未装」与
+/// 「缝装了 0」：未装 ⇒ 回落 `[Setup] StartPermission`；装了 ⇒ 以注入值为 `StartPermission`。
+#[must_use]
+pub fn installed_test_permission() -> Option<u8> {
+    TEST_PERMISSION.get().copied()
+}
 /// oracle `CommandHelp.NowCurrDateTime`（`CommandHelp.cs`）。
 pub const NOW_CURR_DATETIME: &str = "当前日期时间: ";
 /// `HelpCommandGroup.Fallback`（`CommandSystem.cs:281-307`）。

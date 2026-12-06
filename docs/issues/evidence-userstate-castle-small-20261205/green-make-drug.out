@@ -1,0 +1,13 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.99s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 6 tests
+test inbound::tests::cm_make_drug_gates ... ok
+test shop::tests::make_drug_failure_codes ... ok
+test shop::tests::make_drug_success_emits_additem_delitems_success_in_order ... ok
+test zone_command_tests::zonek_make_drug_requires_merchant ... ok
+test zone_command_tests::make_drug_local_arm_has_no_process_state ... ok
+test zone_command_tests::zonek_make_drug_item_creates_locally ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 2922 filtered out; finished in 0.09s
+

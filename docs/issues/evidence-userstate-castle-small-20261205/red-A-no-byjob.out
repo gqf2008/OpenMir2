@@ -1,0 +1,35 @@
+   Compiling game-svr v0.1.0 (E:\Users\gxh\Documents\GitHub\OpenMir2\.worktrees\userstate-castle-small\mir2-rs\bins\game-svr)
+warning: unused variable: `target_job`
+    --> bins\game-svr\src\lib.rs:9600:24
+     |
+9600 |     let (target_level, target_job) =
+     |                        ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_target_job`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `game-svr` (lib test) generated 1 warning (run `cargo fix --lib -p game-svr --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 02s
+     Running unittests src\lib.rs (E:/UserTemp/s3-userstate-target\debug\deps\game_svr-dc69f00ddf9fceb4.exe)
+
+running 2 tests
+test tests::query_user_state_frame_fields_and_non_player_guard ... ok
+test tests::query_user_state_uses_target_guild_and_item_xforms ... FAILED
+
+failures:
+
+---- tests::query_user_state_uses_target_guild_and_item_xforms stdout ----
+15:28:07.002 [INF] CM_QUERYUSERSTATE：ChrName=hero target=2 请求=(10,10) → SM_SENDUSERSTATE（2263 字节）
+
+thread 'tests::query_user_state_uses_target_guild_and_item_xforms' (40848) panicked at bins\game-svr\src\lib.rs:85396:9:
+assertion `left == right` failed: 龙戒 = 战士支（DC 0x0903、MC/SC=0；目标 job=0，viewer job=1）
+  left: [4, 193, 250, 189, 228, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 198, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 17, 17, 34, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 222, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+ right: [4, 193, 250, 189, 228, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 198, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 222, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::query_user_state_uses_target_guild_and_item_xforms
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 2926 filtered out; finished in 0.25s
+
+error: test failed, to rerun pass `-p game-svr --lib`
