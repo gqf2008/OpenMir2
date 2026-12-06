@@ -24,7 +24,7 @@ SS_204 日志；末尾绿字照 oracle 命令原文。GM 授城后：A10 成员�
     `GameCommandSbkGoldCastleNotFoundMsg`（`:32`）；`FindGuild` 精确比较（`:35`），未命中 ⇒ 红
     `行会 X还没建立!!!`（`:48`）；
   - 命中 ⇒ `castle.GetCastle(guild)`（`:39`）：接收者静态类型 `IUserCastle` ⇒ 只能选接口成员
-    `GetCastle(IGuild)` ⇒ `UserCastle.cs:644-647` 的 `throw`，被 catch 吞；`:40-44` 的 SS_211 与绿字
+    `GetCastle(IGuild)` ⇒ `src/M2Server/Castle/UserCastle.cs:644-647` 的 `throw`，被 catch 吞；`:40-44` 的 SS_211 与绿字
     **不可达**（设计件 §1.2）。
 - `GetCastle(GuildInfo)`（`src/M2Server/Castle/UserCastle.cs:539-562`）：
   `OldGuild = MasterGuild` → `MasterGuild = Guild; OwnGuild = Guild.GuildName; ChangeDate = now;
