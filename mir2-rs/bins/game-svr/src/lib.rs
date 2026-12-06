@@ -8753,6 +8753,52 @@ fn deal_cancel_between(
     );
 }
 
+/// 周期存档到点时 `PlayObject.DealCancelA()`（`PlayObject.Base.cs:748-752`）的宿主环境。
+///
+/// oracle `WorldServer.cs:700-702`：到点 ⇒ 先重置 `SaveRcdTick`，再 `DealCancelA()`，最后
+/// `SaveHumanRcd()`。取消必须发生在**编码存档体之前**（`DealCancel` 的 `GetBackDealItems`
+/// 把交易栏物品放回背包，存档才写得到它们；顺序反了会漏写）。
+///
+/// 只承载 `deal_cancel_between` 需要、而周期存档函数本身不持有的容器；世界与地面会话由调用点
+/// 传参（这两个是存档路径本来就在用的借用）。
+struct PeriodicDealCancel<'a> {
+    online: &'a OnlineRegistry,
+    displays: &'a downlink::DisplayTable,
+    trade_sessions: &'a mut std::collections::HashMap<String, game_svr::trade::DealState>,
+    gates: &'a std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    cfg: &'a game_svr::trade::DealConfig,
+    catalog: &'a dyn game_svr::ability::ItemCatalog,
+}
+
+impl PeriodicDealCancel<'_> {
+    /// `DealCancelA()` = `Abil.HP = WAbil.HP; DealCancel();`（`PlayObject.Base.cs:748-752`）。
+    ///
+    /// 本仓 `Abil` 的权威在 `sg.equip.abil`、`WAbil` 在 `sg.state.wabil`（与 `MakeSaveRcd`
+    /// 读 `WAbil.HP` 同源）⇒ 这里照抄 HP 同步；随后递归取消双方（`DealCancel` 走
+    /// [`handle_deal_cmd`] 的 `CM_DEALCANCEL` 支）。
+    fn deal_cancel_a(
+        &mut self,
+        chr_name: &str,
+        world: &mir2_world_bevy::World,
+        sessions: &mut std::collections::HashMap<String, SessionGround>,
+    ) {
+        if let Some(sg) = sessions.get_mut(chr_name) {
+            sg.equip.abil.hp = sg.state.wabil.hp;
+        }
+        deal_cancel_between(
+            chr_name,
+            self.online,
+            world,
+            self.displays,
+            sessions,
+            self.trade_sessions,
+            self.gates,
+            self.cfg,
+            self.catalog,
+        );
+    }
+}
+
 /// `PlayObject.Run()` 每 tick 的交易自动取消（`PlayObject.Message.cs:30-36`）：
 /// `Dealing` 且（`GetPoseCreate() != DealCreat` 或 `DealCreat == this` 或 `DealCreat == null`）
 /// ⇒ `DealCancel()`。遍历前先按 `ChrName` 排序（确定性；`HashMap` 迭代序不是契约）。
@@ -27297,10 +27343,16 @@ fn drain_mag_healing_delivery(
 ///   泄漏会让该角色**永久**停掉周期存档。两条都与 oracle 不符，本片按 oracle 修正。
 ///   **登记**：`TimedService` 的全局 10 分钟触发器尚未单独建模（本仓只有逐角色触发这一条）。
 ///
+/// # 交易取消（卡 `small-parity-1`，G3 §2 #7）
+///
+/// - `playObject.DealCancelA()`（`PlayObject.Base.cs:748-752`）= `Abil.HP = WAbil.HP; DealCancel();`
+///   已按 `:701` 的位置接上：到点（先重置 tick）⇒ [`PeriodicDealCancel::deal_cancel_a`] ⇒ 再编码
+///   存档体。取消产生的 `SM_DEALCANCEL` + 绿字经既有 `deal_cancel_between` 发出。
+/// - `MakeSaveRcd` 读的是 `WAbil.HP`（`WorldServer.cs:1247`）；`Abil.HP` 的同步照抄 oracle，
+///   对存档体无影响，仅为 `Abil`/`WAbil` 两态一致。
+///
 /// # 登记（未建模，不静默）
 ///
-/// - `playObject.DealCancelA()`（`PlayObject.Base.cs:748-752`）= `Abil.HP = WAbil.HP; DealCancel();`：
-///   交易层未移植，且 `MakeSaveRcd` 读的是 `WAbil.HP`（`WorldServer.cs:1247`）⇒ 对存档体无影响。
 /// - oracle 的 `SaveHumanRcd` 里 `IsRobot` 早返回：本宿主不建机器人会话（`RobotProcessor` 未移植）。
 ///
 /// **A32**：周期存档的**收集面**（区 0 与区 k 共用）。语义逐条来自原
@@ -27313,6 +27365,8 @@ fn collect_due_zone_saves(
     registry: Option<&mir2_envir::MapRegistry>,
     save_time: i64,
     now: i64,
+    // 卡 `small-parity-1`（G3 §2 #7）：到点先 `DealCancelA()` 再编码存档体。
+    mut deal: Option<&mut PeriodicDealCancel<'_>>,
 ) -> Vec<ZoneSaveRequest> {
     let mut names: Vec<String> = sessions.keys().cloned().collect();
     // **B4 #5**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数虽只每 10 分钟真正存档一次，
@@ -27342,7 +27396,16 @@ fn collect_due_zone_saves(
         if !periodic_save_due(&mut sg.save_rcd_tick, save_time, now) {
             continue;
         }
-        // 计时已重置（oracle `:700` 先重置再存档）；没留下登入记录底稿的会话无法合成存档体。
+        // 计时已重置（oracle `:700` 先重置再存档）。**卡 `small-parity-1`（G3 §2 #7）**：
+        // oracle `:701` 紧接着 `DealCancelA()` ⇒ 取消进行中的交易（帧 + 绿字 + 物品回包），
+        // 且必须早于存档体编码（交易栏物品要先回背包）。
+        if let Some(cancel) = deal.as_deref_mut() {
+            cancel.deal_cancel_a(&name, world, sessions);
+        }
+        // 没留下登入记录底稿的会话无法合成存档体（oracle 仍有 PlayObject ⇒ DealCancelA 已在上一步执行）。
+        let Some(sg) = sessions.get(&name) else {
+            continue;
+        };
         let Some(saved) = saves.get(&name) else {
             glog!(
                 "WRN",
@@ -27365,13 +27428,14 @@ fn drain_periodic_save(
     registry: Option<&mir2_envir::MapRegistry>,
     save_time: i64,
     now: i64,
+    deal: Option<&mut PeriodicDealCancel<'_>>,
 ) -> usize {
     // oracle `:698` 的 `!FrontEngine.IsFull()`：`m_SaveRcdList.Count >= int.MaxValue`
     // （`FrnEngn.cs:120-133`）⇒ 恒 false。查一次与逐角色查等价（本宿主每 tick 调用一次）。
     if engine.is_full() {
         return 0;
     }
-    let reqs = collect_due_zone_saves(sessions, saves, world, registry, save_time, now);
+    let reqs = collect_due_zone_saves(sessions, saves, world, registry, save_time, now, deal);
     let mut fired = 0usize;
     for req in reqs {
         if send_save_packet(db, engine, &req.chr_name, &req.packet).is_some() {
@@ -45189,6 +45253,16 @@ impl HostLoop {
             // 周期存档（oracle `WorldServer.cs:698-703` / `ProcessHumans`）：oracle 在
             // `playObject.Run()` **之后**才查 `SaveRcdTick` ⇒ 本段必须在 [`drain_run_downlinks`] 之后，
             // 存档体才读到本 tick 的升级/恢复/体力点后的 `WAbil`（reviewer-5 O-1 收口）。
+            // 卡 `small-parity-1`（G3 §2 #7）：周期存档到点先取消进行中的交易
+            // （oracle `WorldServer.cs:701` 的 `DealCancelA()`）。
+            let mut periodic_deal = PeriodicDealCancel {
+                online: &online,
+                displays: &displays,
+                trade_sessions: &mut trade_sessions,
+                gates: &gates,
+                cfg: &enter_cfg.trade,
+                catalog: &enter_cfg.catalog,
+            };
             let _ = drain_periodic_save(
                 &mut ground_sessions,
                 &saves,
@@ -45198,6 +45272,7 @@ impl HostLoop {
                 registry.as_ref(),
                 enter_cfg.save_human_rcd_time,
                 now_ms(),
+                Some(&mut periodic_deal),
             );
             host_prof.end("HostPersist", t);
         }
@@ -45208,6 +45283,16 @@ impl HostLoop {
             #[cfg(test)]
             RAN_SEGMENTS.with(|c| c.set(c.get() | PhaseSet::PERSIST_LOCAL));
             let t = host_prof.begin();
+            // 卡 `small-parity-1`（G3 §2 #7）：区 k 与区 0 同序——到点先 `DealCancelA()`
+            // 再编码存档体（帧仍然走本区 gates/online）。
+            let mut periodic_deal = PeriodicDealCancel {
+                online: &online,
+                displays: &displays,
+                trade_sessions: &mut trade_sessions,
+                gates: &gates,
+                cfg: &enter_cfg.trade,
+                catalog: &enter_cfg.catalog,
+            };
             let reqs = collect_due_zone_saves(
                 &mut ground_sessions,
                 saves,
@@ -45215,6 +45300,7 @@ impl HostLoop {
                 registry.as_ref(),
                 enter_cfg.save_human_rcd_time,
                 now_ms(),
+                Some(&mut periodic_deal),
             );
             for req in &reqs {
                 if let Some(sg) = ground_sessions.get_mut(&req.chr_name) {
@@ -64834,6 +64920,7 @@ break
             None,
             5_000,
             6_001,
+            None,
         );
         assert_eq!(
             fired, 1,
@@ -64862,6 +64949,7 @@ break
             None,
             5_000,
             11_002,
+            None,
         );
         assert_eq!(
             fired2, 1,
@@ -64938,6 +65026,7 @@ break
                 None,
                 5_000,
                 now,
+                None,
             );
             // 现实链路里 DBSvr 的成功应答（`DBR_SAVEHUMANRCD recog=1`）会清掉
             // `InSaveRcdList`；本用例保持这一现实配对。注意 F2 之后周期存档本身**不依赖**
@@ -64979,6 +65068,137 @@ break
         }
         // 计时器已推进到第二次触发时刻（重置写回了会话态）。
         assert_eq!(sessions.get("hero").unwrap().save_rcd_tick, 11_002);
+    }
+
+    /// **卡 `small-parity-1`（G3 §2 #7）**：周期存档到点先取消进行中的交易
+    /// （oracle `WorldServer.cs:700-703` 的 `SaveRcdTick = now; DealCancelA(); SaveHumanRcd();`）。
+    ///
+    /// 走生产链 [`drain_periodic_save`] → [`collect_due_zone_saves`]：
+    /// - 两个会话都到期、且正在交易 ⇒ 两边 `DealCancel`（各一条 `SM_DEALCANCEL(681)` + 绿字 100）；
+    /// - `DealCancelA` 的 `Abil.HP = WAbil.HP` 落到 `sg.equip.abil.hp`；
+    /// - 存档请求仍各发一条（取消不影响本 tick 存档）。
+    ///
+    /// 红检：删 `collect_due_zone_saves` 的 `cancel.deal_cancel_a(...)` ⇒ `dealing` 仍真、
+    /// 两边收不到 681/100 ⇒ 必红；删 `equip.abil.hp` 同步 ⇒ HP 断言红。
+    #[test]
+    fn periodic_save_cancels_active_deal_before_saving() {
+        use mir2_protocol::frame::CommandMessage;
+        use std::collections::HashMap;
+
+        let (world, mut sessions, saves) = two_player_world();
+        let alpha = sessions["alpha"].actor_id;
+        let beta = sessions["beta"].actor_id;
+        // 前置：`Abil.HP` 与 `WAbil.HP` 故意不同，钉 DealCancelA 的同步行。
+        sessions.get_mut("alpha").unwrap().equip.abil.hp = 3;
+        sessions.get_mut("alpha").unwrap().state.wabil.hp = 77;
+
+        let mut trade_sessions: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        trade_sessions.insert(
+            "alpha".into(),
+            game_svr::trade::DealState {
+                dealing: true,
+                deal_creature: Some(beta),
+                ..Default::default()
+            },
+        );
+        trade_sessions.insert(
+            "beta".into(),
+            game_svr::trade::DealState {
+                dealing: true,
+                deal_creature: Some(alpha),
+                ..Default::default()
+            },
+        );
+
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "acct-a".into(),
+                chr_name: "alpha".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: alpha,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "acct-b".into(),
+                chr_name: "beta".into(),
+                session_id: 2,
+                gate_idx: 1,
+                socket: 902,
+                actor_id: beta,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let (tx1, mut rx1) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        gates.insert(1, tx1);
+        let displays = downlink::DisplayTable::new();
+        let cfg = game_svr::trade::DealConfig::default();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = load::FrontEngine::new();
+        let mut deal = PeriodicDealCancel {
+            online: &online,
+            displays: &displays,
+            trade_sessions: &mut trade_sessions,
+            gates: &gates,
+            cfg: &cfg,
+            catalog: &catalog,
+        };
+        let fired = drain_periodic_save(
+            &mut sessions,
+            &saves,
+            &world,
+            &mut db,
+            &mut engine,
+            None,
+            5_000,
+            6_001,
+            Some(&mut deal),
+        );
+        assert_eq!(fired, 2, "两个到期会话各发一条存档请求");
+        assert_eq!(
+            sessions["alpha"].equip.abil.hp, 77,
+            "DealCancelA：Abil.HP 必须同步成 WAbil.HP"
+        );
+        assert!(!trade_sessions["alpha"].dealing, "alpha 侧交易必须已取消");
+        assert!(!trade_sessions["beta"].dealing, "beta 侧交易必须已取消");
+        assert!(
+            trade_sessions["alpha"].deal_creature.is_none(),
+            "DealCreat 必须清空"
+        );
+
+        let idents = |rx: &mut mpsc::UnboundedReceiver<SimToGate>| -> Vec<u16> {
+            let mut v = Vec::new();
+            while let Ok(SimToGate::SendFrame { body, .. }) = rx.try_recv() {
+                v.push(CommandMessage::from_bytes(&body).expect("至少 12B").ident);
+            }
+            v
+        };
+        for (side, rx) in [("alpha", &mut rx0), ("beta", &mut rx1)] {
+            let v = idents(rx);
+            assert!(
+                v.contains(&mir2_protocol::messages::SM_DEALCANCEL),
+                "{side} 必须收到 SM_DEALCANCEL(681)：{v:?}"
+            );
+            assert!(
+                v.contains(&mir2_protocol::messages::SM_SYSMESSAGE),
+                "{side} 必须收到绿字提示：{v:?}"
+            );
+        }
+        let mut requests = 0;
+        while rx.try_recv().is_ok() {
+            requests += 1;
+        }
+        assert_eq!(requests, 2, "取消不吞存档请求：仍各发一条 DB_SAVEHUMANRCD");
     }
 
     /// 用例用已连接 DB 链路：请求落到 `rx`，应答表交给调用方/喂数线程。
@@ -65083,6 +65303,7 @@ break
             None,
             5_000,
             6_001,
+            None,
         );
         assert_eq!(periodic_fired, 2, "两个会话都到期 ⇒ 周期存档发起 2 次");
         let mut periodic = std::collections::HashMap::new();
@@ -76565,6 +76786,7 @@ SendRefMsgRange=15
             None,
             5_000,
             6_001,
+            None,
         );
         assert_eq!(fired, names.len(), "8 个到期会话各发起一次周期存档");
         let mut got: Vec<String> = Vec::new();
@@ -76653,6 +76875,7 @@ SendRefMsgRange=15
                 None,
                 5_000,
                 6_001,
+                None,
             );
             assert_eq!(
                 fired, 0,
@@ -76690,6 +76913,7 @@ SendRefMsgRange=15
                 None,
                 5_000,
                 6_001,
+                None,
             );
             assert_eq!(fired, 0, "实体 ghost 位同样挡周期存档（M-3 形态）");
             assert!(rx.try_recv().is_err(), "实体 ghost 位不得发周期存档请求");
@@ -78792,9 +79016,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-                    &MsgColors::default(),
+            &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-);
+        );
         let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("必须回 SM_BAGITEMS")
         else {
             panic!("应为 SendFrame")
@@ -78817,9 +79041,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-                    &MsgColors::default(),
+            &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-);
+        );
         assert!(
             matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
             "空背包不得发 SM_BAGITEMS"
@@ -78867,7 +79091,11 @@ SendRefMsgRange=15
                 "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
             );
             let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
-            assert_eq!(text, crate::strings::DEFAULT_QUERY_BAG_ITEMS, "文案=QUERYBAGITEMS");
+            assert_eq!(
+                text,
+                crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+                "文案=QUERYBAGITEMS"
+            );
         }
 
         let catalog = newbie_catalog();
@@ -78908,9 +79136,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-                    &MsgColors::default(),
+            &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-);
+        );
         expect_throttle_sysmsg(&mut rx0);
 
         // ② 精确边界 now-t=30_000 ⇒ 仍被抑制（oracle `> 30*1000` 不成立）。
@@ -78923,9 +79151,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-                    &MsgColors::default(),
+            &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-);
+        );
         expect_throttle_sysmsg(&mut rx0);
 
         // ③ 窗口外 now-t=30_001 ⇒ 回 201，且回后刷新限频基准（`Message.cs:787`）。
@@ -78938,9 +79166,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-                    &MsgColors::default(),
+            &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-);
+        );
         let SimToGate::SendFrame { body, .. } = rx0.try_recv().expect("窗口外必须回 SM_BAGITEMS")
         else {
             panic!("应为 SendFrame")
@@ -78966,9 +79194,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-                    &MsgColors::default(),
+            &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-);
+        );
         expect_throttle_sysmsg(&mut rx0);
     }
 
@@ -79190,9 +79418,9 @@ SendRefMsgRange=15
             &gates,
             &catalog,
             &world,
-                    &MsgColors::default(),
+            &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-);
+        );
         let first = match rx0.try_recv().expect("命令派发必须当场回 SM_BAGITEMS") {
             SimToGate::SendFrame { body, .. } => CommandMessage::from_bytes(&body).expect("≥12B"),
             other => panic!("期望 SendFrame，得到 {other:?}"),
