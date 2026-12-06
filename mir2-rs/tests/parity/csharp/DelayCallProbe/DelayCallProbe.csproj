@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    卡 openmir2-delaycall-followup 阶段 1：脚本延时跳转（DelayCall/DelayGoto）到点双触发探针。
+    只读：临时目录写合成的 Market_Def 脚本；不连 MySQL、不起 socket、不碰现网文件。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>DelayCallProbe</AssemblyName>
+    <RootNamespace>DelayCallProbe</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\..\src\OpenMir2\OpenMir2.csproj" />
+    <ProjectReference Include="..\..\..\..\..\src\M2Server\M2Server.csproj" />
+    <ProjectReference Include="..\..\..\..\..\src\GameSrv\GameSrv.csproj" />
+  </ItemGroup>
+</Project>

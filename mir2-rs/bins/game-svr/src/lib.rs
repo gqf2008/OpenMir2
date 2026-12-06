@@ -193,6 +193,7 @@ pub mod castle;
 pub mod chat;
 pub mod contentload;
 pub mod ctor_fold;
+pub mod delaycall;
 pub mod downlink;
 pub mod feature;
 pub mod gmcmd;
@@ -7358,6 +7359,8 @@ fn run_party_goto_label(
             // **A-10/T-86**：`SETOFFLINE` 的 `OffLineFlag`/`KickOffLineTick`（同一个 `PlayObject`）。
             player.off_line_flag = sg.off_line_flag;
             player.kick_off_line_tick = sg.kick_off_line_tick;
+            // **卡 `openmir2-delaycall-followup`**：`DELAYCALL`/`DELAYGOTO` 两半 seed。
+            player.delay = sg.delay.clone();
             // **A-26/T-207**：`Abil.Exp`（脚本 `CHANGEEXP` 的读写面）。
             player.abil_exp = sg.equip.abil.exp;
             // **卡 `openmir2-script-user-account`（review 0ef0464d F1）**：账号的唯一来源 = 会话
@@ -7441,6 +7444,8 @@ fn run_party_goto_label(
             // **A-10/T-86**：`SETOFFLINE` 两字段写回（四字段已在上方 P31 块内写回）。
             sg.off_line_flag = player.off_line_flag;
             sg.kick_off_line_tick = player.kick_off_line_tick;
+            // **卡 `openmir2-delaycall-followup`**：`DELAYCALL`/`DELAYGOTO` 两半写回。
+            sg.delay = player.delay.clone();
             // **A-26/T-207**：经验写回两个同源字段。
             sg.state.wabil.exp = player.abil_exp;
             sg.equip.abil.exp = player.abil_exp;
@@ -13005,6 +13010,10 @@ fn npc_player_from_session<'r, 'g>(
     p.auto_get_exp_point = sg.auto_get_exp_point;
     p.off_line_flag = sg.off_line_flag;
     p.kick_off_line_tick = sg.kick_off_line_tick;
+    // **卡 `openmir2-delaycall-followup`**：`DelayCall`/`TimeGoto` 两半也是**同一个**
+    // `PlayObject` 的字段（`ActionOfDelayCall` 写、`Run` 的到点检查读）⇒ 脚本前 seed、
+    // 脚本后由 [`write_back_player_delay`] 写回（未命中动作时等值回写，不能清掉在飞回调）。
+    p.delay = sg.delay.clone();
     p
 }
 
@@ -13023,6 +13032,18 @@ fn write_back_player_offline(p: &game_svr::npc::NpcPlayer<'_, '_>, sg: &mut Sess
     sg.auto_get_exp_point = p.auto_get_exp_point;
     sg.off_line_flag = p.off_line_flag;
     sg.kick_off_line_tick = p.kick_off_line_tick;
+}
+
+/// 脚本跑完把 `NpcPlayer.delay`（`DelayCall`/`TimeGoto` 两半）写回会话（卡
+/// `openmir2-delaycall-followup`）。
+///
+/// oracle：`ActionOfDelayCall`（`ExecutionProcessingSys.cs:3754-3780`）写的是 `PlayObject`
+/// 自身的字段，`PlayObject.Run` 的到点轮询（`PlayObject.Message.cs:229-248`）下一刻就读
+/// 同一个对象；本仓 `NpcPlayer` 是每次脚本调用重建的快照 ⇒ 与 `SETOFFLINE`/`SaleDeal`
+/// 同法：脚本前 [`npc_player_from_session`] seed、脚本后本函数写回。未命中动作时是等值
+/// 回写（不得把在飞回调清掉）。`@Login`/组队两路是等值的内联版。
+fn write_back_player_delay(p: &game_svr::npc::NpcPlayer<'_, '_>, sg: &mut SessionGround) {
+    sg.delay = p.delay.clone();
 }
 
 /// 脚本跑完把 `NpcPlayer.abil_exp` 写回会话的两个同源字段。
@@ -13655,6 +13676,8 @@ struct LoginScriptWriteBack {
     bo_dec_game_gold: bool,
     off_line_flag: bool,
     kick_off_line_tick: i32,
+    /// `DelayCall`/`TimeGoto` 两半（`@Login` 里 `DELAYCALL` 的写点；卡 `openmir2-delaycall-followup`）。
+    delay: game_svr::delaycall::DelayState,
     kill_mon_exp_rate: i32,
     kill_mon_exp_rate_time: i32,
     power_rate: i32,
@@ -13748,6 +13771,9 @@ fn run_std_mode_func_script(
         sg.game_gold = player.game_gold;
         sg.game_point = player.game_point;
         write_back_player_offline(&player, sg);
+        // **卡 `openmir2-delaycall-followup`**：`DELAYCALL`/`DELAYGOTO` 两半字段写回
+        // （QFunction 的 `@StdModeFunc*` 与商人路同一 `PlayObject` 口径）。
+        write_back_player_delay(&player, sg);
         let use_slots = write_back_player_use_items(&player, sg, &use_before);
         let out = (
             says,
@@ -14241,6 +14267,9 @@ fn run_merchant_goto(
         write_back_player_gold_deal(&player, sg, session, sell_off);
         // **A-10/T-86**：`SETOFFLINE` 的六字段写回（与 P31 四字段同一位置；未命中动作时等值）。
         write_back_player_offline(&player, sg);
+        // **卡 `openmir2-delaycall-followup`**：`DELAYCALL`/`DELAYGOTO` 的两半字段写回
+        // （RECOVERY 段尾的 `drain_delay_callbacks` 在此之后的 tick 里轮询）。
+        write_back_player_delay(&player, sg);
         // **A-26/T-207（CHANGEEXP）**：经验写回会话两个同源字段（脚本帧排水读 `state.wabil.exp`）。
         write_back_player_abil_exp(&player, sg);
         // **A-21/T-85（SETMPAMODE）**：脚本动作只记录、宿主落库（同一 tick 的 P25 之前）。
@@ -27078,6 +27107,189 @@ fn drain_recovery(
     }
 }
 
+/// `ActorId → `oracle 侧 NPC 查找的可见面（卡 `openmir2-delaycall-followup`）。
+///
+/// - 不在世界实体表 ⇒ [`delaycall::NpcProbe::Absent`]（`FindMerchant`/`FindNpc` 都 null）；
+/// - `merchant_lookup == Merchant`（`MerChant.txt` / `Npcs.txt` type 0/2）⇒ `Merchant`；
+/// - 有 `npc` 态但不是商人（`Npcs.txt` type 1 `GuildOfficial`）⇒ `NormNpc`（`FindNpc` 能命中、
+///   `(IMerchant)` 强转会抛）；
+/// - 其余（玩家/怪物）⇒ `Other`。
+fn npc_probe_for_delay(world: &mir2_world_bevy::World, actor_id: i32) -> delaycall::NpcProbe {
+    let Some(e) = world.entities.get(actor_id) else {
+        return delaycall::NpcProbe::Absent;
+    };
+    match mir2_world_bevy::npc::merchant_lookup(Some(e)) {
+        mir2_world_bevy::npc::MerchantLookup::Merchant => delaycall::NpcProbe::Merchant,
+        mir2_world_bevy::npc::MerchantLookup::NotMerchant => {
+            if e.npc.is_some() {
+                delaycall::NpcProbe::NormNpc
+            } else {
+                delaycall::NpcProbe::Other
+            }
+        }
+        mir2_world_bevy::npc::MerchantLookup::Absent => delaycall::NpcProbe::Absent,
+    }
+}
+
+/// 每 tick 的**脚本延时回调段**（卡 `openmir2-delaycall-followup`；oracle `PlayObject.Run`
+/// 的两条到点检查，`PlayObject.Message.cs:229-248`）。
+///
+/// **落位** = `RECOVERY` 段尾（总监 2026-12-06 裁定）。与 oracle 的次序差：oracle 在
+/// P1/P2（恢复）之后、P21…P32 之前检查；本宿主在 `PLAYER_RUN`（P21…P32）之后的
+/// `RECOVERY` 段尾检查 ⇒ 回调的脚本帧相对 oracle 晚一批，**列为 R 窗口判据**（卡 §5.3），
+/// 帧序差单独在窗口里核。
+///
+/// 不变量（卡 §6）：strict `>`、每 tick 轮询、**不碰** `refmsg_queue` 的延迟消息层
+/// （`SendSelfDelayMsg` 是另一套机制，§1.6）。
+///
+/// 遍历面 = `online` 里有网关坐标且 `session_in_world` 的会话（`chr_name` 升序，确定性）。
+/// 每个到点目标经 [`run_merchant_goto`] 执行（与点击/固定 NPC 同一套 seed/写回与帧面）；
+/// `CLEARMAPMON`/`MONGENEX` 世界副作用**不接线**（与固定 NPC 路同口径；部署语料无该用法）。
+#[allow(clippy::too_many_arguments)]
+fn drain_delay_callbacks(
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    world: &mut mir2_world_bevy::World,
+    saves: &std::collections::HashMap<String, SavedHuman>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    sell_off_sessions: &mut std::collections::HashMap<String, game_svr::selloff::SellOffState>,
+    merchant_book: &game_svr::npc::MerchantScriptBook,
+    npc_vars: &game_svr::npc::NpcVars,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    item_number: &std::sync::atomic::AtomicI32,
+    guilds: &mir2_world_bevy::GuildManager,
+    gm_cfg: &gmcmd::GmConfig,
+    pwd_sessions: &std::collections::HashMap<String, game_svr::inbound::PwdSession>,
+    gm_filter_word: &std::cell::Cell<bool>,
+    gm_mission: &std::cell::RefCell<gmcmd::GmMissionState>,
+    gm_spirit_mutiny_tick: &std::cell::Cell<i64>,
+    registry: Option<&mir2_envir::MapRegistry>,
+    red: (u8, u8),
+    mode: mir2_shared::oracle_defects::OracleDefects,
+) -> usize {
+    let now = now_ms() as i32;
+    let mut names: Vec<String> = sessions.keys().cloned().collect();
+    names.sort_unstable();
+    let mut fired = 0usize;
+    for name in names {
+        // oracle 的到点检查在 `PlayObject.Run` 里 ⇒ 只对「在线且在世界的玩家」轮询。
+        let Some(entry) = online.find_by_chr(&name) else {
+            continue;
+        };
+        let Some(sg) = sessions.get_mut(&name) else {
+            continue;
+        };
+        if !session_in_world(world, &name, sg) {
+            continue;
+        }
+        let actor_id = sg.actor_id;
+        // 轮询（就地推进两半状态；探针按世界实体给出 `(IMerchant)`/`FindMerchant ?? FindNpc` 可见面）。
+        let fires = {
+            let delay = &mut sg.delay;
+            delaycall::poll_run_checks(delay, now, mode, |id| npc_probe_for_delay(world, id))
+        };
+        if fires.is_empty() {
+            continue;
+        }
+        let (gate_idx, socket) = (entry.gate_idx, entry.socket);
+        let tx = route_to_gate(gates, gate_idx, socket, "脚本延时回调");
+        let map_text = world
+            .entities
+            .get(actor_id)
+            .map_or_else(|| "0".to_string(), |e| e.map_id.to_string());
+        for fire in fires {
+            // 脚本取数走**同一条**世界 RNG（与点击/固定 NPC 同法：移出 → 跑 → 归位）。
+            let mut rng =
+                std::mem::replace(&mut world.rng, mir2_shared::rng::RandomNumber::with_seed(0));
+            // GM 跳线：与点击路径同一份快照口径（进程态 + 本会话的 caller_guild/pose_target）。
+            let gm_env = ScriptGmEnv {
+                guilds,
+                maps: registry,
+                cfg: gm_cfg,
+                pwd_sessions,
+                host: ScriptGmHost {
+                    filter_word: Some(gm_filter_word),
+                    mission: Some(gm_mission),
+                    spirit_mutiny_tick: Some(gm_spirit_mutiny_tick),
+                    quests: Some(gm_quest_snapshot(saves)),
+                    caller_guild: Some(gm_caller_guild(sg)),
+                    pose_target: script_pose_target(world, actor_id),
+                    m_host: true,
+                },
+            };
+            let session = shop_sessions.entry(name.clone()).or_default();
+            let sell_off = sell_off_sessions.entry(name.clone()).or_default();
+            let mut broadcasts: Vec<String> = Vec::new();
+            let (says, script_frames, use_slots, world_actions, item_frames) = run_merchant_goto(
+                merchant_book,
+                fire.npc_id,
+                &fire.label,
+                false,
+                sg,
+                &name,
+                &map_text,
+                catalog,
+                item_number,
+                npc_vars,
+                session,
+                sell_off,
+                now,
+                &mut rng,
+                Some(&*world),
+                Some(&gm_env),
+                &mut broadcasts,
+                // `CLEARMAPMON`/`MONGENEX`：延时回调路不接线（与固定 NPC 路同口径）。
+                false,
+            );
+            world.rng = rng;
+            // 与点击路径同序：物品直发帧 → 脚本世界副作用（未接线，非空则 WRN）→ 传送落点
+            // → 佩戴位镜像 → 说词 → 脚本帧/广播（`drain_script_frames_with_host` 内部按
+            // `RM_*` 优先级堆排水，`RM_HEAR` 按 NPC 方格过滤）。
+            emit_script_item_frames(
+                gates,
+                online,
+                &name,
+                socket,
+                actor_id,
+                catalog,
+                &item_frames,
+            );
+            let mut no_world_ctx: Option<&mut ScriptWorldCtx<'_>> = None;
+            apply_script_world_actions(world, &mut no_world_ctx, world_actions);
+            apply_pending_space_moves(world, online, gates, registry, session, &name);
+            for slot in use_slots {
+                sync_use_item_slot_to_entity(world, sg, slot);
+            }
+            let says_sent = tx.map_or(0, |tx| emit_npc_says(tx, socket, actor_id, &says));
+            let (frame_sent, fanned) = drain_script_frames_with_host(
+                tx,
+                socket,
+                fire.npc_id,
+                sg,
+                &script_frames,
+                &broadcasts,
+                &*world,
+                online,
+                gates,
+                actor_id,
+                Some(fire.npc_id),
+                red,
+            );
+            fired += 1;
+            glog!(
+                "INF",
+                "脚本延时回调（{mode}）：GotoLable({label}) npc={npc} ChrName={name} \
+                 说词 {says_sent} / 脚本帧 {frame_sent} / 扇出 {fanned}",
+                mode = mode.as_str(),
+                label = fire.label,
+                npc = fire.npc_id,
+            );
+        }
+    }
+    fired
+}
+
 /// **组边界 flush（G-A / 任意 pending 组）**：把每个 actor 的待发 53 按 oracle 条数发出。
 ///
 /// - 自见帧数 = [`game_svr::healthspell::HealthSpellSlots::take`] 的队列计数
@@ -32090,6 +32302,14 @@ struct SessionGround {
     /// 的 `GetTickCount() + nKickOffLine * 60 * 1000`（i32 回绕域）。**基准 = 脚本宿主时钟**
     /// （`now_ms() as i32`，与 P31 的 `host_now` 同域）⇒ 未来接 T-100 的踢号门必须用同一域比较。
     kick_off_line_tick: i32,
+    /// **卡 `openmir2-delaycall-followup`**：`PlayObject` 的脚本延时跳转两半
+    /// （`IsTimeGoto/TimeGotoTick/TimeGotoLable/TimeGotoNpc` + `DelayCall/DelayCallTick/IsDelayCall/
+    /// DelayCallLabel/DelayCallNpc`，`PlayObject.cs:526-530/820-824`）。oracle 是 `PlayObject`
+    /// 自身的字段：`ActionOfDelayCall`（`ExecutionProcessingSys.cs:3754-3780`）写、
+    /// `PlayObject.Run` 的到点检查（`PlayObject.Message.cs:229-248`）读。本仓 `NpcPlayer` 是
+    /// 每次脚本调用重建的快照 ⇒ 本字段是唯一真源（seed/写回同 `SETOFFLINE` 族）；
+    /// RECOVERY 段尾的轮询见 `drain_delay_callbacks`（两臂语义见 `delaycall` 模块头）。
+    delay: delaycall::DelayState,
     /// **G2**：`PlayObject` 的行会会话字段（`MyGuild` / `GuildRankNo` / `GuildRankName` /
     /// `AllowGuild` / `BanGuildChat`）。管理器 `GuildManager` 才是真源，这里是每连接缓存；
     /// 生命周期与 `SessionGround` 相同（进世界建、断线删）。**不要**放到 `Entity` 上。
@@ -37308,6 +37528,7 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
     let out = i.recalc;
     let a = i.ability;
     let mut sg = SessionGround {
+        delay: Default::default(),
         a6: A6PlayerState::default(),
         // `GetHumData` 写进 `PlayObject` 的
         // 夫妻/性别/师徒/行会合一/组队传送冷却
@@ -38919,6 +39140,10 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     player.off_line_flag = sg.off_line_flag;
                                                     player.kick_off_line_tick =
                                                         sg.kick_off_line_tick;
+                                                    // **卡 `openmir2-delaycall-followup`**：
+                                                    // `DELAYCALL`/`DELAYGOTO` 两半 seed（QManage
+                                                    // `@Login` 里的 346/345 写到这里）。
+                                                    player.delay = sg.delay.clone();
                                                 }
                                                 // **A-26/T-207**：`Abil.Exp` 的登录侧 seed 取角色记录里的
                                                 // `Ability.Exp`（oracle 此时读的是 `PlayObject.Abil.Exp` 初值；
@@ -39030,6 +39255,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     bo_dec_game_gold: player.bo_dec_game_gold,
                                                     off_line_flag: player.off_line_flag,
                                                     kick_off_line_tick: player.kick_off_line_tick,
+                                                    delay: player.delay.clone(),
                                                     kill_mon_exp_rate: player.kill_mon_exp_rate,
                                                     kill_mon_exp_rate_time: player
                                                         .kill_mon_exp_rate_time,
@@ -39196,6 +39422,9 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 //（四字段已在上方 P31 块内写回）。
                                                 sg.off_line_flag = wb.off_line_flag;
                                                 sg.kick_off_line_tick = wb.kick_off_line_tick;
+                                                // **卡 `openmir2-delaycall-followup`**：
+                                                // `DELAYCALL`/`DELAYGOTO` 两半写回。
+                                                sg.delay = wb.delay.clone();
                                             }
                                             if let Some(e) = world.entities.get_mut(id) {
                                                 e.player_run.kill_mon_exp_rate =
@@ -41568,16 +41797,21 @@ impl PhaseSet {
     /// 区 0：全集（执行序 = 原正文顺序；**18 位** —— `INBOUND` 已拆 `_LOCAL`/`_PROCESS` 两位）。
     const ALL: PhaseSet = PhaseSet((1 << 18) - 1);
     /// **M1-0c'**：**实际使用 `ProcessServices` 字段的段集**（进入前 `process` 必须为 `Some`，
-    /// 否则入口断言 panic）。7 段：含 `PLANES`（用 `planes`）与 `SWITCH`（用 `server_table`/
+    /// 否则入口断言 panic）。8 段：含 `PLANES`（用 `planes`）与 `SWITCH`（用 `server_table`/
     /// `reconnect_pending`）——0c 的「5 段/59 处」只统计 6 个 `!Send` 字段，**不是**本集合。
     /// **M1b**：`INBOUND` 拆两位后本集合取 **`INBOUND_PROCESS`**（`_LOCAL` 不得进本集合）。
+    /// **卡 `openmir2-delaycall-followup`**：`RECOVERY` 段尾的延时回调
+    /// （`drain_delay_callbacks`）要进程态的脚本宿主（`merchant_book`/`npc_vars_base`/
+    /// `sell_off_book`/GM 通道）⇒ 本段自 2026-12-06 进本集合（区 k 的段集
+    /// `M1A_PROD`/`M1A_ZONE_REST` 不含 `RECOVERY`，`None` 分支不受影响）。
     const PROCESS_ONLY: u32 = Self::SHUTDOWN
         | Self::INBOUND_PROCESS
         | Self::DB_POLL
         | Self::PERIODIC
         | Self::PLANES
         | Self::PERSIST
-        | Self::SWITCH;
+        | Self::SWITCH
+        | Self::RECOVERY;
     /// **区 k 空实例（M0）**：只跑世界头/世界尾（handoff 顶与 phase2 在它们体内）。
     /// 不含 INBOUND/DB/PERIODIC/…/SLEEP（无 I/O、无帧、无存档）。
     // M0 不接线 spawn_minimal_zone ⇒ 目前只有单测用（M1 起为区 k 生产入口）。
@@ -45367,6 +45601,10 @@ impl HostLoop {
         if phases.has(PhaseSet::RECOVERY) {
             #[cfg(test)]
             RAN_SEGMENTS.with(|c| c.set(c.get() | PhaseSet::RECOVERY));
+            // **卡 `openmir2-delaycall-followup`**：段尾的延时回调要进程态的脚本宿主
+            // （`merchant_book`/`npc_vars_base`/GM 通道）⇒ 本段已进 `PROCESS_ONLY`；
+            // 区 k 的段集（`M1A_PROD`/`M1A_ZONE_REST`）不含本段 ⇒ `None` 分支不受影响。
+            let svc = proc_svc!(process, PhaseSet::RECOVERY, "RECOVERY");
             let t = host_prof.begin();
             // **G-A（oracle P1 → P2）**：`PlayObject.Run` 的周期恢复（`:70-141`）与 `ExtraAbil`
             // 到期（`:163-227`）落在同一队列批次；两者的 `SendUpdateMsg(53)` 只保留一条 pending。
@@ -45390,6 +45628,39 @@ impl HostLoop {
                 enter_cfg.ref_msg_range,
             );
             extra_abil_frames.flush(&online, &gates);
+            // **卡 `openmir2-delaycall-followup`**：脚本延时回调（oracle `PlayObject.Run` 的
+            // 两条到点检查，`PlayObject.Message.cs:229-248`）。落位 = RECOVERY 段尾
+            // （总监 2026-12-06 裁定）；与 oracle 的次序差/帧序差列为 R 窗口判据（卡 §5.3）。
+            let gm_cfg = gmcmd::GmConfig {
+                lock_human_login: enter_cfg.lock_human_login,
+                spirit_mutiny_time: enter_cfg.spirit_mutiny_time,
+                ..gmcmd::GmConfig::default()
+            };
+            let delay_fired = drain_delay_callbacks(
+                &mut ground_sessions,
+                &mut world,
+                &*saves,
+                &*online,
+                &*gates,
+                &mut self.shop_sessions,
+                &mut self.sell_off_sessions,
+                &svc.merchant_book,
+                &svc.npc_vars_base,
+                &enter_cfg.catalog,
+                &shared.item_number,
+                &svc.guilds,
+                &gm_cfg,
+                &svc.pwd_sessions,
+                &svc.gm_filter_word,
+                &svc.gm_mission,
+                &svc.gm_spirit_mutiny_tick,
+                registry.as_ref(),
+                (enter_cfg.red_msg_f_color, enter_cfg.red_msg_b_color),
+                mir2_shared::oracle_defects::current(),
+            );
+            if delay_fired > 0 {
+                glog!("INF", "脚本延时回调：本 tick 执行 {delay_fired} 条");
+            }
             host_prof.end("HostRecovery", t);
         }
         if phases.has(PhaseSet::FRAMES) {
@@ -57966,6 +58237,7 @@ mod tests {
     /// 测试用的最小 `SessionGround`（攻击/受击用例只需 `wabil` 与 `per_*`）。
     pub(crate) fn test_session_ground(actor_id: i32) -> SessionGround {
         SessionGround {
+            delay: Default::default(),
             gold_max: 10_000_000,
             a6: A6PlayerState::default(),
             magic: readbook::MagicState::default(),
@@ -62176,6 +62448,7 @@ break
         use_items[game_svr::ability::SLOT_NECKLACE] = Some(necklace);
         use_items[game_svr::ability::SLOT_HELMET] = Some(helmet);
         let sg = SessionGround {
+            delay: Default::default(),
             a6: A6PlayerState::default(),
             magic: readbook::MagicState::default(),
             home: eat_move::HomeState::default(),
@@ -66929,6 +67202,7 @@ break
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -67144,6 +67418,7 @@ break
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -67341,6 +67616,7 @@ break
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -67500,6 +67776,7 @@ break
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -67693,6 +67970,7 @@ break
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -76010,6 +76288,7 @@ SendRefMsgRange=15
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -77613,6 +77892,7 @@ SendRefMsgRange=15
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -78460,15 +78740,19 @@ SendRefMsgRange=15
 
     /// **M1c-1 · PROCESS_ONLY 位值对照**：`item_number` 从 `ProcessServices` 搬到 `SharedServices`
     /// 不应改 `PROCESS_ONLY` 段位掩码（`PROCESS_ONLY` 是按段位的 `PhaseSet` 位集，与
-    /// `ProcessServices` 持哪些字段无关；`proc_svc!` 入口断言只查 `Option` 存在性）。此牙钉住
-    /// 改动前位值（`SHUTDOWN|INBOUND_PROCESS|DB_POLL|PERIODIC|PLANES|PERSIST|SWITCH` = `155_917`
-    /// = `0x2610d`）；若误改段位/掩码 ⇒ 红。
+    /// `ProcessServices` 持哪些字段无关；`proc_svc!` 入口断言只查 `Option` 存在性）。
+    /// 此牙钉住位值（`SHUTDOWN|INBOUND_PROCESS|DB_POLL|PERIODIC|PLANES|PERSIST|SWITCH|RECOVERY`
+    /// = `156_429` = `0x2630d`；`RECOVERY` 位是卡 `openmir2-delaycall-followup` 的延时回调
+    /// 段，唯一一次经卡的位增，依据 = 该段尾 `drain_delay_callbacks` 必须读进程态脚本宿主；
+    /// 区 k 的段集 `M1A_PROD`/`M1A_ZONE_REST` **不含** `RECOVERY`（`PhaseSet` 常量引用的同一
+    /// 事实，`m1a_bits_do_not_intersect_process_only` 覆盖）⇒ `process=None` 分支不受影响）。
+    /// 若误改段位/掩码 ⇒ 红。
     #[test]
     fn process_only_mask_unchanged_after_item_number_move() {
         assert_eq!(
             PhaseSet::PROCESS_ONLY,
-            155_917,
-            "PROCESS_ONLY 位值必须与 item_number 搬迁前一致（=0x2610d）"
+            156_429,
+            "PROCESS_ONLY 位值 = item_number 搬迁后位值 + RECOVERY 延时回调段（=0x2630d）"
         );
     }
 
@@ -79439,6 +79723,7 @@ SendRefMsgRange=15
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -84340,6 +84625,7 @@ SendRefMsgRange=15
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -84535,6 +84821,7 @@ SendRefMsgRange=15
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -84685,6 +84972,7 @@ SendRefMsgRange=15
         sessions.insert(
             "hero".into(),
             SessionGround {
+                delay: Default::default(),
                 gold_max: 10_000_000,
                 a6: A6PlayerState::default(),
                 magic: readbook::MagicState::default(),
@@ -123427,6 +123715,159 @@ GMEXECUTE f
                 .map(|b| gnp_tail_text(b))
                 .collect()
         }
+
+        /// **卡 `openmir2-delaycall-followup`**：直驱 RECOVERY 段尾的延时回调轮询
+        /// （生产调用点在 `tick_phase_rest` 的 RECOVERY 段；本夹具不跑整 tick）。
+        fn drain_delay(&mut self) {
+            let gm_cfg = gmcmd::GmConfig::default();
+            let saves: HashMap<String, SavedHuman> = HashMap::new();
+            let pwd: HashMap<String, game_svr::inbound::PwdSession> = HashMap::new();
+            let guilds = mir2_world_bevy::GuildManager::new();
+            let fired = drain_delay_callbacks(
+                &mut self.sessions,
+                &mut self.world,
+                &saves,
+                &self.online,
+                &self.gates,
+                &mut self.shop_sessions,
+                &mut self.sell_off_sessions,
+                &self.book,
+                &self.npc_vars,
+                &self.catalog,
+                &self.item_number,
+                &guilds,
+                &gm_cfg,
+                &pwd,
+                &std::cell::Cell::new(false),
+                &std::cell::RefCell::new(gmcmd::GmMissionState::default()),
+                &std::cell::Cell::new(0),
+                None,
+                (255, 56),
+                mir2_shared::oracle_defects::current(),
+            );
+            let _ = fired;
+        }
+    }
+
+    /// **卡 `openmir2-delaycall-followup`（宿主级，修复臂）**：`DELAYCALL` 的字段经
+    /// `run_merchant_goto` 写回会话 → 未到点零执行 → 到点**一次**执行 `GAMEGOLD + 5`，
+    /// 执行后两半全清、后续 tick 不重复触发（P1/P4/P2 的宿主接线面）。
+    #[test]
+    fn delaycall_host_round_trip_single_fire() {
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+国王。
+",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+DelayCall 1000 @later
+break
+
+[@later]
+#ACT
+GAMEGOLD + 5
+#SAY
+到点了\\ <离开/@exit>
+",
+                ),
+            ],
+            2,
+        );
+        rig.direct_goto("@main");
+        // 夹具 `new_with_king_type` 给 hero 的初始金币是 10（买/卖/元宝用例的口径）
+        // ⇒ 本用例一律按**增量**断言，不假设 0。
+        let gold0 = rig.game_gold();
+        {
+            let st = &rig.sessions["hero"].delay;
+            assert!(
+                st.is_delay_call && st.is_time_goto,
+                "两半都写（oracle 全量写入）"
+            );
+            assert_eq!(st.delay, 1000);
+            assert_eq!(st.delay_label, "@later");
+            assert_eq!(st.time_goto_label, "@later");
+        }
+        // 未到点：零执行、状态原样（strict `>`）。
+        rig.drain_delay();
+        assert_eq!(rig.game_gold(), gold0);
+        assert!(rig.sessions["hero"].delay.is_delay_call);
+        // 强制到点（两半都拨回 10s）。
+        {
+            let st = &mut rig.sessions.get_mut("hero").unwrap().delay;
+            st.delay_tick = st.delay_tick.wrapping_sub(10_000);
+            st.time_goto_tick = st.time_goto_tick.wrapping_sub(10_000);
+        }
+        rig.drain_delay();
+        assert_eq!(rig.game_gold(), gold0 + 5, "@later 执行一次（GAMEGOLD +5）");
+        assert_eq!(
+            rig.sessions["hero"].delay,
+            game_svr::delaycall::DelayState::default(),
+            "修复臂：单触发后两半全清"
+        );
+        // 再轮询一次不重复触发（双触发已被消灭）。
+        rig.drain_delay();
+        assert_eq!(rig.game_gold(), gold0 + 5);
+    }
+
+    /// **卡 `openmir2-delaycall-followup`（宿主级，修复臂）**：`ClearDelayGoto` 取消在飞回调
+    /// （白名单 T-326：修复臂两半一起清 ⇒ 取消生效）。
+    #[test]
+    fn cleardelaygoto_cancels_pending_callback_in_fixed_arm() {
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+国王。
+",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+DelayCall 1000 @later
+break
+
+[@later]
+#ACT
+GAMEGOLD + 5
+break
+
+[@cancel]
+#ACT
+ClearDelayGoto
+break
+",
+                ),
+            ],
+            2,
+        );
+        rig.direct_goto("@main");
+        assert!(rig.sessions["hero"].delay.is_delay_call);
+        // 同 `delaycall_host_round_trip_single_fire`：夹具初始金币 10，按增量断言。
+        let gold0 = rig.game_gold();
+        rig.direct_goto("@cancel");
+        assert_eq!(
+            rig.sessions["hero"].delay,
+            game_svr::delaycall::DelayState::default(),
+            "修复臂：ClearDelayGoto 同时清掉 DelayCall 半边（取消生效）"
+        );
+        rig.drain_delay();
+        assert_eq!(rig.game_gold(), gold0, "取消后轮询零执行");
     }
 
     /// **判据 (a)**：点击固定 NPC（`Npcs.txt` 的 `老人`，**type=0 ⇒ `Merchant`**）⇒ `@main` 说词经
