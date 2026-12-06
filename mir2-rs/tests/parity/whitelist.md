@@ -1179,6 +1179,16 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
 | --- | --- | --- | --- |
 | T-322 | **刷屏门四字段（`SayMsgCount`/`SayMsgTick`/`DisableSayMsg`/`DisableSayMsgTick`）的初始化时机 = 会话建立（登录/进图，`session_ground_from_login`），oracle 是 `PlayObject` ctor（`PlayObject.cs:927-929`，进世界时）**。两侧都取构造成刻（`i.now` ↔ `HUtil32.GetTickCount()`；时钟域同为 i32 毫秒、减法按 C# unchecked 回绕）。 | 生产里两事件同拍（同一次登录事件内完成）⇒ 差异只可能落在「初始化后 3s 内的首句」的计数起点上差 1（最多让首条喷子提前/推迟 1 句触发禁言），不改变禁言时长、提示文本与投递判定序列；`DisableSayMsgTick` 同取初始化刻 ⇒ 首条判定走 `:132` 的解除支。验收面：`chat::tests::flood_*`（纯函数逐支）+ `say_third_message_in_window_gets_ban_hint_and_block`（生产入口）。 | 作者登记（`openmir2-f2`，S1 chat-parity 阶段 0 报总监 `opc-fb`） |
+
+## PK 结算两臂（2026-12-06；卡 `openmir2-pk-settlement`，T-327；tier 由 review 定）
+
+> 总监 `opc-fb` 2026-12-05 裁定（设计件 §4.1 选项 D / §4.2）：**默认按意图读**，罚则落击杀者；
+> `MIR2_PK_SETTLEMENT=oracle`（进程启动恰等 `oracle`，大小写敏感、不 trim）复刻 oracle 字面。
+> 依据：`docs/issues/openmir2-pk-settlement-design.md` §1（反向绑定事实链）、§8（偏差登记要求）。
+
+| 编号 | 差异/豁免点 | 为什么这么做 | 谁审的 |
+| --- | --- | --- | --- |
+| T-327 | **PK 结算默认臂 = 按意图读（罚击杀者）**：oracle 字面把 `IncPkPoint(KillHumanAddPKPoint)`、`YouMurderedMsg`、`AddBodyLuck(-KillHumanDecLuckPoint)`、`MakeWeaponUnlock` 落在 `targetObject`（被杀者），`YouKilledByMsg` 投给 `this`（击杀者）——`src/M2Server/Player/PlayObject.cs:1728-1744`；Rust 默认把四项罚则落在**击杀者**、`YouKilledByMsg` 投给被杀者，死者不重绑玩家主人（杀宝宝不罚主人）。oracle 臂 `MIR2_PK_SETTLEMENT=oracle` 复刻字面（含「杀宝宝罚主人」）。两臂 `Random(5)` 门都读击杀者进场等级、同门同抽（开关不改 RNG 流）。Rust 锚：`World::pk_settlement_impl` / `apply_pk_settlements` / `pk_settlement_oracle_from_env_value`。 | 字面行为使 PK 玩法整体不可用：受害者涨 PK 被卫士打、武器被诅咒，杀宠物可陷害主人（设计件 §1.1 决定性反证）；仓库其余 `PkPoint` 消费者（名字色/守卫/死亡全爆）都按「此人是凶手」解释。线缆：两臂帧类型集合相同，差异只在收件人与被改对象；对拍窗口开 oracle 臂可逐帧对齐。 | 作者 `openmir2-1d`（卡 `openmir2-pk-settlement`）；总监 `opc-fb` 2026-12-05 裁定（设计件 §4.2） |
 ## 原版缺陷修复批（2026-12-05；卡 `openmir2-oracle-defect-gm-script`，tier=R）
 
 > Owner 2026-12-05 裁定（总监 opc-fb 转达）：A12/A20 是 **oracle 自身缺陷**，修复使 Rust 与 oracle

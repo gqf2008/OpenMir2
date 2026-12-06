@@ -357,3 +357,4 @@
 | T-324 | openmir2-pvp-struck-hitter | 2026-12-06T01:15:23Z | 在用 |
 | T-325 | openmir2-delaycall-followup | 2026-12-06T01:40:18Z | 在用 |
 | T-326 | openmir2-delaycall-followup#delay-trigger | 2026-12-06T01:40:53Z | 在用 |
+| T-327 | openmir2-pk-settlement | 2026-12-06T02:03:46Z | 在用 |

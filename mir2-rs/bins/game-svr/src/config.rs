@@ -239,6 +239,13 @@ pub struct GateConfig {
     pub war_guild_name_color: u8,
     /// `[Setup] InFreePKAreaNameColor`（`ServerConf.cs:512`；`GameSvrConf.cs:1736` 缺省 `0xDD`=221）。
     pub in_free_pk_area_name_color: u8,
+    /// `[Setup] PKLevel1NameColor`（`ServerConf.cs:513`；`GameSvrConf.cs:1732` 缺省 `0xFB`=251）——
+    /// `GetNameColor()` 在 `PvpLevel()==1` 时的返回值（**自己**的名字色；观察者 `GetChrColor`
+    /// 不用它，见 `openmir2-pk-settlement-design` §2.3）。
+    pub pk_level1_name_color: u8,
+    /// `[Setup] PKLevel2NameColor`（`ServerConf.cs:514`；`GameSvrConf.cs:1733` 缺省 `0xF9`=249）——
+    /// `PvpLevel()>=2`。
+    pub pk_level2_name_color: u8,
     /// `[Setup] GroupMembersMax`（`ServerConf.cs:225` 的 `ReadWriteByte`，`GameSvrConf.cs:1402` 缺省 `10`）。
     /// M3⑦-实现 2：组队状态机的成员上限门（`PlayObject.Operate.cs:855` 的严格大于）。
     pub group_members_max: u8,
@@ -351,6 +358,17 @@ pub struct GateConfig {
     /// `ServerConf.cs:156` 的 `ReadWriteInteger("Setup", "PKFlagTime", …)`）——
     /// `PlayObject.CheckPkStatus`（`PlayObject.cs:4357-4364`）的 `PvpFlag` 过期门。
     pub pk_flag_time: i32,
+    /// `[Setup] DecPkPointTime`（`GameSvrConf.cs:226/1393` 缺省 `2*60*1000`；
+    /// `ServerConf.cs:154`，部署件 `=60000`）——`DecPkPoint` 的周期门（卡 `openmir2-pk-settlement`）。
+    pub dec_pk_point_time: i32,
+    /// `[Setup] DecPkPointCount`（`GameSvrConf.cs:227/1394` 缺省 `1`；`ServerConf.cs:155`，部署 `=1`）。
+    pub dec_pk_point_count: i32,
+    /// `[Setup] KillHumanAddPKPoint`（`GameSvrConf.cs:229/1396` 缺省 `100`；
+    /// `ServerConf.cs:157`，部署件 `=100`）。
+    pub kill_human_add_pk_point: i32,
+    /// `[Setup] KillHumanDecLuckPoint`（`GameSvrConf.cs:230/1397` 缺省 `500`；
+    /// `ServerConf.cs:158`，部署件 `=500`）。
+    pub kill_human_dec_luck_point: i32,
     /// `[Setup] UpgradeWeaponMaxPoint`（`GameSvrConf.cs:1419` 缺省 `20`；
     /// `ServerConf.cs:233` 的 `ReadWriteByte`，**oracle 字段是 `byte`**（`GameSvrConf.cs:271`），
     /// **部署件 = 7**）——
@@ -614,6 +632,8 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut ally_and_guild_name_color: Option<u8> = None;
     let mut war_guild_name_color: Option<u8> = None;
     let mut in_free_pk_area_name_color: Option<u8> = None;
+    let mut pk_level1_name_color: Option<u8> = None;
+    let mut pk_level2_name_color: Option<u8> = None;
     let mut group_members_max: Option<u8> = None;
     let mut group_msg_f_color: Option<u8> = None;
     let mut group_msg_b_color: Option<u8> = None;
@@ -643,6 +663,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut elec_blizzard_range: Option<u8> = None;
     let mut mag_turn_undead_level: Option<i32> = None;
     let mut pk_flag_time: Option<i32> = None;
+    let mut dec_pk_point_time: Option<i32> = None;
+    let mut dec_pk_point_count: Option<i32> = None;
+    let mut kill_human_add_pk_point: Option<i32> = None;
+    let mut kill_human_dec_luck_point: Option<i32> = None;
     let mut upgrade_weapon_max_point: Option<i32> = None;
     let mut dec_lamp_dura: Option<bool> = None;
     let mut mab_mabe_hit_rand_rate: Option<i32> = None;
@@ -838,6 +862,21 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                 v.parse()
                     .with_context(|| format!("PKFlagTime 不是合法整数：{v:?}"))?,
             );
+        }
+        // **卡 `openmir2-pk-settlement`**：`ServerConf.cs:154-158` 的四个 PK 键。
+        // 空值 ⇒ 保持 `None` ⇒ 回落 oracle 缺省（`GameSvrConf.cs:1393-1397`）。
+        for (key, slot) in [
+            ("DECPKPOINTTIME", &mut dec_pk_point_time),
+            ("DECPKPOINTCOUNT", &mut dec_pk_point_count),
+            ("KILLHUMANADDPKPOINT", &mut kill_human_add_pk_point),
+            ("KILLHUMANDECLUCKPOINT", &mut kill_human_dec_luck_point),
+        ] {
+            if section == "SETUP" && k == key && !v.is_empty() {
+                *slot = Some(
+                    v.parse()
+                        .with_context(|| format!("{key} 不是合法整数：{v:?}"))?,
+                );
+            }
         }
         // 卡 `openmir2-weapon-durability-frames`：`ServerConf.cs:233` 的 `ReadWriteByte`
         // （部署件 `Server.conf:293` = 7）。空值 ⇒ 保持 `None` ⇒ 回落 oracle 缺省 20。
@@ -1105,6 +1144,19 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                         Some(v.parse().with_context(|| {
                             format!("InFreePKAreaNameColor 不是合法字节：{v:?}")
                         })?);
+                }
+                // `ServerConf.cs:513-514` 的两条 PK 等级名字色（`ReadWriteByte`）。
+                "PKLEVEL1NAMECOLOR" => {
+                    pk_level1_name_color = Some(
+                        v.parse()
+                            .with_context(|| format!("PKLevel1NameColor 不是合法字节：{v:?}"))?,
+                    );
+                }
+                "PKLEVEL2NAMECOLOR" => {
+                    pk_level2_name_color = Some(
+                        v.parse()
+                            .with_context(|| format!("PKLevel2NameColor 不是合法字节：{v:?}"))?,
+                    );
                 }
                 // `ServerConf.cs:308-311` 的四条交易配置（M3⑦-实现 3）。
                 "TRYDEALTIME" => {
@@ -1651,6 +1703,9 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         ally_and_guild_name_color: ally_and_guild_name_color.unwrap_or(0xB4),
         war_guild_name_color: war_guild_name_color.unwrap_or(0x45),
         in_free_pk_area_name_color: in_free_pk_area_name_color.unwrap_or(0xDD),
+        // oracle 缺省（`GameSvrConf.cs:1732-1733`）：`PKLevel1NameColor=0xFB` / `PKLevel2NameColor=0xF9`。
+        pk_level1_name_color: pk_level1_name_color.unwrap_or(0xFB),
+        pk_level2_name_color: pk_level2_name_color.unwrap_or(0xF9),
         try_deal_time: try_deal_time.unwrap_or(3_000),
         // ctor 缺省 1800000（GameSvrConf.cs:1738）；部署 Server.conf:747=600000 由解析覆盖。
         spirit_mutiny_time: spirit_mutiny_time.unwrap_or(1_800_000),
@@ -1706,6 +1761,11 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         mag_turn_undead_level: mag_turn_undead_level.unwrap_or(50),
         // oracle 缺省值（`GameSvrConf.cs:1395`）：`PKFlagTime = 60 * 1000`。
         pk_flag_time: pk_flag_time.unwrap_or(60 * 1000),
+        // oracle 缺省值（`GameSvrConf.cs:1393-1397`）。
+        dec_pk_point_time: dec_pk_point_time.unwrap_or(2 * 60 * 1000),
+        dec_pk_point_count: dec_pk_point_count.unwrap_or(1),
+        kill_human_add_pk_point: kill_human_add_pk_point.unwrap_or(100),
+        kill_human_dec_luck_point: kill_human_dec_luck_point.unwrap_or(500),
         // oracle 缺省值（`GameSvrConf.cs:1419`）：`UpgradeWeaponMaxPoint = 20`。
         upgrade_weapon_max_point: upgrade_weapon_max_point.unwrap_or(20),
         // oracle 缺省值（`GameSvrConf.cs:1504`）：`DecLampDura = true`。
@@ -3099,6 +3159,60 @@ HungerSystem=garbage
         assert!(load(&write(
             &dir,
             &format!("{base}[Setup]\nPKFlagNameColor=abc\n")
+        ))
+        .is_err());
+    }
+
+    /// **卡 `openmir2-pk-settlement`**：`[Setup] PKLevel1/2NameColor`（`ServerConf.cs:513-514`；
+    /// `GameSvrConf.cs:1732-1733` 缺省 `0xFB`=251 / `0xF9`=249）。缺键 ⇒ oracle 缺省；
+    /// 写了 ⇒ 照读；非法 ⇒ fail-closed（oracle `Convert.ToByte` 抛）。
+    ///
+    /// 牙：把任一 `unwrap_or` 缺省改掉 / 删解析臂 ⇒ 断言必红。
+    #[test]
+    fn parses_setup_pk_level_name_colors_with_oracle_defaults() {
+        let dir = std::env::temp_dir().join(format!("gs-setup-pk-colors-{}", std::process::id()));
+        let base = "[Server]
+GateAddr=127.0.0.1
+GatePort=5000
+CheckBlock=1
+                    IDSAddr=127.0.0.1
+IDSPort=5600
+DBAddr=127.0.0.1
+DBPort=6000
+";
+        let c = load(&write(&dir, base)).unwrap();
+        assert_eq!(
+            (c.pk_level1_name_color, c.pk_level2_name_color),
+            (251, 249),
+            "GameSvrConf.cs:1732-1733 缺省"
+        );
+        let c2 = load(&write(
+            &dir,
+            &format!(
+                "{base}[Setup]
+PKLevel1NameColor=11
+PKLevel2NameColor=12
+"
+            ),
+        ))
+        .unwrap();
+        assert_eq!((c2.pk_level1_name_color, c2.pk_level2_name_color), (11, 12));
+        assert!(load(&write(
+            &dir,
+            &format!(
+                "{base}[Setup]
+PKLevel1NameColor=300
+"
+            )
+        ))
+        .is_err());
+        assert!(load(&write(
+            &dir,
+            &format!(
+                "{base}[Setup]
+PKLevel2NameColor=abc
+"
+            )
         ))
         .is_err());
     }
