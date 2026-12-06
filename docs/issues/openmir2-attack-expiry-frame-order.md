@@ -1,7 +1,7 @@
 # openmir2-attack-expiry-frame-order
 
 > 状态：**已裁定：先登记不修（2026-12-05，总监 `opc-fb`）**。tier = **L**。T 号：**T-316**
-> （`tools/whitelist/next_t.py` 预约；`T-RESERVATIONS.md` 有「在用」行）。
+> （`tools/whitelist/next_t.py` 预约；`T-RESERVATIONS.md` 有「在用」行，`whitelist.md` 有 T-316 登记行——两表 1:1）。
 > 来源：跟进卡 `openmir2-attack-battle-state-followups.md` J3；上游主卡 `openmir2-attack-battle-state` 的到期链。
 > **现网已带该偏差**：任务主卡合并（`ab459eaf2`）起，烈火到期场景的线上帧序即与本卡描述一致。
 

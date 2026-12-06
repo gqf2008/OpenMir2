@@ -123,8 +123,11 @@ oracle 的攻击在**命令处理里同步**消费战斗态（`PlayObject.Attack
 - head：`7595edee2`（rebase 到 `walgit/master` = `90f62ca00` 后；`c961f8437` 卡面 + `7595edee2` 实现）。
 - `cargo fmt --all -- --check`：rc=0（空输出），`gate-fmt.txt`。
 - `docs_anchor_gate --prose --base walgit/master`：rc=0，检查 9 / 悬空 0 / 越界 0 / 符号缺失 0，`gate-docs-anchor.txt`。
-- `t_reservation_gate check`：rc=0，rows=300 / whitelist=299 / max=T-316，`gate-t-reservation.txt`。
-- `whitelist_anchor_gate check`：rc=0，672 条锚全过，`gate-whitelist-anchor.txt`。
+- `t_reservation_gate check`：实现 head 上 rc=0（rows=300 / whitelist=299 / max=T-316，`gate-t-reservation.txt`）；
+  并线后复跑 rc=0（**rows=303 / whitelist=303 / max=T-324 / fence ok**，`gate-t-reservation-merged.txt` /
+  `gate-t-reservation-merged2.txt`——T-316 在预约表与 `whitelist.md` 各一行，两侧 1:1）。
+- `whitelist_anchor_gate check`：实现 head 上 rc=0（672 条锚，`gate-whitelist-anchor.txt`）；并线补 T-316 行后复跑
+  rc=0（**685 条锚全过**，`gate-whitelist-anchor-merged2.txt`）。
 - `tool_selftest_gate`（全量）首轮：**rc=2**（37 绿 / 2 红 / 48 NOT-RUN——420 s 总墙钟在 S3 工作区门负载下用尽），
   `gate-tool-selftest.txt`。两红均**非本改动面**：`oid_gate` 报 baseline 条目引用未登记 principal `l25-step5-5b`
   （`tools/collab/oid_gate_baseline.json` 本卡未动；本仓 refs 库 `refs/collab/meta/principals/` 本地 0 条 ⇒ 环境/全局状态），

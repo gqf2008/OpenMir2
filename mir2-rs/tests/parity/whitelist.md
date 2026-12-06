@@ -1189,3 +1189,9 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
 | --- | --- | --- | --- |
 | T-324 | **玩家侧 `SetLastHiter`/`ExpHitter` 登记折叠到攻击结算后立即执行**：oracle 在命中 +200ms 的 `RM_REFMESSAGE` 自投 `RM_STRUCK` 里登记（`SetLastHiter`（`src/M2Server/Player/PlayObject.Message.cs:1574`）），门 `wParam > 0`（`src/M2Server/Player/PlayObject.Message.cs:1564`）；Rust 在 `attack_once_impl`（物理，`struck_power > 0`）与 `deliver_mag_struck`（魔法，`damage > 0`）结算后立即登记，怪物路径逐字未改。 | 能折：`KillFunc` 在 `Die()` 里即时读 `ExpHitter`（`KillFunc`（`src/M2Server/Actor/BaseObject.cs:2429`）），+200ms 的到点链赶不上，不折则一击必杀无归属。窗口内差异：`last_hiter` 提前 200ms 指向本次攻击者——影响 `StruckDamage` 的 `LastHiter` 倍率（默认配置不可分辨；窗口内换攻击者才可能分叉）、6s/30s 过期最多提前 200ms；登记链不抽 RNG。 | 作者登记（`openmir2-1d`，卡 `openmir2-pvp-struck-hitter`）；总监 `opc-fb` 2026-12-06 复核 |
+
+## 烈火到期帧序偏离（2026-12-05；卡 `openmir2-attack-expiry-frame-order`，tier=L）
+
+| 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
+| --- | --- | --- | --- |
+| T-316 | **烈火 20 s 到期的线上帧序与 oracle 相反**：oracle 在 `PlayObject.Message.cs` 的到期块里先 `SysMsg(SpiritsGone, Red, Hint)`（`SysMsg` 经 `SendMsg` 入 `MsgQueue`，`BaseObject.Message.cs:30` 的 `MsgQueue.Enqueue`）再 `SendSocket("+UFIR")`（`PlayObject.Socket.cs:48-71` 的 `SendSocket` 直写 `M2Share.NetChannel.AddGateBuffer`），队列在 `Run()` 尾部 `GetMessage` 循环（`PlayObject.Message.cs:356-366`）才冲刷 ⇒ 线上 **`+UFIR` 先、红字后**（`FireHitSkill` 到期块，`PlayObject.Message.cs:54-58`）；本仓按世界事件序先 `SM_SYSMESSAGE(100)`、后 `+UFIR`。双刃到期只有 `+UTWN`（`TwinHitSkill` 块，`PlayObject.Message.cs:60-64`），两侧一致。 | 两帧都只发给到期者本人、相隔亚 tick，先后不可感；差异是逐帧线缆等价——将来给「20 s 到期」做 R 级真机对拍时按本行判据。现网（`ab459eaf2` 起）已带该偏差。**登记不修**（总监 2026-12-05 裁定）；判据（L 级：`tick_head` 后按序捕获两条 `SimToGate`，断言 `+UFIR` 在 `SM_SYSMESSAGE(100)` 之前）留给将来修卡先红后绿。 | 作者 `openmir2-84` 登记；总监 `opc-fb` 2026-12-05 裁定（卡 `openmir2-attack-expiry-frame-order`；`next_t.py` 预约 T-316；B-120 不动） |
