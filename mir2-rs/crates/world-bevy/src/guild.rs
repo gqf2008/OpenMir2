@@ -43,7 +43,8 @@
 //!    `ally_guild` 只落盘不登记。本仓按卡 `openmir2-guild-ally-model-write`（S3，意图臂）恢复两处
 //!    `Add`；缺省不可达（生产无调用点 + `EnableAuthAlly` 恒 false），见卡面证明。
 //!
-//! 这些将来若要「修好」，另开 `S-*` 卡，**不在本卡**。
+//! 第 1–4 条若将来要「修好」，另开卡；第 5 条（联盟表）已由卡
+//! `openmir2-guild-ally-model-write` 按意图臂恢复两处 `Add`（缺省不可达，见卡面）。
 //!
 //! ## 本片范围（第①片）
 //!
