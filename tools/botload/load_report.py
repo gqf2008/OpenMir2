@@ -2531,13 +2531,41 @@ def cmd_selftest(_args):
            "分片 tick mean = 求和 tick_sum_ms / 求和 tick_samples（250/2），实得 " + str(_t.get("mean_ms")))
     expect(merge_shard_stats([_sA]) is _sA, "单分片 merge 必须原样返回（向后兼容）")
 
+    # 10) argparse help 渲染冒烟（卡 openmir2-loadreport-summarize-help-crash，2026-12-08）：
+    #     help= 文本会被 argparse 当格式串执行 `help % params`，字面百分号必须写成 %%。
+    #     Py3.12 下单 `%` 后跟全角括号会 ValueError：summarize -h rc=1 且有 traceback。
+    #     牙：把任一 help 里的 %% 改回单 % ⇒ 本项 RED（selftest rc=1），不是恒绿。
+    def _render_summarize_help():
+        import contextlib as _cl
+        import io as _io
+        _buf = _io.StringIO()
+        _argv0 = sys.argv
+        try:
+            sys.argv = [(_argv0[0] if _argv0 else "load_report.py"), "summarize", "-h"]
+            try:
+                with _cl.redirect_stdout(_buf):
+                    main()
+            except SystemExit as _exc:
+                return _exc.code in (0, None), _buf.getvalue()
+            except Exception as _exc:  # 冒烟：任何异常都必须判红，而不是炸出 traceback
+                return False, "%s: %s" % (type(_exc).__name__, _exc)
+            return False, "help 未以 SystemExit(0) 退出"
+        finally:
+            sys.argv = _argv0
+
+    _h_ok, _h_text = _render_summarize_help()
+    expect(_h_ok, "summarize -h 必须可渲染且 rc=0（help 里的字面 % 需写成 %%），实得: "
+           + _h_text.strip().splitlines()[-1] if _h_text.strip() else "summarize -h 无输出")
+    expect("登录成功率阈值" in _h_text and "在线（本会话收到 SM_LOGON 的假人数）占比阈值" in _h_text,
+           "summarize -h 输出必须含阈值文案（登录/在线占比阈值），实得 %d 字符" % len(_h_text))
+
     if not ok:
         print("RED: load_report selftest 有未通过项")
         return 1
     print("GREEN: load_report selftest 全过（分位数/尾部敏感/登录阈值牙齿/在线判据牙齿/掉线分窗/内存斜率/"
           "残余丢包方向/本机负载窗/internal_errors 阈值与 fail-closed/白名单四牙/错误类别普查逐类与对账/"
           "异常块四形态/真实模板跨行/diagnosable R2（无类型/混合/跨块必红）/"
-          "scene_null 0.5% 上界与必列/BotSrv 崩溃三项/窗口准入）")
+          "scene_null 0.5% 上界与必列/BotSrv 崩溃三项/窗口准入/argparse help 渲染）")
     return 0
 
 
@@ -2744,12 +2772,12 @@ def main():
     s.add_argument("--bots-runtime", default="",
                    help="BotSrv 运行时证据 bots_runtime.json（A2：退出码/OOM/Application Error；可选）")
     s.add_argument("--login-threshold", type=float, default=None,
-                   help="登录成功率阈值（%）；缺省按档位取（tier>=1000 为 95%，其余 100%）")
+                   help="登录成功率阈值（%%）；缺省按档位取（tier>=1000 为 95%%，其余 100%%）")
     s.add_argument("--allow-missing-tick", action="store_true",
                    help="显式放行「本次没有 tick 样本」（报告里会写入 missing_tick_note）；"
                         "不加则缺样本一律判 RED，且 --criteria 不能替代本开关")
     s.add_argument("--world-threshold", type=float, default=None,
-                   help="在线（本会话收到 SM_LOGON 的假人数）占比阈值（%）；缺省不判（T-12）。"
+                   help="在线（本会话收到 SM_LOGON 的假人数）占比阈值（%%）；缺省不判（T-12）。"
                         "bot-smoke -RequireWorld 用 100，用于证明「抹掉某假人的进世界证据 ⇒ 判据必红」")
     s.add_argument("--in-world-gate-pct", type=int, default=90,
                    help="结论准入闸门（卡 openmir2-loadgate-inworld-gate-60s）：末样本 in_world/目标人数"
