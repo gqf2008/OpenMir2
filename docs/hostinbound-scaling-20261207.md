@@ -129,7 +129,7 @@
 
 | 桶 | 定义 | 代码落点（符号锚） | 在 `HostInbound` 段内？ |
 | --- | --- | --- | --- |
-| 解析 | 线级拆包、EDCode 解密、12B 头解出、说话者定位、GBK 尾 | `mir2-rs/bins/game-gate/src/lib.rs:1290` `edcode::decode`；`mir2-rs/bins/game-gate/src/lib.rs:1233` `rebuild_command_frame` | **不在**：网关进程完成，`HostInbound` 收到的已是结构化 `GateEvent::Command` |
+| 解析 | 线级拆包、EDCode 解密、12B 头解出、说话者定位、GBK 尾 | `mir2-rs/bins/game-gate/src/lib.rs` `edcode::decode`；`mir2-rs/bins/game-gate/src/lib.rs` `rebuild_command_frame` | **不在**：网关进程完成，`HostInbound` 收到的已是结构化 `GateEvent::Command` |
 | 校验 | 会话/角色解析、目标合法性（地图/距离/状态）、各 handler 入口门 | `GateEvent::Command` 入口 + 各 `handle_*_cmd` 内部；查表经 `OnlineRegistry` / `SessionRegistry` / `DisplayTable` | 在 |
 | 派发 | ident 分支 + handler 体（世界态修改、RNG、广播帧构建） | 派发链：`handle_move_cmd` / `handle_hit_cmd` / `handle_party_cmd` / `handle_spell_cmd_with_magic` 等（`mir2-rs/bins/game-svr/src/lib.rs`，符号锚） | 在 |
 | 排队 | （入）mpsc 取事件 + 条数/墙钟预算；（出）逐观察者 `SimToGate::SendFrame` 入队 | `EventDrain` / `EventDrainBudget`（`max_events=2000`、`max_wall=50ms`）；`SimToGate::SendFrame { socket, body: Vec<u8> }` | 在（真正写出在 `HostFrames` / `HostAoiDownlink`，已独立计量） |
