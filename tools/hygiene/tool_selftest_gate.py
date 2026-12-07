@@ -171,6 +171,11 @@ REGISTRY = [
     ("load_report", ["tools/botload/load_report.py", "selftest"], False),
     # 卡 openmir2-botsrv-loh-growth：counters CSV -> A8-trend 复算（合成夹具 13 条；缺计数器/空样本/坏时间戳 fail-closed）。
     ("counters_series", ["tools/botload/counters_series.py", "--selftest"], False),
+    # 卡 `openmir2-gate-noncritical-flood`：`gate_stats.ndjson` 只读账本复算器（首尾差分出
+    # drop/sent/coalesce_*；turn 洪泛识别 = 丢弃率 >50% 且 top2 ∈ {10,41}；合并开关两向
+    # fail-closed：on 零活动 / off 有计数都 RED；`coalesce_slots_max > 4096` 判有界破坏）。
+    # 自测 8 组（洪泛/低占比/非 turn top/缺字段/超上限/off 有活动/on 零活动/坏 JSON），离线 <1s。
+    ("gate_stats_recompute", ["tools/botload/gate_stats_recompute.py", "--selftest"], False),
     ("prepare_safe_login", ["tools/loginfixture/prepare_safe_login.py", "--selftest"], False),
     ("preflight_private_stack", ["tools/window/preflight_private_stack.py", "--selftest"], False),
     # 卡 openmir2-docs-gate-rc-semantics（Leader 2026-10-27 批准扩写集）：窗口期两个 PowerShell
