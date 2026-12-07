@@ -109,6 +109,12 @@ impl DeferredAdmission {
         Self::new(budget)
     }
 
+    /// 等待预算（毫秒；sim 侧输入源副本 TTL = `2 ×` 本值）。
+    #[must_use]
+    pub(crate) fn budget_ms(&self) -> i64 {
+        self.budget_ms
+    }
+
     #[must_use]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
