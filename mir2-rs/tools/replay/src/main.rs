@@ -35,7 +35,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Record {
     kind: String,
     #[serde(default)]
@@ -127,6 +127,9 @@ struct Stats {
     internal_msgs: usize,
     /// 明文动作帧（`#+GD/<tick>!`）条数
     act_frames: usize,
+    /// act 帧 rtime<=0 的样本数（2^31 ms 后为负、2^32 ms 回绕为 0/小正值；
+    /// oracle `if rtime <= 0 then Exit` 忽略，不算 tick 样本、不算文法不符）
+    act_ignored: usize,
     /// act 帧 body 口径不符数（导出器对这类帧的 body 口径，A-9；非行为差异）
     act_body_skew: usize,
     /// act 帧上一个 rtime（单调性判据）
@@ -498,23 +501,31 @@ fn process_act_frame(rec: &Record, lineno: usize, raw_orig: &[u8], st: &mut Stat
             None => {
                 st.byte_mismatch += 1;
                 st.diff(format!(
-                    "line {}: act 帧文法不符（应为 `+GD/<正整数>`）: {:?}",
+                    "line {}: act 帧文法不符（应为 `+GD/<int32 十进制>`）: {:?}",
                     lineno + 1,
                     String::from_utf8_lossy(payload)
                 ));
             }
             Some(rtime) => {
                 st.act_frames += 1;
-                if let Some(prev) = st.last_act_rtime {
-                    if rtime <= prev {
-                        st.field_mismatch += 1;
-                        st.diff(format!(
-                            "line {}: act 帧 rtime 非单调（{rtime} <= 上一个 {prev}）",
-                            lineno + 1
-                        ));
+                // oracle `if rtime <= 0 then Exit`：2^31 ms 后为负、2^32 ms 回绕为 0/小正值，
+                // 都不是有效 tick 样本。**同时清空单调基线**——回绕后的首个正值重新起算，
+                // 否则跨 2^32 回绕会被本判据误判成「非单调」（卡 `openmir2-gd-negative-int32-replay`）。
+                if rtime <= 0 {
+                    st.act_ignored += 1;
+                    st.last_act_rtime = None;
+                } else {
+                    if let Some(prev) = st.last_act_rtime {
+                        if rtime <= prev {
+                            st.field_mismatch += 1;
+                            st.diff(format!(
+                                "line {}: act 帧 rtime 非单调（{rtime} <= 上一个 {prev}）",
+                                lineno + 1
+                            ));
+                        }
                     }
+                    st.last_act_rtime = Some(rtime);
                 }
-                st.last_act_rtime = Some(rtime);
                 // ① 逐字节：`#` + payload + `!`
                 let mut reenc = Vec::with_capacity(payload.len() + 2);
                 reenc.push(b'#');
@@ -656,8 +667,8 @@ fn report(path: &str, coverage: bool, sabotage: Sabotage, st: &Stats) -> bool {
     println!("内部帧（MemoryPack）: {}", st.internal_msgs);
     println!("外部 kind 向量（storage 等）: {}", st.foreign_vectors);
     println!(
-        "明文动作帧(#+…!): {}（其中 body 口径与导出器不符 {}，A-9）",
-        st.act_frames, st.act_body_skew
+        "明文动作帧(#+…!): {}（其中 rtime<=0 忽略 {}；body 口径与导出器不符 {}，A-9）",
+        st.act_frames, st.act_ignored, st.act_body_skew
     );
     println!("byte mismatches (①): {}", st.byte_mismatch);
     println!("field mismatches (②): {}", st.field_mismatch);
@@ -731,5 +742,59 @@ fn main() -> Result<()> {
         (Sabotage::None, true) => Ok(()),
         (_, true) => std::process::exit(3), // 红检未检出：门禁失效
         (_, false) => std::process::exit(1), // 红（含红检被检出的预期红）
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(st: &mut Stats, payload: &str) {
+        let raw = format!("#{payload}!").into_bytes();
+        let rec = Record {
+            kind: "s2c".to_string(),
+            dir: Some("s2c".to_string()),
+            raw_hex: Some(hex::encode(&raw)),
+            ..Record::default()
+        };
+        process_act_frame(&rec, 0, &raw, st);
+    }
+
+    /// **A2**：`rtime <= 0` 是合法语法，按 oracle `if rtime <= 0 then Exit` 忽略——
+    /// 不得判 byte_mismatch，也不得成为 tick 单调基线。
+    /// 牙：把 `rtime <= 0` 分支改成 `byte_mismatch += 1`（或删掉忽略）⇒ 本用例红。
+    #[test]
+    fn nonpositive_act_rtime_is_ignored_not_byte_mismatch() {
+        let mut st = Stats::default();
+        feed(&mut st, "+GD/-1");
+        feed(&mut st, "+GD/0");
+        feed(&mut st, "+GD/-2147483648");
+        assert_eq!(st.byte_mismatch, 0, "rtime<=0 不是文法不符");
+        assert_eq!(st.act_ignored, 3);
+        assert_eq!(st.act_frames, 3);
+        assert_eq!(st.last_act_rtime, None, "非正样本不得成为 tick 基线");
+    }
+
+    /// **A2（2^32 回绕）**：负值段被忽略后，回绕后的首个小正值重新起算，
+    /// 不得与回绕前的大正值比较而误判「非单调」。
+    /// 牙：删掉忽略分支里的 `last_act_rtime = None` ⇒ 本用例 field_mismatch 变 1。
+    #[test]
+    fn wrapped_rtime_after_ignored_samples_restarts_monotonic_baseline() {
+        let mut st = Stats::default();
+        feed(&mut st, "+GD/2147483647"); // 2^31-1：回绕前最后一个正值
+        feed(&mut st, "+GD/-2147483647"); // 2^31 ms 后为负：忽略
+        feed(&mut st, "+GD/5"); // 2^32 ms 回绕后重新从小正值起算
+        assert_eq!(st.field_mismatch, 0, "跨 2^32 回绕不得判非单调");
+        assert_eq!(st.act_ignored, 1);
+        assert_eq!(st.last_act_rtime, Some(5));
+    }
+
+    /// 无回绕标记时，正数回退仍判非单调（判据没有整体放宽）。
+    #[test]
+    fn genuine_non_monotonic_positive_samples_still_red() {
+        let mut st = Stats::default();
+        feed(&mut st, "+GD/10");
+        feed(&mut st, "+GD/9");
+        assert_eq!(st.field_mismatch, 1);
     }
 }
