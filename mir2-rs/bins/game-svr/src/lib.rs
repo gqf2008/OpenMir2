@@ -12469,6 +12469,10 @@ fn handle_shop_cmd_inner(
                 );
                 world.rng = rng;
                 apply_script_world_actions(world, &mut script_world, world_actions2);
+                // **卡 `openmir2-script-host-setters`（review 1d P2-1）**：`@back` 第二轮脚本的
+                // `CHANGEPKPOINT` 同样必须写穿实体并发 656（与第一轮同序：世界副作用之后、
+                // 传送落地之前；不接则 `@back` 目标标签里的改 PK 当场不生效、登出可能写丢）。
+                apply_script_pk_writeback(&*sg, session, world, online, gates);
                 // **卡 `openmir2-npc-script-teleport-wiring`**：`@back` 第二轮脚本的
                 // `MAPMOVE`/`MAP` 与第一轮共用同一条队列、按动作序落地。
                 apply_pending_space_moves(
@@ -18177,11 +18181,9 @@ fn build_save_record_with_map_name(
     rec.data.is_master = sg.gm.is_master;
     rec.data.dear_name = (!sg.gm.dear_name.is_empty()).then(|| sg.gm.dear_name.clone());
     rec.data.game_gold = sg.game_gold;
-    // `MakeSaveRcd`（`WorldServer.cs:1283`）：`playerInfo.PKPoint = playObject.PkPoint`。
-    // 实体是生活态权威（战斗/GM/脚本都写它）⇒ 存档取派生快照；登录载入见 `WorldServer.cs:1145`。
-    if let Some(d) = derived {
-        rec.data.pk_point = d.pk_point;
-    }
+    // `MakeSaveRcd`（`WorldServer.cs:1283`）的 pk 写点**唯一**：上面实体派生分支里的
+    // `rec.data.pk_point = d.pk_point`（卡 `openmir2-save-pk-point-writeback`）。本卡曾在此
+    // 再写一次同值（合并前该卡尚未进基线）——review 1d P3 指出重复，已去重，不保留第二写点。
     // `WorldServer.cs:1293`：`playerInfo.GamePoint = playObject.GamePoint`（`$GAMEPOINT` 落库）。
     rec.data.game_point = sg.game_point;
     // `MakeSaveRcd`（`WorldServer.cs:1287`）：`playerInfo.CreditPoint = playObject.CreditPoint`
@@ -29079,6 +29081,10 @@ fn drain_delay_callbacks(
             );
             let mut no_world_ctx: Option<&mut ScriptWorldCtx<'_>> = None;
             apply_script_world_actions(world, &mut no_world_ctx, world_actions);
+            // **卡 `openmir2-script-host-setters`（review 1d P2-1）**：延时回调脚本的
+            // `CHANGEPKPOINT` 同样写穿实体并发 656（与点击路径同序、传送落地之前；
+            // 不接则到点回调里的改 PK 当场不生效、登出可能写丢）。
+            apply_script_pk_writeback(&*sg, session, world, online, gates);
             apply_pending_space_moves(world, online, gates, registry, session, &name);
             for slot in use_slots {
                 sync_use_item_slot_to_entity(world, sg, slot);
@@ -128911,6 +128917,147 @@ CHANGEPKPOINT - 100
                 .iter()
                 .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
             "跨 PvpLevel 档（1 → 0）⇒ RefNameColor ⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
+            frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（review 1d P2-1）**：`@back` **第二轮**脚本里的
+    /// `CHANGEPKPOINT` 同样必须写穿实体并刷新名色（两轮脚本共用同一宿主写面；漏接则
+    /// `@back` 回跳目标标签里的改 PK 当场不生效、登出时可能写丢）。
+    ///
+    /// 牙：删掉 `@back` 支的 `apply_script_pk_writeback` 调用 ⇒ pk 停在 100、无 656。
+    #[test]
+    fn script_change_pk_point_in_back_round_writes_entity_and_emits_656() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+老人。\\ <改PK/@prev> <回到/@back>
+
+[@prev]
+#ACT
+CHANGEPKPOINT - 100
+#SAY
+改好了\\ <随便/@again> <回到/@back>
+
+[@again]
+#SAY
+好的\\ <回到/@back>
+",
+                ),
+            ],
+            2,
+        );
+        let hero = f.sessions["hero"].actor_id;
+        // 先跑 `@main`：说词里的 `<改PK/@prev> <回到/@back>` 进 `can_jmp_labels`。
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        let _ = f.drain();
+        // ① 选中 `@prev`：第一轮把 100 改成 0（同时把标签账本推到 curr=@prev、go_back=@main）。
+        f.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        f.dlg_select(f.elder_id, "@prev");
+        let _ = f.drain();
+        assert_eq!(
+            f.world.entities.pvp_state(hero).unwrap().pk_point,
+            0,
+            "第一轮 @prev 的 CHANGEPKPOINT - 100 先落地（本用例的前置）"
+        );
+        // ② 复位成 100；先选一个普通标签 `@again` 把 `go_back` 推到 `@prev`
+        //（`base_user_select`：普通标签 ⇒ go_back=旧 curr），再按 `@back` ⇒ **第二轮**重跑 @prev。
+        f.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        f.dlg_select(f.elder_id, "@again");
+        let _ = f.drain();
+        assert_eq!(
+            f.shop_sessions["hero"].script_go_back_lable, "@prev",
+            "@back 的目标标签 = go_back 账本（应为 @prev）"
+        );
+        f.dlg_select(f.elder_id, "@back");
+        let pk = f.world.entities.pvp_state(hero).unwrap().pk_point;
+        assert_eq!(
+            pk, 0,
+            "@back 第二轮脚本的 CHANGEPKPOINT - 100 必须写穿实体（100 → 0）"
+        );
+        let frames = f.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "跨 PvpLevel 档（1 → 0）⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
+            frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（review 1d P2-1）**：`DELAYCALL` 到点回调里的
+    /// `CHANGEPKPOINT` 必须写穿实体并刷新名色（`drain_delay_callbacks` 与点击路径共用写面；
+    /// 漏接则到点脚本里的改 PK 当场不生效、登出时可能写丢）。
+    ///
+    /// 牙：删掉 `drain_delay_callbacks` 的 `apply_script_pk_writeback` 调用 ⇒ pk 停在 100。
+    #[test]
+    fn script_change_pk_point_in_delay_callback_writes_entity_and_emits_656() {
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+国王。
+",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+DelayCall 1000 @later
+break
+
+[@later]
+#ACT
+CHANGEPKPOINT - 100
+",
+                ),
+            ],
+            2,
+        );
+        let hero = rig.sessions["hero"].actor_id;
+        rig.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        rig.direct_goto("@main");
+        // 未到点：零改动。
+        rig.drain_delay();
+        assert_eq!(
+            rig.world.entities.pvp_state(hero).unwrap().pk_point,
+            100,
+            "未到点 ⇒ 回调不执行"
+        );
+        // 强制到点（与既有 delaycall 用例同法：两半各拨回 10s）。
+        {
+            let st = &mut rig.sessions.get_mut("hero").unwrap().delay;
+            st.delay_tick = st.delay_tick.wrapping_sub(10_000);
+            st.time_goto_tick = st.time_goto_tick.wrapping_sub(10_000);
+        }
+        rig.drain_delay();
+        let pk = rig.world.entities.pvp_state(hero).unwrap().pk_point;
+        assert_eq!(
+            pk, 0,
+            "到点回调的 CHANGEPKPOINT - 100 必须写穿实体（100 → 0）"
+        );
+        let frames = rig.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "跨 PvpLevel 档（1 → 0）⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
             frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
         );
     }

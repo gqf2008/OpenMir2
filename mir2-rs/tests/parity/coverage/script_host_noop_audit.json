@@ -2,7 +2,7 @@
   "card": "openmir2-script-host-noop-audit",
   "author": "openmir2-worker-63",
   "base_oid": "14ec2e943",
-  "line_baseline": "openmir2-2e S4 分支（2026-12-08 合 walgit/master 1de373f5a 后重钉）：`line`/`mod_line`/`mod_ref` 取 `engine/mod.rs` 两个 trait 体内 `fn` 声明行；`evidence.line` 取 `npc.rs` 对应 impl 块内声明行；行号按合并后源码逐符号重钉，语义/`verdict`/`safe_kind`/`counts` 与 oracle 锚不变。上一版基线 master 14ec2e943（2026-10-25）；S4 的 18 行（含 11 行既有合并已覆写未回填）按覆写事实翻 safe。",
+  "line_baseline": "openmir2-2e S4 分支（2026-12-08 合 walgit/master 1de373f5a 后重钉）：`line`/`mod_line`/`mod_ref` 取 `engine/mod.rs` 两个 trait 体内 `fn` 声明行；`evidence.line` 取 `npc.rs` 对应 impl 块内声明行；行号按合并后源码逐符号重钉，语义/`verdict`/`safe_kind`/`counts` 与 oracle 锚不变。上一版基线 master 14ec2e943（2026-10-25）；本卡台账修正 21 处：18 行翻案（S4 的 10 名 + 11 行既有合并已覆写未回填，去重后 18）+ 2 行 DELAYCALL 回填 + 1 行 safe_kind 校正。",
   "line_policy": "npc.rs / mod.rs 行号仅作文档参考；自检门按**符号**校验（impl 块内方法成员、mod.rs 内 fn 声明、行号只需落在该 impl 块范围内）。oracle（src/**，冻结面）仍按 file:line 精确核行。",
   "tier": "L",
   "oracle_root": "src/ (C# 参照实现)",

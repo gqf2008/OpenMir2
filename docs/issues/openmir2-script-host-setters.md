@@ -1,7 +1,7 @@
 # S4 脚本宿主 setter 缺省空写面——批次落地记录
 
 > **状态**：2026-12-07，分支 `card/script-host-setters`（作者 `openmir2-2e`）。
-> **上游**：台账卡 `openmir2-script-host-noop-audit`（168 行缺省实现清单，
+> **上游**：台账卡 `openmir2-script-host-noop-audit`（合并 master 后 171 行缺省实现清单；上游清点 168 + marry-pose 3，
 > `mir2-rs/tests/parity/coverage/script_host_noop_audit.json`）。
 > **本卡范围**：把几条「脚本写了、宿主没接」的 `ScriptPlayer` 缺省空写面接到生产宿主，
 > 并给台账门补一条**源 ↔ 台账同步**检查防回退。PK 语义对齐 `openmir2-1d`（卡
@@ -34,6 +34,16 @@
   名色刷新（`(byte)(PkPoint/100)`，`src/M2Server/Player/PlayObject.cs:4352-4355`）。
 - 口径与 `openmir2-1d`（PK 结算设计）一致：结算侧写同一个 `pvp_state.pk_point`，本卡不新增
   第二写点。
+- **写面覆盖**（`apply_script_pk_writeback` 的 7 个调用点）：商人/固定 NPC 点击 `@main`、`@back`
+  **第二轮**（review 1d P2-1 补）、`@StdModeFunc`、`@upgradenow_*`、`@getbackupgnow_*`、
+  `@REPAIROK`、`DELAYCALL` 到点回调（review 1d P2-1 补）；`@Login` 走登录写回块
+  （`LoginScriptWriteBack.pk_point` → 实体）。
+- **边界（结构只读）**：组队/QFunction 漏斗（`run_party_goto_label`）用**快照 player** 执行
+  QFunction 脚本（种子只含 level/gold/bag 等，无 pk 字段、也无 pk 写回通道）⇒ 组队脚本里的
+  `CHANGEPKPOINT` 不落实体（既有 party 漏斗边界，非本卡缺口）；`pose_host`
+  （`pose_host_snapshot` → `PoseHostPlayer`）是对偶会话的**只读快照**，脚本只读不写 ⇒ PK 写面
+  不作用于 pose 对端；固定 NPC 的 NPC 侧 trait（`ScriptNpc for HostNpc`）本身**结构只读**
+  （无玩家状态字段），玩家侧写面只经 `ScriptPlayer` 漏斗。
 
 ## 3. KICK 口径：**接线已通、脚本入口待定**
 
@@ -69,19 +79,27 @@
    归还后调用，避免用占位 RNG 做重算）。
 5. `has_level_up` 也被 `RESTRENEWLEVEL` / `BONUSPOINT` 调用：两者 oracle 同样调
    `HasLevelUp`，本仓按当前等级重算并发升级帧（与 oracle 同义，帧序见 1）。
+6. **写面边界（结构只读）**：组队/QFunction 漏斗用快照 player（无 pk 种子/写回通道）、
+   `pose_host` 是对偶会话的只读快照、`ScriptNpc`（固定 NPC 的 NPC 侧角色）无玩家状态字段
+   —— 这三处脚本里的 `CHANGEPKPOINT`/`CREDITPOINT` 等**不写玩家**（详见 §2）。
 
 ## 6. 台账门（`script_host_noop_audit.py`）扩展
 
 - 新增判据 ⑨ **源 ↔ 台账同步**：解析 `crates/script/src/engine/mod.rs` 两个 trait 体内
-  有缺省体的方法（165 + 3），要求「每个缺省实现都有台账行，或命中 `DEFAULT_EXEMPT`」；
+  有缺省体的方法（`ScriptPlayer` 172 条 = 台账 168 + 4 条豁免；`ScriptNpc` 3 条），要求「每个缺省实现都有台账行，或命中 `DEFAULT_EXEMPT`」；
   反向要求台账每行仍能在源里找到缺省实现。
 - `DEFAULT_EXEMPT` 4 条带理由：`take_say_abort`、`take_world_actions`、
   `use_item_name_count`、`use_item_slot_present`（引擎内部辅助，无同名 C# 方法；源里消失会判红）。
 - 牙（selftest）：⑤ 删一条 `needs_card` 行 ⇒ 红；假来源侧新增 `__fake_new_default__` ⇒ 红在
   同步判据。另修 `mut_tooth2`（原来固定挑 `space_move`，该行已被既有清账改为 safe ⇒ 动态挑
   当下 `needs_card` 行）。
+- **本卡台账修正 21 笔**（合并 master 后）：18 行 verdict 翻案（S4 的 10 名 + 既有合并已覆写
+  未回填的 11 名，去重后 18）+ 2 行 DELAYCALL 回填（`set_delay_call`/`clear_delay_goto`，
+  master 侧 `openmir2-delaycall-followup` 已覆写但台账未回填）+ 1 行 `safe_kind` 校正
+  （`use_item_std_item_present`：approximation → overridden）。另有 `pose_actor_id` 的 oracle
+  行漂移 303→321（`src/BotSrv/Player/RobotPlayer.cs` 后续插入）按事实重钉。
 - **行号基线重钉**：`line_baseline` 上一版 master `14ec2e943`（2026-10-25），其后
-  `mod.rs`/`npc.rs` 增长导致 `--strict-lines` 248 处漂移（selftest 在基线上已红）。本卡按当前
+  `mod.rs`/`npc.rs` 增长导致 `--strict-lines` 270 处漂移（selftest 在基线上已红）。本卡按当前
   源码逐符号重钉 `mod_line`/`mod_ref`/`evidence.line`；语义/verdict/counts/oracle 锚不变。
   `check`、`check --strict-lines`、`selftest` 三者 rc=0。
 
@@ -93,3 +111,15 @@ python -I -B mir2-rs/tests/parity/coverage/script_host_noop_audit.py check --str
 python -I -B mir2-rs/tests/parity/coverage/script_host_noop_audit.py selftest           # rc=0
 cd mir2-rs && cargo test -p game-svr --lib <filter>   # 见提交信息中的红→绿证据
 ```
+
+- 本卡新增 **9 个 `#[test]`**：`script_credit_point_writes_session_and_save_record`、
+  `script_change_pk_point_writes_entity_and_emits_656`、
+  `script_change_pk_point_in_back_round_writes_entity_and_emits_656`（review 1d P2-1）、
+  `script_change_pk_point_in_delay_callback_writes_entity_and_emits_656`（review 1d P2-1）、
+  `script_kick_sets_flags_and_feeds_kick_pending`、`sendmsg_broadcasts_cust_text_and_clears_flag`、
+  `sendmsg_without_merchant_flag_is_zero_frames`、
+  `script_change_level_sets_pending_and_applies_level_up`、
+  `script_change_level_invalid_equals_writes_nothing`。
+- review 1d P2-1 的红→绿：分别摘掉 `@back` 支 / `drain_delay_callbacks` 的
+  `apply_script_pk_writeback` 调用 ⇒ 对应新牙各红一次（`E:/UserTemp/s4-p2-mut-back.log` /
+  `s4-p2-mut-delay.log`），恢复后两牙绿。
