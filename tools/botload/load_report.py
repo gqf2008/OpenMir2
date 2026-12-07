@@ -306,6 +306,13 @@ def summarize_tick(stats, count):
         "register_sent": last.get("register_sent", 0),
         "register_send_closed": last.get("register_send_closed", 0),
         "probe_sent": last.get("probe_sent", 0),
+        # 卡 openmir2-loadgate-tick-sample-missing：tick 样本为 0 时，用「ack 帧是否到达」把缺因分开。
+        # `good_tick_frames` 在 GD ack 到达 BotSrv 时先计数，随后只有 rtime 可解析且 >0 才记样本 ⇒
+        # ack>0 而 samples=0 只能是 rtime 为空/非正（解析失败、开机毫秒回绕），不是「没 ack」。
+        # 字段缺失必须与 0 区分：`tick_counters_present=False` ⇒ judge 判 counters_missing（fail-closed）。
+        "act_frames": last.get("act_frames"),
+        "good_tick_frames": last.get("good_tick_frames"),
+        "tick_counters_present": all(k in last for k in ("tick_samples", "probe_sent", "good_tick_frames")),
         "internal_errors": last.get("internal_errors", 0),
         # A1（2026-11-15）：字段是否存在要单独记 —— 缺失不得静默当 0（judge 里 fail-closed）。
         "internal_errors_present": ("internal_errors" in last),
@@ -1319,6 +1326,39 @@ def evaluate_error_census(tier, allowlist=None, internal_excused=False,
     return ev
 
 
+def classify_tick_missing(tier):
+    """缺 tick 样本的缺因分类（卡 openmir2-loadgate-tick-sample-missing）。
+
+    tick 只在 GD ack 帧到达且 rtime 可解析为正数时才采（BotSrv `LoadMetrics.Tick`），所以
+    「ack 已到但样本为 0」与「探针没发」「ack 没回」是三种完全不同的缺因，报告必须点名，
+    不得只给一句「缺 tick 样本」。计数缺失/null ⇒ counters_missing（fail-closed，不得当已知原因）。
+
+    返回 (cause, detail)；cause ∈ {ack_without_valid_rtime, probe_not_armed_or_not_in_world,
+    no_ack, counters_missing}。
+    """
+    samples = tier.get("samples_total")
+    probe = tier.get("probe_sent")
+    ack = tier.get("good_tick_frames")
+    counts = (f"act_frames={tier.get('act_frames')}, good_tick_frames={ack}, "
+              f"probe_sent={probe}, tick_samples={samples}")
+    if (not tier.get("tick_counters_present")) or samples is None or probe is None or ack is None:
+        return ("counters_missing",
+                f"tick 计数缺失/不可用（{counts}）：无法区分缺因，按 fail-closed 处理")
+    samples, probe, ack = int(samples), int(probe), int(ack)
+    if ack > 0 and samples == 0:
+        return ("ack_without_valid_rtime",
+                f"good_tick_frames={ack} 但 tick_samples=0：GD ack 已到 BotSrv，但帧里的 rtime 为空/非正"
+                f"（解析失败或开机毫秒回绕）⇒ 不记样本（{counts}）")
+    if probe == 0 and ack == 0:
+        return ("probe_not_armed_or_not_in_world",
+                f"probe_sent=0 且 good_tick_frames=0：动作探针没武装/没进世界，本轮没有任何动作短包 ack（{counts}）")
+    if probe > 0 and ack == 0:
+        return ("no_ack",
+                f"probe_sent={probe} 但 good_tick_frames=0：探针发了动作却一帧 ack 都没回来（{counts}）")
+    return ("counters_missing",
+            f"tick_p99_ms=None 但计数不自洽（{counts}）：按 fail-closed 处理")
+
+
 def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_tick=False,
           login_threshold=None, world_threshold=None, bots_runtime=None,
           allowlist=None, census_allowlist=None,
@@ -1357,11 +1397,17 @@ def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_ti
     tick_missing = tier.get("tick_p99_ms") is None
     if tick_missing:
         tier["tick_missing"] = True
+        # 卡 openmir2-loadgate-tick-sample-missing：缺因必须点名（不改 pass/fail 语义）。
+        _tick_cause, _tick_detail = classify_tick_missing(tier)
+        tier["tick_missing_cause"] = _tick_cause
+        tier["tick_missing_detail"] = _tick_detail
         if allow_missing_tick:
             tier["tick_missing_acknowledged"] = True
-            tier["missing_tick_note"] = "本次未采集 tick P99（--allow-missing-tick 显式放行；不得当作 M5 的 tick 基线）"
+            tier["missing_tick_note"] = (f"本次未采集 tick P99（--allow-missing-tick 显式放行；"
+                                         f"缺因 {_tick_cause}：{_tick_detail}；不得当作 M5 的 tick 基线）")
         else:
-            fails.append("缺 tick 样本（tick_p99_ms = None）：默认判 RED；确实拿不到 tick 的场景也必须显式加 --allow-missing-tick")
+            fails.append(f"缺 tick 样本（tick_p99_ms = None）：缺因 {_tick_cause}——{_tick_detail}；"
+                         "默认判 RED；确实拿不到 tick 的场景也必须显式加 --allow-missing-tick")
     elif "tick" in criteria:
         # 2026-11-22 总监裁决：FAIL = Owner 验收线（200ms）；>100ms 降为 WARN（内部余量提示）。
         if tier["tick_p99_ms"] > thresholds["tick_p99_ms"]:
@@ -1843,6 +1889,35 @@ def cmd_selftest(_args):
     t_edge = dict(t7); t_edge["tick_p99_ms"] = 200; t_edge["warns"] = []
     t_edge = judge(t_edge, DEFAULT_THRESHOLDS, ("login", "conn", "tick"))
     expect(t_edge["verdict"] == "GREEN", "P99=200（=FAIL 线）不判红（严格大于才红）")
+
+    # 5a) 缺因点名（卡 openmir2-loadgate-tick-sample-missing）：有 ack 帧必须解释为何无样本。
+    def _no_tick_stats(**kw):
+        return [dict(stats5[0], **kw), dict(stats5[1], **kw)]
+    _s_ack = _no_tick_stats(act_frames=962, good_tick_frames=962, probe_sent=0)
+    _t_ack = summarize_tick(_s_ack, 100)
+    expect(_t_ack["act_frames"] == 962 and _t_ack["good_tick_frames"] == 962
+           and _t_ack["tick_counters_present"] is True,
+           f"summarize 必须带出 ack 计数与 presence：{_t_ack.get('good_tick_frames')}")
+    _j_ack = judge(_t_ack, DEFAULT_THRESHOLDS)
+    expect(_j_ack.get("tick_missing_cause") == "ack_without_valid_rtime",
+           f"ack>0 且 samples=0 必须点名 ack_without_valid_rtime，实得 {_j_ack.get('tick_missing_cause')}")
+    expect(any("ack_without_valid_rtime" in f and "good_tick_frames=962" in f for f in _j_ack["fails"]),
+           "RED 文案必须带缺因分类与三计数（good_tick_frames=962）")
+    _j_np = judge(summarize_tick(_no_tick_stats(act_frames=0, good_tick_frames=0, probe_sent=0), 100),
+                  DEFAULT_THRESHOLDS)
+    expect(_j_np.get("tick_missing_cause") == "probe_not_armed_or_not_in_world",
+           f"probe/ack 全 0 必须点名 probe_not_armed_or_not_in_world，实得 {_j_np.get('tick_missing_cause')}")
+    _j_na = judge(summarize_tick(_no_tick_stats(act_frames=5, good_tick_frames=0, probe_sent=5), 100),
+                  DEFAULT_THRESHOLDS)
+    expect(_j_na.get("tick_missing_cause") == "no_ack",
+           f"probe>0 且 ack=0 必须点名 no_ack，实得 {_j_na.get('tick_missing_cause')}")
+    expect(t5.get("tick_missing_cause") == "counters_missing",
+           f"计数缺失必须 fail-closed 判 counters_missing，实得 {t5.get('tick_missing_cause')}")
+    expect("tick_missing_cause" not in t7,
+           "有样本时不得出现 tick_missing_cause（既有 GREEN 语义不变）")
+    _j_allow = judge(_t_ack, DEFAULT_THRESHOLDS, allow_missing_tick=True)
+    expect("ack_without_valid_rtime" in _j_allow.get("missing_tick_note", ""),
+           "放行时 missing_tick_note 也必须点名缺因")
 
     # 6) A1（2026-11-15）：internal_errors 判据 —— 默认 0 容忍；有异常必红；0 不变绿；缺字段 fail-closed。
     i3 = ("login", "conn", "tick", "internal")
