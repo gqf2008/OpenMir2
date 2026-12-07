@@ -5,33 +5,57 @@ namespace LoginSrv.Services
         private readonly Dictionary<int, SessionConnInfo> sessionMap = new Dictionary<int, SessionConnInfo>();
         private readonly Dictionary<string, SessionConnInfo> sessionAccountMap = new Dictionary<string, SessionConnInfo>();
 
+        /// <summary>
+        /// 卡 `openmir2-login-srv-sessionclear-crash`：两张表会被两个 hosted service 并发访问——
+        /// TimedService 每 10ms 走 `SessionClearKick()`（`GetSessions()` 内部 `Values.ToArray()`），
+        /// 包处理循环（ClientSession）同时 `AddSession/UpdateSession/Delete/DeleteByAccount`。
+        /// `Dictionary` 非线程安全：枚举期间被改 ⇒ `ToArray()` 的 `CopyTo` 抛越界
+        /// （异常原文："Destination array is not long enough to copy all the items in the collection"）。
+        /// 所有字典访问统一经本锁；`GetSessions()` 在锁内取快照，返回语义（含空表返 null）不变。
+        /// 字段级 `Kicked`/`KickTick` 的写读发生在对象引用上（`SessionConnInfo`），不属字典操作，
+        /// 按 oracle 原状保留（bool/long 写为原子；时序可见性差异已单列说明，卡面登记）。
+        /// </summary>
+        private readonly object _syncRoot = new object();
+
         public void AddSession(int sessionId, SessionConnInfo sessionConnInfo)
         {
-            sessionMap.Add(sessionId, sessionConnInfo);
-            sessionAccountMap.Add(sessionConnInfo.Account, sessionConnInfo);
+            lock (_syncRoot)
+            {
+                sessionMap.Add(sessionId, sessionConnInfo);
+                sessionAccountMap.Add(sessionConnInfo.Account, sessionConnInfo);
+            }
         }
 
         public SessionConnInfo GetSession(string account)
         {
-            return sessionAccountMap[account];
+            lock (_syncRoot)
+            {
+                return sessionAccountMap[account];
+            }
         }
 
         public void UpdateSession(int sessionId, string sServerName, bool isPayMent)
         {
-            if (sessionMap.ContainsKey(sessionId))
+            lock (_syncRoot)
             {
-                sessionMap[sessionId].ServerName = sServerName;
-                sessionMap[sessionId].IsPayMent = isPayMent;
+                if (sessionMap.ContainsKey(sessionId))
+                {
+                    sessionMap[sessionId].ServerName = sServerName;
+                    sessionMap[sessionId].IsPayMent = isPayMent;
+                }
             }
         }
 
         public bool IsLogin(int sessionId)
         {
-            if (sessionMap.ContainsKey(sessionId))
+            lock (_syncRoot)
             {
-                return true;
+                if (sessionMap.ContainsKey(sessionId))
+                {
+                    return true;
+                }
+                return false;
             }
-            return false;
         }
 
         /// <summary>
@@ -39,36 +63,48 @@ namespace LoginSrv.Services
         /// </summary>
         public void DeleteByAccount(string account)
         {
-            if (sessionAccountMap.TryGetValue(account, out SessionConnInfo connInfo))
+            lock (_syncRoot)
             {
-                sessionAccountMap.Remove(account);
-                if (connInfo != null)
+                if (sessionAccountMap.TryGetValue(account, out SessionConnInfo connInfo))
                 {
-                    sessionMap.Remove(connInfo.SessionID);
+                    sessionAccountMap.Remove(account);
+                    if (connInfo != null)
+                    {
+                        sessionMap.Remove(connInfo.SessionID);
+                    }
                 }
             }
         }
 
         public bool IsLogin(string sessionId)
         {
-            if (sessionAccountMap.ContainsKey(sessionId))
+            lock (_syncRoot)
             {
-                return true;
+                if (sessionAccountMap.ContainsKey(sessionId))
+                {
+                    return true;
+                }
+                return false;
             }
-            return false;
         }
 
         public void Delete(string account, int sessionId)
         {
-            if (sessionMap.Remove(sessionId))
+            lock (_syncRoot)
             {
-                sessionAccountMap.Remove(account);
+                if (sessionMap.Remove(sessionId))
+                {
+                    sessionAccountMap.Remove(account);
+                }
             }
         }
 
         public SessionConnInfo[] GetSessions()
         {
-            return sessionMap.Count > 0 ? sessionMap.Values.ToArray() : null;
+            lock (_syncRoot)
+            {
+                return sessionMap.Count > 0 ? sessionMap.Values.ToArray() : null;
+            }
         }
     }
 }
