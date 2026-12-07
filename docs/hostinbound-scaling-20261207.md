@@ -162,36 +162,37 @@
 | 解析 | 0%（不在段内） | 网关侧 |
 | 取事件排队 | <1% | `try_recv` 级操作，每事件百 ns 量级 |
 
-### 6.3 探针设计与零开销牙（**未实现**；建议后续卡）
+### 6.3 探针实现（卡 `openmir2-hostinbound-cost-decomposition`；默认关、零开销牙）
 
-- **API**：复用 `tick_profile::probe_begin` / `probe_end`（`mir2-rs/bins/game-svr/src/tick_profile.rs`，
-  符号锚）。关闭态 = 一次 `bool`/`Option` 判别、**不取 `Instant`、不分配、不写状态**
-  （既有单测已钉：`probe_clock_calls_for_test` 计数、`slow_gate_snapshot_only_over_threshold`、
-  `enabled_profile_accumulates_and_takes_window`）。子探针 `probe` **不写 `tick_sum_ns`**，
-  与父段嵌套计时不会让 `HostUnaccounted` 出负残差。
-- **探针名**（建议）：
-  - `HostInboundDrain`：`EventDrain::next` 取事件（含预算判断）；
-  - `HostInboundResolve`：查表/校验（会话、角色、目标门）；
-  - `HostInboundHandle`：handler 体（不含下面两项）；
-  - `HostInboundEnqueue`：逐观察者 `SimToGate::SendFrame` 帧构建/入队；
-  - `HostInboundLogin`：`LoadDbRequest`/认证类事件（单独一桶，避免登录峰污染稳态）。
-- **计数**：每桶 calls（`record_probe_ns` 已带）；再加**每 ident 计数**（`CM_*` 直方图，窗口输出
-  一行）⇒ 可算「每事件成本 = 桶 ms ÷ 桶 calls」与「每客户端事件率」，补上 §6.2 的缺项。
-- **牙（照 TICKPROF 零开销牙）**：①关闭态 `probe_clock_calls_for_test()==0`；②开启态窗口行含
-  新桶且次数=每 tick 事件数；③A/B：探针关时 500 档 360s 与 master 同判。
+- **API**：`tick_profile::ProbeScope`（构造取起点、`Drop` 结算，`continue`/`break` 也记账）与既有
+  `probe_begin` / `probe_end`（`mir2-rs/bins/game-svr/src/tick_profile.rs`，符号锚）同口径：
+  关闭态 `begin()` 返回 `None`（**不取 `Instant`、不分配、不写状态**），`Drop` 一次 `Option`
+  判别即返回；子探针**不写 `tick_sum_ns`**，嵌套计时不会让 `HostUnaccounted` 出负残差。
+- **探针名（已实现）**：
+  - `HostInboundDrain`：`EventDrain::next` 取事件（mpsc + 条数/墙钟预算）；
+  - `HostInboundCommand`：`Command` 事件体（校验 + 派发 + handler + 帧构建/入队）；
+  - `HostInboundControl`：非 `Command` 事件（登录/关断/控制/管理）；
+  - 段内残差 = `HostInbound − (Drain + Command + Control)`；
+  - **每 ident 计时**（窗口一行）：`Command.ident` 的（累计 ns, 次数），输出 total ms / 次数 / µs/次
+    （按总耗时降序）。
+- **为什么 Resolve / Enqueue 不单独成桶**：每个 handler 自己解析会话/角色/目标（无统一 resolve 点）；
+  出站是 465 个 `SimToGate::SendFrame` 调用点、无中心发送函数（`Gates` 是 `HashMap` 类型别名）
+  ⇒ 帧构建/入队无法在段内单点计时，含在 `HostInboundCommand` 里。若 `Command` 桶占主体且需再拆，
+  另卡做「中心发送封装」或按热门 handler 加子探针（见卡面 `decomposition_note`）。
+- **牙（单测）**：`probe_scope_records_on_drop_and_is_free_when_disabled`（关闭态
+  `probe_clock_calls_for_test` 不增、不写状态；开启态 Drop 各记一条）、
+  `ident_rows_taken_with_window`（窗口带走并清零）。
 - **取数窗口**：一轮 **500 档 360s**（`MIR2_TICK_PROFILE=1`，可选 `MIR2_TICK_PROFILE_SLOW_MS=300`）
-  即可得四桶 ms/tick 与占比；1000 档可选（1000 档门槛见 `openmir2-load-1000-rerun-prereq`）。
-- **归属**：`docs/10k-shard-design-20261116.md` 的 S0 / P0-1
-  `openmir2-hostinbound-cost-decomposition` 已给出同款口径（写集 `tick_profile.rs` +
-  `lib.rs` 只加探针 + docs 报告）。本卡 write_set 仅 docs ⇒ **未实现、未取数**。
+  即可得三桶 ms/tick、占比与每 ident 表；窗口由总监排。
+- **归属**：卡 `openmir2-hostinbound-cost-decomposition`（10k 设计 P0-1 同名卡；与
+  `openmir2-tick-cost-decomposition` 的宿主段拆分不合并）。
 
 ## 7. A7 状态与后续（明示未完成项）
 
-- **已交付**：四桶定义与代码落点（§6）、既有证据的定量锚定（§6.1）、推断占比与不确定度（§6.2）、
-  默认关探针设计与验收牙（§6.3）。
-- **未交付（BLOCKED-by-instrumentation，不是产品 FAIL）**：四桶 **ms/tick 与占比**。
-  既有归档只有整段 `HostInbound`，没有桶内计时与每 ident 计数；不重跑窗口、不改代码的前提下
-  **无法取数**。补齐路径：后续卡实现 §6.3 探针 → 一轮 500 档 360s → 用同口径窗口出表。
+- **已交付**：子项定义与代码落点（§6；三桶 + 段内残差）、既有证据的定量锚定（§6.1）、推断占比与不确定度（§6.2）、
+  默认关探针的**设计与实现**（§6.3；卡 `openmir2-hostinbound-cost-decomposition`）。
+- **未交付（BLOCKED-on-window，不是产品 FAIL）**：三桶 **ms/tick 与占比**、每 ident 表。
+  探针已实现（§6.3）；取数需一轮 500 档 360s 真机窗口，窗口由总监 opc-b9 排。
 - 与 `openmir2-tick-cost-decomposition`（5000 档）的区别：那张卡拆**宿主段**（`HostInbound` 只是
   其中一段，窗口类），本报告拆 **`HostInbound` 内部**；两者互补，不重复。
 
