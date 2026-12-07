@@ -37,6 +37,11 @@
     起栈：任一步端口未就绪 ⇒ 打印 `RED` 并 exit 1；缺 exe/配置 ⇒ `PREREQ_MISSING` 并 exit 2；
           启动前若目标端口已被监听 ⇒ exit 1（**不静默混实现**，先用 `-Stop` 或查清楚谁占着）。
     成功 ⇒ 打印 `FULL_RUST_STACK_OK <pidfile>` 并 exit 0。
+    二进制来源（卡 `openmir2-acceptance-stack-bin-provenance`，**默认 fail-closed**）：
+      `-ExpectBuiltFrom <7..40 hex>` ⇒ 六个 Rust 件自报 rev 前缀匹配且 dirty==0（`-AllowDirty` 显式放行）；
+      `-ExpectedSha name=<64hex>[,…]`（裸 64hex=game-svr）；不给期望也要求自报+profile+路径可读。
+      起栈前失败 ⇒ 不起栈；起栈后逐件核 `Get-Process.Path` == 计划 exe。
+      `-ProvenanceOnly` 只做文件级核验（离线判红）。
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools/m5-acceptance/start_full_rust_stack.ps1 `

@@ -73,6 +73,13 @@
     `-Status` 只按端口实况打印，不改状态。
     起栈：任一步端口未就绪 ⇒ 打印 `RED` 并 exit 1；缺 exe/配置 ⇒ `PREREQ_MISSING` 并 exit 2；
           启动前若目标端口已被监听 ⇒ exit 1（**不静默混实现**，先用 `-Stop` 或查清楚谁占着）。
+    二进制来源（卡 `openmir2-acceptance-stack-bin-provenance`，**默认 fail-closed**）：
+      `-ExpectBuiltFrom <7..40 hex>` ⇒ 每个 Rust 件 `--version` 自报 rev 必须以其为前缀且 dirty==0
+      （开发件用 `-AllowDirty` 显式放行）；`-ExpectedSha name=<64hex>[,…]`（裸 64hex=game-svr）；
+      不给期望也要求自报可读 + profile（debug/release 路径段）可判 + 路径存在 ⇒ 否则**不起栈**。
+      起栈后逐件核 `Get-Process.Path` == 计划 exe（`PROCESS_PATH_OK` / `PROCESS_PATH_MISMATCH`）。
+      判据行：`BIN_PROVENANCE name=… sha256=… profile=… rev=… dirty=… built_at=…` + `BIN_PROVENANCE_OK n`。
+      `-ProvenanceOnly` 只做上述文件级核验（不起栈/不查端口/不连库），供离线判红。
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools/m2-acceptance/start_rust_stack.ps1 `

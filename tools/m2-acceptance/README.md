@@ -59,6 +59,13 @@ powershell -ExecutionPolicy Bypass -File tools/m2-acceptance/selftest.ps1
 `run_acceptance.ps1` 只对「已跑着的栈 / 已采好的产物」取判据；把入口四端口交给 **Rust**
 （5000 `game-svr` / 7000 `login-gate` / 7100 `sel-gate` / 7200 `game-gate`）的起栈一条命令是：
 
+> **被测二进制身份门（卡 `openmir2-acceptance-stack-bin-provenance`，默认 fail-closed）**：
+> 起栈前对每个 Rust 件核 `--version` 自报 `rev` + profile（debug/release）+ 路径，并可用
+> `-ExpectBuiltFrom <7..40 hex>`（自报 rev 前缀 + `dirty==0`，开发件 `-AllowDirty`）与
+> `-ExpectedSha name=<sha>[,…]`（裸 64hex=game-svr）钉住「本次构建」；不符 ⇒ 拒绝起栈。
+> 起栈后复核活进程路径。只想核身份可加 `-ProvenanceOnly`（不查端口/不起栈/不连库）。
+> 输出 `BIN_PROVENANCE name=… sha256=… profile=… rev=… dirty=… built_at=…` 与 `BIN_PROVENANCE_OK n`。
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/m2-acceptance/start_rust_stack.ps1 `
   -RustBinDir E:\tmp\openmir2-m2svr-target\debug
