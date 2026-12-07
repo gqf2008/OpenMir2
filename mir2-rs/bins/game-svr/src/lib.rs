@@ -10842,6 +10842,10 @@ fn handle_click_npc_cmd(
         return false;
     };
     let _gate_idx = entry.gate_idx;
+    // **卡 `openmir2-marry-pose`**：`GetPoseCreate()` 的命令入口快照（在 `get_mut` 之前算）。
+    let pose_host = sessions
+        .get(chr_name)
+        .and_then(|s| pose_host_snapshot(&*world, sessions, &*shop_sessions, s.actor_id));
     let Some(sg) = sessions.get_mut(chr_name) else {
         glog!("WRN", "CM_CLICKNPC：ChrName={chr_name} 无会话态 ⇒ 丢弃");
         return false;
@@ -10998,6 +11002,10 @@ fn handle_click_npc_cmd(
         let session = shop_sessions.entry(chr_name.to_string()).or_default();
         session.script_curr_lable.clear();
         session.script_go_back_lable.clear();
+        // **卡 `openmir2-marry-pose`**：点击 NPC 的 `@main` 也带 `GetPoseCreate()` 快照
+        // （`MARRY` 动作在 oracle 里对任何 NPC 脚本可达）；效应批由 `run_merchant_goto`
+        // 的残留清理兜底（本漏斗未应用 `pending_marry`，登记）。
+        session.pose_host = pose_host.clone();
         // 引擎的 `random` 走**世界同一条** RNG（oracle `SystemShare.RandomNumber`）。
         let mut rng =
             std::mem::replace(&mut world.rng, mir2_shared::rng::RandomNumber::with_seed(0));
@@ -11505,6 +11513,24 @@ enum DeferredSend {
     /// 升级链 `StatusChanged()`（`BaseObject.cs:1514-1517`，`RM_CHARSTATUSCHANGED`=10139→155）
     /// 的其它玩家 657。
     CharStatus { actor_id: i32, status: i32 },
+    /// **卡 `openmir2-marry-pose`**：婚姻/师徒脚本对**其它会话/世界**的有序写请求
+    /// （[`game_svr::npc::MarryEffect`]）。oracle 在脚本动作里当场写同一个 `PlayObject`；
+    /// 本仓 `NpcPlayer` 是快照 ⇒ 发送者队列 flush 之后按动作序应用（`pose` 标签脚本可能
+    /// 再产生 `SENDMSG` 扇出 ⇒ 处理点在 [`handle_shop_cmd`] 的其它 deferred 之前）。
+    Marry(MarryDeferred),
+}
+
+/// [`DeferredSend::Marry`] 的载荷：一次商人脚本对其它会话的有序写批。
+#[derive(Debug)]
+struct MarryDeferred {
+    /// 发起者 `ChrName`（日志）。
+    caller: String,
+    /// 发起者 `ActorId`（`BindDearHuman`/`RefShowName` 的目标兜底）。
+    caller_id: i32,
+    /// 商人 `ActorId`（`pose` 标签脚本跑在**同一** `Merchant.ScriptList` 上）。
+    merchant_id: i32,
+    /// 按动作序的写请求（[`game_svr::npc::MarryOp`]）。
+    effects: Vec<game_svr::npc::MarryEffect>,
 }
 
 /// `ShopFrame` → wire body（`SendDefMessage` 的尾编码口径）。
@@ -12023,6 +12049,11 @@ fn handle_shop_cmd_inner(
         route_to_gate(gates, gate_idx, socket, "商店帧").cloned(),
         socket,
     );
+    // **卡 `openmir2-marry-pose`**：`GetPoseCreate()` 的命令入口快照——必须在
+    // `sessions.get_mut(chr_name)` 之前算（拿不到 `&mut` 别的会话；见 [`pose_host_snapshot`]）。
+    let pose_host = sessions
+        .get(chr_name)
+        .and_then(|s| pose_host_snapshot(&*world, sessions, &*shop_sessions, s.actor_id));
     let Some(sg) = sessions.get_mut(chr_name) else {
         glog!(
             "WRN",
@@ -12200,6 +12231,8 @@ fn handle_shop_cmd_inner(
             }
             // `Merchant.UserSelect`（`Merchant.cs:799`）：`ScriptLable = sData`。
             let session = shop_sessions.entry(chr_name.to_string()).or_default();
+            // **卡 `openmir2-marry-pose`**：本命令的 `GetPoseCreate()` 快照（`@back` 第二轮沿用）。
+            session.pose_host = pose_host.clone();
             // `base.UserSelect`（`NormNpc.cs:1632-1658`）：`ScriptGotoCount=0` + `@back` 账本。
             merchant_base_user_select(session, label);
             session.script_lable = label_full.to_string();
@@ -12292,6 +12325,9 @@ fn handle_shop_cmd_inner(
                     let _ = tx.send(SimToGate::SendFrame { socket, body });
                 }
             }
+            // **卡 `openmir2-marry-pose`**：婚姻/师徒效应批入 deferred（发送者队列 flush 之后、
+            // 其它扇出之前应用；`@back` 第二轮会继续 append）。
+            push_marry_deferred(deferred, chr_name, actor_id, merchant_id, session);
             // **T-142 ⑩（@back 合并排水）**：`@back` 在 oracle 里是**同一个 handler 内两次
             // `GotoLable`**，所有 `SendMsg` 进同一个 `MsgQueue`、handler 末尾才按 `(byte)wIdent`
             // 出队 ⇒ 第一轮的说词必须与第二轮的说词一起排在脚本帧之前。这里把 `@back` 的
@@ -12390,6 +12426,8 @@ fn handle_shop_cmd_inner(
                         let _ = tx.send(SimToGate::SendFrame { socket, body });
                     }
                 }
+                // **卡 `openmir2-marry-pose`**：第二轮脚本的效应批继续入 deferred（序 = 动作序）。
+                push_marry_deferred(deferred, chr_name, actor_id, merchant_id, session);
                 // **T-142 ⑩**：两轮 `GotoLable` 的输出合并成**一次** handler 级排水
                 //（说词按出现序全部先于脚本帧；帧内部由 `emit_script_frames` 的
                 // `NetPriorityQueue` 按 `(byte)wIdent` 出队）。第一轮输出未提前发。
@@ -12962,6 +13000,9 @@ fn handle_shop_cmd_inner(
                 // 文档一致），`out`（修理 OK）在函数尾部才发 ⇒ 线上次序 = 说词 → 脚本帧 → 修理 OK。
                 // 覆盖：`t142_repair_says_precede_script_frames` 逐位钉住该次序。
                 let session = shop_sessions.entry(chr_name.to_string()).or_default();
+                // 修理标签的脚本不可能触发 `MARRY`/`UNMARRY` ⇒ 不装 `GetPoseCreate()` 快照
+                //（避免沿用上一条命令的快照；卡 `openmir2-marry-pose`）。
+                session.pose_host = None;
                 let map_text = pmap.to_string();
                 let mut rng =
                     std::mem::replace(&mut world.rng, mir2_shared::rng::RandomNumber::with_seed(0));
@@ -13164,6 +13205,34 @@ fn handle_shop_cmd(
         &mut deferred,
     );
     queue.flush();
+    // **卡 `openmir2-marry-pose`**：婚姻/师徒效应批在**其它 deferred 之前**应用（`pose` 标签
+    // 脚本可能再 `SENDMSG` 扇出，下面的统一扇出要看见它们；发送者队列已 flush = oracle
+    // 「发送者 `Run` 先排空」）。
+    let all = std::mem::take(&mut deferred);
+    let mut marry: Vec<MarryDeferred> = Vec::new();
+    for d in all {
+        match d {
+            DeferredSend::Marry(m) => marry.push(m),
+            other => deferred.push(other),
+        }
+    }
+    for m in marry {
+        apply_marry_deferred(
+            &m,
+            sessions,
+            shop_sessions,
+            sell_off_sessions,
+            world,
+            online,
+            gates,
+            catalog,
+            item_number,
+            merchant_book,
+            npc_vars,
+            gm,
+            &mut deferred,
+        );
+    }
     let red = npc_vars.sys_msg.red;
     for d in deferred {
         match d {
@@ -13210,8 +13279,331 @@ fn handle_shop_cmd(
                     shop_cfg.send_ref_msg_range,
                 );
             }
+            // 前置 pass 已清空（`Marry` 批在循环前处理）；留臂只为穷尽匹配。
+            DeferredSend::Marry(_) => {}
         }
     }
+}
+
+/// 把会话里的婚姻/师徒效应批转成 [`DeferredSend::Marry`]（空批不产生条目）。
+fn push_marry_deferred(
+    deferred: &mut Vec<DeferredSend>,
+    chr_name: &str,
+    caller_id: i32,
+    merchant_id: i32,
+    session: &mut ShopSession,
+) {
+    if session.pending_marry.is_empty() {
+        return;
+    }
+    deferred.push(DeferredSend::Marry(MarryDeferred {
+        caller: chr_name.to_string(),
+        caller_id,
+        merchant_id,
+        effects: std::mem::take(&mut session.pending_marry),
+    }));
+}
+
+/// **卡 `openmir2-marry-pose`**：把一次商人脚本的婚姻/师徒效应批按**动作序**落地。
+///
+/// oracle 在动作里当场写同一个 `PlayObject`/世界（`ExecutionProcessingSys.cs:3214-3693`）；
+/// 本仓脚本快照拿不到别的会话 ⇒ `NpcPlayer` 入队、这里在发送者 `Run` 排空之后按序应用。
+/// 执行点偏差（`pose` 标签在命令尾而非动作中）与 RNG 序已在卡面登记。
+#[allow(clippy::too_many_arguments)]
+fn apply_marry_deferred(
+    d: &MarryDeferred,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    sell_off_sessions: &mut std::collections::HashMap<String, game_svr::selloff::SellOffState>,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    item_number: &std::sync::atomic::AtomicI32,
+    merchant_book: &game_svr::npc::MerchantScriptBook,
+    npc_vars: &game_svr::npc::NpcVars,
+    gm: Option<&ScriptGmEnv<'_>>,
+    deferred: &mut Vec<DeferredSend>,
+) {
+    apply_marry_effects(
+        &d.effects,
+        d,
+        sessions,
+        shop_sessions,
+        sell_off_sessions,
+        world,
+        online,
+        gates,
+        catalog,
+        item_number,
+        merchant_book,
+        npc_vars,
+        gm,
+        deferred,
+        0,
+    );
+}
+
+/// [`apply_marry_deferred`] 的递归体（`pose` 标签脚本自身还可能产生效应批）。
+#[allow(clippy::too_many_arguments)]
+fn apply_marry_effects(
+    effects: &[game_svr::npc::MarryEffect],
+    d: &MarryDeferred,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    sell_off_sessions: &mut std::collections::HashMap<String, game_svr::selloff::SellOffState>,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    item_number: &std::sync::atomic::AtomicI32,
+    merchant_book: &game_svr::npc::MerchantScriptBook,
+    npc_vars: &game_svr::npc::NpcVars,
+    gm: Option<&ScriptGmEnv<'_>>,
+    deferred: &mut Vec<DeferredSend>,
+    depth: u8,
+) {
+    // 部署语料的互跳链最深一层（男 RequestMarry → 女 @RevMarry）；超过即数据异常，丢弃并留痕。
+    if depth > 2 {
+        glog!(
+            "WRN",
+            "婚姻效应递归深度 >2 ⇒ 丢弃 {} 条 caller={} id={}",
+            effects.len(),
+            d.caller,
+            d.caller_id
+        );
+        return;
+    }
+    for eff in effects {
+        // 目标解析：显式 id 仍在线就用它；否则按名 `GetPlayObject`（FORCE 支的 `DearName`）。
+        let target_id = if eff.target_id != 0 && world.entities.get(eff.target_id).is_some() {
+            Some(eff.target_id)
+        } else {
+            get_play_object_id(online, world, &eff.target_chr)
+        };
+        let target_chr = if !eff.target_chr.is_empty() {
+            eff.target_chr.clone()
+        } else {
+            target_id
+                .and_then(|id| world.entities.get(id))
+                .map(|e| e.name.clone())
+                .unwrap_or_default()
+        };
+        match &eff.op {
+            game_svr::npc::MarryOp::SetDearName(v) => {
+                if let Some(sg) = sessions.get_mut(&target_chr) {
+                    sg.gm.dear_name = v.clone();
+                } else {
+                    // oracle FORCE 支的 `UnMarry.txt` 追加整段被注释 ⇒ 离线对方无任何落盘。
+                    glog!(
+                        "DBG",
+                        "婚姻效应 SetDearName：对方不在线 ⇒ 丢弃 caller={} target={target_chr}",
+                        d.caller
+                    );
+                }
+            }
+            // 三个字段都在活的 `PlayObject` 上（`PlayObject.cs:674/709/711`）⇒ 目标在线即写
+            //（上线者的 `ShopSession` 可能尚未建立，`entry().or_default()` 补建）；目标不在线
+            //⇒ oracle 的 `GetPlayObject` 为 null、无写点 ⇒ 跳过（不凭空建离线条目）。
+            game_svr::npc::MarryOp::SetIsStartMarry(v) => {
+                if sessions.contains_key(&target_chr) {
+                    let ss = shop_sessions.entry(target_chr.clone()).or_default();
+                    ss.is_start_marry = *v;
+                }
+            }
+            game_svr::npc::MarryOp::SetIsStartUnMarry(v) => {
+                if sessions.contains_key(&target_chr) {
+                    let ss = shop_sessions.entry(target_chr.clone()).or_default();
+                    ss.is_start_un_marry = *v;
+                }
+            }
+            game_svr::npc::MarryOp::IncMarryCount => {
+                if sessions.contains_key(&target_chr) {
+                    let ss = shop_sessions.entry(target_chr.clone()).or_default();
+                    ss.marry_count = ss.marry_count.wrapping_add(1);
+                }
+            }
+            game_svr::npc::MarryOp::BindDearHuman {
+                counterpart_chr,
+                counterpart_id,
+            } => {
+                let Some(tid) = target_id else {
+                    glog!(
+                        "DBG",
+                        "婚姻效应 BindDearHuman：目标不在线 ⇒ 丢弃 caller={} target={target_chr}",
+                        d.caller
+                    );
+                    continue;
+                };
+                let cid = if *counterpart_id != 0 {
+                    Some(*counterpart_id)
+                } else {
+                    get_play_object_id(online, world, counterpart_chr)
+                };
+                let Some(cid) = cid else {
+                    continue;
+                };
+                if let Some(p) = world.entities.pvp_state_mut(tid) {
+                    p.dear_human = Some(cid);
+                }
+            }
+            game_svr::npc::MarryOp::RefShowName => {
+                if !target_chr.is_empty() {
+                    shop_sessions
+                        .entry(target_chr.clone())
+                        .or_default()
+                        .pending_show_name_refresh = true;
+                }
+            }
+            game_svr::npc::MarryOp::GotoLabel(label) => {
+                run_pose_label(
+                    d,
+                    &target_chr,
+                    target_id,
+                    label,
+                    sessions,
+                    shop_sessions,
+                    sell_off_sessions,
+                    world,
+                    online,
+                    gates,
+                    catalog,
+                    item_number,
+                    merchant_book,
+                    npc_vars,
+                    gm,
+                    deferred,
+                    depth,
+                );
+            }
+        }
+    }
+}
+
+/// `normNpc.GotoLable(poseHuman, label, false)` 的宿主落地：用**同一**商人脚本给对方跑该标签。
+///
+/// 帧走对方自己的 [`HandlerMsgQueue`]（与 oracle 的 per-recipient `MsgQueue` 同结构），
+/// 跑完立即 flush；`SENDMSG` 扇出进 `deferred`。执行点 = 本命令处理尾（oracle 在动作中），
+/// 偏差与 RNG 序在卡面登记。
+#[allow(clippy::too_many_arguments)]
+fn run_pose_label(
+    d: &MarryDeferred,
+    target_chr: &str,
+    target_id: Option<i32>,
+    label: &str,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    sell_off_sessions: &mut std::collections::HashMap<String, game_svr::selloff::SellOffState>,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    item_number: &std::sync::atomic::AtomicI32,
+    merchant_book: &game_svr::npc::MerchantScriptBook,
+    npc_vars: &game_svr::npc::NpcVars,
+    gm: Option<&ScriptGmEnv<'_>>,
+    deferred: &mut Vec<DeferredSend>,
+    depth: u8,
+) {
+    let Some(tid) = target_id else {
+        glog!(
+            "DBG",
+            "婚姻 pose 标签：目标不在线 ⇒ 丢弃 label={label} caller={}",
+            d.caller
+        );
+        return;
+    };
+    let Some(entry) = online.find_linear_actor(tid) else {
+        return;
+    };
+    let (gate_idx, socket) = (entry.gate_idx, entry.socket);
+    // 对方脚本里的 `GetPoseCreate()`（oracle 读活对象；这里同样是命令入口快照）——
+    // 必须在 `sessions.get_mut` 之前算。
+    let pose_of_pose = pose_host_snapshot(&*world, sessions, &*shop_sessions, tid);
+    let map_text = world
+        .entities
+        .get(tid)
+        .map_or_else(String::new, |e| e.map_id.to_string());
+    let session = shop_sessions.entry(target_chr.to_string()).or_default();
+    session.pose_host = pose_of_pose;
+    let mut rng = std::mem::replace(&mut world.rng, mir2_shared::rng::RandomNumber::with_seed(0));
+    let mut broadcasts: Vec<String> = Vec::new();
+    let Some(sg) = sessions.get_mut(target_chr) else {
+        world.rng = rng;
+        return;
+    };
+    let (says, frames, _slots, world_actions, _added) = run_merchant_goto(
+        merchant_book,
+        d.merchant_id,
+        label,
+        false,
+        sg,
+        target_chr,
+        &map_text,
+        catalog,
+        item_number,
+        npc_vars,
+        session,
+        sell_off_sessions.entry(target_chr.to_string()).or_default(),
+        now_ms() as i32,
+        &mut rng,
+        Some(&*world),
+        gm,
+        &mut broadcasts,
+        false,
+    );
+    world.rng = rng;
+    if !world_actions.is_empty() {
+        glog!(
+            "WRN",
+            "婚姻 pose 标签脚本产生 {} 条世界副作用（CLEARMAPMON/MONGENEX），本路径未接线 ⇒              丢弃 label={label}",
+            world_actions.len()
+        );
+    }
+    let mut q = HandlerMsgQueue::new(
+        route_to_gate(gates, gate_idx, socket, "婚姻 pose 标签帧").cloned(),
+        socket,
+    );
+    if let Some(sg) = sessions.get_mut(target_chr) {
+        emit_merchant_goto_result(
+            "MARRY@pose",
+            label,
+            target_chr,
+            d.merchant_id,
+            &says,
+            &frames,
+            &broadcasts,
+            sg,
+            &*world,
+            &mut q,
+            deferred,
+        );
+    }
+    q.flush();
+    // 对方标签脚本自身的效应批（递归；部署语料深度 ≤1）。
+    let nested: Vec<game_svr::npc::MarryEffect> = std::mem::take(
+        &mut shop_sessions
+            .entry(target_chr.to_string())
+            .or_default()
+            .pending_marry,
+    );
+    apply_marry_effects(
+        &nested,
+        d,
+        sessions,
+        shop_sessions,
+        sell_off_sessions,
+        world,
+        online,
+        gates,
+        catalog,
+        item_number,
+        merchant_book,
+        npc_vars,
+        gm,
+        deferred,
+        depth + 1,
+    );
 }
 
 /// `CM_USERSTORAGEITEM(1031)` / `CM_USERTAKEBACKSTORAGEITEM(1032)` 的派发（⑤-4 第②片）。
@@ -13414,6 +13806,351 @@ fn npc_vars_from(
     v.upgrade_weapon_price = upgrade_weapon_price;
     v.human_max_gold = human_max_gold;
     v
+}
+
+/// `WorldServer.GetPlayObject(name)`（`WorldServer.cs:937-957`）的等价物：
+/// `ChrName` **OrdinalIgnoreCase** 首个、`!Ghost`。返回在线 `ActorId`。
+///
+/// 两处未建模的门（登记）：`IsPasswordLocked/ObMode/AdminMode` 的合取排除在本骨架无生产写点
+/// （`IsPasswordLocked` 只在 `StoragePwd` 非空时置真、`ObMode/AdminMode` 无写点）⇒ 只剩
+/// `!Ghost` 一道门。牙：`login_check_marry_*` 的在线/离线两支。
+fn get_play_object_id(
+    online: &OnlineRegistry,
+    world: &mir2_world_bevy::World,
+    name: &str,
+) -> Option<i32> {
+    if name.is_empty() {
+        return None;
+    }
+    let e = online
+        .iter()
+        .find(|e| e.chr_name.eq_ignore_ascii_case(name))?;
+    let ent = world.entities.get(e.actor_id)?;
+    (!ent.ghost).then_some(e.actor_id)
+}
+
+/// 给自己发一条 `SysMsg`（`BaseObject.SysMsg` ⇒ `SendMsg(RM_SYSMESSAGE)` ⇒ `SM_SYSMESSAGE(100)`）。
+fn send_login_self_sys_msg(
+    tx: Option<&mpsc::UnboundedSender<SimToGate>>,
+    socket: i32,
+    actor_id: i32,
+    color: (u8, u8),
+    text: &str,
+) {
+    let Some(tx) = tx else {
+        return;
+    };
+    let body = smframe::sm_sysmessage(
+        actor_id,
+        u16::from(color.0),
+        u16::from(color.1),
+        &enter::gbk(text),
+    );
+    let _ = tx.send(SimToGate::SendFrame { socket, body });
+}
+
+/// 给**别的在线玩家**发一条 `SysMsg`（oracle `other.SysMsg(...)` ⇒ 对方泵出 `SM_SYSMESSAGE`）。
+fn send_login_other_sys_msg(
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    target_id: i32,
+    color: (u8, u8),
+    text: &str,
+) {
+    let Some(t) = online.find_linear_actor(target_id) else {
+        return;
+    };
+    let Some(tx) = route_to_gate(gates, t.gate_idx, t.socket, "婚姻/师徒提示") else {
+        return;
+    };
+    let body = smframe::sm_sysmessage(
+        target_id,
+        u16::from(color.0),
+        u16::from(color.1),
+        &enter::gbk(text),
+    );
+    let _ = tx.send(SimToGate::SendFrame {
+        socket: t.socket,
+        body,
+    });
+}
+
+/// `Envirnoment.MapDesc`（`MapInfo` 的图标题；本仓 = `MapRegistry::map_desc_of`）。
+fn map_desc_for(
+    world: &mir2_world_bevy::World,
+    registry: Option<&mir2_envir::MapRegistry>,
+    actor_id: i32,
+) -> String {
+    world
+        .entities
+        .get(actor_id)
+        .and_then(|e| registry.and_then(|r| r.map_desc_of(e.map_id).map(str::to_string)))
+        .unwrap_or_default()
+}
+
+/// `PlayObject.CheckMarry()`（`PlayObject.cs:1443` + `PlayObject.Base.cs:2884-2948`）的生产落地
+/// （卡 `openmir2-marry-pose`，#7「登录配偶提示」）。
+///
+/// 门 = `DearName` 非空（调用方按 oracle 的 `if (!string.IsNullOrEmpty(DearName))` 判）。
+/// 消息口径 = **`string.Format` 臂**（`:2895+`）：部署 `String.conf` 模板是 `%d/%m` 写法、无
+/// `{n}` ⇒ 线上文本**原样**（`%d`/`%m` 字面；卡面「Format/Replace 两臂」节）。
+/// `UnMarry.txt` 支（`:2887-2915`）不实现：oracle 里该文件**无写入点**（FORCE 离线追加整段被
+/// 注释，`ExecutionProcessingSys.cs:3675-3682`）⇒ 部署件恒 0 字节 ⇒ 支不可达（登记）。
+/// 11 参是登录配偶提示的多源上下文（会话/世界/在线表/脚本配置），按调用点平铺（同仓约定）。
+#[allow(clippy::too_many_arguments)]
+fn login_check_marry(
+    chr_name: &str,
+    actor_id: i32,
+    socket: i32,
+    tx: Option<&mpsc::UnboundedSender<SimToGate>>,
+    sg: &mut SessionGround,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    cfg: &EnterConfig,
+    registry: Option<&mir2_envir::MapRegistry>,
+    colors: &game_svr::npc::SysMsgCfg,
+) -> usize {
+    let strings = &cfg.string_conf;
+    let dear = sg.gm.dear_name.clone();
+    if dear.is_empty() {
+        return 0;
+    }
+    let man = sg.gm.gender == 0;
+    match get_play_object_id(online, world, &dear) {
+        Some(dear_id) => {
+            // `DearHuman.DearHuman = this`（`:2924`；配偶在线才互相绑）。
+            if let Some(p) = world.entities.pvp_state_mut(dear_id) {
+                p.dear_human = Some(actor_id);
+            }
+            let (dx, dy) = world.entities.get(dear_id).map_or((0, 0), |e| (e.x, e.y));
+            let (mx, my) = world.entities.get(actor_id).map_or((0, 0), |e| (e.x, e.y));
+            let dear_desc = map_desc_for(world, registry, dear_id);
+            let my_desc = map_desc_for(world, registry, actor_id);
+            let chr = chr_name.to_string();
+            let (dxs, dys) = (dx.to_string(), dy.to_string());
+            let (mxs, mys) = (mx.to_string(), my.to_string());
+            let self_tpl = if man {
+                strings.man_login_dear_online_self_msg()
+            } else {
+                strings.wo_man_login_dear_online_self_msg()
+            };
+            let self_msg = crate::strings::format_dotnet(
+                self_tpl,
+                &[
+                    dear.as_str(),
+                    chr.as_str(),
+                    dear_desc.as_str(),
+                    dxs.as_str(),
+                    dys.as_str(),
+                ],
+            );
+            send_login_self_sys_msg(tx, socket, actor_id, colors.blue, &self_msg);
+            let dear_tpl = if man {
+                strings.man_login_dear_online_dear_msg()
+            } else {
+                strings.wo_man_login_dear_online_dear_msg()
+            };
+            let dear_msg = crate::strings::format_dotnet(
+                dear_tpl,
+                &[
+                    dear.as_str(),
+                    chr.as_str(),
+                    my_desc.as_str(),
+                    mxs.as_str(),
+                    mys.as_str(),
+                ],
+            );
+            send_login_other_sys_msg(online, gates, dear_id, colors.blue, &dear_msg);
+            2
+        }
+        None => {
+            let tpl = if man {
+                strings.man_login_dear_not_online_msg()
+            } else {
+                strings.wo_man_login_dear_not_online_msg()
+            };
+            send_login_self_sys_msg(tx, socket, actor_id, colors.red, tpl);
+            1
+        }
+    }
+}
+
+/// `PlayObject.CheckMaster()`（`PlayObject.cs:1446` + `PlayObject.Base.cs:2950-3111`）的
+/// **通知段**（卡 `openmir2-marry-pose`，#7「登录师徒提示」；P11 生产不可达 ⇒ 只做「已有记录
+/// 可达」部分，不新增入口）。
+///
+/// 已实现（依赖记录的 `MasterName/IsMaster`，二者登录装入）：
+/// - 师父在线 ⇒ 自方蓝字 + 对方蓝字（`IsMaster` 用 `MasterOnline*`、否则 `MasterListOnline*`）；
+/// - 师父不在线 ⇒ 自方红字（`MasterNotOnlineMsg` / `MasterListNotOnlineMsg`）。
+///
+/// **未实现（登记）**：`UnForceMasterList/UnMasterList` 两个文件表（部署 0 字节、`SaveUnMasterList`
+/// 无写点）、出师支（`:2970-3010`，需 `MasterOKLevel/CreditPoint/BonusPoint` 三键与
+/// `credit/bonus` 奖励落点）、`MasterHuman/MasterList` 对象引用链（T-168）。
+/// 11 参是师徒提示的多源上下文（会话/世界/在线表/脚本配置），按调用点平铺（同仓约定）。
+#[allow(clippy::too_many_arguments)]
+fn login_check_master(
+    chr_name: &str,
+    actor_id: i32,
+    socket: i32,
+    tx: Option<&mpsc::UnboundedSender<SimToGate>>,
+    sg: &mut SessionGround,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    cfg: &EnterConfig,
+    registry: Option<&mir2_envir::MapRegistry>,
+    colors: &game_svr::npc::SysMsgCfg,
+) -> usize {
+    let strings = &cfg.string_conf;
+    let master = sg.gm.master_name.clone();
+    if master.is_empty() {
+        return 0;
+    }
+    let Some(mid) = get_play_object_id(online, world, &master) else {
+        let tpl = if sg.gm.is_master {
+            strings.master_not_online_msg()
+        } else {
+            strings.master_list_not_online_msg()
+        };
+        send_login_self_sys_msg(tx, socket, actor_id, colors.red, tpl);
+        return 1;
+    };
+    let (mx, my) = world.entities.get(mid).map_or((0, 0), |e| (e.x, e.y));
+    let (sx, sy) = world.entities.get(actor_id).map_or((0, 0), |e| (e.x, e.y));
+    let mdesc = map_desc_for(world, registry, mid);
+    let sdesc = map_desc_for(world, registry, actor_id);
+    let chr = chr_name.to_string();
+    let (mxs, mys) = (mx.to_string(), my.to_string());
+    let (sxs, sys) = (sx.to_string(), sy.to_string());
+    let (self_tpl, other_tpl) = if sg.gm.is_master {
+        (
+            strings.master_online_self_msg(),
+            strings.master_online_master_list_msg(),
+        )
+    } else {
+        (
+            strings.master_list_online_self_msg(),
+            strings.master_list_online_master_msg(),
+        )
+    };
+    let self_msg = crate::strings::format_dotnet(
+        self_tpl,
+        &[
+            master.as_str(),
+            chr.as_str(),
+            mdesc.as_str(),
+            mxs.as_str(),
+            mys.as_str(),
+        ],
+    );
+    send_login_self_sys_msg(tx, socket, actor_id, colors.blue, &self_msg);
+    let other_msg = crate::strings::format_dotnet(
+        other_tpl,
+        &[
+            master.as_str(),
+            chr.as_str(),
+            sdesc.as_str(),
+            sxs.as_str(),
+            sys.as_str(),
+        ],
+    );
+    send_login_other_sys_msg(online, gates, mid, colors.blue, &other_msg);
+    2
+}
+
+/// `PlayObject.MakeGhost()` 的配偶段（`PlayObject.cs:3452-3475`）：向在线配偶发红字，并清双方
+/// `DearHuman`（`:3473-3474`）。文本走 **`.Replace` 臂**（`%d`→`DearName`、`%s`→`ChrName`、
+/// `%m`→`MapDesc`、`%x`/`%y`→坐标）——与 `CheckMarry` 的 `string.Format` 臂不同：部署模板的
+/// `%` 占位符在本路径**真的被替换**（卡面「Format/Replace 两臂」节）。
+///
+/// `MasterHuman/MasterList` 段（师徒下线通知，`:3476-3510`）未建模（T-168）⇒ 只做配偶段（登记）。
+/// 8 参是配偶下线提示的多源上下文（会话/世界/门道/配置），按调用点平铺（同仓约定）。
+#[allow(clippy::too_many_arguments)]
+fn notify_spouse_on_leave(
+    chr_name: &str,
+    sg: &SessionGround,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    cfg: &EnterConfig,
+    registry: Option<&mir2_envir::MapRegistry>,
+    colors: &game_svr::npc::SysMsgCfg,
+) {
+    let dear = sg.gm.dear_name.clone();
+    if dear.is_empty() {
+        return;
+    }
+    let Some(dear_id) = get_play_object_id(online, world, &dear) else {
+        return;
+    };
+    let my_id = online.find_by_chr(chr_name).map(|e| e.actor_id);
+    let (x, y) = my_id
+        .and_then(|id| world.entities.get(id))
+        .map_or((0, 0), |e| (e.x, e.y));
+    let desc = my_id.map_or_else(String::new, |id| map_desc_for(world, registry, id));
+    let tpl = if sg.gm.gender == 0 {
+        cfg.string_conf.man_long_out_dear_online_msg()
+    } else {
+        cfg.string_conf.wo_man_long_out_dear_online_msg()
+    };
+    let msg = tpl
+        .replace("%d", &dear)
+        .replace("%s", chr_name)
+        .replace("%m", &desc)
+        .replace("%x", &x.to_string())
+        .replace("%y", &y.to_string());
+    send_login_other_sys_msg(online, gates, dear_id, colors.red, &msg);
+    // `DearHuman.DearHuman = null; DearHuman = null`（`:3473-3474`）。
+    if let Some(p) = world.entities.pvp_state_mut(dear_id) {
+        p.dear_human = None;
+    }
+    if let Some(id) = my_id {
+        if let Some(p) = world.entities.pvp_state_mut(id) {
+            p.dear_human = None;
+        }
+    }
+}
+
+/// `BaseObject.GetPoseCreate()` 的生产快照（卡 `openmir2-marry-pose`）。
+///
+/// oracle 的脚本执行者是活的 `PlayObject`，`GetPoseCreate()` 每次都重读前方格；本仓
+/// `NpcPlayer` 是快照 ⇒ 在 `handle_shop_cmd_inner` 取 `sessions.get_mut` **之前**算一次
+/// （拿不到 `&mut` 别的会话），[`run_merchant_goto`] 灌进 `NpcPlayer.pose_host`。
+///
+/// 语义对 `GetPoseCreate()`（`BaseObject.cs:1253-1263`）：前方格首个 `!Ghost && !Death`
+/// 对象（[`pose_create_dir`] 用实体自己的 `ai.dir`，不需要展示表）；`is_mutual` =
+/// 对方 `GetPoseCreate() == 自己`；`chr_name` = **会话名**（实体名），`dear_name/master_name/
+/// is_master/gender` 取对方 `GmSession`（oracle 同一 `PlayObject` 字段），`level` 取对方
+/// 会话 `Abil.Level`（无会话 ⇒ 实体 `level`）。
+fn pose_host_snapshot(
+    world: &mir2_world_bevy::World,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    shop_sessions: &std::collections::HashMap<String, ShopSession>,
+    actor_id: i32,
+) -> Option<game_svr::npc::PoseHostPlayer> {
+    let e = world.entities.get(actor_id)?;
+    let target_id = pose_create_dir(world, e.ai.dir, actor_id)?;
+    let te = world.entities.get(target_id)?;
+    let chr = te.name.clone();
+    let sg = sessions.get(&chr);
+    let ss = shop_sessions.get(&chr);
+    let is_mutual = pose_create_dir(world, te.ai.dir, target_id) == Some(actor_id);
+    Some(game_svr::npc::PoseHostPlayer {
+        actor_id: target_id,
+        info: mir2_script::engine::PoseInfo {
+            race: i32::from(te.race),
+            gender: sg.map_or(0, |s| i32::from(s.gm.gender)),
+            level: sg.map_or(i32::from(te.level), |s| i32::from(s.equip.abil.level)),
+            is_mutual,
+            chr_name: chr,
+            dear_name: sg.map(|s| s.gm.dear_name.clone()).unwrap_or_default(),
+            master_name: sg.map(|s| s.gm.master_name.clone()).unwrap_or_default(),
+            is_master: sg.is_some_and(|s| s.gm.is_master),
+        },
+        is_start_marry: ss.is_some_and(|s| s.is_start_marry),
+        is_start_un_marry: ss.is_some_and(|s| s.is_start_un_marry),
+    })
 }
 
 /// 会话态 → [`game_svr::npc::NpcPlayer`] 的快照（商人说词/`GotoLable` 用）。
@@ -14664,6 +15401,24 @@ fn run_merchant_goto(
     // 照旧带物品/佩戴位）。
     let bag_before = sg.state.item_list.clone();
     let use_before = sg.use_items.clone();
+    // 上一轮 Run 的婚姻效应批若无人应用（非商店漏斗）⇒ 丢弃并留痕，防无界增长。
+    if !session.pending_marry.is_empty() {
+        glog!(
+            "WRN",
+            "婚姻效应批残留 ⇒ 丢弃 {} 条 ChrName={chr_name}（上一漏斗未应用）",
+            session.pending_marry.len()
+        );
+        session.pending_marry.clear();
+    }
+    // **卡 `openmir2-marry-pose`**：婚姻/师徒字段的种子必须在下面 `std::mem::take(&mut sg.gm)`
+    // **之前**取（GM 跳线接线时 `sg.gm` 在块内是 Default 占位）。oracle 是同一个 `PlayObject`
+    // 字段（`PlayObject.cs:26/645/674/709/711`、`WorldServer.cs:1134-1136`）。
+    let marry_seed = (
+        i32::from(sg.gm.gender),
+        sg.gm.dear_name.clone(),
+        sg.gm.master_name.clone(),
+        sg.gm.is_master,
+    );
     // `NpcPlayer` 借走 `rng`（`rngf` 闭包）⇒ 收在块里，块结束才把 `rng` 交还，
     // 供满包 `DropItemDown` 的 `StdMode 45` 抽数（`T-159`）。
     let (
@@ -14692,6 +15447,18 @@ fn run_merchant_goto(
         // oracle 的同一个 `PlayObject` 字段：脚本跑前 seed（`OPENYBDEAL` 读 `SaleDeal`，
         // `LableIsCanJmp` 读 `PlayDiceLabel`）。
         seed_player_gold_deal(&mut player, session, sell_off);
+        // **卡 `openmir2-marry-pose`**：婚姻/师徒字段与 `GetPoseCreate()` 快照
+        // （oracle 同一个 `PlayObject`；`Gender` 进 `Gender`/`CheckPoseDir` 条件，
+        // `DearName` 进 `CheckMarry`/`ActionOfMarry` 的首门）。
+        let (seed_gender, seed_dear, seed_master, seed_is_master) = &marry_seed;
+        player.gender = *seed_gender;
+        player.dear_name = seed_dear.clone();
+        player.master_name = seed_master.clone();
+        player.is_master = *seed_is_master;
+        player.is_start_marry = session.is_start_marry;
+        player.is_start_un_marry = session.is_start_un_marry;
+        player.marry_count = session.marry_count;
+        player.pose_host = session.pose_host.clone();
         // **卡 `openmir2-clearmapmon-impl`**：`CLEARMAPMON`/`MONGENEX` 的世界副作用**只入队**，
         // 宿主在脚本尾按同一队列应用（oracle 是动作内同步执行；RNG 面差异见 `NpcPlayer`
         // 字段 `mon_gen_enabled` 的文档与卡面 `window_items`）。
@@ -14752,6 +15519,19 @@ fn run_merchant_goto(
         write_back_player_delay(&player, sg);
         // **A-26/T-207（CHANGEEXP）**：经验写回会话两个同源字段（脚本帧排水读 `state.wabil.exp`）。
         write_back_player_abil_exp(&player, sg);
+        // **卡 `openmir2-marry-pose`**：自方婚姻/师徒字段写回（oracle 同一个 `PlayObject`；
+        // 存档/登录展示名/后续脚本都读会话这一份）。GM 跳线接线时 `sg.gm` 在块内是占位、
+        // 真值在移出的 `gm_sess`（且被 `player.gm` 的桥借住）⇒ 先取快照，块尾归位后再写。
+        let marry_back = (
+            player.dear_name.clone(),
+            player.master_name.clone(),
+            player.is_master,
+        );
+        session.is_start_marry = player.is_start_marry;
+        session.is_start_un_marry = player.is_start_un_marry;
+        session.marry_count = player.marry_count;
+        // 对其它会话/世界的写按动作序入会话队列（调用方在发送者队列 flush 之后应用）。
+        session.pending_marry.extend(player.take_marry_effects());
         // **A-21/T-85（SETMPAMODE）**：脚本动作只记录、宿主落库（同一 tick 的 P25 之前）。
         // oracle 是同一个 `Envirnoment.Flag`；本宿主按「命令处理完 → 落库 → 消费」等价。
         session
@@ -14784,6 +15564,10 @@ fn run_merchant_goto(
         if let Some(s) = gm_sess {
             sg.gm = s;
         }
+        // 婚姻/师徒字段写回（GM 态归位之后 ⇒ 目标恒为会话 `sg.gm`）。
+        sg.gm.dear_name = marry_back.0;
+        sg.gm.master_name = marry_back.1;
+        sg.gm.is_master = marry_back.2;
         out
     };
     // 背包的脚本副作用（`GotoLableTakeItem`/`GotoLableGiveItem`）与上面同一位置回写；
@@ -14985,6 +15769,9 @@ impl guild_official::FixedNpcScript for FixedNpcScriptCtx<'_> {
         Vec<usize>,
     ) {
         // 卡 `openmir2-gm-script-exec-seams`：固定 NPC 路的 GM 跳线（与商人/点击同一桥）。
+        // **卡 `openmir2-marry-pose`**：固定 NPC 漏斗不装 `GetPoseCreate()` 快照（避免沿用
+        // 上一条命令的快照；部署固定 NPC 无 `MARRY` 脚本，登记）。
+        ss.pose_host = None;
         let env = self.gm.as_ref().map(|p| p.with(guilds));
         let (says, frames, slots, _actions, _added) = run_merchant_goto(
             self.book,
@@ -17243,6 +18030,12 @@ fn build_save_record_with_map_name(
         warn_save_fallback(chr_name);
     }
     rec.data.gold = sg.state.gold;
+    // `WorldServer.cs:1289-1291`：`playerInfo.MasterName/IsMaster/DearName` 都从活的
+    // `PlayObject` 写回（`MakeSaveRcd`）。会话 `GmSession` 是这三个字段的唯一真源
+    // （卡 `openmir2-marry-pose`；空串按 `None` 落，保持既有记录的空值形态）。
+    rec.data.master_name = (!sg.gm.master_name.is_empty()).then(|| sg.gm.master_name.clone());
+    rec.data.is_master = sg.gm.is_master;
+    rec.data.dear_name = (!sg.gm.dear_name.is_empty()).then(|| sg.gm.dear_name.clone());
     rec.data.game_gold = sg.game_gold;
     // `WorldServer.cs:1293`：`playerInfo.GamePoint = playObject.GamePoint`（`$GAMEPOINT` 落库）。
     rec.data.game_point = sg.game_point;
@@ -26176,6 +26969,87 @@ fn drain_merchant_disappears(
 /// 出现帧由世界 tick 的 [`drain_aoi_downlink`] 下发；本函数紧跟其后、在该会话**本 tick 实际扫描**
 /// （`ai.search_tick == world.clock_ms`，与 [`drain_aoi_downlink`] 同一判据）时按登录时的队列序
 /// 补发 `after`。扫描前不补发（不猜时机）；扫描前已掉线 ⇒ 缓冲作废。
+/// **卡 `openmir2-marry-pose`**：`RefShowName()` 的宿主落地（`BaseObject.Base.cs:1174-1177`）。
+///
+/// oracle `RefShowName()` ⇒ `SendRefMsg(RM_USERNAME, 0,0,0,0, GetShowName())`：收件人 =
+/// `SendRefMsg` 方格扫描（本仓 [`crate::ref_msg_cache::targets`]，与城堡
+/// [`castle::refresh_show_name_in_area`] 同口径），帧 = `SM_USERNAME(42)`，`Recog` = 被展示者、
+/// `Param` = 展示表里的 `GetChrColor` 缓存、尾 = **当场重算**的 `GetShowName()`
+/// （`DearName/MasterName/IsMaster` 刚变 ⇒ 头顶名变，`PlayObject.cs:3300-3340` + `String.conf`
+/// 五模板）。本仓展示表缓存进图时的值 ⇒ 这里重算并覆写条目，同屏玩家各收一条 42。
+///
+/// 排水序：逐收件人一条队列（[`TickFrameQueue`]，优先级 = `RM_USERNAME & 0xFF` = 165），
+/// 入队序 = 会话名序（`shop_sessions` 键排序）× 收件人序。`GetChrColor` 逐观察者重算
+/// （PK/行会/攻城区）**未接**：直接用展示表缓存的 `name_color`（登记卡面；本骨架里玩家恒
+/// `PLAY_NAME_COLOR`）。
+fn drain_show_name_refresh(
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    cfg: &EnterConfig,
+) -> usize {
+    let mut keys: Vec<String> = shop_sessions
+        .iter()
+        .filter(|(_, s)| s.pending_show_name_refresh)
+        .map(|(k, _)| k.clone())
+        .collect();
+    keys.sort();
+    let priority = (mir2_protocol::messages::RM_USERNAME & 0xFF) as u8;
+    let mut frames = TickFrameQueue::new();
+    let mut sent = 0usize;
+    for chr in keys {
+        if let Some(ss) = shop_sessions.get_mut(&chr) {
+            ss.pending_show_name_refresh = false;
+        }
+        let Some(sg) = sessions.get(&chr) else {
+            continue;
+        };
+        let Some(entry) = online.find_by_chr(&chr) else {
+            continue;
+        };
+        let actor_id = entry.actor_id;
+        // `GetShowName()`：与登录帧 42 的输入同源（`PlayObject.GetShowName` 的 override）。
+        let sn = enter::ShowNameInputs {
+            chr_name: &chr,
+            re_level: sg.equip.re_level,
+            job: sg.equip.job,
+            sex: sg.gm.gender,
+            dear_name: &sg.gm.dear_name,
+            master_name: &sg.gm.master_name,
+            is_master: sg.gm.is_master,
+            show_rank_level_name: cfg.show_rank_level_name,
+        };
+        let show = enter::gbk(&enter::show_name(&cfg.string_conf, &sn));
+        let Some(mut d) = displays.get(actor_id).cloned() else {
+            glog!(
+                "WRN",
+                "RefShowName：ActorId={actor_id} 无展示表条目 ⇒ 42 不产帧（登记）"
+            );
+            continue;
+        };
+        d.show_name = show.clone();
+        let color = d.name_color;
+        displays.set(actor_id, d);
+        for recipient in crate::ref_msg_cache::targets(world, actor_id, cfg.ref_msg_range) {
+            let Some(re) = online.find_linear_actor(recipient) else {
+                continue;
+            };
+            frames.push(
+                re.gate_idx,
+                re.socket,
+                priority,
+                smframe::sm_username(actor_id, color, &show),
+            );
+            sent += 1;
+        }
+    }
+    let _ = frames.flush(online, gates, "婚姻 RefShowName");
+    sent
+}
+
 fn drain_login_tail(
     world: &mir2_world_bevy::World,
     online: &OnlineRegistry,
@@ -32966,6 +33840,29 @@ struct ShopSession {
     /// `&mut World` ⇒ 先收进这里，由 [`apply_pending_space_moves`] 在脚本跑完后按**动作序**
     /// 应用（同一 handler 内，`@back` 两轮脚本共用一条队列）。
     pending_space_moves: Vec<game_svr::npc::PendingSpaceMove>,
+    /// **卡 `openmir2-marry-pose`**：`PlayObject.IsStartMarry`（`PlayObject.cs:709`）。
+    /// oracle 是同一个 `PlayObject` 字段、跨 `CM_MERCHANTDLGSELECT` 调用保持；`MARRY` 无参支置真、
+    /// `REQUESTMARRY`/`RESPONSEMARRY` 读/置假。
+    is_start_marry: bool,
+    /// `PlayObject.IsStartUnMarry`（`PlayObject.cs:711`）。
+    is_start_un_marry: bool,
+    /// `PlayObject.MarryCount`（`PlayObject.cs:674`，`byte`；`UNMARRY` 成功支 +1）。
+    marry_count: u8,
+    /// `GetPoseCreate()` 的命令入口快照（[`game_svr::npc::PoseHostPlayer`]；`None` = 无面向对象）。
+    ///
+    /// 由 `handle_shop_cmd_inner` 在取 `sessions.get_mut` **之前**算好放进本表，
+    /// [`run_merchant_goto`] 灌进 `NpcPlayer.pose_host`。oracle 的动作读活对象、每步重读
+    /// `GetPoseCreate()`；本仓按命令入口快照（同一命令内的多次 `GotoLable` 共用，偏差登记卡面）。
+    pose_host: Option<game_svr::npc::PoseHostPlayer>,
+    /// 本次脚本对**其它会话/世界**的有序写请求（[`game_svr::npc::MarryEffect`]）。
+    ///
+    /// [`run_merchant_goto`] 脚本尾追加（动作序）；`handle_shop_cmd` 在**发送者队列 flush
+    /// 之后**按序应用（见 [`apply_marry_deferred`]）。跨调用不保留：应用后即空。
+    pending_marry: Vec<game_svr::npc::MarryEffect>,
+    /// `RefShowName()` 的展示名重算待落地。脚本路径只置位；`sim_loop` 的
+    /// [`drain_show_name_refresh`] 在持有 `DisplayTable` 的位置重算 `GetShowName()` 并给同屏
+    /// 玩家刷 `SM_USERNAME(42)`（卡 `openmir2-marry-pose`；区 k 暂不排该段，登记）。
+    pending_show_name_refresh: bool,
 }
 
 /// 一个在线角色的**地面交互会话态**（`CM_PICKUP`/`CM_DROPITEM` 用）。
@@ -38779,6 +39676,9 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
                 d.re_level,
             );
             gm.permission = i.permission;
+            // `WorldServer.cs:1134`：`playObject.MasterName = humData.MasterName`
+            // （`from_character` 未收该字段；卡 `openmir2-marry-pose` 补装载面）。
+            gm.master_name = d.master_name.as_deref().unwrap_or("").to_string();
             gm
         },
         state: game_svr::ground::GroundState {
@@ -40670,6 +41570,44 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                             }
                                         }
                                         world.rng = rng;
+                                        // **卡 `openmir2-marry-pose`**：#7 登录尾段
+                                        // （`PlayObject.cs:1443-1446`）：`@Login` 脚本之后
+                                        // `if (DearName != "") CheckMarry(); CheckMaster();`。
+                                        // 门内玩家自己 = 本次进世界会话；消息走自己 socket。
+                                        {
+                                            let colors = npc_vars_base.sys_msg;
+                                            let reg = registry.as_ref();
+                                            if let Some(sg) =
+                                                ground_sessions.get_mut(&head.chr_name)
+                                            {
+                                                let _ = login_check_marry(
+                                                    &head.chr_name,
+                                                    id,
+                                                    socket,
+                                                    own_tx,
+                                                    sg,
+                                                    world,
+                                                    &online,
+                                                    &gates,
+                                                    &enter_cfg,
+                                                    reg,
+                                                    &colors,
+                                                );
+                                                let _ = login_check_master(
+                                                    &head.chr_name,
+                                                    id,
+                                                    socket,
+                                                    own_tx,
+                                                    sg,
+                                                    world,
+                                                    &online,
+                                                    &gates,
+                                                    &enter_cfg,
+                                                    reg,
+                                                    &colors,
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -44880,6 +45818,21 @@ impl HostLoop {
                                     &enter_cfg.trade,
                                     &enter_cfg.catalog,
                                 );
+                                // **卡 `openmir2-marry-pose`**：`MakeGhost()` 的配偶红字 +
+                                // 双方 `DearHuman` 清空（`PlayObject.cs:3452-3475`）。
+                                if let Some(sg) = ground_sessions.get(&chr_name) {
+                                    let colors = npc_vars_base.sys_msg;
+                                    notify_spouse_on_leave(
+                                        &chr_name,
+                                        sg,
+                                        &mut world,
+                                        &online,
+                                        &gates,
+                                        &enter_cfg,
+                                        registry.as_ref(),
+                                        &colors,
+                                    );
+                                }
                                 online_take(&mut online, &chr_name);
                                 // 存档：oracle `CloseUser` 后的 `MakeGhost()` 里调 `SaveHumanRcd`
                                 //（`WorldServer.cs:1077`）——必须在摘世界/移除会话态前拿实时态。
@@ -47172,6 +48125,21 @@ impl HostLoop {
                 }
             }
             host_prof.end("HostAoiDownlink", t);
+        }
+        // **卡 `openmir2-marry-pose`**：`RefShowName()` 的展示名重算 + `SM_USERNAME(42)` 扇出
+        // （脚本/命令路径只置 `ShopSession.pending_show_name_refresh`；这里持有 `displays`）。
+        if phases.has(PhaseSet::AOI_DOWNLINK) {
+            let t = host_prof.begin();
+            let _ = drain_show_name_refresh(
+                &mut world,
+                &mut displays,
+                &online,
+                &gates,
+                &ground_sessions,
+                &mut self.shop_sessions,
+                &enter_cfg,
+            );
+            host_prof.end("HostMarryShowName", t);
         }
         if phases.has(PhaseSet::PERSIST) {
             let svc = proc_svc!(process, PhaseSet::PERSIST, "PERSIST");
@@ -160988,5 +161956,933 @@ mod small_parity_1_tests {
             "PosionDecHealthTime ⇒ world.poison_dec_health_time"
         );
         assert_ne!(w.poison_dec_health_time, 4, "两键不得写串");
+    }
+}
+
+/// **卡 `openmir2-marry-pose` 生产接线牙**（L 级；不吃窗口外的真机证据）。
+///
+/// 覆盖面 = `CM_MERCHANTDLGSELECT` → `run_merchant_goto` → `NpcPlayer` 婚姻覆写 → 效应批
+/// → `apply_marry_deferred`（`DearName`/`DearHuman`/`IsStartMarry`/`RefShowName`）、登录
+/// `CheckMarry`/`CheckMaster`（Format 臂）、`MakeGhost` 配偶段（Replace 臂）、存档回写、
+/// 展示名重算 + `SM_USERNAME(42)`。每块带 1 颗可达变异牙（注释写明删哪行会红）。
+#[cfg(test)]
+mod marry_pose_wiring {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn online_entry(chr: &str, sock: i32, actor: i32) -> OnlineEntry {
+        OnlineEntry {
+            account: format!("acct-{chr}"),
+            chr_name: chr.to_string(),
+            session_id: 1,
+            gate_idx: 0,
+            socket: sock,
+            actor_id: actor,
+        }
+    }
+
+    fn add_player(
+        world: &mut mir2_world_bevy::World,
+        id: i32,
+        name: &str,
+        x: i32,
+        y: i32,
+        dir: u8,
+    ) -> i32 {
+        world.add_entity({
+            let mut e = mir2_world_bevy::EntitySpawn::new(id, name, x, y);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            e.ai.dir = dir;
+            e
+        })
+    }
+
+    /// `husband`(10,10,朝右 2) + `wife`(11,10,朝左 6)，互指（`Direction.Right/Left`，
+    /// `attackwire::front_position` 的口径）。
+    fn pair_world() -> (mir2_world_bevy::World, i32, i32) {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let husband = add_player(&mut world, 101, "husband", 10, 10, 2);
+        let wife = add_player(&mut world, 102, "wife", 11, 10, 6);
+        (world, husband, wife)
+    }
+
+    fn sessions_pair(husband: i32, wife: i32) -> HashMap<String, SessionGround> {
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut sm = crate::tests::test_session_ground(husband);
+        sm.gm.gender = 0;
+        sessions.insert("husband".to_string(), sm);
+        let mut sw = crate::tests::test_session_ground(wife);
+        sw.gm.gender = 1;
+        sessions.insert("wife".to_string(), sw);
+        sessions
+    }
+
+    fn online_pair(husband: i32, wife: i32) -> OnlineRegistry {
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("husband", 901, husband));
+        online_set(&mut online, online_entry("wife", 902, wife));
+        online
+    }
+
+    type Gates = HashMap<u8, mpsc::UnboundedSender<SimToGate>>;
+
+    fn gate0() -> (Gates, mpsc::UnboundedReceiver<SimToGate>) {
+        let (tx, rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: Gates = HashMap::new();
+        gates.insert(0, tx);
+        (gates, rx)
+    }
+
+    /// 部署 `String.conf` 形态的模板源（纯 ASCII，便于逐字节断言；`%d/%m/%x/%y` 是**字面量**）。
+    fn deployed_conf(extra: &str) -> crate::strings::StringConf {
+        let mut text = String::from("[String]\n");
+        text.push_str(extra);
+        crate::strings::parse(text.as_bytes())
+    }
+
+    fn msg_text(body: &[u8]) -> Vec<u8> {
+        mir2_protocol::edcode::decode(&body[mir2_protocol::frame::CommandMessage::SIZE..])
+    }
+
+    fn blue(colors: &game_svr::npc::SysMsgCfg) -> u16 {
+        u16::from(colors.blue.0) | (u16::from(colors.blue.1) << 8)
+    }
+
+    fn red(colors: &game_svr::npc::SysMsgCfg) -> u16 {
+        u16::from(colors.red.0) | (u16::from(colors.red.1) << 8)
+    }
+
+    /// `GetPoseCreate()` 快照（`BaseObject.cs:1253-1263`）：前方格首个非 Ghost/Death 对象、
+    /// 互指标志、对方 `GmSession` 字段、对方 `ShopSession.IsStartMarry`。
+    ///
+    /// 红检：`pose_host_snapshot` 里把 `is_mutual` 恒 `true` ⇒ 背对断言红；删掉 `sessions`
+    /// 读取（`gender/dear_name` 恒缺省）⇒ 字段断言红。
+    #[test]
+    fn pose_snapshot_front_cell_mutual_and_session_fields() {
+        let (mut world, husband, wife) = pair_world();
+        let mut sessions = sessions_pair(husband, wife);
+        sessions.get_mut("wife").unwrap().gm.dear_name = "husband".to_string();
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        shops.insert(
+            "wife".to_string(),
+            ShopSession {
+                is_start_marry: true,
+                ..Default::default()
+            },
+        );
+        let snap = pose_host_snapshot(&world, &sessions, &shops, husband).expect("前方格 = wife");
+        assert_eq!(snap.actor_id, wife);
+        assert_eq!(snap.info.chr_name, "wife");
+        assert_eq!(snap.info.gender, 1, "对方 GmSession.gender");
+        assert_eq!(snap.info.dear_name, "husband");
+        assert!(snap.info.is_mutual, "wife 面朝 husband ⇒ 互指");
+        assert!(
+            snap.is_start_marry,
+            "pose 侧 IsStartMarry 取对方 ShopSession"
+        );
+        // wife 朝右（背对） ⇒ 同格但不相向。
+        world.entities.get_mut(wife).unwrap().ai.dir = 2;
+        let snap = pose_host_snapshot(&world, &sessions, &shops, husband).expect("仍在前方格");
+        assert!(!snap.info.is_mutual, "背对 ⇒ 不互指");
+        // husband 朝上（10,9 空） ⇒ 无前方对象。
+        world.entities.get_mut(husband).unwrap().ai.dir = 0;
+        assert!(pose_host_snapshot(&world, &sessions, &shops, husband).is_none());
+    }
+
+    /// #7 登录配偶提示（`PlayObject.Base.cs:2884-2948`）：配偶在线 ⇒ 自己一条 + 对方一条，
+    /// 均为蓝字，且 `DearHuman.DearHuman = this`（`:2924`）。部署模板 `%d/%m` 走
+    /// **`string.Format` 臂** ⇒ 占位符原样上屏。
+    ///
+    /// 红检：把 `login_check_marry` 里的 `format_dotnet` 换成 `.replace("%d"…)` ⇒ 文本断言红；
+    /// 删掉 `pvp_state_mut(dear_id)` 的绑定 ⇒ DearHuman 断言红。
+    #[test]
+    fn login_check_marry_online_format_arm_and_dear_human() {
+        let (mut world, husband, wife) = pair_world();
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MANLOGINDEARONLINESELFMSG=%d@%m(%x:%y)\nMANLOGINDEARONLINEDEARMSG=%d@%m(%x:%y)\n",
+        ));
+        let colors = game_svr::npc::SysMsgCfg::default();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let tx = gates.get(&0).expect("gate0").clone();
+        let mut sg = crate::tests::test_session_ground(husband);
+        sg.gm.gender = 0;
+        sg.gm.dear_name = "wife".to_string();
+        let n = login_check_marry(
+            "husband",
+            husband,
+            901,
+            Some(&tx),
+            &mut sg,
+            &mut world,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 2, "在线配偶：自己 + 对方各一条");
+        match rx.try_recv().expect("自己那条") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 901);
+                let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+                assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+                assert_eq!(cm.recog, husband);
+                assert_eq!(cm.param, blue(&colors));
+                assert_eq!(
+                    msg_text(&body),
+                    b"%d@%m(%x:%y)".to_vec(),
+                    "Format 臂：部署模板的 % 占位符原样上屏"
+                );
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+        match rx.try_recv().expect("对方那条") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 902, "发给配偶自己的 socket");
+                let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+                assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+                assert_eq!(cm.recog, wife);
+                assert_eq!(cm.param, blue(&colors));
+                assert_eq!(msg_text(&body), b"%d@%m(%x:%y)".to_vec());
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+        assert_eq!(
+            world.entities.pvp_state(wife).unwrap().dear_human,
+            Some(husband),
+            "DearHuman.DearHuman = this"
+        );
+    }
+
+    /// 配偶离线 ⇒ 只有自己一条**红字**（`:2932-2948` 的 else 臂），模板同 Format 臂。
+    ///
+    /// 红检：把 else 臂的 `colors.red` 改成 `colors.blue` ⇒ 色词断言红。
+    #[test]
+    fn login_check_marry_offline_single_red_literal() {
+        let (mut world, husband, wife) = pair_world();
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MANLOGINDEARNOTONLINEMSG=%d-now-not-online\n",
+        ));
+        let colors = game_svr::npc::SysMsgCfg::default();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let tx = gates.get(&0).expect("gate0").clone();
+        let mut sg = crate::tests::test_session_ground(husband);
+        sg.gm.gender = 0;
+        sg.gm.dear_name = "nobody".to_string();
+        let n = login_check_marry(
+            "husband",
+            husband,
+            901,
+            Some(&tx),
+            &mut sg,
+            &mut world,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 1);
+        match rx.try_recv().expect("红字") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 901);
+                let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+                assert_eq!(cm.recog, husband);
+                assert_eq!(cm.param, red(&colors));
+                assert_eq!(msg_text(&body), b"%d-now-not-online".to_vec());
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+        assert!(rx.try_recv().is_err(), "离线配偶不产生第二条");
+    }
+
+    /// #7 登录师徒提示（`PlayObject.Base.cs:2950-3111` 的通知段）：师父在线 ⇒ 双方蓝字
+    /// （`IsMaster` 选 `MasterOnline*` 模板），不在线 ⇒ 自己红字（`MasterNotOnlineMsg` /
+    /// `MasterListNotOnlineMsg`）。P11 的出师/名单文件支不在本卡（登记卡面）。
+    ///
+    /// 红检：把 `login_check_master` 的 `is_master` 两支对调 ⇒ 模板文本断言红。
+    #[test]
+    fn login_check_master_online_and_offline_branches() {
+        let (mut world, husband, wife) = pair_world();
+        let master = add_player(&mut world, 103, "master", 12, 10, 6);
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MASTERONLINESELFMSG=S:%d@%m(%x:%y)\nMASTERONLINEMASTERLISTMSG=M:%d@%m(%x:%y)\n\
+             MASTERNOTONLINEMSG=off-%d\nMASTERLISTNOTONLINEMSG=off-list-%d\n",
+        ));
+        let colors = game_svr::npc::SysMsgCfg::default();
+        let mut online = online_pair(husband, wife);
+        online_set(&mut online, online_entry("master", 903, master));
+        let (gates, mut rx) = gate0();
+        let tx = gates.get(&0).expect("gate0").clone();
+        let mut sg = crate::tests::test_session_ground(husband);
+        sg.gm.master_name = "master".to_string();
+        sg.gm.is_master = true;
+        let n = login_check_master(
+            "husband",
+            husband,
+            901,
+            Some(&tx),
+            &mut sg,
+            &mut world,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 2);
+        match rx.try_recv().expect("自己那条") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 901);
+                assert_eq!(msg_text(&body), b"S:%d@%m(%x:%y)".to_vec(), "IsMaster 支");
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+        match rx.try_recv().expect("师父那条") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 903);
+                assert_eq!(
+                    msg_text(&body),
+                    b"M:%d@%m(%x:%y)".to_vec(),
+                    "MasterOnlineMasterListMsg 支"
+                );
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+        // 师父离线 + IsMaster ⇒ MasterNotOnlineMsg 红字。
+        sg.gm.master_name = "ghostmaster".to_string();
+        let n = login_check_master(
+            "husband",
+            husband,
+            901,
+            Some(&tx),
+            &mut sg,
+            &mut world,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 1);
+        match rx.try_recv().expect("红字") {
+            SimToGate::SendFrame { body, .. } => {
+                assert_eq!(msg_text(&body), b"off-%d".to_vec());
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+        // 名单支（IsMaster=false）⇒ MasterListNotOnlineMsg。
+        sg.gm.is_master = false;
+        let n = login_check_master(
+            "husband",
+            husband,
+            901,
+            Some(&tx),
+            &mut sg,
+            &mut world,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 1);
+        match rx.try_recv().expect("名单支红字") {
+            SimToGate::SendFrame { body, .. } => {
+                assert_eq!(msg_text(&body), b"off-list-%d".to_vec());
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+    }
+
+    /// `MakeGhost` 配偶段（`PlayObject.cs:3452-3475`）：**`.Replace` 臂**——同一份部署模板
+    /// 的 `%d` 在这里**真替换**（与 `CheckMarry` 的 Format 臂相反），且双方 `DearHuman` 清空。
+    ///
+    /// 红检：删掉 `.replace("%d", &dear)` ⇒ 文本断言红；删掉两处 `dear_human = None` ⇒ 断言红。
+    #[test]
+    fn notify_spouse_on_leave_replace_arm_and_clears_dear_human() {
+        let (mut world, husband, wife) = pair_world();
+        world.entities.pvp_state_mut(husband).unwrap().dear_human = Some(wife);
+        world.entities.pvp_state_mut(wife).unwrap().dear_human = Some(husband);
+        let cfg = EnterConfig::for_test(deployed_conf("MANLONGOUTDEARONLINEMSG=%d@%m(%x:%y)\n"));
+        let colors = game_svr::npc::SysMsgCfg::default();
+        let online = online_pair(husband, wife);
+        let mut sessions = sessions_pair(husband, wife);
+        sessions.get_mut("husband").unwrap().gm.dear_name = "wife".to_string();
+        let (gates, mut rx) = gate0();
+        let sg = sessions.get("husband").unwrap();
+        notify_spouse_on_leave(
+            "husband", sg, &mut world, &online, &gates, &cfg, None, &colors,
+        );
+        match rx.try_recv().expect("配偶红字") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 902);
+                let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+                assert_eq!(cm.recog, wife);
+                assert_eq!(cm.param, red(&colors));
+                assert_eq!(
+                    msg_text(&body),
+                    b"wife@(10:10)".to_vec(),
+                    "Replace 臂：%d→DearName（= 在线配偶名 wife）、%x/%y→坐标、%m→地图描述（无注册表 ⇒ 空）"
+                );
+            }
+            other => panic!("期望 SendFrame，得到 {other:?}"),
+        }
+        assert_eq!(world.entities.pvp_state(wife).unwrap().dear_human, None);
+        assert_eq!(world.entities.pvp_state(husband).unwrap().dear_human, None);
+    }
+
+    /// 效应批按**动作序**落地；离线目标丢弃且不凭空建条目。
+    ///
+    /// 红检：把 `SetIsStartMarry` 支的 `entry().or_default()` 改回 `get_mut` ⇒「目标尚无
+    /// ShopSession」断言红（端到端第一步会连带红）；删 `BindDearHuman` 支 ⇒ pvp 断言红。
+    #[test]
+    fn marry_effects_apply_in_order_and_skip_offline_targets() {
+        let (mut world, husband, wife) = pair_world();
+        let mut sessions = sessions_pair(husband, wife);
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let book = game_svr::npc::MerchantScriptBook::default();
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut deferred: Vec<DeferredSend> = Vec::new();
+        let d = MarryDeferred {
+            caller: "husband".to_string(),
+            caller_id: husband,
+            merchant_id: 0,
+            effects: vec![
+                game_svr::npc::MarryEffect {
+                    target_chr: "wife".to_string(),
+                    target_id: wife,
+                    op: game_svr::npc::MarryOp::SetDearName("husband".to_string()),
+                },
+                game_svr::npc::MarryEffect {
+                    target_chr: "wife".to_string(),
+                    target_id: wife,
+                    op: game_svr::npc::MarryOp::SetIsStartMarry(false),
+                },
+                game_svr::npc::MarryEffect {
+                    target_chr: "wife".to_string(),
+                    target_id: wife,
+                    op: game_svr::npc::MarryOp::IncMarryCount,
+                },
+                game_svr::npc::MarryEffect {
+                    target_chr: "wife".to_string(),
+                    target_id: wife,
+                    op: game_svr::npc::MarryOp::BindDearHuman {
+                        counterpart_chr: "husband".to_string(),
+                        counterpart_id: husband,
+                    },
+                },
+                game_svr::npc::MarryEffect {
+                    target_chr: "wife".to_string(),
+                    target_id: wife,
+                    op: game_svr::npc::MarryOp::RefShowName,
+                },
+                game_svr::npc::MarryEffect {
+                    target_chr: "nobody".to_string(),
+                    target_id: 0,
+                    op: game_svr::npc::MarryOp::SetDearName(String::new()),
+                },
+            ],
+        };
+        apply_marry_deferred(
+            &d,
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut world,
+            &online,
+            &gates,
+            &catalog,
+            &item_number,
+            &book,
+            &npc_vars,
+            None,
+            &mut deferred,
+        );
+        assert_eq!(sessions.get("wife").unwrap().gm.dear_name, "husband");
+        let wife_shop = shops.get("wife").expect("在线目标 ⇒ 条目被补建");
+        assert!(!wife_shop.is_start_marry, "SetIsStartMarry(false) 落地");
+        assert_eq!(wife_shop.marry_count, 1);
+        assert!(wife_shop.pending_show_name_refresh);
+        assert_eq!(
+            world.entities.pvp_state(wife).unwrap().dear_human,
+            Some(husband)
+        );
+        assert!(!sessions.contains_key("nobody"), "离线目标不建会话");
+        assert!(!shops.contains_key("nobody"), "离线目标不建 ShopSession");
+        assert!(deferred.is_empty(), "纯写效应不产生追加扇出");
+        assert!(rx.try_recv().is_err(), "效应应用本身不出帧");
+    }
+
+    fn action(code: i32, p1: &str, p2: &str) -> mir2_script::QuestActionInfo {
+        mir2_script::QuestActionInfo {
+            n_cmd_code: code,
+            s_param1: p1.to_string(),
+            s_param2: p2.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 一个 label 的记录；**每个动作单独一条 procedure**（`run_actions` 对每个 procedure 只跑
+    /// 第一条已注册动作，见 T-142 夹具注释）。
+    fn saying_record(
+        label: &str,
+        say: &str,
+        acts: Vec<mir2_script::QuestActionInfo>,
+    ) -> mir2_script::SayingRecord {
+        let procedure_list = acts
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| mir2_script::SayingProcedure {
+                condition_list: Vec::new(),
+                action_list: vec![a],
+                else_action_list: Vec::new(),
+                s_say_msg: if i == 0 {
+                    say.to_string()
+                } else {
+                    String::new()
+                },
+                s_else_say_msg: String::new(),
+            })
+            .collect();
+        mir2_script::SayingRecord {
+            s_label: label.to_string(),
+            procedure_list,
+            bo_ext_jmp: false,
+        }
+    }
+
+    fn insert_merchant(world: &mut mir2_world_bevy::World) -> i32 {
+        world
+            .insert_merchant(mir2_world_bevy::merchant::MerchantSpawn {
+                name: "月老".to_string(),
+                x: 11,
+                y: 9,
+                map_id: 0,
+                state: mir2_world_bevy::merchant::MerchantState::new(
+                    "月老".to_string(),
+                    "0".to_string(),
+                    0,
+                    0,
+                    100,
+                    false,
+                    false,
+                    0,
+                    mir2_world_bevy::merchant::MerchantFlags {
+                        is_buy: true,
+                        ..Default::default()
+                    },
+                    vec![0, 5],
+                    Vec::new(),
+                    0,
+                ),
+            })
+            .expect("商人入世界")
+    }
+
+    fn marry_book(
+        merchant_id: i32,
+        records: Vec<mir2_script::SayingRecord>,
+    ) -> game_svr::npc::MerchantScriptBook {
+        let mut book = game_svr::npc::MerchantScriptBook::new(30);
+        book.insert(game_svr::npc::MerchantNpc {
+            def: std::rc::Rc::new(game_svr::npc::NpcDef {
+                chr_name: "月老".to_string(),
+                file_path: "Market_Def".to_string(),
+                script_name: Some("月老-M101".to_string()),
+                is_hide: false,
+                is_quest: false,
+                scripts: vec![mir2_script::ScriptInfo {
+                    is_quest: false,
+                    quest_info: Default::default(),
+                    record_list: records,
+                    quest_count: 0,
+                }],
+                loaded: true,
+                actor_id: merchant_id,
+            }),
+            price_rate: 100,
+            castle: None,
+            map_name: "0".to_string(),
+            curr_x: 11,
+            curr_y: 9,
+            envir_root: None,
+        });
+        book
+    }
+
+    /// `MARRY`（`ActionOfMarry` 无参支，`ExecutionProcessingSys.cs:3238-3287`）经
+    /// [`run_merchant_goto`]（生产脚本入口）：`GetPoseCreate()` 快照喂给脚本、自方
+    /// `IsStartMarry` 写回 `ShopSession`、对方两条效应（`GotoLabel(@StartMarry)` +
+    /// `SetIsStartMarry(true)`）按动作序排队、两条 SAY 广播。
+    ///
+    /// 红检：删掉 `run_merchant_goto` 里的 `player.pose_host = session.pose_host.clone()`
+    /// ⇒ 走 `@MarryCheckDir` 支、效应断言红；删掉 `session.is_start_marry = …` 写回 ⇒ 断言红。
+    #[test]
+    fn run_merchant_goto_marry_start_seeds_pose_and_queues_effects() {
+        let (mut world, husband, wife) = pair_world();
+        let merchant_id = insert_merchant(&mut world);
+        let book = marry_book(
+            merchant_id,
+            vec![saying_record("@main", "", vec![action(175, "", "")])],
+        );
+        let mut sessions = sessions_pair(husband, wife);
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let pose = pose_host_snapshot(&world, &sessions, &shops, husband);
+        shops.insert(
+            "husband".to_string(),
+            ShopSession {
+                pose_host: pose,
+                ..Default::default()
+            },
+        );
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_off = game_svr::selloff::SellOffState::default();
+        let mut rng = mir2_shared::rng::RandomNumber::with_seed(7);
+        let mut broadcasts: Vec<String> = Vec::new();
+        let (_says, _frames, _slots, _wa, _added) = run_merchant_goto(
+            &book,
+            merchant_id,
+            "@main",
+            false,
+            sessions.get_mut("husband").unwrap(),
+            "husband",
+            "0",
+            &catalog,
+            &item_number,
+            &npc_vars,
+            shops.get_mut("husband").unwrap(),
+            &mut sell_off,
+            now_ms() as i32,
+            &mut rng,
+            Some(&world),
+            None,
+            &mut broadcasts,
+            false,
+        );
+        let ss = shops.get("husband").unwrap();
+        assert!(ss.is_start_marry, "自方 IsStartMarry 写回 ShopSession");
+        assert_eq!(
+            ss.pending_marry.len(),
+            2,
+            "效应批 = [GotoLabel, SetIsStartMarry]，实得 {:?}",
+            ss.pending_marry
+        );
+        assert_eq!(ss.pending_marry[0].target_chr, "wife");
+        assert_eq!(
+            ss.pending_marry[0].op,
+            game_svr::npc::MarryOp::GotoLabel("@StartMarry".to_string())
+        );
+        assert_eq!(
+            ss.pending_marry[1].op,
+            game_svr::npc::MarryOp::SetIsStartMarry(true)
+        );
+        assert!(
+            broadcasts.iter().any(|b| b.contains("婚礼现在开始")),
+            "MARRY 无参支广播两条 SAY：{broadcasts:?}"
+        );
+    }
+
+    /// 存档回写（`WorldServer.cs:1289-1291`）：`DearName/MasterName/IsMaster` 取会话活值，
+    /// 空串按 `None` 落。
+    ///
+    /// 红检：删掉 `rec.data.dear_name/master_name/is_master` 三行 ⇒ 断言全红。
+    #[test]
+    fn save_record_writes_marry_and_master_fields() {
+        let world = mir2_world_bevy::World::new(8, 8);
+        let mut sg = crate::tests::test_session_ground(7);
+        sg.gm.dear_name = "wife".to_string();
+        sg.gm.master_name = "boss".to_string();
+        sg.gm.is_master = true;
+        let saved = SavedHuman {
+            account: "acct".to_string(),
+            record: record::PlayerRecord::default(),
+            enter_map: "0".to_string(),
+            derived: None,
+        };
+        let rec = build_save_record_with_map_name(&saved, "hero", &world, &sg, None);
+        assert_eq!(rec.data.dear_name.as_deref(), Some("wife"));
+        assert_eq!(rec.data.master_name.as_deref(), Some("boss"));
+        assert!(rec.data.is_master);
+        // 空串 ⇒ None（保持既有记录的空值形态）。
+        sg.gm.dear_name = String::new();
+        sg.gm.master_name = String::new();
+        sg.gm.is_master = false;
+        let rec = build_save_record_with_map_name(&saved, "hero", &world, &sg, None);
+        assert_eq!(rec.data.dear_name, None);
+        assert_eq!(rec.data.master_name, None);
+        assert!(!rec.data.is_master);
+    }
+
+    /// `RefShowName()` 的宿主落地：重算 `GetShowName()` 覆写展示表，并向同屏（含自己）各发
+    /// `SM_USERNAME(42)`，尾 = 新展示名（`BaseObject.Base.cs:1174-1177`）。
+    ///
+    /// 红检：把 `drain_show_name_refresh` 的 `d.show_name = show.clone()` 删掉 ⇒ 展示表仍
+    /// 是 `STALE`、断言红；把 `show_name` 的输入 `dear_name` 传空串 ⇒ 名字里没有「的老公」。
+    #[test]
+    fn drain_show_name_refresh_rewrites_display_and_sends_42() {
+        let (mut world, husband, wife) = pair_world();
+        let mut sessions = sessions_pair(husband, wife);
+        sessions.get_mut("husband").unwrap().gm.dear_name = "wife".to_string();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let mut displays = crate::downlink::DisplayTable::new();
+        displays.set(
+            husband,
+            crate::downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, b"STALE".to_vec()),
+        );
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        shops.insert(
+            "husband".to_string(),
+            ShopSession {
+                pending_show_name_refresh: true,
+                ..Default::default()
+            },
+        );
+        let cfg = EnterConfig::for_test(crate::strings::StringConf::defaults());
+        let sg = sessions.get("husband").unwrap();
+        let sn = crate::enter::ShowNameInputs {
+            chr_name: "husband",
+            re_level: sg.equip.re_level,
+            job: sg.equip.job,
+            sex: sg.gm.gender,
+            dear_name: "wife",
+            master_name: "",
+            is_master: false,
+            show_rank_level_name: cfg.show_rank_level_name,
+        };
+        let want = crate::enter::gbk(&crate::enter::show_name(&cfg.string_conf, &sn));
+        let n = drain_show_name_refresh(
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &sessions,
+            &mut shops,
+            &cfg,
+        );
+        assert_eq!(n, 2, "同屏两人（含自己）各一条 42");
+        let d = displays.get(husband).expect("展示表条目仍在");
+        assert_eq!(d.show_name, want, "展示表被重算覆写（不再是 STALE）");
+        let dear_part = crate::enter::gbk("wife的老公");
+        assert!(
+            d.show_name.windows(dear_part.len()).any(|w| w == dear_part),
+            "新名字含「配偶的老公」段：{:?}",
+            String::from_utf8_lossy(&d.show_name)
+        );
+        assert!(
+            !shops.get("husband").unwrap().pending_show_name_refresh,
+            "标志被消费"
+        );
+        let mut seen: Vec<(i32, Vec<u8>)> = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let SimToGate::SendFrame { socket, body } = ev {
+                let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+                assert_eq!(cm.ident, mir2_protocol::messages::SM_USERNAME);
+                assert_eq!(cm.recog, husband, "Recog = 被展示者");
+                seen.push((socket, msg_text(&body)));
+            }
+        }
+        seen.sort();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, 901);
+        assert_eq!(seen[1].0, 902);
+        for (_, tail) in &seen {
+            assert_eq!(tail, &want, "42 尾 = 当场重算的 GetShowName");
+        }
+    }
+
+    /// **端到端**：`CM_MERCHANTDLGSELECT` 生产入口走完 月老 流程——
+    /// `@main`(MARRY) → `@ask`(REQUESTMARRY) → `@ok`(RESPONSEMARRY OK)：双方 `DearName`、
+    /// 双向 `DearHuman`、`IsStartMarry` 复位、双方 `RefShowName` 待刷新。
+    ///
+    /// 走链：命令入口快照 → `run_merchant_goto` 播种 → `NpcPlayer` 覆写入效应批 →
+    /// `handle_shop_cmd` 在 sender flush 之后 `apply_marry_deferred`（含 pose 标签递归）。
+    ///
+    /// 红检：删掉 `handle_shop_cmd` 的 `apply_marry_deferred` 循环 ⇒ 第一步 `wife`
+    /// `is_start_marry` 断言红（效应批永远不落地）；删 `push_marry_deferred` 调用 ⇒ 同上。
+    #[test]
+    fn handle_shop_cmd_marry_flow_end_to_end() {
+        let (mut world, husband, wife) = pair_world();
+        let merchant_id = insert_merchant(&mut world);
+        let book = marry_book(
+            merchant_id,
+            vec![
+                saying_record(
+                    "@main",
+                    "月老：<娶她/@ask> <同意/@ok>",
+                    vec![action(175, "", "")],
+                ),
+                saying_record("@ask", "", vec![action(175, "REQUESTMARRY", "")]),
+                saying_record("@ok", "", vec![action(175, "RESPONSEMARRY", "OK")]),
+            ],
+        );
+        let mut sessions = sessions_pair(husband, wife);
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, _rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let trade: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+
+        #[allow(clippy::too_many_arguments)]
+        fn dlg(
+            chr: &str,
+            sock: i32,
+            label: &str,
+            merchant_id: i32,
+            online: &OnlineRegistry,
+            sessions: &mut HashMap<String, SessionGround>,
+            shops: &mut HashMap<String, ShopSession>,
+            sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+            sell_off_book: &mut game_svr::selloff::SellOffBook,
+            trade: &HashMap<String, game_svr::trade::DealState>,
+            gates: &Gates,
+            world: &mut mir2_world_bevy::World,
+            catalog: &dyn game_svr::ability::ItemCatalog,
+            shop_cfg: &ShopCfg,
+            colors: &MsgColors,
+            item_number: &std::sync::atomic::AtomicI32,
+            book: &game_svr::npc::MerchantScriptBook,
+            npc_vars: &game_svr::npc::NpcVars,
+        ) {
+            handle_shop_cmd(
+                game_svr::shop::CM_MERCHANTDLGSELECT,
+                merchant_id,
+                0,
+                0,
+                Some(label),
+                chr,
+                sock,
+                online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                trade,
+                gates,
+                world,
+                catalog,
+                shop_cfg,
+                colors,
+                None,
+                item_number,
+                book,
+                npc_vars,
+                None,
+                None,
+            );
+        }
+
+        let d = |chr: &str,
+                 sock: i32,
+                 label: &str,
+                 sessions: &mut HashMap<String, SessionGround>,
+                 shops: &mut HashMap<String, ShopSession>,
+                 sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                 sell_off_book: &mut game_svr::selloff::SellOffBook,
+                 world: &mut mir2_world_bevy::World| {
+            dlg(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &trade,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+
+        // ① `@main`（MARRY）：婚礼开始，双方 IsStartMarry 置真（对方经效应批）。
+        d(
+            "husband",
+            901,
+            "@main",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert!(shops.get("husband").unwrap().is_start_marry);
+        assert!(
+            shops
+                .get("wife")
+                .expect("效应批为对方补建 ShopSession")
+                .is_start_marry,
+            "第一步：MARRY 的 SetIsStartMarry(true) 必须经 deferred 落到对方"
+        );
+        // ② `@ask`（REQUESTMARRY，男方）。
+        d(
+            "husband",
+            901,
+            "@ask",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        // ③ 女方也先过 `@main`（取得可跳转标签集），再 `@ok`（RESPONSEMARRY OK）。
+        d(
+            "wife",
+            902,
+            "@main",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        d(
+            "wife",
+            902,
+            "@ok",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+
+        assert_eq!(sessions.get("husband").unwrap().gm.dear_name, "wife");
+        assert_eq!(sessions.get("wife").unwrap().gm.dear_name, "husband");
+        assert_eq!(
+            world.entities.pvp_state(husband).unwrap().dear_human,
+            Some(wife)
+        );
+        assert_eq!(
+            world.entities.pvp_state(wife).unwrap().dear_human,
+            Some(husband)
+        );
+        assert!(!shops.get("husband").unwrap().is_start_marry);
+        assert!(!shops.get("wife").unwrap().is_start_marry);
+        assert!(shops.get("husband").unwrap().pending_show_name_refresh);
+        assert!(shops.get("wife").unwrap().pending_show_name_refresh);
     }
 }

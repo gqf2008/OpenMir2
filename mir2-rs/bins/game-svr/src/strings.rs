@@ -86,6 +86,48 @@ pub const DEFAULT_YOU_NEED_LEVEL_MSG: &str = "你的等级要在{0}级以上才�
 pub const DEFAULT_THIS_MAP_DISABLE_SEND_CYCY_MSG: &str = "本地图不允许喊话!!!";
 /// oracle `MessageSettings.YouCanSendCyCyLaterMsg`（`MessageSettings.cs:260`）——10s 门提示。
 pub const DEFAULT_YOU_CAN_SEND_CYCY_LATER_MSG: &str = "{0}秒后才可以再发文字!!!";
+// ---- 婚姻/师徒登录/下线提示（`MessageSettings.cs:155-181`；`StringConf.cs:165-191` 读键）----
+// 读键名与字段名同为 `MessageSettings` 静态字段名，**`fUnMarry*` 例外**：键名 = `ForceUnMarry*`。
+/// `MessageSettings.fUnMarryManLoginMsg`（键 `ForceUnMarryManLoginMsg`）。
+pub const DEFAULT_FORCE_UN_MARRY_MAN_LOGIN_MSG: &str = "你的老婆{0}已经强行与你脱离了夫妻关系了!!!";
+/// `MessageSettings.fUnMarryWoManLoginMsg`（键 `ForceUnMarryWoManLoginMsg`）。
+pub const DEFAULT_FORCE_UN_MARRY_WO_MAN_LOGIN_MSG: &str =
+    "你的老公{0}已经强行与你脱离了夫妻关系了!!!";
+/// `MessageSettings.ManLoginDearOnlineSelfMsg`。
+pub const DEFAULT_MAN_LOGIN_DEAR_ONLINE_SELF_MSG: &str = "你的老婆{0}当前位于{1}({2}:{3})。";
+/// `MessageSettings.ManLoginDearOnlineDearMsg`。
+pub const DEFAULT_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG: &str = "你的老公{0}在:{1}({2}:{3})上线了!!!。";
+/// `MessageSettings.WoManLoginDearOnlineSelfMsg`。
+pub const DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_SELF_MSG: &str = "你的老公当前位于{0}({1}:{2})。";
+/// `MessageSettings.WoManLoginDearOnlineDearMsg`。
+pub const DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG: &str =
+    "你的老婆{0}在:{1}({2}:{3}) 上线了!!!。";
+/// `MessageSettings.ManLoginDearNotOnlineMsg`。
+pub const DEFAULT_MAN_LOGIN_DEAR_NOT_ONLINE_MSG: &str = "你的老婆现在不在线!!!";
+/// `MessageSettings.WoManLoginDearNotOnlineMsg`。
+pub const DEFAULT_WO_MAN_LOGIN_DEAR_NOT_ONLINE_MSG: &str = "你的老公现在不在线!!!";
+/// `MessageSettings.ManLongOutDearOnlineMsg`（`MakeGhost` 的 `.Replace` 臂：`%d/%s/%m/%x/%y`）。
+pub const DEFAULT_MAN_LONG_OUT_DEAR_ONLINE_MSG: &str = "你的老公在:{0}({1}:{2})下线了!!!。";
+/// `MessageSettings.WoManLongOutDearOnlineMsg`。
+pub const DEFAULT_WO_MAN_LONG_OUT_DEAR_ONLINE_MSG: &str = "你的老婆在:{0}({1}:{2})下线了!!!。";
+/// `MessageSettings.MasterListOnlineSelfMsg`（徒弟上线：自己蓝字）。
+pub const DEFAULT_MASTER_LIST_ONLINE_SELF_MSG: &str = "你的师父{0}当前位于{1}({2}:{3})。";
+/// `MessageSettings.MasterListOnlineMasterMsg`（徒弟上线：师父蓝字）。
+pub const DEFAULT_MASTER_LIST_ONLINE_MASTER_MSG: &str = "你的徒弟{0}在:{1}({2}:{3})上线了!!!。";
+/// `MessageSettings.MasterOnlineSelfMsg`（师父上线：自己蓝字）。
+pub const DEFAULT_MASTER_ONLINE_SELF_MSG: &str = "你的徒弟当前位于{0}({1}:{2})。";
+/// `MessageSettings.MasterOnlineMasterListMsg`（师父上线：师父蓝字）。
+pub const DEFAULT_MASTER_ONLINE_MASTER_LIST_MSG: &str = "你的师父{0}在:{1}({2}:{3}) 上线了!!!。";
+/// `MessageSettings.MasterLongOutMasterListOnlineMsg`（`MakeGhost` 的 `.Replace` 臂）。
+pub const DEFAULT_MASTER_LONG_OUT_MASTER_LIST_ONLINE_MSG: &str =
+    "你的师父在:{0}({1}:{2})下线了!!!。";
+/// `MessageSettings.MasterListLongOutMasterOnlineMsg`（`MakeGhost` 的 `.Replace` 臂）。
+pub const DEFAULT_MASTER_LIST_LONG_OUT_MASTER_ONLINE_MSG: &str =
+    "你的徒弟{0}在:{1}({2}:{3})下线了!!!。";
+/// `MessageSettings.MasterListNotOnlineMsg`。
+pub const DEFAULT_MASTER_LIST_NOT_ONLINE_MSG: &str = "你的师父现不在线!!!";
+/// `MessageSettings.MasterNotOnlineMsg`。
+pub const DEFAULT_MASTER_NOT_ONLINE_MSG: &str = "你的徒弟现不在线!!!";
 
 /// oracle `MessageSettings.CanotSendmsg`（`MessageSettings.cs:223`）——私聊目标已在线但未就绪
 /// （`PlayObject.Chat.cs:23`；`StringConf.cs:231` 读键 `CanotSendmsg`）。
@@ -369,6 +411,25 @@ pub struct StringConf {
     user_not_on_line: Option<String>,
     you_canot_disable_say_msg: Option<String>,
     you_is_disable_send_msg: Option<String>,
+    // 婚姻/师徒登录/下线提示（`StringConf.cs:165-191` 读键）。
+    force_un_marry_man_login_msg: Option<String>,
+    force_un_marry_wo_man_login_msg: Option<String>,
+    man_login_dear_online_self_msg: Option<String>,
+    man_login_dear_online_dear_msg: Option<String>,
+    wo_man_login_dear_online_self_msg: Option<String>,
+    wo_man_login_dear_online_dear_msg: Option<String>,
+    man_login_dear_not_online_msg: Option<String>,
+    wo_man_login_dear_not_online_msg: Option<String>,
+    man_long_out_dear_online_msg: Option<String>,
+    wo_man_long_out_dear_online_msg: Option<String>,
+    master_list_online_self_msg: Option<String>,
+    master_list_online_master_msg: Option<String>,
+    master_online_self_msg: Option<String>,
+    master_online_master_list_msg: Option<String>,
+    master_long_out_master_list_online_msg: Option<String>,
+    master_list_long_out_master_online_msg: Option<String>,
+    master_list_not_online_msg: Option<String>,
+    master_not_online_msg: Option<String>,
     /// 头顶名字五模板的占位符语义（部署开关 `MIR2_NAME_TEMPLATE_FORMAT`，白名单 D-*）。
     /// **不是 `String.conf` 的键**：进程启动时读一次环境变量写入（见
     /// [`NameTemplateFormat`]）；`parse`/`defaults` 恒为现状 `DotNet` ⇒ 默认行为逐字节不变。
@@ -794,6 +855,117 @@ impl StringConf {
             .unwrap_or(DEFAULT_YOU_IS_DISABLE_SEND_MSG)
     }
 
+    /// `[String] ForceUnMarryManLoginMsg`（`MessageSettings.fUnMarryManLoginMsg`）。
+    #[must_use]
+    pub fn force_un_marry_man_login_msg(&self) -> &str {
+        self.force_un_marry_man_login_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_FORCE_UN_MARRY_MAN_LOGIN_MSG)
+    }
+    /// `[String] ForceUnMarryWoManLoginMsg`。
+    #[must_use]
+    pub fn force_un_marry_wo_man_login_msg(&self) -> &str {
+        self.force_un_marry_wo_man_login_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_FORCE_UN_MARRY_WO_MAN_LOGIN_MSG)
+    }
+    #[must_use]
+    pub fn man_login_dear_online_self_msg(&self) -> &str {
+        self.man_login_dear_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LOGIN_DEAR_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn man_login_dear_online_dear_msg(&self) -> &str {
+        self.man_login_dear_online_dear_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_login_dear_online_self_msg(&self) -> &str {
+        self.wo_man_login_dear_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_login_dear_online_dear_msg(&self) -> &str {
+        self.wo_man_login_dear_online_dear_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG)
+    }
+    #[must_use]
+    pub fn man_login_dear_not_online_msg(&self) -> &str {
+        self.man_login_dear_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LOGIN_DEAR_NOT_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_login_dear_not_online_msg(&self) -> &str {
+        self.wo_man_login_dear_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LOGIN_DEAR_NOT_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn man_long_out_dear_online_msg(&self) -> &str {
+        self.man_long_out_dear_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LONG_OUT_DEAR_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_long_out_dear_online_msg(&self) -> &str {
+        self.wo_man_long_out_dear_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LONG_OUT_DEAR_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_list_online_self_msg(&self) -> &str {
+        self.master_list_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn master_list_online_master_msg(&self) -> &str {
+        self.master_list_online_master_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_ONLINE_MASTER_MSG)
+    }
+    #[must_use]
+    pub fn master_online_self_msg(&self) -> &str {
+        self.master_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn master_online_master_list_msg(&self) -> &str {
+        self.master_online_master_list_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_ONLINE_MASTER_LIST_MSG)
+    }
+    #[must_use]
+    pub fn master_long_out_master_list_online_msg(&self) -> &str {
+        self.master_long_out_master_list_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LONG_OUT_MASTER_LIST_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_list_long_out_master_online_msg(&self) -> &str {
+        self.master_list_long_out_master_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_LONG_OUT_MASTER_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_list_not_online_msg(&self) -> &str {
+        self.master_list_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_NOT_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_not_online_msg(&self) -> &str {
+        self.master_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_NOT_ONLINE_MSG)
+    }
+
     /// `[String] RevivalRecoverMsg`（P32 复活提示；缺键回落 `MessageSettings.cs:226`）。
     #[must_use]
     pub fn revival_recover(&self) -> &str {
@@ -949,6 +1121,52 @@ pub fn load(path: &Path) -> Result<StringConf> {
     Ok(parse(&bytes))
 }
 
+/// `string.Format(template, args…)` 的最小等价（`{0}`..`{9}` 按序替换，其余字符原样）。
+///
+/// 用于 `CheckMarry`/`CheckMaster` 的 **`string.Format` 臂**（`PlayObject.Base.cs:2895+`）。
+/// 部署 `String.conf` 的模板是 `%d/%m/%s` 写法（无 `{n}` 占位符）⇒ `string.Format` 原样返回
+/// ⇒ 线上文本含字面 `%d`/`%m`（卡 `openmir2-marry-pose` 的「Format/Replace 两臂」节）。
+/// C# 的 `{{`/`}}` 转义与 `FormatException` 分支不在本函数范围（模板由 `String.conf` 控制，
+/// 部署件无这些形态；越界占位符原样保留，不 panic）。
+#[must_use]
+pub fn format_dotnet(template: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '{' {
+            out.push(c);
+            continue;
+        }
+        let mut num = String::new();
+        let mut closed = false;
+        while let Some(&n) = chars.peek() {
+            if n == '}' {
+                chars.next();
+                closed = true;
+                break;
+            }
+            if n.is_ascii_digit() {
+                num.push(n);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if closed && !num.is_empty() {
+            if let Some(a) = num.parse::<usize>().ok().and_then(|i| args.get(i)) {
+                out.push_str(a);
+                continue;
+            }
+        }
+        out.push('{');
+        out.push_str(&num);
+        if closed {
+            out.push('}');
+        }
+    }
+    out
+}
+
 /// 解析 `[String]` 段（`ConfigFile.Load` 的 1:1 子集：BOM 探测 + cp936 + Trim + `;;` 行内注释 + 首次为准）。
 ///
 /// 编码口径 = `Common/ConfigFile.cs:263` 的 `StreamReader(..., Encoding.GetEncoding("GB2312"))`：
@@ -1090,6 +1308,48 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             (Section::String, "USERNOTONLINE") => &mut conf.user_not_on_line,
             (Section::String, "YOUCANOTDISABLESAYMSG") => &mut conf.you_canot_disable_say_msg,
             (Section::String, "YOUISDISABLESENDMSG") => &mut conf.you_is_disable_send_msg,
+            (Section::String, "FORCEUNMARRYMANLOGINMSG") => &mut conf.force_un_marry_man_login_msg,
+            (Section::String, "FORCEUNMARRYWOMANLOGINMSG") => {
+                &mut conf.force_un_marry_wo_man_login_msg
+            }
+            (Section::String, "MANLOGINDEARONLINESELFMSG") => {
+                &mut conf.man_login_dear_online_self_msg
+            }
+            (Section::String, "MANLOGINDEARONLINEDEARMSG") => {
+                &mut conf.man_login_dear_online_dear_msg
+            }
+            (Section::String, "WOMANLOGINDEARONLINESELFMSG") => {
+                &mut conf.wo_man_login_dear_online_self_msg
+            }
+            (Section::String, "WOMANLOGINDEARONLINEDEARMSG") => {
+                &mut conf.wo_man_login_dear_online_dear_msg
+            }
+            (Section::String, "MANLOGINDEARNOTONLINEMSG") => {
+                &mut conf.man_login_dear_not_online_msg
+            }
+            (Section::String, "WOMANLOGINDEARNOTONLINEMSG") => {
+                &mut conf.wo_man_login_dear_not_online_msg
+            }
+            (Section::String, "MANLONGOUTDEARONLINEMSG") => &mut conf.man_long_out_dear_online_msg,
+            (Section::String, "WOMANLONGOUTDEARONLINEMSG") => {
+                &mut conf.wo_man_long_out_dear_online_msg
+            }
+            (Section::String, "MASTERLISTONLINESELFMSG") => &mut conf.master_list_online_self_msg,
+            (Section::String, "MASTERLISTONLINEMASTERMSG") => {
+                &mut conf.master_list_online_master_msg
+            }
+            (Section::String, "MASTERONLINESELFMSG") => &mut conf.master_online_self_msg,
+            (Section::String, "MASTERONLINEMASTERLISTMSG") => {
+                &mut conf.master_online_master_list_msg
+            }
+            (Section::String, "MASTERLONGOUTMASTERLISTONLINEMSG") => {
+                &mut conf.master_long_out_master_list_online_msg
+            }
+            (Section::String, "MASTERLISTLONGOUTMASTERONLINEMSG") => {
+                &mut conf.master_list_long_out_master_online_msg
+            }
+            (Section::String, "MASTERLISTNOTONLINEMSG") => &mut conf.master_list_not_online_msg,
+            (Section::String, "MASTERNOTONLINEMSG") => &mut conf.master_not_online_msg,
             (Section::Guild, "GUILDNOTICE") => &mut conf.guild_notice,
             (Section::Guild, "GUILDWAR") => &mut conf.guild_war,
             (Section::Guild, "GUILDALL") => &mut conf.guild_all,
@@ -1538,5 +1798,36 @@ mod query_bag_items_key_tests {
         assert_eq!(c.query_bag_items(), "refresh later");
         let d = parse(b"[String]");
         assert_eq!(d.query_bag_items(), DEFAULT_QUERY_BAG_ITEMS);
+    }
+}
+
+/// **卡 `openmir2-marry-pose`**：`CheckMarry`/`CheckMaster` 的 **`string.Format` 臂**最小等价。
+///
+/// 两条臂必须分开钉住：C# 源码缺省模板用 `{0}` ⇒ 真替换；部署 `String.conf` 用 `%d/%m/%s`
+/// ⇒ `string.Format` 视作字面量、原样上屏（现网玩家看到的 `%d现在不在线!!!` 的成因）。
+///
+/// 红检：把 `format_dotnet` 的 `{n}` 替换支删掉 ⇒ 首条断言红；把 `%d` 也当占位符 ⇒ 第二条红。
+#[cfg(test)]
+mod marry_pose_format_arm_tests {
+    use super::format_dotnet;
+
+    #[test]
+    fn format_dotnet_substitutes_braces_only() {
+        assert_eq!(
+            format_dotnet("你的老婆{0}当前位于{1}。", &["阿花", "比奇"]),
+            "你的老婆阿花当前位于比奇。",
+            "C# 缺省模板（Format 臂）：{{n}} 真替换"
+        );
+        assert_eq!(
+            format_dotnet("%d现在不在线!!!", &["阿花"]),
+            "%d现在不在线!!!",
+            "部署模板（Format 臂）：% 占位符原样输出"
+        );
+        assert_eq!(
+            format_dotnet("{0} 在 {1} 上线了", &["网名"]),
+            "网名 在 {1} 上线了",
+            "越界占位符原样保留、不 panic（C# FormatException 面不在范围）"
+        );
+        assert_eq!(format_dotnet("no-placeholder", &["x"]), "no-placeholder");
     }
 }
