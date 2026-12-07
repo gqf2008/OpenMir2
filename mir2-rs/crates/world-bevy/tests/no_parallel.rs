@@ -150,11 +150,49 @@ fn strip_use_lines(code: &str) -> String {
         .join("\n")
 }
 
+/// 标识符字符：与 Rust 的标识符约定一致（字母/数字/下划线）。
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// **按标识符边界**判断 `haystack` 里是否出现独立标识符 `ident`。
+///
+/// 与 `str::contains` 的差别：`MyTickRunner` / `TickRunnerV2` / `pre_TickRunner`
+/// 都**不算**命中——给骨架改名（加前后缀）必须让正面断言变红，否则守卫会静默失效。
+fn contains_ident(haystack: &str, ident: &str) -> bool {
+    let mut from = 0;
+    while let Some(pos) = haystack[from..].find(ident) {
+        let start = from + pos;
+        let end = start + ident.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ident_char(c));
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// 独立标识符的**调用形态**：`ident` 前后都有标识符边界，且紧跟 `(`。
+///
+/// 用于 `set_executor(` 这类正向断言：`my_set_executor(` / `set_executor_v2(` 不得
+/// 被当成原调用（否则改名后守卫仍绿）。
+fn contains_ident_call(code: &str, ident: &str) -> bool {
+    contains_ident(code, ident) && code.contains(&format!("{ident}("))
+}
+
 /// 执行器选择断言（②）：tick.rs 必须**真的调用** `set_executor(...)`（裸 `use` 不算，F2），
 /// 且**原始源码（含注释）**里带 `EXECUTOR-RATIONALE` 标记注释说明选择理由。
 fn tick_has_explicit_executor_and_rationale(raw: &str) -> bool {
     let code = strip_use_lines(&strip_comments_and_strings(raw));
-    code.contains("set_executor(") && raw.contains("EXECUTOR-RATIONALE")
+    contains_ident_call(&code, "set_executor") && raw.contains("EXECUTOR-RATIONALE")
 }
 
 #[test]
@@ -224,9 +262,11 @@ fn world_sources_are_single_threaded_ecs_only() {
     }
 
     // 正面断言：tick 骨架确实来自单线程 `TickRunner`（crates/world-bevy/src 里必须引用它）。
+    // 按**标识符边界**匹配：`MyTickRunner` / `TickRunnerV2` 之类的改名不算命中（卡
+    // openmir2-no-parallel-substring-guard）。
     assert!(
-        joined.contains("TickRunner"),
-        "crates/world-bevy 必须用单线程 tick 骨架 `TickRunner`（§4.2.2 硬约束①）"
+        contains_ident(&joined, "TickRunner"),
+        "crates/world-bevy 必须用单线程 tick 骨架 `TickRunner`（§4.2.2 硬约束①；改名加前后缀也算缺失）"
     );
     // 正面断言：执行器本身在 world-bevy 的 tick 骨架里显式**调用**为单线程。
     // 注意只认 `set_executor(SingleThreadedExecutor...)` 调用形态，先剥掉 `use` 行：
@@ -242,6 +282,52 @@ fn world_sources_are_single_threaded_ecs_only() {
         scan_parallel_code(&tick_code).is_empty(),
         "world-bevy 的 tick 骨架不得出现外部线程/手搓线程 API（bevy 执行器允许）"
     );
+}
+
+/// 牙：正面断言必须按标识符边界命中；加前缀/后缀的改名不得再被当成原骨架。
+#[test]
+fn positive_assertions_require_identifier_boundaries() {
+    // `TickRunner` 的真实引用形态必须命中。
+    for ok in [
+        "use crate::tick::TickRunner;",
+        "TickRunner::new()",
+        "impl TickRunner {",
+        "&mut TickRunner",
+    ] {
+        assert!(contains_ident(ok, "TickRunner"), "应命中独立标识符: {ok}");
+    }
+    // 改名（加前后缀）必须不命中 —— 这正是旧 `contains` 的盲区。
+    for bad in [
+        "MyTickRunner",
+        "TickRunnerV2",
+        "TickRunnerCore",
+        "x_TickRunner",
+        "TickRunner_x",
+    ] {
+        assert!(
+            !contains_ident(bad, "TickRunner"),
+            "改名后不得命中 `TickRunner`: {bad}"
+        );
+    }
+    // `set_executor`：只认真正的独立标识符调用。
+    assert!(contains_ident_call(
+        "schedule.set_executor(MultiThreadedExecutor::new());",
+        "set_executor"
+    ));
+    for bad in [
+        "schedule.my_set_executor(X::new());",
+        "schedule.set_executor_v2(X::new());",
+    ] {
+        assert!(
+            !contains_ident_call(bad, "set_executor"),
+            "改名后不得命中 `set_executor(`: {bad}"
+        );
+    }
+    // 出现标识符但不是调用形态（无 `(`）也不算。
+    assert!(!contains_ident_call(
+        "let f = set_executor;",
+        "set_executor"
+    ));
 }
 
 /// 红检（自动）：源码扫描必须能发现"偷偷加并行 API"。
