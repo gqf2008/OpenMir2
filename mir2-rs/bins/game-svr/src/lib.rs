@@ -13510,12 +13510,12 @@ fn run_pose_label(
     }
     q.flush();
     // 对方标签脚本自身的效应批（递归；部署语料深度 ≤1）。
-    let nested: Vec<game_svr::npc::MarryEffect> = shop_sessions
-        .entry(target_chr.to_string())
-        .or_default()
-        .pending_marry
-        .drain(..)
-        .collect();
+    let nested: Vec<game_svr::npc::MarryEffect> = std::mem::take(
+        &mut shop_sessions
+            .entry(target_chr.to_string())
+            .or_default()
+            .pending_marry,
+    );
     apply_marry_effects(
         &nested,
         d,
@@ -13825,6 +13825,8 @@ fn map_desc_for(
 /// `{n}` ⇒ 线上文本**原样**（`%d`/`%m` 字面；卡面「Format/Replace 两臂」节）。
 /// `UnMarry.txt` 支（`:2887-2915`）不实现：oracle 里该文件**无写入点**（FORCE 离线追加整段被
 /// 注释，`ExecutionProcessingSys.cs:3675-3682`）⇒ 部署件恒 0 字节 ⇒ 支不可达（登记）。
+/// 11 参是登录配偶提示的多源上下文（会话/世界/在线表/脚本配置），按调用点平铺（同仓约定）。
+#[allow(clippy::too_many_arguments)]
 fn login_check_marry(
     chr_name: &str,
     actor_id: i32,
@@ -13914,6 +13916,8 @@ fn login_check_marry(
 /// **未实现（登记）**：`UnForceMasterList/UnMasterList` 两个文件表（部署 0 字节、`SaveUnMasterList`
 /// 无写点）、出师支（`:2970-3010`，需 `MasterOKLevel/CreditPoint/BonusPoint` 三键与
 /// `credit/bonus` 奖励落点）、`MasterHuman/MasterList` 对象引用链（T-168）。
+/// 11 参是师徒提示的多源上下文（会话/世界/在线表/脚本配置），按调用点平铺（同仓约定）。
+#[allow(clippy::too_many_arguments)]
 fn login_check_master(
     chr_name: &str,
     actor_id: i32,
@@ -13990,6 +13994,8 @@ fn login_check_master(
 /// `%` 占位符在本路径**真的被替换**（卡面「Format/Replace 两臂」节）。
 ///
 /// `MasterHuman/MasterList` 段（师徒下线通知，`:3476-3510`）未建模（T-168）⇒ 只做配偶段（登记）。
+/// 8 参是配偶下线提示的多源上下文（会话/世界/门道/配置），按调用点平铺（同仓约定）。
+#[allow(clippy::too_many_arguments)]
 fn notify_spouse_on_leave(
     chr_name: &str,
     sg: &SessionGround,
