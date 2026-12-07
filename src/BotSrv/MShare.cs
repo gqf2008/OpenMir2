@@ -1495,8 +1495,8 @@ namespace BotSrv
         /// </summary>
         public static bool PickUpAll = false;
         public static TDropItem AutoPicupItem = null;
-        public static TMovingItem[] g_TIItems = new TMovingItem[2];
-        public static TMovingItem[] g_spItems = new TMovingItem[2];
+        public static TMovingItem[] g_TIItems = CreateEmptyMovingItemSlots(2);
+        public static TMovingItem[] g_spItems = CreateEmptyMovingItemSlots(2);
         public static int g_IPointLessHintTick = 0;
         public static int g_MPLessHintTick = 0;
         public static int g_dwAutoTecTick = 0;
@@ -1669,7 +1669,7 @@ namespace BotSrv
         /// <summary>
         /// 穿戴物品
         /// </summary>
-        public static ClientItem[] UseItems = new ClientItem[14];
+        public static ClientItem[] UseItems = CreateEmptyClientItemSlots(14);
         /// <summary>
         /// 包裹物品
         /// </summary>
@@ -2431,20 +2431,75 @@ namespace BotSrv
 
         public static void InitClientItems()
         {
-            //FillChar(g_MagicArr);            
-            //FillChar(g_TakeBackItemWait);           
-            //FillChar(g_UseItems);           
-            //FillChar(g_ItemArr);           
-            //FillChar(g_RefineItems);     
-            //FillChar(g_BuildAcuses);     
-            //FillChar(g_DetectItem);    
-            //FillChar(g_TIItems);        
-            //FillChar(g_spItems);     
-            //FillChar(g_ItemArr);        
-            //FillChar(g_HeroItemArr);  
-            //FillChar(g_DealItems);       
-            //FillChar(g_YbDealItems);         
-            //FillChar(g_DealRemoteItems);
+            // 卡 `openmir2-botsrv-useitems-null`：FillChar 语义——Delphi 客户端先对 14 个使用槽
+            // FillChar（`ClMain.pas:12588-12608`：空槽是零值记录、Name 为空串），而 oracle 服务端
+            // `src/M2Server/Player/PlayObject.Base.cs:1019-1050` 只发非空槽。C# 侧 `new ClientItem[14]`
+            // 全是 null，202/203 分支一解引用 `.Item.Name` 就 NRE。
+            // 本方法在每次 new RobotPlayer() 时被调，而这几张表是跨假人共享的进程级静态表 ⇒
+            // **只补 null 槽，不重建**：重建会把别的 bot 已穿上的物品冲掉。
+            FillNullClientItemSlots(UseItems);
+            FillNullMovingItemSlots(g_TIItems);
+            FillNullMovingItemSlots(g_spItems);
+            // 其余槽位（ItemArr / DealItems …）本卡不动：202/203/621 分支只消费上面三张表。
+        }
+
+        /// <summary>
+        /// FillChar 语义的空使用槽：非 null，`Item.Name` 为空串（Delphi 零值字符串，不是 nil）。
+        /// `Name != ""` 是 BotSrv 里判「槽是否有物品」的既有口径，null 会被误判成有物品。
+        /// </summary>
+        public static ClientItem CreateEmptyClientItem()
+        {
+            ClientItem ci = new ClientItem();
+            ci.Item.Name = string.Empty;
+            return ci;
+        }
+
+        /// <summary>FillChar 语义的空移动物品槽（g_TIItems/g_spItems 元素）。</summary>
+        public static TMovingItem CreateEmptyMovingItem()
+        {
+            return new TMovingItem { Item = CreateEmptyClientItem() };
+        }
+
+        public static ClientItem[] CreateEmptyClientItemSlots(int count)
+        {
+            ClientItem[] slots = new ClientItem[count];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                slots[i] = CreateEmptyClientItem();
+            }
+            return slots;
+        }
+
+        public static TMovingItem[] CreateEmptyMovingItemSlots(int count)
+        {
+            TMovingItem[] slots = new TMovingItem[count];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                slots[i] = CreateEmptyMovingItem();
+            }
+            return slots;
+        }
+
+        private static void FillNullClientItemSlots(ClientItem[] slots)
+        {
+            for (int i = 0; i < slots.Length; i++)
+            {
+                if (slots[i] == null)
+                {
+                    slots[i] = CreateEmptyClientItem();
+                }
+            }
+        }
+
+        private static void FillNullMovingItemSlots(TMovingItem[] slots)
+        {
+            for (int i = 0; i < slots.Length; i++)
+            {
+                if (slots[i] == null)
+                {
+                    slots[i] = CreateEmptyMovingItem();
+                }
+            }
         }
 
         public static byte GetTIHintString1(int idx, ClientItem ci, string iname)

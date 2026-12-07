@@ -5485,12 +5485,17 @@ namespace BotSrv.Player
                 BotHelper.UpdateItemBag(cu);
                 for (int i = 0; i < MShare.UseItems.Length; i++)
                 {
-                    if ((MShare.UseItems[i].Item.Name == cu.Item.Name) && (MShare.UseItems[i].MakeIndex == cu.MakeIndex))
+                    // 卡 `openmir2-botsrv-useitems-null`：槽判空（旧静态表/外部赋值都可能留 null 槽）。
+                    if (MShare.UseItems[i] != null
+                        && (MShare.UseItems[i].Item.Name == cu.Item.Name)
+                        && (MShare.UseItems[i].MakeIndex == cu.MakeIndex))
                     {
                         MShare.UseItems[i] = cu;
                     }
                 }
-                if ((MShare.g_SellDlgItem.Item.Name != "") && (MShare.g_SellDlgItem.MakeIndex == cu.MakeIndex))
+                if (MShare.g_SellDlgItem != null
+                    && (MShare.g_SellDlgItem.Item.Name != "")
+                    && (MShare.g_SellDlgItem.MakeIndex == cu.MakeIndex))
                 {
                     MShare.g_SellDlgItem = cu;
                 }
@@ -5528,7 +5533,10 @@ namespace BotSrv.Player
                 BotHelper.DelItemBag(cu.Item.Name, cu.MakeIndex);
                 for (int i = 0; i < MShare.UseItems.Length; i++)
                 {
-                    if ((MShare.UseItems[i].Item.Name == cu.Item.Name) && (MShare.UseItems[i].MakeIndex == cu.MakeIndex))
+                    // 卡 `openmir2-botsrv-useitems-null`：槽判空（同 203 分支）。
+                    if (MShare.UseItems[i] != null
+                        && (MShare.UseItems[i].Item.Name == cu.Item.Name)
+                        && (MShare.UseItems[i].MakeIndex == cu.MakeIndex))
                     {
                         MShare.UseItems[i].Item.Name = "";
                     }
@@ -5572,7 +5580,10 @@ namespace BotSrv.Player
                     {
                         for (int i = 0; i < MShare.UseItems.Length; i++)
                         {
-                            if ((MShare.UseItems[i].Item.Name == iname) && (MShare.UseItems[i].MakeIndex == iindex))
+                            // 卡 `openmir2-botsrv-useitems-null`：槽判空（同 203/202 分支）。
+                            if (MShare.UseItems[i] != null
+                                && (MShare.UseItems[i].Item.Name == iname)
+                                && (MShare.UseItems[i].MakeIndex == iindex))
                             {
                                 MShare.UseItems[i].Item.Name = "";
                                 break;
