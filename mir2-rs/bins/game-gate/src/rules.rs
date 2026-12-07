@@ -675,6 +675,41 @@ mod tests {
         assert!(!t.allows(1_801, b"x", 800));
     }
 
+    /// 会话创建首窗（卡 `openmir2-clock-source-single` 步骤 3）：`SayMsgTick` 初值 = 会话创建
+    /// 时刻（`SessionSpeedRule.cs:130` 的 `SayMsgTick = dwCurrentTick`）⇒ 建立后 800ms 内的
+    /// 普通聊天被丢，超过才通过。
+    ///
+    /// **变异牙**：把 `ChatThrottle::new` 的初值改回 0 ⇒ `T+100 - 0 >= 800` ⇒ 首窗内那条
+    /// 不再被丢 ⇒ 本用例红（本机实测变异红见提交说明）。负区间（本机真实 boot int32）同判。
+    #[test]
+    fn first_chat_within_interval_of_session_creation_is_dropped() {
+        const T: i32 = 1_000_000;
+        // 本机真实区间（boot 毫秒低 32 位 ≈ -1_653_717_328）：首窗判定与正区间同判。
+        const NEG: i32 = -1_653_717_328;
+        let mut t = ChatThrottle::new(T);
+        assert_eq!(t.say_msg_tick, T, "初值必须是会话创建时刻，不是 0");
+        assert!(
+            !t.allows(T + 100, b"hello", 800),
+            "会话建立 100ms 内的普通聊天必须被丢（oracle 构造语义）"
+        );
+        assert!(
+            !t.allows(T + 799, b"hello", 800),
+            "边界：799ms 仍要丢（被丢不刷新计时）"
+        );
+        assert!(t.allows(T + 900, b"hello", 800), "900ms 后必须通过");
+        assert_eq!(t.say_msg_tick, T + 900, "通过后刷新为当前时刻");
+
+        let mut n = ChatThrottle::new(NEG);
+        assert!(
+            !n.allows(NEG.wrapping_add(100), b"hello", 800),
+            "负区间首窗内仍被丢"
+        );
+        assert!(
+            n.allows(NEG.wrapping_add(900), b"hello", 800),
+            "负区间过窗后通过"
+        );
+    }
+
     /// `@` 开头的命令内容不走间隔（`ClientSession.cs:489` 的 `!StartsWith("@")` 之外）。
     #[test]
     fn at_prefixed_content_skips_interval_and_does_not_refresh_tick() {
