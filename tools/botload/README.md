@@ -72,13 +72,17 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRe
 | **internal_errors** | **0**（默认容忍度 0；唯一放宽通道 = `tools/botload/internal-errors-allowlist.json` 按类别 `max`，随卡面评审；未列入/超 max/文件缺失为空 ⇒ RED；字段缺失 fail-closed） | 卡 `openmir2-loadgate-criteria-gaps` A1（2026-11-15） |
 | **错误类别普查（error_census）** | **枚举出的每一个 fault 类别都为 0**（或按 `error-census-allowlist.json` 的 `category+max` 登记；feeds_internal 类别也可由 internal-errors 白名单整体豁免）；缺类别/多出未登记类别/缺对象/`internal_errors` 与分类之和不等/缺任一既有事件计数 ⇒ RED | 卡 `openmir2-botsrv-recv-thread-nre`（2026-11-15）；详见 `docs/botsrv-error-census-20261115.md` |
 | **scene_null_actor_skipped** | **每份报告必须显式列出（0 也列）**；稳态窗口内 `< 0.5%` 的 BeginScene 轮次（`scene_rounds` 为分母），超界必须用 `--scene-null-explanation` 单独解释；`scene_list_race_skipped` / `scene_index_race_skipped` 必须为 0。语义：并发下读到正被清尾的槽位，安全跳过、不读不删不登记；**不等于夹具无错** | 总监 2026-11-15 裁决；父卡 `openmir2-botsrv-autoplay-nre`（master `39d418816`） |
-| **BotSrv 崩溃** | 非 0 退出 / `bots.err.log` 含 `Out of memory.` / Application Error `0xe0434352` 任一命中 ⇒ RED | 同上 A2 |
+| **BotSrv 崩溃** | 非 0 退出 / `bots.err.log` 含 `Out of memory.` / Application Error `0xe0434352` 任一命中 ⇒ RED；**门禁自己杀的**（收尾 stop、内存护栏 `Stop-BotSrvForBreach`、墙钟上界）记 `stopped_by_gate=true`、`crash=false`，不进入崩溃判据，并按原因打印 `BOTSRV_STOPPED_BY_GATE` | 同上 A2；2026-12-07 自纠（review ae187ad4 F1） |
 | 内存末段斜率 | ≈ 0（M5 长跑另判：峰值-均值 < 5%） | §6 M5-2 |
 
 `load_gate.ps1 -Repeat N` 逐档逐轮判 GREEN/RED，再**按档位取 N 轮里最差**：`worst_login_pct ≥ 阈值`
 **且每一轮的 conn/tick/internal/crash 都 GREEN** 才算该档 GREEN；任一档 RED ⇒ 退出码 1。
 
-**结论级窗口（A4，2026-11-15）**：`HoldSec ≥ 360s`。进世界是串行载入（实测 ~5–7/s），`<360s` 只能当冒烟；
+**结论级窗口（A4，2026-11-15；A2 自纠 2026-12-07）**：判定看**实测稳态窗**——`window.steady_window_ms`
+（= `load_stats` 首个 `login_ok>=count` 的样本 `t_ms` 到末样本 `t_ms` 的差）必须 `≥ 360000`；
+配置值 `window.hold_sec`（CLI `--hold-sec`）只并列展示，不再单独放行。两者都写进 `report.json.window`，
+`conclusion_valid=false` 的 `conclusion_invalid_reason` 明确写「配置 hold_sec=X / 实测 steady_window_ms=Y」；
+实测字段缺失 ⇒ fail-closed false。进世界是串行载入（实测 ~5–7/s），实测 `<360s` 只能当冒烟；
 `report.json.window.conclusion_valid=false` 的轮次不得作为 GREEN 结论。每份结论必须显式列
 `login / no_resp / internal_errors / OOM`（`report.json.required_fields` + stdout `FIELDS` 行）。
 完整 runbook 与 2026-11-15 三档离线复算见 `docs/loadgate-criteria-runbook-20261115.md`。
@@ -174,7 +178,8 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRe
   掉线分爬坡与稳态 / 内存斜率（线性 1MB/s vs 平坦 0）/ **阈值牙齿**（同一份 960/1000 产物：阈值 100 ⇒ RED、
   阈值 95 ⇒ GREEN，判定必须随阈值变）/ **残余丢包方向判据**（`rx_bytes==0` ⇒ 上游；`rx_bytes>0` 且无 `529` ⇒ 假人侧；
   分窗与重发对照计数）/ **internal_errors 阈值与缺字段 fail-closed** / **BotSrv 崩溃三项（OOM/退出码/事件）** /
-  **窗口准入**（HoldSec<360 ⇒ conclusion_valid=false 但不改 verdict）。
+  **窗口准入**（配置 `hold_sec` 与实测 `steady_window_ms` 双列；实测 <360000 ⇒ conclusion_valid=false，
+  配置够也不放行；实测缺失 ⇒ fail-closed；均不改 verdict）。
 - 阈值本身的真实红检（原始输出见 `tests/loadgate/README.md》第 5 轮·红检`）：把 tier-1000 阈值**临时改回
   100%**（`load_gate.ps1 ... -LoginThresholdPct 100`，或对 `<100%` 的入库 ndjson 用 `load_report.py summarize
   --login-threshold 100` 重判）⇒ 该档必须 RED；阈值还原（95%）后同一份数据回到 GREEN。

@@ -1403,18 +1403,38 @@ def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_ti
         if ev:
             fails.append("Windows Application Error 0xe0434352 ×" + str(len(ev)) + "（BotSrv 崩溃事件）")
     # A4（2026-11-15）：窗口前提。**只作结论准入，不改 verdict**（避免静默改变 M1⑤/冒烟口径）。
-    hold = tier.get("hold_sec") or 0
-    window_ok = bool(hold >= MIN_CONCLUSION_HOLD_SEC)
+    # A2 自纠（2026-12-07，review ae187ad4 F2）：结论窗口用 load_stats 的**实测**稳态窗
+    # （`summarize_tick` 的 `steady_window_ms` = 首末 `t_ms` 差，起点=首个 `login_ok>=count`
+    # 的样本），不再拿配置 `--hold-sec` 冒充；两个字段名与 load_stats 一一对应，都进报告。
+    hold = tier.get("hold_sec") or 0                    # 配置：CLI --hold-sec
+    steady_ms = tier.get("steady_window_ms")            # 实测：load_stats 首末 t_ms 差
+    steady_sec = (round(steady_ms / 1000.0, 3)
+                  if isinstance(steady_ms, (int, float)) else None)
+    hold_ok = bool(hold >= MIN_CONCLUSION_HOLD_SEC)
+    steady_ok = bool(steady_sec is not None and steady_sec >= MIN_CONCLUSION_HOLD_SEC)
+    window_ok = steady_ok
+    if window_ok:
+        invalid_reason = ""
+    elif steady_sec is None:
+        invalid_reason = (f"配置 hold_sec={hold}s / 实测 steady_window_ms=缺失"
+                          f"（load_stats 无首末 t_ms 样本）：不得作为结论级窗口"
+                          f"（需实测 steady_window_ms ≥ {MIN_CONCLUSION_HOLD_SEC}s）")
+    else:
+        invalid_reason = (f"配置 hold_sec={hold}s / 实测 steady_window_ms={int(steady_ms)}"
+                          f"（{steady_sec}s，load_stats 首末 t_ms 差）< {MIN_CONCLUSION_HOLD_SEC}s："
+                          "只可作为冒烟，不得作为压测 GREEN 结论")
     tier["window"] = {
         "hold_sec": hold,
         "hold_sec_required": MIN_CONCLUSION_HOLD_SEC,
-        "hold_ok": window_ok,
+        "hold_ok": hold_ok,
+        "steady_window_ms": steady_ms,
+        "steady_window_sec": steady_sec,
+        "steady_window_ok": steady_ok,
         "conclusion_valid": window_ok,
-        "conclusion_invalid_reason": ("" if window_ok else
-                                      f"HoldSec {hold}s < {MIN_CONCLUSION_HOLD_SEC}s："
-                                      "只可作为冒烟，不得作为压测 GREEN 结论"),
+        "conclusion_invalid_reason": invalid_reason,
+        "conclusion_basis": "load_stats.t_ms：首个 login_ok>=count 的样本 .. 末样本",
         "in_world_ramp_note": ("进世界串行载入实测 ~5–7/s（tier-1000：5s 56 → 75s 425）；"
-                               "HoldSec<360s 的轮次不足以让 1000 档走完载入并进入稳态"),
+                               "实测 steady_window_ms < 360s 的轮次不足以让 1000 档走完载入并进入稳态"),
     }
     tier["ramp_target"] = int(-(-tier.get("count", 0) * login_thr // 100))
     tier["criteria"] = list(criteria)
@@ -2344,18 +2364,39 @@ def cmd_selftest(_args):
     expect(t_app["verdict"] == "RED" and any("0xe0434352" in f for f in t_app["fails"]),
            "伪造 Windows Application Error 0xe0434352 ⇒ 必须判红")
 
-    # 8) A4（2026-11-15）：窗口前提只做结论准入，不改 verdict（否则静默改变 M1⑤/冒烟口径）。
+    # 8) A4（2026-11-15）+ A2 自纠（2026-12-07）：窗口前提只做结论准入，不改 verdict；
+    #    conclusion_valid 由**实测**稳态窗决定（配置 hold_sec 只作并列展示）。
     _tw = summarize_tick(stats_ie_ok, 100)
     _tw["hold_sec"] = 60
+    _tw["steady_window_ms"] = 271000
     _tw = judge(_tw, DEFAULT_THRESHOLDS, i3)
     expect(_tw["verdict"] == "GREEN" and _tw["window"]["conclusion_valid"] is False
            and _tw["window"]["hold_sec_required"] == 360,
-           "HoldSec=60 时测量 verdict 仍 GREEN，但 conclusion_valid 必须 false")
+           "hold_sec=60/steady_window_ms=271000 时测量 verdict 仍 GREEN，但 conclusion_valid 必须 false")
     _tw2 = summarize_tick(stats_ie_ok, 100)
     _tw2["hold_sec"] = 360
+    _tw2["steady_window_ms"] = 271000
     _tw2 = judge(_tw2, DEFAULT_THRESHOLDS, i3)
-    expect(_tw2["window"]["conclusion_valid"] is True and _tw2["window"]["conclusion_invalid_reason"] == "",
-           "HoldSec=360 时 conclusion_valid 必须 true")
+    expect(_tw2["window"]["conclusion_valid"] is False
+           and _tw2["window"]["hold_ok"] is True
+           and _tw2["window"]["steady_window_ok"] is False
+           and "hold_sec=360" in _tw2["window"]["conclusion_invalid_reason"]
+           and "steady_window_ms=271000" in _tw2["window"]["conclusion_invalid_reason"],
+           "配置 hold_sec=360 但实测 steady_window_ms=271000 ⇒ false，reason 须用同名字段")
+    _tw3 = summarize_tick(stats_ie_ok, 100)
+    _tw3["hold_sec"] = 360
+    _tw3["steady_window_ms"] = 360000
+    _tw3 = judge(_tw3, DEFAULT_THRESHOLDS, i3)
+    expect(_tw3["window"]["conclusion_valid"] is True
+           and _tw3["window"]["conclusion_invalid_reason"] == "",
+           "hold_sec=360 且 steady_window_ms=360000 ⇒ conclusion_valid 必须 true")
+    _tw4 = summarize_tick(stats_ie_ok, 100)
+    _tw4["hold_sec"] = 360
+    _tw4.pop("steady_window_ms", None)
+    _tw4 = judge(_tw4, DEFAULT_THRESHOLDS, i3)
+    expect(_tw4["window"]["conclusion_valid"] is False
+           and "steady_window_ms=缺失" in _tw4["window"]["conclusion_invalid_reason"],
+           "缺实测 steady_window_ms ⇒ 必须 fail-closed false（不得回落 hold_sec）")
 
     # 9) C4 前置（2026-11-23）：(proc,pid) 分组 + 各分片/合计两视图；分片求和后再算比率。
     # 9a) mem：两个 BotSvr 进程（pid 1001/1002）各一路采样 ⇒ by_instance 两键、by_proc_sum 峰值=同刻求和。
