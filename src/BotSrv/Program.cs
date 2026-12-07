@@ -86,6 +86,12 @@ namespace BotSrv
             {
                 System.Environment.Exit(UseItemsNullSelfCheck.Run());
             }
+            // 卡 `openmir2-botsrv-mousetimer-firstindex-aoore`：MouseTimerTimer 耐久告警循环
+            // 边界 13..0（首下标 Length-1、下界 0）的牙；不接线、不改 g_gcGeneral 初值（A4）。
+            if (args.Length > 0 && args[0] == "--selftest-mousetimer")
+            {
+                System.Environment.Exit(MouseTimerSelfCheck.Run());
+            }
             // 卡 `openmir2-botsrv-shared-state-locks`：跨 bot 共享态（MySelf 线程本地 /
             // ActorList 细粒度锁）的牙（不启动服务/不连端口）。
             if (args.Length > 0 && args[0] == "--selftest-shared-state")
