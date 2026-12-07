@@ -302,6 +302,35 @@ python -I -B tools/hygiene/docs_anchor_gate.py --prose --base walgit/master
 > `brief-review2.md` / `brief-merge.md`；里程碑判据表的分级标注见 `docs/Rust重写设计文档.md` §6 / §17.1 与
 > `mir2-rs/tests/parity/M3-report.md` §2。
 
+### 跨区投递口径（唯一锚：`cross_recipient_delivered` = 目标邮箱入队，不是到端送达）
+
+卡 `openmir2-cross-delivered-semantics`（tier R；真机两区对账属待窗口项，见卡面 `window_missing`）。
+报告/验收里凡写「投递成功」，按本节口径读；没有第二种定义。
+
+- **`cross_recipient_delivered`（TICKPROF/TSV 字段；perf 摘要里的 `delivered=` 同义）= 目标邮箱入队**：
+  `cross_zone_frames::note_mirror_recipient` 只在 route=Some 且入目标区邮箱成功后记一票；三桶恒等式
+  `delivered + unroutable + overflow = seven_total`（=`六面小计 + 第七面 depart_frames`；⑤ 代无第七面
+  列时等于六面小计）的构造见 `perf_counters::note_cross_recipient_outcome` 的文档注释。**它不表示
+  客户端可见/收到**——队列排空才走 gate，gate 侧失败不回收进该列。
+- **到端失败的两类证据**（两者都不自带 cross 归属，除非按下一节的窄归因）：
+  ① gate 死槽 WRN「下发 SM_* 帧时 socket=N 的槽不存在，丢弃 L 字节」（game-svr 下发记账 helper，
+  原文另带「该会话后续落空不再逐条告警」）；② 进程级 `downlink_dead_socket_total`（全局、无 origin
+  标记，**不得**当作跨区专属丢弃数）。
+- **机械对账（parity 装置 `tools/parity/zone_align_check.py`，判据 D）**：sidecar 是跨区帧在 `tx.send`
+  之前写的旁路行，比较器默认把未被本地消费的行算 `unconsumed`。启用 `--dead-socket-bucket --gate-log
+  <本次 test 的 game-svr.out.log>` 后，sidecar 行与**同 socket、同字节数**的 gate 死槽 WRN 成对命中，
+  才把该行记 `dropped_at_gate_dead_socket` 并从 `unconsumed` 扣除；匹配是 per (sha, 字节长度) 的
+  `min(池内数, sidecar 行数, WRN 次数)`，**一条 WRN 只抵一行**；缺 WRN / 长度不符 / socket 不符任一
+  ⇒ 仍算 `unconsumed`（D 红）。**禁止**用 downlink 计数本身作为归因条件。`dead_socket_attributed_count`
+  在启用 bucket 时**恒输出（含 0）**，逐行明细最多列 20 条；关闭 bucket ⇒ 字段不出现。
+- **三时刻算例（2026-11-23 head `e63b8395` 两区 walkaway）**：09:47:37.024 第 4 个走位帧入队
+  （`cross_recipient_delivered` +1）→ 37.060 收件客户端关闭 → 排水 tick 68 于 37.230 gate 查无槽、
+  丢弃 23 字节（WRN；`downlink_dead_socket_total` +1）。对账：该帧 sidecar 行（同 socket、长度 23）与
+  WRN 配对 ⇒ `dead_socket_attributed_count=1`、该行不再算 `unconsumed`；只有 sidecar 行没有 WRN ⇒
+  D 红，属「未归因丢弃」，不得写成「已送达」。
+- **读法**：`delivered` 与客户端实收的差额由 gate 侧证据（WRN / 计数 / 窄归因）解释；两类数不允许
+  互相冒充。
+
 ### 编码约定
 
 - **行为等价优先于修 bug**：Rust 侧默认复刻 C#（oracle）旧行为以便对拍；确需偏离的走白名单
