@@ -199,6 +199,26 @@
    "added_by": "openmir2-f9",
    "entry_oid": "d63989d707fad2caa97dcb95d01bdd2f637cee3a",
    "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-d9",
+   "thread": "wg-collab-gc-spawnfailed",
+   "field": "refs.base",
+   "value": "4ad0346",
+   "reason": "2026-12-08 登记：wg 工具源仓（另一仓）的基线提交；本卡 patch 的位置字段指向 walgit 仓库 main 的 4ad0346，OpenMir2 仓内按设计解析不到。与 openmir2-wg-entry-empty-parent-on-read-fail 的同类豁免一致（只登记、不回写、逐条）。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-d9",
+   "entry_oid": "ebe7d33c427f32bbfe1bc70d9d36c64d60d0137a"
+  },
+  {
+   "principal": "openmir2-d9",
+   "thread": "wg-collab-gc-spawnfailed",
+   "field": "refs.head",
+   "value": "461116ca2846daff643008cf24d85c10835713c9",
+   "reason": "2026-12-08 登记：wg 工具源仓（另一仓）的交付提交（分支 card/wg-collab-gc-spawnfailed）；OpenMir2 仓内按设计解析不到。只豁免这一条 patch 条目，不构成对 refs.head 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-d9",
+   "entry_oid": "ebe7d33c427f32bbfe1bc70d9d36c64d60d0137a"
   }
  ],
  "grandfathered_entry_oids": [
