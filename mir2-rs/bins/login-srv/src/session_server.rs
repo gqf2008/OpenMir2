@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, Notify};
 use crate::gbk;
 use crate::log_line;
 use crate::login_server::ordinal_ignore_case_eq;
-use crate::state::{tick, IndexOutOfRange, ServerSessionInfo, Share};
+use crate::state::{IndexOutOfRange, ServerSessionInfo, Share};
 
 /// 读循环里延后到**释放锁之后**执行的动作（避免持锁 await 造成自锁）。
 enum Action {
@@ -75,7 +75,7 @@ pub async fn run_session_listener(share: Arc<Share>, listener: TcpListener) -> R
             server_name: String::new(),
             server_index: 0,
             online_count: 0,
-            keepalive_tick: tick(),
+            keepalive_tick: mir2_shared::clock::boot_millis_i32(),
             payment_mode: 0,
             session_list: Vec::new(),
             receive_msg: String::new(),
@@ -208,7 +208,7 @@ async fn socket_client_read(share: &Arc<Share>, socket_id: &str, chunk: &str) {
             messages::SS_SERVERINFO => {
                 let report = parse_serverinfo(&rest);
                 apply_serverinfo(&mut server, &report);
-                server.keepalive_tick = tick();
+                server.keepalive_tick = mir2_shared::clock::boot_millis_i32();
                 sorted_marker = Some(0);
                 let online_min = get_online_hum_count(share, &server).await;
                 share.online_min.store(online_min, Ordering::SeqCst);
@@ -723,7 +723,7 @@ pub async fn system_status(share: &Arc<Share>) {
             });
         }
         let _ = write!(builder, "Online:{}/", s.online_count);
-        if tick().wrapping_sub(s.keepalive_tick) < 30_000 {
+        if mir2_shared::clock::boot_millis_i32().wrapping_sub(s.keepalive_tick) < 30_000 {
             builder.push_str("正常");
         } else {
             builder.push_str("超时");
@@ -740,7 +740,10 @@ pub async fn check_server_status(share: &Arc<Share>) {
         let servers = share.servers.lock().await;
         servers
             .iter()
-            .filter(|s| !s.server_name.is_empty() && tick().wrapping_sub(s.keepalive_tick) > 20_000)
+            .filter(|s| {
+                !s.server_name.is_empty()
+                    && mir2_shared::clock::boot_millis_i32().wrapping_sub(s.keepalive_tick) > 20_000
+            })
             .map(|s| {
                 let kind = if s.server_index == 99 {
                     "数据库服务器"
@@ -765,7 +768,7 @@ pub async fn check_server_status(share: &Arc<Share>) {
 pub async fn session_clear_kick(share: &Arc<Share>) {
     let snapshot = share.sessions.lock().await.snapshot();
     for c in snapshot {
-        if c.kicked && tick().wrapping_sub(c.kick_tick) > 5 * 1000 {
+        if c.kicked && mir2_shared::clock::boot_millis_i32().wrapping_sub(c.kick_tick) > 5 * 1000 {
             share.sessions.lock().await.delete(&c.account, c.session_id);
         }
     }
@@ -787,7 +790,10 @@ pub async fn session_clear_no_payment(share: &Arc<Share>, test_server: bool) {
             while i > 0 {
                 i -= 1;
                 let c = s.session_list[i].clone();
-                if !c.kicked && !c.is_payment && tick().wrapping_sub(c.start_tick) > 60 * 60 * 1000
+                if !c.kicked
+                    && !c.is_payment
+                    && mir2_shared::clock::boot_millis_i32().wrapping_sub(c.start_tick)
+                        > 60 * 60 * 1000
                 {
                     s.session_list.remove(i);
                     actions.push(Action::ServerMsg(
