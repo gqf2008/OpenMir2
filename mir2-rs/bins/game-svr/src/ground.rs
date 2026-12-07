@@ -1626,6 +1626,44 @@ mod tests {
         assert!(drop_gold(&mut m3, 4, 4, 100, 7, 0, 9, 1234).is_none());
     }
 
+    /// **卡 `openmir2-oracle-defect-drop-id-namespace`**：同格「金币堆 + 普通物品」并存时，
+    /// `delete_item` 只按 `item_id` **精确命中**——金币 id 在金币号段（
+    /// [`mir2_world_bevy::world::MAP_ITEM_ID_BASE`] 起 ⇒ > `i32::MAX/2`），物品 id 在
+    /// `MakeIndex` 段 ⇒ 两段结构不相交、永不互相误命中。
+    ///
+    /// 牙：把 `delete_item` 的 `it.item_id == item_id` 删掉（见同格即删）⇒
+    /// 「删物品后金币仍在」断言红。
+    #[test]
+    fn delete_item_targets_exact_id_when_gold_and_item_share_cell() {
+        let mut map = GroundMap::new(8, 8);
+        let make = |item_id: i32, name: &str, count: i32| GroundItem {
+            item_id,
+            name: name.to_string(),
+            looks: 1,
+            ani_count: 0,
+            reserved: 0,
+            count,
+            drop_base_object: 9,
+            of_base_object: 0,
+            can_pick_up_tick: 0,
+            user_item: None,
+        };
+        let gold_id = mir2_world_bevy::world::MAP_ITEM_ID_BASE;
+        assert!(map.put_item(4, 4, make(gold_id, GOLD_NAME, 300)));
+        assert!(map.put_item(4, 4, make(42, "金创药(小量)", 1)));
+        assert_eq!(map.delete_item(4, 4, 42), 1, "按物品 id 命中");
+        assert_eq!(map.item_count(), 1, "金币堆仍在");
+        assert_eq!(
+            map.get_item(4, 4).map(|i| i.item_id),
+            Some(gold_id),
+            "剩余件是金币堆（id 在金币号段）"
+        );
+        assert_eq!(map.delete_item(4, 4, 42), 0, "物品已删 ⇒ 0");
+        assert_eq!(map.item_count(), 1, "失败调用不动格子");
+        assert_eq!(map.delete_item(4, 4, gold_id), 1, "金币按自身 id 命中");
+        assert_eq!(map.item_count(), 0, "两件都删完");
+    }
+
     /// **StdMode 40 的耐久语义钉住**（reviewer-6 `8060a856` 的 P-1）：oracle `BaseObject.cs:541-548`
     /// 是 `ushort idura = (ushort)(Dura-2000)` ⇒ **u16 回绕**，后面的 `if (idura <= 0) idura = 0;`
     /// 对 `ushort` 恒 false（死代码）。`drop_stdmode40_dura_underflow`（Dura=10 ⇒ 63546）与
