@@ -4414,7 +4414,16 @@ namespace BotSrv.Player
                 MDwDuraWarningTick = MShare.GetTickCount();
                 if ((MShare.MySelf != null) && !MShare.MySelf.Death)
                 {
-                    for (int i = MShare.UseItems.Length; i > 0; i--)
+                    // 下标语义（行为等价优先，卡 openmir2-botsrv-mousetimer-firstindex-aoore）：
+                    // 槽号域 0..13 —— 冻结客户端 `ClMain.pas` 的 ClientGetSendUseItems 用
+                    // `Index in [0..U_FASHION]`（docs/botsrv-decode-compat-attribution-20261115.md §3.3）；
+                    // 本端口 Wire 侧同域（ClientGetSendUseItems：`index >= 0 && index <= 13`，本文件）；
+                    // oracle 发送侧 `for i = 0; i < UseItems.Length` 且把 i 直接写进槽号
+                    // （src/M2Server/Player/PlayObject.Base.cs:1023-1047）；UseItems 为 14 槽
+                    // （src/BotSrv/MShare.cs:1672）。原 Pascal 写法 `for i := High(UseItems) downto 0`
+                    // 等价于 Length-1..0。原 `Length..1` 把槽数当首下标：首轮 UseItems[14] AOORE，
+                    // 且 0 号槽永远扫不到。注意 MouseTimerTimer 当前未接线（全仓无订阅）⇒ 潜伏缺陷。
+                    for (int i = MShare.UseItems.Length - 1; i >= 0; i--)
                     {
                         if (MShare.UseItems[i].Item.Name != "")
                         {
