@@ -192,6 +192,28 @@ pub(crate) struct DropStats {
     degrade_inworld_frames: u64,
     /// 对**已进世界**会话真正发出 `GM_CLOSE` 的次数（不变量：目标恒 0）。
     close_inworld_sessions: u64,
+    /// 卡 `openmir2-admission-queue-not-reject`：**累计新入表**的等待会话数
+    /// （同一会话重复命中只算一次；`queued_admission_current` 是当前深度）。
+    queued_admission_sessions: u64,
+    /// 当前等待表深度（gauge；登记/放行/拒绝时按真实表深覆盖）。
+    queued_admission_current: usize,
+    /// 低水位放行成功的会话数（每次放行后由 load/enter 重发进入序列）。
+    released_admission_sessions: u64,
+    /// 超龄拒绝（等待 > `admission_wait_budget_ms`）的会话数。
+    rejected_by_age: u64,
+    /// 超容拒绝（等待表 > `4 × 在册会话数`）的会话数。
+    rejected_by_capacity: u64,
+    /// **旧路径**立即拒绝（无等待表的 `queue_or_reject` 分支；生产启用等待表后只剩
+    /// `session == 0` 等不可达支 ⇒ 恒 0）。
+    rejected_immediate: u64,
+    /// 观测到的等待高水位（毫秒；`admission_wait_ms_max`）。
+    admission_wait_ms_max: i64,
+    /// 等待表深度高水位（`deferred_admission_max`）。
+    deferred_admission_max: usize,
+    /// deferred 会话在放行前被丢弃的帧数（**不是拒帧**：放行时进入序列整段重建）。
+    admission_frame_dropped: u64,
+    last_admission_log_ms: Option<i64>,
+    admission_suppressed: u64,
     /// 被标记降级的会话（去重；与 `close_inworld` 相反，这里只标记、不断开）。
     degraded_sessions: HashSet<u16>,
     /// **当前**处于降级状态的会话（可回落；会话释放/重入时移除）——与累计集合分开。
@@ -239,6 +261,50 @@ impl DropStats {
         self.queue_enabled = enabled;
         self.queue_max_bytes = max_bytes;
         self.queue_max_frames = max_frames;
+    }
+
+    /// 累计新入表等待的会话数（`queued_admission_sessions`）。
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn queued_admission_sessions(&self) -> u64 {
+        self.queued_admission_sessions
+    }
+
+    /// 当前等待表深度（gauge）。
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn queued_admission_current(&self) -> usize {
+        self.queued_admission_current
+    }
+
+    /// 低水位放行成功的会话数。
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn released_admission_sessions(&self) -> u64 {
+        self.released_admission_sessions
+    }
+
+    /// 超龄拒绝数 / 超容拒绝数 / 旧路径立即拒绝数（`rejected_sessions` 的分解）。
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn rejected_by_age(&self) -> u64 {
+        self.rejected_by_age
+    }
+
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn rejected_by_capacity(&self) -> u64 {
+        self.rejected_by_capacity
+    }
+
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn rejected_immediate(&self) -> u64 {
+        self.rejected_immediate
+    }
+
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn deferred_admission_max(&self) -> usize {
+        self.deferred_admission_max
+    }
+
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
+    pub(crate) fn admission_frame_dropped(&self) -> u64 {
+        self.admission_frame_dropped
     }
 
     /// 累计进入 `SendChecked>0` 分支的帧数（只给判据/测试读）。
@@ -540,9 +606,13 @@ impl DropStats {
         self.max_depth_bytes = self.max_depth_bytes.max(depth_bytes);
         self.last_depth_frames = depth_frames;
         self.last_depth_bytes = depth_bytes;
-        if close == CloseOutcome::Sent {
-            self.rejected_sessions += 1;
-        } else if close == CloseOutcome::Failed {
+        // 卡 `openmir2-admission-queue-not-reject`：`rejected_sessions` 的口径改为
+        // **拒绝决策数**（不再只在「关断发送成功」时 +1）——这样
+        // `rejected_sessions == rejected_by_age + rejected_by_capacity + rejected_immediate`
+        // 恒成立（本支 = 无等待表的旧路径 ⇒ `rejected_immediate`）。
+        self.rejected_sessions += 1;
+        self.rejected_immediate += 1;
+        if close == CloseOutcome::Failed {
             self.close_failures += 1;
         }
         self.bump_failure_hist(ident, session);
@@ -579,6 +649,178 @@ impl DropStats {
             self.overflow_suppressed = 0;
         } else {
             self.overflow_suppressed += 1;
+        }
+        self.summarize(&mut out, now);
+        out
+    }
+
+    /// 卡 `openmir2-admission-queue-not-reject`：关键帧溢出 + **未进世界** ⇒ 会话**入等待表**
+    /// （不发 `GM_CLOSE`、不丢会话；帧本身丢弃，放行时由 load/enter 整段重发）。
+    ///
+    /// 不是拒绝：`rejected_sessions` / `reject_login_frames` **不动**（队列确实满，故仍计
+    /// `overflow_frames`，与既有失败面归因一致）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn note_admission_deferred(
+        &mut self,
+        ident: u16,
+        entry: &crate::admission_queue::DeferredEntry,
+        bytes: usize,
+        depth_frames: usize,
+        depth_bytes: usize,
+        table_len: usize,
+        wait_ms_max: i64,
+        max_deferred: usize,
+        now: i64,
+    ) -> Note {
+        let session = entry.session;
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.hold_frames += 1;
+        self.hold_bytes = self.hold_bytes.saturating_add(bytes);
+        self.overflow_frames += 1;
+        self.overflow_bytes = self.overflow_bytes.saturating_add(bytes);
+        self.queued_admission_sessions += 1;
+        self.queued_admission_current = table_len;
+        self.deferred_admission_max = self.deferred_admission_max.max(table_len);
+        self.admission_wait_ms_max = self.admission_wait_ms_max.max(wait_ms_max);
+        self.max_depth_frames = self.max_depth_frames.max(depth_frames);
+        self.max_depth_bytes = self.max_depth_bytes.max(depth_bytes);
+        self.last_depth_frames = depth_frames;
+        self.last_depth_bytes = depth_bytes;
+        self.bump_failure_hist(ident, session);
+
+        let mut out = Note::default();
+        if due(self.last_admission_log_ms, now) {
+            let mut line = String::new();
+            let _ = write!(
+                line,
+                "event=admission_deferred gate={} reason=QueueFull channel=critical stage=login in_world=0 ident={ident} session={session} socket={} account={} chr={} bytes={bytes} table_len={table_len} max_deferred={max_deferred} wait_ms_max={wait_ms_max} queued_admission_sessions={} deferred_admission_max={} overflow_frames={} suppressed_since_last={} uptime_ms={}",
+                self.gate,
+                entry.socket,
+                entry.account,
+                entry.chr,
+                self.queued_admission_sessions,
+                self.deferred_admission_max,
+                self.overflow_frames,
+                self.admission_suppressed,
+                now.saturating_sub(self.start_ms),
+            );
+            out.log = Some(line);
+            self.last_admission_log_ms = Some(now);
+            self.admission_suppressed = 0;
+        } else {
+            self.admission_suppressed += 1;
+        }
+        self.summarize(&mut out, now);
+        out
+    }
+
+    /// 卡 `openmir2-admission-queue-not-reject`：deferred 会话在放行前到达的帧被丢弃
+    /// （整段进入序列在放行时重建；这里只计数，不关会话、不计拒绝）。
+    pub(crate) fn note_admission_frame_dropped(&mut self, _bytes: usize) -> Note {
+        self.admission_frame_dropped += 1;
+        Note::default()
+    }
+
+    /// 卡 `openmir2-admission-queue-not-reject`：低水位放行一条会话（FCFS）。
+    ///
+    /// 放行本身**不是**成功投递——帧队列已降到低水位，sim 会按 load/enter 流程重发进入序列；
+    /// 重发若再溢出就再入表（闭环）。
+    pub(crate) fn note_admission_released(
+        &mut self,
+        ident: u16,
+        session: u16,
+        waited_ms: i64,
+        table_len: usize,
+        now: i64,
+    ) -> Note {
+        self.released_admission_sessions += 1;
+        self.queued_admission_current = table_len;
+        self.admission_wait_ms_max = self.admission_wait_ms_max.max(waited_ms);
+        let mut out = Note::default();
+        if due(self.last_admission_log_ms, now) {
+            let mut line = String::new();
+            let _ = write!(
+                line,
+                "event=admission_released gate={} ident={ident} session={session} \
+                 waited_ms={waited_ms} table_len={table_len} \
+                 released_admission_sessions={} wait_ms_max={} uptime_ms={}",
+                self.gate,
+                self.released_admission_sessions,
+                self.admission_wait_ms_max,
+                now.saturating_sub(self.start_ms),
+            );
+            out.log = Some(line);
+            self.last_admission_log_ms = Some(now);
+            self.admission_suppressed = 0;
+        } else {
+            self.admission_suppressed += 1;
+        }
+        self.summarize(&mut out, now);
+        out
+    }
+
+    /// 卡 `openmir2-admission-queue-not-reject`：等待表**超龄/超容**拒绝（发 `GM_CLOSE`）。
+    ///
+    /// 与 [`Self::note_reject_login`]（旧路径）分开记账：`rejected_sessions` +1 并按
+    /// `reason` 落 `rejected_by_age` / `rejected_by_capacity` ⇒ 不变量
+    /// `rejected_sessions == by_age + by_capacity`（生产路径）可机判。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn note_admission_rejected(
+        &mut self,
+        ident: u16,
+        session: u16,
+        bytes: usize,
+        depth_frames: usize,
+        depth_bytes: usize,
+        reason: crate::admission_queue::RejectReason,
+        close: CloseOutcome,
+        table_len: usize,
+        now: i64,
+    ) -> Note {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.hold_frames += 1;
+        self.hold_bytes = self.hold_bytes.saturating_add(bytes);
+        self.overflow_frames += 1;
+        self.overflow_bytes = self.overflow_bytes.saturating_add(bytes);
+        self.reject_login_frames += 1;
+        self.rejected_sessions += 1;
+        self.queued_admission_current = table_len;
+        match reason {
+            crate::admission_queue::RejectReason::Age => self.rejected_by_age += 1,
+            crate::admission_queue::RejectReason::Capacity => self.rejected_by_capacity += 1,
+        }
+        if close == CloseOutcome::Failed {
+            self.close_failures += 1;
+        }
+        self.max_depth_frames = self.max_depth_frames.max(depth_frames);
+        self.max_depth_bytes = self.max_depth_bytes.max(depth_bytes);
+        self.last_depth_frames = depth_frames;
+        self.last_depth_bytes = depth_bytes;
+        self.bump_failure_hist(ident, session);
+
+        let mut out = Note::default();
+        if due(self.last_admission_log_ms, now) {
+            let mut line = String::new();
+            let _ = write!(
+                line,
+                "event=admission_rejected gate={} reason={} channel=critical stage=login \
+                 in_world=0 ident={ident} session={session} bytes={bytes} close={} table_len={table_len} \
+                 rejected_by_age={} rejected_by_capacity={} rejected_sessions={} \
+                 close_inworld_sessions={} uptime_ms={}",
+                self.gate,
+                reason.as_str(),
+                close.as_str(),
+                self.rejected_by_age,
+                self.rejected_by_capacity,
+                self.rejected_sessions,
+                self.close_inworld_sessions,
+                now.saturating_sub(self.start_ms),
+            );
+            out.log = Some(line);
+            self.last_admission_log_ms = Some(now);
+            self.admission_suppressed = 0;
+        } else {
+            self.admission_suppressed += 1;
         }
         self.summarize(&mut out, now);
         out
@@ -767,6 +1009,11 @@ impl DropStats {
             || self.oversize_frames > 0
             || self.drop_noncritical_frames > 0
             || self.noncritical_sent_frames > 0
+            || self.queued_admission_sessions > 0
+            || self.released_admission_sessions > 0
+            || self.rejected_by_age > 0
+            || self.rejected_by_capacity > 0
+            || self.admission_frame_dropped > 0
     }
 
     fn summarize(&mut self, out: &mut Note, now: i64) {
@@ -834,7 +1081,7 @@ impl DropStats {
              degraded_sessions_current={} close_inworld_sessions={} purged_frames={} \
              dequeued_oversize_frames={} max_depth_frames_hw={} max_depth_bytes_hw={} \
              depth_frames={} depth_bytes={} top_idents={} top_sessions={} overflow_idents={} \
-             overflow_sessions={} uptime_ms={}",
+ overflow_sessions={} queued_admission_sessions={} queued_admission_current={} released_admission_sessions={} rejected_by_age={} rejected_by_capacity={} rejected_immediate={} admission_wait_ms_max={} deferred_admission_max={} admission_frame_dropped={} uptime_ms={}",
             self.gate,
             u8::from(self.queue_enabled),
             self.queue_max_bytes,
@@ -872,6 +1119,15 @@ impl DropStats {
             top_pairs(&self.by_session),
             self.ident_overflow,
             self.session_overflow,
+            self.queued_admission_sessions,
+            self.queued_admission_current,
+            self.released_admission_sessions,
+            self.rejected_by_age,
+            self.rejected_by_capacity,
+            self.rejected_immediate,
+            self.admission_wait_ms_max,
+            self.deferred_admission_max,
+            self.admission_frame_dropped,
             now.saturating_sub(self.start_ms),
         );
         out
@@ -894,7 +1150,7 @@ impl DropStats {
              \"purged_frames\":{},\"dequeued_oversize_frames\":{},\
              \"max_depth_frames_hw\":{},\"max_depth_bytes_hw\":{},\
              \"depth_frames\":{},\"depth_bytes\":{},\"top_idents\":\"{}\",\
-             \"top_sessions\":\"{}\",\"overflow_idents\":{},\"overflow_sessions\":{}}}",
+ \"top_sessions\":\"{}\",\"overflow_idents\":{},\"overflow_sessions\":{},\"queued_admission_sessions\":{},\"queued_admission_current\":{},\"released_admission_sessions\":{},\"rejected_by_age\":{},\"rejected_by_capacity\":{},\"rejected_immediate\":{},\"admission_wait_ms_max\":{},\"deferred_admission_max\":{},\"admission_frame_dropped\":{}}}",
             now.saturating_sub(self.start_ms),
             self.gate,
             u8::from(self.queue_enabled),
@@ -933,6 +1189,15 @@ impl DropStats {
             top_pairs(&self.by_session),
             self.ident_overflow,
             self.session_overflow,
+            self.queued_admission_sessions,
+            self.queued_admission_current,
+            self.released_admission_sessions,
+            self.rejected_by_age,
+            self.rejected_by_capacity,
+            self.rejected_immediate,
+            self.admission_wait_ms_max,
+            self.deferred_admission_max,
+            self.admission_frame_dropped,
         );
         out
     }
