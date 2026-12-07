@@ -1474,4 +1474,51 @@ mod tests {
         );
         assert_eq!(g.cell(3, 3).obj_list.len(), 1, "失败调用不得动格子");
     }
+
+    /// **卡 `openmir2-oracle-defect-drop-id-namespace`**：同格「金币堆 + 普通物品」并存时，
+    /// 拾取侧的 `remove_floor_item` 只按 `item_id` 命中目标件——金币 id 在新号段
+    /// （[`crate::world::MAP_ITEM_ID_BASE`] 起），物品 id 在 `MakeIndex` 段，两段结构不相交
+    /// ⇒ 任何情况下都不会互相误命中。
+    ///
+    /// 牙：把 `position` 的 `m.item_id == item_id` 删掉（见 Item 即删）⇒
+    /// 「删物品后金币仍在」的两条断言红。
+    #[test]
+    fn gold_and_item_share_cell_with_disjoint_ids_remove_hits_exact_target() {
+        let mut g = MapGrid::new(8, 8);
+        let gold = FloorItemMeta {
+            kind: FloorItemKind::Gold,
+            index: 0,
+            count: 300,
+            item_id: crate::world::MAP_ITEM_ID_BASE,
+            of_base_object: 0,
+        };
+        let item = FloorItemMeta {
+            kind: FloorItemKind::Item,
+            index: 1,
+            count: 1,
+            item_id: 42,
+            of_base_object: 0,
+        };
+        assert!(g.add_floor_item(5, 5, gold.item_id, gold, 0));
+        assert!(g.add_floor_item(5, 5, item.item_id, item, 0));
+        assert!(g.remove_floor_item(5, 5, 42), "按物品 id 命中");
+        let left: Vec<i32> = g
+            .cell(5, 5)
+            .obj_list
+            .iter()
+            .filter(|o| o.cell_type == CellType::Item)
+            .map(|o| o.item.map_or(0, |m| m.item_id))
+            .collect();
+        assert_eq!(
+            left,
+            vec![crate::world::MAP_ITEM_ID_BASE],
+            "删物品只命中物品；金币堆仍在（id 在金币号段）"
+        );
+        assert!(!g.remove_floor_item(5, 5, 42), "物品已删 ⇒ false");
+        assert!(
+            g.remove_floor_item(5, 5, crate::world::MAP_ITEM_ID_BASE),
+            "金币按自身 id 命中"
+        );
+        assert!(g.cell(5, 5).obj_list.is_empty(), "两件都删完 ⇒ 空格");
+    }
 }

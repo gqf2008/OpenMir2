@@ -43,7 +43,7 @@ oracle 注释行给出的生成器是 `M2Share.ActorMgr.GetNextIdentity()`。本
 | 地面物 | 默认臂 | 依据 |
 | --- | --- | --- |
 | 普通物品 | `ItemId = UserItem.MakeIndex` | Rust 地面物唯一键现状就是它（`crates/world-bevy/src/map.rs` 的 `FloorItemMeta`/`FloorItemView` 文档）；`pickwire::build_ground_map` 用 `item_id` 反装 `BagItem.make_index`，拾取回 `SM_ADDITEM` 依赖它；`MakeIndex` 由全进程共享 `ItemNumberCounter` 发非 0 唯一号 |
-| 金币 | `World::alloc_map_item_id()`：`SimState` 内**专用单调正数**（1 起、溢出回 1） | 金币无 `MakeIndex`；不用 `ItemNumberCounter`（否则改变 `GetItemNumber` 消费次序，T-72 纪律）；不用 `Guid` 随机（不可复现）。**oracle 的 Guid 随机被确定性计数器替代，值不可观测**（`RM_ITEMSHOW` 广播未接线）。不用「落主 ActorId」：同角色两次丢金币落同格时键碰撞，而 `DeleteFromMap` 以 `ItemId` 为键 |
+| 金币 | `World::alloc_map_item_id()`：`SimState` 内**专用单调正数**（**2026-12-08 订正：号段 `[i32::MAX/2+1, i32::MAX]`、`i32::MAX` 后回起点**，与物品 `MakeIndex` 段 `[1, i32::MAX/2-1]` 结构不相交——卡 `openmir2-oracle-defect-drop-id-namespace`；原口径「1 起、溢出回 1」） | 金币无 `MakeIndex`；不用 `ItemNumberCounter`（否则改变 `GetItemNumber` 消费次序，T-72 纪律）；不用 `Guid` 随机（不可复现）。**oracle 的 Guid 随机被确定性计数器替代，值不可观测**（`RM_ITEMSHOW` 广播未接线）。不用「落主 ActorId」：同角色两次丢金币落同格时键碰撞，而 `DeleteFromMap` 以 `ItemId` 为键 |
 
 literal 臂：两处都回 `0`，保留 `AddItemToMap` 首行门（`MapGrid::add_item_to_map` 的 `item_id == 0` 首行）。
 

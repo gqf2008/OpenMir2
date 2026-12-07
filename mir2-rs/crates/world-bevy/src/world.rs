@@ -1854,7 +1854,12 @@ pub struct SimState {
     ///
     /// oracle 注释行是 `MapItem.ItemId = M2Share.ActorMgr.GetNextIdentity()`（Guid 随机）；
     /// 本仓用确定性单调号替代（值不可观测；**不占** `ItemNumberCounter`/`GetItemNumber`
-    /// 号段 ⇒ 不改变 MakeIndex 抽数次序）。1 起、溢出回 1；`0` 保留给「无效/字面」。
+    /// 号段 ⇒ 不改变 MakeIndex 抽数次序）。**卡 `openmir2-oracle-defect-drop-id-namespace`
+    /// 起号段改为 [`MAP_ITEM_ID_BASE`]（`i32::MAX/2+1`）起、`i32::MAX` 后回
+    /// [`MAP_ITEM_ID_BASE`]**：物品 `MakeIndex` 段是 `[1, i32::MAX/2-1]`（见
+    /// [`crate::world::SimState::alloc_map_item_id`] 与 `next_item_number`），两段结构上
+    /// **不相交**（此前 1 起会在同进程累计约 40.7 万次金币落地后进入物品号段）。`0` 保留给
+    /// 「无效/字面」。
     map_item_id_next: i32,
     /// 最近一次 tick 的记录
     pub last_tick: TickRecord,
@@ -1914,15 +1919,29 @@ pub fn reset_ownership_table_misses() {
     OWNERSHIP_TABLE_MISS_FIRST_ID.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// **卡 `openmir2-oracle-defect-drop-id-namespace`**：金币/地面物 `ItemId` 号段起点。
+///
+/// 物品 `MakeIndex`（`next_item_number`，`mir2-rs/crates/formula/src/drop.rs`）的值域是
+/// `[1, i32::MAX/2-1]`（满位回绕到 1）；金币号段从 `i32::MAX/2+1` 起、到 `i32::MAX` 后
+/// 回绕到本常量 ⇒ 两段**结构上不相交**。`i32::MAX/2` 本身两边都不用（留缝，便于诊断）。
+pub const MAP_ITEM_ID_BASE: i32 = i32::MAX / 2 + 1;
+
 impl SimState {
-    /// **卡 `openmir2-oracle-defect-drop`**：金币地面物 `ItemId` 发号（单调正数，1 起、
-    /// `i32::MAX` 后回 1）。见 [`SimState::map_item_id_next`] 的取值口径。
+    /// **卡 `openmir2-oracle-defect-drop` / `openmir2-oracle-defect-drop-id-namespace`**：
+    /// 金币地面物 `ItemId` 发号（[`MAP_ITEM_ID_BASE`] 起单调增、`i32::MAX` 后回
+    /// [`MAP_ITEM_ID_BASE`]）。见 [`SimState::map_item_id_next`] 的取值口径。
     ///
-    /// 与 `MakeIndex`（[`ItemNumberCounter`]）**分号段**：oracle 的注释行用的是
-    /// `ActorMgr.GetNextIdentity()`（Guid 随机），本仓取确定性替代且不改 GetItemNumber 抽数。
+    /// 与 `MakeIndex`（[`ItemNumberCounter`]，段上限 `i32::MAX/2-1`）**结构上分号段**：
+    /// oracle 的注释行用的是 `ActorMgr.GetNextIdentity()`（Guid 随机），本仓取确定性替代
+    /// 且不改 GetItemNumber 抽数。号段重叠会让同格「同 item_id」的金币堆与物品在
+    /// `GroundMap::delete_item` / `MapGrid::remove_floor_item` 的「首个匹配」上互相误删/误拾。
     pub fn alloc_map_item_id(&mut self) -> i32 {
-        let id = self.map_item_id_next.max(1);
-        self.map_item_id_next = id.checked_add(1).unwrap_or(1);
+        let id = self.map_item_id_next.clamp(MAP_ITEM_ID_BASE, i32::MAX);
+        self.map_item_id_next = if id == i32::MAX {
+            MAP_ITEM_ID_BASE
+        } else {
+            id + 1
+        };
         id
     }
     /// **P2-3a**：`map_id` 是否归本 World 拥有。
@@ -2060,7 +2079,7 @@ impl SimState {
             pk_msg_green: (0xDB, 0xFF),
             item_catalog: Vec::new(),
             oracle_defects_literal: false,
-            map_item_id_next: 1,
+            map_item_id_next: MAP_ITEM_ID_BASE,
             mon_random_add_value: 40,
             need_exps: vec![0; 1000],
             combat_config: CombatConfig::default(),
@@ -18207,6 +18226,51 @@ mod tests {
         let (leveled, level) = build(255, 1000, 1000);
         assert!(leveled, "满级仍进升级块（oracle 的 if 而非 while）");
         assert_eq!(level, 255, "MAXUPLEVEL 门 ⇒ 等级不变");
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop-id-namespace`**：金币 `ItemId` 号段与物品
+    /// `MakeIndex` 号段**结构不相交**——金币从 [`MAP_ITEM_ID_BASE`]（`i32::MAX/2+1`）起、
+    /// `i32::MAX` 后回绕到起点（不回 1）；物品 `next_item_number` 值域上限 `i32::MAX/2-1`
+    /// （满位回绕到 1）⇒ 任一金币 id > 任一物品 id。
+    ///
+    /// 牙：把 `MAP_ITEM_ID_BASE` 改回 1 或 wrap 回 1 ⇒ 首条/回绕断言红；把
+    /// `next_item_number` 的上限放宽到 ≥ base ⇒ 物品段值域断言红。
+    #[test]
+    fn map_item_id_segment_never_overlaps_item_make_index() {
+        let mut w = World::new(32, 32);
+        let first = w.alloc_map_item_id();
+        assert_eq!(first, MAP_ITEM_ID_BASE, "金币号段起点 = i32::MAX/2+1");
+        let mut prev = first;
+        for _ in 0..4 {
+            let id = w.alloc_map_item_id();
+            assert_eq!(id, prev + 1, "金币号段单调递增");
+            assert!(id > i32::MAX / 2 - 1, "金币 id 必须在物品段上限之上：{id}");
+            prev = id;
+        }
+        // 物品段：`next_item_number` 的值域恒在 [1, i32::MAX/2-1]，含满位回绕点。
+        let counter = std::sync::atomic::AtomicI32::new(i32::MAX / 2 - 3);
+        for _ in 0..5 {
+            let v = mir2_formula::drop::next_item_number(&counter);
+            assert!(
+                (1..=i32::MAX / 2 - 1).contains(&v),
+                "物品 MakeIndex 必须在 [1, i32::MAX/2-1] 内：{v}"
+            );
+            assert!(v < MAP_ITEM_ID_BASE, "物品 id 必须严格低于金币段起点");
+        }
+        // wrap：发号器推到 i32::MAX ⇒ 下一号回 base（不回 1、不入物品段）。
+        w.map_item_id_next = i32::MAX;
+        assert_eq!(w.alloc_map_item_id(), i32::MAX);
+        // wrap 目标必须**显式**是号段起点（不是 1）：`clamp` 会把 1 修回 BASE，只断言下一个
+        // 返回值看不出回绕目标被改成 1（M2 变异存活复检；2026-12-08）。
+        assert_eq!(
+            w.map_item_id_next, MAP_ITEM_ID_BASE,
+            "i32::MAX 后发号器的下一值 = 号段起点"
+        );
+        assert_eq!(
+            w.alloc_map_item_id(),
+            MAP_ITEM_ID_BASE,
+            "i32::MAX 后回绕到号段起点"
+        );
     }
 
     /// **oracle 忠实语义（M3④-D 掉落侧）**：死亡掉落（物品 + 金币）**恒不落地**。
