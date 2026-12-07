@@ -207,6 +207,14 @@ impl DotNetRandom {
     pub fn next_double(&mut self) -> f64 {
         self.sample()
     }
+
+    /// 内部游标 `(inext, inextp)`（诊断导出用；**只读**，不推进状态）。
+    ///
+    /// 卡 `openmir2-host-dump-seam`：与 [`RandomNumber::draws`] 一起构成「流位置」自证。
+    #[must_use]
+    pub const fn cursor(&self) -> (usize, usize) {
+        (self.inext, self.inextp)
+    }
 }
 
 impl Default for DotNetRandom {
@@ -266,6 +274,15 @@ impl RandomNumber {
     #[must_use]
     pub const fn draws(&self) -> u64 {
         self.drawn
+    }
+
+    /// 底层 [`DotNetRandom`] 的游标 `(inext, inextp)`（诊断导出用；**只读**）。
+    ///
+    /// 卡 `openmir2-host-dump-seam`：`draws`（累计次数）+ `cursor`（算法内部位置）一起
+    /// 让窗口产物能自证「RNG 流在同一位置」，不必再靠单测牙外推。
+    #[must_use]
+    pub const fn cursor(&self) -> (usize, usize) {
+        self.rng.cursor()
     }
 
     /// C# `int Random()` → `random.Next()`（非负随机数）。
@@ -587,5 +604,20 @@ mod tests {
         for v in &picked {
             assert!(!src.contains(v));
         }
+    }
+
+    /// 卡 `openmir2-host-dump-seam`：`cursor()` 只读、随取数推进、与 `draws()` 同步。
+    /// 牙：让 `cursor()` 顺手推进状态（或恒返回初值）⇒ 本用例红。
+    #[test]
+    fn cursor_is_readonly_and_advances_with_draws() {
+        let mut r = RandomNumber::with_seed(7);
+        assert_eq!(r.draws(), 0);
+        let c0 = r.cursor();
+        r.random_below(10);
+        assert_eq!(r.draws(), 1, "一次取数必须记一次");
+        let c1 = r.cursor();
+        assert!(c1.0 < 56 && c1.1 < 56, "inext/inextp ∈ [0,56)");
+        assert_ne!(c0, c1, "取数后游标必须前进");
+        assert_eq!(c1, r.cursor(), "cursor() 不得推进状态");
     }
 }

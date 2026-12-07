@@ -95,6 +95,8 @@ mod homemap;
 /// （`#[ignore]` + `MIR2_HOST_AOI_BENCH=1`；只观测，不是判据）。
 #[cfg(test)]
 mod host_aoi_bench;
+/// 卡 `openmir2-host-dump-seam`：默认关闭的宿主诊断导出（RNG 流位置 + ProcessRunCount，NDJSON）。
+mod host_dump;
 /// 卡 `openmir2-p1-hostinbound-index`（Phase A）：`HostInbound` 线性查找单价离线微基准
 /// （`#[ignore]` + `MIR2_HOSTINBOUND_BENCH=1`；只观测，不是判据）。
 #[cfg(test)]
@@ -42534,6 +42536,8 @@ fn sim_loop(
         entry_telemetry_next_ms,
         entry_telemetry_last,
         host_prof,
+        // **卡 `openmir2-host-dump-seam`**：区 0 的导出实例（关闭态零开销；env 未设 ⇒ 关闭）。
+        host_dump: host_dump::HostDump::from_env(zone_router::HOST_ZONE.get()),
         world_prof_last,
         local_shard,
         is_host,
@@ -42880,6 +42884,8 @@ struct HostLoop {
     entry_telemetry_next_ms: i64,
     entry_telemetry_last: Option<String>,
     host_prof: tick_profile::HostTickProfile,
+    /// **卡 `openmir2-host-dump-seam`**：默认关闭的每 tick 诊断导出（见 `host_dump` 模块头）。
+    host_dump: host_dump::HostDump,
     world_prof_last: tick_profile::WorldSnapshot,
     local_shard: shard::ShardId,
     is_host: bool,
@@ -43218,6 +43224,7 @@ impl HostLoop {
             entry_telemetry_next_ms: 0,
             entry_telemetry_last: None,
             host_prof: tick_profile::HostTickProfile::from_env(),
+            host_dump: host_dump::HostDump::from_env(zone.get()),
             world_prof_last: tick_profile::WorldSnapshot::default(),
             local_shard: shard::HOST_SHARD,
             is_host: false,
@@ -47207,6 +47214,10 @@ impl HostLoop {
         // 关闭态：`end_tick` 在段计时前就返回，`take_slow_tick` 只做一次 `Option::take`
         // 得到 `None`——不取时钟、不分配、不打日志。
         host_prof.end_tick(slot);
+        // **卡 `openmir2-host-dump-seam`**：默认关闭的宿主诊断导出（RNG 流位置 + ProcessRunCount
+        // 表，NDJSON）。关闭态：`write_tick` 首行判门即返回（不取时钟、不分配、不碰世界）；
+        // 区 0 与区 k 共用本函数 ⇒ 两侧都按 `self.zone` 落行（多区路径见 `host_dump` 模块头）。
+        self.host_dump.write_tick(*ticks, &*world);
         // **M1a（C）**：`perf_counters::write_tick` 是**进程级单写者**（每次 `swap(0)` 清全局计数 +
         // `DATA_LINES` 行号自增）⇒ 只允许宿主区调；非宿主区（区 k）改打带 `zone=<k>` 前缀的窗口行
         // （验收侧从这里读区 k 的 `work`）。N=1 / 区 0 `is_host=true` ⇒ 输出逐字节不变。
@@ -52811,6 +52822,53 @@ mod tests {
         assert!(
             call > sim_loop,
             "生产调用行（行号 {call}）必须在 `fn sim_loop(`（行号 {sim_loop}）之后"
+        );
+    }
+
+    /// **接线牙（卡 `openmir2-host-dump-seam`）**：每 tick 尾的导出调用必须仍在
+    /// `tick_phase_rest` 体内、实参形状未变；两个 `HostLoop` 构造点（区 0 的 `sim_loop`
+    /// 字面量与区 k 的 `for_zone`）都必须建 `host_dump`（缺一 ⇒ 该区无导出而单测仍全绿
+    /// 的假绿）。
+    ///
+    /// 红检（实测）：注释/删掉调用行 ⇒ 命中归零 ⇒ 红；删掉某构造点的 `host_dump:` ⇒
+    /// 构造点计数变 1 ⇒ 红。
+    #[test]
+    fn host_dump_tick_call_is_wired_and_both_constructors_init_it() {
+        let src = include_str!("lib.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        let calls: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.trim() == "self.host_dump.write_tick(*ticks, &*world);")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            calls.len(),
+            1,
+            "每 tick 尾的导出调用必须恰一处；命中 {calls:?}（0 = 被删/被注释/改参；>1 = 重复）"
+        );
+        let rest = lines
+            .iter()
+            .position(|l| l.trim() == "fn tick_phase_rest(")
+            .expect("`fn tick_phase_rest(` 定义行");
+        assert!(
+            calls[0] > rest,
+            "导出调用（行号 {}）必须在 `fn tick_phase_rest(`（行号 {rest}）之后",
+            calls[0]
+        );
+        let inits: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.trim()
+                    .starts_with("host_dump: host_dump::HostDump::from_env(")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            inits.len(),
+            2,
+            "区 0 与区 k 的 `HostLoop` 构造点都必须初始化 `host_dump`；命中 {inits:?}"
         );
     }
 

@@ -1260,6 +1260,22 @@ impl ProcessRunCounts {
             self.sparse.remove(&id);
         }
     }
+
+    /// 非零条目的快照（`id` 升序）。**诊断导出专用**（卡 `openmir2-host-dump-seam`）：
+    /// 每次调用分配一个 `Vec`，别放进热路径——默认关闭的导出在关闭态不会调用本函数。
+    #[must_use]
+    pub fn nonzero_sorted(&self) -> Vec<(i32, i32)> {
+        let mut out: Vec<(i32, i32)> = self
+            .dense
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v != 0)
+            .map(|(i, v)| (i as i32, *v))
+            .collect();
+        out.extend(self.sparse.iter().map(|(k, v)| (*k, *v)));
+        out.sort_unstable_by_key(|(id, _)| *id);
+        out
+    }
 }
 
 /// **S4d-1 资源层**：`World` 的全部**非实体**状态。
@@ -14518,6 +14534,21 @@ mod tests {
         t.set(big, 0);
         assert_eq!(t.get(big), 0);
         assert!(!t.sparse.contains_key(&big), "写 0 必须删 sparse 条目");
+    }
+
+    /// 卡 `openmir2-host-dump-seam`：非零快照必须**全量且按 id 升序**（跨 dense/sparse）。
+    /// 牙：只扫 dense（丢 sparse 的负/超上界 id）、或漏排序、或把 0 条目吐出来 ⇒ 红。
+    #[test]
+    fn process_run_counts_nonzero_sorted_spans_dense_and_sparse() {
+        let mut t = ProcessRunCounts::default();
+        t.set(7, 2);
+        t.set(2, 1);
+        t.set(2, 0); // 删除
+        t.set(-3, 5); // sparse（负 id）
+        let big = ProcessRunCounts::DENSE_CAP as i32 + 4;
+        t.set(big, 9); // sparse（超上界）
+        assert_eq!(t.nonzero_sorted(), vec![(-3, 5), (7, 2), (big, 9)]);
+        assert!(ProcessRunCounts::default().nonzero_sorted().is_empty());
     }
 
     /// **T10 热点剖析**：分段计时**缺省关闭**，且开/关不改变 tick 的任何可见行为。
