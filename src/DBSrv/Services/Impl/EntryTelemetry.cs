@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 
 namespace DBSrv.Services.Impl
@@ -38,6 +39,14 @@ namespace DBSrv.Services.Impl
         private static long _droppedNoSession;
         private static long _sampleReplyFail;
         private static long _sampleDroppedNoSession;
+
+        // **SELCHR(103) → 525/526 面**（卡 `openmir2-selchr-observability`）
+        private static long _selchrSeen;
+        private static long _selchrNoSession;
+        private static long _selchrDoubleSend;
+        private static long _startPlaySent;
+        private static long _startPlayFail;
+        private static long _selchrSummaryEvery = -1;
 
         /// <summary>6000 面：解出帧的 **body 字节数**累计（原始 socket 字节不由 TouchSocket 暴露）。</summary>
         public static long AddDbBytesRead(long n) => Interlocked.Add(ref _dbBytesRead, n);
@@ -106,6 +115,83 @@ namespace DBSrv.Services.Impl
             return Interlocked.Increment(ref _sampleDroppedNoSession) <= SampleLimit;
         }
 
+        // ---------- SELCHR(103) → 525/526（卡 `openmir2-selchr-observability`）----------
+
+        /// <summary>`CM_SELCHR` 收到 +1（含双发/会话失效两支）。</summary>
+        public static long SelchrSeen()
+        {
+            return Interlocked.Increment(ref _selchrSeen);
+        }
+
+        /// <summary>会话校验失败的 SELCHR（`OutOfConnect` 回 `SM_OUTOFCONNECTION`，**不回 525/526**）+1。</summary>
+        public static long SelchrNoSession()
+        {
+            return Interlocked.Increment(ref _selchrNoSession);
+        }
+
+        /// <summary>`boChrQueryed == false` 的双发 SELCHR（**完全无回包**）+1。</summary>
+        public static long SelchrDoubleSend()
+        {
+            return Interlocked.Increment(ref _selchrDoubleSend);
+        }
+
+        /// <summary>`SM_STARTPLAY(525)` 发出 +1（原 UserService 私有计数迁入，日志口径不变）。</summary>
+        public static long StartPlaySent()
+        {
+            return Interlocked.Increment(ref _startPlaySent);
+        }
+
+        /// <summary>`SM_STARTFAIL(526)` 发出 +1。</summary>
+        public static long StartPlayFail()
+        {
+            return Interlocked.Increment(ref _startPlayFail);
+        }
+
+        public static long StartPlaySentCount()
+        {
+            return Interlocked.Read(ref _startPlaySent);
+        }
+
+        public static long StartPlayFailCount()
+        {
+            return Interlocked.Read(ref _startPlayFail);
+        }
+
+        /// <summary>「无 525/526」= 会话失效（回踢线帧）+ 双发（无回包）。</summary>
+        public static long SelchrNoReplyCount()
+        {
+            return Interlocked.Read(ref _selchrNoSession) + Interlocked.Read(ref _selchrDoubleSend);
+        }
+
+        /// <summary>缺省汇总间隔（条）：每 N 条 SELCHR 打一行。</summary>
+        public const long DefaultSelchrSummaryEvery = 100;
+
+        /// <summary>
+        /// SELCHR 汇总间隔：`MIR2_SELCHR_SUMMARY_EVERY`（缺省 100）。0/非法 ⇒ 缺省；
+        /// 上限 1_000_000（防误配成「每条一行」）。首次调用缓存，进程内不变。
+        /// </summary>
+        public static long SelchrSummaryEvery()
+        {
+            long v = Interlocked.Read(ref _selchrSummaryEvery);
+            if (v > 0)
+            {
+                return v;
+            }
+            v = ParseSummaryEvery(Environment.GetEnvironmentVariable("MIR2_SELCHR_SUMMARY_EVERY"));
+            Interlocked.Exchange(ref _selchrSummaryEvery, v);
+            return v;
+        }
+
+        /// <summary>纯解析（可单测）：非法/0 ⇒ 100；超大 ⇒ 1_000_000。</summary>
+        public static long ParseSummaryEvery(string raw)
+        {
+            if (long.TryParse(raw, out long n) && n > 0)
+            {
+                return n > 1_000_000 ? 1_000_000 : n;
+            }
+            return DefaultSelchrSummaryEvery;
+        }
+
         /// <summary>心跳间隔（毫秒）：值没变则不打；终值行**不走**这条去重。</summary>
         public const long HeartbeatIntervalMs = 10000;
 
@@ -145,7 +231,7 @@ namespace DBSrv.Services.Impl
         /// <summary>四桶一行汇总（字段名固定，供日志侧机判）。</summary>
         public static string SummaryLine()
         {
-            return $"[EntryTelemetry] load_request_seen={Interlocked.Read(ref _requestSeen)} load_responded_ok={Interlocked.Read(ref _respondedOk)} load_responded_fail={Interlocked.Read(ref _respondedFail)} load_dropped_no_session={Interlocked.Read(ref _droppedNoSession)} db_conn_bytes_read={Interlocked.Read(ref _dbBytesRead)} db_conn_frames_decoded={Interlocked.Read(ref _dbFramesDecoded)} db_conn_parse_error={Interlocked.Read(ref _dbParseError)} db_conn_sign_reject={Interlocked.Read(ref _dbSignReject)} db_conn_fail_reply={Interlocked.Read(ref _dbFailReply)} db_conn_bad_request_info={Interlocked.Read(ref _dbBadRequestInfo)} db_conn_loadhumanrcd_decoded={Interlocked.Read(ref _dbLoadHumanRcdDecoded)} db_conn_save_decoded={Interlocked.Read(ref _dbSaveDecoded)} db_conn_other_decoded={Interlocked.Read(ref _dbOtherDecoded)}";
+            return $"[EntryTelemetry] load_request_seen={Interlocked.Read(ref _requestSeen)} load_responded_ok={Interlocked.Read(ref _respondedOk)} load_responded_fail={Interlocked.Read(ref _respondedFail)} load_dropped_no_session={Interlocked.Read(ref _droppedNoSession)} db_conn_bytes_read={Interlocked.Read(ref _dbBytesRead)} db_conn_frames_decoded={Interlocked.Read(ref _dbFramesDecoded)} db_conn_parse_error={Interlocked.Read(ref _dbParseError)} db_conn_sign_reject={Interlocked.Read(ref _dbSignReject)} db_conn_fail_reply={Interlocked.Read(ref _dbFailReply)} db_conn_bad_request_info={Interlocked.Read(ref _dbBadRequestInfo)} db_conn_loadhumanrcd_decoded={Interlocked.Read(ref _dbLoadHumanRcdDecoded)} db_conn_save_decoded={Interlocked.Read(ref _dbSaveDecoded)} db_conn_other_decoded={Interlocked.Read(ref _dbOtherDecoded)} selchr_seen={Interlocked.Read(ref _selchrSeen)} startplay_sent={Interlocked.Read(ref _startPlaySent)} startplay_fail={Interlocked.Read(ref _startPlayFail)} selchr_no_reply={SelchrNoReplyCount()}";
         }
 
         /// <summary>测试专用：清零全部计数（生产路径不调用）。</summary>
@@ -166,6 +252,12 @@ namespace DBSrv.Services.Impl
             Interlocked.Exchange(ref _dbLoadHumanRcdDecoded, 0);
             Interlocked.Exchange(ref _dbSaveDecoded, 0);
             Interlocked.Exchange(ref _dbOtherDecoded, 0);
+            Interlocked.Exchange(ref _selchrSeen, 0);
+            Interlocked.Exchange(ref _selchrNoSession, 0);
+            Interlocked.Exchange(ref _selchrDoubleSend, 0);
+            Interlocked.Exchange(ref _startPlaySent, 0);
+            Interlocked.Exchange(ref _startPlayFail, 0);
+            Interlocked.Exchange(ref _selchrSummaryEvery, -1);
             Interlocked.Exchange(ref _lastHeartbeatTick, 0);
             _lastSummary = null;
         }

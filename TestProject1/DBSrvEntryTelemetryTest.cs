@@ -243,4 +243,82 @@ public class DBSrvEntryTelemetryTest
         var finalNeedle = string.Concat("EntryTelemetry.", "FinalLine()");
         Assert.That(Count(program, finalNeedle), Is.EqualTo(1), $"{finalNeedle} 必须恰好一个调用点（Program 退出路径）");
     }
+
+    // ---------- 4) SELCHR(103) → 525/526（卡 `openmir2-selchr-observability`） ----------
+
+    [Test]
+    public void SelchrBucketsIncrementOnlyThemselves()
+    {
+        Assert.That(EntryTelemetry.SelchrSeen(), Is.EqualTo(1L));
+        Assert.That(EntryTelemetry.StartPlaySent(), Is.EqualTo(1L));
+        Assert.That(EntryTelemetry.StartPlayFail(), Is.EqualTo(1L));
+        Assert.That(EntryTelemetry.SelchrNoSession(), Is.EqualTo(1L));
+        Assert.That(EntryTelemetry.SelchrDoubleSend(), Is.EqualTo(1L));
+        var line = EntryTelemetry.SummaryLine();
+        Assert.That(line, Does.Contain("selchr_seen=1"), line);
+        Assert.That(line, Does.Contain("startplay_sent=1"), line);
+        Assert.That(line, Does.Contain("startplay_fail=1"), line);
+        Assert.That(line, Does.Contain("selchr_no_reply=2"), line);
+        Assert.That(EntryTelemetry.SelchrNoReplyCount(), Is.EqualTo(2L), "无 525/526 = 会话失效 + 双发");
+    }
+
+    [Test]
+    public void SelchrNoReplyIsNoSessionPlusDoubleSend()
+    {
+        EntryTelemetry.SelchrNoSession();
+        EntryTelemetry.SelchrDoubleSend();
+        EntryTelemetry.SelchrDoubleSend();
+        Assert.That(EntryTelemetry.SelchrNoReplyCount(), Is.EqualTo(3L));
+        Assert.That(EntryTelemetry.SummaryLine(), Does.Contain("selchr_no_reply=3"));
+    }
+
+    /// <summary>
+    /// 间隔解析：缺省/非法/0 负数 ⇒ 100；合法按字面；超大夹到 1_000_000。
+    /// 牙：去掉边界处理或改成恒 100 ⇒ 对应用例红。
+    /// </summary>
+    [Test]
+    public void ParseSummaryEveryDefaultsAndClamps()
+    {
+        Assert.That(EntryTelemetry.ParseSummaryEvery(null), Is.EqualTo(100L));
+        Assert.That(EntryTelemetry.ParseSummaryEvery(""), Is.EqualTo(100L));
+        Assert.That(EntryTelemetry.ParseSummaryEvery("abc"), Is.EqualTo(100L));
+        Assert.That(EntryTelemetry.ParseSummaryEvery("0"), Is.EqualTo(100L));
+        Assert.That(EntryTelemetry.ParseSummaryEvery("-5"), Is.EqualTo(100L));
+        Assert.That(EntryTelemetry.ParseSummaryEvery("7"), Is.EqualTo(7L));
+        Assert.That(EntryTelemetry.ParseSummaryEvery("2000000"), Is.EqualTo(1_000_000L));
+    }
+
+    /// <summary>接线牙：五个 SELCHR 计数在 `UserService.cs` 里各恰好一个调用点。</summary>
+    [Test]
+    public void UserServiceCallsEachSelchrBucketExactlyOnce()
+    {
+        var src = File.ReadAllText(Path.Combine(RepoRoot(), "src", "DBSrv", "Services", "Impl", "UserService.cs"));
+        foreach (var bucket in new[]
+                 {
+                     "SelchrSeen", "SelchrNoSession", "SelchrDoubleSend", "StartPlaySent", "StartPlayFail",
+                 })
+        {
+            var needle = string.Concat("EntryTelemetry.", bucket, "()");
+            Assert.That(Count(src, needle), Is.EqualTo(1), $"{needle} 必须恰好一个调用点");
+        }
+    }
+
+    /// <summary>两个「无回复」桶必须各挂在对应分支里（挪到别处 ⇒ 本用例红）。</summary>
+    [Test]
+    public void SelchrNoReplyBucketsSitInTheirBranches()
+    {
+        var src = File.ReadAllText(Path.Combine(RepoRoot(), "src", "DBSrv", "Services", "Impl", "UserService.cs"));
+
+        var noSession = string.Concat("EntryTelemetry.", "SelchrNoSession()");
+        var i = src.IndexOf(noSession, StringComparison.Ordinal);
+        Assert.That(i, Is.GreaterThanOrEqualTo(0), "找不到 SelchrNoSession 调用点");
+        var after = src.Substring(i, Math.Min(200, src.Length - i));
+        Assert.That(after, Does.Contain("OutOfConnect(userInfo)"), "SelchrNoSession 必须挂在会话失效分支（OutOfConnect）");
+
+        var doubleSend = string.Concat("EntryTelemetry.", "SelchrDoubleSend()");
+        var j = src.IndexOf(doubleSend, StringComparison.Ordinal);
+        Assert.That(j, Is.GreaterThanOrEqualTo(0), "找不到 SelchrDoubleSend 调用点");
+        var around = src.Substring(j, Math.Min(200, src.Length - j));
+        Assert.That(around, Does.Contain("Double send SELCHR"), "SelchrDoubleSend 必须挂在双发 WRN 分支");
+    }
 }
