@@ -334,6 +334,12 @@ pub struct BroadcastCfg {
     /// ⇒ 生产取源码缺省；现网值为 `系统：`，但 `ShowPreFixMsg=0` 使该差异**不可达**
     /// （与 `line_notice` 的 `LineNoticePreFix` 同一登记口径）。
     pub sys_msg_prefix: String,
+    /// `SystemShare.Config.CustMsgPreFix`（`GameSvrConf.cs:1062`，ctor `:1848` = `〖祝福〗`）：
+    /// `MsgType.Cust` 广播的前缀（`WorldServer.cs:1756-1758`）。
+    ///
+    /// **登记**：本仓 `String.conf [String]` 装载器尚未解析该键 ⇒ 生产取源码缺省；
+    /// 现网 `ShowPreFixMsg=0` 使该差异不可达（同 `sys_msg_prefix` 登记口径）。
+    pub cust_msg_prefix: String,
 }
 
 impl Default for BroadcastCfg {
@@ -343,6 +349,7 @@ impl Default for BroadcastCfg {
             show_prefix_msg: false,
             // `GameSvrConf.cs:1842` 的 ctor 缺省。
             sys_msg_prefix: "〖系统〗".to_string(),
+            cust_msg_prefix: "〖祝福〗".to_string(),
         }
     }
 }
@@ -1094,6 +1101,12 @@ pub struct NpcPlayer<'r, 'g> {
     /// 只记「脚本要求踢」；宿主在脚本尾把会话三标志置真并由 `collect_script_kick_pending`
     /// 收口到 `kick_pending`（走既有 `drain_kicks`：528 → KickUser → MakeGhost → 存档）。
     pub kick_requested: bool,
+    /// `PlayObject.BoSendMsgFlag`（`PlayObject.cs:758`；ctor false `:980`）。
+    /// 脚本 `SETSENDMSGFLAG`（`ExecutionProcessingSys.cs:2323`）置真、
+    /// `SETSCRIPTFLAG 0 n`（`:3508-3512`）按 `n==1` 置/清；宿主 `@@sendmsg` 广播后清位
+    /// （`NormNpc.SendCustemMsg`，`NormNpc.cs:1669-1673`）。**跨脚本存活** ⇒ 由宿主
+    /// `ShopSession` 承载（脚本前 seed、脚本后写回）。
+    pub bo_send_msg_flag: bool,
     /// `playerActor.ReLevel`（`$RELEVEL`）。
     pub re_level: i32,
     /// `playerActor.Abil.Exp`（`$EXP` 与 `SM_WINEXP.Recog` 的读源，T-207）。
@@ -1299,6 +1312,7 @@ impl NpcPlayer<'_, '_> {
             pk_point: 0,
             ref_name_color_requested: false,
             kick_requested: false,
+            bo_send_msg_flag: false,
             re_level: 0,
             abil_exp: 0,
             vars: NpcVars::default(),
@@ -2140,6 +2154,11 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     /// `ExecutionProcessingSys.cs:5265-5269`）。三标志的落地在宿主（`drain_kicks` 读会话标志）。
     fn set_kick_flags(&mut self) {
         self.kick_requested = true;
+    }
+    /// `playerActor.BoSendMsgFlag = v`（`ActionOfSetSendMsgFlag`，`ExecutionProcessingSys.cs:2323`；
+    /// `ActionOfSetScriptFlag` 的 `nWhere == 0` 支，`:3508-3512`：`v = (StrToInt(param2) == 1)`）。
+    fn set_bo_send_msg_flag(&mut self, v: bool) {
+        self.bo_send_msg_flag = v;
     }
     fn re_level(&self) -> i32 {
         self.re_level

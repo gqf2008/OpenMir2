@@ -4519,6 +4519,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
             super_repair_price_rate: cfg.super_repair_price_rate,
             repair_item_dec_dura: cfg.repair_item_dec_dura,
             make_durg_price: cfg.make_durg_price,
+            // `[Setup] SendCustemMsg` 键未接线 ⇒ 取 oracle ctor 缺省（现网 = 1）。
+            send_custem_msg: true,
             get_all_npc_tax: cfg.castle_get_all_npc_tax,
             castle_tax_rate,
             castle_one_day_gold,
@@ -11513,6 +11515,58 @@ fn handle_shop_cmd_inner(
                 );
                 return;
             }
+            // `Merchant.UserSelect`（`Merchant.cs:824-829`）的 sSL_SENDMSG 支：
+            // `if (sLabel == @@sendmsg) { if (IsSendMsg) SendCustemMsg(playObject, sMsg); }`。
+            // `IsSendMsg` 是**装载时**由脚本头 `(@@sendmsg)` 写到 NPC 对象上的
+            // （`ScriptParsers.cs:763`）：本侧真源 = 世界 `MerchantState.flags`。
+            if game_svr::shop::eq_label(label, "@@sendmsg") {
+                // `IsSendMsg` 只在 `boFlag=true` 的脚本装载里写（`ScriptParsers.cs:703-780` 门）：
+                // `Merchant.txt` 商人（boFlag=true）取世界 `MerchantState.flags`；
+                // `Npc_def` 固定 NPC 走 `NormNpc.LoadNPCScript` ⇒ boFlag=false ⇒ 恒 false。
+                let is_send_msg = mflags.is_send_msg;
+                if is_send_msg {
+                    let msg = label_full.split_once('\r').map_or("", |(_, m)| m).trim();
+                    let (f, b) = npc_vars.sys_msg.cust;
+                    if !shop_cfg.send_custem_msg {
+                        // `NormNpc.cs:1664-1668`：`SysMsg(SendCustMsgCanNotUseNowMsg, Red, Hint)`。
+                        let bytes =
+                            mir2_script::cp936::encode_gb2312_dotnet("祝福语功能还没有开放!!!");
+                        queue.enqueue(
+                            (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                            smframe::sm_sysmessage(
+                                actor_id,
+                                u16::from(colors.red_f),
+                                u16::from(colors.red_b),
+                                &bytes,
+                            ),
+                        );
+                    } else if session.bo_send_msg_flag {
+                        // `NormNpc.cs:1669-1673`：清位 + `SendBroadCastMsg(ChrName + ": " + sMsg,
+                        // MsgType.Cust)`（含自己；前缀 `CustMsgPreFix` 受 `ShowPreFixMsg` 门）。
+                        session.bo_send_msg_flag = false;
+                        let text = format!("{chr_name}: {msg}");
+                        let text = if npc_vars.broadcast.show_prefix_msg {
+                            format!("{}{}", npc_vars.broadcast.cust_msg_prefix, text)
+                        } else {
+                            text
+                        };
+                        let bytes = mir2_script::cp936::encode_gb2312_dotnet(&text);
+                        queue.enqueue(
+                            (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                            smframe::sm_sysmessage(actor_id, u16::from(f), u16::from(b), &bytes),
+                        );
+                        fan_out_world_sysmessage_all_zones(
+                            online,
+                            &*world,
+                            gates,
+                            actor_id,
+                            &[text],
+                            f,
+                            b,
+                        );
+                    }
+                }
+            }
             // `Merchant.cs:922-929` 的 `@back` 支：`ScriptGoBackLable` 空则回 `@main`。
             if game_svr::shop::eq_label(label, "@back") {
                 // oracle `Merchant.cs:922-929`：空栈时**写回** `ScriptGoBackLable = "@main"`，
@@ -13874,6 +13928,8 @@ fn run_merchant_goto(
         // oracle 的同一个 `PlayObject` 字段：脚本跑前 seed（`OPENYBDEAL` 读 `SaleDeal`，
         // `LableIsCanJmp` 读 `PlayDiceLabel`）。
         seed_player_gold_deal(&mut player, session, sell_off);
+        // `PlayObject.BoSendMsgFlag`：跨脚本存活，宿主 `ShopSession` 是唯一真源。
+        player.bo_send_msg_flag = session.bo_send_msg_flag;
         // **卡 `openmir2-clearmapmon-impl`**：`CLEARMAPMON`/`MONGENEX` 的世界副作用**只入队**，
         // 宿主在脚本尾按同一队列应用（oracle 是动作内同步执行；RNG 面差异见 `NpcPlayer`
         // 字段 `mon_gen_enabled` 的文档与卡面 `window_items`）。
@@ -13948,6 +14004,8 @@ fn run_merchant_goto(
         if player.ref_name_color_requested {
             session.pending_name_color_refresh = true;
         }
+        // `SETSENDMSGFLAG` / `SETSCRIPTFLAG 0 n`：写回跨脚本标志位。
+        session.bo_send_msg_flag = player.bo_send_msg_flag;
         // `ActionOfKick`（`ExecutionProcessingSys.cs:5265-5269`）：三标志位全真 ⇒ 本 tick 后段
         // 走 `drain_kicks`（528 + KickUser + MakeGhost + 存档；`BoReconnection=true` ⇒ 无 SS_208）。
         if player.kick_requested {
@@ -31590,6 +31648,11 @@ struct ShopCfg {
     repair_item_dec_dura: i32,
     /// `Config.MakeDurgPrice`（`[Setup] MakeDurg`，`GameSvrConf.cs:1450`）——制药面板价/收费（WB）。
     make_durg_price: i32,
+    /// `Config.SendCustemMsg`（`ServerConf.cs:485` 的 `[Setup] SendCustemMsg`；ctor 缺省 `true`，
+    /// `GameSvrConf.cs:1707`）——`@@sendmsg` 的 `SendCustemMsg`（`NormNpc.cs:1664`）总开关。
+    ///
+    /// **登记**：`[Setup] SendCustemMsg` 键尚未接线 ⇒ 取源码缺省（现网部署 = 1，同值）。
+    send_custem_msg: bool,
     /// `Config.GetAllNpcTax`（`Merchant.cs:544/1250/1385/1637`；`[Setup] CastleGetAllNpcTax`）。
     get_all_npc_tax: bool,
     /// `Config.CastleTaxRate`（`[Setup] CastleTaxRate`，百分比；`UserCastle.IncRateGold` 用）。
@@ -31617,6 +31680,7 @@ impl Default for ShopCfg {
             super_repair_price_rate: 3,
             repair_item_dec_dura: 30,
             make_durg_price: 100,
+            send_custem_msg: true,
             get_all_npc_tax: false,
             castle_tax_rate: 5,
             castle_one_day_gold: 2_000_000,
@@ -31687,6 +31751,11 @@ struct ShopSession {
     /// 宿主在脚本尾置会话 `bo_reconnection/bo_soft_close`，并由
     /// [`collect_script_kick_pending`] 并入本 tick 的 `kick_pending`（复用 [`drain_kicks`]）。
     pending_kick: bool,
+    /// `PlayObject.BoSendMsgFlag`（`PlayObject.cs:758`，ctor false `:980`）的**跨脚本存活**副本
+    /// （卡 `openmir2-script-host-setters`）。脚本 `SETSENDMSGFLAG`/`SETSCRIPTFLAG 0 n` 写它，
+    /// `@@sendmsg` 广播后由宿主清位（`NormNpc.cs:1669-1673`）。脚本前 seed 进 `NpcPlayer`、
+    /// 脚本后写回（`run_merchant_goto`）。
+    bo_send_msg_flag: bool,
 }
 
 /// 一个在线角色的**地面交互会话态**（`CM_PICKUP`/`CM_DROPITEM` 用）。
@@ -39408,6 +39477,7 @@ fn sim_loop(
     npc_vars_base.broadcast = game_svr::npc::BroadcastCfg {
         show_prefix_msg: enter_cfg.line_notice_cfg.show_pre_fix_msg,
         sys_msg_prefix: game_svr::npc::BroadcastCfg::default().sys_msg_prefix,
+        cust_msg_prefix: game_svr::npc::BroadcastCfg::default().cust_msg_prefix,
     };
     let mut guild_cfg =
         mir2_world_bevy::GuildConfig::from_guild_castle(&enter_cfg.guild_castle_cfg);
@@ -122747,6 +122817,122 @@ KICK
             collect_script_kick_pending(&mut f.shop_sessions, &mut kick_pending),
             0,
             "请求位必须被消费（oracle 标志随 MakeGhost 销毁）"
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`@@sendmsg` 的 `SendCustemMsg` 链
+    /// （`Merchant.txt` 商人路径；`IsSendMsg` 真源 = 世界 `MerchantState.flags`）。
+    ///
+    /// oracle 三段：脚本头 `(@@sendmsg)` 在**装载时**置 `Merchant.IsSendMsg`
+    /// （`ScriptParsers.cs:703-780` 只在 `boFlag=true` 的装载里写——`Merchant.txt` 商人；
+    /// `Npc_def` 固定 NPC 走 `NormNpc.LoadNPCScript(...false)` ⇒ 恒 false）；玩家脚本
+    /// `SETSENDMSGFLAG` 置 `BoSendMsgFlag`（`ExecutionProcessingSys.cs:2320-2324`）；
+    /// `Merchant.UserSelect` 的 sSL_SENDMSG 支（`Merchant.cs:824-829`）⇒
+    /// `NormNpc.SendCustemMsg`（`NormNpc.cs:1662-1674`）：清位 +
+    /// `SendBroadCastMsg(ChrName + ": " + sMsg, MsgType.Cust)`（Cust 色、含自己）。
+    ///
+    /// 牙：删 `NpcPlayer::set_bo_send_msg_flag` 覆写 ⇒ 无广播；不写回
+    /// `session.bo_send_msg_flag` ⇒ 无广播；把 `mflags.is_send_msg` 门删掉 ⇒ 反向用例红。
+    #[test]
+    fn sendmsg_broadcasts_cust_text_and_clears_flag() {
+        let mut f = T142Rig::new(vec![t142_record(
+            "@main",
+            "<祝福/@@sendmsg>\\",
+            vec![t142_act(211, "", 0, "")],
+        )]);
+        // `(@@sendmsg)` 的装载落点（`ScriptParsers.cs:763`）：世界商人态。
+        f.world
+            .entities
+            .merchant_mut(f.merchant_id)
+            .unwrap()
+            .flags
+            .is_send_msg = true;
+        // ① `@main`：菜单收 `@@sendmsg` 到 CanJmp 表；`SETSENDMSGFLAG` 置位写回会话。
+        assert!(f.click(), "商人可点击");
+        let _ = f.drain();
+        assert!(
+            f.shop_sessions["hero"]
+                .can_jmp_labels
+                .iter()
+                .any(|l| l == "@@sendmsg"),
+            "菜单 `<祝福/@@sendmsg>` 必须进 CanJmp 表：{:?}",
+            f.shop_sessions["hero"].can_jmp_labels
+        );
+        assert!(
+            f.shop_sessions["hero"].bo_send_msg_flag,
+            "SETSENDMSGFLAG 必须写回会话（跨脚本存活）"
+        );
+        // ② 选择 `@@sendmsg` + 正文 ⇒ Cust 广播（自己那一份 + 清位）。
+        f.dlg_select(&format!("@@sendmsg\r祝福大家"));
+        let frames = f.drain();
+        let sys: Vec<&Vec<u8>> = frames
+            .iter()
+            .filter(|b| gnp_ident(b) == mir2_protocol::messages::SM_SYSMESSAGE)
+            .collect();
+        assert_eq!(
+            sys.len(),
+            1,
+            "恰一条自己那一份 SM_SYSMESSAGE：{:?}",
+            gnp_idents(&frames)
+        );
+        assert_eq!(
+            gnp_param(sys[0]),
+            u16::from(0xFCu8) | (u16::from(0xFFu8) << 8),
+            "MsgType.Cust 色词（`CustMsgFColor/BColor` 缺省 0xFC/0xFF）"
+        );
+        assert_eq!(
+            gnp_recog(sys[0]),
+            f.sessions["hero"].actor_id,
+            "`SysMsg` 的 Recog = 收件人自己"
+        );
+        assert!(
+            gnp_tail_text(sys[0]).contains("hero: 祝福大家"),
+            "正文 = `ChrName + \": \" + sMsg`：{}",
+            gnp_tail_text(sys[0])
+        );
+        assert!(
+            !f.shop_sessions["hero"].bo_send_msg_flag,
+            "广播后 `BoSendMsgFlag=false`（`NormNpc.cs:1670`）"
+        );
+    }
+
+    /// **反向**：世界 `MerchantState.flags.is_send_msg == false` ⇒ `IsSendMsg` 门关
+    /// （`Merchant.cs:824-829`）⇒ 选 `@@sendmsg` 零帧、标志位**不**被清。
+    ///
+    /// 这同时钉住「固定 NPC 不能用 `@@sendmsg`」的 oracle 事实：`Npc_def` 装载是
+    /// `boFlag=false`（`NormNpc.cs:1590-1601`），脚本头 `(@@sendmsg)` 不生效 ⇒ 与
+    /// 本用例的 false 态同构。
+    #[test]
+    fn sendmsg_without_merchant_flag_is_zero_frames() {
+        let mut f = T142Rig::new(vec![t142_record(
+            "@main",
+            "<祝福/@@sendmsg>\\",
+            vec![t142_act(211, "", 0, "")],
+        )]);
+        assert!(
+            !f.world
+                .entities
+                .merchant(f.merchant_id)
+                .unwrap()
+                .flags
+                .is_send_msg,
+            "夹具缺省 `IsSendMsg=false`"
+        );
+        assert!(f.click(), "商人可点击");
+        let _ = f.drain();
+        assert!(f.shop_sessions["hero"].bo_send_msg_flag);
+        f.dlg_select(&format!("@@sendmsg\r祝福大家"));
+        let frames = f.drain();
+        assert!(
+            !frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_SYSMESSAGE),
+            "无 `IsSendMsg` ⇒ 不广播：{:?}",
+            gnp_idents(&frames)
+        );
+        assert!(
+            f.shop_sessions["hero"].bo_send_msg_flag,
+            "未消费 ⇒ 标志位保持（oracle 只在 `IsSendMsg` 支里清）"
         );
     }
 
