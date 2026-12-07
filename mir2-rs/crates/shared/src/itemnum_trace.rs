@@ -173,10 +173,7 @@ mod tests {
         std::env::temp_dir().join(format!(
             "itemnum-trace-{}-{}-{tag}.tsv",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            crate::clock::unix_millis()
         ))
     }
 

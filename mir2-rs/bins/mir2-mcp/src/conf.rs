@@ -109,7 +109,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -774,11 +774,7 @@ fn millis_u64(duration: Duration) -> u64 {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
+    u64::try_from(mir2_shared::clock::unix_millis()).unwrap_or(0)
 }
 
 /// 单次进程探测命令的墙钟上界。
@@ -2303,9 +2299,7 @@ fn write_backup(path: &Path, bytes: &[u8]) -> Result<PathBuf, ConfError> {
         path: dir.clone(),
         source,
     })?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
+    let stamp = mir2_shared::clock::unix_millis();
     let name = path.file_name().map_or_else(
         || "Server.conf".to_string(),
         |n| n.to_string_lossy().to_string(),
@@ -2338,9 +2332,7 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         || "Server.conf".to_string(),
         |n| n.to_string_lossy().to_string(),
     );
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
+    let stamp = mir2_shared::clock::unix_millis();
     let tmp = dir.join(format!(
         ".{name}.mir2-mcp.{}.{}.{stamp}.{}.tmp",
         std::process::id(),

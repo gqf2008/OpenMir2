@@ -46,11 +46,9 @@ use tokio::sync::mpsc;
 #[macro_export]
 macro_rules! glog {
     ($lvl:expr, $($arg:tt)*) => {{
-        let now = ::std::time::SystemTime::now()
-            .duration_since(::std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let ms = now.subsec_millis();
-        let secs = now.as_secs();
+        let clock_ms = mir2_shared::clock::unix_millis();
+        let ms = clock_ms.rem_euclid(1000);
+        let secs = u64::try_from(clock_ms.div_euclid(1000)).unwrap_or(0);
         let h = (secs / 3600) % 24;
         let m = (secs / 60) % 60;
         let s = secs % 60;

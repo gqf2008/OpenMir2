@@ -521,6 +521,10 @@ fn say_frame(content: &str) -> Vec<u8> {
 
 /// 判据 9：`CM_SAY` 的间隔门（`ClientSession.cs:485-497`，现网 `ChatInterval=800`）——
 /// 800ms 内的第二条聊天**必须被丢**（不转发）；`@` 开头的内容不判间隔。
+///
+/// 注意 oracle 构造函数 `SessionSpeedRule()`（`SessionSpeedRule.cs:130`）把 `SayMsgTick`
+/// 设为**会话创建时刻**：会话建立后的首个 800ms 内的普通聊天同样被丢。因此本用例登录后
+/// 先等过这个初始窗口，否则第一条 `hello` 也会按 oracle 被丢（那属于构造语义，不是本用例的判据）。
 #[tokio::test]
 async fn say_interval_drops_the_second_chat_frame() {
     let (srv_port, srv_task) = fake_game_svr().await;
@@ -530,7 +534,9 @@ async fn say_interval_drops_the_second_chat_frame() {
     client.write_all(&login_frame(GOOD_LOGIN)).await.unwrap();
     client.flush().await.unwrap();
     settle().await; // 等登录帧被处理完（一帧一次 send）
-                    // 紧挨着两条聊天：第二条必须被丢
+                    // 等过 `SessionSpeedRule()` 构造时的 SayMsgTick=创建时刻窗口（oracle 同样丢这一段的聊天）
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    // 紧挨着两条聊天：第二条必须被丢
     client.write_all(&say_frame("hello")).await.unwrap();
     client.flush().await.unwrap();
     settle().await;

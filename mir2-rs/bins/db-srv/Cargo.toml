@@ -13,6 +13,8 @@ all = "deny"
 pedantic = "warn"
 
 [dependencies]
+# 卡 `openmir2-clock-source-single`：日志/文件戳统一走共享时钟（`unix_millis()`）。
+mir2-shared = { path = "../../crates/shared" }
 mir2-protocol = { path = "../../crates/protocol" }
 mir2-storage = { path = "../../crates/storage" }
 # 编码统一入口（.NET cp936 逐字节等价）：`cp936::encode_gb2312_dotnet`。

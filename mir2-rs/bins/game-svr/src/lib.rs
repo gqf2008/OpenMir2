@@ -275,11 +275,9 @@ macro_rules! glog {
         if !$crate::log_level::enabled($crate::log_level::severity_for($lvl)) {
             // 不格式化、不写盘；`$($arg)*` 不求值。
         } else {
-        let now = ::std::time::SystemTime::now()
-            .duration_since(::std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let ms = now.subsec_millis();
-        let secs = now.as_secs();
+        let clock_ms = mir2_shared::clock::unix_millis();
+        let ms = clock_ms.rem_euclid(1000);
+        let secs = u64::try_from(clock_ms.div_euclid(1000)).unwrap_or(0);
         let h = (secs / 3600) % 24;
         let m = (secs / 60) % 60;
         let s = secs % 60;
@@ -28064,12 +28062,10 @@ fn drain_combat_downlink(
 ///
 /// 武器 `Desc[3..5]` 迁移不改变任何属性输入（`RecalcAbilitys` 不读 `Desc`）⇒ 52/752 用会话
 /// 现值即可；`RecalcAbilitys` 尾的 657 与祝福油路径（`IT-12`）同口径未建模（登记）。
-/// **卡 `openmir2-pk-obs-lines`（真机窗口观测线）**：`SystemTime` epoch 毫秒——两条 PK 观测
+/// **卡 `openmir2-pk-obs-lines`（真机窗口观测线）**：epoch 毫秒（`unix_millis`）——两条 PK 观测
 /// 日志共用同一时钟；窗口判据 `PKFLAG_SET.t_ms - PK_SETTLE.t_ms ∈ [150,300]` 记 PASS。
 fn epoch_ms() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
+    u128::try_from(mir2_shared::clock::unix_millis()).unwrap_or(0)
 }
 
 /// `INF PK_SETTLE killer=<名> target=<名> point=<i32> roll=<i32> t_ms=<epoch_ms>`。

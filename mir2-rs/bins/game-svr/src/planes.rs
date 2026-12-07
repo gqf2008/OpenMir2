@@ -292,9 +292,9 @@ async fn connect_once(
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    // 断线重连节流只看**间隔**（`check_due` 的 `saturating_sub`），不看绝对钟值；
+    // 改走共享 `unix_millis()`（同一 epoch 毫秒，数值与时序完全不变）。
+    u64::try_from(mir2_shared::clock::unix_millis()).unwrap_or(0)
 }
 
 #[cfg(test)]

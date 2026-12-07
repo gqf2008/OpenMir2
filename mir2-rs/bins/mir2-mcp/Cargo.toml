@@ -12,6 +12,8 @@ unsafe_code = "forbid"
 all = "deny"
 
 [dependencies]
+# 卡 `openmir2-clock-source-single`：日志/文件戳统一走共享时钟（`unix_millis()`）。
+mir2-shared = { path = "../../crates/shared" }
 rmcp = { version = "3.8.0", features = [
     "transport-io",
     "transport-streamable-http-server",
