@@ -6,7 +6,8 @@
 ## 1. 规范（立即生效）
 
 - 跨仓提交 sha **不得写进 commit 位置字段**：`entry.refs.base` / `entry.refs.head`、
-  `body.base` / `body.head` / `body.oid` / `body.merged.head` / `body.reviewed_head` / `body.merge_oid`。
+  `body.base` / `body.head` / `body.oid` / `body.merged`（裸字段；空串/`false` 按「未合并」跳过，
+  不判红，见 `EMPTY_IS_OK`）/ `body.merged.head` / `body.reviewed_head` / `body.merge_oid`。
 - 需要引用跨仓提交时，写**文本字段**：`body.cross_repo_refs`（推荐）、`note`、`comment`，
   并注明仓名（如 `walgit:<sha>`，或文字写明「walgit 源仓」）。
 - 字段**缺席**不判红；**声称带 oid 却空串**仍判红（空不等于短）。

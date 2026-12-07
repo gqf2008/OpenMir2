@@ -945,12 +945,25 @@ def _selfcheck_in(tmp):
     for name, entries, want, needle in cases:
         rc, detail, _ = check_entries(entries, tmp, entry_ids={"dead" + "beef" * 7})
         chk(rc == want and needle in detail, "%s（rc=%d，%r）" % (name, rc, detail[:110]))
-    # B 臂②（负向）：同样的坏值、但文本字段不含该值 ⇒ 红且**无**跨仓提示
+    # B 臂②（负向）：同样的坏值、但文本字段里是**另一个不同的 40-hex** ⇒ 红且**无**跨仓提示。
+    # （不能放空列表：那样 _text_ref_fields 不产生叶子、循环根本不执行——「有文本字段就提示」
+    #  的变异会存活。卡复核 P1 修正。）
+    _other40 = "1" * 40
     rc_nh, d_nh, _ = check_entries(
-        [("p", "th", "e" * 40, mk({"head": missing}, {"cross_repo_refs": []}))],
+        [("p", "th", "e" * 40,
+          mk({"head": missing}, {"cross_repo_refs": ["walgit:" + _other40]}))],
         tmp, entry_ids={"dead" + "beef" * 7})
     chk(rc_nh == 1 and "解析不到" in d_nh and "疑似跨仓引用" not in d_nh,
-        "B 臂② 文本字段无同值 ⇒ 红但不加跨仓提示（rc=%d，%r）" % (rc_nh, d_nh[:110]))
+        "B 臂② 文本字段里是别的值 ⇒ 红但不加跨仓提示（rc=%d，%r）" % (rc_nh, d_nh[:110]))
+    # B 臂③：parent（kind=entry）解析不到、同值也在文本字段 ⇒ 仍**不加**提示（提示只对 commit 位置字段）
+    _pbad = "7" * 40
+    rc_ph, d_ph, _ = check_entries(
+        [("p", "th", "e" * 40,
+          mk({}, {"cross_repo_refs": ["walgit:" + _pbad]}, parent=_pbad))],
+        tmp, entry_ids={"dead" + "beef" * 7})
+    chk(rc_ph == 1 and "解析不到" in d_ph and "疑似跨仓引用" not in d_ph,
+        "B 臂③ parent 坏值不加跨仓提示（提示仅限 commit 位置字段；rc=%d，%r）"
+        % (rc_ph, d_ph[:110]))
     rc, detail, _ = check_entries([("p", "th", "e" * 40, mk({"head": real}, {}))], tmp,
                                  git_cmd=("no-such-git-exe",))
     chk(rc == 2 and "判不了" in detail, "A4-④ git 不可用 ⇒ rc=2 不是红（%r）" % (detail[:80],))
