@@ -18,20 +18,20 @@
 
 | 脚本面 | oracle | 宿主落点（本仓） | 用例 |
 | --- | --- | --- | --- |
-| `CREDITPOINT`（`set_credit_point`） | `ExecutionProcessingSys.cs:2756` `ActionOfChangeCreditPoint` | `NpcPlayer::set_credit_point` → `write_back_player_gold_deal` 写 `SessionGround.equip.credit_point`；登录 `WorldServer.cs:1132`、存档 `:1287` 同源 | `script_credit_point_writes_session_and_save_record` |
-| `CHANGEPKPOINT`（`pk_point`/`set_pk_point`/`pvp_level`/`ref_name_color`） | `ExecutionProcessingSys.cs:2949` `ActionOfChangePkPoint`；`PlayObject.cs:4352` `PvpLevel`；`BaseObject.cs:730` `RefNameColor` | 快照字段 → `ShopSession::pending_pk_point/pending_name_color_refresh` → `apply_script_pk_writeback` 写实体 `pvp_state.pk_point` + `SM_CHANGENAMECOLOR(656)` | `script_change_pk_point_writes_entity_and_emits_656`、`pk_point_round_trips_through_login_and_save` |
-| `KICK`（`set_kick_flags`） | `ExecutionProcessingSys.cs:5265` `ActionOfKick`（三标志位）；`PlayObject.Message.cs:367-378` 泵尾落地 | `ShopSession::pending_kick` → `collect_script_kick_pending` 并入本 tick `kick_pending` → 既有 `drain_kicks`（528 → KickUser → MakeGhost → 存档）；`DisconnectCtx` 两旗改从会话读 | `script_kick_sets_flags_and_feeds_kick_pending`、`drain_kicks_respects_script_kick_flags_for_guild_notices` |
-| `SETSENDMSGFLAG`（`set_bo_send_msg_flag`）+ `@@sendmsg` | `ExecutionProcessingSys.cs:2320`；`SETSCRIPTFLAG 0 n` `:3503`；`Merchant.cs:803/1734`、`NormNpc.cs:1662` `SendCustemMsg` | 快照字段 ↔ `ShopSession::bo_send_msg_flag`（跨脚本存活）；选中 `@@sendmsg` 时按世界 `MerchantState.flags.is_send_msg` 门控，清位 + `RM_SYSMESSAGE`（Cust 色，含自己）+ 全区分发 | `sendmsg_broadcasts_cust_text_and_clears_flag`、`sendmsg_without_merchant_flag_is_zero_frames` |
-| `CHANGELEVEL`（`set_abil_level`/`has_level_up`） | `ExecutionProcessingSys.cs:2907` `ActionOfChangeLevel`；`PlayObject.cs:5242` `HasLevelUp` | 快照写 `level` + `level_up_requested` → `SessionGround.gm.pending_level_up` → 事件末 `command_event_tail_gm_drain` 的 `apply_pending_level_up`（与 `@Level0` 同一落地：`MaxExp` + 重算 + `RM_LEVELUP` 三帧） | `script_change_level_sets_pending_and_applies_level_up`、`script_change_level_invalid_equals_writes_nothing` |
+| `CREDITPOINT`（`set_credit_point`） | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2756` `ActionOfChangeCreditPoint` | `NpcPlayer::set_credit_point` → `write_back_player_gold_deal` 写 `SessionGround.equip.credit_point`；登录 `src/GameSrv/Word/WorldServer.cs:1132`、存档 `:1287` 同源 | `script_credit_point_writes_session_and_save_record` |
+| `CHANGEPKPOINT`（`pk_point`/`set_pk_point`/`pvp_level`/`ref_name_color`） | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2949` `ActionOfChangePkPoint`；`src/M2Server/Player/PlayObject.cs:4352` `PvpLevel`；`src/M2Server/Actor/BaseObject.cs:730` `RefNameColor` | 快照字段 → `ShopSession::pending_pk_point/pending_name_color_refresh` → `apply_script_pk_writeback` 写实体 `pvp_state.pk_point` + `SM_CHANGENAMECOLOR(656)` | `script_change_pk_point_writes_entity_and_emits_656`、`pk_point_round_trips_through_login_and_save` |
+| `KICK`（`set_kick_flags`） | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:5265` `ActionOfKick`（三标志位）；`src/M2Server/Player/PlayObject.Message.cs:367-378` 泵尾落地 | `ShopSession::pending_kick` → `collect_script_kick_pending` 并入本 tick `kick_pending` → 既有 `drain_kicks`（528 → KickUser → MakeGhost → 存档）；`DisconnectCtx` 两旗改从会话读 | `script_kick_sets_flags_and_feeds_kick_pending`、`drain_kicks_respects_script_kick_flags_for_guild_notices` |
+| `SETSENDMSGFLAG`（`set_bo_send_msg_flag`）+ `@@sendmsg` | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2320`；`SETSCRIPTFLAG 0 n` `:3503`；`src/GameSrv/Npc/Merchant.cs:803-812`、`src/GameSrv/Npc/Merchant.cs:1734`、`src/M2Server/Npc/NormNpc.cs:1662` `SendCustemMsg` | 快照字段 ↔ `ShopSession::bo_send_msg_flag`（跨脚本存活）；选中 `@@sendmsg` 时按世界 `MerchantState.flags.is_send_msg` 门控，清位 + `RM_SYSMESSAGE`（Cust 色，含自己）+ 全区分发 | `sendmsg_broadcasts_cust_text_and_clears_flag`、`sendmsg_without_merchant_flag_is_zero_frames` |
+| `CHANGELEVEL`（`set_abil_level`/`has_level_up`） | `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:2907` `ActionOfChangeLevel`；`src/M2Server/Player/PlayObject.cs:5242` `HasLevelUp` | 快照写 `level` + `level_up_requested` → `SessionGround.gm.pending_level_up` → 事件末 `command_event_tail_gm_drain` 的 `apply_pending_level_up`（与 `@Level0` 同一落地：`MaxExp` + 重算 + `RM_LEVELUP` 三帧） | `script_change_level_sets_pending_and_applies_level_up`、`script_change_level_invalid_equals_writes_nothing` |
 
 ## 2. PK 单权威与**玩家可见行为变化**
 
 - **唯一生活态写点** = `World::entities.pvp_state(id).pk_point`。脚本 `CHANGEPKPOINT`
   经 `apply_script_pk_writeback` 写穿；登录时从角色记录种子（`LoginScriptWriteBack.pk_point`）；
-  存档 `build_save_record` 从实体派生落库（`WorldServer.cs:1283/1287` 同源）。
+  存档 `build_save_record` 从实体派生落库（`src/GameSrv/Word/WorldServer.cs:1283/1287` 同源）。
 - **行为变化（玩家可见）**：此前脚本 `CHANGEPKPOINT`、以及登录期 PK 点写回**不落库**，
   重启/换线后被旧记录覆盖；现在写穿实体并随存档持久化，跨 `PvpLevel` 档时同日发 656
-  名色刷新（`(byte)(PkPoint/100)`，`PlayObject.cs:4352-4355`）。
+  名色刷新（`(byte)(PkPoint/100)`，`src/M2Server/Player/PlayObject.cs:4352-4355`）。
 - 口径与 `openmir2-1d`（PK 结算设计）一致：结算侧写同一个 `pvp_state.pk_point`，本卡不新增
   第二写点。
 
@@ -39,22 +39,22 @@
 
 - 本卡证明的是**动作→落地**链路：`ActionOfKick` 置三标志位 → 宿主会话两旗 +
   `kick_pending` → `drain_kicks` 发 528 + KickUser + MakeGhost + 存档，且
-  `!BoReconnection && BoSoftClose` 不成立 ⇒ **不发** 104/SS_208（`PlayObject.Message.cs:373-377`）。
+  `!BoReconnection && BoSoftClose` 不成立 ⇒ **不发** 104/SS_208（`src/M2Server/Player/PlayObject.Message.cs:373-377`）。
 - **不证明**现网部署脚本会调用 `KICK`（G3 记录里「现网跑得到」的说法不成立）：生产
   `Npc_def`/`Merchant.txt` 内容是否含该动作未核，卡面按「入口待定」登记。
 
 ## 4. `@@sendmsg` 的可达边界（oracle 事实）
 
-- `IsSendMsg` 只在**装载时**由脚本头 `(...)` 写（`ScriptParsers.cs:761-764`），且该解析
+- `IsSendMsg` 只在**装载时**由脚本头 `(...)` 写（`src/Modules/ScriptEngine/ScriptParsers.cs:761-764`），且该解析
   受 `boFlag=true` 门控：只有 `Merchant.txt` 商人走 `boFlag=true`；固定 `Npcs.txt` NPC 走
-  `NormNpc.LoadNPCScript`（`NormNpc.cs:1590`）→ `LoadScriptFile(..., boFlag=false)` ⇒
+  `NormNpc.LoadNPCScript`（`src/M2Server/Npc/NormNpc.cs:1590`）→ `LoadScriptFile(..., boFlag=false)` ⇒
   **固定 NPC 永远拿不到 `IsSendMsg`** ⇒ 固定 NPC 的 `@@sendmsg` 分支**不可达**（事实登记，
   不是缺口）。本仓因此不引入「固定 NPC 脚本旗标副本」字段，门控只读世界
   `MerchantState.flags.is_send_msg`。
-- `CastleOfficial` 的 `@@sendmsg` 覆盖支（`CastleOfficial.cs:113/134/408`）在部署构造下
+- `CastleOfficial` 的 `@@sendmsg` 覆盖支（`src/GameSrv/Npc/CastleOfficial.cs:113`、`:134`、`:408`）在部署构造下
   不可达（`Castle == null` ⇒ 早退），**跳过实现并登记**。
 - `SETSENDMSGFLAG` 写 `PlayObject.BoSendMsgFlag`，跨脚本存活：宿主 `ShopSession` 承载，
-  脚本前 seed、脚本后写回；广播成功即清位（`NormNpc.cs:1669-1673`）。
+  脚本前 seed、脚本后写回；广播成功即清位（`src/M2Server/Npc/NormNpc.cs:1669-1673`）。
 
 ## 5. 已知限制 / 未接线登记
 
