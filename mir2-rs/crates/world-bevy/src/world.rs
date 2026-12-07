@@ -18260,6 +18260,12 @@ mod tests {
         // wrap：发号器推到 i32::MAX ⇒ 下一号回 base（不回 1、不入物品段）。
         w.map_item_id_next = i32::MAX;
         assert_eq!(w.alloc_map_item_id(), i32::MAX);
+        // wrap 目标必须**显式**是号段起点（不是 1）：`clamp` 会把 1 修回 BASE，只断言下一个
+        // 返回值看不出回绕目标被改成 1（M2 变异存活复检；2026-12-08）。
+        assert_eq!(
+            w.map_item_id_next, MAP_ITEM_ID_BASE,
+            "i32::MAX 后发号器的下一值 = 号段起点"
+        );
         assert_eq!(
             w.alloc_map_item_id(),
             MAP_ITEM_ID_BASE,
