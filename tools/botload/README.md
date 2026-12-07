@@ -82,6 +82,14 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRe
 （= `load_stats` 首个 `login_ok>=count` 的样本 `t_ms` 到末样本 `t_ms` 的差）必须 `≥ 360000`；
 配置值 `window.hold_sec`（CLI `--hold-sec`）只并列展示，不再单独放行。两者都写进 `report.json.window`，
 `conclusion_valid=false` 的 `conclusion_invalid_reason` 明确写「配置 hold_sec=X / 实测 steady_window_ms=Y」；
+**进世界闸门（卡 `openmir2-loadgate-inworld-gate-60s`，2026-12-07）**：起档第 `-InWorldGateSec`（默认 60）秒
+读 `load_stats` 最新 `in_world`；`in_world/目标人数 < -InWorldGatePct`（默认 90）⇒ 打印
+`INWORLD_GATE_FAIL`、走既有停止路径停 BotSrv（`stopped_by_gate`，不算崩溃）、本轮
+`invalid_reason=in_world_gate`，总 **rc=2（inconclusive，不是 RED）**。报告 `required_fields` 必列
+`in_world_peak` / `in_world_steady` / `in_world_gate`（`pass|fail|unknown`），`unknown` 与 `fail` 同等
+fail-closed（`conclusion_valid=false`、`conclusion_prefix=无效(闸门)`）；`RESULT` 结论行并排打印
+`in_world_peak/steady/gate/conclusion`。栈来源同等级：检测到 C# `GameSvr.exe`，或自己起的栈
+`stack-start.out.log` 缺 `START game-svr` ⇒ `STACK_GATE_FAIL`、`rc=2`。
 实测字段缺失 ⇒ fail-closed false。进世界是串行载入（实测 ~5–7/s），实测 `<360s` 只能当冒烟；
 `report.json.window.conclusion_valid=false` 的轮次不得作为 GREEN 结论。每份结论必须显式列
 `login / no_resp / internal_errors / OOM`（`report.json.required_fields` + stdout `FIELDS` 行）。
@@ -180,6 +188,12 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRe
   分窗与重发对照计数）/ **internal_errors 阈值与缺字段 fail-closed** / **BotSrv 崩溃三项（OOM/退出码/事件）** /
   **窗口准入**（配置 `hold_sec` 与实测 `steady_window_ms` 双列；实测 <360000 ⇒ conclusion_valid=false，
   配置够也不放行；实测缺失 ⇒ fail-closed；均不改 verdict）。
+- `load_gate.ps1 -SelfTestInWorldGate`（卡 `openmir2-loadgate-inworld-gate-60s`）：**不启动服务**，纯函数边界
+  （90% of 500 = 450；449 fail、450 pass、缺读数/目标人数 0 ⇒ unknown）+ 合成夹具走真实
+  `load_report.py summarize`（21/500 ⇒ `gate=fail` + 结论「无效(闸门)」且 `required_fields` 三项接入；
+  470/500 ⇒ pass 且 conclusion_valid；缺字段/空输入 ⇒ unknown 不得判 pass）+ 栈闸门四态
+  （Rust 栈+日志 ok / 缺 `START game-svr` fail / C# GameSvr fail / 未自起栈 ok）+ 生产退出码 rc=2。
+  变异（纯函数恒 pass / 报告闸门恒 pass / 去掉 required_fields 接线）必红。
 - 阈值本身的真实红检（原始输出见 `tests/loadgate/README.md》第 5 轮·红检`）：把 tier-1000 阈值**临时改回
   100%**（`load_gate.ps1 ... -LoginThresholdPct 100`，或对 `<100%` 的入库 ndjson 用 `load_report.py summarize
   --login-threshold 100` 重判）⇒ 该档必须 RED；阈值还原（95%）后同一份数据回到 GREEN。

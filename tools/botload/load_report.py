@@ -291,6 +291,13 @@ def summarize_tick(stats, count):
         # tick 只可能来自进世界的假人 ⇒ 这两个数一起读才知道"样本是从多少人身上量的"。
         "world_ok": last.get("in_world", 0),
         "world_ok_pct": (round(100.0 * last.get("in_world", 0) / count, 2) if count else None),
+        # 卡 openmir2-loadgate-inworld-gate-60s：进世界闸门的读数。字段缺失/null 必须与 0 区分：
+        # in_world_present=False 或任一值为 None ⇒ judge 判 unknown（fail-closed，不得当作通过）。
+        # 峰值=全样本 max；稳态=末样本（与 world_ok 同点，但这里显式区分「缺失」与「0」）。
+        "in_world_peak": (max(v for v in (r.get("in_world") for r in stats) if isinstance(v, int))
+                          if any(isinstance(r.get("in_world"), int) for r in stats) else None),
+        "in_world_last": last.get("in_world"),
+        "in_world_present": ("in_world" in last),
         # T-12（F4/F3(a)）：挂机轮次按“本会话是否进世界”分账 + 注册包观测，展示“改前/改后”。
         "in_world_suppressed": last.get("in_world_suppressed", 0),
         "autoplay_in_world": last.get("autoplay_in_world", 0),
@@ -1315,7 +1322,8 @@ def evaluate_error_census(tier, allowlist=None, internal_excused=False,
 def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_tick=False,
           login_threshold=None, world_threshold=None, bots_runtime=None,
           allowlist=None, census_allowlist=None,
-          scene_null_explanation="", scene_null_upper_bound_pct=SCENE_NULL_UPPER_BOUND_PCT):
+          scene_null_explanation="", scene_null_upper_bound_pct=SCENE_NULL_UPPER_BOUND_PCT,
+          in_world_gate_pct=90):
     """按 §6 M5 的判据给单档结论（掉线只看稳态窗）。
 
     `criteria` 只选"要比哪几条阈值"，**不能用它把"缺 tick 样本"变成绿灯**（2026-10-10 的教训：
@@ -1436,6 +1444,45 @@ def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_ti
         "in_world_ramp_note": ("进世界串行载入实测 ~5–7/s（tier-1000：5s 56 → 75s 425）；"
                                "实测 steady_window_ms < 360s 的轮次不足以让 1000 档走完载入并进入稳态"),
     }
+    # 卡 openmir2-loadgate-inworld-gate-60s：第二道结论准入闸门——「登录成功」不等于「进了世界」。
+    # 运行时 load_gate 在 -InWorldGateSec 到点就地判一次并停栈；报告这里用同一读数落 pass|fail|unknown。
+    # unknown（字段缺/null/空输入）与 fail 同等 fail-closed：verdict 照旧（测量判据不变），但
+    # conclusion_valid=False，结论前缀写「无效(闸门)」。
+    _iw_peak = tier.get("in_world_peak")
+    _iw_steady = tier.get("in_world_last")
+    _iw_present = bool(tier.get("in_world_present"))
+    _iw_count = int(tier.get("count", 0) or 0)
+    _iw_need = (int(-(-(_iw_count * int(in_world_gate_pct)) // 100)) if _iw_count > 0 else None)
+    if (not _iw_present) or _iw_peak is None or _iw_steady is None or _iw_need is None:
+        _iw_gate = "unknown"
+        _iw_reason = ("缺 in_world 峰值/稳态（字段缺失、为 null 或 load_stats 为空）："
+                      "按 fail-closed 不得作为压测结论")
+    elif int(_iw_steady) >= _iw_need:
+        _iw_gate = "pass"
+        _iw_reason = ""
+    else:
+        _iw_gate = "fail"
+        _iw_reason = (f"实测 in_world={int(_iw_steady)}/{_iw_count} < {int(in_world_gate_pct)}%"
+                      f"（需 ≥{_iw_need}）：登录成功不等于进世界，本轮无效")
+    tier["in_world_gate"] = {
+        "gate": _iw_gate,
+        "pct": int(in_world_gate_pct),
+        "required": _iw_need,
+        "peak": _iw_peak,
+        "steady": _iw_steady,
+        "reason": _iw_reason,
+        "basis": "in_world 峰值=全样本 max；稳态=末样本 in_world；unknown 与 fail 同样不得作为结论",
+    }
+    _gate_ok = (_iw_gate == "pass")
+    tier["window"]["conclusion_valid"] = bool(window_ok and _gate_ok)
+    if not window_ok:
+        tier["window"]["conclusion_invalid_reason"] = invalid_reason
+    elif not _gate_ok:
+        tier["window"]["conclusion_invalid_reason"] = "进世界闸门：" + _iw_reason
+    else:
+        tier["window"]["conclusion_invalid_reason"] = ""
+    tier["conclusion_valid"] = bool(window_ok and _gate_ok)
+    tier["conclusion_prefix"] = ("无效(闸门)" if not _gate_ok else "")
     tier["ramp_target"] = int(-(-tier.get("count", 0) * login_thr // 100))
     tier["criteria"] = list(criteria)
     tier["allow_missing_tick"] = bool(allow_missing_tick)
@@ -1494,7 +1541,8 @@ def cmd_summarize(args):
           bots_runtime=bots_runtime, allowlist=allowlist,
           census_allowlist=census_allowlist,
           scene_null_explanation=args.scene_null_explanation,
-          scene_null_upper_bound_pct=args.scene_null_upper_bound_pct)
+          scene_null_upper_bound_pct=args.scene_null_upper_bound_pct,
+          in_world_gate_pct=args.in_world_gate_pct)
     # 总监硬规矩（2026-11-15）：每份结论必须显式列 login / no_resp / internal_errors / OOM。
     # None 一律表示「证据缺」，不得被下游当成 0。
     diag = tier.get("login_conn_diag") or {}
@@ -1503,6 +1551,10 @@ def cmd_summarize(args):
     _scene_null = ec.get("scene_null") or {}
     tier["required_fields"] = {
         "login_success_pct": tier.get("login_success_pct"),
+        # 卡 openmir2-loadgate-inworld-gate-60s：结论句旁必须出现 in_world 峰值/稳态与闸门三态。
+        "in_world_peak": tier.get("in_world_peak"),
+        "in_world_steady": tier.get("in_world_last"),
+        "in_world_gate": (tier.get("in_world_gate") or {}).get("gate"),
         "login_conn_no_resp": (diag.get("no_resp") if diag else None),
         "internal_errors": (tier.get("internal_errors") if tier.get("internal_errors_present") else None),
         "oom_hits": (bots_runtime.get("oom_hits") if bots_runtime else None),
@@ -2386,6 +2438,11 @@ def cmd_selftest(_args):
     _tw3 = summarize_tick(stats_ie_ok, 100)
     _tw3["hold_sec"] = 360
     _tw3["steady_window_ms"] = 360000
+    # 卡 openmir2-loadgate-inworld-gate-60s：窗口用例还要过进世界闸门，才允许 conclusion_valid=True。
+    _tw3["in_world_peak"] = 100
+    _tw3["in_world_last"] = 100
+    _tw3["in_world_present"] = True
+    _tw3["count"] = 100
     _tw3 = judge(_tw3, DEFAULT_THRESHOLDS, i3)
     expect(_tw3["window"]["conclusion_valid"] is True
            and _tw3["window"]["conclusion_invalid_reason"] == "",
@@ -2397,6 +2454,41 @@ def cmd_selftest(_args):
     expect(_tw4["window"]["conclusion_valid"] is False
            and "steady_window_ms=缺失" in _tw4["window"]["conclusion_invalid_reason"],
            "缺实测 steady_window_ms ⇒ 必须 fail-closed false（不得回落 hold_sec）")
+
+    # 8b) 卡 openmir2-loadgate-inworld-gate-60s：进世界闸门 pass|fail|unknown + fail-closed。
+    #     unknown（缺字段/null/空输入）与 fail 同等：不得作为压测结论（verdict 不变）。
+    def _with_iw(base, peak, last, present=True):
+        t = dict(base)
+        t["hold_sec"] = 360
+        t["steady_window_ms"] = 360000
+        t["count"] = 500
+        t["in_world_peak"] = peak
+        t["in_world_last"] = last
+        t["in_world_present"] = present
+        return judge(t, DEFAULT_THRESHOLDS, i3)
+    _g_fail = _with_iw(summarize_tick(stats_ie_ok, 100), 21, 21)
+    expect(_g_fail["in_world_gate"]["gate"] == "fail"
+           and _g_fail["conclusion_valid"] is False
+           and _g_fail["conclusion_prefix"] == "无效(闸门)"
+           and "in_world=21/500" in _g_fail["in_world_gate"]["reason"],
+           "in_world=21/500 在 90% 闸门下 ⇒ fail + 结论前缀无效(闸门)")
+    _g_pass = _with_iw(summarize_tick(stats_ie_ok, 100), 470, 470)
+    expect(_g_pass["in_world_gate"]["gate"] == "pass" and _g_pass["conclusion_valid"] is True
+           and _g_pass["conclusion_prefix"] == "",
+           "in_world=470/500 在 90% 闸门下 ⇒ pass 且 conclusion_valid")
+    _g_unk = _with_iw(summarize_tick(stats_ie_ok, 100), None, None, present=False)
+    expect(_g_unk["in_world_gate"]["gate"] == "unknown" and _g_unk["conclusion_valid"] is False,
+           "缺 in_world ⇒ unknown（fail-closed），不得作为结论")
+    _g_empty = dict(summarize_tick(stats_ie_ok, 100))
+    _g_empty.pop("in_world_peak", None)
+    _g_empty.pop("in_world_last", None)
+    _g_empty["in_world_present"] = False
+    _g_empty["hold_sec"] = 360
+    _g_empty["steady_window_ms"] = 360000
+    _g_empty["count"] = 500
+    _g_empty = judge(_g_empty, DEFAULT_THRESHOLDS, i3)
+    expect(_g_empty["in_world_gate"]["gate"] == "unknown" and _g_empty["conclusion_valid"] is False,
+           "空输入（无 in_world 读数）⇒ unknown 且不得当作通过")
 
     # 9) C4 前置（2026-11-23）：(proc,pid) 分组 + 各分片/合计两视图；分片求和后再算比率。
     # 9a) mem：两个 BotSvr 进程（pid 1001/1002）各一路采样 ⇒ by_instance 两键、by_proc_sum 峰值=同刻求和。
@@ -2659,6 +2751,9 @@ def main():
     s.add_argument("--world-threshold", type=float, default=None,
                    help="在线（本会话收到 SM_LOGON 的假人数）占比阈值（%）；缺省不判（T-12）。"
                         "bot-smoke -RequireWorld 用 100，用于证明「抹掉某假人的进世界证据 ⇒ 判据必红」")
+    s.add_argument("--in-world-gate-pct", type=int, default=90,
+                   help="结论准入闸门（卡 openmir2-loadgate-inworld-gate-60s）：末样本 in_world/目标人数"
+                        " 必须 ≥ 该百分比；缺字段/null/空输入 ⇒ unknown（fail-closed，不得作为结论）")
     a = sub.add_parser("aggregate")
     a.add_argument("--summary", required=True, help="load_gate_summary.json")
     a.add_argument("--out-dir", default="")

@@ -309,6 +309,21 @@ for rel, count, hold in runs:
   ⇒ 整轮作废。历史教训：500 档 471/500（94%）曾被误读成 29 个失败，`login` 全绿也完全看不出。
 - **每轮必报 `in_world` 峰值与稳态值，且写在结论句旁边**（不只在表格字段里）。任何人读结论时应能
   立刻看到「500 个里有多少真进去了」；缺这两个值的报告不得作为结论引用。
+- **实现（2026-12-07，卡 `openmir2-loadgate-inworld-gate-60s`）**：
+  - `tools/botload/load_gate.ps1` 新增 `-InWorldGateSec`（默认 60，0=关）与 `-InWorldGatePct`（默认 90）。
+    起档第 N 秒读 `load_stats.ndjson` 最新行 `in_world`；`in_world/目标人数 < pct%` ⇒ 打印
+    `INWORLD_GATE_FAIL in_world=X/<count> at <sec>s`、走既有停止路径停 BotSrv（记 `stopped_by_gate`，
+    不算崩溃）、本轮 `invalid_reason=in_world_gate`，总退出码 **rc=2（inconclusive，不是 RED）**；
+    数据照常归档并标无效。缺字段/null ⇒ 同 fail-closed 处理（`gate=unknown` 同样不通过）。
+  - `tools/botload/load_report.py` 的 `required_fields` 增 `in_world_peak` / `in_world_steady` /
+    `in_world_gate`（`pass|fail|unknown`）；`unknown` 与 `fail` 同等 fail-closed：`conclusion_valid=false`、
+    `conclusion_prefix=无效(闸门)`，`conclusion_invalid_reason` 写明「实测 in_world=X/目标 < pct%」。
+    `summarize --in-world-gate-pct` 控制阈值（默认 90）。`load_gate` 的 `RESULT` 结论行并排打印
+    `in_world_peak=… in_world_steady=… in_world_gate=… conclusion=…`，缺值不得引用。
+  - 牙：`load_gate.ps1 -SelfTestInWorldGate`（纯函数边界 + 合成夹具 21/500 fail、470/500 pass、
+    缺字段/空输入 unknown、栈闸门四态、生产 rc=2；变异 M1 恒 pass / M2 报告闸门恒 pass /
+    M3 去掉 required_fields 接线 均红）。离线复算：池卡 r2（21/500）⇒ `gate=fail` + 「无效(闸门)」；
+    健康 500/500（`gate-capacity-360-20261115b`）⇒ `gate=pass` 且峰值/稳态=500/500。
 
 ### 栈配置：bot 窗口只许用 Rust `game-svr`（2026-11-15 事故）
 
@@ -320,6 +335,10 @@ for rel, count, hold in runs:
   实例：2026-11-15 池卡 r2 用 `E:/MirServer/M2GameSvr/GameSrv.exe`（mtime 2026-10-22、来自已删 worktree `OpenMir2-wt-goods`）
   ⇒ 487 条 `ProcessHumans` 异常、`in_world` 恒 21/500 ⇒ 整轮作废。
 - 健康栈形态（360s 窗口实测）：`DBSrv`(C#) + `LoginSrv`(C#) + **`game-svr`(Rust, 5000)** + `login-gate`/`sel-gate`/`game-gate`(Rust)。
+- **实现（2026-12-07，同卡）**：`load_gate.ps1` 每档起跑前检查 `Get-Process GameSvr`（C# 进程名）；
+  用 `-RestartStackPerTier` 自己起栈时还检查 `stack-start.out.log` 必须含 `START game-svr`。
+  命中 ⇒ 打印 `STACK_GATE_FAIL reason=csharp_gamesvr|missing_start_game_svr`、停栈（自己起的才停）、
+  `rc=2`。纯函数 `Get-StackGateResult` 与自测共用（变异必红）。
 - **以 `internal_errors` 为判据的窗口，起跑前必须跑一次 `BotSrv.exe --selftest-error-census`**，
   输出存进归档 `errorstack-selftest.txt`（并记录被测二进制 sha256）。理由：这条自检用真实
   `AppServer.LogOutputTemplate` 渲染真实 `NullReferenceException` 并断言「消息行 + 类型行 + `   at ` 帧」，

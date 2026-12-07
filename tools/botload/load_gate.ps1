@@ -90,6 +90,11 @@ param(
   [switch]$SelfTestMemExtra,             # 卡 openmir2-botsrv-actor-pool-leak：extra 采样三牙（无栈）
   [string]$RecomputeArtifacts = "",      # 卡 openmir2-loadgate-filehash-rc：用既有归档复算产物清单（目录）
   [string]$SelfTestProductionRc = "",   # 卡 openmir2-loadgate-filehash-rc：走生产退出码路径（inconclusive|red）
+  # 卡 openmir2-loadgate-inworld-gate-60s：进世界闸门。到点就地读 load_stats 最新行 in_world，
+  # 不达标立即走既有停止路径停 BotSrv、本轮标 invalid_reason（rc=2 inconclusive，不是 RED）。
+  [int]$InWorldGateSec = 60,             # 起档后第 N 秒做闸门检查（0=关；卡面默认 60）
+  [int]$InWorldGatePct = 90,             # in_world/目标人数 必须 ≥ 该百分比（缺字段/null ⇒ unknown=fail-closed）
+  [switch]$SelfTestInWorldGate,          # 闸门纯函数 + 合成夹具自测（无栈）
   [string]$Criteria = "login,conn,tick,internal",  # 判据子集；M1 ⑤（只比登录+选角）用 "login,conn"。
                                          # internal（A1，2026-11-15）默认在判据里；去掉它的轮次不得作为压测结论
   [switch]$NoActionProbe,                # 关掉假人动作探针（默认开：否则采不到 #+GD ack ⇒ tick 无样本）
@@ -131,6 +136,37 @@ function Get-Sha256Hex {
         try { $hash = $sha.ComputeHash($fs) } finally { $fs.Dispose() }
     } finally { $sha.Dispose() }
     return (($hash | ForEach-Object { $_.ToString("x2") }) -join "")
+}
+
+# 卡 openmir2-loadgate-inworld-gate-60s：进世界闸门（纯函数；生产与自测共用，变异必红）。
+# 「登录成功」不等于「进了世界」：in_world 缺字段/null/目标人数非法 ⇒ unknown，与 fail 同等
+# fail-closed（不得当作通过）。返回 pass|fail|unknown。
+function Get-InWorldGateState([object]$InWorld, [int]$Count, [int]$Pct) {
+    if ($null -eq $InWorld -or $Count -le 0 -or $Pct -le 0 -or $Pct -gt 100) { return "unknown" }
+    $need = [int][Math]::Ceiling($Count * $Pct / 100.0)
+    if ([int]$InWorld -ge $need) { return "pass" }
+    return "fail"
+}
+
+# 栈闸门（卡面 comment 扩展，总监要求）：C# GameSvr.exe 在跑 ⇒ 不是 Rust 栈；
+# 若本轮自己起过栈（-RestartStackPerTier），start 日志里必须出现 START game-svr。
+# 纯函数：$StartLogPath="" 表示本轮未自己起栈，不对日志做断言（仍查 C# 进程）。
+# 自己读文件（不依赖 Read-SharedText）：本函数在脚本顶部即定义，供前面的自测块调用。
+function Get-StackGateResult([bool]$GameSvrPresent, [string]$StartLogPath) {
+    if ($GameSvrPresent) {
+        return @{ ok = $false; reason = "csharp_gamesvr"; detail = "检测到 C# GameSvr.exe 进程：不是 Rust 栈" }
+    }
+    if ($StartLogPath -ne "") {
+        if (-not (Test-Path -LiteralPath $StartLogPath)) {
+            return @{ ok = $false; reason = "start_log_missing"; detail = ("缺 start 日志 " + $StartLogPath) }
+        }
+        $txt = ""
+        try { $txt = [System.IO.File]::ReadAllText($StartLogPath) } catch { }
+        if ($txt -notmatch "START\s+game-svr") {
+            return @{ ok = $false; reason = "missing_start_game_svr"; detail = "start 日志里没有 START game-svr" }
+        }
+    }
+    return @{ ok = $true; reason = ""; detail = "" }
 }
 
 # 退出码语义：环境/工具问题（产物清单不可判）⇒ 2；判据 RED ⇒ 1；全绿 ⇒ 0。
@@ -199,6 +235,13 @@ function Write-ArtifactManifest {
 # 生产最终退出路径（卡 `openmir2-loadgate-filehash-rc` P2-1）：主流程与
 # `-SelfTestProductionRc` 自测都走这里；任何修改 `exit` 码的变异必须能被自测抓住。
 function Exit-WithGateResult {
+    # 卡 openmir2-loadgate-inworld-gate-60s：闸门未过 = 本轮数据不可作结论（rc=2 inconclusive，
+    # 不是 RED；RED 是测量判据本身不达标）。优先于 artifact/判据：环境准入失败时结论无意义。
+    if ($gateInconclusiveAny) {
+        Write-Output ("INCONCLUSIVE: 准入闸门未过（" + $gateInconclusiveReason +
+                      "）—— rc=2；数据已归档但标注无效，不得作为压测结论")
+        exit 2
+    }
     if ($script:ArtifactHashInconclusive) {
         Write-Output ("INCONCLUSIVE: 产物清单不可判（" + $script:ArtifactHashError + "）—— rc=2；判据结果见 summary（环境/工具问题，不是 RED）")
         exit 2
@@ -466,8 +509,8 @@ if ($RecomputeArtifacts -ne "") {
 
 # ---- 卡 `openmir2-loadgate-filehash-rc` P2-1：走生产退出码路径（无栈；供自测子进程调用）----
 if ($SelfTestProductionRc -ne "") {
-    if ($SelfTestProductionRc -notin @("inconclusive", "red")) {
-        Write-Output "SELFTEST_PRODUCTION_RC usage: inconclusive|red"
+    if ($SelfTestProductionRc -notin @("inconclusive", "red", "in_world_gate")) {
+        Write-Output "SELFTEST_PRODUCTION_RC usage: inconclusive|red|in_world_gate"
         exit 2
     }
     $tierReports = @([pscustomobject]@{ window = [pscustomobject]@{ conclusion_valid = $true } })
@@ -475,9 +518,11 @@ if ($SelfTestProductionRc -ne "") {
     $crashAny = $false
     $guardBreachAny = $false
     $guardBoundAny = $false
-    $allGreen = ($SelfTestProductionRc -eq "inconclusive")
+    $allGreen = ($SelfTestProductionRc -ne "red")
     $script:ArtifactHashInconclusive = ($SelfTestProductionRc -eq "inconclusive")
     $script:ArtifactHashError = if ($SelfTestProductionRc -eq "inconclusive") { "selftest: simulated inconclusive" } else { "" }
+    $gateInconclusiveAny = ($SelfTestProductionRc -eq "in_world_gate")
+    $gateInconclusiveReason = if ($gateInconclusiveAny) { "selftest: simulated in_world_gate" } else { "" }
     Exit-WithGateResult
 }
 
@@ -486,6 +531,130 @@ if ($OutDir -eq "") {
     $OutDir = Join-Path $RepoRoot ("tests\loadgate\load-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+# ---- 卡 openmir2-loadgate-inworld-gate-60s：进世界/栈闸门自测（无栈；合成夹具 + 纯函数 + 生产 rc）----
+# 牙必须在合成夹具上跑（不得断言真实仓库/真实栈状态）。覆盖：21/500 触发、470/500 通过、
+# 缺字段/空输入 unknown(fail-closed)、纯函数边界、栈闸门四态、生产退出码 rc=2。
+if ($SelfTestInWorldGate) {
+    $stRoot = Join-Path $OutDir "selftest-inworld-gate"
+    New-Item -ItemType Directory -Force -Path $stRoot | Out-Null
+    $pyReport = Join-Path $RepoRoot "tools\botload\load_report.py"
+    $iwFails = @()
+
+    function New-IwStats([string]$Path, [int]$InWorld, [bool]$Omit) {
+        $zero = @(0) * 201
+        $hist = @(0) * 201
+        $hist[5] = 3
+        $censusKeys = @(
+            "recv_packet_null", "recv_packet_index", "recv_packet_other",
+            "run_round_null", "run_round_index", "run_round_other",
+            "run_loop_exception", "socket_handler_exception",
+            "socket_recv_fault", "socket_send_fault", "socket_connect_fault",
+            "metric_flush_failure", "self_report_write_failure",
+            "drop_exp_writer_open_failure", "drop_exp_writer_write_failure",
+            "bag_item_decode_failure", "unhandled_exception", "unobserved_task_exception",
+            "internal_error_unclassified", "teardown_race")
+        $rows = @()
+        foreach ($t in @(1000, 2000, 3000, 60000, 361000)) {
+            $r = [ordered]@{ t_ms = $t; login_ok = 500; tick_samples = 3; tick_sum_ms = 15; tick_max_ms = 5;
+                             conn_lost = 0; hist = $hist; internal_errors = 0;
+                             scene_null_actor_skipped = 0; scene_list_race_skipped = 0;
+                             scene_index_race_skipped = 0; scene_rounds = 0 }
+            $census = [ordered]@{}
+            foreach ($k in $censusKeys) { $census[$k] = 0 }
+            $r["error_census_schema"] = 1
+            $r["error_census"] = $census
+            if (-not $Omit) { $r["in_world"] = $InWorld }
+            $rows += $r
+        }
+        [System.IO.File]::WriteAllLines($Path, @($rows | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 6 }),
+            (New-Object System.Text.UTF8Encoding($false)))
+    }
+
+    function Invoke-IwReport([string]$Name, [string]$StatsPath) {
+        $out = Join-Path $stRoot ($Name + "-report.json")
+        & python $pyReport summarize --stats $StatsPath --count 500 --hold-sec 360 `
+            --criteria "login,conn,tick,internal" --in-world-gate-pct 90 --out $out | Out-Null
+        $rc = $LASTEXITCODE
+        $rep = if (Test-Path $out) { Get-Content $out -Raw | ConvertFrom-Json } else { $null }
+        return [pscustomobject]@{ rc = $rc; report = $rep; path = $out }
+    }
+
+    # 纯函数：pass|fail|unknown 与边界（90% of 500 = 450，ceil）
+    if ((Get-InWorldGateState 21 500 90) -ne "fail") { $iwFails += "21/500 应为 fail" }
+    if ((Get-InWorldGateState 470 500 90) -ne "pass") { $iwFails += "470/500 应为 pass" }
+    if ((Get-InWorldGateState 450 500 90) -ne "pass") { $iwFails += "450/500(=90% 边界) 应为 pass" }
+    if ((Get-InWorldGateState 449 500 90) -ne "fail") { $iwFails += "449/500 应为 fail" }
+    if ((Get-InWorldGateState $null 500 90) -ne "unknown") { $iwFails += "缺 in_world 应为 unknown" }
+    if ((Get-InWorldGateState 0 0 90) -ne "unknown") { $iwFails += "目标人数 0 应为 unknown" }
+
+    # ① 21/500 ⇒ fail + 结论无效(闸门) + reason 点名读数
+    $sPath = Join-Path $stRoot "iw-21.ndjson"
+    New-IwStats $sPath 21 $false
+    $r1 = Invoke-IwReport "iw-21" $sPath
+    if ($null -eq $r1.report) { $iwFails += "21/500 未产出 report.json" }
+    else {
+        if ($r1.report.in_world_gate.gate -ne "fail") { $iwFails += ("21/500 gate=" + $r1.report.in_world_gate.gate) }
+        if (-not ($r1.report.window.conclusion_valid -eq $false)) { $iwFails += "21/500 conclusion_valid 应为 false" }
+        if ($r1.report.conclusion_prefix -ne "无效(闸门)") { $iwFails += ("21/500 prefix=" + $r1.report.conclusion_prefix) }
+        if (-not ([string]$r1.report.in_world_gate.reason).Contains("in_world=21/500")) { $iwFails += "21/500 reason 未点名读数" }
+        if ($r1.report.in_world_gate.peak -ne 21 -or $r1.report.in_world_gate.steady -ne 21) { $iwFails += "21/500 峰值/稳态读数错" }
+        $rf1 = $r1.report.required_fields
+        if ($rf1.in_world_peak -ne 21 -or $rf1.in_world_steady -ne 21 -or $rf1.in_world_gate -ne "fail") {
+            $iwFails += ("required_fields 未接 in_world 三项：peak=" + $rf1.in_world_peak + " steady=" + $rf1.in_world_steady + " gate=" + $rf1.in_world_gate)
+        }
+    }
+    # ② 470/500 ⇒ pass 且结论可用（窗口 360s 也满足）
+    $sPath2 = Join-Path $stRoot "iw-470.ndjson"
+    New-IwStats $sPath2 470 $false
+    $r2 = Invoke-IwReport "iw-470" $sPath2
+    if ($null -eq $r2.report) { $iwFails += "470/500 未产出 report.json" }
+    else {
+        if ($r2.report.in_world_gate.gate -ne "pass") { $iwFails += ("470/500 gate=" + $r2.report.in_world_gate.gate) }
+        if (-not ($r2.report.window.conclusion_valid -eq $true)) { $iwFails += "470/500 conclusion_valid 应为 true" }
+        if ($r2.report.conclusion_prefix -ne "") { $iwFails += ("470/500 prefix 应为空，实得 " + $r2.report.conclusion_prefix) }
+    }
+    # ③ 缺 in_world 字段 ⇒ unknown（fail-closed，不得当作通过）
+    $sPath3 = Join-Path $stRoot "iw-missing.ndjson"
+    New-IwStats $sPath3 0 $true
+    $r3 = Invoke-IwReport "iw-missing" $sPath3
+    if ($null -eq $r3.report) { $iwFails += "缺字段未产出 report.json" }
+    else {
+        if ($r3.report.in_world_gate.gate -ne "unknown") { $iwFails += ("缺字段 gate=" + $r3.report.in_world_gate.gate) }
+        if (-not ($r3.report.window.conclusion_valid -eq $false)) { $iwFails += "缺字段 conclusion_valid 应为 false" }
+    }
+    # ④ 空输入 ⇒ unknown，且不得误判 pass
+    $sPath4 = Join-Path $stRoot "iw-empty.ndjson"
+    [System.IO.File]::WriteAllText($sPath4, "", (New-Object System.Text.UTF8Encoding($false)))
+    $r4 = Invoke-IwReport "iw-empty" $sPath4
+    if ($null -ne $r4.report) {
+        if ($r4.report.in_world_gate.gate -eq "pass") { $iwFails += "空输入不得判 pass" }
+        if ($r4.report.in_world_gate.gate -ne "unknown") { $iwFails += ("空输入 gate=" + $r4.report.in_world_gate.gate) }
+    }
+    # ⑤ 栈闸门四态
+    $logGood = Join-Path $stRoot "stack-good.log"
+    $logBad = Join-Path $stRoot "stack-bad.log"
+    [System.IO.File]::WriteAllText($logGood, "START login-svr`nSTART game-svr`n", (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($logBad, "START login-svr`n", (New-Object System.Text.UTF8Encoding($false)))
+    if (-not (Get-StackGateResult $false $logGood).ok) { $iwFails += "Rust 栈 + 日志含 START game-svr 应 ok" }
+    if ((Get-StackGateResult $false $logBad).reason -ne "missing_start_game_svr") { $iwFails += "日志缺 START game-svr 应 fail" }
+    if ((Get-StackGateResult $true $logGood).reason -ne "csharp_gamesvr") { $iwFails += "C# GameSvr 在跑应 fail" }
+    if ((Get-StackGateResult $false "").ok -ne $true) { $iwFails += "未自起栈（无日志断言）且无 C# GameSvr 应 ok" }
+    if ((Get-StackGateResult $false (Join-Path $stRoot "nope.log")).reason -ne "start_log_missing") { $iwFails += "日志缺失应 fail" }
+    # ⑥ 生产退出码：闸门未过走最终退出路径 ⇒ rc=2（不是 1）
+    $scriptPath = $PSCommandPath
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath -SelfTestProductionRc in_world_gate -OutDir $OutDir | Out-Null
+    $rcGate = $LASTEXITCODE
+    if ($rcGate -ne 2) { $iwFails += ("production in_world_gate rc=" + $rcGate + " want 2") }
+
+    if ($iwFails.Count -gt 0) {
+        Write-Output ("SELFTEST_INWORLD_GATE RED: " + ($iwFails -join "；"))
+        exit 1
+    }
+    Write-Output ("SELFTEST_INWORLD_GATE GREEN: 纯函数边界 + 21/500 fail(无效闸门) + 470/500 pass + " +
+                  "缺字段/空输入 unknown(fail-closed) + 栈闸门四态 + 生产 rc=2")
+    exit 0
+}
 
 # ---- A3（2026-11-15）判据红检：不启动任何服务，伪造 OOM/NRE/退出码，走真实 load_report CLI ----
 # 目的：证明「注入一次 OOM/NRE 路径（或伪造日志/退出码）⇒ 判据必红；正常跑不变绿」。
@@ -942,6 +1111,9 @@ $crashAny       = $false   # 任一档检出 BotSrv 崩溃证据（A2，2026-11-
 # 越界 / 全门禁墙钟上界 = 环境级异常 ⇒ 提前终止整个门禁（停掉后续档位），而不是只 break 内层稳态循环
 # （must_fix #2：原实现只 break 内层，外层 tier/repeat 仍继续、每档再杀一次 BotSrv）。
 $guardAbortReason = $null  # 'mem_breach' | 'wall_bound' | $null
+# 卡 openmir2-loadgate-inworld-gate-60s：准入闸门（in_world / 栈来源）未过 ⇒ 总 rc=2（inconclusive）。
+$gateInconclusiveAny = $false
+$gateInconclusiveReason = ""
 $tierReports = @()
 $guardTiersRun = 0
 :runLoop for ($run = 1; $run -le $Repeat; $run++) {
@@ -952,6 +1124,21 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     # 第二档假人能登录但进不了世界"。整栈重启 ~60s，比拿被污染的栈当基线便宜。
     if ($RestartStackPerTier) { Restart-Stack }
 
+    # 栈闸门（卡面 comment 扩展）：起栈后先证明跑的是 Rust 栈 —— C# GameSvr.exe 在跑，或
+    # 自己起的栈 start 日志缺 START game-svr ⇒ 本轮无效（rc=2），不再浪费一整档。
+    $stackStartLog = if ($RestartStackPerTier) { Join-Path $OutDir "stack-start.out.log" } else { "" }
+    $stackGate = Get-StackGateResult -GameSvrPresent ([bool](Get-Process -Name GameSvr -ErrorAction SilentlyContinue)) `
+                                     -StartLogPath $stackStartLog
+    if (-not $stackGate.ok) {
+        Write-Output ("  STACK_GATE_FAIL reason=" + $stackGate.reason + "（" + $stackGate.detail + "）")
+        $gateInconclusiveAny = $true
+        $gateInconclusiveReason = "stack_gate:" + $stackGate.reason
+        if ($RestartStackPerTier) {
+            # 本轮自己起的栈：按既有停止路径优雅停栈（同一脚本的 -Stop 支），不强杀进程树。
+            & powershell -ExecutionPolicy Bypass -File $StartAll -Stop *> (Join-Path $OutDir "stack-stop.log")
+        }
+        break tierLoop
+    }
     $tierDir = if ($Repeat -gt 1) { Join-Path $OutDir ("run-" + $run + "\tier-" + $n) } else { Join-Path $OutDir ("tier-" + $n) }
     New-Item -ItemType Directory -Force -Path $tierDir | Out-Null
     $loginThr = Get-LoginThreshold $n
@@ -1004,6 +1191,10 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     # 否则收尾 Get-BotSrvRuntime 会把 Stop-Process 的退出码记成崩溃（review ae187ad4 F1）。
     $gateKilled = $false
     $gateStopReason = ''
+    # 卡 openmir2-loadgate-inworld-gate-60s：本档的 in_world 闸门状态（60s 到点只查一次）。
+    $inWorldGateChecked = $false
+    $inWorldGateFailed = $false
+    $inWorldGateState = ""
 
     while ((Get-Date) -lt $rampDeadline) {
         Start-Sleep -Seconds 2
@@ -1041,6 +1232,28 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     $memSampleIter = 0
     $memBreach = $null
     while (((Get-Date) -lt $holdDeadline) -and (-not $gateKilled)) {
+        # 卡 openmir2-loadgate-inworld-gate-60s：起档第 InWorldGateSec 秒就地查 in_world。
+        # 不达标/读不到 ⇒ 立即走既有停止路径停 BotSrv（gateKilled 归因，不记崩溃），
+        # 本轮 invalid_reason=in_world_gate，总退码 rc=2（inconclusive，不是 RED）。
+        if ((-not $inWorldGateChecked) -and $InWorldGateSec -gt 0 -and
+            (((Get-Date) - $tierStart).TotalSeconds -ge $InWorldGateSec)) {
+            $inWorldGateChecked = $true
+            $stI = Get-LastStats $statsPath
+            $iw = $null
+            if ($stI -ne $null -and (@($stI.PSObject.Properties.Name) -contains "in_world")) { $iw = $stI.in_world }
+            $inWorldGateState = Get-InWorldGateState $iw $n $InWorldGatePct
+            $iwText = if ($null -eq $iw) { "missing" } else { [string]$iw }
+            $iwAt = [int]((Get-Date) - $tierStart).TotalSeconds
+            if ($inWorldGateState -ne "pass") {
+                Write-Output ("  INWORLD_GATE_FAIL in_world=" + $iwText + "/" + $n + " at " + $iwAt + "s gate=" + $inWorldGateState)
+                $inWorldGateFailed = $true
+                $gateKilled = $true
+                $gateStopReason = 'in_world_gate'
+                if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+                break
+            }
+            Write-Output ("  INWORLD_GATE_OK in_world=" + $iwText + "/" + $n + " at " + $iwAt + "s")
+        }
         # A2（2026-11-15）：稳态采样期间也必须看进程死活。旧实现只在爬坡循环看 ⇒
         # supp-hold360 的 BotSrv 在 02:59:39 OOM 后，门禁又采样了 ~90s 并用 tick P99 给 RED，OOM 无痕迹。
         try { $proc.Refresh() } catch { }
@@ -1145,18 +1358,28 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     if ($AllowMissingTick) { $criteriaArgs += "--allow-missing-tick" }
     if ($MemSampleExtraNames.Count -gt 0) { $criteriaArgs += @("--mem-extra-names", ($MemSampleExtraNames -join ",")) }
     python (Join-Path $RepoRoot "tools\botload\load_report.py") summarize --stats $statsPath --mem $memPath `
-        --count $n --stagger-ms $StaggerMs --hold-sec $HoldSec @criteriaArgs --out $reportPath | Out-Null
+        --count $n --stagger-ms $StaggerMs --hold-sec $HoldSec --in-world-gate-pct $InWorldGatePct `
+        @criteriaArgs --out $reportPath | Out-Null
     $tierRc = $LASTEXITCODE
     $tierJson = $null
     if (Test-Path $reportPath) { $tierJson = Get-Content $reportPath -Raw | ConvertFrom-Json }
     if ($tierJson -ne $null) {
         $tierJson | Add-Member -NotePropertyName run -NotePropertyValue $run -Force
+        if ($inWorldGateFailed) {
+            # 本轮数据照常归档，但明确标无效；总退码 rc=2。
+            $tierJson | Add-Member -NotePropertyName invalid_reason -NotePropertyValue "in_world_gate" -Force
+            $gateInconclusiveAny = $true
+            $gateInconclusiveReason = "in_world_gate tier=" + $n
+        }
         Write-Output ("  RESULT tier=" + $n + " verdict=" + $tierJson.verdict +
                       " login=" + $tierJson.login_success_pct + "% conn_lost_steady=" + $tierJson.conn_lost_steady +
                       " internal_errors=" + $tierJson.internal_errors +
                       " tick_p50=" + $tierJson.tick_p50_ms + " p90=" + $tierJson.tick_p90_ms +
                       " p99=" + $tierJson.tick_p99_ms + "ms samples=" + $tierJson.samples +
-                      " in_world=" + $tierJson.world_ok + " probe_sent=" + $tierJson.probe_sent)
+                      " in_world=" + $tierJson.world_ok + " probe_sent=" + $tierJson.probe_sent +
+                      " in_world_peak=" + $tierJson.in_world_gate.peak + " in_world_steady=" + $tierJson.in_world_gate.steady +
+                      " in_world_gate=" + $tierJson.in_world_gate.gate +
+                      " conclusion=" + $(if ($tierJson.conclusion_prefix) { $tierJson.conclusion_prefix } else { "有效" }))
         # 总监硬规矩（2026-11-15）：每份结论必须显式列 login / no_resp / internal_errors / OOM。
         $rf = $tierJson.required_fields
         $noResp = if ($null -ne $rf -and $null -ne $rf.login_conn_no_resp) { [string]$rf.login_conn_no_resp } else { "NA(证据缺)" }
