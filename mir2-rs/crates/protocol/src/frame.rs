@@ -376,22 +376,28 @@ pub fn body_layout(ident: u16) -> BodyLayout {
 /// 这正是当初把它误判为"无头多段帧"的原因。
 pub const STATUS_GOOD_PREFIX: &[u8] = b"+GD/";
 
-/// 解析明文动作帧 payload（**不含** `#`/`!`），返回 `rtime`。
+/// 解析明文动作帧 payload（**不含** `#`/`!`），返回 `rtime`（int32 的十进制形态，**可为负**）。
 ///
-/// 判据是**文法**（由模型给出、非从字节反推）：`+GD/<十进制正整数>`。
-/// 文法不符即 `None` —— 这样它对"服务端改了形态"是真敏感的，而不是自洽往返。
+/// 判据是**文法**（由模型给出、非从字节反推）：`+GD/<int32 十进制>` = 可选 `-` + 数字，
+/// 值域 `-2147483648..=2147483647`——与 oracle `string.Format("+GD/{0}", int)` 的输出域一致。
+///
+/// **`rtime <= 0` 不是文法错误**：`Environment.TickCount` 是 int32，2^31 ms（≈24.85 天）后
+/// 为负、2^32 ms 回绕为 0/小正值；oracle 客户端与 BotSrv 都按 `if rtime <= 0 then Exit`
+/// **忽略**它们。消费侧（replay）按该语义跳过 tick 样本、不得判 byte_mismatch；本函数只判文法。
+/// 文法不符才 `None` —— 这样它对"服务端改了形态"是真敏感的，而不是自洽往返。
+/// （卡 `openmir2-gd-negative-int32-replay`；原实现只收正整数，会把长期 uptime 的合法负值
+/// 判成文法不符，累计 replay 假红。）
 #[must_use]
 pub fn parse_act_frame(payload: &[u8]) -> Option<i64> {
     let rest = payload.strip_prefix(STATUS_GOOD_PREFIX)?;
-    if rest.is_empty() || !rest.iter().all(u8::is_ascii_digit) {
+    let text = std::str::from_utf8(rest).ok()?;
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let text = std::str::from_utf8(rest).ok()?;
-    let v: i64 = text.parse().ok()?;
-    if v <= 0 {
-        return None; // 客户端侧 `if rtime <= 0 then Exit`
-    }
-    Some(v)
+    // `parse::<i32>` 同时钉住 int32 值域（oracle 的 `int` 输出域）；超域/畸形 ⇒ None。
+    let v: i32 = text.parse().ok()?;
+    Some(i64::from(v))
 }
 
 /// payload 是否为明文动作帧（`+` 开头）。
@@ -839,5 +845,27 @@ mod tests {
         // C# MakeMessage 的 (ushort) 截断：SM_EXCHGTAKEON_OK=65023 仍 fit；超 u16 的截断行为锚定。
         let m = CommandMessage::make(0x1_0005, 0, 0, 0, 0);
         assert_eq!(m.ident, 5);
+    }
+
+    /// **卡 `openmir2-gd-negative-int32-replay`（A1/A3）**：`+GD/<t>` 的语法域 = oracle
+    /// `string.Format("+GD/{0}", int)` 的输出域（int32 十进制，可负）。
+    /// 牙：把负号分支删掉（退回 `all(is_ascii_digit)`）⇒ 三个负/零边界断言红。
+    #[test]
+    fn parse_act_frame_accepts_int32_boundaries_including_negative() {
+        // 正数路径不变（A5）
+        assert_eq!(parse_act_frame(b"+GD/1"), Some(1));
+        assert_eq!(parse_act_frame(b"+GD/2147483647"), Some(2_147_483_647));
+        // 0 与负值：文法合法（消费侧按 oracle `rtime <= 0` 忽略，见 replay 用例）
+        assert_eq!(parse_act_frame(b"+GD/0"), Some(0));
+        assert_eq!(parse_act_frame(b"+GD/-1"), Some(-1));
+        assert_eq!(parse_act_frame(b"+GD/-2147483648"), Some(-2_147_483_648));
+        // i32 域外 / 畸形 ⇒ None（oracle 的 int 永远打印不出这些）
+        assert_eq!(parse_act_frame(b"+GD/2147483648"), None);
+        assert_eq!(parse_act_frame(b"+GD/-2147483649"), None);
+        assert_eq!(parse_act_frame(b"+GD/"), None);
+        assert_eq!(parse_act_frame(b"+GD/-"), None);
+        assert_eq!(parse_act_frame(b"+GD/1x"), None);
+        assert_eq!(parse_act_frame(b"+GD/+1"), None);
+        assert_eq!(parse_act_frame(b"GD/1"), None);
     }
 }
