@@ -365,3 +365,4 @@
 | T-333 | openmir2-castle-request-war | 2026-12-06T12:59:54Z | 在用 |
 | T-334 | openmir2-guild-war-intent | 2026-12-06T14:28:54Z | 在用 |
 | T-335 | openmir2-castle-claim | 2026-12-06T14:29:51Z | 在用 |
+| T-338 | openmir2-admission-queue-not-reject | 2026-12-07T15:11:50Z | 在用 |
