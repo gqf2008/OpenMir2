@@ -59,6 +59,12 @@ T-282 分流后，关键帧队列溢出对「未进世界」会话仍走**立即
 | `rejected_sessions == rejected_by_age + rejected_by_capacity` | 每次拒绝恰好归一类；`claim_session_close` 去重（重复关闭计 `Duplicate`） |
 | 同一会话重复溢出幂等 | `AlreadyDeferred`（不重复登记、不重复发事件） |
 
+**口径（复核 F5）**：`rejected_sessions` 是本卡的**拒绝决策数**
+（`rejected_by_age + rejected_by_capacity + rejected_immediate`，同一会话按
+`claim_session_close` 去重），不是「`GM_CLOSE` 发送尝试数」——既有文档
+`docs/gateway-multiline-sharding-20261115.md` §4 的 `rejected` 列是后者，跨批等值对比
+不得直接对齐（按三类分解并扣除去重差）。
+
 计数（`gate_backpressure::DropStats`，进 5s 汇总行与 NDJSON）：`queued_admission_sessions`、
 `queued_admission_current`、`released_admission_sessions`、`rejected_by_age`、
 `rejected_by_capacity`、`rejected_immediate`、`admission_wait_ms_max`、
@@ -84,7 +90,8 @@ T-282 分流后，关键帧队列溢出对「未进世界」会话仍走**立即
 | `0a7842fa3` | 提交 1：模块 + 溢出分支 + 单测（M1–M8 变异牙） |
 | `1d7d40818` | 提交 2：gate 侧定时巡检 + 放行/拒绝事件 + 计数（边界钉「先拒绝后放行」、空闲不空转） |
 | `a13c3b49b` | 提交 3：sim 侧输入源副本 + 放行重发 + 关闭/TTL 清理（M1/M2/M4 变异牙） |
-| 本提交 | 提交 4：文档 + `T-338` 登记 |
+| `2810a9a9f` | 提交 4：文档 + `T-338` 登记 |
+| （修复） | 复核返工：F1 放行保留副本（重发再溢出仍能二次重发，删除点=落定后的 `AdmissionCommitted`）；F2 副本/事件按 `(chr, socket)` 配对、`Closed` 删副本移到 T-101 陈旧判定之后；新增 F1/F2 用例 |
 
 ## 5. 证据
 
@@ -111,7 +118,10 @@ T-282 分流后，关键帧队列溢出对「未进世界」会话仍走**立即
    表消费，只由 TTL 巡检清除（当前登录只在宿主区 `finish_login`，区 k 无生产写点）。
 4. **5000 档真机对拍**：由总监排窗口（R 级，`window_required=true`）；本卡合并后保持
    `in-progress`/needs-review，窗口证据回填后才 `closed`。
-5. **运维口径**：`MIR2_ADMISSION_WAIT_BUDGET_MS`（默认 45000）与 `max_deferred=4×onlin`
+5. **后续卡候选（复核建议，不阻塞）**：F3 `queued_admission_current` gauge 在 prune /
+   KickUser 删除时未更新（只在登记/放行/拒绝处更新）；F4 卡面内存上界只数等待表条目，
+   `RetainedLogin.inputs`（每会话一套进入序列源数据，4×在线条最坏）未计入估算。
+6. **运维口径**：`MIR2_ADMISSION_WAIT_BUDGET_MS`（默认 45000）与 `max_deferred=4×onlin`
    是容量调参面；预算 0 = 下一次巡检即超龄（等价原立即拒绝，供回退）。
 
 ## 7. 契约
