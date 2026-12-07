@@ -28,6 +28,9 @@ pub struct GateConfig {
     pub gate_port: u16,
     /// 会话空闲超时（ms）。C# `[Integer] ClientTimeOutTime`：缺省 60s、`<10s` 夹到 10s。
     pub client_timeout_ms: u64,
+    /// SELCHR 遥测汇总间隔（每 N 条 SELCHR 相关事件一行）。可选键
+    /// `[SelGate] SelchrSummaryEvery`：缺省 100，非法/0 ⇒ 100（卡 `openmir2-selchr-observability`）。
+    pub selchr_summary_every: u64,
 }
 
 /// 默认配置文件：可执行文件同目录的 `config.conf`（与 C# `AppContext.BaseDirectory` 一致）。
@@ -78,11 +81,26 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         gate_addr,
         gate_port: port("GatePort0")?,
         client_timeout_ms: client_timeout_ms(&text),
+        selchr_summary_every: selchr_summary_every(&section),
     };
     if cfg.srv_port == 0 || cfg.gate_port == 0 {
         bail!("端口为 0 非法：{cfg:?}");
     }
     Ok(cfg)
+}
+
+/// `[SelGate] SelchrSummaryEvery`（本仓新增的可选观测键，不影响 oracle 行为）：
+/// 缺省 100；非数字 / 0 ⇒ 100。上限夹到 1_000_000，防止误配出「每帧一行」。
+fn selchr_summary_every(section: &[(String, String)]) -> u64 {
+    const DEFAULT: u64 = 100;
+    const MAX: u64 = 1_000_000;
+    let parsed = section
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("SelchrSummaryEvery"))
+        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT);
+    parsed.min(MAX)
 }
 
 /// C# `SelGate/Conf/ConfigManager.cs:33-38` 的 `[Integer] ClientTimeOutTime`。
@@ -349,6 +367,58 @@ mod tests {
             cfg.srv_addr, "\u{F8F5}\u{E7C8}",
             "cp936：0xFF=U+F8F5、A8 BF=U+E7C8（WHATWG 给 U+FFFD / U+01F9）"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 判据（卡 `openmir2-selchr-observability`）：`[SelGate] SelchrSummaryEvery` 可选键——
+    /// 缺省 100；合法值按字面；0 / 非数字 ⇒ 100；超大值夹到 1_000_000。
+    /// 牙：删解析（恒 100）⇒ 7 / 2000000 两例红；删上限夹取 ⇒ 2000000 例红。
+    #[test]
+    fn selchr_summary_every_defaults_and_clamps() {
+        let dir = std::env::temp_dir().join(format!("sg-selchr-every-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.conf");
+        let base = "ServerAddr0=127.0.0.1
+ServerPort0=5500
+GatePort0=7100
+";
+        for (key_line, want) in [
+            ("", 100_u64), // 缺键 ⇒ 缺省
+            (
+                "SelchrSummaryEvery=7
+",
+                7,
+            ), // 合法值
+            (
+                "SelchrSummaryEvery=0
+",
+                100,
+            ), // 0 ⇒ 缺省（防 % 0）
+            (
+                "SelchrSummaryEvery=abc
+",
+                100,
+            ), // 非数字 ⇒ 缺省
+            (
+                "SelchrSummaryEvery=2000000
+",
+                1_000_000,
+            ), // 超大 ⇒ 夹取
+        ] {
+            std::fs::write(
+                &p,
+                format!(
+                    "[SelGate]
+{base}{key_line}"
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                load(&p).unwrap().selchr_summary_every,
+                want,
+                "{key_line:?} 必须得到 {want}"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }
