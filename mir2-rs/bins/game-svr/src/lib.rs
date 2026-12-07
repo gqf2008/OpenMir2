@@ -43,6 +43,7 @@ mod ref_msg_cache;
 #[cfg(test)]
 mod aoi_golden;
 
+mod admission_queue;
 mod auth;
 mod cert;
 mod clock;
@@ -48844,6 +48845,9 @@ async fn gate_conn(
         state.pending.max_bytes(),
         state.pending.max_frames(),
     );
+    // 卡 `openmir2-admission-queue-not-reject`：本 gate 线的**会话级准入等待表**
+    // （溢出命中未进世界会话 ⇒ 排队等待，不立即 `GM_CLOSE`；不缓冲任何帧）。
+    let mut deferred_admission = admission_queue::DeferredAdmission::from_env();
     // 取消安全地读 20B 头：`read_exact` 在 `select!` 被取消时会丢掉已读字节（sim 命令分支与新增的
     // 超时补发分支都会取消它）⇒ 改用 `read` 累积到 `head_have`（`read` 是 cancel-safe：取消时保证
     // 不消费未读数据）。body 的 `read_exact` 在 select 之外，不存在取消风险。
@@ -48860,7 +48864,18 @@ async fn gate_conn(
             let read = tokio::select! {
                 r = rd.read(&mut head[head_have..]) => r,
                 Some(cmd) = sim_rx.recv() => {
-                    if let Err(e) = apply_sim_cmd_async(cmd, &mut users, &tx, &mut state, &mut drop_stats, check_block, service_id).await {
+                    if let Err(e) = apply_sim_cmd_async(
+                        cmd,
+                        &mut users,
+                        &tx,
+                        &mut state,
+                        &mut drop_stats,
+                        &mut deferred_admission,
+                        check_block,
+                        service_id,
+                    )
+                    .await
+                    {
                         glog!("WRN", "sim→gate 命令发送失败：{e:#}");
                     }
                     continue;
@@ -48960,6 +48975,7 @@ async fn gate_conn(
                 &tx,
                 &mut state,
                 &mut drop_stats,
+                &mut deferred_admission,
                 check_block,
                 service_id,
             )
@@ -49048,12 +49064,24 @@ fn downlink_slot<'a>(
 /// sim → gate 命令的异步落地：`SendFrame` 按 oracle `PlayObject.Socket.cs:101-116` 拼
 /// `GM_DATA`（20B 头 + 12B 命令头 + 尾）并经 [`send_gate_msg`]（= `ProcessBufferSend` 规则）上路；
 /// 其余命令走纯槽操作。
+/// 准入等待表的溢出上下文（卡 `openmir2-admission-queue-not-reject`）。
+///
+/// 只在关键帧队列**溢出**且会话**未进世界**时使用：`None` ⇒ 旧行为（溢出即拒绝并 `GM_CLOSE`）；
+/// `Some` ⇒ 会话改登记进 [`admission_queue::DeferredAdmission`]（不关会话，放行时由 load/enter
+/// 重发进入序列）。
+struct AdmissionCtx<'a> {
+    table: &'a mut admission_queue::DeferredAdmission,
+    users: &'a UserList,
+}
+
+#[allow(clippy::too_many_arguments)] // 8 个参数同源于本连接的发送上下文（等待表为本卡新增）
 async fn apply_sim_cmd_async(
     cmd: SimToGate,
     users: &mut UserList,
     tx: &Arc<Mutex<OwnedWriteHalf>>,
     state: &mut KeepAlive,
     stats: &mut gate_backpressure::DropStats,
+    admission: &mut admission_queue::DeferredAdmission,
     check_block: usize,
     gate_line: u8,
 ) -> Result<()> {
@@ -49078,8 +49106,20 @@ async fn apply_sim_cmd_async(
             // 卡 `openmir2-gateway-frame-criticality-queue`：溢出分流按**会话阶段**判定
             // （未进世界 ⇒ 拒绝登录；已进世界 ⇒ 只降级、绝不关）。取槽表同一时刻的真实标记。
             let in_world = u.in_world;
+            let session = u.session_id;
+            // 卡 `openmir2-admission-queue-not-reject`：**deferred 会话在放行前不投任何帧**
+            // （进入序列放行时整段重建；这里丢弃 sim 已排出的尾段/其它帧，不关会话、不计拒绝）。
+            if admission.contains(session) {
+                stats.note_admission_frame_dropped(wire.len());
+                return Ok(());
+            }
+            let ctx = AdmissionCtx {
+                table: admission,
+                users: &*users,
+            };
             let (decision, note) =
-                send_gate_msg(tx, state, stats, check_block, &wire, in_world).await?;
+                send_gate_msg_admitting(tx, state, stats, check_block, &wire, in_world, Some(ctx))
+                    .await?;
             emit_drop_note(note);
             // **卡 openmir2-sm-logon-cross-session-delivery**：SM_LOGON(50) 的三方对齐服务端侧
             // （总监归因判据 step2）。只在本卡诊断开关下打印，默认关 ⇒ 生产日志与行为不变。
@@ -49106,6 +49146,7 @@ async fn apply_sim_cmd_async(
                 tx,
                 state,
                 stats,
+                admission,
                 check_block,
                 gate_line,
             )
@@ -49120,8 +49161,24 @@ async fn apply_sim_cmd_async(
                 }
                 _ => 0,
             };
+            // 卡 `openmir2-admission-queue-not-reject`：deferred 会话的 `MarkInWorld` **先持有**
+            // （放行时由 load/enter 重发路径重新发送）——否则帧闸门以外的地方会把它当「已进世界」
+            // 分流，与等待表的「尚未进世界」口径冲突。
+            let held_mark_in_world = match &other {
+                SimToGate::MarkInWorld { socket } => users
+                    .find(0, *socket)
+                    .is_some_and(|u| admission.contains(u.session_id)),
+                _ => false,
+            };
+            if held_mark_in_world {
+                return Ok(());
+            }
             apply_sim_cmd(other, users);
             release_session_residue(state, stats, released_session);
+            // 卡 `openmir2-admission-queue-not-reject`：会话释放（世界侧清槽）⇒ 摘除等待表条目。
+            if released_session != 0 {
+                admission.remove(released_session);
+            }
             Ok(())
         }
     }
@@ -49136,6 +49193,7 @@ async fn apply_sim_send_raw(
     tx: &Arc<Mutex<OwnedWriteHalf>>,
     state: &mut KeepAlive,
     stats: &mut gate_backpressure::DropStats,
+    admission: &mut admission_queue::DeferredAdmission,
     check_block: usize,
     gate_line: u8,
 ) -> Result<()> {
@@ -49144,6 +49202,11 @@ async fn apply_sim_send_raw(
         // 槽不存在：短包按 oracle 照旧丢弃；日志/计数已在 downlink_slot 里处理。
         return Ok(());
     };
+    // 卡 `openmir2-admission-queue-not-reject`：deferred 会话放行前不投任何帧（含短包）。
+    if admission.contains(u.session_id) {
+        stats.note_admission_frame_dropped(payload.len());
+        return Ok(());
+    }
     let head = ServerMessage {
         packet_code: grobal2::PacketCode,
         socket: u.socket,
@@ -49155,7 +49218,12 @@ async fn apply_sim_send_raw(
     let mut wire = head.to_bytes().to_vec();
     wire.extend_from_slice(payload);
     let in_world = u.in_world;
-    let (_, note) = send_gate_msg(tx, state, stats, check_block, &wire, in_world).await?;
+    let ctx = AdmissionCtx {
+        table: admission,
+        users: &*users,
+    };
+    let (_, note) =
+        send_gate_msg_admitting(tx, state, stats, check_block, &wire, in_world, Some(ctx)).await?;
     emit_drop_note(note);
     Ok(())
 }
@@ -49301,6 +49369,8 @@ fn send_decision(state: &mut KeepAlive, check_block: usize, len: usize, now: i64
 ///   尝试 [`flush_pending`]。
 ///
 /// 否则同一会话的 `SM_SERVERUSERINDEX → SM_LOGON` 会乱序——**乱序比丢帧更难查，因为不报错**。
+// 生产路径走带等待表的 [`send_gate_msg_admitting`]；本包装只服务既有单测（行为与改前逐字节相同）。
+#[cfg_attr(not(test), allow(dead_code))]
 async fn send_gate_msg(
     tx: &Arc<Mutex<OwnedWriteHalf>>,
     state: &mut KeepAlive,
@@ -49308,6 +49378,23 @@ async fn send_gate_msg(
     check_block: usize,
     wire: &[u8],
     in_world: bool,
+) -> Result<(SendDecision, gate_backpressure::Note)> {
+    send_gate_msg_admitting(tx, state, stats, check_block, wire, in_world, None).await
+}
+
+/// [`send_gate_msg`] 的**带准入等待表**版本（卡 `openmir2-admission-queue-not-reject`）。
+///
+/// 与 [`send_gate_msg`] 的唯一差别在溢出分支：`admission: Some` 时未进世界会话入等待表而不是
+/// 立即 `GM_CLOSE`。测试与无等待表的旧路径传 `None` ⇒ 行为与改前逐字节相同。
+#[allow(clippy::too_many_arguments)]
+async fn send_gate_msg_admitting(
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    check_block: usize,
+    wire: &[u8],
+    in_world: bool,
+    admission: Option<AdmissionCtx<'_>>,
 ) -> Result<(SendDecision, gate_backpressure::Note)> {
     let now = now_ms();
     let (ident, session, _, inner_command) = wire_identity(wire);
@@ -49330,7 +49417,7 @@ async fn send_gate_msg(
     match decision {
         SendDecision::Hold => {
             // A：入队（FIFO）。
-            let note = queue_or_reject(tx, state, stats, wire, in_world).await?;
+            let note = queue_or_reject(tx, state, stats, wire, in_world, admission).await?;
             // B：若 `send_decision` 刚因 50ms 超时清零，本帧已排在积压之后 ⇒ 立刻按序补发。
             //    约束：清零后、任何新帧直发之前（此刻没有直发）。
             if state.send_checked == 0 && !state.pending.is_empty() {
@@ -49349,7 +49436,7 @@ async fn send_gate_msg(
             // **顺序硬约束**：队列非空 ⇒ 新帧先入队，再由 `flush_pending` 按 FIFO 补发；
             // 绝不越过积压帧直发（否则 `SM_SERVERUSERINDEX → SM_LOGON` 会乱序）。
             if !state.pending.is_empty() {
-                let note = queue_or_reject(tx, state, stats, wire, in_world).await?;
+                let note = queue_or_reject(tx, state, stats, wire, in_world, admission).await?;
                 if state.send_checked == 0 && !state.pending.is_empty() {
                     flush_pending(tx, state, stats, check_block).await?;
                 }
@@ -49441,6 +49528,7 @@ async fn queue_or_reject(
     stats: &mut gate_backpressure::DropStats,
     wire: &[u8],
     in_world: bool,
+    admission: Option<AdmissionCtx<'_>>,
 ) -> Result<gate_backpressure::Note> {
     let (ident, session, socket, _) = wire_identity(wire);
     let now = now_ms();
@@ -49469,8 +49557,70 @@ async fn queue_or_reject(
                     now,
                 ));
             }
-            // **未进世界：明确拒绝登录**——给该会话发 `GM_CLOSE`（同一会话去重）。写失败不中断
-            // （链路随后会被读错误收掉），但结果落进日志/计数（`close=failed`），不静默。
+            // 卡 `openmir2-admission-queue-not-reject`：**未进世界 + 有等待表** ⇒ 会话级排队，
+            // **不发 `GM_CLOSE`、不丢会话**（帧本身丢弃；放行时由 load/enter 整段重发进入序列）。
+            // `session == 0` 是控制帧，没有可等待的会话 ⇒ 仍走下面的旧拒绝路径。
+            let mut admission_reject: Option<admission_queue::RejectReason> = None;
+            let mut admission_table_len = 0usize;
+            match admission {
+                Some(ctx) if session != 0 => {
+                    let (account, chr) = ctx
+                        .users
+                        .find(0, socket)
+                        .map(|u| (u.account.clone(), u.chr_name.clone()))
+                        .unwrap_or_default();
+                    let registered_online = ctx.users.online();
+                    let outcome =
+                        ctx.table
+                            .defer(session, socket, account, chr, registered_online, now);
+                    match outcome {
+                        admission_queue::DeferOutcome::Deferred
+                        | admission_queue::DeferOutcome::AlreadyDeferred => {
+                            // 清掉该会话**已入队的前缀帧**：放行时会整段重发，避免重复投递。
+                            let purged = state.pending.retain(|f| wire_identity(f).1 != session);
+                            if purged > 0 {
+                                stats.note_purged(
+                                    purged,
+                                    state.pending.len(),
+                                    state.pending.bytes(),
+                                );
+                            }
+                            let note = match (outcome, ctx.table.get(session)) {
+                                (admission_queue::DeferOutcome::Deferred, Some(entry)) => stats
+                                    .note_admission_deferred(
+                                        ident,
+                                        entry,
+                                        wire.len(),
+                                        state.pending.len(),
+                                        state.pending.bytes(),
+                                        ctx.table.len(),
+                                        ctx.table.wait_ms_max(),
+                                        admission_queue::DeferredAdmission::max_deferred(
+                                            registered_online,
+                                        ),
+                                        now,
+                                    ),
+                                _ => stats.note_admission_frame_dropped(wire.len()),
+                            };
+                            return Ok(note);
+                        }
+                        admission_queue::DeferOutcome::RejectedAge => {
+                            // 超龄条目先从表里摘除，再按 Age 拒绝（下面统一发 `GM_CLOSE`）。
+                            ctx.table.remove(session);
+                            admission_table_len = ctx.table.len();
+                            admission_reject = Some(admission_queue::RejectReason::Age);
+                        }
+                        admission_queue::DeferOutcome::RejectedCapacity => {
+                            admission_table_len = ctx.table.len();
+                            admission_reject = Some(admission_queue::RejectReason::Capacity);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            // **未进世界：拒绝登录**（超龄/超容，或无等待表的旧路径）——给该会话发 `GM_CLOSE`
+            // （同一会话去重）。写失败不中断（链路随后会被读错误收掉），但结果落进日志/计数
+            // （`close=failed`），不静默。
             // `note_close_sent(in_world)` 是 `close_inworld == 0` 不变量的可观测面：若有人删掉上面的
             // 降级分支，`in_world=true` 会流到这里并把它涨起来。
             let close = if session == 0 {
@@ -49492,6 +49642,19 @@ async fn queue_or_reject(
                     }
                 }
             };
+            if let Some(reason) = admission_reject {
+                return Ok(stats.note_admission_rejected(
+                    ident,
+                    session,
+                    wire.len(),
+                    state.pending.len(),
+                    state.pending.bytes(),
+                    reason,
+                    close,
+                    admission_table_len,
+                    now,
+                ));
+            }
             Ok(stats.note_reject_login(
                 ident,
                 session,
@@ -53303,6 +53466,229 @@ mod tests {
         // ④ 已入队的会话 42 不受溢出影响。
         assert_eq!(state.pending.len(), 1);
         assert_eq!(stats.queued_frames(), 1);
+    }
+
+    /// 卡 `openmir2-admission-queue-not-reject` 牙①：**溢出 + 未进世界 ⇒ 入等待表而非关闭**。
+    ///
+    /// 构造：队列名额被会话 42 与会话 43 的第一帧占满；会话 43 的下一帧命中溢出 ⇒
+    /// ① 会话 43 进等待表（`queued_admission_sessions` +1），② 队列里 43 的**前缀帧被清掉**
+    /// （放行时整段重发，避免重复投递），③ 网关侧**没有任何字节**（尤其没有 `GM_CLOSE`）。
+    /// 变异：把溢出分支改回立即拒绝 ⇒ `admission.contains(43)` 假 / 客户端收到 `GM_CLOSE` ⇒ 红。
+    #[tokio::test]
+    async fn admission_overflow_queues_instead_of_closing() {
+        let (tx, mut client) = queue_test_socket().await;
+        let now = now_ms();
+        let mut state = KeepAlive {
+            send_checked: 1,
+            send_check_tick: now,
+            pending: gate_queue::PendingQueue::new(true, 1 << 20, 2),
+            ..KeepAlive::default()
+        };
+        let mut stats = gate_backpressure::DropStats::new(21, now);
+        stats.set_queue_limits(true, state.pending.max_bytes(), state.pending.max_frames());
+        let mut admission = admission_queue::DeferredAdmission::new(45_000);
+
+        // 槽表：session=43 / socket=900 已认证（`queue_test_wire` 的头就是 socket 900）。
+        let mut users = UserList::new();
+        users.open(900, 43, "10.0.0.1".into());
+        users.certify(900, "acc43", "chr43", 777);
+
+        // ① 会话 43 的第一帧：未 deferred，正常入队（占名额 1）。
+        let first = queue_test_wire(mir2_protocol::messages::SM_LOGON, 43);
+        let (d, _) = send_gate_msg_admitting(
+            &tx,
+            &mut state,
+            &mut stats,
+            12288,
+            &first,
+            false,
+            Some(AdmissionCtx {
+                table: &mut admission,
+                users: &users,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(d, SendDecision::Hold);
+        assert_eq!(state.pending.len(), 1);
+
+        // ② 会话 42 的帧占满名额 2。
+        state.send_check_tick = now_ms();
+        let other = queue_test_wire(mir2_protocol::messages::SM_LOGON, 42);
+        let (d2, _) = send_gate_msg_admitting(
+            &tx,
+            &mut state,
+            &mut stats,
+            12288,
+            &other,
+            false,
+            Some(AdmissionCtx {
+                table: &mut admission,
+                users: &users,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(d2, SendDecision::Hold);
+        assert_eq!(state.pending.len(), 2);
+
+        // ③ 会话 43 的下一帧 ⇒ 溢出：入表（不关），并清掉 43 已入队的前缀帧。
+        state.send_check_tick = now_ms();
+        let next = queue_test_wire(mir2_protocol::messages::SM_LOGON, 43);
+        let (d3, note) = send_gate_msg_admitting(
+            &tx,
+            &mut state,
+            &mut stats,
+            12288,
+            &next,
+            false,
+            Some(AdmissionCtx {
+                table: &mut admission,
+                users: &users,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(d3, SendDecision::Hold);
+        assert!(admission.contains(43), "会话必须进等待表");
+        assert_eq!(admission.len(), 1);
+        assert_eq!(
+            admission.get(43).map(|e| e.chr.as_str()),
+            Some("chr43"),
+            "登记项必须带角色名（放行事件与重发都靠它）"
+        );
+        assert_eq!(stats.queued_admission_sessions(), 1);
+        assert_eq!(stats.queued_admission_current(), 1);
+        assert_eq!(stats.deferred_admission_max(), 1);
+        assert_eq!(stats.purged_frames(), 1, "43 的前缀帧必须被清掉");
+        assert_eq!(state.pending.len(), 1, "队列只剩会话 42 的帧");
+        assert_eq!(
+            state.pending.retain(|f| wire_identity(f).1 == 42),
+            0,
+            "剩余帧必须全是会话 42 的"
+        );
+        assert_eq!(stats.rejected_sessions(), 0, "入队不是拒绝");
+        assert_eq!(stats.reject_login_frames(), 0);
+        assert_eq!(stats.close_inworld_sessions(), 0);
+        let log = note.log.expect("入表必须有日志");
+        for needle in [
+            "event=admission_deferred",
+            "stage=login",
+            "in_world=0",
+            "session=43",
+            "max_deferred=",
+        ] {
+            assert!(log.contains(needle), "入表日志缺 {needle}：{log}");
+        }
+        // 网关侧**没有任何字节**（尤其没有 GM_CLOSE）。
+        queue_test_assert_silent(&mut client).await;
+    }
+
+    /// 卡 `openmir2-admission-queue-not-reject` 牙②：deferred 会话在放行前到达的帧**直接丢弃**
+    /// （不关会话、不计拒绝/溢出），`MarkInWorld` 也被**持有**（in_world 保持 false）。
+    /// 变异：删帧闸门的两处 `if admission.contains(...)` ⇒ 帧照常上路/入队 ⇒ 红。
+    #[tokio::test]
+    async fn deferred_session_frames_dropped_and_markinworld_held() {
+        let (tx, mut client) = queue_test_socket().await;
+        let now = now_ms();
+        let mut state = KeepAlive {
+            send_checked: 1,
+            send_check_tick: now,
+            ..KeepAlive::default()
+        };
+        let mut stats = gate_backpressure::DropStats::new(22, now);
+        stats.set_queue_limits(true, state.pending.max_bytes(), state.pending.max_frames());
+        let mut admission = admission_queue::DeferredAdmission::new(45_000);
+        let mut users = UserList::new();
+        users.open(900, 43, "10.0.0.1".into());
+        users.certify(900, "acc43", "chr43", 777);
+        assert_eq!(
+            admission.defer(43, 900, "acc43".into(), "chr43".into(), users.online(), now),
+            admission_queue::DeferOutcome::Deferred
+        );
+
+        // 放行前的 `SendFrame`：被帧闸门丢弃。
+        apply_sim_cmd_async(
+            SimToGate::SendFrame {
+                socket: 900,
+                body: vec![0u8; COMMAND_MESSAGE_SIZE],
+            },
+            &mut users,
+            &tx,
+            &mut state,
+            &mut stats,
+            &mut admission,
+            12288,
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.admission_frame_dropped(), 1);
+        assert_eq!(stats.rejected_sessions(), 0);
+        assert_eq!(stats.overflow_frames(), 0, "帧闸门丢弃不是溢出");
+        assert!(state.pending.is_empty());
+        queue_test_assert_silent(&mut client).await;
+
+        // `MarkInWorld` 被持有：槽表的 in_world 仍 false。
+        apply_sim_cmd_async(
+            SimToGate::MarkInWorld { socket: 900 },
+            &mut users,
+            &tx,
+            &mut state,
+            &mut stats,
+            &mut admission,
+            12288,
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            users.find(0, 900).map(|u| u.in_world),
+            Some(false),
+            "deferred 会话的 MarkInWorld 必须持有到放行重发"
+        );
+    }
+
+    /// 卡 `openmir2-admission-queue-not-reject` 牙③：**计数自洽**——
+    /// `rejected_sessions == rejected_by_age + rejected_by_capacity + rejected_immediate`，
+    /// 且 Age/Capacity 只落各自原因计数（新路径下 `rejected_immediate == 0`）。
+    /// 变异：只加原因计数不加总数（或反之）⇒ 红。
+    #[test]
+    fn admission_reject_counters_are_self_consistent() {
+        let now = 1_000;
+        let mut stats = gate_backpressure::DropStats::new(23, now);
+        stats.note_admission_rejected(
+            50,
+            43,
+            100,
+            2,
+            200,
+            admission_queue::RejectReason::Age,
+            gate_backpressure::CloseOutcome::Sent,
+            0,
+            now,
+        );
+        stats.note_admission_rejected(
+            50,
+            44,
+            100,
+            2,
+            200,
+            admission_queue::RejectReason::Capacity,
+            gate_backpressure::CloseOutcome::Duplicate,
+            0,
+            now,
+        );
+        assert_eq!(stats.rejected_by_age(), 1);
+        assert_eq!(stats.rejected_by_capacity(), 1);
+        assert_eq!(stats.rejected_immediate(), 0);
+        assert_eq!(stats.rejected_sessions(), 2);
+        assert_eq!(
+            stats.rejected_sessions(),
+            stats.rejected_by_age() + stats.rejected_by_capacity() + stats.rejected_immediate(),
+            "机判：拒绝总数 = 原因之和"
+        );
+        assert_eq!(stats.close_inworld_sessions(), 0);
     }
 
     /// **牙③（关键帧溢出 + 已进世界）**：**绝不关会话**——只打降级标记 + 计数，
