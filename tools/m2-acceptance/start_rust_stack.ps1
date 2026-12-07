@@ -113,6 +113,15 @@ param(
   [string]$GameSvrConf = '',
   [string]$GameGateExe = '',
   [int]$WaitSeconds   = 60,
+  # 卡 openmir2-acceptance-stack-bin-provenance：被测 Rust 件的来源期望（fail-closed）。
+  # `-ExpectBuiltFrom <7..40 hex>`：每个 Rust 件 `--version` 自报的 rev 必须以它为前缀，且 dirty==0
+  # （开发件用 -AllowDirty 显式放行）；不给 ⇒ 仍要求自报可读 + profile 可判 + 路径存在。
+  [string]$ExpectBuiltFrom = '',
+  # `-ExpectedSha name=<64hex>[,name=<64hex>…]`；裸 64hex = 只钉 game-svr（被测主件）。
+  [string]$ExpectedSha = '',
+  [switch]$AllowDirty,
+  # 只做二进制身份核验（不起栈、不查端口、不连库）；给 -ExpectBuiltFrom/-ExpectedSha 时可离线判红。
+  [switch]$ProvenanceOnly,
   # ②③ 真机同种子对拍的显式种子（空 ⇒ 回落读调用方 `MIR2_RNG_SEED`；两者皆空 ⇒ 不注入）。
   [string]$Seed       = '',
   # ②③ 真机目标可用性门的显式服务端 dump 路径（空 ⇒ 回落读调用方 `MIR2_RNG_STATE_LOG`；两者皆空 ⇒ 不注入）。
@@ -159,6 +168,8 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $Here 'rust_seed_plumb.ps1')
 # C10#8：测试库目标（纯函数；未给 -Db* ⇒ Present=$false，下面所有分支都不进）。
 . (Join-Path $Here 'db_target_plumb.ps1')
+# 卡 openmir2-acceptance-stack-bin-provenance：被测二进制身份门（rev/sha/profile/路径）。
+. (Join-Path $Here 'bin_provenance.ps1')
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $PidFile = Join-Path $LogDir 'rust-stack.pid.json'
 
@@ -246,6 +257,34 @@ if ($Stop) {
 }
 
 if ($Status) { Show-Status; exit 0 }
+
+# 卡 openmir2-acceptance-stack-bin-provenance：本栈的 Rust 件清单（C# DBSrv/LoginSrv 与
+# MySQL 不在此门：它们走 dotnet 戳/stamp-binaries 口径，Rust 件才有 `--version` 自报）。
+function Get-StackRustBins {
+  $gg = if ([string]::IsNullOrEmpty($GameGateExe)) { Join-Path $RustBinDir 'game-gate.exe' } else { $GameGateExe }
+  $list = @(
+    @{ name = 'game-svr';   exe = (Join-Path $RustBinDir 'game-svr.exe') }
+    @{ name = 'login-gate'; exe = (Join-Path $RustBinDir 'login-gate.exe') }
+    @{ name = 'sel-gate';   exe = (Join-Path $RustBinDir 'sel-gate.exe') }
+    @{ name = 'game-gate';  exe = $gg }
+  )
+  if ($ResSvr) {
+    $rs = if ([string]::IsNullOrEmpty($ResSvrExe)) { Join-Path $RustBinDir 'res-svr.exe' } else { $ResSvrExe }
+    $list += @{ name = 'res-svr'; exe = $rs }
+  }
+  return $list
+}
+
+if ($ProvenanceOnly) {
+  $r = Invoke-Mir2ProvenanceCheck {
+    Test-Mir2ProvenanceFiles -Bins (Get-StackRustBins) -RustBinDir $RustBinDir `
+      -ExpectBuiltFrom $ExpectBuiltFrom -ExpectedSha $ExpectedSha -AllowDirty:$AllowDirty
+  }
+  foreach ($l in $r.lines) { Write-Output $l }
+  if ($r.ok) { exit 0 }
+  if ((@($r.lines) -join "`n") -match 'RED usage') { exit 2 }
+  exit 1
+}
 # ---- 测试库目标（C10#8）：`-Stop`/`-Status` 不受 -Db* 校验影响；起栈路径 fail-closed。----
 $dbInfo = $null
 try {
@@ -377,6 +416,21 @@ if ($EmitPlan) {
   }
   $plan | ConvertTo-Json -Depth 8
   exit 0
+}
+
+# ---- 0a-prov) 被测二进制身份（卡 openmir2-acceptance-stack-bin-provenance）：**起栈前** fail-closed ----
+# `-ExpectBuiltFrom` / `-ExpectedSha` 显式声明来源；不给也仍要求自报 rev + profile + 路径可读。
+{
+  $r = Invoke-Mir2ProvenanceCheck {
+    Test-Mir2ProvenanceFiles -Bins (Get-StackRustBins) -RustBinDir $RustBinDir `
+      -ExpectBuiltFrom $ExpectBuiltFrom -ExpectedSha $ExpectedSha -AllowDirty:$AllowDirty
+  }
+  foreach ($l in $r.lines) { Write-Output $l }
+  if (-not $r.ok) {
+    Write-Output 'RED: 被测二进制身份核验未通过 —— 拒绝起栈（fail-closed）'
+    if ((@($r.lines) -join "`n") -match 'RED usage') { exit 2 }
+    exit 1
+  }
 }
 
 # ---- 0b) 种子解析（fail-closed：非法值 ⇒ 不起栈，exit 1；未传 ⇒ `Present=$false`，零行为差）----
@@ -530,6 +584,18 @@ if ($ResSvr) {
 
 $started | ConvertTo-Json -Depth 5 | Set-Content -Path $PidFile -Encoding utf8
 Write-Output ("PIDFILE " + $PidFile)
+
+# ---- 4c) 起栈后核活进程路径（卡 openmir2-acceptance-stack-bin-provenance）----
+# 计划 exe 与 `Get-Process.Path` 必须逐字相等（防路径劫持/起错件）。失败 ⇒ RED exit 1，
+# 已起进程保留在 pid 文件里便于 `-Stop` 复核现场。
+$rustNames = @((Get-StackRustBins) | ForEach-Object { $_.name })
+$rustStarted = @($started | Where-Object { $rustNames -contains $_.name })
+$rp = Invoke-Mir2ProvenanceCheck { Test-Mir2ProvenanceProcesses -Started $rustStarted }
+foreach ($l in $rp.lines) { Write-Output $l }
+if (-not $rp.ok) {
+  Write-Output 'RED: 起栈后进程路径核验未通过（见上；用本脚本 -Stop 停栈后复核）'
+  exit 1
+}
 
 # ---- 5) 等端口就绪（逐个逐个检查，缺一即 RED） ----
 Start-Sleep -Seconds 3
