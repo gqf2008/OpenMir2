@@ -48,6 +48,29 @@
    **不抹什么**：`城堡号 / IncomeToday / WarDate` 全部保留（语义位不同仍判 RED，selftest ⑦c 有反例）。
    与规则 4 同等级：由墙钟派生、不是产品差异；行首时间戳归一只属 `glog!` 前缀，管不到消息体。
 
+## 1c. 可比较窗口：本地小时 ∈ {4,15} 时判据不可比（NOT COMPARABLE，rc=2）
+
+`enter::game_time_from_hour` 的桶映射里**桶 0 = 本地 4 点、15 点**（其余小时落 1/2/3）。
+N=1 golden 固定包含一行判据：
+
+    [INF] 世界时钟变化：Bright=<n> ⇒ 向 N 个在线玩家各发一条 SM_DAYCHANGING(46)
+
+该行只在「世界初值 0 → 首个桶值 ≠ 0」时打；本地 4/15 点开局时首个桶值就是 0，**该行必然缺失**，
+与产品是否等价无关。因此脚本在此窗口打印 `NOT_COMPARABLE`（明写命中的判据行）并 **rc=2**：
+不判 RED（避免假红）、也不静默跳过（避免用「无结论」冒充通过）。所有结论行
+（`GREEN / RED / EMPTY_BOTH / UNDECIDABLE / NOT_COMPARABLE`）都带 `hour=<HH> bucket=<B>` 戳，
+结论里必须抄这个戳。`UNDECIDABLE`（产物缺失 / 解析 0 行）优先保留原判——那是环境问题，
+换小时也修不了。
+
+任意小时可比留给后继卡 `n1-golden-time-seam`：测试缝把 `game_time` 的小时固定到可比较值，
+**默认关、行为中性**。本卡自测覆盖：桶映射 8 例 + 窗口判定 4 例 + 报告层降级 5 例（含
+`UNDECIDABLE` 保持原判）；并用 4 个变异（删降级 / 窗口恒真 / 判据文案去掉 `(46)` /
+把失败门挪回中段）验证 selftest 真红（`SELFTEST_FAILED`，rc=1）。
+
+> 自测失败门的修正（2026-12-07）：失败门原先位于断言中段，⑦段的桶断言失败**不影响 rc**
+> （变异跑出 `SELFTEST_OK` + rc=0）。已把失败门移到全部断言之后；上述 4 个变异现在都以
+> `SELFTEST_FAILED count=N` + rc=1 收尾。
+
 **跨时段稳定性证据（2026-11-22，本机）**：`E:/tmp/m2-acceptance/n1-stdout/` 下 10:50–11:02 的
 **7 个含两侧 stdout 的产物目录**（含早前被判 `EMPTY_BOTH`/`RED` 的那几次捕获），按上述四条规则
 逐目录复算，全部得到同一组数字：
@@ -81,6 +104,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/hygiene/n1_stdout_equivalenc
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/hygiene/n1_stdout_equivalence.ps1 -Selftest
 ```
+
+自测以 `SELFTEST_OK` + rc=0 通过；任一断言失败 ⇒ `SELFTEST_FAILED count=N` + rc=1
+（失败门在**全部**断言之后，含桶映射与可比较窗口断言）。
 
 ## 3. 覆盖的启动路径（与 P2-3b Step 4 同口径）
 
