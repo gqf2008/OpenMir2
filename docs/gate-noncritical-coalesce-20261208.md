@@ -143,12 +143,15 @@ python -I -B tools/botload/gate_stats_recompute.py --before off.ndjson --after o
 | 关闭透明 | `coalesce_off_is_transparent` | 关闭时 `insert` 不分配、快照全零 |
 | 会话清理 | `coalesce_purge_session_removes_only_that_session` / `released_session_coalesce_residue_is_purged` | 只清该 `SessionId`，重复清理无副作用，清零后不投给复用者 |
 
-变异计划（红→绿，还原后 sha 一致）：
+变异实测（2026-12-08，逐条还原；`lib.rs` 改前=改后 sha256 `0e920f9d91c613a2…`，
+`gate_backpressure.rs` 改前=改后 sha256 `0ac122dc3f211120…`；还原后同批 10 passed、`git status` 干净）：
 
-- **M1** 删 `maybe_coalesce` 接线 ⇒ 牙 ② 红（`coalesce_sent/overwritten` 为 0）；
-- **M2** 让 `flush_coalesce` 跳过 `pending` 检查 ⇒ 牙 ③ 红（turn 对越过 `SM_LOGON`）；
-- **M3** 去掉会话/全局上限 ⇒ 有界两牙红；
-- **M4** 把默认值改成开 ⇒ 牙 ① 红（`--expect-coalesce off` 也会 RED）。
+| 变异 | 红掉的用例与原始断言 |
+| --- | --- |
+| M1 删 `maybe_coalesce` 两处接线（lib.rs） | `coalesce_turn_pair_keeps_latest_and_flushes_in_order` FAILED：`同键只留最新一对 left: 0 right: 2`（rc=101） |
+| M2 `flush_coalesce` 去掉 `pending` 非空守卫（lib.rs） | `coalesce_flush_waits_for_critical_backlog` FAILED：`此阶段不得有字节上线`（rc=101，turn 对越过积压） |
+| M3 会话/全局上限改成 `usize::MAX`（gate_backpressure.rs） | `coalesce_session_cap_evicts_oldest_and_counts` left 300 / right 256；`coalesce_gate_cap_evicts_oldest_across_sessions` left 5000 / right 4096（rc=101） |
+| M4 开关被忽略（`new(enabled)` 恒 true，gate_backpressure.rs） | `coalesce_off_keeps_todays_drop_behavior` FAILED：`关闭时不得入槽/计数 left: current 2 / right: 0`（rc=101） |
 
 ## 8. 待办 / 翻默认开的前置
 
