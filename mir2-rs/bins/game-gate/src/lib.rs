@@ -2127,10 +2127,19 @@ fn now_ms() -> i32 {
 /// ⇒ **取值 0..=9999 且随机**（C# 侧也没有唯一性检查）。这里用共享时钟毫秒 + 入参做种子，
 /// 保持"随机 4 位"这一可观测形态；**差分/golden 必须归一化该字段**。
 fn gen_session_id(seed_src: &str) -> u16 {
-    // 卡 `openmir2-clock-source-single`：熵源改共享时钟（`unix_millis()`，epoch 毫秒）——
+    // 卡 `openmir2-clock-source-single`：熵源改共享时钟（`unix_millis()`，epoch 毫秒低 32 位）——
     // 与 oracle `GetSessionId` 同域；纯函数核 `gen_session_id_with` 与算法逐字节不变。
-    let entropy = u32::try_from(mir2_shared::clock::unix_millis()).unwrap_or(0);
+    let entropy = gen_session_id_entropy(mir2_shared::clock::unix_millis());
     gen_session_id_with(seed_src, entropy)
+}
+
+/// 生产熵源：epoch 毫秒的**低 32 位**。
+///
+/// 必须先掩码再 `try_from`：真实 epoch 毫秒 `≈1.79e12 > u32::MAX`，直接
+/// `u32::try_from(unix_millis())` 恒 `Err` ⇒ `unwrap_or(0)` 让熵恒 0（f2 复核发现的真 bug）。
+/// 低位掩码与旧口径 `subsec_nanos()`（秒内亚秒纳秒）不是同一个量。
+fn gen_session_id_entropy(epoch_ms: i64) -> u32 {
+    u32::try_from(epoch_ms & 0xFFFF_FFFF).unwrap_or(0)
 }
 
 /// [`gen_session_id`] 的**纯函数核**（卡 `openmir2-sessionid-collision-birthday-proof`）：
@@ -2742,6 +2751,29 @@ mod tests {
             exhausted_before + 1,
             "成功分配不得再计数"
         );
+    }
+
+    /// 卡 `openmir2-clock-source-single`（f2 复核）：`gen_session_id` 的生产熵源取
+    /// `unix_millis()` 的**低 32 位**。回归牙——旧写法 `u32::try_from(unix_millis())` 在真实
+    /// epoch 毫秒（≈1.79e12 > u32::MAX）下恒 `Err` ⇒ 熵恒 0；掩码口径也不同于旧的
+    /// `subsec_nanos()`（后者是秒内亚秒纳秒，与整毫秒低位无关）。
+    ///
+    /// 变异牙：把 `gen_session_id_entropy` 改回 `u32::try_from(epoch_ms).unwrap_or(0)` ⇒
+    /// 熵恒 0 ⇒ 下面 `assert_ne!(a, 0)` / `assert_ne!(a, b)` 红。
+    #[test]
+    fn session_id_entropy_uses_low_32_bits_of_epoch_ms() {
+        // 真实量级：2026-12 的 epoch 毫秒 ≈ 1.79e12（显著大于 u32::MAX）。
+        const MS_A: i64 = 1_794_000_000_000;
+        const MS_B: i64 = 1_794_000_000_123;
+        let a = gen_session_id_entropy(MS_A);
+        let b = gen_session_id_entropy(MS_B);
+        assert_ne!(a, 0, "低 32 位掩码后不得恒 0（直接 try_from 会饱和成 0）");
+        assert_eq!(a, 2_998_637_568, "MS_A & 0xFFFF_FFFF 的确定值");
+        assert_ne!(a, b, "相邻毫秒必须得到不同 seed");
+        assert_ne!(b, 123_000_000, "低 32 位毫秒 ≠ 旧口径的秒内纳秒");
+        // 掩码跨 2^32 边界仍取低位：
+        assert_eq!(gen_session_id_entropy(4_294_967_296), 0);
+        assert_eq!(gen_session_id_entropy(4_294_967_297), 1);
     }
 
     /// **卡 `openmir2-sessionid-collision-birthday-proof`（tier=L）**：拆分后的纯函数核与拆分前
