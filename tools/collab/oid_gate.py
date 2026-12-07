@@ -23,6 +23,12 @@
 `body.merged` / `body.merged.head` / `body.reviewed_head` / `body.merge_oid`（commit 位置）；
 `entry.parent`（**条目 oid**：必须是存在的对象）。
 
+**跨仓引用**（卡 `oid_gate-cross-repo-refs`；规范见
+`docs/collab-oid-gate-cross-repo-norm-20261208.md`）：跨仓提交 sha 不得写进上述位置字段，
+改写文本字段（`body.cross_repo_refs` / note / comment）并注明仓名。解析不到的位置字段值若
+同时出现在文本字段，红字附「疑似跨仓引用」提示（只改措辞，不改判定/rc）；历史跨仓值按
+baseline 逐条豁免，不回写。
+
 **写侧**（`verify` 子命令，给签名脚本用）：输入必须是全 40 位小写 hex 且 `git rev-parse <oid>^{commit}`
 能解析，否则 **rc=1 拒绝**——把「拒绝短号」从纪律变成工具行为。
 
@@ -311,6 +317,45 @@ def _resolve(repo, oid, want_commit, git_cmd):
     return "other" if q.returncode == 0 else None
 
 
+def _text_ref_fields(entry):
+    """条目里**非 commit 位置**的字符串叶子：[(字段路径, 文本)]（供跨仓诊断提示用，不参与判定）。"""
+    out = []
+
+    def _add(path, val):
+        if isinstance(val, str):
+            out.append((path, val))
+        elif isinstance(val, list):
+            for x in val:
+                if isinstance(x, str):
+                    out.append((path, x))
+
+    body = entry.get("body")
+    if isinstance(body, dict):
+        def _walk(node, prefix):
+            for k, v in node.items():
+                path = prefix + "." + str(k) if prefix else str(k)
+                if path.startswith("body.") and path[5:] in COMMIT_FIELDS:
+                    continue        # 位置字段本身已在 oid_fields 里判过
+                if isinstance(v, dict):
+                    _walk(v, path)
+                else:
+                    _add(path, v)
+        _walk(body, "body")
+    return out
+
+
+def _cross_repo_hint(entry, field, cand):
+    """诊断提示（卡 `oid_gate-cross-repo-refs`）：位置字段的值解析不到、但同值出现在文本字段
+    ⇒ 疑似跨仓引用。**只加提示，不改 rc/判定**（B 臂）。"""
+    for path, text in _text_ref_fields(entry):
+        if cand.lower() in text.lower():
+            return ("；提示：%s=%s 同时出现在文本字段 %s ⇒ 疑似跨仓引用——跨仓 sha 按规范"
+                    "应写文本字段（body.cross_repo_refs / note / comment）并注明仓名，"
+                    "见 docs/collab-oid-gate-cross-repo-norm-20261208.md"
+                    % (field, cand, path))
+    return ""
+
+
 def check_entries(entries, repo, git_cmd=("git",), entry_ids=None, baseline=None):
     """四态判定。返回 (rc, detail, stats)。"""
     stats = {"entries": len(entries), "oids": 0, "ok": 0, "short": 0,
@@ -391,8 +436,10 @@ def check_entries(entries, repo, git_cmd=("git",), entry_ids=None, baseline=None
                     if state is None:
                         stats["bad"] += 1
                         _flag(principal, thread, eoid, field, cand,
-                              "解析不到：%s / %s / %s=%s（条 %s，原文 %r）"
-                              % (principal, thread, field, cand, str(eoid)[:9], text[:48]))
+                              "解析不到：%s / %s / %s=%s（条 %s，原文 %r）%s"
+                              % (principal, thread, field, cand, str(eoid)[:9], text[:48],
+                                 (_cross_repo_hint(entry, field, cand)
+                                  if kind == "commit" else "")))
                     elif state == "other":
                         stats["non_commit"] += 1
                         skipped.append("%s=%s（非 commit ⇒ 跳过计数）" % (field, cand))
@@ -890,10 +937,33 @@ def _selfcheck_in(tmp):
         ("全 oid ⇒ rc=0",
          [("p", "th", "e" * 40, mk({"head": real, "base": real}, {}))], 0, "可解析"),
         ("扫描 0 条 ⇒ rc=2（扫了 0 个不许算绿）", [], 2, "0 条条目"),
+        ("B 臂① 位置字段坏值同时出现在文本字段 ⇒ 红且带「疑似跨仓引用」提示（判定不变）",
+         [("p", "th", "e" * 40,
+           mk({"head": missing}, {"cross_repo_refs": ["walgit:" + missing]}))],
+         1, "疑似跨仓引用"),
     ]
     for name, entries, want, needle in cases:
         rc, detail, _ = check_entries(entries, tmp, entry_ids={"dead" + "beef" * 7})
         chk(rc == want and needle in detail, "%s（rc=%d，%r）" % (name, rc, detail[:110]))
+    # B 臂②（负向）：同样的坏值、但文本字段里是**另一个不同的 40-hex** ⇒ 红且**无**跨仓提示。
+    # （不能放空列表：那样 _text_ref_fields 不产生叶子、循环根本不执行——「有文本字段就提示」
+    #  的变异会存活。卡复核 P1 修正。）
+    _other40 = "1" * 40
+    rc_nh, d_nh, _ = check_entries(
+        [("p", "th", "e" * 40,
+          mk({"head": missing}, {"cross_repo_refs": ["walgit:" + _other40]}))],
+        tmp, entry_ids={"dead" + "beef" * 7})
+    chk(rc_nh == 1 and "解析不到" in d_nh and "疑似跨仓引用" not in d_nh,
+        "B 臂② 文本字段里是别的值 ⇒ 红但不加跨仓提示（rc=%d，%r）" % (rc_nh, d_nh[:110]))
+    # B 臂③：parent（kind=entry）解析不到、同值也在文本字段 ⇒ 仍**不加**提示（提示只对 commit 位置字段）
+    _pbad = "7" * 40
+    rc_ph, d_ph, _ = check_entries(
+        [("p", "th", "e" * 40,
+          mk({}, {"cross_repo_refs": ["walgit:" + _pbad]}, parent=_pbad))],
+        tmp, entry_ids={"dead" + "beef" * 7})
+    chk(rc_ph == 1 and "解析不到" in d_ph and "疑似跨仓引用" not in d_ph,
+        "B 臂③ parent 坏值不加跨仓提示（提示仅限 commit 位置字段；rc=%d，%r）"
+        % (rc_ph, d_ph[:110]))
     rc, detail, _ = check_entries([("p", "th", "e" * 40, mk({"head": real}, {}))], tmp,
                                  git_cmd=("no-such-git-exe",))
     chk(rc == 2 and "判不了" in detail, "A4-④ git 不可用 ⇒ rc=2 不是红（%r）" % (detail[:80],))
