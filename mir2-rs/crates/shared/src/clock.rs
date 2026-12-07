@@ -155,12 +155,15 @@ pub fn injected_origin() -> Option<i64> {
 
 /// 系统开机毫秒（u64）。Windows = `GetTickCount64`（经 `uptime_lib` 安全封装，单位毫秒）。
 ///
-/// **为什么不能直接用 `windows-sys`**：本 workspace 所有 crate 都 `unsafe_code = "forbid"`，
-/// `windows_sys::...::GetTickCount64` 是 `unsafe fn`，调用需要 `unsafe` 块 ⇒ 编译即红。
-/// `uptime_lib` 在 Windows 侧正是 `GetTickCount64() -> Duration::from_millis` 的 safe 包装。
+/// **为什么是 `uptime_lib` 而不是裸 FFI**：workspace `unsafe_code = "forbid"` 全局生效，
+/// `GetTickCount64` 的 `extern` 声明需要 `unsafe` ⇒ 直接写 FFI 编译即红。卡
+/// `openmir2-clock-source-single`（2026-12-08 总监裁定）把 shared 的「零依赖」判据改为
+/// **显式白名单 `["uptime_lib"]`**（`mir2-world-bevy --test no_parallel` 钉住，其余依赖仍红）：
+/// `uptime_lib` 是只读、无线程/无并行的成熟安全封装（MIT），与「零依赖」的初衷（不给 B 线
+/// 引入并行/线程面）不冲突。决策记录见 `docs/issues/openmir2-clock-source-single.md`。
 ///
-/// 非 Windows：`uptime_lib` 只有秒级精度且本仓不发 `+GD` 真值 ⇒ 返回 `None`，由调用方
-/// 退回 [`process_start_ms`]（只保证可解析、单调；判据不覆盖非 oracle 平台）。
+/// 非 Windows：没有等价的开机毫秒 API ⇒ 返回 `None`，由调用方退回 [`process_start_ms`]
+/// （只保证可解析、单调；判据不覆盖非 oracle 平台）。
 fn system_boot_ms() -> Option<u64> {
     #[cfg(windows)]
     {
