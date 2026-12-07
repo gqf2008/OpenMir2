@@ -151,7 +151,11 @@ param(
   [switch]$RequireRelease,
   [switch]$ResetStalePid,
   # 名字模板占位符语义：dotnet（缺省，参考服务端口径）| delphi（原版语义）。只认字面值，非法即退出 2。
-  [string]$NameTemplateFormat = 'dotnet'
+  [string]$NameTemplateFormat = 'dotnet',
+  # 退出码取证 watcher（卡 db-srv-exit-watch）：起栈成功后拉起 watch_stack_exits.ps1，
+  # 把每角色的 ExitCode/终止时刻写 <LogDir>\exit-codes.jsonl。-NoExitWatch 关闭（自测/兼容用）。
+  [switch]$NoExitWatch,
+  [string]$ExitWatchLog = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -842,5 +846,21 @@ if (@($plan | Where-Object { $_.role -eq 'game-svr' }).Count -eq 0) {
 }
 Save-PidFile -Entries $started
 Write-Output ("PIDFILE " + $PidFile)
+
+# ---- 退出码取证 watcher（卡 db-srv-exit-watch）：失败只打印 SKIPPED，不影响起栈结果。----
+if (-not $NoExitWatch) {
+  try {
+    $watcher = Join-Path $PSScriptRoot 'watch_stack_exits.ps1'
+    if (-not (Test-Path -LiteralPath $watcher)) { throw ('watcher 不存在：' + $watcher) }
+    $exitLog = if ($ExitWatchLog) { $ExitWatchLog } else { Join-Path $LogDir 'exit-codes.jsonl' }
+    $hostExe = (Get-Process -Id $PID).Path
+    if ([string]::IsNullOrWhiteSpace($hostExe)) { $hostExe = Join-Path $PSHOME 'pwsh.exe' }
+    if (-not (Test-Path -LiteralPath $hostExe)) { $hostExe = Join-Path $PSHOME 'powershell.exe' }
+    Start-Process -FilePath $hostExe -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $watcher, '-PidFile', $PidFile, '-ExitLog', $exitLog, '-LogDir', $LogDir) -WindowStyle Hidden | Out-Null
+    Write-Output ("EXIT_WATCH started log={0}" -f $exitLog)
+  } catch {
+    Write-Output ("EXIT_WATCH SKIPPED（{0}）—— 不影响起栈结果" -f $_.Exception.Message)
+  }
+}
 Write-Output ('MIR2_SERVER_STACK_OK ' + $PidFile)
 exit 0

@@ -2,7 +2,7 @@
   "card": "openmir2-script-host-noop-audit",
   "author": "openmir2-worker-63",
   "base_oid": "14ec2e943",
-  "line_baseline": "openmir2-2e S4 分支（2026-12-07）按当前源码逐符号重钉：`mod_line`/`mod_ref` 取 `engine/mod.rs` 两个 trait 体内 `fn` 声明行；`evidence.line` 取 `npc.rs` 对应 impl 块内声明行；语义/`verdict`/`safe_kind`/`counts` 与 oracle 锚不变。上一版基线 master 14ec2e943（2026-10-25），其后 mod.rs/npc.rs 多次增长导致 strict 行号漂移。",
+  "line_baseline": "openmir2-2e S4 分支（2026-12-08 合 walgit/master 1de373f5a 后重钉）：`line`/`mod_line`/`mod_ref` 取 `engine/mod.rs` 两个 trait 体内 `fn` 声明行；`evidence.line` 取 `npc.rs` 对应 impl 块内声明行；行号按合并后源码逐符号重钉，语义/`verdict`/`safe_kind`/`counts` 与 oracle 锚不变。上一版基线 master 14ec2e943（2026-10-25）；S4 的 18 行（含 11 行既有合并已覆写未回填）按覆写事实翻 safe。",
   "line_policy": "npc.rs / mod.rs 行号仅作文档参考；自检门按**符号**校验（impl 块内方法成员、mod.rs 内 fn 声明、行号只需落在该 impl 块范围内）。oracle（src/**，冻结面）仍按 file:line 精确核行。",
   "tier": "L",
   "oracle_root": "src/ (C# 参照实现)",
@@ -13,14 +13,14 @@
     "effective": "direct_count 非零取 direct_count，否则取 indirect_count"
   },
   "counts": {
-    "total_defaults": 168,
-    "player_defaults": 165,
+    "total_defaults": 171,
+    "player_defaults": 168,
     "npc_defaults": 3,
-    "safe": 89,
-    "needs_card": 77,
+    "safe": 116,
+    "needs_card": 53,
     "covered": 2,
     "safe_kind": {
-      "overridden": 87,
+      "overridden": 114,
       "equivalent": 2,
       "approximation": 0
     }
@@ -51,7 +51,7 @@
     {
       "name": "guild_send_msg",
       "trait": "player",
-      "line": 451,
+      "line": 469,
       "overridden": false,
       "direct_handlers": [
         "ActionOfLineMsg"
@@ -100,7 +100,7 @@
     {
       "name": "send_group_text",
       "trait": "player",
-      "line": 434,
+      "line": 452,
       "overridden": false,
       "direct_handlers": [
         "ActionOfLineMsg"
@@ -149,7 +149,7 @@
     {
       "name": "send_say_msg",
       "trait": "npc",
-      "line": 824,
+      "line": 863,
       "overridden": false,
       "direct_handlers": [
         "ActionOfLineMsg"
@@ -195,14 +195,14 @@
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 851,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:851",
+      "mod_line": 863,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:863",
       "subcard": null
     },
     {
       "name": "world_broadcast",
       "trait": "player",
-      "line": 432,
+      "line": 450,
       "overridden": false,
       "direct_handlers": [
         "ActionOfLineMsg"
@@ -241,7 +241,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "world_broadcast",
-        "line": 2534
+        "line": 2645
       },
       "side_effect": "发帧（全世界广播）",
       "consequence": "脚本 `SENDMSG 0-4` 在部署语料 349 行（case0-3=318 / case4=31）上产帧：`SM_SYSMESSAGE(100)`（全服每个 `!Ghost` 玩家各一发，Recog=收件人自己）与 `SM_HEAR(40)`（NPC ±12 格，Recog=NPC）。**可触达的排水点**：商人/点击、1011、`@back`、`~@repair`、QFunction 组队、GuildOfficial `handle_select`、`@StdModeFunc*`（`run_std_mode_func_script`，部署 `Market_Def/QFunction-0.txt:107` 的 `[@StdModeFunc14]` 是**无条件 `SENDMSG 0`** ⇒ 经 `handle_eat_cmd` 的 std_mode=31 && ani_count!=0 可达；**改前**该点只取 `player.frames` ⇒ 触发者收到、其余在线玩家 0 帧，**改后**全服扇出）、**`@Login`/QManage**（卡 `openmir2-sendmsg-login-qmanage-cases`，T-267：生产排水点 `lib.rs::drain_login_script_batch` = `emit_login_script_frames` + `fan_out_world_sysmessage`，`world_broadcasts` 与 `frames` 同批 `std::mem::take`、扇出在写回之前）。**部署可达性（T-267 复算）**：`@Login` 的 `#CALL` 链（`QuestDiary/月卡/月卡系统.txt:8/15/16/23`、`QuestDiary/游戏登陆/登陆脚本.txt:17-22`）与 `MapQuest_def/QManage.txt` 本体（10 条原始行 = case5×9 + case7×1）**0 条 case 0-4** ⇒ 该路接线是防静默丢弃、用例为构造级（oracle `GotoLableQuestActionProcess` 每个 `#ACT` 只执行第一个已注册动作 ⇒ 行数≠帧数）；`@PlayDie` 的 4 条 case1（`Market_Def/QFunction-0.txt:50/51/55/56`）与 `[@假人上线A]:62` 的 case0 **oracle 不可达**（`PlayObject.Die()` 从不 `GotoLable(\"@PlayDie\")`，`ScriptFlagConst.SPLAYDIE/NPLAYDIE` 无消费点）⇒ **不实现**、登记 T-267。",
@@ -255,7 +255,7 @@
     {
       "name": "action_line_variable_text",
       "trait": "player",
-      "line": 197,
+      "line": 215,
       "overridden": false,
       "direct_handlers": [
         "ActionOfDelayCall",
@@ -332,7 +332,7 @@
     {
       "name": "envir_root",
       "trait": "npc",
-      "line": 805,
+      "line": 844,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -391,15 +391,15 @@
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 832,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:832",
+      "mod_line": 844,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:844",
       "subcard": null,
       "residual_whitelist": "T-220"
     },
     {
       "name": "dyn_var_get",
       "trait": "player",
-      "line": 396,
+      "line": 414,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -453,7 +453,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "dyn_var_get",
-        "line": 1837,
+        "line": 1935,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
@@ -464,7 +464,7 @@
     {
       "name": "user_account",
       "trait": "player",
-      "line": 283,
+      "line": 301,
       "overridden": true,
       "direct_handlers": [
         "ActionOfDelAccountList",
@@ -529,7 +529,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "user_account",
-        "line": 1902
+        "line": 2000
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -541,7 +541,7 @@
     {
       "name": "dyn_var_set",
       "trait": "player",
-      "line": 401,
+      "line": 419,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -585,7 +585,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "dyn_var_set",
-        "line": 1854,
+        "line": 1952,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
@@ -596,7 +596,7 @@
     {
       "name": "config_show_script_action_msg",
       "trait": "player",
-      "line": 556,
+      "line": 574,
       "overridden": false,
       "direct_handlers": [
         "ActionOfAddSkill",
@@ -658,7 +658,7 @@
     {
       "name": "find_magic",
       "trait": "player",
-      "line": 666,
+      "line": 684,
       "overridden": false,
       "direct_handlers": [
         "ActionOfAddSkill"
@@ -704,7 +704,7 @@
     {
       "name": "is_training_skill",
       "trait": "player",
-      "line": 670,
+      "line": 688,
       "overridden": false,
       "direct_handlers": [
         "ActionOfAddSkill"
@@ -750,7 +750,7 @@
     {
       "name": "learn_magic",
       "trait": "player",
-      "line": 675,
+      "line": 693,
       "overridden": false,
       "direct_handlers": [
         "ActionOfAddSkill"
@@ -796,7 +796,7 @@
     {
       "name": "use_items_upper_bound",
       "trait": "player",
-      "line": 291,
+      "line": 309,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -833,7 +833,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_items_upper_bound",
-        "line": 2743
+        "line": 2854
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -844,7 +844,7 @@
     {
       "name": "worn_item_add_value",
       "trait": "player",
-      "line": 299,
+      "line": 317,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -926,7 +926,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "space_move",
-        "line": 2561
+        "line": 2672
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -937,7 +937,7 @@
     {
       "name": "set_game_point",
       "trait": "player",
-      "line": 493,
+      "line": 511,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGamePoint"
@@ -976,7 +976,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_game_point",
-        "line": 2120
+        "line": 2218
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -987,7 +987,7 @@
     {
       "name": "dyn_var_insert",
       "trait": "player",
-      "line": 405,
+      "line": 423,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1024,7 +1024,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "dyn_var_insert",
-        "line": 1877,
+        "line": 1975,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
@@ -1035,7 +1035,7 @@
     {
       "name": "send_update_item",
       "trait": "player",
-      "line": 716,
+      "line": 743,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1071,7 +1071,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "send_update_item",
-        "line": 2875
+        "line": 2986
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1082,7 +1082,7 @@
     {
       "name": "set_use_item_desc",
       "trait": "player",
-      "line": 712,
+      "line": 739,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1118,7 +1118,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_desc",
-        "line": 2783
+        "line": 2894
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1129,7 +1129,7 @@
     {
       "name": "set_use_item_dura_max",
       "trait": "player",
-      "line": 714,
+      "line": 741,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1165,7 +1165,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_dura_max",
-        "line": 2827
+        "line": 2938
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1176,7 +1176,7 @@
     {
       "name": "use_item_desc",
       "trait": "player",
-      "line": 708,
+      "line": 735,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1212,7 +1212,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_desc",
-        "line": 2773
+        "line": 2884
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1223,7 +1223,7 @@
     {
       "name": "use_item_dura",
       "trait": "player",
-      "line": 694,
+      "line": 721,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1259,7 +1259,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_dura",
-        "line": 2794
+        "line": 2905
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1270,7 +1270,7 @@
     {
       "name": "set_credit_point",
       "trait": "player",
-      "line": 495,
+      "line": 513,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeCreditPoint"
@@ -1310,7 +1310,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_credit_point",
-        "line": 2135
+        "line": 2233
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1321,7 +1321,7 @@
     {
       "name": "job",
       "trait": "player",
-      "line": 227,
+      "line": 245,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1363,7 +1363,7 @@
     {
       "name": "map_random_move",
       "trait": "player",
-      "line": 466,
+      "line": 484,
       "overridden": false,
       "direct_handlers": [
         "ActionOfMap"
@@ -1403,7 +1403,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "map_random_move",
-        "line": 2572
+        "line": 2683
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1414,7 +1414,7 @@
     {
       "name": "send_ref_msg",
       "trait": "player",
-      "line": 464,
+      "line": 482,
       "overridden": false,
       "direct_handlers": [
         "ActionOfMap"
@@ -1460,7 +1460,7 @@
     {
       "name": "send_def_message",
       "trait": "player",
-      "line": 453,
+      "line": 471,
       "overridden": false,
       "direct_handlers": [
         "ActionOfOffLine",
@@ -1514,7 +1514,7 @@
     {
       "name": "gender",
       "trait": "player",
-      "line": 223,
+      "line": 241,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1541,15 +1541,19 @@
       },
       "kind": "const",
       "semantics": "恒「男」",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "sex_job",
       "priority": "P2",
       "side_effect": "读",
-      "consequence": "gender/job 恒「男」/「战士」⇒ CHECKPOSEDIR/GENDER(5)/CHECKJOB(18)/MARRY/UNMARRY 对女玩家/法师/道士走错分支。",
-      "reason": "gender/job 恒「男」/「战士」⇒ CHECKPOSEDIR/GENDER(5)/CHECKJOB(18)/MARRY/UNMARRY 对女玩家/法师/道士走错分支。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "gender/job 恒「男」/「战士」⇒ CHECKPOSEDIR/GENDER(5)/CHECKJOB(18)/MARRY/UNMARRY 对女玩家/法师/道士走错分支。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "gender",
+        "line": 3026
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 241,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:241",
@@ -1558,7 +1562,7 @@
     {
       "name": "is_player_online",
       "trait": "player",
-      "line": 316,
+      "line": 334,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfCheckOnLine"
@@ -1604,7 +1608,7 @@
     {
       "name": "set_kick_flags",
       "trait": "player",
-      "line": 590,
+      "line": 608,
       "overridden": false,
       "direct_handlers": [
         "ActionOfKick"
@@ -1644,7 +1648,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_kick_flags",
-        "line": 2161
+        "line": 2259
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1655,7 +1659,7 @@
     {
       "name": "set_val_query",
       "trait": "player",
-      "line": 615,
+      "line": 633,
       "overridden": false,
       "direct_handlers": [
         "ActionOfQueryValue"
@@ -1701,7 +1705,7 @@
     {
       "name": "abil_hp",
       "trait": "player",
-      "line": 506,
+      "line": 524,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -1751,7 +1755,7 @@
     {
       "name": "abil_mp",
       "trait": "player",
-      "line": 511,
+      "line": 529,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -1801,7 +1805,7 @@
     {
       "name": "clear_delay_goto",
       "trait": "player",
-      "line": 605,
+      "line": 623,
       "overridden": false,
       "direct_handlers": [
         "ActionOfClearDelayGoto"
@@ -1830,15 +1834,20 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "query_state",
       "priority": "P2",
       "side_effect": "写会话/全局状态",
       "consequence": "QUERYVALUE(13)/QUERYITEMDLG(5)/DELAYGOTO(5)/CLEARDELAYGOTO(10)/TIMERECALL(1)/BREAKTIMERECALL(1)/MISSION(3)/KICK(14)/SETSCRIPTFLAG 与 SETSENDMSGFLAG(各 2) 写不进宿主状态；send_def_message 空实现还会吞掉 QUERYITEMDLG/QUERYVALUE/OFFLINE 的提示帧。",
-      "reason": "QUERYVALUE(13)/QUERYITEMDLG(5)/DELAYGOTO(5)/CLEARDELAYGOTO(10)/TIMERECALL(1)/BREAKTIMERECALL(1)/MISSION(3)/KICK(14)/SETSCRIPTFLAG 与 SETSENDMSGFLAG(各 2) 写不进宿主状态；send_def_message 空实现还会吞掉 QUERYITEMDLG/QUERYVALUE/OFFLINE 的提示帧。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-delaycall-followup`，master 已并入）：`CLEARDELAYGOTO` 清延迟回调表；本卡仅回填台账事实。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "file": "mir2-rs/bins/game-svr/src/npc.rs",
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "clear_delay_goto",
+        "line": 2564
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 623,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:623",
@@ -1847,7 +1856,7 @@
     {
       "name": "clear_map_monsters",
       "trait": "player",
-      "line": 722,
+      "line": 749,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1882,7 +1891,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "clear_map_monsters",
-        "line": 2381
+        "line": 2479
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -1893,7 +1902,7 @@
     {
       "name": "dear_name",
       "trait": "player",
-      "line": 255,
+      "line": 273,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfCheckMarry"
@@ -1922,15 +1931,19 @@
       },
       "kind": "const",
       "semantics": "恒空串",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P2",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "dear_name",
+        "line": 3030
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 273,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:273",
@@ -1939,7 +1952,7 @@
     {
       "name": "map_human_count",
       "trait": "player",
-      "line": 320,
+      "line": 338,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -1981,7 +1994,7 @@
     {
       "name": "regen_monster",
       "trait": "player",
-      "line": 718,
+      "line": 745,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2016,7 +2029,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "regen_monster",
-        "line": 2366
+        "line": 2464
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -2027,7 +2040,7 @@
     {
       "name": "set_abil_hp",
       "trait": "player",
-      "line": 509,
+      "line": 527,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -2077,7 +2090,7 @@
     {
       "name": "set_abil_mp",
       "trait": "player",
-      "line": 514,
+      "line": 532,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -2127,7 +2140,7 @@
     {
       "name": "today_string",
       "trait": "player",
-      "line": 731,
+      "line": 758,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2169,7 +2182,7 @@
     {
       "name": "wabil_hp",
       "trait": "player",
-      "line": 516,
+      "line": 534,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -2221,7 +2234,7 @@
     {
       "name": "wabil_max_hp",
       "trait": "player",
-      "line": 520,
+      "line": 538,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -2273,7 +2286,7 @@
     {
       "name": "wabil_max_mp",
       "trait": "player",
-      "line": 528,
+      "line": 546,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -2325,7 +2338,7 @@
     {
       "name": "wabil_mp",
       "trait": "player",
-      "line": 524,
+      "line": 542,
       "overridden": false,
       "direct_handlers": [
         "ActionOfHumanHp",
@@ -2377,7 +2390,7 @@
     {
       "name": "bonus_point",
       "trait": "player",
-      "line": 549,
+      "line": 567,
       "overridden": false,
       "direct_handlers": [
         "ActionOfReNewLevel"
@@ -2423,7 +2436,7 @@
     {
       "name": "bonus_total_point",
       "trait": "player",
-      "line": 251,
+      "line": 269,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2465,7 +2478,7 @@
     {
       "name": "inc_marry_count",
       "trait": "player",
-      "line": 749,
+      "line": 781,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2488,24 +2501,28 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "inc_marry_count",
+        "line": 3059
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 776,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:776",
+      "mod_line": 781,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:781",
       "subcard": null
     },
     {
       "name": "inc_pose_marry_count",
       "trait": "player",
-      "line": 767,
+      "line": 801,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2528,24 +2545,28 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "inc_pose_marry_count",
+        "line": 3113
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 794,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:794",
+      "mod_line": 801,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:801",
       "subcard": null
     },
     {
       "name": "is_guild_master",
       "trait": "player",
-      "line": 271,
+      "line": 289,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfCheckIsGuildMaster"
@@ -2591,7 +2612,7 @@
     {
       "name": "is_start_marry",
       "trait": "player",
-      "line": 737,
+      "line": 764,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2614,15 +2635,19 @@
       },
       "kind": "const",
       "semantics": "恒 false",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "is_start_marry",
+        "line": 3046
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 764,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:764",
@@ -2631,7 +2656,7 @@
     {
       "name": "is_start_un_marry",
       "trait": "player",
-      "line": 742,
+      "line": 769,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2654,15 +2679,19 @@
       },
       "kind": "const",
       "semantics": "恒 false",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "is_start_un_marry",
+        "line": 3052
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 769,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:769",
@@ -2671,7 +2700,7 @@
     {
       "name": "last_hiter_name",
       "trait": "player",
-      "line": 340,
+      "line": 358,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2711,7 +2740,7 @@
     {
       "name": "last_hiter_race",
       "trait": "player",
-      "line": 336,
+      "line": 354,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2751,7 +2780,7 @@
     {
       "name": "member_level",
       "trait": "player",
-      "line": 247,
+      "line": 265,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfCheckMemBerLevel"
@@ -2797,7 +2826,7 @@
     {
       "name": "pose_goto_label",
       "trait": "player",
-      "line": 770,
+      "line": 809,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2820,24 +2849,28 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "pose_goto_label",
+        "line": 3134
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 797,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:797",
+      "mod_line": 809,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:809",
       "subcard": null
     },
     {
       "name": "pose_is_start_marry",
       "trait": "player",
-      "line": 759,
+      "line": 793,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2860,24 +2893,28 @@
       },
       "kind": "const",
       "semantics": "恒 false",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "pose_is_start_marry",
+        "line": 3086
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 786,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:786",
+      "mod_line": 793,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:793",
       "subcard": null
     },
     {
       "name": "pose_is_start_un_marry",
       "trait": "player",
-      "line": 763,
+      "line": 797,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2900,24 +2937,28 @@
       },
       "kind": "const",
       "semantics": "恒 false",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "pose_is_start_un_marry",
+        "line": 3099
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 790,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:790",
+      "mod_line": 797,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:797",
       "subcard": null
     },
     {
       "name": "pose_ref_show_name",
       "trait": "player",
-      "line": 768,
+      "line": 802,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2940,24 +2981,28 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "pose_ref_show_name",
+        "line": 3123
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 795,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:795",
+      "mod_line": 802,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:802",
       "subcard": null
     },
     {
       "name": "quest_check_item",
       "trait": "player",
-      "line": 304,
+      "line": 322,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -2997,7 +3042,7 @@
     {
       "name": "ref_show_name",
       "trait": "player",
-      "line": 543,
+      "line": 561,
       "overridden": false,
       "direct_handlers": [
         "ActionOfReNewLevel"
@@ -3026,15 +3071,19 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "ref_show_name",
+        "line": 3170
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 561,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:561",
@@ -3043,7 +3092,7 @@
     {
       "name": "set_bonus_point",
       "trait": "player",
-      "line": 552,
+      "line": 570,
       "overridden": false,
       "direct_handlers": [
         "ActionOfReNewLevel"
@@ -3089,7 +3138,7 @@
     {
       "name": "set_dear_name",
       "trait": "player",
-      "line": 747,
+      "line": 774,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -3112,15 +3161,19 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_dear_name",
+        "line": 3043
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 774,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:774",
@@ -3129,7 +3182,7 @@
     {
       "name": "set_is_start_marry",
       "trait": "player",
-      "line": 740,
+      "line": 767,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -3152,15 +3205,19 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_is_start_marry",
+        "line": 3049
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 767,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:767",
@@ -3169,7 +3226,7 @@
     {
       "name": "set_is_start_un_marry",
       "trait": "player",
-      "line": 745,
+      "line": 772,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -3192,15 +3249,19 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_is_start_un_marry",
+        "line": 3055
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 772,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:772",
@@ -3209,7 +3270,7 @@
     {
       "name": "set_pose_dear_name",
       "trait": "player",
-      "line": 758,
+      "line": 790,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -3232,24 +3293,28 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_pose_dear_name",
+        "line": 3076
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 785,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:785",
+      "mod_line": 790,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:790",
       "subcard": null
     },
     {
       "name": "set_pose_is_start_marry",
       "trait": "player",
-      "line": 762,
+      "line": 796,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -3272,24 +3337,28 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_pose_is_start_marry",
+        "line": 3089
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 789,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:789",
+      "mod_line": 796,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:796",
       "subcard": null
     },
     {
       "name": "set_pose_is_start_un_marry",
       "trait": "player",
-      "line": 766,
+      "line": 800,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -3312,24 +3381,28 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_pose_is_start_un_marry",
+        "line": 3102
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 793,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:793",
+      "mod_line": 800,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:800",
       "subcard": null
     },
     {
       "name": "set_re_level",
       "trait": "player",
-      "line": 554,
+      "line": 572,
       "overridden": false,
       "direct_handlers": [
         "ActionOfReNewLevel",
@@ -3379,7 +3452,7 @@
     {
       "name": "target_name",
       "trait": "player",
-      "line": 344,
+      "line": 362,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -3419,7 +3492,7 @@
     {
       "name": "abil_exp",
       "trait": "player",
-      "line": 497,
+      "line": 515,
       "overridden": true,
       "direct_handlers": [
         "ActionOfChangeExp"
@@ -3461,7 +3534,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "abil_exp",
-        "line": 1905
+        "line": 2003
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -3473,7 +3546,7 @@
     {
       "name": "set_abil_exp",
       "trait": "player",
-      "line": 500,
+      "line": 518,
       "overridden": true,
       "direct_handlers": [
         "ActionOfChangeExp"
@@ -3513,7 +3586,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_abil_exp",
-        "line": 1908
+        "line": 2006
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -3525,7 +3598,7 @@
     {
       "name": "set_delay_call",
       "trait": "player",
-      "line": 612,
+      "line": 630,
       "overridden": false,
       "direct_handlers": [
         "ActionOfDelayCall"
@@ -3554,15 +3627,20 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "query_state",
       "priority": "P3",
       "side_effect": "写会话/全局状态",
       "consequence": "QUERYVALUE(13)/QUERYITEMDLG(5)/DELAYGOTO(5)/CLEARDELAYGOTO(10)/TIMERECALL(1)/BREAKTIMERECALL(1)/MISSION(3)/KICK(14)/SETSCRIPTFLAG 与 SETSENDMSGFLAG(各 2) 写不进宿主状态；send_def_message 空实现还会吞掉 QUERYITEMDLG/QUERYVALUE/OFFLINE 的提示帧。",
-      "reason": "QUERYVALUE(13)/QUERYITEMDLG(5)/DELAYGOTO(5)/CLEARDELAYGOTO(10)/TIMERECALL(1)/BREAKTIMERECALL(1)/MISSION(3)/KICK(14)/SETSCRIPTFLAG 与 SETSENDMSGFLAG(各 2) 写不进宿主状态；send_def_message 空实现还会吞掉 QUERYITEMDLG/QUERYVALUE/OFFLINE 的提示帧。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-delaycall-followup`，master 已并入）：`DELAYCALL` 写 `PlayObject.Delay` 两半字段，宿主在 RECOVERY 段尾轮询回调；本卡仅回填台账事实。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "file": "mir2-rs/bins/game-svr/src/npc.rs",
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_delay_call",
+        "line": 2557
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 630,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:630",
@@ -3571,7 +3649,7 @@
     {
       "name": "set_dlg_query",
       "trait": "player",
-      "line": 624,
+      "line": 642,
       "overridden": false,
       "direct_handlers": [
         "ActionOfQueryItemDlg"
@@ -3617,7 +3695,7 @@
     {
       "name": "set_use_item_dura",
       "trait": "player",
-      "line": 697,
+      "line": 724,
       "overridden": false,
       "direct_handlers": [
         "ActionOfRepairAllItem"
@@ -3657,7 +3735,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_dura",
-        "line": 2818
+        "line": 2929
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -3668,7 +3746,7 @@
     {
       "name": "use_item_dura_max",
       "trait": "player",
-      "line": 699,
+      "line": 726,
       "overridden": false,
       "direct_handlers": [
         "ActionOfRepairAllItem"
@@ -3710,7 +3788,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_dura_max",
-        "line": 2804
+        "line": 2915
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -3721,7 +3799,7 @@
     {
       "name": "has_level_up",
       "trait": "player",
-      "line": 504,
+      "line": 522,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeLevel",
@@ -3769,7 +3847,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "has_level_up",
-        "line": 2355
+        "line": 2453
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -3780,7 +3858,7 @@
     {
       "name": "set_abil_level",
       "trait": "player",
-      "line": 502,
+      "line": 520,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeLevel"
@@ -3820,7 +3898,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_abil_level",
-        "line": 2350
+        "line": 2448
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -3831,7 +3909,7 @@
     {
       "name": "set_bo_send_msg_flag",
       "trait": "player",
-      "line": 586,
+      "line": 604,
       "overridden": false,
       "direct_handlers": [
         "ActionOfSetScriptFlag",
@@ -3875,7 +3953,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_bo_send_msg_flag",
-        "line": 2166
+        "line": 2264
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -3886,7 +3964,7 @@
     {
       "name": "admin_mode",
       "trait": "player",
-      "line": 571,
+      "line": 589,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeMode"
@@ -3932,7 +4010,7 @@
     {
       "name": "ob_mode",
       "trait": "player",
-      "line": 581,
+      "line": 599,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeMode"
@@ -3978,7 +4056,7 @@
     {
       "name": "pk_point",
       "trait": "player",
-      "line": 532,
+      "line": 550,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangePkPoint"
@@ -4020,7 +4098,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "pk_point",
-        "line": 2139
+        "line": 2237
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -4031,7 +4109,7 @@
     {
       "name": "pvp_level",
       "trait": "player",
-      "line": 537,
+      "line": 555,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangePkPoint"
@@ -4071,7 +4149,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "pvp_level",
-        "line": 2151
+        "line": 2249
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -4082,7 +4160,7 @@
     {
       "name": "ref_name_color",
       "trait": "player",
-      "line": 541,
+      "line": 559,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangePkPoint"
@@ -4122,7 +4200,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "ref_name_color",
-        "line": 2156
+        "line": 2254
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -4133,7 +4211,7 @@
     {
       "name": "set_admin_mode",
       "trait": "player",
-      "line": 574,
+      "line": 592,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeMode"
@@ -4179,7 +4257,7 @@
     {
       "name": "set_mission",
       "trait": "player",
-      "line": 602,
+      "line": 620,
       "overridden": false,
       "direct_handlers": [
         "ActionOfMission"
@@ -4225,7 +4303,7 @@
     {
       "name": "set_ob_mode",
       "trait": "player",
-      "line": 584,
+      "line": 602,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeMode"
@@ -4271,7 +4349,7 @@
     {
       "name": "set_pk_point",
       "trait": "player",
-      "line": 535,
+      "line": 553,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangePkPoint"
@@ -4311,7 +4389,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_pk_point",
-        "line": 2144
+        "line": 2242
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -4322,7 +4400,7 @@
     {
       "name": "set_super_man",
       "trait": "player",
-      "line": 579,
+      "line": 597,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeMode"
@@ -4368,7 +4446,7 @@
     {
       "name": "super_man",
       "trait": "player",
-      "line": 576,
+      "line": 594,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeMode"
@@ -4414,7 +4492,7 @@
     {
       "name": "die",
       "trait": "player",
-      "line": 598,
+      "line": 616,
       "overridden": false,
       "direct_handlers": [
         "ActionOfKill"
@@ -4460,7 +4538,7 @@
     {
       "name": "feature_changed",
       "trait": "player",
-      "line": 547,
+      "line": 565,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeHairStyle"
@@ -4506,7 +4584,7 @@
     {
       "name": "set_bo_change_item_name_flag",
       "trait": "player",
-      "line": 588,
+      "line": 606,
       "overridden": false,
       "direct_handlers": [
         "ActionOfSetScriptFlag"
@@ -4552,7 +4630,7 @@
     {
       "name": "set_hair",
       "trait": "player",
-      "line": 545,
+      "line": 563,
       "overridden": false,
       "direct_handlers": [
         "ActionOfChangeHairStyle"
@@ -4598,7 +4676,7 @@
     {
       "name": "set_last_hiter_npc",
       "trait": "player",
-      "line": 600,
+      "line": 618,
       "overridden": false,
       "direct_handlers": [
         "ActionOfKill"
@@ -4644,7 +4722,7 @@
     {
       "name": "set_no_item",
       "trait": "player",
-      "line": 596,
+      "line": 614,
       "overridden": false,
       "direct_handlers": [
         "ActionOfKill"
@@ -4690,7 +4768,7 @@
     {
       "name": "xy_obj_count",
       "trait": "player",
-      "line": 332,
+      "line": 350,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfIsDupMode"
@@ -4736,7 +4814,7 @@
     {
       "name": "curr_pos",
       "trait": "player",
-      "line": 287,
+      "line": 305,
       "overridden": false,
       "direct_handlers": [
         "ActionOfTimereCall"
@@ -4784,7 +4862,7 @@
     {
       "name": "in_safe_zone",
       "trait": "player",
-      "line": 312,
+      "line": 330,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfCheckSafeZone"
@@ -4830,7 +4908,7 @@
     {
       "name": "is_new_human",
       "trait": "player",
-      "line": 275,
+      "line": 293,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfIsNewHuman"
@@ -4876,7 +4954,7 @@
     {
       "name": "map_name",
       "trait": "player",
-      "line": 279,
+      "line": 297,
       "overridden": false,
       "direct_handlers": [
         "ActionOfTimereCall"
@@ -5020,7 +5098,7 @@
     {
       "name": "pose",
       "trait": "player",
-      "line": 348,
+      "line": 366,
       "overridden": false,
       "direct_handlers": [
         "ConditionOfCheckPoseMarry"
@@ -5055,15 +5133,19 @@
       },
       "kind": "const",
       "semantics": "恒 None",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "pose",
+        "line": 3064
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 366,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:366",
@@ -5072,7 +5154,7 @@
     {
       "name": "set_is_time_recall",
       "trait": "player",
-      "line": 607,
+      "line": 625,
       "overridden": false,
       "direct_handlers": [
         "ActionOfBreakTimereCall"
@@ -5118,7 +5200,7 @@
     {
       "name": "set_time_recall",
       "trait": "player",
-      "line": 609,
+      "line": 627,
       "overridden": false,
       "direct_handlers": [
         "ActionOfTimereCall"
@@ -5164,7 +5246,7 @@
     {
       "name": "action_variable_text",
       "trait": "player",
-      "line": 204,
+      "line": 222,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -5191,7 +5273,7 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "action_variable_text",
-        "line": 2317,
+        "line": 2415,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
@@ -5204,7 +5286,7 @@
     {
       "name": "is_master",
       "trait": "player",
-      "line": 263,
+      "line": 281,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -5221,15 +5303,19 @@
       },
       "kind": "const",
       "semantics": "恒 false",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "is_master",
+        "line": 3038
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 281,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:281",
@@ -5238,7 +5324,7 @@
     {
       "name": "magic_level",
       "trait": "player",
-      "line": 308,
+      "line": 326,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -5272,7 +5358,7 @@
     {
       "name": "master_name",
       "trait": "player",
-      "line": 259,
+      "line": 277,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -5289,15 +5375,19 @@
       },
       "kind": "const",
       "semantics": "恒空串",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "master_name",
+        "line": 3034
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 277,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:277",
@@ -5306,7 +5396,7 @@
     {
       "name": "pose_actor_id",
       "trait": "player",
-      "line": 751,
+      "line": 783,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -5323,24 +5413,28 @@
       },
       "kind": "const",
       "semantics": "恒 0",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "pose_actor_id",
+        "line": 3067
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 778,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:778",
+      "mod_line": 783,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:783",
       "subcard": null
     },
     {
       "name": "pose_dear_name",
       "trait": "player",
-      "line": 755,
+      "line": 787,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -5357,24 +5451,28 @@
       },
       "kind": "const",
       "semantics": "恒空串",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "world_query",
       "priority": "P3",
       "side_effect": "读（世界/条件）",
-      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "reason": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "consequence": "#IF 条件恒走 false/0/空串分支：见 §3 逐条。（已接线：卡 `openmir2-marry-pose`）",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：`SessionGround.gm`/`ShopSession` 播种，对方侧经有序效应队列写回。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "pose_dear_name",
+        "line": 3070
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 782,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:782",
+      "mod_line": 787,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:787",
       "subcard": null
     },
     {
       "name": "sys_msg",
       "trait": "player",
-      "line": 418,
+      "line": 436,
       "overridden": true,
       "direct_handlers": [
         "ActionOfAddSkill",
@@ -5435,7 +5533,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "sys_msg",
-        "line": 2494
+        "line": 2605
       },
       "side_effect": "-",
       "consequence": "-",
@@ -5449,7 +5547,7 @@
     {
       "name": "chr_name",
       "trait": "player",
-      "line": 211,
+      "line": 229,
       "overridden": true,
       "direct_handlers": [
         "ActionOfAddNameList",
@@ -5609,7 +5707,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "chr_name",
-        "line": 1974
+        "line": 2072
       },
       "side_effect": "-",
       "consequence": "-",
@@ -5623,7 +5721,7 @@
     {
       "name": "guild_name",
       "trait": "player",
-      "line": 267,
+      "line": 285,
       "overridden": true,
       "direct_handlers": [
         "ActionOfLineMsg",
@@ -5687,7 +5785,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "guild_name",
-        "line": 2172
+        "line": 2270
       },
       "side_effect": "-",
       "consequence": "-",
@@ -5701,7 +5799,7 @@
     {
       "name": "path",
       "trait": "npc",
-      "line": 801,
+      "line": 840,
       "overridden": true,
       "direct_handlers": [
         "ActionOfAddNameList",
@@ -5766,14 +5864,14 @@
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 828,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:828",
+      "mod_line": 840,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:840",
       "subcard": null
     },
     {
       "name": "drop_item_on_full_bag",
       "trait": "player",
-      "line": 165,
+      "line": 183,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGiveItem"
@@ -5810,7 +5908,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "drop_item_on_full_bag",
-        "line": 2891
+        "line": 3002
       },
       "side_effect": "-",
       "consequence": "-",
@@ -5861,7 +5959,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "gold_changed",
-        "line": 1966
+        "line": 2064
       },
       "side_effect": "-",
       "consequence": "-",
@@ -5875,7 +5973,7 @@
     {
       "name": "is_enough_bag",
       "trait": "player",
-      "line": 215,
+      "line": 233,
       "overridden": false,
       "direct_handlers": [
         "ActionOfGiveItem"
@@ -5923,7 +6021,7 @@
     {
       "name": "global_a_val",
       "trait": "player",
-      "line": 360,
+      "line": 378,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -5995,7 +6093,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "global_a_val",
-        "line": 2622
+        "line": 2733
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6009,7 +6107,7 @@
     {
       "name": "globa_dy_mval",
       "trait": "player",
-      "line": 356,
+      "line": 374,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6079,7 +6177,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "globa_dy_mval",
-        "line": 2619
+        "line": 2730
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6093,7 +6191,7 @@
     {
       "name": "global_val",
       "trait": "player",
-      "line": 352,
+      "line": 370,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6163,7 +6261,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "global_val",
-        "line": 2616
+        "line": 2727
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6177,7 +6275,7 @@
     {
       "name": "set_globa_dy_mval",
       "trait": "player",
-      "line": 379,
+      "line": 397,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6221,7 +6319,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_globa_dy_mval",
-        "line": 2656
+        "line": 2767
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6235,7 +6333,7 @@
     {
       "name": "set_global_val",
       "trait": "player",
-      "line": 377,
+      "line": 395,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6279,7 +6377,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_global_val",
-        "line": 2651
+        "line": 2762
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6293,7 +6391,7 @@
     {
       "name": "set_mdy_val",
       "trait": "player",
-      "line": 383,
+      "line": 401,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6337,7 +6435,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_mdy_val",
-        "line": 2637
+        "line": 2748
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6351,7 +6449,7 @@
     {
       "name": "set_mn_integer",
       "trait": "player",
-      "line": 387,
+      "line": 405,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6395,7 +6493,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_mn_integer",
-        "line": 2643
+        "line": 2754
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6409,7 +6507,7 @@
     {
       "name": "set_mnmval",
       "trait": "player",
-      "line": 385,
+      "line": 403,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6453,7 +6551,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_mnmval",
-        "line": 2640
+        "line": 2751
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6467,7 +6565,7 @@
     {
       "name": "game_gold_changed",
       "trait": "player",
-      "line": 491,
+      "line": 509,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGameGold",
@@ -6508,7 +6606,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "game_gold_changed",
-        "line": 2074
+        "line": 2172
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6522,7 +6620,7 @@
     {
       "name": "game_gold",
       "trait": "player",
-      "line": 231,
+      "line": 249,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGameGold",
@@ -6569,7 +6667,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "game_gold",
-        "line": 2063
+        "line": 2161
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6583,7 +6681,7 @@
     {
       "name": "set_global_a_val",
       "trait": "player",
-      "line": 381,
+      "line": 399,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6625,7 +6723,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_global_a_val",
-        "line": 2661
+        "line": 2772
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6639,7 +6737,7 @@
     {
       "name": "set_ms_string",
       "trait": "player",
-      "line": 389,
+      "line": 407,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6681,7 +6779,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_ms_string",
-        "line": 2648
+        "line": 2759
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6695,7 +6793,7 @@
     {
       "name": "set_game_gold",
       "trait": "player",
-      "line": 469,
+      "line": 487,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGameGold",
@@ -6736,7 +6834,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_game_gold",
-        "line": 2060
+        "line": 2158
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6750,7 +6848,7 @@
     {
       "name": "server_str_val",
       "trait": "player",
-      "line": 368,
+      "line": 386,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6809,7 +6907,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "server_str_val",
-        "line": 2628
+        "line": 2739
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6823,7 +6921,7 @@
     {
       "name": "permission",
       "trait": "player",
-      "line": 219,
+      "line": 237,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGmExecute",
@@ -6868,7 +6966,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "permission",
-        "line": 1980
+        "line": 2078
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6882,7 +6980,7 @@
     {
       "name": "server_int_val",
       "trait": "player",
-      "line": 364,
+      "line": 382,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -6939,7 +7037,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "server_int_val",
-        "line": 2625
+        "line": 2736
       },
       "side_effect": "-",
       "consequence": "-",
@@ -6953,7 +7051,7 @@
     {
       "name": "process_user_line_msg",
       "trait": "player",
-      "line": 594,
+      "line": 612,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGmExecute"
@@ -6990,7 +7088,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "process_user_line_msg",
-        "line": 2011
+        "line": 2109
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7004,7 +7102,7 @@
     {
       "name": "set_permission",
       "trait": "player",
-      "line": 592,
+      "line": 610,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGmExecute"
@@ -7041,7 +7139,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_permission",
-        "line": 1990
+        "line": 2088
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7055,7 +7153,7 @@
     {
       "name": "game_point",
       "trait": "player",
-      "line": 235,
+      "line": 253,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGamePoint",
@@ -7098,7 +7196,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "game_point",
-        "line": 2123
+        "line": 2221
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7112,7 +7210,7 @@
     {
       "name": "credit_point",
       "trait": "player",
-      "line": 239,
+      "line": 257,
       "overridden": true,
       "direct_handlers": [
         "ActionOfChangeCreditPoint",
@@ -7155,7 +7253,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "credit_point",
-        "line": 2126
+        "line": 2224
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7169,7 +7267,7 @@
     {
       "name": "send_del_use_item",
       "trait": "player",
-      "line": 692,
+      "line": 719,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -7202,7 +7300,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "send_del_use_item",
-        "line": 2866
+        "line": 2977
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7216,7 +7314,7 @@
     {
       "name": "set_use_item_index",
       "trait": "player",
-      "line": 682,
+      "line": 700,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -7249,7 +7347,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_index",
-        "line": 2754
+        "line": 2865
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7263,7 +7361,7 @@
     {
       "name": "use_item_std_item_present",
       "trait": "player",
-      "line": 688,
+      "line": 715,
       "overridden": false,
       "direct_handlers": [],
       "direct_commands": [],
@@ -7290,13 +7388,13 @@
       "semantics": "委托 use_item_index()",
       "verdict": "safe",
       "safe_kind": "overridden",
-      "reason": "已覆写（`NpcPlayer::use_item_std_item_present`，npc.rs；卡 A31② bdb8f57bf）。缺省实现 `self.use_item_index(i) > 0` 曾被判 approximation；宿主已直接覆写 ⇒ 本卡清账转 safe/overridden。",
+      "reason": "宿主层不缺：缺省实现 self.use_item_index(i) > 0 委托已覆写的 use_item_index。注意这是**既有近似**，非逐字等价——oracle 是 GetStdItem(UseItems[i].Index) != null（PlayObject.Base.cs:1026），当 Index 非零但物品表查不到时两者不同；该残余归物品表/StdItem 卡，不在本审计扩面。",
       "group": null,
       "evidence": {
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_std_item_present",
-        "line": 2840
+        "line": 2951
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7310,7 +7408,7 @@
     {
       "name": "set_play_dice_label",
       "trait": "player",
-      "line": 626,
+      "line": 644,
       "overridden": true,
       "direct_handlers": [
         "ActionOfPlayDice"
@@ -7347,7 +7445,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_play_dice_label",
-        "line": 2177
+        "line": 2275
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7361,7 +7459,7 @@
     {
       "name": "tick_count",
       "trait": "player",
-      "line": 414,
+      "line": 432,
       "overridden": true,
       "direct_handlers": [
         "ActionOfDelayCall",
@@ -7406,7 +7504,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "tick_count",
-        "line": 2453
+        "line": 2551
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7420,7 +7518,7 @@
     {
       "name": "config_game_gold_name",
       "trait": "player",
-      "line": 482,
+      "line": 500,
       "overridden": true,
       "direct_handlers": [
         "ActionOfOpenSaleDeal"
@@ -7457,7 +7555,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "config_game_gold_name",
-        "line": 2115
+        "line": 2213
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7471,7 +7569,7 @@
     {
       "name": "config_renewlevel_clear_exp",
       "trait": "player",
-      "line": 560,
+      "line": 578,
       "overridden": false,
       "direct_handlers": [
         "ActionOfReNewLevel"
@@ -7517,7 +7615,7 @@
     {
       "name": "group_member_jobs",
       "trait": "player",
-      "line": 447,
+      "line": 465,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -7550,7 +7648,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "group_member_jobs",
-        "line": 2342
+        "line": 2440
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7564,7 +7662,7 @@
     {
       "name": "group_owner",
       "trait": "player",
-      "line": 440,
+      "line": 458,
       "overridden": true,
       "direct_handlers": [
         "ActionOfGroupRecall"
@@ -7607,7 +7705,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "group_owner",
-        "line": 2339
+        "line": 2437
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7621,7 +7719,7 @@
     {
       "name": "line_variable_text",
       "trait": "player",
-      "line": 169,
+      "line": 187,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -7652,7 +7750,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "line_variable_text",
-        "line": 2244
+        "line": 2342
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7699,7 +7797,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "quest_unit_open_status",
-        "line": 1937
+        "line": 2035
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7746,7 +7844,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "quest_unit_status",
-        "line": 1933
+        "line": 2031
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7760,7 +7858,7 @@
     {
       "name": "sale_deal",
       "trait": "player",
-      "line": 473,
+      "line": 491,
       "overridden": true,
       "direct_handlers": [
         "ActionOfOpenSaleDeal"
@@ -7797,7 +7895,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "sale_deal",
-        "line": 2106
+        "line": 2204
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7811,7 +7909,7 @@
     {
       "name": "set_bo_dec_game_gold",
       "trait": "player",
-      "line": 489,
+      "line": 507,
       "overridden": true,
       "direct_handlers": [
         "ActionOfAutoSubGameGold"
@@ -7848,7 +7946,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_bo_dec_game_gold",
-        "line": 2404
+        "line": 2502
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7862,7 +7960,7 @@
     {
       "name": "set_bo_inc_game_gold",
       "trait": "player",
-      "line": 487,
+      "line": 505,
       "overridden": true,
       "direct_handlers": [
         "ActionOfAutoAddGameGold"
@@ -7899,7 +7997,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_bo_inc_game_gold",
-        "line": 2401
+        "line": 2499
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7913,7 +8011,7 @@
     {
       "name": "set_kill_mon_exp_rate",
       "trait": "player",
-      "line": 566,
+      "line": 584,
       "overridden": true,
       "direct_handlers": [
         "ActionOfKillMonExpRate"
@@ -7950,7 +8048,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_kill_mon_exp_rate",
-        "line": 2393
+        "line": 2491
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7964,7 +8062,7 @@
     {
       "name": "set_map_mode",
       "trait": "player",
-      "line": 653,
+      "line": 671,
       "overridden": true,
       "direct_handlers": [
         "ActionOfSetMapMode"
@@ -8001,7 +8099,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_map_mode",
-        "line": 2469
+        "line": 2580
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8015,7 +8113,7 @@
     {
       "name": "set_power_rate",
       "trait": "player",
-      "line": 569,
+      "line": 587,
       "overridden": true,
       "direct_handlers": [
         "ActionOfPowerRate"
@@ -8052,7 +8150,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_power_rate",
-        "line": 2397
+        "line": 2495
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8066,7 +8164,7 @@
     {
       "name": "set_sale_deal",
       "trait": "player",
-      "line": 480,
+      "line": 498,
       "overridden": true,
       "direct_handlers": [
         "ActionOfOpenSaleDeal"
@@ -8103,7 +8201,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_sale_deal",
-        "line": 2110
+        "line": 2208
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8117,7 +8215,7 @@
     {
       "name": "use_item_index",
       "trait": "player",
-      "line": 295,
+      "line": 313,
       "overridden": true,
       "direct_handlers": [
         "ActionOfRepairAllItem"
@@ -8158,7 +8256,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_index",
-        "line": 2746
+        "line": 2857
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8172,7 +8270,7 @@
     {
       "name": "use_item_std_name",
       "trait": "player",
-      "line": 684,
+      "line": 702,
       "overridden": true,
       "direct_handlers": [
         "ActionOfRepairAllItem"
@@ -8211,7 +8309,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_std_name",
-        "line": 2850
+        "line": 2961
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8225,7 +8323,7 @@
     {
       "name": "use_items_len",
       "trait": "player",
-      "line": 678,
+      "line": 696,
       "overridden": true,
       "direct_handlers": [
         "ActionOfRepairAllItem"
@@ -8264,7 +8362,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_items_len",
-        "line": 2732
+        "line": 2843
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8278,7 +8376,7 @@
     {
       "name": "envir_map_name",
       "trait": "player",
-      "line": 328,
+      "line": 346,
       "overridden": true,
       "direct_handlers": [
         "ActionOfOffLine"
@@ -8319,7 +8417,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "envir_map_name",
-        "line": 2445
+        "line": 2543
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8333,7 +8431,7 @@
     {
       "name": "set_offline",
       "trait": "player",
-      "line": 656,
+      "line": 674,
       "overridden": true,
       "direct_handlers": [
         "ActionOfOffLine"
@@ -8370,7 +8468,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_offline",
-        "line": 2423
+        "line": 2521
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8384,7 +8482,7 @@
     {
       "name": "re_level",
       "trait": "player",
-      "line": 243,
+      "line": 261,
       "overridden": true,
       "direct_handlers": [
         "ActionOfReNewLevel",
@@ -8427,7 +8525,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "re_level",
-        "line": 2169
+        "line": 2267
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8441,7 +8539,7 @@
     {
       "name": "map_exists",
       "trait": "player",
-      "line": 324,
+      "line": 342,
       "overridden": true,
       "direct_handlers": [
         "ActionOfAutoGetExp",
@@ -8484,7 +8582,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "map_exists",
-        "line": 2459
+        "line": 2570
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8498,7 +8596,7 @@
     {
       "name": "set_auto_get_exp",
       "trait": "player",
-      "line": 639,
+      "line": 657,
       "overridden": true,
       "direct_handlers": [
         "ActionOfAutoGetExp"
@@ -8535,7 +8633,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_auto_get_exp",
-        "line": 2407
+        "line": 2505
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8549,7 +8647,7 @@
     {
       "name": "play_dice_label",
       "trait": "player",
-      "line": 634,
+      "line": 652,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -8574,7 +8672,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "play_dice_label",
-        "line": 2181
+        "line": 2279
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8588,7 +8686,7 @@
     {
       "name": "set_server_int_val",
       "trait": "player",
-      "line": 391,
+      "line": 409,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -8613,7 +8711,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_server_int_val",
-        "line": 2666
+        "line": 2777
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8627,7 +8725,7 @@
     {
       "name": "set_server_str_val",
       "trait": "player",
-      "line": 393,
+      "line": 411,
       "overridden": true,
       "direct_handlers": [],
       "direct_commands": [],
@@ -8652,7 +8750,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_server_str_val",
-        "line": 2671
+        "line": 2782
       },
       "side_effect": "-",
       "consequence": "-",
@@ -8661,6 +8759,144 @@
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
       "mod_line": 411,
       "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:411",
+      "subcard": null
+    },
+    {
+      "name": "bind_dear_human",
+      "trait": "player",
+      "line": 779,
+      "overridden": false,
+      "direct_handlers": [
+        "ActionOfMarry"
+      ],
+      "direct_commands": [
+        "MARRY"
+      ],
+      "direct_count": 1,
+      "indirect_handlers": [
+        "ActionOfMarry"
+      ],
+      "indirect_commands": [
+        "MARRY"
+      ],
+      "indirect_count": 1,
+      "default": "fn bind_dear_human(&mut self) {}",
+      "doc": "/// `playerActor.DearHuman = poseHuman`（`ExecutionProcessingSys.cs:3309`）",
+      "oracle": {
+        "file": "src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs",
+        "line": 3309,
+        "text": "playerActor.DearHuman = poseHuman;"
+      },
+      "kind": "noop",
+      "semantics": "空实现（no-op）",
+      "verdict": "safe",
+      "group": "world_query",
+      "priority": "P3",
+      "side_effect": "写（世界/条件）",
+      "consequence": "`DearHuman` 引用不绑 ⇒ 夫妻不可攻击（HAM_DEAR）与配偶下线通知无对象。",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：入队 `BindDearHuman` 效应，宿主按动作序写 `Entity.pvp.dear_human`。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "bind_dear_human",
+        "line": 3144
+      },
+      "host_overridden": true,
+      "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
+      "mod_line": 779,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:779",
+      "subcard": null
+    },
+    {
+      "name": "bind_pose_dear_human",
+      "trait": "player",
+      "line": 792,
+      "overridden": false,
+      "direct_handlers": [
+        "ActionOfMarry"
+      ],
+      "direct_commands": [
+        "MARRY"
+      ],
+      "direct_count": 1,
+      "indirect_handlers": [
+        "ActionOfMarry"
+      ],
+      "indirect_commands": [
+        "MARRY"
+      ],
+      "indirect_count": 1,
+      "default": "fn bind_pose_dear_human(&mut self) {}",
+      "doc": "/// `poseHuman.DearHuman = playerActor`（`ExecutionProcessingSys.cs:3311`）",
+      "oracle": {
+        "file": "src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs",
+        "line": 3311,
+        "text": "poseHuman.DearHuman = playerActor;"
+      },
+      "kind": "noop",
+      "semantics": "空实现（no-op）",
+      "verdict": "safe",
+      "group": "world_query",
+      "priority": "P3",
+      "side_effect": "写（世界/条件）",
+      "consequence": "对方侧的 `DearHuman` 引用不绑 ⇒ 单向夫妻不可攻击缺失。",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：入队 `BindDearHuman` 效应（对方 target），宿主写对方实体。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "bind_pose_dear_human",
+        "line": 3157
+      },
+      "host_overridden": true,
+      "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
+      "mod_line": 792,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:792",
+      "subcard": null
+    },
+    {
+      "name": "clear_force_un_marry_dear",
+      "trait": "player",
+      "line": 807,
+      "overridden": false,
+      "direct_handlers": [
+        "ActionOfUnMarry"
+      ],
+      "direct_commands": [
+        "UNMARRY"
+      ],
+      "direct_count": 1,
+      "indirect_handlers": [
+        "ActionOfUnMarry"
+      ],
+      "indirect_commands": [
+        "UNMARRY"
+      ],
+      "indirect_count": 1,
+      "default": "fn clear_force_un_marry_dear(&mut self) {}",
+      "doc": "/// `ActionOfUnMarry` FORCE 支的 `GetPlayObject(DearName)`（`:3663-3671`）",
+      "oracle": {
+        "file": "src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs",
+        "line": 3663,
+        "text": "poseHuman = SystemShare.WorldEngine.GetPlayObject(playerActor.DearName);"
+      },
+      "kind": "noop",
+      "semantics": "空实现（no-op）",
+      "verdict": "safe",
+      "group": "world_query",
+      "priority": "P3",
+      "side_effect": "写（世界/条件）",
+      "consequence": "强行离婚时在线对方的 `DearName`/`MarryCount`/展示名不随清。",
+      "reason": "NpcPlayer 生产覆写（卡 `openmir2-marry-pose`）：按 `DearName` 入队三条效应（SetDearName(\"\")、IncMarryCount、RefShowName），宿主按名解析在线对方。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "clear_force_un_marry_dear",
+        "line": 3181
+      },
+      "host_overridden": true,
+      "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
+      "mod_line": 807,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:807",
       "subcard": null
     }
   ]

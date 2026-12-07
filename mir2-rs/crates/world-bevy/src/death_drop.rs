@@ -50,6 +50,9 @@ pub(crate) fn drop_use_items_on_death_impl<A: crate::entity::EntityAccess>(
     access: &mut A,
     sim: &mut crate::world::SimState,
     actor_id: i32,
+    // oracle `DieDropItems(actorId)` / `killObject.DropUseItems(0)` 的 `baseObject` 实参
+    // ⇒ 落地的 `MapItem.OfBaseObject`（0 = 任何人可拾）。
+    of_base_object: i32,
 ) -> Vec<crate::world::UseItemDeletion> {
     let Some(e) = access.get(actor_id) else {
         return Vec::new();
@@ -65,10 +68,9 @@ pub(crate) fn drop_use_items_on_death_impl<A: crate::entity::EntityAccess>(
     } else {
         sim.die_drop_use_item_rate
     };
-    // `:2194 int dropWide = HUtil32._MIN(Config.DropItemRage, 3)`——只作为
-    // `DropItemDown → GetDropPosition` 的散布半径；`AddItemToMap` 恒失败（T-82）⇒ 无消费者。
-    // 保留计算以记录口径（`_` 前缀避免 dead-code 噪声）。
-    let _drop_wide = hutil::min_i32(sim.drop_item_rage, 3);
+    // `:2194 int dropWide = HUtil32._MIN(Config.DropItemRage, 3)`——`DropItemDown → GetDropPosition`
+    // 的散布半径（卡 `openmir2-oracle-defect-drop` 起真落地，有消费者了）。
+    let drop_wide = hutil::min_i32(sim.drop_item_rage, 3);
     let disable = sim.disable_take_off_keys.clone();
     // 物品目录按 `Index`（1-based）查表；`mem::take` 避免与 `sim.rng`/实体同时可变借用
     // （与 `World::spawn_monster_now` 的既有写法同口径）。
@@ -142,8 +144,45 @@ pub(crate) fn drop_use_items_on_death_impl<A: crate::entity::EntityAccess>(
             let _looks = u32::from(std_item.looks)
                 + (sim.rng.random_below(i32::from(std_item.shape)) as u32);
         }
-        // `GetDropPosition(CurrX, CurrY, nScatterRange, …)`：纯格子扫描，零 RNG（`BaseObject.cs:459`）。
-        // `Envir.AddItemToMap` 恒 false（`MapItem.ItemId == 0`）⇒ 本槽不清、不记 DeleteItem。
+        // `DropItemDown(...)`：造 `MapItem` → `GetDropPosition` → `Envir.AddItemToMap`
+        // （`BaseObject.cs:529-580`）。**卡 `openmir2-oracle-defect-drop`**：默认臂
+        // `item_id = UserItem.MakeIndex` ⇒ 真落地；literal 臂 id=0 ⇒ 首行门拒绝
+        // （原字面形态：本槽不清、不记 DeleteItem）。
+        let item_id = if sim.oracle_defects_literal {
+            0
+        } else {
+            cell.make_index
+        };
+        let (map_id, x, y) = access
+            .get(actor_id)
+            .map_or((0usize, 0i32, 0i32), |e| (e.map_id, e.x, e.y));
+        let (px, py) = sim.maps.get(map_id).map_or((x, y), |m| {
+            m.get_drop_position(x, y, drop_wide, |aid| {
+                access.get(aid).is_some_and(|e| !e.death && !e.ghost)
+            })
+        });
+        let meta = crate::map::FloorItemMeta {
+            kind: crate::map::FloorItemKind::Item,
+            index: cell.index,
+            count: 1,
+            item_id,
+            of_base_object,
+        };
+        let landed = sim
+            .maps
+            .get_mut(map_id)
+            .is_some_and(|m| m.add_item_to_map(px, py, item_id, meta, sim.clock_ms));
+        if landed {
+            // `if ((stdItem.ItemDesc & 10) == 0) { dropItemList.Add(…); UseItems[i].Index = 0; }`
+            // —— `ItemDesc & 10 != 0` 时**物品已落地但槽不清**（oracle 自身的 dup 形态，照抄；
+            // 卡面登记）。
+            if std_item.item_desc & 10 == 0 {
+                deleted.push((slot, std_item.name.clone(), cell.make_index));
+                if let Some(e) = access.get_mut(actor_id) {
+                    e.inventory.use_items[slot].index = 0;
+                }
+            }
+        }
     }
 
     sim.item_catalog = catalog_items;
@@ -156,7 +195,7 @@ pub(crate) fn drop_use_items_on_death(
     world: &mut World,
     actor_id: i32,
 ) -> Vec<crate::world::UseItemDeletion> {
-    drop_use_items_on_death_impl(&mut world.entities, &mut world.sim, actor_id)
+    drop_use_items_on_death_impl(&mut world.entities, &mut world.sim, actor_id, 0)
 }
 
 #[cfg(test)]
@@ -208,6 +247,9 @@ mod tests {
     #[test]
     fn drop_use_items_draws_thirteen_plus_shape_and_clears_only_item_desc_8() {
         let mut w = World::new(32, 32);
+        // **literal 臂**（卡 `openmir2-oracle-defect-drop`）：第二段不落地 ⇒ 只清
+        // `ItemDesc & 8` 的第一段；默认臂的落地用例见 `drop_use_items_lands_in_fixed_arm`。
+        w.set_oracle_defects_literal(true);
         let p = w.add_entity(player(0, 10, 10));
         // index 1 = 绑定件（ItemDesc & 8），index 2 = StdMode 45，index 3 = StdMode 40。
         w.item_catalog = vec![
@@ -244,6 +286,37 @@ mod tests {
         assert_eq!(
             e.use_items[2].dura, 500,
             "StdMode40 ⇒ Dura -= 2000（2500→500）"
+        );
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop` 默认臂**：玩家死亡 `DropUseItems` 第二段的命中槽
+    /// 真落地——`MapItem.ItemId = UseItems[i].MakeIndex`、`OfBaseObject = baseObject(owner)`、
+    /// 成功后清槽并进删除列表（`ItemDesc & 10 == 0`）。
+    ///
+    /// 变异：把 `item_id` 改回 0（literal 形态）⇒ `landed` 恒 false ⇒ 本用例必红。
+    #[test]
+    fn drop_use_items_lands_in_fixed_arm() {
+        let mut w = World::new(32, 32);
+        let p = w.add_entity(player(0, 10, 10));
+        // `VecItemCatalog` 是 1-based：`items[0]` ⇒ `Index = 1`。
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 0)];
+        {
+            let e = w.entities.get_mut(p).unwrap();
+            e.inventory.use_items[0] = slot(22, 1, 500, [0; 14]);
+        }
+        w.set_death_drop_config(1, 1, 3, Vec::new()); // nRate=1 ⇒ 全槽进 DropItemDown
+        let deleted = drop_use_items_on_death(&mut w, p);
+        assert_eq!(deleted, vec![(0usize, "item1".to_string(), 22)]);
+        let e = w.entities.get(p).unwrap();
+        assert_eq!(e.use_items[0].index, 0, "落地成功 ⇒ 清槽");
+        let floors = w.floor_items_view_sorted();
+        assert_eq!(floors.len(), 1, "地面 1 件: {floors:?}");
+        assert_eq!(floors[0].kind, crate::map::FloorItemKind::Item);
+        assert_eq!(floors[0].item_id, 22, "ItemId = UserItem.MakeIndex");
+        assert_eq!(floors[0].index, 1);
+        assert_eq!(
+            floors[0].of_base_object, 0,
+            "facade 的 owner = 0（`DropUseItems(0)`）"
         );
     }
 
@@ -355,7 +428,11 @@ mod tests {
         let rec = w.tick();
         // `ItemDesc&8` 的 StdMode45 在第一段就被清 `Index` ⇒ 两轮都只有逐槽 `Random(1)`，
         // 没有 `Random(Shape)`（第二段 `GetStdItem(0)` 不可达）。
-        let maxes = vec![1; 26];
+        // 首抽的 `5` = 卡 `openmir2-pk-settlement` 的 `Random(5)`：oracle `KillTargetTrigger`
+        // 行序 GainExp（`:1648`）→ PK 块（`:1686-1744`）→ DropUseItems（`:1779`）⇒ PK 块在
+        // **两段 DropUseItems 之前**，白名击杀者过 `PvpLevel()<1` 门 ⇒ 恰 1 抽（不抽武器：
+        // `MakeWeaponUnlock` 自身不抽数）。
+        let maxes = [5].into_iter().chain(vec![1; 26]).collect::<Vec<_>>();
         assert_eq!(
             format!("{:?}", w.rng),
             format!("{:?}", draws_after(seed, &maxes)),
@@ -382,7 +459,8 @@ mod tests {
         w.set_death_drop_kill_config(false, true);
         w.rng = RandomNumber::with_seed(seed);
         let _ = w.tick();
-        let maxes = vec![1; 13];
+        // 同前：PK 块的 `Random(5)` 在掉落轮之前。
+        let maxes = [5].into_iter().chain(vec![1; 13]).collect::<Vec<_>>();
         assert_eq!(
             format!("{:?}", w.rng),
             format!("{:?}", draws_after(seed, &maxes)),
@@ -536,6 +614,8 @@ mod tests {
             let seed = 901;
             w.rng = RandomNumber::with_seed(seed);
             let _ = w.tick();
+            // PK 罚则块的 `Random(5)`（白名击杀者、非战斗图 ⇒ 恰 1 抽）在掉落轮之前。
+            let maxes = std::iter::once(5).chain(maxes).collect::<Vec<_>>();
             assert_eq!(
                 format!("{:?}", w.rng),
                 format!("{:?}", draws_after(seed, &maxes)),

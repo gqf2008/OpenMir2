@@ -26,8 +26,10 @@
 //! - 宣战：`653`(152) → `42 SM_USERNAME`(165) → `100 SM_SYSMESSAGE`(252) →
 //!   `104 SM_GUILDMESSAGE`(255)；
 //! - `@@donate`：`764 SM_DONATE_OK`(65)；`@exit`：`644 SM_MERCHANTDLGCLOSE`(143)。
-//! - `@requestcastlewarnow<n>`：只有两条红字 `100 SM_SYSMESSAGE`(252)（「你的请求被取消!!!」/
-//!   「你没有<ZumaPiece>!!!」）；成功支被 oracle 的 N1 异常吞掉 ⇒ **零帧**（见下「已补 / 未做项」）。
+//! - `@requestcastlewarnow<n>`：红字 `100 SM_SYSMESSAGE`(252)（「你的请求被取消!!!」/
+//!   「你没有<ZumaPiece>!!!」/「你现在无法请求攻城!!!」）；**T-333 反向**后成功支 = 直发
+//!   `202 SM_DELITEM` → 入队 `622 SM_WEIGHTCHANGED`(131) → `~@request_ok` 说词/脚本帧
+//!   （见下「已补 / 未做项」）。
 //!
 //! # 已补 / 未做项（登记见 `tests/parity/whitelist.md` T-137..T-140）
 //!
@@ -38,16 +40,15 @@
 //!   （`GuildOfficial.cs:70`；实现由宿主以 [`FixedNpcScript`] 注入）⇒ `@main` 菜单说词落
 //!   `SM_MERCHANTSAY`、说词里的 `@@buildguildnow`/`@@guildwar` 进 `CanJmpScriptLableMap`。
 //!   行会动作本身仍是脚本标签之后的**分支**（`GuildOfficial.cs:71-89`），不是标签入口。
-//! - `@@requestcastlewarnow<n>`（T-138 已接）：`GuildOfficial.cs:206-239` 的 `ReQuestCastleWar`
-//!   逐行移植（下标解析 / 掌门+非成员门 / `CheckItems(ZumaPiece)` / 两条红字）。**照搬 oracle 的
-//!   N1 异常**（白名单 T-38/T-138）：`Castle` 的静态类型是 `IUserCastle`（`:210`）⇒
-//!   `Castle.AddAttackerInfo(PlayObject.MyGuild)`（`:219`）绑定接口方法
-//!   `IUserCastle.AddAttackerInfo(IGuild)`（`IUserCastle.cs:125`），实现是
-//!   `UserCastle.AddAttackerInfo(IGuild)` 的 `throw new NotImplementedException()`
-//!   （`UserCastle.cs:670-673`），**不是** `:998` 的 `AddAttackerInfo(GuildInfo)`；异常被
-//!   `UserSelect` 的 catch（`:100-103`）吞掉 ⇒ 会长+有令的成功支**零帧、零扣件、零战表、零落盘、
-//!   零 SS_212**（`crates/world-bevy/src/castle.rs` 的 `add_attacker_info_n1` 早已把 `GuildOfficial.cs:219`
-//!   登记为该 N1 调用点）。判据 `t138_*` 钉死这个怪行为：谁把它「修」成真登记，用例即红。
+//! - `@@requestcastlewarnow<n>`（T-138 已接，**T-333 反向**，卡 `openmir2-castle-request-war`）：
+//!   `GuildOfficial.cs:206-239` 的 `ReQuestCastleWar` 逐行移植（下标解析 / 掌门+非成员门 /
+//!   `CheckItems(ZumaPiece)` / 两条红字）。oracle 的 `:219` 原落接口桩
+//!   `UserCastle.AddAttackerInfo(IGuild)`（`UserCastle.cs:670-673`，throw）被 catch 吞（白名单
+//!   T-38/T-138 的照搬）；本卡改为真实 `AddAttackerInfo(GuildInfo)` 语义：`InAttackerList`
+//!   查重 → `AttackDate = 今日`（`AddDateTimeOfDay` 忽略天数，照搬）→ 入列 → `SaveAttackSabukWall`
+//!   （宿主 `CastleStore`，无 store 记 WRN）→ SS_212 日志 → 扣件（`SendDelItems` 直发 +
+//!   `DelBagItem` ⇒ 622）→ `GotoLable("~@request_ok")`。**原子性**：登记失败（重复申请）⇒
+//!   红「你现在无法请求攻城!!!」且不扣件。
 //! - 固定 NPC 按 `Npcs.txt` 的 `type` 分流（`LocalDB.cs:688-698`）：只有 `1` =
 //!   `GuildOfficial` 进入本模块标签集；`0` = `Merchant` 的脚本半由 `handle_shop_cmd` 的
 //!   固定 NPC 臂负责（T-137）；`2` = `CastleOfficial` 的 `Click`/`UserSelect` 门未移植
@@ -477,6 +478,8 @@ pub(crate) fn handle_select(
     world: &mut mir2_world_bevy::World,
     guilds: &mut GuildManager,
     guild_store: Option<&GuildStore>,
+    // 城堡申请表落盘通道（`@requestcastlewarnow` 的 `SaveAttackSabukWall`；`None` = 未接）。
+    castle_store: Option<&crate::castle::CastleStore>,
     guild_sections: &GuildFileSections,
     guild_cfg: &GuildConfig,
     guild_msg_cfg: &GuildMsgCfg,
@@ -783,11 +786,18 @@ pub(crate) fn handle_select(
             actor_id,
             label.get(LABEL_REQUEST_CASTLE_WAR.len()..).unwrap_or(""),
             sg,
-            &world.castles,
+            world,
             castle_cfg,
             red_color,
             catalog,
             &mut queue,
+            &mut direct,
+            shop_sessions,
+            chr_name,
+            npc_actor_id,
+            script,
+            &*guilds,
+            castle_store,
         );
     } else if eq_label(label, LABEL_EXIT) {
         // `SendMsg(this, RM_MERCHANTDLGCLOSE, 0, ActorId, 0, 0)`（`:84`）。
@@ -904,24 +914,36 @@ fn push_sys_msg(queue: &mut Vec<QueuedFrame>, actor_id: i32, red_color: (u8, u8)
 /// → 门 `IsGuildMaster() && !Castle.IsMember(PlayObject)`（`:214`）→ `CheckItems(ZumaPiece)`
 /// （`:216`，无则「你没有<ZumaPiece>!!!」`SysMsg`）→ `Castle.AddAttackerInfo(MyGuild)`（`:219`）。
 ///
-/// **N1（照搬，不修）**：`:219` 的接收者静态类型是 `IUserCastle`，接口只声明
-/// `AddAttackerInfo(IGuild)`（`IUserCastle.cs:125`），实现是 `UserCastle.cs:670-673` 的
-/// `throw new NotImplementedException()`。所以成功支必然抛异常、被 `UserSelect` 的 catch
-/// （`:100-103`）吞掉 ⇒ 客户端零帧、物品不扣、`AttackWarList` 不登记、不落盘、不发 SS_212；
-/// `else` 支的「你现在无法请求攻城!!!」（`:227`）与 `~@request_ok`（`:224`）都**不可达**。
-/// `Castle == null` 且 `IsGuildMaster()` 为真时 `Castle.IsMember` 抛 NRE（同样被吞）。
+/// **本卡反向（卡 `openmir2-castle-request-war`，S2/D1-B2 第 4 条，白名单 T-333）**：oracle 的
+/// `:219` 落在接口桩 `UserCastle.AddAttackerInfo(IGuild)`（`UserCastle.cs:670-673`，throw）上被
+/// `UserSelect` 的 catch 吞 ⇒ 成功支（`:222-226`）与 else 红字（`:227`）都不可达（原登记
+/// T-38/T-138）。现改为真实 `AddAttackerInfo(GuildInfo)` 语义的 `add_attacker_info`：
+/// `InAttackerList` 查重 → `AttackDate = 今日`（`AddDateTimeOfDay` 忽略天数，照搬）→ 入列 →
+/// `SaveAttackSabukWall()` → SS_212。随后照 oracle 序扣件与 goto `~@request_ok`：
+/// `SendDelItems`（直发 202）→ `DelBagItem`（命中 ⇒ 622 入队）→ `GotoLable("~@request_ok")`
+/// （说词/脚本帧入队）。**原子性**：登记失败（本会已在 `AttackWarList` ⇒ 重复申请）⇒ 红
+/// 「你现在无法请求攻城!!!」，**不扣件**。会名 → `GuildId` 用 S6 的 FNV 稳定映射
+/// （`guild_id_of_name`，与授城/重启再解析同源）。`Castle == null` 且 `IsGuildMaster()` 为真时
+/// `Castle.IsMember` 抛 NRE（同样被吞，照旧）。
 #[allow(clippy::too_many_arguments)]
 fn request_castle_war(
     actor_id: i32,
     s_index: &str,
     sg: &mut SessionGround,
-    castles: &[mir2_world_bevy::castle::UserCastle],
+    world: &mut mir2_world_bevy::World,
     castle_cfg: &GuildCastleConfig,
     red_color: (u8, u8),
     catalog: &dyn ItemCatalog,
     queue: &mut Vec<QueuedFrame>,
+    direct: &mut Vec<Vec<u8>>,
+    shop_sessions: &mut HashMap<String, ShopSession>,
+    chr_name: &str,
+    npc_actor_id: i32,
+    script: &mut dyn FixedNpcScript,
+    guilds: &GuildManager,
+    castle_store: Option<&crate::castle::CastleStore>,
 ) {
-    let castle = castle_war_index(s_index, castles.len()).map(|i| &castles[i]);
+    let castle = castle_war_index(s_index, world.castles.len());
     let my_guild = sg.guild.guild_name.clone();
     // `PlayObject.IsGuildMaster()`（`PlayObject.cs:4402-4405`）= `MyGuild != null && GuildRankNo == 1`。
     let is_guild_master = my_guild.is_some() && sg.guild.rank_no == 1;
@@ -930,23 +952,23 @@ fn request_castle_war(
         push_sys_msg(queue, actor_id, red_color, "你的请求被取消!!!");
         return;
     }
-    let Some(castle) = castle else {
+    let Some(castle_index) = castle else {
         // `GetCastle` 越界返 null ⇒ `Castle.IsMember(...)` 抛 `NullReferenceException`，
         // 被 `UserSelect` 的 catch 吞 ⇒ 零帧零副作用。
         glog!(
             "ERR",
             "NullReferenceException: ReQuestCastleWar 城堡下标越界（sIndex={s_index:?} 城数={}）",
-            castles.len()
+            world.castles.len()
         );
         return;
     };
     // `!Castle.IsMember(PlayObject)`（`UserCastle.cs:609-612` ⇒ `IsMasterGuild(MyGuild)`）。
-    if castle.is_member_name(my_guild.as_deref()) {
+    if world.castles[castle_index].is_member_name(my_guild.as_deref()) {
         push_sys_msg(queue, actor_id, red_color, "你的请求被取消!!!");
         return;
     }
     // `PlayObject.CheckItems(SystemShare.Config.ZumaPiece)`（`BaseObject.cs:2189-2205`）。
-    if check_items(&sg.state.item_list, catalog, &castle_cfg.zuma_piece).is_none() {
+    let Some(item) = check_items(&sg.state.item_list, catalog, &castle_cfg.zuma_piece) else {
         push_sys_msg(
             queue,
             actor_id,
@@ -954,12 +976,87 @@ fn request_castle_war(
             &format!("你没有{}!!!", castle_cfg.zuma_piece),
         );
         return;
-    }
-    // `Castle.AddAttackerInfo(PlayObject.MyGuild)` ⇒ `NotImplementedException`（见函数头 N1）。
-    glog!(
-        "ERR",
-        "NotImplementedException: IUserCastle.AddAttackerInfo(IGuild)（UserCastle.cs:670-673）；ReQuestCastleWar 成功支被 UserSelect 的 catch 吞掉（照搬 oracle，白名单 T-38/T-138）"
+    };
+    // `Castle.AddAttackerInfo(PlayObject.MyGuild)`（真实 `GuildInfo` 重载语义，`UserCastle.cs:998-1014`）。
+    // `GuildId` 与 S6 重启再解析、S1 授城同一 FNV 稳定映射（不用运行期下标）。
+    let guild_name = my_guild.clone().unwrap_or_default();
+    let local = chrono::Local::now();
+    let now = mir2_world_bevy::castle::CastleNow::new(
+        mir2_world_bevy::castle::CastleDate::new(
+            chrono::Datelike::year(&local),
+            chrono::Datelike::month(&local),
+            chrono::Datelike::day(&local),
+        ),
+        chrono::Timelike::hour(&local) as i32,
+        world.clock_ms,
     );
+    let (added, events) = world.castles[castle_index].add_attacker_info(
+        crate::castle::guild_id_of_name(&guild_name),
+        &guild_name,
+        now,
+    );
+    if !added {
+        // `else` 支（`:227`，原不可达）：重复申请 ⇒ 红字；**不扣件**（登记失败原子性）。
+        push_sys_msg(queue, actor_id, red_color, "你现在无法请求攻城!!!");
+        return;
+    }
+    // `SaveAttackSabukWall()`（`UserCastle.cs:1012`）⇒ 当场写 `AttackSabukWall.txt`；
+    // `SendServerGroupMsg(SS_212, …)`（`:1013`）⇒ 单服只记日志（G5 口径）。
+    for ev in events {
+        match ev {
+            mir2_world_bevy::castle::CastleEvent::SaveAttackSabukWall => {
+                if let Some(store) = castle_store {
+                    if let Err(e) = store.save_attack(&world.castles[castle_index]) {
+                        glog!("ERR", "写 AttackSabukWall 失败（城 {castle_index}）：{e}");
+                    }
+                } else {
+                    glog!(
+                        "WRN",
+                        "@requestcastlewarnow：本路径无 CastleStore ⇒ 申请表未落盘（登记）"
+                    );
+                }
+            }
+            mir2_world_bevy::castle::CastleEvent::ServerGroupMsg { code, text } => {
+                glog!("INF", "SS_{code}（单服无接收端）: {text}");
+            }
+            _ => {}
+        }
+    }
+    // `PlayObject.SendDelItems(UserItem)`（`GuildOfficial.cs:222`）**直发**。
+    if let Some(body) = delitem_frame(actor_id, &item, catalog) {
+        direct.push(body);
+    }
+    // `DelBagItem(UserItem.MakeIndex, ZumaPiece)`（`:223`）⇒ 命中则 `WeightChanged()` ⇒ 622 入队。
+    if del_bag_item(
+        &mut sg.state,
+        item.make_index,
+        &castle_cfg.zuma_piece,
+        catalog,
+    ) {
+        let w = &sg.state.wabil;
+        push_frame(
+            queue,
+            PRI_WEIGHTCHANGED,
+            actor_id,
+            smframe::sm_weightchanged(w.weight, w.wear_weight, w.hand_weight),
+        );
+    }
+    // `M2Share.ScriptEngine.GotoLable(PlayObject, this.ActorId, "~@request_ok")`（`:224`）。
+    let (says, script_frames, use_slots) = {
+        let ss = shop_sessions.entry(chr_name.to_string()).or_default();
+        script.goto_label(sg, ss, npc_actor_id, "~@request_ok", false, &*world, guilds)
+    };
+    for slot in use_slots {
+        crate::sync_use_item_slot_to_entity(world, sg, slot);
+    }
+    // 说词的 `CanJmpScriptLableMap` 重建（`GotoLableSendMerChantSayMsg`，与主路径同口径）。
+    {
+        let ss = shop_sessions.entry(chr_name.to_string()).or_default();
+        for say in &says {
+            ss.can_jmp_labels = game_svr::shop::get_script_label(&say.raw_msg);
+        }
+    }
+    queue_script_output(queue, &says, &script_frames, sg, actor_id, npc_actor_id);
 }
 
 /// `@@guildwar` 的宿主侧：NPC 层 + `PlayObject` 层 + 帧面（顺序见模块头）。
@@ -1008,18 +1105,67 @@ fn war_select(
         war_price,
     };
     let world_ref = &*world;
-    let outcome = guilds.request_guild_war(&req, guild_cfg, now_tick, |name| {
-        online.iter().any(|e| {
-            e.chr_name == name && world_ref.entities.get(e.actor_id).is_some_and(|x| !x.ghost)
+    let war_intent = guild_cfg.guild_war_intent;
+    let outcome = if war_intent {
+        // **卡 `openmir2-guild-war-intent`（T-334，B1+B3）**：B3 门序（先判掌门/0 区/目标/钱，
+        // 再扣）+ B1 双向「找到⇒刷新，没找到⇒新建」。字面臂走下方原链，逐字节不变。
+        guilds.request_guild_war_intent(&req, guild_cfg, now_tick, |name| {
+            online.iter().any(|e| {
+                e.chr_name == name && world_ref.entities.get(e.actor_id).is_some_and(|x| !x.ghost)
+            })
         })
-    });
-    // `DecGold` 先于掌门判定（`GuildOfficial.cs:186`）⇒ 非掌门/非 0 区也白扣。
-    if price_gate {
+    } else {
+        guilds.request_guild_war(&req, guild_cfg, now_tick, |name| {
+            online.iter().any(|e| {
+                e.chr_name == name && world_ref.entities.get(e.actor_id).is_some_and(|x| !x.ghost)
+            })
+        })
+    };
+    // 意图臂的全部门（B3）：过了才扣钱 ⇒ 非掌门/非 0 区/目标缺失/钱不够都不扣。
+    let intent_gate_ok = target_exists
+        && my_guild.is_some()
+        && rank_no == 1
+        && server_index == 0
+        && gold_before >= war_price;
+    if war_intent {
+        if intent_gate_ok {
+            sg.state.gold -= outcome.gold_spent;
+        }
+    } else if price_gate {
+        // `DecGold` 先于掌门判定（`GuildOfficial.cs:186`）⇒ 非掌门/非 0 区也白扣（字面臂）。
         sg.state.gold -= outcome.gold_spent;
     }
     // `AddWarGuild` 尾的 `UpdateGuildFile()`：本会（`MyGuild.AddWarGuild`）始终执行；
     // 目标会只在 `first.result.WarTick > 0`（= 本会已在战且 now > 0）时进入第二层。
-    if play_ok {
+    if war_intent {
+        // 意图臂：双向 `add_war_guild_intent` 都跑了 `UpdateGuildFile` ⇒ 两边都当场写。
+        if intent_gate_ok {
+            if let Some(g) = my_guild.as_deref() {
+                if let Some(state) = guilds.find_guild(g) {
+                    if let Err(e) = guild_runtime::save_one(
+                        guild_store,
+                        guild_sections,
+                        state,
+                        now_tick,
+                        server_index,
+                    ) {
+                        glog!("ERR", "保存行会信息失败!!! {e}");
+                    }
+                }
+            }
+            if let Some(state) = guilds.find_guild(target) {
+                if let Err(e) = guild_runtime::save_one(
+                    guild_store,
+                    guild_sections,
+                    state,
+                    now_tick,
+                    server_index,
+                ) {
+                    glog!("ERR", "保存行会信息失败!!! {e}");
+                }
+            }
+        }
+    } else if play_ok {
         if let Some(g) = my_guild.as_deref() {
             if let Some(state) = guilds.find_guild(g) {
                 if let Err(e) = guild_runtime::save_one(
@@ -1047,7 +1193,12 @@ fn war_select(
             }
         }
     }
-    if price_gate {
+    let gold_changed = if war_intent {
+        intent_gate_ok
+    } else {
+        price_gate
+    };
+    if gold_changed {
         push_frame(
             queue,
             PRI_GOLDCHANGED,

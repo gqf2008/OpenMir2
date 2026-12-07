@@ -25,9 +25,10 @@
 //! 3. **行会战 `WarTime` 加载恒为 0**：`LoadGuildFile` 的行会战分支把剩余时长读进**上一行残留**的
 //!    `s20`（该段从不赋值，初值 `string.Empty`）⇒ `HUtil32.StrToInt("") == 0`。本模块照搬
 //!    「跨行可变 `s20`」。
-//! 4. **联盟表恒空**：`case 3` 的 `//GuildAllList.Add(guild)` 与 `Operate.cs:1016` 的同类行都被注释
-//!    ⇒ 加载时解析出来的联盟名**被丢弃**（保存时 `GuildAllList` 也恒空）。本模块解析该段但**不落入
-//!    `allies`**，并在保存侧保留 `+<名>` 的写法（不可达分支的形态）。
+//! 4. **联盟表（oracle 注释态）**：`case 3` 的 `//GuildAllList.Add(guild)` 与
+//!    `Operate.cs:1016` 的同类行都被注释 ⇒ oracle 加载时把联盟名**丢弃**（保存侧也恒空）。
+//!    本模块按卡 `openmir2-guild-ally-model-write`（S3，意图臂）恢复读档 `Add`（保留
+//!    `FindGuild(s1C) != null` 门），保存侧沿用 `+<名>` 写法；缺省不可达见卡面。
 //! 5. **职名截断只在 `s24.Length > 30` 时发生**，且截到 `GuildRankNameLen`（现网默认 16）。
 //! 6. 文本一律 **GBK 字节** + `WriteLine` 的 **CRLF**；`.ini` 读取走 `ConfigFile.Load`
 //!    （`StreamReader(..., Encoding.GetEncoding("GB2312"))`，构造参数默认 `detectEncodingFromByteOrderMarks: true`）。
@@ -296,13 +297,45 @@ impl GuildStore {
         now_tick: i32,
         guild_exists: impl Fn(&str) -> bool,
     ) -> Result<GuildRecord, GuildStoreError> {
+        self.load_guild_impl(name, sections, rank_name_len, now_tick, guild_exists, false)
+    }
+
+    /// [`Self::load_guild`] 的意图臂（卡 `openmir2-guild-war-intent`，T-334；B2）：
+    /// 战段读回剩余毫秒。字面臂逐字节不变。
+    ///
+    /// # Errors
+    /// 同 [`Self::load_guild`]。
+    pub fn load_guild_war_intent(
+        &self,
+        name: &str,
+        sections: &GuildFileSections,
+        rank_name_len: u8,
+        now_tick: i32,
+        guild_exists: impl Fn(&str) -> bool,
+    ) -> Result<GuildRecord, GuildStoreError> {
+        self.load_guild_impl(name, sections, rank_name_len, now_tick, guild_exists, true)
+    }
+
+    fn load_guild_impl(
+        &self,
+        name: &str,
+        sections: &GuildFileSections,
+        rank_name_len: u8,
+        now_tick: i32,
+        guild_exists: impl Fn(&str) -> bool,
+        war_intent: bool,
+    ) -> Result<GuildRecord, GuildStoreError> {
         let conf = self.load_guild_conf(name)?;
         let path = self.guild_txt_path(name);
         if !path.exists() {
             return Err(GuildStoreError::MissingGuildFile(path));
         }
         let bytes = std::fs::read(&path).map_err(io_err)?;
-        let body = parse_guild_file(&bytes, sections, rank_name_len, now_tick, guild_exists);
+        let body = if war_intent {
+            parse_guild_file_war_intent(&bytes, sections, rank_name_len, now_tick, guild_exists)
+        } else {
+            parse_guild_file(&bytes, sections, rank_name_len, now_tick, guild_exists)
+        };
         Ok(GuildRecord {
             name: name.to_string(),
             conf,
@@ -352,6 +385,32 @@ impl GuildStore {
         now_tick: i32,
         server_index: i32,
     ) -> Result<GuildInfoLoad, GuildStoreError> {
+        self.load_guild_info_impl(sections, rank_name_len, now_tick, server_index, false)
+    }
+
+    /// [`Self::load_guild_info`] 的意图臂（卡 `openmir2-guild-war-intent`，T-334；B2）：
+    /// 战表项读回剩余毫秒后继续计时。字面臂逐字节不变。
+    ///
+    /// # Errors
+    /// 同 [`Self::load_guild_info`]。
+    pub fn load_guild_info_war_intent(
+        &self,
+        sections: &GuildFileSections,
+        rank_name_len: u8,
+        now_tick: i32,
+        server_index: i32,
+    ) -> Result<GuildInfoLoad, GuildStoreError> {
+        self.load_guild_info_impl(sections, rank_name_len, now_tick, server_index, true)
+    }
+
+    fn load_guild_info_impl(
+        &self,
+        sections: &GuildFileSections,
+        rank_name_len: u8,
+        now_tick: i32,
+        server_index: i32,
+        war_intent: bool,
+    ) -> Result<GuildInfoLoad, GuildStoreError> {
         let mut names = self.load_guild_list()?;
         // oracle 先把**所有**行会对象放进 GuildList（ctor 建 `.ini`），再逐个 LoadGuild。
         for name in &names {
@@ -365,9 +424,14 @@ impl GuildStore {
             // 索引 <= i 的会尚未处理、也都在表里 ⇒ 存活集恰好是本刻的 `names`
             // （失败者已在上面各轮从 `names` 移除）。用初始快照会让「引用已移除会」的行会战
             // 条目误入表，与 oracle 分叉（reviewer-6 F-1）。
-            let load_result = self.load_guild(&name, sections, rank_name_len, now_tick, |n| {
-                names.iter().any(|x| x == n)
-            });
+            let load_result = self.load_guild_impl(
+                &name,
+                sections,
+                rank_name_len,
+                now_tick,
+                |n| names.iter().any(|x| x == n),
+                war_intent,
+            );
             match load_result {
                 Ok(record) => guilds.push(record),
                 Err(GuildStoreError::MissingGuildFile(_)) => {
@@ -492,7 +556,7 @@ pub fn parse_guild_conf(bytes: &[u8]) -> GuildConfValues {
 }
 
 /// `GuildInfo.LoadGuildFile`（`:209-346`）的纯解析：四段、`+`/`#`、`;` 行、`s20` 残留（见模块头 ③）
-/// 与联盟段丢弃（模块头 ④）。
+/// 与联盟段 `Add`（oracle 注释态，本仓意图臂恢复；见模块头 ④）。
 ///
 /// `now_tick` = oracle 在本刻的 `HUtil32.GetTickCount()`（加载出的 `WarTick`）；
 /// `guild_exists` = oracle 的 `SystemShare.GuildMgr.FindGuild(name) != null`（查**当前存活集**：
@@ -504,6 +568,38 @@ pub fn parse_guild_file(
     rank_name_len: u8,
     now_tick: i32,
     guild_exists: impl Fn(&str) -> bool,
+) -> GuildFileBody {
+    parse_guild_file_inner(
+        bytes,
+        sections,
+        rank_name_len,
+        now_tick,
+        guild_exists,
+        false,
+    )
+}
+
+/// [`parse_guild_file`] 的**意图臂**（卡 `openmir2-guild-war-intent`，T-334；B2）：
+/// 行会战段按 `+{名} {剩余毫秒}` 读回 `WarTime`（修 oracle 读残留 `s20` 恒 0 的缺陷）。
+/// 字面臂（[`parse_guild_file`]）逐字节不变。
+#[must_use]
+pub fn parse_guild_file_war_intent(
+    bytes: &[u8],
+    sections: &GuildFileSections,
+    rank_name_len: u8,
+    now_tick: i32,
+    guild_exists: impl Fn(&str) -> bool,
+) -> GuildFileBody {
+    parse_guild_file_inner(bytes, sections, rank_name_len, now_tick, guild_exists, true)
+}
+
+fn parse_guild_file_inner(
+    bytes: &[u8],
+    sections: &GuildFileSections,
+    rank_name_len: u8,
+    now_tick: i32,
+    guild_exists: impl Fn(&str) -> bool,
+    war_intent: bool,
 ) -> GuildFileBody {
     let text = mir2_encoding::decode_string_list(bytes);
     let mut body = GuildFileBody::default();
@@ -546,18 +642,39 @@ pub fn parse_guild_file(
         match section {
             1 => body.notices.push(s18),
             2 => {
-                while !s18.is_empty() {
-                    s18 = get_valid_str3(&s18, &mut s1c, &GUILD_SPLIT);
-                    if s1c.is_empty() {
-                        break;
+                if war_intent {
+                    // 意图臂（B2）：`+{名} {剩余毫秒}` ⇒ `WarTime = 剩余`。
+                    // 字面臂读残留 `s20`（本段恒空）⇒ 恒 0（oracle 缺陷，模块头 ③）。
+                    let mut remaining = String::new();
+                    while !s18.is_empty() {
+                        s18 = get_valid_str3(&s18, &mut s1c, &GUILD_SPLIT);
+                        if s1c.is_empty() {
+                            break;
+                        }
+                        let name = s1c.clone();
+                        s18 = get_valid_str3(&s18, &mut remaining, &GUILD_SPLIT);
+                        if guild_exists(&name) {
+                            body.wars.push(WarGuildRecord {
+                                guild_name: name,
+                                war_tick: now_tick,
+                                war_time: str_to_i32(remaining.trim(), 0),
+                            });
+                        }
                     }
-                    if guild_exists(&s1c) {
-                        body.wars.push(WarGuildRecord {
-                            guild_name: s1c.clone(),
-                            war_tick: now_tick,
-                            // oracle 读的是残留 `s20`（本段恒空）⇒ 恒 0（模块头 ③）。
-                            war_time: str_to_i32(s20.trim(), 0),
-                        });
+                } else {
+                    while !s18.is_empty() {
+                        s18 = get_valid_str3(&s18, &mut s1c, &GUILD_SPLIT);
+                        if s1c.is_empty() {
+                            break;
+                        }
+                        if guild_exists(&s1c) {
+                            body.wars.push(WarGuildRecord {
+                                guild_name: s1c.clone(),
+                                war_tick: now_tick,
+                                // oracle 读的是残留 `s20`（本段恒空）⇒ 恒 0（模块头 ③）。
+                                war_time: str_to_i32(s20.trim(), 0),
+                            });
+                        }
                     }
                 }
             }
@@ -568,7 +685,12 @@ pub fn parse_guild_file(
                     if s1c.is_empty() {
                         break;
                     }
-                    // oracle `//GuildAllList.Add(guild);` 被注释 ⇒ 联盟名被丢弃（模块头 ④）。
+                    // 卡 `openmir2-guild-ally-model-write`（S3）：按意图臂恢复
+                    // `//GuildAllList.Add(guild);`（oracle `GuildInfo.cs:305`），
+                    // 保留 `FindGuild(s1C) != null` 门（不存活的会名不入表）。
+                    if guild_exists(&s1c) {
+                        body.allies.push(s1c.clone());
+                    }
                 }
             }
             4 => {
@@ -717,15 +839,67 @@ mod tests {
         assert_eq!(body.wars[0].war_tick, 777);
     }
 
+    /// 卡 `openmir2-guild-war-intent`（T-334，B2）：意图臂按 `+名 剩余` 读回 `WarTime`。
     #[test]
-    fn allies_section_is_discarded() {
+    fn war_intent_arm_reads_remaining_ms() {
+        let bytes = gbk("敌对行会
++乙会 123456
+");
+        let sections = GuildFileSections::oracle_defaults();
+        let lit = parse_guild_file(&bytes, &sections, 16, 777, |name| name == "乙会");
+        assert_eq!(lit.wars[0].war_time, 0, "字面臂不变");
+        let arm = parse_guild_file_war_intent(&bytes, &sections, 16, 777, |name| name == "乙会");
+        assert_eq!(arm.wars.len(), 1);
+        assert_eq!(arm.wars[0].war_time, 123_456, "意图臂读回剩余毫秒");
+        assert_eq!(arm.wars[0].war_tick, 777);
+    }
+
+    /// B2 往返：序列化出 `+名 剩余`，意图臂读回后再写，剩余毫秒保持同一口径。
+    #[test]
+    fn war_intent_arm_round_trips_remaining() {
+        let sections = GuildFileSections::oracle_defaults();
+        let src = GuildFileBody {
+            wars: vec![WarGuildRecord {
+                guild_name: "乙会".into(),
+                war_tick: 1_000,
+                war_time: 60_000,
+            }],
+            ..GuildFileBody::default()
+        };
+        let bytes = serialize_guild_file(&src, &sections, 31_000);
+        let text = mir2_encoding::decode_string_list(&bytes);
+        assert!(text.contains("+乙会 30000"), "落盘 = 剩余毫秒: {text:?}");
+        let back = parse_guild_file_war_intent(&bytes, &sections, 16, 31_000, |_| true);
+        assert_eq!(back.wars[0].war_time, 30_000);
+    }
+
+    /// 卡 `openmir2-guild-ally-model-write`（S3）：读档 case 3 的 `Add` 按意图臂恢复
+    /// （oracle `GuildInfo.cs:305` 的 `//GuildAllList.Add(guild);`）。旧断言
+    /// `allies_section_is_discarded` 钉的是该注释态——本卡是缺陷态订正，不是迁就实现。
+    #[test]
+    fn allies_section_round_trips() {
+        // 读：`FindGuild(s1C) != null` 门（存活会名入表，落空丢弃）。
         let body = parse_guild_file(
-            &gbk("联盟行会\n+丙会\n"),
+            &gbk("联盟行会\n+丙会\n+丁会\n"),
             &GuildFileSections::oracle_defaults(),
             16,
             0,
-            |_| true,
+            |name| name == "丙会",
         );
-        assert!(body.allies.is_empty(), "oracle 的 Add 被注释 ⇒ 联盟恒空");
+        assert_eq!(
+            body.allies,
+            vec!["丙会".to_string()],
+            "存活 ⇒ Add；FindGuild 落空 ⇒ 丢弃"
+        );
+        // 写：保存侧 `+名`，再解析回同一联盟表（自身往返）。
+        let bytes = serialize_guild_file(&body, &GuildFileSections::oracle_defaults(), 0);
+        assert!(
+            mir2_encoding::decode_string_list(&bytes).contains("+丙会"),
+            "保存侧写 `+名`"
+        );
+        let back = parse_guild_file(&bytes, &GuildFileSections::oracle_defaults(), 16, 0, |_| {
+            true
+        });
+        assert_eq!(back.allies, body.allies, "读档恢复联盟");
     }
 }

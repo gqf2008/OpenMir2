@@ -80,6 +80,12 @@ namespace BotSrv
             {
                 System.Environment.Exit(DecodeCompatSelfCheck.Run());
             }
+            // 卡 `openmir2-botsrv-useitems-null`：UseItems 空槽语义（FillChar 14 槽）+ 202/203
+            // 消费点判空（空槽帧不 NRE，recv 类别不涨；真实物品帧照常落槽）。
+            if (args.Length > 0 && args[0] == "--selftest-useitems-null")
+            {
+                System.Environment.Exit(UseItemsNullSelfCheck.Run());
+            }
             // 卡 `openmir2-botsrv-shared-state-locks`：跨 bot 共享态（MySelf 线程本地 /
             // ActorList 细粒度锁）的牙（不启动服务/不连端口）。
             if (args.Length > 0 && args[0] == "--selftest-shared-state")

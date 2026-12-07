@@ -37,6 +37,10 @@ pub const DEFAULT_NO_MASTER_NAME: &str = "{0}的徒弟";
 /// oracle `MessageSettings.CanotPickUpItem`（`MessageSettings.cs:221`）——`ClientPickUpItem` 里
 /// “别人（或未过保护期）掉落物不可拾”的提示文本（`PlayObject.Base.cs:73`）。
 pub const DEFAULT_CANOT_PICK_UP_ITEM: &str = "在一定时间以内无法捡起此物品!!!";
+/// oracle `MessageSettings.QUERYBAGITEMS`（`MessageSettings.cs:222`）——`CM_QUERYBAGITEMS`
+/// 30 秒限频内 `SysMsg(QUERYBAGITEMS, Red, Hint)` 的文本（`PlayObject.Message.cs:793`）。
+/// `[String] sQUERYBAGITEMS`（`StringConf.cs:230`）缺键时的缺省；部署 `String.conf` 无该键。
+pub const DEFAULT_QUERY_BAG_ITEMS: &str = "一定时间内不能连续刷新背包物品...";
 /// oracle `MessageSettings.YouPoisoned`（`MessageSettings.cs:64`）——**源码默认值**。
 /// 现网四份 `String.conf` 均为 `YouPoisoned=您中毒了!!!`（`M2GameSvr/String.conf:31`），
 /// 经 `StringConf.cs:76`（`GameShare.cs:91`）读入后覆盖本默认 ⇒ 线上体字节
@@ -82,6 +86,67 @@ pub const DEFAULT_YOU_NEED_LEVEL_MSG: &str = "你的等级要在{0}级以上才�
 pub const DEFAULT_THIS_MAP_DISABLE_SEND_CYCY_MSG: &str = "本地图不允许喊话!!!";
 /// oracle `MessageSettings.YouCanSendCyCyLaterMsg`（`MessageSettings.cs:260`）——10s 门提示。
 pub const DEFAULT_YOU_CAN_SEND_CYCY_LATER_MSG: &str = "{0}秒后才可以再发文字!!!";
+// ---- 婚姻/师徒登录/下线提示（`MessageSettings.cs:155-181`；`StringConf.cs:165-191` 读键）----
+// 读键名与字段名同为 `MessageSettings` 静态字段名，**`fUnMarry*` 例外**：键名 = `ForceUnMarry*`。
+/// `MessageSettings.fUnMarryManLoginMsg`（键 `ForceUnMarryManLoginMsg`）。
+pub const DEFAULT_FORCE_UN_MARRY_MAN_LOGIN_MSG: &str = "你的老婆{0}已经强行与你脱离了夫妻关系了!!!";
+/// `MessageSettings.fUnMarryWoManLoginMsg`（键 `ForceUnMarryWoManLoginMsg`）。
+pub const DEFAULT_FORCE_UN_MARRY_WO_MAN_LOGIN_MSG: &str =
+    "你的老公{0}已经强行与你脱离了夫妻关系了!!!";
+/// `MessageSettings.ManLoginDearOnlineSelfMsg`。
+pub const DEFAULT_MAN_LOGIN_DEAR_ONLINE_SELF_MSG: &str = "你的老婆{0}当前位于{1}({2}:{3})。";
+/// `MessageSettings.ManLoginDearOnlineDearMsg`。
+pub const DEFAULT_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG: &str = "你的老公{0}在:{1}({2}:{3})上线了!!!。";
+/// `MessageSettings.WoManLoginDearOnlineSelfMsg`。
+pub const DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_SELF_MSG: &str = "你的老公当前位于{0}({1}:{2})。";
+/// `MessageSettings.WoManLoginDearOnlineDearMsg`。
+pub const DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG: &str =
+    "你的老婆{0}在:{1}({2}:{3}) 上线了!!!。";
+/// `MessageSettings.ManLoginDearNotOnlineMsg`。
+pub const DEFAULT_MAN_LOGIN_DEAR_NOT_ONLINE_MSG: &str = "你的老婆现在不在线!!!";
+/// `MessageSettings.WoManLoginDearNotOnlineMsg`。
+pub const DEFAULT_WO_MAN_LOGIN_DEAR_NOT_ONLINE_MSG: &str = "你的老公现在不在线!!!";
+/// `MessageSettings.ManLongOutDearOnlineMsg`（`MakeGhost` 的 `.Replace` 臂：`%d/%s/%m/%x/%y`）。
+pub const DEFAULT_MAN_LONG_OUT_DEAR_ONLINE_MSG: &str = "你的老公在:{0}({1}:{2})下线了!!!。";
+/// `MessageSettings.WoManLongOutDearOnlineMsg`。
+pub const DEFAULT_WO_MAN_LONG_OUT_DEAR_ONLINE_MSG: &str = "你的老婆在:{0}({1}:{2})下线了!!!。";
+/// `MessageSettings.MasterListOnlineSelfMsg`（徒弟上线：自己蓝字）。
+pub const DEFAULT_MASTER_LIST_ONLINE_SELF_MSG: &str = "你的师父{0}当前位于{1}({2}:{3})。";
+/// `MessageSettings.MasterListOnlineMasterMsg`（徒弟上线：师父蓝字）。
+pub const DEFAULT_MASTER_LIST_ONLINE_MASTER_MSG: &str = "你的徒弟{0}在:{1}({2}:{3})上线了!!!。";
+/// `MessageSettings.MasterOnlineSelfMsg`（师父上线：自己蓝字）。
+pub const DEFAULT_MASTER_ONLINE_SELF_MSG: &str = "你的徒弟当前位于{0}({1}:{2})。";
+/// `MessageSettings.MasterOnlineMasterListMsg`（师父上线：师父蓝字）。
+pub const DEFAULT_MASTER_ONLINE_MASTER_LIST_MSG: &str = "你的师父{0}在:{1}({2}:{3}) 上线了!!!。";
+/// `MessageSettings.MasterLongOutMasterListOnlineMsg`（`MakeGhost` 的 `.Replace` 臂）。
+pub const DEFAULT_MASTER_LONG_OUT_MASTER_LIST_ONLINE_MSG: &str =
+    "你的师父在:{0}({1}:{2})下线了!!!。";
+/// `MessageSettings.MasterListLongOutMasterOnlineMsg`（`MakeGhost` 的 `.Replace` 臂）。
+pub const DEFAULT_MASTER_LIST_LONG_OUT_MASTER_ONLINE_MSG: &str =
+    "你的徒弟{0}在:{1}({2}:{3})下线了!!!。";
+/// `MessageSettings.MasterListNotOnlineMsg`。
+pub const DEFAULT_MASTER_LIST_NOT_ONLINE_MSG: &str = "你的师父现不在线!!!";
+/// `MessageSettings.MasterNotOnlineMsg`。
+pub const DEFAULT_MASTER_NOT_ONLINE_MSG: &str = "你的徒弟现不在线!!!";
+
+/// oracle `MessageSettings.CanotSendmsg`（`MessageSettings.cs:223`）——私聊目标已在线但未就绪
+/// （`PlayObject.Chat.cs:23`；`StringConf.cs:231` 读键 `CanotSendmsg`）。
+pub const DEFAULT_CANOT_SENDMSG: &str = "无法发送信息.";
+/// oracle `MessageSettings.UserDenyWhisperMsg`（`MessageSettings.cs:224`）——目标拒收私聊
+/// （`PlayObject.Chat.cs:28`；`StringConf.cs:232` 读键；**前导空格照原样**）。
+pub const DEFAULT_USER_DENY_WHISPER_MSG: &str = " 拒绝私聊!!!";
+/// oracle `MessageSettings.UserNotOnLine`（`MessageSettings.cs:225`）——私聊目标不在线
+/// （`PlayObject.Chat.cs:76`；`StringConf.cs:233` 读键；**前导两空格照原样**）。
+pub const DEFAULT_USER_NOT_ON_LINE: &str = "  没有在线!!!";
+/// oracle `MessageSettings.DisableSayMsg`（`MessageSettings.cs:255`）——刷屏禁言**触发**红字
+/// （`PlayObject.Chat.cs:124` 的 `Format(..., DisableSayMsgTime / 60000)`；`StringConf.cs:254`
+/// 读键 `YouCanotDisableSayMsg`；部署 `String.conf:241` 是 `%d` 写法 ⇒ 占位符语义见
+/// [`NameTemplateFormat`]）。
+pub const DEFAULT_YOU_CANOT_DISABLE_SAY_MSG: &str =
+    "[由于你重复发相同的内容，{0}分钟内你将被禁止发言...]";
+/// oracle `MessageSettings.YouIsDisableSendMsg`（`MessageSettings.cs:261`）——已禁言时每条
+/// 非 `@` 消息的红字（`PlayObject.Chat.cs:220`；`StringConf.cs:260` 读键 `YouIsDisableSendMsg`）。
+pub const DEFAULT_YOU_IS_DISABLE_SEND_MSG: &str = "禁止聊天!!!";
 
 /// oracle `MessageSettings.AttackModeOfAll`（`MessageSettings.cs:39`；`StringConf.cs:54` 读键）——登录 `SysMsg` 攻击模式文案。
 pub const DEFAULT_ATTACK_MODE_OF_ALL: &str = "[攻击模式: 全体攻击]";
@@ -160,6 +225,17 @@ pub const DEFAULT_WIN_LOTTERY_MSGS: [&str; 6] = [
 /// oracle `MessageSettings.NotWinLotteryMsg`（`MessageSettings.cs:210`；`StringConf.cs:218` 读键）
 /// ——未中/闸闭的 `SysMsg(Red)` 文本（IT-16）。
 pub const DEFAULT_NOT_WIN_LOTTERY_MSG: &str = "等下次机会吧!!!";
+
+/// oracle `MessageSettings.YouMurderedMsg`（`MessageSettings.cs:262`；`StringConf.cs:261` 读键
+/// `YouMurderedMsg`）——`KillTargetTrigger` 罚则块的红字（`PlayObject.cs:1731`；无参 `SysMsg`）。
+pub const DEFAULT_YOU_MURDERED_MSG: &str = "你犯了谋杀罪!!!";
+/// oracle `MessageSettings.YouKilledByMsg`（`MessageSettings.cs:263`；`StringConf.cs:262` 读键）
+/// ——`Format(模板, 名字)` 的红字（`PlayObject.cs:1732`）。缺省占位符是 `{0}`（DotNet）；
+/// 部署 `String.conf:249` 为 `你被%s杀害了!!!`（D-22：默认模式下 `%s` 原样显示）。
+pub const DEFAULT_YOU_KILLED_BY_MSG: &str = "你被{0}杀害了!!!";
+/// oracle `MessageSettings.YouprotectedByLawOfDefense`（`MessageSettings.cs:264`；
+/// `StringConf.cs:263` 读键）——`IsGoodKilling` 支的绿字（`PlayObject.cs:1744`）。
+pub const DEFAULT_YOU_PROTECTED_BY_LAW_OF_DEFENSE: &str = "[你受到正当规则保护。]";
 
 /// oracle `MessageSettings.CanotUseItemMsg`（`MessageSettings.cs:129`；`StringConf.cs:154` 读键
 /// `CanotUseItemMsg`）——`ClientUseItems` 的 `BoCanUseItem` 守卫（`Operate.cs:685`）。
@@ -244,6 +320,8 @@ pub struct StringConf {
     master_name: Option<String>,
     no_master_name: Option<String>,
     canot_pick_up_item: Option<String>,
+    /// `[String] sQUERYBAGITEMS`（`StringConf.cs:230`；缺键 ⇒ `MessageSettings.cs:222` 缺省）。
+    query_bag_items: Option<String>,
     you_poisoned: Option<String>,
     /// `[String] ThrustingOn`（`MessageSettings.ThrustingOn`，`ThrustingOnOff(true)` 的绿字）。
     thrusting_on: Option<String>,
@@ -272,6 +350,10 @@ pub struct StringConf {
     weapton_make_luck: Option<String>,
     weapton_not_make_luck: Option<String>,
     the_weapon_is_cursed: Option<String>,
+    // 卡 `openmir2-pk-settlement`：`KillTargetTrigger` 罚则块三条（`StringConf.cs:261-263`）。
+    you_murdered_msg: Option<String>,
+    you_killed_by_msg: Option<String>,
+    you_protected_msg: Option<String>,
     // 卡 `openmir2-menu-ok-text`：`RM_MENU_OK` 的尾文案（四个生产者）。
     canot_use_item_msg: Option<String>,
     canot_drop_gold_msg: Option<String>,
@@ -323,6 +405,31 @@ pub struct StringConf {
     you_need_level_msg: Option<String>,
     this_map_disable_send_cycy_msg: Option<String>,
     you_can_send_cycy_later_msg: Option<String>,
+    // chat-parity（S1 #2/#3/#4）：私聊三提示 + 刷屏两条（`StringConf.cs:231-233/254/260` 读键）。
+    canot_sendmsg: Option<String>,
+    user_deny_whisper_msg: Option<String>,
+    user_not_on_line: Option<String>,
+    you_canot_disable_say_msg: Option<String>,
+    you_is_disable_send_msg: Option<String>,
+    // 婚姻/师徒登录/下线提示（`StringConf.cs:165-191` 读键）。
+    force_un_marry_man_login_msg: Option<String>,
+    force_un_marry_wo_man_login_msg: Option<String>,
+    man_login_dear_online_self_msg: Option<String>,
+    man_login_dear_online_dear_msg: Option<String>,
+    wo_man_login_dear_online_self_msg: Option<String>,
+    wo_man_login_dear_online_dear_msg: Option<String>,
+    man_login_dear_not_online_msg: Option<String>,
+    wo_man_login_dear_not_online_msg: Option<String>,
+    man_long_out_dear_online_msg: Option<String>,
+    wo_man_long_out_dear_online_msg: Option<String>,
+    master_list_online_self_msg: Option<String>,
+    master_list_online_master_msg: Option<String>,
+    master_online_self_msg: Option<String>,
+    master_online_master_list_msg: Option<String>,
+    master_long_out_master_list_online_msg: Option<String>,
+    master_list_long_out_master_online_msg: Option<String>,
+    master_list_not_online_msg: Option<String>,
+    master_not_online_msg: Option<String>,
     /// 头顶名字五模板的占位符语义（部署开关 `MIR2_NAME_TEMPLATE_FORMAT`，白名单 D-*）。
     /// **不是 `String.conf` 的键**：进程启动时读一次环境变量写入（见
     /// [`NameTemplateFormat`]）；`parse`/`defaults` 恒为现状 `DotNet` ⇒ 默认行为逐字节不变。
@@ -433,6 +540,14 @@ impl StringConf {
             .unwrap_or(DEFAULT_CANOT_PICK_UP_ITEM)
     }
 
+    /// `[String] sQUERYBAGITEMS`（`CM_QUERYBAGITEMS` 限频提示文本）。
+    #[must_use]
+    pub fn query_bag_items(&self) -> &str {
+        self.query_bag_items
+            .as_deref()
+            .unwrap_or(DEFAULT_QUERY_BAG_ITEMS)
+    }
+
     /// `[String] YouPoisoned`（`SysMsg(YouPoisoned, Red, Hint)` 的文本）。
     #[must_use]
     pub fn you_poisoned(&self) -> &str {
@@ -477,6 +592,30 @@ impl StringConf {
         self.the_weapon_is_cursed
             .as_deref()
             .unwrap_or(DEFAULT_THE_WEAPON_IS_CURSED)
+    }
+
+    /// `[String] YouMurderedMsg`（`StringConf.cs:261`；`MessageSettings.cs:262`）。
+    #[must_use]
+    pub fn you_murdered_msg(&self) -> &str {
+        self.you_murdered_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_MURDERED_MSG)
+    }
+
+    /// `[String] YouKilledByMsg`（`StringConf.cs:262`；`MessageSettings.cs:263`）。
+    #[must_use]
+    pub fn you_killed_by_msg(&self) -> &str {
+        self.you_killed_by_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_KILLED_BY_MSG)
+    }
+
+    /// `[String] YouprotectedByLawOfDefense`（`StringConf.cs:263`；`MessageSettings.cs:264`）。
+    #[must_use]
+    pub fn you_protected_msg(&self) -> &str {
+        self.you_protected_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_PROTECTED_BY_LAW_OF_DEFENSE)
     }
 
     /// `[String] WinLottery1Msg..=WinLottery6Msg`（`StringConf.cs:212-217`），idx0 = 一等奖。
@@ -676,6 +815,157 @@ impl StringConf {
             .unwrap_or(DEFAULT_YOU_CAN_SEND_CYCY_LATER_MSG)
     }
 
+    /// `[String] CanotSendmsg`（私聊目标未就绪；缺键回落 `MessageSettings.cs:223`）。
+    #[must_use]
+    pub fn canot_sendmsg(&self) -> &str {
+        self.canot_sendmsg
+            .as_deref()
+            .unwrap_or(DEFAULT_CANOT_SENDMSG)
+    }
+
+    /// `[String] UserDenyWhisperMsg`（目标拒收；缺键回落 `MessageSettings.cs:224`）。
+    #[must_use]
+    pub fn user_deny_whisper_msg(&self) -> &str {
+        self.user_deny_whisper_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_USER_DENY_WHISPER_MSG)
+    }
+
+    /// `[String] UserNotOnLine`（目标不在线；缺键回落 `MessageSettings.cs:225`）。
+    #[must_use]
+    pub fn user_not_on_line(&self) -> &str {
+        self.user_not_on_line
+            .as_deref()
+            .unwrap_or(DEFAULT_USER_NOT_ON_LINE)
+    }
+
+    /// `[String] YouCanotDisableSayMsg`（刷屏禁言触发提示；缺键回落 `MessageSettings.cs:255`）。
+    #[must_use]
+    pub fn you_canot_disable_say_msg(&self) -> &str {
+        self.you_canot_disable_say_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_CANOT_DISABLE_SAY_MSG)
+    }
+
+    /// `[String] YouIsDisableSendMsg`（已禁言红字；缺键回落 `MessageSettings.cs:261`）。
+    #[must_use]
+    pub fn you_is_disable_send_msg(&self) -> &str {
+        self.you_is_disable_send_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_IS_DISABLE_SEND_MSG)
+    }
+
+    /// `[String] ForceUnMarryManLoginMsg`（`MessageSettings.fUnMarryManLoginMsg`）。
+    #[must_use]
+    pub fn force_un_marry_man_login_msg(&self) -> &str {
+        self.force_un_marry_man_login_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_FORCE_UN_MARRY_MAN_LOGIN_MSG)
+    }
+    /// `[String] ForceUnMarryWoManLoginMsg`。
+    #[must_use]
+    pub fn force_un_marry_wo_man_login_msg(&self) -> &str {
+        self.force_un_marry_wo_man_login_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_FORCE_UN_MARRY_WO_MAN_LOGIN_MSG)
+    }
+    #[must_use]
+    pub fn man_login_dear_online_self_msg(&self) -> &str {
+        self.man_login_dear_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LOGIN_DEAR_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn man_login_dear_online_dear_msg(&self) -> &str {
+        self.man_login_dear_online_dear_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_login_dear_online_self_msg(&self) -> &str {
+        self.wo_man_login_dear_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_login_dear_online_dear_msg(&self) -> &str {
+        self.wo_man_login_dear_online_dear_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LOGIN_DEAR_ONLINE_DEAR_MSG)
+    }
+    #[must_use]
+    pub fn man_login_dear_not_online_msg(&self) -> &str {
+        self.man_login_dear_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LOGIN_DEAR_NOT_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_login_dear_not_online_msg(&self) -> &str {
+        self.wo_man_login_dear_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LOGIN_DEAR_NOT_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn man_long_out_dear_online_msg(&self) -> &str {
+        self.man_long_out_dear_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MAN_LONG_OUT_DEAR_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn wo_man_long_out_dear_online_msg(&self) -> &str {
+        self.wo_man_long_out_dear_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_WO_MAN_LONG_OUT_DEAR_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_list_online_self_msg(&self) -> &str {
+        self.master_list_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn master_list_online_master_msg(&self) -> &str {
+        self.master_list_online_master_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_ONLINE_MASTER_MSG)
+    }
+    #[must_use]
+    pub fn master_online_self_msg(&self) -> &str {
+        self.master_online_self_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_ONLINE_SELF_MSG)
+    }
+    #[must_use]
+    pub fn master_online_master_list_msg(&self) -> &str {
+        self.master_online_master_list_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_ONLINE_MASTER_LIST_MSG)
+    }
+    #[must_use]
+    pub fn master_long_out_master_list_online_msg(&self) -> &str {
+        self.master_long_out_master_list_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LONG_OUT_MASTER_LIST_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_list_long_out_master_online_msg(&self) -> &str {
+        self.master_list_long_out_master_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_LONG_OUT_MASTER_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_list_not_online_msg(&self) -> &str {
+        self.master_list_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_LIST_NOT_ONLINE_MSG)
+    }
+    #[must_use]
+    pub fn master_not_online_msg(&self) -> &str {
+        self.master_not_online_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_MASTER_NOT_ONLINE_MSG)
+    }
+
     /// `[String] RevivalRecoverMsg`（P32 复活提示；缺键回落 `MessageSettings.cs:226`）。
     #[must_use]
     pub fn revival_recover(&self) -> &str {
@@ -831,6 +1121,52 @@ pub fn load(path: &Path) -> Result<StringConf> {
     Ok(parse(&bytes))
 }
 
+/// `string.Format(template, args…)` 的最小等价（`{0}`..`{9}` 按序替换，其余字符原样）。
+///
+/// 用于 `CheckMarry`/`CheckMaster` 的 **`string.Format` 臂**（`PlayObject.Base.cs:2895+`）。
+/// 部署 `String.conf` 的模板是 `%d/%m/%s` 写法（无 `{n}` 占位符）⇒ `string.Format` 原样返回
+/// ⇒ 线上文本含字面 `%d`/`%m`（卡 `openmir2-marry-pose` 的「Format/Replace 两臂」节）。
+/// C# 的 `{{`/`}}` 转义与 `FormatException` 分支不在本函数范围（模板由 `String.conf` 控制，
+/// 部署件无这些形态；越界占位符原样保留，不 panic）。
+#[must_use]
+pub fn format_dotnet(template: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '{' {
+            out.push(c);
+            continue;
+        }
+        let mut num = String::new();
+        let mut closed = false;
+        while let Some(&n) = chars.peek() {
+            if n == '}' {
+                chars.next();
+                closed = true;
+                break;
+            }
+            if n.is_ascii_digit() {
+                num.push(n);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if closed && !num.is_empty() {
+            if let Some(a) = num.parse::<usize>().ok().and_then(|i| args.get(i)) {
+                out.push_str(a);
+                continue;
+            }
+        }
+        out.push('{');
+        out.push_str(&num);
+        if closed {
+            out.push('}');
+        }
+    }
+    out
+}
+
 /// 解析 `[String]` 段（`ConfigFile.Load` 的 1:1 子集：BOM 探测 + cp936 + Trim + `;;` 行内注释 + 首次为准）。
 ///
 /// 编码口径 = `Common/ConfigFile.cs:263` 的 `StreamReader(..., Encoding.GetEncoding("GB2312"))`：
@@ -909,6 +1245,7 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             (Section::String, "MASTERNAME") => &mut conf.master_name,
             (Section::String, "NOMASTERNAME") => &mut conf.no_master_name,
             (Section::String, "CANOTPICKUPITEM") => &mut conf.canot_pick_up_item,
+            (Section::String, "SQUERYBAGITEMS") => &mut conf.query_bag_items,
             (Section::String, "YOUPOISONED") => &mut conf.you_poisoned,
             (Section::String, "THRUSTINGON") => &mut conf.thrusting_on,
             (Section::String, "HALFMOONON") => &mut conf.half_moon_on,
@@ -932,6 +1269,9 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             (Section::String, "WEAPTONMAKELUCK") => &mut conf.weapton_make_luck,
             (Section::String, "WEAPTONNOTMAKELUCK") => &mut conf.weapton_not_make_luck,
             (Section::String, "THEWEAPONISCURSED") => &mut conf.the_weapon_is_cursed,
+            (Section::String, "YOUMURDEREDMSG") => &mut conf.you_murdered_msg,
+            (Section::String, "YOUKILLEDBYMSG") => &mut conf.you_killed_by_msg,
+            (Section::String, "YOUPROTECTEDBYLAWOFDEFENSE") => &mut conf.you_protected_msg,
             (Section::String, "CANOTUSEITEMMSG") => &mut conf.canot_use_item_msg,
             (Section::String, "CANOTDROPGOLDMSG") => &mut conf.canot_drop_gold_msg,
             (Section::String, "CANOTDROPINSAFEZONEMSG") => &mut conf.canot_drop_in_safe_zone_msg,
@@ -963,6 +1303,53 @@ pub fn parse(bytes: &[u8]) -> StringConf {
                 &mut conf.this_map_disable_send_cycy_msg
             }
             (Section::String, "YOUCANSENDCYCYLATERMSG") => &mut conf.you_can_send_cycy_later_msg,
+            (Section::String, "CANOTSENDMSG") => &mut conf.canot_sendmsg,
+            (Section::String, "USERDENYWHISPERMSG") => &mut conf.user_deny_whisper_msg,
+            (Section::String, "USERNOTONLINE") => &mut conf.user_not_on_line,
+            (Section::String, "YOUCANOTDISABLESAYMSG") => &mut conf.you_canot_disable_say_msg,
+            (Section::String, "YOUISDISABLESENDMSG") => &mut conf.you_is_disable_send_msg,
+            (Section::String, "FORCEUNMARRYMANLOGINMSG") => &mut conf.force_un_marry_man_login_msg,
+            (Section::String, "FORCEUNMARRYWOMANLOGINMSG") => {
+                &mut conf.force_un_marry_wo_man_login_msg
+            }
+            (Section::String, "MANLOGINDEARONLINESELFMSG") => {
+                &mut conf.man_login_dear_online_self_msg
+            }
+            (Section::String, "MANLOGINDEARONLINEDEARMSG") => {
+                &mut conf.man_login_dear_online_dear_msg
+            }
+            (Section::String, "WOMANLOGINDEARONLINESELFMSG") => {
+                &mut conf.wo_man_login_dear_online_self_msg
+            }
+            (Section::String, "WOMANLOGINDEARONLINEDEARMSG") => {
+                &mut conf.wo_man_login_dear_online_dear_msg
+            }
+            (Section::String, "MANLOGINDEARNOTONLINEMSG") => {
+                &mut conf.man_login_dear_not_online_msg
+            }
+            (Section::String, "WOMANLOGINDEARNOTONLINEMSG") => {
+                &mut conf.wo_man_login_dear_not_online_msg
+            }
+            (Section::String, "MANLONGOUTDEARONLINEMSG") => &mut conf.man_long_out_dear_online_msg,
+            (Section::String, "WOMANLONGOUTDEARONLINEMSG") => {
+                &mut conf.wo_man_long_out_dear_online_msg
+            }
+            (Section::String, "MASTERLISTONLINESELFMSG") => &mut conf.master_list_online_self_msg,
+            (Section::String, "MASTERLISTONLINEMASTERMSG") => {
+                &mut conf.master_list_online_master_msg
+            }
+            (Section::String, "MASTERONLINESELFMSG") => &mut conf.master_online_self_msg,
+            (Section::String, "MASTERONLINEMASTERLISTMSG") => {
+                &mut conf.master_online_master_list_msg
+            }
+            (Section::String, "MASTERLONGOUTMASTERLISTONLINEMSG") => {
+                &mut conf.master_long_out_master_list_online_msg
+            }
+            (Section::String, "MASTERLISTLONGOUTMASTERONLINEMSG") => {
+                &mut conf.master_list_long_out_master_online_msg
+            }
+            (Section::String, "MASTERLISTNOTONLINEMSG") => &mut conf.master_list_not_online_msg,
+            (Section::String, "MASTERNOTONLINEMSG") => &mut conf.master_not_online_msg,
             (Section::Guild, "GUILDNOTICE") => &mut conf.guild_notice,
             (Section::Guild, "GUILDWAR") => &mut conf.guild_war,
             (Section::Guild, "GUILDALL") => &mut conf.guild_all,
@@ -1338,5 +1725,109 @@ Other=1
             d.download_and_use_new_client(),
             crate::strings::DEFAULT_DOWNLOAD_AND_USE_NEW_CLIENT
         );
+    }
+
+    /// **chat-parity（S1 #2/#3/#4）**：私聊三提示 + 刷屏两条模板（键名照
+    /// `StringConf.cs:231-233/254/260`；缺键回落 `MessageSettings.cs:223-225/255/261` 的源码默认）。
+    /// 部署 `String.conf:218-220/241/247`。
+    ///
+    /// 牙：删 parse 任一臂 ⇒ 该键断言红；缺省值改掉 ⇒ 缺键断言红（前导空格 / `%d` / `{0}` 都在断言里）。
+    /// 值一律经 `Trim`（`ConfigFile.cs:326`）⇒ 部署键的「前导空格」不上线，只有缺键默认值带。
+    #[test]
+    fn parses_whisper_and_antiflood_keys_with_oracle_defaults() {
+        let mut bytes = b"[String]".to_vec();
+        for (k, v) in [
+            ("CanotSendmsg", "无法发送信息."),
+            ("UserDenyWhisperMsg", " 拒绝私聊!!!"),
+            ("UserNotOnLine", "  没有在线!!!"),
+            (
+                "YouCanotDisableSayMsg",
+                "[由于你重复发相同的内容，%d分钟内你将被禁止发言...]",
+            ),
+            ("YouIsDisableSendMsg", "禁止聊天!!!"),
+        ] {
+            bytes.extend_from_slice(b"\n");
+            bytes.extend_from_slice(k.as_bytes());
+            bytes.push(b'=');
+            bytes.extend_from_slice(&crate::downlink::gbk(v));
+        }
+        bytes.push(b'\n');
+        let c = parse(&bytes);
+        assert_eq!(c.canot_sendmsg(), "无法发送信息.");
+        // `ConfigFile.Load` 会 **Trim 值**（`ConfigFile.cs:326`）⇒ 部署件值里的前导空格在线上
+        // 不存在（` 拒绝私聊!!!` → `拒绝私聊!!!`）；带空格的形式只出现在「缺键回落源码默认」时。
+        assert_eq!(c.user_deny_whisper_msg(), "拒绝私聊!!!");
+        assert_eq!(c.user_not_on_line(), "没有在线!!!");
+        assert_eq!(
+            c.you_canot_disable_say_msg(),
+            "[由于你重复发相同的内容，%d分钟内你将被禁止发言...]"
+        );
+        assert_eq!(c.you_is_disable_send_msg(), "禁止聊天!!!");
+        // 缺键 ⇒ `MessageSettings` 源码默认（与部署件的差异只在占位符写法：`{0}` vs `%d`）。
+        let d = parse(b"[String]\n");
+        assert_eq!(d.canot_sendmsg(), DEFAULT_CANOT_SENDMSG);
+        assert_eq!(d.canot_sendmsg(), "无法发送信息.");
+        assert_eq!(d.user_deny_whisper_msg(), DEFAULT_USER_DENY_WHISPER_MSG);
+        assert_eq!(d.user_deny_whisper_msg(), " 拒绝私聊!!!");
+        assert_eq!(d.user_not_on_line(), DEFAULT_USER_NOT_ON_LINE);
+        assert_eq!(d.user_not_on_line(), "  没有在线!!!");
+        assert_eq!(
+            d.you_canot_disable_say_msg(),
+            DEFAULT_YOU_CANOT_DISABLE_SAY_MSG
+        );
+        assert_eq!(
+            d.you_canot_disable_say_msg(),
+            "[由于你重复发相同的内容，{0}分钟内你将被禁止发言...]"
+        );
+        assert_eq!(d.you_is_disable_send_msg(), DEFAULT_YOU_IS_DISABLE_SEND_MSG);
+        assert_eq!(d.you_is_disable_send_msg(), "禁止聊天!!!");
+    }
+}
+
+#[cfg(test)]
+mod query_bag_items_key_tests {
+    use super::*;
+
+    /// 卡 `small-parity-1`（G3 §2 #6）：`[String] sQUERYBAGITEMS` 覆盖缺省；
+    /// 缺键 ⇒ `MessageSettings.cs:222` 的缺省文本。
+    ///
+    /// 改坏必红：置空 getter 的缺省 / 把键名写成 `QUERYBAGITEMS` ⇒ 缺键断言或覆盖断言红。
+    #[test]
+    fn query_bag_items_key_overrides_and_default_falls_back() {
+        let c = parse(b"[String]\nsQUERYBAGITEMS=refresh later\n");
+        assert_eq!(c.query_bag_items(), "refresh later");
+        let d = parse(b"[String]");
+        assert_eq!(d.query_bag_items(), DEFAULT_QUERY_BAG_ITEMS);
+    }
+}
+
+/// **卡 `openmir2-marry-pose`**：`CheckMarry`/`CheckMaster` 的 **`string.Format` 臂**最小等价。
+///
+/// 两条臂必须分开钉住：C# 源码缺省模板用 `{0}` ⇒ 真替换；部署 `String.conf` 用 `%d/%m/%s`
+/// ⇒ `string.Format` 视作字面量、原样上屏（现网玩家看到的 `%d现在不在线!!!` 的成因）。
+///
+/// 红检：把 `format_dotnet` 的 `{n}` 替换支删掉 ⇒ 首条断言红；把 `%d` 也当占位符 ⇒ 第二条红。
+#[cfg(test)]
+mod marry_pose_format_arm_tests {
+    use super::format_dotnet;
+
+    #[test]
+    fn format_dotnet_substitutes_braces_only() {
+        assert_eq!(
+            format_dotnet("你的老婆{0}当前位于{1}。", &["阿花", "比奇"]),
+            "你的老婆阿花当前位于比奇。",
+            "C# 缺省模板（Format 臂）：{{n}} 真替换"
+        );
+        assert_eq!(
+            format_dotnet("%d现在不在线!!!", &["阿花"]),
+            "%d现在不在线!!!",
+            "部署模板（Format 臂）：% 占位符原样输出"
+        );
+        assert_eq!(
+            format_dotnet("{0} 在 {1} 上线了", &["网名"]),
+            "网名 在 {1} 上线了",
+            "越界占位符原样保留、不 panic（C# FormatException 面不在范围）"
+        );
+        assert_eq!(format_dotnet("no-placeholder", &["x"]), "no-placeholder");
     }
 }

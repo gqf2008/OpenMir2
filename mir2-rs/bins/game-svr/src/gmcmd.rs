@@ -149,6 +149,15 @@ pub fn install_test_permission_from_env() -> Result<u8, String> {
 pub fn startup_permission() -> u8 {
     *TEST_PERMISSION.get().unwrap_or(&0)
 }
+
+/// 测试缝已安装时的权限（未安装 ⇒ `None`）。
+///
+/// 登录权限回填（卡 `openmir2-oracle-defect-gm-script`，A12/T-317）用它区分「缝未装」与
+/// 「缝装了 0」：未装 ⇒ 回落 `[Setup] StartPermission`；装了 ⇒ 以注入值为 `StartPermission`。
+#[must_use]
+pub fn installed_test_permission() -> Option<u8> {
+    TEST_PERMISSION.get().copied()
+}
 /// oracle `CommandHelp.NowCurrDateTime`（`CommandHelp.cs`）。
 pub const NOW_CURR_DATETIME: &str = "当前日期时间: ";
 /// `HelpCommandGroup.Fallback`（`CommandSystem.cs:281-307`）。
@@ -244,6 +253,13 @@ pub const DISABLE_GUILD_CHAT: &str = "[禁止行会聊天]";
 pub const ENABLE_JOIN_GUILD: &str = "[允许加入行会]";
 /// `CommandHelp.DisableJoinGuild`（`CommandHelp.cs:121`；`AllowGuild=false` 时发）。
 pub const DISABLE_JOIN_GUILD: &str = "[禁止加入行会]";
+/// `CommandHelp.EnableAuthAllyGuild`（`CommandHelp.cs:122`；`EnableAuthAlly=true` 时发）。
+///
+/// oracle 的发点（`src/Modules/GameCommand/Commands/AuthallyCommand.cs:13-20`）整段被注释；
+/// 意图臂（卡 `openmir2-guild-ally-intent`，T-332）恢复。
+pub const ENABLE_AUTH_ALLY_GUILD: &str = "[允许行会联盟]";
+/// `CommandHelp.DisableAuthAllyGuild`（`CommandHelp.cs:123`；`EnableAuthAlly=false` 时发）。
+pub const DISABLE_AUTH_ALLY_GUILD: &str = "[禁止行会联盟]";
 /// `DisableFilterCommand.cs:15` 内联字面量（`SystemShare.FilterWord` 翻为 true 时发）。
 pub const DISABLE_FILTER_ENABLED: &str = "已启用文字过滤。";
 /// `DisableFilterCommand.cs:19` 内联字面量（翻为 false 时发）。部署启动 `GameApp.cs:70` 置 true
@@ -354,12 +370,6 @@ pub const START_WAR_MSG_FMT: &str = "[{0} 攻城战已经开始]";
 /// ⇒ 无参支零帧（源码文本「列全部城堡金库」真机不可达）。
 pub const NOTE_SBK_GOLD_NO_ARG: &str =
     "SabukWallGold 无参：CastleManager.GetCastleGoldInfo 的 List.Add 被注释 ⇒ list 恒空 ⇒ 零帧";
-/// `ChangeSabukLordCommand.cs:35` 的 `castle.GetCastle(guild)`：`castle` 静态类型 `IUserCastle`，
-/// 接口只声明 `GetCastle(IGuild)`（`IUserCastle.cs:130`），而 `UserCastle.GetCastle(IGuild)`
-/// 是 `throw new NotImplementedException()`（`UserCastle.cs:644-647`）⇒ 外层 catch 吞 ⇒
-/// 零帧且**无状态改**；其后的 SS_211/绿字不可达。
-pub const NOTE_GET_CASTLE_NOT_IMPL: &str =
-    "沙城：UserCastle.GetCastle(IGuild) 抛 NotImplementedException（UserCastle.cs:644-647）⇒ 零帧、无状态改；SS_211/绿字不可达";
 /// `ChangeSabukLordCommand.cs:22` 的 `bool.Parse(@params[2])` 失败（FormatException）被 catch 吞。
 pub const NOTE_BOOL_PARSE: &str =
     "沙城：bool.Parse(第三参) 失败 ⇒ FormatException 被 catch 吞 ⇒ 零帧（先于空名/城堡/行会检查）";
@@ -1242,6 +1252,22 @@ pub struct GmCastleWarRequest {
     pub start: bool,
 }
 
+/// `@沙城` 的授城请求（`ChangeSabukLordCommand.cs:39` 的 `castle.GetCastle(guild)`）。
+///
+/// oracle 这一跳落在接口桩 `UserCastle.GetCastle(IGuild)`（`UserCastle.cs:644-647`，throw）
+/// 上被 catch 吞 ⇒ 零帧、无状态改；本仓反向（卡 `openmir2-castle-gm-grant`，白名单 T-38
+/// 末句）：命令体只装请求，宿主 [crate::apply_pending_gm_castle_commands] 执行真实
+/// `GetCastle(GuildInfo)` 链（状态 + 落盘 + 双 `RefMemberName` + 全服广播 + SS_204）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GmChangeLordRequest {
+    /// `CastleMgr.Find(name)` 命中的下标（`world.castles` 序）。
+    pub castle_index: usize,
+    /// `FindGuild` 命中的会名（精确比较；宿主按名取 `GuildState` 做 `RefMemberName`）。
+    pub guild_name: String,
+    /// 第三参 `bool.Parse` 的结果（true ⇒ 额外 `SS_211`，单服只记日志）。
+    pub bo_flag: bool,
+}
+
 /// `@SabukWallGold` 对 `castle.TotalGold` 的写（宿主落地）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GmSbkGoldRequest {
@@ -1474,6 +1500,30 @@ pub struct GmSession {
     /// `SendMsg(RM_LEVELUP)`（泵发 `SM_LEVELUP`/`SM_ABILITY`/`SM_SUBABILITY` 三条直连帧）。
     /// 本仓命令体纯 ⇒ 宿主在同一事件内按本标记落地。
     pub pending_level_up: Option<u8>,
+    /// **`@加入门派` 的会话态落地标记**（卡 `openmir2-guild-gm-writeback`，S1）：
+    /// oracle 命令体翻的是**同一个** `PlayObject.AllowGuild`（`LetGuildCommand.cs:12`），
+    /// 而本仓消费侧（`guild_cmd::Ctx::allow_guild` 的 1038 门）读的是 `SessionGround.guild`
+    /// 缓存 ⇒ 命令体仍只翻 [`Self::allow_guild`] 镜像，宿主在同一事件内按本标记把镜像落到
+    /// 消费侧（`lib.rs::apply_pending_gm_guild_commands`）。一次性语义：`execute` 入口清空。
+    pub pending_allow_guild: bool,
+    /// **`@禁止行会信息` 的会话态落地标记**（卡 `openmir2-guild-gm-writeback`，S1）：
+    /// 同上；消费侧是本仓的行会聊天门（`SessionGround.guild.ban_guild_chat`，`true` = 允许）。
+    pub pending_ban_guild_chat: bool,
+    /// **`@联盟` 会长支的落地标记**（卡 `openmir2-guild-ally-master-path`，S2）：
+    /// oracle 命令体直接调 `ClientGuildAlly()`（`src/Modules/GameCommand/Commands/AuthCommand.cs:14`）；
+    /// 本仓 `GmWorld` 只有只读视图 ⇒ 命令体只装一次性标记，宿主在
+    /// `lib.rs::apply_pending_gm_guild_commands` 里复用
+    /// `guild_cmd::handle_guild_cmd(CM_GUILDALLY)`（与客户端 1044 同一实现）出帧。
+    pub pending_ally: bool,
+    /// **`@取消联盟` 会长支的落地标记**（同卡）：oracle 取 `@params[0]`
+    /// （`src/Modules/GameCommand/Commands/AuthCancelCommand.cs:18-21`）⇒ 本仓装第一个参数，
+    /// 宿主以 `CM_GUILDBREAKALLY` 复用会话层实现。
+    pub pending_break_ally: Option<String>,
+    /// **`@允许联盟` 意图臂的落地标记**（卡 `openmir2-guild-ally-intent`，T-332）：
+    /// oracle 命令体翻会长行会的 `GuildInfo.EnableAuthAlly`（`src/Modules/GameCommand/Commands/AuthallyCommand.cs:13-20`，
+    /// 该行在 oracle 被注释 ⇒ 字面臂真 no-op）。意图臂下命令体只算新值装标记，
+    /// 宿主在 `lib.rs::apply_pending_gm_guild_commands` 里翻 `GuildState::enable_auth_ally`。
+    pub pending_ally_toggle: Option<bool>,
 
     // ---- 族 T · 会话开关/骑马（`PlayObject` 同生命周期字段；ctor 缺省见 `Default`）----
     /// `PlayObject.AllowDeal`（ctor true，`PlayObject.cs:1008`；`@交易` 翻转）。
@@ -1556,6 +1606,11 @@ pub struct GmSession {
     pub pending_sbk_gold: Option<GmSbkGoldRequest>,
     /// `@StartContest`：范围 1000 内玩家的 `FightZoneDieCount=0`（宿主写 `saves`）。
     pub pending_start_contest: Option<GmStartContestRequest>,
+    /// **待落地的授城**（卡 `openmir2-castle-gm-grant`，S1/D1-B1）：`@沙城` 的
+    /// `castle.GetCastle(guild)` 在 oracle 落接口桩被吞；本仓命令体只装请求，宿主执行
+    /// `UserCastle::get_castle` + 落盘 + 双 `RefMemberName`(42) + 全服广播(252) + SS_204，
+    /// `bo_flag` 的 SS_211 只记日志（单服无 planes 对端）。
+    pub pending_change_lord: Option<GmChangeLordRequest>,
 
     // ---- 族 W · 行会（4 条）----
     /// `@创建行会`：`GuildMgr.AddGuild` + SS_205 + 绿字（宿主落地）。
@@ -1602,6 +1657,11 @@ impl Default for GmSession {
             pending_use_item: None,
             pending_clear_bag: None,
             pending_level_up: None,
+            pending_allow_guild: false,
+            pending_ban_guild_chat: false,
+            pending_ally: false,
+            pending_break_ally: None,
+            pending_ally_toggle: None,
             allow_deal: true,
             allow_guild: false,
             ban_shout: true,
@@ -1627,6 +1687,7 @@ impl Default for GmSession {
             pending_castle_war: None,
             pending_sbk_gold: None,
             pending_start_contest: None,
+            pending_change_lord: None,
             pending_add_guild: None,
             pending_del_guild: None,
             pending_end_guild: None,
@@ -2040,6 +2101,11 @@ pub struct GmWorld<'a> {
     /// `false` = 脚本 `GMEXECUTE` 桥/测试未注入 ⇒ 有副作用的 M 命令走 `log_note` 退化零帧
     /// （不伪造 pending；部署脚本无这 6 条的不可达调用）。
     pub m_host: bool,
+    /// **行会意图臂**（卡 `openmir2-guild-ally-intent`，T-332；D6=A）：`true` = 意图臂。
+    ///
+    /// 由宿主从 `mir2_shared::guild_intent::current()` 参数化传入（启动期读一次）；
+    /// `false` = oracle 字面臂（`@允许联盟` 真 no-op，保持零帧 + note）。
+    pub guild_intent: bool,
     /// `SystemShare.FilterWord`（**全局可变位**，`SystemShare.cs:157` 声明、部署启动
     /// `GameApp.cs:70` 置 true；`@DisableFilter` 翻转）的宿主侧共享单元。
     ///
@@ -2075,6 +2141,7 @@ impl<'a> GmWorld<'a> {
             caller_guild: None,
             filter_word: None,
             horse_plate_mount: None,
+            guild_intent: false,
         }
     }
 
@@ -2100,6 +2167,14 @@ impl<'a> GmWorld<'a> {
     #[must_use]
     pub fn with_speaker(mut self, speaker: &'a str) -> Self {
         self.speaker = speaker;
+        self
+    }
+
+    /// 注入行会意图臂（卡 `openmir2-guild-ally-intent`，T-332）：宿主从
+    /// `mir2_shared::guild_intent::current()` 参数化传入；测试直接给值。
+    #[must_use]
+    pub fn with_guild_intent(mut self, intent: bool) -> Self {
+        self.guild_intent = intent;
         self
     }
 
@@ -2352,25 +2427,55 @@ fn no_frames(note: &'static str) -> GmResult {
 /// `AuthCommand.Execute`（`AuthCommand.cs:12-17`）：
 /// `if (PlayerActor.IsGuildMaster()) PlayerActor.ClientGuildAlly();`
 ///
-/// - 非会长 ⇒ oracle 不进 `ClientGuildAlly` ⇒ **零帧**（本函数照抄）；
-/// - 会长 ⇒ `ClientGuildAlly`（`PlayObject.Operate.cs:1465-1523`）会发
-///   `SM_GUILDMAKEALLY_OK` / `SM_GUILDMAKEALLY_FAIL(n8)`（n8 = -1..-4），成功支还
-///   `SendServerGroupMsg(SS_207)` + 行会消息 + 行会态改写 ⇒ 依赖**可写行会态**与 G11 跨服，
-///   宿主未建模（whitelist **T-263**，本臂只留 `log_note`）。
-fn auth(world: &GmWorld<'_>) -> GmResult {
+/// - 非会长 ⇒ oracle 不进 `ClientGuildAlly` ⇒ **零帧**（本函数照抄，note 只作出处登记）；
+/// - 会长 ⇒ `ClientGuildAlly`（`PlayObject.Operate.cs:1465-1523`）⇒ 装 `pending_ally`，
+///   宿主复用 `guild_cmd::handle_guild_cmd(CM_GUILDALLY)` 发 `769`（n8 = -1/-4；
+///   `-2/-3/768` 在 `EnableAuthAlly` 恒 false 下不可达，与客户端 1044 同一实现）。
+fn auth(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if world.is_guild_master(world.speaker) {
-        return no_frames(
-            "Auth 会长路径：ClientGuildAlly（Operate.cs:1465-1523，SM_GUILDMAKEALLY_OK/_FAIL(n8) + SS_207 + 行会态改写）宿主未接（whitelist T-263）",
-        );
+        sess.pending_ally = true;
+        return silent_hit();
     }
     no_frames("Auth 非会长 ⇒ oracle 不进 ClientGuildAlly ⇒ 零帧（AuthCommand.cs:14）")
 }
 
+/// 命中且命令体零帧（帧由宿主按 `pending_*` 落地；oracle 命令体直接调 `PlayerActor` 方法）。
+fn silent_hit() -> GmResult {
+    GmResult {
+        found: true,
+        parsed: true,
+        ..GmResult::default()
+    }
+}
+
 /// `AuthallyCommand.Execute`（`AuthallyCommand.cs:9-23`）：
 /// `if (PlayerActor.IsGuildMaster()) { /* 翻转 EnableAuthAlly + 两条 SysMsg 全被注释 */ } return;`
-/// ⇒ **两条分支都零帧**（真 no-op）；这里仍按 `IsGuildMaster` 分两条 note，便于窗口定位。
-fn authally(world: &GmWorld<'_>) -> GmResult {
+///
+/// - **字面臂**（缺省）：照搬注释态 ⇒ 两条分支都零帧（真 no-op），只留 note 便于窗口定位；
+/// - **意图臂**（卡 `openmir2-guild-ally-intent`，T-332；`MIR2_GUILD_INTENT=intent`）：
+///   会长支算新值（`!EnableAuthAlly`）装 `pending_ally_toggle` 并回一条绿字
+///   `[允许行会联盟]` / `[禁止行会联盟]`（`src/Modules/GameCommand/CommandHelp.cs:122-123`），
+///   翻转由宿主落地（`GmWorld` 只读）。
+fn authally(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if world.is_guild_master(world.speaker) {
+        if world.guild_intent {
+            if let Some(guild_name) = world.guilds.member_of_guild(world.speaker) {
+                if let Some(guild) = world.guilds.find_guild(guild_name) {
+                    let new_value = !guild.enable_auth_ally;
+                    sess.pending_ally_toggle = Some(new_value);
+                    return GmResult::one(
+                        GmColor::Green,
+                        if new_value {
+                            ENABLE_AUTH_ALLY_GUILD.to_string()
+                        } else {
+                            DISABLE_AUTH_ALLY_GUILD.to_string()
+                        },
+                    );
+                }
+            }
+            // 会长必然有会（`is_guild_master` 已按 `member_of_guild` 判定）——防御性落回 note。
+            return no_frames("Authally 意图臂：会长名下无行会态（防御支）⇒ 零帧（不伪造翻转）");
+        }
         return no_frames(
             "Authally 会长支：EnableAuthAlly 翻转与两条 SysMsg 在 AuthallyCommand.cs:12-21 全被注释 ⇒ 零帧",
         );
@@ -2383,16 +2488,18 @@ fn authally(world: &GmWorld<'_>) -> GmResult {
 /// if (@params == null || @params.Length <= 0) return;
 /// if (PlayerActor.IsGuildMaster()) PlayerActor.ClientGuildBreakAlly(@params[0]);
 /// ```
-/// 空参 / 非会长 ⇒ **零帧**；会长 ⇒ `ClientGuildBreakAlly`（`PlayObject.Operate.cs:1525-1560`）
-/// 发 `SM_GUILDBREAKALLY_OK` / `SM_GUILDMAKEALLY_FAIL(0)` + `SS_207` + 行会态改写 ⇒ 未建模（T-263）。
-fn auth_cancel(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+/// 空参 / 非会长 ⇒ **零帧**；会长 ⇒ `ClientGuildBreakAlly(@params[0])`（`PlayObject.Operate.cs:1525-1560`）
+/// ⇒ 装 `pending_break_ally`（第一个参数），宿主复用 `handle_guild_cmd(CM_GUILDBREAKALLY)`
+/// 发 `769/0`（`770` 在 `GuildAllList` 恒空的生产臂不可达，与客户端 1045 同一实现）。
+fn auth_cancel(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if parameters.trim().is_empty() {
         return no_frames("AuthCancel 空参 ⇒ AuthCancelCommand.cs:14-17 return（零帧）");
     }
     if world.is_guild_master(world.speaker) {
-        return no_frames(
-            "AuthCancel 会长路径：ClientGuildBreakAlly（Operate.cs:1525-1560，SM_GUILDBREAKALLY_OK / SM_GUILDMAKEALLY_FAIL + SS_207 + 行会态改写）宿主未接（whitelist T-263）",
-        );
+        // oracle `@params[0]`：按空格切第一个 token（`AuthCancelCommand.cs:18-21`）。
+        sess.pending_break_ally =
+            Some(parameters.split(' ').next().unwrap_or_default().to_string());
+        return silent_hit();
     }
     no_frames("AuthCancel 非会长 ⇒ oracle return ⇒ 零帧（AuthCancelCommand.cs:18-21）")
 }
@@ -2464,7 +2571,11 @@ fn password_lock_gate(parameters: &str, cfg: &GmConfig) -> GmResult {
 // `if (BanGuildChat) → EnableGuildChat` —— 「拒聊位开」显示「允许群聊」。1:1 照抄不修。
 //
 // 消费点（`PlayObject.Operate` 交易门/加会门等）语义本卡**不改**（卡面 forbidden）：
-// 命令体只翻转会话镜像 + 回执。
+// 命令体只翻转会话镜像 + 回执。其中 `AllowGuild`（加人门）与 `BanGuildChat`（行会聊天门）的
+// **会话落地**由卡 `openmir2-guild-gm-writeback`（S1）补齐：命令体仍只翻镜像 + 装
+// `pending_allow_guild` / `pending_ban_guild_chat`，宿主在 `apply_pending_gm_guild_commands`
+// 里落到 `SessionGround.guild`；`AllowDeal` 仍不落地（交易门读 `trade::DealState`），
+// `BanShout` 由喊话门直读本镜像（已落地）。
 
 /// `LetTradeCommand.Execute`（`LetTradeCommand.cs:10-22`，现网 `@交易`）。
 fn let_trade(sess: &mut GmSession) -> GmResult {
@@ -2479,6 +2590,8 @@ fn let_trade(sess: &mut GmSession) -> GmResult {
 /// `LetGuildCommand.Execute`（`LetGuildCommand.cs:10-23`，现网 `@加入门派`）。
 fn let_guild(sess: &mut GmSession) -> GmResult {
     sess.allow_guild = !sess.allow_guild;
+    // 消费侧是 `SessionGround.guild`（1038 门）⇒ 装落地标记（卡 `openmir2-guild-gm-writeback`）。
+    sess.pending_allow_guild = true;
     green(if sess.allow_guild {
         ENABLE_JOIN_GUILD
     } else {
@@ -2499,6 +2612,8 @@ fn let_shout(sess: &mut GmSession) -> GmResult {
 /// `BanGuildChatCommand.Execute`（`BanGuildChatCommand.cs:10-22`，现网 `@禁止行会信息`）。
 fn ban_guild_chat(sess: &mut GmSession) -> GmResult {
     sess.ban_guild_chat = !sess.ban_guild_chat;
+    // 消费侧是 `SessionGround.guild.ban_guild_chat`（行会聊天门）⇒ 装落地标记（同卡）。
+    sess.pending_ban_guild_chat = true;
     green(if sess.ban_guild_chat {
         ENABLE_GUILD_CHAT
     } else {
@@ -3391,15 +3506,18 @@ fn sbk_gold(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> GmRe
 ///
 /// 第三参**存在**时先 `bool.Parse`（非法 ⇒ FormatException 被吞 ⇒ 零帧，先于空名检查）；
 /// 空名 ⇒ 红 Help；城堡不存在 ⇒ 红；行会不存在 ⇒ 红 `行会 X还没建立!!!`；
-/// 两者都在 ⇒ `castle.GetCastle(guild)`——`castle` 静态类型 `IUserCastle` 只声明
-/// `GetCastle(IGuild)`，其实现是 `throw new NotImplementedException()`
-/// （`UserCastle.cs:644-647`）⇒ **零帧、无状态改**，绿字/SS_211 不可达。
-fn change_sabuk_lord(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+/// 两者都在 ⇒ `castle.GetCastle(guild)`——oracle 这一跳落在接口桩
+/// `UserCastle.GetCastle(IGuild)`（`UserCastle.cs:644-647`，throw）上被 catch 吞 ⇒ 零帧、
+/// 无状态改。**本仓反向（卡 `openmir2-castle-gm-grant`，S1/D1-B1，白名单 T-38 末句）**：
+/// 装一次性 `pending_change_lord`，由宿主执行真实 `GetCastle(GuildInfo)` 链（状态写入 +
+/// 落盘 + 旧/新行会双 `RefMemberName` + 全服广播 + SS_204）；末尾绿字照 oracle
+/// `PlayerActor.SysMsg(castle.sName + " 所属行会已经更改为 " + sGuildName, Green, Hint)`。
+fn change_sabuk_lord(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> GmResult {
     let params = split_params(parameters);
     let s_castle = params.first().copied().unwrap_or("");
     let s_guild = params.get(1).copied().unwrap_or("");
     // `bool boFlag = @params.Length > 2 && bool.Parse(@params[2]);`（先 Parse，后空名检查）。
-    let _bo_flag = if params.len() > 2 {
+    let bo_flag = if params.len() > 2 {
         match parse_dotnet_bool(params[2]) {
             Some(v) => v,
             None => return no_frames(NOTE_BOOL_PARSE),
@@ -3410,18 +3528,26 @@ fn change_sabuk_lord(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     if s_castle.is_empty() || s_guild.is_empty() {
         return red(CHANGE_LORD_HELP.to_string());
     }
-    if world.castle_index(s_castle).is_none() {
+    let Some(castle_index) = world.castle_index(s_castle) else {
         return red(dotnet_format(CASTLE_NOT_FOUND_FMT, &[s_castle.to_string()]));
-    }
+    };
     if !world.guild_exists(s_guild) {
         return red(dotnet_format(
             CHANGE_LORD_GUILD_MISSING_FMT,
             &[s_guild.to_string()],
         ));
     }
-    // 两门都过 ⇒ `GetCastle(IGuild)` 抛 NotImplementedException；`GetCastle(GuildInfo)` 的
-    // 归属改写/广播（SS_204/绿字）不可达。`boFlag` 下的 SS_211 同样不可达。
-    no_frames(NOTE_GET_CASTLE_NOT_IMPL)
+    // `GetCastle(GuildInfo)` 的绿字用 `castle.sName`（配置里的城堡名），不是参数原串。
+    let castle_name = world
+        .world
+        .and_then(|w| w.castles.get(castle_index))
+        .map_or_else(|| s_castle.to_string(), |c| c.name.clone());
+    sess.pending_change_lord = Some(GmChangeLordRequest {
+        castle_index,
+        guild_name: s_guild.to_string(),
+        bo_flag,
+    });
+    green(format!("{castle_name} 所属行会已经更改为 {s_guild}"))
 }
 
 /// `ForcedWallconquestWarCommand.Execute`（`ForcedWallconquestWarCommand.cs:14-56`，
@@ -5349,9 +5475,15 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
     sess.pending_castle_war = None;
     sess.pending_sbk_gold = None;
     sess.pending_start_contest = None;
+    sess.pending_change_lord = None;
     sess.pending_add_guild = None;
     sess.pending_del_guild = None;
     sess.pending_end_guild = None;
+    sess.pending_allow_guild = false;
+    sess.pending_ban_guild_chat = false;
+    sess.pending_ally = false;
+    sess.pending_break_ally = None;
+    sess.pending_ally_toggle = None;
     let Some((command, parameters)) = parse_command(line) else {
         return GmResult::default();
     };
@@ -5518,9 +5650,9 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
         Imp::Announcement => no_frames(
             "Announcement：AnnouncementCommand.cs:14-41 命令体整段被注释 ⇒ 真 no-op（零帧）",
         ),
-        Imp::Auth => auth(world),
-        Imp::Authally => authally(world),
-        Imp::AuthCancel => auth_cancel(parameters, world),
+        Imp::Auth => auth(sess, world),
+        Imp::Authally => authally(sess, world),
+        Imp::AuthCancel => auth_cancel(parameters, sess, world),
         Imp::GuildWar => no_frames(
             "GuildWar：GuildWarCommand.cs:12-15 体只有 if (Permission < 6) return ⇒ 过权限门后零帧",
         ),
@@ -5596,7 +5728,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
         // ---- 族 C · 城堡/赛事（5）----
         Imp::ContestPoint => contest_point(parameters, world),
         Imp::SbkGold => sbk_gold(parameters, world, sess),
-        Imp::ChangeLord => change_sabuk_lord(parameters, world),
+        Imp::ChangeLord => change_sabuk_lord(parameters, world, sess),
         Imp::ForcedWallWar => forced_wallconquest_war(parameters, world, sess),
         Imp::StartContestCmd => start_contest(world, sess),
 
@@ -7865,9 +7997,15 @@ mod tests {
             "@GuildWar",
             "@SbkDoor",
         ] {
-            let (r, _) = run(cmd);
+            let (r, sess) = run(cmd);
             assert_eq!(texts(&r), vec![(GmColor::Red, PERMISSION_TOO_LOW)], "{cmd}");
             assert!(r.frames.is_empty(), "{cmd}");
+            // S2 负向：权限门在命令体之前，`pending_*` 一个都不许被置上。
+            assert!(!sess.pending_ally, "{cmd} 权限不足不许装联盟标记");
+            assert!(
+                sess.pending_break_ally.is_none(),
+                "{cmd} 权限不足不许装断盟标记"
+            );
         }
         // 权限满足：4 条真 no-op + 联盟/取消联盟 的非会长路径 ⇒ 零帧零消息
         for cmd in [
@@ -7879,13 +8017,19 @@ mod tests {
             "@取消联盟",
             "@取消联盟 某会",
         ] {
-            let (r, _) = run_gm(cmd);
+            let (r, sess) = run_gm(cmd);
             assert!(r.found && r.parsed, "{cmd}");
             assert!(
                 r.msgs.is_empty() && r.frames.is_empty(),
                 "{cmd} 应零帧零消息"
             );
             assert!(r.log_note.is_some(), "{cmd} 必须留 oracle 出处 note");
+            // S2 负向：非会长 / 空参支不得装标记（否则宿主会替 oracle 多出一帧）。
+            assert!(!sess.pending_ally, "{cmd} 非会长支不许装联盟标记");
+            assert!(
+                sess.pending_break_ally.is_none(),
+                "{cmd} 非会长支不许装断盟标记"
+            );
         }
     }
 
@@ -7912,8 +8056,11 @@ mod tests {
         }
     }
 
-    /// `联盟` / `取消联盟` 的**会长支**：oracle 会进 `ClientGuildAlly`/`ClientGuildBreakAlly`
-    /// （帧 + `SS_207`），宿主未建模 ⇒ 只留 note（whitelist T-263），不许静默当等价。
+    /// `联盟` / `取消联盟` 的**会长支**（卡 `openmir2-guild-ally-master-path`，S2）：
+    /// oracle 会长支直接调 `ClientGuildAlly`/`ClientGuildBreakAlly`；本仓命令体装
+    /// `pending_ally` / `pending_break_ally`，宿主复用 `guild_cmd::handle_guild_cmd` 出帧。
+    /// **T-263 收口**：会长支不得再留 `log_note`（note 只允许出现在非会长/空参等 oracle 零帧支）。
+    /// 变异红：把置位删回 `no_frames` ⇒ 本用例红。
     #[test]
     fn batch5a_guild_master_path_is_registered_not_silent() {
         let mut gm = mir2_world_bevy::GuildManager::new();
@@ -7934,27 +8081,28 @@ mod tests {
             caller_guild: None,
             filter_word: None,
             horse_plate_mount: None,
+            guild_intent: false,
         };
         assert!(world.is_guild_master("boss"), "chief 必须是会长（rank 1）");
         let mut sess = GmSession {
             permission: 10,
             ..GmSession::default()
         };
-        for (cmd, needle) in [
-            ("@联盟", "ClientGuildAlly"),
-            ("@取消联盟 测试会", "ClientGuildBreakAlly"),
-        ] {
-            let r = execute(&mut sess, &GmConfig::default(), &world, cmd);
-            assert!(
-                r.msgs.is_empty() && r.frames.is_empty(),
-                "{cmd} 会长支只留 note"
-            );
-            let note = r.log_note.unwrap_or("");
-            assert!(
-                note.contains(needle) && note.contains("T-263"),
-                "{cmd} note={note}"
-            );
-        }
+        let r = execute(&mut sess, &GmConfig::default(), &world, "@联盟");
+        assert!(r.found && r.parsed, "命令必须命中");
+        assert!(r.msgs.is_empty() && r.frames.is_empty(), "命令体零帧");
+        assert!(r.log_note.is_none(), "会长支不得再留 note（T-263 收口）");
+        assert!(sess.pending_ally, "必须装联盟落地标记");
+        let r = execute(&mut sess, &GmConfig::default(), &world, "@取消联盟 测试会");
+        assert!(r.found && r.parsed);
+        assert!(r.msgs.is_empty() && r.frames.is_empty());
+        assert!(r.log_note.is_none(), "会长支不得再留 note（T-263 收口）");
+        assert!(!sess.pending_ally, "execute 入口清空上一条标记");
+        assert_eq!(
+            sess.pending_break_ally.as_deref(),
+            Some("测试会"),
+            "装 @params[0]"
+        );
     }
 
     fn texts(r: &GmResult) -> Vec<(GmColor, &str)> {
@@ -10968,6 +11116,33 @@ mod tests {
         }
     }
 
+    /// **S1（卡 `openmir2-guild-gm-writeback`）**：`@加入门派` / `@禁止行会信息` 翻转后必须装
+    /// **一次性**落地标记（宿主 `apply_pending_gm_guild_commands` 落到 `SessionGround.guild`）；
+    /// `execute` 入口清空旧标记 ⇒ 被权限门挡下或另一条命令不得把上一条的差量顺带落地。
+    /// 变异红：删置位 ⇒ 首段红；删入口清空 ⇒ 第二段红。
+    #[test]
+    fn guild_toggles_set_one_shot_landing_flags() {
+        let mut sess = GmSession {
+            permission: 10,
+            ..GmSession::default()
+        };
+        let r = exec(&mut sess, &GmConfig::default(), "@加入门派");
+        assert_eq!(texts(&r), vec![(GmColor::Green, ENABLE_JOIN_GUILD)]);
+        assert!(sess.pending_allow_guild, "翻完必须装落地标记");
+        assert!(!sess.pending_ban_guild_chat);
+        // 下一条命令（另一 toggle）⇒ 上一标记被入口清空，只保留本条。
+        let r = exec(&mut sess, &GmConfig::default(), "@禁止行会信息");
+        assert_eq!(texts(&r), vec![(GmColor::Green, DISABLE_GUILD_CHAT)]);
+        assert!(!sess.pending_allow_guild, "execute 入口必须清空旧标记");
+        assert!(sess.pending_ban_guild_chat);
+        // 权限 0（现网生产默认）：被门挡下 ⇒ 不翻、不装标记（G1 不新增可达入口）。
+        let mut gated = GmSession::default();
+        let r = exec(&mut gated, &GmConfig::default(), "@加入门派");
+        assert_eq!(texts(&r), vec![(GmColor::Red, PERMISSION_TOO_LOW)]);
+        assert!(!gated.allow_guild);
+        assert!(!gated.pending_allow_guild);
+    }
+
     /// 带参不影响 toggle（`Execute(IPlayerActor)` 单参 ⇒ `GameCommand.Handle` case 1 根本
     /// 不拆参数串）：`@交易 任意参数` 与 `@交易` 同答、同状态面。
     #[test]
@@ -13680,10 +13855,10 @@ mod tests {
     }
 
     /// `@沙城`：第三参 `bool.Parse` 非法 ⇒ **零帧**（先于空名/城堡/行会检查）；
-    /// 空名 ⇒ 红 Help；城堡/行会不存在 ⇒ 红；两者都在 ⇒ **零帧无状态改**
-    /// （`UserCastle.GetCastle(IGuild)` 抛 NotImplementedException）。
+    /// 空名 ⇒ 红 Help；城堡/行会不存在 ⇒ 红；两者都在 ⇒ 装一次性授城请求 + 绿字
+    /// （S1 反向，白名单 T-38 末句；oracle 原文落接口桩被吞）。`bo_flag` 随第三参。
     #[test]
-    fn c_change_sabuk_lord_not_impl() {
+    fn c_change_sabuk_lord_stages_grant() {
         let mut guilds = mir2_world_bevy::GuildManager::new();
         assert!(guilds.add_guild("测试会", "boss", &mir2_world_bevy::GuildConfig::default()));
         let mut world = c_world();
@@ -13731,16 +13906,31 @@ mod tests {
             )),
             vec![(GmColor::Red, "行会 无此会还没建立!!!")]
         );
-        // 两者都在 ⇒ GetCastle(IGuild) NotImpl ⇒ 零帧 + note；合法 bool 三形态都仍零帧。
-        for third in [None, Some("True"), Some("false")] {
+        // 两者都在 ⇒ 装一次性授城请求 + 绿字（`castle.sName` 取自世界，不是参数原串）。
+        for (third, bo_flag) in [(None, false), (Some("True"), true), (Some("false"), false)] {
             let line = match third {
                 Some(v) => format!("@沙城 沙巴克 测试会 {v}"),
                 None => "@沙城 沙巴克 测试会".to_string(),
             };
             let r = execute(&mut sess, &GmConfig::default(), &view, &line);
-            assert!(r.msgs.is_empty() && r.frames.is_empty(), "{line} 零帧");
-            let note = r.log_note.expect("NotImpl 登记");
-            assert!(note.contains("NotImplemented"), "{line}: {note}");
+            assert_eq!(
+                texts(&r),
+                vec![(GmColor::Green, "沙巴克 所属行会已经更改为 测试会")],
+                "{line}"
+            );
+            assert!(r.frames.is_empty(), "{line} 无直发帧");
+            assert_eq!(
+                sess.pending_change_lord,
+                Some(GmChangeLordRequest {
+                    castle_index: 0,
+                    guild_name: "测试会".to_string(),
+                    bo_flag,
+                }),
+                "{line}"
+            );
+            // `execute` 入口清空全部一次性 pending：下一条命令（红 Help）不得带走上一笔。
+            let _ = execute(&mut sess, &GmConfig::default(), &view, "@沙城");
+            assert!(sess.pending_change_lord.is_none(), "{line} 入口清空");
         }
     }
 
@@ -14182,6 +14372,66 @@ mod tests {
         assert!(!seeded.allow_group_re_call);
         assert!(!seeded.allow_guild_re_call);
     }
+    /// **卡 `openmir2-guild-ally-intent`（T-332）**：`@允许联盟` 意图臂会长支——命令体只算新值
+    /// 装 `pending_ally_toggle` + 一条绿字；字面臂（缺省）仍零帧 + note、不装标记。
+    /// 牙：删 `pending_ally_toggle` 置位 ⇒ 红；把字面臂也改成出绿字 ⇒ 红。
+    #[test]
+    fn authally_intent_arm_toggles_pending_and_greens() {
+        let guild_cfg = mir2_world_bevy::GuildConfig::default();
+        let mut gm = mir2_world_bevy::GuildManager::new();
+        assert!(gm.add_guild("测试会", "掌门", &guild_cfg));
+        let base = GmSession {
+            permission: 10,
+            ..GmSession::default()
+        };
+        // 1) 字面臂：零帧 + note；标记不装。
+        let mut literal = base.clone();
+        let world = GmWorld::new(&gm).with_speaker("掌门");
+        let r = execute(&mut literal, &GmConfig::default(), &world, "@允许联盟");
+        assert!(r.msgs.is_empty() && r.frames.is_empty(), "字面臂零帧");
+        assert!(
+            r.log_note.unwrap_or("").contains("全被注释"),
+            "字面臂必须留 oracle 注释态 note"
+        );
+        assert_eq!(literal.pending_ally_toggle, None, "字面臂不许装标记");
+        // 2) 意图臂：新值 true + 绿字 [允许行会联盟]。
+        let mut intent = base.clone();
+        let world = GmWorld::new(&gm)
+            .with_speaker("掌门")
+            .with_guild_intent(true);
+        let r = execute(&mut intent, &GmConfig::default(), &world, "@允许联盟");
+        assert_eq!(texts(&r), vec![(GmColor::Green, ENABLE_AUTH_ALLY_GUILD)]);
+        assert!(r.frames.is_empty());
+        assert_eq!(intent.pending_ally_toggle, Some(true));
+        // 3) 已开 ⇒ 翻回 false + [禁止行会联盟]。
+        gm.find_guild_mut("测试会").unwrap().enable_auth_ally = true;
+        let mut intent = base.clone();
+        let world = GmWorld::new(&gm)
+            .with_speaker("掌门")
+            .with_guild_intent(true);
+        let r = execute(&mut intent, &GmConfig::default(), &world, "@允许联盟");
+        assert_eq!(texts(&r), vec![(GmColor::Green, DISABLE_AUTH_ALLY_GUILD)]);
+        assert_eq!(intent.pending_ally_toggle, Some(false));
+    }
+
+    /// 意图臂**非会长**支不变：零帧 + note、不装标记（D2=A：本人开，仅会长）。
+    #[test]
+    fn authally_intent_arm_non_master_stays_zero_frames() {
+        let guild_cfg = mir2_world_bevy::GuildConfig::default();
+        let mut gm = mir2_world_bevy::GuildManager::new();
+        assert!(gm.add_guild("测试会", "掌门", &guild_cfg));
+        let mut sess = GmSession {
+            permission: 10,
+            ..GmSession::default()
+        };
+        let world = GmWorld::new(&gm)
+            .with_speaker("路人")
+            .with_guild_intent(true);
+        let r = execute(&mut sess, &GmConfig::default(), &world, "@允许联盟");
+        assert!(r.msgs.is_empty() && r.frames.is_empty());
+        assert!(r.log_note.unwrap_or("").contains("非会长"));
+        assert_eq!(sess.pending_ally_toggle, None);
+    }
 }
 
 /// **卡 `openmir2-test-permission-seam`**：`MIR2_TEST_PERMISSION` 注入缝的口径与行为。
@@ -14210,6 +14460,7 @@ mod test_permission_seam {
             caller_guild: None,
             filter_word: None,
             horse_plate_mount: Some(1),
+            guild_intent: false,
         }
     }
 

@@ -412,11 +412,16 @@ pub mod session;
 pub mod slave;
 pub mod space_move;
 pub mod special_monster;
+pub mod stone_mine;
 pub mod world;
 
 /// **P2-3a**：`map_id` 归属模型（stub 禁止实体、换图入口 fail-closed、不变式牙）的用例。
 #[cfg(test)]
 mod map_ownership_tests;
+
+/// **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：实体 `in_safe_zone` 生产写点（K12/K15/K16）。
+#[cfg(test)]
+mod safe_zone_flag_tests;
 
 pub use action::{ButchEvent, PushEvent, RushEvent, RushFrame, SkeletonEvent};
 pub use aoi::{
@@ -519,13 +524,17 @@ pub use special_monster::{
     SpecialSpawner, CHILD_LIMIT, RACE_BEE_QUEEN, RACE_CLONE_MONSTER, RACE_SPIDER_HOUSE,
     RM_MAGSTRUCK, RM_MAGSTRUCK_MINE, RM_SPELL, RM_STRUCK, RM_ZEN_BEE, ZEN_BEE_DELAY_MS,
 };
+pub use stone_mine::{
+    MapEventSlotMode, MineSwingOutcome, PileStoneEvent, StoneDrop, StoneMineConfig, StoneMineEvent,
+};
 pub use world::{
-    ownership_table_miss_first_map_id, ownership_table_misses, AttackSkillInput, AutoGetExpState,
-    BaseObjectMoveOutcome, Command, DigOutEvent, EntitySnapshot, ExtraAbilEventKind,
-    ExtraAbilExpiry, FireBurnEvent, FireWallOutcome, FloorItemView, HandoffAccept,
-    HideObserverKind, HitModeEvent, HomeMoveTarget, LampDuraChange, MirrorPromote, MirrorRoute,
-    MirrorSpec, MirrorUpsert, PassThroughHit, PassThroughOutcome, RouteCheck, RunStateExpiry,
-    SkillTrainEvent, SpaceMoveCastOutcome, StepBlock, StepOutcome, TickRecord, UEnhancerOutcome,
-    WeaponUpgradeEvent, WeaponUpgradeOutcome, World, YedoEvent, YedoRuntime, TICK_INTERVAL_MS,
+    ownership_table_miss_first_map_id, ownership_table_misses, AttackBattleState, AttackSkillInput,
+    AutoGetExpState, BaseObjectMoveOutcome, Command, DigOutEvent, EntitySnapshot,
+    ExtraAbilEventKind, ExtraAbilExpiry, FireBurnEvent, FireWallOutcome, FloorItemView,
+    HandoffAccept, HideObserverKind, HitModeEvent, HomeMoveTarget, LampDuraChange, MirrorPromote,
+    MirrorRoute, MirrorSpec, MirrorUpsert, PassThroughHit, PassThroughOutcome, PkSettlement,
+    RouteCheck, RunStateExpiry, SkillTrainEvent, SpaceMoveCastOutcome, StepBlock, StepOutcome,
+    TickRecord, UEnhancerOutcome, WeaponUpgradeEvent, WeaponUpgradeOutcome, World, YedoEvent,
+    YedoRuntime, TICK_INTERVAL_MS,
 };
 pub use world::{RefMsgCacheEntry, REF_MSG_CACHED_RANGE, REF_MSG_CACHE_TTL_MS};

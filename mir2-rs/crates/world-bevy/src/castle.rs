@@ -36,9 +36,10 @@
 //! | [`UserCastle::is_defense_ally_guild_n1`] | `UserCastle.cs:1052` | — |
 //! | [`UserCastle::is_defense_guild_n1`] | `UserCastle.cs:1057` | — |
 //!
-//! [`UserCastle::try_auto_occupy_n1`] 把 `PlayObject.Message.cs:324-334` 的**自动占领整链**建模为 no-op
-//! （该链在第一个 `castle.IsAttackGuild(MyGuild)` 就抛异常被吞 ⇒ 后续 `GetCastle`/`SS_211`/
-//! `StopWallconquestWar` 都不可达）。
+//! [`UserCastle::try_auto_occupy_n1`] 是 `PlayObject.Message.cs:324-334` 自动占领整链的
+//! **接口重载** no-op 入口（oracle 在第一个 `castle.IsAttackGuild(MyGuild)` 就抛异常被吞）。
+//! 真实 `GuildInfo` 重载语义已由 [`castle_war_tick`] 的反向链实现（白名单 T-335）；
+//! 本符号保留为 T-38 的 N1 表入口，生产不调用。
 //!
 //! ## 照搬的 oracle 怪行为（不是差异）
 //!
@@ -1075,8 +1076,11 @@ pub struct UserCastle {
     pub income_today_text: Option<String>,
     /// `AttackWarList`（申请登记表）。
     pub attack_war_list: Vec<AttackerInfo>,
-    /// `AttackGuildList`（本场攻方；含 `MasterGuild`）。
-    pub attack_guild_list: Vec<GuildId>,
+    /// `AttackGuildList`（本场攻方；含 `MasterGuild` 槽）。
+    ///
+    /// `None` = `Run` 开战时 `AttackGuildList.Add(MasterGuild)` 在 `MasterGuild == null`
+    /// 入列的 null 项（C# `List<IGuild>` 允许 null，`InPalaceGuildCount` 照加）——忠实表达。
+    pub attack_guild_list: Vec<Option<GuildId>>,
     /// `MainDoor`。
     pub main_door: Option<CastleUnit>,
     /// `LeftWall` / `CenterWall` / `RightWall`。
@@ -1412,16 +1416,16 @@ impl UserCastle {
                     self.war_date = Some(today);
                     // `UserCastle.cs:358` `StartCastleWarTick = HUtil32.GetTickCount()`。
                     self.start_castle_war_tick = now.tick_ms;
-                    self.attack_guild_list.push(guild);
+                    self.attack_guild_list.push(Some(guild));
                     self.attack_war_list.remove(idx);
                 }
                 i -= 1;
             }
             if self.under_war {
-                // `UserCastle.cs:365`：守方（可能为 `None`，oracle `MasterGuild` 为 null 时 `Add(null)` 是 no-op 效果）。
-                if let Some(master) = self.master_guild {
-                    self.attack_guild_list.push(master);
-                }
+                // `UserCastle.cs:365`：`AttackGuildList.Add(MasterGuild)`——`MasterGuild == null`
+                // 时 C# 也入列一个 null 项（`List<IGuild>` 允许 null）⇒ 用 `None` 忠实表达。
+                let master = self.master_guild;
+                self.attack_guild_list.push(master);
                 // `UserCastle.cs:366` StartWallconquestWar()。
                 events.extend(self.start_wallconquest_war());
                 // `UserCastle.cs:367` SaveAttackSabukWall()。
@@ -1801,7 +1805,8 @@ impl UserCastle {
 
     /// oracle `InPalaceGuildCount()`（`UserCastle.cs:604-607`）= `AttackGuildList.Count`。
     ///
-    /// 登记：语义是「攻城行会数」，**不是**皇宫内玩家数（盘点 §1.E）。
+    /// 登记：语义是「攻城行会数」，**不是**皇宫内玩家数（盘点 §1.E）。列表长度直接照抄
+    /// `Count`——含 `None` 的 null 城主槽（[`Self::attack_guild_list`] 的 `Vec<Option<_>>` 口径）。
     #[must_use]
     pub fn in_palace_guild_count(&self) -> usize {
         self.attack_guild_list.len()
@@ -1815,6 +1820,51 @@ impl UserCastle {
             .into_iter()
             .flatten()
             .any(|w| w.death && w.x == x && w.y == y)
+    }
+
+    /// oracle `IsAttackGuild(GuildInfo)`（`UserCastle.cs:502-515`）：
+    /// `AttackGuildList` 中 `entry != MasterGuild && entry == Guild`。
+    ///
+    /// `None` 槽（oracle null 城主占位）不参与相等比较（C# `null == guild` 为 false）。
+    #[must_use]
+    pub fn is_attack_guild(&self, guild: GuildId) -> bool {
+        let master = self.master_guild;
+        self.attack_guild_list
+            .iter()
+            .flatten()
+            .any(|a| Some(*a) != master && *a == guild)
+    }
+
+    /// oracle `CanGetCastle(GuildInfo)`（`UserCastle.cs:517-537`）：
+    /// 1. `(now - StartCastleWarTick) <= Config.GetCastleTime` ⇒ false（**含等号**，10 分钟门）；
+    /// 2. `GetMapRageHuman(PalaceEnvir, 0, 0, 1000)`（`src/GameSrv/Word/WorldServer.cs:1698-1721`：
+    ///    `!Death && !Ghost && Envir == palace && |dx| <= 1000 && |dy| <= 1000`，闭区间）逐个
+    ///    `!Death && MyGuild != guild` ⇒ false；
+    /// 3. 空列表 ⇒ true。
+    ///
+    /// `PalaceEnvir == null` 时 `GetMapRageHuman(null, …)` 匹配不到任何人 ⇒ true。
+    #[must_use]
+    pub fn can_get_castle(&self, guild: GuildId, players: &[CastleWarPlayer], now_ms: i64) -> bool {
+        if now_ms - self.start_castle_war_tick <= i64::from(self.config.get_castle_time) {
+            return false;
+        }
+        let Some(palace) = self.palace_map_id else {
+            return true;
+        };
+        for p in players {
+            // `GetMapRageHuman` 的 `!Death && !Ghost && Envir == palace && |dx|<=1000 && |dy|<=1000`。
+            if p.death || p.ghost || p.map_id != palace {
+                continue;
+            }
+            if p.x.abs() > 1000 || p.y.abs() > 1000 {
+                continue;
+            }
+            // `CanGetCastle` 的 `!playObject.Death && playObject.MyGuild != guild`。
+            if p.guild_id != Some(guild) {
+                return false;
+            }
+        }
+        true
     }
 
     // ------------------------------------------------------------------
@@ -1878,10 +1928,12 @@ impl UserCastle {
     }
 
     /// N1：`PlayObject.Message.cs:324-334` 的**自动占领整链**（`IsAttackGuild` → `CanGetCastle`
-    /// → `GetCastle` → `SS_211` → `InPalaceGuildCount()<=1` ⇒ `StopWallconquestWar`）。
-    ///
-    /// 该链在第一个接口调用 `castle.IsAttackGuild(MyGuild)` 就抛异常被吞 ⇒ **整链不可达**
+    /// → `GetCastle` → `SS_211` → `InPalaceGuildCount()<=1` ⇒ `StopWallconquestWar`）的
+    /// **接口重载**入口——oracle 在第一个 `castle.IsAttackGuild(MyGuild)` 就抛异常被吞
     /// ⇒ no-op（返回 `false`，不改状态、不发事件、不停战）。
+    ///
+    /// 真实 `GuildInfo` 重载语义已改由 [`castle_war_tick`] 走真链（白名单 T-335，反向登记）；
+    /// 本符号只保留为 T-38 N1 表入口，生产不调用。
     pub fn try_auto_occupy_n1(&mut self, _guild: GuildId) -> bool {
         false
     }
@@ -2244,8 +2296,14 @@ pub struct CastleWarPlayer {
     /// `CurrX/CurrY`。
     pub x: i32,
     pub y: i32,
-    /// `MyGuild?.GuildName`（皇宫自动占领链的 N1 门）。
+    /// `BaseObject.Death`（`CanGetCastle` 的 `!Death` 门）。
+    pub death: bool,
+    /// `BaseObject.Ghost`（`GetMapRageHuman` 的 `!Ghost` 门）。
+    pub ghost: bool,
+    /// `MyGuild?.GuildName`（授城广播文案 / 成员判定的名字面）。
     pub guild_name: Option<String>,
+    /// `MyGuild` 的对象身份（宿主用 `guild_id_of_name` 的 FNV 映射填；`MyGuild == null` ⇒ `None`）。
+    pub guild_id: Option<GuildId>,
 }
 
 /// `PlayObject` 的城堡会话位（`InGuildWarArea` / `NameColorChanged` / `DiscountForNightTick`）。
@@ -2283,8 +2341,8 @@ impl CastleWarState {
     }
 }
 
-/// 每 tick 推给宿主的 766/名牌重发事件。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 每 tick 推给宿主的 766/名牌重发 / 授城 / 停战事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CastleWarEvent {
     /// `RefUserState()` ⇒ `SendDefMessage(SM_AREASTATE, n8, 0, 0, 0)`（发给本人）。
     AreaState {
@@ -2293,64 +2351,115 @@ pub enum CastleWarEvent {
     },
     /// `RefShowName()` ⇒ `SendRefMsg(RM_USERNAME, ..., GetShowName())`（发给同屏观察者）。
     ShowName { actor_id: i32 },
+    /// `GetCastle(GuildInfo)` 的状态半已落（`MasterGuild/OwnGuild/ChangeDate`）；宿主负责
+    /// `SaveConfigFile` 落盘、旧/新会 `RefMemberName()`（42）、全服 `[{城} 已被 {会} 占领]`（252）、
+    /// SS_204、SS_211。
+    GrantCastle {
+        castle_index: usize,
+        castle_name: String,
+        guild: GuildId,
+        guild_name: String,
+        old_guild: Option<String>,
+    },
+    /// `StopWallconquestWar()` 的状态半已落（`UnderWar=false` + 清 `AttackGuildList`）；宿主只发
+    /// 全服 `[{城} 攻城战已经结束]`（252）+ SS_204（D7：`ListC` 恒空，PK/移送不执行）。
+    StopWall { castle_index: usize, text: String },
 }
 
-/// oracle `PlayObject.Message.cs:286-350` 的每 tick 城堡段（1:1）。
+/// oracle `PlayObject.Message.cs:286-350` 的每 tick 城堡段（1:1），
+/// 自动占领链按 `GuildInfo` 重载的真语义（白名单 T-335，原 T-38 接口重载 no-op 子项反向）。
 ///
 /// - **每 tick**：`castle != null && castle.UnderWar` ⇒ `ChangePkStatus(true)`；
 /// - **1s 门内**（`now - DiscountForNightTick > 1000`，**先**把基准写成 `now`）：
-///   - 战时且皇宫且 `MyGuild != null` **且 `!castle.IsMember(this)`** ⇒ 自动占领链第一跳
-///     `IsAttackGuild(IGuild)` 抛 N1 ⇒ 本 tick 后续（含 `NameColorChanged` 块）全部跳过，
-///     `NameColorChanged` 保持真；城主行会成员站皇宫 ⇒ 不抛，照常清标记并重发两条；
+///   - 战时且皇宫且 `MyGuild != null` **且 `!castle.IsMember(this)`** ⇒
+///     `IsAttackGuild` → `CanGetCastle`（10 分钟门 + 皇宫全同会）→ `GetCastle`（状态半）⇒
+///     产出 [`CastleWarEvent::GrantCastle`]；`InPalaceGuildCount() <= 1` ⇒ `StopWallconquestWar`
+///     ⇒ 产出 [`CastleWarEvent::StopWall`]；
+///   - 真实重载不抛异常 ⇒ `NameColorChanged` 块**总是**执行；
 ///   - 否则若不在战时 ⇒ `ChangePkStatus(false)`；
 ///   - `NameColorChanged` ⇒ 清标记 + `RefUserState` + `RefShowName`（两条事件）。
 ///
-/// 事件顺序与 oracle 的发送序一致。`states` 缺项按 ctor 口径 [`CastleWarState::new`] 建立。
+/// 事件顺序与 oracle 的发送序一致（授城/停战在前，本 tick 的 766/42 在后）。
+/// `states` 缺项按 ctor 口径 [`CastleWarState::new`] 建立。
 pub fn castle_war_tick(
-    castles: &[UserCastle],
+    castles: &mut [UserCastle],
     players: &[CastleWarPlayer],
     states: &mut std::collections::HashMap<i32, CastleWarState>,
-    now_ms: i64,
+    now: CastleNow,
 ) -> Vec<CastleWarEvent> {
+    let now_ms = now.tick_ms;
     let mut events = Vec::new();
     for p in players {
         let st = states
             .entry(p.actor_id)
             .or_insert_with(|| CastleWarState::new(now_ms));
-        let castle = castles
+        let castle_idx = castles
             .iter()
-            .find(|c| c.in_castle_war_area(Some(p.map_id), p.x, p.y));
-        let in_war = castle.is_some_and(|c| c.under_war);
+            .position(|c| c.in_castle_war_area(Some(p.map_id), p.x, p.y));
+        let in_war = castle_idx
+            .and_then(|idx| castles.get(idx))
+            .is_some_and(|c| c.under_war);
         // `PlayObject.Message.cs:286-290`：每 tick 置位。
         if in_war {
             st.change_pk_status(true);
         }
         // `PlayObject.Message.cs:291-350`：1s 门（严格 `>`），先写基准。
-        if now_ms - st.discount_for_night_tick > 1000 {
-            st.discount_for_night_tick = now_ms;
+        if now_ms - st.discount_for_night_tick <= 1000 {
+            continue;
+        }
+        st.discount_for_night_tick = now_ms;
+        if let Some(idx) = castle_idx.filter(|_| in_war) {
             // `PlayObject.Message.cs:319-338`：皇宫 `MyGuild != null` **且
-            // `!castle.IsMember(this)`**（`UserCastle.cs:480-483`）⇒ 自动占领链在
-            // `castle.IsAttackGuild(IGuild)` 抛 N1，本 tick 剩余块不再执行。
-            // 城主行会成员（`IsMember == true`）不进该链 ⇒ 继续 `NameColorChanged` 块。
-            let n1_throw = castle.is_some_and(|c| {
-                c.under_war
-                    && c.palace_map_id == Some(p.map_id)
-                    && p.guild_name.is_some()
-                    && !c.is_member_name(p.guild_name.as_deref())
+            // `!castle.IsMember(this)`（`UserCastle.cs:480-483`）⇒ 自动占领链。
+            // 真实 `GuildInfo` 重载不抛异常 ⇒ `NameColorChanged` 块总是执行（T-335）。
+            let c = &mut castles[idx];
+            let claiming_guild = p.guild_id.filter(|guild| {
+                c.palace_map_id == Some(p.map_id) && c.master_guild != Some(*guild)
             });
-            if !(castle.is_some_and(|c| c.under_war)) {
-                st.change_pk_status(false);
+            if let Some(guild) = claiming_guild {
+                if c.is_attack_guild(guild) && c.can_get_castle(guild, players, now_ms) {
+                    // `UserCastle.GetCastle(GuildInfo)`（`UserCastle.cs:539-562`）：状态半；
+                    // 落盘/RefMemberName/广播/SS_204/SS_211 由宿主消费 `GrantCastle` 执行。
+                    let old_guild = if c.master_guild.is_some() {
+                        c.own_guild.clone()
+                    } else {
+                        None
+                    };
+                    let castle_name = c.name.clone();
+                    let guild_name = p.guild_name.clone().unwrap_or_default();
+                    c.get_castle(guild, &guild_name, now);
+                    events.push(CastleWarEvent::GrantCastle {
+                        castle_index: idx,
+                        castle_name,
+                        guild,
+                        guild_name,
+                        old_guild,
+                    });
+                    // `UserCastle.cs:334-337`：`InPalaceGuildCount() <= 1` ⇒ 停战。
+                    if c.in_palace_guild_count() <= 1 {
+                        for ev in c.stop_wallconquest_war() {
+                            if let CastleEvent::Broadcast(text) = ev {
+                                events.push(CastleWarEvent::StopWall {
+                                    castle_index: idx,
+                                    text,
+                                });
+                            }
+                        }
+                    }
+                }
             }
-            if !n1_throw && st.name_color_changed {
-                st.name_color_changed = false;
-                events.push(CastleWarEvent::AreaState {
-                    actor_id: p.actor_id,
-                    in_guild_war_area: st.in_guild_war_area,
-                });
-                events.push(CastleWarEvent::ShowName {
-                    actor_id: p.actor_id,
-                });
-            }
+        } else {
+            st.change_pk_status(false);
+        }
+        if st.name_color_changed {
+            st.name_color_changed = false;
+            events.push(CastleWarEvent::AreaState {
+                actor_id: p.actor_id,
+                in_guild_war_area: st.in_guild_war_area,
+            });
+            events.push(CastleWarEvent::ShowName {
+                actor_id: p.actor_id,
+            });
         }
     }
     events
@@ -2444,7 +2553,7 @@ mod tests {
         let ev = c.run(now(20, 2_000));
         assert!(c.under_war);
         assert!(c.is_start_war);
-        assert_eq!(c.attack_guild_list, vec![G_ATTACK, G_DEFEND]);
+        assert_eq!(c.attack_guild_list, vec![Some(G_ATTACK), Some(G_DEFEND)]);
         assert!(c.attack_war_list.is_empty());
         assert_eq!(c.war_date, Some(CastleDate::new(2026, 10, 13)));
         assert_eq!(c.start_castle_war_tick, 2_000);
@@ -2657,7 +2766,7 @@ mod tests {
     fn stop_war_does_not_touch_players_like_oracle_bug() {
         let mut c = ready_castle();
         c.under_war = true;
-        c.attack_guild_list = vec![G_ATTACK, G_DEFEND];
+        c.attack_guild_list = vec![Some(G_ATTACK), Some(G_DEFEND)];
         let ev = c.stop_wallconquest_war();
         assert_eq!(ev.len(), 2);
         assert!(matches!(ev[0], CastleEvent::Broadcast(_)));
@@ -2771,7 +2880,7 @@ mod tests {
         assert!(c.is_member(G_DEFEND));
         assert!(!c.is_member(G_ATTACK));
         assert_eq!(c.in_palace_guild_count(), 0);
-        c.attack_guild_list = vec![G_ATTACK, G_DEFEND];
+        c.attack_guild_list = vec![Some(G_ATTACK), Some(G_DEFEND)];
         assert_eq!(c.in_palace_guild_count(), 2);
 
         // CheckInPalace(int,int)：只有「死亡且坐标命中」的墙算。
@@ -2820,12 +2929,12 @@ mod tests {
         });
         // 自动占领整链：即使把攻方塞进攻击位，也不停战、不改归属。
         c.under_war = true;
-        c.attack_guild_list = vec![G_ATTACK, G_DEFEND];
+        c.attack_guild_list = vec![Some(G_ATTACK), Some(G_DEFEND)];
         c.assert_n1_noop(|c| {
             assert!(!c.try_auto_occupy_n1(G_ATTACK));
         });
         assert!(c.under_war);
-        assert_eq!(c.attack_guild_list, vec![G_ATTACK, G_DEFEND]);
+        assert_eq!(c.attack_guild_list, vec![Some(G_ATTACK), Some(G_DEFEND)]);
         assert_eq!(c.master_guild, Some(G_DEFEND));
     }
 
@@ -4149,30 +4258,34 @@ mod tests {
         assert!(!c.is_master_guild_name(None));
     }
 
-    /// N1 判据的 `!castle.IsMember(this)` 门（oracle `PlayObject.Message.cs:319-338`）：
-    /// 城主行会成员（`own_guild` 与会名相同、`MasterGuild` 已挂）站皇宫且 1s 门过
-    /// ⇒ 自动占领链不执行 ⇒ `NameColorChanged` 块照常出 2 条事件。
+    /// `!castle.IsMember(this)` 门（oracle `PlayObject.Message.cs:319-338`）：
+    /// 城主行会成员（`guild_id == MasterGuild`）站皇宫且 1s 门过 ⇒ 自动占领链不执行
+    /// ⇒ `NameColorChanged` 块照常出 2 条事件。
     ///
-    /// 牙：去掉 `!c.is_member_name(...)` ⇒ N1 ⇒ 0 条事件 ⇒ 红。
+    /// 牙：成员判定恒 false（去 `master_guild != p.guild_id` 门）⇒ 城主自己会被当攻方走链
+    /// （此城战表里没有自己 ⇒ 仍 2 条，但见 `castle_war_tick_claims_castle_*` 的反向臂）。
     #[test]
     fn c13_palace_master_member_skips_n1_and_emits_two_events() {
         let mut c = ready_castle();
         c.under_war = true;
         c.palace_map_id = Some(0);
-        let castles = vec![c];
+        let mut castles = vec![c];
         let players = [CastleWarPlayer {
             actor_id: 7,
             map_id: 0,
             x: 644,
             y: 290,
+            death: false,
+            ghost: false,
             guild_name: Some("守方".to_string()),
+            guild_id: Some(G_DEFEND),
         }];
         let mut states = std::collections::HashMap::new();
         assert!(
-            castle_war_tick(&castles, &players, &mut states, 0).is_empty(),
+            castle_war_tick(&mut castles, &players, &mut states, now(0, 0)).is_empty(),
             "t=0：1s 门未开（只置 `InGuildWarArea`，不发事件）"
         );
-        let ev = castle_war_tick(&castles, &players, &mut states, 1001);
+        let ev = castle_war_tick(&mut castles, &players, &mut states, now(0, 1001));
         assert_eq!(
             ev,
             vec![
@@ -4182,7 +4295,7 @@ mod tests {
                 },
                 CastleWarEvent::ShowName { actor_id: 7 },
             ],
-            "城主成员站皇宫 ⇒ 不抛 N1 ⇒ RefUserState()+RefShowName() 两条"
+            "城主成员站皇宫 ⇒ 不进占领链 ⇒ RefUserState()+RefShowName() 两条"
         );
     }
 
@@ -4193,25 +4306,28 @@ mod tests {
     fn c13_war_area_set_clear_and_one_second_gate() {
         let mut war = enter_castle();
         war.under_war = true;
-        let castles = vec![war];
+        let mut castles = vec![war];
         let players = vec![CastleWarPlayer {
             actor_id: 7,
             map_id: 0,
             x: 644,
             y: 290,
+            death: false,
+            ghost: false,
             guild_name: None,
+            guild_id: None,
         }];
         let mut states = std::collections::HashMap::new();
         // t=0：置位（每 tick），但 1s 门未到 ⇒ 不发帧。
-        let ev = castle_war_tick(&castles, &players, &mut states, 0);
+        let ev = castle_war_tick(&mut castles, &players, &mut states, now(0, 0));
         assert!(ev.is_empty(), "1s 门内不得发 766");
         assert!(states[&7].in_guild_war_area);
         assert!(states[&7].name_color_changed);
         // t=1000：严格 `>`，仍不发。
-        assert!(castle_war_tick(&castles, &players, &mut states, 1000).is_empty());
+        assert!(castle_war_tick(&mut castles, &players, &mut states, now(0, 1000)).is_empty());
         // t=1001：发 AreaState + ShowName。
         assert_eq!(
-            castle_war_tick(&castles, &players, &mut states, 1001),
+            castle_war_tick(&mut castles, &players, &mut states, now(0, 1001)),
             vec![
                 CastleWarEvent::AreaState {
                     actor_id: 7,
@@ -4221,19 +4337,22 @@ mod tests {
             ]
         );
         // t=1002：无变化 ⇒ 不发。
-        assert!(castle_war_tick(&castles, &players, &mut states, 1002).is_empty());
+        assert!(castle_war_tick(&mut castles, &players, &mut states, now(0, 1002)).is_empty());
         // 离开攻城区：每 tick 不置位；清除在 1s 门内（t=2002 恰好差 1001）。
         let out = vec![CastleWarPlayer {
             actor_id: 7,
             map_id: 9,
             x: 0,
             y: 0,
+            death: false,
+            ghost: false,
             guild_name: None,
+            guild_id: None,
         }];
-        assert!(castle_war_tick(&castles, &out, &mut states, 1500).is_empty());
+        assert!(castle_war_tick(&mut castles, &out, &mut states, now(0, 1500)).is_empty());
         assert!(states[&7].in_guild_war_area, "清除被 1s 门节流");
         assert_eq!(
-            castle_war_tick(&castles, &out, &mut states, 2002),
+            castle_war_tick(&mut castles, &out, &mut states, now(0, 2002)),
             vec![
                 CastleWarEvent::AreaState {
                     actor_id: 7,
@@ -4242,16 +4361,272 @@ mod tests {
                 CastleWarEvent::ShowName { actor_id: 7 }
             ]
         );
-        // 皇宫 + 有行会 ⇒ 自动占领链 N1：不发、NameColorChanged 保持。
+        // 皇宫 + 有行会但该会不在战表 ⇒ 占领链第一跳 false；`GuildInfo` 重载不抛异常
+        // ⇒ `NameColorChanged` 块照常执行（T-335 反向；原 N1 在这里跳过整块）。
         let in_palace = vec![CastleWarPlayer {
             actor_id: 7,
             map_id: 1,
             x: 10,
             y: 10,
+            death: false,
+            ghost: false,
             guild_name: Some("攻方".to_string()),
+            guild_id: Some(G_ATTACK),
         }];
-        assert!(castle_war_tick(&castles, &in_palace, &mut states, 4000).is_empty());
-        assert!(states[&7].name_color_changed, "N1 跳过 NameColorChanged 块");
+        assert_eq!(
+            castle_war_tick(&mut castles, &in_palace, &mut states, now(0, 4000)),
+            vec![
+                CastleWarEvent::AreaState {
+                    actor_id: 7,
+                    in_guild_war_area: true
+                },
+                CastleWarEvent::ShowName { actor_id: 7 }
+            ],
+            "战表未登记 ⇒ 不占领；但 NameColorChanged 块不再被跳过"
+        );
+        assert!(!states[&7].name_color_changed);
+    }
+
+    /// `IsAttackGuild(GuildInfo)`（`UserCastle.cs:502-515`）：`AttackGuildList` 中
+    /// `entry != MasterGuild && entry == guild`；`None` 槽（null 城主占位）不匹配任何会。
+    ///
+    /// 牙：去掉 `!= master` ⇒ 城主自己判攻方 ⇒ 第一臂红；把 `None` 槽当通配 ⇒ 最后两臂红。
+    #[test]
+    fn is_attack_guild_matches_list_except_master() {
+        let mut c = ready_castle();
+        c.attack_guild_list = vec![Some(G_ATTACK), Some(G_DEFEND), None];
+        assert!(c.is_attack_guild(G_ATTACK));
+        assert!(!c.is_attack_guild(G_DEFEND), "MasterGuild 不算攻方");
+        assert!(!c.is_attack_guild(GuildId(99)));
+        // MasterGuild 未挂（启动相位）⇒ 列表里的会都算攻方（C# 对象比较 `entry != null`）。
+        c.master_guild = None;
+        assert!(c.is_attack_guild(G_DEFEND));
+    }
+
+    /// `CanGetCastle(GuildInfo)`（`UserCastle.cs:517-537`）：10 分钟门（含等号）+ 皇宫
+    /// 半径 1000 闭区间内 `!Death && !Ghost` 的活人全同会；空集 ⇒ true。
+    ///
+    /// 牙：门改严格 `<` ⇒ 边界红；半径 1000 → 999 ⇒ 边界红；去掉 death/ghost 过滤 ⇒ 红。
+    #[test]
+    fn can_get_castle_ten_minute_gate_and_palace_gate() {
+        let mut c = ready_castle();
+        c.palace_map_id = Some(0);
+        c.start_castle_war_tick = 0;
+        let me = |x: i32, y: i32, guild: GuildId, death: bool, ghost: bool| CastleWarPlayer {
+            actor_id: 1,
+            map_id: 0,
+            x,
+            y,
+            death,
+            ghost,
+            guild_name: Some("攻方".to_string()),
+            guild_id: Some(guild),
+        };
+        // 10 分钟门（`get_castle_time = 600_000`）：`<=` ⇒ false；`600_001` ⇒ true。
+        assert!(!c.can_get_castle(G_ATTACK, &[], 600_000));
+        assert!(c.can_get_castle(G_ATTACK, &[], 600_001));
+        // 皇宫半径 1000 闭区间 + 会门。
+        assert!(c.can_get_castle(
+            G_ATTACK,
+            &[me(1000, -1000, G_ATTACK, false, false)],
+            600_001
+        ));
+        assert!(
+            c.can_get_castle(
+                G_ATTACK,
+                &[
+                    me(1001, 0, G_ATTACK, false, false),
+                    me(0, 0, G_ATTACK, false, false)
+                ],
+                600_001
+            ),
+            "1001 在半径外 ⇒ 被忽略"
+        );
+        assert!(!c.can_get_castle(
+            G_ATTACK,
+            &[
+                me(0, 0, G_ATTACK, false, false),
+                me(5, 5, G_DEFEND, false, false)
+            ],
+            600_001
+        ));
+        // 死亡/Ghost 的不同会玩家被 `GetMapRageHuman` 过滤 ⇒ 不挡。
+        assert!(c.can_get_castle(
+            G_ATTACK,
+            &[
+                me(0, 0, G_ATTACK, false, false),
+                me(5, 5, G_DEFEND, true, false),
+                me(6, 6, G_DEFEND, false, true),
+            ],
+            600_001
+        ));
+        // 无会活人 ⇒ `MyGuild != guild` ⇒ 挡。
+        let no_guild = CastleWarPlayer {
+            actor_id: 2,
+            map_id: 0,
+            x: 3,
+            y: 3,
+            death: false,
+            ghost: false,
+            guild_name: None,
+            guild_id: None,
+        };
+        assert!(!c.can_get_castle(G_ATTACK, &[no_guild], 600_001));
+    }
+
+    /// `castle_war_tick` 真链（T-335）：攻方站皇宫、10 分钟门过 ⇒ `GrantCastle`（状态半已落）
+    /// + 本 tick 的 `RefUserState`/`RefShowName` 两条。
+    ///
+    /// 牙：链改回 no-op（T-38 接口桩语义）⇒ 无 `GrantCastle` ⇒ 红；`NameColorChanged` 再被跳过 ⇒ 少两条 ⇒ 红。
+    #[test]
+    fn castle_war_tick_claims_castle_and_emits_two_events() {
+        let mut c = ready_castle();
+        c.under_war = true;
+        c.palace_map_id = Some(0);
+        c.start_castle_war_tick = 0;
+        c.attack_guild_list = vec![Some(G_ATTACK), Some(G_DEFEND)];
+        let mut castles = vec![c];
+        let players = [CastleWarPlayer {
+            actor_id: 7,
+            map_id: 0,
+            x: 10,
+            y: 10,
+            death: false,
+            ghost: false,
+            guild_name: Some("攻方".to_string()),
+            guild_id: Some(G_ATTACK),
+        }];
+        let mut states = std::collections::HashMap::new();
+        // 首 tick 只建立会话态（`DiscountForNightTick = now` ⇒ 1s 门未开）。
+        assert!(castle_war_tick(&mut castles, &players, &mut states, now(0, 0)).is_empty());
+        let ev = castle_war_tick(&mut castles, &players, &mut states, now(0, 600_001));
+        assert_eq!(
+            ev,
+            vec![
+                CastleWarEvent::GrantCastle {
+                    castle_index: 0,
+                    castle_name: "沙巴克".to_string(),
+                    guild: G_ATTACK,
+                    guild_name: "攻方".to_string(),
+                    old_guild: Some("守方".to_string()),
+                },
+                CastleWarEvent::AreaState {
+                    actor_id: 7,
+                    in_guild_war_area: true
+                },
+                CastleWarEvent::ShowName { actor_id: 7 },
+            ]
+        );
+        assert_eq!(castles[0].master_guild, Some(G_ATTACK));
+        assert_eq!(castles[0].own_guild.as_deref(), Some("攻方"));
+        assert_eq!(
+            castles[0].change_date.as_deref(),
+            Some("2026-10-13 00:00:00")
+        );
+        // `InPalaceGuildCount() = 2`（攻方 + 城主槽）⇒ 不停战。
+        assert_eq!(castles[0].in_palace_guild_count(), 2);
+        assert!(castles[0].under_war);
+    }
+
+    /// 停战判定 `InPalaceGuildCount() <= 1`（`PlayObject.Message.cs:334-337`）：
+    /// 无主城开战时 `AttackGuildList` 含 null 城主槽 ⇒ 单攻方也计数 2 ⇒ **不**停；
+    /// 只有列表真剩一个槽（构造态）才 `StopWall`。
+    ///
+    /// 牙：`attack_guild_list` 退回 `Vec<GuildId>` 口径（null 槽不计数）⇒ 5a 误停 ⇒ 红。
+    #[test]
+    fn castle_war_tick_stop_requires_single_attacker_slot() {
+        let player = |guild: GuildId| CastleWarPlayer {
+            actor_id: 7,
+            map_id: 0,
+            x: 10,
+            y: 10,
+            death: false,
+            ghost: false,
+            guild_name: Some("攻方".to_string()),
+            guild_id: Some(guild),
+        };
+        // 5a：无主城（`master_guild = None`）+ 开战列表 `[攻方, null]`（oracle `Add(null)` 口径）。
+        let mut a = ready_castle();
+        a.master_guild = None;
+        a.own_guild = None;
+        a.under_war = true;
+        a.palace_map_id = Some(0);
+        a.start_castle_war_tick = 0;
+        a.attack_guild_list = vec![Some(G_ATTACK), None];
+        let mut castles = vec![a];
+        let mut states = std::collections::HashMap::new();
+        assert!(
+            castle_war_tick(&mut castles, &[player(G_ATTACK)], &mut states, now(0, 0)).is_empty()
+        );
+        let ev = castle_war_tick(
+            &mut castles,
+            &[player(G_ATTACK)],
+            &mut states,
+            now(0, 600_001),
+        );
+        assert_eq!(
+            ev,
+            vec![
+                CastleWarEvent::GrantCastle {
+                    castle_index: 0,
+                    castle_name: "沙巴克".to_string(),
+                    guild: G_ATTACK,
+                    guild_name: "攻方".to_string(),
+                    old_guild: None,
+                },
+                CastleWarEvent::AreaState {
+                    actor_id: 7,
+                    in_guild_war_area: true
+                },
+                CastleWarEvent::ShowName { actor_id: 7 },
+            ],
+            "null 城主槽也计数 ⇒ 2 ⇒ 不停战"
+        );
+        assert_eq!(castles[0].in_palace_guild_count(), 2);
+        assert!(castles[0].under_war);
+
+        // 5b：构造态只剩一个攻方槽 ⇒ 授城后 Count == 1 ⇒ `StopWall`（D7 文案照抄）。
+        let mut b = ready_castle();
+        b.master_guild = None;
+        b.own_guild = None;
+        b.under_war = true;
+        b.palace_map_id = Some(0);
+        b.start_castle_war_tick = 0;
+        b.attack_guild_list = vec![Some(G_ATTACK)];
+        let mut castles = vec![b];
+        let mut states = std::collections::HashMap::new();
+        assert!(
+            castle_war_tick(&mut castles, &[player(G_ATTACK)], &mut states, now(0, 0)).is_empty()
+        );
+        let ev = castle_war_tick(
+            &mut castles,
+            &[player(G_ATTACK)],
+            &mut states,
+            now(0, 600_001),
+        );
+        assert_eq!(
+            ev,
+            vec![
+                CastleWarEvent::GrantCastle {
+                    castle_index: 0,
+                    castle_name: "沙巴克".to_string(),
+                    guild: G_ATTACK,
+                    guild_name: "攻方".to_string(),
+                    old_guild: None,
+                },
+                CastleWarEvent::StopWall {
+                    castle_index: 0,
+                    text: "[沙巴克 攻城战已经结束]".to_string(),
+                },
+                CastleWarEvent::AreaState {
+                    actor_id: 7,
+                    in_guild_war_area: true
+                },
+                CastleWarEvent::ShowName { actor_id: 7 },
+            ]
+        );
+        assert!(!castles[0].under_war);
+        assert!(castles[0].attack_guild_list.is_empty());
     }
 
     // ---- A-22 P1：写盘快照（`castle-persist-world`，设计 §4 P1）----

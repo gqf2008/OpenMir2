@@ -23,19 +23,23 @@
 //!    `ReLoadAdminCommand.cs:16`（`@重读GM`）的 `LoadAdminList()` 都被注释 ⇒ 本模块**不**提供
 //!    运行期重载入口（`gmcmd.rs` 已把两条命令按「纯文本/未接」照抄）。
 //!
-//! ## 本片边界
+//! ## 本片边界（2026-12-05 更新：A12 已由 Owner 裁定修复）
 //!
-//! 复刻「装进表 + 提供查表」两半；**不**把 [`AdminList::get_hum_permission`] 接到任何
-//! `Permission` 写点（oracle 没有这个行为，接上就是发明逻辑，须另开 `D-*` 偏差卡）。因此
-//! `EnterConfig` 的 `admin_list` 字段是「装载即登记」的载体，与 oracle 的
-//! `WorldEngine.AdminList` 同形：**装载是活的、读取是死的**。
+//! 装载 + 查表两半与 oracle 同形。**A12 修复（卡 `openmir2-oracle-defect-gm-script`，T-317）**：
+//! Owner 2026-12-05 裁定修掉上述事实 2 的缺陷 ⇒ 登录支按 [`login_permission`] 回填
+//! `GmSession::permission`（`AdminList` 命中 ⇒ 该行等级；未命中 / 无表 ⇒
+//! `[Setup] StartPermission`）。修复后 Rust 与 oracle **字面不同**（oracle 恒 0）；对拍需要
+//! 字面臂时设 `MIR2_ORACLE_DEFECTS=literal`（`mir2_shared::oracle_defects`），模式在启动期读
+//! 一次、作为参数传入（纯函数，测试不依赖进程环境）。
 //!
-//! `[Setup] StartPermission`（缺省 0，`GameSvrConf.cs:1466`；部署 `Server.conf:365` = 0）本仓
-//! **未解析**，由调用方按 oracle 缺省值 0 传入（只有两处不一致才可能有差；都是 0 ⇒ 行为等价，登记）。
+//! **IP 段未建模**：oracle 注释块里 `PermissionSystem && !CompareIPaddr(LoginIpAddr, sIPaddr)`
+//! 的分支需要登录 IP 与 `[Setup] PermissionSystem`；Rust 会话没有登录 IP，且部署无
+//! `PermissionSystem` 键（oracle 缺省 false）⇒ 该分支保持未建模（登记在卡片）。
 
 use mir2_data::lists::{AdminInfo, ADMIN_LIST_FILE};
 use mir2_envir::paths::envir_file_path;
 use mir2_envir::MapLoader;
+use mir2_shared::oracle_defects::OracleDefects;
 
 /// `SystemShare.WorldEngine.AdminList` 的宿主读数。
 ///
@@ -124,6 +128,34 @@ impl AdminList {
                 permission: start_permission,
             },
         }
+    }
+}
+
+/// 登录时 `PlayObject.Permission` 的回填（卡 `openmir2-oracle-defect-gm-script`，T-317）。
+///
+/// oracle 的 `UserLogon` 本该在 `PlayObject.cs:1188-1195` 调
+/// `WorldEngine.GetHumPermission(ChrName, ref sIPaddr, ref Permission)`——整段被注释 ⇒ 生产恒
+/// `StartPermission`。A12 修复臂把这一步接回来：
+///
+/// - [`OracleDefects::Fixed`]：`AdminList` 命中 ⇒ 该行 `level`（大小写折叠口径见
+///   [`AdminList::get_hum_permission`] 的 T-173 登记）；未命中 / `None` ⇒ `start_permission`。
+/// - [`OracleDefects::Literal`]：恒 `start_permission`（oracle 字面臂）。
+///
+/// `start_permission` 由调用方取 `[Setup] StartPermission`（缺省 0，`GameSvrConf.cs:1466`；
+/// 部署 `Server.conf:365` = 0）；测试缝 `MIR2_TEST_PERMISSION` 安装时优先（见 `gmcmd`）。
+#[must_use]
+pub fn login_permission(
+    admins: Option<&AdminList>,
+    chr_name: &str,
+    start_permission: u8,
+    mode: OracleDefects,
+) -> u8 {
+    match mode {
+        OracleDefects::Literal => start_permission,
+        OracleDefects::Fixed => admins.map_or(start_permission, |list| {
+            list.get_hum_permission(chr_name, start_permission)
+                .permission
+        }),
     }
 }
 
@@ -306,5 +338,102 @@ mod tests {
         let p = list.get_hum_permission("阿瑞斯乐园", 0);
         assert!(!p.found, "缺 IP 段 ⇒ 该行不入表 ⇒ 查不到");
         assert_eq!(p.permission, 0);
+    }
+
+    fn gm_list() -> AdminList {
+        AdminList::new(vec![AdminInfo {
+            level: 10,
+            chr_name: "gm01".to_string(),
+            ipaddr: "127.0.0.1".to_string(),
+        }])
+    }
+
+    /// A12 修复臂：AdminList 命中 ⇒ 登录权限 = 该行等级（不再恒 0）。
+    ///
+    /// 牙：把 [`login_permission`] 的 Fixed 臂改成直接返回 `start_permission`（等于退回 oracle
+    /// 字面缺陷）⇒ 本用例红。
+    #[test]
+    fn login_permission_fixed_arm_hit_grants_admin_level() {
+        let list = gm_list();
+        assert_eq!(
+            login_permission(Some(&list), "gm01", 0, OracleDefects::Fixed),
+            10,
+            "命中（ASCII 大小写折叠）⇒ 该行等级"
+        );
+        assert_eq!(
+            login_permission(Some(&list), "GM01", 0, OracleDefects::Fixed),
+            10,
+            "命中不区分 ASCII 大小写"
+        );
+    }
+
+    /// A12 修复臂：未命中 ⇒ `[Setup] StartPermission`（不是 0 也不是该行等级）。
+    #[test]
+    fn login_permission_fixed_arm_miss_keeps_start_permission() {
+        let list = gm_list();
+        assert_eq!(
+            login_permission(Some(&list), "nobody", 4, OracleDefects::Fixed),
+            4
+        );
+    }
+
+    /// 反向用例（总监明确要求）：配置为空 ⇒ 权限仍 0。
+    ///
+    /// `admin_list = None`（文件缺失 / 读失败）与空表都必须给 `start_permission`；部署的
+    /// `StartPermission=0` ⇒ 0。
+    #[test]
+    fn login_permission_empty_or_missing_admin_list_keeps_zero() {
+        let empty = AdminList::default();
+        for admins in [None, Some(&empty)] {
+            assert_eq!(
+                login_permission(admins, "gm01", 0, OracleDefects::Fixed),
+                0,
+                "配置为空 ⇒ 权限仍 0"
+            );
+        }
+    }
+
+    /// 字面臂：同一份 AdminList 命中也不生效（oracle `GetHumPermission` 调用被注释）。
+    ///
+    /// 牙：把字面臂改成走查表 ⇒ 本用例红（字面臂必须可复现 oracle 缺陷）。
+    #[test]
+    fn login_permission_literal_arm_ignores_admin_list() {
+        let list = gm_list();
+        assert_eq!(
+            login_permission(Some(&list), "gm01", 0, OracleDefects::Literal),
+            0
+        );
+        assert_eq!(
+            login_permission(Some(&list), "gm01", 5, OracleDefects::Literal),
+            5,
+            "字面臂 = 恒 StartPermission"
+        );
+    }
+
+    /// 端到端：AdminList 账号登录回填后的权限能过 perm 10 的命令门；字面臂同账号被拒。
+    ///
+    /// 走生产入口 [`crate::gmcmd::execute`] 的权限门（`GameCommand.Handle`，`gmcmd.rs` 的
+    /// `sess.permission < def.perm_min`）；`@GuildWar` 是 perm 10 的真 no-op（既有批次 5A 用例）。
+    #[test]
+    fn login_permission_passes_gm_command_gate() {
+        use crate::gmcmd;
+        let list = gm_list();
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let world = gmcmd::GmWorld::new(&guilds);
+
+        let mut sess = gmcmd::GmSession::from_character("", 0, false, false, false, 0, 0, 0);
+        sess.permission = login_permission(Some(&list), "gm01", 0, OracleDefects::Fixed);
+        let r = gmcmd::execute(&mut sess, &gmcmd::GmConfig::default(), &world, "@GuildWar");
+        assert!(r.found && r.parsed, "命令必须命中");
+        assert!(
+            r.msgs.is_empty() && r.frames.is_empty(),
+            "perm 10 过门 ⇒ GuildWar 真 no-op：{:?}",
+            r.msgs
+        );
+
+        let mut sess = gmcmd::GmSession::from_character("", 0, false, false, false, 0, 0, 0);
+        sess.permission = login_permission(Some(&list), "gm01", 0, OracleDefects::Literal);
+        let r = gmcmd::execute(&mut sess, &gmcmd::GmConfig::default(), &world, "@GuildWar");
+        assert_eq!(r.msgs.len(), 1, "字面臂 ⇒ 权限不足（恰好一条红字）");
     }
 }

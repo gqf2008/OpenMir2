@@ -30,8 +30,10 @@
 //! 2. 装配地面物品时 `BagItem.dura/dura_max/desc` 不在 world 只读视图里
 //!    （`FloorItemMeta` 只记 `kind/index/count/item_id/of_base_object`）⇒ 取 `BagItem` 默认值。
 //!    要逐字节复原需扩 world 记账（下一片，需 owner 放行写分片）。
-//! 3. `CM_DROPITEM` 的成功写回（`Envir.AddItemToMap`）在本接缝下恒失败（`MapItem.ItemId == 0`，
-//!    见 `ground.rs` 模块头 `T-19`）⇒ 不加地面；一旦 oracle 补上 `ItemId`，写回属下一片。
+//! 3. `CM_DROPITEM` 的成功写回（`Envir.AddItemToMap`）：卡 `openmir2-oracle-defect-drop` 起
+//!    默认臂由 `handle_ground_cmd` 用 `ground::DropOutcome::placed` + `MapGrid::add_item_to_map`
+//!    写回世界地面表（literal 臂照旧不落地）。装配时 `invalid_grid` 参数把墙/门格灌进
+//!    `GroundMap`，使 `GetDropPosition` 不选不可走格（oracle `cellInfo.Valid` 门）。
 
 use crate::ability::{Ability, ItemCatalog};
 use crate::bag::{BagItem, Frame};
@@ -425,8 +427,21 @@ pub fn build_ground_map(
     width: i32,
     height: i32,
     catalog: &dyn ItemCatalog,
+    // 卡 `openmir2-oracle-defect-drop`：丢弃/丢金币路径传 `Some(grid)`，按世界格属性灌入
+    // 不可走格（`GetDropPosition` 的 `cellInfo.Valid` 门）；拾取热路径传 `None`（A43i：
+    // 不做全图扫描）。
+    invalid_grid: Option<&mir2_world_bevy::MapGrid>,
 ) -> GroundMap {
     let mut map = GroundMap::new(width, height);
+    if let Some(grid) = invalid_grid {
+        for x in 0..width {
+            for y in 0..height {
+                if !grid.cell_valid(x, y) {
+                    map.mark_invalid(x, y);
+                }
+            }
+        }
+    }
     for v in view.iter().filter(|v| v.map_id == map_id) {
         let item = match v.kind {
             FloorItemKind::Gold => {
@@ -1147,7 +1162,7 @@ mod tests {
                 can_pick_up_tick: 0,
             },
         ];
-        let map = build_ground_map(&view, 0, 64, 64, &catalog);
+        let map = build_ground_map(&view, 0, 64, 64, &catalog, None);
         assert_eq!(map.item_count(), 2, "只装配 map_id=0 的两件");
         let it = map.get_item(32, 33).unwrap();
         assert_eq!(it.item_id, 70001);

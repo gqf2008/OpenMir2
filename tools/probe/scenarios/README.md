@@ -145,14 +145,31 @@ python tools/probe/mir2_probe.py \
 | `say` | 字符串 | `CM_SAY(3030)`，`recog=0`，文本按 GBK+EDCode |
 | `click_npc` | int 或 `params` 名 | `CM_CLICKNPC(1010)`，`recog=<NPC actor id>` |
 | `dlg_select` | 字符串 label，或 `{"label": "...", "recog": N}` | `CM_MERCHANTDLGSELECT(1011)`；`recog` 缺省取**最近一条 `SM_MERCHANTSAY(643)` 的 recog**，也可写 `params` 名（加载期解析，与 `send.recog` 同口径） |
-| `wait_for` | int、非空 int 数组，或 `{"idents": int\|数组, "recog": ..., "recog_is": ...}` | 等**下一步开始之后**到达的第一条匹配 ident（可选来源过滤，见下） |
+| `wait_for` | int、非空 int 数组，或 `{"idents": int\|数组, "recog": ..., "recog_is": ..., "param": N, "tag": N}` | 等**下一步开始之后**到达的第一条匹配 ident（可选来源过滤见下；可选帧头 `param`/`tag` 精确过滤，例：`656` 只认灰名 `param=47`、排除白名补发 `255`） |
 | `wait_frames` | `{"count": N, "idents": [...], "timeout_ms": M}`，可选 `recog` / `recog_is` | 等 gamegate 连接**累计**帧数 ≥ N 且 idents 都出现过（过滤只作用于 ident 覆盖判定，`count` 仍是总帧数） |
 | `wait_idents` | `{"idents": [...], "timeout_ms": M}`，可选 `recog` / `recog_is` | 等 idents **全部**在 gamegate 连接上出现过（累计口径；`timeout_ms` 不满足即步骤失败；过滤只作用于 ident 覆盖判定） |
+| `walk` | `{"to": [x, y]}` 或 `{"waypoints": [[x, y], ...]}`，可选 `interval_ms`（600..5000，默认 700）/ `max_steps`（1..512，默认 64） | 按**实测自身格**动态生成 8 向单格 `CM_WALK(3011)`（recog=(目标Y<<16)\|目标X）；逐步等 `+GD` ack，`SM_MOVEFAIL(28)` 即步骤失败（帧头 param/tag 是服务端认可位）；步间隔 ≥ `interval_ms` |
 | `sleep` | int 毫秒，或 `{"ms": N}` | 纯等待，不发包 |
 
 `send.text` 的编码口径 = C# `EDCode.EncodeString`：先 `text.encode("gbk")`，再 EDCode。
 `send.raw_hex` 是**编码前**的 body 字节（十六进制），驱动器负责 EDCode。
 `dlg_select` 若在收到 643 之前使用且没给 `recog`，直接 fail-closed（退出码 2），不会瞎猜。
+
+## 走位动作 `walk`（卡 `openmir2-probe-walk-step`）
+
+登录/重登落点是出生点 ±2 的随机格（`src/GameSrv/Word/WorldServer.cs:339-340`；`GetStartPoint()`
+只把 `Home*` 覆盖为出生点表坐标，`src/M2Server/Player/PlayObject.Base.cs:704-722`）——
+`placement`/`characters.MapName/CX/CY` 都**不决定**落点。所以「到指定格」只能走：
+
+* 起点取**本连接里最新自己的** `SM_LOGON(50)`/`SM_NEWMAP(51)`（`param=x`、`tag=y`）；
+  没有则退 `scenario.placement`；两者都无 ⇒ `scenario-error`。
+* 每步 8 向走一格，`recog=(目标Y<<16)|目标X`（Rust `lib.rs:17711-17712` 取 LoWord=X/HiWord=Y）。
+* 成功回执是明文 `+GD/<tick>`（`MessageSettings.sSTATUS_GOOD`；自身走路**不发** SM_WALK 回声，
+  `PlayObject.Message.cs:1403-1412`）；失败回 `SM_MOVEFAIL(28)`，**帧头 param/tag = 服务端认可位**
+  （`smframe.rs:702-713`）。ack 超时或 movfail 都是步骤失败，**不猜**。
+* 节拍：部署 `WalkIntervalTime=600`（`Server.conf:328`），低于它回 movfail；且
+  `MaxWalkMsgCount=1` / `KickOverSpeed=1` / `OverSpeedKickCount=2`（`Server.conf:321/406/407`）
+  ⇒ 连续超速会被**踢下线**。`interval_ms` 下限钉 600，默认 700。
 
 ## 等待语义（对拍必须可复现）
 

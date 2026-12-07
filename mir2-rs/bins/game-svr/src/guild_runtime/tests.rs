@@ -132,7 +132,7 @@ fn w1_shadow() -> Shadow {
 fn g3_w1_startup_loads_in_list_order_and_rewrites_list() {
     let sh = w1_shadow();
     let store = sh.store();
-    let m = startup(Some(&store), &sections(), 16, 12_345, 0);
+    let m = startup(Some(&store), &sections(), 16, 12_345, 0, false);
 
     // 1. 存活表 = 名单序 [B, A]（不是字母序）。
     assert_eq!(m.names(), vec!["B".to_string(), "A".to_string()]);
@@ -176,7 +176,7 @@ fn g3_w1_startup_loads_in_list_order_and_rewrites_list() {
 fn g3_w1_missing_list_file_is_empty_not_fatal() {
     let sh = Shadow::new("w1-missing");
     let store = sh.store();
-    let m = startup(Some(&store), &sections(), 16, 0, 0);
+    let m = startup(Some(&store), &sections(), 16, 0, 0, false);
     assert!(m.guilds.is_empty(), "MissingListFile ⇒ 空表、不 panic");
 }
 
@@ -235,7 +235,7 @@ fn no_recipients(_: &str) -> Option<(i32, bool)> {
 fn g3_w2_case_a_strict_10s_gate_and_30s_check_save() {
     let sh = w2_shadow();
     let store = sh.store();
-    let mut m = startup(Some(&store), &sections(), 16, 0, 0);
+    let mut m = startup(Some(&store), &sections(), 16, 0, 0, false);
     m.find_guild_mut("G").unwrap().notices = vec!["N2".to_string()];
     let mut run_tick = 0i32;
 
@@ -312,7 +312,7 @@ fn g3_w2_case_a_strict_10s_gate_and_30s_check_save() {
 fn g3_w2_case_b_injected_clock_origin() {
     let sh = w2_shadow();
     let store = sh.store();
-    let mut m = startup(Some(&store), &sections(), 16, 0, 0);
+    let mut m = startup(Some(&store), &sections(), 16, 0, 0, false);
     assert!(m.find_guild("G").unwrap().bo_changed);
     let mut run_tick = 3_600_000i32;
 
@@ -496,7 +496,14 @@ impl CmdRig {
         let store = sh.store();
         let sections = sections();
         let cfg = cfg();
-        let guilds = startup(Some(&store), &sections, cfg.guild_rank_name_len, 0, 0);
+        let guilds = startup(
+            Some(&store),
+            &sections,
+            cfg.guild_rank_name_len,
+            0,
+            0,
+            false,
+        );
         let mut world = World::with_maps(vec![(20, 20)]);
         let mut displays = game_svr::downlink::DisplayTable::new();
         let mut online: crate::OnlineRegistry = crate::OnlineRegistry::new();
@@ -1755,6 +1762,7 @@ fn g3_w4_14_prepare_closed_guild_stale_does_not_dirty_new_session() {
 
 const MAIN_SRC: &str = include_str!("../lib.rs");
 const RUNTIME_SRC: &str = include_str!("../guild_runtime.rs");
+const GUILD_CMD_SRC: &str = include_str!("../guild_cmd.rs");
 
 fn lines(src: &str) -> Vec<&str> {
     src.lines().collect()
@@ -2097,12 +2105,62 @@ fn g3_anchor_a4_production_wiring() {
     assert!(stepblk.contains("&mut guild_run_tick,"));
 
     // **A34 片 4**：实参装配抽到 `run_guild_command(...)` 单一装配点（区 0 与区 k drain 共用）；
-    // 断言意图不变：`guild_cmd::handle_guild_cmd(` **恰一处**，且**生产调用点**把时钟从
-    // `world.clock_ms` 传入（不得用 `now_ms()`）。
+    // 且**生产调用点**把时钟从 `world.clock_ms` 传入（不得用 `now_ms()`）。
+    //
+    // **卡 `openmir2-guild-ally-master-path`（S2）**：调用点从「恰一处」改为**点名集合**——恰好两处：
+    //   ① `mir2-rs/bins/game-svr/src/lib.rs::run_guild_command`（CM 1044/1045 共用装配点，1 次调用）；
+    //   ② `mir2-rs/bins/game-svr/src/lib.rs::apply_pending_gm_guild_commands`（`@联盟`/`@取消联盟`
+    //      会长支的 GM 落地，1044/1045 各一次）。
+    // 帧构造实现仍只有 `mir2-rs/bins/game-svr/src/guild_cmd.rs::handle_guild_cmd` 一处。
+    // 牙：第三处调用 ⇒ 集合变大红；删掉 GM 新点 ⇒ 集合变小红；GM 函数体内手搓 `SM_GUILDMAKEALLY*`
+    // ⇒ 红；`guild_cmd.rs` 出现第二份 `handle_guild_cmd` 定义 ⇒ 红。
+    let code = code_lines(MAIN_SRC);
+    let call_lines: Vec<usize> = (0..code.len())
+        .filter(|&i| code[i].contains("guild_cmd::handle_guild_cmd("))
+        .collect();
+    let run_def = exact(&l, "fn run_guild_command(")[0];
+    let run_end = block_end(&l, run_def);
+    let gm_def = exact(&l, "fn apply_pending_gm_guild_commands(")[0];
+    let gm_end = block_end(&l, gm_def);
+    let in_run = call_lines
+        .iter()
+        .filter(|&&i| (run_def..=run_end).contains(&i))
+        .count();
+    let in_gm = call_lines
+        .iter()
+        .filter(|&&i| (gm_def..=gm_end).contains(&i))
+        .count();
     assert_eq!(
-        count_contains(&l, "guild_cmd::handle_guild_cmd("),
+        in_run, 1,
+        "CM 装配点 run_guild_command 内恰一处调用；全集 {call_lines:?}"
+    );
+    assert_eq!(
+        in_gm, 2,
+        "GM 落地点 apply_pending_gm_guild_commands 内恰两处（1044/1045）；全集 {call_lines:?}"
+    );
+    assert_eq!(
+        call_lines.len(),
+        3,
+        "生产调用点集合 = {{run_guild_command × 1, apply_pending_gm_guild_commands × 2}}，         不得有第三处；全集 {call_lines:?}"
+    );
+    let gm_body = code[gm_def..=gm_end].join(
+        "
+",
+    );
+    assert!(
+        !gm_body.contains("SM_GUILDMAKEALLY"),
+        "GM 落地不得手搓帧构造（帧构造只有 guild_cmd::handle_guild_cmd 一处实现）"
+    );
+    let cmd_src = code_lines(GUILD_CMD_SRC);
+    assert_eq!(
+        cmd_src
+            .iter()
+            .filter(|x| x
+                .trim_start()
+                .starts_with("pub(crate) fn handle_guild_cmd<"))
+            .count(),
         1,
-        "handle_guild_cmd 必须只有唯一装配点"
+        "帧构造实现定义唯一（guild_cmd.rs::handle_guild_cmd）"
     );
     let site = (0..l.len())
         .find(|&i| l[i].contains("run_guild_command(") && !l[i].contains("fn run_guild_command("))

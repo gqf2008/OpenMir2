@@ -25,7 +25,7 @@
     ⇒ 别的分支给 `npc.rs` 加/删行（不增删覆写）不会把门判红；需要精确行号时跑 `--strict-lines`。
 
 判红口径（缺一即红）：
-  ① 结构：168 行 = ScriptPlayer 165 + ScriptNpc 3；verdict/safe_kind 计数一致；无重名
+  ① 结构：171 行 = ScriptPlayer 168 + ScriptNpc 3（2026-12-05 卡 `openmir2-marry-pose` +3：`bind_dear_human`/`bind_pose_dear_human`/`clear_force_un_marry_dear`）；verdict/safe_kind 计数一致；无重名
   ② 每条 `mod`：文件存在且含 `fn <name>`（strict 时还要求行号命中该声明）
   ③ 每条 `oracle`：文件存在、行号在范围内、该行含（空白归一后的）所引文本
   ④ `needs_card` ⇒ 方法名**不在**对应宿主 impl 块
@@ -277,9 +277,9 @@ def validate(doc, ctx):
     need(doc.get('card') == 'openmir2-script-host-noop-audit', 'card id 不符')
     need(isinstance(doc.get('base_oid'), str) and len(doc['base_oid']) >= 7, '缺 base_oid')
     need(bool(doc.get('line_baseline')), '缺 line_baseline（证据行号基线）')
-    need(len(rows) == 168, '行数应为 168（ScriptPlayer 165 + ScriptNpc 3），实为 %d' % len(rows))
+    need(len(rows) == 171, '行数应为 171（ScriptPlayer 168 + ScriptNpc 3），实为 %d' % len(rows))
     traits = [r.get('trait') for r in rows]
-    need(traits.count('player') == 165, 'player 缺省实现应为 165，实为 %d' % traits.count('player'))
+    need(traits.count('player') == 168, 'player 缺省实现应为 168，实为 %d' % traits.count('player'))
     need(traits.count('npc') == 3, 'npc 缺省实现应为 3，实为 %d' % traits.count('npc'))
     names = [r.get('name') for r in rows]
     need(len(names) == len(set(names)),

@@ -926,10 +926,13 @@ impl World {
         if !moved {
             return None;
         }
-        if let Some(e) = self.entities.transform_mut(target) {
-            e.x = nx;
-            e.y = ny;
-            e.map_id = map_id;
+        // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：宝宝换图写 SAFE 旗标。
+        let safe = self.maps.get(map_id).is_some_and(|m| m.safe_area());
+        if self.entities.retarget_map(target, map_id, safe) {
+            if let Some(e) = self.entities.transform_mut(target) {
+                e.x = nx;
+                e.y = ny;
+            }
         }
         // **MG-41**：`BaseObject.cs:1137`（`SpaceMove` `nInt==1` 回召支）——
         // `SendRefMsg(RM_SPACEMOVE_SHOW2, Dir, CurrX, CurrY, 0, "")`；`Dir` = 奴隶自 Dir
@@ -2663,6 +2666,7 @@ pub(crate) fn deliver_self_delay_msgs_impl_with<
                     // `_ => {}` 语义（不产出 outcome，零帧面）。
                     if msg.actor_ref == i32::from(RM_STRUCK) {
                         let mut self_struck = false;
+                        let mut pk_name_color = None;
                         if let Some((race, ghost)) =
                             access.get(msg.actor_id).map(|e| (e.race, e.ghost))
                         {
@@ -2680,6 +2684,22 @@ pub(crate) fn deliver_self_delay_msgs_impl_with<
                                     n_param3: msg.n_param3,
                                     order: msg.enqueue_seq,
                                 });
+                            }
+                            // 卡 `openmir2-pk-settlement`（第一笔）：`RM_STRUCK` / `RM_STRUCK_MAG`
+                            // 共用同一个受害者处理器（`PlayObject.Message.cs:1564-1574`），
+                            // `wParam > 0` 时除了 `SetLastHiter`（已在攻击结算折叠）还会
+                            // `SetPkFlag(攻方)`（`PlayObject.Message.cs:1572`）。置位必须在
+                            // **本 +200ms 到点支**：`Die()` 的 `KillFunc` 读 `IsGoodKilling` 时
+                            // flag 仍为 false（罚则生效）；同 tick 置位会让罚则空转。见
+                            // `docs/issues/openmir2-pk-settlement.md` §1。攻方非 Play / 已 flag /
+                            // 任一方 `pvp_level >= 2` / 战斗图 ⇒ impl 自身返回 `None`（零写零帧）。
+                            if race == crate::entity::ACTOR_RACE_PLAY && !ghost && msg.w_param > 0 {
+                                pk_name_color = crate::world::World::set_pk_flag_impl(
+                                    access,
+                                    sim,
+                                    msg.actor_id,
+                                    msg.n_param3,
+                                );
                             }
                             // `:702` `ActorId == RM_STRUCK && Race != ActorRace.Play`。
                             if race != crate::entity::ACTOR_RACE_PLAY && !ghost {
@@ -2714,6 +2734,7 @@ pub(crate) fn deliver_self_delay_msgs_impl_with<
                                 hitter_id: msg.n_param3,
                                 self_struck,
                             }),
+                            name_color: pk_name_color,
                             ..SelfDelayOutcome::default()
                         });
                     }

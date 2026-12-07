@@ -50,7 +50,7 @@ use crate::gmcmd;
 use mir2_envir::mapquest::QuestNpcRecord;
 use mir2_script::engine::quest_state::QuestBitmap;
 use mir2_script::engine::vars::get_val_name_no;
-use mir2_script::engine::{Engine, ScriptNpc, ScriptPlayer};
+use mir2_script::engine::{Engine, PoseInfo, ScriptNpc, ScriptPlayer};
 use mir2_script::{LocalFs, ScriptInfo, ScriptParsers};
 use mir2_shared::hutil32::{arrest_string_ex_ref, compare_lstr_prefix, ArrestWrite};
 
@@ -1068,6 +1068,57 @@ pub enum PendingSpaceMove {
     Random { map: String },
 }
 
+/// `GetPoseCreate()` 的生产快照里**对方会话侧**的字段（oracle 两者是同一个对象引用，
+/// 本仓脚本快照拿不到别的会话 ⇒ 宿主在命令入口把对方的关键字段拷进来，脚本后按
+/// [`MarryEffect`] 队列按序写回）。
+#[derive(Clone, Debug, Default)]
+pub struct PoseHostPlayer {
+    /// `poseHuman.ActorId`
+    pub actor_id: i32,
+    /// `GetPoseCreate()` 的其余读面（`race/gender/level/is_mutual/chr_name/dear_name/master_name/is_master`）。
+    ///
+    /// `info.chr_name` 是 **`ChrName`**（会话名，会话查找键），不是 `GetShowName()` 的展示名。
+    pub info: PoseInfo,
+    /// `poseHuman.IsStartMarry`（跨脚本调用保持于对方 `ShopSession`）。
+    pub is_start_marry: bool,
+    /// `poseHuman.IsStartUnMarry`。
+    pub is_start_un_marry: bool,
+}
+
+/// 一次对**别的会话/世界**的写请求（oracle 在动作里当场写同一个对象；本仓 `NpcPlayer` 是
+/// 快照 ⇒ 按动作序入队 [`NpcPlayer::marry_effects`]，宿主在同一条命令处理完后按序应用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarryEffect {
+    /// 目标会话 `ChrName`（空 ⇒ 应用时丢弃并记 WRN）。
+    pub target_chr: String,
+    /// 目标 `ActorId`（`0` = 应用时按 `target_chr` 在在线表解析）。
+    pub target_id: i32,
+    pub op: MarryOp,
+}
+
+/// [`MarryEffect`] 的操作面（逐条对应 oracle `ExecutionProcessingSys.cs:3214-3693` 的写点）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarryOp {
+    /// `normNpc.GotoLable(target, label, false)`：用**同一**商人脚本跑该标签（对方会话）。
+    GotoLabel(String),
+    /// `target.IsStartMarry = v`
+    SetIsStartMarry(bool),
+    /// `target.IsStartUnMarry = v`
+    SetIsStartUnMarry(bool),
+    /// `target.DearName = v`
+    SetDearName(String),
+    /// `target.MarryCount++`
+    IncMarryCount,
+    /// `target.DearHuman = counterpart`（oracle 的对象引用；本仓落到 `Entity.pvp.dear_human`）。
+    /// `counterpart_id == 0` ⇒ 应用时按 `counterpart_chr` 解析。
+    BindDearHuman {
+        counterpart_chr: String,
+        counterpart_id: i32,
+    },
+    /// `target.RefShowName()`：重算 `GetShowName()` 并给同屏玩家刷 `SM_USERNAME(42)`。
+    RefShowName,
+}
+
 /// `IPlayerActor` 的宿主适配（第①片：字段由调用方填充；默认值与 C# flow 夹具一致）。
 ///
 /// 生产路径（第②片）在进世界时用 `SessionGround`/`World` 的快照填这些字段，运行后把
@@ -1190,6 +1241,15 @@ pub struct NpcPlayer<'r, 'g> {
     /// 宿主构造快照时注入 `now_ms() as i32`（**与 P31 的 `host_now = now_ms()` 同域**；
     /// 不是 `world.clock_ms`——后者未注入时钟时从 0 起）。缺省 0 = 未注入（用例可直接赋值）。
     pub tick: i32,
+    /// `PlayObject` 的脚本延时跳转两半（`IsTimeGoto/TimeGotoTick/TimeGotoLable/TimeGotoNpc` +
+    /// `DelayCall/DelayCallTick/IsDelayCall/DelayCallLabel/DelayCallNpc`，`PlayObject.cs:526-530/820-824`）。
+    ///
+    /// oracle 里这些是 `PlayObject` **自身**的字段：`ActionOfDelayCall`
+    /// （`ExecutionProcessingSys.cs:3754-3780`）写、`PlayObject.Run` 的到点检查
+    /// （`PlayObject.Message.cs:229-248`）读同一个对象。本仓 `NpcPlayer` 是每次脚本调用重建的
+    /// 快照 ⇒ 宿主 `SessionGround.delay` 是唯一真源：脚本跑前 seed、跑后写回
+    /// （与 `SETOFFLINE`/`SaleDeal` 同法）。轮询/清除的按臂语义见 `crate::delaycall`。
+    pub delay: crate::delaycall::DelayState,
     /// `PlayObject.BoIncGameGold`（`PlayObject.cs:772`；ctor false）：脚本 192
     /// `AUTOADDGAMEGOLD` 的 STOP 写点（START 在当前 oracle 源码下不可达，见 `actions.rs`）。
     /// 宿主 `SessionGround.p22` 是唯一真源：脚本跑前 seed、跑后写回。
@@ -1298,6 +1358,25 @@ pub struct NpcPlayer<'r, 'g> {
     pub gm_direct_frames: Vec<gmcmd::GmFrame>,
     /// 跳线里被 oracle `try/catch` 吞掉/本仓未接的路径登记（宿主记 DBG，不静默丢弃）。
     pub gm_notes: Vec<&'static str>,
+    // ---- 婚姻/师徒的 `PlayObject` 字段与对象引用（卡 `openmir2-marry-pose`）----
+    /// `PlayObject.Gender`（`PlayerGender`：0 男 / 1 女；宿主从 `GmSession.gender` 灌入）。
+    pub gender: i32,
+    /// `PlayObject.DearName`（`PlayObject.cs:645` 同族；ctor ""）。
+    pub dear_name: String,
+    /// `PlayObject.MasterName`（`WorldServer.cs:1134` 由记录装入）。
+    pub master_name: String,
+    /// `PlayObject.IsMaster`（`WorldServer.cs:1135`）。
+    pub is_master: bool,
+    /// `PlayObject.IsStartMarry`（`PlayObject.cs:709`；宿主 `ShopSession` 是唯一跨调用真源）。
+    pub is_start_marry: bool,
+    /// `PlayObject.IsStartUnMarry`（`PlayObject.cs:711`）。
+    pub is_start_un_marry: bool,
+    /// `PlayObject.MarryCount`（`PlayObject.cs:674`，`byte`）。
+    pub marry_count: u8,
+    /// `GetPoseCreate()` 的对方快照（`None` = 无面向对象，同 oracle `null`）。
+    pub pose_host: Option<PoseHostPlayer>,
+    /// 本次脚本对其它会话/世界的**有序**写请求（`Vec::take` 后由宿主按序应用）。
+    pub marry_effects: Vec<MarryEffect>,
 }
 
 impl NpcPlayer<'_, '_> {
@@ -1359,6 +1438,8 @@ impl NpcPlayer<'_, '_> {
             kick_off_line_tick: 0,
             // `HUtil32.GetTickCount()` 由宿主注入（`ScriptPlayer::tick_count()`）；用例缺省 0。
             tick: 0,
+            // `PlayObject` 的延时跳转两半：ctor 全零（与 oracle 未初始化/`ClearDelayGoto` 后同形）。
+            delay: crate::delaycall::DelayState::default(),
             // `PlayObject.cs:965/970` 的 ctor 初值。
             bo_inc_game_gold: false,
             bo_dec_game_gold: false,
@@ -1387,6 +1468,17 @@ impl NpcPlayer<'_, '_> {
             gm: None,
             gm_direct_frames: Vec::new(),
             gm_notes: Vec::new(),
+            // `PlayObject` ctor 缺省：Gender=Man(0)、DearName/MasterName=""、IsMaster/IsStartMarry/
+            // IsStartUnMarry=false、MarryCount=0（`PlayObject.cs:26/645/674/709/711`）。
+            gender: mir2_script::engine::GENDER_MAN,
+            dear_name: String::new(),
+            master_name: String::new(),
+            is_master: false,
+            is_start_marry: false,
+            is_start_un_marry: false,
+            marry_count: 0,
+            pose_host: None,
+            marry_effects: Vec::new(),
         }
     }
 }
@@ -1431,6 +1523,12 @@ fn combine_str(msg: &str, token: &str, text: &str) -> String {
 }
 
 impl NpcPlayer<'_, '_> {
+    /// 取走本次脚本对其它会话/世界的有序写请求（宿主 `run_merchant_goto` 写回会话时调用）。
+    #[must_use]
+    pub fn take_marry_effects(&mut self) -> Vec<MarryEffect> {
+        std::mem::take(&mut self.marry_effects)
+    }
+
     /// `NormNpc.GetVariableText` + `Merchant.GetVariableText` 的 1:1 移植（说词侧）。
     ///
     /// 口径（逐条对应 oracle）：
@@ -2453,6 +2551,19 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     fn tick_count(&self) -> i32 {
         self.tick
     }
+    /// `ActionOfDelayCall`（`ExecutionProcessingSys.cs:3754-3780`）：一次写**两半**字段
+    /// （见 `crate::delaycall::DelayState::set_delay_call`）。两次 `GetTickCount()` 在 oracle 里
+    /// 分开取；本仓用同一个 [`NpcPlayer::tick`]（同一脚本动作内差异不可观测，登记于卡面）。
+    fn set_delay_call(&mut self, delay: i32, label: &str, npc_id: i32, goto_tick: i32) {
+        self.delay
+            .set_delay_call(delay, label, npc_id, goto_tick, self.tick);
+    }
+
+    /// `ActionOfClearDelayGoto`（`ExecutionProcessingSys.cs:2125-2130`）：literal 只清
+    /// TimeGoto 半边（oracle 原文）；fixed 两半一起清（白名单 T-326）。
+    fn clear_delay_goto(&mut self) {
+        crate::delaycall::clear_delay_goto(&mut self.delay, mir2_shared::oracle_defects::current());
+    }
     /// `SystemShare.MapMgr.FindMap(sMap) != null`（`ActionOfSetMapMode` 的第一道门，
     /// `ExecutionProcessingSys.cs:4429-4434`）。oracle 的 `FindMap` 按 ASCII 大小写不敏感
     /// （`MapRegistry::id_of` 的 `normalize_name` 同口径）。
@@ -2908,6 +3019,181 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
             }
         }
         removed
+    }
+
+    // ---- 婚姻/师徒面（卡 `openmir2-marry-pose`；逐条对应 oracle 的 `PlayObject` 字段）----
+    /// `playerActor.Gender`（`PlayObject.cs:26`；宿主从 `GmSession.gender` 灌入，值直通 0/1）。
+    fn gender(&self) -> i32 {
+        self.gender
+    }
+    /// `playerActor.DearName`（`ConditionOfCheckMarry`/`ActionOfMarry` 的门）。
+    fn dear_name(&self) -> String {
+        self.dear_name.clone()
+    }
+    /// `playerActor.MasterName`。
+    fn master_name(&self) -> String {
+        self.master_name.clone()
+    }
+    /// `playerActor.IsMaster`。
+    fn is_master(&self) -> bool {
+        self.is_master
+    }
+    /// `playerActor.DearName = v`（同一次脚本内的后续读点看本字段；脚本尾宿主写回
+    /// `GmSession.dear_name` ⇒ 存档/登录展示名同源）。
+    fn set_dear_name(&mut self, v: &str) {
+        self.dear_name = v.to_string();
+    }
+    fn is_start_marry(&self) -> bool {
+        self.is_start_marry
+    }
+    fn set_is_start_marry(&mut self, v: bool) {
+        self.is_start_marry = v;
+    }
+    fn is_start_un_marry(&self) -> bool {
+        self.is_start_un_marry
+    }
+    fn set_is_start_un_marry(&mut self, v: bool) {
+        self.is_start_un_marry = v;
+    }
+    /// `playerActor.MarryCount++`（C# `byte`，unchecked 回绕）。
+    fn inc_marry_count(&mut self) {
+        self.marry_count = self.marry_count.wrapping_add(1);
+    }
+    /// `playerActor.GetPoseCreate()`：宿主入口快照（含 `is_mutual` 与对方 `DearName`），
+    /// `None` = oracle `null`。
+    fn pose(&self) -> Option<PoseInfo> {
+        self.pose_host.as_ref().map(|p| p.info.clone())
+    }
+    fn pose_actor_id(&self) -> i32 {
+        self.pose_host.as_ref().map_or(0, |p| p.actor_id)
+    }
+    fn pose_dear_name(&self) -> String {
+        self.pose_host
+            .as_ref()
+            .map_or_else(String::new, |p| p.info.dear_name.clone())
+    }
+    /// `poseHuman.DearName = v`：快照内同步（本次脚本后续读点）+ 入效应队列（脚本尾写回对方会话）。
+    fn set_pose_dear_name(&mut self, v: &str) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.info.dear_name = v.to_string();
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetDearName(v.to_string()),
+            });
+        }
+    }
+    fn pose_is_start_marry(&self) -> bool {
+        self.pose_host.as_ref().is_some_and(|p| p.is_start_marry)
+    }
+    fn set_pose_is_start_marry(&mut self, v: bool) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.is_start_marry = v;
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetIsStartMarry(v),
+            });
+        }
+    }
+    fn pose_is_start_un_marry(&self) -> bool {
+        self.pose_host.as_ref().is_some_and(|p| p.is_start_un_marry)
+    }
+    fn set_pose_is_start_un_marry(&mut self, v: bool) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.is_start_un_marry = v;
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetIsStartUnMarry(v),
+            });
+        }
+    }
+    /// `poseHuman.MarryCount++`（入队；脚本内无读点，不需要快照字段）。
+    fn inc_pose_marry_count(&mut self) {
+        if let Some(p) = self.pose_host.as_ref() {
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::IncMarryCount,
+            });
+        }
+    }
+    /// `poseHuman.RefShowName()`：对方展示名重算 + 同屏 `SM_USERNAME(42)`（脚本尾排水）。
+    fn pose_ref_show_name(&mut self) {
+        if let Some(p) = self.pose_host.as_ref() {
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::RefShowName,
+            });
+        }
+    }
+    /// `normNpc.GotoLable(poseHuman, label, false)`：对方会话用**同一**商人脚本跑该标签
+    /// （脚本尾按动作序执行；执行点差异见卡面 `pose-label 执行点`）。
+    fn pose_goto_label(&mut self, label: &str) {
+        if let Some(p) = self.pose_host.as_ref() {
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::GotoLabel(label.to_string()),
+            });
+        }
+    }
+    /// `playerActor.DearHuman = poseHuman`（`ExecutionProcessingSys.cs:3309`）。
+    fn bind_dear_human(&mut self) {
+        if let Some(p) = self.pose_host.as_ref() {
+            self.marry_effects.push(MarryEffect {
+                target_chr: self.chr_name.clone(),
+                target_id: self.actor_id,
+                op: MarryOp::BindDearHuman {
+                    counterpart_chr: p.info.chr_name.clone(),
+                    counterpart_id: p.actor_id,
+                },
+            });
+        }
+    }
+    /// `poseHuman.DearHuman = playerActor`（`ExecutionProcessingSys.cs:3311`）。
+    fn bind_pose_dear_human(&mut self) {
+        if let Some(p) = self.pose_host.as_ref() {
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::BindDearHuman {
+                    counterpart_chr: self.chr_name.clone(),
+                    counterpart_id: self.actor_id,
+                },
+            });
+        }
+    }
+    /// `playerActor.RefShowName()`（`BaseObject.Base.cs:1174-1177`）。
+    fn ref_show_name(&mut self) {
+        self.marry_effects.push(MarryEffect {
+            target_chr: self.chr_name.clone(),
+            target_id: self.actor_id,
+            op: MarryOp::RefShowName,
+        });
+    }
+    /// `ActionOfUnMarry` FORCE 支的 `poseHuman = GetPlayObject(DearName)`
+    /// （`ExecutionProcessingSys.cs:3663-3671`）：对方**在线**时清其 `DearName`、
+    /// `MarryCount++`、`RefShowName()`。离线 ⇒ 无动作（oracle 的 `UnMarry.txt` 追加整段
+    /// 被注释）；应用阶段按名解析 ⇒ 这里无条件入队，解析不到即丢弃。
+    fn clear_force_un_marry_dear(&mut self) {
+        if self.dear_name.is_empty() {
+            return;
+        }
+        let dear = self.dear_name.clone();
+        for op in [
+            MarryOp::SetDearName(String::new()),
+            MarryOp::IncMarryCount,
+            MarryOp::RefShowName,
+        ] {
+            self.marry_effects.push(MarryEffect {
+                target_chr: dear.clone(),
+                target_id: 0,
+                op,
+            });
+        }
     }
 }
 

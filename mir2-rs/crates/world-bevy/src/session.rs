@@ -534,10 +534,13 @@ impl World {
         // `DeleteFromMap` 同时把 `AddToMaped` 置 false，`Envirnoment.cs:660-661`）。
         self.remove_from_map(actor_id, old_map);
         // 新图登记（先改坐标再登记，否则格子登记到旧坐标）
-        if let Some(t) = self.entities.transform_mut(actor_id) {
-            t.map_id = map_id;
-            t.x = x;
-            t.y = y;
+        // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：切图写 SAFE 旗标（成功支）。
+        let safe = self.maps.get(map_id).is_some_and(|m| m.safe_area());
+        if self.entities.retarget_map(actor_id, map_id, safe) {
+            if let Some(t) = self.entities.transform_mut(actor_id) {
+                t.x = x;
+                t.y = y;
+            }
         }
         if let Some(b) = self.entities.map_binding_mut(actor_id) {
             b.visible_actors.clear(); // 视野列表整体失效
@@ -554,10 +557,13 @@ impl World {
             // `DeleteFromMap` 于旧图摘除时清零）。不回滚的话角色既不在旧图也不在新图
             // （两张图的格表都没有它），对应 oracle 绝不出现的中间态。
             // 视野列表保持清空——oracle 同样只清不回填（`PlayObject.cs:3760-3771`）。
-            if let Some(t) = self.entities.transform_mut(actor_id) {
-                t.map_id = old_map;
-                t.x = old_x;
-                t.y = old_y;
+            // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：回滚支同样同步 SAFE 旗标。
+            let safe = self.maps.get(old_map).is_some_and(|m| m.safe_area());
+            if self.entities.retarget_map(actor_id, old_map, safe) {
+                if let Some(t) = self.entities.transform_mut(actor_id) {
+                    t.x = old_x;
+                    t.y = old_y;
+                }
             }
             if let Some(b) = self.entities.map_binding_mut(actor_id) {
                 b.add_to_mapped = false;

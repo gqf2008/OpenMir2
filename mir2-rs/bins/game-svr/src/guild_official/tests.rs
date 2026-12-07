@@ -5,10 +5,11 @@
 //! `GuildOfficial.UserSelect` 臂），不直接调 `request_castle_war`（`str_to_int` /
 //! `castle_war_index` 另有直调单测钉 .NET `int.TryParse` 语义）。
 //!
-//! **oracle 怪行为（照搬）**：成功支 `Castle.AddAttackerInfo(MyGuild)` 的接收者静态类型是
-//! `IUserCastle` ⇒ 绑定 `UserCastle.AddAttackerInfo(IGuild)` 的 `throw new NotImplementedException()`
-//! （`UserCastle.cs:670-673`），被 `UserSelect` 的 catch 吞掉 ⇒ **零帧、零扣件、零战表、零落盘**。
-//! `t138_master_with_piece_hits_oracle_n1_exception` 是这条的牙：谁把它「修」成真登记即红。
+//! **T-333 反向（卡 `openmir2-castle-request-war`，2026-12-06）**：oracle 成功支原落在接口桩
+//! `UserCastle.AddAttackerInfo(IGuild)` 的 `throw new NotImplementedException()`（`UserCastle.cs:670-673`）
+//! 上被 `UserSelect` 的 catch 吞 ⇒ **零帧、零扣件、零战表、零落盘**（原 T-38/T-138 照搬）。
+//! 本卡改为真实 `AddAttackerInfo(GuildInfo)` 链（战表登记 + `SaveAttackSabukWall` + SS_212 +
+//! 扣件 + `~@request_ok`）；成功支的牙见 `t333_master_with_piece_registers_attacker_and_consumes_item`。
 
 use std::collections::HashMap;
 
@@ -52,6 +53,8 @@ struct Fixture {
     shop_sessions: HashMap<String, ShopSession>,
     displays: DisplayTable,
     guilds: mir2_world_bevy::GuildManager,
+    /// `SaveAttackSabukWall` 的落盘通道（`None` = 不落盘，仅登记）。
+    castle_store: Option<crate::castle::CastleStore>,
     guild_cfg: mir2_world_bevy::GuildConfig,
     guild_msg_cfg: GuildMsgCfg,
     castle_cfg: mir2_data::guild_castle::GuildCastleConfig,
@@ -75,6 +78,7 @@ impl Fixture {
             shop_sessions: HashMap::new(),
             displays: DisplayTable::new(),
             guilds: mir2_world_bevy::GuildManager::new(),
+            castle_store: None,
             guild_cfg: mir2_world_bevy::GuildConfig::default(),
             guild_msg_cfg: GuildMsgCfg {
                 show_pre_fix_msg: false,
@@ -199,6 +203,10 @@ impl Fixture {
 
     fn call(&mut self, tail: &str) {
         let mut script = EmptyScript;
+        self.call_with_script(tail, &mut script);
+    }
+
+    fn call_with_script(&mut self, tail: &str, script: &mut dyn FixedNpcScript) {
         super::handle_select(
             self.npc_id,
             Some(tail),
@@ -211,6 +219,7 @@ impl Fixture {
             &mut self.world,
             &mut self.guilds,
             None,
+            self.castle_store.as_ref(),
             &self.sections,
             &self.guild_cfg,
             &self.guild_msg_cfg,
@@ -221,7 +230,7 @@ impl Fixture {
             &self.gates,
             &self.catalog,
             1_000,
-            &mut script,
+            script,
         );
     }
 
@@ -317,32 +326,169 @@ fn t138_without_zuma_piece_reports_missing() {
     assert!(f.world.castles.iter().all(|c| c.attack_war_list.is_empty()));
 }
 
-/// 判据 4（**N1 牙**）：掌门 + 非成员 + **有申请令** ⇒ oracle 在
-/// `Castle.AddAttackerInfo(MyGuild)` 抛 `NotImplementedException`（`UserCastle.cs:670-673`，
-/// 接口静态类型绑定），被 `UserSelect` 的 catch 吞 ⇒ **零帧**、物品**不**扣、`AttackWarList`
-/// **不**登记、无 `SaveAttackSabukWall`、无 SS_212、无 `~@request_ok`。
+/// 判据 4（**T-333 反向**）：掌门 + 非成员 + **有申请令** ⇒ 真实 `AddAttackerInfo(GuildInfo)`
+/// （`UserCastle.cs:998-1014`）：战表登记（`GuildId` = FNV 稳定映射、`AttackDate` = 今日，
+/// 照搬 `AddDateTimeOfDay` 忽略天数的怪行为）+ `SaveAttackSabukWall`（本夹具无 store ⇒ WRN
+/// 跳过，生产路径由 `lib.rs` 的 `castle_store` 落盘）+ SS_212 日志；随后扣件
+/// （`SendDelItems` 直发 202 + `DelBagItem` 命中 ⇒ 622）与 `GotoLable("~@request_ok")`
+/// （空脚本桩零说词）。
 ///
-/// 牙：把这个分支改成调 `castle.add_attacker_info(...)`（「修 bug」）⇒ 物品被删 + 战表非空 ⇒ 红；
-/// 改成给 `else` 支的「你现在无法请求攻城!!!」⇒ 说词断言红。
+/// 牙：① 把 `add_attacker_info` 换回 no-op（原 N1 照搬）⇒ 战表为空 ⇒ 红；
+/// ② `GuildId` 换成运行期下标 ⇒ 战表 id 断言红；③ 把扣件挪到登记**之前** ⇒
+/// 重复申请用例（判据 5）里第二件被误扣 ⇒ 红。
 #[test]
-fn t138_master_with_piece_hits_oracle_n1_exception() {
+fn t333_master_with_piece_registers_attacker_and_consumes_item() {
+    let mut f = Fixture::new();
+    f.set_guild(Some("A"), 1);
+    f.give_zuma_piece();
+    let local = chrono::Local::now();
+    let today = mir2_world_bevy::castle::CastleDate::new(
+        chrono::Datelike::year(&local),
+        chrono::Datelike::month(&local),
+        chrono::Datelike::day(&local),
+    );
+    f.call("@requestcastlewarnow1");
+    let frames = f.drain();
+    let list = &f.world.castles[1].attack_war_list;
+    assert_eq!(list.len(), 1, "AttackWarList 登记一条");
+    assert_eq!(list[0].guild_name, "A");
+    assert_eq!(
+        list[0].guild,
+        crate::castle::guild_id_of_name("A"),
+        "FNV 稳定映射（不是运行期下标）"
+    );
+    assert_eq!(
+        list[0].attack_date, today,
+        "申请日 = 今日（`AddDateTimeOfDay` 忽略天数，照搬）"
+    );
+    assert_eq!(f.bag_len(), 0, "申请令已扣");
+    assert!(sys_msgs(&frames).is_empty(), "成功支无 100 红字");
+    let idents: Vec<u16> = frames.iter().map(|(_, b)| ident(b)).collect();
+    assert!(
+        idents.contains(&messages::SM_DELITEM),
+        "SendDelItems 直发 202：{idents:?}"
+    );
+    assert!(
+        idents.contains(&messages::SM_WEIGHTCHANGED),
+        "DelBagItem 命中 ⇒ 622：{idents:?}"
+    );
+}
+
+/// 判据 5（**T-333 原子性**）：同会**重复申请** ⇒ `InAttackerList` 命中 ⇒ `add_attacker_info`
+/// 返回 false ⇒ 红「你现在无法请求攻城!!!」，**第二件申请令不扣**、战表不重复登记。
+///
+/// 牙：把扣件挪到登记之前 ⇒ 第二件被误扣 ⇒ `bag_len` 断言红；把 false 支改成静默 ⇒ 红字红。
+#[test]
+fn t333_duplicate_request_rejected_without_consuming_item() {
     let mut f = Fixture::new();
     f.set_guild(Some("A"), 1);
     f.give_zuma_piece();
     f.call("@requestcastlewarnow1");
+    assert_eq!(f.world.castles[1].attack_war_list.len(), 1);
+    let _ = f.drain();
+    // 再给一件申请令，同会再次申请（已在 AttackWarList）。
+    f.give_zuma_piece();
+    f.call("@requestcastlewarnow1");
+    let msgs = sys_msgs(&f.drain());
+    assert_eq!(msgs, vec![(1, "你现在无法请求攻城!!!".to_string())]);
+    assert_eq!(f.bag_len(), 1, "登记失败不扣件（原子性）");
+    assert_eq!(f.world.castles[1].attack_war_list.len(), 1, "不重复登记");
+    assert!(
+        f.world.castles[0].attack_war_list.is_empty(),
+        "他城不受影响"
+    );
+}
+
+/// 判据 6（**T-333 落盘**）：`SaveAttackSabukWall()` 当场写 `AttackSabukWall.txt`——宿主
+/// `CastleStore` 传入时由 `castle::CastleStore::save_attack` 落盘（oracle `StringList.SaveToFile`
+/// 只写**已存在**的文件 ⇒ 与部署件同形预置空文件），行格式 = `<会名>       "<yyyy-MM-dd>"`。
+///
+/// 牙：把 `SaveAttackSabukWall` 事件排水删掉 ⇒ 文件仍为空 ⇒ 红。
+#[test]
+fn t333_save_attack_sabuk_wall_writes_store_file() {
+    let root = std::env::temp_dir().join(format!("t333-attack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("Castle")).expect("建夹具目录");
+    std::fs::write(root.join("Castle/AttackSabukWall.txt"), b"").expect("预置申请表");
+    let loader = mir2_envir::MapLoader::new(&root, "Map", "Envir");
+    let store_cfg = mir2_data::guild_castle::GuildCastleConfig {
+        castle_dir: "Castle".to_string(),
+        ..mir2_data::guild_castle::GuildCastleConfig::default()
+    };
+    let store = crate::castle::CastleStore::from_loader(&loader, &store_cfg, 0);
+    let mut f = Fixture::new();
+    f.set_guild(Some("A"), 1);
+    f.give_zuma_piece();
+    f.castle_store = Some(store);
+    f.call("@requestcastlewarnow1");
+    let saved = std::fs::read(root.join("Castle/AttackSabukWall.txt")).expect("申请表已写");
+    let text = mir2_envir::text::decode_text(&saved);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    assert!(
+        text.contains(&format!("A       \"{today}")),
+        "申请表行 = `<会>       \"<日期>…\"`，实得 {text:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 记录 `GotoLable` 的脚本桩：只对 `~@request_ok` 产一条说词（部署件 `[~@request_ok]` 首页
+/// 说词的替换品；真实说词/变量展开由 T-137 的脚本引擎判据覆盖）。
+struct RequestOkScript {
+    seen: Vec<String>,
+}
+
+impl FixedNpcScript for RequestOkScript {
+    fn goto_label(
+        &mut self,
+        _sg: &mut SessionGround,
+        _ss: &mut ShopSession,
+        npc_actor_id: i32,
+        label: &str,
+        _bo_ext_jmp: bool,
+        _world: &mir2_world_bevy::World,
+        _guilds: &mir2_world_bevy::GuildManager,
+    ) -> (Vec<SayMsg>, Vec<SendMsg>, Vec<usize>) {
+        self.seen.push(label.to_string());
+        if label == "~@request_ok" {
+            (
+                vec![SayMsg {
+                    npc_name: "比奇国王".to_string(),
+                    raw_msg: "你的请求被许可".to_string(),
+                    text: "比奇国王/你的请求被许可".to_string(),
+                    priority: false,
+                    npc_actor_id,
+                }],
+                Vec::new(),
+                Vec::new(),
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        }
+    }
+}
+
+/// 判据 4b（**T-333 goto**）：成功支末尾 `GotoLable(PlayObject, this.ActorId, "~@request_ok")`
+/// （`GuildOfficial.cs:224`）——说词经 `queue_script_output` 入队 ⇒ `SM_MERCHANTSAY(643)`。
+///
+/// 牙：删掉 `request_castle_war` 末尾的 goto 调用 ⇒ 说词帧消失 + `seen` 不含标签 ⇒ 红。
+#[test]
+fn t333_request_ok_goto_emits_say() {
+    let mut f = Fixture::new();
+    f.set_guild(Some("A"), 1);
+    f.give_zuma_piece();
+    let mut script = RequestOkScript { seen: Vec::new() };
+    f.call_with_script("@requestcastlewarnow1", &mut script);
+    assert!(
+        script.seen.iter().any(|l| l == "~@request_ok"),
+        "成功支必须 goto `~@request_ok`，实得 {:?}",
+        script.seen
+    );
     let frames = f.drain();
     assert!(
-        frames.is_empty(),
-        "oracle N1：成功支被 catch 吞掉，客户端零帧（实收 {frames:?}）"
-    );
-    assert_eq!(f.bag_len(), 1, "照搬 oracle：申请令不扣");
-    assert_eq!(
-        f.sessions["hero"].state.item_list[0].make_index, 77,
-        "仍是同一件"
-    );
-    assert!(
-        f.world.castles.iter().all(|c| c.attack_war_list.is_empty()),
-        "照搬 oracle：AttackWarList 不登记"
+        frames
+            .iter()
+            .any(|(_, b)| ident(b) == messages::SM_MERCHANTSAY),
+        "说词入队 ⇒ SM_MERCHANTSAY(643)"
     );
 }
 

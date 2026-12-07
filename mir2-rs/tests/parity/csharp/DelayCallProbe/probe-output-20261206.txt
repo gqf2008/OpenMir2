@@ -1,0 +1,30 @@
+[delaycall_unregistered_control]
+  pre: IsTimeGoto=False TimeGotoLable= TimeGotoTick-now=0 DelayCall=0 IsDelayCall=False DelayCallLabel= DelayCallNpc=0 Gold=0
+  post: script=@main(procs=1,acts=[346+10|]) @x(procs=1,acts=[3+10|])  Golds=[0] flags=[IsTimeGoto=False,IsDelayCall=False,DelayCallLabel=] frames=0 run_throw=none
+[delaygoto_terminal]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28929 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[3+10|])  Golds=[2] flags=[IsTimeGoto=False,IsDelayCall=False,DelayCallLabel=@x] frames=1 run_throw=none
+[delaygoto_rearm_first]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28930 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[345+10|]) @y(procs=1,acts=[3+10|])  Golds=[0] flags=[IsTimeGoto=True,IsDelayCall=True,DelayCallLabel=@y] frames=0 run_throw=none
+[delaygoto_rearm_first_two_runs]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28931 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[345+10|]) @y(procs=1,acts=[3+10|])  Golds=[0,2] flags=[IsTimeGoto=True,IsDelayCall=True,DelayCallLabel=@y | IsTimeGoto=False,IsDelayCall=False,DelayCallLabel=@y] frames=2 run_throw=none
+[clear_delaygoto_first]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28932 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[244+3+10|])  Golds=[0] flags=[IsTimeGoto=False,IsDelayCall=False,DelayCallLabel=@x] frames=0 run_throw=none
+[timegoto_non_merchant]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28933 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[3+10|])  Golds=[0] flags=[IsTimeGoto=False,IsDelayCall=True,DelayCallLabel=@x] frames=0 run_throw=none
+[timegoto_non_merchant_next_tick]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28934 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[3+10|])  Golds=[0,1] flags=[IsTimeGoto=False,IsDelayCall=True,DelayCallLabel=@x | IsTimeGoto=False,IsDelayCall=False,DelayCallLabel=@x] frames=1 run_throw=none
+[not_due_control]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28935 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[3+10|])  Golds=[0] flags=[IsTimeGoto=True,IsDelayCall=True,DelayCallLabel=@x] frames=0 run_throw=none
+[clear_isolated]
+  pre: IsTimeGoto=False TimeGotoLable= TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28936 Gold=0
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[3+10|]) @y(procs=1,acts=[244+10|])  Golds=[0] flags=[IsTimeGoto=False,IsDelayCall=True,DelayCallLabel=@x] frames=0 run_throw=none
+[direct_y_control]
+  pre: IsTimeGoto=True TimeGotoLable=@x TimeGotoTick-now=50 DelayCall=50 IsDelayCall=True DelayCallLabel=@x DelayCallNpc=28937 Gold=1
+  post: script=@main(procs=1,acts=[345+10|]) @x(procs=1,acts=[3+10|]) @y(procs=1,acts=[3+10|])  Golds=[1] flags=[IsTimeGoto=True,IsDelayCall=True,DelayCallLabel=@x] frames=1 run_throw=none

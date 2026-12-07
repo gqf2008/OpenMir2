@@ -122,6 +122,28 @@
    "added_by": "l25-step5-5b",
    "entry_oid": "1deab5921979810fca30c5455fee7919c6c9263f",
    "note_entry_oid": "该历史条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目仍判红。"
+  },
+  {
+   "principal": "openmir2-84",
+   "thread": "openmir2-wg-collab-claim-prunes-origin",
+   "field": "body.base",
+   "value": "c132e08230755eb2f418cd7d0c0c138c2672d20a",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-07 核:E:/Users/gxh/Documents/GitHub/walgit `git log -1 c132e082` = Merge remote-tracking branch 'origin/main' into fix/wg-collab-fetch-safety),OpenMir2 对象库按设计没有它;本条为跨仓卡复核引用(openmir2-84 对 wg 修复卡的 APPROVE),非臆造 oid。豁免只覆盖本条目本字段,不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-07",
+   "added_by": "openmir2-f9",
+   "entry_oid": "696363c2f284ccd59c614e747ab2ffd322cec579",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-84",
+   "thread": "openmir2-wg-collab-claim-prunes-origin",
+   "field": "body.head",
+   "value": "0aff0c60540a16ed3cb8cd66700ea98dd77f89e5",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-07 核:E:/Users/gxh/Documents/GitHub/walgit `git log -1 0aff0c60` = fix(wg): resolve the collab remote and read the principal registry from repo refs,分支 fix/wg-collab-fetch-safety tip),OpenMir2 对象库无此对象;与同条目 body.base 同类,均为跨仓复核引用,非臆造 oid。豁免只覆盖本条目本字段。",
+   "added_at": "2026-12-07",
+   "added_by": "openmir2-f9",
+   "entry_oid": "696363c2f284ccd59c614e747ab2ffd322cec579",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
   }
  ],
  "grandfathered_entry_oids": [

@@ -241,6 +241,18 @@ pub struct MapGrid {
     /// `Envir.Flag.NoDropItem`（`MapInfo.txt` 的 `NODROPITEM` 段）——
     /// `KillTargetTrigger` 第二段 `!NoItem || !NoDropItem` 的地图侧门。
     no_drop_item: bool,
+    /// `Envir.Flag.SafeArea`（`MapInfo.txt` 的 `SAFE` 段）——无参 `InSafeZone()` 的真值源
+    /// （内存事实：无参重载恒等于地图旗标）。由宿主按注册表逐图灌入；缺省 `false`。
+    /// 消费方：主击保护 / 22 火墙（卡 `openmir2-safe-zone-flag-writepoint`）、
+    /// `GetGuildRelation` 的安全区门（`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
+    safe_area: bool,
+    /// `Envir.Flag.Mine`（`MapInfo.txt` 的 `MINE` 段）——`PlayObject.Base.cs:1564`
+    /// `PileStones` 里 `MakeMine()` 的地图门。宿主按注册表逐图灌入；缺省 `false`。
+    mine: bool,
+    /// `Envir.Flag.boMINE2`（`MapInfo.txt` 的 `MINE2` 段）——同处 `MakeMine2()` 的地图门。
+    /// 部署无 MINE2 图（唯一 MINE 图 D401）⇒ 生产不可达；本仓只存旗标、不实现 MakeMine2
+    /// （卡 `openmir2-mining` 登记）。
+    mine2: bool,
     /// 每图门表（`Envirnoment.DoorList`，`:48`/`:64`）。由宿主从注册表
     /// （`MapFile.doors`）灌入；缺省空 ⇒ [`MapGrid::arround_door_opened`] 恒 `true`（改动前行为不变）。
     doors: Vec<MapDoor>,
@@ -268,6 +280,9 @@ impl MapGrid {
             fight_zone: false,
             fight3_zone: false,
             no_drop_item: false,
+            safe_area: false,
+            mine: false,
+            mine2: false,
             doors: Vec::new(),
             door_status: Vec::new(),
         }
@@ -305,6 +320,37 @@ impl MapGrid {
     #[must_use]
     pub fn no_drop_item(&self) -> bool {
         self.no_drop_item
+    }
+
+    /// 设置 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的真值源；宿主逐图灌入，幂等）。
+    pub fn set_safe_area(&mut self, safe_area: bool) {
+        self.safe_area = safe_area;
+    }
+
+    /// 读 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 恒等于它）。消费方：主击保护 / 22 火墙
+    /// （卡 `openmir2-safe-zone-flag-writepoint`）、`GetGuildRelation` 安全区门
+    /// （`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
+    #[must_use]
+    pub fn safe_area(&self) -> bool {
+        self.safe_area
+    }
+
+    /// 设 `Envir.Flag.Mine` / `boMINE2`（`MapInfo.txt` 的 `MINE`/`MINE2` 段；宿主逐图灌入，幂等）。
+    pub fn set_mine(&mut self, mine: bool, mine2: bool) {
+        self.mine = mine;
+        self.mine2 = mine2;
+    }
+
+    /// 读 `Envir.Flag.Mine`（`PileStones` 的 `MakeMine()` 门）。
+    #[must_use]
+    pub fn is_mine(&self) -> bool {
+        self.mine
+    }
+
+    /// 读 `Envir.Flag.boMINE2`（`MakeMine2()` 门；部署不可达）。
+    #[must_use]
+    pub fn is_mine2(&self) -> bool {
+        self.mine2
     }
 
     /// 对应 `CellMatch(nX, nY) => nX >= 0 && nX < Width && nY >= 0 && nY < Height`。
@@ -473,6 +519,95 @@ impl MapGrid {
             return true;
         }
         false
+    }
+
+    /// **卡 `openmir2-oracle-defect-drop`**：`Envirnoment.AddItemToMap` 的落格半边
+    /// （`:88` 首行 `if (mapItem.ItemId == 0) return false;` + 格子合法性 + 记账）。
+    ///
+    /// `obj_id` 取 `item_id` —— oracle 落格时 `CellObject.CellObjId = mapItem.ItemId`
+    /// （`:156-162`）。literal 臂由调用方传 `item_id = 0` ⇒ 首行即拒绝（字面复刻）；
+    /// 默认臂传有效 `ItemId`（物品 = `UserItem.MakeIndex`，金币 = `World::alloc_map_item_id`）。
+    pub fn add_item_to_map(
+        &mut self,
+        x: i32,
+        y: i32,
+        item_id: i32,
+        meta: FloorItemMeta,
+        add_time: i64,
+    ) -> bool {
+        if item_id == 0 {
+            return false;
+        }
+        self.add_floor_item(x, y, item_id, meta, add_time)
+    }
+
+    /// `Envirnoment.GetItemEx(nX, nY, ref nCount)`（`:723`）→ `(nResult, nCount, ChFlag)`。
+    ///
+    /// `is_live` 供 `CellType::Play/Monster/Merchant` 的活体判定（oracle 的
+    /// `ActorMgr.Get(id) != null && !baseObject.Death`）；调用方传「该 id 存在且未 Death」。
+    /// 越界/非 `Valid` 格 ⇒ `ChFlag = false`（`GetCellInfo` 的 `cellSuccess=false` 支）。
+    fn get_item_ex(&self, x: i32, y: i32, is_live: impl Fn(i32) -> bool) -> (i32, i32, bool) {
+        if !self.cell_match(x, y) || self.cell_attribute(x, y) != Some(CellAttribute::Walk) {
+            return (0, 0, false);
+        }
+        let cell = &self.cells[self.index(x, y)];
+        let mut result = 0i32;
+        let mut count = 0i32;
+        let mut ch_flag = true;
+        for o in &cell.obj_list {
+            match o.cell_type {
+                CellType::Item => {
+                    result = o.cell_obj_id;
+                    count += 1;
+                }
+                CellType::MapRoute => ch_flag = false,
+                // oracle `baseObject != null && !baseObject.Death` ⇒ actor 占格视为「有物」。
+                CellType::Play | CellType::Monster | CellType::Merchant
+                    if is_live(o.cell_obj_id) =>
+                {
+                    ch_flag = false;
+                }
+                _ => {}
+            }
+        }
+        (result, count, ch_flag)
+    }
+
+    /// `BaseObject.GetDropPosition(nOrgX, nOrgY, nRange, ref pX, ref pY)`（`BaseObject.cs:459-524`）：
+    /// 螺旋扫格——第一个 `GetItemEx == 0 && ChFlag` 的格；否则落到「物品数最少（<8）」的格，
+    /// 再否则原坐标。**纯格子扫描、零 RNG**。
+    pub fn get_drop_position(
+        &self,
+        org_x: i32,
+        org_y: i32,
+        range: i32,
+        is_live: impl Fn(i32) -> bool,
+    ) -> (i32, i32) {
+        let mut n24 = 999i32;
+        let (mut n28, mut n2c) = (0i32, 0i32);
+        for i in 0..range {
+            for ii in -i..=i {
+                for iii in -i..=i {
+                    let px = org_x + iii + 1;
+                    let py = org_y + ii + 1;
+                    let (id, count, ch_flag) = self.get_item_ex(px, py, &is_live);
+                    if id == 0 {
+                        if ch_flag {
+                            return (px, py);
+                        }
+                    } else if ch_flag && n24 > count {
+                        n24 = count;
+                        n28 = px;
+                        n2c = py;
+                    }
+                }
+            }
+        }
+        if n24 < 8 {
+            (n28, n2c)
+        } else {
+            (org_x, org_y)
+        }
     }
 
     /// 对应 `Envirnoment.AddMapRoute(nX, nY, mapRoute)`（`Envirnoment.cs:169-193`）：
