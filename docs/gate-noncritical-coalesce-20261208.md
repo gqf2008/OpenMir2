@@ -36,12 +36,12 @@ oracle `RM_TURN` 支固定产两帧（`bins/game-svr/src/downlink.rs:380-386,579
 `SM_FEATURECHANGED(41)`，同 `Recog`。两帧的内层 12B 命令头都带 actor（`command_head` 的 `Recog`），
 且「最新值即真相」（朝向 + 外观特征都会被后续转身覆盖）。
 
-逐 ident 决策（完整分类见 `gate_criticality.rs:79`）：
+逐 ident 决策（完整分类见 `gate_criticality.rs` 的 `NON_CRITICAL_IDENTS`）：
 
 | ident | SM_* | 处置 | 理由 |
 | --- | --- | --- | --- |
 | 10 / 41 | SM_TURN + SM_FEATURECHANGED | **合并（本卡）** | 最新值即真相；成对、可按键识别 actor |
-| 53 / 657 | HP/MP、状态位 | 维持丢弃 | 已有 oracle `SendUpdateMsg` 头-only 去重先例（`crates/world-bevy/src/msgqueue.rs:184`），后续可另卡 |
+| 53 / 657 | HP/MP、状态位 | 维持丢弃 | 已有 oracle `SendUpdateMsg` 头-only 去重先例（`crates/world-bevy/src/msgqueue.rs` 的 `send_update_msg`），后续可另卡 |
 | 11 / 13 | SM_WALK / SM_RUN | 维持丢弃 | 「合并最新位置」会改变客户端插值/路径观感，风险高，另卡评估 |
 | 6/7/9/28/43 | RUSH/RUSHKUNG/PUSH/MOVEFAIL/43 | 维持丢弃 | 动作序列，下一步覆盖 |
 | 8/14–26 | 攻击/施法动画族 | 维持丢弃 | 一次性动画，丢一次无永久不同步 |
