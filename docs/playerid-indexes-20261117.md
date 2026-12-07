@@ -17,7 +17,15 @@ DBSrv 每次进世界要跑 7 条 SQL，其中 3 张表**没有 `PlayerId` 索�
 ## 2. 迁移文件
 
 `sql/migrations/D-20261117-playerid-indexes.sql`：三条**非唯一**索引 `IX_characters_{bagitem,storageitem,item}_PlayerId`；
-**不改列/表结构/数据语义**；文件末尾注释保留 `DROP INDEX` 回滚段。
+**不改列/表结构/数据语义**；三条均带 `IF NOT EXISTS`（生产栈 MariaDB 10.11 幂等；MySQL 8 无此子句）。
+回滚：独立 `sql/migrations/D-20261117-playerid-indexes-rollback.sql`（三条 `DROP INDEX IF EXISTS`，幂等），
+按 `T-277-mount-plates` 正/反两份先例登记。
+
+**部署顺序**：`sql/mir2_db.sql` dump 初始化后必须依序应用 `sql/migrations/`。dump **未同步**这三条索引
+（db-srv 集成夹具从 dump 里抽 `CREATE TABLE`，所以测试库不会自带索引），新建环境漏掉索引没有自动检测。
+
+**写放大与回滚验收**：三表每次 `INSERT`/`DELETE` 多维护一项二级索引；`UPDATE` 不改 `PlayerId`，故不重写
+该索引项。回滚执行 rollback 脚本后，三表 `EXPLAIN SELECT * FROM <table> WHERE PlayerId=...` 应回到 `type=ALL`。
 
 ## 3. 目标库与授权边界（重要）
 
