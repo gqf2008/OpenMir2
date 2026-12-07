@@ -1559,6 +1559,9 @@ dependencies = [
 [[package]]
 name = "mir2-shared"
 version = "0.1.0"
+dependencies = [
+ "uptime_lib",
+]
 
 [[package]]
 name = "mir2-storage"

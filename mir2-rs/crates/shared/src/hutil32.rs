@@ -12,7 +12,7 @@
 //! 成员清册（oracle 76 个公共成员逐项对照）见同一份报告。
 
 use std::fmt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// C# `HUtil32.Backslash = '/'`（注意是**正斜杠**，不是 `\`）。
 pub const BACKSLASH: char = '/';
@@ -722,10 +722,8 @@ pub fn ip_to_int(ip: &str) -> Result<i64, IpToIntError> {
 
 /// `HUtil32.GetTimestamp()`：`DateTimeOffset.Now.ToUnixTimeMilliseconds()`。
 pub fn get_timestamp() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-    }
+    // 卡 `openmir2-clock-source-single`：唯一实现在 `crate::clock::unix_millis`（取值不变）。
+    crate::clock::unix_millis()
 }
 
 /// `HUtil32.GetTimestamp(TimeSpan)`：`DateTimeOffset.Now.Add(timeSpan).ToUnixTimeMilliseconds()`。

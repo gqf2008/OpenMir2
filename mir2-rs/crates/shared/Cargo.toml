@@ -4,5 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "OpenMir2 公共工具：System.Random 复刻（rng）与 HUtil32 等价物"
 
+[dependencies]
+# 卡 `openmir2-clock-source-single`：`boot_millis_i32` 的 Windows 开机毫秒来源
+# （`uptime_lib` 在 Windows 上就是 `GetTickCount64() -> Duration::from_millis` 的安全封装，MIT；
+# 全 crate `unsafe_code = "forbid"`，不能直接调 `windows-sys` 的 unsafe `GetTickCount64`）。
+uptime_lib = "=0.3.2"
+
 [lints]
 workspace = true

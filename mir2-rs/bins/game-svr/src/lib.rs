@@ -156486,7 +156486,7 @@ mod l2_handoff_tests {
     #[test]
     #[ignore = "MG-12 端到端：MIR2_CLOCK_MS 全进程注入 + 真实节拍 ~2.8s ⇒ 需 --exact 单独进程"]
     fn mg12_recovery_fires_on_production_tick_grid() {
-        std::env::set_var(clock::CLOCK_ENV, "1000000000");
+        std::env::set_var(mir2_shared::clock::CLOCK_ENV, "1000000000");
         assert_eq!(
             clock::injected_origin(),
             Some(1_000_000_000),
