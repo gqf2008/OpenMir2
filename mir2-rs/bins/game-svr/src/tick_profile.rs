@@ -185,6 +185,9 @@ pub struct HostTickProfile {
     ///
     /// 用于把一个聚合段拆开（本批：`HostAoiDownlink` 的可见集选择/帧构造/入队/分发各支）。
     probes: Vec<(&'static str, u64, u64)>,
+    /// **卡 `openmir2-hostinbound-cost-decomposition`**：入站 `Command.ident` 的**按类计时**
+    /// `(ident, 累计 ns, 调用次数)`。只观测，不进 `tick_sum_ns`；关闭态不写（一次 `bool` 判别）。
+    ident_rows: Vec<(u16, u64, u64)>,
     /// 当前窗口已完成的 tick 数。
     window_ticks: u64,
     /// 当前窗口 `HostTickTotal` 之和。
@@ -309,6 +312,9 @@ pub struct HostWindow {
     pub rows: Vec<(&'static str, u64, u64)>,
     /// 命名子探针（与 `rows` 同形；同窗口取走）。
     pub probes: Vec<(&'static str, u64, u64)>,
+    /// **卡 `openmir2-hostinbound-cost-decomposition`**：本窗口入站 `ident` 计时
+    /// `(ident, 累计 ns, 次数)`（同窗口取走）。
+    pub ident_rows: Vec<(u16, u64, u64)>,
     /// **卡 `openmir2-simmonsterai-profile`**：本窗口的逐 tick 工作段 ns 样本（tick 级分位数用）。
     pub work_samples: Vec<u64>,
     /// **A43**：本窗口三个全实体扫描的调用次数 `[snapshot(spans), mirror_ids, handoff]`。
@@ -584,6 +590,23 @@ impl HostTickProfile {
         self.record_probe_ns(name, ns, 1);
     }
 
+    /// **卡 `openmir2-hostinbound-cost-decomposition`**：记一条**按 ident** 的入站计时
+    /// （`ident` 的累计 ns 与次数）。关闭态：一次 `bool` 判别后返回，不取钟、不分配。
+    /// 由 [`ProbeScope`] 在 `Drop` 里调用（`ident` 为 `None` 的事件不记类）。
+    #[inline]
+    fn record_ident_ns(&mut self, ident: u16, ns: u64) {
+        if !self.enabled {
+            return;
+        }
+        match self.ident_rows.iter_mut().find(|(i, _, _)| *i == ident) {
+            Some((_, total, calls)) => {
+                *total = total.saturating_add(ns);
+                *calls = calls.saturating_add(1);
+            }
+            None => self.ident_rows.push((ident, ns, 1)),
+        }
+    }
+
     /// 记一条命名子探针（`calls` 次调用合计 `ns`）。窗口累计与逐 tick 行同口径；
     /// 慢 tick 门关闭时不保留逐 tick 行（一次 `Option` 判别）。
     fn record_probe_ns(&mut self, name: &'static str, ns: u64, calls: u64) {
@@ -698,6 +721,7 @@ impl HostTickProfile {
             total_ns: self.window_ns,
             rows: std::mem::take(&mut self.rows),
             probes: std::mem::take(&mut self.probes),
+            ident_rows: std::mem::take(&mut self.ident_rows),
             work_samples: std::mem::take(&mut self.work_samples),
             scans: self.win_scans,
             sizes: self.win_sizes,
@@ -794,6 +818,45 @@ fn log_quantiles(label: &str, samples: &[u64]) {
         ms(max),
         mean_ns / 1e6
     );
+}
+
+/// **卡 `openmir2-hostinbound-cost-decomposition`**：入站事件的**作用域子探针**——
+/// 构造时取起点（关闭态 `begin()` 返回 `None`，**不取钟**），**`Drop` 时结算**
+/// （`continue`/`break` 也会记账）；带 `ident` 时同时按类记一条 `(ident, ns, calls)`。
+///
+/// 关闭态开销 = 构造一次 `bool` 判别 + Drop 一次 `Option` 判别：不取 `Instant`、不分配、
+/// 不写任何状态。子探针**不进** `tick_sum_ns`（与 [`HostTickProfile::probe`] 同口径）。
+pub struct ProbeScope<'a> {
+    prof: &'a mut HostTickProfile,
+    name: &'static str,
+    ident: Option<u16>,
+    at: Option<Instant>,
+}
+
+impl<'a> ProbeScope<'a> {
+    /// 起始；`name` 是窗口行里的子探针名，`ident` = `Command.ident`（非 Command 事件传 `None`）。
+    #[must_use]
+    pub fn new(prof: &'a mut HostTickProfile, name: &'static str, ident: Option<u16>) -> Self {
+        let at = prof.begin();
+        Self {
+            prof,
+            name,
+            ident,
+            at,
+        }
+    }
+}
+
+impl Drop for ProbeScope<'_> {
+    fn drop(&mut self) {
+        let Some(at) = self.at else { return };
+        let ns = u64::try_from(probe_clock_now().saturating_duration_since(at).as_nanos())
+            .unwrap_or(u64::MAX);
+        self.prof.record_probe_ns(self.name, ns, 1);
+        if let Some(ident) = self.ident {
+            self.prof.record_ident_ns(ident, ns);
+        }
+    }
 }
 
 /// 子探针起点（`Option<&mut HostTickProfile>` 版）：`None` 或无门控 ⇒ `None`（**不取时钟**）。
@@ -945,6 +1008,35 @@ pub fn log_window(host: &HostWindow, world: Option<&WorldDelta>, entities: usize
                 calls / host.ticks.max(1)
             );
         }
+    }
+    // **卡 `openmir2-hostinbound-cost-decomposition`**：入站 `ident` 计时（窗口累计；按总耗时降序）。
+    if !host.ident_rows.is_empty() {
+        let mut ids = host.ident_rows.clone();
+        ids.sort_by_key(|(_, ns, _)| std::cmp::Reverse(*ns));
+        let shown = ids.len().min(16);
+        let mut text = String::new();
+        for (i, (ident, ns, calls)) in ids.iter().take(shown).enumerate() {
+            if i > 0 {
+                text.push_str(", ");
+            }
+            let per_call_us = if *calls > 0 {
+                *ns as f64 / 1e3 / *calls as f64
+            } else {
+                0.0
+            };
+            text.push_str(&format!(
+                "{ident}: {:.1}ms/{}次({per_call_us:.1}µs/次)",
+                *ns as f64 / 1e6,
+                calls
+            ));
+        }
+        crate::glog!(
+            "INF",
+            "[TICKPROF] 入站 ident 计时（窗口累计；共 {} 类，显示前 {}，按总耗时降序）：{}",
+            ids.len(),
+            shown,
+            text
+        );
     }
     crate::glog!(
         "INF",
@@ -1804,5 +1896,71 @@ mod tests {
         assert_eq!(d2.sim_ai_tick_ns, vec![300], "次窗只取新增样本（不重复）");
         assert_eq!(d2.monai.scanned, 5, "monai 取差值");
         assert_eq!(d2.monai_ticks, 1);
+    }
+
+    /// **卡 `openmir2-hostinbound-cost-decomposition`**：`ProbeScope` 关闭态不取钟、不写状态；
+    /// 开启态 `Drop` 记账一次（段子探针 + ident 计时各一条）。变异：Drop 里先 return 再记账 ⇒ 红；
+    /// 关闭态仍取钟（删掉 `begin()` 的 `enabled` 判别）⇒ `probe_clock` 计数断言红。
+    #[test]
+    fn probe_scope_records_on_drop_and_is_free_when_disabled() {
+        let mut off = HostTickProfile::default();
+        assert!(!off.enabled);
+        let before = probe_clock_calls_for_test();
+        {
+            let _scope = ProbeScope::new(&mut off, "HostInboundCommand", Some(1008));
+        }
+        assert_eq!(
+            probe_clock_calls_for_test(),
+            before,
+            "关闭态不得取钟（probe_clock_now 一次都不许调）"
+        );
+        assert!(off.probes().is_empty(), "关闭态不得写子探针");
+        assert!(off.ident_rows.is_empty(), "关闭态不得写 ident 行");
+
+        let mut on = HostTickProfile {
+            enabled: true,
+            ..HostTickProfile::default()
+        };
+        {
+            let _scope = ProbeScope::new(&mut on, "HostInboundCommand", Some(1008));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let hit = on
+            .probes()
+            .iter()
+            .find(|(n, _, _)| *n == "HostInboundCommand")
+            .expect("开启态 Drop 必须记账段子探针");
+        assert_eq!(hit.2, 1, "一次作用域只记一次");
+        assert!(hit.1 >= 1_000_000, "必须记到真实耗时（≥2ms sleep 的下界）");
+        let id = on
+            .ident_rows
+            .iter()
+            .find(|(i, _, _)| *i == 1008)
+            .expect("开启态必须按 ident 记账");
+        assert_eq!(id.2, 1);
+        assert!(id.1 >= 1_000_000);
+    }
+
+    /// **窗口带走 ident 计时并清零**；关闭态 `record_ident_ns` 不写。
+    #[test]
+    fn ident_rows_taken_with_window() {
+        let mut p = HostTickProfile {
+            enabled: true,
+            ..HostTickProfile::default()
+        };
+        p.record_ident_ns(1008, 10);
+        p.record_ident_ns(1008, 30);
+        p.record_ident_ns(3009, 5);
+        p.window_ticks = 1;
+        p.window_ns = 1;
+        let w = p.take_window().expect("窗口非空");
+        assert_eq!(w.ident_rows.len(), 2);
+        let hit = w.ident_rows.iter().find(|(i, _, _)| *i == 1008).unwrap();
+        assert_eq!((hit.1, hit.2), (40, 2), "同 ident 累加 ns 与次数");
+        assert!(p.ident_rows.is_empty(), "取走窗口后必须清零");
+
+        let mut off = HostTickProfile::default();
+        off.record_ident_ns(1008, 999);
+        assert!(off.ident_rows.is_empty(), "关闭态不得记账");
     }
 }
