@@ -59,7 +59,7 @@ mod rules;
 mod telemetry;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -93,9 +93,9 @@ const KEEPALIVE_MS: u64 = 10_000;
 /// 测试注入：健康帧周期（生产不设该变量）。
 const KEEPALIVE_ENV: &str = "MIR2_GAME_GATE_KEEPALIVE_MS";
 /// `ClientThread.CheckConnectedState`（`ClientThread.cs:431-441`）：GM_STOP 后 60*10000ms 内不重连。
-const MAINTENANCE_MS: i64 = 600_000;
+const MAINTENANCE_MS: i32 = 600_000;
 /// C# `GateShare.CheckServerTimeOutTime`（`GateShare.cs:22`）：网关↔GameSvr 3min 无响应判定。
-const CHECK_SERVER_TIMEOUT_MS: i64 = 3 * 60 * 1000;
+const CHECK_SERVER_TIMEOUT_MS: i32 = 3 * 60 * 1000;
 
 /// 测试注入（A3 牙专用，卡 openmir2-flaky-relay-gmclose-race）：设置后上行写任务在写出
 /// `GM_CLOSE` 前人为延迟 N 毫秒——用于证明用例的有界等待会「按预期原因」超时红并打印
@@ -104,7 +104,7 @@ const GM_CLOSE_DELAY_ENV: &str = "MIR2_GATE_TEST_GM_CLOSE_DELAY_MS";
 /// 测试注入：3min 无响应阈值（生产不设该变量）。
 const CHECK_SERVER_TIMEOUT_ENV: &str = "MIR2_GAME_GATE_CHECK_SERVER_TIMEOUT_MS";
 /// C# `GateShare.SessionTimeOutTime`（`GateShare.cs:26`）：会话 15 天无上行即清理。
-const SESSION_IDLE_MS: i64 = 15 * 24 * 60 * 60 * 1000;
+const SESSION_IDLE_MS: i32 = 15 * 24 * 60 * 60 * 1000;
 /// 测试注入：会话空闲阈值（生产不设该变量）。
 const SESSION_IDLE_ENV: &str = "MIR2_GAME_GATE_SESSION_IDLE_MS";
 /// C# `TimedService.ClearIdleSession`（`TimedService.cs:151-173`）：每 120000ms 扫一次。
@@ -124,11 +124,9 @@ const MAX_READ: usize = 64 * 1024;
 #[macro_export]
 macro_rules! glog {
     ($lvl:expr, $($arg:tt)*) => {{
-        let now = ::std::time::SystemTime::now()
-            .duration_since(::std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let ms = now.subsec_millis();
-        let secs = now.as_secs();
+        let clock_ms = mir2_shared::clock::unix_millis();
+        let ms = clock_ms.rem_euclid(1000);
+        let secs = u64::try_from(clock_ms.div_euclid(1000)).unwrap_or(0);
         let h = (secs / 3600) % 24;
         let m = (secs / 60) % 60;
         let s = secs % 60;
@@ -179,7 +177,7 @@ fn owner_label(owner: Option<&(i32, String)>) -> String {
 /// `RestSessionArray()`（`ClientThread.cs:332-346`）在链路建立/断开时把每个非空槽的 `Socket`
 /// 置 null ⇒ 这些会话**不再参与** 15 天空闲清理（但会话本身保留）。
 struct IdleEntry {
-    last_recv_ms: Arc<AtomicI64>,
+    last_recv_ms: Arc<AtomicI32>,
     /// oracle：`SessionInfo.Socket != null` 才进入 `ProcessIdleSession` 的超时判定。
     idle_eligible: bool,
     close: watch::Sender<bool>,
@@ -420,7 +418,7 @@ struct LinkCtx {
     /// `TimedService.KeepAlive` 的判定周期（生产 10s；测试注入）。
     period: Duration,
     /// `GateShare.CheckServerTimeOutTime`（生产 3min；测试注入）。
-    timeout_ms: i64,
+    timeout_ms: i32,
     /// A3 牙注入：GM_CLOSE 写出前的人为延迟（`GM_CLOSE_DELAY_ENV`；生产恒 `None`）。
     gm_close_delay_ms: Option<u64>,
 }
@@ -463,7 +461,7 @@ struct GateState {
     /// `CheckServerFailCount`（oracle 是 `int`；比较上界为 `ushort.MaxValue`）。
     check_server_fail_count: u32,
     /// `CheckServerTick`：最近一次连接成功/收到 `GM_CHECKSERVER` 的时刻。
-    last_server_tick: i64,
+    last_server_tick: i32,
 }
 
 /// 一次 10s tick 的处置（`ClientThread.CheckConnectedState` 的状态判定与 I/O 分开，
@@ -632,12 +630,12 @@ async fn run_inner(args: &[String]) -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(CHECK_SERVER_TIMEOUT_MS);
+        .unwrap_or(i64::from(CHECK_SERVER_TIMEOUT_MS));
     let session_idle_ms = std::env::var(SESSION_IDLE_ENV)
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or(SESSION_IDLE_MS);
+        .unwrap_or(i64::from(SESSION_IDLE_MS));
     let session_sweep_ms = std::env::var(SESSION_SWEEP_ENV)
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -649,8 +647,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         .and_then(|v| v.parse::<u64>().ok());
     if max_session != MAX_SESSION
         || keepalive_ms != KEEPALIVE_MS
-        || check_server_timeout_ms != CHECK_SERVER_TIMEOUT_MS
-        || session_idle_ms != SESSION_IDLE_MS
+        || check_server_timeout_ms != i64::from(CHECK_SERVER_TIMEOUT_MS)
+        || session_idle_ms != i64::from(SESSION_IDLE_MS)
         || session_sweep_ms != SESSION_SWEEP_MS
     {
         glog!(
@@ -721,7 +719,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
             srv_addr: ep.srv_addr.clone(),
             srv_port: ep.srv_port,
             period: Duration::from_millis(keepalive_ms),
-            timeout_ms: check_server_timeout_ms,
+            timeout_ms: i32::try_from(check_server_timeout_ms).unwrap_or(i32::MAX),
             gm_close_delay_ms,
         };
         // `ClientThread.ClientSocketConnect`：GateReady/Connected/Runing + RestSessionArray + 日志。
@@ -740,7 +738,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
             session_sweep_loop(
                 sweep_idle,
                 Duration::from_millis(session_sweep_ms),
-                session_idle_ms,
+                i32::try_from(session_idle_ms).unwrap_or(i32::MAX),
             )
             .await;
             Ok::<(), anyhow::Error>(())
@@ -1021,7 +1019,7 @@ async fn client_loop(
     let (mut rd, mut wr) = sock.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<(Vec<u8>, u16)>();
     // C# `SessionInfo.ReceiveTick`（`ClientSession.ProcessSessionPacket` 首行刷新）。
-    let last_recv_ms = Arc::new(AtomicI64::new(now_ms()));
+    let last_recv_ms = Arc::new(AtomicI32::new(now_ms()));
     // `ProcessIdleSession` 的 `Socket.Close()` 等价物：唤醒读循环 ⇒ 退出时关 socket、发 `GM_CLOSE`。
     let (close_tx, mut close_rx) = watch::channel(false);
     // 卡 `openmir2-session-close-attribution`：本会话的拆除发起方。读循环退出时消费；
@@ -1047,7 +1045,7 @@ async fn client_loop(
     // 每会话的规则状态：聊天计时 + 三条速度规则的计时 + 延时消息队列
     // （C# `ClientSession` 里的 `gameSpeed` / `SayMsgTick` / `MsgList`）。
     let mut session = SessionRules {
-        chat: rules::ChatThrottle::default(),
+        chat: rules::ChatThrottle::new(now_ms()),
         // 三个 tick 的初值 = 会话创建时刻（`SessionSpeedRule()` 构造函数）。
         speed: rules::SpeedState::new(now_ms()),
     };
@@ -1197,7 +1195,15 @@ async fn client_loop(
     glog!(
         "INF",
         "{}",
-        close_attr::session_line(now_ms(), ctx.service_id, handle, sid, reason, errno)
+        // 日志时间戳走纪元毫秒（值不变）；门限判定走 `now_ms()` 的 boot int32。
+        close_attr::session_line(
+            mir2_shared::clock::unix_millis(),
+            ctx.service_id,
+            handle,
+            sid,
+            reason,
+            errno
+        )
     );
     glog!("INF", "断开链接: {peer} (SessionId={sid})");
     closed
@@ -1237,7 +1243,7 @@ async fn handle_frame(
     ctx: &GateCtx,
     sid: u16,
     handle: i32,
-    now: i64,
+    now: i32,
 ) -> Result<Step> {
     let frames_in = telemetry::FRAMES_IN.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(line) = telemetry::maybe_summary(frames_in) {
@@ -1292,7 +1298,7 @@ fn classify_frame(
     gate_rules: &rules::GateRules,
     nom_client_packet_size: usize,
     sid: u16,
-    now: i64,
+    now: i32,
 ) -> Classified {
     if !logged_in {
         // 登录前走 oracle 的 `:671-680` else 分支（直接 `EDCode.DeCodeString`），**没有**
@@ -1403,7 +1409,7 @@ async fn handle_login(
     sid: u16,
     handle: i32,
     speed: &mut rules::SpeedState,
-    now: i64,
+    now: i32,
 ) -> Result<Step> {
     let text = gbk::decode(&mir2_protocol::edcode::decode(&body[2..body.len() - 1]));
     match login::parse_client_login(&text, body.len()) {
@@ -1784,7 +1790,7 @@ async fn link_loop(
     events: mpsc::UnboundedSender<LinkEvent>,
     mut events_rx: mpsc::UnboundedReceiver<LinkEvent>,
 ) {
-    let period_ms = i64::try_from(ctx.period.as_millis()).unwrap_or(i64::MAX);
+    let period_ms = i32::try_from(ctx.period.as_millis()).unwrap_or(i32::MAX);
     let mut connecting = false;
     let mut link_up = ctx.downstream.is_ready();
     let mut last_check = now_ms();
@@ -1927,16 +1933,16 @@ async fn link_loop(
 }
 
 /// `TimedService.KeepAlive`（`TimedService.cs:69-88`）的 10s 门：严格 `>`。
-fn keepalive_due(now: i64, last_check: i64, period_ms: i64) -> bool {
-    now - last_check > period_ms
+fn keepalive_due(now: i32, last_check: i32, period_ms: i32) -> bool {
+    now.wrapping_sub(last_check) > period_ms
 }
 
 /// `ClientThread.CheckConnectedState`（`ClientThread.cs:431-474`）的完整状态机：
 /// 判定 + 计数变更 + 选动作，I/O 由调用方做。严格按 oracle 的分支顺序。
-fn connected_state_action(state: &mut GateState, now: i64, timeout_ms: i64) -> KeepaliveTick {
+fn connected_state_action(state: &mut GateState, now: i32, timeout_ms: i32) -> KeepaliveTick {
     if state.running == RunningState::Stop {
         // 停止服务后暂时停止心跳检查；`> 60 * 10000` 才 `Start()`。
-        if now - state.last_server_tick > MAINTENANCE_MS {
+        if now.wrapping_sub(state.last_server_tick) > MAINTENANCE_MS {
             return KeepaliveTick::Maintenance;
         }
         return KeepaliveTick::Idle;
@@ -1957,7 +1963,9 @@ fn connected_state_action(state: &mut GateState, now: i64, timeout_ms: i64) -> K
         return KeepaliveTick::MaxRetries;
     }
     // `CheckServerTimeOut()`（`:463-472`）：严格 `>`；触发后 `CheckServerFail=true; Stop(); count++`。
-    if now - state.last_server_tick > timeout_ms && state.check_server_fail_count <= U16_MAX {
+    if now.wrapping_sub(state.last_server_tick) > timeout_ms
+        && state.check_server_fail_count <= U16_MAX
+    {
         state.check_server_fail = true;
         state.check_server_fail_count += 1;
         return KeepaliveTick::TimeoutStop {
@@ -1968,13 +1976,13 @@ fn connected_state_action(state: &mut GateState, now: i64, timeout_ms: i64) -> K
 }
 
 /// `ClientThread.ProcessIdleSession`（`ClientThread.cs:410-427`）的判定：严格 `>`。
-fn session_idle_expired(now: i64, last_recv: i64, timeout_ms: i64) -> bool {
-    now - last_recv > timeout_ms
+fn session_idle_expired(now: i32, last_recv: i32, timeout_ms: i32) -> bool {
+    now.wrapping_sub(last_recv) > timeout_ms
 }
 
 /// `TimedService.ClearIdleSession`（`TimedService.cs:151-173`）：每 `sweep` 扫一遍
 /// `SessionArray` 的非空槽，超时者关客户端 socket（读循环退出 ⇒ 发 `GM_CLOSE`）。
-async fn session_sweep_loop(idle: IdleSessions, sweep: Duration, idle_ms: i64) {
+async fn session_sweep_loop(idle: IdleSessions, sweep: Duration, idle_ms: i32) {
     loop {
         tokio::time::sleep(sweep).await;
         let now = now_ms();
@@ -2107,28 +2115,27 @@ fn ip_bytes(peer: &str) -> Vec<u8> {
     ip.as_bytes().to_vec()
 }
 
-/// 当前毫秒时间。C# 侧是 `HUtil32.GetTickCount()`（开机以来毫秒）；这里用 epoch 毫秒，
-/// **只有差值与间隔比较参与判定**，基准不同不影响语义（协议梳理 §7.10.2 已说明差分需要喂虚拟时间）。
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+/// 判定钟：oracle `HUtil32.GetTickCount()` 的 int32 位模式（卡 `openmir2-clock-source-single`）——
+/// 开机毫秒低 32 位按 int 重解释（`>2^31` 后为负、`>2^32` 回绕）；门限比较一律
+/// `wrapping_sub`（C# `int` 回绕语义）。**不是** epoch 毫秒：`2^31/2^32` 跨界处两者不等价。
+fn now_ms() -> i32 {
+    mir2_shared::clock::boot_millis_i32()
 }
 
 /// C# `ClientThread.GetSessionId`（`ClientThread.cs:128-160`）的等价实现：
 /// 取"连接标识"哈希最低 8 位，与 4 个随机字节逐字节异或、每个 `% 10`、拼接成 4 位数字串再 `TryParse`
-/// ⇒ **取值 0..=9999 且随机**（C# 侧也没有唯一性检查）。这里用系统时间纳秒 + 入参做种子，
+/// ⇒ **取值 0..=9999 且随机**（C# 侧也没有唯一性检查）。这里用共享时钟毫秒 + 入参做种子，
 /// 保持"随机 4 位"这一可观测形态；**差分/golden 必须归一化该字段**。
 fn gen_session_id(seed_src: &str) -> u16 {
-    let entropy = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
+    // 卡 `openmir2-clock-source-single`：熵源改共享时钟（`unix_millis()`，epoch 毫秒）——
+    // 与 oracle `GetSessionId` 同域；纯函数核 `gen_session_id_with` 与算法逐字节不变。
+    let entropy = u32::try_from(mir2_shared::clock::unix_millis()).unwrap_or(0);
     gen_session_id_with(seed_src, entropy)
 }
 
 /// [`gen_session_id`] 的**纯函数核**（卡 `openmir2-sessionid-collision-birthday-proof`）：
 /// 熵由调用方给定 ⇒ 固定 `(seed_src, entropy)` 必得同一候选，供生日界证明用例确定性复跑。
-/// 拆分只换了熵源（生产传 `now().subsec_nanos()`），算法逐字节不变——牙
+/// 拆分只换了熵源（生产传共享时钟毫秒低 32 位），算法逐字节不变——牙
 /// `tests::gen_session_id_with_matches_legacy_algorithm` 用拆分前函数体做 10 组逐值对照。
 fn gen_session_id_with(seed_src: &str, entropy: u32) -> u16 {
     use std::hash::{Hash, Hasher};
@@ -2333,7 +2340,7 @@ mod tests {
     fn relay_walk_dropped_while_login_delay_pending_then_forwarded() {
         let rules = gate_rules();
         let mut session = SessionRules {
-            chat: rules::ChatThrottle::default(),
+            chat: rules::ChatThrottle::new(1_000),
             speed: rules::SpeedState::new(1_000),
         };
         session.speed.delays.send_delay_msg(1_000, 1); // = handle_login 的 SendDelayMsg(..., 1)
@@ -2404,7 +2411,7 @@ mod tests {
             nom_client_packet_size: 400,
         };
         let mut session = SessionRules {
-            chat: rules::ChatThrottle::default(),
+            chat: rules::ChatThrottle::new(1_000),
             speed: rules::SpeedState::new(1_000),
         };
         session.speed.delays.send_delay_msg(1_000, 1);
@@ -2503,7 +2510,7 @@ mod tests {
 
     fn fresh_session() -> SessionRules {
         SessionRules {
-            chat: rules::ChatThrottle::default(),
+            chat: rules::ChatThrottle::new(1_000),
             speed: rules::SpeedState::new(1_000),
         }
     }
@@ -2978,7 +2985,7 @@ mod tests {
         idle.lock().await.insert(
             7,
             IdleEntry {
-                last_recv_ms: Arc::new(AtomicI64::new(1_000)),
+                last_recv_ms: Arc::new(AtomicI32::new(1_000)),
                 idle_eligible: true,
                 close,
             },

@@ -543,6 +543,7 @@ dependencies = [
  "mir2-build-meta",
  "mir2-protocol",
  "mir2-script",
+ "mir2-shared",
  "mir2-storage",
  "serde_json",
  "sqlx",
@@ -882,6 +883,7 @@ dependencies = [
  "mir2-build-meta",
  "mir2-protocol",
  "mir2-script",
+ "mir2-shared",
  "tokio",
 ]
 
@@ -1373,6 +1375,7 @@ dependencies = [
  "mir2-build-meta",
  "mir2-protocol",
  "mir2-script",
+ "mir2-shared",
  "tokio",
 ]
 
@@ -1486,6 +1489,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "mir2-shared",
  "rmcp",
  "schemars",
  "serde",
@@ -1559,6 +1563,9 @@ dependencies = [
 [[package]]
 name = "mir2-shared"
 version = "0.1.0"
+dependencies = [
+ "uptime_lib",
+]
 
 [[package]]
 name = "mir2-storage"
@@ -2072,6 +2079,7 @@ dependencies = [
  "mir2-build-meta",
  "mir2-protocol",
  "mir2-script",
+ "mir2-shared",
  "tokio",
 ]
 

@@ -458,7 +458,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     struct TempRoot {
         path: PathBuf,
@@ -486,9 +486,7 @@ mod tests {
     }
 
     fn now_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        u64::try_from(mir2_shared::clock::unix_millis()).unwrap_or(0)
     }
 
     /// F3：N = available_parallelism 个并发 `conf_set`（全部阻塞在跨进程锁等待）时，

@@ -7,22 +7,11 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use mir2_storage::AccountStore;
 use tokio::sync::{mpsc, Mutex};
 
 use crate::config::{Config, LimitServerUserInfo};
-
-/// `HUtil32.GetTickCount()`：`Environment.TickCount` 语义（毫秒、`int` 回绕）。
-#[must_use]
-#[allow(clippy::cast_possible_truncation)] // 回绕即语义（镜像 int32 TickCount）
-pub fn tick() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u32
-}
 
 /// `LsShare.VersionDate`（`CM_PROTOCOL` 的版本判据）。
 pub const VERSION_DATE: i32 = 2001_1006;
@@ -43,9 +32,9 @@ pub struct SessionConnInfo {
     /// 服务器计费模式（`PayModel > 0`）。
     pub is_payment: bool,
     /// 踢线时刻。
-    pub kick_tick: u32,
+    pub kick_tick: i32,
     /// 会话建立时刻。
-    pub start_tick: u32,
+    pub start_tick: i32,
     /// 是否已下踢线指令。
     pub kicked: bool,
 }
@@ -64,7 +53,7 @@ pub struct CertUser {
     /// 认证号。
     pub certification: i32,
     /// 开卡时刻。
-    pub open_time: u32,
+    pub open_time: i32,
     /// 是否已关闭。
     pub closing: bool,
     /// 可用类型。
@@ -105,15 +94,15 @@ pub struct UserInfo {
     /// 是否已选服。
     pub sel_server: bool,
     /// 接入时刻。
-    pub client_tick: u32,
+    pub client_tick: i32,
     /// 上次建号时刻（限频）。
-    pub last_create_account_tick: u32,
+    pub last_create_account_tick: i32,
     /// 上次改密时刻。
-    pub last_update_pwd_tick: u32,
+    pub last_update_pwd_tick: i32,
     /// 上次找回密码时刻。
-    pub last_get_back_pwd_tick: u32,
+    pub last_get_back_pwd_tick: i32,
     /// 上次更新资料时刻。
-    pub last_update_account_tick: u32,
+    pub last_update_account_tick: i32,
 }
 
 /// C# `LoginGateInfo`（客户端面连接在本进程侧的台账）。
@@ -124,7 +113,7 @@ pub struct LoginGateInfo {
     /// 该网关下的客户端会话。
     pub user_list: Vec<UserInfo>,
     /// 心跳时刻。
-    pub keepalive_tick: u32,
+    pub keepalive_tick: i32,
     /// 回写该网关连接的通道（C# 直接 `Socket.Send`）。
     pub tx: mpsc::UnboundedSender<Vec<u8>>,
 }
@@ -145,7 +134,7 @@ pub struct ServerSessionInfo {
     /// 在线人数。
     pub online_count: i32,
     /// 心跳时刻。
-    pub keepalive_tick: u32,
+    pub keepalive_tick: i32,
     /// 计费模式（0 免费 / 1 试玩 / 2 测试 / 3 付费）。
     pub payment_mode: i32,
     /// 该服务器上的会话（`IS_*` 用）。
@@ -222,7 +211,7 @@ impl Sessions {
     }
 
     /// `SessionKick` 的写回：`connInfo.Kicked = true; connInfo.KickTick = tick;`
-    pub fn mark_kicked(&mut self, account: &str, kick_tick: u32) {
+    pub fn mark_kicked(&mut self, account: &str, kick_tick: i32) {
         if let Some(session_id) = self.account_map.get(account).copied() {
             if let Some(m) = self.map.get_mut(&session_id) {
                 m.kicked = true;
@@ -390,5 +379,69 @@ mod tests {
         s.delete_by_account("acc");
         assert!(!s.is_login_id(7));
         assert!(!s.is_login_account("acc"));
+    }
+
+    /// **卡 `openmir2-clock-source-single`（白名单 T-337）**：login-srv 基底 Unix→boot 后，
+    /// 所有 `tick().wrapping_sub(t)` 时间门的**判定不变**：只要间隔 < 2^31 ms（本 crate 的
+    /// 门阈值最大 1h = 3.6e6 ≪ 2^31），wrapping 差与基底无关；跨 2^31 / 2^32 回绕点同判。
+    /// `BOOT_START` 取本机实测值（uptime≈30 天 ⇒ 负 int32）。
+    #[test]
+    fn wrap_sub_gate_same_on_unix_and_boot_bases() {
+        // 旧口径：Unix ms（1_794_674_538_681）截 u32 后的位模式。
+        const UNIX_START: u32 = 4_273_026_249;
+        const BOOT_START: i32 = -1_653_717_328; // 新口径：本机 boot ms 的 int32 位模式（负）
+        const THRESHOLDS: [i64; 7] = [1_000, 5_000, 20_000, 30_000, 60_000, 180_000, 3_600_000];
+        const ELAPSED: [u32; 11] = [
+            0, 1, 999, 1_000, 1_001, 4_999, 5_001, 29_999, 30_001, 3_599_999, 3_600_001,
+        ];
+        fn gate_u32(now: u32, start: u32, thr: u32) -> bool {
+            now.wrapping_sub(start) > thr
+        }
+        fn gate_i32(now: i32, start: i32, thr: i32) -> bool {
+            now.wrapping_sub(start) > thr
+        }
+        const { assert!(BOOT_START < 0) }; // 本机 uptime≈30 天 ⇒ boot ms 的 int32 为负
+        let mut checked = 0usize;
+        for &elapsed in &ELAPSED {
+            for &thr in &THRESHOLDS {
+                let old_now = UNIX_START.wrapping_add(elapsed);
+                let new_now = BOOT_START.wrapping_add(elapsed.cast_signed());
+                assert_eq!(
+                    old_now.wrapping_sub(UNIX_START),
+                    elapsed,
+                    "旧基底自身回绕差必须等于间隔"
+                );
+                assert_eq!(
+                    new_now.wrapping_sub(BOOT_START),
+                    elapsed.cast_signed(),
+                    "新基底自身回绕差必须等于间隔"
+                );
+                assert_eq!(
+                    gate_u32(old_now, UNIX_START, u32::try_from(thr).unwrap()),
+                    gate_i32(new_now, BOOT_START, i32::try_from(thr).unwrap()),
+                    "判定必须同判：elapsed={elapsed} thr={thr}"
+                );
+                checked += 1;
+            }
+        }
+        // 显式跨 2^31（0x8000_0000）与 2^32（0x1_0000_0000）回绕点：位模式同判。
+        for &start in &[0x7FFF_FF00u32, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FF00] {
+            for &elapsed in &[0x100u32, 0x101, 0x200] {
+                let now = start.wrapping_add(elapsed);
+                assert_eq!(now.wrapping_sub(start), elapsed);
+                let s_i = i32::from_ne_bytes(start.to_ne_bytes());
+                let n_i = i32::from_ne_bytes(now.to_ne_bytes());
+                assert_eq!(n_i.wrapping_sub(s_i), elapsed.cast_signed());
+                for &thr in &THRESHOLDS {
+                    assert_eq!(
+                        gate_u32(now, start, u32::try_from(thr).unwrap()),
+                        gate_i32(n_i, s_i, i32::try_from(thr).unwrap()),
+                        "回绕点同判：start={start:#x} elapsed={elapsed} thr={thr}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100, "组合覆盖必须 >= 100，实得 {checked}");
     }
 }

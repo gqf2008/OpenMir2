@@ -12,6 +12,8 @@
 /// 正确判据**。行为面只判批次类（施法批 0 vs 交付批 >0），毫秒按 `|Δ| ≤ 32`（2×粒度）。
 pub const DUE_MS_TOLERANCE_MS: i64 = 32;
 
+/// **卡 `openmir2-clock-source-single`**：唯一时钟源（`boot_millis_i32` / `unix_millis`）。
+pub mod clock;
 pub mod guild_intent;
 pub mod guild_war_intent;
 pub mod hutil;

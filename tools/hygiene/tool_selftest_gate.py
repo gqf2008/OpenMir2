@@ -111,6 +111,9 @@ REGISTRY = [
     ("conflict_marker_gate", ["tools/hygiene/conflict_marker_gate.py", "--selftest"], False),
     ("dynamic_count_stamp_gate", ["tools/hygiene/dynamic_count_stamp_gate.py", "--selftest"], False),
     ("merge_tree_helper", ["tools/hygiene/merge_tree_helper.py", "--selftest"], False),
+    # 卡 openmir2-clock-source-single（步骤 3）：单一时钟源门禁——违规样例必红的反向证明
+    # （R1/R3/R4/R5 各一）+ 干净树 0 违规；与真仓库扫描同一实现（`--selftest`）。
+    ("clock_source", ["tools/hygiene/clock_source_gate.py", "--selftest"], False),
     ("stale_pointer_gate", ["tools/hygiene/stale_pointer_gate.py", "--selftest"], False),
     # 卡 openmir2-zone-mirror-depart-frames（writer 列错位回算）：按旧 `write_tick` 的 vals 位置
     # 回算旧 perf TSV 受影响列；自测用合成 ④b/⑤-6/⑤-8 三份 TSV 断言 as_read vs true；离线 <1s。

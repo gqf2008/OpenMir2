@@ -23,7 +23,7 @@ use crate::config::GateRoute;
 use crate::gbk;
 use crate::log_line;
 use crate::session_server::{get_server_status, is_not_user_full, send_server_msg};
-use crate::state::{tick, LoginGateInfo, SessionConnInfo, Share, UserInfo, VERSION_DATE};
+use crate::state::{LoginGateInfo, SessionConnInfo, Share, UserInfo, VERSION_DATE};
 use crate::wire;
 
 /// 网关连接号（C# 用 TouchSocket 的 `client.Id`；这里只需唯一）。
@@ -32,13 +32,6 @@ static GATE_SEQ: AtomicU64 = AtomicU64::new(1);
 /// C# `AccountCreate`/`AccountUpdateUserInfo` 的
 /// `(byte)Math.Ceiling((decimal)(UserEntry.Size(148) * 4) / 3)` = 198。
 const ACCOUNT_STR_SIZE: usize = 198;
-
-/// `HUtil32.GetTickCount()` 写入 `int` 字段（`ActionTick` 等）时的取值。
-#[must_use]
-#[allow(clippy::cast_possible_wrap)] // 与 C# 把 TickCount 存进 int 同语义
-pub fn tick_as_i32() -> i32 {
-    tick() as i32
-}
 
 /// `string.Compare(a, b, OrdinalIgnoreCase) == 0` 的等价判定
 /// （.NET 序数忽略大小写＝逐码元的简单大小写折叠，非 culture 语义）。
@@ -76,7 +69,7 @@ pub async fn run_gate_listener(
             LoginGateInfo {
                 sipaddr,
                 user_list: Vec::new(),
-                keepalive_tick: tick(),
+                keepalive_tick: mir2_shared::clock::boot_millis_i32(),
                 tx: out_tx,
             },
         );
@@ -189,7 +182,7 @@ async fn process_message(
                 data: Vec::new(),
             };
             let _ = info.tx.send(packet.to_wire());
-            info.keepalive_tick = tick();
+            info.keepalive_tick = mir2_shared::clock::boot_millis_i32();
         }
         ServerDataType::Enter => receive_open_user(&mut info, &msg),
         ServerDataType::Leave => receive_close_user(share, &mut info, &msg.socket_id).await,
@@ -219,12 +212,12 @@ fn receive_open_user(info: &mut LoginGateInfo, msg: &ServerDataMessage) {
             user.gate_ipaddr.clone_from(&s_gate_ipaddr);
             user.account = String::new();
             user.session_id = 0;
-            user.client_tick = tick();
+            user.client_tick = mir2_shared::clock::boot_millis_i32();
             break;
         }
     }
     log_line("DBG", &format!("Open: {s_user_ipaddr}/{s_gate_ipaddr}"));
-    let now = tick();
+    let now = mir2_shared::clock::boot_millis_i32();
     info.user_list.push(UserInfo {
         account: String::new(),
         user_ipaddr: s_user_ipaddr,
@@ -320,8 +313,10 @@ async fn process_user_msg(
         }
         messages::CM_ADDNEWUSER => {
             if share.cfg.enable_making_id {
-                if tick().wrapping_sub(user.last_create_account_tick) > 1000 {
-                    user.last_create_account_tick = tick();
+                if mir2_shared::clock::boot_millis_i32().wrapping_sub(user.last_create_account_tick)
+                    > 1000
+                {
+                    user.last_create_account_tick = mir2_shared::clock::boot_millis_i32();
                     account_create(share, info, user, &req.body_enc).await?;
                 } else {
                     log_line("WRN", &format!("[超速操作] 创建帐号/{}", user.user_ipaddr));
@@ -338,8 +333,10 @@ async fn process_user_msg(
         }
         messages::CM_CHANGEPASSWORD => {
             if user.account.is_empty() {
-                if tick().wrapping_sub(user.last_update_pwd_tick) > 5000 {
-                    user.last_update_pwd_tick = tick();
+                if mir2_shared::clock::boot_millis_i32().wrapping_sub(user.last_update_pwd_tick)
+                    > 5000
+                {
+                    user.last_update_pwd_tick = mir2_shared::clock::boot_millis_i32();
                     account_change_password(share, info, user, &req.body_enc).await?;
                 } else {
                     log_line("WRN", &format!("[超速操作] 修改密码 /{}", user.user_ipaddr));
@@ -349,16 +346,20 @@ async fn process_user_msg(
             }
         }
         messages::CM_UPDATEUSER => {
-            if tick().wrapping_sub(user.last_update_account_tick) > 5000 {
-                user.last_update_account_tick = tick();
+            if mir2_shared::clock::boot_millis_i32().wrapping_sub(user.last_update_account_tick)
+                > 5000
+            {
+                user.last_update_account_tick = mir2_shared::clock::boot_millis_i32();
                 account_update_user_info(share, info, user, &req.body_enc).await?;
             } else {
                 log_line("WRN", &format!("[超速操作] 更新帐号 /{}", user.user_ipaddr));
             }
         }
         messages::CM_GETBACKPASSWORD => {
-            if tick().wrapping_sub(user.last_get_back_pwd_tick) > 5000 {
-                user.last_get_back_pwd_tick = tick();
+            if mir2_shared::clock::boot_millis_i32().wrapping_sub(user.last_get_back_pwd_tick)
+                > 5000
+            {
+                user.last_get_back_pwd_tick = mir2_shared::clock::boot_millis_i32();
                 account_get_back_password(share, info, user, &req.body_enc).await?;
             } else {
                 log_line("WRN", &format!("[超速操作] 找回密码 /{}", user.user_ipaddr));
@@ -426,7 +427,9 @@ async fn account_login(
                 return Ok(());
             }
             Some(mut rec) => {
-                if rec.error_count < 5 || tick_as_i32().wrapping_sub(rec.action_tick) > 60_000 {
+                if rec.error_count < 5
+                    || mir2_shared::clock::boot_millis_i32().wrapping_sub(rec.action_tick) > 60_000
+                {
                     if ordinal_ignore_case_eq(&rec.password, &password) {
                         rec.error_count = 0;
                         if rec.user_name.is_empty() || rec.quiz2.is_empty() {
@@ -435,12 +438,12 @@ async fn account_login(
                         n_code = 1;
                     } else {
                         rec.error_count += 1;
-                        rec.action_tick = tick_as_i32();
+                        rec.action_tick = mir2_shared::clock::boot_millis_i32();
                         n_code = -1;
                     }
                 } else {
                     n_code = -2;
-                    rec.action_tick = tick_as_i32();
+                    rec.action_tick = mir2_shared::clock::boot_millis_i32();
                 }
                 share
                     .accounts
@@ -548,7 +551,11 @@ async fn session_kick(share: &Arc<Share>, login_id: &str) {
         &format!("{account}/{session_id}"),
     )
     .await;
-    share.sessions.lock().await.mark_kicked(login_id, tick());
+    share
+        .sessions
+        .lock()
+        .await
+        .mark_kicked(login_id, mir2_shared::clock::boot_millis_i32());
 }
 
 /// `ClientSession.SessionAdd`。
@@ -560,7 +567,7 @@ async fn session_add(
     pay_cost: bool,
     payment: bool,
 ) {
-    let now = tick();
+    let now = mir2_shared::clock::boot_millis_i32();
     share.sessions.lock().await.add(
         session_id,
         SessionConnInfo {
@@ -601,7 +608,7 @@ async fn add_cert_user(share: &Arc<Share>, user: &mut UserInfo) {
         user.available_type = 1;
     }
     cert.certification = user.certification;
-    cert.open_time = tick();
+    cert.open_time = mir2_shared::clock::boot_millis_i32();
     cert.available_type = user.available_type;
     cert.closing = false;
     share.cert_list.lock().await.push(cert);
@@ -879,18 +886,20 @@ async fn account_change_password(
         let n10 = accounts.index(&login_id).unwrap_or(-1);
         if n10 >= 0 {
             if let Some(mut rec) = accounts.get(n10).await? {
-                if rec.error_count < 5 || tick_as_i32().wrapping_sub(rec.action_tick) > 180_000 {
+                if rec.error_count < 5
+                    || mir2_shared::clock::boot_millis_i32().wrapping_sub(rec.action_tick) > 180_000
+                {
                     if ordinal_ignore_case_eq(&rec.password, &old_password) {
                         n_code = i32::from(accounts.change_password(n10, &new_password).await?);
                     } else {
                         rec.error_count += 1;
-                        rec.action_tick = tick_as_i32();
+                        rec.action_tick = mir2_shared::clock::boot_millis_i32();
                         n_code = -1;
                     }
                 } else {
                     n_code = -2;
-                    if tick_as_i32() < rec.action_tick {
-                        rec.action_tick = tick_as_i32();
+                    if mir2_shared::clock::boot_millis_i32() < rec.action_tick {
+                        rec.action_tick = mir2_shared::clock::boot_millis_i32();
                         accounts.update(n10, &rec).await?;
                     }
                 }
@@ -994,7 +1003,9 @@ async fn account_get_back_password(
         let n_index = accounts.index(&account).unwrap_or(-1);
         if n_index >= 0 {
             if let Some(mut rec) = accounts.get(n_index).await? {
-                if rec.error_count < 5 || tick_as_i32().wrapping_sub(rec.action_tick) > 180_000 {
+                if rec.error_count < 5
+                    || mir2_shared::clock::boot_millis_i32().wrapping_sub(rec.action_tick) > 180_000
+                {
                     n_code = -1;
                     // C# 里 `UserEntry.Quiz` 恒为空串 ⇒ 只有空题面才算命中
                     if quest1.is_empty() {
@@ -1013,13 +1024,13 @@ async fn account_get_back_password(
                         password = rec.password.clone();
                     } else {
                         rec.error_count += 1;
-                        rec.action_tick = tick_as_i32();
+                        rec.action_tick = mir2_shared::clock::boot_millis_i32();
                         accounts.update(n_index, &rec).await?;
                     }
                 } else {
                     n_code = -2;
-                    if tick_as_i32() < rec.action_tick {
-                        rec.action_tick = tick_as_i32();
+                    if mir2_shared::clock::boot_millis_i32() < rec.action_tick {
+                        rec.action_tick = mir2_shared::clock::boot_millis_i32();
                         accounts.update(n_index, &rec).await?;
                     }
                 }

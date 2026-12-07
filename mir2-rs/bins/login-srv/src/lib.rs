@@ -32,13 +32,10 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 /// C# Serilog 输出模板 `{Timestamp:HH:mm:ss.fff} [{Level:u3}] {Message:lj}` 的同形前缀。
-#[allow(clippy::cast_possible_truncation)] // 时间取模，回绕即语义
 pub fn log_line(level: &str, msg: &str) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let ms = now.subsec_millis();
-    let secs = now.as_secs();
+    let clock_ms = mir2_shared::clock::unix_millis();
+    let ms = clock_ms.rem_euclid(1000);
+    let secs = u64::try_from(clock_ms.div_euclid(1000)).unwrap_or(0);
     let h = (secs / 3600) % 24;
     let m = (secs / 60) % 60;
     let s = secs % 60;

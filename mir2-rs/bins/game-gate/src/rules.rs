@@ -352,17 +352,17 @@ pub enum Verdict {
 #[derive(Debug, Clone)]
 pub struct DelayMsgQueue {
     /// `TimedService.ProcessDelayTick`（本会话等价）。
-    process_delay_tick: i64,
+    process_delay_tick: i32,
     /// `PeriodicTimer(10ms)` 的上一次触发时刻。
-    timer_tick: i64,
+    timer_tick: i32,
     /// `MsgList` 各条目的 `DelayTime`（`0` = 无延迟）。
-    delay_times: Vec<i64>,
+    delay_times: Vec<i32>,
 }
 
 impl DelayMsgQueue {
     /// 新会话：计时基线 = 会话创建时刻。
     #[must_use]
-    pub fn new(now_ms: i64) -> Self {
+    pub fn new(now_ms: i32) -> Self {
         Self {
             process_delay_tick: now_ms,
             timer_tick: now_ms,
@@ -371,8 +371,9 @@ impl DelayMsgQueue {
     }
 
     /// `SendDelayMsg(..., delayTime)`（`ClientSession.cs:860-878`）：入队 `DelayTime = now + delayTime`。
-    pub fn send_delay_msg(&mut self, now_ms: i64, delay_time: i64) {
-        self.delay_times.push(now_ms + delay_time);
+    pub fn send_delay_msg(&mut self, now_ms: i32, delay_time: i64) {
+        // C# `DelayTime = tick + delayTime`：int 加法回绕照抄。
+        self.delay_times.push(now_ms.wrapping_add(i32c(delay_time)));
     }
 
     /// `GetDelayMsgCount()`（`ClientSession.cs:823-826`）。
@@ -385,10 +386,10 @@ impl DelayMsgQueue {
     ///
     /// 规则帧入口调用即可：drain 只取决于墙上时刻，惰性推进与 oracle 的后台线程推进对
     /// 「帧到达时看到的 count」等价。
-    pub fn tick(&mut self, now_ms: i64) {
-        while now_ms - self.timer_tick >= 10 {
-            self.timer_tick += 10;
-            if self.timer_tick - self.process_delay_tick > 200 {
+    pub fn tick(&mut self, now_ms: i32) {
+        while now_ms.wrapping_sub(self.timer_tick) >= 10 {
+            self.timer_tick = self.timer_tick.wrapping_add(10);
+            if self.timer_tick.wrapping_sub(self.process_delay_tick) > 200 {
                 self.process_delay_tick = self.timer_tick;
                 self.drain(self.timer_tick);
             }
@@ -396,9 +397,9 @@ impl DelayMsgQueue {
     }
 
     /// `GetDelayMessage`（`ClientSession.cs:836-846`）：保留 `DelayTime != 0 && now < DelayTime`。
-    fn drain(&mut self, now_ms: i64) {
+    fn drain(&mut self, now_ms: i32) {
         self.delay_times
-            .retain(|&delay_time| delay_time != 0 && now_ms < delay_time);
+            .retain(|&delay_time| delay_time != 0 && now_ms.wrapping_sub(delay_time) < 0);
     }
 }
 
@@ -408,12 +409,12 @@ impl DelayMsgQueue {
 /// （`SessionSpeedRule.cs:118-146` 的 `MoveTick/AttackTick/SpellTick = dwCurrentTick`）。
 #[derive(Debug, Clone)]
 pub struct SpeedState {
-    /// `SessionSpeedRule.MoveTick`。
-    pub move_tick: i64,
+    /// `SessionSpeedRule.MoveTick`（oracle `int`，按位回绕）。
+    pub move_tick: i32,
     /// `SessionSpeedRule.AttackTick`。
-    pub attack_tick: i64,
+    pub attack_tick: i32,
     /// `SessionSpeedRule.SpellTick`。
-    pub spell_tick: i64,
+    pub spell_tick: i32,
     /// `SessionSpeedRule.ItemSpeed`（下行 `SM_CHARSTATUSCHANGED` 设置；本切片恒为初值 0）。
     pub item_speed: i64,
     /// `SessionSpeedRule.SpeedLimit`（登录时命中 `PunishList` 才置 true；本切片恒为初值 false）。
@@ -435,7 +436,7 @@ pub struct SpeedState {
 impl SpeedState {
     /// 新会话：三个 tick = `now_ms`（照 `SessionSpeedRule` 构造函数）。
     #[must_use]
-    pub fn new(now_ms: i64) -> Self {
+    pub fn new(now_ms: i32) -> Self {
         Self {
             move_tick: now_ms,
             attack_tick: now_ms,
@@ -451,7 +452,7 @@ impl SpeedState {
     ///
     /// `direction` = `clientMessage.Tag`；oracle 通过时记进 `LastDirection`。
     #[must_use]
-    pub fn on_move(&mut self, now_ms: i64, direction: u16, cfg: &SpeedRules) -> Verdict {
+    pub fn on_move(&mut self, now_ms: i32, direction: u16, cfg: &SpeedRules) -> Verdict {
         if !cfg.move_interval_enabled {
             return Verdict::Forward;
         }
@@ -463,12 +464,13 @@ impl SpeedState {
             } else {
                 0
             };
-        let elapsed = now_ms - self.move_tick;
+        let elapsed = i64::from(now_ms.wrapping_sub(self.move_tick));
         if elapsed >= need {
             self.move_tick = now_ms;
-            self.spell_tick = now_ms - cfg.move_next_spell_compensate;
-            if self.attack_tick < now_ms - cfg.move_next_attack_compensate {
-                self.attack_tick = now_ms - cfg.move_next_attack_compensate;
+            self.spell_tick = now_ms.wrapping_sub(i32c(cfg.move_next_spell_compensate));
+            let compensated = now_ms.wrapping_sub(i32c(cfg.move_next_attack_compensate));
+            if self.attack_tick.wrapping_sub(compensated) < 0 {
+                self.attack_tick = compensated;
             }
             self.last_direction = i32::from(direction);
             return Verdict::Forward;
@@ -479,11 +481,11 @@ impl SpeedState {
         }
         if delay_msg_count == 0 {
             // `:249-252`：把下一次允许时间推到 `now + dwDelay`，本帧放行。
-            self.move_tick = now_ms + punish_delay(cfg, need - elapsed);
+            self.move_tick = now_ms.wrapping_add(i32c(punish_delay(cfg, need - elapsed)));
             Verdict::Forward
         } else {
             // `:254-262`：队列非空 ⇒ 推到「当前 + 剩余间隔」，丢帧；≥2 时 `SendKickMsg(0)`。
-            self.move_tick = now_ms + (need - elapsed);
+            self.move_tick = now_ms.wrapping_add(i32c(need - elapsed));
             if delay_msg_count >= 2 {
                 Verdict::DropKick
             } else {
@@ -494,7 +496,7 @@ impl SpeedState {
 
     /// 攻击族 `CM_HIT`/`CM_HEAVYHIT`/…/`CM_FIREHIT`（`ClientSession.cs:270-330`）。
     #[must_use]
-    pub fn on_attack(&mut self, now_ms: i64, direction: u16, cfg: &SpeedRules) -> Verdict {
+    pub fn on_attack(&mut self, now_ms: i32, direction: u16, cfg: &SpeedRules) -> Verdict {
         if !cfg.attack_interval_enabled {
             return Verdict::Forward;
         }
@@ -508,7 +510,7 @@ impl SpeedState {
         let delay_msg_count = self.delays.count();
         // `HUtil32._MAX(0, (nAttackInterval - Config.MaxItemSpeedRate * gameSpeed.ItemSpeed))`
         let fixed_need = (need - cfg.max_item_speed_rate * self.item_speed).max(0);
-        let elapsed = now_ms - self.attack_tick;
+        let elapsed = i64::from(now_ms.wrapping_sub(self.attack_tick));
         if elapsed >= fixed_need {
             self.attack_tick = now_ms;
             let extra = if cfg.item_speed_compensate {
@@ -516,8 +518,8 @@ impl SpeedState {
             } else {
                 0
             };
-            self.move_tick = now_ms - (cfg.attack_next_move_compensate + extra);
-            self.spell_tick = now_ms - (cfg.attack_next_spell_compensate + extra);
+            self.move_tick = now_ms.wrapping_sub(i32c(cfg.attack_next_move_compensate + extra));
+            self.spell_tick = now_ms.wrapping_sub(i32c(cfg.attack_next_spell_compensate + extra));
             self.last_direction = i32::from(direction);
             return Verdict::Forward;
         }
@@ -525,10 +527,10 @@ impl SpeedState {
             return Verdict::Forward;
         }
         if delay_msg_count == 0 {
-            self.attack_tick = now_ms + punish_delay(cfg, fixed_need - elapsed);
+            self.attack_tick = now_ms.wrapping_add(i32c(punish_delay(cfg, fixed_need - elapsed)));
             Verdict::Forward
         } else {
-            self.attack_tick = now_ms + (fixed_need - elapsed);
+            self.attack_tick = now_ms.wrapping_add(i32c(fixed_need - elapsed));
             if delay_msg_count >= 2 {
                 Verdict::DropKick
             } else {
@@ -546,7 +548,7 @@ impl SpeedState {
     /// 惩罚支的 `DelaySend` + 空队列分支 oracle **计算 `dwDelay` 后从不使用**（`:371-376`）：
     /// 不刷新 `SpellTick`、也不施加延迟 ⇒ 本帧放行（这里不计算，避免引入不存在的效果）。
     #[must_use]
-    pub fn on_spell(&mut self, now_ms: i64, tag: u16, cfg: &SpeedRules) -> Verdict {
+    pub fn on_spell(&mut self, now_ms: i32, tag: u16, cfg: &SpeedRules) -> Verdict {
         if !cfg.spell_interval_enabled {
             return Verdict::Forward;
         }
@@ -565,7 +567,7 @@ impl SpeedState {
             } else {
                 0
             };
-        let elapsed = now_ms - self.spell_tick;
+        let elapsed = i64::from(now_ms.wrapping_sub(self.spell_tick));
         if elapsed >= need {
             let (next_move, next_attack) = if MAGIC_ATTACK_ARRAY[idx] {
                 (
@@ -579,8 +581,8 @@ impl SpeedState {
                 )
             };
             self.spell_tick = now_ms;
-            self.move_tick = now_ms - next_move;
-            self.attack_tick = now_ms - next_attack;
+            self.move_tick = now_ms.wrapping_sub(i32c(next_move));
+            self.attack_tick = now_ms.wrapping_sub(i32c(next_attack));
             self.last_direction = i32::from(tag);
             return Verdict::Forward;
         }
@@ -598,6 +600,11 @@ impl SpeedState {
     }
 }
 
+/// `i64` 配置值 → oracle `int` 运算域（越界饱和；配置值实际远小于 2^31）。
+fn i32c(v: i64) -> i32 {
+    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+}
+
 /// `PunishBaseInterval + Math.Round(剩余 * PunishIntervalRate)`。
 ///
 /// `Math.Round(double)` 默认是**银行家舍入**（`MidpointRounding.ToEven`），
@@ -613,23 +620,35 @@ fn punish_delay(cfg: &SpeedRules, remaining_ms: i64) -> i64 {
 /// 逐字语义：`msgContent`（= 解码后 `decodeBuff[12..]`）**以 `@` 开头**（`_commandFlagSpan`，
 /// `ClientSession.cs:92`）⇒ **不判间隔**；否则距上次 say 不足 `ChatInterval` ⇒ **丢帧**（`return`），
 /// 通过则把 `SayMsgTick` 刷新为当前时间。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct ChatThrottle {
-    /// `SessionSpeedRule.SayMsgTick`（0 = 从未说过 ⇒ 第一条恒通过）。
-    pub say_msg_tick: i64,
+    /// `SessionSpeedRule.SayMsgTick`（oracle `int`，按位回绕）。
+    pub say_msg_tick: i32,
 }
 
 impl ChatThrottle {
+    /// 新会话：`SayMsgTick` = 会话创建时刻，照 `SessionSpeedRule()` 构造函数
+    /// （`src/GameGate/Services/SessionSpeedRule.cs:130` 的 `SayMsgTick = dwCurrentTick`）。
+    ///
+    /// 初值 0 **不是** oracle 语义：boot 基数落在 `> 2^31` 的负区间时，`now - 0 < 800`
+    /// 会恒真，首条聊天永远被丢（`> 24.85 天` 开机时长下必然发生）。
+    #[must_use]
+    pub fn new(now_ms: i32) -> Self {
+        Self {
+            say_msg_tick: now_ms,
+        }
+    }
+
     /// `true` = 允许转发；`false` = 按 oracle 丢掉这一帧。
     ///
     /// # Panics
     /// 不会 panic。
     #[must_use]
-    pub fn allows(&mut self, now_ms: i64, content: &[u8], interval_ms: i64) -> bool {
+    pub fn allows(&mut self, now_ms: i32, content: &[u8], interval_ms: i64) -> bool {
         if content.starts_with(b"@") {
             return true; // 命令不走间隔（oracle 的 `!msgContent.StartsWith("@")` 外）
         }
-        if now_ms - self.say_msg_tick < interval_ms {
+        if now_ms.wrapping_sub(self.say_msg_tick) < i32c(interval_ms) {
             return false; // :492-495 —— 直接 return，不转发
         }
         self.say_msg_tick = now_ms;
@@ -644,7 +663,7 @@ mod tests {
     /// 800ms 间隔（现网 `ChatInterval=800`）：第一条通过、紧接着第二条被丢、跨过间隔后又通过。
     #[test]
     fn say_interval_drops_the_second_message_too_soon() {
-        let mut t = ChatThrottle::default();
+        let mut t = ChatThrottle::new(0);
         assert!(t.allows(1_000, b"hello", 800), "第一条（上次=0）必须通过");
         assert!(!t.allows(1_500, b"again", 800), "500ms 后第二条必须被丢");
         assert!(!t.allows(1_799, b"again", 800), "边界：799ms 仍要丢");
@@ -656,10 +675,45 @@ mod tests {
         assert!(!t.allows(1_801, b"x", 800));
     }
 
+    /// 会话创建首窗（卡 `openmir2-clock-source-single` 步骤 3）：`SayMsgTick` 初值 = 会话创建
+    /// 时刻（`SessionSpeedRule.cs:130` 的 `SayMsgTick = dwCurrentTick`）⇒ 建立后 800ms 内的
+    /// 普通聊天被丢，超过才通过。
+    ///
+    /// **变异牙**：把 `ChatThrottle::new` 的初值改回 0 ⇒ `T+100 - 0 >= 800` ⇒ 首窗内那条
+    /// 不再被丢 ⇒ 本用例红（本机实测变异红见提交说明）。负区间（本机真实 boot int32）同判。
+    #[test]
+    fn first_chat_within_interval_of_session_creation_is_dropped() {
+        const T: i32 = 1_000_000;
+        // 本机真实区间（boot 毫秒低 32 位 ≈ -1_653_717_328）：首窗判定与正区间同判。
+        const NEG: i32 = -1_653_717_328;
+        let mut t = ChatThrottle::new(T);
+        assert_eq!(t.say_msg_tick, T, "初值必须是会话创建时刻，不是 0");
+        assert!(
+            !t.allows(T + 100, b"hello", 800),
+            "会话建立 100ms 内的普通聊天必须被丢（oracle 构造语义）"
+        );
+        assert!(
+            !t.allows(T + 799, b"hello", 800),
+            "边界：799ms 仍要丢（被丢不刷新计时）"
+        );
+        assert!(t.allows(T + 900, b"hello", 800), "900ms 后必须通过");
+        assert_eq!(t.say_msg_tick, T + 900, "通过后刷新为当前时刻");
+
+        let mut n = ChatThrottle::new(NEG);
+        assert!(
+            !n.allows(NEG.wrapping_add(100), b"hello", 800),
+            "负区间首窗内仍被丢"
+        );
+        assert!(
+            n.allows(NEG.wrapping_add(900), b"hello", 800),
+            "负区间过窗后通过"
+        );
+    }
+
     /// `@` 开头的命令内容不走间隔（`ClientSession.cs:489` 的 `!StartsWith("@")` 之外）。
     #[test]
     fn at_prefixed_content_skips_interval_and_does_not_refresh_tick() {
-        let mut t = ChatThrottle::default();
+        let mut t = ChatThrottle::new(0);
         assert!(t.allows(1_000, b"@move 1 2", 800));
         assert!(
             t.allows(1_001, b"@move 1 2", 800),
@@ -672,7 +726,7 @@ mod tests {
     /// 关掉开关（`[Switch] ChatInterval=0`）时调用方不该调本函数（见 main）；这里是"interval=0"的边界。
     #[test]
     fn zero_interval_never_drops() {
-        let mut t = ChatThrottle::default();
+        let mut t = ChatThrottle::new(0);
         assert!(t.allows(100, b"a", 0));
         assert!(
             t.allows(100, b"b", 0),
@@ -691,7 +745,7 @@ mod tests {
 
     /// 构造「队列非空」：入队一条 `DelayTime = now + 1`（oracle 生产路径唯一的入队形态，
     /// `ClientSession.cs:1252`）。
-    fn enqueue_delay(s: &mut SpeedState, now_ms: i64) {
+    fn enqueue_delay(s: &mut SpeedState, now_ms: i32) {
         s.delays.send_delay_msg(now_ms, 1);
     }
 
