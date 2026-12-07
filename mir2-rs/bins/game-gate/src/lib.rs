@@ -503,7 +503,12 @@ struct SessionSlots {
     /// **无唯一性检查**，`SessionContainer` 以它为下标 ⇒ 同线两条会话撞号时后者覆盖前者
     /// （下行按 `msg.session_id` 查表 ⇒ 前者的帧被投到后者的连接、前者写端被丢弃）。
     /// 本集合让分配**避开**在用键：撞号时改用下一个空闲 4 位值。线上字段仍是 4 位
-    /// （`0..=9999`），客户端不可见该值 ⇒ 协议形状不变；这是相对 oracle 的**有意修复**，
+    /// （`0..=9999`），客户端不可见该值 ⇒ 协议形状不变；这是相对 oracle 的**有意偏离
+    /// （Intentional Deviation）**，不是「修复」：**理由** = 不偏离无法支撑目标并发
+    /// （n=1000 会话 / 10^4 键空间，无撞号概率 ≈ 2.1e-22 ⇒ 必然出现同线会话键重复）；
+    /// **影响面** = 读该键的只有网关↔GameSvr 内部 20B 头（`GM_OPEN`/`GM_DATA`/`GM_CLOSE`）
+    /// 与网关侧 `SessionContainer`/`route_owner` 路由表——碰撞时后建连覆盖前建连的键，
+    /// 前者下行帧被改投到后者连接、其写端被丢弃；偏离后双方各自保有路由。
     /// 登记为 D-18（见 `mir2-rs/tests/parity/whitelist.md`）。
     live_sids: std::collections::HashSet<u16>,
 }
@@ -2115,13 +2120,21 @@ fn now_ms() -> i64 {
 /// ⇒ **取值 0..=9999 且随机**（C# 侧也没有唯一性检查）。这里用系统时间纳秒 + 入参做种子，
 /// 保持"随机 4 位"这一可观测形态；**差分/golden 必须归一化该字段**。
 fn gen_session_id(seed_src: &str) -> u16 {
+    let entropy = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    gen_session_id_with(seed_src, entropy)
+}
+
+/// [`gen_session_id`] 的**纯函数核**（卡 `openmir2-sessionid-collision-birthday-proof`）：
+/// 熵由调用方给定 ⇒ 固定 `(seed_src, entropy)` 必得同一候选，供生日界证明用例确定性复跑。
+/// 拆分只换了熵源（生产传 `now().subsec_nanos()`），算法逐字节不变——牙
+/// `tests::gen_session_id_with_matches_legacy_algorithm` 用拆分前函数体做 10 组逐值对照。
+fn gen_session_id_with(seed_src: &str, entropy: u32) -> u16 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     seed_src.hash(&mut h);
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos())
-        .hash(&mut h);
+    entropy.hash(&mut h);
     let hash_lo = (h.finish() & 0xFF) as u8;
     let mut state = h.finish() ^ 0x9E37_79B9_7F4A_7C15;
     let mut digits = String::with_capacity(4);
@@ -2722,6 +2735,87 @@ mod tests {
             exhausted_before + 1,
             "成功分配不得再计数"
         );
+    }
+
+    /// **卡 `openmir2-sessionid-collision-birthday-proof`（tier=L）**：拆分后的纯函数核与拆分前
+    /// 旧实现（把 `subsec_nanos()` 改为显式 `entropy` 入参）输出**逐值相等**——证明本次拆分只换
+    /// 熵源、算法未变。样本 10 组，含 `entropy=0` 与 `u32::MAX`、空 seed 等边界。
+    ///
+    /// 牙：改动核里任一常量或哈希输入顺序（如删 `entropy.hash(&mut h)`）⇒ 至少一组不等 ⇒ 红。
+    #[test]
+    fn gen_session_id_with_matches_legacy_algorithm() {
+        // 拆分前 `gen_session_id` 的函数体（熵改为入参）——测试侧参照件，禁止与生产核互相调用。
+        fn legacy(seed_src: &str, entropy: u32) -> u16 {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            seed_src.hash(&mut h);
+            entropy.hash(&mut h);
+            let hash_lo = (h.finish() & 0xFF) as u8;
+            let mut state = h.finish() ^ 0x9E37_79B9_7F4A_7C15;
+            let mut digits = String::with_capacity(4);
+            for _ in 0..4 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let rnd = u8::try_from((state >> 33) & 0xFF).unwrap_or(0);
+                digits.push(char::from(b'0' + (rnd ^ hash_lo) % 10));
+            }
+            digits.parse::<u16>().unwrap_or(0)
+        }
+        let cases: [(&str, u32); 10] = [
+            ("127.0.0.1:7200|7200|1", 0),
+            ("127.0.0.1:7200|7200|2", u32::MAX),
+            ("sid-proof-0", 1),
+            ("sid-proof-1", 0x00FF_FFFF),
+            ("sid-proof-2", 0x1234_5678),
+            ("sid-proof-3", 0xDEAD_BEEF),
+            ("loadbot-500", 42),
+            ("192.168.1.10:7200|7200|7", 1_000_000_007),
+            ("", 0),
+            ("a", 999),
+        ];
+        for &(seed, entropy) in &cases {
+            assert_eq!(
+                gen_session_id_with(seed, entropy),
+                legacy(seed, entropy),
+                "拆分后核与旧实现必须逐值相等：seed={seed:?} entropy={entropy}"
+            );
+        }
+    }
+
+    /// **卡 `openmir2-sessionid-collision-birthday-proof`（tier=L）**：生日界证明（确定性、不读墙钟）。
+    ///
+    /// 构造：`n = 1000` 条会话（目标并发档），候选 = `gen_session_id_with("sid-proof-{i}", ENTROPY)`，
+    /// `ENTROPY = 0xC0FF_EE00` 固定 ⇒ 每次复跑同一候选序列（纯函数核，见上一用例）。
+    /// 键空间 = [`SESSION_ID_SPACE`] = `10_000`：`gen_session_id_with` 只产 4 轮 `% 10` 十进制位
+    /// （`0..=9999`，见其函数体与常量定义）。
+    /// 期望：oracle 语义（候选直接作 `SessionContainer` 键）下无撞号概率
+    /// `P = Π_{i=0}^{999}(1 - i/10000) ≈ e^{-1000·999/2/10000} ≈ 2.1e-22` ⇒ 实际必然撞号；
+    /// 新语义（`claim_sid` 顺序找空闲键）下 1000 个 `SessionId` 两两不同。
+    ///
+    /// 牙：`claim_sid` 分配分支改回直接返回候选（oracle 覆盖）⇒ 新语义侧出现重复 ⇒ 红。
+    #[test]
+    fn session_id_birthday_bound_old_collides_new_unique() {
+        const N: usize = 1000;
+        const ENTROPY: u32 = 0xC0FF_EE00;
+        let candidates: Vec<u16> = (0..N)
+            .map(|i| gen_session_id_with(&format!("sid-proof-{i}"), ENTROPY))
+            .collect();
+        // oracle 语义：候选值直接当会话键 ⇒ 重复即覆盖（后者顶掉前者的路由）。
+        let old_distinct: std::collections::HashSet<u16> = candidates.iter().copied().collect();
+        assert!(
+            old_distinct.len() < N,
+            "固定种子 n=1000 / 空间 10^4：oracle 语义必须出现撞号（无撞号概率 ≈ 2.1e-22）"
+        );
+        // 新语义：逐条经生产接缝 `claim_sid` 分配唯一键。
+        let mut slots = SessionSlots::new(N);
+        let mut new_distinct = std::collections::HashSet::new();
+        for &candidate in &candidates {
+            let sid = slots.claim_sid(candidate).expect("1000 << 10000：空间充足");
+            assert!(new_distinct.insert(sid), "新语义下 SessionId 必须两两不同");
+        }
+        assert_eq!(new_distinct.len(), N, "1000 条会话必须拿到 1000 个不同键");
+        assert_eq!(slots.live_sids.len(), N);
     }
 
     // ------------------------------------------------------------------
