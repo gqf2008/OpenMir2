@@ -23,11 +23,6 @@
 //!
 //! 本模块**不读时钟**（`now` 全为参数；生产走 `crate::now_ms()`/注入时钟）⇒ 单测可直接钉时间。
 
-// 提交 1（模块 + 溢出分支）里，巡检/放行侧尚未接线 ⇒ `budget_ms`/`is_empty`/`sweep_age`/
-// `release_oldest`/`oldest_wait_ms` 只被单测使用。提交 2（`gate_conn` 定时巡检 + 放行事件）
-// 接线后删除本属性（不得长期保留）。
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::HashMap;
 
 /// 等待预算（毫秒）环境变量。非法/缺省 ⇒ [`DEFAULT_ADMISSION_WAIT_BUDGET_MS`]。
@@ -115,11 +110,6 @@ impl DeferredAdmission {
     }
 
     #[must_use]
-    pub(crate) fn budget_ms(&self) -> i64 {
-        self.budget_ms
-    }
-
-    #[must_use]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -138,6 +128,14 @@ impl DeferredAdmission {
     #[must_use]
     pub(crate) fn get(&self, session: u16) -> Option<&DeferredEntry> {
         self.entries.get(&session)
+    }
+
+    /// 当前在表会话号（升序；调用方据此 `get`/`remove` 逐个处理，迭代序不参与判定）。
+    #[must_use]
+    pub(crate) fn sessions(&self) -> Vec<u16> {
+        let mut v: Vec<u16> = self.entries.keys().copied().collect();
+        v.sort_unstable();
+        v
     }
 
     /// 等待表硬上限（`4 × 在册会话数`；下界 0 ⇒ 在册数为 0 时一律按超容拒绝）。
@@ -235,16 +233,6 @@ impl DeferredAdmission {
     /// 会话结束/网关断开：移除该会话（不返回；调用方按 Closed 语义清理）。
     pub(crate) fn remove(&mut self, session: u16) -> Option<DeferredEntry> {
         self.entries.remove(&session)
-    }
-
-    /// 当前最长等待（毫秒；`now` 参数化便于测试）。空表 ⇒ 0。
-    #[must_use]
-    pub(crate) fn oldest_wait_ms(&self, now: i64) -> i64 {
-        self.entries
-            .values()
-            .map(|e| now.saturating_sub(e.first_defer_ms))
-            .max()
-            .unwrap_or(0)
     }
 
     /// 观测到的等待高水位（毫秒；`admission_wait_ms_max`）。
@@ -385,24 +373,25 @@ mod tests {
         assert!(t.is_empty());
     }
 
-    /// `oldest_wait_ms` 是**当前**最长等待（不是高水位）。
+    /// `sessions()` 升序且覆盖全表（巡检剪枝的遍历面）。
     #[test]
-    fn oldest_wait_is_current_max() {
+    fn sessions_are_sorted_and_complete() {
         let mut t = table(45_000);
-        assert_eq!(t.oldest_wait_ms(1_000), 0);
-        let (a, c) = entry(1);
-        t.defer(1, 1, a, c, 10, 100);
-        let (a, c) = entry(2);
-        t.defer(2, 2, a, c, 10, 700);
-        assert_eq!(t.oldest_wait_ms(1_000), 900);
-        assert_eq!(t.wait_ms_max(), 0, "高水位只由巡检/放行采样");
+        for session in [9u16, 3, 7] {
+            let (a, c) = entry(session);
+            assert_eq!(
+                t.defer(session, i32::from(session), a, c, 10, 0),
+                DeferOutcome::Deferred
+            );
+        }
+        assert_eq!(t.sessions(), vec![3, 7, 9]);
+        assert!(DeferredAdmission::new(45_000).sessions().is_empty());
     }
 
-    /// 环境变量：合法值生效，非法值回落默认。
+    /// 环境变量构造：不 panic（合法/非法值在 `from_env` 内回落默认；并行用例不改 env）。
     #[test]
-    fn from_env_parses_and_falls_back() {
-        // 同一进程内改 env 会影响并行用例 ⇒ 用显式构造钉语义，env 只做「不 panic」的冒烟。
-        let d = DeferredAdmission::new(DEFAULT_ADMISSION_WAIT_BUDGET_MS);
-        assert_eq!(d.budget_ms(), 45_000);
+    fn from_env_is_constructible() {
+        let d = DeferredAdmission::from_env();
+        assert!(d.is_empty());
     }
 }

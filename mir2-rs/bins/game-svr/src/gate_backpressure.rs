@@ -212,7 +212,6 @@ pub(crate) struct DropStats {
     deferred_admission_max: usize,
     /// deferred 会话在放行前被丢弃的帧数（**不是拒帧**：放行时进入序列整段重建）。
     admission_frame_dropped: u64,
-    admission_frame_dropped_bytes: u64,
     last_admission_log_ms: Option<i64>,
     admission_suppressed: u64,
     /// 被标记降级的会话（去重；与 `close_inworld` 相反，这里只标记、不断开）。
@@ -265,51 +264,45 @@ impl DropStats {
     }
 
     /// 累计新入表等待的会话数（`queued_admission_sessions`）。
-    #[cfg_attr(not(test), allow(dead_code))] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn queued_admission_sessions(&self) -> u64 {
         self.queued_admission_sessions
     }
 
     /// 当前等待表深度（gauge）。
-    #[cfg_attr(not(test), allow(dead_code))] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn queued_admission_current(&self) -> usize {
         self.queued_admission_current
     }
 
     /// 低水位放行成功的会话数。
-    #[allow(dead_code)] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn released_admission_sessions(&self) -> u64 {
         self.released_admission_sessions
     }
 
     /// 超龄拒绝数 / 超容拒绝数 / 旧路径立即拒绝数（`rejected_sessions` 的分解）。
-    #[cfg_attr(not(test), allow(dead_code))] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn rejected_by_age(&self) -> u64 {
         self.rejected_by_age
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn rejected_by_capacity(&self) -> u64 {
         self.rejected_by_capacity
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn rejected_immediate(&self) -> u64 {
         self.rejected_immediate
     }
 
-    /// 等待高水位（毫秒）/ 表深高水位 / 放行前丢弃帧数。
-    #[allow(dead_code)] // 生产侧读取点在提交 2/4（巡检/汇总对读）
-    pub(crate) fn admission_wait_ms_max(&self) -> i64 {
-        self.admission_wait_ms_max
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn deferred_admission_max(&self) -> usize {
         self.deferred_admission_max
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // 生产侧读取点在提交 2/4（巡检/汇总对读）
+    #[cfg(test)] // 测试读取面（生产侧读写都是字段直用）
     pub(crate) fn admission_frame_dropped(&self) -> u64 {
         self.admission_frame_dropped
     }
@@ -723,11 +716,8 @@ impl DropStats {
 
     /// 卡 `openmir2-admission-queue-not-reject`：deferred 会话在放行前到达的帧被丢弃
     /// （整段进入序列在放行时重建；这里只计数，不关会话、不计拒绝）。
-    pub(crate) fn note_admission_frame_dropped(&mut self, bytes: usize) -> Note {
+    pub(crate) fn note_admission_frame_dropped(&mut self, _bytes: usize) -> Note {
         self.admission_frame_dropped += 1;
-        self.admission_frame_dropped_bytes = self
-            .admission_frame_dropped_bytes
-            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
         Note::default()
     }
 
@@ -735,7 +725,6 @@ impl DropStats {
     ///
     /// 放行本身**不是**成功投递——帧队列已降到低水位，sim 会按 load/enter 流程重发进入序列；
     /// 重发若再溢出就再入表（闭环）。
-    #[allow(dead_code)] // 提交 2（gate_conn 定时巡检）接线后删除
     pub(crate) fn note_admission_released(
         &mut self,
         ident: u16,
