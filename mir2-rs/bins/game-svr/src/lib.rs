@@ -7317,11 +7317,13 @@ fn run_party_goto_label(
         }
         // 先把四个标量取出：`player` 的**最后一次使用**在此结束，`player.gm` 里 `&World`
         // 的借用随之结束，下面才能 `world.entities.get_mut`（NLL 对类型里的残留借用不做流敏）。
-        let (r_kill, r_kill_t, r_power, r_power_t) = (
+        let (r_kill, r_kill_t, r_power, r_power_t, level_up, new_level) = (
             player.kill_mon_exp_rate,
             player.kill_mon_exp_rate_time,
             player.power_rate,
             player.power_rate_time,
+            player.level_up_requested,
+            player.level,
         );
         if let Some(e) = world.entities.get_mut(actor) {
             e.player_run.kill_mon_exp_rate = r_kill;
@@ -7333,6 +7335,13 @@ fn run_party_goto_label(
         if let Some(s) = gm_sess {
             if let Some(sg) = ground_sessions.get_mut(chr_name) {
                 sg.gm = s;
+                // `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）：脚本只写
+                // `Abil.Level` + 请求位；`HasLevelUp` 由事件末 `apply_pending_level_up` 落地。
+                // 必须写在 GM 态归还之后（脚本期 `sg.gm` 是 `mem::take` 的占位值）。
+                if level_up {
+                    sg.gm.pending_level_up =
+                        Some(u8::try_from(new_level.clamp(0, 255)).unwrap_or(0));
+                }
             }
         }
     }
@@ -13388,6 +13397,10 @@ struct LoginScriptWriteBack {
     pk_refresh: bool,
     /// `@Login` 脚本 `KICK`（`ActionOfKick` 三标志位）⇒ 会话两旗 + 本 tick `kick_pending`。
     kick_requested: bool,
+    /// `@Login` 脚本 `CHANGELEVEL`：`Abil.Level` 新值与 `HasLevelUp` 请求位
+    /// （宿主在登录事件末复用 `apply_pending_level_up` 落地，与 `@Level0` 同源）。
+    level: i32,
+    level_up_requested: bool,
     quest_flag: Vec<u8>,
     auto_get_exp_in_safe_zone: bool,
     auto_get_exp_envir: Option<String>,
@@ -13507,9 +13520,16 @@ fn run_std_mode_func_script(
             // **A27-3**：升级成功支的更新后佩戴位快照（动作序）。
             std::mem::take(&mut player.update_use_items),
         );
+        // `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）：同商人路；先取标量
+        //（`player.gm` 借用 `gm_sess`，之后读取会阻止 `gm_sess` move），归还后装 pending。
+        let (level_up, new_level) = (player.level_up_requested, player.level);
         // `player` 的最后一次使用已过 ⇒ 原样放回会话 GM 态。
         if let Some(s) = gm_sess {
             sg.gm = s;
+        }
+        // 落地由事件末 `apply_pending_level_up`（与 `@Level0` 同源）。
+        if level_up {
+            sg.gm.pending_level_up = Some(u8::try_from(new_level.clamp(0, 255)).unwrap_or(0));
         }
         out
     };
@@ -14041,9 +14061,20 @@ fn run_merchant_goto(
             // **A27-3**：升级成功支的更新后佩戴位快照（动作序）。
             std::mem::take(&mut player.update_use_items),
         );
+        // `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）：脚本只写 `Abil.Level`
+        // 并请求 `HasLevelUp`；`MaxExp`/重算/`RM_LEVELUP` 由宿主在**同一命令事件末**的
+        // `command_event_tail_gm_drain` → `apply_pending_level_up` 落地（与 `@Level0` 同源）。
+        // **先在 `player` 最后一次使用之前取标量**：`player.gm` 持有 `gm_sess` 的借用，
+        // 之后的读取会让借用活到 `gm_sess` 的 move 之外（NLL 对类型内借用不做流敏）。
+        let (level_up, new_level) = (player.level_up_requested, player.level);
         // `player` 的最后一次使用已过（`gm_sess` 的借用到此结束）⇒ 原样放回会话 GM 态。
         if let Some(s) = gm_sess {
             sg.gm = s;
+        }
+        // **必须写在 `gm_sess` 归还之后**：脚本期 `sg.gm` 是 `mem::take` 的占位值。
+        // 帧序登记：oracle 是动作内同步（升级帧先于后续脚本动作帧），本仓排在本事件脚本帧之后。
+        if level_up {
+            sg.gm.pending_level_up = Some(u8::try_from(new_level.clamp(0, 255)).unwrap_or(0));
         }
         out
     };
@@ -38821,6 +38852,8 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     pk_point: player.pk_point,
                                                     pk_refresh: player.ref_name_color_requested,
                                                     kick_requested: player.kick_requested,
+                                                    level: player.level,
+                                                    level_up_requested: player.level_up_requested,
                                                     quest_flag: player
                                                         .quest_flag
                                                         .as_bytes()
@@ -39012,6 +39045,15 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     sg.bo_reconnection = true;
                                                     sg.bo_soft_close = true;
                                                 }
+                                                // `@Login` 脚本 `CHANGELEVEL`：装 pending，
+                                                // 由下方（`world.rng` 归还后）的
+                                                // `apply_pending_level_up` 落地。
+                                                if wb.level_up_requested {
+                                                    sg.gm.pending_level_up = Some(
+                                                        u8::try_from(wb.level.clamp(0, 255))
+                                                            .unwrap_or(0),
+                                                    );
+                                                }
                                             }
                                             if let Some(e) = world.entities.get_mut(id) {
                                                 e.player_run.kill_mon_exp_rate =
@@ -39054,6 +39096,18 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                             }
                                         }
                                         world.rng = rng;
+                                        // `@Login` 脚本 `CHANGELEVEL` 的 `HasLevelUp` 落地
+                                        // （MaxExp + 重算 + `RM_LEVELUP`；与 `@Level0` 同源）。
+                                        // 口令 `take()` ⇒ 未置位时零作用。
+                                        apply_pending_level_up(
+                                            ground_sessions,
+                                            &head.chr_name,
+                                            &enter_cfg.catalog,
+                                            &enter_cfg.need_exps,
+                                            world,
+                                            &online,
+                                            &gates,
+                                        );
                                     }
                                 }
                             }
@@ -122934,6 +122988,115 @@ KICK
             f.shop_sessions["hero"].bo_send_msg_flag,
             "未消费 ⇒ 标志位保持（oracle 只在 `IsSendMsg` 支里清）"
         );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`CHANGELEVEL` 的宿主写面。
+    ///
+    /// oracle `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）写 `Abil.Level`，
+    /// `boChgOk` 时调 `HasLevelUp(nOldLevel)`（`PlayObject.cs:5242-5252`：`MaxExp` + 重算 +
+    /// `RM_LEVELUP`）。生产链：脚本 → `NpcPlayer::{set_abil_level,has_level_up}` → 宿主写回
+    /// `sg.gm.pending_level_up` → 事件末 `apply_pending_level_up`（与 `@Level0` 同源）。
+    ///
+    /// 牙：删 `has_level_up` 覆写 ⇒ 无 pending；删宿主写回 ⇒ 无 pending；
+    /// 删 `apply_pending_level_up` 调用 ⇒ 等级与 45 帧都停在旧值。
+    #[test]
+    fn script_change_level_sets_pending_and_applies_level_up() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CHANGELEVEL + 10
+",
+                ),
+            ],
+            2,
+        );
+        let hero = f.sessions["hero"].actor_id;
+        let old = f.sessions["hero"].equip.abil.level;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        assert_eq!(
+            f.sessions["hero"].gm.pending_level_up,
+            Some(old + 10),
+            "CHANGELEVEL + 10 ⇒ 宿主装 pending_level_up（脚本侧只写 Abil.Level + 请求位）"
+        );
+        assert_eq!(
+            f.sessions["hero"].equip.abil.level, old,
+            "脚本快照的 level 写不直接改会话（HasLevelUp 由宿主落地）"
+        );
+        // 落地入口 = 生产 `command_event_tail_gm_drain` 步骤②（同一函数）。
+        let need_exps = f.world.need_exps.clone();
+        apply_pending_level_up(
+            &mut f.sessions,
+            "hero",
+            &f.catalog,
+            &need_exps,
+            &mut f.world,
+            &f.online,
+            &f.gates,
+        );
+        assert_eq!(
+            f.sessions["hero"].equip.abil.level,
+            old + 10,
+            "apply_pending_level_up 必须落会话 Abil.Level"
+        );
+        assert_eq!(
+            f.world.entities.get(hero).unwrap().level,
+            old + 10,
+            "实体 level 必须同步（战斗/经验读实体）"
+        );
+        let frames = f.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_LEVELUP),
+            "HasLevelUp ⇒ RM_LEVELUP ⇒ SM_LEVELUP(45)：{:?}",
+            gnp_idents(&frames)
+        );
+    }
+
+    /// **反向**：`CHANGELEVEL = 0` 不满足 oracle `'='` 支的 `0 < nLevel <= MaxLevel`
+    /// （`ExecutionProcessingSys.cs:2923`）⇒ 不写 `Abil.Level`、不调 `HasLevelUp` ⇒ 无 pending。
+    #[test]
+    fn script_change_level_invalid_equals_writes_nothing() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CHANGELEVEL = 0
+",
+                ),
+            ],
+            2,
+        );
+        let old = f.sessions["hero"].equip.abil.level;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        assert_eq!(
+            f.sessions["hero"].gm.pending_level_up, None,
+            "`= 0` 越界 ⇒ 无 HasLevelUp ⇒ 不得装 pending"
+        );
+        assert_eq!(f.sessions["hero"].equip.abil.level, old, "等级不变");
     }
 
     /// **判据 (a)**：点击固定 NPC（`Npcs.txt` 的 `老人`，**type=0 ⇒ `Merchant`**）⇒ `@main` 说词经

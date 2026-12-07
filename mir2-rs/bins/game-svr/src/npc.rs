@@ -1101,6 +1101,11 @@ pub struct NpcPlayer<'r, 'g> {
     /// 只记「脚本要求踢」；宿主在脚本尾把会话三标志置真并由 `collect_script_kick_pending`
     /// 收口到 `kick_pending`（走既有 `drain_kicks`：528 → KickUser → MakeGhost → 存档）。
     pub kick_requested: bool,
+    /// `playerActor.HasLevelUp(oldLevel)`（`PlayObject.cs:5242-5252`）的请求位
+    /// （`ActionOfChangeLevel`，`ExecutionProcessingSys.cs:2907-2952` 在 `boChgOk` 时调用）。
+    /// 脚本侧只写 `Abil.Level` + 置本位；`MaxExp`/`RecalcLevelAbilitys`/`RecalcAbilitys`/
+    /// `RM_LEVELUP` 由宿主事件末 `apply_pending_level_up` 落地（与 `@Level0` 同源）。
+    pub level_up_requested: bool,
     /// `PlayObject.BoSendMsgFlag`（`PlayObject.cs:758`；ctor false `:980`）。
     /// 脚本 `SETSENDMSGFLAG`（`ExecutionProcessingSys.cs:2323`）置真、
     /// `SETSCRIPTFLAG 0 n`（`:3508-3512`）按 `n==1` 置/清；宿主 `@@sendmsg` 广播后清位
@@ -1312,6 +1317,7 @@ impl NpcPlayer<'_, '_> {
             pk_point: 0,
             ref_name_color_requested: false,
             kick_requested: false,
+            level_up_requested: false,
             bo_send_msg_flag: false,
             re_level: 0,
             abil_exp: 0,
@@ -2338,6 +2344,16 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     }
     fn level(&self) -> i32 {
         self.level
+    }
+    /// `playerActor.Abil.Level = v`（`ActionOfChangeLevel`，`ExecutionProcessingSys.cs:2925/2935/2941`）。
+    /// 引擎只在 `boChgOk` 时调用本方法（`'='` 越界不写、`'+'`/`'-'` 先钳 0..=MAX_LEVEL）。
+    fn set_abil_level(&mut self, v: i32) {
+        self.level = v;
+    }
+    /// `playerActor.HasLevelUp(oldLevel)`（`PlayObject.cs:5242-5252`）：只记请求位；
+    /// 重算/`RM_LEVELUP` 由宿主 `apply_pending_level_up` 在事件末落地（帧序登记见卡面）。
+    fn has_level_up(&mut self, _old_level: i32) {
+        self.level_up_requested = true;
     }
     fn random(&mut self, value: i32) -> i32 {
         (self.rng)(value)

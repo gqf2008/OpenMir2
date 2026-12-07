@@ -2,7 +2,7 @@
   "card": "openmir2-script-host-noop-audit",
   "author": "openmir2-worker-63",
   "base_oid": "14ec2e943",
-  "line_baseline": "master 14ec2e943（2026-10-25 重钉，卡 `openmir2-ledger-line-baseline-resync`）：npc.rs / mod.rs 的 `line`/`mod_line`/`mod_ref`/`evidence.line` 按**当前源码**逐符号重钉（impl 块区间由 `impl ... for NpcPlayer/HostNpc` 花括号扫描确定）；语义/`verdict`/`safe_kind`/`counts` 与 oracle 锚不变；`check` 与 `check --strict-lines` 均 rc=0。",
+  "line_baseline": "openmir2-2e S4 分支（2026-12-07）按当前源码逐符号重钉：`mod_line`/`mod_ref` 取 `engine/mod.rs` 两个 trait 体内 `fn` 声明行；`evidence.line` 取 `npc.rs` 对应 impl 块内声明行；语义/`verdict`/`safe_kind`/`counts` 与 oracle 锚不变。上一版基线 master 14ec2e943（2026-10-25），其后 mod.rs/npc.rs 多次增长导致 strict 行号漂移。",
   "line_policy": "npc.rs / mod.rs 行号仅作文档参考；自检门按**符号**校验（impl 块内方法成员、mod.rs 内 fn 声明、行号只需落在该 impl 块范围内）。oracle（src/**，冻结面）仍按 file:line 精确核行。",
   "tier": "L",
   "oracle_root": "src/ (C# 参照实现)",
@@ -16,11 +16,11 @@
     "total_defaults": 168,
     "player_defaults": 165,
     "npc_defaults": 3,
-    "safe": 87,
-    "needs_card": 79,
+    "safe": 89,
+    "needs_card": 77,
     "covered": 2,
     "safe_kind": {
-      "overridden": 85,
+      "overridden": 87,
       "equivalent": 2,
       "approximation": 0
     }
@@ -93,8 +93,8 @@
       "priority": null,
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 451,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:451",
+      "mod_line": 469,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:469",
       "subcard": null
     },
     {
@@ -142,8 +142,8 @@
       "priority": null,
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 434,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:434",
+      "mod_line": 452,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:452",
       "subcard": null
     },
     {
@@ -188,15 +188,15 @@
       "evidence": {
         "impl": "ScriptNpc for HostNpc",
         "method": "send_say_msg",
-        "line": 778
+        "line": 1007
       },
       "side_effect": "发帧（NPC 说词）",
       "consequence": "脚本 `SENDMSG 0-4` 在部署语料 349 行（case0-3=318 / case4=31）上产帧：`SM_SYSMESSAGE(100)`（全服每个 `!Ghost` 玩家各一发，Recog=收件人自己）与 `SM_HEAR(40)`（NPC ±12 格，Recog=NPC）。**可触达的排水点**：商人/点击、1011、`@back`、`~@repair`、QFunction 组队、GuildOfficial `handle_select`、`@StdModeFunc*`（`run_std_mode_func_script`，部署 `Market_Def/QFunction-0.txt:107` 的 `[@StdModeFunc14]` 是**无条件 `SENDMSG 0`** ⇒ 经 `handle_eat_cmd` 的 std_mode=31 && ani_count!=0 可达；**改前**该点只取 `player.frames` ⇒ 触发者收到、其余在线玩家 0 帧，**改后**全服扇出）、**`@Login`/QManage**（卡 `openmir2-sendmsg-login-qmanage-cases`，T-267：生产排水点 `lib.rs::drain_login_script_batch` = `emit_login_script_frames` + `fan_out_world_sysmessage`，`world_broadcasts` 与 `frames` 同批 `std::mem::take`、扇出在写回之前）。**部署可达性（T-267 复算）**：`@Login` 的 `#CALL` 链（`QuestDiary/月卡/月卡系统.txt:8/15/16/23`、`QuestDiary/游戏登陆/登陆脚本.txt:17-22`）与 `MapQuest_def/QManage.txt` 本体（10 条原始行 = case5×9 + case7×1）**0 条 case 0-4** ⇒ 该路接线是防静默丢弃、用例为构造级（oracle `GotoLableQuestActionProcess` 每个 `#ACT` 只执行第一个已注册动作 ⇒ 行数≠帧数）；`@PlayDie` 的 4 条 case1（`Market_Def/QFunction-0.txt:50/51/55/56`）与 `[@假人上线A]:62` 的 case0 **oracle 不可达**（`PlayObject.Die()` 从不 `GotoLable(\"@PlayDie\")`，`ScriptFlagConst.SPLAYDIE/NPLAYDIE` 无消费点）⇒ **不实现**、登记 T-267。",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 824,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:824",
+      "mod_line": 851,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:851",
       "subcard": null
     },
     {
@@ -241,15 +241,15 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "world_broadcast",
-        "line": 2190
+        "line": 2534
       },
       "side_effect": "发帧（全世界广播）",
       "consequence": "脚本 `SENDMSG 0-4` 在部署语料 349 行（case0-3=318 / case4=31）上产帧：`SM_SYSMESSAGE(100)`（全服每个 `!Ghost` 玩家各一发，Recog=收件人自己）与 `SM_HEAR(40)`（NPC ±12 格，Recog=NPC）。**可触达的排水点**：商人/点击、1011、`@back`、`~@repair`、QFunction 组队、GuildOfficial `handle_select`、`@StdModeFunc*`（`run_std_mode_func_script`，部署 `Market_Def/QFunction-0.txt:107` 的 `[@StdModeFunc14]` 是**无条件 `SENDMSG 0`** ⇒ 经 `handle_eat_cmd` 的 std_mode=31 && ani_count!=0 可达；**改前**该点只取 `player.frames` ⇒ 触发者收到、其余在线玩家 0 帧，**改后**全服扇出）、**`@Login`/QManage**（卡 `openmir2-sendmsg-login-qmanage-cases`，T-267：生产排水点 `lib.rs::drain_login_script_batch` = `emit_login_script_frames` + `fan_out_world_sysmessage`，`world_broadcasts` 与 `frames` 同批 `std::mem::take`、扇出在写回之前）。**部署可达性（T-267 复算）**：`@Login` 的 `#CALL` 链（`QuestDiary/月卡/月卡系统.txt:8/15/16/23`、`QuestDiary/游戏登陆/登陆脚本.txt:17-22`）与 `MapQuest_def/QManage.txt` 本体（10 条原始行 = case5×9 + case7×1）**0 条 case 0-4** ⇒ 该路接线是防静默丢弃、用例为构造级（oracle `GotoLableQuestActionProcess` 每个 `#ACT` 只执行第一个已注册动作 ⇒ 行数≠帧数）；`@PlayDie` 的 4 条 case1（`Market_Def/QFunction-0.txt:50/51/55/56`）与 `[@假人上线A]:62` 的 case0 **oracle 不可达**（`PlayObject.Die()` 从不 `GotoLable(\"@PlayDie\")`，`ScriptFlagConst.SPLAYDIE/NPLAYDIE` 无消费点）⇒ **不实现**、登记 T-267。",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 432,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:432",
+      "mod_line": 450,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:450",
       "subcard": null
     },
     {
@@ -325,8 +325,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 197,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:197",
+      "mod_line": 215,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:215",
       "subcard": "openmir2-script-action-var-text"
     },
     {
@@ -387,12 +387,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptNpc for HostNpc",
         "method": "envir_root",
-        "line": 728
+        "line": 957
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 805,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:805",
+      "mod_line": 832,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:832",
       "subcard": null,
       "residual_whitelist": "T-220"
     },
@@ -453,13 +453,13 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "dyn_var_get",
-        "line": 1543,
+        "line": 1837,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 396,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:396"
+      "mod_line": 414,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:414"
     },
     {
       "name": "user_account",
@@ -529,12 +529,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "user_account",
-        "line": 1608
+        "line": 1902
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 283,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:283",
+      "mod_line": 301,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:301",
       "subcard": null,
       "residual_whitelist": "T-223"
     },
@@ -585,13 +585,13 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "dyn_var_set",
-        "line": 1560,
+        "line": 1854,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 401,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:401"
+      "mod_line": 419,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:419"
     },
     {
       "name": "config_show_script_action_msg",
@@ -651,8 +651,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 556,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:556",
+      "mod_line": 574,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:574",
       "subcard": null
     },
     {
@@ -697,8 +697,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 666,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:666",
+      "mod_line": 684,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:684",
       "subcard": null
     },
     {
@@ -743,8 +743,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 670,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:670",
+      "mod_line": 688,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:688",
       "subcard": null
     },
     {
@@ -789,8 +789,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 675,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:675",
+      "mod_line": 693,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:693",
       "subcard": null
     },
     {
@@ -833,12 +833,12 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_items_upper_bound",
-        "line": 2355
+        "line": 2743
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 291,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:291",
+      "mod_line": 309,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:309",
       "subcard": null
     },
     {
@@ -879,8 +879,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 299,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:299",
+      "mod_line": 317,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:317",
       "subcard": null
     },
     {
@@ -926,7 +926,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "space_move",
-        "line": 2482
+        "line": 2561
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
@@ -976,12 +976,12 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_game_point",
-        "line": 1826
+        "line": 2120
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 493,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:493",
+      "mod_line": 511,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:511",
       "subcard": null
     },
     {
@@ -1024,13 +1024,13 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "dyn_var_insert",
-        "line": 1583,
+        "line": 1877,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 405,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:405"
+      "mod_line": 423,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:423"
     },
     {
       "name": "send_update_item",
@@ -1071,12 +1071,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "send_update_item",
-        "line": 2796
+        "line": 2875
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 716,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:716",
+      "mod_line": 743,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:743",
       "subcard": null
     },
     {
@@ -1118,12 +1118,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_desc",
-        "line": 2704
+        "line": 2783
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 712,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:712",
+      "mod_line": 739,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:739",
       "subcard": null
     },
     {
@@ -1165,12 +1165,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_dura_max",
-        "line": 2748
+        "line": 2827
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 714,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:714",
+      "mod_line": 741,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:741",
       "subcard": null
     },
     {
@@ -1212,12 +1212,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_desc",
-        "line": 2694
+        "line": 2773
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 708,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:708",
+      "mod_line": 735,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:735",
       "subcard": null
     },
     {
@@ -1259,12 +1259,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_dura",
-        "line": 2715
+        "line": 2794
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 694,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:694",
+      "mod_line": 721,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:721",
       "subcard": null
     },
     {
@@ -1310,12 +1310,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_credit_point",
-        "line": 2110
+        "line": 2135
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 495,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:495",
+      "mod_line": 513,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:513",
       "subcard": null
     },
     {
@@ -1356,8 +1356,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 227,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:227",
+      "mod_line": 245,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:245",
       "subcard": null
     },
     {
@@ -1403,12 +1403,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "map_random_move",
-        "line": 2493
+        "line": 2572
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 466,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:466",
+      "mod_line": 484,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:484",
       "subcard": null
     },
     {
@@ -1453,8 +1453,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 464,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:464",
+      "mod_line": 482,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:482",
       "subcard": null
     },
     {
@@ -1507,8 +1507,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 453,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:453",
+      "mod_line": 471,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:471",
       "subcard": null
     },
     {
@@ -1551,8 +1551,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 223,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:223",
+      "mod_line": 241,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:241",
       "subcard": null
     },
     {
@@ -1597,8 +1597,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 316,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:316",
+      "mod_line": 334,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:334",
       "subcard": null
     },
     {
@@ -1644,12 +1644,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_kick_flags",
-        "line": 2141
+        "line": 2161
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 590,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:590",
+      "mod_line": 608,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:608",
       "subcard": null
     },
     {
@@ -1694,8 +1694,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 615,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:615",
+      "mod_line": 633,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:633",
       "subcard": null
     },
     {
@@ -1744,8 +1744,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 506,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:506",
+      "mod_line": 524,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:524",
       "subcard": null
     },
     {
@@ -1794,8 +1794,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 511,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:511",
+      "mod_line": 529,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:529",
       "subcard": null
     },
     {
@@ -1840,8 +1840,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 605,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:605",
+      "mod_line": 623,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:623",
       "subcard": null
     },
     {
@@ -1882,12 +1882,12 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "clear_map_monsters",
-        "line": 2037
+        "line": 2381
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 722,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:722",
+      "mod_line": 749,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:749",
       "subcard": null
     },
     {
@@ -1932,8 +1932,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 255,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:255",
+      "mod_line": 273,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:273",
       "subcard": null
     },
     {
@@ -1974,8 +1974,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 320,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:320",
+      "mod_line": 338,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:338",
       "subcard": null
     },
     {
@@ -2016,12 +2016,12 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "regen_monster",
-        "line": 2022
+        "line": 2366
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 718,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:718",
+      "mod_line": 745,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:745",
       "subcard": null
     },
     {
@@ -2070,8 +2070,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 509,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:509",
+      "mod_line": 527,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:527",
       "subcard": null
     },
     {
@@ -2120,8 +2120,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 514,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:514",
+      "mod_line": 532,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:532",
       "subcard": null
     },
     {
@@ -2162,8 +2162,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 731,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:731",
+      "mod_line": 758,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:758",
       "subcard": null
     },
     {
@@ -2214,8 +2214,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 516,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:516",
+      "mod_line": 534,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:534",
       "subcard": null
     },
     {
@@ -2266,8 +2266,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 520,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:520",
+      "mod_line": 538,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:538",
       "subcard": null
     },
     {
@@ -2318,8 +2318,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 528,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:528",
+      "mod_line": 546,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:546",
       "subcard": null
     },
     {
@@ -2370,8 +2370,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 524,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:524",
+      "mod_line": 542,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:542",
       "subcard": null
     },
     {
@@ -2416,8 +2416,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 549,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:549",
+      "mod_line": 567,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:567",
       "subcard": null
     },
     {
@@ -2458,8 +2458,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 251,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:251",
+      "mod_line": 269,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:269",
       "subcard": null
     },
     {
@@ -2498,8 +2498,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 749,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:749",
+      "mod_line": 776,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:776",
       "subcard": null
     },
     {
@@ -2538,8 +2538,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 767,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:767",
+      "mod_line": 794,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:794",
       "subcard": null
     },
     {
@@ -2584,8 +2584,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 271,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:271",
+      "mod_line": 289,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:289",
       "subcard": null
     },
     {
@@ -2624,8 +2624,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 737,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:737",
+      "mod_line": 764,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:764",
       "subcard": null
     },
     {
@@ -2664,8 +2664,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 742,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:742",
+      "mod_line": 769,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:769",
       "subcard": null
     },
     {
@@ -2704,8 +2704,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 340,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:340",
+      "mod_line": 358,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:358",
       "subcard": null
     },
     {
@@ -2744,8 +2744,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 336,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:336",
+      "mod_line": 354,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:354",
       "subcard": null
     },
     {
@@ -2790,8 +2790,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 247,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:247",
+      "mod_line": 265,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:265",
       "subcard": null
     },
     {
@@ -2830,8 +2830,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 770,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:770",
+      "mod_line": 797,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:797",
       "subcard": null
     },
     {
@@ -2870,8 +2870,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 759,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:759",
+      "mod_line": 786,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:786",
       "subcard": null
     },
     {
@@ -2910,8 +2910,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 763,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:763",
+      "mod_line": 790,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:790",
       "subcard": null
     },
     {
@@ -2950,8 +2950,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 768,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:768",
+      "mod_line": 795,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:795",
       "subcard": null
     },
     {
@@ -2990,8 +2990,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 304,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:304",
+      "mod_line": 322,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:322",
       "subcard": null
     },
     {
@@ -3036,8 +3036,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 543,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:543",
+      "mod_line": 561,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:561",
       "subcard": null
     },
     {
@@ -3082,8 +3082,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 552,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:552",
+      "mod_line": 570,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:570",
       "subcard": null
     },
     {
@@ -3122,8 +3122,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 747,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:747",
+      "mod_line": 774,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:774",
       "subcard": null
     },
     {
@@ -3162,8 +3162,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 740,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:740",
+      "mod_line": 767,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:767",
       "subcard": null
     },
     {
@@ -3202,8 +3202,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 745,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:745",
+      "mod_line": 772,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:772",
       "subcard": null
     },
     {
@@ -3242,8 +3242,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 758,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:758",
+      "mod_line": 785,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:785",
       "subcard": null
     },
     {
@@ -3282,8 +3282,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 762,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:762",
+      "mod_line": 789,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:789",
       "subcard": null
     },
     {
@@ -3322,8 +3322,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 766,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:766",
+      "mod_line": 793,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:793",
       "subcard": null
     },
     {
@@ -3372,8 +3372,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 554,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:554",
+      "mod_line": 572,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:572",
       "subcard": null
     },
     {
@@ -3412,8 +3412,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 344,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:344",
+      "mod_line": 362,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:362",
       "subcard": null
     },
     {
@@ -3461,12 +3461,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "abil_exp",
-        "line": 1611
+        "line": 1905
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 497,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:497",
+      "mod_line": 515,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:515",
       "subcard": null,
       "residual_whitelist": "T-207"
     },
@@ -3513,12 +3513,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_abil_exp",
-        "line": 1614
+        "line": 1908
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 500,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:500",
+      "mod_line": 518,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:518",
       "subcard": null,
       "residual_whitelist": "T-207"
     },
@@ -3564,8 +3564,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 612,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:612",
+      "mod_line": 630,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:630",
       "subcard": null
     },
     {
@@ -3610,8 +3610,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 624,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:624",
+      "mod_line": 642,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:642",
       "subcard": null
     },
     {
@@ -3657,12 +3657,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_dura",
-        "line": 2739
+        "line": 2818
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 697,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:697",
+      "mod_line": 724,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:724",
       "subcard": null
     },
     {
@@ -3710,12 +3710,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_dura_max",
-        "line": 2725
+        "line": 2804
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 699,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:699",
+      "mod_line": 726,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:726",
       "subcard": null
     },
     {
@@ -3758,18 +3758,23 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "combat_stats",
       "priority": "P3",
       "side_effect": "读写属性/发帧",
       "consequence": "属性写点（HP/MP/Exp/Level/PkPoint/BonusPoint/Hair）全空 ⇒ HUMANHP/HUMANMP/CHANGEEXP/CHANGELEVEL/CHANGEPKPOINT/HAIRSTYLE/RENEWLEVEL 在正式宿主上不改变任何属性；读侧恒 0/false 还会让减血分支走错。",
-      "reason": "属性写点（HP/MP/Exp/Level/PkPoint/BonusPoint/Hair）全空 ⇒ HUMANHP/HUMANMP/CHANGEEXP/CHANGELEVEL/CHANGEPKPOINT/HAIRSTYLE/RENEWLEVEL 在正式宿主上不改变任何属性；读侧恒 0/false 还会让减血分支走错。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "reason": "NpcPlayer 覆写只置 level_up_requested；HasLevelUp（PlayObject.cs:5242-5252）的 MaxExp/RecalcLevelAbilitys/RecalcAbilitys/RM_LEVELUP 由宿主 apply_pending_level_up 落地（@Level0 同一函数），不在此空转。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "file": "mir2-rs/bins/game-svr/src/npc.rs",
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "has_level_up",
+        "line": 2355
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 504,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:504",
+      "mod_line": 522,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:522",
       "subcard": null
     },
     {
@@ -3804,18 +3809,23 @@
       },
       "kind": "noop",
       "semantics": "空实现（no-op）",
-      "verdict": "needs_card",
+      "verdict": "safe",
       "group": "combat_stats",
       "priority": "P3",
       "side_effect": "读写属性/发帧",
       "consequence": "属性写点（HP/MP/Exp/Level/PkPoint/BonusPoint/Hair）全空 ⇒ HUMANHP/HUMANMP/CHANGEEXP/CHANGELEVEL/CHANGEPKPOINT/HAIRSTYLE/RENEWLEVEL 在正式宿主上不改变任何属性；读侧恒 0/false 还会让减血分支走错。",
-      "reason": "属性写点（HP/MP/Exp/Level/PkPoint/BonusPoint/Hair）全空 ⇒ HUMANHP/HUMANMP/CHANGEEXP/CHANGELEVEL/CHANGEPKPOINT/HAIRSTYLE/RENEWLEVEL 在正式宿主上不改变任何属性；读侧恒 0/false 还会让减血分支走错。",
-      "safe_kind": null,
-      "evidence": {},
-      "host_overridden": false,
+      "reason": "NpcPlayer 覆写写快照 Abil.Level（ActionOfChangeLevel 只在 nLevel>=0 时调用本方法；'=' 越界由引擎先门住）。会话/实体落账走宿主事件末 apply_pending_level_up（与 @Level0 同源：MaxExp + 重算 + RM_LEVELUP 三帧）。",
+      "safe_kind": "overridden",
+      "evidence": {
+        "file": "mir2-rs/bins/game-svr/src/npc.rs",
+        "impl": "ScriptPlayer for NpcPlayer",
+        "method": "set_abil_level",
+        "line": 2350
+      },
+      "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 502,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:502",
+      "mod_line": 520,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:520",
       "subcard": null
     },
     {
@@ -3869,8 +3879,8 @@
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 586,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:586",
+      "mod_line": 604,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:604",
       "subcard": null
     },
     {
@@ -3915,8 +3925,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 571,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:571",
+      "mod_line": 589,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:589",
       "subcard": null
     },
     {
@@ -3961,8 +3971,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 581,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:581",
+      "mod_line": 599,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:599",
       "subcard": null
     },
     {
@@ -4010,12 +4020,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "pk_point",
-        "line": 2114
+        "line": 2139
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 532,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:532",
+      "mod_line": 550,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:550",
       "subcard": null
     },
     {
@@ -4061,12 +4071,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "pvp_level",
-        "line": 2126
+        "line": 2151
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 537,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:537",
+      "mod_line": 555,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:555",
       "subcard": null
     },
     {
@@ -4112,12 +4122,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "ref_name_color",
-        "line": 2131
+        "line": 2156
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 541,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:541",
+      "mod_line": 559,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:559",
       "subcard": null
     },
     {
@@ -4162,8 +4172,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 574,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:574",
+      "mod_line": 592,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:592",
       "subcard": null
     },
     {
@@ -4208,8 +4218,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 602,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:602",
+      "mod_line": 620,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:620",
       "subcard": null
     },
     {
@@ -4254,8 +4264,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 584,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:584",
+      "mod_line": 602,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:602",
       "subcard": null
     },
     {
@@ -4301,12 +4311,12 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_pk_point",
-        "line": 2119
+        "line": 2144
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 535,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:535",
+      "mod_line": 553,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:553",
       "subcard": null
     },
     {
@@ -4351,8 +4361,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 579,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:579",
+      "mod_line": 597,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:597",
       "subcard": null
     },
     {
@@ -4397,8 +4407,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 576,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:576",
+      "mod_line": 594,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:594",
       "subcard": null
     },
     {
@@ -4443,8 +4453,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 598,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:598",
+      "mod_line": 616,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:616",
       "subcard": null
     },
     {
@@ -4489,8 +4499,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 547,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:547",
+      "mod_line": 565,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:565",
       "subcard": null
     },
     {
@@ -4535,8 +4545,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 588,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:588",
+      "mod_line": 606,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:606",
       "subcard": null
     },
     {
@@ -4581,8 +4591,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 545,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:545",
+      "mod_line": 563,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:563",
       "subcard": null
     },
     {
@@ -4627,8 +4637,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 600,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:600",
+      "mod_line": 618,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:618",
       "subcard": null
     },
     {
@@ -4673,8 +4683,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 596,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:596",
+      "mod_line": 614,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:614",
       "subcard": null
     },
     {
@@ -4719,8 +4729,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 332,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:332",
+      "mod_line": 350,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:350",
       "subcard": null
     },
     {
@@ -4767,8 +4777,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 287,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:287",
+      "mod_line": 305,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:305",
       "subcard": null
     },
     {
@@ -4813,8 +4823,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 312,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:312",
+      "mod_line": 330,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:330",
       "subcard": null
     },
     {
@@ -4859,8 +4869,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 275,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:275",
+      "mod_line": 293,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:293",
       "subcard": null
     },
     {
@@ -5003,8 +5013,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 279,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:279",
+      "mod_line": 297,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:297",
       "subcard": null
     },
     {
@@ -5055,8 +5065,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 348,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:348",
+      "mod_line": 366,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:366",
       "subcard": null
     },
     {
@@ -5101,8 +5111,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 607,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:607",
+      "mod_line": 625,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:625",
       "subcard": null
     },
     {
@@ -5147,8 +5157,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 609,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:609",
+      "mod_line": 627,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:627",
       "subcard": null
     },
     {
@@ -5181,13 +5191,13 @@
       "evidence": {
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "action_variable_text",
-        "line": 1983,
+        "line": 2317,
         "file": "mir2-rs/bins/game-svr/src/npc.rs"
       },
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 204,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:204",
+      "mod_line": 222,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:222",
       "residual_whitelist": "T-213",
       "audit_doc": "docs/script-action-var-text-audit-20261023.md"
     },
@@ -5221,8 +5231,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 263,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:263",
+      "mod_line": 281,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:281",
       "subcard": null
     },
     {
@@ -5255,8 +5265,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 308,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:308",
+      "mod_line": 326,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:326",
       "subcard": null
     },
     {
@@ -5289,8 +5299,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 259,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:259",
+      "mod_line": 277,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:277",
       "subcard": null
     },
     {
@@ -5323,8 +5333,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 751,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:751",
+      "mod_line": 778,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:778",
       "subcard": null
     },
     {
@@ -5357,8 +5367,8 @@
       "evidence": {},
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 755,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:755",
+      "mod_line": 782,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:782",
       "subcard": null
     },
     {
@@ -5425,15 +5435,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "sys_msg",
-        "line": 2150
+        "line": 2494
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 418,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:418",
+      "mod_line": 436,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:436",
       "subcard": null
     },
     {
@@ -5599,15 +5609,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "chr_name",
-        "line": 1680
+        "line": 1974
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 211,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:211",
+      "mod_line": 229,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:229",
       "subcard": null
     },
     {
@@ -5677,15 +5687,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "guild_name",
-        "line": 1838
+        "line": 2172
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 267,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:267",
+      "mod_line": 285,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:285",
       "subcard": null
     },
     {
@@ -5749,15 +5759,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptNpc for HostNpc",
         "method": "path",
-        "line": 759
+        "line": 988
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 801,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:801",
+      "mod_line": 828,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:828",
       "subcard": null
     },
     {
@@ -5800,15 +5810,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "drop_item_on_full_bag",
-        "line": 2401
+        "line": 2891
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 165,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:165",
+      "mod_line": 183,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:183",
       "subcard": null
     },
     {
@@ -5851,7 +5861,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "gold_changed",
-        "line": 1672
+        "line": 1966
       },
       "side_effect": "-",
       "consequence": "-",
@@ -5906,8 +5916,8 @@
       "priority": null,
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 215,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:215",
+      "mod_line": 233,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:233",
       "subcard": null
     },
     {
@@ -5985,15 +5995,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "global_a_val",
-        "line": 2257
+        "line": 2622
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 360,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:360",
+      "mod_line": 378,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:378",
       "subcard": null
     },
     {
@@ -6069,15 +6079,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "globa_dy_mval",
-        "line": 2254
+        "line": 2619
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 356,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:356",
+      "mod_line": 374,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:374",
       "subcard": null
     },
     {
@@ -6153,15 +6163,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "global_val",
-        "line": 2251
+        "line": 2616
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 352,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:352",
+      "mod_line": 370,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:370",
       "subcard": null
     },
     {
@@ -6211,15 +6221,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_globa_dy_mval",
-        "line": 2291
+        "line": 2656
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 379,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:379",
+      "mod_line": 397,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:397",
       "subcard": null
     },
     {
@@ -6269,15 +6279,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_global_val",
-        "line": 2286
+        "line": 2651
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 377,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:377",
+      "mod_line": 395,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:395",
       "subcard": null
     },
     {
@@ -6327,15 +6337,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_mdy_val",
-        "line": 2272
+        "line": 2637
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 383,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:383",
+      "mod_line": 401,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:401",
       "subcard": null
     },
     {
@@ -6385,15 +6395,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_mn_integer",
-        "line": 2278
+        "line": 2643
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 387,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:387",
+      "mod_line": 405,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:405",
       "subcard": null
     },
     {
@@ -6443,15 +6453,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_mnmval",
-        "line": 2275
+        "line": 2640
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 385,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:385",
+      "mod_line": 403,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:403",
       "subcard": null
     },
     {
@@ -6498,15 +6508,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "game_gold_changed",
-        "line": 1780
+        "line": 2074
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 491,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:491",
+      "mod_line": 509,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:509",
       "subcard": null
     },
     {
@@ -6559,15 +6569,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "game_gold",
-        "line": 1769
+        "line": 2063
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 231,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:231",
+      "mod_line": 249,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:249",
       "subcard": null
     },
     {
@@ -6615,15 +6625,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_global_a_val",
-        "line": 2296
+        "line": 2661
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 381,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:381",
+      "mod_line": 399,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:399",
       "subcard": null
     },
     {
@@ -6671,15 +6681,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_ms_string",
-        "line": 2283
+        "line": 2648
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 389,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:389",
+      "mod_line": 407,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:407",
       "subcard": null
     },
     {
@@ -6726,15 +6736,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_game_gold",
-        "line": 1766
+        "line": 2060
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 469,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:469",
+      "mod_line": 487,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:487",
       "subcard": null
     },
     {
@@ -6799,15 +6809,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "server_str_val",
-        "line": 2263
+        "line": 2628
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 368,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:368",
+      "mod_line": 386,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:386",
       "subcard": null
     },
     {
@@ -6858,15 +6868,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "permission",
-        "line": 1686
+        "line": 1980
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 219,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:219",
+      "mod_line": 237,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:237",
       "subcard": null
     },
     {
@@ -6929,15 +6939,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "server_int_val",
-        "line": 2260
+        "line": 2625
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 364,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:364",
+      "mod_line": 382,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:382",
       "subcard": null
     },
     {
@@ -6980,15 +6990,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "process_user_line_msg",
-        "line": 1717
+        "line": 2011
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 594,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:594",
+      "mod_line": 612,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:612",
       "subcard": null
     },
     {
@@ -7031,15 +7041,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_permission",
-        "line": 1696
+        "line": 1990
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 592,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:592",
+      "mod_line": 610,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:610",
       "subcard": null
     },
     {
@@ -7088,15 +7098,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "game_point",
-        "line": 1829
+        "line": 2123
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 235,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:235",
+      "mod_line": 253,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:253",
       "subcard": null
     },
     {
@@ -7145,15 +7155,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "credit_point",
-        "line": 2101
+        "line": 2126
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 239,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:239",
+      "mod_line": 257,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:257",
       "subcard": null
     },
     {
@@ -7192,15 +7202,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "send_del_use_item",
-        "line": 2391
+        "line": 2866
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 692,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:692",
+      "mod_line": 719,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:719",
       "subcard": null
     },
     {
@@ -7239,15 +7249,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_use_item_index",
-        "line": 2366
+        "line": 2754
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 682,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:682",
+      "mod_line": 700,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:700",
       "subcard": null
     },
     {
@@ -7286,15 +7296,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_std_item_present",
-        "line": 2761
+        "line": 2840
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 688,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:688",
+      "mod_line": 715,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:715",
       "subcard": null
     },
     {
@@ -7337,15 +7347,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_play_dice_label",
-        "line": 1843
+        "line": 2177
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 626,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:626",
+      "mod_line": 644,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:644",
       "subcard": null
     },
     {
@@ -7396,15 +7406,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "tick_count",
-        "line": 2109
+        "line": 2453
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 414,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:414",
+      "mod_line": 432,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:432",
       "subcard": null
     },
     {
@@ -7447,15 +7457,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "config_game_gold_name",
-        "line": 1821
+        "line": 2115
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 482,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:482",
+      "mod_line": 500,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:500",
       "subcard": null
     },
     {
@@ -7500,8 +7510,8 @@
       "priority": null,
       "host_overridden": false,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 560,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:560",
+      "mod_line": 578,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:578",
       "subcard": null
     },
     {
@@ -7540,15 +7550,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "group_member_jobs",
-        "line": 2008
+        "line": 2342
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 447,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:447",
+      "mod_line": 465,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:465",
       "subcard": null
     },
     {
@@ -7597,15 +7607,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "group_owner",
-        "line": 2005
+        "line": 2339
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 440,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:440",
+      "mod_line": 458,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:458",
       "subcard": null
     },
     {
@@ -7642,15 +7652,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "line_variable_text",
-        "line": 1910
+        "line": 2244
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 169,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:169",
+      "mod_line": 187,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:187",
       "subcard": null
     },
     {
@@ -7689,7 +7699,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "quest_unit_open_status",
-        "line": 1643
+        "line": 1937
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7736,7 +7746,7 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "quest_unit_status",
-        "line": 1639
+        "line": 1933
       },
       "side_effect": "-",
       "consequence": "-",
@@ -7787,15 +7797,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "sale_deal",
-        "line": 1812
+        "line": 2106
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 473,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:473",
+      "mod_line": 491,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:491",
       "subcard": null
     },
     {
@@ -7838,15 +7848,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_bo_dec_game_gold",
-        "line": 2060
+        "line": 2404
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 489,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:489",
+      "mod_line": 507,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:507",
       "subcard": null
     },
     {
@@ -7889,15 +7899,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_bo_inc_game_gold",
-        "line": 2057
+        "line": 2401
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 487,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:487",
+      "mod_line": 505,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:505",
       "subcard": null
     },
     {
@@ -7940,15 +7950,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_kill_mon_exp_rate",
-        "line": 2049
+        "line": 2393
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 566,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:566",
+      "mod_line": 584,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:584",
       "subcard": null
     },
     {
@@ -7991,15 +8001,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_map_mode",
-        "line": 2125
+        "line": 2469
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 653,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:653",
+      "mod_line": 671,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:671",
       "subcard": null
     },
     {
@@ -8042,15 +8052,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_power_rate",
-        "line": 2053
+        "line": 2397
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 569,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:569",
+      "mod_line": 587,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:587",
       "subcard": null
     },
     {
@@ -8093,15 +8103,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_sale_deal",
-        "line": 1816
+        "line": 2110
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 480,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:480",
+      "mod_line": 498,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:498",
       "subcard": null
     },
     {
@@ -8148,15 +8158,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_index",
-        "line": 2358
+        "line": 2746
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 295,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:295",
+      "mod_line": 313,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:313",
       "subcard": null
     },
     {
@@ -8201,15 +8211,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_item_std_name",
-        "line": 2375
+        "line": 2850
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 684,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:684",
+      "mod_line": 702,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:702",
       "subcard": null
     },
     {
@@ -8254,15 +8264,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "use_items_len",
-        "line": 2344
+        "line": 2732
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 678,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:678",
+      "mod_line": 696,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:696",
       "subcard": null
     },
     {
@@ -8309,15 +8319,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "envir_map_name",
-        "line": 2101
+        "line": 2445
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 328,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:328",
+      "mod_line": 346,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:346",
       "subcard": null
     },
     {
@@ -8360,15 +8370,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_offline",
-        "line": 2079
+        "line": 2423
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 656,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:656",
+      "mod_line": 674,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:674",
       "subcard": null
     },
     {
@@ -8417,15 +8427,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "re_level",
-        "line": 1835
+        "line": 2169
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 243,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:243",
+      "mod_line": 261,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:261",
       "subcard": null
     },
     {
@@ -8474,15 +8484,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "map_exists",
-        "line": 2115
+        "line": 2459
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 324,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:324",
+      "mod_line": 342,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:342",
       "subcard": null
     },
     {
@@ -8525,15 +8535,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_auto_get_exp",
-        "line": 2063
+        "line": 2407
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 639,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:639",
+      "mod_line": 657,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:657",
       "subcard": null
     },
     {
@@ -8564,15 +8574,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "play_dice_label",
-        "line": 1847
+        "line": 2181
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 634,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:634",
+      "mod_line": 652,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:652",
       "subcard": null
     },
     {
@@ -8603,15 +8613,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_server_int_val",
-        "line": 2301
+        "line": 2666
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 391,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:391",
+      "mod_line": 409,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:409",
       "subcard": null
     },
     {
@@ -8642,15 +8652,15 @@
         "file": "mir2-rs/bins/game-svr/src/npc.rs",
         "impl": "ScriptPlayer for NpcPlayer",
         "method": "set_server_str_val",
-        "line": 2306
+        "line": 2671
       },
       "side_effect": "-",
       "consequence": "-",
       "priority": null,
       "host_overridden": true,
       "mod_file": "mir2-rs/crates/script/src/engine/mod.rs",
-      "mod_line": 393,
-      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:393",
+      "mod_line": 411,
+      "mod_ref": "mir2-rs/crates/script/src/engine/mod.rs:411",
       "subcard": null
     }
   ]
