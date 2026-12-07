@@ -13,9 +13,11 @@ namespace BotSrv
     ///
     /// 覆盖：
     ///   D1 已知 19 个自检名全部仍在登记表内且 `FindSelfTest` 能精确找到（删/改名任一入口 ⇒ 红）；
-    ///   D2 未登记/拼错/大小写不符/真名前缀的 `--selftest-*` ⇒ `WouldRejectSelfTestArgs=true`；
+    ///   D2 未登记/拼错/真名前缀的 `--selftest-*`（含任意大小写形态）⇒ `WouldRejectSelfTestArgs=true`；
     ///   D3 非自检参数（无参 / `--port` / `run`）不受影响：不拒且查不到入口（照旧起服务）；
-    ///   D4 登记表自洽：19+dispatch 条、全部以 `--selftest-` 开头、无重名、每项都挂 Run 委托。
+    ///   D4 登记表自洽：19+dispatch 条、全部以 `--selftest-` 开头、无重名、每项都挂 Run 委托；
+    ///   D5 只有**前缀判定**大小写不敏感、名字匹配仍逐字精确（Ordinal）：`--SELFTEST-ATTACKROLE`
+    ///      / `--Selftest-MouseTimer` 进分派但因名字不逐字相等 ⇒ usage+rc2，绝不落 StartAsync。
     ///
     /// 入口：`BotSrv.exe --selftest-dispatch`（PASS ⇒ exit 0，任一用例不符 ⇒ exit 1）。
     /// </summary>
@@ -63,7 +65,10 @@ namespace BotSrv
                 "--selftest-bogus",
                 "--selftest-",
                 "--selftest-attackrol",           // 少一个字母
-                "--selftest-AttackRole",          // 大小写不符（分派是 Ordinal）
+                "--SELFTEST-BOGUS",               // 大写形态的未登记名（前缀判定必须大小写不敏感）
+                "--Selftest-Bogus",               // 混合大小写形态
+                "--SELFTEST-",                    // 大写前缀本身
+                "--selftest-AttackRole",          // 大小写不符的已登记名：名字匹配逐字精确，仍拒
                 "--selftest-recv-null",           // 真名前缀但不是登记名
                 "--selftest-dispatchx",           // 本入口名字多一个字母
             };
@@ -93,6 +98,24 @@ namespace BotSrv
                     "D3 non-selftest arg resolves to no entry", string.Join(" ", argv));
             }
 
+            // D5 前缀判定大小写不敏感（任意大小写都进分派），但名字匹配仍逐字精确 ⇒ 换大小写的
+            // 已登记名按未登记拒绝（usage+rc2），不会落到 StartAsync。
+            string[] caseVariants =
+            {
+                "--SELFTEST-ATTACKROLE",
+                "--Selftest-MouseTimer",
+                "--SELFTEST-DISPATCH",
+            };
+            foreach (string arg in caseVariants)
+            {
+                Check(ref failed, Program.IsSelfTestArg(new[] { arg }),
+                    "D5 case variant enters dispatch", arg);
+                Check(ref failed, Program.FindSelfTest(arg) == null,
+                    "D5 case variant does not resolve (name match is Ordinal)", arg);
+                Check(ref failed, Program.WouldRejectSelfTestArgs(new[] { arg }),
+                    "D5 case variant is rejected with usage+exit 2", arg);
+            }
+
             // D4 登记表自洽：19 个既有 + 本牙，全部带前缀、无重名、每项有 Run 委托。
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var st in Program.SelfTests)
@@ -108,7 +131,7 @@ namespace BotSrv
                 "D4 dispatch selftest itself is registered", "--selftest-dispatch");
 
             Console.WriteLine(failed == 0
-                ? $"DISPATCH SELFTEST PASS: D1 {KnownSelfTestNames.Length} 个既有入口仍可精确分派；D2 未登记/拼错/大小写/真名前缀均拒；D3 非自检参数不受影响；D4 登记表 {Program.SelfTests.Length} 条自洽"
+                ? $"DISPATCH SELFTEST PASS: D1 {KnownSelfTestNames.Length} 个既有入口仍可精确分派；D2 未登记/拼错/真名前缀（含大写出入）均拒；D3 非自检参数不受影响；D4 登记表 {Program.SelfTests.Length} 条自洽；D5 前缀大小写不敏感、名字匹配仍逐字精确"
                 : $"DISPATCH SELFTEST FAIL: {failed} 项不符（见上方 RED 行）");
             return failed == 0 ? 0 : 1;
         }

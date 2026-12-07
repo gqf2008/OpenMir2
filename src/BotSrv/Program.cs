@@ -96,13 +96,16 @@ namespace BotSrv
             ("--selftest-dispatch", SelfTestDispatchSelfCheck.Run),
         };
 
-        /// <summary>首参是否为 `--selftest-` 前缀（精确、区分大小写）。</summary>
+        /// <summary>首参是否为 `--selftest-` 前缀（**大小写不敏感**：`--SELFTEST-*`/`--Selftest-*` 也进分派，
+        /// 否则未登记的自检名按原大小写绕过前缀拒绝、落到 StartAsync 真起服务）。</summary>
         internal static bool IsSelfTestArg(string[] args)
         {
-            return args.Length > 0 && args[0].StartsWith("--selftest-", StringComparison.Ordinal);
+            return args.Length > 0 && args[0].StartsWith("--selftest-", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>在登记表里精确找入口；未登记返回 null（调用方必须 fail-fast，不得起服务）。</summary>
+        /// <summary>在登记表里**逐字精确**（Ordinal）找入口；未登记返回 null（调用方必须 fail-fast，
+        /// 不得起服务）。大小写不敏感只用于前缀判定，名字匹配保持精确——`--selftest-AttackRole`
+        /// 仍按未登记拒绝，既有 19 名的行为/退出码不受影响。</summary>
         internal static Func<int> FindSelfTest(string name)
         {
             foreach (var st in SelfTests)
