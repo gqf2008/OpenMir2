@@ -91,20 +91,25 @@ T-282 分流后，关键帧队列溢出对「未进世界」会话仍走**立即
 | `1d7d40818` | 提交 2：gate 侧定时巡检 + 放行/拒绝事件 + 计数（边界钉「先拒绝后放行」、空闲不空转） |
 | `a13c3b49b` | 提交 3：sim 侧输入源副本 + 放行重发 + 关闭/TTL 清理（M1/M2/M4 变异牙） |
 | `2810a9a9f` | 提交 4：文档 + `T-338` 登记 |
-| （修复） | 复核返工：F1 放行保留副本（重发再溢出仍能二次重发，删除点=落定后的 `AdmissionCommitted`）；F2 副本/事件按 `(chr, socket)` 配对、`Closed` 删副本移到 T-101 陈旧判定之后；新增 F1/F2 用例 |
+| **`f7356b053`** | **复核返工**（openmir2-84 F1/F2，approve 即在本 head）：F1 放行保留副本（重发再溢出仍能二次重发，删除点=重发批次落定后的 `AdmissionCommitted`）；F2 副本/事件按 `(chr, socket)` 配对、`Closed` 删副本移到 T-101 陈旧判定之后；新增 F1/F2 用例 |
 
 ## 5. 证据
 
 - 门（worktree 内，`CARGO_TARGET_DIR=E:/UserTemp/admission-queue-target`，`-j 2`）：
   `cargo check -p game-svr` / `cargo clippy -p game-svr --all-targets -- -D warnings` /
   `cargo fmt --all -- --check` 全绿；
-  `cargo test -p game-svr --lib admission` **19 passed / 0 failed**；
+  `cargo test -p game-svr --lib admission` **21 passed / 0 failed**（提交 1–4 时 19 条；
+  复核返工 `f7356b053` 新增 F1/F2 两条后 21）；
   `gate_backpressure` **20 passed / 0 failed**；
   `finish_login_enters_world_online_table_and_emits_frames` **1 passed**（含副本保留与
   重发帧数/`MarkInWorld` 断言）。
 - 变异牙（逐条应用 ⇒ 红 ⇒ 还原复跑绿）：提交 1 的 M1–M8（溢出关会话、审计跳过、
   剪枝不删、放行无视低水位、证据缺口、计数器不改、`budget` 边界、`AlreadyDeferred`
-  计数）；提交 3 的 M1（TTL 边界 `<=`→`<`）、M2（删放行 `MarkInWorld`）、M4（删副本登记）。
+  计数）；提交 3 的 M1（TTL 边界 `<=`→`<`）、M2（删放行 `MarkInWorld`）、M4（删副本登记）；
+  复核返工 `f7356b053` 的 M-F1（退回「先删副本再重发」⇒ `admission_release_keeps_copy_so_second_cycle_can_resend` 红）、
+  M-F2（三个 helper 退回只按 chr ⇒ `stale_socket_events_do_not_touch_new_admission_copy` 红）。
+- 全量 `cargo test -p game-svr`（`f7356b053`，私有 target，`-j 2`）：**2910 passed / 0 failed**
+  （复核与本卡合并候选门独立复跑）。
 - 守卫：`admission_lane_has_no_dead_code_allow` 扫描三文件中的临时 `allow(dead_code)`/
   `cfg_attr(not(test), allow(dead_code))` 标记字面量，命中即红；最终 head 已清零。
 
