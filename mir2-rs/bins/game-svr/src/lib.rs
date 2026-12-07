@@ -13332,6 +13332,8 @@ struct LoginScriptWriteBack {
     pk_point: i32,
     /// `RefNameColor()` 的待发帧位（`@Login` 脚本 `CHANGEPKPOINT` 跨档时 ⇒ 656）。
     pk_refresh: bool,
+    /// `@Login` 脚本 `KICK`（`ActionOfKick` 三标志位）⇒ 会话两旗 + 本 tick `kick_pending`。
+    kick_requested: bool,
     quest_flag: Vec<u8>,
     auto_get_exp_in_safe_zone: bool,
     auto_get_exp_envir: Option<String>,
@@ -13945,6 +13947,13 @@ fn run_merchant_goto(
         }
         if player.ref_name_color_requested {
             session.pending_name_color_refresh = true;
+        }
+        // `ActionOfKick`（`ExecutionProcessingSys.cs:5265-5269`）：三标志位全真 ⇒ 本 tick 后段
+        // 走 `drain_kicks`（528 + KickUser + MakeGhost + 存档；`BoReconnection=true` ⇒ 无 SS_208）。
+        if player.kick_requested {
+            sg.bo_reconnection = true;
+            sg.bo_soft_close = true;
+            session.pending_kick = true;
         }
         // **A-21/T-85（SETMPAMODE）**：脚本动作只记录、宿主落库（同一 tick 的 P25 之前）。
         // oracle 是同一个 `Envirnoment.Flag`；本宿主按「命令处理完 → 落库 → 消费」等价。
@@ -31033,6 +31042,31 @@ fn collect_gm_kick_pending(
     added
 }
 
+/// **卡 `openmir2-script-host-setters`**：把脚本 `KICK` 登记的待踢目标并入本 tick 的
+/// `kick_pending`（与 GM 踢人同一条收口）。
+///
+/// oracle 是 `ActionOfKick` 直接置目标的 `PlayObject.BoKickFlag/BoReconnection/BoSoftClose`
+/// （`ExecutionProcessingSys.cs:5265-5269`），由消息泵尾统一落地
+/// （`PlayObject.Message.cs:367-378`）；本仓脚本快照拿不到 `kick_pending` ⇒ 先记在
+/// [`ShopSession::pending_kick`]，由宿主在此收口，落地仍走 [`drain_kicks`]
+/// （528 → KickUser → MakeGhost → 存档；`BoReconnection=true` ⇒ 无 SS_208）。返回本次并入的条数。
+fn collect_script_kick_pending(
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    kick_pending: &mut Vec<String>,
+) -> usize {
+    let mut added = 0usize;
+    for (chr, session) in shop_sessions.iter_mut() {
+        if !std::mem::take(&mut session.pending_kick) {
+            continue;
+        }
+        if !kick_pending.iter().any(|n| n == chr) {
+            kick_pending.push(chr.clone());
+            added += 1;
+        }
+    }
+    added
+}
+
 /// 卡 `openmir2-session-close-attribution`：`GateEvent::Closed` 的拆除归因（本侧视角）。
 ///
 /// - 该会话的下行槽若早已墓碑化（该 `(线号, socket)` 在 gate 侧已不存在）⇒ `tombstone`，
@@ -31139,8 +31173,14 @@ fn drain_kicks(
         if let (Some(saved), Some(sg)) = (saves.get(&chr), ground_sessions.get(&chr)) {
             save_human_rcd(db, engine, saved, &chr, world, sg, registry);
         }
-        // **G3**：`drain_kicks` 只置 `BoKickFlag`（`WorldServer.cs:1052-1063`）⇒ 路径 B
-        // （`bo_reconnection=false, bo_soft_close=false`）：无 104/SS_208，check_save+清槽照做。
+        // **G3**：`drain_kicks` 的入口全是 `BoKickFlag`（`WorldServer.cs:1052-1063`）⇒ 必发 528；
+        // 但 `BoReconnection`/`BoSoftClose` 是 **PlayObject 活字段**：账号顶号两旗为 false
+        // （路径 B：无 104/SS_208），而脚本 `KICK`（`ActionOfKick`）把三个都置真 ⇒ 同样无 SS_208
+        // （`PlayObject.Message.cs:373-377` 的 `!BoReconnection && BoSoftClose` 不成立），
+        // 所以两旗从会话读、不写死（check_save+清槽照做）。
+        let (bo_reconnection, bo_soft_close) = ground_sessions
+            .get(&chr)
+            .map_or((false, false), |sg| (sg.bo_reconnection, sg.bo_soft_close));
         let online = &*online;
         let guild_ban: std::collections::HashMap<String, bool> = ground_sessions
             .iter()
@@ -31156,8 +31196,8 @@ fn drain_kicks(
             ground_sessions,
             &guild_runtime::DisconnectCtx {
                 chr_name: &chr,
-                bo_reconnection: false,
-                bo_soft_close: false,
+                bo_reconnection,
+                bo_soft_close,
                 now_tick: world.clock_ms as i32,
                 server_index: guild_server_index,
             },
@@ -31643,6 +31683,10 @@ struct ShopSession {
     pending_pk_point: Option<i32>,
     /// `RefNameColor()` 的待发帧位（跨 `PvpLevel` 档时引擎置位）⇒ `SM_CHANGENAMECOLOR(656)`。
     pending_name_color_refresh: bool,
+    /// 脚本 `KICK`（`ActionOfKick` 三标志位）的待踢请求（卡 `openmir2-script-host-setters`）。
+    /// 宿主在脚本尾置会话 `bo_reconnection/bo_soft_close`，并由
+    /// [`collect_script_kick_pending`] 并入本 tick 的 `kick_pending`（复用 [`drain_kicks`]）。
+    pending_kick: bool,
 }
 
 /// 一个在线角色的**地面交互会话态**（`CM_PICKUP`/`CM_DROPITEM` 用）。
@@ -38707,6 +38751,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     credit_point: player.credit_point,
                                                     pk_point: player.pk_point,
                                                     pk_refresh: player.ref_name_color_requested,
+                                                    kick_requested: player.kick_requested,
                                                     quest_flag: player
                                                         .quest_flag
                                                         .as_bytes()
@@ -38892,6 +38937,12 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 //（四字段已在上方 P31 块内写回）。
                                                 sg.off_line_flag = wb.off_line_flag;
                                                 sg.kick_off_line_tick = wb.kick_off_line_tick;
+                                                // `@Login` 脚本 `KICK`：oracle 三标志位全真
+                                                // （`ExecutionProcessingSys.cs:5265-5269`）。
+                                                if wb.kick_requested {
+                                                    sg.bo_reconnection = true;
+                                                    sg.bo_soft_close = true;
+                                                }
                                             }
                                             if let Some(e) = world.entities.get_mut(id) {
                                                 e.player_run.kill_mon_exp_rate =
@@ -38905,6 +38956,11 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                             // `PlayObject.PkPoint`；实体是生活态权威）。
                                             if let Some(p) = world.entities.pvp_state_mut(id) {
                                                 p.pk_point = wb.pk_point;
+                                            }
+                                            if wb.kick_requested
+                                                && !kick_pending.iter().any(|n| n == &head.chr_name)
+                                            {
+                                                kick_pending.push(head.chr_name.clone());
                                             }
                                             if wb.pk_refresh {
                                                 let color = world.entities.get(id).map(|t| {
@@ -44046,6 +44102,12 @@ impl HostLoop {
             let gm_kicks = collect_gm_kick_pending(&mut ground_sessions, &mut kick_pending);
             if gm_kicks > 0 {
                 glog!("INF", "GM 踢人落地：本 tick 并入 {gm_kicks} 个目标");
+            }
+            // **卡 `openmir2-script-host-setters`**：脚本 `KICK` 的待踢目标并入同一支
+            // （oracle `ActionOfKick` 三标志位 ⇒ 消息泵尾 `BoKickFlag` 落地）。
+            let script_kicks = collect_script_kick_pending(&mut shop_sessions, &mut kick_pending);
+            if script_kicks > 0 {
+                glog!("INF", "脚本 KICK 落地：本 tick 并入 {script_kicks} 个目标");
             }
             for chr in kick_pending.clone() {
                 deal_cancel_between(
@@ -74453,6 +74515,100 @@ SendRefMsgRange=15
             !sessions.contains_key("a"),
             "drain_soft_close 移除离场者会话"
         );
+    }
+
+    /// **卡 `openmir2-script-host-setters`**：脚本 `KICK` 走 [`drain_kicks`] 时，`DisconnectCtx`
+    /// 的两旗必须**从会话读**。oracle `ActionOfKick` 同时置 `BoKickFlag/BoReconnection/
+    /// BoSoftClose` ⇒ 消息泵尾先发 528 再 `MakeGhost`，而 `!BoReconnection && BoSoftClose`
+    /// 不成立 ⇒ **不发 104/SS_208**（`PlayObject.Message.cs:367-378`）。写死 `false` 会让
+    /// 同会玩家 b/gm 收到 104。
+    #[test]
+    fn drain_kicks_respects_script_kick_flags_for_guild_notices() {
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::with_maps(vec![(40, 40)]);
+        world.open_session("a");
+        let a = world
+            .enter_map("a", mir2_world_bevy::EntitySpawn::new(0, "a", 5, 5), 0)
+            .unwrap();
+        let mut b_ent = mir2_world_bevy::EntitySpawn::new(0, "b", 6, 5);
+        b_ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let b = world.add_entity(b_ent);
+        let mut gm_ent = mir2_world_bevy::EntitySpawn::new(0, "gm", 5, 6);
+        gm_ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let gm = world.add_entity(gm_ent);
+
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ua", "a", 1, 0, 901, a));
+        online_set(&mut online, entry("ub", "b", 2, 0, 902, b));
+        online_set(&mut online, entry("ug", "gm", 3, 0, 903, gm));
+
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut sa = test_session_ground(a);
+        // 脚本 `KICK` 写的三个标志位。
+        sa.bo_reconnection = true;
+        sa.bo_soft_close = true;
+        sa.guild.guild_name = Some("G".into());
+        sa.guild.rank_no = 99;
+        sessions.insert("a".into(), sa);
+        sessions.insert("b".into(), test_session_ground(b));
+        sessions.insert("gm".into(), test_session_ground(gm));
+
+        let c = mir2_world_bevy::GuildConfig {
+            guild_chief: "掌门X".into(),
+            guild_member_rank: "职位X".into(),
+            ..mir2_world_bevy::GuildConfig::default()
+        };
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        assert!(guilds.add_guild("G", "gm", &c));
+        guilds.find_guild_mut("G").unwrap().add_member("a", &c, 0);
+        guilds.find_guild_mut("G").unwrap().add_member("b", &c, 0);
+
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let mut kick_pending = vec!["a".to_string()];
+        drain_kicks(
+            &mut world,
+            &gates,
+            &mut online,
+            &mut kick_pending,
+            &mut None,
+            &mut load::FrontEngine::new(),
+            &mut HashMap::new(),
+            &mut sessions,
+            &mut std::collections::HashMap::new(),
+            &mut std::collections::HashMap::new(),
+            &mut std::collections::HashMap::new(),
+            &mut downlink::DisplayTable::new(),
+            None,
+            &mut guilds,
+            None,
+            &mir2_data::guild::GuildFileSections::oracle_defaults(),
+            &guild_runtime::GuildMsgCfg {
+                show_pre_fix_msg: true,
+                prefix: "〖行会〗".into(),
+                f_color: 0x0A,
+                b_color: 0x0B,
+            },
+            0,
+        );
+        match rx0.try_recv().expect("BoKickFlag ⇒ 先发 528") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 901);
+                assert_eq!(u16::from_le_bytes([body[4], body[5]]), 528);
+            }
+            other => panic!("第一件事必须是 SendFrame(528)，实得 {other:?}"),
+        }
+        match rx0.try_recv().expect("随后清槽") {
+            SimToGate::KickUser { socket } => assert_eq!(socket, 901),
+            other => panic!("第二件事必须是 KickUser，实得 {other:?}"),
+        }
+        assert!(
+            rx0.try_recv().is_err(),
+            "BoReconnection=true ⇒ 路径 B 不得发 104/SS_208；写死 false 会让 b/gm 收到帧"
+        );
+        assert!(kick_pending.is_empty(), "待踢名单被消费");
+        assert!(!sessions.contains_key("a"), "drain_kicks 移除离场者会话");
     }
 
     /// **`openmir2-m2-session-lifecycle` O-3（owner `cb0c70fd`）**：账号级顶号按 oracle
@@ -122541,6 +122697,56 @@ CHANGEPKPOINT - 100
                 .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
             "跨 PvpLevel 档（1 → 0）⇒ RefNameColor ⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
             frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`KICK` 的宿主写面。
+    ///
+    /// oracle `ActionOfKick`（`ExecutionProcessingSys.cs:5265-5269`）把
+    /// `BoKickFlag/BoReconnection/BoSoftClose` 三标志位全置真；消息泵尾落地
+    /// （`PlayObject.Message.cs:367-378`）。生产链：固定 NPC 脚本 → `NpcPlayer::set_kick_flags`
+    /// → 会话两旗 + `ShopSession::pending_kick` → `collect_script_kick_pending` → `kick_pending`。
+    ///
+    /// 牙：把 `set_kick_flags` 覆写删掉 ⇒ `pending_kick` 恒 false；把 collect 的 `take`
+    /// 改成只读 ⇒ 第二次仍返回 1。
+    #[test]
+    fn script_kick_sets_flags_and_feeds_kick_pending() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+KICK
+",
+                ),
+            ],
+            2,
+        );
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        assert!(f.shop_sessions["hero"].pending_kick, "KICK ⇒ 待踢请求");
+        let sg = &f.sessions["hero"];
+        assert!(sg.bo_reconnection, "ActionOfKick 置 BoReconnection=true");
+        assert!(sg.bo_soft_close, "ActionOfKick 置 BoSoftClose=true");
+        let mut kick_pending: Vec<String> = Vec::new();
+        assert_eq!(
+            collect_script_kick_pending(&mut f.shop_sessions, &mut kick_pending),
+            1
+        );
+        assert_eq!(kick_pending, vec!["hero".to_string()]);
+        assert_eq!(
+            collect_script_kick_pending(&mut f.shop_sessions, &mut kick_pending),
+            0,
+            "请求位必须被消费（oracle 标志随 MakeGhost 销毁）"
         );
     }
 

@@ -1090,6 +1090,10 @@ pub struct NpcPlayer<'r, 'g> {
     /// `playerActor.RefNameColor()`（`BaseObject.cs:730-733`）的请求位：引擎在 `CHANGEPKPOINT`
     /// 跨 `PvpLevel` 档时调用；宿主写回后据此发 `SM_CHANGENAMECOLOR(656)`（含发送者自己）。
     pub ref_name_color_requested: bool,
+    /// `PlayObject.BoKickFlag`（`ActionOfKick` 三标志位之一，`ExecutionProcessingSys.cs:5265-5269`）。
+    /// 只记「脚本要求踢」；宿主在脚本尾把会话三标志置真并由 `collect_script_kick_pending`
+    /// 收口到 `kick_pending`（走既有 `drain_kicks`：528 → KickUser → MakeGhost → 存档）。
+    pub kick_requested: bool,
     /// `playerActor.ReLevel`（`$RELEVEL`）。
     pub re_level: i32,
     /// `playerActor.Abil.Exp`（`$EXP` 与 `SM_WINEXP.Recog` 的读源，T-207）。
@@ -1294,6 +1298,7 @@ impl NpcPlayer<'_, '_> {
             // `PlayObject.PkPoint`（`PlayObject.cs:239`，未初始化自动属性 ⇒ ctor 0）。
             pk_point: 0,
             ref_name_color_requested: false,
+            kick_requested: false,
             re_level: 0,
             abil_exp: 0,
             vars: NpcVars::default(),
@@ -2130,6 +2135,11 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     /// 按 oracle 的 `SendRefMsg(RM_CHANGENAMECOLOR)` 发 `SM_CHANGENAMECOLOR(656)`。
     fn ref_name_color(&mut self) {
         self.ref_name_color_requested = true;
+    }
+    /// `playerActor.BoKickFlag = BoReconnection = BoSoftClose = true`（`ActionOfKick`，
+    /// `ExecutionProcessingSys.cs:5265-5269`）。三标志的落地在宿主（`drain_kicks` 读会话标志）。
+    fn set_kick_flags(&mut self) {
+        self.kick_requested = true;
     }
     fn re_level(&self) -> i32 {
         self.re_level
