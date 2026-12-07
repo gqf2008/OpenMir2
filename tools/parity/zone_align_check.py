@@ -39,8 +39,9 @@
 - **gate 死槽桶（`--dead-socket-bucket`，默认关）**：D 判据的窄归因。sidecar 行（同 socket）
   **且**同 socket 的 gate 死槽 WRN（`下发 SM_* 帧时 socket=N 的槽不存在，丢弃 L 字节`，
   字节数一致）两条证据同时命中，才把该行记为 `dropped_at_gate_dead_socket`（不计 unconsumed，
-  但计数与逐行明细必须打印）。缺任一证据 ⇒ 仍算 `unconsumed`。**禁止**用 dead-socket 计数
-  作为归因条件。启用时需 `--gate-log <本次 test 的 game-svr.out.log>`，缺失/不可读 ⇒ rc=2。
+  但计数与逐行明细必须打印；`dead_socket_attributed_count` 启用时**恒有、含 0**，关闭时不出现）。
+  缺任一证据 ⇒ 仍算 `unconsumed`。**禁止**用 dead-socket 计数作为归因条件。启用时需
+  `--gate-log <本次 test 的 game-svr.out.log>`，缺失/不可读 ⇒ rc=2。
 - 自测：`--self-selftest`（离线、合成夹具、临时目录；不读仓库状态）。
 - 退出码：0 全过；1 A/C1/D 红（judge 模式下含 self 红）；2 判不了。
 """
@@ -562,7 +563,14 @@ def _selftest():
            f"rc={rc} unconsumed={out.get('sidecar_unconsumed')} attributed={out.get('dead_socket_attributed_count')}")
         out, rc = run_core(gd, td, sd, 1000, roles=roles, dead_socket_bucket=True, gate_log=w_empty)
         ck("dead_bucket_no_wrn_red", rc == 1 and out.get("sidecar_unconsumed") == 1
-           and out.get("dead_socket_attributed_count") == 0, f"rc={rc}")
+           and "dead_socket_attributed_count" in out and out["dead_socket_attributed_count"] == 0,
+           f"rc={rc} has_count={'dead_socket_attributed_count' in out}")
+        # 零值恒可见：没有 sidecar 行时不归因，但计数键必须仍在（缺键会与「没跑 bucket」混淆）。
+        gd0, td0, sd0 = case("dead_zero", [judged_g], [judged_t], [])
+        out, rc = run_core(gd0, td0, sd0, 1000, roles=roles, dead_socket_bucket=True, gate_log=w_ok)
+        ck("dead_bucket_zero_present", rc == 0
+           and "dead_socket_attributed_count" in out and out["dead_socket_attributed_count"] == 0
+           and "dead_socket_bucket" in out and out["dead_socket_bucket"] is True, f"rc={rc}")
         out, rc = run_core(gd, td, sd, 1000, roles=roles, dead_socket_bucket=True, gate_log=w_len)
         ck("dead_bucket_len_mismatch_red", rc == 1 and out.get("sidecar_unconsumed") == 1,
            f"rc={rc} unconsumed={out.get('sidecar_unconsumed')}")
@@ -755,7 +763,7 @@ def _selftest():
            f"s1={s1} s2={s2} same_hex={h1 == h2}")
         _BODY_NORM_CACHE.clear()
 
-    expected = 38
+    expected = 39
     ok = all(c for _, c, _ in checks) and len(checks) == expected
     for name, cond, detail in checks:
         print(f"SELFTEST {name} {'ok' if cond else 'FAIL'} {detail}")
