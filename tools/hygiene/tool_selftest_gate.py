@@ -228,6 +228,10 @@ REGISTRY = [
     # 产戳后覆盖二进制 / 产戳时 head 不可解析）；临时 git 仓库在 tempdir，不碰真实仓库/
     # 真实二进制，`-NoToolchainProbe` 不跑 cargo/dotnet。
     ("stamp_binaries", ["tools/orchestration/stamp-binaries.ps1", "-Selftest"], False),
+    # 卡 openmir2-acceptance-stack-bin-provenance：acceptance 栈被测件的 rev/sha/profile/路径门
+    # （两张栈脚本 dot-source 的共享 helper）。离线 13 例：sha 向量、profile 判段、期望解析正负、
+    # 假 exe ⇒ SELF_REV_UNAVAILABLE、活进程路径正负例；不起栈、不连库。
+    ("bin_provenance", ["tools/m2-acceptance/bin_provenance_selftest.ps1"], False),
     # 卡 openmir2-deploy-deps-manifest：部署依赖清单（生成器 + 两级核验，离线合成夹具）
     ("deps_manifest", ["tools/deploy/deps_manifest.py", "selftest"], False),
     # L2-5 ③ 段 1a：登录完成块「纯搬移」机械对账——base 的 DBR_LOADHUMANRCD recog==1 臂体 vs
