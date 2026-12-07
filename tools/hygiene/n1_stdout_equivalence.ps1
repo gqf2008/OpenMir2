@@ -1,4 +1,4 @@
-#requires -Version 5
+﻿#requires -Version 5
 <#
 .SYNOPSIS
   n1_stdout_equivalence.ps1 — N=1「零变化」的可复跑 stdout 等价判据（门禁可登记）。
@@ -38,7 +38,14 @@
 .PARAMETER Selftest
   离线自测（不起进程、不需要 exe/conf）：纯函数 + 配置守卫 + 判据方向各一组断言。
 
-  **退出码**：0 = 绿；1 = 红（判据不成立，打印原因）；2 = 判不了（用法/文件缺失/超时/提前退出）。
+  判据可比较窗口（卡 `n1-golden-depends-on-start-hour`，裁决③）：本地小时 ∈ {4,15} ⇒ 游戏时间桶 0
+  ⇒ golden 固定包含的「世界时钟变化：Bright=<n> ⇒ … SM_DAYCHANGING(46)」行**必然缺失**
+  （世界初值 0 → 桶 0 无变化，该行不打）⇒ 本脚本打印 `NOT_COMPARABLE`（非结论级/rc=2），
+  不把它当产品差异判 RED、也不静默跳过；`GREEN/RED/EMPTY_BOTH/NOT_COMPARABLE` 结论行都带
+  `hour=<HH> bucket=<B>` 戳。任意小时可比留给 `n1-golden-time-seam`（固定 game_time 测试缝）。
+
+  **退出码**：0 = 绿；1 = 红（判据不成立，打印原因）；2 = 判不了（用法/文件缺失/超时/提前退出/
+  小时不可比）。
 
 .EXAMPLE
   pwsh -NoProfile -ExecutionPolicy Bypass -File tools/hygiene/n1_stdout_equivalence.ps1 `
@@ -74,6 +81,27 @@ function Get-N1GameTimeBucket {
     { $_ -in 4, 15 } { return 0 }
     default { return 3 }
   }
+}
+
+# 判据可比较窗口（卡 `n1-golden-depends-on-start-hour`，裁决③）：本地小时 ∈ {4,15} ⇒ 桶 0
+# ⇒ golden 固定包含的「世界时钟变化：Bright=<n> ⇒ … SM_DAYCHANGING(46)」行**必然缺失**
+# （世界初值 0 → 桶 0 无变化，该行不打）⇒ N=1 结论不可比。脚本必须显式报 `NOT_COMPARABLE`
+# （rc=2），不得把它当产品差异判 RED，也不得静默跳过。
+$script:N1HourGateCriterion = '世界时钟变化：Bright=<n> ⇒ 向 N 个在线玩家各发一条 SM_DAYCHANGING(46)'
+
+function Test-N1GoldenComparable {
+  param([int]$Hour = -1)
+  if ($Hour -lt 0) { $Hour = (Get-Date).Hour }
+  return ((Get-N1GameTimeBucket -Hour $Hour) -ne 0)
+}
+
+# 报告层裁决：不可比窗口（桶 0）把 GREEN / RED / EMPTY_BOTH 一律降为 `NOT_COMPARABLE`（rc=2）；
+# UNDECIDABLE（产物缺失 / 解析 0 行）优先保持原判——那是环境问题，换小时也修不了。
+function Get-N1ReportedVerdict {
+  param([string]$Verdict, [int]$Hour = -1)
+  if ($Verdict -eq 'UNDECIDABLE') { return $Verdict }
+  if (-not (Test-N1GoldenComparable -Hour $Hour)) { return 'NOT_COMPARABLE' }
+  return $Verdict
 }
 
 
@@ -417,10 +445,6 @@ function Invoke-Selftest {
     Assert-True ($dispatchAt -gt 0 -and $defAt -gt 0 -and $callAt -gt 0 -and $defAt -lt $callAt) ("function {0} defined before first call (def={1}, call={2})" -f $fn, $defAt, $callAt)
   }
 
-  if ($script:selftestFail -ne 0) {
-    [Console]::WriteLine("SELFTEST_FAILED count=$($script:selftestFail)")
-    return 1
-  }
   # ⑦ C14：game_time 桶映射（与 enter::game_time_from_hour 同口径）
   Assert-True ((Get-N1GameTimeBucket -Hour 4) -eq 0) 'bucket: hour 4 -> 0'
   Assert-True ((Get-N1GameTimeBucket -Hour 15) -eq 0) 'bucket: hour 15 -> 0'
@@ -430,6 +454,21 @@ function Invoke-Selftest {
   Assert-True ((Get-N1GameTimeBucket -Hour 23) -eq 2) 'bucket: hour 23 -> 2'
   Assert-True ((Get-N1GameTimeBucket -Hour 3) -eq 3) 'bucket: hour 3 -> 3'
   Assert-True ((Get-N1GameTimeBucket -Hour 12) -eq 3) 'bucket: hour 12 -> 3'
+  Assert-True (-not (Test-N1GoldenComparable -Hour 4)) 'hour gate: hour 4 -> NOT COMPARABLE'
+  Assert-True (-not (Test-N1GoldenComparable -Hour 15)) 'hour gate: hour 15 -> NOT COMPARABLE'
+  Assert-True (Test-N1GoldenComparable -Hour 5) 'hour gate: hour 5 -> comparable'
+  Assert-True (Test-N1GoldenComparable -Hour 12) 'hour gate: hour 12 -> comparable'
+  Assert-True ($script:N1HourGateCriterion -match 'SM_DAYCHANGING\(46\)' -and $script:N1HourGateCriterion -match 'Bright') 'hour gate: criterion names Bright/SM_DAYCHANGING(46)'
+  Assert-True ((Get-N1ReportedVerdict -Verdict 'GREEN' -Hour 4) -eq 'NOT_COMPARABLE') 'report: GREEN@hour4 -> NOT_COMPARABLE'
+  Assert-True ((Get-N1ReportedVerdict -Verdict 'RED' -Hour 15) -eq 'NOT_COMPARABLE') 'report: RED@hour15 -> NOT_COMPARABLE'
+  Assert-True ((Get-N1ReportedVerdict -Verdict 'EMPTY_BOTH' -Hour 4) -eq 'NOT_COMPARABLE') 'report: EMPTY_BOTH@hour4 -> NOT_COMPARABLE'
+  Assert-True ((Get-N1ReportedVerdict -Verdict 'GREEN' -Hour 12) -eq 'GREEN') 'report: GREEN@hour12 -> GREEN'
+  Assert-True ((Get-N1ReportedVerdict -Verdict 'UNDECIDABLE' -Hour 4) -eq 'UNDECIDABLE') 'report: UNDECIDABLE stays UNDECIDABLE in window'
+
+  if ($script:selftestFail -ne 0) {
+    [Console]::WriteLine("SELFTEST_FAILED count=$($script:selftestFail)")
+    return 1
+  }
 
   [Console]::WriteLine('SELFTEST_OK')
   return 0
@@ -594,19 +633,30 @@ $summary = [pscustomobject]@{
   result         = $verdict
 }
 $summaryPath = Join-Path $OutDir 'summary.json'
+$reported = Get-N1ReportedVerdict -Verdict $verdict -Hour $startHour
+$notComparable = ($reported -eq 'NOT_COMPARABLE')
+$summary.result = $reported
 $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
 
 if ($verdict -eq 'UNDECIDABLE') {
-  Write-Output ("UNDECIDABLE 判不了：baseline_bytes={0} feature_bytes={1} baseline_lines={2} feature_lines={3}" -f `
-      $baseBytes, $featBytes, $baselineLines.Count, $featureLines.Count)
+  Write-Output ("UNDECIDABLE hour={0} bucket={1} 判不了：baseline_bytes={2} feature_bytes={3} baseline_lines={4} feature_lines={5}" -f `
+      $startHour, $bucket, $baseBytes, $featBytes, $baselineLines.Count, $featureLines.Count)
   Write-Output '  （产物缺失 / 非空文件却解析 0 行 / 函数输出被污染——一律不判绿；末尾 5 行见下）'
   Show-Tail $baselineOut 'baseline.stdout' 5
   Show-Tail $featureOut 'feature.stdout' 5
   exit 2
 }
 
+if ($notComparable) {
+  Write-Output ("NOT_COMPARABLE hour={0} bucket={1}（非结论级）：N=1 golden 固定包含判据行「{2}」；该行只在世界初值 0→桶值≠0 时出现，本小时桶=0 ⇒ 必然缺失；order_equal={3} multiset_equal={4} 仅供旁证，不判产品差异。" -f `
+      $startHour, $bucket, $script:N1HourGateCriterion, $orderOk, $multiOk)
+  Write-Output ("  换到本地小时不在 {{4,15}} 的时段重跑；任意小时可比见后续卡 n1-golden-time-seam。产物：" + $OutDir)
+  exit 2
+}
+
 if ($verdict -eq 'EMPTY_BOTH') {
-  Write-Output ("EMPTY_BOTH 两侧 stdout 文件长度都为 0（空文件 sha 相同={0}）；stderr 行数作为旁证：" -f $baseOrder)
+  Write-Output ("EMPTY_BOTH hour={0} bucket={1} 两侧 stdout 文件长度都为 0（空文件 sha 相同={2}）；stderr 行数作为旁证：" -f `
+      $startHour, $bucket, $baseOrder)
   foreach ($tag in @('baseline', 'feature')) {
     $errPath = Join-Path $OutDir "$tag.stderr.txt"
     $errLines = @(Get-Content -LiteralPath $errPath -Encoding UTF8 -ErrorAction SilentlyContinue)
@@ -620,13 +670,13 @@ if ($verdict -eq 'EMPTY_BOTH') {
 }
 
 if ($verdict -eq 'GREEN') {
-  Write-Output ("GREEN lines={0}/{1} bytes={2}/{3} order_sha={4} multiset_sha={5}" -f `
-      $baselineLines.Count, $featureLines.Count, $baseBytes, $featBytes, $baseOrder, $baseMulti)
+  Write-Output ("GREEN hour={0} bucket={1} lines={2}/{3} bytes={4}/{5} order_sha={6} multiset_sha={7}" -f `
+      $startHour, $bucket, $baselineLines.Count, $featureLines.Count, $baseBytes, $featBytes, $baseOrder, $baseMulti)
   exit 0
 }
 
-Write-Output ("RED baseline_lines={0} feature_lines={1} bytes={2}/{3} order_equal={4} multiset_equal={5}" -f `
-    $baselineLines.Count, $featureLines.Count, $baseBytes, $featBytes, $orderOk, $multiOk)
+Write-Output ("RED hour={0} bucket={1} baseline_lines={2} feature_lines={3} bytes={4}/{5} order_equal={6} multiset_equal={7}" -f `
+    $startHour, $bucket, $baselineLines.Count, $featureLines.Count, $baseBytes, $featBytes, $orderOk, $multiOk)
 if (-not $orderOk) {
   $max = [Math]::Min($baselineLines.Count, $featureLines.Count)
   for ($i = 0; $i -lt $max; $i++) {
