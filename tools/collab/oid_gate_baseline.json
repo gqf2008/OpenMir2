@@ -219,6 +219,61 @@
    "added_at": "2026-12-08",
    "added_by": "openmir2-d9",
    "entry_oid": "ebe7d33c427f32bbfe1bc70d9d36c64d60d0137a"
+  },
+  {
+   "principal": "openmir2-e6",
+   "thread": "wg-gc-retry-hint-snapshot-fetch",
+   "field": "refs.base",
+   "value": "ee4dd48a0605da54dc84db1c7f2d0769bf7ab525",
+   "reason": "跨仓引用:值为 walgit 源仓提交（2026-12-08 核 E:/Users/gxh/Documents/GitHub/walgit `git log -1 ee4dd48a06` = base（walgit 源仓 ee4dd48 merge wg-collab-gc-spawnfailed）），OpenMir2 对象库按设计没有它；本条为 wg 修复卡 `wg-gc-retry-hint-snapshot-fetch` 的补丁引用，按 2026-12-08 跨仓先例逐条登记，非臆造 oid。豁免只覆盖本条目本字段，不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-e6",
+   "entry_oid": "bd749c48d556f5747f447eaa4ec0e10df9067584",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-e6",
+   "thread": "wg-gc-retry-hint-snapshot-fetch",
+   "field": "refs.head",
+   "value": "6b013141b41adb8eaaf8ab2f9540da6bfe545232",
+   "reason": "跨仓引用:值为 walgit 源仓提交（2026-12-08 核 E:/Users/gxh/Documents/GitHub/walgit `git log -1 6b013141b4` = head（walgit 源仓 6b01314 gc 删除失败文案修复）），OpenMir2 对象库按设计没有它；本条为 wg 修复卡 `wg-gc-retry-hint-snapshot-fetch` 的补丁引用，按 2026-12-08 跨仓先例逐条登记，非臆造 oid。豁免只覆盖本条目本字段，不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-e6",
+   "entry_oid": "bd749c48d556f5747f447eaa4ec0e10df9067584",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-e6",
+   "thread": "wg-gc-retry-hint-snapshot-fetch",
+   "field": "body.base",
+   "value": "ee4dd48a0605da54dc84db1c7f2d0769bf7ab525",
+   "reason": "跨仓引用:值为 walgit 源仓提交（2026-12-08 核 E:/Users/gxh/Documents/GitHub/walgit `git log -1 ee4dd48a06` = body.base（同 refs.base）），OpenMir2 对象库按设计没有它；本条为 wg 修复卡 `wg-gc-retry-hint-snapshot-fetch` 的补丁引用，按 2026-12-08 跨仓先例逐条登记，非臆造 oid。豁免只覆盖本条目本字段，不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-e6",
+   "entry_oid": "bd749c48d556f5747f447eaa4ec0e10df9067584",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-e6",
+   "thread": "wg-gc-retry-hint-snapshot-fetch",
+   "field": "body.head",
+   "value": "6b013141b41adb8eaaf8ab2f9540da6bfe545232",
+   "reason": "跨仓引用:值为 walgit 源仓提交（2026-12-08 核 E:/Users/gxh/Documents/GitHub/walgit `git log -1 6b013141b4` = body.head（同 refs.head）），OpenMir2 对象库按设计没有它；本条为 wg 修复卡 `wg-gc-retry-hint-snapshot-fetch` 的状态引用，按 2026-12-08 跨仓先例逐条登记，非臆造 oid。豁免只覆盖本条目本字段，不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-e6",
+   "entry_oid": "bd749c48d556f5747f447eaa4ec0e10df9067584",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-e6",
+   "thread": "wg-gc-retry-hint-snapshot-fetch",
+   "field": "body.head",
+   "value": "6b013141b41adb8eaaf8ab2f9540da6bfe545232",
+   "reason": "跨仓引用:值为 walgit 源仓提交（2026-12-08 核 E:/Users/gxh/Documents/GitHub/walgit `git log -1 6b013141b4` = 状态条目 body.head（同一 walgit head）），OpenMir2 对象库按设计没有它；本条为 wg 修复卡 `wg-gc-retry-hint-snapshot-fetch` 的状态引用，按 2026-12-08 跨仓先例逐条登记，非臆造 oid。豁免只覆盖本条目本字段，不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-e6",
+   "entry_oid": "a013c4ec21386ac2fd08ac1cbffe8ffc3b6c7061",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
   }
  ],
  "grandfathered_entry_oids": [
