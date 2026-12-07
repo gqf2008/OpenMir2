@@ -225,11 +225,13 @@ function Exit-WithGateResult {
             if (-not $t.window -or -not $t.window.conclusion_valid) { $windowAllValid = $false }
         }
         if ($windowAllValid) {
-            Write-Output ("GREEN: " + $tierReports.Count + " 轮次全过（登录 ≥ 档位阈值 / 稳态无掉线 / tick P99 ≤ 200ms（Owner 验收线；>100ms 出 WARN）/ tick P50 ≤ 100ms / internal_errors 未超白名单预算 / 无 BotSrv 崩溃；HoldSec=" + $HoldSec + " ≥ 360s）")
+            Write-Output ("GREEN: " + $tierReports.Count + " 轮次全过（登录 ≥ 档位阈值 / 稳态无掉线 / tick P99 ≤ 200ms（Owner 验收线；>100ms 出 WARN）/ tick P50 ≤ 100ms / internal_errors 未超白名单预算 / 无 BotSrv 崩溃；配置 hold_sec=" + $HoldSec + "s，各档实测 steady_window_ms ≥ 360000）")
         } else {
             # A4：测量判据全过但窗口不足 ⇒ 只能冒烟；不打印 GREEN:（避免被 grep 成结论）。
-            Write-Output ("GREEN_SMOKE_ONLY: " + $tierReports.Count + " 轮次测量判据全过，但 HoldSec=" + $HoldSec +
-                          "s < 360s（window.conclusion_valid=false）—— 只可冒烟，不得作为压测 GREEN 结论")
+            $winWhy = ($tierReports | ForEach-Object { if ($_.window) { $_.window.conclusion_invalid_reason } } |
+                       Where-Object { $_ } | Select-Object -First 1)
+            Write-Output ("GREEN_SMOKE_ONLY: " + $tierReports.Count + " 轮次测量判据全过，但结论窗口不足（" +
+                          $winWhy + "）—— 只可冒烟，不得作为压测 GREEN 结论")
         }
         exit 0
     }
@@ -856,6 +858,12 @@ function Get-BotSrvRuntime([System.Diagnostics.Process]$Proc, [string]$ErrLogPat
     }
 }
 
+# A1 自纠（2026-12-07，review ae187ad4 F1）：把「收尾时自己停」与「循环内护栏杀掉」合并成
+# 一个判据，避免门禁自停被记成 self_exited/crash。生产与自测共用这一个函数（变异必红）。
+function Get-BotSrvStoppedByGate([bool]$FinalStop, [bool]$GateKilled) {
+    return [bool]($FinalStop -or $GateKilled)
+}
+
 function Save-BotSrvRuntime([string]$Dir, $Runtime) {
     $p = Join-Path $Dir 'bots_runtime.json'
     [System.IO.File]::WriteAllText($p, ($Runtime | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
@@ -898,12 +906,21 @@ if ($SelfTestCriteria) {
     if ($rtGate.crash -or $rtGate.self_exited) {
         $rcFails += ("stopped_by_gate=true 时不得判崩溃/不得记 self_exited，实得 " + ($rtGate | ConvertTo-Json -Compress))
     }
+    if (-not (Get-BotSrvStoppedByGate $false $true)) {
+        $rcFails += "循环内护栏杀掉的 BotSrv 必须归为 stopped_by_gate（final=false/gate_killed=true）"
+    }
+    if (-not (Get-BotSrvStoppedByGate $true $false)) {
+        $rcFails += "收尾时门禁自己停的 BotSrv 必须归为 stopped_by_gate（final=true/gate_killed=false）"
+    }
+    if (Get-BotSrvStoppedByGate $false $false) {
+        $rcFails += "非门禁停的进程不得归为 stopped_by_gate（final=false/gate_killed=false）"
+    }
     if ($rcFails.Count -gt 0) {
         Write-Output ("SELFTEST_CRITERIA RED: " + ($rcFails -join "；"))
         exit 1
     }
     Write-Output ("SELFTEST_CRITERIA GREEN: OOM/NRE/退出码注入均判红，白名单 4 牙（≤max/超max/未列入/缺文件）通过，" +
-                  "缺字段 fail-closed，干净对照仍 GREEN；Get-BotSrvRuntime 取证（exit0/exit5/OOM/门禁自停）通过")
+                  "缺字段 fail-closed，干净对照仍 GREEN；Get-BotSrvRuntime 取证（exit0/exit5/OOM/门禁自停）与循环内护栏自停归因（final/gate_killed 三态）通过")
     exit 0
 }
 
@@ -998,6 +1015,11 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     $hostLoadLines = New-Object System.Collections.Generic.List[string]
     $rampDeadline = (Get-Date).AddSeconds($RampTimeoutSec)
     $rampOk = $false
+    # A1 自纠（2026-12-07）：门禁在**循环内**杀掉 BotSrv（内存护栏/墙钟上界）时必须记住，
+    # 否则收尾 Get-BotSrvRuntime 会把 Stop-Process 的退出码记成崩溃（review ae187ad4 F1）。
+    $gateKilled = $false
+    $gateStopReason = ''
+
     while ((Get-Date) -lt $rampDeadline) {
         Start-Sleep -Seconds 2
         $tsRamp = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
@@ -1019,6 +1041,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
             $guardBoundAny = $true
             $guardAbortReason = 'wall_bound'
             Write-Output ("  BOTGUARD_BOUND wall-clock during ramp: elapsed=" + [int]$elapsedRamp + "s max=" + $MaxRunSec + "s")
+            $gateKilled = $true
+            $gateStopReason = 'wall_bound'
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
             break
         }
@@ -1031,12 +1055,16 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     $holdDeadline = (Get-Date).AddSeconds($HoldSec)
     $memSampleIter = 0
     $memBreach = $null
-    while ((Get-Date) -lt $holdDeadline) {
+    while (((Get-Date) -lt $holdDeadline) -and (-not $gateKilled)) {
         # A2（2026-11-15）：稳态采样期间也必须看进程死活。旧实现只在爬坡循环看 ⇒
         # supp-hold360 的 BotSrv 在 02:59:39 OOM 后，门禁又采样了 ~90s 并用 tick P99 给 RED，OOM 无痕迹。
         try { $proc.Refresh() } catch { }
         if ($proc.HasExited) {
-            Write-Output ("  RED BotSrv 在稳态期退出 code=" + $proc.ExitCode + "（崩溃判据见档末 bots_runtime.json）")
+            if ($gateKilled) {
+                Write-Output ("  BOTSRV_STOPPED_BY_GATE reason=" + $gateStopReason + "（门禁自己杀的，不判崩溃；见档末 bots_runtime.json）")
+            } else {
+                Write-Output ("  RED BotSrv 在稳态期退出 code=" + $proc.ExitCode + "（崩溃判据见档末 bots_runtime.json）")
+            }
             break
         }
         $ts = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
@@ -1063,6 +1091,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
             $guardBreachAny = $true
             $guardAbortReason = 'mem_breach'
             Write-Output ("  " + (Format-BotGuardBreachRed -Breach $breach))
+            $gateKilled = $true
+            $gateStopReason = 'mem_breach'
             foreach ($kid in @(Stop-BotSrvForBreach -Breach $breach -BotPids @($proc.Id))) { Write-Output ("  BOTGUARD_KILL pid=" + $kid) }
             break
         }
@@ -1080,6 +1110,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
             $guardBoundAny = $true
             $guardAbortReason = 'wall_bound'
             Write-Output ("  BOTGUARD_BOUND wall-clock: elapsed=" + [int]$elapsed + "s max=" + $MaxRunSec + "s")
+            $gateKilled = $true
+            $gateStopReason = 'wall_bound'
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
             break
         }
@@ -1090,13 +1122,14 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
 
     # ---- 停 BotSrv（收尾前再读一次统计）----
     # A2：门禁自己杀的不算「非 0 退出」；但 bots.err.log / Application Error 仍要查（OOM 可能刚发生）。
-    $stoppedByGate = $false
+    $finalStoppedByGate = $false
     try { $proc.Refresh() } catch { }
     if (-not $proc.HasExited) {
-        $stoppedByGate = $true
+        $finalStoppedByGate = $true
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Seconds 1
+    $stoppedByGate = Get-BotSrvStoppedByGate $finalStoppedByGate $gateKilled
     $botRuntime = Get-BotSrvRuntime -Proc $proc -ErrLogPath $botErrLog -TierStart $tierStart -StoppedByGate $stoppedByGate
     $botRuntimePath = Save-BotSrvRuntime $tierDir $botRuntime
     if ($botRuntime.crash) {
@@ -1106,6 +1139,11 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
                       " oom_hits=" + $botRuntime.oom_hits +
                       " app_error_events=" + @($botRuntime.app_error_events).Count +
                       " evidence=" + $botRuntimePath)
+    }
+    elseif ($gateKilled) {
+        # 护栏自停：消息按原因单独打印，不进入 $crashAny（A1）。
+        Write-Output ("  BOTSRV_STOPPED_BY_GATE reason=" + $gateStopReason + "（不计 crash；final_stop=" +
+                      $finalStoppedByGate + "）evidence=" + $botRuntimePath)
     }
 
     # ---- 归算 ----
