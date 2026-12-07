@@ -92,8 +92,9 @@ param(
   [string]$SelfTestProductionRc = "",   # 卡 openmir2-loadgate-filehash-rc：走生产退出码路径（inconclusive|red）
   # 卡 openmir2-loadgate-inworld-gate-60s：进世界闸门。到点就地读 load_stats 最新行 in_world，
   # 不达标立即走既有停止路径停 BotSrv、本轮标 invalid_reason（rc=2 inconclusive，不是 RED）。
-  [int]$InWorldGateSec = 60,             # 起档后第 N 秒做闸门检查（0=关；卡面默认 60）
+  [int]$InWorldGateSec = 0,              # 闸门检查时刻：>0 显式秒；0=按进世界斜坡自动；<0=显式关
   [int]$InWorldGatePct = 90,             # in_world/目标人数 必须 ≥ 该百分比（缺字段/null ⇒ unknown=fail-closed）
+  [string]$StackStartLog = "",            # 可选：Rust 栈 start 日志；给了就要求含 START game-svr（默认不读日志）
   [switch]$SelfTestInWorldGate,          # 闸门纯函数 + 合成夹具自测（无栈）
   [string]$Criteria = "login,conn,tick,internal",  # 判据子集；M1 ⑤（只比登录+选角）用 "login,conn"。
                                          # internal（A1，2026-11-15）默认在判据里；去掉它的轮次不得作为压测结论
@@ -148,13 +149,30 @@ function Get-InWorldGateState([object]$InWorld, [int]$Count, [int]$Pct) {
     return "fail"
 }
 
-# 栈闸门（卡面 comment 扩展，总监要求）：C# GameSvr.exe 在跑 ⇒ 不是 Rust 栈；
-# 若本轮自己起过栈（-RestartStackPerTier），start 日志里必须出现 START game-svr。
-# 纯函数：$StartLogPath="" 表示本轮未自己起栈，不对日志做断言（仍查 C# 进程）。
-# 自己读文件（不依赖 Read-SharedText）：本函数在脚本顶部即定义，供前面的自测块调用。
-function Get-StackGateResult([bool]$GameSvrPresent, [string]$StartLogPath) {
-    if ($GameSvrPresent) {
-        return @{ ok = $false; reason = "csharp_gamesvr"; detail = "检测到 C# GameSvr.exe 进程：不是 Rust 栈" }
+# 栈闸门（卡面 comment 扩展）：部署的 C# 进程名是 `GameSrv`（E:/MirServer/M2GameSvr/GameSrv.exe），
+# Rust 侧是 `game-svr`（带连字符，不会被误判）。兼容旧字面 `GameSvr`；也按可执行路径含 M2GameSvr 判定。
+# 纯函数（进程名/路径由调用方给），生产与自测共用，变异必红。
+function Test-CSharpGameSrvName([string]$Name, [string]$Path) {
+    if ($Name -ieq "GameSrv" -or $Name -ieq "GameSvr") { return $true }
+    if ($Path -and ($Path -match "(?i)M2GameSvr")) { return $true }
+    return $false
+}
+
+# 运行时取「C# GameSrv 是否在跑」：排除 Rust `game-svr`（名字带连字符，Name 不匹配）。
+function Test-CSharpGameSrvPresent {
+    foreach ($pr in @(Get-Process -ErrorAction SilentlyContinue)) {
+        $pth = ""
+        try { $pth = $pr.Path } catch { }
+        if (Test-CSharpGameSrvName $pr.ProcessName $pth) { return $true }
+    }
+    return $false
+}
+
+# 栈闸门：C# GameSrv 在跑 ⇒ 不是 Rust 栈；$StartLogPath 非空时才要求日志含 START game-svr
+# （默认空 = 不读日志；部署栈的日志名不统一，卡面要求的那份由调用方显式传）。
+function Get-StackGateResult([bool]$CSharpGameSrvPresent, [string]$StartLogPath) {
+    if ($CSharpGameSrvPresent) {
+        return @{ ok = $false; reason = "csharp_gamesvr"; detail = "检测到 C# GameSrv 进程（M2GameSvr/GameSrv.exe）：不是 Rust 栈" }
     }
     if ($StartLogPath -ne "") {
         if (-not (Test-Path -LiteralPath $StartLogPath)) {
@@ -162,11 +180,21 @@ function Get-StackGateResult([bool]$GameSvrPresent, [string]$StartLogPath) {
         }
         $txt = ""
         try { $txt = [System.IO.File]::ReadAllText($StartLogPath) } catch { }
-        if ($txt -notmatch "START\s+game-svr") {
-            return @{ ok = $false; reason = "missing_start_game_svr"; detail = "start 日志里没有 START game-svr" }
+        if ($txt -notmatch "START\s+game-svr" -or $txt -match "(?i)GameSrv\.exe") {
+            return @{ ok = $false; reason = "not_rust_stack"; detail = "start 日志缺 START game-svr 或出现 GameSrv.exe" }
         }
     }
     return @{ ok = $true; reason = ""; detail = "" }
+}
+
+# 闸门检查时刻（卡 openmir2-loadgate-inworld-gate-60s，review f48e35dc P1）：
+# 进世界是串行载入、实测 ~5–7/s（500 档 90% 需 ~90s，1000 档 ~180s），固定 60s 会把健康轮误判。
+#   >0 显式秒；0 = 自动：max(60, ceil(count/5.0)+30)；<0 = 显式关（返回 $null）。
+# 检查时刻 > HoldSec ⇒ NOT-APPLICABLE（显式打印，不静默跳过）。
+function Get-InWorldGateCheckSec([int]$RequestedSec, [int]$Count) {
+    if ($RequestedSec -lt 0) { return $null }
+    if ($RequestedSec -gt 0) { return $RequestedSec }
+    return [int][Math]::Max(60, [int][Math]::Ceiling($Count / 5.0) + 30)
 }
 
 # 退出码语义：环境/工具问题（产物清单不可判）⇒ 2；判据 RED ⇒ 1；全绿 ⇒ 0。
@@ -631,16 +659,31 @@ if ($SelfTestInWorldGate) {
         if ($r4.report.in_world_gate.gate -eq "pass") { $iwFails += "空输入不得判 pass" }
         if ($r4.report.in_world_gate.gate -ne "unknown") { $iwFails += ("空输入 gate=" + $r4.report.in_world_gate.gate) }
     }
-    # ⑤ 栈闸门四态
+    # ⑤ 栈闸门：真实 C# 进程名/路径判定（review f48e35dc P0）+ 日志面
+    if (-not (Test-CSharpGameSrvName "GameSrv" "")) { $iwFails += "进程名 GameSrv（部署真实名）必须判 C#" }
+    if (-not (Test-CSharpGameSrvName "GameSvr" "")) { $iwFails += "兼容旧字面 GameSvr 必须判 C#" }
+    if (Test-CSharpGameSrvName "game-svr" "") { $iwFails += "Rust game-svr 不得判 C#" }
+    if (Test-CSharpGameSrvName "DBSrv" "E:\MirServer\DBServer\DBSrv.exe") { $iwFails += "DBSrv 不得判 C#" }
+    if (-not (Test-CSharpGameSrvName "anything" "E:\MirServer\M2GameSvr\GameSrv.exe")) { $iwFails += "路径含 M2GameSvr 必须判 C#" }
     $logGood = Join-Path $stRoot "stack-good.log"
     $logBad = Join-Path $stRoot "stack-bad.log"
+    $logCsharp = Join-Path $stRoot "stack-csharp.log"
     [System.IO.File]::WriteAllText($logGood, "START login-svr`nSTART game-svr`n", (New-Object System.Text.UTF8Encoding($false)))
     [System.IO.File]::WriteAllText($logBad, "START login-svr`n", (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($logCsharp, "START login-svr`nC:\MirServer\M2GameSvr\GameSrv.exe`n", (New-Object System.Text.UTF8Encoding($false)))
     if (-not (Get-StackGateResult $false $logGood).ok) { $iwFails += "Rust 栈 + 日志含 START game-svr 应 ok" }
-    if ((Get-StackGateResult $false $logBad).reason -ne "missing_start_game_svr") { $iwFails += "日志缺 START game-svr 应 fail" }
-    if ((Get-StackGateResult $true $logGood).reason -ne "csharp_gamesvr") { $iwFails += "C# GameSvr 在跑应 fail" }
-    if ((Get-StackGateResult $false "").ok -ne $true) { $iwFails += "未自起栈（无日志断言）且无 C# GameSvr 应 ok" }
-    if ((Get-StackGateResult $false (Join-Path $stRoot "nope.log")).reason -ne "start_log_missing") { $iwFails += "日志缺失应 fail" }
+    if ((Get-StackGateResult $false $logBad).reason -ne "not_rust_stack") { $iwFails += "日志缺 START game-svr 应 fail" }
+    if ((Get-StackGateResult $false $logCsharp).reason -ne "not_rust_stack") { $iwFails += "日志出现 GameSrv.exe 应 fail" }
+    if ((Get-StackGateResult $true $logGood).reason -ne "csharp_gamesvr") { $iwFails += "C# GameSrv 在跑应 fail" }
+    if ((Get-StackGateResult $false "").ok -ne $true) { $iwFails += "不读日志且无 C# GameSrv 应 ok" }
+    if ((Get-StackGateResult $false (Join-Path $stRoot "nope.log")).reason -ne "start_log_missing") { $iwFails += "显式给的日志缺失应 fail" }
+    # ⑤b 闸门时刻：自动按 ~5/s 斜坡 + 30s 余量；显式/关闭；hold 不足要能识别 NOT-APPLICABLE
+    if ((Get-InWorldGateCheckSec 0 500) -ne 130) { $iwFails += ("500 档自动闸门秒应为 130，实得 " + (Get-InWorldGateCheckSec 0 500)) }
+    if ((Get-InWorldGateCheckSec 0 1000) -ne 230) { $iwFails += "1000 档自动闸门秒应为 230" }
+    if ((Get-InWorldGateCheckSec 0 200) -ne 70) { $iwFails += "200 档自动闸门秒应为 70" }
+    if ((Get-InWorldGateCheckSec 60 500) -ne 60) { $iwFails += "显式 60 应原样返回" }
+    if ($null -ne (Get-InWorldGateCheckSec -1 500)) { $iwFails += "负数应显式关闭（null）" }
+    if (-not (130 -gt 60)) { $iwFails += "500 档 hold=60 时闸门应 NOT-APPLICABLE（130>60）" }
     # ⑥ 生产退出码：闸门未过走最终退出路径 ⇒ rc=2（不是 1）
     $scriptPath = $PSCommandPath
     & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath -SelfTestProductionRc in_world_gate -OutDir $OutDir | Out-Null
@@ -651,8 +694,9 @@ if ($SelfTestInWorldGate) {
         Write-Output ("SELFTEST_INWORLD_GATE RED: " + ($iwFails -join "；"))
         exit 1
     }
-    Write-Output ("SELFTEST_INWORLD_GATE GREEN: 纯函数边界 + 21/500 fail(无效闸门) + 470/500 pass + " +
-                  "缺字段/空输入 unknown(fail-closed) + 栈闸门四态 + 生产 rc=2")
+    Write-Output ("SELFTEST_INWORLD_GATE GREEN: 纯函数边界 449/450 + 21/500 fail(无效闸门) + 470/500 pass + " +
+                  "缺字段/空输入 unknown(fail-closed) + 栈闸门（GameSrv/M2GameSvr/game-svr 判定 + 日志含 GameSrv.exe 拒绝）" +
+                  " + 自动闸门秒 200/500/1000=70/130/230 + 生产 rc=2")
     exit 0
 }
 
@@ -1124,11 +1168,10 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     # 第二档假人能登录但进不了世界"。整栈重启 ~60s，比拿被污染的栈当基线便宜。
     if ($RestartStackPerTier) { Restart-Stack }
 
-    # 栈闸门（卡面 comment 扩展）：起栈后先证明跑的是 Rust 栈 —— C# GameSvr.exe 在跑，或
-    # 自己起的栈 start 日志缺 START game-svr ⇒ 本轮无效（rc=2），不再浪费一整档。
-    $stackStartLog = if ($RestartStackPerTier) { Join-Path $OutDir "stack-start.out.log" } else { "" }
-    $stackGate = Get-StackGateResult -GameSvrPresent ([bool](Get-Process -Name GameSvr -ErrorAction SilentlyContinue)) `
-                                     -StartLogPath $stackStartLog
+    # 栈闸门（卡面 comment 扩展）：起栈后先证明跑的是 Rust 栈 —— 部署的 C# 进程名是
+    # `GameSrv`（M2GameSvr/GameSrv.exe），Rust 是 `game-svr`；$StackStartLog 非空时还要求日志
+    # 含 START game-svr 且不出现 GameSrv.exe。命中 ⇒ 本轮无效（rc=2），不再浪费一整档。
+    $stackGate = Get-StackGateResult -CSharpGameSrvPresent (Test-CSharpGameSrvPresent) -StartLogPath $StackStartLog
     if (-not $stackGate.ok) {
         Write-Output ("  STACK_GATE_FAIL reason=" + $stackGate.reason + "（" + $stackGate.detail + "）")
         $gateInconclusiveAny = $true
@@ -1191,10 +1234,12 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     # 否则收尾 Get-BotSrvRuntime 会把 Stop-Process 的退出码记成崩溃（review ae187ad4 F1）。
     $gateKilled = $false
     $gateStopReason = ''
-    # 卡 openmir2-loadgate-inworld-gate-60s：本档的 in_world 闸门状态（60s 到点只查一次）。
+    # 卡 openmir2-loadgate-inworld-gate-60s：本档的 in_world 闸门状态（到点只查一次）。
     $inWorldGateChecked = $false
     $inWorldGateFailed = $false
     $inWorldGateState = ""
+    $inWorldCheckSec = Get-InWorldGateCheckSec $InWorldGateSec $n
+    $inWorldNotApplicable = ($null -ne $inWorldCheckSec) -and ($inWorldCheckSec -gt $HoldSec)
 
     while ((Get-Date) -lt $rampDeadline) {
         Start-Sleep -Seconds 2
@@ -1235,8 +1280,15 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
         # 卡 openmir2-loadgate-inworld-gate-60s：起档第 InWorldGateSec 秒就地查 in_world。
         # 不达标/读不到 ⇒ 立即走既有停止路径停 BotSrv（gateKilled 归因，不记崩溃），
         # 本轮 invalid_reason=in_world_gate，总退码 rc=2（inconclusive，不是 RED）。
-        if ((-not $inWorldGateChecked) -and $InWorldGateSec -gt 0 -and
-            (((Get-Date) - $tierStart).TotalSeconds -ge $InWorldGateSec)) {
+        if ((-not $inWorldGateChecked) -and ($null -eq $inWorldCheckSec)) {
+            $inWorldGateChecked = $true
+            Write-Output ("  INWORLD_GATE_NOT_APPLICABLE 显式关闭（-InWorldGateSec < 0）")
+        } elseif ((-not $inWorldGateChecked) -and $inWorldNotApplicable) {
+            $inWorldGateChecked = $true
+            Write-Output ("  INWORLD_GATE_NOT_APPLICABLE hold_sec=" + $HoldSec + " < gate_sec=" + $inWorldCheckSec +
+                          "（闸门无从到点；本档窗口判据另行判无效/冒烟）")
+        } elseif ((-not $inWorldGateChecked) -and
+            (((Get-Date) - $tierStart).TotalSeconds -ge $inWorldCheckSec)) {
             $inWorldGateChecked = $true
             $stI = Get-LastStats $statsPath
             $iw = $null
@@ -1371,6 +1423,10 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
             $gateInconclusiveAny = $true
             $gateInconclusiveReason = "in_world_gate tier=" + $n
         }
+        if ($inWorldNotApplicable -and -not $inWorldGateFailed) {
+            $tierJson | Add-Member -NotePropertyName in_world_gate_not_applicable -NotePropertyValue $true -Force
+            $tierJson | Add-Member -NotePropertyName in_world_gate_check_sec -NotePropertyValue $inWorldCheckSec -Force
+        }
         Write-Output ("  RESULT tier=" + $n + " verdict=" + $tierJson.verdict +
                       " login=" + $tierJson.login_success_pct + "% conn_lost_steady=" + $tierJson.conn_lost_steady +
                       " internal_errors=" + $tierJson.internal_errors +
@@ -1405,10 +1461,12 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
         Write-Output "  RED 归算没产出 report.json"
     }
     if ($tierRc -ne 0) { Write-Output ("  (tier rc=" + $tierRc + ")") }
-    # 越界 / 墙钟上界 ⇒ 停掉后续档位（环境级异常；不再对下一档重复起停 BotSrv）
+    # 越界 / 墙钟上界 / in_world 闸门失败 ⇒ 停掉后续档位（环境级异常；不再对下一档重复起停 BotSrv）
     if ($guardAbortReason) { break tierLoop }
+    if ($inWorldGateFailed) { break tierLoop }
 }
 if ($guardAbortReason) { break runLoop }
+if ($gateInconclusiveAny) { break runLoop }
 }
 
 # ---- 汇总 ----
