@@ -2792,6 +2792,8 @@ mod tests {
     /// 期望：oracle 语义（候选直接作 `SessionContainer` 键）下无撞号概率
     /// `P = Π_{i=0}^{999}(1 - i/10000) ≈ e^{-1000·999/2/10000} ≈ 2.1e-22` ⇒ 实际必然撞号；
     /// 新语义（`claim_sid` 顺序找空闲键）下 1000 个 `SessionId` 两两不同。
+    /// 用例内按占用模型算出生日期望 `E[碰撞] ≈ 48.3`、`σ ≈ 6.6`，打印
+    /// `BIRTHDAY_PROOF …` 并断言实测碰撞数落在期望 ±4σ 内（同时断言 ≥1）。
     ///
     /// 牙：`claim_sid` 分配分支改回直接返回候选（oracle 覆盖）⇒ 新语义侧出现重复 ⇒ 红。
     #[test]
@@ -2803,9 +2805,33 @@ mod tests {
             .collect();
         // oracle 语义：候选值直接当会话键 ⇒ 重复即覆盖（后者顶掉前者的路由）。
         let old_distinct: std::collections::HashSet<u16> = candidates.iter().copied().collect();
+        let dups = N - old_distinct.len();
+        // 生日期望（占用模型）：E[distinct] = m(1-(1-1/m)^n)，E[碰撞] = n - E[distinct]；
+        // Var(碰撞) = m·p(1-p) + m(m-1)·((1-2/m)^n - (1-1/m)^{2n})，p = E[distinct]/m。
+        // m = SESSION_ID_SPACE = 10_000，n = 1000 ⇒ E[碰撞] ≈ 48.3、σ ≈ 6.6。
+        let m = f64::from(SESSION_ID_SPACE);
+        let n = f64::from(u32::try_from(N).expect("样本量在 u32 内"));
+        let expected_distinct = m * (1.0 - (1.0 - 1.0 / m).powf(n));
+        let expected_dups = n - expected_distinct;
+        let q = 1.0 - 1.0 / m;
+        let p = expected_distinct / m;
+        let var_dups =
+            m * p * (1.0 - p) + m * (m - 1.0) * ((1.0 - 2.0 / m).powf(n) - q.powf(2.0 * n));
+        let sigma = var_dups.max(0.0).sqrt();
+        eprintln!(
+            "BIRTHDAY_PROOF n={N} space={SESSION_ID_SPACE} old_distinct={} dups={dups} E[dups]={expected_dups:.1} sigma={sigma:.1} band=[{:.1},{:.1}]",
+            old_distinct.len(),
+            expected_dups - 4.0 * sigma,
+            expected_dups + 4.0 * sigma
+        );
         assert!(
-            old_distinct.len() < N,
-            "固定种子 n=1000 / 空间 10^4：oracle 语义必须出现撞号（无撞号概率 ≈ 2.1e-22）"
+            dups >= 1,
+            "固定种子 n=1000 / 空间 10^4：oracle 语义必须出现撞号（无撞号概率 ≈ 2.1e-22；实测 dups={dups}）"
+        );
+        assert!(
+            (f64::from(u32::try_from(dups).expect("碰撞数在 u32 内")) - expected_dups).abs()
+                <= 4.0 * sigma,
+            "实测碰撞数必须落在生日期望 ±4σ 内：dups={dups} E={expected_dups:.1} σ={sigma:.1}"
         );
         // 新语义：逐条经生产接缝 `claim_sid` 分配唯一键。
         let mut slots = SessionSlots::new(N);
