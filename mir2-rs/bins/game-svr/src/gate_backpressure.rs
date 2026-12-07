@@ -154,6 +154,260 @@ pub(crate) struct Note {
     pub(crate) summary_json: Option<String>,
 }
 
+/// 卡 `openmir2-gate-noncritical-flood`（2026-12-08）：turn 帧合并槽开关（**默认关**；`=1` 开）。
+///
+/// 只对「本来就会丢」的非关键帧生效（见 `lib.rs::send_noncritical` 的两个丢弃分支），
+/// 且只收 `SM_TURN(10)` / `SM_FEATURECHANGED(41)`（按 `(session, actor)` 留最新一帧）。
+/// 窗口证据（2k 对拍 + gate stats 复算下降）后再单独一次变更翻默认开。
+pub(crate) const ENV_COALESCE: &str = "MIR2_GATE_COALESCE";
+
+/// 合并槽每会话帧数上限（总监 2026-12-08 定：256 actor/会话）。
+pub(crate) const COALESCE_SESSION_MAX_FRAMES: usize = 256;
+
+/// 合并槽每条 gate 线帧数上限（总监 2026-12-08 定：4096 帧/gate）。
+pub(crate) const COALESCE_GATE_MAX_FRAMES: usize = 4096;
+
+/// 合并槽空闲排空节拍（`gate_conn` select 定时臂；槽非空且可直发时 ≤100ms 内排空）。
+pub(crate) const COALESCE_IDLE_FLUSH_MS: i64 = 100;
+
+/// 可合并的 ident：turn 对（`SM_TURN` + `SM_FEATURECHANGED`，`RM_TURN` 支成对产生）。
+///
+/// 依据：两帧的内层 12B 命令头都带 actor 的 `Recog`，且「最新值即真相」；
+/// 其余非关键 ident 维持现状丢弃（动作动画一次性；移动帧合并会改客户端插值，见卡面）。
+#[must_use]
+pub(crate) fn coalescible_ident(ident: u16) -> bool {
+    ident == mir2_protocol::messages::SM_TURN || ident == mir2_protocol::messages::SM_FEATURECHANGED
+}
+
+/// 合并槽开关（进程级读一次；缺省 0，只有 `=1` 才开）。
+pub(crate) fn coalesce_enabled_from_env() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os(ENV_COALESCE).is_some_and(|v| v == "1"))
+}
+
+/// 合并槽计数快照（汇总/NDJSON 用；`current` 是 gauge，`max` 是高水位）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CoalesceSnapshot {
+    pub(crate) current: usize,
+    pub(crate) max: usize,
+    pub(crate) sent: u64,
+    pub(crate) overwritten: u64,
+    pub(crate) overflow: u64,
+    pub(crate) purged: u64,
+}
+
+/// `(session, actor, ident)`：session 是网关 `SessionId`，actor 是内层命令头 `Recog`。
+type CoalesceKey = (u32, i32, u16);
+
+#[derive(Debug)]
+struct SlotEntry {
+    seq: u64,
+    wire: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+struct SessionSlots {
+    count: usize,
+}
+
+/// 卡 `openmir2-gate-noncritical-flood`：**非关键 turn 帧合并槽**（默认关闭）。
+///
+/// 语义：只在「本来会丢」的决策点收帧（`send_noncritical` 的两个丢弃分支），同键
+/// `(session, actor, ident)` **覆盖为最新**；`flush` 与直发同条件（`SendChecked == 0` 且
+/// 关键队列空），按 `(session, actor, ident)` 升序发出（同 actor 的 10 必先于 41）。
+/// **绝不越过关键帧积压、绝不改关键帧/直发路径。**
+///
+/// 有界：每会话 [`COALESCE_SESSION_MAX_FRAMES`] 帧、每 gate 线 [`COALESCE_GATE_MAX_FRAMES`] 帧；
+/// 超限逐出**最旧**（按插入序 `seq`）并计数 `overflow`。内存上界 ≈ 4096 帧 × 帧长
+/// （turn 帧通常 <150B）≈ 数百 KiB/gate 线，与既有 5MiB 队列口径同阶。
+#[derive(Debug)]
+pub(crate) struct CoalesceSlots {
+    enabled: bool,
+    slots: std::collections::BTreeMap<CoalesceKey, SlotEntry>,
+    per_session: HashMap<u32, SessionSlots>,
+    /// 全局最旧候选（惰性失效：堆顶 `seq` 与槽内不符即过期）；超 2×槽数+64 时重建。
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, CoalesceKey)>>,
+    next_seq: u64,
+    sent: u64,
+    overwritten: u64,
+    overflow: u64,
+    purged: u64,
+    max: usize,
+}
+
+impl Default for CoalesceSlots {
+    fn default() -> Self {
+        Self::new(coalesce_enabled_from_env())
+    }
+}
+
+impl CoalesceSlots {
+    /// 显式开关（测试与生产 `KeepAlive::default()` 都走这里）。
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            slots: std::collections::BTreeMap::new(),
+            per_session: HashMap::new(),
+            heap: std::collections::BinaryHeap::new(),
+            next_seq: 1,
+            sent: 0,
+            overwritten: 0,
+            overflow: 0,
+            purged: 0,
+            max: 0,
+        }
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// 测试读取面：某键是否仍在槽内。
+    #[cfg(test)]
+    pub(crate) fn contains(&self, session: u16, actor: i32, ident: u16) -> bool {
+        self.slots.contains_key(&(u32::from(session), actor, ident))
+    }
+
+    pub(crate) fn snapshot(&self) -> CoalesceSnapshot {
+        CoalesceSnapshot {
+            current: self.slots.len(),
+            max: self.max,
+            sent: self.sent,
+            overwritten: self.overwritten,
+            overflow: self.overflow,
+            purged: self.purged,
+        }
+    }
+
+    /// 入槽（同键覆盖为最新）。关闭时零副作用返回 `false`。
+    pub(crate) fn insert(&mut self, session: u16, actor: i32, ident: u16, wire: &[u8]) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let key: CoalesceKey = (u32::from(session), actor, ident);
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        if let Some(entry) = self.slots.get_mut(&key) {
+            entry.seq = seq;
+            entry.wire.clear();
+            entry.wire.extend_from_slice(wire);
+            self.overwritten += 1;
+            self.heap.push(std::cmp::Reverse((seq, key)));
+            self.compact_heap();
+            return true;
+        }
+        let session_key = u32::from(session);
+        if self.per_session.get(&session_key).map_or(0, |s| s.count) >= COALESCE_SESSION_MAX_FRAMES
+        {
+            self.evict_oldest_in_session(session_key);
+        }
+        if self.slots.len() >= COALESCE_GATE_MAX_FRAMES {
+            self.evict_oldest_global();
+        }
+        self.slots.insert(
+            key,
+            SlotEntry {
+                seq,
+                wire: wire.to_vec(),
+            },
+        );
+        self.per_session.entry(session_key).or_default().count += 1;
+        self.heap.push(std::cmp::Reverse((seq, key)));
+        self.max = self.max.max(self.slots.len());
+        self.compact_heap();
+        true
+    }
+
+    /// 取按 `(session, actor, ident)` 最靠前的一帧（同 actor 的 10 必先于 41）。为空 ⇒ `None`。
+    pub(crate) fn pop_first(&mut self) -> Option<Vec<u8>> {
+        let (key, entry) = self.slots.pop_first()?;
+        let mut drop_session = false;
+        if let Some(s) = self.per_session.get_mut(&key.0) {
+            s.count = s.count.saturating_sub(1);
+            drop_session = s.count == 0;
+        }
+        if drop_session {
+            self.per_session.remove(&key.0);
+        }
+        self.sent += 1;
+        Some(entry.wire)
+    }
+
+    /// 会话释放：清掉该 `SessionId` 的全部槽帧（防 SessionId 复用误投）。返回清理帧数。
+    pub(crate) fn purge_session(&mut self, session: u16) -> usize {
+        let session = u32::from(session);
+        let keys: Vec<CoalesceKey> = self
+            .slots
+            .range((session, i32::MIN, 0u16)..=(session, i32::MAX, u16::MAX))
+            .map(|(k, _)| *k)
+            .collect();
+        for key in &keys {
+            self.slots.remove(key);
+        }
+        self.per_session.remove(&session);
+        self.purged += keys.len() as u64;
+        keys.len()
+    }
+
+    /// 会话内逐出最旧一帧：会话内 ≤ `COALESCE_SESSION_MAX_FRAMES` 项，且只在「新 actor」超限时
+    /// 发生（覆盖热路径不触发），扫描代价有界。
+    fn evict_oldest_in_session(&mut self, session: u32) {
+        let mut victim: Option<(u64, CoalesceKey)> = None;
+        for (key, entry) in self
+            .slots
+            .range((session, i32::MIN, 0u16)..=(session, i32::MAX, u16::MAX))
+        {
+            match victim {
+                None => victim = Some((entry.seq, *key)),
+                Some((s, _)) if entry.seq < s => victim = Some((entry.seq, *key)),
+                Some(_) => {}
+            }
+        }
+        if let Some((_, key)) = victim {
+            self.remove_slot(key);
+        }
+    }
+
+    fn evict_oldest_global(&mut self) {
+        while let Some(std::cmp::Reverse((seq, key))) = self.heap.pop() {
+            if self.slots.get(&key).is_some_and(|e| e.seq == seq) {
+                self.remove_slot(key);
+                return;
+            }
+        }
+    }
+
+    fn remove_slot(&mut self, key: CoalesceKey) {
+        if self.slots.remove(&key).is_none() {
+            return;
+        }
+        self.overflow += 1;
+        let mut drop_session = false;
+        if let Some(s) = self.per_session.get_mut(&key.0) {
+            s.count = s.count.saturating_sub(1);
+            drop_session = s.count == 0;
+        }
+        if drop_session {
+            self.per_session.remove(&key.0);
+        }
+    }
+
+    fn compact_heap(&mut self) {
+        if self.heap.len() <= 2 * self.slots.len() + 64 {
+            return;
+        }
+        self.heap = self
+            .slots
+            .iter()
+            .map(|(k, e)| std::cmp::Reverse((e.seq, *k)))
+            .collect();
+    }
+}
+
 /// 一条 gate 线（= `service_id` / oracle `GateIdx`）的背压计数。
 ///
 /// 口径：
@@ -186,6 +440,8 @@ pub(crate) struct DropStats {
     drop_noncritical_bytes: u64,
     /// 非关键帧直发成功数（`drop_noncritical + noncritical_sent` = 非关键通道收到总数）。
     noncritical_sent_frames: u64,
+    /// 卡 `openmir2-gate-noncritical-flood`：turn 帧合并槽计数快照（`current` 是 gauge）。
+    coalesce: CoalesceSnapshot,
     /// 关键帧溢出且**未进世界** ⇒ 拒绝登录（含 `GM_CLOSE` 明确失败）的帧数。
     reject_login_frames: u64,
     /// 关键帧溢出且**已进世界** ⇒ 只降级、不关会话的帧数。
@@ -527,6 +783,14 @@ impl DropStats {
     /// 非关键帧（AOI 瞬时帧）直发成功：只计数（失败面才需要日志/限速）。
     pub(crate) fn note_noncritical_sent(&mut self) {
         self.noncritical_sent_frames += 1;
+    }
+
+    /// 记录合并槽的最新快照（计数 + 深度 gauge），并按既有限速产出汇总行。
+    pub(crate) fn note_coalesce(&mut self, snap: CoalesceSnapshot, now: i64) -> Note {
+        self.coalesce = snap;
+        let mut out = Note::default();
+        self.summarize(&mut out, now);
+        out
     }
 
     /// 记录一次 **非关键帧收不了 ⇒ 立即丢弃**（永不入队、永不关会话）。
@@ -1009,6 +1273,10 @@ impl DropStats {
             || self.oversize_frames > 0
             || self.drop_noncritical_frames > 0
             || self.noncritical_sent_frames > 0
+            || self.coalesce.sent > 0
+            || self.coalesce.overwritten > 0
+            || self.coalesce.overflow > 0
+            || self.coalesce.purged > 0
             || self.queued_admission_sessions > 0
             || self.released_admission_sessions > 0
             || self.rejected_by_age > 0
@@ -1076,7 +1344,7 @@ impl DropStats {
              queue_disabled_frames={} flushed_frames={} flushed_bytes={} flush_waits={} \
              timeout_flushes={} overflow_frames={} overflow_bytes={} oversize_frames={} \
              oversize_bytes={} rejected_sessions={} close_failures={} \
-             drop_noncritical_frames={} drop_noncritical_bytes={} noncritical_sent_frames={} \
+             drop_noncritical_frames={} drop_noncritical_bytes={} noncritical_sent_frames={} coalesce_slots_current={} coalesce_slots_max={} coalesce_sent_frames={} coalesce_overwritten_frames={} coalesce_overflow_frames={} coalesce_purged_frames={} \
              reject_login_frames={} degrade_inworld_frames={} degraded_sessions_total_capped={} \
              degraded_sessions_current={} close_inworld_sessions={} purged_frames={} \
              dequeued_oversize_frames={} max_depth_frames_hw={} max_depth_bytes_hw={} \
@@ -1104,6 +1372,12 @@ impl DropStats {
             self.drop_noncritical_frames,
             self.drop_noncritical_bytes,
             self.noncritical_sent_frames,
+            self.coalesce.current,
+            self.coalesce.max,
+            self.coalesce.sent,
+            self.coalesce.overwritten,
+            self.coalesce.overflow,
+            self.coalesce.purged,
             self.reject_login_frames,
             self.degrade_inworld_frames,
             self.degraded_sessions.len(),
@@ -1144,7 +1418,7 @@ impl DropStats {
              \"overflow_frames\":{},\"overflow_bytes\":{},\"oversize_frames\":{},\
              \"oversize_bytes\":{},\"rejected_sessions\":{},\"close_failures\":{},\
              \"drop_noncritical_frames\":{},\"drop_noncritical_bytes\":{},\
-             \"noncritical_sent_frames\":{},\"reject_login_frames\":{},\
+             \"noncritical_sent_frames\":{},\"coalesce_slots_current\":{},\"coalesce_slots_max\":{},\"coalesce_sent_frames\":{},\"coalesce_overwritten_frames\":{},\"coalesce_overflow_frames\":{},\"coalesce_purged_frames\":{},\"reject_login_frames\":{},\
              \"degrade_inworld_frames\":{},\"degraded_sessions_total_capped\":{},\
              \"degraded_sessions_current\":{},\"close_inworld_sessions\":{},\
              \"purged_frames\":{},\"dequeued_oversize_frames\":{},\
@@ -1174,6 +1448,12 @@ impl DropStats {
             self.drop_noncritical_frames,
             self.drop_noncritical_bytes,
             self.noncritical_sent_frames,
+            self.coalesce.current,
+            self.coalesce.max,
+            self.coalesce.sent,
+            self.coalesce.overwritten,
+            self.coalesce.overflow,
+            self.coalesce.purged,
             self.reject_login_frames,
             self.degrade_inworld_frames,
             self.degraded_sessions.len(),
@@ -1736,5 +2016,89 @@ mod tests {
             s.flushed_frames() + s.purged_frames() + s.dequeued_oversize_frames() + q.len() as u64;
         assert_eq!(lhs, rhs, "队列账目必须闭合：queued={lhs} rhs={rhs}");
         assert_eq!(s.last_depth_frames, q.len(), "当前深度必须等于队列实际长度");
+    }
+
+    // ---- 卡 `openmir2-gate-noncritical-flood`：合并槽 ----
+
+    /// 默认关闭时零副作用：不入槽、不分配、不计数。
+    #[test]
+    fn coalesce_off_is_transparent() {
+        let mut c = CoalesceSlots::new(false);
+        assert!(!c.insert(7, 77, 10, &[1, 2, 3]));
+        assert!(c.is_empty());
+        assert_eq!(c.snapshot(), CoalesceSnapshot::default());
+        assert!(c.pop_first().is_none());
+    }
+
+    /// 同键覆盖为最新；冲刷按 `(session, actor, ident)` 升序（同 actor 的 10 先于 41）。
+    #[test]
+    fn coalesce_keeps_latest_per_key_and_flushes_in_key_order() {
+        let mut c = CoalesceSlots::new(true);
+        for i in 0..3u8 {
+            assert!(c.insert(7, 77, 10, &[10, i]));
+            assert!(c.insert(7, 77, 41, &[41, i]));
+        }
+        let snap = c.snapshot();
+        assert_eq!(snap.current, 2, "同键只留一帧");
+        assert_eq!(snap.overwritten, 4, "3 次 10 + 3 次 41 ⇒ 4 次覆盖");
+        assert_eq!(c.pop_first(), Some(vec![10, 2]), "必须是最新一转");
+        assert_eq!(c.pop_first(), Some(vec![41, 2]), "10 必须先于 41");
+        assert!(c.pop_first().is_none());
+        assert_eq!(c.snapshot().sent, 2);
+    }
+
+    /// 每会话上限 256：超限逐出最旧并计入 overflow（不无界增长）。
+    #[test]
+    fn coalesce_session_cap_evicts_oldest_and_counts() {
+        let mut c = CoalesceSlots::new(true);
+        let extra = 44i32;
+        for actor in 0..(i32::try_from(COALESCE_SESSION_MAX_FRAMES).unwrap() + extra) {
+            assert!(c.insert(7, actor, 10, &[1]));
+        }
+        let snap = c.snapshot();
+        assert_eq!(snap.current, COALESCE_SESSION_MAX_FRAMES);
+        assert_eq!(snap.overflow, u64::try_from(extra).unwrap());
+        assert!(!c.contains(7, 0, 10), "最旧的必须先被逐出");
+        assert!(c.contains(7, extra, 10), "新 actor 必须留住");
+        let mut flushed = 0usize;
+        while c.pop_first().is_some() {
+            flushed += 1;
+        }
+        assert_eq!(flushed, COALESCE_SESSION_MAX_FRAMES);
+    }
+
+    /// 每条 gate 线上限 4096（跨会话合计）：超限逐出全局最旧并计入 overflow。
+    #[test]
+    fn coalesce_gate_cap_evicts_oldest_across_sessions() {
+        let mut c = CoalesceSlots::new(true);
+        let (sessions, per_session) = (20u16, 250i32);
+        for session in 0..sessions {
+            for actor in 0..per_session {
+                assert!(c.insert(session, actor, 10, &[1]));
+            }
+        }
+        let total = usize::from(sessions) * usize::try_from(per_session).unwrap();
+        let snap = c.snapshot();
+        assert_eq!(snap.current, COALESCE_GATE_MAX_FRAMES);
+        assert_eq!(
+            snap.overflow,
+            u64::try_from(total - COALESCE_GATE_MAX_FRAMES).unwrap()
+        );
+        assert!(!c.contains(0, 0, 10), "全局最旧必须被逐出");
+        assert!(c.contains(19, 249, 10), "最新插入必须留住");
+    }
+
+    /// 会话释放清理只删该 `SessionId` 的槽帧（防 SessionId 复用误投），并计入 purged。
+    #[test]
+    fn coalesce_purge_session_removes_only_that_session() {
+        let mut c = CoalesceSlots::new(true);
+        assert!(c.insert(7, 1, 10, &[1]));
+        assert!(c.insert(7, 1, 41, &[2]));
+        assert!(c.insert(8, 1, 10, &[3]));
+        assert_eq!(c.purge_session(7), 2);
+        assert_eq!(c.purge_session(7), 0, "重复清理无副作用");
+        assert_eq!(c.snapshot().current, 1);
+        assert_eq!(c.snapshot().purged, 2);
+        assert_eq!(c.pop_first(), Some(vec![3]));
     }
 }

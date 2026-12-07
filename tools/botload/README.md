@@ -195,6 +195,13 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRe
   socket 处理器/系统调用、证据链、进程级钩子）；负例（处理器不抛异常、ConnectionReset 等生命周期码不串类）；
   断言 JSON 键集合 == 类别表、`internal_errors == Σ(feeds_internal 类别)`、真实 `LoadMetrics.Init/Flush`
   落盘的 `error_census` 逐类数值一致。删任一计数器/类别必红（见 `docs/botsrv-error-census-20261115.md`）。
+- `gate_stats_recompute.py --selftest`（卡 `openmir2-gate-noncritical-flood`）：读 game-svr 的
+  `gate_stats.ndjson`（`MIR2_GATE_STATS_OUT`）做**只读账本复算**——首尾差分出窗口
+  `drop_noncritical` / `noncritical_sent` / `coalesce_*`，按「丢弃率 >50% 且 top2 ident ∈ {10,41}」
+  识别 turn 洪泛；`--expect-coalesce on|off` 校验合并开关与槽计数一致（on 零活动 / off 有计数都 RED），
+  `--before/--after` 两跑对照（drop 下降只算读数，RED 只源于结构检查：缺字段 fail-closed、
+  `coalesce_slots_max > 4096` 判有界性破坏）。字段名写死、不写死任何档位数字；
+  服务内牙与设计见 `docs/gate-noncritical-coalesce-20261208.md`。
 - `load_report.py selftest`：分位数正确 / **尾部敏感**（挪走 20 个慢样本 P99 必须 150→5）/ 登录没达阈值判红 /
   掉线分爬坡与稳态 / 内存斜率（线性 1MB/s vs 平坦 0）/ **阈值牙齿**（同一份 960/1000 产物：阈值 100 ⇒ RED、
   阈值 95 ⇒ GREEN，判定必须随阈值变）/ **残余丢包方向判据**（`rx_bytes==0` ⇒ 上游；`rx_bytes>0` 且无 `529` ⇒ 假人侧；
