@@ -334,6 +334,12 @@ BotSrv 的挂机/移动层建立在**跨假人共享的全局态**上（`MShare.
   `tick_missing: true` / `tick_missing_acknowledged: true` / `missing_tick_note: 本次未采集 tick P99`。
   没有这个开关，`--criteria login,conn` **不再**能把 0 样本产物变成 GREEN（`load_report.py selftest` 有回归断言，
   把判定改回旧写法立刻红）。
+  **缺因必须点名**（卡 `openmir2-loadgate-tick-sample-missing`）：缺样本时报告带 `tick_missing_cause` ——
+  `ack_without_valid_rtime`（GD ack 帧已到 BotSrv，但 rtime 为空/非正 ⇒ 不记样本）、
+  `probe_not_armed_or_not_in_world`（探针没武装/没进世界）、`no_ack`（探针发了动作但一帧 ack 没回）、
+  `counters_missing`（计数缺失/不可用，fail-closed）；`fails` 文案同时带
+  `act_frames / good_tick_frames / probe_sent / tick_samples` 四个计数，`--allow-missing-tick` 的
+  `missing_tick_note` 也带同一缺因。判定语义（缺样本默认 RED、开关放行）不变。
 - **多档连跑必须 `-RestartStackPerTier`（含第一档）**：本脚本用的是 `Restart-Stack`，
   它**不能**把 `start-all.ps1` 的输出接成管道再等它退出——服务进程会继承管道写端，父进程退出后管道不关闭 ⇒
   调用方永久挂住（上一批"多档连跑要杀任务树"的真因）。现在的做法：stop 重定向到文件、start 用独立进程起、
