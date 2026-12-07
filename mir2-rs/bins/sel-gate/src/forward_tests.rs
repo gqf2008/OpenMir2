@@ -19,11 +19,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mir2_protocol::frame::ServerDataPacket;
+use mir2_protocol::frame::{
+    encode_client_frame, encode_server_frame, CommandMessage, ServerDataPacket,
+};
 use mir2_protocol::internal::{ServerDataMessage, ServerDataType};
+use mir2_protocol::messages::{grobal2::PacketCode, CM_SELCHR, SM_STARTPLAY};
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 
 /// 假 DBSrv 收到的内部帧记录。
 #[derive(Debug, Clone)]
@@ -37,6 +41,27 @@ struct FakeDbsrv {
     port: u16,
     frames: Arc<Mutex<Vec<Frame>>>,
     entered: Arc<AtomicBool>,
+    /// Enter 帧里的会话 SocketId（回下行帧时要带同一个）。
+    socket_id: Arc<Mutex<Option<String>>>,
+    /// 测试主动给客户端回帧的通道。
+    out_tx: mpsc::UnboundedSender<ServerDataMessage>,
+}
+
+impl FakeDbsrv {
+    fn socket_id(&self) -> String {
+        self.socket_id.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    /// 以 `Data` 内部帧把一帧原始客户端字节回给 SelGate（后者原样写给客户端）。
+    fn send_data(&self, socket_id: &str, data: Vec<u8>) {
+        self.out_tx
+            .send(ServerDataMessage::new(
+                ServerDataType::Data,
+                socket_id,
+                data,
+            ))
+            .expect("fake dbsrv 下行通道已关闭");
+    }
 }
 
 /// 起假 DBSrv：按内部帧协议（6B 头 + MemoryPack 体）累积收帧。
@@ -45,13 +70,33 @@ async fn spawn_fake_dbsrv() -> FakeDbsrv {
     let port = listener.local_addr().unwrap().port();
     let frames: Arc<Mutex<Vec<Frame>>> = Arc::new(Mutex::new(Vec::new()));
     let entered = Arc::new(AtomicBool::new(false));
+    let socket_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerDataMessage>();
     let f2 = Arc::clone(&frames);
     let e2 = Arc::clone(&entered);
+    let sid2 = Arc::clone(&socket_id);
     tokio::spawn(async move {
         let Ok((sock, _)) = listener.accept().await else {
             return;
         };
-        let (mut rd, _wr) = sock.into_split();
+        let (mut rd, mut wr) = sock.into_split();
+        // 主动下行：测试给的 Data 帧按内部帧协议写回 SelGate。
+        tokio::spawn(async move {
+            while let Some(msg) = out_rx.recv().await {
+                let body = msg.to_bytes();
+                #[allow(clippy::cast_possible_truncation)]
+                let packet = ServerDataPacket {
+                    packet_code: PacketCode,
+                    packet_len: body.len() as u16,
+                };
+                if wr.write_all(&packet.to_bytes()).await.is_err() {
+                    break;
+                }
+                if wr.write_all(&body).await.is_err() {
+                    break;
+                }
+            }
+        });
         loop {
             let mut head = [0u8; ServerDataPacket::SIZE];
             if rd.read_exact(&mut head).await.is_err() {
@@ -69,6 +114,7 @@ async fn spawn_fake_dbsrv() -> FakeDbsrv {
             };
             if msg.kind == ServerDataType::Enter {
                 e2.store(true, Ordering::SeqCst);
+                *sid2.lock().unwrap() = Some(msg.socket_id.clone());
             }
             f2.lock().unwrap().push(Frame {
                 kind: msg.kind,
@@ -81,6 +127,8 @@ async fn spawn_fake_dbsrv() -> FakeDbsrv {
         port,
         frames,
         entered,
+        socket_id,
+        out_tx,
     }
 }
 
@@ -163,4 +211,124 @@ async fn delivers_enter_then_client_frame_as_data() {
     .await
     .expect("客户端帧未以 Data 到达假 DBSrv（M-F「断转发」变异咬红）");
     assert!(!data.socket_id.is_empty(), "Data 必须带会话 SocketId");
+}
+
+/// 卡 `openmir2-selchr-observability` 的接线牙：`CM_SELCHR` 上行透传与 `SM_STARTPLAY(525)`
+/// 下行回帧必须各让网关侧对应计数 +1（生产收包/回写链路，不是纯函数）。
+///
+/// 改坏必红：删 `client_loop` 的上行观察 ⇒ `selchr_uplink` 不涨；
+/// 删 writer 任务的下行观察 ⇒ `downlink_525` 不涨。
+/// 全局计数与模块单测共用，故整段持 `test_lock` 串行。
+#[allow(clippy::await_holding_lock)] // 全局计数：与 `selchr_telemetry` 单测串行
+#[tokio::test]
+async fn observes_selchr_uplink_and_downlink() {
+    let _g = crate::selchr_telemetry::test_lock();
+    crate::selchr_telemetry::reset_for_tests();
+
+    let dbsrv = spawn_fake_dbsrv().await;
+    let dir = std::env::temp_dir().join(format!("sg-selchr-tel-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let gate_port = free_port();
+    let conf = dir.join("config.conf");
+    write_conf(&conf, dbsrv.port, gate_port);
+    let args = vec![conf.to_string_lossy().into_owned()];
+    tokio::spawn(async move {
+        let _ = crate::run_inner(&args).await;
+    });
+
+    let mut cli = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(c) = TcpStream::connect(("127.0.0.1", gate_port)).await {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("3s 内网关面不可连（sel-gate 未起？）");
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !dbsrv.entered.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("未收到 Enter");
+
+    // 上行：一帧合法 CM_SELCHR；假 DBSrv 收到同一字节 ⇒ 计数 +1。
+    let selchr = encode_client_frame(
+        &CommandMessage {
+            recog: 0,
+            ident: CM_SELCHR,
+            param: 0,
+            tag: 0,
+            series: 0,
+        },
+        b"",
+    );
+    cli.write_all(&selchr).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let seen = {
+                let f = dbsrv.frames.lock().unwrap();
+                f.iter()
+                    .any(|x| x.kind == ServerDataType::Data && x.data == selchr)
+            };
+            if seen {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("CM_SELCHR 未以 Data 到达假 DBSrv");
+    assert_eq!(
+        crate::selchr_telemetry::uplink_count(),
+        1,
+        "上行观察必须恰好 +1（删 hook ⇒ 0）"
+    );
+
+    // 下行：假 DBSrv 回一帧 525；客户端收到 ⇒ 计数 +1。
+    let sid = dbsrv.socket_id();
+    assert!(!sid.is_empty(), "Enter 必须带 SocketId");
+    let f525 = encode_server_frame(
+        &CommandMessage {
+            recog: 0,
+            ident: SM_STARTPLAY,
+            param: 0,
+            tag: 0,
+            series: 0,
+        },
+        b"",
+    );
+    dbsrv.send_data(&sid, f525);
+
+    let mut got = Vec::new();
+    let mut buf = [0u8; 512];
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let n = cli.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+            if mir2_protocol::frame::decode_server_frame(&got).is_ok() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("3s 内客户端未收到 525 下行帧");
+    let head = mir2_protocol::frame::decode_server_frame(&got)
+        .expect("下行帧必须可解析")
+        .head;
+    assert_eq!(head.ident, SM_STARTPLAY, "下行帧 ident 应为 525");
+    assert_eq!(
+        crate::selchr_telemetry::downlink_525_count(),
+        1,
+        "下行观察必须恰好 +1（删 hook ⇒ 0）"
+    );
+    assert_eq!(crate::selchr_telemetry::downlink_526_count(), 0);
+
+    std::fs::remove_dir_all(&dir).ok();
 }

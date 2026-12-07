@@ -13,10 +13,9 @@ namespace DBSrv.Services.Impl
     /// </summary>
     public class UserService : IService
     {
-        /// **入口遥测**（卡 `openmir2-entry-telemetry`）：`SM_STARTPLAY(525)` 发出数与失败数。
-        /// 只做旁路计数与每 100 条一行汇总，**不改任何业务分支**。
-        private static long _startPlaySent;
-        private static long _startPlayFail;
+        /// **入口遥测**（卡 `openmir2-entry-telemetry` / `openmir2-selchr-observability`）：
+        /// `SM_STARTPLAY(525)` 发出数、`SM_STARTFAIL(526)` 失败数与 SELCHR 三阶段计数都在
+        /// `EntryTelemetry`（可单测 + 源码接线牙）；本类只做旁路调用，**不改任何业务分支**。
         private readonly SettingsModel _setting;
         private readonly IPlayDataStorage _playDataStorage;
         private readonly IPlayRecordStorage _playRecordStorage;
@@ -418,6 +417,15 @@ namespace DBSrv.Services.Impl
                     }
                     break;
                 case Messages.CM_SELCHR:
+                    // 卡 `openmir2-selchr-observability`：收到 SELCHR 即 +1；每 N 条打一行汇总。
+                    {
+                        long nSelchr = EntryTelemetry.SelchrSeen();
+                        long every = EntryTelemetry.SelchrSummaryEvery();
+                        if (nSelchr % every == 0)
+                        {
+                            LogService.Info($"[EntryTelemetry] selchr_seen={nSelchr} startplay_sent={EntryTelemetry.StartPlaySentCount()} startplay_fail={EntryTelemetry.StartPlayFailCount()} selchr_no_reply={EntryTelemetry.SelchrNoReplyCount()}");
+                        }
+                    }
                     if (userInfo.boChrQueryed)
                     {
                         if ((!string.IsNullOrEmpty(userInfo.sAccount)) && _loginService.CheckSession(userInfo.sAccount, userInfo.sUserIPaddr, userInfo.nSessionID))
@@ -429,11 +437,15 @@ namespace DBSrv.Services.Impl
                         }
                         else
                         {
+                            // 无 525/526：会话校验失败 ⇒ OutOfConnect（回踢线帧 SM_OUTOFCONNECTION，原实现同样不回 525/526）。
+                            EntryTelemetry.SelchrNoSession();
                             OutOfConnect(userInfo);
                         }
                     }
                     else
                     {
+                        // 无 525/526：未查询角色就发 SELCHR ⇒ 只记 WRN（原实现完全无回包）。
+                        EntryTelemetry.SelchrDoubleSend();
                         LogService.Warn("Double send SELCHR " + userInfo.sAccount + "/" + userInfo.sUserIPaddr);
                     }
                     break;
@@ -740,10 +752,11 @@ namespace DBSrv.Services.Impl
                 string sRouteMsg = EDCode.EncodeString(sRouteIp + "/" + (nRoutePort + nMapIndex));
                 SendUserSocket(curGate.ConnectionId, userInfo.SessionId, sDefMsg + sRouteMsg);
                 {
-                    long n = System.Threading.Interlocked.Increment(ref _startPlaySent);
-                    if (n % 100 == 0)
+                    long n = EntryTelemetry.StartPlaySent();
+                    long every = EntryTelemetry.SelchrSummaryEvery();
+                    if (n % every == 0)
                     {
-                        LogService.Info($"[EntryTelemetry] 525_sent={n} 525_fail={System.Threading.Interlocked.Read(ref _startPlayFail)}");
+                        LogService.Info($"[EntryTelemetry] 525_sent={n} 525_fail={EntryTelemetry.StartPlayFailCount()}");
                     }
                 }
                 _loginService.SetGlobaSessionPlay(userInfo.nSessionID);
@@ -753,10 +766,11 @@ namespace DBSrv.Services.Impl
             else
             {
                 // **入口遥测**：`SM_STARTFAIL`（走不到 525 的那一段）。与原实现同样只回一帧，不改分支。
-                long nFail = System.Threading.Interlocked.Increment(ref _startPlayFail);
-                if (nFail % 100 == 0)
+                long nFail = EntryTelemetry.StartPlayFail();
+                long everyFail = EntryTelemetry.SelchrSummaryEvery();
+                if (nFail % everyFail == 0)
                 {
-                    LogService.Info($"[EntryTelemetry] 525_sent={System.Threading.Interlocked.Read(ref _startPlaySent)} 525_fail={nFail}");
+                    LogService.Info($"[EntryTelemetry] 525_sent={EntryTelemetry.StartPlaySentCount()} 525_fail={nFail}");
                 }
                 SendUserSocket(curGate.ConnectionId, userInfo.SessionId, EDCode.EncodeMessage(Messages.MakeMessage(Messages.SM_STARTFAIL, 0, 0, 0, 0)));
             }

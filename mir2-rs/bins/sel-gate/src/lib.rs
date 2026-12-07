@@ -23,6 +23,7 @@ mod downstream;
 mod forward_tests;
 mod gbk;
 mod idle_timeout;
+mod selchr_telemetry;
 mod slots;
 
 use std::collections::HashMap;
@@ -98,6 +99,8 @@ pub(crate) async fn run_inner(args: &[String]) -> Result<()> {
         .first()
         .map_or_else(config::default_path, std::path::PathBuf::from);
     let cfg = config::load(&conf)?;
+    // 卡 `openmir2-selchr-observability`：汇总间隔由 conf 一次性配置（缺省 100）。
+    selchr_telemetry::init(cfg.selchr_summary_every);
     glog!(
         "INF",
         "角色网关启动：监听 {}:{} → 数据服务 {}:{}",
@@ -331,6 +334,10 @@ async fn client_loop(
     // 回写任务：把 DBSrv 发来的原始帧字节写给客户端
     let writer = tokio::spawn(async move {
         while let Some(buf) = rx.recv().await {
+            // 卡 `openmir2-selchr-observability`：下行 525/526 旁路计数（只读，不改写出字节）。
+            if let Some(line) = selchr_telemetry::observe_downlink_frame(&buf) {
+                glog!("INF", "{line}");
+            }
             if wr.write_all(&buf).await.is_err() {
                 break;
             }
@@ -389,6 +396,13 @@ async fn client_loop(
                             if let Ok(msg) = decode_client_frame(&frame) {
                                 if idle_timeout::refreshes_on_ident(msg.head.ident) {
                                     timer.refresh(now_ms());
+                                }
+                                // 卡 `openmir2-selchr-observability`：只数**确实要转发**的
+                                // CM_SELCHR（此处已过未就绪/非法攻击/未登记三道丢弃门）。
+                                if msg.head.ident == mir2_protocol::messages::CM_SELCHR {
+                                    if let Some(line) = selchr_telemetry::observe_uplink_selchr() {
+                                        glog!("INF", "{line}");
+                                    }
                                 }
                             }
                             let msg = ServerDataMessage {
@@ -598,6 +612,7 @@ mod bind_addr_teeth {
             gate_addr: "0.0.0.0".into(),
             gate_port: 0,
             client_timeout_ms: 60_000,
+            selchr_summary_every: 100,
         };
         let l = bind_gate_listener(&cfg).await.expect("bind 必须成功");
         assert!(
@@ -612,6 +627,7 @@ mod bind_addr_teeth {
             gate_addr: "127.0.0.1".into(),
             gate_port: 0,
             client_timeout_ms: 60_000,
+            selchr_summary_every: 100,
         };
         let l = bind_gate_listener(&cfg).await.expect("bind 必须成功");
         assert_eq!(
