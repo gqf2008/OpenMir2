@@ -2645,8 +2645,12 @@ namespace BotSrv.Player
 
         #region M1③ 退出路径夹具：进世界后发 CM_SOFTCLOSE（小退；默认关；白名单 M1-EXIT）
 
-        /// <summary>发送时刻（MShare.GetTickCount），-1=未武装。</summary>
+        /// <summary>发送时刻（MShare.GetTickCount）。**不再用 `-1` 当哨兵**：本机 uptime 超过 2^31 时
+        /// `Environment.TickCount` 为负，负数会被 `&lt; 0` 误判成“未武装”（见卡
+        /// `openmir2-botsrv-softclose-negative-tick`）。</summary>
         private int _softCloseAtTick = -1;
+        /// <summary>是否已武装（显式布尔，替代 `_softCloseAtTick &lt; 0` 哨兵）。</summary>
+        private bool _softCloseArmed;
         /// <summary>是否已发出（只发一次）。</summary>
         private bool _softCloseSent;
 
@@ -2658,6 +2662,7 @@ namespace BotSrv.Player
                 return;
             }
             _softCloseAtTick = MShare.GetTickCount() + MShare.g_nSoftCloseAfterWorldMs;
+            _softCloseArmed = true;
             MainOutMessage($"M1SOFTCLOSE arm after_ms={MShare.g_nSoftCloseAfterWorldMs}");
         }
 
@@ -2666,7 +2671,7 @@ namespace BotSrv.Player
         /// 不读不写跨假人共享世界态（同 T-22 纪律）。默认关时空转。</summary>
         private void SoftCloseTick()
         {
-            if (MShare.g_nSoftCloseAfterWorldMs <= 0 || _softCloseSent || _softCloseAtTick < 0)
+            if (MShare.g_nSoftCloseAfterWorldMs <= 0 || _softCloseSent || !_softCloseArmed)
             {
                 return;
             }
