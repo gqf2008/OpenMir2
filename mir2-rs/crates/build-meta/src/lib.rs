@@ -55,6 +55,18 @@ pub fn emit() {
     // 包内文件变化也重跑（只发 .git 触发会丢掉 Cargo 默认的"包内任何文件"语义）——
     // dirty 是**构建时**快照，源文件改了就必须重新记录，否则脏标记会停留在旧值。
     println!("cargo:rerun-if-changed=.");
+    // **卡 `build-meta-dirty-stamp-hole`**：dirty 是**整棵树**的属性，而 build script 只在
+    // **本包**输入变化时重跑。实测漏洞：改 `bins/game-svr/src/lib.rs`（未提交）后
+    // `cargo build -p login-gate` 0.14s 直接 Finished，二进制仍自报 `dirty=0`——
+    // 因为 login-gate 不依赖 game-svr，它的 build script 根本没重跑。
+    // 因此把 workspace 源码根全部挂上重跑触发：任一处源码/清单变化 ⇒ 每个要构建的 bin
+    // 都重跑 build script、重算 dirty（`cargo -p mir2-server` 的跨包场景同此机制）。
+    // 不挂 `mir2-rs` 根本身：它包含 `target/`，构建产物会不断触发，形成重建循环。
+    if let Some(toplevel) = git(&["rev-parse", "--show-toplevel"]) {
+        for dir in ["crates", "bins", "tests", "tools"] {
+            println!("cargo:rerun-if-changed={toplevel}/mir2-rs/{dir}");
+        }
+    }
     println!("cargo:rerun-if-env-changed=MIR2_BUILD_REV");
 }
 
