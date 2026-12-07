@@ -205,15 +205,24 @@ pre-existing 红**（`space_move`、`send_update_item`、`set_use_item_desc`、`
 | `handle_shop_cmd_marry_flow_end_to_end` | dlgselect 三连（`@main`/`@ask`/`@ok`）：双方 `DearName`、双向 `DearHuman`、旗复位、双方待刷新 | 删 `apply_marry_deferred` 循环 / 删 `push_marry_deferred` |
 | `engine_tests::marry_response_ok_binds_dear_human_only_on_success` | 拒绝 0 次、OK 各 1 次、UNMARRY 不清 | 删 `bind_*` 调用 |
 
-**红→绿证据**：待编译窗口（总监放窗口后跑 `CARGO_TARGET_DIR=E:/UserTemp/s2-marry-target cargo test -p game-svr --lib -j 4 <过滤>`，前台、先核可用内存 ≥5 GB；工作区级五门禁由总监跑）。三连（前→后）与每名 diff 在窗口后回填到「证据目录」。
+**红→绿证据**（`CARGO_TARGET_DIR=E:/UserTemp/s2-marry-target`，`-j 4`；证据目录 `E:/UserTemp/marry-pose-evidence/`）：
+
+| 轮 | 命令 | 三连（前 → 后） | 日志 |
+| --- | --- | --- | --- |
+| 首绿 | `cargo test -p game-svr --lib marry_pose` | 编译 6 错 → 全修 → **11 passed / 0 failed** | `mp-test4.log`（首跑）；`green-run.log`（还原后复跑 11 passed） |
+| 红轮（12 处变异） | 同上 | **1 passed / 10 failed**（唯一存活 = `pose_snapshot…`，其牙见下行） | `red-run.log`；变异 diff `mutations.diff` |
+| 快照牙 | 同上（`pose_snapshot_front_cell`） | **0 passed / 1 failed**（`is_mutual` 恒 false ⇒ 断言红） | `red-snapshot.log` |
+| 引擎牙 | `cargo test -p mir2-script --test engine_tests marry_response_ok` | **0 passed / 1 failed**（删两个 `bind_*` 调用 ⇒ `left: 0 right: 1`） | `red-engine.log`；`mutation-engine.diff` |
+| 还原复跑 | 两套 | **11 passed / 0 failed；1 passed / 0 failed**（工作区 sha256 见 `restored-sha256.txt`，`git status` 空） | `green-run.log`、`green-engine.log` |
 
 ## 8. 门禁与证据（回填区）
 
-- `docs_anchor_gate.py --prose --base walgit/master`：**RC=0 GREEN**（检查 24 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0）。首版有 6 悬空 + 1 越界 + 3 高churn，均已改符号锚/仓库相对全路径（`Actor/BaseObject.cs:1174-1177` 是 RefShowName 的正确锚）。
+- `docs_anchor_gate.py --prose --base walgit/master`：**RC=0 GREEN**（检查 24 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0）。首版有 6 悬空 + 1 越界 + 3 高churn，均已改符号锚/仓库相对全路径（`src/M2Server/Actor/BaseObject.cs:1174-1177` 是 RefShowName 的正确锚）。
 - `tools/whitelist/t_reservation_gate.py check`：**RC=0 GREEN**（rows=300 whitelist=300 live=92 landed=208 max=T-319）。
 - `mir2-rs/tests/parity/m3/whitelist_anchor_gate.py check`：**RC=0 ALL PASS**（673 条锚）。
 - `script_host_noop_audit.py check`：**11 处 pre-existing 红**（逐项同基线，见 §6），本卡新增 0。
-- 编译/测试：首轮 `cargo test -p game-svr --lib marry_pose`（`CARGO_TARGET_DIR=E:/UserTemp/s2-marry-target`）编译到 `game-svr` 单元时被系统内存闸门中途杀掉（**非命令失败**）；日志中 6 个编译错已全部修正（commit `fix(game-svr): 首轮编译 6 错订正`），测试尚未执行。待下一次放窗口后跑红→绿与三连，证据目录计划 `E:/UserTemp/marry-pose-evidence/`。
+- 编译/测试：已跑通，见 §7 红→绿表（11 passed 绿、红轮 1/10、两条单点牙、还原复跑绿）。首轮编译曾被宿主内存闸门杀过一次（**环境失败**，非代码红）；期间另修两轮编译错（`85c918422`/`61e8474e0`）与一处期望值订正（`7daacbbc4`，`%d` = 配偶名）。
+- 证据目录 `E:/UserTemp/marry-pose-evidence/`：`green-run.log`、`green-engine.log`、`red-run.log`、`red-snapshot.log`、`red-engine.log`、`mutations.diff`、`mutation-engine.diff`、`restored-sha256.txt`、`docs-anchor-green.log`、`resv-green.log`、`wlane-green.log`、`audit.log`。
 
 ## 9. 未做清单（not-done）
 
