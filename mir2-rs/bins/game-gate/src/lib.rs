@@ -83,6 +83,9 @@ const MAX_SESSION: usize = 10_000;
 static GAME_ACCEPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GAME_FULL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static GAME_SESSIONS_MAX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `SessionId` 空间耗尽被**拒绝**的新连接数（卡 `openmir2-sessionid-exhaustion-fail-closed`）：
+/// fail-closed 后不再回落 oracle 覆盖，每次拒绝 +1（`claim_sid`），并入准入遥测行。
+static GAME_SID_EXHAUSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 测试注入：会话槽位数（oracle 恒为 `GateShare.MaxSession`=10000，生产不设该变量）。
 const MAX_SESSION_ENV: &str = "MIR2_GAME_GATE_MAX_SESSION";
 /// C# `TimedService.KeepAlive`（`TimedService.cs:69-88`）：健康帧周期 10000ms。
@@ -516,37 +519,43 @@ impl SessionSlots {
         }
     }
 
-    /// 给新会话分配一个**本线唯一**的 `SessionId`：候选值空闲就用它，否则顺序找下一个空闲值；
-    /// 空间耗尽（理论上只在本线已有 10000 条会话时）才回落候选值（照 oracle 覆盖）。
-    fn claim_sid(&mut self, candidate: u16) -> u16 {
+    /// 给新会话分配一个**本线唯一**的 `SessionId`：候选值空闲就用它，否则顺序找下一个空闲值。
+    /// 空间耗尽 ⇒ **fail-closed**：返回 `None`、计 `GAME_SID_EXHAUSTED`、记 `ERR`（带当前占用数），
+    /// **不插入候选键、不覆盖既有会话**（卡 `openmir2-sessionid-exhaustion-fail-closed`，tier=R；
+    /// oracle 语义是覆盖，见 D-18）。可达面：容量注入 > 10000（`MIR2_GAME_GATE_MAX_SESSION`）；
+    /// 生产 `MaxSession = SESSION_ID_SPACE` 时 10000 键用尽必然无空槽 ⇒ 走「槽满借宿主」分支。
+    fn claim_sid(&mut self, candidate: u16) -> Option<u16> {
         let mut sid = candidate % SESSION_ID_SPACE;
         for _ in 0..SESSION_ID_SPACE {
             if self.live_sids.insert(sid) {
-                return sid;
+                return Some(sid);
             }
             sid = (sid + 1) % SESSION_ID_SPACE;
         }
+        GAME_SID_EXHAUSTED.fetch_add(1, Ordering::Relaxed);
         glog!(
-            "WRN",
-            "会话 SessionId 空间耗尽（{} 条在用），回落 oracle 覆盖语义 candidate={candidate}",
-            self.live_sids.len()
+            "ERR",
+            "会话 SessionId 空间耗尽（{}/{} 在用）⇒ 拒绝新会话（fail-closed，不覆盖既有会话）candidate={candidate}",
+            self.live_sids.len(),
+            SESSION_ID_SPACE
         );
-        candidate
+        None
     }
 
     /// 分配：首个空槽；全满则照 oracle 返回**最后一个非空槽**的 `SckHandle`
-    /// 与宿主会话 id（新会话不入槽）。返回 `(slot_handle, donor, 最终 sid)`。
-    fn allocate(&mut self, sid: u16, handle: i32) -> (i32, Option<u16>, u16) {
+    /// 与宿主会话 id（新会话不入槽）。返回 `(slot_handle, donor, 最终 sid)`；
+    /// `None` = `SessionId` 空间耗尽（fail-closed：`?` 在占槽**之前**返回 ⇒ 槽与键集合都不动）。
+    fn allocate(&mut self, sid: u16, handle: i32) -> Option<(i32, Option<u16>, u16)> {
         if let Some(idx) = self.slots.iter().position(Option::is_none) {
-            let sid = self.claim_sid(sid);
+            let sid = self.claim_sid(sid)?;
             self.slots[idx] = Some(SlotOwner { sid, handle });
-            return (handle, None, sid);
+            return Some((handle, None, sid));
         }
         match self.slots.last().and_then(Option::as_ref) {
             // 槽满分支的新会话不登记路由（复用宿主），故不占用新的 `SessionId` 键。
-            Some(owner) => (owner.handle, Some(owner.sid), sid),
+            Some(owner) => Some((owner.handle, Some(owner.sid), sid)),
             // 容量为 0（仅测试注入；oracle 的 10000 不会走这里）。
-            None => (handle, None, sid),
+            None => Some((handle, None, sid)),
         }
     }
 
@@ -846,14 +855,28 @@ async fn accept_loop(
         // `SessionId`（oracle 无此检查 ⇒ 撞号时后建连覆盖前建连的会话键）。
         let mut live_now = 0u64;
         let mut max_slots = 0u64;
-        let (sid, slot_handle, donor) = match slots.lock() {
+        let allocated = match slots.lock() {
             Ok(mut table) => {
-                let (slot_handle, donor, sid) = table.allocate(candidate, handle);
-                live_now = u64::try_from(table.live_sids.len()).unwrap_or(u64::MAX);
-                max_slots = u64::try_from(table.slots.len()).unwrap_or(u64::MAX);
-                (sid, slot_handle, donor)
+                let out = table.allocate(candidate, handle);
+                if out.is_some() {
+                    live_now = u64::try_from(table.live_sids.len()).unwrap_or(u64::MAX);
+                    max_slots = u64::try_from(table.slots.len()).unwrap_or(u64::MAX);
+                }
+                // `allocate` 返回 `(slot_handle, donor, sid)`；本处按 `(sid, slot_handle, donor)` 收口
+                //（与 `Err` 兜底臂同形），供下方 let-else 解构。
+                out.map(|(slot_handle, donor, sid)| (sid, slot_handle, donor))
             }
-            Err(_) => (candidate, handle, None),
+            Err(_) => Some((candidate, handle, None)),
+        };
+        // 卡 `openmir2-sessionid-exhaustion-fail-closed`（tier=R）：SessionId 空间耗尽 ⇒
+        // **fail-closed**——拒绝新会话（drop socket 关连接），绝不回落候选值覆盖既有会话的
+        // 会话键。ERROR 与 `GAME_SID_EXHAUSTED` 计数已在 `claim_sid` 内落（带当前占用数）。
+        let Some((sid, slot_handle, donor)) = allocated else {
+            glog!(
+                "ERR",
+                "拒绝新连接: {peer} (socket={handle})（SessionId 空间耗尽，fail-closed）"
+            );
+            continue;
         };
         {
             use std::sync::atomic::Ordering::Relaxed;
@@ -871,10 +894,11 @@ async fn accept_loop(
             if total.is_multiple_of(100) {
                 glog!(
                     "INF",
-                    "GAME_GATE_ADMISSION total={} accepted={} full={} max_slots={} sessions_now={} sessions_max={} sid={}",
+                    "GAME_GATE_ADMISSION total={} accepted={} full={} sid_exhausted={} max_slots={} sessions_now={} sessions_max={} sid={}",
                     total,
                     total,
                     GAME_FULL.load(Relaxed),
+                    GAME_SID_EXHAUSTED.load(Relaxed),
                     max_slots,
                     live_now,
                     GAME_SESSIONS_MAX.load(Relaxed),
@@ -2603,19 +2627,19 @@ mod tests {
     #[test]
     fn session_slots_allocate_release_and_full_branch() {
         let mut slots = SessionSlots::new(2);
-        assert_eq!(slots.allocate(11, 100), (100, None, 11));
-        assert_eq!(slots.allocate(22, 200), (200, None, 22));
+        assert_eq!(slots.allocate(11, 100), Some((100, None, 11)));
+        assert_eq!(slots.allocate(22, 200), Some((200, None, 22)));
         assert_eq!(slots.active(), 2);
         assert_eq!(
             slots.allocate(33, 300),
-            (200, Some(22), 33),
+            Some((200, Some(22), 33)),
             "槽满：返回最后一个非空槽（22）的 SckHandle，宿主 sid=22"
         );
         assert_eq!(slots.active(), 2, "槽满不新增槽");
         // 释放后同一 sid 可再用（旧 `used: HashSet` 泄漏的回归牙）。
         slots.release(11);
         assert_eq!(slots.active(), 1);
-        assert_eq!(slots.allocate(11, 111), (111, None, 11));
+        assert_eq!(slots.allocate(11, 111), Some((111, None, 11)));
         // 回收必须按宿主匹配：槽满分支的新会话从未入槽，断开它不得误清宿主槽。
         slots.release(33);
         assert_eq!(slots.active(), 2, "33 从未入槽，release 不得清掉宿主槽");
@@ -2629,26 +2653,75 @@ mod tests {
     #[test]
     fn session_slots_collision_gets_a_unique_sid() {
         let mut slots = SessionSlots::new(4);
-        assert_eq!(slots.allocate(7, 100), (100, None, 7));
+        assert_eq!(slots.allocate(7, 100), Some((100, None, 7)));
         assert_eq!(
-            slots.allocate(7, 200).2,
+            slots.allocate(7, 200).expect("分配成功").2,
             8,
             "撞号必须换到下一个空闲 4 位值（否则后者覆盖前者的下行路由）"
         );
         assert_eq!(slots.live_sids.len(), 2);
         // 释放 7 后，新会话可以重新拿到 7。
         slots.release(7);
-        assert_eq!(slots.allocate(7, 300).2, 7, "键必须随槽回收而释放");
+        assert_eq!(
+            slots.allocate(7, 300).expect("分配成功").2,
+            7,
+            "键必须随槽回收而释放"
+        );
         // 槽满分支不占用新键（它不入槽、不登记路由）。
         let mut full = SessionSlots::new(1);
-        assert_eq!(full.allocate(9, 1).2, 9);
-        let (h, donor, sid) = full.allocate(9, 2);
+        assert_eq!(full.allocate(9, 1).expect("分配成功").2, 9);
+        let (h, donor, sid) = full.allocate(9, 2).expect("分配成功");
         assert_eq!(
             (h, donor, sid),
             (1, Some(9), 9),
             "槽满分支沿用候选、不登记新键"
         );
         assert_eq!(full.live_sids.len(), 1, "槽满分支不得泄漏 SessionId 键");
+    }
+
+    /// **卡 `openmir2-sessionid-exhaustion-fail-closed`（tier=R）**：`SessionId` 空间（10000）
+    /// 耗尽 ⇒ **fail-closed**：`allocate` 返回 `None`、不占槽、不插入候选键、键集合前后完全一致、
+    /// 遥测计数 +1；腾出一个键（等价于一条会话断开）后恢复可分配。oracle 是回落候选值**覆盖**
+    /// 既有会话，本侧拒绝新会话（whitelist D-18 2026-12-07 订正）。
+    ///
+    /// 牙：耗尽分支改回 `Some(candidate)`（oracle 覆盖语义）⇒ 本用例红。
+    #[test]
+    fn session_slots_sid_exhaustion_fails_closed() {
+        use std::sync::atomic::Ordering::Relaxed;
+        // 容量注入 10001：生产 `MaxSession = 10000` 时 10000 键用尽必无空槽 ⇒ 该分支不可达，
+        // 只能经测试注入面（`MIR2_GAME_GATE_MAX_SESSION`）构造。
+        let mut slots = SessionSlots::new(10_001);
+        for sid in 0..SESSION_ID_SPACE {
+            slots.live_sids.insert(sid);
+        }
+        let keys_before = slots.live_sids.clone();
+        let exhausted_before = GAME_SID_EXHAUSTED.load(Relaxed);
+        assert_eq!(
+            slots.allocate(5, 900),
+            None,
+            "空间耗尽必须显式失败，不得回落候选值覆盖既有会话"
+        );
+        assert_eq!(slots.active(), 0, "失败不得占槽");
+        assert_eq!(slots.live_sids, keys_before, "失败不得改动在用的键集合");
+        assert_eq!(
+            GAME_SID_EXHAUSTED.load(Relaxed),
+            exhausted_before + 1,
+            "每次拒绝必须计数（遥测面）"
+        );
+        // 腾出一个键（等价于一条会话断开）⇒ 恢复可分配，且只占那一个键。
+        slots.live_sids.remove(&7);
+        let keys_after = slots.live_sids.clone();
+        let (h, donor, sid) = slots.allocate(7, 901).expect("腾出键后必须恢复可分配");
+        assert_eq!((h, donor, sid), (901, None, 7));
+        assert_eq!(slots.active(), 1, "恢复后恰好占一槽");
+        let mut expect_keys = keys_after;
+        expect_keys.insert(7);
+        assert_eq!(slots.live_sids, expect_keys, "恢复后键集合 = 原集合");
+        assert_eq!(
+            GAME_SID_EXHAUSTED.load(Relaxed),
+            exhausted_before + 1,
+            "成功分配不得再计数"
+        );
     }
 
     // ------------------------------------------------------------------
@@ -2921,15 +2994,15 @@ mod tests {
         for i in 0..MAX_SESSION {
             let sid = u16::try_from(i % 10_000).unwrap();
             let handle = i32::try_from(i).unwrap();
-            assert_eq!(slots.allocate(sid, handle), (handle, None, sid));
+            assert_eq!(slots.allocate(sid, handle), Some((handle, None, sid)));
         }
         assert_eq!(
             slots.allocate(1, 42),
-            (
+            Some((
                 i32::try_from(MAX_SESSION - 1).unwrap(),
                 Some(u16::try_from(MAX_SESSION - 1).unwrap()),
                 1
-            ),
+            )),
             "第 10001 个连接返回最后一个槽（9999）的 handle，不 panic"
         );
     }
