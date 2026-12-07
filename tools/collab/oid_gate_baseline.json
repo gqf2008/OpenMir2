@@ -144,6 +144,61 @@
    "added_by": "openmir2-f9",
    "entry_oid": "696363c2f284ccd59c614e747ab2ffd322cec579",
    "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-d9",
+   "thread": "openmir2-wg-entry-empty-parent-on-read-fail",
+   "field": "body.base",
+   "value": "639f0a4b02b67345c5a584092d8de39d1290a89a",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-08 核:E:/Users/gxh/Documents/GitHub/walgit `git log -1 639f0a4b02` = merge: restore tray upgrade clicks and add a release-page fallback),OpenMir2 对象库按设计没有它;本条为对 wg 修复卡的跨仓复核/补丁引用,按跨仓参照先例逐条豁免,非臆造 oid。豁免只覆盖本条目本字段,不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-f9",
+   "entry_oid": "f413a14663bb36c61211495267b8cb7ee3cb620d",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-d9",
+   "thread": "openmir2-wg-entry-empty-parent-on-read-fail",
+   "field": "body.head",
+   "value": "e50d6f79b54addbf018b8792e70e2abd1836f3d2",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-08 核:E:/Users/gxh/Documents/GitHub/walgit `git log -1 e50d6f79b5` = fix(collab): ci_claim is a root kind; thread-heads names a precise refetch),OpenMir2 对象库按设计没有它;本条为对 wg 修复卡的跨仓复核/补丁引用,按跨仓参照先例逐条豁免,非臆造 oid。豁免只覆盖本条目本字段,不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-f9",
+   "entry_oid": "f413a14663bb36c61211495267b8cb7ee3cb620d",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-18",
+   "thread": "openmir2-wg-entry-empty-parent-on-read-fail",
+   "field": "body.head",
+   "value": "b4b2006fab9a3e92501d07a18b1294049c7b3cd1",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-08 核:E:/Users/gxh/Documents/GitHub/walgit `git log -1 b4b2006fab` = docs(collab): root kinds, and thread-heads as a fail-closed parent readback),OpenMir2 对象库按设计没有它;本条为对 wg 修复卡的跨仓复核/补丁引用,按跨仓参照先例逐条豁免,非臆造 oid。豁免只覆盖本条目本字段,不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-f9",
+   "entry_oid": "b11535aaab6b1603cd45a7fc78000b9c0a8fee66",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-d9",
+   "thread": "openmir2-wg-entry-empty-parent-on-read-fail",
+   "field": "body.base",
+   "value": "639f0a4b02b67345c5a584092d8de39d1290a89a",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-08 核:E:/Users/gxh/Documents/GitHub/walgit `git log -1 639f0a4b02` = merge: restore tray upgrade clicks and add a release-page fallback),OpenMir2 对象库按设计没有它;本条为对 wg 修复卡的跨仓复核/补丁引用,按跨仓参照先例逐条豁免,非臆造 oid。豁免只覆盖本条目本字段,不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-f9",
+   "entry_oid": "d63989d707fad2caa97dcb95d01bdd2f637cee3a",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-d9",
+   "thread": "openmir2-wg-entry-empty-parent-on-read-fail",
+   "field": "body.head",
+   "value": "b4b2006fab9a3e92501d07a18b1294049c7b3cd1",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-08 核:E:/Users/gxh/Documents/GitHub/walgit `git log -1 b4b2006fab` = docs(collab): root kinds, and thread-heads as a fail-closed parent readback),OpenMir2 对象库按设计没有它;本条为对 wg 修复卡的跨仓复核/补丁引用,按跨仓参照先例逐条豁免,非臆造 oid。豁免只覆盖本条目本字段,不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-08",
+   "added_by": "openmir2-f9",
+   "entry_oid": "d63989d707fad2caa97dcb95d01bdd2f637cee3a",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
   }
  ],
  "grandfathered_entry_oids": [
