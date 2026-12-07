@@ -170,6 +170,12 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRe
   operational `teardown_race` 非 0 不红但报告列出）；**scene_null 四牙**（0 也必须在
   `required_fields` 列出 / 1% ≥ 0.5% 无解释红 / 缺 `scene_rounds` 红 / `scene_list_race_skipped`
   非 0 红）。
+- `load_gate.ps1 -SelfTestMemExtra`：extra 采样四牙（无栈）。**tooth0 钉在生产常量
+  `$MemSampleExtraNames` 上**：自检采样名单由该常量派生（同一来源，不另建一份），并断言非空且与
+  四个预期成员（`game-svr`/`game-gate`/`login-gate`/`sel-gate`）**集合逐值相等**（`-cnotcontains`
+  大小写敏感；Ordinal 排序串复核，重复成员同样判不等）——清空 / 删成员 / 改名 ⇒ rc=1 并点名缺/多
+  成员，而不是真机静默少采样而门禁全绿（2026-12-07，卡 `openmir2-botload-memextra-tooth-seam`）；
+  tooth1 假进程六字段、tooth2 不存在进程零行、tooth3 外部变异清空自检名单 ⇒ tooth1 红。
 - `BotSrv.exe --selftest-error-census`：**逐类注入 +1**（20 个类别，含 recv/run 的 null/index/other、
   socket 处理器/系统调用、证据链、进程级钩子）；负例（处理器不抛异常、ConnectionReset 等生命周期码不串类）；
   断言 JSON 键集合 == 类别表、`internal_errors == Σ(feeds_internal 类别)`、真实 `LoadMetrics.Init/Flush`
