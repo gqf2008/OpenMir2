@@ -227,13 +227,63 @@ fn world_crate_allows_only_ecs_dependencies() {
     }
 }
 
+/// 卡 `openmir2-clock-source-single`（2026-12-08 总监裁定，判据变更）：
+/// `crates/shared` 的依赖判据从「零依赖」改为**显式白名单 `["uptime_lib"]`**——理由：
+/// Windows `GetTickCount64` 的开机毫秒必须有来源，而裸 `extern "system"` FFI 被 workspace
+/// `unsafe_code = "forbid"` 全局禁止；`uptime_lib` 是只读、无线程/无并行的成熟安全封装，
+/// 不违背本不变量「不给 B 线引入并行/线程面」的初衷。白名单**精确**：多/少一条都红。
+/// 决策记录：`docs/issues/openmir2-clock-source-single.md`；需非作者复核（1d/f2）。
+const SHARED_DEP_WHITELIST: &[&str] = &["uptime_lib"];
+
+fn shared_dependency_violations(text: &str) -> Vec<String> {
+    deps_section(text)
+        .into_iter()
+        .filter(|d| !SHARED_DEP_WHITELIST.contains(&d.as_str()))
+        .collect()
+}
+
 #[test]
 fn shared_crate_has_no_dependencies_at_all() {
     let text = cargo_toml("../shared/Cargo.toml");
-    let deps = deps_section(&text);
+    let extra = shared_dependency_violations(&text);
     assert!(
-        deps.is_empty(),
-        "crates/shared 必须保持零依赖（B 线也依赖它）；实际: {deps:?}"
+        extra.is_empty(),
+        "crates/shared 只允许白名单依赖 {SHARED_DEP_WHITELIST:?}（B 线也依赖它）；实际多余: {extra:?}"
+    );
+    // 精确相等：白名单里的必须真实存在（防止删掉依赖后靠空清单误绿），且不得有其他依赖。
+    let deps = deps_section(&text);
+    let allowed: Vec<String> = SHARED_DEP_WHITELIST
+        .iter()
+        .map(|d| (*d).to_string())
+        .collect();
+    assert_eq!(
+        deps, allowed,
+        "crates/shared 依赖清单必须精确等于白名单（多余或缺失都红）；实际: {deps:?}"
+    );
+}
+
+/// 牙：向合成 manifest 注入白名单外的假依赖 ⇒ 必须判红（白名单不是全放过）；
+/// 只含白名单项 ⇒ 空违规。与真仓库文件无关（纯字符串），不会改写任何 manifest。
+#[test]
+fn shared_dependency_whitelist_rejects_injected_fake_dependency() {
+    let injected = "[package]
+name = \"mir2-shared\"
+
+[dependencies]
+uptime_lib = \"=0.3.2\"
+fake_dep = \"1\"
+";
+    assert_eq!(
+        shared_dependency_violations(injected),
+        vec!["fake_dep".to_string()],
+        "注入白名单外依赖必须判红"
+    );
+    let clean = "[dependencies]
+uptime_lib = \"=0.3.2\"
+";
+    assert!(
+        shared_dependency_violations(clean).is_empty(),
+        "只含白名单项必须绿"
     );
 }
 
