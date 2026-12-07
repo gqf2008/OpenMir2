@@ -87,7 +87,7 @@ param(
   [switch]$SelfTestRed,
   [switch]$SelfTestCriteria,             # A3（2026-11-15）：不启动服务，伪造 OOM/NRE/退出码/白名单走真实 load_report CLI，断言必红
   [switch]$SelfTestArtifactHash,         # 卡 openmir2-loadgate-filehash-rc：哈希实现/rc 语义的无栈自检
-  [switch]$SelfTestMemExtra,             # 卡 openmir2-botsrv-actor-pool-leak：extra 采样牙（无栈）；tooth4 钉生产常量（openmir2-botload-memextra-tooth-seam）
+  [switch]$SelfTestMemExtra,             # 卡 openmir2-botsrv-actor-pool-leak / openmir2-botload-memextra-tooth-seam：extra 采样四牙（无栈；tooth0 钉生产常量）
   [string]$RecomputeArtifacts = "",      # 卡 openmir2-loadgate-filehash-rc：用既有归档复算产物清单（目录）
   [string]$SelfTestProductionRc = "",   # 卡 openmir2-loadgate-filehash-rc：走生产退出码路径（inconclusive|red）
   [string]$Criteria = "login,conn,tick,internal",  # 判据子集；M1 ⑤（只比登录+选角）用 "login,conn"。
@@ -385,7 +385,7 @@ if ($SelfTestArtifactHash) {
     exit 0
 }
 
-# ---- 卡 openmir2-botsrv-actor-pool-leak：extra 采样三牙（无栈；不启动服务） ----
+# ---- 卡 openmir2-botsrv-actor-pool-leak / openmir2-botload-memextra-tooth-seam：extra 采样四牙（无栈；不启动服务） ----
 if ($SelfTestMemExtra) {
     $fails = @(); $fake = @(); $dir = $null; $proc = $null
     try {
@@ -397,19 +397,23 @@ if ($SelfTestMemExtra) {
         Copy-Item -LiteralPath $cmd -Destination $fakeExe -Force
         $proc = Start-Process -FilePath $fakeExe -ArgumentList @('/c','ping -n 30 127.0.0.1 >nul') -PassThru -WindowStyle Hidden
         Start-Sleep -Seconds 2
-        # tooth4（卡 openmir2-botload-memextra-tooth-seam）：采样名单必须**从生产常量派生**（同一来源，
-        # 不在自检里另建一份）；生产常量本身钉死为这四个成员——清空、删成员、加成员都让本自检 rc=1，
-        # 否则有人误清空列表时 Rust game-svr/三网关的内存采样会静默消失而门禁全绿。
-        $prodExpected = @('game-svr', 'game-gate', 'login-gate', 'sel-gate')
+        # tooth0（卡 openmir2-botload-memextra-tooth-seam）：牙必须钉在**生产常量**上——
+        # 采样名单直接由 $MemSampleExtraNames 派生（同一来源，不在自检里另建一份）；常量被清空 /
+        # 删成员 / 改名 ⇒ 这里先红（点名缺/多成员），而不是真机静默少采样而门禁全绿。
+        # 集合相等用**大小写敏感**（-cnotcontains）且以 Ordinal 排序串复核，重复成员同样判不等。
+        $prodExpected = @("game-svr", "game-gate", "login-gate", "sel-gate")
         $prodNames = @($MemSampleExtraNames)
         if ($prodNames.Count -eq 0) {
-            $fails += "tooth4: 生产常量 `$MemSampleExtraNames 为空（生产内存采样会静默消失）"
+            $fails += "tooth0: 生产常量 `$MemSampleExtraNames 为空（Rust 服务端内存采样会静默消失）"
         } else {
-            foreach ($n in $prodExpected) {
-                if ($prodNames -notcontains $n) { $fails += ("tooth4: 生产常量缺成员 " + $n) }
-            }
-            foreach ($n in $prodNames) {
-                if ($prodExpected -notcontains $n) { $fails += ("tooth4: 生产常量多出成员 " + [string]$n) }
+            $missing = @($prodExpected | Where-Object { $prodNames -cnotcontains $_ })
+            $extra = @($prodNames | Where-Object { $prodExpected -cnotcontains $_ })
+            if ($missing.Count -gt 0) { $fails += ("tooth0: 生产常量缺成员 " + ($missing -join ",")) }
+            if ($extra.Count -gt 0) { $fails += ("tooth0: 生产常量多出成员 " + ($extra -join ",")) }
+            $prodKey = (($prodNames | Sort-Object -CaseSensitive) -join "|")
+            $expectKey = (($prodExpected | Sort-Object -CaseSensitive) -join "|")
+            if (-not [string]::Equals($prodKey, $expectKey, [StringComparison]::Ordinal)) {
+                $fails += ("tooth0: 生产常量集合不等（期望 " + $expectKey + "，实得 " + $prodKey + "）")
             }
         }
         $names = @($prodNames) + @($fakeName, 'w85-no-such-proc')
@@ -440,7 +444,7 @@ if ($SelfTestMemExtra) {
         Write-Output ("SELFTEST_MEMEXTRA FAIL: " + ($fails -join "；"))
         exit 1
     }
-    Write-Output ("SELFTEST_MEMEXTRA PASS: tooth1 六字段(" + ($fake.Count) + " 行) / tooth2 不存在进程零行 / tooth3 外部变异清空列表 ⇒ tooth1 红 / tooth4 生产常量集合=" + ($prodNames -join ",") + "（清空/增删成员 ⇒ rc=1）")
+    Write-Output ("SELFTEST_MEMEXTRA PASS: tooth0 生产常量非空且四成员集合相等 / tooth1 六字段(" + ($fake.Count) + " 行) / tooth2 不存在进程零行 / tooth3 外部变异清空列表 ⇒ tooth1 红")
     exit 0
 }
 
