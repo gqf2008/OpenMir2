@@ -30,9 +30,9 @@
 | 可执行文件 sha256 | `ce417d190fa48bddf171c912b22065fe349ad166cf4014a2038152b5ee3dfebf`（`wg.bak-20261207`） | `a1f3ffcae7ca46f954a6f03fa06a58d245f3acfbdbd35ba0e5f3854973298d28` |
 | 命令 | `wg collab thread login-srv-test-fixed-ports-collide` | 同左 |
 | 结果 | **挂死，240s 超时被杀，rc=124，输出 0B** | **3.9s，rc=0，输出 5995B，stderr 0B** |
-| 本地 inbox ref 数 | 16,012 | 16,012 |
+| 本地 inbox ref 数 | 13,561（`env.txt` `refs_inbox_corrected`；同轮 `refs_inbox=0` 是 glob 写错的值，弃用） | 13,561（同左，同一采集） |
 
-复现条件（最小）：本仓 `git fetch` 出上万条 `refs/collab/inbox/*`（本例 16,012），然后在
+复现条件（最小）：本仓 `git fetch` 出上万条 `refs/collab/inbox/*`（本例 13,561 条；2026-12-08 复核时同一仓库已增至 16,123，两次采集不同口径不宜互抄），然后在
 **已有线程**上做需要线程/看板加载的读或写（`wg collab thread|board`、`wg collab entry --kind status --parent <oid>`）；
 `--root` 建卡/认领不触发该路径。
 
