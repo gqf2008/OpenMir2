@@ -4789,6 +4789,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
             super_repair_price_rate: cfg.super_repair_price_rate,
             repair_item_dec_dura: cfg.repair_item_dec_dura,
             make_durg_price: cfg.make_durg_price,
+            // `[Setup] SendCustemMsg` 键未接线 ⇒ 取 oracle ctor 缺省（现网 = 1）。
+            send_custem_msg: true,
             get_all_npc_tax: cfg.castle_get_all_npc_tax,
             castle_tax_rate,
             castle_one_day_gold,
@@ -7876,11 +7878,13 @@ fn run_party_goto_label(
         }
         // 先把四个标量取出：`player` 的**最后一次使用**在此结束，`player.gm` 里 `&World`
         // 的借用随之结束，下面才能 `world.entities.get_mut`（NLL 对类型里的残留借用不做流敏）。
-        let (r_kill, r_kill_t, r_power, r_power_t) = (
+        let (r_kill, r_kill_t, r_power, r_power_t, level_up, new_level) = (
             player.kill_mon_exp_rate,
             player.kill_mon_exp_rate_time,
             player.power_rate,
             player.power_rate_time,
+            player.level_up_requested,
+            player.level,
         );
         if let Some(e) = world.entities.get_mut(actor) {
             e.player_run.kill_mon_exp_rate = r_kill;
@@ -7892,6 +7896,13 @@ fn run_party_goto_label(
         if let Some(s) = gm_sess {
             if let Some(sg) = ground_sessions.get_mut(chr_name) {
                 sg.gm = s;
+                // `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）：脚本只写
+                // `Abil.Level` + 请求位；`HasLevelUp` 由事件末 `apply_pending_level_up` 落地。
+                // 必须写在 GM 态归还之后（脚本期 `sg.gm` 是 `mem::take` 的占位值）。
+                if level_up {
+                    sg.gm.pending_level_up =
+                        Some(u8::try_from(new_level.clamp(0, 255)).unwrap_or(0));
+                }
             }
         }
     }
@@ -11086,6 +11097,9 @@ fn handle_click_npc_cmd(
         // **卡 `openmir2-clearmapmon-impl`**：脚本世界副作用按**动作序**在同一队列上应用
         // （oracle 是动作内同步；RNG 面差异见 `NpcPlayer::mon_gen_enabled` 登记）。
         apply_script_world_actions(world, &mut script_world, world_actions);
+        // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+        // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+        apply_script_pk_writeback(&*sg, session, world, online, gates);
         // **卡 `openmir2-npc-script-teleport-wiring`**：`@main` 的 `MAPMOVE`/`MAP` 按动作序落地
         // （在脚本帧排水之前；oracle 是动作内同步）。帧序见 [`apply_pending_space_moves`]。
         apply_pending_space_moves(
@@ -12333,6 +12347,9 @@ fn handle_shop_cmd_inner(
             );
             world.rng = rng;
             apply_script_world_actions(world, &mut script_world, world_actions);
+            // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+            // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+            apply_script_pk_writeback(&*sg, session, world, online, gates);
             // **卡 `openmir2-npc-script-teleport-wiring`**：`MAPMOVE`/`MAP` 按动作序落地
             // （脚本帧排水之前；帧序见 [`apply_pending_space_moves`]）。
             apply_pending_space_moves(
@@ -12389,6 +12406,58 @@ fn handle_shop_cmd_inner(
                 );
                 return;
             }
+            // `Merchant.UserSelect`（`Merchant.cs:824-829`）的 sSL_SENDMSG 支：
+            // `if (sLabel == @@sendmsg) { if (IsSendMsg) SendCustemMsg(playObject, sMsg); }`。
+            // `IsSendMsg` 是**装载时**由脚本头 `(@@sendmsg)` 写到 NPC 对象上的
+            // （`ScriptParsers.cs:763`）：本侧真源 = 世界 `MerchantState.flags`。
+            if game_svr::shop::eq_label(label, "@@sendmsg") {
+                // `IsSendMsg` 只在 `boFlag=true` 的脚本装载里写（`ScriptParsers.cs:703-780` 门）：
+                // `Merchant.txt` 商人（boFlag=true）取世界 `MerchantState.flags`；
+                // `Npc_def` 固定 NPC 走 `NormNpc.LoadNPCScript` ⇒ boFlag=false ⇒ 恒 false。
+                let is_send_msg = mflags.is_send_msg;
+                if is_send_msg {
+                    let msg = label_full.split_once('\r').map_or("", |(_, m)| m).trim();
+                    let (f, b) = npc_vars.sys_msg.cust;
+                    if !shop_cfg.send_custem_msg {
+                        // `NormNpc.cs:1664-1668`：`SysMsg(SendCustMsgCanNotUseNowMsg, Red, Hint)`。
+                        let bytes =
+                            mir2_script::cp936::encode_gb2312_dotnet("祝福语功能还没有开放!!!");
+                        queue.enqueue(
+                            (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                            smframe::sm_sysmessage(
+                                actor_id,
+                                u16::from(colors.red_f),
+                                u16::from(colors.red_b),
+                                &bytes,
+                            ),
+                        );
+                    } else if session.bo_send_msg_flag {
+                        // `NormNpc.cs:1669-1673`：清位 + `SendBroadCastMsg(ChrName + ": " + sMsg,
+                        // MsgType.Cust)`（含自己；前缀 `CustMsgPreFix` 受 `ShowPreFixMsg` 门）。
+                        session.bo_send_msg_flag = false;
+                        let text = format!("{chr_name}: {msg}");
+                        let text = if npc_vars.broadcast.show_prefix_msg {
+                            format!("{}{}", npc_vars.broadcast.cust_msg_prefix, text)
+                        } else {
+                            text
+                        };
+                        let bytes = mir2_script::cp936::encode_gb2312_dotnet(&text);
+                        queue.enqueue(
+                            (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8,
+                            smframe::sm_sysmessage(actor_id, u16::from(f), u16::from(b), &bytes),
+                        );
+                        fan_out_world_sysmessage_all_zones(
+                            online,
+                            &*world,
+                            gates,
+                            actor_id,
+                            &[text],
+                            f,
+                            b,
+                        );
+                    }
+                }
+            }
             // `Merchant.cs:922-929` 的 `@back` 支：`ScriptGoBackLable` 空则回 `@main`。
             if game_svr::shop::eq_label(label, "@back") {
                 // oracle `Merchant.cs:922-929`：空栈时**写回** `ScriptGoBackLable = "@main"`，
@@ -12434,6 +12503,10 @@ fn handle_shop_cmd_inner(
                 );
                 world.rng = rng;
                 apply_script_world_actions(world, &mut script_world, world_actions2);
+                // **卡 `openmir2-script-host-setters`（review 1d P2-1）**：`@back` 第二轮脚本的
+                // `CHANGEPKPOINT` 同样必须写穿实体并发 656（与第一轮同序：世界副作用之后、
+                // 传送落地之前；不接则 `@back` 目标标签里的改 PK 当场不生效、登出可能写丢）。
+                apply_script_pk_writeback(&*sg, session, world, online, gates);
                 // **卡 `openmir2-npc-script-teleport-wiring`**：`@back` 第二轮脚本的
                 // `MAPMOVE`/`MAP` 与第一轮共用同一条队列、按动作序落地。
                 apply_pending_space_moves(
@@ -12757,6 +12830,9 @@ fn handle_shop_cmd_inner(
                             );
                             world.rng = rng;
                             apply_script_world_actions(world, &mut script_world, world_actions);
+                            // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+                            // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+                            apply_script_pk_writeback(&*sg, session, world, online, gates);
                             // **卡 `openmir2-npc-script-teleport-wiring`**：`@upgradenow_*`
                             // 脚本里的 `MAPMOVE`/`MAP` 同样按动作序落地。
                             apply_pending_space_moves(
@@ -12872,6 +12948,9 @@ fn handle_shop_cmd_inner(
                             );
                             world.rng = rng;
                             apply_script_world_actions(world, &mut script_world, world_actions);
+                            // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+                            // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+                            apply_script_pk_writeback(&*sg, session, world, online, gates);
                             // **卡 `openmir2-npc-script-teleport-wiring`**：`@getbackupgnow_*`
                             // 脚本里的 `MAPMOVE`/`MAP` 同样按动作序落地。
                             apply_pending_space_moves(
@@ -13075,6 +13154,9 @@ fn handle_shop_cmd_inner(
                 );
                 world.rng = rng;
                 apply_script_world_actions(world, &mut script_world, world_actions);
+                // **卡 `openmir2-script-host-setters`**：`CHANGEPKPOINT` 的实体写穿 +
+                // `RefNameColor` 的 656（动作序：世界副作用之后、传送落地之前）。
+                apply_script_pk_writeback(&*sg, session, world, online, gates);
                 // **卡 `openmir2-npc-script-teleport-wiring`**：修理后 `@REPAIROK` 脚本里的
                 // `MAPMOVE`/`MAP` 同样按动作序落地。
                 apply_pending_space_moves(
@@ -14377,6 +14459,10 @@ fn write_back_player_gold_deal(
     sg.game_gold = p.game_gold;
     // `GAMEPOINT` 动作（`ExecutionProcessingSys.cs:3095-3122`）写同一个 `PlayObject.GamePoint`。
     sg.game_point = p.game_point;
+    // `ActionOfChangeCreditPoint`（`ExecutionProcessingSys.cs:2756-2800`）写同一个
+    // `PlayObject.CreditPoint`（C# `byte`，引擎已截断到 0..=255）⇒ 回写会话源字段
+    // `equip.credit_point`（登录载入 `WorldServer.cs:1132`、存档 `:1287`）。
+    sg.equip.credit_point = u16::try_from(p.credit_point.clamp(0, 255)).unwrap_or(0);
     // `GotoLableTakeItem`/`GotoLableGiveItem` 的金币支（`ScriptEngine.cs:657-660/694-697`）走
     // `DecGold`/`IncGold`，改的是同一个 `PlayObject.Gold`（`MakeSaveRcd` 读它落库）；本仓
     // `NpcPlayer.gold` 是快照 ⇒ 与 `GameGold` 同一位置回写（`take 金币` / `GIVE 金币`）。
@@ -14918,6 +15004,18 @@ struct LoginScriptWriteBack {
     gold: i32,
     game_gold: i32,
     game_point: i32,
+    /// `PlayObject.CreditPoint`（`WorldServer.cs:1287` 落库；脚本 `CREDITPOINT` 写面）。
+    credit_point: i32,
+    /// `PlayObject.PkPoint`（`WorldServer.cs:1283` 落库；脚本 `CHANGEPKPOINT` 写面）。
+    pk_point: i32,
+    /// `RefNameColor()` 的待发帧位（`@Login` 脚本 `CHANGEPKPOINT` 跨档时 ⇒ 656）。
+    pk_refresh: bool,
+    /// `@Login` 脚本 `KICK`（`ActionOfKick` 三标志位）⇒ 会话两旗 + 本 tick `kick_pending`。
+    kick_requested: bool,
+    /// `@Login` 脚本 `CHANGELEVEL`：`Abil.Level` 新值与 `HasLevelUp` 请求位
+    /// （宿主在登录事件末复用 `apply_pending_level_up` 落地，与 `@Level0` 同源）。
+    level: i32,
+    level_up_requested: bool,
     quest_flag: Vec<u8>,
     auto_get_exp_in_safe_zone: bool,
     auto_get_exp_envir: Option<String>,
@@ -15042,9 +15140,16 @@ fn run_std_mode_func_script(
             // **A27-3**：升级成功支的更新后佩戴位快照（动作序）。
             std::mem::take(&mut player.update_use_items),
         );
+        // `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）：同商人路；先取标量
+        //（`player.gm` 借用 `gm_sess`，之后读取会阻止 `gm_sess` move），归还后装 pending。
+        let (level_up, new_level) = (player.level_up_requested, player.level);
         // `player` 的最后一次使用已过 ⇒ 原样放回会话 GM 态。
         if let Some(s) = gm_sess {
             sg.gm = s;
+        }
+        // 落地由事件末 `apply_pending_level_up`（与 `@Level0` 同源）。
+        if level_up {
+            sg.gm.pending_level_up = Some(u8::try_from(new_level.clamp(0, 255)).unwrap_or(0));
         }
         out
     };
@@ -15481,6 +15586,8 @@ fn run_merchant_goto(
         // oracle 的同一个 `PlayObject` 字段：脚本跑前 seed（`OPENYBDEAL` 读 `SaleDeal`，
         // `LableIsCanJmp` 读 `PlayDiceLabel`）。
         seed_player_gold_deal(&mut player, session, sell_off);
+        // `PlayObject.BoSendMsgFlag`：跨脚本存活，宿主 `ShopSession` 是唯一真源。
+        player.bo_send_msg_flag = session.bo_send_msg_flag;
         // **卡 `openmir2-marry-pose`**：婚姻/师徒字段与 `GetPoseCreate()` 快照
         // （oracle 同一个 `PlayObject`；`Gender` 进 `Gender`/`CheckPoseDir` 条件，
         // `DearName` 进 `CheckMarry`/`ActionOfMarry` 的首门）。
@@ -15497,6 +15604,15 @@ fn run_merchant_goto(
         // 宿主在脚本尾按同一队列应用（oracle 是动作内同步执行；RNG 面差异见 `NpcPlayer`
         // 字段 `mon_gen_enabled` 的文档与卡面 `window_items`）。
         player.mon_gen_enabled = mon_gen_enabled;
+        // **卡 `openmir2-script-host-setters`**：`PkPoint` 的生活态权威 = 实体
+        // `pvp_state.pk_point`（战斗结算/GM/脚本写穿同一字段，与 1d 的 PK 结算卡对齐）
+        // ⇒ 脚本前 seed 快照；脚本后的差量由 `ShopSession::pending_pk_point` 落实体。
+        if let Some(w) = world {
+            if let Some(e) = w.entities.get(sg.actor_id) {
+                player.pk_point = e.pk_point;
+            }
+        }
+        let pk_seeded = player.pk_point;
         // **CastleOfficial**：`NormNpc.Castle` 在 oracle 里是**对象引用**，展开时刻读实时值
         // ⇒ 每次脚本入口按 `CastleMgr.InCastleWarArea(this)`（`NormNpc.cs:1674-1678`）重算快照；
         // `$DATETIME` 的墙钟同点注入（`NormNpc.cs:356-359` 在展开时刻读 `DateTime.Now`）。
@@ -15553,6 +15669,23 @@ fn run_merchant_goto(
         write_back_player_delay(&player, sg);
         // **A-26/T-207（CHANGEEXP）**：经验写回会话两个同源字段（脚本帧排水读 `state.wabil.exp`）。
         write_back_player_abil_exp(&player, sg);
+        // `CHANGEPKPOINT` 的写穿：pk 由实体承载（登录/存档在 lib 顶层），快照只记差；
+        // 名色请求位由引擎在跨 `PvpLevel` 档时置位（`ActionOfChangePkPoint`）。
+        if player.pk_point != pk_seeded {
+            session.pending_pk_point = Some(player.pk_point);
+        }
+        if player.ref_name_color_requested {
+            session.pending_name_color_refresh = true;
+        }
+        // `SETSENDMSGFLAG` / `SETSCRIPTFLAG 0 n`：写回跨脚本标志位。
+        session.bo_send_msg_flag = player.bo_send_msg_flag;
+        // `ActionOfKick`（`ExecutionProcessingSys.cs:5265-5269`）：三标志位全真 ⇒ 本 tick 后段
+        // 走 `drain_kicks`（528 + KickUser + MakeGhost + 存档；`BoReconnection=true` ⇒ 无 SS_208）。
+        if player.kick_requested {
+            sg.bo_reconnection = true;
+            sg.bo_soft_close = true;
+            session.pending_kick = true;
+        }
         // **卡 `openmir2-marry-pose`**：自方婚姻/师徒字段写回（oracle 同一个 `PlayObject`；
         // 存档/登录展示名/后续脚本都读会话这一份）。GM 跳线接线时 `sg.gm` 在块内是占位、
         // 真值在移出的 `gm_sess`（且被 `player.gm` 的桥借住）⇒ 先取快照，块尾归位后再写。
@@ -15594,9 +15727,20 @@ fn run_merchant_goto(
             // **A27-3**：升级成功支的更新后佩戴位快照（动作序）。
             std::mem::take(&mut player.update_use_items),
         );
+        // `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）：脚本只写 `Abil.Level`
+        // 并请求 `HasLevelUp`；`MaxExp`/重算/`RM_LEVELUP` 由宿主在**同一命令事件末**的
+        // `command_event_tail_gm_drain` → `apply_pending_level_up` 落地（与 `@Level0` 同源）。
+        // **先在 `player` 最后一次使用之前取标量**：`player.gm` 持有 `gm_sess` 的借用，
+        // 之后的读取会让借用活到 `gm_sess` 的 move 之外（NLL 对类型内借用不做流敏）。
+        let (level_up, new_level) = (player.level_up_requested, player.level);
         // `player` 的最后一次使用已过（`gm_sess` 的借用到此结束）⇒ 原样放回会话 GM 态。
         if let Some(s) = gm_sess {
             sg.gm = s;
+        }
+        // **必须写在 `gm_sess` 归还之后**：脚本期 `sg.gm` 是 `mem::take` 的占位值。
+        // 帧序登记：oracle 是动作内同步（升级帧先于后续脚本动作帧），本仓排在本事件脚本帧之后。
+        if level_up {
+            sg.gm.pending_level_up = Some(u8::try_from(new_level.clamp(0, 255)).unwrap_or(0));
         }
         // 婚姻/师徒字段写回（GM 态归位之后 ⇒ 目标恒为会话 `sg.gm`）。
         sg.gm.dear_name = marry_back.0;
@@ -18071,8 +18215,15 @@ fn build_save_record_with_map_name(
     rec.data.is_master = sg.gm.is_master;
     rec.data.dear_name = (!sg.gm.dear_name.is_empty()).then(|| sg.gm.dear_name.clone());
     rec.data.game_gold = sg.game_gold;
+    // `MakeSaveRcd`（`WorldServer.cs:1283`）的 pk 写点**唯一**：上面实体派生分支里的
+    // `rec.data.pk_point = d.pk_point`（卡 `openmir2-save-pk-point-writeback`）。本卡曾在此
+    // 再写一次同值（合并前该卡尚未进基线）——review 1d P3 指出重复，已去重，不保留第二写点。
     // `WorldServer.cs:1293`：`playerInfo.GamePoint = playObject.GamePoint`（`$GAMEPOINT` 落库）。
     rec.data.game_point = sg.game_point;
+    // `MakeSaveRcd`（`WorldServer.cs:1287`）：`playerInfo.CreditPoint = playObject.CreditPoint`
+    // （C# 字段类型 `byte`）。脚本 `CREDITPOINT` 的写面经 `NpcPlayer → SessionGround.equip`
+    // 回写到这里；登录载入见 `WorldServer.cs:1132`。
+    rec.data.credit_point = u8::try_from(sg.equip.credit_point).unwrap_or(0);
     // `MakeSaveRcd` `:1284`：`playerInfo.BonusAbil = playObject.BonusAbil`（`characters_bonusability`
     // 的唯一存档写点；与下一行 BonusPoint 成对回写。卡 `openmir2-bonus-abil-writeback`）。
     rec.data.bonus_abil = Some(sg.equip.bonus_abil.clone());
@@ -25327,6 +25478,11 @@ pub(crate) trait LoginScalarTarget {
     fn set_login_attack_mode(&mut self, mode: u8);
     fn set_login_allow_group_re_call(&mut self, allow: bool);
     fn set_login_allow_group(&mut self, allow: bool);
+    /// `WorldServer.cs:1145`：`playObject.PkPoint = humData.PKPoint;`。
+    ///
+    /// 缺省空实现：`EntityMut` 路径不暴露 `PvpState` 且**不是**登录构造点（生产登录走
+    /// `EntitySpawn`，见 `apply_login_record_scalars` 的调用点）；该路径登记为空实现。
+    fn set_login_pk_point(&mut self, _pk: i32) {}
 }
 
 impl LoginScalarTarget for mir2_world_bevy::EntitySpawn {
@@ -25341,6 +25497,9 @@ impl LoginScalarTarget for mir2_world_bevy::EntitySpawn {
     }
     fn set_login_allow_group(&mut self, allow: bool) {
         self.allow_group = allow;
+    }
+    fn set_login_pk_point(&mut self, pk: i32) {
+        self.pk_point = pk;
     }
 }
 
@@ -25373,6 +25532,9 @@ fn apply_login_record_scalars(
     // `WorldServer.cs:1146`：`playObject.AllowGroup = humData.AllowGroup > 0;`——载侧缺口
     // 修复（卡 `docs/issues/login-allowgroup-load-gap-20261129.md`，总监授权 2026-11-29）。
     ent.set_login_allow_group(data.is_some_and(|d| d.allow_group > 0));
+    // `WorldServer.cs:1145`：`playObject.PkPoint = humData.PKPoint;`（实体是生活态权威；
+    // 存档回写见 `build_save_record`，卡 `openmir2-script-host-setters`）。
+    ent.set_login_pk_point(data.map_or(0, |d| d.pk_point));
 }
 
 /// 帮 `ActorDisplay.dir` 随转向/走步更新（展示字段在 `bins/game-svr` 的展示表里，不进 `crates/world-bevy`）。
@@ -29100,6 +29262,10 @@ fn drain_delay_callbacks(
             );
             let mut no_world_ctx: Option<&mut ScriptWorldCtx<'_>> = None;
             apply_script_world_actions(world, &mut no_world_ctx, world_actions);
+            // **卡 `openmir2-script-host-setters`（review 1d P2-1）**：延时回调脚本的
+            // `CHANGEPKPOINT` 同样写穿实体并发 656（与点击路径同序、传送落地之前；
+            // 不接则到点回调里的改 PK 当场不生效、登出可能写丢）。
+            apply_script_pk_writeback(&*sg, session, world, online, gates);
             apply_pending_space_moves(world, online, gates, registry, session, &name);
             for slot in use_slots {
                 sync_use_item_slot_to_entity(world, sg, slot);
@@ -30120,6 +30286,41 @@ fn weapon_broken_body(
         desc: slot.desc,
     };
     game_svr::slave::deleted_amulet_body(actor_id, &item, catalog)
+}
+
+/// **卡 `openmir2-script-host-setters`**：脚本 `CHANGEPKPOINT` 的宿主落地。
+///
+/// oracle `ActionOfChangePkPoint`（`ExecutionProcessingSys.cs:2949-2980`）写
+/// `playObject.PkPoint`；跨 `PvpLevel` 档时 `RefNameColor()`（`BaseObject.cs:730-733`）。
+/// 本仓生活态权威 = 实体 `pvp_state.pk_point`（与战斗结算/GM 同一字段）⇒ 脚本快照的差量
+/// 在这里落实体；名色帧按 `SendRefMsg(RM_CHANGENAMECOLOR)` 口径发
+/// `SM_CHANGENAMECOLOR(656)`（**含发送者自己**，与 [`drain_pk_flag_downlink`] 同口径；
+/// 单帧单色是既有近似，登记 T-128）。
+fn apply_script_pk_writeback(
+    sg: &SessionGround,
+    session: &mut ShopSession,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+) {
+    if let Some(pk) = session.pending_pk_point.take() {
+        if let Some(p) = world.entities.pvp_state_mut(sg.actor_id) {
+            p.pk_point = pk;
+        }
+    }
+    if !session.pending_name_color_refresh {
+        return;
+    }
+    session.pending_name_color_refresh = false;
+    let Some(t) = world.entities.get(sg.actor_id) else {
+        return;
+    };
+    let color =
+        crate::castle::query_user_name_color(world, None, None, t, t.name_color, false, false)
+            .unwrap_or(t.name_color);
+    let mut buf = SpellFrameBuf::new();
+    push_name_color_self(&mut buf, world, online, sg.actor_id, color);
+    buf.flush(online, gates);
 }
 
 /// **P3 收尾残余**：`PlayObject.CheckPkStatus()`（`PlayObject.cs:4357-4364`）的宿主出帧。
@@ -33418,6 +33619,31 @@ fn collect_gm_kick_pending(
     added
 }
 
+/// **卡 `openmir2-script-host-setters`**：把脚本 `KICK` 登记的待踢目标并入本 tick 的
+/// `kick_pending`（与 GM 踢人同一条收口）。
+///
+/// oracle 是 `ActionOfKick` 直接置目标的 `PlayObject.BoKickFlag/BoReconnection/BoSoftClose`
+/// （`ExecutionProcessingSys.cs:5265-5269`），由消息泵尾统一落地
+/// （`PlayObject.Message.cs:367-378`）；本仓脚本快照拿不到 `kick_pending` ⇒ 先记在
+/// [`ShopSession::pending_kick`]，由宿主在此收口，落地仍走 [`drain_kicks`]
+/// （528 → KickUser → MakeGhost → 存档；`BoReconnection=true` ⇒ 无 SS_208）。返回本次并入的条数。
+fn collect_script_kick_pending(
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    kick_pending: &mut Vec<String>,
+) -> usize {
+    let mut added = 0usize;
+    for (chr, session) in shop_sessions.iter_mut() {
+        if !std::mem::take(&mut session.pending_kick) {
+            continue;
+        }
+        if !kick_pending.iter().any(|n| n == chr) {
+            kick_pending.push(chr.clone());
+            added += 1;
+        }
+    }
+    added
+}
+
 /// 卡 `openmir2-session-close-attribution`：`GateEvent::Closed` 的拆除归因（本侧视角）。
 ///
 /// - 该会话的下行槽若早已墓碑化（该 `(线号, socket)` 在 gate 侧已不存在）⇒ `tombstone`，
@@ -33524,8 +33750,14 @@ fn drain_kicks(
         if let (Some(saved), Some(sg)) = (saves.get(&chr), ground_sessions.get(&chr)) {
             save_human_rcd(db, engine, saved, &chr, world, sg, registry);
         }
-        // **G3**：`drain_kicks` 只置 `BoKickFlag`（`WorldServer.cs:1052-1063`）⇒ 路径 B
-        // （`bo_reconnection=false, bo_soft_close=false`）：无 104/SS_208，check_save+清槽照做。
+        // **G3**：`drain_kicks` 的入口全是 `BoKickFlag`（`WorldServer.cs:1052-1063`）⇒ 必发 528；
+        // 但 `BoReconnection`/`BoSoftClose` 是 **PlayObject 活字段**：账号顶号两旗为 false
+        // （路径 B：无 104/SS_208），而脚本 `KICK`（`ActionOfKick`）把三个都置真 ⇒ 同样无 SS_208
+        // （`PlayObject.Message.cs:373-377` 的 `!BoReconnection && BoSoftClose` 不成立），
+        // 所以两旗从会话读、不写死（check_save+清槽照做）。
+        let (bo_reconnection, bo_soft_close) = ground_sessions
+            .get(&chr)
+            .map_or((false, false), |sg| (sg.bo_reconnection, sg.bo_soft_close));
         let online = &*online;
         let guild_ban: std::collections::HashMap<String, bool> = ground_sessions
             .iter()
@@ -33541,8 +33773,8 @@ fn drain_kicks(
             ground_sessions,
             &guild_runtime::DisconnectCtx {
                 chr_name: &chr,
-                bo_reconnection: false,
-                bo_soft_close: false,
+                bo_reconnection,
+                bo_soft_close,
                 now_tick: world.clock_ms as i32,
                 server_index: guild_server_index,
             },
@@ -33935,6 +34167,11 @@ struct ShopCfg {
     repair_item_dec_dura: i32,
     /// `Config.MakeDurgPrice`（`[Setup] MakeDurg`，`GameSvrConf.cs:1450`）——制药面板价/收费（WB）。
     make_durg_price: i32,
+    /// `Config.SendCustemMsg`（`ServerConf.cs:485` 的 `[Setup] SendCustemMsg`；ctor 缺省 `true`，
+    /// `GameSvrConf.cs:1707`）——`@@sendmsg` 的 `SendCustemMsg`（`NormNpc.cs:1664`）总开关。
+    ///
+    /// **登记**：`[Setup] SendCustemMsg` 键尚未接线 ⇒ 取源码缺省（现网部署 = 1，同值）。
+    send_custem_msg: bool,
     /// `Config.GetAllNpcTax`（`Merchant.cs:544/1250/1385/1637`；`[Setup] CastleGetAllNpcTax`）。
     get_all_npc_tax: bool,
     /// `Config.CastleTaxRate`（`[Setup] CastleTaxRate`，百分比；`UserCastle.IncRateGold` 用）。
@@ -33962,6 +34199,7 @@ impl Default for ShopCfg {
             super_repair_price_rate: 3,
             repair_item_dec_dura: 30,
             make_durg_price: 100,
+            send_custem_msg: true,
             get_all_npc_tax: false,
             castle_tax_rate: 5,
             castle_one_day_gold: 2_000_000,
@@ -34021,6 +34259,22 @@ struct ShopSession {
     /// `&mut World` ⇒ 先收进这里，由 [`apply_pending_space_moves`] 在脚本跑完后按**动作序**
     /// 应用（同一 handler 内，`@back` 两轮脚本共用一条队列）。
     pending_space_moves: Vec<game_svr::npc::PendingSpaceMove>,
+    /// 脚本 `CHANGEPKPOINT`（`ActionOfChangePkPoint`）的待落 pk 值（卡
+    /// `openmir2-script-host-setters`）。oracle 是同一个 `PlayObject.PkPoint`；本仓生活态
+    /// 权威在实体 `pvp_state.pk_point` ⇒ 脚本快照只记差，由 [`apply_script_pk_writeback`]
+    /// 在脚本返回后落实体（与 1d 的 PK 结算卡同一字段、不同写点）。
+    pending_pk_point: Option<i32>,
+    /// `RefNameColor()` 的待发帧位（跨 `PvpLevel` 档时引擎置位）⇒ `SM_CHANGENAMECOLOR(656)`。
+    pending_name_color_refresh: bool,
+    /// 脚本 `KICK`（`ActionOfKick` 三标志位）的待踢请求（卡 `openmir2-script-host-setters`）。
+    /// 宿主在脚本尾置会话 `bo_reconnection/bo_soft_close`，并由
+    /// [`collect_script_kick_pending`] 并入本 tick 的 `kick_pending`（复用 [`drain_kicks`]）。
+    pending_kick: bool,
+    /// `PlayObject.BoSendMsgFlag`（`PlayObject.cs:758`，ctor false `:980`）的**跨脚本存活**副本
+    /// （卡 `openmir2-script-host-setters`）。脚本 `SETSENDMSGFLAG`/`SETSCRIPTFLAG 0 n` 写它，
+    /// `@@sendmsg` 广播后由宿主清位（`NormNpc.cs:1669-1673`）。脚本前 seed 进 `NpcPlayer`、
+    /// 脚本后写回（`run_merchant_goto`）。
+    bo_send_msg_flag: bool,
     /// **卡 `openmir2-marry-pose`**：`PlayObject.IsStartMarry`（`PlayObject.cs:709`）。
     /// oracle 是同一个 `PlayObject` 字段、跨 `CM_MERCHANTDLGSELECT` 调用保持；`MARRY` 无参支置真、
     /// `REQUESTMARRY`/`RESPONSEMARRY` 读/置假。
@@ -41483,6 +41737,12 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     player.off_line_flag = sg.off_line_flag;
                                                     player.kick_off_line_tick =
                                                         sg.kick_off_line_tick;
+                                                    // `WorldServer.cs:1132`：
+                                                    // `playObject.CreditPoint = humData.CreditPoint`
+                                                    // ⇒ `@Login` 脚本的
+                                                    // `$CREDITPOINT`/`CHECKCREDITPOINT` 读会话值。
+                                                    player.credit_point =
+                                                        i32::from(sg.equip.credit_point);
                                                     // **卡 `openmir2-delaycall-followup`**：
                                                     // `DELAYCALL`/`DELAYGOTO` 两半 seed（QManage
                                                     // `@Login` 里的 346/345 写到这里）。
@@ -41494,6 +41754,10 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 player.abil_exp = data
                                                     .and_then(|d| d.abil.as_ref())
                                                     .map_or(0, |a| a.exp);
+                                                // `WorldServer.cs:1145`：`playObject.PkPoint =
+                                                // humData.PKPoint`（实体由
+                                                // `apply_login_record_scalars` 同源种入）。
+                                                player.pk_point = data.map_or(0, |d| d.pk_point);
                                                 // **卡 `openmir2-script-user-account`**：
                                                 // `playerActor.UserAccount`（`CHECKACCOUNTLIST` 读源）。
                                                 player.user_account = head.account.clone();
@@ -41586,6 +41850,12 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     gold: player.gold,
                                                     game_gold: player.game_gold,
                                                     game_point: player.game_point,
+                                                    credit_point: player.credit_point,
+                                                    pk_point: player.pk_point,
+                                                    pk_refresh: player.ref_name_color_requested,
+                                                    kick_requested: player.kick_requested,
+                                                    level: player.level,
+                                                    level_up_requested: player.level_up_requested,
                                                     quest_flag: player
                                                         .quest_flag
                                                         .as_bytes()
@@ -41753,6 +42023,10 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 ground_sessions.get_mut(&head.chr_name)
                                             {
                                                 sg.state.gold = wb.gold;
+                                                // `WorldServer.cs:1287` 的同源写回（脚本 `CREDITPOINT`）。
+                                                sg.equip.credit_point =
+                                                    u16::try_from(wb.credit_point.clamp(0, 255))
+                                                        .unwrap_or(0);
                                                 // **PL-2 / P31**：脚本写回。
                                                 sg.auto_get_exp_in_safe_zone =
                                                     wb.auto_get_exp_in_safe_zone;
@@ -41768,6 +42042,21 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 //（四字段已在上方 P31 块内写回）。
                                                 sg.off_line_flag = wb.off_line_flag;
                                                 sg.kick_off_line_tick = wb.kick_off_line_tick;
+                                                // `@Login` 脚本 `KICK`：oracle 三标志位全真
+                                                // （`ExecutionProcessingSys.cs:5265-5269`）。
+                                                if wb.kick_requested {
+                                                    sg.bo_reconnection = true;
+                                                    sg.bo_soft_close = true;
+                                                }
+                                                // `@Login` 脚本 `CHANGELEVEL`：装 pending，
+                                                // 由下方（`world.rng` 归还后）的
+                                                // `apply_pending_level_up` 落地。
+                                                if wb.level_up_requested {
+                                                    sg.gm.pending_level_up = Some(
+                                                        u8::try_from(wb.level.clamp(0, 255))
+                                                            .unwrap_or(0),
+                                                    );
+                                                }
                                                 // **卡 `openmir2-delaycall-followup`**：
                                                 // `DELAYCALL`/`DELAYGOTO` 两半写回。
                                                 sg.delay = wb.delay.clone();
@@ -41780,8 +42069,51 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 e.player_run.power_rate = wb.power_rate;
                                                 e.player_run.power_rate_time = wb.power_rate_time;
                                             }
+                                            // `@Login` 脚本 `CHANGEPKPOINT` 的写穿（同一个
+                                            // `PlayObject.PkPoint`；实体是生活态权威）。
+                                            if let Some(p) = world.entities.pvp_state_mut(id) {
+                                                p.pk_point = wb.pk_point;
+                                            }
+                                            if wb.kick_requested
+                                                && !kick_pending.iter().any(|n| n == &head.chr_name)
+                                            {
+                                                kick_pending.push(head.chr_name.clone());
+                                            }
+                                            if wb.pk_refresh {
+                                                let color = world.entities.get(id).map(|t| {
+                                                    crate::castle::query_user_name_color(
+                                                        &*world,
+                                                        None,
+                                                        None,
+                                                        t,
+                                                        t.name_color,
+                                                        false,
+                                                        false,
+                                                    )
+                                                    .unwrap_or(t.name_color)
+                                                });
+                                                if let Some(color) = color {
+                                                    let mut buf = SpellFrameBuf::new();
+                                                    push_name_color_self(
+                                                        &mut buf, &*world, &online, id, color,
+                                                    );
+                                                    buf.flush(&online, &gates);
+                                                }
+                                            }
                                         }
                                         world.rng = rng;
+                                        // `@Login` 脚本 `CHANGELEVEL` 的 `HasLevelUp` 落地
+                                        // （MaxExp + 重算 + `RM_LEVELUP`；与 `@Level0` 同源）。
+                                        // 口令 `take()` ⇒ 未置位时零作用。
+                                        apply_pending_level_up(
+                                            ground_sessions,
+                                            &head.chr_name,
+                                            &enter_cfg.catalog,
+                                            &enter_cfg.need_exps,
+                                            world,
+                                            &online,
+                                            &gates,
+                                        );
                                         // **卡 `openmir2-marry-pose`**：#7 登录尾段
                                         // （`PlayObject.cs:1443-1446`）：`@Login` 脚本之后
                                         // `if (DearName != "") CheckMarry(); CheckMaster();`。
@@ -42247,6 +42579,7 @@ fn sim_loop(
     npc_vars_base.broadcast = game_svr::npc::BroadcastCfg {
         show_prefix_msg: enter_cfg.line_notice_cfg.show_pre_fix_msg,
         sys_msg_prefix: game_svr::npc::BroadcastCfg::default().sys_msg_prefix,
+        cust_msg_prefix: game_svr::npc::BroadcastCfg::default().cust_msg_prefix,
     };
     let mut guild_cfg =
         mir2_world_bevy::GuildConfig::from_guild_castle(&enter_cfg.guild_castle_cfg);
@@ -47164,6 +47497,12 @@ impl HostLoop {
             let gm_kicks = collect_gm_kick_pending(&mut ground_sessions, &mut kick_pending);
             if gm_kicks > 0 {
                 glog!("INF", "GM 踢人落地：本 tick 并入 {gm_kicks} 个目标");
+            }
+            // **卡 `openmir2-script-host-setters`**：脚本 `KICK` 的待踢目标并入同一支
+            // （oracle `ActionOfKick` 三标志位 ⇒ 消息泵尾 `BoKickFlag` 落地）。
+            let script_kicks = collect_script_kick_pending(&mut shop_sessions, &mut kick_pending);
+            if script_kicks > 0 {
+                glog!("INF", "脚本 KICK 落地：本 tick 并入 {script_kicks} 个目标");
             }
             for chr in kick_pending.clone() {
                 deal_cancel_between(
@@ -75240,6 +75579,48 @@ break
         );
     }
 
+    /// **卡 `openmir2-script-host-setters`（S4）· `PkPoint` 的登录装载与落库**
+    ///（`WorldServer.cs:1145` / `:1283`）：记录 → `Entity`（登录）与
+    /// `Entity` → 存档（`MakeSaveRcd`）两段都要在；生活态权威 = `pvp_state.pk_point`
+    ///（与 PK 结算卡 openmir2-1d 对齐）。
+    ///
+    /// 牙：删 `apply_login_record_scalars` 里的 `set_login_pk_point` 行 / 删
+    /// `build_save_record_with_map_name` 里的 `rec.data.pk_point = d.pk_point` ⇒ 红。
+    #[test]
+    fn pk_point_round_trips_through_login_and_save() {
+        // ① 登录：`GetHumData` → `playObject.PkPoint`（本仓 = 实体 `pk_point`）。
+        let mut ent = new_player_entity("hero".to_string(), 10, 10);
+        assert_eq!(ent.pk_point, 0, "`EntitySpawn::new` 缺省 0");
+        let data = record::CharacterData {
+            pk_point: 250,
+            ..record::CharacterData::default()
+        };
+        apply_login_record_scalars(&mut ent, Some(&data));
+        assert_eq!(ent.pk_point, 250, "WorldServer.cs:1145：登录即装入 PkPoint");
+        apply_login_record_scalars(&mut ent, None);
+        assert_eq!(ent.pk_point, 0, "无记录 ⇒ 0（不进 GetHumData）");
+
+        // ② 存档：`MakeSaveRcd` 写 `playObject.PkPoint`（本仓 = 实体权威值）。
+        let saved = SavedHuman {
+            account: "acct".into(),
+            record: stage6_record(),
+            enter_map: "0".into(),
+            derived: None,
+        };
+        let mut world = mir2_world_bevy::World::with_maps(vec![(100, 100)]);
+        world.open_session("pk");
+        let id = world
+            .enter_map("pk", new_player_entity("pk".to_string(), 11, 22), 0)
+            .expect("进世界");
+        world.entities.pvp_state_mut(id).unwrap().pk_point = 250;
+        let sg = test_session_ground(id);
+        let rec = build_save_record(&saved, "pk", &world, &sg, None);
+        assert_eq!(
+            rec.data.pk_point, 250,
+            "MakeSaveRcd :1283：存档写 playObject.PkPoint"
+        );
+    }
+
     /// **m-2（review `2c5cb955`）**：命令对象在 oracle 里就是那个 `PlayObject`，**Ghost 与否都写
     /// 同一字段**。本仓 `play_by_name` 会滤 `Ghost` ⇒ 写穿改用宿主给的说话者 `ActorId`
     /// （`GmWorld::speaker_id`），Ghost 说话者同样落到 `Entity`。
@@ -80225,6 +80606,100 @@ SendRefMsgRange=15
             !sessions.contains_key("a"),
             "drain_soft_close 移除离场者会话"
         );
+    }
+
+    /// **卡 `openmir2-script-host-setters`**：脚本 `KICK` 走 [`drain_kicks`] 时，`DisconnectCtx`
+    /// 的两旗必须**从会话读**。oracle `ActionOfKick` 同时置 `BoKickFlag/BoReconnection/
+    /// BoSoftClose` ⇒ 消息泵尾先发 528 再 `MakeGhost`，而 `!BoReconnection && BoSoftClose`
+    /// 不成立 ⇒ **不发 104/SS_208**（`PlayObject.Message.cs:367-378`）。写死 `false` 会让
+    /// 同会玩家 b/gm 收到 104。
+    #[test]
+    fn drain_kicks_respects_script_kick_flags_for_guild_notices() {
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::with_maps(vec![(40, 40)]);
+        world.open_session("a");
+        let a = world
+            .enter_map("a", mir2_world_bevy::EntitySpawn::new(0, "a", 5, 5), 0)
+            .unwrap();
+        let mut b_ent = mir2_world_bevy::EntitySpawn::new(0, "b", 6, 5);
+        b_ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let b = world.add_entity(b_ent);
+        let mut gm_ent = mir2_world_bevy::EntitySpawn::new(0, "gm", 5, 6);
+        gm_ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let gm = world.add_entity(gm_ent);
+
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ua", "a", 1, 0, 901, a));
+        online_set(&mut online, entry("ub", "b", 2, 0, 902, b));
+        online_set(&mut online, entry("ug", "gm", 3, 0, 903, gm));
+
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut sa = test_session_ground(a);
+        // 脚本 `KICK` 写的三个标志位。
+        sa.bo_reconnection = true;
+        sa.bo_soft_close = true;
+        sa.guild.guild_name = Some("G".into());
+        sa.guild.rank_no = 99;
+        sessions.insert("a".into(), sa);
+        sessions.insert("b".into(), test_session_ground(b));
+        sessions.insert("gm".into(), test_session_ground(gm));
+
+        let c = mir2_world_bevy::GuildConfig {
+            guild_chief: "掌门X".into(),
+            guild_member_rank: "职位X".into(),
+            ..mir2_world_bevy::GuildConfig::default()
+        };
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        assert!(guilds.add_guild("G", "gm", &c));
+        guilds.find_guild_mut("G").unwrap().add_member("a", &c, 0);
+        guilds.find_guild_mut("G").unwrap().add_member("b", &c, 0);
+
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let mut kick_pending = vec!["a".to_string()];
+        drain_kicks(
+            &mut world,
+            &gates,
+            &mut online,
+            &mut kick_pending,
+            &mut None,
+            &mut load::FrontEngine::new(),
+            &mut HashMap::new(),
+            &mut sessions,
+            &mut std::collections::HashMap::new(),
+            &mut std::collections::HashMap::new(),
+            &mut std::collections::HashMap::new(),
+            &mut downlink::DisplayTable::new(),
+            None,
+            &mut guilds,
+            None,
+            &mir2_data::guild::GuildFileSections::oracle_defaults(),
+            &guild_runtime::GuildMsgCfg {
+                show_pre_fix_msg: true,
+                prefix: "〖行会〗".into(),
+                f_color: 0x0A,
+                b_color: 0x0B,
+            },
+            0,
+        );
+        match rx0.try_recv().expect("BoKickFlag ⇒ 先发 528") {
+            SimToGate::SendFrame { socket, body } => {
+                assert_eq!(socket, 901);
+                assert_eq!(u16::from_le_bytes([body[4], body[5]]), 528);
+            }
+            other => panic!("第一件事必须是 SendFrame(528)，实得 {other:?}"),
+        }
+        match rx0.try_recv().expect("随后清槽") {
+            SimToGate::KickUser { socket } => assert_eq!(socket, 901),
+            other => panic!("第二件事必须是 KickUser，实得 {other:?}"),
+        }
+        assert!(
+            rx0.try_recv().is_err(),
+            "BoReconnection=true ⇒ 路径 B 不得发 104/SS_208；写死 false 会让 b/gm 收到帧"
+        );
+        assert!(kick_pending.is_empty(), "待踢名单被消费");
+        assert!(!sessions.contains_key("a"), "drain_kicks 移除离场者会话");
     }
 
     /// **`openmir2-m2-session-lifecycle` O-3（owner `cb0c70fd`）**：账号级顶号按 oracle
@@ -129450,6 +129925,527 @@ break
         );
         rig.drain_delay();
         assert_eq!(rig.game_gold(), gold0, "取消后轮询零执行");
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`CREDITPOINT` 的宿主写面（会话 + 存档）。
+    ///
+    /// oracle `ActionOfChangeCreditPoint`（`ExecutionProcessingSys.cs:2756`）写
+    /// `PlayObject.CreditPoint`（C# `byte`）；`MakeSaveRcd`（`WorldServer.cs:1287`）落库。
+    /// 生产链：固定 NPC `@main` 脚本 → `NpcPlayer::set_credit_point` →
+    /// `write_back_player_gold_deal` → `SessionGround.equip.credit_point` → `build_save_record`。
+    ///
+    /// 牙（改坏必红）：把 `NpcPlayer::set_credit_point` 改回空体 ⇒ 会话与存档都仍是 30。
+    #[test]
+    fn script_credit_point_writes_session_and_save_record() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+#SAY
+你好\
+",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CREDITPOINT - 20
+",
+                ),
+            ],
+            2,
+        );
+        f.sessions.get_mut("hero").unwrap().equip.credit_point = 30;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        let sg = &f.sessions["hero"];
+        assert_eq!(
+            sg.equip.credit_point, 10,
+            "CREDITPOINT - 20 必须写回会话（30 - 20）"
+        );
+        let saved = SavedHuman {
+            account: "ua".to_string(),
+            record: record::PlayerRecord::default(),
+            enter_map: "0".to_string(),
+            derived: None,
+        };
+        let rec = build_save_record_with_map_name(&saved, "hero", &f.world, sg, Some("0"));
+        assert_eq!(
+            rec.data.credit_point, 10,
+            "存档必须落 playerInfo.CreditPoint"
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`CHANGEPKPOINT` 的宿主写面（实体 + 656）。
+    ///
+    /// oracle `ActionOfChangePkPoint`（`ExecutionProcessingSys.cs:2949-2980`）写
+    /// `PlayObject.PkPoint`；跨 `PvpLevel`（`(byte)(PkPoint/100)`，`PlayObject.cs:4352-4355`）
+    /// 档时 `RefNameColor()` ⇒ `SendRefMsg(RM_CHANGENAMECOLOR)` ⇒ `SM_CHANGENAMECOLOR(656)`。
+    /// 生产链：固定 NPC `@main` → `NpcPlayer::{pk_point,set_pk_point,pvp_level,ref_name_color}`
+    /// → `run_merchant_goto` 种子/差量 → `apply_script_pk_writeback`（实体 `pvp_state.pk_point`
+    /// + 656）。
+    ///
+    /// 牙：把 `apply_script_pk_writeback` 的实体写回删掉 ⇒ pk 停在 100；
+    /// 把 `ref_name_color` 覆写删掉 ⇒ 无 656。
+    #[test]
+    fn script_change_pk_point_writes_entity_and_emits_656() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CHANGEPKPOINT - 100
+",
+                ),
+            ],
+            2,
+        );
+        let hero = f.sessions["hero"].actor_id;
+        f.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        let pk = f.world.entities.pvp_state(hero).unwrap().pk_point;
+        assert_eq!(
+            pk, 0,
+            "CHANGEPKPOINT - 100 必须写穿实体 pvp_state.pk_point（100 → 0）"
+        );
+        let frames = f.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "跨 PvpLevel 档（1 → 0）⇒ RefNameColor ⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
+            frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（review 1d P2-1）**：`@back` **第二轮**脚本里的
+    /// `CHANGEPKPOINT` 同样必须写穿实体并刷新名色（两轮脚本共用同一宿主写面；漏接则
+    /// `@back` 回跳目标标签里的改 PK 当场不生效、登出时可能写丢）。
+    ///
+    /// 牙：删掉 `@back` 支的 `apply_script_pk_writeback` 调用 ⇒ pk 停在 100、无 656。
+    #[test]
+    fn script_change_pk_point_in_back_round_writes_entity_and_emits_656() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+老人。\\ <改PK/@prev> <回到/@back>
+
+[@prev]
+#ACT
+CHANGEPKPOINT - 100
+#SAY
+改好了\\ <随便/@again> <回到/@back>
+
+[@again]
+#SAY
+好的\\ <回到/@back>
+",
+                ),
+            ],
+            2,
+        );
+        let hero = f.sessions["hero"].actor_id;
+        // 先跑 `@main`：说词里的 `<改PK/@prev> <回到/@back>` 进 `can_jmp_labels`。
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        let _ = f.drain();
+        // ① 选中 `@prev`：第一轮把 100 改成 0（同时把标签账本推到 curr=@prev、go_back=@main）。
+        f.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        f.dlg_select(f.elder_id, "@prev");
+        let _ = f.drain();
+        assert_eq!(
+            f.world.entities.pvp_state(hero).unwrap().pk_point,
+            0,
+            "第一轮 @prev 的 CHANGEPKPOINT - 100 先落地（本用例的前置）"
+        );
+        // ② 复位成 100；先选一个普通标签 `@again` 把 `go_back` 推到 `@prev`
+        //（`base_user_select`：普通标签 ⇒ go_back=旧 curr），再按 `@back` ⇒ **第二轮**重跑 @prev。
+        f.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        f.dlg_select(f.elder_id, "@again");
+        let _ = f.drain();
+        assert_eq!(
+            f.shop_sessions["hero"].script_go_back_lable, "@prev",
+            "@back 的目标标签 = go_back 账本（应为 @prev）"
+        );
+        f.dlg_select(f.elder_id, "@back");
+        let pk = f.world.entities.pvp_state(hero).unwrap().pk_point;
+        assert_eq!(
+            pk, 0,
+            "@back 第二轮脚本的 CHANGEPKPOINT - 100 必须写穿实体（100 → 0）"
+        );
+        let frames = f.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "跨 PvpLevel 档（1 → 0）⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
+            frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（review 1d P2-1）**：`DELAYCALL` 到点回调里的
+    /// `CHANGEPKPOINT` 必须写穿实体并刷新名色（`drain_delay_callbacks` 与点击路径共用写面；
+    /// 漏接则到点脚本里的改 PK 当场不生效、登出时可能写丢）。
+    ///
+    /// 牙：删掉 `drain_delay_callbacks` 的 `apply_script_pk_writeback` 调用 ⇒ pk 停在 100。
+    #[test]
+    fn script_change_pk_point_in_delay_callback_writes_entity_and_emits_656() {
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+国王。
+",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+DelayCall 1000 @later
+break
+
+[@later]
+#ACT
+CHANGEPKPOINT - 100
+",
+                ),
+            ],
+            2,
+        );
+        let hero = rig.sessions["hero"].actor_id;
+        rig.world.entities.pvp_state_mut(hero).unwrap().pk_point = 100;
+        rig.direct_goto("@main");
+        // 未到点：零改动。
+        rig.drain_delay();
+        assert_eq!(
+            rig.world.entities.pvp_state(hero).unwrap().pk_point,
+            100,
+            "未到点 ⇒ 回调不执行"
+        );
+        // 强制到点（与既有 delaycall 用例同法：两半各拨回 10s）。
+        {
+            let st = &mut rig.sessions.get_mut("hero").unwrap().delay;
+            st.delay_tick = st.delay_tick.wrapping_sub(10_000);
+            st.time_goto_tick = st.time_goto_tick.wrapping_sub(10_000);
+        }
+        rig.drain_delay();
+        let pk = rig.world.entities.pvp_state(hero).unwrap().pk_point;
+        assert_eq!(
+            pk, 0,
+            "到点回调的 CHANGEPKPOINT - 100 必须写穿实体（100 → 0）"
+        );
+        let frames = rig.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_CHANGENAMECOLOR),
+            "跨 PvpLevel 档（1 → 0）⇒ SM_CHANGENAMECOLOR(656)；帧: {:?}",
+            frames.iter().map(|b| gnp_ident(b)).collect::<Vec<_>>()
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`KICK` 的宿主写面。
+    ///
+    /// oracle `ActionOfKick`（`ExecutionProcessingSys.cs:5265-5269`）把
+    /// `BoKickFlag/BoReconnection/BoSoftClose` 三标志位全置真；消息泵尾落地
+    /// （`PlayObject.Message.cs:367-378`）。生产链：固定 NPC 脚本 → `NpcPlayer::set_kick_flags`
+    /// → 会话两旗 + `ShopSession::pending_kick` → `collect_script_kick_pending` → `kick_pending`。
+    ///
+    /// 牙：把 `set_kick_flags` 覆写删掉 ⇒ `pending_kick` 恒 false；把 collect 的 `take`
+    /// 改成只读 ⇒ 第二次仍返回 1。
+    #[test]
+    fn script_kick_sets_flags_and_feeds_kick_pending() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+KICK
+",
+                ),
+            ],
+            2,
+        );
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        assert!(f.shop_sessions["hero"].pending_kick, "KICK ⇒ 待踢请求");
+        let sg = &f.sessions["hero"];
+        assert!(sg.bo_reconnection, "ActionOfKick 置 BoReconnection=true");
+        assert!(sg.bo_soft_close, "ActionOfKick 置 BoSoftClose=true");
+        let mut kick_pending: Vec<String> = Vec::new();
+        assert_eq!(
+            collect_script_kick_pending(&mut f.shop_sessions, &mut kick_pending),
+            1
+        );
+        assert_eq!(kick_pending, vec!["hero".to_string()]);
+        assert_eq!(
+            collect_script_kick_pending(&mut f.shop_sessions, &mut kick_pending),
+            0,
+            "请求位必须被消费（oracle 标志随 MakeGhost 销毁）"
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`@@sendmsg` 的 `SendCustemMsg` 链
+    /// （`Merchant.txt` 商人路径；`IsSendMsg` 真源 = 世界 `MerchantState.flags`）。
+    ///
+    /// oracle 三段：脚本头 `(@@sendmsg)` 在**装载时**置 `Merchant.IsSendMsg`
+    /// （`ScriptParsers.cs:703-780` 只在 `boFlag=true` 的装载里写——`Merchant.txt` 商人；
+    /// `Npc_def` 固定 NPC 走 `NormNpc.LoadNPCScript(...false)` ⇒ 恒 false）；玩家脚本
+    /// `SETSENDMSGFLAG` 置 `BoSendMsgFlag`（`ExecutionProcessingSys.cs:2320-2324`）；
+    /// `Merchant.UserSelect` 的 sSL_SENDMSG 支（`Merchant.cs:824-829`）⇒
+    /// `NormNpc.SendCustemMsg`（`NormNpc.cs:1662-1674`）：清位 +
+    /// `SendBroadCastMsg(ChrName + ": " + sMsg, MsgType.Cust)`（Cust 色、含自己）。
+    ///
+    /// 牙：删 `NpcPlayer::set_bo_send_msg_flag` 覆写 ⇒ 无广播；不写回
+    /// `session.bo_send_msg_flag` ⇒ 无广播；把 `mflags.is_send_msg` 门删掉 ⇒ 反向用例红。
+    #[test]
+    fn sendmsg_broadcasts_cust_text_and_clears_flag() {
+        let mut f = T142Rig::new(vec![t142_record(
+            "@main",
+            "<祝福/@@sendmsg>\\",
+            vec![t142_act(211, "", 0, "")],
+        )]);
+        // `(@@sendmsg)` 的装载落点（`ScriptParsers.cs:763`）：世界商人态。
+        f.world
+            .entities
+            .merchant_mut(f.merchant_id)
+            .unwrap()
+            .flags
+            .is_send_msg = true;
+        // ① `@main`：菜单收 `@@sendmsg` 到 CanJmp 表；`SETSENDMSGFLAG` 置位写回会话。
+        assert!(f.click(), "商人可点击");
+        let _ = f.drain();
+        assert!(
+            f.shop_sessions["hero"]
+                .can_jmp_labels
+                .iter()
+                .any(|l| l == "@@sendmsg"),
+            "菜单 `<祝福/@@sendmsg>` 必须进 CanJmp 表：{:?}",
+            f.shop_sessions["hero"].can_jmp_labels
+        );
+        assert!(
+            f.shop_sessions["hero"].bo_send_msg_flag,
+            "SETSENDMSGFLAG 必须写回会话（跨脚本存活）"
+        );
+        // ② 选择 `@@sendmsg` + 正文 ⇒ Cust 广播（自己那一份 + 清位）。
+        f.dlg_select("@@sendmsg\r祝福大家");
+        let frames = f.drain();
+        let sys: Vec<&Vec<u8>> = frames
+            .iter()
+            .filter(|b| gnp_ident(b) == mir2_protocol::messages::SM_SYSMESSAGE)
+            .collect();
+        assert_eq!(
+            sys.len(),
+            1,
+            "恰一条自己那一份 SM_SYSMESSAGE：{:?}",
+            gnp_idents(&frames)
+        );
+        assert_eq!(
+            gnp_param(sys[0]),
+            u16::from(0xFCu8) | (u16::from(0xFFu8) << 8),
+            "MsgType.Cust 色词（`CustMsgFColor/BColor` 缺省 0xFC/0xFF）"
+        );
+        assert_eq!(
+            gnp_recog(sys[0]),
+            f.sessions["hero"].actor_id,
+            "`SysMsg` 的 Recog = 收件人自己"
+        );
+        assert!(
+            gnp_tail_text(sys[0]).contains("hero: 祝福大家"),
+            "正文 = `ChrName + \": \" + sMsg`：{}",
+            gnp_tail_text(sys[0])
+        );
+        assert!(
+            !f.shop_sessions["hero"].bo_send_msg_flag,
+            "广播后 `BoSendMsgFlag=false`（`NormNpc.cs:1670`）"
+        );
+    }
+
+    /// **反向**：世界 `MerchantState.flags.is_send_msg == false` ⇒ `IsSendMsg` 门关
+    /// （`Merchant.cs:824-829`）⇒ 选 `@@sendmsg` 零帧、标志位**不**被清。
+    ///
+    /// 这同时钉住「固定 NPC 不能用 `@@sendmsg`」的 oracle 事实：`Npc_def` 装载是
+    /// `boFlag=false`（`NormNpc.cs:1590-1601`），脚本头 `(@@sendmsg)` 不生效 ⇒ 与
+    /// 本用例的 false 态同构。
+    #[test]
+    fn sendmsg_without_merchant_flag_is_zero_frames() {
+        let mut f = T142Rig::new(vec![t142_record(
+            "@main",
+            "<祝福/@@sendmsg>\\",
+            vec![t142_act(211, "", 0, "")],
+        )]);
+        assert!(
+            !f.world
+                .entities
+                .merchant(f.merchant_id)
+                .unwrap()
+                .flags
+                .is_send_msg,
+            "夹具缺省 `IsSendMsg=false`"
+        );
+        assert!(f.click(), "商人可点击");
+        let _ = f.drain();
+        assert!(f.shop_sessions["hero"].bo_send_msg_flag);
+        f.dlg_select("@@sendmsg\r祝福大家");
+        let frames = f.drain();
+        assert!(
+            !frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_SYSMESSAGE),
+            "无 `IsSendMsg` ⇒ 不广播：{:?}",
+            gnp_idents(&frames)
+        );
+        assert!(
+            f.shop_sessions["hero"].bo_send_msg_flag,
+            "未消费 ⇒ 标志位保持（oracle 只在 `IsSendMsg` 支里清）"
+        );
+    }
+
+    /// **卡 `openmir2-script-host-setters`（S4）**：`CHANGELEVEL` 的宿主写面。
+    ///
+    /// oracle `ActionOfChangeLevel`（`ExecutionProcessingSys.cs:2907-2952`）写 `Abil.Level`，
+    /// `boChgOk` 时调 `HasLevelUp(nOldLevel)`（`PlayObject.cs:5242-5252`：`MaxExp` + 重算 +
+    /// `RM_LEVELUP`）。生产链：脚本 → `NpcPlayer::{set_abil_level,has_level_up}` → 宿主写回
+    /// `sg.gm.pending_level_up` → 事件末 `apply_pending_level_up`（与 `@Level0` 同源）。
+    ///
+    /// 牙：删 `has_level_up` 覆写 ⇒ 无 pending；删宿主写回 ⇒ 无 pending；
+    /// 删 `apply_pending_level_up` 调用 ⇒ 等级与 45 帧都停在旧值。
+    #[test]
+    fn script_change_level_sets_pending_and_applies_level_up() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CHANGELEVEL + 10
+",
+                ),
+            ],
+            2,
+        );
+        let hero = f.sessions["hero"].actor_id;
+        let old = f.sessions["hero"].equip.abil.level;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        assert_eq!(
+            f.sessions["hero"].gm.pending_level_up,
+            Some(old + 10),
+            "CHANGELEVEL + 10 ⇒ 宿主装 pending_level_up（脚本侧只写 Abil.Level + 请求位）"
+        );
+        assert_eq!(
+            f.sessions["hero"].equip.abil.level, old,
+            "脚本快照的 level 写不直接改会话（HasLevelUp 由宿主落地）"
+        );
+        // 落地入口 = 生产 `command_event_tail_gm_drain` 步骤②（同一函数）。
+        let need_exps = f.world.need_exps.clone();
+        apply_pending_level_up(
+            &mut f.sessions,
+            "hero",
+            &f.catalog,
+            &need_exps,
+            &mut f.world,
+            &f.online,
+            &f.gates,
+        );
+        assert_eq!(
+            f.sessions["hero"].equip.abil.level,
+            old + 10,
+            "apply_pending_level_up 必须落会话 Abil.Level"
+        );
+        assert_eq!(
+            f.world.entities.get(hero).unwrap().level,
+            old + 10,
+            "实体 level 必须同步（战斗/经验读实体）"
+        );
+        let frames = f.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_LEVELUP),
+            "HasLevelUp ⇒ RM_LEVELUP ⇒ SM_LEVELUP(45)：{:?}",
+            gnp_idents(&frames)
+        );
+    }
+
+    /// **反向**：`CHANGELEVEL = 0` 不满足 oracle `'='` 支的 `0 < nLevel <= MaxLevel`
+    /// （`ExecutionProcessingSys.cs:2923`）⇒ 不写 `Abil.Level`、不调 `HasLevelUp` ⇒ 无 pending。
+    #[test]
+    fn script_change_level_invalid_equals_writes_nothing() {
+        let mut f = T137Rig::new_with(
+            ";测试
+国王 1 0 11 10 0 8
+老人 0 0 12 10 0 1
+",
+            &[
+                (
+                    "Npc_def/国王-0.txt",
+                    "[@main]
+你好\\",
+                ),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]
+#ACT
+CHANGELEVEL = 0
+",
+                ),
+            ],
+            2,
+        );
+        let old = f.sessions["hero"].equip.abil.level;
+        assert!(f.click(f.elder_id), "老人是可点击的 Merchant");
+        assert_eq!(
+            f.sessions["hero"].gm.pending_level_up, None,
+            "`= 0` 越界 ⇒ 无 HasLevelUp ⇒ 不得装 pending"
+        );
+        assert_eq!(f.sessions["hero"].equip.abil.level, old, "等级不变");
     }
 
     /// **判据 (a)**：点击固定 NPC（`Npcs.txt` 的 `老人`，**type=0 ⇒ `Merchant`**）⇒ `@main` 说词经

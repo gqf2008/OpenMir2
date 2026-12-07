@@ -33,6 +33,9 @@
   ⑥ `safe`+`equivalent|approximation` ⇒ 未覆写、reason ≥30 字、safe_kind 合法
   ⑦ `covered` ⇒ card ∈ 在途卡集合，且方法未被覆写
   ⑧ 四张子卡 id 都在 `subcards` 里，被引用的行确实指向该卡
+  ⑨ **源 ↔ 台账同步**（卡 `openmir2-script-host-setters`）：`engine/mod.rs` 里
+     `ScriptPlayer`/`ScriptNpc` 的**每一个缺省实现**都必须有台账行，或在 `DEFAULT_EXEMPT`
+     里带理由登记；反向，台账每一行都必须仍能在源里找到缺省实现（防重命名/删除后陈旧）
 """
 
 import contextlib
@@ -59,6 +62,17 @@ SUBCARDS = {
     'openmir2-script-dyn-var-host',
     'openmir2-script-user-account',
 }
+ENGINE_MOD = os.path.join(ROOT, 'mir2-rs', 'crates', 'script', 'src', 'engine', 'mod.rs')
+# 缺省实现但**不进台账**的四条：台账口径 = C# 处理器直接调用的 `IPlayerActor` 面，
+# 这四条是本引擎内部的收口/查询辅助（无同名 C# 方法）。每条都要写理由；
+# 源里消失后会判红（防陈旧豁免）。
+DEFAULT_EXEMPT = {
+    'take_say_abort': '引擎内部说词中断位（C# `ProcessSayMsg` 的 BoAbortSay 语义，无对标方法）',
+    'take_world_actions': '世界副作用队列出队（宿主脚本尾应用），本仓特有通道',
+    'use_item_name_count': '装备位按名计数辅助（`CHECKITEMW` 名字型），C# 无同名方法',
+    'use_item_slot_present': '装备位存在性辅助，C# 无同名方法',
+}
+TRAIT_OF = {'player': 'ScriptPlayer', 'npc': 'ScriptNpc'}
 VERDICTS = {'safe', 'needs_card', 'covered'}
 SAFE_KINDS = {'overridden', 'equivalent', 'approximation'}
 IMPL_OF = {'player': 'ScriptPlayer for NpcPlayer', 'npc': 'ScriptNpc for HostNpc'}
@@ -71,6 +85,43 @@ def norm(s):
 def read_lines(path):
     with open(path, encoding='utf-8', errors='replace') as f:
         return f.read().split('\n')
+
+
+def parse_trait_defaults(path):
+    """解析 `ScriptPlayer`/`ScriptNpc` 里**有缺省体**的方法（`{…}` 而非仅 `;` 声明）。
+
+    只看 trait 体内 4 空格缩进的 `fn` 成员（方法体里的嵌套 `fn` 缩进更深，不误收）。
+    返回值 `{trait_key: [name, ...]}`（trait_key 与台账的 `trait` 字段同域）。
+    """
+    lines = read_lines(path)
+    out = {'player': [], 'npc': []}
+    cur = None
+    for i, l in enumerate(lines):
+        m = re.match(r'pub trait (ScriptPlayer|ScriptNpc)\b', l)
+        if m:
+            cur = 'player' if m.group(1) == 'ScriptPlayer' else 'npc'
+            continue
+        if cur is not None and l.rstrip() == '}':
+            cur = None
+            continue
+        if cur is None:
+            continue
+        mm = re.match(r'^    fn\s+([A-Za-z0-9_]+)', l)
+        if not mm:
+            continue
+        body = ''
+        j = i
+        while j < len(lines):
+            body += lines[j]
+            if ';' in lines[j] or '{' in lines[j]:
+                break
+            j += 1
+        # 有 `{` 且 `{` 在第一个 `;` 之前 ⇒ 缺省体；否则是仅声明（`;`）的必需方法。
+        has_brace = '{' in body
+        has_semi = ';' in body
+        if has_brace and (not has_semi or body.index('{') < body.index(';')):
+            out[cur].append(mm.group(1))
+    return out
 
 
 def parse_impls(path):
@@ -99,6 +150,7 @@ class Ctx:
     def __init__(self, strict_lines=False):
         self.strict = strict_lines
         self.impls = parse_impls(NPC_RS)
+        self.defaults = parse_trait_defaults(ENGINE_MOD)
         self._mod_cache = {}
         self.warnings = []
 
@@ -258,6 +310,28 @@ def validate(doc, ctx):
             errs.append('`%s` 校验过程异常（门 bug 或台账形态非法）: %s: %s'
                         % (r.get('name'), type(e).__name__, e))
 
+    # ⑨ 源 ↔ 台账同步（卡 `openmir2-script-host-setters`）：防「mod.rs 新增 setter 缺省体、
+    #    台账没补行」的静默缺口；反向防重命名/删除后的陈旧行。
+    ledger_by_trait = {'player': set(), 'npc': set()}
+    for r in rows:
+        if r.get('trait') in ledger_by_trait:
+            ledger_by_trait[r['trait']].add(r.get('name'))
+    for trait, src_trait in TRAIT_OF.items():
+        parsed = ctx.defaults.get(trait) or []
+        if not parsed:
+            errs.append('解析不到 `%s` 的缺省实现（mod.rs 结构变了？）' % src_trait)
+            continue
+        parsed_set = set(parsed)
+        for n in sorted(parsed_set - ledger_by_trait[trait] - set(DEFAULT_EXEMPT)):
+            errs.append('源里新增了缺省实现 `%s::%s` 但台账没有行（补行或登记豁免）'
+                        % (src_trait, n))
+        for n in sorted(ledger_by_trait[trait] - parsed_set):
+            errs.append('台账行 `%s` 在 `%s` 里已无缺省实现（删行或复核重名）'
+                        % (n, src_trait))
+    for n, why in DEFAULT_EXEMPT.items():
+        if n not in (ctx.defaults.get('player') or []):
+            errs.append('豁免 `%s` 在源里找不到缺省实现（豁免陈旧：%s）' % (n, why))
+
     declared_subs = {s.get('id') for s in (doc.get('subcards') or [])}
     need(declared_subs == SUBCARDS,
          'subcards 声明与门内置集合不一致: %s' % sorted(declared_subs ^ SUBCARDS))
@@ -312,17 +386,18 @@ def mut_tooth1(doc):
 
 
 def mut_tooth2(doc):
-    target = next(r for r in doc['rows'] if r['verdict'] == 'needs_card' and r['name'] == 'space_move')
+    # 任取一条**当前未覆写**（needs_card）的行，谎称已覆写 ⇒ 必须红在「impl 块里没有该方法」。
+    target = next(r for r in doc['rows'] if r['verdict'] == 'needs_card')
     target['verdict'] = 'safe'
     target['safe_kind'] = 'overridden'
     target['host_overridden'] = True
     target['reason'] = 'NpcPlayer 已在 npc.rs 覆写，缺省实现不被使用。'
     target['evidence'] = {'file': 'mir2-rs/bins/game-svr/src/npc.rs',
-                          'impl': 'ScriptPlayer for NpcPlayer', 'method': 'space_move', 'line': 1072}
+                          'impl': IMPL_OF[target['trait']], 'method': target['name'], 'line': 1}
     doc['counts']['safe'] += 1
     doc['counts']['needs_card'] -= 1
     doc['counts']['safe_kind']['overridden'] += 1
-    return '牙②：把 space_move 改判「safe：已覆写」（impl 起点由门现场解析）'
+    return '牙②：把 `%s` 改判「safe：已覆写」（该行确无 impl）' % target['name']
 
 
 def mut_tooth3(doc):
@@ -336,6 +411,33 @@ def mut_tooth4(doc):
     target = next(r for r in doc['rows'] if r['verdict'] == 'safe' and r['safe_kind'] == 'overridden')
     target['evidence']['line'] = 1
     return '牙④（默认模式）：%s 的 evidence.line 改成 1 —— 默认必须 GREEN（只 WARN）' % target['name']
+
+
+def mut_tooth5(doc):
+    """台账少一行（计数同步改）⇒ 必须红：源有缺省实现、台账缺行。"""
+    idx = next(i for i, r in enumerate(doc['rows']) if r['verdict'] == 'needs_card')
+    r = doc['rows'].pop(idx)
+    doc['counts']['needs_card'] -= 1
+    return '牙⑤：删掉 needs_card 行 `%s`（源里仍有缺省实现）⇒ 同步门红' % r['name']
+
+
+def run_extra_default_case():
+    """假来源侧「新增缺省实现」（不动真实源码）⇒ 必须红在同步门。"""
+    doc = json.loads(json.dumps(json.load(open(LEDGER, encoding='utf-8'))))
+    ctx = Ctx(False)
+    ctx.defaults = {k: list(v) for k, v in ctx.defaults.items()}
+    ctx.defaults['player'].append('__fake_new_default__')
+    try:
+        errs = validate(doc, ctx)
+    except Exception as e:  # noqa: BLE001
+        print('  TRACEBACK（非期望！）: 假缺省触发 %s: %s' % (type(e).__name__, e))
+        return 1
+    hit = [e for e in errs if '__fake_new_default__' in e]
+    if hit:
+        print('  RED（期望）: 源新增缺省 `__fake_new_default__` ⇒ %s' % hit[0])
+        return 0
+    print('  GREEN/错误形态（非期望！）: 源新增缺省未被同步门抓住: %s' % (errs[:1] or 'no error'))
+    return 1
 
 
 def run_moved_impl_case():
@@ -389,6 +491,8 @@ def cmd_selftest():
            run_case('tooth2', mut_tooth2),
            run_case('tooth3', mut_tooth3, strict=True),
            run_case('tooth4', mut_tooth4, strict=False, expect_red=False),
+           run_case('tooth5', mut_tooth5),
+           run_extra_default_case(),
            run_moved_impl_case()]
 
     # CLI 参数 fail-closed 牙（卡 `openmir2-gate-ref-residuals`）：未知参数 ⇒ rc=2 + usage，
@@ -430,7 +534,7 @@ def cmd_selftest():
         return 1
     print('== 还原证明: sha256 前后一致（%s）' % before)
     ok = all(rc == 0 for rc in rcs)
-    print('== selftest %s（默认模式永不因行号误红；--strict-lines 逐行精确；含 4 条 CLI fail-closed 牙）' % ('GREEN' if ok else 'RED'))
+    print('== selftest %s（默认模式永不因行号误红；--strict-lines 逐行精确；含源↔台账同步 2 牙 + 4 条 CLI fail-closed 牙）' % ('GREEN' if ok else 'RED'))
     return 0 if ok else 1
 
 

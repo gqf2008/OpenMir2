@@ -334,6 +334,12 @@ pub struct BroadcastCfg {
     /// ⇒ 生产取源码缺省；现网值为 `系统：`，但 `ShowPreFixMsg=0` 使该差异**不可达**
     /// （与 `line_notice` 的 `LineNoticePreFix` 同一登记口径）。
     pub sys_msg_prefix: String,
+    /// `SystemShare.Config.CustMsgPreFix`（`GameSvrConf.cs:1062`，ctor `:1848` = `〖祝福〗`）：
+    /// `MsgType.Cust` 广播的前缀（`WorldServer.cs:1756-1758`）。
+    ///
+    /// **登记**：本仓 `String.conf [String]` 装载器尚未解析该键 ⇒ 生产取源码缺省；
+    /// 现网 `ShowPreFixMsg=0` 使该差异不可达（同 `sys_msg_prefix` 登记口径）。
+    pub cust_msg_prefix: String,
 }
 
 impl Default for BroadcastCfg {
@@ -343,6 +349,7 @@ impl Default for BroadcastCfg {
             show_prefix_msg: false,
             // `GameSvrConf.cs:1842` 的 ctor 缺省。
             sys_msg_prefix: "〖系统〗".to_string(),
+            cust_msg_prefix: "〖祝福〗".to_string(),
         }
     }
 }
@@ -1131,6 +1138,31 @@ pub struct NpcPlayer<'r, 'g> {
     pub game_point: i32,
     /// `playerActor.CreditPoint`（`$CREDITPOINT`）。
     pub credit_point: i32,
+    /// `playerActor.PkPoint`（`PlayObject.cs:239`，`int`）。
+    ///
+    /// **生活态权威 = 实体 `pvp_state.pk_point`**（战斗结算 / GM / 脚本写穿同源，与 1d 的
+    /// PK 结算卡对齐）；本字段是脚本执行期的快照：宿主脚本前从实体 seed、脚本后写回
+    /// （`ShopSession::pending_pk_point` → 实体）。登录/存档两端见 `lib.rs` 的
+    /// `apply_login_record_scalars`（`WorldServer.cs:1145`）与 `build_save_record`（`:1283`）。
+    pub pk_point: i32,
+    /// `playerActor.RefNameColor()`（`BaseObject.cs:730-733`）的请求位：引擎在 `CHANGEPKPOINT`
+    /// 跨 `PvpLevel` 档时调用；宿主写回后据此发 `SM_CHANGENAMECOLOR(656)`（含发送者自己）。
+    pub ref_name_color_requested: bool,
+    /// `PlayObject.BoKickFlag`（`ActionOfKick` 三标志位之一，`ExecutionProcessingSys.cs:5265-5269`）。
+    /// 只记「脚本要求踢」；宿主在脚本尾把会话三标志置真并由 `collect_script_kick_pending`
+    /// 收口到 `kick_pending`（走既有 `drain_kicks`：528 → KickUser → MakeGhost → 存档）。
+    pub kick_requested: bool,
+    /// `playerActor.HasLevelUp(oldLevel)`（`PlayObject.cs:5242-5252`）的请求位
+    /// （`ActionOfChangeLevel`，`ExecutionProcessingSys.cs:2907-2952` 在 `boChgOk` 时调用）。
+    /// 脚本侧只写 `Abil.Level` + 置本位；`MaxExp`/`RecalcLevelAbilitys`/`RecalcAbilitys`/
+    /// `RM_LEVELUP` 由宿主事件末 `apply_pending_level_up` 落地（与 `@Level0` 同源）。
+    pub level_up_requested: bool,
+    /// `PlayObject.BoSendMsgFlag`（`PlayObject.cs:758`；ctor false `:980`）。
+    /// 脚本 `SETSENDMSGFLAG`（`ExecutionProcessingSys.cs:2323`）置真、
+    /// `SETSCRIPTFLAG 0 n`（`:3508-3512`）按 `n==1` 置/清；宿主 `@@sendmsg` 广播后清位
+    /// （`NormNpc.SendCustemMsg`，`NormNpc.cs:1669-1673`）。**跨脚本存活** ⇒ 由宿主
+    /// `ShopSession` 承载（脚本前 seed、脚本后写回）。
+    pub bo_send_msg_flag: bool,
     /// `playerActor.ReLevel`（`$RELEVEL`）。
     pub re_level: i32,
     /// `playerActor.Abil.Exp`（`$EXP` 与 `SM_WINEXP.Recog` 的读源，T-207）。
@@ -1360,6 +1392,12 @@ impl NpcPlayer<'_, '_> {
             game_gold: 0,
             game_point: 0,
             credit_point: 0,
+            // `PlayObject.PkPoint`（`PlayObject.cs:239`，未初始化自动属性 ⇒ ctor 0）。
+            pk_point: 0,
+            ref_name_color_requested: false,
+            kick_requested: false,
+            level_up_requested: false,
+            bo_send_msg_flag: false,
             re_level: 0,
             abil_exp: 0,
             vars: NpcVars::default(),
@@ -2186,6 +2224,46 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     fn credit_point(&self) -> i32 {
         self.credit_point
     }
+    /// `playerActor.CreditPoint = v`（`ActionOfChangeCreditPoint`，`ExecutionProcessingSys.cs:2756`；
+    /// C# 字段类型 `byte`，引擎侧已按 oracle 截断到 0..=255）。
+    ///
+    /// 宿主 `write_back_player_gold_deal` 回写 `SessionGround.equip.credit_point`；
+    /// 存档由 `build_save_record` 落 `playerInfo.CreditPoint`（`WorldServer.cs:1287`），
+    /// 登录侧种入见 `WorldServer.cs:1132`。
+    fn set_credit_point(&mut self, v: i32) {
+        self.credit_point = v;
+    }
+    /// `playerActor.PkPoint`（`PlayObject.cs:239`）。
+    fn pk_point(&self) -> i32 {
+        self.pk_point
+    }
+    /// `playerActor.PkPoint = v`（`ActionOfChangePkPoint`，`ExecutionProcessingSys.cs:2949`；
+    /// C# `int`，边界处理在引擎侧照抄 `_MAX(0, …)`）。
+    fn set_pk_point(&mut self, v: i32) {
+        self.pk_point = v;
+    }
+    /// `playerActor.PvpLevel()`（`PlayObject.cs:4352-4355`）：C# `(byte)(PkPoint / 100)`。
+    ///
+    /// 除法向零截断 + unchecked 取低 8 位（负值 ⇒ 231..255 仍红名；25600 ⇒ 0 不红），
+    /// 与 `lib.rs::apply_get_start_point_to_record` 的 `rem_euclid(256)` 逐位等价。
+    fn pvp_level(&self) -> i32 {
+        (self.pk_point / 100).rem_euclid(256)
+    }
+    /// `playerActor.RefNameColor()`（`BaseObject.cs:730-733`）：只置请求位，宿主在脚本写回后
+    /// 按 oracle 的 `SendRefMsg(RM_CHANGENAMECOLOR)` 发 `SM_CHANGENAMECOLOR(656)`。
+    fn ref_name_color(&mut self) {
+        self.ref_name_color_requested = true;
+    }
+    /// `playerActor.BoKickFlag = BoReconnection = BoSoftClose = true`（`ActionOfKick`，
+    /// `ExecutionProcessingSys.cs:5265-5269`）。三标志的落地在宿主（`drain_kicks` 读会话标志）。
+    fn set_kick_flags(&mut self) {
+        self.kick_requested = true;
+    }
+    /// `playerActor.BoSendMsgFlag = v`（`ActionOfSetSendMsgFlag`，`ExecutionProcessingSys.cs:2323`；
+    /// `ActionOfSetScriptFlag` 的 `nWhere == 0` 支，`:3508-3512`：`v = (StrToInt(param2) == 1)`）。
+    fn set_bo_send_msg_flag(&mut self, v: bool) {
+        self.bo_send_msg_flag = v;
+    }
     fn re_level(&self) -> i32 {
         self.re_level
     }
@@ -2364,6 +2442,16 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     }
     fn level(&self) -> i32 {
         self.level
+    }
+    /// `playerActor.Abil.Level = v`（`ActionOfChangeLevel`，`ExecutionProcessingSys.cs:2925/2935/2941`）。
+    /// 引擎只在 `boChgOk` 时调用本方法（`'='` 越界不写、`'+'`/`'-'` 先钳 0..=MAX_LEVEL）。
+    fn set_abil_level(&mut self, v: i32) {
+        self.level = v;
+    }
+    /// `playerActor.HasLevelUp(oldLevel)`（`PlayObject.cs:5242-5252`）：只记请求位；
+    /// 重算/`RM_LEVELUP` 由宿主 `apply_pending_level_up` 在事件末落地（帧序登记见卡面）。
+    fn has_level_up(&mut self, _old_level: i32) {
+        self.level_up_requested = true;
     }
     fn random(&mut self, value: i32) -> i32 {
         (self.rng)(value)
