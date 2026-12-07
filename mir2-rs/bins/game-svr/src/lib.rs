@@ -50586,6 +50586,8 @@ async fn gate_conn(
             // 主动清零并补发。oracle 只在「下一次发送尝试」里清零 ⇒ 洪峰末尾的最后一帧可能无限期
             // 滞留在队列里（登录会卡到下一次心跳）。
             let flush_at = flush_deadline(&state);
+            // 卡 `openmir2-gate-noncritical-flood`：合并槽非空且可直发 ⇒ 最迟 100ms 后排空。
+            let coalesce_at = coalesce_deadline(&state);
             // 卡 `openmir2-admission-queue-not-reject`：等待表非空才挂巡检分支（表空 ⇒ 不挂，
             // 空闲 tick 不做任何扫描）。
             let admission_armed = admission_armed(&deferred_admission);
@@ -50623,6 +50625,17 @@ async fn gate_conn(
                     }
                     if let Err(e) = flush_pending(&tx, &mut state, &mut drop_stats, check_block).await {
                         glog!("WRN", "背压超时补发失败：{e:#}");
+                    }
+                    if let Err(e) = flush_coalesce(&tx, &mut state, &mut drop_stats, check_block).await {
+                        glog!("WRN", "合并槽排空失败：{e:#}");
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep_until(coalesce_at.unwrap_or_else(tokio::time::Instant::now)),
+                    if coalesce_at.is_some() =>
+                {
+                    if let Err(e) = flush_coalesce(&tx, &mut state, &mut drop_stats, check_block).await {
+                        glog!("WRN", "合并槽排空失败：{e:#}");
                     }
                     continue;
                 }
@@ -51044,6 +51057,20 @@ fn command_head(body: &[u8]) -> Option<(u16, i32)> {
     Some((ident, recog))
 }
 
+/// 从一帧 `GM_DATA` 下行 wire 取内层命令的 `(ident, Recog)`；非命令体 ⇒ `None`。
+///
+/// 卡 `openmir2-gate-noncritical-flood`：合并键的 actor 必须来自**内层命令头**
+/// （`SM_TURN`/`SM_FEATURECHANGED` 的 `Recog`），不能从外层 `GM_*` 头猜。
+fn wire_inner_command(wire: &[u8]) -> Option<(u16, i32)> {
+    let outer = ServerMessage::from_bytes(wire)?;
+    if outer.ident != u16::from(grobal2::GM_DATA)
+        || outer.pack_length < i32::try_from(COMMAND_MESSAGE_SIZE).ok()?
+    {
+        return None;
+    }
+    wire.get(ServerMessage::SIZE..).and_then(command_head)
+}
+
 /// 只对 `SM_LOGON(50)` 返回 `(ident, actor)`；其它帧返回 `None`（诊断行不刷屏）。
 fn sm_logon_head(body: &[u8]) -> Option<(u16, i32)> {
     let (ident, recog) = command_head(body)?;
@@ -51064,6 +51091,10 @@ struct KeepAlive {
     /// 被压住的帧按 FIFO 暂存在这里，清零后由 [`flush_pending`] 按序补发。
     /// **顺序硬约束**：队列非空时任何新帧都必须先入队，不得直发（见 [`send_gate_msg`]）。
     pending: gate_queue::PendingQueue,
+    /// 卡 `openmir2-gate-noncritical-flood`：**本会丢**的 turn 帧合并槽（默认关，
+    /// `MIR2_GATE_COALESCE=1` 开；只收 `SM_TURN`/`SM_FEATURECHANGED`，按 `(session, actor)`
+    /// 留最新一帧；见 [`gate_backpressure::CoalesceSlots`]）。
+    coalesce: gate_backpressure::CoalesceSlots,
 }
 
 /// `M2Share.SocCheckTimeOut`（`ChannelMessageHandler.cs:60` 比较用的那个静态）。
@@ -51268,6 +51299,9 @@ async fn send_noncritical(
     in_world: bool,
     now: i64,
 ) -> Result<(SendDecision, gate_backpressure::Note)> {
+    // 卡 `openmir2-gate-noncritical-flood`：空闲时先把合并槽按序排空（更旧的 turn 先于本帧）；
+    // 条件与直发完全一致（`SendChecked == 0` 且关键队列空），不会越过积压。
+    flush_coalesce(tx, state, stats, check_block).await?;
     let depth_frames = state.pending.len();
     let depth_bytes = state.pending.bytes();
     let drop_note = |stats: &mut gate_backpressure::DropStats,
@@ -51284,23 +51318,21 @@ async fn send_noncritical(
         )
     };
     if !state.pending.is_empty() {
-        return Ok((
-            SendDecision::NonCriticalDrop,
-            drop_note(
-                stats,
-                gate_backpressure::NonCriticalDropReason::CriticalPending,
-            ),
-        ));
+        let note = drop_note(
+            stats,
+            gate_backpressure::NonCriticalDropReason::CriticalPending,
+        );
+        maybe_coalesce(state, stats, ident, session, wire, now);
+        return Ok((SendDecision::NonCriticalDrop, note));
     }
     if state.send_checked > 0 {
         if now - state.send_check_tick > SOC_CHECK_TIMEOUT_MS {
             state.send_checked = 0;
             state.send_block_count = 0;
         } else {
-            return Ok((
-                SendDecision::NonCriticalDrop,
-                drop_note(stats, gate_backpressure::NonCriticalDropReason::SendChecked),
-            ));
+            let note = drop_note(stats, gate_backpressure::NonCriticalDropReason::SendChecked);
+            maybe_coalesce(state, stats, ident, session, wire, now);
+            return Ok((SendDecision::NonCriticalDrop, note));
         }
     }
     // oracle `:76-79` 的「单包永不可发」规则对非关键通道同样成立（保持观测口径）。
@@ -51315,6 +51347,63 @@ async fn send_noncritical(
         SendDecision::NonCriticalSent,
         gate_backpressure::Note::default(),
     ))
+}
+
+/// 卡 `openmir2-gate-noncritical-flood`：把「本会丢」的 turn 帧收进合并槽（默认关）。
+///
+/// 只收 `SM_TURN(10)` / `SM_FEATURECHANGED(41)`，且 ident 必须来自**内层命令头**
+/// （`GM_DATA` 体）；actor = 命令头 `Recog`。槽内同键覆盖为最新；`drop_noncritical` 仍照常计数
+/// （守恒公式 `收到 = sent + drop` 不变；`coalesce_sent` 是「从丢弃里捞回」的第二层计数）。
+fn maybe_coalesce(
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    ident: u16,
+    session: u16,
+    wire: &[u8],
+    now: i64,
+) {
+    if !state.coalesce.enabled() || !gate_backpressure::coalescible_ident(ident) {
+        return;
+    }
+    let Some((inner_ident, actor)) = wire_inner_command(wire) else {
+        return;
+    };
+    if inner_ident != ident {
+        return;
+    }
+    state.coalesce.insert(session, actor, ident, wire);
+    let note = stats.note_coalesce(state.coalesce.snapshot(), now);
+    emit_drop_note(note);
+}
+
+/// 合并槽排空：与直发**同条件**（`SendChecked == 0` 且关键队列空），按
+/// `(session, actor, ident)` 升序发出（同 actor 的 10 必先于 41），走 [`send_direct`]
+/// 保留 oracle 的 `CheckBlock` 记账。
+///
+/// 每发一帧都可能撞阈值（`send_direct` 会发 `GM_RECEIVE_OK` 并置 `SendChecked=1`）——撞了就停，
+/// 余下帧等回显/超时清零后再冲。
+async fn flush_coalesce(
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    check_block: usize,
+) -> Result<()> {
+    if !state.coalesce.enabled() || state.send_checked != 0 || !state.pending.is_empty() {
+        return Ok(());
+    }
+    let mut sent_any = false;
+    while state.send_checked == 0 {
+        let Some(wire) = state.coalesce.pop_first() else {
+            break;
+        };
+        send_direct(tx, state, check_block, &wire, now_ms()).await?;
+        sent_any = true;
+    }
+    if sent_any {
+        let note = stats.note_coalesce(state.coalesce.snapshot(), now_ms());
+        emit_drop_note(note);
+    }
+    Ok(())
 }
 
 /// 把新帧按 FIFO 入队。队列满时按**会话阶段**分流（见 [`send_gate_msg`]）：未进世界 ⇒ 拒绝登录
@@ -51692,6 +51781,20 @@ fn flush_deadline(state: &KeepAlive) -> Option<tokio::time::Instant> {
     Some(tokio::time::Instant::now() + dur)
 }
 
+/// 合并槽的兜底排空时刻：槽非空、关键队列空、且不在等回显 ⇒ 100ms 后主动排空
+/// （洪泛停止后不必等下一个 AOI 帧/回显）。
+fn coalesce_deadline(state: &KeepAlive) -> Option<tokio::time::Instant> {
+    if !state.coalesce.enabled()
+        || state.coalesce.is_empty()
+        || !state.pending.is_empty()
+        || state.send_checked != 0
+    {
+        return None;
+    }
+    let ms = u64::try_from(gate_backpressure::COALESCE_IDLE_FLUSH_MS).unwrap_or(100);
+    Some(tokio::time::Instant::now() + std::time::Duration::from_millis(ms))
+}
+
 /// 一帧 wire 的外层 `session_id`（队列残留清理用；非 20B 头 ⇒ 0）。
 fn wire_session_id(wire: &[u8]) -> u16 {
     ServerMessage::from_bytes(wire).map_or(0, |m| m.session_id)
@@ -51710,6 +51813,17 @@ fn release_session_residue(
     session: u16,
 ) -> usize {
     let purged = purge_session_residue(state, session);
+    // 卡 `openmir2-gate-noncritical-flood`：合并槽存的是完整 wire（同样带 SessionId），
+    // 不清 ⇒ SessionId 复用会把旧会话的 turn 帧投给新会话（与队列残留同病）。
+    let purged_coalesce = state.coalesce.purge_session(session);
+    if purged_coalesce > 0 {
+        glog!(
+            "WRN",
+            "会话释放：清掉 session={session} 的 {purged_coalesce} 帧合并槽残留（防 SessionId 复用误投）"
+        );
+        let note = stats.note_coalesce(state.coalesce.snapshot(), now_ms());
+        emit_drop_note(note);
+    }
     // 观测卡：清掉的残留帧单列计数（闭合 queued 账目）+ 当前降级 gauge 回落。
     stats.note_purged(purged, state.pending.len(), state.pending.bytes());
     stats.note_session_released(session);
@@ -51921,6 +52035,8 @@ async fn dispatch(
             // 本分支是 gate_conn 里「清零点」的唯一执行位置——dispatch 返回前不会再写 socket，
             // 下一帧到达时也必然先经过 [`send_gate_msg`] 的入队检查。
             flush_pending(tx, state, stats, check_block).await?;
+            // 卡 `openmir2-gate-noncritical-flood`：积压排空后再排合并槽（同条件、按 key 升序）。
+            flush_coalesce(tx, state, stats, check_block).await?;
         }
         grobal2::GM_DATA => {
             let Some(u) = users.find(msg.session_index, msg.socket) else {
@@ -55073,6 +55189,25 @@ mod tests {
         v
     }
 
+    /// 带 `Recog` 与尾字节的 `GM_DATA` 下行帧（卡 `openmir2-gate-noncritical-flood` 合并槽测试用）。
+    fn queue_test_wire_recog(inner_ident: u16, session: u16, recog: i32, tail: &[u8]) -> Vec<u8> {
+        let mut body = vec![0u8; COMMAND_MESSAGE_SIZE];
+        body[0..4].copy_from_slice(&recog.to_le_bytes());
+        body[4..6].copy_from_slice(&inner_ident.to_le_bytes());
+        body.extend_from_slice(tail);
+        let head = ServerMessage {
+            packet_code: grobal2::PacketCode,
+            socket: 900,
+            session_id: session,
+            ident: u16::from(grobal2::GM_DATA),
+            session_index: 0,
+            pack_length: i32::try_from(body.len()).unwrap(),
+        };
+        let mut v = head.to_bytes().to_vec();
+        v.extend_from_slice(&body);
+        v
+    }
+
     /// 一条 20B 直发控制帧（如 `GM_SERVERUSERINDEX`）。
     fn queue_test_direct(ident: u8, session: u16, socket: i32) -> Vec<u8> {
         ServerMessage {
@@ -56089,6 +56224,235 @@ mod tests {
         assert_eq!(f.session_id, 42);
     }
 
+    // ---- 卡 `openmir2-gate-noncritical-flood`：合并槽接线 ----
+
+    /// 牙 ②（合并开行为）：拥塞期同 actor 连发 3 对 turn ⇒ 槽只留**最后 1 对**；清零后排空，
+    /// 客户端恰收到最后一对（10 先 41 后），`overwritten=4`、`sent=2`。
+    /// 删掉 `maybe_coalesce` 接线（变异 A）⇒ 本用例红。
+    #[tokio::test]
+    async fn coalesce_turn_pair_keeps_latest_and_flushes_in_order() {
+        let (tx, mut client) = queue_test_socket().await;
+        let now = now_ms();
+        let mut state = KeepAlive {
+            send_checked: 1,
+            send_check_tick: now,
+            coalesce: gate_backpressure::CoalesceSlots::new(true),
+            ..KeepAlive::default()
+        };
+        let mut stats = gate_backpressure::DropStats::new(11, now);
+        stats.set_queue_limits(true, state.pending.max_bytes(), state.pending.max_frames());
+        for i in 0..3u8 {
+            for ident in [
+                mir2_protocol::messages::SM_TURN,
+                mir2_protocol::messages::SM_FEATURECHANGED,
+            ] {
+                let wire = queue_test_wire_recog(ident, 42, 77, &[i]);
+                let (d, _) = send_gate_msg(&tx, &mut state, &mut stats, 12288, &wire, true)
+                    .await
+                    .unwrap();
+                assert_eq!(d, SendDecision::NonCriticalDrop, "拥塞态必须丢（不直发）");
+            }
+        }
+        assert_eq!(
+            stats.drop_noncritical_frames(),
+            6,
+            "守恒：收到 6 帧 ⇒ drop 6"
+        );
+        let snap = state.coalesce.snapshot();
+        assert_eq!(snap.current, 2, "同键只留最新一对");
+        assert_eq!(snap.overwritten, 4, "3 次 10 + 3 次 41 ⇒ 4 次覆盖");
+
+        // 拥塞解除（等价 `GM_RECEIVE_OK` 清零点）：排空合并槽。
+        state.send_checked = 0;
+        state.send_block_count = 0;
+        flush_coalesce(&tx, &mut state, &mut stats, 12288)
+            .await
+            .unwrap();
+
+        let (msg_turn, body_turn) = queue_test_read_frame(&mut client).await;
+        assert_eq!(msg_turn.session_id, 42);
+        let (ident_turn, recog_turn) = command_head(&body_turn).expect("10 头可解");
+        assert_eq!(ident_turn, mir2_protocol::messages::SM_TURN);
+        assert_eq!(recog_turn, 77);
+        assert_eq!(body_turn[COMMAND_MESSAGE_SIZE], 2, "必须是最新一转");
+        let (_, body_feature) = queue_test_read_frame(&mut client).await;
+        let (ident_feature, recog_feature) = command_head(&body_feature).expect("41 头可解");
+        assert_eq!(ident_feature, mir2_protocol::messages::SM_FEATURECHANGED);
+        assert_eq!(recog_feature, 77);
+        assert_eq!(body_feature[COMMAND_MESSAGE_SIZE], 2);
+        queue_test_assert_silent(&mut client).await;
+        assert_eq!(state.coalesce.snapshot().current, 0);
+        assert_eq!(state.coalesce.snapshot().sent, 2);
+    }
+
+    /// 牙 ①（关=红）：合并关闭 ⇒ 同样的拥塞序列一帧都不进槽，客户端静默、coalesce 计数为 0。
+    /// 把「默认关」误改成默认开（或让关闭仍有副作用）⇒ 本用例红。
+    #[tokio::test]
+    async fn coalesce_off_keeps_todays_drop_behavior() {
+        let (tx, mut client) = queue_test_socket().await;
+        let now = now_ms();
+        let mut state = KeepAlive {
+            send_checked: 1,
+            send_check_tick: now,
+            coalesce: gate_backpressure::CoalesceSlots::new(false),
+            ..KeepAlive::default()
+        };
+        let mut stats = gate_backpressure::DropStats::new(12, now);
+        stats.set_queue_limits(true, state.pending.max_bytes(), state.pending.max_frames());
+        for ident in [
+            mir2_protocol::messages::SM_TURN,
+            mir2_protocol::messages::SM_FEATURECHANGED,
+        ] {
+            let wire = queue_test_wire_recog(ident, 42, 77, &[1]);
+            let (d, _) = send_gate_msg(&tx, &mut state, &mut stats, 12288, &wire, true)
+                .await
+                .unwrap();
+            assert_eq!(d, SendDecision::NonCriticalDrop);
+        }
+        assert_eq!(stats.drop_noncritical_frames(), 2);
+        assert_eq!(
+            state.coalesce.snapshot(),
+            gate_backpressure::CoalesceSnapshot::default(),
+            "关闭时不得入槽/计数"
+        );
+        state.send_checked = 0;
+        state.send_block_count = 0;
+        flush_coalesce(&tx, &mut state, &mut stats, 12288)
+            .await
+            .unwrap();
+        queue_test_assert_silent(&mut client).await;
+    }
+
+    /// 牙 ③（顺序守卫）：关键队列非空时合并槽**不冲刷**；积压先到，槽帧随后补齐。
+    #[tokio::test]
+    async fn coalesce_flush_waits_for_critical_backlog() {
+        let (tx, mut client) = queue_test_socket().await;
+        let now = now_ms();
+        let mut state = KeepAlive {
+            send_checked: 1,
+            send_check_tick: now,
+            coalesce: gate_backpressure::CoalesceSlots::new(true),
+            ..KeepAlive::default()
+        };
+        let mut stats = gate_backpressure::DropStats::new(13, now);
+        stats.set_queue_limits(true, state.pending.max_bytes(), state.pending.max_frames());
+
+        // 拥塞期收一对 turn 进槽。
+        for ident in [
+            mir2_protocol::messages::SM_TURN,
+            mir2_protocol::messages::SM_FEATURECHANGED,
+        ] {
+            let wire = queue_test_wire_recog(ident, 42, 77, &[7]);
+            let (d, _) = send_gate_msg(&tx, &mut state, &mut stats, 12288, &wire, true)
+                .await
+                .unwrap();
+            assert_eq!(d, SendDecision::NonCriticalDrop);
+        }
+        // 关键帧 `SM_LOGON` 入队（Hold）。
+        let logon = queue_test_wire(mir2_protocol::messages::SM_LOGON, 42);
+        let (d, _) = send_gate_msg(&tx, &mut state, &mut stats, 12288, &logon, true)
+            .await
+            .unwrap();
+        assert_eq!(d, SendDecision::Hold);
+        assert_eq!(state.pending.len(), 1);
+
+        // 清零后先试合并槽：积压未排 ⇒ 必须一帧不发。
+        state.send_checked = 0;
+        state.send_block_count = 0;
+        flush_coalesce(&tx, &mut state, &mut stats, 12288)
+            .await
+            .unwrap();
+        queue_test_assert_silent(&mut client).await;
+
+        // 按序补发积压：`SM_LOGON` 先到，再排槽（turn 对后到）。
+        flush_pending(&tx, &mut state, &mut stats, 12288)
+            .await
+            .unwrap();
+        let (_, body_logon) = queue_test_read_frame(&mut client).await;
+        assert_eq!(
+            command_head(&body_logon).unwrap().0,
+            mir2_protocol::messages::SM_LOGON
+        );
+        flush_coalesce(&tx, &mut state, &mut stats, 12288)
+            .await
+            .unwrap();
+        let (_, body_turn) = queue_test_read_frame(&mut client).await;
+        assert_eq!(
+            command_head(&body_turn).unwrap().0,
+            mir2_protocol::messages::SM_TURN
+        );
+        let (_, body_feature) = queue_test_read_frame(&mut client).await;
+        assert_eq!(
+            command_head(&body_feature).unwrap().0,
+            mir2_protocol::messages::SM_FEATURECHANGED
+        );
+    }
+
+    /// 牙 ④（非拥塞逐字节等价）：合并开但槽空且可直发 ⇒ 走今天的直发路径，帧逐字节不变。
+    #[tokio::test]
+    async fn coalesce_enabled_idle_path_is_unchanged() {
+        let (tx, mut client) = queue_test_socket().await;
+        let now = now_ms();
+        let mut state = KeepAlive {
+            coalesce: gate_backpressure::CoalesceSlots::new(true),
+            ..KeepAlive::default()
+        };
+        let mut stats = gate_backpressure::DropStats::new(14, now);
+        stats.set_queue_limits(true, state.pending.max_bytes(), state.pending.max_frames());
+        let wire = queue_test_wire_recog(mir2_protocol::messages::SM_TURN, 42, 77, &[9]);
+        let (d, _) = send_gate_msg(&tx, &mut state, &mut stats, 12288, &wire, true)
+            .await
+            .unwrap();
+        assert_eq!(d, SendDecision::NonCriticalSent);
+        let (msg, body) = queue_test_read_frame(&mut client).await;
+        assert_eq!(msg.session_id, 42);
+        assert_eq!(
+            body,
+            wire[ServerMessage::SIZE..],
+            "直发必须逐字节不变（合并不得改写非拥塞路径）"
+        );
+        assert_eq!(
+            state.coalesce.snapshot(),
+            gate_backpressure::CoalesceSnapshot::default()
+        );
+    }
+
+    /// 会话释放清掉合并槽里该 `SessionId` 的残留（SessionId 复用不得把 turn 帧投给新会话）。
+    #[tokio::test]
+    async fn released_session_coalesce_residue_is_purged() {
+        let (tx, mut client) = queue_test_socket().await;
+        let now = now_ms();
+        let mut state = KeepAlive {
+            send_checked: 1,
+            send_check_tick: now,
+            coalesce: gate_backpressure::CoalesceSlots::new(true),
+            ..KeepAlive::default()
+        };
+        let mut stats = gate_backpressure::DropStats::new(15, now);
+        stats.set_queue_limits(true, state.pending.max_bytes(), state.pending.max_frames());
+        for ident in [
+            mir2_protocol::messages::SM_TURN,
+            mir2_protocol::messages::SM_FEATURECHANGED,
+        ] {
+            let wire = queue_test_wire_recog(ident, 42, 77, &[3]);
+            let _ = send_gate_msg(&tx, &mut state, &mut stats, 12288, &wire, true)
+                .await
+                .unwrap();
+        }
+        assert_eq!(state.coalesce.snapshot().current, 2);
+        let purged = release_session_residue(&mut state, &mut stats, 42);
+        assert_eq!(purged, 0, "队列里没有残留帧");
+        assert!(state.coalesce.is_empty(), "合并槽必须清空该 SessionId");
+        assert_eq!(state.coalesce.snapshot().purged, 2);
+        state.send_checked = 0;
+        state.send_block_count = 0;
+        flush_coalesce(&tx, &mut state, &mut stats, 12288)
+            .await
+            .unwrap();
+        queue_test_assert_silent(&mut client).await;
+    }
+
+    /// **顺序守卫**：关键帧队列非空（有待补发的 `SM_LOGON`）时，非关键帧**不直发**（否则越过积压
     /// **顺序守卫**：关键帧队列非空（有待补发的 `SM_LOGON`）时，非关键帧**不直发**（否则越过积压
     /// ⇒ 同会话乱序）——直接丢弃并记 `why=CriticalPending`。
     #[tokio::test]
