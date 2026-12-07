@@ -43949,11 +43949,33 @@ impl HostLoop {
                 let unbind_list = &mut svc.unbind_list;
                 let make_items = &mut svc.make_items;
 
-                while let Some(ev) =
-                    drain.next(&ev_rx, &ev_ctl_rx, &mut event_carry, &mut event_carry_ctl)
-                {
+                loop {
+                    // **卡 `openmir2-hostinbound-cost-decomposition`**：取事件（mpsc + 预算判断）
+                    // 单独一桶；关闭态 `begin()` 不取钟、`probe` 一次判别后返回。
+                    let t_drain = host_prof.begin();
+                    let next_ev =
+                        drain.next(&ev_rx, &ev_ctl_rx, &mut event_carry, &mut event_carry_ctl);
+                    host_prof.probe("HostInboundDrain", t_drain);
+                    let Some(ev) = next_ev else { break };
                     // 单条**处理**耗时（只在探针开启时取钟；`continue` 也会在 drop 时结算）。
                     let _event_timer = perf_counters::EventTimer::start(&ev);
+                    // **卡 `openmir2-hostinbound-cost-decomposition`**：按事件类别分桶计时
+                    // （Command = 校验 + 派发 + handler + 帧构建/入队；其余 = 登录/关断/控制/管理），
+                    // Command 另按 `ident` 记一条按类计时。Drop 结算 ⇒ `continue` 也记账；
+                    // 关闭态构造一次 `bool` 判别、Drop 一次 `Option` 判别，不取钟、不分配。
+                    let probe_ident = match &ev {
+                        GateEvent::Command { cmd, .. } => Some(cmd.ident),
+                        _ => None,
+                    };
+                    let _event_probe = tick_profile::ProbeScope::new(
+                        &mut *host_prof,
+                        if probe_ident.is_some() {
+                            "HostInboundCommand"
+                        } else {
+                            "HostInboundControl"
+                        },
+                        probe_ident,
+                    );
                     match ev {
                         GateEvent::Opened { index, ip, .. } => {
                             if world_start.is_aborted() {
