@@ -27,6 +27,8 @@
 import argparse
 import json
 import os
+import shlex
+import socket
 import struct
 import subprocess
 import sys
@@ -499,11 +501,18 @@ def capture_plan(args, pick_doc, scenario_path):
             "MIR2_PERF_COUNTERS": os.path.join(d, "perf-{arm}.tsv"),
         },
         "placement": {
+            # 卡 openmir2-zonek-rig-capture-placement-failure-stop：prepare_safe_login.py
+            # 强制 --level/--hp/--max-hp（缺 ⇒ PREREQ_MISSING rc=2）。三参数必须有**显式来源**
+            # （CLI --level/--hp/--max-hp）；缺省写成占位符，由 find_placeholders 在 --apply 前
+            # fail-closed，绝不猜默认值。
             "cmd": [sys.executable, "-I", "-B", "tools/loginfixture/prepare_safe_login.py",
                     "--db", args.db or "<mir2_test_db>", "--char", args.char or "<char>",
                     "--map", pick_doc["placement"]["map"],
                     "--x", str(pick_doc["placement"]["x"]),
                     "--y", str(pick_doc["placement"]["y"]),
+                    "--level", str(args.level or "<level>"),
+                    "--hp", str(args.hp or "<hp>"),
+                    "--max-hp", str(args.max_hp or "<max-hp>"),
                     "--yes-apply"],
         },
         "probe": {
@@ -520,6 +529,10 @@ def capture_plan(args, pick_doc, scenario_path):
                    "-ReadyPorts 15000,17000,17100,17200 -InnerArgs \"-Root <rust-root>\"")],
         "stop": [args.stop_cmd or
                  "powershell -NoProfile -ExecutionPolicy Bypass -File tools/window/stop-rust.ps1"],
+        # 失败/成功统一收栈后的清理钩子（窗口临时物）；缺省空。
+        "cleanup": [args.cleanup_cmd] if getattr(args, "cleanup_cmd", None) else [],
+        # 收栈后端口复核清单（逗号分隔；空 = 不查）。
+        "ports": [int(x) for x in (args.ports or "").replace("，", ",").split(",") if x.strip()],
         "arms": {
             "zone0_arm": {"MIR2_ZONES": pick_doc["layouts"]["zone0_arm"]["mir2_zones"],
                           "out": os.path.join(d, "zone0_arm")},
@@ -547,34 +560,91 @@ def find_placeholders(argv):
     return leftovers
 
 
+def _split_step(step, arm):
+    """步骤 → argv。列表里单个字符串按 shell 规则再拆（兼容 --start-cmd 字符串）。"""
+    if isinstance(step, str):
+        return shlex.split(step)
+    argv = [str(x).replace("{arm}", arm) for x in step]
+    if len(argv) == 1 and len(step) == 1 and isinstance(step[0], str):
+        return shlex.split(argv[0])
+    return argv
+
+
+def _ports_still_up(ports):
+    """收栈后复核：能连上 127.0.0.1:port 的视为仍 UP（连接探测，不 bind）。"""
+    left = []
+    for port in ports:
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=0.3):
+                left.append(int(port))
+        except OSError:
+            pass
+    return left
+
+
 def run_capture(args, plan):
-    """WINDOW-ONLY：两臂顺序 起栈→摆位→probe→收栈。"""
-    import shlex
+    """WINDOW-ONLY：两臂顺序 起栈→摆位→probe→收栈。
+
+    失败路径（卡 openmir2-zonek-rig-capture-placement-failure-stop）：**任何**步骤 rc≠0
+    ⇒ 先统一收栈（stop）+ 清理钩子（cleanup）+ 端口复核，再以 RigError 结束（rc=2）；
+    绝不把栈留在窗口里，也不让两臂里的后一臂在坏状态下开跑。
+    """
     # 占位符未替换 ⇒ 装置自己的 fail-closed（错误不留给 PowerShell 侧）
     probe_argv = [str(x) for x in plan["placement"]["cmd"]]
     leftovers = find_placeholders(probe_argv)
     leftovers.extend(find_placeholders([str(x) for x in plan["probe"]["cmd"]]))
-    for step in list(plan["start"]) + list(plan["stop"]):
+    for step in list(plan["start"]) + list(plan["stop"]) + list(plan.get("cleanup") or []):
         leftovers.extend(find_placeholders([str(step)]))
     if leftovers:
-        fail("--apply 前仍有占位符未替换：%s（先给 --db/--char/--account/--start-cmd/--stop-cmd 实值）"
-             % sorted(set(leftovers)))
+        fail("--apply 前仍有占位符未替换：%s（先给 --db/--char/--account/--level/--hp/--max-hp/"
+             "--start-cmd/--stop-cmd 实值）" % sorted(set(leftovers)))
+    ports = list(plan.get("ports") or [])
     for arm, spec in plan["arms"].items():
         env = dict(os.environ)
         env.update({k: v for k, v in plan["env"].items()})
         env["MIR2_ZONES"] = spec["MIR2_ZONES"]
         env["MIR2_PERF_COUNTERS"] = plan["env"]["MIR2_PERF_COUNTERS"].replace("{arm}", arm)
-        for step in (plan["start"], plan["placement"]["cmd"], plan["probe"]["cmd"], plan["stop"]):
-            if isinstance(step, str):
-                argv = shlex.split(step)
-            else:
-                argv = [str(x).replace("{arm}", arm) for x in step]
-            if isinstance(step, list) and len(step) == 1 and isinstance(step[0], str):
-                argv = shlex.split(step[0])
-            print("RUN[%s]: %s" % (arm, " ".join(argv)))
-            rc = subprocess.run(argv, env=env).returncode
-            if rc != 0:
-                fail("capture[%s] 步骤 rc=%d：%s" % (arm, rc, " ".join(argv)))
+        started = False
+        primary = None
+        stop_rc = None
+        left = []
+        try:
+            steps = (("start", plan["start"]),
+                     ("placement", plan["placement"]["cmd"]),
+                     ("probe", plan["probe"]["cmd"]))
+            for name, step in steps:
+                argv = _split_step(step, arm)
+                print("RUN[%s:%s]: %s" % (arm, name, " ".join(argv)))
+                if name == "start":
+                    started = True
+                rc = subprocess.run(argv, env=env).returncode
+                if rc != 0:
+                    primary = RigError("capture[%s] %s 步骤 rc=%d：%s"
+                                       % (arm, name, rc, " ".join(argv)))
+                    break
+        finally:
+            # 统一收栈：成功路径也走这里（一臂一栈），失败路径绝不留栈
+            if started:
+                argv = _split_step(plan["stop"], arm)
+                print("RUN[%s:stop]: %s" % (arm, " ".join(argv)))
+                stop_rc = subprocess.run(argv, env=env).returncode
+                print("STOP_RC[%s]=%d" % (arm, stop_rc))
+                for step in plan.get("cleanup") or []:
+                    argv = _split_step(step, arm)
+                    print("RUN[%s:cleanup]: %s" % (arm, " ".join(argv)))
+                    print("CLEANUP_RC[%s]=%d" % (arm, subprocess.run(argv, env=env).returncode))
+                left = _ports_still_up(ports)
+                if left:
+                    print("RED ports still up after stop[%s]: %s"
+                          % (arm, ",".join(str(x) for x in left)))
+                else:
+                    print("PORTS_FREED[%s]" % arm)
+        if primary is not None:
+            raise primary
+        if stop_rc not in (0, None):
+            raise RigError("capture[%s] stop 步骤 rc=%d（栈可能未停净）" % (arm, stop_rc))
+        if left:
+            raise RigError("capture[%s] 收栈后端口仍 UP：%s" % (arm, ",".join(str(x) for x in left)))
     return 0
 
 
@@ -824,10 +894,78 @@ def selftest():
         # 4) capture 计划：形状可检（不执行任何命令）
         C = types.SimpleNamespace(out=os.path.join(tmp, "run"), db=None, char=None,
                                   login_gate=None, account=None,
-                                  start_cmd=None, stop_cmd=None)
+                                  start_cmd=None, stop_cmd=None,
+                                  level=None, hp=None, max_hp=None,
+                                  cleanup_cmd=None, ports=None)
         plan = capture_plan(C, doc, scen_path)
         chk(plan["arms"]["zone0_arm"]["MIR2_ZONES"].startswith("0:S="), "capture.plan_zone0")
         chk("--yes-apply" in plan["placement"]["cmd"], "capture.plan_placement")
+
+        # 4b) 残留卡 openmir2-zonek-rig-capture-placement-failure-stop：
+        # placement 三参数必须有显式来源；缺省 ⇒ 占位符 ⇒ --apply 前 fail-closed rc=2
+        pc = plan["placement"]["cmd"]
+        chk(all(k in pc for k in ("--level", "--hp", "--max-hp")), "capture.plan_hp_args", pc[-6:])
+        left = find_placeholders(pc)
+        chk("<level>" in left and "<hp>" in left and "<max-hp>" in left,
+            "capture.plan_hp_placeholders", left)
+        C2 = types.SimpleNamespace(**vars(C))
+        C2.level, C2.hp, C2.max_hp = "1", "19", "19"
+        plan2 = capture_plan(C2, doc, scen_path)
+        chk(not {"<level>", "<hp>", "<max-hp>"} & set(find_placeholders(plan2["placement"]["cmd"])),
+            "capture.plan_hp_explicit", plan2["placement"]["cmd"][-8:])
+        chk(plan2["placement"]["cmd"][-8:][-1] == "--yes-apply"
+            and "19" in plan2["placement"]["cmd"], "capture.plan_hp_values",
+            plan2["placement"]["cmd"][-8:])
+
+        # 4c) 失败路径：任一臂步骤 rc≠0 ⇒ 统一收栈（stop）/清理钩子（cleanup）/端口复核，
+        # 再以 RigError 结束；后一臂不得在坏状态下开跑（停栈可观测 = marker 文件）
+        def stub(rc, marker):
+            return [sys.executable, "-I", "-B", "-c",
+                    "import sys;open(%r,'a').write('x');sys.exit(%d)" % (marker, rc)]
+        m_start = os.path.join(tmp, "m_start")
+        m_place_ok = os.path.join(tmp, "m_place_ok")
+        m_place_bad = os.path.join(tmp, "m_place_bad")
+        m_probe = os.path.join(tmp, "m_probe")
+        m_stop = os.path.join(tmp, "m_stop")
+        m_clean = os.path.join(tmp, "m_clean")
+        base_plan = {
+            "env": {"MIR2_PERF_COUNTERS": os.path.join(tmp, "perf-{arm}.tsv")},
+            "placement": {"cmd": stub(0, m_place_ok)},
+            "probe": {"cmd": stub(0, m_probe)},
+            "start": stub(0, m_start),
+            "stop": stub(0, m_stop),
+            "cleanup": [stub(0, m_clean)],
+            "ports": [],
+            "arms": {"a": {"MIR2_ZONES": "0:S=0,0-15,15", "out": os.path.join(tmp, "a")}},
+        }
+        bad_plan = json.loads(json.dumps(base_plan))
+        bad_plan["placement"]["cmd"] = stub(3, m_place_bad)
+        os.remove(m_stop) if os.path.exists(m_stop) else None
+        try:
+            run_capture(None, bad_plan)
+            chk(False, "capture.fail_stops_stack")
+        except RigError as e:
+            chk("placement 步骤 rc=3" in str(e), "capture.fail_raises", str(e))
+        chk(os.path.exists(m_stop) and os.path.exists(m_clean),
+            "capture.fail_stops_stack", {"stop": os.path.exists(m_stop),
+                                         "cleanup": os.path.exists(m_clean)})
+        chk(not os.path.exists(m_probe), "capture.fail_skips_probe")
+        ok_plan = json.loads(json.dumps(base_plan))
+        if os.path.exists(m_stop):
+            os.remove(m_stop)
+        chk(run_capture(None, ok_plan) == 0 and os.path.exists(m_stop),
+            "capture.ok_still_stops", os.path.exists(m_stop))
+
+        # 4d) CLI：--apply 缺 level/hp/max-hp ⇒ rc=2 + 可读报错（stderr），零命令副作用
+        pick_path = os.path.join(tmp, "pick_for_cli.json")
+        with open(pick_path, "w", encoding="utf-8", newline="") as f:
+            json.dump(doc, f, ensure_ascii=False)
+        pr = subprocess.run(cli + ["capture", "--pick", pick_path, "--scenario", scen_path,
+                                   "--apply"], capture_output=True, text=True)
+        err = pr.stderr or ""
+        chk(pr.returncode == 2 and "<level>" in err and "<hp>" in err
+            and "--max-hp" in err and "Traceback" not in err,
+            "cli.capture_missing_hp_args_rc2", {"rc": pr.returncode, "stderr": err[-200:]})
 
         # 5) fail-closed：缺 slice 工具且未允许 fallback ⇒ 抛 RigError
         B = types.SimpleNamespace(**vars(A))
@@ -906,6 +1044,16 @@ def main(argv=None):
     cap.add_argument("--login-gate", default=None)
     cap.add_argument("--start-cmd", default=None)
     cap.add_argument("--stop-cmd", default=None)
+    cap.add_argument("--cleanup-cmd", default=None,
+                     help="收栈后清理钩子（失败/成功都跑；窗口临时物）")
+    cap.add_argument("--ports", default=None,
+                     help="收栈后端口复核清单（逗号分隔；空 = 不查）")
+    cap.add_argument("--level", default=None,
+                     help="摆位角色等级（prepare_safe_login 强制；缺 ⇒ 占位符 rc=2）")
+    cap.add_argument("--hp", default=None,
+                     help="摆位角色 HP（>0 ⇒ 登录落记录格精确；缺 ⇒ 占位符 rc=2）")
+    cap.add_argument("--max-hp", default=None,
+                     help="摆位角色 MaxHP（缺 ⇒ 占位符 rc=2）")
     cap.add_argument("--apply", action="store_true", help="真正执行（缺省只打印计划）")
 
     args = ap.parse_args(argv)
