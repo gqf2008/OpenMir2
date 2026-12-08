@@ -47,6 +47,7 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestSt
 - **标注（硬要求）**：`load_gate_summary.json` 顶层 `stack_kind` / `certification_eligible=false` / `stack_identity{root,start_script,game_exe_sha256,login_gate_pid,login_gate_path}`；每档 `report.json` 同加 `stack_kind`、`certification_eligible=false`、`caliber` 前缀 `[oracle]`；`RESULT` 行尾带 `stack_kind=oracle certification_eligible=false`。
 - **栈闸门**：oracle 臂要求 C# GameSrv 在跑（`oracle_gamesvr_absent`）、不得与 Rust game-svr 同存（`both_stacks`）、生产根拒绝（`production_root_refused`）、端口属主不匹配（`port_owner_root_mismatch`）。
 - oracle 数据只作参照分布，**不得**当 Rust 验收结论，也不得与 Rust 臂混并（84 §2.4）。
+- **Stop 分支注意**：`Stop-OwnStack` 用 `& powershell … *> file` 调停止脚本，前提是 `-Stop` 同步返回、不派生后台孙进程（实测 `start-csharp.ps1 -Stop` 返回并写 stack-stop.log）；**不得把 -Stop 改成会派生常驻孙进程的实现**——那会重现「孙进程继承管道写端 ⇒ 调用方永挂」的已知风险（见 load_gate 文件头的管道互锁注释）。
 
 ## 口径（与 M2 的 p99-baseline **同一份**，两侧共用）
 
