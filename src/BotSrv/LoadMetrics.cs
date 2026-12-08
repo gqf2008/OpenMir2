@@ -40,6 +40,8 @@ namespace BotSrv
         private static long _connRefused;
         private static long _connLost;
         private static long _tickSamples;
+        /// <summary>最近一条 tick 样本值（自检读取；不参与落盘口径）。</summary>
+        private static int _tickLastMs;
         private static long _tickSumMs;
         private static long _tickMaxMs;
         private static long _internalErrors;
@@ -764,13 +766,16 @@ namespace BotSrv
             }
         }
 
-        /// <summary>一条 tick 服务时延样本（ms）。rtime 为空/非正时调用方不该调。</summary>
+        /// <summary>一条 tick 服务时延样本（ms）。调用方在 rtime 为 0（解析失败）时跳过；
+        /// rtime 为负是线上形态（int32 开机毫秒 2^31 后为负），负−负相减仍是小正值。
+        /// 负差值只会来自时钟粒度/回绕（同机同域理论不发生），钳 0 而不是丢样本。</summary>
         public static void Tick(int latencyMs)
         {
             if (latencyMs < 0)
             {
-                latencyMs = 0;      // 负值只会来自时钟粒度/回绕，钳到 0 而不是丢样本
+                latencyMs = 0;
             }
+            _tickLastMs = latencyMs;
             lock (Sync)
             {
                 _tickSamples++;
@@ -1005,6 +1010,10 @@ namespace BotSrv
         // ==== 自检接缝（卡 `openmir2-botsrv-loginconns-buffer`；只供 `--selftest-loadmetrics`，不参与运行时路径）====
 
         /// <summary>自检专用：只设置 login_conns 输出路径，不启动 flusher、不改其它运行时状态。</summary>
+        /// <summary>自检读口（卡 openmir2-loadgate-rtime-negative-tick）：tick 样本计数/最近一值。</summary>
+        internal static long SelfCheckTickSamples => _tickSamples;
+        internal static int SelfCheckTickLastMs => _tickLastMs;
+
         internal static void SelfCheckSetLoginConnPath(string path)
         {
             lock (Sync) { _loginConnPath = path; }

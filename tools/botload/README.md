@@ -342,7 +342,8 @@ BotSrv 的挂机/移动层建立在**跨假人共享的全局态**上（`MShare.
   没有这个开关，`--criteria login,conn` **不再**能把 0 样本产物变成 GREEN（`load_report.py selftest` 有回归断言，
   把判定改回旧写法立刻红）。
   **缺因必须点名**（卡 `openmir2-loadgate-tick-sample-missing`）：缺样本时报告带 `tick_missing_cause` ——
-  `ack_without_valid_rtime`（GD ack 帧已到 BotSrv，但 rtime 为空/非正 ⇒ 不记样本）、
+  `ack_without_valid_rtime`（GD ack 帧已到 BotSrv，但 rtime 为空/解析失败(0) ⇒ 不记样本；负 rtime 是线上形态
+  （int32 开机毫秒 2^31 后为负）、照常采样不算缺样本——卡 `openmir2-loadgate-rtime-negative-tick`）、
   `probe_not_armed_or_not_in_world`（探针没武装/没进世界）、`no_ack`（探针发了动作但一帧 ack 没回）、
   `counters_missing`（计数缺失/不可用，fail-closed）；`fails` 文案同时带
   `act_frames / good_tick_frames / probe_sent / tick_samples` 四个计数，`--allow-missing-tick` 的

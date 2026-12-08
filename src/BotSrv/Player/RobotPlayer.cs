@@ -432,7 +432,7 @@ namespace BotSrv.Player
                 return;
             }
             int now = MShare.GetTickCount();
-            if (now - _probeLastTick < _probeIntervalMs)
+            if (_probeLastTick != 0 && now - _probeLastTick < _probeIntervalMs)
             {
                 return;
             }
@@ -2645,8 +2645,12 @@ namespace BotSrv.Player
 
         #region M1③ 退出路径夹具：进世界后发 CM_SOFTCLOSE（小退；默认关；白名单 M1-EXIT）
 
-        /// <summary>发送时刻（MShare.GetTickCount），-1=未武装。</summary>
+        /// <summary>发送时刻（MShare.GetTickCount）。**不再用 `-1` 当哨兵**：本机 uptime 超过 2^31 时
+        /// `Environment.TickCount` 为负，负数会被 `&lt; 0` 误判成“未武装”（见卡
+        /// `openmir2-botsrv-softclose-negative-tick`）。</summary>
         private int _softCloseAtTick = -1;
+        /// <summary>是否已武装（显式布尔，替代 `_softCloseAtTick &lt; 0` 哨兵）。</summary>
+        private bool _softCloseArmed;
         /// <summary>是否已发出（只发一次）。</summary>
         private bool _softCloseSent;
 
@@ -2658,6 +2662,7 @@ namespace BotSrv.Player
                 return;
             }
             _softCloseAtTick = MShare.GetTickCount() + MShare.g_nSoftCloseAfterWorldMs;
+            _softCloseArmed = true;
             MainOutMessage($"M1SOFTCLOSE arm after_ms={MShare.g_nSoftCloseAfterWorldMs}");
         }
 
@@ -2666,7 +2671,7 @@ namespace BotSrv.Player
         /// 不读不写跨假人共享世界态（同 T-22 纪律）。默认关时空转。</summary>
         private void SoftCloseTick()
         {
-            if (MShare.g_nSoftCloseAfterWorldMs <= 0 || _softCloseSent || _softCloseAtTick < 0)
+            if (MShare.g_nSoftCloseAfterWorldMs <= 0 || _softCloseSent || !_softCloseArmed)
             {
                 return;
             }
@@ -7155,14 +7160,20 @@ namespace BotSrv.Player
                 if (data != "")
                 {
                     int rtime = HUtil32.StrToInt(data, 0);
+                    // 压测采样（C6 + 卡 openmir2-loadgate-rtime-negative-tick）：rtime = 服务端取时间戳时的
+                    // Environment.TickCount（开机毫秒、int32；2^31 ms 后为负，负值是与 oracle 一致的线上形态）。
+                    // 样本 = 同一时钟域的 tick 服务时延（收到时刻 − rtime；负−负相减仍是小正值），**不拿符号当哨兵**；
+                    // rtime==0（解析失败）必须跳过，否则 now−0 是巨值。采样放在 `rtime<=0` 早退**之前**，
+                    // 早退与其后的游戏语义块（g_rtime 去重/ActionLock/GMoveBusy/TimerAutoMove/速度检测）原样保留——
+                    // 负 tick 下它们仍不可达，与改动前逐字节一致；正 tick 下行为也与改动前相同。
+                    if (rtime != 0)
+                    {
+                        LoadMetrics.Tick(unchecked(Environment.TickCount - rtime));
+                    }
                     if (rtime <= 0)
                     {
                         return;
                     }
-                    // 压测采样（C6）：rtime = 服务端取时间戳时的 Environment.TickCount（开机毫秒，全机同域），
-                    // 这里同一时钟域取"收到时刻" ⇒ 差值就是 tick 服务时延。**必须在下面 g_rtime 去重之前采**
-                    // （去重是跨假人的全局去重，放在后面会把同一毫秒内其它假人的样本吞掉）。
-                    LoadMetrics.Tick(Environment.TickCount - rtime);
                     if (MShare.g_rtime == rtime)
                     {
                         return;
