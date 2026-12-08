@@ -393,8 +393,9 @@ def suppress_hard_error_dialogs():
     应用程序」系统对话框并**阻塞创建者线程**——Process.Start 既不返回也不抛，工具门因此
     300s/600s 超时（本卡实证；挂住时子 pwsh 的窗口标题即该框）。
 
-    错误模式随 CreateProcess 继承 ⇒ 本进程设好后，全体注册项子进程（含孙进程）都不会再被
-    弹框卡住。语义仍是 **fail-closed**：拦不住的错误变成可捕获的 Win32Exception，由各工具
+    错误模式**按 CreateProcess 创建时继承** ⇒ 本进程在**创建**注册项子进程之前设好，子进程
+    （及其孙进程）就不会再被弹框卡住；已创建的进程不受之后的修改影响。语义仍是
+    **fail-closed**：拦不住的错误变成可捕获的 Win32Exception，由各工具
     自己的 rc 判红/判不了，绝不会静默变绿。POSIX 无此问题，直接返回 False。
 
     幂等；返回是否生效（供自测断言）。
@@ -2130,7 +2131,7 @@ def selftest():
                     "ctypes.windll.kernel32.SetErrorMode(0)  # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）\n"
                     "t0 = time.time()\n"
                     "p = subprocess.Popen([sys.executable, '-I', '-B', sys.argv[1], '--repo', sys.argv[2],\n"
-                    "                      '--only', sys.argv[3], '--timeout', '60', '--total-timeout', '90'],\n"
+                    "                      '--only', sys.argv[3], '--timeout', '120', '--total-timeout', '180'],\n"
                     "                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,\n"
                     "                     stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')\n"
                     "try:\n"
@@ -2146,9 +2147,9 @@ def selftest():
             for _item in ("stamp_binaries", "bin_provenance"):
                 _rcD, _outD, _elD = _bounded(
                     [sys.executable, "-I", "-B", drv, gate_py, root, _item], 180)
-                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 60
+                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 90
                     and ("PASS " + _item) in _outD,
-                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0 且 ≤60s（%.1fs；driver rc=%r）"
+                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0 且 ≤90s（%.1fs；driver rc=%r）"
                     % (_item, _elD, _rcD))
             _left_after = {n for n in os.listdir(_tmpdir)
                            if n.startswith("stamp-binaries-selftest-")}

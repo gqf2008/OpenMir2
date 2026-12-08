@@ -31,7 +31,8 @@ $script:Mir2ProvenanceTimeoutMs = 10000
 # 对策两层，语义都是 fail-closed（判红/不可用，绝不静默放绿）：
 #   1) Test-Mir2ProvenancePe：非 PE 件根本不送去执行 ⇒ 直接走 SELF_REV_UNAVAILABLE；
 #   2) 执行前 SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX)：真 PE 件缺依赖等
-#      装载器硬错误也只变成可捕获的 Win32Exception。错误模式随 CreateProcess 传给子进程。
+#      装载器硬错误也只变成可捕获的 Win32Exception。错误模式**按 CreateProcess 创建时继承**
+#      （此后父进程再改不影响已创建进程）。
 function Test-Mir2ProvenancePe([string]$Path) {
   # 只读文件头：MZ + e_lfanew 处 `PE\0\0`。只回答「这是不是 Windows PE 映像」，
   # 不做更深校验（深校验是 OS 的事）；目的是别把文本/残缺件当 exe 送去 CreateProcess。

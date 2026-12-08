@@ -33,6 +33,41 @@ function Invoke-Captured([scriptblock]$Body) {
   return [pscustomobject]@{ ok = $ok; lines = $lines; text = ($lines -join "`n") }
 }
 
+function Invoke-NoConsoleChild([string]$DriverPath, [string[]]$DriverArgs, [int]$TimeoutMs) {
+  # **卡 openmir2-tool-gate-detached-pwsh-hang · 确定性夹具（e6 review 1f24f79b P1）**：
+  # 硬错误框是模态/状态相关的；「本进程清 0 再调函数」撤掉修复时约 50% 假绿。
+  # 改为新起**无控制台**子进程，driver 出生第一行 SetErrorMode(0)（自设，不靠继承；
+  # P3：错误模式只按 CreateProcess 创建时继承，此后父进程再改不影响已创建进程）。
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = (Get-Process -Id $PID).Path
+  $quoted = @($DriverPath) + $DriverArgs | ForEach-Object { '"' + ([string]$_) + '"' }
+  $psi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') + $quoted) -join ' '
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $prev = Set-Mir2ProvenanceHardErrorMode
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $timedOut = $false
+  $rc = -1
+  $out = ''
+  $proc = $null
+  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { $proc = $null } finally {
+    Restore-Mir2ProvenanceErrorMode $prev
+  }
+  if ($null -ne $proc) {
+    if (-not $proc.WaitForExit($TimeoutMs)) {
+      $timedOut = $true
+      try { $proc.Kill() } catch {}
+      try { [void]$proc.WaitForExit(5000) } catch {}
+    }
+    try { $out = ($proc.StandardOutput.ReadToEnd() + $proc.StandardError.ReadToEnd()) } catch { $out = '' }
+    if (-not $timedOut) { try { $rc = $proc.ExitCode } catch { $rc = -1 } }
+  }
+  $sw.Stop()
+  return [pscustomobject]@{ TimedOut = $timedOut; Rc = [int]$rc; Elapsed = $sw.Elapsed.TotalSeconds; Text = $out }
+}
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("binprov-selftest-" + $PID)
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
@@ -96,26 +131,81 @@ try {
     (-not $r.ok) -and ($r.text -match 'SELF_REV_UNAVAILABLE')
   }
 
-  # 6) 无控制台负例（卡 openmir2-tool-gate-detached-pwsh-hang）：把进程错误模式清成 0
-  #    （= detach 隐藏 pwsh / 管道捕获下子进程的默认态），对**非 PE 件**做自报核验必须
-  #    ≤10s 返回 SELF_REV_UNAVAILABLE。修复前：CreateProcess 弹系统硬错误框并永久挂住
-  #    （工具门 600s 超时的根因）；修复后：PE 预检直接判不可用（fail-closed）。
+  # 6) **确定性负例**（卡 openmir2-tool-gate-detached-pwsh-hang；e6 review 1f24f79b P1）。
+  #    背景（实测 2026-12-08）：撤掉两层修复后，CreateProcess 非 PE 件是否弹框挂住由 OS/桌面/
+  #    AV 决定（5~6 轮仅 1~2 轮挂住，约 50% 假绿）⇒ 以「真的挂住」为判据的牙不可靠。
+  #    改钉确定性可观测：
+  #      ① 安全路径**不执行**：现构建对非 PE 件判 SELF_REV_UNAVAILABLE，且探针不出现；
+  #      ② 坏构建必红：只删两层修复 + Start 前插探针的副本 ⇒ **每次**都写探针（走到不安全
+  #         CreateProcess），且不是绿（抛错 rc≠0 或挂住被强杀）。
+  #    夹具子进程 = 新起无控制台子进程 + driver 出生第一行 SetErrorMode(0)（自设，不靠继承）。
   Check 'selfreport-非PE件无控制台不挂起' {
     $d = Join-Path $tmp 'hang\debug'
     New-Item -ItemType Directory -Force -Path $d | Out-Null
     $fake = Join-Path $d 'game-svr.exe'
     [IO.File]::WriteAllText($fake, 'MIR2_BUILD_SELF_REV=1 not a PE image')
-    $prevEm = $null
-    if ($env:OS -eq 'Windows_NT') {
-      $prevEm = Set-Mir2ProvenanceHardErrorMode      # 确保类型已加载，并保留旧值
-      [void][Win32.ErrorMode]::SetErrorMode(0)       # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）
+    $drv = Join-Path $tmp 'nocons-drv.ps1'
+    $drvText = @'
+param([string]$ToolPath, [string]$Fake, [string]$Probe)
+Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint uMode);'
+[void][Win32.ErrorMode]::SetErrorMode(0)   # 出生即目标态（无 SEM_FAILCRITICALERRORS），与父进程无关
+$env:MIR2_BP_UNSAFE_PROBE = $Probe
+. $ToolPath
+$dir = Split-Path -Parent $Fake
+$r = Invoke-Mir2ProvenanceCheck { Test-Mir2ProvenanceFiles -Bins @(@{ name = 'game-svr'; exe = $Fake }) -RustBinDir $dir }
+foreach ($ln in $r.lines) { Write-Output $ln }
+if ($r.ok) { Write-Output 'DRIVER_GREEN'; exit 0 }
+Write-Output 'DRIVER_RED'
+exit 1
+'@
+    [IO.File]::WriteAllText($drv, $drvText)
+    $probeGood = Join-Path $tmp 'unsafe-good.probe'
+    if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
+    $good = Invoke-NoConsoleChild $drv @((Join-Path $Here 'bin_provenance.ps1'), $fake, $probeGood) 60000
+    $goodProbe = Test-Path -LiteralPath $probeGood
+    $goodOk = (-not $good.TimedOut) -and ($good.Rc -eq 1) -and
+              ($good.Text -match 'SELF_REV_UNAVAILABLE') -and (-not $goodProbe) -and
+              ($good.Elapsed.TotalSeconds -lt 10)
+    # 条款化撤除 + 探针：① 删 PE 预检早退；② Start 的错误模式护栏换成「写探针 + 裸 Start」。
+    $rawFix = [IO.File]::ReadAllText((Join-Path $Here 'bin_provenance.ps1'))
+    $dropLine = '  if ($env:OS -eq ''Windows_NT'' -and -not (Test-Mir2ProvenancePe $Path)) { return $null }'
+    $wrapOld = "  `$prevErrMode = Set-Mir2ProvenanceHardErrorMode`n  try { `$proc = [System.Diagnostics.Process]::Start(`$psi) } catch { return `$null } finally {`n    Restore-Mir2ProvenanceErrorMode `$prevErrMode`n  }"
+    $probeLine = '  [IO.File]::WriteAllText($env:MIR2_BP_UNSAFE_PROBE, ''attempted''); $proc = [System.Diagnostics.Process]::Start($psi)'
+    $stripped = $rawFix.Replace($dropLine, '').Replace($wrapOld, $probeLine)
+    $stripOk = ($rawFix.IndexOf($dropLine, [StringComparison]::Ordinal) -ge 0) -and
+               ($rawFix.IndexOf($wrapOld, [StringComparison]::Ordinal) -ge 0) -and
+               ($stripped.IndexOf($probeLine, [StringComparison]::Ordinal) -ge 0)
+    $stripPath = Join-Path $tmp 'bin_provenance-fix-removed.ps1'
+    [IO.File]::WriteAllText($stripPath, $stripped)
+    $probeBad = Join-Path $tmp 'unsafe-bad.probe'
+    $badOk = 0
+    foreach ($i in 1..2) {
+      if (Test-Path -LiteralPath $probeBad) { Remove-Item -LiteralPath $probeBad -Force }
+      $bad = Invoke-NoConsoleChild $drv @($stripPath, $fake, $probeBad) 5000
+      $attempted = Test-Path -LiteralPath $probeBad
+      $notGreen = $bad.TimedOut -or ($bad.Rc -ne 0)
+      if ($attempted -and $notGreen) { $badOk++ }
     }
+    $goodOk -and $stripOk -and ($badOk -eq 2)
+  }
+
+  # 6b) 层 2（错误模式抑制）确定性牙：`Set-Mir2ProvenanceHardErrorMode` 设好 0x8001 后**新建**的
+  #     子进程必须继承到（继承只发生在 CreateProcess 创建时）。层被删 ⇒ 真 PE 缺依赖的装载器
+  #     硬错误会重新变成模态框。
+  Check 'error-mode-按创建时继承' {
+    $modeProbe = Join-Path $tmp 'mode-probe.ps1'
+    $modeProbeText = @'
+Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint uMode);'
+[Console]::WriteLine([Win32.ErrorMode]::SetErrorMode(0))
+'@
+    [IO.File]::WriteAllText($modeProbe, $modeProbeText)
+    $prevMode = Set-Mir2ProvenanceHardErrorMode
+    $inherited = -1
     try {
-      $sw = [Diagnostics.Stopwatch]::StartNew()
-      $r = Invoke-Captured { Test-Mir2ProvenanceFiles -Bins @(@{ name = 'game-svr'; exe = $fake }) -RustBinDir $d }
-      $sw.Stop()
-      (-not $r.ok) -and ($r.text -match 'SELF_REV_UNAVAILABLE') -and ($sw.Elapsed.TotalSeconds -lt 10)
-    } finally { Restore-Mir2ProvenanceErrorMode $prevEm }
+      $lineMode = (& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $modeProbe) -join ''
+      [void][int]::TryParse(([string]$lineMode).Trim(), [ref]$inherited)
+    } finally { Restore-Mir2ProvenanceErrorMode $prevMode }
+    ((($inherited -band 0x0001) -ne 0) -and (($inherited -band 0x8000) -ne 0))
   }
 
   # 7) 起栈后进程路径：正例（cmd.exe 活进程）+ 负例（计划路径不符）
