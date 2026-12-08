@@ -9,12 +9,13 @@
 ## 0. 结论摘要
 
 1. 卡片现象**部分成立**：tick 周期块里确实每 tick 无条件构建，但每 tick 的 O(n) 工作**只有 `guild_ban` 快照**；
-   `guild_recipients` 返回的是**闭包**（捕获 3 个引用，O(1)、零分配、不遍历），"它与 10s 门错配"不构成一项
+   `guild_recipients` 返回的是**闭包**（捕获 3 个引用，O(1)、零堆分配、不遍历，非 ZST），"它与 10s 门错配"不构成一项
    可回收的每 tick 计算。详见 §2。
 2. 用既有 tickprof 归档（同一臂、同一二进制）回归：`HostPeriodic = 0.298 ms + 2.708 µs × in_world`
    （R²=0.9235，49 窗；斜率 SE 0.114 µs）。稳态 in_world≈3489–3722 时 `HostPeriodic ≈ 9.73–9.91 ms/tick`。
 3. 可降幅的**机检上界**（脚本见附录 A，输出见 §3.3）：
-   `min(b·n, HostPeriodic) = 9.45–9.73 ms/tick`，即 **≤4.9% 的 200ms/tick 预算**（≤5.6% 工作段）。
+   点估计带 `min(b·n, HostPeriodic) = 9.45–9.73 ms/tick`；把斜率 95% 上界代入后，上界为
+   **≤ 9.91 ms/tick，即 ≤ 4.96% 的 200ms/tick 预算**（≤5.85% 工作段）。
    这是"HostPeriodic 的全部会话边际项一起消掉"的天花板；`guild_ban` 只是其中一项 ⇒ **实际可回收量必然更小，
    属"待测"，不是"可下结论的 3x 杠杆"**。
 4. 建议：不无条件实装；本卡维持 R，进窗口按 §6 清单做 A/B 实测；若实测证明值得做，按 §5 的形态（门内构建、
@@ -65,7 +66,8 @@ master `eba6f5562` 的 tick 周期块（**符号锚**；该文件属高 churn，
   O(n) 次字符串克隆 + 哈希插入，n≈3700 时是这段里唯一的重活。
 - `guild_recipients`：**不构成每 tick 计算**。它的签名返回 `impl Fn(&str) -> Option<(i32, bool)>`，
   函数体是 `move |name| { ... }`——构造闭包只是捕获 `&online`/`&world`/`ban` 三个引用：
-  零大小值的搬运，**不分配、不遍历、不算任何收件人**。它确实每 tick 被构造，但单次成本在噪声以下；
+  O(1) 的引用捕获（三个指针大小的闭包值，**非 ZST**）、**零堆分配、不遍历**、不算任何收件人。
+  它确实每 tick 被构造，但单次成本在噪声以下；
   真正在门控 tick 才发生的"收件人解析"是 `step` 调闭包时的事，本来就在门内。
 - ⇒ 可挪进门内/缓存的每 tick 工作量**只有 `guild_ban` 快照**。§3 的上界按这一项推导，但斜率 b 仍取
   **整段 `HostPeriodic`** 的会话边际——对 `guild_ban` 是刻意放宽的上界（把它当成全部边际成本）。
@@ -110,18 +112,18 @@ b 的不确定性用 95% 上界 `b + 1.96·SE(b)` 代入，且仍与绝对天花
 ### 3.3 脚本与逐字输出
 
 脚本全文见附录 A（工作区副本 `E:/UserTemp/periodic-ub-84/ub.py`，sha256
-`22efbfc3123da9e07dc92bdec30a00569a937a72e9f38875241df7d16f770f5a`）。
+`7dbfce1055872bac9c4a097deb323d205fa9d4262b4de7da06abf7123e29029b`）。
 
 运行（默认参数即 §3.2 的表）：
 
     python -I -B ub.py tickprof-windows.txt
 
-输出（逐字，`ub-output.json` sha256 `087dddfa113528cc831346d9b00f293410f61f5f92afb7d93e9d1e54f133b854`）：
+输出（逐字，`ub-output.json` sha256 `95e17031f27cfefe7fc8b107c540efa9e740b5dda476c7162d41514b3316b56a`）：
 
 ```json
 {
  "input": {
-  "windows_file": "tickprof-windows.txt",
+  "windows_file": "E:/UserTemp/periodic-ub-84/tickprof-windows.txt",
   "stats_file": "E:/UserTemp/l25-slice/4k-single-heap8-20261123-0413/tier-4000/load_stats.ndjson",
   "anchor_utc": "20:13:34.690",
   "windows_total": 51,
@@ -136,11 +138,11 @@ b 的不确定性用 95% 上界 `b + 1.96·SE(b)` 代入，且仍与绝对天花
  },
  "fit": {
   "a_ms": 0.298,
-  "b_ms_per_session": 2.7083,
+  "b_us_per_session": 2.7083,
   "slope_se_ms_per_session": 0.1137,
   "r2": 0.9235,
   "n_fit": 49,
-  "b_95_upper_norm_ms_per_session": 2.9311
+  "b_95_upper_norm_us_per_session": 2.9311
  },
  "steady_A_final4": {
   "windows": [
@@ -183,8 +185,10 @@ b 的不确定性用 95% 上界 `b + 1.96·SE(b)` 代入，且仍与绝对天花
   UB = min(9.449, 9.909) = **9.449 ms/tick**（5.57% 工作段、4.72% 200ms 预算）。
 - 稳态域 B（n≥3700 末 2 窗）：n=3721.5，`HostPeriodic`=9.729 ms/tick（工作段 176.61），
   UB = min(10.079, 9.729) = **9.729 ms/tick**（5.51% 工作段、4.86% 预算）。
-- 两个稳态域给出 **9.45–9.73 ms/tick** 的窄带；95% 斜率上界的 UB 被天花板截到同一带内。
-  保守说法：**≤ 9.73 ms/tick（≤ 4.9% 的 200ms/tick 预算）**。
+- 点估计带：**9.45–9.73 ms/tick**（域 A 9.449 / 域 B 9.729）。把斜率 95% 上界代入：域 A 的 UB95 被
+  绝对天花板截为 9.909 ms/tick（域 B 为 9.729，受天花板 9.729 截）——**两域不在同一带**，域 A 的
+  95% 口径上界 9.909 高于域 B 的点估计。
+  保守说法（跨域取大）：**≤ 9.91 ms/tick，即 ≤ 4.96% 的 200ms/tick 预算**（按域 A 工作段 169.645 计为 5.84%）。
 - **别把这 9.7ms 读成"`guild_ban` 值 9.7ms"**：它是 `HostPeriodic` 的**全部**会话边际项之和
   （行会快照 + castle/depart/mon_gen/IDS 等会话相关部分 + 闭包构造）。`guild_ban` 只取其中一份，
   单次 (clone, insert) 在 n≈3700 时的真实量级通常远小于 9.7ms——但那属于实测项，不是本推导的结论。
@@ -204,9 +208,10 @@ b 的不确定性用 95% 上界 `b + 1.96·SE(b)` 代入，且仍与绝对天花
   仅在 `due` 时构建 `guild_ban`、调 `step`、`send_guild_notices`。把门算式抽成
   `guild_runtime::due(now, run)` 一个函数，供 `step` 内部与调用方共用，避免两份 `> 10_000` 漂移
   （`step` 内部仍保留同一门，作为唯一权威；调用方只是提前判同一谓词）。
-- **形态 B（不可行）**：把"按需构建收件人"做成工厂闭包传进 `step`——收件人必须读当 tick 的 ban 快照，
-  而闭包若捕获 `&ground_sessions` 就与 `on_disconnect` 的 `&mut` 重叠借用（E0502，见 §1 注释 C-2），
-  所以快照只能在调用点之前做，"延迟到 `step` 内再建"消除不了构建本身。
+- **形态 B（不选）**：把"按需构建收件人"做成工厂闭包传进 `step`。不选的真实理由是**相对 A 无收益**
+  （构建量相同，只是把快照时机后移）**且需改 `step` 的签名**。E0502（见 §1 注释 C-2）的适用范围是
+  "共享 helper 长期持有会话表（`ground_sessions`）"这一形态——它与 `on_disconnect` 的 `&mut` 借用重叠；
+  tick 块内的**本地闭包**按借用规则本身不触发该冲突。因此 B 的问题不是借用，而是收益/改动面。
 - **形态 C（不推荐）**：缓存 ban 快照 + 在 `BanGuildChat` 的每个写点失效——引入新状态与失效遗漏风险；
   除非 §6 实测证明收益远超 5%，否则不值得。
 - 三种形态都必须保的**语义不变量**：
@@ -225,7 +230,7 @@ b 的不确定性用 95% 上界 `b + 1.96·SE(b)` 代入，且仍与绝对天花
 本分析**未起栈、未构建、未占窗口**。以下全部留作窗口项：
 
 - [ ] **A/B**：同一 4k 装载，唯一差异是"门内构建"，采 50-tick 块的 `HostPeriodic` 与工作段合计；
-      对照 §3.4 的上界（预期降幅 ≤9.73 ms/tick，且很可能远小于它）。
+      对照 §3.4 的上界（95% 口径 ≤9.91 ms/tick，点估计带 9.45–9.73，实际很可能远小于它）。
 - [ ] **帧面**：门控 tick 的行会 104 帧/跨服事件逐字节与基线一致；10s 边界两侧的 tick 时序不变。
 - [ ] **500 档 + 4k 档各一次**：验证斜率依赖（500 档预期 b·500 ≈ 1.35 ms 的天花板）。
 - [ ] **c 的点估计**：窗口装置里给 `guild_ban` 块临时打点（属装置、不入产品代码），与同窗 `HostPeriodic`
@@ -241,7 +246,7 @@ b 的不确定性用 95% 上界 `b + 1.96·SE(b)` 代入，且仍与绝对天花
 - 只用单一臂、单次运行；A5 的 500 档窗口可作为跨臂旁证，但未纳入机检（不同臂、不同二进制，斜率不可直接合并）。
 - 时钟为 i32 wrapping（`wrapping_sub`），本推导只用到窗口间相对时间（420s 内），不受负钟影响。
 
-## 附录 A：`ub.py`（sha256 `22efbfc3123da9e07dc92bdec30a00569a937a72e9f38875241df7d16f770f5a`）
+## 附录 A：`ub.py`（sha256 `7dbfce1055872bac9c4a097deb323d205fa9d4262b4de7da06abf7123e29029b`）
 
 ```python
 #!/usr/bin/env python3
@@ -356,10 +361,10 @@ out = {
  'input': {'windows_file': path, 'stats_file': stats_path, 'anchor_utc': anchor,
            'windows_total': len(wins), 'windows_fit_in_world_ge_100': len(fit),
            'window_tick_counts': sorted(set(w['tick'] for w in wins))},
- 'fit': {'a_ms': round(a, 4), 'b_ms_per_session': round(b*1000, 4),
+ 'fit': {'a_ms': round(a, 4), 'b_us_per_session': round(b*1000, 4),
          'slope_se_ms_per_session': round(se_b*1000, 4),
          'r2': round(r2, 4), 'n_fit': nfit,
-         'b_95_upper_norm_ms_per_session': round((b + 1.96*se_b)*1000, 4)},
+         'b_95_upper_norm_us_per_session': round((b + 1.96*se_b)*1000, 4)},
  'steady_A_final4': domain(final4),
  'steady_B_plateau_ge_3700': domain(plateau) if plateau else None,
  'n_windows_with_periodic_le_1ms': sum(1 for w in wins if w['per'] <= 1.0),
