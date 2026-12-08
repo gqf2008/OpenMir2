@@ -159,6 +159,9 @@ REGISTRY = [
     ("param_discovery", ["tools/probe/param_discovery.py", "selftest"], False),
     ("mir2frame", ["tools/probe/mir2frame.py", "selftest"], False),
     ("frame_drift_report", ["tools/window/frame_drift_report.py", "--selftest"], False),
+    # 卡 openmir2-zonek-mapframe-window-rig：两区换图帧装置（pick/scenario/diff/counters/capture）。
+    # selftest 全离线（合成 Map/MapInfo + 帧/TSV 夹具），31 项；六变异（分词/可走/归一/计数/首现取簇/占位符）可判红；<2s。
+    ("zone_mapframe_rig", ["tools/window/zone_mapframe_rig.py", "--selftest"], False),
     ("check_client_ability_layout_doc_counts",
      ["tools/m2-acceptance/check_client_ability_layout_doc_counts.py", "--selftest"], False),
     ("verify_sha256sums", ["tools/evidence-hash/verify_sha256sums.py", "selftest"], False),
