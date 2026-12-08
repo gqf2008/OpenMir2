@@ -150445,12 +150445,13 @@ mod zone_command_tests {
         );
     }
 
-    /// **卡 `zonek-map-change-frame-degraded` 夹具**：两张 20×20 图（0 与 1）+ 区 k 世界
-    /// （与生产 `ZoneState::new` 同构造：全图 `with_maps`、不设归属表 = 缺省全拥有）
-    /// + 一条 `(图0,5,5) → (图1,7,7)` 传送点。图 1 的三个帧输入各给一个可辨识值：
-    /// `map_file_name="1"`（634 尾）、`flag.safe_area`（766 的 n8=2）、`flag.day_light`
-    /// （634 Series 恒 0，不依赖真实小时）、`desc="TMAP"`（54 尾）、`music=false`（54 的 -1）。
-    /// 返回 `(state, actor, registry)`。
+    /// **卡 `zonek-map-change-frame-degraded` 夹具**：两张 20×20 图（0 与 1）加一条
+    /// `(图0,5,5) → (图1,7,7)` 传送点；区 k 世界与生产 `ZoneState::new` 同构造
+    /// （全图 `with_maps`、不设归属表 = 缺省全拥有）。
+    ///
+    /// 图 1 的三个帧输入各给一个可辨识值：`map_file_name="1"`（634 尾）、
+    /// `flag.safe_area`（766 的 n8=2）、`flag.day_light`（634 Series 恒 0，不依赖真实小时）、
+    /// `desc="TMAP"`（54 尾）、`music=false`（54 的 -1）。返回 `(state, actor, registry)`。
     fn two_map_zone_rig(tag: &str) -> (ZoneState, i32, mir2_envir::MapRegistry) {
         static DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
