@@ -1374,8 +1374,10 @@ def selftest():
         % (ITEM_TIMEOUTS.get("tool_selftest_gate"),))
     # 卡 `openmir2-tool-gate-total-budget-recalibration`（2026-12-09）：默认总预算在源码里
     # 有两处字面量（run() 形参与 argparse 默认），必须一致（改一处漏一处 = 判定与 CLI 脱节）；
-    # 且不得低于 900s——2026-12-09 在 base 36cebcfa4 实测 91 项 **724s**，旧值 420 在默认
-    # 形态下必 BUDGET_EXHAUSTED（clipped/not_run>0）。红牙：两处任一改回 420 ⇒ 牙T1/T2 必红。
+    # 且不得低于 900s——91 项空载实测 610–724s（交付头默认跑 609.7s；base 36cebcfa4 基线
+    # 724s），旧值 420 在默认形态下必 BUDGET_EXHAUSTED（clipped/not_run>0）。红牙：两处任一
+    # 改成不一致 ⇒ 牙T1 必红；仅 CLI 回退到 <900 ⇒ 牙T2 亦红（单独回退 run() 时 T1 红、T2 仍绿，
+    # 两牙分工不同）。
     _self_src = open(os.path.join(root, _GATE_SELF_REL), encoding="utf-8").read()
     _run_default = re.search(r"def run\(.*?total_timeout=(\d+)", _self_src, re.S)
     _cli_default = re.search(r'"--total-timeout", type=int, default=(\d+)', _self_src)
@@ -1385,8 +1387,19 @@ def selftest():
             _run_default.group(1) if _run_default else None,
             _cli_default.group(1) if _cli_default else None))
     chk(bool(_cli_default) and int(_cli_default.group(1)) >= 900,
-        "TSG 牙T2 默认总预算 >=900s（实测 91 项 724s；420 必 BUDGET_EXHAUSTED；当前 %r）"
+        "TSG 牙T2 默认总预算 >=900s（实测 91 项 610–724s；420 必 BUDGET_EXHAUSTED；当前 %r）"
         % (_cli_default.group(1) if _cli_default else None))
+    # 牙T3（29 review 44e537bb P1）：goal_gate 条件④ 外层给工具门的超时必须**大于**工具门
+    # 默认总预算——否则条件④ 先在外层被杀（600s 时代：新默认 1200 不可达，报「超时，判不了」）。
+    # 红牙：把 goal_gate 的 timeout 改回 600（< 默认 1200）⇒ 本牙必红。
+    _gg = re.search(r"tool_gate_check\([^)]*timeout=(\d+)",
+                    open(os.path.join(root, "tools/goal/goal_gate.py"),
+                         encoding="utf-8").read(), re.S)
+    chk(bool(_gg) and bool(_cli_default)
+        and int(_gg.group(1)) > int(_cli_default.group(1)),
+        "TSG 牙T3 goal_gate 外层超时 > 工具门默认总预算（外层=%r 默认=%r）" % (
+            _gg.group(1) if _gg else None,
+            _cli_default.group(1) if _cli_default else None))
     tmp = tempfile.mkdtemp(prefix="tsg-selftest-")
     okf = os.path.join(tmp, "ok.py")
     badf = os.path.join(tmp, "bad.py")
@@ -2469,7 +2482,8 @@ def main(argv=None):
                     help="单项墙钟（秒），超时按进程树终止并判红，默认 300")
     ap.add_argument("--total-timeout", type=int, default=1200,
                     help="总墙钟（秒），超时后未跑的项判红并点名，默认 1200（< CI 任务 1500s=25m；"
-                         "2026-12-09 重校准：91 项实测 ~724s，约 1.7–1.9× 余量）；0=不限")
+                         "2026-12-09 重校准：91 项空载实测 609.7s（交付头默认跑）/ 724s（base 基线），"
+                         "约 1.66–1.97× 余量）；0=不限")
     ap.add_argument("--json", default=None)
     ap.add_argument("--inventory", action="store_true")
     ap.add_argument("--selftest", action="store_true")

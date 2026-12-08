@@ -1241,7 +1241,7 @@ commit 已成 master 祖先 / card 已 closed 且无结构化 `still_blocked_bec
 UNCLASSIFIED（D9 承重牙把当前 7 个 blocked 场景喂进来验证）。本工具自测 **39/39**。
 
 **接入合并**：合并前与「本地门禁」四条一起跑（见 `AGENTS.md`「本地门禁」；reviewer 自己重跑，不采信作者
-自述）。全量约 **724s**（2026-12-09 实测 91 项，见卡 openmir2-tool-gate-total-budget-recalibration）：快循环用 `--only <改动的工具>`，交付前跑全量（**不许 `--skip` 掉慢项了事**）。
+自述）。全量 **609.7s（交付头默认跑）— 724s（base 基线）**（2026-12-09 实测 91 项，见卡 openmir2-tool-gate-total-budget-recalibration）：快循环用 `--only <改动的工具>`，交付前跑全量（**不许 `--skip` 掉慢项了事**）。
 
 **CI 已接**：`.walgit/ci.toml` 第 9 个 `fast-*` 任务 `fast-tool-selftest`
 （`command = "python -I -B tools/hygiene/tool_selftest_gate.py"`，`@hourly`，`refs=[refs/heads/master]`，
