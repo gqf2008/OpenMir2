@@ -15,14 +15,18 @@
    `card_window.RUST_STACK_PIN_LOG` 接 `-PinLog`（起栈后由包装校验 game-svr 日志自证行，
    不一致非零退出）。非 WMI 链不适用（env 由调用方进程直传）。
 
-判据单源：`tools/conformance/card_window.py::profile_layout_pin`。各工具不复制规则：
+判据单源：`tools/conformance/card_window.py::profile_layout_pin`。各工具不复制规则。
+「生效 profile」同样单源：清单行 = `--profile <行档>` + extra 原样追加，交给 **card_window 的
+argparse** 裁决（`--profile 值` 与 `--profile=值` 都认、后出现者胜，与 `run_batch` 的 `run_one`
+执行形态一致；`card_window.effective_profile_of`）。预检不再自己扫 token——旧扫描漏等号形式，
+`extra=["--profile=alt"]` 时 dry-run 假绿（评审 50 P2-1 的回归牙：run_batch T13、PIN-8/9/10、roster 牙）。
 
 | 位置 | 行为 |
 |---|---|
 | `card_window.py` 真跑 / `--dry-run` | `main()` 在 `execute()` **之前**加载 profile 并核 pin；未 pin ⇒ stderr 点名 profile（+场景）⇒ **rc=2**，不建 out/不起栈/不写产物 |
 | `card_window.py --check-layout-pin` | 只做这一道门：通过 ⇒ stdout `LAYOUT-PIN OK profile=… scenario=… pin=…`，rc=0；未 pin ⇒ rc=2 同一消息 |
 | `run_batch.sh` | 密码门之后、**重建/起栈/castle 基线之前**，对每个选中行按**生效 profile**（清单 `profile` 字段被 extra 末尾 `--profile` 覆盖，与 `run_one` 追加语义一致）调 `--check-layout-pin`；任一行未 pin ⇒ 逐行打印 `LAYOUT-PIN FAIL …` 后 `die`（rc=2）。一轮批次数小时，不许跑到第 N 条才发现整轮白跑 |
-| `preflight_private_stack.py` 的 `roster` 步 | 清单每行生效 profile 过 `profile_layout_pin`；未 pin ⇒ 该步 FAIL（fail-closed，不拦 `--selftest` 离线桩） |
+| `preflight_private_stack.py` 的 `roster` 步 | 清单**每一行**（**含 blocked 行**——blocked 只决定是否入批，不改变身份校验；解封某行时无需再补 pin）的生效 profile 过 `profile_layout_pin`；未 pin ⇒ 该步 FAIL（fail-closed） |
 | `tools/window/run3-scenarios.json` | 26 行全部 pinned（24 行 `window-layout`、`spell_cast` 用 `window-magic`、`upgrade_retrieve` 用 `window-layout`；3 个自定义档案行由档案自身 pin），顶层新增 `layout_pin` 声明 |
 | `tools/window/profiles/*.json`（6 个） | 补 `sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT=0` + WMI `-PinChecks/-PinLog` |
 
@@ -98,8 +102,10 @@
   PIN-1 alt + 含 811/52 场景 ⇒ 加载期 rc=2 且报错点名 profile 与场景（**构造未 pin 场景必须先红**）；
   PIN-2 `window-layout` / `window-magic` ⇒ rc=0；PIN-3 `--dry-run` 同门 rc=2；
   PIN-4 `window-testdb` ⇒ 拒绝；PIN-5 内置 `window-layout` 实档 pin 齐全（含 `-PinChecks`）；
-  PIN-6 `env=1` 不算 pin ⇒ 拒绝（不是只看有没有 env 键）；
-  PIN-7 清单每行**生效** profile 均 pinned（扫 `profile` + extra 末尾 `--profile`）。
+  PIN-6 `env=1`（且 `-PinChecks` 同步为 1，WMI 接线通过）⇒ **只由值判据**拒绝并命中「不是 0/false」
+  （钉「值分支」；M2 变异——去掉值判据——据此可红）；
+  PIN-7 清单每行**生效** profile 均 pinned；PIN-8/9/10 两种 `--profile` 写法都按 argparse 裁决、
+  等号形式覆盖成 alt ⇒ 该行判据拒绝（P2-1 回归）。
 - `preflight_private_stack.py --selftest` 新增 roster 牙：某行 `profile=alt` ⇒ FAIL 点名；
   extra 覆盖成未 pin 自定义档案 ⇒ FAIL 点名生效档案；覆盖成已 pin 档案 ⇒ OK（不误红）。
 - 红→绿证据：删掉 `main()` 的加载期核 pin 一行，PIN-1/PIN-3 由绿转红；恢复后全绿

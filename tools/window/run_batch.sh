@@ -320,29 +320,25 @@ else
 fi
 
 # ---- ⓪a 对拍布局 pin 加载期门（卡 `openmir2-parity-profile-layout-pin-required`）----
-# 每行**生效 profile**（清单 profile 字段 + extra 末尾 `--profile` 覆盖，与 run_one 的追加语义一致）
-# 必须启用 D-9 布局 pin（rust env `MIR2_CLIENT_ABILITY_LAYOUT=0` + WMI `-PinChecks`），否则
-# card_window.py 在加载期 rc=2。这里在**重建/起栈/落 castle 基线之前**逐行预检一遍：
-# 一轮批次要跑数小时，绝不能在跑到第 N 条第 N 小时才发现某行是未 pin 的 alt（整轮对拍白跑）。
-# 判据单源 = card_window 自己的 `--check-layout-pin`（不在这里复写规则）。
+# 每行**生效 profile** 必须启用 D-9 布局 pin（rust env `MIR2_CLIENT_ABILITY_LAYOUT=0` +
+# WMI `-PinChecks`），否则 card_window.py 在加载期 rc=2。这里在**重建/起栈/落 castle 基线之前**
+# 逐行预检一遍：一轮批次要跑数小时，绝不能在跑到第 N 条第 N 小时才发现整轮白跑。
+# **判据与「生效档」都单源 = card_window**：整段 extra 原样追加给 argparse（与 run_one 同形态，
+# `--profile 值` / `--profile=值` 都按「后出现者胜」裁决），本脚本不再自己扫 token
+# （旧扫描漏等号形式 ⇒ dry-run 假绿，评审 50 P2-1）。
 layout_pin_fail=0
 for _row in "${selected[@]}"; do
     IFS=$'\x1f' read -r _n _name _prof _extra _blocked _reason <<<"$_row"
-    _eff_prof=$_prof
-    read -r -a _extra_tokens <<<"$_extra"
-    for ((_i = 0; _i < ${#_extra_tokens[@]}; _i++)); do
-        if [ "${_extra_tokens[$_i]}" = "--profile" ] && [ $((_i + 1)) -lt ${#_extra_tokens[@]} ]; then
-            _eff_prof=${_extra_tokens[$((_i + 1))]}
-        fi
-    done
-    _pin_args=(--profile "$_eff_prof" --check-layout-pin)
+    _pin_args=(--profile "$_prof" --check-layout-pin)
     _scen="tools/probe/scenarios/$_name.json"
     [ -f "$_scen" ] && _pin_args+=(--scenario "$_scen")
+    read -r -a _extra_tokens <<<"$_extra"
+    [ "${#_extra_tokens[@]}" -gt 0 ] && _pin_args+=("${_extra_tokens[@]}")
     if _pin_out=$("$PY" -I -B "$CARD_WINDOW" "${_pin_args[@]}" 2>&1); then
-        log "LAYOUT-PIN ok n=$_n name=$_name profile=$_eff_prof"
+        log "LAYOUT-PIN ok n=$_n name=$_name：$_pin_out"
     else
         layout_pin_fail=1
-        log "LAYOUT-PIN FAIL n=$_n name=$_name profile=$_eff_prof：$_pin_out"
+        log "LAYOUT-PIN FAIL n=$_n name=$_name：$_pin_out"
     fi
 done
 [ "$layout_pin_fail" -eq 0 ] || die "对拍布局 pin 门未过（上面逐行点名）：未 pin 的 profile 会让 ident 52/53/811 与 C# MemoryPack 假差 ⇒ 改用 window-layout/window-magic，或给 profile 补 sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT=0 + WMI -PinChecks/-PinLog（卡 openmir2-parity-profile-layout-pin-required）"

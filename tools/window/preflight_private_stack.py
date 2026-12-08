@@ -547,6 +547,13 @@ def _cw_profile_layout_pin(profile):
     return cw.profile_layout_pin(cw.load_profile(profile))
 
 
+def _cw_effective_profile(profile, extra):
+    """生效 profile 的**单源**裁决 = card_window 的 argparse（`--profile 值` / `--profile=值` 都认，
+    后出现者胜——与 run_one 把 extra 追加在行档之后的执行形态一致；评审 50 P2-1）。"""
+    cw = _load_card_window()
+    return cw.effective_profile_of(profile, extra)
+
+
 def check_roster(repo=None, manifest=None):
     repo = repo or REPO
     manifest = manifest or MANIFEST
@@ -576,11 +583,12 @@ def check_roster(repo=None, manifest=None):
         # 布局 pin（卡 `openmir2-parity-profile-layout-pin-required`）：判据单源 =
         # card_window.profile_layout_pin；生效 profile = profile 字段被 extra 末尾
         # `--profile` 覆盖（与 run_batch.sh / run_one 的追加语义一致）。
-        eff = s.get("profile")
-        extra = [str(x) for x in (s.get("extra") or [])]
-        for i, a in enumerate(extra):
-            if a == "--profile" and i + 1 < len(extra):
-                eff = extra[i + 1]
+        try:
+            eff = _cw_effective_profile(s.get("profile"), s.get("extra"))
+        except (Exception, SystemExit) as ex:  # argparse 用法错也 fail-closed（SystemExit 不是 Exception）
+            problems.append("%s 生效 profile 解析失败：%s: %s"
+                            % (s.get("name"), type(ex).__name__, ex))
+            continue
         eff_path = eff
         if eff and not (isinstance(eff, str) and eff.lower() in _cw_builtin_names()):
             if isinstance(eff, str) and not os.path.isfile(eff):
@@ -1246,6 +1254,24 @@ def selftest():
         st, detail, _ = check_roster(repo=fake_repo, manifest=bad_custom_path)
         chk(st == FAIL and "布局 pin" in detail and "unpinned-profile" in detail,
             "牙: extra 末尾 --profile 覆盖成未 pin 的自定义档案 => FAIL 且点名生效档案")
+
+        # 牙④c（评审 50 P2-1）：等号形式 `--profile=alt` 也必须被认出（旧扫描只认两 token 形式，
+        # dry-run/preflight 都会假绿）。解析走 card_window 的 argparse 单源。
+        bad_eq = json.loads(json.dumps(good_manifest))
+        bad_eq["scenarios"][0]["extra"] = ["--profile=alt"]
+        bad_eq_path = os.path.join(tmp, "run3-bad-eq.json")
+        with open(bad_eq_path, "w", encoding="utf-8") as fh:
+            json.dump(bad_eq, fh)
+        st, detail, _ = check_roster(repo=fake_repo, manifest=bad_eq_path)
+        chk(st == FAIL and "布局 pin" in detail and "'alt'" in detail,
+            "牙: extra=`--profile=alt`（等号形式）=> 生效档案 alt，FAIL 且点名（P2-1 回归）")
+        ok_eq = json.loads(json.dumps(good_manifest))
+        ok_eq["scenarios"][0]["extra"] = ["--profile=window-magic"]
+        ok_eq_path = os.path.join(tmp, "run3-ok-eq.json")
+        with open(ok_eq_path, "w", encoding="utf-8") as fh:
+            json.dump(ok_eq, fh)
+        chk(check_roster(repo=fake_repo, manifest=ok_eq_path)[0] == OK,
+            "roster: extra=`--profile=window-magic`（等号形式、已 pin）=> OK（不误红）")
 
         # 对照：同一行 extra 覆盖成**已 pin** 的自定义档案（内置 window-layout 序列化）⇒ 不因 pin 红。
         pinned_prof = json.loads(json.dumps(cw.BUILTIN_PROFILES["window-layout"]))

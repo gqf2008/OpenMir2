@@ -537,7 +537,9 @@ SetConsoleCtrlHandler(NULL,true) → GenerateConsoleCtrlEvent(0,0)`）只走到
   rust 侧 `MIR2_CLIENT_ABILITY_LAYOUT=0`，WMI 链另需 `-PinChecks MIR2_CLIENT_ABILITY_LAYOUT=0`
   + `-PinLog <RUST_STACK_PIN_LOG>`。不满足 ⇒ **rc=2 点名 profile（与场景）**，不建 out/不起栈。
 - **判据单源**：`card_window.profile_layout_pin`；`preflight_private_stack.py` 的 `roster` 步与
-  `run_batch.sh` 都调用它（`--check-layout-pin`），不复制规则。
+  `run_batch.sh` 都调用它（`--check-layout-pin`），不复制规则。「**生效 profile**」也单源：行档 +
+  extra 原样交给 card_window 的 argparse 裁决（`--profile 值` / `--profile=值` 都认、后出现者胜；
+  roster 对**含 blocked 行**的每一行都核）。
 - **清单现状**：`tools/window/run3-scenarios.json` 26 行全部 pinned（顶层 `layout_pin` 声明），
   `tools/window/profiles/*.json` 6 个自定义档案已补 env + `-PinChecks/-PinLog`。
 - **例外**：`alt` / `window-testdb` 保持未 pin——它们是窗口基线（生产布局观察 / DB 预置 dry-run），

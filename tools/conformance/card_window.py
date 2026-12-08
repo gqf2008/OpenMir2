@@ -488,6 +488,18 @@ def require_layout_pin(prof, profile_label, scenario=None):
            ("场景=%s" % scenario) if scenario else ""))
 
 
+def effective_profile_of(profile, extra):
+    """清单行的**生效 profile**：把 `--profile <行档>` + extra 原样交给本文件的 argparse 裁决。
+
+    单源理由（review 50 P2-1）：执行侧 `run_one` 是把 extra 追加在 `--profile <行档>` 之后，
+    真正决定档位的是 argparse「后出现者胜」；在预检里手写字符串扫描已经错过一次
+    （只认 `--profile 值`、漏了 `--profile=值` ⇒ dry-run 假绿）。这里直接复用同一解析器，
+    `--profile 值` / `--profile=值` / 其它 argparse 等价写法都按执行语义裁决。
+    """
+    argv = ["--profile", str(profile)] + [str(x) for x in (extra or [])]
+    return build_parser().parse_args(argv).profile
+
+
 def resolve_rust_binary():
     """release 优先、缺失退 debug（证据里注明用的是 debug）；返回 (path, profile)。"""
     if os.path.exists(RUST_SERVER_BIN):
@@ -9463,11 +9475,17 @@ def _selftest_layout_pin(tmp):
     ok, detail = profile_layout_pin(load_profile("window-layout"))
     out.append((ok and "PinChecks" in detail,
                 "PIN-5 内置 window-layout 实测 pin 齐全（env=0 + WMI -PinChecks）"))
+    # PIN-6 钉「值判据」分支：把 env 与 -PinChecks **同步**改成 1，WMI 接线检查因此通过，
+    # 只剩 `不是 0/false` 一条能拒绝；断言必须命中该分支文案（旧写法 `"1" in detail` 会被
+    # -PinChecks 的 want 串里那个 "1" 蒙混 —— M2（去掉值判据）因此 SURVIVED，评审 50 P3-1）。
     bad = copy.deepcopy(BUILTIN_PROFILES["window-layout"])
     bad["sides"]["rust"]["env"][PIN_LAYOUT_KEY] = "1"
+    bst = bad["sides"]["rust"]["stack"]
+    bst[bst.index("-PinChecks") + 1] = "%s=1" % PIN_LAYOUT_KEY
     ok, detail = profile_layout_pin(bad)
-    out.append((not ok and "1" in detail,
-                "PIN-6 env=1（显式客户端布局）不算 pin ⇒ 拒绝（不是只看有没有 env）"))
+    out.append((not ok and "不是 0/false" in detail,
+                "PIN-6 env=1 且 -PinChecks 同步为 1（WMI 接线通过）⇒ 只由值判据拒绝并命中"
+                "「不是 0/false」（钉值分支，M2 变异据此可红）"))
     # 清单牙：每行**实际生效**的 profile（profile 字段 + extra 末尾 --profile 覆盖）必须 pinned。
     manifest = os.path.join(REPO_ROOT, "tools", "window", "run3-scenarios.json")
     bad_rows = []
@@ -9475,11 +9493,11 @@ def _selftest_layout_pin(tmp):
         with open(manifest, encoding="utf-8-sig") as f:
             doc = json.load(f)
         for srow in doc.get("scenarios") or []:
-            eff = srow.get("profile")
-            extra = [str(x) for x in (srow.get("extra") or [])]
-            for i, a in enumerate(extra):
-                if a == "--profile" and i + 1 < len(extra):
-                    eff = extra[i + 1]
+            try:
+                eff = effective_profile_of(srow.get("profile"), srow.get("extra"))
+            except (SystemExit, ConfigError) as ex:
+                bad_rows.append("%s(解析失败: %s)" % (srow.get("name"), ex))
+                continue
             try:
                 ok, _detail = profile_layout_pin(load_profile(eff))
             except ConfigError as ex:
@@ -9491,6 +9509,18 @@ def _selftest_layout_pin(tmp):
     out.append((not bad_rows,
                 "PIN-7 run3-scenarios.json 每行生效 profile 均 pinned（未 pin：%s）"
                 % (", ".join(bad_rows) or "无")))
+    # PIN-8/9/10：生效档解析必须按 **argparse 单源**（评审 50 P2-1：手写扫描漏 `--profile=值`）。
+    out.append((effective_profile_of("window-layout", ["--profile", "alt"]) == "alt",
+                "PIN-8 间距形式 `--profile alt` 覆盖 ⇒ 生效 alt（与 run_one 追加语义一致）"))
+    out.append((effective_profile_of("window-layout", ["--profile=alt"]) == "alt",
+                "PIN-9 等号形式 `--profile=alt` 覆盖 ⇒ 生效 alt（P2-1 回归；旧扫描会漏成 window-layout）"))
+    try:
+        ok_eq = profile_layout_pin(load_profile(
+            effective_profile_of("window-layout", ["--profile=alt"])))[0]
+    except ConfigError:
+        ok_eq = False
+    out.append((not ok_eq,
+                "PIN-10 等号形式覆盖成 alt ⇒ 该行 pin 判据拒绝（清单牙在等号形式上同样生效）"))
     return out
 
 
