@@ -13,6 +13,7 @@ all = "deny"
 pedantic = "warn"
 
 [dependencies]
+mir2-logfmt = { path = "../../crates/logfmt" }
 mir2-protocol = { path = "../../crates/protocol" }
 # 卡 `openmir2-clock-source-single`：`boot_millis_i32()` 单一时钟源（步骤 3 起 game-gate 也走共享时钟）。
 mir2-shared = { path = "../../crates/shared" }

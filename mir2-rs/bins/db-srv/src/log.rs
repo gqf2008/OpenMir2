@@ -1,5 +1,8 @@
 //! 控制台日志。前缀与 C# Serilog 模板 `{Timestamp:HH:mm:ss.fff} [{Level:u3}] {Message:lj}`
 //! 同形，便于 M1 验收①里"两侧日志时间线对齐"。
+//!
+//! 前缀经 `mir2_logfmt::prefix` 渲染为**本地时**（与 C# 一致）；卡
+//! `openmir2-glog-prefix-utc-vs-local` 去掉了此前写死的 `+8h`。
 
 static SHOW_DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -10,17 +13,7 @@ pub fn set_debug(on: bool) {
 }
 
 fn stamp() -> String {
-    let clock_ms = mir2_shared::clock::unix_millis();
-    let secs = u64::try_from(clock_ms.div_euclid(1000)).unwrap_or(0);
-    // 本地时间是 UTC+8（现网部署），日志只为对齐时间线用
-    let local = secs + 8 * 3600;
-    format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        (local / 3600) % 24,
-        (local / 60) % 60,
-        local % 60,
-        clock_ms.rem_euclid(1000)
-    )
+    mir2_logfmt::prefix(mir2_shared::clock::unix_millis())
 }
 
 /// 信息级。
