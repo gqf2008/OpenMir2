@@ -163,6 +163,8 @@ pub fn test_server(tag: &str, dsn: &LegacyDsn) -> Arc<Server> {
         }],
         map_list: Vec::new(),
         deny_names: Vec::new(),
+        policy: crate::route::RoutePolicy::Balanced,
+        route_cursors: vec![std::sync::atomic::AtomicUsize::new(0)],
     };
     let cache = Arc::new(tokio::sync::Mutex::new(CacheStore::default()));
     let (server, _rx) = Server::new(cfg, Arc::new(share), cache);

@@ -269,6 +269,94 @@ namespace BotSrv
                 MShare.g_dwFirstServerTime = 0;
             }
 
+            // ==== A3⑤ churn（卡 openmir2-botload-logout-churn-device-impl）====
+            // ① 配置校验：有效抖动 = 显式 >0，否则 period*250；Churn=true 且有效抖动 <=0 ⇒ 启动即拒，
+            //    文案必须与驱动侧断言逐字一致（设计 §4.2 T6）。
+            {
+                int jit;
+                string errOk = ChurnConfig.Validate(60, 10, "softclose", 500, 0, out jit);
+                Check("churn-config-default-jitter", errOk == null && jit == 15000, $"err={errOk} jitter={jit}");
+                string errZero = ChurnConfig.Validate(0, 10, "softclose", 500, 0, out jit);
+                Check("churn-config-zero-effective-jitter-rejected",
+                    errZero != null && errZero.Contains("ChurnJitterMs=0") && errZero.Contains("必须 > 0"),
+                    $"err={errZero}");
+                string errNeg = ChurnConfig.Validate(60, 10, "drop", 500, -1, out jit);
+                Check("churn-config-negative-jitter-rejected",
+                    errNeg != null && errNeg.Contains("ChurnJitterMs=-1"), $"err={errNeg}");
+                // 周期调度：wait = max(hold, period ± jitter)；抖动按会话散开（防共振）。
+                int[] offsets = new int[8];
+                bool within = true;
+                for (int i = 0; i < offsets.Length; i++)
+                {
+                    int wait = ChurnConfig.HoldMs(60, 10, 15000, i, 0);
+                    offsets[i] = wait;
+                    within &= (wait >= 45000 && wait <= 75000);
+                }
+                Check("churn-hold-within-period-plus-jitter", within, string.Join(",", offsets));
+                Check("churn-hold-deterministic",
+                    ChurnConfig.HoldMs(60, 10, 15000, 7, 3) == ChurnConfig.HoldMs(60, 10, 15000, 7, 3), "同输入同结果");
+                Check("churn-hold-anti-resonance",
+                    offsets[0] != offsets[1] || offsets[1] != offsets[2] || offsets[2] != offsets[3], string.Join(",", offsets));
+                Check("churn-hold-floor",
+                    ChurnConfig.HoldMs(60, 90, 0, 0, 0) == 90000 && ChurnConfig.HoldMs(60, 10, 0, 0, 0) == 60000,
+                    "Hold 是驻留下限、Period 是基准周期");
+                int mode;
+                Check("churn-config-mode-parse",
+                    ChurnConfig.TryParseMode("mixed", out mode) && mode == 2
+                    && ChurnConfig.TryParseMode("DROP", out mode) && mode == 1
+                    && !ChurnConfig.TryParseMode("bogus", out mode),
+                    "softclose/drop/mixed 解析");
+            }
+            // ② 计数与守恒（T4 口径）：残差必须等于设计 §4.6 等式，越界判定在报告侧。
+            {
+                LoadMetrics.ChurnCountersResetForTest();
+                LoadMetrics.ChurnSessionRegistered();
+                LoadMetrics.ChurnSessionRegistered();
+                LoadMetrics.ChurnSessionRegistered();
+                LoadMetrics.ChurnInWorldEntered();
+                LoadMetrics.ChurnInWorldEntered();
+                LoadMetrics.ChurnFirstLoginOk();
+                LoadMetrics.ChurnCycleStarted();
+                LoadMetrics.ChurnCycleStarted();
+                LoadMetrics.ChurnSocketClosed();
+                LoadMetrics.ChurnInWorldLeft();
+                LoadMetrics.ChurnReloginScheduled();
+                LoadMetrics.ChurnReloginOk();
+                LoadMetrics.ChurnKickWindowHit();
+                LoadMetrics.ChurnKickWindowHit();
+                LoadMetrics.ChurnCycle(60_000);
+                LoadMetrics.ChurnCycle(61_000);
+                var c = LoadMetrics.ChurnCountersSnapshot();
+                long resCycle = c.cycles - (c.socketClosed + c.inflightClose);
+                long resRelogin = c.socketClosed - (c.reloginOk + c.reloginFail + c.inflightRelogin);
+                Check("churn-conservation-cycle-chain", resCycle == 0,
+                    $"cycles={c.cycles} closed={c.socketClosed} inflight_close={c.inflightClose}");
+                Check("churn-conservation-relogin-chain", resRelogin == 0,
+                    $"closed={c.socketClosed} ok={c.reloginOk} fail={c.reloginFail} inflight_relogin={c.inflightRelogin}");
+                Check("churn-in-world-current", c.inWorld == 1 && c.sessions == 3, $"in_world={c.inWorld} sessions={c.sessions}");
+                Check("churn-relogin-ok-counted", c.churnReloginOk == 1 && c.churnFirst == 1,
+                    $"relogin_ok={c.churnReloginOk} first={c.churnFirst}");
+                LoadMetrics.ChurnCountersResetForTest();
+            }
+            // ③ P3-1（review 614298e4）：默认关闭不输出 churn 键；开启后才输出。
+            {
+                bool savedChurn = MShare.g_boChurn;
+                try
+                {
+                    MShare.g_boChurn = false;
+                    string offLine = LoadMetrics.StatsLineForTest();
+                    Check("churn-stats-off-no-keys", !offLine.Contains("churn_"),
+                        "Churn=false 仍输出 churn 键（稳态 stats 不再逐字节同）");
+                    MShare.g_boChurn = true;
+                    string onLine = LoadMetrics.StatsLineForTest();
+                    Check("churn-stats-on-keys",
+                        onLine.Contains("churn_enabled") && onLine.Contains("churn_cycles_started")
+                        && onLine.Contains("churn_inflight_close"),
+                        "Churn=true 缺 churn 键");
+                }
+                finally { MShare.g_boChurn = savedChurn; }
+            }
+
             Console.WriteLine($"LOADMETRICS {(failed == 0 ? "ALL PASS" : "FAILED")} failures={failed}");
             return failed == 0 ? 0 : 1;
         }

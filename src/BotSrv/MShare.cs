@@ -1523,6 +1523,16 @@ namespace BotSrv
         public static bool SendLogin = false;
         public static bool ServerConnected = false;
         public static bool g_SoftClosed = false;
+        // ==== A3⑤ 登出/重登 churn 装置（卡 openmir2-botload-logout-churn-device-impl）====
+        // 由 AppService 装配；默认全关（Churn=false）⇒ BotSrv 行为逐字节不变。
+        public static bool g_boChurn = false;
+        public static int g_nChurnPeriodSec = 60;
+        public static int g_nChurnHoldSec = 10;
+        public static int g_nChurnMode = 0;             // 0=softclose 1=drop 2=mixed
+        public static int g_nChurnReloginDelayMs = 500;
+        public static int g_nChurnJitterMs = 0;         // 有效值（>0；由 AppService 解析默认并校验）
+        public static int g_nChurnMaxCycles = 0;
+        public static int g_nChurnSessions = 0;         // 本进程 churn 会话数（C）
         public static PlayerAction PlayerAction;
         public static ConnectionStep ConnectionStep;
         public static string MapTitle = string.Empty;

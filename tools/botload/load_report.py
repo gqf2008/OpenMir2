@@ -1362,6 +1362,187 @@ def classify_tick_missing(tier):
             f"tick_p99_ms=None 但计数不自洽（{counts}）：按 fail-closed 处理")
 
 
+# ==== A3⑤ 登出/重登 churn 判据（卡 openmir2-botload-logout-churn-device-impl；设计 §4.6）====
+# 设备侧证据只有 BotSrv 自己落的 churn_* 计数；服务端内部（10ms 枚举 vs 写并发）不可直接观测，
+# kick_window_hits 只是「重登间隔 <=5s」的代理指标（设计 §4.6 显式列出但不判红）。
+CHURN_REQUIRED_FIELDS = (
+    "churn_cycles_started", "churn_logouts_sent", "churn_socket_closed",
+    "churn_relogin_ok", "churn_relogin_fail", "churn_inflight_close",
+    "churn_inflight_relogin", "churn_kick_window_hits",
+)
+# 与 C# ChurnConfig.Validate 的文案同源（T6：BotSrv 启动即拒、驱动/selftest 断言同一文案）。
+CHURN_CONFIG_ERROR_PREFIX = "churn 配置非法：ChurnJitterMs="
+# review 614298e4 P2-1：窗口比较必须带采样容差——churn 进程 Init 落首行（uptime≈15ms）、每 5s flush、
+# 驱动到点 Stop-Process；子进程启动耗时不计入 uptime ⇒ 健康真实轮典型 observed≈115s（栅格差 ≤5s）。
+# 容差 = 1 个 flush 间隔 + 启动余量（10s）。不设容差会把健康轮判成 PREREQ，窗口永远产不出 A3⑤ 证据。
+CHURN_WINDOW_TOLERANCE_SEC = 10.0
+
+
+def churn_effective_jitter_ms(period_sec, jitter_raw):
+    """与 C# ChurnConfig.EffectiveJitterMs 同语义：显式 >0 用显式；负值原样保留（拒）；0=period*250。"""
+    if jitter_raw > 0:
+        return jitter_raw
+    if jitter_raw < 0:
+        return jitter_raw
+    return period_sec * 250 if period_sec > 0 else 0
+
+
+def churn_config_error(period_sec, jitter_raw):
+    """返回 None=合法；否则为与 C# 逐字一致的拒绝文案（设计 §4.2 T6）。"""
+    eff = churn_effective_jitter_ms(period_sec, jitter_raw)
+    if eff <= 0:
+        return (CHURN_CONFIG_ERROR_PREFIX + str(eff) + "（必须 > 0；ChurnPeriodSec="
+                + str(period_sec) + "，0=默认 period*250）")
+    return None
+
+
+def _churn_verdict(block, prereq, red):
+    block["prereq"] = prereq
+    block["fails"] = red
+    if red:
+        block["verdict"] = "fail"
+        block["verdict_reason"] = red[0]
+    elif prereq:
+        block["verdict"] = "prereq"
+        block["verdict_reason"] = prereq[0]
+    else:
+        block["verdict"] = "pass"
+        block["verdict_reason"] = ""
+    return block
+
+
+def evaluate_churn(rows, config):
+    """设计 §4.6 的 fail-closed 判据。`rows` = churn BotSrv 进程的 load_stats.ndjson 行。
+
+    三态：fail（RED，判据不达标）/ prereq（PREREQ，rc=2 inconclusive，绝不判绿）/ pass。
+    """
+    cfg = {
+        "count": int(config.get("count") or 0),
+        "period_sec": int(config.get("period_sec") or 0),
+        "hold_sec": int(config.get("hold_sec") or 0),
+        "mode": str(config.get("mode") or ""),
+        "relogin_delay_ms": int(config.get("relogin_delay_ms") or 0),
+        "jitter_ms": int(config.get("jitter_ms") or 0),
+        "duration_sec": int(config.get("duration_sec") or 0),
+    }
+    block = {
+        "config": cfg,
+        "counters": {},
+        "progress": {"cycles_started": 0, "progress_expected": 0, "ok": False},
+        "conservation": {"ok": False, "bounds": {}, "residuals": {}, "login_ok": {}},
+        "window": {},
+        "required_fields": list(CHURN_REQUIRED_FIELDS),
+    }
+    prereq = []
+    red = []
+    if not rows:
+        prereq.append("缺 churn 统计（-Criteria churn 但驱动未收到 churn load_stats）")
+        return _churn_verdict(block, prereq, red)
+
+    last = rows[-1]
+    missing = [k for k in CHURN_REQUIRED_FIELDS if k not in last]
+    if int(last.get("churn_enabled") or 0) != 1:
+        prereq.append("churn_enabled!=1（churn 进程未启用 churn 装置）")
+    if missing:
+        prereq.append("churn 统计缺字段: " + ",".join(missing))
+
+    c = cfg["count"]
+    max_inflight = c
+    counters = {
+        "cycles_started": int(last.get("churn_cycles_started") or 0),
+        "logouts_sent": int(last.get("churn_logouts_sent") or 0),
+        "socket_closed": int(last.get("churn_socket_closed") or 0),
+        "relogin_ok": int(last.get("churn_relogin_ok") or 0),
+        "relogin_fail": int(last.get("churn_relogin_fail") or 0),
+        "inflight_close": int(last.get("churn_inflight_close") or 0),
+        "inflight_relogin": int(last.get("churn_inflight_relogin") or 0),
+        "kick_window_hits": int(last.get("churn_kick_window_hits") or 0),
+        "first_login_ok": int(last.get("churn_first_login_ok") or 0),
+        "in_world_current": int(last.get("churn_in_world_current") or 0),
+        "max_inflight": max_inflight,
+    }
+    block["counters"] = counters
+
+    # 观测窗：churn 进程自己的运行时长（首末 uptime_ms 差）与 t_ms 差取小者。
+    up0 = int(rows[0].get("uptime_ms") or 0)
+    up1 = int(last.get("uptime_ms") or 0)
+    t0 = int(rows[0].get("t_ms") or 0)
+    t1 = int(last.get("t_ms") or 0)
+    run_ms = max(0, up1 - up0)
+    span_ms = max(0, t1 - t0)
+    observed_ms = min(run_ms, span_ms) if span_ms > 0 else run_ms
+    observed_sec = observed_ms / 1000.0
+    period_sec = cfg["period_sec"]
+    duration_sec = cfg["duration_sec"] if cfg["duration_sec"] > 0 else observed_sec
+    block["window"] = {
+        "observed_sec": round(observed_sec, 3),
+        "churn_duration_sec": cfg["duration_sec"],
+        "uptime_ms": up1,
+    }
+
+    # PREREQ-2 装置没转起来
+    if counters["cycles_started"] == 0:
+        prereq.append("churn_cycles_started=0（装置一次都没进 LOGOUT）")
+    # PREREQ-4 观测窗/运行时长
+    if cfg["duration_sec"] > 0 and observed_sec + CHURN_WINDOW_TOLERANCE_SEC < cfg["duration_sec"]:
+        prereq.append("观测窗 " + str(round(observed_sec, 1)) + "s + 容差 " + str(CHURN_WINDOW_TOLERANCE_SEC)
+                      + "s < ChurnDurationSec=" + str(cfg["duration_sec"]) + "s")
+    if period_sec > 0 and observed_sec + CHURN_WINDOW_TOLERANCE_SEC < 2 * period_sec:
+        prereq.append("churn 进程运行 " + str(round(observed_sec, 1)) + "s + 容差 " + str(CHURN_WINDOW_TOLERANCE_SEC)
+                      + "s < 两个完整周期 " + str(2 * period_sec) + "s")
+    # PREREQ-3 进度 + 硬门（T2：转起来但死在登出态）
+    if period_sec > 0 and c > 0:
+        progress_expected = int(c * (int(min(observed_sec, duration_sec) // period_sec)) * 0.5)
+        block["progress"] = {"cycles_started": counters["cycles_started"],
+                             "progress_expected": progress_expected,
+                             "ok": counters["cycles_started"] >= progress_expected}
+        if counters["cycles_started"] < progress_expected:
+            prereq.append("进度不足：cycles_started=" + str(counters["cycles_started"])
+                          + " < progress_expected=" + str(progress_expected))
+    if counters["cycles_started"] > 0 and counters["relogin_ok"] == 0:
+        prereq.append("硬门：cycles_started>0 但 relogin_ok==0（转了一轮就卡死在登出态）")
+    # PREREQ-5 状态机卡死/计数坏：全窗 in_world_current 与 inflight 恒 0
+    if counters["cycles_started"] > 0:
+        ever_alive = any(int(r.get("churn_in_world_current") or 0) > 0
+                         or int(r.get("churn_inflight") or 0) > 0 for r in rows)
+        if not ever_alive:
+            prereq.append("churn_cycles_started>0 但 churn_in_world_current/churn_inflight 全窗恒 0（状态机卡死/计数坏）")
+    # PREREQ-6 守恒（命名界；越界一律 PREREQ）
+    login_total = int(last.get("login_ok") or 0)
+    res_cycle = counters["cycles_started"] - (counters["socket_closed"] + counters["inflight_close"])
+    res_relogin = counters["socket_closed"] - (counters["relogin_ok"] + counters["relogin_fail"]
+                                               + counters["inflight_relogin"])
+    res_login = login_total - (counters["first_login_ok"] + counters["relogin_ok"])
+    cons_ok = abs(res_cycle) <= 0 and abs(res_relogin) <= 1 and abs(res_login) <= max_inflight
+    block["conservation"] = {
+        "ok": cons_ok,
+        "bounds": {"res_cycle_chain": 0, "res_relogin_chain": 1, "res_login_ok": max_inflight},
+        "residuals": {"res_cycle_chain": res_cycle, "res_relogin_chain": res_relogin, "res_login_ok": res_login},
+        "login_ok": {"total": login_total, "steady": 0,
+                     "churn_first": counters["first_login_ok"], "churn_relogin": counters["relogin_ok"]},
+    }
+    if abs(res_cycle) > 0:
+        prereq.append("守恒越界 res_cycle_chain=" + str(res_cycle) + "（界 0）")
+    if abs(res_relogin) > 1:
+        prereq.append("守恒越界 res_relogin_chain=" + str(res_relogin) + "（界 1）")
+    if abs(res_login) > max_inflight:
+        prereq.append("守恒越界 res_login_ok=" + str(res_login) + "（界 max_inflight=" + str(max_inflight) + "）")
+    # RED
+    if counters["relogin_fail"] > 0:
+        red.append("churn_relogin_fail=" + str(counters["relogin_fail"]) + " > 0")
+    if counters["relogin_ok"] < counters["cycles_started"] - max_inflight:
+        red.append("churn_relogin_ok=" + str(counters["relogin_ok"]) + " < cycles_started-max_inflight="
+                   + str(counters["cycles_started"] - max_inflight))
+    # 显式列出但不判红（A3⑤ 用 drop 档才要求 >0）
+    block["kick_window"] = {
+        "hits": counters["kick_window_hits"],
+        "relogin_delay_ms": cfg["relogin_delay_ms"],
+        "unknown": counters["kick_window_hits"] == 0 and cfg["relogin_delay_ms"] >= 5000,
+        "note": "重登间隔 <=5s 的代理指标；==0 且 ReloginDelayMs>=5000 ⇒ 本轮不作为 A3⑤ 证据（不判红）",
+    }
+    return _churn_verdict(block, prereq, red)
+
+
 def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_tick=False,
           login_threshold=None, world_threshold=None, bots_runtime=None,
           allowlist=None, census_allowlist=None,
@@ -1541,6 +1722,34 @@ def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_ti
     return tier
 
 
+def apply_churn_verdict(tier, churn_block):
+    """把 churn 三态并进档位结论（review 614298e4 P2-2）。
+
+    优先级（设计 RED-3/D4：两块互不掩盖）：
+      · churn fail ⇒ 并入 fails、verdict RED（rc=1）；
+      · churn prereq **且稳态不是 RED** ⇒ INCONCLUSIVE + churn_prereq 旗标（rc=2）；
+      · churn prereq 但稳态已 RED ⇒ **RED 优先**：不置 churn_prereq（否则 load_gate 会退 rc=2），
+        只在 churn 块里保留 prereq 原因，并记 `churn_prereq_suppressed_by_steady_red=true`。
+    """
+    if churn_block is None:
+        return tier
+    verdict = churn_block.get("verdict")
+    if verdict == "fail":
+        tier.setdefault("fails", []).append("churn: " + churn_block["verdict_reason"])
+        tier["verdict"] = "RED"
+        return tier
+    if verdict == "prereq":
+        if tier.get("verdict") == "RED":
+            tier["churn_prereq_suppressed_by_steady_red"] = True
+            return tier
+        tier["churn_prereq"] = True
+        tier["window"]["conclusion_valid"] = False
+        tier["window"]["conclusion_invalid_reason"] = "churn PREREQ: " + churn_block["verdict_reason"]
+        if tier["verdict"] == "GREEN":
+            tier["verdict"] = "INCONCLUSIVE"
+    return tier
+
+
 def cmd_summarize(args):
     stat_paths = args.stats if isinstance(args.stats, list) else ([args.stats] if args.stats else [])
     stat_paths = [x for x in stat_paths if x]
@@ -1584,6 +1793,21 @@ def cmd_summarize(args):
     tier["autoplay_source"] = ("F4/T-12：挂机轮次只看本会话 InWorld（autoplay_pre_world 应为 0）；"
                                ">0 只可能来自 MIR2_BOT_LEGACY_SHARED_AUTOPLAY=1 的“改前”对照组")
     criteria = [c.strip() for c in args.criteria.split(",") if c.strip()]
+    # A3⑤ churn（卡 openmir2-botload-logout-churn-device-impl）：-Criteria churn 时必须有 churn 统计；
+    # PREREQ ⇒ 结论无效 + rc=2（inconclusive，不判绿），RED ⇒ 并入 fails/verdict。
+    churn_block = None
+    if "churn" in criteria:
+        churn_rows = load_ndjson(args.churn_stats) if getattr(args, "churn_stats", "") else []
+        churn_block = evaluate_churn(churn_rows, {
+            "count": getattr(args, "churn_count", 0),
+            "period_sec": getattr(args, "churn_period_sec", 0),
+            "hold_sec": getattr(args, "churn_hold_sec", 0),
+            "mode": getattr(args, "churn_mode", ""),
+            "relogin_delay_ms": getattr(args, "churn_relogin_delay_ms", 0),
+            "jitter_ms": getattr(args, "churn_jitter_ms", 0),
+            "duration_sec": getattr(args, "churn_duration_sec", 0),
+        })
+        tier["churn"] = churn_block
     login_thr = args.login_threshold if args.login_threshold is not None else default_login_threshold(args.count)
     judge(tier, DEFAULT_THRESHOLDS, criteria, allow_missing_tick=args.allow_missing_tick,
           login_threshold=login_thr, world_threshold=args.world_threshold,
@@ -1592,6 +1816,7 @@ def cmd_summarize(args):
           scene_null_explanation=args.scene_null_explanation,
           scene_null_upper_bound_pct=args.scene_null_upper_bound_pct,
           in_world_gate_pct=args.in_world_gate_pct)
+    apply_churn_verdict(tier, churn_block)
     # 总监硬规矩（2026-11-15）：每份结论必须显式列 login / no_resp / internal_errors / OOM。
     # None 一律表示「证据缺」，不得被下游当成 0。
     diag = tier.get("login_conn_diag") or {}
@@ -1647,7 +1872,11 @@ def cmd_summarize(args):
         with open(args.out, "w", encoding="utf-8", newline="\n") as f:
             f.write(text + "\n")
     print(text)
-    return 0 if tier["verdict"] == "GREEN" else 1
+    if tier["verdict"] == "GREEN":
+        return 0
+    if tier["verdict"] == "INCONCLUSIVE":
+        return 2
+    return 1
 
 
 def cmd_selftest(_args):
@@ -2637,13 +2866,92 @@ def cmd_selftest(_args):
     expect("登录成功率阈值" in _h_text and "在线（本会话收到 SM_LOGON 的假人数）占比阈值" in _h_text,
            "summarize -h 输出必须含阈值文案（登录/在线占比阈值），实得 %d 字符" % len(_h_text))
 
+    # 11) A3⑤ churn 判据（卡 openmir2-botload-logout-churn-device-impl；设计 §4.6）。
+    #     每一条都是可红的牙：改坏判据/计数口径 ⇒ 对应项 RED（不是恒绿装饰）。
+    def _churn_row(**over):
+        row = {"t_ms": 0, "uptime_ms": 0, "login_ok": 0, "churn_enabled": 1,
+               "churn_cycles_started": 0, "churn_logouts_sent": 0, "churn_socket_closed": 0,
+               "churn_relogin_ok": 0, "churn_relogin_fail": 0, "churn_inflight_close": 0,
+               "churn_inflight_relogin": 0, "churn_kick_window_hits": 0,
+               "churn_first_login_ok": 0, "churn_in_world_current": 0, "churn_inflight": 0}
+        row.update(over)
+        return row
+
+    _churn_cfg = {"count": 32, "period_sec": 60, "hold_sec": 10, "mode": "mixed",
+                  "relogin_delay_ms": 500, "jitter_ms": 15000, "duration_sec": 120}
+
+    def _churn_rows(cycles, closed, ok, fail=0, inflight_close=0, inflight_relogin=0,
+                    first=32, hits=9, run_ms=120000, login_ok=0, in_world_last=32):
+        head = _churn_row(t_ms=0, uptime_ms=0, churn_in_world_current=32, churn_inflight=0)
+        last = _churn_row(
+            t_ms=run_ms, uptime_ms=run_ms,
+            churn_cycles_started=cycles, churn_logouts_sent=closed if cycles else 0,
+            churn_socket_closed=closed, churn_relogin_ok=ok, churn_relogin_fail=fail,
+            churn_inflight_close=inflight_close, churn_inflight_relogin=inflight_relogin,
+            churn_first_login_ok=first, churn_in_world_current=in_world_last,
+            churn_inflight=max(0, 32 - in_world_last), churn_kick_window_hits=hits,
+            login_ok=(first + ok) if login_ok == 0 else login_ok)
+        return [head, last]
+
+    _c_ok = evaluate_churn(_churn_rows(61, 61, 61), _churn_cfg)
+    expect(_c_ok["verdict"] == "pass" and _c_ok["conservation"]["ok"]
+           and _c_ok["progress"]["progress_expected"] == 32,
+           "合法计数 ⇒ churn pass 且 progress_expected=32（C=32/period60/duration120）")
+    _c_t5 = evaluate_churn([], _churn_cfg)
+    expect(_c_t5["verdict"] == "prereq" and "缺 churn 统计" in _c_t5["verdict_reason"],
+           "T5 只给稳态不给 churn 统计 ⇒ PREREQ（绝不 GREEN）")
+    _c_t1 = evaluate_churn(_churn_rows(0, 0, 0), _churn_cfg)
+    expect(_c_t1["verdict"] == "prereq" and any("cycles_started=0" in p for p in _c_t1["prereq"]),
+           "T1 装置未转起来（cycles=0）⇒ PREREQ 且点名 cycles_started=0")
+    _c_t2 = evaluate_churn(_churn_rows(32, 0, 0, inflight_close=32, first=32), _churn_cfg)
+    expect(_c_t2["verdict"] == "prereq"
+           and any("relogin_ok==0" in p for p in _c_t2["prereq"]),
+           "T2 登出没发生（cycles=32/closed=0/relogin_ok=0，inflight_close=32）⇒ 命中硬门 PREREQ")
+    _c_t3 = evaluate_churn(_churn_rows(61, 61, 60, fail=1, login_ok=92), _churn_cfg)
+    expect(_c_t3["verdict"] == "fail" and any("relogin_fail" in f for f in _c_t3["fails"]),
+           "T3 relogin_fail>0 且 cycles>0 ⇒ RED（fail）")
+    _c_t4 = evaluate_churn(_churn_rows(61, 61, 66, login_ok=98), _churn_cfg)
+    expect(_c_t4["verdict"] == "prereq"
+           and any("res_relogin_chain" in p for p in _c_t4["prereq"]),
+           "T4 守恒坏（relogin_ok 多 5）⇒ PREREQ 点名 res_relogin_chain")
+    _c_kw = evaluate_churn(_churn_rows(61, 61, 61, hits=0), dict(_churn_cfg, relogin_delay_ms=5000))
+    expect(_c_kw["verdict"] == "pass" and _c_kw["kick_window"]["unknown"] is True,
+           "kick_window_hits=0 且 delay>=5s ⇒ 标 unknown（不判红，A3⑤ 门槛在报告侧）")
+    expect(churn_config_error(60, -1) is not None
+           and "ChurnJitterMs=-1" in churn_config_error(60, -1)
+           and "ChurnJitterMs=0" in churn_config_error(0, 0)
+           and churn_config_error(60, 0) is None,
+           "T6 配置校验：负抖动/零有效抖动必拒、默认抖动合法，文案与 C# 同前缀")
+
+    # P2-1（review 614298e4）：真实栅格形态（Init 首行 + 5s flush + 到点 Stop-Process ⇒ 典型 115s）
+    # 必须判 pass；容差不得无界（0→100s 仍 PREREQ）。
+    _c_grid = evaluate_churn(_churn_rows(61, 61, 61, run_ms=115000), dict(_churn_cfg, duration_sec=120))
+    expect(_c_grid["verdict"] == "pass",
+           "P2-1 栅格过窗：0→115s + duration120 必须 pass（容差 " + str(CHURN_WINDOW_TOLERANCE_SEC) + "s）")
+    _c_short = evaluate_churn(_churn_rows(40, 40, 40, run_ms=100000), _churn_cfg)
+    expect(_c_short["verdict"] == "prereq" and any("观测窗" in p for p in _c_short["prereq"]),
+           "P2-1 负控：0→100s 即使加容差仍 < duration120 ⇒ PREREQ（容差不是万灵药）")
+
+    # P2-2（review 614298e4）：稳态 RED 优先于 churn PREREQ（RED-3/D4），不得退 rc=2。
+    _t_red = {"verdict": "RED", "fails": ["steady"],
+              "window": {"conclusion_valid": True, "conclusion_invalid_reason": ""}}
+    apply_churn_verdict(_t_red, _c_t5)
+    expect(_t_red["verdict"] == "RED" and not _t_red.get("churn_prereq")
+           and _t_red.get("churn_prereq_suppressed_by_steady_red") is True,
+           "P2-2 稳态 RED + churn PREREQ ⇒ 仍 RED（rc=1），不置 churn_prereq")
+    _t_green = {"verdict": "GREEN", "fails": [],
+                "window": {"conclusion_valid": True, "conclusion_invalid_reason": ""}}
+    apply_churn_verdict(_t_green, _c_t5)
+    expect(_t_green["verdict"] == "INCONCLUSIVE" and _t_green.get("churn_prereq") is True,
+           "churn PREREQ + 稳态 GREEN ⇒ INCONCLUSIVE（rc=2，绝不 GREEN）")
+
     if not ok:
         print("RED: load_report selftest 有未通过项")
         return 1
     print("GREEN: load_report selftest 全过（分位数/尾部敏感/登录阈值牙齿/在线判据牙齿/掉线分窗/内存斜率/"
           "残余丢包方向/本机负载窗/internal_errors 阈值与 fail-closed/白名单四牙/错误类别普查逐类与对账/"
           "异常块四形态/真实模板跨行/diagnosable R2（无类型/混合/跨块必红）/"
-          "scene_null 0.5% 上界与必列/BotSrv 崩溃三项/窗口准入/argparse help 渲染）")
+          "scene_null 0.5% 上界与必列/BotSrv 崩溃三项/窗口准入/argparse help 渲染/A3⑤ churn 判据 T1–T6+P2-1 栅格/P2-2 优先级）")
     return 0
 
 
@@ -2857,6 +3165,15 @@ def main():
     s.add_argument("--world-threshold", type=float, default=None,
                    help="在线（本会话收到 SM_LOGON 的假人数）占比阈值（%%）；缺省不判（T-12）。"
                         "bot-smoke -RequireWorld 用 100，用于证明「抹掉某假人的进世界证据 ⇒ 判据必红」")
+    s.add_argument("--churn-stats", default="",
+                   help="churn BotSrv 进程落的 load_stats.ndjson（-Criteria churn 时必给；缺 ⇒ PREREQ）")
+    s.add_argument("--churn-count", type=int, default=0, help="churn 会话数 C（max_inflight := C）")
+    s.add_argument("--churn-period-sec", type=int, default=0, help="churn 周期（秒）")
+    s.add_argument("--churn-hold-sec", type=int, default=0, help="churn 驻留（秒）")
+    s.add_argument("--churn-mode", default="", help="churn 登出模式（softclose/drop/mixed）")
+    s.add_argument("--churn-relogin-delay-ms", type=int, default=0, help="断开到重登的等待（毫秒）")
+    s.add_argument("--churn-jitter-ms", type=int, default=0, help="周期抖动（毫秒；0=period*250）")
+    s.add_argument("--churn-duration-sec", type=int, default=0, help="churn 观测时长（秒；0=跟随 hold）")
     s.add_argument("--in-world-gate-pct", type=int, default=90,
                    help="结论准入闸门（卡 openmir2-loadgate-inworld-gate-60s）：末样本 in_world/目标人数"
                         " 必须 ≥ 该百分比；缺字段/null/空输入 ⇒ unknown（fail-closed，不得作为结论）")

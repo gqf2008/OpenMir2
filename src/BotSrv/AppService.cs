@@ -113,6 +113,27 @@ namespace BotSrv
             MShare.g_nSoftCloseAfterWorldMs = _options.SoftCloseAfterWorldMs;
             MShare.g_nSoftCloseDisconnectAfterMs = _options.SoftCloseDisconnectAfterMs;
             MShare.g_boDisableAutoPlay = _options.DisableAutoPlay;
+            // A3⑤ churn（卡 openmir2-botload-logout-churn-device-impl）：唯一 fail-closed 层——
+            // Churn=true 且有效抖动 <=0 ⇒ 构造即抛（进程启动失败），不静默降级。
+            int churnJitter = 0;
+            if (_options.Churn)
+            {
+                string churnErr = ChurnConfig.Validate(_options.ChurnPeriodSec, _options.ChurnHoldSec,
+                    _options.ChurnMode, _options.ChurnReloginDelayMs, _options.ChurnJitterMs, out churnJitter);
+                if (churnErr != null)
+                {
+                    throw new InvalidOperationException(churnErr);
+                }
+                ChurnConfig.TryParseMode(_options.ChurnMode, out int churnMode);
+                MShare.g_boChurn = true;
+                MShare.g_nChurnPeriodSec = _options.ChurnPeriodSec;
+                MShare.g_nChurnHoldSec = _options.ChurnHoldSec;
+                MShare.g_nChurnMode = churnMode;
+                MShare.g_nChurnReloginDelayMs = _options.ChurnReloginDelayMs;
+                MShare.g_nChurnJitterMs = churnJitter;
+                MShare.g_nChurnMaxCycles = _options.ChurnMaxCycles;
+                MShare.g_nChurnSessions = _options.ChrCount;
+            }
             // M3 预建角夹具（白名单 T-29 扩展）：预热相只建号不进世界；默认 false = 原行为
             MShare.g_boStopAfterCharCreated = _options.StopAfterCharCreated;
             runThread = new Thread(Run) { IsBackground = true };
@@ -145,6 +166,13 @@ namespace BotSrv
             if (_options.DisableAutoPlay)
             {
                 LogService.Info("退出路径夹具: 已关闭自动挂机（DisableAutoPlay；见 ClientManager.RunAutoPlay）");
+            }
+            if (_options.Churn)
+            {
+                LogService.Info("churn 装置: 会话数={0} 周期={1}s 驻留={2}s 模式={3} 重登延时={4}ms 抖动=±{5}ms 最大轮次={6} 1009后断开={7}ms（见 RobotPlayer.ChurnTick）",
+                    _options.ChrCount, _options.ChurnPeriodSec, _options.ChurnHoldSec,
+                    ChurnConfig.ModeName(MShare.g_nChurnMode), _options.ChurnReloginDelayMs, churnJitter,
+                    _options.ChurnMaxCycles, _options.SoftCloseDisconnectAfterMs);
             }
             if (_options.StopAfterCharCreated)
             {
