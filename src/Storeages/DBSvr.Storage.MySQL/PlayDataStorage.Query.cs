@@ -569,19 +569,31 @@ namespace DBSrv.Storage.MySQL
 
         public bool GetQryChar(int nIndex, ref QueryChr queryChrRcd)
         {
+            // 兼容保留（旧调用方/旧牙）：只有 Found 映射 true。
+            return GetQryCharState(nIndex, ref queryChrRcd) == QueryChrLookup.Found;
+        }
+
+        /// <summary>
+        /// **卡 `openmir2-dbsrv-getqrychar-tristate`**：三态读取。
+        /// Found=有行；Missing=无行；Error=DB/驱动异常（连接失败、SQL 抛错）。
+        /// 调用方：Missing ⇒ 按无角色（warn）；Error ⇒ 拒绝该次操作（Error 日志、不落删除/更新）。
+        /// </summary>
+        public QueryChrLookup GetQryCharState(int nIndex, ref QueryChr queryChrRcd)
+        {
             const string sSql = "SELECT * FROM characters WHERE ID=@Id";
             if (nIndex < 0)
             {
-                return false;
+                return QueryChrLookup.Missing;
             }
             using StorageContext context = new StorageContext(_storageOption);
             bool success = false;
             context.Open(ref success);
             if (!success)
             {
-                // fail-closed + 可诊断：连不上库**不能**伪装成「有记录」（否则调用方读 null 记录 NRE）。
-                LogService.Error($"[QueryChr] GetQryChar 打开连接失败 id={nIndex} ⇒ 按无行处理（fail-closed）");
-                return false;
+                // fail-closed + 可诊断：连不上库**不能**伪装成「有记录」（否则调用方读 null 记录 NRE），
+                // 也**不能**伪装成「无行」（否则 DELCHR 会按病态索引自愈路径落删除）⇒ Error 态。
+                LogService.Error($"[QueryChr] GetQryChar 打开连接失败 id={nIndex} ⇒ Error 态（拒绝该次操作）");
+                return QueryChrLookup.Error;
             }
             // **行存在性必须回传**：查不到行走调用方的 Warn（带 account），不得 `return true`。
             bool found = false;
@@ -606,11 +618,9 @@ namespace DBSrv.Storage.MySQL
             }
             catch (Exception ex)
             {
-                // **与「无行」区分**：异常走 Error（带 id 与异常对象），无行走调用方的 Warn。
-                // 已知限制：返回值上两者仍不可区分（都 false）——三态 API 见卡
-                // `openmir2-dbsrv-getqrychar-tristate`。
+                // **与「无行」区分**：异常走 Error 态 + Error 日志（带 id 与异常对象），无行走调用方的 Warn。
                 LogService.Error($"[QueryChr] GetQryChar 异常 id={nIndex}", ex);
-                return false;
+                return QueryChrLookup.Error;
             }
             finally
             {
@@ -621,8 +631,9 @@ namespace DBSrv.Storage.MySQL
                 // **内层 warn（可重复回归牙的落点）**：只带 id（存储层不持有 account）；
                 // 外层 account/id/name 的 warn 在 UserService，作为用户面/栈级证据。
                 LogService.Warn($"[QueryChr] GetQryChar 无行 id={nIndex}");
+                return QueryChrLookup.Missing;
             }
-            return found;
+            return QueryChrLookup.Found;
         }
 
         private void QueryItemAttr(StorageContext context, int playerId, ref ServerUserItem[] userItems)
