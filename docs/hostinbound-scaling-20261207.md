@@ -15,9 +15,9 @@
 > 3. 上限是**当前实现上限**而非设计上限：P1 索引化同口径已拿到 `HostInbound` −45.4%
 >    （每客户端 0.109 → 0.0595 ms）。**「≈3,000+」作废**（用的是被空载稀释的 0.0286，`docs/capacity-model-20261114.md` §4.6
 >    已判定该口径不得对外）；同口径应为 ≈1,681（W2 密度 11.3 实体/客户端）。
-> 4. 子项拆分：**解析不在 HostInbound 段内**（在 game-gate）；查表经 P1 后 <5%；`hear_targets_at` ≈3%；
->    主体推断为 handler 体 + 逐观察者 `SimToGate::SendFrame` 帧入队（每事件：P1 前 ≈0.26–0.64、P1 后 ≈0.15–0.37 ms @500 档）。
->    **四桶 ms/tick 与占比待默认关探针 + 一轮窗口**（A7 的取数部分未做，不伪造数字）。
+> 4. 子项拆分（**2026-12-08 已实测，见 §6.3**）：解析不在 `HostInbound` 段内（在 game-gate）；查表经 P1 后 <5%；
+>    主体为 handler 体 + 逐观察者 `SimToGate::SendFrame` 帧入队——500 活跃、恒定 `CM_TURN` 1/s/人下
+>    `HostInboundCommand` **21.447 ms/tick = 99.53%**，每事件 **241.0 µs**（106,797 次）；Drain 0.25%、残差 0.23%。
 
 ## 1. 数据来源与口径
 
@@ -152,15 +152,16 @@
    事件扇出 O(观察者) 次编码 + mpsc 入队；`HostFrames`/`HostAoiDownlink` 只计**写出/排水**，
    不含 handler 内的构建与入队。
 
-### 6.2 推断的桶占比（500 档；**待探针证实，不是结论**）
+### 6.2 桶占比：推断 vs 实测（500 档）
 
-| 桶 | 推断占比 | 依据 |
-| --- | --- | --- |
-| 派发（handler 体）+ 帧构建/入队 | **≈85–95%** | 每事件 0.15–0.64ms（随树）与查表/解析量级矛盾；`SendFrame` 逐收件人建帧 |
-| 查表（校验+派发内） | <5% | P1 卡结论 + 微基准 |
-| `hear_targets_at`（含在派发内） | ≈3% | 慢 tick 探针 |
-| 解析 | 0%（不在段内） | 网关侧 |
-| 取事件排队 | <1% | `try_recv` 级操作，每事件百 ns 量级 |
+| 桶 | 2026-12-07 推断 | **2026-12-08 实测（attempt3）** | 依据 |
+| --- | --- | --- | --- |
+| 派发（handler 体）+ 帧构建/入队 | ≈85–95% | **99.53%**（Command 21.447 ms/tick） | 每事件 241µs；`SendFrame` 逐收件人建帧 |
+| 查表（校验+派发内） | <5% | 含在 Command 内 | P1 卡结论 + 微基准 |
+| `hear_targets_at`（含在派发内） | ≈3% | SLOW 窗段累计 2168.4ms（324/1200 tick） | 慢 tick 探针 |
+| 解析 | 0%（不在段内） | 0%（设计隔离） | 网关侧 |
+| 取事件排队 | <1% | **0.25%**（Drain 0.0532 ms/tick） | `try_recv` 级操作 |
+| 段内残差 | — | 0.0489 ms/tick（0.23%） | 24 窗 / 1200 tick |
 
 ### 6.3 探针实现（卡 `openmir2-hostinbound-cost-decomposition`；默认关、零开销牙）
 
@@ -182,17 +183,27 @@
 - **牙（单测）**：`probe_scope_records_on_drop_and_is_free_when_disabled`（关闭态
   `probe_clock_calls_for_test` 不增、不写状态；开启态 Drop 各记一条）、
   `ident_rows_taken_with_window`（窗口带走并清零）。
-- **取数窗口**：一轮 **500 档 360s**（`MIR2_TICK_PROFILE=1`，可选 `MIR2_TICK_PROFILE_SLOW_MS=300`）
-  即可得三桶 ms/tick、占比与每 ident 表；窗口由总监排。
+- **取数窗口（2026-12-08 已完成，attempt3）**：500 活跃 @360s，**单区、同图、BotSrv 恒定 `CM_TURN` 1/s/人**；
+  server = 冻结头 `ddcfee1cc` 件（`mir2-server.exe` sha256 `a4d8f75b…`），BotSrv = 补丁件 sha256 `48264f48…`
+  （`fix/botsrv-softclose-tick@b33be897c`，修「探针 last-tick 初值 0 在负 tick 下永不发」）。`MIR2_TICK_PROFILE=1`、`SLOW_MS=50`。
+  严格稳态 **24 窗 / 1200 tick**（UTC 00:23:33–00:27:23，实体均值 6,152）：`HostInbound` **21.549 ms/tick**
+  （min 19.882 / max 22.843），工作段 43.614 ms/tick；`HostInboundDrain` 0.0532（0.25%）、
+  `HostInboundCommand` **21.447（99.53%）**、`HostInboundControl` **稳态 24 窗 0 行**；探针接线已证：
+  窗口级 Control 行全轮 43 窗中 7 窗出现（稳态前 6 窗 0.009–2.204 ms/tick、收尾窗 5.491；
+  复算：`grep 'HostInboundControl' logs/game-svr.out.log`）、残差 0.0489（0.23%）；per-ident：**3010 `CM_TURN` 106,797 次 /
+  25,736.2 ms / 241.0 µs/次 / 89.0 次/tick**。SLOW 324/1200 tick（27%）。
+  load 报告 verdict=RED **仅**因 tick 样本缺（`ack_without_valid_rtime`，HARNESS 类：本机 uptime>2^31ms
+  使开机毫秒为负），与产品无关；三桶不依赖 tick 样本。
+  证据：`E:/UserTemp/a5-window/a5-steady-500-attempt3.json/.md/-counts.json`；日志 `E:/UserTemp/a5-window/logs/`。
 - **归属**：卡 `openmir2-hostinbound-cost-decomposition`（10k 设计 P0-1 同名卡；与
   `openmir2-tick-cost-decomposition` 的宿主段拆分不合并）。
 
 ## 7. A7 状态与后续（明示未完成项）
 
-- **已交付**：子项定义与代码落点（§6；三桶 + 段内残差）、既有证据的定量锚定（§6.1）、推断占比与不确定度（§6.2）、
+- **已交付**：子项定义与代码落点（§6；三桶 + 段内残差）、既有证据的定量锚定（§6.1）、推断与实测占比（§6.2）、
   默认关探针的**设计与实现**（§6.3；卡 `openmir2-hostinbound-cost-decomposition`）。
-- **未交付（BLOCKED-on-window，不是产品 FAIL）**：三桶 **ms/tick 与占比**、每 ident 表。
-  探针已实现（§6.3）；取数需一轮 500 档 360s 真机窗口，窗口由总监 opc-b9 排。
+- **已交付（2026-12-08，attempt3 窗口）**：三桶 **ms/tick 与占比**、每 ident 表（§6.2/§6.3）——
+  500 活跃、恒定 `CM_TURN` 1/s/人下 `HostInboundCommand` 99.53%、241.0 µs/次。窗口与口径见 §6.3。
 - 与 `openmir2-tick-cost-decomposition`（5000 档）的区别：那张卡拆**宿主段**（`HostInbound` 只是
   其中一段，窗口类），本报告拆 **`HostInbound` 内部**；两者互补，不重复。
 
