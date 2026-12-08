@@ -224,6 +224,21 @@ function Test-PortOwnerUnderRoot([string]$ExePath, [string]$Root) {
 
 function Get-CertificationEligible([string]$Kind) { return ($Kind -eq "rust") }
 
+# oracle 臂停止命令行构造（纯函数，生产与自测共用）：-Stop 必须显式带 -Root（自定义 StackRoot 时否则停不到本栈）。
+function Get-OracleStopArgv([string]$Script, [string]$Root) {
+    return @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Script, '-Stop', '-Root', $Root)
+}
+
+# 契约检查（变异牙）：argv 必须同时含 -Stop 与紧邻的 -Root <Root>；缺 -Root 或值不符 ⇒ $false。
+function Test-OracleStopArgvComplete([string[]]$Argv, [string]$Root) {
+    if ($null -eq $Argv) { return $false }
+    if (-not ($Argv -contains '-Stop')) { return $false }
+    $i = [Array]::IndexOf($Argv, '-Root')
+    if ($i -lt 0 -or $i -ge ($Argv.Count - 1)) { return $false }
+    return ([string]$Argv[$i + 1]) -eq $Root
+}
+
+
 # 判定表（84 §2.1）：
 #   rust   + 有 C#            ⇒ fail csharp_gamesvr（原行为不变，selftest :696 语义保留）
 #   rust   + 无 C#            ⇒ 原 Get-StackGateResult（含 START game-svr 日志面检查）
@@ -1119,6 +1134,16 @@ if ($SelfTestStackKind) {
     $g = Get-StackKindGateResult -Kind "oracle" -CSharpPresent $true -RustPresent $false -Root "E:\tmp\c" -PortOwnerExe "E:\tmp\c\a.exe" -StartLogPath ""
     Assert-Sk ($g.ok) "oracle-all-pass-ok" ("全过应 ok，实得 " + $g.reason)
 
+    # Stop 命令行契约（P2-1）：构造自定义 StackRoot ⇒ argv 必须含 -Stop 且 -Root <StackRoot>；
+    # 变异牙：删掉 -Root 对 ⇒ 契约检查必须 $false（红的形状与生产不一致即红）。
+    $stopRoot = "E:/tmp/custom-csharp-root"
+    $stopArgv = Get-OracleStopArgv -Script "E:/r/tools/window/start-csharp.ps1" -Root $stopRoot
+    Assert-Sk (Test-OracleStopArgvComplete $stopArgv $stopRoot) "oracle-stop-root-passed" ("stop argv 应含 -Root " + $stopRoot + "，实得 " + ($stopArgv -join " "))
+    $stopArgvNoRoot = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "E:/r/tools/window/start-csharp.ps1", '-Stop')
+    Assert-Sk (-not (Test-OracleStopArgvComplete $stopArgvNoRoot $stopRoot)) "oracle-stop-root-missing-red" "删掉 -Root ⇒ 契约检查必须 false"
+    $stopArgvWrongRoot = @('-NoProfile', '-File', "s", '-Stop', '-Root', "E:/other")
+    Assert-Sk (-not (Test-OracleStopArgvComplete $stopArgvWrongRoot $stopRoot)) "oracle-stop-root-mismatch-red" "Root 值不符 ⇒ 契约检查必须 false"
+
     # 认证资格标注（两向）：rust=true / oracle=false
     Assert-Sk ((Get-CertificationEligible "rust") -eq $true) "cert-eligible-rust" "rust 应 eligible"
     Assert-Sk ((Get-CertificationEligible "oracle") -eq $false) "cert-not-eligible-oracle" "oracle 应恒 false"
@@ -1350,7 +1375,8 @@ function Stop-OwnStack {
     # 按臂选自己的停止路径：rust=部署 start-all.ps1 -Stop；oracle=仓库内 start-csharp.ps1 -Stop（禁碰 E:\MirServer 的起停面）
     if ($StackKind -eq "oracle") {
         $cs = Join-Path $RepoRoot "tools\window\start-csharp.ps1"
-        & powershell -ExecutionPolicy Bypass -File $cs -Stop *> (Join-Path $OutDir "stack-stop.log")
+        $stopArgv = Get-OracleStopArgv -Script $cs -Root $StackRoot
+        & powershell @stopArgv *> (Join-Path $OutDir "stack-stop.log")
         return
     }
     & powershell -ExecutionPolicy Bypass -File $StartAll -Stop *> (Join-Path $OutDir "stack-stop.log")
