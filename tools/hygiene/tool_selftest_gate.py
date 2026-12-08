@@ -16,6 +16,11 @@
   * **门自己必须先能超时退出**：单项超时按**进程树**终止（Windows `taskkill /T /F`、POSIX `killpg`），
     再以 10s 兜底 `communicate()`；另有**总墙钟**（`--total-timeout`，默认 420s < CI 480s）——
     超时/兜底 ⇒ rc=2 并**点名滞留项**，绝不允许「挂住」冒充「跑完」。牙 TSG7/8/9/10 钉住。
+  * **总墙钟耗尽 ⇒ BUDGET_EXHAUSTED + rc=2**（卡 `openmir2-tool-gate-budget-under-load`，2026-12-08）：
+    预算吃尽后的 NOT-RUN 项与「被残余预算钳断的 124」**不是工具缺陷**——两者进「需人工」桶
+    （`state=NEED`），但门整体按预算耗尽判 **rc=2**，并打印机器可判读的结构化行
+    `BUDGET_EXHAUSTED total_timeout_s=… clipped=… not_run=…`。真工具 124（未被钳断）仍是 FAIL 红，
+    两形态不混同。牙 TSG-B1/B2/B3 钉住（旧行为：NOT-RUN 无 state ⇒ 汇总 `需人工 0` 且可 rc=0 假绿）。
 
 **收哪些、不收哪些**（`--inventory` 可看全量清点）：**只要自带 selftest 且能离线判红，就收**
 ——不按「文件在哪个目录 / 是不是别域 / 是不是一次性脚本」筛（Leader 2026-10-25 裁定：
@@ -1109,6 +1114,8 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
     # 未知条目的 rc=2 由 main() 前置校验（F4：原先这里还有一条不可达的 raise）
     results = []
     deadline = (time.time() + total_timeout) if total_timeout and total_timeout > 0 else None
+    # **卡 `openmir2-tool-gate-budget-under-load`**：总墙钟是否真的耗尽（而非工具失败）。
+    budget_exhausted = False
     for name, argv, _slow in REGISTRY:
         if only and name not in only:
             continue
@@ -1124,11 +1131,16 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
                 # 区分，不许静默退出、更不许挂住（卡 openmir2-tool-selftest-gate 的 F5）。
                 # **卡 `openmir2-tsg-tooth8-wallclock-flake`（A1-③）**：批量 + 并发负载把外层
                 # 预算吃尽时，被 deadline 钳掉的**慢项不是工具缺陷**——按本文件 rc 口径
-                #（:33「判不了 ≠ 证伪」）记 NEED 而不是 FAIL，门整体转 rc=3 需人工；
-                # 真滞留（被钳断 eff 杀掉、rc=124 的那一项）仍由其自身 124 判红。
+                #（:33「判不了 ≠ 证伪」）记 NEED 而不是 FAIL。
+                # **卡 `openmir2-tool-gate-budget-under-load`**：`state` 必须写（旧实现漏写 ⇒
+                # 汇总/rc 只按 state 计数 ⇒ NOT-RUN 不进「需人工」且可 rc=0 假绿）。
+                # 预算形态的最终判据 = 下面的 `budget_exhausted` ⇒ **rc=2 + BUDGET_EXHAUSTED 行**
+                #（被残余预算钳断的 124 同样记 NEED，不再算红）。
                 r = {"name": name, "rc": NEED_RC, "elapsed_s": 0.0, "timed_out": True,
+                     "state": NEED, "budget_not_run": True,
                      "tail": "NOT-RUN：总墙钟 %ss 已尽（滞留项）" % total_timeout}
                 results.append(r)
+                budget_exhausted = True
                 print("NEED %-24s rc=2          %s" % (name, r["tail"]))
                 continue
             # **浮点 remaining（卡 `openmir2-tsg-tooth8-wallclock-flake`）**：此前的
@@ -1137,8 +1149,18 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
             # 牙8 在 `NOT-RUN + after` 上假红（run5 批次 68/69 实录）。改浮点后 kill 精确落在
             # deadline 上，下一项 remaining≤0 必走 NOT-RUN（3s 预算本身不动）。
             eff = min(timeout, max(1.0, remaining))
+        # 被总墙钟残余预算**钳短**（eff < 单项 timeout）时，124 是预算形态、不是工具超时；
+        # 必须与真 124 区分（卡 `openmir2-tool-gate-budget-under-load`）。
+        budget_clipped = deadline is not None and eff < timeout
         r = run_one(repo, name, argv, eff)
         r["state"] = classify_rc(r["rc"])
+        if budget_clipped and r["rc"] == 124:
+            r["state"] = NEED
+            r["budget_clipped"] = True
+            budget_exhausted = True
+            r["tail"] = ("BUDGET_CLIPPED：总墙钟仅余 %.1fs（< 单项 %ss）⇒ 提前杀出 rc=124，"
+                         "不是工具超时%s"
+                         % (eff, timeout, ("；" + r["tail"]) if r.get("tail") else ""))
         results.append(r)
         print("%-4s %-24s rc=%-3s %5.1fs  %s"
               % (r["state"], name, r["rc"], r["elapsed_s"], r["tail"]))
@@ -1167,6 +1189,8 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
         gate_level.append("**认树锚 FAIL**")
     elif doc_rc == 2:
         gate_level.append("**认树锚 NEED**")
+    if budget_exhausted:
+        gate_level.append("**BUDGET_EXHAUSTED**")
     print("TOTAL %d 项：绿 %d / 红 %d / 需人工 %d / 跳过 %d%s"
           % (len(results),
              sum(1 for r in results if not r.get("skipped") and r.get("state") == PASS),
@@ -1175,8 +1199,18 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
     if need:
         print("NEED %d 项（工具自述判不了 rc=2，**不是**红；需人工确认环境/仓库）：%s"
               % (len(need), ", ".join(r["name"] for r in need)))
+    if budget_exhausted:
+        # 机器可判读的结构化行（卡 `openmir2-tool-gate-budget-under-load` 验收 B）：
+        # 预算形态由这一行单独给出，不再依赖被钳断项自身的 124。
+        print("BUDGET_EXHAUSTED total_timeout_s=%s clipped=%d not_run=%d"
+              % (total_timeout,
+                 sum(1 for r in results if r.get("budget_clipped")),
+                 sum(1 for r in results if r.get("budget_not_run"))))
     # 红/未分类 ⇒ 2；只有「判不了」⇒ 3（既不是绿，也不是红）；否则 0。
     if bad or inv_rc == 2 or doc_rc == 1:
+        return results, 2
+    if budget_exhausted:
+        # **卡 `openmir2-tool-gate-budget-under-load`**：预算耗尽 ⇒ rc=2（旧实现可 rc=0 假绿）。
         return results, 2
     if need or doc_rc == 2:
         return results, 3
@@ -1978,6 +2012,60 @@ def selftest():
             REGISTRY = saved13
         chk(rc13c == 2 and "需人工 1" in out13c and "红 1" in out13c,
             "TSG 牙13c 绿+判不了+红 ⇒ 门 rc=2（红压过需人工）且两者各自计数")
+
+        # ---- 预算形态（卡 `openmir2-tool-gate-budget-under-load`，2026-12-08）----
+        # 牙 B1（假绿必须死）：总墙钟极小 ⇒ 首项跑完、次项走 NOT-RUN、**没有 FAIL** ⇒
+        # 旧实现的 rc=0 假绿必须变 rc=2，且 NOT-RUN 进「需人工」桶 + 结构化行可 grep。
+        REGISTRY = [("ok1", [okf], False), ("ok2", [okf], False)]
+        try:
+            bufB1 = io.StringIO()
+            with redirect_stdout(bufB1):
+                _resB1, rcB1 = run(tmp, total_timeout=0.001, check_inventory=False)
+            outB1 = bufB1.getvalue()
+        finally:
+            REGISTRY = saved13
+        chk(rcB1 == 2 and "BUDGET_EXHAUSTED" in outB1 and "NOT-RUN" in outB1
+            and "需人工 1" in outB1 and "红 0" in outB1,
+            "TSG 牙B1 总墙钟耗尽且无 FAIL ⇒ rc=2（不再假绿）+ BUDGET_EXHAUSTED + NOT-RUN 计入需人工（%r）"
+            % rcB1)
+        # 牙 B2（钳断 124 ≠ 工具 124）：把 run_one 换成恒回 124，预算 < 单项 timeout ⇒
+        # 该项按 BUDGET_CLIPPED 记 NEED（不计红），门 rc=2 由预算形态给出。
+        _real_run_one_b = globals()["run_one"]
+
+        def _fake_run_one_124(repo_, name_, argv_, timeout_):  # noqa: ARG001
+            return {"name": name_, "argv": [str(a) for a in argv_], "rc": 124,
+                    "elapsed_s": float(timeout_), "timed_out": True,
+                    "tail": "TIMEOUT after %.1fs（牙注入）" % timeout_}
+
+        globals()["run_one"] = _fake_run_one_124
+        REGISTRY = [("slow", [okf], False)]
+        try:
+            bufB2 = io.StringIO()
+            with redirect_stdout(bufB2):
+                _resB2, rcB2 = run(tmp, timeout=300, total_timeout=2, check_inventory=False)
+            outB2 = bufB2.getvalue()
+        finally:
+            REGISTRY = saved13
+            globals()["run_one"] = _real_run_one_b
+        chk(rcB2 == 2 and "BUDGET_CLIPPED" in outB2 and "红 0" in outB2
+            and "需人工 1" in outB2 and "BUDGET_EXHAUSTED" in outB2,
+            "TSG 牙B2 残余预算钳断的 124 ⇒ NEED+BUDGET_CLIPPED（不计红），门 rc=2 由预算形态给出（%r）"
+            % rcB2)
+        # 牙 B3（两形态不混同）：无预算（total_timeout=0 ⇒ 不设 deadline）时同一 124
+        # 必须仍判 FAIL 红，且不得出现 BUDGET_CLIPPED。
+        globals()["run_one"] = _fake_run_one_124
+        REGISTRY = [("slow", [okf], False)]
+        try:
+            bufB3 = io.StringIO()
+            with redirect_stdout(bufB3):
+                _resB3, rcB3 = run(tmp, timeout=300, total_timeout=0, check_inventory=False)
+            outB3 = bufB3.getvalue()
+        finally:
+            REGISTRY = saved13
+            globals()["run_one"] = _real_run_one_b
+        chk(rcB3 == 2 and "红 1" in outB3 and "BUDGET_CLIPPED" not in outB3
+            and "BUDGET_EXHAUSTED" not in outB3,
+            "TSG 牙B3 真工具 124（无预算钳断）仍判红，不得与 BUDGET_CLIPPED 混同（%r）" % rcB3)
         # 牙7/牙8：**门自己必须先能超时退出**。只杀直接子进程时，孙进程占着 stdout ⇒
         # 第二次 communicate() 等 EOF ⇒ 门无限挂住（本卡实证 pid 1772）/ 300s 上限形同虚设。
 
