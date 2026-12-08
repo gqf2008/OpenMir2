@@ -14,7 +14,8 @@
   * 判定：任一注册项 rc≠0 ⇒ 本门 RED（rc=2）；全 0 ⇒ GREEN（rc=0）；用法错误 ⇒ rc=2。
   * `--skip <name,...>` 必须**打印 SKIP**（不许静默）；`--only` 用于变异自证/快跑。
   * **门自己必须先能超时退出**：单项超时按**进程树**终止（Windows `taskkill /T /F`、POSIX `killpg`），
-    再以 10s 兜底 `communicate()`；另有**总墙钟**（`--total-timeout`，默认 420s < CI 480s）——
+    再以 10s 兜底 `communicate()`；另有**总墙钟**（`--total-timeout`，默认 1200s < CI 任务 25m；
+    2026-12-09 按 91 项实测 724s 重校准，旧值 420s 在默认形态下必 BUDGET_EXHAUSTED）——
     超时/兜底 ⇒ rc=2 并**点名滞留项**，绝不允许「挂住」冒充「跑完」。牙 TSG7/8/9/10 钉住。
   * **总墙钟耗尽 ⇒ BUDGET_EXHAUSTED + rc=2**（卡 `openmir2-tool-gate-budget-under-load`，2026-12-08）：
     预算吃尽后的 NOT-RUN 项与「被残余预算钳断的 124」**不是工具缺陷**——两者进「需人工」桶
@@ -1165,7 +1166,7 @@ def sync_doc_anchors(repo, tip=None, write=False, resolver=None):
     return 0, "已回填：%s（%s）" % (summary, DOC_ANCHOR_REL), diff
 
 
-def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
+def run(repo, only=None, skip=None, timeout=300, total_timeout=1200,
         check_inventory=True):
     suppress_hard_error_dialogs()
     only = set(only or [])
@@ -1371,6 +1372,21 @@ def selftest():
     chk(ITEM_TIMEOUTS.get("tool_selftest_gate", 300) > 300,
         "TSG 牙I2 self 项显式预算 > 默认单项 300s（当前 %r；实测 --selftest 229–571s）"
         % (ITEM_TIMEOUTS.get("tool_selftest_gate"),))
+    # 卡 `openmir2-tool-gate-total-budget-recalibration`（2026-12-09）：默认总预算在源码里
+    # 有两处字面量（run() 形参与 argparse 默认），必须一致（改一处漏一处 = 判定与 CLI 脱节）；
+    # 且不得低于 900s——2026-12-09 在 base 36cebcfa4 实测 91 项 **724s**，旧值 420 在默认
+    # 形态下必 BUDGET_EXHAUSTED（clipped/not_run>0）。红牙：两处任一改回 420 ⇒ 牙T1/T2 必红。
+    _self_src = open(os.path.join(root, _GATE_SELF_REL), encoding="utf-8").read()
+    _run_default = re.search(r"def run\(.*?total_timeout=(\d+)", _self_src, re.S)
+    _cli_default = re.search(r'"--total-timeout", type=int, default=(\d+)', _self_src)
+    chk(bool(_run_default) and bool(_cli_default)
+        and _run_default.group(1) == _cli_default.group(1),
+        "TSG 牙T1 run() 与 --total-timeout 默认值一致（run=%r cli=%r）" % (
+            _run_default.group(1) if _run_default else None,
+            _cli_default.group(1) if _cli_default else None))
+    chk(bool(_cli_default) and int(_cli_default.group(1)) >= 900,
+        "TSG 牙T2 默认总预算 >=900s（实测 91 项 724s；420 必 BUDGET_EXHAUSTED；当前 %r）"
+        % (_cli_default.group(1) if _cli_default else None))
     tmp = tempfile.mkdtemp(prefix="tsg-selftest-")
     okf = os.path.join(tmp, "ok.py")
     badf = os.path.join(tmp, "bad.py")
@@ -2451,8 +2467,9 @@ def main(argv=None):
     ap.add_argument("--skip", default="")
     ap.add_argument("--timeout", type=int, default=300,
                     help="单项墙钟（秒），超时按进程树终止并判红，默认 300")
-    ap.add_argument("--total-timeout", type=int, default=420,
-                    help="总墙钟（秒），超时后未跑的项判红并点名，默认 420（< CI 任务 480s）；0=不限")
+    ap.add_argument("--total-timeout", type=int, default=1200,
+                    help="总墙钟（秒），超时后未跑的项判红并点名，默认 1200（< CI 任务 1500s=25m；"
+                         "2026-12-09 重校准：91 项实测 ~724s，约 1.7–1.9× 余量）；0=不限")
     ap.add_argument("--json", default=None)
     ap.add_argument("--inventory", action="store_true")
     ap.add_argument("--selftest", action="store_true")
