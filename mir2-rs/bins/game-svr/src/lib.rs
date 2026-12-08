@@ -46886,7 +46886,13 @@ impl HostLoop {
                             // 墓碑一律作废（新连接的 socket 号空间是全新的）。
                             let _ = forget_tombstoned_gate_line(service_id);
                             gates.insert(service_id, tx);
-                            glog!("DBG", "sim: 登记网关线号 {service_id} 的命令通道");
+                            // 按线观测（卡 openmir2-gateway-throughput-pipeline 方案 S）：
+                            // 线号 = 网关端点声明的 ServiceId；per-line 统计/日志以它分线。
+                            glog!(
+                                "INF",
+                                "sim: 登记网关线号 {service_id} 的命令通道（在册 {} 条）",
+                                gates.len()
+                            );
                         }
                         GateEvent::UnregisterGate { service_id } => {
                             // 卡 `openmir2-world-keeps-dead-session`：整条线注销 ⇒ 该线所有墓碑一起清。
