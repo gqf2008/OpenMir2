@@ -381,6 +381,36 @@ def _kill_tree(proc):
 
 #: 工具自测用 rc=2 表示「判不了」（环境/仓库问题）；与 rc=1（证伪）必须分开。
 NEED_RC = 2
+
+_HARD_ERROR_MODE_SET = False
+
+
+def suppress_hard_error_dialogs():
+    """Windows：抑制装载器硬错误对话框（卡 `openmir2-tool-gate-detached-pwsh-hang`）。
+
+    detach 隐藏 pwsh（无控制台 / 管道捕获 stdout）下，进程的默认错误模式没有
+    `SEM_FAILCRITICALERRORS`；此时 CreateProcess 执行**非 PE 文件**会弹「不支持的 16 位
+    应用程序」系统对话框并**阻塞创建者线程**——Process.Start 既不返回也不抛，工具门因此
+    300s/600s 超时（本卡实证；挂住时子 pwsh 的窗口标题即该框）。
+
+    错误模式随 CreateProcess 继承 ⇒ 本进程设好后，全体注册项子进程（含孙进程）都不会再被
+    弹框卡住。语义仍是 **fail-closed**：拦不住的错误变成可捕获的 Win32Exception，由各工具
+    自己的 rc 判红/判不了，绝不会静默变绿。POSIX 无此问题，直接返回 False。
+
+    幂等；返回是否生效（供自测断言）。
+    """
+    global _HARD_ERROR_MODE_SET
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x8000)   # SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
+        _HARD_ERROR_MODE_SET = True
+    except Exception:
+        _HARD_ERROR_MODE_SET = False
+    return _HARD_ERROR_MODE_SET
+
+
 #: 自测里的「探针」重入标记（F1rev：整跑一次 selftest 验 SKIP 不吞 FAIL）。
 _PROBE = {"active": False}
 PASS, NEED, FAIL = "PASS", "NEED", "FAIL"
@@ -1104,6 +1134,7 @@ def sync_doc_anchors(repo, tip=None, write=False, resolver=None):
 
 def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
         check_inventory=True):
+    suppress_hard_error_dialogs()
     only = set(only or [])
     skip = set(skip or [])
     # 未知条目的 rc=2 由 main() 前置校验（F4：原先这里还有一条不可达的 raise）
@@ -2084,6 +2115,46 @@ def selftest():
         chk(rc10 == 2 and "WARN" in buf10.getvalue()
             and _TREE_KILL_DISABLED == saved_flag,
             "TSG 牙10b 真实路径 --only 未知项：开关被忽略 + WARN，rc=2")
+        # 牙D1（卡 openmir2-tool-gate-detached-pwsh-hang）：**无控制台等效条件**下两个真
+        # selftest 必须 ≤60s 且 rc 正确，且不新增 stamp-binaries-selftest-* 残留。
+        # 构造：驱动 python 先把**自身**错误模式清成 0（= detach 隐藏 pwsh / 管道捕获下子进程
+        # 的默认态，本卡实测的挂起根因），再用 PIPE 起真 selftest ⇒ 非 PE 夹具会弹系统硬错误框。
+        # 修复前：挂起（本卡 90s 超时实证）；修复后：门/selftest 抑制 ⇒ 秒级绿。
+        if os.name != "nt" or not have_ps:
+            skip("TSG 牙D1 无控制台负例（需要 Windows + PowerShell）")
+        else:
+            drv = os.path.join(tmp, "no_console_driver.py")
+            with open(drv, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "import ctypes, subprocess, sys, time\n"
+                    "ctypes.windll.kernel32.SetErrorMode(0)  # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）\n"
+                    "t0 = time.time()\n"
+                    "p = subprocess.Popen([sys.executable, '-I', '-B', sys.argv[1], '--repo', sys.argv[2],\n"
+                    "                      '--only', sys.argv[3], '--timeout', '60', '--total-timeout', '90'],\n"
+                    "                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,\n"
+                    "                     stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')\n"
+                    "try:\n"
+                    "    out, err = p.communicate(timeout=120)\n"
+                    "    sys.stdout.write('DRIVER rc=%d elapsed=%.1f\\n' % (p.returncode, time.time() - t0))\n"
+                    "    sys.stdout.write(out or '')\n"
+                    "except subprocess.TimeoutExpired:\n"
+                    "    p.kill()\n"
+                    "    sys.stdout.write('DRIVER rc=124 elapsed=%.1f TIMEOUT\\n' % (time.time() - t0))\n")
+            _tmpdir = tempfile.gettempdir()
+            _left_before = {n for n in os.listdir(_tmpdir)
+                            if n.startswith("stamp-binaries-selftest-")}
+            for _item in ("stamp_binaries", "bin_provenance"):
+                _rcD, _outD, _elD = _bounded(
+                    [sys.executable, "-I", "-B", drv, gate_py, root, _item], 180)
+                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 60
+                    and ("PASS " + _item) in _outD,
+                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0 且 ≤60s（%.1fs；driver rc=%r）"
+                    % (_item, _elD, _rcD))
+            _left_after = {n for n in os.listdir(_tmpdir)
+                           if n.startswith("stamp-binaries-selftest-")}
+            chk(not (_left_after - _left_before),
+                "TSG 牙D1c 挂住/超时后 selftest 自清临时目录（新增残留 %r）"
+                % sorted(_left_after - _left_before))
         # 牙11（M3）：--inventory 出现 UNCLASSIFIED ⇒ rc=2（不再恒 0），并点名
         _orig_discover = discover
 
@@ -2229,6 +2300,7 @@ def main(argv=None):
     ap.add_argument("--selftest-hang-probe", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--selftest-no-tree-kill", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    suppress_hard_error_dialogs()
     # 守卫必须在 `--selftest` 分支之前：否则 `--selftest --selftest-no-tree-kill` 会被静默忽略。
     _apply_test_flag(args)
     if args.sync_doc_anchors:

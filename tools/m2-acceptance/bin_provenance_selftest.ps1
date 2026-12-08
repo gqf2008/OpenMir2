@@ -96,7 +96,29 @@ try {
     (-not $r.ok) -and ($r.text -match 'SELF_REV_UNAVAILABLE')
   }
 
-  # 6) 起栈后进程路径：正例（cmd.exe 活进程）+ 负例（计划路径不符）
+  # 6) 无控制台负例（卡 openmir2-tool-gate-detached-pwsh-hang）：把进程错误模式清成 0
+  #    （= detach 隐藏 pwsh / 管道捕获下子进程的默认态），对**非 PE 件**做自报核验必须
+  #    ≤10s 返回 SELF_REV_UNAVAILABLE。修复前：CreateProcess 弹系统硬错误框并永久挂住
+  #    （工具门 600s 超时的根因）；修复后：PE 预检直接判不可用（fail-closed）。
+  Check 'selfreport-非PE件无控制台不挂起' {
+    $d = Join-Path $tmp 'hang\debug'
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    $fake = Join-Path $d 'game-svr.exe'
+    [IO.File]::WriteAllText($fake, 'MIR2_BUILD_SELF_REV=1 not a PE image')
+    $prevEm = $null
+    if ($env:OS -eq 'Windows_NT') {
+      $prevEm = Set-Mir2ProvenanceHardErrorMode      # 确保类型已加载，并保留旧值
+      [void][Win32.ErrorMode]::SetErrorMode(0)       # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）
+    }
+    try {
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      $r = Invoke-Captured { Test-Mir2ProvenanceFiles -Bins @(@{ name = 'game-svr'; exe = $fake }) -RustBinDir $d }
+      $sw.Stop()
+      (-not $r.ok) -and ($r.text -match 'SELF_REV_UNAVAILABLE') -and ($sw.Elapsed.TotalSeconds -lt 10)
+    } finally { Restore-Mir2ProvenanceErrorMode $prevEm }
+  }
+
+  # 7) 起栈后进程路径：正例（cmd.exe 活进程）+ 负例（计划路径不符）
   Check 'process-路径正负例' {
     $cmd = (Get-Command cmd.exe).Source
     $p = Start-Process -FilePath $cmd -ArgumentList '/c', 'ping -n 8 127.0.0.1 >nul' -PassThru -WindowStyle Hidden

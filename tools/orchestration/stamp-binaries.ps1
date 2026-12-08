@@ -447,7 +447,54 @@ function Test-BinaryContainsMarker([string]$Path, [string]$Marker) {
   } catch { return $false }
 }
 
+# 卡 openmir2-tool-gate-detached-pwsh-hang：detach 隐藏 pwsh（无控制台/默认错误模式）下，
+# CreateProcess 执行**非 PE 文件**会弹系统硬错误框（「不支持的 16 位应用程序」）并**阻塞调用线程**
+# ——Process.Start 既不返回也不抛（工具门 stamp_binaries 300s 超时的根因）。对策两层，均 fail-closed：
+#   1) Test-StampPe：非 PE 件不送去执行 ⇒ 自报不可用（SELF_REPORT_UNAVAILABLE，判红）；
+#   2) 执行前 SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX)：真 PE 件缺依赖等
+#      装载器硬错误也只变成可捕获的 Win32Exception。错误模式随 CreateProcess 传给子进程。
+function Test-StampPe([string]$Path) {
+  # 只读文件头：MZ + e_lfanew 处 `PE\0\0`。只回答「这是不是 Windows PE 映像」；
+  # 目的是别把文本/残缺件当 exe 送去 CreateProcess（深校验是 OS 的事）。
+  $fs = $null
+  try {
+    $fs = [System.IO.File]::OpenRead($Path)
+    if ($fs.Length -lt 64) { return $false }
+    $br = New-Object System.IO.BinaryReader($fs)
+    if ($br.ReadByte() -ne 0x4D -or $br.ReadByte() -ne 0x5A) { return $false }
+    $fs.Position = 0x3C
+    $off = $br.ReadInt32()
+    if ($off -lt 64 -or ($off + 4) -gt $fs.Length) { return $false }
+    $fs.Position = $off
+    return ($br.ReadByte() -eq 0x50 -and $br.ReadByte() -eq 0x45 -and
+            $br.ReadByte() -eq 0x00 -and $br.ReadByte() -eq 0x00)
+  } catch { return $false } finally {
+    if ($fs) { $fs.Dispose() }
+  }
+}
+
+function Set-StampHardErrorMode {
+  # 返回旧错误模式供 finally 恢复；非 Windows / 编译失败 ⇒ $null（调用方照常执行）。
+  if ($env:OS -ne 'Windows_NT') { return $null }
+  try {
+    if (-not ('Win32.ErrorMode' -as [type])) {
+      Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint SetErrorMode(uint uMode);
+'@
+    }
+    return [Win32.ErrorMode]::SetErrorMode(0x0001 -bor 0x8000)
+  } catch { return $null }
+}
+
+function Restore-StampErrorMode($Prev) {
+  if ($null -eq $Prev) { return }
+  try { [void][Win32.ErrorMode]::SetErrorMode([uint32]$Prev) } catch {}
+}
+
 function Get-RustSelfReport([string]$ExePath) {
+  # 非 PE 件绝不执行：detach 无控制台下 CreateProcess 非 PE 会弹硬错误框并挂住（卡 openmir2-tool-gate-detached-pwsh-hang）。
+  if ($env:OS -eq 'Windows_NT' -and -not (Test-StampPe $ExePath)) { return $null }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $ExePath
   $psi.Arguments = '--version'
@@ -456,7 +503,10 @@ function Get-RustSelfReport([string]$ExePath) {
   $psi.RedirectStandardError = $true
   $psi.CreateNoWindow = $true
   $proc = $null
-  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { return $null }
+  $prevErrMode = Set-StampHardErrorMode
+  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { return $null } finally {
+    Restore-StampErrorMode $prevErrMode
+  }
   if ($null -eq $proc) { return $null }
   if (-not $proc.WaitForExit($script:SelfReportTimeoutMs)) {
     try { $proc.Kill() } catch {}
@@ -955,6 +1005,24 @@ if ($Selftest) {
     SAssert ($cD.Text.IndexOf('SELF_REPORT_UNAVAILABLE', [StringComparison]::Ordinal) -ge 0) `
       'selfrev: reports SELF_REPORT_UNAVAILABLE' ("out=" + $cD.Text)
 
+    # Case 12b：无控制台负例（卡 openmir2-tool-gate-detached-pwsh-hang）——把进程错误模式清成 0
+    #   （= detach 隐藏 pwsh / 管道捕获下子进程的默认态），直接调 Get-RustSelfReport 对**非 PE 件**
+    #   必须 ≤10s 返回 $null。修复前：CreateProcess 弹系统硬错误框并永久挂住（300s 超时根因）；
+    #   修复后：PE 预检直接判自报不可用（fail-closed，不执行）。
+    $script:SelfCases++
+    $prevEm = $null
+    if ($env:OS -eq 'Windows_NT') {
+      $prevEm = Set-StampHardErrorMode              # 确保类型已加载，并保留旧值
+      [void][Win32.ErrorMode]::SetErrorMode(0)      # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）
+    }
+    try {
+      $swH = [Diagnostics.Stopwatch]::StartNew()
+      $selfH = Get-RustSelfReport $exeD
+      $swH.Stop()
+      SAssert ($null -eq $selfH) 'selfrev: 非 PE 件不执行、自报直接不可用' ("self=" + $selfH)
+      SAssert ($swH.Elapsed.TotalSeconds -lt 10) 'selfrev: 无控制台错误模式下不挂起' ("s=" + $swH.Elapsed.TotalSeconds)
+    } finally { Restore-StampErrorMode $prevEm }
+
     # Case 11：-RequireHead 与产戳模式同用 ⇒ 用法错 rc=2（不得静默忽略）
     $script:SelfCases++
     $u = Invoke-Child @('-BinDir', $bin9, '-RepoRoot', $Repo, '-Head', $HeadSha, '-NoToolchainProbe',
@@ -1047,12 +1115,12 @@ if ($Selftest) {
     Emit ("SELFTEST_INFRA " + $script:SelfInfra)
     exit 2
   }
-  SAssert ($script:SelfCases -eq 16) 'meta: expected case count executed' ("cases=" + $script:SelfCases)
+  SAssert ($script:SelfCases -eq 17) 'meta: expected case count executed' ("cases=" + $script:SelfCases)
   if ($script:SelfFails.Count -gt 0) {
     Emit ("stamp-binaries selftest: RED (" + $script:SelfFails.Count + " failed)")
     exit 1
   }
-  Emit "stamp-binaries selftest: GREEN (16 cases)"
+  Emit "stamp-binaries selftest: GREEN (17 cases)"
   exit 0
 }
 
