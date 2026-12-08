@@ -1844,10 +1844,18 @@ mod tests {
         );
         let ja = a.final_summary_json(3_000).expect("0 线有事件");
         let jb = b.final_summary_json(3_000).expect("1 线有事件");
-        for key in ["\"gate\":0", "\"queued_frames\":1", "\"drop_noncritical_frames\":0"] {
+        for key in [
+            "\"gate\":0",
+            "\"queued_frames\":1",
+            "\"drop_noncritical_frames\":0",
+        ] {
             assert!(ja.contains(key), "0 线缺 {key}：{ja}");
         }
-        for key in ["\"gate\":1", "\"queued_frames\":0", "\"drop_noncritical_frames\":1"] {
+        for key in [
+            "\"gate\":1",
+            "\"queued_frames\":0",
+            "\"drop_noncritical_frames\":1",
+        ] {
             assert!(jb.contains(key), "1 线缺 {key}：{jb}");
         }
         assert_eq!(a.overflow_frames, 0);
