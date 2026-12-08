@@ -45,7 +45,7 @@
 ## 离线（不需要窗口/端口）
 
 ```bash
-python -I -B tools/window/zone_mapframe_rig.py --selftest          # 35 项，应 GREEN
+python -I -B tools/window/zone_mapframe_rig.py --selftest          # 50 项，应 GREEN
 python -I -B tools/window/zone_mapframe_rig.py pick \
   --envir <rust-root>/M2GameSvr/Envir --mapdir <rust-root>/M2GameSvr/Map \
   --prefer 0,3 --out out/pick.json
@@ -73,6 +73,20 @@ python -I -B tools/window/zone_mapframe_rig.py capture ... --apply
 
 `--apply` 需要显式覆盖 `--start-cmd/--stop-cmd/--db/--char/--account` 时按现场部署填；
 缺省 start 命令假定 `<rust-root>` 由部署给出（`-InnerArgs "-Root <rust-root>"`）。
+
+**摆位三参数（卡 `openmir2-zonek-rig-capture-placement-failure-stop`）**：
+`prepare_safe_login.py` 强制 `--level/--hp/--max-hp`，装置必须用 `capture --level <n>
+--hp <n> --max-hp <n>` 显式给出；缺省写成 `<level>/<hp>/<max-hp>` 占位符，`--apply` 前由
+占位符扫描 **fail-closed rc=2**（不猜默认值）。`--hp` 必须 >0 才保证登录落记录格精确。
+
+**失败路径**：任一臂的 start/placement/probe 步骤 rc≠0 ⇒ 立即进统一收尾——跑 `stop`
+（起过栈就一定停）→ 跑可选的 `--cleanup-cmd`（窗口临时物清理钩子）→ `--ports a,b,c`
+端口复核（能连上即判 RED）——然后以 `RIG_FAIL` rc=2 结束；后一臂不会在坏状态下开跑。
+成功路径同样一臂一次收栈。
+
+判红口径（47 复核 P3-2）：收尾链按「首要错误 → stop 非 0 → 端口仍 UP → cleanup 非 0」顺序，
+**cleanup 失败不掩盖首要错误**；没有首要错误时 cleanup rc≠0 自身判红。`--ports` 只收
+1..65535 的整数，坏值 `RIG_FAIL` rc=2（不是 traceback）。
 
 ## 判定与落证
 
