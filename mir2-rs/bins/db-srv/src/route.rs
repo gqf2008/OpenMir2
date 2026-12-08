@@ -154,8 +154,12 @@ impl Share {
             .any(|d| crate::gbk::fold_text(d) == folded)
     }
 
-    /// C# `GateRouteIp` + `GetGameGateRoute`：按角色网关 IP 找路由，
-    /// 用 `pick`（取值范围 `0..gate_count`，调用方给随机数）选一条游戏网关。
+    /// C# `GateRouteIp` + `GetGameGateRoute`：按角色网关 IP 找路由，选一条游戏网关。
+    ///
+    /// - `GateCount == 1`：恒第 0 条（**默认行为不变**，游标不读不写）；
+    /// - `GateCount > 1`：按 [`Share::policy`] 选——`Balanced`（缺省）按线 round-robin；
+    ///   `Random` 用 `pick`（取值范围 `0..gate_count`，调用方给随机数；旧语义，
+    ///   `MIR2_GATE_ROUTE_POLICY=random` 回退）。
     ///
     /// 返回 `(游戏网关 IP 的原始字节, 端口)`；没匹配到路由时两者是 `(空, 0)`（C# 同样给空串）。
     #[must_use]
