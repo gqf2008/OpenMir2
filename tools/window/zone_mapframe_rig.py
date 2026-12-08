@@ -781,6 +781,33 @@ def selftest():
         chk(find_placeholders(["python", "--db", "mir2_test_data", "--char", "x"]) == [],
             "placeholder.none")
 
+        # 3b) CLI 错误路径（残留卡 openmir2-zonek-mapframe-rig-cli-residuals）：
+        # scenario/capture 的 --pick 缺件/坏 JSON ⇒ rc=2 + 可读报错（stderr），不得 traceback
+        cli = [sys.executable, "-I", "-B", os.path.abspath(__file__)]
+        badjson = os.path.join(tmp, "bad_pick.json")
+        with open(badjson, "w", encoding="utf-8", newline="") as f:
+            f.write("{not json")
+        scen_out = os.path.join(tmp, "scen_from_cli.json")
+        cli_cases = [
+            ("cli.scenario_missing_pick_rc2",
+             cli + ["scenario", "--pick", missing, "--out", scen_out], "缺输入文件"),
+            ("cli.scenario_bad_pick_json_rc2",
+             cli + ["scenario", "--pick", badjson, "--out", scen_out], "不是合法 JSON"),
+            ("cli.capture_missing_pick_rc2",
+             cli + ["capture", "--pick", missing, "--scenario", scen_path,
+                    "--out", os.path.join(tmp, "cap")], "缺输入文件"),
+        ]
+        for name, argv, needle in cli_cases:
+            pr = subprocess.run(argv, capture_output=True, text=True)
+            err = pr.stderr or ""
+            chk(pr.returncode == 2 and needle in err and "Traceback" not in err,
+                name, {"rc": pr.returncode, "stderr": err[-160:]})
+        # PICK_OK 行标签为 pick=（旧 start= 会误读为起点/终点对）
+        src_text = open(os.path.abspath(__file__), encoding="utf-8").read()
+        old_needle = " start=" + "(%d,%d)"  # 拼出来，免得断言自己命中自己
+        chk("pick=(%d,%d)" in src_text and old_needle not in src_text,
+            "cli.pick_ok_label")
+
         # 3) counters
         header = "tick\tinbound_enqueued\t%s" % COUNTER_COLUMN
         ok = os.path.join(tmp, "ok.tsv")
@@ -893,7 +920,7 @@ def main(argv=None):
             with open(args.out, "w", encoding="utf-8", newline="") as f:
                 json.dump(doc, f, ensure_ascii=False, indent=2)
                 f.write("\n")
-            print("PICK_OK src=%s route=(%d,%d)->%s(%d,%d) start=(%d,%d) layout_source=%s" % (
+            print("PICK_OK src=%s route=(%d,%d)->%s(%d,%d) pick=(%d,%d) layout_source=%s" % (
                 doc["source"]["src_map"],
                 doc["source"]["route"]["src_x"], doc["source"]["route"]["src_y"],
                 doc["source"]["route"]["dst_map"],
@@ -902,7 +929,7 @@ def main(argv=None):
                 doc["layouts"]["source"]))
             return 0
         if args.cmd == "scenario":
-            doc = json.load(open(args.pick, encoding="utf-8"))
+            doc = load_json_input(args.pick, "--pick")
             gen_scenario(doc, args.out)
             print("SCENARIO_OK %s" % os.path.abspath(args.out))
             return 0
@@ -922,7 +949,7 @@ def main(argv=None):
             print("COUNTERS_%s ticks=%d max=%d" % (rep["verdict"], rep["ticks"], rep["max"]))
             return 0 if rep["verdict"] == "PASS" else 2
         if args.cmd == "capture":
-            doc = json.load(open(args.pick, encoding="utf-8"))
+            doc = load_json_input(args.pick, "--pick")
             plan = capture_plan(args, doc, os.path.abspath(args.scenario))
             if not args.apply:
                 print(json.dumps(plan, ensure_ascii=False, indent=2))
@@ -930,7 +957,7 @@ def main(argv=None):
                 return 0
             return run_capture(args, plan)
     except RigError as e:
-        print("RIG_FAIL: %s" % e)
+        print("RIG_FAIL: %s" % e, file=sys.stderr)
         return 2
     return 2
 
