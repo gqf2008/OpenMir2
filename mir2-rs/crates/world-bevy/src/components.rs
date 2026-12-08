@@ -188,6 +188,8 @@ pub struct Flags {
     /// 仍在本区 World 模拟）。源区快照据此把它算进 **outgoing 带**（`HaloEntity.outgoing`），
     /// 目标区拿到的是普通镜像；下一 tick 目标区原地提升、源区才移除（两阶段，源从不放手）。
     pub handoff_pending: bool,
+    /// **P2-5a**：map handoff（换图簇三段提交）冻结位；与边界两段 `handoff_pending` 分开。
+    pub map_handoff_pending: bool,
 }
 
 /// PK/善恶状态（`PvpLevel` 派生自 `pk_point`，见 oracle 事实）。

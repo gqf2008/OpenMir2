@@ -260,6 +260,10 @@ REGISTRY = [
     # MANIFEST 收录两个新脚本且逐行可验、启动器是仓库件的原样副本且缺省 dotnet、部署自检对合成日志的
     # 三态、幂等保护。离线合成夹具（临时目录，创建方自清）；找不到 PowerShell ⇒ rc=2（NEED，不是证伪）。
     ("release_kit", ["tools/release-kit/package_server.py", "--selftest"], False),
+    # 卡 openmir2-collab-sign-shared-identity-guard：`wg collab entry` 包装层——主检出 identity
+    # （冻结共享身份 openmir2-orchestrator）或 --actor 与 identity 不一致 ⇒ 拒签；非 TTY 不弹确认。
+    # 自测 13 项（假 wg 只记录 argv）：冻结身份/案例 bd0e09c9 回归/非 TTY fail-closed/rc 透传/未改 identity。
+    ("wg_entry_guard", ["tools/orchestration/wg_entry_guard.py", "selftest"], False),
 ]
 
 #: 清点用：仓库内其余带 selftest 的工具 → 为何**不**纳入本门禁（人工复核过的分类）。

@@ -614,6 +614,9 @@ pub struct EntitySpawn {
     pub mirror: bool,
     /// **L2-5 ③ 段 2**：handoff 待提交（见 `Flags.handoff_pending`）。
     pub handoff_pending: bool,
+    /// **P2-5a**：map handoff（换图簇三段提交）待提交/已冻结（见 `World::note_map_handoff_intent`）。
+    /// 与 `handoff_pending`（边界两段 handoff）**分开**：两者协议不同，不能互相触发扫描。
+    pub map_handoff_pending: bool,
     pub death: bool,
     pub ghost: bool,
     pub death_tick: i64,
@@ -785,6 +788,7 @@ impl EntitySpawn {
             stick_mode: self.stick_mode,
             mirror: self.mirror,
             handoff_pending: self.handoff_pending,
+            map_handoff_pending: self.map_handoff_pending,
         }
     }
 
@@ -1167,6 +1171,7 @@ pub struct EntityRef<'a> {
     pub stick_mode: bool,
     pub mirror: bool,
     pub handoff_pending: bool,
+    pub map_handoff_pending: bool,
     pub death: bool,
     pub ghost: bool,
     pub death_tick: i64,
@@ -1362,6 +1367,7 @@ impl<'a> EntityRef<'a> {
             stick_mode: flags.stick_mode,
             mirror: flags.mirror,
             handoff_pending: flags.handoff_pending,
+            map_handoff_pending: flags.map_handoff_pending,
             death: life_cycle.death,
             ghost: life_cycle.ghost,
             death_tick: life_cycle.death_tick,
@@ -1699,6 +1705,7 @@ impl PvpView for EntityRef<'_> {
             stick_mode: self.stick_mode,
             mirror: self.mirror,
             handoff_pending: self.handoff_pending,
+            map_handoff_pending: self.map_handoff_pending,
         }
     }
     fn name_color(&self) -> u8 {
@@ -1969,6 +1976,8 @@ impl EntitySpawn {
             mirror: false,
             // L2-5 ③ 段 2：移动判定进邻区 rect 时置 true（源区快照的 outgoing 带）。
             handoff_pending: false,
+            // P2-5a：换图三段提交的冻结位；只有 `World` 在开关开启时置。
+            map_handoff_pending: false,
             death: false,
             ghost: false,
             death_tick: 0,
@@ -3359,6 +3368,7 @@ impl EntityStore {
             stick_mode: flags.stick_mode,
             mirror: flags.mirror,
             handoff_pending: flags.handoff_pending,
+            map_handoff_pending: flags.map_handoff_pending,
             death: life_cycle.death,
             ghost: life_cycle.ghost,
             death_tick: life_cycle.death_tick,

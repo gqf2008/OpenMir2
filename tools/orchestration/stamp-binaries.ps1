@@ -1082,7 +1082,7 @@ exit $LASTEXITCODE
     [System.IO.File]::WriteAllText($badPath, $probed.Replace($dropLine, ''), $utf8)
     $probeGood = Join-Path $Tmp 'unsafe-good.probe'
     if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
-    $goodD = Invoke-NoConsoleChild $drvPath @($goodPath, $binD, $Repo, 'game-svr', $probeGood) 120000
+    $goodD = Invoke-NoConsoleChild $drvPath @($goodPath, $binD, $Repo, 'game-svr', $probeGood) 15000
     $goodProbe = Test-Path -LiteralPath $probeGood
     SAssert ((-not $goodD.TimedOut) -and ($goodD.Rc -eq 1) -and
              ($goodD.Text.IndexOf('SELF_REPORT_UNAVAILABLE', [StringComparison]::Ordinal) -ge 0) -and
@@ -1094,7 +1094,7 @@ exit $LASTEXITCODE
     $badDetail = New-Object System.Collections.Generic.List[string]
     foreach ($i in 1..2) {
       if (Test-Path -LiteralPath $probeBad) { Remove-Item -LiteralPath $probeBad -Force }
-      $badD = Invoke-NoConsoleChild $drvPath @($badPath, $binD, $Repo, 'game-svr', $probeBad) 60000
+      $badD = Invoke-NoConsoleChild $drvPath @($badPath, $binD, $Repo, 'game-svr', $probeBad) 15000
       $attempted = Test-Path -LiteralPath $probeBad
       $notGreen = $badD.TimedOut -or ($badD.Rc -ne 0)
       if ($attempted -and $notGreen) { $badOk++ }
@@ -1103,6 +1103,19 @@ exit $LASTEXITCODE
     SAssert ($badOk -eq 2) `
       'selfrev/no-console: 删预检后**每次**走到不安全 CreateProcess（确定性负例 2/2）' `
       ($badDetail -join '; ')
+    # **红牙（卡 openmir2-tool-gate-selftest-timeout-arms）**：两臂超时必须 ≤15000ms——
+    # 这两臂是确定性的（探针在 Start 之前写、挂起由硬超时强杀），60s/120s 只是把
+    # 默认门内 selftest 顶穿 300s 单项上限（3d 首跑 rc=124 300.2s；e6 实测 599s）。
+    # 把任一臂退回 60s/120s ⇒ 本断言必红（源码自检，不依赖运行时抖动）。
+    $armSrc = [System.IO.File]::ReadAllText($ScriptPath, $utf8)
+    $goodArmMs = -1
+    $badArmMs = -1
+    if ($armSrc -match '\$probeGood\)\s+(\d+)') { $goodArmMs = [int]$Matches[1] }
+    if ($armSrc -match '\$probeBad\)\s+(\d+)') { $badArmMs = [int]$Matches[1] }
+    SAssert (($goodArmMs -gt 0) -and ($goodArmMs -le 15000) -and
+             ($badArmMs -gt 0) -and ($badArmMs -le 15000)) `
+      'timeout-arms: 无控制台两臂超时 ≤15s（退回 60s/120s ⇒ 本牙红）' `
+      ("goodMs=" + $goodArmMs + " badMs=" + $badArmMs)
     # 层 2（错误模式抑制）**可红**牙：先把本进程错误模式钉到 0（不依赖宿主出生态——gate/
     # selftest 宿主经 gate 继承 0x8001，直接起子进程测继承会恒绿），断言
     # `Set-StampHardErrorMode` **返回旧值 0** 并真的把模式设成 0x0001|0x8000；再新起子进程读
