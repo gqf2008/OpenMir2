@@ -2147,9 +2147,13 @@ def selftest():
             for _item in ("stamp_binaries", "bin_provenance"):
                 _rcD, _outD, _elD = _bounded(
                     [sys.executable, "-I", "-B", drv, gate_py, root, _item], 180)
-                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 90
+                # **判据不是墙钟**（e6 P1：原 60s 边界在负载下 39s/61s 抖动误伤；本轮重载
+                # 实测正常项 121.2s 也照样 rc=0 全绿）。真挂起 = 单项 120s 超时 ⇒ 门 rc≠0
+                # （driver rc 非 0）⇒ 下面 rc==0 子句红；负载只让正常项变慢，不改变绿。
+                # 170s 上限兜「古怪地超慢」；外层 _bounded 180s 是硬边界。
+                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 170
                     and ("PASS " + _item) in _outD,
-                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0 且 ≤90s（%.1fs；driver rc=%r）"
+                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0（%.1fs；driver rc=%r）"
                     % (_item, _elD, _rcD))
             _left_after = {n for n in os.listdir(_tmpdir)
                            if n.startswith("stamp-binaries-selftest-")}
