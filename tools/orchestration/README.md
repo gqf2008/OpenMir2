@@ -38,6 +38,7 @@
 | `status.sh` | 手动看：各车道 alive / HEAD / ahead / 卡片。 |
 | `park.sh` | 若用 `wg collab watch --exec`，把事件落盘的 hook（只 park、返回 0）。 |
 | `briefs/` | 各车道任务简报（agent 读它干活）；合并车道的准入判据见 `briefs/brief-merge.md`。 |
+| `wg_entry_guard.py` | 签名前身份闸（透传 `collab entry` + `identity-check` 只检查两模式）：目标仓库 identity 是冻结共享身份（`openmir2-orchestrator`）或 `--actor` 与 identity 不一致 ⇒ 拒签（rc=3）；已由 `tools/collab/sign_entry.py` 接入，见下节。 |
 
 运行目录（不入库）：`E:\tmp\openmir2-watch\`（日志、快照、pid、queue 等临时物）。
 
@@ -49,6 +50,38 @@
 4. **路径用正斜杠**：`ABB watch` 等 busybox 工具会吃掉反斜杠（`C:\PROGRA~1\…` → `C:PROGRA~1…`），导致 tick 全失败。
 5. **守卫扫代码不扫注释**：任何「禁止某 API/某写法」的文本扫描都要先剥注释与字符串，否则文档里的字样会假红。
 6. **循环与状态可观测**：每 tick 先写 `lane-status.log`（alive 数 + 各分支 HEAD/AHEAD），这是「有几个 worker 在工作」的权威答案。
+
+## 签名身份闸（wg_entry_guard）
+
+主检出的 `.git/walgit/identity` 指向**冻结的共享身份** `openmir2-orchestrator`。任何会话在主检出
+`wg collab entry --repo .` 都会**静默**以它落库（案例 `bd0e09c9`，后以 `openmir2-47` 重签 `bbc4123a`）。
+`tools/orchestration/wg_entry_guard.py` 是**身份闸**（只检查、不改 identity/密钥），两种模式：
+
+```sh
+# 既有签名入口（推荐）——已接线，无需手工调用：
+tools/collab/sign_entry.sh --repo <你的 worktree> --kind review --id <card> …
+#   → sign_entry.py --precheck 第一步就调 identity-check；identity 命中冻结名单 ⇒ rc=3 且 wg 不会被调用。
+
+# 只核身份（判据工具 / CI 可直接用）：
+python -I -B tools/orchestration/wg_entry_guard.py identity-check --repo <repo>
+# 透传模式（直接包 wg；检查后原样转交）：
+python -I -B tools/orchestration/wg_entry_guard.py collab entry --kind review --id <card> …
+# 自测（离线；假 wg 只记录 argv，不签真条目；含 sign_entry.sh 两臂端到端牙）
+python -I -B tools/orchestration/wg_entry_guard.py selftest
+```
+
+判据：identity principal 或显式 `--actor` 命中冻结名单（默认 `openmir2-orchestrator`，可 `--deny-shared`
+追加）⇒ **rc=3** 拒绝并打印 repo/identity/principal 与改法；`--allow-shared-identity` 只在 **stdin 是 TTY**
+且逐字输入 principal 名称时才放行；`--actor` 与 identity 不一致 ⇒ rc=3；identity 缺失/坏 JSON 或用法错 ⇒
+**rc=2**（判不了，不代签）。放行时 `identity-check` 打一行 `IDENTITY_OK principal=… identity=… repo=…`；
+透传模式打 `SIGN_IDENTITY …`，随后把**原样参数**交给 `wg`（`--wg-cmd` 或 `WALGIT_COLLAB_BIN`，缺省 `wg`），
+退出码原样透传。
+
+**分工**：身份闸只做**底层身份**检查；oid/parent/body 陈旧等写侧校验仍由 `sign_entry.py` 负责，两者
+互补、不要互相替代。本仓的签名入口（`tools/collab/sign_entry.sh` 与其 `--precheck`、`sign_entry.py`
+直签路径）都已接线，主检出 + `sign_entry.sh` 的 `bd0e09c9` 原始命令形态现在 rc=3 且 wg 零调用。
+walgit 主机自身的 `sign_entry`（若有）不在本仓控制范围——跨仓部分仍建议 host 侧对
+`actor == openmir2-orchestrator` 直接拒签（登记在卡面），本仓只能覆盖本仓入口 + 文档禁令。
 
 ## 触发
 Windows 上按 §0c：用 `watch --once`（ABB busybox `watch -t -n 600 …`）或计划任务调 `supervise.sh`，**`MultipleInstances=IgnoreNew`** 防叠加。
