@@ -280,12 +280,16 @@ impl FakeSvr {
         self.tx.send((msg, body.to_vec())).unwrap();
     }
 
-    /// 等一帧满足 `pred` 的网关→服务端帧（超时 5s 返回 `None`）。
+    /// 等一帧满足 `pred` 的网关→服务端帧（超时**兜底** 30s 返回 `None`）。
+    ///
+    /// **卡 `openmir2-hygiene-wallclock-flaky-under-load`（2026-12-08）**：旧值 5s 是负载敏感的
+    /// 紧值——`gm_checkclient` 的语义周期就有 2s，并行门禁下子进程起栈/调度抖动很快吃满 5s ⇒
+    /// 假红。判据本身是**结构化到达**（pred 命中的帧），墙钟只做兜底；30s ≥ 15× 实测 2s 周期。
     async fn recv_until(
         &mut self,
         pred: impl Fn(&ServerMessage) -> bool,
     ) -> Option<(ServerMessage, Vec<u8>)> {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while let Some((msg, body)) = self.frames.recv().await {
                 if pred(&msg) {
                     return Some((msg, body));
@@ -1585,9 +1589,12 @@ async fn gm_checkclient_is_sent_every_keepalive_period() {
             gap >= Duration::from_millis(140),
             "心跳间隔不得短于注入周期（150ms），实得 {gap:?}"
         );
+        // 卡 openmir2-hygiene-wallclock-flaky-under-load（2026-12-08）：上界只作**兜底**
+        // （额定 150ms 的 66×）。负载下调度停顿可达秒级，2s 会假红；判据仍是下界
+        // （周期不早于注入周期）与「每周期都收到帧」（recv_until 有界）。
         assert!(
-            gap <= Duration::from_secs(2),
-            "心跳间隔不得漂移到 2s 以上，实得 {gap:?}"
+            gap <= Duration::from_secs(10),
+            "心跳间隔异常漂移（兜底上界 10s），实得 {gap:?}"
         );
     }
     gate.shutdown().await;
@@ -1751,12 +1758,10 @@ async fn gm_checkclient_waits_for_the_period_before_first_frame() {
         first_at >= Duration::from_millis(1900),
         "首个健康帧必须等满注入周期 2000ms（严格 `>`，容差 100ms），实得 {first_at:?}"
     );
-    assert!(
-        // **负载相关上界**（同 [`LOAD_TOLERANT_READ`]）：只判「周期 2000ms 的严格 `>` 之后
-        // 帧终会到」，不判产品快慢；提前到的那条 500ms 断言（语义判据）不动。
-        first_at <= Duration::from_secs(30),
-        "首个健康帧不得漂移到 5s 以上，实得 {first_at:?}"
-    );
+    // **卡 `openmir2-hygiene-wallclock-flaky-under-load`（2026-12-08）**：删除 `first_at <= 30s`
+    // 的墙钟上界——它不是语义判据（语义 = 「周期严格 `>` 之后首帧终会到」，由上面的
+    // `first_at >= 1900ms` 下界 + `recv_until` 的结构化到达共同钉住），负载只会拉长 wall ⇒
+    // 上界在工作繁忙时是纯假红来源。`recv_until` 的 30s 兜底已保证「永不到达」不会挂住。
     assert_eq!(frame.packet_code, grobal2::PacketCode);
     assert_eq!(frame.socket, 0);
     assert_eq!(frame.session_id, 0);
@@ -1792,7 +1797,10 @@ async fn idle_session_without_traffic_is_closed_after_timeout() {
         .expect("GM_OPEN");
 
     let mut buf = [0u8; 16];
-    let n = tokio::time::timeout(Duration::from_secs(3), client.read(&mut buf))
+    // 卡 openmir2-hygiene-wallclock-flaky-under-load（2026-12-08）：读超时是**兜底**
+    // （清理本应在 ~500ms 内发生）；负载下调度停顿可达秒级，3s 会假红 ⇒ 30s。
+    // 判据 = 读到 EOF（关闭已发生）+ 下界（关闭不早于注入阈值 400ms）。
+    let n = tokio::time::timeout(Duration::from_secs(30), client.read(&mut buf))
         .await
         .expect("空闲超时后必须关闭客户端 socket")
         .expect("读客户端 socket 失败");
@@ -1804,9 +1812,11 @@ async fn idle_session_without_traffic_is_closed_after_timeout() {
         elapsed >= Duration::from_millis(380),
         "注入阈值 400ms（严格 `>`）之前不得清理，实得 {elapsed:?}"
     );
+    // 上界只作**兜底**（额定 ~500ms 的 20×）：负载下漂移到秒级不是产品行为；
+    // 漂移的**结构信号**是上面「读到 EOF」的超时（30s）与 GM_CLOSE 帧。
     assert!(
-        elapsed <= Duration::from_secs(2),
-        "空闲清理不得漂移到 2s 以上，实得 {elapsed:?}"
+        elapsed <= Duration::from_secs(10),
+        "空闲清理异常漂移（兜底上界 10s），实得 {elapsed:?}"
     );
     srv.recv_until(|m| m.ident == u16::from(grobal2::GM_CLOSE))
         .await

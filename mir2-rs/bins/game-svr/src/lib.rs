@@ -165813,7 +165813,8 @@ mod a43c_exec_wall_tests {
 
 /// **A43d 牙**：区 k 执行段的两把尺——`zonek_exec_us_max`（墙钟）与 `zonek_exec_cpu_us`（线程 CPU）
 /// 必须来自**同一段**：
-/// ① 忙等夹具（3 × 20 ms）⇒ `cpu ≈ wall`（差额只在 `GetThreadTimes` 的 15.6 ms 量化内）；
+/// ① 忙等夹具（3 × 20 ms，**按线程 CPU 预算**忙等）⇒ `cpu >= 30 ms`（与 wall 解耦：
+///    负载只拉长 wall、不缩水 cpu；卡 `openmir2-hygiene-wallclock-flaky-under-load`）；
 /// ② 睡眠夹具（1 × 80 ms）⇒ `wall − cpu > 40 ms`（等待不可计入 CPU）；
 /// ③ 变异：把 CPU 起点挪到段外（取在一个空段上）⇒ ① 的 `cpu` 塌到 0 ⇒ 红。
 #[cfg(test)]
@@ -165828,6 +165829,31 @@ mod a43d_exec_cpu_tests {
         let mut acc = 0u64;
         while t.elapsed() < Duration::from_millis(ms) {
             acc = acc.wrapping_add(1);
+        }
+        std::hint::black_box(acc);
+    }
+
+    /// 忙等到**本线程 CPU 时间**累计 ≥ `target_us`（不是等墙钟耗尽）。
+    ///
+    /// 卡 `openmir2-hygiene-wallclock-flaky-under-load`（2026-12-08）：墙钟忙等在被抢占时
+    /// **少花 CPU**（抢占期间循环不跑，醒来已过点、直接退出）⇒ 段 CPU 随机器负载缩水，
+    /// 「cpu≈wall」型判据必然假红。按 CPU 预算忙等 ⇒ CPU 消耗与负载无关（wall 只会被拉长）。
+    /// 非 Windows 无线程 CPU 时钟（`now_us()` 恒 `None`）⇒ 退回墙钟忙等。
+    fn spin_cpu_us(target_us: u64) {
+        let Some(start) = crate::thread_cpu::now_us() else {
+            spin_ms((target_us / 1000).max(1));
+            return;
+        };
+        let mut acc = 0u64;
+        loop {
+            for _ in 0..1024 {
+                acc = acc.wrapping_add(1);
+            }
+            match crate::thread_cpu::now_us() {
+                Some(now) if now.saturating_sub(start) >= target_us => break,
+                Some(_) => {}
+                None => break,
+            }
         }
         std::hint::black_box(acc);
     }
@@ -165869,7 +165895,7 @@ mod a43d_exec_cpu_tests {
             &|_| ZoneCmdClass::Local,
             |_item, _class, _pending, _budget| {
                 if busy {
-                    spin_ms(u64::try_from(per_item.as_millis()).unwrap_or(1).max(1));
+                    spin_cpu_us(u64::try_from(per_item.as_micros()).unwrap_or(1_000).max(1));
                 } else {
                     std::thread::sleep(per_item);
                 }
@@ -165900,9 +165926,18 @@ mod a43d_exec_cpu_tests {
         let (exec, wall, cpu) = run(3, Duration::from_millis(20), true);
         assert_eq!(exec, 3, "忙等夹具必须全排完（实得 {exec}）");
         assert!(wall >= 55_000, "墙钟必须 ≥55 ms（实得 {wall} µs）");
+        // **卡 `openmir2-hygiene-wallclock-flaky-under-load`（2026-12-08）**：旧式
+        // `cpu + 20_000 >= wall` 把 **wall 当基准**——并行门禁/机器繁忙时线程被抢占，忙等
+        // 循环按 `Instant` 到点退出，wall 被拉长而 cpu 不跟着长（实锤：wall=74 018 /
+        // cpu=46 875 ⇒ 假红；隔离复跑 1 passed）。
+        // 两道去墙钟化：① 夹具忙等改为**按线程 CPU 预算**（`spin_cpu_us`）⇒ 负载只拉长
+        // wall、不再缩水 cpu；② 判据改为**只看 CPU 下界** 30 ms——3×20 ms 额定 60 ms 的
+        // 一半，且高出睡眠夹具一格（≤15.6 ms 量化）一倍，能区分忙等与睡眠；不取 55 ms
+        // 是因为 `GetThreadTimes` 15.625 ms 量化向下取整，60 ms 实耗可能读成 46.9 ms。
+        // `wall >= 55 ms` 是下界（负载只会抬高），保留。
         assert!(
-            cpu + 20_000 >= wall,
-            "忙等段 cpu 必须≈wall（差额只在量化内；cpu={cpu} wall={wall}）"
+            cpu >= 30_000,
+            "忙等段必须累计可观 CPU（下界=额定 60 ms 的一半，与 wall 解耦；cpu={cpu} wall={wall}）"
         );
 
         perf_counters::ENABLED.store(false, Ordering::Relaxed);

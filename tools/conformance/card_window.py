@@ -256,6 +256,11 @@ RUST_DB_TABLES = (
 
 # --- 角色预置位（placement）----------------------------------------------------
 #: MySQL 客户端缺省路径（与 tools/dbsnap/dbsnap.py 的 DEFAULT_MYSQL 同口径）。
+#: 子进程超时**只作兜底**（判据永远是场景产物：帧/计数/校验和；超时只把该步判 rc=2/124）。
+#: 卡 openmir2-hygiene-wallclock-flaky-under-load（2026-12-08）：紧值必须 ≥2× 本机实测——
+#: D1/D9 场景正常跑 121.2s 一度被 120s 墙 kill（总监 2026-12-07 登记）⇒ 240s。
+#: 复核条件：窗口日志出现「超时」且被测步实际完成 ⇒ 按新实测再抬（保持 ≥2×）。
+SUBPROCESS_TIMEOUT_S = 240
 DEFAULT_MYSQL = r"D:\mysql\mariadb-10.11.19-winx64\bin\mysql.exe"
 #: 预置位**只允许**写这三列；其余列必须逐字节不变（指纹比对）。
 PLACEMENT_COLUMNS = ("MapName", "CX", "CY")
@@ -2295,7 +2300,7 @@ def run_placement(runner, side, prof, sc, placement, env):
         return res
 
     argv = _mysql_argv(client)
-    timeout = 120
+    timeout = SUBPROCESS_TIMEOUT_S
 
     def sql(tag, text):
         rc, out, err = runner.run(side, tag, argv, env=env, timeout=timeout,
@@ -2535,7 +2540,7 @@ def _magic_snapshot(magic, rows):
     return out
 
 
-def run_magic(runner, side, prof, sc, magic, env, timeout=120):
+def run_magic(runner, side, prof, sc, magic, env, timeout=SUBPROCESS_TIMEOUT_S):
     """在一侧预置魔法：restore 之后、起栈之前。返回证据 dict（rc=0 才算完成）。
 
     fail-closed：角色不存在/多行/已删除、同一 MagicId 多行、写后读回不符、其它魔法行
@@ -2926,7 +2931,7 @@ def _selftest_inventory_reachability(tmp):
                                 "--scenario", path, "--var", "make_index=5001",
                                 "--var", "takeon_where=1", "--var", "item_name=x"],
                                capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                               timeout=120)
+                               timeout=SUBPROCESS_TIMEOUT_S)
             rc_probe = r.returncode
         except subprocess.TimeoutExpired:
             rc_probe = 124
@@ -3064,7 +3069,7 @@ def compare_inventory_make_index(side_items, other_side, other_items):
             "声明里请用相同的固定值" % (other_side, b, a))
 
 
-def run_inventory(runner, side, prof, sc, items, env, timeout=120):
+def run_inventory(runner, side, prof, sc, items, env, timeout=SUBPROCESS_TIMEOUT_S):
     """在一侧执行背包夹具：restore 之后、起栈之前。返回证据 dict（rc=0 才算完成）。
 
     fail-closed：目标角色不存在/多行/已删除、`stditems` 查不到或与声明的 std_mode/ani_count
@@ -3407,7 +3412,7 @@ def _inv_resolve_player(runner, side, prof, sc, env, timeout):
             "sql": sql, "char_sql": char_sql}
 
 
-def run_inventory_fixture(runner, side, prof, sc, decl, env, side_dir, timeout=120):
+def run_inventory_fixture(runner, side, prof, sc, decl, env, side_dir, timeout=SUBPROCESS_TIMEOUT_S):
     """起栈前应用 `fixtures.inventory_replace` / `fixtures.inventory_drop`（返回证据 dict）。
 
     fail-closed：目标角色/模板不存在、drop 空槽、写后读回不符、其它槽位指纹变化 ⇒ rc=2；
@@ -3546,7 +3551,7 @@ def run_inventory_fixture(runner, side, prof, sc, decl, env, side_dir, timeout=1
         return res
 
 
-def _rollback_inventory_fixture(runner, res, env, timeout=120):
+def _rollback_inventory_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
     """就地回滚已应用项（写后校验失败时用）；返回错误串或 None。"""
     sess = res.get("_session") or {}
     argv = sess.get("argv")
@@ -3584,7 +3589,7 @@ def _rollback_inventory_fixture(runner, res, env, timeout=120):
     return "；".join(errs) if errs else None
 
 
-def restore_inventory_fixture(runner, res, env, timeout=120):
+def restore_inventory_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
     """停栈后按快照整行还原，并**重读**逐槽校验；失败返回错误串（调用方升级 rc=2）。"""
     if not res or res.get("action") not in ("applied",):
         return None
@@ -3924,7 +3929,7 @@ def _sql_identifiers(sql):
     return set(re.findall(r"`([^`]+)`", body))
 
 
-def save_settle_baseline(runner, side, prof, sc, env, sql_fn=None, timeout=120):
+def save_settle_baseline(runner, side, prof, sc, env, sql_fn=None, timeout=SUBPROCESS_TIMEOUT_S):
     """probe **之前**读取目标行指纹，作为「本次运行前」基线。
 
     卡 `openmir2-softclose-waitfor-ack` run10：C# 在 probe 结束前就完成落库，旧的
@@ -3975,7 +3980,7 @@ def save_settle_baseline(runner, side, prof, sc, env, sql_fn=None, timeout=120):
 
 
 def wait_save_settled(runner, side, prof, sc, settle, env, sql_fn=None,
-                      timeout=120, clock=None, baseline=None):
+                      timeout=SUBPROCESS_TIMEOUT_S, clock=None, baseline=None):
     """probe 之后、dbsnap 之前的「存档落定」等待（卡 `openmir2-harness-save-time-symmetry`）。
 
     `sql_fn(sql_text) -> str` 可用测试夹具注入；生产路径走该侧 mysql 客户端。
@@ -4105,7 +4110,7 @@ def wait_save_settled(runner, side, prof, sc, settle, env, sql_fn=None,
         return res
 
 
-def run_assets(runner, side, prof, sc, assets, env, timeout=120):
+def run_assets(runner, side, prof, sc, assets, env, timeout=SUBPROCESS_TIMEOUT_S):
     """在一侧执行资产声明通道：restore 之后、起栈之前。返回证据 dict（rc=0 才算完成）。
 
     fail-closed：目标角色不存在/多行/已删除、缺列、UPDATE 影响行数 != 1、写后读回与
@@ -5142,7 +5147,7 @@ def _apply_files(runner, side, root, decl, side_dir, tag, sink_targets=None,
     return recs, backup_dir
 
 
-def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=120):
+def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=SUBPROCESS_TIMEOUT_S):
     """起栈前把测试角色 `characters.Level` 设成声明值（写前快照 → 写 → 读回校验）。
 
     与 assets 通道同族（定位 ChrName+LoginID、其余列 MD5 指纹、写后读回断言）；
@@ -5242,7 +5247,7 @@ def level_evidence(res):
     return out
 
 
-def restore_level_fixture(runner, res, env, timeout=120):
+def restore_level_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
     """停栈后把 `Level` 还原到写前值并**重读**校验；失败返回错误串（调用方升级 rc=2）。"""
     if not res or res.get("action") not in ("updated",):
         return None
@@ -5273,7 +5278,7 @@ def restore_level_fixture(runner, res, env, timeout=120):
         return "等级夹具还原失败：%s" % e
 
 
-def run_fixtures(runner, side, prof, sc, decl, env, side_dir, timeout=120):
+def run_fixtures(runner, side, prof, sc, decl, env, side_dir, timeout=SUBPROCESS_TIMEOUT_S):
     """起栈前应用**全部**窗口夹具（怪物 + 文件），对**每个根**（基线 + hook 影子）各写一份。
 
     返回证据 dict：`targets[]`（怪物/文件统一形状：target/path/backup/before/after）、
@@ -6060,7 +6065,7 @@ def post_comment(card, body, repo):
     for attempt in (1, 2):
         try:
             p = subprocess.run(thread_cmd, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=120,
+                               encoding="utf-8", errors="replace", timeout=SUBPROCESS_TIMEOUT_S,
                                env=_collab_env())
             if p.returncode == 0:
                 doc = json.loads(p.stdout or "{}")
@@ -7469,7 +7474,7 @@ def _selftest_inventory(tmp):
             self.tpl_missing = tpl_missing
             self.rows_written = rows_written
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None, capture=True):
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None, capture=True):
             if tag == "inventory.columns":
                 return 0, ("Id\nPlayerId\nPosition\nMakeIndex\nStdIndex"
                            "\nDura\nDuraMax\nDesc0\n"), ""
@@ -7505,7 +7510,7 @@ def _selftest_inventory(tmp):
             _FakeRunner.__init__(self)
             self.rows = rows
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             if tag != "inventory.occupancy":
                 return _FakeRunner.run(self, side, tag, argv, env=env, timeout=timeout,
@@ -7662,7 +7667,7 @@ def _selftest_inventory(tmp):
         def __init__(self):
             self.tags = []
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             self.tags.append(tag)
             return 0
@@ -7823,7 +7828,7 @@ def _selftest_assets(tmp):
             self.after_count = after_count
             self.columns_out = columns_out
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             if tag == "assets.columns":
                 return 0, (self.columns_out
@@ -8549,7 +8554,7 @@ def _selftest_level_fixture(tmp):
             self.restore_ok = restore_ok
             self.tags = []
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             self.tags.append(tag)
             if tag == "level.columns":
@@ -8821,7 +8826,7 @@ def _selftest_inventory_fixture(tmp):
                 self.bag[p] = {"Id": rid, "Position": p, "MakeIndex": mk,
                                "StdIndex": idx, "Dura": dura, "DuraMax": dmax}
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             self.tags.append(tag)
             text = stdin_text or ""
@@ -8960,7 +8965,7 @@ def _selftest_inventory_fixture(tmp):
                                     "make_index": 1}]}, "x")
 
         class _NoTpl(_Bag):
-            def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+            def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                     capture=True):
                 if tag == "inventory_fixture.template":
                     return 0, "", ""
@@ -11641,7 +11646,7 @@ def selftest():
                                  "%s=%s" % (PIN_LAYOUT_KEY, expect),
                                  "-PinLog", pin_log, "-PinWaitSec", "1"]
             proc = subprocess.run(argv, capture_output=True, text=True, env=env,
-                                  timeout=120)
+                                  timeout=SUBPROCESS_TIMEOUT_S)
             return proc.returncode, ((proc.stdout or "") + (proc.stderr or ""))
 
         rc, outp = run_pin_wrapper(pin_log_good, "0", "0")
