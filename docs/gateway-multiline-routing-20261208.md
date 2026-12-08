@@ -81,6 +81,9 @@
   `overflow` 不高于单线基线；`world_ok`/`tick p50/p90/p99`/`drop_pct` 按既有窗口口径同报；
   **禁止**用采样器或计数器替代 TSV/NDJSON 快照。
 - 已知偏差：round-robin 不感知在线负载；DBSrv 重启后游标归零；单端点多进程仍全登记 0 号线。
+- **端口间距**：`SM_STARTPLAY` 的路由体是 `port + map_index`（C# 原样），多线时相邻端口必须
+  间隔大于最大 `map_index`，否则某线的「端口+偏移」会与另一线重合（现有部署 `MapFile` 为空 ⇒
+  `map_index=0`，不触发；A4 若启用 MapFile 需先核对）。
 
 ## 7. 关联
 
