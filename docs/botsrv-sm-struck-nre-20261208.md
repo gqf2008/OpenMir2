@@ -2,21 +2,22 @@
 
 卡 `openmir2-botsrv-sm-struck-nre-258`（L）。A2 窗口（2026-12-08 22:46:44–22:50:14，tier=1000，
 pin `c37f1e5f`）BotSrv `System.NullReferenceException at BotSrv.Player.RobotPlayer.DecodeMessagePacket`
-**258 次**，PDB 指 `RobotPlayer.Operate.cs:736`（SM_STRUCK 处理区）。`internal_errors=258` 使 A2
+**258 次**，PDB 指 `RobotPlayer.Operate.cs` 第 736 行（pin 的树；本分支在上方加 4 行注释后，同一语句在
+`src/BotSrv/Player/RobotPlayer.Operate.cs:740`，SM_STRUCK 处理区）。`internal_errors=258` 使 A2
 FIELDS 不能作结论（A3 ④ 同源）。
 
 ## 1. null 命中点
 
-**`RobotPlayer.Operate.cs:736` 的 `TimerAutoPlay.Enabled`**（`if (MShare.OpenAutoPlay && TimerAutoPlay.Enabled)`），
+**`src/BotSrv/Player/RobotPlayer.Operate.cs:740` 的 `TimerAutoPlay.Enabled`**（`if (MShare.OpenAutoPlay && TimerAutoPlay.Enabled)`），
 不是 `Actor.Abil.HP/MaxHP`：
 
 - `Actor` 已在 `if (Actor != null)` 内；`Actor.Abil` 由 `TActor` 构造函数 `Abil = new Ability();` 初始化，不可能为 null。
-- `MShare.OpenAutoPlay` 是 `static bool` 字段（`MShare.cs:1764`，**默认 true**），不可能为 null，
+- `MShare.OpenAutoPlay` 是 `static bool` 字段（`src/BotSrv/MShare.cs:1764`，**默认 true**），不可能为 null，
   且因此 `&&` 会继续求值第二项。
-- `TimerAutoPlay` 是 **per-bot 字段**（`RobotPlayer.cs:20`，声明无初始化器，默认 null）。创建点三处：
-  `ClientGetServerConfig`（SM_SERVERCONFIG 处理，`RobotPlayer.cs:6789`，创建在 :6793）；
-  `EnsureAutoPlay`（`RobotPlayer.cs:3559`，需 `MySelf != null` **且** `_inWorld`；生产唯一调用点
-  `ClientManager.cs:239` 只对 `InWorld` 的 bot 调用）；`OpenAutoPlay`（`RobotPlayer.cs:3581`，需 MySelf 非空，
+- `TimerAutoPlay` 是 **per-bot 字段**（`src/BotSrv/Player/RobotPlayer.cs:20`，声明无初始化器，默认 null）。创建点三处：
+  `ClientGetServerConfig`（SM_SERVERCONFIG 处理，`src/BotSrv/Player/RobotPlayer.cs:6789`，创建在 :6793）；
+  `EnsureAutoPlay`（`src/BotSrv/Player/RobotPlayer.cs:3559`，需 `MySelf != null` **且** `_inWorld`；生产唯一调用点
+  `src/BotSrv/ClientManager.cs:239` 只对 `InWorld` 的 bot 调用）；`OpenAutoPlay`（`src/BotSrv/Player/RobotPlayer.cs:3581`，需 MySelf 非空，
   压测面没有调用点）。
 
 ## 2. 前置条件（A2 实测证据）
@@ -57,7 +58,7 @@ if (MShare.OpenAutoPlay && TimerAutoPlay != null && TimerAutoPlay.Enabled) //  �
   跳过小退块，但**受击的其余副作用照旧**——`GetMoveHPShow`（受 `g_gcGeneral[13]` 门）、
   `CanCancelAction/CancelAction`、`UpdateMsg(SM_STRUCK…)`、`Actor.Abil.HP/MaxHP` 落盘全部保留。
 - 未把 `TimerAutoPlay` 提前到构造函数创建：那会把「自动挂机计时器已存在」的语义提前，属于另一处行为面
-  （`PlayScene.cs:1258` 等站点同族），本卡只收口 736 这一个命中点（既有先例 e9cd15dbf 同样按点位最小修）。
+  （`src/BotSrv/Scenes/Scene/PlayScene.cs:1258` 等站点同族），本卡只收口 736 这一个命中点（既有先例 e9cd15dbf 同样按点位最小修）。
 
 ## 4. 红牙与证据
 
@@ -94,6 +95,6 @@ if (MShare.OpenAutoPlay && TimerAutoPlay != null && TimerAutoPlay.Enabled) //  �
 - 真机复验（窗口）：同负载（tier=1000，oracle 栈）下 `internal_errors → 0` 且 `SM_STRUCK` 量不变；
   若复跑仍出现 `11029 = 0`（配置帧缺失），那属于**另一个**夹具/链路缺陷（帧丢失），需另卡，
   不在本卡内掩盖。
-- `TimerAutoPlay` 同族的其它未门控读点（`PlayScene.cs:1258`、`RobotPlayer.cs:4576/4626/4651`，
+- `TimerAutoPlay` 同族的其它未门控读点（`src/BotSrv/Scenes/Scene/PlayScene.cs:1258`、`src/BotSrv/Player/RobotPlayer.cs:4576/4626/4651`，
   行号按合并 `36cebcfa4` 后的树）当前都有前置（`TimerAutoMove != null`、`EnsureAutoPlay` 先建、或挂机循环）；
   本轮 A2 日志未命中它们，保持现状。
