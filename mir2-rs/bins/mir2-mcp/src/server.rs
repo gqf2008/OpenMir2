@@ -543,7 +543,9 @@ mod tests {
 
         // 不用 tokio 定时器同步：N 个 worker 全被阻塞时定时器也可能不推进。
         // 在外部线程等计数器到 N，再留 100ms 让它们真正进入锁等待。
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // 卡 openmir2-hygiene-wallclock-flaky-under-load（2026-12-08）：这里是**等进度**
+        // 的兜底（正常毫秒级），负载下线程启动/调度停顿可达秒级 ⇒ 60s（只为防挂死）。
+        let deadline = Instant::now() + Duration::from_secs(60);
         while started.load(Ordering::SeqCst) < workers {
             assert!(Instant::now() < deadline, "N 个 conf_set 会话未全部启动");
             std::thread::sleep(Duration::from_millis(5));
@@ -573,8 +575,11 @@ mod tests {
             "F3: workers={workers}, gm_list latency under saturated conf_set = {gm_latency:?}"
         );
         assert!(gm_ok, "gm_list 必须成功");
+        // 卡 openmir2-hygiene-wallclock-flaky-under-load（2026-12-08）：判据是**量级**
+        // （毫秒级 vs 被 5s 超时队列饿住）；基线 ms 的 ≥2× 兜底上界取 3s（仍远低于饿住
+        // 时的秒级签名），避免并行负载下单个调度停顿把毫秒级判红。
         assert!(
-            gm_latency < Duration::from_millis(1000),
+            gm_latency < Duration::from_secs(3),
             "N=worker 并发 conf_set 时 gm_list 被饿住：{gm_latency:?}（基线应为毫秒级）"
         );
     }

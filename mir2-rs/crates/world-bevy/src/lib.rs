@@ -509,8 +509,8 @@ pub use party::{
     PARTY_LEADER_CLOSE_MSG,
 };
 pub use session::{
-    send_ref_msg_targets_at, PendingGroupRestore, Session, SessionError, WorldStage,
-    SEND_REF_MSG_RANGE,
+    send_ref_msg_targets_at, MapChange, MapHandoffIntent, MapHandoffRouter, MapHandoffTrigger,
+    PendingGroupRestore, Session, SessionError, WorldStage, SEND_REF_MSG_RANGE,
 };
 pub use slave::{
     check_server_make_slave, is_slave, mag_make_angel_slave_plan, mag_make_sinsu_slave_plan,

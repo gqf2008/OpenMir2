@@ -447,3 +447,74 @@ BotSrv 新增测试钩子 `MIR2_BOT_SUPPRESS_INWORLD=<0 基序号>`：命中的�
 `online_bots`（= `in_world`）/ `online_base`（档位人数）/ `online_source`；另落
 `in_world_suppressed`、`autoplay_*`、`register_*`。**`in_world` 的语义 = 该假人本连接收到 `SM_LOGON`**（不是
 「本地切到 PlayScene」、也不是共享 `MShare`）。默认不按它判红，除非显式 `-RequireWorld` / `--world-threshold`。
+
+## 2026-12-09 A3⑤ churn（登出/重登混合负载；卡 `openmir2-botload-logout-churn-device-impl`）
+
+设计件 `docs/botload-logout-churn-design-20261208.md`（设计 head `93e1eae0e`）。给 `load_gate` 增加一个
+**与稳态负载并行的逐会话 churn**：C 个会话各自循环 `login → 进世界 hold → 登出 → 重登`，与 S 个稳态假人同栈混跑。
+默认 `-ChurnCount 0` ⇒ 装置不启用：`load_stats.ndjson` **不输出任何 churn 键**（`StatsLine` 里 23 个 churn 键整块包在 `if (MShare.g_boChurn)` 内），`report.json` 不写 `report.churn` 块，`-Criteria` 也不自动追加 `churn`；稳态字段与引入 churn 前逐键一致（已用 `Churn=false` 冒烟核 0 个 churn 键）。`load_gate.ps1` 仍解析新增参数、但只有 `-ChurnCount > 0` 时才打印 `CHURN_*` 行并追加 churn 判据。
+
+```powershell
+# 1000 档稳态 1000 + churn 32（N=1032）；窗口计划见设计 §6（WINDOW-PENDING）
+powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -Tiers 1000 -HoldSec 420 `
+  -ChurnCount 32 -ChurnPeriodSec 60 -ChurnHoldSec 10 -ChurnMode mixed -ChurnReloginDelayMs 500 `
+  -ChurnDurationSec 120
+# 清理窗专轮（5s 清理窗并发）：kick_window_hits 必须 > 0
+powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -Tiers 1000 -HoldSec 420 `
+  -ChurnCount 32 -ChurnMode drop -ChurnReloginDelayMs 0 -ChurnDurationSec 120
+```
+
+编排（设计 §4.1）：稳态 BotSrv 先起 → 到 `-RampTimeoutSec` 内 `login_ok >= ramp_target` → 再起 **churn BotSrv**
+（`ChrCount=C`、`LoginAccount=<Prefix>churn` 独立账号前缀、`MIR2_BOT_ACTION_PROBE=0`、输出到 `<tier>/churn/`）
+→ 到 `-ChurnDurationSec` 先停 churn、再停稳态。`-ChurnDurationSec 0` 跟随 `-HoldSec`。
+
+**计数（BotSrv `load_stats.ndjson` 同行新增键）**：`churn_cycles_started / churn_logouts_sent /
+churn_socket_closed / churn_relogin_ok / churn_relogin_fail(+`_refused/_timeout/_rejected/_other`) /
+churn_first_login_ok / churn_in_world_current / churn_inflight(+`_close`/`_relogin`) /
+churn_kick_window_hits / churn_cycle_ms_{last,min,max,sum,count} / churn_max_inflight`。
+
+**守恒（每行同刻快照；越界一律 PREREQ）**：
+
+| 等式 | 残差 | 界 |
+| --- | --- | --- |
+| `cycles_started = socket_closed + inflight_close` | `res_cycle_chain` | 0 |
+| `socket_closed = relogin_ok + relogin_fail + inflight_relogin` | `res_relogin_chain` | 1 |
+| `login_ok = first_login_ok + relogin_ok + 在途首登` | `res_login_ok` | `max_inflight := C` |
+
+**判据三态（`-Criteria` 自动含 churn；报告 `report.json.churn`）**：
+- **PREREQ（rc=2 inconclusive，绝不判绿）**：缺 churn 统计/字段、`cycles_started==0`、进度不足
+  （`progress_expected = C × floor(min(观测窗,Duration)/Period) × 0.5`）、`cycles>0 ∧ relogin_ok==0` 硬门、
+  观测窗 < Duration 或 < 2 周期、状态机全窗卡死、守恒越界。
+- **RED（rc=1）**：`churn_relogin_fail > 0`；`relogin_ok < cycles_started − C`；稳态判据 RED 照旧（churn 不得掩盖）。
+- **显式列出不判红**：`churn_kick_window_hits`（0 也列）；`==0 ∧ ReloginDelayMs>=5000` ⇒ 标
+  `churn_kick_window_unknown`，该轮不作为 A3⑤ 证据。
+
+**fail-closed 唯一层（设计 §4.2 T6）**：`Churn=true` 且有效抖动 <= 0 ⇒ BotSrv **启动即拒**（`ChurnJitterMs=0`，
+文案与 `load_report.py` 的 `churn_config_error` / `--selftest-loadmetrics` 逐字一致）。抖动默认
+`ChurnPeriodSec*250`（四分之一周期），防「C 个会话同刻重登造装置自假风暴」。
+
+**牙**：`python tools/botload/load_report.py selftest` 含 A3⑤ churn 判据 T1–T6（装置未转/登出没发生/
+relogin 失败/守恒坏/只给稳态/抖动非法）；`BotSrv.exe --selftest-loadmetrics` 含配置校验与守恒计数（同文案）。
+真机 T3 变体与 drop 档清理窗证据属 **WINDOW-PENDING**（设计 §6），窗口回填前不得把 A3⑤ 标成覆盖。
+
+**review 614298e4 处置（2026-12-09）**：
+- **P2-1 采样容差**：观测窗判据留 `CHURN_WINDOW_TOLERANCE_SEC = 10.0`（≥1 个 5s flush + 启动余量），
+  `观测窗+容差 < Duration` 或 `< 2 周期` 才 PREREQ；牙补「真实栅格形态 0→115s + Duration=120 ⇒ pass」
+  与负对照「0→100s ⇒ PREREQ」。
+- **P2-2 RED 优先**：churn PREREQ 一律不得覆盖稳态 RED。`load_report.py` 的 `apply_churn_verdict()` 在
+  tier 已 RED 时只置 `churn_prereq_suppressed_by_steady_red`、不改 verdict/rc；`load_gate.ps1` 的
+  `Exit-WithGateResult` 用**原始档报告**判 `anyTierRed`，RED ⇒ rc=1，仅稳态非 RED 时 churn PREREQ ⇒ rc=2；
+  churn PREREQ 不再 break 整轮（后续档照跑）。牙：`-SelfTestChurnRc`（无栈）断言
+  「稳态 RED + churn PREREQ ⇒ rc=1/RED、无 churn_prereq」与「稳态 GREEN + churn PREREQ ⇒ rc=2/INCONCLUSIVE」。
+- **P3-1 默认关闭**：见上节（churn 键/块/判据仅在启用时出现）。
+- **P3-2 偏差登记**：churn 块只判**自身采集窗**（`--churn-duration-sec`）；设计里「观测窗 < 360s ⇒ 不结论」
+  由**稳态窗口/in_world 门**（`window.conclusion_valid`）继续强制，churn 块不重复实现 —— 登记的偏差，
+  理由：churn 轮 Duration 常见 120s < 360s，若在 churn 块套 360s 会把设计内的短轮自判 PREREQ。
+- **P3-3 输出目录回退**：churn BotSrv 启动前临时把 `load_out.conf` 指向 churn 目录、启动后还原，
+  并回读 `churn/bots.log` 的「压测采集: 输出目录=」核对该目录；不符 ⇒ `CHURN_OUTDIR_MISMATCH` + PREREQ。
+- **P3-4 duration 夹紧**：`-ChurnDurationSec` 超过剩余 hold 时夹紧，打印
+  `CHURN_DURATION_CLAMPED requested/hold/effective`，`report.json.churn` 同时写
+  `duration_sec`（实际）与 `requested_duration_sec` + `duration_clamped`。
+- **P3-5 文案**：启动日志改为「1009后断开={N}ms」。
+- **P3-6 Done 分支**：会话到 `MaxCycles` 收尾（Done）时同步销 `churn_in_world_current` / 会话在册标记，
+  不再把已退出会话计入 in-world。

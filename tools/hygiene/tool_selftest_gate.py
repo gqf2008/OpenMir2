@@ -16,6 +16,17 @@
   * **门自己必须先能超时退出**：单项超时按**进程树**终止（Windows `taskkill /T /F`、POSIX `killpg`），
     再以 10s 兜底 `communicate()`；另有**总墙钟**（`--total-timeout`，默认 420s < CI 480s）——
     超时/兜底 ⇒ rc=2 并**点名滞留项**，绝不允许「挂住」冒充「跑完」。牙 TSG7/8/9/10 钉住。
+  * **总墙钟耗尽 ⇒ BUDGET_EXHAUSTED + rc=2**（卡 `openmir2-tool-gate-budget-under-load`，2026-12-08）：
+    预算吃尽后的 NOT-RUN 项与「被残余预算钳断的 124」**不是工具缺陷**——两者进「需人工」桶
+    （`state=NEED`），但门整体按预算耗尽判 **rc=2**，并打印机器可判读的结构化行
+    `BUDGET_EXHAUSTED total_timeout_s=… clipped=… not_run=…`。真工具 124（未被钳断）仍是 FAIL 红，
+    两形态不混同。牙 TSG-B1/B2/B3 钉住（旧行为：NOT-RUN 无 state ⇒ 汇总 `需人工 0` 且可 rc=0 假绿）。
+
+  * **单项显式预算**（卡 `openmir2-tool-gate-self-item-timeout-budget`，2026-12-09）：个别注册项
+    的自测耗时是结构性的（self = 本文件 `--selftest`，实测 229–571s，视负载），默认 300s 单项
+    会在负载下钳断（3d rc=124 300.2s 实例）。用模块级 `ITEM_TIMEOUTS` 给这类项单独上限
+    （self=900s），**其余项仍用 `--timeout`**；总墙钟（`--total-timeout`）语义不变，残余预算
+    钳断仍记 BUDGET_CLIPPED/NEED。牙 TSG-I1..I4 钉住（含「无显式预算 ⇒ 同一慢项被钳断」红牙）。
 
 **收哪些、不收哪些**（`--inventory` 可看全量清点）：**只要自带 selftest 且能离线判红，就收**
 ——不按「文件在哪个目录 / 是不是别域 / 是不是一次性脚本」筛（Leader 2026-10-25 裁定：
@@ -63,6 +74,10 @@ REGISTRY = [
     # 判等域复用 compare_runs 的规则语义（rules.json + global masks），不是 raw bytes；
     # 自测用仓库 npc_click run1 fixture（PASS m=1）、五类反例 + w1c 真实 FAIL，离线、<1s。
     ("rng_stream_shape", ["tools/conformance/rng_stream_shape.py", "selftest"], False),
+    # 卡 openmir2-rng-crossside-alignment（接线阶段）：RNG 跨侧对齐进对拍流程的适配器。
+    # 自测用合成场景目录，9 例（off/report/judge × 齐/缺/不可比 + 未知 mode）；离线 <2s。
+    # 默认 off 时不被 run_batch 调用 ⇒ 本项只验适配器本身，不验窗口行为。
+    ("rng_align_step", ["tools/conformance/rng_align_step.py", "--selftest"], False),
     # 卡批次二：合并后条目级抽查（parity-gap-magic 的 scope/evidence 是否单向丢失）；--selftest 用临时目录合成两份 manifest，离线。
     ("manifest_merge_audit", ["tools/parity/manifest_merge_audit.py", "--selftest"], False),
     # 卡 `openmir2-charstatuschanged-gap`/IT-12 C1（opc-19 清点单第 7 条）：夹具声明的
@@ -144,6 +159,9 @@ REGISTRY = [
     ("param_discovery", ["tools/probe/param_discovery.py", "selftest"], False),
     ("mir2frame", ["tools/probe/mir2frame.py", "selftest"], False),
     ("frame_drift_report", ["tools/window/frame_drift_report.py", "--selftest"], False),
+    # 卡 openmir2-zonek-mapframe-window-rig：两区换图帧装置（pick/scenario/diff/counters/capture）。
+    # selftest 全离线（合成 Map/MapInfo + 帧/TSV 夹具），31 项；六变异（分词/可走/归一/计数/首现取簇/占位符）可判红；<2s。
+    ("zone_mapframe_rig", ["tools/window/zone_mapframe_rig.py", "--selftest"], False),
     ("check_client_ability_layout_doc_counts",
      ["tools/m2-acceptance/check_client_ability_layout_doc_counts.py", "--selftest"], False),
     ("verify_sha256sums", ["tools/evidence-hash/verify_sha256sums.py", "selftest"], False),
@@ -251,7 +269,21 @@ REGISTRY = [
     # MANIFEST 收录两个新脚本且逐行可验、启动器是仓库件的原样副本且缺省 dotnet、部署自检对合成日志的
     # 三态、幂等保护。离线合成夹具（临时目录，创建方自清）；找不到 PowerShell ⇒ rc=2（NEED，不是证伪）。
     ("release_kit", ["tools/release-kit/package_server.py", "--selftest"], False),
+    # 卡 openmir2-collab-sign-shared-identity-guard：`wg collab entry` 包装层——主检出 identity
+    # （冻结共享身份 openmir2-orchestrator）或 --actor 与 identity 不一致 ⇒ 拒签；非 TTY 不弹确认。
+    # 自测 13 项（假 wg 只记录 argv）：冻结身份/案例 bd0e09c9 回归/非 TTY fail-closed/rc 透传/未改 identity。
+    ("wg_entry_guard", ["tools/orchestration/wg_entry_guard.py", "selftest"], False),
 ]
+
+#: **单项显式预算（秒）**——卡 `openmir2-tool-gate-self-item-timeout-budget`（2026-12-09）。
+#: 默认每个注册项都用全局 `--timeout`（默认 300s）；个别项的自测耗时是**结构性的**
+#: （不是挂住），给它单独开口子：只覆盖「该项自己的单项上限」，总墙钟仍按
+#: `--total-timeout` 走（残余预算钳断照旧记 BUDGET_CLIPPED/NEED，不混同真 124）。
+#:   * `tool_selftest_gate`（self 项 = 本文件的 `--selftest`，95+ 臂、含 D1 驱动子进程）：
+#:     2e 在 map-handoff 分支实测 **571s**（重负载，`tools/` 与 master 字节同 ⇒ 非分支引入），
+#:     轻载 ~230s；默认 300s 项在负载下必被钳断（3d 已有 `FAIL tool_selftest_gate rc=124
+#:     300.2s TIMEOUT 300s` 实例）。900s ≈ 1.6× 实测最坏值。
+ITEM_TIMEOUTS = {"tool_selftest_gate": 900}
 
 #: 清点用：仓库内其余带 selftest 的工具 → 为何**不**纳入本门禁（人工复核过的分类）。
 OUT_OF_SCOPE = {
@@ -381,6 +413,37 @@ def _kill_tree(proc):
 
 #: 工具自测用 rc=2 表示「判不了」（环境/仓库问题）；与 rc=1（证伪）必须分开。
 NEED_RC = 2
+
+_HARD_ERROR_MODE_SET = False
+
+
+def suppress_hard_error_dialogs():
+    """Windows：抑制装载器硬错误对话框（卡 `openmir2-tool-gate-detached-pwsh-hang`）。
+
+    detach 隐藏 pwsh（无控制台 / 管道捕获 stdout）下，进程的默认错误模式没有
+    `SEM_FAILCRITICALERRORS`；此时 CreateProcess 执行**非 PE 文件**会弹「不支持的 16 位
+    应用程序」系统对话框并**阻塞创建者线程**——Process.Start 既不返回也不抛，工具门因此
+    300s/600s 超时（本卡实证；挂住时子 pwsh 的窗口标题即该框）。
+
+    错误模式**按 CreateProcess 创建时继承** ⇒ 本进程在**创建**注册项子进程之前设好，子进程
+    （及其孙进程）就不会再被弹框卡住；已创建的进程不受之后的修改影响。语义仍是
+    **fail-closed**：拦不住的错误变成可捕获的 Win32Exception，由各工具
+    自己的 rc 判红/判不了，绝不会静默变绿。POSIX 无此问题，直接返回 False。
+
+    幂等；返回是否生效（供自测断言）。
+    """
+    global _HARD_ERROR_MODE_SET
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x8000)   # SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
+        _HARD_ERROR_MODE_SET = True
+    except Exception:
+        _HARD_ERROR_MODE_SET = False
+    return _HARD_ERROR_MODE_SET
+
+
 #: 自测里的「探针」重入标记（F1rev：整跑一次 selftest 验 SKIP 不吞 FAIL）。
 _PROBE = {"active": False}
 PASS, NEED, FAIL = "PASS", "NEED", "FAIL"
@@ -1104,11 +1167,14 @@ def sync_doc_anchors(repo, tip=None, write=False, resolver=None):
 
 def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
         check_inventory=True):
+    suppress_hard_error_dialogs()
     only = set(only or [])
     skip = set(skip or [])
     # 未知条目的 rc=2 由 main() 前置校验（F4：原先这里还有一条不可达的 raise）
     results = []
     deadline = (time.time() + total_timeout) if total_timeout and total_timeout > 0 else None
+    # **卡 `openmir2-tool-gate-budget-under-load`**：总墙钟是否真的耗尽（而非工具失败）。
+    budget_exhausted = False
     for name, argv, _slow in REGISTRY:
         if only and name not in only:
             continue
@@ -1116,7 +1182,10 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
             print("SKIP %-24s（--skip 显式跳过）" % name)
             results.append({"name": name, "skipped": True})
             continue
-        eff = timeout
+        # 卡 `openmir2-tool-gate-self-item-timeout-budget`：单项显式预算（ITEM_TIMEOUTS）
+        # 优先于全局 `--timeout`；没有显式预算的项行为与旧实现逐字节一致（item_budget == timeout）。
+        item_budget = ITEM_TIMEOUTS.get(name, timeout)
+        eff = item_budget
         if deadline is not None:
             remaining = deadline - time.time()
             if remaining <= 0:
@@ -1124,11 +1193,16 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
                 # 区分，不许静默退出、更不许挂住（卡 openmir2-tool-selftest-gate 的 F5）。
                 # **卡 `openmir2-tsg-tooth8-wallclock-flake`（A1-③）**：批量 + 并发负载把外层
                 # 预算吃尽时，被 deadline 钳掉的**慢项不是工具缺陷**——按本文件 rc 口径
-                #（:33「判不了 ≠ 证伪」）记 NEED 而不是 FAIL，门整体转 rc=3 需人工；
-                # 真滞留（被钳断 eff 杀掉、rc=124 的那一项）仍由其自身 124 判红。
+                #（:33「判不了 ≠ 证伪」）记 NEED 而不是 FAIL。
+                # **卡 `openmir2-tool-gate-budget-under-load`**：`state` 必须写（旧实现漏写 ⇒
+                # 汇总/rc 只按 state 计数 ⇒ NOT-RUN 不进「需人工」且可 rc=0 假绿）。
+                # 预算形态的最终判据 = 下面的 `budget_exhausted` ⇒ **rc=2 + BUDGET_EXHAUSTED 行**
+                #（被残余预算钳断的 124 同样记 NEED，不再算红）。
                 r = {"name": name, "rc": NEED_RC, "elapsed_s": 0.0, "timed_out": True,
+                     "state": NEED, "budget_not_run": True,
                      "tail": "NOT-RUN：总墙钟 %ss 已尽（滞留项）" % total_timeout}
                 results.append(r)
+                budget_exhausted = True
                 print("NEED %-24s rc=2          %s" % (name, r["tail"]))
                 continue
             # **浮点 remaining（卡 `openmir2-tsg-tooth8-wallclock-flake`）**：此前的
@@ -1136,9 +1210,19 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
             # `int(1.8)=1`s，下一项重算 remaining≈0.9>0 ⇒ 正常跑完 ⇒ NOT-RUN 不出现，
             # 牙8 在 `NOT-RUN + after` 上假红（run5 批次 68/69 实录）。改浮点后 kill 精确落在
             # deadline 上，下一项 remaining≤0 必走 NOT-RUN（3s 预算本身不动）。
-            eff = min(timeout, max(1.0, remaining))
+            eff = min(item_budget, max(1.0, remaining))
+        # 被总墙钟残余预算**钳短**（eff < 该项单项预算）时，124 是预算形态、不是工具超时；
+        # 必须与真 124 区分（卡 `openmir2-tool-gate-budget-under-load`）。
+        budget_clipped = deadline is not None and eff < item_budget
         r = run_one(repo, name, argv, eff)
         r["state"] = classify_rc(r["rc"])
+        if budget_clipped and r["rc"] == 124:
+            r["state"] = NEED
+            r["budget_clipped"] = True
+            budget_exhausted = True
+            r["tail"] = ("BUDGET_CLIPPED：总墙钟仅余 %.1fs（< 该项预算 %ss）⇒ 提前杀出 rc=124，"
+                         "不是工具超时%s"
+                         % (eff, item_budget, ("；" + r["tail"]) if r.get("tail") else ""))
         results.append(r)
         print("%-4s %-24s rc=%-3s %5.1fs  %s"
               % (r["state"], name, r["rc"], r["elapsed_s"], r["tail"]))
@@ -1167,6 +1251,8 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
         gate_level.append("**认树锚 FAIL**")
     elif doc_rc == 2:
         gate_level.append("**认树锚 NEED**")
+    if budget_exhausted:
+        gate_level.append("**BUDGET_EXHAUSTED**")
     print("TOTAL %d 项：绿 %d / 红 %d / 需人工 %d / 跳过 %d%s"
           % (len(results),
              sum(1 for r in results if not r.get("skipped") and r.get("state") == PASS),
@@ -1175,8 +1261,18 @@ def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
     if need:
         print("NEED %d 项（工具自述判不了 rc=2，**不是**红；需人工确认环境/仓库）：%s"
               % (len(need), ", ".join(r["name"] for r in need)))
+    if budget_exhausted:
+        # 机器可判读的结构化行（卡 `openmir2-tool-gate-budget-under-load` 验收 B）：
+        # 预算形态由这一行单独给出，不再依赖被钳断项自身的 124。
+        print("BUDGET_EXHAUSTED total_timeout_s=%s clipped=%d not_run=%d"
+              % (total_timeout,
+                 sum(1 for r in results if r.get("budget_clipped")),
+                 sum(1 for r in results if r.get("budget_not_run"))))
     # 红/未分类 ⇒ 2；只有「判不了」⇒ 3（既不是绿，也不是红）；否则 0。
     if bad or inv_rc == 2 or doc_rc == 1:
+        return results, 2
+    if budget_exhausted:
+        # **卡 `openmir2-tool-gate-budget-under-load`**：预算耗尽 ⇒ rc=2（旧实现可 rc=0 假绿）。
         return results, 2
     if need or doc_rc == 2:
         return results, 3
@@ -1240,7 +1336,7 @@ def inventory(repo):
 
 
 def selftest():
-    global REGISTRY
+    global REGISTRY, ITEM_TIMEOUTS
     ok = fail = skip_n = 0
 
     def chk(cond, name):
@@ -1267,6 +1363,14 @@ def selftest():
     chk(len(names) == len(set(names)), "TSG1 注册项名字唯一")
     missing = [a[0] for _n, a, _s in REGISTRY if not os.path.exists(os.path.join(root, a[0]))]
     chk(not missing, "TSG2 注册项文件都存在（缺 %r）" % missing)
+    # 卡 `openmir2-tool-gate-self-item-timeout-budget`：显式预算表本身的可判性——只许落在
+    # 已注册项上（拼错名字 = 静默失效），且 self 项的值必须**高于**默认单项 300s（否则
+    # 等于没加预算，负载下照样钳断）。
+    chk(set(ITEM_TIMEOUTS) <= set(names),
+        "TSG 牙I1 显式预算只落在已注册项（未知名=%r）" % sorted(set(ITEM_TIMEOUTS) - set(names)))
+    chk(ITEM_TIMEOUTS.get("tool_selftest_gate", 300) > 300,
+        "TSG 牙I2 self 项显式预算 > 默认单项 300s（当前 %r；实测 --selftest 229–571s）"
+        % (ITEM_TIMEOUTS.get("tool_selftest_gate"),))
     tmp = tempfile.mkdtemp(prefix="tsg-selftest-")
     okf = os.path.join(tmp, "ok.py")
     badf = os.path.join(tmp, "bad.py")
@@ -1336,6 +1440,40 @@ def selftest():
             _res, rc = run(tmp, only=["ok"], check_inventory=False)
         chk(rc == 0 and "ok" in buf.getvalue() and "bad" not in buf.getvalue(),
             "TSG 牙5 --only 只跑指定项")
+        # 卡 `openmir2-tool-gate-self-item-timeout-budget`：per-item 预算必须真的生效。
+        # 同一慢项（睡 3s），全局 timeout=2：显式预算 10 ⇒ 跑完 rc=0（牙I3）；
+        # 无显式预算（= 回退默认值的形态）⇒ 2s 钳断 124 判红（牙I4，红牙）。
+        slowf = os.path.join(tmp, "slow_item.py")
+        with open(slowf, "w", encoding="utf-8") as fh:
+            fh.write("import time" + chr(10) + "time.sleep(3)" + chr(10)
+                     + "print('GREEN slow 1/1')" + chr(10))
+        saved_bt = ITEM_TIMEOUTS
+        saved_reg = REGISTRY
+        REGISTRY = [("slow", [slowf], False)]
+        try:
+            ITEM_TIMEOUTS = {"slow": 10}
+            try:
+                buf_i3 = io.StringIO()
+                with redirect_stdout(buf_i3):
+                    res_i3, rc_i3 = run(tmp, timeout=2, total_timeout=0,
+                                        check_inventory=False)
+            finally:
+                ITEM_TIMEOUTS = saved_bt
+            ITEM_TIMEOUTS = {}
+            try:
+                buf_i4 = io.StringIO()
+                with redirect_stdout(buf_i4):
+                    res_i4, rc_i4 = run(tmp, timeout=2, total_timeout=0,
+                                        check_inventory=False)
+            finally:
+                ITEM_TIMEOUTS = saved_bt
+        finally:
+            REGISTRY = saved_reg
+        chk(rc_i3 == 0 and not res_i3[0]["timed_out"] and res_i3[0]["elapsed_s"] >= 2.5,
+            "TSG 牙I3 显式预算 10s 兑现：全局 timeout=2 下慢项仍跑完 rc=0（%.1fs）"
+            % res_i3[0]["elapsed_s"])
+        chk(rc_i4 == 2 and res_i4[0]["timed_out"] and res_i4[0]["rc"] == 124,
+            "TSG 牙I4 红牙：无显式预算（回退全局 2s）⇒ 同一慢项被钳断 124 判红")
         # 牙6：未知条目 ⇒ rc=2（用法错不许被当成「有红」，也不许假绿）
         import contextlib
         with contextlib.redirect_stderr(io.StringIO()):
@@ -1978,6 +2116,60 @@ def selftest():
             REGISTRY = saved13
         chk(rc13c == 2 and "需人工 1" in out13c and "红 1" in out13c,
             "TSG 牙13c 绿+判不了+红 ⇒ 门 rc=2（红压过需人工）且两者各自计数")
+
+        # ---- 预算形态（卡 `openmir2-tool-gate-budget-under-load`，2026-12-08）----
+        # 牙 B1（假绿必须死）：总墙钟极小 ⇒ 首项跑完、次项走 NOT-RUN、**没有 FAIL** ⇒
+        # 旧实现的 rc=0 假绿必须变 rc=2，且 NOT-RUN 进「需人工」桶 + 结构化行可 grep。
+        REGISTRY = [("ok1", [okf], False), ("ok2", [okf], False)]
+        try:
+            bufB1 = io.StringIO()
+            with redirect_stdout(bufB1):
+                _resB1, rcB1 = run(tmp, total_timeout=0.001, check_inventory=False)
+            outB1 = bufB1.getvalue()
+        finally:
+            REGISTRY = saved13
+        chk(rcB1 == 2 and "BUDGET_EXHAUSTED" in outB1 and "NOT-RUN" in outB1
+            and "需人工 1" in outB1 and "红 0" in outB1,
+            "TSG 牙B1 总墙钟耗尽且无 FAIL ⇒ rc=2（不再假绿）+ BUDGET_EXHAUSTED + NOT-RUN 计入需人工（%r）"
+            % rcB1)
+        # 牙 B2（钳断 124 ≠ 工具 124）：把 run_one 换成恒回 124，预算 < 单项 timeout ⇒
+        # 该项按 BUDGET_CLIPPED 记 NEED（不计红），门 rc=2 由预算形态给出。
+        _real_run_one_b = globals()["run_one"]
+
+        def _fake_run_one_124(repo_, name_, argv_, timeout_):  # noqa: ARG001
+            return {"name": name_, "argv": [str(a) for a in argv_], "rc": 124,
+                    "elapsed_s": float(timeout_), "timed_out": True,
+                    "tail": "TIMEOUT after %.1fs（牙注入）" % timeout_}
+
+        globals()["run_one"] = _fake_run_one_124
+        REGISTRY = [("slow", [okf], False)]
+        try:
+            bufB2 = io.StringIO()
+            with redirect_stdout(bufB2):
+                _resB2, rcB2 = run(tmp, timeout=300, total_timeout=2, check_inventory=False)
+            outB2 = bufB2.getvalue()
+        finally:
+            REGISTRY = saved13
+            globals()["run_one"] = _real_run_one_b
+        chk(rcB2 == 2 and "BUDGET_CLIPPED" in outB2 and "红 0" in outB2
+            and "需人工 1" in outB2 and "BUDGET_EXHAUSTED" in outB2,
+            "TSG 牙B2 残余预算钳断的 124 ⇒ NEED+BUDGET_CLIPPED（不计红），门 rc=2 由预算形态给出（%r）"
+            % rcB2)
+        # 牙 B3（两形态不混同）：无预算（total_timeout=0 ⇒ 不设 deadline）时同一 124
+        # 必须仍判 FAIL 红，且不得出现 BUDGET_CLIPPED。
+        globals()["run_one"] = _fake_run_one_124
+        REGISTRY = [("slow", [okf], False)]
+        try:
+            bufB3 = io.StringIO()
+            with redirect_stdout(bufB3):
+                _resB3, rcB3 = run(tmp, timeout=300, total_timeout=0, check_inventory=False)
+            outB3 = bufB3.getvalue()
+        finally:
+            REGISTRY = saved13
+            globals()["run_one"] = _real_run_one_b
+        chk(rcB3 == 2 and "红 1" in outB3 and "BUDGET_CLIPPED" not in outB3
+            and "BUDGET_EXHAUSTED" not in outB3,
+            "TSG 牙B3 真工具 124（无预算钳断）仍判红，不得与 BUDGET_CLIPPED 混同（%r）" % rcB3)
         # 牙7/牙8：**门自己必须先能超时退出**。只杀直接子进程时，孙进程占着 stdout ⇒
         # 第二次 communicate() 等 EOF ⇒ 门无限挂住（本卡实证 pid 1772）/ 300s 上限形同虚设。
 
@@ -2084,6 +2276,51 @@ def selftest():
         chk(rc10 == 2 and "WARN" in buf10.getvalue()
             and _TREE_KILL_DISABLED == saved_flag,
             "TSG 牙10b 真实路径 --only 未知项：开关被忽略 + WARN，rc=2")
+        # 牙D1（卡 openmir2-tool-gate-detached-pwsh-hang）：**无控制台等效条件**下两个真
+        # selftest 必须 ≤60s 且 rc 正确，且不新增 stamp-binaries-selftest-* 残留。
+        # 构造：驱动 python 先把**自身**错误模式清成 0（= detach 隐藏 pwsh / 管道捕获下子进程
+        # 的默认态，本卡实测的挂起根因），再用 PIPE 起真 selftest ⇒ 非 PE 夹具会弹系统硬错误框。
+        # 修复前：挂起（本卡 90s 超时实证）；修复后：门/selftest 抑制 ⇒ 秒级绿。
+        if os.name != "nt" or not have_ps:
+            skip("TSG 牙D1 无控制台负例（需要 Windows + PowerShell）")
+        else:
+            drv = os.path.join(tmp, "no_console_driver.py")
+            with open(drv, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "import ctypes, subprocess, sys, time\n"
+                    "ctypes.windll.kernel32.SetErrorMode(0)  # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）\n"
+                    "t0 = time.time()\n"
+                    "p = subprocess.Popen([sys.executable, '-I', '-B', sys.argv[1], '--repo', sys.argv[2],\n"
+                    "                      '--only', sys.argv[3], '--timeout', '240', '--total-timeout', '360'],\n"
+                    "                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,\n"
+                    "                     stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')\n"
+                    "try:\n"
+                    "    out, err = p.communicate(timeout=400)\n"
+                    "    sys.stdout.write('DRIVER rc=%d elapsed=%.1f\\n' % (p.returncode, time.time() - t0))\n"
+                    "    sys.stdout.write(out or '')\n"
+                    "except subprocess.TimeoutExpired:\n"
+                    "    p.kill()\n"
+                    "    sys.stdout.write('DRIVER rc=124 elapsed=%.1f TIMEOUT\\n' % (time.time() - t0))\n")
+            _tmpdir = tempfile.gettempdir()
+            _left_before = {n for n in os.listdir(_tmpdir)
+                            if n.startswith("stamp-binaries-selftest-")}
+            for _item in ("stamp_binaries", "bin_provenance"):
+                _rcD, _outD, _elD = _bounded(
+                    [sys.executable, "-I", "-B", drv, gate_py, root, _item], 480)
+                # **判据不是墙钟**（e6 P1：60s 边界负载下 39s/61s 抖动误伤；e6 初判④：
+                # 单项超时不得超过总墙钟，否则 driver 先被外层杀）。层级：
+                # 单项 240s < 总 360s < communicate 400s < 外层 _bounded 480s；
+                # 真挂起 = 单项 240s 超时 ⇒ 门 rc≠0 ⇒ 下面 rc==0 子句红；负载只让正常项变慢
+                # （e6 实测 D1 37.3s/14.6s；本机重载 56s 仍绿），460s 上限只兜异常。
+                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 460
+                    and ("PASS " + _item) in _outD,
+                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0（%.1fs；driver rc=%r）"
+                    % (_item, _elD, _rcD))
+            _left_after = {n for n in os.listdir(_tmpdir)
+                           if n.startswith("stamp-binaries-selftest-")}
+            chk(not (_left_after - _left_before),
+                "TSG 牙D1c 挂住/超时后 selftest 自清临时目录（新增残留 %r）"
+                % sorted(_left_after - _left_before))
         # 牙11（M3）：--inventory 出现 UNCLASSIFIED ⇒ rc=2（不再恒 0），并点名
         _orig_discover = discover
 
@@ -2229,6 +2466,7 @@ def main(argv=None):
     ap.add_argument("--selftest-hang-probe", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--selftest-no-tree-kill", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    suppress_hard_error_dialogs()
     # 守卫必须在 `--selftest` 分支之前：否则 `--selftest --selftest-no-tree-kill` 会被静默忽略。
     _apply_test_flag(args)
     if args.sync_doc_anchors:

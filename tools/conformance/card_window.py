@@ -256,6 +256,11 @@ RUST_DB_TABLES = (
 
 # --- 角色预置位（placement）----------------------------------------------------
 #: MySQL 客户端缺省路径（与 tools/dbsnap/dbsnap.py 的 DEFAULT_MYSQL 同口径）。
+#: 子进程超时**只作兜底**（判据永远是场景产物：帧/计数/校验和；超时只把该步判 rc=2/124）。
+#: 卡 openmir2-hygiene-wallclock-flaky-under-load（2026-12-08）：紧值必须 ≥2× 本机实测——
+#: D1/D9 场景正常跑 121.2s 一度被 120s 墙 kill（总监 2026-12-07 登记）⇒ 240s。
+#: 复核条件：窗口日志出现「超时」且被测步实际完成 ⇒ 按新实测再抬（保持 ≥2×）。
+SUBPROCESS_TIMEOUT_S = 240
 DEFAULT_MYSQL = r"D:\mysql\mariadb-10.11.19-winx64\bin\mysql.exe"
 #: 预置位**只允许**写这三列；其余列必须逐字节不变（指纹比对）。
 PLACEMENT_COLUMNS = ("MapName", "CX", "CY")
@@ -1771,7 +1776,7 @@ def scenario_placement(path):
 
 
 BLOCKED_REQUIRED = ("reason",)
-BLOCKED_OPTIONAL = ("missing_fixture",)
+BLOCKED_OPTIONAL = ("missing_fixture", "not_in_run3_reason")
 
 
 def scenario_blocked(path):
@@ -1784,7 +1789,12 @@ def scenario_blocked(path):
 
     schema（与 `tools/probe/mir2_probe.py::_check_blocked` 同口径，两处各自 fail-closed）：::
 
-        "blocked": {"reason": "<非空 str>", "missing_fixture": "<str，可选>"}
+        "blocked": {"reason": "<非空 str>", "missing_fixture": "<str，可选>",
+                    "not_in_run3_reason": "<非空 str|对象，可选>"}
+
+    `not_in_run3_reason` 是 `blocked_sources_check.py` 读取的结构化封存理由
+    （`{reason, evidence[]}`）；probe 已接受（卡 `openmir2-probe-blocked-schema-align`），
+    本工具与其同口径，否则同一封存场景一个门合法、另一个门误报「unknown key」ConfigError。
 
     与 required/computed/placement 一样**重读场景文件**：不依赖 probe 那一侧是否跑过。
     """
@@ -1812,7 +1822,17 @@ def scenario_blocked(path):
     if mf is not None and (not isinstance(mf, str) or not mf.strip()):
         raise ConfigError("%s: scenario.blocked.missing_fixture 给了就必须是非空字符串"
                           "（实际 %r）" % (path, mf))
-    return {"reason": reason, "missing_fixture": mf or ""}
+    # 与 probe `_check_blocked` 同口径（卡 openmir2-probe-blocked-schema-align）：
+    # `not_in_run3_reason` 是 blocked_sources_check 读取的结构化封存理由
+    # （{reason, evidence[]}）；只补「接受 + 非空」，空串/空对象/其它类型仍点名本键 fail-closed。
+    nr3 = bl.get("not_in_run3_reason")
+    if nr3 is not None:
+        nr3_ok = ((isinstance(nr3, str) and bool(nr3.strip()))
+                  or (isinstance(nr3, dict) and bool(nr3)))
+        if not nr3_ok:
+            raise ConfigError("%s: scenario.blocked.not_in_run3_reason 给了就必须是"
+                              "非空字符串或非空对象（实际 %r）" % (path, nr3))
+    return {"reason": reason, "missing_fixture": mf or "", "not_in_run3_reason": nr3}
 
 
 # ---------------------------------------------------------------------------
@@ -2280,7 +2300,7 @@ def run_placement(runner, side, prof, sc, placement, env):
         return res
 
     argv = _mysql_argv(client)
-    timeout = 120
+    timeout = SUBPROCESS_TIMEOUT_S
 
     def sql(tag, text):
         rc, out, err = runner.run(side, tag, argv, env=env, timeout=timeout,
@@ -2520,7 +2540,7 @@ def _magic_snapshot(magic, rows):
     return out
 
 
-def run_magic(runner, side, prof, sc, magic, env, timeout=120):
+def run_magic(runner, side, prof, sc, magic, env, timeout=SUBPROCESS_TIMEOUT_S):
     """在一侧预置魔法：restore 之后、起栈之前。返回证据 dict（rc=0 才算完成）。
 
     fail-closed：角色不存在/多行/已删除、同一 MagicId 多行、写后读回不符、其它魔法行
@@ -2911,7 +2931,7 @@ def _selftest_inventory_reachability(tmp):
                                 "--scenario", path, "--var", "make_index=5001",
                                 "--var", "takeon_where=1", "--var", "item_name=x"],
                                capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                               timeout=120)
+                               timeout=SUBPROCESS_TIMEOUT_S)
             rc_probe = r.returncode
         except subprocess.TimeoutExpired:
             rc_probe = 124
@@ -3049,7 +3069,7 @@ def compare_inventory_make_index(side_items, other_side, other_items):
             "声明里请用相同的固定值" % (other_side, b, a))
 
 
-def run_inventory(runner, side, prof, sc, items, env, timeout=120):
+def run_inventory(runner, side, prof, sc, items, env, timeout=SUBPROCESS_TIMEOUT_S):
     """在一侧执行背包夹具：restore 之后、起栈之前。返回证据 dict（rc=0 才算完成）。
 
     fail-closed：目标角色不存在/多行/已删除、`stditems` 查不到或与声明的 std_mode/ani_count
@@ -3392,7 +3412,7 @@ def _inv_resolve_player(runner, side, prof, sc, env, timeout):
             "sql": sql, "char_sql": char_sql}
 
 
-def run_inventory_fixture(runner, side, prof, sc, decl, env, side_dir, timeout=120):
+def run_inventory_fixture(runner, side, prof, sc, decl, env, side_dir, timeout=SUBPROCESS_TIMEOUT_S):
     """起栈前应用 `fixtures.inventory_replace` / `fixtures.inventory_drop`（返回证据 dict）。
 
     fail-closed：目标角色/模板不存在、drop 空槽、写后读回不符、其它槽位指纹变化 ⇒ rc=2；
@@ -3531,7 +3551,7 @@ def run_inventory_fixture(runner, side, prof, sc, decl, env, side_dir, timeout=1
         return res
 
 
-def _rollback_inventory_fixture(runner, res, env, timeout=120):
+def _rollback_inventory_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
     """就地回滚已应用项（写后校验失败时用）；返回错误串或 None。"""
     sess = res.get("_session") or {}
     argv = sess.get("argv")
@@ -3569,7 +3589,7 @@ def _rollback_inventory_fixture(runner, res, env, timeout=120):
     return "；".join(errs) if errs else None
 
 
-def restore_inventory_fixture(runner, res, env, timeout=120):
+def restore_inventory_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
     """停栈后按快照整行还原，并**重读**逐槽校验；失败返回错误串（调用方升级 rc=2）。"""
     if not res or res.get("action") not in ("applied",):
         return None
@@ -3909,7 +3929,7 @@ def _sql_identifiers(sql):
     return set(re.findall(r"`([^`]+)`", body))
 
 
-def save_settle_baseline(runner, side, prof, sc, env, sql_fn=None, timeout=120):
+def save_settle_baseline(runner, side, prof, sc, env, sql_fn=None, timeout=SUBPROCESS_TIMEOUT_S):
     """probe **之前**读取目标行指纹，作为「本次运行前」基线。
 
     卡 `openmir2-softclose-waitfor-ack` run10：C# 在 probe 结束前就完成落库，旧的
@@ -3960,7 +3980,7 @@ def save_settle_baseline(runner, side, prof, sc, env, sql_fn=None, timeout=120):
 
 
 def wait_save_settled(runner, side, prof, sc, settle, env, sql_fn=None,
-                      timeout=120, clock=None, baseline=None):
+                      timeout=SUBPROCESS_TIMEOUT_S, clock=None, baseline=None):
     """probe 之后、dbsnap 之前的「存档落定」等待（卡 `openmir2-harness-save-time-symmetry`）。
 
     `sql_fn(sql_text) -> str` 可用测试夹具注入；生产路径走该侧 mysql 客户端。
@@ -4090,7 +4110,7 @@ def wait_save_settled(runner, side, prof, sc, settle, env, sql_fn=None,
         return res
 
 
-def run_assets(runner, side, prof, sc, assets, env, timeout=120):
+def run_assets(runner, side, prof, sc, assets, env, timeout=SUBPROCESS_TIMEOUT_S):
     """在一侧执行资产声明通道：restore 之后、起栈之前。返回证据 dict（rc=0 才算完成）。
 
     fail-closed：目标角色不存在/多行/已删除、缺列、UPDATE 影响行数 != 1、写后读回与
@@ -5127,7 +5147,7 @@ def _apply_files(runner, side, root, decl, side_dir, tag, sink_targets=None,
     return recs, backup_dir
 
 
-def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=120):
+def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=SUBPROCESS_TIMEOUT_S):
     """起栈前把测试角色 `characters.Level` 设成声明值（写前快照 → 写 → 读回校验）。
 
     与 assets 通道同族（定位 ChrName+LoginID、其余列 MD5 指纹、写后读回断言）；
@@ -5227,7 +5247,7 @@ def level_evidence(res):
     return out
 
 
-def restore_level_fixture(runner, res, env, timeout=120):
+def restore_level_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
     """停栈后把 `Level` 还原到写前值并**重读**校验；失败返回错误串（调用方升级 rc=2）。"""
     if not res or res.get("action") not in ("updated",):
         return None
@@ -5258,7 +5278,7 @@ def restore_level_fixture(runner, res, env, timeout=120):
         return "等级夹具还原失败：%s" % e
 
 
-def run_fixtures(runner, side, prof, sc, decl, env, side_dir, timeout=120):
+def run_fixtures(runner, side, prof, sc, decl, env, side_dir, timeout=SUBPROCESS_TIMEOUT_S):
     """起栈前应用**全部**窗口夹具（怪物 + 文件），对**每个根**（基线 + hook 影子）各写一份。
 
     返回证据 dict：`targets[]`（怪物/文件统一形状：target/path/backup/before/after）、
@@ -6045,7 +6065,7 @@ def post_comment(card, body, repo):
     for attempt in (1, 2):
         try:
             p = subprocess.run(thread_cmd, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=120,
+                               encoding="utf-8", errors="replace", timeout=SUBPROCESS_TIMEOUT_S,
                                env=_collab_env())
             if p.returncode == 0:
                 doc = json.loads(p.stdout or "{}")
@@ -6438,6 +6458,12 @@ def execute(cfg):
     if blocked:
         summary["blocked"] = {"reason": blocked["reason"],
                               "missing_fixture": blocked["missing_fixture"] or ""}
+        if blocked.get("not_in_run3_reason") is not None:
+            # 结构化封存理由原样落盘（dict 时含 evidence[]），供窗口批次机读。
+            summary["blocked"]["not_in_run3_reason"] = blocked["not_in_run3_reason"]
+            summary["notes"].append("not_in_run3_reason: %s"
+                                    % json.dumps(blocked["not_in_run3_reason"],
+                                                 ensure_ascii=False))
         summary["notes"].append("scenario is BLOCKED: %s" % blocked["reason"])
         summary["notes"].append("missing_fixture: %s"
                                 % (blocked["missing_fixture"] or "(场景未声明)"))
@@ -7448,7 +7474,7 @@ def _selftest_inventory(tmp):
             self.tpl_missing = tpl_missing
             self.rows_written = rows_written
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None, capture=True):
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None, capture=True):
             if tag == "inventory.columns":
                 return 0, ("Id\nPlayerId\nPosition\nMakeIndex\nStdIndex"
                            "\nDura\nDuraMax\nDesc0\n"), ""
@@ -7484,7 +7510,7 @@ def _selftest_inventory(tmp):
             _FakeRunner.__init__(self)
             self.rows = rows
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             if tag != "inventory.occupancy":
                 return _FakeRunner.run(self, side, tag, argv, env=env, timeout=timeout,
@@ -7641,7 +7667,7 @@ def _selftest_inventory(tmp):
         def __init__(self):
             self.tags = []
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             self.tags.append(tag)
             return 0
@@ -7802,7 +7828,7 @@ def _selftest_assets(tmp):
             self.after_count = after_count
             self.columns_out = columns_out
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             if tag == "assets.columns":
                 return 0, (self.columns_out
@@ -8528,7 +8554,7 @@ def _selftest_level_fixture(tmp):
             self.restore_ok = restore_ok
             self.tags = []
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             self.tags.append(tag)
             if tag == "level.columns":
@@ -8800,7 +8826,7 @@ def _selftest_inventory_fixture(tmp):
                 self.bag[p] = {"Id": rid, "Position": p, "MakeIndex": mk,
                                "StdIndex": idx, "Dura": dura, "DuraMax": dmax}
 
-        def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                 capture=True):
             self.tags.append(tag)
             text = stdin_text or ""
@@ -8939,7 +8965,7 @@ def _selftest_inventory_fixture(tmp):
                                     "make_index": 1}]}, "x")
 
         class _NoTpl(_Bag):
-            def run(self, side, tag, argv, env=None, timeout=120, stdin_text=None,
+            def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
                     capture=True):
                 if tag == "inventory_fixture.template":
                     return 0, "", ""
@@ -11014,6 +11040,70 @@ def selftest():
             "BL-4 无 blocked => 仍 rc=0 并照常预览（不误伤，实际 %s/%s）"
             % (s_bok["exit_code"], s_bok["verdict"]))
 
+        # 19e) 结构化 `blocked.not_in_run3_reason`（卡 openmir2-probe-blocked-schema-align 同口径）：
+        #      probe 已接受 {reason, evidence[]}，本工具过去当未知键拒绝 => 同一封存场景一个门合法、
+        #      另一个门误报 ConfigError。合法（非空 str 或非空对象）=> 干净 BLOCKED（rc=2、不建 out、
+        #      原样落盘）；非法（空串/空对象/其它类型）=> 点名本键的 ConfigError。5 个真实封存场景
+        #      （pickup_item / clearmapmon_t118 / combat_hit / combat_strike / p21_unequip）都用对象形。
+        b_nr3 = {"reason": "结构性不可判", "evidence": [{"kind": "path", "value": "src/x.cs"}]}
+        scen_nr3 = write_scen({
+            "name": "selftest_blocked_nr3",
+            "blocked": {"reason": b_reason, "not_in_run3_reason": b_nr3},
+            "steps": [{"send": {"ident": 3030, "text": "@时间"}},
+                      {"wait_for": 100}],
+        }, "blocked-nr3")
+        fresh_log()
+        out_nr3 = os.path.join(tmp, "run-blocked-nr3")
+        try:
+            s_nr3 = execute(base_cfg(out_nr3, _selftest_profile(tmp, stub, log),
+                                     scenario=scen_nr3, dry_run=True))
+            nr3_ok = (s_nr3["exit_code"] == 2 and s_nr3["verdict"] == "BLOCKED"
+                      and s_nr3["blocked"].get("not_in_run3_reason") == b_nr3
+                      and any("not_in_run3_reason:" in n for n in s_nr3["notes"])
+                      and not os.path.exists(out_nr3) and not read_log().strip())
+            nr3_detail = s_nr3["verdict"]
+        except ConfigError as e:
+            # 消费端没补该键时 scenario_blocked 会抛 ConfigError；捕获成红断言（不是崩溃），
+            # 让「删掉 BLOCKED_OPTIONAL 里的 not_in_run3_reason」这条变异被点名。
+            nr3_ok = False
+            nr3_detail = "ConfigError: %s" % str(e)[:100]
+        chk(nr3_ok,
+            "BL-5 blocked 带结构化 not_in_run3_reason（对象）=> 干净 BLOCKED 且原样落盘（%s）"
+            % nr3_detail)
+        scen_nr3s = write_scen({
+            "name": "selftest_blocked_nr3_str",
+            "blocked": {"reason": b_reason, "not_in_run3_reason": "结构性不可判"},
+            "steps": [{"wait_for": 100}],
+        }, "blocked-nr3-str")
+        fresh_log()
+        try:
+            s_nr3s = execute(base_cfg(os.path.join(tmp, "run-blocked-nr3-str"),
+                                      _selftest_profile(tmp, stub, log),
+                                      scenario=scen_nr3s, dry_run=True))
+            nr3s_ok = s_nr3s["exit_code"] == 2 and s_nr3s["verdict"] == "BLOCKED"
+            nr3s_detail = s_nr3s["verdict"]
+        except ConfigError as e:
+            nr3s_ok = False
+            nr3s_detail = "ConfigError: %s" % str(e)[:100]
+        chk(nr3s_ok,
+            "BL-5b blocked 带结构化 not_in_run3_reason（str）=> 干净 BLOCKED（%s）"
+            % nr3s_detail)
+        for label, bad_nr3 in (("空串", "  "), ("空对象", {}), ("非 str/对象", 5)):
+            fresh_log()
+            err_nr3 = ""
+            try:
+                execute(base_cfg(os.path.join(tmp, "run-blocked-nr3-bad"),
+                                 _selftest_profile(tmp, stub, log),
+                                 scenario=write_scen({"name": "bad", "blocked": {
+                                     "reason": "x", "not_in_run3_reason": bad_nr3},
+                                     "steps": [{"wait_for": 658}]}, "badnr3"),
+                                 dry_run=True))
+            except ConfigError as e:
+                err_nr3 = str(e)
+            chk("not_in_run3_reason" in err_nr3 and not os.path.exists(log),
+                "BL-6 blocked.not_in_run3_reason 非法（%s）=> 点名本键 ConfigError（%r）"
+                % (label, err_nr3[:80]))
+
         # 20b) 夹具前置声明 `requires`（卡 `openmir2-scenario-fixture-precondition`）：
         #      场景显式声明「需要 magic 夹具」时，**加载期**按生效 profile 逐侧核段；
         #      缺段 => rc=2 并点名场景/profile/缺的侧（`--dry-run` 与真跑走同一条路径）。
@@ -11556,7 +11646,7 @@ def selftest():
                                  "%s=%s" % (PIN_LAYOUT_KEY, expect),
                                  "-PinLog", pin_log, "-PinWaitSec", "1"]
             proc = subprocess.run(argv, capture_output=True, text=True, env=env,
-                                  timeout=120)
+                                  timeout=SUBPROCESS_TIMEOUT_S)
             return proc.returncode, ((proc.stdout or "") + (proc.stderr or ""))
 
         rc, outp = run_pin_wrapper(pin_log_good, "0", "0")

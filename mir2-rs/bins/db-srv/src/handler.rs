@@ -381,7 +381,18 @@ async fn query_chr(
         // 先做内存索引查询（0 SQL），再取连接——峰值期不白占池槽。
         let quicks = db.find_by_account(&account).await;
         // **card/selectchr-roundtrip**：整条查询复用一条连接（不开事务）。
-        let mut conn = db.acquire().await?;
+        // **card/openmir2-dbsrv-acquire-closed-pool-empty-list**：取连接失败（池已关/MySQL 停）按
+        // C# `Open` 失败口径处理——每个 `GetBy` 返 default、`result` 保持 false ⇒ 逐行跳过、
+        // 照常回 `SM_QUERYCHR` 空列表（UserService.cs QueryChr；错误只记 stderr，不上抛）。
+        let mut conn = match db.acquire().await {
+            Ok(c) => Some(c),
+            Err(e) => {
+                log::error(&format!(
+                    "[QueryChr] 取连接失败（C# Open 失败同口径：逐行跳过、照常回空列表）: {e:#}"
+                ));
+                None
+            }
+        };
         // oracle `QueryChr` 的 `bool result` 是**粘性**的（`GetRecord` 只在 `dr.Read()` 时置真、
         // 从不重置）：全部 `GetBy` 因 `Open` 失败返回 `default` 时它保持 false ⇒ 逐行跳过、
         // 照常回空列表；一旦某行成功过，后续失败/无行会让 `humRecord=null` ⇒
@@ -394,23 +405,27 @@ async fn query_chr(
                 q.name_text,
                 q.index
             ));
-            let rec = match db.record_get_by_on(&mut conn, q.index).await {
-                Ok(rec) => {
-                    // C# `GetBy`：`nIndex <= 0` 显式 `success=false`；`dr.Read()` 才置真。
-                    if q.index <= 0 {
-                        result = false;
-                    } else if rec.is_some() {
-                        result = true;
+            let rec = match conn.as_mut() {
+                Some(c) => match db.record_get_by_on(c, q.index).await {
+                    Ok(rec) => {
+                        // C# `GetBy`：`nIndex <= 0` 显式 `success=false`；`dr.Read()` 才置真。
+                        if q.index <= 0 {
+                            result = false;
+                        } else if rec.is_some() {
+                            result = true;
+                        }
+                        rec
                     }
-                    rec
-                }
-                Err(e) => {
-                    // C# `GetRecord`：`Open` 失败返回 `default`、**不改 success**（LB-02 更正节）。
-                    log::error(&format!(
-                        "[QueryChr]   GetBy 失败（C# Open 失败同口径，result={result}）: {e:#}"
-                    ));
-                    None
-                }
+                    Err(e) => {
+                        // C# `GetRecord`：`Open` 失败返回 `default`、**不改 success**（LB-02 更正节）。
+                        log::error(&format!(
+                            "[QueryChr]   GetBy 失败（C# Open 失败同口径，result={result}）: {e:#}"
+                        ));
+                        None
+                    }
+                },
+                // 连接都取不到 ⇒ 等同 C# `Open` 失败：`GetBy` 返 `default`、**不改 result**。
+                None => None,
             };
             // 日志口径照抄 C# 的 `$"...result={result}"`（.NET 布尔渲染 True/False），
             // 便于把两侧日志按行 diff 当证据用。
@@ -440,12 +455,22 @@ async fn query_chr(
             if nchr >= 2 {
                 continue;
             }
-            let ch = match db.get_query_char_on(&mut conn, index).await {
+            let Some(c) = conn.as_mut() else {
+                // 连接不可用时 `result` 恒 false、上一步已 `continue`；这里仅是类型层兜底。
+                continue;
+            };
+            let ch = match db.get_query_char_on(c, index).await {
                 Ok(Some(ch)) => ch,
-                // C# `GetQryChar` 读到行才赋值；无行仍返回 true ⇒ `chrRecord` 为 null ⇒ NRE
-                // （被上层吞掉、**不回包**）。
+                // C# `GetQryChar` 无行返回 false（基线 118c09048；三态 deda2beca 为 Missing）
+                // ⇒ QueryChr 记 Warn、跳过该角色，循环结束照常回 `SM_QUERYCHR`（不整条命令失败）。
+                // 卡 `openmir2-dbsrv-querychr-missing-bail`：旧实现 bail! ⇒ 零回包，与 C# 不一致。
                 Ok(None) => {
-                    bail!("角色[{index}]在 characters 表取不到行（C# 同场景为 NRE，不回包）")
+                    log::warn(&format!(
+                        "[QueryChr]   候选无角色行 account={} id={index} name={} ⇒ 按无角色处理",
+                        show(&account),
+                        q.name_text
+                    ));
+                    continue;
                 }
                 Err(e) => {
                     // C# `GetQryChar` 内部 catch ⇒ false ⇒ 该角色被跳过（不整条命令失败）。
@@ -682,7 +707,8 @@ async fn delete_chr(
 
 /// `del_chr_sname_to_level` 的三态结果（卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`）。
 ///
-/// `Level` = 正常读到等级（索引缺失时按 0，保持 C# `Index(sName) < 0 ⇒ 0` 语义）；
+/// `Level` = 正常读到等级（索引缺失或 characters 无行时按 0，保持 C# `Index(sName) < 0 ⇒ 0`
+/// 与三态 `Missing ⇒ 0` 语义）；
 /// `DbError` = **storage 读取失败**（对齐 C# 三态 `QueryChrLookup.Error`）——
 /// 调用方必须拒绝该次删除，不得把「0 级」当成可删依据放行（fail-open）。
 enum QryCharLevel {
@@ -697,7 +723,12 @@ async fn del_chr_sname_to_level(db: &Db, name: &str) -> Result<QryCharLevel> {
     };
     match db.get_query_char(index).await {
         Ok(Some(q)) => Ok(QryCharLevel::Level(q.level)),
-        Ok(None) => bail!("角色[{index}]在 characters 表取不到行（C# 同场景为 NRE，不回包）"),
+        // 卡 `openmir2-dbsrv-delchr-missing-selfheal`：**Missing（无行）≠ Error**。
+        // C# 三态（`deda2beca` `UserService.cs:558/601-608`）Missing ⇒ `(Missing, 0)` ⇒
+        // `0 < DeleteMinLevel` ⇒ `Deleted=true` + `Update`：幽灵索引条目 0 级自愈软删；
+        // 只有 Error 态才拒绝删除（`QryCharLevel::DbError` 分支）。旧注释「C# 同场景为 NRE，
+        // 不回包」不成立（基线 C# 对无行返回 false ⇒ 0 级软删，从不 NRE），随本卡更正。
+        Ok(None) => Ok(QryCharLevel::Level(0)),
         Err(e) => {
             // 卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`：DB 异常 ≠「无角色」。
             // C# 三态（`openmir2-dbsrv-getqrychar-tristate`）的 Error 态拒绝删除；这里不再
@@ -945,8 +976,8 @@ mod fault_path_tests {
     use mir2_protocol::edcode;
     use mir2_protocol::frame::CommandMessage;
     use mir2_protocol::messages::{
-        CM_DELCHR, CM_NEWCHR, CM_QUERYCHR, CM_SELCHR, SM_DELCHR_FAIL, SM_NEWCHR_FAIL,
-        SM_NEWCHR_SUCCESS, SM_QUERYCHR, SM_STARTPLAY,
+        CM_DELCHR, CM_NEWCHR, CM_QUERYCHR, CM_SELCHR, SM_DELCHR_FAIL, SM_DELCHR_SUCCESS,
+        SM_NEWCHR_FAIL, SM_NEWCHR_SUCCESS, SM_QUERYCHR, SM_STARTPLAY,
     };
     use sqlx::Row;
     use std::sync::Arc;
@@ -1077,6 +1108,61 @@ mod fault_path_tests {
         ts::drop_db(&dsn).await;
     }
 
+    /// 卡 `openmir2-dbsrv-querychr-missing-bail`：QueryChr 遇 `characters` 无行（Missing）⇒
+    /// 基线 C# `UserService.cs:488-517`（118c09048）记 Warn、**跳过该角色**，循环结束照常回
+    /// `SM_QUERYCHR`（其余角色照列）；不得 bail!（旧实现零回包）。
+    /// 构造：两角色索引+存档；只删 `aaa` 的 characters 行（bbb 保留）⇒ Missing 臂。
+    /// 负例：Ok(None) 改回 bail! ⇒ dispatch 上抛、零回包 ⇒ 本用例必红。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_qm（自建自删）"]
+    async fn querychr_missing_char_row_skips_and_replies() {
+        let dsn = ts::setup_db("mir2_test_hfault_qm").await;
+        ts::insert_index(&dsn, ACCOUNT, "aaa").await;
+        ts::insert_character(&dsn, ACCOUNT, "aaa").await;
+        ts::insert_index(&dsn, ACCOUNT, "bbb").await;
+        ts::insert_character(&dsn, ACCOUNT, "bbb").await;
+        let db = ts::open_db(&dsn).await;
+        let server = ts::test_server("hfault_qm", &dsn);
+        server
+            .login
+            .lock()
+            .await
+            .add_session(ACCOUNT.as_bytes().to_vec(), SESSION, Vec::new());
+        let mut u = ts::gate_user("s1", ACCOUNT.as_bytes());
+        // 只删 characters 行（characters_indexes 保留）⇒ 索引有、数据行无 = Missing。
+        sqlx::query("DELETE FROM characters WHERE ChrName = 'aaa'")
+            .execute(&mut ts::conn(&dsn).await)
+            .await
+            .expect("删 characters 行失败");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let body = format!("{ACCOUNT}/{SESSION}");
+        dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_QUERYCHR, body.as_bytes()),
+        )
+        .await
+        .expect("Missing 不得上抛（旧实现 bail! ⇒ 零回包）");
+        let frames = ts::take_frames(&mut rx);
+        assert_eq!(
+            frames.len(),
+            1,
+            "必须回一帧 SM_QUERYCHR（旧实现 bail! ⇒ 零回包）"
+        );
+        let (head, list) = ts::decode_user_reply(&frames[0]);
+        assert_eq!(
+            (head.ident, head.recog),
+            (SM_QUERYCHR, 1),
+            "缺行角色被跳过，其余角色照列（C# Warn+跳过）"
+        );
+        assert_eq!(list, b"bbb/0/0/1/0/");
+        ts::drop_db(&dsn).await;
+    }
+
     /// LB-03：停库 ⇒ `SM_DELCHR_FAIL(524)`（oracle `boCheck` 保持 false）。
     #[tokio::test]
     #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_d（自建自删）"]
@@ -1151,6 +1237,55 @@ mod fault_path_tests {
                 .map(|r| r.get("IsDeleted"))
                 .expect("读 characters_indexes 失败");
         assert_eq!(deleted, 0, "DB 异常 ⇒ 不得落删除（IsDeleted 必须保持 0）");
+        ts::drop_db(&dsn).await;
+    }
+
+    /// 卡 `openmir2-dbsrv-delchr-missing-selfheal`（验收 A：对齐 C#）：删角时 `characters` **无行**
+    /// （Missing）≠ DB 异常（Error）。C# 三态 Missing ⇒ `(Missing, 0)` ⇒ `0 < DeleteMinLevel`
+    /// ⇒ `Deleted=true` + `Update`：幽灵索引条目 0 级自愈软删（`deda2beca`
+    /// `UserService.cs:558/601-608`）。构造：`characters_indexes` 有行、`characters` 删行。
+    ///
+    /// 负例：把 `Ok(None)` 改回 `bail!` ⇒ dispatch 上抛、**零回包** ⇒ 本用例必红。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_dm（自建自删）"]
+    async fn delchr_missing_char_row_selfheals_like_oracle() {
+        let (dsn, server, db, mut u) = setup("hfault_dm", "mir2_test_hfault_dm", true).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        query_ok(&server, &db, &tx, &mut rx, &mut u).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        // 只删 characters 行（characters_indexes 保留）⇒ 索引有、数据行无 = Missing。
+        sqlx::query("DELETE FROM characters WHERE ChrName = 'aaa'")
+            .execute(&mut ts::conn(&dsn).await)
+            .await
+            .expect("删 characters 行失败");
+        dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_DELCHR, b"aaa"),
+        )
+        .await
+        .expect("Missing 不得上抛（旧实现 bail! ⇒ 零回包）");
+        let frames = ts::take_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "必须回一帧（旧实现 bail! ⇒ 零回包）");
+        let (head, body) = ts::decode_user_reply(&frames[0]);
+        assert_eq!(
+            (head.ident, head.recog),
+            (SM_DELCHR_SUCCESS, 0),
+            "C# Missing ⇒ 0 级 < DELMaxLevel ⇒ 软删并回 SUCCESS"
+        );
+        assert_eq!(body, [] as [u8; 0]);
+        let mut c = ts::conn(&dsn).await;
+        let deleted: i8 =
+            sqlx::query("SELECT IsDeleted FROM characters_indexes WHERE ChrName = 'aaa'")
+                .fetch_one(&mut c)
+                .await
+                .map(|r| r.get("IsDeleted"))
+                .expect("读 characters_indexes 失败");
+        assert_eq!(deleted, 1, "Missing ⇒ 幽灵索引条目自愈软删（IsDeleted=1）");
         ts::drop_db(&dsn).await;
     }
 

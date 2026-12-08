@@ -79,6 +79,12 @@ async fn run_inner(args: &[String]) -> Result<()> {
             .map(route::GateRoute::gate_count)
             .sum::<usize>()
     ));
+    // 按线观测（卡 openmir2-gateway-throughput-pipeline 方案 S）：策略与生效条件打一行，
+    // 让窗口能凭日志证明「多线走均衡、单线不变」（`MIR2_GATE_ROUTE_POLICY` 可回退 random）。
+    log::info(&format!(
+        "网关路由策略：{}（GateCount>1 时按线分配；单线恒第 0 条）",
+        share.policy.text()
+    ));
 
     // 数据层（M1④：连不上/表缺列即报错退出）
     let dsn = LegacyDsn::parse(&cfg.conn_string.text()).context("解析 ConnctionString 失败")?;

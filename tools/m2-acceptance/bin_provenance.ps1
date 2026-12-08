@@ -25,6 +25,53 @@
 
 $script:Mir2ProvenanceTimeoutMs = 10000
 
+# 卡 openmir2-tool-gate-detached-pwsh-hang：detach 隐藏 pwsh（无控制台/默认错误模式）下，
+# CreateProcess 执行**非 PE 文件**会弹系统硬错误框（「不支持的 16 位应用程序」）并**阻塞调用线程**
+# ——Process.Start 既不返回也不抛（实测：工具门 300s/600s 超时；挂住时子 pwsh 的窗口标题即该框）。
+# 对策两层，语义都是 fail-closed（判红/不可用，绝不静默放绿）：
+#   1) Test-Mir2ProvenancePe：非 PE 件根本不送去执行 ⇒ 直接走 SELF_REV_UNAVAILABLE；
+#   2) 执行前 SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX)：真 PE 件缺依赖等
+#      装载器硬错误也只变成可捕获的 Win32Exception。错误模式**按 CreateProcess 创建时继承**
+#      （此后父进程再改不影响已创建进程）。
+function Test-Mir2ProvenancePe([string]$Path) {
+  # 只读文件头：MZ + e_lfanew 处 `PE\0\0`。只回答「这是不是 Windows PE 映像」，
+  # 不做更深校验（深校验是 OS 的事）；目的是别把文本/残缺件当 exe 送去 CreateProcess。
+  $fs = $null
+  try {
+    $fs = [System.IO.File]::OpenRead($Path)
+    if ($fs.Length -lt 64) { return $false }
+    $br = New-Object System.IO.BinaryReader($fs)
+    if ($br.ReadByte() -ne 0x4D -or $br.ReadByte() -ne 0x5A) { return $false }
+    $fs.Position = 0x3C
+    $off = $br.ReadInt32()
+    if ($off -lt 64 -or ($off + 4) -gt $fs.Length) { return $false }
+    $fs.Position = $off
+    return ($br.ReadByte() -eq 0x50 -and $br.ReadByte() -eq 0x45 -and
+            $br.ReadByte() -eq 0x00 -and $br.ReadByte() -eq 0x00)
+  } catch { return $false } finally {
+    if ($fs) { $fs.Dispose() }
+  }
+}
+
+function Set-Mir2ProvenanceHardErrorMode {
+  # 返回旧错误模式供 finally 恢复；非 Windows / 编译失败 ⇒ $null（调用方照常执行）。
+  if ($env:OS -ne 'Windows_NT') { return $null }
+  try {
+    if (-not ('Win32.ErrorMode' -as [type])) {
+      Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint SetErrorMode(uint uMode);
+'@
+    }
+    return [Win32.ErrorMode]::SetErrorMode(0x0001 -bor 0x8000)
+  } catch { return $null }
+}
+
+function Restore-Mir2ProvenanceErrorMode($Prev) {
+  if ($null -eq $Prev) { return }
+  try { [void][Win32.ErrorMode]::SetErrorMode([uint32]$Prev) } catch {}
+}
+
 function Get-Mir2ProvenanceSha256([string]$Path) {
   $sha = [System.Security.Cryptography.SHA256]::Create()
   $fs = $null
@@ -49,6 +96,8 @@ function Get-Mir2ProvenanceProfile([string]$Path) {
 }
 
 function Get-Mir2ProvenanceSelfReport([string]$Path) {
+  # 非 PE 件绝不执行：detach 无控制台下 CreateProcess 非 PE 会弹硬错误框并挂住（卡 openmir2-tool-gate-detached-pwsh-hang）。
+  if ($env:OS -eq 'Windows_NT' -and -not (Test-Mir2ProvenancePe $Path)) { return $null }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $Path
   $psi.Arguments = '--version'
@@ -57,7 +106,10 @@ function Get-Mir2ProvenanceSelfReport([string]$Path) {
   $psi.RedirectStandardError = $true
   $psi.CreateNoWindow = $true
   $proc = $null
-  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { return $null }
+  $prevErrMode = Set-Mir2ProvenanceHardErrorMode
+  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { return $null } finally {
+    Restore-Mir2ProvenanceErrorMode $prevErrMode
+  }
   if ($null -eq $proc) { return $null }
   if (-not $proc.WaitForExit($script:Mir2ProvenanceTimeoutMs)) {
     try { $proc.Kill() } catch {}

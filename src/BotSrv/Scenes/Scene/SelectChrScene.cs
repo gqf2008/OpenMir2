@@ -36,6 +36,17 @@ namespace BotSrv.Scenes.Scene
             SetNotifyEvent(CloseSocket, 1000);
         }
 
+        /// <summary>A3⑤ churn 重登（卡 openmir2-botload-logout-churn-device-impl）：复位选角场景的
+        /// 连接与角色缓存——离场时排的 CloseSocket 必须先清掉，否则重登进本场景的第一个 tick
+        /// 会把刚建好的 selgate 连接关掉（重登必卡死）。</summary>
+        internal void ResetForChurn()
+        {
+            NotifyEvent = null;
+            ConnectionStep = ConnectionStep.QueryChr;
+            ClearChrs();
+            ClientSocket.Disconnect();
+        }
+
         private void SendSelChr(string chrname)
         {
             if (string.IsNullOrEmpty(chrname))

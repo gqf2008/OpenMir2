@@ -299,5 +299,134 @@ namespace BotSrv
         /// 退出路径的存档判据只关心“进世界 + 不动的初始状态”。见 ClientManager.RunAutoPlay。
         /// </summary>
         public bool DisableAutoPlay { get; set; }
+
+        // ==== A3⑤ 登出/重登 churn 装置（卡 openmir2-botload-logout-churn-device-impl；
+        //      设计件 docs/botload-logout-churn-design-20261208.md §4.2；默认 false = 行为逐字节不变）====
+        /// <summary>churn 总开关。false 时 BotSrv 行为与今日逐字节一致。</summary>
+        public bool Churn { get; set; }
+        /// <summary>进入世界 → 下次登出的基准周期（秒）。默认 60。</summary>
+        public int ChurnPeriodSec { get; set; } = 60;
+        /// <summary>进世界后到发登出的驻留（秒）。默认 10。</summary>
+        public int ChurnHoldSec { get; set; } = 10;
+        /// <summary>登出模式：softclose（1009 → 到点断开）/ drop（直接断开）/ mixed（按序号交替）。</summary>
+        public string ChurnMode { get; set; } = "softclose";
+        /// <summary>断开到重登的等待（毫秒）。&lt;=5000 的重登计入 churn_kick_window_hits（压 5s 清理窗）。默认 500。</summary>
+        public int ChurnReloginDelayMs { get; set; } = 500;
+        /// <summary>周期抖动 ±（毫秒）。0 = 取默认 ChurnPeriodSec*250（四分之一周期）；negative/副作用下为 0 的有效抖动 ⇒ 启动即拒（见 ChurnConfig.Validate）。</summary>
+        public int ChurnJitterMs { get; set; }
+        /// <summary>每会话最多跑满几轮登出；0 = 直到驱动停止；&gt;0 = 满轮后停在 IN_WORLD（短窗冒烟）。</summary>
+        public int ChurnMaxCycles { get; set; }
+    }
+
+    /// <summary>
+    /// churn 配置的**唯一校验入口**（启动 fail-fast 与 `--selftest-loadmetrics` 共用同一文案）。
+    /// 设计件 §4.2：`Churn=true ∧ 有效抖动 &lt;= 0 ⇒ BotSrv 启动即拒`——抖动是「C 个会话同刻重登造
+    /// 假风暴」的唯一防线，静默回退到 0 会把装置自造尖峰当成服务端行为（D5）。
+    /// </summary>
+    public static class ChurnConfig
+    {
+        /// <summary>有效抖动（毫秒）：显式 &gt;0 用显式值；0 = 默认 `ChurnPeriodSec*250`（四分之一周期）。</summary>
+        public static int EffectiveJitterMs(int periodSec, int jitterMs)
+        {
+            if (jitterMs > 0)
+            {
+                return jitterMs;
+            }
+            if (jitterMs < 0)
+            {
+                return jitterMs;            // 显式负值原样保留 ⇒ Validate 以 ChurnJitterMs 文案拒绝
+            }
+            return periodSec > 0 ? periodSec * 250 : 0;
+        }
+
+        public static bool TryParseMode(string mode, out int ordinal)
+        {
+            ordinal = -1;
+            switch ((mode ?? string.Empty).Trim().ToLowerInvariant())
+            {
+                case "softclose":
+                    ordinal = 0;
+                    return true;
+                case "drop":
+                    ordinal = 1;
+                    return true;
+                case "mixed":
+                    ordinal = 2;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>周期抖动偏移（确定性、按会话序号与轮次散开；D5 防「C 个会话同刻重登」假风暴）。
+        /// 落在 [-jitter, +jitter]；不用共享 RNG（会与自动挂机抢种子）。</summary>
+        public static int JitterOffsetMs(int jitterMs, int sessionIndex, long cycleIndex)
+        {
+            if (jitterMs <= 0)
+            {
+                return 0;
+            }
+            unchecked
+            {
+                uint h = (uint)sessionIndex * 2654435761u + (uint)cycleIndex * 40503u;
+                h ^= h >> 16;
+                long span = 2L * jitterMs + 1;
+                return (int)((long)(h % (uint)span) - jitterMs);
+            }
+        }
+
+        /// <summary>本次「进世界 → 发登出」的等待（毫秒）= max(ChurnHoldSec, ChurnPeriodSec*1000 ± jitter)。
+        /// Period 是基准周期、Hold 是驻留下限（设计 §4.2/§4.3）。</summary>
+        public static int HoldMs(int periodSec, int holdSec, int jitterMs, int sessionIndex, long cycleIndex)
+        {
+            long periodMs = (long)periodSec * 1000L;
+            long wait = periodMs + JitterOffsetMs(jitterMs, sessionIndex, cycleIndex);
+            long floor = (long)holdSec * 1000L;
+            if (wait < floor)
+            {
+                wait = floor;
+            }
+            return wait > int.MaxValue ? int.MaxValue : (int)wait;
+        }
+
+        public static string ModeName(int ordinal)
+        {
+            switch (ordinal)
+            {
+                case 0: return "softclose";
+                case 1: return "drop";
+                case 2: return "mixed";
+                default: return "unknown(" + ordinal + ")";
+            }
+        }
+
+        /// <summary>返回 null = 合法；否则为**启动即拒**的完整文案（会原样进日志/自检断言）。</summary>
+        public static string Validate(int periodSec, int holdSec, string mode, int reloginDelayMs, int jitterMsRaw,
+                                      out int effectiveJitter)
+        {
+            effectiveJitter = EffectiveJitterMs(periodSec, jitterMsRaw);
+            if (!TryParseMode(mode, out _))
+            {
+                return "churn 配置非法：ChurnMode=" + (mode ?? "(null)") + "（允许 softclose/drop/mixed）";
+            }
+            if (effectiveJitter <= 0)
+            {
+                return "churn 配置非法：ChurnJitterMs=" + effectiveJitter + "（必须 > 0；ChurnPeriodSec="
+                       + periodSec + "，0=默认 period*250）";
+            }
+            if (periodSec < 1)
+            {
+                return "churn 配置非法：ChurnPeriodSec=" + periodSec + "（必须 >= 1）";
+            }
+            if (holdSec < 0)
+            {
+                return "churn 配置非法：ChurnHoldSec=" + holdSec + "（必须 >= 0）";
+            }
+            if (reloginDelayMs < 0)
+            {
+                return "churn 配置非法：ChurnReloginDelayMs=" + reloginDelayMs + "（必须 >= 0）";
+            }
+            return null;
+        }
     }
 }

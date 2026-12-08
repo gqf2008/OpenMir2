@@ -34,12 +34,7 @@ use tokio::sync::mpsc;
 /// C# Serilog 输出模板 `{Timestamp:HH:mm:ss.fff} [{Level:u3}] {Message:lj}` 的同形前缀。
 pub fn log_line(level: &str, msg: &str) {
     let clock_ms = mir2_shared::clock::unix_millis();
-    let ms = clock_ms.rem_euclid(1000);
-    let secs = u64::try_from(clock_ms.div_euclid(1000)).unwrap_or(0);
-    let h = (secs / 3600) % 24;
-    let m = (secs / 60) % 60;
-    let s = secs % 60;
-    println!("{h:02}:{m:02}:{s:02}.{ms:03} [{level}] {msg}");
+    println!("{} [{level}] {msg}", mir2_logfmt::prefix(clock_ms));
 }
 
 /// C# `AppServer.PrintUsage` 的启动横幅（原样照抄，保持日志形状一致）。

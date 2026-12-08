@@ -65,6 +65,18 @@ namespace BotSrv.Scenes.Scene
             ConnectionStep = ConnectionStep.Connect;
         }
 
+        /// <summary>A3⑤ churn 重登（卡 openmir2-botload-logout-churn-device-impl）：把本场景的登录
+        /// 连接与一次性状态复位到「首登前」，然后由 `RobotPlayer.ChurnTick` 回 Login 场景重走登录链。
+        /// 只关本场景自己的 login-gate socket，不碰游戏网关/其它场景（T-12 单会话纪律）。</summary>
+        internal void ResetForChurn()
+        {
+            NotifyEvent = null;                 // 清掉离场时排的 CloseSocket，防重登后被旧 notify 关掉新连接
+            ConnectionStep = ConnectionStep.Connect;
+            _loginSent = false;
+            _loginResendDone = false;
+            _clientSocket.Disconnect();
+        }
+
         public override void PlayScene()
         {
 

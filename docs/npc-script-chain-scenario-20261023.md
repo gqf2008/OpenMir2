@@ -5,6 +5,7 @@
 - 基线：master `4518ec045`；分支 `card/npc-chain-scenario`
 - 覆盖目标（批量计划 `docs/window-batch-plan-20261023.md` §5.3 的 R1 模板）：`npc_click`
   **只发一次 `CM_CLICKNPC` 然后等 643**，表达不了「从菜单里选一项再进下一层」，R1 就是补这条链。
+- **产物现场缺失登记（2026-12-08，卡 `openmir2-parity-pickup-npc-refresh`）**：本文引用的 `runs/w24-{csharp,rust}-npc_auto/frames.ndjson` 产物不在 `E:/tmp/conformance/runs/` 现场，仅存于历史/归档；按缺失登记，不再作为可复现证据路径。
 
 ## 0. 一句话
 

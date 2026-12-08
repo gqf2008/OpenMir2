@@ -6,6 +6,13 @@
     "ChrCount": 1,
     "TotalChrCount": 1,
     "NewAccount": false,
-    "LoginAccount": "winplay"
+    "LoginAccount": "winplay",
+    "Churn": false,
+    "ChurnPeriodSec": 60,
+    "ChurnHoldSec": 10,
+    "ChurnMode": "softclose",
+    "ChurnReloginDelayMs": 500,
+    "ChurnJitterMs": 0,
+    "ChurnMaxCycles": 0
   }
 }
