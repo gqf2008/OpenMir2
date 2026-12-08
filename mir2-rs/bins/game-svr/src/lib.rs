@@ -2781,6 +2781,24 @@ fn handle_zone_command_on(
         );
         return ZoneCmdOutcome::Dispatched;
     }
+    // **卡 `openmir2-zone-cm-softclose-unwired`**：`CM_SOFTCLOSE(1009)` 软关（小退）——与区 0
+    // `dispatch_inbound_p0` 的 1009 支**同一 handler**（[`handle_soft_close_cmd`]，不抄第二份）。
+    // 实参逐项同源：`wParam = cmd.series`（`==1 ⇒ BoEmergencyClose`）、本区会话表/世界/存档表；
+    // `guild = None`（区 k 的 `Closed` 臂 [`handle_zone_closed`] 本身不带行会生命周期，取舍见卡面）。
+    // 置位后 `world.soft_close` = oracle `RunNotice` 的 `BoSoftClose` 支（同 tick `MakeGhost()`）。
+    if cmd.ident == mir2_protocol::messages::CM_SOFTCLOSE {
+        handle_soft_close_cmd(
+            cmd.series,
+            chr_name,
+            socket,
+            &*online,
+            ground_sessions,
+            world,
+            None,
+            saves,
+        );
+        return ZoneCmdOutcome::Dispatched;
+    }
     perf_counters::note_zone_cmd_unsupported(cmd.ident);
     ZoneCmdOutcome::Unsupported
 }
@@ -34754,7 +34772,10 @@ fn zone_cmd_class(ident: u16, payload: Option<&str>) -> ZoneCmdClass {
         || ident == mir2_protocol::messages::CM_GROUPMODE
         || ident == mir2_protocol::messages::CM_CREATEGROUP
         || ident == mir2_protocol::messages::CM_ADDGROUPMEMBER
-        || ident == mir2_protocol::messages::CM_DELGROUPMEMBER;
+        || ident == mir2_protocol::messages::CM_DELGROUPMEMBER
+        // **卡 `openmir2-zone-cm-softclose-unwired`**：软关（小退）只写本区会话三标志 +
+        // `world.soft_close`（零进程态）⇒ 区 k 本地可执行；执行臂在 `handle_zone_command_on`。
+        || ident == mir2_protocol::messages::CM_SOFTCLOSE;
     if ident_level {
         return ZoneCmdClass::Local;
     }
@@ -151328,6 +151349,174 @@ mod zone_command_tests {
 
     fn a34_param(body: &[u8]) -> u16 {
         u16::from_le_bytes([body[6], body[7]])
+    }
+
+    // ===================== 卡 openmir2-zone-cm-softclose-unwired：区 k 接 1009（软关） =====================
+
+    /// **卡 `openmir2-zone-cm-softclose-unwired`**：`CM_SOFTCLOSE(1009)` 的区 k 执行臂——
+    /// 与区 0 `dispatch_inbound_p0` 的 1009 支**同一 handler**（[`handle_soft_close_cmd`]）；
+    /// `wParam = cmd.series`（`==1 ⇒ BoEmergencyClose`，`PlayObject.Message.cs:874-884`）。
+    ///
+    /// oracle 链：`if (!OffLineFlag) { BoReconnection=true; BoSoftClose=true; ... }` ⇒ 同一
+    /// `RunNotice` 的 `BoSoftClose` 支 `MakeGhost()`。本仓 `world.soft_close` = `MakeGhost` 的
+    /// 世界侧等价（`stage=Left`、实体保留且 `ghost=true`、`soft_close_count += 1`，M-3 口径）；
+    /// 会话摘除仍由网关 `Closed` 臂（区 k [`handle_zone_closed`]）完成 —— 与区 0 同路。
+    ///
+    /// **`BoReconnection` 差异行**：oracle 只在 `!OffLineFlag` 时置真，并因此跳过后段
+    /// `!BoReconnection && BoSoftClose` 的行会退出提示支 ⇒ 本用例断言 `bo_reconnection=true`
+    /// 且**零出帧**（区 k 无 `GuildDisconnect`，区 0 的 104/SS_208 支在区 k 无落点，取舍见卡面）。
+    ///
+    /// 红检：删区 k 的 1009 臂 ⇒ 本用例 `Dispatched` 断言先红（落兜底 `Unsupported`）。
+    #[test]
+    fn zone_k_cm_softclose_dispatches_and_make_ghost_path_matches_zone0() {
+        let (mut state, actor, gates, mut rx) = a34_ready("zonek_1009");
+        // ① series=0：`BoEmergencyClose` 不置。
+        let cmd0 = a34_msg(mir2_protocol::messages::CM_SOFTCLOSE, 0, 0, 0);
+        let out = handle_zone_command(&mut state, &gates, "hero", 901, &cmd0);
+        assert_eq!(
+            out,
+            ZoneCmdOutcome::Dispatched,
+            "区 k 必须有 1009 执行臂（改动前落兜底 Unsupported）"
+        );
+        {
+            let sg = state.host.ground_sessions.get("hero").unwrap();
+            assert!(sg.bo_reconnection, "BoReconnection=true（!OffLineFlag 支）");
+            assert!(
+                sg.bo_soft_close,
+                "BoSoftClose=true ⇒ RunNotice 走 MakeGhost"
+            );
+            assert!(!sg.bo_emergency_close, "series==0 ⇒ 不置 BoEmergencyClose");
+        }
+        {
+            let s = state
+                .host
+                .world
+                .session("hero")
+                .expect("soft_close 不销毁会话对象（M-3）");
+            assert_eq!(
+                s.stage,
+                mir2_world_bevy::WorldStage::Left,
+                "BoSoftClose 支 ⇒ MakeGhost（离开世界）"
+            );
+            assert_eq!(s.soft_close_count, 1);
+            assert_eq!(
+                s.actor_id,
+                Some(actor),
+                "M-3：stage=Left 与 actor_id=Some 并存（实体不摘）"
+            );
+        }
+        assert!(
+            state
+                .host
+                .world
+                .entities
+                .get(actor)
+                .is_some_and(|e| e.ghost),
+            "soft_close ⇒ 实体保留且 ghost=true（oracle MakeGhost）"
+        );
+        assert!(
+            a34_frames(&mut rx).is_empty(),
+            "1009 零出帧（区 k 无行会提示落点；BoReconnection=true 亦不发 104/SS_208）"
+        );
+
+        // ② 再进世界后 series=1 ⇒ `BoEmergencyClose`（旧值先清，复验另一支）。
+        let actor2 = state
+            .host
+            .world
+            .enter_map(
+                "hero",
+                mir2_world_bevy::EntitySpawn::new(0, "hero", 12, 12),
+                0,
+            )
+            .expect("重新进图");
+        {
+            let sg = state.host.ground_sessions.get_mut("hero").unwrap();
+            sg.actor_id = actor2;
+            sg.bo_emergency_close = false;
+        }
+        let mut cmd1 = a34_msg(mir2_protocol::messages::CM_SOFTCLOSE, 0, 0, 0);
+        cmd1.series = 1;
+        let out = handle_zone_command(&mut state, &gates, "hero", 901, &cmd1);
+        assert_eq!(out, ZoneCmdOutcome::Dispatched);
+        assert!(
+            state.host.ground_sessions["hero"].bo_emergency_close,
+            "series==1 ⇒ BoEmergencyClose=true"
+        );
+        assert_eq!(
+            state.host.world.session("hero").unwrap().soft_close_count,
+            2
+        );
+    }
+
+    /// **静态牙**：区 k 的 1009 臂必须在**尾部兜底** `note_zone_cmd_unsupported` 之前返回——
+    /// 否则 `Dispatched` 与「区 k 命令未接线：ident=1009」WRN 会同时出现。
+    ///
+    /// 注意：同一函数内 `CM_SAY` 的 `@`/越界支各有一次 `note_zone_cmd_unsupported(cmd.ident)`
+    /// （那两处是「到达即按未接线处置」的早退，不是本牙对象）⇒ 用 `rfind` 取**最后**一次
+    /// （函数尾部兜底），不能用 `find`（会命中前面的早退计数 ⇒ 假红）。
+    ///
+    /// 红检：把 1009 臂移到尾部 `perf_counters::note_zone_cmd_unsupported(cmd.ident);` 之后 ⇒ 本牙红。
+    #[test]
+    fn zone_k_cm_softclose_branch_precedes_unsupported_counter() {
+        let src = include_str!("lib.rs");
+        let h = src.find("fn handle_zone_command_on(").expect("执行体定义");
+        let h_end = src[h..].find("\n}\n").map_or(src.len(), |k| h + k + 3);
+        let body = &src[h..h_end];
+        let arm = body
+            .find("handle_soft_close_cmd(")
+            .expect("区 k 1009 臂缺失（接线被删）");
+        let tail = body
+            .rfind("note_zone_cmd_unsupported(cmd.ident)")
+            .expect("尾部兜底计数缺失");
+        assert!(
+            arm < tail,
+            "1009 臂必须先于尾部兜底计数（否则 WRN 与 Dispatched 并存）"
+        );
+    }
+
+    /// **卡 `openmir2-zone-cm-softclose-unwired` · 对照表**：接线只新增 `CM_SOFTCLOSE ⇒ Local`
+    /// 一行；其余代表 ident 的分类与运行时处置逐项不变（未接线 ident 仍落兜底并计
+    /// `zone_cmd_unsupported`）。
+    ///
+    /// 全局计数器被并行用例共享 ⇒ 这里只断「增量 > 0」（与既有
+    /// `zone_k_unwired_families_are_registered_not_wired` 同口径）；1009 不计数的证据是
+    /// 上面的静态牙（臂在计数之前返回）。
+    #[test]
+    fn zone_k_cm_softclose_wiring_leaves_other_idents_unchanged() {
+        use mir2_protocol::messages as m;
+        for (ident, expect) in [
+            // 本卡唯一变化：
+            (m::CM_SOFTCLOSE, ZoneCmdClass::Local),
+            // 既有代表（Local / Process / Unsupported / Local-无臂）：
+            (m::CM_SITDOWN, ZoneCmdClass::Local),
+            (m::CM_LOGINNOTICEOK, ZoneCmdClass::Local),
+            (m::CM_MERCHANTDLGSELECT, ZoneCmdClass::Process),
+            (m::CM_CLICKNPC, ZoneCmdClass::Process),
+            (game_svr::shop::CM_USERREPAIRITEM, ZoneCmdClass::Unsupported),
+            (enter::CM_LEVELRANK, ZoneCmdClass::Local),
+        ] {
+            assert_eq!(zone_cmd_class(ident, None), expect, "ident={ident}");
+        }
+        // 运行时：无臂 ident 仍 Unsupported + 计未接线（改动前后同）。
+        let (mut state, _actor, gates, mut rx) = a34_ready("zonek_1009_sib");
+        let u0 = perf_counters::zone_cmd_unsupported();
+        let out = handle_zone_command(
+            &mut state,
+            &gates,
+            "hero",
+            901,
+            &a34_msg(game_svr::shop::CM_USERREPAIRITEM, 0, 0, 0),
+        );
+        assert_eq!(
+            out,
+            ZoneCmdOutcome::Unsupported,
+            "无臂 ident 不得被本卡带上岸"
+        );
+        assert!(
+            perf_counters::zone_cmd_unsupported() > u0,
+            "无臂 ident 必须仍使兜底计数增量 > 0"
+        );
+        assert!(a34_frames(&mut rx).is_empty(), "兜底不得出帧");
     }
 
     /// **A34 片 1**：`CM_SITDOWN(3012)` 区 k 本地派发 ⇒ 成功支一条 `+GD/<tick>` 短包。
