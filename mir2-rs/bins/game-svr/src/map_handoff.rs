@@ -650,6 +650,10 @@ impl MapHandoffRuntime {
                 // 不记 MapChange，回 abort(EntityGone) 让源区按「作废」处理（非双死态）。
                 if world.entities.get(c.id).is_none() {
                     self.counters.commit_abandoned += 1;
+                    // **F7（84 review c8a97344）**：记入 `last_commit` ⇒ 源区已发出的 commit
+                    // **重发**（abort 尚未被源区读到前会按 `after_phase2` 重试）随后到达时，
+                    // 命中「无暂存但已提交 ⇒ 幂等重 ack」支静默吸收，不误报 `commit_lost` ERR。
+                    self.last_commit.insert(key, (c.epoch, tick));
                     self.send_abort_reason(
                         c.from,
                         c.id,
@@ -1496,6 +1500,38 @@ mod tests {
             "转正后作废必须回收实体（无幽灵）"
         );
         assert_eq!(rt_dst.counters().commit_abandoned, 1);
+    }
+
+    /// **F7（84 review c8a97344）**：commit 的 EntityGone 支必须把该轮记入 `last_commit`——
+    /// 源区在读到 abort **之前**会按 `after_phase2` 重发 commit（commit_sends < RETRY）；
+    /// 重发到达目标区时应按「已提交 ⇒ 幂等重 ack」静默吸收，**不得**误报 `commit_lost`。
+    ///
+    /// 红检：删掉 EntityGone 支的 `last_commit.insert` ⇒ 重发落「无暂存且未提交」支 ⇒
+    /// `commit_lost` 计数 +1 ⇒ 本用例红。
+    #[test]
+    fn commit_retransmit_after_entity_gone_is_absorbed_not_commit_lost() {
+        let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11); // 暂存
+        rt_src.tick_top(&mut src, 12); // 源释放 + 首次 commit
+                                       // 冻结期下线：目标实体被 release ⇒ 首条 commit 走 EntityGone 支。
+        assert!(dst.release_entity(id));
+        rt_dst.tick_top(&mut dst, 13);
+        assert_eq!(rt_dst.counters().commit_abandoned, 1);
+        // 源区**尚未读到 abort**（不调 rt_src.tick_top）⇒ 同一 pending 按重试重发 commit。
+        rt_src.after_phase2(&mut src, 14);
+        let lost_before = rt_dst.counters().commit_lost;
+        rt_dst.tick_top(&mut dst, 15); // 重发 commit 到达
+        assert_eq!(
+            rt_dst.counters().commit_lost,
+            lost_before,
+            "迟到 commit 重发必须被 last_commit 幂等吸收，不得误报 commit_lost"
+        );
+        assert_eq!(rt_dst.counters().commit_abandoned, 1, "作废计数不重复累加");
     }
 
     /// **§7 O2 的 AOI 面牙**：暂存态实体 `invisible=true` ⇒ **不得进入**观察者 AOI 可见集；
