@@ -30,12 +30,12 @@
 | 用途 | 件 |
 |---|---|
 | 选图 + 路线 + 两臂布局 | `tools/window/zone_mapframe_rig.py pick`（布局经 `zone_slice_layout.py`） |
-| probe 场景 | `zone_mapframe_rig.py scenario`（走一格 → 原地转身触发 `walk_route_check`） |
+| probe 场景 | `zone_mapframe_rig.py scenario`（原地 `CM_TURN` 一步 + `wait_idents` 等换图簇四帧） |
 | 落点预置 | `tools/loginfixture/prepare_safe_login.py`（改 `characters.MapName/CX/CY`，只允许 `mir2_test_*`） |
 | 起栈 | `tools/window/start-stack-wmi.ps1` + `tools/window/start-rust.ps1`（env 全量转发） |
 | 采集 | `tools/probe/mir2_probe.py`（`frames.ndjson` 含 `body_hex`） |
 | 帧 diff | `zone_mapframe_rig.py diff` |
-| 计数 | `zone_mapframe_rig.py counters`（按列名读 TSV） |
+| 计数 | `zone_mapframe_rig.py counters`（读 `MIR2_PERF_COUNTERS` 写出的 TSV，按列名取值；`MIR2_TICK_PROFILE` 只出计时，不写计数器） |
 
 `zone_slice_layout.py` 不在本仓：缺省取 `MIR2_SLICE_LAYOUT` 或
 `E:/OPC/tools/zone_slice_layout.py`；两者都没有时 `pick` **fail-closed**，
@@ -45,16 +45,17 @@
 ## 离线（不需要窗口/端口）
 
 ```bash
-python -I -B tools/window/zone_mapframe_rig.py --selftest          # 20 项，应 GREEN
+python -I -B tools/window/zone_mapframe_rig.py --selftest          # 31 项，应 GREEN
 python -I -B tools/window/zone_mapframe_rig.py pick \
   --envir <rust-root>/M2GameSvr/Envir --mapdir <rust-root>/M2GameSvr/Map \
   --prefer 0,3 --out out/pick.json
 python -I -B tools/window/zone_mapframe_rig.py scenario --pick out/pick.json --out out/scenario.json
 ```
 
-`pick.json` 给出：`source`（S 图、路线源格/目标格、起点格）、`placement`、
+`pick.json` 给出：`source`（S 图、路线源格/目标格、图尺寸）、`placement`（=路线格）、
 两臂 `layouts.zone{0,1}_arm.mir2_zones`、`filler_map`、`scenario_steps`。
-选图规则：非自环、源/目标图与格都可走、MapInfo 段齐全、起点=路线格的可走邻格；
+选图规则：非自环、源/目标图与格都可走、MapInfo 段齐全；**落点=路线格本身**
+（触发形态 (a)：角色已站在路线格，原地 `CM_TURN` ⇒ `walk_route_check` 命中路线 ⇒ 换图簇）。
 多候选时按 `--prefer` 与名字/坐标稳定排序（同一输入恒同一结果）。
 
 ## 窗口实跑（独占窗口、标准端口）
@@ -94,15 +95,23 @@ python -I -B tools/window/zone_mapframe_rig.py counters \
 
 - `diff` 只比换图簇；对照臂之后的 `SM_TURN`/`SM_MOVEFAIL(28)` 已登记偏差不在判据内。
 - 角色 ActorId 每次登录可能不同 ⇒ 634 `recog` 归一为 `<actor>`；其余字段一律不归一。
+- 走位触发（`CM_WALK` 进路线格）**不采用**：会先换图并回 `SM_MOVEFAIL(28)`，且走位后再转身与簇已到达互斥；
+  装置固定用原地转身形态 (a)。`wait_idents` 是累计口径（登录批自带 766/54），簇完整性只由 `diff` 判，
+  `extract_cluster` **以 633 为锚**向后取紧邻的 634→766→54，登录批前缀不干扰（P1-2）。
 - 自环路线（`Q012→Q012`）与目标格不可走的路线在 `pick` 阶段被排除。
 - `capture` 为 WINDOW-ONLY：本装置自测不覆盖起栈/摆位/probe 真跑，只覆盖计划形状。
 - 若窗口内 `counters` 因窗口截取（`--tick-from/--tick-to`）选错段，先修窗口再判，不该放宽判据。
 
-## 自检覆盖（`--selftest`，20 项）
+## 自检覆盖（`--selftest`，31 项）
 
-路线分词（三组分隔符、`->` 不进食目标图名）3 项；可走格位语义与选图（含不可走路线跳过、
-起点可走、填充图、两臂布局、`zone_slice_layout.py` 注入）7 项；场景形状 1 项；
-帧 diff（归一后 PASS / body 变异 FAIL / 缺簇 FAIL）3 项；计数（零 PASS / 非零 FAIL）2 项；
-capture 计划形状 2 项；缺工具 fail-closed 1 项；另含布局来源与替换确定性断言。
-红检（实测）：`SEP_DST_MAP` 去掉 `-`/`>` ⇒ 2 项红；可走位恒 False ⇒ `walk.open_cell` 红；
-`normalize` 不归一 634 ⇒ diff PASS 用例红；`counters` 吞非零 ⇒ `counters.fail_nonzero` 红。
+路线分词（三组分隔符、`->` 不进食目标图名）3 项；可走格位语义与选图 8 项（不可走路线跳过、
+落点=路线格、起点可走、边界路线格 x=0（P2-1 回归）、填充图、自动填充）；两臂布局 3 项
+（含 `zone_slice_layout.py` 注入与来源断言）；场景形状 3 项（2 步：`CM_TURN` 单发 +
+`wait_idents` 簇四帧）；帧 diff 4 项（归一后 PASS / body 变异 FAIL / 缺簇 FAIL /
+登录批 766/54 前缀不干扰（P1-2 回归，633 锚））；输入与占位符 5 项（缺 pick/frames/diff
+输入 ⇒ `RigError` rc=2，不是 traceback；`--apply` 前占位符扫描）；计数 2 项（零 PASS /
+非零 FAIL）；capture 计划形状 2 项；缺 slice 工具 fail-closed 1 项。
+红检（实测，六变异各一或多项红）：`SEP_DST_MAP` 去掉 `-`/`>` ⇒ `routes.*` 2 项 + pick 2 项红；
+可走位恒 True ⇒ `walk.at_honors_bank_bit` 红；`normalize` 不归一 634 ⇒ diff PASS 用例红；
+`counters` 吞非零 ⇒ `counters.fail_nonzero` 红；`extract_cluster` 退回首现口径 ⇒
+`diff.login_prefix_766_54_normalized` 红；`find_placeholders` 失效 ⇒ `placeholder.find` 红。

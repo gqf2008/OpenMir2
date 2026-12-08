@@ -153,10 +153,6 @@ def read_map_cell(path, w, h, x, y):
 
 # ---------------------------------------------------------------- pick
 
-def _neighbors(x, y):
-    return [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
-
-
 def pick_source(args):
     envir = args.envir
     mapdir = args.mapdir
@@ -192,14 +188,12 @@ def pick_source(args):
         dcell = read_map_cell(dst_map_file, dw, dh, r["dst_x"], r["dst_y"])
         if not dcell or not dcell["walkable"]:
             continue
-        starts = [(x, y) for (x, y) in _neighbors(r["src_x"], r["src_y"])
-                  if read_map_cell(src_map_file, w, h, x, y)["walkable"]]
-        if not starts:
-            continue
-        sx, sy = starts[0]
+        # 触发形态 (a)：placement 直接放路线格本身，只发 CM_TURN（转身→walk_route_check）。
+        # 走位触发会先换图并回 SM_MOVEFAIL(28)（旧图请求格 vs 新图落点），且 walk-then-turn
+        # 互斥（簇在走位步已到）⇒ 不采用。
         candidates.append({
             "src_map": src, "src_w": w, "src_h": h,
-            "route": r, "start": {"x": sx, "y": sy},
+            "route": r,
             "dst_w": dw, "dst_h": dh,
         })
     if not candidates:
@@ -222,7 +216,7 @@ def pick_source(args):
         "filler_map": filler,
         "layouts": layouts,
         "placement": {"map": cand["src_map"],
-                      "x": cand["start"]["x"], "y": cand["start"]["y"]},
+                      "x": cand["route"]["src_x"], "y": cand["route"]["src_y"]},
         "scenario_steps": _scenario_steps(cand),
         "env": {
             "MIR2_ZONES_zone0_arm": layouts["zone0_arm"]["mir2_zones"],
@@ -312,18 +306,17 @@ def _make_layouts(args, cand, filler):
 def _scenario_steps(cand):
     r = cand["route"]
     packed = (r["src_y"] << 16) | r["src_x"]
-    # probe DSL：每步只允许一个动作键 ⇒ send 与 wait_for 必须拆步。
+    # 触发形态 (a)：角色**已站在路线格**（placement=路线格），只发一次原地 CM_TURN：
+    # ClientChangeDir 在 Walk(RM_TURN) 前做 walk_route_check ⇒ 命中 MapRoute ⇒ 换图簇。
+    # 不用 wait_for（只认步起始之后的单帧）：登录批自带 766/54，且簇与 SM_TURN/+GD 顺序
+    # 不应作为触发判据；wait_idents 是累计口径（全到即可），簇的完整性交给 diff。
     return [
-        {"send": {"ident": CM_WALK, "recog": packed, "param": 0},
-         "note": "走上路线格 (%d,%d)" % (r["src_x"], r["src_y"])},
-        {"wait_for": {"frame_class": "server_ack_time", "body_text_contains": "+GD/"},
-         "timeout_ms": 3000,
-         "note": "oracle CM_WALK 成功回 +GD/TICK（自身不发 SM_WALK）"},
         {"send": {"ident": CM_TURN, "recog": packed, "param": 0, "tag": 0},
-         "note": "原地转身触发 walk_route_check（oracle ClientChangeDir 在 Walk(RM_TURN) 前查 MapRoute）"},
-        {"wait_for": {"idents": 634},
-         "timeout_ms": 5000,
-         "note": "换图簇 633→634→766→54；等 634 即两帧都到"},
+         "note": "原地转身触发 walk_route_check（placement=路线格 (%d,%d)；tag=0 为方向）"
+                 % (r["src_x"], r["src_y"])},
+        {"wait_idents": {"idents": [633, 634, 766, 54]},
+         "timeout_ms": 8000,
+         "note": "累计等换图簇四帧（633/634 只来自换图；766/54 登录批也会出现，不影响全到判据）"},
     ]
 
 
@@ -355,7 +348,19 @@ def gen_scenario(pick_doc, out_path):
 
 # ---------------------------------------------------------------- frames diff
 
+def load_json_input(path, what):
+    if not os.path.isfile(path):
+        fail("缺输入文件（%s）：%s" % (what, path))
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except ValueError:
+        fail("输入不是合法 JSON（%s）：%s" % (what, path))
+
+
 def load_frames(path):
+    if not os.path.isfile(path):
+        fail("缺 frames.ndjson：%s" % path)
     rows = []
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -370,22 +375,30 @@ def load_frames(path):
 
 
 def extract_cluster(rows):
-    """取第一段连续 633→634→766→54（中间允许 11029 等其它帧）；缺任一 ⇒ None。"""
-    idx = {}
+    """**以 633 为锚**向后取紧邻的 634→766→54（缺任一 ⇒ 换下一个 633；全无 ⇒ None）。
+
+    不能按「每个 ident 首现」取：登录批（enter::apply）自带 766/54，实测在簇之前
+    （真实采集第 11/12 帧），首现口径会把完美簇判成「不完整」（review 860b4c45 P1-2）。
+    """
+    want_tail = list(TRANS_MAP_CLUSTER[1:])
     for i, r in enumerate(rows):
-        ident = r.get("ident")
-        if ident in TRANS_MAP_CLUSTER and ident not in idx:
-            idx[ident] = i
-    if len(idx) != len(TRANS_MAP_CLUSTER):
-        return None
-    order = [idx[k] for k in TRANS_MAP_CLUSTER]
-    if order != sorted(order):
-        return None
-    lo, hi = order[0], order[-1]
-    cluster = [r for r in rows[lo:hi + 1] if r.get("ident") in TRANS_MAP_CLUSTER]
-    if [r["ident"] for r in cluster] != list(TRANS_MAP_CLUSTER):
-        return None
-    return cluster
+        if r.get("ident") != TRANS_MAP_CLUSTER[0]:
+            continue
+        picked = [i]
+        j = i + 1
+        ok = True
+        for ident in want_tail:
+            k = j
+            while k < len(rows) and rows[k].get("ident") != ident:
+                k += 1
+            if k >= len(rows):
+                ok = False
+                break
+            picked.append(k)
+            j = k + 1
+        if ok:
+            return [rows[k] for k in picked]
+    return None
 
 
 def normalize(frame):
@@ -523,9 +536,29 @@ def capture_plan(args, pick_doc, scenario_path):
     }
 
 
+PLACEHOLDER_RE = __import__("re").compile(r"<[^<>]+>")
+
+
+def find_placeholders(argv):
+    """--apply 前扫残留占位符（<rust-root>/<mir2_test_db>/<char>/<account> 等）。"""
+    leftovers = []
+    for tok in argv:
+        leftovers.extend(PLACEHOLDER_RE.findall(str(tok)))
+    return leftovers
+
+
 def run_capture(args, plan):
     """WINDOW-ONLY：两臂顺序 起栈→摆位→probe→收栈。"""
     import shlex
+    # 占位符未替换 ⇒ 装置自己的 fail-closed（错误不留给 PowerShell 侧）
+    probe_argv = [str(x) for x in plan["placement"]["cmd"]]
+    leftovers = find_placeholders(probe_argv)
+    leftovers.extend(find_placeholders([str(x) for x in plan["probe"]["cmd"]]))
+    for step in list(plan["start"]) + list(plan["stop"]):
+        leftovers.extend(find_placeholders([str(step)]))
+    if leftovers:
+        fail("--apply 前仍有占位符未替换：%s（先给 --db/--char/--account/--start-cmd/--stop-cmd 实值）"
+             % sorted(set(leftovers)))
     for arm, spec in plan["arms"].items():
         env = dict(os.environ)
         env.update({k: v for k, v in plan["env"].items()})
@@ -612,9 +645,15 @@ def selftest():
                    walkable=lambda x, y: not (x == 5 and y == 5))
         _write_map(os.path.join(mapdir, "D.map"), 16, 16)
         _write_map(os.path.join(mapdir, "0.map"), 16, 16)
+        _write_map(os.path.join(mapdir, "E.map"), 16, 16)
         with open(os.path.join(envir, "MapInfo.txt"), "w", encoding="gbk", newline="") as f:
-            f.write("[S 测试图] DAY\n[D 目标图] DAY\n[0 填充图] DAY\n"
-                    "S\t6,6\t->\tD\t3,4\nS\t5,5\t->\tD\t1,1\n")  # 第二条源格不可走 ⇒ 应被跳过
+            f.write("[S 测试图] DAY\n"
+                    "[D 目标图] DAY\n"
+                    "[0 填充图] DAY\n"
+                    "[E 边界图] DAY\n"
+                    "S	6,6	->	D	3,4\n"
+                    "S	5,5	->	D	1,1\n"
+                    "E	0,5	->	D	3,4\n")  # 第二条源格不可走 ⇒ 跳过；E 在边界（P2-1 回归）
         stub = _stub_slice_tool(os.path.join(tmp, "stub_slice.py"))
 
         import types
@@ -626,8 +665,13 @@ def selftest():
         A2 = types.SimpleNamespace(envir=envir, mapdir=mapdir, map=None, prefer=None,
                                    filler=None, slice_layout=stub,
                                    allow_layout_fallback=False)
-        doc2 = pick_source(A2)
-        chk(doc2["filler_map"] in ("0", "D"), "pick.auto_filler", doc2["filler_map"])
+        try:
+            doc2 = pick_source(A2)
+        except RigError as e:
+            chk(False, "pick.auto_filler", str(e))
+            doc2 = None
+        if doc2 is not None:
+            chk(doc2["filler_map"] in ("0", "D"), "pick.auto_filler", doc2["filler_map"])
 
         # 可走格语义直检（0x8000 位）：(5,5) 人为设障 ⇒ 不可走；(6,6) ⇒ 可走
         w0, h0 = map_dims(os.path.join(mapdir, "S.map"))
@@ -636,13 +680,28 @@ def selftest():
         chk(read_map_cell(os.path.join(mapdir, "S.map"), w0, h0, 6, 6)["walkable"] is True,
             "walk.open_cell")
 
-        doc = pick_source(A)
+        try:
+            doc = pick_source(A)
+        except RigError as e:
+            chk(False, "pick.main_path", str(e))
+            doc = None
+        if doc is None:
+            raise SystemExit(2)
         chk(doc["source"]["route"]["src_x"] == 6 and doc["source"]["route"]["src_y"] == 6,
             "pick.skips_unwalkable_route", doc["source"]["route"])
         chk(doc["placement"]["map"] == "S", "pick.placement_map", doc["placement"])
         st = doc["placement"]
+        # P1-1：placement 就是路线格本身（触发形态 (a)），不是邻格
+        chk(st["x"] == 6 and st["y"] == 6, "pick.placement_is_route_cell", st)
         cell = read_map_cell(os.path.join(mapdir, "S.map"), 16, 16, st["x"], st["y"])
         chk(cell["walkable"], "pick.start_walkable", st)
+
+        # P2-1 回归：源格在边界（x=0）且无需求邻格 ⇒ 仍须选得出，不得空指针
+        Bnd = types.SimpleNamespace(**vars(A))
+        Bnd.map = "E"
+        docb = pick_source(Bnd)
+        chk(docb["placement"] == {"map": "E", "x": 0, "y": 5}, "pick.boundary_route_cell",
+            docb["placement"])
         chk(doc["layouts"]["zone0_arm"]["mir2_zones"].startswith("0:S="), "layout.zone0_arm",
             doc["layouts"]["zone0_arm"]["mir2_zones"])
         chk(doc["layouts"]["zone1_arm"]["mir2_zones"].startswith("0:0="), "layout.zone1_arm",
@@ -652,8 +711,14 @@ def selftest():
         scen_path = os.path.join(tmp, "scen.json")
         gen_scenario(doc, scen_path)
         scen = json.load(open(scen_path, encoding="utf-8"))
-        chk(scen["placement"] == doc["placement"] and len(scen["steps"]) == 4,
+        steps = scen["steps"]
+        chk(scen["placement"] == doc["placement"] and len(steps) == 2,
             "scenario.shape", scen)
+        chk("send" in steps[0] and steps[0]["send"]["ident"] == CM_TURN
+            and "wait_for" not in steps[0], "scenario.turn_only", steps[0])
+        chk("wait_idents" in steps[1]
+            and steps[1]["wait_idents"]["idents"] == list(TRANS_MAP_CLUSTER)
+            and steps[1].get("timeout_ms") == 8000, "scenario.wait_cluster_idents", steps[1])
 
         # 2) frames diff：同簇不同 ActorId ⇒ PASS；改 body ⇒ FAIL；缺簇 ⇒ FAIL
         def frame(ident, recog, body, seq):
@@ -685,6 +750,36 @@ def selftest():
         rep = diff_arms(p0, p1)
         chk(rep["verdict"] == "FAIL" and "簇不完整" in rep["reason"],
             "diff.fail_incomplete_cluster", rep)
+
+        # P1-2 回归：登录批先到 766/54（真实采集第 11/12 帧），簇按 633 锚仍须判齐
+        login = [frame(766, 9, "", 1), frame(54, -2, "cc", 2)]
+        pf = os.path.join(tmp, "login_prefix.ndjson")
+        with open(pf, "w", encoding="utf-8", newline="") as f:
+            for r in login + f0:
+                f.write(json.dumps(r) + chr(10))
+        # 两臂只差"登录前缀在不在"：正确实现两边都从 633 锚取同一簇 ⇒ PASS；
+        # 首现口径会把登录批的 766/54 当簇头 ⇒ recog 不同 ⇒ FAIL（牙）
+        rep = diff_arms(pf, p0)
+        chk(rep["verdict"] == "PASS" and rep["idents"] == list(TRANS_MAP_CLUSTER),
+            "diff.login_prefix_766_54_normalized", rep)
+
+        # P2-2 回归：缺输入文件 ⇒ RigError（rc=2），不是 traceback rc=1
+        missing = os.path.join(tmp, "no_such.ndjson")
+        for name, fn in (("input.missing_json", lambda: load_json_input(missing, "pick")),
+                         ("input.missing_frames", lambda: load_frames(missing)),
+                         ("input.missing_diff_arm", lambda: diff_arms(missing, missing))):
+            try:
+                fn()
+                chk(False, name)
+            except RigError:
+                chk(True, name)
+
+        # P2-3：--apply 前占位符扫描
+        left = find_placeholders(["python", "probe.py", "--db", "<mir2_test_db>",
+                                  "--char", "x", "--start", "<rust-root>/target/x.exe"])
+        chk("<mir2_test_db>" in left and "<rust-root>" in left, "placeholder.find", left)
+        chk(find_placeholders(["python", "--db", "mir2_test_data", "--char", "x"]) == [],
+            "placeholder.none")
 
         # 3) counters
         header = "tick\tinbound_enqueued\t%s" % COUNTER_COLUMN
