@@ -10180,11 +10180,8 @@ fn handle_query_bag_cmd(
     //     本机 `Environment.TickCount` 为负（uptime > 2^31 ms）⇒ **首查即限频**（oracle 线上行为）。
     //   · 时钟是 int32 开机毫秒、C# int 减法 unchecked 回绕 ⇒ [`query_bag_due`] 用 `wrapping_sub`。
     let now_i32 = query_bag_now_i32();
-    // 红阶段保留旧口径：`None`（未查过）直接放行——与 oracle ctor=0 不等价（本卡要修的缺陷）。
-    if sg
-        .query_bag_items_tick
-        .is_some_and(|t| !query_bag_due(now_i32, t as i32))
-    {
+    let tick_i32 = sg.query_bag_items_tick.map(|v| v as i32).unwrap_or(0);
+    if !query_bag_due(now_i32, tick_i32) {
         // `PlayObject.Message.cs:793`：限频内 `SysMsg(MessageSettings.QUERYBAGITEMS,
         // MsgColor.Red, MsgType.Hint)` ⇒ `RM_SYSMESSAGE` ⇒ `SM_SYSMESSAGE(100)`，
         // `Recog` = 自己、`Param = MakeWord(RedMsgFColor, RedMsgBColor)`、`Series=1`。
@@ -10194,8 +10191,7 @@ fn handle_query_bag_cmd(
             u16::from(colors.red_b),
             &gbk_encode(query_bag_message),
         );
-        if let Some(tx) = route_to_gate(gates, gate_idx, socket, "CM_QUERYBAGITEMS 限频提示")
-        {
+        if let Some(tx) = route_to_gate(gates, gate_idx, socket, "CM_QUERYBAGITEMS 限频提示") {
             let _ = tx.send(SimToGate::SendFrame { socket, body });
         }
         glog!(
@@ -85867,7 +85863,10 @@ SendRefMsgRange=15
                 u16::from(colors.red_f) | (u16::from(colors.red_b) << 8),
                 "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
             );
-            assert_eq!(cm.param, 14_591, "MakeWord(0xFF,0x38)=14591（窗口 login_only 的 oracle 线上值）");
+            assert_eq!(
+                cm.param, 14_591,
+                "MakeWord(0xFF,0x38)=14591（窗口 login_only 的 oracle 线上值）"
+            );
             let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
             assert_eq!(
                 text,
