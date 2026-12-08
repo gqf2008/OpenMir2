@@ -381,7 +381,18 @@ async fn query_chr(
         // 先做内存索引查询（0 SQL），再取连接——峰值期不白占池槽。
         let quicks = db.find_by_account(&account).await;
         // **card/selectchr-roundtrip**：整条查询复用一条连接（不开事务）。
-        let mut conn = db.acquire().await?;
+        // **card/openmir2-dbsrv-acquire-closed-pool-empty-list**：取连接失败（池已关/MySQL 停）按
+        // C# `Open` 失败口径处理——每个 `GetBy` 返 default、`result` 保持 false ⇒ 逐行跳过、
+        // 照常回 `SM_QUERYCHR` 空列表（UserService.cs QueryChr；错误只记 stderr，不上抛）。
+        let mut conn = match db.acquire().await {
+            Ok(c) => Some(c),
+            Err(e) => {
+                log::error(&format!(
+                    "[QueryChr] 取连接失败（C# Open 失败同口径：逐行跳过、照常回空列表）: {e:#}"
+                ));
+                None
+            }
+        };
         // oracle `QueryChr` 的 `bool result` 是**粘性**的（`GetRecord` 只在 `dr.Read()` 时置真、
         // 从不重置）：全部 `GetBy` 因 `Open` 失败返回 `default` 时它保持 false ⇒ 逐行跳过、
         // 照常回空列表；一旦某行成功过，后续失败/无行会让 `humRecord=null` ⇒
@@ -394,23 +405,27 @@ async fn query_chr(
                 q.name_text,
                 q.index
             ));
-            let rec = match db.record_get_by_on(&mut conn, q.index).await {
-                Ok(rec) => {
-                    // C# `GetBy`：`nIndex <= 0` 显式 `success=false`；`dr.Read()` 才置真。
-                    if q.index <= 0 {
-                        result = false;
-                    } else if rec.is_some() {
-                        result = true;
+            let rec = match conn.as_mut() {
+                Some(c) => match db.record_get_by_on(c, q.index).await {
+                    Ok(rec) => {
+                        // C# `GetBy`：`nIndex <= 0` 显式 `success=false`；`dr.Read()` 才置真。
+                        if q.index <= 0 {
+                            result = false;
+                        } else if rec.is_some() {
+                            result = true;
+                        }
+                        rec
                     }
-                    rec
-                }
-                Err(e) => {
-                    // C# `GetRecord`：`Open` 失败返回 `default`、**不改 success**（LB-02 更正节）。
-                    log::error(&format!(
-                        "[QueryChr]   GetBy 失败（C# Open 失败同口径，result={result}）: {e:#}"
-                    ));
-                    None
-                }
+                    Err(e) => {
+                        // C# `GetRecord`：`Open` 失败返回 `default`、**不改 success**（LB-02 更正节）。
+                        log::error(&format!(
+                            "[QueryChr]   GetBy 失败（C# Open 失败同口径，result={result}）: {e:#}"
+                        ));
+                        None
+                    }
+                },
+                // 连接都取不到 ⇒ 等同 C# `Open` 失败：`GetBy` 返 `default`、**不改 result**。
+                None => None,
             };
             // 日志口径照抄 C# 的 `$"...result={result}"`（.NET 布尔渲染 True/False），
             // 便于把两侧日志按行 diff 当证据用。
@@ -440,7 +455,11 @@ async fn query_chr(
             if nchr >= 2 {
                 continue;
             }
-            let ch = match db.get_query_char_on(&mut conn, index).await {
+            let Some(c) = conn.as_mut() else {
+                // 连接不可用时 `result` 恒 false、上一步已 `continue`；这里仅是类型层兜底。
+                continue;
+            };
+            let ch = match db.get_query_char_on(c, index).await {
                 Ok(Some(ch)) => ch,
                 // C# `GetQryChar` 无行返回 false（基线 118c09048；三态 deda2beca 为 Missing）
                 // ⇒ QueryChr 记 Warn、跳过该角色，循环结束照常回 `SM_QUERYCHR`（不整条命令失败）。
