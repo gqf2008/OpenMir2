@@ -1,4 +1,4 @@
-# A2 oracle 臂「990 账号获取玩家数据失败」诊断
+# A2 oracle 臂「获取玩家数据失败」诊断（990 条 WARN / 518 个唯一账号）
 
 - 卡：`openmir2-csharp-gamesvr-db-answer-mismatch`（issue entry `5d104347`，L，window_required=true）
 - 执行人：openmir2-29（principal `openmir2-29`）；**只读诊断，C# 零改动**
@@ -11,7 +11,7 @@
 
 - **不是装置不匹配**：DBSrv 侧 995/995 全回、`load_responded_fail=0`、watchdog `slow=0`（max 426ms）；DB 里 999 个 loadbot 角色在册；MySQL 连接 15/151、`Connection_errors_max_connections=0`。装置（hook 影子、端口、账号、DB 路由）全部按预期。
 - **不是应答解码/匹配错配**：`QueryId`、`Sign`（低 16 位 = `queryId ^ 170`）、`Ident=1100`、`Recog=1`、`ChrName` 的 Encode/DeCode、`ServerIndex`（该应答根本不含此字段）逐项核对一致（§1）；且有 18 条同一路径成功穿过全部校验。
-- **真实机理**：GameSvr 的 DB 应答**消费端**每 500ms 只处理 **1 条**（`CharacterDataProcessor` 500ms 周期 → `ProcessQueryQueue()` 单条出队），即 **2 条/s 的硬上限**；而 `ProcessHumans` 对每个用户 **50 × 200ms = 10s** 内拿不到 `LoadPlayDataMap` 条目就计「获取玩家数据」失败并主动断连（`WorldServer.cs:507`）。1000 并发 ⇒ 10s 内最多消化 ≈20 条，实测 **18** 条进世界（§3 时间序），其余 990 条被主动关闭。
+- **真实机理**：GameSvr 的 DB 应答**消费端**每 500ms 只处理 **1 条**（`CharacterDataProcessor` 500ms 周期 → `ProcessQueryQueue()` 单条出队），即 **2 条/s 的硬上限**；而 `ProcessHumans` 对每个用户 **50 × 200ms = 10s** 内拿不到 `LoadPlayDataMap` 条目就计「获取玩家数据」失败（WARN 共 **990 条 / 518 个唯一账号**，见 §3）。**连接不是 GameSvr 断的**：`SendOutConnectMsg` 是桩（只打「待实现」、不发断线帧，见 §3/§5）。1000 并发 ⇒ 10s 内最多消化 ≈20 条，实测 **18** 条进世界（§3 时间序）。
 - 附带：`WorldServer.cs:543 LoadPlayList.RemoveAt(i)` 越界是**独立的 C# 缺陷**（有 `LoadPlayerQueue` 时每 200ms 抛一次，实测 1271 次），它把主循环打穿、放大故障，但不是进世界失败的首因。
 
 > 结论口径：按本卡三选一 = **oracle 行为**；若项目目标是「C# 参考栈跑 1000 档」，则它同时是一条**容量缺陷**结论（需改消费者批量/频率与放弃阈值口径——本卡不改码）。
@@ -42,7 +42,7 @@
 ```
 WorldServer.ProcessHumans()             src/GameSrv/Word/WorldServer.cs:487  每 200ms 一次
   └ GetPlayData(queryId)                :512 → PlayerDataService.cs:57      查 LoadPlayDataMap
-     └ 失败 FailCount++                 :497-509，≥50（=10s）记「获取玩家数据失败」并 SendOutConnectMsg
+     └ 失败 FailCount++                 :497-509，≥50（=10s）记「获取玩家数据失败」，随后 SendOutConnectMsg（桩：不发断线帧）
   └ LoadPlayList.RemoveAt(i)            :543  ← 越界异常（LoadPlayerQueue 非空时每 200ms 一次）
 
 CharacterDataProcessor (PeriodicTimer 500ms)  src/GameSrv/Word/Threads/CharacterDataProcessor.cs:10
@@ -61,7 +61,7 @@ DBSrv 回包构造/签名                      src/DBSrv/Services/Impl/DataServi
 
 1. **成功样本时间序**（`tier-1000/bots.log`「成功进入游戏」）：22:46:30.295 → 22:46:40.256，共 **18** 条，间隔 0.5–0.9s ⇒ 与 2/s 单条消费吻合。
    - 成功账号：loadbot 2/3/7/8/11/14/17/18/21/23/26/28/29/33/34/38/47/306（皆窗口最早入队的一批）。
-2. **失败样本**：GameSvr 22:46:39.058–22:46:59.138 对 **990** 个账号打印「获取玩家数据[loadbotN]失败」；`FailCount` 起算时刻 ≈ 各自请求后 10s（首批请求 22:46:27，首批失败 22:46:39，吻合）。
+2. **失败样本**：GameSvr 22:46:39.058–22:46:59.138 打印 **990 条**「获取玩家数据[loadbotN]失败」WARN，去重后**唯一账号 518**（重复 1–6 次/账号）；`FailCount` 起算时刻 ≈ 各自请求后 10s（首批请求 22:46:27，首批失败 22:46:39，吻合）。同一日志「待实现」990 条与 WARN 1:1——`SendOutConnectMsg` 是**桩**（`src/M2Server/Net/TCP/TCPNetChannel.cs:388-401`，`AddGateBuffer` 被注释）；bots 侧 1000 条「关闭连接」出现在首抛后 28s（22:47:26–46），RunGate 日志该时段无逐连接关闭行 ⇒ **关闭来源=网关侧超时、未定源，不作归因**。
 3. **不是字段/数据差异**：
    - `mir2_test_db.characters` 有 999 个 loadbot 角色（`ServerIndex` 全 0），`characters_indexes` 7340 行。
    - 其中 122 个角色 `Level>0`，但**只有 17 个成功**（成功集里 loadbot306 `Level=0/MapName=NULL`，与多数失败账号同形却成功）⇒ 成功与否不由角色数据形态决定。
@@ -75,7 +75,7 @@ DBSrv 回包构造/签名                      src/DBSrv/Services/Impl/DataServi
 | 臂 | 参数 | 预期（2/s 上限判据） |
 | --- | --- | --- |
 | R0 对照 | `-Tiers 10` | 10/10 进世界（10×0.5s=5s < 10s 放弃窗） |
-| R1 判别 | `-Tiers 40` | 进世界 ≈20（实测 18–20），其余 ≈20 记「获取玩家数据失败」并被主动断连；DBSrv `load_request_seen/responded_ok≈40/40、fail=0` |
+| R1 判别 | `-Tiers 40` | 进世界 ≈20（实测 18–20），其余 ≈20 记「获取玩家数据失败」WARN（连接关闭来源见 §5：网关侧超时、未定源）；DBSrv `load_request_seen/responded_ok≈40/40、fail=0` |
 | R2（可选，需诊断构建） | 打开 GameSvr Debug 日志 | 「查询玩家数据任务ID」与「执行任务Id」速率 ≈2/s 直接可数 |
 
 判定：R0 全进 + R1 ≈20 进/20 失败 ⇒ 「2/s 串行消费 × 10s 放弃」成立；R1 若全进或全败则回到本报告 §1 复核。
@@ -93,3 +93,11 @@ DBSrv 回包构造/签名                      src/DBSrv/Services/Impl/DataServi
 - `A2/v2-csharp-tier-1000/tier-1000/{bots.log,bots_runtime.json,load_stats.ndjson}`
 - `A2/v2-csharp-tier-1000/csharp-logs/{GameSvr.out.log,DBSrv.out.log,LoginSrv.out.log,LoginGate.out.log,SelGate.out.log}`
 - DB 只读核对：`mir2_test_db.characters`（999 loadbot 角色 / 122 Level>0）、`characters_indexes`（7340 行）
+
+
+## 7. 勘正（2026-12-08，依据 cc 只读诊断）
+
+- 依据：`docs/issues/openmir2-world-removeat-oob-under-deny.md`（branch `card/removeat-oob-diagnosis` @ `43714af2e`；卡 `openmir2-world-removeat-oob-under-deny`，issue `09527a6e`）。
+- ① 旧稿把 WARN 行数（990）当账号数；实为 **990 条 WARN、518 个唯一账号**（重复 1–6 次/账号）。
+- ② 旧稿称连接由 GameSvr 发出断线帧；**不成立**：`SendOutConnectMsg` 是桩（`src/M2Server/Net/TCP/TCPNetChannel.cs:388-401`，只打「待实现」、`AddGateBuffer` 被注释）；关闭来源=**网关侧超时、未定源**。
+- 不勘正：DBSrv 995/995/0、DB 999 个 loadbot 角色、GameSvr 消费端 2/s 硬上限（实测 18 人/10s）、`WorldServer.cs:543 RemoveAt` 越界 1271 次（cc 报告 D1–D4 为其本因，本装置把缺陷推到必现）。
