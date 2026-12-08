@@ -33,6 +33,7 @@
   T9 `--tier R` + stamp 存在 ⇒ rc=0 且 `<run-dir>-dry-run/build.json` 落盘（head/sha256）；
   T10 `--tier R` + stamp 缺失 ⇒ rc=2 且点名 `binary_identity=missing`（R 级证据缺身份不许 PASS）；
   T11 `--tier L`（默认）+ stamp 缺失 ⇒ rc=0 仅标记；T12 L 级 + stamp 存在 ⇒ build.json=stamp 拷贝。
+  T13 `--rng-align bogus` ⇒ rc=2；T14 `--rng-align report` + dry-run ⇒ rc=0 且计划命令自动带 `--rng-log`。
   （卡 `openmir2-harness-stop-and-evidence`；stamp 路径用 `WINDOW_BUILD_STAMP` 覆盖，不碰真实 target/。）
 
 红检（变异见卡 `openmir2-runbatch-dryrun-password` 的 patch body；T5 的变异见卡
@@ -493,6 +494,25 @@ def main():
                   "rc=%r" % (rc,))
         finally:
             os.environ.pop("WINDOW_BUILD_STAMP", None)
+
+        # ---- T13/T14：--rng-align 接线（卡 openmir2-rng-crossside-alignment 接线阶段）----
+        # T13：非法取值 ⇒ rc=2（在起栈/清单解析之前就 die）。
+        rc, out, err = run_batch(["--rng-align", "bogus", "--list"], with_password=False)
+        check("T13 --rng-align 非法取值 ⇒ rc=2 且点名 --rng-align",
+              rc == 2 and "--rng-align" in (out + err),
+              "rc=%r out=%s err=%s" % (rc, out[-200:], err[-200:]))
+
+        # T14：--rng-align report + dry-run ⇒ rc=0；PLAN 带 rng_align=report，
+        #      且因为缺流水无从比较，自动开 --rng-log（计划命令里要有）。
+        rd14 = os.path.join(tmp, "t14")
+        rc, out, err = run_batch(["--dry-run", "--no-preflight", "--rng-align", "report",
+                                  "--only", "login_only", "--run-dir", rd14],
+                                 with_password=False)
+        check("T14 --rng-align report + dry-run ⇒ rc=0", rc == 0,
+              "rc=%r stderr=%s" % (rc, err[-300:]))
+        check("T14 PLAN 带 rng_align=report", "rng_align=report" in out, out[-600:])
+        check("T14 自动开 --rng-log（计划命令含 --rng-log）",
+              "--rng-log" in out and "自动开 --rng-log" in out, out[-800:])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

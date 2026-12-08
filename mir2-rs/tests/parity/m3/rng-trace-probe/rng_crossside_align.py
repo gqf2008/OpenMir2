@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """rng_crossside_align — C#/Rust RNG trace 的**站点级**对齐比较器（原型）。
 
-卡：`openmir2-rng-crossside-alignment`（tier L，先设计 + 最小比较器；接线到
-run_batch / card_window 是另一张卡，本文件**不**被任何生产流程 import）。
+卡：`openmir2-rng-crossside-alignment`（tier L）。原型 head `cbda88d82` 已 approve；
+接线阶段起由 `tools/conformance/rng_align_step.py` 在对拍流程里经
+`run_batch.sh --rng-align off|report|judge` 调用（**默认 off ⇒ 行为不变**）。
 
 ## 判据边界（卡面 ④ 的硬要求）
 
@@ -40,6 +41,9 @@ run_batch / card_window 是另一张卡，本文件**不**被任何生产流程 
 * `unmatched`：不命中任何配对（**设计表缺口**，必须补表或补白名单，不许静默）。
 
 `absent` 与 `unmatched` 分开报：前者是「跑的场景没走到」，后者是「映射没定义」。
+**标记行**：`ISOLATE_ATTACK <seed> isolate_sites=<path>`（C# 隔离口径，`StartupHook.cs:303`
+写在同 log）是**已知**标记，跳过并记入 `markers`；**未知非 int 首行 rc=2**（fail-closed，
+不静默吞坏行）。
 
 ## 用法
 
@@ -499,6 +503,12 @@ class InputError(Exception):
     """输入不可比（文件坏 / 行坏 / 两侧不可对齐）。rc=2。"""
 
 
+#: trace 里允许与抽数行混排的**已知**标记行前缀（首列非 int）。
+#: 只收真实存在的：`ISOLATE_ATTACK` 由 C# hook 隔离口径写入（StartupHook.cs:303，无 tab）。
+#: 未知非 int 行一律 rc=2（fail-closed）：宁可判不了，不静默吞坏行。
+KNOWN_MARKERS = ("ISOLATE_ATTACK ",)
+
+
 class Row(object):
     __slots__ = ("seq", "kind", "arg", "value", "site", "nkind", "narg", "value_int")
 
@@ -566,10 +576,15 @@ class Trace(object):
                 try:
                     seq = int(parts[0])
                 except ValueError:
-                    # 标记行（如 `ISOLATE_ATTACK <seed> isolate_sites=<path>`）不进抽数表；
-                    # 与 rng_consumer_groups.iter_sites 的口径一致（首列非 int ⇒ 跳过）。
-                    self.markers.append(line)
-                    continue
+                    # 已知标记行（如 `ISOLATE_ATTACK <seed> isolate_sites=<path>`）不进抽数表；
+                    # 未知非 int 首列是坏行 ⇒ rc=2（fail-closed，不静默吞）。
+                    if any(line.startswith(m) for m in KNOWN_MARKERS):
+                        self.markers.append(line)
+                        continue
+                    raise InputError(
+                        "%s:%d: 未知非 int 首行（已知标记只有 %s）: %r"
+                        % (self.path, lineno, ", ".join(m.strip() for m in KNOWN_MARKERS),
+                           line[:160]))
                 if len(parts) < 5:
                     raise InputError("%s:%d: 数据行不足 5 列（seq/kind/arg/result/site）: %r"
                                      % (self.path, lineno, line[:160]))
@@ -759,15 +774,18 @@ def compare_traces(cs, rs, pairs=None, mode="structure"):
     report = {
         "mode": mode,
         "csharp": {"path": cs.path, "rows": len(cs.rows), "sites": len(cs.sites),
-                   "seed": cs.seed, "probe": list(cs.probe or [])},
+                   "seed": cs.seed, "probe": list(cs.probe or []),
+                   "markers": list(cs.markers)},
         "rust": {"path": rs.path, "rows": len(rs.rows), "sites": len(rs.sites),
-                 "seed": rs.seed, "probe": list(rs.probe or [])},
+                 "seed": rs.seed, "probe": list(rs.probe or []),
+                 "markers": list(rs.markers)},
         "diagnostics": {
             "seed_equal": cs.seed == rs.seed if (cs.seed is not None and rs.seed is not None) else None,
             "probe_equal": (list(cs.probe) == list(rs.probe)) if (cs.probe and rs.probe) else None,
             "total_rows_csharp": len(cs.rows),
             "total_rows_rust": len(rs.rows),
             "total_rows_delta": len(cs.rows) - len(rs.rows),
+            "markers": {"csharp": len(cs.markers), "rust": len(rs.markers)},
             "note": "seed/probe/总数只作诊断，不进入 verdict（卡面 ④）",
         },
         "classes": {},
@@ -906,6 +924,8 @@ def render_text(report, samples=5, out=sys.stdout):
     w("  probe : equal=%r\n" % (dg["probe_equal"],))
     w("  rows  : %d / %d  delta=%d\n" % (
         dg["total_rows_csharp"], dg["total_rows_rust"], dg["total_rows_delta"]))
+    w(("  markers: csharp=%d rust=%d（已知标记行，如 ISOLATE_ATTACK）" + chr(92) + "n") % (
+        dg["markers"]["csharp"], dg["markers"]["rust"]))
     w("  note  : %s\n" % dg["note"])
 
     w("\n[站点级分类]\n")
@@ -1149,6 +1169,15 @@ def selftest(verbose=False, out=sys.stdout):
         + "ISOLATE_ATTACK 123 isolate_sites=x" + chr(10),
         _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)]),
         0,
+    )
+
+
+    # 16. 红：未知非 int 首行（不是已知标记）⇒ rc=2，不静默吞坏行。
+    expect(
+        "unknown_marker_line",
+        _trace_text([(1, "Next(max)", 8, 0, dir_site_cs)]) + "BOGUS_MARKER x" + chr(10),
+        _trace_text([(1, "Next(max)", 8, 0, dir_site_rs)]),
+        2,
     )
 
     w = out.write
