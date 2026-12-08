@@ -95,5 +95,15 @@ cd mir2-rs && cargo run -p msgcodegen -- --check
 python -I -B tools/hygiene/docs_anchor_gate.py --prose --base <合并目标 ref>
 ```
 
-- 定向：`cargo test -p game-svr --lib zone_k_cm_softclose`（3 个用例）。
-- 结果：待窗口解除后回填（构建窗口排他期间只做代码/文档，不跑构建，总监 2026-12-08 通知）。
+- 实跑（2026-12-08，本 worktree `.worktrees/zone-cm-softclose`，私有 `CARGO_TARGET_DIR`；
+  证据在 `E:/UserTemp/zone-softclose-gates/`）：
+  - `cargo fmt --all -- --check` ⇒ rc=0；
+  - `cargo clippy --workspace --all-targets -- -D warnings` ⇒ rc=0；
+  - 定向 `cargo test -p game-svr --lib zone_k_cm_softclose` ⇒ 3 passed / 0 failed；
+  - `cargo test --workspace --no-fail-fast` ⇒ 166 段，**5341 passed / 0 failed / 376 ignored**；
+  - `cargo run -p msgcodegen -- --check` ⇒ rc=0；
+  - `docs_anchor_gate --prose --base walgit/master` ⇒ 检查 2 / 悬空 0 / GREEN。
+- **首轮红→绿（静态牙自身假红，非产品代码）**：首跑
+  `zone_k_cm_softclose_branch_precedes_unsupported_counter` 用 `find` 命中了 `CM_SAY` 支更靠前的
+  两处早退计数（`@`/越界「到达即按未接线处置」），`arm < tail` 假红；改 `rfind` 锚**尾部兜底**
+  并登记这两个早退点（commit `233e3ec36`）后重跑全套门全绿。
