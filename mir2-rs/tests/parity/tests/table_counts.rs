@@ -71,12 +71,33 @@ const REGISTERED_STDITEM_EXTRA: [(i32, &str); 12] = [
 const DATA_URL_DEFAULT: &str = "mysql://root@127.0.0.1:3306/mir2_data";
 const ORACLE_URL_DEFAULT: &str = "mysql://root@127.0.0.1:3306/mir2_test_data";
 
+/// 连接串脱敏：`mysql://user:pass@host:port/db` → `mysql://user:***@host:port/db`。
+///
+/// 任何日志/panic/证据里只许出现脱敏串（凭据不落日志）；无口令或不是
+/// `scheme://user[:pass]@host…` 形状时原样返回。口令里即使含未转义的 `@`，
+/// 也按 authority 段最后一个 `@` 切分（`@` 只可能是 userinfo/host 的分隔符）。
+fn redact_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let Some(at) = authority.rfind('@') else {
+        return url.to_string();
+    };
+    let (userinfo, hostport) = (authority[..at].to_string(), &authority[at + 1..]);
+    let Some(colon) = userinfo.find(':') else {
+        return url.to_string();
+    };
+    format!("{scheme}://{}:***@{hostport}{tail}", &userinfo[..colon])
+}
+
 async fn connect(url: &str, source: &str) -> sqlx::MySqlPool {
     sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(4)
         .connect(url)
         .await
-        .unwrap_or_else(|err| panic!("连接 {source} 失败（{url}）：{err}"))
+        .unwrap_or_else(|err| panic!("连接 {source} 失败（{}）：{err}", redact_url(url)))
 }
 
 /// `stditems` 的 `(Id, Name)` 全集（SQL 层，用于两库差集判定）。
@@ -88,6 +109,27 @@ async fn stditem_id_name(pool: &sqlx::MySqlPool) -> BTreeSet<(i32, String)> {
     rows.iter()
         .map(|row| (row.get::<i32, _>("Id"), row.get::<String, _>("Name")))
         .collect()
+}
+
+/// 脱敏本身必须可判红：把 `redact_url` 改成直通 ⇒ 本用例红。
+#[test]
+fn redact_url_masks_password_only() {
+    let masked = redact_url("mysql://root:s3cr3t@127.0.0.1:3306/mir2_data");
+    assert_eq!(masked, "mysql://root:***@127.0.0.1:3306/mir2_data");
+    assert!(!masked.contains("s3cr3t"), "脱敏后不得含口令：{masked}");
+    assert!(
+        masked.contains("127.0.0.1:3306") && masked.contains("/mir2_data"),
+        "主机与库名必须保留：{masked}"
+    );
+    // 无口令 / 无 userinfo：原样返回，不得误伤。
+    assert_eq!(
+        redact_url("mysql://root@127.0.0.1:3306/mir2_data"),
+        "mysql://root@127.0.0.1:3306/mir2_data"
+    );
+    assert_eq!(
+        redact_url("mysql://127.0.0.1:3306/mir2_data"),
+        "mysql://127.0.0.1:3306/mir2_data"
+    );
 }
 
 #[tokio::test]
