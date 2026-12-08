@@ -662,6 +662,9 @@ enum RouteOutcome {
     /// （`PlayObject.cs:3787-3796`）⇒ 调用方回滚、不发移动帧；oracle **仍执行**
     /// `AutoGetExpTick = GetTickCount()`。
     RolledBack,
+    /// **P2-5a**：至少一条 `MapRoute` 的目标图不归本 World ⇒ 记 `MapHandoffIntent`（三段提交
+    /// 的源端起点）。**不回滚走位、不记 `MapChange`、不发换图帧**；客户端这一拍只看到普通移动。
+    Handoff,
 }
 
 /// [`World::walk_route_check`] 的结果（`CM_TURN` 原地转身的路线检查）。
@@ -1308,6 +1311,11 @@ pub struct SimState {
     /// （仍归本区、仍在本 World 模拟；源区快照据此把它算进 outgoing 带）。
     /// `world-bevy` 不认识"区"类型 ⇒ 用裸矩形，由宿主（game-svr）在每区世界构造时设置。
     pub zone_bounds: Option<(usize, (i32, i32, i32, i32))>,
+    /// **P2-5a**：map handoff 开关（`MIR2_MAP_HANDOFF=1` 时宿主置真；缺省 false ⇒ 零行为变化）。
+    /// 关 ⇒ 外图目标仍走 P2-3a 的 fail-closed（回滚/静默）。
+    map_handoff_enabled: bool,
+    /// **P2-5a**：`(本节点号, 落点归属谓词)`；`None` ⇒ 用 `is_map_owned`（map 级）。
+    map_handoff_router: Option<(u32, std::sync::Arc<dyn crate::session::MapHandoffRouter>)>,
     /// **地图归属（P2-3a）**：`owned_maps[map_id]` = 本 World 是否拥有该图。
     ///
     /// 长度恒等于 [`SimState::maps`]；缺省全 `true`（单片/既有行为逐字节不变）。
@@ -2028,6 +2036,52 @@ impl SimState {
         self.unowned_refusal_count += 1;
     }
 
+    /// **P2-5a**：开/关 map handoff（宿主按 `MIR2_MAP_HANDOFF=1` 置位；缺省关）。
+    pub fn set_map_handoff_enabled(&mut self, on: bool) {
+        self.map_handoff_enabled = on;
+    }
+
+    /// **P2-5a**：map handoff 是否开启（宿主/测试读）。
+    #[must_use]
+    pub fn map_handoff_enabled(&self) -> bool {
+        self.map_handoff_enabled
+    }
+
+    /// **P2-5a**：注入落点归属谓词（zone 模式按 rect、shard 模式按片；只读共享）。
+    pub fn set_map_handoff_router(
+        &mut self,
+        node: u32,
+        router: std::sync::Arc<dyn crate::session::MapHandoffRouter>,
+    ) {
+        self.map_handoff_router = Some((node, router));
+    }
+
+    /// **P2-5a**：目标落点是否归本节点。注入了谓词 ⇒ 按谓词；否则退回 map 级归属
+    /// （shard 模式与 `set_map_ownership` 等价；N=1 恒本地）。
+    #[must_use]
+    fn route_target_is_local(&self, map_id: usize, x: i32, y: i32) -> bool {
+        if let Some((node, router)) = &self.map_handoff_router {
+            return router.node_of(map_id, x, y).is_some_and(|n| n == *node);
+        }
+        self.is_map_owned(map_id)
+    }
+
+    /// **P2-5a**：取走本 tick 的换图意图（宿主 `after_phase2` 段 drain 后投 offer）。
+    pub fn take_map_handoff_intents(&mut self) -> Vec<crate::session::MapHandoffIntent> {
+        self.sessions.drain_map_handoff_intents()
+    }
+
+    /// **P2-5a**：只读查看待 drain 的换图意图（诊断/用例断言）。
+    #[must_use]
+    pub fn map_handoff_intents(&self) -> &[crate::session::MapHandoffIntent] {
+        self.sessions.map_handoff_intents()
+    }
+
+    /// **P2-5b**：目标区在 **commit** 时补记一条 `MapChange`（宿主下行段照常出簇）。
+    pub fn note_map_handoff_map_change(&mut self, ev: crate::session::MapChange) {
+        self.sessions.note_map_change(ev);
+    }
+
     /// 按地图表构造（= 迁移前 `World::with_maps` 的非实体初始化）。
     pub fn with_maps(maps: Vec<MapGrid>) -> Self {
         let maps_len = maps.len();
@@ -2035,6 +2089,8 @@ impl SimState {
             maps,
             // L2-5 ③ 段 2：未切片 ⇒ 无边界（移动判定零行为变化）。
             zone_bounds: None,
+            map_handoff_enabled: false,
+            map_handoff_router: None,
             // 缺省全拥有（`MIR2_SHARDS=1` / 合成 golden：所有权检查恒过、零行为变化）。
             owned_maps: vec![true; maps_len],
             ref_msg_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -4499,6 +4555,44 @@ impl World {
     pub fn enable_attack_isolation(&mut self, attack_seed: i32) {
         self.rng_attack = RandomNumber::with_seed(attack_seed);
         self.isolate_attack = true;
+    }
+
+    /// **P2-5a**：记一笔换图意图并置冻结位；无会话/无实体 ⇒ `false`（调用方按失败处理）。
+    fn note_map_handoff_intent_for(
+        &mut self,
+        actor_id: i32,
+        to_map: usize,
+        x: i32,
+        y: i32,
+        space_move_show: Option<bool>,
+        trigger: crate::session::MapHandoffTrigger,
+    ) -> bool {
+        let Some(chr_name) = self
+            .sessions
+            .iter()
+            .find(|s| s.actor_id == Some(actor_id))
+            .map(|s| s.chr_name.clone())
+        else {
+            return false;
+        };
+        let Some(from_map) = self.entities.get(actor_id).map(|e| e.map_id) else {
+            return false;
+        };
+        self.sessions
+            .note_map_handoff_intent(crate::session::MapHandoffIntent {
+                actor_id,
+                chr_name,
+                from_map,
+                to_map,
+                x,
+                y,
+                space_move_show,
+                trigger,
+            });
+        if let Some(e) = self.entities.get_mut(actor_id) {
+            e.flags.map_handoff_pending = true;
+        }
+        true
     }
 
     /// **P2-3b**：设置本 World 的业务 id **段基址**（下一个 `ActorId` = `base + 1`）。
@@ -13118,6 +13212,16 @@ impl World {
                 blocked: None,
             };
         };
+        // **P2-5a 冻结**：`HandoffPending` 期间不再接受新走位（否则 offer 快照会漂移）。
+        // 开关关 ⇒ 该位恒 false，行为一字不变。`Other` 只是日志分类（客户端不解析）。
+        if self.map_handoff_enabled && e.flags().map_handoff_pending {
+            return StepOutcome {
+                moved: false,
+                changed_map: false,
+                rolled_back: false,
+                blocked: Some(StepBlock::Other),
+            };
+        }
         // 走前格（回滚落点；oracle `WalkTo` 的 `oldX/oldY`/`oldEnvir`）。
         let (old_x, old_y, old_map) = (e.x, e.y, e.map_id);
         if let Err(block) = self.try_step_now_blocked(actor_id, dx, dy, steps) {
@@ -13161,6 +13265,13 @@ impl World {
                 rolled_back: false,
                 blocked: None,
             },
+            RouteOutcome::Handoff => StepOutcome {
+                // 走位成立（玩家已踩上 route 格），换图交给三段提交：这一拍**没有**换图帧。
+                moved: true,
+                changed_map: false,
+                rolled_back: false,
+                blocked: None,
+            },
             RouteOutcome::Skipped => StepOutcome {
                 moved: true,
                 changed_map: false,
@@ -13190,7 +13301,7 @@ impl World {
                 self.sessions.truncate_map_changes(mc_len);
                 RouteCheck::RolledBack
             }
-            RouteOutcome::Skipped => RouteCheck::NoMapChange,
+            RouteOutcome::Skipped | RouteOutcome::Handoff => RouteCheck::NoMapChange,
         }
     }
 
@@ -13230,6 +13341,10 @@ impl World {
         if e.race != crate::entity::ACTOR_RACE_PLAY {
             return RouteOutcome::Skipped;
         }
+        // **P2-5a**：已在 handoff pending ⇒ 不再产生第二笔意图（冻结期由调用方挡走位）。
+        if self.map_handoff_enabled && e.flags().map_handoff_pending {
+            return RouteOutcome::Skipped;
+        }
         let (x, y, map_id) = (e.x, e.y, e.map_id);
         // **P2-3a**：实体所在图必须归本 World（不变式保证；这里防御性 fail-closed，
         // 避免从 stub 上读 route 表）。
@@ -13264,6 +13379,8 @@ impl World {
         let mut switched = false;
         let mut failed = false;
         let mut rolled_back = false;
+        // **P2-5a**：外图 hop 先收集，最终只有 `Handoff` 结果才落到 `World`（失败支不残留意图）。
+        let mut handoff_hops: Vec<(usize, i32, i32)> = Vec::new();
         for route_id in route_ids {
             // `M2Share.CellObjectMgr.Get<MapRouteItem>(CellObjId)`；`mapRoute.Envir != null`。
             let Some(hop) = self
@@ -13275,7 +13392,13 @@ impl World {
             };
             // **P2-3a**：目标图不归本 World（stub）⇒ 视为 `EnterAnotherMap` 前置失败：
             // 走位回滚、不记 `MapChange`（跨片 handoff 归 P2-5）。
-            if !self.is_map_owned(hop.dst_map_id) {
+            if !self.route_target_is_local(hop.dst_map_id, hop.dst_x, hop.dst_y) {
+                if self.map_handoff_enabled {
+                    // **P2-5a**：目标属外区/外片 ⇒ 记意图（不改状态、不回滚；失败路径才回滚）。
+                    // `unowned_refusal_count` **不增**（这是正常 handoff 触发，不是拒绝）。
+                    handoff_hops.push((hop.dst_map_id, hop.dst_x, hop.dst_y));
+                    continue;
+                }
                 self.note_unowned_refusal();
                 failed = true;
                 continue;
@@ -13354,6 +13477,20 @@ impl World {
             RouteOutcome::RolledBack
         } else if failed {
             RouteOutcome::Failed
+        } else if !handoff_hops.is_empty() {
+            // **P2-5a**：任一外图 hop ⇒ 本拍按 handoff 处理（多个外图 hop 取最后一个，与
+            // 「多 route 终落点 = 最后一条」同口径；混合「一条本地成功 + 一条外图」在真实
+            // 数据不可达，按 handoff 优先并登记）。
+            let (to_map, hx, hy) = handoff_hops[handoff_hops.len() - 1];
+            let _ = self.note_map_handoff_intent_for(
+                actor_id,
+                to_map,
+                hx,
+                hy,
+                None,
+                crate::session::MapHandoffTrigger::Route,
+            );
+            RouteOutcome::Handoff
         } else if switched {
             RouteOutcome::Switched
         } else {
@@ -20241,6 +20378,123 @@ mod tests {
             ch[0].space_move_show, None,
             "EnterAnotherMap 无 SM_SPACEMOVE_SHOW"
         );
+    }
+
+    /// **P2-5a**：目标图属外区/外片 ⇒ 产 1 条 `MapHandoffIntent`，**不回滚走位、不记 MapChange、
+    /// `unowned_refusal_count` 不增**；开关关 ⇒ 原 fail-closed（回滚、计数 +1）。
+    ///
+    /// 红检（变异牙）：删 `route_enter` 的 `if self.map_handoff_enabled { handoff_hops.push(..) }`
+    /// 支 ⇒ 开臂变回 Failed（`moved=false`、意图 0）⇒ 本用例红。
+    #[test]
+    fn map_handoff_intent_replaces_fail_closed_for_foreign_route() {
+        fn world_with_route(enabled: bool) -> World {
+            let mut w = World::with_maps(vec![(16, 16), (1, 1)]);
+            w.set_map_ownership(&[true, false]);
+            w.set_map_handoff_enabled(enabled);
+            w.open_session("hero");
+            w.enter_map("hero", crate::EntitySpawn::new(0, "hero", 5, 4), 0)
+                .unwrap();
+            w.add_map_routes(vec![MapRouteSpec {
+                map_id: 0,
+                x: 5,
+                y: 5,
+                route_id: 1,
+                hop: crate::map::RouteHop {
+                    dst_map_id: 1,
+                    dst_x: 7,
+                    dst_y: 9,
+                },
+            }]);
+            w
+        }
+        let hero = |w: &World| w.session("hero").unwrap().actor_id.unwrap();
+
+        // 关：原 P2-3a 行为——走位回滚、静默、拒绝计数 +1、无意图。
+        let mut off = world_with_route(false);
+        let out = off.step_with_route(hero(&off), 0, 1, 1);
+        assert!(!out.moved, "关：外图目标 ⇒ 走位回滚");
+        assert!(out.blocked.is_some());
+        assert_eq!(off.unowned_refusal_count(), 1, "关：防御计数照旧");
+        assert!(off.map_handoff_intents().is_empty());
+
+        // 开：走位成立、无换图帧/事件、意图 1 条、计数不增、冻结位落。
+        let mut on = world_with_route(true);
+        let id = hero(&on);
+        let out = on.step_with_route(id, 0, 1, 1);
+        assert!(out.moved, "开：走位成立（不回滚）");
+        assert!(!out.changed_map, "开：这一拍没有换图");
+        assert!(
+            on.sessions.map_changes().is_empty(),
+            "意图阶段不得记 MapChange"
+        );
+        assert_eq!(on.unowned_refusal_count(), 0, "开：不是拒绝，不增计数");
+        let intents = on.map_handoff_intents();
+        assert_eq!(intents.len(), 1, "恰 1 条意图");
+        assert_eq!(
+            (
+                intents[0].actor_id,
+                intents[0].from_map,
+                intents[0].to_map,
+                intents[0].x,
+                intents[0].y,
+                intents[0].trigger,
+            ),
+            (id, 0, 1, 7, 9, crate::session::MapHandoffTrigger::Route)
+        );
+        assert!(
+            on.entities.get(id).unwrap().map_handoff_pending,
+            "意图产生后置冻结位"
+        );
+        let e = on.entities.get(id).unwrap();
+        assert_eq!(
+            (e.map_id, e.x, e.y),
+            (0, 5, 5),
+            "实体停在 route 格（未换图）"
+        );
+
+        // 冻结：pending 期间再走被挡（不产生第二笔意图、不移动）。
+        let again = on.step_with_route(id, 0, 1, 1);
+        assert!(!again.moved, "冻结期不再接受走位");
+        assert_eq!(on.map_handoff_intents().len(), 1, "仍只有 1 条意图");
+    }
+
+    /// **P2-5a**：zone 模式的世界归属是**坐标级**（`RegionLayout` 谓词）；即使 `is_map_owned`
+    /// 为真，目标落点属别的区也必须产意图。shard 模式用图级谓词（见 P2-5d）。
+    #[test]
+    fn map_handoff_router_predicate_overrides_map_ownership() {
+        struct ZoneSplit;
+        impl crate::session::MapHandoffRouter for ZoneSplit {
+            fn node_of(&self, map_id: usize, _x: i32, _y: i32) -> Option<u32> {
+                Some(if map_id == 0 { 0 } else { 1 })
+            }
+        }
+        let mut w = World::with_maps(vec![(16, 16), (16, 16)]);
+        // **两张图都归本 World**（zone 模式：World 拥有全图数据，区只是 rect 划分）。
+        w.set_map_ownership(&[true, true]);
+        w.set_map_handoff_enabled(true);
+        w.set_map_handoff_router(0, std::sync::Arc::new(ZoneSplit));
+        w.open_session("hero");
+        let id = w
+            .enter_map("hero", crate::EntitySpawn::new(0, "hero", 5, 4), 0)
+            .unwrap();
+        w.add_map_routes(vec![MapRouteSpec {
+            map_id: 0,
+            x: 5,
+            y: 5,
+            route_id: 1,
+            hop: crate::map::RouteHop {
+                dst_map_id: 1,
+                dst_x: 7,
+                dst_y: 9,
+            },
+        }]);
+        let out = w.step_with_route(id, 0, 1, 1);
+        assert!(
+            out.moved && !out.changed_map,
+            "谓词判外区 ⇒ 意图，不本地换图"
+        );
+        assert_eq!(w.map_handoff_intents().len(), 1);
+        assert_eq!(w.map_handoff_intents()[0].to_map, 1);
     }
 
     /// **负向对照**：怪物踩同一 route 格 ⇒ **被挡在走前格**（oracle `BaseObject.Walk:1548` 对 `MapRoute`
