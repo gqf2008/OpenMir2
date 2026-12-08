@@ -2131,11 +2131,11 @@ def selftest():
                     "ctypes.windll.kernel32.SetErrorMode(0)  # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）\n"
                     "t0 = time.time()\n"
                     "p = subprocess.Popen([sys.executable, '-I', '-B', sys.argv[1], '--repo', sys.argv[2],\n"
-                    "                      '--only', sys.argv[3], '--timeout', '300', '--total-timeout', '360'],\n"
+                    "                      '--only', sys.argv[3], '--timeout', '240', '--total-timeout', '360'],\n"
                     "                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,\n"
                     "                     stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')\n"
                     "try:\n"
-                    "    out, err = p.communicate(timeout=420)\n"
+                    "    out, err = p.communicate(timeout=400)\n"
                     "    sys.stdout.write('DRIVER rc=%d elapsed=%.1f\\n' % (p.returncode, time.time() - t0))\n"
                     "    sys.stdout.write(out or '')\n"
                     "except subprocess.TimeoutExpired:\n"
@@ -2146,13 +2146,13 @@ def selftest():
                             if n.startswith("stamp-binaries-selftest-")}
             for _item in ("stamp_binaries", "bin_provenance"):
                 _rcD, _outD, _elD = _bounded(
-                    [sys.executable, "-I", "-B", drv, gate_py, root, _item], 420)
-                # **判据不是墙钟**（e6 P1：原 60s 边界在负载下 39s/61s 抖动误伤；重载实测
-                # 正常项 121.2s 也照样 rc=0 全绿；e6 初判①：单项 120s 会把它杀成假红）。
-                # 真挂起 = 单项 300s 超时 ⇒ 门 rc≠0（driver rc 非 0）⇒ 下面 rc==0 子句红；
-                # 负载只让正常项变慢，不改变绿。400s 上限兜「古怪地超慢」；外层 _bounded
-                # 420s 是硬边界（driver communicate 同为 420s）。
-                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 400
+                    [sys.executable, "-I", "-B", drv, gate_py, root, _item], 480)
+                # **判据不是墙钟**（e6 P1：60s 边界负载下 39s/61s 抖动误伤；e6 初判④：
+                # 单项超时不得超过总墙钟，否则 driver 先被外层杀）。层级：
+                # 单项 240s < 总 360s < communicate 400s < 外层 _bounded 480s；
+                # 真挂起 = 单项 240s 超时 ⇒ 门 rc≠0 ⇒ 下面 rc==0 子句红；负载只让正常项变慢
+                # （e6 实测 D1 37.3s/14.6s；本机重载 56s 仍绿），460s 上限只兜异常。
+                chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 460
                     and ("PASS " + _item) in _outD,
                     "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0（%.1fs；driver rc=%r）"
                     % (_item, _elD, _rcD))
