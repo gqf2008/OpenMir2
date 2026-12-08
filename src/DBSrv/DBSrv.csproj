@@ -53,6 +53,18 @@
 	<ItemGroup>
 		<ProjectReference Include="..\OpenMir2\OpenMir2.csproj" />
 		<ProjectReference Include="..\Storeages\DBSrv.Storage\DBSrv.Storage.csproj" />
+		<!-- 卡 `openmir2-dbsrv-build-deps`：MySQL 存储策略 DLL 由 AppServer 在运行时按名反射加载
+		     （LoadAssembly("MySQL") 从 BaseDirectory 读 DBSrv.Storage.MySQL.dll，依赖经
+		     AssemblyLoadContext.Resolving 按名从 BaseDirectory 取）。DBSrv 代码不静态引用插件
+		     类型；此处加项目引用只为让构建把插件及其依赖闭包（MySqlConnector 等）拷进
+		     bin/<Config>，否则起栈时报「存储策略文件不存在」/ FileNotFoundException。 -->
+		<ProjectReference Include="..\Storeages\DBSvr.Storage.MySQL\DBSvr.Storage.MySQL.csproj" />
+		<!-- MongoDB 插件：部署集/印章组含它（AppServer 当前只按名加载 MySQL）。用
+		     OutputItemType=Content 只拷插件 DLL 本体，不引入它的依赖闭包——其 csproj 仍声明
+		     NLog 5.2.8 死依赖（11-19 清理约定不动 MongoDB），若走默认引用会把 NLog 带进输出。 -->
+		<ProjectReference Include="..\Storeages\DBSvr.Storage.MongoDB\DBSvr.Storage.MongoDB.csproj"
+		                  ReferenceOutputAssembly="false" OutputItemType="Content"
+		                  CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 	
 	<ItemGroup>
@@ -60,4 +72,19 @@
 	    <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  </None>
 	</ItemGroup>
+	<!-- 牙（卡 `openmir2-dbsrv-build-deps`）：构建后断言四件产物落在输出目录
+	     （DBSrv.Storage.MySQL.dll / MySqlConnector.dll / DBSrv.Storage.dll / DBSrv.Storage.MongoDB.dll）。
+	     变异检验（每次清空 bin+obj 后构建）：删 MySQL 引用 ⇒ MySQL 插件与 MySqlConnector 红；
+	     删 MongoDB Content 引用 ⇒ MongoDB 红；删 DBSrv.Storage 引用 ⇒ 编译期先红。还原 ⇒ 绿。 -->
+	<Target Name="VerifyStoragePluginOutputs" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+		<PropertyGroup>
+			<_MissingPluginOutputs></_MissingPluginOutputs>
+			<_MissingPluginOutputs Condition="!Exists('$(TargetDir)DBSrv.Storage.MySQL.dll')">$(_MissingPluginOutputs);DBSrv.Storage.MySQL.dll</_MissingPluginOutputs>
+			<_MissingPluginOutputs Condition="!Exists('$(TargetDir)MySqlConnector.dll')">$(_MissingPluginOutputs);MySqlConnector.dll</_MissingPluginOutputs>
+			<_MissingPluginOutputs Condition="!Exists('$(TargetDir)DBSrv.Storage.dll')">$(_MissingPluginOutputs);DBSrv.Storage.dll</_MissingPluginOutputs>
+			<_MissingPluginOutputs Condition="!Exists('$(TargetDir)DBSrv.Storage.MongoDB.dll')">$(_MissingPluginOutputs);DBSrv.Storage.MongoDB.dll</_MissingPluginOutputs>
+		</PropertyGroup>
+		<Error Condition="'$(_MissingPluginOutputs)' != ''"
+		       Text="DBSrv 输出缺少存储策略产物：$(_MissingPluginOutputs)。插件由 AppServer 运行时按名反射加载，缺失会起栈失败（卡 openmir2-dbsrv-build-deps）。" />
+	</Target>
 </Project>
