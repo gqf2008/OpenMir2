@@ -698,8 +698,9 @@ impl Db {
 
     /// C# `PlayDataStorage.GetQryChar`：取选角列表要用的字段。
     ///
-    /// 取不到行返回 `Ok(None)` —— C# 此时把 `ref` 对象留成 `null`，调用方随即 NRE
-    /// （被上层 catch、**不回包**）；Rust 侧按错误处置，行为等价。
+    /// 取不到行返回 `Ok(None)`：基线 C# `GetQryChar` 无行返回 false（`PlayDataStorage.Query.cs`），
+    /// 调用方按「无角色」处理（QueryChr 记 Warn 跳过 / 删角 0 级自愈），从不 NRE；
+    /// Rust 侧 `Ok(None)`（Missing）与 `Err`（DB 异常）由调用方分开处置。
     ///
     /// Errors: SQL 失败时返回错误。
     pub async fn get_query_char(&self, id: i64) -> Result<Option<QryChar>> {
