@@ -307,8 +307,10 @@ def summarize_tick(stats, count):
         "register_send_closed": last.get("register_send_closed", 0),
         "probe_sent": last.get("probe_sent", 0),
         # 卡 openmir2-loadgate-tick-sample-missing：tick 样本为 0 时，用「ack 帧是否到达」把缺因分开。
-        # `good_tick_frames` 在 GD ack 到达 BotSrv 时先计数，随后只有 rtime 可解析且 >0 才记样本 ⇒
-        # ack>0 而 samples=0 只能是 rtime 为空/非正（解析失败、开机毫秒回绕），不是「没 ack」。
+        # `good_tick_frames` 在 GD ack 到达 BotSrv 时先计数，随后只有 rtime 可解析且非 0 才记样本 ⇒
+        # ack>0 而 samples=0 只能是 rtime 为空/解析失败(0)，不是「没 ack」。
+        # 负 rtime 是线上形态（int32 开机毫秒 2^31 后为负）——负值照常采样、不算缺样本
+        # （卡 openmir2-loadgate-rtime-negative-tick）。
         # 字段缺失必须与 0 区分：`tick_counters_present=False` ⇒ judge 判 counters_missing（fail-closed）。
         "act_frames": last.get("act_frames"),
         "good_tick_frames": last.get("good_tick_frames"),
@@ -1329,7 +1331,8 @@ def evaluate_error_census(tier, allowlist=None, internal_excused=False,
 def classify_tick_missing(tier):
     """缺 tick 样本的缺因分类（卡 openmir2-loadgate-tick-sample-missing）。
 
-    tick 只在 GD ack 帧到达且 rtime 可解析为正数时才采（BotSrv `LoadMetrics.Tick`），所以
+    tick 只在 GD ack 帧到达且 rtime 可解析且非 0 时才采（BotSrv `LoadMetrics.Tick`）——负 rtime
+    是线上形态（int32 开机毫秒 2^31 后为负），同样按采样处理，所以
     「ack 已到但样本为 0」与「探针没发」「ack 没回」是三种完全不同的缺因，报告必须点名，
     不得只给一句「缺 tick 样本」。计数缺失/null ⇒ counters_missing（fail-closed，不得当已知原因）。
 
@@ -1347,8 +1350,8 @@ def classify_tick_missing(tier):
     samples, probe, ack = int(samples), int(probe), int(ack)
     if ack > 0 and samples == 0:
         return ("ack_without_valid_rtime",
-                f"good_tick_frames={ack} 但 tick_samples=0：GD ack 已到 BotSrv，但帧里的 rtime 为空/非正"
-                f"（解析失败或开机毫秒回绕）⇒ 不记样本（{counts}）")
+                f"good_tick_frames={ack} 但 tick_samples=0：GD ack 已到 BotSrv，但帧里的 rtime 为空/解析失败(0)"
+                f" ⇒ 不记样本（{counts}）")
     if probe == 0 and ack == 0:
         return ("probe_not_armed_or_not_in_world",
                 f"probe_sent=0 且 good_tick_frames=0：动作探针没武装/没进世界，本轮没有任何动作短包 ack（{counts}）")
