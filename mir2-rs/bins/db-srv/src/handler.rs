@@ -682,7 +682,8 @@ async fn delete_chr(
 
 /// `del_chr_sname_to_level` 的三态结果（卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`）。
 ///
-/// `Level` = 正常读到等级（索引缺失时按 0，保持 C# `Index(sName) < 0 ⇒ 0` 语义）；
+/// `Level` = 正常读到等级（索引缺失或 characters 无行时按 0，保持 C# `Index(sName) < 0 ⇒ 0`
+/// 与三态 `Missing ⇒ 0` 语义）；
 /// `DbError` = **storage 读取失败**（对齐 C# 三态 `QueryChrLookup.Error`）——
 /// 调用方必须拒绝该次删除，不得把「0 级」当成可删依据放行（fail-open）。
 enum QryCharLevel {
@@ -697,7 +698,12 @@ async fn del_chr_sname_to_level(db: &Db, name: &str) -> Result<QryCharLevel> {
     };
     match db.get_query_char(index).await {
         Ok(Some(q)) => Ok(QryCharLevel::Level(q.level)),
-        Ok(None) => bail!("角色[{index}]在 characters 表取不到行（C# 同场景为 NRE，不回包）"),
+        // 卡 `openmir2-dbsrv-delchr-missing-selfheal`：**Missing（无行）≠ Error**。
+        // C# 三态（`deda2beca` `UserService.cs:558/601-608`）Missing ⇒ `(Missing, 0)` ⇒
+        // `0 < DeleteMinLevel` ⇒ `Deleted=true` + `Update`：幽灵索引条目 0 级自愈软删；
+        // 只有 Error 态才拒绝删除（`QryCharLevel::DbError` 分支）。旧注释「C# 同场景为 NRE，
+        // 不回包」不成立（基线 C# 对无行返回 false ⇒ 0 级软删，从不 NRE），随本卡更正。
+        Ok(None) => Ok(QryCharLevel::Level(0)),
         Err(e) => {
             // 卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`：DB 异常 ≠「无角色」。
             // C# 三态（`openmir2-dbsrv-getqrychar-tristate`）的 Error 态拒绝删除；这里不再
@@ -945,8 +951,8 @@ mod fault_path_tests {
     use mir2_protocol::edcode;
     use mir2_protocol::frame::CommandMessage;
     use mir2_protocol::messages::{
-        CM_DELCHR, CM_NEWCHR, CM_QUERYCHR, CM_SELCHR, SM_DELCHR_FAIL, SM_NEWCHR_FAIL,
-        SM_NEWCHR_SUCCESS, SM_QUERYCHR, SM_STARTPLAY,
+        CM_DELCHR, CM_NEWCHR, CM_QUERYCHR, CM_SELCHR, SM_DELCHR_FAIL, SM_DELCHR_SUCCESS,
+        SM_NEWCHR_FAIL, SM_NEWCHR_SUCCESS, SM_QUERYCHR, SM_STARTPLAY,
     };
     use sqlx::Row;
     use std::sync::Arc;
@@ -1151,6 +1157,55 @@ mod fault_path_tests {
                 .map(|r| r.get("IsDeleted"))
                 .expect("读 characters_indexes 失败");
         assert_eq!(deleted, 0, "DB 异常 ⇒ 不得落删除（IsDeleted 必须保持 0）");
+        ts::drop_db(&dsn).await;
+    }
+
+    /// 卡 `openmir2-dbsrv-delchr-missing-selfheal`（验收 A：对齐 C#）：删角时 `characters` **无行**
+    /// （Missing）≠ DB 异常（Error）。C# 三态 Missing ⇒ `(Missing, 0)` ⇒ `0 < DeleteMinLevel`
+    /// ⇒ `Deleted=true` + `Update`：幽灵索引条目 0 级自愈软删（`deda2beca`
+    /// `UserService.cs:558/601-608`）。构造：`characters_indexes` 有行、`characters` 删行。
+    ///
+    /// 负例：把 `Ok(None)` 改回 `bail!` ⇒ dispatch 上抛、**零回包** ⇒ 本用例必红。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_dm（自建自删）"]
+    async fn delchr_missing_char_row_selfheals_like_oracle() {
+        let (dsn, server, db, mut u) = setup("hfault_dm", "mir2_test_hfault_dm", true).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        query_ok(&server, &db, &tx, &mut rx, &mut u).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        // 只删 characters 行（characters_indexes 保留）⇒ 索引有、数据行无 = Missing。
+        sqlx::query("DELETE FROM characters WHERE ChrName = 'aaa'")
+            .execute(&mut ts::conn(&dsn).await)
+            .await
+            .expect("删 characters 行失败");
+        dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_DELCHR, b"aaa"),
+        )
+        .await
+        .expect("Missing 不得上抛（旧实现 bail! ⇒ 零回包）");
+        let frames = ts::take_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "必须回一帧（旧实现 bail! ⇒ 零回包）");
+        let (head, body) = ts::decode_user_reply(&frames[0]);
+        assert_eq!(
+            (head.ident, head.recog),
+            (SM_DELCHR_SUCCESS, 0),
+            "C# Missing ⇒ 0 级 < DELMaxLevel ⇒ 软删并回 SUCCESS"
+        );
+        assert_eq!(body, [] as [u8; 0]);
+        let mut c = ts::conn(&dsn).await;
+        let deleted: i8 =
+            sqlx::query("SELECT IsDeleted FROM characters_indexes WHERE ChrName = 'aaa'")
+                .fetch_one(&mut c)
+                .await
+                .map(|r| r.get("IsDeleted"))
+                .expect("读 characters_indexes 失败");
+        assert_eq!(deleted, 1, "Missing ⇒ 幽灵索引条目自愈软删（IsDeleted=1）");
         ts::drop_db(&dsn).await;
     }
 
