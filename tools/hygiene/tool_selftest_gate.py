@@ -68,6 +68,10 @@ REGISTRY = [
     # 判等域复用 compare_runs 的规则语义（rules.json + global masks），不是 raw bytes；
     # 自测用仓库 npc_click run1 fixture（PASS m=1）、五类反例 + w1c 真实 FAIL，离线、<1s。
     ("rng_stream_shape", ["tools/conformance/rng_stream_shape.py", "selftest"], False),
+    # 卡 openmir2-rng-crossside-alignment（接线阶段）：RNG 跨侧对齐进对拍流程的适配器。
+    # 自测用合成场景目录，9 例（off/report/judge × 齐/缺/不可比 + 未知 mode）；离线 <2s。
+    # 默认 off 时不被 run_batch 调用 ⇒ 本项只验适配器本身，不验窗口行为。
+    ("rng_align_step", ["tools/conformance/rng_align_step.py", "--selftest"], False),
     # 卡批次二：合并后条目级抽查（parity-gap-magic 的 scope/evidence 是否单向丢失）；--selftest 用临时目录合成两份 manifest，离线。
     ("manifest_merge_audit", ["tools/parity/manifest_merge_audit.py", "--selftest"], False),
     # 卡 `openmir2-charstatuschanged-gap`/IT-12 C1（opc-19 清点单第 7 条）：夹具声明的

@@ -140,11 +140,144 @@ namespace WorldGolden
         public List<VisibleBaseObject> VisibleActors = new List<VisibleBaseObject>();
         public EnvirnomentStub Envir;
 
+        // ---------- 卡 openmir2-window-samecell-fixture：dup 推挤状态/方向（PlayObject.cs:94/98/258/913；BaseObject.cs:856） ----------
+        public byte Dir;
+        public int CheckDupObjTick;   // ctor `PlayObject.cs:913` = GetTickCount()（静态实体构造于 clock 0）
+        public bool BoDuplication;    // `PlayObject.cs:94`
+        public int DupStartTick;      // `PlayObject.cs:98`
+        public int WalkTick;          // `BaseObject.cs:874-877`（Race>=Animal 的推挤加时；玩家不走）
+
         public string MapName = "0";
 
         public string Format(string s, params object[] args) => string.Format(s, args);
         public void KickException() { /* 桩 */ }
         public void Dispose(VisibleBaseObject v) { /* 桩 */ }
+
+        // ---------- 卡 openmir2-window-samecell-fixture：dup 推挤（函数体逐字拷贝；SendRefMsg 桩化） ----------
+
+        /// <summary>`Messages.RM_PUSH`（`src/OpenMir2/Messages.cs:694`；本夹具只用于 SendRefMsg 桩参数）。</summary>
+        public const int RM_PUSH = 8092;
+
+        // ---------- src/M2Server/Actor/BaseObject.cs:820-852 逐字拷贝 ----------
+        public byte GetBackDir(byte nDir)
+        {
+            byte result = 0;
+            switch (nDir)
+            {
+                case 0:  // Direction.Up
+                    result = 4;  // Down
+                    break;
+                case 4:  // Down
+                    result = 0;  // Up
+                    break;
+                case 6:  // Left
+                    result = 2;  // Right
+                    break;
+                case 2:  // Right
+                    result = 6;  // Left
+                    break;
+                case 7:  // UpLeft
+                    result = 3;  // DownRight
+                    break;
+                case 1:  // UpRight
+                    result = 5;  // DownLeft
+                    break;
+                case 5:  // DownLeft
+                    result = 1;  // UpRight
+                    break;
+                case 3:  // DownRight
+                    result = 7;  // UpLeft
+                    break;
+            }
+            return result;
+        }
+
+        // ---------- src/M2Server/Actor/BaseObject.cs:977-1040 逐字拷贝（clamp 语义：越界原样返回 true） ----------
+        public bool GetFrontPosition(ref short nX, ref short nY)
+        {
+            EnvirnomentStub envir = Envir;
+            nX = (short)CurrX;
+            nY = (short)CurrY;
+            switch (Dir)
+            {
+                case 0:  // Up
+                    if (nY > 0) { nY -= 1; }
+                    break;
+                case 1:  // UpRight
+                    if ((nX < (envir.Width - 1)) && (nY > 0)) { nX++; nY -= 1; }
+                    break;
+                case 2:  // Right
+                    if (nX < (envir.Width - 1)) { nX++; }
+                    break;
+                case 3:  // DownRight
+                    if ((nX < (envir.Width - 1)) && (nY < (envir.Height - 1))) { nX++; nY++; }
+                    break;
+                case 4:  // Down
+                    if (nY < (envir.Height - 1)) { nY++; }
+                    break;
+                case 5:  // DownLeft
+                    if ((nX > 0) && (nY < (envir.Height - 1))) { nX -= 1; nY++; }
+                    break;
+                case 6:  // Left
+                    if (nX > 0) { nX -= 1; }
+                    break;
+                case 7:  // UpLeft
+                    if ((nX > 0) && (nY > 0)) { nX -= 1; nY -= 1; }
+                    break;
+            }
+            return true;
+        }
+
+        // ---------- src/M2Server/Actor/BaseObject.cs:854-898 逐字拷贝 ----------
+        public int CharPushed(byte nDir, byte nPushCount)
+        {
+            short nx = 0;
+            short ny = 0;
+            int result = 0;
+            byte olddir = Dir;
+            Dir = nDir;
+            byte nBackDir = GetBackDir(nDir);
+            for (int i = 0; i < nPushCount; i++)
+            {
+                GetFrontPosition(ref nx, ref ny);
+                if (Envir.CanWalk(nx, ny, false))
+                {
+                    if (Envir.MoveToMovingObject(CurrX, CurrY, this, nx, ny, false))
+                    {
+                        CurrX = nx;
+                        CurrY = ny;
+                        SendRefMsg(RM_PUSH, nBackDir, CurrX, CurrY, 0, "");
+                        result++;
+                        if (Race >= 50)  // ActorRace.Animal（`Race.cs:24`）
+                        {
+                            WalkTick = WalkTick + 800;
+                        }
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    break;
+                }
+            }
+            Dir = nBackDir;
+            if (result == 0)
+            {
+                Dir = olddir;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// 桩：`BaseObject.SendRefMsg`（`BaseObject.Message.cs:385`）。
+        /// 本夹具的 golden 判据是位置/可见集；`RM_PUSH` 的收件人解析与 SM 编码在主栈宿主，不入 golden。
+        /// </summary>
+        public void SendRefMsg(int wIdent, byte nParam1, int nParam2, int nParam3, int nParam4, string sMsg)
+        {
+        }
 
         // ---------- src/M2Server/Actor/BaseObject.ViewRange.cs:12 逐字拷贝 ----------
         public virtual void UpdateVisibleGay(ActorStub baseObject)
@@ -491,6 +624,78 @@ namespace WorldGolden
             }
             success = false;
             return CellArray[0];
+        }
+
+        // ---------- 卡 openmir2-window-samecell-fixture：dup 推挤所需的格子查询（逐字拷贝） ----------
+
+        // ---------- src/M2Server/Maps/Envirnoment.cs:442-485 逐字拷贝 ----------
+        public bool CanWalk(int nX, int nY, bool boFlag)
+        {
+            bool result = false;
+            MapCellInfo cellInfo = GetCellInfo(nX, nY, out bool cellSuccess);
+            if (cellSuccess && cellInfo.Valid)
+            {
+                if (boFlag)
+                {
+                    return true;
+                }
+                result = true;
+                if (cellInfo.IsAvailable)
+                {
+                    for (int i = 0; i < cellInfo.ObjList.Count; i++)
+                    {
+                        CellObject cellObject = cellInfo.ObjList[i];
+                        if (cellObject.ActorObject)
+                        {
+                            ActorStub baseObject = ActorMgr.Get(cellObject.CellObjId);
+                            if (baseObject != null)
+                            {
+                                // oracle 另有 `CellType == CastleDoor && HoldPlace` 分支（:457-463）；
+                                // 本骨架地图无门 ⇒ 分支不可达，省略并登记。
+                                if (!baseObject.Ghost && !baseObject.Death && !baseObject.FixedHideMode && !baseObject.ObMode)
+                                {
+                                    result = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+
+        // ---------- src/M2Server/Maps/Envirnoment.cs:487 逐字拷贝 ----------
+        public bool CanWalk(int nX, int nY)
+        {
+            return CanWalk(nX, nY, false);
+        }
+
+        // ---------- src/M2Server/Maps/Envirnoment.cs:1062-1105 逐字拷贝 ----------
+        public int GetXYObjCount(int nX, int nY)
+        {
+            int result = 0;
+            MapCellInfo cellInfo = GetCellInfo(nX, nY, out bool cellSuccess);
+            if (cellSuccess && cellInfo.IsAvailable)
+            {
+                for (int i = 0; i < cellInfo.ObjList.Count; i++)
+                {
+                    CellObject cellObject = cellInfo.ObjList[i];
+                    if (cellObject.ActorObject)
+                    {
+                        ActorStub baseObject = ActorMgr.Get(cellObject.CellObjId);
+                        if (baseObject != null)
+                        {
+                            // CastleDoor 分支同 `CanWalk`：本骨架无门，不可达。
+                            if (!baseObject.Ghost && !baseObject.Death && !baseObject.FixedHideMode && !baseObject.ObMode)
+                            {
+                                result++;
+                            }
+                        }
+                    }
+                }
+            }
+            return result;
         }
 
         // Envirnoment.cs:252 逐字拷贝（去掉 AddObject/M2Share 簿记，仅保留格子追加）

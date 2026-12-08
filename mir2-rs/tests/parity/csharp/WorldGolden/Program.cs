@@ -227,6 +227,8 @@ internal static class Program
                 // 静态实体在世界建立时构造（`VirtualClock.Now == 0`）。
                 a.SearchTime = 1000;
                 a.SearchTick = (int)VirtualClock.Now;
+                // `PlayObject.cs:913`：ctor 里 `CheckDupObjTick = GetTickCount()`（本夹具构造于 0）。
+                a.CheckDupObjTick = (int)VirtualClock.Now;
             }
             a.WAbil.HP = 100;
             a.WAbil.MaxHP = 100;
@@ -401,6 +403,41 @@ internal static class Program
                     gained = a.ExpHitter.GainExp(monsterExp, needExps);
                 }
                 tickDeaths.Add((id, placed, a.Gold, killer, gained));
+            }
+            // 3.5) dup 推挤（`PlayObject.Message.cs:263-283`，只对 Play；段位 = Rust `SimDup`：
+            // 死亡结算之后、AOI 之前）。`GetStartPoint()` 只写 HomeMap/HomeX/HomeY（零取数、不参与
+            // 本段判据），Rust 侧不建模，这里同样略过并登记。
+            foreach (int id in order.ToList())
+            {
+                if (!actors.TryGetValue(id, out ActorStub a) || a.Race != 0)
+                {
+                    continue;
+                }
+                // `:263` 严格 `>`：恰 3000ms 不检查。
+                if ((HUtil32.GetTickCount() - a.CheckDupObjTick) <= 3000)
+                {
+                    continue;
+                }
+                a.CheckDupObjTick = HUtil32.GetTickCount();
+                int tObjCount = a.Envir.GetXYObjCount(a.CurrX, a.CurrY);
+                if (tObjCount >= 2)
+                {
+                    if (!a.BoDuplication)
+                    {
+                        a.BoDuplication = true;
+                        a.DupStartTick = HUtil32.GetTickCount();
+                    }
+                }
+                else
+                {
+                    a.BoDuplication = false;
+                }
+                if (((tObjCount >= 3 && ((HUtil32.GetTickCount() - a.DupStartTick) > 3000))
+                     || (tObjCount == 2 && ((HUtil32.GetTickCount() - a.DupStartTick) > 10000)))
+                    && ((HUtil32.GetTickCount() - a.DupStartTick) < 20000))
+                {
+                    a.CharPushed((byte)ParityGolden.M2Share.RandomNumber.RandomByte(8), 1);
+                }
             }
             // 4) AOI（按插入顺序）
             foreach (int id in order.ToList())

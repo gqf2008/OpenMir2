@@ -159,6 +159,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# 卡 `openmir2-start-script-whatif-ineffective`：不带 [CmdletBinding()] 的脚本会把**未绑定**的
+# 命名参数静默收进 $args——`-WhatIf` 被吞掉后脚本按实跑执行，等于把「只核对计划」变成
+# 「真起栈」。fail-closed：任何未识别参数一律拒绝（0 进程、0 端口）。
+if ($args.Count -gt 0) {
+  [Console]::Error.WriteLine('拒绝执行：未识别的参数 [' + (@($args | ForEach-Object { [string]$_ }) -join ' ') +
+    ']。不把 -WhatIf 或其它未识别参数静默当成实跑（卡 openmir2-start-script-whatif-ineffective）。')
+  exit 2
+}
 
 # 六个角色的固定表：启动顺序 = 数组顺序；stop_order 越大越先停（停止脚本按降序）。
 # conf 候选（卡 openmir2-g0-conf-map-option-a）：login-srv 以 rust/测试系名 logsrv.conf 优先

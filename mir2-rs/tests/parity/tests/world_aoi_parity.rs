@@ -359,3 +359,90 @@ fn redcheck_position_change_must_differ() {
         .unwrap();
     assert_ne!(mine, golden_first, "红检失效：改了坐标但首行与金标准相同");
 }
+
+/// **卡 `openmir2-window-samecell-fixture`（S4d-3/P3「同格推挤」直判据）**：三名**活玩家**同格时，
+/// oracle `PlayObject.Message.cs:263-283` 的 dup 段（3s 检查门 → `GetXYObjCount` → `BoDuplication`/
+/// `DupStartTick` → 推挤门 `(count>=3 && elapsed>3000 || count==2 && elapsed>10000) && elapsed<20000`
+/// → `CharPushed(RandomByte(8),1)`）在**双栈上逐项对拍**（位置/可见集逐 tick）。
+///
+/// 金标准由 `csharp/WorldGolden` 产出（dup 段位 = 死亡结算后、AOI 前，与 Rust `TickStage::SimDup` 同序；
+/// 时钟为两侧共用的虚拟时钟，RNG 同为 seed 42）：
+/// ```bash
+/// dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -- same_cell_push.json
+/// ```
+/// 这是 W-A 窗口项的离线夹具部分（p3 原按替代判据收口）；真机探针仍标窗口项待排。
+#[test]
+fn world_same_cell_push_matches_csharp() {
+    assert_scenario_matches_golden("same_cell_push.json");
+}
+
+/// 金标准自检（fail-closed）：同格推挤必须发生在**算出的 tick**、方向必须是抽到的 dir。
+///
+/// 夹具：三人同格 (32,32)，seed 42 ⇒ 首次 `RandomByte(8)=5`（DownLeft）、第二次 `=1`（UpRight）；
+/// tick 16 首次过 3s 门（`3200>3000`）只置 `BoDuplication/DupStartTick`；tick 32 一号过推挤门
+/// （`3200>3000`）被推到 (31,33)；tick 80 二号过 10s 门（`12800>10000`）被推到 (33,31)；三号不动。
+/// 夹具摆错（不同格/不同 tick 数）或用别的放置重生成 golden ⇒ 本用例必红。
+#[test]
+fn golden_same_cell_push_is_pinned() {
+    let golden = std::fs::read_to_string(parity_dir().join("golden/same_cell_push.txt")).unwrap();
+    let at = |id: i32, tick: usize| golden_entity_line_at_tick(&golden, id, tick);
+    for id in [1, 2, 3] {
+        assert!(
+            at(id, 16).contains(" 32 32 "),
+            "tick16（首次过 3s 门）不得推挤：{id} 号行 = {}",
+            at(id, 16)
+        );
+        assert!(
+            at(id, 31).contains(" 32 32 "),
+            "tick31（推挤门前）三人应仍同格：{id} 号行 = {}",
+            at(id, 31)
+        );
+    }
+    assert!(
+        at(1, 32).contains(" 31 33 "),
+        "tick32 一号必须被推到 (31,33)（dir=5）：{}",
+        at(1, 32)
+    );
+    assert!(
+        at(2, 32).contains(" 32 32 ") && at(3, 32).contains(" 32 32 "),
+        "tick32 二/三号不得动：{} / {}",
+        at(2, 32),
+        at(3, 32)
+    );
+    assert!(
+        at(2, 80).contains(" 33 31 "),
+        "tick80 二号必须被推到 (33,31)（dir=1）：{}",
+        at(2, 80)
+    );
+    assert!(
+        at(3, 80).contains(" 32 32 "),
+        "tick80 三号不得动：{}",
+        at(3, 80)
+    );
+}
+
+/// 红检（装置级）：把同一场景的三个玩家**摆开**（不同格）⇒ 同格推挤条件不成立，32 tick 内
+/// 所有人必须原地不动 ⇒ 证明 golden 的推挤行由「三人同格」这一夹具条件产生；夹具摆错时
+/// 该期望必不成立（与上面的 pin 用例互为正反臂）。
+#[test]
+fn redcheck_same_cell_push_requires_same_cell_fixture() {
+    let text = std::fs::read_to_string(parity_dir().join("scenarios/same_cell_push.json")).unwrap();
+    let sc: Scenario = serde_json::from_str(&text).unwrap();
+    let mut world = World::new(sc.width, sc.height);
+    let spread = [(30, 30), (32, 32), (34, 34)];
+    for (i, spec) in sc.entities.iter().enumerate() {
+        let (x, y) = spread[i];
+        let mut e = mir2_world_bevy::EntitySpawn::new(spec.id, format!("e{}", spec.id), x, y);
+        e.id = spec.id;
+        e.view_range = spec.view_range;
+        e.race = spec.race;
+        world.add_entity(e);
+    }
+    for _ in 0..32 {
+        world.tick();
+    }
+    for (id, _m, x, y, _hp, _lv, _exp, _vis) in world.snapshot_sorted() {
+        let (ex, ey) = spread[(id - 1) as usize];
+        assert_eq!((x, y), (ex, ey), "摆开（不同格）时不得有同格推挤：{id} 号");
+    }
+}

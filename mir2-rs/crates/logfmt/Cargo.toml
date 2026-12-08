@@ -1,0 +1,11 @@
+[package]
+name = "mir2-logfmt"
+version = "0.1.0"
+edition = "2021"
+description = "日志时间前缀（HH:MM:SS.mmm，本地时区），对齐 C# Serilog {Timestamp:HH:mm:ss.fff}"
+
+[dependencies]
+chrono = "0.4"
+
+[lints]
+workspace = true

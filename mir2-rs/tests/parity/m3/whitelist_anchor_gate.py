@@ -84,6 +84,7 @@ HIGH_CHURN = (
     ("mir2-rs/crates/world-bevy/src/npc.rs", 2, "固定 NPC tick（任务点名，contention 区）"),
     ("src/BotSrv/AppService.cs", 20, "BotSrv 装配（工具例外，多夹具卡扩展）"),
     ("src/BotSrv/MShare.cs", 20, "BotSrv 静态位（工具例外，多夹具卡扩展）"),
+    ("src/BotSrv/Player/RobotPlayer.cs", 8, "BotSrv 压测夹具机器人主循环（工具例外，多夹具卡扩展；2026-12 两次夹具补丁 +5/+24 行顶走 T-206 锚 ⇒ 改符号锚，卡 openmir2-whitelist-anchor-botsrv-churn）"),
 )
 
 # 源码扩展名：解析不到文件 ⇒ RED（判据 1）。
@@ -379,6 +380,8 @@ def check_doc_text(text, root=REPO_ROOT, whitelist_label="<mem>", idx=None,
         if is_hc and a["lines"]:
             continue  # 已判 LINE_NOT_ALLOWED，不再叠符号核
         # 冻结 oracle 面（`src/**` 除工具侧 `src/BotSrv/**`）：C# oracle 源码不随开发增长
+        # （`src/BotSrv/Player/RobotPlayer.cs` 例外地已入 HIGH_CHURN：它随夹具卡增长，
+        #  行号锚一律改符号锚——T-206 三次漂移，卡 openmir2-whitelist-anchor-botsrv-churn）。
         # （判据仅 6 个 bins + src/BotSrv 是被多车道改的），其行号锚不会「随合并漂移」⇒
         # 只核「文件存在 + 行号在范围内」，符号核降级为 info（避免把「区域锚」——锚点落在
         # 被点名的函数**体内**——误判成漂移）。
@@ -658,6 +661,39 @@ def selftest():
         expect("mutation-out-of-range-red",
                any(c == "ANCHOR_OUT_OF_RANGE" for c, _m in reds),
                "; ".join("%s %s" % (c, m) for c, m in reds))
+
+        # ④d T-206 类（卡 openmir2-whitelist-anchor-botsrv-churn）：BotSrv 工具例外文件也纳入
+        #   HIGH_CHURN——符号锚在**行号整体漂移后仍绿**（漂移不再触红）；塞 `:line` ⇒ 必红
+        #   （HIGH_CHURN 条目就是这条牙的载荷，删条目此牙即红）；符号被改名 ⇒ 必红（去掉行号
+        #   不等于把符号核一起关掉）。
+        with tempfile.TemporaryDirectory() as td_c:
+            _write(td_c, "src/BotSrv/Player/RobotPlayer.cs",
+                   "class RobotPlayer { void F() { MakeMessage(CM_BUTCH, 1, 2, 3); } }" + chr(10))
+            bot_good = ("| T-96 | 客户端 `CM_BUTCH`（`src/BotSrv/Player/RobotPlayer.cs` 的 "
+                        "`MakeMessage(CM_BUTCH, actorid, x, y, dir)`） |" + chr(10))
+            reds, _i, _p = check_doc_text(bot_good, root=td_c)
+            expect("synth-botsrv-symbol-anchor-green", not reds,
+                   "; ".join(m for _c, m in reds))
+            # 漂移牙：锚点上方插 30 行（行号全漂），符号锚必须仍然绿。
+            _write(td_c, "src/BotSrv/Player/RobotPlayer.cs",
+                   ("// filler" + chr(10)) * 30 +
+                   "class RobotPlayer { void F() { MakeMessage(CM_BUTCH, 1, 2, 3); } }" + chr(10))
+            reds, _i, _p = check_doc_text(bot_good, root=td_c)
+            expect("synth-botsrv-symbol-anchor-drift-green", not reds,
+                   "; ".join(m for _c, m in reds))
+            # 行号锚仍禁：给该文件塞 :NNN ⇒ ANCHOR_LINE_NOT_ALLOWED。
+            bot_line = bot_good.replace("RobotPlayer.cs`", "RobotPlayer.cs:1`")
+            reds, _i, _p = check_doc_text(bot_line, root=td_c)
+            expect("synth-botsrv-line-anchor-red",
+                   any(c == "ANCHOR_LINE_NOT_ALLOWED" and "T-96" in m for c, m in reds),
+                   "; ".join("%s %s" % (c, m) for c, m in reds))
+            # 符号被改名 ⇒ SYMBOL_MISSING（fail-closed，不因去掉行号而漏核）。
+            _write(td_c, "src/BotSrv/Player/RobotPlayer.cs",
+                   "class RobotPlayer { void F() { MakeMessage(CM_BUTCH_XX, 1, 2, 3); } }" + chr(10))
+            reds, _i, _p = check_doc_text(bot_good, root=td_c)
+            expect("synth-botsrv-symbol-renamed-red",
+                   any(c == "ANCHOR_SYMBOL_MISSING" and "CM_BUTCH" in m for c, m in reds),
+                   "; ".join("%s %s" % (c, m) for c, m in reds))
 
         # ⑦ fail-closed：监控文件缺失 ⇒ PREREQ（rc≠0）。
         os.remove(os.path.join(td, "mir2-rs/bins/game-svr/src/lib.rs"))

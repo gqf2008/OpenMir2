@@ -13,6 +13,7 @@ all = "deny"
 pedantic = "warn"
 
 [dependencies]
+mir2-logfmt = { path = "../../crates/logfmt" }
 mir2-protocol = { path = "../../crates/protocol" }
 mir2-shared = { path = "../../crates/shared" }
 mir2-storage = { path = "../../crates/storage" }
