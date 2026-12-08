@@ -65,6 +65,11 @@
   powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRed   # 红检：指向无监听端口，必须判红
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestCriteria  # 红检：OOM/NRE/退出码伪注入
+.EXAMPLE
+  # C# oracle 臂（卡 openmir2-loadgate-oracle-stack-mode）：显式声明 + 私栈根 + 显式端口；产物恒 certification_eligible=false
+  powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -StackKind oracle -StackRoot E:/tmp/conformance/csharp-root -Port 17000 -Tiers 20 -HoldSec 60 -Criteria "login,conn"
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestStackKind  # 栈类型闸门两向自测（无栈）
 #>
 param(
   # 档位。**故意用 string 收**（同 tools/e2e/stack_e2e.ps1）：`powershell -File` 下
@@ -96,6 +101,11 @@ param(
   [int]$InWorldGatePct = 90,             # in_world/目标人数 必须 ≥ 该百分比（缺字段/null ⇒ unknown=fail-closed）
   [string]$StackStartLog = "",            # 可选：Rust 栈 start 日志；给了就要求含 START game-svr（默认不读日志）
   [switch]$SelfTestInWorldGate,          # 闸门纯函数 + 合成夹具自测（无栈）
+  # ---- 卡 openmir2-loadgate-oracle-stack-mode（84 设计单 §2）----
+  [ValidateSet("rust", "oracle")]
+  [string]$StackKind = "rust",           # 被测栈：rust=认证臂（默认，行为不变；遇 C# GameSrv 无条件拒）；oracle=C# 参考栈臂
+  [string]$StackRoot = "",               # oracle 臂必填：C# 私栈部署根（禁 E:\MirServer 子树；LoginGate 端口属主 exe 必须在此根下）
+  [switch]$SelfTestStackKind,            # 栈类型闸门纯函数两向自测（无栈；合成夹具）
   [string]$Criteria = "login,conn,tick,internal",  # 判据子集；M1 ⑤（只比登录+选角）用 "login,conn"。
                                          # internal（A1，2026-11-15）默认在判据里；去掉它的轮次不得作为压测结论
   [switch]$NoActionProbe,                # 关掉假人动作探针（默认开：否则采不到 #+GD ack ⇒ tick 无样本）
@@ -185,6 +195,104 @@ function Get-StackGateResult([bool]$CSharpGameSrvPresent, [string]$StartLogPath)
         }
     }
     return @{ ok = $true; reason = ""; detail = "" }
+}
+
+# ---- 卡 openmir2-loadgate-oracle-stack-mode（84 §2.1）：栈类型闸门（纯函数；生产与自测共用，变异必红）----
+# Rust 侧进程名可能是 `game-svr`（Cargo bin）或单二进制 `mir2-server` + `game-svr` 角色参数。
+function Test-RustGameSrvName([string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    return ((($Name -replace '(?i)\.exe$', '')) -ieq "game-svr")
+}
+
+function Test-ProductionStackRoot([string]$Root) {
+    # 禁碰部署根判定：$Root 落在 E:\MirServer 或其后代 ⇒ $true（空/非法路径由调用方另判 fail-closed）。
+    if ([string]::IsNullOrWhiteSpace($Root)) { return $true }
+    try { $full = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/') } catch { return $true }
+    $prod = [System.IO.Path]::GetFullPath("E:\MirServer").TrimEnd('\', '/')
+    return ($full -ieq $prod) -or $full.StartsWith($prod + "\", [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PortOwnerUnderRoot([string]$ExePath, [string]$Root) {
+    # 端口属主 exe 必须落在 StackRoot 下（空值 = 取不到 ⇒ fail-closed）。
+    if ([string]::IsNullOrWhiteSpace($ExePath) -or [string]::IsNullOrWhiteSpace($Root)) { return $false }
+    try {
+        $e = [System.IO.Path]::GetFullPath($ExePath).TrimEnd('\', '/')
+        $r = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    } catch { return $false }
+    return ($e -ieq $r) -or $e.StartsWith($r + "\", [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-CertificationEligible([string]$Kind) { return ($Kind -eq "rust") }
+
+# 判定表（84 §2.1）：
+#   rust   + 有 C#            ⇒ fail csharp_gamesvr（原行为不变，selftest :696 语义保留）
+#   rust   + 无 C#            ⇒ 原 Get-StackGateResult（含 START game-svr 日志面检查）
+#   oracle + 无 C#            ⇒ fail oracle_gamesvr_absent（要 C# 却没有 ⇒ 不静默按 rust 跑）
+#   oracle + C# 与 Rust game-svr 同存 ⇒ fail both_stacks（两臂同端口集，只能串行）
+#   oracle + Root 空          ⇒ fail oracle_root_missing
+#   oracle + Root 落生产子树  ⇒ fail production_root_refused
+#   oracle + 端口属主 exe 在 Root 外 ⇒ fail port_owner_root_mismatch
+#   oracle + 以上全过         ⇒ ok（日志面不要求 START game-svr；用 stack_identity 记录代替）
+function Get-StackKindGateResult {
+    param([string]$Kind, [bool]$CSharpPresent, [bool]$RustPresent, [string]$Root,
+          [string]$PortOwnerExe, [string]$StartLogPath)
+    if ($Kind -eq "oracle") {
+        if (-not $CSharpPresent) {
+            return @{ ok = $false; reason = "oracle_gamesvr_absent"; detail = "oracle 臂要求 C# GameSrv（M2GameSvr/GameSrv.exe）在跑；未检测到 ⇒ 不静默按 rust 臂跑" }
+        }
+        if ($RustPresent) {
+            return @{ ok = $false; reason = "both_stacks"; detail = "C# GameSrv 与 Rust game-svr 同时存在：两臂同端口集，只能串行" }
+        }
+        if ([string]::IsNullOrWhiteSpace($Root)) {
+            return @{ ok = $false; reason = "oracle_root_missing"; detail = "oracle 臂必须显式给 -StackRoot（C# 私栈部署根）" }
+        }
+        if (Test-ProductionStackRoot $Root) {
+            return @{ ok = $false; reason = "production_root_refused"; detail = ("StackRoot 落在禁碰部署根 E:\MirServer 子树：" + $Root) }
+        }
+        if (-not (Test-PortOwnerUnderRoot $PortOwnerExe $Root)) {
+            return @{ ok = $false; reason = "port_owner_root_mismatch"; detail = ("LoginGate 端口属主 exe 不在 StackRoot 下：[" + $PortOwnerExe + "] vs [" + $Root + "]") }
+        }
+        return @{ ok = $true; reason = ""; detail = "" }
+    }
+    return Get-StackGateResult -CSharpGameSrvPresent $CSharpPresent -StartLogPath $StartLogPath
+}
+
+# 运行时取「Rust game-svr 是否在跑」（单二进制 mir2-server + 角色参数也算）。
+function Test-RustGameSrvPresent {
+    foreach ($pr in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+        if (Test-RustGameSrvName ([string]$pr.Name)) { return $true }
+        if (([string]$pr.Name) -ieq "mir2-server.exe" -and ([string]$pr.CommandLine) -match '(?i)\sgame-svr(\s|$)') { return $true }
+    }
+    return $false
+}
+
+# 端口属主 exe（取不到 ⇒ 空串，闸门 fail-closed）。
+function Get-PortOwnerExe([int]$LocalPort) {
+    try {
+        $c = Get-NetTCPConnection -State Listen -LocalPort $LocalPort -ErrorAction Stop | Select-Object -First 1
+        if ($null -eq $c) { return "" }
+        return [string](Get-Process -Id $c.OwningProcess -ErrorAction Stop).Path
+    } catch { return "" }
+}
+
+# oracle 臂的栈身份（84 §2.4）：root / start_script / game_exe_sha256 / login_gate_pid / login_gate_path。
+function Get-StackIdentity([int]$Port, [string]$Root, [string]$Kind) {
+    $ident = [ordered]@{ root = $Root; start_script = $StartAll; game_exe_sha256 = ""; login_gate_pid = 0; login_gate_path = "" }
+    if ($Kind -eq "oracle") {
+        $ident.start_script = (Join-Path $RepoRoot "tools\window\start-csharp.ps1")
+        if (-not [string]::IsNullOrWhiteSpace($Root)) {
+            $gameExe = Join-Path $Root "M2GameSvr\GameSrv.exe"
+            if (Test-Path -LiteralPath $gameExe) { $ident.game_exe_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $gameExe).Hash.ToLowerInvariant() }
+        }
+    }
+    try {
+        $c = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction Stop | Select-Object -First 1
+        if ($null -ne $c) {
+            $ident.login_gate_pid = [int]$c.OwningProcess
+            $ident.login_gate_path = [string](Get-Process -Id $c.OwningProcess -ErrorAction Stop).Path
+        }
+    } catch { }
+    return [pscustomobject]$ident
 }
 
 # 闸门检查时刻（卡 openmir2-loadgate-inworld-gate-60s，review f48e35dc P1）：
@@ -963,6 +1071,92 @@ if ($SelfTestCriteria) {
     Write-Output "SELFTEST_CRITERIA CLI 注入通过（OOM/NRE/退出码/缺字段/白名单 4 牙/错误类别普查 5 牙/scene_null 4 牙/干净对照）；继续测 Get-BotSrvRuntime 取证"
 }
 
+# ---- 卡 openmir2-loadgate-oracle-stack-mode：oracle 臂自测（无栈；合成夹具；两向 + 负例表）----
+if ($SelfTestStackKind) {
+    $skFails = @()
+    $skPass = 0
+    function Assert-Sk([bool]$Cond, [string]$Name, [string]$Detail) {
+        if ($Cond) { $script:skPass++; Write-Output ("SELFTEST_STACK_KIND PASS " + $Name) }
+        else { $script:skFails += ($Name + " :: " + $Detail) }
+    }
+    # 进程名判定（两族互斥）
+    Assert-Sk (Test-CSharpGameSrvName "GameSrv" "E:\x\GameSrv.exe") "csharp-name-GameSrv" "GameSrv 应判 C#"
+    Assert-Sk (Test-CSharpGameSrvName "GameSvr" "") "csharp-name-GameSvr" "GameSvr 字面应判 C#"
+    Assert-Sk (Test-CSharpGameSrvName "x" "D:\M2GameSvr\x.exe") "csharp-path-M2GameSvr" "路径含 M2GameSvr 应判 C#"
+    Assert-Sk (-not (Test-CSharpGameSrvName "game-svr" "")) "csharp-not-rust" "game-svr 不得判 C#"
+    Assert-Sk (Test-RustGameSrvName "game-svr") "rust-name" "game-svr 应判 Rust"
+    Assert-Sk (Test-RustGameSrvName "game-svr.exe") "rust-name-exe" "game-svr.exe 应判 Rust"
+    Assert-Sk (-not (Test-RustGameSrvName "GameSrv")) "rust-not-csharp" "GameSrv 不得判 Rust"
+
+    # 生产根 / 端口属主（纯函数）
+    Assert-Sk (Test-ProductionStackRoot "E:\MirServer") "prod-root-exact" "E:\MirServer 应拒"
+    Assert-Sk (Test-ProductionStackRoot "E:\MirServer\M2GameSvr") "prod-root-child" "生产子树应拒"
+    Assert-Sk (-not (Test-ProductionStackRoot "E:\tmp\conformance\csharp-root")) "prod-root-private" "私根应放行"
+    Assert-Sk (Test-ProductionStackRoot "") "prod-root-empty" "空根应拒（fail-closed）"
+    Assert-Sk (Test-PortOwnerUnderRoot "E:\tmp\conformance\csharp-root\LoginGate\LoginGate.exe" "E:\tmp\conformance\csharp-root") "owner-under" "根内属主应放行"
+    Assert-Sk (-not (Test-PortOwnerUnderRoot "E:\MirServer\LoginGate\LoginGate.exe" "E:\tmp\conformance\csharp-root")) "owner-outside" "根外属主应拒"
+    Assert-Sk (-not (Test-PortOwnerUnderRoot "" "E:\tmp\conformance\csharp-root")) "owner-empty" "取不到属主应拒（fail-closed）"
+
+    # 判定表：rust 臂（回归 :696 语义 —— 有 C# 必须 fail csharp_gamesvr）
+    $g = Get-StackKindGateResult -Kind "rust" -CSharpPresent $true -RustPresent $false -Root "" -PortOwnerExe "" -StartLogPath ""
+    Assert-Sk ((-not $g.ok) -and $g.reason -eq "csharp_gamesvr") "rust-csharp-fails" ("rust+C# 应 csharp_gamesvr，实得 " + $g.reason)
+    $g = Get-StackKindGateResult -Kind "rust" -CSharpPresent $false -RustPresent $true -Root "" -PortOwnerExe "" -StartLogPath ""
+    Assert-Sk ($g.ok) "rust-clean-ok" ("rust 无 C# 应 ok，实得 " + $g.reason)
+    $g = Get-StackKindGateResult -Kind "rust" -CSharpPresent $false -RustPresent $true -Root "" -PortOwnerExe "" -StartLogPath "E:\nope\x.log"
+    Assert-Sk ($g.reason -eq "start_log_missing") "rust-log-missing" ("缺日志应 start_log_missing，实得 " + $g.reason)
+
+    # 判定表：oracle 臂（新增六支）
+    $g = Get-StackKindGateResult -Kind "oracle" -CSharpPresent $false -RustPresent $false -Root "E:\tmp\c" -PortOwnerExe "E:\tmp\c\a.exe" -StartLogPath ""
+    Assert-Sk ($g.reason -eq "oracle_gamesvr_absent") "oracle-absent" ("无 C# 应 oracle_gamesvr_absent，实得 " + $g.reason)
+    $g = Get-StackKindGateResult -Kind "oracle" -CSharpPresent $true -RustPresent $true -Root "E:\tmp\c" -PortOwnerExe "E:\tmp\c\a.exe" -StartLogPath ""
+    Assert-Sk ($g.reason -eq "both_stacks") "oracle-both" ("两栈同存应 both_stacks，实得 " + $g.reason)
+    $g = Get-StackKindGateResult -Kind "oracle" -CSharpPresent $true -RustPresent $false -Root "" -PortOwnerExe "E:\tmp\c\a.exe" -StartLogPath ""
+    Assert-Sk ($g.reason -eq "oracle_root_missing") "oracle-root-missing" ("空根应 oracle_root_missing，实得 " + $g.reason)
+    $g = Get-StackKindGateResult -Kind "oracle" -CSharpPresent $true -RustPresent $false -Root "E:\MirServer" -PortOwnerExe "E:\MirServer\a.exe" -StartLogPath ""
+    Assert-Sk ($g.reason -eq "production_root_refused") "oracle-prod-refused" ("生产根应 production_root_refused，实得 " + $g.reason)
+    $g = Get-StackKindGateResult -Kind "oracle" -CSharpPresent $true -RustPresent $false -Root "E:\tmp\c" -PortOwnerExe "E:\MirServer\a.exe" -StartLogPath ""
+    Assert-Sk ($g.reason -eq "port_owner_root_mismatch") "oracle-owner-mismatch" ("根外属主应 port_owner_root_mismatch，实得 " + $g.reason)
+    $g = Get-StackKindGateResult -Kind "oracle" -CSharpPresent $true -RustPresent $false -Root "E:\tmp\c" -PortOwnerExe "E:\tmp\c\a.exe" -StartLogPath ""
+    Assert-Sk ($g.ok) "oracle-all-pass-ok" ("全过应 ok，实得 " + $g.reason)
+
+    # 认证资格标注（两向）：rust=true / oracle=false
+    Assert-Sk ((Get-CertificationEligible "rust") -eq $true) "cert-eligible-rust" "rust 应 eligible"
+    Assert-Sk ((Get-CertificationEligible "oracle") -eq $false) "cert-not-eligible-oracle" "oracle 应恒 false"
+    # 注入模拟：oracle 汇总对象必须带 certification_eligible=false
+    $simSummary = @{ stack_kind = "oracle"; certification_eligible = (Get-CertificationEligible "oracle") }
+    Assert-Sk ($simSummary.certification_eligible -eq $false) "oracle-summary-marked" "oracle summary 应标 false"
+
+    if ($skFails.Count -gt 0) {
+        Write-Output ("SELFTEST_STACK_KIND RED (" + $skFails.Count + " failed)：")
+        foreach ($f in $skFails) { Write-Output ("  - " + $f) }
+        exit 1
+    }
+    Write-Output ("SELFTEST_STACK_KIND GREEN（" + $script:skPass + " 牙全过：进程名互斥 / 生产根与端口属主 / rust 回归四型 / oracle 判定表六支 / 认证标注两向；变异任一分支 ⇒ 对应断言必红）")
+    exit 0
+}
+
+$script:StackIdentity = $null
+$script:StackIdentityLive = $false
+
+# ---- 卡 openmir2-loadgate-oracle-stack-mode：oracle 臂硬门（fail-closed，先于构建/起进程）----
+if ($StackKind -eq "oracle") {
+    if (-not $PSBoundParameters.ContainsKey("Port")) { Write-Output "RED: -StackKind oracle 必须显式 -Port（默认 7000 是部署 LoginGate 端口，不能当缺省）"; exit 2 }
+    if ([string]::IsNullOrWhiteSpace($StackRoot)) { Write-Output "RED: -StackKind oracle 必须显式 -StackRoot（C# 私栈部署根）"; exit 2 }
+    if (Test-ProductionStackRoot $StackRoot) { Write-Output ("RED: -StackRoot 落在禁碰部署根 E:\MirServer 子树：" + $StackRoot); exit 2 }
+    if (-not $PSBoundParameters.ContainsKey("Criteria")) { $Criteria = "login,conn" }
+    if ($Criteria -match '(^|,)\s*tick\s*(,|$)') {
+        Write-Output "  ORACLE_TICK_NOT_JUDGED: tick 在 oracle 臂只采不判（P50/P99 阈值是 Rust 验收线），已从判据移除"
+        $Criteria = ((@($Criteria -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ine 'tick' }) -join ',')
+    }
+    if ($Criteria -match '(^|,)\s*internal\s*(,|$)') {
+        Write-Output "  ORACLE_INTERNAL_ALLOWLIST: internal 判据沿用默认 allowlist（分臂白名单未实现，84 §2.3 跟进项）"
+    }
+    Write-Output ("STACK_KIND oracle: StackRoot=" + $StackRoot + " Port=" + $Port + " Criteria=" + $Criteria + " certification_eligible=false")
+    # 基线栈身份（闸门未过时 summary 也能带 root/start_script；端口属主字段在闸门通过后刷新一次）。
+    $script:StackIdentity = Get-StackIdentity -Port $Port -Root $StackRoot -Kind $StackKind
+    $script:StackIdentityLive = $false
+}
+
 # ---- 构建 ----
 if (-not $SkipBuild -and -not $SelfTestCriteria) {
     Write-Output "BUILD BotSrv..."
@@ -1152,7 +1346,30 @@ function Get-HostLoadLine([long]$ts) {
     return ('{{"t_ms":{0},"cpu_pct":{1},"heavy_procs":{2},"heavy_names":"{3}"}}' -f $ts, $cpu, $heavy.Count, $names)
 }
 
+function Stop-OwnStack {
+    # 按臂选自己的停止路径：rust=部署 start-all.ps1 -Stop；oracle=仓库内 start-csharp.ps1 -Stop（禁碰 E:\MirServer 的起停面）
+    if ($StackKind -eq "oracle") {
+        $cs = Join-Path $RepoRoot "tools\window\start-csharp.ps1"
+        & powershell -ExecutionPolicy Bypass -File $cs -Stop *> (Join-Path $OutDir "stack-stop.log")
+        return
+    }
+    & powershell -ExecutionPolicy Bypass -File $StartAll -Stop *> (Join-Path $OutDir "stack-stop.log")
+}
+
 function Restart-Stack {
+    if ($StackKind -eq "oracle") {
+        # 84 §2.2：oracle 臂禁走 $StartAll（E:\MirServer 子树）；用仓库内 start-csharp.ps1，只等端口。
+        $cs = Join-Path $RepoRoot "tools\window\start-csharp.ps1"
+        if (-not (Test-Path -LiteralPath $cs)) { throw "找不到 $cs（oracle 臂 -RestartStackPerTier 需要它）" }
+        Write-Output ("STACK restart(oracle): stop -> start root=" + $StackRoot)
+        Stop-OwnStack
+        Start-Process -FilePath "powershell" `
+            -ArgumentList @('-ExecutionPolicy', 'Bypass', '-File', $cs, '-Root', $StackRoot) -WindowStyle Hidden `
+            -RedirectStandardOutput (Join-Path $OutDir "stack-start.out.log") `
+            -RedirectStandardError (Join-Path $OutDir "stack-start.err.log") | Out-Null
+        if (-not (Wait-Port $Port 150)) { throw "oracle 整栈重启后端口 $Port 未就绪（见 $OutDir\stack-start.*.log）" }
+        return
+    }
     if (-not (Test-Path $StartAll)) { throw "找不到 $StartAll（-RestartStackPerTier 需要它）" }
     Write-Output "STACK restart: stop -> start"
     # 坑（2026-10-11 实测）：**不要把 start-all.ps1 的输出接成管道再等它退出**——它用 Start-Process
@@ -1190,16 +1407,28 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     # 栈闸门（卡面 comment 扩展）：起栈后先证明跑的是 Rust 栈 —— 部署的 C# 进程名是
     # `GameSrv`（M2GameSvr/GameSrv.exe），Rust 是 `game-svr`；$StackStartLog 非空时还要求日志
     # 含 START game-svr 且不出现 GameSrv.exe。命中 ⇒ 本轮无效（rc=2），不再浪费一整档。
-    $stackGate = Get-StackGateResult -CSharpGameSrvPresent (Test-CSharpGameSrvPresent) -StartLogPath $StackStartLog
+    $csharpPresent = Test-CSharpGameSrvPresent
+    $rustPresent = Test-RustGameSrvPresent
+    $gateOwnerExe = if ($StackKind -eq "oracle") { Get-PortOwnerExe $Port } else { "" }
+    $stackGate = Get-StackKindGateResult -Kind $StackKind -CSharpPresent $csharpPresent -RustPresent $rustPresent `
+        -Root $StackRoot -PortOwnerExe $gateOwnerExe -StartLogPath $(if ($StackKind -eq "oracle") { "" } else { $StackStartLog })
     if (-not $stackGate.ok) {
         Write-Output ("  STACK_GATE_FAIL reason=" + $stackGate.reason + "（" + $stackGate.detail + "）")
         $gateInconclusiveAny = $true
         $gateInconclusiveReason = "stack_gate:" + $stackGate.reason
         if ($RestartStackPerTier) {
-            # 本轮自己起的栈：按既有停止路径优雅停栈（同一脚本的 -Stop 支），不强杀进程树。
-            & powershell -ExecutionPolicy Bypass -File $StartAll -Stop *> (Join-Path $OutDir "stack-stop.log")
+            # 本轮自己起的栈：按臂选停止路径（同一脚本的 -Stop 支），不强杀进程树。
+            Stop-OwnStack
         }
         break tierLoop
+    }
+    if (-not $script:StackIdentityLive) {
+        $script:StackIdentity = Get-StackIdentity -Port $Port -Root $StackRoot -Kind $StackKind
+        $script:StackIdentityLive = $true
+        if ($StackKind -eq "oracle") {
+            Write-Output ("  STACK_IDENTITY root=" + $script:StackIdentity.root + " login_gate_pid=" + $script:StackIdentity.login_gate_pid +
+                          " login_gate_path=" + $script:StackIdentity.login_gate_path + " game_exe_sha256=" + $script:StackIdentity.game_exe_sha256)
+        }
     }
     $tierDir = if ($Repeat -gt 1) { Join-Path $OutDir ("run-" + $run + "\tier-" + $n) } else { Join-Path $OutDir ("tier-" + $n) }
     New-Item -ItemType Directory -Force -Path $tierDir | Out-Null
@@ -1436,6 +1665,15 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     if (Test-Path $reportPath) { $tierJson = Get-Content $reportPath -Raw | ConvertFrom-Json }
     if ($tierJson -ne $null) {
         $tierJson | Add-Member -NotePropertyName run -NotePropertyValue $run -Force
+        if ($StackKind -eq "oracle") {
+            # 84 §2.4 硬标注：oracle 臂产物恒 certification_eligible=false；caliber 前缀 [oracle]。
+            $tierJson | Add-Member -NotePropertyName stack_kind -NotePropertyValue "oracle" -Force
+            $tierJson | Add-Member -NotePropertyName certification_eligible -NotePropertyValue $false -Force
+            if ($tierJson.PSObject.Properties.Name -contains "caliber") {
+                $tierJson.caliber = ("[oracle] " + [string]$tierJson.caliber)
+            }
+            $tierJson | ConvertTo-Json -Depth 20 -WarningAction SilentlyContinue | Set-Content -Path $reportPath -Encoding utf8
+        }
         if ($inWorldGateFailed) {
             # 本轮数据照常归档，但明确标无效；总退码 rc=2。
             $tierJson | Add-Member -NotePropertyName invalid_reason -NotePropertyValue "in_world_gate" -Force
@@ -1446,6 +1684,7 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
             $tierJson | Add-Member -NotePropertyName in_world_gate_not_applicable -NotePropertyValue $true -Force
             $tierJson | Add-Member -NotePropertyName in_world_gate_check_sec -NotePropertyValue $inWorldCheckSec -Force
         }
+        $kindSuffix = if ($StackKind -eq "oracle") { " stack_kind=oracle certification_eligible=false" } else { "" }
         Write-Output ("  RESULT tier=" + $n + " verdict=" + $tierJson.verdict +
                       " login=" + $tierJson.login_success_pct + "% conn_lost_steady=" + $tierJson.conn_lost_steady +
                       " internal_errors=" + $tierJson.internal_errors +
@@ -1454,7 +1693,7 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
                       " in_world=" + $tierJson.world_ok + " probe_sent=" + $tierJson.probe_sent +
                       " in_world_peak=" + $tierJson.in_world_gate.peak + " in_world_steady=" + $tierJson.in_world_gate.steady +
                       " in_world_gate=" + $tierJson.in_world_gate.gate +
-                      " conclusion=" + $(if ($tierJson.conclusion_prefix) { $tierJson.conclusion_prefix } else { "有效" }))
+                      " conclusion=" + $(if ($tierJson.conclusion_prefix) { $tierJson.conclusion_prefix } else { "有效" }) + $kindSuffix)
         # 总监硬规矩（2026-11-15）：每份结论必须显式列 login / no_resp / internal_errors / OOM。
         $rf = $tierJson.required_fields
         $noResp = if ($null -ne $rf -and $null -ne $rf.login_conn_no_resp) { [string]$rf.login_conn_no_resp } else { "NA(证据缺)" }
@@ -1549,6 +1788,10 @@ $summaryPath = Join-Path $OutDir "load_gate_summary.json"
   caliber    = "tick 服务时延 = BotSrv 收到 `#+GD/<rtime>! 的时刻 − rtime（Environment.TickCount，全机同域）；详见 tools/botload/load_report.py"
   criteria   = $Criteria
   criteria_complete = [bool]($Criteria -match '(^|,)\s*internal\s*(,|$)')
+  stack_kind = $StackKind
+  certification_eligible = (Get-CertificationEligible $StackKind)
+  stack_identity = $script:StackIdentity
+  stack_kind_note = "oracle 臂产物认证不合格（certification_eligible=false）：login/conn/in_world 有效，tick 只采不判；不得与 rust 臂互比或混并（84 §2.4）"
   criteria_note = "压测结论必须含 internal（A1，2026-11-15）；缺 internal 的轮次 GREEN 无效"
   max_internal_errors = "0（默认；唯一放宽通道 = tools/botload/internal-errors-allowlist.json，随卡面评审）"
   internal_errors_allowlist = "tools/botload/internal-errors-allowlist.json（当前 entries=[] ⇒ 容忍度 0；报告 internal_error_allowlist 带 path+sha256）"
