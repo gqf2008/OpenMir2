@@ -447,7 +447,55 @@ function Test-BinaryContainsMarker([string]$Path, [string]$Marker) {
   } catch { return $false }
 }
 
+# 卡 openmir2-tool-gate-detached-pwsh-hang：detach 隐藏 pwsh（无控制台/默认错误模式）下，
+# CreateProcess 执行**非 PE 文件**会弹系统硬错误框（「不支持的 16 位应用程序」）并**阻塞调用线程**
+# ——Process.Start 既不返回也不抛（工具门 stamp_binaries 300s 超时的根因）。对策两层，均 fail-closed：
+#   1) Test-StampPe：非 PE 件不送去执行 ⇒ 自报不可用（SELF_REPORT_UNAVAILABLE，判红）；
+#   2) 执行前 SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOOPENFILEERRORBOX)：真 PE 件缺依赖等
+#      装载器硬错误也只变成可捕获的 Win32Exception。错误模式**按 CreateProcess 创建时继承**
+#      （此后父进程再改不影响已创建进程）。
+function Test-StampPe([string]$Path) {
+  # 只读文件头：MZ + e_lfanew 处 `PE\0\0`。只回答「这是不是 Windows PE 映像」；
+  # 目的是别把文本/残缺件当 exe 送去 CreateProcess（深校验是 OS 的事）。
+  $fs = $null
+  try {
+    $fs = [System.IO.File]::OpenRead($Path)
+    if ($fs.Length -lt 64) { return $false }
+    $br = New-Object System.IO.BinaryReader($fs)
+    if ($br.ReadByte() -ne 0x4D -or $br.ReadByte() -ne 0x5A) { return $false }
+    $fs.Position = 0x3C
+    $off = $br.ReadInt32()
+    if ($off -lt 64 -or ($off + 4) -gt $fs.Length) { return $false }
+    $fs.Position = $off
+    return ($br.ReadByte() -eq 0x50 -and $br.ReadByte() -eq 0x45 -and
+            $br.ReadByte() -eq 0x00 -and $br.ReadByte() -eq 0x00)
+  } catch { return $false } finally {
+    if ($fs) { $fs.Dispose() }
+  }
+}
+
+function Set-StampHardErrorMode {
+  # 返回旧错误模式供 finally 恢复；非 Windows / 编译失败 ⇒ $null（调用方照常执行）。
+  if ($env:OS -ne 'Windows_NT') { return $null }
+  try {
+    if (-not ('Win32.ErrorMode' -as [type])) {
+      Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint SetErrorMode(uint uMode);
+'@
+    }
+    return [Win32.ErrorMode]::SetErrorMode(0x0001 -bor 0x8000)
+  } catch { return $null }
+}
+
+function Restore-StampErrorMode($Prev) {
+  if ($null -eq $Prev) { return }
+  try { [void][Win32.ErrorMode]::SetErrorMode([uint32]$Prev) } catch {}
+}
+
 function Get-RustSelfReport([string]$ExePath) {
+  # 非 PE 件绝不执行：detach 无控制台下 CreateProcess 非 PE 会弹硬错误框并挂住（卡 openmir2-tool-gate-detached-pwsh-hang）。
+  if ($env:OS -eq 'Windows_NT' -and -not (Test-StampPe $ExePath)) { return $null }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $ExePath
   $psi.Arguments = '--version'
@@ -456,7 +504,10 @@ function Get-RustSelfReport([string]$ExePath) {
   $psi.RedirectStandardError = $true
   $psi.CreateNoWindow = $true
   $proc = $null
-  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { return $null }
+  $prevErrMode = Set-StampHardErrorMode
+  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { return $null } finally {
+    Restore-StampErrorMode $prevErrMode
+  }
   if ($null -eq $proc) { return $null }
   if (-not $proc.WaitForExit($script:SelfReportTimeoutMs)) {
     try { $proc.Kill() } catch {}
@@ -701,6 +752,44 @@ if ($Selftest) {
     $out = @(& $psExe -NoProfile -ExecutionPolicy Bypass -File $ScriptPath @ChildArgs 2>&1)
     $rc = $LASTEXITCODE
     return @{ Rc = [int]$rc; Text = (($out | ForEach-Object { "$_" }) -join "`n") }
+  }
+
+  # **卡 openmir2-tool-gate-detached-pwsh-hang · 确定性夹具（e6 review 1f24f79b P1）**：
+  # 硬错误框是模态/状态相关的（默认错误模式 + 是否有控制台 + 前人 case 是否动过模式）——
+  # 直接在自测进程里把模式清 0 再调函数，撤掉修复时只有约 50% 概率真的挂住 ⇒ 牙会假绿。
+  # 改用「新起的**无控制台**子进程、driver 出生第一行 SetErrorMode(0)」当夹具：子进程的
+  # 错误模式只按 CreateProcess **创建时**继承（P3），driver 自己设成目标态 ⇒ 与父进程/历史
+  # case 的模式无关，「坏构建」每次确定性挂住（由本函数硬超时强杀 ⇒ TimedOut=$true）。
+  function Invoke-NoConsoleChild([string]$DriverPath, [string[]]$DriverArgs, [int]$TimeoutMs) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $psExe
+    $quoted = @($DriverPath) + $DriverArgs | ForEach-Object { '"' + ([string]$_) + '"' }
+    $psi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') + $quoted) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true          # 无控制台（detach 隐藏 pwsh 的等效条件）
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $timedOut = $false
+    $rc = -1
+    $p = $null
+    $out = ''
+    # 父进程侧同样抑制（只防父进程创建 driver 本身被框；夹具的确定性来自 driver 自己设 0）。
+    $prev = Set-StampHardErrorMode
+    try { $p = [System.Diagnostics.Process]::Start($psi) } catch { $p = $null } finally {
+      Restore-StampErrorMode $prev
+    }
+    if ($null -ne $p) {
+      if (-not $p.WaitForExit($TimeoutMs)) {
+        $timedOut = $true
+        try { $p.Kill() } catch {}
+        try { [void]$p.WaitForExit(5000) } catch {}
+      }
+      try { $out = ($p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()) } catch { $out = '' }
+      if (-not $timedOut) { try { $rc = $p.ExitCode } catch { $rc = -1 } }
+    }
+    $sw.Stop()
+    return @{ TimedOut = $timedOut; Rc = [int]$rc; Elapsed = $sw.Elapsed.TotalSeconds; Text = $out }
   }
 
   function New-Fixture([string]$Root, [string]$Sub, [string[]]$ExeNames) {
@@ -955,6 +1044,120 @@ if ($Selftest) {
     SAssert ($cD.Text.IndexOf('SELF_REPORT_UNAVAILABLE', [StringComparison]::Ordinal) -ge 0) `
       'selfrev: reports SELF_REPORT_UNAVAILABLE' ("out=" + $cD.Text)
 
+    # Case 12b：**确定性负例**（卡 openmir2-tool-gate-detached-pwsh-hang；e6 review 1f24f79b P1；
+    #   e6 初判 ①② 复核轮）。背景（实测）：撤掉两层修复后，CreateProcess 非 PE 件**是否弹框挂住
+    #   由 OS/桌面/AV 决定**（5~6 轮仅 1~2 轮）⇒ 以「真的挂住」为判据的牙约 50% 假绿。
+    #   本牙把「预检=false ⇒ 不调 Start」做成**可观测**：两臂共用同一份**探针副本**（把护栏段换成
+    #   「先写探针、再裸 Start」），唯一差别是**是否保留 PE 预检早退行**：
+    #     ① good（保留预检）：判红 + SELF_REPORT_UNAVAILABLE，且探针**不出现**（预检短路；
+    #        若有人删预检，探针就会出现 ⇒ 本断言红——非空断言）；
+    #     ② bad（删预检，跑 2 次）：探针**每次出现**（走到了不安全 CreateProcess），且非绿
+    #        （抛错 rc≠0，或挂住被 60s 强杀）。探针在 Start 之前写 ⇒ 不受弹框时机/负载影响。
+    #   夹具子进程 = 新起的无控制台子进程 + driver 出生第一行 SetErrorMode(0)（自设，不靠继承）。
+    #   注：探针副本按设计**不含**错误模式护栏（层 2 另有独立继承牙），预检层由此单独可见。
+    $script:SelfCases++
+    $drvPath = Join-Path $Tmp 'nocons-drv.ps1'
+    $drvText = @'
+param([string]$ToolPath, [string]$BinDir, [string]$RepoRoot, [string]$Names, [string]$Probe)
+Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint uMode);'
+[void][Win32.ErrorMode]::SetErrorMode(0)   # 出生即目标态（无 SEM_FAILCRITICALERRORS），与父进程无关
+$env:MIR2_STAMP_UNSAFE_PROBE = $Probe
+& $ToolPath -Check -BinDir $BinDir -RepoRoot $RepoRoot -Names $Names
+exit $LASTEXITCODE
+'@
+    [System.IO.File]::WriteAllText($drvPath, $drvText, $utf8)
+    $rawFix = [System.IO.File]::ReadAllText($ScriptPath, $utf8)
+    $dropLine = '  if ($env:OS -eq ''Windows_NT'' -and -not (Test-StampPe $ExePath)) { return $null }'
+    $wrapOld = "  `$prevErrMode = Set-StampHardErrorMode`n  try { `$proc = [System.Diagnostics.Process]::Start(`$psi) } catch { return `$null } finally {`n    Restore-StampErrorMode `$prevErrMode`n  }"
+    $probeLine = '  [System.IO.File]::WriteAllText($env:MIR2_STAMP_UNSAFE_PROBE, ''attempted''); $proc = [System.Diagnostics.Process]::Start($psi)'
+    $probed = $rawFix.Replace($wrapOld, $probeLine)
+    SAssert (($rawFix.IndexOf($dropLine, [StringComparison]::Ordinal) -ge 0) -and
+             ($rawFix.IndexOf($wrapOld, [StringComparison]::Ordinal) -ge 0) -and
+             ($probed.IndexOf($probeLine, [StringComparison]::Ordinal) -ge 0)) `
+      'fixture: 探针副本可生成（预检行/护栏段都可条款化定位）' `
+      ("delta=" + ($rawFix.Length - $probed.Length))
+    $goodPath = Join-Path $Tmp 'stamp-binaries-probe-good.ps1'
+    $badPath = Join-Path $Tmp 'stamp-binaries-probe-no-precheck.ps1'
+    [System.IO.File]::WriteAllText($goodPath, $probed, $utf8)
+    [System.IO.File]::WriteAllText($badPath, $probed.Replace($dropLine, ''), $utf8)
+    $probeGood = Join-Path $Tmp 'unsafe-good.probe'
+    if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
+    $goodD = Invoke-NoConsoleChild $drvPath @($goodPath, $binD, $Repo, 'game-svr', $probeGood) 120000
+    $goodProbe = Test-Path -LiteralPath $probeGood
+    SAssert ((-not $goodD.TimedOut) -and ($goodD.Rc -eq 1) -and
+             ($goodD.Text.IndexOf('SELF_REPORT_UNAVAILABLE', [StringComparison]::Ordinal) -ge 0) -and
+             (-not $goodProbe)) `
+      'selfrev/no-console: 预检短路 ⇒ 判红且 Start 从未执行（探针不出现）' `
+      ("to=" + $goodD.TimedOut + " rc=" + $goodD.Rc + " probe=" + $goodProbe)
+    $probeBad = Join-Path $Tmp 'unsafe-bad.probe'
+    $badOk = 0
+    $badDetail = New-Object System.Collections.Generic.List[string]
+    foreach ($i in 1..2) {
+      if (Test-Path -LiteralPath $probeBad) { Remove-Item -LiteralPath $probeBad -Force }
+      $badD = Invoke-NoConsoleChild $drvPath @($badPath, $binD, $Repo, 'game-svr', $probeBad) 60000
+      $attempted = Test-Path -LiteralPath $probeBad
+      $notGreen = $badD.TimedOut -or ($badD.Rc -ne 0)
+      if ($attempted -and $notGreen) { $badOk++ }
+      $badDetail.Add("run" + $i + ":probe=" + $attempted + "/to=" + $badD.TimedOut + "/rc=" + $badD.Rc)
+    }
+    SAssert ($badOk -eq 2) `
+      'selfrev/no-console: 删预检后**每次**走到不安全 CreateProcess（确定性负例 2/2）' `
+      ($badDetail -join '; ')
+    # 层 2（错误模式抑制）**可红**牙：先把本进程错误模式钉到 0（不依赖宿主出生态——gate/
+    # selftest 宿主经 gate 继承 0x8001，直接起子进程测继承会恒绿），断言
+    # `Set-StampHardErrorMode` **返回旧值 0** 并真的把模式设成 0x0001|0x8000；再新起子进程读
+    # 自身继承值。变异 `return $null`（不设置）⇒ 旧值断言红、子进程继承 0 ⇒ 红。
+    if (-not ('Win32.ErrorMode' -as [type])) {
+      Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint SetErrorMode(uint uMode);
+'@
+    }
+    $origMode = [Win32.ErrorMode]::SetErrorMode(0)   # 钉基线 0（并保留宿主原值，finally 还原）
+    try {
+      $modeProbe = Join-Path $Tmp 'mode-probe.ps1'
+      $modeProbeText = @'
+Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint uMode);'
+[Console]::WriteLine([Win32.ErrorMode]::SetErrorMode(0))
+'@
+      [System.IO.File]::WriteAllText($modeProbe, $modeProbeText, $utf8)
+      $prevMode = Set-StampHardErrorMode
+      $lineMode = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $modeProbe) -join ''
+      $inherited = -1
+      [void][int]::TryParse(([string]$lineMode).Trim(), [ref]$inherited)
+      $prevIsZero = ($null -ne $prevMode) -and ([uint32]$prevMode -eq 0)
+      SAssert ($prevIsZero -and
+               ((($inherited -band 0x0001) -ne 0) -and (($inherited -band 0x8000) -ne 0))) `
+        'selfrev/no-console: 层 2 可红牙（返回旧值 0 + 新子进程继承 0x8001）' `
+        ("prev=" + $prevMode + " inherited=" + $inherited)
+    } finally {
+      [void][Win32.ErrorMode]::SetErrorMode([uint32]$origMode)
+    }
+
+    # Case 12c：PE 分类器**语义牙**（`Test-StampPe`）：文本伪件 / 过短件 / MZ+bad-e_lfanew
+    # 必须判假，真 PE（本进程 exe）必须判真。变异 `return $true` ⇒ 前三类变真 ⇒ 红。
+    $script:SelfCases++
+    $clsText = Join-Path $Tmp 'pe-text.exe'
+    [System.IO.File]::WriteAllText($clsText, 'MIR2_BUILD_SELF_REV=1 not a PE image')
+    $clsShort = Join-Path $Tmp 'pe-short.exe'
+    [System.IO.File]::WriteAllBytes($clsShort, [byte[]](1..40))
+    $clsMzBad = Join-Path $Tmp 'pe-mzbad.exe'
+    $mzBytes = New-Object byte[] 256
+    $mzBytes[0] = 0x4D
+    $mzBytes[1] = 0x5A
+    $mzBytes[0x3C] = 0xFF
+    $mzBytes[0x3D] = 0xFF
+    $mzBytes[0x3E] = 0xFF
+    $mzBytes[0x3F] = 0x7F   # e_lfanew = 0x7FFFFFFF ⇒ 越界 ⇒ 必须假
+    [System.IO.File]::WriteAllBytes($clsMzBad, $mzBytes)
+    $peText = Test-StampPe $clsText
+    $peShort = Test-StampPe $clsShort
+    $peMzBad = Test-StampPe $clsMzBad
+    $peReal = Test-StampPe $psExe
+    SAssert ((-not $peText) -and (-not $peShort) -and (-not $peMzBad) -and $peReal) `
+      'pe-classifier: 文本/过短/MZ-bad-e_lfanew 判假，真 PE 判真' `
+      ("text=" + $peText + " short=" + $peShort + " mzbad=" + $peMzBad + " real=" + $peReal)
+
     # Case 11：-RequireHead 与产戳模式同用 ⇒ 用法错 rc=2（不得静默忽略）
     $script:SelfCases++
     $u = Invoke-Child @('-BinDir', $bin9, '-RepoRoot', $Repo, '-Head', $HeadSha, '-NoToolchainProbe',
@@ -1047,12 +1250,12 @@ if ($Selftest) {
     Emit ("SELFTEST_INFRA " + $script:SelfInfra)
     exit 2
   }
-  SAssert ($script:SelfCases -eq 16) 'meta: expected case count executed' ("cases=" + $script:SelfCases)
+  SAssert ($script:SelfCases -eq 18) 'meta: expected case count executed' ("cases=" + $script:SelfCases)
   if ($script:SelfFails.Count -gt 0) {
     Emit ("stamp-binaries selftest: RED (" + $script:SelfFails.Count + " failed)")
     exit 1
   }
-  Emit "stamp-binaries selftest: GREEN (16 cases)"
+  Emit "stamp-binaries selftest: GREEN (18 cases)"
   exit 0
 }
 
