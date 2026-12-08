@@ -62,7 +62,9 @@
     的变量（覆值通道，不声明新变量），用于 `dice_chain` 这种 `params.npc_actor` 硬编码、
     又不在 `required`（因此没有 discovery 值）的场景。
   * **参数发现 fail-closed**（场景声明 `required` 时自动启用，`--discover` 可强制）：每侧
-    先跑一次 discovery（默认 `npc_click_auto`：点一次 NPC 收 `SM_MERCHANTSAY(643)`），从
+    先跑一次 discovery（按 required 选最小采集场景：需要 NPC 参数时用 `npc_click_auto`
+    点一次 NPC 收 `SM_MERCHANTSAY(643)`，否则用 `login_only` 只登录进世界；显式
+    `--discovery-scenario` 永远优先），从
     **本侧**帧推导 required，再用本侧的值拼 `--var` 跑真正的场景。任一侧推不出 ⇒ 该侧
     rc=2 并**点名缺哪个变量**；两侧 `kind` 不一致（`derived` vs `rule`）或非会话变量
     （坐标等）取值不同 ⇒ rc=2。**绝不拿另一侧的值、绝不用默认值/空值填空**；每侧结果落
@@ -216,6 +218,13 @@ DISCOVERED_FORMAT = "discovered/1"
 #: 643 是 NPC **应答点击**才发的面板，登录期收帧里没有 ⇒ 必须点一次才能推导 merchant_actor。
 DEFAULT_DISCOVERY_SCENARIO = os.path.join(
     REPO_ROOT, "tools", "probe", "scenarios", "npc_click_auto.json")
+#: 不需要 NPC 参数时的最小 discovery 场景（登录+延迟帧即可推导 self_x/self_y 与 computed）。
+#: 卡 `openmir2-discover-probe-npc-selection`：required 不含 NPC 参数的场景不得再点 NPC——
+#: 点 NPC 要一个有真实应答的 NPC；`auto:last_turn` 点到怪物 ⇒ 5s 超时 UNDECIDABLE。
+LOGIN_DISCOVERY_SCENARIO = os.path.join(
+    REPO_ROOT, "tools", "probe", "scenarios", "login_only.json")
+#: required 里出现任一个 ⇒ discovery 必须点 NPC（643 应答帧/退化规则才能推出）。
+NPC_DISCOVERY_VARS = ("merchant_actor", "npc_actor", "king_actor")
 #: 会话作用域变量：ActorId 每会话不同，两侧**本来就该不同**（compare_runs 默认掩码 recog）。
 #: 其余变量两侧必须一致，否则说明两侧根本不在同一起点。
 SESSION_SCOPED_VARS = ("king_actor", "merchant_actor", "npc_actor")
@@ -1337,7 +1346,8 @@ def side_ctx(side, out_dir, scenario, card, discovery=None):
 
 
 def discovery_ctx(ctx):
-    """discovery run 的 ctx：产物落 `<side>/discovery/`，场景换成「点一次 NPC」的那条。
+    """discovery run 的 ctx：产物落 `<side>/discovery/`，场景换成按 required 选出的发现场景
+    （`npc_click_auto` 或 `login_only`，见 `select_discovery_scenario`）。
 
     `scenario` 在 ctx 里同时被 `{scenario}` 占位符与 `--scenario` 使用，所以这里把它换成
     discovery 场景，并用 `real_scenario` 记住真正要跑的场景（落进 discovered.json）。
@@ -1426,6 +1436,23 @@ def scenario_required(path):
         raise ConfigError("%s: scenario.required must be a list of non-empty strings, got %r"
                           % (path, required))
     return list(required)
+
+
+def select_discovery_scenario(required, explicit=None):
+    """按场景 required 选**最小**采集场景（卡 `openmir2-discover-probe-npc-selection`）。
+
+    显式 `--discovery-scenario` 永远优先；required 含 NPC 参数（merchant_actor/npc_actor/
+    king_actor）⇒ `npc_click_auto`（点一次 NPC 收 `SM_MERCHANTSAY(643)`）；否则 ⇒
+    `login_only`（登录+延迟帧即可推出 self_x/self_y 与 computed，不需要真实 NPC）。
+    required 为空（仅 `--discover` 强制）保持默认 `npc_click_auto`，与旧行为一致。
+    """
+    if explicit:
+        return os.path.abspath(explicit)
+    if any(v in NPC_DISCOVERY_VARS for v in (required or [])):
+        return DEFAULT_DISCOVERY_SCENARIO
+    if required:
+        return LOGIN_DISCOVERY_SCENARIO
+    return DEFAULT_DISCOVERY_SCENARIO
 
 
 def scenario_computed(path):
@@ -6221,8 +6248,10 @@ def execute(cfg):
         assets = scenario_assets(scenario)
         requires_decl = scenario_requires(scenario)
     discover = bool(cfg.get("discover"))
-    discovery_scenario = os.path.abspath(
-        cfg.get("discovery_scenario") or DEFAULT_DISCOVERY_SCENARIO)
+    # 按场景 required 选最小采集场景（卡 openmir2-discover-probe-npc-selection）；
+    # 显式 --discovery-scenario 永远优先。
+    discovery_scenario = select_discovery_scenario(
+        required, cfg.get("discovery_scenario"))
     needs_discovery = discover or bool(required)
     discovery_cfg = {"needed": needs_discovery, "forced": discover,
                      "scenario": discovery_scenario, "required": required,
@@ -9888,6 +9917,49 @@ def selftest():
             "F-1 discovery probe 失败 => 顶层 complete=False/consistent=False（%s）"
             % {k: d_f1_all.get(k) for k in ("complete", "consistent")})
 
+        # DISC-10（卡 openmir2-discover-probe-npc-selection）：required 不含 NPC 参数的
+        #   场景必须选最小采集场景 login_only，不得再跑 npc_click_auto——点 NPC 需要一个
+        #   真实应答的 NPC，auto:last_turn 点到怪物就 5s 超时 UNDECIDABLE（W-A Phase 1
+        #   封存原因）；需要 NPC 参数的场景仍用 npc_click_auto；显式 --discovery-scenario
+        #   永远优先。旧逻辑（恒用 DEFAULT_DISCOVERY_SCENARIO）在本条必红。
+        def disc_scenario_of(out_dir, side):
+            try:
+                with open(os.path.join(out_dir, side, "discovery", "stub-argv.json"),
+                          encoding="utf-8") as f:
+                    argv = json.load(f).get("argv") or []
+            except (OSError, ValueError):
+                return None
+            try:
+                return argv[argv.index("--scenario") + 1]
+            except (ValueError, IndexError):
+                return None
+
+        def same_path(a, b):
+            return bool(a) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(
+                os.path.abspath(b))
+
+        login_only_path = os.path.join(REPO_ROOT, "tools", "probe", "scenarios",
+                                       "login_only.json")
+        npc_auto_path = os.path.join(REPO_ROOT, "tools", "probe", "scenarios",
+                                     "npc_click_auto.json")
+        got_comp = {s: disc_scenario_of(out_comp, s) for s in ("csharp", "rust")}
+        chk(all(same_path(p, login_only_path) for p in got_comp.values()),
+            "DISC-10 required 无 NPC 参数（computed move）=> discovery 选 login_only，"
+            "不跑 npc_click_auto（实际 %s）" % got_comp)
+        got_npc = disc_scenario_of(out_disc, "csharp")
+        chk(same_path(got_npc, npc_auto_path),
+            "DISC-10 required 含 npc_actor => discovery 仍选 npc_click_auto（实际 %s）"
+            % got_npc)
+        fresh_log()
+        out_expl = os.path.join(tmp, "run-disc-explicit")
+        s_expl = execute(base_cfg(out_expl, _selftest_profile(tmp, stub, log),
+                                  scenario=scen_npc,
+                                  discovery_scenario=login_only_path))
+        got_expl = disc_scenario_of(out_expl, "csharp")
+        chk(s_expl["exit_code"] == 0 and same_path(got_expl, login_only_path),
+            "DISC-10 显式 --discovery-scenario 覆盖 required 选择（实际 %s/%s）"
+            % (s_expl["exit_code"], got_expl))
+
         # 8) 停栈命令碰 mysqld => 拒绝（不碰 MySQL 服务本身）
         prof_mysql = _selftest_profile(tmp, stub, log)
         prof_mysql["sides"]["csharp"]["stop"] = ["powershell", "-Command",
@@ -11571,8 +11643,10 @@ def build_parser():
     ap.add_argument("--discover", action="store_true",
                     help="强制先跑 discovery（参数发现）再跑场景；场景声明 required 时自动启用")
     ap.add_argument("--discovery-scenario",
-                    help="发现阶段的场景（默认 tools/probe/scenarios/npc_click_auto.json；"
-                         "必须点击一次 NPC 才收得到 SM_MERCHANTSAY(643)）")
+                    help="发现阶段的场景（显式给出永远优先；默认按场景 required 选最小"
+                         "采集场景：需要 merchant_actor/npc_actor/king_actor 时用 "
+                         "npc_click_auto（点一次 NPC 收 SM_MERCHANTSAY(643)），否则用 "
+                         "login_only（登录+延迟帧））")
     ap.add_argument("--discovery-frames",
                     help="[仅 --dry-run] 用已录 frames 回放推导，打印带真实值的 --var 命令序列")
     ap.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",

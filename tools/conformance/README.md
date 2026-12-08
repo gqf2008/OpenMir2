@@ -466,7 +466,11 @@ python -I -B tools/conformance/compare_runs.py selftest
 语义参照，本工具只调用 `mir2_probe.py` / `compare_runs.py` / `dbsnap.py`，不改它们。
 
 * **参数发现（卡 `openmir2-window-discovery-wiring`）**：场景声明了 `required` 时**自动**
-  先跑 discovery（默认 `npc_click_auto`：点一次 NPC 收 `SM_MERCHANTSAY(643)`），从**本侧**
+  先跑 discovery（按 required 选**最小**采集场景：需要 `merchant_actor`/`npc_actor`/
+  `king_actor` 时用 `npc_click_auto` 点一次 NPC 收 `SM_MERCHANTSAY(643)`，否则用
+  `login_only` 只登录进世界——纯走位/装备场景不该被绑「必须点 NPC」（W-A Phase 1
+  封存即 `auto:last_turn` 点到怪物 5s 超时）；显式 `--discovery-scenario` 永远优先），
+  从**本侧**
   帧推导 required，再把本侧的 `--var` 传给 `mir2_probe`（`--discover` 可强制开启）。任一侧
   推不出 => 该侧 rc=2 并**点名缺哪个变量**（不跑场景、不抓库）；两侧 `kind` 不一致
   （`derived` vs `rule`）或非会话变量（坐标等）取值不同 => rc=2。**绝不拿另一侧的值、
