@@ -150604,6 +150604,10 @@ mod zone_command_tests {
         // 换图簇固定在**最前**（oracle `EnterAnotherMap` 在尾段移动帧之前）。
         // 其后可能跟一条 `SM_MOVEFAIL(28)`：本仓无 `SpaceMoved` ⇒ 换图后 `at_target` 门退化
         // （已登记），与本卡无关；断言只钉簇本身，不把该偏差写死进判据。
+        assert!(
+            idents.len() >= 4,
+            "换图簇必须齐 4 帧（633/634/766/54），实得 {idents:?}"
+        );
         assert_eq!(
             &idents[..4],
             &[
