@@ -23,6 +23,7 @@
 #   bash tools/window/run_batch.sh --no-preflight     # 跳过前置自检（只在调试时用）
 #   bash tools/window/run_batch.sh --skip-pin-smoke   # pin 链只做静态核对（证据里登记未冒烟）
 #   bash tools/window/run_batch.sh --rng-log          # 每侧落 RNG 流水并校验（缺账本/无 site ⇒ 该场景 rc=2）
+#   bash tools/window/run_batch.sh --rng-align report # RNG 跨侧对齐报告（默认 off；report=只记录不改批次结论；judge=非 ALIGNED ⇒ 批次 rc=2）
 #   bash tools/window/run_batch.sh --tier R           # R 级窗口：build stamp 缺失 ⇒ rc=2（binary_identity=missing；L 级仅标记）
 #   bash tools/window/run_batch.sh --run-dir E:/tmp/window/run3 --timeout-sec 2700
 # 对拍 profile 必须启用布局 pin（rust env MIR2_CLIENT_ABILITY_LAYOUT=0 + WMI -PinChecks/-PinLog）；
@@ -58,6 +59,8 @@ DRY_RUN=0
 FORCE=0
 SKIP_PIN_SMOKE=0
 RNG_LOG=0
+RNG_ALIGN=${WINDOW_RNG_ALIGN:-off}   # off | report | judge（默认 off：不接线行为不变）
+ALIGN_STEP="tools/conformance/rng_align_step.py"
 TIER=${WINDOW_TIER:-L}
 ONLY=""
 FROM=""
@@ -87,6 +90,7 @@ while [ $# -gt 0 ]; do
         --no-preflight)   DO_PREFLIGHT=0; shift ;;
         --skip-pin-smoke) SKIP_PIN_SMOKE=1; shift ;;
         --rng-log)        RNG_LOG=1; shift ;;
+        --rng-align)      [ $# -ge 2 ] || die "--rng-align 缺值"; RNG_ALIGN=$2; shift 2 ;;
         --tier)           [ $# -ge 2 ] || die "--tier 缺值"; case "$2" in R|L) TIER=$2 ;; *) die "--tier 只接受 R/L（实际 $2）" ;; esac; shift 2 ;;
         --python)         [ $# -ge 2 ] || die "--python 缺值"; PY=$2; shift 2 ;;
         *)                die "未知参数 $1" ;;
@@ -101,6 +105,7 @@ if [ -n "$FROM" ]; then
     [ "$FROM" -ge 1 ] || die "--from 必须 ≥1（实际 $FROM）"
 fi
 case "$TIMEOUT_SEC" in ''|*[!0-9]*) die "--timeout-sec 必须是整数" ;; esac
+case "$RNG_ALIGN" in off|report|judge) ;; *) die "--rng-align 只接受 off/report/judge（实际 $RNG_ALIGN）" ;; esac
 
 cd "$REPO" || die "进不了检出根：$REPO"
 [ -f "$MANIFEST" ] || die "缺场景清单：$MANIFEST"
@@ -310,6 +315,10 @@ now_iso() { date +%Y-%m-%dT%H:%M:%S%z; }
 HEAD=$(git rev-parse HEAD 2>/dev/null) || die "git rev-parse HEAD 失败"
 log "清单：场景数 $N，blocked $BLOCKED_N ⇒ 入批 ${#selected[@]}（清单=$MANIFEST）"
 log "start card=$CARD run_dir=$RUN_DIR head=${HEAD:0:12} selected=${#selected[@]} dry_run=$DRY_RUN timeout=${TIMEOUT_SEC}s"
+if [ "$RNG_ALIGN" != "off" ] && [ "$RNG_LOG" -eq 0 ]; then
+    RNG_LOG=1
+    log "rng-align: mode=$RNG_ALIGN ⇒ 自动开 --rng-log（缺流水就无从比较；默认 off 时行为不变）"
+fi
 
 # ---- timeout 可用性（GNU coreutils；Git bash 自带）----
 USE_TIMEOUT=0
@@ -514,7 +523,7 @@ run_one() {
         if [ "$DRY_RUN" -eq 1 ]; then
             local rngflag=""
             [ "$RNG_LOG" -eq 1 ] && rngflag="--rng-log"
-            log "PLAN  n=$n name=$name profile=$prof extra=[$extra] rng_log=$RNG_LOG out=$out"
+            log "PLAN  n=$n name=$name profile=$prof extra=[$extra] rng_log=$RNG_LOG rng_align=$RNG_ALIGN out=$out"
             log "      $PY -I -B $CARD_WINDOW --card $CARD --scenario tools/probe/scenarios/$name.json --out $out --profile $prof ${rngflag} ${extra}"
             return 0
         fi
@@ -591,13 +600,36 @@ PY
         log "RESULT n=$n name=$name verdict=$verdict outer_rc=$outer_rc compare_rc=$cmp_rc exit_code=$cw_exit frames=${o_fr}/${r_fr}/${cmp_fr} duration=${duration}s verdict_note=${vnote:-none}"
     fi
 
+    # ---- RNG 跨侧对齐（接线阶段；默认 off 时不调用）----
+    # resume 跳过的场景**同样要跑**：judge 必须 fail-closed——「跳过」≠「对齐通过」
+    # （评审 47 P2-1：旧守卫 [ skipped -eq 0 ] 会让全 SKIP 的 run-dir 在 judge 下 rc=0 假绿）。
+    # 适配器读既有流水 <out>/{csharp,rust}/rng-stream.tsv；缺流水 ⇒ missing（judge 下判红）。
+    local align_mode="$RNG_ALIGN" align_status="-" align_rc=""
+    if [ "$align_mode" != "off" ] && [ "$DRY_RUN" -eq 0 ]; then
+        local align_line
+        align_line=$("$PY" -I -B "$ALIGN_STEP" --scenario-out "$out" --mode "$align_mode" --json 2>>"$logf")
+        align_rc=$?
+        align_status=$("$PY" -I -B -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("status", "error"))
+except Exception:
+    print("error")' <<<"$align_line" 2>/dev/null)
+        [ -n "$align_status" ] || align_status="error"
+        log "RNG-ALIGN n=$n name=$name mode=$align_mode status=$align_status rc=$align_rc"
+        if [ "$align_mode" = "judge" ] && [ "$align_rc" -ne 0 ]; then
+            ALIGN_BAD=1
+            log "RNG-ALIGN RED n=$n name=$name mode=judge rc=$align_rc（judge：非 ALIGNED/不可比 ⇒ 批次 rc=2）"
+        fi
+    fi
+
     local json
     json=$("$PY" -I -B - "$n" "$name" "$prof" "$extra" "$verdict" "$cmp_rc" "$cw_exit" \
         "$o_fr" "$r_fr" "$cmp_fr" "$outer_rc" "$duration" "$skipped" "$skip_reason" \
-        "$out" "$logf" "$vnote" <<'PY'
+        "$out" "$logf" "$vnote" "$align_mode" "$align_status" "$align_rc" <<'PY'
 import json, sys
 (n, name, prof, extra, verdict, cmp_rc, cw_exit, o_fr, r_fr, cmp_fr,
- outer_rc, duration, skipped, skip_reason, out, logf, vnote) = sys.argv[1:18]
+ outer_rc, duration, skipped, skip_reason, out, logf, vnote,
+ align_mode, align_status, align_rc) = sys.argv[1:21]
 
 def maybe_int(v):
     return int(v) if v.lstrip("-").isdigit() else None
@@ -612,6 +644,8 @@ print(json.dumps({
     "frames": {"oracle": maybe_int(o_fr), "rust": maybe_int(r_fr), "compared": maybe_int(cmp_fr)},
     "duration_s": None if skipped_i else int(duration),
     "skipped": bool(skipped_i), "skip_reason": skip_reason or None,
+    "rng_align": {"mode": align_mode, "status": align_status,
+                  "rc": maybe_int(align_rc) if align_mode != "off" else None},
     "dir": out, "log": logf,
     "evidence": {"card_window_json": out + "/card-window.json",
                  "report_json": out + "/report.json",
@@ -627,6 +661,7 @@ PY
 }
 
 bad=0
+ALIGN_BAD=0
 for row in "${selected[@]}"; do
     IFS=$'\x1f' read -r n name prof extra blocked reason <<<"$row"
     if ! run_one "$n" "$name" "$prof" "$extra"; then
@@ -788,6 +823,10 @@ for pname in profiles:
         print("跑后对称性[%s]：DRIFT(%d) %s" % (pname, len(drift), files))
 PY
 
+if [ "$ALIGN_BAD" -ne 0 ]; then
+    log "批次结论：judge 模式下 RNG 跨侧对齐判红 ⇒ rc=2（比较器非 ALIGNED/不可比）"
+    exit 2
+fi
 if [ "$bad" -ne 0 ]; then
     log "批次结论：有 UNDECIDABLE/未产出证据的场景 ⇒ rc=2（UNDECIDABLE 不是通过）"
     exit 2
