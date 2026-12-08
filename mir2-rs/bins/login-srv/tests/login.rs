@@ -167,6 +167,38 @@ fn tooth_mysql_available() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// 读 `mir2_test_account` 的单个标量（`-N -B`：无表头/TSV）。
+fn tooth_mysql_scalar(sql: &str) -> String {
+    let out = std::process::Command::new(TOOTH_MYSQL)
+        .args([
+            "-h",
+            "127.0.0.1",
+            "-P",
+            "3306",
+            "-u",
+            "root",
+            "-N",
+            "-B",
+            "-e",
+            sql,
+        ])
+        .output()
+        .expect("mysql.exe 执行失败");
+    assert!(
+        out.status.success(),
+        "SQL 失败: {sql} => {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// 插入临时账号（`account` + `account_protection` 两行；`PassFailCount/PassFailTime` 可指定）。
+fn tooth_insert_account(account: &str, fail_count: i32, pass_fail_time: i32) {
+    tooth_mysql_exec(&format!(
+        "INSERT INTO mir2_test_account.account (Account,PassWord,PassFailCount,PassFailTime,Seconds,LastLoginTime,PayMode,State) VALUES ('{account}','toothpw',{fail_count},{pass_fail_time},0,0,0,0);          INSERT INTO mir2_test_account.account_protection (AccountId,UserName,Birthday,Quiz2) SELECT Id,'TU','1990-01-01','TQ' FROM mir2_test_account.account WHERE Account='{account}';"
+    ));
+}
+
 /// 起 login-srv（`MIR2_LOGIN_DB=mir2_test_account`）并走一次完整 TCP 登录：
 /// 连 5500 → Enter(会话"1") → Data(CM_IDPASSWORD) ⇒ 返回首条 Data 回帧的 (ident, recog)。
 async fn login_reply(account: &str, password: &str) -> (u16, i32) {
@@ -301,6 +333,62 @@ async fn reply_chain_wrong_password_replies_503_minus1() {
     tooth_cleanup("tooth_wrong");
     assert_eq!(ident, 503, "错密码必须回 503");
     assert_eq!(recog, -1, "错密码的 nCode 必须=-1");
+}
+
+/// 卡 `openmir2-time-basis-sweep` A4（落库类）：`account.PassFailTime` 必须写
+/// **开机毫秒 int32**（oracle `HUtil32.GetTickCount`），不是 Unix 毫秒截断。
+///
+/// - 写侧（基底牙）：错密码登录后读回 `PassFailTime`，必须落在 `boot_millis_i32()` ±5s 内。
+///   旧实现写 `tick_as_i32()`（Unix 毫秒截 u32）⇒ 与 boot 差值 10^9 ms 量级 ⇒ **本断言必红**。
+/// - 读侧两臂（60s 锁窗门语义）：预置 `PassFailCount=5`，`PassFailTime=boot-61s` ⇒ 放行到
+///   错密码分支（-1）；`PassFailTime=boot` ⇒ 锁定（-2）。oracle `AccountLogin`（`LoginSrv`）同款 60s 门。
+#[tokio::test]
+#[ignore = "需要本机 MySQL 与空闲机器（并行负载下子进程装载会超时）；显式 --ignored --test-threads=1 运行"]
+async fn pass_fail_time_uses_boot_millis_basis() {
+    if !tooth_mysql_available() {
+        eprintln!("skip: 本机 MySQL 不可用（A2 窗口覆盖真机写读对比）");
+        return;
+    }
+    let boot_now = mir2_shared::clock::boot_millis_i32();
+
+    // 写侧：错密码 ⇒ action_tick 以开机毫秒落库
+    tooth_cleanup("tooth_tb_write");
+    tooth_insert_account("tooth_tb_write", 0, 0);
+    let (ident, recog) = login_reply("tooth_tb_write", "wrongpw").await;
+    assert_eq!((ident, recog), (503, -1), "错密码必须 503/-1");
+    let written: i32 = tooth_mysql_scalar(
+        "SELECT PassFailTime FROM mir2_test_account.account WHERE Account='tooth_tb_write';",
+    )
+    .parse()
+    .expect("PassFailTime 读回非整数");
+    let delta = boot_now.wrapping_sub(written);
+    assert!(
+        (0..=5_000).contains(&delta),
+        "PassFailTime 必须写开机毫秒 int32（写后 5s 内）：written={written} boot_now={boot_now} delta={delta}（Unix 截断基底会差 10^9 量级）"
+    );
+    tooth_cleanup("tooth_tb_write");
+
+    // 读侧臂 1：锁窗已过期（boot-61s）⇒ 走错密码分支 -1
+    tooth_cleanup("tooth_tb_expired");
+    tooth_insert_account("tooth_tb_expired", 5, boot_now.wrapping_sub(61_000));
+    let (ident, recog) = login_reply("tooth_tb_expired", "wrongpw").await;
+    assert_eq!(
+        (ident, recog),
+        (503, -1),
+        "PassFailTime 超 60s ⇒ 必须放行到错密码分支（-1）"
+    );
+    tooth_cleanup("tooth_tb_expired");
+
+    // 读侧臂 2：锁窗中（boot 当下、count=5）⇒ -2
+    tooth_cleanup("tooth_tb_locked");
+    tooth_insert_account("tooth_tb_locked", 5, boot_now);
+    let (ident, recog) = login_reply("tooth_tb_locked", "wrongpw").await;
+    assert_eq!(
+        (ident, recog),
+        (503, -2),
+        "PassFailTime 在 60s 窗内 ⇒ 必须回 -2（锁窗读法按开机毫秒）"
+    );
+    tooth_cleanup("tooth_tb_locked");
 }
 
 /// 未知账号 ⇒ 503（SM_PASSWD_FAIL），recog=0（nCode=0，「账号不存在」分支；
