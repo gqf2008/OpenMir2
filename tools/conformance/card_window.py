@@ -62,7 +62,9 @@
     的变量（覆值通道，不声明新变量），用于 `dice_chain` 这种 `params.npc_actor` 硬编码、
     又不在 `required`（因此没有 discovery 值）的场景。
   * **参数发现 fail-closed**（场景声明 `required` 时自动启用，`--discover` 可强制）：每侧
-    先跑一次 discovery（默认 `npc_click_auto`：点一次 NPC 收 `SM_MERCHANTSAY(643)`），从
+    先跑一次 discovery（按 required 选最小采集场景：需要 NPC 参数时用 `npc_click_auto`
+    点一次 NPC 收 `SM_MERCHANTSAY(643)`，否则用 `login_only` 只登录进世界；显式
+    `--discovery-scenario` 永远优先），从
     **本侧**帧推导 required，再用本侧的值拼 `--var` 跑真正的场景。任一侧推不出 ⇒ 该侧
     rc=2 并**点名缺哪个变量**；两侧 `kind` 不一致（`derived` vs `rule`）或非会话变量
     （坐标等）取值不同 ⇒ rc=2。**绝不拿另一侧的值、绝不用默认值/空值填空**；每侧结果落
@@ -139,7 +141,10 @@ profile：
       --card openmir2-window-529-dualrun \
       --scenario tools/probe/scenarios/login_only.json \
       --out E:/tmp/conformance/runs/529-card-window \
-      --profile alt
+      --profile window-layout
+      # 窗口对拍必须 pinned 档（rust env MIR2_CLIENT_ABILITY_LAYOUT=0 + WMI -PinChecks）：
+      # alt / window-testdb 是未 pin 的窗口基线，对拍加载期 rc=2（卡
+      # openmir2-parity-profile-layout-pin-required）。
 
   # 只打印将要执行的完整命令序列（不起栈、不建目录、不需要密码）
   python -I -B tools/conformance/card_window.py --card X --scenario S --out O --dry-run
@@ -216,6 +221,13 @@ DISCOVERED_FORMAT = "discovered/1"
 #: 643 是 NPC **应答点击**才发的面板，登录期收帧里没有 ⇒ 必须点一次才能推导 merchant_actor。
 DEFAULT_DISCOVERY_SCENARIO = os.path.join(
     REPO_ROOT, "tools", "probe", "scenarios", "npc_click_auto.json")
+#: 不需要 NPC 参数时的最小 discovery 场景（登录+延迟帧即可推导 self_x/self_y 与 computed）。
+#: 卡 `openmir2-discover-probe-npc-selection`：required 不含 NPC 参数的场景不得再点 NPC——
+#: 点 NPC 要一个有真实应答的 NPC；`auto:last_turn` 点到怪物 ⇒ 5s 超时 UNDECIDABLE。
+LOGIN_DISCOVERY_SCENARIO = os.path.join(
+    REPO_ROOT, "tools", "probe", "scenarios", "login_only.json")
+#: required 里出现任一个 ⇒ discovery 必须点 NPC（643 应答帧/退化规则才能推出）。
+NPC_DISCOVERY_VARS = ("merchant_actor", "npc_actor", "king_actor")
 #: 会话作用域变量：ActorId 每会话不同，两侧**本来就该不同**（compare_runs 默认掩码 recog）。
 #: 其余变量两侧必须一致，否则说明两侧根本不在同一起点。
 SESSION_SCOPED_VARS = ("king_actor", "merchant_actor", "npc_actor")
@@ -439,6 +451,62 @@ def with_wmi_pin_checks(stack_argv, pin_checks, pin_log):
         out.append(tok)
     return out + ["-PinChecks", ",".join(str(x) for x in pin_checks),
                   "-PinLog", str(pin_log)]
+
+
+# --- 对拍布局 pin 加载期门（卡 `openmir2-parity-profile-layout-pin-required`）----------
+def profile_layout_pin(prof):
+    """对拍 profile 的布局 pin 状态 => (ok, detail)。
+
+    判据（两件都要）：
+      * `sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT` 显式关掉客户端冻结布局（`0`/`false`），
+        让 Rust 的 52/53/811 与 C# oracle 的 MemoryPack 布局逐字节同构；
+      * rust stack 是 WMI 包装时必须接 `-PinChecks`（起栈后校验 server 日志自证行）。
+    `alt` / `window-testdb` 是**窗口基线**（preflight 的 pin_static 断言 alt 不能被污染），
+    只用于「生产布局」类观察，不得进对拍——本门就是把这类误用挡在加载期。
+    """
+    sc = (prof.get("sides") or {}).get("rust") or {}
+    env = sc.get("env") or {}
+    val = env.get(PIN_LAYOUT_KEY)
+    if val is None:
+        return False, "rust 侧 env 缺 %s=0（当前未声明）" % PIN_LAYOUT_KEY
+    if str(val).strip().lower() not in ("0", "false"):
+        return False, ("rust 侧 env %s=%r 不是 0/false（显式客户端布局与 C# MemoryPack 不一致）"
+                       % (PIN_LAYOUT_KEY, val))
+    checks = wmi_pin_checks(sc.get("stack"))
+    if checks is not None:  # WMI 链：pin 必须可观测（起栈后自证）
+        want = "%s=%s" % (PIN_LAYOUT_KEY, val)
+        if want not in checks:
+            return False, ("rust stack 是 WMI 包装但 -PinChecks 未接 %r（实际 %r）"
+                           % (want, checks))
+        return True, "%s=%s（WMI -PinChecks 已接）" % (PIN_LAYOUT_KEY, val)
+    return True, "%s=%s（非 WMI 链，env 由调用方进程透传）" % (PIN_LAYOUT_KEY, val)
+
+
+def require_layout_pin(prof, profile_label, scenario=None):
+    """加载期强制布局 pin；未 pin => ConfigError（rc=2 点名 profile/场景）。"""
+    ok, detail = profile_layout_pin(prof)
+    if ok:
+        return detail
+    raise ConfigError(
+        "对拍 profile %r 未启用布局 pin（%s）⇒ 加载期拒绝：Rust 默认冻结客户端 10×Word 布局、"
+        "C# oracle 是 MemoryPack，ident 52/53/811 必假差（W-A 实锤：login_only alt 轮 52 "
+        "54B vs 78B、811 body_sha256 8c1ee331… vs 505ca567…）。改用 window-magic / "
+        "window-layout（pinned 派生档），或给 profile 补 sides.rust.env.%s=0 + WMI "
+        "-PinChecks/-PinLog（卡 openmir2-parity-profile-layout-pin-required）。%s"
+        % (profile_label, detail, PIN_LAYOUT_KEY,
+           ("场景=%s" % scenario) if scenario else ""))
+
+
+def effective_profile_of(profile, extra):
+    """清单行的**生效 profile**：把 `--profile <行档>` + extra 原样交给本文件的 argparse 裁决。
+
+    单源理由（review 50 P2-1）：执行侧 `run_one` 是把 extra 追加在 `--profile <行档>` 之后，
+    真正决定档位的是 argparse「后出现者胜」；在预检里手写字符串扫描已经错过一次
+    （只认 `--profile 值`、漏了 `--profile=值` ⇒ dry-run 假绿）。这里直接复用同一解析器，
+    `--profile 值` / `--profile=值` / 其它 argparse 等价写法都按执行语义裁决。
+    """
+    argv = ["--profile", str(profile)] + [str(x) for x in (extra or [])]
+    return build_parser().parse_args(argv).profile
 
 
 def resolve_rust_binary():
@@ -1337,7 +1405,8 @@ def side_ctx(side, out_dir, scenario, card, discovery=None):
 
 
 def discovery_ctx(ctx):
-    """discovery run 的 ctx：产物落 `<side>/discovery/`，场景换成「点一次 NPC」的那条。
+    """discovery run 的 ctx：产物落 `<side>/discovery/`，场景换成按 required 选出的发现场景
+    （`npc_click_auto` 或 `login_only`，见 `select_discovery_scenario`）。
 
     `scenario` 在 ctx 里同时被 `{scenario}` 占位符与 `--scenario` 使用，所以这里把它换成
     discovery 场景，并用 `real_scenario` 记住真正要跑的场景（落进 discovered.json）。
@@ -1426,6 +1495,23 @@ def scenario_required(path):
         raise ConfigError("%s: scenario.required must be a list of non-empty strings, got %r"
                           % (path, required))
     return list(required)
+
+
+def select_discovery_scenario(required, explicit=None):
+    """按场景 required 选**最小**采集场景（卡 `openmir2-discover-probe-npc-selection`）。
+
+    显式 `--discovery-scenario` 永远优先；required 含 NPC 参数（merchant_actor/npc_actor/
+    king_actor）⇒ `npc_click_auto`（点一次 NPC 收 `SM_MERCHANTSAY(643)`）；否则 ⇒
+    `login_only`（登录+延迟帧即可推出 self_x/self_y 与 computed，不需要真实 NPC）。
+    required 为空（仅 `--discover` 强制）保持默认 `npc_click_auto`，与旧行为一致。
+    """
+    if explicit:
+        return os.path.abspath(explicit)
+    if any(v in NPC_DISCOVERY_VARS for v in (required or [])):
+        return DEFAULT_DISCOVERY_SCENARIO
+    if required:
+        return LOGIN_DISCOVERY_SCENARIO
+    return DEFAULT_DISCOVERY_SCENARIO
 
 
 def scenario_computed(path):
@@ -6221,8 +6307,10 @@ def execute(cfg):
         assets = scenario_assets(scenario)
         requires_decl = scenario_requires(scenario)
     discover = bool(cfg.get("discover"))
-    discovery_scenario = os.path.abspath(
-        cfg.get("discovery_scenario") or DEFAULT_DISCOVERY_SCENARIO)
+    # 按场景 required 选最小采集场景（卡 openmir2-discover-probe-npc-selection）；
+    # 显式 --discovery-scenario 永远优先。
+    discovery_scenario = select_discovery_scenario(
+        required, cfg.get("discovery_scenario"))
     needs_discovery = discover or bool(required)
     discovery_cfg = {"needed": needs_discovery, "forced": discover,
                      "scenario": discovery_scenario, "required": required,
@@ -9384,6 +9472,87 @@ def _selftest_main_exit_code(tmp):
     return out
 
 
+def _selftest_layout_pin(tmp):
+    """卡 openmir2-parity-profile-layout-pin-required：未 pin 的对拍档在加载期 rc=2 点名拒绝。"""
+    out = []
+    scen = os.path.join(tmp, "scenario-811.json")
+    with open(scen, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"name": "scenario-811",
+                   "steps": [{"wait_idents": {"idents": [52, 811], "timeout_ms": 1000}}]},
+                  f)
+
+    def run(argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = main(argv)
+        return rc, err.getvalue()
+
+    rc, err = run(["--card", "x", "--scenario", scen, "--profile", "alt",
+                   "--check-layout-pin"])
+    out.append((rc == 2 and "布局 pin" in err and "alt" in err and "scenario-811" in err,
+                "PIN-1 alt 档 + 含 811/52 的场景 ⇒ 加载期 rc=2 点名（profile 与场景都在报错里）"))
+    for prof_name in ("window-layout", "window-magic"):
+        rc, err = run(["--card", "x", "--scenario", scen,
+                       "--profile", prof_name, "--check-layout-pin"])
+        out.append((rc == 0, "PIN-2 %s（pinned 派生档）⇒ LAYOUT-PIN OK rc=0" % prof_name))
+    rc, err = run(["--card", "x", "--scenario", scen, "--profile", "alt", "--dry-run"])
+    out.append((rc == 2 and "布局 pin" in err,
+                "PIN-3 真跑/--dry-run 路径同样在加载期 rc=2（门不只挂在 check 模式上）"))
+    rc, err = run(["--card", "x", "--scenario", scen, "--profile", "window-testdb",
+                   "--check-layout-pin"])
+    out.append((rc == 2, "PIN-4 window-testdb（alt 深拷贝、有意不 pin 的窗口基线）⇒ 拒绝"))
+    ok, detail = profile_layout_pin(load_profile("window-layout"))
+    out.append((ok and "PinChecks" in detail,
+                "PIN-5 内置 window-layout 实测 pin 齐全（env=0 + WMI -PinChecks）"))
+    # PIN-6 钉「值判据」分支：把 env 与 -PinChecks **同步**改成 1，WMI 接线检查因此通过，
+    # 只剩 `不是 0/false` 一条能拒绝；断言必须命中该分支文案（旧写法 `"1" in detail` 会被
+    # -PinChecks 的 want 串里那个 "1" 蒙混 —— M2（去掉值判据）因此 SURVIVED，评审 50 P3-1）。
+    bad = copy.deepcopy(BUILTIN_PROFILES["window-layout"])
+    bad["sides"]["rust"]["env"][PIN_LAYOUT_KEY] = "1"
+    bst = bad["sides"]["rust"]["stack"]
+    bst[bst.index("-PinChecks") + 1] = "%s=1" % PIN_LAYOUT_KEY
+    ok, detail = profile_layout_pin(bad)
+    out.append((not ok and "不是 0/false" in detail,
+                "PIN-6 env=1 且 -PinChecks 同步为 1（WMI 接线通过）⇒ 只由值判据拒绝并命中"
+                "「不是 0/false」（钉值分支，M2 变异据此可红）"))
+    # 清单牙：每行**实际生效**的 profile（profile 字段 + extra 末尾 --profile 覆盖）必须 pinned。
+    manifest = os.path.join(REPO_ROOT, "tools", "window", "run3-scenarios.json")
+    bad_rows = []
+    try:
+        with open(manifest, encoding="utf-8-sig") as f:
+            doc = json.load(f)
+        for srow in doc.get("scenarios") or []:
+            try:
+                eff = effective_profile_of(srow.get("profile"), srow.get("extra"))
+            except (SystemExit, ConfigError) as ex:
+                bad_rows.append("%s(解析失败: %s)" % (srow.get("name"), ex))
+                continue
+            try:
+                ok, _detail = profile_layout_pin(load_profile(eff))
+            except ConfigError as ex:
+                ok = False
+            if not ok:
+                bad_rows.append("%s(%s)" % (srow.get("name"), eff))
+    except (OSError, ValueError) as ex:
+        bad_rows.append("manifest 读不了：%s" % ex)
+    out.append((not bad_rows,
+                "PIN-7 run3-scenarios.json 每行生效 profile 均 pinned（未 pin：%s）"
+                % (", ".join(bad_rows) or "无")))
+    # PIN-8/9/10：生效档解析必须按 **argparse 单源**（评审 50 P2-1：手写扫描漏 `--profile=值`）。
+    out.append((effective_profile_of("window-layout", ["--profile", "alt"]) == "alt",
+                "PIN-8 间距形式 `--profile alt` 覆盖 ⇒ 生效 alt（与 run_one 追加语义一致）"))
+    out.append((effective_profile_of("window-layout", ["--profile=alt"]) == "alt",
+                "PIN-9 等号形式 `--profile=alt` 覆盖 ⇒ 生效 alt（P2-1 回归；旧扫描会漏成 window-layout）"))
+    try:
+        ok_eq = profile_layout_pin(load_profile(
+            effective_profile_of("window-layout", ["--profile=alt"])))[0]
+    except ConfigError:
+        ok_eq = False
+    out.append((not ok_eq,
+                "PIN-10 等号形式覆盖成 alt ⇒ 该行 pin 判据拒绝（清单牙在等号形式上同样生效）"))
+    return out
+
+
 def selftest():
     tmp = tempfile.mkdtemp(prefix="card-window-selftest-")
     # **C3（review 62ac57e1）**：本函数里所有「拿生产根当靶」的用例（FX27 / FX-F13 / F14 / F17）
@@ -9887,6 +10056,49 @@ def selftest():
             and d_f1_all.get("consistent") is False,
             "F-1 discovery probe 失败 => 顶层 complete=False/consistent=False（%s）"
             % {k: d_f1_all.get(k) for k in ("complete", "consistent")})
+
+        # DISC-10（卡 openmir2-discover-probe-npc-selection）：required 不含 NPC 参数的
+        #   场景必须选最小采集场景 login_only，不得再跑 npc_click_auto——点 NPC 需要一个
+        #   真实应答的 NPC，auto:last_turn 点到怪物就 5s 超时 UNDECIDABLE（W-A Phase 1
+        #   封存原因）；需要 NPC 参数的场景仍用 npc_click_auto；显式 --discovery-scenario
+        #   永远优先。旧逻辑（恒用 DEFAULT_DISCOVERY_SCENARIO）在本条必红。
+        def disc_scenario_of(out_dir, side):
+            try:
+                with open(os.path.join(out_dir, side, "discovery", "stub-argv.json"),
+                          encoding="utf-8") as f:
+                    argv = json.load(f).get("argv") or []
+            except (OSError, ValueError):
+                return None
+            try:
+                return argv[argv.index("--scenario") + 1]
+            except (ValueError, IndexError):
+                return None
+
+        def same_path(a, b):
+            return bool(a) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(
+                os.path.abspath(b))
+
+        login_only_path = os.path.join(REPO_ROOT, "tools", "probe", "scenarios",
+                                       "login_only.json")
+        npc_auto_path = os.path.join(REPO_ROOT, "tools", "probe", "scenarios",
+                                     "npc_click_auto.json")
+        got_comp = {s: disc_scenario_of(out_comp, s) for s in ("csharp", "rust")}
+        chk(all(same_path(p, login_only_path) for p in got_comp.values()),
+            "DISC-10 required 无 NPC 参数（computed move）=> discovery 选 login_only，"
+            "不跑 npc_click_auto（实际 %s）" % got_comp)
+        got_npc = disc_scenario_of(out_disc, "csharp")
+        chk(same_path(got_npc, npc_auto_path),
+            "DISC-10 required 含 npc_actor => discovery 仍选 npc_click_auto（实际 %s）"
+            % got_npc)
+        fresh_log()
+        out_expl = os.path.join(tmp, "run-disc-explicit")
+        s_expl = execute(base_cfg(out_expl, _selftest_profile(tmp, stub, log),
+                                  scenario=scen_npc,
+                                  discovery_scenario=login_only_path))
+        got_expl = disc_scenario_of(out_expl, "csharp")
+        chk(s_expl["exit_code"] == 0 and same_path(got_expl, login_only_path),
+            "DISC-10 显式 --discovery-scenario 覆盖 required 选择（实际 %s/%s）"
+            % (s_expl["exit_code"], got_expl))
 
         # 8) 停栈命令碰 mysqld => 拒绝（不碰 MySQL 服务本身）
         prof_mysql = _selftest_profile(tmp, stub, log)
@@ -11133,6 +11345,8 @@ def selftest():
             chk(cond, msg)
         for cond, msg in _selftest_main_exit_code(tmp):
             chk(cond, msg)
+        for cond, msg in _selftest_layout_pin(tmp):
+            chk(cond, msg)
         for cond, msg in _selftest_fixtures(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_monsters_prepend(tmp):
@@ -11561,9 +11775,14 @@ def build_parser():
                          "（{reason, [missing_fixture]}）=> 本工具 rc=2 且不建 out/不起栈/不写 report："
                          "封存场景不得被窗口批次消费")
     ap.add_argument("--out", help="产物目录（真跑必填；--dry-run 可省）")
-    ap.add_argument("--profile", default="alt",
-                    help="profile：%s | <profile.json 路径>（默认 alt）"
+    ap.add_argument("--profile", default="window-layout",
+                    help="profile：%s | <profile.json 路径>（默认 window-layout=pinned；alt/"
+                         "window-testdb 是未 pin 的窗口基线，对拍加载期 rc=2）"
                          % " | ".join(sorted(BUILTIN_PROFILES)))
+    ap.add_argument("--check-layout-pin", action="store_true",
+                    help="只做加载期布局 pin 门：profile 未 pin（rust env 无 "
+                         "MIR2_CLIENT_ABILITY_LAYOUT=0 或 WMI 未接 -PinChecks）⇒ rc=2 点名；"
+                         "通过则打印 LAYOUT-PIN OK rc=0（run_batch 前置检查用）")
     ap.add_argument("--post-comment", action="store_true",
                     help="跑完在该卡发一条签名 comment（含 VERDICT/帧数/sha256/证据路径；不改卡状态）")
     ap.add_argument("--dry-run", action="store_true",
@@ -11571,8 +11790,10 @@ def build_parser():
     ap.add_argument("--discover", action="store_true",
                     help="强制先跑 discovery（参数发现）再跑场景；场景声明 required 时自动启用")
     ap.add_argument("--discovery-scenario",
-                    help="发现阶段的场景（默认 tools/probe/scenarios/npc_click_auto.json；"
-                         "必须点击一次 NPC 才收得到 SM_MERCHANTSAY(643)）")
+                    help="发现阶段的场景（显式给出永远优先；默认按场景 required 选最小"
+                         "采集场景：需要 merchant_actor/npc_actor/king_actor 时用 "
+                         "npc_click_auto（点一次 NPC 收 SM_MERCHANTSAY(643)），否则用 "
+                         "login_only（登录+延迟帧））")
     ap.add_argument("--discovery-frames",
                     help="[仅 --dry-run] 用已录 frames 回放推导，打印带真实值的 --var 命令序列")
     ap.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
@@ -11612,6 +11833,23 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.check_layout_pin:
+        try:
+            prof = load_profile(args.profile)
+            detail = require_layout_pin(prof, args.profile, args.scenario)
+        except ConfigError as e:
+            print("card_window.py: %s" % e, file=sys.stderr)
+            return 2
+        print("LAYOUT-PIN OK profile=%s scenario=%s pin=%s"
+              % (args.profile, args.scenario, detail))
+        return 0
+    # 卡 `openmir2-parity-profile-layout-pin-required`：**加载期**拒未 pin 布局的
+    # profile（真跑与 --dry-run 同一门；execute 之前，不建目录/不起栈/不写产物）。
+    try:
+        require_layout_pin(load_profile(args.profile), args.profile, args.scenario)
+    except ConfigError as e:
+        print("card_window.py: %s" % e, file=sys.stderr)
+        return 2
     cfg = {
         "card": args.card,
         "scenario": args.scenario,

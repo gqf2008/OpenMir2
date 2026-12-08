@@ -638,21 +638,29 @@ async fn delete_chr(
         if let Some(rec) = rec {
             bocheck = true; // C# `Get(nIndex, ref boCheck)` 读到行即置 true
             if rec.account_text.as_bytes() == u.account.as_slice() {
-                let level = del_chr_sname_to_level(db, &name_text).await?;
-                if i32::from(level) < server.cfg.delete_min_level {
-                    let mut row = rec;
-                    row.deleted = true;
-                    bocheck = match db.record_update(&row).await {
-                        Ok(v) => v,
-                        Err(e) => {
-                            // C# `PlayRecordStorage.Update` → `UpdateRecord` 内部 catch ⇒ false。
-                            log::error(&format!(
-                                "删除角色[{}]：更新 characters_indexes 失败（C# catch ⇒ boCheck=false）: {e:#}",
-                                show(&name)
-                            ));
-                            false
+                match del_chr_sname_to_level(db, &name_text).await? {
+                    QryCharLevel::DbError => {
+                        // 卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`：与 C# 三态 Error 对齐——
+                        // boCheck 归 false（拒绝删除、不落 Deleted/Update），回 `SM_DELCHR_FAIL`。
+                        bocheck = false;
+                    }
+                    QryCharLevel::Level(level) => {
+                        if i32::from(level) < server.cfg.delete_min_level {
+                            let mut row = rec;
+                            row.deleted = true;
+                            bocheck = match db.record_update(&row).await {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    // C# `PlayRecordStorage.Update` → `UpdateRecord` 内部 catch ⇒ false。
+                                    log::error(&format!(
+                                        "删除角色[{}]：更新 characters_indexes 失败（C# catch ⇒ boCheck=false）: {e:#}",
+                                        show(&name)
+                                    ));
+                                    false
+                                }
+                            };
                         }
-                    };
+                    }
                 }
             }
         }
@@ -672,20 +680,32 @@ async fn delete_chr(
     Ok(())
 }
 
-/// C# `DelChrSnameToLevel`。
-async fn del_chr_sname_to_level(db: &Db, name: &str) -> Result<u16> {
+/// `del_chr_sname_to_level` 的三态结果（卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`）。
+///
+/// `Level` = 正常读到等级（索引缺失时按 0，保持 C# `Index(sName) < 0 ⇒ 0` 语义）；
+/// `DbError` = **storage 读取失败**（对齐 C# 三态 `QueryChrLookup.Error`）——
+/// 调用方必须拒绝该次删除，不得把「0 级」当成可删依据放行（fail-open）。
+enum QryCharLevel {
+    Level(u16),
+    DbError,
+}
+
+/// C# `DelChrSnameToLevel`（三态对齐 `openmir2-dbsrv-getqrychar-tristate`）。
+async fn del_chr_sname_to_level(db: &Db, name: &str) -> Result<QryCharLevel> {
     let Some(index) = db.data_index(name).await else {
-        return Ok(0);
+        return Ok(QryCharLevel::Level(0));
     };
     match db.get_query_char(index).await {
-        Ok(Some(q)) => Ok(q.level),
+        Ok(Some(q)) => Ok(QryCharLevel::Level(q.level)),
         Ok(None) => bail!("角色[{index}]在 characters 表取不到行（C# 同场景为 NRE，不回包）"),
         Err(e) => {
-            // C# `GetQryChar` 内部 catch ⇒ false ⇒ `DelChrSnameToLevel` 返回 0。
+            // 卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`：DB 异常 ≠「无角色」。
+            // C# 三态（`openmir2-dbsrv-getqrychar-tristate`）的 Error 态拒绝删除；这里不再
+            // 回 `Ok(0)`（那会让 `0 < DELMaxLevel` 成立、删除路径放行）：交给调用方拒绝。
             log::error(&format!(
-                "删除角色[{index}]：GetQryChar 失败（C# catch ⇒ 等级按 0）: {e:#}"
+                "删除角色[{index}]：GetQryChar 失败（C# 三态 Error ⇒ 拒绝删除）: {e:#}"
             ));
-            Ok(0)
+            Ok(QryCharLevel::DbError)
         }
     }
 }
@@ -1082,6 +1102,55 @@ mod fault_path_tests {
         let (head, body) = ts::decode_user_reply(&frames[0]);
         assert_eq!((head.ident, head.recog), (SM_DELCHR_FAIL, 0));
         assert_eq!(body, [] as [u8; 0]);
+        ts::drop_db(&dsn).await;
+    }
+
+    /// 卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`：删角时 `characters` 读失败（storage Err）
+    /// ⇒ 拒绝删除（`SM_DELCHR_FAIL`），且 **不落** `IsDeleted`/Update——C# 三态 Error 语义。
+    ///
+    /// 构造级注入：只 DROP `characters`（`characters_indexes` 正常 ⇒ `record_get_by` 成功，
+    /// 走到 `get_query_char` 才失败），正好覆盖旧实现 `Err ⇒ Ok(0)` 的 fail-open 分支。
+    /// 负例：把 Err 并回「0 级」⇒ 本用例必红（回 SUCCESS 且行被软删）。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_dr（自建自删）"]
+    async fn delchr_chr_read_error_refuses_and_keeps_row() {
+        let (dsn, server, db, mut u) = setup("hfault_dr", "mir2_test_hfault_dr", true).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        query_ok(&server, &db, &tx, &mut rx, &mut u).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        // 只拆 characters：characters_indexes 正常（Get/Update 可达），GetQryChar 必然 Err。
+        sqlx::query("DROP TABLE characters")
+            .execute(&mut ts::conn(&dsn).await)
+            .await
+            .expect("drop characters 失败");
+        dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_DELCHR, b"aaa"),
+        )
+        .await
+        .expect("DB 异常不得上抛（拒绝删除，回 FAIL）");
+        let frames = ts::take_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "必须回一帧");
+        let (head, body) = ts::decode_user_reply(&frames[0]);
+        assert_eq!(
+            (head.ident, head.recog),
+            (SM_DELCHR_FAIL, 0),
+            "GetQryChar 失败 ⇒ SM_DELCHR_FAIL（旧实现 Ok(0) ⇒ SUCCESS 放行）"
+        );
+        assert_eq!(body, [] as [u8; 0]);
+        let mut c = ts::conn(&dsn).await;
+        let deleted: i8 =
+            sqlx::query("SELECT IsDeleted FROM characters_indexes WHERE ChrName = 'aaa'")
+                .fetch_one(&mut c)
+                .await
+                .map(|r| r.get("IsDeleted"))
+                .expect("读 characters_indexes 失败");
+        assert_eq!(deleted, 0, "DB 异常 ⇒ 不得落删除（IsDeleted 必须保持 0）");
         ts::drop_db(&dsn).await;
     }
 
