@@ -1103,6 +1103,9 @@ namespace BotSrv
         internal static long SelfCheckTickSamples => _tickSamples;
         internal static int SelfCheckTickLastMs => _tickLastMs;
 
+        /// <summary>自检用：取一行 stats（P3-1 牙：默认关闭时不得出现 churn 键）。</summary>
+        internal static string StatsLineForTest() => StatsLine();
+
         internal static void SelfCheckSetLoginConnPath(string path)
         {
             lock (Sync) { _loginConnPath = path; }
@@ -1276,31 +1279,36 @@ namespace BotSrv
               .Append(",\"act_frames\":").Append(_actFrames)
               .Append(",\"good_tick_frames\":").Append(_goodTickFrames)
               .Append(",\"relog_on_struck\":").Append(_relogOnStruck)
-              .Append(",\"act_first\":\"").Append(_actFirstPayload).Append("\"")
-              .Append(",\"churn_enabled\":").Append(MShare.g_boChurn ? 1 : 0)
-              .Append(",\"churn_max_inflight\":").Append(MShare.g_nChurnSessions)
-              .Append(",\"churn_sessions\":").Append(_churnSessionsRegistered)
-              .Append(",\"churn_cycles_started\":").Append(_churnCyclesStarted)
-              .Append(",\"churn_logouts_sent\":").Append(_churnLogoutsSent)
-              .Append(",\"churn_socket_closed\":").Append(_churnSocketClosed)
-              .Append(",\"churn_relogin_ok\":").Append(_churnReloginOk)
-              .Append(",\"churn_relogin_fail\":").Append(_churnReloginFail)
-              .Append(",\"churn_relogin_fail_refused\":").Append(_churnReloginFailRefused)
-              .Append(",\"churn_relogin_fail_timeout\":").Append(_churnReloginFailTimeout)
-              .Append(",\"churn_relogin_fail_rejected\":").Append(_churnReloginFailRejected)
-              .Append(",\"churn_relogin_fail_other\":").Append(_churnReloginFailOther)
-              .Append(",\"churn_first_login_ok\":").Append(_churnFirstLoginOk)
-              .Append(",\"churn_in_world_current\":").Append(_churnInWorldCurrent)
-              .Append(",\"churn_inflight\":").Append(Math.Max(0, _churnSessionsRegistered - _churnInWorldCurrent))
-              .Append(",\"churn_inflight_close\":").Append(_churnInflightClose)
-              .Append(",\"churn_inflight_relogin\":").Append(_churnInflightRelogin)
-              .Append(",\"churn_kick_window_hits\":").Append(_churnKickWindowHits)
-              .Append(",\"churn_cycle_ms_last\":").Append(_churnCycleLastMs)
-              .Append(",\"churn_cycle_ms_min\":").Append(_churnCycleMinMs)
-              .Append(",\"churn_cycle_ms_max\":").Append(_churnCycleMaxMs)
-              .Append(",\"churn_cycle_ms_sum\":").Append(_churnCycleSumMs)
-              .Append(",\"churn_cycle_ms_count\":").Append(_churnCycleCount)
-              .Append(",\"tick_samples\":").Append(_tickSamples)
+              .Append(",\"act_first\":\"").Append(_actFirstPayload).Append("\"");
+              // P3-1（review 614298e4）：默认关闭（Churn=false）时**不输出** churn 键，
+              // 稳态 load_stats 行与改动前逐字节同（消息面/协议面本来就未变）。
+              if (MShare.g_boChurn)
+              {
+                  sb.Append(",\"churn_enabled\":").Append(1);
+                  sb.Append(",\"churn_max_inflight\":").Append(MShare.g_nChurnSessions);
+                  sb.Append(",\"churn_sessions\":").Append(_churnSessionsRegistered);
+                  sb.Append(",\"churn_cycles_started\":").Append(_churnCyclesStarted);
+                  sb.Append(",\"churn_logouts_sent\":").Append(_churnLogoutsSent);
+                  sb.Append(",\"churn_socket_closed\":").Append(_churnSocketClosed);
+                  sb.Append(",\"churn_relogin_ok\":").Append(_churnReloginOk);
+                  sb.Append(",\"churn_relogin_fail\":").Append(_churnReloginFail);
+                  sb.Append(",\"churn_relogin_fail_refused\":").Append(_churnReloginFailRefused);
+                  sb.Append(",\"churn_relogin_fail_timeout\":").Append(_churnReloginFailTimeout);
+                  sb.Append(",\"churn_relogin_fail_rejected\":").Append(_churnReloginFailRejected);
+                  sb.Append(",\"churn_relogin_fail_other\":").Append(_churnReloginFailOther);
+                  sb.Append(",\"churn_first_login_ok\":").Append(_churnFirstLoginOk);
+                  sb.Append(",\"churn_in_world_current\":").Append(_churnInWorldCurrent);
+                  sb.Append(",\"churn_inflight\":").Append(Math.Max(0, _churnSessionsRegistered - _churnInWorldCurrent));
+                  sb.Append(",\"churn_inflight_close\":").Append(_churnInflightClose);
+                  sb.Append(",\"churn_inflight_relogin\":").Append(_churnInflightRelogin);
+                  sb.Append(",\"churn_kick_window_hits\":").Append(_churnKickWindowHits);
+                  sb.Append(",\"churn_cycle_ms_last\":").Append(_churnCycleLastMs);
+                  sb.Append(",\"churn_cycle_ms_min\":").Append(_churnCycleMinMs);
+                  sb.Append(",\"churn_cycle_ms_max\":").Append(_churnCycleMaxMs);
+                  sb.Append(",\"churn_cycle_ms_sum\":").Append(_churnCycleSumMs);
+                  sb.Append(",\"churn_cycle_ms_count\":").Append(_churnCycleCount);
+              }
+              sb.Append(",\"tick_samples\":").Append(_tickSamples)
               .Append(",\"tick_sum_ms\":").Append(_tickSumMs)
               .Append(",\"tick_max_ms\":").Append(_tickMaxMs)
               .Append(",\"hist_bucket_ms\":1,\"hist\":[");

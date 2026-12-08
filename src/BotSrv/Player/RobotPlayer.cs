@@ -2907,6 +2907,11 @@ namespace BotSrv.Player
                     return true;
                 default:
                     _churnPhase = ChurnPhase.Done;
+                    if (_churnInWorldMarked)
+                    {
+                        _churnInWorldMarked = false;
+                        LoadMetrics.ChurnInWorldLeft();
+                    }
                     MainOutMessage("CHURN unexpected disconnect; stop churn");
                     return false;
             }

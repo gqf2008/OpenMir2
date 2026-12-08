@@ -338,6 +338,24 @@ namespace BotSrv
                     $"relogin_ok={c.churnReloginOk} first={c.churnFirst}");
                 LoadMetrics.ChurnCountersResetForTest();
             }
+            // ③ P3-1（review 614298e4）：默认关闭不输出 churn 键；开启后才输出。
+            {
+                bool savedChurn = MShare.g_boChurn;
+                try
+                {
+                    MShare.g_boChurn = false;
+                    string offLine = LoadMetrics.StatsLineForTest();
+                    Check("churn-stats-off-no-keys", !offLine.Contains("churn_"),
+                        "Churn=false 仍输出 churn 键（稳态 stats 不再逐字节同）");
+                    MShare.g_boChurn = true;
+                    string onLine = LoadMetrics.StatsLineForTest();
+                    Check("churn-stats-on-keys",
+                        onLine.Contains("churn_enabled") && onLine.Contains("churn_cycles_started")
+                        && onLine.Contains("churn_inflight_close"),
+                        "Churn=true 缺 churn 键");
+                }
+                finally { MShare.g_boChurn = savedChurn; }
+            }
 
             Console.WriteLine($"LOADMETRICS {(failed == 0 ? "ALL PASS" : "FAILED")} failures={failed}");
             return failed == 0 ? 0 : 1;

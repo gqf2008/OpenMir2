@@ -169,7 +169,7 @@ namespace BotSrv
             }
             if (_options.Churn)
             {
-                LogService.Info("churn 装置: 会话数={0} 周期={1}s 驻留={2}s 模式={3} 重登延时={4}ms 抖动=±{5}ms 最大轮次={6} 断开后断开={7}ms（见 RobotPlayer.ChurnTick）",
+                LogService.Info("churn 装置: 会话数={0} 周期={1}s 驻留={2}s 模式={3} 重登延时={4}ms 抖动=±{5}ms 最大轮次={6} 1009后断开={7}ms（见 RobotPlayer.ChurnTick）",
                     _options.ChrCount, _options.ChurnPeriodSec, _options.ChurnHoldSec,
                     ChurnConfig.ModeName(MShare.g_nChurnMode), _options.ChurnReloginDelayMs, churnJitter,
                     _options.ChurnMaxCycles, _options.SoftCloseDisconnectAfterMs);

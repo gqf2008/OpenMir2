@@ -1372,6 +1372,10 @@ CHURN_REQUIRED_FIELDS = (
 )
 # 与 C# ChurnConfig.Validate 的文案同源（T6：BotSrv 启动即拒、驱动/selftest 断言同一文案）。
 CHURN_CONFIG_ERROR_PREFIX = "churn 配置非法：ChurnJitterMs="
+# review 614298e4 P2-1：窗口比较必须带采样容差——churn 进程 Init 落首行（uptime≈15ms）、每 5s flush、
+# 驱动到点 Stop-Process；子进程启动耗时不计入 uptime ⇒ 健康真实轮典型 observed≈115s（栅格差 ≤5s）。
+# 容差 = 1 个 flush 间隔 + 启动余量（10s）。不设容差会把健康轮判成 PREREQ，窗口永远产不出 A3⑤ 证据。
+CHURN_WINDOW_TOLERANCE_SEC = 10.0
 
 
 def churn_effective_jitter_ms(period_sec, jitter_raw):
@@ -1480,10 +1484,12 @@ def evaluate_churn(rows, config):
     if counters["cycles_started"] == 0:
         prereq.append("churn_cycles_started=0（装置一次都没进 LOGOUT）")
     # PREREQ-4 观测窗/运行时长
-    if cfg["duration_sec"] > 0 and observed_sec < cfg["duration_sec"]:
-        prereq.append("观测窗 " + str(round(observed_sec, 1)) + "s < ChurnDurationSec=" + str(cfg["duration_sec"]) + "s")
-    if period_sec > 0 and observed_sec < 2 * period_sec:
-        prereq.append("churn 进程运行 " + str(round(observed_sec, 1)) + "s < 两个完整周期 " + str(2 * period_sec) + "s")
+    if cfg["duration_sec"] > 0 and observed_sec + CHURN_WINDOW_TOLERANCE_SEC < cfg["duration_sec"]:
+        prereq.append("观测窗 " + str(round(observed_sec, 1)) + "s + 容差 " + str(CHURN_WINDOW_TOLERANCE_SEC)
+                      + "s < ChurnDurationSec=" + str(cfg["duration_sec"]) + "s")
+    if period_sec > 0 and observed_sec + CHURN_WINDOW_TOLERANCE_SEC < 2 * period_sec:
+        prereq.append("churn 进程运行 " + str(round(observed_sec, 1)) + "s + 容差 " + str(CHURN_WINDOW_TOLERANCE_SEC)
+                      + "s < 两个完整周期 " + str(2 * period_sec) + "s")
     # PREREQ-3 进度 + 硬门（T2：转起来但死在登出态）
     if period_sec > 0 and c > 0:
         progress_expected = int(c * (int(min(observed_sec, duration_sec) // period_sec)) * 0.5)
@@ -1716,6 +1722,34 @@ def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_ti
     return tier
 
 
+def apply_churn_verdict(tier, churn_block):
+    """把 churn 三态并进档位结论（review 614298e4 P2-2）。
+
+    优先级（设计 RED-3/D4：两块互不掩盖）：
+      · churn fail ⇒ 并入 fails、verdict RED（rc=1）；
+      · churn prereq **且稳态不是 RED** ⇒ INCONCLUSIVE + churn_prereq 旗标（rc=2）；
+      · churn prereq 但稳态已 RED ⇒ **RED 优先**：不置 churn_prereq（否则 load_gate 会退 rc=2），
+        只在 churn 块里保留 prereq 原因，并记 `churn_prereq_suppressed_by_steady_red=true`。
+    """
+    if churn_block is None:
+        return tier
+    verdict = churn_block.get("verdict")
+    if verdict == "fail":
+        tier.setdefault("fails", []).append("churn: " + churn_block["verdict_reason"])
+        tier["verdict"] = "RED"
+        return tier
+    if verdict == "prereq":
+        if tier.get("verdict") == "RED":
+            tier["churn_prereq_suppressed_by_steady_red"] = True
+            return tier
+        tier["churn_prereq"] = True
+        tier["window"]["conclusion_valid"] = False
+        tier["window"]["conclusion_invalid_reason"] = "churn PREREQ: " + churn_block["verdict_reason"]
+        if tier["verdict"] == "GREEN":
+            tier["verdict"] = "INCONCLUSIVE"
+    return tier
+
+
 def cmd_summarize(args):
     stat_paths = args.stats if isinstance(args.stats, list) else ([args.stats] if args.stats else [])
     stat_paths = [x for x in stat_paths if x]
@@ -1782,16 +1816,7 @@ def cmd_summarize(args):
           scene_null_explanation=args.scene_null_explanation,
           scene_null_upper_bound_pct=args.scene_null_upper_bound_pct,
           in_world_gate_pct=args.in_world_gate_pct)
-    if churn_block is not None:
-        if churn_block["verdict"] == "fail":
-            tier.setdefault("fails", []).append("churn: " + churn_block["verdict_reason"])
-            tier["verdict"] = "RED"
-        elif churn_block["verdict"] == "prereq":
-            tier["churn_prereq"] = True
-            tier["window"]["conclusion_valid"] = False
-            tier["window"]["conclusion_invalid_reason"] = "churn PREREQ: " + churn_block["verdict_reason"]
-            if tier["verdict"] == "GREEN":
-                tier["verdict"] = "INCONCLUSIVE"
+    apply_churn_verdict(tier, churn_block)
     # 总监硬规矩（2026-11-15）：每份结论必须显式列 login / no_resp / internal_errors / OOM。
     # None 一律表示「证据缺」，不得被下游当成 0。
     diag = tier.get("login_conn_diag") or {}
@@ -2898,13 +2923,35 @@ def cmd_selftest(_args):
            and churn_config_error(60, 0) is None,
            "T6 配置校验：负抖动/零有效抖动必拒、默认抖动合法，文案与 C# 同前缀")
 
+    # P2-1（review 614298e4）：真实栅格形态（Init 首行 + 5s flush + 到点 Stop-Process ⇒ 典型 115s）
+    # 必须判 pass；容差不得无界（0→100s 仍 PREREQ）。
+    _c_grid = evaluate_churn(_churn_rows(61, 61, 61, run_ms=115000), dict(_churn_cfg, duration_sec=120))
+    expect(_c_grid["verdict"] == "pass",
+           "P2-1 栅格过窗：0→115s + duration120 必须 pass（容差 " + str(CHURN_WINDOW_TOLERANCE_SEC) + "s）")
+    _c_short = evaluate_churn(_churn_rows(40, 40, 40, run_ms=100000), _churn_cfg)
+    expect(_c_short["verdict"] == "prereq" and any("观测窗" in p for p in _c_short["prereq"]),
+           "P2-1 负控：0→100s 即使加容差仍 < duration120 ⇒ PREREQ（容差不是万灵药）")
+
+    # P2-2（review 614298e4）：稳态 RED 优先于 churn PREREQ（RED-3/D4），不得退 rc=2。
+    _t_red = {"verdict": "RED", "fails": ["steady"],
+              "window": {"conclusion_valid": True, "conclusion_invalid_reason": ""}}
+    apply_churn_verdict(_t_red, _c_t5)
+    expect(_t_red["verdict"] == "RED" and not _t_red.get("churn_prereq")
+           and _t_red.get("churn_prereq_suppressed_by_steady_red") is True,
+           "P2-2 稳态 RED + churn PREREQ ⇒ 仍 RED（rc=1），不置 churn_prereq")
+    _t_green = {"verdict": "GREEN", "fails": [],
+                "window": {"conclusion_valid": True, "conclusion_invalid_reason": ""}}
+    apply_churn_verdict(_t_green, _c_t5)
+    expect(_t_green["verdict"] == "INCONCLUSIVE" and _t_green.get("churn_prereq") is True,
+           "churn PREREQ + 稳态 GREEN ⇒ INCONCLUSIVE（rc=2，绝不 GREEN）")
+
     if not ok:
         print("RED: load_report selftest 有未通过项")
         return 1
     print("GREEN: load_report selftest 全过（分位数/尾部敏感/登录阈值牙齿/在线判据牙齿/掉线分窗/内存斜率/"
           "残余丢包方向/本机负载窗/internal_errors 阈值与 fail-closed/白名单四牙/错误类别普查逐类与对账/"
           "异常块四形态/真实模板跨行/diagnosable R2（无类型/混合/跨块必红）/"
-          "scene_null 0.5% 上界与必列/BotSrv 崩溃三项/窗口准入/argparse help 渲染/A3⑤ churn 判据 T1–T6）")
+          "scene_null 0.5% 上界与必列/BotSrv 崩溃三项/窗口准入/argparse help 渲染/A3⑤ churn 判据 T1–T6+P2-1 栅格/P2-2 优先级）")
     return 0
 
 
