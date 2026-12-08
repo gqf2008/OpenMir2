@@ -35,7 +35,7 @@ run_batch / card_window 是另一张卡，本文件**不**被任何生产流程 
 ## 计数类别的定义
 
 * `matched`：站点命中唯一 exact 配对，对侧在本 trace 里也有该配对的抽数；
-* `ambiguous`：命中 kind=split/twin 的配对，或命中 >1 个配对（映射不是函数）；
+* `ambiguous`：命中 kind=twin 的配对，或命中 >1 个配对（映射不是函数）；
 * `absent`：命中唯一 exact 配对，但对侧本 trace 该配对抽数为 0（映射已知、本次未触发）；
 * `unmatched`：不命中任何配对（**设计表缺口**，必须补表或补白名单，不许静默）。
 
@@ -138,28 +138,28 @@ PAIRS = [
         pid="spawn.create.deer_meat", group="spawn", kind="exact",
         csharp=[r"CreateMonster@WorldServer\.MonGen\.cs:529"],
         rust=[r"bins/game-svr/src/mongen\.rs:442"],
-        evidence="MonGen.cs:529 Random(20000)+10000（ChickenDeer 支）/ bins mongen.rs:442",
+        evidence="站点 MonGen.cs:529（调用在 :532）Random(20000)+10000（ChickenDeer 支）/ bins mongen.rs:442",
         note="",
     ),
     dict(
         pid="spawn.create.deer_else_meat", group="spawn", kind="exact",
         csharp=[r"CreateMonster@WorldServer\.MonGen\.cs:538"],
         rust=[r"bins/game-svr/src/mongen\.rs:444"],
-        evidence="MonGen.cs:538 Random(8000)+8000（Deer else 支）/ bins mongen.rs:444",
+        evidence="站点 MonGen.cs:538（调用在 :541）Random(8000)+8000（Deer else 支）/ bins mongen.rs:444",
         note="",
     ),
     dict(
         pid="spawn.create.chicken_meat", group="spawn", kind="exact",
         csharp=[r"CreateMonster@WorldServer\.MonGen\.cs:519"],
         rust=[r"bins/game-svr/src/mongen\.rs:434"],
-        evidence="MonGen.cs:519 Random(3500)+3000（AnimalChicken）/ bins mongen.rs:434",
+        evidence="站点 MonGen.cs:519（调用在 :522）Random(3500)+3000（AnimalChicken）/ bins mongen.rs:434",
         note="",
     ),
     dict(
         pid="spawn.create.wolf_meat", group="spawn", kind="exact",
         csharp=[r"CreateMonster@WorldServer\.MonGen\.cs:547"],
         rust=[r"bins/game-svr/src/mongen\.rs:466"],
-        evidence="MonGen.cs:547 Random(8000)+8000（AnimalWolf）/ bins mongen.rs:466",
+        evidence="站点 MonGen.cs:547（调用在 :550）Random(8000)+8000（AnimalWolf）/ bins mongen.rs:466",
         note="",
     ),
     dict(
@@ -315,7 +315,7 @@ PAIRS = [
             r"AnimalObject\.\.ctor@AnimalObject\.cs:75",
         ],
         rust=[r"bins/game-svr/src/mongen\.rs:(291|292|294|295)"],
-        evidence="BaseObject.cs:439/441 + AnimalObject.cs:75 两抽 / bins mongen.rs:291,292,294,295（1500,2000,3000,3000）",
+        evidence="站点 BaseObject..ctor@BaseObject.cs:438（调用在 :439）/:441 + AnimalObject..ctor@AnimalObject.cs:75（调用在 :76/:77）/ bins mongen.rs:291,292,294,295（1500,2000,3000,3000）",
         note="oracle 实体的 4 抽基础 ctor；Rust 宿主生成路径一套（split 到 4 语句），世界层另一套见 ctor.base_animal.world",
     ),
     dict(
@@ -325,7 +325,7 @@ PAIRS = [
             r"AnimalObject\.\.ctor@AnimalObject\.cs:75",
         ],
         rust=[r"crates/world-bevy/src/entity\.rs:(175|176|178|179)"],
-        evidence="同一 oracle ctor 链 / entity.rs:175..179 BaseAnimalCtorDraws::draw（固定 NPC/商人构造链）",
+        evidence="同一 oracle ctor 链（站点 BaseObject..ctor@:438/:441、AnimalObject..ctor@:75）/ entity.rs:175..179 BaseAnimalCtorDraws::draw（固定 NPC/商人构造链）",
         note="与 ctor.base_animal.host 同一批 C# 站点 ⇒ 站点级 ambiguous（两个 Rust 实现分族）",
     ),
     dict(
@@ -353,7 +353,7 @@ PAIRS = [
         pid="ctor.play_random_no", group="construct", kind="exact",
         csharp=[r"PlayObject\.\.ctor@PlayObject\.cs:1046"],
         rust=[r"crates/world-bevy/src/ctor_fold\.rs:545"],
-        evidence="PlayObject.cs:1046 Random(999999) / ctor_fold.rs:545（PLAYER_CTOR_RANDOM_NO_MOD=999_999）",
+        evidence="站点 PlayObject..ctor@PlayObject.cs:1046（调用在 :1047）Random(999999) / ctor_fold.rs:545（PLAYER_CTOR_RANDOM_NO_MOD=999_999）",
         note="登录构造第 5 抽",
     ),
     # ---- combat ----------------------------------------------------------
@@ -526,6 +526,7 @@ class Trace(object):
         self.path = path
         self.rows = []
         self.sites = collections.Counter()
+        self.markers = []
         self.seed = None
         self.probe = None
         self.schedule = None
@@ -562,13 +563,16 @@ class Trace(object):
                     self.schedule = line.split()[1]
                     continue
                 parts = line.split("\t")
-                if len(parts) < 5:
-                    raise InputError("%s:%d: 行不足 5 列（seq/kind/arg/result/site）: %r"
-                                     % (self.path, lineno, line[:160]))
                 try:
                     seq = int(parts[0])
                 except ValueError:
-                    raise InputError("%s:%d: 首列不是 seq: %r" % (self.path, lineno, line[:160]))
+                    # 标记行（如 `ISOLATE_ATTACK <seed> isolate_sites=<path>`）不进抽数表；
+                    # 与 rng_consumer_groups.iter_sites 的口径一致（首列非 int ⇒ 跳过）。
+                    self.markers.append(line)
+                    continue
+                if len(parts) < 5:
+                    raise InputError("%s:%d: 数据行不足 5 列（seq/kind/arg/result/site）: %r"
+                                     % (self.path, lineno, line[:160]))
                 row = Row(seq, parts[1].strip(), parts[2].strip(), parts[3].strip(), parts[4].strip())
                 self.rows.append(row)
                 self.sites[row.site] += 1
@@ -718,10 +722,11 @@ def evaluate_pair(pair, cs_rows, rs_rows):
         res["only_csharp_desc"] = [("%s:%s" % k, v) for k, v in only_cs[:10]]
         res["only_rust_desc"] = [("%s:%s" % k, v) for k, v in only_rs[:10]]
         res["first_divergence"] = None
-        res["ok"] = res["shape_equal"] and res["count_equal"]
+        # 多重集相等才算 ok：集合相等 + 总数相等不够——{8x2,9x1} vs {8x1,9x2} 必须红。
+        res["ok"] = res["descriptor_equal"]
         if not res["shape_equal"]:
             res["reason"] = "shape_mismatch"
-        elif not res["count_equal"]:
+        elif not res["descriptor_equal"]:
             res["reason"] = "count_delta"
         else:
             res["reason"] = "ok"
@@ -994,7 +999,8 @@ def _run_case(tmpdir, name, cs_text, rs_text, mode="structure"):
 
 def selftest(verbose=False, out=sys.stdout):
     cases = []
-    tmpdir = tempfile.mkdtemp(prefix="rng-align-selftest-")
+    _tmpdir_obj = tempfile.TemporaryDirectory(prefix="rng-align-selftest-")
+    tmpdir = _tmpdir_obj.name
 
     def expect(name, cs_text, rs_text, want_rc, want_reason=None, mode="structure"):
         rc, report, err = _run_case(tmpdir, name, cs_text, rs_text, mode)
@@ -1102,6 +1108,47 @@ def selftest(verbose=False, out=sys.stdout):
         _trace_text([(1, "Next(max)", 8, 3, dir_site_cs)]),
         _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)]),
         2, mode="stream",
+    )
+
+
+    # 12. 红：twin 同集合、同总数、不同分布 ⇒ 必须是多重集比较，不能只比集合。
+    expect(
+        "twin_distribution_mismatch",
+        _trace_text([(1, "Next(max)", 50, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132"),
+                     (2, "Next(max)", 50, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132"),
+                     (3, "Next(max)", 51, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132")]),
+        _trace_text([(1, "Next(max)", 50, 0, "crates/world-bevy/src/merchant.rs:1603"),
+                     (2, "Next(max)", 51, 0, "crates/world-bevy/src/merchant.rs:1603"),
+                     (3, "Next(max)", 51, 0, "crates/world-bevy/src/merchant.rs:1603")]),
+        1, "count_delta",
+    )
+
+    # 13. 红：exact 配对前缀逐条一致、仅长度不同 ⇒ length_only（不是 descriptor_mismatch）。
+    expect(
+        "length_only",
+        _trace_text([(1, "Next(max)", 8, 0, dir_site_cs), (2, "Next(max)", 8, 0, dir_site_cs),
+                     (3, "Next(max)", 8, 0, dir_site_cs)]),
+        _trace_text([(1, "Next(max)", 8, 0, dir_site_rs), (2, "Next(max)", 8, 0, dir_site_rs)]),
+        1, "length_only",
+    )
+
+    # 14. 红：stream 模式两侧行数不同 ⇒ stream_count_delta。
+    expect(
+        "stream_count_delta",
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_cs), (2, "Next(max)", 8, 5, dir_site_cs)],
+                    schedule="s1"),
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)], schedule="s1"),
+        1, "stream_count_delta", mode="stream",
+    )
+
+
+    # 15. 绿：ISOLATE_ATTACK 标记行与抽数行同 log ⇒ 跳过标记，不判 rc=2。
+    expect(
+        "marker_isolate_attack",
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_cs)])
+        + "ISOLATE_ATTACK 123 isolate_sites=x" + chr(10),
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)]),
+        0,
     )
 
     w = out.write
