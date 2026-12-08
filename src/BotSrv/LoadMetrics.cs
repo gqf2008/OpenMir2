@@ -60,6 +60,29 @@ namespace BotSrv
         private static long _autoPlayPreWorld;
         private static long _autoPlaySkippedPreWorld;
 
+        // ==== A3⑤ 登出/重登 churn（卡 openmir2-botload-logout-churn-device-impl；设计件 §4.4）====
+        // 全部是进程级累计/瞬时量；与载荷计数同锁累加，StatsLine 同刻快照（守恒残差因此有界）。
+        private static long _churnSessionsRegistered;
+        private static long _churnInWorldCurrent;
+        private static long _churnFirstLoginOk;
+        private static long _churnCyclesStarted;
+        private static long _churnLogoutsSent;
+        private static long _churnSocketClosed;
+        private static long _churnReloginOk;
+        private static long _churnReloginFail;
+        private static long _churnReloginFailRefused;
+        private static long _churnReloginFailTimeout;
+        private static long _churnReloginFailRejected;
+        private static long _churnReloginFailOther;
+        private static long _churnInflightClose;
+        private static long _churnInflightRelogin;
+        private static long _churnKickWindowHits;
+        private static long _churnCycleLastMs = -1;
+        private static long _churnCycleMinMs = -1;
+        private static long _churnCycleMaxMs = -1;
+        private static long _churnCycleSumMs;
+        private static long _churnCycleCount;
+
         // ==== 牙齿测试钩子（T-12）：显式抹掉某个假人的"进世界证据" ====
         // `MIR2_BOT_SUPPRESS_INWORLD=<0 基序号>`：LoginId 尾部数字命中该序号的假人**照常进世界**，但**不计**
         // `in_world`（= 证据被抹掉）。用于证明"in_world/在线判据有牙齿"（抹掉一条 ⇒ 判据必红）。默认 -1=关。
@@ -808,6 +831,72 @@ namespace BotSrv
             }
         }
 
+        // ==== A3⑤ churn 计数 API（RobotPlayer 状态机调用；全部 fail-safe：未启用也不会误加）====
+        public static void ChurnSessionRegistered() { lock (Sync) { _churnSessionsRegistered++; } }
+        public static void ChurnFirstLoginOk() { lock (Sync) { _churnFirstLoginOk++; } }
+        public static void ChurnReloginOk() { lock (Sync) { _churnReloginOk++; if (_churnInflightRelogin > 0) { _churnInflightRelogin--; } } }
+        public static void ChurnReloginFail(string kind)
+        {
+            lock (Sync)
+            {
+                _churnReloginFail++;
+                if (_churnInflightRelogin > 0) { _churnInflightRelogin--; }
+                switch (kind)
+                {
+                    case "refused": _churnReloginFailRefused++; break;
+                    case "timeout": _churnReloginFailTimeout++; break;
+                    case "rejected": _churnReloginFailRejected++; break;
+                    default: _churnReloginFailOther++; break;
+                }
+            }
+        }
+        public static void ChurnInWorldEntered() { lock (Sync) { _churnInWorldCurrent++; } }
+        public static void ChurnInWorldLeft() { lock (Sync) { if (_churnInWorldCurrent > 0) { _churnInWorldCurrent--; } } }
+        public static void ChurnCycleStarted() { lock (Sync) { _churnCyclesStarted++; _churnInflightClose++; } }
+        public static void ChurnLogoutSent() { lock (Sync) { _churnLogoutsSent++; } }
+        public static void ChurnSocketClosed() { lock (Sync) { _churnSocketClosed++; if (_churnInflightClose > 0) { _churnInflightClose--; } } }
+        public static void ChurnReloginScheduled() { lock (Sync) { _churnInflightRelogin++; } }
+        public static void ChurnInflightReloginDec() { lock (Sync) { if (_churnInflightRelogin > 0) { _churnInflightRelogin--; } } }
+        public static void ChurnKickWindowHit() { lock (Sync) { _churnKickWindowHits++; } }
+        public static void ChurnCycle(int ms)
+        {
+            lock (Sync)
+            {
+                if (ms < 0) { ms = 0; }
+                _churnCycleLastMs = ms;
+                if (_churnCycleMinMs < 0 || ms < _churnCycleMinMs) { _churnCycleMinMs = ms; }
+                if (ms > _churnCycleMaxMs) { _churnCycleMaxMs = ms; }
+                _churnCycleSumMs += ms;
+                _churnCycleCount++;
+            }
+        }
+        /// <summary>自检用同刻快照（守恒残差由报告/自检按设计 §4.6 的等式复算）。</summary>
+        internal static (long cycles, long socketClosed, long inflightClose, long reloginOk, long reloginFail,
+                         long inflightRelogin, long loginOk, long churnFirst, long churnReloginOk, long inWorld, long sessions)
+            ChurnCountersSnapshot()
+        {
+            lock (Sync)
+            {
+                return (_churnCyclesStarted, _churnSocketClosed, _churnInflightClose, _churnReloginOk, _churnReloginFail,
+                        _churnInflightRelogin, _loginOk, _churnFirstLoginOk, _churnReloginOk, _churnInWorldCurrent,
+                        _churnSessionsRegistered);
+            }
+        }
+        /// <summary>自检重置（churn 计数；不触碰载荷计数）。</summary>
+        internal static void ChurnCountersResetForTest()
+        {
+            lock (Sync)
+            {
+                _churnSessionsRegistered = 0; _churnInWorldCurrent = 0; _churnFirstLoginOk = 0;
+                _churnCyclesStarted = 0; _churnLogoutsSent = 0; _churnSocketClosed = 0;
+                _churnReloginOk = 0; _churnReloginFail = 0; _churnReloginFailRefused = 0;
+                _churnReloginFailTimeout = 0; _churnReloginFailRejected = 0; _churnReloginFailOther = 0;
+                _churnInflightClose = 0; _churnInflightRelogin = 0; _churnKickWindowHits = 0;
+                _churnCycleLastMs = -1; _churnCycleMinMs = -1; _churnCycleMaxMs = -1;
+                _churnCycleSumMs = 0; _churnCycleCount = 0;
+            }
+        }
+
         public static void Flush()
         {
             try
@@ -1188,6 +1277,29 @@ namespace BotSrv
               .Append(",\"good_tick_frames\":").Append(_goodTickFrames)
               .Append(",\"relog_on_struck\":").Append(_relogOnStruck)
               .Append(",\"act_first\":\"").Append(_actFirstPayload).Append("\"")
+              .Append(",\"churn_enabled\":").Append(MShare.g_boChurn ? 1 : 0)
+              .Append(",\"churn_max_inflight\":").Append(MShare.g_nChurnSessions)
+              .Append(",\"churn_sessions\":").Append(_churnSessionsRegistered)
+              .Append(",\"churn_cycles_started\":").Append(_churnCyclesStarted)
+              .Append(",\"churn_logouts_sent\":").Append(_churnLogoutsSent)
+              .Append(",\"churn_socket_closed\":").Append(_churnSocketClosed)
+              .Append(",\"churn_relogin_ok\":").Append(_churnReloginOk)
+              .Append(",\"churn_relogin_fail\":").Append(_churnReloginFail)
+              .Append(",\"churn_relogin_fail_refused\":").Append(_churnReloginFailRefused)
+              .Append(",\"churn_relogin_fail_timeout\":").Append(_churnReloginFailTimeout)
+              .Append(",\"churn_relogin_fail_rejected\":").Append(_churnReloginFailRejected)
+              .Append(",\"churn_relogin_fail_other\":").Append(_churnReloginFailOther)
+              .Append(",\"churn_first_login_ok\":").Append(_churnFirstLoginOk)
+              .Append(",\"churn_in_world_current\":").Append(_churnInWorldCurrent)
+              .Append(",\"churn_inflight\":").Append(Math.Max(0, _churnSessionsRegistered - _churnInWorldCurrent))
+              .Append(",\"churn_inflight_close\":").Append(_churnInflightClose)
+              .Append(",\"churn_inflight_relogin\":").Append(_churnInflightRelogin)
+              .Append(",\"churn_kick_window_hits\":").Append(_churnKickWindowHits)
+              .Append(",\"churn_cycle_ms_last\":").Append(_churnCycleLastMs)
+              .Append(",\"churn_cycle_ms_min\":").Append(_churnCycleMinMs)
+              .Append(",\"churn_cycle_ms_max\":").Append(_churnCycleMaxMs)
+              .Append(",\"churn_cycle_ms_sum\":").Append(_churnCycleSumMs)
+              .Append(",\"churn_cycle_ms_count\":").Append(_churnCycleCount)
               .Append(",\"tick_samples\":").Append(_tickSamples)
               .Append(",\"tick_sum_ms\":").Append(_tickSumMs)
               .Append(",\"tick_max_ms\":").Append(_tickMaxMs)

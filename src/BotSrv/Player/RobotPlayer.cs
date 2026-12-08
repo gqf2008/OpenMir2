@@ -145,6 +145,7 @@ namespace BotSrv.Player
                     MShare.g_APPassEmpty[i, j] = 0xFF;
                 }
             }
+            InitChurn();
         }
 
         public void SocketEvents()
@@ -204,6 +205,10 @@ namespace BotSrv.Player
             }
             if (DScreen.CurrentScene == PlayScene)
             {
+                if (ChurnHandleSocketClosed())
+                {
+                    return;
+                }
                 LoginOut();
                 BotShare.ClientMgr.DelClient(SessionId);
             }
@@ -254,6 +259,10 @@ namespace BotSrv.Player
             }
             if (DScreen.CurrentScene == PlayScene)
             {
+                if (ChurnHandleSocketClosed())
+                {
+                    return;
+                }
                 LoginOut();
                 BotShare.ClientMgr.DelClient(SessionId);
             }
@@ -2714,6 +2723,229 @@ namespace BotSrv.Player
 
         #endregion
 
+        #region A3⑤ 登出/重登 churn 状态机（卡 openmir2-botload-logout-churn-device-impl；默认关）
+
+        private enum ChurnPhase { Off, WaitInWorld, Holding, LogoutSent, Closing, WaitRelogin, ReloginLogin, Done }
+
+        private ChurnPhase _churnPhase = ChurnPhase.Off;
+        private static int _churnIndexSeed;
+        private int _churnIndex;
+        private int _churnHoldAtTick;
+        private int _churnDisconnectAtTick;
+        private int _churnReloginAtTick;
+        private int _churnReloginDeadlineTick;
+        private int _churnLastLogoutTick;
+        private long _churnLogoutCount;
+        /// <summary>本实例成功走完 login 流程（收到 SM_LOGON）的次数：1=首登，&gt;1=重登。</summary>
+        private int _churnLoginCount;
+        /// <summary>本实例当前是否处于「churn 认为自己在世界里」（瞬时量，与 LoadMetrics 同域）。</summary>
+        private bool _churnInWorldMarked;
+
+        /// <summary>重登超时（毫秒）：login → 选服 → 选角/建角 → 游戏网关 → SM_LOGON 的整链上限。
+        /// 超时按 `timeout` 计一次 `churn_relogin_fail` 并重排重登（装置继续转，失败可见）。</summary>
+        private const int ChurnReloginTimeoutMs = 30_000;
+        /// <summary>softclose 模式「发 1009 后到点断开」的兜底值（`SoftCloseDisconnectAfterMs` 未配时）。</summary>
+        private const int ChurnDefaultDisconnectAfterMs = 500;
+
+        private void InitChurn()
+        {
+            if (!MShare.g_boChurn)
+            {
+                _churnPhase = ChurnPhase.Off;
+                return;
+            }
+            _churnIndex = System.Threading.Interlocked.Increment(ref _churnIndexSeed) - 1;
+            _churnPhase = ChurnPhase.WaitInWorld;
+            LoadMetrics.ChurnSessionRegistered();
+        }
+
+        /// <summary>收到本连接 SM_LOGON（= 真的进世界）。首登计 `churn_first_login_ok`，其后计
+        /// `churn_relogin_ok`；每轮重登在途量在这里销账。默认关时空转。</summary>
+        private void ChurnOnLoggedIn()
+        {
+            if (_churnPhase == ChurnPhase.Off || _churnPhase == ChurnPhase.Done)
+            {
+                return;
+            }
+            _churnLoginCount++;
+            if (_churnLoginCount == 1)
+            {
+                LoadMetrics.ChurnFirstLoginOk();
+            }
+            else
+            {
+                LoadMetrics.ChurnReloginOk();
+            }
+            LoadMetrics.ChurnInWorldEntered();
+            _churnInWorldMarked = true;
+            if (MShare.g_nChurnMaxCycles > 0 && _churnLogoutCount >= MShare.g_nChurnMaxCycles)
+            {
+                _churnPhase = ChurnPhase.Done;
+                MainOutMessage("CHURN done max_cycles=" + MShare.g_nChurnMaxCycles);
+                return;
+            }
+            _churnPhase = ChurnPhase.Holding;
+            int holdMs = ChurnConfig.HoldMs(MShare.g_nChurnPeriodSec, MShare.g_nChurnHoldSec,
+                MShare.g_nChurnJitterMs, _churnIndex, _churnLogoutCount);
+            _churnHoldAtTick = MShare.GetTickCount() + holdMs;
+            MainOutMessage($"CHURN in_world login_count={_churnLoginCount} hold_ms={holdMs}");
+        }
+
+        /// <summary>每轮状态的推进（`Run()` 内与 `SoftCloseTick` 同层调用）。默认关时空转。</summary>
+        private void ChurnTick()
+        {
+            if (!MShare.g_boChurn || _churnPhase == ChurnPhase.Off)
+            {
+                return;
+            }
+            int now = MShare.GetTickCount();
+            switch (_churnPhase)
+            {
+                case ChurnPhase.Holding:
+                    if (now >= _churnHoldAtTick)
+                    {
+                        ChurnStartLogout(now);
+                    }
+                    break;
+                case ChurnPhase.LogoutSent:
+                    if (now >= _churnDisconnectAtTick)
+                    {
+                        _churnPhase = ChurnPhase.Closing;
+                        MainOutMessage("CHURN softclose disconnect");
+                        CloseSocket();
+                    }
+                    break;
+                case ChurnPhase.WaitRelogin:
+                    if (now >= _churnReloginAtTick)
+                    {
+                        ChurnBeginRelogin(now);
+                    }
+                    break;
+                case ChurnPhase.ReloginLogin:
+                    if (now >= _churnReloginDeadlineTick)
+                    {
+                        LoadMetrics.ChurnReloginFail("timeout");
+                        LoadMetrics.ChurnReloginScheduled();
+                        _churnReloginAtTick = now + ChurnReloginDelayMs;
+                        _churnPhase = ChurnPhase.WaitRelogin;
+                        MainOutMessage("CHURN relogin timeout; retry");
+                    }
+                    break;
+            }
+        }
+
+        private static int ChurnReloginDelayMs
+        {
+            get { return MShare.g_nChurnReloginDelayMs < 0 ? 0 : MShare.g_nChurnReloginDelayMs; }
+        }
+
+        /// <summary>进入 LOGOUT：cycles_started/inflight_close 记一笔；softclose 走「1009 → 到点断开」两段，
+        /// drop 直接断开，mixed 按 (会话序号 + 轮次) 交替。</summary>
+        private void ChurnStartLogout(int now)
+        {
+            LoadMetrics.ChurnCycleStarted();
+            if (_churnLastLogoutTick != 0)
+            {
+                // 负 TickCount（uptime &gt; 2^31）安全：同域无符号差值，不用 0 哨兵。
+                LoadMetrics.ChurnCycle(unchecked((int)(uint)(now - _churnLastLogoutTick)));
+            }
+            _churnLastLogoutTick = now;
+            _churnLogoutCount++;
+            int mode = MShare.g_nChurnMode;
+            if (mode == 2)
+            {
+                mode = ((_churnIndex + (int)(_churnLogoutCount - 1)) & 1) == 0 ? 0 : 1;
+            }
+            if (mode == 0 && ClientSocket != null && ClientSocket.IsConnected)
+            {
+                SendClientMessage(Messages.CM_SOFTCLOSE, 0, 0, 0, 0);
+                LoadMetrics.ChurnLogoutSent();
+                int after = MShare.g_nSoftCloseDisconnectAfterMs > 0
+                    ? MShare.g_nSoftCloseDisconnectAfterMs
+                    : ChurnDefaultDisconnectAfterMs;
+                _churnDisconnectAtTick = now + after;
+                _churnPhase = ChurnPhase.LogoutSent;
+                MainOutMessage($"CHURN logout softclose cycle={_churnLogoutCount} disconnect_after_ms={after}");
+                return;
+            }
+            _churnPhase = ChurnPhase.Closing;
+            MainOutMessage($"CHURN logout drop cycle={_churnLogoutCount}");
+            CloseSocket();
+        }
+
+        /// <summary>游戏网关 socket 断开（SocketDisconnect/SocketError 共用）。返回 true = churn 接管
+        /// （不 DelClient、不进正常退场）；false = 意料外断开 ⇒ 停 churn、走原路径。</summary>
+        private bool ChurnHandleSocketClosed()
+        {
+            if (!MShare.g_boChurn || _churnPhase == ChurnPhase.Off)
+            {
+                return false;
+            }
+            switch (_churnPhase)
+            {
+                case ChurnPhase.LogoutSent:
+                case ChurnPhase.Closing:
+                    LoadMetrics.ChurnSocketClosed();
+                    if (_churnInWorldMarked)
+                    {
+                        _churnInWorldMarked = false;
+                        LoadMetrics.ChurnInWorldLeft();
+                    }
+                    int delay = ChurnReloginDelayMs;
+                    if (delay <= 5000)
+                    {
+                        LoadMetrics.ChurnKickWindowHit();
+                    }
+                    LoadMetrics.ChurnReloginScheduled();
+                    _churnReloginAtTick = MShare.GetTickCount() + delay;
+                    _churnPhase = ChurnPhase.WaitRelogin;
+                    MainOutMessage($"CHURN socket closed; relogin_in_ms={delay}");
+                    return true;
+                case ChurnPhase.WaitRelogin:
+                case ChurnPhase.ReloginLogin:
+                    // 同一次断开的重入事件（OnError + OnDisconnected）或重登期旧连接残留：churn 自己管。
+                    return true;
+                default:
+                    _churnPhase = ChurnPhase.Done;
+                    MainOutMessage("CHURN unexpected disconnect; stop churn");
+                    return false;
+            }
+        }
+
+        /// <summary>重登：复位 per-session 一次性状态与三条场景连接，回 Login 场景重新走登录链。</summary>
+        private void ChurnBeginRelogin(int now)
+        {
+            _inWorld = false;
+            _inWorldCounted = false;
+            _leftWorld = false;
+            _myActorId = 0;
+            _probeX = 0;
+            _probeY = 0;
+            _logonConnSeq = 0;
+            _softCloseArmed = false;
+            _softCloseSent = false;
+            _softCloseDisconnectDone = false;
+            MShare.g_SoftClosed = false;
+            ConnectionStatus = ConnectionStatus.Failure;
+            ConnectTick = now;
+            LoginScene.ResetForChurn();
+            SelectChrScene.ResetForChurn();
+            PlayScene.ClearActors();
+            // 游戏网关目标地址由下次 login→选服 重写；全局步骤回 Intro（game-gate 连接分支由
+            // SelectChrScene 在 ClientGetStartPlay 时置 Play，与首登同序）。
+            MShare.ConnectionStep = ConnectionStep.Intro;
+            if (ClientSocket != null)
+            {
+                ClientSocket.Disconnect();
+            }
+            DScreen.ChangeScene(SceneType.Login);
+            _churnPhase = ChurnPhase.ReloginLogin;
+            _churnReloginDeadlineTick = now + ChurnReloginTimeoutMs;
+            MainOutMessage("CHURN relogin begin");
+        }
+
+        #endregion
+
         /// <summary>自报身份字段（`connect` 与 `sm_logon` 两条事件共用；卡 sm-logon-cross-session-delivery）。</summary>
         private string SelfIdentityFields()
         {
@@ -2795,6 +3027,7 @@ namespace BotSrv.Player
             ArmGuildCastleSequence();
             ArmHeroPetSequence();
             ArmSoftClose();
+            ChurnOnLoggedIn();
             if (LoadMetrics.ShouldSuppressInWorld(LoginId))
             {
                 // 牙齿钩子（T-12）：本假人照常进世界，但**不计** in_world（抹掉“进世界证据”）。
@@ -2866,6 +3099,7 @@ namespace BotSrv.Player
                 GuildCastleSequenceTick();
                 HeroPetSequenceTick();
                 SoftCloseTick();
+                ChurnTick();
                 if (DScreen.CurrentScene == PlayScene)
                 {
                     ProcessActionMessages();

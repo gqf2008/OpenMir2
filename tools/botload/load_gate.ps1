@@ -121,7 +121,18 @@ param(
   [double]$MemKillThresholdGB = 8,       # 看门狗阈值（GiB）：任一被采样进程越过即杀 BotSrv + RED；0=关
   [double]$MemKillThresholdCeilingGB = 0,  # 保护体检上界（GiB）：可选，只能把"有效上界"调**更严**（0=不额外设限，用机推上限）；给成比机推上限大无用（被夹回，见 BotGuard.psm1 ④）
   [int]$MaxRunSec = 10800,               # 全门禁墙钟上界（秒）；到点正常停 BotSrv + 收尾；0=不限
-  [int]$MaxMemSamples = 0                # 每档稳态采样迭代上界；0=仅由 HoldSec 决定
+  [int]$MaxMemSamples = 0,               # 每档稳态采样迭代上界；0=仅由 HoldSec 决定
+  # ---- A3⑤ 登出/重登 churn（卡 openmir2-botload-logout-churn-device-impl；设计 §4.1/§4.5）----
+  # 0=关（行为与今日逐字节不变）。>0 时在稳态爬坡完成后另起一个 churn BotSrv 进程
+  # （ChrCount=ChurnCount、LoginAccount=<Prefix>churn 以避开稳态账号），跑 ChurnDurationSec 后先停它、
+  # 再按 -Criteria 里的 churn 判据归算（PREREQ ⇒ rc=2，RED ⇒ rc=1）。
+  [int]$ChurnCount = 0,
+  [int]$ChurnPeriodSec = 60,
+  [int]$ChurnHoldSec = 10,
+  [string]$ChurnMode = "softclose",
+  [int]$ChurnReloginDelayMs = 500,
+  [int]$ChurnJitterMs = 0,
+  [int]$ChurnDurationSec = 0            # 0=跟随 -HoldSec（窗口计划建议 >=2 周期且 >=120s）
 )
 
 $ErrorActionPreference = "Stop"
@@ -1544,6 +1555,54 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     }
     if (-not $rampOk) { Write-Output ("  RED 爬坡未达阈值（" + $RampTimeoutSec + "s 内未到 " + $rampTarget + "/" + $n + "）") }
 
+    # ---- A3⑤ churn 进程（卡 openmir2-botload-logout-churn-device-impl；设计 §4.1）----
+    # 稳态爬坡完成后才起 churn（避免 churn 的首登与稳态爬坡互相抢载）；先停 churn 再停稳态。
+    $churnDir = Join-Path $tierDir "churn"
+    $churnStatsPath = Join-Path $churnDir "load_stats.ndjson"
+    $churnProc = $null
+    $churnStopTick = $null
+    $churnSuffix = ""
+    $churnDuration = if ($ChurnDurationSec -gt 0) { [math]::Min($ChurnDurationSec, $HoldSec) } else { $HoldSec }
+    $churnEnabledThisTier = ($ChurnCount -gt 0) -and $rampOk
+    if ($churnEnabledThisTier) {
+        New-Item -ItemType Directory -Force -Path $churnDir | Out-Null
+        # churn 进程用独立账号前缀：与稳态账号（<Prefix>0..S-1）不得重号，否则两边互相顶号。
+        $churnCfg = @{
+          BotPlay = @{
+            ServerName          = $ServerName
+            Address             = $Address
+            Port                = $Port
+            ChrCount            = $ChurnCount
+            TotalChrCount       = $ChurnCount
+            NewAccount          = [bool]$NewAccount
+            LoginAccount        = ($Prefix + "churn")
+            ConnectStaggerMs    = $StaggerMs
+            Churn               = $true
+            ChurnPeriodSec      = $ChurnPeriodSec
+            ChurnHoldSec        = $ChurnHoldSec
+            ChurnMode           = $ChurnMode
+            ChurnReloginDelayMs = $ChurnReloginDelayMs
+            ChurnJitterMs       = $ChurnJitterMs
+            ChurnMaxCycles      = 0
+          }
+        } | ConvertTo-Json -Depth 4
+        [System.IO.File]::WriteAllText((Join-Path $BotBinDir "AppSetting.json"), $churnCfg, (New-Object System.Text.UTF8Encoding($false)))
+        $savedBotOut = $env:MIR2_BOT_OUT
+        $savedProbe = $env:MIR2_BOT_ACTION_PROBE
+        $env:MIR2_BOT_OUT = $churnDir
+        $env:MIR2_BOT_ACTION_PROBE = "0"   # churn 组不进稳态 tick 采样（两个进程各自落盘，churn 只判 churn 块）
+        $churnLog = Join-Path $churnDir "bots.log"
+        $churnErrLog = Join-Path $churnDir "bots.err.log"
+        $churnProc = Start-Process -FilePath $BotExe -WorkingDirectory $BotBinDir -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput $churnLog -RedirectStandardError $churnErrLog
+        $env:MIR2_BOT_OUT = $savedBotOut
+        $env:MIR2_BOT_ACTION_PROBE = $savedProbe
+        $churnStopTick = (Get-Date).AddSeconds($churnDuration)
+        Write-Output ("CHURN_START pid=" + $churnProc.Id + " count=" + $ChurnCount + " duration=" + $churnDuration +
+                      "s period=" + $ChurnPeriodSec + "s hold=" + $ChurnHoldSec + "s mode=" + $ChurnMode +
+                      " relogin_delay=" + $ChurnReloginDelayMs + "ms out=" + $churnDir)
+    }
+
     # ---- 稳态采样：内存曲线（tick 由 BotSrv 自己持续落盘）----
     $memPath = Join-Path $tierDir "mem.ndjson"
     $memLines = New-Object System.Collections.Generic.List[string]
@@ -1551,6 +1610,18 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     $memSampleIter = 0
     $memBreach = $null
     while (((Get-Date) -lt $holdDeadline) -and (-not $gateKilled)) {
+        # churn 进程：到点先停（稳态采样继续）；自己退出 ⇒ 记录（churn 判据会按 PREREQ/RED 归因）。
+        if ($null -ne $churnProc) {
+            try { $churnProc.Refresh() } catch { }
+            if ($churnProc.HasExited) {
+                Write-Output ("  CHURN_EXITED code=" + $churnProc.ExitCode + "（见 " + $churnDir + "）")
+                $churnProc = $null
+            } elseif ((Get-Date) -ge $churnStopTick) {
+                Stop-Process -Id $churnProc.Id -Force -ErrorAction SilentlyContinue
+                Write-Output ("CHURN_STOP pid=" + $churnProc.Id + " reason=duration")
+                $churnProc = $null
+            }
+        }
         # 卡 openmir2-loadgate-inworld-gate-60s：起档第 InWorldGateSec 秒就地查 in_world。
         # 不达标/读不到 ⇒ 立即走既有停止路径停 BotSrv（gateKilled 归因，不记崩溃），
         # 本轮 invalid_reason=in_world_gate，总退码 rc=2（inconclusive，不是 RED）。
@@ -1644,6 +1715,16 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     [System.IO.File]::WriteAllLines($memPath, $memLines)
     [System.IO.File]::WriteAllLines($hostLoadPath, $hostLoadLines)
 
+    # ---- 先停 churn、再停稳态（设计 §4.1：churn 会话的断连不得混进稳态收尾）----
+    if ($null -ne $churnProc) {
+        try { $churnProc.Refresh() } catch { }
+        if (-not $churnProc.HasExited) {
+            Stop-Process -Id $churnProc.Id -Force -ErrorAction SilentlyContinue
+            Write-Output ("CHURN_STOP pid=" + $churnProc.Id + " reason=final")
+        }
+        $churnProc = $null
+    }
+
     # ---- 停 BotSrv（收尾前再读一次统计）----
     # A2：门禁自己杀的不算「非 0 退出」；但 bots.err.log / Application Error 仍要查（OOM 可能刚发生）。
     $finalStoppedByGate = $false
@@ -1672,6 +1753,11 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
 
     # ---- 归算 ----
     $reportPath = Join-Path $tierDir "report.json"
+    if ($ChurnCount -gt 0 -and ($Criteria -notmatch '(^|,)\s*churn\s*(,|$)')) {
+        # -ChurnCount>0 却不判 churn 块 = 装置跑了但结论忽略它 —— 自动补上并显式打印。
+        $Criteria = ($Criteria.TrimEnd(',') + ",churn")
+        Write-Output ("  CHURN_CRITERIA criteria 追加 churn（-ChurnCount>0 必须判 churn 块）：" + $Criteria)
+    }
     $criteriaArgs = @("--criteria", $Criteria, "--login-threshold", "$loginThr",
                       "--bots-runtime", $botRuntimePath)
     if (Test-Path $botLog) { $criteriaArgs += @("--bots-log", $botLog) }
@@ -1683,9 +1769,16 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     if (Test-Path $hostLoadPath) { $criteriaArgs += @("--hostload", $hostLoadPath) }
     if ($AllowMissingTick) { $criteriaArgs += "--allow-missing-tick" }
     if ($MemSampleExtraNames.Count -gt 0) { $criteriaArgs += @("--mem-extra-names", ($MemSampleExtraNames -join ",")) }
+    $churnArgs = @()
+    if ($churnEnabledThisTier) {
+        $churnArgs += @("--churn-stats", $churnStatsPath, "--churn-count", $ChurnCount,
+                        "--churn-period-sec", $ChurnPeriodSec, "--churn-hold-sec", $ChurnHoldSec,
+                        "--churn-mode", $ChurnMode, "--churn-relogin-delay-ms", $ChurnReloginDelayMs,
+                        "--churn-jitter-ms", $ChurnJitterMs, "--churn-duration-sec", $churnDuration)
+    }
     python (Join-Path $RepoRoot "tools\botload\load_report.py") summarize --stats $statsPath --mem $memPath `
         --count $n --stagger-ms $StaggerMs --hold-sec $HoldSec --in-world-gate-pct $InWorldGatePct `
-        @criteriaArgs --out $reportPath | Out-Null
+        @criteriaArgs @churnArgs --out $reportPath | Out-Null
     $tierRc = $LASTEXITCODE
     $tierJson = $null
     if (Test-Path $reportPath) { $tierJson = Get-Content $reportPath -Raw | ConvertFrom-Json }
@@ -1708,11 +1801,32 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
             $gateInconclusiveAny = $true
             $gateInconclusiveReason = "in_world_gate tier=" + $n
         }
+        if ($tierJson.PSObject.Properties.Name -contains "churn_prereq" -and $tierJson.churn_prereq) {
+            # PREREQ = 装置/计数不可判（rc=2 inconclusive），不是测量判据 RED；本轮数据标注无效。
+            $gateInconclusiveAny = $true
+            $gateInconclusiveReason = "churn_prereq tier=" + $n
+            $tierJson | Add-Member -NotePropertyName invalid_reason -NotePropertyValue "churn_prereq" -Force
+        }
+        if ($tierJson.PSObject.Properties.Name -contains "churn" -and $null -ne $tierJson.churn) {
+            $cj = $tierJson.churn
+            $ck = $cj.counters
+            $cprog = $cj.progress
+            $churnGate = switch ($cj.verdict) { "pass" { "pass" } "fail" { "fail" } default { "unknown" } }
+            $churnSuffix = (" churn_cycles=" + $ck.cycles_started + " churn_relogin_ok=" + $ck.relogin_ok +
+                            " churn_relogin_fail=" + $ck.relogin_fail + " kick_window_hits=" + $ck.kick_window_hits +
+                            " churn_gate=" + $churnGate)
+            Write-Output ("  CHURN cycles=" + $ck.cycles_started + " expected>=" + $cprog.progress_expected +
+                          " relogin_ok=" + $ck.relogin_ok + " fail=" + $ck.relogin_fail +
+                          " kick_window_hits=" + $ck.kick_window_hits +
+                          " conservation=" + $(if ($cj.conservation.ok) { "ok" } else { "BREACH" }) +
+                          " verdict=" + $cj.verdict)
+        }
         if ($inWorldNotApplicable -and -not $inWorldGateFailed) {
             $tierJson | Add-Member -NotePropertyName in_world_gate_not_applicable -NotePropertyValue $true -Force
             $tierJson | Add-Member -NotePropertyName in_world_gate_check_sec -NotePropertyValue $inWorldCheckSec -Force
         }
         $kindSuffix = if ($StackKind -eq "oracle") { " stack_kind=oracle certification_eligible=false" } else { "" }
+        if ($null -eq $churnSuffix) { $churnSuffix = "" }
         Write-Output ("  RESULT tier=" + $n + " verdict=" + $tierJson.verdict +
                       " login=" + $tierJson.login_success_pct + "% conn_lost_steady=" + $tierJson.conn_lost_steady +
                       " internal_errors=" + $tierJson.internal_errors +
@@ -1721,7 +1835,7 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
                       " in_world=" + $tierJson.world_ok + " probe_sent=" + $tierJson.probe_sent +
                       " in_world_peak=" + $tierJson.in_world_gate.peak + " in_world_steady=" + $tierJson.in_world_gate.steady +
                       " in_world_gate=" + $tierJson.in_world_gate.gate +
-                      " conclusion=" + $(if ($tierJson.conclusion_prefix) { $tierJson.conclusion_prefix } else { "有效" }) + $kindSuffix)
+                      " conclusion=" + $(if ($tierJson.conclusion_prefix) { $tierJson.conclusion_prefix } else { "有效" }) + $kindSuffix + $churnSuffix)
         # 总监硬规矩（2026-11-15）：每份结论必须显式列 login / no_resp / internal_errors / OOM。
         $rf = $tierJson.required_fields
         $noResp = if ($null -ne $rf -and $null -ne $rf.login_conn_no_resp) { [string]$rf.login_conn_no_resp } else { "NA(证据缺)" }
@@ -1813,6 +1927,12 @@ $summaryPath = Join-Path $OutDir "load_gate_summary.json"
   repeat     = $Repeat
   stagger_ms = $StaggerMs
   hold_sec   = $HoldSec
+  churn      = $(if ($ChurnCount -gt 0) { @{
+                  count = $ChurnCount; period_sec = $ChurnPeriodSec; hold_sec = $ChurnHoldSec
+                  mode = $ChurnMode; relogin_delay_ms = $ChurnReloginDelayMs
+                  jitter_ms = $ChurnJitterMs; duration_sec = $ChurnDurationSec
+                  note = "A3⑤ 装置：稳态爬坡后另起 churn BotSrv（<Prefix>churn 账号），先停 churn 再停稳态；PREREQ ⇒ rc=2，RED ⇒ rc=1（见各档 report.json.churn）"
+                } } else { $null })
   caliber    = "tick 服务时延 = BotSrv 收到 `#+GD/<rtime>! 的时刻 − rtime（Environment.TickCount，全机同域）；详见 tools/botload/load_report.py"
   criteria   = $Criteria
   criteria_complete = [bool]($Criteria -match '(^|,)\s*internal\s*(,|$)')
