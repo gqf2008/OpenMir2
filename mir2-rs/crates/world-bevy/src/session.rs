@@ -196,6 +196,59 @@ pub struct MapChange {
     pub space_move_show: Option<bool>,
 }
 
+/// **P2-5a**：TransMap/换图的**意图**（目标图不归本 World ⇒ 跨片/跨区 map handoff）。
+///
+/// 世界侧只在 `MIR2_MAP_HANDOFF=1`（`World::set_map_handoff_enabled`）时产生；宿主把它变成
+/// 三段提交协议（offer → prepared-ack → commit）的源端事务。**意图不改实体状态**：
+/// 不换图、不记 `MapChange`、不回滚走位——失败路径才回滚（见设计件 §2.2/§2.5）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapHandoffIntent {
+    /// 触发者（玩家）。
+    pub actor_id: i32,
+    /// 角色名（= `Session.chr_name`；宿主搬迁包按它索引）。
+    pub chr_name: String,
+    /// 源图（实体当前所在图）。
+    pub from_map: usize,
+    /// 目标图（route hop / `SpaceMove` 的 `HomeMap`）。
+    pub to_map: usize,
+    /// 目标格（route hop 的目标格；`SpaceMove`/`MoveToHome` 由目标区解析落点时先填 0）。
+    pub x: i32,
+    pub y: i32,
+    /// `SpaceMove` 变体：`Some(show2)` 与 `MapChange.space_move_show` 同口径；route 为 `None`。
+    pub space_move_show: Option<bool>,
+    /// 触发来源（日志/计数用）。
+    pub trigger: MapHandoffTrigger,
+    /// **触发步移动帧的 ident**（`CM_WALK`/`CM_RUN`/`CM_HORSERUN`；0 = 无触发步，如 `CM_TURN`
+    /// 原地转身 / `SpaceMove`）。宿主在 `step_with_route` 之后用
+    /// [`SessionRegistry::annotate_map_handoff_move`] 补记——**源区不播这一拍的移动帧**，
+    /// 由目标区在 commit 后按它出帧（设计件 §2.2 第 2 步 / §2.4）。
+    pub move_ident: u16,
+    /// **走前格**（回滚落点；设计件 §2.5「走位按失败」）。仅 `move_ident != 0` 时有意义：
+    /// nack / 超时 / 无法路由 ⇒ 宿主把实体坐标回滚到这里并解冻（无帧）。
+    pub from_x: i32,
+    pub from_y: i32,
+}
+
+/// **P2-5a**：目标落点的归属判定（宿主注入；zone 模式按 `RegionLayout` 的 rect、shard 模式
+/// 按 `ShardLayout`）。world-bevy 不依赖宿主的布局类型，只依赖这个谓词。
+///
+/// 缺省未注入 ⇒ 用 `World::is_map_owned`（map 级归属，shard 模式等价；N=1 恒本地）。
+pub trait MapHandoffRouter: Send + Sync {
+    /// 落点所属节点号（区号/片号）；`None` = 不属任何节点。
+    fn node_of(&self, map_id: usize, x: i32, y: i32) -> Option<u32>;
+}
+
+/// [`MapHandoffIntent`] 的触发来源。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapHandoffTrigger {
+    /// `route_enter`（踩传送点/地图链接，TransMap 主路径）。
+    Route,
+    /// `cast_space_move_spell`（`SKILL_SPACEMOVE`）。
+    SpaceMove,
+    /// `base_object_move_player`（`MoveToHome`）。
+    MoveToHome,
+}
+
 /// 世界侧会话管理（`World` 的一部分）。
 #[derive(Clone, Debug, Default)]
 pub struct SessionRegistry {
@@ -211,6 +264,8 @@ pub struct SessionRegistry {
     /// **orphan 接线第二批**：掉线/小退/顶号时「能看到离开者」的观察者事件
     /// `(观察者 id, 离开者 id)`（oracle `BaseObject.DisappearA` ⇒ `SendRefMsg(RM_DISAPPEAR)` 广播）。保序。
     departs: Vec<(i32, i32)>,
+    /// **P2-5a**：本 tick 的跨区换图意图（`World::note_map_handoff_intent` 记，宿主 drain）。保序。
+    map_handoff_intents: Vec<MapHandoffIntent>,
 }
 
 impl SessionRegistry {
@@ -220,6 +275,7 @@ impl SessionRegistry {
             by_chr: HashMap::new(),
             map_changes: Vec::new(),
             departs: Vec::new(),
+            map_handoff_intents: Vec::new(),
         }
     }
 
@@ -294,6 +350,54 @@ impl SessionRegistry {
     /// 不发帧 ⇒ 已记的 `633/634` 也必须撤掉，否则宿主会多发一组换图簇）。
     pub fn truncate_map_changes(&mut self, len: usize) {
         self.map_changes.truncate(len);
+    }
+
+    /// **P2-5b**：目标区在 **commit**（三段提交的第三段）时补记一条换图事件——与
+    /// `World::switch_map` 成功臂同一条通道，宿主下行段用同一个 `map_change_frames` 出簇。
+    /// **map handoff 的成功路径只在 commit 时调用**（prepared 阶段不得出簇，设计件 §2.2 第 8 步）；
+    /// 宿主合流点③（跨片过滤）也会把「本地归属」的事件回推本队列——同一队列、同一语义，
+    /// 与本注释无冲突（回推不产生新事件）。
+    pub fn note_map_change(&mut self, ev: MapChange) {
+        self.map_changes.push(ev);
+    }
+
+    /// **P2-5a**：记录一条跨区换图意图（保序）。
+    pub fn note_map_handoff_intent(&mut self, ev: MapHandoffIntent) {
+        self.map_handoff_intents.push(ev);
+    }
+
+    /// **P2-5a**：取走本 tick 的换图意图（保序，取走即清）。
+    pub fn drain_map_handoff_intents(&mut self) -> Vec<MapHandoffIntent> {
+        std::mem::take(&mut self.map_handoff_intents)
+    }
+
+    /// **P2-5b/§2.5**：给本 tick 该 actor 最后一条意图补记「走前格 + 触发步 ident」。
+    ///
+    /// `route_enter` 产意图时只知道走出后的落点；走前格只有 `step_with_route` 的调用方
+    /// （宿主）知道（oracle `WalkTo` 的 `oldX/oldY`）。找不到意图 ⇒ 忽略（`CM_TURN` 的
+    /// 转身路径不补记，`move_ident` 保持 0 = 无移动帧、无回滚语义）。
+    pub fn annotate_map_handoff_move(
+        &mut self,
+        actor_id: i32,
+        from_x: i32,
+        from_y: i32,
+        move_ident: u16,
+    ) {
+        if let Some(ev) = self
+            .map_handoff_intents
+            .iter_mut()
+            .rev()
+            .find(|ev| ev.actor_id == actor_id)
+        {
+            ev.from_x = from_x;
+            ev.from_y = from_y;
+            ev.move_ident = move_ident;
+        }
+    }
+
+    /// **P2-5a**：只读查看待 drain 的换图意图（诊断/用例断言用；不消费）。
+    pub fn map_handoff_intents(&self) -> &[MapHandoffIntent] {
+        &self.map_handoff_intents
     }
 }
 
