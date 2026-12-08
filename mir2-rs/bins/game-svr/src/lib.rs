@@ -29666,6 +29666,31 @@ fn periodic_save_due(save_rcd_tick: &mut i64, save_time: i64, now: i64) -> bool 
     }
 }
 
+/// **卡 `persist-collect-sort-every-tick`（R）**：周期存档的**最低水位预检**。
+///
+/// 每 tick 先判「本 tick 是否**可能**有会话到期」；否则整段（`n` 次 `String` 克隆 +
+/// `O(n log n)` 排序 + 逐会话 `get_mut`/世界查询）全部跳过。
+///
+/// 判据 = 全局最低水位 `min(save_rcd_tick)`：任一到期会话的 tick **大于等于** 该水位
+/// ⇒ `now − min ≥ now − tick > save_time` ⇒ **不会漏开**。反方向只会**多开**（ghost/不在世界
+/// 而被跳过的会话、刚被摘掉的会话会让旧水位继续开门）——与逐站口径一致：这些会话今天也是
+/// 每 tick 被扫到但不触发，语义逐项不变。空会话集 ⇒ 开（跑空循环，行为不变）。
+/// 严格 `>` 与 [`periodic_save_due`] 同口径（相等不触发）。
+///
+/// 成本：`O(n)` 次 `i64` 比较、**零分配**（原先每 tick `n` 次 `String` 克隆 + 排序）。
+/// 不用缓存式「下一次到期」：`save_rcd_tick` 会在跨区搬迁 attach 时带**源区旧值**进入目标区，
+/// 缓存必须在每条插入/迁移路径失效，漏一处就是静默延迟存档；水位扫描对该类变化天然免疫。
+fn periodic_save_maybe_due(
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    save_time: i64,
+    now: i64,
+) -> bool {
+    match sessions.values().map(|sg| sg.save_rcd_tick).min() {
+        Some(min_tick) => now - min_tick > save_time,
+        None => true,
+    }
+}
+
 /// **每 tick `world.tick()` 之后的帧面下行段（oracle 次序）**：一次 `PlayObject.Run()` 里
 /// `base.Run()`（`PlayObject.Message.cs:765`）先跑**消息段**（`BaseObject.Base.cs:28-34` 的
 /// `while (GetMessage(ref msg)) Operate(msg);`）——本宿主的击杀经验/升级链（`drain_kill_exp_chain`）
@@ -29922,11 +29947,19 @@ fn collect_due_zone_saves(
     // 卡 `small-parity-1`（G3 §2 #7）：到点先 `DealCancelA()` 再编码存档体。
     mut deal: Option<&mut PeriodicDealCancel<'_>>,
 ) -> Vec<ZoneSaveRequest> {
+    // **卡 `persist-collect-sort-every-tick`（R）**：非到期 tick 整段跳过（漏开/多开论证见
+    // [`periodic_save_maybe_due`]）。到期集合、名字升序、存档内容与触发时刻逐项不变。
+    if !periodic_save_maybe_due(sessions, save_time, now) {
+        return Vec::new();
+    }
     let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #5**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数虽只每 10 分钟真正存档一次，
-    // 但**每个 tick 都会被调用**并做一次键收集+排序（`periodic_save_due` 在循环内）⇒ 省掉每 tick
-    // 一次排序临时缓冲分配（N > 20 时）。N 次克隆保留（循环体要 `get_mut`）。
+    // **B4 #5**：`sort_unstable` 与 `sort` 对互异键逐项同序（N 次克隆保留：循环体要 `get_mut`）。
+    // **卡 `persist-collect-sort-every-tick`**：本函数已不再**每 tick** 走到这里——入口的
+    // [`periodic_save_maybe_due`] 水位门让非到期 tick 整段跳过；到期 tick 仍按下面的
+    // 名字升序收集+排序，顺序契约不变。
     names.sort_unstable();
+    #[cfg(test)]
+    PERSIST_COLLECT_SORT_RUNS.with(|c| c.set(c.get() + 1));
     let mut out = Vec::new();
     for name in names {
         // **F2**：oracle `WorldServer.cs:698-703` 的逐角色周期存档**不查** `InSaveRcdList`
@@ -44739,6 +44772,14 @@ impl ProcessServices {
 #[cfg(test)]
 thread_local! {
     static RAN_SEGMENTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+// **卡 `persist-collect-sort-every-tick` 见证（仅测试期）**：周期存档收集点**实际执行**
+// 「收集+排序」的次数。非到期 tick 必须为 0（行为牙直接数真实到达收集点的次数，
+// 不靠分配计数/副作用间接推断）。
+#[cfg(test)]
+thread_local! {
+    static PERSIST_COLLECT_SORT_RUNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 // **M1-0c' 行为见证**：实际经 `proc_svc!` 取过 `ProcessServices` 的段位（与 `RAN_SEGMENTS` 同款）。
@@ -70757,6 +70798,88 @@ break
             None,
         );
         assert_eq!(host.zone_save_outbox.len(), 2, "未到期不得再入队");
+    }
+
+    /// **卡 `persist-collect-sort-every-tick` 牙 ①**：非到期 tick **不进入**收集+排序
+    /// （计数 = 0 次真实到达收集点），且 tick 原样保留。
+    ///
+    /// 红检（实测）：删掉 `collect_due_zone_saves` 入口的 `periodic_save_maybe_due` 早退
+    /// ⇒ 计数 +1 ⇒ 本用例红；把水位门写成 `>=` 同样红（相等边界本不该开）。
+    #[test]
+    fn periodic_save_non_due_tick_skips_collect_and_sort() {
+        let (world, mut sessions, saves) = two_player_world();
+        let now = 100_000;
+        // 相等边界：`now - tick == save_time` ⇒ 不触发（与 `periodic_save_due` 的严格 `>` 同口径）。
+        for sg in sessions.values_mut() {
+            sg.save_rcd_tick = now - 5_000;
+        }
+        let before = PERSIST_COLLECT_SORT_RUNS.with(std::cell::Cell::get);
+        let reqs = collect_due_zone_saves(&mut sessions, &saves, &world, None, 5_000, now, None);
+        let after = PERSIST_COLLECT_SORT_RUNS.with(std::cell::Cell::get);
+        assert!(reqs.is_empty(), "非到期 tick 不得产出存档请求");
+        assert_eq!(after, before, "非到期 tick 不得做收集+排序");
+        assert!(
+            sessions.values().all(|sg| sg.save_rcd_tick == now - 5_000),
+            "非到期 tick 不得重置任何 tick"
+        );
+    }
+
+    /// **卡 `persist-collect-sort-every-tick` 牙 ②**：混合集（一到期一未到期）⇒ 只发到期那条，
+    /// 收集+排序恰好发生一次，到期者先重置、未到期者不动。
+    ///
+    /// 红检（实测）：把水位门改成恒 `false` ⇒ `reqs` 空 ⇒ 红；把门改成恒 `true` 对到期面不咬
+    /// （由牙 ① 咬住非到期面）。
+    #[test]
+    fn periodic_save_mixed_due_set_still_fires_exactly_due_sessions() {
+        let (world, mut sessions, saves) = two_player_world();
+        let now = 100_000;
+        sessions.get_mut("alpha").unwrap().save_rcd_tick = 1_000; // 到期
+        sessions.get_mut("beta").unwrap().save_rcd_tick = now; // 未到期
+        let before = PERSIST_COLLECT_SORT_RUNS.with(std::cell::Cell::get);
+        let reqs = collect_due_zone_saves(&mut sessions, &saves, &world, None, 5_000, now, None);
+        let after = PERSIST_COLLECT_SORT_RUNS.with(std::cell::Cell::get);
+        assert_eq!(reqs.len(), 1, "只有到期会话发请求");
+        assert_eq!(reqs[0].chr_name, "alpha");
+        assert_eq!(after, before + 1, "到期 tick 仍走一次收集+排序");
+        assert_eq!(
+            sessions["alpha"].save_rcd_tick, now,
+            "到期者先重置（oracle :700）"
+        );
+        assert_eq!(sessions["beta"].save_rcd_tick, now, "未到期者不动");
+    }
+
+    /// **卡 `persist-collect-sort-every-tick` 牙 ③**：水位门本身的边界/空集语义。
+    /// 空集必开（跑空循环）；最后一毫秒不开、刚过多 1ms 开；多数新 tick 里混一个旧水位 ⇒ 开。
+    ///
+    /// 红检（实测）：把 `>` 改成 `>=` ⇒ 相等边界红；把空集臂改成 `false` ⇒ 空集断言红。
+    #[test]
+    fn periodic_save_maybe_due_is_strict_and_open_on_empty() {
+        let mut sessions: std::collections::HashMap<String, SessionGround> =
+            std::collections::HashMap::new();
+        assert!(
+            periodic_save_maybe_due(&sessions, 5_000, 100_000),
+            "空集必开（跑空循环，行为不变）"
+        );
+        let mut sg = test_session_ground(1);
+        sg.save_rcd_tick = 95_000; // now - tick == save_time ⇒ 不开
+        sessions.insert("a".into(), sg);
+        assert!(
+            !periodic_save_maybe_due(&sessions, 5_000, 100_000),
+            "相等边界不触发（严格 >）"
+        );
+        sessions.get_mut("a").unwrap().save_rcd_tick = 94_999;
+        assert!(
+            periodic_save_maybe_due(&sessions, 5_000, 100_000),
+            "刚过多 1ms ⇒ 必开"
+        );
+        // 多数新 tick 里混一个旧水位：min 仍是旧值 ⇒ 开（不漏开）。
+        let mut sg = test_session_ground(2);
+        sg.save_rcd_tick = 100_000;
+        sessions.insert("b".into(), sg);
+        assert!(
+            periodic_save_maybe_due(&sessions, 5_000, 100_000),
+            "旧水位混在新 tick 中仍须开门"
+        );
     }
 
     /// **A32 牙 ②（关服覆盖全部区）**：区 0 会话（alpha/beta）+ 区 k `ZoneState` 里的一条会话
