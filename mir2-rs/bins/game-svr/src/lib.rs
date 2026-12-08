@@ -151448,10 +151448,14 @@ mod zone_command_tests {
         );
     }
 
-    /// **静态牙**：区 k 的 1009 臂必须在兜底 `note_zone_cmd_unsupported` **之前**返回——
+    /// **静态牙**：区 k 的 1009 臂必须在**尾部兜底** `note_zone_cmd_unsupported` 之前返回——
     /// 否则 `Dispatched` 与「区 k 命令未接线：ident=1009」WRN 会同时出现。
     ///
-    /// 红检：把 1009 臂移到 `perf_counters::note_zone_cmd_unsupported(cmd.ident);` 之后 ⇒ 本牙红。
+    /// 注意：同一函数内 `CM_SAY` 的 `@`/越界支各有一次 `note_zone_cmd_unsupported(cmd.ident)`
+    /// （那两处是「到达即按未接线处置」的早退，不是本牙对象）⇒ 用 `rfind` 取**最后**一次
+    /// （函数尾部兜底），不能用 `find`（会命中前面的早退计数 ⇒ 假红）。
+    ///
+    /// 红检：把 1009 臂移到尾部 `perf_counters::note_zone_cmd_unsupported(cmd.ident);` 之后 ⇒ 本牙红。
     #[test]
     fn zone_k_cm_softclose_branch_precedes_unsupported_counter() {
         let src = include_str!("lib.rs");
@@ -151462,11 +151466,11 @@ mod zone_command_tests {
             .find("handle_soft_close_cmd(")
             .expect("区 k 1009 臂缺失（接线被删）");
         let tail = body
-            .find("note_zone_cmd_unsupported(cmd.ident)")
-            .expect("兜底计数缺失");
+            .rfind("note_zone_cmd_unsupported(cmd.ident)")
+            .expect("尾部兜底计数缺失");
         assert!(
             arm < tail,
-            "1009 臂必须先于兜底计数（否则 WRN 与 Dispatched 并存）"
+            "1009 臂必须先于尾部兜底计数（否则 WRN 与 Dispatched 并存）"
         );
     }
 
