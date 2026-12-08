@@ -345,10 +345,13 @@ async fn reply_chain_wrong_password_replies_503_minus1() {
 #[tokio::test]
 #[ignore = "需要本机 MySQL 与空闲机器（并行负载下子进程装载会超时）；显式 --ignored --test-threads=1 运行"]
 async fn pass_fail_time_uses_boot_millis_basis() {
-    if !tooth_mysql_available() {
-        eprintln!("skip: 本机 MySQL 不可用（A2 窗口覆盖真机写读对比）");
-        return;
-    }
+    // **fail-closed（卡 openmir2-time-basis-sweep P3-1，f9 复核 f82d2304）**：本牙是
+    // `--ignored` 显式点名才跑的落库判据，无库即无法判 ⇒ 必须红，不得 skip 成空绿。
+    // 报错串带 `TOOTH_NO_MYSQL` 便于自检/日志 grep 定位是环境缺失而非断言失败。
+    assert!(
+        tooth_mysql_available(),
+        "TOOTH_NO_MYSQL: 本牙需要本机 MySQL（127.0.0.1:3306 root/空口令 + mir2_test_account）；无库时禁止跳过（skip 会显示 ok = 空绿，P3-1）"
+    );
     let boot_now = mir2_shared::clock::boot_millis_i32();
 
     // 写侧：错密码 ⇒ action_tick 以开机毫秒落库
