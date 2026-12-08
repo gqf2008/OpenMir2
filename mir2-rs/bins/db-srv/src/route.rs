@@ -6,6 +6,7 @@
 //! 这些文件在现网部署里都可能**不存在**（缺文件＝空表，不报错），沿用同一口径。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{bail, Result};
 
@@ -30,6 +31,41 @@ impl GateRoute {
     }
 }
 
+/// 多线网关路由策略（`MIR2_GATE_ROUTE_POLICY`，卡 `openmir2-gateway-throughput-pipeline` 方案 S）。
+///
+/// - `Balanced`（缺省）：`GateCount > 1` 时按线 round-robin（登录期把会话分散到各端点）；
+///   `GateCount == 1` 时与旧行为逐字节一致（恒第 0 条、连游标都不读）。
+/// - `Random`：回退旧的 `pick % GateCount` 随机抽取（旧语义；供 A/B 与回滚）。
+///
+/// **不是** least-loaded：DBSrv 只做登录期分配、看不到各 gate 线的在线数（跨进程负载反馈
+/// 不在本卡范围内）；round-robin 在会话随机离开时仍保持长期均衡，A4 窗口按线实测再评估。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoutePolicy {
+    #[default]
+    Balanced,
+    Random,
+}
+
+impl RoutePolicy {
+    /// 读 `MIR2_GATE_ROUTE_POLICY`：缺省/`rr`/`balanced` ⇒ 按线均衡；`random` ⇒ 旧随机。
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var("MIR2_GATE_ROUTE_POLICY").ok() {
+            Some(v) if v.trim().eq_ignore_ascii_case("random") => Self::Random,
+            _ => Self::Balanced,
+        }
+    }
+
+    /// 启动日志用文本。
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Balanced => "按线均衡(rr)",
+            Self::Random => "随机(random)",
+        }
+    }
+}
+
 /// 全局只读配置表（C# `DBShare` 的静态字段）。
 #[derive(Debug, Default)]
 pub struct Share {
@@ -43,6 +79,10 @@ pub struct Share {
     pub map_list: Vec<(String, i32)>,
     /// `DenyChrName.txt`：禁用角色名（按行，解码为 String）。
     pub deny_names: Vec<String>,
+    /// 多线路由策略（见 [`RoutePolicy`]）。
+    pub policy: RoutePolicy,
+    /// 按线 round-robin 游标（与 `routes` 同下标；**只在 `GateCount > 1` 且 `Balanced` 时推进**）。
+    pub route_cursors: Vec<AtomicUsize>,
 }
 
 impl Share {
@@ -63,12 +103,17 @@ impl Share {
             .map(|l| crate::gbk::decode(&trim_name(&l)))
             .filter(|l| !l.is_empty())
             .collect();
+        // 多线路由策略：环境变量一次读定；游标与 routes 同下标（单线永远不推进）。
+        let policy = RoutePolicy::from_env();
+        let route_cursors = routes.iter().map(|_| AtomicUsize::new(0)).collect();
         Ok(Self {
             server_ips,
             gate_ids,
             routes,
             map_list,
             deny_names,
+            policy,
+            route_cursors,
         })
     }
 
@@ -115,15 +160,31 @@ impl Share {
     /// 返回 `(游戏网关 IP 的原始字节, 端口)`；没匹配到路由时两者是 `(空, 0)`（C# 同样给空串）。
     #[must_use]
     pub fn gate_route(&self, sel_gate_ip: &[u8], pick: usize) -> (Vec<u8>, i32) {
-        for r in &self.routes {
+        for (ri, r) in self.routes.iter().enumerate() {
             if r.sel_gate_ip == sel_gate_ip {
-                if r.gate_count() == 0 {
+                let n = r.gate_count();
+                if n == 0 {
                     return (Vec::new(), 0);
                 }
-                let idx = if r.gate_count() == 1 {
+                let idx = if n == 1 {
+                    // **默认行为不变**（卡 openmir2-gateway-throughput-pipeline）：单线恒第 0 条，
+                    // 不读不写游标 ⇒ 与改动前的返回值/内部状态都一致。
                     0
                 } else {
-                    pick % r.gate_count()
+                    match self.policy {
+                        // 方案 S（按线均衡）：登录期 round-robin 把会话分散到各端点；客户端
+                        // 直连所选端点 ⇒ 会话天然粘性，后续帧不换线。`pick` 仍在调用点被求值
+                        // （不改调用形态，也不进帧字节）。
+                        RoutePolicy::Balanced => {
+                            let seq = self
+                                .route_cursors
+                                .get(ri)
+                                .map_or(0, |c| c.fetch_add(1, Ordering::Relaxed));
+                            seq % n
+                        }
+                        // 回退（`MIR2_GATE_ROUTE_POLICY=random`）：旧的随机抽取语义。
+                        RoutePolicy::Random => pick % n,
+                    }
                 };
                 return (r.game_gate_ip[idx].clone(), r.game_gate_port[idx]);
             }
@@ -266,6 +327,70 @@ mod tests {
         assert_eq!(s.gate_route(b"9.9.9.9", 0), (Vec::new(), 0));
         assert_eq!(s.get_map_index("0"), 0);
         assert!(s.check_deny_chr_name("anything"));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 牙①（默认单线等价）：单线时恒第 0 条，**连 round-robin 游标都不推进**。
+    #[test]
+    fn single_line_route_is_unchanged_and_cursor_untouched() {
+        let d = base_dir("single-eq");
+        std::fs::write(d.join("ServerInfo.txt"), "127.0.0.1 127.0.0.1 7200\n").unwrap();
+        let s = Share::load(&d, &d.join("none.txt")).unwrap();
+        assert_eq!(s.policy, RoutePolicy::Balanced);
+        for _ in 0..5 {
+            assert_eq!(
+                s.gate_route(b"127.0.0.1", 12_345),
+                (b"127.0.0.1".to_vec(), 7200)
+            );
+        }
+        assert_eq!(
+            s.route_cursors[0].load(Ordering::Relaxed),
+            0,
+            "单线不得推进游标（默认行为逐字节不变）"
+        );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 牙②（多线分流可达）：`GateCount > 1` 时 round-robin 轮转，六次分配三线各两次。
+    #[test]
+    fn multi_line_route_round_robins() {
+        let d = base_dir("rr");
+        std::fs::write(
+            d.join("ServerInfo.txt"),
+            "127.0.0.1 127.0.0.1 7200,7300,7400\n",
+        )
+        .unwrap();
+        let s = Share::load(&d, &d.join("none.txt")).unwrap();
+        assert_eq!(s.routes[0].gate_count(), 3);
+        let ports: Vec<i32> = (0..6).map(|_| s.gate_route(b"127.0.0.1", 0).1).collect();
+        assert_eq!(ports, vec![7200, 7300, 7400, 7200, 7300, 7400]);
+        assert_eq!(
+            s.route_cursors[0].load(Ordering::Relaxed),
+            6,
+            "多线每次分配推进一次游标"
+        );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 牙③（回退语义）：`MIR2_GATE_ROUTE_POLICY=random` 时回到旧的 `pick % GateCount`，不动游标。
+    #[test]
+    fn random_policy_keeps_old_pick_semantics() {
+        let d = base_dir("rand");
+        std::fs::write(
+            d.join("ServerInfo.txt"),
+            "127.0.0.1 127.0.0.1 7200,7300,7400\n",
+        )
+        .unwrap();
+        let mut s = Share::load(&d, &d.join("none.txt")).unwrap();
+        s.policy = RoutePolicy::Random;
+        assert_eq!(s.gate_route(b"127.0.0.1", 4).1, 7300, "4 % 3 = 1");
+        assert_eq!(s.gate_route(b"127.0.0.1", 7).1, 7300, "7 % 3 = 1");
+        assert_eq!(s.gate_route(b"127.0.0.1", 2).1, 7400, "2 % 3 = 2");
+        assert_eq!(
+            s.route_cursors[0].load(Ordering::Relaxed),
+            0,
+            "random 策略不动游标"
+        );
         std::fs::remove_dir_all(&d).ok();
     }
 

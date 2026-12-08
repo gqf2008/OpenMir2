@@ -747,18 +747,18 @@ async fn run_inner(args: &[String]) -> Result<()> {
         let listener = bind_endpoint_listener(&ep).await.with_context(|| {
             format!("绑定 {}:{} 失败（端口被占？）", ep.gate_addr, ep.gate_port)
         })?;
+        // `Conf\ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`
+        // ⇒ 第 i 组端点的线号就是 i（合成登录包的第 7 段用它）。
+        let service_id = u8::try_from(i).unwrap_or(0);
         glog!(
             "INF",
-            "游戏网关[{}:{}]已启动...",
-            ep.gate_addr,
-            ep.gate_port
+            "{}",
+            endpoint_started_line(&ep.gate_addr, ep.gate_port, service_id)
         );
         let gate_ctx = GateCtx {
             gate_addr: ep.gate_addr.clone(),
             gate_port: ep.gate_port,
-            // `Conf\ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`
-            // ⇒ 第 i 组端点的线号就是 i（合成登录包的第 7 段用它）。
-            service_id: u8::try_from(i).unwrap_or(0),
+            service_id,
             sessions,
             route_owner,
             indexes,
@@ -773,6 +773,13 @@ async fn run_inner(args: &[String]) -> Result<()> {
         let _ = t.await;
     }
     Ok(())
+}
+
+/// 端点启动行（含线号）：线号 = 该端点的 `ServiceId`，也是 game-svr 侧的 `GateIdx` ——
+/// per-line 统计/日志（`event=gate_backpressure_summary gate=N`、`gate_stats.ndjson` 的 `gate`）
+/// 靠它把「端点端口 ↔ 统计行」对上（卡 `openmir2-gateway-throughput-pipeline` 方案 S 的观测面）。
+fn endpoint_started_line(gate_addr: &str, gate_port: u16, service_id: u8) -> String {
+    format!("游戏网关[{gate_addr}:{gate_port}]已启动（线号 {service_id}）...")
 }
 
 /// 一条端点线的共享上下文：把「监听标识 + 下游发送端 + 会话表 + 规则」打包，
@@ -2295,6 +2302,14 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 5, "golden 必须覆盖 5 个样本");
+    }
+
+    /// 按线观测牙：端点启动行必须带线号（端点端口 ↔ gate 统计行的唯一人工对照点）。
+    #[test]
+    fn endpoint_started_line_carries_service_id() {
+        let line = endpoint_started_line("127.0.0.1", 17_602, 2);
+        assert!(line.contains("游戏网关[127.0.0.1:17602]已启动"), "{line}");
+        assert!(line.contains("线号 2"), "{line}");
     }
 
     /// 接线牙：上界校验必须在 body 分配之前（删掉校验 ⇒ 红）。

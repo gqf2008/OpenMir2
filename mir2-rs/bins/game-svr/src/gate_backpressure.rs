@@ -1824,6 +1824,36 @@ mod tests {
         assert!(log.contains("ident=0") && log.contains("session=0") && log.contains("bytes=0"));
     }
 
+    /// 按线观测牙（卡 `openmir2-gateway-throughput-pipeline` 方案 S）：
+    /// 两条线各自的 queued/flushed/dropped/overflow 互不串扰，JSON 行携带自己的线号。
+    /// 删掉 `DropStats::new` 里的 `gate` 参数写入、或把计数做成全局共享 ⇒ 本用例必红。
+    #[test]
+    fn per_line_counters_are_independent() {
+        let mut a = DropStats::new(0, 1_000);
+        let mut b = DropStats::new(1, 1_000);
+        let _ = queued(&mut a, 41, 9, 2_000);
+        let _ = b.note_drop_noncritical(
+            41,
+            9,
+            44,
+            NonCriticalDropReason::SendChecked,
+            false,
+            0,
+            0,
+            2_002,
+        );
+        let ja = a.final_summary_json(3_000).expect("0 线有事件");
+        let jb = b.final_summary_json(3_000).expect("1 线有事件");
+        for key in ["\"gate\":0", "\"queued_frames\":1", "\"drop_noncritical_frames\":0"] {
+            assert!(ja.contains(key), "0 线缺 {key}：{ja}");
+        }
+        for key in ["\"gate\":1", "\"queued_frames\":0", "\"drop_noncritical_frames\":1"] {
+            assert!(jb.contains(key), "1 线缺 {key}：{jb}");
+        }
+        assert_eq!(a.overflow_frames, 0);
+        assert_eq!(b.overflow_frames, 0);
+    }
+
     /// 直方图键上限：第 49 个 ident / session 进 overflow，不无限长。
     #[test]
     fn histograms_are_bounded() {
