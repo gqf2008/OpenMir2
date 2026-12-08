@@ -209,11 +209,25 @@ fn request(
     auth_value: Option<&str>,
     extra_headers: &[(&str, &str)],
 ) -> HttpResponse {
-    let mut stream =
-        TcpStream::connect_timeout(&addr, Duration::from_secs(5)).expect("连接 res-svr");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("设置读超时");
+    try_request(addr, method, path, auth_value, extra_headers).expect("res-svr 请求失败")
+}
+
+/// 同 [`request`]，但把**传输层错误**（连接/写/读失败）作为 `io::Result` 返回——供负载容错
+/// 重试用。**HTTP 语义错误仍 panic**（解析/缺 Content-Length 等）。
+///
+/// **卡 `openmir2-hygiene-wallclock-flaky-under-load`（2026-12-08）**：批次 3a 全量并行时
+/// `idle_connection_times_out_and_releases_slot` 在 `request()` 的 `read_to_end` 上红
+/// （Os 10053 ConnectionAborted）；隔离 `--exact` 复跑绿、本批不含 res-svr 改动 ⇒ 并行负载下
+/// 空闲连接关闭与请求读之间的**传输层竞态**，不是产品判据。
+fn try_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    auth_value: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> std::io::Result<HttpResponse> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut raw_request =
         format!("{method} {path} HTTP/1.1\r\nHost: res-svr-test\r\nConnection: close\r\n");
     if let Some(value) = auth_value {
@@ -223,12 +237,34 @@ fn request(
         raw_request.push_str(&format!("{name}: {value}\r\n"));
     }
     raw_request.push_str("\r\n");
-    stream
-        .write_all(raw_request.as_bytes())
-        .expect("写请求失败");
+    stream.write_all(raw_request.as_bytes())?;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).expect("读响应失败");
-    parse_response(&raw)
+    stream.read_to_end(&mut raw)?;
+    Ok(parse_response(&raw))
+}
+
+/// 只在**传输层错误**上重试整请求（HTTP 状态照常判，不被重试掩盖）。
+fn request_tolerant(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    auth_value: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> HttpResponse {
+    let mut last = None;
+    for attempt in 0..20u32 {
+        match try_request(addr, method, path, auth_value, extra_headers) {
+            Ok(resp) => return resp,
+            Err(e) => {
+                if attempt == 0 {
+                    eprintln!("WARN: res-svr 请求传输错误（负载容错重试中）：{e}");
+                }
+                last = Some(e);
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    panic!("res-svr 请求连续 20 次传输错误：{:?}", last);
 }
 
 fn parse_response(raw: &[u8]) -> HttpResponse {
@@ -822,14 +858,14 @@ fn idle_connection_times_out_and_releases_slot() {
 
     // 名额被占期间：第二条连接必须 429（探针与超时都还没到）。
     thread::sleep(Duration::from_millis(150));
-    let rejected = request(server.addr, "GET", "/res/index.json", Some(&bearer), &[]);
+    let rejected = request_tolerant(server.addr, "GET", "/res/index.json", Some(&bearer), &[]);
     assert_eq!(rejected.status, 429, "空闲连接仍占名额时必须 429");
 
     // 有界等待：空闲超时（2.5s）后旧连接被关闭、名额释放，随后请求恢复 200。
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut status = 0;
     while Instant::now() < deadline {
-        status = request(server.addr, "GET", "/res/index.json", Some(&bearer), &[]).status;
+        status = request_tolerant(server.addr, "GET", "/res/index.json", Some(&bearer), &[]).status;
         if status == 200 {
             break;
         }
@@ -838,7 +874,7 @@ fn idle_connection_times_out_and_releases_slot() {
     assert_eq!(status, 200, "空闲超时必须关闭旧连接并释放并发名额");
 
     // 同一实例上正常的 GET/Range 不受空闲超时配置影响。
-    let ranged = request(
+    let ranged = request_tolerant(
         server.addr,
         "GET",
         "/res/file/Data/range.wzl",
