@@ -150163,38 +150163,57 @@ mod zone_disconnect_tests {
     #[test]
     fn zone_k_guild_disconnect_wiring_is_pinned() {
         let src = include_str!("lib.rs");
-        let hz = src
+        // **review f1d3e01c Z1**：只在**生产代码**（本接线牙定义之前）里扫，且先剥行注释。
+        // 原版 `src.contains("let done = drain_zone_guild_disconnects(")` 会命中
+        // 本牙自己的文档注释/断言语料（自证）⇒ 删真实调用永不红。
+        let pin_fn = src
+            .find("fn zone_k_guild_disconnect_wiring_is_pinned(")
+            .expect("接线牙自身定义");
+        let strip_line_comments = |text: &str| -> String {
+            text.lines()
+                .map(|l| l.find("//").map_or(l, |i| &l[..i]))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let prod = strip_line_comments(&src[..pin_fn]);
+        let hz = prod
             .find("fn handle_zone_closed(")
             .expect("handle_zone_closed 定义");
-        let hz_end = src[hz..].find("\n}\n").map_or(src.len(), |k| hz + k + 3);
+        let hz_end = prod[hz..].find("\n}\n").map_or(prod.len(), |k| hz + k + 3);
         assert!(
-            src[hz..hz_end].contains("queue_zone_guild_disconnect("),
+            prod[hz..hz_end].contains("queue_zone_guild_disconnect("),
             "区 k 的 Closed 臂必须登记行会断线请求"
         );
-        let def = src
+        let def = prod
             .find("fn note_soft_close_guild_disconnect(")
             .expect("note_soft_close_guild_disconnect 定义")
             + "fn note_soft_close_guild_disconnect(".len();
-        let note = src[def..]
+        let note = prod[def..]
             .find("note_soft_close_guild_disconnect(")
             .map(|k| def + k)
             .expect("LOCAL 执行体的软关登记调用");
-        let guard = src[..note]
+        let guard = prod[..note]
             .rfind("cmd.ident == mir2_protocol::messages::CM_SOFTCLOSE")
             .expect("软关登记必须挂在 CM_SOFTCLOSE 判等之后");
         assert!(
             note - guard < 400,
             "软关登记必须紧跟 CM_SOFTCLOSE 门（防登记挂到别的 ident 上）"
         );
-        assert!(
-            src.contains("let done = drain_zone_guild_disconnects("),
-            "区 0 DB_POLL 段必须排水区 k 行会断线请求"
-        );
-        let dz = src
+        // **review f1d3e01c P3-2**：站位牙——排水调用必须落在生产
+        // `if phases.has(PhaseSet::DB_POLL) {` 段之后（不是整文件 contains）。
+        let poll = prod
+            .find("if phases.has(PhaseSet::DB_POLL) {")
+            .expect("DB_POLL 段入口");
+        let call = prod[poll..]
+            .find("let done = drain_zone_guild_disconnects(")
+            .map(|k| poll + k)
+            .expect("区 0 DB_POLL 段必须排水区 k 行会断线请求（生产代码，非注释）");
+        assert!(call > poll, "排水调用必须在 DB_POLL 段内");
+        let dz = prod
             .find("fn drain_zone_guild_disconnects(")
             .expect("drain_zone_guild_disconnects 定义");
-        let dz_end = src[dz..].find("\n}\n").map_or(src.len(), |k| dz + k + 3);
-        let body = &src[dz..dz_end];
+        let dz_end = prod[dz..].find("\n}\n").map_or(prod.len(), |k| dz + k + 3);
+        let body = &prod[dz..dz_end];
         assert!(
             body.contains("zone_states.iter().flatten()")
                 && body.contains("drain_zone_guild_disconnects_in_host("),
@@ -160421,6 +160440,24 @@ mod l2_handoff_tests {
             Some(mir2_world_bevy::WorldStage::InWorld),
         );
         assert!(outbox.is_empty(), "无会话不得登记");
+
+        // **review f1d3e01c Z2**：前置已 `Left` 且世界态也 `Left`、会话还在 ⇒ 仍不得登记。
+        // 上一例世界态是 `InWorld`，删 `pre_stage == InWorld` 门会被第二道
+        // `stage == Left` 早退挡住 ⇒ 牙齿 SURVIVED；本用例让两道门都「看起来可登记」，
+        // 删 pre_stage 门必红。
+        host.world.sessions.get_mut("hero").expect("会话在").stage =
+            mir2_world_bevy::WorldStage::Left;
+        note_soft_close_guild_disconnect(
+            &mut outbox,
+            &host.ground_sessions,
+            &host.world,
+            "hero",
+            Some(mir2_world_bevy::WorldStage::Left),
+        );
+        assert!(
+            outbox.is_empty(),
+            "前置 Left（非 InWorld→Left 转移）不得登记（删 pre_stage 门 ⇒ 此处红）"
+        );
     }
 
     // ------------------------------------------------------------------
