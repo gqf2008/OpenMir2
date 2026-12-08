@@ -772,16 +772,33 @@ async fn select_chr(
         let ids: Vec<i64> = quicks.iter().map(|q| q.index).collect();
         // **acquire 推迟到第一条真正需要 SQL 的语句之前**：`find_by_account` 是内存索引、
         // 0 SQL，先取连接只会白白多占池槽一段（峰值期这正是稀缺资源）。
-        let mut conn = timed_acq(&mut probe, db.acquire()).await?;
-        let mut batch = match timed_db(&mut probe, db.records_get_by_on(&mut conn, &ids)).await {
-            Ok(rows) => Some(rows),
+        // **card/openmir2-dbsrv-selectchr-db-down-startfail**：取连接失败（池已关/MySQL 停）按
+        // C# `Open` 失败处理——每个 `GetBy` 返 default、`result` 保持 false；**未命中/未知名字**
+        // 继续走 `data_ok=false` 分支回恰好一帧 `SM_STARTFAIL`（UserService.cs:768-775），
+        // 不再静默。已知名字 + 库停仍保持 C# 的 NRE 口径（Query 支不回包，见下）。
+        let mut conn = match timed_acq(&mut probe, db.acquire()).await {
+            Ok(c) => Some(c),
             Err(e) => {
                 log::error(&format!(
-                    "选择角色[{}]：批量 GetBy 失败，回退逐条（行为与旧实现一致）: {e:#}",
+                    "选择角色[{}]：取连接失败（C# Open 失败同口径）: {e:#}",
                     show(&name)
                 ));
                 None
             }
+        };
+        let mut batch = match conn.as_mut() {
+            Some(c) => match timed_db(&mut probe, db.records_get_by_on(c, &ids)).await {
+                Ok(rows) => Some(rows),
+                Err(e) => {
+                    log::error(&format!(
+                        "选择角色[{}]：批量 GetBy 失败，回退逐条（行为与旧实现一致）: {e:#}",
+                        show(&name)
+                    ));
+                    None
+                }
+            },
+            // 连接都取不到 ⇒ 批量与逐条 GetBy 都按 C# `Open` 失败口径（返 None、不改 result）。
+            None => None,
         };
         for q in quicks {
             let rec = if let Some(rows) = batch.as_mut() {
@@ -797,22 +814,26 @@ async fn select_chr(
                 }
                 rec
             } else {
-                match timed_db(&mut probe, db.record_get_by_on(&mut conn, q.index)).await {
-                    Ok(rec) => {
-                        if q.index <= 0 {
-                            result = false;
-                        } else if rec.is_some() {
-                            result = true;
+                match conn.as_mut() {
+                    Some(c) => match timed_db(&mut probe, db.record_get_by_on(c, q.index)).await {
+                        Ok(rec) => {
+                            if q.index <= 0 {
+                                result = false;
+                            } else if rec.is_some() {
+                                result = true;
+                            }
+                            rec
                         }
-                        rec
-                    }
-                    Err(e) => {
-                        log::error(&format!(
-                            "选择角色[{}]：GetBy 失败（C# Open 失败且 result={result}）: {e:#}",
-                            show(&name)
-                        ));
-                        None
-                    }
+                        Err(e) => {
+                            log::error(&format!(
+                                "选择角色[{}]：GetBy 失败（C# Open 失败且 result={result}）: {e:#}",
+                                show(&name)
+                            ));
+                            None
+                        }
+                    },
+                    // 无连接 ⇒ 等同 C# `Open` 失败：`GetBy` 返 default、不改 result。
+                    None => None,
                 }
             };
             let Some(mut rec) = rec else {
@@ -825,21 +846,24 @@ async fn select_chr(
                 rec.selected = 1;
                 // C# `UpdateBy` → `UpdateRecord` 内部 catch：写失败被吞、继续回 STARTPLAY
                 // （LB-05 的真实差异格：索引 UPDATE 失败但 characters SELECT 正常）。
-                if let Err(e) = timed_db(&mut probe, db.record_update_by_on(&mut conn, &rec)).await
-                {
-                    log::error(&format!(
-                        "选择角色[{}]：写入 SelectID 失败（C# UpdateBy 吞异常、照常回 STARTPLAY）: {e:#}",
-                        show(&name)
-                    ));
+                // 行是刚读到的 ⇒ 连接必为 Some；`if let` 只是类型层兜底。
+                if let Some(c) = conn.as_mut() {
+                    if let Err(e) = timed_db(&mut probe, db.record_update_by_on(c, &rec)).await {
+                        log::error(&format!(
+                            "选择角色[{}]：写入 SelectID 失败（C# UpdateBy 吞异常、照常回 STARTPLAY）: {e:#}",
+                            show(&name)
+                        ));
+                    }
                 }
             } else if rec.selected == 1 {
                 rec.selected = 0;
-                if let Err(e) = timed_db(&mut probe, db.record_update_by_on(&mut conn, &rec)).await
-                {
-                    log::error(&format!(
-                        "选择角色[{}]：清除 SelectID 失败（C# UpdateBy 吞异常）: {e:#}",
-                        show(&name)
-                    ));
+                if let Some(c) = conn.as_mut() {
+                    if let Err(e) = timed_db(&mut probe, db.record_update_by_on(c, &rec)).await {
+                        log::error(&format!(
+                            "选择角色[{}]：清除 SelectID 失败（C# UpdateBy 吞异常）: {e:#}",
+                            show(&name)
+                        ));
+                    }
                 }
             }
         }
@@ -847,7 +871,11 @@ async fn select_chr(
         if let Some(index) = data_index {
             // C# `PlayDataStorage.Query` 对 `Open` 失败/读异常都返回 null ⇒ `chrRecord.ChrName`
             // NRE ⇒ 不回包（与 Rust Err 上抛/None 走 bail 同形；这里不降级）。
-            match timed_db(&mut probe, db.query_name_and_map_on(&mut conn, index)).await? {
+            // **已知名字 + 库不可用**保持该 NRE 口径：绝不回 STARTFAIL（那是未命中分支）。
+            let Some(c) = conn.as_mut() else {
+                bail!("角色[{index}]：库不可用（C# Query null ⇒ NRE，不回包）");
+            };
+            match timed_db(&mut probe, db.query_name_and_map_on(c, index)).await? {
                 None => bail!("角色[{index}]在 characters 表取不到行（C# 同场景为 NRE，不回包）"),
                 Some((chr_name, map)) => {
                     if !chr_name.is_empty() {
@@ -977,7 +1005,7 @@ mod fault_path_tests {
     use mir2_protocol::frame::CommandMessage;
     use mir2_protocol::messages::{
         CM_DELCHR, CM_NEWCHR, CM_QUERYCHR, CM_SELCHR, SM_DELCHR_FAIL, SM_DELCHR_SUCCESS,
-        SM_NEWCHR_FAIL, SM_NEWCHR_SUCCESS, SM_QUERYCHR, SM_STARTPLAY,
+        SM_NEWCHR_FAIL, SM_NEWCHR_SUCCESS, SM_QUERYCHR, SM_STARTFAIL, SM_STARTPLAY,
     };
     use sqlx::Row;
     use std::sync::Arc;
@@ -1348,6 +1376,90 @@ mod fault_path_tests {
             "oracle 吞 UpdateBy 失败、照常回 525"
         );
         assert_eq!(body, b"127.0.0.1/7200", "路由体与正常路径逐字节相同");
+        ts::drop_db(&dsn).await;
+    }
+
+    /// **card/openmir2-dbsrv-selectchr-db-down-startfail** 臂 1：未知名字 + 库正常 ⇒
+    /// 回恰一帧 `SM_STARTFAIL`（C# `boDataOk=false` 支，UserService.cs:768-775），不是零回包。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_sn（自建自删）"]
+    async fn selchr_unknown_name_db_up_startfail() {
+        let (dsn, server, db, mut u) = setup("hfault_sn", "mir2_test_hfault_sn", true).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        query_ok(&server, &db, &tx, &mut rx, &mut u).await;
+        dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_SELCHR, b"acct/zzz"),
+        )
+        .await
+        .expect("未知名字必须回 STARTFAIL（不是 Err/零回包）");
+        let frames = ts::take_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "必须有应答且恰一帧（旧实现零回包）");
+        let (head, body) = ts::decode_user_reply(&frames[0]);
+        assert_eq!(head.ident, SM_STARTFAIL, "oracle 未命中回 526");
+        assert!(body.is_empty(), "SM_STARTFAIL 无附加体");
+        ts::drop_db(&dsn).await;
+    }
+
+    /// 臂 2：未知名字 + 库停（pool closed）⇒ 仍回恰一帧 `SM_STARTFAIL`。连接取不到按 C# `Open`
+    /// 失败口径（GetBy 全返 default、result 保持 false）；未命中不触发 `Query` ⇒ 无 NRE ⇒ 有回包。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_sd（自建自删）"]
+    async fn selchr_unknown_name_db_down_startfail() {
+        let (dsn, server, db, mut u) = setup("hfault_sd", "mir2_test_hfault_sd", true).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        query_ok(&server, &db, &tx, &mut rx, &mut u).await;
+        db.pool.close().await;
+        dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_SELCHR, b"acct/zzz"),
+        )
+        .await
+        .expect("库停 + 未命中必须回 STARTFAIL（旧实现 acquire Err 静默）");
+        let frames = ts::take_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "库停也必须恰一帧应答（不得零回包）");
+        let (head, body) = ts::decode_user_reply(&frames[0]);
+        assert_eq!(head.ident, SM_STARTFAIL, "库停 + 未命中回 526");
+        assert!(body.is_empty(), "SM_STARTFAIL 无附加体");
+        ts::drop_db(&dsn).await;
+    }
+
+    /// 臂 3（NRE 口径保护）：**已知名字** + 库停 ⇒ 与 C# 一致**不回包**
+    /// （`PlayDataStorage.Query` 返回 null ⇒ `chrRecord.ChrName` NRE ⇒ 消息线程 catch）。
+    /// 防「把已知名字也改成回 STARTFAIL」的过度修复。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_sk（自建自删）"]
+    async fn selchr_known_name_db_down_silent_like_nre() {
+        let (dsn, server, db, mut u) = setup("hfault_sk", "mir2_test_hfault_sk", true).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        query_ok(&server, &db, &tx, &mut rx, &mut u).await;
+        db.pool.close().await;
+        let r = dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_SELCHR, b"acct/aaa"),
+        )
+        .await;
+        assert!(
+            r.is_err(),
+            "已知名字 + 库停按 C# NRE 口径不回包（handler 返回 Err，不能回 STARTFAIL）"
+        );
+        let frames = ts::take_frames(&mut rx);
+        assert!(frames.is_empty(), "零回包（C# NRE 同形）");
         ts::drop_db(&dsn).await;
     }
 
