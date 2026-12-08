@@ -38,13 +38,9 @@ macro_rules! glog_ids {
             // 不格式化、不写盘。
         } else {
         let clock_ms = mir2_shared::clock::unix_millis();
-        let ms = clock_ms.rem_euclid(1000);
-        let secs = u64::try_from(clock_ms.div_euclid(1000)).unwrap_or(0);
         println!(
-            "{:02}:{:02}:{:02}.{ms:03} [{}] {}",
-            (secs / 3600) % 24,
-            (secs / 60) % 60,
-            secs % 60,
+            "{} [{}] {}",
+            mir2_logfmt::prefix(clock_ms),
             $lvl,
             format!($($arg)*)
         );

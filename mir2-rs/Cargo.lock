@@ -541,6 +541,7 @@ dependencies = [
  "encoding_rs",
  "futures-util",
  "mir2-build-meta",
+ "mir2-logfmt",
  "mir2-protocol",
  "mir2-script",
  "mir2-shared",
@@ -881,6 +882,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "mir2-build-meta",
+ "mir2-logfmt",
  "mir2-protocol",
  "mir2-script",
  "mir2-shared",
@@ -900,6 +902,7 @@ dependencies = [
  "mir2-data",
  "mir2-envir",
  "mir2-formula",
+ "mir2-logfmt",
  "mir2-planes",
  "mir2-protocol",
  "mir2-script",
@@ -1373,6 +1376,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "mir2-build-meta",
+ "mir2-logfmt",
  "mir2-protocol",
  "mir2-script",
  "mir2-shared",
@@ -1386,6 +1390,7 @@ dependencies = [
  "anyhow",
  "encoding_rs",
  "mir2-build-meta",
+ "mir2-logfmt",
  "mir2-protocol",
  "mir2-script",
  "mir2-shared",
@@ -1479,6 +1484,13 @@ version = "0.1.0"
 dependencies = [
  "mir2-data",
  "mir2-shared",
+]
+
+[[package]]
+name = "mir2-logfmt"
+version = "0.1.0"
+dependencies = [
+ "chrono",
 ]
 
 [[package]]
@@ -2077,6 +2089,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "mir2-build-meta",
+ "mir2-logfmt",
  "mir2-protocol",
  "mir2-script",
  "mir2-shared",
