@@ -73,10 +73,25 @@ param(
   [int]$PinWaitSec = 30,
   [switch]$SkipPortWait,
   [switch]$CheckPinsOnly,
+  [switch]$WhatIf,
   [switch]$Selftest
 )
 
 $ErrorActionPreference = 'Stop'
+# 卡 `openmir2-start-script-whatif-ineffective`：不带 [CmdletBinding()] 的脚本会把**未绑定**的
+# 命名参数静默收进 $args——`-WhatIf` 被吞掉后脚本按实跑执行，等于把「只核对计划」变成
+# 「真起栈」。fail-closed：任何未识别参数一律拒绝（0 进程、0 端口）。
+if ($args.Count -gt 0) {
+  [Console]::Error.WriteLine('拒绝执行：未识别的参数 [' + (@($args | ForEach-Object { [string]$_ }) -join ' ') +
+    ']。不把 -WhatIf 或其它未识别参数静默当成实跑（卡 openmir2-start-script-whatif-ineffective）。')
+  exit 2
+}
+
+if ($WhatIf) {
+  Write-Output ('WHATIF: start-stack-wmi 只核对计划，不派生、不分发（0 进程、0 端口）：Script=' +
+    $Script + ' ReadyPorts=' + $ReadyPorts + ' InnerArgs=' + $InnerArgs + ' PinChecks=' + $PinChecks)
+  exit 0
+}
 
 # ---- -Selftest：派生失败必须立刻点名（负例）+ 修好后内层脚本确实执行（正例）---------
 # 只跑合成夹具（临时目录里的极小 .ps1），不碰真实端口/真实栈；子调用都走本脚本自身，
@@ -144,6 +159,37 @@ if ($Selftest) {
     Assert-Case ($r[0] -eq 1 -and $r[1] -lt 30 -and $r[2] -match 'exit=0') `
       'negative: exit 0 without ports still fails' ('rc=' + $r[0] + ' sec=' + [int]$r[1] + ' out=' + $r[2])
 
+    # N4（卡 openmir2-start-script-whatif-ineffective）：-WhatIf 必须只核对计划——
+    # 0 进程、0 端口。探针脚本若被执行会立写 marker；旧实现（无 -WhatIf 绑定）会把
+    # -WhatIf 吞进 $args 并按实跑派生 ⇒ marker 出现 / 端口监听 ⇒ 本牙红。
+    $whatifMarker = Join-Path $tmp 'whatif-marker.txt'
+    $n4 = Write-TmpScript 'inner-whatif.ps1' ("Set-Content -LiteralPath '" + $whatifMarker + "' -Value STARTED")
+    $whatifPort = [string](Get-FreeTcpPort)
+    $out4 = & $psExe -NoProfile -File $self -Script $n4 -ReadyPorts $whatifPort -ReadyTimeoutSec 5 -WarmSeconds 0 -WhatIf 2>&1
+    $rc4 = $LASTEXITCODE
+    Start-Sleep -Milliseconds 800   # 若真派生了，给 WMI 子进程落 marker 的时间
+    $port4 = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$whatifPort) -ErrorAction SilentlyContinue)
+    Assert-Case ($rc4 -eq 0 -and -not (Test-Path -LiteralPath $whatifMarker) -and $port4.Count -eq 0 -and
+      ((($out4 | ForEach-Object { [string]$_ }) -join "`n") -match 'WHATIF:')) `
+      'negative: -WhatIf starts nothing (0 process/0 port)' `
+      ('rc=' + $rc4 + ' marker=' + (Test-Path -LiteralPath $whatifMarker) + ' listening=' + $port4.Count)
+
+    # N5：未知参数必须 fail-closed（不许静默吞进 $args 后按实跑执行）。
+    $n5Marker = Join-Path $tmp 'unknown-marker.txt'
+    $n5 = Write-TmpScript 'inner-unknown.ps1' ("Set-Content -LiteralPath '" + $n5Marker + "' -Value STARTED")
+    # stderr 单独落文件：$ErrorActionPreference='Stop' 下对 native 命令用 2>&1 会把
+    # 子进程的 stderr 变成 NativeCommandError 终止错误（PS 5.1 行为），这里只判 rc 与 marker。
+    $err5 = Join-Path $tmp 'unknown.err'
+    $prevEap5 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'   # 子进程 stderr 在 Stop 下会变终止错误（PS 5.1）
+    $out5 = & $psExe -NoProfile -File $self -Script $n5 -ReadyPorts 0 -SkipPortWait -Frobnicate 1 2> $err5
+    $rc5 = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap5
+    Start-Sleep -Milliseconds 500
+    Assert-Case ($rc5 -eq 2 -and -not (Test-Path -LiteralPath $n5Marker)) `
+      'negative: unknown argument is refused (no silent run)' `
+      ('rc=' + $rc5 + ' marker=' + (Test-Path -LiteralPath $n5Marker))
+
     # P1 正例：内层脚本确实被执行（写 marker），且**进程作用域**策略 = Bypass。
     # 只验 marker 存在的话，删掉 wrapper 里的 `PSExecutionPolicyPreference` 转发仍然绿
     # （review 8f0d2433 Minor 1 的缺口）；这里让内层自己读 Get-ExecutionPolicy -Scope Process
@@ -156,7 +202,10 @@ if ($Selftest) {
     $out = & $psExe -NoProfile -File $self -Script $p1 -ReadyPorts 0 -SkipPortWait 2>&1
     $rc = $LASTEXITCODE
     $deadline = (Get-Date).AddSeconds(10)
-    while ((-not (Test-Path -LiteralPath $marker) -or -not (Test-Path -LiteralPath $policyFile)) -and
+    # 等 policy **内容落盘**（非空）：Set-Content 会先建空文件再写值，只看存在性会读到空串
+    # （2026-12-08 本卡加入 N4/N5 后时序变化实测踩中 ⇒ P1 假红）。
+    while ((-not (Test-Path -LiteralPath $marker) -or
+      -not ((Test-Path -LiteralPath $policyFile) -and (Get-Item -LiteralPath $policyFile).Length -gt 0)) -and
       (Get-Date) -lt $deadline) {
       Start-Sleep -Milliseconds 200
     }
@@ -174,7 +223,7 @@ if ($Selftest) {
     Write-Host ('start-stack-wmi selftest: RED (' + $fails.Count + ' failed)')
     exit 1
   }
-  Write-Host 'start-stack-wmi selftest: GREEN (3 negative + 1 positive)'
+  Write-Host 'start-stack-wmi selftest: GREEN (5 negative + 1 positive)'
   exit 0
 }
 
