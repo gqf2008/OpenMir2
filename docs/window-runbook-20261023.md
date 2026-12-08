@@ -340,7 +340,8 @@ python -I -B tools/conformance/compare_runs.py selftest      # 期望 GREEN: com
   `card-window.json` 的 **`post_run_symmetry_drift`**（无漂移为 `[]`；有则列 `{file, sha256:{侧:sha}}`）。
   **只标注、不改本轮 parity 结论**。`run_batch.sh` 批次末尾**按本批选中行实际出现的 profile 去重后
   逐个打印**（2026-10-29 订正，卡 `openmir2-postrun-drift-followups`；此前写死 `alt`，清单混
-  profile 时漏非 alt 行——run3 现为 alt / window-layout / window-magic 混合）：
+  profile 时漏非 alt 行——run3 自 2026-12-08 起为 **window-layout / window-magic 混合**，
+  `alt` 不再进对拍清单，见 §0.16）：
   **`跑后对称性 profile（按选中行去重）：<profile…>`**，随后每个 profile 一行
   **`跑后对称性[<profile>]：OK`** / **`跑后对称性[<profile>]：DRIFT(n) <文件…>`**
   （profile 本身解析不了时为 **`跑后对称性[<profile>]：ERROR …`**，只标注、不影响其余 profile 与本轮 rc）。
@@ -528,6 +529,26 @@ SetConsoleCtrlHandler(NULL,true) → GenerateConsoleCtrlEvent(0,0)`）只走到
 3. 探针中途断线导致后半步骤没跑（rc 会红，但「哪些表没写」要对照场景声明逐表看）。
 
 **红线（重复）**：不许把 `require_changes` 默认改 false；不许用固定 sleep 冒充「存档已发生」。
+
+## 0.16 对拍 profile 必须启用布局 pin（2026-12-08；卡 `openmir2-parity-profile-layout-pin-required`）
+
+- **规则**：`card_window.py`（真跑与 `--dry-run`，加载期 `execute()` 之前）和 `run_batch.sh`
+  （密码门之后、重建/起栈/落 castle 基线之前，逐选中行）都要求**生效 profile**启用 D-9 布局 pin：
+  rust 侧 `MIR2_CLIENT_ABILITY_LAYOUT=0`，WMI 链另需 `-PinChecks MIR2_CLIENT_ABILITY_LAYOUT=0`
+  + `-PinLog <RUST_STACK_PIN_LOG>`。不满足 ⇒ **rc=2 点名 profile（与场景）**，不建 out/不起栈。
+- **判据单源**：`card_window.profile_layout_pin`；`preflight_private_stack.py` 的 `roster` 步与
+  `run_batch.sh` 都调用它（`--check-layout-pin`），不复制规则。
+- **清单现状**：`tools/window/run3-scenarios.json` 26 行全部 pinned（顶层 `layout_pin` 声明），
+  `tools/window/profiles/*.json` 6 个自定义档案已补 env + `-PinChecks/-PinLog`。
+- **例外**：`alt` / `window-testdb` 保持未 pin——它们是窗口基线（生产布局观察 / DB 预置 dry-run），
+  不是对拍档；`preflight` 的 `pin_static` 继续断言 `alt` 不得被 pin 污染。
+- **为什么**：`alt` 轮撞过 811 伪差（oracle `8c1ee331…` vs rust `505ca567…`，body@20 差 2B）、
+  52 线缆 54B vs 78B；更正为 pinned 后两侧逐字节相等。W-A 实锤与执行单模板见
+  `docs/parity-profile-layout-pin-20261208.md`。
+- **开窗前自查**：`run_batch` 日志里 `LAYOUT-PIN ok` 行数 == 入批场景数；单场景可用
+  `python -I -B tools/conformance/card_window.py --profile <档> --scenario <场景>.json --check-layout-pin`。
+
+---
 
 ## 1. 开跑前必做（缺一不可）
 

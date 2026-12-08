@@ -32,7 +32,9 @@
   ⑥ start_rust   仓库内 `tools/window/start-rust.ps1` 必须用 `$Repo` 解析**本检出**的
                  release 二进制（不再写死任何 worktree 绝对路径；残留旧路径 => FAIL）。
   ⑦ roster       run3 的场景清单（`tools/window/run3-scenarios.json`，**条数按清单实况**，不含已封存 pickup_item）与场景文件/
-                 profile 名/rules.json 一致性。
+                 profile 名/rules.json 一致性；每行**生效 profile**（profile 字段被 extra 末尾 `--profile` 覆盖）
+                 还必须启用 D-9 布局 pin（rust env `MIR2_CLIENT_ABILITY_LAYOUT=0` + WMI `-PinChecks`），
+                 判据单源 = `card_window.profile_layout_pin`（卡 `openmir2-parity-profile-layout-pin-required`）。
 
 用法：
   python -I -B tools/window/preflight_private_stack.py
@@ -536,6 +538,15 @@ def check_start_rust(path, exe, repo=None):
 # ---------------------------------------------------------------------------
 # ⑦ roster
 # ---------------------------------------------------------------------------
+def _cw_builtin_names():
+    return set(_load_card_window().BUILTIN_PROFILES)
+
+
+def _cw_profile_layout_pin(profile):
+    cw = _load_card_window()
+    return cw.profile_layout_pin(cw.load_profile(profile))
+
+
 def check_roster(repo=None, manifest=None):
     repo = repo or REPO
     manifest = manifest or MANIFEST
@@ -562,6 +573,27 @@ def check_roster(repo=None, manifest=None):
         p = os.path.join(repo, "tools", "probe", "scenarios", "%s.json" % s.get("name"))
         if not os.path.isfile(p):
             problems.append("缺场景文件 %s" % p)
+        # 布局 pin（卡 `openmir2-parity-profile-layout-pin-required`）：判据单源 =
+        # card_window.profile_layout_pin；生效 profile = profile 字段被 extra 末尾
+        # `--profile` 覆盖（与 run_batch.sh / run_one 的追加语义一致）。
+        eff = s.get("profile")
+        extra = [str(x) for x in (s.get("extra") or [])]
+        for i, a in enumerate(extra):
+            if a == "--profile" and i + 1 < len(extra):
+                eff = extra[i + 1]
+        eff_path = eff
+        if eff and not (isinstance(eff, str) and eff.lower() in _cw_builtin_names()):
+            if isinstance(eff, str) and not os.path.isfile(eff):
+                # 清单里的 profile 路径是仓库相对路径；selftest 的 fake repo 只替换场景目录。
+                cand = os.path.join(REPO, eff)
+                if os.path.isfile(cand):
+                    eff_path = cand
+        try:
+            ok, detail = _cw_profile_layout_pin(eff_path)
+        except Exception as ex:  # noqa: BLE001 — 加载失败也 fail-closed
+            ok, detail = False, "%s: %s" % (type(ex).__name__, ex)
+        if not ok:
+            problems.append("%s 生效 profile=%r 未启用布局 pin（%s）" % (s.get("name"), eff, detail))
     if "pickup_item" in names:
         problems.append("清单含已封存场景 pickup_item（T-19/T-25，结构性不可判，不进入窗口）")
     if len(set(names)) != len(names):
@@ -571,9 +603,12 @@ def check_roster(repo=None, manifest=None):
     if not os.path.isfile(RULES):
         problems.append("缺 rules.json")
     if problems:
-        return FAIL, "；".join(problems), "修 tools/window/run3-scenarios.json / 补场景文件"
-    return OK, ("%d 场景（清单实况，n=1..%d 连续），不含 pickup_item，rules.json 在位"
-                % (len(scen), len(scen))), None
+        return FAIL, "；".join(problems), \
+            "修 tools/window/run3-scenarios.json / 补场景文件 / 给生效 profile 启用布局 pin" \
+            "（window-layout/window-magic 或 sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT=0" \
+            " + WMI -PinChecks/-PinLog）"
+    return OK, ("%d 场景（清单实况，n=1..%d 连续），不含 pickup_item，rules.json 在位，"
+                "每行生效 profile 均启用布局 pin" % (len(scen), len(scen))), None
 
 
 def check_castle_list(root=DEFAULT_PRIVATE_ROOT):
@@ -1184,6 +1219,46 @@ def selftest():
             json.dump(bad_dup, fh)
         chk(check_roster(repo=fake_repo, manifest=bad_dup_path)[0] == FAIL,
             "牙: 重复 n => FAIL")
+
+        # 牙④（卡 openmir2-parity-profile-layout-pin-required）：生效 profile 未 pin ⇒ FAIL 且点名行/档案。
+        # 判据单源 = card_window.profile_layout_pin；这里各走一条「未 pin」来源：
+        #   ④a 清单 profile 字段直接写未 pin 的 alt；
+        #   ④b extra 末尾 --profile 覆盖成未 pin 的自定义档案（deepcopy 内置 alt ⇒ 无 env/无 -PinChecks）。
+        bad_alt = json.loads(json.dumps(good_manifest))
+        bad_alt["scenarios"][0]["profile"] = "alt"
+        bad_alt_path = os.path.join(tmp, "run3-bad-alt.json")
+        with open(bad_alt_path, "w", encoding="utf-8") as fh:
+            json.dump(bad_alt, fh)
+        st, detail, _ = check_roster(repo=fake_repo, manifest=bad_alt_path)
+        chk(st == FAIL and "布局 pin" in detail and bad_alt["scenarios"][0]["name"] in detail,
+            "牙: 某行 profile=alt（未 pin）=> FAIL 且点名行与「布局 pin」")
+
+        cw = _load_card_window()
+        unpinned_prof = json.loads(json.dumps(cw.BUILTIN_PROFILES["alt"]))
+        unpinned_path = os.path.join(tmp, "unpinned-profile.json").replace(os.sep, "/")
+        with open(unpinned_path, "w", encoding="utf-8") as fh:
+            json.dump(unpinned_prof, fh)
+        bad_custom = json.loads(json.dumps(good_manifest))
+        bad_custom["scenarios"][0]["extra"] = ["--profile", unpinned_path]
+        bad_custom_path = os.path.join(tmp, "run3-bad-custom.json")
+        with open(bad_custom_path, "w", encoding="utf-8") as fh:
+            json.dump(bad_custom, fh)
+        st, detail, _ = check_roster(repo=fake_repo, manifest=bad_custom_path)
+        chk(st == FAIL and "布局 pin" in detail and "unpinned-profile" in detail,
+            "牙: extra 末尾 --profile 覆盖成未 pin 的自定义档案 => FAIL 且点名生效档案")
+
+        # 对照：同一行 extra 覆盖成**已 pin** 的自定义档案（内置 window-layout 序列化）⇒ 不因 pin 红。
+        pinned_prof = json.loads(json.dumps(cw.BUILTIN_PROFILES["window-layout"]))
+        pinned_path = os.path.join(tmp, "pinned-profile.json").replace(os.sep, "/")
+        with open(pinned_path, "w", encoding="utf-8") as fh:
+            json.dump(pinned_prof, fh)
+        ok_custom = json.loads(json.dumps(good_manifest))
+        ok_custom["scenarios"][0]["extra"] = ["--profile", pinned_path]
+        ok_custom_path = os.path.join(tmp, "run3-ok-custom.json")
+        with open(ok_custom_path, "w", encoding="utf-8") as fh:
+            json.dump(ok_custom, fh)
+        chk(check_roster(repo=fake_repo, manifest=ok_custom_path)[0] == OK,
+            "roster: extra 覆盖成已 pin 的自定义档案 => OK（pin 牙不误红）")
 
         # 正例②：临时清单**变多一条**（n 连续）仍应 OK——条数不是判据（本条即「count 变化不红」）。
         more = json.loads(json.dumps(good_manifest))

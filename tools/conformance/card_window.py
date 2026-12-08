@@ -139,7 +139,10 @@ profile：
       --card openmir2-window-529-dualrun \
       --scenario tools/probe/scenarios/login_only.json \
       --out E:/tmp/conformance/runs/529-card-window \
-      --profile alt
+      --profile window-layout
+      # 窗口对拍必须 pinned 档（rust env MIR2_CLIENT_ABILITY_LAYOUT=0 + WMI -PinChecks）：
+      # alt / window-testdb 是未 pin 的窗口基线，对拍加载期 rc=2（卡
+      # openmir2-parity-profile-layout-pin-required）。
 
   # 只打印将要执行的完整命令序列（不起栈、不建目录、不需要密码）
   python -I -B tools/conformance/card_window.py --card X --scenario S --out O --dry-run
@@ -439,6 +442,50 @@ def with_wmi_pin_checks(stack_argv, pin_checks, pin_log):
         out.append(tok)
     return out + ["-PinChecks", ",".join(str(x) for x in pin_checks),
                   "-PinLog", str(pin_log)]
+
+
+# --- 对拍布局 pin 加载期门（卡 `openmir2-parity-profile-layout-pin-required`）----------
+def profile_layout_pin(prof):
+    """对拍 profile 的布局 pin 状态 => (ok, detail)。
+
+    判据（两件都要）：
+      * `sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT` 显式关掉客户端冻结布局（`0`/`false`），
+        让 Rust 的 52/53/811 与 C# oracle 的 MemoryPack 布局逐字节同构；
+      * rust stack 是 WMI 包装时必须接 `-PinChecks`（起栈后校验 server 日志自证行）。
+    `alt` / `window-testdb` 是**窗口基线**（preflight 的 pin_static 断言 alt 不能被污染），
+    只用于「生产布局」类观察，不得进对拍——本门就是把这类误用挡在加载期。
+    """
+    sc = (prof.get("sides") or {}).get("rust") or {}
+    env = sc.get("env") or {}
+    val = env.get(PIN_LAYOUT_KEY)
+    if val is None:
+        return False, "rust 侧 env 缺 %s=0（当前未声明）" % PIN_LAYOUT_KEY
+    if str(val).strip().lower() not in ("0", "false"):
+        return False, ("rust 侧 env %s=%r 不是 0/false（显式客户端布局与 C# MemoryPack 不一致）"
+                       % (PIN_LAYOUT_KEY, val))
+    checks = wmi_pin_checks(sc.get("stack"))
+    if checks is not None:  # WMI 链：pin 必须可观测（起栈后自证）
+        want = "%s=%s" % (PIN_LAYOUT_KEY, val)
+        if want not in checks:
+            return False, ("rust stack 是 WMI 包装但 -PinChecks 未接 %r（实际 %r）"
+                           % (want, checks))
+        return True, "%s=%s（WMI -PinChecks 已接）" % (PIN_LAYOUT_KEY, val)
+    return True, "%s=%s（非 WMI 链，env 由调用方进程透传）" % (PIN_LAYOUT_KEY, val)
+
+
+def require_layout_pin(prof, profile_label, scenario=None):
+    """加载期强制布局 pin；未 pin => ConfigError（rc=2 点名 profile/场景）。"""
+    ok, detail = profile_layout_pin(prof)
+    if ok:
+        return detail
+    raise ConfigError(
+        "对拍 profile %r 未启用布局 pin（%s）⇒ 加载期拒绝：Rust 默认冻结客户端 10×Word 布局、"
+        "C# oracle 是 MemoryPack，ident 52/53/811 必假差（W-A 实锤：login_only alt 轮 52 "
+        "54B vs 78B、811 body_sha256 8c1ee331… vs 505ca567…）。改用 window-magic / "
+        "window-layout（pinned 派生档），或给 profile 补 sides.rust.env.%s=0 + WMI "
+        "-PinChecks/-PinLog（卡 openmir2-parity-profile-layout-pin-required）。%s"
+        % (profile_label, detail, PIN_LAYOUT_KEY,
+           ("场景=%s" % scenario) if scenario else ""))
 
 
 def resolve_rust_binary():
@@ -9384,6 +9431,69 @@ def _selftest_main_exit_code(tmp):
     return out
 
 
+def _selftest_layout_pin(tmp):
+    """卡 openmir2-parity-profile-layout-pin-required：未 pin 的对拍档在加载期 rc=2 点名拒绝。"""
+    out = []
+    scen = os.path.join(tmp, "scenario-811.json")
+    with open(scen, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"name": "scenario-811",
+                   "steps": [{"wait_idents": {"idents": [52, 811], "timeout_ms": 1000}}]},
+                  f)
+
+    def run(argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = main(argv)
+        return rc, err.getvalue()
+
+    rc, err = run(["--card", "x", "--scenario", scen, "--profile", "alt",
+                   "--check-layout-pin"])
+    out.append((rc == 2 and "布局 pin" in err and "alt" in err and "scenario-811" in err,
+                "PIN-1 alt 档 + 含 811/52 的场景 ⇒ 加载期 rc=2 点名（profile 与场景都在报错里）"))
+    for prof_name in ("window-layout", "window-magic"):
+        rc, err = run(["--card", "x", "--scenario", scen,
+                       "--profile", prof_name, "--check-layout-pin"])
+        out.append((rc == 0, "PIN-2 %s（pinned 派生档）⇒ LAYOUT-PIN OK rc=0" % prof_name))
+    rc, err = run(["--card", "x", "--scenario", scen, "--profile", "alt", "--dry-run"])
+    out.append((rc == 2 and "布局 pin" in err,
+                "PIN-3 真跑/--dry-run 路径同样在加载期 rc=2（门不只挂在 check 模式上）"))
+    rc, err = run(["--card", "x", "--scenario", scen, "--profile", "window-testdb",
+                   "--check-layout-pin"])
+    out.append((rc == 2, "PIN-4 window-testdb（alt 深拷贝、有意不 pin 的窗口基线）⇒ 拒绝"))
+    ok, detail = profile_layout_pin(load_profile("window-layout"))
+    out.append((ok and "PinChecks" in detail,
+                "PIN-5 内置 window-layout 实测 pin 齐全（env=0 + WMI -PinChecks）"))
+    bad = copy.deepcopy(BUILTIN_PROFILES["window-layout"])
+    bad["sides"]["rust"]["env"][PIN_LAYOUT_KEY] = "1"
+    ok, detail = profile_layout_pin(bad)
+    out.append((not ok and "1" in detail,
+                "PIN-6 env=1（显式客户端布局）不算 pin ⇒ 拒绝（不是只看有没有 env）"))
+    # 清单牙：每行**实际生效**的 profile（profile 字段 + extra 末尾 --profile 覆盖）必须 pinned。
+    manifest = os.path.join(REPO_ROOT, "tools", "window", "run3-scenarios.json")
+    bad_rows = []
+    try:
+        with open(manifest, encoding="utf-8-sig") as f:
+            doc = json.load(f)
+        for srow in doc.get("scenarios") or []:
+            eff = srow.get("profile")
+            extra = [str(x) for x in (srow.get("extra") or [])]
+            for i, a in enumerate(extra):
+                if a == "--profile" and i + 1 < len(extra):
+                    eff = extra[i + 1]
+            try:
+                ok, _detail = profile_layout_pin(load_profile(eff))
+            except ConfigError as ex:
+                ok = False
+            if not ok:
+                bad_rows.append("%s(%s)" % (srow.get("name"), eff))
+    except (OSError, ValueError) as ex:
+        bad_rows.append("manifest 读不了：%s" % ex)
+    out.append((not bad_rows,
+                "PIN-7 run3-scenarios.json 每行生效 profile 均 pinned（未 pin：%s）"
+                % (", ".join(bad_rows) or "无")))
+    return out
+
+
 def selftest():
     tmp = tempfile.mkdtemp(prefix="card-window-selftest-")
     # **C3（review 62ac57e1）**：本函数里所有「拿生产根当靶」的用例（FX27 / FX-F13 / F14 / F17）
@@ -11133,6 +11243,8 @@ def selftest():
             chk(cond, msg)
         for cond, msg in _selftest_main_exit_code(tmp):
             chk(cond, msg)
+        for cond, msg in _selftest_layout_pin(tmp):
+            chk(cond, msg)
         for cond, msg in _selftest_fixtures(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_monsters_prepend(tmp):
@@ -11561,9 +11673,14 @@ def build_parser():
                          "（{reason, [missing_fixture]}）=> 本工具 rc=2 且不建 out/不起栈/不写 report："
                          "封存场景不得被窗口批次消费")
     ap.add_argument("--out", help="产物目录（真跑必填；--dry-run 可省）")
-    ap.add_argument("--profile", default="alt",
-                    help="profile：%s | <profile.json 路径>（默认 alt）"
+    ap.add_argument("--profile", default="window-layout",
+                    help="profile：%s | <profile.json 路径>（默认 window-layout=pinned；alt/"
+                         "window-testdb 是未 pin 的窗口基线，对拍加载期 rc=2）"
                          % " | ".join(sorted(BUILTIN_PROFILES)))
+    ap.add_argument("--check-layout-pin", action="store_true",
+                    help="只做加载期布局 pin 门：profile 未 pin（rust env 无 "
+                         "MIR2_CLIENT_ABILITY_LAYOUT=0 或 WMI 未接 -PinChecks）⇒ rc=2 点名；"
+                         "通过则打印 LAYOUT-PIN OK rc=0（run_batch 前置检查用）")
     ap.add_argument("--post-comment", action="store_true",
                     help="跑完在该卡发一条签名 comment（含 VERDICT/帧数/sha256/证据路径；不改卡状态）")
     ap.add_argument("--dry-run", action="store_true",
@@ -11612,6 +11729,23 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.check_layout_pin:
+        try:
+            prof = load_profile(args.profile)
+            detail = require_layout_pin(prof, args.profile, args.scenario)
+        except ConfigError as e:
+            print("card_window.py: %s" % e, file=sys.stderr)
+            return 2
+        print("LAYOUT-PIN OK profile=%s scenario=%s pin=%s"
+              % (args.profile, args.scenario, detail))
+        return 0
+    # 卡 `openmir2-parity-profile-layout-pin-required`：**加载期**拒未 pin 布局的
+    # profile（真跑与 --dry-run 同一门；execute 之前，不建目录/不起栈/不写产物）。
+    try:
+        require_layout_pin(load_profile(args.profile), args.profile, args.scenario)
+    except ConfigError as e:
+        print("card_window.py: %s" % e, file=sys.stderr)
+        return 2
     cfg = {
         "card": args.card,
         "scenario": args.scenario,
