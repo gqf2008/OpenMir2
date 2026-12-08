@@ -18,6 +18,8 @@
   空串 / 缺字段 **判红**（空不等于短）——但只对**声称带 oid 的字段**（`refs.base/head`、
   `body.head/base/reviewed_head/oid/merge_oid`）；`parent: ""` 是 walgit 的「根条目」约定、
   `merged: ""`/`false` 是「未合并」，两者都跳过并计数。
+  例外（2026-12-08 合并阻塞修）：`kind=status` 条目的 `body.head` 为空串 ⇒ **不视为「声称带 oid」**
+  （健康 status 条目多数根本没有该键），跳过并计数（输出可见）；其它 kind 与其它字段的空白仍判红。
 
 **字段面**：`entry.refs.base` / `entry.refs.head`、`body.base` / `body.head` / `body.oid` /
 `body.merged` / `body.merged.head` / `body.reviewed_head` / `body.merge_oid`（commit 位置）；
@@ -360,7 +362,7 @@ def check_entries(entries, repo, git_cmd=("git",), entry_ids=None, baseline=None
     """四态判定。返回 (rc, detail, stats)。"""
     stats = {"entries": len(entries), "oids": 0, "ok": 0, "short": 0,
              "non_commit": 0, "bad": 0, "empty": 0, "exempted": 0, "ellipsis": 0,
-             "explanatory": 0}
+             "explanatory": 0, "status_empty_head": 0}
     bad, short_hits, skipped, exempt = [], [], [], []
     baseline = set(baseline or [])
     used_baseline = set()
@@ -388,11 +390,17 @@ def check_entries(entries, repo, git_cmd=("git",), entry_ids=None, baseline=None
                     if field in EMPTY_IS_OK:
                         skipped.append("%s 空（未合并/根条目，正常）" % field)
                     elif field in EMPTY_IS_RED:
-                        stats["oids"] += 1
-                        stats["empty"] += 1
-                        _flag(principal, thread, eoid, field, "",
-                              "空值：%s / %s / %s / 条目 %s ⇒ 空不等于短，判红"
-                              % (principal, thread, field, str(eoid)[:9]))
+                        if field == "body.head" and entry.get("kind") == "status":
+                            # 2026-12-08：kind=status 不声称 oid（健康条目根本没有该键）；
+                            # 空串跳过并计数。其它 kind / 其它字段的空白仍判红。
+                            stats["status_empty_head"] += 1
+                            skipped.append("%s 空（kind=status：不声称 oid，跳过）" % field)
+                        else:
+                            stats["oids"] += 1
+                            stats["empty"] += 1
+                            _flag(principal, thread, eoid, field, "",
+                                  "空值：%s / %s / %s / 条目 %s ⇒ 空不等于短，判红"
+                                  % (principal, thread, field, str(eoid)[:9]))
                     continue
                 # 用 `finditer` 的 **span** 取当前候选的尾部：同一 hex 片段在文本里出现多次时，
                 # `text.find(cand)` 永远命中第一处 ⇒ 位置判断错位（① 第二个该跳过却红；
@@ -453,11 +461,11 @@ def check_entries(entries, repo, git_cmd=("git",), entry_ids=None, baseline=None
     if not entries:
         return 2, "扫描到 0 条条目 ⇒ 判不了（扫了 0 个不许算绿）", stats
     detail = ("扫描 %d 条条目 / %d 个 oid：可解析 %d（其中短 oid %d）、非 commit 跳过 %d、"
-              "空值 %d、解析不到 %d（其中已豁免 %d）、省略号缩写跳过 %d、"
+              "空值 %d、status 空 head 跳过 %d、解析不到 %d（其中已豁免 %d）、省略号缩写跳过 %d、"
               "说明性片段跳过 %d"
               % (stats["entries"], stats["oids"], stats["ok"], stats["short"],
-                 stats["non_commit"], stats["empty"], stats["bad"],
-                 len(exempt), stats["ellipsis"], stats["explanatory"]))
+                 stats["non_commit"], stats["empty"], stats["status_empty_head"],
+                 stats["bad"], len(exempt), stats["ellipsis"], stats["explanatory"]))
     stats["exempted"] = len(exempt)
     stats["baseline_total"] = len(baseline)
     stats["baseline_unused"] = len(baseline - used_baseline)
@@ -1177,6 +1185,25 @@ def _selfcheck_in(tmp):
     _empty_refs = ("dev", "th-ell4", "2" * 40, mk({"head": ""}, {}))
     rc_ef, _, _ = check_entries([_empty_refs], tmp)
     chk(rc_ef == 1, "A3③ refs.head 空值 ⇒ 仍红（rc=%d）" % rc_ef)
+
+    # 2026-12-08（合并阻塞修，f9 closed 条目）：kind=status 的 body.head 空串 ⇒ 跳过、不判红；
+    # 其它 kind 仍红；status 的 refs.head 空仍红（例外只限 body.head）。
+    _st_status_empty = ("dev", "th-status-empty", "9" * 40,
+                        dict(mk({}, {"head": ""}), kind="status"))
+    rc_se, d_se, st_se = check_entries([_st_status_empty], tmp)
+    chk(rc_se == 0 and st_se.get("status_empty_head") == 1
+        and "status 空 head 跳过 1" in d_se,
+        "status 空 head ⇒ 跳过不判红（rc=%d，%r）" % (rc_se, d_se[:110]))
+    _st_patch_empty = ("dev", "th-patch-empty", "8" * 40,
+                       dict(mk({}, {"head": ""}), kind="patch"))
+    rc_pe, d_pe, _ = check_entries([_st_patch_empty], tmp)
+    chk(rc_pe == 1 and "空值" in d_pe,
+        "patch 空 head ⇒ 仍红（rc=%d，%r）" % (rc_pe, d_pe[:110]))
+    _st_refs_empty = ("dev", "th-status-refs", "7" * 40,
+                      dict(mk({"head": ""}, {}), kind="status"))
+    rc_sr, d_sr, _ = check_entries([_st_refs_empty], tmp)
+    chk(rc_sr == 1 and "空值" in d_sr,
+        "status 的 refs.head 空 ⇒ 仍红（例外只限 body.head；rc=%d）" % rc_sr)
 
     # ---- since（A4）：过滤新条目，且**不给 limit 悄悄截断** ----
     _old = ("dev", "th-old", "c" * 40, dict(mk({"head": missing}, {}), ts=10))
