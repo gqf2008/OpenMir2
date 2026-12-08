@@ -1103,24 +1103,60 @@ exit $LASTEXITCODE
     SAssert ($badOk -eq 2) `
       'selfrev/no-console: 删预检后**每次**走到不安全 CreateProcess（确定性负例 2/2）' `
       ($badDetail -join '; ')
-    # 层 2（错误模式抑制）确定性牙：`Set-StampHardErrorMode` 设好 0x8001 后**新建**的子进程必须
-    # 继承到（继承只发生在 CreateProcess 创建时，P3）。若有人删掉这层，真 PE 缺依赖的装载器
-    # 硬错误会重新变成模态框（产品修复的 B 面）。子进程是**真 PE**（pwsh），只读自身继承值。
-    $modeProbe = Join-Path $Tmp 'mode-probe.ps1'
-    $modeProbeText = @'
+    # 层 2（错误模式抑制）**可红**牙：先把本进程错误模式钉到 0（不依赖宿主出生态——gate/
+    # selftest 宿主经 gate 继承 0x8001，直接起子进程测继承会恒绿），断言
+    # `Set-StampHardErrorMode` **返回旧值 0** 并真的把模式设成 0x0001|0x8000；再新起子进程读
+    # 自身继承值。变异 `return $null`（不设置）⇒ 旧值断言红、子进程继承 0 ⇒ 红。
+    if (-not ('Win32.ErrorMode' -as [type])) {
+      Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint SetErrorMode(uint uMode);
+'@
+    }
+    $origMode = [Win32.ErrorMode]::SetErrorMode(0)   # 钉基线 0（并保留宿主原值，finally 还原）
+    try {
+      $modeProbe = Join-Path $Tmp 'mode-probe.ps1'
+      $modeProbeText = @'
 Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint uMode);'
 [Console]::WriteLine([Win32.ErrorMode]::SetErrorMode(0))
 '@
-    [System.IO.File]::WriteAllText($modeProbe, $modeProbeText, $utf8)
-    $prevMode = Set-StampHardErrorMode
-    $inherited = -1
-    try {
+      [System.IO.File]::WriteAllText($modeProbe, $modeProbeText, $utf8)
+      $prevMode = Set-StampHardErrorMode
       $lineMode = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $modeProbe) -join ''
+      $inherited = -1
       [void][int]::TryParse(([string]$lineMode).Trim(), [ref]$inherited)
-    } finally { Restore-StampErrorMode $prevMode }
-    SAssert ((($inherited -band 0x0001) -ne 0) -and (($inherited -band 0x8000) -ne 0)) `
-      'selfrev/no-console: 错误模式抑制按创建时继承给新子进程（层 2 确定性牙）' `
-      ("inherited=" + $inherited)
+      $prevIsZero = ($null -ne $prevMode) -and ([uint32]$prevMode -eq 0)
+      SAssert ($prevIsZero -and
+               ((($inherited -band 0x0001) -ne 0) -and (($inherited -band 0x8000) -ne 0))) `
+        'selfrev/no-console: 层 2 可红牙（返回旧值 0 + 新子进程继承 0x8001）' `
+        ("prev=" + $prevMode + " inherited=" + $inherited)
+    } finally {
+      [void][Win32.ErrorMode]::SetErrorMode([uint32]$origMode)
+    }
+
+    # Case 12c：PE 分类器**语义牙**（`Test-StampPe`）：文本伪件 / 过短件 / MZ+bad-e_lfanew
+    # 必须判假，真 PE（本进程 exe）必须判真。变异 `return $true` ⇒ 前三类变真 ⇒ 红。
+    $script:SelfCases++
+    $clsText = Join-Path $Tmp 'pe-text.exe'
+    [System.IO.File]::WriteAllText($clsText, 'MIR2_BUILD_SELF_REV=1 not a PE image')
+    $clsShort = Join-Path $Tmp 'pe-short.exe'
+    [System.IO.File]::WriteAllBytes($clsShort, [byte[]](1..40))
+    $clsMzBad = Join-Path $Tmp 'pe-mzbad.exe'
+    $mzBytes = New-Object byte[] 256
+    $mzBytes[0] = 0x4D
+    $mzBytes[1] = 0x5A
+    $mzBytes[0x3C] = 0xFF
+    $mzBytes[0x3D] = 0xFF
+    $mzBytes[0x3E] = 0xFF
+    $mzBytes[0x3F] = 0x7F   # e_lfanew = 0x7FFFFFFF ⇒ 越界 ⇒ 必须假
+    [System.IO.File]::WriteAllBytes($clsMzBad, $mzBytes)
+    $peText = Test-StampPe $clsText
+    $peShort = Test-StampPe $clsShort
+    $peMzBad = Test-StampPe $clsMzBad
+    $peReal = Test-StampPe $psExe
+    SAssert ((-not $peText) -and (-not $peShort) -and (-not $peMzBad) -and $peReal) `
+      'pe-classifier: 文本/过短/MZ-bad-e_lfanew 判假，真 PE 判真' `
+      ("text=" + $peText + " short=" + $peShort + " mzbad=" + $peMzBad + " real=" + $peReal)
 
     # Case 11：-RequireHead 与产戳模式同用 ⇒ 用法错 rc=2（不得静默忽略）
     $script:SelfCases++
@@ -1214,12 +1250,12 @@ Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition '[DllImport("kernel3
     Emit ("SELFTEST_INFRA " + $script:SelfInfra)
     exit 2
   }
-  SAssert ($script:SelfCases -eq 17) 'meta: expected case count executed' ("cases=" + $script:SelfCases)
+  SAssert ($script:SelfCases -eq 18) 'meta: expected case count executed' ("cases=" + $script:SelfCases)
   if ($script:SelfFails.Count -gt 0) {
     Emit ("stamp-binaries selftest: RED (" + $script:SelfFails.Count + " failed)")
     exit 1
   }
-  Emit "stamp-binaries selftest: GREEN (17 cases)"
+  Emit "stamp-binaries selftest: GREEN (18 cases)"
   exit 0
 }
 

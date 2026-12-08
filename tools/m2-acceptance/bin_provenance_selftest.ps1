@@ -191,23 +191,52 @@ exit 1
     $fixtureOk -and $goodOk -and ($badOk -eq 2)
   }
 
-  # 6b) 层 2（错误模式抑制）确定性牙：`Set-Mir2ProvenanceHardErrorMode` 设好 0x8001 后**新建**的
-  #     子进程必须继承到（继承只发生在 CreateProcess 创建时）。层被删 ⇒ 真 PE 缺依赖的装载器
-  #     硬错误会重新变成模态框。
+  # 6b) 层 2（错误模式抑制）**可红**牙：先把本进程错误模式钉到 0（不依赖宿主出生态），断言
+  #     `Set-Mir2ProvenanceHardErrorMode` 返回旧值 0 并真的设成 0x0001|0x8000；再新起子进程读
+  #     继承值。变异 `return $null` ⇒ 旧值断言红、子进程继承 0 ⇒ 红。
   Check 'error-mode-按创建时继承' {
-    $modeProbe = Join-Path $tmp 'mode-probe.ps1'
-    $modeProbeText = @'
+    Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint SetErrorMode(uint uMode);
+'@
+    $origMode = [Win32.ErrorMode]::SetErrorMode(0)
+    try {
+      $modeProbe = Join-Path $tmp 'mode-probe.ps1'
+      $modeProbeText = @'
 Add-Type -Namespace Win32 -Name ErrorMode -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint uMode);'
 [Console]::WriteLine([Win32.ErrorMode]::SetErrorMode(0))
 '@
-    [IO.File]::WriteAllText($modeProbe, $modeProbeText)
-    $prevMode = Set-Mir2ProvenanceHardErrorMode
-    $inherited = -1
-    try {
+      [IO.File]::WriteAllText($modeProbe, $modeProbeText)
+      $prevMode = Set-Mir2ProvenanceHardErrorMode
       $lineMode = (& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $modeProbe) -join ''
+      $inherited = -1
       [void][int]::TryParse(([string]$lineMode).Trim(), [ref]$inherited)
-    } finally { Restore-Mir2ProvenanceErrorMode $prevMode }
-    ((($inherited -band 0x0001) -ne 0) -and (($inherited -band 0x8000) -ne 0))
+      $prevIsZero = ($null -ne $prevMode) -and ([uint32]$prevMode -eq 0)
+      $prevIsZero -and ((($inherited -band 0x0001) -ne 0) -and (($inherited -band 0x8000) -ne 0))
+    } finally {
+      [void][Win32.ErrorMode]::SetErrorMode([uint32]$origMode)
+    }
+  }
+
+  # 6c) PE 分类器**语义牙**（`Test-Mir2ProvenancePe`）：文本 / 过短 / MZ+bad-e_lfanew 判假，真 PE
+  #     判真。变异 `return $true` ⇒ 前三类变真 ⇒ 红。
+  Check 'pe-分类器' {
+    $c1 = Join-Path $tmp 'pe-text.exe'
+    [IO.File]::WriteAllText($c1, 'MIR2_BUILD_SELF_REV=1 not a PE image')
+    $c2 = Join-Path $tmp 'pe-short.exe'
+    [IO.File]::WriteAllBytes($c2, [byte[]](1..40))
+    $c3 = Join-Path $tmp 'pe-mzbad.exe'
+    $mzBytes = New-Object byte[] 256
+    $mzBytes[0] = 0x4D
+    $mzBytes[1] = 0x5A
+    $mzBytes[0x3C] = 0xFF
+    $mzBytes[0x3D] = 0xFF
+    $mzBytes[0x3E] = 0xFF
+    $mzBytes[0x3F] = 0x7F
+    [IO.File]::WriteAllBytes($c3, $mzBytes)
+    (-not (Test-Mir2ProvenancePe $c1)) -and (-not (Test-Mir2ProvenancePe $c2)) -and
+      (-not (Test-Mir2ProvenancePe $c3)) -and
+      (Test-Mir2ProvenancePe (Get-Process -Id $PID).Path)
   }
 
   # 7) 起栈后进程路径：正例（cmd.exe 活进程）+ 负例（计划路径不符）
