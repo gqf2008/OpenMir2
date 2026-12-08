@@ -6,7 +6,9 @@
 - 设计基线：master `89c3c875b`（P2-5 已并入，merge head `cc697c572`）；本文所有代码锚都在该
   工作树上用 `git grep` / `sed` 实测，只写**符号锚**（文件 + 符号名），不写行号。
 - 上游设计件：`docs/map-handoff-p2-5-design-20261208.md`（commit `c6335fed2`，设计卡
-  `openmir2-map-handoff-p2-5-design`；该文件未并入 master 树，按 commit 引用）。
+  `openmir2-map-handoff-p2-5-design`；该文件未并入 master 树）。**长期可解析引用**：walgit 分支
+  `card/map-handoff-p2-5-design`（`refs/heads/card/map-handoff-p2-5-design`）钉在同一 commit，
+  以 `git show card/map-handoff-p2-5-design:docs/map-handoff-p2-5-design-20261208.md` 读取。
 - 本文只定义语义与实施口径；实现与窗口证据另卡。窗口不属本卡。
 
 ## 0. 结论摘要（写死）
@@ -27,7 +29,8 @@
    - **禁止的第三种**：源区本地换图把玩家留在「别区 rect」里（静默错区）——这是本卡要消灭的
      现行为面，不得作为实现路径（见 §2 入口矩阵的「现状」列）。
 4. **绝不跳过帧**：三条旧路径（世界侧 fail-closed / 宿主 `WRN`+跳过簇 / 跨片「不入下行」）
-   在 P2-5 后一律降级为**不变式断言**（正常恒 0，非 0 = 缺陷信号），不是实现路径。拒绝路径
+   在 P2-5 后一律降级为**不变式观测**（WRN + 计数；debug/用例断言，release 下无硬断言；正常恒 0，
+   非 0 = 缺陷信号），不是实现路径。拒绝路径
    的客户端可见结果就是「走不动 / 无帧」，不是「少几帧的簇」。
 
 ## 1. 术语与归属口径
@@ -45,7 +48,7 @@
 
 | 入口 | 代码锚（符号） | 现状（`MIR2_MAP_HANDOFF` 缺省 0） | 目标语义 |
 | --- | --- | --- | --- |
-| 踩 `MapRoute` 格走位换图（含 `CM_TURN` 原地 `walk_route_check`） | `world.rs` `route_enter` / `walk_route_check` / `StepOutcome::Handoff` | **router 只在开关开时注入**；开关关 ⇒ 退回 map 级恒 true ⇒ **源区本地换图**（静默错区，旧行为） | 开关开：`MapHandoffIntent` → 三段提交；开关关：**拒绝**（回滚、无帧），不得本地换图 |
+| 踩 `MapRoute` 格走位换图（含 `CM_TURN` 原地 `walk_route_check`） | `world.rs` `route_enter` / `walk_route_check` / `RouteOutcome::Handoff`（映射为 `StepOutcome` 的 handoff 结果） | **router 只在开关开时注入**；开关关 ⇒ 退回 map 级恒 true ⇒ **源区本地换图**（静默错区，旧行为） | 开关开：`MapHandoffIntent` → 三段提交；开关关：**拒绝**（回滚、无帧），不得本地换图 |
 | `SpaceMove` 技能（`SKILL_SPACEMOVE`） | `world.rs` `cast_space_move_spell`、`note_map_handoff_intent_for` | 只查 map 级归属（zone 恒 true）⇒ 源区本地落图/`switch_map_space`，可落在别区 rect | P2-5e：源区抽 RNG 并解析落格，产 intent；commit 后簇 + `SM_SPACEMOVE_SHOW`/`SHOW2` |
 | `MoveToHome`（`BaseObjectMove`） | `world.rs` `base_object_move_player` | 同上 | 同 `SpaceMove`（`space_move_show` 变体） |
 | 脚本/GM 传送（`switch_map` / `switch_map_space`） | `session.rs` `switch_map_inner` | 只查 map 级归属 ⇒ 源区本地改图 | **拒绝**：目标格不归本区 ⇒ 返回可区分错误 + WRN/计数；跨区传送待专用管理通道，另卡 |
@@ -123,6 +126,9 @@ T+2/T+3 目标区：排 commit ⇒ provisional 转正（恢复可见性）⇒ **
 - **D-1（谓词常开）**：zone 模式只要切片开启（`MIR2_ZONES` 布局存在），就注入
   `ZoneRouterMap`，**不再依赖 handoff 开关**。开关只决定「外目标 ⇒ intent」还是
   「外目标 ⇒ 拒绝」。理由：判定与执行解耦，开关关时也绝不静默错区；N=1/单区不受影响。
+  **操作面后果（写死）**：ZK-2 合入后，切片栈在 `MIR2_MAP_HANDOFF=0` 下会**拒绝一切跨区路线**
+  （回滚、无帧）——跨区传送要可用，部署必须显式 `MIR2_MAP_HANDOFF=1`；该开关是运行时配置项，
+  须写进部署说明与窗口环境位。
 - **D-2（脚本/GM 传送拒绝）**：`switch_map`/`switch_map_space` 目标格不归本区 ⇒ 返回显式
   错误并计数；跨区传送如需保留，走专用管理通道（目标区 inbox），另卡定义。理由：脚本语义是
   同步换图，改成异步三段提交会改变脚本可观察行为。
@@ -134,21 +140,32 @@ T+2/T+3 目标区：排 commit ⇒ provisional 转正（恢复可见性）⇒ **
 | 阶段 | 写集（预估） | 判据 |
 | --- | --- | --- |
 | **ZK-2**（D-1 落地，L） | 宿主区 k/区 0 构造处；谓词注入改为「切片即注入」；开关关分支 ⇒ 走位失败计数 | 两区合成牙：开关关 + 外目标 ⇒ **无本地 MapChange**、回滚、计数 +1；开关开行为不变；红牙：把注入收回开关内 ⇒ 必红 |
-| **ZK-3**（SpaceMove/MoveToHome，R） | `world.rs` 两条入口产 intent；`map_handoff.rs` 落格解析与 801/807 补帧 | 构造级：外图 SpaceMove ⇒ intent，commit 后簇 + 801/807，源区不本地换图；失败 ⇒ 回滚零帧 |
+| **ZK-3**（SpaceMove/MoveToHome，**L 构造 + R 真机归 ZK-6**） | `world.rs` 两条入口产 intent；`map_handoff.rs` 落格解析与 801/807 补帧 | 构造级（L）：外图 SpaceMove ⇒ intent，commit 后簇 + 801/807，源区不本地换图；失败 ⇒ 回滚零帧。真机判据并入 **ZK-6**（见下），不得以构造级冒充 R 证据 |
 | **ZK-4**（脚本/GM 传送拒绝，L） | `session.rs` `switch_map_inner` 的目标格谓词 + 错误码；调用方日志 | 外区目标传送 ⇒ 显式错误 + 计数、玩家不动、零帧；区内传送行为逐字节不变 |
 | **ZK-5**（观测，L） | 计数接 TSV（P2-5f 口径：`map_handoff_intent/offered/prepared/committed/refused/timeout/commit_lost/provisional_expired`） | 列存在、窗口内可对账；缺列/吞计数 ⇒ 牙红 |
-| **ZK-6**（R 窗口） | 无代码；两区栈 + `MIR2_MAP_HANDOFF=1` | 边界/传送点场景：`offered>0, prepared>0, committed>0, refused=0, timeout=0`；簇逐字节同单区；`move_map_change_unsupported=0`；不可见窗 ≤1 tick |
+| **ZK-6**（R 窗口） | 无代码；两区栈 + `MIR2_MAP_HANDOFF=1` | ① 边界/传送点场景：`offered>0, prepared>0, committed>0, refused=0, timeout=0`；簇逐字节同单区；`move_map_change_unsupported=0`；② **SpaceMove 跨区场景**（ZK-3 的真机判据）：commit 簇之后出现 `801/807`，与单区同场景逐字节/逐字段一致；源区无本地换图帧；③ 不可见窗（可机判）：同一 epoch 的 `commit` 段 INF 与 `offer` 段 INF 的 **tick 差 ≤ 1**，且该 epoch 的 offer→commit 区间内**目标区下行/捕获对该 actor 零可见帧**（不可见期内无任何该 actor 帧）；数据源 = map_handoff 五段 INF（带 tick） + probe `frames.ndjson`（按 ident/接收者过滤） |
 
 依赖：ZK-2 先于 ZK-3/ZK-4（谓词常开是共同前提）；ZK-5 可与 ZK-3 并行；ZK-6 需前三项合入。
+
+**排期硬约束（ZK-2 × 既有装置）**：ZK-2（D-1 谓词常开）合入后，`zone_mapframe_rig` 的
+`zone1_arm`（S=源图归区 1、route 目标图 D011 未列 ⇒ 宿主区 0）在开关关时被**拒绝**、开关开时由
+**宿主区 0** 出簇——两侧都不再验证「区 k 自己出帧」。因此：
+1. **`zonek-map-change-frame-degraded` 的 R 窗口证据必须在 ZK-2 合入前采集**（本文交付时的
+   master 即满足：handoff 缺省 0、router 未注入 ⇒ 区 k 本地换图并出簇）；或
+2. 另开小卡让 `zone_slice_layout` 支持把 route 目标图切进同一区（D011 入区 1），再重采。
+本设计**不**用 ZK-2 后的口径回填旧窗口；旧窗口证据与 ZK-2 后行为分属两个配置面，须在证据
+文件首行写明所用配置（`MIR2_MAP_HANDOFF` 值、布局串）。
 
 ## 6. 观测口径
 
 - **不变式计数**（非 0 即缺陷）：`map_change_foreign_unexpected`（宿主下行，正常恒 0）、
   `move_map_change_unsupported`（降级簇，正常恒 0）、`cross_shard_map_change_refused`
   （防御位，正常恒 0）。
-- **拒绝/失败计数**（可非 0，按原因分桶）：`unowned_refusal_count`（开关关/谓词拒绝）、
-  `handoff_refused`、`nack_missing_registry`、`handoff_timeout`、`commit_lost`（ERR）、
-  `provisional_expired`、`dup_dropped`。
+- **拒绝/失败计数**（可非 0，按原因分桶）：`unowned_refusal_count`（开关关/谓词拒绝）与
+  P2-5 `MapHandoffCounters` 的 `refused` / `nack_missing_registry` / `timeout` / `commit_lost`（ERR）/
+  `provisional_expired` / `dup_dropped`。**注意口径**：P2-5 计数目前只在进程内/INF 日志，
+  `handoff_*` 六列 TSV 是区矩形边界 handoff 的计数器，**不是**本卡换图 handoff；TSV 列名
+  （拟 `map_handoff_refused` 等）属 ZK-5 待接，不得混读。
 - **INFO 五段**：意图/暂存接管/源区释放/目标区转正/提交完成；每条带
   `from/to actor chr map(x,y) epoch tick`。
 - TSV 列：P2-5f 待接（ZK-5）；窗口判据以「TSV 全 0 + 五段 INF = 1/1/1/1/1」对账。
