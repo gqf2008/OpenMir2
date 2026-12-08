@@ -1,4 +1,4 @@
-# 负载敏感墙钟判据点名清单（2026-12-08）
+# 负载敏感墙钟判据点名清单（2026-12-08，2026-12-09 增补 #20）
 
 卡：`openmir2-hygiene-wallclock-flaky-under-load`（L）。范围：Rust 测试断言、工具/装置里的
 **墙钟判据与紧超时**——机器忙碌（并行门禁、多测例并发）时墙钟被调度/争用拉长，与被测语义无关。
@@ -12,7 +12,8 @@
 
 本清单的实测依据（在案唯一的长步骤实测）：D1/D9 场景正常跑 **121.2s** 一度被 120s 墙 kill
 （总监 2026-12-07 登记）⇒ 长步骤兜底取 **240s**（≥2×）；毫秒级判据的兜底取额定值的
-20–66×（见各行）。未另行实测的点位按「等就绪/等进度」登记，写明复核条件。
+20–66×（见各行）。未另行实测的点位按「等就绪/等进度」登记，写明复核条件。另有本机实测：关闭端口的
+ECONNREFUSED 上报 ~2.07s（HIPS/WFP），产品扩展观察 2.5s 只剩 ~0.4s 余量（见 #20）。
 
 ## 复跑命令
 
@@ -48,6 +49,7 @@ git grep -n -E 'timeout *= *[0-9]+|TimeoutSec|deadline|ready_timeout_s|recv_time
 | 17 | `tools/hygiene/wallclock_scan.py` 上界候选 3 条 | `delay_before_ms <= 1000`（plan 配置值）/ `interval_ms < 450`（参数校验）/ `actual_ms < 5000`（pump 计数判据之后的**兜底**） | 前两条不是墙钟；第三条 5s 是额定 300ms 的 16× | 保留（详见 2026-10-27 清点） | 非墙钟/兜底 |
 | 18 | e6 的 D1 90s 墙、d9 driver 120s 墙 | 车道自有测试驱动 | 同上（121.2s 被 kill） | **不在本仓树内**（车道脚本）；共享工具已抬到 240/300，车道驱动按 ≥2× 实测自查 | 车道侧跟进 |
 | 19 | `tools/botload/load_gate.ps1` `-MaxRunSec 10800` / `-RampTimeoutSec 600` / `run_bots.ps1 -TimeoutSec 900` | 窗口装置的环境级上界（到点正常停栈并记 `BOTGUARD_BOUND`） | 这是**窗口预算**，不是被测语义判据；到点有结构化收尾 | 保留 | 装置预算 |
+| 20 | `mir2-rs/bins/game-svr/tests/clock_inject.rs`<br>`refused_db_probe_fails_fast_and_skips_four_tables` | 断言「关闭端口 ⇒ 窗内必得 refused ⇒ 四表逐条跳过」 | 产品探活是**墙钟观察窗**（fast 1s / confirm 2.5s）；本机 refused 上报 ~2.07s，只剩 ~0.4s 余量；并行满载时结论晚于窗口 ⇒ 产品如实报「未知」⇒ 四表各试 4s ⇒ 断言红（opc-b9 批次 3b 实例） | 对**明确未知态**做整场景有界重试（≤5 轮；判据仍是日志三态 + SLA，不放宽）；变异（confirm 2500→200）5 轮全未知 ⇒ 红（非空转）；产品侧根治（refused 立即定性 / IP 字面量不走 getaddrinfo）属产品行为变更，另卡裁定 | **已改** |
 
 ## quarantine 决策
 
