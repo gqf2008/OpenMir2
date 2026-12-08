@@ -32,7 +32,7 @@
 | 6 | `process_switch_data` | 34562 | 每 tick（SWITCH；生产 `switch_data` 恒 false ⇒ 零输出） | `sort_unstable()` | 潜在 `SendSwitchData`/`SendChangeServer` | 牙 `switch_data_iteration_order_...`（94373） | **只需集合相等**（生产 inert；整段可跳过） |
 | 7 | `drain_player_need_recheck_with_magic`（P21） | 38329 | 每 tick（PLAYER_RUN 首） | `sort_unstable()` | 200→202→622→657 直发帧跨会话序 + **RNG 分配序**（`recalc_session_ability(..., Some(&mut world.rng))`） | 双面牙 `p21_iteration_order_is_name_ascending_with_unordered_sessions`（82889：帧 + RNG 两条都钉） | **需名字升序（最强）** |
 | 8 | `drain_player_map_hp`（P25） | 38673 | 每 tick | `sort_unstable()` | 仅 `RunFrames`（按 actor_id flush） | 表征 `map_hp_outputs_are_stable_characterization_no_tooth`（123775） | **只需集合相等** |
-| 9 | `drain_player_hunger`（P26） | 38745 | 每 tick | `sort_unstable()` | `RunFrames` + **RNG**（StatusChanged 支 `RandomByte(7-L)`） | 牙 `p26_rng_assignment_is_name_ascending_with_unordered_sessions`（124103） | **需名字升序** |
+| 9 | `drain_player_hunger`（P26） | 38744 | 每 tick | `sort_unstable()` | `RunFrames` + **RNG**（StatusChanged 支 `RandomByte(7-L)`） | 牙 `p26_rng_assignment_is_name_ascending_with_unordered_sessions`（124103） | **需名字升序** |
 | 10 | `drain_player_run_rates`（P24/P27 支） | 38846 | 每 tick | `sort()` | 仅 `RunFrames`（按 actor_id）；无 RNG | 无牙 | **只需集合相等** |
 | 11 | `drain_player_auto_get_exp`（P31） | 39008 | 每 tick | `sort_unstable()` | `record.exp_awards` Vec 追加序 ⇒ 后续 44/45 帧序 | 牙 `p31_exp_awards_order_is_name_ascending_with_unordered_sessions`（125305） | **需名字升序** |
 | 12 | `drain_player_game_gold`（P22） | 39097 | 每 tick | `sort_unstable()` | 653 直发帧跨会话序 | 牙 `p22_gold_frame_order_is_name_ascending_with_unordered_sessions`（126319） | **需名字升序** |
@@ -62,6 +62,12 @@
    保持名字升序仍最省事（与其它站共用一份有序名单），但不构成契约。
 3. **降本的安全边界**：可以「**每 tick 收集+排序一次、12 站共用同一有序 `Vec<String>`**」，各站内部
    相位序与名字序都不变 ⇒ 语义零变化，省约 11n 次分配与 11 次排序/tick。
+   **收集点不变式（实现卡硬约束）**：共用名单是一次**快照**，必须取在**全部命令/登录写点之后**
+   —— host loop 的命令处理（`handle_deal_cmd`）与登录补偿（`pay_selloff_on_login`），
+   以及各 handler 内部的会话插入点；即「取点之后到最后一个消费者之间，`sessions` 不得再有插入」。
+   现状逐站各自收集时，两个相位之间的插入对后一相位可见；改成共享快照后这一点必须由取点位置保证，
+   否则新登录/新会话会被整 tick 漏掉。实现卡必须为此提供**行为牙**（构造取点后插入被抓住：
+   断言/测试证明取点之后的插入不可达或必被调试断言拦下，而不是只写注释）。
    **不建议**「合并成单趟 per-player 全相位」——那会把「相位主序」改成「玩家主序」，即使每站内部名字升序
    不变，**跨相位的 RNG 抽取交错与同网关多 socket 的帧序都会变**，属语义变更，需另立 R 级卡与真机证据。
 4. **零风险跳过的候选**：`process_switch_data`（生产 `switch_data` 恒 false ⇒ 整段可跳过，含 collect+sort）；
