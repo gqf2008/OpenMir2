@@ -2252,6 +2252,11 @@ fn handle_zone_command_on(
         {
             perf_counters::note_handoff_move_after_transfer_dropped();
         }
+        // **卡 `zonek-map-change-frame-degraded`**：区 k 的 `SharedServices.registry` 自 M1a
+        // 起就是完整 `MapRegistry` 的区副本（与区 0 同源装载）⇒ 直接把 `env.registry` 交给
+        // `handle_move_cmd`。此前这里硬编码 `None`，让 `drain_map_change` 走「无注册表」降级支：
+        // 换图簇缺 634 图名尾 / 766(`Envir.Flag`) / 54(`MapDesc`)，且每批换图都计入
+        // `move_map_change_unsupported`（2z 1k 窗口实测 1425）。接线后帧内容与区 0 一致。
         handle_move_cmd(
             cmd.ident,
             cmd.recog,
@@ -2263,7 +2268,7 @@ fn handle_zone_command_on(
             world,
             displays,
             gates,
-            None,
+            env.registry,
         );
         return ZoneCmdOutcome::Dispatched;
     }
@@ -150437,6 +150442,261 @@ mod zone_command_tests {
         assert!(
             framed,
             "成功走位必须给观察者产出 SM_WALK 帧（经本区 gates 表）"
+        );
+    }
+
+    /// **卡 `zonek-map-change-frame-degraded` 夹具**：两张 20×20 图（0 与 1）加一条
+    /// `(图0,5,5) → (图1,7,7)` 传送点；区 k 世界与生产 `ZoneState::new` 同构造
+    /// （全图 `with_maps`、不设归属表 = 缺省全拥有）。
+    ///
+    /// 图 1 的三个帧输入各给一个可辨识值：`map_file_name="1"`（634 尾）、
+    /// `flag.safe_area`（766 的 n8=2）、`flag.day_light`（634 Series 恒 0，不依赖真实小时）、
+    /// `desc="TMAP"`（54 尾）、`music=false`（54 的 -1）。返回 `(state, actor, registry)`。
+    fn two_map_zone_rig(tag: &str) -> (ZoneState, i32, mir2_envir::MapRegistry) {
+        static DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!(
+            "zonek_mapchange_{tag}_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let (w, h) = (20_i16, 20_i16);
+        let mut bytes = vec![0u8; mir2_envir::HEADER_BYTES];
+        bytes[0..2].copy_from_slice(&w.to_le_bytes());
+        bytes[2..4].copy_from_slice(&h.to_le_bytes());
+        bytes.resize(
+            mir2_envir::HEADER_BYTES
+                + usize::try_from(w).unwrap()
+                    * usize::try_from(h).unwrap()
+                    * mir2_envir::CELL_BYTES,
+            0,
+        );
+        std::fs::create_dir_all(base.join("Map")).unwrap();
+        std::fs::write(base.join("Map").join("0.map"), &bytes).unwrap();
+        std::fs::write(base.join("Map").join("1.map"), &bytes).unwrap();
+        let loader = mir2_envir::MapLoader::new(base.to_path_buf(), "Map", "Envir");
+        let registry = mir2_envir::MapRegistry::from_entries(
+            loader,
+            vec![
+                mir2_envir::MapInfoEntry {
+                    map_name: "0".to_string(),
+                    map_file_name: "0".to_string(),
+                    desc: String::new(),
+                    server_index: 0,
+                    flag: mir2_envir::MapInfoFlag::default(),
+                },
+                mir2_envir::MapInfoEntry {
+                    map_name: "1".to_string(),
+                    map_file_name: "1".to_string(),
+                    desc: "TMAP".to_string(),
+                    server_index: 0,
+                    flag: mir2_envir::MapInfoFlag {
+                        safe_area: true,
+                        day_light: true,
+                        ..Default::default()
+                    },
+                },
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&base);
+
+        let mut state = ZoneState::new(
+            zone::ZoneId::new(1),
+            &[(20, 20), (20, 20)],
+            None,
+            &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+        );
+        state.host.world.open_session("hero");
+        let actor = state
+            .host
+            .world
+            .enter_map("hero", new_player_entity("hero".to_string(), 4, 5), 0)
+            .expect("进图");
+        assert_eq!(
+            state
+                .host
+                .world
+                .add_map_routes(vec![mir2_world_bevy::map::MapRouteSpec {
+                    map_id: 0,
+                    x: 5,
+                    y: 5,
+                    route_id: 1,
+                    hop: mir2_world_bevy::map::RouteHop {
+                        dst_map_id: 1,
+                        dst_x: 7,
+                        dst_y: 7,
+                    },
+                }]),
+            1,
+            "传送点必须落格"
+        );
+        online_set(
+            &mut state.host.online,
+            OnlineEntry {
+                account: "acct".to_string(),
+                chr_name: "hero".to_string(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 7,
+                actor_id: actor,
+            },
+        );
+        state.host.displays.set(
+            actor,
+            downlink::ActorDisplay::new(4, 0, 0, 0, 0, 255, b"hero".to_vec()),
+        );
+        (state, actor, registry)
+    }
+
+    /// 取本测试 socket 上收到的 `SendFrame` body（`SendRaw`/其它 socket 一律排除）。
+    fn drain_frames(rx: &mut mpsc::UnboundedReceiver<SimToGate>, socket: i32) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let SimToGate::SendFrame { socket: s, body } = ev {
+                if s == socket {
+                    out.push(body);
+                }
+            }
+        }
+        out
+    }
+
+    /// **卡 `zonek-map-change-frame-degraded` 的牙（修复向）**：区 k 移动分支接上
+    /// `ZoneCmdEnv.registry`（`SharedServices.registry` 的区副本）后，踩传送点出的换图簇
+    /// 必须与区 0 同内容——633 → 634（尾 = 取图文件主干）→ 766（`Envir.Flag`）→ 54
+    /// （`Envir.MapDesc`）。
+    ///
+    /// `move_map_change_unsupported` 归零由同一个谓词 `counts_as_map_change_unsupported`
+    /// （已单测）决定；该计数器是进程级原子量，并行用例会互相踩 ⇒ **精确增量不作构造级判据**，
+    /// 归零读数按卡面在两区栈窗口里验（窗口项待排）。
+    ///
+    /// 变异（红检）：把 `handle_zone_command_on` 移动分支的接线改回 `None` ⇒ 766/54 消失、
+    /// 634 尾空 ⇒ 本用例红。
+    #[test]
+    fn zonek_map_change_with_registry_emits_full_transmap_cluster() {
+        let (mut state, actor, registry) = two_map_zone_rig("full");
+        let mut shared = SharedServices::for_test();
+        shared.registry = Some(registry);
+        let (gates, mut rx) = gates_and_rx();
+
+        let out = handle_zone_command_with_tail_and_shared(
+            &mut state,
+            &gates,
+            "hero",
+            7,
+            &cmd(mir2_protocol::messages::CM_WALK, 5, 5, 2),
+            None,
+            &shared,
+        );
+        assert_eq!(out, ZoneCmdOutcome::Dispatched, "走位命令必须被处置");
+        let e = state.host.world.entities.get(actor).expect("实体仍在世界");
+        assert_eq!(
+            (e.map_id, e.x, e.y),
+            (1, 7, 7),
+            "踩传送点必须落到图 1 的落点格"
+        );
+
+        let frames = drain_frames(&mut rx, 7);
+        let heads: Vec<CommandMessage> = frames
+            .iter()
+            .map(|body| CommandMessage::from_bytes(body).expect("12B 头"))
+            .collect();
+        let idents: Vec<u16> = heads.iter().map(|h| h.ident).collect();
+        // 换图簇固定在**最前**（oracle `EnterAnotherMap` 在尾段移动帧之前）。
+        // 其后可能跟一条 `SM_MOVEFAIL(28)`：本仓无 `SpaceMoved` ⇒ 换图后 `at_target` 门退化
+        // （已登记），与本卡无关；断言只钉簇本身，不把该偏差写死进判据。
+        assert!(
+            idents.len() >= 4,
+            "换图簇必须齐 4 帧（633/634/766/54），实得 {idents:?}"
+        );
+        assert_eq!(
+            &idents[..4],
+            &[
+                mir2_protocol::messages::SM_CLEAROBJECTS,
+                mir2_protocol::messages::SM_CHANGEMAP,
+                mir2_protocol::messages::SM_AREASTATE,
+                mir2_protocol::messages::SM_MAPDESCRIPTION,
+            ][..],
+            "完整 TransMap 簇 = 633/634/766/54（EnterAnotherMap 支无 801）"
+        );
+        assert_eq!(
+            (
+                heads[1].recog,
+                heads[1].param,
+                heads[1].tag,
+                heads[1].series
+            ),
+            (actor, 7, 7, 0),
+            "634 = ActorId + 新格 + DayBright（夹具 day_light ⇒ 0）"
+        );
+        assert_eq!(
+            &frames[1][12..],
+            &mir2_protocol::edcode::encode(b"1")[..],
+            "634 尾 = 取图文件主干（Envir.MapFileName）"
+        );
+        assert_eq!(heads[2].recog, 2, "766 的 Recog = n8（夹具 safe_area ⇒ 2）");
+        assert_eq!(
+            heads[3].recog, -1,
+            "54 的 Recog = nMusicid（夹具 flag.music=false ⇒ -1）"
+        );
+        assert_eq!(
+            &frames[3][12..],
+            &mir2_protocol::edcode::encode(&crate::enter::gbk("TMAP"))[..],
+            "54 尾 = EncodeString(Envir.MapDesc)"
+        );
+    }
+
+    /// **反向对照（同夹具、同命令）**：把区 k 的 `registry` 换回 `None`（= 本卡修复前的形态），
+    /// 换图簇只剩 633/634：634 尾空、766/54 缺席，且 `move_map_change_unsupported` 增量 > 0。
+    /// 两臂唯一差异 = 区 k 是否持有注册表 ⇒ 正例牙的「变异可达」由此对照钉住。
+    #[test]
+    fn zonek_map_change_without_registry_degrades_and_counts() {
+        let (mut state, actor, _registry) = two_map_zone_rig("none");
+        // `SharedServices::for_test()` 的 registry 是 `None` = 修复前区 k 的接线形态。
+        let shared = SharedServices::for_test();
+        let (gates, mut rx) = gates_and_rx();
+        let before = perf_counters::move_map_change_unsupported();
+
+        let out = handle_zone_command_with_tail_and_shared(
+            &mut state,
+            &gates,
+            "hero",
+            7,
+            &cmd(mir2_protocol::messages::CM_WALK, 5, 5, 2),
+            None,
+            &shared,
+        );
+        assert_eq!(out, ZoneCmdOutcome::Dispatched, "走位命令必须被处置");
+        let e = state.host.world.entities.get(actor).expect("实体仍在世界");
+        assert_eq!(
+            (e.map_id, e.x, e.y),
+            (1, 7, 7),
+            "换图本身仍落地（降级只影响帧）"
+        );
+
+        let frames = drain_frames(&mut rx, 7);
+        let idents: Vec<u16> = frames
+            .iter()
+            .map(|body| CommandMessage::from_bytes(body).expect("12B 头").ident)
+            .collect();
+        assert_eq!(
+            &idents[..2],
+            &[
+                mir2_protocol::messages::SM_CLEAROBJECTS,
+                mir2_protocol::messages::SM_CHANGEMAP,
+            ][..],
+            "无注册表 ⇒ 换图簇只剩 633/634"
+        );
+        assert!(
+            !idents.contains(&mir2_protocol::messages::SM_AREASTATE)
+                && !idents.contains(&mir2_protocol::messages::SM_MAPDESCRIPTION),
+            "766/54 必须缺席（降级帧）"
+        );
+        assert_eq!(frames[1].len(), 12, "634 尾空（无图文件名）");
+        // 进程级计数器：只断言增量（并行用例也会 +1，精确值不作构造级判据）。
+        assert!(
+            perf_counters::move_map_change_unsupported() > before,
+            "无注册表 + 换图批次 ⇒ 降级计数必须增长"
         );
     }
 
