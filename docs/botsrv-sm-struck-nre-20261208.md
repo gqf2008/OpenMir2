@@ -11,18 +11,23 @@ FIELDS 不能作结论（A3 ④ 同源）。
 不是 `Actor.Abil.HP/MaxHP`：
 
 - `Actor` 已在 `if (Actor != null)` 内；`Actor.Abil` 由 `TActor` 构造函数 `Abil = new Ability();` 初始化，不可能为 null。
-- `MShare.OpenAutoPlay` 是 `static bool` 字段（`MShare.cs:1754`，**默认 true**），不可能为 null，
+- `MShare.OpenAutoPlay` 是 `static bool` 字段（`MShare.cs:1764`，**默认 true**），不可能为 null，
   且因此 `&&` 会继续求值第二项。
-- `TimerAutoPlay` 是 **per-bot 字段**（`RobotPlayer.cs:20`，声明无初始化器），**唯一创建点**是
-  `ClientGetServerConfig`（`RobotPlayer.Operate.cs` 的 SM_SERVERCONFIG 分支，`TimerAutoMove/TimerAutoPlay = new TimerAutoPlay()`）；
-  在收到并处理 `SM_SERVERCONFIG(11029)` 之前它恒为 null。
+- `TimerAutoPlay` 是 **per-bot 字段**（`RobotPlayer.cs:20`，声明无初始化器，默认 null）。创建点三处：
+  `ClientGetServerConfig`（SM_SERVERCONFIG 处理，`RobotPlayer.cs:6789`，创建在 :6793）；
+  `EnsureAutoPlay`（`RobotPlayer.cs:3559`，需 `MySelf != null` **且** `_inWorld`；生产唯一调用点
+  `ClientManager.cs:239` 只对 `InWorld` 的 bot 调用）；`OpenAutoPlay`（`RobotPlayer.cs:3581`，需 MySelf 非空，
+  压测面没有调用点）。
 
 ## 2. 前置条件（A2 实测证据）
 
 触发需要同时满足：
 
-1. 该 RobotPlayer 已处理 `SM_LOGON(50)`（自己的 actor 进场景 ⇒ `PlayScene.FindActor(msg.Recog)` 能解析）；
-2. **尚未处理 `SM_SERVERCONFIG(11029)`**（`TimerAutoPlay == null`）；
+1. 该 RobotPlayer 的 `PlayScene` 里能解析出 `msg.Recog` 的 actor。actor 来源不止 `SM_LOGON(50)`（自己的 actor）：
+   `SM_FEATURECHANGED(41)` / `SM_TURN(10)` / `SM_WALK(11)` 等广播在 `!_inWorld` 登录分支之后照常走
+   `PlayScene.NewActor` ⇒ **没进过世界的 bot 也可能在场景里“看见”别人**；
+2. `TimerAutoPlay == null`：既没处理过 `SM_SERVERCONFIG(11029)`，也没被 `EnsureAutoPlay` 建过
+   （后者只对 `InWorld` 的 bot 调用——A2 `autoplay_skipped_pre_world = 271222` 证明绝大多数轮被跳过）；
 3. 此时收到一条能解析出 actor 的 `SM_STRUCK(31)` 帧。
 
 A2 运行面（`A2/v2-csharp-tier-1000/tier-1000/load_stats.ndjson` 末行 `ident_counts`）是硬证据：
@@ -35,6 +40,7 @@ A2 运行面（`A2/v2-csharp-tier-1000/tier-1000/load_stats.ndjson` 末行 `iden
   `Operate.cs:line 736`。
 - 对照同栈健康轮（`90-w-b-500-360/R1`，500 bot）：`51 = 500`、`11029 = 500`、`5008 = 500`、`31 = 0`、
   `internal_errors = 0` ⇒ 配置帧正常时该行不可能命中；配置帧缺失是本轮 258 次的直接前提。
+- 广播面也在场：`41 = 22265`、`10 = 22254`、`11 = 536` —— actor 可以由这些广播进场景，不要求先 `SM_LOGON`。
 
 即：配置帧未到达不是「actor 未绑定/HP 缺失」，而是**自动挂机计时器尚未创建**。未建计时器 = 自动挂机
 尚未开启，此时「受击小退」块本就无意义，属「不启用」而不是「必须执行」。
@@ -88,5 +94,6 @@ if (MShare.OpenAutoPlay && TimerAutoPlay != null && TimerAutoPlay.Enabled) //  �
 - 真机复验（窗口）：同负载（tier=1000，oracle 栈）下 `internal_errors → 0` 且 `SM_STRUCK` 量不变；
   若复跑仍出现 `11029 = 0`（配置帧缺失），那属于**另一个**夹具/链路缺陷（帧丢失），需另卡，
   不在本卡内掩盖。
-- `TimerAutoPlay` 同族的其它未门控读点（`PlayScene.cs:1258`、`RobotPlayer.cs:4337/4387/4412/5826`）
-  当前都有前置（`TimerAutoMove != null` 或配置后的挂机循环）；本轮 A2 日志未命中它们，保持现状。
+- `TimerAutoPlay` 同族的其它未门控读点（`PlayScene.cs:1258`、`RobotPlayer.cs:4576/4626/4651`，
+  行号按合并 `36cebcfa4` 后的树）当前都有前置（`TimerAutoMove != null`、`EnsureAutoPlay` 先建、或挂机循环）；
+  本轮 A2 日志未命中它们，保持现状。

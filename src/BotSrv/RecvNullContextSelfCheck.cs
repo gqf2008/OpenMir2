@@ -368,9 +368,11 @@ namespace BotSrv
             }
 
             // ⑦ SM_STRUCK（ident 31）在 SM_SERVERCONFIG 处理**之前**到达（卡 `openmir2-botsrv-sm-struck-nre-258`）：
-            //    `TimerAutoPlay` 只在 `ClientGetServerConfig` 里创建；`MShare.OpenAutoPlay` 默认 true ⇒
+            //    `TimerAutoPlay` 默认 null，创建点=`ClientGetServerConfig`（SM_SERVERCONFIG）或 `EnsureAutoPlay`
+            //    （仅 `_inWorld` 且 MySelf 非空）；`MShare.OpenAutoPlay` 默认 true ⇒
             //    `RobotPlayer.Operate.cs` 的 `TimerAutoPlay.Enabled`（A2 PDB 指 :736）在第一帧受击就 NRE。
-            //    前置：SM_LOGON 已处理（本 bot actor 已在场景）而配置帧尚未处理（A2 1000 档 ident 11029/51/5008 全 0，
+            //    前置：场景里能解析出 actor（可来自 SM_FEATURECHANGED 等广播，不要求进过世界）而配置帧尚未处理
+            //    （A2 1000 档 ident 11029/51/5008 全 0、autoplay_skipped_pre_world=271222，
             //    SM_STRUCK=872，本行 NRE=258）。牙：null ⇒ 不抛不计数、HP/MaxHP 照常落盘；
             //    配置后 Enabled=true ⇒ 小退链照旧（防「门控把正常路径关掉」）；Enabled=false ⇒ 只落盘不小退。
             {
