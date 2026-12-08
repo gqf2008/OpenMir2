@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using BotSrv.Data;
+using BotSrv.Player;
 
 namespace BotSrv
 {
@@ -218,6 +220,39 @@ namespace BotSrv
             finally
             {
                 try { Directory.Delete(dir, true); } catch { }
+            }
+
+            // ---------- R：rtime 负值采样（卡 openmir2-loadgate-rtime-negative-tick）----------
+            // 线上形态：+GD/<t> 是 int32 开机毫秒，2^31 ms 后为负；样本=同域服务时延（收到−rtime）。
+            // 红检锚：旧码把 `LoadMetrics.Tick` 放在 `rtime<=0` 早退之后 ⇒ 负 tick 机器 samples 恒 0（本组第一齿即红）。
+            {
+                long s0 = LoadMetrics.SelfCheckTickSamples;
+                var bot = new RobotPlayer();
+                bot.TimerAutoMove = new TimerAutoPlay();
+                MShare.g_rtime = 0;
+                MShare.g_dwFirstServerTime = 0;
+                // R1 负 rtime 帧必须采到 1 条样本（旧码：0 条）
+                bot.ProcessPacket("#+GD/" + (Environment.TickCount - 50) + "!");
+                long d1 = LoadMetrics.SelfCheckTickSamples - s0;
+                Check("R1-negative-rtime-sampled", d1 == 1, $"dsamples={d1}");
+                // R2 样本值＝同域服务时延（≈50ms），不是 now−0 巨值
+                int last1 = LoadMetrics.SelfCheckTickLastMs;
+                Check("R2-delta-is-latency", last1 >= 40 && last1 <= 500, $"last={last1}");
+                // R3 早退保留：负 rtime 下游戏语义块仍不可达（g_rtime 不被改写）
+                Check("R3-guard-kept-g_rtime-unset", MShare.g_rtime == 0, $"g_rtime={MShare.g_rtime}");
+                // R4 解析失败（rtime==0）跳过采样：now−0 不许进样本
+                long s1 = LoadMetrics.SelfCheckTickSamples;
+                bot.ProcessPacket("#+GD/abc!");
+                long d2 = LoadMetrics.SelfCheckTickSamples - s1;
+                Check("R4-parse-fail-skips-sample", d2 == 0, $"dsamples={d2}");
+                // R5 已知构造下 delta≈已知值（同域断言；正 tick 机器上同样是 small delta）
+                long s2 = LoadMetrics.SelfCheckTickSamples;
+                bot.ProcessPacket("#+GD/" + (Environment.TickCount - 300) + "!");
+                int last2 = LoadMetrics.SelfCheckTickLastMs;
+                Check("R5-known-delta-300", LoadMetrics.SelfCheckTickSamples - s2 == 1 && last2 >= 290 && last2 <= 800,
+                    $"dsamples={LoadMetrics.SelfCheckTickSamples - s2} last={last2}");
+                MShare.g_rtime = 0;
+                MShare.g_dwFirstServerTime = 0;
             }
 
             Console.WriteLine($"LOADMETRICS {(failed == 0 ? "ALL PASS" : "FAILED")} failures={failed}");
