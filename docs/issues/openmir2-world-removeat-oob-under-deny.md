@@ -27,7 +27,7 @@
      `NewHumanList → SetGateUserList`（`:562-567`）、`ListOfGateIdx → CloseUser`（`:568-573`）、
      `ChangeHumanDbGoldList` 处理与 Clear（`:546-556`）全部不执行；因 D3 每档都异常 ⇒
      **首抛之后的新登录不再 `SetGateUserList`（进不了世界）、重复登录踢人失效、金币变更表只增不清**。
-2. **最小触发集**：一个加载档里**进队列的条目数 Q > 在册条目数 N 的一半**。绝对最小 `N=Q=2`；
+2. **最小触发集**：一个加载档里进队列的条目数满足 **Q ≥ ⌈N/2⌉+1**（即「Q > N/2」再加一格；偶数边界 N=2、Q=2 即触发）。绝对最小 `N=Q=2`；
    **不需要任何 hook/影子改动**（§6），C# 源码原样即可复现。
 3. **A2 观测与模型逐项吻合**：首异常 `22:46:58.077`；1271 次、`22:46:58–22:51:38`、
    平均间隔 **220.7ms**（= 加载段 200ms 门 `WorldServer.cs:487` + `UserProcessor` 50ms 调度粒度）、
@@ -45,6 +45,7 @@
 
 | # | 锚 | 代码/事实 | 语义 |
 | --- | --- | --- | --- |
+| — | 卡面勘误 | 卡面原文漏了 `Word/`（写成了 `src/GameSrv/` 直下的 `WorldServer.cs`）；正确为 `src/GameSrv/Word/WorldServer.cs:543`（A2 日志栈亦为该路径） | 登记用 |
 | 1 | `src/GameSrv/Word/WorldServer.cs:46/55` | `IList<UserOpenInfo> LoadPlayList`；`List<int> LoadPlayerQueue` | 在册登录表 + 本档待删位置表（字段，进程内） |
 | 2 | `src/GameSrv/Word/WorldServer.cs:187` | `return LoadPlayList.Count;` | 对外暴露的是**含 null 槽的物理长度** |
 | 3 | `src/GameSrv/Word/WorldServer.cs:487-489` | `if ((GetTickCount() - ProcessLoadPlayTick) > 200)` ⇒ 置 tick | 加载段 ~200ms 一档；线程 `UserProcessor` 50ms 调度（`Threads/UserProcessor.cs:7`） |
@@ -77,7 +78,7 @@
 | 总跨/平均间隔 | 280.3s / **220.7ms**；每秒分布 4 次 129 秒、5 次 150 秒、2 次 1 秒、3 次 1 秒；最大间隔 0.50s | 时间戳直算 |
 | WARN `获取玩家数据[...]失败.` | **990 行 / 518 个唯一账号**（loadbot 编号），`22:46:39.058–22:46:59.138`，~52/s；重复最多 6 次/账号 | `grep`+`sort` |
 | `[INF] 待实现`（`SendOutConnectMsg` 桩） | **990** 行，与 WARN **1:1 同刻** | `grep -c` |
-| RunGate `断开链接` | **897 条，全部 `22:50:16.989`**（停栈时刻）；`22:47:2x/3x` **0 条** | `RunGate.out.log` |
+| RunGate `断开链接` | **897 条，全部落在停栈毫秒段**（首条 22:50:16.989，22:50:16–17 段内，不是逐连接关闭）；`22:47:2x/3x` **0 条** | `RunGate.out.log` |
 
 解读（全部由上文代码锚推出，不引入额外假设）：
 
@@ -131,7 +132,7 @@
 | 时刻（2026-12-08） | 事件 | 证据 |
 | --- | --- | --- |
 | 22:46:25–26 | tier-1000 起；1000/1000 登录在 ~20s 内完成 | `conclusion.md` §2 |
-| 22:46:26–28 | 首批 `QueryCharacterData` 成功、`AddUserOpenInfo` 入表；`GetPlayData` 起逐档失败 | 代码 `CharacterDataProcessor.cs:165-178` + `PlayerDataService.cs:57-67` |
+| 22:46:26–28 | 首批 `QueryCharacterData` 成功、`AddUserOpenInfo` 入表；`GetPlayData` 起逐档失败 | 代码 `CharacterDataProcessor.cs:165-178` + `src/GameSrv/Services/PlayerDataService.cs:57-67` |
 | 22:46:30–31 | 18 个账号应答匹配成功、进世界 | `conclusion.md` §2 |
 | **22:46:39.058** | 首条 `FailCount≥50` WARN（loadbot19） | 日志 |
 | 22:46:39–59 | 990 行 WARN / 518 唯一账号；每档 ~11–13 条入队（D1 误删同步进行） | 日志 |
@@ -209,8 +210,8 @@
 ## 9. 复核方法（可重放）
 
 - 代码锚：`sed -n` 逐段重读 `WorldServer.cs:481-579`、`Threads/UserProcessor.cs:1-40`、
-  `Threads/CharacterDataProcessor.cs:120-180`、`Services/PlayerDataService.cs:55-90`、
-  `M2Server/Net/TCP/TCPNetChannel.cs:388-402`。
+  `Threads/CharacterDataProcessor.cs:120-180`、`src/GameSrv/Services/PlayerDataService.cs:55-90`、
+  `src/M2Server/Net/TCP/TCPNetChannel.cs:388-402`。
 - 日志：`grep -c` 计数；`awk` 提取时间戳算间隔/每秒分布；`grep -o 'loadbot[0-9]*' | sort -u` 去重；
   `RunGate.out.log` 按分钟直方图。
 - 影子一致性：`git diff 93df6b8e2 118c09048 -- src/GameSrv/Word/WorldServer.cs`（空）。
