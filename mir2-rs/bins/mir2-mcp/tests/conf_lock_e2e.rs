@@ -1112,10 +1112,31 @@ fn empty_lock_is_reclaimed_after_grace() {
     proc.shutdown();
 }
 
-/// A5：等待循环里同一 pid 只探测一次（缓存），且 waited_ms 不超过 timeout + 一次探测上界。
+/// A5：等待循环里同一 pid 只探测一次（缓存）；`waited_ms` 的「有界」按探测**链**的结构上界判定。
+///
+/// 探测链（Windows）：`tasklist` 判活 → 失败后 `wmic` 取启动时刻 → `PowerShell` 回退
+/// （`probe_process_impl` / `windows_process_start`），每条命令各自受
+/// `MIR2_MCP_CONF_PROBE_TIMEOUT_MS` 硬约束（`run_probe_command` 到点 kill 并按 `Unknown`
+/// 保守处理）。因此**一次探测**的最坏耗时是「命令数 × (探测上界 + 收尾余量)」，而不是单条
+/// 命令的上界。旧断言 `waited <= 600 + 1500` 只按一条命令估，把链上第 2/3 条命令与 kill
+/// 轮询的调度余量都算进了噪声：并发构建负载下会假红——2026-12-07 两次实测
+/// `waited_ms=2153/2164`（≈ 600 + 一条 1500ms 超时命令 + 其 53/64ms kill 收尾），单跑复跑绿。
+/// 判据改为结构上界：600 + 3 × (1500 + 500) = 7200ms，500ms 是单条命令「加载 + kill 轮询
+/// （5ms 粒度）+ 终止回收」在并发负载下的调度余量（≈ 观测超出量的 8 倍；实战里 spawn 本身
+/// 也可能滞留数百 ms）。缓存牙不动：probe 计数必须 == 1。
 #[cfg(debug_assertions)]
 #[test]
 fn probe_results_are_cached_during_lock_wait() {
+    const LOCK_TIMEOUT_MS: u64 = 600;
+    const PROBE_TIMEOUT_MS: u64 = 1500;
+    // 一次探测最多串行的有界命令数：Windows 3（tasklist / wmic / PowerShell），
+    // Unix 只有 /proc 读取或 1 条 ps；取 Windows 上界，对两类平台都成立。
+    const PROBE_CHAIN_COMMANDS: u64 = 3;
+    // 单命令 kill 轮询（5ms 粒度）与满载调度延迟的收尾余量（见函数注释的两次实测）。
+    const PROBE_COMMAND_CLOSE_MS: u64 = 500;
+    let wait_cap_ms =
+        LOCK_TIMEOUT_MS + PROBE_CHAIN_COMMANDS * (PROBE_TIMEOUT_MS + PROBE_COMMAND_CLOSE_MS);
+
     let root = TempRoot::new("probe-cache");
     let log = root.path.join("probe.log");
     let lock = root.lock_path();
@@ -1129,9 +1150,12 @@ fn probe_results_are_cached_during_lock_wait() {
     let mut proc = McpProc::start(
         &root.path,
         &[
-            ("MIR2_MCP_CONF_LOCK_TIMEOUT_MS", "600".to_string()),
+            ("MIR2_MCP_CONF_LOCK_TIMEOUT_MS", LOCK_TIMEOUT_MS.to_string()),
             ("MIR2_MCP_CONF_LOCK_STALE_MS", "100".to_string()),
-            ("MIR2_MCP_CONF_PROBE_TIMEOUT_MS", "1500".to_string()),
+            (
+                "MIR2_MCP_CONF_PROBE_TIMEOUT_MS",
+                PROBE_TIMEOUT_MS.to_string(),
+            ),
             ("MIR2_MCP_CONF_TEST_PROBE_LOG", log.display().to_string()),
         ],
     );
@@ -1152,15 +1176,25 @@ fn probe_results_are_cached_during_lock_wait() {
         .as_u64()
         .expect("waited_ms");
     assert!(
-        waited <= 600 + 1500,
-        "等待必须有界（timeout + 一次探测上界）：waited_ms={waited}"
+        waited >= LOCK_TIMEOUT_MS,
+        "活锁必须等满 timeout 才超时：waited_ms={waited}"
     );
     assert!(
-        elapsed < Duration::from_millis(600 + 1500 + 1000),
-        "整体墙钟必须有界：{elapsed:?}"
+        waited <= wait_cap_ms,
+        "等待必须有界（timeout + 一次探测的链路上界 {wait_cap_ms}ms）：waited_ms={waited}"
+    );
+    // 客户端墙钟只允许比服务端 waited 多出 IPC/进程调度余量；「有界」以服务端 waited 为准。
+    assert!(
+        elapsed <= Duration::from_millis(waited) + Duration::from_millis(1_000),
+        "客户端墙钟相对 waited 的额外开销必须有界：elapsed={elapsed:?} waited_ms={waited}"
     );
     let text = marker_text(&log);
     let probes = text.lines().filter(|l| !l.trim().is_empty()).count();
+    // 负载取证/回归排查用：--nocapture 下可见本轮实际 waited 与 probe 数。
+    eprintln!(
+        "A5 waited_ms={waited} probes={probes} elapsed_ms={}",
+        elapsed.as_millis()
+    );
     assert_eq!(probes, 1, "同一 pid 的探测必须缓存；日志：{text:?}");
     proc.shutdown();
 }
