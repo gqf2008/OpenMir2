@@ -1129,7 +1129,11 @@ mod fault_path_tests {
         .await
         .expect("Missing 不得上抛（旧实现 bail! ⇒ 零回包）");
         let frames = ts::take_frames(&mut rx);
-        assert_eq!(frames.len(), 1, "必须回一帧 SM_QUERYCHR（旧实现 bail! ⇒ 零回包）");
+        assert_eq!(
+            frames.len(),
+            1,
+            "必须回一帧 SM_QUERYCHR（旧实现 bail! ⇒ 零回包）"
+        );
         let (head, list) = ts::decode_user_reply(&frames[0]);
         assert_eq!(
             (head.ident, head.recog),
