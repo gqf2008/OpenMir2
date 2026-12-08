@@ -38,6 +38,7 @@
 | `status.sh` | 手动看：各车道 alive / HEAD / ahead / 卡片。 |
 | `park.sh` | 若用 `wg collab watch --exec`，把事件落盘的 hook（只 park、返回 0）。 |
 | `briefs/` | 各车道任务简报（agent 读它干活）；合并车道的准入判据见 `briefs/brief-merge.md`。 |
+| `wg_entry_guard.py` | 签名前身份防护：目标仓库 identity 是冻结共享身份（`openmir2-orchestrator`）或 `--actor` 与 identity 不一致 ⇒ 拒签（rc=3）；见下节。 |
 
 运行目录（不入库）：`E:\tmp\openmir2-watch\`（日志、快照、pid、queue 等临时物）。
 
@@ -49,6 +50,28 @@
 4. **路径用正斜杠**：`ABB watch` 等 busybox 工具会吃掉反斜杠（`C:\PROGRA~1\…` → `C:PROGRA~1…`），导致 tick 全失败。
 5. **守卫扫代码不扫注释**：任何「禁止某 API/某写法」的文本扫描都要先剥注释与字符串，否则文档里的字样会假红。
 6. **循环与状态可观测**：每 tick 先写 `lane-status.log`（alive 数 + 各分支 HEAD/AHEAD），这是「有几个 worker 在工作」的权威答案。
+
+## 签名身份防护（wg_entry_guard）
+
+主检出的 `.git/walgit/identity` 指向**冻结的共享身份** `openmir2-orchestrator`。任何会话在主检出
+`wg collab entry --repo .` 都会**静默**以它落库（案例 `bd0e09c9`，后以 `openmir2-47` 重签 `bbc4123a`）。
+`tools/orchestration/wg_entry_guard.py` 是 `wg collab entry` 的**包装层**（只检查、不改 identity/密钥）：
+
+```sh
+# 写条目一律在自有 worktree 内：
+python -I -B tools/orchestration/wg_entry_guard.py collab entry --kind review --id <card> …
+# 自测（离线；假 wg 只记录 argv，不签真条目）
+python -I -B tools/orchestration/wg_entry_guard.py selftest
+```
+
+判据：identity principal 或显式 `--actor` 命中冻结名单（默认 `openmir2-orchestrator`，可 `--deny-shared`
+追加）⇒ **rc=3** 拒绝并打印 repo/identity/principal 与改法；`--allow-shared-identity` 只在 **stdin 是 TTY**
+且逐字输入 principal 名称时才放行；`--actor` 与 identity 不一致 ⇒ rc=3；identity 缺失/坏 JSON 或用法错 ⇒
+**rc=2**（判不了，不代签）。放行时 stderr 打一行 `SIGN_IDENTITY principal=… identity=… repo=…`，随后把
+**原样参数**交给 `wg`（`--wg-cmd` 或 `WALGIT_COLLAB_BIN`，缺省 `wg`），退出码原样透传。
+
+跨仓建议（登记在卡面）：walgit 的 `sign_entry` 本体应在 `actor == openmir2-orchestrator` 时直接拒签；
+本仓只能做包装层 + 文档禁令。
 
 ## 触发
 Windows 上按 §0c：用 `watch --once`（ABB busybox `watch -t -n 600 …`）或计划任务调 `supervise.sh`，**`MultipleInstances=IgnoreNew`** 防叠加。

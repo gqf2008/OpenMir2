@@ -116,6 +116,12 @@ M3 逐系统对齐争写集；**解冻条件 = M2 验收通过，或 owner 重�
 
   注册完成后再执行命令即可**省略 `--actor` / `--key`**（自动从 identity 解析）。
   注册被拒 = 硬停：不得用未注册的 principal 写条目。
+- **主检出是共享身份，禁止用 `--repo .` 在主检出签条目。** 主检出的 `.git/walgit/identity` 指向
+  **冻结的共享身份** `openmir2-orchestrator`；在那里签 patch/status/review/comment 会**静默**落成该 actor、
+  事后无法归因（案例：review 先落 `bd0e09c9`，发现后以 `openmir2-47` 重签 `bbc4123a`）。写条目统一走
+  `python -I -B tools/orchestration/wg_entry_guard.py collab entry …`：identity 命中冻结名单、或
+  `--actor` 与 identity principal 不一致 ⇒ 拒绝（rc=3）；非交互环境不弹「确认」，直接 fail-closed。
+  **不要删除或改写**该 identity/密钥文件（删除类另需授权）——防护只加在签名路径上。
 - **禁止共用密钥 / 代签。** 若作者、审查者、合并者都签同一个 principal，看板只剩一个 owner，
   独立审查与审计链全部失效。永远只写自己的 inbox（`refs/collab/inbox/<principal>/*`），
   验证时 `actor != inbox` 的条目一律视为不可信。
