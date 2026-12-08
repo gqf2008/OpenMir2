@@ -38,7 +38,7 @@
 | --- | --- | --- | --- |
 | 1 | world `switch_map_inner`：`session.rs`（行 500），守卫 `:519-522` | `session.rs`（行 500）（fn）、守卫 `:518-520`（`is_map_owned` → `note_unowned_refusal` → `MapNotInShard`） | 局部换图的公共守卫；TransMap 主路径**不经过它**（见 §1.2） |
 | 2 | 宿主 `drain_map_change_at_time`：`lib.rs`（行 28133-28139） | `lib.rs`（行 28134-28142）（`!world.is_map_owned(ev.map_id)` ⇒ WRN + `continue`，不发 TransMap 簇） | **防御性**：world 已 fail-closed ⇒ 正常不可达；可达即「world 侧漏了一个入口」 |
-| 3 | 跨片 `cross_shard_map_change_refused`：`lib.rs`（行 48759-48771） | `lib.rs`（行 48764-48776）（`tick_phase_rest`；`!shard_runtime.accept_map_change` ⇒ 计数 + WRN，不入下行） | shard 模式的路由判定；zone 模式 `shard_runtime=single(0)` ⇒ `accept_map_change` 恒真 |
+| 3 | 跨片 `cross_shard_map_change_refused`：`lib.rs`（行 48759-48771） | `lib.rs`（fn `tick_phase_rest` 行 48578；过滤点行 48764-48776；`!shard_runtime.accept_map_change` ⇒ 计数 + WRN，不入下行） | shard 模式的路由判定；zone 模式 `shard_runtime=single(0)` ⇒ `accept_map_change` 恒真 |
 
 偏差处置：行号漂移（1 处 1–3 行、2 处约 1 行、3 处约 5 行）只影响阅读，不影响结论；
 **真正的问题是卡面把 world 侧的入口写成了 `switch_map_inner`**，见下。
@@ -48,7 +48,7 @@
 | 入口 | 锚 | 现状语义 |
 | --- | --- | --- |
 | **TransMap 踩格（真正入口）** | `world.rs`（行 13236）（所在图必须归本 World，防御）；`world.rs`（行 13278）（`!is_map_owned(hop.dst_map_id)` ⇒ `failed=true`，走位回滚、不记 `MapChange`） | 玩家踩传送点去外图 = **走不动**（客户端无帧；与 `EnterAnotherMap` 前置失败同形） |
-| `enter_map`（登录/进世界落图，`enter_map_at`） | `session.rs`（行 390-392）（fn `:358`） | 进世界目标图不归本 World ⇒ `MapNotInShard`。**属登录落区问题**（`shard-session-placement-design-20261121`），本设计不接管；登记为前置依赖 |
+| `enter_map`（登录/进世界落图，`enter_map_at`） | `session.rs`（行 390-392）（fn `:358`） | 进世界目标图不归本 World ⇒ `MapNotInShard`。**属登录落区问题**（`docs/issues/shard-session-placement-design-20261121.md`），本设计不接管；登记为前置依赖 |
 | `SpaceMove` 魔法（`SKILL_SPACEMOVE`） | `world.rs`（行 9036-9038） | `HomeMap` 不归本 World ⇒ 视同 `FindMap==null`：不抽、不动、不出帧 |
 | `MoveToHome`（`BaseObjectMove`） | `world.rs`（行 9116-9118） | 同上 |
 | `switch_map` / `switch_map_space` 直连调用方 | `session.rs:476/489` 的公开 API | 宿主其它路径（若有）同样 fail-closed；P2-5 后改为意图（§2.1） |
@@ -62,7 +62,7 @@
 | --- | --- | --- | --- |
 | N=1（默认） | 全拥有（`owned_maps=全 true`） | 不可达 | 零行为变化 |
 | `MIR2_SHARDS>1` | 每片按 `ShardLayout` 拥有子集；非拥有图 1×1 stub | 可达：`route_enter` 判 `failed` ⇒ **走位回滚、静默**（客户端表现为走不动） | 无日志（只有 world 计数 `unowned_refusal_count`）；`cross_shard_route_refused` 在注册期计数 |
-| `MIR2_ZONES>1`（`MIR2_ZONE_SLICING=1`） | 每区一个 World；`is_map_owned` 目前仍全 true（逐图归属未接，区按 **`RegionLayout` 的 rect** 划分） | **不可达**（map 级全拥有）；但踩格换到「另一个区 rect 覆盖的图」时会**本地换图**并由本区出帧（无跨区语义） | 区 k 的换图簇因 registry 缺失而**降级**（`move_map_change_unsupported`，见 frame-degraded 卡 2d9eff8a） |
+| `MIR2_ZONES>1`（`MIR2_ZONE_SLICING=1`） | 每区一个 World；`is_map_owned` 目前仍全 true（逐图归属未接，区按 **`RegionLayout` 的 rect** 划分） | **不可达**（map 级全拥有）；但踩格换到「另一个区 rect 覆盖的图」时会**本地换图**并由本区出帧（无跨区语义） | 区 k 的换图簇因 registry 缺失而**降级**（`move_map_change_unsupported`，见 frame-degraded 卡 2d9eff8a；该卡现已 needs-review、47 approve@5cc1188ac） |
 
 ⇒ P2-5 的触发谓词不能只看 `is_map_owned`：
 - shard 模式：`ShardLayout::owns(local, map_id)` 是充分条件；
@@ -75,7 +75,7 @@
 - `handoff::HandoffRuntime`（`bins/game-svr/src/handoff.rs`）：offer/ack 邮箱、每 tick 重发、
   `(src, id, epoch)` 去重、`HANDOFF_TIMEOUT_TICKS=3`、目标区 `handoff_accept`
   （`Promoted/Inserted/AlreadyHeld/RefusedOccupied/RefusedCell`，`world.rs`（行 4036-4053）、`:9676`）。
-- A35-b 会话搬迁：`detach_session_for_migration`（`lib.rs`（行 1677））搬 `ground/online/save/
+- A35-b 会话搬迁：`detach_session_for_migration`（`lib.rs`，fn 行 1686）搬 `ground/online/save/
   login_tail/aoi_total/shop/pending_cmds` + world 会话 `Left/actor_id=None`；
   `deliver_session_migrations`（`:1898`）跨锁搬运；`restore_session`（`:45032`）。
 - 跨区帧邮箱 `cross_zone_frames.rs`（按 (dst,src) 分槽、恰好 1 tick、拒新）。
@@ -141,8 +141,9 @@ T+2（目标区，tick 顶之后的下行段）：
    `SM_SPACEMOVE_SHOW2(807)`；
    随后按触发步出移动帧（`SM_WALK(11)`/`SM_RUN(13)`/`SM_HORSERUN(5010)`，oracle 序：
    **簇在移动帧之前**，`lib.rs`（行 18956） 注释与 golden 同源）；再按 AOI 出入场。
-   簇的接收者 = 该玩家（`Route::SelfOnly`，`sessionwire::map_change_frames` 现有构造）；
-   移动帧/出入场按目标区 AOI 广播。
+   簇的接收者按帧分两类（`sessionwire::map_change_frames` 现有构造）：**633/634/766/54/11029
+   为 `Route::SelfOnly`（只该玩家）**；**801/807 为 `Route::Ref`**（oracle `SendRefMsg`，
+   按观察者引用集扇出，不是「只发玩家」）。移动帧/出入场按目标区 AOI 广播。
 
 失败路径：见 §2.5。
 
@@ -164,7 +165,8 @@ T+2（目标区，tick 顶之后的下行段）：
 ### 2.4 帧内容与顺序（与 oracle 同构造）
 
 - 簇构造函数：`sessionwire::map_change_frames`（`sessionwire.rs`（行 71））已产出
-  633/634/766/54/11029/801/807 的 oracle 序与 SelfOnly 路由；P2-5 只改**调用方**（目标区）
+  633/634/766/54/11029/801/807 的 oracle 序；633/634/766/54/11029 为 `Route::SelfOnly`、
+  801/807 为 `Route::Ref`；P2-5 只改**调用方**（目标区）
   与输入来源（目标区 registry/展示表），**不改帧字节**。
 - 移动帧：源区不自己发这一拍的移动帧；目标区按缓存的 `(ident, dir, steps)` 用既有
   `drain_action_downlink`/`sync_display_dir` 同源构造（实现阶段须证明与单区路径逐字节一致）。
@@ -225,7 +227,7 @@ commit 重发 `HANDOFF_COMMIT_RETRY=3`；provisional 租约 `HANDOFF_PROVISIONAL
 | world `route_enter`（`world.rs`（行 13278），卡面未列） | 外图 ⇒ `failed` ⇒ 走位回滚 | 外图 ⇒ `MapHandoffIntent`（不改状态、不回滚）；失败路径才回滚 |
 | world `SpaceMove`/`MoveToHome`（`world.rs:9036/9116`，卡面未列） | 外图 ⇒ `FindMap==null`（不抽不动） | 外图 ⇒ 同 intent（`space_move_show` 变体；RNG 已在源区抽完，注意 §7 O5） |
 | 宿主 `drain_map_change_at_time`（`lib.rs`（行 28134）） | 外图 ⇒ WRN + 跳过簇 | 正常不可达；保留为**不变式断言**（非 0 ⇒ 缺陷）。计数改名 `map_change_foreign_unexpected` |
-| 跨片 `tick_phase_rest`（`lib.rs`（行 48764）） | `!accept_map_change` ⇒ 计数 + WRN、不入下行 | 改为路由：本地 ⇒ 本地下行；外区 ⇒ 投 offer（`map_change_handoff_offered`），不再说「不入下行」 |
+| 跨片 `tick_phase_rest`（`lib.rs`，fn 行 48578；过滤点行 48764） | `!accept_map_change` ⇒ 计数 + WRN、不入下行 | 改为路由：本地 ⇒ 本地下行；外区 ⇒ 投 offer（`map_change_handoff_offered`），不再说「不入下行」 |
 | （新）目标区下行段 | — | 收 commit ⇒ 出完整簇 + 移动帧 + AOI 出入场（§2.2 第 8 步） |
 
 ## 4. 与依赖卡口径
@@ -237,7 +239,7 @@ commit 重发 `HANDOFF_COMMIT_RETRY=3`；provisional 租约 `HANDOFF_PROVISIONAL
 2. 「客户端拿到完整换图簇」= §2.4，且簇由**目标区**出；
 3. 「WRN 计数归零或转明确登记项」= §3 的计数改名与 §2.5 的 `handoff_*` 计数。
 
-### 4.2 frame-degraded（`zonek-map-change-frame-degraded`，2d9eff8a）
+### 4.2 frame-degraded（`zonek-map-change-frame-degraded`，2d9eff8a；现 needs-review，47 approve@`5cc1188ac`）
 
 - 目标区出完整簇的前置 = 目标区有 `MapRegistry`/`ZoneMapView`（634 的 map_file、766/54 的
   flag/desc）。**P2-5 把「缺 registry ⇒ nack」写死**：不得用降级簇冒充 handoff 簇。
@@ -290,7 +292,7 @@ commit 重发 `HANDOFF_COMMIT_RETRY=3`；provisional 租约 `HANDOFF_PROVISIONAL
 | O4 | 宝宝随迁 vs 释放 | oracle 宝宝随主人换图（`RM_MAPCHANGED`）；建议随迁集合（同 offer），否则登记行为差 |
 | O5 | SpaceMove 跨区 RNG 站点归属 | 落点在源区抽（分片后 RNG 已按区私有，属既有偏离）；只搬结果，不在目标区重抽 |
 | O6 | shard 模式不可见窗上界 | 无屏障 ⇒ 以重试/超时约束；窗口实测后写死 D-* |
-| O7 | 登录落区（`enter_map` 外图）是否并卡 | 不并：属 `shard-session-placement-design-20261121`；P2-5 只保证 log in 后不跨 |
+| O7 | 登录落区（`enter_map` 外图）是否并卡 | 不并：属 `docs/issues/shard-session-placement-design-20261121.md`；P2-5 只保证 log in 后不跨 |
 
 ## 8. 证据与复现（只读命令）
 
@@ -313,7 +315,7 @@ grep -n "SM_CLEAROBJECTS\|SM_CHANGEMAP\|SM_SPACEMOVE_SHOW" mir2-rs/crates/protoc
 | `cast_space_move_spell` 归属守卫 | `world-bevy/src/world.rs`（行 9036-9038） |
 | `base_object_move_player` 归属守卫 | `world-bevy/src/world.rs`（行 9116-9118） |
 | 宿主换图下行守卫 | `game-svr/src/lib.rs`（行 28134-28142） |
-| 跨片路由拒绝 | `game-svr/src/lib.rs`（行 48764-48776）；`game-svr/src/shard.rs`（行 1029-1034） |
+| 跨片路由拒绝 | `game-svr/src/lib.rs`（fn `tick_phase_rest` 行 48578，过滤点 48764-48776）；`game-svr/src/shard.rs`（行 1029-1034） |
 | `map_change_frames` | `game-svr/src/sessionwire.rs`（行 71-140） |
 | `handoff_accept` / `MirrorSpec` | `world-bevy/src/world.rs:9676 / 3981` |
 | handoff 运行时 | `game-svr/src/handoff.rs`（`tick_top:190`、`after_phase2:379`） |
@@ -323,7 +325,7 @@ grep -n "SM_CLEAROBJECTS\|SM_CHANGEMAP\|SM_SPACEMOVE_SHOW" mir2-rs/crates/protoc
 ## 9. 卡面偏差与建议（供卡内 comment）
 
 1. 卡面 `session.rs`（行 519-522） → 实为 `:518-520`；`lib.rs`（行 28133-28139） → `:28134-28142`；
-   `lib.rs`（行 48759-48771） → `:48764-48776`（漂移不影响结论）。
+   `lib.rs`（行 48759-48771） → 实测 `fn tick_phase_rest` 行 48578、过滤点行 48764-48776（漂移不影响结论）。
 2. **卡面把 TransMap 主入口写成 `switch_map_inner`**，实际入口是 `route_enter`
    （`world.rs`（行 13278））；`switch_map_inner` 是兜底。建议卡面补一行。
 3. 卡面未列 `SpaceMove`/`MoveToHome` 两条入口——跨片 SpaceMove 是常态玩法（HomeMap 可能在
@@ -332,5 +334,5 @@ grep -n "SM_CLEAROBJECTS\|SM_CHANGEMAP\|SM_SPACEMOVE_SHOW" mir2-rs/crates/protoc
    「不开分支」按「不开产品代码分支」执行——**允许 docs-only 分支入库**（单 ref 推 walgit，
    commit 只加设计稿）。本文入库路径 `docs/map-handoff-p2-5-design-20261208.md`；仓外副本
    `E:/UserTemp/opc/map-handoff-p2-5-2e.md` 保留作证据。
-5. 依赖卡 frame-degraded 仍在进行中（openmir2-zonek in-progress）：P2-5c 的 zone 模式验收
-   必须以它落地为前提（目标区 registry），否则只能在 shard 模式验收。
+5. 依赖卡 frame-degraded 已 needs-review（47 approve@`5cc1188ac`）：P2-5c 的 zone 模式验收
+   以它合入为前提（目标区 registry），否则只能在 shard 模式验收。
