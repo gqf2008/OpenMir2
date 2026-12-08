@@ -2008,8 +2008,10 @@ fn deliver_session_migrations(
 ///
 /// - **`gates`**：区 k 自己的线程局部表（`RegisterGate/UnregisterGate` 由 demux 广播到每区）。
 ///   没有新锁——`ZoneState` 锁之外没有共享可变状态。
-/// - **`registry` 传 `None`**（区 k 不持有进程级 `MapRegistry`）：换图事件仍出帧但降级，
-///   由 [`perf_counters::note_move_map_change_unsupported`] 计数（只在换图批次内计）。
+/// - **`registry`**：移动分支把 `ZoneCmdEnv.registry`（区 k 的 `SharedServices.registry`
+///   区副本，与区 0 同源装载）原样传给 [`handle_move_cmd`] ⇒ 换图出完整 TransMap 簇。
+///   只有该值为 `None`（夹具/装载失败）时才降级，并计入
+///   [`perf_counters::note_move_map_change_unsupported`]（只在换图批次内计）。
 /// - **④b 缺口基线**：在线表有条目、世界里已无实体（handoff 提升后源区不随迁）⇒ 本条走位必被
 ///   `handle_move_cmd` 丢弃；在**调用前**计 `handoff_move_after_transfer_dropped`，
 ///   `handle_move_cmd` 自身行为不变。
@@ -28414,8 +28416,9 @@ pub(crate) fn drain_map_change_at_time(
     game_time: u8,
 ) {
     let changes = world.sessions.drain_map_changes();
-    // **L2-5 ④a**：无注册表的换图事件照旧出帧，但图名/flag/766·54 降级——区 k 一律传
-    // `None` ⇒ 这里就是「区 k 过传送点、帧内容降级」的可见读数（区 0 有注册表 ⇒ 正常恒 0）。
+    // **L2-5 ④a**：无注册表的换图事件照旧出帧，但图名/flag/766·54 降级。区 k 自卡
+    // `zonek-map-change-frame-degraded`（5cc1188ac）起把区副本 `registry` 传进来 ⇒ 正常恒 0；
+    // 该读数只在 `registry=None`（夹具/装载失败）时非零。
     // 只计数，不改任何帧。判据本身是纯函数（牙的两侧判据不依赖全局计数器的并发状态）。
     if counts_as_map_change_unsupported(registry.is_none(), changes.len()) {
         perf_counters::note_move_map_change_unsupported(changes.len() as u64);
@@ -33150,9 +33153,10 @@ mod perf_counters {
     /// 当前唯一来源 = handoff 提升后源区不随迁（④b「会话/路由随迁」的缺口基线）；
     /// 正常稳态恒 0，迁完以后必须归零——用它证明缺口已补。
     pub(crate) static HANDOFF_MOVE_AFTER_TRANSFER_DROPPED: AtomicU64 = AtomicU64::new(0);
-    /// **L2-5 ④a**：换图事件在**没有 `MapRegistry`** 时处理的次数（区 k 一律传 `None`：
-    /// 帧仍发但降级——图名空 / flag 0 / 无 766·54）。区 0 有注册表 ⇒ 正常恒 0；
-    /// ④b 补区 k 换图帧后应归零。
+    /// **L2-5 ④a**：换图事件在**没有 `MapRegistry`** 时处理的次数（帧仍发但降级——
+    /// 图名空 / flag 0 / 无 766·54）。区 0 与区 k 都传区副本注册表 ⇒ 正常恒 0；
+    /// 仅 `registry=None`（夹具/装载失败）时非零。卡 `zonek-map-change-frame-degraded`
+    /// 接线后的窗口判据 = 该列恒 0。
     pub(crate) static MOVE_MAP_CHANGE_UNSUPPORTED: AtomicU64 = AtomicU64::new(0);
     /// **P2-5b（合流点 ②）**：宿主下行段看到「目标图不归本 World」的换图事件。P2-5 之后
     /// 这应是**不变式**（正常恒 0；非 0 = world 侧漏了一个入口），保留 WRN + 本计数。
@@ -155196,8 +155200,8 @@ mod zone_command_tests {
     /// 变异：把 shout 改回 `Unsupported`（分类器/执行臂任一）⇒ 本用例红。
     #[test]
     fn zonek_shout_success_path_is_zero_frames() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -155251,8 +155255,8 @@ mod zone_command_tests {
     /// 牙：把区 k 臂的 `online`/帧构造删掉（回零帧）⇒ 本用例红；`Recog` 传 0 ⇒ 逐字节比对红。
     #[test]
     fn zonek_shout_success_path_produces_frames() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -155807,8 +155811,8 @@ mod zone_command_tests {
     /// `zone_cmd_unsupported`。
     #[test]
     fn zonek_guild_idents_are_process_and_route_to_guild_mailbox() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -156677,8 +156681,8 @@ mod zone_command_tests {
     /// `control_pending` 不变、`zone_cmd_unsupported` 不增（Process 归属证据）。
     #[test]
     fn zonek_guild_mailbox_full_drops_new_without_unsupported() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -156771,8 +156775,8 @@ mod zone_command_tests {
     /// `zone_cmd_unsupported`。
     #[test]
     fn zonek_selloff_idents_are_process_and_route_to_selloff_mailbox() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -156989,8 +156993,8 @@ mod zone_command_tests {
     /// `control_pending` 不变、`zone_cmd_unsupported` 不增（Process 归属证据；与片 4 同机制）。
     #[test]
     fn zonek_selloff_mailbox_full_drops_new_without_unsupported() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
