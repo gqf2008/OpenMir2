@@ -11,7 +11,7 @@ C# 三态参照（分支 `deda2beca`，`src/DBSrv/Services/Impl/UserService.cs`�
 | C# 位置 | 语义 |
 | --- | --- |
 | `:558` `DelChrSnameToLevel` | 三态读取入口 |
-| `:564` `nIndex < 0` | ⇒ `(Missing, 0)` |
+| `:562` `nIndex < 0` | ⇒ `(Missing, 0)` |
 | `:575` 异常 | ⇒ `(Error, 0)`（拒绝删除） |
 | `:600` `DeleteChr` 调三态 | `(lookup, nLevel)` |
 | `:601-607` `Error` | `boCheck=false`，不落 `Deleted`/`Update`，回 `SM_DELCHR_FAIL` |
