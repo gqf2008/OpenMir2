@@ -477,6 +477,23 @@ python -I -B tools/conformance/compare_runs.py selftest
   绝不用默认值/空值填空**。每侧 `<out>/<side>/discovered.json`、汇总 `<out>/discovered.json`
   （`format=param-discovery/1` / `discovered/1`，含值、推导来源、缺失清单、两侧一致性）。
   `run_dual.sh` 不改（0 字节 diff），接线只在 `card_window.py`。
+* **Discovery 变量与场景依据（卡 `openmir2-discover-probe-npc-selection`）**：
+  `select_discovery_scenario` 按场景 `required` 选**最小**采集场景——`merchant_actor`/
+  `npc_actor`/`king_actor` 视为「需要点一次 NPC（`SM_MERCHANTSAY(643)`）才能推出」的变量，
+  其余 required 用 `login_only`。依据：
+  * 推导链（`tools/probe/param_discovery.py` 的 `RULES`/`RULES_FALLBACK`）：三者都取
+    `SM_MERCHANTSAY(643).recog`；`npc_actor` 的 `SM_TURN(10)` 退化规则是部署假设
+    （可能就是怪物，W-A Phase 1 即败在这里），故保守保留在点击集合。
+  * 声明这些 required 的场景文件：`merchant_actor` ← `castle_merchant_tax.json`、
+    `castle_merchant_tax_potion.json`、`castle_merchant_tax_upgrade.json`、
+    `gm_script_level0.json`、`merchant_dialog.json`、`upgrade_retrieve.json`；
+    `npc_actor` ← `clearmapmon_t118.json`、`dice_chain.json`、`gamepoint_exchange.json`、
+    `npc_click.json`、`npc_script_chain.json`；`king_actor` ← `king_castle_war.json`、
+    `king_dialog.json`。
+  * 其余可推导变量不依赖 643：`self_x`/`self_y` ← `SM_LOGON(50)`；`make_index`/`item_name`/
+    `takeon_where` ← `SM_BAGITEMS(201)`；`move_*` 等为 `computed` ⇒ `move_walk`、
+    `combat_hit`、`pickup_item`、`bag_equip`、`eat_item`、`p21_unequip` 等 required 不含
+    NPC 变量的场景可安全用 `login_only`。
 * **角色预置位（placement，卡 `openmir2-window-character-placement`）**：场景**顶层**
   `"placement": {"map": "0122", "x": 30, "y": 32}` 表示「本场景要求角色位于 map/x/y」。
   工具在**每侧 restore 之后、起栈之前**改该侧**测试库**（`sides.<side>.db.characters_db`，
