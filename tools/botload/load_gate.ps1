@@ -1671,6 +1671,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
             $tierJson | Add-Member -NotePropertyName certification_eligible -NotePropertyValue $false -Force
             if ($tierJson.PSObject.Properties.Name -contains "caliber") {
                 $tierJson.caliber = ("[oracle] " + [string]$tierJson.caliber)
+            } else {
+                $tierJson | Add-Member -NotePropertyName caliber -NotePropertyValue "[oracle] tick 只采不判（阈值是 Rust 验收线）；度量口径同 load_report（Environment.TickCount 同机同域）" -Force
             }
             $tierJson | ConvertTo-Json -Depth 20 -WarningAction SilentlyContinue | Set-Content -Path $reportPath -Encoding utf8
         }
