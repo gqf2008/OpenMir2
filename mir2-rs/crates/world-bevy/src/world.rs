@@ -4588,11 +4588,44 @@ impl World {
                 y,
                 space_move_show,
                 trigger,
+                move_ident: 0,
+                from_x: 0,
+                from_y: 0,
             });
         if let Some(e) = self.entities.get_mut(actor_id) {
             e.flags.map_handoff_pending = true;
         }
         true
+    }
+
+    /// **P2-5b/§2.2/§2.5**：宿主在触发步（`step_with_route` 返回 `moved=true` 且实体带
+    /// `map_handoff_pending`）后补记走前格与触发步 ident。
+    ///
+    /// 这两个值让源区（a）**不播**这一拍的移动帧（源区从未真正换图），（b）在 nack/超时/
+    /// 无法路由时把坐标回滚到走前格（oracle `WalkTo` 的失败语义），（c）把移动帧交给目标区
+    /// 在 commit 后出（设计件 §2.4）。`CM_TURN` 转身路径不调本方法（无走位、无移动帧）。
+    pub fn annotate_map_handoff_move(
+        &mut self,
+        actor_id: i32,
+        from_x: i32,
+        from_y: i32,
+        move_ident: u16,
+    ) {
+        self.sessions
+            .annotate_map_handoff_move(actor_id, from_x, from_y, move_ident);
+    }
+
+    /// **P2-5b/§2.5**：源区失败路径（nack / 超时 / 落点不属任何节点）——「走位按失败处理」：
+    /// 坐标回滚到走前格、清冻结位、不出任何帧（与 [`World::step_with_route`] 的
+    /// `Failed`/`RolledBack` 支同形）。
+    pub fn rollback_map_handoff_move(&mut self, actor_id: i32, from_x: i32, from_y: i32) {
+        let Some(map_id) = self.entities.get(actor_id).map(|e| e.map_id) else {
+            return;
+        };
+        self.rollback_move(actor_id, from_x, from_y, map_id);
+        if let Some(e) = self.entities.get_mut(actor_id) {
+            e.flags.map_handoff_pending = false;
+        }
     }
 
     /// **P2-3b**：设置本 World 的业务 id **段基址**（下一个 `ActorId` = `base + 1`）。
@@ -20456,6 +20489,45 @@ mod tests {
         let again = on.step_with_route(id, 0, 1, 1);
         assert!(!again.moved, "冻结期不再接受走位");
         assert_eq!(on.map_handoff_intents().len(), 1, "仍只有 1 条意图");
+    }
+
+    /// **P2-5b/§2.2/§2.5**：宿主补记「走前格 + 触发步 ident」后，意图携带这两项；失败路径
+    /// `rollback_map_handoff_move` 把实体坐标回滚到走前格并解冻（走位按失败，无帧）。
+    ///
+    /// 红检：删 `annotate_map_handoff_move` 的字段写入 ⇒ 意图断言红；删
+    /// `rollback_map_handoff_move` 的 `rollback_move` 调用（只解冻）⇒ 坐标断言红。
+    #[test]
+    fn map_handoff_move_annotation_and_failure_rollback() {
+        let mut w = World::with_maps(vec![(16, 16), (1, 1)]);
+        w.set_map_ownership(&[true, false]);
+        w.set_map_handoff_enabled(true);
+        w.open_session("hero");
+        let id = w
+            .enter_map("hero", crate::EntitySpawn::new(0, "hero", 5, 4), 0)
+            .unwrap();
+        w.add_map_routes(vec![MapRouteSpec {
+            map_id: 0,
+            x: 5,
+            y: 5,
+            route_id: 1,
+            hop: crate::map::RouteHop {
+                dst_map_id: 1,
+                dst_x: 7,
+                dst_y: 9,
+            },
+        }]);
+        let out = w.step_with_route(id, 0, 1, 1);
+        assert!(out.moved, "触发步走位成立");
+        // 宿主口径：走前格 = 步前坐标 (5,4)；ident = CM_WALK(11)。
+        w.annotate_map_handoff_move(id, 5, 4, 11);
+        let intents = w.map_handoff_intents();
+        assert_eq!((intents[0].from_x, intents[0].from_y), (5, 4));
+        assert_eq!(intents[0].move_ident, 11);
+        // 失败路径（nack/超时）：回滚到走前格 + 解冻。
+        w.rollback_map_handoff_move(id, 5, 4);
+        let e = w.entities.get(id).unwrap();
+        assert_eq!((e.x, e.y), (5, 4), "回滚到走前格");
+        assert!(!e.map_handoff_pending, "解冻");
     }
 
     /// **P2-5a**：zone 模式的世界归属是**坐标级**（`RegionLayout` 谓词）；即使 `is_map_owned`

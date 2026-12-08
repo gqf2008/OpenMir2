@@ -7,21 +7,28 @@
 //! 协议（成功路径；编号对应设计件 §2.2）：
 //!
 //! - **T0（源）**：world 产生 [`mir2_world_bevy::MapHandoffIntent`]（开关 `MIR2_MAP_HANDOFF=1`）；
-//!   本模块在 `after_phase2` 把它变成 `offer{from, epoch, chr, spec, trigger}` 投给目标节点。
+//!   宿主在触发步后补记**走前格与触发步 ident**（`World::annotate_map_handoff_move`）；
+//!   本模块在 `after_phase2` 把它变成 `offer{from, epoch, chr, spec, move_ident}` 投给目标节点。
+//!   **源区不播这一拍的移动帧**（设计件 §2.4：帧由目标区 commit 后按 `move_ident` 同源补出）。
 //! - **T+1（目标）**：`tick_top` 排 offer ⇒ 归属复核 ⇒ **registry 就绪门**（缺 registry ⇒
 //!   **nack**，绝不出降级簇）⇒ `World::handoff_accept` **暂存**插入（`invisible=true`，
 //!   **不进 AOI、不出任何帧**）⇒ 回 `prepared{ok}`。
 //! - **T+2（源）**：`tick_top` 排 prepared：`ok` ⇒ 捕获组关系（A38）→ `World::release_entity`
 //!   （离场帧走既有 departures）→ 把 [`ReleasedMapHandoff`] 交给宿主做 A35-b 七表 detach →
-//!   发 `commit{epoch}`；`!ok`/超时 ⇒ 解冻、走位按失败处理（无帧）。
+//!   发 `commit{epoch}`；`!ok`/超时/落点不可路由 ⇒ **走位按失败**：坐标回滚到走前格
+//!   （`World::rollback_map_handoff_move`）、解冻、无帧（设计件 §2.5）。
 //! - **T+2/T+3（目标）**：`tick_top` 排 commit ⇒ provisional 转正（恢复可见性）⇒
 //!   **只有这里**补记一条 `MapChange`（宿主下行段用既有 `sessionwire::map_change_frames`
-//!   出完整簇）⇒ 回 `commit_ack`。
+//!   出完整簇）⇒ 若有触发步再补一条移动帧（宿主的 FRAMES 段在簇之后出）⇒ 回 `commit_ack`。
+//!   commit 到达时暂存实体已不存在（冻结期断线/踢人/软关，设计件 §2.7）⇒ 不出簇，回
+//!   `abort(EntityGone)`（源区按「作废」计 `commit_abandoned`，**不是**双死态）。
 //!
 //! 失败/幂等（设计件 §2.5）：prepared 丢失 = 源区超时回滚；重复 offer = 按
 //! `(源, id, epoch)` 去重后**重 ack**；commit 丢失 = 源区重发 ≤ [`MAP_HANDOFF_COMMIT_RETRY`]
-//! 次；目标 provisional 租约 [`MAP_HANDOFF_PROVISIONAL_TTL`] 到期 ⇒ 自删并回 `abort`；若源区
-//! **已释放**却收到 abort / 重发耗尽 ⇒ `commit_lost`（**双死态报警**，需人工介入）。
+//! 次；目标 provisional 租约 [`MAP_HANDOFF_PROVISIONAL_TTL`] 到期 ⇒ 自删并回 `abort`；源区
+//! prepared-ok 后 detach 失败（会话随断线消失）⇒ 宿主调 [`MapHandoffRuntime::abort_after_release`]
+//! 让目标区自删暂存；若源区**已释���**却收到 `LeaseExpired` abort / 重发耗尽 ⇒ `commit_lost`
+//! （**双死态报警**，需人工介入）。
 //!
 //! **默认关闭**：宿主只在 `MIR2_MAP_HANDOFF=1` 时构造本运行时；未构造 ⇒ 所有合流点走原
 //! fail-closed 路径，行为一字不变。zone 模式（`MIR2_ZONES`）与 shard 模式（`MIR2_SHARDS>1`）
@@ -86,6 +93,9 @@ pub(crate) struct MapHandoffOffer {
     pub spec: MirrorSpec,
     /// `SpaceMove` 变体（route 为 `None`）。
     pub space_move_show: Option<bool>,
+    /// 触发步 ident（`CM_WALK/CM_RUN/CM_HORSERUN`；0 = 无触发步）。目标区在 commit 后用
+    /// 它出这一拍被源区抑制掉的移动帧（设计件 §2.4：源区不播、目标区按缓存同源构造）。
+    pub move_ident: u16,
 }
 
 /// 目标区 → 源区的回执（第二段）。
@@ -132,6 +142,9 @@ pub(crate) struct MapHandoffAbort {
 pub(crate) enum MapHandoffAbortReason {
     /// provisional 租约到期（commit 丢失）。
     LeaseExpired,
+    /// 目标区暂存实体已不存在（冻结期断线/踢人/软关 ⇒ 实体被 release）⇒ 放弃本轮，
+    /// 源区按「玩家已下线」处理（**不是**双死态，不报 `commit_lost` ERR）。
+    EntityGone,
 }
 
 /// 一个节点（区或片）的邮箱（五条队列；节点线程互相 push、各自 tick 顶排水）。
@@ -216,9 +229,13 @@ pub(crate) struct MapHandoffCounters {
     pub nack_missing_registry: u64,
     pub timeout: u64,
     pub commit_lost: u64,
+    /// 已释放后因对端实体消失而放弃的轮次（断线/踢人/软关；非双死态）。
+    pub commit_abandoned: u64,
     pub provisional_expired: u64,
+    /// 目标区收到源区 abort 后自删的暂存轮次（detach 失败/双端对账）。
+    pub provisional_aborted: u64,
     pub dup_dropped: u64,
-    pub map_change_routed: u64,
+    pub map_change_handoff_offered: u64,
 }
 
 #[derive(Debug)]
@@ -230,6 +247,9 @@ struct SourcePending {
     commit_sends: u8,
     last_commit_tick: u64,
     alarmed: bool,
+    /// 走前格（`move_ident != 0` 时由宿主经 `annotate_map_handoff_move` 补记）
+    /// ⇒ nack/超时/无法路由时回滚到这里（设计件 §2.5「走位按失败」）。
+    from: Option<(i32, i32)>,
 }
 
 #[derive(Debug)]
@@ -239,6 +259,7 @@ struct Provisional {
     was_invisible: bool,
     spec: MirrorSpec,
     space_move_show: Option<bool>,
+    move_ident: u16,
 }
 
 /// 每节点一个的 map handoff 运行时（节点线程内持有，无锁竞争）。
@@ -257,7 +278,16 @@ pub(crate) struct MapHandoffRuntime {
     last_epoch: HashMap<(u8, i32), (u64, u64)>,
     /// `(源, id) → (已提交 epoch, 最近 tick)`（commit 幂等重 ack；TTL 回收）。
     last_commit: HashMap<(u8, i32), (u64, u64)>,
+    /// **commit 后**要在目标区下行段补出的移动帧（源区在触发步那一拍已抑制）。
+    post_moves: Vec<MapHandoffPostMove>,
     counters: MapHandoffCounters,
+}
+
+/// 目标区转正后要补的移动帧（宿主下行段按 `move_ident` 用既有 `move_frame` 同源构造）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MapHandoffPostMove {
+    pub actor_id: i32,
+    pub move_ident: u16,
 }
 
 impl MapHandoffRuntime {
@@ -278,8 +308,14 @@ impl MapHandoffRuntime {
             provisional: HashMap::new(),
             last_epoch: HashMap::new(),
             last_commit: HashMap::new(),
+            post_moves: Vec::new(),
             counters: MapHandoffCounters::default(),
         }
+    }
+
+    /// **合流点（目标区下行段）**：取走 commit 后待补的移动帧（保序；每 tick 清空）。
+    pub(crate) fn take_post_moves(&mut self) -> Vec<MapHandoffPostMove> {
+        std::mem::take(&mut self.post_moves)
     }
 
     /// **测试专用**：声明哪些图「目标区有 registry 可出完整簇」。生产走真 registry。
@@ -349,15 +385,38 @@ impl MapHandoffRuntime {
     }
 
     fn send_abort(&self, to: u8, id: i32, epoch: u64) {
+        self.send_abort_reason(to, id, epoch, MapHandoffAbortReason::LeaseExpired);
+    }
+
+    fn send_abort_reason(&self, to: u8, id: i32, epoch: u64, reason: MapHandoffAbortReason) {
         self.push(to, |m| {
             m.aborts.push(MapHandoffAbort {
                 to,
                 from: self.node,
                 id,
                 epoch,
-                reason: MapHandoffAbortReason::LeaseExpired,
+                reason,
             });
         });
+    }
+
+    /// **冻结期下线（§2.7）**：源区 prepared-ok 已释放实体，但七表 detach 失败（会话已随
+    /// 断线消失）⇒ 通知目标区作废本轮（其暂存实体自删），不再发 commit / 不报双死 ERR。
+    pub(crate) fn abort_after_release(&mut self, id: i32) {
+        let Some(p) = self.pending.remove(&id) else {
+            return;
+        };
+        self.send_abort_reason(p.target, id, p.epoch, MapHandoffAbortReason::EntityGone);
+        self.counters.commit_abandoned += 1;
+        glog!(
+            "WRN",
+            "map handoff 作废：节点 {} 实体 {} 已释放但会话搬迁失败（冻结期下线？）→ 目标 {} epoch {} ⇒ 回 abort（累计 {}）",
+            self.node,
+            id,
+            p.target,
+            p.epoch,
+            self.counters.commit_abandoned
+        );
     }
 
     fn send_prepared(&self, to: u8, id: i32, epoch: u64, ok: bool, nack: Option<MapHandoffNack>) {
@@ -376,6 +435,15 @@ impl MapHandoffRuntime {
     fn release_flag(&self, world: &mut World, id: i32) {
         if let Some(e) = world.entities.get_mut(id) {
             e.flags.map_handoff_pending = false;
+        }
+    }
+
+    /// **失败路径统一收口（§2.5）**：有走前格 ⇒ 回滚坐标 + 解冻（走位按失败，无帧）；
+    /// 无走前格（`CM_TURN` 转身触发等）⇒ 只解冻。
+    fn rollback_source(&self, world: &mut World, id: i32, from: Option<(i32, i32)>) {
+        match from {
+            Some((fx, fy)) => world.rollback_map_handoff_move(id, fx, fy),
+            None => self.release_flag(world, id),
         }
     }
 
@@ -403,8 +471,9 @@ impl MapHandoffRuntime {
             if !ack.ok {
                 let target = p.target;
                 let epoch = p.epoch;
+                let from = p.from;
                 self.pending.remove(&ack.id);
-                self.release_flag(world, ack.id);
+                self.rollback_source(world, ack.id, from);
                 self.counters.refused += 1;
                 if ack.nack == Some(MapHandoffNack::MissingRegistry) {
                     self.counters.nack_missing_registry += 1;
@@ -481,14 +550,68 @@ impl MapHandoffRuntime {
                 continue;
             }
             let Some(p) = self.pending.get(&abort.id) else {
+                // **目标区侧**：源区作废（detach 失败/租约对账）⇒ 自删暂存实体，不留幽灵。
+                // 同时把该轮记进 `last_commit`：源区已发出的 commit（同一 tick 之前投递）
+                // 随后到达时按幂等重 ack 静默吸收（源区该轮 pending 已删，ack 无副作用）。
+                let key = (abort.from, abort.id);
+                if let Some(prov) = self.provisional.get(&key) {
+                    if prov.epoch == abort.epoch {
+                        self.provisional.remove(&key);
+                        let _ = world.release_entity(abort.id);
+                        self.last_commit.insert(key, (abort.epoch, tick));
+                        self.counters.provisional_aborted += 1;
+                        glog!(
+                            "WRN",
+                            "map handoff 暂存作废：节点 {} 自删实体 {}（源 {} epoch {} 原因 {:?}）",
+                            self.node,
+                            abort.id,
+                            abort.from,
+                            abort.epoch,
+                            abort.reason
+                        );
+                    }
+                } else if abort.reason == MapHandoffAbortReason::EntityGone
+                    && self
+                        .last_commit
+                        .get(&key)
+                        .is_some_and(|&(epoch, _)| epoch == abort.epoch)
+                {
+                    // **竞态**：commit 已转正后才收到「源区作废」（冻结期下线：源已释放实体但
+                    // detach 失败）⇒ 回收目标区实体（玩家已离线），不留无会话幽灵。
+                    // 仅 `EntityGone` 生效——`LeaseExpired` 的迟到 abort 不能抹掉合法已提交轮次。
+                    self.last_commit.remove(&key);
+                    let _ = world.release_entity(abort.id);
+                    self.counters.commit_abandoned += 1;
+                    glog!(
+                        "WRN",
+                        "map handoff 转正后作废：节点 {} 回收实体 {}（源 {} epoch {} 已离线）",
+                        self.node,
+                        abort.id,
+                        abort.from,
+                        abort.epoch
+                    );
+                }
                 continue;
             };
             if p.epoch != abort.epoch {
                 continue;
             }
             let released_already = p.prepared;
+            let from = p.from;
             self.pending.remove(&abort.id);
-            if released_already {
+            if released_already && abort.reason == MapHandoffAbortReason::EntityGone {
+                // 冻结期断线/踢人/软关：目标暂存实体已被 release ⇒ 本轮作废（玩家已下线，
+                // **不是**双死态：不再有客户端会停在错图）。
+                self.counters.commit_abandoned += 1;
+                glog!(
+                    "WRN",
+                    "map handoff 作废：节点 {} 实体 {} 已在目标 {} 释放（epoch {}，冻结期下线）",
+                    self.node,
+                    abort.id,
+                    abort.from,
+                    abort.epoch
+                );
+            } else if released_already {
                 // **双死态**：源区已释放、目标区租约到期 ⇒ 实体两边都不在了。必须报警。
                 self.counters.commit_lost += 1;
                 glog!(
@@ -501,7 +624,7 @@ impl MapHandoffRuntime {
                     abort.reason
                 );
             } else {
-                self.release_flag(world, abort.id);
+                self.rollback_source(world, abort.id, from);
                 self.counters.refused += 1;
             }
         }
@@ -521,7 +644,27 @@ impl MapHandoffRuntime {
                 let spec = prov.spec.clone();
                 let show = prov.space_move_show;
                 let was_invisible = prov.was_invisible;
+                let move_ident = prov.move_ident;
                 self.provisional.remove(&key);
+                // **冻结期下线（§2.7）**：暂存实体已被 release（断线/踢人/软关）⇒ 不出簇、
+                // 不记 MapChange，回 abort(EntityGone) 让源区按「作废」处理（非双死态）。
+                if world.entities.get(c.id).is_none() {
+                    self.counters.commit_abandoned += 1;
+                    self.send_abort_reason(
+                        c.from,
+                        c.id,
+                        c.epoch,
+                        MapHandoffAbortReason::EntityGone,
+                    );
+                    glog!(
+                        "WRN",
+                        "map handoff 作废：节点 {} 暂存实体 {} 已不存在（冻结期下线）⇒ 不出簇 epoch {}",
+                        self.node,
+                        c.id,
+                        c.epoch
+                    );
+                    continue;
+                }
                 // 转正：恢复可见性（暂存期恒 invisible）、清冻结位。
                 if let Some(e) = world.entities.get_mut(c.id) {
                     e.flags.invisible = was_invisible;
@@ -535,6 +678,13 @@ impl MapHandoffRuntime {
                     y: spec.y,
                     space_move_show: show,
                 });
+                // 源区在触发步那一拍抑制了移动帧（§2.4）⇒ 转正后由本区下行段补出。
+                if move_ident != 0 {
+                    self.post_moves.push(MapHandoffPostMove {
+                        actor_id: c.id,
+                        move_ident,
+                    });
+                }
                 self.last_commit.insert(key, (c.epoch, tick));
                 self.counters.committed += 1;
                 self.send_commit_ack(c.from, c.id, c.epoch);
@@ -642,6 +792,7 @@ impl MapHandoffRuntime {
                     was_invisible,
                     spec: offer.spec.clone(),
                     space_move_show: offer.space_move_show,
+                    move_ident: offer.move_ident,
                 },
             );
             glog!(
@@ -679,17 +830,17 @@ impl MapHandoffRuntime {
     /// **barrier2 之后**：源区发 offer/超时回滚/commit 重发；目标区 provisional 租约到期自删。
     pub(crate) fn after_phase2(&mut self, world: &mut World, tick: u64) {
         // 源区超时（未 prepared）。
-        let expired: Vec<i32> = self
+        let expired: Vec<(i32, Option<(i32, i32)>)> = self
             .pending
             .iter()
             .filter(|(_, p)| {
                 !p.prepared && tick.saturating_sub(p.first_tick) > MAP_HANDOFF_TIMEOUT_TICKS
             })
-            .map(|(id, _)| *id)
+            .map(|(id, p)| (*id, p.from))
             .collect();
-        for id in expired {
+        for (id, from) in expired {
             self.pending.remove(&id);
-            self.release_flag(world, id);
+            self.rollback_source(world, id, from);
             self.counters.timeout += 1;
             glog!(
                 "WRN",
@@ -771,8 +922,13 @@ impl MapHandoffRuntime {
         if self.pending.contains_key(&intent.actor_id) {
             return;
         }
+        let from = if intent.move_ident != 0 {
+            Some((intent.from_x, intent.from_y))
+        } else {
+            None
+        };
         let Some(target) = self.layout.owner_of(intent.to_map, intent.x, intent.y) else {
-            self.release_flag(world, intent.actor_id);
+            self.rollback_source(world, intent.actor_id, from);
             self.counters.refused += 1;
             glog!(
                 "WRN",
@@ -786,7 +942,7 @@ impl MapHandoffRuntime {
             return;
         };
         if target == self.node {
-            self.release_flag(world, intent.actor_id);
+            self.rollback_source(world, intent.actor_id, from);
             self.counters.refused += 1;
             glog!(
                 "WRN",
@@ -797,7 +953,7 @@ impl MapHandoffRuntime {
             return;
         }
         let Some(mut spec) = crate::region_loop::mirror_spec_for(world, intent.actor_id) else {
-            self.release_flag(world, intent.actor_id);
+            self.rollback_source(world, intent.actor_id, from);
             self.counters.refused += 1;
             return;
         };
@@ -815,6 +971,7 @@ impl MapHandoffRuntime {
                 commit_sends: 0,
                 last_commit_tick: tick,
                 alarmed: false,
+                from,
             })
             .epoch;
         let chr_name = intent.chr_name.clone();
@@ -826,6 +983,7 @@ impl MapHandoffRuntime {
                 chr_name,
                 spec: spec.clone(),
                 space_move_show: intent.space_move_show,
+                move_ident: intent.move_ident,
             });
         });
         self.counters.offered += 1;
@@ -879,6 +1037,7 @@ impl MapHandoffRuntime {
                 commit_sends: 0,
                 last_commit_tick: tick,
                 alarmed: false,
+                from: None,
             })
             .epoch;
         self.push(target, |m| {
@@ -889,9 +1048,10 @@ impl MapHandoffRuntime {
                 chr_name,
                 spec,
                 space_move_show: ev.space_move_show,
+                move_ident: 0,
             });
         });
-        self.counters.map_change_routed += 1;
+        self.counters.map_change_handoff_offered += 1;
         true
     }
 }
@@ -990,13 +1150,25 @@ mod tests {
             y: 6,
             space_move_show: None,
             trigger: MapHandoffTrigger::Route,
+            move_ident: 0,
+            from_x: 0,
+            from_y: 0,
         }
+    }
+
+    /// 触发步 variant：`move_ident` 非 0 + 走前格 `from=(2,3)`（回滚/目标区出帧用）。
+    fn move_intent_for(src: &World) -> MapHandoffIntent {
+        let mut intent = intent_for(src);
+        intent.move_ident = mir2_protocol::messages::CM_RUN;
+        intent.from_x = 2;
+        intent.from_y = 3;
+        intent
     }
 
     #[test]
     fn three_phase_commit_only_emits_map_change_on_commit() {
         let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
-        let intent = intent_for(&src);
+        let intent = move_intent_for(&src);
         let id = intent.actor_id;
         src.sessions.note_map_handoff_intent(intent);
         src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
@@ -1011,6 +1183,10 @@ mod tests {
         assert!(
             dst.sessions.map_changes().is_empty(),
             "暂存阶段绝不出换图簇（三段提交的第二段）"
+        );
+        assert!(
+            rt_dst.take_post_moves().is_empty(),
+            "暂存阶段绝不出触发步移动帧（源区已抑制、目标区只 commit 后补）"
         );
 
         // 源 tick_top：收 prepared ⇒ 释放 + commit。
@@ -1027,6 +1203,14 @@ mod tests {
         assert!(
             !dst.entities.get(id).unwrap().invisible,
             "commit 后恢复可见性"
+        );
+        let moves = rt_dst.take_post_moves();
+        assert_eq!(moves.len(), 1, "commit 后恰补一条触发步移动帧");
+        assert_eq!(moves[0].actor_id, id);
+        assert_eq!(
+            moves[0].move_ident,
+            mir2_protocol::messages::CM_RUN,
+            "补出的移动帧 ident = 源区缓存的触发步 ident"
         );
 
         // 源收 commit_ack ⇒ 事务完成。
@@ -1090,6 +1274,7 @@ mod tests {
                 chr_name: "hero".into(),
                 spec: spec.clone(),
                 space_move_show: None,
+                move_ident: 0,
             });
         }
         rt.tick_top(&mut dst, 11);
@@ -1164,7 +1349,7 @@ mod tests {
             rt_src.route_foreign_map_change(&mut src, ev, 20),
             "外图改用 offer"
         );
-        assert_eq!(rt_src.counters().map_change_routed, 1);
+        assert_eq!(rt_src.counters().map_change_handoff_offered, 1);
         let local = MapChange {
             actor_id: id,
             map_id: 1,
@@ -1176,5 +1361,177 @@ mod tests {
             !rt_src.route_foreign_map_change(&mut src, local, 21),
             "本图 MapChange 不路由"
         );
+    }
+
+    /// **§2.5 nack 回滚**：目标区拒收（缺 registry）⇒ 源区「走位按失败处理」——坐标回滚到
+    /// 走前格、清冻结位、无帧。
+    ///
+    /// 红检：删掉 `rollback_source` 的 `rollback_map_handoff_move` 调用（只解冻）⇒ 坐标断言红。
+    #[test]
+    fn nack_rolls_back_trigger_step_to_origin_and_unfreezes() {
+        let (mut src, mut dst, mut rt_src, rt_dst, _boxes) = rig();
+        let mut rt_dst = rt_dst;
+        rt_dst.set_test_cluster_ready(&[]); // 缺 registry ⇒ nack
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        // 模拟「已走出一格」：实体当前 (3,3)；意图的走前格 = (2,3)。
+        assert_eq!(
+            (
+                src.entities.get(id).unwrap().x,
+                src.entities.get(id).unwrap().y
+            ),
+            (3, 3)
+        );
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11); // nack prepared 回源
+        rt_src.tick_top(&mut src, 12);
+        assert!(src.entities.get(id).is_some(), "nack 后源实体保留");
+        let e = src.entities.get(id).unwrap();
+        assert_eq!((e.x, e.y), (2, 3), "走位按失败：回滚到走前格");
+        assert!(!e.map_handoff_pending, "解冻");
+        assert!(
+            src.sessions.map_changes().is_empty(),
+            "失败路径不得出换图事件"
+        );
+        assert_eq!(rt_src.counters().refused, 1);
+        assert_eq!(rt_src.counters().commit_lost, 0);
+    }
+
+    /// **§5 注入②：源超时**（目标区从未 prepared）⇒ 回滚到走前格 + 解冻 + `timeout` 计数。
+    ///
+    /// 红检：删掉 `after_phase2` 超时支的 `rollback_source` ⇒ 坐标/计数断言红。
+    #[test]
+    fn source_timeout_rolls_back_and_unfreezes() {
+        let (mut src, _dst, mut rt_src, _rt_dst, _boxes) = rig();
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10); // offer 发出，目标区无人处理
+        rt_src.after_phase2(&mut src, 10 + MAP_HANDOFF_TIMEOUT_TICKS + 1);
+        let e = src.entities.get(id).unwrap();
+        assert_eq!((e.x, e.y), (2, 3), "超时同样按走位失败回滚");
+        assert!(!e.map_handoff_pending, "超时解冻");
+        assert_eq!(rt_src.counters().timeout, 1);
+        assert_eq!(rt_src.counters().refused, 0, "超时单独计数，不混入 refused");
+    }
+
+    /// **§2.7 冻结期下线（目标侧）**：暂存实体被 release（断线）后 commit 到达 ⇒ 不出簇、
+    /// 不记 MapChange，回 `abort(EntityGone)`；源区按「作废」处理（`commit_abandoned`），
+    /// **不得**报双死态 `commit_lost`。
+    ///
+    /// 红检：删掉 commit 支的「实体不存在 ⇒ EntityGone abort」守卫 ⇒ MapChange 断言红。
+    #[test]
+    fn commit_after_target_entity_gone_aborts_without_frames() {
+        let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11); // 暂存
+        rt_src.tick_top(&mut src, 12); // 源释放 + commit
+                                       // 目标区冻结期断线：暂存实体被 release（会话未 attach / 已下线）。
+        assert!(dst.release_entity(id));
+        rt_dst.tick_top(&mut dst, 13); // commit 到达：实体已不在
+        assert!(
+            dst.sessions.map_changes().is_empty(),
+            "实体已下线 ⇒ 绝不出换图簇"
+        );
+        assert!(rt_dst.take_post_moves().is_empty(), "不下发移动帧");
+        assert_eq!(rt_dst.counters().commit_abandoned, 1);
+        rt_src.tick_top(&mut src, 14); // 源收 abort(EntityGone)
+        assert_eq!(rt_src.counters().commit_abandoned, 1, "按作废处理");
+        assert_eq!(rt_src.counters().commit_lost, 0, "不是双死态");
+    }
+
+    /// **§2.7 冻结期下线（源侧）**：源 prepared-ok 已释放实体但七表 detach 失败（会话随断线
+    /// 消失）⇒ 宿主调 `abort_after_release` ⇒ 目标区收到 abort 自删暂存，不留幽灵实体。
+    ///
+    /// 红检：删掉 `abort_after_release` 的 `send_abort_reason(..., EntityGone)` ⇒ abort 邮箱空、断言红。
+    #[test]
+    fn detach_failure_after_release_aborts_target_and_clears_pending() {
+        let (mut src, mut dst, mut rt_src, mut rt_dst, boxes) = rig();
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11);
+        rt_src.tick_top(&mut src, 12); // 释放 + commit
+                                       // 模拟 detach 失败（宿主路径）⇒ 立即 abort。
+        rt_src.abort_after_release(id);
+        assert_eq!(rt_src.counters().commit_abandoned, 1);
+        let aborts = boxes[1].lock().unwrap().aborts.len();
+        assert_eq!(aborts, 1, "目标区收到 abort");
+        // 目标读 abort ⇒ 自删暂存实体；后续 commit（若在途）按「无暂存」幂等重 abort。
+        rt_dst.tick_top(&mut dst, 13);
+        assert!(dst.entities.get(id).is_none(), "暂存实体自删（无幽灵）");
+        assert!(dst.sessions.map_changes().is_empty());
+        assert_eq!(rt_dst.counters().provisional_aborted, 1);
+    }
+
+    /// **§2.7 竞态**：commit 已转正后「源区作废」（源已释放 + detach 失败）才到达 ⇒ 目标区
+    /// 必须回收实体（玩家已离线），不留无会话幽灵；只对 `EntityGone` 生效（租约类迟到 abort
+    /// 不得抹掉合法已提交轮次）。
+    #[test]
+    fn late_entity_gone_abort_after_commit_reclaims_target_entity() {
+        let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11);
+        rt_src.tick_top(&mut src, 12); // 源释放 + commit
+        rt_dst.tick_top(&mut dst, 13); // 目标先转正（commit 已处理）
+        assert!(dst.entities.get(id).is_some(), "前提：已转正");
+        // 源区随后发现 detach 失败（源还持 pending + prepared）⇒ abort(EntityGone)。
+        rt_src.abort_after_release(id);
+        rt_dst.tick_top(&mut dst, 15);
+        assert!(
+            dst.entities.get(id).is_none(),
+            "转正后作废必须回收实体（无幽灵）"
+        );
+        assert_eq!(rt_dst.counters().commit_abandoned, 1);
+    }
+
+    /// **§7 O2 的 AOI 面牙**：暂存态实体 `invisible=true` ⇒ **不得进入**观察者 AOI 可见集；
+    /// commit 转正后才出现（否则客户端在 commit 前就看到「新图里的自己/别人」）。
+    ///
+    /// 红检：删掉 `accept_offer` 的 `e.flags.invisible = true` ⇒ 可见集断言红（与三段的
+    /// `invisible` 旗标断言互为两面：旗标面 + AOI 消费面）。
+    #[test]
+    fn provisional_entity_is_hidden_from_aoi_until_commit() {
+        let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
+        dst.open_session("viewer");
+        let viewer = dst
+            .enter_map("viewer", player("viewer", 6, 6), 2)
+            .expect("viewer 进图 2");
+        let intent = intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11); // 暂存
+        let _ = dst.search_view_range_now(viewer);
+        let visible: Vec<i32> = mir2_world_bevy::aoi::visible_snapshot(&dst.entities, viewer)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(
+            !visible.contains(&id),
+            "暂存态不得进入 AOI 可见集（invisible 的消费面）"
+        );
+        rt_src.tick_top(&mut src, 12);
+        rt_dst.tick_top(&mut dst, 13); // commit 转正
+        let _ = dst.search_view_range_now(viewer);
+        let visible: Vec<i32> = mir2_world_bevy::aoi::visible_snapshot(&dst.entities, viewer)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(visible.contains(&id), "commit 后进入 AOI 可见集");
     }
 }
