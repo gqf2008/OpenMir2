@@ -129,7 +129,7 @@ python -I -B tools/conformance/preflight.py --profile window-magic --with-dry-ru
 | `selgate_listenport` | **坑 A**：`ListenPort=17100` + SelGate.exe 与 T-172 构建同 sha256 + `AddrTable→:17100` | stack 步只报 `ready ports missing: 17100,17200`，看不出根因 |
 | `route_525` | **坑 B**：两侧 `ServerInfo.txt` 首行端口含 17200；C# RunGate 17200 / Rust 17600 | C# 探针按 525 连网关连空；或 Rust 525 与 oracle 逐字节必红 |
 | `pin_static` | `window-magic` rust env + `-PinChecks/-PinLog` 接线；alt 未被污染 | pin 静默丢失（布局跑错却不报错） |
-| `pin_smoke` | `start-stack-wmi.ps1 -CheckPinsOnly`（**不派生进程**）读上一轮 game-svr 日志自证 | 日志不存在 / 未见 `MIR2_CLIENT_ABILITY_LAYOUT=0` + `layout=oracle-40` |
+| `pin_smoke` | 先核专属 smoke 件 `00-pre/pin-smoke/game-svr.out.log` + `pin-smoke.json` 溯源（日志 sha256 / 当次 git HEAD / release 二进制 sha256 / pin / smoke_rc），再走 `start-stack-wmi.ps1 -CheckPinsOnly`（**不派生进程**）自证 | 缺件 / 旧 head / 旧二进制 / 日志被改 / 上次 smoke 未通过 / 未见 `MIR2_CLIENT_ABILITY_LAYOUT=0` + `layout=oracle-40` |
 | `binary_stamp` | stamp.head == 当前 HEAD；stamp.sha256 == 文件实际；dirty 为空 | 旧二进制假绿 / 构建时脏树 |
 | `start_rust_exe` | `start-rust.ps1 -ServerExe` == 本检出 release | run-2 遗留的 `wt-worker-73` 路径 |
 | `roster` | 17 场景文件、**不含已封存 `pickup_item`**、profile 只允许 alt/window-magic、rules.json 在位 | 清单漂移 / 已封存场景混入 |
@@ -170,9 +170,14 @@ python -I -B tools/conformance/preflight.py --profile window-magic --with-dry-ru
 
 `window-magic` 的 rust 侧 `sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT=0` +
 stack `-PinChecks MIR2_CLIENT_ABILITY_LAYOUT=0 -PinLog E:/tmp/conformance/rust-logs/game-svr.out.log`。
-`start-stack-wmi.ps1 -CheckPinsOnly` **只校验调用方 env + 日志自证行，不派生进程**，
-因此可以在开窗前任意跑。日志不存在 ⇒ FAIL（自证无从谈起）；确实没有上一轮日志时用
-`--skip-pin-smoke` 并在证据里登记未冒烟。
+开窗前先跑
+`tools/window/smoke-wmi-env.ps1 -OutDir <conformance>/00-pre/pin-smoke`
+生成**专属 smoke 件**（`game-svr.out.log` + `pin-smoke.json`）。preflight 的 `pin_smoke`
+只认这对件，且 `pin-smoke.json` 必须与当前事实一致：日志 sha256、**当次 git HEAD**、
+release 二进制 sha256、pin 期望（`MIR2_CLIENT_ABILITY_LAYOUT=0`）、`smoke_rc=0`——
+旧 head / 旧构建 / 被改日志 / 上次 smoke 失败都不得充当本次自证（卡 `openmir2-pin-smoke-log-fragility`）。
+溯源通过后仍走 `start-stack-wmi.ps1 -CheckPinsOnly` **校验调用方 env + 日志自证行，不派生进程**，
+因此可以在开窗前任意跑；确实没有专属 smoke 件时用 `--skip-pin-smoke` 并在证据里登记未冒烟。
 
 ## 5. 证据目录规范（`E:/tmp/window/run3/`）
 
@@ -361,8 +366,10 @@ GREEN: card_window.py selftest 279/279
 - **已封存场景**：`pickup_item` 结构性不可判（T-19/T-25，见 `docs/pickup-item-reachability-20261024.md`），
   已从 run-3 清单移除、不进入窗口；把它加回清单（或清单不是 17 条）会被 `run_batch.sh` 与 preflight `roster`
   双双拒绝（rc=2）。本卡（`openmir2-window-run3-scenarios-blocked`）的牙即此二条。
-- 已知限制：`pin_smoke` 依赖**上一轮** game-svr 日志（本机 `E:/tmp/conformance/rust-logs/game-svr.out.log`）；
-  全新机器/日志被清时只能 `--skip-pin-smoke` 并登记。
+- pin_smoke 口径（卡 `openmir2-pin-smoke-log-fragility`）：只认专属 smoke 件
+  `<conformance>/00-pre/pin-smoke/{game-svr.out.log,pin-smoke.json}`，并核溯源（日志 sha256 / 当次 git HEAD /
+  release 二进制 sha256 / pin / smoke_rc）——共享的 `rust-logs/game-svr.out.log` 会被任意启栈覆写，不再读它。
+  确实未冒烟时只能 `--skip-pin-smoke` 并登记。
 - run-2 证据仍在 `E:/tmp/window/run2/`（其 README 里的 rust sha 指向已删除的 `wt-worker-73` 构建，
   **不可**直接当作 run-3 证据；run-3 必须用本轮重建的二进制重跑）。run-1 证据目录已不在本机，
   以 `docs/window-run-1-20261024.md` 的文字记录为准。
