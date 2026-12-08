@@ -150442,6 +150442,12 @@ mod zone_command_tests {
 
     #[test]
     fn zone_k_non_move_command_is_counted_and_ignored() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         let (mut state, actor) = landed("cmd_nonmove", zone::ZoneId::new(1));
         let (gates, _rx) = gates_and_rx();
         let before_pos = pos_of(&state, actor);
@@ -150672,10 +150678,12 @@ mod zone_command_tests {
     /// （计数 +1、零帧），`!~` 无行会回落本地喊话（`Dispatched`、零 104 帧）。
     #[test]
     fn zone_k_channel_say_is_not_executed_locally() {
-        // **A43k（同款第二处）**：本用例同样读**全局** `perf_counters::zone_cmd_unsupported()`
-        // 并断言 `u0 + 1`，并行时与其它计数用例互踩 ⇒ 与 `bangbang_and_single_bang_after_a20`
-        // 同法整段持 `perf_counters::TEST_LOCK`。同一全局计数下的并发写者必须一起收，
-        // 否则 flake 只是换个用例发作。
+        // **卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`**：`zone_cmd_unsupported`
+        // 是进程级全局计数器，并行写者无法穷举（同模块就有多处在不持锁时 +1）⇒ 常规门禁
+        // 只断增量 > 0；「`!!` 防御路径**恰好** +1」由 `#[ignore]` 单线程保真牙
+        // `zone_cmd_unsupported_exact_once_single_thread` 与静态牙
+        // `zone_cmd_say_channel_branch_counts_exactly_once_static` 钉住。
+        // 整段仍持 `TEST_LOCK`（与已收锁的写者串行，缩小噪声窗口）。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -150705,10 +150713,9 @@ mod zone_command_tests {
             ZoneCmdOutcome::Unsupported,
             "`!!` 落到本地必须是防御路径"
         );
-        assert_eq!(
-            perf_counters::zone_cmd_unsupported(),
-            u0 + 1,
-            "`!!` 防御路径计 zone_cmd_unsupported +1"
+        assert!(
+            perf_counters::zone_cmd_unsupported() > u0,
+            "`!!` 防御路径必须计 zone_cmd_unsupported（增量 > 0；精确 +1 见单线程保真牙）"
         );
         assert!(rx.try_recv().is_err(), "`!!` 本地零出帧");
         assert_eq!(
@@ -150732,6 +150739,81 @@ mod zone_command_tests {
                 );
             }
         }
+    }
+
+    /// **保真牙（`#[ignore]`，单线程专属）**：`zone_cmd_unsupported` 是进程级全局计数器，
+    /// 并行用例写者无法穷举 ⇒ 常规门禁只断「增量 > 0」；「`!!` 防御路径**恰好**计一次」
+    /// 由本牙在**单线程**下钉住（卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`）。
+    ///
+    /// 复跑命令（改 `handle_zone_command_on` 的 `!!`/`!~` 计数路径后必须跑）：
+    /// `cargo test -p game-svr --lib zone_command_tests::zone_cmd_unsupported_exact_once_single_thread -- --ignored --test-threads=1`
+    ///
+    /// 红检（实测）：在 `!!` 分支多计一次（同一 `note_zone_cmd_unsupported` 调两次）⇒ 本牙
+    /// 红（`left: u0+2`）；删掉该计数 ⇒ 也红（`left: u0`）。并行常规用例对两种变异都不敏感，
+    /// 这正是本牙存在的理由。
+    #[test]
+    #[ignore = "单线程保真牙：精确增量需 --ignored --test-threads=1（见 doc 复跑命令）"]
+    fn zone_cmd_unsupported_exact_once_single_thread() {
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (mut state, actor) = landed("cmd_exact_once", zone::ZoneId::new(1));
+        state
+            .host
+            .ground_sessions
+            .insert("hero".to_string(), crate::tests::test_session_ground(actor));
+        let (gates, mut rx) = gates_and_rx();
+        let u0 = perf_counters::zone_cmd_unsupported();
+        assert_eq!(
+            handle_zone_command_with_tail(
+                &mut state,
+                &gates,
+                "hero",
+                7,
+                &cmd(chat::CM_SAY, 0, 0, 0),
+                Some("!!hello"),
+            ),
+            ZoneCmdOutcome::Unsupported,
+            "前置：`!!` 落到本地必须是防御路径"
+        );
+        assert_eq!(
+            perf_counters::zone_cmd_unsupported(),
+            u0 + 1,
+            "单线程下 `!!` 防御路径必须恰好计一次 zone_cmd_unsupported"
+        );
+        assert!(rx.try_recv().is_err(), "`!!` 本地零出帧");
+    }
+
+    /// **静态牙（并行门禁也跑）**：`handle_zone_command_on` 的 `!!`/`!~` 未接线分支里，
+    /// `note_zone_cmd_unsupported(cmd.ident)` 必须**恰好一处**——把精确性从全局读数移到
+    /// 结构上，删计数或多计一次都红（单线程保真牙只在 `--ignored` 时跑）。
+    ///
+    /// 红检：复制一行计数 ⇒ 本牙红；删该行 ⇒ 本牙红；把 1009 等其它分支的计数误挪进本段
+    /// 也会红（段界由「频道判定臂起点 → 本分支 `Unsupported` 早退」夹住）。
+    #[test]
+    fn zone_cmd_say_channel_branch_counts_exactly_once_static() {
+        let src = include_str!("lib.rs");
+        let h = src.find("fn handle_zone_command_on(").expect("执行体定义");
+        let h_end = src[h..]
+            .find(
+                "
+}
+",
+            )
+            .map_or(src.len(), |k| h + k + 3);
+        let body = &src[h..h_end];
+        let start = body
+            .find("say_payload_is_channel_command(&line) && !say_payload_is_shout(&line)")
+            .expect("`!!`/`!~` 频道判定臂缺失");
+        let tail = body[start..]
+            .find("return ZoneCmdOutcome::Unsupported;")
+            .expect("频道判定臂的 Unsupported 早退缺失");
+        let seg = &body[start..start + tail];
+        assert_eq!(
+            seg.matches("note_zone_cmd_unsupported(cmd.ident)").count(),
+            1,
+            "`!!`/`!~` 未接线分支必须恰好一处 note_zone_cmd_unsupported"
+        );
     }
 
     // ===================== A20 片 2：`!!`/`!~` 非阻塞频道通道 =====================
@@ -151541,6 +151623,12 @@ mod zone_command_tests {
     /// 且仍被计数」的证据——`Process`/`Channel` 族在生产上不经过第二半（分类断言先不成立）。
     #[test]
     fn zone_k_unwired_families_are_registered_not_wired() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         // 断言的是**分类器现状**（不是执行结果）：元组第三项说明生产上「仍未接线」的落点口径。
         for (ident, expect, why) in [
             // **A34 片 2 延后**：`CM_USERREPAIRITEM` 成功支走 `run_merchant_goto`（脚本宿主
@@ -151825,6 +151913,12 @@ mod zone_command_tests {
     /// 上面的静态牙（臂在计数之前返回）。
     #[test]
     fn zone_k_cm_softclose_wiring_leaves_other_idents_unchanged() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         use mir2_protocol::messages as m;
         for (ident, expect) in [
             // 本卡唯一变化：
@@ -153857,6 +153951,12 @@ mod zone_command_tests {
     /// 变异：删 `proc=None` 守卫 ⇒ 脚本件会走进 `use_item`（帧/背包可能变）且计数消失 ⇒ 红。
     #[test]
     fn eat_proc_none_does_not_execute_process_branches() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         let (mut state, actor) = landed("eat_proc_none", zone::ZoneId::new(1));
         let (gates, mut rx) = gates_and_rx();
         let mut catalog = game_svr::ability::StdItemCatalog::new();
@@ -154039,6 +154139,12 @@ mod zone_command_tests {
     /// 变异：把 shout 改回 `Unsupported`（分类器/执行臂任一）⇒ 本用例红。
     #[test]
     fn zonek_shout_success_path_is_zero_frames() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         let (mut state, actor) = landed("a20_shout_ok", zone::ZoneId::new(1));
         let (gates, mut rx) = gates_and_rx();
         let mut shared = SharedServices::for_test();
@@ -154088,6 +154194,12 @@ mod zone_command_tests {
     /// 牙：把区 k 臂的 `online`/帧构造删掉（回零帧）⇒ 本用例红；`Recog` 传 0 ⇒ 逐字节比对红。
     #[test]
     fn zonek_shout_success_path_produces_frames() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         let (mut state, actor) = landed("a20_shout_frames", zone::ZoneId::new(1));
         let (gates, mut rx) = gates_and_rx();
         let mut shared = SharedServices::for_test();
@@ -154413,9 +154525,9 @@ mod zone_command_tests {
     /// （本地执行体、literal 臂成功支零帧、写 `shout_msg_tick`）；单 `!` 仍 Local 零帧。
     #[test]
     fn bangbang_and_single_bang_after_a20() {
-        // **A43k**：本用例读**全局** `perf_counters::zone_cmd_unsupported()` 并断言 `u0 + 1`——
-        // 并行跑时其它用例也会加减这个全局原子 ⇒ 首轮偶红（2026-11-25 实测 `left: 2 right: 1`）。
-        // 与同族计数用例同法：整段持 `perf_counters::TEST_LOCK` 串行化（夹具本身很轻）。
+        // **卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`**：全局计数器的并行写者
+        // 无法穷举 ⇒ 本用例改断增量 > 0；「恰好 +1」由 `#[ignore]` 单线程保真牙
+        // `zone_cmd_unsupported_exact_once_single_thread` 钉。整段仍持 `TEST_LOCK` 缩小噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -154461,10 +154573,9 @@ mod zone_command_tests {
                 ZoneCmdOutcome::Unsupported,
                 "`!!` 落到本地必须是防御路径（Unsupported）"
             );
-            assert_eq!(
-                perf_counters::zone_cmd_unsupported(),
-                u0 + 1,
-                "`!!` 防御路径计 zone_cmd_unsupported +1"
+            assert!(
+                perf_counters::zone_cmd_unsupported() > u0,
+                "`!!` 防御路径必须计 zone_cmd_unsupported（增量 > 0；精确 +1 见单线程保真牙）"
             );
             assert!(rx.try_recv().is_err(), "`!!` 防御路径零出帧");
             assert_eq!(
@@ -154639,6 +154750,12 @@ mod zone_command_tests {
     /// `zone_cmd_unsupported`。
     #[test]
     fn zonek_guild_idents_are_process_and_route_to_guild_mailbox() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         use std::collections::{BTreeMap, VecDeque};
         for ident in guild_cmd::GUILD_IDENTS {
             assert_eq!(
@@ -155503,6 +155620,12 @@ mod zone_command_tests {
     /// `control_pending` 不变、`zone_cmd_unsupported` 不增（Process 归属证据）。
     #[test]
     fn zonek_guild_mailbox_full_drops_new_without_unsupported() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         use std::collections::VecDeque;
         let (mut state, actor) = landed("guild_mbfull", zone::ZoneId::new(1));
         state
@@ -155591,6 +155714,12 @@ mod zone_command_tests {
     /// `zone_cmd_unsupported`。
     #[test]
     fn zonek_selloff_idents_are_process_and_route_to_selloff_mailbox() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         use std::collections::{BTreeMap, VecDeque};
         for ident in [
             mir2_protocol::messages::CM_SELLOFFADDITEM,
@@ -155803,6 +155932,12 @@ mod zone_command_tests {
     /// `control_pending` 不变、`zone_cmd_unsupported` 不增（Process 归属证据；与片 4 同机制）。
     #[test]
     fn zonek_selloff_mailbox_full_drops_new_without_unsupported() {
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
+        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
         use std::collections::VecDeque;
         let (mut state, actor, _catalog) = selloff_ready("selloff_mbfull");
         let _ = actor;
