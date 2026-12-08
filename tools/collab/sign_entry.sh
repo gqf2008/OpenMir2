@@ -17,6 +17,11 @@
 #   * 校验通过后打印 `body_sha256=<hex>`，供签后回读比对。
 #   * 以上三项由 `sign_entry.py --precheck` 实现，本脚本在解析 oid 之前调用它。
 #
+# 2026-12-09 增补（卡 openmir2-collab-sign-shared-identity-guard，47 review P1）：`--precheck`
+#   现在**第一步就先过身份闸**（`tools/orchestration/wg_entry_guard.py identity-check`）：
+#   identity 是冻结共享身份 `openmir2-orchestrator` ⇒ **rc=3**；identity 缺失/不可解析 ⇒ rc=2；
+#   两种情况都**不会调用 wg**（bd0e09c9 的「主检出 + sign_entry.sh」原始形态同样被拦）。
+#
 # 用法（字段与 `wg collab entry` 对齐）：
 #   # patch / status（有父条目）
 #   tools/collab/sign_entry.sh --repo . --kind patch --id <thread> \
@@ -27,7 +32,8 @@
 #       --root --body-file body.json [--push walgit]
 #   # 需要重签旧 body 时（先确认不是上一张卡的残留）
 #   tools/collab/sign_entry.sh ... --allow-stale-body [--max-body-age <秒>]
-# 退出码：0 已签（或 --check-only 校验通过）；1 校验失败（拒绝）；2 用法错。
+# 退出码：0 已签（或 --check-only 校验通过）；1 校验失败（拒绝）；2 用法错；
+#   3 身份闸拒绝（冻结共享身份；wg 未被调用）。
 set -eu
 
 REPO="."
