@@ -1476,6 +1476,12 @@ namespace BotSrv
         /// </summary>
         public static int g_nSoftCloseAfterWorldMs = 0;
         /// <summary>
+        /// M1③ 退出路径夹具扩展（卡 openmir2-botsrv-softclose-negative-tick；attempt4）：
+        /// `M1SOFTCLOSE sent` 后再等这么久，主动断开本假人连接（模拟客户端退出；
+        /// oracle 软关不关连接）。默认 0 = 关。见 RobotPlayer.SoftCloseTick。
+        /// </summary>
+        public static int g_nSoftCloseDisconnectAfterMs = 0;
+        /// <summary>
         /// M1③ 退出路径夹具：关掉自动挂机（默认 false = 原行为）。
         /// 挂机会让假人随机游走（未种子的客户端 RNG）⇒ 存档位置不可复现；跨侧对拍需要“静止”。
         /// 见 ClientManager.RunAutoPlay。

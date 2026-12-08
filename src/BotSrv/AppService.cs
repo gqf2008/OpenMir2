@@ -111,6 +111,7 @@ namespace BotSrv
             MShare.g_sDropExpRoleLoginId = string.Concat(_options.LoginAccount ?? string.Empty, _options.DropExpRole);
             // M1③ 退出路径夹具（白名单 M1-EXIT）：进世界后发 CM_SOFTCLOSE；默认 0 = 原行为
             MShare.g_nSoftCloseAfterWorldMs = _options.SoftCloseAfterWorldMs;
+            MShare.g_nSoftCloseDisconnectAfterMs = _options.SoftCloseDisconnectAfterMs;
             MShare.g_boDisableAutoPlay = _options.DisableAutoPlay;
             // M3 预建角夹具（白名单 T-29 扩展）：预热相只建号不进世界；默认 false = 原行为
             MShare.g_boStopAfterCharCreated = _options.StopAfterCharCreated;
@@ -135,6 +136,11 @@ namespace BotSrv
             {
                 LogService.Info("退出路径夹具: 进世界后 {0}ms 发 CM_SOFTCLOSE(1009)（小退；见 RobotPlayer.SoftCloseTick）",
                     _options.SoftCloseAfterWorldMs);
+            }
+            if (_options.SoftCloseDisconnectAfterMs > 0)
+            {
+                LogService.Info("退出路径夹具: 发 CM_SOFTCLOSE 后 {0}ms 主动断开 socket（模拟客户端退出；见 RobotPlayer.SoftCloseTick）",
+                    _options.SoftCloseDisconnectAfterMs);
             }
             if (_options.DisableAutoPlay)
             {
