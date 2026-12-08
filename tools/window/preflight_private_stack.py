@@ -24,8 +24,13 @@
                  同时校验 C# RunGate `GatePort1=17200` / Rust RunGate `GatePort1=17600`。
   ④ pin          **pin 链 smoke**：静态核对内置 `window-magic`（rust 侧
                  `MIR2_CLIENT_ABILITY_LAYOUT=0` + stack 已接 `-PinChecks/-PinLog`），
-                 再用 `start-stack-wmi.ps1 -CheckPinsOnly`（**不派生进程**）对**上一轮
-                 game-svr 日志**做一次自证链冒烟。日志不存在 ⇒ FAIL（自证无从谈起）。
+                 再用 `start-stack-wmi.ps1 -CheckPinsOnly`（**不派生进程**）对**专属 smoke 件**
+                 做一次自证链冒烟。专属件 = `<pin-smoke-dir>/game-svr.out.log` +
+                 `pin-smoke.json`（log sha256 / git HEAD / release 二进制 sha256 / pin 期望），
+                 由 `tools/window/smoke-wmi-env.ps1 -OutDir <pin-smoke-dir>` 产出；**不再读**
+                 `<conformance>/rust-logs/game-svr.out.log`——那文件被任何一次 Rust 启栈覆写
+                 （W-A 18:57:49 假红），旧日志/拷来的旧件也不得充当本次自证（卡
+                 `openmir2-pin-smoke-log-fragility`）。缺件/旧 head/旧构建 ⇒ FAIL。
   ⑤ binary       release 二进制与当前 head 对齐：读 `tools/window/rebuild-server.ps1`
                  写的 `mir2-rs/target/release/mir2-server.build.json`（head/sha256/dirty），
                  与当前 `git rev-parse HEAD` 和文件实际 sha256 对账。脏树 ⇒ FAIL。
@@ -38,6 +43,7 @@
 
 用法：
   python -I -B tools/window/preflight_private_stack.py
+  python -I -B tools/window/preflight_private_stack.py --pin-smoke-dir <dir>
   python -I -B tools/window/preflight_private_stack.py --skip-pin-smoke --json E:/tmp/window/run3/preflight.json
   python -I -B tools/window/preflight_private_stack.py --selftest
 
@@ -75,6 +81,11 @@ BUILD_STAMP = os.path.join(REPO, "mir2-rs", "target", "release", "mir2-server.bu
 RELEASE_EXE = os.path.join(REPO, "mir2-rs", "target", "release", "mir2-server.exe")
 PIN_KEY = "MIR2_CLIENT_ABILITY_LAYOUT"
 PIN_VALUE = "0"
+# pin 链 smoke 的**专属**产物目录（卡 `openmir2-pin-smoke-log-fragility`）：
+# 不再读 `<conformance>/rust-logs/game-svr.out.log`——那文件被任何一次 Rust 启栈覆写。
+PIN_SMOKE_DIR = os.path.join(DEFAULT_PRIVATE_ROOT, "00-pre", "pin-smoke")
+PIN_SMOKE_LOG_NAME = "game-svr.out.log"
+PIN_SMOKE_META_NAME = "pin-smoke.json"
 
 OK, WARN, FAIL = "OK", "WARN", "FAIL"
 
@@ -432,17 +443,70 @@ def check_pin_static(alt, wm, pin_log, layout=None):
                 "alt 未污染" % (PIN_KEY, PIN_VALUE)), None
 
 
-def check_pin_smoke(pin_log, wrapper=WMI_WRAPPER, runner=None):
-    """`-CheckPinsOnly`：只校验调用方 env + 上一轮 server 日志自证行，**不派生进程**。"""
+def check_pin_smoke(smoke_dir=None, wrapper=WMI_WRAPPER, runner=None, head=None,
+                    release_exe=None, repo=None):
+    """pin 链 smoke：读**专属** smoke 目录（日志 + `pin-smoke.json` 溯源）后跑 `-CheckPinsOnly`。
+
+    为什么不读窗口日志（卡 `openmir2-pin-smoke-log-fragility`）：`<conformance>/rust-logs/
+    game-svr.out.log` 会被**任何一次** Rust 启栈覆写——W-A 18:57:49 的未 pin 起栈把它写成
+    `layout=client-58` ⇒ preflight 假红；反过来，旧文件/拷来的旧日志又能让门假绿。
+
+    专属目录不被窗口日志覆写；`pin-smoke.json` 把日志 sha256、当次 git HEAD、release 二进制
+    sha256 与 pin 期望绑在一起：旧 smoke 件（旧 head / 旧构建 / 被改过的日志）逐项对不上
+    ⇒ FAIL，「旧日志充当本次自证」不再可能。pin 判据语义不变（仍是 wrapper 的
+    `-CheckPinsOnly`：`MIR2_CLIENT_ABILITY_LAYOUT=0` ⇒ `layout=oracle-40`）。
+    """
+    repo = repo or REPO
+    smoke_dir = smoke_dir or PIN_SMOKE_DIR
+    log_path = os.path.join(smoke_dir, PIN_SMOKE_LOG_NAME)
+    meta_path = os.path.join(smoke_dir, PIN_SMOKE_META_NAME)
+    fix = ("powershell -NoProfile -ExecutionPolicy Bypass -File tools/window/smoke-wmi-env.ps1 "
+           "-OutDir \"%s\"（按当前 HEAD 重建二进制后跑；旧 smoke 件不可复用）" % smoke_dir)
     if not os.path.isfile(wrapper):
         return FAIL, "缺 %s" % wrapper, "确认在仓库检出内运行"
-    if not os.path.isfile(pin_log):
-        return FAIL, "pin 自证日志不存在：%s（自证链无从验证）" % pin_log, \
-            "先跑一次 window-magic 场景（spell_cast）产生 game-svr.out.log；" \
-            "或本次显式 --skip-pin-smoke 并在证据里登记未验"
+    problems = []
+    meta = None
+    if not os.path.isfile(meta_path):
+        problems.append("缺 smoke 溯源件：%s" % meta_path)
+    else:
+        try:
+            with open(meta_path, encoding="utf-8-sig") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError) as ex:
+            problems.append("读 smoke 溯源件失败：%s" % ex)
+    if meta is not None:
+        expect_pin = "%s=%s" % (PIN_KEY, PIN_VALUE)
+        if meta.get("pin") != expect_pin:
+            problems.append("smoke.pin=%r ≠ 期望 %r" % (meta.get("pin"), expect_pin))
+        if meta.get("smoke_rc") != 0:
+            problems.append("smoke.smoke_rc=%r（上次 smoke 未通过）" % (meta.get("smoke_rc"),))
+        if not os.path.isfile(log_path):
+            problems.append("缺 smoke 日志：%s" % log_path)
+        else:
+            actual_log = sha256_file(log_path)
+            if meta.get("log_sha256") != actual_log:
+                problems.append("smoke.log_sha256=%s ≠ 日志实际 %s"
+                                % (str(meta.get("log_sha256"))[:12], actual_log[:12]))
+        now_head = head if head is not None else git_head(repo)
+        if not now_head:
+            problems.append("无法解析当前 git HEAD")
+        elif meta.get("head") != now_head:
+            problems.append("smoke.head=%s ≠ 当前 HEAD=%s（旧日志/旧构建不得充当本次自证）"
+                            % (str(meta.get("head"))[:12], now_head[:12]))
+        exe = release_exe or RELEASE_EXE
+        if not os.path.isfile(exe):
+            problems.append("release 二进制不存在：%s" % exe)
+        else:
+            actual_exe = sha256_file(exe)
+            if meta.get("binary_sha256") != actual_exe:
+                problems.append("smoke.binary_sha256=%s ≠ 当前 release %s"
+                                % (str(meta.get("binary_sha256"))[:12], actual_exe[:12]))
+    if problems:
+        return FAIL, "；".join(problems), fix
+    # 溯源通过后再跑原有内容自证（pin 语义不变；打的是专属日志）。
     argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", wrapper,
             "-CheckPinsOnly", "-PinChecks", "%s=%s" % (PIN_KEY, PIN_VALUE),
-            "-PinLog", pin_log, "-PinWaitSec", "5"]
+            "-PinLog", log_path, "-PinWaitSec", "5"]
     env = os.environ.copy()
     env[PIN_KEY] = PIN_VALUE
     if runner is not None:
@@ -451,15 +515,17 @@ def check_pin_smoke(pin_log, wrapper=WMI_WRAPPER, runner=None):
         try:
             proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=90)
         except subprocess.TimeoutExpired:
-            return FAIL, "-CheckPinsOnly 90s 未返回", \
-                "检查 PowerShell/杀软；必要时 --skip-pin-smoke 并登记"
+            return FAIL, "-CheckPinsOnly 90s 未返回", (
+                "检查 PowerShell/杀软；必要时 --skip-pin-smoke 并登记")
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
     tail = " | ".join((out or "").strip().splitlines()[-2:]) or (err or "").strip()[:200]
     if rc != 0:
-        return FAIL, "%s -CheckPinsOnly rc=%d：%s" % (os.path.basename(wrapper), rc, tail), \
-            "确认上一轮 window-magic 起栈日志里有 `MIR2_CLIENT_ABILITY_LAYOUT=0` 且 " \
-            "`layout=oracle-40` 自证行"
-    return OK, "pin 链 smoke rc=0（%s）" % tail[:180], None
+        return FAIL, "%s -CheckPinsOnly rc=%d：%s" % (os.path.basename(wrapper), rc, tail), (
+            "按当前 HEAD 重跑一次 window-magic 冒烟（smoke-wmi-env.ps1 -OutDir <专属目录>），"
+            "确认日志里有 `%s=%s` 且 `layout=oracle-40` 自证行" % (PIN_KEY, PIN_VALUE))
+    return OK, "pin 链 smoke rc=0（专属日志 %s；head=%s binary=%s）：%s" % (
+        log_path, str(meta.get("head"))[:12], str(meta.get("binary_sha256"))[:12],
+        tail[:160]), None
 
 
 # ---------------------------------------------------------------------------
@@ -920,7 +986,7 @@ def check_conformance_password(env=None):
 # ---------------------------------------------------------------------------
 def run_all(root=DEFAULT_PRIVATE_ROOT, start_rust=DEFAULT_START_RUST, repo=REPO,
             skip_pin_smoke=False, skip_binary=False, report=None, manifest=None,
-            castle_before=None):
+            castle_before=None, pin_smoke_dir=None):
     rep = report or Report()
     # 第一项：探针凭据。缺它后面每一项都可能白跑（2026-10-26 首轮整轮空转）。
     status, detail, fix = check_conformance_password()
@@ -966,7 +1032,7 @@ def run_all(root=DEFAULT_PRIVATE_ROOT, start_rust=DEFAULT_START_RUST, repo=REPO,
     elif pin_log is None:
         rep.add("pin_smoke", FAIL, "pin_static 未通过，无法定位自证日志", "先修 pin_static")
     else:
-        status, detail, fix = check_pin_smoke(pin_log)
+        status, detail, fix = check_pin_smoke(pin_smoke_dir, repo=repo)
         rep.add("pin_smoke", status, detail, fix)
 
     if skip_binary:
@@ -1467,6 +1533,98 @@ def selftest():
         chk(st == FAIL and "shadow 缺 A.txt" in detail,
             "envir_shadow 牙3: 影子少一个文件 => FAIL 点名")
 
+        # ---- pin_smoke 专属 smoke 目录 + 溯源（卡 openmir2-pin-smoke-log-fragility）----
+        # 旧实现读 <conformance>/rust-logs/game-svr.out.log：任何一次 Rust 启栈覆写它 ⇒
+        # preflight 假红/假绿。新实现只认专属目录 + pin-smoke.json 溯源。
+        sm = os.path.join(tmp, "pin-smoke")
+        os.makedirs(sm, exist_ok=True)
+        sm_log = os.path.join(sm, "game-svr.out.log")
+        sm_bin = os.path.join(tmp, "fake-mir2-server.exe")
+        with open(sm_bin, "wb") as fh:
+            fh.write(b"fake-release-bin")
+        fake_head = "0123456789abcdef0123456789abcdef01234567"
+        wrapper = os.path.join(tmp, "fake-wrapper.ps1")
+        with open(wrapper, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("# fake wrapper（只做存在性校验）\n")
+
+        def sm_write_log(text="CLIENT_ABILITY_LAYOUT layout=oracle-40 "
+                              "MIR2_CLIENT_ABILITY_LAYOUT=0\n"):
+            with open(sm_log, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+
+        def sm_write_meta(**over):
+            doc = {"pin": "%s=%s" % (PIN_KEY, PIN_VALUE), "log": "game-svr.out.log",
+                   "log_sha256": sha256_file(sm_log), "head": fake_head,
+                   "binary": sm_bin, "binary_sha256": sha256_file(sm_bin),
+                   "ts": "2026-12-08T00:00:00+08:00", "smoke_rc": 0}
+            doc.update(over)
+            with open(os.path.join(sm, "pin-smoke.json"), "w", encoding="utf-8",
+                      newline="\n") as fh:
+                json.dump(doc, fh)
+
+        calls = []
+
+        def sm_runner(argv, env):
+            calls.append(list(argv))
+            return 0, "start-stack-wmi: pin 自证通过", ""
+
+        def sm_check():
+            return check_pin_smoke(sm, wrapper=wrapper, runner=sm_runner,
+                                   head=fake_head, release_exe=sm_bin, repo=tmp)
+
+        sm_write_log()
+        sm_write_meta()
+        st, _d, _f = sm_check()
+        chk(st == OK and calls and sm_log in calls[-1],
+            "pin_smoke: 专属目录 + 溯源匹配 => OK，-CheckPinsOnly 打专属日志")
+
+        # 牙1：窗口日志被任意起栈覆写（W-A 18:57:49 形态）⇒ 判定不受影响。
+        shared = os.path.join(tmp, "rust-logs", "game-svr.out.log")
+        os.makedirs(os.path.dirname(shared), exist_ok=True)
+        with open(shared, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("CLIENT_ABILITY_LAYOUT layout=client-58"
+                     "（MIR2_CLIENT_ABILITY_LAYOUT=<unset>）\n")
+        st, _d, _f = sm_check()
+        chk(st == OK, "pin_smoke 牙1: 窗口日志被覆写 => 仍 OK（不读窗口日志）")
+
+        # 牙2：伪造旧 smoke（head 属上一版）⇒ FAIL，不得假绿。
+        sm_write_meta(head="f" * 40)
+        st, detail, _f = sm_check()
+        chk(st == FAIL and "当前 HEAD" in detail,
+            "pin_smoke 牙2: 旧 head 的 smoke => FAIL 并点名 HEAD")
+
+        # 牙3：日志被改一行 ⇒ log sha 对不上 FAIL。
+        sm_write_meta()
+        sm_write_log("CLIENT_ABILITY_LAYOUT layout=oracle-40 "
+                     "MIR2_CLIENT_ABILITY_LAYOUT=0\ntampered\n")
+        st, detail, _f = sm_check()
+        chk(st == FAIL and "log_sha256" in detail, "pin_smoke 牙3: 日志被改 => FAIL 点名 sha")
+
+        # 牙4：pin 期望不符 ⇒ FAIL。
+        sm_write_log()
+        sm_write_meta(pin="%s=1" % PIN_KEY)
+        st, detail, _f = sm_check()
+        chk(st == FAIL and "smoke.pin" in detail, "pin_smoke 牙4: pin 不符 => FAIL")
+
+        # 牙5：release 二进制换了（sha 不符）⇒ FAIL。
+        sm_write_meta()
+        with open(sm_bin, "wb") as fh:
+            fh.write(b"rebuilt-release-bin")
+        st, detail, _f = sm_check()
+        chk(st == FAIL and "binary_sha256" in detail, "pin_smoke 牙5: 二进制 sha 不符 => FAIL")
+        with open(sm_bin, "wb") as fh:
+            fh.write(b"fake-release-bin")
+
+        # 牙6：缺溯源件 ⇒ FAIL（不允许退回「只看日志内容」）。
+        os.remove(os.path.join(sm, "pin-smoke.json"))
+        st, detail, _f = sm_check()
+        chk(st == FAIL and "溯源件" in detail, "pin_smoke 牙6: 缺溯源件 => FAIL")
+
+        # 牙7：smoke 自身失败（smoke_rc=1）⇒ FAIL。
+        sm_write_meta(smoke_rc=1)
+        st, detail, _f = sm_check()
+        chk(st == FAIL and "smoke_rc" in detail, "pin_smoke 牙7: 上次 smoke 未通过 => FAIL")
+
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1489,6 +1647,10 @@ def main(argv=None):
                     help="场景清单（默认 $WINDOW_MANIFEST 或 run3-scenarios.json；自测用临时清单）")
     ap.add_argument("--skip-pin-smoke", action="store_true",
                     help="跳过 -CheckPinsOnly 冒烟（WARN，证据里须登记未验）")
+    ap.add_argument("--pin-smoke-dir",
+                    default=os.environ.get("MIR2_PIN_SMOKE_DIR") or PIN_SMOKE_DIR,
+                    help="专属 pin smoke 目录（含 game-svr.out.log + pin-smoke.json；"
+                         "默认 $MIR2_PIN_SMOKE_DIR 或 %s）" % PIN_SMOKE_DIR)
     ap.add_argument("--skip-binary", action="store_true",
                     help="跳过 release 二进制对账（WARN，证据里须登记未验）")
     ap.add_argument("--json", default=None, help="把逐项结果写到 JSON 文件")
@@ -1550,7 +1712,8 @@ def main(argv=None):
 
     rep = run_all(root=args.root, start_rust=args.start_rust, repo=args.repo,
                   skip_pin_smoke=args.skip_pin_smoke, skip_binary=args.skip_binary,
-                  manifest=args.manifest, castle_before=args.castle_before)
+                  manifest=args.manifest, castle_before=args.castle_before,
+                  pin_smoke_dir=args.pin_smoke_dir)
     if args.json:
         os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
         with open(args.json, "w", encoding="utf-8", newline="\n") as fh:

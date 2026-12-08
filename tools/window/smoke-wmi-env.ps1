@@ -14,6 +14,12 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools/window/smoke-wmi-env.ps1 `
 #     [-Root E:/tmp/conformance/rust-root] [-Pin MIR2_CLIENT_ABILITY_LAYOUT=0] [-OutDir E:/tmp/w75-smoke-run]
 #
+# -OutDir 建议直接指向窗口证据的 `00-pre/pin-smoke`（与 preflight 的 `--pin-smoke-dir` /
+# MIR2_PIN_SMOKE_DIR 对齐）：除 `game-svr.out.log` 外还会写 `pin-smoke.json` 溯源件
+# （日志 sha256 / git HEAD / release 二进制 sha256 / pin 期望 / smoke_rc），preflight 的
+# pin_smoke 只认这对文件——旧 smoke 件/旧 head/旧构建对不上就 FAIL（卡
+# openmir2-pin-smoke-log-fragility）。
+#
 # 前置：-Root 下有 M2GameSvr\Server.conf（内容部署已就位）；仓内已 `cargo build --release`
 #       （或显式 -ServerExe）；Server.conf 的 GatePort 空闲（被占 ⇒ 拒跑，不撞别人的栈）。
 #       本脚本不写库、不改配置、不动 E:/tmp/conformance 的窗口证据目录（日志全落 -OutDir）。
@@ -146,6 +152,37 @@ if (Test-Path -LiteralPath $pidFile -PathType Leaf) {
     Stop-Process -Id $leftPid -Force -ErrorAction SilentlyContinue
   }
 }
+
+# ---- 专属 smoke 溯源件（preflight 的 pin_smoke 只认它；卡 openmir2-pin-smoke-log-fragility）----
+$metaPath = Join-Path $OutDir 'pin-smoke.json'
+$logPath = Join-Path $OutDir 'game-svr.out.log'
+$smokeRc = 1
+if ($wrapperRc -eq 0) { $smokeRc = 0 }
+$head = ''
+try {
+  $headOut = & git -C $RepoRoot rev-parse HEAD 2>$null
+  if ($LASTEXITCODE -eq 0 -and $headOut) { $head = ([string](@($headOut)[0])).Trim() }
+} catch { $head = '' }
+$logSha = ''
+if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+  $logSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $logPath).Hash.ToLowerInvariant()
+}
+$binSha = ''
+if (Test-Path -LiteralPath $ServerExe -PathType Leaf) {
+  $binSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $ServerExe).Hash.ToLowerInvariant()
+}
+$meta = [ordered]@{
+  pin = $Pin
+  log = 'game-svr.out.log'
+  log_sha256 = $logSha
+  head = $head
+  binary = $ServerExe
+  binary_sha256 = $binSha
+  ts = (Get-Date).ToString('o')
+  smoke_rc = $smokeRc
+}
+($meta | ConvertTo-Json -Compress) | Set-Content -LiteralPath $metaPath -Encoding ASCII
+Write-Output ('META ' + $metaPath)
 
 if ($wrapperRc -ne 0) {
   Write-Output ('SMOKE FAIL (wrapper rc=' + $wrapperRc + ')')
