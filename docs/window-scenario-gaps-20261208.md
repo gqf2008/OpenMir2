@@ -26,7 +26,7 @@
 | K7 | `openmir2-world-ecs-s4d3-p5-a1-attack` | **UNJUDGEABLE** | combat_hit/strike 缺夹具；毒/次级/护甲边界未覆盖 |
 | K8 | `openmir2-world-ecs-s4d3-p5-a2` | **UNJUDGEABLE** | 进离图细目/推挤/冲刺无探针场景 |
 | K9 | `openmir2-world-ecs-s4d3-p5-a3` | **UNJUDGEABLE** | spawn 预算仅旁证；E4 跨侧不可比 |
-| K10 | `openmir2-world-ecs-s4d3-p6a-modules` | **UNJUDGEABLE** | npc/merchant 未跑（collector 缺陷）；E4 跨侧不可比 |
+| K10 | `openmir2-world-ecs-s4d3-p6a-modules` | **UNJUDGEABLE** | npc_click/npc_click_auto 未跑（各 4 MISSING）；spell_cast E5 仅剩 14591 |
 | K11 | `openmir2-world-ecs-s4d3-p6b` | **UNJUDGEABLE** | merchant 未跑；monsterAI 全量扫描未覆盖 |
 
 > 计数：PASS 2 + PASS(替代) 1 + UNJUDGEABLE 7 = 10 卡；RED 0。E2（table_counts）单列 `RED(SOURCE-DB MISMATCH)`，
@@ -78,7 +78,7 @@
   探针 discover/collector（K7/K8/K10/K11 的探针腿）；load_gate oracle 臂（A2/A3，`a48d1f0be` 已并，端到端仍待窗口）。
 - **【窗口】纯真机项（离线做不出）**：
   idle 过期门 oracle 同参不对称（K1）；E4 RNG 跨侧对齐验证（K9/K10/K11）；探针场景真机复采；
-  以及**非场景缺口**：drain-stopped `pending_frames>0` 慢消费臂、镜像离世帧、periodic-guild A/B、W-C/W-D/W-E 容量窗。
+  以及**非场景缺口**：镜像离世帧、periodic-guild A/B、W-C/W-D/W-E 容量窗（drain 非零臂已执行收口：tombstone/skip 成立、pending>0 UNJUDGEABLE，见 §4.3）。
 
 ## 4. 后续窗口补场景顺序（建议；排期由总监定）
 
