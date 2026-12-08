@@ -733,7 +733,11 @@ namespace BotSrv.Player
                         }
                         Actor.Abil.HP = msg.Param;
                         Actor.Abil.MaxHP = msg.Tag;
-                        if (MShare.OpenAutoPlay && TimerAutoPlay.Enabled) //  自己受人攻击,小退
+                        // 卡 `openmir2-botsrv-sm-struck-nre-258`：`TimerAutoPlay` 是 per-bot 字段，只在
+                        // `ClientGetServerConfig`（SM_SERVERCONFIG 处理）里创建；`MShare.OpenAutoPlay` 默认 true
+                        // （MShare.cs:1754），配置帧未到达时这里 NRE（A2 1000 档 258 次全落本行：ident 11029/51/5008
+                        // 全 0、SM_STRUCK=872）。未建计时器 = 自动挂机尚未开启 ⇒ 按「不启用」跳过小退块。
+                        if (MShare.OpenAutoPlay && TimerAutoPlay != null && TimerAutoPlay.Enabled) //  自己受人攻击,小退
                         {
                             Actor Actor2 = PlayScene.FindActor(wl.Tag1);
                             if (Actor2 == null || (Actor2.Race != 0 && Actor2.m_btIsHero != 1))

@@ -1,8 +1,10 @@
 using System;
+using BotSrv.Data;
 using BotSrv.Objects;
 using BotSrv.Player;
 using OpenMir2;
 using OpenMir2.Packets.ClientPackets;
+using OpenMir2.Packets.ServerPackets;
 using Serilog;
 
 namespace BotSrv
@@ -363,6 +365,88 @@ namespace BotSrv
                 bool sideEffects = MShare.TargetX == -1 && MShare.TargetY == -1 && !bot.MyActor.m_boUseCboLib;
                 Check("nonull-movefail-side-effects-and-send", sideEffects && sentTurn,
                     $"tx={MShare.TargetX} ty={MShare.TargetY} cbolib={bot.MyActor.m_boUseCboLib} sent={sentTurn}");
+            }
+
+            // ⑦ SM_STRUCK（ident 31）在 SM_SERVERCONFIG 处理**之前**到达（卡 `openmir2-botsrv-sm-struck-nre-258`）：
+            //    `TimerAutoPlay` 只在 `ClientGetServerConfig` 里创建；`MShare.OpenAutoPlay` 默认 true ⇒
+            //    `RobotPlayer.Operate.cs` 的 `TimerAutoPlay.Enabled`（A2 PDB 指 :736）在第一帧受击就 NRE。
+            //    前置：SM_LOGON 已处理（本 bot actor 已在场景）而配置帧尚未处理（A2 1000 档 ident 11029/51/5008 全 0，
+            //    SM_STRUCK=872，本行 NRE=258）。牙：null ⇒ 不抛不计数、HP/MaxHP 照常落盘；
+            //    配置后 Enabled=true ⇒ 小退链照旧（防「门控把正常路径关掉」）；Enabled=false ⇒ 只落盘不小退。
+            {
+                int selfId = 5700, otherId = 5701;
+                byte[] rawWl = SerializerUtil.Serialize(new MessageBodyWL { Tag1 = otherId });
+                string wlBody = EDCode.EncodeBuffer(rawWl, rawWl.Length);
+                void PrepPreConfig(RobotPlayer b)
+                {
+                    // SM_LOGON 已处理：自己的 actor 在场景里（`PlayScene.SendMsg(SM_LOGON, …)` 同形）。
+                    b.PlayScene.NewActor(selfId, 10, 20, 0, 0, 0);
+                    b.MyActor = (THumActor)b.PlayScene.FindActor(selfId);
+                    b.PlayScene.NewActor(otherId, 5, 6, 0, 0, 0); // 攻击者 race=0 ⇒ 玩家
+                    b.ClientSocket = new ScoketClient();          // 未连接：SendSocket 只走日志分支
+                    MShare.OpenAutoPlay = true;
+                    // 本卡前置：**不**创建 TimerAutoPlay（SM_SERVERCONFIG 未处理）。
+                }
+                CheckNullContext("struck-preconfig", (ushort)Messages.SM_STRUCK, selfId, wlBody, PrepPreConfig);
+
+                // 等价臂 1：配置已处理且 Enabled（= ClientGetServerConfig 正常形态）⇒ 小退链必须照旧。
+                {
+                    var bot = new RobotPlayer();
+                    PrepPreConfig(bot);
+                    bot.TimerAutoPlay = new TimerAutoPlay { Enabled = true };
+                    bot.MarkInWorldOnConnectionForTest(selfId, 10, 20, 1);
+                    MShare.g_boQueryExit = false;
+                    MShare.g_nAPReLogon = 0;
+                    var cm = new ClientManager();
+                    string sid = "recvnull2-struck-enabled";
+                    cm.AddClient(sid, bot);
+                    long r0 = LoadMetrics.GetRelogOnStruck();
+                    long n0 = BotErrorCensus.Get(BotErrorCensus.RecvPacketNull);
+                    long o0 = BotErrorCensus.Get(BotErrorCensus.RecvPacketOther);
+                    long i0 = BotErrorCensus.Get(BotErrorCensus.RecvPacketIndex);
+                    cm.ProcessOnePacket(new RecvicePacket
+                    {
+                        SessionId = sid,
+                        ReviceData = Frame((ushort)Messages.SM_STRUCK, selfId, 3, 9, 1, wlBody),
+                    });
+                    long dr = LoadMetrics.GetRelogOnStruck() - r0;
+                    long dn = BotErrorCensus.Get(BotErrorCensus.RecvPacketNull) - n0;
+                    long dother = BotErrorCensus.Get(BotErrorCensus.RecvPacketOther) - o0;
+                    long dindex = BotErrorCensus.Get(BotErrorCensus.RecvPacketIndex) - i0;
+                    bool ok = dr == 1 && bot.MyActor == null && MShare.g_nAPReLogon == 1
+                        && dn == 0 && dother == 0 && dindex == 0;
+                    Check("struck-config-enabled-relog", ok,
+                        $"drelog={dr} myActorNull={(bot.MyActor == null)} aplogon={MShare.g_nAPReLogon} census=({dn},{dother},{dindex})");
+                    MShare.g_nAPReLogon = 0;
+                    MShare.g_boQueryExit = false;
+                }
+
+                // 等价臂 2：配置已处理但 Enabled=false（g_gcAss[0] 关闭后的形态）⇒ 只落盘 HP/MaxHP，不小退、不抛。
+                {
+                    var bot = new RobotPlayer();
+                    PrepPreConfig(bot);
+                    bot.TimerAutoPlay = new TimerAutoPlay { Enabled = false };
+                    bot.MarkInWorldOnConnectionForTest(selfId, 10, 20, 1);
+                    Actor self = bot.PlayScene.FindActor(selfId);
+                    MShare.g_nAPReLogon = 0;
+                    var cm = new ClientManager();
+                    string sid = "recvnull2-struck-disabled";
+                    cm.AddClient(sid, bot);
+                    long r0 = LoadMetrics.GetRelogOnStruck();
+                    long n0 = BotErrorCensus.Get(BotErrorCensus.RecvPacketNull);
+                    cm.ProcessOnePacket(new RecvicePacket
+                    {
+                        SessionId = sid,
+                        ReviceData = Frame((ushort)Messages.SM_STRUCK, selfId, 3, 9, 1, wlBody),
+                    });
+                    long dr = LoadMetrics.GetRelogOnStruck() - r0;
+                    long dn = BotErrorCensus.Get(BotErrorCensus.RecvPacketNull) - n0;
+                    bool ok = dr == 0 && dn == 0 && self != null && self.Abil != null
+                        && self.Abil.HP == 3 && self.Abil.MaxHP == 9 && bot.MyActor != null && MShare.g_nAPReLogon == 0;
+                    Check("struck-config-disabled-hp-only", ok,
+                        $"drelog={dr} dnre={dn} hp={(self == null || self.Abil == null ? -1 : self.Abil.HP)} " +
+                        $"maxhp={(self == null || self.Abil == null ? -1 : self.Abil.MaxHP)} myActor={(bot.MyActor != null)}");
+                }
             }
 
             Console.WriteLine(failed == 0 ? "RECVNULL SELFTEST PASS" : $"RECVNULL SELFTEST FAIL ({failed})");
