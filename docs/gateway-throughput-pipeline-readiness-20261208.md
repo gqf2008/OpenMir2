@@ -43,12 +43,12 @@
 
 | 事实 | 锚 |
 | --- | --- |
-| `KeepAlive { send_checked: i32, send_block_count, send_check_tick, pending, coalesce }` | `mir2-rs/bins/game-svr/src/lib.rs:51200` |
-| `SOC_CHECK_TIMEOUT_MS = 50`（字面量；不是从配置读） | `lib.rs:51223` |
-| `send_decision` 四态：`Hold`（`send_checked>0`）/ `CheckFirst`（撞阈值先发回显）/ `Send` / `Drop`（单包超阈值） | `lib.rs:51263` |
-| 生产发送入口 `send_gate_msg_admitting`（含准入等待表） | `lib.rs:51336` |
-| 关键通道 FIFO 补发 `flush_pending`（只在 `send_checked==0` 时） | `lib.rs:51848` |
-| 非关键通道直发/立即丢 `send_noncritical` | `lib.rs:51408` |
+| `KeepAlive { send_checked: i32, send_block_count, send_check_tick, pending, coalesce }` | `mir2-rs/bins/game-svr/src/lib.rs` `send_checked` |
+| `SOC_CHECK_TIMEOUT_MS = 50`（字面量；不是从配置读） | `mir2-rs/bins/game-svr/src/lib.rs` `SOC_CHECK_TIMEOUT_MS` |
+| `send_decision` 四态：`Hold`（`send_checked>0`）/ `CheckFirst`（撞阈值先发回显）/ `Send` / `Drop`（单包超阈值） | `mir2-rs/bins/game-svr/src/lib.rs` `send_decision` |
+| 生产发送入口 `send_gate_msg_admitting`（含准入等待表） | `mir2-rs/bins/game-svr/src/lib.rs` `send_gate_msg_admitting` |
+| 关键通道 FIFO 补发 `flush_pending`（只在 `send_checked==0` 时） | `mir2-rs/bins/game-svr/src/lib.rs` `flush_pending` |
+| 非关键通道直发/立即丢 `send_noncritical` | `mir2-rs/bins/game-svr/src/lib.rs` `send_noncritical` |
 | 网关回显：收到 `GM_RECEIVE_OK` **立即**回同 ident 20B 头（无序号、无会话、非「socket 排空」证明） | `mir2-rs/bins/game-gate/src/lib.rs:1523` |
 
 **要点**：ack 是「收到即回」的连接级信用，不带帧身份；若做 N 在途，只能按「TCP 有序 ⇒ ack 计数」
@@ -60,17 +60,17 @@
   `gate_queue.rs:37/40/43` 三个 env（`MIR2_GATE_SEND_QUEUE` / `_QUEUE_BYTES` / `_QUEUE_FRAMES`），
   默认 `256 KiB / 4096 帧`（`gate_queue.rs:46/49`）。
 - 关键性/合并（卡 `openmir2-gateway-frame-criticality-queue`、`openmir2-gate-noncritical-flood`）：
-  `gate_criticality.rs:68` 的 `Channel`、`:121` 的 `channel_of`；`gate_backpressure.rs:162` 的
+  `gate_criticality.rs` 的 `Channel` / `channel_of`；`gate_backpressure.rs` 的
   `MIR2_GATE_COALESCE`。非关键 AOI 帧在 `SendChecked>0` 时**立即丢弃并计数**。
 
 ### 2.3 多线部署：已具备（部署级，非代码改动）
 
 | 事实 | 锚 |
 | --- | --- |
-| 路由表 `GameGateIP[0..GateCount]`（容量 16） | `lib.rs:36671` |
-| `ServerInfo.txt` 逐行 `ip 游戏网关ip 端口[,端口…]` ⇒ `GateCount = 对数` | `lib.rs:37138` |
-| `GetRandpmRoute`：`Random(GateCount)` 抽线（走世界 RNG 流） | `lib.rs:37199`、`:37218` |
-| 每 game-svr 的 gate 槽位上限 `GATE_SLOT_CAPACITY = 20` | `lib.rs:50619` |
+| 路由表 `GameGateIP[0..GateCount]`（容量 16） | `mir2-rs/bins/game-svr/src/lib.rs` `game_gate_ips`（容量 16） |
+| `ServerInfo.txt` 逐行 `ip 游戏网关ip 端口[,端口…]` ⇒ `GateCount = 对数` | `mir2-rs/bins/game-svr/src/lib.rs` `parse_server_table` |
+| `GetRandpmRoute`：`Random(GateCount)` 抽线（走世界 RNG 流） | `mir2-rs/bins/game-svr/src/lib.rs` `GetRandpmRoute` |
+| 每 game-svr 的 gate 槽位上限 `GATE_SLOT_CAPACITY = 20` | `mir2-rs/bins/game-svr/src/lib.rs` `GATE_SLOT_CAPACITY` |
 
 ### 2.4 结论
 
