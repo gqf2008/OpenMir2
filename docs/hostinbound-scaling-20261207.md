@@ -188,8 +188,9 @@
   （`fix/botsrv-softclose-tick@b33be897c`，修「探针 last-tick 初值 0 在负 tick 下永不发」）。`MIR2_TICK_PROFILE=1`、`SLOW_MS=50`。
   严格稳态 **24 窗 / 1200 tick**（UTC 00:23:33–00:27:23，实体均值 6,152）：`HostInbound` **21.549 ms/tick**
   （min 19.882 / max 22.843），工作段 43.614 ms/tick；`HostInboundDrain` 0.0532（0.25%）、
-  `HostInboundCommand` **21.447（99.53%）**、`HostInboundControl` 0（稳态无控制事件；爬坡段 3/11 窗有行
-  0.1813 ms/tick，探针接线已证）、残差 0.0489（0.23%）；per-ident：**3010 `CM_TURN` 106,797 次 /
+  `HostInboundCommand` **21.447（99.53%）**、`HostInboundControl` **稳态 24 窗 0 行**；探针接线已证：
+  窗口级 Control 行全轮 43 窗中 7 窗出现（稳态前 6 窗 0.009–2.204 ms/tick、收尾窗 5.491；
+  复算：`grep 'HostInboundControl' logs/game-svr.out.log`）、残差 0.0489（0.23%）；per-ident：**3010 `CM_TURN` 106,797 次 /
   25,736.2 ms / 241.0 µs/次 / 89.0 次/tick**。SLOW 324/1200 tick（27%）。
   load 报告 verdict=RED **仅**因 tick 样本缺（`ack_without_valid_rtime`，HARNESS 类：本机 uptime>2^31ms
   使开机毫秒为负），与产品无关；三桶不依赖 tick 样本。
