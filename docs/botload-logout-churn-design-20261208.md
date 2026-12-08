@@ -81,7 +81,9 @@
 
 ### 4.1 负载编排
 
-档位 N = S（稳态）+ C（churn）。建议默认 `C = min(32, max(1, N/10))`，可显式覆盖。
+档位语义：`-Tiers` 指**稳态会话数 S**（保持 A2/⑤ 的 1000/1000 口径），churn 会话数 C 另计，
+机器上总会话 N = S + C。建议默认 `C = min(32, max(1, S/10))`，可显式覆盖；1000 档取
+`S=1000, C=32 ⇒ N=1032`，报告并列 `steady_login_ok=1000/1000` 与 `churn_count=32`。
 两个 BotSrv 进程：
 
 - **稳态进程**：`ChrCount = S`，`ConnectStaggerMs` 沿用档位值，行为与今日完全一致；
@@ -99,7 +101,7 @@
 | `ChurnHoldSec` | 10 | 进世界后到发登出的驻留 |
 | `ChurnMode` | `softclose` | `softclose`（1009→断开）/ `drop`（直接断开）/ `mixed`（按序号交替） |
 | `ChurnReloginDelayMs` | 500 | 断开到重登的等待（drop 档建议 0–1000 以压 5s 清理窗） |
-| `ChurnJitterMs` | `ChurnPeriodSec*250` | 周期抖动（±），默认四分之一周期；必须 >0（共振断言） |
+| `ChurnJitterMs` | `ChurnPeriodSec*250` | 周期抖动（±），默认四分之一周期；`Churn=true ∧ 本值<=0` ⇒ **BotSrv 启动即拒**（唯一 fail-closed 层，报字段名；驱动/selftest 断言同一文案） |
 | `ChurnMaxCycles` | 0 | 0 = 直到驱动停止；>0 = 每会话跑满即停在 IN_WORLD（便于短窗冒烟） |
 | `SoftCloseDisconnectAfterMs` | 500 | softclose 模式「发 1009 后到点断开」复用既有选项 |
 
@@ -156,16 +158,32 @@ softclose 模式：churn_logouts_sent <= churn_socket_closed         # 1009 发�
 **PREREQ（rc=2，inconclusive，不判绿）**——任一命中：
 
 1. churn 块/字段缺失（含 `-Criteria churn` 但驱动未收到 churn stats）；
-2. `churn_cycles_started == 0`（装置没转起来——**这是本卡最重要的假绿防线**）；
-3. 观测窗 < 360s 或 < `ChurnDurationSec`；或 churn 进程实际运行时长 < 两个完整周期；
-4. `churn_cycles_started > 0` 但 `churn_in_world_current` 与 `churn_inflight` 恒 0（状态机卡死/计数坏）；
-5. 守恒式残差 > `churn_inflight` 上界（计数口径自相矛盾）。
+2. `churn_cycles_started == 0`（装置一次都没进 LOGOUT）；
+3. **进度不足（T2 的假绿防线）**：`churn_cycles_started < progress_expected`，其中
+   `progress_expected = C × floor(min(观测窗, ChurnDurationSec) / ChurnPeriodSec) × 0.5`
+   （C=churn 会话数；每会话至少完成半轮周期级的登出）；且**硬门**：
+   `churn_cycles_started > 0 && churn_relogin_ok == 0` ⇒ PREREQ——「转了一轮就卡死在登出态」
+   与「一次没转」同样不可判绿；
+4. 观测窗 < 360s 或 < `ChurnDurationSec`；或 churn 进程实际运行时长 < 两个完整周期；
+5. `churn_cycles_started > 0` 但 `churn_in_world_current` 与 `churn_inflight` 恒 0（状态机卡死/计数坏）；
+6. 守恒残差越界（口径见表下）：任一 `|lhs − rhs| > bound` ⇒ PREREQ（计数自相矛盾，不判绿）。
+
+**守恒式与残差上界（命名量，实装按此复算；越界一律 PREREQ）**：
+
+| 等式 | 残差名 | 上界 bound | 越界判定 |
+|---|---|---|---|
+| `churn_cycles_started = churn_socket_closed + inflight_close` | `res_cycle_chain` | `0`（同进程原子累加、同刻快照） | PREREQ |
+| `churn_socket_closed = churn_relogin_ok + churn_relogin_fail + inflight_relogin` | `res_relogin_chain` | `1`（跨 stats 行边界的快照竞态容差） | PREREQ |
+| `login_ok_total = steady_login_ok + churn_first + churn_relogin_ok` | `res_login_ok` | `churn_first_inflight`（首登在途，≤ C） | PREREQ |
+
+`inflight_close/inflight_relogin/churn_first_inflight` 均为瞬时量，逐行 ≤ C；
+**`max_inflight := C`**（会话数不可能超过配置的 churn 并发）——RED-2 用该配置上界，不用滚动观测值。
 
 **RED（rc=1）**：
 
 1. `churn_relogin_fail > 0`（默认容忍度 0；要放宽必须登记分类白名单并随卡面评审，沿用
    `internal-errors-allowlist.json` 同款机制）；
-2. `churn_relogin_ok < churn_cycles_started − max_inflight`（断开后没能重新上线）；
+2. `churn_relogin_ok < churn_cycles_started − max_inflight`（`max_inflight := C`；断开后没能重新上线）；
 3. 既有稳态判据（login/conn/tick/internal/crash/OOM/in_world gate）任一 RED——churn 不得掩盖稳态劣化；
 4. 可选服务端牙：若驱动拿到了 LoginSrv 日志，出现 T-336 异常原文
    （`Destination array is not long enough to copy all the items in the collection`）⇒ RED；
@@ -192,11 +210,11 @@ softclose 模式：churn_logouts_sent <= churn_socket_closed         # 1009 发�
 | 牙 | 做法 | 期望 |
 |---|---|---|
 | T1 装置未转起来 | `ChurnPeriodSec` 远大于窗口 / `ChurnCount=0` 但 `-Criteria churn` | PREREQ 或 RED，点名 `churn_cycles_started=0` |
-| T2 登出没发生 | 变异删掉 softclose 的 abort/disconnect（`_softCloseDisconnectDone` 恒 true） | `churn_cycles_started` 不增长 ⇒ T1 型红 |
-| T3 重登失败 | 一轮指向关闭端口 → 再起栈；或注入 `churn_relogin_fail` | `churn_relogin_fail>0` ⇒ RED |
-| T4 计数坏 | 手工多计 `churn_relogin_ok` | 守恒残差超界 ⇒ PREREQ/RED |
+| T2 登出没发生（**P1 假绿防线**） | 变异删掉 softclose 的断开（`_softCloseDisconnectDone` 恒 true） | 每会话 IN_WORLD→发 1009→卡在 LOGOUT_SENT：`cycles_started=C(32)`、`socket_closed=0`、`relogin_ok=0`、`inflight_close=C` ⇒ 命中 `cycles>0 ∧ relogin_ok==0` 的进度 PREREQ，**绝不 GREEN** |
+| T3 重登失败 | selftest 注入 `churn_relogin_fail`；真机变体 = **先正常进世界，再关 LoginGate/停栈**（一开始就指向关闭端口 ⇒ 首登失败 ⇒ cycles=0，只会命中 PREREQ-2，测不到 relogin 失败） | `churn_relogin_fail>0 ∧ cycles>0` ⇒ RED |
+| T4 计数坏 | selftest 注入：把 `churn_relogin_ok` +5 | `res_relogin_chain=5 > 1` ⇒ PREREQ（点名残差名与值） |
 | T5 假绿防护 | 只给稳态 stats、不给 churn stats | PREREQ，绝不 GREEN |
-| T6 共振 | 去掉 jitter（=0） | selftest/驱动断言 RED |
+| T6 共振 | `Churn=true` 且 `ChurnJitterMs<=0` | BotSrv 启动即拒（唯一 fail-closed 层，报字段名）；驱动/selftest 断言同一文案 |
 
 以上牙对 `load_report.py selftest` 可用伪注入实现（沿用既有 `-SelfTestCriteria` 风格），真机牙（T3）
 留窗口批。
@@ -205,18 +223,22 @@ softclose 模式：churn_logouts_sent <= churn_socket_closed         # 1009 发�
 
 需求（两臂各一轮）：
 
-- **端口**：7000/7100/7200（登录/网关/游戏）+ 现有档位所需；由总监排独占窗口；
+- **端口（W-A P4 私栈剖面）**：15000/15100/15500/15600/15700/16000/17000/17100/17200；
+  **C# LoginGate=17000**（BotSrv 打流必须显式 `-Port 17000`，**不得**用 load_gate 默认 7000）；
+  Rust game-gate=17600、C# RunGate=17200/17201/17202；由总监排独占窗口；
 - **栈**：Rust 臂（repo 构建 release）+ C# oracle 臂（`-StackKind oracle -StackRoot <私栈>`，既有三硬门）；
   `certification_eligible` 按既有口径（oracle 臂恒 false）；
 - **时长**：稳态爬坡（1000 档 ~230s 进世界闸门）+ 稳态 ≥380s + churn ≥120s（≥2 周期）⇒ 单臂 ≥ 600s 余量；
-- **参数**：`-Tiers 1000 -HoldSec 420 -ChurnCount 32 -ChurnMode mixed -ChurnPeriodSec 60 -ChurnHoldSec 10
-  -ReloginDelayMs 500`；再补一轮 `-ChurnMode drop -ReloginDelayMs 0` 专测清理窗并发
+- **参数**：`-Tiers 1000`（=S 稳态 1000）+ `-ChurnCount 32`（N=1032）`-HoldSec 420 -ChurnMode mixed
+  -ChurnPeriodSec 60 -ChurnHoldSec 10 -ReloginDelayMs 500`；再补一轮 `-ChurnMode drop -ReloginDelayMs 0` 专测清理窗并发
   （`churn_kick_window_hits` 必须 >0）；
 - **产物**：`steady/`、`churn/`（各自 `load_stats.ndjson` + `bots.log` + `bots_runtime.json`）、
   `report.json`（含 `churn` 块与守恒残差）、`load_gate_summary.json`、`artifacts.sha256.json`；
-- **A3⑤ 回填判据**：1000 档 `hold ≥ 380s` 期间 churn 全程运行、`churn_relogin_fail == 0`、
-  稳态判据 GREEN（不被污染）、`churn_kick_window_hits > 0`（drop 档）、无崩溃/内存越界；
-  两臂同 GREEN 才可把 A3⑤ 从「部分覆盖」改为「覆盖」。任一臂 inconclusive ⇒ 维持部分覆盖。
+- **A3⑤ 回填判据（以 C# LoginSrv 臂单臂为准——W-A §4.1⑤ 本就是 A3 的 C# 臂检查项）**：
+  1000 档 `hold ≥ 380s` 期间 churn 全程运行、`churn_relogin_fail == 0`、`steady_login_ok=1000/1000`、
+  稳态判据 GREEN（不被污染）、`churn_kick_window_hits > 0`（drop 档）、无崩溃/内存越界 ⇒ 可回填「覆盖」。
+  **Rust 臂**同参数跑一轮，单列为**结构一致性证据**（`session_clear_kick` Mutex 快照、结构无该竞态），
+  其成败**不阻塞** ⑤ 判读。任一臂 inconclusive ⇒ 维持部分覆盖。
 
 ## 7. 风险与开放问题
 
@@ -236,7 +258,7 @@ softclose 模式：churn_logouts_sent <= churn_socket_closed         # 1009 发�
 
 ## 8. 已核实事实（读码记录，master `118c09048`）
 
-- `tools/botload/` 共 12 个件（`git ls-tree`），全文无 `logout/重登/churn` 字样；
+- `tools/botload/` 共 14 个件（`git ls-tree`），全文无 `logout/重登/churn` 字样；
 - `RobotOptions.SoftCloseAfterWorldMs/SoftCloseDisconnectAfterMs` 存在并被 `AppService` 装配；
   `RobotPlayer.ArmSoftClose/SoftCloseTick` 为一次性器件（显式布尔三兄弟）；
 - `LoginServer.SessionClearKick` 以 `Kicked && now-KickTick>5s` 为删除条件，`TimedService` 10ms 周期；
@@ -253,10 +275,13 @@ softclose 模式：churn_logouts_sent <= churn_socket_closed         # 1009 发�
   "counters": {"cycles_started": 61, "logouts_sent": 30, "socket_closed": 61,
                "relogin_ok": 59, "relogin_fail": 1,
                "relogin_fail_kinds": {"refused": 1, "timeout": 0, "rejected": 0, "other": 0},
-               "inflight_close": 0, "inflight_relogin": 1,
+               "inflight_close": 0, "inflight_relogin": 1, "max_inflight": 32,
                "kick_window_hits": 18,
                "cycle_ms": {"last": 60120, "min": 59880, "max": 60440, "sum": 3660000, "count": 60}},
-  "conservation": {"ok": true, "residuals": {"cycle_chain": 0, "relogin_chain": 0, "login_ok": 0},
+  "progress": {"cycles_started": 61, "progress_expected": 30, "ok": true},
+  "conservation": {"ok": true,
+                   "bounds": {"res_cycle_chain": 0, "res_relogin_chain": 1, "res_login_ok": "churn_first_inflight"},
+                   "residuals": {"res_cycle_chain": 0, "res_relogin_chain": 0, "res_login_ok": 0},
                    "login_ok": {"total": 1091, "steady": 1000, "churn_first": 32, "churn_relogin": 59}},
   "required_fields": ["cycles_started", "logouts_sent", "socket_closed", "relogin_ok",
                       "relogin_fail", "inflight_close", "inflight_relogin", "kick_window_hits"],
