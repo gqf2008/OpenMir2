@@ -361,9 +361,10 @@ async fn pass_fail_time_uses_boot_millis_basis() {
     )
     .parse()
     .expect("PassFailTime 读回非整数");
+    // 子进程在父进程取样之后写库 ⇒ written 可能略大于 boot_now（delta 略负），双侧 ±5s。
     let delta = boot_now.wrapping_sub(written);
     assert!(
-        (0..=5_000).contains(&delta),
+        (-5_000..=5_000).contains(&delta),
         "PassFailTime 必须写开机毫秒 int32（写后 5s 内）：written={written} boot_now={boot_now} delta={delta}（Unix 截断基底会差 10^9 量级）"
     );
     tooth_cleanup("tooth_tb_write");
