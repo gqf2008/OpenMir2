@@ -34,12 +34,15 @@
   T10 `--tier R` + stamp 缺失 ⇒ rc=2 且点名 `binary_identity=missing`（R 级证据缺身份不许 PASS）；
   T11 `--tier L`（默认）+ stamp 缺失 ⇒ rc=0 仅标记；T12 L 级 + stamp 存在 ⇒ build.json=stamp 拷贝。
   T13 `--rng-align bogus` ⇒ rc=2；T14 `--rng-align report` + dry-run ⇒ rc=0 且计划命令自动带 `--rng-log`。
+  T15 judge 对 resume 跳过场景 fail-closed：完整证据 + NOT_ALIGNED 流水 ⇒ rc=2（旧守卫
+     `[ skipped -eq 0 ]` 下 rc=0 假绿）；缺流水 ⇒ rc=2；report 同场景只记录 rc=0。
   （卡 `openmir2-harness-stop-and-evidence`；stamp 路径用 `WINDOW_BUILD_STAMP` 覆盖，不碰真实 target/。）
 
 红检（变异见卡 `openmir2-runbatch-dryrun-password` 的 patch body；T5 的变异见卡
   `openmir2-postrun-drift-tooth-t5` 的 patch body）：
   M1 删掉 `DRY_RUN` 分支（= 退回修复前）⇒ T1 红；M2 真跑分支也放行 ⇒ T2 红；
   M3 把 WRN 改成无条件打印 ⇒ T3 红；M4 把门搬到 `--list` 之前 ⇒ T4 红；
+  M6 把对齐块守卫退回 `[ "$skipped" -eq 0 ]` ⇒ T15.1/T15.2 红（judge 假绿复活）。
   M5 把 run_batch.sh 的跑后复核块退回写死 `load_profile("alt")`（即 F1 修复前形态）⇒
   T5.1..T5.9 除空选中外的命名断言全红（去重行/各 profile 行消失或只剩 alt、ERROR 通道消失、
   空选中不再 die）——实跑并还原，还原后 blob sha 必须等于交付 head（工作树无 MUTATION 残留）。
@@ -513,6 +516,63 @@ def main():
         check("T14 PLAN 带 rng_align=report", "rng_align=report" in out, out[-600:])
         check("T14 自动开 --rng-log（计划命令含 --rng-log）",
               "--rng-log" in out and "自动开 --rng-log" in out, out[-800:])
+        # ---- T15：judge 对 resume 跳过场景必须 fail-closed（评审 47 P2-1）----
+        # 造「同 HEAD 完整证据 + NOT_ALIGNED 流水」的 run-dir ⇒ 场景被 SKIP、对齐仍要跑：
+        #   旧守卫 `[ skipped -eq 0 ]` 会让 judge 根本不出 RNG-ALIGN 行、批次 rc=0 假绿
+        #   （T15.1 恰红，即变异 M6 的牙）；缺流水 ⇒ missing（T15.2 也判红）；
+        #   report 对 SKIP 只记录、批次 rc 不受影响（T15.3，防「report 也吓红」）。
+        def _skip_fixture(rd, with_streams):
+            tab, nl = chr(9), chr(10)
+            scen = os.path.join(rd, "login_only")
+            os.makedirs(scen, exist_ok=True)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT,
+                                  capture_output=True, text=True).stdout.strip()
+            with open(os.path.join(scen, "card-window.json"), "w", encoding="utf-8") as fh:
+                json.dump({"verdict": "PASS", "compare_rc": 0, "report_kind": "compare",
+                           "frames": {"compared": 5},
+                           "artifacts": {"README.txt": "x", "report.json": "x"},
+                           "git_head": head}, fh)
+            if with_streams:
+                for side, arg in (("csharp", 5), ("rust", 6)):
+                    d = os.path.join(scen, side)
+                    os.makedirs(d, exist_ok=True)
+                    with open(os.path.join(d, "rng-stream.tsv"), "w",
+                              encoding="utf-8", newline=nl) as fh:
+                        fh.write("1" + tab + "Next(max)" + tab + ("%d" % arg)
+                                 + tab + "0" + tab + "spawn.create.dir" + nl)
+
+        rd15 = os.path.join(tmp, "t15")
+        _skip_fixture(rd15, True)
+        rc, out, err = run_batch(["--no-preflight", "--no-rebuild", "--rng-align", "judge",
+                                  "--only", "login_only", "--run-dir", rd15],
+                                 with_password=True)
+        check("T15.0 场景确实走 resume 跳过（不是真跑）", "SKIP" in out, out[-400:])
+        check("T15.1 judge + resume 跳过 + 流水 NOT_ALIGNED ⇒ rc=2（不假绿）",
+              rc == 2 and "status=not_aligned" in out and "RNG-ALIGN RED" in out,
+              "rc=%r out=%s err=%s" % (rc, out[-600:], err[-300:]))
+        jl15 = os.path.join(rd15, "batch.jsonl")
+        row15 = open(jl15, encoding="utf-8").read() if os.path.isfile(jl15) else ""
+        check("T15.1 jsonl 记 rng_align status=not_aligned（不再因 SKIP 写 '-'）",
+              '"status": "not_aligned"' in row15, row15[-400:])
+
+        rd15b = os.path.join(tmp, "t15b")
+        _skip_fixture(rd15b, False)
+        rc, out, err = run_batch(["--no-preflight", "--no-rebuild", "--rng-align", "judge",
+                                  "--only", "login_only", "--run-dir", rd15b],
+                                 with_password=True)
+        check("T15.2 judge + resume 跳过 + 缺流水 ⇒ rc=2（missing 也 fail-closed）",
+              rc == 2 and "status=missing" in out and "RNG-ALIGN RED" in out,
+              "rc=%r out=%s err=%s" % (rc, out[-600:], err[-300:]))
+
+        rd15c = os.path.join(tmp, "t15c")
+        _skip_fixture(rd15c, True)
+        rc, out, err = run_batch(["--no-preflight", "--no-rebuild", "--rng-align", "report",
+                                  "--only", "login_only", "--run-dir", rd15c],
+                                 with_password=True)
+        check("T15.3 report + resume 跳过 ⇒ rc=0（只记录、不吓红批次）",
+              rc == 0 and "status=not_aligned" in out,
+              "rc=%r out=%s err=%s" % (rc, out[-600:], err[-300:]))
+
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

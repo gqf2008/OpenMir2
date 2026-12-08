@@ -503,10 +503,11 @@ class InputError(Exception):
     """输入不可比（文件坏 / 行坏 / 两侧不可对齐）。rc=2。"""
 
 
-#: trace 里允许与抽数行混排的**已知**标记行前缀（首列非 int）。
-#: 只收真实存在的：`ISOLATE_ATTACK` 由 C# hook 隔离口径写入（StartupHook.cs:303，无 tab）。
+#: trace 里允许与抽数行混排的**已知**标记行首 token（首列非 int）。
+#: 只收真实存在的：`ISOLATE_ATTACK` 由 C# hook 隔离口径写入（StartupHook.cs:303）。
+#: 按**首 token**匹配（空格 / tab / 裸 token 都认，不依赖尾随分隔符）。
 #: 未知非 int 行一律 rc=2（fail-closed）：宁可判不了，不静默吞坏行。
-KNOWN_MARKERS = ("ISOLATE_ATTACK ",)
+KNOWN_MARKER_TOKENS = ("ISOLATE_ATTACK",)
 
 
 class Row(object):
@@ -577,13 +578,14 @@ class Trace(object):
                     seq = int(parts[0])
                 except ValueError:
                     # 已知标记行（如 `ISOLATE_ATTACK <seed> isolate_sites=<path>`）不进抽数表；
-                    # 未知非 int 首列是坏行 ⇒ rc=2（fail-closed，不静默吞）。
-                    if any(line.startswith(m) for m in KNOWN_MARKERS):
+                    # 按首 token 匹配（空格/tab/裸 token 都认）；未知非 int 首列是坏行 ⇒ rc=2。
+                    first = parts[0].split(None, 1)
+                    if first and first[0] in KNOWN_MARKER_TOKENS:
                         self.markers.append(line)
                         continue
                     raise InputError(
                         "%s:%d: 未知非 int 首行（已知标记只有 %s）: %r"
-                        % (self.path, lineno, ", ".join(m.strip() for m in KNOWN_MARKERS),
+                        % (self.path, lineno, ", ".join(KNOWN_MARKER_TOKENS),
                            line[:160]))
                 if len(parts) < 5:
                     raise InputError("%s:%d: 数据行不足 5 列（seq/kind/arg/result/site）: %r"
@@ -1178,6 +1180,24 @@ def selftest(verbose=False, out=sys.stdout):
         _trace_text([(1, "Next(max)", 8, 0, dir_site_cs)]) + "BOGUS_MARKER x" + chr(10),
         _trace_text([(1, "Next(max)", 8, 0, dir_site_rs)]),
         2,
+    )
+
+    # 17. 绿：标记行用 tab 分隔 ⇒ 仍跳过，rc=0（不依赖尾随空格）。
+    expect(
+        "marker_isolate_tab",
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_cs)])
+        + "ISOLATE_ATTACK" + chr(9) + "123" + chr(9) + "isolate_sites=x" + chr(10),
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)]),
+        0,
+    )
+
+    # 18. 绿：裸 token（无参数）的已知标记行同样跳过，rc=0。
+    expect(
+        "marker_isolate_bare",
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_cs)])
+        + "ISOLATE_ATTACK" + chr(10),
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)]),
+        0,
     )
 
     w = out.write

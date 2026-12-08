@@ -601,8 +601,11 @@ PY
     fi
 
     # ---- RNG 跨侧对齐（接线阶段；默认 off 时不调用）----
+    # resume 跳过的场景**同样要跑**：judge 必须 fail-closed——「跳过」≠「对齐通过」
+    # （评审 47 P2-1：旧守卫 [ skipped -eq 0 ] 会让全 SKIP 的 run-dir 在 judge 下 rc=0 假绿）。
+    # 适配器读既有流水 <out>/{csharp,rust}/rng-stream.tsv；缺流水 ⇒ missing（judge 下判红）。
     local align_mode="$RNG_ALIGN" align_status="-" align_rc=""
-    if [ "$align_mode" != "off" ] && [ "$DRY_RUN" -eq 0 ] && [ "$skipped" -eq 0 ]; then
+    if [ "$align_mode" != "off" ] && [ "$DRY_RUN" -eq 0 ]; then
         local align_line
         align_line=$("$PY" -I -B "$ALIGN_STEP" --scenario-out "$out" --mode "$align_mode" --json 2>>"$logf")
         align_rc=$?
