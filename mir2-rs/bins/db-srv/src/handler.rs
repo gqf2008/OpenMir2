@@ -848,9 +848,7 @@ async fn select_chr(
                 // （LB-05 的真实差异格：索引 UPDATE 失败但 characters SELECT 正常）。
                 // 行是刚读到的 ⇒ 连接必为 Some；`if let` 只是类型层兜底。
                 if let Some(c) = conn.as_mut() {
-                    if let Err(e) =
-                        timed_db(&mut probe, db.record_update_by_on(c, &rec)).await
-                    {
+                    if let Err(e) = timed_db(&mut probe, db.record_update_by_on(c, &rec)).await {
                         log::error(&format!(
                             "选择角色[{}]：写入 SelectID 失败（C# UpdateBy 吞异常、照常回 STARTPLAY）: {e:#}",
                             show(&name)
@@ -860,9 +858,7 @@ async fn select_chr(
             } else if rec.selected == 1 {
                 rec.selected = 0;
                 if let Some(c) = conn.as_mut() {
-                    if let Err(e) =
-                        timed_db(&mut probe, db.record_update_by_on(c, &rec)).await
-                    {
+                    if let Err(e) = timed_db(&mut probe, db.record_update_by_on(c, &rec)).await {
                         log::error(&format!(
                             "选择角色[{}]：清除 SelectID 失败（C# UpdateBy 吞异常）: {e:#}",
                             show(&name)
