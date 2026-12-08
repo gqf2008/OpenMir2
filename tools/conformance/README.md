@@ -528,6 +528,13 @@ python -I -B tools/conformance/compare_runs.py selftest
     `Set-Content -Encoding utf8` 写出，**带 UTF-8 BOM**；`card_window.py` 用
     `encoding="utf-8-sig"` 读（否则真窗口会稳定 rc=2）。
 
+* **对拍 profile 必须有布局 pin（卡 `openmir2-parity-profile-layout-pin-required`）**：加载期
+  （`execute()` 之前、真跑与 `--dry-run` 同一门）核两件——`sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT`
+  为 `0`/`false`，且 rust stack 是 WMI 包装时 `-PinChecks` 含该键。不满足 ⇒ **rc=2 点名 profile
+  （与场景）并给出修法**；`--check-layout-pin` 只跑这道门（通过打印 `LAYOUT-PIN OK`）。`alt` /
+  `window-testdb` 是**未 pin 的窗口基线**（生产布局观察用），不是对拍档。为什么：Rust 默认冻结
+  客户端 10×Word 布局、C# oracle 是 MemoryPack，未 pin 时 ident 52/53/811 必假差（W-A 实锤见
+  `docs/parity-profile-layout-pin-20261208.md`）。
 * **`binaries` 是必需项**：两侧各至少一条非空路径，加载期校验；空列表/缺省直接
   ConfigError（否则会出现「PASS 报告里没有任何二进制 sha256」）。二进制文件缺失时提前
   收尾，但**产物集仍然完整**：`report.json` + `README.txt` + `card-window.json` +
