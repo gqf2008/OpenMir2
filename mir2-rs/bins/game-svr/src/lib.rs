@@ -1595,7 +1595,10 @@ impl Drop for ZoneAliveOnDrop {
 /// 移除门：实体摘除、`actor_id=None`、`stage=Left`，与单区逐项一致）。
 ///
 /// **不在本函数**（区 k 目前不具备前置：1c 之前不能组队/交易/入会、无本区网关帧消费方）：
-/// 行会 `on_disconnect` 通知、交易 `deal_cancel_between`、组队 `party_del_member`、
+/// 行会 `on_disconnect` 的**执行**——本函数只把「谁/旗标/时刻/会名缓存」登记进
+/// `HostLoop.guild_disconnect_outbox`，由区 0 的 [`drain_zone_guild_disconnects`] 用进程级
+/// `GuildManager` 执行（区 k 不复制行会状态机；卡 `openmir2-zone-k-guild-slot-not-cleared`）、
+/// 交易 `deal_cancel_between`、组队 `party_del_member`、
 /// `engine.delete_human`（进程级读档表；落区会话的读档项已在登录回执消耗）、
 /// `shard_router::note_left`（区 k 会话不进片目录）。这些是段 2/3 的**显式差异**，不是静默缺口。
 ///
@@ -1624,6 +1627,7 @@ fn handle_zone_closed(
         shop_sessions,
         sell_off_sessions,
         trade_sessions,
+        guild_disconnect_outbox,
         ..
     } = host;
     // 陈旧早退 + `CloseUser` 的 `bo_soft_close` 置位：与区 0 同一个 guard（T-101/M-12）。
@@ -1635,6 +1639,16 @@ fn handle_zone_closed(
         );
         return false;
     }
+    // **卡 `openmir2-zone-k-guild-slot-not-cleared`**：行会生命周期不属本函数（区 k 无
+    // `GuildManager`）⇒ 只登记「谁/旗标/时刻/会名缓存」，由区 0 的
+    // [`drain_zone_guild_disconnects`] 用正式行会句柄执行。登记必须在
+    // `close_cleanup_residue`（会摘掉会话）之前。
+    queue_zone_guild_disconnect(
+        guild_disconnect_outbox,
+        &*ground_sessions,
+        chr_name,
+        world.clock_ms as i32,
+    );
     online_take(online, chr_name);
     // 存档（实时态，必须在 close_cleanup_residue 之前；与区 0 同序）。
     if let (Some(saved), Some(sg)) = (saves.get(chr_name), ground_sessions.get(chr_name)) {
@@ -2783,7 +2797,9 @@ fn handle_zone_command_on(
     // **卡 `openmir2-zone-cm-softclose-unwired`**：`CM_SOFTCLOSE(1009)` 软关（小退）——与区 0
     // `dispatch_inbound_p0` 的 1009 支**同一 handler**（[`handle_soft_close_cmd`]，不抄第二份）。
     // 实参逐项同源：`wParam = cmd.series`（`==1 ⇒ BoEmergencyClose`）、本区会话表/世界/存档表；
-    // `guild = None`（区 k 的 `Closed` 臂 [`handle_zone_closed`] 本身不带行会生命周期，取舍见卡面）。
+    // `guild = None`：区 k 在本函数里不碰进程级 `GuildManager`；软关成功后由 LOCAL 段执行体
+    // 把断线登记进 `HostLoop.guild_disconnect_outbox`，区 0 的
+    // [`drain_zone_guild_disconnects`] 用正式行会句柄执行（卡 `openmir2-zone-k-guild-slot-not-cleared`）。
     // 置位后 `world.soft_close` = oracle `RunNotice` 的 `BoSoftClose` 支（同 tick `MakeGhost()`）。
     if cmd.ident == mir2_protocol::messages::CM_SOFTCLOSE {
         handle_soft_close_cmd(
@@ -2864,6 +2880,204 @@ fn drain_zone_saves(
         }
     }
     fired
+}
+
+/// **卡 `openmir2-zone-k-guild-slot-not-cleared`**：区 k 的行会断线请求（区线程写、区 0 读）。
+///
+/// 行会状态机（`GuildManager`）是进程级单份、只由区 0 持 `&mut`。按总监裁定「投回区 0
+/// **受控访问**」，区 k **不复制第二份状态机**：区线程只登记「谁、带什么断线旗标、在哪个
+/// 世界钟、会话缓存里的会名」，由区 0 每 tick 在 [`drain_zone_guild_disconnects`] 里用正式
+/// `guild_runtime::on_disconnect` 执行，104 帧按**本区** `online`/`gates` 路由。
+///
+/// 捕获 `guild_name`/`guild_done` 覆盖真实窗口：`handle_zone_closed` 的
+/// `close_cleanup_residue` 会摘会话，而排水要到区 0 的 DB_POLL 段才发生 —— 那时用捕获值
+/// 合成单条 `GuildSession` 视图，`on_disconnect` 的两道门与清槽语义保持不变。
+struct ZoneGuildDisconnectRequest {
+    chr_name: String,
+    /// `PlayObject.BoReconnection`（`CM_SOFTCLOSE` 置真；`Closed` 路径保持会话原值）。
+    bo_reconnection: bool,
+    /// `PlayObject.BoSoftClose`（`CM_SOFTCLOSE` / `CloseUser` 置真）。
+    bo_soft_close: bool,
+    /// 断线时刻（区世界钟 `world.clock_ms as i32`）——`check_save_guild_file` 的 10s/30s 门用它。
+    now_tick: i32,
+    /// 会话缓存 `MyGuild?.GuildName`（路径 B 用它；路径 A 以管理器为准）。
+    guild_name: Option<String>,
+    /// 登记时会话是否已跑过断线生命周期（`guild_done` 双门）。
+    guild_done: bool,
+}
+
+/// **卡 `openmir2-zone-k-guild-slot-not-cleared`**：登记一条区 k 行会断线请求。
+///
+/// - 会话已 `guild_done`（另一条路径已清过）⇒ **不登记**（`guild_done` 双门，防双清）；
+/// - 同 chr 已登记 ⇒ **合并为一条**（旗标/时刻取最新会话态，非空会名覆盖）：
+///   「软关 + 随后 `Closed`」两条路各来一次，合并后排水只执行一次 ⇒ 行会槽**恰好清一次**。
+fn queue_zone_guild_disconnect(
+    outbox: &mut Vec<ZoneGuildDisconnectRequest>,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    chr_name: &str,
+    now_tick: i32,
+) {
+    let Some(sg) = sessions.get(chr_name) else {
+        return;
+    };
+    if sg.guild.guild_done {
+        return;
+    }
+    let fresh = ZoneGuildDisconnectRequest {
+        chr_name: chr_name.to_string(),
+        bo_reconnection: sg.bo_reconnection,
+        bo_soft_close: sg.bo_soft_close,
+        now_tick,
+        guild_name: sg.guild.guild_name.clone(),
+        guild_done: false,
+    };
+    if let Some(q) = outbox.iter_mut().find(|q| q.chr_name == chr_name) {
+        q.bo_reconnection = fresh.bo_reconnection;
+        q.bo_soft_close = fresh.bo_soft_close;
+        q.now_tick = fresh.now_tick;
+        if fresh.guild_name.is_some() {
+            q.guild_name = fresh.guild_name;
+        }
+    } else {
+        outbox.push(fresh);
+    }
+}
+
+/// **卡 `openmir2-zone-k-guild-slot-not-cleared`**：`CM_SOFTCLOSE` 执行后的登记判定
+/// （LOCAL 段执行体调用）。
+///
+/// 与区 0 同口径：只有 `world.soft_close` **真的**把会话从 `InWorld` 送出
+/// （`pre_stage == InWorld` 且事后 `Left`）才跑行会生命周期（区 0 的
+/// [`handle_soft_close_cmd`] 也只在 `Ok(())` 臂调 `on_disconnect`）。
+fn note_soft_close_guild_disconnect(
+    outbox: &mut Vec<ZoneGuildDisconnectRequest>,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    world: &mir2_world_bevy::World,
+    chr_name: &str,
+    pre_stage: Option<mir2_world_bevy::WorldStage>,
+) {
+    if pre_stage != Some(mir2_world_bevy::WorldStage::InWorld) {
+        return;
+    }
+    if world.session(chr_name).map(|s| s.stage) != Some(mir2_world_bevy::WorldStage::Left) {
+        return;
+    }
+    queue_zone_guild_disconnect(outbox, sessions, chr_name, world.clock_ms as i32);
+}
+
+/// **卡 `openmir2-zone-k-guild-slot-not-cleared`**：在一个区 `HostLoop` 上排水行会断线请求
+/// （调用方持本区状态锁）。
+///
+/// 会话还在 ⇒ 直接对**活会话表**跑 `on_disconnect`（`guild_done` 落在真会话上）；会话已被
+/// `close_cleanup_residue` 摘掉 ⇒ 用请求里捕获的会名/`guild_done` 合成单条视图。收件人与
+/// 104 投递都用**本区**的 `online`/`gates`（跨区成员按 A34 口径视为离线）。
+/// 返回 `(chr, outcome)` 供调用方日志/断言；`guild_done` 已真的条目整条跳过。
+fn drain_zone_guild_disconnects_in_host(
+    host: &mut HostLoop,
+    guilds: &mut mir2_world_bevy::GuildManager,
+    store: Option<&mir2_data::guild::GuildStore>,
+    sections: &mir2_data::guild::GuildFileSections,
+    msg_cfg: &guild_runtime::GuildMsgCfg,
+    server_index: i32,
+) -> Vec<(String, guild_runtime::DisconnectOutcome)> {
+    let HostLoop {
+        world,
+        online,
+        ground_sessions,
+        gates,
+        guild_disconnect_outbox,
+        ..
+    } = host;
+    let requests = std::mem::take(guild_disconnect_outbox);
+    let mut done = Vec::new();
+    for req in requests {
+        let live = ground_sessions.contains_key(&req.chr_name);
+        let already_done = ground_sessions
+            .get(&req.chr_name)
+            .map_or(req.guild_done, |sg| sg.guild.guild_done);
+        if already_done {
+            continue;
+        }
+        let guild_ban: std::collections::HashMap<String, bool> = ground_sessions
+            .iter()
+            .map(|(k, sg)| (k.clone(), sg.guild.ban_guild_chat))
+            .collect();
+        #[allow(clippy::needless_borrow)]
+        let guild_rcpt = guild_recipients(&*online, &*world, &guild_ban);
+        let ctx = guild_runtime::DisconnectCtx {
+            chr_name: &req.chr_name,
+            bo_reconnection: req.bo_reconnection,
+            bo_soft_close: req.bo_soft_close,
+            now_tick: req.now_tick,
+            server_index,
+        };
+        let outcome = if live {
+            guild_runtime::on_disconnect(
+                guilds,
+                store,
+                sections,
+                msg_cfg,
+                ground_sessions,
+                &ctx,
+                &guild_rcpt,
+            )
+        } else {
+            // 会话已被摘（`Closed` 清理先于本排水）⇒ 凭请求里捕获的会话缓存重建单条视图。
+            let mut view: std::collections::HashMap<String, guild_cmd::GuildSession> =
+                std::collections::HashMap::new();
+            view.insert(
+                req.chr_name.clone(),
+                guild_cmd::GuildSession {
+                    guild_name: req.guild_name.clone(),
+                    guild_done: req.guild_done,
+                    ..guild_cmd::GuildSession::default()
+                },
+            );
+            guild_runtime::on_disconnect(
+                guilds,
+                store,
+                sections,
+                msg_cfg,
+                &mut view,
+                &ctx,
+                &guild_rcpt,
+            )
+        };
+        send_guild_notices(&outcome.notices, &*online, &*gates);
+        drop(guild_rcpt);
+        log_guild_outcome(&outcome, &req.chr_name);
+        done.push((req.chr_name, outcome));
+    }
+    done
+}
+
+/// **卡 `openmir2-zone-k-guild-slot-not-cleared`**：区 0 每 tick 按区号升序排水**全部区**的
+/// 行会断线请求（站位与 [`drain_zone_saves`] 相邻、同在 DB_POLL 段；区 0 自己的断线路径
+/// 逐字节不变——它不经本队列）。返回实际执行 `on_disconnect` 的条数。
+fn drain_zone_guild_disconnects(
+    host: &ZoneHost,
+    guilds: &mut mir2_world_bevy::GuildManager,
+    store: Option<&mir2_data::guild::GuildStore>,
+    sections: &mir2_data::guild::GuildFileSections,
+    msg_cfg: &guild_runtime::GuildMsgCfg,
+    server_index: i32,
+) -> usize {
+    let mut handled = 0usize;
+    for state in host.zone_states.iter().flatten() {
+        let mut st = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        handled += drain_zone_guild_disconnects_in_host(
+            &mut st.host,
+            guilds,
+            store,
+            sections,
+            msg_cfg,
+            server_index,
+        )
+        .len();
+    }
+    handled
 }
 
 /// **L2-4 段 6a 的装配判定**（纯函数；单测直接覆盖，不读环境、不碰 I/O）。
@@ -44198,6 +44412,7 @@ fn sim_loop(
         pending_local: std::collections::BTreeMap::new(),
         saves,
         zone_save_outbox: Vec::new(),
+        guild_disconnect_outbox: Vec::new(),
         login_tails,
         admission_inputs: std::collections::HashMap::new(),
         aoi_frames_total,
@@ -44544,6 +44759,10 @@ struct HostLoop {
     /// **A32**：区 k 的周期存档出队（`PERSIST_LOCAL` 段写；区 0 的
     /// [`drain_zone_saves`] 取走送进程级 DB 链）。区 0 的实例恒空（`ALL` 不含该段）。
     zone_save_outbox: Vec<ZoneSaveRequest>,
+    /// **卡 `openmir2-zone-k-guild-slot-not-cleared`**：区 k 的行会断线请求出队（区线程登记；
+    /// 区 0 的 [`drain_zone_guild_disconnects`] 用进程级 `GuildManager` 执行——区 k 不复制
+    /// 行会状态机）。区 0 的实例恒空（区 0 自己的断线路径直接跑行会生命周期，不经本队列）。
+    guild_disconnect_outbox: Vec<ZoneGuildDisconnectRequest>,
     login_tails: std::collections::HashMap<String, smframe::EnterWorldInputs>,
     /// 卡 `openmir2-admission-queue-not-reject`：准入等待会话的**进入序列输入源**副本
     /// （见 [`RetainedLogin`]；源数据不是帧，放行时据此重发）。
@@ -44896,6 +45115,7 @@ impl HostLoop {
             pending_local: std::collections::BTreeMap::new(),
             saves: std::collections::HashMap::new(),
             zone_save_outbox: Vec::new(),
+            guild_disconnect_outbox: Vec::new(),
             login_tails: std::collections::HashMap::new(),
             admission_inputs: std::collections::HashMap::new(),
             aoi_frames_total: std::collections::HashMap::new(),
@@ -45214,6 +45434,8 @@ impl HostLoop {
         let mon_gen_host = &mut self.mon_gen_host;
         let mut line_notice_states = &mut self.line_notice_states;
         let mut gates = &mut self.gates;
+        // **卡 `openmir2-zone-k-guild-slot-not-cleared`**：LOCAL 段软关成功后登记行会断线请求。
+        let guild_disconnect_outbox = &mut self.guild_disconnect_outbox;
         let handoff_runtime = &mut self.handoff_runtime;
         // **A35-b**：本 tick 在源区摘下的搬迁包（attach 由驱动在锁外完成）。
         let pending_session_migrations = &mut self.pending_session_migrations;
@@ -45501,6 +45723,14 @@ impl HostLoop {
                                 ..
                             } = ev
                             {
+                                // 软关判定要用「执行前」的舞台（区 0 只在 `world.soft_close`
+                                // 的 `Ok` 臂跑行会生命周期 ⇒ 这里也只认 InWorld → Left 的转换）。
+                                let pre_stage =
+                                    if cmd.ident == mir2_protocol::messages::CM_SOFTCLOSE {
+                                        world.session(chr_name).map(|s| s.stage)
+                                    } else {
+                                        None
+                                    };
                                 let _ = handle_zone_command_on(
                                     world,
                                     displays,
@@ -45520,6 +45750,18 @@ impl HostLoop {
                                     &env,
                                     mon_gen_host.as_mut(),
                                 );
+                                // **卡 `openmir2-zone-k-guild-slot-not-cleared`**：软关真的把
+                                // 会话送出世界 ⇒ 登记行会断线请求（区 0 排水执行；行会槽
+                                // 恰好清一次由 `guild_done` 双门 + 同 chr 合并保证）。
+                                if cmd.ident == mir2_protocol::messages::CM_SOFTCLOSE {
+                                    note_soft_close_guild_disconnect(
+                                        &mut *guild_disconnect_outbox,
+                                        &*sessions,
+                                        &*world,
+                                        chr_name,
+                                        pre_stage,
+                                    );
+                                }
                             }
                         };
                         a6_dispatch_local(
@@ -47167,6 +47409,25 @@ impl HostLoop {
                     glog!(
                         "INF",
                         "区断线存档：本 tick 发出 {fired} 条（DB_SAVEHUMANRCD）"
+                    );
+                }
+            }
+            // **卡 `openmir2-zone-k-guild-slot-not-cleared`**：区 k 线程登记的断线行会请求在这里
+            // 用进程级 `GuildManager` 执行（总监裁定「投回区 0 受控访问」；区 k 不复制状态机）。
+            // 站位 = 断线存档之后、同一 DB_POLL 段；只借区状态锁，与 `drain_zone_saves` 同序。
+            if let Some(host) = zone_host.as_deref() {
+                let done = drain_zone_guild_disconnects(
+                    host,
+                    guilds,
+                    guild_store.as_ref(),
+                    &enter_cfg.guild_sections,
+                    &enter_cfg.guild_msg_cfg,
+                    i32::from(enter_cfg.server_index),
+                );
+                if done > 0 {
+                    glog!(
+                        "INF",
+                        "区 k 行会断线：本 tick 执行 {done} 条（on_disconnect）"
                     );
                 }
             }
@@ -149889,6 +150150,57 @@ mod zone_disconnect_tests {
         assert!(state.save_outbox.is_empty(), "陈旧 Closed 不得生成存档");
         perf_counters::reset_zone_login_counters_for_tests();
     }
+
+    /// **卡 `openmir2-zone-k-guild-slot-not-cleared` · 接线牙**：行会断线请求的两条**区 k 入口**
+    /// 与区 0 的**排水站位**都钉在源码上（防「改实现时把登记/排水删了但行为牙因夹具巧合仍绿」）：
+    ///
+    /// ① [`handle_zone_closed`] 体内必须调 `queue_zone_guild_disconnect(`（Closed 入口）；
+    /// ② LOCAL 段执行体里 `note_soft_close_guild_disconnect(` 必须**在** `CM_SOFTCLOSE` 判等
+    ///    的 400 字节内（软关入口；防「每条命令都登记」或「登记挂到别的 ident」）；
+    /// ③ 区 0 DB_POLL 段必须具备 `let done = drain_zone_guild_disconnects(` 调用，且
+    ///    [`drain_zone_guild_disconnects`] 体内遍历**全部区状态**并调 in_host 实现
+    ///    （防「只吃区 0 / 跳过锁」——与 `a32_production_wiring_is_pinned` 同判据）。
+    #[test]
+    fn zone_k_guild_disconnect_wiring_is_pinned() {
+        let src = include_str!("lib.rs");
+        let hz = src
+            .find("fn handle_zone_closed(")
+            .expect("handle_zone_closed 定义");
+        let hz_end = src[hz..].find("\n}\n").map_or(src.len(), |k| hz + k + 3);
+        assert!(
+            src[hz..hz_end].contains("queue_zone_guild_disconnect("),
+            "区 k 的 Closed 臂必须登记行会断线请求"
+        );
+        let def = src
+            .find("fn note_soft_close_guild_disconnect(")
+            .expect("note_soft_close_guild_disconnect 定义")
+            + "fn note_soft_close_guild_disconnect(".len();
+        let note = src[def..]
+            .find("note_soft_close_guild_disconnect(")
+            .map(|k| def + k)
+            .expect("LOCAL 执行体的软关登记调用");
+        let guard = src[..note]
+            .rfind("cmd.ident == mir2_protocol::messages::CM_SOFTCLOSE")
+            .expect("软关登记必须挂在 CM_SOFTCLOSE 判等之后");
+        assert!(
+            note - guard < 400,
+            "软关登记必须紧跟 CM_SOFTCLOSE 门（防登记挂到别的 ident 上）"
+        );
+        assert!(
+            src.contains("let done = drain_zone_guild_disconnects("),
+            "区 0 DB_POLL 段必须排水区 k 行会断线请求"
+        );
+        let dz = src
+            .find("fn drain_zone_guild_disconnects(")
+            .expect("drain_zone_guild_disconnects 定义");
+        let dz_end = src[dz..].find("\n}\n").map_or(src.len(), |k| dz + k + 3);
+        let body = &src[dz..dz_end];
+        assert!(
+            body.contains("zone_states.iter().flatten()")
+                && body.contains("drain_zone_guild_disconnects_in_host("),
+            "排水必须遍历全部区状态并走 in_host 实现"
+        );
+    }
 }
 
 /// **L2-5 ④a**：区 k 的 World 必须与区 0 是同一份静态地图数据（格子属性/传送点/门）。
@@ -159763,6 +160075,352 @@ mod l2_handoff_tests {
             sess.stage = mir2_world_bevy::WorldStage::InWorld;
         }
         id
+    }
+
+    // ------------------------------------------------------------------
+    // 3.4：区 k 软关/断线行会槽清理（卡 openmir2-zone-k-guild-slot-not-cleared）
+    // ------------------------------------------------------------------
+
+    const ZK_GUILD: &str = "测试会";
+
+    /// 区 k 的生产段集 `M1B_ZONE_PROD` 需要一个**软关命令**在 LOCAL 工作区里（seq=1）。
+    fn guild_tick_io_soft_close(chr: &str, socket: i32) -> TickIo {
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+        let (ctl_tx, ev_ctl_rx) = std::sync::mpsc::channel();
+        drop(ev_tx);
+        drop(ctl_tx);
+        TickIo {
+            ev_rx,
+            ev_ctl_rx,
+            shutdown: ShutdownSignal::Flag(std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            )),
+            inbound_local_buffer: std::collections::VecDeque::from([SeqEvent {
+                seq: 1,
+                ev: GateEvent::Command {
+                    line: 0,
+                    index: 0,
+                    chr_name: chr.to_string(),
+                    socket,
+                    cmd: CommandMessage {
+                        recog: 0,
+                        ident: mir2_protocol::messages::CM_SOFTCLOSE,
+                        param: 0,
+                        tag: 0,
+                        series: 0,
+                    },
+                    tail: Some(String::new()),
+                    tail_raw: None,
+                },
+            }]),
+            inbound_local_carry_prefix: 0,
+            inbound_local_filled: 1,
+            inbound_local_fill_hit: false,
+            inbound_outstanding: None,
+            control_inbox: None,
+        }
+    }
+
+    fn guild_sections_for_test() -> mir2_data::guild::GuildFileSections {
+        mir2_data::guild::GuildFileSections::oracle_defaults()
+    }
+
+    fn guild_msg_cfg_for_test() -> guild_runtime::GuildMsgCfg {
+        guild_runtime::GuildMsgCfg::from_config(&mir2_world_bevy::GuildConfig::default(), false, "")
+    }
+
+    /// 区 k 的「软关经生产 LOCAL 执行体 → 区 0 排水 → 随后 `Closed`」：
+    /// 行会槽**恰好清一次**（`guild_done` 双门不得双清）。
+    ///
+    /// 变异（各自实测）：删 LOCAL 执行体里的 `note_soft_close_guild_disconnect` 调用 ⇒ 首次
+    /// 排水 0 条、槽残留 ⇒ 红；删 `queue_zone_guild_disconnect` 的 `guild_done` 早退 ⇒ `Closed`
+    /// 再登记一条 ⇒ 第二次排水非空 ⇒ 红；删 `drain_zone_guild_disconnects_in_host` 的
+    /// `already_done` 门 ⇒ 第二次排水仍执行 `on_disconnect`（双清）⇒ 红。
+    #[test]
+    fn zone_k_soft_close_then_closed_clears_guild_slot_once() {
+        let _guard = super::l2_handoff_prod_tests::PROD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let mut host = HostLoop::for_zone(zone(1), &[(20, 10)], Some(0), &counter);
+        let _id = seed_full_session_for_host(&mut host, "hero", 901);
+        let cfg = mir2_world_bevy::GuildConfig::default();
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        // oracle `DelHumanObj` 的 `Compare(...)==1` 附注（复刻）：等值成员**不清**，
+        // 差 1 码位的槽才清 ⇒ 夹具用 `herp`（`Compare("herp","hero")==1`）。
+        assert!(guilds.add_guild(ZK_GUILD, "herp", &cfg), "建会");
+        host.ground_sessions
+            .get_mut("hero")
+            .expect("会话在")
+            .guild
+            .guild_name = Some(ZK_GUILD.to_string());
+        let (tx, _rx) = mpsc::unbounded_channel::<SimToGate>();
+        host.gates.insert(0, tx);
+
+        // 软关经生产 LOCAL 段执行体（class=Local ⇒ 立即 exec）。
+        let (mut shared, mut process) = (SharedServices::for_test(), None);
+        let mut io = guild_tick_io_soft_close("hero", 901);
+        let mut scratch = TickScratch::default();
+        let outcome = host.tick_phase_a(
+            &mut shared,
+            &mut process,
+            &mut io,
+            PhaseSet::M1B_ZONE_PROD,
+            &mut scratch,
+            &mut None,
+        );
+        assert_eq!(outcome, TickOutcome::Continue);
+        assert!(
+            host.world
+                .session("hero")
+                .is_some_and(|s| s.stage == mir2_world_bevy::WorldStage::Left),
+            "软关必须把会话送出世界（执行体登记的前提）"
+        );
+        assert_eq!(
+            host.guild_disconnect_outbox.len(),
+            1,
+            "软关成功后必须登记一条行会断线请求（删执行体登记 ⇒ 本断言红）"
+        );
+        {
+            let q = &host.guild_disconnect_outbox[0];
+            assert_eq!(q.chr_name, "hero");
+            assert!(q.bo_reconnection && q.bo_soft_close, "软关旗标必须原样捕获");
+            assert_eq!(
+                q.guild_name.as_deref(),
+                Some(ZK_GUILD),
+                "会话缓存会名必须捕获"
+            );
+        }
+
+        // 区 0 排水（模拟 DB_POLL 段；活会话路径）。
+        let sections = guild_sections_for_test();
+        let msg = guild_msg_cfg_for_test();
+        let done =
+            drain_zone_guild_disconnects_in_host(&mut host, &mut guilds, None, &sections, &msg, 0);
+        assert_eq!(done.len(), 1, "排水必须恰好执行一次 on_disconnect");
+        assert_eq!(
+            done[0].1.cleared.as_deref(),
+            Some("herp"),
+            "行会成员槽必须被清掉（quirk：差 1 码位的成员名才命中）"
+        );
+        assert!(
+            done[0].1.notices.is_empty(),
+            "软关（BoReconnection=true）= 路径 B ⇒ 无 104"
+        );
+        assert!(guilds.member_of_guild("hero").is_none(), "管理器里槽已清");
+        assert!(host.guild_disconnect_outbox.is_empty(), "排水后出队清空");
+        assert!(
+            host.ground_sessions["hero"].guild.guild_done,
+            "活会话上必须落 guild_done（双门）"
+        );
+
+        // 随后同一会话 `Closed`：guild_done 门 ⇒ 不再登记、不再清。
+        let mut st = ZoneState {
+            host,
+            ticks_done: 0,
+            save_outbox: Vec::new(),
+            alive: std::sync::atomic::AtomicBool::new(true),
+        };
+        assert!(
+            handle_zone_closed(&mut st, "hero", 0, 901, &[]),
+            "在线项匹配的 Closed 必须被处理"
+        );
+        assert!(
+            st.host.guild_disconnect_outbox.is_empty(),
+            "guild_done 之后 Closed 不得再登记（双门；删早退 ⇒ 红）"
+        );
+        let done2 = drain_zone_guild_disconnects_in_host(
+            &mut st.host,
+            &mut guilds,
+            None,
+            &sections,
+            &msg,
+            0,
+        );
+        assert!(done2.is_empty(), "槽不得被清第二次（双清牙）");
+        assert!(guilds.member_of_guild("hero").is_none());
+    }
+
+    /// 区 k 的「软关 → 排水前先来 `Closed`」：两条路径的请求**合并为一条**，排水一次、
+    /// 槽清一次；会话已被摘 ⇒ 走捕获值合成的单条视图（路径 B，无 104）。
+    ///
+    /// 变异：删同 chr 合并（改成无条件 push）⇒ `Closed` 后出队变 2 条 ⇒ 红；删合成视图里的
+    /// `guild_name` 捕获 ⇒ `on_disconnect` 取不到会 ⇒ `cleared` 为 None ⇒ 红。
+    #[test]
+    fn zone_k_soft_close_and_closed_merge_into_one_request() {
+        let _guard = super::l2_handoff_prod_tests::PROD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let mut host = HostLoop::for_zone(zone(1), &[(20, 10)], Some(0), &counter);
+        let _id = seed_full_session_for_host(&mut host, "hero", 901);
+        let cfg = mir2_world_bevy::GuildConfig::default();
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        // 同前：`herp` 与 `hero` 差 1 码位 ⇒ 命中 oracle `Compare(...)==1` 的清槽支。
+        assert!(guilds.add_guild(ZK_GUILD, "herp", &cfg));
+        host.ground_sessions
+            .get_mut("hero")
+            .expect("会话在")
+            .guild
+            .guild_name = Some(ZK_GUILD.to_string());
+        let (tx, _rx) = mpsc::unbounded_channel::<SimToGate>();
+        host.gates.insert(0, tx);
+
+        let (mut shared, mut process) = (SharedServices::for_test(), None);
+        let mut io = guild_tick_io_soft_close("hero", 901);
+        let mut scratch = TickScratch::default();
+        let _ = host.tick_phase_a(
+            &mut shared,
+            &mut process,
+            &mut io,
+            PhaseSet::M1B_ZONE_PROD,
+            &mut scratch,
+            &mut None,
+        );
+        assert_eq!(host.guild_disconnect_outbox.len(), 1, "软关登记");
+
+        // 排水前先来 Closed（会话还在，guild_done 仍 false）⇒ 合并，不得新增条目。
+        let mut st = ZoneState {
+            host,
+            ticks_done: 0,
+            save_outbox: Vec::new(),
+            alive: std::sync::atomic::AtomicBool::new(true),
+        };
+        assert!(handle_zone_closed(&mut st, "hero", 0, 901, &[]));
+        assert!(
+            !st.host.ground_sessions.contains_key("hero"),
+            "前置：Closed 已把会话摘掉（排水走合成视图）"
+        );
+        assert_eq!(
+            st.host.guild_disconnect_outbox.len(),
+            1,
+            "同 chr 必须合并为一条（删合并 ⇒ 此处 2 ⇒ 红）"
+        );
+
+        let sections = guild_sections_for_test();
+        let msg = guild_msg_cfg_for_test();
+        let done = drain_zone_guild_disconnects_in_host(
+            &mut st.host,
+            &mut guilds,
+            None,
+            &sections,
+            &msg,
+            0,
+        );
+        assert_eq!(done.len(), 1, "合并后只执行一次");
+        assert_eq!(
+            done[0].1.cleared.as_deref(),
+            Some("herp"),
+            "合成视图必须带捕获的会名（否则 on_disconnect 取不到会 ⇒ 不清槽）"
+        );
+        assert!(
+            done[0].1.notices.is_empty(),
+            "BoReconnection=true ⇒ 路径 B ⇒ 无 104"
+        );
+        assert!(guilds.member_of_guild("herp").is_none());
+    }
+
+    /// 区 k 的**仅 `Closed`** 路径：请求捕获「谁/旗标/会名」，排水时按路径 A 发 104/SS_208
+    /// 并清槽（与区 0 的 `Closed` 臂同语义）。
+    ///
+    /// 变异：删 `handle_zone_closed` 的登记 ⇒ 排水 0 条 ⇒ 红；把 `now_tick` 写死不取
+    /// `world.clock_ms` ⇒ 本用例的时钟断言红（防止「捕获了但没用断线时刻」）。
+    #[test]
+    fn zone_k_closed_queues_and_drains_path_a_notice() {
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let host = HostLoop::for_zone(zone(1), &[(20, 10)], Some(0), &counter);
+        let mut st = ZoneState {
+            host,
+            ticks_done: 0,
+            save_outbox: Vec::new(),
+            alive: std::sync::atomic::AtomicBool::new(true),
+        };
+        let _id = seed_full_session_for_host(&mut st.host, "hero", 901);
+        st.host.world.clock_ms = 12_345;
+        let cfg = mir2_world_bevy::GuildConfig::default();
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        assert!(guilds.add_guild(ZK_GUILD, "hero", &cfg));
+        st.host
+            .ground_sessions
+            .get_mut("hero")
+            .expect("会话在")
+            .guild
+            .guild_name = Some(ZK_GUILD.to_string());
+        let (tx, _rx) = mpsc::unbounded_channel::<SimToGate>();
+        st.host.gates.insert(0, tx);
+
+        assert!(handle_zone_closed(&mut st, "hero", 0, 901, &[]));
+        assert_eq!(st.host.guild_disconnect_outbox.len(), 1, "Closed 必须登记");
+        {
+            let q = &st.host.guild_disconnect_outbox[0];
+            assert!(
+                !q.bo_reconnection && q.bo_soft_close,
+                "CloseUser 只置 BoSoftClose"
+            );
+            assert_eq!(q.now_tick, 12_345, "断线时刻必须取世界钟");
+            assert_eq!(q.guild_name.as_deref(), Some(ZK_GUILD));
+        }
+        let sections = guild_sections_for_test();
+        let msg = guild_msg_cfg_for_test();
+        let done = drain_zone_guild_disconnects_in_host(
+            &mut st.host,
+            &mut guilds,
+            None,
+            &sections,
+            &msg,
+            0,
+        );
+        assert_eq!(done.len(), 1);
+        let out = &done[0].1;
+        assert!(
+            out.cleared.is_none(),
+            "oracle `DelHumanObj` 的 `Compare(...)==1` 附注：等值成员不清槽（复刻，不是本卡要修的）"
+        );
+        assert!(
+            out.ss208.is_some(),
+            "路径 A（!BoReconnection && BoSoftClose）必须产 SS_208 载荷"
+        );
+        assert_eq!(
+            guilds.member_of_guild("hero"),
+            Some(ZK_GUILD),
+            "等值成员必须仍在（quirk 不清）"
+        );
+    }
+
+    /// 软关判定门：会话执行前不在 `InWorld`（或在执行后没有落到 `Left`）⇒ **不登记**
+    /// （区 0 的同一 handler 也只在 `world.soft_close` 的 `Ok` 臂跑行会生命周期）。
+    ///
+    /// 变异：删 `note_soft_close_guild_disconnect` 的 `pre_stage == InWorld` 门 ⇒ 前置为
+    /// `Left` 的用例也登记 ⇒ 红。
+    #[test]
+    fn soft_close_note_requires_in_world_transition() {
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let mut host = HostLoop::for_zone(zone(1), &[(20, 10)], Some(0), &counter);
+        let _id = seed_full_session_for_host(&mut host, "hero", 901);
+        host.ground_sessions
+            .get_mut("hero")
+            .expect("会话在")
+            .guild
+            .guild_name = Some(ZK_GUILD.to_string());
+        let mut outbox: Vec<ZoneGuildDisconnectRequest> = Vec::new();
+        // 前置就不是 InWorld ⇒ 不登记。
+        note_soft_close_guild_disconnect(
+            &mut outbox,
+            &host.ground_sessions,
+            &host.world,
+            "hero",
+            Some(mir2_world_bevy::WorldStage::NotInWorld),
+        );
+        assert!(outbox.is_empty(), "前置非 InWorld 不得登记");
+        // 无会话 ⇒ 不登记。
+        note_soft_close_guild_disconnect(
+            &mut outbox,
+            &host.ground_sessions,
+            &host.world,
+            "ghost",
+            Some(mir2_world_bevy::WorldStage::InWorld),
+        );
+        assert!(outbox.is_empty(), "无会话不得登记");
     }
 
     // ------------------------------------------------------------------
