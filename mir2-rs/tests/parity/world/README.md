@@ -216,3 +216,25 @@ cargo run -p mir2-world-bevy --release --bin drop_bench -- --redcheck    # 追�
 `mir2-world-bevy`。三份 golden 对拍 **diff = 0**；**P99 已劣化并登记**（根因：bevy
 `World::get` 的 entity→location→row 间接层落在 AOI 热路径；绝对值 P99 ≤ 5ms，M5 ≤100ms 仍 GREEN）。
 细节、阳性对照与裁决项见 `S1迁移报告.md`。
+
+## 同格推挤（dup 段）——`same_cell_push.json`（卡 `openmir2-window-samecell-fixture`）
+
+S4d-3/P3 的「同格推挤」原先只有 Rust 单测的录制向量（3 名玩家同格 `(5,5)`），**双栈对拍**是 W-A
+窗口的覆盖缺口（既有 golden 里唯一的同格是 `basic` 的「活人走进 ghost 格」，不是两名活玩家）。
+本场景补上直接判据：
+
+- 夹具：3 名活玩家同格 `(32,32)`，84 tick，无命令（推挤由 dup 段产生，不靠 walk）。
+- oracle 段：`PlayObject.Message.cs:263-283`（3s 检查门 → `GetXYObjCount` → `BoDuplication`/
+  `DupStartTick` → 推挤门 `(count>=3 && elapsed>3000 || count==2 && elapsed>10000) && elapsed<20000`
+  → `CharPushed(RandomByte(8),1)`）。C# 侧在 `WorldGolden` 的「死亡结算后、AOI 前」插入同一段，
+  与 Rust `TickStage::SimDup` 同序；`GetStartPoint()` 只写 Home 坐标、零取数，两侧都不建模（已登记）。
+- 期望（两侧同 seed 42）：tick 16 首次过 3s 门只置位；tick 32 一号 `RandomByte(8)=5`（DownLeft）
+  ⇒ 推到 `(31,33)`；tick 80 二号 `=1`（UpRight）⇒ 推到 `(33,31)`；三号不动。
+- 生成与判据：
+
+```bash
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -- same_cell_push.json
+cargo test -p mir2-parity-tests --test world_aoi_parity   # 含金标准自检 + 「摆开必不动」红检
+```
+
+真机探针（run_batch 场景）仍属窗口项待排，不在本卡。

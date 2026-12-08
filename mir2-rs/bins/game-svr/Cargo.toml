@@ -20,6 +20,7 @@ all = "deny"
 frame-src = ["dep:sha2"]
 
 [dependencies]
+mir2-logfmt = { path = "../../crates/logfmt" }
 # **A43e**：全局分配器换成 mimalloc。依据（2026-11-25 8 区/1000 人）：区线程执行段
 # `cpu ≈ wall`（93.75 vs 96.7 ms）而总量恒定 ≈370 事件/tick，单价随**线程数**上升 ⇒
 # Windows 默认堆（进程堆临界区）的跨线程争用是本次容量瓶颈；换分配器**不改任何语义**。
