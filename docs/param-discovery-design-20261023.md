@@ -8,6 +8,7 @@
   是**上一版的历史记录**，已被 §2.5 取代；`combat_hit`（`target_*` / `hit_dir`）仍不可推导。
 - 红线（卡 acceptance）：推导不出就 fail-closed（`scenario-error`，rc=2），**绝不**用默认值/猜值；不改任何场景的 `required` 声明。
 - 口径纪律（返工后）：**「推导」与「规则」严格分栏**。规则 = 部署经验假设，必须显式标注并写清代价；推导 = 帧语义 + oracle 出处。
+- **产物现场缺失登记（2026-12-08，卡 `openmir2-parity-pickup-npc-refresh`）**：本文引用的 `runs/w24-*`（如 `w24-csharp-npc_auto` / `w24-rust-npc_auto`）产物不在 `E:/tmp/conformance/runs/` 现场，仅存于历史/归档；按缺失登记，不再作为可复现证据路径。
 
 ## 1. 现状
 

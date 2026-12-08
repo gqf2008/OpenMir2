@@ -1776,7 +1776,7 @@ def scenario_placement(path):
 
 
 BLOCKED_REQUIRED = ("reason",)
-BLOCKED_OPTIONAL = ("missing_fixture",)
+BLOCKED_OPTIONAL = ("missing_fixture", "not_in_run3_reason")
 
 
 def scenario_blocked(path):
@@ -1789,7 +1789,12 @@ def scenario_blocked(path):
 
     schema（与 `tools/probe/mir2_probe.py::_check_blocked` 同口径，两处各自 fail-closed）：::
 
-        "blocked": {"reason": "<非空 str>", "missing_fixture": "<str，可选>"}
+        "blocked": {"reason": "<非空 str>", "missing_fixture": "<str，可选>",
+                    "not_in_run3_reason": "<非空 str|对象，可选>"}
+
+    `not_in_run3_reason` 是 `blocked_sources_check.py` 读取的结构化封存理由
+    （`{reason, evidence[]}`）；probe 已接受（卡 `openmir2-probe-blocked-schema-align`），
+    本工具与其同口径，否则同一封存场景一个门合法、另一个门误报「unknown key」ConfigError。
 
     与 required/computed/placement 一样**重读场景文件**：不依赖 probe 那一侧是否跑过。
     """
@@ -1817,7 +1822,17 @@ def scenario_blocked(path):
     if mf is not None and (not isinstance(mf, str) or not mf.strip()):
         raise ConfigError("%s: scenario.blocked.missing_fixture 给了就必须是非空字符串"
                           "（实际 %r）" % (path, mf))
-    return {"reason": reason, "missing_fixture": mf or ""}
+    # 与 probe `_check_blocked` 同口径（卡 openmir2-probe-blocked-schema-align）：
+    # `not_in_run3_reason` 是 blocked_sources_check 读取的结构化封存理由
+    # （{reason, evidence[]}）；只补「接受 + 非空」，空串/空对象/其它类型仍点名本键 fail-closed。
+    nr3 = bl.get("not_in_run3_reason")
+    if nr3 is not None:
+        nr3_ok = ((isinstance(nr3, str) and bool(nr3.strip()))
+                  or (isinstance(nr3, dict) and bool(nr3)))
+        if not nr3_ok:
+            raise ConfigError("%s: scenario.blocked.not_in_run3_reason 给了就必须是"
+                              "非空字符串或非空对象（实际 %r）" % (path, nr3))
+    return {"reason": reason, "missing_fixture": mf or "", "not_in_run3_reason": nr3}
 
 
 # ---------------------------------------------------------------------------
@@ -6443,6 +6458,12 @@ def execute(cfg):
     if blocked:
         summary["blocked"] = {"reason": blocked["reason"],
                               "missing_fixture": blocked["missing_fixture"] or ""}
+        if blocked.get("not_in_run3_reason") is not None:
+            # 结构化封存理由原样落盘（dict 时含 evidence[]），供窗口批次机读。
+            summary["blocked"]["not_in_run3_reason"] = blocked["not_in_run3_reason"]
+            summary["notes"].append("not_in_run3_reason: %s"
+                                    % json.dumps(blocked["not_in_run3_reason"],
+                                                 ensure_ascii=False))
         summary["notes"].append("scenario is BLOCKED: %s" % blocked["reason"])
         summary["notes"].append("missing_fixture: %s"
                                 % (blocked["missing_fixture"] or "(场景未声明)"))
@@ -11018,6 +11039,70 @@ def selftest():
             and any(c["step"] == "stack" for c in s_bok["commands"]),
             "BL-4 无 blocked => 仍 rc=0 并照常预览（不误伤，实际 %s/%s）"
             % (s_bok["exit_code"], s_bok["verdict"]))
+
+        # 19e) 结构化 `blocked.not_in_run3_reason`（卡 openmir2-probe-blocked-schema-align 同口径）：
+        #      probe 已接受 {reason, evidence[]}，本工具过去当未知键拒绝 => 同一封存场景一个门合法、
+        #      另一个门误报 ConfigError。合法（非空 str 或非空对象）=> 干净 BLOCKED（rc=2、不建 out、
+        #      原样落盘）；非法（空串/空对象/其它类型）=> 点名本键的 ConfigError。5 个真实封存场景
+        #      （pickup_item / clearmapmon_t118 / combat_hit / combat_strike / p21_unequip）都用对象形。
+        b_nr3 = {"reason": "结构性不可判", "evidence": [{"kind": "path", "value": "src/x.cs"}]}
+        scen_nr3 = write_scen({
+            "name": "selftest_blocked_nr3",
+            "blocked": {"reason": b_reason, "not_in_run3_reason": b_nr3},
+            "steps": [{"send": {"ident": 3030, "text": "@时间"}},
+                      {"wait_for": 100}],
+        }, "blocked-nr3")
+        fresh_log()
+        out_nr3 = os.path.join(tmp, "run-blocked-nr3")
+        try:
+            s_nr3 = execute(base_cfg(out_nr3, _selftest_profile(tmp, stub, log),
+                                     scenario=scen_nr3, dry_run=True))
+            nr3_ok = (s_nr3["exit_code"] == 2 and s_nr3["verdict"] == "BLOCKED"
+                      and s_nr3["blocked"].get("not_in_run3_reason") == b_nr3
+                      and any("not_in_run3_reason:" in n for n in s_nr3["notes"])
+                      and not os.path.exists(out_nr3) and not read_log().strip())
+            nr3_detail = s_nr3["verdict"]
+        except ConfigError as e:
+            # 消费端没补该键时 scenario_blocked 会抛 ConfigError；捕获成红断言（不是崩溃），
+            # 让「删掉 BLOCKED_OPTIONAL 里的 not_in_run3_reason」这条变异被点名。
+            nr3_ok = False
+            nr3_detail = "ConfigError: %s" % str(e)[:100]
+        chk(nr3_ok,
+            "BL-5 blocked 带结构化 not_in_run3_reason（对象）=> 干净 BLOCKED 且原样落盘（%s）"
+            % nr3_detail)
+        scen_nr3s = write_scen({
+            "name": "selftest_blocked_nr3_str",
+            "blocked": {"reason": b_reason, "not_in_run3_reason": "结构性不可判"},
+            "steps": [{"wait_for": 100}],
+        }, "blocked-nr3-str")
+        fresh_log()
+        try:
+            s_nr3s = execute(base_cfg(os.path.join(tmp, "run-blocked-nr3-str"),
+                                      _selftest_profile(tmp, stub, log),
+                                      scenario=scen_nr3s, dry_run=True))
+            nr3s_ok = s_nr3s["exit_code"] == 2 and s_nr3s["verdict"] == "BLOCKED"
+            nr3s_detail = s_nr3s["verdict"]
+        except ConfigError as e:
+            nr3s_ok = False
+            nr3s_detail = "ConfigError: %s" % str(e)[:100]
+        chk(nr3s_ok,
+            "BL-5b blocked 带结构化 not_in_run3_reason（str）=> 干净 BLOCKED（%s）"
+            % nr3s_detail)
+        for label, bad_nr3 in (("空串", "  "), ("空对象", {}), ("非 str/对象", 5)):
+            fresh_log()
+            err_nr3 = ""
+            try:
+                execute(base_cfg(os.path.join(tmp, "run-blocked-nr3-bad"),
+                                 _selftest_profile(tmp, stub, log),
+                                 scenario=write_scen({"name": "bad", "blocked": {
+                                     "reason": "x", "not_in_run3_reason": bad_nr3},
+                                     "steps": [{"wait_for": 658}]}, "badnr3"),
+                                 dry_run=True))
+            except ConfigError as e:
+                err_nr3 = str(e)
+            chk("not_in_run3_reason" in err_nr3 and not os.path.exists(log),
+                "BL-6 blocked.not_in_run3_reason 非法（%s）=> 点名本键 ConfigError（%r）"
+                % (label, err_nr3[:80]))
 
         # 20b) 夹具前置声明 `requires`（卡 `openmir2-scenario-fixture-precondition`）：
         #      场景显式声明「需要 magic 夹具」时，**加载期**按生效 profile 逐侧核段；
