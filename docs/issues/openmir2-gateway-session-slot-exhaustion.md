@@ -107,3 +107,14 @@ grep -c "禁止连接\|获取登陆服务失败" <run>/logs/login-gate.out.log
 
 - Q1–Q3 无差异（复核同意）。
 - Q4：issue 的 `unattributable`「2000 无法从代码判定」**现可关闭**——依据 §4.2；建议后续状态条目在卡面注记「已被 w33/w34/w35/10k 归档归因」，不再需要专门的确认轮。
+
+## 7. 已知问题登记（送 Owner 已知问题清单）
+
+**KI：login-gate 正常断开会话槽泄漏 ⇒ 累计约 10_000 次正常登出后拒绝一切新登录**
+
+- **现象（玩家可见）**：同一 login-gate 进程寿命内，累计约 10_000 次正常断开（每次正常登出/客户端关闭计一次）之后，**所有后续登录在网关入口被拒**——客户端表现为登录连接反复失败/卡住；网关日志出现 DEBUG「获取登陆服务失败。」，socket 留开但不建会话（`rejected_loop`，后续入站只打 WRN「非法攻击」）。
+- **触发条件**：单进程累计正常断开 ≥ 10_000，且其间没有发生「下行（LoginSrv）断链」或「进程重启」。空闲超时只能回收「仍存活但超时」的会话，救不了已断开留下的陈旧槽。
+- **根因（oracle 行为，照抄）**：oracle `src/LoginGate/Services/ServerService.cs` 的 `ServerSocketClientDisconnect` 只 `CloseSession`、不写 `SessionArray`；`src/LoginGate/TimedService.cs` 的 `ProcessDelayMsg` 以 `ConnectionId` 反查会话，断开后查不到 ⇒ 陈旧槽永不清理。本仓 `mir2-rs/bins/login-gate/src/slots.rs` 按行为等价照抄，牙 `normal_disconnect_leaks_slot` 钉住。
+- **影响面**：仅 login-gate 角色进程；sel-gate 上限不可达、game-gate 断开即回收，不受影响。生产可达性 = 进程寿命内正常登出是否累计到 10_000。
+- **处置**：本卡不改（行为等价优先于修 bug）；运维缓解（周期重启 login-gate 或阈值告警）按总监安排另开卡。
+- **证据**：§4.2 的 10k 实验单进程 `accepted=10_000 full=0`（阈值边界现场）；第 10_001 个走 `Admission::Full` 的分支已有构造级用例覆盖。
