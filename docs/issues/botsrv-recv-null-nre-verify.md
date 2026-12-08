@@ -8,7 +8,7 @@
 
 - 卡面 NRE（`SM_MOVEFAIL` → `ActionFailed` 首行 `MShare.MySelf.m_boUseCboLib`）**在 master 已被两笔修复覆盖**：
   - `e9cd15dbf`（2026-11-23 11:30）：`RobotPlayer.Operate.cs` 的 `SM_MOVEFAIL` 分支入口加 `if (MShare.MySelf == null) break;`（与「丢弃该帧」等价）；`--selftest-recv-null-context` 新增 movefail 用例。提交内红→绿：撤门控 2 FAIL/rc=1，恢复 42 PASS/rc=0。
-  - `3c20e9847`（2026-11-23 12:04）：per-bot `_leftWorld` 类级门禁——`AppLogout` 置位、`DecodeMessagePacket` 世界 `switch` 之前单点 `return`，把「软关/小退后的残留世界帧」整段丢弃；新自检 `--selftest-leftworld-gate`（L1–L7）。
+  - `3c20e9847`（2026-11-23 12:04）：per-bot `_leftWorld` 类级门禁——`AppLogout` 置位、`DecodeMessagePacket` 世界 `switch` 之前单点 `return`，把「软关/小退后的残留世界帧」整段丢弃；新自检 `--selftest-leftworld-gate`（L1–L7b；L7c 为注释级位置约束）。
   - 本卡 issue 建于 2026-11-22，早于两笔修复；同族卡名 `openmir2-botsrv-movefail-recv-null` / `openmir2-botsrv-recv-null-residual` / `openmir2-botsrv-recv-null-leftworld-gate`。
 - **根因（对本卡归档的解释）不是显式软关**：1z-2350 的 bots.log 无「软关 / M1SOFTCLOSE / AppLogout」行；实际触发面是 **`SM_STRUCK` 自己受击 → `AppLogout()`**：`MShare.OpenAutoPlay` 默认 true（`MShare.cs` 的 `OpenAutoPlay`；服务器配置处理 `ClientGetServerConfig` 里再置 true），`RobotPlayer.Operate.cs` 的 `SM_STRUCK` 分支在自受击时调用 `AppLogout()`（同点已计 `relog_on_struck`）；`AppLogout → PlayScene.ClearActors()` 把本 bot 的 `MyActor` 置 null（并清 `MShare.MySelf`）⇒ 紧随其后的残留/在途 `SM_MOVEFAIL`（ident 28；「跑向目标怪物」期间最高频的自身帧）进世界分支时 `MShare.MySelf == null` ⇒ `ActionFailed` 首行 NRE。攻击波次越多、受击小退越多 ⇒ 6→37→145 的单调上升与窗口内受击密度一致（机制级解释；当时尚无 `relog_on_struck` 观测面，11-23 才加）。
 - **负 TickCount 同族排除**：NRE 路径无 tick 哨兵比较——`ActionFailed` 仅在 `ActionFailLockTime = MShare.GetTickCount()` 处读时钟，解码/门禁无 tick 门。同族负 tick 自锁分别在软关武装（`4f5c0897b`）、动作探针（`b33be897c`）、loadgate rtime（`088147522`）修复，与本次 NRE 无因果。
@@ -31,7 +31,7 @@
   - `RECVNULL PASS null-movefail-direct-no-throw no-exception`
   - `RECVNULL PASS null-movefail-no-recv-error delta null=0 other=0 index=0`
   - `RECVNULL PASS nonull-movefail-side-effects-and-send tx=-1 ty=-1 cbolib=False sent=True`
-- `BotSrv.exe --selftest-leftworld-gate`：**rc=0，`LEFTWORLD SELFTEST PASS`**（L1–L7 全 PASS；L6 即「受击小退清 actor + census 零增长」）。
+- `BotSrv.exe --selftest-leftworld-gate`：**rc=0，`LEFTWORLD SELFTEST PASS`**（L1–L7b，共 11 PASS；L7c 为注释级位置约束、无运行用例；L6 即「受击小退清 actor + census 零增长」）。
 - 两个自检均**不起服务/不连端口**。
 
 ## 3. 遗留（建议另卡，不在本卡改）
