@@ -1,0 +1,29 @@
+{
+  "width": 64,
+  "height": 64,
+  "ticks": 84,
+  "entities": [
+    {
+      "id": 1,
+      "x": 32,
+      "y": 32,
+      "view_range": 12,
+      "race": 0
+    },
+    {
+      "id": 2,
+      "x": 32,
+      "y": 32,
+      "view_range": 12,
+      "race": 0
+    },
+    {
+      "id": 3,
+      "x": 32,
+      "y": 32,
+      "view_range": 12,
+      "race": 0
+    }
+  ],
+  "commands": []
+}
