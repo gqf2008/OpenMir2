@@ -32,6 +32,23 @@ python tools/botload/verify_artifacts.py tests/loadgate/load-*/artifacts.sha256.
 powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestRed   # 红检：无监听端口必须判红
 ```
 
+### C# oracle 臂（卡 `openmir2-loadgate-oracle-stack-mode`，84 设计单 §2）
+
+`-StackKind oracle` 把同一套度量跑在 **C# 参考私栈** 上；默认 `rust` 臂行为不变（遇 C# GameSrv 仍无条件拒）。
+
+```powershell
+# 显式声明臂 + 私栈根 + 显式端口（oracle 臂三条硬门：-Port 必须显式、-StackRoot 非空且非 E:\MirServer 子树、LoginGate 端口属主 exe 必须落在 root 下）
+powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 `
+  -StackKind oracle -StackRoot E:/tmp/conformance/csharp-root -Port 17000 -Tiers 20 -HoldSec 60 -Criteria "login,conn"
+powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestStackKind   # 两向自测（无栈）
+```
+
+- **判据表**：`login / conn / no_resp / in_world / crash / OOM` 有效；`tick` 只采不判（P50/P99 阈值是 Rust 验收线，oracle 臂若传 tick 会被移除并打印 `ORACLE_TICK_NOT_JUDGED`）；`internal` 沿用默认白名单（分臂白名单为跟进项）。
+- **标注（硬要求）**：`load_gate_summary.json` 顶层 `stack_kind` / `certification_eligible=false` / `stack_identity{root,start_script,game_exe_sha256,login_gate_pid,login_gate_path}`；每档 `report.json` 同加 `stack_kind`、`certification_eligible=false`、`caliber` 前缀 `[oracle]`；`RESULT` 行尾带 `stack_kind=oracle certification_eligible=false`。
+- **栈闸门**：oracle 臂要求 C# GameSrv 在跑（`oracle_gamesvr_absent`）、不得与 Rust game-svr 同存（`both_stacks`）、生产根拒绝（`production_root_refused`）、端口属主不匹配（`port_owner_root_mismatch`）。
+- oracle 数据只作参照分布，**不得**当 Rust 验收结论，也不得与 Rust 臂混并（84 §2.4）。
+- **Stop 分支注意**：`Stop-OwnStack` 用 `& powershell … *> file` 调停止脚本，前提是 `-Stop` 同步返回、不派生后台孙进程（实测 `start-csharp.ps1 -Stop` 返回并写 stack-stop.log）；**不得把 -Stop 改成会派生常驻孙进程的实现**——那会重现「孙进程继承管道写端 ⇒ 调用方永挂」的已知风险（见 load_gate 文件头的管道互锁注释）。
+
 ## 口径（与 M2 的 p99-baseline **同一份**，两侧共用）
 
 | 指标 | 定义 | 来源 |

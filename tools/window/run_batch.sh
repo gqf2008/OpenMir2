@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # -*- coding: utf-8 -*-
-# run_batch.sh — 窗口 run-3 一键续跑（场景数**以清单为准**，不硬编码；alt/window-magic 混合）· 卡 openmir2-window-run2-prep
+# run_batch.sh — 窗口 run-3 一键续跑（场景数**以清单为准**，不硬编码；window-layout/window-magic 混合，**全部 pinned**）· 卡 openmir2-window-run2-prep
 #
 # 一条命令完成：release 重建 + head/sha256 对齐 → 私栈/两坑/pin 前置自检
 #                → 按清单逐场景跑 card_window.py → 每个场景落 report/card-window/README
@@ -25,13 +25,15 @@
 #   bash tools/window/run_batch.sh --rng-log          # 每侧落 RNG 流水并校验（缺账本/无 site ⇒ 该场景 rc=2）
 #   bash tools/window/run_batch.sh --tier R           # R 级窗口：build stamp 缺失 ⇒ rc=2（binary_identity=missing；L 级仅标记）
 #   bash tools/window/run_batch.sh --run-dir E:/tmp/window/run3 --timeout-sec 2700
+# 对拍 profile 必须启用布局 pin（rust env MIR2_CLIENT_ABILITY_LAYOUT=0 + WMI -PinChecks/-PinLog）；
+#   alt / window-testdb 是未 pin 的窗口基线 ⇒ 加载期逐行 rc=2 点名（卡 openmir2-parity-profile-layout-pin-required）。
 #
 # 退出码：0 = 所有选中场景都产出了 PASS/FAIL（有结论）；2 = 缺参/前置失败/出现
 #         UNDECIDABLE/超时/目录不完整（与 card_window 的 fail-closed 一致）。
 #         **UNDECIDABLE 不是通过**，也会让批次 rc=2。
 #
 # 红线（本脚本遵守）：不动 mysqld（清理用仓库内 start-csharp.ps1 -Stop +
-#   tools/window/stop-rust.ps1，部署根随 MIR2_CONFORMANCE_ROOT）；不写生产库（profile 固定 alt/window-magic，测试库）；
+#   tools/window/stop-rust.ps1，部署根随 MIR2_CONFORMANCE_ROOT）；不写生产库（profile 固定 window-layout/window-magic，均启用 D-9 布局 pin，测试库）；
 #   场景 JSON 只读（--dry-run 由 card_window 负责，本脚本不改场景）。
 set -uo pipefail
 
@@ -61,7 +63,7 @@ ONLY=""
 FROM=""
 
 usage() {
-    sed -n '3,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -317,6 +319,30 @@ else
     log "WARNING: 没有 GNU timeout ⇒ 场景不设外层超时（card_window 自己的子进程超时仍生效）"
 fi
 
+# ---- ⓪a 对拍布局 pin 加载期门（卡 `openmir2-parity-profile-layout-pin-required`）----
+# 每行**生效 profile** 必须启用 D-9 布局 pin（rust env `MIR2_CLIENT_ABILITY_LAYOUT=0` +
+# WMI `-PinChecks`），否则 card_window.py 在加载期 rc=2。这里在**重建/起栈/落 castle 基线之前**
+# 逐行预检一遍：一轮批次要跑数小时，绝不能在跑到第 N 条第 N 小时才发现整轮白跑。
+# **判据与「生效档」都单源 = card_window**：整段 extra 原样追加给 argparse（与 run_one 同形态，
+# `--profile 值` / `--profile=值` 都按「后出现者胜」裁决），本脚本不再自己扫 token
+# （旧扫描漏等号形式 ⇒ dry-run 假绿，评审 50 P2-1）。
+layout_pin_fail=0
+for _row in "${selected[@]}"; do
+    IFS=$'\x1f' read -r _n _name _prof _extra _blocked _reason <<<"$_row"
+    _pin_args=(--profile "$_prof" --check-layout-pin)
+    _scen="tools/probe/scenarios/$_name.json"
+    [ -f "$_scen" ] && _pin_args+=(--scenario "$_scen")
+    read -r -a _extra_tokens <<<"$_extra"
+    [ "${#_extra_tokens[@]}" -gt 0 ] && _pin_args+=("${_extra_tokens[@]}")
+    if _pin_out=$("$PY" -I -B "$CARD_WINDOW" "${_pin_args[@]}" 2>&1); then
+        log "LAYOUT-PIN ok n=$_n name=$_name：$_pin_out"
+    else
+        layout_pin_fail=1
+        log "LAYOUT-PIN FAIL n=$_n name=$_name：$_pin_out"
+    fi
+done
+[ "$layout_pin_fail" -eq 0 ] || die "对拍布局 pin 门未过（上面逐行点名）：未 pin 的 profile 会让 ident 52/53/811 与 C# MemoryPack 假差 ⇒ 改用 window-layout/window-magic，或给 profile 补 sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT=0 + WMI -PinChecks/-PinLog（卡 openmir2-parity-profile-layout-pin-required）"
+
 # ---- ⓪b castle 状态跑前基线（卡 openmir2-castle-symmetry-baseline）----
 # C# 运行期会按内存重写 `Castle/List.txt` 与 `Castle/<n>/SabukW.txt`（600s 门）
 # ⇒ 跑后三侧不相等是预期。没有**跑前**基线就分不清「本轮造成」与「开窗前已存在」。
@@ -360,7 +386,7 @@ run_preflight() {
         log "PREFLIGHT FAIL private rc=$rc（见 $dir/preflight-private.log）"
         return 2
     fi
-    for prof in alt window-magic window-layout; do
+    for prof in window-layout window-magic; do
         log "== preflight public --profile $prof --with-dry-run"
         "$PY" -I -B "$PREFLIGHT_PUBLIC" --profile "$prof" --with-dry-run \
             >"$dir/preflight-$prof.log" 2>&1
@@ -371,7 +397,7 @@ run_preflight() {
             return 2
         fi
     done
-    log "PREFLIGHT PASS（private + alt + window-magic + window-layout）"
+    log "PREFLIGHT PASS（private + window-layout + window-magic）"
     return 0
 }
 

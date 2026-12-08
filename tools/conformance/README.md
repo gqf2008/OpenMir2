@@ -466,13 +466,34 @@ python -I -B tools/conformance/compare_runs.py selftest
 语义参照，本工具只调用 `mir2_probe.py` / `compare_runs.py` / `dbsnap.py`，不改它们。
 
 * **参数发现（卡 `openmir2-window-discovery-wiring`）**：场景声明了 `required` 时**自动**
-  先跑 discovery（默认 `npc_click_auto`：点一次 NPC 收 `SM_MERCHANTSAY(643)`），从**本侧**
+  先跑 discovery（按 required 选**最小**采集场景：需要 `merchant_actor`/`npc_actor`/
+  `king_actor` 时用 `npc_click_auto` 点一次 NPC 收 `SM_MERCHANTSAY(643)`，否则用
+  `login_only` 只登录进世界——纯走位/装备场景不该被绑「必须点 NPC」（W-A Phase 1
+  封存即 `auto:last_turn` 点到怪物 5s 超时）；显式 `--discovery-scenario` 永远优先），
+  从**本侧**
   帧推导 required，再把本侧的 `--var` 传给 `mir2_probe`（`--discover` 可强制开启）。任一侧
   推不出 => 该侧 rc=2 并**点名缺哪个变量**（不跑场景、不抓库）；两侧 `kind` 不一致
   （`derived` vs `rule`）或非会话变量（坐标等）取值不同 => rc=2。**绝不拿另一侧的值、
   绝不用默认值/空值填空**。每侧 `<out>/<side>/discovered.json`、汇总 `<out>/discovered.json`
   （`format=param-discovery/1` / `discovered/1`，含值、推导来源、缺失清单、两侧一致性）。
   `run_dual.sh` 不改（0 字节 diff），接线只在 `card_window.py`。
+* **Discovery 变量与场景依据（卡 `openmir2-discover-probe-npc-selection`）**：
+  `select_discovery_scenario` 按场景 `required` 选**最小**采集场景——`merchant_actor`/
+  `npc_actor`/`king_actor` 视为「需要点一次 NPC（`SM_MERCHANTSAY(643)`）才能推出」的变量，
+  其余 required 用 `login_only`。依据：
+  * 推导链（`tools/probe/param_discovery.py` 的 `RULES`/`RULES_FALLBACK`）：三者都取
+    `SM_MERCHANTSAY(643).recog`；`npc_actor` 的 `SM_TURN(10)` 退化规则是部署假设
+    （可能就是怪物，W-A Phase 1 即败在这里），故保守保留在点击集合。
+  * 声明这些 required 的场景文件：`merchant_actor` ← `castle_merchant_tax.json`、
+    `castle_merchant_tax_potion.json`、`castle_merchant_tax_upgrade.json`、
+    `gm_script_level0.json`、`merchant_dialog.json`、`upgrade_retrieve.json`；
+    `npc_actor` ← `clearmapmon_t118.json`、`dice_chain.json`、`gamepoint_exchange.json`、
+    `npc_click.json`、`npc_script_chain.json`；`king_actor` ← `king_castle_war.json`、
+    `king_dialog.json`。
+  * 其余可推导变量不依赖 643：`self_x`/`self_y` ← `SM_LOGON(50)`；`make_index`/`item_name`/
+    `takeon_where` ← `SM_BAGITEMS(201)`；`move_*` 等为 `computed` ⇒ `move_walk`、
+    `combat_hit`、`pickup_item`、`bag_equip`、`eat_item`、`p21_unequip` 等 required 不含
+    NPC 变量的场景可安全用 `login_only`。
 * **角色预置位（placement，卡 `openmir2-window-character-placement`）**：场景**顶层**
   `"placement": {"map": "0122", "x": 30, "y": 32}` 表示「本场景要求角色位于 map/x/y」。
   工具在**每侧 restore 之后、起栈之前**改该侧**测试库**（`sides.<side>.db.characters_db`，
@@ -507,6 +528,13 @@ python -I -B tools/conformance/compare_runs.py selftest
     `Set-Content -Encoding utf8` 写出，**带 UTF-8 BOM**；`card_window.py` 用
     `encoding="utf-8-sig"` 读（否则真窗口会稳定 rc=2）。
 
+* **对拍 profile 必须有布局 pin（卡 `openmir2-parity-profile-layout-pin-required`）**：加载期
+  （`execute()` 之前、真跑与 `--dry-run` 同一门）核两件——`sides.rust.env.MIR2_CLIENT_ABILITY_LAYOUT`
+  为 `0`/`false`，且 rust stack 是 WMI 包装时 `-PinChecks` 含该键。不满足 ⇒ **rc=2 点名 profile
+  （与场景）并给出修法**；`--check-layout-pin` 只跑这道门（通过打印 `LAYOUT-PIN OK`）。`alt` /
+  `window-testdb` 是**未 pin 的窗口基线**（生产布局观察用），不是对拍档。为什么：Rust 默认冻结
+  客户端 10×Word 布局、C# oracle 是 MemoryPack，未 pin 时 ident 52/53/811 必假差（W-A 实锤见
+  `docs/parity-profile-layout-pin-20261208.md`）。
 * **`binaries` 是必需项**：两侧各至少一条非空路径，加载期校验；空列表/缺省直接
   ConfigError（否则会出现「PASS 报告里没有任何二进制 sha256」）。二进制文件缺失时提前
   收尾，但**产物集仍然完整**：`report.json` + `README.txt` + `card-window.json` +

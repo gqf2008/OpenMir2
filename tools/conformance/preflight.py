@@ -5,7 +5,8 @@
 卡：`openmir2-window-preflight-script`（tier=L）。**只读**：不起栈、不连库；端口只做 connect 探测。
 
 用法：
-  python -I -B tools/conformance/preflight.py [--profile alt|<json 路径>]
+  python -I -B tools/conformance/preflight.py [--profile window-layout|<json 路径>]
+  （默认 window-layout：对拍必须 pinned；alt/window-testdb 未 pin ⇒ card_window 加载期 rc=2，卡 openmir2-parity-profile-layout-pin-required）
   python -I -B tools/conformance/preflight.py --with-dry-run --with-selftest
   python -I -B tools/conformance/preflight.py --selftest
 
@@ -784,7 +785,9 @@ def selftest():
 # ---------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(description="开窗前置检查（runbook §0.5 一条命令版）")
-    ap.add_argument("--profile", default="alt", help="内建 profile 名或 profile JSON 路径")
+    ap.add_argument("--profile", default="window-layout",
+                    help="内建 profile 名或 profile JSON 路径（默认 window-layout：对拍必须启用布局 pin；"
+                         "alt/window-testdb 未 pin ⇒ --with-dry-run 会 rc=2，卡 openmir2-parity-profile-layout-pin-required）")
     ap.add_argument("--root", default=DEFAULT_ROOT, help="传给 start_mir2_server.ps1 -Root")
     ap.add_argument("--log-dir", default=DEFAULT_LOG_DIR, help="-LogDir")
     ap.add_argument("--ports-profile", default=None, help="-PortsProfile（可选）")

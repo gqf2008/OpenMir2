@@ -144,13 +144,16 @@ def make_shims(shim_dir):
         os.chmod(p, 0o755)
 
 
-def run_batch(args, with_password, shim_dir=None, shim_log=None):
+def run_batch(args, with_password, shim_dir=None, shim_log=None, extra_env=None):
     """跑一次 run_batch.sh：`with_password=False` 时从环境里**删掉** CONFORMANCE_PASSWORD。
 
     `shim_dir` 非空 ⇒ 把它插到 PATH 最前（再加 `RB_SHIM_LOG`），外部命令全部打到垫片。
+    `extra_env` 覆盖额外环境变量（T13 用 `WINDOW_MANIFEST` 指向临时清单）。
     """
     env = dict(os.environ)
     env.pop("CONFORMANCE_PASSWORD", None)
+    if extra_env:
+        env.update(extra_env)
     if with_password:
         env["CONFORMANCE_PASSWORD"] = "selftest-not-a-real-password"
     if shim_dir:
@@ -398,6 +401,34 @@ def main():
                 check("T5.9 坏 profile 不断链：排其后的 pa 仍复核且 OK",
                       out3.count("跑后对称性[%s]：OK" % pa) == 1,
                       "out=%s" % out3[-400:])
+
+        # ---- T13：等号形式 `--profile=alt` 必须被**加载期**门抓住（P2-1 回归；评审 50）----
+        # 旧实现只扫「--profile 值」两 token 形式：extra=["--profile=alt"] 时预检仍按行档
+        # window-layout 放行（dry-run rc=0 假绿），真跑才在场景段 rc=2 ⇒ 违背「加载期提前拒」。
+        # 正解：把整段 extra 原样交给 card_window 的 argparse 单源裁决（与 run_one 追加形态一致）。
+        def _eq_manifest(path, extra):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"format": "window-batch/1", "card": "selftest",
+                           "scenarios": [{"n": 1, "name": "login_only",
+                                          "profile": "window-layout", "extra": extra}]}, fh)
+        bad_eq = os.path.join(tmp, "run3-eq-alt.json")
+        _eq_manifest(bad_eq, ["--profile=alt"])
+        rc, out, err = run_batch(["--dry-run", "--no-preflight",
+                                  "--run-dir", os.path.join(tmp, "t13")],
+                                 with_password=False,
+                                 extra_env={"WINDOW_MANIFEST": bad_eq})
+        check("T13 extra=`--profile=alt`（等号形式）⇒ dry-run 加载期 rc=2",
+              rc == 2, "rc=%r out=%s err=%s" % (rc, out[-400:], err[-300:]))
+        check("T13 等号形式 ⇒ stdout 点名 LAYOUT-PIN FAIL 与 alt",
+              "LAYOUT-PIN FAIL" in out and "alt" in out, out[-400:])
+        ok_eq = os.path.join(tmp, "run3-eq-magic.json")
+        _eq_manifest(ok_eq, ["--profile=window-magic"])
+        rc, out, err = run_batch(["--dry-run", "--no-preflight",
+                                  "--run-dir", os.path.join(tmp, "t13b")],
+                                 with_password=False,
+                                 extra_env={"WINDOW_MANIFEST": ok_eq})
+        check("T13b extra=`--profile=window-magic`（等号形式、已 pin）⇒ rc=0 且 LAYOUT-PIN ok",
+              rc == 0 and "LAYOUT-PIN ok" in out, "rc=%r out=%s" % (rc, out[-400:]))
 
         # ---- T9–T12：二进制身份 build.json（卡 openmir2-harness-stop-and-evidence）----
         # WINDOW_BUILD_STAMP 覆盖 stamp 路径（临时文件，不碰真实 target/）；
