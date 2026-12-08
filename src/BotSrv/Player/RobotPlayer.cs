@@ -2653,6 +2653,10 @@ namespace BotSrv.Player
         private bool _softCloseArmed;
         /// <summary>是否已发出（只发一次）。</summary>
         private bool _softCloseSent;
+        /// <summary>主动断开时刻（同 `_softCloseAtTick`：显式 armed 布尔，不用 0 哨兵）。</summary>
+        private int _softCloseDisconnectAtTick;
+        /// <summary>是否已主动断开（只断一次）。</summary>
+        private bool _softCloseDisconnectDone;
 
         /// <summary>收到本假人 SM_LOGON 后武装（`MShare.g_nSoftCloseAfterWorldMs` &lt;= 0 时是空操作）。</summary>
         private void ArmSoftClose()
@@ -2671,8 +2675,24 @@ namespace BotSrv.Player
         /// 不读不写跨假人共享世界态（同 T-22 纪律）。默认关时空转。</summary>
         private void SoftCloseTick()
         {
-            if (MShare.g_nSoftCloseAfterWorldMs <= 0 || _softCloseSent || !_softCloseArmed)
+            if (MShare.g_nSoftCloseAfterWorldMs <= 0 || !_softCloseArmed)
             {
+                return;
+            }
+            if (_softCloseSent)
+            {
+                // **attempt4 装置项（卡 openmir2-botsrv-softclose-negative-tick）**：oracle 软关只置
+                // BoReconnection/BoSoftClose 并 MakeGhost，**不关连接**（Message.cs:874-884）；真实客户端
+                // AppLogout 在收到回执后自行断开。要让「服务端槽真死」必须由客户端退出——
+                // `SoftCloseDisconnectAfterMs > 0` 时在 sent 之后到点断本假人的 socket（既有断开路径）。
+                if (MShare.g_nSoftCloseDisconnectAfterMs > 0 && !_softCloseDisconnectDone
+                    && ClientSocket != null && ClientSocket.IsConnected
+                    && MShare.GetTickCount() >= _softCloseDisconnectAtTick)
+                {
+                    _softCloseDisconnectDone = true;
+                    MainOutMessage($"M1SOFTCLOSE disconnect ident=1009 after_ms={MShare.g_nSoftCloseDisconnectAfterMs}");
+                    CloseSocket();
+                }
                 return;
             }
             if (!_inWorld || ClientSocket == null || !ClientSocket.IsConnected)
@@ -2686,6 +2706,10 @@ namespace BotSrv.Player
             _softCloseSent = true;
             SendClientMessage(Messages.CM_SOFTCLOSE, 0, 0, 0, 0);
             MainOutMessage("M1SOFTCLOSE sent ident=1009");
+            if (MShare.g_nSoftCloseDisconnectAfterMs > 0)
+            {
+                _softCloseDisconnectAtTick = MShare.GetTickCount() + MShare.g_nSoftCloseDisconnectAfterMs;
+            }
         }
 
         #endregion

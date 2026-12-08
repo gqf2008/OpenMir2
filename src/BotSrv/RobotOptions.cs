@@ -283,6 +283,17 @@ namespace BotSrv
         public int SoftCloseAfterWorldMs { get; set; }
 
         /// <summary>
+        /// M1③ 退出路径夹具扩展（卡 openmir2-botsrv-softclose-negative-tick；attempt4 的装置前提）：
+        /// 默认 0 = 关（发 1009 后不主动断开）。&gt;0 且 SoftCloseAfterWorldMs&gt;0 时，`M1SOFTCLOSE sent`
+        /// 之后再等这么久，主动断开本假人的游戏网关连接——模拟真实客户端收到小退后自行退出。
+        /// oracle 软关本身**不关连接**（`PlayObject.Message.cs:874-884` 只置 BoReconnection/BoSoftClose，
+        /// 同 tick 的 RunNotice 走 MakeGhost），所以「服务端槽真死」只能由客户端退出触发。
+        /// 走既有断开路径 RobotPlayer.CloseSocket；日志 `M1SOFTCLOSE disconnect ident=1009 after_ms=N`。
+        /// 负 TickCount（uptime &gt; 2^31）安全：显式 armed/done 布尔 + 同域 tick 差值比较，不用 0 哨兵。
+        /// </summary>
+        public int SoftCloseDisconnectAfterMs { get; set; }
+
+        /// <summary>
         /// M1③ 退出路径夹具（白名单 M1-EXIT）：默认 false = 原行为（假人进世界后自动挂机游走）。
         /// true 时关掉自动挂机——挂机走位由客户端无种子 RNG 驱动，跨侧对拍不可复现；
         /// 退出路径的存档判据只关心“进世界 + 不动的初始状态”。见 ClientManager.RunAutoPlay。

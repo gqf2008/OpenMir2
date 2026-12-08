@@ -231,15 +231,29 @@ namespace BotSrv
                 bot.TimerAutoMove = new TimerAutoPlay();
                 MShare.g_rtime = 0;
                 MShare.g_dwFirstServerTime = 0;
-                // R1 负 rtime 帧必须采到 1 条样本（旧码：0 条）
-                bot.ProcessPacket("#+GD/" + (Environment.TickCount - 50) + "!");
+                // R1 负域 rtime 帧必须采到 1 条样本（旧码：0 条）。
+                // fakeRtime 提变量：本机负 tick 下为负；正 tick 主机上为正（域断言见 R3）。
+                int fakeRtime = Environment.TickCount - 50;
+                bot.ProcessPacket("#+GD/" + fakeRtime + "!");
                 long d1 = LoadMetrics.SelfCheckTickSamples - s0;
-                Check("R1-negative-rtime-sampled", d1 == 1, $"dsamples={d1}");
+                Check("R1-negative-rtime-sampled", d1 == 1, $"dsamples={d1} rtime={fakeRtime}");
                 // R2 样本值＝同域服务时延（≈50ms），不是 now−0 巨值
                 int last1 = LoadMetrics.SelfCheckTickLastMs;
-                Check("R2-delta-is-latency", last1 >= 40 && last1 <= 500, $"last={last1}");
-                // R3 早退保留：负 rtime 下游戏语义块仍不可达（g_rtime 不被改写）
-                Check("R3-guard-kept-g_rtime-unset", MShare.g_rtime == 0, $"g_rtime={MShare.g_rtime}");
+                Check("R2-delta-is-latency", last1 >= 40 && last1 <= 500, $"last={last1} rtime={fakeRtime}");
+                // R3 早退保留（**域断言**）：负 rtime ⇒ 游戏语义块不可达（g_rtime 不被改写）；
+                //     正 rtime（正 tick 主机）⇒ 语义块可达且 g_rtime == rtime。
+                //     固定写死 g_rtime == 0 会在正 TickCount 主机上假红（47 复核 P2-1）。
+                int guardAfterR1 = MShare.g_rtime;
+                Check("R3-guard-kept-domain",
+                    fakeRtime <= 0 ? guardAfterR1 == 0 : guardAfterR1 == fakeRtime,
+                    $"g_rtime={guardAfterR1} rtime={fakeRtime}");
+                // R1b 正域齿（与主机 TickCount 符号无关）：正 rtime 帧必须采样 1 条，且语义块可达（g_rtime 被改写）。
+                //     防的是「域断言/语义块只测负半边」；与采样位置修复互补。
+                long sPos = LoadMetrics.SelfCheckTickSamples;
+                bot.ProcessPacket("#+GD/50!");
+                long dPos = LoadMetrics.SelfCheckTickSamples - sPos;
+                Check("R1b-positive-rtime-sampled-and-semantics", dPos == 1 && MShare.g_rtime == 50,
+                    $"dsamples={dPos} g_rtime={MShare.g_rtime} rtime=50");
                 // R4 解析失败（rtime==0）跳过采样：now−0 不许进样本
                 long s1 = LoadMetrics.SelfCheckTickSamples;
                 bot.ProcessPacket("#+GD/abc!");
