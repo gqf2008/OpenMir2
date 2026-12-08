@@ -272,6 +272,10 @@ python -I -B tools/hygiene/docs_anchor_gate.py --prose --base walgit/master
   三元组（多二进制时报合计与组数）；
 - **`--only <一项>` 只许用于调试，不得作为交付证据**；单文件、单用例、单个子命令的通过同样不算该门通过；
 - **红过必须留痕**：首次红的 rc、用例名、断言原句原样保留；复跑只能补充，不能覆盖首红记录；
+- **总墙钟耗尽（BUDGET_EXHAUSTED）单独贴**（卡 `openmir2-tool-gate-budget-under-load`，2026-12-08）：
+  工具门打印结构化行 `BUDGET_EXHAUSTED total_timeout_s=… clipped=… not_run=…` 且 **rc=2**；
+  预算吃尽后的 NOT-RUN 项与「被残余预算钳断的 124」计入 `需人工` 桶（不是红，也不是绿），
+  真工具 124（未被钳断）仍是红。**只贴 TOTAL 行不贴 BUDGET_EXHAUSTED 行 = 隐瞒预算形态**；
 - **量化背景（为什么立这条）**：`butch_ledger` 的工具门自提交 `c5e36783b`（2026-11-13 13:53 +0800，
   world.rs 引入字符串行连接）起一直红，至 2026-11-17 修复共 **4 天 6 小时**；期间 master 合入
   **85 个 first-parent merge**、**61 张卡**、**214 条签名条目**在它红着时宣告过「门禁全绿」。

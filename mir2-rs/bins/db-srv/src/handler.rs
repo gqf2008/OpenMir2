@@ -442,10 +442,16 @@ async fn query_chr(
             }
             let ch = match db.get_query_char_on(&mut conn, index).await {
                 Ok(Some(ch)) => ch,
-                // C# `GetQryChar` 读到行才赋值；无行仍返回 true ⇒ `chrRecord` 为 null ⇒ NRE
-                // （被上层吞掉、**不回包**）。
+                // C# `GetQryChar` 无行返回 false（基线 118c09048；三态 deda2beca 为 Missing）
+                // ⇒ QueryChr 记 Warn、跳过该角色，循环结束照常回 `SM_QUERYCHR`（不整条命令失败）。
+                // 卡 `openmir2-dbsrv-querychr-missing-bail`：旧实现 bail! ⇒ 零回包，与 C# 不一致。
                 Ok(None) => {
-                    bail!("角色[{index}]在 characters 表取不到行（C# 同场景为 NRE，不回包）")
+                    log::warn(&format!(
+                        "[QueryChr]   候选无角色行 account={} id={index} name={} ⇒ 按无角色处理",
+                        show(&account),
+                        q.name_text
+                    ));
+                    continue;
                 }
                 Err(e) => {
                     // C# `GetQryChar` 内部 catch ⇒ false ⇒ 该角色被跳过（不整条命令失败）。
@@ -1080,6 +1086,61 @@ mod fault_path_tests {
         let (head, list) = ts::decode_user_reply(&frames[0]);
         assert_eq!((head.ident, head.recog), (SM_QUERYCHR, 0));
         assert_eq!(list, [] as [u8; 0]);
+        ts::drop_db(&dsn).await;
+    }
+
+    /// 卡 `openmir2-dbsrv-querychr-missing-bail`：QueryChr 遇 `characters` 无行（Missing）⇒
+    /// 基线 C# `UserService.cs:488-517`（118c09048）记 Warn、**跳过该角色**，循环结束照常回
+    /// `SM_QUERYCHR`（其余角色照列）；不得 bail!（旧实现零回包）。
+    /// 构造：两角色索引+存档；只删 `aaa` 的 characters 行（bbb 保留）⇒ Missing 臂。
+    /// 负例：Ok(None) 改回 bail! ⇒ dispatch 上抛、零回包 ⇒ 本用例必红。
+    #[tokio::test]
+    #[ignore = "需要本机 MySQL；库名 mir2_test_hfault_qm（自建自删）"]
+    async fn querychr_missing_char_row_skips_and_replies() {
+        let dsn = ts::setup_db("mir2_test_hfault_qm").await;
+        ts::insert_index(&dsn, ACCOUNT, "aaa").await;
+        ts::insert_character(&dsn, ACCOUNT, "aaa").await;
+        ts::insert_index(&dsn, ACCOUNT, "bbb").await;
+        ts::insert_character(&dsn, ACCOUNT, "bbb").await;
+        let db = ts::open_db(&dsn).await;
+        let server = ts::test_server("hfault_qm", &dsn);
+        server
+            .login
+            .lock()
+            .await
+            .add_session(ACCOUNT.as_bytes().to_vec(), SESSION, Vec::new());
+        let mut u = ts::gate_user("s1", ACCOUNT.as_bytes());
+        // 只删 characters 行（characters_indexes 保留）⇒ 索引有、数据行无 = Missing。
+        sqlx::query("DELETE FROM characters WHERE ChrName = 'aaa'")
+            .execute(&mut ts::conn(&dsn).await)
+            .await
+            .expect("删 characters 行失败");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let body = format!("{ACCOUNT}/{SESSION}");
+        dispatch(
+            &server,
+            &db,
+            0,
+            &tx,
+            "127.0.0.1",
+            &mut u,
+            &client(CM_QUERYCHR, body.as_bytes()),
+        )
+        .await
+        .expect("Missing 不得上抛（旧实现 bail! ⇒ 零回包）");
+        let frames = ts::take_frames(&mut rx);
+        assert_eq!(
+            frames.len(),
+            1,
+            "必须回一帧 SM_QUERYCHR（旧实现 bail! ⇒ 零回包）"
+        );
+        let (head, list) = ts::decode_user_reply(&frames[0]);
+        assert_eq!(
+            (head.ident, head.recog),
+            (SM_QUERYCHR, 1),
+            "缺行角色被跳过，其余角色照列（C# Warn+跳过）"
+        );
+        assert_eq!(list, b"bbb/0/0/1/0/");
         ts::drop_db(&dsn).await;
     }
 

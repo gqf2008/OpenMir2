@@ -274,6 +274,17 @@
    "added_by": "openmir2-e6",
    "entry_oid": "a013c4ec21386ac2fd08ac1cbffe8ffc3b6c7061",
    "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
+  },
+  {
+   "principal": "openmir2-50",
+   "thread": "openmir2-hygiene-wallclock-flaky-under-load",
+   "field": "body.base",
+   "value": "1f6fba912e57c1f87b0ff2e262e0354bdfef41db",
+   "reason": "2026-12-09 增量 patch 手误：body.base 的 40-hex 尾部是手补的（非真实对象；正确 base=1f6fba912e57fc7671c66559133dddadfae8a72f）。签名条目不可回写 ⇒ 逐条豁免这一条；正确 base 的更正版 patch 另签（corrects 指向本条）。",
+   "added_at": "2026-12-09",
+   "added_by": "openmir2-50",
+   "entry_oid": "69503876a45c6eb09509e66ad3d224f8fcbf9dbc",
+   "note_entry_oid": "该条目的 ref blob oid（40 hex）；豁免键含它 ⇒ 其它条目复用同坏值仍判红。"
   }
  ],
  "grandfathered_entry_oids": [

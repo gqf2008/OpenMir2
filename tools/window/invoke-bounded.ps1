@@ -11,8 +11,10 @@
   本脚本的契约：
     · 子进程的 stdout/stderr **重定向到文件**（`-OutFile` / `-ErrFile`），**不经过管道**；
     · 调用方只读**文件**，禁止 `| Select-Object -Last N` 这类管道截法；
-    · 有硬超时 `-TimeoutSec`（默认 120）；超时用 `taskkill /T /F` 杀**整棵进程树**，
-      rc=124（区别于「子进程自己返回的非零」）；
+    · 有硬超时 `-TimeoutSec`（默认 300，**只作兜底**；卡
+      `openmir2-hygiene-wallclock-flaky-under-load` 2026-12-08：D1/D9 场景正常跑
+      121.2s 一度被 120s 墙 kill（总监 2026-12-07 登记）⇒ 默认值取 ≥2× 实测）；
+      超时用 `taskkill /T /F` 杀**整棵进程树**，rc=124（区别于「子进程自己返回的非零」）；
     · **不论子进程/孙进程是否还持有 stdout，本脚本都在 `-TimeoutSec` 内返回**
       （因为 stdout 是文件句柄而不是管道，不存在「等 EOF」）。
 
@@ -29,7 +31,7 @@ param(
   [string[]]$Arguments = @(),
   [string]$OutFile = '',
   [string]$ErrFile = '',
-  [int]$TimeoutSec = 120,
+  [int]$TimeoutSec = 300,
   [switch]$Selftest
 )
 
