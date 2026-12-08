@@ -25554,6 +25554,67 @@ fn broadcast_ref_msg_opt(
     recorded
 }
 
+/// **P2-5b（§2.4）· F8 覆盖（`openmir2-map-handoff-f8-coverage`）**：换图 handoff commit 后补出
+/// 源区抑制掉的触发步移动帧。
+///
+/// 语义（oracle `PlayObject.cs:3782` EnterAnotherMap 成功段）：换图簇在**前**、移动帧在**后**，
+/// 且走 `SendRefMsg` 口径（`include_self=false`）——**自己不收、AOI 内观察者收、远邻不收**。
+/// 单客户端真机窗口无观察者（帧无收件人）⇒ F8 原判 UNJUDGEABLE；本函数独立成牙，
+/// 由第二观察者构造级钉住这三条语义（发射段从 `tick_phase_a` 的 FRAMES 段提出，行为逐字不变）。
+fn emit_map_handoff_post_moves(
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    displays: &downlink::DisplayTable,
+    moves: Vec<map_handoff::MapHandoffPostMove>,
+) {
+    for pm in moves {
+        let sm_id = movewire::sm_ident_for(pm.move_ident);
+        let Some(d) = displays.get(pm.actor_id) else {
+            glog!(
+                "WRN",
+                "map handoff 移动帧：actor={} 无展示表 ⇒ 不发 {sm_id}（登记）",
+                pm.actor_id
+            );
+            continue;
+        };
+        let Some((px, py)) = world.entities.get(pm.actor_id).map(|e| (e.x, e.y)) else {
+            glog!(
+                "WRN",
+                "map handoff 移动帧：actor={} 不在世界 ⇒ 不发 {sm_id}",
+                pm.actor_id
+            );
+            continue;
+        };
+        match downlink::move_frame(sm_id, pm.actor_id, wire_coord(px), wire_coord(py), d) {
+            Some(body) => {
+                broadcast_ref_msg(world, online, gates, pm.actor_id, &[body]);
+            }
+            None => {
+                glog!("WRN", "map handoff 移动帧：ident={sm_id} 无编码器 ⇒ 不发");
+            }
+        }
+    }
+}
+
+/// **§2.7 冻结期下线（源侧）· F8 覆盖（`openmir2-map-handoff-f8-coverage`）**：prepared-ok 已释放
+/// 实体但七表 detach 失败（会话已随断线消失）⇒ 立即回 abort 作废本轮，让目标区自删暂存，不留幽灵实体。
+///
+/// 真实窗口不可达（需注入 detach 失败）⇒ 分支体从 `tick_phase_a` 提出成可测函数，由构造级牙
+/// 在 `MapHandoffRuntime` 的 pending 态上直接注入。返回是否实际发出 abort
+/// （`map_handoff=None` 或无 pending ⇒ `false`；`abort_after_release` 自身的 WRN 仍由模块记录）。
+fn abort_handoff_after_detach_failure(
+    map_handoff: &mut Option<map_handoff::MapHandoffRuntime>,
+    id: i32,
+) -> bool {
+    let Some(h) = map_handoff.as_mut() else {
+        return false;
+    };
+    let before = h.counters().commit_abandoned;
+    h.abort_after_release(id);
+    h.counters().commit_abandoned != before
+}
+
 /// `SendRefMsg` 的**投递段**：收件人 id 已按升序算好（`chat::hear_targets*` 的返回契约），
 /// 这里只做「各自那条连接」的路由与发送。
 ///
@@ -48693,9 +48754,9 @@ impl HostLoop {
                             mir2_world_bevy::mirror_metrics::note_handoff_refused();
                             // **冻结期下线（§2.7）**：prepared-ok 已释放实体但七表 detach 失败
                             // （会话已随断线消失）⇒ 立即回 abort 让目标区自删暂存，不留幽灵实体。
-                            if let Some(h) = map_handoff.as_mut() {
-                                h.abort_after_release(id);
-                            }
+                            // **F8 覆盖（openmir2-map-handoff-f8-coverage）**：分支体提成可测函数
+                            // [`abort_handoff_after_detach_failure`]（注入臂牙）。
+                            let _ = abort_handoff_after_detach_failure(map_handoff, id);
                             glog!(
                                 "WRN",
                                 "map handoff 会话搬迁：区 {zone} 实体 {id} detach 失败 ⇒ 回 abort 作废本轮（目标区自删暂存）"
@@ -49319,40 +49380,17 @@ impl HostLoop {
             // **P2-5b（§2.4）**：本 tick 在**本区**转正的换图 handoff ⇒ 补出源区抑制掉的
             // 触发步移动帧。oracle 序 = 换图簇在前、移动帧在后（簇已由上面的
             // `drain_map_change` 发出）。构造与单区走位路径同源（`movewire`/`downlink`）。
+            // **F8 覆盖（openmir2-map-handoff-f8-coverage）**：发射段提成可测函数
+            // [`emit_map_handoff_post_moves`]——观察者收帧 / 自己不收（include_self=false）
+            // 由构造级牙钉住（单客户端窗口无观察者，F8 原判 UNJUDGEABLE）。
             if let Some(h) = self.map_handoff.as_mut() {
-                for pm in h.take_post_moves() {
-                    let sm_id = movewire::sm_ident_for(pm.move_ident);
-                    let Some(d) = displays.get(pm.actor_id) else {
-                        glog!(
-                            "WRN",
-                            "map handoff 移动帧：actor={} 无展示表 ⇒ 不发 {sm_id}（登记）",
-                            pm.actor_id
-                        );
-                        continue;
-                    };
-                    let Some((px, py)) = world.entities.get(pm.actor_id).map(|e| (e.x, e.y)) else {
-                        glog!(
-                            "WRN",
-                            "map handoff 移动帧：actor={} 不在世界 ⇒ 不发 {sm_id}",
-                            pm.actor_id
-                        );
-                        continue;
-                    };
-                    match downlink::move_frame(
-                        sm_id,
-                        pm.actor_id,
-                        wire_coord(px),
-                        wire_coord(py),
-                        d,
-                    ) {
-                        Some(body) => {
-                            broadcast_ref_msg(world, online, gates, pm.actor_id, &[body]);
-                        }
-                        None => {
-                            glog!("WRN", "map handoff 移动帧：ident={sm_id} 无编码器 ⇒ 不发");
-                        }
-                    }
-                }
+                emit_map_handoff_post_moves(
+                    &world,
+                    &online,
+                    &gates,
+                    &displays,
+                    h.take_post_moves(),
+                );
             }
             // **M3⑨-3 帧面残余**：本 tick 的 `World::tick` 已在消息段投递到点自投递消息
             // （`RM_MASTERDIEMUTINY` → `ProcessSlaveMutiny`，`world.rs:565-572`）并落
@@ -69450,6 +69488,169 @@ break
         assert!(
             !frames.contains(&expected),
             "换图触发步的源区移动帧必须被抑制（目标区 commit 后补）"
+        );
+    }
+
+    /// **F8 覆盖 ①（卡 `openmir2-map-handoff-f8-coverage`）**：commit 后补出的触发步移动帧走
+    /// `SendRefMsg` 口径（`include_self=false`）——**自己不收、AOI 内观察者收、远邻不收**。
+    ///
+    /// 单客户端真机窗口无观察者（帧无收件人）⇒ F8 原判 UNJUDGEABLE；本牙用第二观察者把三条
+    /// 语义钉在构造级。红检：把发射段的 `broadcast_ref_msg` 改成 `broadcast_ref_msg_with_self`
+    /// ⇒「自己不收」断言红；把收件人范围放宽/删观察者 ⇒ 观察者断言红。
+    #[test]
+    fn map_handoff_post_move_frame_reaches_observer_not_self() {
+        use mir2_protocol::messages;
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.maps.push(mir2_world_bevy::map::MapGrid::new(64, 64)); // 目标图 1
+        world.open_session("hero");
+        let hero = world
+            .enter_map("hero", new_player_entity("hero".to_string(), 7, 9), 1)
+            .expect("hero 进目标图");
+        world.open_session("peer");
+        let peer = world
+            .enter_map("peer", new_player_entity("peer".to_string(), 8, 9), 1)
+            .expect("peer 进目标图");
+        world.open_session("far");
+        let far = world
+            .enter_map("far", new_player_entity("far".to_string(), 40, 40), 1)
+            .expect("far 进目标图");
+        let mut displays = downlink::DisplayTable::new();
+        for id in [hero, peer, far] {
+            displays.set(
+                id,
+                downlink::ActorDisplay::new(2, 6, 111, 0, 0, 255, b"n".to_vec()),
+            );
+        }
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        for (acct, nm, sid, sock, id) in [
+            ("a", "hero", 1, 901, hero),
+            ("b", "peer", 2, 902, peer),
+            ("c", "far", 3, 903, far),
+        ] {
+            online_set(
+                &mut online,
+                OnlineEntry {
+                    account: acct.into(),
+                    chr_name: nm.into(),
+                    session_id: sid,
+                    gate_idx: 0,
+                    socket: sock,
+                    actor_id: id,
+                },
+            );
+        }
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+
+        emit_map_handoff_post_moves(
+            &world,
+            &online,
+            &gates,
+            &displays,
+            vec![map_handoff::MapHandoffPostMove {
+                actor_id: hero,
+                move_ident: messages::CM_WALK,
+            }],
+        );
+
+        let mut seq: Vec<(i32, u16)> = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx0.try_recv() {
+            seq.push((socket, u16::from_le_bytes([body[4], body[5]])));
+        }
+        assert_eq!(
+            seq,
+            vec![(902, messages::SM_WALK)],
+            "移动帧只到 AOI 内观察者（include_self=false）：自己不收、远邻(40,40)不收"
+        );
+    }
+
+    /// **F8 覆盖 ②（卡 `openmir2-map-handoff-f8-coverage`）**：注入 detach 失败 ⇒ 宿主路径立即回
+    /// abort 作废本轮（`commit_abandoned` 计数 + 目标区自删暂存，无幽灵、不出簇）。
+    /// 真实窗口不可达（需注入 detach 失败），故在 `MapHandoffRuntime` 的 pending 态上直接注入。
+    ///
+    /// 红检：删掉 `abort_handoff_after_detach_failure` 里的 `abort_after_release` 调用 ⇒
+    /// `commit_abandoned=0`、目标区收不到 abort ⇒ 断言红。
+    #[test]
+    fn map_handoff_detach_failure_aborts_after_release() {
+        use mir2_world_bevy::{MapHandoffIntent, MapHandoffTrigger};
+        // 两片布局：源拥有图 0/1、目标拥有图 2/3（与 map_handoff 模块牙同构造）。
+        let layout = std::sync::Arc::new(
+            crate::shard::ShardLayout::from_table(
+                2,
+                vec![
+                    crate::shard::ShardId::new(0),
+                    crate::shard::ShardId::new(0),
+                    crate::shard::ShardId::new(1),
+                    crate::shard::ShardId::new(1),
+                ],
+            )
+            .expect("两片布局"),
+        );
+        let boxes = map_handoff::new_mailboxes(2);
+        let mut src = mir2_world_bevy::World::with_maps(vec![(16, 16), (16, 16), (1, 1), (1, 1)]);
+        src.set_map_ownership(&[true, true, false, false]);
+        let mut dst = mir2_world_bevy::World::with_maps(vec![(1, 1), (1, 1), (16, 16), (16, 16)]);
+        dst.set_map_ownership(&[false, false, true, true]);
+        src.open_session("hero");
+        let id = src
+            .enter_map("hero", new_player_entity("hero".to_string(), 3, 3), 0)
+            .expect("源进图");
+        dst.open_session("hero");
+        let mut rt_src = map_handoff::MapHandoffRuntime::new(
+            0,
+            map_handoff::MapHandoffLayout::Shard(layout.clone()),
+            boxes.clone(),
+            None,
+        );
+        let mut rt_dst = map_handoff::MapHandoffRuntime::new(
+            1,
+            map_handoff::MapHandoffLayout::Shard(layout),
+            boxes.clone(),
+            None,
+        );
+        rt_src.set_test_cluster_ready(&[]);
+        rt_dst.set_test_cluster_ready(&[2, 3]);
+        src.sessions.note_map_handoff_intent(MapHandoffIntent {
+            actor_id: id,
+            chr_name: "hero".into(),
+            from_map: 0,
+            to_map: 2,
+            x: 5,
+            y: 6,
+            space_move_show: None,
+            trigger: MapHandoffTrigger::Route,
+            move_ident: 0,
+            from_x: 0,
+            from_y: 0,
+        });
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11);
+        let released = rt_src.tick_top(&mut src, 12); // 源释放 + commit
+        assert_eq!(released.len(), 1, "前置：prepared-ok ⇒ 源释放并发出 commit");
+        assert_eq!(released[0].id, id);
+        assert!(src.entities.get(id).is_none(), "前置：源实体已释放");
+
+        // 注入 detach 失败（会话已随断线消失）⇒ 宿主分支必须立即回 abort。
+        let mut h = Some(rt_src);
+        assert!(
+            abort_handoff_after_detach_failure(&mut h, id),
+            "detach 失败必须实际发出 abort"
+        );
+        let rt_src = h.expect("runtime 在场");
+        assert_eq!(rt_src.counters().commit_abandoned, 1, "按作废计数");
+        assert!(
+            !abort_handoff_after_detach_failure(&mut None, id),
+            "未启用 map handoff ⇒ 不动作、不误报"
+        );
+
+        // 目标区读 abort ⇒ 自删暂存实体（无幽灵），且作废轮次绝不出换图簇。
+        rt_dst.tick_top(&mut dst, 13);
+        assert!(dst.entities.get(id).is_none(), "暂存实体自删（无幽灵）");
+        assert!(
+            dst.sessions.map_changes().is_empty(),
+            "作废轮次绝不出换图簇"
         );
     }
 
