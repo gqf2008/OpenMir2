@@ -175,7 +175,7 @@ exit 1
     [IO.File]::WriteAllText($badPath, $probed.Replace($dropLine, ''))
     $probeGood = Join-Path $tmp 'unsafe-good.probe'
     if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
-    $good = Invoke-NoConsoleChild $drv @($goodPath, $fake, $probeGood) 120000
+    $good = Invoke-NoConsoleChild $drv @($goodPath, $fake, $probeGood) 15000
     $goodProbe = Test-Path -LiteralPath $probeGood
     $goodOk = (-not $good.TimedOut) -and ($good.Rc -eq 1) -and
               ($good.Text -match 'SELF_REV_UNAVAILABLE') -and (-not $goodProbe)
@@ -183,12 +183,23 @@ exit 1
     $badOk = 0
     foreach ($i in 1..2) {
       if (Test-Path -LiteralPath $probeBad) { Remove-Item -LiteralPath $probeBad -Force }
-      $bad = Invoke-NoConsoleChild $drv @($badPath, $fake, $probeBad) 60000
+      $bad = Invoke-NoConsoleChild $drv @($badPath, $fake, $probeBad) 15000
       $attempted = Test-Path -LiteralPath $probeBad
       $notGreen = $bad.TimedOut -or ($bad.Rc -ne 0)
       if ($attempted -and $notGreen) { $badOk++ }
     }
     $fixtureOk -and $goodOk -and ($badOk -eq 2)
+  }
+
+  # 6a) **红牙（卡 openmir2-tool-gate-selftest-timeout-arms）**：本自测两臂超时必须 ≤15000ms
+  #     （确定性臂：探针在 Start 之前写、挂起由硬超时强杀）。退回 60s/120s ⇒ 本牙红。
+  Check 'timeout-arms-≤15s' {
+    $armSrc = [IO.File]::ReadAllText((Join-Path $Here 'bin_provenance_selftest.ps1'))
+    $goodArmMs = -1
+    $badArmMs = -1
+    if ($armSrc -match '\$probeGood\)\s+(\d+)') { $goodArmMs = [int]$Matches[1] }
+    if ($armSrc -match '\$probeBad\)\s+(\d+)') { $badArmMs = [int]$Matches[1] }
+    ($goodArmMs -gt 0) -and ($goodArmMs -le 15000) -and ($badArmMs -gt 0) -and ($badArmMs -le 15000)
   }
 
   # 6b) 层 2（错误模式抑制）**可红**牙：先把本进程错误模式钉到 0（不依赖宿主出生态），断言

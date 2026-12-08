@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 """collab 条目签名脚本（卡 openmir2-signing-script-head-placeholder / openmir2-collab-sign-entry-hardening）。
 
-写侧 fail-closed，三层：
+写侧 fail-closed，四层：
+  0. **身份闸**（卡 openmir2-collab-sign-shared-identity-guard）：先调
+     `tools/orchestration/wg_entry_guard.py identity-check`——identity 是**冻结共享身份**
+     （`openmir2-orchestrator`）或 identity 缺失/不可解析 ⇒ 拒绝（rc=3 / rc=2），此时 wg
+     一次都不会被调用。本闸只做底层身份检查，不替代下面的 oid/parent/body 校验；
   1. head/base/parent 一律实取并 **assert 全 40 位小写 hex**；非 hex（含 %P/散文/缩写）拒签；
   2. `--parent` **缺席或为空** ⇒ 拒签（除非显式 `--root`）；`--root` 只能用于
      「该 thread 尚无任何条目」（建线用的 `kind=issue` 也不例外，同样要探测历史），
@@ -56,6 +60,39 @@ def _collab_env():
     env = dict(os.environ)
     env["WALGIT_LOCAL_COMMANDS"] = "1"
     return env
+
+
+def _guard_path():
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(os.path.dirname(here), "orchestration", "wg_entry_guard.py")
+
+
+def identity_gate(repo):
+    """签前身份闸（卡 openmir2-collab-sign-shared-identity-guard；47 review P1）。
+
+    冻结共享身份（openmir2-orchestrator）或 identity 缺失/不可解析 ⇒ 拒绝，**先于任何签名动作**。
+    rc 透传 guard：3=策略拒绝、2=判不了（fail-closed）；其余非 0 也按 2 处理。
+    """
+    guard = _guard_path()
+    if not os.path.isfile(guard):
+        print("sign_entry: REFUSED: 找不到身份闸 %s（fail-closed）" % guard,
+              file=sys.stderr)
+        sys.exit(2)
+    try:
+        pr = subprocess.run(
+            [sys.executable, "-I", "-B", guard, "identity-check", "--repo", repo],
+            capture_output=True, text=True, timeout=120)
+    except Exception as ex:
+        print("sign_entry: REFUSED: 身份闸执行失败（%s），按 fail-closed 拒绝" % ex,
+              file=sys.stderr)
+        sys.exit(2)
+    if pr.returncode != 0:
+        sys.stderr.write(pr.stderr or "")
+        print("sign_entry: REFUSED: 身份闸拒绝（rc=%d）" % pr.returncode,
+              file=sys.stderr)
+        sys.exit(pr.returncode if pr.returncode in (2, 3) else 2)
+    if (pr.stdout or "").strip():
+        sys.stderr.write(pr.stdout.rstrip() + "\n")
 
 
 def die(msg):
@@ -197,7 +234,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true",
                     help="只校验并打印将签的 body，不调 walgit")
     ap.add_argument("--precheck", action="store_true",
-                    help="只做 parent/root 与 body 新鲜度校验，打印 body_sha256")
+                    help="只做身份闸 + parent/root + body 新鲜度校验，打印 body_sha256")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
@@ -214,7 +251,9 @@ def main():
     if args.max_body_age < 0:
         die("--max-body-age 不能为负（%d）" % args.max_body_age)
 
-    # ---- 写侧 fail-closed：先于 JSON 解析与任何签名动作 ----
+    # ---- 身份闸：先于一切签名动作（冻结共享身份 rc=3 / 判不了 rc=2；wg 不会被调用）----
+    identity_gate(args.repo)
+    # ---- 写侧 fail-closed：再校验 parent/root 与 body 新鲜度（先于 JSON 解析与签名）----
     guard_parent_mode(args.repo, args.kind, args.id, args.parent, args.root)
     body_sha = guard_body_freshness(args.body_file, args.max_body_age,
                                     args.allow_stale_body)
@@ -342,60 +381,92 @@ def _rmtree_force(func, path, _exc_info):
     func(path)
 
 
+def _fixture_identity(repo, principal):
+    """给临时 git 仓写 identity（principal=None ⇒ 不写，用于缺 identity 的 fail-closed 负例）。"""
+    if principal is None:
+        return
+    pr = subprocess.run(["git", "-C", repo, "rev-parse", "--absolute-git-dir"],
+                        capture_output=True, text=True, env=_selftest_env())
+    assert pr.returncode == 0, ("夹具 git-dir 失败：%s" % pr.stderr)
+    wd = os.path.join(pr.stdout.strip(), "walgit")
+    os.makedirs(wd, exist_ok=True)
+    with open(os.path.join(wd, "identity"), "w", encoding="utf-8") as f:
+        json.dump({"principal": principal,
+                   "key": "keys/%s.ed25519" % principal}, f)
+
+
+def _make_fixture_repo(tmp, name="repo", principal="openmir2-selftest"):
+    """临时 git 仓 + 一次 seed commit（+ 可选 identity）；返回仓库路径。"""
+    repo = os.path.join(tmp, name)
+    os.makedirs(repo)
+    env = _selftest_env()
+    for cmd in (["git", "init", "-q", repo],
+                ["git", "-C", repo, "config", "user.email", "selftest@example.invalid"],
+                ["git", "-C", repo, "config", "user.name", "selftest"]):
+        pr = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        assert pr.returncode == 0, ("夹具 git 失败：%r %s" % (cmd, pr.stderr))
+    seed = os.path.join(repo, "seed.txt")
+    open(seed, "w", encoding="utf-8").write("selftest\n")
+    for cmd in (["git", "-C", repo, "add", "seed.txt"],
+                ["git", "-C", repo, "commit", "-q", "-m", "seed"]):
+        pr = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        assert pr.returncode == 0, ("夹具 git 失败：%r %s" % (cmd, pr.stderr))
+    _fixture_identity(repo, principal)
+    return repo
+
+
 def selftest(repo):
     """离线夹具：临时 git 仓 + 假 probe，覆盖既有 head 占位符与新增三件事。"""
     cases = []
     good = "0123456789abcdef0123456789abcdef01234567"
 
-    def run_case(body, parent, want_refuse):
-        f = tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", delete=False, encoding="utf-8")
-        json.dump(body, f, ensure_ascii=False)
-        f.close()
-        try:
-            pr = subprocess.run(
-                [sys.executable, "-B", __file__, "--repo", repo, "--kind", "patch",
-                 "--id", "selftest-signing-case", "--parent", parent,
-                 "--body-file", f.name, "--dry-run"],
-                capture_output=True, text=True, env=_selftest_env())
-        finally:
-            os.unlink(f.name)
-        refused = (pr.returncode == 2)
-        assert refused == want_refuse, (
-            "case head=%r parent=%r: refused=%r want=%r stderr=%s"
-            % (body.get("head"), parent[:12], refused, want_refuse, pr.stderr))
-        cases.append(("legacy:%r" % body.get("head"), refused))
+    # legacy 用例也需要 `--repo` 指向带**良性 identity** 的夹具仓（身份闸先于 --dry-run 的
+    # head 校验）；否则在主检出（identity=openmir2-orchestrator）跑 selftest 会被自己拒掉。
+    legacy_tmp = tempfile.mkdtemp(prefix="sign-entry-selftest-legacy-")
+    try:
+        fx = _make_fixture_repo(legacy_tmp, name="legacy-repo")
 
-    # ① 事故原形态：字面 %P 散文 ⇒ 必须拒签（旧流程会照签产出 refs.head 缺失条目）。
-    run_case({"head": "docs 片单提交（parent=b5442dbd4，%P 实取）", "base": "b5442dbd4"},
-             good, True)
-    # ② 缩写也不收：12 位短哈希 ⇒ 拒签。
-    run_case({"head": "b5442dbd440d", "base": "b5442dbd4"}, good, True)
-    # ③ @HEAD ⇒ 展开（dry-run 不签，只校验）。
-    run_case({"head": "@HEAD", "base": "@HEAD"}, good, False)
-    # ④ parent 非 hex ⇒ 拒签。
-    run_case({"head": "@HEAD", "base": "@HEAD"}, "%P 实取", True)
-    # ⑤ 全 hex 直填 ⇒ 放行。
-    run_case({"head": good, "base": good}, good, False)
+        def run_case(body, parent, want_refuse):
+            f = tempfile.NamedTemporaryFile(
+                mode="w", suffix=".json", delete=False, encoding="utf-8")
+            json.dump(body, f, ensure_ascii=False)
+            f.close()
+            try:
+                pr = subprocess.run(
+                    [sys.executable, "-B", __file__, "--repo", fx, "--kind", "patch",
+                     "--id", "selftest-signing-case", "--parent", parent,
+                     "--body-file", f.name, "--dry-run"],
+                    capture_output=True, text=True, env=_selftest_env())
+            finally:
+                os.unlink(f.name)
+            refused = (pr.returncode == 2)
+            assert refused == want_refuse, (
+                "case head=%r parent=%r: refused=%r want=%r stderr=%s"
+                % (body.get("head"), parent[:12], refused, want_refuse, pr.stderr))
+            cases.append(("legacy:%r" % body.get("head"), refused))
+
+        # ① 事故原形态：字面 %P 散文 ⇒ 必须拒签（旧流程会照签产出 refs.head 缺失条目）。
+        run_case({"head": "docs 片单提交（parent=b5442dbd4，%P 实取）", "base": "b5442dbd4"},
+                 good, True)
+        # ② 缩写也不收：12 位短哈希 ⇒ 拒签。
+        run_case({"head": "b5442dbd440d", "base": "b5442dbd4"}, good, True)
+        # ③ @HEAD ⇒ 展开（dry-run 不签，只校验）。
+        run_case({"head": "@HEAD", "base": "@HEAD"}, good, False)
+        # ④ parent 非 hex ⇒ 拒签。
+        run_case({"head": "@HEAD", "base": "@HEAD"}, "%P 实取", True)
+        # ⑤ 全 hex 直填 ⇒ 放行。
+        run_case({"head": good, "base": good}, good, False)
+    finally:
+        import shutil
+        shutil.rmtree(legacy_tmp, onerror=_rmtree_force)
 
     # ---- 新增：parent/root 与 body 新鲜度（真实临时 git 仓，不碰本仓 refs）----
     before_refs = _refs_snapshot(repo)
     tmp = tempfile.mkdtemp(prefix="sign-entry-selftest-")
     try:
         env = _selftest_env()
-        frepo = os.path.join(tmp, "repo")
-        os.makedirs(frepo)
-        for cmd in (["git", "init", "-q", frepo],
-                    ["git", "-C", frepo, "config", "user.email", "selftest@example.invalid"],
-                    ["git", "-C", frepo, "config", "user.name", "selftest"]):
-            pr = subprocess.run(cmd, capture_output=True, text=True, env=env)
-            assert pr.returncode == 0, ("夹具 git 失败：%r %s" % (cmd, pr.stderr))
-        seed = os.path.join(frepo, "seed.txt")
-        open(seed, "w", encoding="utf-8").write("selftest\n")
-        for cmd in (["git", "-C", frepo, "add", "seed.txt"],
-                    ["git", "-C", frepo, "commit", "-q", "-m", "seed"]):
-            pr = subprocess.run(cmd, capture_output=True, text=True, env=env)
-            assert pr.returncode == 0, ("夹具 git 失败：%r %s" % (cmd, pr.stderr))
+        # 夹具仓带良性 identity（principal=openmir2-selftest）：身份闸先于 parent/body 校验跑。
+        frepo = _make_fixture_repo(tmp)
 
         body = os.path.join(tmp, "body.json")
         open(body, "w", encoding="utf-8").write('{"status": "selftest"}\n')
@@ -536,6 +607,35 @@ def selftest(repo):
             "N3 拒绝信息缺 body_sha256：%r" % pr.stderr)
         assert "mtime=" in pr.stderr, ("N3 拒绝信息缺 mtime：%r" % pr.stderr)
         cases.append(("N3:stale-body", True))
+
+        # ---- 身份闸（卡 openmir2-collab-sign-shared-identity-guard；47 review P1）----
+        # G1：冻结共享身份 ⇒ --precheck rc=3，且拒绝信息点名 principal。
+        orch_repo = _make_fixture_repo(tmp, name="orch", principal="openmir2-orchestrator")
+        pr = _run_cli(["--precheck", "--repo", orch_repo, "--kind", "patch",
+                       "--id", "selftest-signing-case", "--parent", good,
+                       "--body-file", body], env=env)
+        assert pr.returncode == 3 and "openmir2-orchestrator" in pr.stderr, (
+            "G1 冻结身份 --precheck 未 rc=3：rc=%r stderr=%s"
+            % (pr.returncode, pr.stderr))
+        cases.append(("G1:shared-identity-precheck", True))
+
+        # G2：直签路径（非 --precheck；--dry-run 不触 wg）同样 rc=3。
+        pr = _run_cli(["--repo", orch_repo, "--kind", "patch",
+                       "--id", "selftest-signing-case", "--parent", good,
+                       "--body-file", body, "--dry-run"], env=env)
+        assert pr.returncode == 3, (
+            "G2 直签路径未 rc=3：rc=%r stderr=%s" % (pr.returncode, pr.stderr))
+        cases.append(("G2:shared-identity-direct-sign", True))
+
+        # G3：identity 缺失 ⇒ fail-closed rc=2（不代签）。
+        bare_repo = _make_fixture_repo(tmp, name="bare", principal=None)
+        pr = _run_cli(["--precheck", "--repo", bare_repo, "--kind", "patch",
+                       "--id", "selftest-signing-case", "--parent", good,
+                       "--body-file", body], env=env)
+        assert pr.returncode == 2 and "identity" in pr.stderr, (
+            "G3 缺 identity 未 fail-closed：rc=%r stderr=%s"
+            % (pr.returncode, pr.stderr))
+        cases.append(("G3:missing-identity-fail-closed", True))
     finally:
         import shutil
         # T1（卡 openmir2-sign-entry-selftest-tmp-leak）：只清理**本进程用 mkdtemp 建的这一棵**
@@ -552,7 +652,8 @@ def selftest(repo):
           "N1 缺/空 parent 拒签 / N2 有历史 --root 拒签 / N2b 空线程 --root 放行 / "
           "N2c --root+--parent 拒签 / N3 陈旧 body 拒签 / N4 新鲜 body 通过 / "
           "N5 --allow-stale-body 放行 / F1 issue 也探测历史：空线程放行、"
-          "有历史拒签（拒绝路径 walgit 调用 0 次）)" % len(cases))
+          "有历史拒签（拒绝路径 walgit 调用 0 次） / G1 冻结身份 --precheck rc=3 / "
+          "G2 直签路径 rc=3 / G3 缺 identity fail-closed rc=2)" % len(cases))
     return 0
 
 

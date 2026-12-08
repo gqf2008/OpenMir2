@@ -64,6 +64,7 @@ mod guild_frames;
 mod guild_official;
 mod guild_runtime;
 mod handoff;
+mod map_handoff;
 
 /// **A35-b · D2 测试缝**（`cfg(test)` 专用）：记录「取消阶段完成」与「detach 完成」的相对序，
 /// 供帧序牙断言 `SM_DEALCANCEL`/`SM_SellOffCANCEL` 的 emit 早于会话搬迁。
@@ -1763,6 +1764,8 @@ fn detach_session_for_migration(
         sess.stage = mir2_world_bevy::WorldStage::Left;
         sess.actor_id = None;
     }
+    // **P2-5b**：展示项随包（在摘除**之前**取；`cleanup_closed_display` 会把它删掉）。
+    let display = displays.get(id).cloned();
     cleanup_closed_display(displays, Some(id));
     Some(PendingSessionMigration {
         source,
@@ -1781,6 +1784,8 @@ fn detach_session_for_migration(
         world_map_id,
         world_soft_version_date,
         group,
+        map_handoff: false,
+        display,
     })
 }
 
@@ -2003,8 +2008,10 @@ fn deliver_session_migrations(
 ///
 /// - **`gates`**：区 k 自己的线程局部表（`RegisterGate/UnregisterGate` 由 demux 广播到每区）。
 ///   没有新锁——`ZoneState` 锁之外没有共享可变状态。
-/// - **`registry` 传 `None`**（区 k 不持有进程级 `MapRegistry`）：换图事件仍出帧但降级，
-///   由 [`perf_counters::note_move_map_change_unsupported`] 计数（只在换图批次内计）。
+/// - **`registry`**：移动分支把 `ZoneCmdEnv.registry`（区 k 的 `SharedServices.registry`
+///   区副本，与区 0 同源装载）原样传给 [`handle_move_cmd`] ⇒ 换图出完整 TransMap 簇。
+///   只有该值为 `None`（夹具/装载失败）时才降级，并计入
+///   [`perf_counters::note_move_map_change_unsupported`]（只在换图批次内计）。
 /// - **④b 缺口基线**：在线表有条目、世界里已无实体（handoff 提升后源区不随迁）⇒ 本条走位必被
 ///   `handle_move_cmd` 丢弃；在**调用前**计 `handoff_move_after_transfer_dropped`，
 ///   `handle_move_cmd` 自身行为不变。
@@ -3624,6 +3631,22 @@ fn spawn_minimal_zone(
                             handoff_boxes.clone(),
                         ));
                     }
+                    // **P2-5b**：区 k 的三段提交换图 handoff（默认关；与区 0 同协议、同邮箱）。
+                    if map_handoff::enabled_from_env() {
+                        let node = u8::try_from(zone_id.index()).unwrap_or(0);
+                        let nodes = layout.zone_spans().len();
+                        st.host.world.set_map_handoff_enabled(true);
+                        st.host.world.set_map_handoff_router(
+                            u32::from(node),
+                            Arc::new(map_handoff::ZoneRouterMap(Arc::clone(&layout))),
+                        );
+                        st.host.map_handoff = Some(map_handoff::MapHandoffRuntime::new(
+                            node,
+                            map_handoff::MapHandoffLayout::Zone(Arc::clone(&layout)),
+                            map_handoff::shared_mailboxes(nodes),
+                            zone_shared.registry.clone(),
+                        ));
+                    }
                 }
                 // **M1a**：区 k 的服务上下文与 `TickIo`（M1a 段集不含 INBOUND/SHUTDOWN，但**用真通道**
                 // ——将来给区 k 开 INBOUND 时不会静默读空）。
@@ -3851,6 +3874,12 @@ fn spawn_minimal_zone(
                                     u64::try_from(hs.pending).unwrap_or(u64::MAX),
                                 );
                             }
+                        }
+                        // **P2-5b**：区 k 的三段提交换图 handoff（barrier2 之后）。
+                        if let Some(h) = host.map_handoff.as_mut() {
+                            let pr = host.host_prof.begin();
+                            h.after_phase2(&mut host.world, tick);
+                            host.host_prof.probe("HostMapHandoffAfter", pr);
                         }
                         host.tick_phase_rest(
                             &mut zone_shared,
@@ -19130,6 +19159,19 @@ fn handle_move_cmd(
                 e.ai.dir = dir;
             }
             let outcome = world.step_with_route(actor_id, ddx, ddy, steps);
+            // **P2-5b（设计件 §2.2 第 2 步 / §2.4）**：触发步产生换图意图（实体带
+            // `map_handoff_pending`）⇒ 把走前格与触发步 `ident` 交给 world：
+            // ① 源区**不播**这一拍的移动帧（玩家还没真正换图；帧改由目标区 commit 后出）；
+            // ② nack/超时/无法路由 ⇒ 回滚到走前格（§2.5「走位按失败」）。
+            // `CM_TURN` 转身路径不经过这里（无走位、无移动帧）。
+            let handoff_pending = outcome.moved
+                && world
+                    .entities
+                    .get(actor_id)
+                    .is_some_and(|e| e.map_handoff_pending);
+            if handoff_pending {
+                world.annotate_map_handoff_move(actor_id, cur_x, cur_y, ident);
+            }
             // **临时观测缝（走位对齐，默认关）**：每收一条走位命令，记录接受/拒绝与落地坐标，
             // 用于和客户端的 CM_HORSERUN/CM_RUN 序列逐条对照（Owner「骑马攻击不掉血」定位）。
             if test_seams::move_log_enabled() {
@@ -19210,17 +19252,34 @@ fn handle_move_cmd(
                 .get(actor_id)
                 .map_or((cur_x, cur_y), |e| (e.x, e.y));
             let sm_id = movewire::sm_ident_for(ident);
-            match displays.get(actor_id) {
-                Some(d) => {
-                    match downlink::move_frame(sm_id, actor_id, wire_coord(px), wire_coord(py), d) {
-                        Some(body) => broadcast_ref_msg(world, online, gates, actor_id, &[body]),
-                        None => glog!("WRN", "移动：ident={sm_id} 无编码器 ⇒ 不发"),
+            if handoff_pending {
+                // **P2-5b（§2.4）**：这一拍是换图触发步 ⇒ 源区不播移动帧；目标区在 commit
+                // 后按下行段补出（`MapHandoffPostMove`，同一 `move_frame` 构造）。
+                glog!(
+                    "DBG",
+                    "移动：actor_id={actor_id} 触发换图 handoff ⇒ 源区抑制移动帧 {sm_id}（目标区 commit 后补）"
+                );
+            } else {
+                match displays.get(actor_id) {
+                    Some(d) => {
+                        match downlink::move_frame(
+                            sm_id,
+                            actor_id,
+                            wire_coord(px),
+                            wire_coord(py),
+                            d,
+                        ) {
+                            Some(body) => {
+                                broadcast_ref_msg(world, online, gates, actor_id, &[body])
+                            }
+                            None => glog!("WRN", "移动：ident={sm_id} 无编码器 ⇒ 不发"),
+                        }
                     }
+                    None => glog!(
+                        "WRN",
+                        "移动：actor_id={actor_id} 无展示表 ⇒ 不发 {sm_id}（登记）"
+                    ),
                 }
-                None => glog!(
-                    "WRN",
-                    "移动：actor_id={actor_id} 无展示表 ⇒ 不发 {sm_id}（登记）"
-                ),
             }
             // F-2：oracle `ClientWalkXY`/`RunTo`/`HorseRunTo` 的 result 门 = `SpaceMoved ||
             // (CurrX == nX && CurrY == nY)`；移动帧广播已在 `Walk()` 内发出（与本门无关），
@@ -19297,6 +19356,21 @@ fn apply_ability_to_entity(
     // `PlayObject.RecalcAbilitys` 尾部 `HitSpeed = AddAbil.HitSpeed`（`PlayObject.cs:2899`）。
     // 657 的末参读**收件人自己**的 `Entity.hit_speed`（`PlayObject.Message.cs:1846`）。
     e.vitals.hit_speed = hit_speed;
+}
+
+/// **P2-5b**：换图 handoff 目标区 attach 后的 `WAbil` → 实体回写（设计件「以 host 为准」）。
+///
+/// 单独成函数是为了可构造级测试（不必构造全量 `SessionGround` 夹具）。
+fn apply_handoff_vitals(
+    world: &mut mir2_world_bevy::World,
+    id: i32,
+    wabil: &game_svr::ability::Ability,
+    sub: &game_svr::ability::SubAbility,
+    hit_speed: u16,
+) {
+    if let Some(mut e) = world.entities.get_mut(id) {
+        apply_ability_to_entity(&mut e, wabil, sub, hit_speed);
+    }
 }
 
 /// `EntitySpawn`（生成期载体）版的 [`apply_ability_to_entity`]，仅供构造级用例：
@@ -28342,8 +28416,9 @@ pub(crate) fn drain_map_change_at_time(
     game_time: u8,
 ) {
     let changes = world.sessions.drain_map_changes();
-    // **L2-5 ④a**：无注册表的换图事件照旧出帧，但图名/flag/766·54 降级——区 k 一律传
-    // `None` ⇒ 这里就是「区 k 过传送点、帧内容降级」的可见读数（区 0 有注册表 ⇒ 正常恒 0）。
+    // **L2-5 ④a**：无注册表的换图事件照旧出帧，但图名/flag/766·54 降级。区 k 自卡
+    // `zonek-map-change-frame-degraded`（5cc1188ac）起把区副本 `registry` 传进来 ⇒ 正常恒 0；
+    // 该读数只在 `registry=None`（夹具/装载失败）时非零。
     // 只计数，不改任何帧。判据本身是纯函数（牙的两侧判据不依赖全局计数器的并发状态）。
     if counts_as_map_change_unsupported(registry.is_none(), changes.len()) {
         perf_counters::note_move_map_change_unsupported(changes.len() as u64);
@@ -28352,10 +28427,15 @@ pub(crate) fn drain_map_change_at_time(
         // **P2-3a**：目标图不归本 World（stub/跨片）⇒ 不发 TransMap 簇（防御性；
         // world 已在所有换图入口 fail-closed；handoff 归 P2-5）。
         if !world.is_map_owned(ev.map_id) {
+            // **P2-5b（合流点 ②）**：P2-5 之后这是**不变式**——world 侧所有换图入口要么本地
+            // 落地、要么产 `MapHandoffIntent`；这里再看到外图事件 = 漏了一个入口。保留 WRN +
+            // 防御计数（`map_change_foreign_unexpected`，正常恒 0），绝不把它当本地事件发帧。
+            perf_counters::note_map_change_foreign_unexpected();
             glog!(
                 "WRN",
-                "切图下行：map_id={} 不归本 World（P2-3a）⇒ 跳过 TransMap 簇",
-                ev.map_id
+                "切图下行：map_id={} 不归本 World（P2-3a/P2-5 不变式）⇒ 跳过 TransMap 簇；累计 {}",
+                ev.map_id,
+                perf_counters::map_change_foreign_unexpected()
             );
             continue;
         }
@@ -33073,10 +33153,14 @@ mod perf_counters {
     /// 当前唯一来源 = handoff 提升后源区不随迁（④b「会话/路由随迁」的缺口基线）；
     /// 正常稳态恒 0，迁完以后必须归零——用它证明缺口已补。
     pub(crate) static HANDOFF_MOVE_AFTER_TRANSFER_DROPPED: AtomicU64 = AtomicU64::new(0);
-    /// **L2-5 ④a**：换图事件在**没有 `MapRegistry`** 时处理的次数（区 k 一律传 `None`：
-    /// 帧仍发但降级——图名空 / flag 0 / 无 766·54）。区 0 有注册表 ⇒ 正常恒 0；
-    /// ④b 补区 k 换图帧后应归零。
+    /// **L2-5 ④a**：换图事件在**没有 `MapRegistry`** 时处理的次数（帧仍发但降级——
+    /// 图名空 / flag 0 / 无 766·54）。区 0 与区 k 都传区副本注册表 ⇒ 正常恒 0；
+    /// 仅 `registry=None`（夹具/装载失败）时非零。卡 `zonek-map-change-frame-degraded`
+    /// 接线后的窗口判据 = 该列恒 0。
     pub(crate) static MOVE_MAP_CHANGE_UNSUPPORTED: AtomicU64 = AtomicU64::new(0);
+    /// **P2-5b（合流点 ②）**：宿主下行段看到「目标图不归本 World」的换图事件。P2-5 之后
+    /// 这应是**不变式**（正常恒 0；非 0 = world 侧漏了一个入口），保留 WRN + 本计数。
+    pub(crate) static MAP_CHANGE_FOREIGN_UNEXPECTED: AtomicU64 = AtomicU64::new(0);
     /// **A35-b**：跨区会话搬迁**成功**次数（源区摘 → 目标区插 → `router` 改指，三步都成）。
     pub(crate) static ZONE_HANDOFF_SESSION_MOVED: AtomicU64 = AtomicU64::new(0);
     /// **A35-b**：搬迁**失败并回滚**次数（目标区不可用/线程已退出/同 chr 冲突/router 失败）。
@@ -33268,6 +33352,13 @@ mod perf_counters {
     #[cfg(test)]
     pub(crate) fn handoff_move_after_transfer_dropped() -> u64 {
         HANDOFF_MOVE_AFTER_TRANSFER_DROPPED.load(Ordering::Relaxed)
+    }
+    /// **P2-5b（合流点 ②）**：foreign `MapChange` 的防御计数（正常恒 0）。
+    pub(crate) fn note_map_change_foreign_unexpected() {
+        MAP_CHANGE_FOREIGN_UNEXPECTED.fetch_add(1, Ordering::Relaxed);
+    }
+    pub(crate) fn map_change_foreign_unexpected() -> u64 {
+        MAP_CHANGE_FOREIGN_UNEXPECTED.load(Ordering::Relaxed)
     }
     /// 无注册表的换图事件：`n` = 本批 `drain_map_changes()` 的条数（一次 tick 一批）。
     pub(crate) fn note_move_map_change_unsupported(n: u64) {
@@ -44406,6 +44497,44 @@ fn sim_loop(
                 h.handoff_boxes.clone(),
             )
         });
+    // **P2-5b**：三段提交换图 handoff（默认关）。**本阶段只接 zone 模式**：shard 模式的会话
+    // attach 仍以 `ZoneId` 承载（A35-b），跨片 attach 属 P2-5d；此处置 None 并明示。
+    let map_handoff_runtime: Option<map_handoff::MapHandoffRuntime> =
+        if map_handoff::enabled_from_env() {
+            if let Some(h) = zone_host.as_deref().filter(|h| h.slicing) {
+                let node = u8::try_from(zone_router::HOST_ZONE.index()).unwrap_or(0);
+                let nodes = h.layout.zone_spans().len();
+                glog!(
+                    "INF",
+                    "MAP_HANDOFF 开启（zone 模式）：本区节点 {node}，节点数 {nodes}；三段提交（offer→prepared→commit）"
+                );
+                world.set_map_handoff_enabled(true);
+                world.set_map_handoff_router(
+                    u32::from(node),
+                    Arc::new(map_handoff::ZoneRouterMap(Arc::clone(&h.layout))),
+                );
+                Some(map_handoff::MapHandoffRuntime::new(
+                    node,
+                    map_handoff::MapHandoffLayout::Zone(Arc::clone(&h.layout)),
+                    map_handoff::shared_mailboxes(nodes),
+                    registry.clone(),
+                ))
+            } else if shard_runtime.layout().count() > 1 {
+                glog!(
+                    "WRN",
+                    "MIR2_MAP_HANDOFF=1 但当前是 shard 模式（MIR2_SHARDS>1）：跨片会话 attach 属 P2-5d，本进程不启用 map handoff"
+                );
+                None
+            } else {
+                glog!(
+                    "WRN",
+                    "MIR2_MAP_HANDOFF=1 但单区单片：无跨节点目标，忽略该开关（零参与）"
+                );
+                None
+            }
+        } else {
+            None
+        };
     // **L2-5 P1 · M0（A1）**：区级状态/进程级服务/本区 I/O 装进结构（纯搬移；字段与局部同名）。
     let mut host = HostLoop {
         zone: zone_router::HOST_ZONE,
@@ -44429,6 +44558,7 @@ fn sim_loop(
         monster_walk_seen,
         gates,
         handoff_runtime,
+        map_handoff: map_handoff_runtime,
         pending_session_migrations: Vec::new(),
         ticks,
         tick,
@@ -44743,6 +44873,17 @@ struct PendingSessionMigration {
     /// （实体在目标区，回退 = 从唯一活着的实体上抹掉关系）。捕获点 = `tick_top` 的
     /// `release_entity` 之前。
     group: mir2_world_bevy::GroupState,
+    /// **P2-5b**：本次搬迁是否来自**三段提交换图 handoff**（源区在 prepared-ok 时已释放实体）。
+    ///
+    /// `true` ⇒ 目标区 attach 后必须把 `ground.state.wabil`（源区权威态）写回目标实体
+    /// （[`apply_handoff_vitals`]）；不写 ⇒ 下一 tick P21 会用新建实体的缺省 hp/mp 覆盖
+    /// 会话态（`drain_player_need_recheck_with_magic` 的 `sg.state.wabil.hp = e.hp`）。
+    /// 边界两段 handoff（旧路径）不置位 ⇒ 行为不变。
+    map_handoff: bool,
+    /// **P2-5b**：源区展示项（`displays`）随包携带——换图 handoff 的目标区**没有镜像路径**
+    /// 预先同步展示表（`attach_session` 的「镜像必已同步」不变量不适用）；目标区 attach 时
+    /// 用它重建展示项（否则拒收 ⇒ 玩家断线式丢实体）。回滚路径也用它恢复源区展示项。
+    display: Option<downlink::ActorDisplay>,
 }
 
 struct HostLoop {
@@ -44781,6 +44922,8 @@ struct HostLoop {
     monster_walk_seen: std::collections::HashMap<i32, (usize, i32, i32)>,
     gates: std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     handoff_runtime: Option<handoff::HandoffRuntime>,
+    /// **P2-5b**：三段提交换图 handoff（`MIR2_MAP_HANDOFF=1` + zone 模式才构造；None ⇒ 零参与）。
+    map_handoff: Option<map_handoff::MapHandoffRuntime>,
     /// **A35-b**：已 committed（`ack.ok`、实体已移除）但**尚未在目标区 attach** 的搬迁包。
     /// 源区七表已摘空；由驱动在**锁外**用目标区单锁完成 attach（`deliver_session_migrations`）。
     /// 正常恒空（同 tick 内排空）；残留 ⇒ 该玩家在两区都无会话（驱动故障）。
@@ -45132,6 +45275,7 @@ impl HostLoop {
             monster_walk_seen: std::collections::HashMap::new(),
             gates: std::collections::HashMap::new(),
             handoff_runtime: None,
+            map_handoff: None,
             pending_session_migrations: Vec::new(),
             ticks: 0,
             tick: std::time::Duration::from_millis(
@@ -45205,15 +45349,34 @@ impl HostLoop {
         // 「带着缺项继续搬」）。检查必须在 `adopt_world_session`/任何表插入之前（Err 路径无副作用；
         // 组关系例外——它属目标区实体，A38 语义）。
         if self.displays.get(m.id).is_none() {
-            perf_counters::note_zone_handoff_target_display_missing();
-            glog!(
-                "WRN",
-                "跨区会话搬迁：区 {} 缺 ChrName:{}（entity {}）的展示项（镜像路径未同步）⇒ 拒收并回滚源区（不重建、不半搬）",
-                self.zone,
-                m.chr_name,
-                m.id
-            );
-            return Err(Box::new(m));
+            // **P2-5b**：换图 handoff 的目标区**没有镜像路径**——展示项随搬迁包携带
+            // （源区 detach 时摘下的 `ActorDisplay`），这里重建；边界 handoff 仍按原
+            // 不变量要求镜像/展示表已同步（缺 ⇒ fail-loud 拒收）。
+            if m.map_handoff {
+                if let Some(d) = m.display.clone() {
+                    self.displays.set(m.id, d);
+                } else {
+                    perf_counters::note_zone_handoff_target_display_missing();
+                    glog!(
+                        "WRN",
+                        "跨区会话搬迁：区 {} 缺 ChrName:{}（entity {}）的展示项且搬迁包未携带 ⇒ 拒收并回滚源区",
+                        self.zone,
+                        m.chr_name,
+                        m.id
+                    );
+                    return Err(Box::new(m));
+                }
+            } else {
+                perf_counters::note_zone_handoff_target_display_missing();
+                glog!(
+                    "WRN",
+                    "跨区会话搬迁：区 {} 缺 ChrName:{}（entity {}）的展示项（镜像路径未同步）⇒ 拒收并回滚源区（不重建、不半搬）",
+                    self.zone,
+                    m.chr_name,
+                    m.id
+                );
+                return Err(Box::new(m));
+            }
         }
         self.adopt_world_session(&m);
         let (chr, id, line, socket) = (m.chr_name.clone(), m.id, m.line, m.socket);
@@ -45264,6 +45427,13 @@ impl HostLoop {
             );
         }
         self.adopt_world_session(&m);
+        // **P2-5b**：回滚（attach 被拒/目标区退出）⇒ 双端展示项都要有：源区 detach 时已把
+        // 展示项摘下随包 ⇒ 这里按包恢复（幂等：已有则不覆盖）。
+        if m.map_handoff && self.displays.get(m.id).is_none() {
+            if let Some(d) = m.display.clone() {
+                self.displays.set(m.id, d);
+            }
+        }
         // **DEV-HANDOFF-GROUP 路线②**：组关系暂存（原 A38 注释「m.group 随包丢弃是有意的」
         // 以实体保留为前提，b1 后前提失效，口径废止——见上）。旧 actor id 随包记录：
         // 重建实体必拿新 id（id 单调不复用），组长自引用重映射要用。
@@ -45274,6 +45444,19 @@ impl HostLoop {
             });
         }
         let _ = self.ground_sessions.insert(m.chr_name.clone(), m.ground);
+        // **P2-5b**：换图 handoff 的目标区实体由 `handoff_accept` 新建（缺省属性）；把源区
+        // 权威 `WAbil` 写回实体，否则下一 tick P21 会把缺省 hp/mp 盖回会话态。
+        if m.map_handoff {
+            if let Some(sg) = self.ground_sessions.get(&m.chr_name) {
+                apply_handoff_vitals(
+                    &mut self.world,
+                    m.id,
+                    &sg.state.wabil,
+                    &sg.sub,
+                    sg.hit_speed,
+                );
+            }
+        }
         // **A40①**：回滚把「表里没有该会话」一并关掉（源区条目在迁移前已按“跨区=离开范围”
         // 取消并删除；回滚不是恢复旧交易，而是恢复 oracle ctor 的默认空态）。
         self.trade_sessions
@@ -45442,6 +45625,7 @@ impl HostLoop {
         // **卡 `openmir2-zone-k-guild-slot-not-cleared`**：LOCAL 段软关成功后登记行会断线请求。
         let guild_disconnect_outbox = &mut self.guild_disconnect_outbox;
         let handoff_runtime = &mut self.handoff_runtime;
+        let map_handoff = &mut self.map_handoff;
         // **A35-b**：本 tick 在源区摘下的搬迁包（attach 由驱动在锁外完成）。
         let pending_session_migrations = &mut self.pending_session_migrations;
         let ticks = &mut self.ticks;
@@ -48450,6 +48634,76 @@ impl HostLoop {
                     a35b_order::note("detach");
                 }
             }
+            // **P2-5b**：三段提交换图 handoff 的**源区侧**（tick 顶）。prepared-ok 已在
+            // `tick_top` 内释放实体；这里只做既有的「离开范围」取消 + A35-b detach。
+            if let Some(h) = map_handoff.as_mut() {
+                for committed in h.tick_top(&mut world, tick_no) {
+                    let (id, target) = (committed.id, committed.target);
+                    let committed_epoch = committed.epoch;
+                    if committed.chr_name.is_empty() {
+                        perf_counters::note_zone_handoff_session_failed();
+                        mir2_world_bevy::mirror_metrics::note_handoff_refused();
+                        glog!(
+                            "WRN",
+                            "map handoff 会话搬迁：区 {zone} 实体 {id} 无角色名（epoch {}）⇒ 无法搬迁（命令将按无会话丢弃）",
+                            committed_epoch
+                        );
+                        continue;
+                    }
+                    let chr_name = committed.chr_name;
+                    let target_zone = zone::ZoneId::new(u32::from(target));
+                    let book = process.as_mut().map(|p| &mut p.sell_off_book);
+                    if cancel_cross_zone_trade_and_selloff(
+                        &chr_name,
+                        &*online,
+                        &*world,
+                        &*displays,
+                        &mut ground_sessions,
+                        &mut trade_sessions,
+                        &mut sell_off_sessions,
+                        &*gates,
+                        &enter_cfg.trade,
+                        &enter_cfg.catalog,
+                        &enter_cfg.sell_off,
+                        book,
+                    ) {
+                        perf_counters::note_zone_handoff_canceled_trades();
+                    }
+                    match detach_session_for_migration(
+                        &mut world,
+                        &mut displays,
+                        &mut online,
+                        &mut ground_sessions,
+                        &mut saves,
+                        &mut login_tails,
+                        &mut aoi_frames_total,
+                        &mut shop_sessions,
+                        pending_local,
+                        zone,
+                        target_zone,
+                        id,
+                        committed.group,
+                    ) {
+                        Some(mut m) => {
+                            m.map_handoff = true;
+                            pending_session_migrations.push(m);
+                        }
+                        None => {
+                            perf_counters::note_zone_handoff_session_failed();
+                            mir2_world_bevy::mirror_metrics::note_handoff_refused();
+                            // **冻结期下线（§2.7）**：prepared-ok 已释放实体但七表 detach 失败
+                            // （会话已随断线消失）⇒ 立即回 abort 让目标区自删暂存，不留幽灵实体。
+                            if let Some(h) = map_handoff.as_mut() {
+                                h.abort_after_release(id);
+                            }
+                            glog!(
+                                "WRN",
+                                "map handoff 会话搬迁：区 {zone} 实体 {id} detach 失败 ⇒ 回 abort 作废本轮（目标区自删暂存）"
+                            );
+                        }
+                    }
+                }
+            }
             #[allow(unused_mut)] // 字面量是 3 处源码扫描牙的锚点（`sim_loop` 顺序判定），保留 `mut`
             let mut rec = tick_world_head_with_specials(
                 &mut world,
@@ -48782,6 +49036,12 @@ impl HostLoop {
                     );
                 }
             }
+            // **P2-5b**：三段提交换图 handoff（zone 模式）：意图→offer、超时/租约回收。
+            if let Some(h) = self.map_handoff.as_mut() {
+                let pr = self.host_prof.begin();
+                h.after_phase2(&mut self.world, self.ticks);
+                self.host_prof.probe("HostMapHandoffAfter", pr);
+            }
             if self.ticks == 0 {
                 // 第一轮 barrier2 之后才 arm：装载/首 tick 常超阈值，提前 arm 会误 abort。
                 if let Some(host) = shared.zone_host.as_deref() {
@@ -49030,22 +49290,70 @@ impl HostLoop {
             // oracle 在 `SpaceMove`/`EnterAnotherMap` 内**同步**发；本宿主在世界侧落地后由本段 drain。
             // **P2-3a**：宿主侧 MapChange 路由判定（防御性；world 已 fail-closed，正常恒 0）。
             // 不可路由的只拒绝 + 计数（handoff 归 P2-5），绝不把它当本片事件发帧。
-            let refused_map_changes: Vec<i32> = world
-                .sessions
-                .map_changes()
-                .iter()
-                .filter(|ev| !shard_runtime.accept_map_change(ev.map_id))
-                .map(|ev| ev.actor_id)
-                .collect();
-            for actor_id in refused_map_changes {
+            // **P2-5b（合流点 ③）**：跨片 `MapChange` 改为**路由**：本地 ⇒ 留给下行段；
+            // 外片 ⇒ handoff offer（开关开）；无法路由 ⇒ 原防御计数 + WRN。默认关 ⇒ 与旧行为
+            // 一致（事件保留在队列里，由 `drain_map_change` 的防御位跳过）。
+            let map_changes = world.sessions.drain_map_changes();
+            for ev in map_changes {
+                if shard_runtime.local_owns(ev.map_id) {
+                    world.sessions.note_map_change(ev);
+                    continue;
+                }
+                let routed = self
+                    .map_handoff
+                    .as_mut()
+                    .is_some_and(|h| h.route_foreign_map_change(&mut world, ev, *ticks));
+                if routed {
+                    continue;
+                }
+                let _ = shard_runtime.accept_map_change(ev.map_id);
                 glog!(
                     "WRN",
-                    "跨片 MapChange 拒绝（P2-3a；handoff 在 P2-5）：actor={} 不入下行；累计 {}",
-                    actor_id,
+                    "跨片 MapChange 拒绝（P2-3a；handoff 未接通）：actor={} 不入下行；累计 {}",
+                    ev.actor_id,
                     shard_runtime.counters().cross_shard_map_change_refused
                 );
+                world.sessions.note_map_change(ev);
             }
             drain_map_change(&mut world, &online, &gates, &displays, registry.as_ref());
+            // **P2-5b（§2.4）**：本 tick 在**本区**转正的换图 handoff ⇒ 补出源区抑制掉的
+            // 触发步移动帧。oracle 序 = 换图簇在前、移动帧在后（簇已由上面的
+            // `drain_map_change` 发出）。构造与单区走位路径同源（`movewire`/`downlink`）。
+            if let Some(h) = self.map_handoff.as_mut() {
+                for pm in h.take_post_moves() {
+                    let sm_id = movewire::sm_ident_for(pm.move_ident);
+                    let Some(d) = displays.get(pm.actor_id) else {
+                        glog!(
+                            "WRN",
+                            "map handoff 移动帧：actor={} 无展示表 ⇒ 不发 {sm_id}（登记）",
+                            pm.actor_id
+                        );
+                        continue;
+                    };
+                    let Some((px, py)) = world.entities.get(pm.actor_id).map(|e| (e.x, e.y)) else {
+                        glog!(
+                            "WRN",
+                            "map handoff 移动帧：actor={} 不在世界 ⇒ 不发 {sm_id}",
+                            pm.actor_id
+                        );
+                        continue;
+                    };
+                    match downlink::move_frame(
+                        sm_id,
+                        pm.actor_id,
+                        wire_coord(px),
+                        wire_coord(py),
+                        d,
+                    ) {
+                        Some(body) => {
+                            broadcast_ref_msg(world, online, gates, pm.actor_id, &[body]);
+                        }
+                        None => {
+                            glog!("WRN", "map handoff 移动帧：ident={sm_id} 无编码器 ⇒ 不发");
+                        }
+                    }
+                }
+            }
             // **M3⑨-3 帧面残余**：本 tick 的 `World::tick` 已在消息段投递到点自投递消息
             // （`RM_MASTERDIEMUTINY` → `ProcessSlaveMutiny`，`world.rs:565-572`）并落
             // `rec.slave_self_deliveries`；这里补出帧（`RefNameColor`/`RefShowName`）。
@@ -53215,6 +53523,67 @@ mod tests {
             e.anti_magic, 3,
             "AntiMagic ← SubAbility（RecalcAbilitys 的 1 + AddAbil.AntiMagic）"
         );
+    }
+
+    /// **P2-5b** 牙：换图 handoff 目标区 attach 后必须把会话 `WAbil` 写回新建实体
+    /// （[`apply_handoff_vitals`]）。
+    ///
+    /// 场景：`handoff_accept` 新建实体 = 缺省 hp/mp；会话包携带源区权威 `WAbil`。不写回 ⇒
+    /// 下一 tick P21（`drain_player_need_recheck_with_magic` 的 `sg.state.wabil.hp = e.hp`）
+    /// 把会话态覆盖成缺省值 ⇒ 换图后血量/蓝量回满或归零。
+    ///
+    /// 红检：删掉 `HostLoop::restore_session` 的 `if m.map_handoff { apply_handoff_vitals(...) }`
+    /// 支（或 `apply_handoff_vitals` 的函数体）⇒ 本用例必红。
+    #[test]
+    fn apply_handoff_vitals_restores_source_wabil_onto_target_entity() {
+        let mut world = mir2_world_bevy::World::new(16, 16);
+        let id = world.add_entity(mir2_world_bevy::EntitySpawn::new(1, "hero", 5, 6));
+        // 前提：`handoff_accept` 的新建实体不是源区权威态。
+        assert_ne!(
+            world.entities.get(id).unwrap().hp,
+            77,
+            "前提：新建实体 hp ≠ 源区值"
+        );
+        let wabil = game_svr::ability::Ability {
+            level: 11,
+            hp: 77,
+            mp: 31,
+            max_hp: 100,
+            max_mp: 42,
+            dc: 0x0503,
+            ac: 7,
+            mac: 9,
+            exp: 1234,
+            max_exp: 5678,
+            ..game_svr::ability::Ability::default()
+        };
+        let sub = game_svr::ability::SubAbility {
+            anti_magic: 4,
+            hit_point: 23,
+            speed_point: 29,
+            ..game_svr::ability::SubAbility::default()
+        };
+        apply_handoff_vitals(&mut world, id, &wabil, &sub, 6);
+        let e = world.entities.get(id).unwrap();
+        assert_eq!(
+            (e.hp, e.max_hp, e.mp, e.max_mp),
+            (77, 100, 31, 42),
+            "HP/MP 组 ← 源区 WAbil（P21 下一 tick 以它为准，缺省值会被写回会话）"
+        );
+        assert_eq!((e.dc, e.ac, e.mac), (0x0503, 7, 9), "DC/AC/MAC ← WAbil");
+        assert_eq!(
+            (e.hit_point, e.speed_point, e.anti_magic),
+            (23, 29, 4),
+            "命中/速度/魔防 ← SubAbility"
+        );
+        assert_eq!(
+            (e.level, e.exp, e.max_exp),
+            (11, 1234, 5678),
+            "等级/经验 ← WAbil"
+        );
+        assert_eq!(e.hit_speed, 6, "HitSpeed ← 会话 hit_speed");
+        // 实体已被租约回收（迟到 attach）⇒ 静默 no-op，不 panic。
+        apply_handoff_vitals(&mut world, 9999, &wabil, &sub, 6);
     }
 
     /// **空打片（owner 2026-10-12 19:20）判据**：`dir=2` 的前方格 = 受害者所在格；取目标只按
@@ -68987,6 +69356,101 @@ break
             .expect("有目标烈火击必须有 HitModeEvent");
         assert!(ev.fire_hit_consumed, "同批空挥不得抢走有目标击的烈火消费");
         assert!(ev.can_hit, "有目标烈火击必须走加成支（canHit=true）");
+    }
+
+    /// **F1 牙（设计件 §2.2/§2.4）**：换图触发步在**源区不播移动帧**，并把「走前格 +
+    /// 触发步 ident」补记进意图（失败回滚与目标区出帧的数据源）。
+    ///
+    /// 红检：把 `handle_move_cmd` 里移动帧广播的 `if handoff_pending {…} else {…}` 改回
+    /// 无条件广播 ⇒ 通道里出现 SM_WALK 体 ⇒ 断言红。
+    #[test]
+    fn map_handoff_trigger_step_suppresses_source_move_frame() {
+        use mir2_protocol::messages::CM_WALK;
+        let mut world = mir2_world_bevy::World::with_maps(vec![(64, 64), (8, 8)]);
+        world.set_map_ownership(&[true, false]);
+        world.set_map_handoff_enabled(true);
+        world.open_session("hero");
+        let mut ent = mir2_world_bevy::EntitySpawn::new(0, "hero".to_string(), 10, 10);
+        ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let actor = world.enter_map("hero", ent, 0).expect("进世界");
+        // 观察者：在 AOI 内（否则 `broadcast_ref_msg` 无收件人，抑制断言会空绿）。
+        let observer = {
+            let mut e = mir2_world_bevy::EntitySpawn::new(0, "obs".to_string(), 12, 12);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            world.add_entity(e)
+        };
+        world.add_map_routes(vec![mir2_world_bevy::map::MapRouteSpec {
+            map_id: 0,
+            x: 10,
+            y: 11,
+            route_id: 1,
+            hop: mir2_world_bevy::map::RouteHop {
+                dst_map_id: 1,
+                dst_x: 3,
+                dst_y: 3,
+            },
+        }]);
+        world.tick();
+        let mut sessions = HashMap::new();
+        sessions.insert("hero".to_string(), test_session_ground(actor));
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, entry("ua", "hero", 1, 0, 901, actor));
+        online_set(&mut online, entry("ub", "obs", 2, 0, 902, observer));
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            actor,
+            downlink::ActorDisplay::new(2, 0, 111, 0, 0, 255, b"hero".to_vec()),
+        );
+        displays.set(
+            observer,
+            downlink::ActorDisplay::new(4, 0, 222, 0, 0, 255, b"obs".to_vec()),
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates = HashMap::new();
+        gates.insert(0, tx0);
+        handle_move_cmd(
+            CM_WALK,
+            game_svr::feature::make_long(10, 11),
+            0,
+            "hero",
+            901,
+            &online,
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &gates,
+            None,
+        );
+        let e = world.entities.get(actor).expect("实体在场");
+        assert_eq!((e.x, e.y), (10, 11), "触发步走位成立（停在 route 格）");
+        assert!(e.map_handoff_pending, "意图产生 ⇒ 冻结位");
+        let intents = world.map_handoff_intents();
+        assert_eq!(intents.len(), 1, "恰 1 条换图意图");
+        assert_eq!(
+            (intents[0].from_x, intents[0].from_y),
+            (10, 10),
+            "补记走前格（失败回滚落点）"
+        );
+        assert_eq!(intents[0].move_ident, CM_WALK, "补记触发步 ident");
+        // 源区抑制：通道里不得出现这条 SM_WALK（用同一构造算出「本该发的」体做对照）。
+        let expected = downlink::move_frame(
+            movewire::sm_ident_for(CM_WALK),
+            actor,
+            wire_coord(10),
+            wire_coord(11),
+            displays.get(actor).expect("展示项在场"),
+        )
+        .expect("SM_WALK 编码器在场");
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        while let Ok(msg) = rx0.try_recv() {
+            if let SimToGate::SendFrame { body, .. } = msg {
+                frames.push(body);
+            }
+        }
+        assert!(
+            !frames.contains(&expected),
+            "换图触发步的源区移动帧必须被抑制（目标区 commit 后补）"
+        );
     }
 
     /// **同批语义 · ②（J1，命令 → tick → 排水）**：会话 `power_hit=true`、攻杀 `count=2 / point=1`
@@ -154736,8 +155200,8 @@ mod zone_command_tests {
     /// 变异：把 shout 改回 `Unsupported`（分类器/执行臂任一）⇒ 本用例红。
     #[test]
     fn zonek_shout_success_path_is_zero_frames() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -154791,8 +155255,8 @@ mod zone_command_tests {
     /// 牙：把区 k 臂的 `online`/帧构造删掉（回零帧）⇒ 本用例红；`Recog` 传 0 ⇒ 逐字节比对红。
     #[test]
     fn zonek_shout_success_path_produces_frames() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -155347,8 +155811,8 @@ mod zone_command_tests {
     /// `zone_cmd_unsupported`。
     #[test]
     fn zonek_guild_idents_are_process_and_route_to_guild_mailbox() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -156217,8 +156681,8 @@ mod zone_command_tests {
     /// `control_pending` 不变、`zone_cmd_unsupported` 不增（Process 归属证据）。
     #[test]
     fn zonek_guild_mailbox_full_drops_new_without_unsupported() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -156311,8 +156775,8 @@ mod zone_command_tests {
     /// `zone_cmd_unsupported`。
     #[test]
     fn zonek_selloff_idents_are_process_and_route_to_selloff_mailbox() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -156529,8 +156993,8 @@ mod zone_command_tests {
     /// `control_pending` 不变、`zone_cmd_unsupported` 不增（Process 归属证据；与片 4 同机制）。
     #[test]
     fn zonek_selloff_mailbox_full_drops_new_without_unsupported() {
-        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例是该全局计数器的
-        // 并行写者 ⇒ 与精确读数用例同持 `TEST_LOCK`（锁只能串行化持锁者）。
+        // 卡 `openmir2-hygiene-zone-cmd-unsupported-counter-lock`：本用例精确读该全局
+        // 计数器（断言不增）⇒ 与持锁写者同持 `TEST_LOCK`，缩小并行噪声窗口。
         let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -157261,6 +157725,43 @@ mod zone_command_tests {
         assert!(
             perf_counters::move_map_change_unsupported() > before,
             "无注册表的换图批次必须计入 move_map_change_unsupported"
+        );
+    }
+
+    /// **P2-5b（合流点 ②）**：宿主下行段看到「目标图不归本 World」的换图事件 ⇒ 防御计数
+    /// `map_change_foreign_unexpected` 必增（P2-5 之后这是不变式，正常恒 0）。
+    ///
+    /// 红检（变异牙）：删 `drain_map_change_at_time` 外图支里的
+    /// `perf_counters::note_map_change_foreign_unexpected()` ⇒ 本用例红。
+    #[test]
+    fn foreign_map_change_at_host_drain_is_counted_as_unexpected() {
+        let mut world = mir2_world_bevy::World::with_maps(vec![(20, 20), (1, 1)]);
+        world.set_map_ownership(&[true, false]);
+        world.open_session("hero");
+        let hero = world
+            .enter_map(
+                "hero",
+                mir2_world_bevy::EntitySpawn::new(0, "hero", 5, 5),
+                0,
+            )
+            .expect("进图");
+        // 手工补一条「目标图不归本 World」的 MapChange（模拟 world 侧漏入口的缺陷信号）。
+        world.sessions.note_map_change(mir2_world_bevy::MapChange {
+            actor_id: hero,
+            map_id: 1,
+            x: 5,
+            y: 5,
+            space_move_show: None,
+        });
+        let online: OnlineRegistry = OnlineRegistry::new();
+        let gates: std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>> =
+            std::collections::HashMap::new();
+        let displays = downlink::DisplayTable::new();
+        let before = perf_counters::map_change_foreign_unexpected();
+        drain_map_change(&mut world, &online, &gates, &displays, None);
+        assert!(
+            perf_counters::map_change_foreign_unexpected() > before,
+            "外图换图事件必须计入 map_change_foreign_unexpected（不变式破坏的读数）"
         );
     }
 
