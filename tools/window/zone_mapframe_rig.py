@@ -532,7 +532,7 @@ def capture_plan(args, pick_doc, scenario_path):
         # 失败/成功统一收栈后的清理钩子（窗口临时物）；缺省空。
         "cleanup": [args.cleanup_cmd] if getattr(args, "cleanup_cmd", None) else [],
         # 收栈后端口复核清单（逗号分隔；空 = 不查）。
-        "ports": [int(x) for x in (args.ports or "").replace("，", ",").split(",") if x.strip()],
+        "ports": _parse_ports(getattr(args, "ports", None)),
         "arms": {
             "zone0_arm": {"MIR2_ZONES": pick_doc["layouts"]["zone0_arm"]["mir2_zones"],
                           "out": os.path.join(d, "zone0_arm")},
@@ -558,6 +558,23 @@ def find_placeholders(argv):
     for tok in argv:
         leftovers.extend(PLACEHOLDER_RE.findall(str(tok)))
     return leftovers
+
+
+def _parse_ports(spec):
+    """`--ports` 逗号分隔端口清单；坏值 ⇒ RigError（rc=2 + 可读报错），不是 traceback。"""
+    out = []
+    for tok in (spec or "").replace("，", ",").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            n = int(tok)
+        except ValueError:
+            fail("--ports 不是整数：%r（逗号分隔端口号）" % tok)
+        if not 0 < n < 65536:
+            fail("--ports 越界：%s（1..65535）" % tok)
+        out.append(n)
+    return out
 
 
 def _split_step(step, arm):
@@ -607,6 +624,7 @@ def run_capture(args, plan):
         started = False
         primary = None
         stop_rc = None
+        cleanup_rcs = []
         left = []
         try:
             steps = (("start", plan["start"]),
@@ -632,7 +650,9 @@ def run_capture(args, plan):
                 for step in plan.get("cleanup") or []:
                     argv = _split_step(step, arm)
                     print("RUN[%s:cleanup]: %s" % (arm, " ".join(argv)))
-                    print("CLEANUP_RC[%s]=%d" % (arm, subprocess.run(argv, env=env).returncode))
+                    rc = subprocess.run(argv, env=env).returncode
+                    cleanup_rcs.append(rc)
+                    print("CLEANUP_RC[%s]=%d" % (arm, rc))
                 left = _ports_still_up(ports)
                 if left:
                     print("RED ports still up after stop[%s]: %s"
@@ -645,6 +665,12 @@ def run_capture(args, plan):
             raise RigError("capture[%s] stop 步骤 rc=%d（栈可能未停净）" % (arm, stop_rc))
         if left:
             raise RigError("capture[%s] 收栈后端口仍 UP：%s" % (arm, ",".join(str(x) for x in left)))
+        bad_cleanup = [rc for rc in cleanup_rcs if rc != 0]
+        if bad_cleanup:
+            # 口径：cleanup 失败不掩盖首要错误（上面 primary/stop/ports 已先判）；
+            # 没有首要错误时，cleanup 非 0 自身判红。
+            raise RigError("capture[%s] cleanup 步骤 rc=%s（临时物未清净）"
+                           % (arm, ",".join(str(x) for x in bad_cleanup)))
     return 0
 
 
@@ -966,6 +992,77 @@ def selftest():
         chk(pr.returncode == 2 and "<level>" in err and "<hp>" in err
             and "--max-hp" in err and "Traceback" not in err,
             "cli.capture_missing_hp_args_rc2", {"rc": pr.returncode, "stderr": err[-200:]})
+
+        # P2-1（47 复核退回）：端口复核支必须有牙——本地 ephemeral 监听 socket 让端口真 UP，
+        # run_capture 必须抛 RigError 且 stdout 出现 RED 行；ports=[] 对照仍 0。
+        import contextlib
+        import io
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        live_port = srv.getsockname()[1]
+        try:
+            port_plan = json.loads(json.dumps(base_plan))
+            port_plan["ports"] = [live_port]
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    run_capture(None, port_plan)
+                chk(False, "capture.fail_ports_left_up")
+            except RigError as e:
+                chk("端口仍 UP" in str(e)
+                    and "RED ports still up after stop" in buf.getvalue(),
+                    "capture.fail_ports_left_up", {"err": str(e), "out": buf.getvalue()[-240:]})
+            ctl_plan = json.loads(json.dumps(base_plan))
+            ctl_plan["ports"] = []
+            with contextlib.redirect_stdout(io.StringIO()):
+                chk(run_capture(None, ctl_plan) == 0, "capture.ports_empty_ok")
+        finally:
+            srv.close()
+
+        # P2-1 附：臂 1 失败 ⇒ 臂 2 不开跑（结构保证，但要测）
+        two = json.loads(json.dumps(base_plan))
+        two["start"] = stub(0, os.path.join(tmp, "m2_start_{arm}"))
+        two["placement"]["cmd"] = stub(3, os.path.join(tmp, "m2_place_bad_{arm}"))
+        two["arms"] = {"a": {"MIR2_ZONES": "0:S=0,0-15,15", "out": os.path.join(tmp, "ra")},
+                       "b": {"MIR2_ZONES": "0:S=0,0-15,15", "out": os.path.join(tmp, "rb")}}
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_capture(None, two)
+            chk(False, "capture.fail_first_arm_stops_second")
+        except RigError:
+            pass
+        chk(os.path.exists(os.path.join(tmp, "m2_start_a"))
+            and not os.path.exists(os.path.join(tmp, "m2_start_b")),
+            "capture.fail_first_arm_stops_second",
+            {"a": os.path.exists(os.path.join(tmp, "m2_start_a")),
+             "b": os.path.exists(os.path.join(tmp, "m2_start_b"))})
+
+        # P3-2：cleanup rc≠0 —— 无首要错误时判红；有首要错误时保留首要错误
+        cl_plan = json.loads(json.dumps(base_plan))
+        cl_plan["cleanup"] = [stub(5, os.path.join(tmp, "m_clean_bad"))]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_capture(None, cl_plan)
+            chk(False, "capture.cleanup_fail_red")
+        except RigError as e:
+            chk("cleanup 步骤 rc=5" in str(e), "capture.cleanup_fail_red", str(e))
+        mix = json.loads(json.dumps(bad_plan))
+        mix["cleanup"] = [stub(5, os.path.join(tmp, "m_clean_bad2"))]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_capture(None, mix)
+            chk(False, "capture.primary_error_wins")
+        except RigError as e:
+            chk("placement 步骤 rc=3" in str(e) and "cleanup" not in str(e),
+                "capture.primary_error_wins", str(e))
+
+        # P3-1：--ports 坏值 ⇒ RIG_FAIL rc=2（不是 ValueError traceback rc=1）
+        pr = subprocess.run(cli + ["capture", "--pick", pick_path, "--scenario", scen_path,
+                                   "--ports", "x"], capture_output=True, text=True)
+        err = pr.stderr or ""
+        chk(pr.returncode == 2 and "--ports 不是整数" in err and "Traceback" not in err,
+            "cli.capture_bad_ports_rc2", {"rc": pr.returncode, "stderr": err[-200:]})
 
         # 5) fail-closed：缺 slice 工具且未允许 fallback ⇒ 抛 RigError
         B = types.SimpleNamespace(**vars(A))

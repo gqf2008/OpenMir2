@@ -45,7 +45,7 @@
 ## 离线（不需要窗口/端口）
 
 ```bash
-python -I -B tools/window/zone_mapframe_rig.py --selftest          # 44 项，应 GREEN
+python -I -B tools/window/zone_mapframe_rig.py --selftest          # 50 项，应 GREEN
 python -I -B tools/window/zone_mapframe_rig.py pick \
   --envir <rust-root>/M2GameSvr/Envir --mapdir <rust-root>/M2GameSvr/Map \
   --prefer 0,3 --out out/pick.json
@@ -83,6 +83,10 @@ python -I -B tools/window/zone_mapframe_rig.py capture ... --apply
 （起过栈就一定停）→ 跑可选的 `--cleanup-cmd`（窗口临时物清理钩子）→ `--ports a,b,c`
 端口复核（能连上即判 RED）——然后以 `RIG_FAIL` rc=2 结束；后一臂不会在坏状态下开跑。
 成功路径同样一臂一次收栈。
+
+判红口径（47 复核 P3-2）：收尾链按「首要错误 → stop 非 0 → 端口仍 UP → cleanup 非 0」顺序，
+**cleanup 失败不掩盖首要错误**；没有首要错误时 cleanup rc≠0 自身判红。`--ports` 只收
+1..65535 的整数，坏值 `RIG_FAIL` rc=2（不是 traceback）。
 
 ## 判定与落证
 
