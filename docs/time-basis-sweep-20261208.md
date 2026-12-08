@@ -10,9 +10,10 @@
   唯一时钟模块 `mir2_shared::clock::{boot_millis_i32, unix_millis}` 已合入
   （`mir2-rs/crates/shared/src/clock.rs`），whitelist 行 **T-337** 登记 login-srv 基底切换。
 - **D1 `+GD`（线上帧）**：`6748e660f` 把 `+GD` 改回 oracle `Environment.TickCount`
-  （开机毫秒 int32）。发射点 `mir2-rs/bins/game-svr/src/lib.rs:25682` 用
-  `clock::good_tick_i32()`，其定义 `mir2-rs/bins/game-svr/src/clock.rs:21` 直接委托
-  shared `boot_millis_i32`（同 int32 位型）。
+  （开机毫秒 int32）。发射点是 `game-svr` 里 `+GD` 短包的
+  `movewire::good_tick_payload(clock::good_tick_i32())` 调用（`mir2-rs/bins/game-svr/src/lib.rs`；
+  高 churn 文件按锚策略只写符号）；`clock::good_tick_i32`（`mir2-rs/bins/game-svr/src/clock.rs`）
+  直接委托 shared `boot_millis_i32`（同 int32 位型）。
 - **D2 `account.PassFailTime`（落库 int32）**：`dcfbc0d70`（T-337，波次2-1 步骤 2）删除
   `login-srv` 的 Unix 截断 `tick_as_i32()`；现读写均为
   `mir2_shared::clock::boot_millis_i32()`——
