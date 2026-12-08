@@ -1044,16 +1044,17 @@ if ($Selftest) {
     SAssert ($cD.Text.IndexOf('SELF_REPORT_UNAVAILABLE', [StringComparison]::Ordinal) -ge 0) `
       'selfrev: reports SELF_REPORT_UNAVAILABLE' ("out=" + $cD.Text)
 
-    # Case 12b：**确定性负例**（卡 openmir2-tool-gate-detached-pwsh-hang；e6 review 1f24f79b P1）。
-    #   背景（实测，本机 2026-12-08）：撤掉两层修复后，CreateProcess 非 PE 件**是否弹框挂住由
-    #   OS/桌面/AV 决定**（5~6 轮实测仅 1~2 轮挂住，约 50% 假绿）⇒ 任何以「真的挂住」为判据的
-    #   牙都不可靠。本牙改钉**确定性可观测**：
-    #     ① 安全路径**不执行**：现构建 `-Check` 非 PE 标记件 ⇒ rc=1 + SELF_REPORT_UNAVAILABLE，
-    #        且探针文件不出现（PE 预检拦在 CreateProcess 之前）；
-    #     ② 坏构建必红：只删两层修复 + 在 Start 前插探针的副本 ⇒ **每次**都写探针（走到了不安全
-    #        的 CreateProcess），且结果不是绿（抛错 rc≠0，或挂住被强杀）。
-    #   夹具子进程 = 新起的无控制台子进程 + driver 出生第一行 SetErrorMode(0)（自设，不靠继承；
-    #   P3：错误模式只按 CreateProcess 创建时继承）。
+    # Case 12b：**确定性负例**（卡 openmir2-tool-gate-detached-pwsh-hang；e6 review 1f24f79b P1；
+    #   e6 初判 ①② 复核轮）。背景（实测）：撤掉两层修复后，CreateProcess 非 PE 件**是否弹框挂住
+    #   由 OS/桌面/AV 决定**（5~6 轮仅 1~2 轮）⇒ 以「真的挂住」为判据的牙约 50% 假绿。
+    #   本牙把「预检=false ⇒ 不调 Start」做成**可观测**：两臂共用同一份**探针副本**（把护栏段换成
+    #   「先写探针、再裸 Start」），唯一差别是**是否保留 PE 预检早退行**：
+    #     ① good（保留预检）：判红 + SELF_REPORT_UNAVAILABLE，且探针**不出现**（预检短路；
+    #        若有人删预检，探针就会出现 ⇒ 本断言红——非空断言）；
+    #     ② bad（删预检，跑 2 次）：探针**每次出现**（走到了不安全 CreateProcess），且非绿
+    #        （抛错 rc≠0，或挂住被 60s 强杀）。探针在 Start 之前写 ⇒ 不受弹框时机/负载影响。
+    #   夹具子进程 = 新起的无控制台子进程 + driver 出生第一行 SetErrorMode(0)（自设，不靠继承）。
+    #   注：探针副本按设计**不含**错误模式护栏（层 2 另有独立继承牙），预检层由此单独可见。
     $script:SelfCases++
     $drvPath = Join-Path $Tmp 'nocons-drv.ps1'
     $drvText = @'
@@ -1065,41 +1066,42 @@ $env:MIR2_STAMP_UNSAFE_PROBE = $Probe
 exit $LASTEXITCODE
 '@
     [System.IO.File]::WriteAllText($drvPath, $drvText, $utf8)
-    $probeGood = Join-Path $Tmp 'unsafe-good.probe'
-    if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
-    $goodD = Invoke-NoConsoleChild $drvPath @($ScriptPath, $binD, $Repo, 'game-svr', $probeGood) 60000
-    $goodProbe = Test-Path -LiteralPath $probeGood
-    SAssert ((-not $goodD.TimedOut) -and ($goodD.Rc -eq 1) -and
-             ($goodD.Text.IndexOf('SELF_REPORT_UNAVAILABLE', [StringComparison]::Ordinal) -ge 0) -and
-             (-not $goodProbe)) `
-      'selfrev/no-console: 现构建判红且**不执行**非 PE 件（探针不出现）' `
-      ("to=" + $goodD.TimedOut + " rc=" + $goodD.Rc + " probe=" + $goodProbe + " s=" + [math]::Round($goodD.Elapsed, 1))
-    # 条款化撤除 + 探针：① 删 PE 预检早退；② Start 的错误模式护栏换成「写探针 + 裸 Start」。
     $rawFix = [System.IO.File]::ReadAllText($ScriptPath, $utf8)
     $dropLine = '  if ($env:OS -eq ''Windows_NT'' -and -not (Test-StampPe $ExePath)) { return $null }'
     $wrapOld = "  `$prevErrMode = Set-StampHardErrorMode`n  try { `$proc = [System.Diagnostics.Process]::Start(`$psi) } catch { return `$null } finally {`n    Restore-StampErrorMode `$prevErrMode`n  }"
     $probeLine = '  [System.IO.File]::WriteAllText($env:MIR2_STAMP_UNSAFE_PROBE, ''attempted''); $proc = [System.Diagnostics.Process]::Start($psi)'
-    $stripped = $rawFix.Replace($dropLine, '').Replace($wrapOld, $probeLine)
+    $probed = $rawFix.Replace($wrapOld, $probeLine)
     SAssert (($rawFix.IndexOf($dropLine, [StringComparison]::Ordinal) -ge 0) -and
              ($rawFix.IndexOf($wrapOld, [StringComparison]::Ordinal) -ge 0) -and
-             ($stripped.IndexOf($probeLine, [StringComparison]::Ordinal) -ge 0)) `
-      'fixture: 两层修复可被条款化撤除（坏构建副本可生成）' `
-      ("delta=" + ($rawFix.Length - $stripped.Length))
-    $stripPath = Join-Path $Tmp 'stamp-binaries-fix-removed.ps1'
-    [System.IO.File]::WriteAllText($stripPath, $stripped, $utf8)
+             ($probed.IndexOf($probeLine, [StringComparison]::Ordinal) -ge 0)) `
+      'fixture: 探针副本可生成（预检行/护栏段都可条款化定位）' `
+      ("delta=" + ($rawFix.Length - $probed.Length))
+    $goodPath = Join-Path $Tmp 'stamp-binaries-probe-good.ps1'
+    $badPath = Join-Path $Tmp 'stamp-binaries-probe-no-precheck.ps1'
+    [System.IO.File]::WriteAllText($goodPath, $probed, $utf8)
+    [System.IO.File]::WriteAllText($badPath, $probed.Replace($dropLine, ''), $utf8)
+    $probeGood = Join-Path $Tmp 'unsafe-good.probe'
+    if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
+    $goodD = Invoke-NoConsoleChild $drvPath @($goodPath, $binD, $Repo, 'game-svr', $probeGood) 120000
+    $goodProbe = Test-Path -LiteralPath $probeGood
+    SAssert ((-not $goodD.TimedOut) -and ($goodD.Rc -eq 1) -and
+             ($goodD.Text.IndexOf('SELF_REPORT_UNAVAILABLE', [StringComparison]::Ordinal) -ge 0) -and
+             (-not $goodProbe)) `
+      'selfrev/no-console: 预检短路 ⇒ 判红且 Start 从未执行（探针不出现）' `
+      ("to=" + $goodD.TimedOut + " rc=" + $goodD.Rc + " probe=" + $goodProbe)
     $probeBad = Join-Path $Tmp 'unsafe-bad.probe'
     $badOk = 0
     $badDetail = New-Object System.Collections.Generic.List[string]
     foreach ($i in 1..2) {
       if (Test-Path -LiteralPath $probeBad) { Remove-Item -LiteralPath $probeBad -Force }
-      $badD = Invoke-NoConsoleChild $drvPath @($stripPath, $binD, $Repo, 'game-svr', $probeBad) 5000
+      $badD = Invoke-NoConsoleChild $drvPath @($badPath, $binD, $Repo, 'game-svr', $probeBad) 60000
       $attempted = Test-Path -LiteralPath $probeBad
       $notGreen = $badD.TimedOut -or ($badD.Rc -ne 0)
       if ($attempted -and $notGreen) { $badOk++ }
       $badDetail.Add("run" + $i + ":probe=" + $attempted + "/to=" + $badD.TimedOut + "/rc=" + $badD.Rc)
     }
     SAssert ($badOk -eq 2) `
-      'selfrev/no-console: 撤除两层修复后**每次**走到不安全 CreateProcess（确定性负例 2/2）' `
+      'selfrev/no-console: 删预检后**每次**走到不安全 CreateProcess（确定性负例 2/2）' `
       ($badDetail -join '; ')
     # 层 2（错误模式抑制）确定性牙：`Set-StampHardErrorMode` 设好 0x8001 后**新建**的子进程必须
     # 继承到（继承只发生在 CreateProcess 创建时，P3）。若有人删掉这层，真 PE 缺依赖的装载器

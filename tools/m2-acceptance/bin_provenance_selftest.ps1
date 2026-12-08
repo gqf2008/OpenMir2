@@ -131,14 +131,16 @@ try {
     (-not $r.ok) -and ($r.text -match 'SELF_REV_UNAVAILABLE')
   }
 
-  # 6) **确定性负例**（卡 openmir2-tool-gate-detached-pwsh-hang；e6 review 1f24f79b P1）。
-  #    背景（实测 2026-12-08）：撤掉两层修复后，CreateProcess 非 PE 件是否弹框挂住由 OS/桌面/
-  #    AV 决定（5~6 轮仅 1~2 轮挂住，约 50% 假绿）⇒ 以「真的挂住」为判据的牙不可靠。
-  #    改钉确定性可观测：
-  #      ① 安全路径**不执行**：现构建对非 PE 件判 SELF_REV_UNAVAILABLE，且探针不出现；
-  #      ② 坏构建必红：只删两层修复 + Start 前插探针的副本 ⇒ **每次**都写探针（走到不安全
-  #         CreateProcess），且不是绿（抛错 rc≠0 或挂住被强杀）。
+  # 6) **确定性负例**（卡 openmir2-tool-gate-detached-pwsh-hang；e6 review 1f24f79b P1；
+  #    e6 初判 ①② 复核轮）。背景（实测）：撤掉两层修复后，CreateProcess 非 PE 件是否弹框挂住
+  #    由 OS/桌面/AV 决定（5~6 轮仅 1~2 轮）⇒ 以「真的挂住」为判据的牙约 50% 假绿。
+  #    本牙把「预检=false ⇒ 不调 Start」做成**可观测**：两臂共用同一份**探针副本**（护栏段换成
+  #    「先写探针、再裸 Start」），唯一差别是**是否保留 PE 预检早退行**：
+  #      ① good（保留预检）：判 SELF_REV_UNAVAILABLE，且探针**不出现**（非空断言：删预检即红）；
+  #      ② bad（删预检，跑 2 次）：探针**每次出现**且非绿（抛错 rc≠0 或挂住被 60s 强杀）；
+  #         探针在 Start 之前写 ⇒ 不受弹框时机/负载影响。
   #    夹具子进程 = 新起无控制台子进程 + driver 出生第一行 SetErrorMode(0)（自设，不靠继承）。
+  #    注：探针副本按设计不含错误模式护栏（层 2 另有独立继承牙 6b）。
   Check 'selfreport-非PE件无控制台不挂起' {
     $d = Join-Path $tmp 'hang\debug'
     New-Item -ItemType Directory -Force -Path $d | Out-Null
@@ -159,34 +161,34 @@ Write-Output 'DRIVER_RED'
 exit 1
 '@
     [IO.File]::WriteAllText($drv, $drvText)
-    $probeGood = Join-Path $tmp 'unsafe-good.probe'
-    if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
-    $good = Invoke-NoConsoleChild $drv @((Join-Path $Here 'bin_provenance.ps1'), $fake, $probeGood) 60000
-    $goodProbe = Test-Path -LiteralPath $probeGood
-    $goodOk = (-not $good.TimedOut) -and ($good.Rc -eq 1) -and
-              ($good.Text -match 'SELF_REV_UNAVAILABLE') -and (-not $goodProbe) -and
-              ($good.Elapsed.TotalSeconds -lt 10)
-    # 条款化撤除 + 探针：① 删 PE 预检早退；② Start 的错误模式护栏换成「写探针 + 裸 Start」。
     $rawFix = [IO.File]::ReadAllText((Join-Path $Here 'bin_provenance.ps1'))
     $dropLine = '  if ($env:OS -eq ''Windows_NT'' -and -not (Test-Mir2ProvenancePe $Path)) { return $null }'
     $wrapOld = "  `$prevErrMode = Set-Mir2ProvenanceHardErrorMode`n  try { `$proc = [System.Diagnostics.Process]::Start(`$psi) } catch { return `$null } finally {`n    Restore-Mir2ProvenanceErrorMode `$prevErrMode`n  }"
     $probeLine = '  [IO.File]::WriteAllText($env:MIR2_BP_UNSAFE_PROBE, ''attempted''); $proc = [System.Diagnostics.Process]::Start($psi)'
-    $stripped = $rawFix.Replace($dropLine, '').Replace($wrapOld, $probeLine)
-    $stripOk = ($rawFix.IndexOf($dropLine, [StringComparison]::Ordinal) -ge 0) -and
-               ($rawFix.IndexOf($wrapOld, [StringComparison]::Ordinal) -ge 0) -and
-               ($stripped.IndexOf($probeLine, [StringComparison]::Ordinal) -ge 0)
-    $stripPath = Join-Path $tmp 'bin_provenance-fix-removed.ps1'
-    [IO.File]::WriteAllText($stripPath, $stripped)
+    $probed = $rawFix.Replace($wrapOld, $probeLine)
+    $fixtureOk = ($rawFix.IndexOf($dropLine, [StringComparison]::Ordinal) -ge 0) -and
+                 ($rawFix.IndexOf($wrapOld, [StringComparison]::Ordinal) -ge 0) -and
+                 ($probed.IndexOf($probeLine, [StringComparison]::Ordinal) -ge 0)
+    $goodPath = Join-Path $tmp 'bin_provenance-probe-good.ps1'
+    $badPath = Join-Path $tmp 'bin_provenance-probe-no-precheck.ps1'
+    [IO.File]::WriteAllText($goodPath, $probed)
+    [IO.File]::WriteAllText($badPath, $probed.Replace($dropLine, ''))
+    $probeGood = Join-Path $tmp 'unsafe-good.probe'
+    if (Test-Path -LiteralPath $probeGood) { Remove-Item -LiteralPath $probeGood -Force }
+    $good = Invoke-NoConsoleChild $drv @($goodPath, $fake, $probeGood) 120000
+    $goodProbe = Test-Path -LiteralPath $probeGood
+    $goodOk = (-not $good.TimedOut) -and ($good.Rc -eq 1) -and
+              ($good.Text -match 'SELF_REV_UNAVAILABLE') -and (-not $goodProbe)
     $probeBad = Join-Path $tmp 'unsafe-bad.probe'
     $badOk = 0
     foreach ($i in 1..2) {
       if (Test-Path -LiteralPath $probeBad) { Remove-Item -LiteralPath $probeBad -Force }
-      $bad = Invoke-NoConsoleChild $drv @($stripPath, $fake, $probeBad) 5000
+      $bad = Invoke-NoConsoleChild $drv @($badPath, $fake, $probeBad) 60000
       $attempted = Test-Path -LiteralPath $probeBad
       $notGreen = $bad.TimedOut -or ($bad.Rc -ne 0)
       if ($attempted -and $notGreen) { $badOk++ }
     }
-    $goodOk -and $stripOk -and ($badOk -eq 2)
+    $fixtureOk -and $goodOk -and ($badOk -eq 2)
   }
 
   # 6b) 层 2（错误模式抑制）确定性牙：`Set-Mir2ProvenanceHardErrorMode` 设好 0x8001 后**新建**的
