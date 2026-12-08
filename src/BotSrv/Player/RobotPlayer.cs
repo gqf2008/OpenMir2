@@ -432,7 +432,7 @@ namespace BotSrv.Player
                 return;
             }
             int now = MShare.GetTickCount();
-            if (now - _probeLastTick < _probeIntervalMs)
+            if (_probeLastTick != 0 && now - _probeLastTick < _probeIntervalMs)
             {
                 return;
             }
