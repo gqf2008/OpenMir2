@@ -49,7 +49,7 @@
 | 生产发送入口 `send_gate_msg_admitting`（含准入等待表） | `mir2-rs/bins/game-svr/src/lib.rs` `send_gate_msg_admitting` |
 | 关键通道 FIFO 补发 `flush_pending`（只在 `send_checked==0` 时） | `mir2-rs/bins/game-svr/src/lib.rs` `flush_pending` |
 | 非关键通道直发/立即丢 `send_noncritical` | `mir2-rs/bins/game-svr/src/lib.rs` `send_noncritical` |
-| 网关回显：收到 `GM_RECEIVE_OK` **立即**回同 ident 20B 头（无序号、无会话、非「socket 排空」证明） | `mir2-rs/bins/game-gate/src/lib.rs:1523` |
+| 网关回显：收到 `GM_RECEIVE_OK` **立即**回同 ident 20B 头（无序号、无会话、非「socket 排空」证明） | `mir2-rs/bins/game-gate/src/lib.rs` `GM_RECEIVE_OK` |
 
 **要点**：ack 是「收到即回」的连接级信用，不带帧身份；若做 N 在途，只能按「TCP 有序 ⇒ ack 计数」
 做信用窗口。这是流水线化设计的核心约束，也是风险源（§3.1）。
