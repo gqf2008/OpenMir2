@@ -45,7 +45,7 @@
 ## 离线（不需要窗口/端口）
 
 ```bash
-python -I -B tools/window/zone_mapframe_rig.py --selftest          # 31 项，应 GREEN
+python -I -B tools/window/zone_mapframe_rig.py --selftest          # 35 项，应 GREEN
 python -I -B tools/window/zone_mapframe_rig.py pick \
   --envir <rust-root>/M2GameSvr/Envir --mapdir <rust-root>/M2GameSvr/Map \
   --prefer 0,3 --out out/pick.json
@@ -102,14 +102,15 @@ python -I -B tools/window/zone_mapframe_rig.py counters \
 - `capture` 为 WINDOW-ONLY：本装置自测不覆盖起栈/摆位/probe 真跑，只覆盖计划形状。
 - 若窗口内 `counters` 因窗口截取（`--tick-from/--tick-to`）选错段，先修窗口再判，不该放宽判据。
 
-## 自检覆盖（`--selftest`，31 项）
+## 自检覆盖（`--selftest`，35 项）
 
 路线分词（三组分隔符、`->` 不进食目标图名）3 项；可走格位语义与选图 8 项（不可走路线跳过、
 落点=路线格、起点可走、边界路线格 x=0（P2-1 回归）、填充图、自动填充）；两臂布局 3 项
 （含 `zone_slice_layout.py` 注入与来源断言）；场景形状 3 项（2 步：`CM_TURN` 单发 +
 `wait_idents` 簇四帧）；帧 diff 4 项（归一后 PASS / body 变异 FAIL / 缺簇 FAIL /
 登录批 766/54 前缀不干扰（P1-2 回归，633 锚））；输入与占位符 5 项（缺 pick/frames/diff
-输入 ⇒ `RigError` rc=2，不是 traceback；`--apply` 前占位符扫描）；计数 2 项（零 PASS /
+输入 ⇒ `RigError` rc=2，不是 traceback；`--apply` 前占位符扫描）；CLI 错误路径与标签 4 项
+（`scenario`/`capture --pick` 缺件/坏 JSON ⇒ rc=2、stderr 可读、无 traceback；`PICK_OK` 行标签 `pick=`）；计数 2 项（零 PASS /
 非零 FAIL）；capture 计划形状 2 项；缺 slice 工具 fail-closed 1 项。
 红检（实测，六变异各一或多项红）：`SEP_DST_MAP` 去掉 `-`/`>` ⇒ `routes.*` 2 项 + pick 2 项红；
 可走位恒 True ⇒ `walk.at_honors_bank_bit` 红；`normalize` 不归一 634 ⇒ diff PASS 用例红；
