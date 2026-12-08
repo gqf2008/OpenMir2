@@ -19,9 +19,16 @@
      （`--wg-cmd` 或环境变量 `WALGIT_COLLAB_BIN`，缺省 `wg`），退出码原样透传。
 
 用法：
+  # 透传模式：检查后原样交给 wg
   python -I -B tools/orchestration/wg_entry_guard.py collab entry --kind review --id <card> …
   python -I -B tools/orchestration/wg_entry_guard.py --deny-shared <p> collab entry …
+  # 只核身份、不调 wg（`sign_entry.py --precheck` 与 sign_entry.py 直签路径用的就是它）
+  python -I -B tools/orchestration/wg_entry_guard.py identity-check --repo <repo>
   python -I -B tools/orchestration/wg_entry_guard.py selftest
+
+接入（既有签名入口已接线）：`tools/collab/sign_entry.sh` → `sign_entry.py --precheck`、以及
+`sign_entry.py` 直签路径，都会先调用 `identity-check`——冻结共享身份签条目 rc=3 且 wg 不会被调用。
+本工具**只做底层身份闸**，不替代 sign_entry 的 oid/parent/body 陈旧校验（两者互补）。
 
 退出码：wg 的退出码原样；拒绝 rc=3（策略）；判不了/用法 rc=2（与仓内 rc 语义一致）。
 """
@@ -35,7 +42,7 @@ import sys
 DEFAULT_DENY = ("openmir2-orchestrator",)
 USAGE = (
     "用法：wg_entry_guard.py [--deny-shared P]... [--allow-shared-identity] [--wg-cmd CMD] "
-    "collab entry <wg 参数...> | selftest"
+    "collab entry <wg 参数...> | identity-check --repo <repo> [--actor P] | selftest"
 )
 
 
@@ -105,7 +112,10 @@ def _parse_guard_opts(argv):
 
 
 def _arg_value(args, flag):
-    """取 wg 参数里的 `--flag V` / `--flag=V`（后出现者为准）；缺省 None。"""
+    """取 wg 参数里的 `--flag V` / `--flag=V`；缺省 None。
+
+    与 wg 自身一致：**重复 `--repo` 取最后一处**（本工具不另立「拒绝重复」规则，也不静默合并）。
+    """
     value = None
     for i, a in enumerate(args):
         if a == flag:
@@ -150,20 +160,16 @@ def _read_identity(git_dir):
     return principal, path, None
 
 
-def run(opts, rest):
-    if not rest or rest[0] != "collab" or len(rest) < 2 or rest[1] != "entry":
-        _err("wg_entry_guard 只防护 `collab entry`（签名）路径。\n" + USAGE)
-        return 2
-    repo = _arg_value(rest, "--repo") or "."
-    actor = _arg_value(rest, "--actor")
+def _check_identity(opts, repo, actor):
+    """身份闸（只检查）：返回 (rc, principal, id_path)。rc=0 放行 / 2 判不了 / 3 拒绝。"""
     git_dir, err = _git_dir(repo)
     if git_dir is None:
         _err("wg_entry_guard 判不了（rc=2，不代签）：" + err)
-        return 2
+        return 2, None, None
     principal, id_path, err = _read_identity(git_dir)
     if principal is None:
         _err("wg_entry_guard 判不了（rc=2，不代签）：" + err)
-        return 2
+        return 2, None, None
     deny = set(DEFAULT_DENY) | set(opts["deny"])
     hit = [p for p in (principal, actor) if p and p in deny]
     if hit:
@@ -176,17 +182,43 @@ def run(opts, rest):
                 return _refuse(
                     "  repo=%s\n  identity=%s\n  principal=%s\n  确认失败（输入不等于 principal 名称）。"
                     % (os.path.abspath(repo), id_path, who)
-                )
+                ), principal, id_path
         else:
             return _refuse(
                 "  repo=%s\n  identity=%s\n  principal=%s（冻结共享身份；非交互不弹确认）"
                 % (os.path.abspath(repo), id_path, who)
-            )
+            ), principal, id_path
     if actor and actor != principal:
         return _refuse(
             "  repo=%s\n  identity=%s\n  identity principal=%s\n  显式 --actor=%s 与 identity 不一致"
             "（签前必核 actor==自己）。" % (os.path.abspath(repo), id_path, principal, actor)
-        )
+        ), principal, id_path
+    return 0, principal, id_path
+
+
+def run_identity_check(opts, rest):
+    """`identity-check --repo <repo> [--actor P]`：只核身份、不调 wg（sign_entry 的 precheck 用它）。"""
+    repo = _arg_value(rest, "--repo") or "."
+    actor = _arg_value(rest, "--actor")
+    rc, principal, id_path = _check_identity(opts, repo, actor)
+    if rc != 0:
+        return rc
+    print(
+        "IDENTITY_OK principal=%s identity=%s repo=%s"
+        % (principal, id_path, os.path.abspath(repo))
+    )
+    return 0
+
+
+def run(opts, rest):
+    if not rest or rest[0] != "collab" or len(rest) < 2 or rest[1] != "entry":
+        _err("wg_entry_guard 只防护 `collab entry`（签名）路径。\n" + USAGE)
+        return 2
+    repo = _arg_value(rest, "--repo") or "."
+    actor = _arg_value(rest, "--actor")
+    rc, principal, id_path = _check_identity(opts, repo, actor)
+    if rc != 0:
+        return rc
     _err(
         "SIGN_IDENTITY principal=%s identity=%s repo=%s"
         % (principal, id_path, os.path.abspath(repo))
@@ -201,7 +233,18 @@ def run(opts, rest):
 
 # ==== 自测：离线、不签任何真条目（假 wg 只记录 argv）====
 
+def _rmtree_force(func, path, _exc_info):
+    """Windows 上 git 的 `.git`/loose object 是只读的，rmtree 前先去只读位（只对本进程自建树调用）。"""
+    import stat
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except OSError:
+        pass
+    func(path)
+
+
 def _gt_selftest():
+    import shutil
     import tempfile
 
     root = tempfile.mkdtemp(prefix="wg-entry-guard-selftest-")
@@ -354,11 +397,100 @@ def _gt_selftest():
     _ = run_guard(["collab", "entry", "--repo", orch, "--kind", "status", "--id", "y"], os.path.join(root, "rec12.jsonl"))
     expect("identity-file-untouched", open(ident_path, "rb").read() == before)
 
-    print("selftest 现场（不删，供取证）：" + root)
+    # ---- identity-check 模式（sign_entry.py 的 precheck 用它；只核身份、不调 wg）----
+    p = subprocess.run(
+        [sys.executable, "-I", "-B", here, "identity-check", "--repo", mine],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    expect(
+        "identity-check-own-ok",
+        p.returncode == 0 and "IDENTITY_OK principal=openmir2-csg" in (p.stdout or ""),
+        "rc=%d" % p.returncode,
+    )
+    p = subprocess.run(
+        [sys.executable, "-I", "-B", here, "identity-check", "--repo", orch],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    expect(
+        "identity-check-shared-refused",
+        p.returncode == 3 and "拒绝" in (p.stderr or "")
+        and "openmir2-orchestrator" in (p.stderr or ""),
+        "rc=%d" % p.returncode,
+    )
+
+    # ---- 端到端：既有签名路径 tools/collab/sign_entry.sh 必须已被身份闸拦住 ----
+    # 47 review P1：bd0e09c9 的原命令形态（主检出 + sign_entry.sh）必须同样 rc=3，且假 wg 一次都不被调用。
+    # 两臂：A 冻结身份 ⇒ rc=3 且 0 调用；B 自有身份 ⇒ 放行并让假 wg 记录到调用（证明 PATH 假 wg 真的能拦）。
+    sh = shutil.which("sh") or shutil.which("bash")
+    board = os.path.normpath(os.path.join(os.path.dirname(here), "..", "..", ".walgit", "board.toml"))
+
+    def e2e_repo(name, principal):
+        d = make_repo(name, principal)
+        if os.path.isfile(board):
+            os.makedirs(os.path.join(d, ".walgit"), exist_ok=True)
+            shutil.copyfile(board, os.path.join(d, ".walgit", "board.toml"))
+        return d
+
+    e2e_body = os.path.join(root, "e2e-body.json")
+    with open(e2e_body, "w", encoding="utf-8") as f:
+        f.write('{"status": "selftest-e2e"}\n')
+    sign_sh = os.path.normpath(os.path.join(os.path.dirname(here), "..", "collab", "sign_entry.sh"))
+    fakebin = os.path.join(root, "fakebin")
+    os.makedirs(fakebin)
+    fake_wg_sh = os.path.join(fakebin, "wg")
+    with open(fake_wg_sh, "w", encoding="utf-8", newline="\n") as f:
+        f.write('#!/bin/sh\nexec "%s" -I -B "%s" "$@"\n'
+                % (sys.executable.replace("\\", "/"), fake.replace("\\", "/")))
+    os.chmod(fake_wg_sh, 0o755)
+    fwd = lambda p: p.replace("\\", "/")  # noqa: E731
+
+    if sh is None:
+        expect("sign-entry-path-refused", False, "找不到 sh/bash，端到端牙无法运行")
+    elif not os.path.isfile(board):
+        expect("sign-entry-path-refused", False, "找不到 .walgit/board.toml，无法跑 B 臂（A 臂仍需 B 臂作对照）")
+    else:
+        orch_e2e = e2e_repo("e2e-orch", "openmir2-orchestrator")
+        own_e2e = e2e_repo("e2e-own", "openmir2-csg")
+
+        def run_sign_sh(repo, rec):
+            env = dict(os.environ)
+            env["FAKE_WG_RECORD"] = rec
+            env["PATH"] = fakebin + os.pathsep + env.get("PATH", "")
+            return subprocess.run(
+                [sh, fwd(sign_sh), "--repo", fwd(repo), "--kind", "issue",
+                 "--id", "e2e-sign-entry-path", "--root", "--body-file", fwd(e2e_body)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, env=env,
+            )
+
+        recA = os.path.join(root, "rec-e2e-orch.jsonl")
+        p = run_sign_sh(orch_e2e, recA)
+        nA = len(open(recA, encoding="utf-8").read().splitlines()) if os.path.exists(recA) else 0
+        expect(
+            "sign-entry-path-refused",
+            p.returncode == 3 and nA == 0 and "openmir2-orchestrator" in (p.stderr or ""),
+            "rc=%d fake_wg_calls=%d" % (p.returncode, nA),
+        )
+
+        recB = os.path.join(root, "rec-e2e-own.jsonl")
+        p = run_sign_sh(own_e2e, recB)
+        nB = len(open(recB, encoding="utf-8").read().splitlines()) if os.path.exists(recB) else 0
+        expect(
+            "sign-entry-path-own-passthrough",
+            p.returncode == 0 and nB == 1 and "collab" in open(recB, encoding="utf-8").read(),
+            "rc=%d fake_wg_calls=%d stderr=%r" % (p.returncode, nB, (p.stderr or "")[-300:]),
+        )
+
+    keep = bool(os.environ.get("WG_ENTRY_GUARD_KEEP"))
+    if keep:
+        print("selftest 现场（WG_ENTRY_GUARD_KEEP=1，保留供取证）：" + root)
+    else:
+        shutil.rmtree(root, onerror=_rmtree_force)
     if fails:
         print("RED: wg_entry_guard selftest 未通过 %d 项：%s" % (len(fails), ", ".join(fails)))
         return 1
-    print("GREEN: wg_entry_guard selftest 全过（13 项：冻结身份/透传/rc/缺身份/非 TTY/案例回归/actor 核/坏 json/未改 identity）")
+    print("GREEN: wg_entry_guard selftest 全过（17 项：冻结身份/透传/rc/缺身份/非 TTY/案例回归/"
+          "actor 核/坏 json/未改 identity/identity-check 两向/sign_entry.sh 两臂）")
     return 0
 
 
@@ -368,6 +500,8 @@ def main(argv):
         return 0 if "-h" in argv or "--help" in argv else 2
     if rest and rest[0] == "selftest":
         return _gt_selftest()
+    if rest and rest[0] == "identity-check":
+        return run_identity_check(opts, rest[1:])
     return run(opts, rest)
 
 

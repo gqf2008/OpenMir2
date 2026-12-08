@@ -119,8 +119,11 @@ M3 逐系统对齐争写集；**解冻条件 = M2 验收通过，或 owner 重�
 - **主检出是共享身份，禁止用 `--repo .` 在主检出签条目。** 主检出的 `.git/walgit/identity` 指向
   **冻结的共享身份** `openmir2-orchestrator`；在那里签 patch/status/review/comment 会**静默**落成该 actor、
   事后无法归因（案例：review 先落 `bd0e09c9`，发现后以 `openmir2-47` 重签 `bbc4123a`）。写条目统一走
-  `python -I -B tools/orchestration/wg_entry_guard.py collab entry …`：identity 命中冻结名单、或
-  `--actor` 与 identity principal 不一致 ⇒ 拒绝（rc=3）；非交互环境不弹「确认」，直接 fail-closed。
+  `tools/collab/sign_entry.sh`：它在 `sign_entry.py --precheck` 阶段**先过身份闸**
+  （`tools/orchestration/wg_entry_guard.py` 的 `identity-check`）——identity 命中冻结名单 ⇒ 拒绝
+  （rc=3，**wg 不会被调用**）；identity 缺失/不可解析 ⇒ fail-closed（rc=2）；非交互环境不弹「确认」。
+  `sign_entry.py` 的直签路径同样先过该闸。**身份闸只做底层身份检查**，不替代 sign_entry 的
+  oid/parent/body 陈旧校验——不要绕过 `sign_entry.py --precheck` 直接手拼 `wg collab entry`。
   **不要删除或改写**该 identity/密钥文件（删除类另需授权）——防护只加在签名路径上。
 - **禁止共用密钥 / 代签。** 若作者、审查者、合并者都签同一个 principal，看板只剩一个 owner，
   独立审查与审计链全部失效。永远只写自己的 inbox（`refs/collab/inbox/<principal>/*`），
