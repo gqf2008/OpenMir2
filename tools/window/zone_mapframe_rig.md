@@ -45,7 +45,7 @@
 ## 离线（不需要窗口/端口）
 
 ```bash
-python -I -B tools/window/zone_mapframe_rig.py --selftest          # 50 项，应 GREEN
+python -I -B tools/window/zone_mapframe_rig.py --selftest          # 53 项，应 GREEN
 python -I -B tools/window/zone_mapframe_rig.py pick \
   --envir <rust-root>/M2GameSvr/Envir --mapdir <rust-root>/M2GameSvr/Map \
   --prefer 0,3 --out out/pick.json
