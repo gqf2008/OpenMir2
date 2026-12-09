@@ -2318,10 +2318,10 @@ def selftest():
             drv = os.path.join(tmp, "no_console_driver.py")
             with open(drv, "w", encoding="utf-8") as fh:
                 fh.write(
-                    "import ctypes, os, subprocess, sys, time\n"
+                    "import ctypes, os, subprocess, sys, tempfile, time\n"
                     "ctypes.windll.kernel32.SetErrorMode(0)  # 构造 detach 默认（无 SEM_FAILCRITICALERRORS）\n"
                     "t0 = time.time()\n"
-                    "sys.stdout.write('DRIVER TMPDIR=%s TEMP=%s TMP=%s\\n' % (os.environ.get('TMPDIR'), os.environ.get('TEMP'), os.environ.get('TMP')))\n"
+                    "sys.stdout.write('DRIVER TMPDIR=%s TEMP=%s TMP=%s GETTEMP=%s\\n' % (os.environ.get('TMPDIR'), os.environ.get('TEMP'), os.environ.get('TMP'), tempfile.gettempdir()))\n"
                     "p = subprocess.Popen([sys.executable, '-I', '-B', sys.argv[1], '--repo', sys.argv[2],\n"
                     "                      '--only', sys.argv[3], '--timeout', '240', '--total-timeout', '360'],\n"
                     "                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,\n"
@@ -2344,15 +2344,21 @@ def selftest():
             for _k in ("TMPDIR", "TEMP", "TMP"):
                 _d1c_env[_k] = _priv_tmp
 
-            def _d1c_stamp_dirs(root_dir):
-                """给定根下的 `stamp-binaries-selftest-*` 目录名集合（判据只看传入的根）。"""
-                return {n for n in os.listdir(root_dir)
+            # **卡 `openmir2-tool-gate-d1c-root-binding-residuals`（2026-12-09，84 review P3①）**：
+            # 判据根与快照根**单一绑定**——`_d1c_stamp_dirs()` 不收 root 参数，只认
+            # `_d1c_judge_root`；谁把判据根改回共享根（`tempfile.gettempdir()`），快照、残差与
+            # 牙 D1c-a 的取样根**同时**改变 ⇒ 牙必红（持久，不依赖真并发复现）。
+            _d1c_judge_root = _priv_tmp
+
+            def _d1c_stamp_dirs():
+                """判据唯一取证根 = `_d1c_judge_root`（快照/残差/牙同源；共享根不参与）。"""
+                return {n for n in os.listdir(_d1c_judge_root)
                         if n.startswith("stamp-binaries-selftest-")}
 
-            _left_before = _d1c_stamp_dirs(_priv_tmp)
+            _left_before = _d1c_stamp_dirs()
             for _item in ("stamp_binaries", "bin_provenance"):
                 _rcD, _outD, _elD = _bounded(
-                    [sys.executable, "-I", "-B", drv, gate_py, root, _item, _priv_tmp], 480,
+                    [sys.executable, "-I", "-B", drv, gate_py, root, _item], 480,
                     env=_d1c_env)
                 # **判据不是墙钟**（e6 P1：60s 边界负载下 39s/61s 抖动误伤；e6 初判④：
                 # 单项超时不得超过总墙钟，否则 driver 先被外层杀）。层级：
@@ -2365,11 +2371,11 @@ def selftest():
                     % (_item, _elD, _rcD))
                 # 覆盖证明（卡验收③）：driver 看到的三键都等于私有根；它 `Popen` 起的门子进程
                 # 继承同一 env ⇒ 门内 `tempfile.gettempdir()` 与 pwsh 的 TEMP/TMP 都落在私有根。
-                chk(("DRIVER TMPDIR=%s TEMP=%s TMP=%s"
-                     % (_priv_tmp, _priv_tmp, _priv_tmp)) in _outD,
-                    "TSG 牙D1d %s 子进程 TMPDIR==TEMP==TMP==私有根（%s）"
+                chk(("DRIVER TMPDIR=%s TEMP=%s TMP=%s GETTEMP=%s"
+                     % (_priv_tmp, _priv_tmp, _priv_tmp, _priv_tmp)) in _outD,
+                    "TSG 牙D1d %s driver 三键与 tempfile 根都==私有根（%s）"
                     % (_item, _priv_tmp))
-            _residue = _d1c_stamp_dirs(_priv_tmp) - _left_before
+            _residue = _d1c_stamp_dirs() - _left_before
             chk(not _residue,
                 "TSG 牙D1c 挂住/超时后 selftest 自清临时目录（私有根 %s；新增残留 %r）"
                 % (_priv_tmp, sorted(_residue)))
@@ -2378,7 +2384,7 @@ def selftest():
             try:
                 os.makedirs(_priv_seed, exist_ok=True)
                 chk("stamp-binaries-selftest-privtooth"
-                    in (_d1c_stamp_dirs(_priv_tmp) - _left_before),
+                    in (_d1c_stamp_dirs() - _left_before),
                     "TSG 牙D1c-a 私有根残留必被判定（判据不空转）")
             finally:
                 shutil.rmtree(_priv_seed, ignore_errors=True)
@@ -2391,11 +2397,17 @@ def selftest():
             try:
                 os.makedirs(_shared_seed, exist_ok=True)
                 chk("stamp-binaries-selftest-sharedtooth"
-                    not in (_d1c_stamp_dirs(_priv_tmp) - _left_before),
+                    not in (_d1c_stamp_dirs() - _left_before),
                     "TSG 牙D1c-b 判定只看私有根（共享根视角的残留不参与）")
             finally:
                 shutil.rmtree(_shared_seed, ignore_errors=True)
                 shutil.rmtree(_shared_like, ignore_errors=True)
+            # 牙D1c-c（P3① 持久绑定牙）：判据根**必须就是**私有根。把 `_d1c_judge_root`
+            # 改回共享根（如 `tempfile.gettempdir()`）⇒ 本牙直接红，无需真并发；D1c-a 同时
+            # 因取样根漂移而红（双保险）。
+            chk(os.path.realpath(_d1c_judge_root) == os.path.realpath(_priv_tmp),
+                "TSG 牙D1c-c 判据根==私有根（单一绑定；改回共享根必红；绑定=%s）"
+                % _d1c_judge_root)
         # 牙11（M3）：--inventory 出现 UNCLASSIFIED ⇒ rc=2（不再恒 0），并点名
         _orig_discover = discover
 
