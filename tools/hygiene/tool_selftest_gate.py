@@ -1392,13 +1392,15 @@ def selftest():
     # 牙T3（29 review 44e537bb P1）：goal_gate 条件④ 外层给工具门的超时必须**大于**工具门
     # 默认总预算——否则条件④ 先在外层被杀（600s 时代：新默认 1200 不可达，报「超时，判不了」）。
     # 红牙：把 goal_gate 的 timeout 改回 600（< 默认 1200）⇒ 本牙必红。
-    _gg = re.search(r"tool_gate_check\([^)]*timeout=(\d+)",
-                    open(os.path.join(root, "tools/goal/goal_gate.py"),
-                         encoding="utf-8").read(), re.S)
-    chk(bool(_gg) and bool(_cli_default)
-        and int(_gg.group(1)) > int(_cli_default.group(1)),
+    # 注意取**全部**匹配（函数默认值与调用点各自一行）：只测函数默认值时，把调用点
+    # 改小（600）仍会假绿——2026-12-09 返工时实测到的变异存活，故用 min() 兜住每一处。
+    _gg_vals = [int(v) for v in re.findall(
+        r"tool_gate_check\([^)]*?timeout=(\d+)",
+        open(os.path.join(root, "tools/goal/goal_gate.py"), encoding="utf-8").read(), re.S)]
+    chk(bool(_gg_vals) and bool(_cli_default)
+        and min(_gg_vals) > int(_cli_default.group(1)),
         "TSG 牙T3 goal_gate 外层超时 > 工具门默认总预算（外层=%r 默认=%r）" % (
-            _gg.group(1) if _gg else None,
+            _gg_vals or None,
             _cli_default.group(1) if _cli_default else None))
     tmp = tempfile.mkdtemp(prefix="tsg-selftest-")
     okf = os.path.join(tmp, "ok.py")
