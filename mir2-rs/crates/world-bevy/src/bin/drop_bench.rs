@@ -66,7 +66,7 @@ fn snapshot(n: usize) -> DropSnapshot {
     DropSnapshot {
         seed: SEED,
         mon_random_add_value: MON_RANDOM_ADD_VALUE,
-        catalog: catalog(),
+        catalog: catalog().into(),
         monsters: (0..n)
             .map(|i| MonsterSnap {
                 id: i as i32 + 1,

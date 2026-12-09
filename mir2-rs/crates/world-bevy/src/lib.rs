@@ -93,7 +93,9 @@ pub struct RngRes(pub RandomNumber);
 
 /// 物品目录（资源）：掉落生成按名查 `StdItem`。
 #[derive(Resource)]
-pub struct CatalogRes(pub Vec<StdItem>);
+/// 卡 `openmir2-zonek-item-catalog-injection`：快照/ECS 侧共享同一份只读目录（`Arc` 克隆，
+/// 不复制模板表）。
+pub struct CatalogRes(pub std::sync::Arc<Vec<StdItem>>);
 
 /// `Config.MonRandomAddValue`（资源）。
 #[derive(Resource, Clone, Copy)]
@@ -164,7 +166,7 @@ pub fn drop_budget_system(
 pub struct DropSnapshot {
     pub seed: i32,
     pub mon_random_add_value: i32,
-    pub catalog: Vec<StdItem>,
+    pub catalog: std::sync::Arc<Vec<StdItem>>,
     /// **顺序即处理顺序**（调用方给，通常 = 实体 id 升序）
     pub monsters: Vec<MonsterSnap>,
 }

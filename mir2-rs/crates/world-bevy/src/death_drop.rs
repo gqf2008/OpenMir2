@@ -72,9 +72,9 @@ pub(crate) fn drop_use_items_on_death_impl<A: crate::entity::EntityAccess>(
     // 的散布半径（卡 `openmir2-oracle-defect-drop` 起真落地，有消费者了）。
     let drop_wide = hutil::min_i32(sim.drop_item_rage, 3);
     let disable = sim.disable_take_off_keys.clone();
-    // 物品目录按 `Index`（1-based）查表；`mem::take` 避免与 `sim.rng`/实体同时可变借用
-    // （与 `World::spawn_monster_now` 的既有写法同口径）。
-    let catalog_items = std::mem::take(&mut sim.item_catalog);
+    // 物品目录按 `Index`（1-based）查表；共享 `Arc` ⇒ 克隆句柄避开与 `sim.rng`/实体的同时借用
+    // （卡 `openmir2-zonek-item-catalog-injection`；旧写法 `mem::take` 会搬走整张表再放回）。
+    let catalog_items = std::sync::Arc::clone(&sim.item_catalog);
     let catalog = VecItemCatalog {
         items: &catalog_items,
     };
@@ -185,7 +185,6 @@ pub(crate) fn drop_use_items_on_death_impl<A: crate::entity::EntityAccess>(
         }
     }
 
-    sim.item_catalog = catalog_items;
     deleted
 }
 
@@ -256,7 +255,8 @@ mod tests {
             std_item(1, 0, 0, 0, 8),
             std_item(2, 45, 4, 100, 0),
             std_item(3, 40, 0, 0, 0),
-        ];
+        ]
+        .into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.inventory.use_items[0] = slot(11, 1, 500, [1; 14]);
@@ -299,7 +299,7 @@ mod tests {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
         // `VecItemCatalog` 是 1-based：`items[0]` ⇒ `Index = 1`。
-        w.item_catalog = vec![std_item(1, 0, 0, 0, 0)];
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 0)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.inventory.use_items[0] = slot(22, 1, 500, [0; 14]);
@@ -325,7 +325,7 @@ mod tests {
     fn drop_use_items_draws_for_empty_slots_too() {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
-        w.item_catalog = vec![std_item(1, 0, 0, 0, 0)];
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 0)].into();
         w.set_death_drop_config(100, 100, 3, Vec::new());
         let seed = 424242;
         w.rng = RandomNumber::with_seed(seed);
@@ -344,7 +344,7 @@ mod tests {
         for (angry, no_drop) in [(true, false), (false, true)] {
             let mut w = World::new(32, 32);
             let p = w.add_entity(player(0, 10, 10));
-            w.item_catalog = vec![std_item(1, 0, 0, 0, 8)];
+            w.item_catalog = vec![std_item(1, 0, 0, 0, 8)].into();
             {
                 let e = w.entities.get_mut(p).unwrap();
                 e.drop.angry_ring = angry;
@@ -371,7 +371,7 @@ mod tests {
     fn drop_use_items_disable_take_off_key_skips_drop_down_only() {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
-        w.item_catalog = vec![std_item(1, 45, 9, 100, 0)];
+        w.item_catalog = vec![std_item(1, 45, 9, 100, 0)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.inventory.use_items[0] = slot(11, 1, 500, [0; 14]);
@@ -394,7 +394,7 @@ mod tests {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
         w.entities.pvp_state_mut(p).unwrap().pk_point = 300; // PvpLevel = 3
-        w.item_catalog = vec![std_item(1, 0, 0, 0, 0)];
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 0)].into();
         w.set_death_drop_config(999, 1, 3, Vec::new());
         let seed = 31;
         w.rng = RandomNumber::with_seed(seed);
@@ -414,7 +414,7 @@ mod tests {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
         let killer = w.add_entity(player(0, 11, 10));
-        w.item_catalog = vec![std_item(1, 45, 4, 100, 8)];
+        w.item_catalog = vec![std_item(1, 45, 4, 100, 8)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.vitals.hp = 0;
@@ -448,7 +448,7 @@ mod tests {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
         let killer = w.add_entity(player(0, 11, 10));
-        w.item_catalog = vec![std_item(1, 45, 4, 100, 8)];
+        w.item_catalog = vec![std_item(1, 45, 4, 100, 8)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.vitals.hp = 0;
@@ -474,7 +474,7 @@ mod tests {
         // 无 ExpHitter ⇒ `KillFunc` 不发 RM_DIEDROPITEM ⇒ 零动作。
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
-        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)];
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.vitals.hp = 0;
@@ -493,7 +493,7 @@ mod tests {
             m.race = ACTOR_RACE_ANIMAL;
             m
         });
-        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)];
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.vitals.hp = 0;
@@ -511,7 +511,7 @@ mod tests {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
         let killer = w.add_entity(player(0, 11, 10));
-        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)];
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.vitals.hp = 0;
@@ -531,7 +531,7 @@ mod tests {
         let mut w = World::new(32, 32);
         let p = w.add_entity(player(0, 10, 10));
         let killer = w.add_entity(player(0, 11, 10));
-        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)];
+        w.item_catalog = vec![std_item(1, 0, 0, 0, 8)].into();
         {
             let e = w.entities.get_mut(p).unwrap();
             e.vitals.hp = 0;

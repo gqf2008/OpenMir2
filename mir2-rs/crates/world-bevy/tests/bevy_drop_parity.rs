@@ -83,7 +83,7 @@ fn snapshot(reverse_insert: bool) -> DropSnapshot {
     DropSnapshot {
         seed: SEED,
         mon_random_add_value: MON_RANDOM_ADD_VALUE,
-        catalog: catalog(),
+        catalog: catalog().into(),
         monsters,
     }
 }
