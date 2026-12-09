@@ -698,9 +698,10 @@ impl Db {
 
     /// C# `PlayDataStorage.GetQryChar`：取选角列表要用的字段。
     ///
-    /// 取不到行返回 `Ok(None)`：基线 C# `GetQryChar` 无行返回 false（`PlayDataStorage.Query.cs`），
-    /// 调用方按「无角色」处理（QueryChr 记 Warn 跳过 / 删角 0 级自愈），从不 NRE；
-    /// Rust 侧 `Ok(None)`（Missing）与 `Err`（DB 异常）由调用方分开处置。
+    /// 取不到行返回 `Ok(None)`：C# 三态为 `QueryChrLookup.Missing`（`UserService.cs:526` Warn 跳过；
+    /// 删角 `UserService.cs:558/601-607` 按 0 级自愈软删），从不 NRE；
+    /// Rust 侧 `Ok(None)`（Missing）与 `Err`（DB 异常，对齐 C# `QueryChrLookup.Error`
+    /// `UserService.cs:515-521`）由调用方分开处置。
     ///
     /// Errors: SQL 失败时返回错误。
     pub async fn get_query_char(&self, id: i64) -> Result<Option<QryChar>> {
