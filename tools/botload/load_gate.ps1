@@ -83,6 +83,12 @@ param(
   [string]$ServerName = "热血传奇",
   [string]$Address = "127.0.0.1",
   [int]$Port = 7000,
+  # ---- 卡 openmir2-csharp-loadqueue-window-observability ③：可选逐帧抓包（默认关）----
+  # 复用 tools/capture/mir2_proxy.py + GoldenExport（与窗口同源格式）。**帧证据专用**：
+  # 经代理的档不得用于容量/时延判据（M5–M8、p99）——代理多一跳会改变时延口径。
+  [string]$FrameCaptureDir = "",         # 非空=开：本档 bot→gate 走本地代理，档目录落 frame-capture/ + capture.jsonl
+  [int]$FrameCaptureProxyPort = 0,       # 代理监听端口；0=自动挑空闲（不得等于 -Port）
+  [switch]$SelfTestFrameCapture,         # 纯函数自测（无栈；默认关零产物 + 端口/参数两向）
   [int]$StaggerMs = 20,
   [int]$MemSampleSec = 2,
   [string]$OutDir = "",
@@ -1408,6 +1414,91 @@ if ($SelfTestChurnRc) {
     exit 0
 }
 
+# ---- 卡 openmir2-csharp-loadqueue-window-observability ③：tier 逐帧抓包（可选，默认关）----
+# 复用 tools/capture/mir2_proxy.py + GoldenExport（与窗口同源）。**帧证据专用**：经代理的档
+# 不得用于容量/时延判据（M5–M8、p99）——代理多一跳会改变时延口径（写进 README/包文档）。
+function Get-FreeLoopbackPort {
+    $listener = $null
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        return [int]([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    }
+    catch { return 0 }
+    finally { if ($null -ne $listener) { try { $listener.Stop() } catch { } } }
+}
+
+function Get-FrameCapturePlan([string]$Dir, [int]$ProxyPort, [string]$Address, [int]$Port) {
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $null }   # 默认关：零副作用（产物清单与现版逐字节同）
+    if ($Port -le 0) { throw ("FrameCapture 需要有效 -Port（当前 " + $Port + "）") }
+    $p = $ProxyPort
+    if ($p -le 0) { $p = Get-FreeLoopbackPort }
+    if ($p -le 0) { throw "FrameCapture 取不到空闲代理端口" }
+    if ($p -eq $Port) { throw ("FrameCapture 代理端口不得等于栈端口：" + $p) }
+    if ([string]::IsNullOrWhiteSpace($Address)) { $Address = "127.0.0.1" }
+    return [pscustomobject]@{
+        Dir = $Dir; ProxyPort = $p; TargetAddress = $Address; TargetPort = $Port
+        Note = "帧证据专用：经代理的档不用于容量/时延判据（M5–M8、p99）"
+    }
+}
+
+function New-FrameCaptureProxyArgs($Plan) {
+    $proxy = Join-Path $RepoRoot "tools\capture\mir2_proxy.py"
+    return @("-I", "-B", $proxy, "--out", $Plan.Dir,
+             "--map", (([string]$Plan.ProxyPort) + "=" + $Plan.TargetAddress + ":" + ([string]$Plan.TargetPort)),
+             "--bind", "127.0.0.1", "--spin-source-ip")
+}
+
+function Get-FrameCaptureProductNames($Plan) {
+    if ($null -eq $Plan) { return @() }
+    return @("frame-capture/proxy.out.log", "frame-capture/proxy.err.log", "frame-capture/capture.jsonl")
+}
+
+function Export-FrameCapture([string]$Root, [string]$CaptureDir) {
+    $exe = Join-Path $Root "tools\capture\GoldenExport\bin\Debug\net8.0\GoldenExport.exe"
+    $log = Join-Path $CaptureDir "goldenexport.out.log"
+    if (-not (Test-Path -LiteralPath $exe)) {
+        $proj = Join-Path $Root "tools\capture\GoldenExport\GoldenExport.csproj"
+        dotnet build $proj -c Debug -m:1 *> $log
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+            return @{ ok = $false; rc = 2; exe = $exe; log = $log }
+        }
+    }
+    & $exe --session $CaptureDir --out (Join-Path $CaptureDir "capture.jsonl") *>> $log
+    return @{ ok = ($LASTEXITCODE -eq 0); rc = $LASTEXITCODE; exe = $exe; log = $log }
+}
+
+if ($SelfTestFrameCapture) {
+    $fcFails = @()
+    if ($null -ne (Get-FrameCapturePlan "" 0 "127.0.0.1" 17000)) { $fcFails += "默认关（空 Dir）必须返回 null" }
+    if (@(Get-FrameCaptureProductNames $null).Count -ne 0) { $fcFails += "默认关产物清单必须为空（零行为差）" }
+    $plan = Get-FrameCapturePlan "E:/tmp/cap" 16320 "127.0.0.1" 17000
+    if ($plan.ProxyPort -ne 16320) { $fcFails += "显式代理端口未采用" }
+    $pargs = New-FrameCaptureProxyArgs $plan
+    $mapIdx = [array]::IndexOf($pargs, "--map")
+    $mapVal = if ($mapIdx -ge 0 -and ($mapIdx + 1) -lt $pargs.Count) { [string]$pargs[$mapIdx + 1] } else { "" }
+    if ($mapVal -ne "16320=127.0.0.1:17000") { $fcFails += ("--map 口径错：" + $mapVal) }
+    if (($pargs -join " ") -notmatch 'mir2_proxy\.py') { $fcFails += "未指向仓内 mir2_proxy.py" }
+    if (($pargs -join " ") -notmatch '--spin-source-ip') { $fcFails += "押测档应带 --spin-source-ip" }
+    if (@(Get-FrameCaptureProductNames $plan).Count -ne 3) { $fcFails += "开态产物清单应为 3 项" }
+    $auto = Get-FrameCapturePlan "E:/tmp/cap" 0 "127.0.0.1" 17000
+    if ($auto.ProxyPort -le 0 -or $auto.ProxyPort -eq 17000) { $fcFails += "自动端口无效" }
+    $threw = $false
+    try { [void](Get-FrameCapturePlan "E:/tmp/cap" 0 "127.0.0.1" 0) } catch { $threw = $true }
+    if (-not $threw) { $fcFails += "Port=0 应拒" }
+    $threw = $false
+    try { [void](Get-FrameCapturePlan "E:/tmp/cap" 17000 "127.0.0.1" 17000) } catch { $threw = $true }
+    if (-not $threw) { $fcFails += "代理端口==栈端口应拒" }
+    if ($fcFails.Count -gt 0) {
+        $fcFails | ForEach-Object { Write-Output ("  SELFTEST_FRAME_CAPTURE FAIL: " + $_) }
+        Write-Output "SELFTEST_FRAME_CAPTURE RED"
+        exit 1
+    }
+    Write-Output ("SELFTEST_FRAME_CAPTURE GREEN: 默认关零产物；显式/自动端口；--map 口径与 --spin-source-ip；" +
+                  "端口冲突/无效拒；开态产物清单 3 项")
+    exit 0
+}
+
 if (-not $SkipBuild -and -not $SelfTestCriteria) {
     Write-Output "BUILD BotSrv..."
     dotnet build (Join-Path $RepoRoot "src\BotSrv\BotSrv.csproj") -c Release --nologo -v q | Out-Null
@@ -1636,6 +1727,16 @@ function Restart-Stack {
     if (-not (Wait-Port $Port 150)) { throw "整栈重启后端口 $Port 未就绪（见 $OutDir\stack-start.*.log）" }
 }
 
+# 卡 openmir2-csharp-loadqueue-window-observability ③：抓包代理在异常路径也必须收尸（防残留进程占端口）。
+$script:FrameCaptureProxyProc = $null
+trap {
+    if ($null -ne $script:FrameCaptureProxyProc) {
+        try { if (-not $script:FrameCaptureProxyProc.HasExited) { Stop-Process -Id $script:FrameCaptureProxyProc.Id -Force } } catch { }
+        $script:FrameCaptureProxyProc = $null
+    }
+    throw
+}
+
 $guardBreachAny = $false   # 任一档触发内存看门狗（越界）
 $guardBoundAny  = $false   # 任一档触发有界跑上界
 $crashAny       = $false   # 任一档检出 BotSrv 崩溃证据（A2，2026-11-15）
@@ -1687,6 +1788,23 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     }
     $tierDir = if ($Repeat -gt 1) { Join-Path $OutDir ("run-" + $run + "\tier-" + $n) } else { Join-Path $OutDir ("tier-" + $n) }
     New-Item -ItemType Directory -Force -Path $tierDir | Out-Null
+    # 卡同上 ③：可选逐帧抓包（默认关 ⇒ 不建目录、不起代理、bot 仍直连 $Address:$Port，产物与现版逐字节同）。
+    $framePlan = $null
+    $frameCaptureDir = ""
+    if ($FrameCaptureDir -ne "") {
+        $frameCaptureDir = Join-Path $tierDir "frame-capture"
+        New-Item -ItemType Directory -Force -Path $frameCaptureDir | Out-Null
+        $framePlan = Get-FrameCapturePlan -Dir $frameCaptureDir -ProxyPort $FrameCaptureProxyPort -Address $Address -Port $Port
+        $script:FrameCaptureProxyProc = Start-Process -FilePath "python" -ArgumentList (New-FrameCaptureProxyArgs $framePlan) `
+            -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput (Join-Path $frameCaptureDir "proxy.out.log") `
+            -RedirectStandardError (Join-Path $frameCaptureDir "proxy.err.log")
+        if (-not (Wait-Port $framePlan.ProxyPort 15)) { throw ("FrameCapture 代理端口 " + $framePlan.ProxyPort + " 未就绪（见 " + $frameCaptureDir + "）") }
+        Write-Output ("FRAME_CAPTURE ON proxy=127.0.0.1:" + $framePlan.ProxyPort + " -> " + $framePlan.TargetAddress + ":" + $framePlan.TargetPort +
+                      " out=" + $frameCaptureDir + "（" + $framePlan.Note + "）")
+    }
+    $botAddress = if ($null -ne $framePlan) { "127.0.0.1" } else { $Address }
+    $botPort = if ($null -ne $framePlan) { $framePlan.ProxyPort } else { $Port }
     $loginThr = Get-LoginThreshold $n
     $rampTarget = [int][math]::Ceiling($n * $loginThr / 100.0)
     Write-Output ("==== TIER " + $n + " (stagger=" + $StaggerMs + "ms, hold=" + $HoldSec + "s, login_threshold=" + $loginThr + "% => ramp_target=" + $rampTarget + "/" + $n + ") -> " + $tierDir)
@@ -1695,8 +1813,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     $cfg = @{
       BotPlay = @{
         ServerName       = $ServerName
-        Address          = $Address
-        Port             = $Port
+        Address          = $botAddress
+        Port             = $botPort
         ChrCount         = $n
         TotalChrCount    = $n
         NewAccount       = [bool]$NewAccount
@@ -1792,8 +1910,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
         $churnCfg = @{
           BotPlay = @{
             ServerName          = $ServerName
-            Address             = $Address
-            Port                = $Port
+            Address             = $botAddress
+            Port                = $botPort
             ChrCount            = $ChurnCount
             TotalChrCount       = $ChurnCount
             NewAccount          = [bool]$NewAccount
@@ -2002,6 +2120,16 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     $stoppedByGate = Get-BotSrvStoppedByGate $finalStoppedByGate $gateKilled
     $botRuntime = Get-BotSrvRuntime -Proc $proc -ErrLogPath $botErrLog -TierStart $tierStart -StoppedByGate $stoppedByGate
     $botRuntimePath = Save-BotSrvRuntime $tierDir $botRuntime
+    # 卡同上 ③：停代理并导出逐帧 capture（仅 -FrameCaptureDir 档；导出失败 fail-closed，不留“看着像证据”的空档）。
+    if ($null -ne $framePlan) {
+        if ($null -ne $script:FrameCaptureProxyProc) {
+            try { if (-not $script:FrameCaptureProxyProc.HasExited) { Stop-Process -Id $script:FrameCaptureProxyProc.Id -Force -ErrorAction SilentlyContinue } } catch { }
+            $script:FrameCaptureProxyProc = $null
+        }
+        $exp = Export-FrameCapture -Root $RepoRoot -CaptureDir $frameCaptureDir
+        Write-Output ("FRAME_CAPTURE_EXPORT rc=" + $exp.rc + " capture=" + (Join-Path $frameCaptureDir "capture.jsonl") + " log=" + $exp.log)
+        if (-not $exp.ok) { throw ("FrameCapture 导出失败 rc=" + $exp.rc + "（见 " + $exp.log + "）") }
+    }
     if ($botRuntime.crash) {
         $crashAny = $true
         Write-Output ("  RED BOTSRV_CRASH self_exited=" + $botRuntime.self_exited +

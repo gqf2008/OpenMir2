@@ -29,6 +29,7 @@
     <ProjectReference Include="..\src\Storeages\DBSvr.Storage.MySQL\DBSvr.Storage.MySQL.csproj" />
     <ProjectReference Include="..\src\DBSrv\DBSrv.csproj" />
     <ProjectReference Include="..\src\LoginSrv\LoginSrv.csproj" />
+    <ProjectReference Include="..\src\GameSrv\GameSrv.csproj" />
   </ItemGroup>
 
 </Project>

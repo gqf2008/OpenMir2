@@ -77,6 +77,10 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- 卡 openmir2-csharp-loadqueue-window-observability：删除环/注入纯函数单测在 GameSrvTest。 -->
+		<InternalsVisibleTo Include="GameSrvTest" />
+	</ItemGroup>
+	<ItemGroup>
 		<ProjectReference Include="..\M2Server\M2Server.csproj" />
 		<ProjectReference Include="..\Modules\GameCommand\CommandSystem.csproj" />
 		<ProjectReference Include="..\Modules\PlanesSystem\PlanesSystem.csproj" />
