@@ -79,15 +79,16 @@ timeout = "2m"
 
 [[task]]
 # 工具自测门（卡 openmir2-tool-selftest-gate）：一次跑 REGISTRY 里的全部工具 selftest。
-# 实测：2026-10-27 本机全量 **127s**（门自测 18.6s、card_window 36.7–40.3s、mir2_probe 29.4s、
-# stop_mysql_graceful 2.3s、invoke_bounded 4.0s，其余 ≤5s；**条数以 --inventory 为准**）；门内单项上限 300s，
-# 故 task timeout 取 8m（= 120s 上界 + 一个卡住的项 300s + 余量），不沿用顶层 30m；
-# 门自身另有总墙钟 420s < 480s，卡住的项会被点名判红而不是拖到 CI 杀进程。
+# 2026-12-09 重校准（卡 openmir2-tool-gate-total-budget-recalibration）：91 项空载实测
+# **609.7s（交付头默认跑）— 724s（base 36cebcfa4 基线，self 247s/102 臂）**；run_batch 72.9s、stamp 61.1s 等见卡面逐项表；
+# 门内单项上限 300s；门自身总墙钟默认 1200s（< 本任务 1500s），预算耗尽会打印 BUDGET_EXHAUSTED
+# 并 rc=2，而不是拖到 CI 杀进程。task timeout 取 25m（= 总预算 1200s + 一个卡住项的 300s 余量），
+# 不沿用顶层 30m；旧值 8m 是 2026-10-27 全量 127s 时代的常数。
 name = "fast-tool-selftest"
 command = "python -I -B tools/hygiene/tool_selftest_gate.py"
 refs = ["refs/heads/master"]
 schedule = "@hourly"
-timeout = "8m"
+timeout = "25m"
 
 # --- rust group (minutes-level; declared sequentially, never parallel:
 #     this host was OOM-killed once when clippy/test ran concurrently) ---

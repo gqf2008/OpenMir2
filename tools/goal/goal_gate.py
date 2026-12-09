@@ -1021,7 +1021,7 @@ TOOL_GATE_REL = "tools/hygiene/tool_selftest_gate.py"
 TOOL_GATE_NEED_RC = 3
 
 
-def tool_gate_check(repo, run=None, timeout=600):
+def tool_gate_check(repo, run=None, timeout=1500):
     """条件④ 的工具自测门（2026-10-26，卡 openmir2-goal-gate-include-tool-selftest）。
 
     四态（**不许把「跑不了」当 PASS，也不许把「判不了」当证伪**）：
@@ -1091,8 +1091,8 @@ def run_gate_checks(repo: Path, mir2_root: Path, with_tests: bool, timeout, test
             state, detail = FAIL, "%s rc=%s（%.1fs）" % (name, rec["rc"], rec["duration_s"])
         checks.append({"name": name, "state": state, "detail": detail, "rc": rec.get("rc")})
 
-    # 第 8 项：工具自测门（cwd=仓库根；工具门自身总墙钟 420s，外层给 600s）
-    checks.append(tool_gate_check(repo, run=run_cmd, timeout=600))
+    # 第 8 项：工具自测门（cwd=仓库根；工具门自身总墙钟默认 1200s，卡 openmir2-tool-gate-total-budget-recalibration 2026-12-09 重校准；外层给 1500s，须大于工具门默认，否则条件④ 会在外层先被枕断、报「超时判不了」）
+    checks.append(tool_gate_check(repo, run=run_cmd, timeout=1500))
 
     if with_tests:
         rec = run_cmd(["cargo", "test", "--workspace", "--locked"], mir2_root, test_timeout)
