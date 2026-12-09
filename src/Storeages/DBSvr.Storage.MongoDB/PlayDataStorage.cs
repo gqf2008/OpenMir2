@@ -349,6 +349,9 @@ namespace DBSrv.Storage.MongoDB
             return false;
         }
 
+        // 卡 `openmir2-rust-dbsrv-failopen-tighten`：本实现未提供 characters 读取（stub 恒 false）。
+        // `GetQryCharState` **不覆盖** ⇒ 继承 `IPlayDataStorage` 的 fail-closed 默认（恒 `Error`）：
+        // 未实现的读取不得伪装成 Missing，否则删除路径会把「未知」当「无角色」静默放行。
         public bool GetQryChar(int nIndex, ref QueryChr QueryChrRcd)
         {
             return false;

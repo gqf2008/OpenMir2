@@ -241,6 +241,23 @@ public class DBSrvGetQryCharTristateCallerTest
             }
         }
 
+        // 卡 `openmir2-rust-dbsrv-failopen-tighten`：默认实现已 fail-closed（恒 Error），
+        // 桩必须像真实存储一样**显式实现**三态；Throw 模式保留「异常穿透到 UserService
+        // 兜底 catch」的路径（母卡牙「候选读取异常」即走该支）。
+        public QueryChrLookup GetQryCharState(int nIndex, ref QueryChr QueryChrRcd)
+        {
+            switch (Mode)
+            {
+                case StubMode.Throw:
+                    throw new InvalidOperationException("注入的 DB 故障（牙用）");
+                case StubMode.Found:
+                    QueryChrRcd = new QueryChr { Name = ChrName, Job = 1, Hair = 2, Sex = 0, Level = 33 };
+                    return QueryChrLookup.Found;
+                default:
+                    return QueryChrLookup.Missing;
+            }
+        }
+
         public int Index(string sName) => sName == ChrName ? 7 : -1;
         public void LoadQuickList() { }
         public int Get(int nIndex, ref CharacterDataInfo HumanRCD) => -1;

@@ -461,8 +461,9 @@ async fn query_chr(
             };
             let ch = match db.get_query_char_on(c, index).await {
                 Ok(Some(ch)) => ch,
-                // C# `GetQryChar` 无行返回 false（基线 118c09048；三态 deda2beca 为 Missing）
-                // ⇒ QueryChr 记 Warn、跳过该角色，循环结束照常回 `SM_QUERYCHR`（不整条命令失败）。
+                // C# 三态 `QueryChrLookup.Missing`（`src/DBSrv/Services/Impl/UserService.cs:526` 的
+                // `else` 支）：记 Warn、跳过该角色，循环结束照常回 `SM_QUERYCHR`（不整条命令失败）。
+                // （基线 bool 版对无行返回 false；卡 `openmir2-dbsrv-getqrychar-tristate` 后语义为 Missing。）
                 // 卡 `openmir2-dbsrv-querychr-missing-bail`：旧实现 bail! ⇒ 零回包，与 C# 不一致。
                 Ok(None) => {
                     log::warn(&format!(
@@ -473,9 +474,14 @@ async fn query_chr(
                     continue;
                 }
                 Err(e) => {
-                    // C# `GetQryChar` 内部 catch ⇒ false ⇒ 该角色被跳过（不整条命令失败）。
+                    // C# 三态 `QueryChrLookup.Error`（`src/DBSrv/Services/Impl/UserService.cs:515-520`）：
+                    // 存储层异常在 `src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Query.cs:619-623`
+                    // 折成 Error（服务层兜底 catch `UserService.cs:498-504` 同样置 Error）；
+                    // Error 分支记 Error 日志（`:519`）、剔除该候选；协议仍照常回 `SM_QUERYCHR`
+                    // （不整条命令失败）。旧「catch ⇒ false」语义随三态作废。
+                    // 卡 `openmir2-rust-dbsrv-failopen-tighten`。
                     log::error(&format!(
-                        "[QueryChr]   GetQryChar 失败（C# catch 后跳过该角色）: {e:#}"
+                        "[QueryChr]   GetQryChar 失败（C# 三态 Error ⇒ 剔除该候选、仍回 SM_QUERYCHR）: {e:#}"
                     ));
                     continue;
                 }
@@ -724,15 +730,16 @@ async fn del_chr_sname_to_level(db: &Db, name: &str) -> Result<QryCharLevel> {
     match db.get_query_char(index).await {
         Ok(Some(q)) => Ok(QryCharLevel::Level(q.level)),
         // 卡 `openmir2-dbsrv-delchr-missing-selfheal`：**Missing（无行）≠ Error**。
-        // C# 三态（`deda2beca` `UserService.cs:558/601-608`）Missing ⇒ `(Missing, 0)` ⇒
+        // C# 三态（`UserService.cs:558/601-607`）Missing ⇒ `(Missing, 0)` ⇒
         // `0 < DeleteMinLevel` ⇒ `Deleted=true` + `Update`：幽灵索引条目 0 级自愈软删；
         // 只有 Error 态才拒绝删除（`QryCharLevel::DbError` 分支）。旧注释「C# 同场景为 NRE，
         // 不回包」不成立（基线 C# 对无行返回 false ⇒ 0 级软删，从不 NRE），随本卡更正。
         Ok(None) => Ok(QryCharLevel::Level(0)),
         Err(e) => {
             // 卡 `openmir2-dbsrv-rs-getqrychar-err-failopen`：DB 异常 ≠「无角色」。
-            // C# 三态（`openmir2-dbsrv-getqrychar-tristate`）的 Error 态拒绝删除；这里不再
-            // 回 `Ok(0)`（那会让 `0 < DELMaxLevel` 成立、删除路径放行）：交给调用方拒绝。
+            // C# 三态（`openmir2-dbsrv-getqrychar-tristate`）的 Error 态拒绝删除
+            // （`UserService.cs:601-607`：`boCheck=false` + Error 日志、不落 Deleted/Update）；
+            // 这里不再回 `Ok(0)`（那会让 `0 < DELMaxLevel` 成立、删除路径放行）：交给调用方拒绝。
             log::error(&format!(
                 "删除角色[{index}]：GetQryChar 失败（C# 三态 Error ⇒ 拒绝删除）: {e:#}"
             ));

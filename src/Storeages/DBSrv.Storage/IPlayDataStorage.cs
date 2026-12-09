@@ -34,13 +34,15 @@ namespace DBSrv.Storage
         bool GetQryChar(int nIndex, ref QueryChr QueryChrRcd);
 
         /// <summary>
-        /// 三态版 `GetQryChar`（卡 `openmir2-dbsrv-getqrychar-tristate`）。默认实现只把 bool 映射为
-        /// Found/Missing（未覆盖的存储保持原语义、零改动）；能区分 DB 异常的存储（MySQL）覆盖本方法
-        /// 并在连接/查询失败时返回 Error。
+        /// 三态版 `GetQryChar`（卡 `openmir2-dbsrv-getqrychar-tristate`）。**默认实现返回 `Error`**
+        /// （fail-closed 收紧，卡 `openmir2-rust-dbsrv-failopen-tighten`）：bool 版 `GetQryChar` 无法
+        /// 区分「有行 / 无行 / DB 异常」，把它映射成 Found/Missing 会把 DB 异常折成「无角色」——
+        /// 删除路径因此静默放行（fail-open）。能区分异常的存储（MySQL）必须**显式覆盖**本方法；
+        /// 未实现角色读取的存储（Mongo stub）继承本默认 ⇒ 一律 `Error`（拒绝该次读取，不伪装 Missing）。
         /// </summary>
         QueryChrLookup GetQryCharState(int nIndex, ref QueryChr QueryChrRcd)
         {
-            return GetQryChar(nIndex, ref QueryChrRcd) ? QueryChrLookup.Found : QueryChrLookup.Missing;
+            return QueryChrLookup.Error;
         }
 
         bool Update(string chrName, CharacterDataInfo HumanRCD);
