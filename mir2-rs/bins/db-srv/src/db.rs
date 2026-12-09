@@ -701,7 +701,7 @@ impl Db {
     /// 取不到行返回 `Ok(None)`：C# 三态为 `QueryChrLookup.Missing`（`UserService.cs:526` Warn 跳过；
     /// 删角 `UserService.cs:558/601-607` 按 0 级自愈软删），从不 NRE；
     /// Rust 侧 `Ok(None)`（Missing）与 `Err`（DB 异常，对齐 C# `QueryChrLookup.Error`
-    /// `UserService.cs:515-521`）由调用方分开处置。
+    /// `UserService.cs:515-520`）由调用方分开处置。
     ///
     /// Errors: SQL 失败时返回错误。
     pub async fn get_query_char(&self, id: i64) -> Result<Option<QryChar>> {

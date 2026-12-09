@@ -474,9 +474,11 @@ async fn query_chr(
                     continue;
                 }
                 Err(e) => {
-                    // C# 三态 `QueryChrLookup.Error`（`src/DBSrv/Services/Impl/UserService.cs:515-521`）：
-                    // 存储层 catch 折成 Error（`:502`）、记 Error 日志（`:520`）、剔除该候选；
-                    // 协议仍照常回 `SM_QUERYCHR`（不整条命令失败）。旧「catch ⇒ false」语义随三态作废。
+                    // C# 三态 `QueryChrLookup.Error`（`src/DBSrv/Services/Impl/UserService.cs:515-520`）：
+                    // 存储层异常在 `src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Query.cs:619-623`
+                    // 折成 Error（服务层兜底 catch `UserService.cs:498-504` 同样置 Error）；
+                    // Error 分支记 Error 日志（`:519`）、剔除该候选；协议仍照常回 `SM_QUERYCHR`
+                    // （不整条命令失败）。旧「catch ⇒ false」语义随三态作废。
                     // 卡 `openmir2-rust-dbsrv-failopen-tighten`。
                     log::error(&format!(
                         "[QueryChr]   GetQryChar 失败（C# 三态 Error ⇒ 剔除该候选、仍回 SM_QUERYCHR）: {e:#}"
