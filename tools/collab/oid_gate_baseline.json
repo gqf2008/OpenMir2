@@ -285,6 +285,18 @@
    "added_by": "openmir2-50",
    "entry_oid": "69503876a45c6eb09509e66ad3d224f8fcbf9dbc",
    "note_entry_oid": "该条目的 ref blob oid（40 hex）；豁免键含它 ⇒ 其它条目复用同坏值仍判红。"
+  },
+  {
+   "principal": "openmir2-zonek",
+   "thread": "openmir2-zonek-rig-capture-placement-failure-stop",
+   "field": "body.head",
+   "value": "3977e989d1e1d0a2132c512527d5aba990a24a8f",
+   "reason": "2026-12-09 签返工 patch 时手工抄录 40 位 head sha 出错：body.head 为不存在的 oid（oid_gate 真仓库扫描判红）。真 head=3977e989de4ec60ebd98db6ccba4f178aa09b646，合并以 47 review 57959e7e 的 reviewed_range 为准。只登记、不回写；同线程后续条目的坏 head 仍逐条判红。",
+   "added_at": "2026-12-09",
+   "added_by": "openmir2-2d",
+   "entry_oid": "95ab49cbc36d74b07df915fa4a3b732dec111b53",
+   "corrected_by": "comment c6906d460911f82cbdc73d9f87d3f87feb484ead",
+   "note_entry_oid": "该条目的 blob oid（40 hex）；豁免键含它 ⇒ 新条目复用同一坏值不再被豁免。"
   }
  ],
  "grandfathered_entry_oids": [

@@ -1016,7 +1016,8 @@ def selftest():
             ctl_plan = json.loads(json.dumps(base_plan))
             ctl_plan["ports"] = []
             with contextlib.redirect_stdout(io.StringIO()):
-                chk(run_capture(None, ctl_plan) == 0, "capture.ports_empty_ok")
+                ctl_rc = run_capture(None, ctl_plan)
+            chk(ctl_rc == 0, "capture.ports_empty_ok")
         finally:
             srv.close()
 
@@ -1063,6 +1064,18 @@ def selftest():
         err = pr.stderr or ""
         chk(pr.returncode == 2 and "--ports 不是整数" in err and "Traceback" not in err,
             "cli.capture_bad_ports_rc2", {"rc": pr.returncode, "stderr": err[-200:]})
+        # P3-2（47 复核 survivor M7）：越界支必须有牙——--ports 65536 ⇒ rc=2「越界」
+        pr = subprocess.run(cli + ["capture", "--pick", pick_path, "--scenario", scen_path,
+                                   "--ports", "65536"], capture_output=True, text=True)
+        err = pr.stderr or ""
+        chk(pr.returncode == 2 and "--ports 越界" in err and "Traceback" not in err,
+            "cli.capture_ports_out_of_range_rc2", {"rc": pr.returncode, "stderr": err[-200:]})
+        chk(_parse_ports("17000,17100") == [17000, 17100], "ports.parse_ok")
+        try:
+            _parse_ports("0")
+            chk(False, "ports.parse_reject_zero")
+        except RigError as e:
+            chk("越界" in str(e), "ports.parse_reject_zero", str(e))
 
         # 5) fail-closed：缺 slice 工具且未允许 fallback ⇒ 抛 RigError
         B = types.SimpleNamespace(**vars(A))
