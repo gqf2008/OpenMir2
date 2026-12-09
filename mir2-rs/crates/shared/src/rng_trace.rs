@@ -51,8 +51,13 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+// 卡 `openmir2-rust-toolchain-drift-gate-pin`：1.98.1 clippy（0.1.98）对**已写 `const {}` 初值**的
+// thread_local 报 missing_const_for_thread_local 假阳性（clippy 0.1.99/1.99.0 不报；本初值本就 const）。
+// 取 scoped allow 而非全仓钉 rust-toolchain.toml——不让宿主工具链版本锁死仓库。移除即红：
+// `rustup run stable-x86_64-pc-windows-gnu cargo clippy -p mir2-shared -- -D warnings`。
 thread_local! {
     /// **P2-3b**：本线程是否抑制落账。默认 `false` ⇒ N=1 / 既有路径逐字节不变。
+    #[allow(clippy::missing_const_for_thread_local)]
     static SUPPRESSED: Cell<bool> = const { Cell::new(false) };
 }
 

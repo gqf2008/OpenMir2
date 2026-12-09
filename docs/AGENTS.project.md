@@ -255,6 +255,18 @@ cargo test --workspace
 cargo run -p msgcodegen -- --check   # 消息号表与 C# 源漂移门禁
 ```
 
+工具链身份头（**每个门禁/批树日志开头必打**；卡 `openmir2-rust-toolchain-drift-gate-pin`）：
+
+```sh
+export RUSTUP_TOOLCHAIN=1.99.0-x86_64-pc-windows-gnu     # 当前合并树口径；换版本先改这里并写明理由
+python -I -B tools/hygiene/toolchain_identity.py --require 1.99.0 --require-pin 1.99.0 \
+    >> gate.log 2>&1 || exit 2
+```
+
+输出一行 `TOOLCHAIN cargo=<路径> [<版本>] rustc=<路径> [<版本>] clippy=[<版本>] RUSTUP_TOOLCHAIN=<值|unset>`；
+`--require`/`--require-pin` 不符 ⇒ `TOOLCHAIN_MISMATCH`/`TOOLCHAIN_UNPINNED` + rc=2（**漂移不静默**）。
+只打头行（不加硬门）用于**漂移对照**记录；批量脚本（run-bXX）照抄这两行即可。
+
 散文锚（增量，**在待合并分支上**跑、`--base` 取**合并目标 ref**）：
 
 ```sh
@@ -285,6 +297,13 @@ python -I -B tools/hygiene/docs_anchor_gate.py --prose --base walgit/master
   工具门打印结构化行 `BUDGET_EXHAUSTED total_timeout_s=… clipped=… not_run=…` 且 **rc=2**；
   预算吃尽后的 NOT-RUN 项与「被残余预算钳断的 124」计入 `需人工` 桶（不是红，也不是绿），
   真工具 124（未被钳断）仍是红。**只贴 TOTAL 行不贴 BUDGET_EXHAUSTED 行 = 隐瞒预算形态**；
+- **工具链身份纪律（2026-12-10 定，卡 `openmir2-rust-toolchain-drift-gate-pin`）**：门禁/批树日志**开头**必须打
+  `TOOLCHAIN …` 行（`tools/hygiene/toolchain_identity.py`；含 cargo/rustc/clippy 的**路径与版本**与
+  `RUSTUP_TOOLCHAIN` 取值），能钉版本时再带 `--require <ver> --require-pin <ver>` 作硬门（不符 ⇒ rc=2），
+  否则「门禁全绿」无法归因到工具链身份、跨树不可比。背景：2026-12-10 00:01 rustup 漂移让 detached 门禁落到
+  1.98.1，其 clippy 对**已写 `const {}` 初值**的 thread_local 报 `missing_const_for_thread_local` 假阳性
+  （6l 批假红一次）；处置 = 两处 scoped `#[allow(clippy::missing_const_for_thread_local)]`
+  （`crates/shared/src/{itemnum_trace,rng_trace}.rs`，初值本就是 const），**不**全仓钉 `rust-toolchain.toml`。
 - **量化背景（为什么立这条）**：`butch_ledger` 的工具门自提交 `c5e36783b`（2026-11-13 13:53 +0800，
   world.rs 引入字符串行连接）起一直红，至 2026-11-17 修复共 **4 天 6 小时**；期间 master 合入
   **85 个 first-parent merge**、**61 张卡**、**214 条签名条目**在它红着时宣告过「门禁全绿」。
