@@ -369,3 +369,4 @@
 | T-336 | openmir2-login-srv-sessionclear-crash | 2026-12-07T13:52:03Z | 在用 |
 | T-337 | openmir2-clock-source-single | 2026-12-07T14:03:31Z | 在用 |
 | T-338 | openmir2-admission-queue-not-reject | 2026-12-07T15:11:50Z | 在用 |
+| T-339 | openmir2-world-removeat-tstar-fix-impl | 2026-12-09T05:23:39Z | 在用 |

@@ -538,11 +538,25 @@ namespace GameSrv.Word
                             }
                             LoadPlayList[i] = null;
                         }
-                        for (int i = 0; i < LoadPlayerQueue.Count; i++)
+                        try
                         {
-                            LoadPlayList.RemoveAt(i);
+                            for (int j = LoadPlayerQueue.Count - 1; j >= 0; j--)
+                            {
+                                int nIdx = LoadPlayerQueue[j];
+                                if (nIdx >= 0 && nIdx < LoadPlayList.Count)
+                                {
+                                    LoadPlayList.RemoveAt(nIdx);
+                                }
+                                else
+                                {
+                                    LogService.Warn($"[LoadPlayList] 越界守卫命中 index={nIdx} count={LoadPlayList.Count}");
+                                }
+                            }
                         }
-                        LoadPlayerQueue.Clear();
+                        finally
+                        {
+                            LoadPlayerQueue.Clear();
+                        }
                         //LoadPlayList.Clear();
                         for (int i = 0; i < ChangeHumanDbGoldList.Count; i++)
                         {
