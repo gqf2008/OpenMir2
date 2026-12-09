@@ -69654,6 +69654,78 @@ break
         );
     }
 
+    /// **F8 覆盖 · 宿主调用点静态牙（卡 `openmir2-map-handoff-f8-coverage`）**：上面两条构造级牙只钉
+    /// helper 语义；本牙钉**宿主路径仍在**（47 只读预扫指出：删掉调用点两条构造牙仍绿，F8 要覆盖的正是
+    /// 宿主路径）。扫生产面（`mod tests {` 之前，行级 fail-closed 切分）：
+    /// ① post_moves 发射调用恰一处（`take_post_moves()` 在 FRAMES 段实参里）；
+    /// ② detach 失败分支恰一次经 helper 调用；
+    /// ③ `abort_after_release(` 生产面只允许 helper 体内那一处（绕过 helper 直接调 ⇒ 2 ⇒ 红）；
+    /// ④ 发射段必须走 include_self=false 的 `broadcast_ref_msg`；
+    /// ⑤ 发射在 `drain_map_change(`（簇）之后、距离 < 3000B（次序）。
+    ///
+    /// 红检：删任一调用点 ⇒ 对应计数 0 ⇒ 红；把发射改成 `_with_self` 或直接重抄 `abort_after_release(`
+    /// ⇒ ④/③ 红。
+    #[test]
+    fn map_handoff_f8_host_call_sites_are_pinned() {
+        let src = include_str!("lib.rs");
+        assert_eq!(
+            src.lines().filter(|l| l.trim() == "mod tests {").count(),
+            1,
+            "行级 `mod tests {{` 必须恰一处（生产/测试切分点必须唯一）"
+        );
+        let mut prod_end = None;
+        let mut off = 0usize;
+        for line in src.split_inclusive('\n') {
+            if line.trim() == "mod tests {" {
+                prod_end = Some(off);
+                break;
+            }
+            off += line.len();
+        }
+        let prod = &src[..prod_end.expect("必须有行级 `mod tests {` 切分点（fail-closed）")];
+        // ① FRAMES 段的 post_moves 发射调用（helper 定义 + 调用各一处）。
+        assert_eq!(
+            prod.matches("emit_map_handoff_post_moves(").count(),
+            2,
+            "helper 定义 + FRAMES 段调用各一处（删调用 ⇒ 1 ⇒ 红；多抄一份 ⇒ 3 ⇒ 红）"
+        );
+        assert_eq!(
+            prod.matches("take_post_moves()").count(),
+            1,
+            "生产必须恰一处消费 post_moves（删掉 FRAMES 段发射调用 ⇒ 0 ⇒ 红；多抄一份 ⇒ 2 ⇒ 红）"
+        );
+        // ② detach 失败宿主调用点。
+        assert_eq!(
+            prod.matches("abort_handoff_after_detach_failure(map_handoff, id)")
+                .count(),
+            1,
+            "detach 失败分支必须经 helper 恰调一次（删调用 ⇒ 0 ⇒ 红）"
+        );
+        // ③ helper 之外不得直接调 `abort_after_release(`。
+        assert_eq!(
+            prod.matches("abort_after_release(").count(),
+            1,
+            "`abort_after_release(` 只允许出现在 helper 体内（绕过 helper 直接调 ⇒ 2 ⇒ 红）"
+        );
+        // ④ 发射段语义：include_self=false。
+        assert!(
+            !prod.contains("broadcast_ref_msg_with_self(world, online, gates, pm.actor_id"),
+            "post_moves 发射必须走 include_self=false 的 broadcast_ref_msg"
+        );
+        // ⑤ 次序：簇（`drain_map_change(`）在移动帧发射之前。
+        let pm_at = prod
+            .find("take_post_moves()")
+            .expect("post_moves 发射调用必须在生产面");
+        let mc_at = prod[..pm_at]
+            .rfind("drain_map_change(")
+            .expect("post_moves 发射前必须有换图簇段");
+        assert!(
+            pm_at - mc_at < 3000,
+            "post_moves 发射必须紧跟 `drain_map_change(`（簇）之后（相距 {}B）",
+            pm_at - mc_at
+        );
+    }
+
     /// **同批语义 · ②（J1，命令 → tick → 排水）**：会话 `power_hit=true`、攻杀 `count=2 / point=1`
     /// ⇒ 本击递减后 `1 == point` 重新 arm。oracle：同一击先消费（`:73`）后 arm（`:946`）⇒ 终态=充能。
     /// 旧实现：排水「先 yedo 置真、后 skill_train 清假」⇒ false。
