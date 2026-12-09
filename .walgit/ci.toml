@@ -80,9 +80,12 @@ timeout = "2m"
 [[task]]
 # 工具自测门（卡 openmir2-tool-selftest-gate）：一次跑 REGISTRY 里的全部工具 selftest。
 # 实测：2026-10-27 本机全量 **127s**（门自测 18.6s、card_window 36.7–40.3s、mir2_probe 29.4s、
-# stop_mysql_graceful 2.3s、invoke_bounded 4.0s，其余 ≤5s；**条数以 --inventory 为准**）；门内单项上限 300s，
-# 故 task timeout 取 8m（= 120s 上界 + 一个卡住的项 300s + 余量），不沿用顶层 30m；
-# 门自身另有总墙钟 420s < 480s，卡住的项会被点名判红而不是拖到 CI 杀进程。
+# stop_mysql_graceful 2.3s、invoke_bounded 4.0s，其余 ≤5s；**条数以 --inventory 为准**）；门内单项上限 300s。
+# **task timeout 口径（卡 openmir2-goal-gate-budget-need-mapping，2026-12-09 修正）**：
+#   task timeout = 总墙钟预算 + 余量；单项预算受总墙钟残余**钳短**
+#   （`eff = min(item_budget, max(1.0, remaining))`）、**不可相加**；单项超时由**进程树独立
+#   终止**（`taskkill /T /F` + 10s 兜底 communicate），不靠 task timeout 兜底。
+#   当前：task 8m vs 门自身总墙钟 420s < 480s——卡住的项会按树被杀并点名判红，而不是拖到 CI 杀进程。
 name = "fast-tool-selftest"
 command = "python -I -B tools/hygiene/tool_selftest_gate.py"
 refs = ["refs/heads/master"]

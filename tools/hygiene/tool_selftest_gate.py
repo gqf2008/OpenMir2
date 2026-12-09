@@ -1371,6 +1371,89 @@ def selftest():
     chk(ITEM_TIMEOUTS.get("tool_selftest_gate", 300) > 300,
         "TSG 牙I2 self 项显式预算 > 默认单项 300s（当前 %r；实测 --selftest 229–571s）"
         % (ITEM_TIMEOUTS.get("tool_selftest_gate"),))
+    # 卡 `openmir2-goal-gate-budget-need-mapping`（2026-12-09，3k 对抗复核）：goal_gate
+    # 条件④ 外层给工具门的超时必须**大于**工具门自身默认总预算——否则预算先在外层被杀、
+    # 条件④ 报「超时判不了」。旧实现（d9 子树）是源码正则 `tool_gate_check\([^)]*?timeout=(\d+)`，
+    # 只抓字面量；**位置参数 / `timeout` 前有嵌套括号 / `timeout=变量`** 三类写法会逃逸。
+    # 本牙改用 **AST**：取每个 `tool_gate_check(...)` 调用的 timeout 实参（keyword 或第 3 个
+    # 位置实参）与函数默认值；**非字面量 timeout ⇒ fail-closed 红**（无法静态判定就不许放任）。
+    import ast as _ast
+    _gg_path2 = os.path.join(root, "tools/goal/goal_gate.py")
+    _gg_src2 = ""
+    if os.path.exists(_gg_path2):
+        with open(_gg_path2, encoding="utf-8") as _fh2:
+            _gg_src2 = _fh2.read()
+
+    def _t3ast_timeouts(src_text):
+        """⇒ (vals, bad)：tool_gate_check 可静态判定的全部外层超时；bad=非字面量/解析失败。"""
+        try:
+            tree2 = _ast.parse(src_text)
+        except SyntaxError as ex:
+            return [], ["语法错误：%s" % ex]
+        vals, bad = [], []
+
+        def _isint(node):
+            return (isinstance(node, _ast.Constant) and isinstance(node.value, int)
+                    and not isinstance(node.value, bool))
+
+        for node2 in _ast.walk(tree2):
+            if isinstance(node2, _ast.FunctionDef) and node2.name == "tool_gate_check":
+                a = node2.args
+                for idx, argn in enumerate(a.args):
+                    if argn.arg != "timeout":
+                        continue
+                    dpos = idx - (len(a.args) - len(a.defaults))
+                    dflt = a.defaults[dpos] if dpos >= 0 else None
+                    if dflt is None:
+                        bad.append("def 默认缺失")
+                    elif _isint(dflt):
+                        vals.append(dflt.value)
+                    else:
+                        bad.append("def 默认非字面量")
+                continue
+            if not isinstance(node2, _ast.Call):
+                continue
+            fn = node2.func
+            nm = fn.attr if isinstance(fn, _ast.Attribute) else getattr(fn, "id", None)
+            if nm != "tool_gate_check":
+                continue
+            kw = [k for k in node2.keywords if k.arg == "timeout"]
+            if kw:
+                if _isint(kw[0].value):
+                    vals.append(kw[0].value.value)
+                else:
+                    bad.append("keyword timeout 非常量（第 %d 行）" % node2.lineno)
+            elif len(node2.args) >= 3:
+                if _isint(node2.args[2]):
+                    vals.append(node2.args[2].value)
+                else:
+                    bad.append("位置 timeout 非常量（第 %d 行）" % node2.lineno)
+        return vals, bad
+
+    _t3_vals, _t3_bad = _t3ast_timeouts(_gg_src2)
+    with open(os.path.join(root, _GATE_SELF_REL), encoding="utf-8") as _fh3:
+        _cli_def_m = re.search(r'"--total-timeout", type=int, default=(\d+)', _fh3.read())
+    chk(bool(_cli_def_m) and bool(_gg_src2) and bool(_t3_vals) and not _t3_bad
+        and min(_t3_vals) > int(_cli_def_m.group(1)),
+        "TSG 牙T3ast goal_gate 外层超时(AST)全字面量且 > 工具门默认总预算（外层=%r 默认=%r 非字面量=%r）"
+        % (_t3_vals, _cli_def_m.group(1) if _cli_def_m else None, _t3_bad))
+    _t3_def = int(_cli_def_m.group(1)) if _cli_def_m else 420
+    _t3_hi = _t3_def + 600
+    _t3_lo = max(1, _t3_def // 2)
+
+    def _t3_case(want_red, body):
+        src2 = ("def tool_gate_check(repo, run=None, timeout=%d):" % _t3_hi + chr(10)
+                + "    pass" + chr(10) + body + chr(10))
+        v2, b2 = _t3ast_timeouts(src2)
+        red2 = bool(b2) or (bool(v2) and min(v2) <= _t3_def)
+        return red2 == want_red
+
+    chk(_t3_case(False, "tool_gate_check(repo, run=run_cmd, timeout=%d)" % _t3_hi)
+        and _t3_case(True, "tool_gate_check(repo, run_cmd, %d)" % _t3_lo)
+        and _t3_case(True, "tool_gate_check(get_repo(), run=run_cmd, timeout=%d)" % _t3_lo)
+        and _t3_case(True, "tool_gate_check(repo, run=run_cmd, timeout=TG_BUDGET)")
+        and _t3_case(True, "tool_gate_check(repo, run=run_cmd, timeout=%d)" % _t3_lo),
+        "TSG 牙T3ast-形 对照样本：正常绿；位置参数/嵌套括号/变量/字面量改小 四形态必红")
     tmp = tempfile.mkdtemp(prefix="tsg-selftest-")
     okf = os.path.join(tmp, "ok.py")
     badf = os.path.join(tmp, "bad.py")

@@ -1245,7 +1245,7 @@ UNCLASSIFIED（D9 承重牙把当前 7 个 blocked 场景喂进来验证）。�
 
 **CI 已接**：`.walgit/ci.toml` 第 9 个 `fast-*` 任务 `fast-tool-selftest`
 （`command = "python -I -B tools/hygiene/tool_selftest_gate.py"`，`@hourly`，`refs=[refs/heads/master]`，
-`timeout = "8m"` = 120s 上界 + 门内单项上限 300s + 余量；门自身总墙钟 420s < 480s；`walgit ci validate` rc=0）。
+`timeout = "8m"`：**task timeout = 总墙钟预算 + 余量**（门自身总墙钟 420s < 480s）；单项预算受残余总墙钟**钳短**（`eff = min(item_budget, max(1.0, remaining))`）、**不可相加**；单项超时由**进程树独立终止**（`taskkill /T /F` + 10s 兜底 communicate），不靠 task timeout 兜底；`walgit ci validate` rc=0）。
 **注意 F2**：runner 机器没有本机 MySQL 时 `dbsnap` 项会红——那是环境，不是工具回归。
 
 **与开窗自检的关系**：§0.5 / §2 的 `card_window --selftest` 单跑仍然有用（快、只查一个工具），但
