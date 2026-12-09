@@ -76,7 +76,7 @@ pub struct QueryQueue {
     queue: VecDeque<PendingQuery>,
     /// `QueryCount >= 60` 放弃的条数（oracle 只打日志，这里计数 + 回调供宿主打同一行）。
     given_up: u64,
-    /// 成功支「丢下一条」的条数（忠 실档才会涨；容量档恒 0）。
+    /// 成功支「丢下一条」的条数（忠实档才会涨；容量档恒 0）。
     dropped_by_success: u64,
 }
 
@@ -154,7 +154,7 @@ impl QueryQueue {
                 Some(reply) => {
                     promoted.push((item.query_id, reply));
                     // oracle `:150-160`：成功支末尾还有一条 `QueryProcessList.TryDequeue(out _)`
-                    // ——**丢弃下一个待提升项**。忠 실档照抄；容量档登记不复刻。
+                    // ——**丢弃下一个待提升项**。忠实档照抄；容量档登记不复刻。
                     if mode.drop_next_on_success && self.queue.pop_front().is_some() {
                         self.dropped_by_success += 1;
                     }
@@ -244,9 +244,11 @@ impl<K> OpenProcessor<K> {
 
     /// 一次 `ProcessHumans` 的取档半边。
     ///
-    /// 门照 `:488`：距上次扫描 **严格大于** 200ms 才跑（`last_scan` 为 `None` 时首拍必跑——
-    /// oracle `ProcessLoadPlayTick` 初值 0）。判定顺序照 oracle：**先** `FailCount>=50`（即便本拍
-    /// 数据已到也按失败处理），**再**取数据，最后才 `FailCount++`。
+    /// 门照 `:488`：oracle 是 50ms 定时器 + **严格 `>200ms`**（实际 250ms 一拍）；
+    /// 本仓 tick=200ms，取 **`>=200ms`** ⇒ 每 tick 一拍（FailCount-50 ≈ 10s，同量级）。
+    /// `last_scan` 为 `None` 时首拍必跑（oracle `ProcessLoadPlayTick` 初值 0）。判定顺序照
+    /// oracle：**先** `FailCount>=50`（即便本拍数据已到也按失败处理），**再**取数据，最后才
+    /// `FailCount++`。
     pub fn process<T>(
         &mut self,
         now_ms: i64,
