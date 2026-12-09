@@ -15,9 +15,15 @@
 //!   `ClientHorseRunXY`（`:970-1040`）。
 //! - `M2Share.GetNextDirection`（`src/M2Server/M2Share.cs:299-378`）：由 `(sx,sy) → (dx,dy)` 求 8 向。
 //!
-//! **本片未接（登记，别按常识补）**：失败支的
-//! `SendRefMsg(RM_MOVEFAIL)`（需 `sm_movement_fail` 编码器）、`IsCanWalk`/`IsCanRun` 的状态位面、
-//! `SpaceMoved`（地图路由换图）。
+//! **已接**：失败支的 `SendRefMsg(RM_MOVEFAIL)` ⇒ `SM_MOVEFAIL(28)`（`smframe::movefail_body`，
+//! 尾 `EDCode(CharDesc)`）。`handle_move_cmd` 的 **turn 支与走位支共用同一 `send_movefail`**，
+//! 字段口径一致（`Recog=ActorId`、`param=CurrX`、`tag=CurrY`、`series=Dir`）：走位支由卡
+//! `openmir2-horserun-3009-movefail` 接通（被挡/截断）；turn 支的三类失败（`Death` 守卫、
+//! 坐标不符、`Walk(RM_TURN)` 前置门失败/回滚）由卡 `openmir2-cm-turn-movefail-align` 接通
+//! 并统一口径。限速/超速（`delayTime > 0`）为 oracle 死代码，不移植（见下）。
+//!
+//! **本片未接（登记，别按常识补）**：`IsCanWalk`/`IsCanRun` 的状态位面、
+//! `SpaceMoved`（地图路由换图；见 [`move_result_ok`] 的退化说明）。
 //! 其中**限速/超速**（`CheckActionStatus` + `MoveTick`/`WalkIntervalTime`/`RunIntervalTime` +
 //! `MoveCount`/`OverSpeedCount`/`BoEmergencyClose`）= **oracle 死代码**（MG-52 对账定案
 //! 2026-11-27：`CloseSpeedHackCheck` 缺省 `true` 且无配置读点 ⇒ 门恒假，见 `magicwire`
@@ -31,7 +37,8 @@
 //! （见 `bins/game-svr/src/stamina.rs`）。
 //!
 //! **`Death`/`STONE` 守卫**（`PlayObject.Operate.cs:312`、`PlayObject.Attack.cs:1373/1297/980`）：
-//! `Death` 已接（`handle_move_cmd` 读 `mir2_world_bevy::Entity.death`，为真则整支拒绝）；
+//! `Death` 已接（`handle_move_cmd` 读 `mir2_world_bevy::Entity.death`，为真则整支拒绝并回
+//! `SM_MOVEFAIL(28)`——oracle `return false` 且 `delayTime == 0`）；
 //! `STONE = StatusTimeArr[PoisonState.STONE] != 0` 属**麻痹/状态位面，未移植** ⇒ **未接登记**
 //! （`mir2_world_bevy::Entity` 无该字段，不造一份假状态）。
 
@@ -172,7 +179,7 @@ pub const fn sm_ident_for(ident: u16) -> u16 {
 
 /// `ClientChangeDir` 的成功条件（`PlayObject.Operate.cs:330-347`）：**只有** `nX == CurrX && nY == CurrY`
 /// 才 `Dir = nDir` + `Walk(RM_TURN)` + 回 `+GD`；否则返回 false（调用方在 `delayTime == 0` 时发
-/// `RM_MOVEFAIL`）。
+/// `RM_MOVEFAIL` ⇒ `SM_MOVEFAIL(28)`，`handle_move_cmd` 已接）。
 #[must_use]
 pub const fn turn_is_at_target(nx: i32, ny: i32, cur_x: i32, cur_y: i32) -> bool {
     nx == cur_x && ny == cur_y
@@ -185,7 +192,8 @@ pub const fn turn_is_at_target(nx: i32, ny: i32, cur_x: i32, cur_y: i32) -> bool
 /// `EnterAnotherMap`/`ChangeSpaceMove` 未移植）⇒ `SpaceMoved` 那一半**已登记**（模块头），本门
 /// 退化为 `CurrX == nX && CurrY == nY`。
 ///
-/// `result == false` 时 oracle **不回** `+GD`（`delayTime == 0` 时改发 `RM_MOVEFAIL`，未接）；
+/// `result == false` 时 oracle **不回** `+GD`（`delayTime == 0` 时改发 `RM_MOVEFAIL` ⇒
+/// `SM_MOVEFAIL(28)`，`handle_move_cmd` 已接）；
 /// 但移动帧广播在 `WalkTo`/`RunTo` 内部的 `Walk(RM_WALK/RM_RUN)` 里**已发出**，与本门无关。
 #[must_use]
 pub const fn move_result_ok(px: i32, py: i32, nx: i32, ny: i32) -> bool {
