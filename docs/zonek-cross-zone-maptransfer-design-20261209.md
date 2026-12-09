@@ -129,6 +129,13 @@ T+2/T+3 目标区：排 commit ⇒ provisional 转正（恢复可见性）⇒ **
   **操作面后果（写死）**：ZK-2 合入后，切片栈在 `MIR2_MAP_HANDOFF=0` 下会**拒绝一切跨区路线**
   （回滚、无帧）——跨区传送要可用，部署必须显式 `MIR2_MAP_HANDOFF=1`；该开关是运行时配置项，
   须写进部署说明与窗口环境位。
+  **登记（2026-12-09，47 裁定①）**：开关关 + **越界目标**（`zone_of == None`，只可能来自出图坐标：
+  布局装载要求整图覆盖 `MapNotCovered`）⇒ `RouteOutcome::Failed`、回滚走前格、**不复位**（宿主
+  泡点/金币复位支不跑）。与 oracle 分属**两个配置面**：oracle `CellValid` 对越界恒 true ⇒ 前置门放行
+  ⇒ `AddToMap`（`CellMatch`）失败 ⇒ `RolledBack` 并复位；本仓在**落点谓词**即拒（zone 切片专属，
+  oracle 无 zone 概念）。数据面未发现越界 route（47 记录：route 表由 MapInfo 生成，装载只校验源格
+  与图名）⇒ **不取 T- 号**（该路径不进入单区 parity），登记在本设计件 + 牙
+  `zonek_zk2_tests::out_of_layout_target_is_failed_without_rollback_reset`。
 - **D-2（脚本/GM 传送拒绝）**：`switch_map`/`switch_map_space` 目标格不归本区 ⇒ 返回显式
   错误并计数；跨区传送如需保留，走专用管理通道（目标区 inbox），另卡定义。理由：脚本语义是
   同步换图，改成异步三段提交会改变脚本可观察行为。
