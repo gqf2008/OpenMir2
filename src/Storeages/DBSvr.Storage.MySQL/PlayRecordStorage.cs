@@ -129,6 +129,9 @@ namespace DBSrv.Storage.MySQL
 
         private PlayerRecordData GetRecord(int nIndex, ref bool success)
         {
+            // **卡 `openmir2-dbsrv-getqrychar-tristate`**：success 不得粘带上一条（否则「前一条有行」
+            // 之后遇到无行/连接失败会留下 null+true ⇒ 调用方 `!record.Deleted` NRE）。
+            success = false;
             bool connSuccess = false;
             MySqlConnection connection = Open(ref connSuccess);
             if (!connSuccess)

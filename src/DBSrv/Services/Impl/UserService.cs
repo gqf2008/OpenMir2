@@ -490,9 +490,20 @@ namespace DBSrv.Services.Impl
                                 continue;
                             }
                             QueryChr chrRecord = null;
-                            bool got = _playDataStorage.GetQryChar(nIndex, ref chrRecord);
-                            LogService.Info($"[QueryChr]   GetQryChar -> {got}");
-                            if (got)
+                            QueryChrLookup lookup;
+                            try
+                            {
+                                lookup = _playDataStorage.GetQryCharState(nIndex, ref chrRecord);
+                            }
+                            catch (Exception ex)
+                            {
+                                // 兜底（卡 `openmir2-dbsrv-getqrychar-tristate`）：存储实现若未覆盖三态而抛异常，
+                                // 也不得让一条候选把整条命令打成无回包；按 Error 态处理。
+                                lookup = QueryChrLookup.Error;
+                                LogService.Error($"[QueryChr] 候选读取异常 account={sAccount} id={nIndex} name={sChrName}（按 Error 态拒绝该候选）", ex);
+                            }
+                            LogService.Info($"[QueryChr]   GetQryChar -> {lookup == QueryChrLookup.Found}");
+                            if (lookup == QueryChrLookup.Found)
                             {
                                 if (humRecord.Selected == 1)
                                 {
@@ -500,6 +511,12 @@ namespace DBSrv.Services.Impl
                                 }
                                 sSendMsg = sSendMsg + sChrName + "/" + chrRecord.Job + "/" + chrRecord.Hair + "/" + chrRecord.Level + "/" + chrRecord.Sex + "/";
                                 nChrCount++;
+                            }
+                            else if (lookup == QueryChrLookup.Error)
+                            {
+                                // **Error 态 ≠ 无角色**（卡 `openmir2-dbsrv-getqrychar-tristate`）：DB 异常不得伪装成
+                                // 「数据不一致」的 warn；该候选不计入列表（拒绝该次读取），协议仍 SM_QUERYCHR，不写任何删除/更新。
+                                LogService.Error($"[QueryChr] 候选读取 DB 异常 account={sAccount} id={nIndex} name={sChrName} ⇒ 拒绝该候选（不按无角色处理）");
                             }
                             else
                             {
@@ -533,20 +550,35 @@ namespace DBSrv.Services.Impl
             SendUserSocket(userInfo.ConnectionId, userInfo.SessionId, sMsg);
         }
 
-        private int DelChrSnameToLevel(string sName)
+        /// <summary>
+        /// 取角色等级（`DeleteChr` 用）。**卡 `openmir2-dbsrv-getqrychar-tristate`**：
+        /// 返回 (态, 等级)。Missing ⇒ (Missing, 0) 保持旧行为（幽灵索引条目可自愈删除）；
+        /// Error ⇒ (Error, 0)，调用方必须**拒绝删除**（不落 Deleted/Update）。
+        /// </summary>
+        private (QueryChrLookup Lookup, int Level) DelChrSnameToLevel(string sName)
         {
             QueryChr chrRecord = null;
             int nIndex = _playDataStorage.Index(sName);
             if (nIndex < 0)
             {
-                return 0;
+                return (QueryChrLookup.Missing, 0);
             }
 
-            if (_playDataStorage.GetQryChar(nIndex, ref chrRecord))
+            QueryChrLookup lookup;
+            try
             {
-                return chrRecord.Level;
+                lookup = _playDataStorage.GetQryCharState(nIndex, ref chrRecord);
             }
-            return 0;
+            catch (Exception ex)
+            {
+                LogService.Error($"[DelChr] 角色读取异常 name={sName} id={nIndex}（按 Error 态拒绝删除）", ex);
+                return (QueryChrLookup.Error, 0);
+            }
+            if (lookup == QueryChrLookup.Found)
+            {
+                return (lookup, chrRecord.Level);
+            }
+            return (lookup, 0);
         }
 
         /// <summary>
@@ -565,8 +597,15 @@ namespace DBSrv.Services.Impl
                 {
                     if (humRecord.sAccount == userInfo.sAccount)
                     {
-                        int nLevel = DelChrSnameToLevel(sChrName);
-                        if (nLevel < _setting.DeleteMinLevel)
+                        (QueryChrLookup lookup, int nLevel) = DelChrSnameToLevel(sChrName);
+                        if (lookup == QueryChrLookup.Error)
+                        {
+                            // **卡 `openmir2-dbsrv-getqrychar-tristate`**：DB 异常 ≠ 行缺失 ——
+                            // 不落任何删除/更新，回 SM_DELCHR_FAIL（boCheck 归 false；不得继承 Get 的 true）。
+                            boCheck = false;
+                            LogService.Error($"[DelChr] 拒绝删除 account={userInfo.sAccount} name={sChrName} ⇒ 角色读取 DB 异常（不落删除/更新）");
+                        }
+                        else if (nLevel < _setting.DeleteMinLevel)
                         {
                             humRecord.Deleted = true;
                             boCheck = _playRecordStorage.Update(nIndex, ref humRecord);
