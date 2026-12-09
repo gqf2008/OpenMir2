@@ -60,11 +60,30 @@ impl QueueMode {
         drain_cap: FAITHFUL_DRAIN_PER_CALL,
         drop_next_on_success: true,
     };
-    /// 本卡容量档：排空 + 不丢弃（T-* 登记）。
+    /// 本卡容量档：排空 + 不丢弃（T-340 登记）。
     pub const CAPACITY: Self = Self {
         drain_cap: CAPACITY_DRAIN_PER_CALL,
         drop_next_on_success: false,
     };
+
+    /// 提升档开关：`MIR2_FETCH_PROMOTION=faithful` ⇒ oracle 原样档（1 条/调用 + 成功丢一条），
+    /// 其它/缺省 ⇒ 容量档（T-340 默认）。对拍窗用它把两侧拉到同一语义（faithful 复现 oracle
+    /// 失败模式；capacity 是本卡吞吐目标）。启动期读一次，宿主把结果存进 `DbWiring`。
+    pub const MODE_ENV: &'static str = "MIR2_FETCH_PROMOTION";
+
+    /// 读环境变量选档；未知值按容量档（默认臂）+ 启动期告警由宿主打。
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var(Self::MODE_ENV).ok().as_deref() {
+            Some("faithful") => Self::FAITHFUL,
+            _ => Self::CAPACITY,
+        }
+    }
+
+    #[must_use]
+    pub fn is_faithful(self) -> bool {
+        self == Self::FAITHFUL
+    }
 }
 
 /// `QueryProcessList`（`PlayerDataService.cs:18`）的纯状态机。
@@ -94,17 +113,21 @@ impl QueryQueue {
         });
     }
 
+    /// 诊断读数（仅测试；生产由宿主 `opens`/应答表观测）。
+    #[cfg(test)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.queue.len()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
 
     /// 队列快照 `(query_id, query_count)`（队首在前；测试/诊断用）。
+    #[cfg(test)]
     #[must_use]
     pub fn snapshot(&self) -> Vec<(i32, u16)> {
         self.queue
@@ -113,11 +136,13 @@ impl QueryQueue {
             .collect()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn given_up_count(&self) -> u64 {
         self.given_up
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn dropped_by_success_count(&self) -> u64 {
         self.dropped_by_success
@@ -220,26 +245,30 @@ impl<K> OpenProcessor<K> {
         });
     }
 
+    /// 诊断读数（仅测试；生产读 `opens` 的副作用在宿主日志）。
+    #[cfg(test)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.opens.len()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.opens.is_empty()
     }
 
     /// 当前 `FailCount` 快照（测试/诊断）。
+    #[cfg(test)]
     #[must_use]
     pub fn fail_counts(&self) -> Vec<u16> {
         self.opens.iter().map(|p| p.fail_count).collect()
     }
 
-    /// 按 query 取走待开人（oracle 在 `LoadPlayQueue` 里按下标移除的等价）。
-    pub fn take(&mut self, query_id: i32) -> Option<PendingOpen<K>> {
-        let pos = self.opens.iter().position(|p| p.query_id == query_id)?;
-        Some(self.opens.remove(pos))
+    /// 按 query 查待开人（只读；读侧判孤儿/取账号用）。
+    #[must_use]
+    pub fn find(&self, query_id: i32) -> Option<&PendingOpen<K>> {
+        self.opens.iter().find(|p| p.query_id == query_id)
     }
 
     /// 一次 `ProcessHumans` 的取档半边。
@@ -249,12 +278,15 @@ impl<K> OpenProcessor<K> {
     /// `last_scan` 为 `None` 时首拍必跑（oracle `ProcessLoadPlayTick` 初值 0）。判定顺序照
     /// oracle：**先** `FailCount>=50`（即便本拍数据已到也按失败处理），**再**取数据，最后才
     /// `FailCount++`。
+    ///
+    /// 返回 `(key, query_id, 数据)`，**顺序 = 待开人插入序**（oracle `LoadPlayList` 的扫描序；
+    /// 宿主据此按插入序开人，不是按回包到达序）。
     pub fn process<T>(
         &mut self,
         now_ms: i64,
         mut take_loaded: impl FnMut(i32) -> Option<T>,
         mut on_fail: impl FnMut(&K, i32),
-    ) -> Vec<(K, T)> {
+    ) -> Vec<(K, i32, T)> {
         if let Some(last) = self.last_scan_ms {
             // oracle 是 50ms 定时器 + 严格 `>200ms` ⇒ 实际 250ms 一拍；本仓 tick=200ms，
             // 用 `>=` 让每 tick 一拍（FailCount-50 ≈ 10s，同量级；见模块头）。
@@ -271,7 +303,7 @@ impl<K> OpenProcessor<K> {
                 continue;
             }
             match take_loaded(p.query_id) {
-                Some(data) => promoted.push((p.key, data)),
+                Some(data) => promoted.push((p.key, p.query_id, data)),
                 None => {
                     p.fail_count += 1;
                     remaining.push(p);
@@ -289,8 +321,9 @@ mod tests {
     use std::collections::HashMap;
 
     /// 红牙 T1：**忠实档复现 oracle 失败模式**——1000 在途；oracle 读档线程 500ms 一次
-    /// `ProcessQueryQueue`（`cap=1` + 成功丢下一条 ⇒ 净 ≈1 条/s），人扫 250ms 一拍（50ms 定时器 +
-    /// `>200ms` 门）⇒ 12.5s 阈值内绝大多数轮不到 ⇒ 大批 `FailCount-50` 记失败。
+    /// `ProcessQueryQueue`（`cap=1` + 成功丢下一条 ⇒ 净 ≈1 条/s），人扫 200ms 一拍（本仓 tick；
+    /// oracle 是 50ms 定时器 + `>200ms` 门 ≈250ms，同量级）⇒ ≈10s 阈值内绝大多数轮不到 ⇒
+    /// 大批 `FailCount-50` 记失败。
     #[test]
     fn faithful_single_dequeue_reproduces_failcount_starvation() {
         const N: i32 = 1000;
@@ -331,6 +364,10 @@ mod tests {
             "30s 内还不到 QueryCount-60 放弃（oracle 每 500ms 才出队一次）：given_up={}",
             queue.given_up_count()
         );
+        eprintln!(
+            "T1 faithful(1000 在途/30s): entered={entered} failures={failures} still_queued={}",
+            queue.len()
+        );
     }
 
     /// 红牙 T2：**容量档消除失败模式**——同样 1000 在途、回包全部就绪，per-tick 排空 ⇒ 0 失败、
@@ -361,6 +398,7 @@ mod tests {
             u32::try_from(N).expect("1000 < u32"),
             "一个扫内全开人"
         );
+        eprintln!("T2 capacity(1000 在途/1 拍): entered={entered} failures={failures}");
         assert_eq!(queue.len(), 0);
         assert_eq!(
             queue.dropped_by_success_count(),
@@ -370,22 +408,35 @@ mod tests {
     }
 
     /// 忠实档 vs 容量档的「成功丢下一条」对照（把 oracle 双出队 bug 钉成可见行为）。
+    ///
+    /// `process` 的一次调用 = oracle `ProcessQueryQueue` 的一次调用（500ms 一拍）：忠实档每次
+    /// 只出队 1 条，成功后**再**丢 1 条（`PlayerDataService.cs:150-160`）；容量档一次排空、不丢。
     #[test]
     fn oracle_double_dequeue_drops_one_pending_per_success() {
-        fn run(mode: QueueMode) -> (usize, u64) {
-            let mut q = QueryQueue::new();
-            for qid in 0..3 {
-                q.enqueue(qid);
-            }
-            let promoted = q.process(mode, |qid| Some::<u8>(qid as u8), |_| {});
-            (promoted.len(), q.dropped_by_success_count())
+        // 忠实档：3 条、调用三次 —— 第 1 拍提升 A 丢 B，第 2 拍提升 C，第 3 拍空。
+        let mut q = QueryQueue::new();
+        for qid in 0..3 {
+            q.enqueue(qid);
         }
+        let first = q.process(QueueMode::FAITHFUL, |qid| Some::<u8>(qid as u8), |_| {});
         assert_eq!(
-            run(QueueMode::FAITHFUL),
-            (2, 1),
-            "忠实档：3 条 → 提升 2、丢 1"
+            first.len(),
+            1,
+            "忠实档一拍只提升 1 条（oracle 单次 TryDequeue）"
         );
-        assert_eq!(run(QueueMode::CAPACITY), (3, 0), "容量档：3 条全提升、不丢");
+        assert_eq!(q.dropped_by_success_count(), 1, "成功支再丢 1 条（双出队）");
+        let second = q.process(QueueMode::FAITHFUL, |qid| Some::<u8>(qid as u8), |_| {});
+        assert_eq!(second.len(), 1, "第 2 拍提升被压后的那条");
+        assert!(q.is_empty(), "3 条 → 提升 2、丢 1（A 提升/B 丢/C 提升）");
+
+        // 容量档：同一初始状态一次调用全出队、不丢。
+        let mut q = QueryQueue::new();
+        for qid in 0..3 {
+            q.enqueue(qid);
+        }
+        let promoted = q.process(QueueMode::CAPACITY, |qid| Some::<u8>(qid as u8), |_| {});
+        assert_eq!(promoted.len(), 3, "容量档一次排空");
+        assert_eq!(q.dropped_by_success_count(), 0, "容量档不复刻成功丢一条");
     }
 
     /// miss 回队尾轮询 + QueryCount 递增（oracle `:157-161`）。
@@ -443,6 +494,31 @@ mod tests {
         assert_eq!(gave_up, vec![7], "第 61 次出队（count=60）放弃");
         assert!(q.is_empty(), "放弃即丢弃、不回队");
         assert_eq!(q.given_up_count(), 1);
+    }
+
+    /// 开人扫描返回**待开人插入序**（oracle `LoadPlayList` 扫描序），与回包到达序无关：
+    /// 数据映射里就算后进的先有数据，也按插入序返回。
+    #[test]
+    fn open_scan_returns_insertion_order_not_reply_order() {
+        let mut opens = OpenProcessor::<i32>::new();
+        opens.add(10, 100);
+        opens.add(11, 101);
+        opens.add(12, 102);
+        let mut loaded: HashMap<i32, u8> = HashMap::new();
+        // 只给 100 和 102 数据；101 miss。
+        loaded.insert(100, 1);
+        loaded.insert(102, 3);
+        let entered = opens.process(0, |qid| loaded.remove(&qid), |_, _| {});
+        assert_eq!(
+            entered,
+            vec![(10, 100, 1u8), (12, 102, 3u8)],
+            "按插入序返回（10 → 12），不是按数据可用序"
+        );
+        assert_eq!(
+            opens.fail_counts(),
+            vec![1],
+            "101 miss ⇒ FailCount 1 且留队"
+        );
     }
 
     /// `FailCount` 49/50 边界 + 「先判失败后取数据」顺序（oracle `:501-513`）。
