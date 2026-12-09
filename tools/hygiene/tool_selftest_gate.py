@@ -14,7 +14,8 @@
   * 判定：任一注册项 rc≠0 ⇒ 本门 RED（rc=2）；全 0 ⇒ GREEN（rc=0）；用法错误 ⇒ rc=2。
   * `--skip <name,...>` 必须**打印 SKIP**（不许静默）；`--only` 用于变异自证/快跑。
   * **门自己必须先能超时退出**：单项超时按**进程树**终止（Windows `taskkill /T /F`、POSIX `killpg`），
-    再以 10s 兜底 `communicate()`；另有**总墙钟**（`--total-timeout`，默认 420s < CI 480s）——
+    再以 10s 兜底 `communicate()`；另有**总墙钟**（`--total-timeout`，默认 1200s < CI 任务 25m；
+    2026-12-09 按 91 项实测 724s 重校准，旧值 420s 在默认形态下必 BUDGET_EXHAUSTED）——
     超时/兜底 ⇒ rc=2 并**点名滞留项**，绝不允许「挂住」冒充「跑完」。牙 TSG7/8/9/10 钉住。
   * **总墙钟耗尽 ⇒ BUDGET_EXHAUSTED + rc=2**（卡 `openmir2-tool-gate-budget-under-load`，2026-12-08）：
     预算吃尽后的 NOT-RUN 项与「被残余预算钳断的 124」**不是工具缺陷**——两者进「需人工」桶
@@ -1165,7 +1166,7 @@ def sync_doc_anchors(repo, tip=None, write=False, resolver=None):
     return 0, "已回填：%s（%s）" % (summary, DOC_ANCHOR_REL), diff
 
 
-def run(repo, only=None, skip=None, timeout=300, total_timeout=420,
+def run(repo, only=None, skip=None, timeout=300, total_timeout=1200,
         check_inventory=True):
     suppress_hard_error_dialogs()
     only = set(only or [])
@@ -1371,6 +1372,119 @@ def selftest():
     chk(ITEM_TIMEOUTS.get("tool_selftest_gate", 300) > 300,
         "TSG 牙I2 self 项显式预算 > 默认单项 300s（当前 %r；实测 --selftest 229–571s）"
         % (ITEM_TIMEOUTS.get("tool_selftest_gate"),))
+    # 卡 `openmir2-tool-gate-total-budget-recalibration`（2026-12-09）：默认总预算在源码里
+    # 有两处字面量（run() 形参与 argparse 默认），必须一致（改一处漏一处 = 判定与 CLI 脱节）；
+    # 且不得低于 900s——91 项空载实测 610–724s（交付头默认跑 609.7s；base 36cebcfa4 基线
+    # 724s），旧值 420 在默认形态下必 BUDGET_EXHAUSTED（clipped/not_run>0）。红牙：两处任一
+    # 改成不一致 ⇒ 牙T1 必红；仅 CLI 回退到 <900 ⇒ 牙T2 亦红（单独回退 run() 时 T1 红、T2 仍绿，
+    # 两牙分工不同）。
+    _self_src = open(os.path.join(root, _GATE_SELF_REL), encoding="utf-8").read()
+    _run_default = re.search(r"def run\(.*?total_timeout=(\d+)", _self_src, re.S)
+    _cli_default = re.search(r'"--total-timeout", type=int, default=(\d+)', _self_src)
+    chk(bool(_run_default) and bool(_cli_default)
+        and _run_default.group(1) == _cli_default.group(1),
+        "TSG 牙T1 run() 与 --total-timeout 默认值一致（run=%r cli=%r）" % (
+            _run_default.group(1) if _run_default else None,
+            _cli_default.group(1) if _cli_default else None))
+    chk(bool(_cli_default) and int(_cli_default.group(1)) >= 900,
+        "TSG 牙T2 默认总预算 >=900s（实测 91 项 610–724s；420 必 BUDGET_EXHAUSTED；当前 %r）"
+        % (_cli_default.group(1) if _cli_default else None))
+    # 牙T3（29 review 44e537bb P1）：goal_gate 条件④ 外层给工具门的超时必须**大于**工具门
+    # 默认总预算——否则条件④ 先在外层被杀（600s 时代：新默认 1200 不可达，报「超时，判不了」）。
+    # 红牙：把 goal_gate 的 timeout 改回 600（< 默认 1200）⇒ 本牙必红。
+    # 注意取**全部**匹配（函数默认值与调用点各自一行）：只测函数默认值时，把调用点
+    # 改小（600）仍会假绿——2026-12-09 返工时实测到的变异存活，故用 min() 兜住每一处。
+    _gg_vals = [int(v) for v in re.findall(
+        r"tool_gate_check\([^)]*?timeout=(\d+)",
+        open(os.path.join(root, "tools/goal/goal_gate.py"), encoding="utf-8").read(), re.S)]
+    chk(bool(_gg_vals) and bool(_cli_default)
+        and min(_gg_vals) > int(_cli_default.group(1)),
+        "TSG 牙T3 goal_gate 外层超时 > 工具门默认总预算（外层=%r 默认=%r）" % (
+            _gg_vals or None,
+            _cli_default.group(1) if _cli_default else None))
+    # 卡 `openmir2-goal-gate-budget-need-mapping`（2026-12-09，3k 对抗复核）：goal_gate
+    # 条件④ 外层给工具门的超时必须**大于**工具门自身默认总预算——否则预算先在外层被杀、
+    # 条件④ 报「超时判不了」。旧实现（d9 子树）是源码正则 `tool_gate_check\([^)]*?timeout=(\d+)`，
+    # 只抓字面量；**位置参数 / `timeout` 前有嵌套括号 / `timeout=变量`** 三类写法会逃逸。
+    # 本牙改用 **AST**：取每个 `tool_gate_check(...)` 调用的 timeout 实参（keyword 或第 3 个
+    # 位置实参）与函数默认值；**非字面量 timeout ⇒ fail-closed 红**（无法静态判定就不许放任）。
+    import ast as _ast
+    _gg_path2 = os.path.join(root, "tools/goal/goal_gate.py")
+    _gg_src2 = ""
+    if os.path.exists(_gg_path2):
+        with open(_gg_path2, encoding="utf-8") as _fh2:
+            _gg_src2 = _fh2.read()
+
+    def _t3ast_timeouts(src_text):
+        """⇒ (vals, bad)：tool_gate_check 可静态判定的全部外层超时；bad=非字面量/解析失败。"""
+        try:
+            tree2 = _ast.parse(src_text)
+        except SyntaxError as ex:
+            return [], ["语法错误：%s" % ex]
+        vals, bad = [], []
+
+        def _isint(node):
+            return (isinstance(node, _ast.Constant) and isinstance(node.value, int)
+                    and not isinstance(node.value, bool))
+
+        for node2 in _ast.walk(tree2):
+            if isinstance(node2, _ast.FunctionDef) and node2.name == "tool_gate_check":
+                a = node2.args
+                for idx, argn in enumerate(a.args):
+                    if argn.arg != "timeout":
+                        continue
+                    dpos = idx - (len(a.args) - len(a.defaults))
+                    dflt = a.defaults[dpos] if dpos >= 0 else None
+                    if dflt is None:
+                        bad.append("def 默认缺失")
+                    elif _isint(dflt):
+                        vals.append(dflt.value)
+                    else:
+                        bad.append("def 默认非字面量")
+                continue
+            if not isinstance(node2, _ast.Call):
+                continue
+            fn = node2.func
+            nm = fn.attr if isinstance(fn, _ast.Attribute) else getattr(fn, "id", None)
+            if nm != "tool_gate_check":
+                continue
+            kw = [k for k in node2.keywords if k.arg == "timeout"]
+            if kw:
+                if _isint(kw[0].value):
+                    vals.append(kw[0].value.value)
+                else:
+                    bad.append("keyword timeout 非常量（第 %d 行）" % node2.lineno)
+            elif len(node2.args) >= 3:
+                if _isint(node2.args[2]):
+                    vals.append(node2.args[2].value)
+                else:
+                    bad.append("位置 timeout 非常量（第 %d 行）" % node2.lineno)
+        return vals, bad
+
+    _t3_vals, _t3_bad = _t3ast_timeouts(_gg_src2)
+    with open(os.path.join(root, _GATE_SELF_REL), encoding="utf-8") as _fh3:
+        _cli_def_m = re.search(r'"--total-timeout", type=int, default=(\d+)', _fh3.read())
+    chk(bool(_cli_def_m) and bool(_gg_src2) and bool(_t3_vals) and not _t3_bad
+        and min(_t3_vals) > int(_cli_def_m.group(1)),
+        "TSG 牙T3ast goal_gate 外层超时(AST)全字面量且 > 工具门默认总预算（外层=%r 默认=%r 非字面量=%r）"
+        % (_t3_vals, _cli_def_m.group(1) if _cli_def_m else None, _t3_bad))
+    _t3_def = int(_cli_def_m.group(1)) if _cli_def_m else 420
+    _t3_hi = _t3_def + 600
+    _t3_lo = max(1, _t3_def // 2)
+
+    def _t3_case(want_red, body):
+        src2 = ("def tool_gate_check(repo, run=None, timeout=%d):" % _t3_hi + chr(10)
+                + "    pass" + chr(10) + body + chr(10))
+        v2, b2 = _t3ast_timeouts(src2)
+        red2 = bool(b2) or (bool(v2) and min(v2) <= _t3_def)
+        return red2 == want_red
+
+    chk(_t3_case(False, "tool_gate_check(repo, run=run_cmd, timeout=%d)" % _t3_hi)
+        and _t3_case(True, "tool_gate_check(repo, run_cmd, %d)" % _t3_lo)
+        and _t3_case(True, "tool_gate_check(get_repo(), run=run_cmd, timeout=%d)" % _t3_lo)
+        and _t3_case(True, "tool_gate_check(repo, run=run_cmd, timeout=TG_BUDGET)")
+        and _t3_case(True, "tool_gate_check(repo, run=run_cmd, timeout=%d)" % _t3_lo),
+        "TSG 牙T3ast-形 对照样本：正常绿；位置参数/嵌套括号/变量/字面量改小 四形态必红")
     tmp = tempfile.mkdtemp(prefix="tsg-selftest-")
     okf = os.path.join(tmp, "ok.py")
     badf = os.path.join(tmp, "bad.py")
@@ -2507,8 +2621,10 @@ def main(argv=None):
     ap.add_argument("--skip", default="")
     ap.add_argument("--timeout", type=int, default=300,
                     help="单项墙钟（秒），超时按进程树终止并判红，默认 300")
-    ap.add_argument("--total-timeout", type=int, default=420,
-                    help="总墙钟（秒），超时后未跑的项判红并点名，默认 420（< CI 任务 480s）；0=不限")
+    ap.add_argument("--total-timeout", type=int, default=1200,
+                    help="总墙钟（秒），超时后未跑的项判红并点名，默认 1200（< CI 任务 1500s=25m；"
+                         "2026-12-09 重校准：91 项空载实测 609.7s（交付头默认跑）/ 724s（base 基线），"
+                         "约 1.66–1.97× 余量）；0=不限")
     ap.add_argument("--json", default=None)
     ap.add_argument("--inventory", action="store_true")
     ap.add_argument("--selftest", action="store_true")

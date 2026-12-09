@@ -1160,7 +1160,7 @@ NEED **不是绿也不是红**，但**也不许当噪声跳过**——门现在�
 - **门自己必须先能超时退出**（2026-10-25 实证 pid 1772 挂住 30+ 分钟）：
   - 单项超时 ⇒ 按**进程树**终止（Windows `taskkill /T /F`，POSIX `killpg`）再 `communicate()` 兜底 10s；
     只 kill 直接子进程时，孙进程继承 stdout ⇒ 超时路径的第二次 `communicate()` **永远等 EOF**；
-  - **总墙钟** `--total-timeout`（默认 **420s** < CI 480s）：超时后未跑的项判 `NOT-RUN/rc=124` 并**点名**；
+  - **总墙钟** `--total-timeout`（2026-12-09 重校准：默认 **1200s** < CI 任务 25m，旧值 420s）：超时后未跑的项判 `NOT-RUN/rc=124` 并**点名**；
   - 牙：**TSG7**（挂住项 ⇒ 2.2s rc=2 点名，断言 <8s）、**TSG9**（隐藏开关 `--selftest-no-tree-kill`
     只杀直接子进程 ⇒ 断言 10s ≤ 耗时 <30s 返回 rc=2、孙进程已清理）、**TSG8**（总墙钟 3s ⇒ 点名滞留项）、
     **TSG10/10b**（隐藏开关只对挂住夹具生效：`--selftest` 与真实路径都**忽略 + WARN**，且守卫必须在 `if args.selftest` **之前**——否则 `--selftest --selftest-no-tree-kill` 会被静默忽略）；
@@ -1241,11 +1241,11 @@ commit 已成 master 祖先 / card 已 closed 且无结构化 `still_blocked_bec
 UNCLASSIFIED（D9 承重牙把当前 7 个 blocked 场景喂进来验证）。本工具自测 **39/39**。
 
 **接入合并**：合并前与「本地门禁」四条一起跑（见 `AGENTS.md`「本地门禁」；reviewer 自己重跑，不采信作者
-自述）。全量 ~110s：快循环用 `--only <改动的工具>`，交付前跑全量（**不许 `--skip` 掉慢项了事**）。
+自述）。全量 **609.7s（交付头默认跑）— 724s（base 基线）**（2026-12-09 实测 91 项，见卡 openmir2-tool-gate-total-budget-recalibration）：快循环用 `--only <改动的工具>`，交付前跑全量（**不许 `--skip` 掉慢项了事**）。
 
 **CI 已接**：`.walgit/ci.toml` 第 9 个 `fast-*` 任务 `fast-tool-selftest`
 （`command = "python -I -B tools/hygiene/tool_selftest_gate.py"`，`@hourly`，`refs=[refs/heads/master]`，
-`timeout = "8m"` = 120s 上界 + 门内单项上限 300s + 余量；门自身总墙钟 420s < 480s；`walgit ci validate` rc=0）。
+`timeout = "25m"`：task timeout = 总墙钟预算 + 余量（门自身总墙钟默认 1200s < 1500s）；单项预算受残余总墙钟**钳短**（`eff = min(item_budget, max(1.0, remaining))`）、**不可相加**；单项超时由**进程树独立终止**（`taskkill /T /F` + 10s 兜底 communicate），不靠 task timeout 兜底；预算耗尽打印 BUDGET_EXHAUSTED 并 rc=2；`walgit ci validate` rc=0）。
 **注意 F2**：runner 机器没有本机 MySQL 时 `dbsnap` 项会红——那是环境，不是工具回归。
 
 **与开窗自检的关系**：§0.5 / §2 的 `card_window --selftest` 单跑仍然有用（快、只查一个工具），但
