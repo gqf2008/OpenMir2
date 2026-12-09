@@ -1126,6 +1126,28 @@ impl MapHandoffRuntime {
     }
 }
 
+/// **ZK-2（设计卡 `zonek-cross-zone-maptransfer` 决策 D-1）：切片即注入落点谓词**。
+///
+/// 判定与执行解耦：只要 zone 切片开启（有布局）就把 `ZoneRouterMap` 注入 world，**不受**
+/// `MIR2_MAP_HANDOFF` 开关控制；开关只置 `map_handoff_enabled`——决定「外目标 ⇒ 三段提交
+/// intent」还是「外目标 ⇒ 拒绝（回滚零帧 + `unowned_refusal_count` + WRN）」。
+///
+/// 为什么必须这样：`World::route_target_is_local` 在未注入 router 时退回 map 级
+/// `is_map_owned`（zone 模式恒 true）⇒ 开关关时源区会**本地换图到别区 rect**（静默错区，
+/// 旧行为面）。ZK-2 后该形态消灭：要么移交，要么拒绝。
+///
+/// 红检（变异牙）：把本函数的 `set_map_handoff_router` 挪到 `if handoff_enabled` 内 ⇒
+/// `zonek_zk2_tests::switch_off_refuses_foreign_route_zero_frames` 必红（退回本地换图）。
+pub(crate) fn install_zone_router(
+    world: &mut World,
+    node: u8,
+    layout: &Arc<RegionLayout>,
+    handoff_enabled: bool,
+) {
+    world.set_map_handoff_router(u32::from(node), Arc::new(ZoneRouterMap(Arc::clone(layout))));
+    world.set_map_handoff_enabled(handoff_enabled);
+}
+
 /// **宿主的 zone 模式适配**：把 `RegionLayout::zone_of` 暴露给 world 的落点谓词。
 pub(crate) struct ZoneRouterMap(pub(crate) Arc<RegionLayout>);
 

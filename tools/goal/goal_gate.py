@@ -1064,22 +1064,41 @@ def tool_gate_check(repo, run=None, timeout=1500):
         detail += ("；点名：" + " | ".join(need_named[:3])[:400]) if need_named else "；见输出"
         return {"name": "tool_selftest_gate", "state": NEED, "rc": TOOL_GATE_NEED_RC,
                 "detail": detail}
+    # 卡 `openmir2-goal-gate-inventory-mismatch-red-priority`（2026-12-09，47 review
+    # 29e40cc45d92 P3①）：工具门的**门级红** `INVENTORY_MISMATCH …`（工具清单漂移 =
+    # discover() 与 REGISTRY 不自洽 = 真红，见 tool_selftest_gate.py 的 --inventory 分支）
+    # 也属于数据侧红——它和 BUDGET 行同屏时曾因只认 FAIL/UNCLASSIFIED 而被降成 NEED。
+    # 并入 red 优先前缀 ⇒ 同屏即 FAIL，不降级。
     named = [ln.strip() for ln in lines
-             if ln.strip().startswith(("FAIL ", "UNCLASSIFIED "))]
+             if ln.strip().startswith(("FAIL ", "UNCLASSIFIED ", "INVENTORY_MISMATCH "))]
     # **卡 `openmir2-goal-gate-budget-need-mapping`（2026-12-09）**：预算耗尽形态 =
     # rc=2 + 结构化行 `BUDGET_EXHAUSTED total_timeout_s=… clipped=… not_run=…`（工具门
     # 总墙钟在并发负载下耗尽；单项由进程树独立杀、受残余预算钳短，判据没跑完）。按本函数
     # 四态口径这是「判不了」⇒ **NEED**，不许记成证伪。**但数据侧红仍是红**：同一输出里
-    # 有 `FAIL `/`UNCLASSIFIED ` 行时仍判 FAIL（red 优先，语义不扩散）。
+    # 有 `FAIL `/`UNCLASSIFIED `/`INVENTORY_MISMATCH ` 行时仍判 FAIL（red 优先，语义不扩散）。
+    #
+    # 卡 `openmir2-goal-gate-inventory-mismatch-red-priority` 待议①（2026-12-09 与 47 定：
+    # **采纳钉 rc==2**）：NEED 只映射**契约形态** rc=2 + BUDGET 行。契约来源 =
+    # `tools/hygiene/tool_selftest_gate.py` 的预算判定（注释「预算形态的最终判据 = 下面的
+    # `budget_exhausted` ⇒ rc=2 + BUDGET_EXHAUSTED 行」与其 `print("BUDGET_EXHAUSTED …")`
+    # 打印点）。工具门若改预算退出码，**这里要先红**、再两处同步——别把非契约形态
+    # （如 rc=1 + BUDGET 行）静默当「判不了」。
     budget_named = [ln.strip() for ln in lines if ln.strip().startswith("BUDGET_EXHAUSTED")]
-    if budget_named and not named:
+    if budget_named and not named and rec.get("rc") == 2:
         detail = ("tool_selftest_gate rc=%s 预算耗尽（BUDGET_EXHAUSTED）：判不了，不是证伪（%.1fs）"
                   % (rec.get("rc"), rec.get("duration_s", 0.0)))
         detail += "；结构行：" + budget_named[0][:360]
         return {"name": "tool_selftest_gate", "state": NEED, "rc": rec.get("rc"),
                 "detail": detail}
+    if budget_named and not named and rec.get("rc") != 2:
+        detail = ("tool_selftest_gate rc=%s 带 BUDGET_EXHAUSTED 行但不是契约预算形态"
+                  "（工具门契约 = rc=2；非契约形态）：判不了 ≠ 绿，按红处理（%.1fs）"
+                  % (rec.get("rc"), rec.get("duration_s", 0.0)))
+        detail += "；结构行：" + budget_named[0][:360]
+        return {"name": "tool_selftest_gate", "state": FAIL, "rc": rec.get("rc"),
+                "detail": detail}
     detail = "tool_selftest_gate rc=%s（%.1fs）" % (rec.get("rc"), rec.get("duration_s", 0.0))
-    detail += ("；点名：" + " | ".join(named[:6])[:520]) if named else "；输出无 FAIL/UNCLASSIFIED 行"
+    detail += ("；点名：" + " | ".join(named[:6])[:520]) if named else "；输出无 FAIL/UNCLASSIFIED/INVENTORY_MISMATCH 行"
     if budget_named:
         detail += "；另有预算耗尽：" + budget_named[0][:200]
     return {"name": "tool_selftest_gate", "state": FAIL, "rc": rec.get("rc"),
@@ -1983,6 +2002,39 @@ def selftest(verbose=False):
                 {"rc": 124, "duration_s": 300.2, "stdout": "FAIL card_window rc=124 TIMEOUT\n",
                  "stderr": ""}))["state"] == FAIL,
             "real-124-still-red"))
+
+        # ---------- INVENTORY_MISMATCH 同屏 ⇒ FAIL（卡 openmir2-goal-gate-inventory-mismatch-red-priority）----------
+        # 门级红 INVENTORY_MISMATCH（discover() 与 REGISTRY 不自洽）与 BUDGET 行同屏时，
+        # 不得因为「只认 FAIL/UNCLASSIFIED」而降成 NEED（47 实测 inv_mismatch+budget ⇒ NEED）。
+        _tg_inv_budget = {"rc": 2, "duration_s": 420.5,
+                          "stdout": ("BUDGET_EXHAUSTED total_timeout_s=420 clipped=0 not_run=1\n"
+                                     "INVENTORY_MISMATCH 门禁内 92 ≠ REGISTRY 91"
+                                     "（discover() 与 REGISTRY 不自洽）\n"),
+                          "stderr": ""}
+        check("条件4 同屏 INVENTORY_MISMATCH+预算 ⇒ FAIL（不降 NEED）且点名 mismatch", lambda: (
+            tool_gate_check(_tg_root, run=_fake_run(_tg_inv_budget))["state"] == FAIL
+            and "INVENTORY_MISMATCH" in tool_gate_check(_tg_root, run=_fake_run(_tg_inv_budget))["detail"]
+            and "BUDGET_EXHAUSTED" in tool_gate_check(_tg_root, run=_fake_run(_tg_inv_budget))["detail"],
+            "inv-mismatch-red"))
+        _tg_inv_only = {"rc": 2, "duration_s": 12.0,
+                        "stdout": ("INVENTORY_MISMATCH 门禁内 92 ≠ REGISTRY 91"
+                                   "（discover() 与 REGISTRY 不自洽）\n"),
+                        "stderr": ""}
+        check("条件4 仅 INVENTORY_MISMATCH（无预算行）⇒ FAIL", lambda: (
+            tool_gate_check(_tg_root, run=_fake_run(_tg_inv_only))["state"] == FAIL
+            and "INVENTORY_MISMATCH" in tool_gate_check(_tg_root, run=_fake_run(_tg_inv_only))["detail"],
+            "inv-mismatch-only"))
+        # 契约钉法：预算 NEED 只认 rc=2；rc=1+BUDGET 是非契约形态 ⇒ FAIL（47 同意）。
+        # 「rc=2+BUDGET+同屏真红 ⇒ 仍 FAIL」的守卫沿用上面的
+        # `条件4 预算耗尽+真红 -> 仍 FAIL`（fixture _tg_budget_red），不重复造牙。
+        _tg_budget_rc1 = {"rc": 1, "duration_s": 420.5,
+                          "stdout": "BUDGET_EXHAUSTED total_timeout_s=420 clipped=0 not_run=1\n",
+                          "stderr": ""}
+        check("条件4 rc=1+BUDGET ⇒ 非 NEED（非契约形态按红且 detail 写明）", lambda: (
+            tool_gate_check(_tg_root, run=_fake_run(_tg_budget_rc1))["state"] == FAIL
+            and "rc=1" in tool_gate_check(_tg_root, run=_fake_run(_tg_budget_rc1))["detail"]
+            and "非契约" in tool_gate_check(_tg_root, run=_fake_run(_tg_budget_rc1))["detail"],
+            "budget-rc1-not-need"))
 
         # ---------- 组装级牙（A1，卡 openmir2-goalgate-quickmode-tooth）----------
         # 6 条三态牙都直接调 tool_gate_check()；这里钉「run_gate_checks 的组装顺序」：

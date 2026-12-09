@@ -3631,21 +3631,27 @@ fn spawn_minimal_zone(
                             handoff_boxes.clone(),
                         ));
                     }
+                    // **ZK-2（设计卡 `zonek-cross-zone-maptransfer` D-1）：切片即注入落点谓词**。
+                    // 不受 `MIR2_MAP_HANDOFF` 控制：开关关时外目标 ⇒ 拒绝（回滚零帧 + 计数 + WRN），
+                    // 绝不本地换图到别区 rect。
+                    let node = u8::try_from(zone_id.index()).unwrap_or(0);
+                    let nodes = layout.zone_spans().len();
+                    let handoff_on = map_handoff::enabled_from_env();
+                    map_handoff::install_zone_router(&mut st.host.world, node, &layout, handoff_on);
                     // **P2-5b**：区 k 的三段提交换图 handoff（默认关；与区 0 同协议、同邮箱）。
-                    if map_handoff::enabled_from_env() {
-                        let node = u8::try_from(zone_id.index()).unwrap_or(0);
-                        let nodes = layout.zone_spans().len();
-                        st.host.world.set_map_handoff_enabled(true);
-                        st.host.world.set_map_handoff_router(
-                            u32::from(node),
-                            Arc::new(map_handoff::ZoneRouterMap(Arc::clone(&layout))),
-                        );
+                    if handoff_on {
                         st.host.map_handoff = Some(map_handoff::MapHandoffRuntime::new(
                             node,
                             map_handoff::MapHandoffLayout::Zone(Arc::clone(&layout)),
                             map_handoff::shared_mailboxes(nodes),
                             zone_shared.registry.clone(),
                         ));
+                    } else {
+                        // 与区 0 同文案（47 P3①）：开关关不是「没注入」，而是「注入后按拒绝处理」。
+                        glog!(
+                            "INF",
+                            "MAP_HANDOFF 关闭（区 {zone_id}）：落点谓词仍注入，跨区换图按拒绝处理（回滚、零帧）；要跨区传送请设 MIR2_MAP_HANDOFF=1"
+                        );
                     }
                 }
                 // **M1a**：区 k 的服务上下文与 `TickIo`（M1a 段集不含 INBOUND/SHUTDOWN，但**用真通道**
@@ -19018,6 +19024,94 @@ fn movefail_blocked_log(
     )
 }
 
+/// **ZK-2（D-1）**：换图入口拒绝的可观测面（WRN，登记项）。
+///
+/// `unowned_refusal_count` 由 world 在「目标落点不归本区/本片」时 +1（开关关时的跨区路线、
+/// map 级越界等）；宿主在每次走位/转身后比较增量，命中即 WRN。正常（N=1 / 区内）恒 0。
+fn note_route_refusal_log(
+    world: &mir2_world_bevy::World,
+    before: u64,
+    chr_name: &str,
+    x: i32,
+    y: i32,
+    source: &str,
+) {
+    let after = world.unowned_refusal_count();
+    if after > before {
+        glog!(
+            "WRN",
+            "换图入口拒绝（目标不归本区/本片 ⇒ 不本地换图；MAP_HANDOFF={}）source={source} ChrName={chr_name} 原地=({x},{y}) unowned_refusal_count={after}",
+            world.map_handoff_enabled()
+        );
+    }
+}
+
+/// **S 卡 `openmir2-note-route-refusal-log-ident-label`**：换图拒绝 WRN 的 `source` 按**实际**
+/// ident 取名（`CM_WALK` / `CM_RUN` / `CM_HORSERUN` 三值；`CM_HORSERUN` 含 3009 旧别名）。
+///
+/// 只影响日志标签：拒绝判据、`unowned_refusal_count` 语义、帧行为均不变（ZK-2 口径不动）。
+/// 非走位 ident 不会进入走位支（兜底 `CM_WALK` 仅为函数完备性）。
+fn move_refusal_source(ident: u16) -> &'static str {
+    match ident {
+        mir2_protocol::messages::CM_RUN => "CM_RUN",
+        ident if game_svr::movewire::is_horse_run(ident) => "CM_HORSERUN",
+        _ => "CM_WALK",
+    }
+}
+
+#[cfg(test)]
+mod move_refusal_label_tests {
+    use super::move_refusal_source;
+    use mir2_protocol::messages::{CM_HORSERUN, CM_RUN, CM_TURN, CM_WALK};
+
+    /// 三值映射（含 3009 旧别名）；非走位 ident 兜底走路。
+    #[test]
+    fn move_refusal_source_follows_ident() {
+        assert_eq!(move_refusal_source(CM_WALK), "CM_WALK");
+        assert_eq!(move_refusal_source(CM_RUN), "CM_RUN");
+        assert_eq!(move_refusal_source(CM_HORSERUN), "CM_HORSERUN");
+        assert_eq!(
+            move_refusal_source(game_svr::movewire::CM_HORSERUN_LEGACY),
+            "CM_HORSERUN",
+            "3009 旧别名与 3035 同标签（同一 action 面）"
+        );
+        assert_eq!(
+            move_refusal_source(CM_TURN),
+            "CM_WALK",
+            "非走位 ident 不会到本调用点；兜底值仅为完备性"
+        );
+    }
+
+    /// 静态牙：走位支调用点必须按 ident 取名（写死 "CM_WALK" 的回归 ⇒ 本牙红）。
+    ///
+    /// 红检（实测见 patch 证据）：把调用点改回 `... "CM_WALK");` ⇒ 本牙红。
+    #[test]
+    fn walk_branch_call_site_uses_ident_label() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+            .expect("读 lib.rs");
+        // rustfmt 会把长调用折成多行（尾随逗号随行形态变化）⇒ 去空白**且去逗号**后匹配。
+        let flat: String = src
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != ',')
+            .collect();
+        // 正 needle 用 concat! 拼开：否则本用例自身的字面量会被「规范化全文」命中（自命中假绿）。
+        let want = concat!(
+            "note_route_refusal_log(worldrefusals_beforechr_namecur_xcur_y",
+            "move_refusal_source(ident));"
+        );
+        assert_eq!(
+            flat.matches(want).count(),
+            1,
+            "走位支必须按 ident 取名：{want}"
+        );
+        assert_eq!(
+            flat.matches("cur_xcur_y\"CM_WALK\");").count(),
+            0,
+            "不得残留写死 CM_WALK 的调用点"
+        );
+    }
+}
+
 /// `CM_TURN`(3010) / `CM_WALK`(3011) / `CM_RUN`(3013) / `CM_HORSERUN`(3035) 的派发
 /// （`openmir2-m3-move-wiring`）。
 ///
@@ -19102,7 +19196,9 @@ fn handle_move_cmd(
             sync_display_dir(world, displays, actor_id);
             // **L1 TransMap**：oracle `ClientChangeDir` 原地转身也调 `Walk(RM_TURN)`
             // （`PlayObject.Operate.cs:334`）⇒ 转身前在**当前格**做路线检查（命中 MapRoute ⇒ 换图）。
+            let refusals_before = world.unowned_refusal_count();
             let route = world.walk_route_check(actor_id);
+            note_route_refusal_log(world, refusals_before, chr_name, cur_x, cur_y, "CM_TURN");
             // **PL-2 / P31**：`EnterAnotherMap` 的「复位泡点，及金币，时间」段
             // （`PlayObject.cs:3793-3796`）⇒ `AutoGetExpTick = GetTickCount()`。
             // **成功与回滚两支都复位**：`AddToMap` 失败的回滚支在 oracle 位于 `if/else` 之后，
@@ -19167,7 +19263,16 @@ fn handle_move_cmd(
             if let Some(e) = world.entities.get_mut(actor_id) {
                 e.ai.dir = dir;
             }
+            let refusals_before = world.unowned_refusal_count();
             let outcome = world.step_with_route(actor_id, ddx, ddy, steps);
+            note_route_refusal_log(
+                world,
+                refusals_before,
+                chr_name,
+                cur_x,
+                cur_y,
+                move_refusal_source(ident),
+            );
             // **P2-5b（设计件 §2.2 第 2 步 / §2.4）**：触发步产生换图意图（实体带
             // `map_handoff_pending`）⇒ 把走前格与触发步 `ident` 交给 world：
             // ① 源区**不播**这一拍的移动帧（玩家还没真正换图；帧改由目标区 commit 后出）；
@@ -44569,42 +44674,51 @@ fn sim_loop(
         });
     // **P2-5b**：三段提交换图 handoff（默认关）。**本阶段只接 zone 模式**：shard 模式的会话
     // attach 仍以 `ZoneId` 承载（A35-b），跨片 attach 属 P2-5d；此处置 None 并明示。
-    let map_handoff_runtime: Option<map_handoff::MapHandoffRuntime> =
-        if map_handoff::enabled_from_env() {
-            if let Some(h) = zone_host.as_deref().filter(|h| h.slicing) {
-                let node = u8::try_from(zone_router::HOST_ZONE.index()).unwrap_or(0);
-                let nodes = h.layout.zone_spans().len();
-                glog!(
+    let map_handoff_runtime: Option<map_handoff::MapHandoffRuntime> = if let Some(h) =
+        zone_host.as_deref().filter(|h| h.slicing)
+    {
+        let node = u8::try_from(zone_router::HOST_ZONE.index()).unwrap_or(0);
+        let nodes = h.layout.zone_spans().len();
+        let handoff_on = map_handoff::enabled_from_env();
+        // **ZK-2（D-1）：切片即注入落点谓词**——开关只决定「外目标 ⇒ intent」还是
+        // 「外目标 ⇒ 拒绝」，判定本身与开关解耦（否则开关关时区 0 也会本地换到别区 rect）。
+        map_handoff::install_zone_router(&mut world, node, &h.layout, handoff_on);
+        if handoff_on {
+            glog!(
                     "INF",
                     "MAP_HANDOFF 开启（zone 模式）：本区节点 {node}，节点数 {nodes}；三段提交（offer→prepared→commit）"
                 );
-                world.set_map_handoff_enabled(true);
-                world.set_map_handoff_router(
-                    u32::from(node),
-                    Arc::new(map_handoff::ZoneRouterMap(Arc::clone(&h.layout))),
+            Some(map_handoff::MapHandoffRuntime::new(
+                node,
+                map_handoff::MapHandoffLayout::Zone(Arc::clone(&h.layout)),
+                map_handoff::shared_mailboxes(nodes),
+                registry.clone(),
+            ))
+        } else {
+            // 操作面后果（设计件 D-1，写死）：跨区路线被拒绝 ⇒ 跨区传送不可用；
+            // 多区部署要可用须显式 `MIR2_MAP_HANDOFF=1`。
+            glog!(
+                    "INF",
+                    "MAP_HANDOFF 关闭（zone 模式）：落点谓词仍注入，跨区换图按拒绝处理（回滚、零帧）；要跨区传送请设 MIR2_MAP_HANDOFF=1"
                 );
-                Some(map_handoff::MapHandoffRuntime::new(
-                    node,
-                    map_handoff::MapHandoffLayout::Zone(Arc::clone(&h.layout)),
-                    map_handoff::shared_mailboxes(nodes),
-                    registry.clone(),
-                ))
-            } else if shard_runtime.layout().count() > 1 {
-                glog!(
+            None
+        }
+    } else if map_handoff::enabled_from_env() {
+        if shard_runtime.layout().count() > 1 {
+            glog!(
                     "WRN",
                     "MIR2_MAP_HANDOFF=1 但当前是 shard 模式（MIR2_SHARDS>1）：跨片会话 attach 属 P2-5d，本进程不启用 map handoff"
                 );
-                None
-            } else {
-                glog!(
-                    "WRN",
-                    "MIR2_MAP_HANDOFF=1 但单区单片：无跨节点目标，忽略该开关（零参与）"
-                );
-                None
-            }
         } else {
-            None
-        };
+            glog!(
+                "WRN",
+                "MIR2_MAP_HANDOFF=1 但单区单片：无跨节点目标，忽略该开关（零参与）"
+            );
+        }
+        None
+    } else {
+        None
+    };
     // **L2-5 P1 · M0（A1）**：区级状态/进程级服务/本区 I/O 装进结构（纯搬移；字段与局部同名）。
     let mut host = HostLoop {
         zone: zone_router::HOST_ZONE,
@@ -52128,7 +52242,7 @@ async fn send_noncritical(
         return Ok((SendDecision::Drop, note));
     }
     send_direct(tx, state, check_block, wire, now).await?;
-    stats.note_noncritical_sent();
+    stats.note_noncritical_sent(wire.len());
     Ok((
         SendDecision::NonCriticalSent,
         gate_backpressure::Note::default(),
@@ -57025,6 +57139,11 @@ mod tests {
             .unwrap();
         assert_eq!(d, SendDecision::NonCriticalSent);
         assert_eq!(stats.noncritical_sent_frames(), 1);
+        assert_eq!(
+            stats.noncritical_sent_bytes(),
+            wire.len() as u64,
+            "字节数必须同点累加"
+        );
         assert_eq!(stats.drop_noncritical_frames(), 5);
         let (f, body) = queue_test_read_frame(&mut client).await;
         assert_eq!(
@@ -168088,5 +168207,405 @@ mod marry_pose_wiring {
         assert!(!shops.get("wife").unwrap().is_start_marry);
         assert!(shops.get("husband").unwrap().pending_show_name_refresh);
         assert!(shops.get("wife").unwrap().pending_show_name_refresh);
+    }
+}
+
+/// **ZK-2（卡 `openmir2-zonek-zk2-predicate-inject`）**：切片即注入落点谓词（设计件 D-1）。
+///
+/// 口径：只要 zone 切片开启，`map_handoff::install_zone_router` **总是**注入
+/// `ZoneRouterMap`；`MIR2_MAP_HANDOFF` 只置 `map_handoff_enabled`：
+/// - 开关关 + 外区目标 ⇒ 走位失败：回滚到走前格、**零帧**、`unowned_refusal_count` +1
+///   （宿主 WRN 见 `note_route_refusal_log`）。**「零帧」口径 = 零换图簇（633/634）/零降级帧**：
+///   拒绝走位仍会走既有 `!moved ⇒ SM_MOVEFAIL(28)` 回包（卡 `openmir2-horserun-3009-movefail`），
+///   28 是被挡回包、不是换图帧，不计入本判据；
+/// - 开关开 ⇒ 行为不变（触发步产一条 intent，无本地 `MapChange`）；
+/// - 区内目标 ⇒ 两侧都照常本地换图（谓词不过度拒绝）。
+/// - **越界目标**（布局外坐标，`zone_of == None`）⇒ `Failed`、**不复位**；与 oracle 的
+///   `CellValid→AddToMap 失败→RolledBack 复位` 分属两配置面，登记见设计件 §5.1 D-1。
+///
+/// 红检（变异牙）：把 `install_zone_router` 的 `set_map_handoff_router` 挪进
+/// `if handoff_enabled` ⇒ `switch_off_refuses_foreign_route_zero_frames` 必红
+/// （`route_target_is_local` 退回 map 级恒 true ⇒ 源区本地换图到别区 rect）。
+#[cfg(test)]
+mod zonek_zk2_tests {
+    use super::*;
+
+    const W: i16 = 16;
+    const H: i16 = 16;
+
+    /// 16×16 单图，x∈[0,7] 归区 0、x∈[8,15] 归区 1（本测试节点 = 区 0）。
+    fn layout() -> std::sync::Arc<zone::RegionLayout> {
+        std::sync::Arc::new(
+            zone::parse_zone_layout(
+                "0:0=0,0-7,15;1:0=8,0-15,15",
+                &["0".to_string()],
+                &[(i32::from(W), i32::from(H))],
+                zone::ZoneId::new(0),
+            )
+            .expect("两区布局"),
+        )
+    }
+
+    /// 玩家在 `(5,4)`，`(5,5)` 是 route 源格，目标由调用方给（可落在区 0 或区 1）。
+    fn world_with_route(dst_x: i32, dst_y: i32) -> (mir2_world_bevy::World, i32) {
+        let mut world = mir2_world_bevy::World::with_maps(vec![(i32::from(W), i32::from(H))]);
+        world.open_session("hero");
+        let mut e = new_player_entity("hero".to_string(), 5, 4);
+        e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let id = world.enter_map("hero", e, 0).expect("进图");
+        let added = world.add_map_routes(vec![mir2_world_bevy::map::MapRouteSpec {
+            map_id: 0,
+            x: 5,
+            y: 5,
+            route_id: 1,
+            hop: mir2_world_bevy::map::RouteHop {
+                dst_map_id: 0,
+                dst_x,
+                dst_y,
+            },
+        }]);
+        assert_eq!(added, 1, "route 必须落格");
+        (world, id)
+    }
+
+    /// 开关关 + 外区目标 ⇒ 拒绝：不动、零 MapChange、计数 +1；且 `map_handoff_enabled()==false`
+    /// 仍拒绝 ⇒ 判定确实与开关解耦（谓词已注入）。
+    #[test]
+    fn switch_off_refuses_foreign_route_zero_frames() {
+        let (mut world, id) = world_with_route(10, 10); // x=10 ⇒ 区 1
+        let lay = layout();
+        map_handoff::install_zone_router(&mut world, 0, &lay, false);
+        assert!(!world.map_handoff_enabled(), "前置：开关关");
+        let changes_before = world.sessions.map_changes().len();
+        let refusals_before = world.unowned_refusal_count();
+
+        let out = world.step_with_route(id, 0, 1, 1); // (5,4) → (5,5) 踩 route 源格
+
+        assert!(!out.moved, "外区目标 ⇒ 走位失败（回滚到走前格）");
+        assert!(!out.changed_map, "不得本地换图（静默错区面已消灭）");
+        let e = world.entities.get(id).expect("实体仍在");
+        assert_eq!((e.x, e.y, e.map_id), (5, 4, 0), "回滚到走前格");
+        assert_eq!(
+            world.sessions.map_changes().len(),
+            changes_before,
+            "零帧：不得记 MapChange"
+        );
+        assert_eq!(
+            world.unowned_refusal_count(),
+            refusals_before + 1,
+            "拒绝计数 +1"
+        );
+        assert!(
+            world.sessions.map_handoff_intents().is_empty(),
+            "开关关不得产 intent"
+        );
+    }
+
+    /// **47 裁定①（越界目标）**：布局外目标（`zone_of == None`；布局装载要求整图覆盖，故只可能来自
+    /// 出图坐标）⇒ `Failed`（前置门失败，**不复位**）：玩家回走前格、零 `MapChange`、拒绝计数 +1。
+    /// 与 oracle 分属两个配置面（oracle `CellValid` 对越界恒 true ⇒ `AddToMap` 失败 ⇒ `RolledBack`
+    /// 并复位；本仓在落点谓词即拒）——登记见设计件 §5.1 D-1（不取 T- 号，数据面不可达）。
+    /// 红检：把注入收回开关内 ⇒ 谓词缺失、退回 map 级恒 true ⇒ 越界目标不再被谓词拒绝，
+    /// 走位结果与 `!rolled_back` 断言至少一处红。
+    #[test]
+    fn out_of_layout_target_is_failed_without_rollback_reset() {
+        // 16×16 图，x=20 越界 ⇒ 不属任何 span（布局仍整图覆盖 0..=15）。
+        let (mut world, id) = world_with_route(20, 5);
+        let lay = layout();
+        map_handoff::install_zone_router(&mut world, 0, &lay, false);
+        let changes_before = world.sessions.map_changes().len();
+        let refusals_before = world.unowned_refusal_count();
+
+        let out = world.step_with_route(id, 0, 1, 1); // (5,4) → (5,5) 踩 route 源格
+
+        assert!(!out.moved, "越界目标 ⇒ 走位失败");
+        assert!(!out.changed_map, "不得换图");
+        assert!(
+            !out.rolled_back,
+            "落点谓词拒绝 = Failed（不复位）；RolledBack 会触发宿主泡点/金币复位支"
+        );
+        let e = world.entities.get(id).expect("实体仍在");
+        assert_eq!((e.x, e.y, e.map_id), (5, 4, 0), "回滚到走前格");
+        assert_eq!(
+            world.sessions.map_changes().len(),
+            changes_before,
+            "零 MapChange"
+        );
+        assert_eq!(
+            world.unowned_refusal_count(),
+            refusals_before + 1,
+            "拒绝计数 +1"
+        );
+        assert!(
+            world.sessions.map_handoff_intents().is_empty(),
+            "开关关不得产 intent"
+        );
+    }
+
+    /// 开关开 ⇒ 行为不变：恰一条 intent、无本地 `MapChange`、不涨拒绝计数。
+    #[test]
+    fn switch_on_keeps_handoff_intent_behavior() {
+        let (mut world, id) = world_with_route(10, 10);
+        let lay = layout();
+        map_handoff::install_zone_router(&mut world, 0, &lay, true);
+        assert!(world.map_handoff_enabled(), "前置：开关开");
+        let changes_before = world.sessions.map_changes().len();
+        let refusals_before = world.unowned_refusal_count();
+
+        let out = world.step_with_route(id, 0, 1, 1);
+
+        assert!(out.moved && !out.changed_map, "触发步成立、本拍无换图帧");
+        let intents = world.map_handoff_intents();
+        assert_eq!(intents.len(), 1, "恰一条 intent");
+        assert_eq!((intents[0].to_map, intents[0].x, intents[0].y), (0, 10, 10));
+        assert_eq!(world.sessions.map_changes().len(), changes_before);
+        assert_eq!(
+            world.unowned_refusal_count(),
+            refusals_before,
+            "正常 handoff 不涨拒绝计数"
+        );
+    }
+
+    /// 区内目标 ⇒ 开关关也照常本地换图（谓词不过度拒绝）。
+    #[test]
+    fn switch_off_local_target_still_switches() {
+        let (mut world, id) = world_with_route(6, 10); // x=6 ⇒ 区 0（本节点）
+        let lay = layout();
+        map_handoff::install_zone_router(&mut world, 0, &lay, false);
+        let refusals_before = world.unowned_refusal_count();
+
+        let out = world.step_with_route(id, 0, 1, 1);
+
+        assert!(
+            out.moved && out.changed_map,
+            "区内目标 ⇒ 本地换图（既有行为）"
+        );
+        let e = world.entities.get(id).expect("实体仍在");
+        assert_eq!((e.x, e.y), (6, 10));
+        assert_eq!(world.unowned_refusal_count(), refusals_before);
+    }
+
+    /// 静态牙：生产面必须只经 `install_zone_router` 注入（两处：区 0/区 k），不得直接
+    /// `set_map_handoff_router`——把注入收回开关内会先破坏这一点。
+    ///
+    /// 口径（Y5/47 预读③）：按**全限定子串**计数（`map_handoff::install_zone_router(` /
+    /// `set_map_handoff_router(`），目前生产面 2/0；注释里出现同串会虚增计数，故本文件生产
+    /// 注释不得复写这两个调用串（doc 块只用不带括号的反引号名）。
+    #[test]
+    fn production_injects_router_only_via_zk2_helper() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+            .expect("读 lib.rs");
+        // 行级精确匹配（与仓内其它静态牙同法）：`trim() == "mod tests {"` 的第一行，
+        // 不依赖前导换行（P3④：旧的「前导换行 + find」切点脆弱）。
+        let cut = src
+            .lines()
+            .scan(0usize, |off, l| {
+                let start = *off;
+                *off += l.len() + 1;
+                Some((start, l))
+            })
+            .find(|(_, l)| l.trim() == "mod tests {")
+            .map(|(pos, _)| pos)
+            .expect("顶层 `mod tests {` 切分点（行级精确）");
+        let prod = &src[..cut];
+        assert_eq!(
+            prod.matches("map_handoff::install_zone_router(").count(),
+            2,
+            "生产注入点须恰两处（区 0 与区 k），且都经 ZK-2 helper"
+        );
+        assert_eq!(
+            prod.matches("set_map_handoff_router(").count(),
+            0,
+            "生产面不得绕过 helper 直连 world（防止把注入重新挂回开关）"
+        );
+    }
+
+    /// **P2（50 预读）**：两处生产调用点必须**无条件**执行（D-1 的回归形态就是「把
+    /// `install_zone_router` 重新包进 `if handoff_on { }`」——行为测试绕开调用点、纯文本计数
+    /// 也抓不到）。本牙按**缩进块**判定：调用语句连同缩进逐字钉住（rustfmt 下被包进 `if`
+    /// 会 +4 缩进 ⇒ 逐字匹配失配），且语句前 240 字符窗口内不得出现开关守卫。
+    ///
+    /// 可达变异（实测见 patch 证据）：把调用包进 `if handoff_on {` 并正确缩进 ⇒ 本牙红
+    /// （逐字 0 命中）。
+    #[test]
+    fn production_injection_is_unconditional_at_call_sites() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+            .expect("读 lib.rs");
+        let cut = src
+            .lines()
+            .scan(0usize, |off, l| {
+                let start = *off;
+                *off += l.len() + 1;
+                Some((start, l))
+            })
+            .find(|(_, l)| l.trim() == "mod tests {")
+            .map(|(pos, _)| pos)
+            .expect("顶层 `mod tests {` 切分点（行级精确）");
+        let prod = &src[..cut];
+        // 锚 = 行首换行 + 原缩进 + 整条调用 + 行尾换行：被包进 `if` 后缩进 +4 ⇒ 锚逐字失配。
+        // （M2 变异实测教训：**不能**只钉调用子串——12 空格行里仍包含「8 空格 + 调用」子串
+        //  ⇒ 纯子串计数会把 D-1 回归误判为绿。）
+        let pinned = [
+            "                    map_handoff::install_zone_router(&mut st.host.world, node, &layout, handoff_on);",
+            "        map_handoff::install_zone_router(&mut world, node, &h.layout, handoff_on);",
+        ];
+        for call in pinned {
+            let nl = std::char::from_u32(10).expect("LF");
+            let anchored = format!("{nl}{call}{nl}");
+            assert_eq!(
+                prod.matches(&anchored).count(),
+                1,
+                "调用点必须独占一行且保持原缩进（缩进 +4 = 被包进 if 块，D-1 回归）：{call}"
+            );
+            let pos = prod.find(&anchored).expect("上面已断言存在");
+            // 前 240 字符窗口：按字符边界回退（直接 `pos - 240` 会切进多字节 UTF-8）。
+            let win_start = prod[..pos]
+                .char_indices()
+                .rev()
+                .nth(239)
+                .map_or(0, |(i, _)| i);
+            let win = &prod[win_start..pos];
+            for needle in [
+                "if handoff_on",
+                "if handoff_enabled",
+                "if map_handoff::enabled_from_env",
+            ] {
+                assert!(
+                    !win.contains(needle),
+                    "调用点前 240 字符内出现开关守卫 {needle:?} ⇒ 注入被条件化（D-1 回归）"
+                );
+            }
+        }
+    }
+
+    /// 宿主级（47 预读①）：`handle_move_cmd` 的 **CM_TURN 原地臂**同样走 ZK-2 谓词与拒绝日志。
+    ///
+    /// 开关关 + 转身格 route 指向外区 ⇒ 转身照常（SM_TURN 给观察者），但**无 633/634 换图簇**、
+    /// 无 `MapChange`、`unowned_refusal_count` +1（WRN source=CM_TURN 与本调用点同一
+    /// `note_route_refusal_log`；本用例判计数与零换图簇两条硬信号）。
+    ///
+    /// 红检（变异牙）：把 router 注入收回开关内 ⇒ `route_target_is_local` 退回 map 级恒 true
+    /// ⇒ 会话在册的本地换图 ⇒ 出现 633/634 帧且计数为 0 ⇒ 本用例红。
+    #[test]
+    fn host_cm_turn_refuses_foreign_route_without_map_change_frames() {
+        use mir2_protocol::messages::{CM_TURN, SM_TURN};
+        use std::collections::HashMap;
+        use tokio::sync::mpsc;
+
+        let mut world = mir2_world_bevy::World::with_maps(vec![(64, 64)]);
+        world.open_session("mover");
+        let mut e = new_player_entity("mover".to_string(), 10, 10);
+        e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let mover = world.enter_map("mover", e, 0).expect("进图");
+        // 转身格 (10,10) 的 route 指向 (20,20)——按下方布局属区 1（外区）。
+        assert_eq!(
+            world.add_map_routes(vec![mir2_world_bevy::map::MapRouteSpec {
+                map_id: 0,
+                x: 10,
+                y: 10,
+                route_id: 1,
+                hop: mir2_world_bevy::map::RouteHop {
+                    dst_map_id: 0,
+                    dst_x: 20,
+                    dst_y: 20,
+                },
+            }]),
+            1,
+            "route 必须落格"
+        );
+        let lay = std::sync::Arc::new(
+            zone::parse_zone_layout(
+                "0:0=0,0-15,63;1:0=16,0-63,63",
+                &["0".to_string()],
+                &[(64, 64)],
+                zone::ZoneId::new(0),
+            )
+            .expect("两区布局"),
+        );
+        map_handoff::install_zone_router(&mut world, 0, &lay, false);
+
+        let observer = {
+            let mut e = mir2_world_bevy::EntitySpawn::new(0, "obs".to_string(), 12, 12);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            world.add_entity(e)
+        };
+        world.tick();
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            mover,
+            downlink::ActorDisplay::new(0, 0, 111, 0, 0, 255, b"mover".to_vec()),
+        );
+        displays.set(
+            observer,
+            downlink::ActorDisplay::new(0, 0, 222, 0, 0, 255, b"obs".to_vec()),
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ua".into(),
+                chr_name: "mover".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: mover,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ub".into(),
+                chr_name: "obs".into(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 902,
+                actor_id: observer,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let refusals_before = world.unowned_refusal_count();
+
+        handle_move_cmd(
+            CM_TURN,
+            game_svr::feature::make_long(10, 10),
+            2,
+            "mover",
+            901,
+            &online,
+            &mut HashMap::new(),
+            &mut world,
+            &mut displays,
+            &gates,
+            None,
+        );
+
+        // **顺序有意**：先判宿主**真实出站队列**（mpsc `SimToGate` 通道）里没有换图簇，
+        // 再判计数/记录——变异（注入收回开关内）时红因必须是「633/634 泄漏」本身，
+        // 而不是计数断言先挂（47 复核口径）。
+        let mut idents = Vec::new();
+        while let Ok(m) = rx0.try_recv() {
+            if let SimToGate::SendFrame { body, .. } = m {
+                idents.push(u16::from_le_bytes([body[4], body[5]]));
+            }
+        }
+        assert!(
+            !idents.contains(&633) && !idents.contains(&634),
+            "零换图簇：633/634 不得出现在宿主出站帧里，实际 {idents:?}"
+        );
+        assert!(
+            idents.contains(&SM_TURN),
+            "转身帧照常给观察者（拒绝只拦换图），实际 {idents:?}"
+        );
+        assert_eq!(
+            world.unowned_refusal_count(),
+            refusals_before + 1,
+            "外区目标 ⇒ 拒绝计数 +1"
+        );
+        assert!(
+            world.sessions.map_changes().is_empty(),
+            "零换图记录（零簇的前置）"
+        );
     }
 }

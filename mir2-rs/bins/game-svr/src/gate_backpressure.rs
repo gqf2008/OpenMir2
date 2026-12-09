@@ -440,6 +440,8 @@ pub(crate) struct DropStats {
     drop_noncritical_bytes: u64,
     /// 非关键帧直发成功数（`drop_noncritical + noncritical_sent` = 非关键通道收到总数）。
     noncritical_sent_frames: u64,
+    /// 非关键帧直发成功的字节数（与 `noncritical_sent_frames` 同点累加，saturating 防回绕）。
+    noncritical_sent_bytes: u64,
     /// 卡 `openmir2-gate-noncritical-flood`：turn 帧合并槽计数快照（`current` 是 gauge）。
     coalesce: CoalesceSnapshot,
     /// 关键帧溢出且**未进世界** ⇒ 拒绝登录（含 `GM_CLOSE` 明确失败）的帧数。
@@ -617,6 +619,12 @@ impl DropStats {
         self.noncritical_sent_frames
     }
 
+    /// 非关键帧直发成功字节数（只给判据/测试读）。
+    #[cfg(test)]
+    pub(crate) fn noncritical_sent_bytes(&self) -> u64 {
+        self.noncritical_sent_bytes
+    }
+
     /// 关键帧溢出且未进世界（拒绝登录）的帧数（只给判据/测试读）。
     #[cfg(test)]
     pub(crate) fn reject_login_frames(&self) -> u64 {
@@ -780,9 +788,11 @@ impl DropStats {
         }
     }
 
-    /// 非关键帧（AOI 瞬时帧）直发成功：只计数（失败面才需要日志/限速）。
-    pub(crate) fn note_noncritical_sent(&mut self) {
+    /// 非关键帧（AOI 瞬时帧）直发成功：帧数与字节数**同点**累加（失败面才需要日志/限速）。
+    pub(crate) fn note_noncritical_sent(&mut self, bytes: usize) {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         self.noncritical_sent_frames += 1;
+        self.noncritical_sent_bytes = self.noncritical_sent_bytes.saturating_add(bytes);
     }
 
     /// 记录合并槽的最新快照（计数 + 深度 gauge），并按既有限速产出汇总行。
@@ -1344,7 +1354,7 @@ impl DropStats {
              queue_disabled_frames={} flushed_frames={} flushed_bytes={} flush_waits={} \
              timeout_flushes={} overflow_frames={} overflow_bytes={} oversize_frames={} \
              oversize_bytes={} rejected_sessions={} close_failures={} \
-             drop_noncritical_frames={} drop_noncritical_bytes={} noncritical_sent_frames={} coalesce_slots_current={} coalesce_slots_max={} coalesce_sent_frames={} coalesce_overwritten_frames={} coalesce_overflow_frames={} coalesce_purged_frames={} \
+             drop_noncritical_frames={} drop_noncritical_bytes={} noncritical_sent_frames={} noncritical_sent_bytes={} coalesce_slots_current={} coalesce_slots_max={} coalesce_sent_frames={} coalesce_overwritten_frames={} coalesce_overflow_frames={} coalesce_purged_frames={} \
              reject_login_frames={} degrade_inworld_frames={} degraded_sessions_total_capped={} \
              degraded_sessions_current={} close_inworld_sessions={} purged_frames={} \
              dequeued_oversize_frames={} max_depth_frames_hw={} max_depth_bytes_hw={} \
@@ -1372,6 +1382,7 @@ impl DropStats {
             self.drop_noncritical_frames,
             self.drop_noncritical_bytes,
             self.noncritical_sent_frames,
+            self.noncritical_sent_bytes,
             self.coalesce.current,
             self.coalesce.max,
             self.coalesce.sent,
@@ -1418,7 +1429,7 @@ impl DropStats {
              \"overflow_frames\":{},\"overflow_bytes\":{},\"oversize_frames\":{},\
              \"oversize_bytes\":{},\"rejected_sessions\":{},\"close_failures\":{},\
              \"drop_noncritical_frames\":{},\"drop_noncritical_bytes\":{},\
-             \"noncritical_sent_frames\":{},\"coalesce_slots_current\":{},\"coalesce_slots_max\":{},\"coalesce_sent_frames\":{},\"coalesce_overwritten_frames\":{},\"coalesce_overflow_frames\":{},\"coalesce_purged_frames\":{},\"reject_login_frames\":{},\
+             \"noncritical_sent_frames\":{},\"noncritical_sent_bytes\":{},\"coalesce_slots_current\":{},\"coalesce_slots_max\":{},\"coalesce_sent_frames\":{},\"coalesce_overwritten_frames\":{},\"coalesce_overflow_frames\":{},\"coalesce_purged_frames\":{},\"reject_login_frames\":{},\
              \"degrade_inworld_frames\":{},\"degraded_sessions_total_capped\":{},\
              \"degraded_sessions_current\":{},\"close_inworld_sessions\":{},\
              \"purged_frames\":{},\"dequeued_oversize_frames\":{},\
@@ -1448,6 +1459,7 @@ impl DropStats {
             self.drop_noncritical_frames,
             self.drop_noncritical_bytes,
             self.noncritical_sent_frames,
+            self.noncritical_sent_bytes,
             self.coalesce.current,
             self.coalesce.max,
             self.coalesce.sent,
@@ -1814,6 +1826,26 @@ mod tests {
         assert_eq!(s.timeout_flushes, 2);
     }
 
+    /// 非关键直发计数：帧数与字节数在**同一点**累加，字节数饱和不回绕。
+    /// 删掉 `note_noncritical_sent` 里的字节累加（只数帧）⇒ 第二个断言必红；
+    /// 把 `saturating_add` 换成 `+=`（溢出回绕/调试期 panic）⇒ 饱和断言必红。
+    #[test]
+    fn noncritical_sent_counts_frames_and_bytes_together() {
+        let mut s = stats();
+        s.note_noncritical_sent(44);
+        s.note_noncritical_sent(100);
+        assert_eq!(s.noncritical_sent_frames, 2);
+        assert_eq!(s.noncritical_sent_bytes, 144);
+        // 饱和：再累加 usize::MAX 不回绕，钳在 u64::MAX。
+        s.note_noncritical_sent(usize::MAX);
+        assert_eq!(s.noncritical_sent_frames, 3, "饱和路径也照样数帧");
+        assert_eq!(
+            s.noncritical_sent_bytes,
+            u64::MAX,
+            "字节数必须钳在 u64::MAX"
+        );
+    }
+
     /// 退化输入：零字节 / ident=session=0 也必须计数并出行（不允许空集静默）。
     #[test]
     fn zero_sized_frame_is_still_observed() {
@@ -1917,6 +1949,7 @@ mod tests {
             "\"close_inworld_sessions\":0",
             "\"drop_noncritical_frames\":1",
             "\"noncritical_sent_frames\":0",
+            "\"noncritical_sent_bytes\":0",
             "\"top_idents\":\"41:1,50:1\"",
             "\"top_sessions\":\"9:2\"",
         ] {
@@ -2020,6 +2053,7 @@ mod tests {
             "depth_frames=0",
             "purged_frames=2",
             "dequeued_oversize_frames=1",
+            "noncritical_sent_bytes=0",
         ] {
             assert!(line.contains(needle), "汇总行缺 {needle}：{line}");
         }
@@ -2031,6 +2065,10 @@ mod tests {
         assert!(
             json.contains("\"degraded_sessions_total_capped\":0"),
             "JSON 缺改名后的累计字段：{json}"
+        );
+        assert!(
+            json.contains("\"noncritical_sent_bytes\":0"),
+            "JSON 缺非关键直发字节数：{json}"
         );
     }
 
