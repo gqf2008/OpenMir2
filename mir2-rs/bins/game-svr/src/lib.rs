@@ -52153,7 +52153,7 @@ async fn send_noncritical(
         return Ok((SendDecision::Drop, note));
     }
     send_direct(tx, state, check_block, wire, now).await?;
-    stats.note_noncritical_sent();
+    stats.note_noncritical_sent(wire.len());
     Ok((
         SendDecision::NonCriticalSent,
         gate_backpressure::Note::default(),
@@ -57050,6 +57050,11 @@ mod tests {
             .unwrap();
         assert_eq!(d, SendDecision::NonCriticalSent);
         assert_eq!(stats.noncritical_sent_frames(), 1);
+        assert_eq!(
+            stats.noncritical_sent_bytes(),
+            wire.len() as u64,
+            "字节数必须同点累加"
+        );
         assert_eq!(stats.drop_noncritical_frames(), 5);
         let (f, body) = queue_test_read_frame(&mut client).await;
         assert_eq!(
