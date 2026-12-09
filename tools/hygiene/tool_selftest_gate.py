@@ -137,6 +137,10 @@ REGISTRY = [
     # （R1/R3/R4/R5 各一）+ 干净树 0 违规；与真仓库扫描同一实现（`--selftest`）。
     ("clock_source", ["tools/hygiene/clock_source_gate.py", "--selftest"], False),
     ("stale_pointer_gate", ["tools/hygiene/stale_pointer_gate.py", "--selftest"], False),
+    # 卡 openmir2-rust-toolchain-drift-gate-pin：工具链身份头 + --require/--require-pin 硬门
+    # （版本不符 ⇒ rc=2 TOOLCHAIN_MISMATCH，漂移不静默）；自测 T1–T7 含 allow 静态检查与
+    # 「allow 被删 / 初值不再是 const{} ⇒ 红」两臂；离线、不依赖 1.98 工具链。
+    ("toolchain_identity", ["tools/hygiene/toolchain_identity.py", "--selftest"], False),
     # 卡 openmir2-zone-mirror-depart-frames（writer 列错位回算）：按旧 `write_tick` 的 vals 位置
     # 回算旧 perf TSV 受影响列；自测用合成 ④b/⑤-6/⑤-8 三份 TSV 断言 as_read vs true；离线 <1s。
     ("tsv_recompute_legacy", ["tools/hygiene/tsv_recompute_legacy.py", "--selftest"], False),
