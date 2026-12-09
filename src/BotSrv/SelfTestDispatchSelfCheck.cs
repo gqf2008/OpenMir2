@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace BotSrv
@@ -12,10 +12,10 @@ namespace BotSrv
     /// （`Program.SelfTests`，唯一事实源）+ 前缀拒绝：未登记 ⇒ usage + exit 2，绝不进 StartAsync。
     ///
     /// 覆盖：
-    ///   D1 已知 19 个自检名全部仍在登记表内且 `FindSelfTest` 能精确找到（删/改名任一入口 ⇒ 红）；
+    ///   D1 已知 20 个自检名全部仍在登记表内且 `FindSelfTest` 能精确找到（删/改名任一入口 ⇒ 红）；
     ///   D2 未登记/拼错/真名前缀的 `--selftest-*`（含任意大小写形态）⇒ `WouldRejectSelfTestArgs=true`；
     ///   D3 非自检参数（无参 / `--port` / `run`）不受影响：不拒且查不到入口（照旧起服务）；
-    ///   D4 登记表自洽：19+dispatch 条、全部以 `--selftest-` 开头、无重名、每项都挂 Run 委托；
+    ///   D4 登记表自洽：20+dispatch 条、全部以 `--selftest-` 开头、无重名、每项都挂 Run 委托；
     ///   D5 只有**前缀判定**大小写不敏感、名字匹配仍逐字精确（Ordinal）：`--SELFTEST-ATTACKROLE`
     ///      / `--Selftest-MouseTimer` 进分派但因名字不逐字相等 ⇒ usage+rc2，绝不落 StartAsync。
     ///
@@ -23,7 +23,8 @@ namespace BotSrv
     /// </summary>
     internal static class SelfTestDispatchSelfCheck
     {
-        // 卡面复核时（master 87ab208e2 / f9 comment）的 19 个既有入口；本牙把它们钉住。
+        // 卡面复核时（master 87ab208e2 / f9 comment）的 19 个既有入口 + selchr-relogin（卡
+        // `openmir2-botsrv-selchr-relogin-valid-reset`）；本牙把它们钉住。
         private static readonly string[] KnownSelfTestNames =
         {
             "--selftest-attackrole",
@@ -45,13 +46,14 @@ namespace BotSrv
             "--selftest-loadmetrics",
             "--selftest-leftworld-gate",
             "--selftest-recv-null-context",
+            "--selftest-selchr-relogin",
         };
 
         public static int Run()
         {
             int failed = 0;
 
-            // D1 已知 19 个入口仍可精确分派。
+            // D1 已知 20 个入口仍可精确分派。
             foreach (string name in KnownSelfTestNames)
             {
                 Func<int> run = Program.FindSelfTest(name);
@@ -116,7 +118,7 @@ namespace BotSrv
                     "D5 case variant is rejected with usage+exit 2", arg);
             }
 
-            // D4 登记表自洽：19 个既有 + 本牙，全部带前缀、无重名、每项有 Run 委托。
+            // D4 登记表自洽：20 个既有 + 本牙，全部带前缀、无重名、每项有 Run 委托。
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var st in Program.SelfTests)
             {
@@ -125,7 +127,7 @@ namespace BotSrv
                 Check(ref failed, ok, "D4 registry entry valid & unique", st.Name ?? "<null>");
             }
             Check(ref failed, Program.SelfTests.Length == KnownSelfTestNames.Length + 1,
-                "D4 registry size == 19 known + dispatch",
+                "D4 registry size == 20 known + dispatch",
                 $"got {Program.SelfTests.Length}, want {KnownSelfTestNames.Length + 1}");
             Check(ref failed, Program.FindSelfTest("--selftest-dispatch") != null,
                 "D4 dispatch selftest itself is registered", "--selftest-dispatch");
