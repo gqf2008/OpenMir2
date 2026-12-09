@@ -1027,6 +1027,10 @@ def tool_gate_check(repo, run=None, timeout=1500):
     四态（**不许把「跑不了」当 PASS，也不许把「判不了」当证伪**）：
       * rc=0 ⇒ PASS（普通全跑已含 `--inventory` 未分类检查，A3）；
       * rc=3（工具门自报「只有需人工/判不了」）⇒ **NEED**，detail 点名 `NEED <tool>` 行；
+      * rc=2 + 结构化行 `BUDGET_EXHAUSTED total_timeout_s=…`（**且无 FAIL/UNCLASSIFIED**）⇒
+        **NEED**：并发负载下总墙钟耗尽，单项由进程树独立杀、判据没跑完——「判不了，不是证伪」
+        （卡 `openmir2-goal-gate-budget-need-mapping`）。**数据侧红仍是红**：同一输出里有
+        `FAIL `/`UNCLASSIFIED ` 行 ⇒ 仍 FAIL（red 优先）；
       * rc=2 / 其它 ⇒ FAIL，detail 从输出里点名 `FAIL <tool>` / `UNCLASSIFIED <path>`；
       * 工具缺失 / 无法启动 / 超时 ⇒ NEED（判不了）。
 
@@ -1062,8 +1066,22 @@ def tool_gate_check(repo, run=None, timeout=1500):
                 "detail": detail}
     named = [ln.strip() for ln in lines
              if ln.strip().startswith(("FAIL ", "UNCLASSIFIED "))]
+    # **卡 `openmir2-goal-gate-budget-need-mapping`（2026-12-09）**：预算耗尽形态 =
+    # rc=2 + 结构化行 `BUDGET_EXHAUSTED total_timeout_s=… clipped=… not_run=…`（工具门
+    # 总墙钟在并发负载下耗尽；单项由进程树独立杀、受残余预算钳短，判据没跑完）。按本函数
+    # 四态口径这是「判不了」⇒ **NEED**，不许记成证伪。**但数据侧红仍是红**：同一输出里
+    # 有 `FAIL `/`UNCLASSIFIED ` 行时仍判 FAIL（red 优先，语义不扩散）。
+    budget_named = [ln.strip() for ln in lines if ln.strip().startswith("BUDGET_EXHAUSTED")]
+    if budget_named and not named:
+        detail = ("tool_selftest_gate rc=%s 预算耗尽（BUDGET_EXHAUSTED）：判不了，不是证伪（%.1fs）"
+                  % (rec.get("rc"), rec.get("duration_s", 0.0)))
+        detail += "；结构行：" + budget_named[0][:360]
+        return {"name": "tool_selftest_gate", "state": NEED, "rc": rec.get("rc"),
+                "detail": detail}
     detail = "tool_selftest_gate rc=%s（%.1fs）" % (rec.get("rc"), rec.get("duration_s", 0.0))
     detail += ("；点名：" + " | ".join(named[:6])[:520]) if named else "；输出无 FAIL/UNCLASSIFIED 行"
+    if budget_named:
+        detail += "；另有预算耗尽：" + budget_named[0][:200]
     return {"name": "tool_selftest_gate", "state": FAIL, "rc": rec.get("rc"),
             "detail": detail}
 
@@ -1929,6 +1947,42 @@ def selftest(verbose=False):
                                 (c["state"] == FAIL and len(fi) == 1 and not ni))[1])(
                 tool_gate_check(_tg_root, run=_fake_run(_tg_red)), [], []),
             "red-still-red"))
+
+        # ---------- 预算耗尽 ⇒ NEED（卡 openmir2-goal-gate-budget-need-mapping）----------
+        # 工具门在并发负载下总墙钟耗尽时打结构化行 `BUDGET_EXHAUSTED …` 并 rc=2；这是
+        # 「判不了」不是「证伪」，映射 NEED。**数据侧红仍是红**：同输出有 FAIL/UNCLASSIFIED
+        # 行时仍 FAIL（red 优先）。
+        _tg_budget = {"rc": 2, "duration_s": 420.5,
+                      "stdout": ("NEED slow_item rc=2  0.0s  NOT-RUN：总墙钟 420s 已尽（滞留项）\n"
+                                 "TOTAL 91 项：绿 88 / 红 0 / 需人工 3 / 跳过 0；**BUDGET_EXHAUSTED**\n"
+                                 "BUDGET_EXHAUSTED total_timeout_s=420 clipped=1 not_run=2\n"),
+                      "stderr": ""}
+        check("条件4 工具门 rc=2+预算耗尽（无 FAIL）-> NEED 且点名 BUDGET_EXHAUSTED", lambda: (
+            tool_gate_check(_tg_root, run=_fake_run(_tg_budget))["state"] == NEED
+            and "BUDGET_EXHAUSTED" in tool_gate_check(_tg_root, run=_fake_run(_tg_budget))["detail"],
+            "budget-need"))
+        check("条件4 预算耗尽 -> 条件④整体 NEED（不是 FAIL）", lambda: (
+            judge_gate_checks([tool_gate_check(_tg_root, run=_fake_run(_tg_budget))]) == NEED,
+            "budget-propagate-need"))
+        check("条件4 预算耗尽 NEED 进 need_items、不进 fail_items", lambda: (
+            (lambda c, fi, ni: (_cond(c["state"], 4, c["name"], c["detail"], fi, ni),
+                                (not fi and len(ni) == 1 and ni[0]["condition"] == 4))[1])(
+                tool_gate_check(_tg_root, run=_fake_run(_tg_budget)), [], []),
+            "budget-need-attribution"))
+        _tg_budget_red = {"rc": 2, "duration_s": 420.5,
+                          "stdout": ("FAIL card_window rc=2  x\n"
+                                     "BUDGET_EXHAUSTED total_timeout_s=420 clipped=0 not_run=1\n"),
+                          "stderr": ""}
+        check("条件4 预算耗尽+真红 -> 仍 FAIL（数据侧红优先，不放宽）", lambda: (
+            tool_gate_check(_tg_root, run=_fake_run(_tg_budget_red))["state"] == FAIL
+            and "card_window" in tool_gate_check(_tg_root, run=_fake_run(_tg_budget_red))["detail"]
+            and "BUDGET_EXHAUSTED" in tool_gate_check(_tg_root, run=_fake_run(_tg_budget_red))["detail"],
+            "budget-red-still-red"))
+        check("条件4 真 124（无 BUDGET 行）仍 FAIL", lambda: (
+            tool_gate_check(_tg_root, run=_fake_run(
+                {"rc": 124, "duration_s": 300.2, "stdout": "FAIL card_window rc=124 TIMEOUT\n",
+                 "stderr": ""}))["state"] == FAIL,
+            "real-124-still-red"))
 
         # ---------- 组装级牙（A1，卡 openmir2-goalgate-quickmode-tooth）----------
         # 6 条三态牙都直接调 tool_gate_check()；这里钉「run_gate_checks 的组装顺序」：
