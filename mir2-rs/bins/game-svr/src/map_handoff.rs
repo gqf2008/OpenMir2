@@ -236,6 +236,9 @@ pub(crate) struct MapHandoffCounters {
     pub provisional_aborted: u64,
     pub dup_dropped: u64,
     pub map_change_handoff_offered: u64,
+    /// 终端回执因「本人尚未在目标区在线登记」被暂存的次数（每 tick 每条 +1；诊断用，
+    /// 正常应在会话迁移 attach 后 1–2 tick 内清零——见 [`MapHandoffRuntime::requeue_term_acks`]）。
+    pub term_ack_deferred: u64,
 }
 
 #[derive(Debug)]
@@ -280,6 +283,8 @@ pub(crate) struct MapHandoffRuntime {
     last_commit: HashMap<(u8, i32), (u64, u64)>,
     /// **commit 后**要在目标区下行段补出的移动帧（源区在触发步那一拍已抑制）。
     post_moves: Vec<MapHandoffPostMove>,
+    /// 终端客户端回执队列（见 [`MapHandoffTermAck`]）。
+    term_acks: Vec<MapHandoffTermAck>,
     counters: MapHandoffCounters,
 }
 
@@ -288,6 +293,20 @@ pub(crate) struct MapHandoffRuntime {
 pub(crate) struct MapHandoffPostMove {
     pub actor_id: i32,
     pub move_ident: u16,
+}
+
+/// **终端客户端回执（卡 `openmir2-map-handoff-ack-order-align`，方案 1）**：换图触发的走位/转身
+/// ack 与 oracle 同步序对齐——成功在 commit（簇 + 补移动帧）**之后**回 `+GD`；走位触发失败回
+/// `SM_MOVEFAIL(28)`（转身触发恒回 `+GD`，oracle `ClientChangeDir` 恒 true）。
+///
+/// 由宿主 FRAMES 段在 `drain_map_change` + post_moves 发射**之后**消费；`ok` 与 fail 互斥，
+/// 每轮恰一条（终态去重由 `pending` 移除 + `last_commit` 幂等支保证）。目标区 commit 时本人
+/// 可能还没完成会话迁移 attach（本区在线表无登记）⇒ 宿主把 `ok` 回执经
+/// [`MapHandoffRuntime::requeue_term_acks`] 暂存，下个 FRAMES 段重试。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MapHandoffTermAck {
+    pub actor_id: i32,
+    pub ok: bool,
 }
 
 impl MapHandoffRuntime {
@@ -309,6 +328,7 @@ impl MapHandoffRuntime {
             last_epoch: HashMap::new(),
             last_commit: HashMap::new(),
             post_moves: Vec::new(),
+            term_acks: Vec::new(),
             counters: MapHandoffCounters::default(),
         }
     }
@@ -316,6 +336,22 @@ impl MapHandoffRuntime {
     /// **合流点（目标区下行段）**：取走 commit 后待补的移动帧（保序；每 tick 清空）。
     pub(crate) fn take_post_moves(&mut self) -> Vec<MapHandoffPostMove> {
         std::mem::take(&mut self.post_moves)
+    }
+
+    /// 取本 tick 待发的终端客户端回执（宿主 FRAMES 段消费；见 [`MapHandoffTermAck`]）。
+    pub(crate) fn take_term_acks(&mut self) -> Vec<MapHandoffTermAck> {
+        std::mem::take(&mut self.term_acks)
+    }
+
+    /// **终端回执重排队**（见 [`MapHandoffTermAck`]）：目标区 FRAMES 段消费时本人还不在
+    /// **本区**在线登记表（会话迁移 attach 尚未落到本区）⇒ `+GD` 发不出去，塞回队列下个
+    /// FRAMES 段重试。宿主只回塞「实体仍在世」的条目（commit 后断线 ⇒ 不回塞，不永挂）。
+    pub(crate) fn requeue_term_acks(&mut self, acks: Vec<MapHandoffTermAck>) {
+        if acks.is_empty() {
+            return;
+        }
+        self.counters.term_ack_deferred += acks.len() as u64;
+        self.term_acks.extend(acks);
     }
 
     /// **测试专用**：声明哪些图「目标区有 registry 可出完整簇」。生产走真 registry。
@@ -474,6 +510,11 @@ impl MapHandoffRuntime {
                 let from = p.from;
                 self.pending.remove(&ack.id);
                 self.rollback_source(world, ack.id, from);
+                // **方案 1 终端回执**：走位触发 ⇒ 28；转身触发 ⇒ +GD（ClientChangeDir 恒 true）。
+                self.term_acks.push(MapHandoffTermAck {
+                    actor_id: ack.id,
+                    ok: from.is_none(),
+                });
                 self.counters.refused += 1;
                 if ack.nack == Some(MapHandoffNack::MissingRegistry) {
                     self.counters.nack_missing_registry += 1;
@@ -625,6 +666,10 @@ impl MapHandoffRuntime {
                 );
             } else {
                 self.rollback_source(world, abort.id, from);
+                self.term_acks.push(MapHandoffTermAck {
+                    actor_id: abort.id,
+                    ok: from.is_none(),
+                });
                 self.counters.refused += 1;
             }
         }
@@ -689,6 +734,11 @@ impl MapHandoffRuntime {
                         move_ident,
                     });
                 }
+                // **方案 1 终端回执**：成功 +GD 在簇 + 移动帧**之后**由宿主发出（FRAMES 段消费）。
+                self.term_acks.push(MapHandoffTermAck {
+                    actor_id: c.id,
+                    ok: true,
+                });
                 self.last_commit.insert(key, (c.epoch, tick));
                 self.counters.committed += 1;
                 self.send_commit_ack(c.from, c.id, c.epoch);
@@ -845,6 +895,10 @@ impl MapHandoffRuntime {
         for (id, from) in expired {
             self.pending.remove(&id);
             self.rollback_source(world, id, from);
+            self.term_acks.push(MapHandoffTermAck {
+                actor_id: id,
+                ok: from.is_none(),
+            });
             self.counters.timeout += 1;
             glog!(
                 "WRN",
@@ -933,6 +987,10 @@ impl MapHandoffRuntime {
         };
         let Some(target) = self.layout.owner_of(intent.to_map, intent.x, intent.y) else {
             self.rollback_source(world, intent.actor_id, from);
+            self.term_acks.push(MapHandoffTermAck {
+                actor_id: intent.actor_id,
+                ok: from.is_none(),
+            });
             self.counters.refused += 1;
             glog!(
                 "WRN",
@@ -947,6 +1005,10 @@ impl MapHandoffRuntime {
         };
         if target == self.node {
             self.rollback_source(world, intent.actor_id, from);
+            self.term_acks.push(MapHandoffTermAck {
+                actor_id: intent.actor_id,
+                ok: from.is_none(),
+            });
             self.counters.refused += 1;
             glog!(
                 "WRN",
@@ -958,6 +1020,10 @@ impl MapHandoffRuntime {
         }
         let Some(mut spec) = crate::region_loop::mirror_spec_for(world, intent.actor_id) else {
             self.rollback_source(world, intent.actor_id, from);
+            self.term_acks.push(MapHandoffTermAck {
+                actor_id: intent.actor_id,
+                ok: from.is_none(),
+            });
             self.counters.refused += 1;
             return;
         };
@@ -1251,6 +1317,108 @@ mod tests {
         assert!(src.entities.get(id).is_some(), "nack 后源实体保留");
         assert!(!src.entities.get(id).unwrap().map_handoff_pending);
         assert_eq!(rt_src.counters().refused, 1);
+    }
+
+    /// **ack 次序对齐（卡 `openmir2-map-handoff-ack-order-align`，方案 1）· 运行时回执牙**：
+    /// ① 成功 commit ⇒ 目标区恰一条 `Ok`（宿主 FRAMES 段在簇 + 移动帧之后发 `+GD`）；
+    /// ② nack / 超时 ⇒ 源区恰一条 `Fail`（宿主发 `SM_MOVEFAIL(28)`）；
+    /// ③ 去重：commit 重发幂等、迟到 abort 均不再补发；④ 转身触发（move_ident=0）失败支也推 `Ok`。
+    ///
+    /// 红检：删任一处 `term_acks.push` ⇒ 对应断言红；把 `ok` 取反 ⇒ ①/② 互变红。
+    #[test]
+    fn term_acks_ok_once_after_commit_fail_on_nack_timeout_and_turn_is_ok() {
+        let ok = |id: i32| MapHandoffTermAck {
+            actor_id: id,
+            ok: true,
+        };
+        let fail = |id: i32| MapHandoffTermAck {
+            actor_id: id,
+            ok: false,
+        };
+        // ① 成功轮（走位触发）：commit ⇒ 恰一条 Ok；源区无回执；重发/迟到 abort 不补。
+        let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11);
+        rt_src.tick_top(&mut src, 12);
+        rt_dst.tick_top(&mut dst, 13);
+        assert_eq!(rt_dst.take_term_acks(), vec![ok(id)], "commit 后恰一条 Ok");
+        assert!(rt_src.take_term_acks().is_empty(), "源区成功轮无回执");
+        rt_src.after_phase2(&mut src, 14); // 未读 commit_ack ⇒ 重发 commit
+        rt_dst.tick_top(&mut dst, 15);
+        assert!(
+            rt_dst.take_term_acks().is_empty(),
+            "commit 重发幂等、不双发"
+        );
+        rt_src.abort_after_release(id); // 迟到 abort（EntityGone）
+        rt_dst.tick_top(&mut dst, 16);
+        assert!(rt_dst.take_term_acks().is_empty(), "迟到 abort 不补发");
+        assert!(
+            rt_src.take_term_acks().is_empty(),
+            "abort_after_release 无客户端回执"
+        );
+        // ⑤ 重排队：宿主发现本人还没在本区在线表（迁移 attach 未落）⇒ requeue 后原样取回。
+        rt_dst.requeue_term_acks(vec![ok(id)]);
+        assert_eq!(
+            rt_dst.take_term_acks(),
+            vec![ok(id)],
+            "requeue 后下轮原样取回"
+        );
+        assert_eq!(rt_dst.counters().term_ack_deferred, 1, "暂存计数 +1");
+        rt_dst.requeue_term_acks(Vec::new());
+        assert_eq!(rt_dst.counters().term_ack_deferred, 1, "空回塞不计数");
+
+        // ② nack（缺 registry）：源区恰一条 Fail，且进簇失败不动客户端图。
+        let (mut src, mut dst, mut rt_src, rt_dst, _boxes) = rig();
+        let mut rt_dst = rt_dst;
+        rt_dst.set_test_cluster_ready(&[]);
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11);
+        rt_src.tick_top(&mut src, 12);
+        assert_eq!(
+            rt_src.take_term_acks(),
+            vec![fail(id)],
+            "nack ⇒ 恰一条 Fail"
+        );
+        assert!(rt_dst.take_term_acks().is_empty());
+        assert!(
+            dst.sessions.map_changes().is_empty(),
+            "进簇失败不动客户端图（无簇事件）"
+        );
+
+        // ②′ 超时：源区恰一条 Fail。
+        let (mut src, _dst, mut rt_src, _rt_dst, _boxes) = rig();
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_src.after_phase2(&mut src, 10 + MAP_HANDOFF_TIMEOUT_TICKS + 2);
+        assert_eq!(
+            rt_src.take_term_acks(),
+            vec![fail(id)],
+            "超时 ⇒ 恰一条 Fail"
+        );
+
+        // ④ 转身触发（move_ident=0、from=None）：失败支也推 Ok（oracle ClientChangeDir 恒 true）。
+        let (mut src, mut dst, mut rt_src, rt_dst, _boxes) = rig();
+        let mut rt_dst = rt_dst;
+        rt_dst.set_test_cluster_ready(&[]);
+        let intent = intent_for(&src); // move_ident=0
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11);
+        rt_src.tick_top(&mut src, 12);
+        assert_eq!(rt_src.take_term_acks(), vec![ok(id)], "转身失败支仍回 +GD");
     }
 
     #[test]

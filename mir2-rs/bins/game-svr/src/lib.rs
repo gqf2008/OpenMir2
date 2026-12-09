@@ -19142,7 +19142,16 @@ fn handle_move_cmd(
                     "CM_TURN：actor_id={actor_id} 无展示表 ⇒ 不发 SM_TURN（登记）"
                 ),
             }
-            send_good_tick(online, gates, chr_name);
+            // **ack 次序对齐**：转身触发换图 handoff 时 ack 也延迟到 commit 后（oracle
+            // `ClientChangeDir` → `Walk(RM_TURN)` → EnterAnotherMap 同步，ack 在簇后）；失败支
+            // （from=None）由源区回滚支回 `+GD`（转身本身成功，不补 28）。
+            let turn_handoff_pending = world
+                .entities
+                .get(actor_id)
+                .is_some_and(|e| e.map_handoff_pending);
+            if !turn_handoff_pending {
+                send_good_tick(online, gates, chr_name);
+            }
         }
         _ if ident == mir2_protocol::messages::CM_WALK
             || ident == mir2_protocol::messages::CM_RUN
@@ -19284,24 +19293,29 @@ fn handle_move_cmd(
             // F-2：oracle `ClientWalkXY`/`RunTo`/`HorseRunTo` 的 result 门 = `SpaceMoved ||
             // (CurrX == nX && CurrY == nY)`；移动帧广播已在 `Walk()` 内发出（与本门无关），
             // **只有 result 为真才回 `+GD`**。本仓库无 `SpaceMoved` ⇒ 门退化 `at_target`（登记）。
-            if movewire::move_result_ok(px, py, nx, ny) {
-                send_good_tick(online, gates, chr_name);
-            } else {
-                // 动了但没到请求格（骑乘跑被截断的典型）⇒ oracle 回 RM_MOVEFAIL，客户端据此
-                // 把自身格回滚到服务端认可的位置；不回会让分叉永久累积。
-                send_movefail(
-                    gates,
-                    displays,
-                    world,
-                    actor_id,
-                    socket,
-                    entry.gate_idx,
-                    dir,
-                );
-                glog!(
-                    "DBG",
-                    "移动：actor_id={actor_id} 方向={dir} {steps} 格后 ({px},{py}) != 目标 ({nx},{ny}) ⇒ 不回 +GD，改回 SM_MOVEFAIL(28) reason=other ChrName={chr_name}"
-                );
+            // **ack 次序对齐（卡 `openmir2-map-handoff-ack-order-align`）**：触发换图 handoff 的
+            // 这一拍**不在命令内回 ack**——成功在 commit（簇 + 补移动帧）后由宿主 FRAMES 段回
+            // `+GD`，失败由源区回滚支回 `SM_MOVEFAIL(28)`（oracle EnterAnotherMap 的同步序）。
+            if !handoff_pending {
+                if movewire::move_result_ok(px, py, nx, ny) {
+                    send_good_tick(online, gates, chr_name);
+                } else {
+                    // 动了但没到请求格（骑乘跑被截断的典型）⇒ oracle 回 RM_MOVEFAIL，客户端据此
+                    // 把自身格回滚到服务端认可的位置；不回会让分叉永久累积。
+                    send_movefail(
+                        gates,
+                        displays,
+                        world,
+                        actor_id,
+                        socket,
+                        entry.gate_idx,
+                        dir,
+                    );
+                    glog!(
+                        "DBG",
+                        "移动：actor_id={actor_id} 方向={dir} {steps} 格后 ({px},{py}) != 目标 ({nx},{ny}) ⇒ 不回 +GD，改回 SM_MOVEFAIL(28) reason=other ChrName={chr_name}"
+                    );
+                }
             }
         }
         _ => {}
@@ -25964,9 +25978,16 @@ fn send_good_tick(
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     chr_name: &str,
 ) {
-    let Some(me) = online.find_by_chr(chr_name) else {
-        return;
-    };
+    if let Some(me) = online.find_by_chr(chr_name) {
+        send_good_tick_entry(gates, me);
+    }
+}
+
+/// `+GD` 的单收件人直发段（[`send_good_tick`] / [`send_good_tick_for_actor`] 共用）。
+fn send_good_tick_entry(
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    me: &OnlineEntry,
+) {
     let Some(tx) = route_to_gate(gates, me.gate_idx, me.socket, "回 +GD") else {
         return;
     };
@@ -25974,6 +25995,55 @@ fn send_good_tick(
         socket: me.socket,
         payload: movewire::good_tick_payload(clock::good_tick_i32()),
     });
+}
+
+/// 终端回执的 `+GD`（actor 版）：map handoff commit 后触发者会话已搬到目标区，
+/// 用目标区 `online` 的登记回同一条 gate socket（gate 线在每区注册）。
+///
+/// 返回 `false` = 本区在线表还没该 actor 的登记（迁移 attach 未落）⇒ 调用方暂存重试。
+fn send_good_tick_for_actor(
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    actor_id: i32,
+) -> bool {
+    let Some(me) = online.find_by_actor(actor_id) else {
+        return false;
+    };
+    send_good_tick_entry(gates, me);
+    true
+}
+
+/// **终端客户端回执（卡 `openmir2-map-handoff-ack-order-align`，方案 1）**：在换图簇 + 补移动帧
+/// **之后**消费——`ok ⇒ +GD`；`!ok ⇒ SM_MOVEFAIL(28)`（走位触发失败；oracle
+/// `PlayObject.Message.cs:1063-1071` 的 `result=false ⇒ RM_MOVEFAIL`）。只发给仍在线的本人
+/// （冻结期下线/detach 失败等终态没有回执行）。
+///
+/// 返回值 = 本 tick **发不出去**的 `ok` 回执（本人还没在本区在线表登记）：宿主把它们经
+/// [`map_handoff::MapHandoffRuntime::requeue_term_acks`] 暂存，下个 FRAMES 段重试。
+fn emit_map_handoff_term_acks(
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    displays: &downlink::DisplayTable,
+    acks: Vec<map_handoff::MapHandoffTermAck>,
+) -> Vec<map_handoff::MapHandoffTermAck> {
+    let mut unsent = Vec::new();
+    for a in acks {
+        if a.ok {
+            if !send_good_tick_for_actor(online, gates, a.actor_id) {
+                unsent.push(a);
+            }
+            continue;
+        }
+        let Some(e) = online.find_by_actor(a.actor_id) else {
+            continue;
+        };
+        let dir = world.entities.get(a.actor_id).map_or(0, |en| en.ai.dir);
+        send_movefail(
+            gates, displays, world, a.actor_id, e.socket, e.gate_idx, dir,
+        );
+    }
+    unsent
 }
 
 /// 进图时把本会话写入 52/752 的**输入值**与 52 的**尾字节**打进日志（只读；卡 `openmir2-client-e2e-enter-gaps`）。
@@ -49354,6 +49424,25 @@ impl HostLoop {
                     }
                 }
             }
+            // **ack 次序对齐（卡 `openmir2-map-handoff-ack-order-align`，方案 1）**：终端回执在
+            // 换图簇 + 补移动帧**之后**发出——成功 `+GD`、走位触发失败 `SM_MOVEFAIL(28)`
+            // （oracle 序：EnterAnotherMap 先出簇、`Walk` 置 SpaceMoved 后才 `SendSocket(GetGoodTick)`）。
+            if let Some(h) = self.map_handoff.as_mut() {
+                let unsent = emit_map_handoff_term_acks(
+                    &world,
+                    &online,
+                    &gates,
+                    &displays,
+                    h.take_term_acks(),
+                );
+                // 目标区 commit 时本人可能尚未完成会话迁移 attach（本区在线表无登记）⇒ 暂存到
+                // 下个 FRAMES 段重试；实体已不在世（commit 后断线的极端）不回塞，避免永挂。
+                let keep: Vec<_> = unsent
+                    .into_iter()
+                    .filter(|a| world.entities.get(a.actor_id).is_some())
+                    .collect();
+                h.requeue_term_acks(keep);
+            }
             // **M3⑨-3 帧面残余**：本 tick 的 `World::tick` 已在消息段投递到点自投递消息
             // （`RM_MASTERDIEMUTINY` → `ProcessSlaveMutiny`，`world.rs:565-572`）并落
             // `rec.slave_self_deliveries`；这里补出帧（`RefNameColor`/`RefShowName`）。
@@ -69450,6 +69539,190 @@ break
         assert!(
             !frames.contains(&expected),
             "换图触发步的源区移动帧必须被抑制（目标区 commit 后补）"
+        );
+    }
+
+    /// **ack 次序对齐（卡 `openmir2-map-handoff-ack-order-align`）· 宿主发射牙**：终端回执
+    /// `Ok ⇒ 只发 SendRaw(+GD)`、`Fail ⇒ 只发 SendFrame(SM_MOVEFAIL(28))`、离线者都不发；
+    /// `Ok` 发不出去（本人还没在本区在线表）**不丢**——回塞后登记落区，下个 FRAMES 段补发；
+    /// 源码扫描钉 ①`emit_map_handoff_term_acks` 定义+调用恰 2 处、`take_term_acks()` 恰 1 处；
+    /// ②消费点在 `take_post_moves()` 之后 <3000B（簇 → 移动帧 → 回执 的次序）。
+    ///
+    /// 红检：把 Ok 支改发 28（或删调用点）⇒ 断言/计数红；把消费点挪到 post_moves 前 ⇒ 次序红。
+    #[test]
+    fn map_handoff_term_acks_emit_good_tick_or_movefail_after_post_moves() {
+        use mir2_protocol::messages;
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.open_session("hero");
+        let hero = world
+            .enter_map("hero", new_player_entity("hero".to_string(), 7, 9), 0)
+            .expect("进图");
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            hero,
+            downlink::ActorDisplay::new(2, 6, 111, 0, 0, 255, b"n".to_vec()),
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "a".into(),
+                chr_name: "hero".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: hero,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+
+        // Ok ⇒ +GD（SendRaw），无 28；本人在线 ⇒ 不暂存。
+        let unsent = emit_map_handoff_term_acks(
+            &world,
+            &online,
+            &gates,
+            &displays,
+            vec![map_handoff::MapHandoffTermAck {
+                actor_id: hero,
+                ok: true,
+            }],
+        );
+        let mut raws: Vec<(i32, Vec<u8>)> = Vec::new();
+        let mut frames: Vec<u16> = Vec::new();
+        while let Ok(m) = rx0.try_recv() {
+            match m {
+                SimToGate::SendRaw { socket, payload } => raws.push((socket, payload)),
+                SimToGate::SendFrame { body, .. } => {
+                    frames.push(u16::from_le_bytes([body[4], body[5]]))
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(raws.len(), 1, "Ok 恰一条 +GD");
+        assert_eq!(raws[0].0, 901);
+        assert!(raws[0].1.starts_with(b"+GD/"), "Ok 回执是 +GD");
+        assert!(frames.is_empty(), "Ok 不得发 28");
+        assert!(unsent.is_empty(), "本人在线 ⇒ Ok 回执不暂存");
+
+        // Fail ⇒ 28（SendFrame），无 +GD。
+        let unsent = emit_map_handoff_term_acks(
+            &world,
+            &online,
+            &gates,
+            &displays,
+            vec![map_handoff::MapHandoffTermAck {
+                actor_id: hero,
+                ok: false,
+            }],
+        );
+        raws.clear();
+        frames.clear();
+        while let Ok(m) = rx0.try_recv() {
+            match m {
+                SimToGate::SendRaw { socket, payload } => raws.push((socket, payload)),
+                SimToGate::SendFrame { body, .. } => {
+                    frames.push(u16::from_le_bytes([body[4], body[5]]))
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(frames, vec![messages::SM_MOVEFAIL], "Fail 恰一条 28");
+        assert!(raws.is_empty(), "Fail 不得发 +GD");
+        assert!(
+            unsent.is_empty(),
+            "Fail 支不暂存（重试只服务目标区 online 未登记）"
+        );
+
+        // 离线者：发不出去。`ok` 回执回塞重试（等会话迁移 attach），`fail` 直接丢
+        // （会话真没了；重试没有意义）。
+        let unsent = emit_map_handoff_term_acks(
+            &world,
+            &online,
+            &gates,
+            &displays,
+            vec![
+                map_handoff::MapHandoffTermAck {
+                    actor_id: hero + 100,
+                    ok: true,
+                },
+                map_handoff::MapHandoffTermAck {
+                    actor_id: hero + 100,
+                    ok: false,
+                },
+            ],
+        );
+        assert!(rx0.try_recv().is_err(), "离线者不发任何回执");
+        assert_eq!(unsent.len(), 1, "只回塞 ok 一条（fail 支直接丢）");
+        assert!(unsent[0].ok && unsent[0].actor_id == hero + 100);
+
+        // 发不出去 ⇒ 不丢：回塞后等登记落区（会话迁移 attach 完成），下个 FRAMES 段补发。
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "b".into(),
+                chr_name: "obs".into(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 902,
+                actor_id: hero + 100,
+            },
+        );
+        let unsent2 = emit_map_handoff_term_acks(&world, &online, &gates, &displays, unsent);
+        assert!(unsent2.is_empty(), "登记落区后即可补发（不再回塞）");
+        let mut retried = None;
+        while let Ok(m) = rx0.try_recv() {
+            if let SimToGate::SendRaw { socket, payload } = m {
+                retried = Some((socket, payload));
+            }
+        }
+        let (socket, payload) = retried.expect("重试轮必须发出 +GD（发不出去不丢）");
+        assert_eq!(socket, 902, "回执走本人登记的那条 gate socket");
+        assert!(payload.starts_with(b"+GD/"), "重试补发的是 +GD");
+
+        // 源码扫描：定义 + 调用恰 2 处、消费点恰 1 处且在 post_moves 之后。
+        let src = include_str!("lib.rs");
+        assert_eq!(
+            src.lines().filter(|l| l.trim() == "mod tests {").count(),
+            1,
+            "行级 `mod tests {{` 必须恰一处（生产/测试切分点必须唯一）"
+        );
+        let mut prod_end = None;
+        let mut off = 0usize;
+        for line in src.split_inclusive('\n') {
+            if line.trim() == "mod tests {" {
+                prod_end = Some(off);
+                break;
+            }
+            off += line.len();
+        }
+        let prod = &src[..prod_end.expect("必须有行级 `mod tests {` 切分点（fail-closed）")];
+        assert_eq!(
+            prod.matches("emit_map_handoff_term_acks(").count(),
+            2,
+            "helper 定义 + FRAMES 段调用各一处（删调用 ⇒ 1 ⇒ 红）"
+        );
+        assert_eq!(
+            prod.matches("take_term_acks()").count(),
+            1,
+            "生产恰一处消费终端回执（删调用 ⇒ 0 ⇒ 红）"
+        );
+        assert_eq!(
+            prod.matches("requeue_term_acks(").count(),
+            1,
+            "FRAMES 段回塞调用恰一处（删回塞 ⇒ 0 ⇒ 红；定义在 map_handoff.rs）"
+        );
+        let ack_at = prod
+            .find("take_term_acks()")
+            .expect("终端回执消费点必须在生产面");
+        let pm_at = prod
+            .find("take_post_moves()")
+            .expect("post_moves 消费点必须在生产面");
+        assert!(
+            pm_at < ack_at && ack_at - pm_at < 3000,
+            "终端回执必须紧跟 post_moves 之后（簇 → 移动帧 → +GD/28；实测距 {}B）",
+            ack_at as i64 - pm_at as i64
         );
     }
 
