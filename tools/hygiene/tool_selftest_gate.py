@@ -106,7 +106,10 @@ REGISTRY = [
      ["tools/window/equip_struck_dura_triage.py", "--check"], False),
     ("rc_attribution", ["tools/window/rc_attribution.py", "--selftest"], False),
     # 卡 openmir2-start-mir2-server-wrapper-hang：起栈包装器的四臂矩阵（排水重定向挂 / 安全包装器返回）
-    # + 退出码透传；合成 starter，不占端口。约 45s（两臂各带 15s 挂起观察窗口）。
+    # + 退出码透传；合成 starter，不占端口。**实测 40.5s（--only 单项）/ 两并发各 ~41s**（2026-12-09 新 head）。
+    # 结构最坏 ~160s：B 臂 2×15s（挂起观察窗）+ S 臂 3×25s（每臂墙钟上限 15+10s）+ S4 60s + 余量，
+    # 远小于单项默认 300s 预算，故不进 ITEM_TIMEOUTS。（旧 head 无每臂上限，S 臂排水捕获 ~91s/臂，
+    # 84 实测并发 214.6s；新 head 每臂显式 WaitForExit 上限后不再堆积到门项超时。）
     ("start_wrapper_selftest", ["tools/m2-acceptance/selftest_start_wrapper.ps1"], False),
     ("window_criteria_lint", ["tools/goal/window_criteria_lint.py", "--selftest"], False),
     ("blocked_sources_check", ["tools/window/blocked_sources_check.py", "selftest"], False),
