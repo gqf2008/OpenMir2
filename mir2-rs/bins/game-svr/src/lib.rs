@@ -48060,7 +48060,11 @@ impl HostLoop {
                     // oracle `ProcessQueryQueue` 成功支只把命中包塞进 `LoadPlayDataMap`（`:150-160`）；
                     // **开人**在 `ProcessHumans` 扫待开人表时按**插入序**发生（`WorldServer.cs:495-513`）。
                     // 这里同样两段：本段只入提升表，开人见下方 `opens.process` 扫。
-                    if ident == mir2_protocol::messages::DBR_LOADHUMANRCD && recog == 1 {
+                    // （唯一 `if ident == DBR_LOADHUMANRCD && recog == 1` 锚留给开人分支：静态牙
+                    // `attempt_counter_sits_in_load_reply_branch` 用该锚找 `finish_login`。）
+                    let promotable =
+                        ident == mir2_protocol::messages::DBR_LOADHUMANRCD && recog == 1;
+                    if promotable {
                         if reply.packet.is_empty() {
                             // oracle `data.Length > 0` 门：空包不提升；人留在待开人表等 FailCount。
                             glog!(
