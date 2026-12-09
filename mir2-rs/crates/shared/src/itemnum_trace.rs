@@ -49,8 +49,13 @@ static SINK: Mutex<Option<std::io::LineWriter<std::fs::File>>> = Mutex::new(None
 /// `enable_from_env` 只读一次环境变量（进程生命周期）。
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
+// 卡 `openmir2-rust-toolchain-drift-gate-pin`：1.98.1 clippy（0.1.98）对**已写 `const {}` 初值**的
+// thread_local 报 missing_const_for_thread_local 假阳性（clippy 0.1.99/1.99.0 不报；本初值本就 const）。
+// 取 scoped allow 而非全仓钉 rust-toolchain.toml——不让宿主工具链版本锁死仓库。移除即红：
+// `rustup run stable-x86_64-pc-windows-gnu cargo clippy -p mir2-shared -- -D warnings`。
 thread_local! {
     /// 本线程当前服务的区号（`-1` = 未设）。
+    #[allow(clippy::missing_const_for_thread_local)]
     static ZONE: Cell<i32> = const { Cell::new(-1) };
 }
 
