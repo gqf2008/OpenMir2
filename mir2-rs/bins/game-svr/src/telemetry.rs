@@ -475,8 +475,8 @@ pub fn record_reply_verify_fail() -> Option<String> {
 
 /// 记录「**排水后残留峰值**」（取历史最大值；>0 时返回一行汇总供日志）。
 ///
-/// 口径与 [`REPLY_PENDING_MAX`] 一致：调用点必须在**应答排水块结束处**（`w.outstanding = still;`
-/// 之后、用 `r.len()`），否则读数就不是「真滞留」。历史可比（649 那轮就是它）。
+/// 口径与 [`REPLY_PENDING_MAX`] 一致：调用点必须在**应答排水块结束处**（`w.save_outstanding`
+/// 赋值行之后、用 `r.len()`），否则读数就不是「真滞留」。历史可比（649 那轮就是它）。
 #[must_use]
 pub fn record_reply_pending(pending: u64) -> Option<String> {
     let mut cur = REPLY_PENDING_MAX.load(Relaxed);

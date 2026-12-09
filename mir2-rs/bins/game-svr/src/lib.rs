@@ -41290,7 +41290,7 @@ fn sample_reply_table_at_tick_top(len: u64) -> Option<String> {
 /// **应答排水结束后读数**（真滞留 → `reply_pending_max`，旧语义、历史可比）。
 ///
 /// 口径见 [`telemetry::REPLY_PENDING_MAX`]：`take` 扫过一遍后仍没人取的条数；调用点必须在
-/// `w.save_outstanding = still_saves;` 之后、用 `r.len()`（取档队列已改 oracle 形态，见
+/// 存档排水结束（`w.save_outstanding` 赋值行）之后、用 `r.len()`（取档队列已改 oracle 形态，见
 /// `fetch_promotion`；本读数仍取应答表排水后的滞留数）。
 fn sample_reply_pending_after_drain(len: u64) -> Option<String> {
     telemetry::record_reply_pending(len)
