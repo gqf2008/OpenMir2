@@ -69,6 +69,10 @@ import time
 #: (name, argv 相对仓库根, slow?) —— 顺序即执行顺序；slow 项可被 `--skip` 显式跳过。
 REGISTRY = [
     ("card_window", ["tools/conformance/card_window.py", "--selftest"], True),
+    # 卡 openmir2-map-handoff-failure-arm-injection：窗口 A 判据（自 E:/UserTemp/windowA-package/
+    # scripts/judge_window.py 入仓，来源 sha256 见文件头）；fail 模式含 `--injection route` 注入
+    # 失败臂判据（28/位置/无 +GD/无簇/五段日志阶段）+ 反例牙，离线 selftest <2s。
+    ("judge_window", ["tools/botload/judge_window.py", "--selftest"], False),
     ("card_evidence", ["tools/window/card_evidence.py", "--selftest"], False),
     ("compare_runs", ["tools/conformance/compare_runs.py", "selftest"], False),
     # 卡 openmir2-flaky-shape-checker：runbook §6.1「RNG 流位类差异」形状检查器。
