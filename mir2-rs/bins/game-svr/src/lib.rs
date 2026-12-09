@@ -3646,6 +3646,12 @@ fn spawn_minimal_zone(
                             map_handoff::shared_mailboxes(nodes),
                             zone_shared.registry.clone(),
                         ));
+                    } else {
+                        // 与区 0 同文案（47 P3①）：开关关不是「没注入」，而是「注入后按拒绝处理」。
+                        glog!(
+                            "INF",
+                            "MAP_HANDOFF 关闭（区 {zone_id}）：落点谓词仍注入，跨区换图按拒绝处理（回滚、零帧）；要跨区传送请设 MIR2_MAP_HANDOFF=1"
+                        );
                     }
                 }
                 // **M1a**：区 k 的服务上下文与 `TickIo`（M1a 段集不含 INBOUND/SHUTDOWN，但**用真通道**
@@ -167863,6 +167869,8 @@ mod marry_pose_wiring {
 ///   28 是被挡回包、不是换图帧，不计入本判据；
 /// - 开关开 ⇒ 行为不变（触发步产一条 intent，无本地 `MapChange`）；
 /// - 区内目标 ⇒ 两侧都照常本地换图（谓词不过度拒绝）。
+/// - **越界目标**（布局外坐标，`zone_of == None`）⇒ `Failed`、**不复位**；与 oracle 的
+///   `CellValid→AddToMap 失败→RolledBack 复位` 分属两配置面，登记见设计件 §5.1 D-1。
 ///
 /// 红检（变异牙）：把 `install_zone_router` 的 `set_map_handoff_router` 挪进
 /// `if handoff_enabled` ⇒ `switch_off_refuses_foreign_route_zero_frames` 必红
@@ -167942,6 +167950,47 @@ mod zonek_zk2_tests {
         );
     }
 
+    /// **47 裁定①（越界目标）**：布局外目标（`zone_of == None`；布局装载要求整图覆盖，故只可能来自
+    /// 出图坐标）⇒ `Failed`（前置门失败，**不复位**）：玩家回走前格、零 `MapChange`、拒绝计数 +1。
+    /// 与 oracle 分属两个配置面（oracle `CellValid` 对越界恒 true ⇒ `AddToMap` 失败 ⇒ `RolledBack`
+    /// 并复位；本仓在落点谓词即拒）——登记见设计件 §5.1 D-1（不取 T- 号，数据面不可达）。
+    /// 红检：把注入收回开关内 ⇒ 谓词缺失、退回 map 级恒 true ⇒ 越界目标不再被谓词拒绝，
+    /// 走位结果与 `!rolled_back` 断言至少一处红。
+    #[test]
+    fn out_of_layout_target_is_failed_without_rollback_reset() {
+        // 16×16 图，x=20 越界 ⇒ 不属任何 span（布局仍整图覆盖 0..=15）。
+        let (mut world, id) = world_with_route(20, 5);
+        let lay = layout();
+        map_handoff::install_zone_router(&mut world, 0, &lay, false);
+        let changes_before = world.sessions.map_changes().len();
+        let refusals_before = world.unowned_refusal_count();
+
+        let out = world.step_with_route(id, 0, 1, 1); // (5,4) → (5,5) 踩 route 源格
+
+        assert!(!out.moved, "越界目标 ⇒ 走位失败");
+        assert!(!out.changed_map, "不得换图");
+        assert!(
+            !out.rolled_back,
+            "落点谓词拒绝 = Failed（不复位）；RolledBack 会触发宿主泡点/金币复位支"
+        );
+        let e = world.entities.get(id).expect("实体仍在");
+        assert_eq!((e.x, e.y, e.map_id), (5, 4, 0), "回滚到走前格");
+        assert_eq!(
+            world.sessions.map_changes().len(),
+            changes_before,
+            "零 MapChange"
+        );
+        assert_eq!(
+            world.unowned_refusal_count(),
+            refusals_before + 1,
+            "拒绝计数 +1"
+        );
+        assert!(
+            world.sessions.map_handoff_intents().is_empty(),
+            "开关关不得产 intent"
+        );
+    }
+
     /// 开关开 ⇒ 行为不变：恰一条 intent、无本地 `MapChange`、不涨拒绝计数。
     #[test]
     fn switch_on_keeps_handoff_intent_behavior() {
@@ -167995,9 +168044,18 @@ mod zonek_zk2_tests {
     fn production_injects_router_only_via_zk2_helper() {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
             .expect("读 lib.rs");
+        // 行级精确匹配（与仓内其它静态牙同法）：`trim() == "mod tests {"` 的第一行，
+        // 不依赖前导换行（P3④：旧的「前导换行 + find」切点脆弱）。
         let cut = src
-            .find("\nmod tests {")
-            .expect("顶层 `mod tests {` 切分点");
+            .lines()
+            .scan(0usize, |off, l| {
+                let start = *off;
+                *off += l.len() + 1;
+                Some((start, l))
+            })
+            .find(|(_, l)| l.trim() == "mod tests {")
+            .map(|(pos, _)| pos)
+            .expect("顶层 `mod tests {` 切分点（行级精确）");
         let prod = &src[..cut];
         assert_eq!(
             prod.matches("map_handoff::install_zone_router(").count(),
@@ -168009,6 +168067,64 @@ mod zonek_zk2_tests {
             0,
             "生产面不得绕过 helper 直连 world（防止把注入重新挂回开关）"
         );
+    }
+
+    /// **P2（50 预读）**：两处生产调用点必须**无条件**执行（D-1 的回归形态就是「把
+    /// `install_zone_router` 重新包进 `if handoff_on { }`」——行为测试绕开调用点、纯文本计数
+    /// 也抓不到）。本牙按**缩进块**判定：调用语句连同缩进逐字钉住（rustfmt 下被包进 `if`
+    /// 会 +4 缩进 ⇒ 逐字匹配失配），且语句前 240 字符窗口内不得出现开关守卫。
+    ///
+    /// 可达变异（实测见 patch 证据）：把调用包进 `if handoff_on {` 并正确缩进 ⇒ 本牙红
+    /// （逐字 0 命中）。
+    #[test]
+    fn production_injection_is_unconditional_at_call_sites() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+            .expect("读 lib.rs");
+        let cut = src
+            .lines()
+            .scan(0usize, |off, l| {
+                let start = *off;
+                *off += l.len() + 1;
+                Some((start, l))
+            })
+            .find(|(_, l)| l.trim() == "mod tests {")
+            .map(|(pos, _)| pos)
+            .expect("顶层 `mod tests {` 切分点（行级精确）");
+        let prod = &src[..cut];
+        // 锚 = 行首换行 + 原缩进 + 整条调用 + 行尾换行：被包进 `if` 后缩进 +4 ⇒ 锚逐字失配。
+        // （M2 变异实测教训：**不能**只钉调用子串——12 空格行里仍包含「8 空格 + 调用」子串
+        //  ⇒ 纯子串计数会把 D-1 回归误判为绿。）
+        let pinned = [
+            "                    map_handoff::install_zone_router(&mut st.host.world, node, &layout, handoff_on);",
+            "        map_handoff::install_zone_router(&mut world, node, &h.layout, handoff_on);",
+        ];
+        for call in pinned {
+            let nl = std::char::from_u32(10).expect("LF");
+            let anchored = format!("{nl}{call}{nl}");
+            assert_eq!(
+                prod.matches(&anchored).count(),
+                1,
+                "调用点必须独占一行且保持原缩进（缩进 +4 = 被包进 if 块，D-1 回归）：{call}"
+            );
+            let pos = prod.find(&anchored).expect("上面已断言存在");
+            // 前 240 字符窗口：按字符边界回退（直接 `pos - 240` 会切进多字节 UTF-8）。
+            let win_start = prod[..pos]
+                .char_indices()
+                .rev()
+                .nth(239)
+                .map_or(0, |(i, _)| i);
+            let win = &prod[win_start..pos];
+            for needle in [
+                "if handoff_on",
+                "if handoff_enabled",
+                "if map_handoff::enabled_from_env",
+            ] {
+                assert!(
+                    !win.contains(needle),
+                    "调用点前 240 字符内出现开关守卫 {needle:?} ⇒ 注入被条件化（D-1 回归）"
+                );
+            }
+        }
     }
 
     /// 宿主级（47 预读①）：`handle_move_cmd` 的 **CM_TURN 原地臂**同样走 ZK-2 谓词与拒绝日志。
