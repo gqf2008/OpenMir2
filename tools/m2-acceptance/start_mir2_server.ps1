@@ -136,6 +136,19 @@
   # -ResetStalePid 仅作显式确认（判定依据相同，不放宽任何一条）。
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/m2-acceptance/start_mir2_server.ps1 -ResetStalePid
 #>
+# ---------------------------------------------------------------------------
+# **调用方约定（卡 openmir2-start-mir2-server-wrapper-hang，2026-12-09 实测）**：
+# 本脚本起栈后会**返回并打印 `MIR2_SERVER_STACK_OK`**，但它拉起的角色进程是**长期存活的孙进程**。
+# 调用方**不得**用排水式重定向捕获本脚本输出：
+#     & pwsh -NoProfile -File start_mir2_server.ps1 … 1> out.log 2> err.log     # ← 永挂
+# PowerShell 对原生命令的 `>` 重定向是「管道 + 排水线程等 EOF」；孙进程持有该句柄 ⇒ EOF 不到来。
+# 实测：`-NoExitWatch` 也无效（它只关掉 exit-watch watcher，角色孙进程仍在）——根因是**句柄继承**，
+# 不是 watcher。正确用法是两个之一：
+#   1) `tools/m2-acceptance/start_mir2_server_safe.ps1`（推荐；内部 `Start-Process -Wait -Redirect*`，
+#      实测 5s 返回，退出码透传）；或
+#   2) 自行 `Start-Process pwsh -ArgumentList ... -RedirectStandardOutput/-RedirectStandardError -Wait`。
+# 牙：`tools/m2-acceptance/selftest_start_wrapper.ps1`（四臂矩阵 B0/B1 挂、S0/S1 返回 + 退出码透传）。
+# ---------------------------------------------------------------------------
 param(
   [string]$Root = 'E:\MirServer',
   [string]$ServerExe = '',
