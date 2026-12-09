@@ -163,8 +163,12 @@ impl QueryQueue {
         mut on_give_up: impl FnMut(i32),
     ) -> Vec<(i32, T)> {
         let mut promoted = Vec::new();
+        // 单次调用只处理**入口时已在队**的条目一次（miss 回队尾后本拍不再碰）：oracle 一次调用
+        // 只出队 1 条；容量档把它放大成「入口队长」。否则 miss 回队尾 + 无限 cap 会在同一拍里
+        // 把同一条反复轮询到 `QueryCount>=60` 并立刻放弃（回包还没到就误判）。
+        let budget = mode.drain_cap.min(self.queue.len());
         let mut dequeued = 0usize;
-        while dequeued < mode.drain_cap {
+        while dequeued < budget {
             let Some(item) = self.queue.pop_front() else {
                 break;
             };
@@ -469,6 +473,28 @@ mod tests {
         );
         assert_eq!(p, vec![(20, 9)], "轮询后命中 20");
         assert_eq!(q.snapshot(), vec![(10, 2)], "10 第二次 miss ⇒ 计数 2");
+    }
+
+    /// 容量档**单拍每条只处理一次**：无回包时不得在同一个 `process` 调用里把同一条反复轮询
+    /// 到 `QueryCount>=60` 而立刻放弃（该 bug 曾让容量档在回包未到时秒弃所有取档）。
+    #[test]
+    fn capacity_processes_each_pending_once_per_call_without_spinning_to_give_up() {
+        let mut q = QueryQueue::new();
+        for qid in 0..3 {
+            q.enqueue(qid);
+        }
+        let mut gave_up = 0u32;
+        let p = q.process(QueueMode::CAPACITY, |_| None::<u8>, |_| gave_up += 1);
+        assert!(p.is_empty());
+        assert_eq!(gave_up, 0, "无回包不得在同一拍触发 QueryCount-60 放弃");
+        assert_eq!(
+            q.snapshot(),
+            vec![(0, 1), (1, 1), (2, 1)],
+            "每条 miss 每拍只 +1（回队尾后本拍不再碰）"
+        );
+        let _ = q.process(QueueMode::CAPACITY, |_| None::<u8>, |_| gave_up += 1);
+        assert_eq!(q.snapshot(), vec![(0, 2), (1, 2), (2, 2)], "第二拍再 +1");
+        assert_eq!(gave_up, 0);
     }
 
     /// `QueryCount >= 60` ⇒ 放弃（丢弃 + 回调；oracle `:139-143`）。
