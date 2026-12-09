@@ -54,6 +54,7 @@ pub mod config;
 mod dbclient;
 mod eat_move;
 mod enter;
+mod fetch_promotion;
 mod gamegold;
 mod gate_backpressure;
 mod gate_criticality;
@@ -4139,7 +4140,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         req_tx: db_req_tx,
         next_query_id: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         replies: db_replies,
-        outstanding: Vec::new(),
+        query_queue: fetch_promotion::QueryQueue::new(),
+        opens: fetch_promotion::OpenProcessor::new(),
         save_outstanding: Vec::new(),
     };
 
@@ -5880,6 +5882,18 @@ async fn run_inner(args: &[String]) -> Result<()> {
 ///
 /// 目前把事件**分类记录**（世界侧的会话/命令映射、取角色进世界是 S2b-3），但 tick 循环与"唯一所有者"这条纪律走真路径。
 /// sim 侧用到的 DB 接线（没配 DB 时传 `None` ⇒ 读档恒走"取数失败"支）。
+/// 一次取档在途的宿主键（oracle `UserOpenInfo.LoadUser` 的字段集；开人/踢人与 WRN 用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingOpenKey {
+    socket: i32,
+    gate_idx: i32,
+    soft_version_date: i32,
+    session_id: i32,
+    pay_ment: i32,
+    account: String,
+    chr_name: String,
+}
+
 #[derive(Debug)]
 struct DbWiring {
     state: dbclient::DbLinkState,
@@ -5887,7 +5901,9 @@ struct DbWiring {
     next_query_id: std::sync::Arc<std::sync::atomic::AtomicI32>,
     /// 收侧汇总（分帧 + 签名 + 查询表），由 DB 链路任务与 sim 线程共享。
     replies: std::sync::Arc<std::sync::Mutex<dbclient::DbReplies>>,
-    /// 已发出、还没取走的 `(query_id, socket, gate_idx, soft_version_date, session_id, account)`——socket 用于回复到达后把该槽标进世界，
+    /// **卡 `openmir2-dbsrv-fetch-promotion-throughput` 后**：取档在途的宿主键字段集从旧
+    /// `outstanding` 元组搬进 `PendingOpenKey`（`opens` 的元素）；下列各字段语义不变——
+    /// socket 用于回复到达后把该槽标进世界，
     /// `gate_idx` 用于把标记/踢人**路由回该用户的网关线**（oracle 每个 GameGate 连接一套 `SessionUser` 表，
     /// `ChannelMessageHandler.cs:318-322` 的 `gateUser` 属该连接；各网关的 socket 号可重复 ⇒ 不能「随便挑一个」）。
     /// `soft_version_date` = `LoadDBInfo.SoftVersionDate`（oracle `PlayObject.SoftVersionDateEx` 的来源，
@@ -5896,7 +5912,12 @@ struct DbWiring {
     /// 在线表（账号级顶号 `KickUser` 按 `Account`/`SessionID` 匹配）。
     /// `pay_ment` = `LoadDBInfo.PayMent`（`PlayObject.cs:1168-1171` 的覆盖前值；登录第四条
     /// `SysMsg` 的门需要它）。
-    outstanding: Vec<(i32, i32, i32, i32, i32, i32, String)>,
+    /// **卡 `openmir2-dbsrv-fetch-promotion-throughput`**：oracle `QueryProcessList` 状态机
+    /// （`PlayerDataService.cs:18`）：miss 回队尾、`QueryCount>=60` 放弃；容量档一次排空（T-*）。
+    query_queue: fetch_promotion::QueryQueue,
+    /// oracle `LoadPlayList` 的取档半边（`WorldServer.cs:495-513`）：`QueryId → FailCount`，
+    /// 键 = 原 `outstanding` 元组的宿主字段集（回复到达 / 判失败 / 开人时用）。
+    opens: fetch_promotion::OpenProcessor<fetch_promotion::PendingOpenKey>,
     /// 已发出、还没取走的**存档**应答 `(query_id, ChrName)`（`DBR_SAVEHUMANRCD(1102)` 或失败时的
     /// `DBR_LOADHUMANRCD(1100)`）——取走时同步 `FrontEngine.end_save`（oracle `RemoveSaveList`
     /// 的时机就是「应答回来」，`WorldServer.cs:1091` ↔ 进世界守卫 `:203`）。
@@ -41269,7 +41290,8 @@ fn sample_reply_table_at_tick_top(len: u64) -> Option<String> {
 /// **应答排水结束后读数**（真滞留 → `reply_pending_max`，旧语义、历史可比）。
 ///
 /// 口径见 [`telemetry::REPLY_PENDING_MAX`]：`take` 扫过一遍后仍没人取的条数；调用点必须在
-/// `w.outstanding = still;` 之后、用 `r.len()`。
+/// `w.save_outstanding = still_saves;` 之后、用 `r.len()`（取档队列已改 oracle 形态，见
+/// `fetch_promotion`；本读数仍取应答表排水后的滞留数）。
 fn sample_reply_pending_after_drain(len: u64) -> Option<String> {
     telemetry::record_reply_pending(len)
 }
@@ -47917,15 +47939,22 @@ impl HostLoop {
                             // 排队成功 ≠ 写出（卡 `openmir2-db-write-stall`）：记录「已排队未写出」，
                             // 由 `run_db_link` 在 write_all+flush 成功后递减。
                             telemetry::record_db_enqueued(clock::now_ms());
-                            w.outstanding.push((
+                            // **卡 `openmir2-dbsrv-fetch-promotion-throughput`**：请求发出即进
+                            // oracle 形态的两张表——`QueryProcessList`（轮询提升）与取档待开人
+                            // （`UserOpenInfo`：QueryId + FailCount）。
+                            w.query_queue.enqueue(qid);
+                            w.opens.add(
+                                fetch_promotion::PendingOpenKey {
+                                    socket: info.socket_id,
+                                    gate_idx: info.gate_idx,
+                                    soft_version_date: info.soft_version_date,
+                                    session_id: info.session_id,
+                                    pay_ment: info.pay_ment,
+                                    account: info.account.clone(),
+                                    chr_name: info.chr_name.clone(),
+                                },
                                 qid,
-                                info.socket_id,
-                                info.gate_idx,
-                                info.soft_version_date,
-                                info.session_id,
-                                info.pay_ment,
-                                info.account.clone(),
-                            ));
+                            );
                             Some(qid)
                         }
                         Err(_) => {
@@ -47975,13 +48004,19 @@ impl HostLoop {
             // 收侧轮询：已发出且应答已到的查询（`GetDataSrvMessage` `:32-48` 命中即移除）
             if let Some(w) = &mut db {
                 let replies = std::sync::Arc::clone(&w.replies);
-                let mut r = replies.lock().expect("DB 应答表锁被毒化");
-                let mut still = Vec::new();
-                for (qid, socket, gate_idx, soft_version_date, session_id, pay_ment, account) in
-                    std::mem::take(&mut w.outstanding)
-                {
-                    match r.take(qid) {
-                        Some(reply) => {
+                // **卡 `openmir2-dbsrv-fetch-promotion-throughput`**：读侧提升照 oracle
+                // `ProcessQueryQueue` 形态——本 tick 按容量档排空 query 队列（批量出队 = T-* 登记
+                // 偏离；oracle 是 500ms 一次、一次一条），**短持锁**只做 `take`；解析/开人在锁外
+                // （旧实现整段开人都在锁内，DB 读任务会被长解析堵住）。
+                let promoted = {
+                    let mut r = replies.lock().expect("DB 应答表锁被毒化");
+                    w.query_queue.process(
+                        fetch_promotion::QueueMode::CAPACITY,
+                        |qid| r.take(qid),
+                        |qid| glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}"),
+                    )
+                };
+                for (qid, reply) in promoted {
                             // **匹配到等待者**（取档循环 take 命中）：`reply_matched` 与 `reply_consumed`
                             // 一起把「fed 了但没到 attempt」切干净（卡 `openmir2-entry-gap-buckets`）。
                             telemetry::record_reply_matched();
@@ -47997,6 +48032,53 @@ impl HostLoop {
                                 "INF",
                                 "收到角色数据 queryId={qid} Ident={ident} Recog={recog}"
                             );
+                            // **fetch-promotion**：应答已从表里取走（oracle `GetDataSrvMessage`
+                            // 命中即移除）；开人由待开人表持有。孤儿应答（人已判失败/已断线/
+                            // 从未登记）照 oracle 同效丢弃。判失败**先于**用数据（`:501-513`）。
+                            let Some(open) = w.opens.take(qid) else {
+                                glog!(
+                                    "WRN",
+                                    "取档应答孤儿（无待开人）queryId={qid} Ident={ident} Recog={recog} ⇒ 丢弃"
+                                );
+                                continue;
+                            };
+                            if open.fail_count >= fetch_promotion::FAIL_COUNT_LIMIT {
+                                glog!("WRN", "获取玩家数据[{}]失败. queryId={qid}", open.key.chr_name);
+                                if let Some(tx) =
+                                    route_to_gate(&gates, open.key.gate_idx, open.key.socket, "取档失败")
+                                {
+                                    let _ = tx.send(SimToGate::KickUser {
+                                        socket: open.key.socket,
+                                    });
+                                }
+                                continue;
+                            }
+                            let promotable = ident == mir2_protocol::messages::DBR_LOADHUMANRCD
+                                && recog == 1;
+                            if !promotable {
+                                // oracle：数据照丢弃、人留在 `LoadPlayList`（等 FailCount）；
+                                // 链里的 `else if` 记录分支照跑（recog!=1 的桶不丢）。
+                                w.opens
+                                    .add_with_fail_count(open.key.clone(), qid, open.fail_count);
+                            } else if reply.packet.is_empty() {
+                                // oracle `data.Length > 0` 门：空包不提升；人放回等 FailCount。
+                                glog!(
+                                    "WRN",
+                                    "取档应答空包（data.Length==0，oracle 不提升）queryId={qid} ⇒ 丢弃数据，人保留"
+                                );
+                                w.opens
+                                    .add_with_fail_count(open.key.clone(), qid, open.fail_count);
+                                continue;
+                            }
+                            let PendingOpenKey {
+                                socket,
+                                gate_idx,
+                                soft_version_date,
+                                session_id,
+                                pay_ment,
+                                account,
+                                chr_name: _,
+                            } = open.key;
                             // `PlayerDataService.cs:150`：`nIdent == DBR_LOADHUMANRCD && nRecog == 1 && data.Length > 0`
                             if ident == mir2_protocol::messages::DBR_LOADHUMANRCD && recog == 1 {
                                 // **L2-5 ③ 段 1b**：切片开 ⇒ 先定区再选 ctx；未切片 ⇒ `slicing_host` 为 None
@@ -48275,20 +48357,28 @@ impl HostLoop {
                                 );
                                 }
                             }
-                        }
-                        None => still.push((
-                            qid,
-                            socket,
-                            gate_idx,
-                            soft_version_date,
-                            session_id,
-                            pay_ment,
-                            account,
-                        )),
+                }
+                // **fetch-promotion ②**：oracle `ProcessHumans` 的取档半边——还没回包的待开人
+                // 每拍 `FailCount+1`，到 50 记失败并踢（`WorldServer.cs:501-513`；oracle 50ms 定时器
+                // + `>200ms` 门 ⇒ ≈250ms/拍，本仓 tick=200ms，同一量级）。
+                let mut opens = std::mem::take(&mut w.opens);
+                let mut failed_opens = Vec::new();
+                let _entered = opens.process(
+                    world.clock_ms,
+                    |_| None::<()>,
+                    |key, qid| failed_opens.push((key.clone(), qid)),
+                );
+                w.opens = opens;
+                debug_assert!(_entered.is_empty(), "本调用点不喂提升表（提升在读侧即开人）");
+                for (key, qid) in failed_opens {
+                    glog!("WRN", "获取玩家数据[{}]失败. queryId={qid}", key.chr_name);
+                    if let Some(tx) = route_to_gate(&gates, key.gate_idx, key.socket, "取档失败") {
+                        let _ = tx.send(SimToGate::KickUser { socket: key.socket });
                     }
                 }
                 // 存档应答（`DBR_SAVEHUMANRCD(1102)` / 失败的 `DBR_LOADHUMANRCD(1100)`）：取走并记日志。
                 // 只有成功应答才复位 in-save（`apply_save_reply`，照 oracle `ProcessSaveQueue`）。
+                let mut r = replies.lock().expect("DB 应答表锁被毒化");
                 let mut still_saves = Vec::new();
                 for (qid, chr) in std::mem::take(&mut w.save_outstanding) {
                     match r.take(qid) {
@@ -48307,7 +48397,6 @@ impl HostLoop {
                     }
                 }
                 w.save_outstanding = still_saves;
-                w.outstanding = still;
                 // **排水后残留**（卡 `openmir2-tick-starvation` 复核分流）：`reply_pending_max` 的旧语义
                 // ——`take` 扫过一遍后仍没人取的条数（真滞留），供与历史窗口横比。顶部采样是另一个
                 // 量（`reply_table_max` = 到达积压），两者**不得同源**。
@@ -71517,7 +71606,8 @@ break
             req_tx: tx,
             next_query_id: Arc::new(AtomicI32::new(0)),
             replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
-            outstanding: Vec::new(),
+            query_queue: fetch_promotion::QueryQueue::new(),
+            opens: fetch_promotion::OpenProcessor::new(),
             save_outstanding: Vec::new(),
         });
         let mut engine = load::FrontEngine::new();
@@ -71627,7 +71717,8 @@ break
             req_tx: tx,
             next_query_id: Arc::new(AtomicI32::new(0)),
             replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
-            outstanding: Vec::new(),
+            query_queue: fetch_promotion::QueryQueue::new(),
+            opens: fetch_promotion::OpenProcessor::new(),
             save_outstanding: Vec::new(),
         });
         let mut engine = load::FrontEngine::new();
@@ -71829,7 +71920,8 @@ break
                 req_tx: tx,
                 next_query_id: Arc::new(std::sync::atomic::AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
-                outstanding: Vec::new(),
+                query_queue: fetch_promotion::QueryQueue::new(),
+                opens: fetch_promotion::OpenProcessor::new(),
                 save_outstanding: Vec::new(),
             },
             rx,
@@ -84944,7 +85036,8 @@ SendRefMsgRange=15
                 req_tx: tx,
                 next_query_id: Arc::new(AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
-                outstanding: Vec::new(),
+                query_queue: fetch_promotion::QueryQueue::new(),
+                opens: fetch_promotion::OpenProcessor::new(),
                 save_outstanding: Vec::new(),
             });
             (db, rx)
