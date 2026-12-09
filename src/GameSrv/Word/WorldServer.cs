@@ -535,6 +535,7 @@ namespace GameSrv.Word
                                 KickOnlineUser(userOpenInfo.ChrName);
                                 ListOfGateIdx.Add(userOpenInfo.LoadUser.GateIdx);
                                 ListOfSocket.Add(userOpenInfo.LoadUser.SocketId);
+                                LoadPlayerQueue.Add(i); //T-341 踢人档同等入删除集合，否则 :539 的 null 槽永不回收
                             }
                             LoadPlayList[i] = null;
                         }
