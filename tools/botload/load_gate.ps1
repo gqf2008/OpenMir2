@@ -720,6 +720,161 @@ if ($SelfTestProductionRc -ne "") {
     Exit-WithGateResult
 }
 
+# ---- 卡 `openmir2-churn-rig-account-name-limit`：账号名 oracle 上限（4..=12）----
+# 上限双锚：C# `src/GameGate/Services/ClientSession.cs:1092`（`sAccount.Length >= 4 && <= 12`）
+# 与 Rust `mir2-rs/bins/game-gate/src/login.rs:131`（`(4..=12)`）同判定；BotSrv 再对 LoginAccount
+# 追加序号（`AppService.cs:264-266`：`LoginId = LoginAccount + g_nLoginIndex`、`ChrName = LoginId`）
+# ⇒ 装置侧必须按**实际最大序号位数**预算最终名字长度（角色名与帐号同值 ⇒ 角色名上限 3..=14 自动满足）。
+# **字符集口径（P3-followup）**：oracle 两锚**只查长度**、不判字符集；本预检额外要求 `[A-Za-z0-9]+`
+# ⇒ **严于 oracle**：含 `-`/`_` 等字符的 -Prefix 会被预检拒（rc=2；README「-Prefix 限定」同口径）。
+$AccountNameMin = 4
+$AccountNameMax = 12
+
+function Test-AccountNameShape([string]$Name) {
+    if ($Name.Length -lt $AccountNameMin) { return $false }
+    if ($Name.Length -gt $AccountNameMax) { return $false }
+    return ($Name -match '^[A-Za-z0-9]+$')
+}
+
+function Get-ChurnAccountBase([string]$Pfx, [int]$Count) {
+    # churn 组用独立账号基名（以字母结尾 ⇒ 与稳态 `<Prefix>+数字` 不重号）。
+    # 后缀按 churn > ch > c 的顺序取最长的装得下的；都装不下则截断前缀后接 "c"。
+    if ($Count -le 0) { return ($Pfx + "churn") }   # 不启用 churn：保持旧值，稳态行为不变
+    $digits = ([string]($Count - 1)).Length
+    $budget = $AccountNameMax - $digits
+    foreach ($tag in @("churn", "ch", "c")) {
+        if (($Pfx.Length + $tag.Length) -le $budget) { return ($Pfx + $tag) }
+    }
+    $keep = $budget - 1
+    if ($keep -lt 0) { $keep = 0 }
+    if ($keep -gt $Pfx.Length) { $keep = $Pfx.Length }
+    return ($Pfx.Substring(0, $keep) + "c")
+}
+
+function Get-AccountNamePlan([string]$Pfx, [int[]]$Tiers, [int]$ChurnCount, [string]$ChurnBase) {
+    $names = New-Object System.Collections.ArrayList
+    foreach ($t in @($Tiers)) {
+        for ($i = 0; $i -lt $t; $i++) {
+            [void]$names.Add([pscustomobject]@{ role = "steady"; name = ($Pfx + [string]$i) })
+        }
+    }
+    if ($ChurnCount -gt 0) {
+        for ($i = 0; $i -lt $ChurnCount; $i++) {
+            [void]$names.Add([pscustomobject]@{ role = "churn"; name = ($ChurnBase + [string]$i) })
+        }
+    }
+    return $names
+}
+
+# P3-followup ②：文档/注释口径静态牙。返回失败清单（空 = 绿）。
+# needle 一律**运行时拼接** ⇒ 钉子代码自己写的字面量不会让断言恒真（改坏必红）。
+# 读文件用显式 UTF8（PS5.1 的 Get-Content 对无 BOM UTF-8 会按 ANSI 解，中文 needle 会恒假）。
+function Get-AccountNameDocFailures([string]$ScriptPath, [string]$ReadmePath) {
+    $fails = @()
+    $scriptText = ""
+    $readmeText = ""
+    try { $scriptText = [System.IO.File]::ReadAllText($ScriptPath, [System.Text.Encoding]::UTF8) }
+    catch { $fails += ("文档牙读脚本失败：" + $_.Exception.Message) }
+    try { $readmeText = [System.IO.File]::ReadAllText($ReadmePath, [System.Text.Encoding]::UTF8) }
+    catch { $fails += ("文档牙读 README 失败：" + $_.Exception.Message) }
+    # 正/负 needle 拆分书写：钉代码里不出现整串 ⇒ Contains 不会因钉子自身而恒真。
+    $anchorOk = "src/GameGate/Services/ClientSession.cs" + ":1092"
+    $anchorBad = "src/M2Server/ClientSession.cs" + ":1092"   # 旧锚（负例，出现即红）
+    $onlyLen = "只查" + "长度"
+    $strictMark = "严于 " + "oracle"
+    $rejectMark = "会被预检" + "拒"
+    $readmeNeg = "-Prefix ab -Tiers 3 " + "-ChurnCount 32"
+    $countMark = "digits=2、" + "11 字符"
+    $countOld = "loadbotch99 = 12 " + "顶格"
+    if (-not $scriptText.Contains($anchorOk)) { $fails += ("脚本注释缺 oracle 锚 " + $anchorOk) }
+    if ($scriptText.Contains($anchorBad)) { $fails += ("脚本注释仍含旧锚 " + $anchorBad) }
+    if (-not $readmeText.Contains($anchorOk)) { $fails += ("README 缺 oracle 锚 " + $anchorOk) }
+    if ($readmeText.Contains($anchorBad)) { $fails += ("README 仍含旧锚 " + $anchorBad) }
+    if (-not ($scriptText.Contains($onlyLen) -and $scriptText.Contains($strictMark))) { $fails += "脚本注释缺字符集口径差异（oracle 只查长度 / 本预检严于 oracle）" }
+    if (-not ($readmeText.Contains($onlyLen) -and $readmeText.Contains($strictMark))) { $fails += "README 缺字符集口径差异（oracle 只查长度 / 本预检严于 oracle）" }
+    if (-not $readmeText.Contains($rejectMark)) { $fails += "README 缺 -Prefix 含 -/_ 会被预检拒 的限定" }
+    if (-not $readmeText.Contains($readmeNeg)) { $fails += "README 负例缺 -ChurnCount 32" }
+    if (-not $scriptText.Contains($countMark)) { $fails += "Count=100 注释口径缺失（应为 digits=2、11 字符）" }
+    if ($scriptText.Contains($countOld)) { $fails += "Count=100 注释仍是旧口径（12 顶格）" }
+    # 次序牙（P3-followup ①）：预检执行必须在 OutDir 默认创建之前 ⇒ 红灯跑不留空 load-<ts>/。
+    $preNeedle = '$churnAccountBase = ' + 'Get-ChurnAccountBase $Prefix'
+    $outNeedle = 'if ($OutDir ' + '-eq "") {'
+    $preIdx = $scriptText.IndexOf($preNeedle)
+    $outIdx = $scriptText.IndexOf($outNeedle)
+    if ($preIdx -lt 0) { $fails += "找不到预检执行点（静态牙 fail-closed）" }
+    if ($outIdx -lt 0) { $fails += "找不到 OutDir 默认创建点（静态牙 fail-closed）" }
+    if ($preIdx -ge 0 -and $outIdx -ge 0 -and $preIdx -gt $outIdx) { $fails += "预检执行点在 OutDir 创建之后（红灯会留空目录）" }
+    return $fails
+}
+
+if ($SelfTestAccountNames) {
+    $stFails = @()
+    # ① 修复前命名（<Prefix>churn+序号）：loadbotchurn0=13 / …31=14 ⇒ 必红，且红在该名字上。
+    $oldBase = "loadbotchurn"
+    $oldPlan = Get-AccountNamePlan "loadbot" @(200) 32 $oldBase
+    $oldBad = @($oldPlan | Where-Object { -not (Test-AccountNameShape $_.name) })
+    if ($oldBad.Count -ne 32) { $stFails += ("旧 churn 基名应 32/32 全红，实得 " + $oldBad.Count) }
+    if (@($oldBad | Where-Object { $_.name -eq "loadbotchurn0" -and $_.name.Length -eq 13 }).Count -ne 1) { $stFails += "旧名 loadbotchurn0 应为 13 字符且判红" }
+    if (@($oldBad | Where-Object { $_.name -eq "loadbotchurn31" -and $_.name.Length -eq 14 }).Count -ne 1) { $stFails += "旧名 loadbotchurn31 应为 14 字符且判红" }
+    # ② 默认 Prefix：新基名 loadbotch ⇒ loadbotch0(10)/loadbotch31(11) 全绿
+    $newBase = Get-ChurnAccountBase "loadbot" 32
+    if ($newBase -ne "loadbotch") { $stFails += ("默认前缀 churn 基名应为 loadbotch，实得 " + $newBase) }
+    $newPlan = Get-AccountNamePlan "loadbot" @(200) 32 $newBase
+    if (@($newPlan | Where-Object { -not (Test-AccountNameShape $_.name) }).Count -ne 0) { $stFails += "默认前缀新基名不得有越界名" }
+    if (($newBase + "31").Length -gt $AccountNameMax) { $stFails += ("loadbotch31 超上限：" + ($newBase + "31").Length) }
+    # ③ -Prefix ch（1d 窗用例）：chchurn0..31 ⇒ chchurn31=9
+    $chBase = Get-ChurnAccountBase "ch" 32
+    if ($chBase -ne "chchurn") { $stFails += ("-Prefix ch 的 churn 基名应为 chchurn，实得 " + $chBase) }
+    if ((($chBase + "31").Length) -gt $AccountNameMax) { $stFails += "chchurn31 超上限" }
+    # ④ ChurnCount=100（序号位数 2：最大序号 99）：loadbotch99 = 11 字符（digits=2、11 字符，≤12）
+    $c100 = Get-ChurnAccountBase "loadbot" 100
+    if (($c100 + "99").Length -ne 11) { $stFails += ("Count=100 应为 11 字符（digits=2），实得 " + ($c100 + "99").Length) }
+    if (($c100 + "99").Length -gt $AccountNameMax) { $stFails += ("ChurnCount=100 生成名超上限：" + ($c100 + "99")) }
+    $c100ch = Get-ChurnAccountBase "ch" 100
+    if (($c100ch + "99").Length -gt $AccountNameMax) { $stFails += ("-Prefix ch + ChurnCount=100 生成名超上限：" + ($c100ch + "99")) }
+    # ⑤ 长度边界：3 红 / 4 绿 / 12 绿 / 13 红；非法字符红
+    if (Test-AccountNameShape "abc") { $stFails += "3 字符应红" }
+    if (-not (Test-AccountNameShape "abcd")) { $stFails += "4 字符应绿" }
+    if (-not (Test-AccountNameShape "abcdefghijkl")) { $stFails += "12 字符应绿" }
+    if (Test-AccountNameShape "abcdefghijklm") { $stFails += "13 字符应红" }
+    if (Test-AccountNameShape "ab-cd") { $stFails += "非法字符应红" }
+    # ⑥ 稳态默认口径全绿（loadbot0..999）
+    $steadyBad = @(0..999 | ForEach-Object { "loadbot" + ([string]$_) } | Where-Object { -not (Test-AccountNameShape $_) })
+    if ($steadyBad.Count -ne 0) { $stFails += ("稳态默认前缀有 " + $steadyBad.Count + " 个越界名") }
+    # ⑦ 文档/口径静态牙（P3-followup ②）与预检次序牙（P3-followup ①）。
+    $docFails = Get-AccountNameDocFailures -ScriptPath $PSCommandPath -ReadmePath (Join-Path $PSScriptRoot "README.md")
+    foreach ($df in $docFails) { $stFails += $df }
+    if ($stFails.Count -gt 0) {
+        $stFails | ForEach-Object { Write-Output ("  SELFTEST_ACCOUNT_NAMES FAIL: " + $_) }
+        Write-Output "SELFTEST_ACCOUNT_NAMES RED"
+        exit 1
+    }
+    Write-Output "SELFTEST_ACCOUNT_NAMES GREEN: 旧 loadbotchurn0/31(13/14) 必红；默认基名 loadbotch(≤11)、-Prefix ch 基名 chchurn(≤9)、Count=100(11 字符) 全绿；边界 3红/4绿/12绿/13红；非法字符红；稳态 loadbot0..999 全绿；文档口径/锚路径/预检次序牙全绿"
+    exit 0
+}
+
+# 构建/起栈之前的 fail-fast 预检（卡 `openmir2-churn-rig-account-name-limit`）：按本次实际
+# Tiers/ChurnCount/Prefix 生成全部账号名；任一越界 ⇒ 打印清单并 rc=2，零进程。
+# 位置在 `$OutDir` 默认创建之前（P3-followup ①）：红灯跑不留空 `tests/loadgate/load-<ts>/`。
+$churnAccountBase = Get-ChurnAccountBase $Prefix $ChurnCount
+$accountPlan = Get-AccountNamePlan $Prefix $TierList $ChurnCount $churnAccountBase
+$accountBad = @($accountPlan | Where-Object { -not (Test-AccountNameShape $_.name) })
+$accountMaxLen = @($accountPlan | ForEach-Object { $_.name.Length } | Measure-Object -Maximum).Maximum
+Write-Output ("ACCOUNT_PRECHECK prefix=" + $Prefix + " churn_base=" + $churnAccountBase + " tiers=" + ($TierList -join ",") +
+              " churn_count=" + $ChurnCount + " names=" + $accountPlan.Count + " maxlen=" + $accountMaxLen +
+              " limit=" + $AccountNameMin + ".." + $AccountNameMax)
+if ($accountBad.Count -gt 0) {
+    foreach ($b in ($accountBad | Select-Object -First 20)) {
+        Write-Output ("ACCOUNT_PRECHECK_RED role=" + $b.role + " name=" + $b.name + " len=" + $b.name.Length)
+    }
+    Write-Output ("RED: 账号名预检失败（" + $accountBad.Count + " 个越界/非法，见上）—— oracle 帐号上限 " +
+                  $AccountNameMin + "..=" + $AccountNameMax + "（C# src/GameGate/Services/ClientSession.cs:1092 / Rust game-gate/src/login.rs:131；" +
+                  "字符集 [A-Za-z0-9]+ 为本装置附加、严于 oracle 只查长度）；" +
+                  "未构建、未起栈、未起 bot。请缩短 -Prefix 后重跑")
+    exit 2
+}
+Write-Output ("ACCOUNT_PRECHECK_GREEN（churn 基名=" + $churnAccountBase + "）")
+
 if ($OutDir -eq "") {
     # 默认落在 tests/loadgate/（**可入库**：报告本身是交付物）；大日志在 .gitignore 里排除
     $OutDir = Join-Path $RepoRoot ("tests\loadgate\load-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
@@ -1252,112 +1407,6 @@ if ($SelfTestChurnRc) {
     Write-Output "SELFTEST_CHURN_RC GREEN: 稳态 RED + churn PREREQ ⇒ rc=1/RED；稳态 GREEN + churn PREREQ ⇒ rc=2/INCONCLUSIVE"
     exit 0
 }
-
-# ---- 卡 `openmir2-churn-rig-account-name-limit`：账号名 oracle 上限（4..=12）----
-# 上限双锚：C# `src/M2Server/ClientSession.cs:1092` 与 Rust `mir2-rs/bins/game-gate/src/login.rs:131`
-# 同判定；BotSrv 再对 LoginAccount 追加序号（`AppService.cs:264-266`：
-# `LoginId = LoginAccount + g_nLoginIndex`、`ChrName = LoginId`）⇒ 装置侧必须按**实际最大序号位数**
-# 预算最终名字长度（角色名与帐号同值 ⇒ 角色名上限 3..=14 自动满足）。
-$AccountNameMin = 4
-$AccountNameMax = 12
-
-function Test-AccountNameShape([string]$Name) {
-    if ($Name.Length -lt $AccountNameMin) { return $false }
-    if ($Name.Length -gt $AccountNameMax) { return $false }
-    return ($Name -match '^[A-Za-z0-9]+$')
-}
-
-function Get-ChurnAccountBase([string]$Pfx, [int]$Count) {
-    # churn 组用独立账号基名（以字母结尾 ⇒ 与稳态 `<Prefix>+数字` 不重号）。
-    # 后缀按 churn > ch > c 的顺序取最长的装得下的；都装不下则截断前缀后接 "c"。
-    if ($Count -le 0) { return ($Pfx + "churn") }   # 不启用 churn：保持旧值，稳态行为不变
-    $digits = ([string]($Count - 1)).Length
-    $budget = $AccountNameMax - $digits
-    foreach ($tag in @("churn", "ch", "c")) {
-        if (($Pfx.Length + $tag.Length) -le $budget) { return ($Pfx + $tag) }
-    }
-    $keep = $budget - 1
-    if ($keep -lt 0) { $keep = 0 }
-    if ($keep -gt $Pfx.Length) { $keep = $Pfx.Length }
-    return ($Pfx.Substring(0, $keep) + "c")
-}
-
-function Get-AccountNamePlan([string]$Pfx, [int[]]$Tiers, [int]$ChurnCount, [string]$ChurnBase) {
-    $names = New-Object System.Collections.ArrayList
-    foreach ($t in @($Tiers)) {
-        for ($i = 0; $i -lt $t; $i++) {
-            [void]$names.Add([pscustomobject]@{ role = "steady"; name = ($Pfx + [string]$i) })
-        }
-    }
-    if ($ChurnCount -gt 0) {
-        for ($i = 0; $i -lt $ChurnCount; $i++) {
-            [void]$names.Add([pscustomobject]@{ role = "churn"; name = ($ChurnBase + [string]$i) })
-        }
-    }
-    return $names
-}
-
-if ($SelfTestAccountNames) {
-    $stFails = @()
-    # ① 修复前命名（<Prefix>churn+序号）：loadbotchurn0=13 / …31=14 ⇒ 必红，且红在该名字上。
-    $oldBase = "loadbotchurn"
-    $oldPlan = Get-AccountNamePlan "loadbot" @(200) 32 $oldBase
-    $oldBad = @($oldPlan | Where-Object { -not (Test-AccountNameShape $_.name) })
-    if ($oldBad.Count -ne 32) { $stFails += ("旧 churn 基名应 32/32 全红，实得 " + $oldBad.Count) }
-    if (@($oldBad | Where-Object { $_.name -eq "loadbotchurn0" -and $_.name.Length -eq 13 }).Count -ne 1) { $stFails += "旧名 loadbotchurn0 应为 13 字符且判红" }
-    if (@($oldBad | Where-Object { $_.name -eq "loadbotchurn31" -and $_.name.Length -eq 14 }).Count -ne 1) { $stFails += "旧名 loadbotchurn31 应为 14 字符且判红" }
-    # ② 默认 Prefix：新基名 loadbotch ⇒ loadbotch0(10)/loadbotch31(11) 全绿
-    $newBase = Get-ChurnAccountBase "loadbot" 32
-    if ($newBase -ne "loadbotch") { $stFails += ("默认前缀 churn 基名应为 loadbotch，实得 " + $newBase) }
-    $newPlan = Get-AccountNamePlan "loadbot" @(200) 32 $newBase
-    if (@($newPlan | Where-Object { -not (Test-AccountNameShape $_.name) }).Count -ne 0) { $stFails += "默认前缀新基名不得有越界名" }
-    if (($newBase + "31").Length -gt $AccountNameMax) { $stFails += ("loadbotch31 超上限：" + ($newBase + "31").Length) }
-    # ③ -Prefix ch（1d 窗用例）：chchurn0..31 ⇒ chchurn31=9
-    $chBase = Get-ChurnAccountBase "ch" 32
-    if ($chBase -ne "chchurn") { $stFails += ("-Prefix ch 的 churn 基名应为 chchurn，实得 " + $chBase) }
-    if ((($chBase + "31").Length) -gt $AccountNameMax) { $stFails += "chchurn31 超上限" }
-    # ④ ChurnCount=100 两档口径（序号位数 3）：loadbotch99 = 12 顶格
-    $c100 = Get-ChurnAccountBase "loadbot" 100
-    if (($c100 + "99").Length -gt $AccountNameMax) { $stFails += ("ChurnCount=100 生成名超上限：" + ($c100 + "99")) }
-    $c100ch = Get-ChurnAccountBase "ch" 100
-    if (($c100ch + "99").Length -gt $AccountNameMax) { $stFails += ("-Prefix ch + ChurnCount=100 生成名超上限：" + ($c100ch + "99")) }
-    # ⑤ 长度边界：3 红 / 4 绿 / 12 绿 / 13 红；非法字符红
-    if (Test-AccountNameShape "abc") { $stFails += "3 字符应红" }
-    if (-not (Test-AccountNameShape "abcd")) { $stFails += "4 字符应绿" }
-    if (-not (Test-AccountNameShape "abcdefghijkl")) { $stFails += "12 字符应绿" }
-    if (Test-AccountNameShape "abcdefghijklm") { $stFails += "13 字符应红" }
-    if (Test-AccountNameShape "ab-cd") { $stFails += "非法字符应红" }
-    # ⑥ 稳态默认口径全绿（loadbot0..999）
-    $steadyBad = @(0..999 | ForEach-Object { "loadbot" + ([string]$_) } | Where-Object { -not (Test-AccountNameShape $_) })
-    if ($steadyBad.Count -ne 0) { $stFails += ("稳态默认前缀有 " + $steadyBad.Count + " 个越界名") }
-    if ($stFails.Count -gt 0) {
-        $stFails | ForEach-Object { Write-Output ("  SELFTEST_ACCOUNT_NAMES FAIL: " + $_) }
-        Write-Output "SELFTEST_ACCOUNT_NAMES RED"
-        exit 1
-    }
-    Write-Output "SELFTEST_ACCOUNT_NAMES GREEN: 旧 loadbotchurn0/31(13/14) 必红；默认基名 loadbotch(≤11)、-Prefix ch 基名 chchurn(≤9)、Count=100(≤12) 全绿；边界 3红/4绿/12绿/13红；非法字符红；稳态 loadbot0..999 全绿"
-    exit 0
-}
-
-# 构建/起栈之前的 fail-fast 预检（卡 `openmir2-churn-rig-account-name-limit`）：按本次实际
-# Tiers/ChurnCount/Prefix 生成全部账号名；任一越界 ⇒ 打印清单并 rc=2，零进程。
-$churnAccountBase = Get-ChurnAccountBase $Prefix $ChurnCount
-$accountPlan = Get-AccountNamePlan $Prefix $TierList $ChurnCount $churnAccountBase
-$accountBad = @($accountPlan | Where-Object { -not (Test-AccountNameShape $_.name) })
-$accountMaxLen = @($accountPlan | ForEach-Object { $_.name.Length } | Measure-Object -Maximum).Maximum
-Write-Output ("ACCOUNT_PRECHECK prefix=" + $Prefix + " churn_base=" + $churnAccountBase + " tiers=" + ($TierList -join ",") +
-              " churn_count=" + $ChurnCount + " names=" + $accountPlan.Count + " maxlen=" + $accountMaxLen +
-              " limit=" + $AccountNameMin + ".." + $AccountNameMax)
-if ($accountBad.Count -gt 0) {
-    foreach ($b in ($accountBad | Select-Object -First 20)) {
-        Write-Output ("ACCOUNT_PRECHECK_RED role=" + $b.role + " name=" + $b.name + " len=" + $b.name.Length)
-    }
-    Write-Output ("RED: 账号名预检失败（" + $accountBad.Count + " 个越界/非法，见上）—— oracle 帐号上限 " +
-                  $AccountNameMin + "..=" + $AccountNameMax + "（C# ClientSession.cs:1092 / Rust game-gate/src/login.rs:131）；" +
-                  "未构建、未起栈、未起 bot。请缩短 -Prefix 后重跑")
-    exit 2
-}
-Write-Output ("ACCOUNT_PRECHECK_GREEN（churn 基名=" + $churnAccountBase + "）")
 
 if (-not $SkipBuild -and -not $SelfTestCriteria) {
     Write-Output "BUILD BotSrv..."
