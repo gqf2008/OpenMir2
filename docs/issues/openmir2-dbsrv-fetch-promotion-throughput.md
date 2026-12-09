@@ -46,6 +46,12 @@
 3. 不复制失败路径的 `LoadPlayDataMap` 泄漏（判失败后已提升包永不取走）；失败/踢时一并清理。
    queryId 不复用 ⇒ 无观测差异，仅避免无界滞留。
 
+**容量档的「入口队长」门（实现要点）**：单次 `process` 只处理**入口时已在队**的条目一次
+（`budget = drain_cap.min(队列长)`）。否则「miss 回队尾 + 无限 cap」会在同一次调用里把同一条
+反复轮询到 `QueryCount>=60` 并立刻放弃（回包未到就误判「超过最大查询次数」）——WIP 的容量档
+正是如此，被 `relay` 四个进世界用例抓住（日志：`超过最大查询次数 queryId=1` 后紧跟
+`执行任务Id:1成功`）。已修并加牙 `capacity_processes_each_pending_once_per_call_without_spinning_to_give_up`。
+
 **运行期档位**：`MIR2_FETCH_PROMOTION`（进程内读一次）：
 
 - 缺省 / 未知 ⇒ 容量档（本卡默认臂）；
@@ -62,8 +68,9 @@
 | T3 `query_count_60_gives_up` | 第 61 次出队放弃、丢弃不回队 | 通过 |
 | T4 `fail_count_boundary_and_order` | 49 只 +1；50 判失败且**先判失败后取数** | 通过 |
 | 插入序 `open_scan_returns_insertion_order_not_reply_order` | 开人按插入序、不按数据可用序 | 通过 |
+| 单拍限流 `capacity_processes_each_pending_once_per_call_without_spinning_to_give_up` | 无回包时每拍只 +1、不得同一拍触发 QueryCount-60 | 通过 |
 
-**变异臂（4/4 红）**：
+**变异臂（4/4 红，在最终 head `7945ae300` 上重跑）**：
 
 | 变异 | 目标牙 | 结果 |
 | --- | --- | --- |
@@ -82,10 +89,28 @@
 > 真机 1000 档窗口（R）仍待排：需实测 `in_world` 成功率、`获取玩家数据` 计数与耗时，
 > 并与 oracle 权威臂同窗对比；窗口证据回填前保持 needs-review。
 
-## 5. 门禁
+## 5. 门禁（最终 head `7945ae300` 上跑；命令在 `mir2-rs/` 下）
 
-见交付 status / 卡线程（fmt / clippy / test / msgcodegen / docs_anchor prose / whitelist_anchor /
-t_reservation 全绿；工具门全量另跑）。命令必须在 `mir2-rs/` 下执行（仓库根无 `Cargo.toml`）。
+工具链说明：本机 PATH 的 `cargo` 是 msvc 宿主包装器（不认 `RUSTUP_TOOLCHAIN`）。交付测试**统一用
+msvc 1.99.0**（与 deps 产物同树）：cargo = `C:/Users/gxh/bin/cargo.exe` 1.99.0（host msvc）、
+rustc = `stable-x86_64-pc-windows-msvc` 1.99.0（b940084d7）、clippy 0.1.99（b940084d7e）。
+**gnu 1.99.0** 的 clippy 也单独跑过绿（同一份源码，1.98.1 的 `missing_const_for_thread_local` 假阳性不触发）；
+workspace test 因 D: 满盘从 gnu 改 msvc 1.99.0 执行（跨宿主未混用同一次构建）。身份见
+`E:/UserTemp/opc/dbsrv-fetch-promotion/toolchain.txt` / `toolchain-msvc.txt`。
+
+| 门 | 结果 |
+| --- | --- |
+| `cargo fmt --all -- --check` | rc=0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | rc=0（msvc 1.99.0；gnu 1.99.0 亦绿） |
+| `cargo test --workspace -j 2 --no-fail-fast` | **rc=0，170 段：5412 passed / 0 failed / 384 ignored** |
+| `cargo test -p game-svr --lib` | 2911 passed / 0 failed / 251 ignored |
+| `cargo test -p game-svr --test relay` | 19 passed / 0 failed（含 4 个进世界用例） |
+| `cargo run -p msgcodegen -- --check` | rc=0（604 条常量） |
+| `docs_anchor_gate.py --prose --base c87b38ce3` | GREEN（检查 0：新增行无 path:line 锚） |
+| `whitelist_anchor_gate.py check` | ALL PASS（740 锚） |
+| `t_reservation_gate.py check` | GREEN（323 行，max T-340） |
+
+> 工具门全量归总监合并门，本卡不跑（总监裁定）。
 
 ## 6. 不做 / 边界
 
