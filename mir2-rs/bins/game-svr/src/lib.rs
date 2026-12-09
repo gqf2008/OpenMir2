@@ -151875,6 +151875,110 @@ mod zone_map_data_tests {
         assert_eq!(shared.load(Ordering::Relaxed), init + 1);
     }
 
+    /// **卡 `openmir2-world-item-number-per-zone` 判据③（自动化牙）
+    /// `trace_unified_values_no_dup_two_zones`**：两区（区 0 走 `production_world`、区 1 走
+    /// `new_zone_state`——两条生产构造路径）各在独立线程上用**同一个** `Arc<AtomicI32>` 跑同轮
+    /// 「怪物掉落 + 商人造件」各 500 次（合计 2×1000 件）：区内无重复、**跨区集合无交集**、
+    /// 并集恰好覆盖 `init+1..=init+2000`（同一号段、共享计数器终值 = init+2K）。
+    ///
+    /// 红因（变异）：任一区退回 per-World `ItemNumberCounter::default()` / `from_shared(新 Arc)`
+    /// ⇒ 该区从 1 起（不再落在 `init+1..`）⇒ 本牙必红；两区都退回时两区集合直接相交。
+    #[test]
+    fn trace_unified_values_no_dup_two_zones() {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicI32, Ordering};
+
+        const INIT: i32 = 412_071;
+        const K: usize = 1_000; // 每区 1000 件（掉落/商人各半）⇒ 两区合计 2000
+        let shared = std::sync::Arc::new(AtomicI32::new(INIT));
+
+        let run_zone = |zone_no: u32, shared: std::sync::Arc<AtomicI32>| {
+            std::thread::spawn(move || {
+                let drop_list = vec![mir2_data::models::MonsterDropItem {
+                    max_point: 100,
+                    sel_point: 100, // 恒命中
+                    item_name: "铁剑".to_string(),
+                    count: 1,
+                }];
+                let catalog = || {
+                    vec![mir2_data::StdItem {
+                        name: "铁剑".to_string(),
+                        dura_max: 5,
+                        ..Default::default()
+                    }]
+                };
+                let mut world = if zone_no == 0 {
+                    // 区 0 的生产构造路径：`sim_loop` 用的同一入口。
+                    let mut items = catalog();
+                    production_world(vec![(i32::from(W), i32::from(H))], &shared, &mut items)
+                } else {
+                    // 区 k 的生产构造路径：`new_zone_state` → `HostLoop::for_zone`。
+                    let mut st = new_zone_state(
+                        zone::ZoneId::new(zone_no),
+                        &layout(),
+                        &[(i32::from(W), i32::from(H))],
+                        None,
+                        None,
+                        &[],
+                        &mir2_world_bevy::PartyConfig::default(),
+                        &mir2_data::pet_slave::PetSlaveConfig::default(),
+                        &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
+                        &shared,
+                    );
+                    st.host.world.set_item_catalog(catalog());
+                    st.host.world
+                };
+                assert!(
+                    std::sync::Arc::ptr_eq(&world.item_number_shared(), &shared),
+                    "区 {zone_no} 的 World 必须持宿主同一计数器"
+                );
+                let mut rng = mir2_shared::rng::RandomNumber::with_seed(7);
+                let mut vals = Vec::with_capacity(K);
+                for i in 0..K {
+                    if i % 2 == 0 {
+                        let (_gold, items) = world.budget_monster_drops(&mut rng, &drop_list);
+                        assert_eq!(items.len(), 1, "恒命中掉落必须恰好 1 件");
+                        vals.push(items[0].make_index);
+                    } else {
+                        let it = world.make_merchant_item_by_name("铁剑").expect("模板存在");
+                        vals.push(it.make_index);
+                    }
+                }
+                (zone_no, vals)
+            })
+        };
+
+        let h0 = run_zone(0, std::sync::Arc::clone(&shared));
+        let h1 = run_zone(1, std::sync::Arc::clone(&shared));
+        let (_, v0) = h0.join().expect("区 0 线程");
+        let (_, v1) = h1.join().expect("区 1 线程");
+        assert_eq!(v0.len(), K, "区 0 样本数");
+        assert_eq!(v1.len(), K, "区 1 样本数");
+
+        let s0: HashSet<i32> = v0.iter().copied().collect();
+        let s1: HashSet<i32> = v1.iter().copied().collect();
+        assert_eq!(s0.len(), K, "区 0 区内无重复");
+        assert_eq!(s1.len(), K, "区 1 区内无重复");
+        assert!(s0.is_disjoint(&s1), "两区 make_index 集合必须无交集");
+        let all: HashSet<i32> = v0.iter().chain(v1.iter()).copied().collect();
+        assert_eq!(all.len(), 2 * K, "两区合计无重复");
+        assert_eq!(
+            *all.iter().min().expect("非空"),
+            INIT + 1,
+            "最小号 = init+1（同一号段）"
+        );
+        assert_eq!(
+            *all.iter().max().expect("非空"),
+            INIT + 2 * K as i32,
+            "最大号 = init+2K"
+        );
+        assert_eq!(
+            shared.load(Ordering::Relaxed),
+            INIT + 2 * K as i32,
+            "共享计数器最终值 = init+2K（两区共用一个流）"
+        );
+    }
+
     /// **区 k 生产开关牙（卡 `openmir2-zone-k-prod-switches`）**：`new_zone_state` 产出的区 k World
     /// 必须与 N=1 生产宿主**逐字段一致**地开五个生产 tick/延时层（断言**开关值**、非"调用过"）：
     /// merchant/npc/buff/slave_self_delay/refmessage_delay。且 `monster_ai` 与 N=1 一致**保持关闭**
