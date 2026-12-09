@@ -67,27 +67,29 @@ namespace BotSrv.Scenes.Scene
 
         private void ClearChrs()
         {
-            ChrArr[0].UserChr.Name = "";
-            ChrArr[1].UserChr.Name = "";
+            // 卡 `openmir2-botsrv-selchr-relogin-valid-reset`：Valid 必须随名字一起复位。
+            // 旧实现只清 Name 不清 Valid ⇒ 重登（第二次 SM_QUERYCHR）时 0 号槽仍 stale-valid，
+            // 解析出的角色被放进 1 号槽，而发送读 0 号槽（已清空）⇒ SendSelChr("") 静默 return，
+            // 重登干等 30s 超时（churn 重登全 timeout 的装置侧根因；定位见
+            // E:/UserTemp/relogin-diag-20261210/relogin-locate-20261210.md）。
+            for (int i = 0; i < ChrArr.Length; i++)
+            {
+                ChrArr[i].UserChr.Name = "";
+                ChrArr[i].Valid = false;
+            }
         }
 
-        private void AddChr(string uname, int job, int hair, int level, int sex)
+        private void AddChr(int index, string uname, int job, int hair, int level, int sex)
         {
-            int n;
-            if (!ChrArr[0].Valid)
-            {
-                n = 0;
-            }
-            else if (!ChrArr[1].Valid)
-            {
-                n = 1;
-            }
-            else
+            // 落槽与 select 同源：服务端下发的第 i 个角色固定落 ChrArr[i]（2 角色场景不得错位）。
+            // Valid 是槽占用不变量：ClearChrs 未复位时该槽 stale-valid ⇒ 拒绝落槽（fail-closed），
+            // 牙 `--selftest-selchr-relogin` 的 S2 就钉它（删 ClearChrs 的 Valid 复位 ⇒ 重登发不出 CM_SELCHR ⇒ 红）。
+            if (index < 0 || index >= ChrArr.Length || ChrArr[index].Valid)
             {
                 return;
             }
-            ChrArr[n].UserChr.Name = uname;
-            ChrArr[n].Valid = true;
+            ChrArr[index].UserChr.Name = uname;
+            ChrArr[index].Valid = true;
         }
 
         private void MakeNewChar(int index)
@@ -128,8 +130,14 @@ namespace BotSrv.Scenes.Scene
             string str = string.IsNullOrEmpty(body) ? string.Empty : EDCode.DeCodeString(body);
             int select = 0;
             int nChrCount = 0;
-            for (int i = 0; i < 1; i++)
+            // 按服务端索引 i 逐个解析落槽（上限 = 槽数 2）。旧实现只解析 1 个（i < 1），
+            // 2 角色时 select 与落槽不同源（卡 `openmir2-botsrv-selchr-relogin-valid-reset` ②）。
+            for (int i = 0; i < ChrArr.Length; i++)
             {
+                if (string.IsNullOrEmpty(str))
+                {
+                    break;
+                }
                 str = HUtil32.GetValidStr3(str, ref chrname, HUtil32.Backslash);
                 str = HUtil32.GetValidStr3(str, ref job, HUtil32.Backslash);
                 str = HUtil32.GetValidStr3(str, ref hair, HUtil32.Backslash);
@@ -142,7 +150,7 @@ namespace BotSrv.Scenes.Scene
                         select = i;
                         chrname = chrname[1..];
                     }
-                    AddChr(chrname, HUtil32.StrToInt(job, 0), HUtil32.StrToInt(hair, 0), HUtil32.StrToInt(level, 0), HUtil32.StrToInt(sex, 0));
+                    AddChr(i, chrname, HUtil32.StrToInt(job, 0), HUtil32.StrToInt(hair, 0), HUtil32.StrToInt(level, 0), HUtil32.StrToInt(sex, 0));
                     nChrCount++;
                 }
             }
