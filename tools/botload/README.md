@@ -524,25 +524,34 @@ relogin 失败/守恒坏/只给稳态/抖动非法）；`BotSrv.exe --selftest-l
 
 **缺陷**：churn 组旧账号基名 `<Prefix>churn` + BotSrv 追加序号（`AppService.cs:264-266`
 `LoginId = LoginAccount + g_nLoginIndex`、`ChrName = LoginId`）⇒ 默认前缀下生成 `loadbotchurn0..31`
-= **13–14 字符**，超 oracle 账号上限 **4..=12**（C# `src/M2Server/ClientSession.cs:1092` / Rust
+= **13–14 字符**，超 oracle 账号上限 **4..=12**（C# `src/GameGate/Services/ClientSession.cs:1092` / Rust
 `mir2-rs/bins/game-gate/src/login.rs:131` 同一判定），登录帧被 gate 直接拒绝 ⇒ 整条 churn 臂不可判。
 
 **修复（装置侧，两件）**：
 1. **churn 基名自动裁短**：`Get-ChurnAccountBase` 按 `ChurnCount-1` 的序号位数预算，后缀取
    `churn`→`ch`→`c` 中最长且装得下的，仍装不下则截断前缀后接 `c`（基名以字母结尾 ⇒ 与稳态
    `<Prefix>+数字` 不重号）。默认前缀：`loadbot`+`ch` ⇒ `loadbotch0..31` = 10–11 字符；
-   `-Prefix ch` ⇒ `chchurn0..31` = 8–9 字符；`ChurnCount=100` 时 `loadbotch99` = 12 顶格。
+   `-Prefix ch` ⇒ `chchurn0..31` = 8–9 字符；`ChurnCount=100`（序号位数 2：最大 99）时
+   `loadbotch99` = **11 字符**（digits=2、11 字符，≤12）。
 2. **起窗前 fail-fast 预检（进 rig 正式路径）**：`load_gate.ps1` 在 **构建/起栈之前**按本次实际
    `-Tiers`/`-ChurnCount`/`-Prefix` 生成全部账号名并预检长度（4..=12）与字符集（`[A-Za-z0-9]+`）。
    正常打 `ACCOUNT_PRECHECK prefix=… churn_base=… names=… maxlen=… limit=4..12`；违规逐个打
    `ACCOUNT_PRECHECK_RED role=steady|churn name=… len=…`（前 20 条）并 **rc=2**，不构建、不起栈、不起 bot。
+   预检在默认 `$OutDir` 创建**之前**执行（P3-followup ①）⇒ 红灯跑不留空 `tests/loadgate/load-<ts>/`。
+
+   **字符集口径差异**：oracle 两锚（C#/Rust）**只查长度** 4..=12、不判字符集；本预检额外要求
+   `[A-Za-z0-9]+` ⇒ **严于 oracle**：含 `-`/`_` 等字符的前缀会被预检拒（rc=2）。
+
+   **-Prefix 限定**：默认 `loadbot` 与纯字母数字前缀行为不变；`-Prefix` 含 `-`/`_` 等 `[A-Za-z0-9]`
+   以外字符时会被预检拒——这是装置侧比 oracle 更严的字符集检查，不是 oracle 行为。
 
 **用法/证据**：
 ```powershell
 # 无栈自测（旧前缀红 / 新前缀绿 / 长度边界 3红·4绿·12绿·13红 / 非法字符红 / 稳态全绿）
 powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestAccountNames
-# 预检负例（3 字符名）⇒ ACCOUNT_PRECHECK_RED + rc=2，零进程
-powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -Prefix ab -Tiers 3
+# 预检负例（3 字符名）⇒ ACCOUNT_PRECHECK_RED + rc=2，零进程、零输出目录
+powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -Prefix ab -Tiers 3 -ChurnCount 32
 ```
-稳态臂（`<Prefix>0..Tiers-1`）与既有 `-Prefix` 参数、C# oracle 臂（`-StackKind oracle`）行为不变：
+稳态臂（`<Prefix>0..Tiers-1`）与既有 **默认/纯字母数字 `-Prefix`** 参数、C# oracle 臂（`-StackKind oracle`）行为不变：
 预检对两臂用同一份名字计划；`-ChurnCount 0`（默认）既不改稳态名字，也不改任何既有输出。
+（`-Prefix` 含 `-`/`_` 等字符时会被预检拒，见上「-Prefix 限定」——这条限定取代早前笼统的「-Prefix 行为不变」。）
