@@ -1293,3 +1293,11 @@ M0 金标准验收状态（2026-10-10）：① 逐字节回放 0 差异、② �
 | 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
 | --- | --- | --- | --- |
 | T-319 | **`pose` 侧标签脚本的执行点 = 命令尾（oracle 在动作中立即执行）**：oracle 调用点 `src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3239`（MARRY 开局 `GotoLable(poseHuman, "@StartMarry", false)`）、`:3286`（REQUESTMARRY `@RevMarry`）、`:3305`/`:3321`（RESPONSEMARRY OK/拒绝 `@EndMarry`/`@EndMarryFail`）、`:3619`/`:3648`（UNMARRY `@StartUnMarry`/`@UnMarryEnd`）；触发条件 = 对应动作分支命中。本仓 = `NpcPlayer::pose_goto_label` 入队 `MarryOp::GotoLabel` ⇒ `handle_shop_cmd` 尾部 `run_pose_label` 用同一商人脚本给对方跑该标签 | 只差同一 handler 内的调用时刻（毫秒级、不跨消息交错）；说词/广播/帧序与 oracle 相同。部署 `Envir/Market_Def/封魔谷/月老-M101.txt` 的六个婚嫁标签只有 `CheckMarry`/`Goto`/`Break`/`Messagebox`/`Close`/说词，**无 `RANDOM*`** ⇒ 共享 RNG 流位置不可观测。协议面测不出；用 `MIR2_LOG_LEVEL=DBG` 的「婚姻 pose 标签」日志或单测 `handle_shop_cmd_marry_flow_end_to_end` 钉 | 卡 `openmir2-marry-pose` 作者（送总监复核） |
+
+## GameSvr 取档提升吞吐（2026-12-09；卡 `openmir2-dbsrv-fetch-promotion-throughput`，tier=R）
+
+> 偏离组：`ProcessQueryQueue` 批量出队 + 不复刻成功支的双出队丢弃。`tier=R`；真机 1000 档窗口证据前保持 needs-review、不 closed。
+
+| 编号 | 差异/豁免点 | 为什么无害 / 触发条件 | 谁审的 |
+| --- | --- | --- | --- |
+| T-340 | **取档提升按容量档批量出队，且不复刻成功支「再 `TryDequeue` 丢一条」**（卡 `openmir2-dbsrv-fetch-promotion-throughput`）：oracle `ProcessQueryQueue`（`src/GameSrv/Services/PlayerDataService.cs:143`）在 500ms 定时器里一次调用、每次只出队一条，miss 回队尾轮询；成功支末尾还有一条 `QueryProcessList.TryDequeue(out _)`（`src/GameSrv/Services/PlayerDataService.cs:150`），每成功提升一条就静默丢弃下一个待提升项。本实现（`mir2-rs/bins/game-svr/src/fetch_promotion.rs`）保留 miss 回队尾、`QueryCount>=60` 放弃（WRN 原文「超过最大查询次数,放弃此次保存.」）、`ProcessHumans` 的 `FailCount>=50` 失败/踢（`src/GameSvr/Word/WorldServer.cs:501`）与 `data.Length>0` 门；容量档（默认）每 tick 排空队列且**不**执行成功支丢弃。 | oracle 自身在 1000 在途窗实测 991 条「获取玩家数据失败」——失败放大源正是 ≈2 条/s 的提升速率（500ms×1 条）叠加成功丢一条。批量排空与不丢弃只改变「已到应答的提升/开人速度」；成功路径的开人语义、失败判定阈值（`FailCount-50` / `QueryCount-60`）与 WRN 原文均照搬；忠实档 `QueueMode::FAITHFUL`（单条 + 丢弃）保留且默认关。红牙：T1 复现 oracle 失败模式（≥800 失败）、T2 容量档 1000 在途 0 失败、T5 两臂变异（drain 收回 1 / 成功支重加丢弃）各红。不改客户端协议/帧。 | 作者登记（`openmir2-50`，卡 `openmir2-dbsrv-fetch-promotion-throughput`，T-340 由 `next_t.py` 发放，tier=R 待真机窗口）；**待 `openmir2-47` 复核** |
