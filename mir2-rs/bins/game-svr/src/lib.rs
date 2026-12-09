@@ -167857,8 +167857,10 @@ mod marry_pose_wiring {
 ///
 /// 口径：只要 zone 切片开启，`map_handoff::install_zone_router` **总是**注入
 /// `ZoneRouterMap`；`MIR2_MAP_HANDOFF` 只置 `map_handoff_enabled`：
-/// - 开关关 + 外区目标 ⇒ 走位失败：回滚到走前格、**零帧**（无 `MapChange`）、
-///   `unowned_refusal_count` +1（宿主 WRN 见 `note_route_refusal_log`）；
+/// - 开关关 + 外区目标 ⇒ 走位失败：回滚到走前格、**零帧**、`unowned_refusal_count` +1
+///   （宿主 WRN 见 `note_route_refusal_log`）。**「零帧」口径 = 零换图簇（633/634）/零降级帧**：
+///   拒绝走位仍会走既有 `!moved ⇒ SM_MOVEFAIL(28)` 回包（卡 `openmir2-horserun-3009-movefail`），
+///   28 是被挡回包、不是换图帧，不计入本判据；
 /// - 开关开 ⇒ 行为不变（触发步产一条 intent，无本地 `MapChange`）；
 /// - 区内目标 ⇒ 两侧都照常本地换图（谓词不过度拒绝）。
 ///
@@ -167918,7 +167920,7 @@ mod zonek_zk2_tests {
         let changes_before = world.sessions.map_changes().len();
         let refusals_before = world.unowned_refusal_count();
 
-        let out = world.step_with_route(id, 1, 0, 1); // (5,4) → (5,5) 踩 route 源格
+        let out = world.step_with_route(id, 0, 1, 1); // (5,4) → (5,5) 踩 route 源格
 
         assert!(!out.moved, "外区目标 ⇒ 走位失败（回滚到走前格）");
         assert!(!out.changed_map, "不得本地换图（静默错区面已消灭）");
@@ -167950,7 +167952,7 @@ mod zonek_zk2_tests {
         let changes_before = world.sessions.map_changes().len();
         let refusals_before = world.unowned_refusal_count();
 
-        let out = world.step_with_route(id, 1, 0, 1);
+        let out = world.step_with_route(id, 0, 1, 1);
 
         assert!(out.moved && !out.changed_map, "触发步成立、本拍无换图帧");
         let intents = world.map_handoff_intents();
@@ -167972,7 +167974,7 @@ mod zonek_zk2_tests {
         map_handoff::install_zone_router(&mut world, 0, &lay, false);
         let refusals_before = world.unowned_refusal_count();
 
-        let out = world.step_with_route(id, 1, 0, 1);
+        let out = world.step_with_route(id, 0, 1, 1);
 
         assert!(
             out.moved && out.changed_map,
@@ -167985,6 +167987,10 @@ mod zonek_zk2_tests {
 
     /// 静态牙：生产面必须只经 `install_zone_router` 注入（两处：区 0/区 k），不得直接
     /// `set_map_handoff_router`——把注入收回开关内会先破坏这一点。
+    ///
+    /// 口径（Y5/47 预读③）：按**全限定子串**计数（`map_handoff::install_zone_router(` /
+    /// `set_map_handoff_router(`），目前生产面 2/0；注释里出现同串会虚增计数，故本文件生产
+    /// 注释不得复写这两个调用串（doc 块只用不带括号的反引号名）。
     #[test]
     fn production_injects_router_only_via_zk2_helper() {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
@@ -168002,6 +168008,137 @@ mod zonek_zk2_tests {
             prod.matches("set_map_handoff_router(").count(),
             0,
             "生产面不得绕过 helper 直连 world（防止把注入重新挂回开关）"
+        );
+    }
+
+    /// 宿主级（47 预读①）：`handle_move_cmd` 的 **CM_TURN 原地臂**同样走 ZK-2 谓词与拒绝日志。
+    ///
+    /// 开关关 + 转身格 route 指向外区 ⇒ 转身照常（SM_TURN 给观察者），但**无 633/634 换图簇**、
+    /// 无 `MapChange`、`unowned_refusal_count` +1（WRN source=CM_TURN 与本调用点同一
+    /// `note_route_refusal_log`；本用例判计数与零换图簇两条硬信号）。
+    ///
+    /// 红检（变异牙）：把 router 注入收回开关内 ⇒ `route_target_is_local` 退回 map 级恒 true
+    /// ⇒ 会话在册的本地换图 ⇒ 出现 633/634 帧且计数为 0 ⇒ 本用例红。
+    #[test]
+    fn host_cm_turn_refuses_foreign_route_without_map_change_frames() {
+        use mir2_protocol::messages::{CM_TURN, SM_TURN};
+        use std::collections::HashMap;
+        use tokio::sync::mpsc;
+
+        let mut world = mir2_world_bevy::World::with_maps(vec![(64, 64)]);
+        world.open_session("mover");
+        let mut e = new_player_entity("mover".to_string(), 10, 10);
+        e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let mover = world.enter_map("mover", e, 0).expect("进图");
+        // 转身格 (10,10) 的 route 指向 (20,20)——按下方布局属区 1（外区）。
+        assert_eq!(
+            world.add_map_routes(vec![mir2_world_bevy::map::MapRouteSpec {
+                map_id: 0,
+                x: 10,
+                y: 10,
+                route_id: 1,
+                hop: mir2_world_bevy::map::RouteHop {
+                    dst_map_id: 0,
+                    dst_x: 20,
+                    dst_y: 20,
+                },
+            }]),
+            1,
+            "route 必须落格"
+        );
+        let lay = std::sync::Arc::new(
+            zone::parse_zone_layout(
+                "0:0=0,0-15,63;1:0=16,0-63,63",
+                &["0".to_string()],
+                &[(64, 64)],
+                zone::ZoneId::new(0),
+            )
+            .expect("两区布局"),
+        );
+        map_handoff::install_zone_router(&mut world, 0, &lay, false);
+
+        let observer = {
+            let mut e = mir2_world_bevy::EntitySpawn::new(0, "obs".to_string(), 12, 12);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            world.add_entity(e)
+        };
+        world.tick();
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            mover,
+            downlink::ActorDisplay::new(0, 0, 111, 0, 0, 255, b"mover".to_vec()),
+        );
+        displays.set(
+            observer,
+            downlink::ActorDisplay::new(0, 0, 222, 0, 0, 255, b"obs".to_vec()),
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ua".into(),
+                chr_name: "mover".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: mover,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ub".into(),
+                chr_name: "obs".into(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 902,
+                actor_id: observer,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let refusals_before = world.unowned_refusal_count();
+
+        handle_move_cmd(
+            CM_TURN,
+            game_svr::feature::make_long(10, 10),
+            2,
+            "mover",
+            901,
+            &online,
+            &mut HashMap::new(),
+            &mut world,
+            &mut displays,
+            &gates,
+            None,
+        );
+
+        // **顺序有意**：先判宿主**真实出站队列**（mpsc `SimToGate` 通道）里没有换图簇，
+        // 再判计数/记录——变异（注入收回开关内）时红因必须是「633/634 泄漏」本身，
+        // 而不是计数断言先挂（47 复核口径）。
+        let mut idents = Vec::new();
+        while let Ok(m) = rx0.try_recv() {
+            if let SimToGate::SendFrame { body, .. } = m {
+                idents.push(u16::from_le_bytes([body[4], body[5]]));
+            }
+        }
+        assert!(
+            !idents.contains(&633) && !idents.contains(&634),
+            "零换图簇：633/634 不得出现在宿主出站帧里，实际 {idents:?}"
+        );
+        assert!(
+            idents.contains(&SM_TURN),
+            "转身帧照常给观察者（拒绝只拦换图），实际 {idents:?}"
+        );
+        assert_eq!(
+            world.unowned_refusal_count(),
+            refusals_before + 1,
+            "外区目标 ⇒ 拒绝计数 +1"
+        );
+        assert!(
+            world.sessions.map_changes().is_empty(),
+            "零换图记录（零簇的前置）"
         );
     }
 }
