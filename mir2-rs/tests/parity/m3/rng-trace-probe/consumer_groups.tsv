@@ -64,9 +64,9 @@ construct	rust	crates/world-bevy/src/entity\.rs:	crates/world-bevy/src/entity.rs
 construct	rust	crates/world-bevy/src/ctor_fold\.rs:	crates/world-bevy/src/ctor_fold.rs	登录 PlayObject ctor 第 5 抽 RandomNo = Random(999999)（PlayObject.cs:1047）；前 4 抽经 entity.rs 的 BaseAnimalCtorDraws::draw（同 construct 组）
 npc_ai	csharp	GuildOfficial\.Run@GuildOfficial\.cs:	src/GameSrv/Npc/GuildOfficial.cs:41	行会 NPC AI（非商人）
 revive	csharp	BaseObject\.ReAliveEx@BaseObject\.cs:	src/M2Server/Actor/BaseObject.cs:2744	复活点随机
-homemap	csharp	GetHomeInfo@WorldServer\.cs:	src/GameSrv/Word/WorldServer.cs:1427	回城点
-homemap	csharp	GetRandHomeX@WorldServer\.cs:	src/GameSrv/Word/WorldServer.cs:1447	回城点随机 x
-homemap	csharp	GetRandHomeY@WorldServer\.cs:	src/GameSrv/Word/WorldServer.cs:1452	回城点随机 y
+homemap	csharp	GetHomeInfo@WorldServer\.cs:	src/GameSrv/Word/WorldServer.cs:1534	回城点
+homemap	csharp	GetRandHomeX@WorldServer\.cs:	src/GameSrv/Word/WorldServer.cs:1560	回城点随机 x
+homemap	csharp	GetRandHomeY@WorldServer\.cs:	src/GameSrv/Word/WorldServer.cs:1565	回城点随机 y
 homemap	rust	bins/game-svr/src/homemap\.rs:	bins/game-svr/src/homemap.rs	落点/Home 计算
 startup	csharp	ServerConf\.LoadConfig@ServerConf\.cs:	src/Modules/SystemModule/Conf/ServerConf.cs:114	配置加载期抽数
 startup	rust	bins/game-svr/src/main\.rs:	bins/game-svr/src/main.rs	宿主启动期（seed/main 抽数）
