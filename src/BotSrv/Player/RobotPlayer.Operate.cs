@@ -733,7 +733,11 @@ namespace BotSrv.Player
                         }
                         Actor.Abil.HP = msg.Param;
                         Actor.Abil.MaxHP = msg.Tag;
-                        if (MShare.OpenAutoPlay && TimerAutoPlay.Enabled) //  自己受人攻击,小退
+                        // 卡 `openmir2-botsrv-sm-struck-nre-258`：`TimerAutoPlay` 是 per-bot 字段（默认 null），创建点有
+                        // `ClientGetServerConfig`（SM_SERVERCONFIG，RobotPlayer.cs:6789）与 `EnsureAutoPlay`/`OpenAutoPlay`
+                        // （仅 `_inWorld`/`MySelf` 非空时）。A2 1000 档 258 次全落本行：整轮 ident 11029/51/5008 全 0、
+                        // autoplay_skipped_pre_world=271222（绝大多数轮未走创建点）、SM_STRUCK=872。未建计时器 = 自动挂机尚未开启 ⇒ 按「不启用」跳过小退块。
+                        if (MShare.OpenAutoPlay && TimerAutoPlay != null && TimerAutoPlay.Enabled) //  自己受人攻击,小退
                         {
                             Actor Actor2 = PlayScene.FindActor(wl.Tag1);
                             if (Actor2 == null || (Actor2.Race != 0 && Actor2.m_btIsHero != 1))
