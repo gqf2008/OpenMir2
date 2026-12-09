@@ -370,4 +370,5 @@
 | T-337 | openmir2-clock-source-single | 2026-12-07T14:03:31Z | 在用 |
 | T-338 | openmir2-admission-queue-not-reject | 2026-12-07T15:11:50Z | 在用 |
 | T-339 | openmir2-world-removeat-tstar-fix-impl | 2026-12-09T05:23:39Z | 在用 |
+| T-340 | openmir2-dbsrv-fetch-promotion-throughput | 2026-12-09T13:39:08Z | 在用 |
 | T-341 | openmir2-worldserver-loadplaylist-null-slot-reclaim | 2026-12-09T16:26:06Z | 在用 |
