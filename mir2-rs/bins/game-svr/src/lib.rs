@@ -72131,7 +72131,7 @@ break
     /// ⑤ 去掉 `is_dead` 守卫 ⇒ ⑤ 段必红。
     #[test]
     fn move_cmd_dispatches_turn_walk_ack_and_aoi() {
-        use mir2_protocol::messages::{CM_TURN, CM_WALK, SM_TURN, SM_WALK};
+        use mir2_protocol::messages::{CM_HORSERUN, CM_RUN, CM_TURN, CM_WALK, SM_TURN, SM_WALK};
         use std::collections::HashMap;
         let mut world = mir2_world_bevy::World::new(64, 64);
         let mover = {
@@ -72413,7 +72413,12 @@ break
         //    （`Dir` 取实体当前朝向 2；坐标为当前格）。牙：去掉 Death 支的 `send_movefail` ⇒
         //    这里 `try_recv()` 必红。
         world.entities.get_mut(mover).unwrap().life_cycle.death = true;
-        for (ident, target) in [(CM_TURN, (12, 10)), (CM_WALK, (13, 10))] {
+        for (ident, target) in [
+            (CM_TURN, (12, 10)),
+            (CM_WALK, (13, 10)),
+            (CM_RUN, (14, 10)),
+            (CM_HORSERUN, (14, 10)),
+        ] {
             handle_move_cmd(
                 ident,
                 game_svr::feature::make_long(target.0, target.1),
@@ -72537,8 +72542,8 @@ break
             let mut raws = Vec::new();
             while let Ok(m) = rx0.try_recv() {
                 match m {
-                    SimToGate::SendFrame { socket, body } if socket == 901 => own.push(body),
-                    SimToGate::SendFrame { socket, body } if socket == 902 => obs.push(body),
+                    SimToGate::SendFrame { socket: 901, body } => own.push(body),
+                    SimToGate::SendFrame { socket: 902, body } => obs.push(body),
                     SimToGate::SendRaw { payload, .. } => raws.push(payload),
                     other => panic!("case={case}: 意外 sim→gate 命令：{other:?}"),
                 }
