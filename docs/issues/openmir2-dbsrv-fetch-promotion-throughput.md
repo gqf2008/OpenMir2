@@ -92,3 +92,12 @@ t_reservation 全绿；工具门全量另跑）。命令必须在 `mir2-rs/` 下
 - 不改客户端协议/帧；不借本卡改其他模块；
 - 不修 oracle 的双出队/泄漏缺陷（只登记、不复制以达吞吐目标）；
 - 限速/超速等在其它卡。
+
+## 7. 残留物清单
+
+- worktree `.worktrees/fetch-01`：**保留**（一个 worktree 一个身份；不删）。
+- 构建缓存 `D:/cargo-target/fetch-01`：本线私有 target（共享 target 会跨 worktree 混用产物）；
+  窗口复跑可复用，不在仓库内。
+- 证据目录 `E:/UserTemp/opc/dbsrv-fetch-promotion/`（测试日志、牙/变异记录、head 记录）。
+- 未起任何服务/客户端/假人/代理进程；未占用 15000/17000/17100/17200/17600。
+- `git status` 干净（交付时）；`git diff --stat c87b38ce3 -- src/ sql/` 为空。
