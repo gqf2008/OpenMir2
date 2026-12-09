@@ -48,6 +48,14 @@ use crate::zone::RegionLayout;
 /// 环境开关（默认关；只认字面 `1`，其它值都按关处理）。
 pub(crate) const ENV_MAP_HANDOFF: &str = "MIR2_MAP_HANDOFF";
 
+/// **测试专用故障注入开关（默认关）**：只认字面 `route`。置位后目标区在 `accept_offer`
+/// 的归属检查处强制 `nack RouteMismatch` ⇒ 源区在 **commit 前**回滚并回 `SM_MOVEFAIL(28)`，
+/// 用于窗口观测 map-handoff 失败臂（卡 `openmir2-map-handoff-failure-arm-injection`：
+/// 自然窗口冻结期内客户端无重发，失败臂不可达）。未设/其它值 ⇒ 关，默认路径零变化。
+pub(crate) const ENV_MAP_HANDOFF_TEST_FAIL: &str = "MIR2_MAP_HANDOFF_TEST_FAIL";
+/// 注入取值：`route` = offer 之后、prepared/commit 之前强制 RouteMismatch。
+pub(crate) const TEST_FAIL_ROUTE: &str = "route";
+
 /// offer 等待 prepared 的最大 tick 数（超过 ⇒ 源区解冻/回滚）。
 pub(crate) const MAP_HANDOFF_TIMEOUT_TICKS: u64 = 3;
 /// commit 重发上限（源区持「已释放 + 等 commit-ack」时）。
@@ -61,6 +69,19 @@ pub(crate) const MAP_HANDOFF_DUP_TTL_TICKS: u64 = 2 * (MAP_HANDOFF_TIMEOUT_TICKS
 pub(crate) fn enabled_from_env() -> bool {
     match std::env::var(ENV_MAP_HANDOFF) {
         Ok(v) => v.trim() == "1",
+        Err(_) => false,
+    }
+}
+
+/// 注入取值解析（纯函数；**只认字面 `route`**，其余一律关——不猜）。
+pub(crate) fn test_fail_route_from_value(v: &str) -> bool {
+    v.trim() == TEST_FAIL_ROUTE
+}
+
+/// `MIR2_MAP_HANDOFF_TEST_FAIL=route` 才开；未设/其它值都关。
+pub(crate) fn test_fail_route_from_env() -> bool {
+    match std::env::var(ENV_MAP_HANDOFF_TEST_FAIL) {
+        Ok(v) => test_fail_route_from_value(&v),
         Err(_) => false,
     }
 }
@@ -272,6 +293,9 @@ pub(crate) struct MapHandoffRuntime {
     boxes: Vec<MapHandoffMailbox>,
     /// 目标区出完整换图簇所需的注册表（缺 ⇒ nack，见 [`Self::cluster_ready`]）。
     registry: Option<mir2_envir::MapRegistry>,
+    /// **测试专用注入（默认关）**：`MIR2_MAP_HANDOFF_TEST_FAIL=route` 时目标区强制
+    /// `nack RouteMismatch`（commit 前失败臂）；生产未设 env ⇒ 恒 `false`，分支不改变默认行为。
+    test_fail_route: bool,
     /// **测试专用**：显式声明「这些图出簇就绪」，绕开真地图文件（见 `set_test_cluster_ready`）。
     #[cfg(test)]
     test_cluster_maps: Option<Vec<usize>>,
@@ -321,6 +345,7 @@ impl MapHandoffRuntime {
             layout,
             boxes,
             registry,
+            test_fail_route: test_fail_route_from_env(),
             #[cfg(test)]
             test_cluster_maps: None,
             pending: HashMap::new(),
@@ -809,7 +834,19 @@ impl MapHandoffRuntime {
                 return;
             }
         }
-        let (ok, nack) = if self
+        let (ok, nack) = if self.test_fail_route {
+            // **测试注入（默认关）**：在归属检查处强制 RouteMismatch ⇒ 走 prepared(!ok) 失败臂
+            // （offer 之后、prepared/commit 之前失败；不插入暂存、不出帧）。未设 env ⇒ 不可达。
+            glog!(
+                "WRN",
+                "map handoff 测试注入 MIR2_MAP_HANDOFF_TEST_FAIL=route：节点 {} 实体 {} 来自 {} epoch {} ⇒ 强制 RouteMismatch（offer 后、prepared 前）",
+                self.node,
+                offer.spec.id,
+                offer.from,
+                offer.epoch
+            );
+            (false, Some(MapHandoffNack::RouteMismatch))
+        } else if self
             .layout
             .owner_of(offer.spec.map_id, offer.spec.x, offer.spec.y)
             != Some(self.node)
@@ -1762,5 +1799,73 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         assert!(visible.contains(&id), "commit 后进入 AOI 可见集");
+    }
+
+    // ---- 卡 `openmir2-map-handoff-failure-arm-injection`：测试注入（默认关）----
+
+    /// 注入取值只认字面 `route`（除首尾白空格外的任何差异都按关处理——不猜）。
+    #[test]
+    fn test_fail_route_value_accepts_literal_route_only() {
+        assert!(test_fail_route_from_value("route"));
+        assert!(test_fail_route_from_value(" route "));
+        assert!(!test_fail_route_from_value(""));
+        assert!(!test_fail_route_from_value("1"));
+        assert!(!test_fail_route_from_value("ROUTE"));
+        assert!(!test_fail_route_from_value("route,commit"));
+    }
+
+    /// 注入 `route` ⇒ 目标区在 offer 之后、prepared 之前强制 RouteMismatch：
+    /// 不插入暂存、不出换图事件；源区 commit 前回滚到走前格、解冻，产生失败终端回执（28）。
+    #[test]
+    fn injection_route_fails_before_prepared_and_rolls_source_back() {
+        let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
+        rt_dst.test_fail_route = true;
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        let (fx, fy) = (intent.from_x, intent.from_y);
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        assert_eq!(rt_src.counters().offered, 1);
+        // 目标区：注入 ⇒ nack（RouteMismatch），不暂存、不出帧、不发 MapChange。
+        rt_dst.tick_top(&mut dst, 11);
+        assert!(dst.entities.get(id).is_none(), "注入失败臂不得暂存插入");
+        assert!(dst.sessions.map_changes().is_empty(), "失败臂不得出换图簇");
+        assert_eq!(rt_dst.counters().refused, 1, "目标区记 nack 1 次");
+        assert_eq!(rt_dst.counters().prepared, 0, "prepared(暂存接管) 必须为 0");
+        // 源区：收 prepared(!ok) ⇒ commit 前回滚 + 解冻 + 失败回执（28 由宿主发）。
+        let released = rt_src.tick_top(&mut src, 12);
+        assert!(released.is_empty(), "失败臂不得释放/提交");
+        let (ex, ey) = {
+            let e = src.entities.get(id).expect("源实体仍在");
+            (e.x, e.y)
+        };
+        assert_eq!((ex, ey), (fx, fy), "回滚到走前格");
+        assert!(
+            !src.entities.get_mut(id).unwrap().flags.map_handoff_pending,
+            "解冻"
+        );
+        assert_eq!(rt_src.counters().refused, 1);
+        assert_eq!(rt_src.counters().committed_source, 0);
+        let acks = rt_src.take_term_acks();
+        assert_eq!(acks.len(), 1);
+        assert_eq!(acks[0].actor_id, id);
+        assert!(!acks[0].ok, "走位触发失败 ⇒ 宿主回 28（不是 +GD）");
+    }
+
+    /// 默认关（`test_fail_route=false`）⇒ 成功三段提交照旧（注入分支不可达）。
+    #[test]
+    fn injection_off_keeps_success_path() {
+        let (mut src, mut dst, mut rt_src, mut rt_dst, _boxes) = rig();
+        assert!(!rt_dst.test_fail_route, "默认关");
+        let intent = move_intent_for(&src);
+        let id = intent.actor_id;
+        src.sessions.note_map_handoff_intent(intent);
+        src.entities.get_mut(id).unwrap().flags.map_handoff_pending = true;
+        rt_src.after_phase2(&mut src, 10);
+        rt_dst.tick_top(&mut dst, 11);
+        assert!(dst.entities.get(id).is_some(), "默认关仍暂存接管");
+        let released = rt_src.tick_top(&mut src, 12);
+        assert_eq!(released.len(), 1, "默认关仍释放并提交");
     }
 }
