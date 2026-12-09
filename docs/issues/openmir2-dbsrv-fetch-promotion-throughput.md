@@ -1,0 +1,94 @@
+# 取档提升吞吐（`openmir2-dbsrv-fetch-promotion-throughput`）
+
+> tier=R，`window_required`。离线实现与红牙已交付；1000 在途真机窗口证据补齐前本卡不 closed。
+> 偏离登记：`mir2-rs/tests/parity/whitelist.md` **T-340**。
+
+## 1. 背景（de findings）
+
+1000 并发登录 burst（18:35:14–18:35:34）实测 991 条「获取玩家数据[..]失败.」。根因不是 DB
+（同窗 DBSrv 0 ERR / 0 WRN / 0 超时、`open_fail=0`），而是**消费/提升吞吐模型**：
+
+- oracle `ProcessQueryQueue` 在 500ms 定时器里一次调用、每次只出队 **一条**；
+  miss 回队尾轮询（`QueryCount>=60` 才放弃）；
+- 成功支末尾还有一条 `QueryProcessList.TryDequeue(out _)`，每成功提升一条就**静默丢弃下一个
+  待提升项**（`ProcessQueryList` 双出队），净提升 ≈1 条/s；
+- `ProcessHumans` 每 `>200ms`（50ms 定时器 + 严格门，实际 ≈250ms）扫待开人表，
+  `FailCount>=50` 即判失败并踢回（≈10–12.5s 阈值）；
+- 命中包只进 `LoadPlayDataMap`，开人发生在 `ProcessHumans` 扫 `LoadPlayList` 的**插入序**。
+
+⇒ 1000 在途远快于 ≈1 条/s，绝大多数在 10s 内轮不到提升 ⇒ 记失败。证据基线：
+`E:/UserTemp/opc/dbsrv-fetch-fail/FINDINGS.md`、comment `74a60677`。
+
+## 2. 实现（oracle 逐锚对照）
+
+新模块 `mir2-rs/bins/game-svr/src/fetch_promotion.rs` + `lib.rs` 接线：
+
+| oracle（C#） | Rust 实现 | 语义 |
+| --- | --- | --- |
+| `QueryPlayData` / `QueryProcessList` | `QueryQueue` | FIFO；miss 回队尾、`QueryCount++` |
+| `ProcessQueryQueue` 单次出队一条 | 容量档：每 tick **排空**（T-340）；忠实档：1 条/调用 | 吞吐偏离点 |
+| `QueryCount >= 60` 放弃 + WRN | 同（WRN 原文前缀 + `queryId=`） | 阈值不变 |
+| 成功支双出队丢弃下一条 | 忠实档照抄；容量档**不**复制（T-340） | 失败放大源 |
+| `LoadPlayDataMap.TryAdd` | `DbWiring.loaded: HashMap<i32, Reply>` | 回包先入提升表 |
+| `UserOpenInfo.FailCount` + `ProcessHumans` | `OpenProcessor` | 插入序扫描；先失败后取数 |
+| `FailCount >= 50` 判失败 + WRN + 踢 | 同（WRN 原文前缀 + `queryId=`） | 阈值不变 |
+| `GetPlayData` 命中开人 / miss `FailCount++` | 同 | 顺序不变 |
+| `data.Length > 0` 门 | 同（空包不提升、人保留） | 不变 |
+
+**两段式顺序**（本卡关键）：读侧只把命中包放进 `loaded`；开人在同 tick 的
+`OpenProcessor::process` 里按**待开人插入序**发生，不是按回包到达序。这样批量排空不会改变
+进世界顺序 ⇒ RNG 流位置（登录落点等）不受吞吐方案影响。
+
+**已登记的偏离（T-340）**：
+
+1. 容量档批量排空（oracle 1 条/500ms）。
+2. 不复制成功支的「丢下一条」（oracle 侧失败放大源）。
+3. 不复制失败路径的 `LoadPlayDataMap` 泄漏（判失败后已提升包永不取走）；失败/踢时一并清理。
+   queryId 不复用 ⇒ 无观测差异，仅避免无界滞留。
+
+**运行期档位**：`MIR2_FETCH_PROMOTION`（进程内读一次）：
+
+- 缺省 / 未知 ⇒ 容量档（本卡默认臂）；
+- `faithful` ⇒ oracle 原样（1 条/调用 + 成功丢一条），供 R 窗口把 Rust 拉回 oracle 语义对拍，
+  预期复现 ≈980–991/1000 失败。
+
+## 3. 红牙（模块内 `#[cfg(test)]`）
+
+| 牙 | 断言 | 默认树 |
+| --- | --- | --- |
+| T1 `faithful_single_dequeue_reproduces_failcount_starvation` | 忠实档 1000 在途/30s ⇒ `failures >= 800` | **entered 20 / failures 980**（oracle 991/1000 同型） |
+| T2 `capacity_drain_all_clears_1000_in_flight` | 容量档一次排空 ⇒ failures=0、entered=1000、无丢弃 | 1000 / 0 |
+| T5 `oracle_double_dequeue_drops_one_pending_per_success` | 忠实档一拍「提升 1 + 丢 1」；容量档全提升不丢 | 通过 |
+| T3 `query_count_60_gives_up` | 第 61 次出队放弃、丢弃不回队 | 通过 |
+| T4 `fail_count_boundary_and_order` | 49 只 +1；50 判失败且**先判失败后取数** | 通过 |
+| 插入序 `open_scan_returns_insertion_order_not_reply_order` | 开人按插入序、不按数据可用序 | 通过 |
+
+**变异臂（4/4 红）**：
+
+| 变异 | 目标牙 | 结果 |
+| --- | --- | --- |
+| M1 `CAPACITY_DRAIN_PER_CALL = 1` | T2 | rc=101：`一个扫内全开人 left=1 right=1000` |
+| M2 `CAPACITY.drop_next_on_success = true` | T2 | rc=101：提升数 ≠ 1000 |
+| M3 `FAIL_COUNT_LIMIT = 500` | T1 | rc=101：`failures=0 entered=61` |
+| M4 先取数后判失败 | T4 | rc=101：`先判失败，不再取数据` |
+
+## 4. 前后对比（离线模型，1000 在途，回包全部就绪）
+
+| 档位 | 语义 | 30s 内 entered | failures | 说明 |
+| --- | --- | --- | --- | --- |
+| 忠实档（= oracle） | 1 条/500ms + 丢一条，250ms 人扫 | 20 | **980** | 复现 oracle 991/1000 失败模式 |
+| 容量档（本卡默认） | 每 tick 排空，200ms 人扫 | **1000（一个扫内）** | **0** | 失败模式消除 |
+
+> 真机 1000 档窗口（R）仍待排：需实测 `in_world` 成功率、`获取玩家数据` 计数与耗时，
+> 并与 oracle 权威臂同窗对比；窗口证据回填前保持 needs-review。
+
+## 5. 门禁
+
+见交付 status / 卡线程（fmt / clippy / test / msgcodegen / docs_anchor prose / whitelist_anchor /
+t_reservation 全绿；工具门全量另跑）。命令必须在 `mir2-rs/` 下执行（仓库根无 `Cargo.toml`）。
+
+## 6. 不做 / 边界
+
+- 不改客户端协议/帧；不借本卡改其他模块；
+- 不修 oracle 的双出队/泄漏缺陷（只登记、不复制以达吞吐目标）；
+- 限速/超速等在其它卡。
