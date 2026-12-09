@@ -1476,8 +1476,12 @@ pub struct SimState {
     pub pk_msg_red: (u8, u8),
     /// `SysMsg(MsgColor.Green)` 的色词（`[Setup] GreenMsgFColor/BColor`）。
     pub pk_msg_green: (u8, u8),
-    /// 物品目录（掉落生成按名查 `StdItem`）
-    pub item_catalog: Vec<StdItem>,
+    /// 物品目录（掉落生成按名查 `StdItem`）。
+    ///
+    /// 卡 `openmir2-zonek-item-catalog-injection`：改为 `Arc<Vec<_>>` 共享只读表——区 0 与
+    /// 区 k 的 `World` 必须引用**同一份** `stditems` 顺序表（不复制模板表）。`sim` 线程内
+    /// 只读消费；`Arc` 让多区/多片共享同一生命周期。
+    pub item_catalog: std::sync::Arc<Vec<StdItem>>,
     /// 怪物极品掉落几率（`Config.MonRandomAddValue`）
     pub mon_random_add_value: i32,
     /// 经验表（`Exps.conf` 的 `NeedExps`）
@@ -2138,7 +2142,7 @@ impl SimState {
             // `GreenMsgFColor/BColor = 0xDB/0xFF`。
             pk_msg_red: (0xFF, 0x38),
             pk_msg_green: (0xDB, 0xFF),
-            item_catalog: Vec::new(),
+            item_catalog: std::sync::Arc::new(Vec::new()),
             oracle_defects_literal: false,
             map_item_id_next: MAP_ITEM_ID_BASE,
             mon_random_add_value: 40,
@@ -9438,7 +9442,18 @@ impl World {
     /// `VecItemCatalog` 的路径。宿主 `bins/game-svr` 在建世界时用
     /// `EnterConfig::world_item_catalog`（与帧/能力面的 `StdItemCatalog` 同源同表）喂入。
     pub fn set_item_catalog(&mut self, items: Vec<StdItem>) {
+        self.item_catalog = std::sync::Arc::new(items);
+    }
+
+    /// 卡 `openmir2-zonek-item-catalog-injection`：**共享引用**版——区 0 / 区 k 传同一个
+    /// `Arc`（`Arc::clone` 零拷贝），保证多区掉落/商人查的是同一份只读 `stditems` 顺序表。
+    pub fn set_item_catalog_shared(&mut self, items: std::sync::Arc<Vec<StdItem>>) {
         self.item_catalog = items;
+    }
+
+    /// 物品目录的共享句柄（宿主接线用；`Arc::clone` 后喂给其他区）。
+    pub fn item_catalog_shared(&self) -> &std::sync::Arc<Vec<StdItem>> {
+        &self.item_catalog
     }
 
     /// 设置某张地图的 `Envir.Flag.NoDropItem`（`KillTargetTrigger` 第二段的地图门）。
@@ -11962,8 +11977,10 @@ impl World {
             sim.note_unowned_refusal();
             return false;
         }
-        // 掉落预算（`WorldServer.MonGen.cs:440` 的时机）：RNG 在这里消耗
-        let catalog_items = std::mem::take(&mut sim.item_catalog);
+        // 掉落预算（`WorldServer.MonGen.cs:440` 的时机）：RNG 在这里消耗。
+        // 卡 `openmir2-zonek-item-catalog-injection`：目录是共享 `Arc` ⇒ 克隆句柄（零表拷贝），
+        // 不再 `mem::take` 进出（旧写法只为避开与 `sim.rng` 的同时可变借用）。
+        let catalog_items = std::sync::Arc::clone(&sim.item_catalog);
         let (gold, items) = {
             let catalog = VecItemCatalog {
                 items: &catalog_items,
@@ -11977,7 +11994,6 @@ impl World {
                 &sim.item_number,
             )
         };
-        sim.item_catalog = catalog_items;
 
         let mut e = crate::combat::monster_from_row(crate::combat::MonsterRow {
             id,
@@ -12064,7 +12080,8 @@ impl World {
         rng: &mut RandomNumber,
         drop_list: &[MonsterDropItem],
     ) -> (i32, Vec<crate::combat::DropItem>) {
-        let catalog_items = std::mem::take(&mut self.item_catalog);
+        // 卡 `openmir2-zonek-item-catalog-injection`：共享 `Arc` 克隆句柄（零表拷贝）。
+        let catalog_items = std::sync::Arc::clone(&self.item_catalog);
         let (gold, items) = {
             let catalog = VecItemCatalog {
                 items: &catalog_items,
@@ -12078,7 +12095,6 @@ impl World {
                 &self.item_number,
             )
         };
-        self.item_catalog = catalog_items;
         (gold, items)
     }
 
@@ -12592,7 +12608,7 @@ impl World {
                         let literal = sim.oracle_defects_literal;
                         let drop_wide = sim.drop_item_rage.min(7);
                         let now = sim.clock_ms;
-                        let catalog_items = std::mem::take(&mut sim.item_catalog);
+                        let catalog_items = std::sync::Arc::clone(&sim.item_catalog);
                         let catalog = VecItemCatalog {
                             items: &catalog_items,
                         };
@@ -12666,7 +12682,6 @@ impl World {
                             placed += 1;
                             rest -= n;
                         }
-                        sim.item_catalog = catalog_items;
                     }
                 }
             }
@@ -15886,7 +15901,8 @@ mod tests {
                 name: "金创药(小量)".into(),
                 dura_max: 1,
                 ..Default::default()
-            }];
+            }]
+            .into();
             w.mon_random_add_value = 1; // 必出极品 ⇒ 消耗 RNG 的分支也覆盖
             w
         };
@@ -18257,7 +18273,8 @@ mod tests {
             name: "金创药(小量)".into(),
             dura_max: 1,
             ..Default::default()
-        }];
+        }]
+        .into();
         w.mon_random_add_value = 0;
         let p = w.add_entity(player(1, "hero", 10, 10, 10));
         w.spawn_monster(Command::SpawnMonster {
@@ -18471,7 +18488,8 @@ mod tests {
             name: "金创药(小量)".into(),
             dura_max: 1,
             ..Default::default()
-        }];
+        }]
+        .into();
         w.mon_random_add_value = 1; // 必出极品（消耗 RNG 的分支也覆盖）
         let p = w.add_entity(player(1, "hero", 10, 10, 10));
         w.spawn_monster(Command::SpawnMonster {
@@ -22115,7 +22133,8 @@ mod tests {
             name: "金创药(小量)".into(),
             dura_max: 1,
             ..Default::default()
-        }];
+        }]
+        .into();
         let rng_before = format!("{:?}", w.rng);
         let ok = {
             let World { entities, sim, .. } = &mut w;

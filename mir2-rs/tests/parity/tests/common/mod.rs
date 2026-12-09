@@ -195,7 +195,8 @@ pub fn run_scenario(name: &str) -> String {
             dura_max: i.dura_max,
             ..Default::default()
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
 
     for s in &sc.sessions {
         world.open_session(&s.chr);

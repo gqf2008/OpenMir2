@@ -1273,6 +1273,9 @@ fn new_zone_state(
     mining: &mir2_world_bevy::stone_mine::StoneMineConfig,
     // **M1c-2a**：进程唯一的 `MakeIndex` 计数器（与区 0/宿主同一 `Arc`；三→一）。
     counter: &std::sync::Arc<std::sync::atomic::AtomicI32>,
+    // 卡 `openmir2-zonek-item-catalog-injection`：与区 0 **同一份**只读 `stditems` 顺序表
+    // （共享 `Arc`，零表拷贝）。不注入 ⇒ 区 k 掉落/商人查表恒 `None`（零分配/空货架）。
+    item_catalog: &std::sync::Arc<Vec<mir2_data::StdItem>>,
 ) -> ZoneState {
     // **M1c-2a**：区 k 的 World 由 `ZoneState::new` → `HostLoop::for_zone` 注入**同一**计数器
     // （掉落/商人 → 与商店/脚本/GM/使用物品共用号段；③ 不再 per-World 从 0 起）。
@@ -1286,6 +1289,23 @@ fn new_zone_state(
     debug_assert!(
         std::sync::Arc::ptr_eq(&state.host.world.item_number_shared(), counter),
         "M1c-2a：区 k 的 World 必须与宿主共用同一个 MakeIndex 计数器"
+    );
+    // 卡 `openmir2-zonek-item-catalog-injection`（P1 多区玩法红线）：区 k 的 World 必须与区 0
+    // **共享同一份**只读 `stditems` 顺序表（`Arc::clone`，零表拷贝）。缺失 ⇒ 区 k
+    // `mon_get_random_items` 查表恒 `None`（怪物掉落/金币零分配）、商人按名造件恒 `None`
+    //（货架为空）；C1' 实测 `STARTUP_ZONE_1_ROWS=0` vs 区 0 55511 条即此因。
+    state
+        .host
+        .world
+        .set_item_catalog_shared(std::sync::Arc::clone(item_catalog));
+    debug_assert!(
+        std::sync::Arc::ptr_eq(state.host.world.item_catalog_shared(), item_catalog),
+        "区 k 的 World 必须与区 0 共享同一份 item_catalog（Arc 同源）"
+    );
+    glog!(
+        "INF",
+        "ZONE_ITEM_CATALOG zone={zone_id} rows={} shared=true（与区 0 同一 Arc）",
+        item_catalog.len()
     );
     // **M1a 遗留修复（区 k 登录 `MaxExp=0`，卡 `openmir2-zone-k-need-exps-maxexp-zero`）**：
     // 区 k 的 `World` 必须与区 0 同源注入 `need_exps`（`Exps.conf` 的 NeedExps 表）。否则共享登录
@@ -5014,7 +5034,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
         spirit_mutiny_time: cfg.spirit_mutiny_time,
         guild_castle_cfg,
         catalog: item_catalog,
-        world_item_catalog: item_table,
+        world_item_catalog: std::sync::Arc::new(item_table),
         magic_table,
         pet_cfg,
         magic_attack_rage: i32::from(cfg.magic_attack_rage),
@@ -5315,6 +5335,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             &sim_enter_cfg.pet_cfg,
                             &sim_enter_cfg.mining,
                             &item_number,
+                            &sim_enter_cfg.world_item_catalog,
                         );
                         // 卡 `small-parity-1`（G1 §2 #12）：区 k 的 World 与区 0 同源注入战斗时序两键。
                         apply_combat_timing_config(&mut state.host.world, &sim_enter_cfg);
@@ -38122,9 +38143,12 @@ struct EnterConfig {
     ///
     /// 与 `catalog`（`stditems` 的 `HashMap` 查表，供帧/能力面）**同源同表**：world 侧的
     /// `VecItemCatalog`（死亡删装/怪物掉落）按 1-based **表内位置**查，必须拿到原始顺序
-    /// （`catalog_from` 会滤掉空名项，不能反推）。由 [`production_world`] 移入
-    /// `World::item_catalog`。
-    world_item_catalog: Vec<mir2_data::StdItem>,
+    /// （`catalog_from` 会滤掉空名项，不能反推）。
+    ///
+    /// 卡 `openmir2-zonek-item-catalog-injection`：改为 `Arc<Vec<_>>` —— [`production_world`]
+    /// 把**同一个 `Arc`**（零表拷贝）给区 0，[`new_zone_state`] 给区 1..k；不再 `mem::take`
+    /// 搬进单一 World（旧实现只有区 0 有目录 ⇒ 区 k 掉落零分配、商人货架为空）。
+    world_item_catalog: std::sync::Arc<Vec<mir2_data::StdItem>>,
     /// **M3⑨-实现 2 第②片**：`magics` 模板表（`M2Share.MagicList` 的查表面）；
     /// `DoSpell` 效果体/帧参用。空表 = `GetMagicInfo == null`（效果体不接，登记）。
     magic_table: magics::MagicTable,
@@ -38362,7 +38386,7 @@ impl EnterConfig {
                 "",
             ),
             catalog: game_svr::ability::StdItemCatalog::new(),
-            world_item_catalog: Vec::new(),
+            world_item_catalog: std::sync::Arc::new(Vec::new()),
             magic_table: magics::MagicTable::new(Vec::new()),
             pet_cfg: mir2_data::pet_slave::PetSlaveConfig::default(),
             magic_attack_rage: 8,
@@ -40593,15 +40617,15 @@ fn drain_run_state_expiries(
 /// 生产式建世界：`World::with_maps` + 物品目录接线（`sim_loop` 与进程级用例共用同一入口）。
 ///
 /// `item_catalog` 是 `stditems` 的**顺序表**（`items[i]` ⇒ `Index = i + 1`，与
-/// `items::catalog_from` 的 1-based 口径同源）。`std::mem::take` 把表移进世界，
-/// 避免复制整张模板表；未接线（空表）时 `VecItemCatalog` 查表恒 `None`
+/// `items::catalog_from` 的 1-based 口径同源）。卡 `openmir2-zonek-item-catalog-injection`：
+/// 表由调用方以**共享 `Arc`** 传入（`Arc::clone` ⇒ 零表拷贝），区 0/[`new_zone_state`] 的区 k
+/// 引用**同一份**只读目录；未接线（空表）时 `VecItemCatalog` 查表恒 `None`
 /// ⇒ 玩家死亡 `DropUseItems` 的第一段（`ItemDesc & 8`）永不可达。
 fn production_world(
     map_sizes: Vec<(i32, i32)>,
-    // **M1c-2a**：进程唯一的 `MakeIndex` 计数器（放 `item_catalog` 的**可变借用之前**：两者互不
-    // 借用；调用方传 `&Arc::clone(&item_number)` 的独立局部，不从 `enter_cfg` 里借）。
+    // **M1c-2a**：进程唯一的 `MakeIndex` 计数器（与区 k 同一 `Arc`；调用方传独立局部）。
     counter: &std::sync::Arc<std::sync::atomic::AtomicI32>,
-    item_catalog: &mut Vec<mir2_data::StdItem>,
+    item_catalog: &std::sync::Arc<Vec<mir2_data::StdItem>>,
 ) -> mir2_world_bevy::World {
     let mut world = mir2_world_bevy::World::with_maps(map_sizes);
     // 卡 `openmir2-oracle-defect-drop`：literal 臂由共享单开关决定
@@ -40615,7 +40639,8 @@ fn production_world(
     world.set_item_number_counter(mir2_formula::drop::ItemNumberCounter::from_shared(
         std::sync::Arc::clone(counter),
     ));
-    world.set_item_catalog(std::mem::take(item_catalog));
+    // 卡 `openmir2-zonek-item-catalog-injection`：共享句柄（不复制模板表；区 k 同源）。
+    world.set_item_catalog_shared(std::sync::Arc::clone(item_catalog));
     world
 }
 
@@ -43215,10 +43240,10 @@ fn sim_loop(
     // **M1c-2a**：本线程（区 0）的 `MIR2_ITEMNUM_TRACE` 区号标记（旁路默认关 ⇒ 零参与）。
     mir2_shared::itemnum_trace::set_thread_zone(0);
     // **M1c-2a**：区 0 的 World 由 `production_world` 注入**同一个**计数器（三→一）；
-    // counter 是独立局部，不借 `enter_cfg`（与 `item_catalog` 的可变借用互不冲突）。
+    // counter 是独立局部，不借 `enter_cfg`；`item_catalog` 现为共享 `Arc`（只读借用，无冲突）。
     // 真初值由下面的 `store` 写入（早于 `mark_ready` 与首 tick）。
     let counter = std::sync::Arc::clone(&item_number);
-    let mut world = production_world(map_sizes, &counter, &mut enter_cfg.world_item_catalog);
+    let mut world = production_world(map_sizes, &counter, &enter_cfg.world_item_catalog);
     // 卡 `small-parity-1`（G1 §2 #12）：`AttackPosionTime` / `PosionDecHealthTime` 两个
     // 部署键灌入世界（此前宿主从不写 `combat_config` / `poison_dec_health_time`）。
     apply_combat_timing_config(&mut world, &enter_cfg);
@@ -124915,16 +124940,17 @@ SendRefMsgRange=15
             name: "绑定件".into(),
             item_desc: 8,
             ..mir2_data::StdItem::default()
-        }];
+        }]
+        .into();
         // 与 `sim_loop` 同一条生产入口。
         let mut world = production_world(
             vec![(32, 32)],
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            &mut cfg.world_item_catalog,
+            &cfg.world_item_catalog,
         );
         assert!(
-            cfg.world_item_catalog.is_empty(),
-            "顺序表已移入世界（生产路径不复制、不手工设字段）"
+            std::sync::Arc::ptr_eq(&cfg.world_item_catalog, world.item_catalog_shared()),
+            "顺序表按共享 Arc 接进世界（零表拷贝；区 0/区 k 同一份）"
         );
         let dead = {
             let mut e = mir2_world_bevy::EntitySpawn::new(0, "dead".to_string(), 10, 10);
@@ -129357,7 +129383,8 @@ mod tests {",
             acc_tpl.clone(),
             mir2_data::StdItem::default(),
             weapon_tpl.clone(),
-        ];
+        ]
+        .into();
         world.clock_ms = 123_456;
         let hero = world.add_entity({
             let mut e = mir2_world_bevy::EntitySpawn::new(1, "hero", 10, 10);
@@ -151817,6 +151844,8 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
+            &std::sync::Arc::new(Vec::new()),
         )
     }
 
@@ -151845,6 +151874,8 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
+            &std::sync::Arc::new(Vec::new()),
         );
         // 正例：注入生效。
         assert_eq!(
@@ -151878,6 +151909,8 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
+            &std::sync::Arc::new(Vec::new()),
         );
         assert_eq!(
             st2.host.world.need_exps.len(),
@@ -151913,6 +151946,7 @@ mod zone_map_data_tests {
             &mir2_data::pet_slave::PetSlaveConfig::default(),
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            &std::sync::Arc::new(Vec::new()),
         );
         assert_eq!(st.host.world.party_cfg.group_members_max, 7);
         assert_eq!(st.host.world.party_cfg.group_msg_prefix, "组:");
@@ -151938,6 +151972,7 @@ mod zone_map_data_tests {
             &mir2_data::pet_slave::PetSlaveConfig::default(),
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &shared,
+            &std::sync::Arc::new(Vec::new()),
         );
         assert!(
             std::sync::Arc::ptr_eq(&st.host.world.item_number_shared(), &shared),
@@ -151948,6 +151983,116 @@ mod zone_map_data_tests {
             412_071,
             "区 k 看到的是宿主 store 的初值（不是 per-World 0）"
         );
+    }
+
+    /// **卡 `openmir2-zonek-item-catalog-injection` 红牙 ①（现状红）**：区 k 的 World
+    /// **没有** `item_catalog` 时，怪物掉落查表恒 `None` ⇒ 零分配（不消耗 `MakeIndex`）。
+    ///
+    /// 变异/回归：任一调用把"空表"当"有目录"（或默认实现回退到别的表）⇒ 本用例红；
+    /// 反向由下一用例（注入后必掉）钉住。
+    #[test]
+    fn zone_k_without_item_catalog_allocates_nothing() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        let counter = std::sync::Arc::new(AtomicI32::new(0));
+        let mut st = new_zone_state(
+            zone::ZoneId::new(1),
+            &layout(),
+            &[(i32::from(W), i32::from(H))],
+            None,
+            None,
+            &[],
+            &mir2_world_bevy::PartyConfig::default(),
+            &mir2_data::pet_slave::PetSlaveConfig::default(),
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
+            &counter,
+            // 不注入目录（空共享表 = 旧实现里区 k 的现状）。
+            &std::sync::Arc::new(Vec::new()),
+        );
+        assert!(st.host.world.item_catalog_shared().is_empty());
+        let drop_list = vec![mir2_data::models::MonsterDropItem {
+            max_point: 100,
+            sel_point: 100, // 恒命中
+            item_name: "铁剑".to_string(),
+            count: 1,
+        }];
+        let mut rng = mir2_shared::rng::RandomNumber::with_seed(7);
+        let (gold, items) = st.host.world.budget_monster_drops(&mut rng, &drop_list);
+        assert_eq!(gold, 0, "无目录 ⇒ 金币零分配");
+        assert!(items.is_empty(), "无目录 ⇒ 怪物掉落查表 None ⇒ 零分配");
+        // 注意（实测，卡面口径勘正）：`item_number.next_value()` 在 `copy_to_user_item_from_name`
+        // 的**实参求值**里就调用了（C# `GetItemNumber()` 同口径、BUG-REPLICA），所以即使目录
+        // 为空、不产件，计数器也会 eager 前进 1。此处钉住这个事实：「零分配」= 不产 item/金币，
+        // 不是「号段不动」——窗口 trace 判据须按**产件/落地件**计数，不能按 next_value 行数。
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            1,
+            "空目录仍会 eager 消耗 1 个号（C# 同口径）；但 items/gold 为 0（零分配）"
+        );
+    }
+
+    /// **卡 `openmir2-zonek-item-catalog-injection` 红牙 ②（注入后）**：区 0（`production_world`）
+    /// 与区 k（`new_zone_state`）拿到的必须是**同一个 `Arc`**（零表拷贝），且两区造件走同一
+    /// 共享计数器 ⇒ `make_index` 不撞（701/702）。
+    ///
+    /// 变异：区 k 改用 `Vec::clone`（复制表）或独立计数器 ⇒ `ptr_eq`/差 1 断言红。
+    #[test]
+    fn zone_k_shares_zone0_catalog_arc_and_make_index_stream() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        let cat = std::sync::Arc::new(vec![mir2_data::StdItem {
+            name: "铁剑".to_string(),
+            dura_max: 5,
+            ..Default::default()
+        }]);
+        let counter = std::sync::Arc::new(AtomicI32::new(700));
+        // 区 0：与 `sim_loop` 同一条生产入口。
+        let mut zone0 = production_world(vec![(i32::from(W), i32::from(H))], &counter, &cat);
+        // 区 k：与生产同一构造点。
+        let mut st = new_zone_state(
+            zone::ZoneId::new(1),
+            &layout(),
+            &[(i32::from(W), i32::from(H))],
+            None,
+            None,
+            &[],
+            &mir2_world_bevy::PartyConfig::default(),
+            &mir2_data::pet_slave::PetSlaveConfig::default(),
+            &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
+            &counter,
+            &cat,
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(zone0.item_catalog_shared(), &cat),
+            "区 0 与宿主配置必须同一份目录（共享 Arc，不是复制）"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(st.host.world.item_catalog_shared(), &cat),
+            "区 k 必须与区 0 共享同一份目录（Arc 同源）"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(
+                zone0.item_catalog_shared(),
+                st.host.world.item_catalog_shared()
+            ),
+            "两区目录必须是同一 Arc 实例"
+        );
+        let drop_list = vec![mir2_data::models::MonsterDropItem {
+            max_point: 100,
+            sel_point: 100, // 恒命中
+            item_name: "铁剑".to_string(),
+            count: 1,
+        }];
+        let mut rng0 = mir2_shared::rng::RandomNumber::with_seed(7);
+        let (_g0, items0) = zone0.budget_monster_drops(&mut rng0, &drop_list);
+        let mut rngk = mir2_shared::rng::RandomNumber::with_seed(7);
+        let (_gk, itemsk) = st.host.world.budget_monster_drops(&mut rngk, &drop_list);
+        assert_eq!(items0.len(), 1, "区 0 注入后必掉一件");
+        assert_eq!(itemsk.len(), 1, "区 k 注入后必掉一件（旧实现为零）");
+        assert_eq!(items0[0].make_index, 701);
+        assert_eq!(
+            itemsk[0].make_index, 702,
+            "两区同一共享计数器 ⇒ 不撞号（区 0 先 701、区 k 后 702）"
+        );
+        assert_eq!(counter.load(Ordering::Relaxed), 702);
     }
 
     /// **M1c-2a 牙 5【行为】`zone_k_first_allocation_after_store`**：按 `sim_loop` 的次序
@@ -151970,6 +152115,7 @@ mod zone_map_data_tests {
             &mir2_data::pet_slave::PetSlaveConfig::default(),
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &shared,
+            &std::sync::Arc::new(Vec::new()),
         );
         // `sim_loop` 的 store（`[Setup]ItemNumber + 屏障A`）之后的任何造件。
         let init = 412_071;
@@ -152116,6 +152262,8 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             // **M1c-2a**：本用例不关心号段 ⇒ 一次性空计数器。
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
+            &std::sync::Arc::new(Vec::new()),
         );
         let w = &st.host.world;
         assert!(

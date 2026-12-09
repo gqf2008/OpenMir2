@@ -1412,7 +1412,8 @@ impl World {
         cfg: &UpgradeWeaponConfig,
     ) -> UpgradeWaponBegin {
         let now = self.clock_ms;
-        let catalog = std::mem::take(&mut self.item_catalog);
+        // 卡 `openmir2-zonek-item-catalog-injection`：共享 `Arc` 克隆句柄（零表拷贝）。
+        let catalog = std::sync::Arc::clone(&self.item_catalog);
         let result = match self.entities.merchant_mut(merchant_id) {
             Some(st) => upgrade_wapon_begin_impl(
                 &catalog,
@@ -1426,7 +1427,6 @@ impl World {
             ),
             None => UpgradeWaponBegin::Fail,
         };
-        self.item_catalog = catalog;
         result
     }
 
@@ -1441,12 +1441,11 @@ impl World {
         bag: &mut Vec<MerchantItem>,
         cfg: &UpgradeWeaponConfig,
     ) -> UpgradeWaponResult {
-        let catalog = std::mem::take(&mut self.item_catalog);
+        let catalog = std::sync::Arc::clone(&self.item_catalog);
         let deleted = upgrade_wapon_add_value(&catalog, bag, &cfg.black_stone, &mut info);
         if let Some(st) = self.entities.merchant_mut(merchant_id) {
             st.upgrade_weapon_list.push(info.clone());
         }
-        self.item_catalog = catalog;
         UpgradeWaponResult { deleted, info }
     }
 
@@ -2341,7 +2340,8 @@ mod tests {
                 price: 30,
                 ..StdItem::default()
             },
-        ];
+        ]
+        .into();
         assert_eq!(w.std_item_idx_by_name("金创药(小量)"), 1);
         assert_eq!(
             w.std_item_idx_by_name("woodensword"),
@@ -2895,7 +2895,8 @@ mod tests {
                 dura_max: 10,
                 ..StdItem::default()
             },
-        ];
+        ]
+        .into();
         w.clock_ms = 0;
         let mut sp = spawn_at(6, 6);
         sp.state.refill_goods = vec![
@@ -3335,7 +3336,8 @@ mod tests {
             price: 100,
             dura_max: 10,
             ..StdItem::default()
-        }];
+        }]
+        .into();
         let id = w.spawn_merchant(spawn_at(2, 2)).expect("挂图成功");
         // 夹具 `[goods]` 的 `RefillTime=5`（分钟）⇒ 逐条门是 5min；Run 门 30s 只负责「多久检查一次」。
         w.clock_ms = 5 * 60 * 1000 + 1;
@@ -3362,7 +3364,8 @@ mod tests {
             name: "金创药(小量)".to_string(),
             dura_max: 10,
             ..StdItem::default()
-        }];
+        }]
+        .into();
         let id = w.spawn_merchant(spawn_at(3, 3)).expect("挂图成功");
         // 目标 5，库存已 7 ⇒ 删 2（尾部）。
         for i in 0..7 {
@@ -4005,7 +4008,7 @@ mod tests {
     fn upgrade_world(seed: i32) -> (World, i32) {
         let mut w = World::new(32, 32);
         w.rng = RandomNumber::with_seed(seed);
-        w.item_catalog = upgrade_catalog();
+        w.item_catalog = upgrade_catalog().into();
         w.clock_ms = 1_000;
         let mid = w
             .spawn_merchant(MerchantSpawn {
