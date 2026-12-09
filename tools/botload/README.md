@@ -555,3 +555,26 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -Prefix ab 
 稳态臂（`<Prefix>0..Tiers-1`）与既有 **默认/纯字母数字 `-Prefix`** 参数、C# oracle 臂（`-StackKind oracle`）行为不变：
 预检对两臂用同一份名字计划；`-ChurnCount 0`（默认）既不改稳态名字，也不改任何既有输出。
 （`-Prefix` 含 `-`/`_` 等字符时会被预检拒，见上「-Prefix 限定」——这条限定取代早前笼统的「-Prefix 行为不变」。）
+
+## 2026-12-10 tier 逐帧抓包（可选，默认关；卡 `openmir2-csharp-loadqueue-window-observability` ③）
+
+```
+# 单档抓帧证据（仅帧证据档；bot→本地代理→栈，档目录落 frame-capture/ + capture.jsonl）
+powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -Count 200 -HoldSec 120 ^
+  -FrameCaptureDir E:/tmp/framecap            # 代理端口自动挑空闲；也可显式 -FrameCaptureProxyPort 16320
+# 纯函数自测（无栈）
+powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestFrameCapture
+```
+
+- **默认关时零行为差**：`-FrameCaptureDir` 为空 ⇒ 不建目录、不起代理、bot 仍直连 `-Address:-Port`，
+  tier 产物清单与现版逐字节相同（自测断言：空 Dir ⇒ plan=null、产物清单为空）。
+- 开态复用 `tools/capture/mir2_proxy.py`（`--out <tier>/frame-capture --map <proxy>=<Address>:<Port>
+  --bind 127.0.0.1 --spin-source-ip`）与 `GoldenExport --session <dir> --out <dir>/capture.jsonl`；
+  BotSrv 的 Address/Port 改指 `127.0.0.1:<proxy>`，churn 配置同步。代理在停 BotSrv 后收尸并导出，
+  导出失败 **fail-closed**（throw，rc 非 0），不留“看起来像证据”的空档；异常路径由 `trap` 杀代理。
+- ⚠️ **代理档只用于帧证据**：经代理的 tier 不得用于容量/时延判据（M5–M8、p99）——多一跳会改变
+  时延口径。容量档必须走直连（不带 `-FrameCaptureDir`）。
+- **L2 判据比较口径**：忽略 `ts`/时钟，只比较有序 (dir, ident, param, tag, series, body_sha256) 序列；
+  `recog` 归一化、`+GD` 载荷按 mask 处理（与 `judge_window.py` 的 `_stream_slice` 同口径）。
+- 设计取舍：B（进程内缝直接抓帧）**未做**——在 GameSrv 内插抓帧点会把序列化/缓冲路径搅进
+  生产代码，字节等价风险不可证；C（仅当代理档被证明改变帧序）为 fallback。

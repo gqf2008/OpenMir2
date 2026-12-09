@@ -53,6 +53,14 @@ namespace GameSrv.Word
         protected readonly Dictionary<string, ServerGruopInfo> OtherUserNameList;
         protected readonly IList<IPlayerActor> PlayObjectList;
         protected readonly List<int> LoadPlayerQueue = new List<int>();
+        /// <summary>
+        /// **测试专用**（卡 openmir2-csharp-loadqueue-window-observability，默认关）：
+        /// `MIR2_LOADQUEUE_TEST_QN=N,Q`（N≥2、Q≥⌈N/2⌉+1）⇒ 进程内跑一次同形状删除环演练
+        /// （调用同一 [`ReapLoadPlayList`]，合成表，不动真实队列），供 removeat 卡 L3 真机取证；
+        /// 未设/其它值 ⇒ 恒不演练，生产路径零行为变化。
+        /// </summary>
+        private static readonly string LoadQueueTestQn = Environment.GetEnvironmentVariable("MIR2_LOADQUEUE_TEST_QN");
+        private static int LoadQueueTestQnRan;
         private readonly ArrayList OldMagicList;
         private readonly IList<INormNpc> QuestNpcList;
         /// <summary>
@@ -478,6 +486,111 @@ namespace GameSrv.Word
             return result;
         }
 
+        /// <summary>
+        /// 删除环唯一实现（卡 openmir2-world-removeat-tstar-fix-impl T-339）：**逆序按值删** +
+        /// 越界守卫（命中逐次 WRN，不吞；同时计数）。返回实删条数；`guardHits` 为守卫命中数。
+        /// 生产调用与测试演练共用本方法（卡 openmir2-csharp-loadqueue-window-observability）。
+        /// </summary>
+        internal static int ReapLoadPlayList(IList<UserOpenInfo> loadPlayList, IList<int> queue, out int guardHits)
+        {
+            int removed = 0;
+            guardHits = 0;
+            for (int j = queue.Count - 1; j >= 0; j--)
+            {
+                int nIdx = queue[j];
+                if (nIdx >= 0 && nIdx < loadPlayList.Count)
+                {
+                    loadPlayList.RemoveAt(nIdx);
+                    removed++;
+                }
+                else
+                {
+                    guardHits++;
+                    LogService.Warn($"[LoadPlayList] 越界守卫命中 index={nIdx} count={loadPlayList.Count}");
+                }
+            }
+            return removed;
+        }
+
+        /// <summary>`MIR2_LOADQUEUE_TEST_QN` 取值解析：`N,Q`（十进制；N≥2、Q≥1 才有效）。</summary>
+        internal static bool TryParseLoadQueueTestQn(string spec, out int n, out int q)
+        {
+            n = 0;
+            q = 0;
+            if (string.IsNullOrWhiteSpace(spec))
+            {
+                return false;
+            }
+            string[] parts = spec.Split(',');
+            if (parts.Length != 2)
+            {
+                return false;
+            }
+            if (!int.TryParse(parts[0].Trim(), out n) || !int.TryParse(parts[1].Trim(), out q))
+            {
+                return false;
+            }
+            return n >= 2 && q >= 1;
+        }
+
+        /// <summary>危险形状阈值：Q ≥ ⌈N/2⌉+1（旧正向 RemoveAt 环必越界的最小 Q）。</summary>
+        internal static int LoadQueueQnThreshold(int n)
+        {
+            return (n + 1) / 2 + 1;
+        }
+
+        /// <summary>
+        /// 演练（供 L3 真机取证）：在**合成表**上以 N/Q 形状调用同一个 [`ReapLoadPlayList`]，
+        /// 不动真实 LoadPlayList / LoadPlayerQueue。返回 (pass, 明细)。
+        /// </summary>
+        internal static (bool pass, string detail) RehearseLoadQueueQn(int n, int q)
+        {
+            var list = new List<UserOpenInfo>(n);
+            for (int i = 0; i < n; i++)
+            {
+                list.Add(null);
+            }
+            var queue = new List<int>(q);
+            for (int i = 0; i < q; i++)
+            {
+                queue.Add(i);
+            }
+            try
+            {
+                int removed = ReapLoadPlayList(list, queue, out int guardHits);
+                bool pass = removed == q && guardHits == 0 && list.Count == n - q;
+                return (pass, $"N={n} Q={q} removed={removed} guard_hits={guardHits} remaining={list.Count} threshold={LoadQueueQnThreshold(n)}");
+            }
+            catch (Exception e)
+            {
+                return (false, $"N={n} Q={q} THREW {e.GetType().Name}");
+            }
+        }
+
+        private static void RunLoadQueueTestRehearsal()
+        {
+            if (LoadQueueTestQn == null)
+            {
+                return;
+            }
+            if (Interlocked.Exchange(ref LoadQueueTestQnRan, 1) != 0)
+            {
+                return;
+            }
+            if (!TryParseLoadQueueTestQn(LoadQueueTestQn, out int n, out int q))
+            {
+                LogService.Warn($"[LoadPlayList][TEST] QN 配置无效（期望 N,Q；N≥2、Q≥1）：{LoadQueueTestQn}");
+                return;
+            }
+            if (q < LoadQueueQnThreshold(n))
+            {
+                LogService.Warn($"[LoadPlayList][TEST] QN 不满足 Q≥⌈N/2⌉+1：N={n} Q={q} threshold={LoadQueueQnThreshold(n)}（未演练）");
+                return;
+            }
+            (bool pass, string detail) = RehearseLoadQueueQn(n, q);
+            LogService.Info($"[LoadPlayList][TEST] QN_REHEARSAL {detail} PASS={pass}");
+        }
+
         public void ProcessHumans()
         {
             const string sExceptionMsg1 = "[Exception] WorldServer::ProcessHumans -> Ready, Save, Load...";
@@ -493,6 +606,7 @@ namespace GameSrv.Word
                     try
                     {
                         //没有进入游戏前 不删除和清空列表
+                        int nBatchN = LoadPlayList.Count; // 本档开扫时的表长（N）
                         for (int i = 0; i < LoadPlayList.Count; i++)
                         {
                             UserOpenInfo userOpenInfo = LoadPlayList[i];
@@ -539,25 +653,25 @@ namespace GameSrv.Word
                             }
                             LoadPlayList[i] = null;
                         }
+                        int nBatchQ = LoadPlayerQueue.Count; // 本档入删除集合的条数（Q）
+                        int nBatchGuardHits;
+                        int nBatchRemoved;
                         try
                         {
-                            for (int j = LoadPlayerQueue.Count - 1; j >= 0; j--)
-                            {
-                                int nIdx = LoadPlayerQueue[j];
-                                if (nIdx >= 0 && nIdx < LoadPlayList.Count)
-                                {
-                                    LoadPlayList.RemoveAt(nIdx);
-                                }
-                                else
-                                {
-                                    LogService.Warn($"[LoadPlayList] 越界守卫命中 index={nIdx} count={LoadPlayList.Count}");
-                                }
-                            }
+                            nBatchRemoved = ReapLoadPlayList(LoadPlayList, LoadPlayerQueue, out nBatchGuardHits);
                         }
                         finally
                         {
                             LoadPlayerQueue.Clear();
                         }
+                        // 卡 openmir2-csharp-loadqueue-window-observability ①：每档一行（无删除且无守卫则不打印，零刷屏）。
+                        // 同行的 new_humans/close_users/gold_changes 是删除环外的帧驱动计数，供同版本前后对账。
+                        if (nBatchQ > 0 || nBatchGuardHits > 0)
+                        {
+                            LogService.Info($"[LoadPlayList] batch N={nBatchN} Q={nBatchQ} removed={nBatchRemoved} guard_hits={nBatchGuardHits} remaining={LoadPlayList.Count} new_humans={NewHumanList.Count} close_users={ListOfGateIdx.Count} gold_changes={ChangeHumanDbGoldList.Count}");
+                        }
+                        // 卡同上 ②：默认关的极端 Q/N 演练（同一删除环实现；合成表）。
+                        RunLoadQueueTestRehearsal();
                         //LoadPlayList.Clear();
                         for (int i = 0; i < ChangeHumanDbGoldList.Count; i++)
                         {
