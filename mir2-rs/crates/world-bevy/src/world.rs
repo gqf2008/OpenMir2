@@ -673,8 +673,13 @@ enum RouteOutcome {
 /// 只有 `AddToMap` 失败的回滚支仍走到 `AutoGetExpTick = GetTickCount()`（`PlayObject.cs:3796`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteCheck {
-    /// 无 route / 门跳过 / 前置门失败 ⇒ 未换图、不复位泡点时间。
+    /// 无 route / 门跳过（`CellMatch`/`IsAvailable`/`NEEDHOLE`/门未开/非玩家…）⇒ 未换图、
+    /// 不复位泡点时间。
     NoMapChange,
+    /// `EnterAnotherMap` 的**前置门**失败（目标图不归本 World、`CellValid` 等）⇒ oracle
+    /// `Walk()` 返回 false：调用方回滚、**不发移动/转身帧**、不复位泡点时间。`CM_TURN` 据此回
+    /// `RM_MOVEFAIL`（`openmir2-cm-turn-movefail-align`）。
+    Failed,
     /// 换图成功 ⇒ oracle 复位泡点时间。
     Switched,
     /// `EnterAnotherMap` 已进入落地段但 `AddToMap` 失败 ⇒ 回滚；oracle 仍复位泡点时间。
@@ -13316,19 +13321,21 @@ impl World {
 
     /// **L1 TransMap 触发**：actor 在**当前格**做一次路线检查（走/跑/骑跑成功移动之后，或 `CM_TURN`
     /// 原地转身）。返回值见 [`RouteCheck`]：`Switched` = 换图成功，`RolledBack` = 已进
-    /// `EnterAnotherMap` 落地段但 `AddToMap` 失败并回滚，`NoMapChange` = 无换图（含前置门失败）。
+    /// `EnterAnotherMap` 落地段但 `AddToMap` 失败并回滚，`Failed` = 前置门失败（oracle `Walk()`
+    /// 返回 false），`NoMapChange` = 无换图。
     ///
     /// 调用点：① [`World::step_with_route`]（走）；② `CM_TURN` 原地转身（oracle `ClientChangeDir`
     /// 也调 `Walk(RM_TURN)`，`PlayObject.Operate.cs:334`）。转身路径无「走前格」可回滚，故失败支
-    /// 只撤掉误记的 `MapChange`（oracle 转身时 `Walk()` 返回 false ⇒ 不发转身帧而回
-    /// `RM_MOVEFAIL`；**该帧本宿主未接，登记**）。
+    /// 只撤掉误记的 `MapChange` 并**把失败维度原样报给调用方**（`Failed`/`RolledBack`）——
+    /// oracle 转身时 `Walk()` 返回 false ⇒ `ClientChangeDir` 返回 false ⇒ 调用方回
+    /// `RM_MOVEFAIL`（卡 `openmir2-cm-turn-movefail-align` 已接）。
     pub fn walk_route_check(&mut self, actor_id: i32) -> RouteCheck {
         let mc_len = self.sessions.map_changes().len();
         match self.route_enter(actor_id) {
             RouteOutcome::Switched => RouteCheck::Switched,
             RouteOutcome::Failed => {
                 self.sessions.truncate_map_changes(mc_len);
-                RouteCheck::NoMapChange
+                RouteCheck::Failed
             }
             RouteOutcome::RolledBack => {
                 self.sessions.truncate_map_changes(mc_len);
