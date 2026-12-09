@@ -105,6 +105,9 @@ REGISTRY = [
     ("equip_struck_dura_triage",
      ["tools/window/equip_struck_dura_triage.py", "--check"], False),
     ("rc_attribution", ["tools/window/rc_attribution.py", "--selftest"], False),
+    # 卡 openmir2-start-mir2-server-wrapper-hang：起栈包装器的四臂矩阵（排水重定向挂 / 安全包装器返回）
+    # + 退出码透传；合成 starter，不占端口。约 45s（两臂各带 15s 挂起观察窗口）。
+    ("start_wrapper_selftest", ["tools/m2-acceptance/selftest_start_wrapper.ps1"], False),
     ("window_criteria_lint", ["tools/goal/window_criteria_lint.py", "--selftest"], False),
     ("blocked_sources_check", ["tools/window/blocked_sources_check.py", "selftest"], False),
     # 卡 openmir2-refs-head-guard（Lead 裁决「只加这一行」）：collab 条目 refs.head/base 的
