@@ -19046,6 +19046,72 @@ fn note_route_refusal_log(
     }
 }
 
+/// **S 卡 `openmir2-note-route-refusal-log-ident-label`**：换图拒绝 WRN 的 `source` 按**实际**
+/// ident 取名（`CM_WALK` / `CM_RUN` / `CM_HORSERUN` 三值；`CM_HORSERUN` 含 3009 旧别名）。
+///
+/// 只影响日志标签：拒绝判据、`unowned_refusal_count` 语义、帧行为均不变（ZK-2 口径不动）。
+/// 非走位 ident 不会进入走位支（兜底 `CM_WALK` 仅为函数完备性）。
+fn move_refusal_source(ident: u16) -> &'static str {
+    match ident {
+        mir2_protocol::messages::CM_RUN => "CM_RUN",
+        ident if game_svr::movewire::is_horse_run(ident) => "CM_HORSERUN",
+        _ => "CM_WALK",
+    }
+}
+
+#[cfg(test)]
+mod move_refusal_label_tests {
+    use super::move_refusal_source;
+    use mir2_protocol::messages::{CM_HORSERUN, CM_RUN, CM_TURN, CM_WALK};
+
+    /// 三值映射（含 3009 旧别名）；非走位 ident 兜底走路。
+    #[test]
+    fn move_refusal_source_follows_ident() {
+        assert_eq!(move_refusal_source(CM_WALK), "CM_WALK");
+        assert_eq!(move_refusal_source(CM_RUN), "CM_RUN");
+        assert_eq!(move_refusal_source(CM_HORSERUN), "CM_HORSERUN");
+        assert_eq!(
+            move_refusal_source(game_svr::movewire::CM_HORSERUN_LEGACY),
+            "CM_HORSERUN",
+            "3009 旧别名与 3035 同标签（同一 action 面）"
+        );
+        assert_eq!(
+            move_refusal_source(CM_TURN),
+            "CM_WALK",
+            "非走位 ident 不会到本调用点；兜底值仅为完备性"
+        );
+    }
+
+    /// 静态牙：走位支调用点必须按 ident 取名（写死 "CM_WALK" 的回归 ⇒ 本牙红）。
+    ///
+    /// 红检（实测见 patch 证据）：把调用点改回 `... "CM_WALK");` ⇒ 本牙红。
+    #[test]
+    fn walk_branch_call_site_uses_ident_label() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+            .expect("读 lib.rs");
+        // rustfmt 会把长调用折成多行（尾随逗号随行形态变化）⇒ 去空白**且去逗号**后匹配。
+        let flat: String = src
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != ',')
+            .collect();
+        // 正 needle 用 concat! 拼开：否则本用例自身的字面量会被「规范化全文」命中（自命中假绿）。
+        let want = concat!(
+            "note_route_refusal_log(worldrefusals_beforechr_namecur_xcur_y",
+            "move_refusal_source(ident));"
+        );
+        assert_eq!(
+            flat.matches(want).count(),
+            1,
+            "走位支必须按 ident 取名：{want}"
+        );
+        assert_eq!(
+            flat.matches("cur_xcur_y\"CM_WALK\");").count(),
+            0,
+            "不得残留写死 CM_WALK 的调用点"
+        );
+    }
+}
+
 /// `CM_TURN`(3010) / `CM_WALK`(3011) / `CM_RUN`(3013) / `CM_HORSERUN`(3035) 的派发
 /// （`openmir2-m3-move-wiring`）。
 ///
@@ -19190,7 +19256,14 @@ fn handle_move_cmd(
             }
             let refusals_before = world.unowned_refusal_count();
             let outcome = world.step_with_route(actor_id, ddx, ddy, steps);
-            note_route_refusal_log(world, refusals_before, chr_name, cur_x, cur_y, "CM_WALK");
+            note_route_refusal_log(
+                world,
+                refusals_before,
+                chr_name,
+                cur_x,
+                cur_y,
+                move_refusal_source(ident),
+            );
             // **P2-5b（设计件 §2.2 第 2 步 / §2.4）**：触发步产生换图意图（实体带
             // `map_handoff_pending`）⇒ 把走前格与触发步 `ident` 交给 world：
             // ① 源区**不播**这一拍的移动帧（玩家还没真正换图；帧改由目标区 commit 后出）；
