@@ -510,7 +510,10 @@ impl MapHandoffRuntime {
                 let from = p.from;
                 self.pending.remove(&ack.id);
                 self.rollback_source(world, ack.id, from);
-                // **方案 1 终端回执**：走位触发 ⇒ 28；转身触发 ⇒ +GD（ClientChangeDir 恒 true）。
+                // **方案 1 终端回执**：走位触发 ⇒ 28；转身触发 ⇒ +GD（oracle 跨服支
+                // `ServerIndex != ...` ⇒ `SpaceMoved=true; ChangeSpaceMove(...)`，result 不动
+                // ⇒ `ClientChangeDir==true`。同服 `EnterAnotherMap` 失败支不走本路径，由
+                // cm-turn 的同步失败回 28）。
                 self.term_acks.push(MapHandoffTermAck {
                     actor_id: ack.id,
                     ok: from.is_none(),

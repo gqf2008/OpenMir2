@@ -120,8 +120,8 @@ fn walk_route_rejects_unowned_dst_without_moving_or_map_change() {
     let check = w.walk_route_check(id);
     assert_eq!(
         check,
-        RouteCheck::NoMapChange,
-        "非拥有目标 ⇒ 前置失败（无换图、不复位泡点）"
+        RouteCheck::Failed,
+        "非拥有目标 ⇒ EnterAnotherMap 前置失败 = RouteCheck::Failed（oracle Walk()==false；无换图、不复位泡点）"
     );
     let e = w.entities.get(id).expect("实体仍在");
     assert_eq!((e.map_id, e.x, e.y), (0, 3, 3), "换图被拒 ⇒ 停在原图原格");
