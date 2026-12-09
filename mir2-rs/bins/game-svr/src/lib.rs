@@ -48017,335 +48017,328 @@ impl HostLoop {
                     )
                 };
                 for (qid, reply) in promoted {
-                            // **匹配到等待者**（取档循环 take 命中）：`reply_matched` 与 `reply_consumed`
-                            // 一起把「fed 了但没到 attempt」切干净（卡 `openmir2-entry-gap-buckets`）。
-                            telemetry::record_reply_matched();
-                            let (ident, recog) =
-                                dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
-                            if ident != mir2_protocol::messages::DBR_LOADHUMANRCD {
-                                // 应答到了但**不是取档应答**（原静默丢弃；卡 `openmir2-entry-gap-buckets`）
-                                if let Some(line) = telemetry::record_reply_ident_other() {
-                                    glog!("WRN", "{}", line);
-                                }
-                            }
-                            glog!(
-                                "INF",
-                                "收到角色数据 queryId={qid} Ident={ident} Recog={recog}"
-                            );
-                            // **fetch-promotion**：应答已从表里取走（oracle `GetDataSrvMessage`
-                            // 命中即移除）；开人由待开人表持有。孤儿应答（人已判失败/已断线/
-                            // 从未登记）照 oracle 同效丢弃。判失败**先于**用数据（`:501-513`）。
-                            let Some(open) = w.opens.take(qid) else {
-                                glog!(
+                    // **匹配到等待者**（取档循环 take 命中）：`reply_matched` 与 `reply_consumed`
+                    // 一起把「fed 了但没到 attempt」切干净（卡 `openmir2-entry-gap-buckets`）。
+                    telemetry::record_reply_matched();
+                    let (ident, recog) =
+                        dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
+                    if ident != mir2_protocol::messages::DBR_LOADHUMANRCD {
+                        // 应答到了但**不是取档应答**（原静默丢弃；卡 `openmir2-entry-gap-buckets`）
+                        if let Some(line) = telemetry::record_reply_ident_other() {
+                            glog!("WRN", "{}", line);
+                        }
+                    }
+                    glog!(
+                        "INF",
+                        "收到角色数据 queryId={qid} Ident={ident} Recog={recog}"
+                    );
+                    // **fetch-promotion**：应答已从表里取走（oracle `GetDataSrvMessage`
+                    // 命中即移除）；开人由待开人表持有。孤儿应答（人已判失败/已断线/
+                    // 从未登记）照 oracle 同效丢弃。判失败**先于**用数据（`:501-513`）。
+                    let Some(open) = w.opens.take(qid) else {
+                        glog!(
                                     "WRN",
                                     "取档应答孤儿（无待开人）queryId={qid} Ident={ident} Recog={recog} ⇒ 丢弃"
                                 );
-                                continue;
-                            };
-                            if open.fail_count >= fetch_promotion::FAIL_COUNT_LIMIT {
-                                glog!("WRN", "获取玩家数据[{}]失败. queryId={qid}", open.key.chr_name);
-                                if let Some(tx) =
-                                    route_to_gate(&gates, open.key.gate_idx, open.key.socket, "取档失败")
-                                {
-                                    let _ = tx.send(SimToGate::KickUser {
-                                        socket: open.key.socket,
-                                    });
-                                }
-                                continue;
-                            }
-                            let promotable = ident == mir2_protocol::messages::DBR_LOADHUMANRCD
-                                && recog == 1;
-                            if !promotable {
-                                // oracle：数据照丢弃、人留在 `LoadPlayList`（等 FailCount）；
-                                // 链里的 `else if` 记录分支照跑（recog!=1 的桶不丢）。
-                                w.opens
-                                    .add_with_fail_count(open.key.clone(), qid, open.fail_count);
-                            } else if reply.packet.is_empty() {
-                                // oracle `data.Length > 0` 门：空包不提升；人放回等 FailCount。
-                                glog!(
+                        continue;
+                    };
+                    if open.fail_count >= fetch_promotion::FAIL_COUNT_LIMIT {
+                        glog!(
+                            "WRN",
+                            "获取玩家数据[{}]失败. queryId={qid}",
+                            open.key.chr_name
+                        );
+                        if let Some(tx) =
+                            route_to_gate(&gates, open.key.gate_idx, open.key.socket, "取档失败")
+                        {
+                            let _ = tx.send(SimToGate::KickUser {
+                                socket: open.key.socket,
+                            });
+                        }
+                        continue;
+                    }
+                    let promotable =
+                        ident == mir2_protocol::messages::DBR_LOADHUMANRCD && recog == 1;
+                    if !promotable {
+                        // oracle：数据照丢弃、人留在 `LoadPlayList`（等 FailCount）；
+                        // 链里的 `else if` 记录分支照跑（recog!=1 的桶不丢）。
+                        w.opens
+                            .add_with_fail_count(open.key.clone(), qid, open.fail_count);
+                    } else if reply.packet.is_empty() {
+                        // oracle `data.Length > 0` 门：空包不提升；人放回等 FailCount。
+                        glog!(
                                     "WRN",
                                     "取档应答空包（data.Length==0，oracle 不提升）queryId={qid} ⇒ 丢弃数据，人保留"
                                 );
-                                w.opens
-                                    .add_with_fail_count(open.key.clone(), qid, open.fail_count);
-                                continue;
-                            }
-                            let PendingOpenKey {
-                                socket,
-                                gate_idx,
-                                soft_version_date,
-                                session_id,
-                                pay_ment,
-                                account,
-                                chr_name: _,
-                            } = open.key;
-                            // `PlayerDataService.cs:150`：`nIdent == DBR_LOADHUMANRCD && nRecog == 1 && data.Length > 0`
-                            if ident == mir2_protocol::messages::DBR_LOADHUMANRCD && recog == 1 {
-                                // **L2-5 ③ 段 1b**：切片开 ⇒ 先定区再选 ctx；未切片 ⇒ `slicing_host` 为 None
-                                // ⇒ 原路径（与段 1a 逐字节相同）。
-                                let slicing_host = zone_host.as_deref().filter(|host| host.slicing);
-                                let landing = slicing_host.map(|host| {
-                                    decide_login_landing(
-                                        host.layout.as_ref(),
-                                        registry.as_ref(),
-                                        &reply.packet,
-                                    )
+                        w.opens
+                            .add_with_fail_count(open.key.clone(), qid, open.fail_count);
+                        continue;
+                    }
+                    let PendingOpenKey {
+                        socket,
+                        gate_idx,
+                        soft_version_date,
+                        session_id,
+                        pay_ment,
+                        account,
+                        chr_name: _,
+                    } = open.key;
+                    // `PlayerDataService.cs:150`：`nIdent == DBR_LOADHUMANRCD && nRecog == 1 && data.Length > 0`
+                    if ident == mir2_protocol::messages::DBR_LOADHUMANRCD && recog == 1 {
+                        // **L2-5 ③ 段 1b**：切片开 ⇒ 先定区再选 ctx；未切片 ⇒ `slicing_host` 为 None
+                        // ⇒ 原路径（与段 1a 逐字节相同）。
+                        let slicing_host = zone_host.as_deref().filter(|host| host.slicing);
+                        let landing = slicing_host.map(|host| {
+                            decide_login_landing(
+                                host.layout.as_ref(),
+                                registry.as_ref(),
+                                &reply.packet,
+                            )
+                        });
+                        match landing {
+                            None | Some(LoginLanding::HostZone) => {
+                                finish_login(&mut LoginCtx {
+                                    world: &mut world,
+                                    displays: &mut displays,
+                                    online: &mut online,
+                                    ground_sessions: &mut ground_sessions,
+                                    trade_sessions: &mut trade_sessions,
+                                    saves: &mut saves,
+                                    engine: &mut engine,
+                                    gates: &mut gates,
+                                    login_tails: &mut login_tails,
+                                    admission_inputs: &mut admission_inputs,
+                                    login_emergency_close: &mut login_emergency_close,
+                                    aoi_frames_total: &mut aoi_frames_total,
+                                    reconnect_pending: &mut reconnect_pending,
+                                    kick_pending: &mut kick_pending,
+                                    pwd_sessions: &mut pwd_sessions,
+                                    npc_host: &mut npc_host,
+                                    guilds: &mut guilds,
+                                    npc_vars_base: &mut npc_vars_base,
+                                    enter_cfg: &enter_cfg,
+                                    shard_runtime: &mut shard_runtime,
+                                    registry: &registry,
+                                    server_table: &server_table,
+                                    notice: &notice,
+                                    shard_directory: &shard_directory,
+                                    magic_table_arc: &magic_table_arc,
+                                    gm_filter_word: &gm_filter_word,
+                                    gm_mission: &gm_mission,
+                                    gm_spirit_mutiny_tick: &gm_spirit_mutiny_tick,
+                                    local_shard,
+                                    reply: &reply,
+                                    socket,
+                                    gate_idx,
+                                    soft_version_date,
+                                    session_id,
+                                    pay_ment,
+                                    account: &account,
+                                    item_number,
                                 });
-                                match landing {
-                                    None | Some(LoginLanding::HostZone) => {
-                                        finish_login(&mut LoginCtx {
-                                            world: &mut world,
-                                            displays: &mut displays,
-                                            online: &mut online,
-                                            ground_sessions: &mut ground_sessions,
-                                            trade_sessions: &mut trade_sessions,
-                                            saves: &mut saves,
-                                            engine: &mut engine,
-                                            gates: &mut gates,
-                                            login_tails: &mut login_tails,
-                                            admission_inputs: &mut admission_inputs,
-                                            login_emergency_close: &mut login_emergency_close,
-                                            aoi_frames_total: &mut aoi_frames_total,
-                                            reconnect_pending: &mut reconnect_pending,
-                                            kick_pending: &mut kick_pending,
-                                            pwd_sessions: &mut pwd_sessions,
-                                            npc_host: &mut npc_host,
-                                            guilds: &mut guilds,
-                                            npc_vars_base: &mut npc_vars_base,
-                                            enter_cfg: &enter_cfg,
-                                            shard_runtime: &mut shard_runtime,
-                                            registry: &registry,
-                                            server_table: &server_table,
-                                            notice: &notice,
-                                            shard_directory: &shard_directory,
-                                            magic_table_arc: &magic_table_arc,
-                                            gm_filter_word: &gm_filter_word,
-                                            gm_mission: &gm_mission,
-                                            gm_spirit_mutiny_tick: &gm_spirit_mutiny_tick,
-                                            local_shard,
-                                            reply: &reply,
-                                            socket,
+                                if slicing_host.is_some() {
+                                    note_first_player_id(zone_router::HOST_ZONE, &world);
+                                    perf_counters::note_zone_login_landed(
+                                        zone_router::HOST_ZONE.get(),
+                                    );
+                                }
+                                // **A34 片 5**：寄售延期结算（oracle `GetSellOffGlod` 登录点）。
+                                // 名字用同一解析器从回包取（`finish_login` 内部也这样解）；
+                                // 解不出则不补偿（与 `finish_login` 的 WRN 同形）。
+                                let login_chr = {
+                                    let payload = mir2_protocol::edcode::decode(&reply.packet);
+                                    record::parse_player_data_head(&payload).map(|h| h.chr_name)
+                                };
+                                if let Some(name) = login_chr.as_deref() {
+                                    pay_selloff_on_login(
+                                        &mut ground_sessions,
+                                        &mut sell_off_sessions,
+                                        sell_off_book,
+                                        name,
+                                        gate_idx,
+                                        socket,
+                                        &gates,
+                                        &enter_cfg.sell_off,
+                                        &enter_cfg.catalog,
+                                    );
+                                }
+                            }
+                            Some(LoginLanding::Uncovered { chr_name, reason }) => {
+                                perf_counters::note_zone_login_uncovered();
+                                reject_login_landing(
+                                    reason, &account, &chr_name, gate_idx, socket, &gates,
+                                );
+                            }
+                            Some(LoginLanding::Zone {
+                                zone: target_zone,
+                                chr_name,
+                            }) => {
+                                let host = slicing_host.expect("落区判定必有多区 host");
+                                match host.zone_state(target_zone) {
+                                    None => {
+                                        // 装配错误：目标区状态缺失 ⇒ 拒登，不回落区 0。
+                                        perf_counters::note_zone_target_unavailable();
+                                        reject_login_landing(
+                                            "目标区状态缺失",
+                                            &account,
+                                            &chr_name,
                                             gate_idx,
-                                            soft_version_date,
-                                            session_id,
-                                            pay_ment,
-                                            account: &account,
-                                            item_number,
-                                        });
-                                        if slicing_host.is_some() {
-                                            note_first_player_id(zone_router::HOST_ZONE, &world);
-                                            perf_counters::note_zone_login_landed(
-                                                zone_router::HOST_ZONE.get(),
-                                            );
-                                        }
-                                        // **A34 片 5**：寄售延期结算（oracle `GetSellOffGlod` 登录点）。
-                                        // 名字用同一解析器从回包取（`finish_login` 内部也这样解）；
-                                        // 解不出则不补偿（与 `finish_login` 的 WRN 同形）。
-                                        let login_chr = {
-                                            let payload =
-                                                mir2_protocol::edcode::decode(&reply.packet);
-                                            record::parse_player_data_head(&payload)
-                                                .map(|h| h.chr_name)
-                                        };
-                                        if let Some(name) = login_chr.as_deref() {
-                                            pay_selloff_on_login(
-                                                &mut ground_sessions,
-                                                &mut sell_off_sessions,
-                                                sell_off_book,
-                                                name,
+                                            socket,
+                                            &gates,
+                                        );
+                                    }
+                                    Some(state) => {
+                                        let mut st = state
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        if !st.alive.load(std::sync::atomic::Ordering::Relaxed) {
+                                            drop(st);
+                                            perf_counters::note_zone_target_unavailable();
+                                            reject_login_landing(
+                                                "目标区线程已退出",
+                                                &account,
+                                                &chr_name,
                                                 gate_idx,
                                                 socket,
                                                 &gates,
-                                                &enter_cfg.sell_off,
-                                                &enter_cfg.catalog,
                                             );
-                                        }
-                                    }
-                                    Some(LoginLanding::Uncovered { chr_name, reason }) => {
-                                        perf_counters::note_zone_login_uncovered();
-                                        reject_login_landing(
-                                            reason, &account, &chr_name, gate_idx, socket, &gates,
-                                        );
-                                    }
-                                    Some(LoginLanding::Zone {
-                                        zone: target_zone,
-                                        chr_name,
-                                    }) => {
-                                        let host = slicing_host.expect("落区判定必有多区 host");
-                                        match host.zone_state(target_zone) {
-                                            None => {
-                                                // 装配错误：目标区状态缺失 ⇒ 拒登，不回落区 0。
-                                                perf_counters::note_zone_target_unavailable();
-                                                reject_login_landing(
-                                                    "目标区状态缺失",
-                                                    &account,
+                                        } else {
+                                            finish_login_on_zone_state(
+                                                &mut st,
+                                                &mut LoginProc {
+                                                    engine: &mut engine,
+                                                    gates: &mut gates,
+                                                    reconnect_pending: &mut reconnect_pending,
+                                                    kick_pending: &mut kick_pending,
+                                                    login_emergency_close:
+                                                        &mut login_emergency_close,
+                                                    pwd_sessions: &mut pwd_sessions,
+                                                    npc_host: &mut npc_host,
+                                                    guilds: &mut guilds,
+                                                    npc_vars_base: &mut npc_vars_base,
+                                                    enter_cfg: &enter_cfg,
+                                                    shard_runtime: &mut shard_runtime,
+                                                    registry: &registry,
+                                                    server_table: &server_table,
+                                                    notice: &notice,
+                                                    shard_directory: &shard_directory,
+                                                    magic_table_arc: &magic_table_arc,
+                                                    gm_filter_word: &gm_filter_word,
+                                                    gm_mission: &gm_mission,
+                                                    gm_spirit_mutiny_tick: &gm_spirit_mutiny_tick,
+                                                    local_shard,
+                                                },
+                                                LoginSession {
+                                                    reply: &reply,
+                                                    socket,
+                                                    gate_idx,
+                                                    soft_version_date,
+                                                    session_id,
+                                                    pay_ment,
+                                                    account: &account,
+                                                    item_number,
+                                                },
+                                            );
+                                            // **A34 片 5**：寄售延期结算——在**卖方登录所在区**做
+                                            // （与 host 路径同一助手 `pay_selloff_on_login`）。
+                                            {
+                                                let ZoneState { host, .. } = &mut *st;
+                                                pay_selloff_on_login(
+                                                    &mut host.ground_sessions,
+                                                    &mut host.sell_off_sessions,
+                                                    sell_off_book,
                                                     &chr_name,
                                                     gate_idx,
                                                     socket,
                                                     &gates,
+                                                    &enter_cfg.sell_off,
+                                                    &enter_cfg.catalog,
                                                 );
                                             }
-                                            Some(state) => {
-                                                let mut st = state.lock().unwrap_or_else(
-                                                    std::sync::PoisonError::into_inner,
-                                                );
-                                                if !st
-                                                    .alive
-                                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                                {
-                                                    drop(st);
-                                                    perf_counters::note_zone_target_unavailable();
-                                                    reject_login_landing(
-                                                        "目标区线程已退出",
-                                                        &account,
-                                                        &chr_name,
-                                                        gate_idx,
-                                                        socket,
-                                                        &gates,
-                                                    );
-                                                } else {
-                                                    finish_login_on_zone_state(
-                                                        &mut st,
-                                                        &mut LoginProc {
-                                                            engine: &mut engine,
-                                                            gates: &mut gates,
-                                                            reconnect_pending:
-                                                                &mut reconnect_pending,
-                                                            kick_pending: &mut kick_pending,
-                                                            login_emergency_close:
-                                                                &mut login_emergency_close,
-                                                            pwd_sessions: &mut pwd_sessions,
-                                                            npc_host: &mut npc_host,
-                                                            guilds: &mut guilds,
-                                                            npc_vars_base: &mut npc_vars_base,
-                                                            enter_cfg: &enter_cfg,
-                                                            shard_runtime: &mut shard_runtime,
-                                                            registry: &registry,
-                                                            server_table: &server_table,
-                                                            notice: &notice,
-                                                            shard_directory: &shard_directory,
-                                                            magic_table_arc: &magic_table_arc,
-                                                            gm_filter_word: &gm_filter_word,
-                                                            gm_mission: &gm_mission,
-                                                            gm_spirit_mutiny_tick:
-                                                                &gm_spirit_mutiny_tick,
-                                                            local_shard,
-                                                        },
-                                                        LoginSession {
-                                                            reply: &reply,
-                                                            socket,
-                                                            gate_idx,
-                                                            soft_version_date,
-                                                            session_id,
-                                                            pay_ment,
-                                                            account: &account,
-                                                            item_number,
-                                                        },
-                                                    );
-                                                    // **A34 片 5**：寄售延期结算——在**卖方登录所在区**做
-                                                    // （与 host 路径同一助手 `pay_selloff_on_login`）。
-                                                    {
-                                                        let ZoneState { host, .. } = &mut *st;
-                                                        pay_selloff_on_login(
-                                                            &mut host.ground_sessions,
-                                                            &mut host.sell_off_sessions,
-                                                            sell_off_book,
-                                                            &chr_name,
-                                                            gate_idx,
-                                                            socket,
-                                                            &gates,
-                                                            &enter_cfg.sell_off,
-                                                            &enter_cfg.catalog,
-                                                        );
-                                                    }
-                                                    note_first_player_id(
+                                            note_first_player_id(target_zone, &st.host.world);
+                                            // 落点归属校验：边界 3 格内的墙格移位/死亡改写可能改归属 ⇒
+                                            // `zone_login_offzone` 计数 + WRN 暴露（不改判据）。
+                                            if let Some(actor) = st
+                                                .host
+                                                .world
+                                                .session(&chr_name)
+                                                .and_then(|s| s.actor_id)
+                                            {
+                                                if let Some(e) = st.host.world.entities.get(actor) {
+                                                    if !host.layout.owns(
                                                         target_zone,
-                                                        &st.host.world,
-                                                    );
-                                                    // 落点归属校验：边界 3 格内的墙格移位/死亡改写可能改归属 ⇒
-                                                    // `zone_login_offzone` 计数 + WRN 暴露（不改判据）。
-                                                    if let Some(actor) = st
-                                                        .host
-                                                        .world
-                                                        .session(&chr_name)
-                                                        .and_then(|s| s.actor_id)
-                                                    {
-                                                        if let Some(e) =
-                                                            st.host.world.entities.get(actor)
-                                                        {
-                                                            if !host.layout.owns(
-                                                                target_zone,
-                                                                e.map_id,
-                                                                e.x,
-                                                                e.y,
-                                                            ) {
-                                                                perf_counters::note_zone_login_offzone(
-                                                            );
-                                                                glog!(
+                                                        e.map_id,
+                                                        e.x,
+                                                        e.y,
+                                                    ) {
+                                                        perf_counters::note_zone_login_offzone();
+                                                        glog!(
                                                                 "WRN",
                                                                 "登录落区偏移 ChrName:{chr_name} 判定区 {target_zone} 但落点 map={} ({},{}) 不属于该区（墙格移位/死亡改写）⇒ 计入 zone_login_offzone",
                                                                 e.map_id,
                                                                 e.x,
                                                                 e.y
                                                             );
-                                                            }
-                                                        }
                                                     }
-                                                    drop(st);
-                                                    // **回执先于 assign**：登录完成才把 (line,socket) 指向目标区；
-                                                    // 失败路径表里不留条目（后续命令按「未 assign」计数）。
-                                                    match u8::try_from(gate_idx) {
-                                                        Ok(line) => match host.router.assign(
-                                                            line,
-                                                            socket,
-                                                            target_zone,
-                                                        ) {
-                                                            Ok(()) => {
-                                                                glog!(
+                                                }
+                                            }
+                                            drop(st);
+                                            // **回执先于 assign**：登录完成才把 (line,socket) 指向目标区；
+                                            // 失败路径表里不留条目（后续命令按「未 assign」计数）。
+                                            match u8::try_from(gate_idx) {
+                                                Ok(line) => match host.router.assign(
+                                                    line,
+                                                    socket,
+                                                    target_zone,
+                                                ) {
+                                                    Ok(()) => {
+                                                        glog!(
                                                                 "INF",
                                                                 "登录落区 ChrName:{chr_name} Account:{account} → 区 {target_zone}（gate={line} socket={socket}）"
                                                             );
-                                                                perf_counters::note_zone_login_landed(
-                                                                target_zone.get(),
-                                                            );
-                                                            }
-                                                            Err(rejected) => {
-                                                                let n = perf_counters::note_zone_router_unassigned();
-                                                                glog!(
+                                                        perf_counters::note_zone_login_landed(
+                                                            target_zone.get(),
+                                                        );
+                                                    }
+                                                    Err(rejected) => {
+                                                        let n = perf_counters::note_zone_router_unassigned();
+                                                        glog!(
                                                                 "WRN",
                                                                 "登录落区后 assign 被拒（{rejected}）⇒ 该会话命令将回落区 0（zone_router_unassigned={n}，来源=assign_rejected）"
                                                             );
-                                                            }
-                                                        },
-                                                        Err(_) => {
-                                                            let n = perf_counters::note_zone_router_unassigned();
-                                                            glog!(
+                                                    }
+                                                },
+                                                Err(_) => {
+                                                    let n =
+                                                        perf_counters::note_zone_router_unassigned(
+                                                        );
+                                                    glog!(
                                                             "WRN",
                                                             "登录落区后 gate_idx={gate_idx} 不能当线号（u8）⇒ 未 assign，命令将回落区 0（zone_router_unassigned={n}，来源=assign_bad_line）"
                                                         );
-                                                        }
-                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            } else if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
-                                // **取档应答 recog != 1**（卡 `openmir2-entry-load-reply-buckets`）：修复前
-                                // 这里**完全静默**——应答被取走、不打日志、不计 `enter_attempt` ⇒
-                                // 「logon - attempt」的缺口是「没回包」还是「回了失败码」分不开。
-                                // 只计数与采样，不改任何分支。
-                                if let Some(line) = telemetry::record_load_reply_other() {
-                                    glog!("INF", "{}", line);
-                                }
-                                if telemetry::sample_load_reply_other() {
-                                    let head_hex: String = reply
-                                        .packet
-                                        .iter()
-                                        .take(32)
-                                        .map(|b| format!("{b:02x}"))
-                                        .collect();
-                                    glog!(
+                            }
+                        }
+                    } else if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
+                        // **取档应答 recog != 1**（卡 `openmir2-entry-load-reply-buckets`）：修复前
+                        // 这里**完全静默**——应答被取走、不打日志、不计 `enter_attempt` ⇒
+                        // 「logon - attempt」的缺口是「没回包」还是「回了失败码」分不开。
+                        // 只计数与采样，不改任何分支。
+                        if let Some(line) = telemetry::record_load_reply_other() {
+                            glog!("INF", "{}", line);
+                        }
+                        if telemetry::sample_load_reply_other() {
+                            let head_hex: String = reply
+                                .packet
+                                .iter()
+                                .take(32)
+                                .map(|b| format!("{b:02x}"))
+                                .collect();
+                            glog!(
                                     "WRN",
                                     "ENTRY_SAMPLE load_reply_recog_other queryId={} account={} recog={} message_len={} packet_len={} packet_head_hex={}",
                                     qid,
@@ -48355,8 +48348,8 @@ impl HostLoop {
                                     reply.packet.len(),
                                     head_hex
                                 );
-                                }
-                            }
+                        }
+                    }
                 }
                 // **fetch-promotion ②**：oracle `ProcessHumans` 的取档半边——还没回包的待开人
                 // 每拍 `FailCount+1`，到 50 记失败并踢（`WorldServer.cs:501-513`；oracle 50ms 定时器
@@ -48369,10 +48362,14 @@ impl HostLoop {
                     |key, qid| failed_opens.push((key.clone(), qid)),
                 );
                 w.opens = opens;
-                debug_assert!(_entered.is_empty(), "本调用点不喂提升表（提升在读侧即开人）");
+                debug_assert!(
+                    _entered.is_empty(),
+                    "本调用点不喂提升表（提升在读侧即开人）"
+                );
                 for (key, qid) in failed_opens {
                     glog!("WRN", "获取玩家数据[{}]失败. queryId={qid}", key.chr_name);
-                    if let Some(tx) = route_to_gate(&gates, key.gate_idx, key.socket, "取档失败") {
+                    if let Some(tx) = route_to_gate(&gates, key.gate_idx, key.socket, "取档失败")
+                    {
                         let _ = tx.send(SimToGate::KickUser { socket: key.socket });
                     }
                 }
@@ -146976,8 +146973,8 @@ mod entry_telemetry_wiring {
     /// 口径：`reply_pending_max` = 排水后残留峰值（旧语义，历史可比）；`reply_table_max` =
     /// 每轮开头表内条数峰值（本轮新增，不与旧值横比）。判据（双向负例）：
     /// ① 两个生产采样函数在 lib.rs 各**恰好一个调用点**；
-    /// ② 顶部函数在循环顶部 5s 心跳块之后、**不在**排水块；排水函数在 `w.outstanding = still;`
-    ///    之后、**不在**顶部；
+    /// ② 顶部函数在循环顶部 5s 心跳块之后、**不在**排水块；排水函数在
+    ///    `w.save_outstanding = still_saves;` 之后、**不在**顶部；
     /// ③ 两个记录函数（`record_reply_pending` / `record_reply_table`）各只有一处定义体内转发
     ///    （多一处 = 有人绕开采样函数另接一条路径，读数会同源）。
     /// 行为牙（同源/串源）见 `tick_starvation::reply_table_and_pending_do_not_alias`。
@@ -147008,14 +147005,14 @@ mod entry_telemetry_wiring {
             !window(SRC, i, 3000).contains(&drain),
             "排水后残留采样**不得**在循环顶部（那是另一个量）"
         );
-        // 锚 `w.save_outstanding = still_saves;`（生产唯一）：`w.outstanding = still;` 也出现在
-        // 采样函数的 doc 注释里，`find` 会先命中注释而非排水块。
+        // 锚 `w.save_outstanding = still_saves;`（生产唯一；取档队列已改 oracle 形态，
+        // 存档排水是本块最后的 `take` 面 ⇒ 残留读数紧随其后）。
         let d = SRC
             .find("w.save_outstanding = still_saves;")
             .expect("排水结束点");
         assert!(
             window(SRC, d, 800).contains(&drain),
-            "残留采样必须在应答排水块结束处（`w.outstanding = still;` 之后）"
+            "残留采样必须在应答排水块结束处（`w.save_outstanding = still_saves;` 之后）"
         );
         assert!(
             !window(SRC, d, 800).contains(&top),

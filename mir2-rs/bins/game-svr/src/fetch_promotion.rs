@@ -26,7 +26,7 @@ pub const FAIL_COUNT_LIMIT: u16 = 50;
 /// `PlayerDataService.cs:139`：`QueryCount >= 60` ⇒ 放弃（注释写「60秒后放弃」，即读档轮询 60 次）。
 pub const QUERY_COUNT_LIMIT: u16 = 60;
 /// `WorldServer.cs:488`：`(GetTickCount() - ProcessLoadPlayTick) > 200` ⇒ 本拍才扫待开人列表。
-pub const PROCESS_HUMANS_INTERVAL_MS: u64 = 200;
+pub const PROCESS_HUMANS_INTERVAL_MS: i64 = 200;
 /// 忠实档每次调用出队条数（`ProcessQueryQueue` 一次 `TryDequeue`）。
 ///
 /// 注意 cadence：`CharacterDataProcessor` 是 **500ms** 定时器（`CharacterDataProcessor.cs:9`），
@@ -107,7 +107,10 @@ impl QueryQueue {
     /// 队列快照 `(query_id, query_count)`（队首在前；测试/诊断用）。
     #[must_use]
     pub fn snapshot(&self) -> Vec<(i32, u16)> {
-        self.queue.iter().map(|p| (p.query_id, p.query_count)).collect()
+        self.queue
+            .iter()
+            .map(|p| (p.query_id, p.query_count))
+            .collect()
     }
 
     #[must_use]
@@ -185,7 +188,7 @@ pub struct PendingOpen<K> {
 #[derive(Debug)]
 pub struct OpenProcessor<K> {
     opens: Vec<PendingOpen<K>>,
-    last_scan_ms: Option<u64>,
+    last_scan_ms: Option<i64>,
 }
 
 impl<K> Default for OpenProcessor<K> {
@@ -246,7 +249,7 @@ impl<K> OpenProcessor<K> {
     /// 数据已到也按失败处理），**再**取数据，最后才 `FailCount++`。
     pub fn process<T>(
         &mut self,
-        now_ms: u64,
+        now_ms: i64,
         mut take_loaded: impl FnMut(i32) -> Option<T>,
         mut on_fail: impl FnMut(&K, i32),
     ) -> Vec<(K, T)> {
@@ -301,7 +304,7 @@ mod tests {
         let mut failures = 0u32;
         let mut entered = 0u32;
         // 50ms 步进，跑 30s：读档每 10 步（500ms）调用一次；人扫每步进调用（模块内部 >200ms 门）。
-        for step in 0..=600u64 {
+        for step in 0..=600i64 {
             let t = step * 50;
             if step % 10 == 0 {
                 let promoted =
@@ -351,9 +354,17 @@ mod tests {
         let done = opens.process(0, |qid| loaded.remove(&qid), |_, _| failures += 1);
         entered += u32::try_from(done.len()).expect("1000 < u32");
         assert_eq!(failures, 0, "容量档不得有 FailCount-50 失败");
-        assert_eq!(entered, u32::try_from(N).expect("1000 < u32"), "一个扫内全开人");
+        assert_eq!(
+            entered,
+            u32::try_from(N).expect("1000 < u32"),
+            "一个扫内全开人"
+        );
         assert_eq!(queue.len(), 0);
-        assert_eq!(queue.dropped_by_success_count(), 0, "容量档不复刻成功丢一条");
+        assert_eq!(
+            queue.dropped_by_success_count(),
+            0,
+            "容量档不复刻成功丢一条"
+        );
     }
 
     /// 忠实档 vs 容量档的「成功丢下一条」对照（把 oracle 双出队 bug 钉成可见行为）。
@@ -364,10 +375,14 @@ mod tests {
             for qid in 0..3 {
                 q.enqueue(qid);
             }
-            let promoted = q.process(mode, Some, |_| {});
+            let promoted = q.process(mode, |qid| Some::<u8>(qid as u8), |_| {});
             (promoted.len(), q.dropped_by_success_count())
         }
-        assert_eq!(run(QueueMode::FAITHFUL), (2, 1), "忠实档：3 条 → 提升 2、丢 1");
+        assert_eq!(
+            run(QueueMode::FAITHFUL),
+            (2, 1),
+            "忠实档：3 条 → 提升 2、丢 1"
+        );
         assert_eq!(run(QueueMode::CAPACITY), (3, 0), "容量档：3 条全提升、不丢");
     }
 
@@ -386,7 +401,11 @@ mod tests {
             |_| {},
         );
         assert!(p.is_empty());
-        assert_eq!(q.snapshot(), vec![(20, 0), (10, 1)], "miss ⇒ 回队尾且 QueryCount+1");
+        assert_eq!(
+            q.snapshot(),
+            vec![(20, 0), (10, 1)],
+            "miss ⇒ 回队尾且 QueryCount+1"
+        );
         let p = q.process(
             QueueMode {
                 drain_cap: 2,
