@@ -143,3 +143,20 @@ L1 异常 0；L2 `WARN 唯一账号 == 入队条目`（无静默丢登录）；L
   `tools/whitelist/next_t.py --card <卡>`（若裁 C 才取号）。
 - 代码锚：`sed -n '535,580p' src/GameSrv/Word/WorldServer.cs`（`34319131f`）；`git diff 118c09048 34319131f -- src/GameSrv/Word/WorldServer.cs`（空）。
 - Rust 无对位：上述 grep 命令原样重跑。
+
+## 7. 总监裁定（opc-b9，2026-12-09）
+
+**选 C（进 `src/`，`T-*` 白名单登记）**。理由：缺陷在 Rust 无对位、无 golden 覆盖；C 保持「部署件 = master 构建」
+不变量，避免 B 的 provenance 漂移；C# 臂是 churn 的权威臂，需要耐久修复而不是窗内贴补丁。
+
+随裁定的四条约束：
+
+1. `T-*` 条目写清**改前/改后行为**（异常日志、队列清空语义、正常路径**零帧零序**变化）与影响面
+   「oracle 源；对拍面 0 覆盖」。
+2. 最小补丁**只动删除环 + `finally` 清队列 + 越界守卫**；不改 `LoadPlayList[i] = null` 写入点、不改
+   `FailCount` 分支、不改 `SetGateUserList`/`CloseUser` 顺序。
+3. 红牙 R1–R4 按 §3，`N=Q=2` 仓外夹具，**13:15 后**跑。
+4. 判据分层 **L1/L2/L3 写死**：修复只消列表损坏卡死；上游 `GetPlayData` 应答匹配失败率单独核；
+   `in_world` 1000 只在 L1+L2 且上游失败率已核时才列。
+
+**边界**：本卡以「可行性 + 裁定 + 红牙」收口；**实现（`T-*` 与 C# 代码）另开实施卡，本卡不擅改 C#**。
