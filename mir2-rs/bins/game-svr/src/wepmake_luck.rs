@@ -1,6 +1,6 @@
 //! **IT-12 祝福油**（StdMode 3 / Shape 4）：`WeaptonMakeLuck()` 的纯决策。
 //!
-//! oracle：`PlayObject.Base.cs:2259`（`EatUseItems` 的 `case 4`）→ `PlayObject.cs:1500`
+//! oracle：`PlayObject.Base.cs:2163-2259`（`EatUseItems` 的 `case 4`）→ `PlayObject.cs:1500`
 //! （原文拼写就是 `Weapton`）。
 //!
 //! # 语义（逐行照抄 `PlayObject.cs:1500-1555`）
@@ -380,7 +380,7 @@ mod tests {
                 .iter()
                 .filter(|n| n["ident"].as_i64() == Some(11004))
                 .collect();
-            // oracle `MakeWeaponUnlock`（`PlayObject.cs:1607-1621`）：`Desc[3]==0 && Desc[4]>=10` 时
+            // oracle `MakeWeaponUnlock`（`PlayObject.cs:1601-1621`）：`Desc[3]==0 && Desc[4]>=10` 时
             // **静默**（不发红字）；其余分支各一条。期望条数按此规则算，不是写死 1。
             let want_sysmsg = match res.outcome {
                 LuckOutcome::Cursed => d3b > 0 || d4b < 10,
