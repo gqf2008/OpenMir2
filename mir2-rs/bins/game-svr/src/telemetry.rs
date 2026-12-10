@@ -902,6 +902,215 @@ pub(crate) fn reset_dead_socket_state_for_tests() {
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+// ---------------------------------------------------------------------------
+// 卡 `openmir2-fetch-read-trace`（判别实验，默认关）：DB 应答**读侧**轨迹。
+//
+// 背景（G 窗归因分析 ANALYSIS-in_world124.md）：1000 条取档应答在 DB 侧 p50=1ms 处理完，
+// 但 game 侧只以恒定 ~10.65 帧/s 摄取（相邻间隔 p50=89ms、无 tick 成簇）。两种解释在现有
+// 日志上不可区分：
+//   (a) **socket 无数据（真慢）**：应答直到那时才到（对端写侧背压/延迟）；
+//   (b) **调度节流**：数据早已在 socket 里，读任务每 ~94ms 才被调度读到一次。
+// 本轨迹让三段日志（`FRT_WAIT` / `FRT_READ` / 离线分类）能直接区分：
+//   * `FRT_READ` 行：每次读到字节记 `t/bytes/tick(world 序号)/conn/wait_ms/gap_ms/ready`。
+//     `ready=1` 表示**本次尝试时数据已就绪**（try_read 直接命中，wait≈0）——说明读任务
+//     本来可以更早取走，是被**调度**推迟的；
+//   * `FRT_WAIT` 行：本次尝试发现 socket 无就绪数据、即将 `await`（空转计数 +1）——
+//     空转多 + `wait_ms` 大 ⇒ 读任务常在等数据（**socket 无数据**）。
+// * 默认关（env 未设/非法 ⇒ 完全静默、读路径与旧版逐调用一致）；`MIR2_FETCH_READ_TRACE`
+//   取 `1/true/on/yes`（大小写不敏感、去空白）才开——其余值一律关（fail-closed）。
+// ---------------------------------------------------------------------------
+
+/// 读侧轨迹开关（默认关；见模块尾注的判别口径）。
+pub const FETCH_READ_TRACE_ENV: &str = "MIR2_FETCH_READ_TRACE";
+
+static FETCH_READ_TRACE_ON: OnceLock<bool> = OnceLock::new();
+
+/// 开关是否打开（**进程内只解析一次**；非法/未设 ⇒ false）。
+#[must_use]
+pub fn fetch_read_trace_enabled() -> bool {
+    *FETCH_READ_TRACE_ON.get_or_init(|| {
+        std::env::var(FETCH_READ_TRACE_ENV).is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "yes"
+            )
+        })
+    })
+}
+
+/// 当前 world tick 序号（`FRT_*` 行用；由 host tick 循环在轨迹开启时每 tick 写一次）。
+static WORLD_TICK: AtomicU64 = AtomicU64::new(0);
+
+/// 记录本 tick 的 world 序号（只在 [`fetch_read_trace_enabled`] 时被调用）。
+pub fn record_world_tick(tick: u64) {
+    WORLD_TICK.store(tick, Relaxed);
+}
+
+/// 读 [`WORLD_TICK`]（轨迹关时恒 0；不伪造「tick 0 发生」以外的语义）。
+#[must_use]
+pub fn world_tick() -> u64 {
+    WORLD_TICK.load(Relaxed)
+}
+
+/// 判定「数据已就绪」的 `wait_ms` 上限：try_read 直接命中 ⇒ 0ms。
+const READY_WAIT_MS: i64 = 1;
+/// 判定「取帧间隔大（被调度节流）」的下限（ms）。
+const PACED_GAP_MS: i64 = 20;
+/// 轨迹样本环大小（分类只吃最近这么多条）。
+const TRACE_SAMPLES: usize = 200;
+
+/// 读侧轨迹的判别结论（离线分类；不影响任何读行为）。
+#[allow(dead_code)] // 只被离线/单测分类使用（生产日志出原始 FRT_* 行）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadPacing {
+    /// 多数读是 `ready=1`（数据早就在 socket）且取帧间隔 ≥[`PACED_GAP_MS`]
+    /// ⇒ **调度节流**：数据在等读任务，不是网络慢。
+    SchedulerPaced,
+    /// 多数读要等数据（`wait_ms` 大 / `FRT_WAIT` 多）⇒ **socket 无数据（真慢）**。
+    SocketEmpty,
+    /// 多数读 `ready=1` 且间隔很小 ⇒ 数据已在 socket 里被**一口气排空**（同 tick 全取）。
+    DrainedInBurst,
+    /// 样本不足（< 8 条）判不了。
+    Inconclusive,
+}
+
+/// 用 `(gap_ms, wait_ms)` 样本序列判别读侧节流来源（纯函数；离线与单测共用）。
+///
+/// 生产日志只出 `FRT_*` 原始行，分类在离线/单测侧做 ⇒ 本函数在非测试构建里无人调用。
+#[allow(dead_code)]
+#[must_use]
+pub fn classify_read_pacing(samples: &[(i64, i64)]) -> ReadPacing {
+    if samples.len() < 8 {
+        return ReadPacing::Inconclusive;
+    }
+    let ready = samples
+        .iter()
+        .filter(|(_, wait)| *wait <= READY_WAIT_MS)
+        .count();
+    if ready * 2 < samples.len() {
+        return ReadPacing::SocketEmpty;
+    }
+    let mut gaps: Vec<i64> = samples
+        .iter()
+        .map(|(gap, _)| *gap)
+        .filter(|gap| *gap > 0)
+        .collect();
+    gaps.sort_unstable();
+    let median = if gaps.is_empty() {
+        0
+    } else {
+        gaps[gaps.len() / 2]
+    };
+    if median >= PACED_GAP_MS {
+        ReadPacing::SchedulerPaced
+    } else {
+        ReadPacing::DrainedInBurst
+    }
+}
+
+/// 一条 DB 链路（`conn` = 重连序号）的读侧轨迹状态机。
+///
+/// 只在 [`fetch_read_trace_enabled`] 时由 `run_db_link` 的 drain 任务驱动；
+/// 关闭时 [`Self::on_read`] / [`Self::on_wait`] 恒返回 `None`（零日志、零副作用）。
+pub struct FetchReadTrace {
+    on: bool,
+    conn: u64,
+    seq: u64,
+    idle_waits: u64,
+    last_data_ms: i64,
+    samples: Vec<(i64, i64)>,
+}
+
+impl FetchReadTrace {
+    /// 按 env 开关构造（进程内开关只解析一次）。
+    #[must_use]
+    pub fn from_env(conn: u64) -> Self {
+        Self::with_enabled(conn, fetch_read_trace_enabled())
+    }
+
+    /// 显式开关构造（单测用；生产走 [`Self::from_env`]）。
+    #[must_use]
+    pub(crate) fn with_enabled(conn: u64, on: bool) -> Self {
+        Self {
+            on,
+            conn,
+            seq: 0,
+            idle_waits: 0,
+            last_data_ms: 0,
+            samples: Vec::new(),
+        }
+    }
+
+    /// 开关状态（drain 任务据此决定是否走 `try_read` 观测路径；关 ⇒ 旧路径逐调用不变）。
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.on
+    }
+
+    /// 读到 `bytes` 字节并喂出 `qids`：记一行 `FRT_READ`。
+    ///
+    /// `wait_ms` = 本次「尝试读 → 实际返回」的间隔：`try_read` 直接命中 ⇒ 0（数据已就绪）；
+    /// `await` 后才拿到 ⇒ 等待时长（数据当时不在）。
+    pub fn on_read(
+        &mut self,
+        now_ms: i64,
+        tick: u64,
+        bytes: usize,
+        qids: &[i32],
+        wait_ms: i64,
+    ) -> Option<String> {
+        if !self.on {
+            return None;
+        }
+        self.seq += 1;
+        let gap = if self.last_data_ms == 0 {
+            0
+        } else {
+            now_ms.saturating_sub(self.last_data_ms)
+        };
+        self.last_data_ms = now_ms;
+        self.samples.push((gap, wait_ms));
+        if self.samples.len() > TRACE_SAMPLES {
+            self.samples.remove(0);
+        }
+        let qids = if qids.is_empty() {
+            "-".to_string()
+        } else {
+            qids.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        Some(format!(
+            "FRT_READ conn={} seq={} t={now_ms} tick={tick} bytes={bytes} qids={qids} \
+             wait_ms={wait_ms} gap_ms={gap} ready={} idle_waits={}",
+            self.conn,
+            self.seq,
+            u8::from(wait_ms <= READY_WAIT_MS),
+            self.idle_waits
+        ))
+    }
+
+    /// 本次尝试发现 socket 无就绪数据、即将 `await`：空转计数 +1，记一行 `FRT_WAIT`。
+    pub fn on_wait(&mut self, now_ms: i64, tick: u64) -> Option<String> {
+        if !self.on {
+            return None;
+        }
+        self.idle_waits += 1;
+        Some(format!(
+            "FRT_WAIT conn={} t={now_ms} tick={tick} idle_waits={}",
+            self.conn, self.idle_waits
+        ))
+    }
+
+    /// 当前样本的判别结论（离线/单测用；生产日志由 `FRT_READ` 行离线分类）。
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn diagnosis(&self) -> ReadPacing {
+        classify_read_pacing(&self.samples)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1572,5 +1781,85 @@ mod close_attr_tests {
         };
         assert_eq!(got(&after) - got(&before), 1);
         assert!(close_summary_fragment().contains("10054:"));
+    }
+
+    // ---- 卡 `openmir2-fetch-read-trace`：读侧轨迹的牙（合成队列驱动，不依赖网络/真机） ----
+
+    /// 默认关：开关关闭时 `on_read/on_wait` 恒 `None`，一条日志都不出。
+    #[test]
+    fn fetch_read_trace_disabled_emits_nothing() {
+        let mut t = FetchReadTrace::with_enabled(1, false);
+        assert!(!t.enabled());
+        assert_eq!(t.on_read(1_000, 7, 512, &[1], 0), None);
+        assert_eq!(t.on_wait(1_000, 7), None);
+        assert_eq!(t.diagnosis(), ReadPacing::Inconclusive);
+    }
+
+    /// 牙①：合成队列一次性注入 10 帧（无 sleep）⇒ 10 行全落**同一 tick**、
+    /// `ready=1`/`gap_ms=0`，判别 = `DrainedInBurst`。
+    #[test]
+    fn fetch_read_trace_ten_frames_same_tick_all_drained() {
+        let mut t = FetchReadTrace::with_enabled(9, true);
+        let mut lines = Vec::new();
+        for k in 0..10_i32 {
+            let qid: i32 = k + 1;
+            let line = t
+                .on_read(5_000, 42, 128, &[qid], 0)
+                .expect("开关打开必须出轨迹行");
+            lines.push(line);
+        }
+        assert_eq!(lines.len(), 10);
+        for line in &lines {
+            assert!(line.starts_with("FRT_READ conn=9 "), "{line}");
+            assert!(line.contains("tick=42"), "必须全部落在同一 tick: {line}");
+            assert!(line.contains("ready=1"), "{line}");
+            assert!(line.contains("gap_ms=0"), "{line}");
+            assert!(line.contains("wait_ms=0"), "{line}");
+        }
+        assert!(lines[0].contains("qids=1"), "{}", lines[0]);
+        assert!(lines[9].contains("qids=10"), "{}", lines[9]);
+        assert_eq!(t.diagnosis(), ReadPacing::DrainedInBurst);
+    }
+
+    /// 牙②：合成「隔 94ms 才取一帧、但取时数据已就绪（wait=0）」⇒ 判别 = `SchedulerPaced`
+    /// （= G 窗待验证的假设形态：数据在 socket 里等读任务，而不是网络慢）。
+    #[test]
+    fn fetch_read_trace_94ms_ready_frames_classify_scheduler_paced() {
+        let mut t = FetchReadTrace::with_enabled(3, true);
+        for (k, tick) in (0..10_i32).zip(0..10_u64) {
+            let now = 10_000_i64 + i64::from(k) * 94;
+            let qid: i32 = 100 + k;
+            t.on_read(now, tick, 256, &[qid], 0)
+                .expect("开关打开必须出轨迹行");
+        }
+        assert_eq!(t.diagnosis(), ReadPacing::SchedulerPaced);
+    }
+
+    /// 牙③：合成「每次都要等（wait_ms>0）」+ 空转 ⇒ 判别 = `SocketEmpty`
+    /// （= 另一种解释：socket 当时确实没有数据/对端慢）。空转行计数必须逐次递增。
+    #[test]
+    fn fetch_read_trace_blocked_reads_classify_socket_empty() {
+        let mut t = FetchReadTrace::with_enabled(4, true);
+        for k in 0..10 {
+            let now = 20_000 + k * 500;
+            let wait = t.on_wait(now, 1).expect("开关打开必须出空转行");
+            assert!(wait.contains("FRT_WAIT conn=4 "), "{wait}");
+            assert!(
+                wait.contains(&format!("idle_waits={}", k + 1)),
+                "空转计数必须逐次递增: {wait}"
+            );
+            t.on_read(now + 500, 1, 64, &[1], 500)
+                .expect("开关打开必须出轨迹行");
+        }
+        assert_eq!(t.diagnosis(), ReadPacing::SocketEmpty);
+    }
+
+    /// 判别的边界：样本不足（<8）⇒ `Inconclusive`，不硬判。
+    #[test]
+    fn fetch_read_trace_too_few_samples_inconclusive() {
+        let samples: Vec<(i64, i64)> = (0..7).map(|_| (0, 0)).collect();
+        assert_eq!(classify_read_pacing(&samples), ReadPacing::Inconclusive);
+        let eight: Vec<(i64, i64)> = (0..8).map(|_| (0, 0)).collect();
+        assert_eq!(classify_read_pacing(&eight), ReadPacing::DrainedInBurst);
     }
 }
