@@ -89,7 +89,7 @@ impl P22GameGold {
         }
     }
 
-    /// ① 玩家级 `DEC`（`Message.cs:443-462`）。
+    /// ① 玩家级扣点（`PlayObject.Message.cs:443-462` 的 `BoDecGameGold` 分支）。
     ///
     /// `GameGold >= DecGameGold` ⇒ 扣点；否则 `GameGold = 0; BoDecGameGold = false; MoveToHome()`。
     pub fn auto_tick_player_dec(&mut self, game_gold: i32, now: i64) -> StageOutcome {
@@ -111,7 +111,7 @@ impl P22GameGold {
         }
     }
 
-    /// ② 玩家级 `INC`（`Message.cs:463-481`）。
+    /// ② 玩家级加点（`PlayObject.Message.cs:463-481` 的 `BoIncGameGold` 分支）。
     ///
     /// `GameGold + IncGameGold < 2,000,000` ⇒ 加；否则 `GameGold = 2,000,000;
     /// BoIncGameGold = false`（**精确等于上限也封顶并清 flag**）。
@@ -132,7 +132,7 @@ impl P22GameGold {
         }
     }
 
-    /// ③ 地图 `DECGAMEGOLD`（`Message.cs:482-504`）。
+    /// ③ 地图扣点（`PlayObject.Message.cs:482-504` 的 `nDECGAMEGOLD`）。
     ///
     /// 门：`!BoDecGameGold && Envir.Flag.boDECGAMEGOLD`，周期 `nDECGAMEGOLDTIME * 1000`。
     /// 与 ① 共用 `DecGameGoldTick`。
@@ -167,7 +167,7 @@ impl P22GameGold {
         }
     }
 
-    /// ④ 地图 `INCGAMEGOLD`（`Message.cs:505-525`）。
+    /// ④ 地图加点（`PlayObject.Message.cs:505-525` 的 `nINCGAMEGOLD`）。
     ///
     /// 门：`!BoIncGameGold && Envir.Flag.boINCGAMEGOLD`；`GameGold + point <= 2,000,000`
     /// 才加，否则置 2,000,000——**永不清 flag**（下一周期照进分支）。
