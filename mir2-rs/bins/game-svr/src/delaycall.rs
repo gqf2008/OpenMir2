@@ -10,7 +10,7 @@
 //!   `IsDelayCall = true` / `DelayCallNpc = normNpc.ActorId`（DelayCall 半边），以及
 //!   `IsTimeGoto = true` / `TimeGotoTick = now + 变量解析值（取不到则 nParam1）` /
 //!   `TimeGotoLable = sParam2` / `TimeGotoNpc = normNpc`（TimeGoto 半边）。
-//! - `PlayObject.Run`（`PlayObject.Message.cs:229-248`）**每 tick** 轮询两条独立检查
+//! - `PlayObject.Run`（`PlayObject.Message.cs:19`；体在 `:229-248`）**每 tick** 轮询两条独立检查
 //!   （都是 strict `>`）：先 TimeGoto（`IsTimeGoto = false; ((IMerchant)TimeGotoNpc)?.GotoLable(...)`），
 //!   再 DelayCall（`IsDelayCall = false; (FindMerchant(DelayCallNpc) ?? FindNpc(DelayCallNpc))?.GotoLable(...)`）。
 //!   两半都到点 ⇒ 同一 tick 内 label 跑**两遍**（双触发）。`(IMerchant)` 强转遇非商人抛
@@ -58,7 +58,7 @@ impl NpcProbe {
 /// `NpcPlayer.delay` 快照 seed/写回（与 `SETOFFLINE`/`SaleDeal` 同法）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DelayState {
-    /// `PlayObject.IsTimeGoto`（`PlayObject.cs:526`）。
+    /// `PlayObject.IsTimeGoto`（`PlayObject.cs:820`）。
     pub is_time_goto: bool,
     /// `PlayObject.TimeGotoTick`（`:527`，`int` 毫秒）。
     pub time_goto_tick: i32,
