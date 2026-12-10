@@ -5,9 +5,9 @@
 //!
 //! | 本模块 | oracle |
 //! | --- | --- |
-//! | [`CM_MERCHANTDLGSELECT`] → [`user_select`] | `PlayObject.Operate.cs:114`（`ClientMerchantDlgSelect`）+ `Merchant.cs:787`（`UserSelect`）|
+//! | [`CM_MERCHANTDLGSELECT`] → [`user_select`] | `PlayObject.Operate.cs:114`（`ClientMerchantDlgSelect`）+ `src/GameSrv/Npc/Merchant.cs:789`（`UserSelect`）|
 //! | [`CM_MERCHANTQUERYSELLPRICE`] → [`query_sell_price`] | `PlayObject.Operate.cs:131` + `Merchant.cs:1345` |
-//! | [`CM_USERSELLITEM`] → [`sell_item`] | `PlayObject.Operate.cs:162` + `Merchant.cs:1377`（`AddItemToGoodsList` `:1417`）|
+//! | [`CM_USERSELLITEM`] → [`sell_item`] | `PlayObject.Operate.cs:162` + `src/GameSrv/Npc/Merchant.cs:1424`（`AddItemToGoodsList` `:1417`）|
 //! | [`CM_USERBUYITEM`] → [`buy_item`] | `PlayObject.Operate.cs:192` + `Merchant.cs:1219` |
 //! | [`CM_MERCHANTQUERYREPAIRCOST`] → [`query_repair_cost`] | `PlayObject.Operate.cs:1558` + `Merchant.cs:1555` |
 //! | [`CM_USERREPAIRITEM`] → [`repair_item`] | `PlayObject.Operate.cs:1585` + `Merchant.cs:1599` |
@@ -30,7 +30,7 @@
 //! - `PayMent == 1 && !Config.TryModeUseStorage` 门（`Operate.cs:1615/1664`）：部署 `TestServer=TRUE`
 //!   （`E:\\MirServer\\M2GameSvr\\Server.conf:11`）⇒ oracle `PlayObject.cs:1168-1171` 把 `PayMent` 置 **3**
 //!   ⇒ 该门在本部署**恒假**；本宿主未把 `PayMent` 落到会话（登记，行为暂等价）。
-//! - `SM_WEIGHTCHANGED`（`BaseObject.cs:1771`）：**已补齐**——买入（卡
+//! - `SM_WEIGHTCHANGED`（`src/M2Server/Player/PlayObject.Message.cs:1760`）：**已补齐**——买入（卡
 //!   `openmir2-merchant-price-list-and-weight-frame` B 阶段）/ `make_drug_item` /
 //!   `take_back_storage_item` 三条成功入包路径都经单点 sink 发恰一条（卡
 //!   `openmir2-weightchanged-residual-sites`）。`SM_ADDITEM` 尾（T-24）。
@@ -50,7 +50,7 @@
 //!
 //! # 三条从 ⑤-3 转入的副作用（owner comment `270a3919`）
 //! 1. `@Superrepairfail` 的 `SendMsgToUser("对不起!我不能帮你修理这个物品。\\ \\ \\<返回/@main>")`
-//!    （`Merchant.cs:1612`）：本模块产出 `SM_MERCHANTSAY(643)` 帧（走 [`RepairResult::sent_to_user`] 字段；
+//!    （`src/M2Server/Player/PlayObject.Message.cs:1724`）：本模块产出 `SM_MERCHANTSAY(643)` 帧（走 [`RepairResult::sent_to_user`] 字段；
 //!    尾 = `ChrName + '/' + sMsg`，锚 `NormNpc.cs:1613-1616` + `PlayObject.Message.cs:1722-1724`）。
 //! 2. 城堡税：条件/目的地/税基照抄；本模块回意图，宿主入账（[`apply_merchant_tax`]）。
 //! 3. `GotoLable(REPAIROK/SUPERREPAIROK)`：回 [`RepairResult::goto_label`]，宿主执行（卡 `openmir2-merchant-script-load`）。
@@ -86,7 +86,7 @@
 //! 2026-10-22 构建自本仓 commit `1f5132b2c`；该 commit 之后 `Merchant.cs` 只改过 `RefillGoods` 节拍，
 //! 本链未动——复核：`git diff 1f5132b2c HEAD -- src/GameSrv/Npc/Merchant.cs src/M2Server/Player/`）：
 //!
-//! 1. `ClientUserBuyItem`（`PlayObject.Operate.cs:210-211`）：`CM_USERGETDETAILITEM` → `ClientGetDetailGoodsList`；
+//! 1. `ClientUserBuyItem`（`src/M2Server/Player/PlayObject.Operate.cs:192`）：`CM_USERGETDETAILITEM` → `ClientGetDetailGoodsList`；
 //! 2. **内层**：`Merchant.cs:1339` `sSendMsg += EDCode.EncodeBuffer(clientItem) + "/"`（逐件一次）；
 //! 3. `Merchant.cs:1349` `SendMsg(RM_SENDDETAILGOODSLIST, 0, ActorId, nItemCount, nInt, sSendMsg)`；
 //! 4. 队列原样：`BaseObject.Message.cs:82-94` `Buff = sMsg` → `:344-351` `msg.Msg = sendMessage.Buff`（**无编码**）；
@@ -168,7 +168,7 @@ pub const LABEL_SUPER_REPAIR_OK: &str = "~@s_repair";
 pub const LABEL_STORAGE: &str = "@storage";
 pub const LABEL_GETBACK: &str = "@getback";
 /// `ScriptFlagConst.sMAKEDURG`（`src/Modules/SystemModule/Const/ScriptFlagConst.cs:48`）：
-/// `Merchant.UserSelect`（`Merchant.cs:857-860`）的 `@makedrug` 支 ⇒ `UserSelectMakeDurg`。
+/// `Merchant.UserSelect`（`src/GameSrv/Npc/Merchant.cs:789`）的 `@makedrug` 支 ⇒ `UserSelectMakeDurg`。
 pub const LABEL_MAKE_DRUG: &str = "@makedrug";
 
 /// `MessageSettings.CanotGetItems` / 修理失败文案（`Merchant.cs:1612`）；GBK 由 `downlink::gbk` 编码。
@@ -222,7 +222,7 @@ fn frame(ident: u16, recog: i32, param: u16, tag: u16, series: u16, tail: Vec<u8
     }
 }
 
-/// 尾**已编码**的出帧（`PlayObject.Socket.cs:104-127` 的 `SendSocket(ClientMsg, sMsg)` 直连口径）。
+/// 尾**已编码**的出帧（`src/M2Server/Player/PlayObject.Socket.cs:101` 的 `SendSocket(ClientMsg, sMsg)` 直连口径）。
 fn frame_encoded(
     ident: u16,
     recog: i32,
@@ -320,7 +320,7 @@ pub struct MerchantView {
     /// 商税目的地判定用它（`Merchant.cs:546/1257/1392/1644` 的 `Castle != null`）。
     pub castle_index: Option<usize>,
     pub item_type_list: Vec<i32>,
-    /// `Merchant.ItemPriceList`（`Merchant.cs:46`）：补货时 `CheckItemPrice` 填的 `(wIndex, nPrice)`。
+    /// `Merchant.ItemPriceList`（`src/GameSrv/Npc/Merchant.cs:50`）：补货时 `CheckItemPrice` 填的 `(wIndex, nPrice)`。
     /// `PriceTables` 从这里取「已补过价的条目」（`get_item_price` 命中优先）。
     pub item_price_list: Vec<ItemPrice>,
     /// 商人实体 `ChrName`（`BaseObject.ChrName`）。`SendMsgToUser`（`NormNpc.cs:1613-1616`）
@@ -348,7 +348,7 @@ pub struct ShopContext<'a> {
     /// `Config.RedMsgBColor`。
     pub red_b: u8,
     /// **制药片（WB）**：`Config.MakeDurgPrice`（`GameSvrConf.cs:1450`，缺省 `100`）——
-    /// `UserSelectMakeDurg` 面板价（`Merchant.cs:1010`）与 `ClientMakeDrugItem` 收费/扣金
+    /// `UserSelectMakeDurg` 面板价（`src/GameSrv/Npc/Merchant.cs:1507`）与 `ClientMakeDrugItem` 收费/扣金
     /// （`Merchant.cs:1510/1518`）。不放进 `ShopConfig`（那是 `mir2_formula::shop` 的定价/修理公式面，
     /// 制药不在公式层）。
     pub make_durg_price: i32,
@@ -451,7 +451,7 @@ pub fn is_add_weight_available(wabil: &crate::ability::Ability, n_weight: i32) -
 /// `Merchant.UserSelect`（`Merchant.cs:787-960`）的 `@buy/@sell/@repair/@s_repair` 四支。
 ///
 /// `label` = `ClientMerchantDlgSelect` 收到并经 `GetValidStr3(sData, …, '\r')` 取出的**首段**
-/// （`Merchant.cs:797`），再 `Trim()`。面板帧与 oracle `UserSelect*` 一一对应：
+/// （`Merchant.cs:789` 的 `UserSelect` 入口），再作去空白处理。面板帧与 oracle `UserSelect*` 一一对应：
 /// `@buy` ⇒ `RM_SENDGOODSLIST`，`@sell` ⇒ `RM_SENDUSERSELL`，
 /// `@repair`/`@s_repair` ⇒ `RM_SENDUSERREPAIR`/`RM_SENDUSERSREPAIR`。
 #[must_use]
@@ -464,7 +464,7 @@ pub fn user_select(
 ) -> Vec<ShopFrame> {
     let mut out = Vec::new();
     if eq_label(label, LABEL_BUY) && m.flags.is_buy {
-        // `UserSelectBuyItem`（`Merchant.cs:962`）：`名/子菜单/价/库存/`。价 = `GetUserPrice(GetItemPrice(Index))`。
+        // `UserSelectBuyItem`（`src/GameSrv/Npc/Merchant.cs:964`）：`名/子菜单/价/库存/`。价 = `GetUserPrice(GetItemPrice(Index))`。
         let source = CatalogSource(ctx.catalog);
         let t = price_tables(&source, &m.item_type_list, &m.item_price_list);
         let mut s_send = String::new();
@@ -536,7 +536,7 @@ pub fn user_select(
             .queued(mir2_protocol::messages::RM_SENDUSERREPAIR),
         );
     } else if eq_label(label, LABEL_STORAGE) && m.flags.is_storage {
-        // `UserSelectStorage`（`Merchant.cs:1024`）→ `RM_USERSTORAGEITEM` →
+        // `UserSelectStorage`（`src/GameSrv/Npc/Merchant.cs:1026`）→ `RM_USERSTORAGEITEM` →
         // `SM_SENDUSERSTORAGEITEM(Recog=ActorId, Param=0)`（`PlayObject.Message.cs:1866`）。
         out.push(
             frame(
@@ -550,7 +550,7 @@ pub fn user_select(
             .queued(mir2_protocol::messages::RM_USERSTORAGEITEM),
         );
     } else if eq_label(label, LABEL_GETBACK) && m.flags.is_getback {
-        // `UserSelectGetBack`（`Merchant.cs:1029`）→ `RM_USERGETBACKITEM` → `SendSaveItemList(ActorId)`。
+        // `UserSelectGetBack`（`src/GameSrv/Npc/Merchant.cs:1031`）→ `RM_USERGETBACKITEM` → `SendSaveItemList(ActorId)`。
         out.extend(back_item_list(m.actor_id, storage_items, ctx));
     } else if eq_label(label, LABEL_MAKE_DRUG) && m.flags.is_make_drug {
         // `UserSelectMakeDurg`（`Merchant.cs:1002-1017`）：
@@ -679,7 +679,7 @@ pub fn check_need_item(
 }
 
 /// `Merchant.ClientMakeDrugItem`（`Merchant.cs:1500-1551`）：由 `CM_USERMAKEDRUGITEM` 触发
-/// （`PlayObject.Operate.cs:1216` 已过 `FindMerchant`/`IsMakeDrug`/`Envir`/`IsWithinSight` 门，
+/// （`src/M2Server/Player/PlayObject.Operate.cs:120` 已过 `FindMerchant`/`IsMakeDrug`/`Envir`/`IsWithinSight` 门，
 /// 由宿主 `handle_shop_cmd` 判）。
 ///
 /// 逐行（`n14` = 失败码）：
@@ -848,13 +848,13 @@ pub fn del_items_frame(deleted: &[(String, i32)]) -> ShopFrame {
 }
 
 ///
-/// 收包侧 `CM_USERGETDETAILITEM` 与 `CM_USERBUYITEM` 共用 `ClientUserBuyItem`（`Operate.cs:192-213`）
+/// 收包侧 `CM_USERGETDETAILITEM` 与 `CM_USERBUYITEM` 共用 `ClientUserBuyItem`（`src/M2Server/Player/PlayObject.Operate.cs:192`）
 /// ⇒ 同一套 `IsBuy && 同图 && |dx|,|dy| <= 15` 门（由调用方判）；`n_int` = 收包 `Param`（菜单顶行）。
 ///
 /// 帧尾口径（A1 钉定见模块头「652 编码层」节）：`sSendMsg` = 每件 `EDCode.EncodeBuffer(clientItem) + '/'`
-/// （`Merchant.cs:1339`，**内层**），经 RM 队列原样（`BaseObject.Message.cs:92/351`）到
+/// （Merchant.cs:1339，**内层**；经 `BaseObject.Message.cs:351` 的 `Msg` 原样）到
 /// `PlayObject.Message.cs:1830-1831`，再由 `SendDefMessage` 施加 `EDCode.EncodeString`
-/// （`PlayObject.Socket.cs:36`，**外层**）⇒ 线上尾**双层**，本帧 `tail_encoded = false`
+/// （`PlayObject.Socket.cs:36` 的 `SendSocket`，**外层**）⇒ 线上尾**双层**，本帧 tail_encoded = false
 /// （原文 = 已编码件的 ASCII 拼接，`edcode::encode` 无损往返）。冻结客户端 `ClMain.pas:13606/13615`
 /// 先撤外层、再逐件撤内层 ⇒ **不得改成单层**（见模块头）。
 #[must_use]
@@ -1088,7 +1088,7 @@ pub fn take_back_storage_item(
                     if state.item_list.len() < MAX_BAG_ITEM {
                         let moved = storage_items.remove(i);
                         // `AddItemToBag`（`BaseObject.cs:1241`）：先入包（内含 WeightChanged）。
-                        // `SendAddItem`（`BaseObject.cs:225`）：`SM_ADDITEM(ActorId,0,0,1)`
+                        // `SendAddItem`（`src/M2Server/Player/PlayObject.Base.cs:198`）：`SM_ADDITEM(ActorId,0,0,1)`
                         // + 尾 `EncodeBuffer(clientItem)`（G-1）。
                         let add_tail =
                             crate::trade::add_item_tail(&moved, ctx.catalog).unwrap_or_default();
@@ -1102,7 +1102,7 @@ pub fn take_back_storage_item(
                         ));
                         // 上面已过容量门 ⇒ 单点必返回 true（返回值与 oracle 一样被忽略）。
                         // 卡 `openmir2-weightchanged-residual-sites`：`WeightChanged()`
-                        // （`BaseObject.cs:1771`，在 `AddItemToBag` 内）经单点 sink 重算
+                        // （`src/M2Server/Actor/BaseObject.cs:1241`，在 `AddItemToBag` 内）经单点 sink 重算
                         // `WAbil.Weight` 并取快照 ⇒ 成功入包后发恰一条 622；满包/负重不足
                         // 走不到这里 ⇒ 不发。
                         let mut weight_after: Option<WeightChanged> = None;
@@ -1172,11 +1172,11 @@ pub fn take_back_storage_item(
     TakeBackResult { frames, ok: bo19 }
 }
 
-/// `Merchant.ClientQuerySellPrice`（`Merchant.cs:1345`）：`nC = GetSellItemPrice(GetUserItemPrice(item))`，
+/// `Merchant.ClientQuerySellPrice`（`src/GameSrv/Npc/Merchant.cs:1352`）：`nC = GetSellItemPrice(GetUserItemPrice(item))`，
 /// 回 `RM_SENDBUYPRICE(0, nC>=0 ? nC : 0)`。
 ///
 /// ⚠ `GetUserItemPrice` 对 `StdMode == 43` **写回 `DuraMax = 10000`**（oracle 副作用）⇒ 这里把
-/// 写回同步到 `item`（与 `PlayObject.Operate.cs:131` 传**真身**给 `GetUserItemPrice` 同口径）。
+/// 写回同步到 `item`（与 `src/GameSrv/Npc/Merchant.cs:1137` 传**真身**给 `GetUserItemPrice` 同口径）。
 #[must_use]
 pub fn query_sell_price(m: &MerchantView, item: &mut BagItem, ctx: &ShopContext<'_>) -> ShopFrame {
     let source = CatalogSource(ctx.catalog);
@@ -1200,13 +1200,13 @@ pub fn query_sell_price(m: &MerchantView, item: &mut BagItem, ctx: &ShopContext<
 /// `CM_USERSELLITEM` 的结果：成功时 `item_list` 已移除、`GoodsList` 已回收。
 pub struct SellResult {
     pub frames: Vec<ShopFrame>,
-    /// `ClientSellItem` 的返回值（`Operate.cs:172` 用它决定是否 `RemoveAt`）。
+    /// `ClientSellItem` 的返回值（`src/M2Server/Player/PlayObject.Operate.cs:182` 用它决定是否 `RemoveAt`）。
     pub ok: bool,
     /// 成功后待入账的商税意图（`Merchant.cs:1392-1400`）；失败/无条件 ⇒ `None`。
     pub tax: Option<MerchantTaxIntent>,
 }
 
-/// `Merchant.ClientSellItem`（`Merchant.cs:1377`）+ `PlayObject.ClientUserSellItem`（`Operate.cs:162`）。
+/// `Merchant.ClientSellItem`（`src/GameSrv/Npc/Merchant.cs:1384`）+ `PlayObject.ClientUserSellItem`（`src/M2Server/Player/PlayObject.Operate.cs:162`）。
 ///
 /// `make_index`/`item_name` 来自收包（`nParam1`/`Msg`）；调用方已完成 `merchant.IsSell && 同图 &&
 /// IsWithinSight` 门。成功分支：`IncGold`（超 `HumanMaxGold` ⇒ `RM_USERSELLITEM_FAIL`）→ 税 →
@@ -1220,7 +1220,7 @@ pub fn sell_item(
     ctx: &ShopContext<'_>,
 ) -> SellResult {
     let mut frames = Vec::new();
-    // `Operate.cs:164-171`：按 `MakeIndex` + 名（OrdinalIgnoreCase）找件。
+    // `src/M2Server/Player/PlayObject.Operate.cs:137`：按 `MakeIndex` + 名（OrdinalIgnoreCase）找件。
     let Some(pos) = state.item_list.iter().position(|it| {
         it.make_index == make_index
             && item_name(ctx.catalog, it).is_some_and(|n| eq_label(&n, wanted_name))
@@ -1237,7 +1237,7 @@ pub fn sell_item(
     let n_price = shop::get_sell_item_price(shop::get_user_item_price(&t, &mut it));
     state.item_list[pos].dura_max = it.dura_max; // BUG-REPLICA 写回
     let std_mode = ctx.catalog.get(it.index).map_or(0, |s| s.std_mode);
-    // `ClientSellItem_sub_4A1C84`（`Merchant.cs:1364`）：StdMode 25/30 需 `Dura >= 4000`。
+    // `ClientSellItem_sub_4A1C84`（`src/GameSrv/Npc/Merchant.cs:1370`）：StdMode 25/30 需 `Dura >= 4000`。
     let sub_ok = !(std_mode == 25 || std_mode == 30) || it.dura >= 4000;
     if n_price > 0 && sub_ok {
         if inc_gold(state.gold, n_price, ctx.human_max_gold) {
@@ -1261,7 +1261,7 @@ pub fn sell_item(
                 )
                 .queued(mir2_protocol::messages::RM_USERSELLITEM_OK),
             );
-            // `AddItemToGoodsList`（`Merchant.cs:1417`）：`Dura <= 0` 不收，否则按 `Index` 组 `Insert(0)`。
+            // `AddItemToGoodsList`（`src/GameSrv/Npc/Merchant.cs:1424`）：`Dura <= 0` 不收，否则按 `Index` 组 `Insert(0)`。
             if it.dura > 0 {
                 match goods
                     .iter_mut()
@@ -1326,10 +1326,10 @@ pub struct BuyResult {
     pub tax: Option<MerchantTaxIntent>,
 }
 
-/// `Merchant.ClientBuyItem`（`Merchant.cs:1219`）。
+/// `Merchant.ClientBuyItem`（`src/GameSrv/Npc/Merchant.cs:1226`）。
 ///
 /// `s_item_name` = `processMsg.Msg`（oracle 用 `Equals`，**大小写敏感**；见 `Merchant.cs:1239`），
-/// `n_int` = `processMsg.nParam2`（`Operate.cs:192` 的 `nInt`）。失败码：`2` = 负重不足/背包满、
+/// `n_int` = `processMsg.nParam2`（`src/M2Server/Actor/BaseObject.Message.cs:34` 的 `nInt`）。失败码：`2` = 负重不足/背包满、
 /// `3` = 钱不够或价格 <= 0。
 pub fn buy_item(
     m: &MerchantView,
@@ -1412,7 +1412,7 @@ pub fn buy_item(
                                     1,
                                     add_tail,
                                 ));
-                                // `WeightChanged()`（`BaseObject.cs:1771-1774`）在 `AddItemToBag` 内、
+                                // `WeightChanged()`（`src/M2Server/Actor/BaseObject.cs:1241`）在 `AddItemToBag` 内、
                                 // `SendAddItem` 之前触发；线上 622 排在直连的 200 之后、650(149) 之前。
                                 //
                                 // 走单点 ⇒ 成功入包**必**回调一次（满包不回调）⇒ 快照必在：
@@ -1484,7 +1484,7 @@ pub fn buy_item(
     }
 }
 
-/// `Merchant.ClientQueryRepairCost`（`Merchant.cs:1555`）的出帧值（`Recog = nRepairPrice`）。
+/// `Merchant.ClientQueryRepairCost`（`src/GameSrv/Npc/Merchant.cs:1562`）的出帧值（`Recog = nRepairPrice`）。
 #[must_use]
 pub fn query_repair_cost(m: &MerchantView, item: &mut BagItem, ctx: &ShopContext<'_>) -> ShopFrame {
     let source = CatalogSource(ctx.catalog);
@@ -1524,7 +1524,7 @@ pub struct RepairResult {
     pub sent_to_user: Option<ShopFrame>,
 }
 
-/// `Merchant.ClientRepairItem`（`Merchant.cs:1599`）。
+/// `Merchant.ClientRepairItem`（`src/GameSrv/Npc/Merchant.cs:1606`）。
 ///
 /// 三分支：不支持 ⇒ **无帧 return**；`@Superrepairfail` ⇒ `SendMsgToUser` + `RM_USERREPAIRITEM_FAIL`；
 /// 其余按 `mir2_formula::shop::repair_item`（`Dura`/`DuraMax`/金币已写回 `item`）。
@@ -1575,7 +1575,7 @@ pub fn repair_item(
         shop::RepairOutcome::NoFrame => {}
         shop::RepairOutcome::Fail => {
             if label == shop::RepairLabel::SuperRepairFail {
-                // `Merchant.ClientRepairItem`（`Merchant.cs:1612`）的 `SendMsgToUser`
+                // `Merchant.ClientRepairItem`（`src/GameSrv/Npc/Merchant.cs:1606`）的 `SendMsgToUser`
                 // （`NormNpc.cs:1613-1616`）= `SendMsg(this, RM_MERCHANTSAY, 0,0,0,0,
                 // ChrName + '/' + sMsg)`；`RM_MERCHANTSAY` 映射（`PlayObject.Message.cs:1722-1724`）
                 // = `MakeMessage(SM_MERCHANTSAY(643), ActorId, MakeWord(0,0), 0, 1)`
@@ -1682,9 +1682,9 @@ pub const LABEL_GETBACKUPGNOW_ING: &str = "~@getbackupgnow_ing";
 /// 宿主需要执行的武器升级动作（`user_select` 判定，世界层执行）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpgradeRequest {
-    /// `Merchant.UpgradeWapon`（`Merchant.cs:527`）。
+    /// `Merchant.UpgradeWapon`（`src/GameSrv/Npc/Merchant.cs:529`）。
     UpgradeWapon,
-    /// `Merchant.GetBackupgWeapon`（`Merchant.cs:592`）。
+    /// `Merchant.GetBackupgWeapon`（`src/GameSrv/Npc/Merchant.cs:594`）。
     GetBackupgWeapon,
 }
 
@@ -1726,11 +1726,11 @@ pub fn upgrade_request_for(label: &str, m: &MerchantView) -> Option<UpgradeReque
 /// 武器升级的世界结果 → 帧 + 标签。
 ///
 /// 帧字段逐条锚（简报 §2.6）：
-/// - `202`：`SendDelItems` 直发（`Base.cs:1648-1665`）⇒ `Recog=ActorId`、尾 =
+/// - `202`：`SendDelItems` 直发（`src/M2Server/Player/PlayObject.Base.cs:1663`）⇒ `Recog=ActorId`、尾 =
 ///   `EDCode.EncodeBuffer(ClientItem)`（**无** `StdModeMap` 的 Shape 改写）。
 /// - `52`：`MakeMessage(SM_ABILITY, Gold, MakeWord(Job,99), LoWord(GameGold), HiWord(GameGold))`
 ///   尾 = `Encode(WAbil)`（`ability_tail` 的 40B/58B 口径由宿主传）。
-/// - `41`：`FeatureChanged()`（`BaseObject.cs:1509`）⇒ `Recog=ActorId`、`Param/Tag=Lo/Hi(feature)`、
+/// - `41`：`FeatureChanged()`（`src/M2Server/Actor/BaseObject.cs:1521`）⇒ `Recog=ActorId`、`Param/Tag=Lo/Hi(feature)`、
 ///   `Series=feature_ex`。
 /// - `653`：`Recog=Gold`、`Param/Tag=Lo/Hi(GameGold)`、`Series=0`。
 /// - `709`：`Series=条数`，尾 = `EncodeString("名/makeindex/…")`（[`del_items_frame`]）。
@@ -1810,7 +1810,7 @@ pub fn upgrade_wapon_outcome(
 
 /// 取回的世界结果 → 帧 + 标签。
 ///
-/// 成功只有一帧 `SM_ADDITEM(200)`（`SendAddItem` 直发，`Base.cs:198-227`）：`Recog=ActorId`、
+/// 成功只有一帧 `SM_ADDITEM(200)`（`SendAddItem` 直发，`src/M2Server/Player/PlayObject.Base.cs:226`）：`Recog=ActorId`、
 /// 尾 = `EDCode.EncodeBuffer(ClientItem)`（含 `desc[10]`）。**不改 `ItemList`**
 /// （oracle `AddItemToBag` 被注释的 BUG-REPLICA，`Merchant.cs:744`）。
 #[must_use]
@@ -2074,7 +2074,7 @@ mod tests {
         );
         assert_eq!(dice, Some(String::new()), "命中即清 `string.Empty`");
         assert!(!lable_is_can_jmp(&[], &mut dice, "@dice"), "只能跳一次");
-        // `@main` 分支（`Base.cs:2816`）先于第三支，且不消费 `PlayDiceLabel`。
+        // `@main` 分支（`src/M2Server/Player/PlayObject.Base.cs:2824`）先于第三支，且不消费 `PlayDiceLabel`。
         let mut dice = Some("@main".to_string());
         assert!(lable_is_can_jmp(&[], &mut dice, "@main"));
         assert_eq!(dice, Some("@main".to_string()), "`@main` 分支不消费");
@@ -2378,7 +2378,7 @@ mod tests {
         assert!(goods.is_empty(), "空组移除");
 
         // **负例（满包）**：`AddItemToBag` 的 `return false` 在 `ItemList.Add` 之前
-        // （`BaseObject.cs:1241-1242`）⇒ 既不入包、也不 `WeightChanged` ⇒ **不得发 622**。
+        // （`src/M2Server/Actor/BaseObject.cs:1249`）⇒ 既不入包、也不 `WeightChanged` ⇒ **不得发 622**。
         let mut full = GroundState {
             item_list: (0..game_svr::bag::MAX_BAG_ITEM)
                 .map(|i| bag(2000 + i as i32, 1))
@@ -2670,7 +2670,7 @@ mod tests {
         }
     }
 
-    /// `ClientGetDetailGoodsList`（`Merchant.cs:1304`）：从组尾往前取 **最多 10 件**；
+    /// `ClientGetDetailGoodsList`（`src/GameSrv/Npc/Merchant.cs:1311`）：从组尾往前取 **最多 10 件**；
     /// 尾 = 每件 `EncodeBuffer(ClientItem) + '/'`（未编码原文，`tail_encoded=false`）；
     /// `nInt` 超过 `Count-1` 时夹到 `max(0, Count-10)`（`Merchant.cs:1320-1323`）。
     /// 改坏（`n_item_count >= 10` → `>= 11` 或去掉取尾循环）⇒ 本用例红。
@@ -2821,7 +2821,7 @@ mod tests {
         assert!(back_item_list(4242, &[], &c).is_empty(), "空仓库 ⇒ 0 帧");
     }
 
-    /// `ClientStorageItem`（`Operate.cs:1607`）：存入（39 上限）+ 背包移除 + 负重重算；
+    /// `ClientStorageItem`（`src/M2Server/Player/PlayObject.Operate.cs:1608`）：存入（39 上限）+ 背包移除 + 负重重算；
     /// 仓满 ⇒ `SM_STORAGE_FULL`；商人无 `IsStorage` ⇒ `SM_STORAGE_FAIL`（件不动）。
     #[test]
     fn storage_item_moves_to_storage_and_reports_full_or_fail() {
@@ -2875,7 +2875,7 @@ mod tests {
         assert_eq!(r4.frames[0].ident, mir2_protocol::messages::SM_STORAGE_FAIL);
     }
 
-    /// `ClientTakeBackStorageItem`（`Operate.cs:1656`）：取回 = `SM_ADDITEM` + `SM_TAKEBACKSTORAGEITEM_OK(nItemIdx)`；
+    /// `ClientTakeBackStorageItem`（`src/M2Server/Player/PlayObject.Operate.cs:1656`）：取回 = `SM_ADDITEM` + `SM_TAKEBACKSTORAGEITEM_OK(nItemIdx)`；
     /// 负重不足 ⇒ `SysMsg(CanotGetItems, Red)` + `SM_TAKEBACKSTORAGEITEM_FAIL`；背包满 ⇒ `_FULLBAG`。
     /// 改坏（交换 ADDITEM/OK 顺序或删负重门）⇒ 本用例红。
     #[test]
@@ -2896,7 +2896,7 @@ mod tests {
             r.frames[0].recog, 4242,
             "SendAddItem 的 Recog = 玩家 ActorId"
         );
-        // 622：`WeightChanged()`（`BaseObject.cs:1771`，在 `AddItemToBag` 内）经单点 sink
+        // 622：`WeightChanged()`（`src/M2Server/Actor/BaseObject.cs:1241`，在 `AddItemToBag` 内）经单点 sink
         // 发恰一条（卡 `openmir2-weightchanged-residual-sites`）；走 131 队列。
         assert_eq!(
             r.frames
@@ -3119,7 +3119,7 @@ mod tests {
         }]]
     }
 
-    /// `@makedrug`（`Merchant.cs:1002-1017`）：`SM_SENDUSERMAKEDRUGITEMLIST(712)`。
+    /// `@makedrug`（`src/M2Server/Player/PlayObject.Message.cs:1876`）：`SM_SENDUSERMAKEDRUGITEMLIST(712)`。
     /// `Recog = nParam1 = ActorId`（商人）、`Param = nParam2 = 0`；尾 = `名/0/价/1/` × N（GBK + EncodeString）。
     ///
     /// 变异必红：① recog/param 互换 ② 漏 `MakeDurgPrice` 段（写成占位 0）③ 把 `IsMakeDrug` 门去掉。
@@ -3561,7 +3561,7 @@ mod tests {
         assert_eq!(raw[75], 1, "Tox += Desc[13]");
     }
 
-    /// 商人卖出（`Merchant.ClientSellItem`，`Merchant.cs:1377`）：按 `CustomItemSystem.GetItemName`
+    /// 商人卖出（`Merchant.ClientSellItem`，`src/GameSrv/Npc/Merchant.cs:1384`）：按 `CustomItemSystem.GetItemName`
     /// 做 `OrdinalIgnoreCase` 比对 ⇒ `Desc[13]==1` 的物品必须能用**自定义名**卖出。
     ///
     /// 牙：把 `item_name` 改回“Desc[13]==1 ⇒ 空串” ⇒ 本用例红（找不到件、`ok=false`）。
@@ -3941,7 +3941,7 @@ mod tests {
     /// （`PlayObject.Message.cs:1851-1853`；入队点 `Merchant.cs:1001` / `:958`）⇒ 不能用 SM 反推。
     ///
     /// 另钉三处被 review 指正的「泵内才 SendSocket」帧：`SM_DELITEMS` ← `RM_SENDDELITEMLIST`
-    /// （10148→**164**，泵 `PlayObject.Message.cs:1870-1873`）、`SM_SAVEITEMLIST` ←
+    /// （10148→**164**，泵 `src/M2Server/Player/PlayObject.Base.cs:1620`）、`SM_SAVEITEMLIST` ←
     /// `RM_USERGETBACKITEM`（10147→**163**，泵 `:1867-1868`）且**多页是原子批次**。
     ///
     /// 牙（实测）：超级修理改回 157 ⇒ 本用例红；DELITEMS 改 None ⇒ 红；去掉 `.atomic()` ⇒ 红。
