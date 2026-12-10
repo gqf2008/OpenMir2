@@ -2,9 +2,9 @@
 //!
 //! 链路（C# oracle 行号）：`Enter` 开户（`UserService.cs:293-325`）→
 //! `Data(CM_QUERYCHR)`（`DeCodeUserMsg`，`UserService.cs:349-361`）→
-//! `CheckSession`（`UserService.cs:444`，会话表由 LoginSrv 经 `(100/账号/会话号/…)`
+//! `CheckSession`（`UserService.cs:467` 的 `_loginService.CheckSession`，会话表由 LoginSrv 经 `(100/账号/会话号/…)`
 //! 推送，`loginsrv.rs::dispatch` 的 SS_OPENSESSION 分支）→ 命中 ⇒ `SM_QUERYCHR`(520)
-//! （`UserService.cs:470-474`）/ 不符 ⇒ `SM_QUERYCHR_FAIL`(527) + `CloseUser`
+//! （`UserService.cs:470-474` 的 `FindByAccount`）/ 不符 ⇒ `SM_QUERYCHR_FAIL`(527) + `CloseUser`
 //! （`UserService.cs:476-481`）。
 //!
 //! 本模块扮演 **SelGate**：驱动生产 `gate_conn` + `queue_loop` +
