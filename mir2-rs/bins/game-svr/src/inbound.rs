@@ -28,7 +28,7 @@
 //!    故唯一会调 `WorldEngine.OpenDoor` 的路径是「目标格**无**门」，而 `OpenDoor` 内又要求
 //!    `GetDoor(...) && !door.Status.Opened` ⇒ 恒不成立 ⇒ **CM_OPENDOOR 恒零出帧**（[`client_open_door`]）。
 //! 2. `CM_DROPGOLD`（**literal 臂**，卡 `openmir2-oracle-defect-drop`）：`DropGoldDown` 造出的
-//!    `MapItem.ItemId` 恒 0（`MapItem.cs:41` 赋值被注释），`AddItemToMap` 首行
+//!    `MapItem.ItemId` 恒 0（`src/Modules/SystemModule/Data/MapItem.cs:41`，`ItemId` 赋值被注释），`AddItemToMap` 首行
 //!    `if (ItemId==0) return false` ⇒ 恒 false ⇒ `Gold += nGold` 回滚 ⇒ **净金币不变**，但仍发
 //!    `SM_GOLDCHANGED`。默认臂给有效 `ItemId`（`World::alloc_map_item_id`）⇒ 真落地、金币真减。
 //! 3. `CM_ADJUST_BONUS`：C# 移植漏了 Delphi 原版 `DecodeBuffer(sMsg, @BonusAbil, …)`
@@ -43,7 +43,7 @@
 //!
 //! # 未做清单（登记；不是静默跳过）
 //!
-//! - **`GetGoodTick` 直发字节**（`M2Share.cs:205`，`SendSocket(string)`）：字符串源 `MessageSettings.sSTATUS_GOOD`
+//! - **`GetGoodTick` 直发字节**（`src/M2Server/M2Share.cs:205` 的 `GetGoodTick`）：字符串源 `MessageSettings.sSTATUS_GOOD`
 //!   未建模 ⇒ [`client_sit_down_hit`] 只产出「应直发 GoodTick」标志，字节留接线层登记。
 //! - **`SM_ABILITY(52)`/`SM_SUBABILITY(752)` 尾**（`WAbil`/7 项能力）：复用入图路径的帧体
 //!   （`smframe::sm_ability`/`sm_subability`）。**已接**：`CM_ADJUST_BONUS` 的
@@ -102,7 +102,7 @@ const fn def(ident: u16, recog: i32, param: i32, tag: i32, series: i32) -> DefFr
     }
 }
 
-/// `HUtil32.MakeWord(low, high)`（`src/OpenMir2/HUtil32.cs:61-64`）：`(high<<8)|low`。
+/// `HUtil32.MakeWord(low, high)`（`src/OpenMir2/HUtil32.cs:67-68`）：`(high<<8)|low`。
 #[must_use]
 pub const fn make_word(low: u8, high: u8) -> i32 {
     ((high as i32) << 8) | (low as i32)
@@ -124,7 +124,7 @@ pub const fn hi_word(value: i32) -> i32 {
 
 /// `CM_LOGINNOTICEOK(1018)` 的**唯一语义**：把线上 `Recog` 写进 `PlayObject.ClientTick`。
 ///
-/// oracle 逐行（`src/M2Server/Player/PlayObject.cs:1106-1115` 的 `RunNotice`）：
+/// oracle 逐行（`src/M2Server/Player/PlayObject.cs:1106-1115` 的 `CM_LOGINNOTICEOK` 支）：
 /// ```text
 /// :1109  if (msg.wIdent == Messages.CM_LOGINNOTICEOK)
 /// :1111      LoginNoticeOk = true;
@@ -188,11 +188,11 @@ pub fn client_get_min_map(min_map: i16) -> DefFrame {
 /// 初值 0（`Envirnoment.cs:60`）。
 ///
 /// 本仓没有 `Envirnoment` 结构 ⇒ 读时等价还原同一条链：
-/// 会话当前 `map_id`（`World` 会话）→ `MapRegistry::name_of`（= `MapManager.cs:84` 的 `MapName`）
+/// 会话当前 `map_id`（`World` 会话）→ `MapRegistry::name_of`（= `src/GameSrv/Maps/MapManager.cs:86` 的 `MapName`）
 /// → `MiniMapRegistry::get`（`MiniMapList.TryGetValue`，OrdinalIgnoreCase）。
 ///
 /// 任一环缺失（无会话 / 无 Envir 注册表 / 地图名不在 `MiniMap.txt`）⇒ `0`
-///（= oracle 字段初值，`Envirnoment.cs:60`；`ClientGetMinMap` 据此走 FAIL 支）。
+///（= oracle 字段初值 `MinMap`，`src/M2Server/Maps/Envirnoment.cs:60`；`ClientGetMinMap` 据此走 FAIL 支）。
 #[must_use]
 pub fn session_min_map(
     world: &mir2_world_bevy::World,
@@ -327,7 +327,7 @@ fn naked_total(n: &game_svr::ability::NakedAbility) -> i32 {
 /// `CM_ADJUST_BONUS(1043)`：`PlayObject.Message.cs:999-1001` → `ClientAdjustBonus(nParam1, Msg)`。
 ///
 /// 调用点：`lib.rs::handle_inbound_cmd` 的 1043 支（`n_point` = 消息 `Recog`、
-/// `bonus_point` = 会话 `PlayObject.BonusPoint`，`WorldServer.cs:1131` 由记录装入；
+/// `bonus_point` = 会话 `PlayObject.BonusPoint`，`src/GameSrv/Word/WorldServer.cs:1260` 由记录装入；
 /// `body` = `tail_raw`，客户端 20 字节 `TNakedAbility`）。
 ///
 /// **两臂**（卡 `openmir2-oracle-defect-chat-abil` A04）：
@@ -854,7 +854,7 @@ pub enum PwdMsg {
 pub struct PasswordOutcome {
     /// 产出的 `SysMsg`（按代码顺序）。
     pub msgs: Vec<PwdMsg>,
-    /// 是否 `SendMsg(Messages.RM_PASSWORD, 0, 0, 0, 0)`（→ `SM_PASSWORD`，`PlayObject.Message.cs:2031`）。
+    /// 是否 `SendMsg(Messages.RM_PASSWORD, 0, 0, 0, 0)`（→ `SM_PASSWORD`，`src/M2Server/Player/PlayObject.Message.cs:2032`）。
     pub send_password_frame: bool,
 }
 
