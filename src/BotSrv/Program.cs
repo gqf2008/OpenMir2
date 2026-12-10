@@ -1,4 +1,4 @@
-﻿using System.Runtime;
+using System.Runtime;
 using System;
 using System.Text;
 using System.Threading;
@@ -55,6 +55,9 @@ namespace BotSrv
             ("--selftest-questseq", QuestSeqSelfCheck.Run),
             // M3④（T-22/T-29 家族扩展）：掉落/经验夹具 attacker 选择/击杀归类/字段抽取/行组装 纯函数的无栈自检（不启动服务/不连端口）。
             ("--selftest-dropseq", DropExpSeqSelfCheck.Run),
+            // 卡 `openmir2-botsrv-attacker-no-target-positioning`（P3 测具）：攻击器目标选取
+            // （邻格贴怪/视野走近/无怪等待/族判定/8 向往返）纯函数的无栈自检（不启动服务/不连端口）。
+            ("--selftest-attacktarget", AttackerTargetSelfCheck.Run),
             // M3⑦（T-43 家族扩展）：组队/交易夹具 步解析/角色判定/分支归类 纯函数的无栈自检（不启动服务/不连端口）。
             ("--selftest-pairtrade", PairTradeSeqSelfCheck.Run),
             // M3⑩（T-44 家族扩展）：元宝寄售夹具 步解析/角色判定/分支归类 纯函数的无栈自检（不启动服务/不连端口）。
