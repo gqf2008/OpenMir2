@@ -14,8 +14,8 @@
 //! - `UserCastle` 构造默认：`src/M2Server/Castle/UserCastle.cs:27-56`
 //!   （`HomeMap/HomeX/HomeY/sName/PalaceMap/SecretMap/WarRangeX/Y`，`Archers[12]` / `Guards[12]`）；
 //! - `CastleConf.LoadConfig`（`[Setup]`/`[Defense]` 全键与默认值）：`src/M2Server/Castle/CastleConf.cs:15-94`；
-//! - `LoadAttackSabukWall` / `SaveAttackSabukWall`：`UserCastle.cs:242-288` / `:291-309`；
-//! - 守卫数组长度 12：`UserCastle.cs:49`（`CastleConst.MaxCalsteGuard = 4` 只是**雇佣上限**，
+//! - `LoadAttackSabukWall`（`src/M2Server/Castle/UserCastle.cs:242`）/ `SaveAttackSabukWall`（`:293`）；
+//! - 守卫数组长度 12：`src/M2Server/Castle/UserCastle.cs:49` 的 `Guards`（`CastleConst.MaxCalsteGuard = 4` 只是**雇佣上限**，
 //!   见 `CastleConst.cs:10-14`，不是配置数组长度）。
 //!
 //! ## 建模说明（登记）
@@ -450,7 +450,7 @@ fn read_uint16(ini: &IniFile, section: &str, key: &str, def: u16) -> u16 {
     u16::try_from(v).unwrap_or(def)
 }
 
-/// `ReadWriteString` 返回空串 ⇒ oracle 视为「缺键」（`ConfigFile.cs:105-113` + `Read` 的空值分支）。
+/// `ReadWriteString` 返回空串 ⇒ oracle 视为「缺键」（`src/OpenMir2/Common/ConfigFile.cs:111` 的 `WriteString` 回写默认值；空值走 `Read` 的 `IsNullOrEmpty` 分支）。
 fn optional_string(s: &str) -> Option<String> {
     if s.is_empty() {
         None
@@ -923,14 +923,14 @@ MainDoorHP=9999
 // 4. `ConfigFile.Save`（`ConfigFile.cs:348-380`）：整文件重写 `[段]` + `key=value` + **段末空行**，
 //    `StreamWriter(..., GB2312)` 无 BOM、`WriteLine` ⇒ CRLF；`FileMode.Truncate` **原地截断（非原子）**。
 //
-// 登记：`ReadWriteDate` 的缺键默认是 `DateTime.Now`（`ConfigFile.cs:115-123`，非确定）；纯层
+// 登记：`ReadWriteDate`（`src/OpenMir2/Common/ConfigFile.cs:115`）的缺键默认由调用方传入（`DateTime.Now`，非确定）；纯层
 // [`sabuk_w_write_back`] 补键时写空串占位——`SaveConfig` 对 `ChangeDate`/`WarDate`/`IncomeToday`
 // **无条件**覆盖（`CastleConf.cs:117-119`），键的**位置**只由补键序决定，最终字节与占位值无关。
 // 已有值的三个日期键在覆盖前按 `DateTime.Parse` 归一（`normalize_sabuk_w_datetime`）——
 // 部署件 `0/SabukW.txt` 的 `ChangeDate=1998-01-01` 会写成 `1998-01-01 00:00:00`。
 //
 // 另一个登记：`MainDoorX/Y` 与三面墙的 `*WallX/Y` 在 oracle 是 `ReadWriteInt16`
-// （`ConfigFile.cs:65-73` ⇒ `Convert.ChangeType(short)`），非数字/越界在 `LoadConfig` 阶段抛异常；
+// （`src/OpenMir2/Common/ConfigFile.cs:135` 的 `Convert.ChangeType`），非数字/越界在 `LoadConfig` 阶段抛异常；
 // 写侧 [`write_effective_int16`] 返回 [`EnvirError::SabukWInt16Invalid`]，不复刻 `i32` 版的静默回落。
 
 /// `ConfigFile.iniCahce` 的插入序镜像：段序 + 段内键序 = 文件读入序。
@@ -1125,7 +1125,7 @@ fn split_read_lines(text: &str) -> Vec<&str> {
     out
 }
 
-/// `GetSecString`（`ConfigFile.cs:239-247`）：`[xxx]` 取段名并 `Trim()`；
+/// `GetSecString`（`src/OpenMir2/Common/ConfigFile.cs:206`）：`[xxx]` 取段名并 `Trim()`；
 /// 非 `[` 开头、无 `]`、或 `]` 前为空（`[]` / `[  ]`）⇒ 视为键值行。
 fn ordered_section_name(line: &str) -> Option<&str> {
     let rest = line.strip_prefix('[')?;
@@ -1459,7 +1459,7 @@ fn apply_overlay(
         cache.set_in_place_or_append("Setup", "TodayIncome", &overlay.today_income.to_string());
     }
 
-    // [Defense]（`CastleConf.cs:130-187`）：配置面按 `LoadConfig` 读回的有效值原样写。
+    // [Defense]（`src/M2Server/Castle/CastleConf.cs:130-187` 的 `Defense` 段）：配置面按 `LoadConfig` 读回的有效值原样写。
     let mut map_list = String::new();
     for map in &overlay.envir_list {
         map_list.push_str(map);
@@ -1490,7 +1490,7 @@ fn apply_overlay(
         cache.set_in_place_or_append("Defense", "MainDoorHP", &overlay.main_door.hp.to_string());
     }
 
-    // 三面墙（`CastleConf.cs:210-265`）：`*WallX/Y` 同样是 `ReadWriteInt16`。
+    // 三面墙（`src/M2Server/Castle/CastleConf.cs:212-251`）：`LeftWallX`/`CenterWallX`/`RightWallX` 同样是 `ReadWriteInt16`。
     for (i, (prefix, x, y, name)) in wall_defaults().into_iter().enumerate() {
         write_effective_int16(cache, "Defense", &format!("{prefix}X"), x)?;
         write_effective_int16(cache, "Defense", &format!("{prefix}Y"), y)?;

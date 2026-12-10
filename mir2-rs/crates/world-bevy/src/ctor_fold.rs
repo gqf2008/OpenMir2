@@ -14,7 +14,7 @@
 //! | ② `GameApp.Initialize` | `GameApp.cs:124` → `Maps.cs:137` → `:454` | `MapInfo` 每个 `CHECKQUEST(x)` 行一个 `new Merchant` | 4×行数 |
 //! | ★屏障 B（已建模） | `GameApp.cs:155` `WorldEngine.InitializeMonster()` | 宿主 `mon_gen`（`WorldServer.MonGen.cs:66/94` 的 `Random(limit)`） | — |
 //! | ③ `GameApp.Initialize` | `GameApp.cs:184` → `MapQuestManager.cs:40` | `MapQuest.txt` **每个有效行**一个 `new Merchant` | 4×有效行数 |
-//! | ③ `GameApp.Initialize` | `GameApp.cs:184` 尾 → `LocalDB.cs:403/404/405` → `:268/:210/:312` | 三只隐藏 `new Merchant`（`QManage`→`Function`→`RobotManage`） | 4×存在数 |
+//! | ③ `GameApp.Initialize` | `GameApp.cs:184` 的 `LoadMapQuest` 尾 → `LocalDB.cs:403/404/405` → `:268/:210/:312` | 三只隐藏 `new Merchant`（`QManage`→`Function`→`RobotManage`） | 4×存在数 |
 //! | ★屏障 C（已建模） | `GameApp.cs:227`/`:229` | `LoadMerchant`/`LoadNpcs`（见 `merchant.rs`/`npc.rs`） | 4×条 |
 //!
 //! 每处 `new Merchant`/`new RobotObject` 都走同一条 ctor 公共链
@@ -47,8 +47,8 @@
 //!
 //! ## 登记（不可达 / 未做 / 已补）
 //!
-//! - **L6 `LocalDB.cs:1067`（`ReLoadMerchants`）= N/A（不可达）**：唯一调用者是
-//!   `ReloadNpcCommand.Execute`（`src/Modules/GameCommand/Commands/ReloadNpcCommand.cs:14`），
+//! - **L6 `LocalDB.cs:989`（`ReLoadMerchants`）= N/A（不可达）**：唯一调用者是
+//!   `ReloadNpcCommand.Execute`（`src/Modules/GameCommand/Commands/ReloadNpcCommand.cs:12`），
 //!   而该 `Execute` **体整段被注释**（`:24` 起的 `M2Share.LocalDb.ReLoadMerchants();` 在 `//` 内）
 //!   ⇒ 启动期与当前发布命令集都到不了 ⇒ 构造段**抽 0**、不 fold。
 //! - **X1 `MobNpcCommand.cs:36` = N/A**：`//var merchant = new Merchant();` 源码已注释。
@@ -69,7 +69,7 @@
 //!   段②之前恰调一次 [`World::fold_ctor_draw_item_number_barrier_a`]，并由
 //!   `item_number_counter_init` 把该抽**加到** `bins/game-svr/src/config.rs` 读到的
 //!   `[Setup] ItemNumber` 初值上（消费点**已建模**：该计数器 → `M2Share.GetItemNumber()`
-//!   (`M2Share.cs:547`) → 新角色新手物品 `MakeIndex`，`lib.rs::add_newbie_items`）。⇒ 段① 在部署件上
+//!   (`M2Share.cs:547` 的 `GetItemNumber()`) → 新角色新手物品 `MakeIndex`，`lib.rs::add_newbie_items`）。⇒ 段① 在部署件上
 //!   是 **16 抽**（`Robot.txt` 1 有效行 × 4 + 孤儿 G1–G3 × 4），屏障 A 即**第 17 条**，其后段②/段③
 //!   与 oracle **整段等距**。
 //!   ④ 运行期路径（`M2Share.cs:279/:526`、`ScriptEngine.cs:156`）不在启动构造段内，不计。
@@ -152,17 +152,17 @@ pub enum CtorFoldSite {
     MapCheckQuest,
     /// `MapQuestManager.cs:40` `new Merchant`（`MapQuest.txt` 每个有效行一行）。
     MapQuestRow,
-    /// `LocalDB.cs:268` `QMangeNpc()` 的 `new Merchant{ChrName="QManage"}`。
+    /// `LocalDB.cs:236` `QMangeNpc()` 的 `new Merchant{ChrName="QManage"}`。
     HiddenQManage,
-    /// `LocalDB.cs:210` `QFunctionNpc()` 的 `new Merchant{ChrName="QFunction"}`。
+    /// `LocalDB.cs:192` `QFunctionNpc()` 的 `new Merchant{ChrName="QFunction"}`。
     HiddenQFunction,
-    /// `LocalDB.cs:312` `RobotNpc()` 的 `new Merchant{ChrName="RobotManage"}`。
+    /// `LocalDB.cs:293` `RobotNpc()` 的 `new Merchant{ChrName="RobotManage"}`。
     HiddenRobotManage,
     /// **屏障 A**：`ServerConf.cs:114` `SystemShare.Config.ItemNumber +=
     /// SystemShare.RandomNumber.Random(10000)`（`AppService.cs:87` 的 `GameShare.LoadConfig()` 链）
     /// —— **恰 1 抽**，且抽数要 `+=` 到 `[Setup] ItemNumber` 上（不是 ctor 链的 4 抽、也不是丢弃）。
     BarrierAItemNumber,
-    /// **登录批第 1 抽**：`WorldServer.cs:234` `new PlayObject()` ⇒ `BaseObject.cs:439`
+    /// **登录批第 1 抽**：`WorldServer.cs:242` `new PlayObject()` ⇒ `BaseObject.cs:439`
     /// `RunTick = GetTickCount() + Random(1500)`（值随后被 `PlayObject.cs:898` 覆盖，仅占流位）。
     PlayerBaseRunTick,
     /// **登录批第 2 抽**：`BaseObject.cs:441` `SearchTime = Random(2000) + 2000`
@@ -455,7 +455,7 @@ impl World {
     /// `#[track_caller]`：本方法**故意**让 `rng_trace`（`MIR2_RNG_LOG`）把这一抽记在**调用方**的
     /// 站点（生产 = `bins/game-svr/src/lib.rs`）——`consumer_groups.tsv` 已把 Rust 侧启动期抽数
     /// 归因到 `startup|rust|bins/game-svr/src/lib\.rs:`（oracle 侧同组 =
-    /// `ServerConf.LoadConfig@ServerConf.cs:114`）；不标则记成 `crates/world-bevy/src/ctor_fold.rs:`，
+    /// ServerConf.LoadConfig@ServerConf.cs:114，真实行 `ServerConf.cs:114` 的 `ItemNumber` 追加）；不标则记成 `crates/world-bevy/src/ctor_fold.rs:`，
     /// 在结构一致性门里落 `other` 组 ⇒ `groupdiff --require-closed` 判红。
     #[track_caller]
     pub fn fold_ctor_draw_item_number_barrier_a(&mut self, plan: &CtorFoldPlan) -> CtorFoldLedger {
@@ -523,7 +523,7 @@ impl World {
         ledger
     }
 
-    /// **登录批**：oracle `WorldServer.cs:234` `new PlayObject()` 的 **5 抽**（继承链顺序）。
+    /// **登录批**：oracle `WorldServer.cs:242` `new PlayObject()` 的 **5 抽**（继承链顺序）。
     ///
     /// 次序 = ① `BaseObject.cs:439` `Random(1500)` → ② `:441` `Random(2000)` →
     /// ③ `AnimalObject.cs:76` `Random(3000)` → ④ `:77` `Random(3000)` →

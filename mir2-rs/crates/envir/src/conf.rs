@@ -17,7 +17,7 @@
 //!   `RedHomeMap/RedHomeX/RedHomeY`（`:1377-1379`，`3/845/674`）、
 //!   `RedDieHomeMap/RedDieHomeX/RedDieHomeY`（`:1380-1382`，`3/839/668`）、
 //!   `SafeZoneSize`（`:1399`，`10`）、`StartPointSize`（`:1400`，`2`）—— 消费者分别是
-//!   `WorldServer.cs:1411-1426`（`GetHomeInfo` 的 `Random(StartPointSize)`）、
+//!   `WorldServer.cs:1542` 的 `Random(StartPointSize)`）、
 //!   `WorldServer.cs:345-347`（红名死亡落点）、`BaseObject.cs:1786-1837`（`InSafeZone`）。
 //!   **登记不读**：`JobHomePoint`（键 `JobHomePointSystem`）与 `Warrior/Wizard/TaoistHome*`
 //!   九键 —— oracle 全树**零消费者**（只声明 + 赋值），补进来只会造第二真源。
@@ -51,7 +51,7 @@ pub struct GameSvrConf {
     pub fire_ball_skill: String,
     /// `[Names] HealSkill`（`ServerConf.cs:80-81`；缺省 `GameSvrConf.cs:1408` 的 `治愈术`）。
     pub heal_skill: String,
-    /// **MB-3（R34）**：`[Names] Zuma1..4`（`ServerConf.cs:96-99`；`GameSvrConf.cs:159/1315`
+    /// **MB-3（R34）**：`[Names] Zuma1..4`（`ServerConf.cs:96-99` 的 `Zuma`；`GameSvrConf.cs:159/1315`
     /// 缺省 `祖玛卫士/祖玛雕像/祖玛弓箭手/楔蛾`）——`ScultureKingMonster.CallSlave` 的
     /// `Config.Zuma[Random(4)]` 怪名表。
     pub zuma: [String; 4],
@@ -95,7 +95,7 @@ pub struct GameSvrConf {
     /// `ServerConf.cs:282` 的 `ReadWriteBool`）——饥饿系统总开关（`PlayObject.Message.cs:596`）。
     pub hunger_system: bool,
     /// **PL-3 / P26**：`[Setup] HungerDecHP`（`GameSvrConf.cs:502/1506`，缺省 `false`；
-    /// `ServerConf.cs:283`）——`HungerStatus <= 0` 的扣血支（`:612`）。
+    /// `ServerConf.cs:283` 的 `HungerDecHP`）——`HungerStatus <= 0` 的扣血支（`:612`）。
     pub hunger_dec_hp: bool,
     /// **PL-3 / P26**：`[Setup] HungerDecPower`（`GameSvrConf.cs:503/1507`，缺省 `false`；
     /// `ServerConf.cs:284`）——**死键**：oracle 全树无消费者，本项只为配置面完整。
@@ -127,30 +127,30 @@ pub struct GameSvrConf {
     /// 出生点抽样条数（`ServerConf.cs:161` `ReadWriteByte`；`GameSvrConf.cs:1400` 初值 `2`）——
     /// `GetHomeInfo` 的 `Random(StartPointSize)`（`WorldServer.cs:1411-1413`）。
     pub start_point_size: u8,
-    /// `[Server] TestServerUserLimit`（`ServerConf.cs:26`；`GameSvrConf.cs:55/1258` 缺省 1000）
+    /// `[Server] TestServerUserLimit`（`ServerConf.cs:26` 的 `TestServerUserLimit`；`GameSvrConf.cs:55/1258` 缺省 1000）
     /// —— **G3 在线人数门**（`PlayObject.cs:1376-1383`）：`WorldEngine.PlayObjectCount`
     /// 超过它且 `Permission < 2` ⇒ OnlineUserFull + ForceDisConnect 两条红字 +
     /// `BoEmergencyClose`（无 `return`，登录序照走）。
     pub test_user_limit: i32,
-    /// `[Setup] SoftVersionDate`（`ServerConf.cs:584`；`GameSvrConf.cs:337/1437` 缺省
+    /// `[Setup] SoftVersionDate`（`ServerConf.cs:584` 的 `SoftVersionDate`；`GameSvrConf.cs:337/1437` 缺省
     /// 20020522）—— **G1 版本比对踢人**（`PlayObject.cs:1322-1331`）：客户端上报的
     /// `SoftVersionDate`（会话层，Rust `wx.soft_version_date`）**小于**它 ⇒ 三条红字 +
     /// `BoEmergencyClose` + **`return` 截断**（PlayObject.cs:1328）。
     pub soft_version_date: i32,
-    /// `[Setup] OldClientShowHiLevel`（`ServerConf.cs:524`；`GameSvrConf.cs:864/1746`
+    /// `[Setup] OldClientShowHiLevel`（`ServerConf.cs:524` 的 `OldClientShowHiLevel`；`GameSvrConf.cs:864/1746`
     /// 缺省 true）—— **G2 老客户端分支**（`PlayObject.cs:1332-1341`）的入队门：
     /// 客户端 `SoftVersionDateEx == 0` 时蓝字+红字两条；`CanOldClientLogon=false`
     /// 再追加踢人三条 + `return` 截断。
     pub old_client_show_hi_level: bool,
-    /// `[Setup] CanOldClientLogon`（`ServerConf.cs:585`；`GameSvrConf.cs:338/1438`
+    /// `[Setup] CanOldClientLogon`（`ServerConf.cs:585` 的 `CanOldClientLogon`；`GameSvrConf.cs:338/1438`
     /// 缺省 true）—— G2 的踢人支开关：false ⇒ 追加三条红 + **`return` 截断**（:1341）；
     /// true（缺省部署）⇒ 只发两条、**不截断、不断连**。
     pub can_old_client_logon: bool,
-    /// `[Setup] HumanTryModeMaxGold`（`ServerConf.cs:265`；`GameSvrConf.cs:364/1452`
+    /// `[Setup] HumanTryModeMaxGold`（`ServerConf.cs:265` 的 `HumanTryModeMaxGold`；`GameSvrConf.cs:364/1452`
     /// 缺省 100000）—— **G4**（`PlayObject.cs:1402-1415`）：PayMent==1 时
     /// `GoldMax = HumanTryModeMaxGold`（会话金币上限改写）。
     pub human_try_mode_max_gold: i32,
-    /// `[Setup] TryModeLevel`（`ServerConf.cs:266`；`GameSvrConf.cs:365/1453` 缺省 7）——
+    /// `[Setup] TryModeLevel`（`ServerConf.cs:266` 的 `TryModeLevel`；`GameSvrConf.cs:365/1453` 缺省 7）——
     /// **G4** 踢人支：`Abil.Level > TryModeLevel` ⇒ 两条硬编码红 + emergency（无 return）。
     pub try_mode_level: u8,
 }

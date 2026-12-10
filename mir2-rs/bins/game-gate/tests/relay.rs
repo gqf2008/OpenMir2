@@ -601,7 +601,7 @@ fn say_frame(content: &str) -> Vec<u8> {
     command_frame(&decoded)
 }
 
-/// 判据 9：`CM_SAY` 的间隔门（`ClientSession.cs:485-497`，现网 `ChatInterval=800`）——
+/// 判据 9：`CM_SAY` 的间隔门（`src/GameGate/Services/ClientSession.cs:494-506` 的 `IsChatInterval`，现网 `ChatInterval=800`）——
 /// 800ms 内的第二条聊天**必须被丢**（不转发）；`@` 开头的内容不判间隔。
 ///
 /// 注意 oracle 构造函数 `SessionSpeedRule()`（`SessionSpeedRule.cs:130`）把 `SayMsgTick`
@@ -802,9 +802,9 @@ async fn bad_login_forward_window_stays_shut_under_gm_close_delay() {
 /// 判据：合成登录包**在 `GM_SERVERUSERINDEX` 之前**发出（`SessionIndex` 还是 0），
 /// 而服务端下发索引后的命令帧必须带上它。
 ///
-/// 依据：`ClientThread.cs:272-275`（把 `SessionIndex` 记到会话的 `SvrListIdx`）+
-/// `ClientSession.cs:649`（`SendMsg.SessionIndex = SvrListIdx`）+
-/// `ClientSession.cs:1217`（登录包的 `SessionIndex` 用会话当时的 `SvrListIdx`）。
+/// 依据：`src/GameGate/Services/ClientThread.cs:301`（把 `SessionIndex` 记到会话的 `SvrListIdx`）+
+/// `src/GameGate/Services/ClientSession.cs:658`（`SendMsg.SessionIndex = SvrListIdx`）+
+/// `src/GameGate/Services/ClientSession.cs:1229`（登录包的 `SessionIndex` 用会话当时的 `SvrListIdx`）。
 ///
 /// 时序是**确定**的：假 GameSvr 只在**收到合成登录包之后**才下发索引，所以登录包必然带 0、
 /// 之后的命令帧必然带 42——不依赖睡眠竞速。
@@ -958,7 +958,7 @@ async fn relays_open_data_heartbeat_and_close() {
     assert_eq!(datas[0].0.session_id, sid, "GM_DATA 必须带同一 SessionId");
     // S3 路由：命令帧的 Socket 必须是**客户端 handle**（= GM_OPEN 的 socketId），照
     // `ClientSession.cs:65-70` 的 `SendMsg.Socket = _session.SckHandle`；送 0 会让 GameSvr 的
-    // `FindUser`（`ChannelMessageHandler.cs:170-198`）落进「用户不存在」、客户端命令全被丢。
+    // GameSvr 的 `GM_DATA` 用户查找（`src/M2Server/Net/ChannelMessageHandler.cs:170-198`）落进「用户不存在」、客户端命令全被丢。
     assert_eq!(
         datas[0].0.socket, open.socket,
         "命令 GM_DATA 的 Socket 必须与 GM_OPEN 的 handle 一致（S3 路由）"
@@ -1252,7 +1252,7 @@ async fn oracle_golden_login_frame_yields_oracle_synthetic_packet() {
 /// 这条用例的牙齿：谁把入站 reading 改回"读 20B 头"，它就会变红。
 ///
 /// 同时钉死**离开路径的同步性**：客户端读到 EOF 就立刻 `shutdown()` 杀网关进程，中间不 sleep、
-/// 不等任何队列。oracle 的 `ClientThread.Send` 是同步 `Socket.Send`（`ClientThread.cs:393-399`），
+/// 不等任何队列。oracle 的 `ClientThread.Send` 是同步 `Socket.Send`（`src/GameGate/Services/ClientThread.cs:429`），
 /// 所以网关必须在让客户端看到 EOF 之前把 `GM_CLOSE` 写进内核；若有人把离开路径改回归普通
 /// 异步入队，这条用例会在高负载并行门禁下偶发丢 `GM_CLOSE`（2026-10-20 的实际红因）。
 #[tokio::test]
@@ -1527,7 +1527,7 @@ async fn oversize_frame_is_dropped_without_kick() {
 ///
 /// 旧实现 `used: HashSet` 只 insert 不 remove ⇒ 超过可注入容量后新连接落到「槽满」分支；
 /// 这里用**下行可达性**做判据（不依赖 socket handle 是否被 OS 复用）：
-/// 槽满分支的下行走宿主 `ConnectionId`（`ClientSession.cs:908`），新客户端收不到自己的数据。
+/// 槽满分支的下行走宿主 `ConnectionId`（`src/GameGate/Services/ClientSession.cs:920` 的 `ConnectionId` 下行），新客户端收不到自己的数据。
 ///
 /// **卡 `openmir2-gamegate-relay-slot-release-flaky`（2026-12-10）**：本用例在 `GM_OPEN` 之后
 /// *一次性*发下行并读 ⇒ 撞上「先发 GM_OPEN、后登记路由」的窗口（oracle 同序）会丢帧假红。
@@ -1976,7 +1976,7 @@ async fn live_session_with_traffic_stays_open_and_emits_no_frames() {
 }
 
 /// **T-119 进程级（下行重连）**：网关→GameSvr 断链后按判定周期调用 `Start()` 重连
-/// （`ClientThread.cs:449-455`），重连成功后恢复 `GM_CHECKCLIENT`。
+/// （`src/GameGate/Services/ClientThread.cs:486` 的 `Start()`），重连成功后恢复 `GM_CHECKCLIENT`。
 ///
 /// 夹具顺序是确定的：首连接**先收到一帧健康帧**再被主动断开 ⇒ 断链时链路确实就绪过；
 /// 监听 socket 仍在 ⇒ 重连必然能建立。注入 150ms 周期；5s 内未重连即失败。

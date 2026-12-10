@@ -74,7 +74,7 @@ pub struct WireSession {
     /// `SubAbility::to_frame_bytes()`（`SM_SUBABILITY` 四参数来源，`PlayObject.Message.cs:1935`）。
     pub sub_bytes: [u16; 7],
     /// `PlayObject.HungerStatus`（`PlayObject.cs:225`）——`RM_MYSTATUS` 的 `GetMyStatus()`
-    /// （`PlayObject.Base.cs:1183`）读它（**制药/食药片 WB**：`CM_EAT` StdMode 1 的跨档出帧）。
+    /// （`PlayObject.Base.cs:1183` 的 `GetMyStatus` 读它（**制药/食药片 WB**：`CM_EAT` StdMode 1 的跨档出帧）。
     pub hunger_status: i32,
     /// `PlayObject.HitSpeed`（`PlayObject.cs:2899`，由 `RecalcAbilitys` 写）。
     /// `SM_CHARSTATUSCHANGED(657)` 的 `Series` 取**收件人自己**的该值
@@ -198,7 +198,7 @@ pub fn notice_frame(n: &QueuedNotice, session: &WireSession) -> Option<Vec<u8>> 
         // `RM_CHARSTATUSCHANGED`（10139）⇒ `SM_CHARSTATUSCHANGED(657)`。
         //
         // 产生点两处（同 ident）：`RecalcAbilitys()` 尾部的 `SendRefMsg(RM_CHARSTATUSCHANGED, 0,
-        // CharStatus, 0, 0, "")`（`BaseObject.cs:1516`）与去重变体 `SendUpdateMsg(...)`
+        // CharStatus, 0, 0, "")`（`BaseObject.cs:1516` 的 `CharStatus`）与去重变体 `SendUpdateMsg(...)`
         // （`PlayObject.cs:2876`）。出队口径 `PlayObject.Message.cs:1845-1847`：
         // `SendDefMessage(SM_CHARSTATUSCHANGED, processMsg.ActorId, LoWord(nParam1), HiWord(nParam1),
         // this.HitSpeed)`。
@@ -249,9 +249,9 @@ pub const RM_SCRIPT_MERCHANTDLGCLOSE: i32 = mir2_protocol::messages::RM_MERCHANT
 ///   （`SendDefMessage(SM_MENU_OK, processMsg.nParam1, 0, 0, 0, Msg)`）；`Recog` = `nParam1`
 ///   （脚本 `MESSAGEBOX` 的 `playerActor.ActorId`，`ExecutionProcessingSys.cs:3418`），
 ///   尾 = `EDCode.EncodeString(cp936(Msg))`（T-194）。
-/// - `RM_WINEXP`（8075）⇒ `SM_WINEXP(44)`：`PlayObject.Message.cs:1666-1669` 的 `MakeMessage(SM_WINEXP, Abil.Exp, LoWord(processMsg.nParam1), HiWord(processMsg.nParam1), 0)` + `SendSocket(ClientMsg)`（**无尾**）。`Recog` = 加完之后的 `Abil.Exp` **总量**（排水时的会话当下值，由 `exp` 形参给出，**不是**本次增量）、`Param/Tag` = 增量 `nParam1` 的 Lo/Hi、`Series` = 0。脚本发点 = `ExecutionProcessingSys.cs:2861`（`ActionOfChangeExp` 的 `'+'` 支：`SendMsg(playerActor, RM_WINEXP, 0, dwInt, 0, 0)` ⇒ `wParam` = 0、`nParam1` = `dwInt`）。
-/// - `RM_DURACHANGE`（10125）⇒ `SM_DURACHANGE(642)`：`PlayObject.Message.cs:1803-1805` 的 `SendDefMessage(SM_DURACHANGE, processMsg.nParam1, processMsg.wParam, LoWord(processMsg.nParam2), HiWord(processMsg.nParam2))` ⇒ `Recog` = `nParam1` = **`Dura`**、`Param` = `wParam` = 槽位、`Tag/Series` = `nParam2` = **`DuraMax`** 的 Lo/Hi（`ushort` ⇒ Hi = 0）。脚本发点 = `ExecutionProcessingSys.cs:3945`（`ActionOfRepairAllItem`：`SendMsg(normNpc, RM_DURACHANGE, (short)i, Dura, DuraMax, 0)`）。
-/// - `RM_MERCHANTDLGCLOSE`（10127）⇒ `SM_MERCHANTDLGCLOSE(644)`：`PlayObject.Message.cs:1806-1808` 的 `SendDefMessage(SM_MERCHANTDLGCLOSE, processMsg.nParam1, 0, 0, 0)`（**header-only**）。脚本发点 = `ExecutionProcessingSys.cs:2183`（`ActionOfClose`：`SendMsg(normNpc, RM_MERCHANTDLGCLOSE, 0, normNpc.ActorId, 0, 0)`）⇒ `Recog` = `nParam1` = **NPC** 的 `ActorId`（**不是**玩家、也不是排水时的 `npc_actor_id`：oracle 读的是消息自带的 `processMsg.nParam1`，此处取 `s.n_param1` 才与泵同源）。
+/// - `RM_WINEXP`（8075）⇒ `SM_WINEXP(44)`：`PlayObject.Message.cs:1666-1669` 的 `MakeMessage(SM_WINEXP, Abil.Exp, LoWord(processMsg.nParam1), HiWord(processMsg.nParam1), 0)` + `SendSocket(ClientMsg)`（**无尾**）。`Recog` = 加完之后的 `Abil.Exp` **总量**（排水时的会话当下值，由 `exp` 形参给出，**不是**本次增量）、`Param/Tag` = 增量 `nParam1` 的 Lo/Hi、`Series` = 0。脚本发点 = `ExecutionProcessingSys.cs:2861`（`RM_WINEXP` 的 `'+'` 支：`SendMsg(playerActor, RM_WINEXP, 0, dwInt, 0, 0)` ⇒ `wParam` = 0、`nParam1` = `dwInt`）。
+/// - `RM_DURACHANGE`（10125）⇒ `SM_DURACHANGE(642)`：`PlayObject.Message.cs:1803-1805` 的 `SendDefMessage(SM_DURACHANGE, processMsg.nParam1, processMsg.wParam, LoWord(processMsg.nParam2), HiWord(processMsg.nParam2))` ⇒ `Recog` = `nParam1` = **`Dura`**、`Param` = `wParam` = 槽位、`Tag/Series` = `nParam2` = **`DuraMax`** 的 Lo/Hi（`ushort` ⇒ Hi = 0）。脚本发点 = `ExecutionProcessingSys.cs:3945`（`RM_DURACHANGE`：`SendMsg(normNpc, RM_DURACHANGE, (short)i, Dura, DuraMax, 0)`）。
+/// - `RM_MERCHANTDLGCLOSE`（10127）⇒ `SM_MERCHANTDLGCLOSE(644)`：`PlayObject.Message.cs:1806-1808` 的 `SendDefMessage(SM_MERCHANTDLGCLOSE, processMsg.nParam1, 0, 0, 0)`（**header-only**）。脚本发点 = `ExecutionProcessingSys.cs:2183`（`RM_MERCHANTDLGCLOSE`：`SendMsg(normNpc, RM_MERCHANTDLGCLOSE, 0, normNpc.ActorId, 0, 0)`）⇒ `Recog` = `nParam1` = **NPC** 的 `ActorId`（**不是**玩家、也不是排水时的 `npc_actor_id`：oracle 读的是消息自带的 `processMsg.nParam1`，此处取 `s.n_param1` 才与泵同源）。
 ///
 /// **`RM_ADJUST_BONUS`（8078）本片仍不映射（登记，非新增缺口）**：泵
 /// `PlayObject.Message.cs:2002-2003` 调 `SendAdjustBonus()`
@@ -358,14 +358,14 @@ pub fn script_frame(
         // `RM_WINEXP`（8075）⇒ `SM_WINEXP(44)`（`PlayObject.Message.cs:1666-1669`）：
         //   `MakeMessage(SM_WINEXP, Abil.Exp, LoWord(processMsg.nParam1), HiWord(...), 0)`
         //   + `SendSocket(ClientMsg)` ⇒ **无尾**。
-        // 脚本发点 `ExecutionProcessingSys.cs:2861`（`ActionOfChangeExp` 的 `'+'` 支）：
+        // 脚本发点 `ExecutionProcessingSys.cs:2861`（`RM_WINEXP` 的 `'+'` 支）：
         //   `SendMsg(playerActor, RM_WINEXP, 0, dwInt, 0, 0)`（`nParam1` = 本次增量）。
         // `Recog` = **加完之后的总量** `Abil.Exp` ⇒ 用排水时的会话当下值 `exp`，不是增量。
         RM_SCRIPT_WINEXP => Some(smframe::sm_winexp(exp, s.n_param1)),
         // `RM_DURACHANGE`（10125）⇒ `SM_DURACHANGE(642)`（`PlayObject.Message.cs:1803-1805`）：
         //   `SendDefMessage(SM_DURACHANGE, nParam1 /*Dura*/, wParam /*槽位*/,
         //   LoWord(nParam2) /*DuraMax*/, HiWord(nParam2))`，无尾。
-        // 脚本发点 `ExecutionProcessingSys.cs:3945`（`ActionOfRepairAllItem`）：
+        // 脚本发点 `ExecutionProcessingSys.cs:3945`（`RM_DURACHANGE`）：
         //   `SendMsg(normNpc, RM_DURACHANGE, (short)i, Dura, DuraMax, 0)`。
         // `Dura`/`DuraMax` 在 oracle 是 `ushort`，`MakeMessage` 再把 Param/Tag/Series 截成 16 位
         // ⇒ 取低 16 位（用掩码 + `as`，不用 `try_from(...).unwrap_or(0)`：掩码后必成功，那个
@@ -383,7 +383,7 @@ pub fn script_frame(
         // `RM_MERCHANTDLGCLOSE`（10127）⇒ `SM_MERCHANTDLGCLOSE(644)`
         // （`PlayObject.Message.cs:1806-1808`）：`SendDefMessage(SM_MERCHANTDLGCLOSE,
         // processMsg.nParam1, 0, 0, 0)` ⇒ **header-only**，无尾。
-        // 脚本发点 `ExecutionProcessingSys.cs:2183`（`ActionOfClose`）：
+        // 脚本发点 `ExecutionProcessingSys.cs:2183`（`RM_MERCHANTDLGCLOSE`）：
         //   `SendMsg(normNpc, RM_MERCHANTDLGCLOSE, 0, normNpc.ActorId, 0, 0)`
         // ⇒ `Recog` = `nParam1` = **NPC** 的 `ActorId`（oracle 读消息自带值，不是排水时的
         // `npc_actor_id`，也不是玩家 `ActorId`）。
@@ -1211,7 +1211,7 @@ mod tests {
 
     /// **`RM_WINEXP`(8075) → `SM_WINEXP`(44)**：`PlayObject.Message.cs:1666-1669`
     /// `MakeMessage(SM_WINEXP, Abil.Exp, LoWord(nParam1), HiWord(nParam1), 0)` + `SendSocket`
-    /// （**无尾**）。脚本发点 = `ExecutionProcessingSys.cs:2861`（`ActionOfChangeExp` 的 `'+'` 支：
+    /// （**无尾**）。脚本发点 = `ExecutionProcessingSys.cs:2861`（`RM_WINEXP` 的 `'+'` 支：
     /// `SendMsg(playerActor, RM_WINEXP, 0, dwInt, 0, 0)`）。
     ///
     /// 断言钉死四件事：`Recog` = **总量**（不是增量）、`Param/Tag` = 增量的 Lo/Hi、`Series` = 0、
@@ -1242,7 +1242,7 @@ mod tests {
     /// **`RM_DURACHANGE`(10125) → `SM_DURACHANGE`(642)**：`PlayObject.Message.cs:1803-1805`
     /// `SendDefMessage(SM_DURACHANGE, nParam1 /*Dura*/, wParam /*槽位*/,
     /// LoWord(nParam2) /*DuraMax*/, HiWord(nParam2))`。脚本发点 =
-    /// `ExecutionProcessingSys.cs:3945`（`ActionOfRepairAllItem`：
+    /// `ExecutionProcessingSys.cs:3945`（`RM_DURACHANGE`：
     /// `SendMsg(normNpc, RM_DURACHANGE, (short)i, Dura, DuraMax, 0)`）。
     ///
     /// 牙①：删 `RM_SCRIPT_DURACHANGE` 分支 ⇒ 用例红。
@@ -1271,7 +1271,7 @@ mod tests {
     /// **`RM_MERCHANTDLGCLOSE`(10127) → `SM_MERCHANTDLGCLOSE`(644)**：
     /// `PlayObject.Message.cs:1806-1808` 的 `SendDefMessage(SM_MERCHANTDLGCLOSE,
     /// processMsg.nParam1, 0, 0, 0)`（**header-only**）。脚本发点 =
-    /// `ExecutionProcessingSys.cs:2183`（`ActionOfClose`：
+    /// `ExecutionProcessingSys.cs:2183`（`RM_MERCHANTDLGCLOSE`：
     /// `SendMsg(normNpc, RM_MERCHANTDLGCLOSE, 0, normNpc.ActorId, 0, 0)`）⇒ `Recog` =
     /// **NPC** 的 `ActorId`。
     ///
