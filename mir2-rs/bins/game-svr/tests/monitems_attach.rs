@@ -1,8 +1,8 @@
 //! MonItems 挂接的判据（卡 `openmir2-m3-monitems-attach`，写集 `crates/data/**` + `bins/game-svr/**`）。
 //!
-//! oracle 锚点：`MySqlDB.LoadMonsterDB`（`src/GameSrv/DB/MySqlDB.cs:226`）在 `select * from monsters`
+//! oracle 锚点：`MySqlDB.LoadMonsterDB`（`src/GameSrv/DB/MySqlDB.cs:168-226`）在 `select * from monsters`
 //! 的行循环里 `monster.ItemList = null;` 后调 `LocalDB.LoadMonitems(name, ref ItemList)`
-//! （`src/GameSrv/DB/LocalDB.cs:596`，GBK，路径 = `GetEnvirFilePath("MonItems", "<name>.txt")`）。
+//! （`src/GameSrv/DB/LocalDB.cs:596-599`，GBK，路径 = `GetEnvirFilePath("MonItems", "<name>.txt")`）。
 //!
 //! 判据（构造级，离线可跑；不需要起栈/端口）：
 //! 1. **挂表前后 `ItemList` 内容**：先置空再按文件存在性挂接——缺文件 ⇒ `None`、空文件 ⇒
