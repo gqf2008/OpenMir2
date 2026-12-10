@@ -86,7 +86,7 @@ pub const MONSTER_NAME_COLOR: u8 = 255;
 /// 观察者侧 `GetChrColor` 的 **NPC 支**（`src/M2Server/Actor/BaseObject.Base.cs:869-874`）：
 /// `if (baseObject.Race == ActorRace.NPC) return SystemShare.Config.NpcNameColor;`
 /// —— 这一支**先于** `Master` 宝宝支与 `GetNameColor()` 命中；`NormNpc()` ctor 置
-/// `Race = ActorRace.NPC`（`src/M2Server/Npc/NormNpc.cs:42`），商人 / `GuildOfficial` /
+/// `Race = ActorRace.NPC`（`src/M2Server/Npc/NormNpc.cs:42` 的 `Race`），商人 / `GuildOfficial` /
 /// `CastleOfficial` 全部继承 ⇒ 固定 NPC 与商人的名色恒取该配置值，**不是** `BaseObject.NameColor`。
 ///
 /// ⚠ **只实现缺省值**：本宿主不读 `Server.conf` 的 `NpcNameColor` 键（`crate::config` 只解析
@@ -114,7 +114,7 @@ pub fn filter_show_name(name: &str) -> &str {
 ///   （`BaseObject.Base.cs:911`；`RaceImg`/`Appr` 来自 `MonsterInfo`，`MonsterWeapon` =
 ///   `HUtil32.LoByte(monster.MP)`，`WorldServer.MonGen.cs:888-902`）；
 /// - `feature_ex` = `GetFeatureEx()` = 0（`BaseObject.Base.cs:926`，怪物不 override）；
-/// - `light` = `BaseObject.Light` = 0（构造缺省 `BaseObject.cs:384`；怪物从不 `GetMyLight`）；
+/// - `light` = `BaseObject.Light` = 0（构造缺省 `BaseObject.cs:384` 的 `Light`；怪物从不 `GetMyLight`）；
 /// - `status` = `GetCharStatus()`（`BaseObject.cs:1492`）= buff 位；怪物无 buff ⇒ 0；
 /// - `name_color` = [`MONSTER_NAME_COLOR`]（`GetChrColor` 的非玩家/非 NPC/无 master 支）；
 /// - `show_name` = `FilterShowName(ChrName)` 的 GBK 字节（`BaseObject.Base.cs:779`）。
@@ -155,10 +155,10 @@ pub const NPC_INITIAL_DIR: u8 = 4;
 ///   `Merchant : NormNpc` 继承，`Merchant.cs` ctor 不覆写）；
 /// - `feature` = `GetFeature()` = `MakeMonsterFeature(RaceImg, MonsterWeapon, Appr)`
 ///   （`src/M2Server/Actor/BaseObject.Base.cs:909-912`）。`RaceImg` = `Merchant()` ctor 的
-///   `ActorRace.Merchant(50)`（`src/GameSrv/Npc/Merchant.cs:84`；`GuildOfficial`/`CastleOfficial`
+///   `ActorRace.Merchant(50)`（`src/GameSrv/Npc/Merchant.cs:84` 的 `RaceImg`；`GuildOfficial`/`CastleOfficial`
 ///   同继承），`MonsterWeapon` = `LoByte(MP)` = 0（NPC 无武器槽），`Appr` = `Npcs.txt`/
 ///   `Merchant.txt` 的 Appr 列（`LocalDB.cs:707`）；
-/// - `feature_ex` = `GetFeatureEx()` = 0（`BaseObject.Base.cs:926`，`NormNpc` 不 override）；
+/// - `feature_ex` = `GetFeatureEx()` = 0（`BaseObject.Base.cs:926` 的 `GetFeatureEx`，`NormNpc` 不 override）；
 /// - `status` = `GetCharStatus()` = 0（无 buff）；
 /// - `name_color` = [`NPC_NAME_COLOR`] = 255 = `Config.NpcNameColor` 缺省
 ///   （`BaseObject.Base.cs` 的 `GetChrColor` **NPC 支**先于 `Master`/`GetNameColor()` 命中；
@@ -187,10 +187,10 @@ pub const PLAYER_NAME_COLOR: u8 = 255;
 
 /// **⑨-2 残余（46 分身）**：`PlayCloneObject` 的展示层 [`ActorDisplay`]。
 ///
-/// oracle `PlayCloneObject` 只从主人处拷 `Gender`/`Hair`（`PlayCloneObject.cs:14-15`），
+/// oracle `PlayCloneObject` 只从主人处拷 `Gender`/`Hair`（`PlayCloneObject.cs:16-17`），
 /// `Dress`/`Weapon` 是其自身 `PlayObject` 构造器的缺省 `0` ⇒
 /// `GetFeatureToLong()` = `MakeHumanFeature(0, gender, gender, hair*2+gender)`
-/// （`M2Share.cs:1965`：`dress*2+gender` 里 `dress=0`、`gender+weapon*2` 里 `weapon=0`）。
+/// （`M2Share.cs:1965` 的 `MakeHumanFeature`：`dress*2+gender` 里 `dress=0`、`gender+weapon*2` 里 `weapon=0`）。
 ///
 /// 骨架 `Entity` 不存 Gender/Hair（见 `crates/world-bevy::slave::spawn_clone`），它们无损编码在
 /// `caster.feature` 的位域 `[raceImg:8][weapon':8][hair':8][dress':8]` 里：
@@ -355,7 +355,7 @@ pub fn char_desc(feature: i32, status: i32) -> [u8; 8] {
 /// `SM_FEATURECHANGED`（`PlayObject.Message.cs:1552-1560`）。
 ///
 /// 该路径的 oracle `SendMsg(baseObject, RM_TURN, Dir, CurrX, CurrY, 0, baseObject.GetShowName())`
-/// （`PlayObject.cs:3240`）**带非空 `Msg`** ⇒ `PlayObject.Message.cs:1549-1555` 追加
+/// （`PlayObject.cs:3240` 的 `RM_TURN`）**带非空 `Msg`** ⇒ `PlayObject.Message.cs:1549-1555` 追加
 /// `EncodeString($"{Msg}/{nObjCount}")` **名尾**。
 ///
 /// - `target` = 被看见对象的 `ActorId`（命令头 `Recog`）；
@@ -380,12 +380,12 @@ pub fn turn_pair(target: i32, x: u16, y: u16, d: &ActorDisplay) -> Vec<Vec<u8>> 
 /// **`CM_TURN` 下行**路径产出的**一组两帧**：`SM_TURN` + 紧随的 `SM_FEATURECHANGED`（`RM_TURN` 支）。
 ///
 /// oracle 路径：`CM_TURN` → `ClientChangeDir` 成功 → `Walk(RM_TURN)`（`PlayObject.Operate.cs:334`）
-/// → `SendRefMsg(RM_TURN, Dir, CurrX, CurrY, 0, "")`（`PlayObject.cs:1922`；`sMsg` 空原样透传）
+/// → `SendRefMsg(RM_TURN, Dir, CurrX, CurrY, 0, "")`（`BaseObject.cs:1375` 的 `SendRefMsg`；`sMsg` 空原样透传）
 /// ⇒ `processMsg.Msg` **恒空** ⇒ `PlayObject.Message.cs:1549-1555` 的 `if (!string.IsNullOrEmpty(Msg))`
 /// **不成立**，帧尾只有 `Encode(8B CharDesc)`，**没有** `Encode("ShowName/Color")` 名尾。
 /// `SM_FEATURECHANGED` 照发（同一 `case` 里 `wIdent == RM_TURN` 支无条件发）。
 ///
-/// 名尾**只属于**「出现帧」路径（[`turn_pair`]，`PlayObject.cs:3240`）；`RM_WALK`/`RM_RUN`
+/// 名尾**只属于**「出现帧」路径（[`turn_pair`]，`PlayObject.cs:3240` 的 `RM_TURN`）；`RM_WALK`/`RM_RUN`
 /// 同样不带名尾（见 [`move_frame`]）。
 #[must_use]
 pub fn turn_pair_nameless(target: i32, x: u16, y: u16, d: &ActorDisplay) -> Vec<Vec<u8>> {
@@ -528,7 +528,7 @@ pub fn death_frame(actor_id: i32, x: u16, y: u16, dir: u8, d: &ActorDisplay) -> 
 /// **T-154 F1**：`RM_HIT` ⇒ `SM_HIT(14)`（固定 NPC / 商人的受击帧）。
 ///
 /// oracle `GuildOfficial.Run` / `Merchant.Run` 的 `SendRefMsg(Messages.RM_HIT, Dir, CurrX, CurrY, 0, "")`
-/// （`src/GameSrv/Npc/GuildOfficial.cs:49` / `src/GameSrv/Npc/Merchant.cs:140`（`FixedHideMode` 解除时
+/// （`src/GameSrv/Npc/GuildOfficial.cs:49` / `src/GameSrv/Npc/Merchant.cs:145`（`FixedHideMode` 解除时
 /// 补发一条，`:156`））⇒ 每个收件人
 /// （`SendRefMsg`：±`Config.SendRefMsgRange` 格内 `Race == Play && !Ghost`）的队列入一条 `RM_HIT`
 /// ⇒ `PlayObject.Message.cs:1433-1440`：
@@ -581,7 +581,7 @@ pub fn disappear_frame(target: i32) -> Vec<u8> {
 ///
 /// `dead == true` ⇒ 走 [`death_frame`]（`SM_DEATH`）。**`Skeleton` 支**（`SM_SKELETON(33)`）不在本片：
 /// `mir2_world_bevy::Entity` 无 `skeleton` 字段，且 oracle 里该字段的**唯一 setter** 是
-/// `ClientGetButchItem`（`PlayObject.Operate.cs:734`，动物尸体屠宰成骨架；属 V1-2「屠宰效果体」R 级片）
+/// `PlayObject.Operate.cs:734` 的 `Skeleton`（`ClientGetButchItem`，动物尸体屠宰成骨架；属 V1-2「屠宰效果体」R 级片）
 /// ⇒ 已死即按 `SM_DEATH` 发，`SM_SKELETON` 登记为 `deferred`（编码器 `smframe::sm_skeleton` 已在，缺 setter）。
 ///
 /// 红检：把 `dead` 支改成 `turn_pair`（恒发 `SM_TURN`）⇒ 死对象出现帧 ident 断言必红。
@@ -710,7 +710,7 @@ mod tests {
 
     /// **F-1 判据（`openmir2-m3-move-wiring` 返工）**：`CM_TURN` 下行走 [`turn_pair_nameless`]，
     /// 即便展示表里有名字，`SM_TURN` 尾也**只能**是 `Encode(8B CharDesc)`，**不得**含
-    /// `Encode("ShowName/Color")` 名尾（oracle `PlayObject.Message.cs:1549-1555`：`CM_TURN` 的
+    /// `Encode("ShowName/Color")` 名尾（oracle `PlayObject.Message.cs:1549-1555` 的 `RM_TURN`；`CM_TURN` 的
     /// `processMsg.Msg` 恒空）。
     ///
     /// 红检：把本函数改回 [`turn_pair`]（或给 `sm_turn` 传非空 `msg`）⇒ 尾长度/内容断言必红。
@@ -929,7 +929,7 @@ mod tests {
     }
 
     /// 固定 NPC / 商人的 [`npc_display`] 逐字段对齐 oracle：
-    /// `Light = 2`（`NormNpc.cs:43`）、`feature = MakeLong(MakeWord(RaceImg, 0), Appr)`、
+    /// `Light = 2`（`NormNpc.cs:43` 的 `Light`）、`feature = MakeLong(MakeWord(RaceImg, 0), Appr)`、
     /// `FeatureEx/Status = 0`、`NameColor = 255`、`ShowName = FilterShowName`。
     ///
     /// 红检：把 `NPC_LIGHT` 改成 0、把 `feature` 换成 0、或把 `dir` 写死 ⇒ 本用例必红。
