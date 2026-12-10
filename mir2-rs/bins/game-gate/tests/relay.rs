@@ -339,6 +339,84 @@ async fn read_some(sock: &mut TcpStream, dur: Duration) -> Option<Vec<u8>> {
     }
 }
 
+/// **竞态判据（有界重发；事件 = 下行到达客户端）**：网关照 oracle 顺序**先发 `GM_OPEN`、
+/// 后 `SessionContainer.AddSession`**（`ServerService.cs:147-159`，见 `lib.rs` client_loop 注释）
+/// ⇒ 宿主在路由登记完成前回的下行会被网关按「会话不存在」丢弃。2026-12-10 实测红：
+/// 新会话 D 的 `GM_DATA` 在 `开始连接: … SessionId=1990` 后 0ms 抵达网关，日志
+/// `WRN 会话[1990]不存在，丢弃下行 12 字节`、`downlink_unknown=1`；单发一次性读超时
+/// 10.4s 假红（batch16l 门禁同形态）。这里对**同一帧有界重发**直到收到**载荷精确等于
+/// `body`** 的下行（解码后比较，防止重发遗留的旧帧冒名顶替）；总上限 `total`。
+/// 真泄漏时新会话不在路由表（或落宿主已断连接）⇒ 重发也不会到达 ⇒ 仍红。
+const DOWNLINK_RESEND: Duration = Duration::from_millis(200);
+
+async fn send_data_until_delivered(
+    srv: &FakeSvr,
+    sid: u16,
+    body: &[u8],
+    client: &mut TcpStream,
+    total: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + total;
+    loop {
+        srv.send_data(
+            gm_data(sid, i32::try_from(body.len()).unwrap_or(i32::MAX)),
+            body,
+        );
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        if let Some(raw) = read_some(client, remaining.min(DOWNLINK_RESEND)).await {
+            if raw.first() == Some(&b'#')
+                && raw.last() == Some(&b'!')
+                && mir2_protocol::edcode::decode(&raw[1..raw.len() - 1]) == body
+            {
+                return true;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+    }
+}
+
+/// 宿主 teardown 窗口里新连接的探测窗口（ghost 判定）：见 [`connect_fresh_slot`]。
+const GHOST_PROBE: Duration = Duration::from_millis(1500);
+
+/// 连接一个**真正拿到槽位**的新会话：收 `GM_OPEN` → 发一帧下行 → 有界重发直到到达。
+///
+/// 为什么需要：客户端断开后网关的回收分两步——先摘 `route_owner`/`sessions` 键、同步补发
+/// `GM_CLOSE`，**之后**才由 `SlotGuard::drop` 释放槽表项（`lib.rs` client_loop 退出路径）。
+/// 测试收到 `GM_CLOSE` 就立刻连新会话时，槽表可能仍是满的（退出任务被抢占、尚未 drop），
+/// 新连接落「槽满复用宿主」分支、而宿主的 `sessions` 键已摘 ⇒ `register_session` 走
+/// route=None 早退（2026-12-10 实测 `register_skip sid=9879 … donor 会话键已不在`）——
+/// 这条 ghost 连接**永远不会**登记路由，重发再多也收不到下行。此函数把这种连接丢弃重连，
+/// 直到拿到真实槽位；槽位真泄漏时每次连接都是 ghost ⇒ 总上限内仍红。
+///
+/// 另一类丢帧（`GM_OPEN` 先发、路由后登记）由 [`send_data_until_delivered`] 的重发覆盖。
+async fn connect_fresh_slot(
+    gate: &Gate,
+    srv: &mut FakeSvr,
+    body: &[u8],
+    total: Duration,
+) -> Option<(TcpStream, (ServerMessage, Vec<u8>))> {
+    let deadline = tokio::time::Instant::now() + total;
+    loop {
+        let mut client = gate.connect().await;
+        let open = srv.recv_ident(grobal2::GM_OPEN).await?;
+        let attempt = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(GHOST_PROBE);
+        if send_data_until_delivered(srv, open.0.session_id, body, &mut client, attempt).await {
+            return Some((client, open));
+        }
+        drop(client); // ghost（或极端调度下的好连接）⇒ 丢弃重连，让槽表完成释放
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+    }
+}
+
 /// 断言 socket 仍被对端保持（读超时 = 没数据也没 EOF）；被关闭/有下行都算失败。
 async fn assert_still_open(sock: &mut TcpStream, dur: Duration) {
     let mut buf = [0u8; 64];
@@ -1450,6 +1528,16 @@ async fn oversize_frame_is_dropped_without_kick() {
 /// 旧实现 `used: HashSet` 只 insert 不 remove ⇒ 超过可注入容量后新连接落到「槽满」分支；
 /// 这里用**下行可达性**做判据（不依赖 socket handle 是否被 OS 复用）：
 /// 槽满分支的下行走宿主 `ConnectionId`（`ClientSession.cs:908`），新客户端收不到自己的数据。
+///
+/// **卡 `openmir2-gamegate-relay-slot-release-flaky`（2026-12-10）**：本用例在 `GM_OPEN` 之后
+/// *一次性*发下行并读 ⇒ 撞上「先发 GM_OPEN、后登记路由」的窗口（oracle 同序）会丢帧假红。
+/// 定性证据：失败时网关日志 `WRN 会话[1990]不存在，丢弃下行 12 字节`、`downlink_unknown=1`
+/// （空闲 1/10 红、10.4s 超时形态）。下行读取改走
+/// [`send_data_until_delivered`]（有界重发 + 载荷精确匹配），断言语义不变。
+/// 另一形态（2026-12-10 复现）：A/B 断开后测试收到 `GM_CLOSE` 就立刻连 D，而网关退出任务
+/// 可能尚未 `SlotGuard::drop`（槽表仍满）且宿主 `sessions` 键已摘 ⇒ D 落「槽满复用已断宿主」
+/// 分支、`register_session` route=None 早退（实测 `register_skip sid=9879`）⇒ ghost 永不可达。
+/// D 与 churn 连接改走 [`connect_fresh_slot`]（ghost 丢弃重连，直到拿到真实槽位）。
 #[tokio::test]
 async fn session_slots_release_and_full_branch_follow_oracle() {
     let mut srv = FakeSvr::start().await;
@@ -1490,11 +1578,18 @@ async fn session_slots_release_and_full_branch_follow_oracle() {
         "槽满分支仍分配新 SessionId"
     );
     // 下行按宿主 ConnectionId 路由 ⇒ B 收到发给 C 的数据，C 收不到。
-    srv.send_data(gm_data(open_c.0.session_id, 12), &[9u8; 12]);
-    let to_b = read_some(&mut client_b, LOAD_TOLERANT_READ)
-        .await
-        .expect("槽满分支的下行必须走宿主（B）的连接");
-    assert!(to_b.starts_with(b"#"));
+    assert!(
+        send_data_until_delivered(
+            &srv,
+            open_c.0.session_id,
+            &[9u8; 12],
+            &mut client_b,
+            LOAD_TOLERANT_READ
+        )
+        .await,
+        "槽满分支的下行必须走宿主（B）的连接（有界重发至上限仍未收到该载荷）；网关日志尾：\n{}",
+        gate.log_tail(4000)
+    );
     assert!(
         read_some(&mut client_c, Duration::from_millis(300))
             .await
@@ -1510,41 +1605,41 @@ async fn session_slots_release_and_full_branch_follow_oracle() {
             .await
             .expect("断开必须补发 GM_CLOSE");
     }
-    let mut client_d = gate.connect().await;
-    let open_d = srv
-        .recv_ident(grobal2::GM_OPEN)
-        .await
-        .expect("D 的 GM_OPEN");
-    srv.send_data(gm_data(open_d.0.session_id, 12), &[7u8; 12]);
-    let to_d = read_some(&mut client_d, LOAD_TOLERANT_READ)
-        .await
-        .expect("释放槽位后，新会话必须收到自己的下行");
-    assert!(to_d.starts_with(b"#"));
+    let Some((client_d, _open_d)) =
+        connect_fresh_slot(&gate, &mut srv, &[7u8; 12], LOAD_TOLERANT_READ).await
+    else {
+        panic!(
+            "释放槽位后，新会话必须拿到真实槽位并收到自己的下行（ghost 重连至上限仍未成功）；网关日志尾：\n{}",
+            gate.log_tail(4000)
+        );
+    };
     drop(client_d);
     drop(client_c);
 
     // 顺序 churn：容量 2 下 8 次连/断全部正常（旧 `used` 泄漏会从第 3 次起走下坡）。
+    churn_rounds(&gate, &mut srv).await;
+
+    gate.shutdown().await;
+}
+
+/// B-4 尾段：顺序 churn 8 轮（容量 2）——每轮新连、收 `GM_OPEN`、下行可达、断开收 `GM_CLOSE`。
+/// 旧 `used` 泄漏会从第 3 次起落槽满分支（下行只到宿主旧连接）⇒ 本函数的重发也不会到达 ⇒ 红。
+async fn churn_rounds(gate: &Gate, srv: &mut FakeSvr) {
     for i in 0..8 {
-        let mut client_x = gate.connect().await;
-        let open_x = srv
-            .recv_ident(grobal2::GM_OPEN)
-            .await
-            .expect("churn 的 GM_OPEN");
-        srv.send_data(
-            gm_data(open_x.0.session_id, 12),
-            &[u8::try_from(i).unwrap(); 12],
-        );
-        assert!(
-            read_some(&mut client_x, LOAD_TOLERANT_READ).await.is_some(),
-            "第 {i} 次 churn 的下行必须可达（槽位已回收）"
-        );
+        let payload = [u8::try_from(i).unwrap(); 12];
+        let Some((client_x, _open_x)) =
+            connect_fresh_slot(gate, srv, &payload, LOAD_TOLERANT_READ).await
+        else {
+            panic!(
+                "第 {i} 次 churn 的下行必须可达（槽位已回收；ghost 重连至上限仍未成功）；网关日志尾：\n{}",
+                gate.log_tail(4000)
+            );
+        };
         drop(client_x);
         srv.recv_until(|m| m.ident == u16::from(grobal2::GM_CLOSE))
             .await
             .expect("churn 的 GM_CLOSE");
     }
-
-    gate.shutdown().await;
 }
 
 /// **B-5 判据 1**：稳定连接后按周期收 `GM_CHECKCLIENT`，头字段除 PacketCode/Ident 外全 0、
