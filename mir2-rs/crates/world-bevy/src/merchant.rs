@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | [`MerchantState`] 字段 | `src/GameSrv/Npc/Merchant.cs:10-70`（`IMerchant`）+ `BaseObject` 的 `RunTick/RunTime`（`BaseObject.cs:439-440`） |
 //! | [`World::spawn_merchant`] 的 `Initialize`/`AddtoMapSuccess` | `src/M2Server/Actor/BaseObject.Base.cs:14-21` |
-//! | 两个**彼此独立**的次序：[`World::insert_merchant`] 的实体槽位序 = 文件正序（`MerchantList`/tick 序）；[`World::attach_merchant_to_map`] 的 `obj_list` 追加序 = 倒序 | `WorldServer.Merchant.cs:8`（倒序 `Initialize` **不**重排 `MerchantList`）+ `:68`（`ProcessMerchants` 正序）|
+//! | 两个**彼此独立**的次序：[`World::insert_merchant`] 的实体槽位序 = 文件正序（`MerchantList`/tick 序）；[`World::attach_merchant_to_map`] 的 `obj_list` 追加序 = 倒序 | `WorldServer.Merchant.cs:8`（倒序 `MerchantInitialize` **不**重排 `MerchantList`）+ `:68`（`ProcessMerchants` 正序）|
 //! | 挂图失败移除（`!IsHide` 例外） | `src/GameSvr/Word/WorldServer.Merchant.cs:8-25` |
 //! | `FindMap(MapName) == null ⇒ 丢弃` | `WorldServer.Merchant.cs:24-31`（**门在宿主侧按 `MapRegistry::id_of` 施加**，见 [`crate::merchant`] 模块尾与 `bins/game-svr/src/merchant.rs`） |
 //! | [`World::merchant_tick`] | `WorldServer.Merchant.cs:65-110` + `MerchantProcessor.cs:8`（200ms 定时） |
@@ -19,19 +19,19 @@
 //! ⇒ 名字→`map_id` 的解析归宿主；本模块只负责「拿到 `map_id` 后的挂图/落格」。
 //!
 //! ## 未建模（登记）
-//! - `GoodsList`（在售库存，`Merchant.cs:34`）**已建模**（⑤-4 第①片）：`RefillGoods` 按实际
+//! - `GoodsList`（`Merchant.cs:46`，在售库存）**已建模**（⑤-4 第①片）：`RefillGoods` 按实际
 //!   库存量补/删、`AddItemToGoodsList` 由玩家卖出回收。剩下的 `ItemPriceList` 覆盖价与
 //!   `SaveGoodRecord/SaveGoodPriceRecord` 在 oracle 本身就是空壳（`LocalDB.cs:916/1111/954/1162`）
 //!   ⇒ 无行为可搬，不另登记。
-//! - `ClearExpreUpgradeListData`（`Merchant.cs:1076`）：oracle 用墙钟 `DateTime.Now` + 升级表持久化
+//! - `ClearExpreUpgradeListData`（`Merchant.cs:1083`）：oracle 用墙钟 `DateTime.Now` + 升级表持久化
 //!   （⑤-5）⇒ 本片只推进 `clear_expre_upgrade_tick` 计时态，无可观测效果。
 //! - `ProcessRefillIndex`（`ScriptParsers.cs:838`）：⑤-1 未随记录暴露 ⇒ 置 0（补货延时门）。
-//! - `NormNpc.Initialize` 的脚本/说词加载（`NormNpc.cs:1676`）—— ⑤-4/⑤-6 接缝；商人 `RM_TURN`/
+//! - `NormNpc.Initialize`（`NormNpc.cs:1676`）的脚本/说词加载 —— ⑤-4/⑤-6 接缝；商人 `RM_TURN`/
 //!   `RM_HIT`/`RM_DISAPPEAR`/`RM_SPACEMOVE_FIRE` 的**帧面**（`SM_*`）也归接线层（⑤-4）。
 //! - `MerchantState.is_hide`：`Merchant.txt` 记录恒 `false`（`LocalDB.LoadMerchant` 的 `new Merchant`
 //!   不置位）；**隐藏 `QFunction` 由宿主注入 `true`**（`LocalDB.cs:220`；卡
 //!   `openmir2-qfunction-hidden-merchant-world-wiring`）。oracle `MerchantInitialize` 在
-//!   `LoadMerchantScript` **之前**读 `IsHide`（`WorldServer.Merchant.cs:16`）⇒ 挂图失败时它是
+//!   `LoadMerchantScript` **之前**读 `IsHide`（`WorldServer.Merchant.cs:18`）⇒ 挂图失败时它是
 //!   「留在 `MerchantList` 而非 `RemoveAt`」的唯一判据（[`World::attach_merchant_to_map`]）。
 //! - `MerchantState.castle_under_war` 缺省 `false`（沙巴克攻城层属 ⑧；`Merchant.cs:143` 同「不在战中」支）。
 
@@ -47,7 +47,7 @@ use crate::world::World;
 ///
 /// ⚠ 这是**外观轴** `RaceImg` 的取值（`Merchant.cs:84` 的 `RaceImg = ActorRace.Merchant`），
 /// **不是**商人的**行为轴** `Race` —— oracle 商人的 `Race` 继承 `NormNpc` ctor 的
-/// `ActorRace.NPC`（10，`NormNpc.cs:42`）。两者在 `Merchant`/`Animal` 上同为 50，极易混用：
+/// `ActorRace.NPC`（`NormNpc.cs:42`，10）。两者在 `Merchant`/`Animal` 上同为 50，极易混用：
 /// 把本值写进 [`Entity::race`] 会让 `PlayObject.IsAttackTarget` 的 `HAM_ALL` 门
 /// （`target.Race < NPC(10) || > PeaceNpc(15)`）把商人当动物，玩家可选中/攻击商人（T-31 修正）。
 ///
@@ -81,7 +81,7 @@ pub const MERCHANT_RUN_TICK_UNSET: i64 = i64::MIN;
 
 /// `Merchant.Run` 的补货间隔基数：`5 * 60 * 1000` ms（`Merchant.cs:119`）。
 /// `Merchant.Run` 的补货节拍：oracle `fb2824b6b` 起为 **30 秒**
-/// （`src/GameSrv/Npc/Merchant.cs:118-121`：`GetTickCount - RefillGoodsTick > 30000`），
+/// （`src/GameSrv/Npc/Merchant.cs:122`：`GetTickCount - RefillGoodsTick > 30000`），
 /// 且**没有** `ProcessRefillIndex * 500` 错峰。
 pub const MERCHANT_REFILL_GOODS_INTERVAL_MS: i64 = 30 * 1000;
 
@@ -136,7 +136,7 @@ pub struct MerchantGoods {
 /// 商人的世界侧状态（`IMerchant` 的字段子集 + `BaseObject` 计时器）。
 #[derive(Clone, Debug)]
 pub struct MerchantState {
-    /// `IMerchant.ScriptName`（`Merchant.cs:16`）。
+    /// `IMerchant.ScriptName`（`Merchant.cs:21`）。
     pub script_name: String,
     /// `IMerchant.MapName`（`BaseObject.MapName`）。
     pub map_name: String,
@@ -144,13 +144,13 @@ pub struct MerchantState {
     pub npc_flag: i16,
     /// `IMerchant.Appr`（`Merchant.cs` ctor 置 0，装载后覆盖）。
     pub appr: u16,
-    /// 脚本头命令位（`IsBuy`…`IsYbDeal`，`Merchant.cs:47-67`）。
+    /// 脚本头命令位（`IsBuy`…`IsYbDeal`，`Merchant.cs:79`）。
     pub flags: MerchantFlags,
     /// `IMerchant.PriceRate`（ctor 默认 100，`Merchant.cs:86`）。
     pub price_rate: i32,
     /// `IMerchant.ItemTypeList`（脚本 `+StdMode`）。
     pub item_type_list: Vec<i32>,
-    /// `Merchant.ItemPriceList`（`Merchant.cs:46`）：`AddItemPrice` 追加的 `(wIndex, nPrice)`。
+    /// `Merchant.ItemPriceList`（`Merchant.cs:50`）：`AddItemPrice` 追加的 `(wIndex, nPrice)`。
     /// 由补货路径的 `CheckItemPrice(nIndex)` 填充（`Merchant.cs:230-235`，**只在这一支**），
     /// 买家取价走 `GetItemPrice` 的「`ItemPriceList` 命中优先」。
     pub item_price_list: Vec<(u16, i32)>,
@@ -181,11 +181,11 @@ pub struct MerchantState {
     pub process_refill_index: i32,
     /// `IsHide`（`NormNpc`；`MerchantInitialize` 的挂图失败移除分支按它例外）。
     pub is_hide: bool,
-    /// `RefillGoodsTick`（`Merchant.cs:26`；ctor = `GetTickCount()`）。
+    /// `RefillGoodsTick`（`Merchant.cs:33`；ctor = `GetTickCount()`）。
     pub refill_goods_tick: i64,
-    /// `ClearExpreUpgradeTick`（`Merchant.cs:30`；ctor = `GetTickCount()`）。
+    /// `ClearExpreUpgradeTick`（`Merchant.cs:37`；ctor = `GetTickCount()`）。
     pub clear_expre_upgrade_tick: i64,
-    /// `MoveTick`（`Merchant.cs:42`；ctor = `GetTickCount()`）。
+    /// `MoveTick`（`Merchant.cs:57`；ctor = `GetTickCount()`）。
     pub move_tick: i64,
     /// `RunTick`（`BaseObject.cs:439`；ctor = `GetTickCount() + Random(1500)`）。
     ///
@@ -205,7 +205,7 @@ pub struct MerchantState {
     /// **只在内存**（oracle `SaveUpgradeWeaponRecord` 恒 `return -1`，`MySqlDB.cs:345-348`）
     /// ⇒ 重启即丢（照抄）。缺省空表，**不改 [`MerchantState::new`] 签名**（简报 §3.1）。
     pub upgrade_weapon_list: Vec<WeaponUpgradeInfo>,
-    /// `Config.ClearExpireUpgradeWeaponDays`（`Merchant.cs:1085`）的商人侧快照。
+    /// `Config.ClearExpireUpgradeWeaponDays`（`Merchant.cs:1088`）的商人侧快照。
     ///
     /// `Merchant.Run` 的 10min 清理门用；缺省 = oracle 缺省 8（`GameSvrConf.cs:1423`），
     /// 宿主装载后按部署值覆写（`[Setup] ClearExpireUpgradeWeaponDays`）。
@@ -213,7 +213,7 @@ pub struct MerchantState {
 }
 
 impl MerchantState {
-    /// 按 oracle ctor 的**非随机**初值构造（`Merchant.cs:70-106`）；随机项（`RunTick` 的
+    /// 按 oracle ctor 的**非随机**初值构造（`Merchant.cs:82-109`，如 `RaceImg`）；随机项（`RunTick` 的
     /// `Random(1500)`）留作 [`MERCHANT_RUN_TICK_UNSET`]，由调用方按 oracle 次序落定
     /// （[`World::merchant_ctor_run_delay`] 正序，或 [`World::spawn_merchant`] 兜底）。
     #[allow(clippy::too_many_arguments)]
@@ -280,7 +280,7 @@ impl World {
     ///
     /// oracle 里 `MerchantList` 由 `LocalDB.LoadMerchant` **正序** `AddMerchant` 追加，且
     /// `MerchantInitialize` 的 `for (i = Count-1; i >= 0; i--)` **并不重排 `MerchantList`**
-    /// （`WorldServer.Merchant.cs:8`，只决定 `AddToMap` 对 map cell `obj_list` 的追加序）；
+    /// （`WorldServer.Merchant.cs:17` 倒序 `merchant.Initialize()`，只决定 `AddToMap` 对 map cell `obj_list` 的追加序）；
     /// `ProcessMerchants`（同文件 `:68`）又从 `MerchantPosition` 起**正序**遍历 `MerchantList`
     /// 调 `Run()`。⇒ 宿主必须**正序**逐条调用本函数（实体槽位序 = 插入序 = `MerchantList` 序），
     /// 再**倒序** [`World::attach_merchant_to_map`] 落格；两个次序彼此独立，不可合并成
@@ -329,17 +329,17 @@ impl World {
         // 否则所有商人 `id == 0`、`EntityStore::insert` 的 `index.insert(0, …)` 互相覆盖，
         // `merchant_ids_sorted` 返回一串 0、`merchant_tick` 会反复 Run 同一个实体。
         e.id = self.entities.alloc_id();
-        // 行为轴：oracle 商人继承 `NormNpc` ctor 的 `Race = ActorRace.NPC`（10，
-        // `NormNpc.cs:42`）；`Merchant` ctor **不覆写** `Race`，只置外观轴 `RaceImg`
-        // （`Merchant.cs:84`）。所有按 `Race` 的判定（攻击目标选择/受击/掉落/目标清理）
+        // 行为轴：oracle 商人继承 `NormNpc` ctor 的 `Race`（`NormNpc.cs:42`，`= ActorRace.NPC` 即 10）；
+        // `Merchant` ctor **不覆写** `Race`，只置外观轴 `RaceImg`（`Merchant.cs:84`）。
+        // 所有按 `Race` 的判定（攻击目标选择/受击/掉落/目标清理）
         // 都读 10 ⇒ 玩家 `HAM_ALL` 的 `IsAttackTarget` 不会把商人当动物选中。
         e.race = crate::entity::ACTOR_RACE_NPC;
         // 外观轴：`RaceImg = ActorRace.Merchant`（50，`Merchant.cs:84`），供客户端可见帧
         // `GetFeature() = MakeMonsterFeature(RaceImg, MonsterWeapon, Appr)`（`BaseObject.Base.cs:911`）。
         e.race_img = ACTOR_RACE_MERCHANT;
         // `Merchant : NormNpc`：`NormNpc` ctor 的常量同样生效（`Merchant.cs:82` 只做增量赋值）
-        // —— `Light = 2`（`NormNpc.cs:43`）、`AntiPoison = 99`（`NormNpc.cs:44`）、
-        // `StickMode = true`（`NormNpc.cs:45`）、`Dir = 4`（`BaseObject.cs:378`，两者均不覆写）。
+        // —— `Light`（`NormNpc.cs:43`，`= 2`）、`AntiPoison`（`NormNpc.cs:44`，`= 99`）、
+        // `StickMode`（`NormNpc.cs:45`，`= true`）、`Dir`（`BaseObject.cs:378`，`= 4`，两者均不覆写）。
         e.light = NORM_NPC_LIGHT;
         e.anti_poison = NORM_NPC_ANTI_POISON;
         e.stick_mode = true;
@@ -348,7 +348,7 @@ impl World {
         // [`World::attach_merchant_to_map`] 已按身份写 `CellType::Merchant`，
         // [`crate::world::entity_cell_type`] 亦按 `merchant.is_some()` 派生 ⇒ 不另存字段。
         // `Merchant : NormNpc`（`Merchant.cs:16`）⇒ `NormNpc()` ctor `SuperMan = true`
-        // （`NormNpc.cs:41`）：商人打不死（`BaseObject.Die():318-322`）且每次 `Run` 回满（`:32-36`）。
+        // （`SuperMan`，`NormNpc.cs:41`）：商人打不死（`BaseObject.Die():318-322`）且每次 `Run` 回满（`:32-36`）。
         // **不得按 race 置位**：`ActorRace.NPC(10)` 也是普通固定 NPC 的 race，`RaceImg` 50 又与
         // 鸡/鹿/狼等动物怪同值（`Race.cs:26/34/40`）⇒ 只能按创建点（类）置位。
         e.super_man = true;
@@ -531,10 +531,10 @@ impl World {
         refill_goods(self, id)
     }
 
-    /// `Merchant.AddItemToGoodsList`（`Merchant.cs:1417`）：`Dura <= 0` 不收；否则
+    /// `Merchant.AddItemToGoodsList`（`Merchant.cs:1424`）：`Dura <= 0` 不收；否则
     /// `GetRefillList(Index)` 命中就 `Insert(0)`，未命中就新建组（组序 = 首次出现序）。
     pub fn merchant_add_item_to_goods_list(&mut self, id: i32, item: MerchantItem) {
-        // oracle `if (userItem.Dura <= 0) return;`（`Merchant.cs:1419`）；`Dura` 是 `ushort` ⇒ `<= 0` ≡ `== 0`。
+        // oracle `if (userItem.Dura <= 0) return;`（`Merchant.cs:1426`）；`Dura` 是 `ushort` ⇒ `<= 0` ≡ `== 0`。
         if item.dura == 0 {
             return;
         }
@@ -591,7 +591,7 @@ impl World {
         make_merchant_item_by_name_impl(sim, name)
     }
 
-    /// `GetRefillList(nIndex)?.Count`（`Merchant.cs:286`）：同 `Index` 库存组的件数（无 ⇒ 0）。
+    /// `GetRefillList`（`Merchant.cs:280`）：同 `Index` 库存组的件数（`?.Count`，无 ⇒ 0）。
     #[must_use]
     pub fn merchant_goods_count(&self, id: i32, index: u16) -> usize {
         self.merchant_goods_group(id, index)
@@ -599,7 +599,7 @@ impl World {
             .unwrap_or(0)
     }
 
-    /// `Merchant.RefillDelReFillItem`（`Merchant.cs:317`）：同 `Index` 组从**尾部**删 `n` 件。
+    /// `Merchant.RefillDelReFillItem`（`Merchant.cs:321`）：同 `Index` 组从**尾部**删 `n` 件。
     pub fn merchant_del_items_from_end(&mut self, id: i32, index: u16, n: usize) {
         merchant_del_items_from_end_impl(&mut self.entities, id, index, n);
     }
@@ -640,7 +640,7 @@ impl World {
 
     /// **M3⑤-实现 2 第②片**：`ProcessMerchants`（`WorldServer.Merchant.cs:65-110`）的单线程等价物。
     ///
-    /// oracle 是 **200ms 定时线程**（`MerchantProcessor.cs:8`）+ 持久 `MerchantPosition` 索引 +
+    /// oracle 是 **200ms 定时线程**（`MerchantProcessor`，`MerchantProcessor.cs:7`）+ 持久 `MerchantPosition` 索引 +
     /// 逐商人 `(now - RunTick) > RunTime` 门 + 墙钟预算 `(now - dwRunTick) > M2Share.NpcLimit`
     /// 断点续跑 + Ghost 超 60s 移除。
     ///
@@ -787,7 +787,7 @@ pub struct MerchantRunOutcome {
     /// ⇒ 只自送（见 [`Self::turned_self_only`]）。
     pub turned: Option<u8>,
     /// 抽中 `TurnTo` 但发帧时刻 `ObMode || FixedHideMode` ⇒ `RM_TURN` **只自送**、客户端零帧
-    /// （`BaseObject.Message.cs:390-394`）。此时 `Dir` 仍照常写入。
+    /// （`BaseObject.Message.cs:390-394` 的 `ObMode || FixedHideMode` 头门）。此时 `Dir` 仍照常写入。
     pub turned_self_only: bool,
     /// **客户端可见**的 `RM_HIT`：RNG 支（`Random(50)==0`，`Merchant.cs:138-140`）且在发帧时刻
     /// 不处于 `ObMode || FixedHideMode`。战中商人的该支**恒为自送**（见 [`Self::hit_self_only`]）。
@@ -813,7 +813,7 @@ pub struct MerchantRunOutcome {
     pub disappear_targets: Vec<i32>,
     /// `:147` 发帧时刻 `SendRefMsg` 的 `ObMode || FixedHideMode` 头门**已命中**
     /// （只可能是 `ObMode`——`FixedHideMode` 由 `:148` 在发帧**之后**才置位）⇒ 只 `SendMsg`
-    /// 给自己（`BaseObject.Message.cs:390-394`）。商人 `Race = NPC` 无客户端 ⇒ 客户端零帧；
+    /// 给自己（`BaseObject.Message.cs:390-394` 的 `ObMode` 头门）。商人 `Race = NPC` 无客户端 ⇒ 客户端零帧；
     /// 仅证据位（真值恒假：商人无 `ObMode` 写点）。
     pub disappear_self_only: bool,
     /// `BoCanMove` 到点 ⇒ `MapRandomMove`（`RM_SPACEMOVE_FIRE`）。
@@ -857,7 +857,7 @@ pub struct MerchantTickOutcome {
     pub removed: Vec<i32>,
 }
 
-/// O-2 `rename_rand`（`ScriptParsers.cs:857` 的 `SystemShare.RandomNumber.GetRandomNumber(1, 200)`）。
+/// O-2 `rename_rand` 对应 `ScriptParsers.cs:857` 的 `SayingRecord.sLabel += SystemShare.RandomNumber.GetRandomNumber(1, 200)`。
 ///
 /// **站点归组**：本函数在 `crates/world-bevy/src/merchant.rs` 里调 `get_random_number` ⇒
 /// `#[track_caller]` 记到的站点是本文件 ⇒ Claim B 的 `merchant` 组（`consumer_groups.tsv` 的
@@ -886,12 +886,12 @@ pub fn merchant_rename_rand(rng: &mut RandomNumber, min: i32, max: i32) -> i32 {
 // `merchant` 组）；宿主 `bins/game-svr` 不得直接抽数。
 //
 // **持久化**：在途列表只在内存（oracle `SaveUpgradeWeaponRecord` 恒 `return -1`、
-// `MySqlDB.cs:345-348` 无 SQL）⇒ 不实现 `upgradeinfo*` 三表，重启即丢（照抄，见简报 §2.5）。
+// `MySqlDB.cs:345-348`（`SaveUpgradeWeaponRecord` 为 todo 空壳，无 SQL）⇒ 不实现 `upgradeinfo*` 三表，重启即丢（照抄，见简报 §2.5）。
 //
 // **照抄的 oracle 缺陷**（BUG-REPLICA，必须钉住）：
-// - 取回成功只发 `SM_ADDITEM`，**不** `AddItemToBag`（`Merchant.cs:744` 被注释）⇒ 入参
+// - 取回成功只发 `SM_ADDITEM`，**不** `AddItemToBag`（`Merchant.cs:745` 被注释）⇒ 入参
 //   `item_list` 长度不变，武器只是客户端死数据（宿主断言）。
-// - SC 支的 `n90` 取的是 `upgradeInfo.Mc`（`Merchant.cs:721`），不是 `Sc`。
+// - SC 支的 `n90` 取的是 `upgradeInfo.Mc`（`Merchant.cs:720`），不是 `Sc`。
 // - 提交端同名检查是 C# `==`（**区分大小写**）；取回端是 `OrdinalIgnoreCase` 且命中不 `break`。
 
 /// `Config.UpgradeWeapon*` + `[Names] BlackStone`（部署值见简报 §0/§4；缺省 = `GameSvrConf.cs`）。
@@ -945,7 +945,7 @@ impl Default for UpgradeWeaponConfig {
     }
 }
 
-/// `WeaponUpgradeInfo`（`WeaponUpgradeInfo.cs:8-20`）：在途升级记录。
+/// `WeaponUpgradeInfo`（`WeaponUpgradeInfo.cs:8`）：在途升级记录。
 ///
 /// `get_back_tick`/`upgrade_time_ms` 用世界 **sim 时钟**（`World::clock_ms`）；
 /// oracle 用 `GetTickCount()`/`DateTime.Now`——进程内等价（简报 §2.5/§6-3）。
@@ -1666,7 +1666,7 @@ pub(crate) fn merchant_run_impl<A: crate::entity::EntityAccess>(
         }
         outcome.unhide_hit = true;
     }
-    // `Merchant.cs:161-166`：`BoCanMove && (now - MoveTick) > MoveTime*1000` ⇒ `MapRandomMove`。
+    // `Merchant.cs:159`：`BoCanMove && (now - MoveTick) > MoveTime*1000` ⇒ `MapRandomMove`。
     if can_move && (now - move_tick) > i64::from(move_time) * 1000 {
         if let Some(e) = access.get_mut(actor_id) {
             if let Some(st) = e.merchant_state.merchant.as_mut() {
@@ -1921,7 +1921,7 @@ fn make_merchant_item_by_name_impl(
     })
 }
 
-/// `BaseObject.MapRandomMove`（`BaseObject.cs:1235-1236`）的**两次初始取数**：
+/// `BaseObject.MapRandomMove`（`BaseObject.cs:1214`）的**两次初始取数**：
 /// `Random(Width-nEgdey-1)+nEgdey`、`Random(Height-nEgdey-1)+nEgdey`。
 ///
 /// `nEgdey` 只看**目标图高**（`BaseObject.cs:1218-1229`）：`Height < 150` ⇒（`< 30` ⇒ 2，否则 20），
@@ -2006,7 +2006,7 @@ pub(crate) fn map_random_move_impl<A: crate::entity::EntityAccess>(
     let (w, h) = (map.width, map.height);
     // 首两抽（oracle `BaseObject.cs:1235-1236`）——与魔号 21 共用同一抽数点。
     let (nx, ny) = map_random_move_xy(&mut sim.rng, w, h);
-    // `SpaceMove`（`BaseObject.cs:1128`）：以 `(nX, nY)` 为起点找可走格；起点即墙时
+    // `SpaceMove`（`BaseObject.cs:1103`）：以 `(nX, nY)` 为起点找可走格；起点即墙时
     // `SpaceMoveGetRandXY` 进移位环继续抽数（201 轮上限）。
     let found = {
         let map = &sim.maps[map_id];
@@ -2797,7 +2797,7 @@ mod tests {
     }
 
     /// **判据④（战中稳态：自送帧不得漏到客户端）**：`FixedHideMode` 期间每个 `Run` 的
-    /// RNG 受击（`:140`）与 `TurnTo`（`BaseObject.cs:1585` 的 `RM_TURN`）都只自送 ⇒
+    /// RNG 受击（`:140`）与 `TurnTo`（`BaseObject.cs:1582` 的 `RM_TURN`）都只自送 ⇒
     /// `merchant_hits` / `merchant_turns` **恒空**（`hits_self_only`/`turns_self_only` 记实际抽中的
     /// 自送帧），而 `Dir` 与抽数照常发生。
     ///
@@ -3052,8 +3052,8 @@ mod tests {
     }
 
     /// `openmir2-merchant-race-bias`：oracle 商人**行为轴** `Race = ActorRace.NPC(10)`
-    /// （`NormNpc.cs:42`；`Merchant` ctor 不覆写 `Race`），**外观轴**
-    /// `RaceImg = ActorRace.Merchant(50)`（`Merchant.cs:84`）。`crates/world-bevy` 用独立
+    /// `NormNpc`（`NormNpc.cs:39`）ctor 置 `Race = ActorRace.NPC`（`Merchant` ctor 不覆写 `Race`），**外观轴**
+    /// `RaceImg`（`Merchant.cs:84`，`= ActorRace.Merchant` 即 50）。`crates/world-bevy` 用独立
     /// [`Entity::race_img`] 承载外观轴，`race` 保持 10 供所有攻击/受击判定读取。
     ///
     /// 改坏必红：把 `insert_merchant` 的 `e.race` 改回 `ACTOR_RACE_MERCHANT(50)` ⇒ race 断言红；
@@ -3289,7 +3289,7 @@ mod tests {
         }
     }
 
-    /// `Merchant.AddItemToGoodsList`（`Merchant.cs:1417`）：同 `Index` 组 `Insert(0)`、
+    /// `Merchant.AddItemToGoodsList`（`Merchant.cs:1424`）：同 `Index` 组 `Insert(0)`、
     /// `Dura <= 0` 不收、无组则新建（组序 = 首次出现序）。红检：改成 `push` ⇒ 顺序断言必红。
     #[test]
     fn merchant_add_item_to_goods_list_inserts_front() {
@@ -3354,7 +3354,7 @@ mod tests {
     }
 
     /// 红检牙齿：`RefillGoods` 的 `goodCout < nRefillCount` 支（库存多于 `[goods]` 目标）
-    /// 从**尾部**删到目标数（`RefillDelReFillItem`，`Merchant.cs:317`）。
+    /// 从**尾部**删到目标数（`RefillDelReFillItem`，`Merchant.cs:321`）。
     #[test]
     fn merchant_refill_trims_excess_from_end() {
         let mut w = World::new(16, 16);
@@ -4950,8 +4950,8 @@ mod tests {
     }
 
     /// **商人 ctor 常量**（`Merchant : NormNpc`，`Merchant.cs:82` 只做增量赋值）：
-    /// `Light=2`（`NormNpc.cs:43`）、`AntiPoison=99`（`NormNpc.cs:44`）、`StickMode=true`
-    /// （`NormNpc.cs:45`）、`Dir=4`（`BaseObject.cs:378`）；`CellType=Merchant`
+    /// `Light`（`NormNpc.cs:43`，`=2`）、`AntiPoison`（`NormNpc.cs:44`，`=99`）、
+    /// `StickMode`（`NormNpc.cs:45`，`=true`）、`Dir`（`BaseObject.cs:378`，`=4`）；`CellType=Merchant`
     /// （`Merchant.cs:109`）由挂图落格 + [`crate::world::entity_cell_type`] 身份派生。
     ///
     /// **牙**：删 `insert_merchant` 的 `e.light` / `e.anti_poison` / `e.stick_mode` /
