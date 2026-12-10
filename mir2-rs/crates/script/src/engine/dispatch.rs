@@ -14,7 +14,7 @@ use mir2_shared::oracle_defects::{self, OracleDefects};
 /// **原版缺陷修复的补注册**（卡 `openmir2-oracle-defect-gm-script`，白名单 T-318）。
 ///
 /// oracle 只把 `DelayGoto`（`ExecutionCode.cs:733`，属性行 `:732`）注册给 `ActionOfDelayCall`
-/// （`ExecutionProcessingSys.cs:124`）；`DELAYCALL`（`:738`，属性行 `:737`）未注册 ⇒ 脚本里 56 处
+/// （`ExecutionProcessingSys.cs:124` 的 `DelayGoto` 注册）；`DELAYCALL`（`ExecutionCode.cs:737` 的 `ScriptDefName`）未注册 ⇒ 脚本里 56 处
 /// `DelayCall` 被 `Execute` 静默跳过（`ExecutionProcessingSys.cs:174-180`）。Owner 2026-12-05 裁定修复（A20）⇒
 /// 修复臂把 `DELAYCALL(346)` 补注册到同一处理器；字面臂（`MIR2_ORACLE_DEFECTS=literal`）
 /// 返回 oracle 字面行为（未注册）。
