@@ -2519,7 +2519,7 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
         self.auto_get_exp_point = point;
     }
     fn set_offline(&mut self, envir_map: Option<&str>, time_ms: i32, point: i32, kick_tick: i32) {
-    // `ExecutionProcessingSys.cs:2716`（`ActionOfOffLine`）：
+        // `ExecutionProcessingSys.cs:2716`（`ActionOfOffLine`）：
         // `AutoGetExpInSafeZone = true`（**恒 true，不看任何入参**）；
         // `AutoGetExpEnvir = playerActor.Envir`（宿主传当前地图名）；
         // `AutoGetExpTime = nTime * 1000` / `AutoGetExpPoint = nPoint`（调用点已乘）；
