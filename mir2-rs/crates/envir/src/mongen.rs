@@ -48,7 +48,7 @@ use crate::text::decode_text;
 /// C# `LocalDB.TextSplitConst = { ' ', '\t' }`（`LocalDB.cs:12`）。
 pub const TEXT_SPLIT_CONST: [char; 2] = [' ', '\t'];
 
-/// C# `MonGenConst.ThreadMonLimit`（`src/Modules/SystemModule/Data/MonGenInfo.cs:57`）。
+/// C# `MonGenConst.ThreadMonLimit`（`src/Modules/SystemModule/Data/MonGenInfo.cs:68`）。
 ///
 /// `MonGenInfo.TryAdd`（同文件 `:41-51`）在 `CertList.Count > ThreadMonLimit` 时返回 false
 /// —— 注意是 **`>`**：恰好等于上限时**仍允许加入**。
@@ -162,7 +162,7 @@ pub fn parse_mon_gen_line(
     }))
 }
 
-/// `WorldEngine.MonGenCount`（`WorldServer.cs:111`）= `MonGenList.Sum(x => x.Count)`。
+/// `WorldEngine.MonGenCount`（`WorldServer.cs:119`）= `MonGenList.Sum(x => x.Count)`。
 #[must_use]
 pub fn mon_gen_count(list: &[MonGenInfo]) -> i32 {
     list.iter().map(|m| i32::from(m.count)).sum()
