@@ -10,7 +10,7 @@
 //!    `StreamReader.ReadLine()` 逐行读 `Notice.txt`（GBK 原文，本层**不转码**）⇒
 //!    `\r\n` / `\n` / `\r` 都是行界，**文件末尾的换行不产生多出来的空行**
 //!    （`while (sr.Peek() >= 0)`）；
-//! 2. `PlayObject.SendNotice`（`src/M2Server/Player/PlayObject.cs:1064-1076`）逐行
+//! 2. `PlayObject.SendNotice`（`src/M2Server/Player/PlayObject.cs:1063-1076`）逐行
 //!    `sNoticeMsg = sNoticeMsg + loadList[i] + "\x20\x1B"`，其中字面量的第 3 个字节是
 //!    源码里一个**裸 ESC**（该行字节实为 `"\x20\x1B\x1B"`）⇒ 分隔符三字节
 //!    [`NOTICE_SEP`]，且**最后一行后也跟一个分隔符**。
