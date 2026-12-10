@@ -77,16 +77,30 @@ def check_index(rows: list[dict[str, str]], table: str) -> str | None:
 
 
 def parse_explain(tsv: str) -> tuple[str, str] | None:
-    """解析 `EXPLAIN`（带表头）行；返回 (type, key)。"""
+    """解析 `EXPLAIN` 输出；返回 (type, key)。
+
+    两种真实形态都要认（f1 真库接线打红的根因）：
+    * 带表头（`SHOW`-style 输出 / 去掉 `-N`）：第 0 行表头、第 1 行数据；
+    * **无表头**（本工具 `Mysql.rows` 一律 `-N`）：只有一行数据，按位置列取
+      `id, select_type, table, type, possible_keys, key, ...` ⇒ cells[3]=type、cells[5]=key。
+    判据：首行含 `select_type` ⇒ 表头分支，否则按位置列解析。
+    """
     lines = [ln for ln in tsv.splitlines() if ln.strip()]
-    if len(lines) < 2:
+    if not lines:
         return None
-    header = lines[0].split("\t")
-    cells = lines[1].split("\t")
-    if len(cells) < len(header):
+    first = lines[0].split("\t")
+    if "select_type" in first:
+        if len(lines) < 2:
+            return None
+        cells = lines[1].split("\t")
+        if len(cells) < len(first):
+            return None
+        row = dict(zip(first, cells))
+        return row.get("type", ""), row.get("key", "")
+    # 无表头：位置列。
+    if len(first) < 6:
         return None
-    row = dict(zip(header, cells))
-    return row.get("type", ""), row.get("key", "")
+    return first[3], first[5]
 
 
 def check_explain(tsv: str, table: str) -> str | None:
@@ -213,8 +227,15 @@ def show_good(table: str) -> str:
 def explain_good(table: str) -> str:
     idx = expected_index(table)
     return EXPLAIN_HEADER + "\n" + f"1\tSIMPLE\t{table}\tref\t{idx}\t{idx}\t8\tconst\t13\t"
-EXPLAIN_ALL = "id\tselect_type\ttable\ttype\tpossible_keys\tkey\tkey_len\tref\trows\tExtra\n" \
+
+
+def explain_good_noheader(table: str) -> str:
+    idx = expected_index(table)
+    return f"1\tSIMPLE\t{table}\tref\t{idx}\t{idx}\t8\tconst\t13\t"
+EXPLAIN_ALL = EXPLAIN_HEADER + "\n" \
     "1\tSIMPLE\tcharacters_item\tALL\tNULL\tNULL\tNULL\tNULL\t111581\tUsing where"
+EXPLAIN_NOHEADER_REF = "1\tSIMPLE\tcharacters_item\tref\tIX_characters_item_PlayerId\tIX_characters_item_PlayerId\t8\tconst\t13\t"
+EXPLAIN_NOHEADER_ALL = "1\tSIMPLE\tcharacters_item\tALL\tNULL\tNULL\tNULL\tNULL\t111581\tUsing where"
 
 
 def _chk(cond: bool, name: str) -> bool:
@@ -232,6 +253,9 @@ def selftest() -> int:
     ok &= _chk(check_explain(EXPLAIN_GOOD, "characters_item") is None, "EXPLAIN 走索引 ⇒ 通过")
     ok &= _chk(check_explain(EXPLAIN_ALL, "characters_item") is not None, "EXPLAIN 全扫 ⇒ 失败")
     ok &= _chk(parse_explain("") is None, "空 EXPLAIN ⇒ 不可解析")
+    ok &= _chk(parse_explain(EXPLAIN_NOHEADER_REF) == ("ref", "IX_characters_item_PlayerId"), "无表头 EXPLAIN ⇒ 位置列解析")
+    ok &= _chk(check_explain(EXPLAIN_NOHEADER_REF, "characters_item") is None, "无表头 EXPLAIN 走索引 ⇒ 通过")
+    ok &= _chk(check_explain(EXPLAIN_NOHEADER_ALL, "characters_item") is not None, "无表头 EXPLAIN 全扫 ⇒ 失败")
 
     import tempfile, os  # noqa: PLC0415 - selftest 局部
 
@@ -275,6 +299,12 @@ def selftest() -> int:
     indexed = {t: explain_good(t) for t in TABLES}
     rc, rep = run(argparse.Namespace(conf_file=None, conf_db_regex=DEFAULT_CONF_DB_RE, explain=True, probe_player_id=1), Fake(good, indexed))
     ok &= _chk(rc == 0, "--explain 走索引 ⇒ rc=0")
+    indexed_nh = {t: explain_good_noheader(t) for t in TABLES}
+    rc, rep = run(argparse.Namespace(conf_file=None, conf_db_regex=DEFAULT_CONF_DB_RE, explain=True, probe_player_id=1), Fake(good, indexed_nh))
+    ok &= _chk(rc == 0, "--explain 无表头（-N 真实形态）⇒ rc=0")
+    all_scan_nh = {t: EXPLAIN_NOHEADER_ALL for t in TABLES}
+    rc, rep = run(argparse.Namespace(conf_file=None, conf_db_regex=DEFAULT_CONF_DB_RE, explain=True, probe_player_id=1), Fake(good, all_scan_nh))
+    ok &= _chk(rc == 2, "--explain 无表头全扫 ⇒ rc=2")
 
     fd, path = tempfile.mkstemp(suffix=".conf")
     os.close(fd)

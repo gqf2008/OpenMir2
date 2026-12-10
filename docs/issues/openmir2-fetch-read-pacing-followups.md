@@ -35,8 +35,8 @@ python -I -B tools/db/playerid_index_preflight.py --db mir2_test_db_r \
 
 - 退出码：0 齐（`--explain` 也过）；2 缺索引/未走索引；3 判不了（连接失败、配置抽不到）；4 用法错误。
 - `--conf-file`：从配置抽 `database=...` 并与 `--db` 比对（防连错库）；抽不到 ⇒ rc=3。
-- `--explain`：`EXPLAIN SELECT * FROM <t> WHERE PlayerId=N` 必须 `key=IX_<t>_PlayerId` 且 `type∈{ref,eq_ref,const,range}`。
-- 自带 `--selftest`（16 项，纯函数 + 假 client，不连库、不联网）。
+- `--explain`：`EXPLAIN SELECT * FROM <t> WHERE PlayerId=N` 必须 `key=IX_<t>_PlayerId` 且 `type∈{ref,eq_ref,const,range}`。 解析同时接受**带表头**与**无表头**（`-N` 真实形态：按位置列 cells[3]=type、cells[5]=key）两种 EXPLAIN 输出。
+- 自带 `--selftest`（19 项，纯函数 + 假 client，不连库、不联网）。
 - **G 包接线（待下次窗口准备时执行一次）**：在窗口 `preflight` 脚本里、起栈之前加一行
   `python -I -B tools/db/playerid_index_preflight.py --db <栈配置库名> --conf-file <db-srv conf> --explain`，
   非零即中止起栈；G 包在仓外，接线改动记在窗口准备日志（本卡只交付工具与命令）。
