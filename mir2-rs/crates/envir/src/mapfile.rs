@@ -15,7 +15,7 @@
 //!    真图 `0.map` / `0129.map` 全部为 NULL。**处置**：Rust 的 `MapGrid` 每格恒有一个空 `Vec`
 //!    （`crates/world-bevy`），因为 `ObjList == null` 与「空表」在**可观测层面等价**
 //!    （`IsAvailable => ObjList?.Count > 0` 两者都是 false，`AddMapObject` 遇 null 也会**懒分配**，
-//!    `Envirnoment.cs:261-264`）——所以不引入 `Option`；本模块仍保留 `obj_list_allocated()`
+//!    `Envirnoment.cs:261-264` 的 `sExceptionMsg`）——所以不引入 `Option`；本模块仍保留 `obj_list_allocated()`
 //!    以便把「首个墙格」这一源码事实作为证据输出。
 //! 9. 有效性与可用性：`Valid == (Attribute == Walk)`；`IsAvailable == ObjList 非空且 Count > 0`。
 
@@ -66,7 +66,7 @@ impl MapCell {
         self.fr_img & WALL_BIT != 0
     }
 
-    /// 复刻 `Envirnoment.cs:945-951`：先 `wBkImg`(High) 再 `wFrImg`(Low)，**后者覆盖前者**；
+    /// 复刻 `Envirnoment.cs:943-951`：先 `wBkImg`(High) 再 `wFrImg`(Low)，**后者覆盖前者**；
     /// `wMidImg` 不参与（定案③）。
     #[must_use]
     pub const fn attribute(&self) -> CellAttribute {
