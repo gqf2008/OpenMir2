@@ -185,7 +185,7 @@ impl GuildServerEvent {
     }
 }
 
-/// `WorldServer.GetPlayObject`（`WorldServer.cs:937-956`）：
+/// `WorldServer.GetPlayObject`（`WorldServer.cs:1066-1085`）：
 /// 线性扫在线表，**首个** `OrdinalIgnoreCase` 命中即 `break`；命中项 `Ghost` 或
 /// `IsPasswordLocked && ObMode && AdminMode` ⇒ 返回 `None`（**不再继续找**）。
 ///
@@ -433,7 +433,7 @@ impl<S: GuildSessions> Ctx<'_, S> {
         self.send_to(actor_id, body, "行会 SysMsg");
     }
 
-    /// `BaseObject.RefShowName()`（`BaseObject.Base.cs:1174-1177`）⇒ `SendRefMsg(RM_USERNAME)`：
+    /// `BaseObject.RefShowName()`（`BaseObject.cs:1174-1177`）⇒ `SendRefMsg(RM_USERNAME)`：
     /// 收件人集合 = [`crate::chat::hear_targets`]（现走 `ref_msg_cache::targets`；含自己，已处理 `ObMode`/`FixedHideMode`）；
     /// `Recog` = **被展示者**的 `ActorId`，尾 = `GetShowName()` 的 GBK 字节（展示表缓存，与登录同源）。
     fn ref_show_name(&self, target_id: i32) {
@@ -472,7 +472,7 @@ impl<S: GuildSessions> Ctx<'_, S> {
 
     fn open_dlg(&mut self) {
         let Some(name) = self.guild_name() else {
-            // `Operate.cs:1274`：无会 ⇒ `SM_OPENGUILDDLG_FAIL(754)` 纯头。
+            // `PlayObject.Operate.cs:1274`：无会 ⇒ `SM_OPENGUILDDLG_FAIL(754)` 纯头。
             self.send_self(guild_frames::sm_guild_open_dlg_fail_754());
             return;
         };
@@ -570,7 +570,7 @@ impl<S: GuildSessions> Ctx<'_, S> {
         self.flush(queue);
     }
 
-    /// 1038 成功链（`Operate.cs:1323-1331`）：`AddMember` → `SS_207` → 目标会话 → 目标 `750` →
+    /// 1038 成功链（`PlayObject.Operate.cs:1323-1331`）：`AddMember` → `SS_207` → 目标会话 → 目标 `750` →
     /// 目标 `42` → 目标 `100`（Green/Hint）。返回 `0`。
     fn finish_add_member(
         &mut self,
