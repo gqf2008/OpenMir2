@@ -5,7 +5,7 @@
 //!
 //! ## 职责
 //!
-//! - [`MonsterTableSpawner`]：把 oracle `BaseObject.MakeSlave`（`BaseObject.cs:1190`）里的
+//! - [`MonsterTableSpawner`]：把 oracle `BaseObject.MakeSlave`（`src/M2Server/Actor/BaseObject.cs:1179`）里的
 //!   `SystemShare.WorldEngine.RegenMonsterByName(Envir.MapName, nX, nY, sMonName)`
 //!   （`WorldServer.MonGen.cs:382-432` → `CreateMonster`）落到 **④-B 的同一条刷怪路径**：
 //!   用 [`create_monster_oracle`] 在宿主的 `world.rng` 上按 oracle 次序抽数并生成实体。
@@ -254,7 +254,7 @@ pub struct SlaveCastOutcome {
 ///   `crates/world-bevy::magic::do_spell_tail`）。
 ///
 /// `boTrain` 只在 `MakeSlave != null`（[`SummonOutcome::Spawned`]）时为真：神兽的回召分支
-/// （`Recalled`）oracle 里 `result` 仍为 `false`（`MagicManager.cs:1300-1306`）。
+/// （`Recalled`）oracle 里 `result` 仍为 `false`（`src/M2Server/Magic/MagicManager.cs:860`）。
 ///
 /// 取数次序：召唤的造怪取数在 [`summon_from_spell`]（宿主 `create_monster_oracle`），随后
 /// 尾部的 `Random(3)+1` 走**同一条** `world.rng`（中间不插入其它取数）。
@@ -378,7 +378,7 @@ pub struct TammingCastOutcome {
 /// `MagTamming` 的入参装配（门不过 ⇒ `None`，oracle 不进入 `MagTamming`，也就**不抽任何数**）。
 ///
 /// 两道门逐字对应 `MagicManager.cs:395`：`playObject.IsProperTarget(targetObject)`
-/// （`PlayObject.cs:1929`，含 M3⑦-4 的 `HAM_GROUP` 组剔除）与 `!targetObject.Animal`
+/// （`src/M2Server/Player/PlayObject.cs:4249`，含 M3⑦-4 的 `HAM_GROUP` 组剔除）与 `!targetObject.Animal`
 /// （[`mir2_world_bevy::combat::race_is_animal`] 的构造期等价物）。
 fn tamming_input(world: &World, input: &TammingCastInput<'_>) -> Option<magic::TammingInput> {
     let target_id = input.target_id?;
@@ -471,7 +471,7 @@ pub fn cast_tamming_spell(
         tamed = out.target_master_is_caster && !tin.target_master_is_caster;
         if tamed {
             // 落尾（⑨-3）：`Master`/`MasterRoyaltyTick`/`SlaveMakeLevel`/`MasterTick`/
-            // `WalkSpeed`/`NextHitTime`/`BreakHolySeizeMode`/`SlaveList.Add`（`MagicManager.cs:753-770`）。
+            // `WalkSpeed`/`NextHitTime`/`BreakHolySeizeMode`/`SlaveList.Add`（`src/M2Server/Magic/MagicManager.cs:775`）。
             // `MagicManager.cs:738` `BreakCrazyMode()` **先于** adopt 字段（`:753-775`）——
             // 顺序决定 8090 帧序（BreakCrazy 的 RefNameColor 在前）。
             mir2_world_bevy::monai::break_crazy_mode(world, target_id);
@@ -824,7 +824,7 @@ mod tests {
         }
     }
 
-    /// **MG-34 / 60005 到达证据 A（self_master 支，`MagicManager.cs:712`）**：`Master == 施法者`
+    /// **MG-34 / 60005 到达证据 A（self_master 支，`src/M2Server/Magic/MagicManager.cs:710`）**：`Master == 施法者`
     /// ⇒ 目标队列恰一条 `RM_MAKEHOLYSEIZEMODE`，`wParam=(L*5+10)*1000`，且只投目标。
     #[test]
     fn tamming_self_master_queues_holy_seize_rm() {
@@ -852,7 +852,7 @@ mod tests {
         panic!("self_master 支应能找到 seed");
     }
 
-    /// **MG-34 / 60005 到达证据 B（else 支，`MagicManager.cs:812`）**：`Random(2)!=0`
+    /// **MG-34 / 60005 到达证据 B（else 支，`src/M2Server/Magic/MagicManager.cs:819`）**：`Random(2)!=0`
     /// ⇒ 目标队列恰一条 60005；目标**未**受奴（与 self_master 支的语义区分）。
     #[test]
     fn tamming_else_branch_queues_holy_seize_rm_without_adopting() {
@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     /// **⑨-2 第③片判据 ①（`!Animal` 门）**：动物（race 51）⇒ oracle 连 `MagTamming` 都不进
-    /// ⇒ **零取数**、`boTrain=false`（`MagicManager.cs:395`）。尾仍发 `RM_MAGICFIRE`。
+    /// ⇒ **零取数**、`boTrain=false`（`src/M2Server/Magic/MagicManager.cs:405`）。尾仍发 `RM_MAGICFIRE`。
     #[test]
     fn tamming_animal_gate_blocks_and_consumes_no_draw() {
         let seed = 12_345;
