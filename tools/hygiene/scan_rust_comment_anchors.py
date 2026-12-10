@@ -53,28 +53,44 @@ def comment_part(line):
     return None
 
 
-def pick_symbol(comment, anchor_start, anchor_end):
+def pick_symbol(comment, anchor_start, anchor_end, cands, resolve_lines):
+    """声明符号（v2，卡 openmir2-anchor-sweep-rust-comments）：
+       1) 锚**前**紧邻的反引号片段（允许 `Class.Member`，取末段）——oracle 侧主语；
+       2) 否则锚后 60 字符内第一个反引号片段：
+          - 纯标识符：仅当它出现在该锚的候选文件里才认（否则多为 Rust 侧名字 ⇒ INFO）；
+          - 表达式（含运算符/括号）：取最长标识符；
+          - `X-50` 派生量 / 形如文件名的点片段 / 纯散文 ⇒ INFO；
+          - 片段本身是文件锚 ⇒ INFO。
+    该规则修掉 v1 的两类假红：把 `Server.conf` 误取成 `Server`、把 Rust 侧名字当 oracle 符号。"""
     head = comment[:anchor_start]
-    m0 = re.search(r"`([A-Za-z_][A-Za-z0-9_]*)`\s*[（：,，]?\s*$", head)
-    if m0:
-        return m0.group(1), "before"
+    m = re.search(r"`([^`]+)`\s*[（：,，]?\s*$", head)
+    if m:
+        frag = m.group(1)
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", frag):
+            return frag.split(".")[-1], "before"
     tail = comment[anchor_end:anchor_end + 60]
-    m = BACKTICK.search(tail)
-    frag = None if m is None else m.group(1)
+    mb = BACKTICK.search(tail)
+    frag = None if mb is None else mb.group(1)
     if frag is not None and ANCHOR.search("`" + frag + "`"):
         return None, "anchor-frag"
     if frag is not None:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", frag):
+            # 文件解析不到 ⇒ 保持 RED（路径缺失是真缺陷）；能解析但符号不存在 ⇒ 不可判（INFO）
+            if cands and not resolve_lines(frag):
+                return None, "not-in-oracle"
+            return frag, "pure"
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*-\d+", frag):
             return None, "derived"
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", frag):
-            return frag, "pure"
-        ids = [x for x in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", frag)
-               if x not in KW and len(x) >= 3]
-        if ids:
-            ids.sort(key=len, reverse=True)
-            return ids[0], "expr"
+        if re.fullmatch(r"[^`\s]*\.[A-Za-z_]+", frag):
+            return None, "pathlike"
+        if not re.search(r"[()<>+=*/%\-]", frag):
+            return None, "prose"
+        ids = [x for x in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", frag) if x not in KW and len(x) >= 3]
+        if not ids:
+            return None, "prose"
+        ids.sort(key=len, reverse=True)
+        return ids[0], "expr"
     return None, "none"
-
 
 def load_base_dirs(registry):
     if registry and os.path.isfile(registry):
@@ -115,12 +131,6 @@ def scan(root, registry=None):
                         continue
                     for m in ANCHOR.finditer(c):
                         path, n1, n2 = m.group(1), int(m.group(2)), m.group(3)
-                        sym, how = pick_symbol(c, m.start(), m.end())
-                        rec = {"rust_file": relf, "line": ln, "anchor": m.group(0),
-                               "symbol": sym, "how": how, "status": "INFO", "detail": ""}
-                        if sym is None:
-                            results.append(rec)
-                            continue
                         cand = []
                         if "/" in path:
                             p = os.path.join(root, path)
@@ -134,6 +144,23 @@ def scan(root, registry=None):
                             for p in idx.get(path, []):
                                 if p not in cand:
                                     cand.append(p)
+
+                        def _resolve_lines(symname, _cand=cand):
+                            for t_ in _cand:
+                                with open(t_, encoding="utf-8", errors="replace") as f:
+                                    raw = f.read()
+                                if t_.endswith(".rs"):
+                                    raw = strip_rust_comments(raw)
+                                if any(symbol_in_text(symname, l) for l in raw.splitlines()):
+                                    return True
+                            return False
+
+                        sym, how = pick_symbol(c, m.start(), m.end(), cand, _resolve_lines)
+                        rec = {"rust_file": relf, "line": ln, "anchor": m.group(0),
+                               "symbol": sym, "how": how, "status": "INFO", "detail": ""}
+                        if sym is None:
+                            results.append(rec)
+                            continue
                         lo = n1
                         hi = n1 if n2 is None else int(n2)
                         if not cand:
@@ -256,7 +283,7 @@ def selftest():
     tmp = tempfile.mkdtemp(prefix="rust-anchor-selftest-")
     root = os.path.join(tmp, "repo")
     _w(os.path.join(root, "src/T/A.cs"),
-       "class A {\n  void Foo() {}\n  int Bar;\n  int Baz;\n  // Baz only comment\n}\n")
+       "class A {\n  void Foo() {}\n  int Bar;\n  int Baz;\n  int Mem;\n  // Baz only comment\n}\n")
     _w(os.path.join(root, "src/T/Other.cs"), "class Other {\n  int Q;\n}\n")
     _w(os.path.join(root, "mir2-rs/crates/x/target.rs"),
        "// Foo 只在注释里\npub fn real() {}\n")
@@ -271,6 +298,10 @@ def selftest():
         '/// `target.rs:1` `Foo` —— .rs 目标剥注释后无 Foo',
         '/// `Nope.cs:1` `Foo` —— 文件不可解析',
         'let s = "`A.cs:2` `Foo`"; // 代码行字符串不算',
+        '/// `Cls.Mem`（`A.cs:5`）—— 点前缀取末段',
+        '/// `A.cs:2` `RustSideName` —— oracle 无此符号',
+        '/// `A.cs:2` `Server.conf` —— 点片段是文件名',
+        '/// `A.cs:2` `some prose words here` —— 无运算符',
         ''])
     _w(os.path.join(root, "mir2-rs/a.rs"), rs)
     _w(os.path.join(root, "tools/hygiene/docs_anchor_registry.toml"),
@@ -280,18 +311,22 @@ def selftest():
     by = {}
     for r in results:
         by[(r["line"], r["anchor"])] = r
-    check("锚总数=9 且代码行字符串不入扫（行6 含两个锚）", len(results) == 9, "n=%d" % len(results))
+    check("锚总数=13 且代码行字符串不入扫（行6 含两个锚）", len(results) == 13, "n=%d" % len(results))
     check("行2 绿（纯标识符）", by[(2, "`A.cs:2`")]["status"] == "GREEN")
     check("行3 红（符号不在行）", by[(3, "`A.cs:1`")]["status"] == "RED")
     check("行4 绿（锚前符号）", by[(4, "`A.cs:3`")]["status"] == "GREEN" and by[(4, "`A.cs:3`")]["symbol"] == "Bar")
     check("行5 INFO（派生量）", by[(5, "`A.cs:4`")]["status"] == "INFO" and by[(5, "`A.cs:4`")]["how"] == "derived")
     check("行6 INFO（片段是锚）", by[(6, "`A.cs:5`")]["status"] == "INFO" and by[(6, "`A.cs:5`")]["how"] == "anchor-frag")
     check("行7 红（越界）", by[(7, "`A.cs:99`")]["status"] == "RED")
-    check("行8 红（.rs 目标剥注释）", by[(8, "`target.rs:1`")]["status"] == "RED")
+    check("行8 INFO（.rs 目标剥注释后 oracle 无此符号）", by[(8, "`target.rs:1`")]["status"] == "INFO" and by[(8, "`target.rs:1`")]["how"] == "not-in-oracle")
     check("行9 红（文件不可解析）", by[(9, "`Nope.cs:1`")]["status"] == "RED")
     g, red, info = summarize(results)
-    check("汇总 9/2/4/3", (len(results), g, len(red), info) == (9, 2, 4, 3),
+    check("汇总 13/3/3/7", (len(results), g, len(red), info) == (13, 3, 3, 7),
           "%d/%d/%d/%d" % (len(results), g, len(red), info))
+    check("行11 绿（点前缀取末段 Mem）", by[(11, "`A.cs:5`")]["status"] == "GREEN" and by[(11, "`A.cs:5`")]["symbol"] == "Mem")
+    check("行12 INFO（oracle 无此符号）", by[(12, "`A.cs:2`")]["status"] == "INFO" and by[(12, "`A.cs:2`")]["how"] == "not-in-oracle")
+    check("行13 INFO（点片段是文件名）", by[(13, "`A.cs:2`")]["status"] == "INFO" and by[(13, "`A.cs:2`")]["how"] == "pathlike")
+    check("行14 INFO（纯散文）", by[(14, "`A.cs:2`")]["status"] == "INFO" and by[(14, "`A.cs:2`")]["how"] == "prose")
     # baseline 门：冻结→绿；新增红→红；修掉→stale 红；重冻→绿
     bl = os.path.join(tmp, "baseline.json")
     rc = cmd_freeze(root, reg, bl)
