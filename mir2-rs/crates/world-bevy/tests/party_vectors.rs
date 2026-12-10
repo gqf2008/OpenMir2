@@ -63,7 +63,7 @@ fn create_group_matches_oracle_call_order_and_dequeue_order() {
             target: l,
             members_text: "L/T/".into(),
         },
-        // GotoLable("@GroupCreate")（`Operate.cs:843`）：脚本说词经 `RM_MERCHANTSAY`（优先级字节 1）
+        // GotoLable("@GroupCreate")（`PlayObject.Operate.cs:843` 的 `GotoLable`）：脚本说词经 `RM_MERCHANTSAY`（优先级字节 1）
         // ⇒ 排在 `RM_GROUPMESSAGE(253)` 之前。
         PartyEvent::GotoLabel {
             target: l,
