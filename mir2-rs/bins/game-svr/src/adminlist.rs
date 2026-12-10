@@ -1,14 +1,14 @@
 //! `Envir/AdminList.txt` 的**宿主装载半 + `GetHumPermission` 查表半**
 //! （卡 `openmir2-envir-adminlist-consumer`）。
 //!
-//! 解析半在 `crates/data/src/lists.rs`（`LocalDb.LoadAdminList`，`DB/LocalDB.cs:16-96` 的逐行
+//! 解析半在 `crates/data/src/lists.rs`（`LocalDb.LoadAdminList`，`src/GameSrv/DB/LocalDB.cs:16-95` 的逐行
 //! 1:1，含 `GetValidStrCap` 的越界语义）；本模块只做「文件名口径 + `File.Exists` 门 + GBK 解码」
 //! 的宿主侧接线（与 [`crate::guardlist`] / [`crate::contentload`] 同款），外加 oracle
-//! `WorldServer.GetHumPermission`（`Word/WorldServer.cs:1021-1037`）的查表半。
+//! `WorldServer.GetHumPermission`（`src/GameSrv/Word/WorldServer.cs:1150`）的查表半。
 //!
 //! ## oracle 事实（逐条实读；决定本片**不**接「权限生效」）
 //!
-//! 1. **装载是活的**：`GameApp.cs:209` 在 `Initialize` 里无条件调 `LocalDb.LoadAdminList()`，
+//! 1. **装载是活的**：`src/GameSrv/GameApp.cs:209` 无条件调 `LocalDb.LoadAdminList()`（在 `Initialize` 里），
 //!    `:210` 紧接 `LogService.Info("管理员列表加载成功...")`（与返回值无关）。装进
 //!    `SystemShare.WorldEngine.AdminList`（`WorldServer.cs:38`，`:82` 初始化）。
 //! 2. **读取是死的**：`GetHumPermission` 的**唯一**调用点在 `PlayObject.cs:1188-1194`，整段被
@@ -93,7 +93,7 @@ impl AdminList {
         self.admins.is_empty()
     }
 
-    /// `WorldServer.GetHumPermission`（`WorldServer.cs:1021-1037`）的逐行 1:1。
+    /// `WorldServer.GetHumPermission`（`src/GameSrv/Word/WorldServer.cs:1150`）的逐行 1:1。
     ///
     /// ```text
     /// btPermission = Config.StartPermission;          // :1024
@@ -159,7 +159,7 @@ pub fn login_permission(
     }
 }
 
-/// `LocalDb.LoadAdminList`（`DB/LocalDB.cs:16-96`）的**文件半**。
+/// `LocalDb.LoadAdminList`（`src/GameSrv/DB/LocalDB.cs:16-95`）的**文件半**。
 ///
 /// `M2Share.GetEnvirFilePath("AdminList.txt")` = [`envir_file_path`]；`File.Exists` 假 ⇒
 /// `Ok(None)`（oracle `:22-25` 直接 `return false`，且**不清表**）。读入后走
