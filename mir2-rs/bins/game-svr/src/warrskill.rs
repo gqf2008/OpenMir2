@@ -39,7 +39,7 @@ const P_RUSHKUNG: u8 = (mir2_protocol::messages::RM_RUSHKUNG & 0xFF) as u8; // 1
 const P_STRUCK: u8 = (mir2_protocol::messages::RM_STRUCK & 0xFF) as u8; // 82
 
 pub(crate) enum Arm {
-    /// 12 `SKILL_ERGUM`（`Attack.cs:1120-1135`）。
+    /// 12 `SKILL_ERGUM`（`PlayObject.Attack.cs:1120-1135`）。
     Ergum,
     /// 25 `SKILL_BANWOL`（`:1136-1151`）。
     Banwol,
@@ -195,7 +195,7 @@ pub(crate) fn run(
 ) -> bool {
     let actor_id = sg.actor_id;
     match arm {
-        // `case MagicConst.SKILL_ERGUM`（`Attack.cs:1120-1135`）：
+        // `case MagicConst.SKILL_ERGUM`（`PlayObject.Attack.cs:1120-1135`）：
         //   `if (!UseThrusting) { ThrustingOnOff(true); SendSocket("+LNG"); }`
         //   `else { ThrustingOnOff(false); SendSocket("+ULNG"); }`
         Arm::Ergum => {
@@ -317,7 +317,7 @@ pub(crate) fn run(
                 sg.magic.latest_fire_hit_tick = now;
                 sg.magic.fire_hit_skill = true;
                 // ② 会话 → 实体投影（卡 `openmir2-attack-battle-state`）：世界的到期阶段读实体那份
-                // （`PlayObject.Run`，`PlayObject.Message.cs:54-58`）。戳是世界时钟，见 `project_fire_hit`。
+                // （`PlayObject.Run`，`PlayObject.Message.cs:19`）。戳是世界时钟，见 `project_fire_hit`。
                 world.project_fire_hit(actor_id, true);
                 true
             } else {
@@ -365,7 +365,7 @@ pub(crate) fn run(
                 );
             }
         }
-        // `case MagicConst.SKILL_MOOTEBO`（`Attack.cs:1187-1217`）：3s 门内只置 `result = true`（零帧）；
+        // `case MagicConst.SKILL_MOOTEBO`（`PlayObject.Attack.cs:1187-1217`）：3s 门内只置 `result = true`（零帧）；
         // 门外：`Dir = (byte)nTargetX` + GetSpellPoint/DamageSpell/53 + `DoMotaebo(Dir, Level)`
         // **真支**（`PlayObject.Base.cs:1390-1503` ⇒ world facade
         // [`mir2_world_bevy::World::do_motaebo`]：推挤/自移/伤害/自伤，含 `n24`/`n28` byte
