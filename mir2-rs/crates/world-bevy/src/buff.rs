@@ -9,7 +9,7 @@
 //! - `Operate`（`:164-263`，递减段 + 毒伤 DoT 段，含 `break` 跳出 `for(j)` 的怪癖）；
 //! - `GetBuff`（`:274-296`）/`GetBuffStatus`（`:282-296`）；
 //! - `HasBuff`（`:319-337`）/`TryUpdate`（`:339-350`）；
-//! - `BaseObject.GetCharStatus`（`BaseObject.cs:1499-1503`）；
+//! - `BaseObject.GetCharStatus`（`BaseObject.cs:1492-1503`）；
 //! - `BaseObject.DamageHealth`（`BaseObject.cs:775-818`，见 [`damage_health`]）。
 //!
 //! **三条必须 1:1 复刻的 oracle 细节（不许"修正"）**：
@@ -292,7 +292,7 @@ impl BuffSystem {
     /// `BaseObject.GetCharStatus()` 的 **BuffSystem 侧**：`GetBuffStatus(this) | (CharStatusEx & 0xFFFF)`。
     ///
     /// **必须用本方法（而不是 `world.get_char_status`）在 `Operate` 内算 `boChg` 的 CharStatus**：
-    /// oracle（`ActorBuffSystem.cs:221-222`）读的是**活的** `ActorBuffSystem`；而本仓
+    /// oracle（`ActorBuffSystem.cs:221-222` 的 `GetCharStatus`）读的是**活的** `ActorBuffSystem`；而本仓
     /// `World::buff_do_work` 会先把 `world.buffs` `mem::take` 走（避免 `do_work` 借两次 `&mut self`），
     /// 此刻经 `world.get_char_status` 取到的是**空系统** ⇒ 会丢掉所有仍生效的 buff 位。
     #[must_use]
@@ -551,7 +551,7 @@ pub fn damage_health_impl<A: EntityAccess>(
             // 照抄：当前不可达（毒伤 `GreenPoisoningPoint + 1 <= 256` ⇒ `Round(/1.5) <= 256 < 65536`），
             // 为忠实起见保留截断语义（毒伤上界若将来放宽即生效）。
             n_damage = i32::from(mir2_shared::hutil::round(f64::from(n_spdam) / 1.5) as u16);
-            // `HealthSpellChanged()`（`BaseObject.cs:793`）：帧面归接线层（`SM_HEALTHSPELLCHANGED(53)`）。
+            // `HealthSpellChanged`（`BaseObject.cs:793`）的帧面归接线层（`SM_HEALTHSPELLCHANGED(53)`）。
             //
             // **登记（不可达差异，项⑤）**：oracle 在**盾支内**（本处）调一次 `HealthSpellChanged()`，
             // 毒伤段（`ActorBuffSystem.cs:255`）**再**调一次 ⇒ 「中毒 + 魔法盾」同时生效时**一 pass 两帧**；

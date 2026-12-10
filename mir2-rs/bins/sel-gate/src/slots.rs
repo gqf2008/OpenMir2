@@ -15,7 +15,7 @@
 //!   }
 //!   ```
 //!   **注意：没有 `SessionArray[nIdx] = sessionInfo;`**——与 LoginGate 的同段代码
-//!   （`ServerService.cs:91` 有回写）不同。运行期数组因此恒为全 null，`select()` 永远
+//!   （`src/LoginGate/Services/ServerService.cs:91` 的 `SessionArray` 回写）不同。运行期数组因此恒为全 null，`select()` 永远
 //!   返回 `Fresh`，`MaxSession` 上限与下面的“全满 ⇒ 保留最后一个非空槽”分支
 //!   **在 oracle 里不可达**（评审员更正只指出“满时返回最后一个非空槽”，未发现漏写回）。
 //!   本模块仍把该循环逐行实现（含陈旧槽语义），并用构造级用例（人工填充数组）钉住；
@@ -26,7 +26,7 @@
 //!   即：**没有任何代码会把槽位写回 null**——数组为空只是因为它从未被填充。
 //! - 上限**没有配置键**：oracle 只有 `ClientThread.MaxSession` 常量。
 
-/// C# `SelGate/Services/ClientThread.cs:28` `MaxSession = 2000`。
+/// C# `src/SelGate/Services/ClientThread.cs:28` `MaxSession = 2000`。
 pub const MAX_SESSION: usize = 2_000;
 
 /// C# `SelGate/Datas/SessionInfo.cs` 的两个可观测字段（`SocketId` / `ClientIP`）。

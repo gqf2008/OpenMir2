@@ -1,6 +1,6 @@
 //! `Envir/UnbindList.txt` 的**宿主装载半 + 查表半**（卡 `openmir2-unbindlist-consumer`）。
 //!
-//! 解析半在 `crates/data/src/lists.rs`（`LocalDb.LoadUnbindList`，`DB/LocalDB.cs:872-915` 的逐行
+//! 解析半在 `crates/data/src/lists.rs`（`LocalDb.LoadUnbindList`，`src/GameSrv/DB/LocalDB.cs:872-915` 的逐行
 //! 1:1，含 `GetValidStrCap` 的越界语义）；本模块只做「文件名字面量 + `File.Exists` 门 + GBK 解码」
 //! 的宿主侧接线（与 [`crate::adminlist`] 同款），外加 oracle `M2Share.UnbindList` 的查表半。
 //!
@@ -72,7 +72,7 @@ impl UnbindList {
     }
 }
 
-/// `LocalDb.LoadUnbindList`（`DB/LocalDB.cs:872-915`）的**文件半**。
+/// `LocalDb.LoadUnbindList`（`src/GameSrv/DB/LocalDB.cs:872-915`）的**文件半**。
 ///
 /// `M2Share.GetEnvirFilePath("UnbindList.txt")` = [`envir_file_path`]；`File.Exists` 假 ⇒
 /// `Ok(None)`（oracle 不读文件、返回 0，表保持构造时的空表）。

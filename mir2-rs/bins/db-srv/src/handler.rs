@@ -236,7 +236,7 @@ pub(crate) async fn dispatch(
         x if x == CM_QUERYCHR => {
             if !u.chr_queryed || now.saturating_sub(u.chr_tick) > 200 {
                 u.chr_tick = now;
-                // C# `UserService.cs:356-361`：`QueryChr` 成功才置 `boChrQueryed`，
+                // C# `UserService.cs:356-371`：`QueryChr` 成功才置 `boChrQueryed`，
                 // 否则后续 `CM_SELCHR` 恒被 `if (userInfo.boChrQueryed)` 拒掉（本卡修的缺陷）。
                 if query_chr(server, db, slot, tx, u, &packet.body).await? {
                     u.chr_queryed = true;
@@ -461,7 +461,7 @@ async fn query_chr(
             };
             let ch = match db.get_query_char_on(c, index).await {
                 Ok(Some(ch)) => ch,
-                // C# 三态 `QueryChrLookup.Missing`（`src/DBSrv/Services/Impl/UserService.cs:526` 的
+                // C# 三态 `QueryChrLookup.Missing`（`src/DBSrv/Services/Impl/UserService.cs:555`；Warn 跳过见 `UserService.cs:526`）的
                 // `else` 支）：记 Warn、跳过该角色，循环结束照常回 `SM_QUERYCHR`（不整条命令失败）。
                 // （基线 bool 版对无行返回 false；卡 `openmir2-dbsrv-getqrychar-tristate` 后语义为 Missing。）
                 // 卡 `openmir2-dbsrv-querychr-missing-bail`：旧实现 bail! ⇒ 零回包，与 C# 不一致。

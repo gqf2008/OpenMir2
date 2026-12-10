@@ -13,14 +13,14 @@
 //! | `SM_RUSH` | 6 | `PlayObject.DoMotaebo` 的 `SendRefMsg(RM_RUSH, nDir, CurrX, CurrY, 0, "")`（`src/M2Server/Player/PlayObject.Base.cs:1435,1453`） | [`RushEvent`]（`RushFrame::Rush`） |
 //! | `SM_RUSHKUNG` | 7 | `PlayObject.DoMotaebo` 的 `SendRefMsg(RM_RUSHKUNG, Dir, nX, nY, 0, "")`（`PlayObject.Base.cs:1488`） | [`RushEvent`]（`RushFrame::RushKung`） |
 //! | `SM_BUTCH` | 637 | `PlayObject.ClientGetButchItem` 末尾**无条件** `SendRefMsg(RM_BUTCH, Dir, CurrX, CurrY, 0, "")`（`src/M2Server/Player/PlayObject.Operate.cs:749`） | [`ButchEvent`] |
-//! | `SM_DEATH` | 32 | `PlayObject.Run()` 的 `VisibleFlag.Show` 支（出现帧）里 `if (baseObject.Death) SendMsg(baseObject, RM_DEATH, Dir, CurrX, CurrY, 0)`（`src/M2Server/Player/PlayObject.cs:3235`） | 由 `bins/game-svr` 的 AOI 出现帧路径按 `LifeCycle::death`（`EntityRef.death` 只读投影）直接判（无独立事件类型） |
+//! | `SM_DEATH` | 32 | `PlayObject.Run()` 的 `VisibleFlag.Show` 支（出现帧）里 `if (baseObject.Death) SendMsg(baseObject, RM_DEATH, Dir, CurrX, CurrY, 0)`（`src/M2Server/Player/PlayObject.cs:3235` 的 `RM_DEATH`） | 由 `bins/game-svr` 的 AOI 出现帧路径按 `LifeCycle::death`（`EntityRef.death` 只读投影）直接判（无独立事件类型） |
 //!
 //! **注意与 `RM_DEATH(nParam3=1)` 的区别**：`BaseObject.Die()` 发的是
 //! `SendRefMsg(RM_DEATH, Dir, CurrX, CurrY, 1, "")`（`BaseObject.Base.cs:351`）⇒ 观察者收
 //! `SM_NOWDEATH(34)`（本仓已有发射点）；本片的 `SM_DEATH(32)` 只来自**出现帧**支（`nParam3=0`），
 //! 二者是**两条不同生产路径**，不可合并。
 
-/// `RM_PUSH` → 观察者 `SM_BACKSTEP(9)`（`BaseObject.CharPushed`，`BaseObject.cs:871`）。
+/// `RM_PUSH` → 观察者 `SM_BACKSTEP(9)`（`BaseObject.CharPushed`，`BaseObject.cs:854-871`）。
 ///
 /// oracle 在 `CharPushed` 的 `for` 循环里**每成功推进一格**发一次
 /// `SendRefMsg(RM_PUSH, nBackDir, CurrX, CurrY, 0, "")` ⇒ 推 `k` 格产生 `k` 条（保序）。
@@ -69,7 +69,7 @@ impl RushEvent {
     }
 }
 
-/// `RM_BUTCH` → 观察者 `SM_BUTCH(637)`（`PlayObject.ClientGetButchItem`，`PlayObject.Operate.cs:749`）。
+/// `RM_BUTCH` → 观察者 `SM_BUTCH(637)`（`PlayObject.ClientGetButchItem`，`PlayObject.Operate.cs:702-749`）。
 ///
 /// oracle 末尾**无条件**发 `SendRefMsg(RM_BUTCH, Dir, CurrX, CurrY, 0, "")`；`Dir` 仅当目标在
 /// 2 格内且 `IsValidObject` 有效（且有具肉动物尸）时才更新为 `btDir`。**方向解析在宿主**（客户端

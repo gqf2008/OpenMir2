@@ -15,10 +15,10 @@
 //!
 //! **重复组名**：`MakeItemList` 是 `Dictionary<string, IList<MakeItem>>(StringComparer.OrdinalIgnoreCase)`
 //! （`GameApp.cs:23`），`.Add` 在键已存在时**抛 `ArgumentException`**；`LoadMakeItem` **无 try/catch**
-//! ⇒ oracle 异常穿透（`GameApp.cs:224` 的 `InitializeWorld` catch 吞掉、后续装载整段跳过）。
+//! ⇒ oracle 异常穿透（`GameApp.cs:222-226` 的 `InitializeWorld` catch 吞掉、后续装载整段跳过）。
 //! 本模块忠实建模为 [`EnvirError::MakeItemDuplicateGroup`]（`Err`），**不"顺手修"成先到保留**。
 //! 消费点（**不在本片**，登记）：`M2Share.GetMakeItemInfo`（`M2Share.cs:832-840`）→
-//! `Merchant.ClientMakeDrugCheckNeedItem`（`Merchant.cs:1432`），由入站 `CM_USERMAKEDRUGITEM(1034)`
+//! `Merchant.ClientMakeDrugCheckNeedItem`（`Merchant.cs:1432-1439`），由入站 `CM_USERMAKEDRUGITEM(1034)`
 //! 触发（R1 红名单，Rust 侧未实现）⇒ 本片只做「解析 + 注册表 + 宿主装载」。
 
 use mir2_shared::hutil32::{arrest_string_ex_ref, get_valid_str3, str_to_int, ArrestWrite};
@@ -28,7 +28,7 @@ use crate::error::EnvirError;
 /// `LocalDB.TextSplitConst`（`LocalDB.cs:12`）：`{ ' ', '\t' }`。
 pub const MAKE_ITEM_TEXT_SPLIT: [char; 2] = [' ', '\t'];
 
-/// 一条合成配方项（`OpenMir2/Data/MakeItem.cs:3-7` 的 `ItemName`/`ItemCount`）。
+/// 一条合成配方项（`src/OpenMir2/Data/MakeItem.cs:3-7` 的 `ItemName`/`ItemCount`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MakeItem {
     pub item_name: String,

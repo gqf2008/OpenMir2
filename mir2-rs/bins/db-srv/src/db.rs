@@ -12,7 +12,7 @@
 //! C# 的既有行为：SQL 直开的新号/新角色要**重启 DBSrv** 才可见（同 `AccountStore` 的口径）。
 //!
 //! 名字一律只存**解码后的 String**（`ChrName` 是 utf8 列，oracle 绑的也是 string：
-//! `PlayDataStorage.Add.cs:107`、`PlayRecordStorage.cs:267/287`）。内存键用
+//! `PlayDataStorage.Add.cs:107`、PlayRecordStorage.cs:267/287）。内存键用
 //! [`gbk::fold_text`](crate::gbk::fold_text)（String + D-2/B-103 折叠）；**不再**用
 //! `CONVERT(… USING gbk)` 让 MySQL 生成 GBK 键（审计 v2 E-7：MySQL `gbk` 是第三张映射表，
 //! 与 .NET cp936 不等价）。
@@ -698,7 +698,7 @@ impl Db {
 
     /// C# `PlayDataStorage.GetQryChar`：取选角列表要用的字段。
     ///
-    /// 取不到行返回 `Ok(None)`：C# 三态为 `QueryChrLookup.Missing`（`UserService.cs:526` Warn 跳过；
+    /// 取不到行返回 `Ok(None)`：C# 三态为 `QueryChrLookup.Missing`（`UserService.cs:555`；Warn 跳过见 `UserService.cs:526`）；
     /// 删角 `UserService.cs:558/601-607` 按 0 级自愈软删），从不 NRE；
     /// Rust 侧 `Ok(None)`（Missing）与 `Err`（DB 异常，对齐 C# `QueryChrLookup.Error`
     /// `UserService.cs:515-520`）由调用方分开处置。

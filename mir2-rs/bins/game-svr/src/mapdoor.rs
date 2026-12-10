@@ -1,7 +1,7 @@
 //! 主地图门（MapDoor）数据接线 —— `crates/envir` 已从 `.map` 解出的门表 → `crates/world-bevy` 的 `MapGrid`。
 //!
 //! 移植源与口径（逐条照 oracle，别"顺手修"）：
-//! - `Envirnoment.LoadMapData`（`src/M2Server/Maps/Envirnoment.cs:934-991`）在加载 `.map` 时就把每格
+//! - `Envirnoment.LoadMapData`（`src/M2Server/Maps/Envirnoment.cs:903-991`）在加载 `.map` 时就把每格
 //!   `btDoorIndex`（bit7 置位且低 7 位 > 0）建成 `MapDoor` 并 `DoorList.Add`；同图内
 //!   `|dx| <= 10 && |dy| <= 10 && n08 相同` 的门**共享同一个 `DoorStatus` 实例**。解析已在
 //!   `crates/envir/src/mapfile.rs` 完成（真图 `0.map` = 79 门 / 21 status）；本模块只把
@@ -13,7 +13,7 @@
 //!   `if (Envir.GetDoor(nX, nY, ref door)) { return; }` 守卫写反 + `WorldServer.OpenDoor` 要求有门），
 //!   ⇒ 门恒 `Opened=false`、`ProcessMapDoor`/`SendDoorStatus` 不可达。本模块只搬「加载态」，**不提供**
 //!   `open_door`/`process_map_door`（照搬 no-op；见 `mir2-rs/tests/parity/whitelist.md` T-65）。
-//! - `ArroundDoorOpened` 的消费点（`PlayObject.cs:1872` 的 `MapRoute` 支）在
+//! - `ArroundDoorOpened` 的消费点（`PlayObject.cs:1868-1872` 的 `MapRoute` 支）在
 //!   `crates/world-bevy/src/world.rs::route_enter`；本模块只让门表/状态可读，不参与路由判定。
 
 use mir2_envir::MapRegistry;

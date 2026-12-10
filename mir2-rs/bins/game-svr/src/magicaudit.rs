@@ -64,7 +64,7 @@ pub fn pad_for_save(mut list: Vec<Option<MagicRcd>>) -> Vec<Option<MagicRcd>> {
     list
 }
 
-/// `WorldServer.GetHumData`（`src/GameSrv/Word/WorldServer.cs:1198-1213`）的 `MagicList` 装载过滤：
+/// `WorldServer.GetHumData`（`src/GameSrv/Word/WorldServer.cs:1229-1357`）的 `MagicList` 装载过滤：
 /// 非空槽且 `FindMagic(MagIdx) != null` 才进 `MagicList`（DB 回包的空槽 `MagIdx=0` 与模板缺失
 /// 项都**不进**）。同时这是 211 帧「空槽导致整帧跳过」的修复点。
 #[must_use]
@@ -143,7 +143,7 @@ pub fn delete_name_skill(
 /// `PlayObject.DelItemSkill(int nIndex)`（`PlayObject.cs:5103-5124`）。
 ///
 /// `Race != Play ⇒ return`：本函数只服务玩家会话（`PlayObject` 的 `Race` 恒 `Play`，
-/// `PlayObject.cs:872`），故不重复该门。返回被删条目的 `MagIdx`（发 212）。
+/// `PlayObject.cs:872` 的 `Race`），故不重复该门。返回被删条目的 `MagIdx`（发 212）。
 pub fn del_item_skill(
     job: u8,
     n_index: u8,

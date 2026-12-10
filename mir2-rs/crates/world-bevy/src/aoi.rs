@@ -412,7 +412,7 @@ pub fn search_view_range_with_updates<S: AoiStore>(
     let viewer_want_ref = viewer.want_ref_msg;
     // **viewer 分流（oracle 同形）**：`PlayObject.SearchViewRange`（`PlayObject.cs:3073`）把基类
     // 的 60s 过期块**整段注释掉**（`:3114-3123`）⇒ 玩家观察者**不删格子项**；基类
-    // `BaseObject.SearchViewRange`（`BaseObject.ViewRange.cs:95`）与 `GuardUnit`（`:155`）仍保留。
+    // `BaseObject.SearchViewRange`（`BaseObject.ViewRange.cs:57-95`）与 `GuardUnit`（`:155`）仍保留。
     let viewer_is_play = viewer.race == ACTOR_RACE_PLAY;
 
     // 置位与打标（C#：IsVisibleActive=false；所有 VisibleActors 标 Hidden）
@@ -475,13 +475,13 @@ pub fn search_view_range_with_updates<S: AoiStore>(
                     }
                     if let Some(other) = store.get(obj.cell_obj_id) {
                         // **viewer 分流（oracle 两份 `SearchViewRange` 的过滤器不同）**：
-                        // - `PlayObject.SearchViewRange`（`PlayObject.cs:3125-3129`）：
+                        // - `PlayObject.SearchViewRange`（`PlayObject.cs:3073-3129`）：
                         //   `!Invisible && !Ghost && !FixedHideMode && !ObMode`，且左项
                         //   `Race < ActorRace.Animal || Master != null || WantRefMsg` —— 玩家
                         //   `Race = 0 < Animal(50)` 恒真；**没有 `Death` 门** ⇒ 尸体仍可见，
                         //   也照走 `RM_UPDATEVIEWRANGE` 投递（`:3130-3139`）与出帧
                         //   （`SM_DEATH`/`SM_SKELETON`，`:3218-3242`）。
-                        // - `BaseObject.SearchViewRange`（`BaseObject.ViewRange.cs:105-112`）：
+                        // - `BaseObject.SearchViewRange`（`BaseObject.ViewRange.cs:57-112`）：
                         //   多一层 `!baseObject.Death`，左项是
                         //   `Master != null || NastyMode || WantRefMsg`。
                         // 其余两支（`baseObject.Master != null && 距离 <= 3`、
