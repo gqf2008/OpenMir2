@@ -25,8 +25,8 @@
 //! - 其它 `PunishMethod`（TurnPack/DropPack/NullPack）在这三个分支里**什么也不做** ⇒ 本帧照常放行。
 //!
 //! **未接线（登记为余量）**：`SessionSpeedRule.ItemSpeed` 由下行 `SM_CHARSTATUSCHANGED`
-//! （`ClientSession.cs:955-960`）设置，`SpeedLimit` 由登录时的 `GateShare.PunishList` 设置
-//! （`:1102-1106`）；本切片的会话循环尚不解析下行 `GM_DATA` 业务帧，故二者保持 oracle 初值
+//! （`ClientSession.cs:966-972`）里的 `ItemSpeed`，`SpeedLimit` 由登录时的 `GateShare.PunishList`（`ClientSession.cs:1114-1118`）设置
+//! 本切片的会话循环尚不解析下行 `GM_DATA` 业务帧，故二者保持 oracle 初值
 //! （`0` / `false`）。两条都是本模块的**输入字段**，接线只需赋值，规则本身不变。
 
 /// `TableDef.MaigicNameList`（`src/GameGate/TableDef.cs:151`，128 项，空串 = 该 Tag 无名字）。
@@ -163,7 +163,7 @@ pub const MAGIC_NAMES: [&str; 128] = [
     "",
 ];
 
-/// `TableDef.MaigicDelayTimeList` 的**默认值**（`TableDef.cs:150`；`MAIGIC_DELAY_TIME_LIST_DEF`）。
+/// `TableDef.MaigicDelayTimeList` 的**默认值**（`TableDef.cs:150-155`；`MAIGIC_DELAY_TIME_LIST_DEF`）。
 ///
 /// 现网 `[MagicInterval]` 的覆盖值与默认值**逐项相同**（实测见 `config.rs` 的部署夹具测试），
 /// 但覆盖机制仍按 oracle 实现。
@@ -337,7 +337,7 @@ pub enum Verdict {
 /// `ClientSession.MsgList` + `TimedService.ProcessDelayMsg` 的最小等价模型。
 ///
 /// oracle 的延时队列只被 `SendDelayMsg` 写入，而该方法**唯一**的调用点是登录验证包
-/// （`ClientSession.cs:1252`，`DelayTime = 1`）⇒ 生产路径上队列长度只可能是 0 或 1
+/// （`ClientSession.cs:1262-1265` 的 `SendDelayMsg`，`DelayTime = 1`）⇒ 生产路径上队列长度只可能是 0 或 1
 /// （`count >= 2` 只在构造级可达；`SendKickMsg` 支仍照原样保留）。
 ///
 /// 时序照 `TimedService`：`PeriodicTimer(10ms)` 每拍检查 `currentTick - ProcessDelayTick > 200`，
@@ -370,7 +370,7 @@ impl DelayMsgQueue {
         }
     }
 
-    /// `SendDelayMsg(..., delayTime)`（`ClientSession.cs:860-878`）：入队 `DelayTime = now + delayTime`。
+    /// `SendDelayMsg(..., delayTime)`（`ClientSession.cs:860-890`）：入队 `DelayTime = now + delayTime`。
     pub fn send_delay_msg(&mut self, now_ms: i32, delay_time: i64) {
         // C# `DelayTime = tick + delayTime`：int 加法回绕照抄。
         self.delay_times.push(now_ms.wrapping_add(i32c(delay_time)));
@@ -617,8 +617,8 @@ fn punish_delay(cfg: &SpeedRules, remaining_ms: i64) -> i64 {
 
 /// `CM_SAY` 的间隔计时（`SessionSpeedRule.SayMsgTick` 的对应物）。
 ///
-/// 逐字语义：`msgContent`（= 解码后 `decodeBuff[12..]`）**以 `@` 开头**（`_commandFlagSpan`，
-/// `ClientSession.cs:92`）⇒ **不判间隔**；否则距上次 say 不足 `ChatInterval` ⇒ **丢帧**（`return`），
+/// 逐字语义：`msgContent`（= 解码后 `decodeBuff[12..]`）**以 `@` 开头**（`_commandFlagSpan`（`ClientSession.cs:92`）
+/// ）⇒ **不判间隔**；否则距上次 say 不足 `ChatInterval`（`ClientSession.cs:501`）⇒ **丢帧**（`return`），
 /// 通过则把 `SayMsgTick` 刷新为当前时间。
 #[derive(Debug, Clone, Copy)]
 pub struct ChatThrottle {
@@ -710,7 +710,7 @@ mod tests {
         );
     }
 
-    /// `@` 开头的命令内容不走间隔（`ClientSession.cs:489` 的 `!StartsWith("@")` 之外）。
+    /// `@` 开头的命令内容不走间隔（`ClientSession.cs:498` 的 `!StartsWith("@")` 之外）。
     #[test]
     fn at_prefixed_content_skips_interval_and_does_not_refresh_tick() {
         let mut t = ChatThrottle::new(0);
