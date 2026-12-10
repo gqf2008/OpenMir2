@@ -13,7 +13,7 @@
 //!
 //! **断线不清会话表**（B-6，对齐 C# `ClientSession.LoginSocketDisconnected`，`ClientSession.cs:64-68`
 //! 只打日志）：C# 的 `_globaSessionList` 跨链路断线保留，只有 `Stop()`（进程退出，
-//! `AppService.cs:58-63`）才逐个置空。因此链路断开期间 `CheckSession` **仍然可能为真**；
+//! `src/DBSrv/AppService.cs:58-63` 的 `StopAsync`）才逐个置空。因此链路断开期间 `CheckSession` **仍然可能为真**；
 //! 只有进程从未收到过 `(100/…)`（或 `Stop()`）时才是假。
 
 use std::sync::Arc;
