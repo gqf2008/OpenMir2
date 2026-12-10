@@ -301,7 +301,9 @@ mod teeth {
 
     /// **改坏必红（负例 ②）**：端口被占、子进程没 bind 成功 ⇒ 就绪门必须 panic（fail-closed）。
     #[tokio::test]
-    #[should_panic(expected = "fail-closed")]
+    // 期望串取 require_ready 的真实 panic 前缀；不要用 "fail-closed"（末尾 unreachable! 的
+    // 兜底文案也含它，会让「assert 被删」的变异假绿）。
+    #[should_panic(expected = "子进程未在超时内 bind 成功")]
     async fn occupied_port_still_fails_closed() {
         let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("占一个端口");
         let port = held.local_addr().expect("addr").port();
@@ -309,7 +311,7 @@ mod teeth {
             std::env::temp_dir().join(format!("mir2-lg-teeth-{}-{port}.log", std::process::id()));
         std::fs::write(&log, "子进程日志：bind 失败，os error 10048\n").expect("写日志");
         super::gate_ready(&log, port, std::time::Duration::from_millis(200)).await;
-        unreachable!("被占端口仍通过就绪门（fail-closed 失效）");
+        unreachable!("被占端口仍通过就绪门（require_ready 的就绪断言失效）");
     }
 
     /// **改坏必红**：同进程内（含并行线程）不得重号。旧口径只靠 OS 探测，原子计数器缺失时本用例会红。
