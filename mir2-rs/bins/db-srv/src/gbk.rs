@@ -104,7 +104,7 @@ pub fn split2_nonempty(b: &[u8], dividers: &[u8]) -> (Vec<u8>, Vec<u8>) {
 /// 返回 `(out, rest)` —— `out` 是 `after` 与 `before` 之间的内容（不含定界符），
 /// `rest` 是 `before` 之后的剩余文本（对应 C# 的返回值）。
 ///
-/// 在**解码后的字符**上找定界符（`HUtil32.cs:488` 的 `IndexOf`），所以「前导 + 定界符字节」
+/// 在**解码后的字符**上找定界符（`HUtil32.cs:515-525` 的 `IndexOf`），所以「前导 + 定界符字节」
 /// 会被当成一个字符吞掉，不再被裸字节扫描误当定界符（E-3）。
 #[must_use]
 pub fn arrest(source: &[u8], after: u8, before: u8) -> (Vec<u8>, Vec<u8>) {
@@ -179,7 +179,7 @@ pub fn decode(bytes: &[u8]) -> String {
 /// 编码（对应 `HUtil32.GetBytes(str)`）：逐 UTF-16 码元查 .NET cp936 表，
 /// 不可映射 → 单个 `0x3F`，绝不输出 `&#N;`。
 ///
-/// **不查库**：oracle `DataService.cs:192` 的 `EDCode.EncodeString(chrName)` 走的是
+/// **不查库**：oracle `DataService.cs:263` 的 `EDCode.EncodeString(chrName)` 走的是
 /// `HUtil32.GetBytes`，DB 停机时该帧的角色名依然必须是 GB2312 字节。
 #[must_use]
 pub fn encode(s: &str) -> Vec<u8> {
