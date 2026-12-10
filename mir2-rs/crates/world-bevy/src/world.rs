@@ -1,5 +1,5 @@
 //! 世界 tick 循环 —— 对齐 C# `GameSvr/Word/WorldServer.cs::ProcessHumans` 的 **200ms** 节拍
-//!（`WorldServer.cs:487`：`if ((HUtil32.GetTickCount() - ProcessLoadPlayTick) > 200)`）。
+//!（`WorldServer.cs:600`：`if ((HUtil32.GetTickCount() - ProcessLoadPlayTick) > 200)`）。
 //!
 //! 本骨架的边界（与设计文档 §4.2 一致）：
 //! - **单线程串行**：`World` 只在创建它的线程上推进；`tick()` 每次校验线程 id（判据③）；
@@ -41,13 +41,13 @@ use crate::session::SessionRegistry;
 pub const TICK_INTERVAL_MS: i64 = 200;
 
 /// `MagicConst.SKILL_HANGMAJINBUB`（`src/Modules/SystemModule/Const/MagicConst.cs:60`）——幽灵盾。
-/// 效果体走 `MagMakeDefenceArea(..., btState = 1)` ⇒ `MagDefenceUp`（`MagicManager.cs:352-357`）。
+/// 效果体走 `MagMakeDefenceArea(..., btState = 1)` ⇒ `MagDefenceUp`（`src/M2Server/Actor/BaseObject.cs:2165`）。
 pub const SKILL_HANGMAJINBUB: u16 = 14;
 /// `MagicConst.SKILL_DEJIWONHO`（`MagicConst.cs:64`）——神圣战甲术。
-/// 效果体走 `MagMakeDefenceArea(..., btState = 0)` ⇒ `DefenceUp`（`MagicManager.cs:359-365`）。
+/// 效果体走 `MagMakeDefenceArea(..., btState = 0)` ⇒ `DefenceUp`（`src/M2Server/Actor/BaseObject.cs:2137`）。
 pub const SKILL_DEJIWONHO: u16 = 15;
 /// `MagicConst.SKILL_SHIELD`（`MagicConst.cs:128`）——魔法盾。
-/// 效果体走 `MagBubbleDefenceUp` ⇒ `MagicShield`（`MagicManager.cs:472-478`）。
+/// 效果体走 `MagBubbleDefenceUp` ⇒ `MagicShield`（`src/M2Server/Player/CharacterObject.cs:103`）。
 pub const SKILL_SHIELD: u16 = 31;
 
 /// **P3-B3** 六魔号（按 `MagicConst.cs` 的 ID 钉死；中文名见合同 §1.1）。
@@ -159,7 +159,7 @@ pub struct CastleStructureAt {
     pub event: crate::castle::StructureEvent,
 }
 
-/// `ItemLocation.Weapon`（`src/OpenMir2/Enums/ItemLocation.cs:11`）：`UseItems` 的武器位。
+/// `ItemLocation.Weapon`（`src/OpenMir2/Enums/ItemLocation.cs:12`）：`UseItems` 的武器位。
 pub const ITEM_LOCATION_WEAPON: usize = 1;
 /// `ItemLocation.RighThand`（`src/OpenMir2/Enums/ItemLocation.cs:16`）：`UseItems` 的右手位
 /// （火把/蜡烛，`UseLamp` 的结算槽）。
@@ -298,7 +298,7 @@ pub const EFFECTIVE_HIGHLEVEL: u8 = 50;
 /// `Recog` 的线上口径（v2 订正）：处理器 `PlayObject.Message.cs:1843` 写的是
 /// `SendDefMessage(SM_LAMPCHANGEDURA, processMsg.nParam1, 0, 0, 0)`，而
 /// `SendDefMessage(short wIdent, int nRecog, int nParam, int nTag, int nSeries)`
-/// （`PlayObject.Socket.cs:17`）的第 2 实参就是 **`Recog`** ⇒ **`Recog = Dura`、`Param = 0`**。
+/// （`PlayObject.Socket.cs:17`）的第 2 实参就是 **`nRecog`** ⇒ **`nRecog = Dura`、`Param = 0`**。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LampDuraChange {
     /// 收件人（`SendMsg` 只投自己，`BaseObject.Message.cs:152-183`）。
@@ -414,7 +414,7 @@ pub struct TickRecord {
     /// **卡 `openmir2-weapon-durability-frames`（tier=R）**：本 tick `CheckWeaponUpgrade`
     /// （`src/M2Server/Player/PlayObject.cs:4110`）的结算结果，按攻击结算序。
     ///
-    /// 生产点：`PlayObject.Attack.cs:25-31` 的 `AttackDir`——门是
+    /// 生产点：`src/M2Server/Player/PlayObject.Attack.cs:24` 的 `AttackDir`——门是
     /// `UseItems[Weapon].Index > 0 && Desc[WeaponUpgrade] > 0` **且 `attackTarget != null`**
     /// （空挥不算）。`Index == 0` 分支（`:4118-4121`）⇒ `SendRefMsg(RM_BREAKWEAPON)`；
     /// 升级成功分支（`:4130`）⇒ `SendUpdateItem` + `RM_ABILITY/RM_SUBABILITY`（本卡不扩范围）。
@@ -436,14 +436,14 @@ pub struct TickRecord {
     /// `(玩家 id, [(装备槽, 物品名 GBK 字节, MakeIndex)])`。
     ///
     /// `ItemName` 只在第一段（`ItemDesc & 8`）为空串——oracle 那里只填 `MakeIndex`
-    /// （`PlayObject.Message.cs:2170`），`SendDelItemList` 拼成 `"/MakeIndex/"`。
+    /// （`src/M2Server/Player/PlayObject.Base.cs:1637`），`SendDelItemList` 拼成 `"/MakeIndex/"`。
     pub death_use_item_drops: Vec<(i32, Vec<UseItemDeletion>)>,
     /// 本 tick 的**经验归属**（oracle `BaseObject.cs:2429 KillFunc` → `RM_PLAYERKILLMONSTER`
     /// → `PlayObject.cs:1632 KillTargetTrigger`）：
     /// `(获得者 id, 本次获得, 是否进入升级块, 升级后等级)`。
     /// 与 `deaths` 的 5 元组不同，这里把 `ExpHitter.Master`（宠物/下属击杀给主人）与
     /// `ExpHitter` 本人**都**列出——oracle 对二者**各发一条** `RM_PLAYERKILLMONSTER`
-    /// （`BaseObject.cs:2434-2444`）。供宿主出 `SM_WINEXP(44)`；第 3 位 = `GetExp`
+    /// （`BaseObject.cs:2429` 的 `KillFunc`；`SM_WINEXP` 常量见 `src/OpenMir2/Messages.cs:205`）。`SM_WINEXP`(44)；第 3 位 = `GetExp`
     /// （`PlayObject.Base.cs:149-165`）是否进了 `Abil.Exp >= Abil.MaxExp` 块（满级也置位），
     /// 宿主据此出升级链（`SM_LEVELUP(45)`/`SM_ABILITY(52)`/`SM_SUBABILITY(752)`/`SM_HEALTHSPELLCHANGED(53)`）。
     pub exp_awards: Vec<(i32, i32, bool, u8)>,
@@ -477,7 +477,7 @@ pub struct TickRecord {
     pub npc_removed: Vec<i32>,
     /// **M3⑦-实现 2 F-1**：本 tick 死亡触发的组队帧。
     ///
-    /// oracle `PlayObject.Die()`（`src/M2Server/Player/PlayObject.cs:1964-1978`）在置 `Death` 之后、
+    /// oracle `PlayObject.Die()``Death` 由基类 `Die()` 置位（`src/M2Server/Actor/BaseObject.Base.cs:318-326`），之后、
     /// `base.Die()` 之前判 `if (GroupOwner != 0) groupOwnerPlay.DelMember(this)`（`:1975-1977`）
     /// ⇒ 死亡者立即退组（团长死亡 ⇒ 整组散）。事件序 = [`crate::party::PartyEvent`] 的
     /// 「立即帧 → `MsgQueue` 出队序」，由宿主（`bins/game-svr`）逐条回帧。
@@ -494,7 +494,7 @@ pub struct TickRecord {
     /// **P3-B5**：本 tick 的 `ExtraAbil` 过期/到期前 10s 事件（`PlayObject.Message.cs:163-227`）。
     pub extra_abil_expiries: Vec<ExtraAbilExpiry>,
     /// **PL-1 硬前置**：`BaseObject.Run` 的 HP/MP 超上限钳制段
-    /// （`BaseObject.Base.cs:230-245`，30s `VerifyTick` 门内、`VerifyMapTime` 之后）
+    /// （`src/M2Server/Actor/BaseObject.Base.cs:223-225`，30s `VerifyTick` 门内、`VerifyMapTime` 之后）
     /// 触发的**玩家** `HealthSpellChanged()`：`(actor_id, hp_after, mp_after)`，保序。
     ///
     /// 宿主据此出 `SM_HEALTHSPELLCHANGED(53)` 的**第一支**（`Race == Play` 的 `SendUpdateMsg`；
@@ -513,7 +513,7 @@ pub struct TickRecord {
     /// `MakeOpenHealth`，`BaseObject.cs:944-950`）时，怪/NPC 的恢复
     /// （`BaseObject.Base.cs:55/:68`）、负体力扣血（`:109`）、魔法受击
     /// （`BaseObject.cs:628`）、毒伤（`ActorBuffSystem.cs:255`）与超上限钳制
-    /// （`BaseObject.Base.cs:230-245`）都会向 ±`SendRefMsgRange`(12) 的玩家广播 53。
+    /// （`src/M2Server/Actor/BaseObject.Message.cs:399-402`）都会向 ±`SendRefMsgRange`(12) 的玩家广播 53。
     ///
     /// 本字段**只装非会话实体**：玩家路径由宿主会话 `WAbil`/`HealthSpellSlots` 出帧
     /// （`SendUpdateMsg` 自见 + 第二支自发副本），装进来会重复。宿主按每条一次
@@ -538,8 +538,8 @@ pub struct TickRecord {
     ///
     /// 只在「`body_leathery` 打到 0 **且** race ∈ `[Animal(50), Monster(80))`」时出现；
     /// 宿主按 `SM_SKELETON(33)` 出帧，收件人 = `SendRefMsg` 的 ±12 格 `Race==Play && !Ghost`
-    /// （`BaseObject.Message.cs:383-475`）。队内优先级：`(byte)RM_SKELETON(10024)=40` 先于
-    /// `(byte)RM_BUTCH(10119)=55`（`BaseObject.Message.cs:182` 的 `PriorityQueue` 最小先出）。
+    /// （`BaseObject.Message.cs:181` 的 `MsgQueue`，按 `(byte)wIdent` 定优先级）。队内：RM_SKELETON(10024)=40 先于
+    /// `(byte)RM_BUTCH(10119)=55`（`src/M2Server/Actor/ActorEntity.cs:16` 的 `PriorityQueue` 最小先出）。
     pub skeletons: Vec<crate::action::SkeletonEvent>,
     /// **orphan 编码器接线首批**：本 tick 各观察者「离开视野」的对象
     /// （`(观察者 id, 离开者 id)`，保序 = AOI 移除顺序）。
@@ -571,7 +571,7 @@ pub struct TickRecord {
     /// **车道 B1（buff 系统）**：本 tick `StatusChanged()` 的结果 `(actor_id, 新 CharStatus)`，保序。
     ///
     /// oracle `ActorBuffSystem.Operate` 的 `boChg` 支（`ActorBuffSystem.cs:220-224`）⇒
-    /// `BaseObject.StatusChanged()`（`BaseObject.cs:1517-1520`）⇒ `RM_CHARSTATUSCHANGED(10139)`
+    /// `BaseObject.StatusChanged()`（`BaseObject.cs:1516`）⇒ `RM_CHARSTATUSCHANGED(10139)`
     /// ⇒ 宿主出 `SM_CHARSTATUSCHANGED(657)`（`PlayObject.Message.cs:1845-1846`）。
     pub buff_status_changes: Vec<(i32, i32)>,
     /// 本 tick buff 递减段对玩家发的 `SysMsg`：`(actor_id, msg)`。帧面（聊天/提示行）归接线层。
@@ -1118,7 +1118,7 @@ pub struct FireBurnEvent {
 ///
 /// 消费点：`PlayObject.Walk` 的 NEEDHOLE 门
 /// （`PlayObject.cs:1874`：`EventMgr.GetEvent(Envir, CurrX, CurrY, ET_DIGOUTZOMBI) != null`）。
-/// `EventManager.GetEvent`（`src/M2Server/Event/EventManager.cs:29-42`）逆插入序找**首个**
+/// `EventManager.GetEvent`（`src/M2Server/Event/EventManager.cs:21`）逆插入序找**首个**
 /// 同 `EventType/Envir/nX/nY` 的事件；`EventProcessor.ExecuteInternal`（`:31-48`）每
 /// `RunTick(500ms)` 跑一次 `MapEvent.Run`，`now - OpenStartTick > ContinueTime` 即移出
 /// `Events`（`Closed` 后下一轮进 `ClosedEvents`，`GetEvent` 便再也取不到）。
@@ -1369,7 +1369,7 @@ pub struct SimState {
     /// **缺省 `false`**：合成 golden 场景不含 oracle 的商人 200ms 线程；由 `bins/game-svr` 的 sim
     /// 循环在起世界时 `enable_merchant_tick()`（生产路径）。
     merchant_enabled: bool,
-    /// `MerchantPosition`（`WorldServer.Merchant.cs:66`）：本 pass 的起始索引。
+    /// `MerchantPosition`（`src/GameSrv/Word/WorldServer.Merchant.cs:73`）：本 pass 的起始索引。
     ///
     /// 本片丢掉墙钟预算（`NpcLimit`）分支 ⇒ 一趟扫到底、扫完归 0；保留字段与循环起点以与 oracle 同形
     /// （将来若恢复预算断点续跑，语义不变）。
@@ -1381,11 +1381,11 @@ pub struct SimState {
     ///
     /// **缺省 `false`**：合成 golden 场景不含 oracle 的 `MerchantProcessor` 200ms 线程；由
     /// `bins/game-svr` 的 sim 循环在起世界时 `enable_npc_tick()`（生产路径）。
-    /// oracle `MerchantProcessor.ExecuteInternal`（`MerchantProcessor.cs:28-32`）**先**
+    /// oracle `MerchantProcessor.ExecuteInternal`（`src/GameSrv/Word/Threads/MerchantProcessor.cs:27`）**先**
     /// `ProcessNpcs()` **后** `ProcessMerchants()` ⇒ 本字段驱动的 `npc_tick` 在
     /// [`World::tick`] 里排在 `merchant_tick` **之前**（RNG 消费者次序，见 `World::tick` 注释）。
     npc_enabled: bool,
-    /// `NpcPosition`（`WorldServer.Merchant.cs:120`）：本 pass 的起始索引。
+    /// `NpcPosition`（`src/GameSrv/Word/WorldServer.Merchant.cs:126`）：本 pass 的起始索引。
     ///
     /// 本片丢掉墙钟预算（`NpcLimit`）分支 ⇒ 一趟扫到底、扫完归 0（照 [`World::merchant_position`]）。
     pub npc_position: usize,
@@ -1429,7 +1429,7 @@ pub struct SimState {
     /// 卡 `openmir2-oracle-defect-drop` 起死亡掉落的金币按它分堆（每堆一次 `DropGoldDown`、
     /// 最多 17 堆，见 `BaseObject.cs:1711-1750`）。
     pub mon_one_drop_gold_count: i32,
-    /// `M2Share.DisableTakeOffList` 的键集合（`M2Share.cs:1482`：`ContainsKey(Index - 1)`）——
+    /// `M2Share.DisableTakeOffList` 的键集合（`src/M2Server/M2Share.cs:1484`：`ContainsKey(Index - 1)`）——
     /// `DropUseItems` 的「禁止取下列表」门（`PlayObject.Message.cs:2191`）。
     ///
     /// **装载登记**：部署件 `Envir/DisableTakeOffList.txt` 为 **0 字节** ⇒ 真机恒空；
@@ -1444,7 +1444,7 @@ pub struct SimState {
     pub kill_by_monst_drop_use_item: bool,
     /// `Config.KillHumanAddPKPoint`（`GameSvrConf.cs:229/1396` 缺省 `100`；
     /// `ServerConf.cs:157`，部署件 `=100`）——`KillTargetTrigger` 罚则块的 `IncPkPoint`
-    /// 增量（`PlayObject.cs:1730`）。卡 `openmir2-pk-settlement`。
+    /// 增量 `GetGuildRelation`（`PlayObject.cs:1707`）。卡 openmir2-pk-settlement。
     pub kill_human_add_pk_point: i32,
     /// `Config.KillHumanDecLuckPoint`（`GameSvrConf.cs:230/1397` 缺省 `500`；
     /// `ServerConf.cs:158`，部署件 `=500`）——罚则块的 `AddBodyLuck(-…)`
@@ -1514,15 +1514,15 @@ pub struct SimState {
     /// `ServerConf.cs:156` 读 `[Setup] DecPkPointTime`，部署件 = 60000）——`DecPkPoint`
     /// 的**严格 `>`** 周期门（`PlayObject.Message.cs:249-255`；到点把 tick **重设**为当前时刻）。
     pub dec_pk_point_time_ms: i32,
-    /// `SystemShare.Config.DecPkPointCount`（`GameSvrConf.cs:1397` 缺省 `1`；
+    /// `SystemShare.Config.DecPkPointCount`（`src/Modules/SystemModule/Conf/Model/GameSvrConf.cs:1394` 缺省 `1`；
     /// `ServerConf.cs:157`）——每次衰减量（`PlayObject.Message.cs:252`）。
     pub dec_pk_point_count: i32,
     /// `SystemShare.Config.PKLevel1NameColor`（`GameSvrConf.cs:1732` 缺省 `0xFB` = 251；
-    /// `ServerConf.cs:513`）——`GetNameColor()` 在 `PvpLevel()==1` 时返回它
+    /// `src/M2Server/Player/PlayObject.cs:3575-3585`）——`GetNameColor()` 在 `PvpLevel()==1` 时返回它
     /// （`PlayObject.cs:3575-3582`）。
     pub pk_level1_name_color: u8,
     /// `SystemShare.Config.PKLevel2NameColor`（`GameSvrConf.cs:1733` 缺省 `0xF9` = 249；
-    /// `ServerConf.cs:514`）——`PvpLevel()>=2`。
+    /// `src/M2Server/Player/PlayObject.cs:4352-4356`）——`PvpLevel()>=2`。
     pub pk_level2_name_color: u8,
     /// `SystemShare.Config.DecLightItemDrugTime`（`GameSvrConf.cs:1398` 缺省 `500`）——
     /// oracle 里 `CheckPkStatus()` 挂在玩家 `Run()` 的该周期块内（`PlayObject.Message.cs:257-262`）。
@@ -1535,7 +1535,7 @@ pub struct SimState {
     pub dec_lamp_dura: bool,
     /// `SystemShare.Config.UpgradeWeaponMaxPoint`（`GameSvrConf.cs:1419` 缺省 `20`；
     /// `ServerConf.cs:233` 读 `[Setup] UpgradeWeaponMaxPoint`，**部署件 = 7**）——
-    /// `CheckWeaponUpgradeStatus`（`PlayObject.cs:4148`）的破碎门。
+    /// `CheckWeaponUpgradeStatus`（`src/M2Server/Player/PlayObject.cs:4146`）的破碎门。
     pub upgrade_weapon_max_point: i32,
     /// 上一趟 [`World::use_lamps`] 的 sim 时钟（oracle `DecLightItemDrugTick`，与
     /// `CheckPkStatus` 共用同一字段；本仓两趟分别节流，宿主相邻调用 ⇒ 同步推进）。
@@ -1624,8 +1624,8 @@ pub struct SimState {
     pub map_exp_rate: Vec<Option<i32>>,
     /// C# `M2Share.SpiritMutinyTick`（`M2Share.cs:185`）：神之祈祷的全服窗口到期时刻。
     ///
-    /// `ProcessSpiritSuite`（`PlayObject.Base.cs:326`）置 `GetTickCount() + Config.SpiritMutinyTime`；
-    /// `MonsterObject.CheckRoyalty`（`MonsterObject.cs:370-372`）读它：窗口未过期且
+    /// `ProcessSpiritSuite`（`src/M2Server/Player/PlayObject.Base.cs:297`）置 `GetTickCount() + Config.SpiritMutinyTime`；
+    /// `MonsterObject.CheckRoyalty`（`src/M2Server/Monster/MonsterObject.cs:363`）读它：窗口未过期且
     /// `SlaveExpLevel < 5` ⇒ `MasterRoyaltyTick = 0`（立即叛变）。归 `openmir2-m3-pet-slave-lifecycle`（⑨-3）。
     /// 缺省 `0`（= 无窗口）⇒ 既有 golden 路径一字不改。
     pub spirit_mutiny_tick: i64,
@@ -1723,7 +1723,7 @@ pub struct SimState {
     /// **单向宣战不自动对称化**：`(g, [t])` 只让 `g` 侧看到与 `t` 交战，`t` 侧仍为空。
     pub guild_wars: Vec<(crate::castle::GuildId, Vec<crate::castle::GuildId>)>,
     /// **卡 `guard-target`**：`GuardUnit.CrimeforCastle` / `CrimeforCastleTime`
-    /// （`GuardUnit.cs:12-13`）的等价物（actor id → 置位时刻；**存在 = `CrimeforCastle=true`**）。
+    /// （`src/M2Server/Monster/Monsters/GuardUnit.cs:17`）的等价物（actor id → 置位时刻；**存在 = `CrimeforCastle=true`**）。
     ///
     /// 写侧 = [`World::set_guard_crime_for_castle`]（`GuardUnit.Struck`，由
     /// [`crate::monai::animal_struck`] 在 `Castle != null` 时调用）。
@@ -2848,7 +2848,7 @@ crate::stage_spec!(
 );
 
 /// **P2 段 #16 `TailSuperManRefill`**：玩家 `BaseObject.Run` 的 SuperMan 回满段
-/// （`BaseObject.Base.cs:32-36`，在 `HP == 0 ⇒ Die()` 之前）。
+/// （`src/M2Server/Actor/BaseObject.Base.cs:318`，在 `HP == 0 ⇒ Die()` 之前）。
 ///
 /// 逐项对应旧 `tick_tail` 的 `for_each_mut`：槽位序、`Race==Play && Flags.super_man`、
 /// 回满 `HP=MaxHP` / `MP=MaxMP`；非玩家侧的同段仍在各自 `Run` 里（不在本段）。
@@ -4433,7 +4433,7 @@ pub struct SpaceMoveCastOutcome {
     pub cross_map: bool,
 }
 
-/// [`World::base_object_move_player`] 的目标（oracle `BaseObjectMove`，`PlayObject.Base.cs:2318-2327`）。
+/// [`World::base_object_move_player`] 的目标（oracle `BaseObjectMove`，`src/M2Server/Player/PlayObject.Base.cs:2312`）。
 ///
 /// `map_id` 由宿主用 `MapRegistry::id_of(HomeMap)` 解析——`None`/解析失败 ⇒ 调用方不构造
 /// 目标（= oracle `FindMap == null`，0 抽不动）。
@@ -4817,7 +4817,7 @@ impl World {
         self.castle_name_colors = colors;
     }
 
-    /// `ProcessSpiritSuite`（`PlayObject.Base.cs:322-330`）的尾：把全服宝宝叛变窗口
+    /// `ProcessSpiritSuite`（`src/M2Server/Player/PlayObject.Base.cs:297`）的尾：把全服宝宝叛变窗口
     /// `M2Share.SpiritMutinyTick` 置为 `now + Config.SpiritMutinyTime`。
     ///
     /// oracle 的完整 `ProcessSpiritSuite` 还要校验 `IsSpirit` + 拆卸祈祷套装物品
@@ -4996,7 +4996,7 @@ impl World {
     /// （⇒ `RM_CHARSTATUSCHANGED`）与 `Race==Play` 的 `SysMsg` 未接（帧面归接线层）。
     ///
     /// **消费方（A-5 接线 + MB-5 专用怪 Run 覆写后的口径订正）**：本仓生产入口有两条：
-    /// ① **玩家攻击路径**——`PlayObject.Attack.cs:223` 的麻痹戒指命中（宿主 `bins/game-svr` 的
+    /// ① **玩家攻击路径**——`PlayObject.Attack.cs:220-226` 的 `Paralysis` 麻痹戒指命中（宿主侧 bins/game-svr 的
     /// `handle_hit_cmd` → `World::attack_once` 的 `attack_dir_grouped_poison_ws` 那一次
     /// `make_posion(STONE, AttackPosionTime, 0)`）；
     /// ② **专用怪 `Run` 覆写**（MB-5，`crates/world-bevy/src/monai.rs`）：`GreenMonster`(208)/
@@ -5007,9 +5007,9 @@ impl World {
     /// `SpitSpider`）仍未接线（对应 `Run`/攻击覆写尚未移植）。
     ///
     /// **登记订正 3（独立复验 2026-10-17）**：上面「oracle 入口」的枚举**低估**了——除本函数的
-    /// 玩家攻击路径（`PlayObject.Attack.cs:223`）与 6 个怪物类（`CentipedeKingMonster.cs:70/74`、
-    /// `GasAttackMonster.cs:33`、`GreenMonster.cs:25`、`Khazard.cs:32/46`、`RedMonster.cs:25`、
-    /// `SpitSpider.cs:48`）外，还有**延迟消息路径**：`MagicManager.cs:241/245`
+    /// 玩家攻击路径（`PlayObject.Attack.cs:221`）的 `Paralysis` 与 6 个怪物类（`CentipedeKingMonster.cs:70/74`、
+    /// GasAttackMonster 的 `MakePosion`（`GasAttackMonster.cs:33`）、GreenMonster 的 `MakePosion`（`GreenMonster.cs:25`）、Khazard 的 `MakePosion`（`Khazard.cs:32`/`:46`）、RedMonster 的 `MakePosion`（`RedMonster.cs:25`）、
+    /// `SpitSpider` 的 `MakePosion`（`SpitSpider.cs:48`））外，还有**延迟消息路径** `SendSelfDelayMsg`（`MagicManager.cs:241`/`:245`）
     /// （施毒术 `RM_POISON` DECHEALTH/DAMAGEARMOR）、`:921/:925`、`:1257`（麻痹 STONE）经
     /// `SendSelfDelayMsg(Messages.RM_POISON, …)` 落到 `BaseObject.Base.cs:740-758` 的
     /// `case Messages.RM_POISON:` ⇒ `MakePosion(processMsg.wParam, (ushort)nParam1, nParam3)`
@@ -5091,7 +5091,7 @@ impl World {
         self.buff_apply_log.push(ev);
     }
 
-    /// `BaseObject.MagDefenceUp`（`BaseObject.cs:2167-2185`）：无条件 `AddBuff`。
+    /// `BaseObject.MagDefenceUp`（`BaseObject.cs:2165-2185`）：无条件 `AddBuff`。
     pub fn mag_defence_up(&mut self, actor_id: i32, n_sec: i32) {
         let now = self.buff_now();
         self.buffs
@@ -5100,7 +5100,7 @@ impl World {
         if let Some(e) = self.entities.get_mut(actor_id) {
             e.buff.char_status = status;
         }
-        // oracle `MagDefenceUp`（`BaseObject.cs:2183-2186`）：恒发 `SysMsg`、`RecalcAbilitys()`、
+        // oracle `MagDefenceUp`（`BaseObject.cs:2165-2185`）：恒发 `SysMsg`、`RecalcAbilitys()`、
         // `SendMsg(RM_ABILITY)`。
         let ev = BuffApplyEvent {
             actor_id,
@@ -5122,7 +5122,7 @@ impl World {
         if let Some(e) = self.entities.get_mut(actor_id) {
             e.buff.magic_shield = true;
         }
-        // oracle `MagBubbleDefenceUp`（`CharacterObject.cs:102-110`）：`CharStatus = GetCharStatus();`
+        // oracle `MagBubbleDefenceUp`（`src/M2Server/Player/CharacterObject.cs:96`）：`CharStatus = GetCharStatus();`
         // 只在**变化**时 `StatusChanged()`。
         let new_status = self.get_char_status(actor_id);
         if let Some(e) = self.entities.get_mut(actor_id) {
@@ -5349,7 +5349,7 @@ impl World {
     /// `PlayObject.CheckWeaponUpgrade` + `CheckWeaponUpgradeStatus`
     /// （`PlayObject.cs:4110-4172`）的结算（在武器槽上原地作用）。
     ///
-    /// 门（`AttackDir`，`PlayObject.Attack.cs:25-31`）：`Index > 0 && Desc[10] > 0`
+    /// 门（`AttackDir`，`src/M2Server/Player/PlayObject.Attack.cs:24`）：`Index > 0 && Desc[10] > 0`
     /// **且 `attackTarget != null`**——调用面 [`World::attack_once`] 保证有目标；
     /// 空挥 [`World::attack_swing`] 不调本函数。
     ///
@@ -5879,7 +5879,7 @@ impl World {
 
     // ====================== P3-B4（毒族 / 群体列表：6/48/50/42）======================
 
-    /// `PlayObject.PvpLevel()`（`PlayObject.cs:4352`）：`(byte)(PkPoint / 100)`。
+    /// `PlayObject.PvpLevel()`（`src/M2Server/Player/PlayObject.cs:4352-4356`）：`(byte)(PkPoint / 100)`。
     #[must_use]
     pub fn pvp_level(pk_point: i32) -> u8 {
         u8::try_from(pk_point / 100).unwrap_or(0)
@@ -6120,7 +6120,7 @@ impl World {
     ///   谋杀红字/武运/诅咒落在**击杀者**；`YouKilledByMsg` 投给被杀者、名字实参 = 击杀者；
     ///   死者不重绑主人（杀宝宝不罚主人）。
     /// - **oracle 臂**（`MIR2_PK_SETTLEMENT=oracle`）：复刻字面 —— 死者的玩家主人先重绑成
-    ///   `targetObject`（`PlayObject.cs:1694-1698`），罚则落 `targetObject`；`YouKilledByMsg`
+    ///   `targetObject`（`src/M2Server/Player/PlayObject.cs:1732`），罚则落 `targetObject`；`YouKilledByMsg`
     ///   投给击杀者、名字实参 = `targetObject`。鱼饵（杀宝宝罚主人）在这里是可复现行为。
     ///
     /// 块外尾段 `-Level*5`（`:1808`）两臂都落击杀者。
@@ -7276,7 +7276,7 @@ impl World {
                     t.hp - u16::try_from(damage).unwrap_or(u16::MAX)
                 };
                 if is_monster {
-                    // `:672-679` `SendMsg(RM_STRUCK)` -> `AnimalObject.Operate`（`AnimalObject.cs:118-133`）。
+                    // `:672-679` `SendMsg(RM_STRUCK)` -> `AnimalObject.Operate`（`src/M2Server/Actor/AnimalObject.cs:114`）。
                     t.set_last_hiter(msg.caster_id, self.clock_ms);
                     // `Struck`（`AnimalObject.cs:336-358`）。
                     let mut set_target = false;
@@ -8078,7 +8078,7 @@ impl World {
     ///
     /// `boFlag=false` 的 oracle 判据是 `(!Ghost && !boFlag) || !Death` = **`!Ghost || !Death`**
     /// （非城堡门支；`base_objects_at` 是 `boFlag=true` = `!Death` 口径）。差别只有一类：
-    /// **已死但尚未 `Ghost`** 的同格对象——`HitMagAttackTarget`（`AnimalObject.cs:365`）用本口径。
+    /// **已死但尚未 `Ghost`** 的同格对象——`HitMagAttackTarget`（`src/M2Server/Actor/AnimalObject.cs:361`）用本口径。
     ///
     /// 登记（MB-3b F4）：本口径只修「枚举面」；命中判定仍走 [`crate::combat::is_proper_target`]，
     /// 该函数顶部折入 `death/ghost/invisible`（既有缺口 **G09**，见
@@ -8149,7 +8149,7 @@ impl World {
         let now = sim.clock_ms;
         // review `39262b65` F2：oracle `ET_FIRE = 5`（`src/OpenMir2/Grobal2.cs:48`；
         // `MagicManager.cs:1074-1089` 四处全传 `ET_FIRE`）。基线误写 1（= `ET_DIGOUTZOMBI` 的号，
-        // `Grobal2.cs:41`）——本卡把它送上 804 线（`wParam`/`Param` 字节）⇒ 一并订正。
+        // `src/Modules/SystemModule/Data/SendMessage.cs:6`）——本卡把它送上 804 线（`wParam`/`Param` 字节）⇒ 一并订正。
         // （NEEDHOLE 联锁核实：`route_enter`/`step_with_route` 的门读 `dig_out_event_at`
         // = `dig_out_events` 表 + `event_type == 1`（world.rs `dig_out_event_at`），火墙在
         // `fire_burn_events` 另表 ⇒ 基线的 1 并不构成 NEEDHOLE 误触发，但仍是 oracle 偏离。）
@@ -8210,7 +8210,7 @@ impl World {
     /// （`MapEvent.cs:60-79` + `EventManager.cs`）的事件表落点。
     ///
     /// `event_type`：`Grobal2.ET_DIGOUTZOMBI=1`（`DigOutZombi.Turned`）、
-    /// `ET_SCULPEICE=6`（`ScultureKingMonster.MeltStone`，`ScultureKingMonster.cs:31-32`）。
+    /// `ET_SCULPEICE=6`（`ScultureKingMonster.MeltStone`，`src/M2Server/Monster/Monsters/ScultureKingMonster.cs:25`）。
     /// 与 [`Self::add_dig_out_event`] 共用同一条 `EventMgr.Events` 表与 500ms `RunTick` 关闭门
     /// （`EventProcessor.ExecuteInternal`）；NEEDHOLE 门只读 `event_type == 1`，不会误命中。
     pub fn add_map_event_at(
@@ -8513,7 +8513,7 @@ impl World {
             return;
         };
         // `UserCastle.cs:133/147/157/167/185/205`：`BaseObject.WAbil.HP = nHP`（**不改 MaxHP**）。
-        // 守卫也写（`UserCastle.cs:205`），只是不绑 `Castle`。
+        // 守卫也写 `Guards`（`UserCastle.cs:205`），只是不绑 `Castle`。
         e.vitals.hp = spawn.hp;
         if !spawn.castle_owner {
             return;
@@ -8860,7 +8860,7 @@ impl World {
         }
     }
 
-    /// `EventProcessor.ExecuteInternal`（`EventProcessor.cs:31-48`）的单线程等价物：
+    /// `EventProcessor.ExecuteInternal`（`src/GameSrv/Word/Threads/EventProcessor.cs:27`）的单线程等价物：
     /// 逆插入序遍历，`Active && now - RunStart > RunTick(500ms)` 才 `RunStart = now; Run()`；
     /// `Run()` 造成的 `RM_MAGSTRUCK_MINE` 进入各目标自己的队列（`pending_mag_struck.mine=true`），
     /// 由宿主随后 [`World::deliver_mag_struck`] 处理（MSD 照抽、**无** `R(1000)`）。
@@ -9465,7 +9465,7 @@ impl World {
 
     /// 设置某张地图的 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的真值源）。越界 `map_id`
     /// 静默忽略。幂等。消费方：主击保护 / 22 火墙（卡 `openmir2-safe-zone-flag-writepoint`）、
-    /// `GetGuildRelation` 的安全区门（`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
+    /// `GetGuildRelation`（`PlayObject.Base.cs:3529`）安全区门；卡 openmir2-pk-settlement。
     ///
     /// **运行时翻转**：oracle 的 `InSafeZone()` 每次读**当前**地图旗标（脚本 `SETMAPMODE SAFE`
     /// 可翻转）⇒ 这里除写地图值外，还把该图上所有活实体的 `Flags.in_safe_zone` 重同步。
@@ -10096,7 +10096,7 @@ impl World {
     /// （本片 .rs 侧归因，见 `M3RNG攻击路径三差归因报告-20261012.md`）。本 crate 不改 `bins/**`。
     ///
     /// **战斗态（卡 `openmir2-attack-battle-state` 写集扩展 ①）**：`GetAttackPowerHit` 在 `:73` 就调了，
-    /// 目标为空照样清标志（3 / 7 / 9，`PlayObject.Attack.cs:605-622`）。本方法等价 `hit_mode = 0`
+    /// 目标为空照样清标志（3 / 7 / 9，`PlayObject.Attack.cs:606-621`）。本方法等价 `wHitMode = 0`
     /// （模式 0 不吃任何战斗态）——带模式的调用方走 [`Self::attack_swing_with_mode`]。
     #[must_use]
     pub fn attack_swing(&mut self, actor_id: i32) -> Option<i32> {
@@ -10207,7 +10207,7 @@ impl World {
     /// ⇒ 磨到 0 的那一击起就不再递减 / 抽数。
     ///
     /// 再抽用 `sim.rng`（**不是** `rng_attack`）：oracle 全局只有一个 `M2Share.RandomNumber`，
-    /// `RecalcHitSpeed` 的初抽（`PlayObject.cs:3706`）与这次再抽同流 ⇒ 本仓与 `RecalcHitSpeed`
+    /// `RecalcHitSpeed` 的初抽（`src/M2Server/Player/PlayObject.cs:3659`）与这次再抽同流 ⇒ 本仓与 `RecalcHitSpeed`
     /// 走同一条 `World.rng`。`rng_attack` 只在隔离开关打开时接管**攻击路径**取数（登记偏差）。
     fn yedo_attack_tail_impl(
         table: &mut HashMap<i32, YedoRuntime>,
@@ -10618,7 +10618,7 @@ impl World {
         }
 
         // **M3⑨ 主人死/幽灵自投递**（卡 `openmir2-m3-pet-slave-masterdie-wire`）：oracle
-        // `PlayObject.Run()`（`PlayObject.Message.cs:360-364`）在 `base.Run()`（`:765`）之前
+        // `PlayObject.Run()`（`src/M2Server/Player/PlayObject.Message.cs:19`）在 `base.Run()`（`:765`）之前
         // 先跑 `while (GetMessage(GetMessageTick, ...)) Operate(...)` 消息段 ⇒ 自投递的
         // `ProcessSlaveMutiny` / `ProcessSlaveGhost`（`PlayObject.Message.cs:2116-2121`）
         // **先于** `BaseObject.Run` 的宝宝清表（`BaseObject.Base.cs:208-217`）。同序放置。
@@ -11414,7 +11414,7 @@ impl World {
     }
 
     /// 玩家 `BaseObject.Run` 的等价路径：`PlayObject.Run()` 末尾无条件 `base.Run()`
-    /// （`PlayObject.Message.cs:765`），其中的 `VerifyTick` 段
+    /// （`src/M2Server/Actor/BaseObject.Base.cs:223-228`），其中的 `VerifyTick` 段
     /// （`BaseObject.Base.cs:223-228`）对每个在场玩家每 30s 调一次
     /// [`World::verify_map_time`]。
     ///
@@ -11536,7 +11536,7 @@ impl World {
     }
 
     /// `CLEARMAPMON`：清指定地图的存活怪（`ActionOfClearMapMon`，`ExecutionProcessingSys.cs:2983-3003`
-    /// + `WorldEngine.GetMapMonster`，`WorldServer.cs:1639-1674`）。
+    /// + `WorldEngine.GetMapMonster`，`src/GameSrv/Word/WorldServer.cs:1768`）。
     ///
     /// **候选集与顺序逐行照 oracle**：先按 `MonGenInfoThreadMap` 的遍历序（thread id 升序 →
     /// 条目序 → `CertList` 序）**整表收集**，再逐个 `MakeGhost`（C# 也是先 `GetMapMonster`
@@ -12070,7 +12070,7 @@ impl World {
 
     /// **生成期的掉落预算**（`MonGetRandomItems` 的时机）——用**调用方给定的**随机流。
     ///
-    /// oracle `WorldServer.MonGen.cs:441-488` 的 `MonGetRandomItems` 在 `CreateMonster`
+    /// oracle `src/GameSrv/Word/WorldServer.MonGen.cs:439` 的 `MonGetRandomItems` 在 `CreateMonster`
     /// 内部、即 **Dir 抽之后、CoolEye 抽之前** 发生在同一 `M2Share.RandomNumber` 上。
     /// 接线层的 `MonsterCreator` 回调（[`crate::mongen::regen_monsters`]）需要在「两次位置抽
     /// 之间」把这半段插入正确位置；本方法让回调不必碰 `World` 私有字段（`item_catalog` /
@@ -12517,7 +12517,7 @@ impl World {
             let now = sim.clock_ms;
             if let Some(e) = access.get_mut(id) {
                 e.life_cycle.death = true;
-                // `BaseObject.cs:323`：`Death = true; DeathTick = HUtil32.GetTickCount();`
+                // `src/M2Server/Actor/BaseObject.Base.cs:324-325`：`Death = true; DeathTick = HUtil32.GetTickCount();`
                 e.life_cycle.death_tick = now;
                 e.life_cycle.death_settled = true;
                 e.life_cycle.die_called = false;
@@ -12553,7 +12553,7 @@ impl World {
                     }
                 }
             }
-            // **M3⑦-实现 2 F-1**：oracle `Die()`（`PlayObject.cs:1964-1978`）在置 `Death` 之后、
+            // **M3⑦-实现 2 F-1**：oracle `Die()` 置 `Death`（`src/M2Server/Actor/BaseObject.Base.cs:318-326`）后、
             // `base.Die()`（掉落）之前判 `if (GroupOwner != 0) groupOwnerPlay.DelMember(this)`
             // （`:1975-1977`）⇒ 死亡者立即退组；团长死亡 ⇒ 逐成员 `LeaveGroup` 后整组散。
             // 与断线路径（`Disappear()`）的差别：死亡者**仍在线**，它自己的回帧照发（由宿主决定）。
@@ -12569,7 +12569,7 @@ impl World {
             // RNG**），再 `Envir.AddItemToMap`（`Envirnoment.cs:88-130`）。
             //
             // **卡 `openmir2-oracle-defect-drop`（2026-12-05）**：oracle 的字面形态是
-            // `MapItem.ItemId` 恒 0（`MapItem.cs:41` 被注释）⇒ `AddItemToMap` 首行拒绝 ⇒
+            // `MapItem.ItemId` 恒 0（MapItem.cs:41 被注释）⇒ `AddItemToMap`（`src/M2Server/Maps/Envirnoment.cs:88`）首行拒绝 ⇒
             // 死亡掉落恒不落地。**默认臂**改为有效 `ItemId`（物品 = `UserItem.MakeIndex`；
             // 金币 = [`SimState::alloc_map_item_id`]）⇒ 真落地；**literal 臂**
             // （`MIR2_ORACLE_DEFECTS=literal`）仍造 id=0，`MapGrid::add_item_to_map` 首行门拒绝
@@ -12688,7 +12688,7 @@ impl World {
             // 经验：`KillFunc`（`BaseObject.cs:2429`）认的是 `ExpHitter`，不是 `LastHiter`
             // —— `ExpHitter` 是**第一个**命中者（`SetLastHiter` 里 `if (ExpHitter == null)`）。
             // "命中者死亡/隐身后不再认领"由**每 tick 的 `expire_hitters()`** 按 oracle 的结构清理
-            // （`BaseObject.Base.cs:119-132` 在命中者自己的 `Run()` 里清），故这里只判"归属者是玩家本人"
+            // （`src/M2Server/Actor/BaseObject.Base.cs:25` 在命中者自己的 `Run()` 里清），故这里只判"归属者是玩家本人"
             // —— 与 `KillFunc` 的形状一致。
             // 子集口径：`ExpHitter.Master != null`（宝宝击杀）不在本骨架；30s/6s 的**墙钟**过期也不做。
             let mut gained = 0;
@@ -12697,7 +12697,7 @@ impl World {
                 let hitter_is_player = access
                     .get(hitter_id)
                     .is_some_and(|k| k.race == crate::entity::ACTOR_RACE_PLAY);
-                // oracle `KillFunc`（`BaseObject.cs:2434-2444`）：`ExpHitter.Master != null` ⇒
+                // oracle `KillFunc`（`BaseObject.cs:2429`）：`ExpHitter.Master != null` ⇒
                 // 给 master；`ExpHitter.Race == Play` ⇒ 再给 `ExpHitter` 本人（两支照抄，
                 // 真实实体上互斥）。`deaths` 的 5 元组口径仍取「主获得者」= master 优先。
                 let mut winners: Vec<i32> = Vec::new();
@@ -12735,7 +12735,7 @@ impl World {
             // ② `DieDropItems` 的 `!Envir.Flag.FightZone && !Envir.Flag.Fight3Zone`；
             // ③ `!Animal`（玩家恒 false）。
             if is_play {
-                // `KillFunc`（`BaseObject.cs:2431-2445`）是两个**独立** if：
+                // `KillFunc`（`BaseObject.cs:2429-2445`）是两个**独立** if：
                 // `ExpHitter.Master != null` 发一次、`ExpHitter.Race == Play` 再发一次。
                 // 两条件同时成立时 oracle 会执行**两次** `DropUseItems`；本骨架的 Play 实体
                 // 不置 `Master`（`PlayCloneObject` ctor 也不置）⇒ 实际互斥，单次调用与
@@ -12761,7 +12761,7 @@ impl World {
                 }
                 // **第二段 `DropUseItems`（oracle `KillTargetTrigger`）**：
                 // 击杀者（`ExpHitter` 或其主人）是玩家时，它处理
-                // `RM_PLAYERKILLMONSTER`（`PlayObject.cs:1632`）的尾部会再调
+                // `RM_PLAYERKILLMONSTER`（`src/M2Server/Actor/BaseObject.cs:2436`）的尾部会再调
                 // `killObject.DropUseItems(0)`（`:1787-1798`）。部署件
                 // `KillByHumanDropUseItem=1` ⇒ PvP 死亡**两次**逐槽抽数（第二次的删除列表
                 // 恒空：第一段已把 `ItemDesc&8` 清空）。
@@ -12833,7 +12833,7 @@ impl World {
     /// （`GroupOwner`）实体持有的 `GroupMembers`；`GroupOwner == 0` ⇒ 空表。
     ///
     /// 本仓只有团长 Entity 持成员表（`party.rs:542-544/624`；`JoinGroup` 只给加入者写
-    /// `group_owner`，`party.rs:322`）⇒ **非团长施法者自身的 `group_members` 恒空**。
+    /// `group_owner`，`party.rs:278-279`）⇒ **非团长施法者自身的 `group_members` 恒空**。
     /// `HAM_GROUP` 的 `IsProperTarget` 必须读这张表（`PlayObject.Attack.cs:686-697` 调
     /// `IsGroupMember`），不能读施法者自己的——否则同组玩家会被误判为合法目标
     /// （多抽、白扣护身符、638/642 而非恰 1 条 639）。
@@ -13046,7 +13046,7 @@ impl World {
             // `UseItems` 对象本身 ⇒ 这里必须把 `use_items` 一并写回实体。
             e.inventory.use_items = target.use_items;
             // 命中者登记的**折叠**：怪物侧 C# 在 `_Attack` 里对 `Race > ActorRace.Play` 的目标
-            // `SendMsg(RM_STRUCK)`（`BaseObject.Attack.cs:61-64`），由目标在自己的 `Run()` 里
+            // 受击帧 SendMsg(RM_STRUCK)（BaseObject.Attack.cs:63）由目标在自己的 `Run()`（`src/M2Server/Actor/BaseObject.Base.cs:25`）里
             // `SetLastHiter(攻击方)`（`AnimalObject.cs:118-124`）。玩家侧走延迟链：
             // `SendStruckDelayMsg(RM_REFMESSAGE, …)`（`BaseObject.Attack.cs:57`）→ 受害者到点
             // `SendRefMsg(RM_STRUCK, …)`（`BaseObject.Base.cs:701-702`）→ 自己的 `RM_STRUCK`
@@ -13246,9 +13246,9 @@ impl World {
     /// 且是玩家时走 `EnterAnotherMap` 门并 `switch_map`。
     ///
     /// **失败契约（照 oracle）**：落点格是 `MapRoute` 但 `EnterAnotherMap` 门失败（目标格非
-    /// `CellValid`）⇒ oracle `Walk()` 返回 `false`（`PlayObject.cs:1878`）⇒ 上游 `BaseObject.WalkTo`
-    /// 把坐标**回滚到走前格**（`BaseObject.cs:685-688`）⇒ 因 `if (result)` 不成立而**不发移动帧**
-    /// （`PlayObject.cs:1911-1913`）。本方法据此返回 `moved == false` 并回滚，宿主因此不发 `SM_WALK`。
+    /// `CellValid`）⇒ oracle `Walk()` 返回 `false`（`src/M2Server/Player/PlayObject.cs:1880`）⇒ 上游 `BaseObject.WalkTo`
+    /// 把坐标**回滚到走前格**（`src/M2Server/Actor/BaseObject.cs:673-690`）⇒ 因 `if (result)` 不成立而**不发移动帧**
+    /// （`src/M2Server/Player/PlayObject.cs:1880`）。本方法据此返回 `result == false` 并回滚，宿主因此不发 `SM_WALK`。
     ///
     /// 只对**玩家**触发（`PlayObject.Walk` 覆写专属）；怪物 AI 的 `monai::walk_to` 也走 `try_step_now`，
     /// 但非玩家在 `try_step_now` 即被**非玩家 `MapRoute` 阻挡**拦下（`BaseObject.cs:1548` 的
@@ -13938,7 +13938,7 @@ impl World {
     // 取数次序与 oracle 同源：伤害骰 → AC 1~2 抽 → 倍率 → 玩家 `Random(10)+5` + 逐格 `Random(8)`）。
     //
     // **BUG-REPLICA（三重钉之一：代码注释）**：oracle 的 `n24`/`n28` 是 **`byte`**
-    // （`Base.cs:1398-1399`）。L0 时 `n24 = 1`，Path A 推 2 格后 `n24 -= 1` 从 0 **回绕 255** ⇒
+    // （`src/M2Server/Player/PlayObject.Base.cs:1398-1399`）。L0 时 `n24 = 1`，Path A 推 2 格后 `n24 -= 1` 从 0 **回绕 255** ⇒
     // 尾段伤害 `Random((255+1)*10) + (255+1)*10 = Random(2560) + 2560`（golden `levelup_l0`
     // 实测抽 1195 ⇒ 3755 伤害）；oracle 的 `if (n24 < 0)` 钳制对 byte 是**死代码**。
     // 本实现用 `u8` + `wrapping_sub` 逐字复刻——**副本随原件，修复需走 oracle 变更流程**，
@@ -17300,7 +17300,7 @@ mod tests {
     }
 
     /// 判据 (d)：死亡玩家走 `search_view_range_death`（清空视野，不刷新 `SearchTick`），
-    /// ghost 玩家不扫描（oracle `WorldServer.cs:708-711` 已把 Ghost 移出 `PlayObjectList`）。
+    /// ghost 玩家不扫描（oracle `src/GameSrv/Word/WorldServer.cs:836-842` 已把 Ghost 移出 `PlayObjectList`）。
     #[test]
     fn dead_and_ghost_players_do_not_scan() {
         let mut w = World::new(32, 32);
@@ -17629,7 +17629,7 @@ mod tests {
     ///
     /// oracle `PlayObject.SearchViewRange` **没有 `Death` 门**（`PlayObject.cs:3125-3129`）
     /// ⇒ 尸体仍可见、仍投递 `RM_UPDATEVIEWRANGE`（`:3130-3139`），且死者 `BaseObject.Run`
-    /// 的消息段照常出队（`BaseObject.Base.cs:26-30`）。`Ghost` 则在过滤器里被排除
+    /// 的消息段照常出队（`src/M2Server/Actor/BaseObject.Message.cs:144`）。`Ghost` 则在过滤器里被排除
     /// （`!baseObject.Ghost`），且 `ProcessMonsters` 整只跳过 Ghost 怪。
     #[test]
     fn dead_monster_gets_update_but_ghost_monster_does_not() {
@@ -17841,7 +17841,7 @@ mod tests {
         e
     }
     /// **M-2（矩阵 §6#2）`settle_deaths` 跳过 ghost**：oracle 的 ghost 不 `Run`
-    /// （`PlayObject.Message.cs:360` 起的 `Run` 链路）⇒ 走不到 `base.Run` 的 `HP==0 ⇒ Die()`
+    /// （`src/M2Server/Player/PlayObject.Message.cs:19` 起的 `Run` 链路）⇒ 走不到 `base.Run` 的 `HP==0 ⇒ Die()`
     /// （`BaseObject.Base.cs:70-73`）⇒ 尸位不结算。
     ///
     /// 牙：删 filter 里的 `&& !e.ghost` ⇒ ghost 被结算（`death_settled = true`）⇒ 红。
@@ -18789,7 +18789,7 @@ mod tests {
     }
 
     /// **M-3 A3 ④：ghost 不占格、不参与碰撞**（oracle `MakeGhost` ⇒ `DeleteFromMap`，
-    /// `Envirnoment.cs:660-661`；`DisappearA` 在 `BaseObject.cs:1519-1522`）。
+    /// `src/M2Server/Actor/BaseObject.cs:1519`；`DisappearA` 在 `BaseObject.cs:1519-1522`）。
     ///
     /// 牙：软关分支里删掉 `remove_from_map` ⇒ 格子仍被占 ⇒ 红（第二条断言）。
     /// 规则 19 退化对照：非 ghost 的玩家占着同一格时，第二个人**进不去/走不进去**。
@@ -19022,7 +19022,7 @@ mod tests {
     }
 
     /// **切图失败语义 · 目标格墙**（oracle `PlayObject.EnterAnotherMap` 失败支，
-    /// `PlayObject.cs:3787-3791`）：`AddToMap()` 返回 false ⇒
+    /// `src/M2Server/Player/PlayObject.cs:3779`）：`AddToMap()` 返回 false ⇒
     /// `Envir = oldEnvir; CurrX = nOldX; CurrY = nOldY; Envir.AddMapObject(...)`。
     /// 断言重点是**旧图格登记真的恢复**（只把实体字段改回去不算数）：
     /// 实体仍在旧图旧坐标、`add_to_mapped == true`、旧格 `ObjList` 里能找回该玩家，
@@ -19207,7 +19207,7 @@ mod tests {
     ///
     /// oracle：`SearchTick` 只在 ctor 写一次（`src/M2Server/Player/PlayObject.cs:901`：
     /// `SearchTime = 1000; SearchTick = GetTickCount();`）；`UserLogon`/`AddToMap`/切图都不重置；
-    /// 首扫门 `src/GameSrv/Word/WorldServer.cs:663-667`：`(now - SearchTick) > SearchTime` ⇒
+    /// 首扫门 `src/GameSrv/Word/WorldServer.cs:792`：`(now - SearchTick) > SearchTime` ⇒
     /// 先 `SearchTick = now` 再 `SearchViewRange()`（严格大于）。
     ///
     /// 构造：ctor = 0、进图 = 800ms（模拟登录等待环把进图推后）⇒ 首个 `SearchViewRange` 必须落在
@@ -20290,7 +20290,7 @@ mod tests {
             (e.ai.body_leathery, e.ai.meat_quality)
         };
 
-        // B：oracle 手抽（`Operate.cs:722` 先 `Random(16)+5`，`:723` 再 `Random(201)+100`）。
+        // B：oracle 手抽（`src/M2Server/Player/PlayObject.Operate.cs:722-723` 先 `Random(16)+5`，`:723` 再 `Random(201)+100`）。
         let mut b = mir2_shared::rng::RandomNumber::with_seed(SEED);
         let n10 = u8::try_from(b.random_below(16) + 5).unwrap();
         let mq = u16::try_from(b.random_below(201) + 100).unwrap();
@@ -20644,7 +20644,7 @@ mod tests {
 
     /// **非玩家 `MapRoute` 阻挡（生产怪物路径）**：`monai::walk_to` → `try_step_now` 对非玩家在落点
     /// 格含 `MapRoute` 时**拒绝该步**（坐标不变）——oracle `BaseObject.Walk` 的非玩家支
-    /// （`BaseObject.cs:1548` `result = false` + `:683-688` 回滚）。
+    /// （`src/M2Server/Actor/BaseObject.cs:604` 起 `result = false` + `:684-689` 回滚）。
     ///
     /// 红检（变异牙）：把 `try_step_now` 的落点检查删掉 ⇒ 本测 `moved`/坐标断言必红。
     #[test]
@@ -20683,8 +20683,8 @@ mod tests {
     }
 
     /// `EnterAnotherMap` 的 `CellValid` 门：目标格不可走（墙）⇒ **换图失败** ⇒ 照 oracle
-    /// `PlayObject.Walk()==false`（`PlayObject.cs:1878`）上游 `WalkTo` **回滚坐标到走前格**
-    /// （`BaseObject.cs:685-688`），因 `if (result)` 不成立而**不发移动帧**（`:1911-1913`）
+    /// `PlayObject.Walk()==false`（`src/M2Server/Actor/BaseObject.cs:601` 的 `WalkTo`）**回滚坐标到走前格**
+    /// （`src/M2Server/Actor/BaseObject.cs:673-690`），因 `if (result)` 不成立而**不发移动帧**（`PlayObject.cs:1880`）
     /// ⇒ 本方法返回 `moved == false`。
     ///
     /// **为何原先写反了**：旧断言写 `moved == true`（"走一格仍成功"），是把 `step_with_route`
@@ -20730,7 +20730,7 @@ mod tests {
     }
 
     /// **`EnterAnotherMap` 对越界目标坐标的行为**：`Envirnoment.CellValid` 对**越界返回 true**
-    /// （`Envirnoment.cs:307-314`）⇒ oracle 仍进 `EnterAnotherMap`，由 `AddMapObject` 的 `CellMatch`
+    /// （`src/M2Server/Player/PlayObject.cs:3718`）⇒ oracle 仍进 `EnterAnotherMap`，由 `AddMapObject` 的 `CellMatch`
     /// 失败返回 false（`PlayObject.cs:3779-3791`）⇒ `PlayObject.Walk` 的 `result=false`
     /// （`:1878-1881`）⇒ 上游 `WalkTo` 回滚坐标（`BaseObject.cs:685-688`）、不发移动帧
     /// （`:1911-1913`）。本仓对应 `switch_map` 的 `Err(CellRejected)`；本片修的是「该 `Err` 必须
@@ -20778,7 +20778,7 @@ mod tests {
     }
 
     /// **must_fix #1 阳性对照**：目标图带 `Flag.boNEEDHOLE`（无 `ET_DIGOUTZOMBI` 事件模型）⇒
-    /// oracle `PlayObject.cs:1874` 的门**挡**下 ⇒ **不换图**，但走本身成功（`moved == true`、
+    /// oracle `PlayObject.cs:1874` 的 `GetEvent` 门**挡**下 ⇒ **不换图**，但走本身成功（moved == true、
     /// 坐标落在源图的 route 格上、无回滚、无 `MapChange`）。这正是真实数据里
     /// `D402→Q004` / `D717→R001` / `H006→H007` / `h006→H106` 等 7 条 route 的行为。
     ///
@@ -21554,7 +21554,7 @@ mod tests {
         assert!(w.entities.get(id).unwrap().add_to_mapped);
     }
 
-    /// `Entity.verify_tick` 在落图/生成时 = 当时的 `clock_ms`（`BaseObject.cs:444`）。
+    /// `Entity.verify_tick` 在落图/生成时 = 当时的 `VerifyTick`（`BaseObject.cs:444`）。
     ///
     /// 红检：把 `entity.verify_tick = self.clock_ms;` 从 `add_entity` 删掉 ⇒ 恒 0 ⇒ 时钟
     /// 从 0 直接跳到 30_200 的用例会按「已过门」刷新；本用例钉住落图时刻值。
@@ -23105,7 +23105,7 @@ mod castle_wire_tests {
 ///   `SendDefMessage(SM_LAMPCHANGEDURA, nParam1, 0, 0, 0)` ⇒
 ///   **`Recog = Dura`、`Param = 0`**（`PlayObject.Socket.cs:17` 的第 2 实参是 `nRecog`）。
 ///
-/// - `SM_BREAKWEAPON(1102)`：`AttackDir`（`PlayObject.Attack.cs:25-31`，门 `attackTarget != null`
+/// - `SM_BREAKWEAPON(1102)`：`AttackDir`（`src/M2Server/Player/PlayObject.Attack.cs:24`，门 `attackTarget != null`
 ///   与武器 `Index>0 && Desc[10]>0`）⇒ `CheckWeaponUpgrade`（`PlayObject.cs:4110`）⇒
 ///   `Index == 0` 支 `SendRefMsg(RM_BREAKWEAPON)`（`:4121`）⇒ 处理器 `:2015-2017`。
 #[cfg(test)]
@@ -24491,7 +24491,7 @@ mod weapon_durability_tests {
         // **旧期望错在哪**（卡 `openmir2-attack-battle-state` H1）：v1 断言 `p == 20` /
         // `!r.power_hit_consumed`，理由写的是「oracle 的空支只清标志、不加成」——转述错了：oracle 空支的
         // 3 臂照样加 `HitPlus`、照样置 `canHit`。这两个值在**空挥路径**上确实没人读
-        // （`_Attack(null)`（`BaseObject.Attack.cs:32-35`）与 `AttackSuccess(…, null)`（`:217-220`）
+        // （`_Attack(null)`（`src/M2Server/Player/PlayObject.Attack.cs:215`）与 `AttackSuccess(…, null)`（`:217-220`）
         // 开头就 return），但「清标志」是可观测的（下一击不再加成）——旧实现连标志都没清。
         let (p, r) = apply_get_attack_power_hit(on, 20, false);
         assert_eq!(p, 25, "空支 3 臂照样 nPower += HitPlus（oracle 文本）");
