@@ -297,6 +297,17 @@
    "entry_oid": "95ab49cbc36d74b07df915fa4a3b732dec111b53",
    "corrected_by": "comment c6906d460911f82cbdc73d9f87d3f87feb484ead",
    "note_entry_oid": "该条目的 blob oid（40 hex）；豁免键含它 ⇒ 新条目复用同一坏值不再被豁免。"
+  },
+  {
+   "principal": "openmir2-7c",
+   "thread": "openmir2-gamegate-relay-slot-release-flaky",
+   "field": "body.head",
+   "value": "083b1b82b03f0f6d8f3d9ea2a45ac37f9cf0cf9c",
+   "reason": "2026-12-10 batch17l 工具门抓到：status 条目（needs-review）body.head 为手补 40-hex，对象库不存在（真 head=083b1b82bac984fa81afd67922f41e2f1207752f，rev-parse 实测，即已合入 batch17l 的 083b1b82b）。历史条目是签名事实只登记不回写；corrects 更正条目另签（corrects 指向本条 entry_oid）。豁免只覆盖这一条本字段，不构成字段级豁免。",
+   "added_at": "2026-12-10",
+   "added_by": "opc-b9",
+   "entry_oid": "e19a8dc350f4a1330f492e0a8a76dfc0d383e8b5",
+   "note_entry_oid": "该条目的条目 oid（git rev-parse e19a8dc35）；新条目复用同一坏值仍判红。"
   }
  ],
  "grandfathered_entry_oids": [
