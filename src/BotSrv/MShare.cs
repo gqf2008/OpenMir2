@@ -708,6 +708,13 @@ namespace BotSrv
         public static string g_sDropExpOut = "";
         /// <summary>attacker 的精确 LoginId（= LoginAccount + DropExpRole）。</summary>
         public static string g_sDropExpRoleLoginId = string.Empty;
+        /// <summary>卡 `openmir2-botsrv-attacker-no-target-positioning`（P3 测具）：攻击目标选取开关。
+        /// 默认 false = 逐字节保持既有行为（固定朝向盲挥）。true 时 `DropExpSequenceTick` 每拍先按
+        /// `AttackerTarget.DecideNext` 选目标：邻格有活怪 ⇒ `CM_HIT`(Tag=指向该怪)；视野有怪 ⇒
+        /// `CM_WALK` 朝目标一步；无怪 ⇒ 不发帧等待（不消耗攻击步数）。**开关来源** =
+        /// `ArmDropExpSequence` 读环境变量 `MIR2_DROPEXP_SEEK`（语义同 ext-fields：空/0/false/off/no ⇒
+        /// 关；1/true/on/yes ⇒ 开；其它非空 ⇒ 失败关）。</summary>
+        public static bool g_boDropExpSeek = false;
 
         /// <summary>M3④ 采集面加固（判据加固 §2-2；卡 `openmir2-m3-drop-exp-wiring`；白名单 **T-57**）：
         /// 掉落项**字段级扩采**开关。默认 false = 逐字节保持既有 `drops`（每件仅 `{"name":..,"count":1}`，

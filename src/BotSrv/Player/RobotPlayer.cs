@@ -1464,6 +1464,9 @@ namespace BotSrv.Player
             // T-57 采集面加固：显式开关（默认关 ⇒ 逐字节不变）。与 rng-hook 同款 fail-closed 解析。
             MShare.g_boDropExpExtFields = MShare.ParseDropExpExtFieldsEnv(
                 System.Environment.GetEnvironmentVariable("MIR2_DROPEXP_EXT_FIELDS"));
+            // 卡 openmir2-botsrv-attacker-no-target-positioning：目标选取（邻格贴怪/视野走近/无怪等待）。
+            MShare.g_boDropExpSeek = MShare.ParseDropExpExtFieldsEnv(
+                System.Environment.GetEnvironmentVariable("MIR2_DROPEXP_SEEK"));
             _dropExpNextTick = MShare.GetTickCount() + MShare.g_nDropExpStartDelayMs;
             if (!string.IsNullOrEmpty(MShare.g_sDropExpOut))
             {
@@ -1512,12 +1515,59 @@ namespace BotSrv.Player
             }
             _dropExpNextTick = now + MShare.g_nDropExpStepMs;
             int k = _dropExpSent + 1;
+            int ax = _probeX;
+            int ay = _probeY;
+            int dir = MShare.g_nDropExpDir;
+            int tid = 0;
+            if (MShare.g_boDropExpSeek)
+            {
+                // 卡 openmir2-botsrv-attacker-no-target-positioning：按本假人视图选目标。
+                // 自坐标优先取自己的 actor（走位后跟着服务端回执更新）；找不到则用 SM_LOGON 落点。
+                Actor[] actors = PlayScene != null ? PlayScene.SnapshotActors() : new Actor[0];
+                for (int i = 0; i < actors.Length; i++)
+                {
+                    Actor a = actors[i];
+                    if (a != null && a.RecogId == _myActorId)
+                    {
+                        ax = a.CurrX;
+                        ay = a.CurrY;
+                        break;
+                    }
+                }
+                AttackerTarget.Decision dec = AttackerTarget.DecideNext(actors, _myActorId, ax, ay);
+                if (dec.Kind == AttackerTarget.ActionKind.Wait)
+                {
+                    // 无目标：不发任何帧（“目标不存在不出击杀日志”的判据面），不消耗攻击步数。
+                    MainOutMessage("M3DROPEXPSEQ {\"phase\":\"wait\",\"k\":" + k
+                        + ",\"x\":" + ax + ",\"y\":" + ay
+                        + ",\"my\":" + _myActorId + ",\"id\":\"" + MShare.DropExpEsc(LoginId) + "\"}");
+                    return;
+                }
+                if (dec.Kind == AttackerTarget.ActionKind.Seek)
+                {
+                    // 视野内有怪但不在邻格：朝目标走一步（CM_WALK 目的地=下一格；服务端裁决）。
+                    CommandMessage walk = Messages.MakeMessage(Messages.CM_WALK,
+                        HUtil32.MakeLong(dec.StepX, dec.StepY), 0, dec.Dir, 0);
+                    SendSocket(EDCode.EncodeMessage(walk));
+                    MainOutMessage("M3DROPEXPSEQ {\"phase\":\"seek\",\"k\":" + k
+                        + ",\"x\":" + ax + ",\"y\":" + ay
+                        + ",\"tx\":" + (dec.Target != null ? dec.Target.CurrX : 0)
+                        + ",\"ty\":" + (dec.Target != null ? dec.Target.CurrY : 0)
+                        + ",\"tid\":" + (dec.Target != null ? dec.Target.RecogId : 0)
+                        + ",\"dir\":" + dec.Dir
+                        + ",\"my\":" + _myActorId + ",\"id\":\"" + MShare.DropExpEsc(LoginId) + "\"}");
+                    return;
+                }
+                // Attack：Tag=指向邻格目标的 8 向（服务端 GetPoseCreate 取 Tag 前方格）。
+                dir = dec.Dir;
+                tid = dec.Target != null ? dec.Target.RecogId : 0;
+            }
             MainOutMessage("M3DROPEXPSEQ {\"phase\":\"attack\",\"k\":" + k
-                + ",\"x\":" + _probeX + ",\"y\":" + _probeY
-                + ",\"dir\":" + MShare.g_nDropExpDir + ",\"my\":" + _myActorId
+                + ",\"x\":" + ax + ",\"y\":" + ay
+                + ",\"dir\":" + dir + ",\"tid\":" + tid + ",\"my\":" + _myActorId
                 + ",\"id\":\"" + MShare.DropExpEsc(LoginId) + "\"}");
             CommandMessage msg = Messages.MakeMessage(Messages.CM_HIT,
-                HUtil32.MakeLong((short)_probeX, (short)_probeY), 0, MShare.g_nDropExpDir, 0);
+                HUtil32.MakeLong((short)ax, (short)ay), 0, dir, 0);
             SendSocket(EDCode.EncodeMessage(msg));
             _dropExpSent = k;
             if (_dropExpSent >= MShare.g_nDropExpKills)

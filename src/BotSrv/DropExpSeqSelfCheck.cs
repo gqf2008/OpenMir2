@@ -100,6 +100,11 @@ namespace BotSrv
             Check("ext-env-empty-off", !MShare.ParseDropExpExtFieldsEnv(""), "empty");
             Check("ext-env-0-off", !MShare.ParseDropExpExtFieldsEnv("0"), "0");
             Check("ext-env-OFF-off", !MShare.ParseDropExpExtFieldsEnv("OFF"), "OFF");
+            // 卡 openmir2-botsrv-attacker-no-target-positioning：`MIR2_DROPEXP_SEEK` 复用本解析，
+            // 钉死「0/false/no 一律 false」两面（大小写/空白都不放大成开）。
+            Check("ext-env-false-off", !MShare.ParseDropExpExtFieldsEnv("false")
+                && !MShare.ParseDropExpExtFieldsEnv("FALSE") && !MShare.ParseDropExpExtFieldsEnv(" False ")
+                && !MShare.ParseDropExpExtFieldsEnv("no") && !MShare.ParseDropExpExtFieldsEnv("NO"), "false/no");
             Check("ext-env-on", MShare.ParseDropExpExtFieldsEnv("1") && MShare.ParseDropExpExtFieldsEnv("true") && MShare.ParseDropExpExtFieldsEnv(" on "), "on");
             Check("ext-env-illegal-off",
                 !MShare.ParseDropExpExtFieldsEnv("maybe") && !MShare.TryParseDropExpExtFields("2", out _), "illegal-fail-closed");
