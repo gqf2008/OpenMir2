@@ -101,7 +101,7 @@ impl QueueMode {
     }
 }
 
-/// `QueryProcessList`（`PlayerDataService.cs:18`）的纯状态机。
+/// `QueryProcessList`（`PlayerDataService.cs:16`）的纯状态机。
 ///
 /// 提升目标（`LoadPlayDataMap`）不在这里：`process` 把「命中的 `(query_id, T)`」交还调用方
 /// （宿主放进提升表；测试用 `T` 模拟回包）。`T` 由调用方的 `take_reply` 闭包决定。
