@@ -175,7 +175,7 @@ impl Engine<'_, '_> {
                     if !(1..=50).contains(&n) {
                         n = 1;
                     }
-                    // `GotoLableGiveItem`（`ScriptEngine.cs:710-741`）**逐件**循环：
+                    // `GotoLableGiveItem`（`ScriptEngine.cs:690`）**逐件**循环：
                     // `IsEnoughBag()` 为真 ⇒ `CopyToUserItemFromName` + `ItemList.Add`；
                     // 为假 ⇒ 仍 `CopyToUserItemFromName`，但改走
                     // `DropItemDown(userItem, 3, false, ActorId, 0)`（落地/丢弃），**不进背包**。
@@ -637,7 +637,7 @@ impl Engine<'_, '_> {
                 // （`ExecutionProcessingSys.cs:2696`）——**先于**参数校验与字段写入。
                 // 空串/单字符 ⇒ C# 抛 `IndexOutOfRangeException`，异常从 `ScriptEngine.GotoLable`
                 // 逃出 ⇒ 整个 GotoLable 中止（含嵌套 `Goto` 逐层穿出），四个字段一个都不写；
-                // 外层 catch 只吞日志（`PlayObject.UserLogon`，`PlayObject.cs:1488-1492`）。
+                // 外层 catch 只吞日志（`PlayObject.cs:1488-1492` 的 `LogService` 两行）。
                 // Rust 不 panic；等价落点 = 置旗后直接 return。
                 // 差异仅剩「不写崩溃日志/堆栈」，登记见 `tests/parity/whitelist.md` B-108。
                 let Some(safe_flag) = info.s_param3.chars().nth(1) else {
@@ -2000,7 +2000,7 @@ impl Engine<'_, '_> {
     /// `host_npc_envir_root_add_use_date_list_deployment_form_does_not_write`）。
     fn action_of_add_use_date_list(&mut self, info: &QuestActionInfo) {
         let hum_name = self.player.chr_name();
-        // oracle `ExecutionProcessingSys.cs:5842`：`sListFileName = normNpc.Path + sParam1;`
+        // oracle `ExecutionProcessingSys.cs:2576`：`sListFileName = normNpc.Path + sParam1;`
         // `:5846`：`sListFileName = SystemShare.GetEnvirFilePath(sListFileName);`（**单参**）。
         let rel = format!("{}{}", self.npc.path(), info.s_param1);
         let Some(path) = self.envir_file_path(&rel) else {
@@ -2055,7 +2055,7 @@ impl Engine<'_, '_> {
         }
     }
 
-    /// `ActionOfUpgradeItems`（`UPGRADEITEM`，`ExecutionProcessingSys.cs:3979`）。
+    /// `ActionOfUpgradeItems`（`ExecutionProcessingSys.cs:3979`，`UPGRADEITEM` 命令）。
     ///
     /// **A27 P1**：逐行照抄 oracle，含两个怪癖——
     /// 1. **门用 `>` 而非 `>=`**（`nWhere > UseItems.Length`）：`nWhere == Length` 过门后
