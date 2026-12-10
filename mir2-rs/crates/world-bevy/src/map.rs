@@ -194,7 +194,7 @@ pub struct MapRouteSpec {
 /// `OpenMir2.Data.DoorStatus`（`src/OpenMir2/Data/DoorStatus.cs:3-7`）：**可被同组多门共享**的
 /// 可变状态（引用类型 ⇒ 同组门共享同一实例）。
 ///
-/// 与 `crates/envir/src/mapfile.rs:83-90` 的 `DoorStatus` **逐字段同型**（`open_tick` 是 `i32`
+/// 与 `mir2-rs/crates/envir/src/mapfile.rs:83-90` 的 `DoorStatus` **逐字段同型**（`open_tick` 是 `i32`
 /// 不是 `i64`——对齐 C# `int`；`crates/world-bevy` 不依赖 `crates/envir`，故此处镜像定义，由宿主搬运）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DoorStatus {
@@ -244,7 +244,7 @@ pub struct MapGrid {
     /// `Envir.Flag.SafeArea`（`MapInfo.txt` 的 `SAFE` 段）——无参 `InSafeZone()` 的真值源
     /// （内存事实：无参重载恒等于地图旗标）。由宿主按注册表逐图灌入；缺省 `false`。
     /// 消费方：主击保护 / 22 火墙（卡 `openmir2-safe-zone-flag-writepoint`）、
-    /// `GetGuildRelation` 的安全区门（`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
+    /// `GetGuildRelation` 的安全区门（`PlayObject.Base.cs:3529-3539` 的 `GetGuildRelation`；卡 `openmir2-pk-settlement`）。
     safe_area: bool,
     /// `Envir.Flag.Mine`（`MapInfo.txt` 的 `MINE` 段）——`PlayObject.Base.cs:1564`
     /// `PileStones` 里 `MakeMine()` 的地图门。宿主按注册表逐图灌入；缺省 `false`。
@@ -329,7 +329,7 @@ impl MapGrid {
 
     /// 读 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 恒等于它）。消费方：主击保护 / 22 火墙
     /// （卡 `openmir2-safe-zone-flag-writepoint`）、`GetGuildRelation` 安全区门
-    /// （`PlayObject.Base.cs:3536-3539`；卡 `openmir2-pk-settlement`）。
+    /// （`PlayObject.Base.cs:3529-3539` 的 `GetGuildRelation`；卡 `openmir2-pk-settlement`）。
     #[must_use]
     pub fn safe_area(&self) -> bool {
         self.safe_area
@@ -763,7 +763,7 @@ impl MapGrid {
     }
 
     /// 某格 `ObjList` 是否含 `CellType::MapRoute`（`BaseObject.Walk` 的非玩家支读 `CurrX/CurrY` 格，
-    /// `BaseObject.cs:1548`）。`cellSuccess=false`（越界/非 `Valid`）⇒ 恒 `false`（oracle 不进 `for`）。
+    /// `BaseObject.cs:1540-1541`）。`cellSuccess=false`（越界/非 `Valid`）⇒ 恒 `false`（oracle 不进 `for`）。
     #[must_use]
     pub fn has_map_route(&self, x: i32, y: i32) -> bool {
         let (cell, success) = self.get_cell_info(x, y);
@@ -1318,7 +1318,7 @@ mod tests {
         assert!(!g.has_map_route(99, 99), "越界不命中（oracle 不进 for）");
     }
 
-    /// `arround_door_opened`（`Envirnoment.cs:1185-1203`）：±1 Chebyshev 邻域内有**未开**门 ⇒
+    /// `arround_door_opened` ≡ oracle `ArroundDoorOpened`（`Envirnoment.cs:1185-1203`）：±1 Chebyshev 邻域内有**未开**门 ⇒
     /// `false`；门开 ⇒ `true`；距离 2 的门不影响。
     ///
     /// 红检（变异牙）：把 `<= 1` 改成 `< 1`（只判同格）⇒ `(5,4)` 门对 `(5,5)` 的断言必红；
