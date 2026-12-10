@@ -43,7 +43,7 @@ pub const SKILL_CROSSMOON: u16 = 34;
 pub const SKILL_MOOTEBO: u16 = 27;
 /// `MagicConst.SKILL_TWINBLADE`（狂风斩，`MagicConst.cs:162`）。
 pub const SKILL_TWINBLADE: u16 = 38;
-/// `MagicConst.SKILL_43`（破空剑，`MagicConst.cs:166`；`ClientSpellXY` 显式 case `:1253-1266`）。
+/// `MagicConst.SKILL_43`（破空剑，`MagicConst.cs:166`；ClientSpellXY 显式 case `:1253-1266`）。
 pub const SKILL_43: u16 = 43;
 /// `MagicArr = new UserMagic[50]`（`PlayObject.cs:1041`）。
 pub const MAGIC_ARR_LEN: usize = 50;
@@ -92,7 +92,7 @@ pub fn fill_magic_arr(arr: &mut [Option<MagicRcd>], magics: &[Option<MagicRcd>])
 /// `PlayObject.RecalcHitSpeed` 的**技能循环**（`:3681-3712`）：填 `MagicArr`（**不清空**）并返回技能被动。
 ///
 /// `rng` = `world.rng`（与其它取数同一流）。**攻杀支每次调用恰抽 1 次** `RandomByte(7-L)`
-/// （`PlayObject.cs:3706`；`Level=0` 也抽——见 `case SKILL_YEDO` 的门位）。`None` = **3b-1 过渡态**
+/// （`PlayObject.cs:3704-3706`；`Level=0` 也抽——见 `case SKILL_YEDO` 的门位）。`None` = **3b-1 过渡态**
 /// （签名/透传先落、抽数后接）：此时 `attack_skill_point_count` 保持 0，调用方**不得**在生产路径传 None。
 pub fn recalc_hit_speed_skills(
     magics: &[Option<MagicRcd>],
