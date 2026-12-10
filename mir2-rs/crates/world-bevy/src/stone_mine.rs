@@ -7,7 +7,7 @@
 //! - **字面 oracle 挖矿全死**：`AddToMapMineEvent`（`Envirnoment.cs:806-843`）的条件
 //!   `cellSuccess && !cellInfo.Valid` 恒假——`GetCellInfo`（`:322-337`）只在 in-bounds 且
 //!   `Valid` 时 `success=true` ⇒ `!Valid` 永不成立 ⇒ 恒返回 false。`StoneMineEvent` 对
-//!   `ET_MINE=2` 走的正是该分支（`StoneMineEvent.cs:31-43`；55/56/57 才走 `AddMineToEvent`），
+//!   `ET_MINE=2` 走的正是该分支（`StoneMineEvent.cs:20-43`；55/56/57 才走 `AddMineToEvent`），
 //!   `Maps.cs:439-443` 对每个 `!AddToMap` 的格 Remove(0)+Dispose ⇒ **0 个矿事件、0 次启动抽数**，
 //!   `Envir.GetEvent(front)` 恒 null，挖矿永不出矿。
 //! - **默认实现（意图读）**：按格独立 `ET_MINE`；放置判据取该方法的意图——目标格 `!Valid`
@@ -51,7 +51,7 @@ pub struct StoneMineEvent {
     pub x: i32,
     pub y: i32,
     /// `MineCount`：初值 `Random(200)+1`（`StoneMineEvent.cs:39`），每次命中 `-1`
-    /// （`PlayObject.Base.cs:1546`），见底后由 `AddStoneMine()` 回填。
+    /// （`PlayObject.Base.cs:1580-1582`），见底后由 `AddStoneMine()` 回填。
     pub mine_count: i32,
     /// `AddStoneMineTick`（`StoneMineEvent.cs:40/54`，`HUtil32.GetTickCount()`）。
     pub add_stone_mine_tick: i64,
@@ -65,7 +65,7 @@ pub struct PileStoneEvent {
     pub map_id: usize,
     pub x: i32,
     pub y: i32,
-    /// `EventParam`：ctor = 1（`PileStones.cs:10`），`AddEventParam()` 封顶 5（`:13-19`）。
+    /// `EventParam`：ctor = 1（`PileStones.cs:10`，`EventParam` 置 1），`AddEventParam()` 封顶 5（`:13-19`）。
     pub event_param: i32,
     pub open_start_ms: i64,
     pub continue_ms: i64,
@@ -474,7 +474,7 @@ impl World {
     }
 }
 
-/// `MapEvent.Run`（`MapEvent.cs:88-95`）的到期判据：`now - OpenStart > ContinueTime`（严格 `>`）。
+/// `MapEvent.Run`（`src/Modules/SystemModule/MagicEvent/MapEvent.cs:96-98`）的到期判据：`now - OpenStart > ContinueTime`（严格 `>`）。
 #[must_use]
 pub fn pile_stone_expired(ev: &PileStoneEvent, now: i64) -> bool {
     now - ev.open_start_ms > ev.continue_ms
