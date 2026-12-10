@@ -77,7 +77,7 @@ use crate::world::World;
 
 /// `Messages.RM_TURN`（`src/OpenMir2/Messages.cs:555`）——转向帧（`SM_TURN` + `SM_FEATURECHANGED`）。
 pub const RM_TURN: u16 = 10001;
-/// `Messages.RM_HIT`（`src/OpenMir2/Messages.cs:554`）——`AnimalObject.Attack` 的攻击动作帧。
+/// `Messages.RM_HIT`（`src/OpenMir2/Messages.cs:559`）——`AnimalObject.Attack` 的攻击动作帧。
 pub const RM_HIT: u16 = 10004;
 /// `Messages.RM_CHANGENAMECOLOR` = 8090；world 不依赖 protocol crate，常量值对冻结表。
 pub const RM_CHANGENAMECOLOR: u16 = 8090;
@@ -100,10 +100,10 @@ pub const RM_CHANGEFACE: u16 = 10415;
 /// `Messages.RM_10205`（`src/OpenMir2/Messages.cs:618`）——`SM_716` 帧。
 pub const RM_10205: u16 = 10205;
 /// `Messages.RM_FLYAXE`（`src/OpenMir2/Messages.cs:616`）——`DualAxeMonster.FlyAxeAttack` 的飞斧帧
-/// （`DualAxeMonster.cs:29`；`SM_FLYAXE(22)`）。
+/// （`DualAxeMonster.cs:29` 的 `RM_FLYAXE`，客户端帧 `SM_FLYAXE`）。
 pub const RM_FLYAXE: u16 = 10202;
 /// `Messages.RM_LIGHTING`（`src/OpenMir2/Messages.cs:617`）——`LightingZombi.LightingAttack`
-/// （`LightingZombi.cs:22`；`SM_LIGHTING(23)`）。
+/// （`LightingZombi.cs:22` 的 `RM_LIGHTING`，客户端帧 `SM_LIGHTING`）。
 pub const RM_LIGHTING: u16 = 10204;
 /// `Messages.RM_ALIVE`（`src/OpenMir2/Messages.cs:612`）——`BaseObject.ReAlive()`
 /// （`BaseObject.Base.cs:354-358`；`ZilKinZombi.Run` 的复生；`SM_ALIVE(27)`）。
@@ -122,8 +122,8 @@ pub const ATTACK_STRUCK_DELAY_MS: i64 = 200;
 pub const HIT_MAG_STRUCK_DELAY_MS: i64 = 200;
 /// `GasAttackMonster.GasAttack` 的 `SendStruckDelayMsg(…, 300)`（`GasAttackMonster.cs:30`）。
 pub const GAS_STRUCK_DELAY_MS: i64 = 300;
-/// `ArcherGuard.AttackTarger`（`ArcherGuard.cs:34`）/ `DualAxeMonster.FlyAxeAttack`
-/// （`DualAxeMonster.cs:28`）的延时基数：`max(|Δx|,|Δy|)*50 + 600`。
+/// `ArcherGuard.AttackTarger`（`ArcherGuard.cs:21`）/ `DualAxeMonster.FlyAxeAttack`
+/// （`DualAxeMonster.cs:27`）的延时基数：`_MAX(|Δx|,|Δy|)*50 + 600`。
 pub const GUARD_STRUCK_DELAY_BASE_MS: i64 = 600;
 
 /// `BaseObject.WalkTo` 的 `Dir → (dx, dy)`（`BaseObject.cs:601-...` 的 switch）。
@@ -160,7 +160,7 @@ pub fn turn_to(world: &mut World, actor_id: i32, dir: u8) {
     turn_to_impl(&mut world.entities, &mut world.sim, actor_id, dir)
 }
 
-/// `BaseObject.WalkTo(btDir, boFlag)`（`BaseObject.cs:601`）：**先置 `Dir`**（即使走不动也保留），
+/// `BaseObject.WalkTo(btDir, boFlag)`（`BaseObject.cs:609`）：**先置 `Dir`**（即使走不动也保留），
 /// 再尝试单步移动。返回是否真的移动（oracle 的 `result`）。
 ///
 /// `fearFire`（`BoFearFire`）在本片未建模（普通怪 false；火墙 `CanSafeWalk` 语义不在本片）。
@@ -437,7 +437,7 @@ pub fn del_target_creature(world: &mut World, actor_id: i32) {
 /// 再 `DelTargetCreat()`。
 ///
 /// 与 [`del_target_creature`] 分开：oracle 里 `ClearTargetCreat` 用于 `Run()` 的目标清理段
-/// （`BaseObject.Base.cs:111-118`）、`DelTargetCreat` 用于其它路径，两者不同源。
+/// （`BaseObject.Base.cs:563`）、`DelTargetCreat` 用于其它路径，两者不同源。
 pub fn clear_target_creature(world: &mut World, actor_id: i32, target_id: i32) {
     clear_target_creature_impl(&mut world.entities, actor_id, target_id);
 }
@@ -529,7 +529,7 @@ pub fn goto_target_xy(world: &mut World, actor_id: i32) {
     goto_target_xy_impl(&mut world.entities, &mut world.sim, actor_id)
 }
 
-/// `AnimalObject.CanMove`（`AnimalObject.cs:157-160`）：`!Ghost && !Death && Stone == 0`。
+/// `AnimalObject.CanMove`（`AnimalObject.cs:162`）：`!Ghost && !Death && Stone == 0`。
 ///
 /// `Stone` 读的是 `StatusTimeArr[PoisonState.STONE]`（`Entity::status_time[POISON_STONE]`），
 /// **不是** `BaseObject.StoneMode`：`ScultureMonster` ctor 置 `StoneMode = true` 而
@@ -829,7 +829,7 @@ pub(crate) fn animal_struck_impl<A: crate::entity::EntityAccess>(
     break_holy_seize_mode_impl(access, sim, victim_id);
 }
 
-/// `CreateMonster`（`WorldServer.MonGen.cs:507-728`）按 `monsters.Race` 选怪类；本函数给出
+/// `CreateMonster`（`WorldServer.MonGen.cs:498`）按 `monsters.Race` 选怪类；本函数给出
 /// **`ATMonster` 家族中「未覆写 `Run`」** 的 race 集——这些类直接继承 `ATMonster.Run`
 /// （`ATMonster.cs:13-24`），在 `base.Run()` 之前按时钟门调 `SearchTarget()`。
 ///
@@ -873,8 +873,8 @@ pub fn is_active_seek_race(race: u8) -> bool {
 /// `AnimalObject.Struck` 的 `if (Animal)` 门（`AnimalObject.cs:350-357`）所读 `BaseObject.Animal`
 /// 的**运行时等价物**——`Animal` 是怪种分类的函数（构造期置位，之后不再变）：
 /// - `WorldServer.MonGen.cs:518-553` 的对象初始化式：`AnimalChicken(51)`/`AnimalDeer(52)`/`AnimalWolf(53)`；
-/// - 派生类 ctor：`SpitSpider(82)`（`SpitSpider.cs:15`）/`Scorpion(84)`（`Scorpion.cs:7`）/
-///   `StickMonster(85)`（`StickMonster.cs:23`）/`GasAttackMonster(90)`（`GasAttackMonster.cs:12`）；
+/// - 派生类 ctor：`SpitSpider`（`SpitSpider.cs:12`，race 82）/`Scorpion`（`Scorpion.cs:5`，race 84）/
+///   `StickMonster`（`StickMonster.cs:13`，race 85）/`GasAttackMonster`（`GasAttackMonster.cs:9`，race 90）；
 /// - **继承**上述 ctor 且不再覆写 `Animal` 的派生：`105`/`106`（`: GasAttackMonster`）、
 ///   `114`（`: SpitSpider`；`ElfWarriorMonster` ctor 不改 `Animal`）、`132`（`: StickMonster`）。
 ///   **显式 `Animal = false` 的派生一律排除**：`107`（`CentipedeKingMonster.cs:17`）、
@@ -936,7 +936,7 @@ pub fn is_guard_unit_race(race: u8) -> bool {
 /// 该实体是否**消费** `RM_UPDATEVIEWRANGE`（= `MonsterObject.Operate` 的
 /// `RM_UPDATEVIEWRANGE` 支存在，`MonsterObject.cs:177-185`）。
 ///
-/// 排除：`GuardUnit` 家族（无该支）、`CloneMonster`（`Clone.cs:14-30` 覆写 `Operate` 且
+/// 排除：`GuardUnit` 家族（无该支）、`CloneMonster`（`Clone.cs:7-35` 覆写 `Operate` 且
 /// 恒 `return false`，不调 base）、固定 NPC/商人（`entity_cell_type` 本就不会登记成
 /// `CellType::Monster`，此处双保险）。
 #[must_use]
@@ -973,7 +973,7 @@ pub enum ClassRunBase {
     /// ② `Khazard.Run` 的毒门命中支（`Khazard.cs:32/46`；见 [`khazard_run`] 返回 `true`）；
     /// ③ `ElectronicScolpionMon.Run` 的 `TargetCret == null` 支（`ElectronicScolpionMon.cs:50-53`）；
     /// ④ `MagicMonObject.Run` 的 `Master == null` 支（`MagicMonObject.cs:40-43`）；
-    /// ⑤ `SandMobObject.Run` 的目标两轴均 `> 15` 支（`SandMobObject.cs:33-37`：`ComeDown(); return;`）。
+    /// ⑤ `SandMobObject.Run` 的目标两轴均 `> 15` 支（`SandMobObject.cs:36-39`：`ComeDown(); return;`）。
     None,
 }
 
@@ -1168,7 +1168,7 @@ fn send_ref_msg_impl<A: crate::entity::EntityAccess>(
 }
 
 /// `Messages.RM_SPACEMOVE_FIRE`（`src/OpenMir2/Messages.cs:676` = 8062）——瞬移前
-/// `SendRefMsg(RM_SPACEMOVE_FIRE, 0, 0, 0, 0, "")`（`TeleMonster.cs:20`、`Khazard.cs:28/42`）。
+/// `SendRefMsg(RM_SPACEMOVE_FIRE, 0, 0, 0, 0, "")`（`TeleMonster.cs:20` 的 `SendRefMsg`、`Khazard.cs:28/42`）。
 /// 收件人支 `PlayObject.Message.cs:1957-1966` 发 `SM_SPACEMOVE_HIDE(800)`；本层只产出
 /// [`MonsterRefMsg`]，宿主排水面归接线层（`bins/game-svr/src/lib.rs` 的 drain 尚未列
 /// 该 ident ⇒ 本车道登记为未接线项）。
@@ -2209,7 +2209,7 @@ fn run_class_base(world: &mut World, actor_id: i32, base: ClassRunBase) {
     run_class_base_impl(&mut world.entities, &mut world.sim, actor_id, base)
 }
 
-/// `StickMonster.CheckComeOut`（`StickMonster.cs:84-104`）：严格 `<` 两轴、`Death` 跳过，
+/// `StickMonster.CheckComeOut`（`StickMonster.cs:71`）：严格 `<` 两轴、`Death` 跳过，
 /// `IsProperTarget && (!HideMode || CoolEye)`。
 fn stick_check_come_out_impl<A: crate::entity::EntityAccess>(
     access: &A,
@@ -2406,7 +2406,7 @@ fn stick_monster_run(world: &mut World, actor_id: i32) {
     stick_monster_run_impl(&mut world.entities, &mut world.sim, actor_id)
 }
 
-/// `BigHeartMonster.AttackTarget`（`BigHeartMonster.cs:17-42`）。
+/// `BigHeartMonster.AttackTarget`（`BigHeartMonster.cs:15`）。
 ///
 /// 唯一取数点：`Random(Math.Abs(Hi(DC)-Lo(DC)) + 1)`（`:22`）——**先于**可见目标循环，
 /// 即使没有收件人也抽一次。
@@ -3314,7 +3314,7 @@ fn dig_out_zombi_run(world: &mut World, actor_id: i32) {
     dig_out_zombi_run_impl(&mut world.entities, &mut world.sim, actor_id)
 }
 
-/// `ScultureMonster.MeltStone`（`ScultureMonster.cs:18-24`）：
+/// `ScultureMonster.MeltStone`（`ScultureMonster.cs:17`）：
 /// `CharStatusEx = 0` → `CharStatus = GetCharStatus()` → `RM_DIGUP` → `StoneMode = false`。
 fn sculture_melt_stone_impl<A: crate::entity::EntityAccess>(
     access: &mut A,
@@ -3344,7 +3344,7 @@ fn sculture_melt_stone(world: &mut World, actor_id: i32) {
     sculture_melt_stone_impl(&mut world.entities, &mut world.sim, actor_id)
 }
 
-/// `ScultureMonster.MeltStoneAll`（`ScultureMonster.cs:26-42`）：
+/// `ScultureMonster.MeltStoneAll`（`ScultureMonster.cs:25`）：
 /// 先融自己，再 `GetMapBaseObjects(Envir, X, Y, 7)`（x 外、y 内、格内 `ObjList` 序；
 /// 过滤 `Death`/`Ghost`）对每个 `StoneMode && is ScultureMonster` 融化。
 fn sculture_melt_stone_all_impl<A: crate::entity::EntityAccess>(
@@ -3566,7 +3566,7 @@ impl World {
                     if let Some(child) = self.regen_one(spawner, req.map_id, &name, req.x, req.y) {
                         apply_make_clone(self, req.owner_id, child);
                         match source_race {
-                            // `ElfMonster.Run`（`ElfMonster.cs:70-83`）。
+                            // `ElfMonster.Run`（`ElfMonster.cs:43`）。
                             crate::entity::ACTOR_RACE_ELF_MONSTER => {
                                 if self.entities.get(child).is_some_and(|e| {
                                     e.race == crate::entity::ACTOR_RACE_ELF_WARRIORMON
@@ -3578,7 +3578,7 @@ impl World {
                                 }
                                 kick_exception(self, req.owner_id);
                             }
-                            // `ElfWarriorMonster.Run`（`ElfWarriorMonster.cs:146-157`）。
+                            // `ElfWarriorMonster.Run`（`ElfWarriorMonster.cs:112`）。
                             crate::entity::ACTOR_RACE_ELF_WARRIORMON => {
                                 let (dir, x, y) = self
                                     .entities
@@ -3646,7 +3646,7 @@ impl World {
 ///    —— `Master == null` 时 oracle 会 NRE；本仓按「不可达」跳过继承（登记）。
 /// 2. `clone.Master/MasterRoyaltyTick/SlaveMakeLevel/SlaveExpLevel` 复制；
 /// 3. `clone.RecalcAbilitys()`：base 的 `ApplySlaveLevelAbilitys` + 派生 `ResetElfMon`
-///    （`ElfMonster.cs:31-41` / `ElfWarriorMonster.cs:35-39/105-110`）；
+///    （`ElfMonster.cs:31-41` 的 `RecalcAbilitys` / `ElfWarriorMonster.cs:35-39/105-110`）；
 /// 4. `clone.Abil = OldMon.Abil`（`MonsterObject.cs:115`）：复制 [`Entity::abil`] 快照
 ///    （`Abil.DC`/`Abil.MaxHP`）。**必须**发生在第 3 步 `RecalcAbilitys()` 之后（oracle
 ///    顺序）：第 3 步用克隆自己的 `Abil`，随后的 `AppearNow` 再用源怪 `Abil` 重算
@@ -3854,7 +3854,7 @@ fn centipede_king_attack_target_impl<A: crate::entity::EntityAccess>(
     if let Some(e) = access.get_mut(actor_id) {
         e.ai.attack_tick = now;
     }
-    // `SendAttackMsg(RM_HIT, Dir, CurrX, CurrY)`（`BaseObject.Attack.cs:173` ⇒ `SendRefMsg`）。
+    // `SendAttackMsg(RM_HIT, Dir, CurrX, CurrY)`（`BaseObject.Attack.cs:175` ⇒ `SendRefMsg`）。
     send_ref_msg_impl_default(access, sim, actor_id, RM_HIT, dir as i32, x, y, 0);
     let lo = i32::from(crate::combat::lo_byte(dc));
     let hi = i32::from(crate::combat::hi_byte(dc));
@@ -5632,7 +5632,7 @@ pub fn monster_run_impl<A: crate::entity::EntityAccess>(
     };
     if !(can_move(&e) && !e.fixed_hide_mode && !e.stone_mode) {
         // oracle：外层 `if (CanMove() && ...)` 为假 ⇒ 落到函数尾的 `CheckRoyalty()`
-        // （`MonsterObject.cs:352`）与 `CrazyMode` 到期（`:353-356`）。
+        // （`MonsterObject.cs:353`）与 `CrazyMode` 到期（`:353-356`）。
         crate::slave::check_royalty_impl(access, sim, actor_id);
         crazy_mode_expiry_impl(access, sim, actor_id);
         return;
@@ -5686,7 +5686,7 @@ pub fn monster_run_impl<A: crate::entity::EntityAccess>(
                 }
                 None => {
                     if let Some(e) = access.get_mut(actor_id) {
-                        // `MonsterObject.cs:296-301`：无目标且 `Mission == false` ⇒ `TargetX = -1`。
+                        // `MonsterObject.cs:291-296`：无目标且 `Mission == false` ⇒ `TargetX = -1`。
                         e.ai.target_x = -1;
                     }
                 }
@@ -5722,7 +5722,7 @@ pub fn monster_run_impl<A: crate::entity::EntityAccess>(
     // 注：oracle 的 `AttackTarget()` 命中支（`:277-283`）与 `Master.SlaveRelax` 支（`:333-338`）
     // 会 `base.Run(); return;` 跳过本调用；两条支都已在上面提前返回（与 oracle 同）。
     crate::slave::check_royalty_impl(access, sim, actor_id);
-    // `MonsterObject.cs:353-356`：CrazyMode 到期（在 `CheckRoyalty()` 之后、`base.Run()` 之前）。
+    // `MonsterObject.cs:352`：CrazyMode 到期（在 `CheckRoyalty()` 之后、`base.Run()` 之前）。
     crazy_mode_expiry_impl(access, sim, actor_id);
 }
 
@@ -6027,7 +6027,7 @@ pub(crate) fn base_object_run_monster_impl_cached<A: crate::entity::EntityAccess
         //   }
         //
         // 两条门都是**严格 >**。`GetMonstersZenTime` 读全服 `PlayObjectCount`
-        // （`WorldServer.MonGen.cs:168-190`）⇒ 这里数 `race == Play` 的实体（宿主同口径）。
+        // （见 `PlayObjectCount`：`WorldServer.MonGen.cs:172`）⇒ 这里数 `race == Play` 的实体（宿主同口径）。
         //
         // **O(dead×N) 消除**：该计数在同一段循环内不变（依据见 [`play_object_count_impl`]），
         // 由段级循环持有缓存 ⇒ 每个到点 pass 至多做**一次** `order_ids()` 全扫，而不是每只
@@ -6129,7 +6129,7 @@ pub(crate) fn base_object_run_monster_impl_cached<A: crate::entity::EntityAccess
         r.spell_tick = spell_tick;
         r.auto_recovery_tick = now;
     }
-    // `ShowHp` 第二支（`BaseObject.cs:706-708`）：每次 `HealthSpellChanged()` 一次
+    // `ShowHp`（`BaseObject.cs:706`）第二支：每次 `HealthSpellChanged()` 一次
     // `SendRefMsg`（不去重）⇒ 逐次记录，宿主逐条广播。
     if show_hp && health_spell_calls > 0 {
         for _ in 0..health_spell_calls {
@@ -6554,7 +6554,7 @@ pub fn monster_ai_tick_impl_probed<A: crate::entity::EntityAccess>(
         // 身份门显式排除 `merchant.is_some()` 的实体（M3⑤-实现 2：商人由自己的 tick 驱动；
         // **不得**把身份门换成 race 比较——`NPC(10)` 与固定 NPC 同值、`RaceImg(50)` 与动物同值）。
         // 固定管理 NPC（`Envir/Npcs.txt`，race = `ActorRace.NPC`）同样排除：oracle 由
-        // `ProcessNpcs`（`WorldServer.Merchant.cs:118`）驱动，本仓已由 `World::npc_tick`
+        // `ProcessNpcs`（`WorldServer.Merchant.cs:120`）驱动，本仓已由 `World::npc_tick`
         // 建模（同一次序）；此处必须不跑怪物 AI（否则会用与 oracle 不同的取数路径污染
         // RNG 流，且与 `npc_tick` 双驱固定 NPC）。
         access.get(*id).is_some_and(|e| {
@@ -6677,7 +6677,7 @@ pub fn monster_ai_tick_impl_probed<A: crate::entity::EntityAccess>(
             base_object_run_monster_impl_cached(access, sim, id, &mut play_count_cache);
             continue;
         }
-        // 专用怪 `BeeQueen`/`SpiderHouseMonster` 覆写 `Run`（`BeeQueen.cs:51-79` /
+        // 专用怪 `BeeQueen`/`SpiderHouseMonster` 覆写 `Run`（`BeeQueen.cs:47` /
         // `SpiderHouseMonster.cs:45-73`）：只有 `CanMove`/`WalkTick`/`AttackTick` 三段 +
         // `base.Run()`，**不**走 `MonsterObject.Run` 的 Think/AttackTarget/GotoTargetXY/
         // Wondering/CheckRoyalty/CrazyMode 段。
@@ -7027,7 +7027,7 @@ fn sync_target_xy_or_clear(world: &mut World, actor_id: i32, target_id: i32) {
 }
 
 /// 覆写族的直通 proper 判定（oracle `IsProperTarget` = `IsAttackTarget`，
-/// `BaseObject.Base.cs:470-473`；**不**折入 death/ghost/invisible，与 `GetMovingObject(...,true)`
+/// `BaseObject.Base.cs:470-473` 的 `IsProperTarget`；**不**折入 death/ghost/invisible，与 `GetMovingObject(...,true)`
 /// 自身的 `!Ghost && !Death` 枚举门互补）。
 fn proper_for_override_impl<A: crate::entity::EntityAccess>(
     access: &A,
@@ -8235,7 +8235,7 @@ pub fn fire_monster_run(world: &mut World, actor_id: i32) {
     fire_monster_run_impl(&mut world.entities, &mut world.sim, actor_id)
 }
 
-/// `RunAway.Run`（`RunAway.cs:12-64`）——**死类**：`CreateMonster`（`WorldServer.MonGen.cs:507-728`）
+/// `RunAway.Run`（`RunAway.cs:12-64`）——**死类**：`CreateMonster`（`WorldServer.MonGen.cs:498`）
 /// 无对应 case，ctor 也不自置 `Race` ⇒ 生产不可达；本函数为「内容出现即等价」保留并**登记**。
 ///
 /// - `!Death && !Ghost`；
@@ -8531,7 +8531,7 @@ fn magic_monster_run_impl<A: crate::entity::EntityAccess>(
                     }
                 }
                 None => {
-                    // `MonsterObject.cs:296-301` 的 Mission 段（`Mission == false` ⇒ `TargetX = -1`）。
+                    // `MonsterObject.cs:291-296` 的 Mission 段（`Mission == false` ⇒ `TargetX = -1`）。
                     if let Some(e) = access.get_mut(actor_id) {
                         e.ai.target_x = -1;
                     }
@@ -8869,7 +8869,7 @@ mod tests {
         );
     }
 
-    /// **reviewer-6 的 Important 收口（`AnimalObject.cs:402`）**：`SearchTarget` 的隐藏门读的是
+    /// **reviewer-6 的 Important 收口（`AnimalObject.cs:388-410`）**：`SearchTarget` 的隐藏门读的是
     /// `HideMode`，**不是** `FixedHideMode`。
     ///
     /// - `hide_mode=true && cool_eye=false` ⇒ 不得被选为目标（oracle 的 `(!HideMode || CoolEye)` 不成立）；
@@ -9858,7 +9858,7 @@ mod tests {
     }
 
     /// W4-D + G09：`IsProperTarget(hiter)` 门（`AnimalObject.cs:344-347`）——oracle
-    /// `BaseObject.IsAttackTarget`（`BaseObject.Base.cs:382-385`）只拒 `AdminMode/StoneMode`，
+    /// `BaseObject.IsAttackTarget`（`BaseObject.Base.cs:377-387`）只拒 `AdminMode/StoneMode`，
     /// **不拒 `Death/Ghost/Invisible`**（审计 G09）。
     /// 改坏必红：删掉直通门 ⇒ AdminMode 断言红；改回折入版 ⇒ Death 断言红。
     #[test]
@@ -10313,7 +10313,7 @@ mod tests {
         );
     }
 
-    /// ①-A：`ATMonster.Run`（`ATMonster.cs:17`）的时钟门四态——race 81/83 的怪只在
+    /// ①-A：`ATMonster.Run`（`ATMonster.cs:13`）的时钟门四态——race 81/83 的怪只在
     /// `(now-SearchEnemyTick)>8000 || ((now-SearchEnemyTick)>1000 && TargetCret==null)` 时索敌。
     /// 改坏必红：去掉 `search_target` 调用 ⇒ 段 3/4（应认领却空）断言红。
     #[test]
@@ -10465,7 +10465,7 @@ mod tests {
         }
     }
 
-    /// ②-A：`AnimalObject.Struck`（`AnimalObject.cs:350-357`）——`Animal` 为真 ⇒ 恰抽 1 次
+    /// ②-A：`AnimalObject.Struck`（`AnimalObject.cs:336`）——`Animal` 为真 ⇒ 恰抽 1 次
     /// `Random(300)` 扣 `MeatQuality`。固定种子断言取数与流水位置（在索敌支之后）。
     /// 改坏必红：门恒 false（去掉 `is_animal_race`）⇒ 断言红。
     #[test]
@@ -10819,7 +10819,7 @@ mod tests {
         assert!(!e.ghost && !e.invisible, "门未到不得 MakeGhost");
     }
 
-    /// 死亡时刻由 `settle_deaths` 写 `death_tick`（`BaseObject.cs:323`）。
+    /// 死亡时刻由 `settle_deaths` 写 `death_tick`（对齐 `BaseObject.cs:215` 的 `DeathTick`）。
     #[test]
     fn death_settlement_records_death_tick() {
         let mut world = World::new(32, 32);
@@ -16138,7 +16138,7 @@ mod tests {
             // **Abil 快照钉数**（oracle 两次 `RecalcAbilitys` 的复合门）：
             // 源怪 `Abil` = `dc=0x0905` / `MaxHP=500`（上面设的源 113 值），克隆自身
             // 生成值 = `dc=0` / `MaxHP=500`（`Mb7Spawner`）。
-            // 第 1 次 Recalc（`MonsterObject.cs:113`）用克隆自身 Abil ⇒ `dc=0x0100`/`700`；
+            // 第 1 次 `RecalcAbilitys`（`MonsterObject.cs:113`）用克隆自身 Abil ⇒ `dc=0x0100`/`700`；
             // `:115` `clone.Abil = OldMon.Abil`；第 2 次（`ElfWarriorMonster.cs:20`）
             // 从源怪 Abil 重算 ⇒ `dc = 0x0905 高字节 9 + Round(3*(0.3+0.1*1)*1)=1 = 0x0A`、
             // `MaxHP = 500 + Round(500*0.4)*1 = 700`。

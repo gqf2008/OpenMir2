@@ -16,9 +16,9 @@
 //!   驱动；本模块通过 [`World::make_slave_adopt`] 接收**已生成**的怪 id 并落尾。
 //!   ——这与 ④-B 的 MonGen 接线同形（刷怪取数在宿主、状态落 `crates/world-bevy`）。
 //! - **本模块同时实现 ⑨-3 的生命周期**（卡 `openmir2-m3-pet-slave-lifecycle`）：`SlaveList` 清表
-//!   （`BaseObject.Base.cs:208-217`）、`CheckRoyalty` 叛变/到期（`MonsterObject.cs:363-397`）、
+//!   （`src/M2Server/Monster/MonsterObject.cs:363`）、`CheckRoyalty` 叛变/到期（`MonsterObject.cs:363-397`）、
 //!   主人死/幽灵的 `ProcessSlaveMutiny`/`ProcessSlaveGhost`（`PlayObject.Base.cs:331-370`）、
-//!   诱惑受奴落尾（`MagicManager.cs:753-770`）与 `GetChrColor` 色彩（`BaseObject.Base.cs:869-883`）。
+//!   诱惑受奴落尾（`src/M2Server/Actor/BaseObject.Base.cs:869`）与 `GetChrColor` 色彩（`BaseObject.Base.cs:869-883`）。
 //! - **46 分身**（`MagMakeClone`，`MagicManager.cs:1337-1341`）：`new PlayCloneObject(PlayObject)`
 //!   造的是一个**玩家型克隆体**（不入 `SlaveList`、不走 `MakeSlave`），与宝宝系统不同轴。
 //!   本模块提供 [`spawn_clone`]（实体 + 格占用门 + 静态可观测面），帧面/展示登记归宿主
@@ -82,35 +82,35 @@ pub const SKILL_46: u16 = 46;
 
 /// `Messages.RM_MASTERDIEMUTINY`（`src/OpenMir2/Messages.cs:836`）：主人死 1s 后自投递
 /// （`PlayObject.Die`/`KickException` 发，`PlayObject.Operate` 收 → `ProcessSlaveMutiny`）。
-/// 与 `crates/protocol/src/messages.rs:577` 同值（本层不依赖 `mir2-protocol`，登记数值同源）。
+/// 与 `mir2-rs/crates/protocol/src/messages.rs:579` 的 `RM_MASTERDIEGHOST` 同值（本层不依赖 mir2-protocol，登记数值同源）。
 /// `Messages.RM_MAGHEALING`（`src/OpenMir2/Grobal2.cs`；`(byte)8034 = 98`）——
 /// 治疗术的**目标自有延时**消息（`MagicManager.cs:216/:66`：`SendSelfDelayMsg(..., nPower, ..., 800)`）。
 ///
 /// P3-B2：载荷 `nParam1 = nPower`（`PlayObject.Message.cs:1619-1629` 累加 `IncHealing`）。
 pub const RM_MAGHEALING: u16 = 8034;
-/// `Messages.RM_DOOPENHEALTH`（`crates/protocol/src/messages.rs:518`；28 的 1500ms 自投递）。
+/// `Messages.RM_DOOPENHEALTH`（`mir2-rs/crates/protocol/src/messages.rs:518`；28 的 1500ms 自投递）。
 /// 与 protocol 同值（本层不依赖 `mir2-protocol`）。
 /// `RM_CHANGENAMECOLOR`（S4/MG-48 堆历史面：SetPkFlag 的 656 入统一队列）。
 pub const RM_CHANGENAMECOLOR_LOCAL: u16 = 8090;
 pub const RM_DOOPENHEALTH: u16 = 8040;
-/// `Messages.RM_TRANSPARENT`（`crates/protocol/src/messages.rs:523`；19 的 800ms 自投递）。
+/// `Messages.RM_TRANSPARENT`（`mir2-rs/crates/protocol/src/messages.rs:523`；19 的 800ms 自投递）。
 pub const RM_TRANSPARENT: u16 = 8045;
-/// `Messages.RM_MAGIC_LVEXP`（`crates/protocol/src/messages.rs:446`；共享尾的 1000ms 自投递）。
+/// `Messages.RM_MAGIC_LVEXP`（`mir2-rs/crates/protocol/src/messages.rs:446`；共享尾的 1000ms 自投递）。
 pub const RM_MAGIC_LVEXP: u16 = 10123;
-/// `Messages.RM_MAKEHOLYSEIZEMODE`（`crates/protocol/src/messages.rs:581`；16 的目标自有队列）。
+/// `Messages.RM_MAKEHOLYSEIZEMODE`（`mir2-rs/crates/protocol/src/messages.rs:581`；16 的目标自有队列）。
 pub const RM_MAKEHOLYSEIZEMODE: u16 = 60005;
-/// `Messages.RM_SPACEMOVE_SHOW2`（`crates/protocol/src/messages.rs:542`；回召 SpaceMove `nInt==1`）。
+/// `Messages.RM_SPACEMOVE_SHOW2`（`mir2-rs/crates/protocol/src/messages.rs:542`；回召 SpaceMove `nInt==1`）。
 pub const RM_SPACEMOVE_SHOW2: u16 = 8099;
-/// **P3-B4** `Messages.RM_DELAYMAGIC`（`crates/protocol/src/messages.rs:510`；8021）。
+/// **P3-B4** `Messages.RM_DELAYMAGIC`（`mir2-rs/crates/protocol/src/messages.rs:510`；8021）。
 /// 施法者自有延时消息：`BaseObject.Base.cs:711-729`。载荷
 /// `wParam = nPower, nParam1 = MakeLong(tx,ty), nParam2 = rage, nParam3 = target.ActorId`。
 pub const RM_DELAYMAGIC: u16 = 8021;
-/// **`openmir2-rm-delaypushed`** `Messages.RM_DELAYPUSHED`（`crates/protocol/src/messages.rs:520`；8043）。
+/// **`openmir2-rm-delaypushed`** `Messages.RM_DELAYPUSHED`（`mir2-rs/crates/protocol/src/messages.rs:520`；8043）。
 /// 施法者自有延时消息（`MagicManager.cs:1053`，仅 44 的推挤门通过且 `push > 0`）：
 /// `wParam = nDir, nParam1 = MakeLong(tx,ty)（不读）, nParam2 = push, nParam3 = target.ActorId`。
-/// 到点 `Operate`（`BaseObject.Base.cs:733-739`）：`target.CharPushed((byte)wParam, (byte)nParam2)`。
+/// 到点 `Operate`（`src/M2Server/Actor/BaseObject.Base.cs:610`）：`target.CharPushed((byte)wParam, (byte)nParam2)`。
 pub const RM_DELAYPUSHED: u16 = 8043;
-/// **P3-B4** `Messages.RM_POISON`（`crates/protocol/src/messages.rs:517`；8037）。
+/// **P3-B4** `Messages.RM_POISON`（`mir2-rs/crates/protocol/src/messages.rs:517`；8037）。
 /// 目标自有延时消息：`BaseObject.Base.cs:740-759`。载荷
 /// `wParam = PoisonState, nParam1 = nTime, nParam2 = caster.ActorId, nParam3 = nPoint`。
 pub const RM_POISON: u16 = 8037;
@@ -118,16 +118,16 @@ pub const RM_POISON: u16 = 8037;
 /// 9/10 穿透命中：`SendStruckDelayMsg(caster.ActorId, RM_MAGSTRUCK, 0, magPwr, 0, 0, "", 600)`
 /// （`BaseObject.cs:912`、`BaseObject.Message.cs:234-252`）。
 pub const RM_MAGSTRUCK: u16 = 8044;
-/// `Messages.RM_STRUCK`（`crates/protocol/src/messages.rs:511`；8018，`(byte)8018 = 82`）。
+/// `Messages.RM_STRUCK`（`mir2-rs/crates/protocol/src/messages.rs:511`；8018，`(byte)8018 = 82`）。
 ///
 /// `SendStruckDelayMsg` 的 7 参重载（`BaseObject.Message.cs:211-228`）把它写进
 /// `SendMessage.ActorId`（`:225`），到点后 `Operate(RM_REFMESSAGE)` 以它判「是否自投
-/// `RM_STRUCK`」（`BaseObject.Base.cs:699-710`）。
+/// `RM_STRUCK`」（`src/M2Server/Actor/BaseObject.Base.cs:610`）。
 pub const RM_STRUCK: u16 = 8018;
-/// `Messages.RM_REFMESSAGE`（`crates/protocol/src/messages.rs:439`；10101）——
+/// `Messages.RM_REFMESSAGE`（`mir2-rs/crates/protocol/src/messages.rs:439`；10101）——
 /// **7 参** `SendStruckDelayMsg` 的 `wIdent`（`BaseObject.Message.cs:211-228`）。
 /// 受击者到点 `Operate` 先 `SendRefMsg(RM_STRUCK, …)` 广播，再在 `Race != Play` 时
-/// 自投 `RM_STRUCK` 跑 `AnimalObject.Operate`（`BaseObject.Base.cs:699-710` +
+/// 自投 `RM_STRUCK` 跑 `AnimalObject.Operate`（`src/M2Server/Actor/BaseObject.Base.cs:610` +
 /// `AnimalObject.cs:114-127`）。
 pub const RM_REFMESSAGE: u16 = 10101;
 
@@ -138,18 +138,18 @@ pub const RM_MASTERDIEGHOST: u16 = 60004;
 /// `PlayObject.Die()` / `MakeGhost()` 的 `SendSelfDelayMsg(..., 1000)` 延时（`PlayObject.cs:1996/2005/3527`）。
 pub const MASTER_DIE_SELF_DELAY_MS: i64 = 1000;
 
-/// `PlayCloneObject.ChrName`（`PlayCloneObject.cs:9`）：克隆体的名字常量。
+/// `PlayCloneObject.ChrName`（`src/M2Server/Player/PlayCloneObject.cs:11`）：克隆体的名字常量。
 ///
 /// `SendRefMsg(RM_TURN, …, ChrName)`（`:17`）据此带出「Clone」名尾。
 pub const CLONE_NAME: &str = "Clone";
 
-/// `PlayObject` 构造器置 `ViewRange = 12`（`PlayObject.cs:904`；`BaseObject` 缺省 5，
+/// `PlayObject` 构造器置 `ViewRange`（`PlayObject.cs:904`，`= 12`；`BaseObject` 缺省 5，
 /// `BaseObject.cs:383`）。
 pub const PLAYER_VIEW_RANGE: i32 = 12;
 
 /// `WorldEngine.RegenMonsterByName`（`WorldServer.MonGen.cs:382-432`）的**宿主侧接缝**。
 ///
-/// oracle 在 `BaseObject.MakeSlave`（`BaseObject.cs:1190`）里同步调用 `RegenMonsterByName`
+/// oracle 在 `BaseObject.MakeSlave`（`src/M2Server/Actor/BaseObject.cs:1179`）里同步调用 `RegenMonsterByName`
 /// → `CreateMonster`，其 RNG 次序（构造链 / `cert.Dir` / 掉落预算 / `CoolEye` / 地形移位）
 /// 与 MonGen 刷怪**同一条流**。本 trait 把「造怪 + 取数」留在宿主实现里（`bins/game-svr`
 /// 用 `create_monster_oracle`，与 ④-B 同源），[`summon_slave`] 只负责选型/门/落尾。
@@ -259,7 +259,7 @@ pub fn summon_slave<S: SlaveSpawner>(
         }
         return SummonOutcome::Rejected;
     };
-    // `MakeSlave` 落尾（`BaseObject.cs:1192-1208`）。`DwRoyaltySec`（`MagicManager.cs:22`）。
+    // `MakeSlave` 落尾（`src/M2Server/Magic/MagicManager.cs:22`）。`DwRoyaltySec`（`MagicManager.cs:22`）。
     if world.make_slave_adopt(
         caster_id,
         mon_id,
@@ -473,7 +473,7 @@ fn make_word_u16(low: u16, high: u16) -> u16 {
 /// oracle 在 `BaseObject.RecalcAbilitys()` 末尾 `if (Race >= ActorRace.Animal)`
 /// （`BaseObject.Abil.cs:85-88`）调用。
 ///
-/// **为什么 `MakeSlave` 尾的 `RecalcAbilitys` 不是 no-op**：`RecalcAbilitys`（`Abil.cs:15-94`）
+/// **为什么 `MakeSlave` 尾的 `RecalcAbilitys` 不是 no-op**：`RecalcAbilitys`（`src/M2Server/Actor/BaseObject.Abil.cs:15`）
 /// 先 `WAbil = Abil.Clone()` 再把 `WAbil.HP/MP` 还原为调用前的值（`:19-23`），
 /// `AddAbil = new AddAbility()` 全 0 ⇒ `WAbil.MaxHP = Abil.MaxHP + 0`（`:70`）、
 /// `WAbil.DC = Abil.DC + 0`（`:75`），最后由本函数按 `SlaveExpLevel` 改写 `WAbil.DC` /
@@ -488,10 +488,10 @@ fn make_word_u16(low: u16, high: u16) -> u16 {
 /// `RecalcAbilitys`/伤害改过），首次调用时懒取「当前态」即 `Abil`，等价。
 ///
 /// **必须用快照而不是「当前 `dc`/`max_hp`」**：oracle 同一次 `Run` 里会连调两次
-/// `RecalcAbilitys` —— `MakeClone`（`MonsterObject.cs:113`）一次、`AppearNow`
+/// `RecalcAbilitys` —— `MakeClone`（`src/M2Server/Monster/MonsterObject.cs:100`）一次、`AppearNow`
 /// （`ElfWarriorMonster.cs:20` / `ElfMonster.cs:28`）再一次，且 `MonsterObject.cs:115`
 /// 已把 `ElfMon.Abil` 换成 `OldMon.Abil`。`RecalcAbilitys` 首行 `WAbil = Abil.Clone()`
-/// （`BaseObject.Abil.cs:19`）⇒ 第二次是 **`f(Abil)`**；若把当前 `WAbil` 当 `Abil`
+/// （`src/M2Server/Actor/BaseObject.Abil.cs:20`）⇒ 第二次是 **`f(Abil)`**；若把当前 `WAbil` 当 `Abil`
 /// 就变成 `f(f(初值))`，`dc`/`max_hp` 逐次漂移。复验向量（源 113→克隆 114、
 /// `SlaveExpLevel=1`、`OldMon.Abil.dc=0x0905`、`Abil.MaxHP=500`）：oracle 手算
 /// `dc=0x0A05(2565)`/`MaxHP=700`，旧实现得 `dc=0x0200(512)`/`MaxHP=980`
@@ -562,7 +562,7 @@ pub fn apply_slave_level_abilitys(mon: &mut EntityMut) {
 
 /// 三个派生召唤物 `RecalcAbilitys` 覆写的尾巴（oracle `base.RecalcAbilitys()` 之后调
 /// `ResetElfMon()`）：
-/// - `WhiteSkeleton.RecalcAbilitys`（`Monster/Monsters/WhiteSkeleton.cs:21-27`）：
+/// - `WhiteSkeleton.RecalcAbilitys`（`src/M2Server/Monster/Monsters/WhiteSkeleton.cs:21`）：
 ///   `NextHitTime = 3000 - SlaveMakeLevel*600`、`WalkSpeed = 1200 - SlaveMakeLevel*250`、
 ///   `WalkTick = GetTickCount() + 2000`；
 /// - `ElfMonster.RecalcAbilitys` → `ResetElfMon`（`ElfMonster.cs:31-41`）：
@@ -732,7 +732,7 @@ pub(crate) fn send_struck_delay_msg_refmessage_impl<A: crate::entity::EntityAcce
 }
 
 /// **P6b2**：8 参 `SendStruckDelayMsg` 的「目标队列 + `RM_MAGSTRUCK`」特化实现
-/// （`BaseObject.cs:912` 等调用点；怪物 AI 段的 `MagPassThroughMagic` 走这里）。
+/// （`src/M2Server/Actor/BaseObject.cs:896` 等调用点；怪物 AI 段的 `MagPassThroughMagic` 走这里）。
 pub(crate) fn send_struck_delay_msg_impl<A: crate::entity::EntityAccess>(
     access: &A,
     sim: &mut crate::world::SimState,
@@ -781,7 +781,7 @@ pub(crate) fn next_msg_order_impl(sim: &mut crate::world::SimState) -> u64 {
 }
 
 impl World {
-    /// `BaseObject.SlaveList.Count`（`BaseObject.cs:141`）——懒建列表的空表 = 0。
+    /// `BaseObject.SlaveList.Count`（`src/M2Server/Actor/BaseObject.cs:1185`）——懒建列表的空表 = 0。
     #[must_use]
     pub fn slave_count(&self, caster_id: i32) -> usize {
         self.entities
@@ -795,7 +795,7 @@ impl World {
     /// 1. `monObj.Master = this`；2. `monObj.IsSlave = true`；
     /// 3. `monObj.MasterRoyaltyTick = GetTickCount() + dwRoyaltySec*1000`；
     /// 4. `monObj.SlaveMakeLevel = (byte)nMakeLevel`、`monObj.SlaveExpLevel = (byte)nExpLevel`；
-    /// 5. `monObj.RecalcAbilitys()`（`BaseObject.cs:1197`）：base 的 `WAbil = Abil.Clone()`
+    /// 5. `monObj.RecalcAbilitys()`（`src/M2Server/Actor/BaseObject.cs:1199`）：base 的 `WAbil = Abil.Clone()`
     ///    部分在本骨架落为「按 [`Entity::abil`] 快照重置 `dc`/`max_hp`」（生成路径首次懒取
     ///    = 当前 `dc`/`max_hp`，即 `Abil`），但末尾
     ///    `if (Race >= ActorRace.Animal)` 的 [`apply_slave_level_abilitys`]
@@ -803,7 +803,7 @@ impl World {
     ///    三个派生召唤物（变异骷髅/神兽两形态）再由 [`apply_derived_slave_recalc`]
     ///    改 `WalkSpeed`/`NextHitTime`/`WalkTick`；
     /// 6. `if (WAbil.HP < WAbil.MaxHP) HP += (MaxHP - HP) / 2`（用第 5 步改过的 `MaxHP`）；
-    /// 7. `RefNameColor()`（`BaseObject.cs:730`，发 `RM_CHANGENAMECOLOR`；色彩归 ⑨-3）；
+    /// 7. `RefNameColor()`（`src/M2Server/Actor/BaseObject.cs:732`，发 `RM_CHANGENAMECOLOR`；色彩归 ⑨-3）；
     /// 8. `SlaveList.Add(monObj)`。
     ///
     /// 返回 `true` = 落尾完成（oracle 返回非 null）。
@@ -838,7 +838,7 @@ impl World {
         //    `ApplySlaveLevelAbilitys`）→ 派生覆写速度。顺序与 oracle 一致。
         apply_slave_level_abilitys(&mut mon);
         apply_derived_slave_recalc(&mut mon, now);
-        // `BaseObject.RecalcAbilitys`（`BaseObject.Abil.cs:30` 置 1、`:67` 累加
+        // `BaseObject.RecalcAbilitys`（`src/M2Server/Actor/BaseObject.Abil.cs:15` 置 1、`:67` 累加
         // `AddAbil.AntiMagic`）：宝宝/召唤物在此刻才离开 ctor 的 0，变成 `1 + AddAbil.AntiMagic`。
         // 怪物 `AddAbil` 在本骨架内为空 ⇒ **1**。普通 `MonGen` 生成路径不调 `RecalcAbilitys`
         // ⇒ 那边保持 0（`BaseObject.cs:390`）。
@@ -934,7 +934,7 @@ impl World {
                 e.y = ny;
             }
         }
-        // **MG-41**：`BaseObject.cs:1137`（`SpaceMove` `nInt==1` 回召支）——
+        // **MG-41**：`src/M2Server/Actor/BaseObject.cs:1103`（`SpaceMove` `nInt==1` 回召支）——
         // `SendRefMsg(RM_SPACEMOVE_SHOW2, Dir, CurrX, CurrY, 0, "")`；`Dir` = 奴隶自 Dir
         // （迁移不改向）。收件人 = ±SendRefMsgRange（golden cap_hit：caster/target/obs_in 各 1、
         // obs_out 零）。
@@ -977,12 +977,12 @@ pub fn slave_color_level_index(exp_level: u8) -> Option<usize> {
 //
 // ## oracle 缺陷照搬（`BUG-REPLICA`）
 //
-// 1. **色表越界门**：`GetChrColor`（`BaseObject.Base.cs:877-881`）用门 `slaveExpLevel <= SlaveMaxLevel(50)`
+// 1. **色表越界门**：`GetChrColor`（`src/M2Server/Actor/BaseObject.Base.cs:869`）用门 `slaveExpLevel <= SlaveMaxLevel(50)`
 //    去索引 15 项色表 `SlaveColor[slaveExpLevel]` ⇒ `15..=50` 会 `IndexOutOfRangeException`（latent）。
 //    Rust `get_chr_color` 用 `slice::get` 落到 `GetNameColor` 兜底（见函数注释）；正常数据不可达
 //    （召唤 `SlaveExpLevel` 来自 `SkeletonArray/DragonArray.nLevel`；`ProcessSlaveMutiny` 置 15 但
 //    同时把 `Master=null` ⇒ `GetChrColor` 走不到色表支）。
-// 2. **`MasterDieMutinySpeed == 0` 除零**：`ProcessSlaveMutiny`（`PlayObject.Base.cs:350`）
+// 2. **`MasterDieMutinySpeed == 0` 除零**：`ProcessSlaveMutiny`（`src/M2Server/Player/PlayObject.Base.cs:331`）
 //    `WalkSpeed = WalkSpeed / Config.MasterDieMutinySpeed`。C# 配置缺陷（`ServerConf.cs:521` 读的是
 //    `MasterDieMutinyPower` 键）下若 `MasterDieMutinyPower=0` ⇒ 除零异常；Rust 侧 `speed != 0` 才除
 //    （不可达分支，登记不冒充已实现）。
@@ -1336,7 +1336,7 @@ pub(crate) fn process_slave_ghost_impl<A: crate::entity::EntityAccess>(
     out
 }
 
-/// oracle `MessagePriority.Lowest`（`src/OpenMir2/Enums/MessagePriority.cs:7`，`= 255`）。
+/// oracle `MessagePriority.Lowest`（`src/OpenMir2/Enums/MessagePriority.cs:8`，`= 255`）。
 pub const MESSAGE_PRIORITY_LOWEST: u8 = 255;
 
 /// **四叉堆（.NET 8 `Arity=4`）**：与 .NET 8 `PriorityQueue<TElement, byte>`
@@ -1528,7 +1528,7 @@ pub struct SelfDelayMsg {
     pub n_param2: i32,
     /// `SendMessage.nParam3`（B3：`RM_MAGIC_LVEXP` 的 `TranPoint`；B4：`RM_POISON` 的 `nPoint`）。
     pub n_param3: i32,
-    /// `SendMessage.Msg`（`BaseObject.Message.cs:188-206` 的 `string strMsg`）。
+    /// `SendMessage.Msg`（`BaseObject.Message.cs:351` 的 `string strMsg`）。
     /// B4 的 `RM_POISON`/`RM_DELAYMAGIC` 都传 `""`；保留字段以与 oracle 结构同形（合同 §2.6）。
     pub msg: String,
     /// `SendMessage.ActorId`（`BaseObject.Message.cs:234-252` 的显式 actorId 重载）：
@@ -1546,7 +1546,7 @@ pub struct SelfDelayMsg {
     ///
     /// `SendSelfDelayMsg` / `SendStruckDelayMsg` 一律 [`MESSAGE_PRIORITY_LOWEST`]（255，
     /// `BaseObject.Message.cs:204/:222/:243`）；即时 `SendMsg(int…)` 用 **`(byte)wIdent`**
-    /// （`BaseObject.Message.cs:80`），即消息号低 8 位。`GetMessage` 未到点重入队时**强制
+    /// （`BaseObject.Message.cs:181` 的 `MsgQueue`），即消息号低 8 位。GetMessage 未到点重入队时**强制
     /// 改回 `Lowest`**（`:344/:369`）——泵实现照做。
     pub priority: u8,
 }
@@ -2066,7 +2066,7 @@ impl World {
     ///
     /// 16 的 `targetObject.SendMsg(RM_MAKEHOLYSEIZEMODE, nPower*1000, 0,0,0)`（`MagicManager.cs:1168`）
     /// 用它落到目标自己的队列：`DeliveryTime = 0`（即时），优先级 **`(byte)wIdent`**
-    /// （`BaseObject.Message.cs:80`），不是 `Lowest`。
+    /// （`BaseObject.Message.cs:181` 的 `MsgQueue`），不是 Lowest。
     pub fn send_msg_now(
         &mut self,
         actor_id: i32,
@@ -2097,7 +2097,7 @@ impl World {
             actor_ref: 0,
             deliver_at_ms: now,
             enqueue_seq,
-            // `BaseObject.Message.cs:80`：`MsgQueue.Enqueue(sendMessage, (byte)wIdent)`。
+            // `BaseObject.Message.cs:181` 的 `MsgQueue`：`Enqueue(sendMessage, (byte)wIdent)`。
             priority: ident as u8,
         });
     }
@@ -2115,7 +2115,7 @@ impl World {
     ///
     /// **照搬的 oracle 缺陷（生命周期 BUG-REPLICA 第 4 条）**：`base.MakeGhost()`（`BaseObject.Base.cs:484-497`）
     /// 已把 `Ghost = true`（`CanReAlive == false`，玩家恒如此），而 `SendSelfDelayMsg` 首行的
-    /// `if (!Ghost)` 门（`BaseObject.Message.cs:190`）随即拦截 ⇒ `RM_MASTERDIEGHOST` **永不入队**、
+    /// `if (!Ghost)` 门（`src/OpenMir2/Messages.cs:840`）随即拦截 ⇒ `RM_MASTERDIEGHOST` **永不入队**、
     /// `ProcessSlaveGhost` 是死代码。本方法逐字保留两道门（`Ghost` 已是 true ⇒ 入队为空）。
     pub fn send_master_die_ghost(&mut self, master_id: i32) {
         self.send_self_delay_msg(master_id, RM_MASTERDIEGHOST, MASTER_DIE_SELF_DELAY_MS);
@@ -2171,7 +2171,7 @@ impl World {
     ///   其它已到点项（两项场景 tick2 投次项、到点才投首项）；
     /// - `MsgQueue` 每 actor 一把（`ActorEntity.cs:21`），一个 actor 的未到点队首不影响其它 actor。
     ///
-    /// 借道 oracle `Operate`（`PlayObject.Message.cs:2116-2121`）：`RM_MASTERDIEMUTINY` ⇒
+    /// 借道 oracle `Operate`（`PlayObject.Message.cs:2123`）：`RM_MASTERDIEMUTINY` ⇒
     /// [`process_slave_mutiny`]，`RM_MASTERDIEGHOST` ⇒ [`process_slave_ghost`]。
     pub fn deliver_self_delay_msgs_with(
         &mut self,
@@ -2234,7 +2234,7 @@ impl World {
 /// ```
 ///
 /// **`GetMagStruckDamage(this, …)`** 的 `baseObject` 是 `this`（施法者）⇒ 不死系加成生效
-/// （`BaseObject.Base.cs:816`）。与目标处理 `RM_MAGSTRUCK` 时传 `null` 的那一抽不同。
+/// （`src/M2Server/Actor/BaseObject.Base.cs:620`）。与目标处理 `RM_MAGSTRUCK` 时传 `null` 的那一抽不同。
 pub(crate) fn deliver_delay_magic_impl<A: crate::entity::EntityAccess>(
     access: &mut A,
     sim: &mut crate::world::SimState,
@@ -2487,7 +2487,7 @@ pub(crate) fn deliver_self_delay_msgs_impl_with<
 
             match msg.ident {
                 RM_MAGHEALING => {
-                    // `PlayObject.Message.cs:1619-1629`：交付段 0 抽，只把 `nPower` 交宿主累加
+                    // `src/M2Server/Actor/AnimalObject.cs:169-170`：交付段 0 抽，只把 `nPower` 交宿主累加
                     // `IncHealing`（`SessionGround.recovery`）。
                     out.push(SelfDelayOutcome {
                         actor_id: msg.actor_id,
@@ -2904,18 +2904,18 @@ pub fn spawn_clone(world: &mut World, caster_id: i32, caster_dir: u8) -> Option<
     e.view_range = PLAYER_VIEW_RANGE;
     // `PlayObject` 构造器置 `WantRefMsg = true`（`PlayObject.cs:889`）。
     e.want_ref_msg = true;
-    // oracle `AddMapObject`（`Envirnoment.cs:279-284`）：成功才 `AddObject` + 置 `AddToMaped`；
+    // oracle `AddMapObject`（`src/M2Server/Maps/Envirnoment.cs:252`）：成功才 `AddObject` + 置 `AddToMaped`；
     // 失败时对象仍在 `ActorMgr`（= 本骨架 `EntityStore`）但不在图上 ⇒ `add_to_mapped` 跟 `created`。
     e.map_binding.add_to_mapped = out.created;
-    // `PlayCloneObject.cs:12` `Dir = GetBackDir(playObject.Dir)` 写的是**实体** `BaseObject.Dir`
+    // `src/M2Server/Player/PlayCloneObject.cs:14` `Dir = GetBackDir(playObject.Dir)` 写的是**实体** `BaseObject.Dir`
     // ⇒ `Entity.ai.dir`（AOI 出现帧/后续 `Turn`/存档都读它）；展示表只是投影。
     // **MG-55（面① AOI/隐藏）**：`FixedHideMode = true`（oracle `PlayObject.cs:993` ctor 置位；
     // 链：BaseObject ctor `:402` false → PlayObject ctor `:993` true → 真玩家经进图序列清除
-    // （`BaseObject.cs:2474` 等）→ **克隆体 ctor 直 `AddMapObject` 绕过清除 ⇒ 保持 true**）。
+    // （`src/M2Server/Actor/BaseObject.cs:1372` 等）→ **克隆体 ctor 直 `AddMapObject` 绕过清除 ⇒ 保持 true**）。
     // 生产 AOI 门（`aoi.rs:337/357/556/2286` = oracle `:3127`/:3214 同构）据此把克隆体从
     // 旁观者视野剔除；出生 RM_TURN 自投递零帧是同一机制（golden 负向牙已有）。
     e.fixed_hide_mode = true;
-    // `PlayCloneObject.cs:12` `Dir = GetBackDir(playObject.Dir)` 写的是**实体** `BaseObject.Dir`
+    // `src/M2Server/Player/PlayCloneObject.cs:14` `Dir = GetBackDir(playObject.Dir)` 写的是**实体** `BaseObject.Dir`
     // ⇒ `Entity.ai.dir`（AOI 出现帧/后续 `Turn`/存档都读它）；展示表只是投影。
     e.ai.dir = out.dir;
     world.entities.insert(e);
@@ -3230,7 +3230,7 @@ mod tests {
     }
 
     /// 神兽跟随形态（race=113）：`ElfMonster.RecalcAbilitys`→`ResetElfMon` 只改 `WalkSpeed`/`WalkTick`
-    /// （`ElfMonster.cs:31-41`）；`exp=0` ⇒ MaxHP/DC 不变。
+    /// （`ElfMonster.RecalcAbilitys`，`ElfMonster.cs:31-35`）；exp=0 ⇒ MaxHP/DC 不变。
     #[test]
     fn make_slave_adopt_elf_monster_speed() {
         let mut w = World::new(32, 32);
@@ -3505,11 +3505,11 @@ mod tests {
     //
     // | oracle | 语义 | Rust（`crates/world-bevy/src/slave.rs`） |
     // |---|---|---|
-    // | `BaseObject.RecallSlave`（`BaseObject.cs:1850-1876`） | `GetFrontPosition` → `nFlag=(sSlaveName==Config.Dragon, OrdinalIgnoreCase)?1:-1` → 从 `SlaveList` **末尾往前**找（Dragon 模式匹配 `Dragon`/`Dragon1`，普通名匹配 `sSlaveName`）→ `SpaceMove(Envir.MapName, nX, nY, 1)` | `World::recall_slave`（`slave.rs:584`）+ `recall_slave_target`（`:362`）|
+    // | `BaseObject.RecallSlave`（`BaseObject.cs:1850-1876`） | `GetFrontPosition` → `nFlag=(sSlaveName==Config.Dragon, OrdinalIgnoreCase)?1:-1` → 从 `SlaveList` **末尾往前**找（Dragon 模式匹配 `Dragon`/`Dragon1`，普通名匹配 `sSlaveName`）→ `SpaceMove(Envir.MapName, nX, nY, 1)` | `World::recall_slave`（`slave.rs:432`）+ `recall_slave_target`（`:362`）|
     // | `BaseObject.GetFrontPosition`（`:977-1038`） | 按 `Dir` 取前一格；越界时**原样保留**（clamp） | `magic::front_position`（`crates/world-bevy/src/magic.rs:963-989`）|
     // | `BaseObject.SpaceMove`（`:1103-1166`）本地图支 | `tempX/tempY = 正前方`；`SpaceMoveGetRandXY(Envir, ref tempX, ref tempY)` 成功 ⇒ `CurrX/Y = tempX/tempY` + `AddMapObject`；失败 ⇒ 回滚 | `recall_slave`（`:653-684`）：`found?`（失败 ⇒ `None`）；成功才 `move_object` 并回填实体 `x/y/map_id` |
     // | `BaseObject.SpaceMoveGetRandXY`（`:1040-1096`） | `n18 = Width<80 ? 3 : 10`；`n1C = Height<150 ? (Height<50 ? 2 : 15) : 50`；循环首行 `CanWalk(nX,nY,true)` 命中即返回；`nX < Width-n1C-1` ⇒ `nX += n18`，否则 `nX = Random(Width)`，且 `nY` 同段推进/`Random(Height)`；`n14++ >= 201` 放弃 | `crate::space_move::space_move_get_rand_xy`（`crates/world-bevy/src/space_move.rs:23`）逐句同构（含**自增后**判 201；2026-10-17 由 slave.rs 迁入独立模块）|
-    // | `Envirnoment.CanWalk(x,y,true)`（`Envirnoment.cs:442-486`） | `cellSuccess && cellInfo.Valid`（`boFlag=true` 不查格上对象） | `map.get_cell_info(x,y).1`（`map.rs:331-339`）：**界内且 `valid()`** 才返回 `true`，与 oracle 的 `success` 同义 |
+    // | `Envirnoment.CanWalk(x,y,true)`（`Envirnoment.cs:442-486`） | `cellSuccess && cellInfo.Valid`（`boFlag=true` 不查格上对象） | `map.get_cell_info(x,y).1`（`map.rs:630`）：**界内且 `valid()`** 才返回 `true`，与 oracle 的 `success` 同义 |
     //
     // 取数式：oracle `M2Share.RandomNumber.Random(Width/Height)` = `.NET Random.Next(int)` =
     // Rust `RandomNumber::random_below(width/height)`。
@@ -3913,7 +3913,7 @@ mod tests {
     }
 
     /// 卡 `openmir2-m3-pet-slave-masterdie-wire`：主人死 ⇒ `SendSelfDelayMsg(...,1000)`（
-    /// `PlayObject.cs:1996`）⇒ **+1000ms（虚拟时钟）**才到点投递 ⇒ 倒序逐宝宝、`Random(rate)==0`
+    /// `src/M2Server/Player/PlayObject.Base.cs:344`）⇒ **+1000ms（虚拟时钟）**才到点投递 ⇒ 倒序逐宝宝、`Random(rate)==0`
     /// 支叛变（`PlayObject.Base.cs:331-357`）。
     #[test]
     fn master_die_self_delays_1000ms_then_mutinies_in_reverse() {
@@ -4050,7 +4050,7 @@ mod tests {
         assert!(w.entities.get(slave).unwrap().ghost);
     }
 
-    /// **P3-B3 must_fix 6**：`BaseObject.Message.cs:80` 的 `SendMsg` 同样有 `if (boSend && !Ghost)`
+    /// **P3-B3 must_fix 6**：`BaseObject.Message.cs:34` 的 `SendMsg` 同样有 `if (boSend && !Ghost)`
     /// ⇒ [`World::send_msg_now`]（即时入队）对 Ghost 实体不入队（与 `SendSelfDelayMsg` 的 `:190` 同门）。
     #[test]
     fn send_msg_now_is_blocked_by_ghost_gate() {
@@ -4921,7 +4921,7 @@ mod tests {
     }
 
     /// **M-2（矩阵 §6#5）`slave_list_cleanup_all` 跳过 ghost 主人**：oracle 的清表跑在各自主人的
-    /// `Run()` 里（`BaseObject.Base.cs:208-217`），ghost 不 `Run` ⇒ 集中扫描不得替 ghost 清表。
+    /// `Run()` 里（`src/M2Server/Actor/BaseObject.Base.cs:25`），ghost 不 `Run` ⇒ 集中扫描不得替 ghost 清表。
     ///
     /// 牙：删 `.filter(|e| … && !e.ghost)` ⇒ ghost 主人的表被清（1→0）⇒ 红。
     /// 规则 19 退化输入：同场活主人必须照常清掉幽灵宝宝（`slave_list_cleanup` 本体不变）。
