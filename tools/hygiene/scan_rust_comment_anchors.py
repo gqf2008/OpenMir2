@@ -8,11 +8,18 @@
 
 判据（与 docs_anchor_gate 散文锚「紧邻反引号标识符」同源，另容表达式片段）：
   * 声明符号 = 锚前紧邻的纯标识符（`` `UserOpenInfo`（`X.cs:1-2`… ``），否则
-    锚后 60 字符内第一个反引号片段：纯标识符直接用；表达式取**最长**标识符；
+    锚后 60 字符内第一个反引号片段：纯标识符看**三态**（下）；表达式取**最长**标识符；
     `FailCount-50` 这类派生量不认；片段本身是文件锚 ⇒ INFO（不可断言）。
+  * **三态（v3，卡裁定）**：锚后纯标识符
+      ① 在 oracle `src/**/*.cs` 里存在（任意文件）⇒ 真符号：目标行含它 ⇒ GREEN，
+         否则 RED（漂移；**符号被改名/挪走也落这一态，不被 INFO 藏住**）；
+      ② oracle 全仓都不存在、但 Rust 侧（mir2-rs/**/*.rs）存在 ⇒ INFO（Rust 侧名字）；
+      ③ 两侧都不存在 ⇒ INFO（unknown-symbol，不可判）。
+    目标文件解析不到而符号 oracle 侧存在 ⇒ RED（解析失败不豁免）。
+  * `.rs` 目标的锚：符号须在该 `.rs` 文件里存在（先剥注释），否则按漂移处理。
   * 目标行/区间（1 基，闭区间）必须含声明符号（完整标识符；`.rs` 目标先剥注释）。
   * 文件解析：带 `/` 的路径按仓库根；裸文件名先试 registry base_dirs，再全仓 basename 索引。
-  * 越界 / 解析不到 / 文件多候选全不命中 ⇒ RED。
+  * 越界 / 解析不到 / 声明符号不在锚行 ⇒ RED。
 
 模式：
   python -I -B tools/hygiene/scan_rust_comment_anchors.py                # 全扫，红则 rc=1
@@ -41,7 +48,8 @@ ANCHOR = re.compile(r"`([^`\s]+?\.(?:cs|rs)):(\d+)(?:-(\d+))?`")
 BACKTICK = re.compile(r"`([^`]+)`")
 KW = set("""if else for while return continue break new var int byte bool string void get set
 public private internal protected static readonly const out ref in null true false this base
-await async using namespace class struct record interface delegate override virtual abstract""".split())
+await async using namespace class struct record interface delegate override virtual abstract
+None Ok Some""".split())
 
 SCHEMA = "openmir2.rust-comment-anchor-baseline/1"
 
@@ -53,7 +61,7 @@ def comment_part(line):
     return None
 
 
-def pick_symbol(comment, anchor_start, anchor_end, cands, resolve_lines):
+def pick_symbol(comment, anchor_start, anchor_end, cands, resolve_lines, oracle_has, rust_has, rs_target):
     """声明符号（v2，卡 openmir2-anchor-sweep-rust-comments）：
        1) 锚**前**紧邻的反引号片段（允许 `Class.Member`，取末段）——oracle 侧主语；
        2) 否则锚后 60 字符内第一个反引号片段：
@@ -75,10 +83,21 @@ def pick_symbol(comment, anchor_start, anchor_end, cands, resolve_lines):
         return None, "anchor-frag"
     if frag is not None:
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", frag):
-            # 文件解析不到 ⇒ 保持 RED（路径缺失是真缺陷）；能解析但符号不存在 ⇒ 不可判（INFO）
-            if cands and not resolve_lines(frag):
-                return None, "not-in-oracle"
-            return frag, "pure"
+            # 关键字（None/true/false…）与句中取值小写词（`open`/`point`）不是声明符号 ⇒ INFO
+            if not rs_target and frag in KW:
+                return None, "keyword"
+            if not rs_target and not re.search(r"[A-Z_]", frag):
+                return None, "lowercase-word"
+            if rs_target:
+                # .rs 目标：符号须在该 .rs 文件里存在；解析不到仍保持 RED（路径缺失）
+                if cands and not resolve_lines(frag):
+                    return None, "not-in-oracle"
+                return frag, "pure"
+            # 三态（v3）：oracle 侧存在 ⇒ 真符号（不在锚行即漂移 RED）；
+            #           只在 Rust 侧/两侧都没有 ⇒ INFO（不可判），不藏漂移也不造假红
+            if oracle_has(frag):
+                return frag, "pure"
+            return (None, "rust-side-name") if rust_has(frag) else (None, "unknown-symbol")
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*-\d+", frag):
             return None, "derived"
         if re.fullmatch(r"[^`\s]*\.[A-Za-z_]+", frag):
@@ -115,6 +134,50 @@ def scan(root, registry=None):
     root = os.path.abspath(root)
     base_dirs = load_base_dirs(registry)
     idx = build_index(root)
+
+    def _walk_files(base, exts):
+        for dp, dn, fns in os.walk(base):
+            dn[:] = sorted(d for d in dn if d not in (".git", ".worktrees", "target", "bin", "obj", "__pycache__"))
+            for f in sorted(fns):
+                if f.endswith(exts):
+                    yield os.path.join(dp, f)
+
+    oracle_files = list(_walk_files(os.path.join(root, "src"), (".cs",)))
+    rust_files = list(_walk_files(os.path.join(root, "mir2-rs"), (".rs",)))
+    _lines_cache = {}
+    _oracle_cache = {}
+    _rust_cache = {}
+
+    def _file_lines(p):
+        if p not in _lines_cache:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                raw = f.read()
+            if p.endswith(".rs"):
+                raw = strip_rust_comments(raw)  # Rust 注释里提到自己的名字不算「Rust 侧存在」
+            _lines_cache[p] = raw.splitlines()
+        return _lines_cache[p]
+
+    def _sym_present(sym, files, cache):
+        if sym in cache:
+            return cache[sym]
+        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(sym) + r"(?![A-Za-z0-9_])")
+        found = False
+        for p in files:
+            for l in _file_lines(p):
+                if pat.search(l):
+                    found = True
+                    break
+            if found:
+                break
+        cache[sym] = found
+        return found
+
+    def oracle_has(sym):
+        return _sym_present(sym, oracle_files, _oracle_cache)
+
+    def rust_has(sym):
+        return _sym_present(sym, rust_files, _rust_cache)
+
     results = []
     rs_root = os.path.join(root, "mir2-rs")
     for dp, dn, fns in os.walk(rs_root):
@@ -155,7 +218,9 @@ def scan(root, registry=None):
                                     return True
                             return False
 
-                        sym, how = pick_symbol(c, m.start(), m.end(), cand, _resolve_lines)
+                        rs_target = bool(cand) and all(x.endswith(".rs") for x in cand)
+                        sym, how = pick_symbol(c, m.start(), m.end(), cand, _resolve_lines,
+                                               oracle_has, rust_has, rs_target)
                         rec = {"rust_file": relf, "line": ln, "anchor": m.group(0),
                                "symbol": sym, "how": how, "status": "INFO", "detail": ""}
                         if sym is None:
@@ -287,6 +352,7 @@ def selftest():
     _w(os.path.join(root, "src/T/Other.cs"), "class Other {\n  int Q;\n}\n")
     _w(os.path.join(root, "mir2-rs/crates/x/target.rs"),
        "// Foo 只在注释里\npub fn real() {}\n")
+    _w(os.path.join(root, "mir2-rs/z.rs"), "pub fn rust_only_fn() {}\n")
     rs = "\n".join([
         '//! 标题',
         '/// `A.cs:2` `Foo` —— 命中',
@@ -302,6 +368,8 @@ def selftest():
         '/// `A.cs:2` `RustSideName` —— oracle 无此符号',
         '/// `A.cs:2` `Server.conf` —— 点片段是文件名',
         '/// `A.cs:2` `some prose words here` —— 无运算符',
+        '/// `A.cs:1` `Mem` —— 符号在 oracle（:5）但不在锚行 ⇒ 漂移 RED',
+        '/// `A.cs:2` `rust_only_fn` —— 只在 Rust 侧存在 ⇒ INFO',
         ''])
     _w(os.path.join(root, "mir2-rs/a.rs"), rs)
     _w(os.path.join(root, "tools/hygiene/docs_anchor_registry.toml"),
@@ -311,7 +379,7 @@ def selftest():
     by = {}
     for r in results:
         by[(r["line"], r["anchor"])] = r
-    check("锚总数=13 且代码行字符串不入扫（行6 含两个锚）", len(results) == 13, "n=%d" % len(results))
+    check("锚总数=15 且代码行字符串不入扫（行6 含两个锚）", len(results) == 15, "n=%d" % len(results))
     check("行2 绿（纯标识符）", by[(2, "`A.cs:2`")]["status"] == "GREEN")
     check("行3 红（符号不在行）", by[(3, "`A.cs:1`")]["status"] == "RED")
     check("行4 绿（锚前符号）", by[(4, "`A.cs:3`")]["status"] == "GREEN" and by[(4, "`A.cs:3`")]["symbol"] == "Bar")
@@ -321,12 +389,14 @@ def selftest():
     check("行8 INFO（.rs 目标剥注释后 oracle 无此符号）", by[(8, "`target.rs:1`")]["status"] == "INFO" and by[(8, "`target.rs:1`")]["how"] == "not-in-oracle")
     check("行9 红（文件不可解析）", by[(9, "`Nope.cs:1`")]["status"] == "RED")
     g, red, info = summarize(results)
-    check("汇总 13/3/3/7", (len(results), g, len(red), info) == (13, 3, 3, 7),
+    check("汇总 15/3/4/8", (len(results), g, len(red), info) == (15, 3, 4, 8),
           "%d/%d/%d/%d" % (len(results), g, len(red), info))
     check("行11 绿（点前缀取末段 Mem）", by[(11, "`A.cs:5`")]["status"] == "GREEN" and by[(11, "`A.cs:5`")]["symbol"] == "Mem")
-    check("行12 INFO（oracle 无此符号）", by[(12, "`A.cs:2`")]["status"] == "INFO" and by[(12, "`A.cs:2`")]["how"] == "not-in-oracle")
+    check("行12 INFO（两侧都不存在）", by[(12, "`A.cs:2`")]["status"] == "INFO" and by[(12, "`A.cs:2`")]["how"] == "unknown-symbol")
     check("行13 INFO（点片段是文件名）", by[(13, "`A.cs:2`")]["status"] == "INFO" and by[(13, "`A.cs:2`")]["how"] == "pathlike")
     check("行14 INFO（纯散文）", by[(14, "`A.cs:2`")]["status"] == "INFO" and by[(14, "`A.cs:2`")]["how"] == "prose")
+    check("行15 红（符号在 oracle 但被挪走/改名 ⇒ 漂移不豁免）", by[(15, "`A.cs:1`")]["status"] == "RED" and by[(15, "`A.cs:1`")]["symbol"] == "Mem")
+    check("行16 INFO（只在 Rust 侧存在）", by[(16, "`A.cs:2`")]["status"] == "INFO" and by[(16, "`A.cs:2`")]["how"] == "rust-side-name")
     # baseline 门：冻结→绿；新增红→红；修掉→stale 红；重冻→绿
     bl = os.path.join(tmp, "baseline.json")
     rc = cmd_freeze(root, reg, bl)
