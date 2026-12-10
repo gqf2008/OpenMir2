@@ -77,9 +77,9 @@ pub const GUILD_MSG_B_COLOR_DEFAULT: u8 = 0xFF;
 pub const GUILD_RECALL_TIME_DEFAULT: i32 = 180;
 /// 封号名长度上限（`GameSvrConf.cs:1720` 初值 16；读取点 `ServerConf.cs:498`）。
 pub const GUILD_RANK_NAME_LEN_DEFAULT: u8 = 16;
-/// 掌门人封号（`GameSvrConf.cs:1855`，`SetGuildInfo` 用）。
+/// 掌门人封号（`GameSvrConf.cs:1855` 的 `GuildChief`，`SetGuildInfo` 用）。
 pub const GUILD_CHIEF_DEFAULT: &str = "掌门人";
-/// 普通成员封号（`GameSvrConf.cs:1854`，`AddMember` 用）。
+/// 普通成员封号（`GameSvrConf.cs:1854` 的 `GuildMemberRank`，`AddMember` 用）。
 pub const GUILD_MEMBER_RANK_DEFAULT: &str = "行会成员";
 /// `GuildWarTime` 初值（`GameSvrConf.cs:1447`，注释「3 小时」）。
 pub const GUILD_WAR_TIME_DEFAULT: i32 = 10_800_000;
@@ -88,17 +88,17 @@ pub const GUILD_MEMBER_MAX_LIMIT_DEFAULT: i32 = 200;
 /// `GuildNameLen` 初值（`GameSvrConf.cs` 的 `GuildNameLen`，现网 `Server.conf` = 15）。
 pub const GUILD_NAME_LEN_DEFAULT: u8 = 15;
 
-/// `PlayObject.Operate.cs:1329` 的硬编码门：`MyGuild.RankList.Count < 400`。
+/// `PlayObject.Operate.cs:1321` 的硬编码门：`MyGuild.RankList.Count < 400`。
 pub const GUILD_RANK_LIST_LIMIT: usize = 400;
 /// `GuildInfo.cs:527` 的落盘节流：`(GetTickCount() - DwSaveTick) > 30 * 1000`。
 pub const GUILD_SAVE_THROTTLE_MS: i32 = 30_000;
 /// `GuildInfo.cs:731` 的封号名硬截断：`if (sRankName.Length > 30) sRankName = sRankName[..30]`。
 pub const GUILD_RANK_NAME_MAX: usize = 30;
-/// `GuildInfo.cs:772` 的单行成员上限：`count >= 10` 即停（`UpdateRank` 的 `while` 内计数）。
+/// `GuildInfo.cs:781` 的单行成员上限：`count >= 10` 即停（`UpdateRank` 的 `while` 内计数）。
 pub const GUILD_RANK_MEMBERS_PER_LINE: usize = 10;
 /// 普通成员封号号（`GuildInfo.cs:626/637`：`RankNo == 99`）。
 pub const GUILD_RANK_NO_MEMBER: i16 = 99;
-/// 掌门封号号（`GuildInfo.cs:467`：`RankNo = 1`）。
+/// 掌门封号号（`GuildInfo.cs:469`：`RankNo = 1`）。
 pub const GUILD_RANK_NO_CHIEF: i16 = 1;
 /// `LoadGuildFile` 的分词符：`new char[] { ' ', ',' }`（`GuildInfo.cs:207`）。
 pub const GUILD_SPLIT: [char; 2] = [' ', ','];
@@ -117,9 +117,9 @@ pub struct GuildConfig {
     pub guild_rank_name_len: u8,
     /// `[Setup] GuildNameLen`（`ServerConf.cs:499`）。
     pub guild_name_len: u8,
-    /// `[String] GuildChief`（`GameSvrConf.cs:1855`；`ServerConf` 无读取点）。
+    /// `[String] GuildChief`（`GameSvrConf.cs:1855` 的 `GuildChief`；`ServerConf` 无读取点）。
     pub guild_chief: String,
-    /// `[String] GuildMemberRank`（`GameSvrConf.cs:1854`；`ServerConf` 无读取点）。
+    /// `[String] GuildMemberRank`（`GameSvrConf.cs:1854` 的 `GuildMemberRank`；`ServerConf` 无读取点）。
     pub guild_member_rank: String,
     /// `[Setup] GuildMsgFColor`（`ServerConf.cs:335`）—— **O-1**。
     pub guild_msg_f_color: u8,
@@ -367,7 +367,7 @@ impl GuildState {
 
     /// 由 ⑧-3 的 [`GuildRecord`]（`.ini` 五键 + `.txt` 四段）物化（`GuildInfo.LoadGuild`）。
     ///
-    /// `wars` 的 `war_tick` 直接沿用解析层写入的 `now_tick`（`GuildInfo.cs:274` 加载时置本刻）。
+    /// `wars` 的 `war_tick` 直接沿用解析层写入的 now_tick（`GuildInfo.cs:287` 的 `WarTick` 加载时置本刻）。
     #[must_use]
     pub fn from_record(record: &GuildRecord) -> Self {
         let mut state = Self::new(record.name.clone());
@@ -460,13 +460,13 @@ impl GuildState {
         }
     }
 
-    /// `GuildInfo.cs:1064` 的 `Count` = `Σ RankList[*].MemberList.Count`。
+    /// `GuildInfo.cs:1065` 的 `Count` = `Σ RankList[*].MemberList.Count`。
     #[must_use]
     pub fn count(&self) -> usize {
         self.ranks.iter().map(|r| r.members.len()).sum()
     }
 
-    /// `GuildInfo.cs:1069` 的 `IsFull` = `Count >= GuildMemberMaxLimit`。
+    /// （`GuildInfo.cs:1070` 的 `GuildMemberMaxLimit`）`IsFull` = `Count >= GuildMemberMaxLimit`。
     #[must_use]
     pub fn is_full(&self, cfg: &GuildConfig) -> bool {
         self.count() >= usize::try_from(cfg.guild_member_max_limit).unwrap_or(usize::MAX)
@@ -614,7 +614,7 @@ impl GuildState {
 
     /// `GuildInfo.cs:591-621` 的 `BackupGuildFile`：清空 members/ranks/notices/wars/allies 后落盘。
     ///
-    /// oracle 末尾只调 `SaveGuildInfoFile()`、**不**调 `UpdateGuildFile`（`GuildInfo.cs:591-621`）
+    /// oracle 末尾只调 `SaveGuildInfoFile()`、**不**调 UpdateGuildFile（`GuildInfo.cs:591-621` 的 `BackupGuildFile`）
     /// ⇒ 本片**不**置 `bo_changed`/`dw_save_tick`（`.bak` 文件名由 第②片 处理）。
     pub fn backup_guild_file(&mut self) {
         for rank in &mut self.ranks {
@@ -998,7 +998,7 @@ pub fn check_guild_name(name: &str, guild_name_len: u8) -> bool {
     result
 }
 
-/// `PlayObject.Operate.cs:1283-1306` 之外的另一条文本构造：`ClientOpenGuildDlg` 的面板
+/// `PlayObject.Operate.cs:1283-1306` 的 `ClientGuildMemberList` 之外的另一条文本构造：`ClientOpenGuildDlg` 的面板
 /// （`PlayObject.Operate.cs:1229-1277`，`SM_OPENGUILDDLG(753)` 的尾）。
 ///
 /// 逐行：
@@ -1128,7 +1128,7 @@ impl GuildManager {
         None
     }
 
-    /// 存活会名（`GuildManager.cs:126-143` 的 `SaveGuildList` 输入），保持 `GuildList` 序。
+    /// 存活会名（`GuildManager.cs:124` 的 `SaveGuildList` 输入），保持 `GuildList` 序。
     #[must_use]
     pub fn names(&self) -> Vec<String> {
         self.guilds.iter().map(|g| g.name.clone()).collect()
