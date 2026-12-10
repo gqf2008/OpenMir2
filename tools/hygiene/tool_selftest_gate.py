@@ -244,6 +244,9 @@ REGISTRY = [
     # 卡 `openmir2-docs-delivery-gate`：交付文档的结构性门（hex / 表格 / 路径 / 命令期望值）。
     # 自测 38 项、离线、临时 git 仓库；<2s。
     ("docs_delivery_gate", ["tools/hygiene/docs_delivery_gate.py", "--selftest"], False),
+    # 卡 openmir2-anchor-sweep-rust-comments：Rust 注释锚全扫（v3 三态 + baseline 门）。
+    # 自测 21 例（红/绿/INFO/baseline 四态/剥注释/三态反向牙），离线 <2s。
+    ("scan_rust_comment_anchors", ["tools/hygiene/scan_rust_comment_anchors.py", "--selftest"], False),
     # 卡 `openmir2-rng-ledger-tooth-and-groups`：M3 RNG 消费者站点组表（`consumer_groups.tsv`）
     # 的自检此前**不在任何门禁里**（复审 N2）。离线、确定性：只读 TSV + 仓内 C# 源码，
     # `selftest` 27/27、rc 0/1 可判红。路径在 `mir2-rs/tests/…`（不在 `tools/`）⇒ 由 `discover()`
