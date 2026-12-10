@@ -24,7 +24,7 @@
 //!   —— 见 [`World::npc_tick`] / [`npc_run`]（200ms 节奏 + `RunTime` 门；`World::tick` 里本
 //!   `npc_tick` 排在 `merchant_tick` **之前**以对齐共享 RNG 消费序；oracle
 //!   `MerchantProcessor.ExecuteInternal` 先 `ProcessNpcs()` 后 `ProcessMerchants()`，
-//!   `MerchantProcessor.cs:28-32`）。仍**未建模**的面：① `NpcLimit` 墙钟预算断点续跑
+//!   `MerchantProcessor.cs:28-32` 的 `ProcessNpcs`）。仍**未建模**的面：① `NpcLimit` 墙钟预算断点续跑
 //!   （`WorldServer.Merchant.cs:147-151`，登记 `whitelist.md` T-64）；② `Merchant.Run` 的
 //!   `BoCanMove` 随机移动支（固定 NPC 经 `Npcs.txt` 装载 `BoCanMove` 恒 `false` ⇒ 不可达，
 //!   见 [`NpcState::can_move`]）；③ `RM_TURN`/`RM_HIT` 帧面（属 B-4 AOI 车道，本片只落抽数
@@ -63,7 +63,7 @@ pub const NPC_RUN_DELAY_MAX: i32 = 1500;
 /// 保留作 oracle 模数的具名引用（同上，权威定义在 [`crate::entity::BASE_ANIMAL_CTOR_DRAW_MODS`]）。
 pub const NPC_SEARCH_DRAW_MAX: i32 = 2000;
 
-/// `BaseObject.RunTime = 250`（`BaseObject.cs:440`）——`ProcessNpcs` 的逐 NPC `Run` 到点门。
+/// `BaseObject.RunTime = 250`（`BaseObject.cs:440` 的 `RunTime`）——`ProcessNpcs` 的逐 NPC `Run` 到点门。
 pub const NPC_RUN_TIME: i64 = 250;
 /// `MerchantProcessor` 的定时周期 200ms（`MerchantProcessor.cs:7`）。
 pub const NPC_PASS_INTERVAL_MS: i64 = 200;
@@ -100,12 +100,12 @@ pub const NPC_TYPE_CASTLE_OFFICIAL: i32 = 2;
 ///
 /// 两个调用点写的都是 `FindMerchant(id) ?? FindNpc(id)`（`PlayObject.Base.cs:688` 点击 /
 /// `PlayObject.Operate.cs:120` 菜单选择）：**第一臂一抛，第二臂永不执行**，异常穿透到
-/// `PlayObject.Run` 的 catch 被吞（`PlayObject.Message.cs:392-400`；`Ident != 0` ⇒ 不 `MakeGhost`）
+/// `PlayObject.Run` 的 catch 被吞（`PlayObject.Message.cs:392-400` 的 `MakeGhost`；`Ident != 0` ⇒ 不 `MakeGhost`）
 /// ⇒ **零帧、玩家不掉线**。所以「不存在」与「类型不符」在**帧面不可区分**，只能靠本枚举分开，
 /// 也不能把 `FindNpc` 当成「固定 NPC 的兜底」——它在这两条链上是死代码。
 ///
 /// 类型依据：`IMerchant : INormNpc : IActor`（`IMerchant.cs:6` / `INormNpc.cs:3`）；
-/// `LocalDB.LoadNpcs` 的 `switch`（`LocalDB.cs:690-698`）`0`⇒`Merchant`、`1`⇒`GuildOfficial`、
+/// `LocalDB.LoadNpcs` 的 `switch`（`LocalDB.cs:688-698`）`0`⇒`Merchant`、`1`⇒`GuildOfficial`、
 /// `2`⇒`CastleOfficial : Merchant` ⇒ **`Npcs.txt` type=1 恒 [`MerchantLookup::NotMerchant`]**。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MerchantLookup {
@@ -226,7 +226,7 @@ impl World {
     /// # 为什么需要它
     ///
     /// 隐藏脚本 NPC（`QManage`/`RobotManage`）的 ctor 抽数已在**构造段 fold**
-    /// （`GameApp.cs:184` → `LocalDB.cs:403/405`）里按 oracle 次序落账
+    /// （`GameApp.cs:184` 的 `LoadMapQuest` → `LocalDB.cs:403/405`）里按 oracle 次序落账
     /// （`CtorFoldSite::HiddenQManage/HiddenRobotManage`）。建实体时若再调 [`World::insert_npc`]，
     /// 共享 `world.rng` 会多抽 4 次 ⇒ 其后所有商人/怪物抽数错位。本入口把账本值**取用**
     /// 而不重抽（与 `insert_hidden_qfunction` 的 `run_tick` 预置同一纪律）。
@@ -284,7 +284,7 @@ impl World {
         e.map_binding.verify_tick = self.clock_ms;
         // 外观轴与 oracle 对齐（2026-10-21 复核；**订正**）：
         // `Npcs.txt` 的三种 `type` 都实例化 `Merchant` 家族——`Merchant()` ctor 置
-        // `RaceImg = ActorRace.Merchant(50)`（`Merchant.cs:84`），`GuildOfficial()`
+        // `RaceImg = ActorRace.Merchant(50)`（`Merchant.cs:84` 的 `RaceImg`），`GuildOfficial()`
         // （`GuildOfficial.cs:18`）与 `CastleOfficial : Merchant`（`CastleOfficial.cs:13`）
         // **继承同一值** ⇒ 固定 NPC 的 `RaceImg` 恒 50，**不是** type 1 专属。
         // 客户端 `GetFeature() = MakeMonsterFeature(RaceImg, MonsterWeapon, Appr)`
@@ -309,7 +309,7 @@ impl World {
 
     /// **挂图**：执行 oracle `BaseObject.Initialize()` 的挂图段
     /// `AddtoMapSuccess = !(CanWalk(CurrX,CurrY,true) && AddToMap())`；为真则按 `IsHide` 分两臂：
-    /// `AddtoMapSuccess && !IsHide ⇒ RemoveAt`（`NpCinitialize`，`WorldServer.Merchant.cs:47`）；
+    /// `AddtoMapSuccess && !IsHide ⇒ RemoveAt`（`NpCinitialize`，`WorldServer.Merchant.cs:37`）；
     /// `IsHide` ⇒ **留在世界**（隐藏脚本 NPC，部署件 `0.map` 的 `(0,0)` 是 `HighWall` ⇒
     /// `CanWalk` 假 ⇒ `AddToMap` 不执行 ⇒ 实体不在任何格 `obj_list`、不进他人 AOI）。
     ///
@@ -386,7 +386,7 @@ impl World {
 
     /// **`ProcessNpcs`**（`WorldServer.Merchant.cs:118-160`）的单线程等价物。
     ///
-    /// oracle 是 **200ms 定时线程**（`MerchantProcessor.cs:7`）+ 持久 `NpcPosition` 索引 +
+    /// oracle 是 **200ms 定时线程**（`MerchantProcessor.cs:7` 的 `MerchantProcessor`）+ 持久 `NpcPosition` 索引 +
     /// 逐 NPC `(now - RunTick) > RunTime` 门（`RunTime` = 250，`WorldServer.Merchant.cs:131`）
     /// 加墙钟预算 `(now - dwRunTick) > M2Share.NpcLimit` 断点续跑
     /// （`WorldServer.Merchant.cs:147-151`）与 Ghost 超 60s 移除（`:140-145`）。
@@ -411,7 +411,7 @@ impl World {
 
 /// **P6a2b**：`ProcessNpcs` 的 facade/段共用实现（`EntityAccess` + `SimState` 形态）。
 ///
-/// oracle 是 **200ms 定时线程**（`MerchantProcessor.cs:7`）+ 持久 `NpcPosition` 索引 +
+/// oracle 是 **200ms 定时线程**（`MerchantProcessor.cs:7` 的 `MerchantProcessor`）+ 持久 `NpcPosition` 索引 +
 /// 逐 NPC `(now - RunTick) > RunTime` 门（`RunTime` = 250，`WorldServer.Merchant.cs:131`）
 /// 加墙钟预算 `(now - NpcLimit)` 断点续跑（`WorldServer.Merchant.cs:147-151`）与 Ghost 超 60s
 /// 移除（`:140-145`）。本实现与 facade 逐句相同（见 `World::npc_tick` 的口径 1–4）。
@@ -1191,7 +1191,7 @@ mod tests {
     /// 经 `World::spawn_npc`（`insert_npc` + `attach_npc_to_map`）落图后，
     /// `search_view_range_with_updates` 必须把 NPC 放进 `visible_actors`。
     ///
-    /// 判据：oracle `PlayObject.SearchViewRange`（`src/M2Server/Player/PlayObject.cs:3125-3129`）
+    /// 判据：oracle `PlayObject.SearchViewRange`（`src/M2Server/Player/PlayObject.cs:3073`）
     /// 的过滤器为 `!Invisible && !Ghost && !FixedHideMode && !ObMode` + 左项
     /// `Race < ActorRace.Animal(50) || Master != null || WantRefMsg`（玩家 `Race = 0 < 50` 恒真）；
     /// 固定 NPC `Race = 10`、四个标志位全 false ⇒ 必可见。
@@ -1234,8 +1234,8 @@ mod tests {
     ///
     /// oracle 链路：固定 NPC 由 `ProcessNpcs`（`WorldServer.Merchant.cs:118-160`）驱动
     /// `NormNpc.Run() → base.Run()`，尾部 `BaseObject` 的 VerifyMapTime 段
-    /// （`BaseObject.Base.cs:223-228`：30s 门 ⇒ `AddTime = now`）刷新**格子时间**；
-    /// 其他非玩家观察者的 `SearchViewRange`（`BaseObject.ViewRange.cs:95`）才会按
+    /// （`BaseObject.Base.cs:223-228` 的 `VerifyMapTime`：30s 门 ⇒ `AddTime = now`）刷新**格子时间**；
+    /// 其他非玩家观察者的 SearchViewRange（`BaseObject.ViewRange.cs:95` 的 `AddTime`）才会按
     /// `now - AddTime >= 60s` 删格子项。**丢 `verify_map_time` ⇒ 守卫在 60s 后把国王的
     /// `CellObject` 逐出 ⇒ 140s 后玩家扫描看不到 NPC ⇒ 本用例红**（牙）。
     #[test]
@@ -1314,7 +1314,7 @@ mod tests {
     }
 
     /// **NormNpc ctor 常量**（`NormNpc.cs:41-50`）：`Light=2`、`AntiPoison=99`、`StickMode=true`、
-    /// `Dir=4`（`BaseObject.cs:378`，`NormNpc` 不覆写）、`CellType=Merchant`（`NormNpc.cs:50`，
+    /// `Dir=4`（`BaseObject.cs:378` 的 `Dir`，`NormNpc` 不覆写）、`CellType=Merchant`（`NormNpc.cs:50`，
     /// 由挂图落格 + [`crate::world::entity_cell_type`] 身份派生表达，不在 `Entity` 上另存字段）。
     ///
     /// **对照组**：玩家（`EntitySpawn::new` = `PlayObject` ctor 等价物）与普通怪物保持 `BaseObject`

@@ -5,14 +5,14 @@
 //! | 本模块 | oracle |
 //! | --- | --- |
 //! | [`PartyConfig`] | 组队配置（⑦-1 的 `crates/data/src/party.rs`）+ `GameSvrConf.cs:1544-1545/1844`（颜色/前缀）+ `MessageSettings.cs:215`（`JoinGroup`） |
-//! | [`PartyEvent`] + [`World::party_group_mode`] | `PlayObject.Message.cs:914-929`（`CM_GROUPMODE`） |
+//! | [`PartyEvent`] + [`World::party_group_mode`] | `PlayObject.Message.cs:912-929`（`CM_GROUPMODE`） |
 //! | [`World::party_create_group`] | `PlayObject.Operate.cs:810-845`（`ClientCreateGroup`） |
 //! | [`World::party_add_group_member`] | `PlayObject.Operate.cs:847-883`（`ClientAddGroupMember`，`GroupMembers.Count > Max` **严格大于** `:855`） |
 //! | [`World::party_del_group_member`] | `PlayObject.Operate.cs:885-909`（`ClientDelGroupMember`） |
 //! | [`World::party_del_member`] | `PlayObject.cs:5126-5156`（`DelMember` + `CancelGroup`）+ `PlayObject.Base.cs:1339-1369`（`CancelGroup`/`SendGroupMembers`） |
 //! | [`World::party_leave_group`] | `PlayObject.cs:5177-5183`（`LeaveGroup`） |
 //! | [`World::party_group_close`] | `PlayObject.Operate.cs:787-808`（`ClientGroupClose`） |
-//! | [`World::party_run_tick`] | `PlayObject.Message.cs:704-719`（`Run()` 每 tick 清死亡成员 / 团长死亡散组） |
+//! | [`World::party_run_tick`] | `PlayObject.Message.cs:704-719` 的 `GroupOwner`（`Run()` 每 tick 清死亡成员 / 团长死亡散组） |
 //! | [`World::party_join_group`] | `PlayObject.Base.cs:2418-2422`（`JoinGroup`） |
 //! | [`World::party_send_group_members`] | `PlayObject.Base.cs:1353-1369`（`SendGroupMembers`） |
 //! | [`World::party_send_group_text`] | `PlayObject.cs:5185-5197`（`SendGroupText`） |
@@ -29,7 +29,7 @@
 //!
 //! 三条 `RM_*` 的优先级字节（`(byte)ident`）：
 //! - `RM_GROUPCANCEL(10140)` ⇒ `156`（`PlayObject.cs:5182`）
-//! - `RM_SYSMESSAGE(11004)` ⇒ `252`（`BaseObject.cs:1682` 的 `SysMsg`）
+//! - `RM_SYSMESSAGE(11004)` ⇒ `252`（`BaseObject.cs:1588` 的 `SysMsg`）
 //! - `RM_GROUPMESSAGE(11005)` ⇒ `253`（`PlayObject.cs:5193`）
 //!
 //! 出队映射（`PlayObject.Message.cs:1697-1724` / `:1848-1850`）：
@@ -37,7 +37,7 @@
 //! `RM_GROUPCANCEL ⇒ SM_GROUPCANCEL(666)`；三者尾均为 `EDCode.EncodeString`（`SendSocket(ClientMsg, ...)`）。
 //!
 //! ## 已接线：`Die()` 的死亡退组（F-1 收口）
-//! oracle `PlayObject.Die()`（`src/M2Server/Player/PlayObject.cs:1964-1978`）在置 `Death` 后判
+//! oracle `PlayObject.Die()`（`src/M2Server/Player/PlayObject.cs:1964-1978` 的 `Die`）在置 `Death` 后判
 //! `if (GroupOwner != 0) groupOwnerPlay.DelMember(this)`（`:1975-1977`）⇒ 死亡者立即退组；
 //! 团长死亡 ⇒ 逐成员 `LeaveGroup()` 后整组散。本仓在 `world.rs::settle_deaths`（`hp==0` 的
 //! 写入点，即 oracle `Die()` 的等价处）调用 [`World::party_del_member`]，事件落
@@ -72,11 +72,11 @@ pub const PARTY_GROUP_MSG_F_COLOR_DEFAULT: u8 = 0xC4;
 pub const PARTY_GROUP_MSG_B_COLOR_DEFAULT: u8 = 0xFF;
 /// `MessageSettings.cs:215` 的 `JoinGroup`（`StringConf.cs:223` 的 `[String] JoinGroupMsg` 覆盖点）。
 pub const PARTY_JOIN_GROUP_MSG_DEFAULT: &str = "{0} 已加入小组.";
-/// `PlayObject.cs:5179` 的 `LeaveGroup` 文案（**硬编码**，非配置）。
+/// `PlayObject.cs:5177` 的 `LeaveGroup` 文案（**硬编码**，非配置）。
 pub const PARTY_EXIT_GROUP_MSG: &str = "{0} 已经退出了本组.";
-/// `PlayObject.Base.cs:1341` 的 `CancelGroup` 文案（**硬编码**，非配置）。
+/// `PlayObject.Base.cs:1339` 的 `CancelGroup` 文案（**硬编码**，非配置）。
 pub const PARTY_CANCEL_GROUP_MSG: &str = "你的小组被解散了.";
-/// `PlayObject.Operate.cs:804` 的 `ClientGroupClose` 团长分支文案（**硬编码**）。
+/// `PlayObject.Operate.cs:787` 的 `ClientGroupClose` 团长分支文案（**硬编码**）。
 pub const PARTY_LEADER_CLOSE_MSG: &str = "如果你想退出，使用编组功能（删除按钮）";
 
 /// `SystemShare.FunctionNPC.GotoLable(this, "@GroupClose", false)`（`Operate.cs:806`）。
@@ -114,7 +114,7 @@ pub struct PartyConfig {
     pub group_msg_b_color: u8,
     /// `[String] JoinGroupMsg`（`StringConf.cs:223`；`{0}` = 加入者 `ChrName`）。
     pub join_group_msg: String,
-    /// `[Setup] RedMsgFColor`（`ServerConf.cs:333`）—— `ClientGroupClose` 团长提示的 `SysMsg(Red)` 用。
+    /// `[Setup] RedMsgFColor`（`ServerConf.cs:333` 的 `RedMsgFColor`）—— `ClientGroupClose` 团长提示的 `SysMsg(Red)` 用。
     pub red_msg_f_color: u8,
     /// `[Setup] RedMsgBColor`（`ServerConf.cs:334`）—— 同上。
     pub red_msg_b_color: u8,
@@ -578,7 +578,7 @@ impl World {
                 },
             );
         }
-        // oracle `Operate.cs:806`：`GroupOwner != 0`（上面已早退滤除 0）⇒ 两条分支后都触发
+        // oracle `PlayObject.Operate.cs:806` 的 `FunctionNPC`：`GroupOwner != 0`（上面已早退滤除 0）⇒ 两条分支后都触发
         // `FunctionNPC.GotoLable(this, "@GroupClose", false)`（脚本说词经 `RM_MERCHANTSAY` 排队，
         // 优先级字节 1 ⇒ 排在本方法的其它排队帧之前）。
         em.later(
@@ -590,7 +590,7 @@ impl World {
         );
     }
 
-    /// `PlayObject.Message.cs:914-929` 的 `CM_GROUPMODE` 支。
+    /// `PlayObject.Message.cs:912-929` 的 `CM_GROUPMODE` 支。
     ///
     /// `param2 == 0` ⇒ `ClientGroupClose()`；否则 `AllowGroup = true`。随后按 `AllowGroup` 发
     /// `SM_GROUPMODECHANGED`（`param` = 1/0）。
@@ -680,7 +680,7 @@ impl World {
         for ev in self.party_send_group_members(actor) {
             em.now(ev);
         }
-        // oracle `Operate.cs:843`：成功路径尾 `FunctionNPC.GotoLable(this, "@GroupCreate", false)`。
+        // oracle `PlayObject.Operate.cs:843`：成功路径尾 `FunctionNPC.GotoLable(this, "@GroupCreate", false)`。
         em.later(
             PRIO_RM_MERCHANTSAY,
             PartyEvent::GotoLabel {
@@ -841,7 +841,7 @@ impl World {
         em.finish()
     }
 
-    /// `PlayObject.Message.cs:704-719` 的每 tick 清理（oracle `Run()` 的组队段）。
+    /// `PlayObject.Message.cs:704-719` 的 `GroupOwner` 每 tick 清理（oracle `Run()` 的组队段）。
     ///
     /// ① `GroupOwner != 0` 且团长缺失/`Death`/`Ghost` ⇒ 本侧 `GroupOwner = 0`；
     /// ② `GroupOwner == ActorId`（团长本人）⇒ 从尾到头移除 `Death`/`Ghost` 的成员。

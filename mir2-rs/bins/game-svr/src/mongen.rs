@@ -6,9 +6,9 @@
 //! 1. **配置**：oracle `Server.conf` 的 8 个键 → [`mir2_world_bevy::mongen::MonGenConfig`]
 //!    （`ServerConf.cs:21/53/54/63/64/66/636/637`，缺省 = `GameSvrConf.cs` 构造值）；
 //! 2. **加载**：`MapLoader::load_mon_gen`（`LocalDB.cs:501`）→ 运行时条目 + 末尾哨兵标志
-//!    （`LocalDB.cs:570-590`，`Some(_) ⇒ sentinel_present = true`）；
-//! 3. **分组/分片**：`initialize_monster`（`WorldServer.MonGen.cs:30-114`）；
-//! 4. **每 tick 驱动**：`step_threads`（`WorldServer.MonGen.cs:192-253` 的单线程串行版）；
+//!    （`LocalDB.cs:570-590` 的 `CreateMonGenInfoThreadMap`，`Some(_) ⇒ sentinel_present = true`）；
+//! 3. **分组/分片**：initialize_monster（`WorldServer.MonGen.cs:30-114` 的 `InitializeMonster`）；
+//! 4. **每 tick 驱动**：step_threads（`WorldServer.MonGen.cs:192-253` 的 `ProcessMonsters` 的单线程串行版）；
 //! 5. **`CreateMonster` 回调**（`WorldServer.MonGen.cs:498-810`）的 **RNG 取数次序**：**构造链取数**（`draw_monster_construct`：`BaseObject`/`AnimalObject`/`MonsterObject`/… 各层 ctor + switch 内联 51/52/53/95/96/97）→ `Dir = RandomByte(8)` → `MonGetRandomItems`（掉落预算）→ `Random(100) < CoolEyeCode` → 地形移位。
 //!
 //! **实体类的行为面**（`ChickenDeer`/`AtMonster`/守卫…的 AI）属承接卡 `openmir2-m3-monster-ai-tick`；本层负责「取数次序 + 构造抽落实体 + 落到世界」。
@@ -75,7 +75,7 @@ fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
 /// 逐键锚点：`ServerConf.cs:53`（`[Server] MonLimit`）、`:54`（`[Server] ZenLimit`）、
 /// `:63`（`[Server] UserFull`）、`:64`（`[Server] ZenFastStep`）、`:66`（`[Server] RegenMonstersTime`）、
 /// `:636`（`[Setup] ProcessMonsterInterval`）、`:637`（`[Setup] ProcessMonsterMultiThreadLimit`，
-/// `ReadWriteByte`）、`[Setup] GenMonRate`（`GameSvrConf.cs:334` 的字段；`ServerConf` 读它）。
+/// `ReadWriteByte`）、`[Setup] GenMonRate`（`GameSvrConf.cs:334` 的 `MonGenRate` 字段；`ServerConf` 读它）。
 ///
 /// 缺省值 = [`MonGenConfig::default`]（= `GameSvrConf` 构造值，见 `crates/world-bevy/src/mongen.rs` 模块头）。
 ///
@@ -175,7 +175,7 @@ impl MonsterTable {
         self.rows.iter().find(|m| m.name.eq_ignore_ascii_case(name))
     }
 
-    /// `GetMonRace`（`WorldServer.cs:167-174`）：未命中 = `-1`。
+    /// `GetMonRace`（`WorldServer.cs:175`）：未命中 = `-1`。
     #[must_use]
     pub fn race_of(&self, name: &str) -> i16 {
         self.get(name).map_or(-1, |m| i16::from(m.race))
@@ -236,7 +236,7 @@ pub trait MonsterSink {
     /// （非 `Ghost`/非 `Death`/非 `FixedHideMode`/非 `ObMode`）。
     fn can_walk(&self, map_name: &str, x: i32, y: i32) -> bool;
 
-    /// `MonGetRandomItems`（`WorldServer.MonGen.cs:441-488`）：在给定随机流上预算掉落。
+    /// `MonGetRandomItems`（`WorldServer.MonGen.cs:439`）：在给定随机流上预算掉落。
     fn budget_drops(&mut self, rng: &mut RandomNumber, mon_name: &str) -> (i32, Vec<DropItem>);
 
     /// 登记怪物并返回 actor id（`null` ⇒ 生成失败，`RegenMonsters` 普通支据此 `return false`）。
@@ -860,10 +860,10 @@ impl MonsterSink for WorldMonsterSink<'_> {
             // （`:750`）后行 ⇒ race 92 的 `oldWalkTime/oldHitTime` 必须取到 DB 值
             // （部署 race 92 的 `WALK_SPD = 400`，不是构造缺省 1400）。
             //
-            // oracle `ApplyMonsterAbility`（`WorldServer.MonGen.cs:907-908`）的其余两项
+            // oracle `ApplyMonsterAbility`（`WorldServer.MonGen.cs:880`）的其余两项
             // `WalkStep/WalkWait`（**Lane A 缺口 3**）：数据层 `loaders.rs:293-294` 已读
             // （`WalkStep = MAX(1, …)`、`WaLkWait` 原样），这里按 oracle 同点写入实体。
-            // 消费端 `monai.rs:3310-3345`：`WalkCount > WalkStep` ⇒ 清零 + `WalkWaitLocked`
+            // 消费端 `monai.rs:5669-5671`：`walk_count > walk_step` ⇒ 清零 + `WalkWaitLocked`
             // + `WalkWaitTick = now`。缺表（`info == None`）时 oracle 的 `ApplyMonsterAbility`
             // 在 `MonGen.cs:882-885` 直接 return ⇒ 保持构造函数缺省 0/0，不得无条件落默认值。
             if let Some(m) = info {
@@ -883,13 +883,13 @@ impl MonsterSink for WorldMonsterSink<'_> {
         // `ApplyMonsterAbility` 不做任何事（`WorldServer.MonGen.cs:880-882`），`cert` 仍被构造；
         // 本仓缺表 ⇒ 无 feature 输入，保持不登记（与玩家的“无展示表 ⇒ 跳过”同口径）。
         if let Some(mon) = info {
-            // `ApplyMonsterAbility`（`WorldServer.MonGen.cs:896-897`）：`Abil.MP = 0`、
+            // `ApplyMonsterAbility`（`WorldServer.MonGen.cs:880`）：`Abil.MP = 0`、
             // `Abil.MaxMP = monster.MP`。HP 已在生成路径写入，这里补齐 MP 上限
             // （缺表时 oracle 不动能力⇒保持 0）。
             if let Some(e) = self.world.entities.get_mut(id) {
                 e.vitals.mp = 0;
                 e.vitals.max_mp = mon.mp;
-                // `ApplyMonsterAbility`（`WorldServer.MonGen.cs:889`）：`Appr = monster.Appr`。
+                // `ApplyMonsterAbility`（`WorldServer.MonGen.cs:880`）：`Appr = monster.Appr`。
                 // 唯一行为消费点 = `ElfWarriorMonster.AttackTarget` 的 704/706/708 形态门。
                 e.appearance.appr = mon.appr;
             }
@@ -1252,7 +1252,7 @@ mod tests {
     // | oracle（行号，实读） | Rust（本文件，行号，实读） | 判定 |
     // | --- | --- | --- |
     // | `:751` `if (cert.AddtoMapSuccess)`——`Initialize()`（`BaseObject.Base.cs:17-21`）置真当且仅当
-    //   `Envir.CanWalk(x,y,true)` 为假；`AddToMap()`（`BaseObject.cs:1370`）⇔ `AddMapObject`
+    //   `Envir.CanWalk(x,y,true)` 为假；`AddToMap()`（`BaseObject.cs:1372`）⇔ `AddMapObject`
     //   （`Envirnoment.cs:252-294`，界内且 `Valid`）与 `CanWalk(...,true)`（`Envirnoment.cs:442-451`）
     //   同条件 ⇒ `AddtoMapSuccess == !CanWalk(x,y,true)` | `:499` `if !sink.cell_walkable_ignore_actors(map_name, cx, cy)`；
     //   sink 侧 `cell_walkable(...,true)`（`:645-663`）= `get_cell_info(x,y).1` = 界内且 `Valid` | 同构 |
@@ -1547,7 +1547,7 @@ mod tests {
 
     /// **复验 MB-2 F2**：`DualAxeMonster` 家族（87/93/104）在 `MonsterObject` 抽
     /// `3000 + Random(2000)` 之后，派生 ctor **常量覆盖** `SearchTime = 3000`
-    /// （`DualAxeMonster.cs:78`；`ThornDarkMonster`/`ArcherMonster` 继承该 ctor）。
+    /// （`DualAxeMonster.cs:78` 的 `SearchTime`；`ThornDarkMonster`/`ArcherMonster` 继承该 ctor）。
     ///
     /// 牙：去掉 `d.search_time = 3000` ⇒ 本用例红（会保留抽出的 3000..4999）。
     #[test]
@@ -1937,7 +1937,7 @@ mod tests {
         assert_eq!(d.status, 0);
         assert_eq!(d.name_color, downlink::MONSTER_NAME_COLOR);
         assert_eq!(d.show_name, downlink::gbk("稻草人"));
-        // `ApplyMonsterAbility`（`WorldServer.MonGen.cs:889`）：`Appr = monster.Appr`。
+        // `ApplyMonsterAbility`（`WorldServer.MonGen.cs:880`）：`Appr = monster.Appr`。
         assert_eq!(
             world.entities.get(id).unwrap().appr,
             0x3344,
