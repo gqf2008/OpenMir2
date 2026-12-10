@@ -24,7 +24,7 @@
 //!   `Abil.Level <= CanShoutMsgLevel`）；全过后写 `ShoutMsgTick`，**不投递任何帧**（见下 NRE）。
 //!
 //! **喊话 `!` 的意图投递（卡 `openmir2-oracle-defect-chat-abil` A03）**：oracle 的 `CryCry`
-//! （`src/GameSrv/Word/WorldServer.cs:755-764`）对每个收件人调 `SendMsg(null, RM_CRY, …)`，
+//! （`src/GameSrv/Word/WorldServer.cs:884-895`）对每个收件人调 `SendMsg(null, RM_CRY, …)`，
 //! `BaseObject.SendMsg` 在 `ActorId = baseObject.ActorId`（`src/M2Server/Actor/BaseObject.Message.cs:154`）
 //! 抛 `NullReferenceException`，被 `ProcessSayMsg` 的 `catch` 吞掉并记 `LogService.Error`
 //! （`src/M2Server/Player/PlayObject.Chat.cs:222-226`）⇒ oracle 字面行为 = **零帧**（`whitelist.md` T-118）。
@@ -36,7 +36,7 @@
 //! `MIR2_ORACLE_DEFECTS=literal`（[`mir2_shared::oracle_defects::OracleDefects`]）复刻字面：零帧 +
 //! 仅当收件人非空时记一条 ERR（oracle 进循环才会抛）。`FilterSendMsg` 支（`PlayObject.Chat.cs:195`）
 //! 本仓未建模，不在本卡范围；行会战比分的第二处 `CryCry`（`PlayObject.Message.cs:544`）与
-//! 死代码 `HearMsg`（`BaseObject.cs:1427`）只登记、不动。
+//! 死代码 `HearMsg`（`BaseObject.cs:1423-1427`）只登记、不动。
 //! `BanShout` 唯一写点是 GM 命令/跨服 `SwitchData`（未移植）⇒ 恒 true
 //! （`PlayObject.cs:1006`），本仓不建模该门。
 //!
@@ -47,7 +47,7 @@
 //! **2026-12-05 订正（卡 `openmir2-chat-parity`）**：旧版本段把 `@` 命令系统也列为「仍未接」——
 //! 该条已过时（`@` 在 `ProcessUserLineMsg` 里先于 `ProcessSayMsg` 分流，本仓已接入，见
 //! `lib.rs::handle_gm_command`）。同批接入：`SayMsgTime/SayMsgCount/DisableSayMsg` 频率门
-//! （[`say_flood_step`]；`PlayObject.Chat.cs:117-141`）、`SayMsgMaxLen` 截断（[`truncate_say`]；
+//! （[`say_flood_step`]；`PlayObject.Chat.cs:117-141` 的 `SayMsgTime`）、`SayMsgMaxLen` 截断（[`truncate_say`]；
 //! `:113-116`）、地图 `boNOCHAT` 门（`:141`）。**`SendRefMsgTick` 的 500ms 收件人缓存
 //! 已接入（T-287 C2 批 1 #7）**：普通说词的观察者集合经 `ref_msg_cache::targets`（冷路径 `<= 12`
 //! 格；同窗命中改用 `< 11` 格），两者只在**恰好 11/12 格**的近邻上收件人集合不同。
@@ -546,7 +546,7 @@ pub fn cry_text(chr_name: &[u8], say: &[u8]) -> Vec<u8> {
     v
 }
 
-/// `RM_CRY` 投递产生的帧（`PlayObject.Message.cs:1712` 的 `RM_CRY` 支）：
+/// `RM_CRY` 投递产生的帧（`PlayObject.Message.cs:1711-1712` 的 `RM_CRY` 支）：
 /// `SM_HEAR(40)`、`Recog = processMsg.ActorId`（= `CryCry` 的 `baseObject.ActorId`；维修后
 /// 传**说话者**，见模块头与 [`mir2_shared::oracle_defects`]）、`Param=MakeWord(f_color, b_color)`、
 /// `Tag=0`、`Series=1`、尾 `EncodeString("(!)"+ChrName+": "+sText)`。
