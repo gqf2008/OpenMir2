@@ -17,7 +17,7 @@
 //!   `2`⇒`CastleOfficial`；**其余值 `npc` 保持 `null` ⇒ 整行跳过（不 AddQuestNpc）**；
 //! - `:700-708` 逐字段：`MapName`=mapName、`CurrX`=`StrToInt16(cX,0)`、`CurrY`=`StrToInt16(cY,0)`、
 //!   `ChrName`=chrName、`NpcFlag`=`StrToInt16(flag,0)`、`Appr`=`(ushort)StrToInt(appr,0)`——
-//!   随后 `SystemShare.WorldEngine.AddQuestNpc(npc)`（`:708`）→ `QuestNpcList.Add`（`WorldServer.cs:1924-1927`）；
+//!   随后 `SystemShare.WorldEngine.AddQuestNpc(npc)`（`:708`）→ `QuestNpcList.Add`（`WorldServer.cs:2074-2076`）；
 //! - `:655-713` 整个方法**无 try/catch**：解析异常（如 `GetValidStrCap` 的 `CaptureString`
 //!   越界）会穿透 `LoadNpcs` ⇒ 本模块以逐行 `Result` 承载，宿主按 oracle 语义消费。
 //!
