@@ -153,13 +153,13 @@ async fn conn_task(server: Arc<Server>, db: Arc<Db>, sock: TcpStream, peer: Stri
         };
         // 卡 `openmir2-db6000-request-probe`：queue_ms 只覆盖「body 读完→进入 process」，
         // 真正的排队在 game-svr→6000 的 socket 缓冲里（模块头口径）；关闭态零成本。
-        let t_read_done = db6000probe::enabled().then(std::time::Instant::now);
+        let t_read_done = db6000probe::active().then(std::time::Instant::now);
         let started = db6000probe::begin(t_read_done);
         let sql_before = started.map_or(0, |_| db.round_trips());
-        // ident/chr 是 task-local，出了 `scope` 就取不到 ⇒ 在 scope 内一并带出。
-        let (outcome, probe_ctx) = db6000probe::scope(async {
+        // ident/chr/sql 计数都是 task-local，出了 `scope` 就取不到 ⇒ 在 scope 内一并带出。
+        let (outcome, probe_ctx, sql_ctx) = db6000probe::scope(async {
             let outcome = process(&server, &db, &tx, &request).await;
-            (outcome, db6000probe::ctx())
+            (outcome, db6000probe::ctx(), db6000probe::sql_ctx())
         })
         .await;
         if let Some((t0, queue_ms)) = started {
@@ -170,6 +170,8 @@ async fn conn_task(server: Arc<Server>, db: Arc<Db>, sock: TcpStream, peer: Stri
                 queue_ms,
                 db6000probe::ms_since(t0),
                 db.round_trips().saturating_sub(sql_before),
+                sql_ctx.0,
+                db6000probe::commit_ms(sql_ctx.1),
                 outcome.is_ok(),
             );
         }
