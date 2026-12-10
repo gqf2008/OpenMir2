@@ -1,4 +1,4 @@
-//! 「空 `HomeMap` 的新角色 ⇒ 出生点地图」——oracle `WorldServer.cs:250-260` + `GetHomeInfo`
+//! 「空 `HomeMap` 的新角色 ⇒ 出生点地图」——oracle `WorldServer.cs:254-262` + `GetHomeInfo`
 //! （`WorldServer.cs:1405-1428`）的 1:1 归因与实现。
 //!
 //! # 为什么需要它（缺陷现场）
@@ -26,7 +26,7 @@
 //!
 //! ⇒ 空 `CurMap` **不是**拒绝条件；两侧不等价的是 Rust 缺了这条「空 `HomeMap` ⇒ 出生点」回落。
 //!
-//! `GetHomeInfo`（`WorldServer.cs:1405-1428`）：
+//! `GetHomeInfo`（`WorldServer.cs:1534-1558`）：
 //!
 //! ```text
 //! if (M2Share.StartPointList.Count > 0)
@@ -38,14 +38,14 @@
 //! ```
 //!
 //! ⇒ 空表时 `HomeX = Config.HomeY`、`HomeY` 保持调用方初值 `0`（调用点
-//! `WorldServer.cs:252-253` 写 `short homeX = 0; short homeY = 0;`）。**硬约束③：1:1 照抄该笔误，
+//! `WorldServer.cs:260-261` 写 `short homeX = 0; short homeY = 0;`）。**硬约束③：1:1 照抄该笔误，
 //! 不登记偏离**——现网 `StartPoint.txt` 非空 ⇒ 不可达，用例只作保护。
 //!
 //! # RNG 抽数账本（M3 固定种子两侧同序列的前提）
 //!
 //! oracle 在这条路径上**同序消费 3 抽**（owner `784be562` / `020acba0`）：
 //! `GetHomeInfo` 在 `StartPointList.Count > StartPointSize` 时抽 **1×`Random(StartPointSize)`**
-//! （否则 0 抽），随后 `GetRandHomeX`/`GetRandHomeY`（`WorldServer.cs:1409-1417`）各抽 **1×`Random(3)`**。
+//! （否则 0 抽），随后 `GetRandHomeX`/`GetRandHomeY`（`WorldServer.cs:1560-1567`）各抽 **1×`Random(3)`**。
 //! 本宿主用 `crates/world-bevy::World.rng`（`mir2_shared::rng::RandomNumber`，D2 的同种子注入口）
 //! **按同序同次抽**——少抽会让**后续 RNG 流偏移 3 抽**（M3②③ 的固定种子攻击序列会对不上）。
 //! 真实 `E:/MirServer/M2GameSvr/Envir/StartPoint.txt` 前 `StartPointSize`(=2) 条的 `MapName` 都是 `0`
@@ -87,7 +87,7 @@ impl HomeFallback {
     /// 非空但 `Count <= StartPointSize` ⇒ `I = 0`（**0 抽**）；空 ⇒ `Config.HomeMap` + 照抄笔误后的 HomeX/HomeY（详见下，0 抽）。
     ///
     /// 注意 oracle 形参 `Job` **完全未被使用**（不是按职业取）。空表分支照抄 oracle 笔误
-    /// （`WorldServer.cs:1425-1426`：`nX = Config.HomeX; nX = Config.HomeY;`）⇒ `HomeX = Config.HomeY`、
+    /// （`WorldServer.cs:1553-1555`：`nX = Config.HomeX; nX = Config.HomeY;`）⇒ `HomeX = Config.HomeY`、
     /// `HomeY` 保持调用方初值 `0`（`:252-253` 的 `short homeY = 0`）。
     #[must_use]
     pub fn get_home_info(&self, rng: &mut RandomNumber) -> (String, i16, i16) {
@@ -125,7 +125,7 @@ impl HomeFallback {
     }
 
     /// 与 [`Self::new_human_spawn`] 同一条路径，但**同时返回出生点原坐标** `(map, HomeX, HomeY, CurrX, CurrY)`：
-    /// `MakeSaveRcd`（`WorldServer.cs:1256-1258`）要写 `HomeMap/HomeX/HomeY`，而不只是 `CurrX/CurrY`。
+    /// MakeSaveRcd（`WorldServer.cs:1256-1258`）要写 `HomeMap/HomeX/HomeY`，而不只是 `CurrX/CurrY`。
     /// 抽数次序/次数与上面完全一致（只能调 `get_home_info` 一次）。
     #[must_use]
     pub fn new_human_spawn_with_home(
@@ -142,7 +142,7 @@ impl HomeFallback {
 
 /// 读 `<base>/<envir_dir>/StartPoint.txt`，**消费 `crates/envir::startpoint` 的新加载器**。
 ///
-/// oracle `LocalDB.LoadStartPoint`（`LocalDB.cs:832-867`）：
+/// oracle `LocalDB.LoadStartPoint`（`LocalDB.cs:822-867`）：
 /// - `File.Exists` 假 ⇒ 整段跳过（返回空表，**不**报错），`GetHomeInfo` 落到 `Config.HomeMap`；
 /// - 存在但读取失败 ⇒ `LoadFromFile` 抛出、调用点无 try/catch ⇒ **启动期 fail-closed**。
 ///   旧实现 `Err(_) => Vec::new()` 会静默吞掉读取失败（与 oracle 不符）；接线后改为 `Err` 上抛。

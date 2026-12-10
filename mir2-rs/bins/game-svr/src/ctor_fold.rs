@@ -20,14 +20,14 @@
 //! | `Orphan*Npc` | 恒 3 | `GameApp.cs:85/86/87` |
 //! | `MapCheckQuest` | `MapInfo` 的 `CHECKQUEST` 出现次数（`MapLoader::count_map_info_check_quests`） | `GameApp.cs:124` → `Maps.cs:454` |
 //! | `MapQuestRow` | `MapQuest.txt` 有效行数（`MapQuestLoad::quests.len()`） | `GameApp.cs:184` → `MapQuestManager.cs:40` |
-//! | `Hidden*` | 隐藏脚本 NPC 中件/目录存在者（`MapQuestLoad::hidden_npcs`） | `GameApp.cs:184` 尾 → `LocalDB.cs:268/210/312` |
+//! | `Hidden*` | 隐藏脚本 NPC 中件/目录存在者（`MapQuestLoad::hidden_npcs`） | `GameApp.cs:184` 尾 → `LoadMapQuest`（LocalDB.cs:268/210/312） |
 //!
 //! ## 已核的「不抽数」邻居（本片登记，实读 oracle 源码）
 //!
 //! `GameApp.cs:88-93` 的其余启动期构造者**不抽 RNG**（⇒ 不构成构造段阻塞）：`ItemSystem`
-//! （`GameItemSystem.cs:15-18` 只 `new List<StdItem>()`）、`GuildMgr`（`GuildManager.cs:14-17`）、
-//! `CastleMgr`（`CastleManager.cs:16-19`）、`EventMgr`（`EventManager.cs:12-16`）各自 ctor 只建表、
-//! `MapMgr` **无显式 ctor**（`MapManager.cs:8-18` 只有字段初始化器）、`WorldServer`
+//! （`GameItemSystem.cs:15-18` 只 `new List<StdItem>()`）、`GuildManager`（`GuildManager.cs:14-17`）、
+//! `CastleManager`（`CastleManager.cs:16-19`）、`EventManager`（`EventManager.cs:12-16`）各自 ctor 只建表、
+//! `MapMgr` **无显式 ctor**（`MapManager.cs:8-18` 只有字段初始化器）、WorldServer
 //! （`WorldServer.cs:63-95` 只建表 + 读 `GetTickCount`）。`GameApp.cs:55/56/57` 的
 //! `GameCommandSystem`（`CommandSystem.cs:19-22` 只 `new GameCmdConf` → `ConfigFile.Load`，
 //! 该文件 0 处 `RandomNumber`）、`AuthenticationService`（`AuthenticationService.cs:15-20`）、
@@ -50,7 +50,7 @@
 //! 把账本第 1 抽交给 `game_svr::merchant::insert_hidden_qfunction` 当 `RunTick`（不重抽）。
 //! 反向核对：`GameApp.cs`/`AppService.cs`/`AppServer.cs`/`TimedService.cs`/`ServerHost.cs`/
 //! `FrnEngn.cs`/`GeneratorProcessor.cs` 全文 **0 处** `RandomNumber` ⇒ 启动段除上述屏障 A 外
-//! 无其它 RNG 消费者（`GameShare.cs:83` 的 `GetRandpmRoute` 是运行期选网关，不在启动段）。
+//! 无其它 RNG 消费者（`GameShare.cs:81-83` 的 `GetRandpmRoute` 是运行期选网关，不在启动段）。
 
 use mir2_envir::{MapLoader, QuestNpcRecord};
 use mir2_world_bevy::{

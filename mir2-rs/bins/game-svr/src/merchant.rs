@@ -61,7 +61,7 @@ pub struct MerchantScriptSeed {
     pub x: i16,
     pub y: i16,
     pub price_rate: i32,
-    /// `Merchant.ScriptList`（`Merchant.LoadMerchantScript`，`Merchant.cs:1089-1095`）。
+    /// `Merchant.ScriptList`（`Merchant.LoadMerchantScript`，`Merchant.cs:1096-1102`）。
     pub scripts: Vec<ScriptInfo>,
 }
 
@@ -317,7 +317,7 @@ pub fn load_merchant_spawns_filtered(
 ///    `BaseObject.cs:439`）⇒ 先正序 [`mir2_world_bevy::World::merchant_ctor_run_delay`] 把每条构造抽
 ///    落定（取数次序 = 文件行序）；
 /// 2. `MerchantList` 由 `AddMerchant` **正序**追加，`MerchantInitialize`
-///    （`WorldServer.Merchant.cs:8`）的 `for (i = Count-1; i >= 0; i--)` **不重排它**，
+///    （`WorldServer.Merchant.cs:8-10`）的 `for (i = Count-1; i >= 0; i--)` **不重排它**，
 ///    `ProcessMerchants`（`:68`）又从 `MerchantPosition` 起**正序**遍历 ⇒ **实体槽位序
 ///    （[`mir2_world_bevy::World::merchant_ids_sorted`] / `merchant_tick` 的 pass 内次序）必须是文件正序**；
 /// 3. 倒序只作用于 `Initialize()` 里 `AddToMap` 对 map cell `obj_list` 的**追加次序**
@@ -406,8 +406,8 @@ pub fn spawn_merchants_with_scripts(
                     book.insert(MerchantNpc {
                         def: std::rc::Rc::new(NpcDef {
                             chr_name: seed.chr_name,
-                            // `Merchant.LoadMerchantScript` 先把 `Path = "Market_Def"`
-                            // （`Merchant.cs:1092`），`CHECKNAMELIST` 一类条件按它拼相对路径。
+                            // `Merchant.LoadMerchantScript`（`Merchant.cs:1096-1102`）：先把 Path 设为 Market_Def，
+                            // CHECKNAMELIST 一类条件按它拼相对路径。
                             file_path: "Market_Def".to_string(),
                             script_name: Some(seed.script_name),
                             is_hide: false,
@@ -576,7 +576,7 @@ DB/script jiaren 1 1 dummy 0 3 0\n";
     }
 
     /// **C3 `merchant_script_book_actor_ids`**：脚本表按**世界实体 id**（= `ActorId`）索引，
-    /// 与 `MerchantList` 一一对应（`ScriptEngine.cs:131` 的 `ActorMgr.Get(actorId)` 口径）。
+    /// 与 `MerchantList` 一一对应（`ScriptEngine.cs:131-133` 的 `ActorMgr.Get(actorId)` 口径）。
     ///
     /// 牙：用装载序/0 当键（不是实体 id）/ 挂图失败也入表 ⇒ 红。
     #[test]
@@ -753,7 +753,7 @@ C
 
     /// reviewer-5 `0f220cac` F-1 返工 + owner `b311a876b1` 倒序裁决：**两个次序必须解耦**。
     ///
-    /// oracle `WorldServer.Merchant.cs:8` 的 `for (i = Count-1; i >= 0; i--)` 只让 `AddToMap`
+    /// oracle `WorldServer.Merchant.cs:8-10` 的 `for (i = Count-1; i >= 0; i--)` 只让 `AddToMap`
     /// 对 map cell `obj_list` 的**追加次序是反序**；`MerchantList` 本身仍是 `LocalDB.LoadMerchant`
     /// 的**正序**（`ProcessMerchants` 从 `MerchantPosition` 起正序 `Run`）⇒ 实体槽位序
     /// （`merchant_ids_sorted`）必须是文件正序。
@@ -817,7 +817,7 @@ C
         );
     }
     /// **① 核实（改前基线，卡 `openmir2-qfunction-hidden-merchant-world-wiring`）**：
-    /// `LocalDB.QFunctionNpc()`（`LocalDB.cs:192-232`）在 `LoadMapQuest` 里 `AddMerchant`，
+    /// `LocalDB.QFunctionNpc()`（`LocalDB.cs:192-232`）的 `AddMerchant`（由 `LoadMapQuest` 调用，`:341`），
     /// 但本宿主只把 `MapQuestLoad::merchants` 交给 `NpcHost::load`（脚本宿主），**不建世界实体**。
     ///
     /// 本用例在**生产装载路径**（`load_merchant_spawns` → `spawn_merchants_with_scripts` +

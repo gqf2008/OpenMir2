@@ -41,7 +41,7 @@
 //! 几个**容易抄错、必须原样**的口径：
 //!
 //! 1. **`InDisableTakeOffList` 分支不设错误码**：`goto FailExit` 之前**没有** `n18 = -4`
-//!    （`Operate.cs:437`）⇒ 回 `SM_TAKEON_FAIL` 时 `Recog = 0`；take-off 同形（`:525`）。
+//!    （`PlayObject.Operate.cs:437-495`）⇒ 回 `SM_TAKEON_FAIL` 时 `Recog = 0`；take-off 同形（`:525`）。
 //! 2. **道具名不符 = 找不到**：`stdItem`/`userItem` 保持 null ⇒ `n18` 停在 0（`SM_TAKEON_FAIL` 的
 //!    `Recog=0`），不是 -1。
 //! 3. **换下的旧物品进背包是"追加到尾部"**：先 `DelBagItem(itemIndex)` 再 `AddItemToBag(takeOffItem)`
@@ -190,7 +190,7 @@ impl BagItem {
     }
 }
 
-/// `WeightChanged()`（`BaseObject.cs:1771-1774`）的快照：`WAbil.Weight/WearWeight/HandWeight`。
+/// `WeightChanged()`（`BaseObject.cs:1771-1774`）的快照：`Weight`/`WearWeight`/`HandWeight`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeightChanged {
     pub weight: u16,
@@ -200,7 +200,7 @@ pub struct WeightChanged {
 
 impl WeightChanged {
     /// `SM_WEIGHTCHANGED(622).Series`
-    /// （`PlayObject.Message.cs:1760`：`((W+A+H)^0x3A5F)^0x1F35^0xaa21`，`u16` 回写）。
+    /// （`PlayObject.Message.cs:1760`：`SM_WEIGHTCHANGED` 载荷取 `((W+A+H)^0x3A5F)^0x1F35^0xaa21`，`u16` 回写）。
     #[must_use]
     pub fn series(&self) -> u16 {
         let sum =
@@ -423,7 +423,7 @@ impl EquipOutcome {
     }
 }
 
-/// `M2Share.CheckUserItems(btWhere, stdItem)`（`src/M2Server/M2Share.cs:376`）——槽位 ↔ `StdMode` 白名单。
+/// `M2Share.CheckUserItems(btWhere, stdItem)`（`src/M2Server/M2Share.cs:376-382`）——槽位 ↔ `StdMode` 白名单。
 #[must_use]
 pub fn check_user_items(slot: u8, std_mode: u8) -> bool {
     match usize::from(slot) {
@@ -589,7 +589,7 @@ pub fn check_items_need(ctx: &ItemsNeedContext, need: u8, need_level: u8) -> boo
 /// ```
 ///
 /// ⚠ 自定义名**未命中 = 空串**（`GetCustomItemName` 的 `string.Empty` 初值），不是回退模板名
-/// ——oracle 原样（`CustomItemSystem.cs:26-41`）。`Desc[13] != 1` 才取模板名。
+/// ——oracle 原样（`CustomItemSystem.cs:26-41`）。Desc[13] != 1 才取模板名。
 #[must_use]
 pub fn item_display_name(catalog: &dyn ItemCatalog, item: &BagItem) -> String {
     if item.desc[13] == 1 {
@@ -962,7 +962,7 @@ pub fn take_on(
                             // 满包 ⇒ 旧件**不**回背包（也不 WeightChanged）。
                             let _ = add_item_to_bag(&mut state.item_list, out, MAX_BAG_ITEM);
                         }
-                        // `Operate.cs:460-478`：只有衣服（`StdMode 10/11`）在成功后发
+                        // `PlayObject.Operate.cs:460-478`：只有衣服（`StdMode 10/11`）在成功后发
                         // `SM_UPDATEITEM`（按 `Shape` 选 plain/WithLevel/ByJob）。
                         let update_item = if std.std_mode == 10 || std.std_mode == 11 {
                             Some(user_item.clone())

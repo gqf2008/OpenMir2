@@ -15,10 +15,10 @@
 //!
 //! ## N1：金库提取/上缴在 oracle 里**不可达**（owner 裁决 comment `a137cc900c`，白名单 **T-38**）
 //!
-//! `CastleOfficial.UserSelect`（`CastleOfficial.cs:155-183`）的 `Castle` 静态类型是
+//! `CastleOfficial.UserSelect`（`CastleOfficial.cs:93-183`）的 `Castle` 静态类型是
 //! `IUserCastle`（`BaseObject.cs:153`）⇒ `Castle.WithDrawalGolds(PlayObject, …)` /
 //! `Castle.ReceiptGolds(PlayObject, …)` 的 C# 重载决议只认**接口成员**
-//! `WithDrawalGolds(IPlayerActor,int)`（`UserCastle.cs:599-602`）/ `ReceiptGolds(IPlayerActor,int)`
+//! `WithDrawalGolds`(IPlayerActor,int)（`UserCastle.cs:599-602`）/ ReceiptGolds(IPlayerActor,int)
 //! （`:911-914`）——两个都是 `throw new NotImplementedException`，被 `UserSelect` 外层 `catch` 吞掉。
 //! 真身重载（`WithDrawalGolds(PlayObject)` `:814-849` / `ReceiptGolds(PlayObject)` `:850-889`）
 //! **永远选不中**。⇒ 可观测行为 = **静默无效果**；⑧-7（`openmir2-m3-castle-siege-state`）已按
@@ -67,7 +67,7 @@ pub struct CastleTaxConfig {
     pub castle_one_day_gold: i32,
     /// `Config.CastleGoldMax`（`GameSvrConf.cs:964/1792`，默认 `10_000_000`）——`TotalGold` 上限。
     pub castle_gold_max: i32,
-    /// `Config.CastleGetAllNpcTax`（`GameSvrConf.cs:968` 附近，默认 `false`）——无城堡商人也收税。
+    /// `Config.GetAllNpcTax`（`ServerConf.cs:260` 的 `CastleGetAllNpcTax` 键，默认 `false`）——无城堡商人也收税。
     pub get_all_npc_tax: bool,
     /// `Config.UpgradeWeaponPrice`（`GameSvrConf.cs:275/1420`，默认 `10_000`）——
     /// `CastleMgr` 分支的**税基常量**（见模块头「照搬 ①」）。
@@ -319,10 +319,10 @@ pub struct MerchantCallSettlement {
 ///
 /// | 调用点 | oracle | 取价链 |
 /// | --- | --- | --- |
-/// | [`MerchantCallPoint::Buy`] | `Merchant.cs:1244` | `GetUserPrice(GetUserItemPrice)` |
-/// | [`MerchantCallPoint::Sell`] | `Merchant.cs:1380` | `GetSellItemPrice(GetUserItemPrice)` |
-/// | [`MerchantCallPoint::Repair`] | `Merchant.cs:1616` | `GetUserPrice` → 特修倍率 → 耐久比例 |
-/// | [`MerchantCallPoint::UpgradeWeapon`] | `Merchant.cs:540` | 固定 `UpgradeWeaponPrice` |
+/// | [`MerchantCallPoint::Buy`] | `Merchant.cs:1244-1251` | `GetUserPrice(GetUserItemPrice)` |
+/// | [`MerchantCallPoint::Sell`] | `Merchant.cs:1354-1387` | `GetSellItemPrice(GetUserItemPrice)` |
+/// | [`MerchantCallPoint::Repair`] | `Merchant.cs:1616-1623` | `GetUserPrice` → 特修倍率 → 耐久比例 |
+/// | [`MerchantCallPoint::UpgradeWeapon`] | `Merchant.cs:540-542` | 固定 `UpgradeWeaponPrice` |
 ///
 /// `shop.castle_merchant` / `shop.castle_member` 必须已由调用方按
 /// [`MerchantCastleBinding::member_price_applies`] 解析（见 [`MerchantPriceContext`]）。

@@ -9,8 +9,8 @@
 //! | `SM_CLEAROBJECTS(633)` | `BaseObject.cs:1133` / `PlayObject.cs:3772` | [`map_change_frames`]（`SendMsg` ⇒ [`Route::SelfOnly`]） |
 //! | `SM_CHANGEMAP(634)` | `BaseObject.cs:1134` / `PlayObject.cs:3778` | [`map_change_frames`]（`SendMsg` ⇒ [`Route::SelfOnly`]） |
 //! | `SM_SPACEMOVE_SHOW(801)`/`SHOW2(807)` | `BaseObject.cs:1137/1141` | [`map_change_frames`]（`SendRefMsg` ⇒ [`Route::Ref`]） |
-//! | `SM_AREASTATE(766)` | `PlayObject.Message.cs:1774-1779` → `RefUserState`（`Base.cs:270-286`） | [`map_change_frames`]（`SendDefMessage` ⇒ [`Route::SelfOnly`]） |
-//! | `SM_MAPDESCRIPTION(54)` | `PlayObject.Message.cs:1774-1779` → `SendMapDescription`（`Base.cs:887-895`） | [`map_change_frames`]（`SendDefMessage` ⇒ [`Route::SelfOnly`]） |
+//! | `SM_AREASTATE(766)` | `PlayObject.Message.cs:1774-1779` → `RefUserState`（`PlayObject.Base.cs:270-286`） | [`map_change_frames`]（`SendDefMessage` ⇒ [`Route::SelfOnly`]） |
+//! | `SM_MAPDESCRIPTION(54)` | `PlayObject.Message.cs:1774-1779` → `SendMapDescription`（`PlayObject.Base.cs:887-895`） | [`map_change_frames`]（`SendDefMessage` ⇒ [`Route::SelfOnly`]） |
 //! | `SM_CHANGELIGHT(654)` | `PlayObject.cs:2884` | [`changelight_frame`]（`SendRefMsg` ⇒ [`Route::Ref`]） |
 //! | `SM_PASSWORD(5009)` | `PlayObject.Base.cs:3207/3304` | [`password_frame`]（`SendMsg` ⇒ [`Route::SelfOnly`]） |
 
@@ -57,10 +57,10 @@ pub struct Emitted {
 /// `World::switch_map`/`switch_map_space` 的一次落地 → `SM_CLEAROBJECTS(633)` →
 /// `SM_CHANGEMAP(634)` [+ `SM_SPACEMOVE_SHOW(801)`/`SHOW2(807)`]（oracle 序）。
 ///
-/// oracle 链：`BaseObject.SpaceMove`（`BaseObject.cs:1130-1144`）落地后
+/// oracle 链：`BaseObject.SpaceMove`（`BaseObject.cs:1103-1144`）落地后
 /// `SendMsg(RM_CLEAROBJECTS)` → `SendMsg(RM_CHANGEMAP, …, MapFileName)` →
 /// （若 `nInt` 分叉）`SendRefMsg(RM_SPACEMOVE_SHOW(|2), Dir, CurrX, CurrY, 0, "")`；
-/// `PlayObject.EnterAnotherMap`（`PlayObject.cs:3772-3778`）只发前两条（`space_move_show == None`）。
+/// `PlayObject.EnterAnotherMap`（`PlayObject.cs:3718-3778`）只发前两条（`space_move_show == None`）。
 ///
 /// 参数：`map_file_name` = 新图的**取图文件主干**（`Envir.MapFileName` = `MapManager.AddMapInfo`
 /// 的 `sMapFileName`，即 `[名|文件]` 的右半，缺省 = 逻辑名；GBK 字节，本层不转 UTF-8）；
@@ -147,9 +147,9 @@ pub fn map_change_frames(
     out
 }
 
-/// `SM_CHANGELIGHT(654)`（`PlayObject.Message.cs:1840` 的 `RM_CHANGELIGHT` 支）。
+/// `SM_CHANGELIGHT(654)`（`PlayObject.Message.cs:1839-1840` 的 `RM_CHANGELIGHT` 支）。
 ///
-/// oracle 发点：`PlayObject.RecalcAbilitys`（`PlayObject.cs:2882-2885`）在 `oldlight != Light` 时
+/// oracle 发点：`PlayObject.RecalcAbilitys`（函数体见 `PlayObject.cs:2882-2885`，`RM_CHANGELIGHT` 支）在 `oldlight != Light` 时
 /// `SendRefMsg(RM_CHANGELIGHT, 0, 0, 0, 0, "")`（`wParam`/`nParam*` 全 0，`Msg` 空）⇒ 观察者侧
 /// `SendDefMessage(SM_CHANGELIGHT, ActorId, baseObject.Light, (short)Config.nClientKey, 0)`。
 #[must_use]
@@ -160,7 +160,7 @@ pub fn changelight_frame(actor_id: i32, light: u8, client_key: i32) -> Emitted {
     }
 }
 
-/// `SM_PASSWORD(5009)`（`PlayObject.Message.cs:2032` 的 `RM_PASSWORD` 支）：
+/// `SM_PASSWORD(5009)`（`PlayObject.Message.cs:2031-2032` 的 `RM_PASSWORD` 支）：
 /// `SendDefMessage(SM_PASSWORD, 0, 0, 0, 0)` ⇒ header-only，只发自己。
 #[must_use]
 pub fn password_frame() -> Emitted {

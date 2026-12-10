@@ -19,7 +19,7 @@
 //! - `BoCanMove = StrToInt(CanMove, 0) != 0 && MoveTime > 0`：`:465-468`；
 //! - 商人脚本路径 = `Market_Def/<ScriptName>-<MapName>.txt`
 //!   （`Merchant.LoadMerchantScript()` → `ScriptParsers.LoadScriptFile(this, "Market_Def", ScriptName+"-"+MapName, true)`，
-//!   `src/GameSrv/Npc/Merchant.cs:1089-1095`；`boFlag=true` 才收头信息）；
+//!   `Merchant.LoadMerchantScript`（`src/GameSrv/Npc/Merchant.cs:1096-1102`）；第 4 参 `true` 才收头信息）；
 //! - `%PRICERATE`（`>= 55` 才写入，否则保持构造默认 `100`）：`ScriptParsers.cs:683-692`；
 //! - `+StdMode`（`>= 0` 入 `ItemTypeList`）：`ScriptParsers.cs:693-702`；
 //! - `(...)` 命令位（`IsBuy`…`IsYbDeal`）：`ScriptParsers.cs:703-780`；
@@ -61,7 +61,7 @@ pub const MERCHANT_TEXT_SPLIT: [char; 2] = [' ', '\t'];
 /// 商人脚本子目录（`Merchant.LoadMerchantScript` 的 `SystemShare.ScriptParsers.LoadScriptFile` 第一实参）。
 pub const MERCHANT_SCRIPT_DIR: &str = "Market_Def";
 
-/// `Merchant.PriceRate` 的构造默认值（`Merchant.cs:86`）；`%PRICERATE` 低于
+/// `Merchant.PriceRate`（`Merchant.cs:86`）的构造默认值；`%PRICERATE` 低于
 /// [`MERCHANT_PRICE_RATE_MIN`] 时不覆盖。
 pub const MERCHANT_DEFAULT_PRICE_RATE: i32 = 100;
 
@@ -115,7 +115,7 @@ impl MerchantRecord {
 
 /// 一条商人记录 + **同一次**解析产出的完整脚本表（`Merchant.ScriptList`）。
 ///
-/// `Merchant.LoadMerchantScript`（`Merchant.cs:1089-1095`）把
+/// `Merchant.LoadMerchantScript`（`Merchant.cs:1096-1102`）把
 /// `ScriptParsers.LoadScriptFile(this, "Market_Def", ScriptName+"-"+MapName, true)` 的
 /// `LoadOutcome.scripts` 直接存进 `Merchant.ScriptList`；本结构保留同一份解析结果，
 /// **不允许宿主对同一文件二次解析**（重名 label 会二次抽 `rename_rand`，RNG 流水与 oracle 不等）。
@@ -200,7 +200,7 @@ impl crate::registry::MapLoader {
         envir_file_path(&self.base_path, &self.envir_dir, "", "Merchant.txt")
     }
 
-    /// `LocalDB.LoadMerchant`（`:412-473`）+ 逐商人 `LoadMerchantScript`（`Merchant.cs:1089`）的
+    /// `LocalDB.LoadMerchant`（`:412-473`）+ 逐商人 `LoadMerchantScript`（`Merchant.cs:1096`）的
     /// 1:1 移植。
     ///
     /// 返回 `Ok(None)` 对应 oracle `File.Exists(sFileName) == false`（不进循环、无记录）；
@@ -295,7 +295,7 @@ impl crate::registry::MapLoader {
         Ok(Some(out))
     }
 
-    /// `LocalDB.LoadMerchant`（`:412-473`）+ 逐商人 `LoadMerchantScript`（`Merchant.cs:1089`）
+    /// `LocalDB.LoadMerchant`（`:412-473`）+ 逐商人 `LoadMerchantScript`（`Merchant.cs:1096`）
     /// 的 1:1 移植（**只取记录与四个头字段**）。
     ///
     /// 等价于 [`Self::load_merchants_loaded`] 但丢弃 `LoadOutcome.scripts`；保留给不消费
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(r.chr_name, "卫家店");
     }
 
-    /// **牙齿**：`GetValidStr3` 不感知引号（`HUtil32.cs:391`：纯 `Split(div, 2)`）⇒
+    /// **牙齿**：`GetValidStr3` 不感知引号（`HUtil32.cs:390-392`：纯 `Split(div, 2)`）⇒
     /// 名字里带空格时 oracle 会把它切断（`"某某 老板"` ⇒ `ChrName="某某`，后续列错位）。
     /// 若有人把分词"修"成引号感知，本用例必红。
     #[test]

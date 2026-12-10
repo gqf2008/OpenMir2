@@ -17,8 +17,8 @@
 //! | [`DealState::allow_deal`] / [`DealState::is_can_deal`] | `PlayObject.cs:90`（`AllowDeal`）/`:739`（`IsCanDeal`），构造 `:954/1008` 均 `true` |
 //! | [`DealConfig`] | `crates/data/src/party.rs`（⑦-1 配置）+ `Server.conf [Setup]` |
 //! | [`deal_try`] | `PlayObject.Operate.cs:911-962`（`ClientDealTry`）+ `PlayObject.Base.cs:2405-2416`（`OpenDealDlg`） |
-//! | [`deal_add_item`] | `PlayObject.Operate.cs:964-999`（`ClientAddDealItem`）+ `Base.cs:2383-2403`（`SendAddDealItem`） |
-//! | [`deal_del_item`] | `PlayObject.Operate.cs:1001-1042`（`ClientDelDealItem`）+ `Base.cs:2357-2381`（`SendDelDealItem`） |
+//! | [`deal_add_item`] | `PlayObject.Operate.cs:964-999`（`ClientAddDealItem`）+ `PlayObject.Base.cs:2383-2403`（`SendAddDealItem`） |
+//! | [`deal_del_item`] | `PlayObject.Operate.cs:1001-1042`（`ClientDelDealItem`）+ `PlayObject.Base.cs:2357-2381`（`SendDelDealItem`） |
 //! | [`deal_change_gold`] | `PlayObject.Operate.cs:1049-1083`（`ClientChangeDealGold`） |
 //! | [`deal_end`] | `PlayObject.Operate.cs:1085-1203`（`ClientDealEnd`：时间门 / 双向锁定 / 容量四检 / 结算） |
 //! | [`deal_cancel`] | `PlayObject.Base.cs:730-746`（`DealCancel`，递归）+ `:833-845`（`GetBackDealItems`） |
@@ -41,7 +41,7 @@
 //! # 连 oracle 缺陷一起搬（§1 硬约束③）
 //!
 //! - `ClientChangeDealGold` 的「`DealGolds>0 && CanNotGetBackDeal`」守卫回的是
-//!   **`SM_DEALDELITEM_FAIL(678)`**（`Operate.cs:1055`），不是 `SM_DEALCHGGOLD_FAIL` —— 照搬。
+//!   **`SM_DEALDELITEM_FAIL(678)`**（`PlayObject.Operate.cs:1049-1083`），不是 `SM_DEALCHGGOLD_FAIL` —— 照搬。
 //! - `ClientChangeDealGold` 的 `DealCreat==null || GetPoseCreate()!=DealCreat` 时不发
 //!   「请稍候」类提示，直接落到 `bo09=false` 的 `SM_DEALCHGGOLD_FAIL` —— 照搬。
 //!
@@ -520,7 +520,7 @@ pub fn deal_try(
     match target {
         // oracle `Operate.cs:933` 的 `poseObject.Race`（`:932` 取 `GetPoseCreate()`）：
         // ① `GetPoseCreate() == null` ⇒ 对 null 解引用 ⇒ NRE，被
-        //    `WorldServer.ProcessPlayObjectData` 的 `catch`（`WorldServer.cs:732-735`）吞掉 ⇒ 一个帧都不发；
+        //    `WorldServer.ProcessPlayObjectData` 的 `catch`（`WorldServer.cs:861-865`）吞掉 ⇒ 一个帧都不发；
         // ② `poseObject == this` ⇒ `:936` 的内层 `if (targetPlayObject != this)` 无 `else` ⇒ 也不发帧。
         // 两态在 oracle 里都「静默」，Rust 不得发 `SM_DEALTRY_FAIL`（那不是 oracle 行为）。
         DealTryTarget::Absent => {}
@@ -790,7 +790,7 @@ fn deal_cancel_em(
     me.state.deal_last_tick = now;
 }
 
-/// `ClientCancelDeal()`（`Operate.cs:1044-1047`）⇒ `DealCancel()`。
+/// `ClientCancelDeal()`（`PlayObject.Operate.cs:1044-1047`）⇒ `DealCancel()`。
 pub fn deal_cancel(
     me: &mut DealSide<'_>,
     other: &mut DealSide<'_>,
@@ -1344,7 +1344,7 @@ mod tests {
         }
     }
 
-    /// `TryDealTime` 门（`Operate.cs:922`）：`now - DealLastTick < 3000` ⇒ `RM_MENU_OK`，不开交易。
+    /// `TryDealTime` 门（`PlayObject.Operate.cs:922`）：`now - DealLastTick < 3000` ⇒ `RM_MENU_OK`，不开交易。
     #[test]
     fn deal_try_respects_try_deal_time_gate() {
         let cfg = DealConfig::default();
