@@ -92,7 +92,7 @@ pub struct AttachReport {
     pub entries: usize,
 }
 
-/// C# `MySqlDB.LoadMonsterDB`（`MySqlDB.cs:226`）循环体里 `ItemList` 的挂接段，逐行移植：
+/// C# `MySqlDB.LoadMonsterDB`（`MySqlDB.cs:168-226`）循环体里 `ItemList` 的挂接段，逐行移植：
 ///
 /// ```text
 /// monster.ItemList = null;
@@ -199,7 +199,7 @@ mod tests {
         }
     }
 
-    /// oracle `LoadMonsterDB`（`MySqlDB.cs:226`）+ `LoadMonitems`（`LocalDB.cs:596`）
+    /// oracle `LoadMonsterDB`（`MySqlDB.cs:168-226`）+ `LoadMonitems`（`LocalDB.cs:596`）
     /// 的挂接语义：缺文件 ⇒ `None`（且先置空）、空文件 ⇒ `Some(vec![])`、有表 ⇒ 内容逐字段一致。
     #[test]
     fn attach_resets_then_matches_file_existence() {
