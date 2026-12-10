@@ -30,7 +30,7 @@ pub const SEPARATORS: [char; 3] = [' ', ',', '\t'];
 /// `src/OpenMir2/Data/MapInfoFlag.cs:3-63` 的 1:1 移植（字段顺序与语义都照抄）。
 ///
 /// 注意两个 oracle 既有形态（非本层引入，刻意保留）：
-/// - `NOHORSE` 命中的是 `boNOPOSITIONMOVE`（`Maps.cs:286-290`），`NoHorse` 字段**永不被解析器写**；
+/// - `NOHORSE` 命中的是 `boNOPOSITIONMOVE`（`src/GameSrv/Maps/Maps.cs:316`），`NoHorse` 字段**永不被解析器写**；
 /// - `DECHP`/`INCHP`/`DEC*/INC*` 的 `GetValidStr3(sLine, ref sLine, '/')` 返回值（`/` 之后段）
 ///   赋给 `*POINT`，`ref` 后的第一段赋给 `*TIME`（`Maps.cs:200-262`）——命名与赋值**相反**。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,7 +178,7 @@ pub struct MapInfoParseState {
     line: String,
     /// `string sReConnectMap = string.Empty;`（`Maps.cs:25`）。
     reconnect_map: String,
-    /// `Maps.cs:135-139` `CHECKQUEST` 命令的出现次数（每个一次 `LoadMapQuest(sLine)` ⇒ 一次
+    /// `src/GameSrv/Maps/Maps.cs:134-139` `CHECKQUEST` 命令的出现次数（每个一次 `LoadMapQuest(sLine)` ⇒ 一次
     /// `new Merchant`，`Maps.cs:454`）。
     pub check_quest_count: usize,
 }
@@ -190,7 +190,7 @@ pub struct MapInfoEntry {
     pub map_name: String,
     /// 取图文件名（不带 `.map`）。
     pub map_file_name: String,
-    /// `Envirnoment.MapDesc`（`Maps.cs:81-95` 的 `sMapDesc`；帧 54 尾巴）。
+    /// `Envirnoment.MapDesc` 来自 `src/GameSrv/Maps/MapManager.cs:88` 的 `MapDesc = sMapDesc`（帧 54 尾巴）。
     pub desc: String,
     /// `(byte)str_to_int(s4C, 0)`。
     pub server_index: u8,
@@ -213,7 +213,7 @@ pub fn parse_section_line_with_state(
     line: &str,
     state: &mut MapInfoParseState,
 ) -> Option<MapInfoEntry> {
-    // `Maps.cs:55-56`：`sFlag[0] == '['`（**未 trim**，首字符白空格即不是 section）。
+    // `src/GameSrv/Maps/Maps.cs:57-58`：`sFlag[0] == '['`（**未 trim**，首字符白空格即不是 section）。
     if !line.starts_with('[') {
         return None;
     }
@@ -482,7 +482,7 @@ pub fn parse_flag_commands(rest: &str, state: &mut MapInfoParseState) -> MapInfo
             flag.bo_nopositionmove = true;
             continue;
         }
-        // oracle 既有形态：`NOHORSE` 命中的是 `boNOPOSITIONMOVE`（`Maps.cs:286-290`）。
+        // oracle 既有形态：`NOHORSE` 命中的是 `boNOPOSITIONMOVE`（`src/GameSrv/Maps/Maps.cs:316`）。
         if command.eq_ignore_ascii_case("NOHORSE") {
             flag.bo_nopositionmove = true;
             continue;
@@ -566,7 +566,7 @@ pub fn parse_map_info_lines(lines: &[String]) -> Vec<MapInfoEntry> {
         .collect()
 }
 
-/// `Maps.cs:135-139` 的 `CHECKQUEST` 命令**出现次数**（构造段 `M2` 站点的计数）。
+/// `src/GameSrv/Maps/Maps.cs:134-139` 的 `CHECKQUEST` 命令**出现次数**（构造段 `M2` 站点的计数）。
 ///
 /// 走**同一条** [`parse_section_line_with_state`] 解析路径（门/分词完全一致，不另写一份扫描，
 /// 免得两处漂移）：oracle 每个 `CHECKQUEST` 命令一次 `LoadMapQuest(sLine)` ⇒ `Maps.cs:454`
@@ -648,7 +648,7 @@ pub fn parse_map_routes(lines: &[String]) -> Vec<MapRouteEntry> {
 mod tests {
     use super::*;
 
-    /// oracle 既有形态 1：`NOHORSE` 命中的是 `boNOPOSITIONMOVE`（`Maps.cs:286-290`），`no_horse` 恒 false。
+    /// oracle 既有形态 1：`NOHORSE` 命中的是 `boNOPOSITIONMOVE`（`src/GameSrv/Maps/Maps.cs:316`），`no_horse` 恒 false。
     #[test]
     fn nohorse_sets_nopositionmove_not_nohorse() {
         let e = parse_section_line("[X|fx 某地] NOHORSE").unwrap();
@@ -774,7 +774,7 @@ mod tests {
             (18, 15, 34, 15)
         );
     }
-    /// **构造段 `M2` 计数**（`Maps.cs:135-139`）：`CHECKQUEST` 命令出现几次就记几次
+    /// **构造段 `M2` 计数**（`src/GameSrv/Maps/Maps.cs:134-139`）：`CHECKQUEST` 命令出现几次就记几次
     /// （每处一次 `LoadMapQuest` ⇒ `Maps.cs:454` 一次 `new Merchant` ⇒ 4 抽）。
     ///
     /// 三处门逐条钉死（改坏必红）：
