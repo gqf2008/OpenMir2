@@ -14,11 +14,11 @@ G 窗（2026-12-10，wG-02 arm-A，rev 7b486721a）读到的 `ENTRY_TELEMETRY` �
 
 ## 2. 机理（代码锚，改动前）
 
-1. **顺序竞态**：`record_db_enqueued` 在 `req_tx.send` **返回后**才调用（`lib.rs:48074` 一带）。
+1. **顺序竞态**：`record_db_enqueued` 在 `req_tx.send` **返回后**才调用（`lib.rs` 的取档发送点：`load_human_rcd_request` 构造后紧跟的 `req_tx.send`）。
    writer 任务可能在 `send` 返回后立刻写出并先调 `record_db_written`——对计数 0 做 `fetch_sub`
    会被钳回 0（`prev <= 1 ⇒ store(0)`），随后入队的 `fetch_add` 留下**永不配对的 +1**。
 2. **计数域不对称**：writer 对**每一帧**写出都递减，而入队侧只数取档帧；同一条 DB 链路上还有
-   存档帧（区断线/周期存档 `lib.rs:2895`、单存档 `lib.rs:18771`），其写出会把取档 pending 清 0。
+   存档帧（`lib.rs` 的 `drain_zone_saves` 与 `send_save_packet` 两处 `req_tx.send`），其写出会把取档 pending 清 0。
 
 ⇒ `db_write_pending>0 且 flush_age 持续增大` 这条「写端被对端背压」判据在本窗**误触发**。
 与 in_world=124 无因果（该窗瓶颈在读侧摄取 ≈10.65 帧/s），本卡只修指标。
