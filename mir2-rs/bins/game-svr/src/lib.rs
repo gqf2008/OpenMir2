@@ -147523,8 +147523,9 @@ mod entry_telemetry_wiring {
                 .find("Err(_)")
                 .map(|k| i + k)
                 .expect("send 之后必须紧跟 Err 臂");
+            // 窗口按**字节**算：取档 Err 臂前有 ~3 行中文注释（每字 3B）⇒ 400 不够，取 1200。
             assert!(
-                window(SRC, err, 400).contains(&needle("db_written")),
+                window(SRC, err, 1200).contains(&needle("db_written")),
                 "每个 req_tx 发送点的 Err 臂必须回滚（record_db_written）"
             );
         }
