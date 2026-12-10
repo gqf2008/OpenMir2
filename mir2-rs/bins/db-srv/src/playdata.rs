@@ -520,7 +520,7 @@ async fn save_ablity(conn: &mut MySqlConnection, player_id: i64, abil: &Ability)
     Ok(())
 }
 
-/// C# `PlayDataStorage.CreateAblity`（`Add.cs:157-193`）：**INSERT** 一行 `characters_ablity`。
+/// C# `PlayDataStorage.CreateAblity`（`src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Add.cs:157-193`）：**INSERT** 一行 `characters_ablity`。
 ///
 /// 与 [`save_ablity`] 同列、同值（含 `Ac = Level` 的既有 bug），只是语句形态为 INSERT ——
 /// `Add` 兜底建角路径旧实现误用 UPDATE，新角色没有行 ⇒ 影响 0 行，整表字段永不落库（G-20）。

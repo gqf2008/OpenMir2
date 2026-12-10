@@ -198,7 +198,7 @@ pub fn serverinfo_frame(server_name: &str, online_count: i32, payment_mode: u8) 
 
 /// 保活门用的「当前时刻」（毫秒）——**必须是墙钟**，不是世界钟。
 ///
-/// oracle `SystemProcessor.ShowOnline`（`SystemProcessor.cs:63-67`）用的是
+/// oracle `SystemProcessor.ShowOnline`（`src/GameSrv/Word/Threads/SystemProcessor.cs:54-67`）用的是
 /// `HUtil32.GetTickCount()`（= `Environment.TickCount`，**墙钟**），而 LoginSrv 判「游戏服务器
 /// 响应超时」用的也是墙钟（`TimedService.cs::CheckServerStatus` 的 `tickTime > 20000`）。
 ///

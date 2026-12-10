@@ -2415,7 +2415,7 @@ fn var_dynamic_var_declare_calc_and_check_var() {
 /// **卡 `openmir2-script-dyn-var-host`（review `24132993` I-3 / `3836d717` I-1）**：
 /// `CALCVAR <type> <var> / 0` 必须**中止整条 GotoLable**。
 ///
-/// oracle：`ActionOfCalcVar`（`ExecutionProcessingSys.cs:3870-3871`）的
+/// oracle：`ActionOfCalcVar`（`ExecutionProcessingSys.cs:3787`；除零在 `:3869-3871`）的
 /// `dynamicVar.Internet / 0` 抛 `DivideByZeroException`，它**穿出** `GotoLable`
 /// （`:38-130` 无 try/catch）⇒ **剩余 procedure、剩余 action、最终 `sSendMsg` 说词都不执行**；
 /// 随后被 `BaseObject.Operate` 的 `catch (Exception)`（`BaseObject.Base.cs:771-775`）
@@ -3444,7 +3444,7 @@ fn power_rate_action_sets_fields_and_rejects_negative() {
 }
 
 /// **PL-2 / P07 反向判据**：`SETONTIMER`（field 307）在 oracle 只有枚举声明
-/// （`ExecutionCode.cs:620-621`）、`src/` 无任何 handler；本仓也不得凭空实现
+/// （`ExecutionCode.cs:620-621` 的 `SetOnTimer`）、`src/` 无任何 handler；本仓也不得凭空实现
 /// （`AutoTimerStatus` 无写入者、部署 `Envir` 0 文件使用）。⇒ 两条查表路径都必须落空。
 #[test]
 fn p07_setontimer_has_no_handler() {

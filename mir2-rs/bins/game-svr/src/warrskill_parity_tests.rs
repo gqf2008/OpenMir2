@@ -938,7 +938,7 @@ fn warr_27_motaebo_three_second_gate() {
 }
 
 /// **DEV-MG-07（真支已实装，原登记偏差钉改正向）**：正前格另有**更低等级**对象 ⇒
-/// oracle 真支（`PlayObject.Base.cs:1390-1502` Path A）：推挤 `SM_BACKSTEP(9)`×2、
+/// oracle 真支（`PlayObject.Base.cs:1390-1502` 的 `DoMotaebo`，Path A）：推挤 `SM_BACKSTEP(9)`×2、
 /// 自移 `SM_RUSH(6)`×2、目标伤害 `SM_STRUCK(31)`、`bo35=false`（无 7/无红字 100）、
 /// 施法者进占其旧格 (102,100)、怪被推到 (103,100) 且掉血、MP 100→90。
 /// 训练尾 640（延迟 1000ms）与逐字节帧面在 golden 驱动面（`warr-27-true.json` 批④）。

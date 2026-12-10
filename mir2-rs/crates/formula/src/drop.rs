@@ -1,5 +1,5 @@
 //! 怪物掉落公式，移植源：
-//! - `src/GameSrv/Word/WorldServer.MonGen.cs:440`（`MonGetRandomItems`，创建怪物时
+//! - `src/GameSrv/Word/WorldServer.MonGen.cs:439`（`MonGetRandomItems`，创建怪物时
 //!   预生成掉落，含 `itemName` 只赋值一次的 bug）
 //! - `src/M2Server/Items/GameItemSystem.cs`（`CopyToUserItemFromName` / `GetUpgrade` /
 //!   `RandomUpgradeItem` / `RandomSetUnknownItem` 及其全部子函数）
@@ -630,7 +630,7 @@ pub struct DropOutcome {
     pub items: Vec<UserItem>,
 }
 
-/// C# `WorldServer.MonGetRandomItems`（`WorldServer.MonGen.cs:440`）逐条移植。
+/// C# `WorldServer.MonGetRandomItems`（`WorldServer.MonGen.cs:439`）逐条移植。
 ///
 /// 入参对应：
 /// - `item_list`：`MonsterInfo.ItemList`（由 `mir2_data::monitems` 解析）；

@@ -88,7 +88,7 @@ impl Default for ShopConfig {
     }
 }
 
-/// C# `Merchant.CheckItemType(int)`（`Merchant.cs:333`）：`ItemTypeList` 是否含该 `StdMode`。
+/// C# `Merchant.CheckItemType(int)`（`Merchant.cs:335-343`）：`ItemTypeList` 是否含该 `StdMode`。
 pub fn check_item_type(item_type_list: &[i32], std_mode: i32) -> bool {
     item_type_list.contains(&std_mode)
 }
@@ -226,7 +226,7 @@ pub fn get_user_price(cfg: &ShopConfig, n_price: f64) -> i32 {
     }
 }
 
-/// C# `Merchant.GetSellItemPrice(double)`（`Merchant.cs:1358`）：`Round(nPrice / 2.0)`。
+/// C# `Merchant.GetSellItemPrice(double)`（`Merchant.cs:1365-1368`）：`Round(nPrice / 2.0)`。
 pub fn get_sell_item_price(n_price: f64) -> i32 {
     hutil::round(n_price / 2.0)
 }

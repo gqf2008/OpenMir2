@@ -113,7 +113,7 @@ pub fn build_npc_spawns(
 /// 1. `LocalDB.LoadNpcs` **正序**逐条 `new …`（ctor 公共链抽 4 次：`Random(1500)`/`Random(2000)+2000`/
 ///    `Random(3000)`/`Random(3000)`，`BaseObject.cs:439/441` + `AnimalObject.cs:76/77`）
 ///    ⇒ 先**正序** [`mir2_world_bevy::World::insert_npc`]（实体槽位序 = 文件序）；
-/// 2. `NpCinitialize`（`WorldServer.Merchant.cs:39`）的 `for (i = Count-1; i >= 0; i--)`
+/// 2. `NpCinitialize`（`WorldServer.Merchant.cs:37-39`）的 `for (i = Count-1; i >= 0; i--)`
 ///    ⇒ **倒序** [`mir2_world_bevy::World::attach_npc_to_map`] 落格（map cell `obj_list` 追加序 = 倒序）。
 ///
 /// 返回 `(留在世界的 NPC 数, 挂图失败被移除的 ChrName)`。
