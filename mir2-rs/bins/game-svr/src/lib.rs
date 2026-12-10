@@ -147509,7 +147509,12 @@ mod entry_telemetry_wiring {
             "req_tx 发送点必须恰三处（取档 / 区断线·周期存档 / 单存档）"
         );
         for i in calls {
-            let before = &SRC[i.saturating_sub(900)..i];
+            // 起点回退 900 字节，但**退到字符边界**（SRC 含多字节中文，裸切片会 panic）。
+            let mut start = i.saturating_sub(900);
+            while start > 0 && !SRC.is_char_boundary(start) {
+                start -= 1;
+            }
+            let before = &SRC[start..i];
             assert!(
                 before.contains(&needle("db_enqueued")),
                 "每个 req_tx 发送点前必须先 record_db_enqueued（先计数后 send）"
