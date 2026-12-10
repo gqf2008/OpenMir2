@@ -5,16 +5,16 @@
 //! | ident | 函数 | oracle 发点 | 头 | 尾 |
 //! |---|---|---|---|---|
 //! | 750 | [`sm_guild_changename_750`] | `PlayObject.Base.cs:1625-1635`（`SendChangeGuildName`） | `0,0,0,0` | 有会 `EncodeString("{GuildName}/{GuildRankName}")`；无会**纯头** |
-//! | 753 | [`sm_guild_open_dlg_753`] | `PlayObject.Operate.cs:1269-1270` | `0,0,0,Series=1` | `EncodeString(panel)` |
+//! | 753 | [`sm_guild_open_dlg_753`] | `MakeMessage`（`PlayObject.Operate.cs:1269-1270`） | `0,0,0,Series=1` | `EncodeString(panel)` |
 //! | 754 | [`sm_guild_open_dlg_fail_754`] | `PlayObject.Operate.cs:1274` | 全 0 | 无 |
-//! | 756 | [`sm_guild_member_list_756`] | `PlayObject.Operate.cs:1303-1304` | `0,0,0,Series=1` | `EncodeString(text)` |
+//! | 756 | [`sm_guild_member_list_756`] | `MakeMessage`（`PlayObject.Operate.cs:1303-1304`） | `0,0,0,Series=1` | `EncodeString(text)` |
 //! | 757 | [`sm_guild_add_member_ok_757`] | `PlayObject.Operate.cs:1361` | 全 0 | 无 |
-//! | 758 | [`sm_guild_add_member_fail_758`] | `PlayObject.Operate.cs:1365` | `Recog=nC(1..5)` | 无 |
+//! | 758 | [`sm_guild_add_member_fail_758`] | `SendDefMessage`（`PlayObject.Operate.cs:1365`） | `Recog=nC(1..5)` | 无 |
 //! | 759 | [`sm_guild_del_member_ok_759`] | `PlayObject.Operate.cs:1418` | 全 0 | 无 |
-//! | 760 | [`sm_guild_del_member_fail_760`] | `PlayObject.Operate.cs:1422` | `Recog=nC(1..4)` | 无 |
-//! | 761 | [`sm_guild_rank_update_fail_761`] | `PlayObject.Operate.cs:1460` | `Recog=nC(<=-2)` | 无 |
+//! | 760 | [`sm_guild_del_member_fail_760`] | `SendDefMessage`（`PlayObject.Operate.cs:1422`） | `Recog=nC(1..4)` | 无 |
+//! | 761 | [`sm_guild_rank_update_fail_761`] | `SendDefMessage`（`PlayObject.Operate.cs:1460`） | `Recog=nC(<=-2)` | 无 |
 //! | 762 | [`sm_buildguild_ok_762`] | `PlayObject.Message.cs:1937-1939` | 全 0 | 无 |
-//! | 763 | [`sm_buildguild_fail_763`] | `PlayObject.Message.cs:1940-1942` | `Recog=result(<0)` | 无 |
+//! | 763 | [`sm_buildguild_fail_763`] | `SendDefMessage`（`PlayObject.Message.cs:1940-1942`） | `Recog=result(<0)` | 无 |
 //! | 768 | [`sm_guild_make_ally_ok_768`] | `PlayObject.Operate.cs:1511` | 全 0 | 无 |
 //! | 769 | [`sm_guild_make_ally_fail_769`] | `PlayObject.Operate.cs:1515` **和 `:1554`** | `Recog=n8(0..-4)` | 无 |
 //! | 770 | [`sm_guild_break_ally_ok_770`] | `PlayObject.Operate.cs:1550` | 全 0 | 无 |
@@ -26,7 +26,7 @@
 //!
 //! ## 三条容易写错的口径（简报 §0）
 //!
-//! 1. **750 只由 `RM_CHANGEGUILDNAME` 触发**：该 RM 只在 `GuildInfo.GetRankName`（`GuildInfo.cs:499`，
+//! 1. **750 只由 `RM_CHANGEGUILDNAME` 触发**：该 RM 只在 `GuildInfo.GetRankName`（`GuildInfo.cs:485-500`，
 //!    上线物化时）与 `PlayObject.RefRankInfo`（`PlayObject.Base.cs:2655-2660`）里 `SendMsg`。
 //!    ⇒ 无行会**登录**时一条 750 都不发。编码层用 [`rm_changename_750`] 表达这个 RM 门：
 //!    `None`（MyGuild 为空且无 RefRankInfo 调用）⇒ **不出帧**；有会 ⇒ 出帧。
@@ -96,7 +96,7 @@ pub fn login_changename_750(guild_name: Option<&str>, rank_name: &str) -> Option
     guild_name.map(|_| sm_guild_changename_750(guild_name, rank_name))
 }
 
-/// `SM_OPENGUILDDLG(753)`：`PlayObject.Operate.cs:1269-1270`（`ClientOpenGuildDlg` 的有会支）。
+/// `SM_OPENGUILDDLG(753)`：`PlayObject.Operate.cs:1229-1270`（`ClientOpenGuildDlg` 的有会支）。
 ///
 /// `MakeMessage(SM_OPENGUILDDLG, 0, 0, 0, 1)` + `SendSocket(defMsg, EDCode.EncodeString(panel))`。
 /// `SendSocket(defMsg, sMsg)` 在 `sMsg` 为空时**整帧不发**（`PlayObject.Socket.cs:108-111`），
@@ -113,7 +113,7 @@ pub fn sm_guild_open_dlg_753(panel: &str) -> Option<Vec<u8>> {
     Some(gm_data_body(header, &tail))
 }
 
-/// `SM_OPENGUILDDLG_FAIL(754)`：`PlayObject.Operate.cs:1274`（`ClientOpenGuildDlg` 的无会支）。
+/// `SM_OPENGUILDDLG_FAIL(754)`：`PlayObject.Operate.cs:1229-1274`（`ClientOpenGuildDlg` 的无会支）。
 ///
 /// `SendDefMessage(SM_OPENGUILDDLG_FAIL, 0, 0, 0, 0)` ⇒ `Recog=0, Param=0, Tag=0, Series=0`，无尾。
 #[must_use]
@@ -124,7 +124,7 @@ pub fn sm_guild_open_dlg_fail_754() -> Vec<u8> {
     )
 }
 
-/// `SM_SENDGUILDMEMBERLIST(756)`：`PlayObject.Operate.cs:1303-1304`（`ClientGuildMemberList`）。
+/// `SM_SENDGUILDMEMBERLIST(756)`：`PlayObject.Operate.cs:1283-1304`（`ClientGuildMemberList`）。
 ///
 /// `MakeMessage(SM_SENDGUILDMEMBERLIST, 0, 0, 0, 1)` + `SendSocket(defMsg, EncodeString(text))`。
 /// **无会时 oracle 在 `:1285-1288` 直接 return（零帧）**，本函数的 `None`（空尾）对应
@@ -181,7 +181,7 @@ pub fn sm_guild_del_member_ok_759() -> Vec<u8> {
 ///
 /// `SendDefMessage(SM_GUILDDELMEMBER_FAIL, nC, 0, 0, 0)`：
 /// `1` 非掌门 / `2` 不是本会成员 / `3` 自删但 `CancelGuld` 失败 / `4` `DelMember` 失败
-/// （`Operate.cs:1369-1425`；自删成功时 `nC` 最终置 0，见 `:1407`）。
+/// （`PlayObject.Operate.cs:1369-1425`；自删成功时 `nC` 最终置 0，见 `:1407`）。
 #[must_use]
 pub fn sm_guild_del_member_fail_760(n_c: u8) -> Vec<u8> {
     gm_data_body(
@@ -193,7 +193,7 @@ pub fn sm_guild_del_member_fail_760(n_c: u8) -> Vec<u8> {
 /// `SM_GUILDRANKUPDATE_FAIL(761)`：`PlayObject.Operate.cs:1460`。
 ///
 /// `SendDefMessage(SM_GUILDRANKUPDATE_FAIL, nC, 0, 0, 0)`，且 oracle 只在 `nC <= -2` 时发
-/// （`nC == -1` 静默，`Operate.cs:1455-1461`）。`Recog` 是**有符号 i32**（`-2..-7`），
+/// （`nC == -1` 静默，`PlayObject.Operate.cs:1455-1461` 的 `nC`）。`Recog` 是**有符号 i32**（`-2..-7`），
 /// 不能按 `u16` 落格。
 #[must_use]
 pub fn sm_guild_rank_update_fail_761(n_c: i32) -> Vec<u8> {
@@ -206,7 +206,7 @@ pub fn sm_guild_rank_update_fail_761(n_c: i32) -> Vec<u8> {
 /// `SM_BUILDGUILD_OK(762)`：`PlayObject.Message.cs:1937-1939`（`RM_BUILDGUILD_OK` 支）。
 ///
 /// `SendDefMessage(SM_BUILDGUILD_OK, 0, 0, 0, 0)` ⇒ 全 0、无尾。触发方是 NPC
-/// `GuildOfficial.ReQuestBuildGuild`（`src/GameSrv/Npc/GuildOfficial.cs:163-171`）。
+/// `GuildOfficial.ReQuestBuildGuild`（`src/GameSrv/Npc/GuildOfficial.cs:112-171`）。
 #[must_use]
 pub fn sm_buildguild_ok_762() -> Vec<u8> {
     gm_data_body(command_header(0, messages::SM_BUILDGUILD_OK, 0, 0, 0), &[])
@@ -228,7 +228,7 @@ pub fn sm_buildguild_fail_763(result: i32) -> Vec<u8> {
 /// `SM_DONATE_OK(764)`：`PlayObject.Message.cs:1943-1945`（`RM_DONATE_OK` 支）。
 ///
 /// `SendDefMessage(SM_DONATE_OK, processMsg.nParam1, 0, 0, 0)`；触发方
-/// `GuildOfficial.DoNate`（`src/GameSrv/Npc/GuildOfficial.cs:203-206`）发的是
+/// `GuildOfficial.DoNate`（`src/GameSrv/Npc/GuildOfficial.cs:201-206`）发的是
 /// `SendMsg(this, RM_DONATE_OK, 0, 0, 0, 0)` ⇒ `nParam1 = 0`（全 0、无尾）。
 #[must_use]
 pub fn sm_donate_ok_764(n_param1: i32) -> Vec<u8> {
@@ -242,7 +242,7 @@ pub fn sm_donate_ok_764(n_param1: i32) -> Vec<u8> {
 ///
 /// `SendDefMessage(SM_GUILDMAKEALLY_OK, 0, 0, 0, 0)` ⇒ 全 0、无尾。
 /// **当前部署不可达**：`GuildInfo.EnableAuthAlly` 恒 false（ctor 置 false，唯一取反
-/// `AuthallyCommand.cs:13` 被注释）⇒ `ClientGuildAlly` 恒走 `n8=-4`。
+/// `AuthallyCommand.cs:13` 的 `EnableAuthAlly` 被注释）⇒ `ClientGuildAlly` 恒走 `n8=-4`。
 #[must_use]
 pub fn sm_guild_make_ally_ok_768() -> Vec<u8> {
     gm_data_body(
@@ -401,7 +401,7 @@ mod tests {
     /// 面板文本按 oracle `Operate.cs:1233-1267` 的顺序与字面量构造（构造器属 G2，本测只取字面量）：
     /// `"{会名}\r \r" + "1\r" + "<Notice>\r" + 公告 + "<KillGuilds>\r" + 战表 +
     /// "<AllyGuilds>\r"`。战表项是 `WarGuild.ToString()` 的**原始**输出
-    /// （`src/Modules/SystemModule/Data/WarGuild.cs:5-10`；`GuildInfo` 未重写 ToString）。
+    /// （`WarGuild`（`src/Modules/SystemModule/Data/WarGuild.cs:5-10`）；`GuildInfo` 未重写 ToString）。
     #[test]
     fn sm_guild_open_dlg_753_panel_bytes_rank1_and_rank99() {
         let panel_rank1 = "测试会\r \r1\r<Notice>\r公告一\r公告二\r<KillGuilds>\r\

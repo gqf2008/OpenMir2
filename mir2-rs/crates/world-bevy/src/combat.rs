@@ -9,13 +9,13 @@
 //! - `src/M2Server/Actor/BaseObject.cs:2429` `KillFunc`（把击杀死讯发给 **`ExpHitter`**，不是 `LastHiter`）
 //! - `src/M2Server/Player/PlayObject.cs:1632` `KillTargetTrigger`（`CalcGetExp` → `GainExp`）
 //! - `src/M2Server/Actor/BaseObject.cs:1753` `SetLastHiter`（`LastHiter` 刷新、`ExpHitter` 粘第一个）
-//! - `src/GameSrv/Word/WorldServer.MonGen.cs:440` `MonGetRandomItems`（**掉落在地图生成怪物时预算**，
+//! - `src/GameSrv/Word/WorldServer.MonGen.cs:439` `MonGetRandomItems`（**掉落在地图生成怪物时预算**，
 //!   死亡时只是把预算好的物品散到地上）——由 `crates/formula::drop` 提供（D 线已对拍 == C#）
 //!
 //! **`LastHiter` 的写入点**（易错，本批修正）：`_Attack` 自己**不**写 `LastHiter`。
 //! 人打怪时由 `targetObject.SendMsg(targetObject, RM_STRUCK, …)`（`BaseObject.Attack.cs:61-64`，
 //! 条件是 `targetObject.Race > ActorRace.Play`）走消息队列，在怪物下一次 `Run()` 里
-//! `AnimalObject.Operate`（`AnimalObject.cs:118-124`）调用 `SetLastHiter(攻击方)`。
+//! `AnimalObject.Operate`（`AnimalObject.cs:114-124`）调用 `SetLastHiter(攻击方)`。
 //! ⇒ 同一次攻击里 `StruckDamage` 看到的仍是**上一次**的 `LastHiter`；本骨架把这一步
 //! 折叠为"`_Attack` 结算完成后再 `set_last_hiter`"（见 `world::World::attack_once`），
 //! 对"单/多攻击者逐次攻击"与 C# 同序（详见 `tests/parity/world/README.md` 的顺序契约）。
@@ -82,7 +82,7 @@ fn base_power_parts(dc: i32) -> (i32, i32) {
     (lo, diff)
 }
 
-/// `PlayObject.GetAttackPower`（`PlayObject.cs:2911`）——**玩家攻方**的 override。
+/// `PlayObject.GetAttackPower`（`PlayObject.cs:2909-2911`）——**玩家攻方**的 override。
 ///
 /// 与 [`get_attack_power`]（`BaseObject` 版）的差别：多了 `Luck` / `PowerRate` / `BoPowerItem`
 /// 三段，导致**取数次数不同**（`Luck == 0` 时每次多抽一次 `Random(10)`），
@@ -374,9 +374,9 @@ impl AttackPowerMode {
 // -------------------------------------------------------------------------------------------
 // 攻击合法性（`IsProperTarget` 判定链）
 //
-// oracle 的 `_Attack`（`BaseObject.Attack.cs:37`）门是 **虚函数 `IsProperTarget`**，不是固定的
+// oracle 的 `_Attack`（`BaseObject.Attack.cs:30-37`）门是 **虚函数 `IsProperTarget`**，不是固定的
 // race 规则。两条实现：
-//   * 玩家攻方 → `PlayObject.IsProperTarget`（`PlayObject.cs:1929` override）：
+//   * 玩家攻方 → `PlayObject.IsProperTarget`（`PlayObject.cs:1924-1929` override）：
 //       先 `PlayObject.IsAttackTarget`（`PlayObject.Attack.cs:627` override，按 `AttatckMode` 分派）；
 //       目标为 `Play` ⇒ 再 `IsProtectTarget`（安全区，`BaseObject.Base.cs:360`）；
 //       目标为非玩召唤物 ⇒ 按主人/召唤者分支；否则回落 `BaseObject.IsAttackTarget`（`BaseObject.Base.cs:377`）。
@@ -394,12 +394,12 @@ pub const ACTOR_RACE_NPC: u8 = 10;
 pub const ACTOR_RACE_PEACE_NPC: u8 = 15;
 pub const ACTOR_RACE_ANIMAL: u8 = 50;
 
-/// `BaseObject.Animal`（`src/M2Server/Actor/BaseObject.cs:178`，构造初值 `false`）的**构造期**等价物。
+/// `BaseObject.Animal`（`src/M2Server/Actor/BaseObject.cs:399`，构造初值 `false`）的**构造期**等价物。
 ///
 /// oracle 只在少数怪物构造路径上把它置 `true`（按 race 分支；其余 ctor 显式写 `false` 与初值同）：
 /// - 对象初始化器 `WorldServer.MonGen.cs:518-553`：`AnimalChicken(51)` / `AnimalDeer(52)` / `AnimalWolf(53)`；
-/// - 派生类构造器：`SpitSpider(82)`（`Monster/Monsters/SpitSpider.cs:15`）、`Scorpion(84)`（`Scorpion.cs:7`）、
-///   `StickMonster(85)`（`StickMonster.cs:23`）、`GasAttackMonster(90)`（`GasAttackMonster.cs:12`）。
+/// - 派生类构造器：`SpitSpider`（`src/M2Server/Monster/Monsters/SpitSpider.cs:12`，82）、`Scorpion(84)`（`Scorpion.cs:7`）、
+///   `StickMonster`（`StickMonster.cs:13`，85）、`GasAttackMonster(90)`（`GasAttackMonster.cs:12`）。
 ///
 /// `BaseObject.ReAliveEx` 的 `case 54: Animal = true`（`BaseObject.cs:2601-2603`）只在**复活**路径生效；
 /// 本骨架未建模 `CanReAlive`/复活（⑨-3 登记）⇒ race 54 **不**计入（登记在案，勿按常识补）。
@@ -464,7 +464,7 @@ pub fn is_attack_target_base(attacker: &impl PvpView, target: &impl PvpView) -> 
 }
 
 /// `PlayObject.MyGuild` / `GuildWarArea` 的只读关系输入（oracle `PlayObject.Attack.cs:702-729`
-/// 的 `HAM_GUILD` 支 + `PlayObject.cs:4259-4278` 的 `IsProperIsFriend` 支）。
+/// 的 `HAM_GUILD` 支 + `PlayObject.cs:4202-4278` 的 `IsProperIsFriend` 支）。
 ///
 /// - `attacker_guild` = 攻方 `MyGuild`（`None` ⇔ oracle `MyGuild == null`）；
 /// - `target_guild` = 目标行会（`None` ⇔ 目标无行会 / 不在行会名册）；
@@ -562,7 +562,7 @@ pub fn is_attack_target_player_grouped_guild(
                 result = true;
             }
             // `if (targetObject.Race == ActorRace.Play) { if (IsGroupMember(targetObject)) result = false; }`
-            // （`PlayObject.Attack.cs:671-677`）——`IsGroupMember` 的第一步是 `GroupOwner == 0 ⇒ false`。
+            // （`PlayObject.cs:5158-5163`）——`IsGroupMember` 的第一步是 `GroupOwner == 0 ⇒ false`。
             if target.race() == ACTOR_RACE_PLAY
                 && attacker.group_state().group_owner != 0
                 && attacker_group_members.contains(&target.base().id)
@@ -616,10 +616,10 @@ pub const ITEM_LOCATION_RING_L: usize = 7;
 pub const ITEM_LOCATION_RING_R: usize = 8;
 
 /// `ItemShapeConst.RING_MAKESTONE_ITEM`（`src/M2Server/Actor/ActorConst.cs:60`）——麻痹戒指的 Shape。
-/// oracle 是 `byte` ⇒ 与 `StdItem.Shape`（`crates/data/src/models.rs:13`，`u8`）同型。
+/// oracle 是 `byte` ⇒ 与 `StdItem.shape`（`mir2-rs/crates/data/src/models.rs:13`，`u8`）同型。
 pub const RING_MAKESTONE_ITEM: u8 = 113;
 
-/// 攻方是否戴了麻痹戒指（`PlayObject.cs:2230-2239`：`Case ItemLocation.Ringl/Ringr` 的
+/// 攻方是否戴了麻痹戒指（`PlayObject.cs:2226-2239`：`Case ItemLocation.Ringl/Ringr` 的
 /// `switch (stdItem.Shape)` 命中 `RING_MAKESTONE_ITEM` ⇒ `Paralysis = true`）。
 ///
 /// 入参 = 两枚戒指的 `StdItem.Shape`（缺槽 / `Index == 0` / 模板缺 ⇒ `None`）；任一为
@@ -677,7 +677,7 @@ pub fn is_proper_is_friend(
 
 /// [`is_proper_is_friend`] 的行会感知版本（卡 `small-parity-1`，G1 §1 #2）。
 ///
-/// `HAM_GUILD` 支照 `PlayObject.cs:4259-4278`：`self == cret` ⇒ 友军；`MyGuild != null` 时
+/// `HAM_GUILD` 支照 `PlayObject.cs:4259-4278`：`cret == this` ⇒ 友军；`MyGuild != null` 时
 /// `IsMember(cret)` 或 `GuildWarArea && target.MyGuild != null && IsAllyGuild(target.MyGuild)`
 /// ⇒ 友军。与 [`is_attack_target_player_grouped_guild`] 的剔除面**互为镜像**（两侧同一输入）。
 pub fn is_proper_is_friend_guild(
@@ -768,7 +768,7 @@ pub fn is_proper_friend_guild(
     base_is_proper_friend(caster, target)
 }
 
-/// `PlayObject.IsProperTarget`（`PlayObject.cs:1929`）——**玩家攻方**的判定链。
+/// `PlayObject.IsProperTarget`（`PlayObject.cs:1924-1929`）——**玩家攻方**的判定链。
 /// 带组队注册表的 [`is_proper_target_play`]（M3⑦-实现 4）。
 fn is_proper_target_play_grouped(
     attacker: &impl PvpView,
@@ -894,7 +894,7 @@ pub fn is_attack_target(attacker: &impl PvpView, target: &impl PvpView) -> bool 
     is_proper_target(attacker, target)
 }
 
-/// `ItemLocation.Dress`（`src/OpenMir2/Enums/ItemLocation.cs:7`）：`UseItems` 的衣服位。
+/// `ItemLocation.Dress`（`src/OpenMir2/Enums/ItemLocation.cs:8`）：`UseItems` 的衣服位。
 pub const ITEM_LOCATION_DRESS: usize = 0;
 
 /// `PlayObject.StruckDamage` 的单格耐久磨损（`PlayObject.cs:2965-2996` 衣服位特判 /
@@ -920,7 +920,7 @@ fn wear_durability(slot: &mut UseItemSlot, n_dam: u16) {
 }
 
 /// `BaseObject.GetMagStruckDamage(IActor baseObject, int nDamage)`
-/// （`src/M2Server/Actor/BaseObject.Base.cs:812-821`）——`RM_MAGSTRUCK` 交付段的唯一骰。
+/// `GetMagStruckDamage`（`src/M2Server/Actor/BaseObject.Base.cs:812-821`）——`RM_MAGSTRUCK` 交付段的唯一骰。
 ///
 /// 逐行：
 /// ```text
@@ -1276,7 +1276,7 @@ pub fn attack_with_grouped_mode(
     let (boosted, mode_result) = apply_get_attack_power_hit(effect, n_power, true);
     n_power = boosted;
 
-    // `_Attack`（`BaseObject.Attack.cs:37`）调**虚函数** `IsProperTarget`：怪物 = 基版
+    // `_Attack`（`BaseObject.Attack.cs:30-37`）调**虚函数** `IsProperTarget`：怪物 = 基版
     // `IsAttackTarget`（`BaseObject.Base.cs:470-473`），玩家 = `PlayObject` override
     // （`PlayObject.cs:1924-1962`）——**都不查 Death/Ghost/Invisible**（审计 G09）。
     // 用直通版以恢复 `RandomByte(target.SpeedPoint)` 与后续 `GetHitStruckDamage` 抽数；
@@ -1643,7 +1643,7 @@ pub struct CombatConfig {
     /// （`PlayObject.Attack.cs:221` 的 `Random(target.AntiPoison + AttackPosionRate) == 0`）。
     pub attack_poison_rate: i32,
     /// `SystemShare.Config.AttackPosionTime`（`GameSvrConf.cs:800/1724` 缺省 5）——命中中毒时
-    /// 石化毒的 `nTime`（`PlayObject.Attack.cs:223` 的 `MakePosion(PoisonState.STONE, …, 0)`）。
+    /// 石化毒（`PoisonState.STONE`）的 `nTime` 取 `AttackPosionTime`（`PlayObject.Attack.cs:223`）。
     pub attack_poison_time: i32,
 }
 
@@ -2058,7 +2058,7 @@ pub fn do_damage_weapon(weapon: &mut UseItemSlot, n_weapon_damage: u16) -> Weapo
 ///
 /// **登记 `T-266`**：oracle 的 `AddAbil.WeaponStrong`（`PlayObject.cs:4426/4566`，=
 /// `clientItem.Item.SpecialPwr`，StdMode 5/6/24/26 且 `SpecialPwr ∈ 1..=10`）在本骨架的 ability
-/// 层**未建模**（`bins/game-svr/src/ability.rs:79` 已登记），故生产路径传 0；`SpecialPwr = 0`
+/// 层**未建模**（`PlayObject.cs:4424-4426` 的 `SpecialPwr` 赋值；注册见 ability.rs 文档注释），故生产路径传 0；`SpecialPwr = 0`
 /// 的武器（现网绝大多数）逐次等价。算术本身用 [`attack_success_weapon_wear_with_strong`] 钉住。
 ///
 /// 取数：**只**调 [`attack_success_weapon_damage`] 一次（`PlayObject.Attack.cs:225`），
@@ -2398,7 +2398,7 @@ mod tests {
         );
     }
 
-    /// 审计 G09 / MCS-A10：`_Attack`（`BaseObject.Attack.cs:37`）走虚函数 `IsProperTarget`
+    /// 审计 G09 / MCS-A10：`_Attack`（`BaseObject.Attack.cs:30-37`）走虚函数 `IsProperTarget`
     /// ——oracle 的基版（`BaseObject.Base.cs:470-473`）与玩家版（`PlayObject.cs:1924-1962`）
     /// **都不查 `Death/Ghost/Invisible`**。折入版会提前把 `nPower = 0`，导致漏掉
     /// `RandomByte(target.SpeedPoint)` 与后续 `GetHitStruckDamage` 的伤害抽数。
@@ -2680,7 +2680,7 @@ mod tests {
     }
 
     /// **无目标对照（零抽）**：空挥只有攻击力两抽（`Luck <= 0`），**没有** `Random(5)`；
-    /// 有目标的一次攻击则恰多一次 `Random(5)`（`AttackSuccess`，`PlayObject.Attack.cs:225`）。
+    /// 有目标的一次攻击则恰多一次 `Random(5)`（`AttackSuccess`，`PlayObject.Attack.cs:215-225`）。
     #[test]
     fn swing_draws_no_weapon_dice_but_targeted_attack_draws_exactly_one() {
         let mut hero = crate::EntitySpawn::new(1, "a", 0, 0);

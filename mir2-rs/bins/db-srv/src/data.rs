@@ -36,6 +36,7 @@ use tokio::sync::{mpsc, Mutex};
 
 use crate::cache::CacheStore;
 use crate::db::Db;
+use crate::db6000probe;
 use crate::gbk;
 use crate::log;
 use crate::server::Server;
@@ -114,6 +115,8 @@ async fn conn_task(server: Arc<Server>, db: Arc<Db>, sock: TcpStream, peer: Stri
         ));
     }
     log::info(&format!("服务器连接: {ip}"));
+    // 卡 `openmir2-db6000-request-probe`：per-request 探针（env 门控，关闭态不计数）。
+    let conn_no = db6000probe::next_conn();
     let (mut rd, mut wr) = sock.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let writer = tokio::spawn(async move {
@@ -148,7 +151,29 @@ async fn conn_task(server: Arc<Server>, db: Arc<Db>, sock: TcpStream, peer: Stri
                 continue;
             }
         };
-        match process(&server, &db, &tx, &request).await {
+        // 卡 `openmir2-db6000-request-probe`：queue_ms 只覆盖「body 读完→进入 process」，
+        // 真正的排队在 game-svr→6000 的 socket 缓冲里（模块头口径）；关闭态零成本。
+        let t_read_done = db6000probe::enabled().then(std::time::Instant::now);
+        let started = db6000probe::begin(t_read_done);
+        let sql_before = started.map_or(0, |_| db.round_trips());
+        // ident/chr 是 task-local，出了 `scope` 就取不到 ⇒ 在 scope 内一并带出。
+        let (outcome, probe_ctx) = db6000probe::scope(async {
+            let outcome = process(&server, &db, &tx, &request).await;
+            (outcome, db6000probe::ctx())
+        })
+        .await;
+        if let Some((t0, queue_ms)) = started {
+            db6000probe::note(
+                conn_no,
+                probe_ctx.0,
+                &probe_ctx.1,
+                queue_ms,
+                db6000probe::ms_since(t0),
+                db.round_trips().saturating_sub(sql_before),
+                outcome.is_ok(),
+            );
+        }
+        match outcome {
             Ok(ConnAction::Continue) => {}
             Ok(ConnAction::Close) => break,
             Err(e) => log::error(&format!("处理玩家数据失败: {e:#}")),
@@ -228,6 +253,7 @@ async fn process_server_msg(
     packet: &ServerRequestMessage,
     s_data: &[u8],
 ) -> Result<()> {
+    db6000probe::set_ident(packet.ident);
     match packet.ident {
         x if x == DB_LOADHUMANRCD => load_human_rcd(server, db, tx, query_id, s_data).await,
         x if x == DB_SAVEHUMANRCD => save_human_rcd(server, db, tx, query_id, s_data).await,
@@ -264,6 +290,7 @@ pub(crate) async fn load_human_rcd(
     }
     let account = req.account.clone().unwrap_or_default();
     let chr_name = req.chr_name.clone().unwrap_or_default();
+    db6000probe::set_chr(&chr_name);
     let mut n_check_code = -1;
     let mut bo_found = false;
     if !account.is_empty() && !chr_name.is_empty() {
@@ -352,6 +379,7 @@ pub(crate) async fn save_human_rcd(
     };
     let s_user_id = save.account.clone().unwrap_or_default();
     let s_chr_name = save.chr_name.clone().unwrap_or_default();
+    db6000probe::set_chr(&s_chr_name);
     let Some(mut rcd) = save.character_data else {
         // C# `bo21 = humanRcd == null` ⇒ 直接走失败应答（`DBR_LOADHUMANRCD recog=0`）。
         send_request_plain(tx, query_id, save_reply(true));
