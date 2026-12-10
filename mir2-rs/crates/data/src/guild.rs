@@ -45,7 +45,7 @@ pub const ORACLE_GUILD_WAR: &str = "敌对行会";
 pub const ORACLE_GUILD_ALL: &str = "联盟行会";
 /// 成员段头（`GameSvrConf.cs:1853`）。
 pub const ORACLE_GUILD_MEMBER: &str = "行会成员";
-/// 掌门人封号（`GameSvrConf.cs:1855`，`SetGuildInfo` 用）。
+/// 掌门人封号（`GameSvrConf.cs:1855` 的 `GuildChief`，`SetGuildInfo` 用）。
 pub const ORACLE_GUILD_CHIEF: &str = "掌门人";
 
 /// `LoadGuildFile` 用的分词符：`new char[] { ' ', ',' }`（`GuildInfo.cs:207`）。
@@ -373,7 +373,7 @@ impl GuildStore {
     /// `try/catch` 口径**吞掉**，见 `GuildManager.cs:135-142`）。
     ///
     /// 逆序加载期间 `guild_exists` 必须查**当前存活集**（不是初始名单快照）：索引 > i 的失败者
-    /// 已 `RemoveAt`，故引用了它们的行会战段**不入表**（`GuildManager.cs:67-77` 的 `FindGuild`
+    /// 已 `RemoveAt`，故引用了它们的行会战段**不入表**（`GuildManager.cs:66-75` 的 `FindGuild`
     /// 遍历当前 `GuildList`）。
     ///
     /// # Errors
@@ -437,7 +437,7 @@ impl GuildStore {
                 Err(GuildStoreError::MissingGuildFile(_)) => {
                     removed.push(name);
                     names.remove(i);
-                    // oracle `GuildManager.SaveGuildList`（`GuildManager.cs:135-142`）把
+                    // oracle `GuildManager.SaveGuildList`（`GuildManager.cs:124-142`）把
                     // `SaveToFile` 包在 `try{...}catch{LogService.Error(...)}` 里**吞掉写失败**
                     // ⇒ 移除失败行会后即使名单回写失败，加载也继续。本层无 logger，按同构语义
                     // 仅忽略返回值、不中止加载（reviewer-5 M-1：正常路径下名单刚读成功 ⇒
@@ -782,13 +782,13 @@ fn encode_lines_gbk(lines: &[String]) -> Vec<u8> {
     out
 }
 
-/// `HUtil32.StrToInt`（`HUtil32.cs:359-362`）：`int.TryParse` 成功取值，否则默认值。
+/// `HUtil32.StrToInt`（`HUtil32.cs:365`）：`int.TryParse` 成功取值，否则默认值。
 #[must_use]
 pub fn str_to_i32(s: &str, def: i32) -> i32 {
     s.trim().parse::<i32>().unwrap_or(def)
 }
 
-/// `HUtil32.StrToInt16`（`HUtil32.cs:369-372`）：`short.TryParse` 成功取值，否则默认值。
+/// `HUtil32.StrToInt16`（`HUtil32.cs:375`）：`short.TryParse` 成功取值，否则默认值。
 #[must_use]
 pub fn str_to_i16(s: &str, def: i16) -> i16 {
     s.trim().parse::<i16>().unwrap_or(def)
