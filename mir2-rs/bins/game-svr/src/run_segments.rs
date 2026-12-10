@@ -1,6 +1,6 @@
 //! PL-3 的三段玩家 `Run()` 周期状态（**纯逻辑**）：
 //!
-//! - **P25**：地图 `DECHP`/`INCHP`（`src/M2Server/Player/PlayObject.Message.cs:569-594`）；
+//! - **P25**：地图 `boDECHP`/`boINCHP`（`src/M2Server/Player/PlayObject.Message.cs:569-594`）；
 //! - **P26**：饥饿系统（`:596-635`）；
 //! - **P27**：经验/攻击倍率 1s 递减（`:636-657`）。
 //!
