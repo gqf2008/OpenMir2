@@ -3871,7 +3871,7 @@ fn real_rust_ledger_sinsu_cap_hit() {
     );
 
     // **MG-41**：807 = SM_SPACEMOVE_SHOW2 回召帧（已建模，对称逐帧比——807 入 keep 集合）。
-    // oracle 锚：`BaseObject.cs:1137`（`SpaceMove` `nInt==1` ⇒ `SendRefMsg(RM_SPACEMOVE_SHOW2,
+    // oracle 锚：`BaseObject.cs:1103-1144`（`SpaceMove` `nInt==1` ⇒ `SendRefMsg(RM_SPACEMOVE_SHOW2,
     // Dir, CurrX, CurrY)`；Dir=奴隶自 Dir=`BaseObject.cs:378` ctor 出生缺省 4）；收件人 =
     // ±SendRefMsgRange（caster/target/obs_in 各 1、obs_out 零=ref 距离语义）。
     // 坐标断言方向：本 case 施法方向 = DIR_RIGHT（cast click=(101,100) → GetNextDirection=东 ⇒ 落点 (cx+1,cy)）；
@@ -4198,7 +4198,7 @@ fn verify_skill_tail_ledger(stem: &str) {
 
 /// **`10 疾光电影`（`SKILL_SHOOTLIGHTEN`，MG-18）**真实台账 → 判定面（标签 s1/s5/s13）。
 ///
-/// 与 9 同形（`MagicManager.cs:277-289`），差别只有两处：`steps = 8`（9 是 5）与
+/// 与 9 同形（`MagicManager.cs:277-289` 的 `GetNextDirection`），差别只有两处：`steps = 8`（9 是 5）与
 /// `undeadAttack = true` ⇒ **逐击** `Round(pow*1.5)` 复合（与目标是否不死系无关）。
 /// 判据沿用 `real_ledger_verify_labels`（帧/RNG/Rm/HP），本 leaf 的"复合确实发生"由
 /// `Rng` 与 `HpBefore/HpAfter` 逐值比较兜住（伤害值进入 `SM_STRUCK(31)` 头与 `RM_MAGSTRUCK`）。
@@ -5299,7 +5299,7 @@ fn committed_goldens_obey_frame_order_scope_whitelist() {
 }
 
 /// **MG-27 边界覆盖守卫（2026-11-26）**：`firecharm.json`（魔号 13）三支压在 AntiMagic 等号边界上
-/// （oracle `MagicManager.cs:334` 与 1/5/11 同式 `Random(10) >= AntiMagic`）。
+/// （oracle `MagicManager.cs:333` 与 1/5/11 同式 `Random(10) >= AntiMagic`）。
 #[test]
 fn firecharm_golden_antimagic_boundary_is_covered() {
     assert_antimagic_boundary(&golden_file("firecharm.json"), "firecharm");
