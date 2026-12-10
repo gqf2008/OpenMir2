@@ -321,7 +321,7 @@ pub(crate) async fn load_human_rcd(
             if let Some(cached) = cached {
                 human_rcd = Some(cached);
             } else {
-                // oracle `DataService.cs:177-182`：`_playDataStorage.Get(...)` 返回 false
+                // oracle `DataService.cs:244-250`：`_playDataStorage.Get(...)` 返回 false
                 // （`Open` 失败 / `GetRecord` 内部吞掉读异常）时只置 `nCheckCode = -2`，
                 // **不回包也不上抛**；应答分支只看 `(nCheckCode == 1) || boFoundSession`
                 // ⇒ 会话已找到时仍回 `DBR_LOADHUMANRCD(1100) recog=1 series=1` +
@@ -343,7 +343,7 @@ pub(crate) async fn load_human_rcd(
         }
     }
     if n_check_code == 1 || bo_found {
-        // oracle `DataService.cs:192`：`EDCode.EncodeString(chrName)` 内部是
+        // oracle `DataService.cs:263`：`EDCode.EncodeString(chrName)` 内部是
         // `HUtil32.GetBytes`（GB2312），**不查库**。旧实现让 MySQL 做
         // `CONVERT(... USING gbk)`，DB 停机时回退 UTF-8 ⇒ 非 ASCII 名字在降级帧上
         // 字节不等（复验 F1）。这里用本地 GBK 编码，与会话/缓存/库状态无关。
@@ -422,7 +422,7 @@ pub(crate) async fn store_human_rcd(
 ) -> bool {
     let mut n_index = db.play_data_index_text(name).await;
     if n_index.is_none() {
-        // oracle `DataService.cs:228`：`_playDataStorage.Add(humanRcd)` 的返回值被忽略。
+        // oracle `DataService.cs:302-306`：`_playDataStorage.Add(humanRcd)` 的返回值被忽略。
         if let Err(e) = db.play_data_add(rcd).await {
             log::error(&format!(
                 "保存玩家数据出错（自动建档，C# 同场景吞异常）: {e:#}"
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(ok.recog, 1, "G2：Update 失败仍回成功应答");
 
         // G3：`Add` 失败后 `Index` 仍 <0 ⇒ `bo21 = true` ⇒ 失败应答
-        // （oracle `DataService.cs:248`：`DBR_LOADHUMANRCD recog=0`）。
+        // （oracle `DataService.cs:265-273`：`DBR_LOADHUMANRCD recog=0`）。
         let fail = save_reply(true);
         assert_eq!(fail.ident, DBR_LOADHUMANRCD);
         assert_eq!(fail.recog, 0, "G3：自动建档失败回失败应答");
