@@ -247,8 +247,10 @@ mod teeth {
                 text.lines()
                     .find(|l| l.trim_start().starts_with(key))
                     .and_then(|l| l.split(':').nth(1))
-                    .map(|v| v.trim().parse().expect("netsh 端口数字解析失败"))
-                    .unwrap_or_else(|| panic!("netsh 输出缺少 {key}：\n{text}"))
+                    .map_or_else(
+                        || panic!("netsh 输出缺少 {key}：\n{text}"),
+                        |v| v.trim().parse().expect("netsh 端口数字解析失败"),
+                    )
             };
             let start = get("Start Port");
             let count = get("Number of Ports");
