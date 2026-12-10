@@ -29,7 +29,7 @@ use mir2_planes::service::{role_of, Role};
 
 /// oracle `TimedService` 的定时器周期（`src/GameSrv/TimedService.cs`：`PeriodicTimer(1s)`）。
 const TIMER_PERIOD: Duration = Duration::from_secs(1);
-/// oracle `src/GameSrv/TimedService.cs:63` 的检查阈值：`(currentTick - CheckIntervalTime) > 10 * 1000`。
+/// oracle `src/GameSrv/TimedService.cs:67-69` 的检查阈值：`(currentTick - CheckIntervalTime) > 10 * 1000`。
 const CHECK_THRESHOLD_MS: u64 = 10_000;
 /// `ConnectAsync` 的超时。oracle 没显式设置（TouchSocket 缺省值不在本仓），
 /// 这里取 5s，只为把「超时」与「其它失败」分成 oracle 的两条 catch 分支。
