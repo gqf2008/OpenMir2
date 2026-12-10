@@ -48080,11 +48080,13 @@ impl HostLoop {
                             }
                             // 排队成功 ≠ 写出（卡 `openmir2-db-write-stall`）：记录「已排队未写出」，
                             // 由 `run_db_link` 在 write_all+flush 成功后递减。
-                            telemetry::record_db_enqueued(clock::now_ms());
+                            let enqueued_ms = clock::now_ms();
+                            telemetry::record_db_enqueued(enqueued_ms);
                             // **卡 `openmir2-dbsrv-fetch-promotion-throughput`**：请求发出即进
                             // oracle 形态的两张表——`QueryProcessList`（轮询提升）与取档待开人
                             // （`UserOpenInfo`：QueryId + FailCount）。
-                            w.query_queue.enqueue(qid);
+                            // 起算点=入队墙钟：容量档放弃预算 30s（卡 `openmir2-fetch-giveup-cadence-mismatch`）。
+                            w.query_queue.enqueue(qid, enqueued_ms);
                             w.opens.add(
                                 PendingOpenKey {
                                     socket: info.socket_id,
@@ -48155,6 +48157,7 @@ impl HostLoop {
                     let mut r = replies.lock().expect("DB 应答表锁被毒化");
                     w.query_queue.process(
                         queue_mode,
+                        clock::now_ms(),
                         |qid| r.take(qid),
                         |qid| glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}"),
                     )

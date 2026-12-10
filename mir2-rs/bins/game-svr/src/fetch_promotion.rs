@@ -18,6 +18,10 @@
 //!   且 **不**复刻成功支的「再 `TryDequeue` 丢一条」（oracle `PlayerDataService.cs:150-160` 的双出队，
 //!   每成功提升一条就静默丢弃下一个待提升项——它是 oracle 侧失败放大源之一，照抄会抵消本卡目标）。
 //! - 忠实档（[`QueueMode::FAITHFUL`]）保留双出队，用于红牙复现 oracle 失败模式（`cap=1` + 丢下一条）。
+//! - 放弃预算（卡 `openmir2-fetch-giveup-cadence-mismatch`）：容量档按**墙钟** [`GIVEUP_BUDGET_MS`]
+//!   （= oracle 60 × 500ms = 30s）放弃，不再按「60 次调用」——每 200ms tick 调一次时后者只有
+//!   ≈12s，短于 DB 串行回包 ~20s（F 窗 wF-02：818 条 distinct 回包到达前被误弃）。忠实档仍按
+//!   `QueryCount >= 60` 计数，逐字不变。
 
 use std::collections::VecDeque;
 
@@ -25,6 +29,14 @@ use std::collections::VecDeque;
 pub const FAIL_COUNT_LIMIT: u16 = 50;
 /// `PlayerDataService.cs:139`：`QueryCount >= 60` ⇒ 放弃（注释写「60秒后放弃」，即读档轮询 60 次）。
 pub const QUERY_COUNT_LIMIT: u16 = 60;
+/// `CharacterDataProcessor.cs:9`：oracle 读档线程定时器周期（ms）——提升每 500ms 一拍。
+pub const ORACLE_PROMOTE_INTERVAL_MS: i64 = 500;
+/// 容量档放弃预算（墙钟 ms）：oracle `QueryCount >= 60` × 500ms/次 = 30s。
+///
+/// **卡 `openmir2-fetch-giveup-cadence-mismatch`**：容量档每 200ms tick 调一次 `process`，若沿用
+/// 「60 次调用」判据，放弃窗只有 ≈12s，短于 DB 串行回包 ~20s（F 窗 wF-02：818 条 distinct 在
+/// 回包到达前被判死）。按**实测墙钟**对齐 oracle 的 30s；忠实档仍按 [`QUERY_COUNT_LIMIT`] 计数。
+pub const GIVEUP_BUDGET_MS: i64 = QUERY_COUNT_LIMIT as i64 * ORACLE_PROMOTE_INTERVAL_MS;
 /// `WorldServer.cs:488`：`(GetTickCount() - ProcessLoadPlayTick) > 200` ⇒ 本拍才扫待开人列表。
 pub const PROCESS_HUMANS_INTERVAL_MS: i64 = 200;
 /// 忠实档每次调用出队条数（`ProcessQueryQueue` 一次 `TryDequeue`）。
@@ -43,6 +55,9 @@ pub struct PendingQuery {
     pub query_id: i32,
     /// oracle `QueryPlayData.QueryCount`（miss 回队尾时 +1）。
     pub query_count: u16,
+    /// 入队墙钟（ms）：容量档放弃预算 [`GIVEUP_BUDGET_MS`] 的起算点
+    /// （卡 `openmir2-fetch-giveup-cadence-mismatch`）。
+    pub enqueued_ms: i64,
 }
 
 /// 出队策略。忠实档 = oracle 原样；容量档 = 本卡登记的吞吐偏离。
@@ -106,10 +121,13 @@ impl QueryQueue {
     }
 
     /// `LoadRcd` 成功后 `QueryProcessList.Enqueue(...)`（`PlayerDataService.cs:172-179`）。
-    pub fn enqueue(&mut self, query_id: i32) {
+    ///
+    /// `now_ms` = 入队墙钟（宿主 `clock::now_ms()`），容量档放弃预算的起算点。
+    pub fn enqueue(&mut self, query_id: i32, now_ms: i64) {
         self.queue.push_back(PendingQuery {
             query_id,
             query_count: 0,
+            enqueued_ms: now_ms,
         });
     }
 
@@ -159,6 +177,7 @@ impl QueryQueue {
     pub fn process<T>(
         &mut self,
         mode: QueueMode,
+        now_ms: i64,
         mut take_reply: impl FnMut(i32) -> Option<T>,
         mut on_give_up: impl FnMut(i32),
     ) -> Vec<(i32, T)> {
@@ -174,7 +193,13 @@ impl QueryQueue {
             };
             dequeued += 1;
             // `if (queryData.QueryCount >= 60) { Warn; return; }`（`:139-143`）：先判后取，丢弃不回队。
-            if item.query_count >= QUERY_COUNT_LIMIT {
+            // 忠实档逐字照 oracle 计数；容量档按墙钟预算（卡 `openmir2-fetch-giveup-cadence-mismatch`）。
+            let give_up = if mode.is_faithful() {
+                item.query_count >= QUERY_COUNT_LIMIT
+            } else {
+                now_ms.saturating_sub(item.enqueued_ms) >= GIVEUP_BUDGET_MS
+            };
+            if give_up {
                 self.given_up += 1;
                 on_give_up(item.query_id);
                 continue;
@@ -192,6 +217,7 @@ impl QueryQueue {
                     self.queue.push_back(PendingQuery {
                         query_id: item.query_id,
                         query_count: item.query_count + 1,
+                        enqueued_ms: item.enqueued_ms,
                     });
                 }
             }
@@ -335,7 +361,7 @@ mod tests {
         let mut opens = OpenProcessor::<i32>::new();
         let mut replies: HashMap<i32, u8> = HashMap::new();
         for qid in 0..N {
-            queue.enqueue(qid);
+            queue.enqueue(qid, 0);
             opens.add(qid, qid);
             replies.insert(qid, 1); // DB 全部就绪（最有利情形），瓶颈完全在提升侧
         }
@@ -347,7 +373,7 @@ mod tests {
             let t = step * 50;
             if step % 10 == 0 {
                 let promoted =
-                    queue.process(QueueMode::FAITHFUL, |qid| replies.remove(&qid), |_| {});
+                    queue.process(QueueMode::FAITHFUL, t, |qid| replies.remove(&qid), |_| {});
                 for (qid, v) in promoted {
                     loaded.insert(qid, v);
                 }
@@ -383,14 +409,14 @@ mod tests {
         let mut opens = OpenProcessor::<i32>::new();
         let mut replies: HashMap<i32, u8> = HashMap::new();
         for qid in 0..N {
-            queue.enqueue(qid);
+            queue.enqueue(qid, 0);
             opens.add(qid, qid);
             replies.insert(qid, 1);
         }
         let mut loaded: HashMap<i32, u8> = HashMap::new();
         let mut failures = 0u32;
         let mut entered = 0u32;
-        let promoted = queue.process(QueueMode::CAPACITY, |qid| replies.remove(&qid), |_| {});
+        let promoted = queue.process(QueueMode::CAPACITY, 0, |qid| replies.remove(&qid), |_| {});
         for (qid, v) in promoted {
             loaded.insert(qid, v);
         }
@@ -420,25 +446,25 @@ mod tests {
         // 忠实档：3 条、调用三次 —— 第 1 拍提升 A 丢 B，第 2 拍提升 C，第 3 拍空。
         let mut q = QueryQueue::new();
         for qid in 0..3 {
-            q.enqueue(qid);
+            q.enqueue(qid, 0);
         }
-        let first = q.process(QueueMode::FAITHFUL, |qid| Some::<u8>(qid as u8), |_| {});
+        let first = q.process(QueueMode::FAITHFUL, 0, |qid| Some::<u8>(qid as u8), |_| {});
         assert_eq!(
             first.len(),
             1,
             "忠实档一拍只提升 1 条（oracle 单次 TryDequeue）"
         );
         assert_eq!(q.dropped_by_success_count(), 1, "成功支再丢 1 条（双出队）");
-        let second = q.process(QueueMode::FAITHFUL, |qid| Some::<u8>(qid as u8), |_| {});
+        let second = q.process(QueueMode::FAITHFUL, 0, |qid| Some::<u8>(qid as u8), |_| {});
         assert_eq!(second.len(), 1, "第 2 拍提升被压后的那条");
         assert!(q.is_empty(), "3 条 → 提升 2、丢 1（A 提升/B 丢/C 提升）");
 
         // 容量档：同一初始状态一次调用全出队、不丢。
         let mut q = QueryQueue::new();
         for qid in 0..3 {
-            q.enqueue(qid);
+            q.enqueue(qid, 0);
         }
-        let promoted = q.process(QueueMode::CAPACITY, |qid| Some::<u8>(qid as u8), |_| {});
+        let promoted = q.process(QueueMode::CAPACITY, 0, |qid| Some::<u8>(qid as u8), |_| {});
         assert_eq!(promoted.len(), 3, "容量档一次排空");
         assert_eq!(q.dropped_by_success_count(), 0, "容量档不复刻成功丢一条");
     }
@@ -447,13 +473,14 @@ mod tests {
     #[test]
     fn miss_requeues_to_tail_and_increments_query_count() {
         let mut q = QueryQueue::new();
-        q.enqueue(10);
-        q.enqueue(20);
+        q.enqueue(10, 0);
+        q.enqueue(20, 0);
         let p = q.process(
             QueueMode {
                 drain_cap: 1,
                 drop_next_on_success: false,
             },
+            0,
             |_| None::<u8>,
             |_| {},
         );
@@ -468,6 +495,7 @@ mod tests {
                 drain_cap: 2,
                 drop_next_on_success: false,
             },
+            0,
             |qid| (qid == 20).then_some(9u8),
             |_| {},
         );
@@ -481,10 +509,10 @@ mod tests {
     fn capacity_processes_each_pending_once_per_call_without_spinning_to_give_up() {
         let mut q = QueryQueue::new();
         for qid in 0..3 {
-            q.enqueue(qid);
+            q.enqueue(qid, 0);
         }
         let mut gave_up = 0u32;
-        let p = q.process(QueueMode::CAPACITY, |_| None::<u8>, |_| gave_up += 1);
+        let p = q.process(QueueMode::CAPACITY, 0, |_| None::<u8>, |_| gave_up += 1);
         assert!(p.is_empty());
         assert_eq!(gave_up, 0, "无回包不得在同一拍触发 QueryCount-60 放弃");
         assert_eq!(
@@ -492,7 +520,7 @@ mod tests {
             vec![(0, 1), (1, 1), (2, 1)],
             "每条 miss 每拍只 +1（回队尾后本拍不再碰）"
         );
-        let _ = q.process(QueueMode::CAPACITY, |_| None::<u8>, |_| gave_up += 1);
+        let _ = q.process(QueueMode::CAPACITY, 200, |_| None::<u8>, |_| gave_up += 1);
         assert_eq!(q.snapshot(), vec![(0, 2), (1, 2), (2, 2)], "第二拍再 +1");
         assert_eq!(gave_up, 0);
     }
@@ -501,14 +529,12 @@ mod tests {
     #[test]
     fn query_count_60_gives_up() {
         let mut q = QueryQueue::new();
-        q.enqueue(7);
+        q.enqueue(7, 0);
         let mut gave_up = Vec::new();
         for _ in 0..70 {
             let p = q.process(
-                QueueMode {
-                    drain_cap: 1,
-                    drop_next_on_success: false,
-                },
+                QueueMode::FAITHFUL,
+                0, // 时钟冻结：放弃只由 QueryCount 决定（oracle 计数口径）
                 |_| None::<u8>,
                 |qid| gave_up.push(qid),
             );
@@ -566,5 +592,112 @@ mod tests {
         assert!(done2.is_empty(), "先判失败，不再取数据");
         assert_eq!(failed2, vec![1], "下一拍 50 ⇒ 失败");
         assert!(opens.is_empty());
+    }
+
+    /// 牙①（卡 `openmir2-fetch-giveup-cadence-mismatch`）：**合成慢回包 20s**——容量档 200ms 一拍
+    /// 连续 100 拍（=20s）不得放弃；回包在此后到达必须被提升。
+    ///
+    /// 变异（容量档判据改回 `query_count >= 60`）⇒ 第 61 拍（≈12.2s）即放弃，本牙红。
+    #[test]
+    fn capacity_slow_reply_20s_survives_past_60_calls() {
+        let mut q = QueryQueue::new();
+        q.enqueue(42, 0);
+        let mut gave_up = Vec::new();
+        for tick in 1..=100i64 {
+            let p = q.process(
+                QueueMode::CAPACITY,
+                tick * 200,
+                |_| None::<u8>,
+                |qid| {
+                    gave_up.push(qid);
+                },
+            );
+            assert!(p.is_empty());
+            assert!(
+                gave_up.is_empty(),
+                "20s < 30s 墙钟预算，不得放弃（拍数判据会在第 61 拍 ≈12s 放弃）；tick={tick}"
+            );
+        }
+        assert_eq!(q.len(), 1, "20s 内一直在途");
+        let p = q.process(
+            QueueMode::CAPACITY,
+            20_000,
+            |qid| Some(qid as u8),
+            |qid| {
+                gave_up.push(qid);
+            },
+        );
+        assert_eq!(
+            p,
+            vec![(42, 42u8)],
+            "20s 到达的回包必须被提升（wF-02 818 条误弃的正面）"
+        );
+        assert!(q.is_empty());
+        assert!(gave_up.is_empty());
+    }
+
+    /// 牙②：**回包恰在预算边界**——elapsed=29_999ms 照常取回包；elapsed=30_000ms 放弃且**先判后取**
+    /// （同 oracle `:139`，take 不被调用）。
+    #[test]
+    fn capacity_budget_boundary_gives_up_before_take() {
+        let mut q = QueryQueue::new();
+        q.enqueue(1, 1_000);
+        let mut takes = 0u32;
+        let p = q.process(
+            QueueMode::CAPACITY,
+            30_999,
+            |qid| {
+                takes += 1;
+                Some(qid as u8)
+            },
+            |_| {},
+        );
+        assert_eq!(p, vec![(1, 1u8)], "elapsed=29_999ms < 30_000 ⇒ 照常提升");
+        assert_eq!(takes, 1);
+
+        let mut q = QueryQueue::new();
+        q.enqueue(2, 1_000);
+        let mut takes = 0u32;
+        let mut gave_up = Vec::new();
+        let p = q.process(
+            QueueMode::CAPACITY,
+            31_000, // elapsed == GIVEUP_BUDGET_MS（边界含在内）
+            |qid| {
+                takes += 1;
+                Some(qid as u8)
+            },
+            |qid| gave_up.push(qid),
+        );
+        assert!(p.is_empty(), "边界到达即放弃，即便回包已在表里");
+        assert_eq!(takes, 0, "放弃判据先于 take（oracle 先判后取）");
+        assert_eq!(gave_up, vec![2]);
+        assert!(q.is_empty(), "放弃即丢弃、不回队");
+    }
+
+    /// 牙③（红对照）：**忠实档 60 次放弃语义不变**——墙钟远超 30s 也只看 `QueryCount`。
+    #[test]
+    fn faithful_gives_up_on_count_even_far_past_wall_budget() {
+        let mut q = QueryQueue::new();
+        q.enqueue(9, 0);
+        let mut gave_up = Vec::new();
+        for i in 0..70i64 {
+            let p = q.process(
+                QueueMode::FAITHFUL,
+                1_000_000_000 + i, // 墙钟 10^9ms ≫ 30s
+                |_| None::<u8>,
+                |qid| gave_up.push(qid),
+            );
+            assert!(p.is_empty());
+            if !gave_up.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(
+            gave_up,
+            vec![9],
+            "faithful 档只在 QueryCount>=60（第 61 拍）放弃，墙钟不参与"
+        );
+        assert_eq!(q.given_up_count(), 1);
+        assert!(q.is_empty());
     }
 }
