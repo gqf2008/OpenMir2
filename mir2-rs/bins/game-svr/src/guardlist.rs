@@ -5,7 +5,7 @@
 //!
 //! 1. [`regen_monster_by_name`] = oracle `WorldEngine.RegenMonsterByName`
 //!    （`src/GameSrv/Word/WorldServer.MonGen.cs:382-438`）：
-//!    `GetMonRace`（`:384`，`WorldServer.cs:167-174`）→ `CreateMonster`（`:385`，取数次序复用
+//!    `GetMonRace`（`src/GameSrv/Word/WorldServer.cs:175`，`:384` 是调用点）→ `CreateMonster`（`WorldServer.MonGen.cs:385`，取数次序复用
 //!    [`crate::mongen::create_monster_oracle`]：构造链 → `Dir=RandomByte(8)` → 掉落预算 →
 //!    CoolEye → 地形移位）→ `GetMonsterThreadId`（`:386`，`WorldServer.cs:176-183`，
 //!    **大小写敏感**）→ 合成 `MonGenInfo{Range=0, Count=1, ZenTime=0, MissionGenRate=0}`
@@ -18,11 +18,11 @@
 //!
 //! ## oracle 语义要点（逐条实读钉死）
 //!
-//! - **加载时机**：`GameApp.cs:239-243`（`InitializeWorld`）——`InitializationMonsterThread`（`:238`）
+//! - **加载时机**：`GameApp.cs:239-243` 的 `LoadGuardList` 支（在 `InitializeWorld` 里）——`InitializationMonsterThread`（`:238`）
 //!   之后、`WorldEngine.Initialize()`（`:244`）之前；即**启动装载阶段**（先于首个 regen tick），
-//!   且必须晚于 `InitializeMonster`（`GameApp.cs:150`，`MonsterThreadMap` 在那里填齐）。
+//!   且必须晚于 `InitializeMonster`（`GameApp.cs:155`，`MonsterThreadMap` 在那里填齐）。
 //!   宿主侧 = `MonGenHost::start` 之后、首个 `step_mon_gen` 之前。
-//! - **`[Server] VentureServer` 门**：`GameApp.cs:240` `if (!Config.VentureServer)` 才调
+//! - **`[Server] VentureServer` 门**：`GameApp.cs:239` `if (!Config.VentureServer)` 才调
 //!   `LoadGuardList`（整文件不读）——门在**调用点**，由宿主（lib.rs）持有。
 //! - **合成 `MonGenInfo` 的两个照搬缺陷**（`WorldServer.MonGen.cs:390-407` + `MonGenInfo.cs:41-57`）：
 //!   `Race` 不回填（保持 0）⇒ `RegenMonsters` 的 `race <= 0` 早退（`:817-820`）⇒ **守卫死后不重生**、
@@ -121,7 +121,7 @@ pub fn regen_monster_by_name<S: MonsterSink>(
     Some(id)
 }
 
-/// `LoadGuardList` 的放置循环（`LocalDB.cs:113-135`；解析半见 `crates/envir::guardlist`）。
+/// `LoadGuardList` 的放置循环（`src/GameSrv/DB/LocalDB.cs:113-135` 的 `RegenMonsterByName` 放置；解析半见 `crates/envir::guardlist`）。
 ///
 /// 逐行 [`regen_monster_by_name`]；成功 ⇒ `guard.Dir = (byte)StrToInt(direction, 0)`
 /// （`:133`）写实体 AI 态（`Entity.ai.dir`）与展示层（`DisplayTable` 的 `dir`，AOI 出现帧用），
