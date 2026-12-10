@@ -100,7 +100,7 @@ pub struct SayMsg {
 }
 
 /// oracle `MsgQueue` 的**出队序**（`BaseObject.Base.cs:25-32` 的 `while (GetMessage(...))` +
-/// `BaseObject.Message.cs:334` 的 `TryDequeue`）：
+/// `BaseObject.Message.cs:337` 的 `TryDequeue`）：
 ///
 /// - `SendPriorityMsg(..., MessagePriority.High)` 入队优先级 = `(byte)High = 0`（`BaseObject.Message.cs:30`）；
 /// - `SendMsg(normNpc, ...)` 入队优先级 = `(byte)RM_MERCHANTSAY = 11009 & 0xFF = 1`（`:181`）。
@@ -316,7 +316,7 @@ pub struct NpcVars {
     pub sys_msg: SysMsgCfg,
 }
 
-/// `WorldServer.SendBroadCastMsg`（`WorldServer.cs:1738-1765`）读的 `SystemShare.Config` 半边。
+/// `WorldServer.SendBroadCastMsg`（`WorldServer.cs:1867`）读的 `SystemShare.Config` 半边。
 ///
 /// **`EnableChatServer`（`GameSvrConf.cs:110`，ctor `:1279` = false）不建模**：该字段在本 oracle
 /// 树上**没有任何配置读点**（`grep -rn EnableChatServer src/ --include=*.cs` 只有字段声明与 ctor
@@ -356,8 +356,8 @@ impl Default for BroadcastCfg {
 
 /// `BaseObject.SysMsg`（`BaseObject.cs:1588-1686`，**非 `MsgType.Notice` 支**）用的色词。
 ///
-/// oracle 取值源 = `SystemShare.Config`（`GameSvrConf.cs:1536-1548` 的 ctor 缺省；
-/// `ServerConf.cs:329-343` 的 `[Setup] *MsgFColor/BColor` 覆盖）。本仓由宿主按 `[Setup]`
+/// oracle 取值源 = `SystemShare.Config` 的颜色缺省（`GameSvrConf.cs:1536` 的 `GreenMsgFColor` 一族；
+/// `ServerConf.cs:329-343` 的 `ReadWriteByte("Setup", ...)` 覆盖）。本仓由宿主按 `[Setup]`
 /// 灌入；缺省 = oracle 缺省。
 ///
 /// **未建模**：`MsgType.Notice` 的 `[`/`<`/`{` 三支（`RM_MOVEMESSAGE`/`RM_SYSMESSAGE` 彩色公告 +
@@ -997,7 +997,7 @@ impl ScriptNpc for HostNpc<'_> {
     /// ```
     ///
     /// **`Envir == null` ⇒ 零帧**：`SendRefMsg` 首行 `if (Envir == null) { LogService.Error(...);
-    /// return; }`（`BaseObject.Message.cs:385-389`）。隐藏 NPC（`QManage`/`QFunction`，本宿主
+    /// return; }`（`BaseObject.Message.cs:385-389` 的 `Envir == null` 早退）。隐藏 NPC（`QManage`/`QFunction`，本宿主
     /// 的 [`NpcHost::goto_label`] 传 `map_name = "0"`、`actor_id = 0`）就落这一支 ⇒ 返回 `None`。
     /// 商人/固定 NPC 都挂在 `world.entities` 上（`normNpc.Envir != null`）⇒ 返回 `Some`。
     ///
@@ -1143,9 +1143,9 @@ pub struct NpcPlayer<'r, 'g> {
     /// **生活态权威 = 实体 `pvp_state.pk_point`**（战斗结算 / GM / 脚本写穿同源，与 1d 的
     /// PK 结算卡对齐）；本字段是脚本执行期的快照：宿主脚本前从实体 seed、脚本后写回
     /// （`ShopSession::pending_pk_point` → 实体）。登录/存档两端见 `lib.rs` 的
-    /// `apply_login_record_scalars`（`WorldServer.cs:1145`）与 `build_save_record`（`:1283`）。
+    /// 登录/存档两端见 `lib.rs` 的 apply_login_record_scalars（装载 `CreditPoint`：`WorldServer.cs:1261`）与 build_save_record（保存 `:1416`）。
     pub pk_point: i32,
-    /// `playerActor.RefNameColor()`（`BaseObject.cs:730-733`）的请求位：引擎在 `CHANGEPKPOINT`
+    /// `RefNameColor`（`BaseObject.cs:730`）的请求位：引擎在 `CHANGEPKPOINT`
     /// 跨 `PvpLevel` 档时调用；宿主写回后据此发 `SM_CHANGENAMECOLOR(656)`（含发送者自己）。
     pub ref_name_color_requested: bool,
     /// `PlayObject.BoKickFlag`（`ActionOfKick` 三标志位之一，`ExecutionProcessingSys.cs:5265-5269`）。
@@ -1158,9 +1158,9 @@ pub struct NpcPlayer<'r, 'g> {
     /// `RM_LEVELUP` 由宿主事件末 `apply_pending_level_up` 落地（与 `@Level0` 同源）。
     pub level_up_requested: bool,
     /// `PlayObject.BoSendMsgFlag`（`PlayObject.cs:758`；ctor false `:980`）。
-    /// 脚本 `SETSENDMSGFLAG`（`ExecutionProcessingSys.cs:2323`）置真、
+    /// 脚本 `SETSENDMSGFLAG`（`ActionOfSetSendMsgFlag`，`ExecutionProcessingSys.cs:2320`）置真、
     /// `SETSCRIPTFLAG 0 n`（`:3508-3512`）按 `n==1` 置/清；宿主 `@@sendmsg` 广播后清位
-    /// （`NormNpc.SendCustemMsg`，`NormNpc.cs:1669-1673`）。**跨脚本存活** ⇒ 由宿主
+    /// （`NormNpc.SendCustemMsg`，`NormNpc.cs:1662`）。**跨脚本存活** ⇒ 由宿主
     /// `ShopSession` 承载（脚本前 seed、脚本后写回）。
     pub bo_send_msg_flag: bool,
     /// `playerActor.ReLevel`（`$RELEVEL`）。
@@ -1230,13 +1230,13 @@ pub struct NpcPlayer<'r, 'g> {
     /// `PlayObject.AutoGetExpInSafeZone`（`PlayObject.cs:808`；ctor false）。
     pub auto_get_exp_in_safe_zone: bool,
     /// `PlayObject.OffLineFlag`（`PlayObject.cs:306`；**未初始化自动属性 ⇒ ctor 默认 false**）。
-    /// 脚本 `SETOFFLINE`（`ExecutionProcessingSys.cs:2727`）置 `true`。
+    /// 脚本动作 SETOFFLINE 置 `OffLineFlag`（`ExecutionProcessingSys.cs:2727`）为 `true`。
     pub off_line_flag: bool,
     /// `PlayObject.KickOffLineTick`（`PlayObject.cs:302`；ctor 默认 0）。
     /// `SETOFFLINE` 写 `GetTickCount() + nKickOffLine * 60 * 1000`（`ExecutionProcessingSys.cs:2728`）。
     pub kick_off_line_tick: i32,
     /// `HUtil32.GetTickCount()`（oracle `Environment.TickCount`，`int` 毫秒）的宿主注入值：
-    /// 脚本动作 `SETOFFLINE`（`ExecutionProcessingSys.cs:2728`）/ `TIMERECALL`（`:2138`）/
+    /// 脚本动作 SETOFFLINE 写 `KickOffLineTick`（`ExecutionProcessingSys.cs:2728`）；TIMERECALL（`:2138`）/
     /// `DELAYCALL`（`:3754`）的时间基准，经 `ScriptPlayer::tick_count()` 读取。
     /// 宿主构造快照时注入 `now_ms() as i32`（**与 P31 的 `host_now = now_ms()` 同域**；
     /// 不是 `world.clock_ms`——后者未注入时钟时从 0 起）。缺省 0 = 未注入（用例可直接赋值）。
@@ -1267,7 +1267,7 @@ pub struct NpcPlayer<'r, 'g> {
     pub sale_deal: bool,
     /// `PlayObject.PlayDiceLabel`（`PlayObject.cs:588`，**未初始化自动属性 ⇒ null**）。
     ///
-    /// 写点：`ActionOfPlayDice`（`ExecutionProcessingSys.cs:2032`）写 `sParam2`；
+    /// 写点：`ActionOfPlayDice`（`ExecutionProcessingSys.cs:2030`）写 `sParam2`；
     /// 读点/清点：`LableIsCanJmp` 第三支（`PlayObject.Base.cs:2824-2828`，命中即
     /// `PlayDiceLabel = string.Empty`，一次性）。`None` = C# `null`（永不匹配任何非 null 标签）。
     /// 生产侧跨调用保持于宿主 `ShopSession::play_dice_label`。
@@ -1361,11 +1361,11 @@ pub struct NpcPlayer<'r, 'g> {
     // ---- 婚姻/师徒的 `PlayObject` 字段与对象引用（卡 `openmir2-marry-pose`）----
     /// `PlayObject.Gender`（`PlayerGender`：0 男 / 1 女；宿主从 `GmSession.gender` 灌入）。
     pub gender: i32,
-    /// `PlayObject.DearName`（`PlayObject.cs:645` 同族；ctor ""）。
+    /// `PlayObject.DearName`（`PlayObject.cs:644` 同族；ctor ""）。
     pub dear_name: String,
-    /// `PlayObject.MasterName`（`WorldServer.cs:1134` 由记录装入）。
+    /// `PlayObject.MasterName`（`WorldServer.cs:1263` 由记录装入）。
     pub master_name: String,
-    /// `PlayObject.IsMaster`（`WorldServer.cs:1135`）。
+    /// `PlayObject.IsMaster`（`WorldServer.cs:1264`）。
     pub is_master: bool,
     /// `PlayObject.IsStartMarry`（`PlayObject.cs:709`；宿主 `ShopSession` 是唯一跨调用真源）。
     pub is_start_marry: bool,
@@ -1930,7 +1930,7 @@ fn push_sys_msg(frames: &mut Vec<SendMsg>, f: u8, b: u8, text: String) {
 }
 
 impl ScriptPlayer for NpcPlayer<'_, '_> {
-    /// `playerActor.Abil.Exp`（`ExecutionProcessingSys.cs:2859-2861` 的 `+` 支读/写同一字段）。
+    /// `playerActor.Abil.Exp`（`ExecutionProcessingSys.cs:2858` 的 `+` 支读/写同一字段）。
     /// `GetDynamicVarMap` 的 HUMAN/Account 支（oracle 两者同表）；GLOBAL/GUILD 未接。
     fn dyn_var_get(
         &self,
@@ -2152,7 +2152,7 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
         gm_direct_frames.extend(result.frames);
     }
     /// `playerActor.GameGold = v`（`BaseObject.GameGold`）：唯一生产写点
-    /// `ActionOfOpenSaleDeal` 成功扣费（`ExecutionProcessingSys.cs:2345`）；`GAMEGOLD`
+    /// `ActionOfOpenSaleDeal` 成功扣费（`ExecutionProcessingSys.cs:2345` 的 `GameGold`）；`GAMEGOLD`
     /// 动作（`ActionOfGameGold`，`:3058-3083`，写点 `:3073/3078/3082`）同源。
     /// 写回 `SessionGround.game_gold`（存档 `build_save_record` 已落 `rec.data.game_gold`）。
     fn set_game_gold(&mut self, v: i32) {
@@ -2228,7 +2228,7 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     /// C# 字段类型 `byte`，引擎侧已按 oracle 截断到 0..=255）。
     ///
     /// 宿主 `write_back_player_gold_deal` 回写 `SessionGround.equip.credit_point`；
-    /// 存档由 `build_save_record` 落 `playerInfo.CreditPoint`（`WorldServer.cs:1287`），
+    /// 存档由 `build_save_record` 落 `playerInfo.CreditPoint`（`WorldServer.cs:1416`），
     /// 登录侧种入见 `WorldServer.cs:1132`。
     fn set_credit_point(&mut self, v: i32) {
         self.credit_point = v;
@@ -2259,7 +2259,7 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     fn set_kick_flags(&mut self) {
         self.kick_requested = true;
     }
-    /// `playerActor.BoSendMsgFlag = v`（`ActionOfSetSendMsgFlag`，`ExecutionProcessingSys.cs:2323`；
+    /// `playerActor.BoSendMsgFlag = v`（`ActionOfSetSendMsgFlag`，`ExecutionProcessingSys.cs:2320`；
     /// `ActionOfSetScriptFlag` 的 `nWhere == 0` 支，`:3508-3512`：`v = (StrToInt(param2) == 1)`）。
     fn set_bo_send_msg_flag(&mut self, v: bool) {
         self.bo_send_msg_flag = v;
@@ -2270,7 +2270,7 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     fn guild_name(&self) -> Option<String> {
         self.vars.guild_name.clone()
     }
-    /// `playerActor.PlayDiceLabel = v`（`ActionOfPlayDice`，`ExecutionProcessingSys.cs:2032`；
+    /// `playerActor.PlayDiceLabel = v`（`ActionOfPlayDice`，`ExecutionProcessingSys.cs:2030`；
     /// `sParam2` 是客户端随后回跳的标签）。
     fn set_play_dice_label(&mut self, label: &str) {
         self.play_dice_label = Some(label.to_string());
@@ -2326,11 +2326,11 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     /// （不是本仓的缺陷，是 oracle 的既有行为，照搬不修）；后面的
     /// `$CMD_*` / `$HUMAN(` / `$GUILD(` / `$GLOBAL(` / `$STR(` 分支**不可达**。
     /// 唯一可达的展开是 `$<整数>` → `GrobalVarProcessingSys.Handler`
-    /// （`GrobalVarProcessingSys.cs:129-143`，按 `GrobalVarCode.nVAR_*` 表分发），
+    /// （`GrobalVarProcessingSys.cs:129-143` 的 `ProcessGrobalMessage`，按 `GrobalVarCode.nVAR_*` 表分发），
     /// 本仓尚未实现该表 ⇒ 目前整条动作路径「什么都不换」（whitelist T-161）。
     /// 所以 `ScriptPlayer::action_variable_text` 保持**缺省空实现**——**不要**拿本函数顶替它。
     /// 反证：`ActionOfLineMsg` 专门给 `SENDMSG`/`LINEMSG` 补了 `%s`→玩家名、`%d`→NPC 名
-    /// （`ExecutionProcessingSys.cs:3165-3166`），正因为动作参数里 `<$USERNAME>` 不生效。
+    /// （`ActionOfLineMsg`，`ExecutionProcessingSys.cs:3162-3166`），正因为动作参数里 `<$USERNAME>` 不生效。
     ///
     /// `ArrestStringEx` 失败时 C# 不覆盖 `sVariable`（保留上一次的值）——本实现照搬
     /// （`ArrestWrite::Unchanged`）；最多 101 轮。
@@ -2519,7 +2519,7 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
         self.auto_get_exp_point = point;
     }
     fn set_offline(&mut self, envir_map: Option<&str>, time_ms: i32, point: i32, kick_tick: i32) {
-        // `ExecutionProcessingSys.cs:2723-2728`（`ActionOfOffLine`）：
+    // `ExecutionProcessingSys.cs:2716`（`ActionOfOffLine`）：
         // `AutoGetExpInSafeZone = true`（**恒 true，不看任何入参**）；
         // `AutoGetExpEnvir = playerActor.Envir`（宿主传当前地图名）；
         // `AutoGetExpTime = nTime * 1000` / `AutoGetExpPoint = nPoint`（调用点已乘）；
@@ -2796,7 +2796,7 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
         // `SetQuestUnitOpenStatus`（`PlayObject.cs:4037`）：位语义在实现侧。
         self.quest_unit_open.set(index, value);
     }
-    /// `ScriptEngine.cs:669` 的 `string.Compare(..., OrdinalIgnoreCase)`：模板名比较
+    /// `ScriptEngine.cs:674` 的 `string.Compare(..., OrdinalIgnoreCase)`：模板名比较
     /// **不区分大小写**（脚本名与模板名大小写不一致时引擎层也必须摘件）。
     fn item_count(&self, name: &str) -> i32 {
         self.items
@@ -3446,7 +3446,7 @@ mod tests {
         );
     }
 
-    /// `@StdModeFunc<N>` 经 `QFunction`（`PlayObject.Base.cs:1072`）。
+    /// `@StdModeFunc<N>` 经 `UseStdModeFunItem`（`PlayObject.Base.cs:1072`）。
     #[test]
     fn run_std_mode_func_uses_numeric_label() {
         let host = host_with(vec![def("QFunction", "@StdModeFunc7", "功能脚本")]);
@@ -3612,7 +3612,7 @@ mod tests {
     }
 
     /// **M3⑥-实现 3 第②片 + 卡 `openmir2-frame-drain-order-audit`**：oracle `MsgQueue` 出队序——
-    /// `SendPriorityMsg(..., High)` 的入队优先级 = 0（`BaseObject.Message.cs:30`），`SendMsg` 的 =
+    /// `SendPriorityMsg(..., High)` 的入队优先级 = 0（`BaseObject.Message.cs:30` 的 `MsgQueue.Enqueue`），`SendMsg` 的 =
     /// `(byte)RM_MERCHANTSAY = 1`（`:181`）⇒ **High 组先出、SendMsg 组后出**。
     ///
     /// 组**内**不是入队序：整批按入队序灌 .NET 8 四叉堆后出队（`[a,b,c,d]` ⇒ 堆出队
@@ -4408,7 +4408,7 @@ Other
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// **I-1 连带面（`ISONMAP`）**：`cond_is_on_map`（`conditions.rs:387`）读的
+    /// **I-1 连带面（`ISONMAP`）**：`cond_is_on_map`（`conditions.rs:394`）读的
     /// `envir_map_name()` 与 `ActionOfOffLine` 读的是**同一个**当前图 ⇒ 接通覆写后
     /// ISONMAP 随之生效。oracle `ConditionOfIosnMap`（`ConditionProcessingSys.cs:1032-1055`）：
     /// `envir = MapMgr.FindMap(sMapName)`；`if (playerActor.Envir == envir) success = true;`
@@ -4629,7 +4629,7 @@ Other
 
     /// **T-142 宿主接线（牙 a）**：`PLAYDICE`（`ActionOfPlayDice`，
     /// `ExecutionProcessingSys.cs:2030-2034`）把 `sParam2` 写进 `PlayObject.PlayDiceLabel`
-    /// （`PlayObject.cs:588`）并下发 `RM_PLAYDICE`；客户端随后回跳该标签时
+    /// （`PlayObject.cs:588` 的 `PlayDiceLabel`）并下发 `RM_PLAYDICE`；客户端随后回跳该标签时
     /// `LableIsCanJmp` 第三支（`PlayObject.Base.cs:2824-2828`）放行**一次**。
     ///
     /// 牙：删掉 `NpcPlayer::set_play_dice_label` 覆写（回落 trait 默认 no-op）⇒
@@ -4923,7 +4923,7 @@ Other
     ///
     /// oracle 两支的**循环**不同（动作侧前进、说词侧不前进），**展开器**也不同：
     /// `ProcessingBase.GetVariableText` 开头的 `IsStringNumber` 的 `||` 缺陷
-    /// （`HUtil32.cs:475-478`）让任意非空串为真 ⇒ 非纯数字变量在 `StrToInt(...,-1)` 处
+    /// （`HUtil32.cs:365`）让任意非空串为真 ⇒ 非纯数字变量在 `StrToInt(...,-1)` 处
     /// **直接 return ⇒ 不展开**（详见 [`ScriptPlayer::action_line_variable_text`] 与
     /// `line_variable_text` 的文档）。
     ///
@@ -5007,7 +5007,7 @@ Other
     }
 
     /// **动作参数展开 · 前进扫描 + 重复变量**：动作侧的循环把 `ArrestStringEx` 的剩余串
-    /// 赋回 `tempstr`（`ProcessingBase.cs:1450`）⇒ 首个非 `$` token 不挡路；同一变量出现
+    /// 赋回 `tempstr`（`ProcessingBase.cs:1449`）⇒ 首个非 `$` token 不挡路；同一变量出现
     /// 两次时 `CombineStr` 每次只换「当前第一处」⇒ 两处都展开。
     ///
     /// 牙：把 `expand_action_line_variable_text` 的 `tempstr = rest;` 删掉（退回说词写法）
@@ -5135,7 +5135,7 @@ Other
     /// **动作参数（生产入口 → GBK → EDCode 尾逐字节）· 数字码展开**：
     /// `messagebox 服务器:<$1>玩家:<$22>等级:<$26>元宝:<$46>` 经解析器 →
     /// （脚本参数按空白切分 ⇒ 用例文本**不含空格**，否则只有第一个 token 进 sParam1）→
-    /// `ActionOfMessageBox`（`ExecutionProcessingSys.cs:3418`）→
+    /// `ActionOfMessageBox`（`ExecutionProcessingSys.cs:3416`）→
     /// `SendMsg(RM_MENU_OK, 0, ActorId, 0, 0, GetLineVariableText(sParam1))`。
     ///
     /// 断言：帧字段、展开后的文本、cp936 原文逐字节、`SM_MENU_OK(767)` 的 EDCode 尾逐字节。
@@ -5209,7 +5209,7 @@ Other
     }
 
     /// **动作参数（生产入口 → GBK → EDCode 尾逐字节）**：`messagebox` 经解析器 →
-    /// `ActionOfMessageBox`（`ExecutionProcessingSys.cs:3418`）→
+    /// `ActionOfMessageBox`（`ExecutionProcessingSys.cs:3416`）→
     /// `SendMsg(RM_MENU_OK, 0, ActorId, 0, 0, GetLineVariableText(sParam1))`。
     ///
     /// 断言：帧字段、文本**原样**（命名变量不展开）、cp936 原文逐字节、
@@ -5350,7 +5350,7 @@ Other
     ///
     /// 走「文件解析 → `Engine::goto_label` → setter → `GetLineVariableText`」，**不碰字段**。
     /// oracle `GotoLableQuestActionProcess` 对**已注册动作**执行一条即 return
-    /// （`ScriptEngine.cs:889-893`）⇒ 每条动作各放一个 `#IF/#ACT/#SAY` procedure。
+    /// （`ScriptEngine.cs:884-893` 的 `GotoLableQuestActionProcess`）⇒ 每条动作各放一个 `#IF/#ACT/#SAY` procedure。
     /// 红检：删任一 `NpcPlayer::set_*` 覆写 ⇒ 对应槽回落到空默认（`0`/`""`）⇒ 本用例红。
     #[test]
     fn str_slots_set_by_script_actions_reach_say_text() {
@@ -5746,7 +5746,7 @@ Other
     /// **I-3（review `ac78b56a`）**：`CHECKNAMEDATELIST` 的两参 `GetEnvirFilePath` 口径。
     ///
     /// oracle `ConditionProcessingSys.cs:642` 调 `SystemShare.GetEnvirFilePath(normNpc.Path, sParam1)`
-    /// （`M2Share.cs:1979-1982`）：`sParam1` 以 `..` 开头 ⇒ **忽略 NPC 路径**、剥前 3 字符后拼 Envir 根；
+    /// （`M2Share.cs:1979-1982` 的 `GetEnvirFilePath`）：`sParam1` 以 `..` 开头 ⇒ **忽略 NPC 路径**、剥前 3 字符后拼 Envir 根；
     /// 否则才拼 `Envir/<npc.Path>/<sParam1>`。部署形态 `..\QuestDiary\月卡\月卡记录.txt` 来自
     /// `MapQuest_def/QManage.txt` 的 `#CALL` 链（QManage = HostNpc 漏斗）。
     ///
