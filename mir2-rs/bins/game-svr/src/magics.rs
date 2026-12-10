@@ -179,7 +179,7 @@ mod tests {
         );
     }
 
-    /// 重复 `MagicId` 必须**首行胜**：oracle `WorldServer.FindMagic`（`WorldServer.cs:1430-1443`）
+    /// 重复 `MagicId` 必须**首行胜**：oracle `WorldServer.FindMagic`（`src/GameSrv/Word/WorldServer.cs:1580-1590`）
     /// 线性扫 `MagicList`（按装表序，`:1193-1211`）取首个匹配。真魔表 48 号有两条且
     /// `Spell/DefSpell` 不同（idx38 群体施毒术 12/30、idx48 气功波 8/0）⇒ MP 包装层的
     /// `GetSpellPoint` 必须用首行，否则 MP 数值/失败门（R 级）分歧。
