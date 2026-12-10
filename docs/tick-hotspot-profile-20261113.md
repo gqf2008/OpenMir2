@@ -142,7 +142,9 @@ cargo build --release -p mir2-world --bin tick_bench
 
 ### Top2：`monster_ai_tick` / AOI 的 O(N) 中间表 + AOI 的 HashMap 索引
 
-- **观测**：AI 6.88ms（10.8%），其中 `monai.collect` 0.47ms；AOI 4.67ms（7.3%）。
+- **观测**（2026-11-13 基线快照；`monai.collect` 命名探针已在 P6b2 取消，聚合耗时改由
+  `TickProfile` 的 `SimMonsterAi` 段给出——此数字勿当现值）：AI 6.88ms（10.8%），其中
+  `monai.collect` 0.47ms；AOI 4.67ms（7.3%）。
 - **根因**：
   - `monster_ai_tick` 每 tick 两次全量物化：`entities.iter_ref()` 先 `order_entities()` 分配
     `Vec<Entity>`，再 `filter/map(...).collect::<Vec<i32>>()`（第二次分配）。0.47ms 是这两次
