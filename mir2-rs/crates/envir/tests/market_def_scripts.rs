@@ -39,7 +39,7 @@ fn no_rand() -> impl FnMut(i32, i32) -> i32 {
 
 /// **C1 `market_def_scripts_are_retained`**
 ///
-/// `Merchant.LoadMerchantScript`（`Merchant.cs:1089-1095`）把整份 `Market_Def` 脚本装进
+/// `Merchant.LoadMerchantScript`（`Merchant.cs:1096`）把整份 `Market_Def` 脚本装进
 /// `Merchant.ScriptList`；`load_merchants_loaded` 必须把**同一次解析**的 `scripts` 带出来。
 ///
 /// 牙齿：`crates/envir/src/merchant.rs` 若回到「只取四个头字段、丢 `outcome.scripts`」，
