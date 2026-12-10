@@ -855,7 +855,7 @@ fn redcheck_duplicate_resolution_is_order_sensitive_must_fail() {
 /// 会让**取数次数**与 `BaseObject.GetAttackPower` 不同（Luck=0 时每次多抽一次 `Random(10)`）。
 /// 世界宿主 `World::attack_once` 自 B-1 起对 `Race == Play` 的攻方走 [`AttackPowerMode::Player`]
 /// （oracle：`BaseObject.Attack.cs:25` 的虚调用 → `PlayObject.cs:2909` override），
-/// 怪物攻方仍走 `Base`（`BaseObject.Base.cs:886`）。
+/// 怪物攻方仍走基类口径（`BaseObject.Base.cs:886` 的 `GetAttackPower`）。
 ///
 /// 本测试断言两种口径在同种子下**确为不同取数账本**；世界宿主的分派与取数次数分别由
 /// `world_host_player_attacker_uses_playobject_override`、
@@ -952,7 +952,7 @@ impl RandomSource for CountingRng {
 }
 
 /// B-1 判据（世界宿主分派 + oracle 行号）：玩家攻方必须走 `PlayObject.GetAttackPower` override
-///（`PlayObject.cs:2909`：`Luck <= 0` 多一次 `Random(10)`），而不是 `BaseObject.GetAttackPower`
+///（`PlayObject.cs:2909` 的 `GetAttackPower`：`Luck <= 0` 多一次 `Random(10)`），而不是 `BaseObject.GetAttackPower`
 ///（`BaseObject.Base.cs:886`）。
 ///
 /// 做法：在 `World` 内连打两击，与 [`attack_with`] 的 `Player` 口径逐项核；并以 `Base` 口径作
