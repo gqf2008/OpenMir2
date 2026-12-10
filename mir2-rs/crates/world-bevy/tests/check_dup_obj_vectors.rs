@@ -23,7 +23,7 @@ fn player(id: i32, x: i32, y: i32) -> EntitySpawn {
 }
 
 /// `n` 个玩家**同格**（5,5）进图；`add_entity` 的 `CheckDupObjTick` 在 clock=0 落章
-/// （`PlayObject.cs:913`），`tick()` 把时钟推到 200ms（200 <= 3000 ⇒ 不检查）。
+/// （`PlayObject.cs:913` 的 `CheckDupObjTick`），`tick()` 把时钟推到 200ms（200 <= 3000 ⇒ 不检查）。
 fn rig(n: i32) -> World {
     let mut w = World::new(32, 32);
     for i in 1..=n {
