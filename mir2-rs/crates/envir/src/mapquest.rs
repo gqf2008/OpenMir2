@@ -54,14 +54,14 @@ pub const TEXT_SPLIT_CONST: [char; 2] = [' ', '\t'];
 /// 隐藏脚本 NPC 的归属列表（oracle `AddQuestNpc` vs `AddMerchant`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HiddenNpcTarget {
-    /// `WorldServer.AddQuestNpc`（`WorldServer.cs:1924`）→ `QuestNpcList`。
+    /// `WorldServer.AddQuestNpc`（`WorldServer.cs:2074`）→ `QuestNpcList`。
     QuestNpcList,
-    /// `WorldServer.AddMerchant`（`WorldServer.cs:1572`）→ `MerchantList`。
+    /// `WorldServer.AddMerchant`（`WorldServer.cs:1722`）→ `MerchantList`。
     MerchantList,
 }
 
 /// `Merchant`/`NormNpc`/`BaseObject` 在**配置加载层**可对拍字段的子集
-/// （`src/GameSrv/Npc/Merchant.cs`、`src/M2Server/Npc/NormNpc.cs:23-37`、`BaseObject.cs:24/89`）。
+/// （`src/GameSrv/Npc/Merchant.cs`、`src/M2Server/Npc/NormNpc.cs:18` 的 `NormNpc`、`BaseObject.cs:24/89`）。
 ///
 /// 世界侧运行时字段（`GoodsList`/`ScriptList`/`ProcessRefillIndex`…）由实现卡按需承载，
 /// 本 crate 只落与 `MapQuest.txt`/隐藏 NPC 创建有关的常量列。
@@ -410,7 +410,7 @@ impl MapLoader {
                         .iter()
                         .map(|l| {
                             if *l == "@SCRIPT_PATH@\\" {
-                                // `LocalDB.cs:245`：`HUtil32.ReplaceChar(sScriptFile, '\\', '/')` + `'\\'`
+                                // `LocalDB.cs:248`：`HUtil32.ReplaceChar(sScriptFile, '\\', '/')` + `'\\'`
                                 format!("{}\\", file.display().to_string().replace('\\', "/"))
                             } else {
                                 (*l).to_string()
