@@ -101,7 +101,7 @@ pub trait ScriptPlayer {
     /// `playObject.GoldChanged()`（`BaseObject.cs:585-591`）：`Race == Play` 时
     /// `SendUpdateMsg(RM_GOLDCHANGED, 0,0,0,0, "")`。
     ///
-    /// oracle 的两个调用点都在脚本动作里（`ScriptEngine.cs:660` 的 `GotoLableTakeItem` 与
+    /// oracle 的两个调用点都在脚本动作里（`ScriptEngine.cs:653-660` 的 `GotoLableTakeItem` 与
     /// `:697` 的 `GotoLableGiveItem`）——**无论 `DecGold`/`IncGold` 是否成功都发**（返回值被
     /// 丢弃）。默认空实现：C# flow 夹具的 DispatchProxy 不落该帧。
     fn gold_changed(&mut self) {}
@@ -191,7 +191,7 @@ pub trait ScriptPlayer {
     ///
     /// oracle 的展开（`ScriptEngine.cs:987-999` → `NormNpc.GetLineVariableText` →
     /// `GetVariableText` 覆写）会抛：典型是 `CastleOfficial.$CASTLEDOORSTATE` 对
-    /// `Castle.MainDoor.BaseObject` **无 null 检查**（`CastleOfficial.cs:54`）⇒ `NullReferenceException`
+    /// `Castle.MainDoor.BaseObject`（`CastleOfficial.cs:54`）**无 null 检查** ⇒ `NullReferenceException`
     /// 从 `GotoLable` 逃出、由 `Merchant.UserSelect` 的 catch（`Merchant.cs:944-947`）吞掉
     /// ⇒ **整页说词不发、`GotoLable` 余下段不执行**。
     ///
@@ -437,7 +437,7 @@ pub trait ScriptPlayer {
     /// `SystemShare.WorldEngine.SendBroadCastMsg(msg, msgType)`（`MsgType` 取值见本模块常量：
     /// LINE MSG 0-3 为 `System`、其余广播为 `Say`；世界适配层据此选择广播类型）。
     ///
-    /// oracle 落点 `WorldServer.cs:1738-1765`：`ShowPreFixMsg` 时按 `msgType` 拼前缀
+    /// oracle 落点 `WorldServer.cs:1867-1908`：`ShowPreFixMsg` 时按 `msgType` 拼前缀
     /// （`System` ⇒ `SysMsgPreFix`）→ `EnableChatServer` 为真时**什么也不发** →
     /// 否则 `PlayObjectList` 里每个 `!Ghost` 的玩家各来一发
     /// `SysMsg(sMsg, MsgColor.Red, msgType)`（⇒ `SendMsg(RM_SYSMESSAGE, 0, RedMsgFColor,
@@ -452,8 +452,8 @@ pub trait ScriptPlayer {
     fn send_group_text(&mut self, _msg: &str) {}
     /// `playerActor.GroupOwner`（0 = 无组）。
     ///
-    /// 供 §1.O 扩展面脚本读侧使用：`ConditionOfCheckGroupCount`
-    /// （`ConditionProcessingSys.cs:2670`）/ `ConditionOfIsGroupMaster`（`:4466`）/
+    /// 供 §1.O 扩展面脚本读侧使用：
+    /// `ConditionOfCheckGroupCount`（`ConditionProcessingSys.cs:2670`）/ `ConditionOfIsGroupMaster`（`:4466`）/
     /// `ActionOfGroupRecall`（`ExecutionProcessingSys.cs:3918`）。默认 0 = 无组。
     fn group_owner(&self) -> i32 {
         0
@@ -645,7 +645,7 @@ pub trait ScriptPlayer {
     /// `playerActor.PlayDiceLabel`（`LableIsCanJmp` 第三支的比较/取数口）。
     ///
     /// C# 是**未初始化自动属性**（`PlayObject.cs:588` ⇒ 引用初值 `null`），只在
-    /// `ActionOfPlayDice`（`ExecutionProcessingSys.cs:2032`）写入、`LableIsCanJmp`
+    /// `ActionOfPlayDice`（`ExecutionProcessingSys.cs:2030-2032`）写入、`LableIsCanJmp`
     /// 命中后清成 `string.Empty`（`PlayObject.Base.cs:2826`）。
     /// `string.Compare(sLabel, null)` 对任何非 null 的 `sLabel` 都 != 0 ⇒ `None` **不**参与
     /// 第三支匹配（**与 `Some("")` 不等价**）；默认 `None` = 从未掷骰。
@@ -928,7 +928,7 @@ where
 /// 3. `PlayDiceLabel` 命中 ⇒ **一次性**：命中即 `PlayDiceLabel = string.Empty`。
 ///
 /// `PlayDiceLabel` 是 C# **未初始化自动属性**（`PlayObject.cs:588`，初值 `null`），由
-/// `ActionOfPlayDice`（`ExecutionProcessingSys.cs:2032`）写入 `sParam2`、第三支命中时清成
+/// `ActionOfPlayDice`（`ExecutionProcessingSys.cs:2030-2032`）写入 `sParam2`、第三支命中时清成
 /// `string.Empty`（`PlayObject.Base.cs:2826`）。按 .NET `string.Compare` 的定义，
 /// 任何非 null 串都大于 `null` ⇒ `None` 与 `Some("")` **不等价**：只有 `Some` 才参与第 3
 /// 支比较（`Some("")` 与空 `label` 相等，`None` 永不相等）；调用方按 oracle 只在
