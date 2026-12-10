@@ -14,7 +14,7 @@
 //!   **实读不抽 RNG**：只读 `Robot_def/{ScriptFileName}.txt` 建 `AutoRunInfo` 列表）；
 //! - `:48` `new RobotObject()` 走 `RobotObject : PlayObject : CharacterObject : AnimalObject : BaseObject`
 //!   的 ctor 公共链 —— **每行恰抽 4 个数**（`BaseObject.cs:439/441` + `AnimalObject.cs:76/77`；
-//!   `RobotObject.cs:13-18`/`CharacterObject.cs:81-89`/`PlayObject.cs:870-…` 三个 ctor 体**自身不抽**）。
+//!   `RobotObject.cs:13-18`/`CharacterObject.cs:81-89`/PlayObject.cs:870-… 三个 ctor 体**自身不抽**）。
 //!
 //! ## 建模差异（登记）
 //!
@@ -28,9 +28,9 @@ use mir2_shared::hutil32::get_valid_str3;
 /// 一行有效机器人配置（`RobotManage.cs:35-40` 的两列）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RobotRecord {
-    /// `ChrName`（`RobotObject.cs:42`；oracle `sRobotName`）。
+    /// `ChrName`（机器人脚本解析所得，脚本文件名见 `ScriptFileName`（`RobotObject.cs:11`））。
     pub name: String,
-    /// `ScriptFileName`（`RobotObject.cs:43`；oracle `sScriptFileName`，对应 `Robot_def/{x}.txt`）。
+    /// `ScriptFileName`（`RobotObject.cs:11`；对应 `Robot_def/{x}.txt`，机器人名由脚本行解析）。
     pub script_file_name: String,
 }
 
