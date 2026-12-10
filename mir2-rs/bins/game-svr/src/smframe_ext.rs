@@ -54,7 +54,7 @@
 //!
 //! | 帧 | 常量 | oracle 生产点 | 本仓现状 | 判定 |
 //! |---|---|---|---|---|
-//! | [`sm_breakweapon`] | 1102 | `AttackDir`（门 `attackTarget != null` + 武器 `Index>0 && Desc[10]>0`）⇒ `CheckWeaponUpgrade` 的 `SendRefMsg(RM_BREAKWEAPON)`（`PlayObject.cs:4121`） | **已接线**：`crates/world-bevy` 的 `check_weapon_upgrade_status` → `TickRecord::weapon_breaks` → `bins/game-svr/src/lib.rs::drain_weapon_durability`（卡 `openmir2-weapon-durability-frames`，T-199） | **已接线**（原 T-174 收口；伴随帧 `SM_UPDATEITEM(203)`/`RM_ABILITY`/`RM_SUBABILITY` 仍未接，T-79⑥/T-95①） |
+//! | [`sm_breakweapon`] | 1102 | `AttackDir`（门 `attackTarget != null` + 武器 `Index>0 && Desc[10]>0`）⇒ `CheckWeaponUpgrade` 的 `SendRefMsg(RM_BREAKWEAPON)`（`PlayObject.cs:4121` 的 `RM_BREAKWEAPON`） | **已接线**：`crates/world-bevy` 的 `check_weapon_upgrade_status` → `TickRecord::weapon_breaks` → `bins/game-svr/src/lib.rs::drain_weapon_durability`（卡 `openmir2-weapon-durability-frames`，T-199） | **已接线**（原 T-174 收口；伴随帧 `SM_UPDATEITEM(203)`/`RM_ABILITY`/`RM_SUBABILITY` 仍未接，T-79⑥/T-95①） |
 //! | [`sm_changeface`] | 1104 | `ElfWarriorMonster` 的 `MakeClone` 支（ELF 分裂出分身时 `SendRefMsg(RM_CHANGEFACE)`） | 编码器 + 构造用例在；本仓无该支生产点 | **登记 T-175**：上游 `ElfWarrior` 分裂支未移植 |
 //! | [`sm_closedoor`] | 614 | `RM_DOORCLOSE`（`SendDoorStatus`） | 门恒 `Opened=false`（T-65） | **登记 T-176**：与 `sm_opendoor_ok` 同因，oracle 结构性不可达 |
 //! | [`sm_closehealth`] | 1101 | `BreakOpenHealth`（`BaseObject.Base.cs:219-222` 的 `ShowHp` 到期门；死亡路径不调它）⇒ `SendRefMsg(RM_CLOSEHEALTH)` | 宿主已镜像 `sg.show_hp`；1101 发射点**已接线**（`lib.rs::drain_close_health_for`：玩家在 `drain_stamina` 内逐 actor、怪物/NPC 由 `drain_close_health_residual` 补扫） | **已接线**（卡 `openmir2-sm-closehealth-wire`，2026-10-23）：Leader 放行 `lib.rs`；12B 字节 / 怪物到期 / 帧序用例 + 调用点牙见卡片；相位差见 T-79 ③ |
@@ -64,9 +64,9 @@
 //! | [`sm_opendoor_ok`] | 612 | `RM_DOOROPEN`（`SendDoorStatus`） | 门恒 `Opened=false`（T-65） | **登记 T-176**（与 `sm_closedoor` 同条） |
 //! | [`sm_queryybdeal`] | 23023 | 脚本动作 `QUERYYBDEAL` 的 `SendMsg(RM_QUERYYBDEAL)` 尾 = `EDCode.EncodeBuffer` | `crates/script` 无 `QUERYYB*` handler | **登记 T-181**：上游脚本动作未实现 |
 //! | [`sm_queryybsell`] | 23021 | 脚本动作 `QUERYYBSELL`（同上形状） | 同上 | **登记 T-181**（与 `sm_queryybdeal` 同条） |
-//! | [`sm_reconnect`] | 802 | `WorldServer.SendChangeServer`（`WorldServer.cs:1066-1075`，读 `!servertable.txt` 路由表）：登录跨服分支 + 换服门 100ms 轮询；RM 泵支由 `RM_RECONNECTION` 落帧 | `!servertable.txt` 装载、`GetMultiServerAddrPort`/`SendChangeServer` 已接；`ChangeSpaceMove` 与 `.shr` 序列化仍未移植（G11） | **已接线**（卡 `openmir2-sm-reconnect-wiring`，T-202）：`lib.rs::try_cross_server_redirect`/`switch_data_send_change_server`/`drain_reconnects`；软关链不共享帧（同条登记） |
+//! | [`sm_reconnect`] | 802 | `WorldServer.SendChangeServer`（`WorldServer.cs:1194`，读 `!servertable.txt` 路由表）：登录跨服分支 + 换服门 100ms 轮询；RM 泵支由 `RM_RECONNECTION` 落帧 | `!servertable.txt` 装载、`GetMultiServerAddrPort`/`SendChangeServer` 已接；`ChangeSpaceMove` 与 `.shr` 序列化仍未移植（G11） | **已接线**（卡 `openmir2-sm-reconnect-wiring`，T-202）：`lib.rs::try_cross_server_redirect`/`switch_data_send_change_server`/`drain_reconnects`；软关链不共享帧（同条登记） |
 //! | [`sm_showevent`] | 804 | `PlayObject` 的 `VisibleEvents` 差集（`SendMsg(RM_SHOWEVENT)`） | 同 `sm_hideevent` | **已接线**（T-205，与 `sm_hideevent` 同条） |
-//! | `sm_skeleton`（`smframe.rs`） | 33 | `PlayObject.Operate.cs:736` 的屠宰效果体（`BodyLeathery` 归零 + race ∈ [50,80) ⇒ `Skeleton=true` 后以尸体为发送者 `SendRefMsg(RM_SKELETON)`） | **已接线**：`crates/world-bevy` 的 `AnimalState.body_leathery/skeleton` + `World::butch_effect_now` → `TickRecord::skeletons` → `bins/game-svr/src/lib.rs::drain_skeleton_downlink`（卡 `openmir2-sm-skeleton-wiring`，T-206） | **已接线**（原 T-183 收口；AOI 出现帧的第二生产点 `PlayObject.cs:3229-3236` 仍未接，登记 T-206） |
+//! | `sm_skeleton`（`smframe.rs`） | 33 | `PlayObject.Operate.cs:730` 的屠宰效果体（`BodyLeathery` 归零 + race ∈ [50,80) ⇒ `Skeleton=true` 后以尸体为发送者 `SendRefMsg(RM_SKELETON)`） | **已接线**：`crates/world-bevy` 的 `AnimalState.body_leathery/skeleton` + `World::butch_effect_now` → `TickRecord::skeletons` → `bins/game-svr/src/lib.rs::drain_skeleton_downlink`（卡 `openmir2-sm-skeleton-wiring`，T-206） | **已接线**（原 T-183 收口；AOI 出现帧的第二生产点 `PlayObject.cs:3229-3236` 仍未接，登记 T-206） |
 //!
 //! 汇总：**12 条登记 / 1 条可接线**（`SM_CLOSEHEALTH`）。可接线项的发射点在 `lib.rs` 的 RM 泵，
 //! 不在本卡写集（`smframe_ext/pickwire/useitem/sessionwire/mapdoor.rs` + `whitelist.md`）内，
@@ -80,7 +80,7 @@ use crate::smframe::{
 };
 use mir2_protocol::{edcode, messages};
 
-/// `SM_716`(716)（`PlayObject.Message.cs:1929` 的 `RM_10205` 支）：
+/// `SM_716`(716)（`PlayObject.Message.cs:1928` 的 `RM_10205` 支）：
 /// `SendDefMessage(SM_716, ActorId, nParam1, nParam2, nParam3)` ⇒ header-only（无尾）。
 #[must_use]
 pub fn sm_716(actor_id: i32, n_param1: i32, n_param2: i32, n_param3: i32) -> Vec<u8> {
@@ -94,7 +94,7 @@ pub fn sm_716(actor_id: i32, n_param1: i32, n_param2: i32, n_param3: i32) -> Vec
     gm_data_body(header, &[])
 }
 
-/// `SM_BREAKWEAPON`(1102)（`PlayObject.Message.cs:2016` 的 `RM_BREAKWEAPON` 支）：
+/// `SM_BREAKWEAPON`(1102)（`PlayObject.Message.cs:2015` 的 `RM_BREAKWEAPON` 支）：
 /// `SendDefMessage(SM_BREAKWEAPON, ActorId, 0, 0, 0)` ⇒ header-only。
 /// `Recog` = 断武器的**角色** ActorId（客户端据此找 actor 播武器碎裂）。
 #[must_use]
@@ -103,14 +103,14 @@ pub fn sm_breakweapon(actor_id: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_CHANGEFACE`(1104)（`PlayObject.Message.cs:2024` 的 `RM_CHANGEFACE` 支）：
+/// `SM_CHANGEFACE`(1104)（`PlayObject.Message.cs:2021` 的 `RM_CHANGEFACE` 支）：
 /// `MakeMessage(SM_CHANGEFACE, nParam1, LoWord(nParam2), HiWord(nParam2), 0)`
 /// 追加尾 `EDCode.EncodePacket(CharDesc)`。
 ///
 /// oracle 仅在 `nParam1 != 0 && nParam2 != 0` 时发（空则整帧不发）。
 /// `CharDesc`（`src/OpenMir2/Packets/ClientPackets/CharDesc.cs`）= `{ Feature: i32; Status: i32 }`
 /// ⇒ `SerializerUtil.Serialize` 出 8B 小端（`Feature` 在前、`Status` 在后），再整段 `Encode`。
-/// 客户端 BotSrv 侧解析见 `src/BotSrv/Player/RobotPlayer.Operate.cs:719`（`DecodeBuffer<CharDesc>`）。
+/// 客户端 BotSrv 侧解析见 `src/BotSrv/Player/RobotPlayer.Operate.cs:705`（`DecodeBuffer<CharDesc>`）。
 #[must_use]
 pub fn sm_changeface(recog: i32, target_id: i32, feature: i32, status: i32) -> Vec<u8> {
     let header = command_header(
@@ -123,7 +123,7 @@ pub fn sm_changeface(recog: i32, target_id: i32, feature: i32, status: i32) -> V
     gm_data_body(header, &char_desc_tail(feature, status))
 }
 
-/// `SM_CHANGELIGHT`(654)（`PlayObject.Message.cs:1840` 的 `RM_CHANGELIGHT` 支）：
+/// `SM_CHANGELIGHT`(654)（`PlayObject.Message.cs:1839` 的 `RM_CHANGELIGHT` 支）：
 /// `SendDefMessage(SM_CHANGELIGHT, ActorId, baseObject.Light, (short)Config.nClientKey, 0)`
 /// ⇒ header-only。`Param = Light`（`BaseObject.Light` 是 `byte`）、`Tag = (u16)nClientKey`。
 #[must_use]
@@ -138,7 +138,7 @@ pub fn sm_changelight(actor_id: i32, light: u8, client_key: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_CHANGEMAP`(634)（`PlayObject.Message.cs:1776` 的 `RM_CHANGEMAP` 支）：
+/// `SM_CHANGEMAP`(634)（`PlayObject.Message.cs:1774` 的 `RM_CHANGEMAP` 支）：
 /// `SendDefMessage(SM_CHANGEMAP, ActorId, CurrX, CurrY, DayBright(), processMsg.Msg)`
 /// ⇒ 头 + 尾 `EDCode.EncodeString(Msg)`（`Msg` 为地图名等原始字节；本层不转 UTF-8）。
 /// 观察者随后还有 `RefUserState`/`SendMapDescription`/`SendServerConfig`（另帧、不在本编码器内）。
@@ -148,7 +148,7 @@ pub fn sm_changemap(actor_id: i32, cur_x: u16, cur_y: u16, day_bright: u16, msg:
     gm_data_body(header, &edcode::encode(msg))
 }
 
-/// `SM_CHARSTATUSCHANGED`(657)（`PlayObject.Message.cs:1846` 的 `RM_CHARSTATUSCHANGED` 支）：
+/// `SM_CHARSTATUSCHANGED`(657)（`PlayObject.Message.cs:1845` 的 `RM_CHARSTATUSCHANGED` 支）：
 /// `SendDefMessage(SM_CHARSTATUSCHANGED, ActorId, LoWord(nParam1), HiWord(nParam1), this.HitSpeed)`
 /// ⇒ header-only（无尾）。`status` = oracle `nParam1`（`int`），按 `Lo/HiWord` 拆进 `Param/Tag`；
 /// `Series = HitSpeed`（`CharacterObject.HitSpeed` 是 `ushort`）。
@@ -164,7 +164,7 @@ pub fn sm_charstatuschanged(actor_id: i32, status: i32, hit_speed: u16) -> Vec<u
     gm_data_body(header, &[])
 }
 
-/// `SM_CLOSEDOOR`(614)（`PlayObject.Message.cs:1754` 的 `RM_DOORCLOSE` 支）：
+/// `SM_CLOSEDOOR`(614)（`PlayObject.Message.cs:1753` 的 `RM_DOORCLOSE` 支）：
 /// `SendDefMessage(SM_CLOSEDOOR, 0, nParam1, nParam2, 0)` ⇒ header-only，`Recog` 恒 0。
 /// **orphan 登记（接线首批，registered_not_wired）**：本帧与 sm_opendoor_ok 在 oracle 属**结构性不可达**—— CM_OPENDOOR 守卫写反（PlayObject.Operate.cs:363-376）⇒ 门永不开 ⇒ SendDoorStatus 永不出帧（见 tests/parity/m3/design-door-and-mapevent-20261016.md §2.2）；按 AGENTS.md 「不许硬接不可达的帧」⇒ 登记不接线。
 #[must_use]
@@ -179,7 +179,7 @@ pub fn sm_closedoor(n_param1: i32, n_param2: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_CLOSEHEALTH`(1101)（`PlayObject.Message.cs:2013` 的 `RM_CLOSEHEALTH` 支）：
+/// `SM_CLOSEHEALTH`(1101)（`PlayObject.Message.cs:2012` 的 `RM_CLOSEHEALTH` 支）：
 /// `SendDefMessage(SM_CLOSEHEALTH, ActorId, 0, 0, 0)` ⇒ header-only。
 ///
 /// **D-9 家族说明**：本条与 1100/1103 同族（卡 `openmir2-outbound-encoders-red-batch` 的 triage
@@ -194,7 +194,7 @@ pub fn sm_closehealth(actor_id: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_HIDEEVENT`(805)（`PlayObject.Message.cs:1993` 的 `RM_HIDEEVENT` 支）：
+/// `SM_HIDEEVENT`(805)（`PlayObject.Message.cs:1992` 的 `RM_HIDEEVENT` 支）：
 /// `SendDefMessage(SM_HIDEEVENT, nParam1, wParam, nParam2, nParam3)` ⇒ header-only（无尾）。
 /// **已接线（卡 `openmir2-map-event-frames`，T-205）**：生产发射点 = `PlayObject.SearchViewRange` 的 `VisibleEvents` 差集——世界侧 `aoi::search_view_range_events`（`MapEvent.Id == 0` 折叠 1:1）填 `TickRecord::event_hides`，宿主 `drain_aoi_events` 出帧（Hidden 支）；判据与牙见 `tests/parity/whitelist.md` T-205。
 #[must_use]
@@ -209,7 +209,7 @@ pub fn sm_hideevent(n_param1: i32, w_param: i32, n_param2: i32, n_param3: i32) -
     gm_data_body(header, &[])
 }
 
-/// `SM_INSTANCEHEALGUAGE`(1103)（`PlayObject.Message.cs:2019` 的 `RM_ABILSEEHEALGAUGE` 支）的
+/// `SM_INSTANCEHEALGUAGE`(1103)（`PlayObject.Message.cs:2018` 的 `RM_ABILSEEHEALGAUGE` 支）的
 /// **oracle 布局**：`SendDefMessage(SM_INSTANCEHEALGUAGE, ActorId, WAbil.HP, WAbil.MaxHP, 0)`
 /// ⇒ header-only（`MIR2_CLIENT_ABILITY_LAYOUT=0` 时用，跨侧逐字节对拍）。
 #[must_use]
@@ -259,7 +259,7 @@ pub fn sm_instancehealguage_frame(actor_id: i32, hp: u16, max_hp: u16) -> Vec<u8
     }
 }
 
-/// `SM_ITEMSHOW`(610)（`PlayObject.Message.cs:1745` 的 `RM_ITEMSHOW` 支）：
+/// `SM_ITEMSHOW`(610)（`PlayObject.Message.cs:1744` 的 `RM_ITEMSHOW` 支）：
 /// `SendDefMessage(SM_ITEMSHOW, nParam1, nParam2, nParam3, wParam, processMsg.Msg)`
 /// ⇒ 头 `(Recog=nParam1, Param=nParam2, Tag=nParam3, Series=wParam)` + 尾 `EncodeString(Msg)`。
 ///
@@ -285,7 +285,7 @@ pub fn sm_itemshow(
     gm_data_body(header, &edcode::encode(msg))
 }
 
-/// `SM_LAMPCHANGEDURA`(655)（`PlayObject.Message.cs:1843` 的 `RM_LAMPCHANGEDURA` 支）：
+/// `SM_LAMPCHANGEDURA`(655)（`PlayObject.Message.cs:1842` 的 `RM_LAMPCHANGEDURA` 支）：
 /// `SendDefMessage(SM_LAMPCHANGEDURA, nParam1, 0, 0, 0)` ⇒ header-only。
 #[must_use]
 pub fn sm_lampchangedura(n_param1: i32) -> Vec<u8> {
@@ -293,7 +293,7 @@ pub fn sm_lampchangedura(n_param1: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_MAGICFIRE_FAIL`(639)（`PlayObject.Message.cs:1795` 的 `RM_MAGICFIREFAIL` 支）：
+/// `SM_MAGICFIRE_FAIL`(639)（`PlayObject.Message.cs:1794` 的 `RM_MAGICFIREFAIL` 支）：
 /// `SendDefMessage(SM_MAGICFIRE_FAIL, ActorId, 0, 0, 0)` ⇒ header-only（无尾）。
 #[must_use]
 pub fn sm_magicfire_fail(actor_id: i32) -> Vec<u8> {
@@ -301,7 +301,7 @@ pub fn sm_magicfire_fail(actor_id: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_MAKEDRUG_FAIL`(714)（`PlayObject.Message.cs:1882` 的 `RM_MAKEDRUG_FAIL` 支）：
+/// `SM_MAKEDRUG_FAIL`(714)（`PlayObject.Message.cs:1881` 的 `RM_MAKEDRUG_FAIL` 支）：
 /// `SendDefMessage(SM_MAKEDRUG_FAIL, nParam1, 0, 0, 0)` ⇒ header-only。
 #[must_use]
 pub fn sm_makedrug_fail(n_param1: i32) -> Vec<u8> {
@@ -309,7 +309,7 @@ pub fn sm_makedrug_fail(n_param1: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_MAKEDRUG_SUCCESS`(713)（`PlayObject.Message.cs:1879` 的 `RM_MAKEDRUG_SUCCESS` 支）：
+/// `SM_MAKEDRUG_SUCCESS`(713)（`PlayObject.Message.cs:1878` 的 `RM_MAKEDRUG_SUCCESS` 支）：
 /// `SendDefMessage(SM_MAKEDRUG_SUCCESS, nParam1, 0, 0, 0)` ⇒ header-only。
 #[must_use]
 pub fn sm_makedrug_success(n_param1: i32) -> Vec<u8> {
@@ -317,7 +317,7 @@ pub fn sm_makedrug_success(n_param1: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_MERCHANTDLGCLOSE`(644)（`PlayObject.Message.cs:1807` 的 `RM_MERCHANTDLGCLOSE` 支）：
+/// `SM_MERCHANTDLGCLOSE`(644)（`PlayObject.Message.cs:1806` 的 `RM_MERCHANTDLGCLOSE` 支）：
 /// `SendDefMessage(SM_MERCHANTDLGCLOSE, nParam1, 0, 0, 0)` ⇒ header-only。
 #[must_use]
 pub fn sm_merchantdlgclose(n_param1: i32) -> Vec<u8> {
@@ -325,7 +325,7 @@ pub fn sm_merchantdlgclose(n_param1: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_MOVEMESSAGE`(99)（`PlayObject.Message.cs:1727` 的 `RM_MOVEMESSAGE` 支）：
+/// `SM_MOVEMESSAGE`(99)（`PlayObject.Message.cs:1726` 的 `RM_MOVEMESSAGE` 支）：
 /// `MakeMessage(SM_MOVEMESSAGE, ActorId, MakeWord(nParam1, nParam2), nParam3, wParam)`
 /// 追加尾 `EDCode.EncodeString(Msg)`（同 `RM_HEAR` 家族共用 `SendSocket(ClientMsg, EncodeString(Msg))`，`:1731`）。
 ///
@@ -350,7 +350,7 @@ pub fn sm_movemessage(
     gm_data_body(header, &edcode::encode(msg))
 }
 
-/// `SM_MYSTATUS`(708)（`PlayObject.Message.cs:1950` 的 `RM_MYSTATUS` 支）：
+/// `SM_MYSTATUS`(708)（`PlayObject.Message.cs:1949` 的 `RM_MYSTATUS` 支）：
 /// `SendDefMessage(SM_MYSTATUS, 0, (short)GetMyStatus(), 0, 0)` ⇒ header-only，`Recog` 恒 0、
 /// `Param = (u16)(short)GetMyStatus()`（`PlayObject.Base.cs:1183` 返回 `int`，按 `(short)` 截断）。
 #[must_use]
@@ -359,7 +359,7 @@ pub fn sm_mystatus(status: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_OPENDOOR_OK`(612)（`PlayObject.Message.cs:1751` 的 `RM_DOOROPEN` 支）：
+/// `SM_OPENDOOR_OK`(612)（`PlayObject.Message.cs:1750` 的 `RM_DOOROPEN` 支）：
 /// `SendDefMessage(SM_OPENDOOR_OK, 0, nParam1, nParam2, 0)` ⇒ header-only，`Recog` 恒 0。
 #[must_use]
 pub fn sm_opendoor_ok(n_param1: i32, n_param2: i32) -> Vec<u8> {
@@ -373,7 +373,7 @@ pub fn sm_opendoor_ok(n_param1: i32, n_param2: i32) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_OPENHEALTH`(1100)（`PlayObject.Message.cs:2010` 的 `RM_OPENHEALTH` 支）的 **oracle 布局**：
+/// `SM_OPENHEALTH`(1100)（`PlayObject.Message.cs:2009` 的 `RM_OPENHEALTH` 支）的 **oracle 布局**：
 /// `SendDefMessage(SM_OPENHEALTH, ActorId, WAbil.HP, WAbil.MaxHP, 0)` ⇒ header-only。
 #[must_use]
 pub fn sm_openhealth(actor_id: i32, hp: u16, max_hp: u16) -> Vec<u8> {
@@ -418,7 +418,7 @@ pub fn sm_openhealth_frame(actor_id: i32, hp: u16, max_hp: u16) -> Vec<u8> {
     }
 }
 
-/// `SM_PASSWORD`(5009)（`PlayObject.Message.cs:2032` 的 `RM_PASSWORD` 支）：
+/// `SM_PASSWORD`(5009)（`PlayObject.Message.cs:2031` 的 `RM_PASSWORD` 支）：
 /// `SendDefMessage(SM_PASSWORD, 0, 0, 0, 0)` ⇒ header-only，全 0。
 #[must_use]
 pub fn sm_password() -> Vec<u8> {
@@ -426,7 +426,7 @@ pub fn sm_password() -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_PLAYDICE`(8001)（`PlayObject.Message.cs:2039` 的 `RM_PLAYDICE` 支）：
+/// `SM_PLAYDICE`(8001)（`PlayObject.Message.cs:2034` 的 `RM_PLAYDICE` 支）：
 /// `MakeMessage(SM_PLAYDICE, ActorId, wParam, 0, 0)`
 /// 追加尾 `EDCode.EncodePacket(MessageBodyWL) + EDCode.EncodeString(Msg)`（`:2045`，**两段直接拼**）。
 ///
@@ -447,7 +447,7 @@ pub fn sm_playdice(
     gm_data_body(header, &tail)
 }
 
-/// `SM_QUERYYBDEAL`(23023)（`PlayObject.Message.cs:2054` 的 `RM_QUERYYBDEAL` 支）：
+/// `SM_QUERYYBDEAL`(23023)（`PlayObject.Message.cs:2053` 的 `RM_QUERYYBDEAL` 支）：
 /// `MakeMessage(SM_QUERYYBDEAL, nParam1, nParam2, nParam3, wParam)` + `SendSocket(ClientMsg, processMsg.Msg)`
 /// ⇒ 尾 = **`processMsg.Msg` 原样**（oracle 不 Encode，`Msg` 已是编码好的出售列表文本）。
 #[must_use]
@@ -468,7 +468,7 @@ pub fn sm_queryybdeal(
     gm_data_body(header, tail)
 }
 
-/// `SM_QUERYYBSELL`(23021)（`PlayObject.Message.cs:2050` 的 `RM_QUERYYBSELL` 支）：
+/// `SM_QUERYYBSELL`(23021)（`PlayObject.Message.cs:2049` 的 `RM_QUERYYBSELL` 支）：
 /// `MakeMessage(SM_QUERYYBSELL, nParam1, nParam2, nParam3, wParam)` + `SendSocket(ClientMsg, processMsg.Msg)`
 /// ⇒ 尾 = **`processMsg.Msg` 原样**（同 [`sm_queryybdeal`]）。
 #[must_use]
@@ -489,7 +489,7 @@ pub fn sm_queryybsell(
     gm_data_body(header, tail)
 }
 
-/// `SM_RECONNECT`(802)（`PlayObject.Message.cs:1990` 的 `RM_RECONNECTION` 支）：
+/// `SM_RECONNECT`(802)（`PlayObject.Message.cs:1988` 的 `RM_RECONNECTION` 支）：
 /// `SendDefMessage(SM_RECONNECT, 0, 0, 0, 0, processMsg.Msg)` ⇒ 头 + 尾 `EncodeString(Msg)`
 /// （`Recog/Param/Tag/Series` 全 0；空 `Msg` ⇒ 退化为 header-only）。
 #[must_use]
@@ -498,7 +498,7 @@ pub fn sm_reconnect(msg: &[u8]) -> Vec<u8> {
     gm_data_body(header, &edcode::encode(msg))
 }
 
-/// `SM_SENDUSERMAKEDRUGITEMLIST`(712)（`PlayObject.Message.cs:1876` 的 `RM_USERMAKEDRUGITEMLIST` 支）：
+/// `SM_SENDUSERMAKEDRUGITEMLIST`(712)（`PlayObject.Message.cs:1875` 的 `RM_USERMAKEDRUGITEMLIST` 支）：
 /// `SendDefMessage(SM_SENDUSERMAKEDRUGITEMLIST, nParam1, nParam2, 0, 0, processMsg.Msg)`
 /// ⇒ 头 `(Recog=nParam1, Param=nParam2, Tag=0, Series=0)` + 尾 `EncodeString(Msg)`。
 #[must_use]
@@ -513,12 +513,12 @@ pub fn sm_sendusermakedrugitemlist(n_param1: i32, n_param2: i32, msg: &[u8]) -> 
     gm_data_body(header, &edcode::encode(msg))
 }
 
-/// `SM_SHOWEVENT`(804)（`PlayObject.Message.cs:1999` 的 `RM_SHOWEVENT` 支）：
+/// `SM_SHOWEVENT`(804)（`PlayObject.Message.cs:1995` 的 `RM_SHOWEVENT` 支）：
 /// `MakeMessage(SM_SHOWEVENT, nParam1, wParam, nParam2, nParam3)` + 尾 `EDCode.EncodePacket(ShortMessage)`。
 ///
 /// **已接线（卡 `openmir2-map-event-frames`，T-205）**：生产发射点同 `sm_hideevent`（`VisibleEvents`
 /// 差集的 `Show` 支）；宿主 `drain_aoi_events` 出帧。发点 `SendMsg(RM_SHOWEVENT, wParam=(short)EventType, nParam1=Id, …)`
-/// （`PlayObject.cs:3284`；签名 `BaseObject.Message.cs:34`）⇒ 处理器 `MakeMessage(SM_SHOWEVENT, nParam1, wParam, …)`
+/// （`PlayObject.cs:3284`；签名 `BaseObject.Message.cs:34` 的 `SendMsg`）⇒ 处理器 `MakeMessage(SM_SHOWEVENT, nParam1, wParam, …)`
 /// ⇒ **Recog = nParam1 = Id = 0（折叠）、Param = wParam = EventType = ET_FIRE(5)**（`Grobal2.cs:48`）、
 /// `nParam2 = MakeLong(nX, EventParam)`、`nParam3 = nY`。
 ///
@@ -537,7 +537,7 @@ pub fn sm_showevent(n_param1: i32, w_param: i32, n_param2: i32, n_param3: i32) -
     gm_data_body(header, &short_message_tail(hi_word(n_param2), 0))
 }
 
-/// `SM_WHISPER`(103)（`PlayObject.Message.cs:1709` 的 `RM_WHISPER` 支）：
+/// `SM_WHISPER`(103)（`PlayObject.Message.cs:1708` 的 `RM_WHISPER` 支）：
 /// `MakeMessage(SM_WHISPER, ActorId, MakeWord(nParam1, nParam2), 0, 1)`
 /// 追加尾 `EDCode.EncodeString(Msg)`（`:1731` 共用 `SendSocket(ClientMsg, EncodeString(Msg))`）。
 /// `Series` 恒 1；`MakeWord` 取颜色字节（同 [`crate::smframe::sm_hear`] 口径）。
