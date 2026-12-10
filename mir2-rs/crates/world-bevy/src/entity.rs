@@ -14,7 +14,7 @@ pub const ACTOR_RACE_PLAY: u8 = 0;
 ///
 /// `BaseObject` ctor 先置 `SearchTime = Random(2000)+2000`（`BaseObject.cs:441`），
 /// `PlayObject` ctor 紧接着**常量覆盖**为 1000（`:900`）⇒ 玩家每 `>1000ms` 才扫一次
-/// （`WorldServer.cs:663` 的严格大于门）。怪物的 `SearchTime` 由各自 ctor 覆盖
+/// （`WorldServer.cs:792` 的严格大于门）。怪物的 `SearchTime` 由各自 ctor 覆盖
 /// （`MonsterObject.cs:65` 起），本常量只用于玩家 ctor 等价物。
 pub const PLAYER_SEARCH_TIME: i64 = 1000;
 /// 非玩家实体（怪/商人/NPC）`AnimalState` 的 ctor 缺省 `SearchTime` 占位值。
@@ -28,14 +28,14 @@ pub const ACTOR_RACE_MONSTER: u8 = 80;
 /// `ActorRace.Animal = 50`（`Race.cs:24`）—— `BaseObject.RecalcAbilitys` 末尾
 /// `if (Race >= ActorRace.Animal) ApplySlaveLevelAbilitys();`（`BaseObject.Abil.cs:85-88`）的门。
 pub const ACTOR_RACE_ANIMAL: u8 = 50;
-/// `ActorRace.WhiteSkeleton = 100`（`Race.cs:61`）—— 变异骷髅，`RecalcAbilitys` 覆写改速度。
+/// `ActorRace.WhiteSkeleton`（`Race.cs:61`，`= 100`）—— 变异骷髅，`RecalcAbilitys` 覆写改速度。
 pub const ACTOR_RACE_WHITE_SKELETON: u8 = 100;
-/// `ActorRace.ElfMonster = 113`（`Race.cs:62`）—— 神兽跟随形态，`RecalcAbilitys` 覆写改速度。
+/// `ActorRace.ElfMonster`（`Race.cs:62`，`= 113`）—— 神兽跟随形态，`RecalcAbilitys` 覆写改速度。
 pub const ACTOR_RACE_ELF_MONSTER: u8 = 113;
-/// `ActorRace.ElfWarriormon = 114`（`Race.cs:63`）—— 神兽攻击形态，`RecalcAbilitys` 覆写改速度。
+/// `ActorRace.ElfWarriormon`（`Race.cs:63`，`= 114`）—— 神兽攻击形态，`RecalcAbilitys` 覆写改速度。
 pub const ACTOR_RACE_ELF_WARRIORMON: u8 = 114;
 
-/// `BaseObject` ctor 的 `Dir = 4`（`BaseObject.cs:378`）——`AnimalObject`/`NormNpc`/`Merchant`
+/// `BaseObject` ctor 的 `Dir`（`BaseObject.cs:378`，`= 4`）——`AnimalObject`/`NormNpc`/`Merchant`
 /// 均不覆写；只有生成的怪物在 `CreateMonster` 里用 `RandomByte(8)` 重盖（`WorldServer.MonGen.cs:740`）。
 pub const BASE_OBJECT_DIR: u8 = 4;
 /// `NormNpc` ctor 的 `Light = 2`（`NormNpc.cs:43`）；`Merchant : NormNpc` 继承同值。
@@ -104,7 +104,7 @@ pub struct VisibleBaseObject {
 /// **卡 `openmir2-map-event-frames`**。
 ///
 /// **BUG-REPLICA（`MapEvent.Id == 0` 折叠）**：oracle `MapEvent.Id` 是 `readonly int` 且赋值行
-/// 被注释（`MapEvent.cs:62`）⇒ 恒 0；`CellObjectMgr` 是 `ConcurrentDictionary<int, object>` 的
+/// 被注释（`src/Modules/SystemModule/MagicEvent/MapEvent.cs:62` 的 `GetNextIdentity`）⇒ 恒 0；`CellObjectMgr` 是 `ConcurrentDictionary<int, object>` 的
 /// **TryAdd**（`CellObjectMgr.cs:10-16`）⇒ 全进程只有**第一条**成功注册的事件占住 key 0，且
 /// `DeleteFromMap` 只在 `CellObjId > 0` 支移除（`Envirnoment.cs:652-667`）⇒ key 0 **永不替换**。
 /// 因此 `SearchViewRange` 对**任何**事件格的 `Get<MapEvent>(0)` 都解析到**同一个对象**，
@@ -217,15 +217,15 @@ pub struct MonsterCtorDraws {
 /// 逐字段 oracle 锚点：
 /// - `Dir`（`BaseObject.cs:40`，`WalkTo` `:601`/`TurnTo` `:1582` 写它；`CreateMonster` 里
 ///   `cert.Dir = RandomByte(8)` `WorldServer.MonGen.cs:740`）；
-/// - `TargetX/TargetY`（`AnimalObject.cs:15-16`，ctor `TargetX = -1`；`MonsterObject.cs:296-301`
+/// - `TargetX/TargetY`（`AnimalObject.cs:18-19`，ctor `TargetX = -1`；`MonsterObject.cs:296-301`
 ///   无目标时 `TargetX = -1`）；
-/// - `TargetCret`（`BaseObject` 的当前攻击目标）、`TargetFocusTick`（`BaseObject.Base.cs:113`）；
+/// - `TargetCret`（`BaseObject` 的当前攻击目标）、`TargetFocusTick`（`BaseObject.Base.cs:114`）；
 /// - `AttackTick`/`WalkTick`（`AnimalObject.cs:77-78`：ctor `= now - Random(3000)`）/
 ///   `WalkCount`/`WalkStep`/`WalkWait`/`WalkWaitTick`/`WalkWaitLocked`（`AnimalObject.cs:29-38`）；
 /// - `WalkSpeed`（`BaseObject.cs:446` = 1400）/`NextHitTime`（`:447` = 2000）；
 /// - `SearchTick`/`SearchTime`（`BaseObject.cs:441-442` `Random(2000)+2000`，`MonsterObject.cs:56-57`
 ///   覆盖为 `3000 + Random(2000)`）/`SearchEnemyTick`（`AnimalObject.cs:23`）；
-/// - `ThinkTick`（`MonsterObject.cs:22`）/`DupMode`（`:26`）/`HolySeize`（`AnimalObject.cs:47`）；
+/// - `ThinkTick`（`MonsterObject.cs:29`）/`DupMode`（`:33`）/`HolySeize`（`AnimalObject.cs:62`）；
 /// - `CoolEye`（`BaseObject`，`CreateMonster` `:745-747` 按 `Random(100) < CoolEyeCode` 置位）。
 ///
 /// **本片（C 第 ① 片）不建模**：`Mission`/`MissionX/MissionY`（任务怪路径）、`RunAwayMode` 的
@@ -245,7 +245,7 @@ pub struct AnimalState {
     pub no_attack_mode: bool,
     /// `MonsterObject` 的当前目标（C# `BaseObject.TargetCret`）。
     pub target_creature: Option<i32>,
-    /// `BaseObject.TargetFocusTick`（`BaseObject.Base.cs:113` 的 30s 过期门）。
+    /// `BaseObject.TargetFocusTick`（`BaseObject.Base.cs:114` 的 30s 过期门）。
     pub target_focus_tick: i64,
     /// `AnimalObject.TargetX` / `TargetY`（C# 默认 `TargetX = -1`、`TargetY = 0`）。
     pub target_x: i32,
@@ -297,10 +297,10 @@ pub struct AnimalState {
     pub check_royalty_tick: i64,
     /// **`RM_STRUCK` 消息队列的等价物**（W4 怪物 AI 攻击支）。
     ///
-    /// oracle `_Attack`（`BaseObject.Attack.cs:61-64`）对被命中的 `Race > ActorRace.Play` 目标
+    /// oracle `_Attack` 的 `RM_STRUCK` 支（`BaseObject.Attack.cs:61-64`）对被命中的 `Race > ActorRace.Play` 目标
     /// `targetObject.SendMsg(targetObject, RM_STRUCK, …)` ⇒ **入队**（`BaseObject.Message.cs:98-183`
     /// 的 `MsgQueue.Enqueue`，非同步）。目标在自己的 `Run()` 里由
-    /// `while (GetMessage(...)) Operate(...)`（`BaseObject.Base.cs:26-30`）出队，`Operate(RM_STRUCK)`
+    /// `while (GetMessage(...)) Operate(...)`（`BaseObject.Base.cs:28-30` 的 `GetMessage`）出队，`Operate(RM_STRUCK)`
     /// （`AnimalObject.cs:118-124`）→ `SetLastHiter` + `Struck`。
     ///
     /// 本骨架无 `MsgQueue`：命中者按**入队序**压入本 `Vec`，由
@@ -310,7 +310,7 @@ pub struct AnimalState {
     pub pending_struck: Vec<StruckMsg>,
     /// **`RM_UPDATEVIEWRANGE` 消息队列的等价物**（`MonsterObject.cs:136-185`）。
     ///
-    /// oracle `PlayObject.SearchViewRange`（`PlayObject.cs:3130-3139`）对满足
+    /// oracle `PlayObject.SearchViewRange`（`PlayObject.cs:3073`）对满足
     /// `CellType == Monster` 且两轴 `|Δ| <= ViewRange - target.ViewRange` 的怪物
     /// `SystemShare.ActorMgr.SendMessage(monster.ActorId, RM_UPDATEVIEWRANGE, player.ActorId, …)`
     /// ⇒ 入怪物自己的 `MsgQueue`。怪物在自己的 `BaseObject.Run()` 消息段
@@ -321,7 +321,7 @@ pub struct AnimalState {
     /// 消息段消费（[`crate::aoi::update_monster_visible`]）。`GuardUnit`/`CloneMonster`
     /// 没有该 `Operate` 支（oracle 丢弃消息）⇒ 投递侧过滤，不入队。
     pub pending_view_updates: Vec<i32>,
-    /// `BaseObject.StruckTick`（`AnimalObject.cs:336` 的 `StruckTick = GetTickCount()`）。
+    /// `BaseObject.StruckTick`（`AnimalObject.cs:339` 的 `StruckTick = GetTickCount()`）。
     pub struck_tick: i64,
     /// `BaseObject.Animal`（`BaseObject.cs:161`，构造缺省 `false`；`BaseObject.cs:2602` 的
     /// `case 54` 置 `true`）——`Struck` 的肉质扣减门（`AnimalObject.cs:348-355`）。
@@ -340,8 +340,8 @@ pub struct AnimalState {
     pub body_leathery: u8,
     /// `BaseObject.Skeleton`（`src/M2Server/Actor/BaseObject.cs:182`，ctor `:396` 置 `false`）。
     ///
-    /// **唯一 setter** = 屠宰效果体（`PlayObject.Operate.cs:734`，`BodyLeathery` 归零 + race 在
-    /// `[Animal=50, Monster=80)`）；**唯一清点** = `ReAliveEx`（`BaseObject.cs:2472`，本仓
+    /// **唯一 setter** = 屠宰效果体（`PlayObject.Operate.cs:730`，`BodyLeathery` 归零 + race 在
+    /// `[Animal=50, Monster=80)`）；**唯一清点** = `ReAliveEx`（`BaseObject.cs:2466`，本仓
     /// [`crate::world::World::revive_monster`]）。`Death && Skeleton` 时 AOI 出现帧发
     /// `RM_SKELETON` 而非 `RM_DEATH`（`PlayObject.cs:3229-3236`；该出现帧支本卡未接，登记 T-206）。
     pub skeleton: bool,
@@ -365,7 +365,7 @@ impl AnimalState {
     /// 这些值的抽取时机在 oracle 里分两处、但都发生在 `CreateMonster` 内、落在实体登记之前：
     /// - 构造链（`new Xxx()`）抽出的 `ctor`（`BaseObject.cs:439/441`、`AnimalObject.cs:76/77`、
     ///   `MonsterObject.cs:65`/各派生类 ctor）；
-    /// - `cert.Dir = RandomByte(8)`（`WorldServer.MonGen.cs:740`）与 `CoolEye`（`:745-747`）。
+    /// - `cert.Dir`（`WorldServer.MonGen.cs:740`，`= RandomByte(8)`）与 `CoolEye`（`:745-747`）。
     ///
     /// `now` = oracle 的 `HUtil32.GetTickCount()`（本骨架用 `World::clock_ms` 的确定性注入）。
     /// 本函数**不抽任何随机数**（抽数已在生成路径完成，见 [`MonsterCtorDraws`]）。
@@ -379,10 +379,10 @@ impl AnimalState {
         // `AnimalObject.AttackTick/WalkTick = GetTickCount() - Random(3000)`（`AnimalObject.cs:76-77`）。
         self.attack_tick = now - i64::from(ctor.attack_tick_delta);
         self.walk_tick = now - i64::from(ctor.walk_tick_delta);
-        // 构造链最终生效的 `SearchTime`（`MonsterObject.cs:57` 覆盖 `BaseObject.cs:441`）。
+        // 构造链最终生效的 `SearchTime`（`MonsterObject.cs:65` 覆盖 `BaseObject.cs:441`）。
         self.search_time = i64::from(ctor.search_time);
         // `SearchTick`/`ThinkTick`/`SearchEnemyTick`/`WalkWaitTick`/`RunAwayStart = now`
-        // （`BaseObject.cs:442`、`MonsterObject.cs:55-58`、`AnimalObject.cs:78/84/80`）。
+        // （`BaseObject.cs:442`、`MonsterObject.cs:59-72` 的 `SearchTime`、`AnimalObject.cs:78/84/80`）。
         self.search_tick = now;
         self.search_enemy_tick = now;
         self.think_tick = now;
@@ -409,7 +409,7 @@ impl Default for AnimalState {
             no_attack_mode: false,
             target_creature: None,
             target_focus_tick: 0,
-            // oracle ctor 只置 `TargetX = -1`（`AnimalObject.cs:74`），`TargetY` 保持 0。
+            // oracle ctor 只置 `TargetX`（`AnimalObject.cs:74`，`= -1`），`TargetY` 保持 0。
             target_x: -1,
             target_y: 0,
             attack_tick: 0,
@@ -484,9 +484,9 @@ pub struct CastleBinding {
 /// C# `BaseObject.Abil` 的**本骨架子集快照**（`Abil.DC` / `Abil.MaxHP`）。
 ///
 /// oracle `RecalcAbilitys` 首行 `WAbil = Abil.Clone()`（`src/M2Server/Actor/BaseObject.Abil.cs:19`）
-/// 再按 `Abil` 重算；`MakeClone`（`src/M2Server/Monster/MonsterObject.cs:113`）与
-/// `ElfMonster.AppearNow`（`src/M2Server/Monster/Monsters/ElfMonster.cs:28`）/
-/// `ElfWarriorMonster.AppearNow`（`src/M2Server/Monster/Monsters/ElfWarriorMonster.cs:20`）
+/// 再按 `Abil` 重算；`MakeClone`（`src/M2Server/Monster/MonsterObject.cs:100`）与
+/// `ElfMonster.AppearNow`（`src/M2Server/Monster/Monsters/ElfMonster.cs:24`）/
+/// `ElfWarriorMonster.AppearNow`（`src/M2Server/Monster/Monsters/ElfWarriorMonster.cs:15`）
 /// 各调一次 `RecalcAbilitys`。第二次必须从 `Abil` 重算（`MonsterObject.cs:115` 已
 /// `ElfMon.Abil = OldMon.Abil`），**不能**复合在当前 `WAbil` 上。
 ///
@@ -1858,7 +1858,7 @@ impl EntitySpawn {
             name: name.into(),
             // `BaseObject.cs:403`：ctor `StickMode = false`；两类虫后由 ctor 等价点置 true。
             // `PlayObject.cs:908` 新角色 `AttatckMode = 0 = HAM_ALL`；未接 `CM_ATTACKMODE` 前恒为 0。
-            // `PlayObject.cs:891`：`Initialize()` 置 `DieInFight3Zone = false`。
+            // `PlayObject.cs:891`（ctor）：`DieInFight3Zone = false`。
             // `BaseObject.cs:385`：ctor 初值 `NameColor = 255`。
             // `PlayObject.cs:62/943`：新角色 `Luck` 由 `RecalcAbilitys` 置 0（无 `AddAbil`），
             // `PowerRate = 100`；`BoPowerItem=false` / `PowerItem=0`。
@@ -1871,7 +1871,7 @@ impl EntitySpawn {
             // 迁入 `DupState` 组件：`EntitySpawn::new` 的同值缺省 = `DupState::default`（false/0/0），
             // 由 `EntityStore::insert` 统一插入；`CheckDupObjTick` 的 ctor/落图时刻由
             // `World::add_entity` / `SessionRegistry::enter_map_at` 经 `EntityStore::dup_state_mut` 重盖。
-            // `CharacterObject.cs:89`：13 个空位（`Index = 0`）。
+            // `CharacterObject.cs:89` 的 `UseItems`：13 个空位（`Index = 0`）。
             // `PlayObject.cs:2018`：ctor 缺省 `AngryRing = false`；`NoDropUseItem` 亦无 ctor 赋值。
             // 玩家默认满血（WAbil.HP 的默认值不能是 0：0 在语义上等于「已死」，
             // 会让死亡结算把刚进图的玩家当成死者——实测踩过）
@@ -1896,7 +1896,7 @@ impl EntitySpawn {
             // （StickMonster 4/4、CentipedeKing 4/6、SandMob 8/4、BoneKing/ScultureKing 5、
             // ArcherGuard -1 等）由装载钩子 `crate::mongen::apply_monster_class_constants`
             // 按 race 覆盖（oracle `new Xxx()` 的位置）。无抽数。
-            // `PlayObject` ctor（`PlayObject.cs:899-901`）在 `BaseObject` ctor 之后立即覆盖
+            // `PlayObject` 的 ctor（`PlayObject.cs:899-901` 的 `SearchTime = 1000`）在 `BaseObject` ctor 之后立即覆盖
             // `SearchTime = 1000` 与 `SearchTick = GetTickCount()`；本函数是玩家的 ctor
             // 等价物（`race` 缺省 = `ActorRace.Play`），故这里落 1000（常量、不抽数）。
             // `SearchTick` 拿不到世界时钟 ⇒ 由落图点（`World::add_entity`/`enter_map`）按
