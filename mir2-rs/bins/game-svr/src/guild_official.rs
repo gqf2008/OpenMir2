@@ -13,7 +13,7 @@
 //! # 帧序（线上可观测序 = oracle `MsgQueue` 的优先级字节）
 //!
 //! oracle 的 `SendDefMessage` 是**直发**，`SendMsg`/`SendRefMsg` 是**入队**；`MsgQueue` 按
-//! `(byte)wIdent` 升序出队（`BaseObject.Message.cs:334` 的 `TryDequeue`）。本模块用
+//! `(byte)wIdent` 升序出队（`BaseObject.Message.cs:334-337` 的 `TryDequeue`）。本模块用
 //! [`PRI_CHANGEGUILDNAME`] 等常量固化这个序。注意 oracle 的 `PriorityQueue` **不保同优先级入队序**
 //! （.NET 8 四叉堆；3 条 `[0,2,1]`、4 条 `[0,3,2,1]`）——[`build_queued_frames`] 里仍用
 //! `sort_by_key` 只是因为该批的优先级字节**两两不同**（61 / 63 / 152），稳定序与堆序逐条相同：
@@ -293,7 +293,7 @@ pub(crate) fn build_queued_frames(
     out
 }
 
-/// `BaseObject.RefShowName()`（`BaseObject.cs:1174-1177`）的 42 帧（`Recog` = 被展示者）。
+/// `BaseObject.RefShowName()`（`BaseObject.cs:1174` 的 `RefShowName`）发 42 帧（`Recog` = 被展示者）。
 #[must_use]
 pub(crate) fn show_name_frame(actor_id: i32, display: &downlink::ActorDisplay) -> Vec<u8> {
     smframe::sm_username(actor_id, display.name_color, &display.show_name)
@@ -571,7 +571,7 @@ pub(crate) fn handle_select(
             }
         }
     }
-    // `LableIsCanJmp(sLabel)`（`PlayObject.Base.cs:2814-2826`）⇒ 不可跳则 `GotoLable` 后 return。
+    // `LableIsCanJmp(sLabel)`（`PlayObject.Base.cs:2814-2822` 的 `CanJmpScriptLableMap`）⇒ 不可跳则 `GotoLable` 后 return。
     let can_jmp = {
         // `LableIsCanJmp`（`PlayObject.Base.cs:2814-2828`）第三支读/清 `PlayDiceLabel`
         // （`PlayObject.cs:588`）；会话态在 `ShopSession::play_dice_label`。
@@ -772,7 +772,7 @@ pub(crate) fn handle_select(
             now_tick,
         );
     } else if eq_label(label, LABEL_DONATE) {
-        // `DoNate`（`GuildOfficial.cs:203-206`）：`SendMsg(this, RM_DONATE_OK, 0, 0, 0, 0)`。
+        // `DoNate`（`GuildOfficial.cs:201-206`）：`SendMsg(this, RM_DONATE_OK, 0, 0, 0, 0)`。
         push_frame(
             &mut queue,
             PRI_DONATE_OK,
@@ -808,7 +808,7 @@ pub(crate) fn handle_select(
             smframe::sm_merchantdlgclose(npc_actor_id),
         );
     } else if eq_label(label, LABEL_BACK) {
-        // `GuildOfficial.cs:86-89`：`ScriptGoBackLable` 空则置 `@main`，再
+        // `GuildOfficial.cs:92-96`：`ScriptGoBackLable` 空则置 `@main`，再
         // `GotoLable(PlayObject, ActorId, ScriptGoBackLable)`（`boExtJmp = false`）。
         let back = match shop_sessions.get_mut(chr_name) {
             Some(ss) => {
