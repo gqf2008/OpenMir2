@@ -51,7 +51,7 @@ pub fn cetin_near_xy(world: &World, map_id: usize, x: i32, y: i32, target_id: i3
 }
 
 /// 一个 `ClientItem` 的**空槽**缓冲（oracle `UserStateInfo.nullItemBuff`，
-/// `UserStateInfo.cs:17`：`new ClientItem().GetBuffer()`）——默认模板（全 0）+ 空名 + 空 `Reference`
+/// `UserStateInfo.cs:18`：`new ClientItem().GetBuffer()`）——默认模板（全 0）+ 空名 + 空 `Reference`
 /// + 空 `Desc`。
 #[must_use]
 pub fn null_item_buffer() -> Vec<u8> {
