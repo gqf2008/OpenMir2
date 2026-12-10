@@ -1216,6 +1216,20 @@ P0 的适配器（`crates/world-bevy/src/components.rs` 的 `adapters` 模块）
 >   重算 oracle 序列，随测试整体下移）。`entity.rs`（商人构造 4 抽）与 `npc.rs`（`GuildOfficial.Run`）
 >   的抽点两侧完全相同（同 site 同值，共 1,056 / 40,000 条，未进入 site diff）；
 >   `space_move.rs` 的移位环在这些夹具里零抽（落点可走）。
+> - **trace 归档补正（F-1，2026-12-11）**：作者随 patch 提交的 `trace_head` 归档产自 05:30 的
+>   非交付树（`merchant.rs` 站点行号整体比交付 head 多 2：生产 1586/1596/1932/1933 vs 交付 head 的
+>   1584/1594/1930/1931，用例期望流 2352-2355 vs 2350-2353 等；`world.rs` / `entity.rs` 站点不变）。
+>   2026-12-11 在交付 head `d186e2d3f` 重跑六副夹具（`MIR2_RNG_SEED=42` + `MIR2_RNG_LOG`，
+>   逐测试独立进程、`--test-threads=1`）：两侧行数同为 16/20/1538/32/262/200010（合计 201,878，
+>   去每文件 2 行头 = 201,866 个抽数点），seq/kind/max/result 四列 0 行差异；corrected site 清单
+>   （base `58aeffcb6` → 交付 head，全部同一语句纯行号位移；merchant.rs 24 = 生产 5 + 用例期望流
+>   19、world.rs 8，合计 32 对）：生产 5 处 = merchant.rs 1572→1584 / 1573→1585 / 1582→1594 /
+>   1787→1930 / 1788→1931（前三处仅 `world.rng`→`sim.rng`，后两处文本逐字相同）；用例期望流
+>   27 处 = merchant.rs 2207-2210→2350-2353、2305/2309/2312→2448/2452/2455、2348/2349→2491/2492、
+>   2369/2370→2512/2513、2389→2532、2674/2675→2817/2818、2792/2795/2798/2799→2935/2938/2941/2942、
+>   2803→2946，world.rs 11163/11164/11166/11168/11169/11171/11193/11194→
+>   11341/11342/11344/11346/11347/11349/11371/11372。**归档行号 = 本清单 merchant.rs 侧 +2**
+>   （world.rs 相同）；四列数值不受影响。
 > - **牙**：删 `HeadRunner` 的 `SimMerchant` 注册 ⇒ `tick_stage_registrations_are_wired_in_order`
 >   panic（段序牙已含四段）；新增 `merchant_stage_runs_then_ghost_expiry_removes`
 >   （`RunTick = now` 回写 + Ghost 支段内 `remove` + 段后 `merchant_ids_sorted` 为空）。
@@ -1237,7 +1251,9 @@ P0 的适配器（`crates/world-bevy/src/components.rs` 的 `adapters` 模块）
 >   的槽位插入序，非 `Query` 迭代序）；② 身份门 `race > ActorRace.Play && merchant.is_none() &&
 >   npc.is_none() && !ghost`；③ 不可见怪跳步门 `!IsVisibleActive && ProcessRunCount <
 >   ProcessMonsterInterval`（严格 `<`，计数清零点在 Run 前，与 `WorldServer.MonGen.cs:294-314` 同序）。
-> - **链 port（单份实现，facade 薄包装）**：`monai.rs` 的 Run 链 113 个 `&mut World` 函数改
+> - **链 port（单份实现，facade 薄包装）**：`monai.rs` 的 Run 链 113 个 `&mut World` 函数（113 =
+>   卡面「Run 链入口」口径；机测本批 `monai.rs` 新增 `_impl` **116** 个 + 非 `_impl` 辅助
+>   `send_ref_msg_impl_default` 1 个，base 既有 `_impl` 14 个——两数口径不同，非漏 port）改
 >   `(EntityAccess, &mut SimState)` 形态并保留同名 `&mut World` 兼容入口（`wondering` / `search_target` /
 >   `goto_target_xy` / `monster_run` / `monster_class_run` / 专用怪 `Run` 覆写族等）；跨文件依赖
 >   port 成 `_impl`：`slave::check_royalty_impl`、`space_move::monster_space_move_impl`、
