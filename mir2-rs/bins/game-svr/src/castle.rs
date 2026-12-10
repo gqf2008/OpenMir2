@@ -1,7 +1,7 @@
 //! **Lane B — 城堡实体挂图宿主接线**（`bins/game-svr`）。
 //!
 //! oracle 调用点：`GameApp.Initialize` 的 `SystemShare.CastleMgr.Initialize()`
-//! （`src/GameSrv/GameApp.cs:213`）——在 `LoadMapQuest`（`:184`）之后、`LoadMerchant`（`:227`）
+//! （`src/GameSrv/GameApp.cs:213` 的 `CastleMgr`）——在 `LoadMapQuest`（`:184`）之后、`LoadMerchant`（`:227`）
 //! 之前。`CastleManager.Initialize`（`CastleManager.cs:62-88`）在进程启动时建一座
 //! `new UserCastle(SystemShare.Config.CastleDir)`（ctor `ConfigDir = "Castle"`），
 //! 读 `Castle/Castle/SabukW.txt`，调 `castle.Initialize()`（**实体在这里造**），
@@ -23,7 +23,7 @@
 //! ## 登记的建模偏差（未超写集，不修）
 //!
 //! - **`GetMapOfServerIndex`**（已接线，2026-10-21）：改读 `MapRegistry::entries()` 的
-//!   `MapInfoEntry.server_index`（`MapManager.cs:169-180`：找不到 ⇒ 0），再与
+//!   MapInfoEntry.server_index（`MapManager.cs:169-180` 的 `GetMapOfServerIndex`：找不到 ⇒ 0），再与
 //!   `M2Share.ServerIndex` 比较；单服部署两者同为 0。
 //! - **`MonsterThreadMap`**：`UserCastle.Initialize` 的 `RegenMonsterByName` 末尾
 //!   `GetMonsterThreadId` 需要 `InitializeMonster` 建好的线程表；本宿主要求 `MonGenHost` 已就绪
@@ -342,7 +342,7 @@ pub fn load_red_die_home(server_conf: &Path) -> RedDieHome {
 // - 申请表读 ctor 路径、写运行期 `ConfigDir`（`UserCastle.cs:251/301`，设计 §1.6）；
 // - 周期落盘：`SystemProcessor.ShowOnline`（`SystemProcessor.cs:54-62`）的门是
 //   `GetTickCount()-ShowOnlineTick > ConsoleShowUserCountTime`（严格 `>`，默认 600000ms，
-//   `GameSvrConf.cs:1439`），与 10s 的 `ProcessGameRun`（`:70-77`）是**两个独立门**。
+//   `GameSvrConf.cs:1439` 的 `ConsoleShowUserCountTime`），与 10s 的 `ProcessGameRun`（`:70-77`）是**两个独立门**。
 
 /// `CastleManager.Initialize` / `UserCastle` 构造函数取 `SystemShare.Config` 的六个值
 /// （`GameSvrConf.cs:1782-1787`，部署 `Server.conf [Setup]` 可覆盖）。
@@ -526,7 +526,7 @@ impl CastleStore {
 
     /// `CastleManager.SaveCastleList`（`CastleManager.cs:178-192`）：先建 `CastleDir`，
     /// 再写 `0..count` 下标行（CRLF）。文件不存在 ⇒ `StringList.SaveToFile` 抛
-    /// `FileNotFoundException`（`StringList.cs:260-271`）。
+    /// FileNotFoundException（`StringList.cs:260-271` 的 `SaveToFile`）。
     ///
     /// # Errors
     /// 建目录/写文件失败。
@@ -935,7 +935,7 @@ pub fn guild_id_of_name(name: &str) -> mir2_world_bevy::castle::GuildId {
 }
 
 /// `CastleConf.LoadConfig`（`CastleConf.cs:15-94`）的宿主侧：把读侧 `SabukWConfig` 的
-/// **落盘状态**灌进 P1 新增字段（`UserCastle.cs:17-23` 的 `TotalGold/TodayIncome/WarDate/IncomeToday`
+/// **落盘状态**灌进 P1 新增字段（`UserCastle.cs:77-100` 的 `TotalGold/TodayIncome/WarDate/IncomeToday`
 /// 此前被丢弃，设计 §3.4 的实质缺口）。
 ///
 /// 调用序 = oracle：`LoadConfig` →（归属门）→ `ConfigDir="0"` → `EnvirList.Add("0151".."0156")`。
@@ -1005,13 +1005,13 @@ pub fn hydrate_castle(
         .unwrap_or(now_date);
     castle.total_gold = cfg.total_gold;
     castle.today_income = cfg.today_income;
-    // `CastleManager.Initialize`（`CastleManager.cs:69`）：`ConfigDir="0"`；ctor 绑定目录仍是
+    // `CastleManager.Initialize`（`CastleManager.cs:62`）：`ConfigDir="0"`；ctor 绑定目录仍是
     // `CastleDir`（`UserCastle.cs:50-55`）⇒ 配置文件写 `Castle/Castle/`、申请表写 `Castle/0/`。
     castle.config_dir = "0".to_string();
     castle.ctor_config_dir = castle_dir.to_string();
     castle.server_index = server_index;
     castle.map_owner_server_index = owner_server_index(registry, &cfg.map_name);
-    // `CastleManager.cs:70-75`：六张攻城图**只加字符串**（不是 `FindMap`），不查重、不去尾。
+    // `CastleManager.cs:70-75` 的 `EnvirList`：六张攻城图**只加字符串**（不是 `FindMap`），不查重、不去尾。
     if let Some(specs) = castle.specs.as_mut() {
         for name in ["0151", "0152", "0153", "0154", "0155", "0156"] {
             specs.envir_list.push(name.to_string());
@@ -1120,15 +1120,15 @@ pub fn load_sabuk_config(
 // | `CastleEvent` | oracle | 宿主口径 |
 // |---|---|---|
 // | `Broadcast` | `SendBroadCastMsgExt(s, MsgType.System)`（`UserCastle.cs:370/414/556/594`） | 每个 `!Ghost` 在线玩家一条 `SM_SYSMESSAGE(100)`（[`fan_out_sysmessage_to_all`]） |
-// | `ServerGroupMsg` | `SendServerGroupMsg(SS_204/SS_212, …)`（`WorldServer.cs:885-893`） | **planes 跨服通道**，客户端不可见；单服无对端 ⇒ 只记日志（同 `SS_205` 先例） |
-// | `RefreshShowName` | `StartWallconquestWar` 的 `GetMapRageHuman(PalaceEnvir,HomeX,HomeY,100)` + `RefShowName()`（`UserCastle.cs:564-575`、`BaseObject.Base.cs:1174-1177`） | 皇宫 100 格内玩家逐个 `SendRefMsg(RM_USERNAME)`（[`refresh_show_name_in_area`]） |
+// | `ServerGroupMsg` | `SendServerGroupMsg(SS_204/SS_212, …)`（`UserCastle.cs:371` 的 `SendServerGroupMsg`） | **planes 跨服通道**，客户端不可见；单服无对端 ⇒ 只记日志（同 `SS_205` 先例） |
+// | `RefreshShowName` | `StartWallconquestWar` 的 `GetMapRageHuman(PalaceEnvir,HomeX,HomeY,100)` + `RefShowName()`（`UserCastle.cs:564-575`、`BaseObject.cs:1174-1177` 的 `RefShowName`） | 皇宫 100 格内玩家逐个 `SendRefMsg(RM_USERNAME)`（[`refresh_show_name_in_area`]） |
 // | `Structure(Ref*)` | `CastleDoor.Open/Close` 的 `SendRefMsg(RM_DIGUP/RM_DIGDOWN)`（`CastleDoor.cs:44-76`） | 重新入队成 [`mir2_world_bevy::monai::MonsterRefMsg`]，与门/墙 `Run` 共用同一条排水（[`queue_structure_ref_msg`]） |
 //
 // 排水序的口径与既有各排水点一致：**每个收件人一条**队列（`TickFrameQueue` 内的 `NetPriorityQueue`），
 // 优先级 = `(byte)wIdent`；
 // 跨源（同一玩家队列里同时有城堡广播与其它系统帧）的合并不建模（登记，见卡报告）。
 
-/// `WorldServer.SendBroadCastMsgExt`（`WorldServer.cs:1726-1737`）的宿主扇出。
+/// `WorldServer.SendBroadCastMsgExt`（`WorldServer.cs:1855`）的宿主扇出。
 ///
 /// oracle 逐行：
 /// ```text
@@ -1140,7 +1140,7 @@ pub fn load_sabuk_config(
 ///
 /// **与脚本 `SENDMSG 0-3`（`lib.rs::fan_out_world_sysmessage`）的两点差别**：
 /// ① `SendBroadCastMsgExt` 没有 caller 概念 ⇒ **不排除**任何收件人；
-/// ② 前缀只在 `SendBroadCastMsg`（`WorldServer.cs:1738-1765`）里拼，本路径**不拼** `SysMsgPreFix`。
+/// ② 前缀只在 `SendBroadCastMsg`（`WorldServer.cs:1867`）里拼，本路径**不拼** `SysMsgPreFix`。
 ///
 /// 入队序 = `texts` 序（调用方按「城堡列表序 × 每座城 `Run` 的事件序」收集）；同优先级由四叉堆
 /// sift 决定出队序（`crates/world-bevy/src/msgqueue.rs`）。
@@ -1331,7 +1331,7 @@ fn castle_unit_entity_at(
 /// `crates/world-bevy/src/monai.rs::castle_structure_run` 里已经走 `send_ref_msg` →
 /// `pending_monster_ref_msgs` → 宿主 `drain_monster_ref_msgs` 的同一条链（`SM_DIGUP`/`SM_DIGDOWN`/
 /// `SM_TURN`+`SM_FEATURECHANGED`/`SM_ALIVE` 的逐 ident 口径全在那里）。`UserCastle.Run` 的
-/// `MainDoorControl(true)`（`UserCastle.cs:373`）走 `CastleDoor.Close()` 的 `RM_DIGDOWN`，与 Run 的
+/// `MainDoorControl(true)`（`UserCastle.cs:373` 的 `MainDoorControl`）走 `CastleDoor.Close()` 的 `RM_DIGDOWN`，与 Run 的
 /// `RM_TURN` 是同一族 `SendRefMsg` ⇒ 并入同一队列才能保证「同一 tick 内的相对次序 + 同一条排水路径」。
 ///
 /// 收件人集合在**本时刻**快照（oracle `SendRefMsg` 在调用时刻入队）：`SEND_REF_MSG_RANGE` 格扫、
@@ -1466,7 +1466,7 @@ pub fn castle_vars_for_index(
 
 /// `Castle.ChangeDate.ToString("yyyy-MM-dd HH:mm:ss")`（`$CASTLECHANGEDATE`）。
 ///
-/// `Castle.ChangeDate` 的读入是 `DateTime.Parse`（`CastleConf.cs:19-21`）⇒ 只写日期的部署件
+/// `Castle.ChangeDate` 的读入是 DateTime.Parse（`CastleConf.cs:19-21` 的 `ReadWriteDate`）⇒ 只写日期的部署件
 /// （`ChangeDate=1998-01-01`）在 oracle 侧时分秒为 `00:00:00`。解析不出 ⇒ `None`（登记）。
 fn change_date_text(raw: &str) -> Option<String> {
     let d = parse_castle_date(raw)?;
@@ -1541,7 +1541,7 @@ pub fn castle_attack_war_list_text(c: &mir2_world_bevy::castle::UserCastle) -> S
 // **卡 `openmir2-castle-official-actions`（tier R，构造级）**：城堡动作 switch
 // ---------------------------------------------------------------------------
 //
-// oracle：`CastleOfficial.UserSelect`（`CastleOfficial.cs:109-262`）在
+// oracle：`CastleOfficial.UserSelect`（`CastleOfficial.cs:93`）在
 // `Castle.IsMasterGuild(MyGuild) && PlayObject.IsGuildMaster()` 门之后才进动作 switch。
 // **部署 R-0 不可达**（`MasterGuild` 恒 null、`Permission` 恒 0）⇒ 本片只做**构造级**可判，
 // 不声称真机可达；窗口项见卡报告。
