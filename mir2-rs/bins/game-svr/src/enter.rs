@@ -8,11 +8,11 @@
 //! 逐条对照 oracle（字段序与门都按行号，不按公式重推）：
 //! - `766 SM_AREASTATE` ← `RefUserState()`（`PlayObject.Base.cs:270-286`）：`n8 = FightZone|1 | SafeArea|2 | InGuildWarArea|4`；
 //! - `54 SM_MAPDESCRIPTION` ← `SendMapDescription()`（`:887-895`）：`nMusicid = Flag.Music ? Flag.MusicId : -1`，尾 = `MapDesc`；
-//! - `46 SM_DAYCHANGING` ← `RM_DAYCHANGING`（`PlayObject.Message.cs:1741`）：`Bright = M2Share.GameTime`，`DayBright()`（`Base.cs:244-269`）；
-//! - `11029 SM_SERVERCONFIG` ← `SendServerConfig()`（`Base.cs:941-971`）：`SoftVersionDateEx == 0` 时**直接 return**；
-//! - `5008 SM_GAMEGOLDNAME` ← `SendGoldInfo(true)`（`Base.cs:921-939`）：同样门 `SoftVersionDateEx == 0`；
-//! - `1106 SM_VERSION_FAIL` ← `RM_LOGON`（`Message.cs:1690-1692`）：**无门**，尾恒 `"<<<<<<"`，CRC 来自 `Config`（恒 0）；
-//! - `811 SM_ADJUST_BONUS` ← `SendAdjustBonus()`（`Base.cs:1193-1210`）：按 `Job` 取 `Config.BonusAbilofXxx` / 角色 `BonusAbil` / `Config.NakedAbilofXxx`。
+//! - `46 SM_DAYCHANGING` ← `RM_DAYCHANGING`（`PlayObject.Message.cs:1740`）：`Bright = M2Share.GameTime`，`DayBright()`（`Base.cs:244-269`）；
+//! - `11029 SM_SERVERCONFIG` ← `SendServerConfig()`（`PlayObject.Base.cs:941-971`）：`SoftVersionDateEx == 0` 时**直接 return**；
+//! - `5008 SM_GAMEGOLDNAME` ← `SendGoldInfo(true)`（`PlayObject.Base.cs:921-939`）：同样门 `SoftVersionDateEx == 0`；
+//! - `1106 SM_VERSION_FAIL` ← RM_LOGON（`PlayObject.Message.cs:1690-1692` 的 `SM_VERSION_FAIL`）：**无门**，尾恒 `"<<<<<<"`，CRC 来自 `Config`（恒 0）；
+//! - `811 SM_ADJUST_BONUS` ← `SendAdjustBonus()`（`PlayObject.Base.cs:1193-1210`）：按 `Job` 取 `Config.BonusAbilofXxx` / 角色 `BonusAbil` / `Config.NakedAbilofXxx`。
 //!
 //! **本片已接线**：`42 SM_USERNAME`（`GetShowName()` + `String.conf` 模板）、`46 SM_DAYCHANGING`
 //! （`Bright = M2Share.GameTime` 按**真实本地小时**算，`SystemProcessor.cs:98-134` 的 `GetGameTime` 1:1），
@@ -31,7 +31,7 @@
 //!   的 `StdItemCatalog`，由 `crate::items::catalog_from` 从直连 MySQL 读到的 `stditems` 顺序表构造，
 //!   1-based + 空名按缺）；仅 `CharStatus` 的 buff 部分（`ActorBuffSystem`）未移植，会话初生恒 0
 //!   （金标准 #3 印证）。
-//! - `10 SM_TURN`：oracle **对自身不发的**（`PlayObject.cs:3234` 的 `if (baseObject != this)` 门）；
+//! - `10 SM_TURN`：oracle **对自身不发的**（`PlayObject.cs:3225` 的 `if (baseObject != this)` 门）；
 //!   金标准 #16 的 `Recog` 是**同屏另一个 actor**（msg = `稻草人/255`）而非本会话 `ActorId`
 //!   ⇒ 这条帧属**世界侧 AOI/同屏 actor 展示**路径，不在「自身进世界」这条链上（台账 §3 已更正）。
 //!
@@ -83,13 +83,13 @@ pub struct WorldFrameInputs<'a> {
     /// `[Setup] GreenMsgFColor/GreenMsgBColor`（登录 `SysMsg(..., MsgColor.Green, ...)` 的
     /// `Param = make_word(f, b)`；`Server.conf` 现网 219/255 ⇒ `Param=0xFFDB`）。
     pub green_msg: (u8, u8),
-    /// `[Server] TestServer`（`ServerConf.cs:23`）：第三条登录 `SysMsg`（`StartNoticeMsg`）的门。
+    /// `[Server] TestServer`（`ServerConf.cs:23` 的 `TestServer`）：第三条登录 `SysMsg`（`StartNoticeMsg`）的门。
     pub test_server: bool,
-    /// `[Server] ServiceMode`（`ServerConf.cs:27`）：与 `TestServer` 一同把 `PayMent` 覆盖成 3。
+    /// `[Server] ServiceMode`（`ServerConf.cs:27` 的 `ServiceMode`）：与 `TestServer` 一同把 `PayMent` 覆盖成 3。
     pub service_mode: bool,
-    /// `LoadDBInfo.PayMent`（`PlayObject.cs:1145-1148` 覆盖前的值；`TestServer||ServiceMode` ⇒ 3）。
+    /// `LoadDBInfo.PayMent`（`PlayObject.cs:1168-1170` 覆盖前的值；`TestServer||ServiceMode` ⇒ 3）。
     pub pay_ment: i32,
-    /// **G3**：`WorldEngine.PlayObjectCount`（`WorldServer.cs:99` 的 `GetUserCount()` =
+    /// **G3**：`WorldEngine.PlayObjectCount`（`WorldServer.cs:107` 的 `GetUserCount()` =
     /// `PlayObjectList.Count`，**含本会话**——oracle 的玩家在 `UserLogon` 前已进列表）。
     pub play_object_count: i32,
     /// **G3**：登录时刻的 `PlayObject.Permission`。oracle `UserLogon` 里的内联
@@ -148,13 +148,13 @@ pub struct LogonInputs {
     pub feature: FeatureInputs,
     /// `PlayObject.CharStatus`（帧 50 的 `Param2`；`GetCharStatus()`）。
     pub char_status: i32,
-    /// `PlayObject.AllowGroup`（帧 50 的 `Tag1` 门；`WorldServer.cs:1146` = 记录 `allow_group > 0`）。
+    /// `PlayObject.AllowGroup`（帧 50 的 `Tag1` 门；`WorldServer.cs:1275` = 记录 `AllowGroup > 0`）。
     pub allow_group: bool,
     /// `PlayObject.AttatckMode`（帧 213 的 `Recog`；`WorldServer.cs:1147` = 记录 `attatck_mode`）。
     pub attack_mode: u8,
 }
 
-/// `PlayObject.GetFeature(null)`（`PlayObject.cs:3393`）与 `CharacterObject.GetFeatureEx()`
+/// `PlayObject.GetFeature(null)`（`PlayObject.cs:3395` 的 `GetFeature`）与 `CharacterObject.GetFeatureEx()`
 /// （`CharacterObject.cs:146`）的输入；纯函数实现复用已合入的 [`game_svr::feature`]。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FeatureInputs {
@@ -212,7 +212,7 @@ pub fn recalc_for_session_with_skills(
 }
 
 /// **Lane B**：`RecalcAbilitys()` 主循环里 Ringl/Ringr 槽的 `Shape 115/116` 命中
-/// （`PlayObject.cs:2226-2249`；`Dura==0` 在 `:2105-2120` 已 `continue`）。
+/// （`PlayObject.cs:2226-2247` 的 `Shape` 分支；`Dura==0` 在 `:2105-2120` 已 `continue`）。
 ///
 /// 登录期在构造完整 `AbilityInputs` 之外需要这个轻量判定，以驱动 `Del/AddItemSkill` 尾段。
 #[must_use]
@@ -1051,7 +1051,7 @@ pub fn adjust_bonus_parts_with_layout(
 /// `PlayObject.SendUseItems()`（`PlayObject.Base.cs:1019-1050`）的尾：
 /// 逐槽 `i + '/' + EncodeBuffer(ClientItem) + '/'`（`i` = 槽位十进制 ASCII）。
 ///
-/// 顺序逐行照 oracle（`Base.cs:1024-1041`）：`GetUpgradeStdItem`（[`game_svr::bag::upgrade_std_item`]，
+/// 顺序逐行照 oracle（`PlayObject.Base.cs:1024-1041`）：`GetUpgradeStdItem`（[`game_svr::bag::upgrade_std_item`]，
 /// `Desc` 升级差量）→ `GetItemName` → `Dura/DuraMax/MakeIndex` → 服装槽
 /// （`ItemLocation.Dress = 0`）`ChangeItemWithLevel` → **全部**物品 `ChangeItemByJob` →
 /// `EncodeBuffer`（[`game_svr::itemwire::encode_client_item_prepared`]，模板已就绪）。
@@ -1121,7 +1121,7 @@ fn send_use_items_tail(a: &AbilityInputs<'_>, job: u8) -> Result<Option<Vec<u8>>
     }
 }
 
-/// `PlayObject.SendUseMagic()`（`PlayObject.Base.cs:1052-1073`）的 `(count, 尾)`：
+/// `PlayObject.SendUseMagic()`（`PlayObject.Base.cs:1052-1073`）的 `MagicList`（count）与尾：
 /// 逐条 `EncodeBuffer(ClientMagic) + '/'`；`count = MagicList.Count`。
 ///
 /// **空槽口径（oracle）**：DBSvr 取档时确实把 `MagicRcd[20]` 全槽填成默认值
@@ -1223,7 +1223,7 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
         match day_bright(flag, wx.game_time) {
             Some(d) => {
                 base.day_bright = d;
-                // 帧 46 `SM_DAYCHANGING`（`Message.cs:1741`）：`Bright = M2Share.GameTime`、`DayBright()`。
+                // 帧 46 `SM_DAYCHANGING`（`PlayObject.Message.cs:1741`）：`Bright = M2Share.GameTime`、`DayBright()`。
                 // 两者都要求世界时钟（`Bright`），故 `game_time` 缺失时跳过并登记（不猜）。
                 if let Some(gt) = wx.game_time {
                     base.day_changing = Some((u16::from(gt), d));
@@ -1242,13 +1242,13 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
         }
     }
 
-    // 帧 42 `SM_USERNAME`（`Message.cs:1686` → `ClientQueryUserName(ActorId, CurrX, CurrY)`，
+    // 帧 42 `SM_USERNAME`（`PlayObject.Message.cs:1663` → `ClientQueryUserName(ActorId, CurrX, CurrY)`，
     // `PlayObject.Operate.cs:18-34`）：目标就是自己 ⇒ `CretInNearXy` 命中，尾 = `EncodeString(GetShowName())`。
     if let (Some(strings), Some(sn)) = (wx.strings, wx.show_name.as_ref()) {
         base.username = Some((base.actor_id, PLAY_NAME_COLOR, gbk(&show_name(strings, sn))));
     }
 
-    // 帧 50/41/213（`PlayObject.SendLogon()`，`PlayObject.cs:1128-1147`）：oracle 在 `RM_LOGON`
+    // 帧 50/41/213（`PlayObject.SendLogon`，`PlayObject.cs:1128-1147`）：oracle 在 `RM_LOGON`
     // 支里**同组连发三条**（`SM_LOGON` → `SM_FEATURECHANGED` → `SM_ATTACKMODE`）；`logon` 缺失时
     // 三条一起跳过（单发半组比不发更坏）。
     match wx.logon {
@@ -1275,7 +1275,7 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
             base.attack_mode = Some(l.attack_mode);
             // `RM_LOGON` 里排队的 `SendMsg(RM_CHANGELIGHT, 0,0,0,0)`（`Message.cs:1682`）⇒
             // `SM_CHANGELIGHT(654)`：`Recog=ActorId`、`Param=Light`、`Tag=Config.nClientKey`
-            // （`Message.cs:1840`）。金标准实测 `param=0`（该角色无光源）、`tag=500`。
+            // （`PlayObject.Message.cs:1840` 的 `SM_CHANGELIGHT`）。金标准实测 `param=0`（该角色无光源）、`tag=500`。
             base.changelight = Some((
                 base.light,
                 game_svr::sessionwire::N_CLIENT_KEY_DEFAULT,
@@ -1293,7 +1293,7 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
     // `EnterWorldInputs::frames_split` 里按 oracle 无条件 `SysMsg(...)` 调用占堆）；正文取自
     // `String.conf [String]`（键名与 `MessageSettings` 静态字段同源，缺键回落源码默认）。
     base.test_server = wx.test_server;
-    // `PlayObject.cs:1145-1148`：`if (TestServer || ServiceMode) PayMent = 3;`
+    // `PlayObject.cs:1168-1170`：`if (TestServer || ServiceMode) PayMent = 3;`
     let pay_ment = if wx.test_server || wx.service_mode {
         3
     } else {
@@ -1421,9 +1421,9 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
 
     match wx.conf {
         Some(conf) => {
-            // **G3（在线人数门，`PlayObject.cs:1376-1383`，oracle `if (!TryPlayMode)` 块内）**：
+            // **G3（在线人数门，`PlayObject.cs:1374-1383` 的 `PlayObjectCount`，oracle `if (!TryPlayMode)` 块内）**：
             // Rust 登录时 `TryPlayMode` 恒 false（`Initialize()` 在 `UserLogon` 里已复位，
-            // `PlayObject.cs:909`）⇒ 门无条件生效。谓词 = `PlayObjectCount > TestUserLimit`
+            // `PlayObject.cs:909` 的 `TryPlayMode = false`）⇒ 门无条件生效。谓词 = `PlayObjectCount > TestUserLimit`
             // **且** `Permission < 2` ⇒ 两条红 `SysMsg`（槽 4/5）+ `BoEmergencyClose`
             // （**无 `return`**，登录序照走完；oracle 泵尾 `MakeGhost`，宿主侧延迟断连）。
             if !version_truncated
@@ -1467,15 +1467,15 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
         ),
     }
 
-    // 帧 52 `SM_ABILITY` / 752 `SM_SUBABILITY`（`PlayObject.cs:1385-1386`）：登录后
+    // 帧 52 `SM_ABILITY` / 752 SM_SUBABILITY（`PlayObject.cs:1385-1386` 的 `RM_ABILITY`/`RM_SUBABILITY`）：登录后
     // `SendPriorityMsg(RM_ABILITY/RM_SUBABILITY)`。输入由**已合入的** `game_svr::ability::recalc_abilitys`
-    // （= oracle `PlayObject.RecalcAbilitys()` / `BaseObject.Abil.cs:15`）从角色记录 `Abil` + `stditems`
+    // （= oracle `PlayObject.RecalcAbilitys()` / `BaseObject.Abil.cs:23`）从角色记录 `Abil` + `stditems`
     // 目录 + `BonusAbil` 产出；本层只负责接线（禁止复制第二份实现）。
     match wx.ability {
         Some(a) => {
             let out = recalc_for_session(&a, wx.job);
             // 52：`MakeMessage(SM_ABILITY, Gold, MakeWord((byte)Job, 99), LoWord(GameGold), HiWord(GameGold))`
-            // 尾 = `EncodeMessage(WAbil)`（`Message.cs:1732-1734`）。`MakeWord(low, high)` ⇒
+            // 尾 = `EncodeMessage(WAbil)`（`PlayObject.Message.cs:1732-1734`）。`MakeWord(low, high)` ⇒
             // `Job` 在**低字节**、99 在**高字节**（G-12：旧注释写反了，字节值以代码为准）。
             // `client_ability_layout`（`MIR2_CLIENT_ABILITY_LAYOUT`，**默认开** = 冻结客户端 58B）
             // 为 `false` 时用 oracle 的 40B `EncodeMessage(WAbil)`（逐字节对拍）。
@@ -1487,7 +1487,7 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
             base.ability = Some((a.gold, wx.job, wx.game_gold, wabil_tail));
             // 752：7 个字段全在头（`Message.cs:1935`）。
             base.sub_ability = Some(out.sub.to_frame_bytes());
-            // 621 `SM_SENDUSEITEMS` / 211 `SM_SENDMYMAGIC`（`PlayObject.cs:1389-1390`）。
+            // 621 SM_SENDUSEITEMS / 211 SM_SENDMYMAGIC（`PlayObject.cs:1389-1390` 的 `RM_SENDUSEITEMS`/`RM_SENDMYMAGIC`）。
             // 两条都有「尾为空 ⇒ 不发」门（`Base.cs:1046/1065`）。
             match send_use_items_tail(&a, wx.job) {
                 Ok(tail) => base.use_items_tail = tail,
@@ -3192,7 +3192,7 @@ mod tests {
         }
     }
 
-    /// `playdata.rs:206` 的口径：DBSvr 恒填 20 个**非 `None`** 槽，空槽是 `MagicRcd` 的
+    /// `playdata.rs:206` 的口径：DBSvr 恒填 20 个非空 `MagicRcd::default()` 槽，空槽是 `MagicRcd` 的
     /// `MagIdx=0` 默认值。oracle 装 `MagicList` 时按 `FindMagic(MagIdx)` 过滤，故这些槽既不进
     /// `series`、也不产生载荷。
     fn empty_magic_slots() -> Vec<Option<MagicRcd>> {
@@ -4136,7 +4136,7 @@ mod tests {
         );
     }
 
-    // ===== G3 在线人数门（`PlayObject.cs:1376-1383`；卡 `openmir2-userlogon-login-gates`）=====
+    // ===== G3 在线人数门（`PlayObject.cs:1376-1383` 的 `OnlineUserFull`；卡 `openmir2-userlogon-login-gates`）=====
 
     /// **G3 命中牙**：`PlayObjectCount > TestServerUserLimit && Permission < 2` ⇒ 两条红
     /// `SysMsg`（槽 4/5，`MsgColor.Red` 0xFF/0x38 ⇒ `Param = 0x38FF`）+ `emergency_close`；
@@ -4385,7 +4385,7 @@ mod tests {
         assert_eq!(base.login_sys_msgs.text(5), None);
     }
 
-    // ===== G1 版本比对踢人（`PlayObject.cs:1322-1331`；卡 `openmir2-userlogon-login-gates`）=====
+    // ===== G1 版本比对踢人（`PlayObject.cs:1322-1331` 的 `SoftVersionDate`；卡 `openmir2-userlogon-login-gates`）=====
 
     /// G1 夹具：`[Setup] SoftVersionDate=20020522`（部署件缺省）；`pay_ment=3`（free_play 作
     /// 「截断与否」的下游证人）、`ability Some`（52 = opc-66 指定证人）、`logon Some`
@@ -4578,7 +4578,7 @@ mod tests {
         assert_eq!(base.login_sys_msgs.text(6), None);
     }
 
-    // ===== G2 老客户端分支（`PlayObject.cs:1332-1341`；卡 `openmir2-userlogon-login-gates`）=====
+    // ===== G2 老客户端分支（`PlayObject.cs:1332-1341` 的 `SoftVersionDateEx`；卡 `openmir2-userlogon-login-gates`）=====
 
     /// **G2 通过支牙（缺省部署）**：门槛 0（「无版本要求」部署 ⇒ G1 静默、G2 可达——门槛
     /// 20020522 下 version-0 客户端先被 G1 踢出）+ 版本 0 + 两开关 true ⇒ 蓝 9 + 红 10（蓝字
@@ -4704,7 +4704,7 @@ mod tests {
         assert_eq!(base.login_sys_msgs.text(13), None);
     }
 
-    // ===== G4 体验模式块（`PlayObject.cs:1402-1415`；卡 `openmir2-userlogon-login-gates`）=====
+    // ===== G4 体验模式块（`PlayObject.cs:1402-1415` 的 `TryPlayMode`；卡 `openmir2-userlogon-login-gates`）=====
 
     /// **G4 通过/上限牙**：`pay_ment=1`（门槛：TestServer/ServiceMode 均关）⇒ 蓝…
     /// 更正：槽 14 = YouNowIsTryPlayMode **红字** + `GoldMax` 覆盖 Some(100000)；等级 1 ≤ 7
