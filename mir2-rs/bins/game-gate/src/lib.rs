@@ -19,7 +19,7 @@
 //!   `HandleLogin = true`，`:1228`）后续帧才按命令转成 `GM_DATA`。登录帧本身**不转发**。
 //!   1 字节 body = 心跳 ⇒ 不转发（`ClientSession.cs:157-160`）。
 //!
-//! **速度/间隔规则已接线**（`rules.rs`，`ClientSession.cs:221-388`）：`CM_WALK`/`CM_RUN`、
+//! **速度/间隔规则已接线**（`rules.rs`；oracle `src/GameGate/Services/ClientSession.cs:221-388`）：`CM_WALK`/`CM_RUN`、
 //! 攻击族、`CM_SPELL` 的间隔 + 惩罚支；聊天间隔保持原实现不变。登录包按 oracle
 //! `SendLoginMessage`（`:1252`）入**延时消息队列**（`DelayTime=1`），三条规则读
 //! `GetDelayMsgCount()` —— 登录后 ~0–210ms 内队列非空，超速帧走「丢帧、不 kick」支。
@@ -31,7 +31,7 @@
 //! （`ServerService.cs:131-209`），槽满时照 oracle 返回最后一个非空槽。
 //!
 //! **已接线（audit #18，2026-10-20）**：`ClientThread.CheckConnectedState` 的完整状态机
-//! （`ClientThread.cs:431-474`：`GateReady` 每 10s 发 `GM_CHECKCLIENT` 并清失败计数；
+//! （`src/GameGate/Services/ClientThread.cs:478-481`：`GateReady` 每 10s 发 `GM_CHECKCLIENT` 并清失败计数；
 //! `CheckServerTimeOut` 的 3min 严格 `>` 边界、失败标记/计数/断链/日志；`RunningState.Stop`
 //! 的 10min 维护窗口）与 `TimedService.ClearIdleSession` + `ClientThread.ProcessIdleSession`
 //! 的 15 天会话清理（硬编码 `GateShare.SessionTimeOutTime`）。
@@ -92,7 +92,7 @@ const MAX_SESSION_ENV: &str = "MIR2_GAME_GATE_MAX_SESSION";
 const KEEPALIVE_MS: u64 = 10_000;
 /// 测试注入：健康帧周期（生产不设该变量）。
 const KEEPALIVE_ENV: &str = "MIR2_GAME_GATE_KEEPALIVE_MS";
-/// `ClientThread.CheckConnectedState`（`ClientThread.cs:431-441`）：GM_STOP 后 60*10000ms 内不重连。
+/// `ClientThread.CheckConnectedState`（`src/GameGate/Services/ClientThread.cs:467`）：GM_STOP 后 60*10000ms 内不重连。
 const MAINTENANCE_MS: i32 = 600_000;
 /// C# `GateShare.CheckServerTimeOutTime`（`GateShare.cs:22`）：网关↔GameSvr 3min 无响应判定。
 const CHECK_SERVER_TIMEOUT_MS: i32 = 3 * 60 * 1000;
@@ -174,7 +174,7 @@ fn owner_label(owner: Option<&(i32, String)>) -> String {
 /// 最近一次上行时刻 + 空闲关闭信号。关掉读循环即等价于 `Socket.Close()`（`ClientThread.cs:417-424`）。
 ///
 /// `idle_eligible` 等价于 oracle `ProcessIdleSession` 的 `userSession.Socket != null` 门：
-/// `RestSessionArray()`（`ClientThread.cs:332-346`）在链路建立/断开时把每个非空槽的 `Socket`
+/// `RestSessionArray()`（`src/GameGate/Services/ClientThread.cs:362`）在链路建立/断开时把每个非空槽的 `Socket`
 /// 置 null ⇒ 这些会话**不再参与** 15 天空闲清理（但会话本身保留）。
 struct IdleEntry {
     last_recv_ms: Arc<AtomicI32>,
@@ -187,8 +187,8 @@ struct IdleEntry {
 /// 与 oracle 的 `SessionArray` 口径一致）。
 type IdleSessions = Arc<Mutex<HashMap<u16, IdleEntry>>>;
 
-/// 会话在**引擎侧的索引**（`ClientSession.cs:649` 的 `SendMsg.SessionIndex = SvrListIdx`）：
-/// 由服务端用 `GM_SERVERUSERINDEX` 下发（`ClientThread.cs:272-275` 存进会话的 `SvrListIdx`），
+/// 会话在**引擎侧的索引**（`src/GameGate/Services/ClientSession.cs:658` 的 `SendMsg.SessionIndex = SvrListIdx`）：
+/// 由服务端用 `GM_SERVERUSERINDEX` 下发（`src/GameGate/Services/ClientThread.cs:301` 存进会话的 `SvrListIdx`），
 /// 之后该会话发往 GameSvr 的每一帧都要带上它（未收到时为 0）。
 type SessionIndexes = Arc<Mutex<HashMap<u16, i32>>>;
 
@@ -197,14 +197,14 @@ struct Outbound {
     wire: Vec<u8>,
     /// `Some` ⇒ 调用方在等「已 `write_all` **且** `flush`」的回执（[`Downstream::send_frame_sync`]）：
     /// 离开路径的控制帧必须确认已进入内核发送缓冲，语义对齐 oracle `ClientThread.Send` 的同步
-    /// `Socket.Send`（`ClientThread.cs:393-399`）。普通 `GM_DATA` 走 `None`，保持异步入队。
+    /// `Socket.Send`（`src/GameGate/Services/ClientThread.cs:429`）。普通 `GM_DATA` 走 `None`，保持异步入队。
     ack: Option<oneshot::Sender<bool>>,
 }
 
 /// 网关→GameSvr 链路句柄：连接由 [`link_loop`] 建立/重建，会话与健康帧只经它发送。
 ///
 /// 与 oracle 的对应关系：
-/// - [`Downstream::send_frame`] = `ClientThread.Send`（`ClientThread.cs:391-398`）：
+/// - [`Downstream::send_frame`] = `ClientThread.Send`（`src/GameGate/Services/ClientThread.cs:429`）：
 ///   `!_clientSocket.Online` 或写端已死时**静默丢弃**这一帧（oracle 的 `Send` 不向会话层抛）；
 /// - `generation` 是连接代次：旧连接的 EOF/写失败不得误伤新连接（同 SelGate `downstream.rs`）；
 /// - [`Downstream::stop`] = `ClientThread.Stop()`（`:431-434`）：`_clientSocket.Close()` 是**全关**，
@@ -428,12 +428,12 @@ fn connected_log(local: &str, endpoint: &str) -> String {
     format!("游戏网关[{local}] 游戏引擎[{endpoint}]链接成功.")
 }
 
-/// `ClientThread.cs:219`：`游戏网关[{LocalEndPoint}] 游戏引擎[{GetEndPoint()}]断开链接.`
+/// `src/GameGate/Services/ClientThread.cs:210`：`游戏网关[{LocalEndPoint}] 游戏引擎[{GetEndPoint()}]断开链接.`
 fn disconnected_log(local: &str, endpoint: &str) -> String {
     format!("游戏网关[{local}] 游戏引擎[{endpoint}]断开链接.")
 }
 
-/// C# `RestSessionArray()`（`ClientThread.cs:332-346`）：会话**保留**，但每个非空槽的
+/// C# `RestSessionArray()`（`src/GameGate/Services/ClientThread.cs:364`）：会话**保留**，但每个非空槽的
 /// `Socket` 置 null ⇒ `ProcessIdleSession`（`:410-427`）的 `Socket != null` 门为假，
 /// 这些会话**不再参与** 15 天空闲清理。等价物 = 把所有登记项标成 `idle_eligible = false`。
 async fn detach_idle_sessions(idle: &IdleSessions) {
@@ -442,7 +442,7 @@ async fn detach_idle_sessions(idle: &IdleSessions) {
     }
 }
 
-/// `ClientThread.RunningState`（`GateShare.cs:104-114`）：`GM_STOP` 后不再向该引擎分配新用户。
+/// `ClientThread.RunningState`（`src/GameGate/GateShare.cs:140`）：`GM_STOP` 后不再向该引擎分配新用户。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunningState {
     Waiting,
@@ -454,7 +454,7 @@ enum RunningState {
 /// `CheckServerFailCount` / `CheckServerTick` / `RunningState`）。
 struct GateState {
     running: RunningState,
-    /// `GateReady`：连接建立后才发 `GM_CHECKCLIENT`（`ClientThread.cs:431-459`）。
+    /// `GateReady`：连接建立后才发 `GM_CHECKCLIENT`（`src/GameGate/Services/ClientThread.cs:480`）。
     gate_ready: bool,
     /// `CheckServerFail`：连接失败/断开后置真，`GM_CHECKSERVER` 清假（`ClientThread.cs:155-191/268-271`）。
     check_server_fail: bool,
@@ -497,7 +497,7 @@ struct SessionSlots {
     slots: Vec<Option<SlotOwner>>,
     /// 本线**在用**的 `SessionId` 集合（卡 `openmir2-sm-logon-cross-session-delivery`）。
     ///
-    /// oracle 的 `GetSessionId`（`GameGate/Services/ClientThread.cs:128-159`）取 4 位随机数、
+    /// oracle 的 `GetSessionId`（`src/GameGate/Services/ClientThread.cs:128`）取 4 位随机数、
     /// **无唯一性检查**，`SessionContainer` 以它为下标 ⇒ 同线两条会话撞号时后者覆盖前者
     /// （下行按 `msg.session_id` 查表 ⇒ 前者的帧被投到后者的连接、前者写端被丢弃）。
     /// 本集合让分配**避开**在用键：撞号时改用下一个空闲 4 位值。线上字段仍是 4 位
@@ -747,7 +747,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
         let listener = bind_endpoint_listener(&ep).await.with_context(|| {
             format!("绑定 {}:{} 失败（端口被占？）", ep.gate_addr, ep.gate_port)
         })?;
-        // `Conf\ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`
+        // `src/GameGate/Conf/ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`
         // ⇒ 第 i 组端点的线号就是 i（合成登录包的第 7 段用它）。
         let service_id = u8::try_from(i).unwrap_or(0);
         glog!(
@@ -790,7 +790,7 @@ struct GateCtx {
     gate_addr: String,
     /// 监听端口（同上）。
     gate_port: u16,
-    /// 该端点的线号（`Conf\ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`）——
+    /// 该端点的线号（`src/GameGate/Conf/ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`）——
     /// 合成登录包的第 7 段（`ClientSession.cs:1203`）。
     service_id: u8,
     /// 本线会话表：`SessionId → 该客户端连接的发送端`。
@@ -1171,7 +1171,7 @@ async fn client_loop(
     // 离开：GM_CLOSE(session_id=0, socket=handle)（实机取证确认）。
     //
     // **同步发送**：oracle `ClientThread.UserLeave` → `SendServerMsg` → `Send` 是同步
-    // `_clientSocket.Send`（`ClientThread.cs:384-399`），返回时帧已进内核。这里必须等写任务
+    // `_clientSocket.Send`（`src/GameGate/Services/ClientThread.cs:433`），返回时帧已进内核。这里必须等写任务
     // 回执，否则客户端先看到 EOF、测试/进程收工会把还在队列里的 `GM_CLOSE` 丢掉。
     // 诊断：离开时记录该 sid 的键占用者（可能是**另一条**连接，见 accept 的 collision 行）。
     let exiting_owner = ctx.route_owner.lock().await.remove(&sid);
@@ -1438,7 +1438,7 @@ async fn handle_login(
                 pack_length: i32::try_from(login_body.len()).unwrap_or(i32::MAX),
             };
             ctx.downstream.send_internal(head, &login_body);
-            // `ClientSession.cs:1252` 的 `SendLoginMessage` → `SendDelayMsg(..., 1)`：
+            // `src/GameGate/Services/ClientSession.cs:1262` 的 `SendLoginMessage` → `SendDelayMsg(..., 1)`：
             // 登录包入 `MsgList`（`DelayTime = now + 1`），`HandleLogin=true` 之后的三条
             // 速度规则会看到非空队列（`GetDelayMsgCount()`）。**发送本身仍照当前实现立即完成**
             // （oracle 实际会推迟到 drain 时才 `ClientThread.Send`；该延迟不在本片范围，见报告登记）。
@@ -1519,7 +1519,7 @@ async fn handle_server_message(ctx: &LinkCtx, msg: ServerMessage, body: &[u8]) {
             glog!("INF", "游戏服务要求关闭会话[{}]", msg.session_id);
         }
         grobal2::GM_CHECKSERVER => {
-            // `ClientThread.cs:268-271`：`CheckServerFail=false; CheckServerTick=now`。
+            // `src/GameGate/Services/ClientThread.cs:294`：`CheckServerFail=false; CheckServerTick=now`。
             // oracle **不**恢复 `GateReady`（只有 `ClientSocketConnect` 置真）⇒ 这个分支只清
             // 失败标志、刷新 tick，不会把 3min 超时判定“救活”。
             if let Ok(mut st) = ctx.state.lock() {
@@ -1530,7 +1530,7 @@ async fn handle_server_message(ctx: &LinkCtx, msg: ServerMessage, body: &[u8]) {
         grobal2::GM_RECEIVE_OK => {
             // `ClientThread.cs:279-280`：收到即回发同 ident 的 20B 头（其余字段全 0）。
             // GameSvr 的 `ProcessBufferSend` 在 `SendChecked>0` 时暂停下行，只有收到回显
-            // 才复位（`ChannelMessageHandler.cs:166-169`）；否则要等 `SocCheckTimeOut`(50ms)。
+            // 才复位（`src/M2Server/Net/ChannelMessageHandler.cs:166-169` 的 `GM_RECEIVE_OK` 复位）；否则要等 `SocCheckTimeOut`(50ms)。
             let echo = ServerMessage {
                 packet_code: grobal2::PacketCode,
                 socket: 0,
@@ -1547,7 +1547,7 @@ async fn handle_server_message(ctx: &LinkCtx, msg: ServerMessage, body: &[u8]) {
             }
         }
         grobal2::GM_SERVERUSERINDEX => {
-            // `ClientThread.cs:272-275`：把 SessionIndex 记到会话的 `SvrListIdx`，
+            // `src/GameGate/Services/ClientThread.cs:301`：把 SessionIndex 记到会话的 `SvrListIdx`，
             // 之后该会话发往 GameSvr 的每帧都带它（`ClientSession.cs:649`）。
             ctx.indexes
                 .lock()
@@ -1563,7 +1563,7 @@ async fn handle_server_message(ctx: &LinkCtx, msg: ServerMessage, body: &[u8]) {
         grobal2::GM_STOP => {
             // `ClientThread.cs:265-267`：置 `RunningState.Stop`；此后
             // `ServerManager.GetClientThread` 只挑 `Runing` 实例（`ServerManager.cs:161-163`），
-            // 新客户端不再拿到 `GM_OPEN`（`ServerService.cs:123-129`），已有会话不动。
+            // 新客户端不再拿到 GM_OPEN（`src/GameGate/Services/ServerService.cs:123-129` 的 `GetClientThread` 失败支），已有会话不动。
             if let Ok(mut st) = ctx.state.lock() {
                 st.running = RunningState::Stop;
             }
@@ -1766,7 +1766,7 @@ fn install_connection(
     ));
 }
 
-/// C# `ClientSocketConnect`（`ClientThread.cs:152-161`）：`GateReady=true; CheckServerTick=now;`
+/// C# `ClientSocketConnect`（`src/GameGate/Services/ClientThread.cs:179`）：`GateReady=true; CheckServerTick=now;`
 /// `Connected=true; RunningState=Runing; RestSessionArray();` + 链接成功日志。
 async fn on_connected(
     ctx: &LinkCtx,
@@ -1982,7 +1982,7 @@ fn connected_state_action(state: &mut GateState, now: i32, timeout_ms: i32) -> K
     KeepaliveTick::Idle
 }
 
-/// `ClientThread.ProcessIdleSession`（`ClientThread.cs:410-427`）的判定：严格 `>`。
+/// `ClientThread.ProcessIdleSession`（`src/GameGate/Services/ClientThread.cs:446`）的判定：严格 `>`。
 fn session_idle_expired(now: i32, last_recv: i32, timeout_ms: i32) -> bool {
     now.wrapping_sub(last_recv) > timeout_ms
 }
@@ -2026,7 +2026,7 @@ async fn session_sweep_loop(idle: IdleSessions, sweep: Duration, idle_ms: i32) {
 ///
 /// **S3 路由修复**：头里的 `Socket` 必须是**该客户端连接的 socket handle**——oracle 的
 /// `SendMsg` 在构造时就把 `Socket = _session.SckHandle`（`ClientSession.cs:65-70`），
-/// 与 `GM_OPEN` 的 `socketId`（`ClientThread.cs:378` 的 `UserEnter` 传 `userSession.SckHandle`）
+/// 与 `GM_OPEN` 的 `socketId`（`src/GameGate/Services/ClientThread.cs:412` 的 `UserEnter` 传 `userSession.SckHandle`）
 /// 是同一个值。GameSvr 侧收 `GM_DATA` 时**先按 `SessionIndex-1` 找槽、且要求 `Socket` 相同**，
 /// 否则线性扫 `Socket`（`ChannelMessageHandler.cs:170-198`）⇒ 送 0 会让每个已进世界的会话都
 /// 落进「用户不存在」分支、客户端命令（走路/攻击/说话）全被丢。真机症状：
@@ -2944,7 +2944,7 @@ mod tests {
     }
 
     /// C5：超时后的动作/顺序——失败计数逐 tick +1，到 `ushort.MaxValue` 的下一轮转
-    /// `MaxRetries`（`ClientThread.cs:449-459`）。
+    /// `MaxRetries` 的上限对应 oracle `src/GameGate/Services/ClientThread.cs:491` 的 `CheckServerFailCount >= ushort.MaxValue`。
     #[test]
     fn timeout_then_retry_until_max_retries() {
         let mut st = link_state();
