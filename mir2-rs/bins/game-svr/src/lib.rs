@@ -152163,20 +152163,19 @@ mod zone_map_data_tests {
                     item_name: "铁剑".to_string(),
                     count: 1,
                 }];
-                let catalog = || {
-                    vec![mir2_data::StdItem {
-                        name: "铁剑".to_string(),
-                        dura_max: 5,
-                        ..Default::default()
-                    }]
-                };
+                // 卡 `openmir2-zonek-item-catalog-injection`：两区共用同一份只读
+                // `stditems`（`Arc`），构造入口按新签名接收 `&Arc<Vec<StdItem>>`。
+                let catalog = std::sync::Arc::new(vec![mir2_data::StdItem {
+                    name: "铁剑".to_string(),
+                    dura_max: 5,
+                    ..Default::default()
+                }]);
                 let mut world = if zone_no == 0 {
                     // 区 0 的生产构造路径：`sim_loop` 用的同一入口。
-                    let mut items = catalog();
-                    production_world(vec![(i32::from(W), i32::from(H))], &shared, &mut items)
+                    production_world(vec![(i32::from(W), i32::from(H))], &shared, &catalog)
                 } else {
                     // 区 k 的生产构造路径：`new_zone_state` → `HostLoop::for_zone`。
-                    let mut st = new_zone_state(
+                    let st = new_zone_state(
                         zone::ZoneId::new(zone_no),
                         &layout(),
                         &[(i32::from(W), i32::from(H))],
@@ -152187,8 +152186,8 @@ mod zone_map_data_tests {
                         &mir2_data::pet_slave::PetSlaveConfig::default(),
                         &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
                         &shared,
+                        &catalog,
                     );
-                    st.host.world.set_item_catalog(catalog());
                     st.host.world
                 };
                 assert!(
