@@ -22,9 +22,9 @@
 //! ```
 //!
 //! **等级基础值（`RecalcLevelAbilitys()`，`PlayObject.cs:5254`）在登录/升级时先于上表执行**：
-//! `WorldServer.cs:351`（`AbilCopyToWAbil`）→ `PlayObject.cs:1308`（`RecalcLevelAbilitys()` → `RecalcAbilitys()`）。
+//! `WorldServer.cs:359`（`AbilCopyToWAbil`）→ `PlayObject.cs:1308`（`RecalcLevelAbilitys()` → `RecalcAbilitys()`）。
 //! `recalc_abilitys` 内部按该序先用 [`level_ability_base`] 重算 `Abil` 的等级派生字段——
-//! `C# DBSrv.GetAbilGetRecord`（`PlayDataStorage.Query.cs:268-309`）从不读 `MaxHP/MAxMP` ⇒ 记录里它们是 0。
+//! `C# DBSrv.GetAbilGetRecord`（`PlayDataStorage.Query.cs:272-308` 的 `Ability` 回读）从不读 `MaxHP/MAxMP` ⇒ 记录里它们是 0。
 //!
 //! 尾部合成的口径（都会改变结果，别"顺手简化"）：
 //!
@@ -40,12 +40,12 @@
 //!    ⚠️ 注意 `ApplyItemParameters` 内部的 `MakeWord((ushort)Lo+Lo, (ushort)Hi+Hi)` 用的是 **ushort 重载**
 //!    （两侧都不夹、都不截断到 byte），与尾部合成的 byte 重载**不是一回事**。
 //! 5. `WAbil.Weight = Σ GetStdItem(bag[i]).Weight`。
-//! 6. `RecalcAdjusBonus()`（`PlayObject.Base.cs:1104`）在尾部合成**之前**改的是 `WAbil` 的
+//! 6. `RecalcAdjusBonus()`（`PlayObject.Base.cs:1104` 的 `RecalcAdjusBonus`）在尾部合成**之前**改的是 `WAbil` 的
 //!    DC/MC/SC/AC/MAC/MaxHP/MaxMP——随后被尾部合成**逐项覆盖** ⇒ 对最终 `WAbil` **无可观测影响**
 //!    （本模块据此不实现它；这是 oracle 的既有形态，不是省事）。
 //! 7. **重复调用**：oracle 只把 `AntiPoison` 置 0、`AntiMagic` 置 1（`BaseObject.Abil.cs:30-31`），
 //!    **不重置** `PoisonRecover/HealthRecover/SpellRecover`（`PlayObject.cs:2893-2895` 是 `+=`），
-//!    道士的 `RecalcHitSpeed` 也**不重置** `HitPoint`（`PlayObject.cs:3678` 只设 `SpeedPoint`）
+//!    道士的 `RecalcHitSpeed` 也**不重置** HitPoint（`PlayObject.cs:3678` 只设 `SpeedPoint`）
 //!    ⇒ 在同一对象上**再调一次** `RecalcAbilitys()`（装备/卸下的成功分支）这四项会累加。
 //!    [`recalc_abilitys`] = 首次调用语义；重复调用用 [`recalc_abilitys_with_prior`] 显式传调用前的
 //!    `SubAbility`（卡内登记的 `T-18` 由此收敛）。
@@ -220,7 +220,7 @@ pub trait ItemCatalog {
         self.get(index).map(|t| t.name.as_str())
     }
 
-    /// `CustomItemSystem.GetItemName`（`Items/CustomItemSystem.cs:119-125`）的自定义名半边：
+    /// `CustomItemSystem.GetItemName`（`src/M2Server/Items/CustomItemSystem.cs:122`）的自定义名半边：
     /// `Desc[13] == 1` 时按 `(MakeIndex, Index)` 查 `CustomItemMgr.ItemNameList`。
     ///
     /// 返回 `Some("")` = 查过但**未命中**（oracle `GetCustomItemName` 未命中返回空串；
@@ -308,7 +308,7 @@ pub fn weapon_strong_of(
         if it.index == 0 {
             continue;
         }
-        // `PlayObject.cs:2105-2120`：oracle 在 `ApplyItemParameters` **之前**对 `Dura == 0`
+        // `PlayObject.cs:2105-2120` 的 `Dura == 0` 早退支：oracle 在 `ApplyItemParameters` **之前**对 `Dura == 0`
         // 的槽整槽 `continue`（只计重量，不做任何属性累加）⇒ `AddAbil.WeaponStrong` 不贡献。
         if it.dura == 0 {
             continue;
@@ -399,7 +399,7 @@ pub struct AddAbility {
     pub health_recover: u16,
     pub spell_recover: u16,
     /// `AddAbil.HitSpeed`（`PlayObject.RecalcAbilitys` 尾部 `HitSpeed = AddAbil.HitSpeed`，
-    /// `PlayObject.cs:2899`）。来源 = `ApplyItemParameters` 的各 `StdMode` 支。
+    /// `PlayObject.cs:2899` 的 `HitSpeed = AddAbil.HitSpeed`）。来源 = `ApplyItemParameters` 的各 `StdMode` 支。
     pub hit_speed: u16,
     /// `AddAbil.WeaponStrong`（`AddAbility.cs:72`，oracle 是 `byte`）——攻击成功时武器磨损量的
     /// 减项：`nWeaponDamage = (ushort)(Random(5) + 2 - AddAbil.WeaponStrong)`（`PlayObject.Attack.cs:225`）。
@@ -409,7 +409,7 @@ pub struct AddAbility {
     /// （`PlayObject.cs:4424-4426`），`24/26` 支同式（`:4563-4566`）；其余 `StdMode` 不写。
     ///
     /// **有效物品口径**：oracle 读的是 `GetUpgradeStdItem` 后的 `clientItem.Item.SpecialPwr`
-    /// （升级武器可由 `Desc[7]` 覆盖，`GameItemSystem.cs:744-750`，仅 `StdMode 5/6` 且模板
+    /// （升级武器可由 `Desc[7]` 覆盖，`GameItemSystem.cs:745-750` 的 `SpecialPwr`，仅 `StdMode 5/6` 且模板
     /// `SpecialPwr >= 0`）。本仓**装备口径** [`weapon_strong_of`] 已按同门口径消费 `Desc[7]`；
     /// [`apply_item_parameters`] 本身仍只拿模板（直接传模板的调用方拿到的是模板值）。
     pub weapon_strong: u8,
@@ -712,7 +712,7 @@ pub fn recalc_abilitys_with_prior_and_skills(
     };
 
     let (base_hit, base_speed) = hit_speed_base(inputs);
-    // `RecalcHitSpeed`（`PlayObject.cs:3647`）按 `Job` 的赋值面：
+    // `RecalcHitSpeed`（`PlayObject.cs:3659`）按 `Job` 的赋值面：
     //   战士/法师：`HitPoint`、`SpeedPoint` **都被赋值**（不累加）；
     //   道士：只赋值 `SpeedPoint` ⇒ `HitPoint` 取调用前的值（累加）；
     //   其余 Job：`switch` 无分支 ⇒ 两项都取调用前的值。
@@ -1689,7 +1689,7 @@ mod tests {
     }
 
     /// **PL-1 / P32**：复活戒指的 `Shape==114` 命中只来自 **Ringr/Ringl** 槽，且 `Dura==0`
-    /// 的槽被跳过（`PlayObject.cs:2107` 的 `Dura == 0 ⇒ continue` 早于 `case Ringr/Ringl` 的
+    /// 的槽被跳过（`PlayObject.cs:2105` 的 `Dura == 0 ⇒ continue` 早于 `case Ringr/Ringl` 的
     /// `switch (Shape)`）。红检：把 slot 门去掉（任意槽命中）⇒ 第二段必红；
     /// 把 `revival` 恒 false ⇒ 第一段必红。
     #[test]
@@ -1969,7 +1969,7 @@ mod tests {
     }
 
     /// 卡 `openmir2-weaponstrong-dura-zero-skip` ②：`Dura == 0` 且 `SpecialPwr = k`
-    /// ⇒ **不贡献**（0）。oracle `PlayObject.cs:2105-2120` 在 `ApplyItemParameters` 之前
+    /// ⇒ **不贡献**（0）。oracle `PlayObject.cs:2105-2120` 的 `Dura == 0` 早退支在 `ApplyItemParameters` 之前
     /// 整槽 `continue`；本仓必须同层同口径，否则 `AddAbil.WeaponStrong` 分叉。
     #[test]
     fn weapon_strong_of_skips_slot_when_dura_zero() {
