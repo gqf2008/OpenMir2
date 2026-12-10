@@ -10,7 +10,7 @@
 //! | 本模块 | oracle |
 //! | --- | --- |
 //! | [`MonGenConfig`] | `GameSvrConf.cs:32/64/68/329/334/1127/1142` + `ServerConf.cs:21/63/64/66/261/636/637` |
-//! | [`MonGenEntry`] | `SystemModule/Data/MonGenInfo.cs:9-57`（`ThreadMonLimit=40000`、`TryAdd` 的 `>`） |
+//! | [`MonGenEntry`] | `MonGenInfo`（`src/Modules/SystemModule/Data/MonGenInfo.cs:9-57`；`ThreadMonLimit=40000`、`TryAdd` 的 `>`） |
 //! | [`initialize_monster`] | `WorldServer.MonGen.cs:30-114` |
 //! | [`get_monsters_zen_time`] | 同文件 `:168-190` |
 //! | [`monster_due_for_revive`] | 同文件 `:283-291`（`Death && CanReAlive && Invisible && MonGen != null`） |
@@ -51,7 +51,7 @@ use crate::entity::EntitySpawn;
 use mir2_shared::hutil::{max_i32, round};
 use mir2_shared::rng::RandomNumber;
 
-/// `MonGenConst.ThreadMonLimit`（`SystemModule/Data/MonGenInfo.cs:68`）。
+/// `MonGenConst.ThreadMonLimit`（`src/Modules/SystemModule/Data/MonGenInfo.cs:68`）。
 ///
 /// `MonGenInfo.TryAdd`（`:41-57`）在 `CertList.Count > ThreadMonLimit` 时返回 false
 /// —— 注意是 **`>`**：恰好等于上限时**仍允许加入**（最多可到 40001）。
@@ -73,22 +73,22 @@ pub const MONSTER_GHOST_EXPIRE_MS: i32 = 5 * 60 * 1000;
 pub type MonsterCreator<'a> =
     dyn FnMut(&mut RandomNumber, &str, i16, i16, i16, &str) -> Option<i32> + 'a;
 
-/// `CreateMonster`（`WorldServer.MonGen.cs:504-729`）里派生类构造函数设置的
+/// `CreateMonster`（`WorldServer.MonGen.cs:498-729`）里派生类构造函数设置的
 /// **非抽数类常量**（PR-2）——只写实体字段，**不抽随机数、不驱动任何 AI 行为**。
 ///
 /// 类由 `MonsterInfo.Race` 决定（不是怪名：同一 race 的不同怪名共用同一个 C# 类），
 /// 与 oracle 在 `switch` 内 `new Xxx()` 同步执行构造函数的时机对齐。逐 race 出处
 /// （`src/M2Server/Monster/Monsters/*.cs` 实读）：
 ///
-/// - 85 `StickMonster`：`StickMonster.cs:19-20` ⇒ `ComeOutValue=4`、`AttackRange=4`；
-/// - 107 `CentipedeKingMonster`：`CentipedeKingMonster.cs:14-15` ⇒ 4 / 6；
-/// - 132 `SandMobObject`：`SandMobObject.cs:11` ⇒ `ComeOutValue=8`（`AttackRange` 继承 4）；
-/// - 134 `BoneKingMonster`：`BoneKingMonster.cs:17` ⇒ `DangerLevel=5`；
-/// - 102 `ScultureKingMonster`：`ScultureKingMonster.cs:21` ⇒ `_mNDangerLevel=5`；
+/// - 85 `StickMonster`：`StickMonster.cs:13-20` ⇒ `ComeOutValue=4`、`AttackRange=4`；
+/// - 107 `CentipedeKingMonster`：`CentipedeKingMonster.cs:11-15` ⇒ 4 / 6；
+/// - 132 `SandMobObject`：`SandMobObject.cs:9-11` ⇒ `ComeOutValue=8`（`AttackRange` 继承 4）；
+/// - 134 `BoneKingMonster`：`BoneKingMonster.cs:12-17` ⇒ `DangerLevel=5`；
+/// - 102 `ScultureKingMonster`：`ScultureKingMonster.cs:14-21` ⇒ `_mNDangerLevel=5`；
 /// - 133 `MagicMonObject` / 200 `ElectronicScolpionMon`：ctor `UseMagic=false`
 ///   （`MagicMonObject.cs:15`、`ElectronicScolpionMon.cs:12`）；
-/// - 120 `SoccerBall`：`SoccerBall.cs:15` ⇒ `N550=0`；
-/// - 20 `ArcherPolice` / 112 `ArcherGuard`：`ArcherGuard.cs:14-17` ⇒ `ViewRange=12`、
+/// - 120 `SoccerBall`：`SoccerBall.cs:11-15` ⇒ `N550=0`；
+/// - 20 `ArcherPolice` / 112 `ArcherGuard`：`ArcherGuard.cs:12-17` ⇒ `ViewRange=12`、
 ///   `WantRefMsg=true`、`GuardDirection=-1`（`Light` 继承 `NormNpc` 的 2，本骨架未落值，T-155 残余）；
 /// - 11 `SuperGuard` / 12 `PetSuperGuard`：各自 ctor `SuperGuard.cs:51-56` /
 ///   `PetSuperGuard.cs:5-10` ⇒ `ViewRange=7`、`Light=4`（`Race 11/12` 由
@@ -248,7 +248,7 @@ pub fn apply_monster_class_constants(entity: &mut EntitySpawn, race: i16, now: i
         // `ArcherGuard` ctor（`ArcherGuard.cs:12-19`）：`ViewRange=12`、`WantRefMsg=true`、
         // `GuardDirection=-1`、`Castle=null`（字段缺省）；`ArcherPolice`（race 20）继承同一 ctor。
         // `SuperMan = true` 来自 `GuardUnit : NormNpc` 的 `NormNpc()` ctor（`NormNpc.cs:41`）
-        // ⇒ `Run` 恒回满（`BaseObject.Base.cs:32-36`）、`Die()` 首行早退（`:318-322`）。
+        // ⇒ `Run` 恒回满（`BaseObject.Base.cs:32-36` 的 `SuperMan`）、`Die()` 首行早退（`:318-322`）。
         20 | 112 => {
             entity.view_range = 12;
             entity.want_ref_msg = true;
@@ -272,7 +272,7 @@ pub fn apply_monster_class_constants(entity: &mut EntitySpawn, race: i16, now: i
             // 已被推挤门消费（`cast_hb_fireball_spell` / `cast_firewind_spell` 的 level 门后分支）。
             entity.stick_mode = true;
         }
-        // `CowKingMonster` ctor（`CowKingMonster.cs:17-25`）+ `Initialize()`（`:33-38`）。
+        // `CowKingMonster` ctor（`CowKingMonster.cs:17-38`）+ `Initialize()`（`:33-38`）。
         // ctor 的 `RushMode = true`（`:21`）**本批落地**：消费点
         // `BaseObject.Base.cs:620` 的 `RM_MAGSTRUCK` 门（`!RushMode` 才给
         // `WalkTick += 800 + Random(1000)`）——不置位会多抽一次并推迟行走。
@@ -292,14 +292,14 @@ pub fn apply_monster_class_constants(entity: &mut EntitySpawn, race: i16, now: i
         // `CastleDoor` ctor（`CastleDoor.cs:14-21`）：`Animal=false`、`StickMode=true`、
         // `AntiPoison=200`（`anti_poison` 字段已存在（entity.rs），但 race 110/111 未落值，按「登记」处理）、`CellType=Door`
         // （`Entity` 无 cell_type 字段，实体登记在 `MapCellInfo.cert_cell_type` 一侧，本批不接线）。
-        // `WallStructure` ctor（`WallStructure.cs:9-15`）同前两项；`Initialize` 的 `Dir=0`
+        // `WallStructure` ctor（`WallStructure.cs:9-20`）同前两项；`Initialize` 的 `Dir=0`
         // 由宿主绑定点写入（`World::bind_castle_defense`）。
         110 | 111 => {
             entity.stick_mode = true;
             entity.ai.animal = false;
             // `CastleDoor : GuardUnit` / `WallStructure : GuardUnit`（`GuardUnit.cs:14`）经
-            // `NormNpc()` ctor 置 `SuperMan = true`（`NormNpc.cs:41`）：`Run` 首段恒回满
-            // （`BaseObject.Base.cs:32-36`）、`Die()` 首行恒早退（`BaseObject.Base.cs:318-322`）。
+            // `NormNpc()` ctor 置 `SuperMan = true`（`NormNpc.cs:41` 的 `SuperMan`）：`Run` 首段恒回满
+            // （`BaseObject.Base.cs:32-36` 的 `SuperMan`）、`Die()` 首行恒早退（`BaseObject.Base.cs:318-322`）。
             // 置位点 = 本表（= oracle `new CastleDoor()/new WallStructure()` 的构造位置）。
             entity.super_man = true;
         }
@@ -423,7 +423,7 @@ impl MonGenEntry {
         }
     }
 
-    /// 尾部哨兵（`LocalDB.cs:572-587`）：`LoadMonGen` 在文件存在时无条件向
+    /// 尾部哨兵（`LocalDB.cs:501-587`）：`LoadMonGen` 在文件存在时无条件向
     /// `WorldEngine.MonGenInfoThreadMap[0]` 追加的缺省 `MonGenInfo`——空怪名、`Count=0`、
     /// `CertList` 空表、`Envir=null`。它不在 `MonGenList` 里，因此不计入 `MonGenCount`；
     /// 但会占用线程列表的一个轮询槽位（`ProcessMonsters` 对空怪名直接跳过）。
@@ -516,7 +516,7 @@ pub struct InitializeMonsterRecord {
 ///   `MonGenList.Clear()`）；
 /// - `monster_list_names`：`MonsterList.Values` 的顺序（`MonsterInfo.Name`），用于第二次补抽
 ///   （`WorldServer.MonGen.cs:91-99`）；
-/// - `race_of`：`GetMonRace`（`WorldServer.cs:167-174`），未命中返回 `-1`；
+/// - `race_of`：`GetMonRace`（`WorldServer.cs:175-182`），未命中返回 `-1`；
 /// - `sentinel_present`：`LocalDB.LoadMonGen`（`:572-587`）是否已在 `MonGenInfoThreadMap[0]`
 ///   预置末尾哨兵（文件存在 ⇒ `true`，即 `crates/envir` `load_mon_gen` 返回 `Ok(Some(_))`）。
 ///   哨兵会在分片前占住 `thread 0` 的首个轮询槽位（与 oracle 逐 tick 节奏一致）。
@@ -555,7 +555,7 @@ pub fn initialize_monster(
     }
     record.distinct_mon_names = monster_gen_map.len();
 
-    // `LocalDB.cs:572-587`：`LoadMonGen` 在分片**之前**已把末尾哨兵写进 `MonGenInfoThreadMap[0]`。
+    // `LocalDB.cs:501-587`：`LoadMonGen` 在分片**之前**已把末尾哨兵写进 `MonGenInfoThreadMap[0]`。
     // 先建 `monsterGenMap`（只看解析出的 `MonGenList`）再把哨兵插进去，保证它不参与分组、
     // 也不被 `:83-86` 的 `MonGenList[i]` 错位逻辑看到。
     if sentinel_present {
@@ -940,7 +940,7 @@ pub fn monster_due_for_revive(
         > get_monsters_zen_time(mon_gen_zen_time, play_object_count, config)
 }
 
-/// 幽灵怪 5 分钟清理判定（`WorldServer.MonGen.cs:302`）：`(now - GhostTick) > 5min`。
+/// 幽灵怪 5 分钟清理判定（`WorldServer.MonGen.cs:322`）：`(now - GhostTick) > 5min`。
 #[must_use]
 pub fn monster_ghost_expired(ghost_tick: i32, now: i32) -> bool {
     now.wrapping_sub(ghost_tick) > MONSTER_GHOST_EXPIRE_MS
@@ -996,7 +996,7 @@ pub fn monster_due_for_ghost(death_tick: i32, gate: i32, now: i32) -> bool {
 
 /// 一次 `ProcessMonsters` 在册怪物段（`WorldServer.MonGen.cs:278-333`）的 `ReAliveEx` 帧面读数。
 ///
-/// oracle `ReAliveEx`（`BaseObject.cs:2740-2750`）尾部：
+/// oracle `ReAliveEx`（`BaseObject.cs:2466-2745`）尾部：
 /// `SendRefMsg(RM_TURN, Dir, CurrX, CurrY, GetFeatureToLong(), "")`，随后
 /// `MonsterSayMessage(null, MonStatus.MonGen)`。`GetFeatureToLong()` 的怪物 `CharDesc`
 /// 属展示层（本仓怪物帧面仍未建模，登记）⇒ 本记录保留 `RM_TURN` 的
@@ -1017,7 +1017,7 @@ pub struct ReviveOutcome {
     pub actor_id: i32,
     /// 本次 `ReAliveEx` 发出的 `RM_TURN` 帧（保序）：
     /// 1. `AddToMap()` 内部的 `SendRefMsg(RM_TURN, Dir, CurrX, CurrY, 0, "")`
-    ///    （`BaseObject.cs:1370-1378`，首格 `CanWalk(...,true)` + `AddMapObject` 成功时）；
+    ///    （`BaseObject.cs:1370-1378`，`AddMapObject` 成功时；首格 `CanWalk(...,true)` 见 `Initialize`）；
     /// 2. 函数末尾的 `SendRefMsg(RM_TURN, Dir, CurrX, CurrY, GetFeatureToLong(), "")`
     ///    （`BaseObject.cs:2747`）。
     ///
@@ -1091,7 +1091,7 @@ pub fn process_cert_lists(
                     if due {
                         let (x, y, range) = (owner.x, owner.y, owner.range);
                         if let Some(outcome) = world.revive_monster(id, x, y, range, now) {
-                            // `WorldServer.MonGen.cs:289`：`ReAliveEx` 成功 ⇒ `ProcessRunCount = 0`
+                            // `WorldServer.MonGen.cs:287-289`：`ReAliveEx` 成功 ⇒ `ProcessRunCount = 0`
                             // （下一 pass 不被 AI 跳步门吃掉）。
                             world.set_process_run_count(id, 0);
                             record.revived.push(outcome);
@@ -1223,7 +1223,7 @@ mod tests {
     /// `new SuperGuard()/new PetSuperGuard()` 选择）。
     ///
     /// 对照组：`ArcherGuard`（race 20/112）oracle 是 `ViewRange=12` 且**不覆写** `Light`
-    /// （`ArcherGuard.cs:14-17`；`Light` 经 `NormNpc` 为 2、本骨架未落值 ⇒ T-155 残余），
+    /// （`ArcherGuard.cs:14-17` 的 `ViewRange=12`；`Light` 经 `NormNpc` 为 2、本骨架未落值 ⇒ T-155 残余），
     /// 普通怪 race 80 保持 `BaseObject` 缺省 `ViewRange=5`/`Light=0`。
     ///
     /// 牙（改坏必红）：删 `entity.view_range = 7;` ⇒ 本用例 race 11/12 的 `view_range` 断言红；
@@ -2104,7 +2104,7 @@ mod tests {
         id
     }
 
-    /// **过滤判定**（`GetMapMonster`，`WorldServer.cs:1639-1674`）+ `NoClearMonList` 恒 false：
+    /// **过滤判定**（`GetMapMonster`，`WorldServer.cs:1768-1805`）+ `NoClearMonList` 恒 false：
     /// 只清「同图 + 存活 + 非 Ghost + 非 Master + 在 CertList」的怪。
     ///
     /// 牙（实测）：把 `!e.death` / `!e.ghost` / `e.map_id != map_id` / `e.master.is_some()`
