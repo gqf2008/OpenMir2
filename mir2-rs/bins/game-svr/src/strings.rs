@@ -3,7 +3,7 @@
 //! 逐条照 oracle：
 //! - 文件定位：`SystemShare.cs:187` = `Path.Combine(BasePath, ConfConst.StringFileName)`，
 //!   `ConfConst.cs:8` 的常量是 `"string.conf"`；`BasePath` = exe 目录 = `Server.conf` 同目录。
-//! - 读取语义：`StringConf.cs:7` 继承 `ConfigFile`，与 `Server.conf` 同一套 `Load()`
+//! - 读取语义：`StringConf.cs:5` 继承 `ConfigFile`，与 `Server.conf` 同一套 `Load()`
 //!   （`ConfigFile.cs:256-340`）：**GB2312/GBK** 解码 + `Trim` + 行内 `;;` 注释 + 段/键
 //!   `OrdinalIgnoreCase` + 首次出现为准。
 //! - 缺文件：oracle `ConfigFile.Load` 只 `File.Create(...)` 后返回（沿用源码默认值）；
@@ -148,7 +148,7 @@ pub const DEFAULT_YOU_CANOT_DISABLE_SAY_MSG: &str =
 /// 非 `@` 消息的红字（`PlayObject.Chat.cs:220`；`StringConf.cs:260` 读键 `YouIsDisableSendMsg`）。
 pub const DEFAULT_YOU_IS_DISABLE_SEND_MSG: &str = "禁止聊天!!!";
 
-/// oracle `MessageSettings.AttackModeOfAll`（`MessageSettings.cs:39`；`StringConf.cs:54` 读键）——登录 `SysMsg` 攻击模式文案。
+/// oracle `MessageSettings.AttackModeOfAll`（`MessageSettings.cs:39`；`StringConf.cs:54` 的 `AttackModeOfAll` 读键）——登录 `SysMsg` 攻击模式文案。
 pub const DEFAULT_ATTACK_MODE_OF_ALL: &str = "[攻击模式: 全体攻击]";
 /// `MessageSettings.AttackModeOfPeaceful`（`MessageSettings.cs:40`；`StringConf.cs:55` 读键）。
 pub const DEFAULT_ATTACK_MODE_OF_PEACEFUL: &str = "[攻击模式: 和平攻击]";
@@ -164,11 +164,11 @@ pub const DEFAULT_ATTACK_MODE_OF_GROUP: &str = "[攻击模式: 编组攻击]";
 pub const DEFAULT_ATTACK_MODE_OF_GUILD: &str = "[攻击模式: 行会攻击]";
 /// `MessageSettings.AttackModeOfRedWhite`（`MessageSettings.cs:45`；`StringConf.cs:58` 读键）。
 pub const DEFAULT_ATTACK_MODE_OF_RED_WHITE: &str = "[攻击模式: 红名攻击]";
-/// `MessageSettings.StartChangeAttackModeHelp`（`MessageSettings.cs:46`；`StringConf.cs:60` 读键）——登录第二条 `SysMsg`。
+/// `MessageSettings.StartChangeAttackModeHelp`（`MessageSettings.cs:46`；`StringConf.cs:60` 的 `StartChangeAttackModeHelp` 读键）——登录第二条 `SysMsg`。
 pub const DEFAULT_START_CHANGE_ATTACK_MODE_HELP: &str = "使用组合快捷键 CTRL-H 更改攻击模式...";
-/// `MessageSettings.StartNoticeMsg`（`MessageSettings.cs:47`；`StringConf.cs:61` 读键）——`TestServer` 时的欢迎语（第三条）。
+/// `MessageSettings.StartNoticeMsg`（`MessageSettings.cs:47`；`StringConf.cs:61` 的 `StartNoticeMsg` 读键）——`TestServer` 时的欢迎语（第三条）。
 pub const DEFAULT_START_NOTICE_MSG: &str = "欢迎进入本服务器进行游戏...";
-/// `MessageSettings.NowIsFreePlayMode`（`MessageSettings.cs:38`；`StringConf.cs:53` 读键）——`PayMent==3` 的第四条。
+/// `MessageSettings.NowIsFreePlayMode`（`MessageSettings.cs:38`；`StringConf.cs:53` 的 `NowIsFreePlayMode` 读键）——`PayMent==3` 的第四条。
 pub const DEFAULT_NOW_IS_FREE_PLAY_MODE: &str = "当前服务器运行于测试模式.";
 /// **G3**：`[String] OnlineUserFull`（在线人数门第 1 条；缺键回落 `MessageSettings.cs:36`）。
 pub const DEFAULT_ONLINE_USER_FULL: &str = "可允许的玩家数量已满";
@@ -234,7 +234,7 @@ pub const DEFAULT_YOU_MURDERED_MSG: &str = "你犯了谋杀罪!!!";
 /// 部署 `String.conf:249` 为 `你被%s杀害了!!!`（D-22：默认模式下 `%s` 原样显示）。
 pub const DEFAULT_YOU_KILLED_BY_MSG: &str = "你被{0}杀害了!!!";
 /// oracle `MessageSettings.YouprotectedByLawOfDefense`（`MessageSettings.cs:264`；
-/// `StringConf.cs:263` 读键）——`IsGoodKilling` 支的绿字（`PlayObject.cs:1744`）。
+/// `StringConf.cs:263` 的 `YouprotectedByLawOfDefense` 读键）——`IsGoodKilling` 支的绿字（`PlayObject.cs:1744`）。
 pub const DEFAULT_YOU_PROTECTED_BY_LAW_OF_DEFENSE: &str = "[你受到正当规则保护。]";
 
 /// oracle `MessageSettings.CanotUseItemMsg`（`MessageSettings.cs:129`；`StringConf.cs:154` 读键
@@ -979,7 +979,7 @@ impl StringConf {
     /// 枚举外 ⇒ `None`（oracle `switch` 无 `default` ⇒ **一条都不发**，见 `PlayObject.cs:1371`）。
     #[must_use]
     pub fn attack_mode_msg(&self, mode: u8) -> Option<&str> {
-        // `AttatckMode.HAM_DEAR(2)`：oracle `StringConf.cs:53-61` **不读** `AttackModeOfDear`
+        // `AttatckMode.HAM_DEAR(2)`：oracle `StringConf.cs:53-61` 的 `AttackModeOfMaster`；**不读** `AttackModeOfDear`
         // ⇒ 恒用 `MessageSettings.cs:41` 的源码默认值（Minor 1；部署件无该键）。
         if mode == 2 {
             return Some(DEFAULT_ATTACK_MODE_OF_DEAR);
@@ -1010,7 +1010,7 @@ impl StringConf {
             .unwrap_or(DEFAULT_START_CHANGE_ATTACK_MODE_HELP)
     }
 
-    /// `[String] StartNoticeMsg`（`MessageSettings.cs:47`；`StringConf.cs:61`；仅 `TestServer` 发）。
+    /// `[String] StartNoticeMsg`（`MessageSettings.cs:47`；`StringConf.cs:61` 的 `StartNoticeMsg`；仅 `TestServer` 发）。
     #[must_use]
     pub fn start_notice_msg(&self) -> &str {
         self.start_notice_msg
@@ -1018,7 +1018,7 @@ impl StringConf {
             .unwrap_or(DEFAULT_START_NOTICE_MSG)
     }
 
-    /// `[String] NowIsFreePlayMode`（`MessageSettings.cs:38`；`StringConf.cs:53`；仅 `PayMent==3` 发）。
+    /// `[String] NowIsFreePlayMode`（`MessageSettings.cs:38`；`StringConf.cs:53` 的 `NowIsFreePlayMode`；仅 `PayMent==3` 发）。
     #[must_use]
     pub fn now_is_free_play_mode(&self) -> &str {
         self.now_is_free_play_mode
@@ -1169,7 +1169,7 @@ pub fn format_dotnet(template: &str, args: &[&str]) -> String {
 
 /// 解析 `[String]` 段（`ConfigFile.Load` 的 1:1 子集：BOM 探测 + cp936 + Trim + `;;` 行内注释 + 首次为准）。
 ///
-/// 编码口径 = `Common/ConfigFile.cs:263` 的 `StreamReader(..., Encoding.GetEncoding("GB2312"))`：
+/// 编码口径 = `src/OpenMir2/Common/ConfigFile.cs:263` 的 `StreamReader(..., Encoding.GetEncoding("GB2312"))`：
 /// GB2312 的 preamble 长度为 0 ⇒ `StreamReader` 做 BOM 探测（UTF-8 / UTF-16LE / UTF-16BE /
 /// UTF-32LE `FF FE 00 00` / UTF-32BE），无 BOM 按 cp936。统一走
 /// `mir2_script::cp936::decode_config_text`（E-6）。
@@ -1183,7 +1183,7 @@ pub fn parse(bytes: &[u8]) -> StringConf {
     let text = mir2_script::cp936::decode_config_text(bytes);
     let mut conf = StringConf::defaults();
     // 段解析从「单 bool」改为三态（I-6）：`[String]` 与 `[Guild]` 各取各的键，
-    // 其余段一律忽略。段名 `OrdinalIgnoreCase`（`ConfigFile.cs:13`）。
+    // 其余段一律忽略。段名 `OrdinalIgnoreCase`（`ConfigFile.cs:14`）。
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Section {
         String,
@@ -1386,7 +1386,7 @@ mod tests {
         assert_eq!(c.master_name(), DEFAULT_MASTER_NAME, "缺键 ⇒ 源码默认值");
     }
 
-    /// 段名/键名 `OrdinalIgnoreCase`（`ConfigFile.cs:13`）；`;;` 行内注释照 oracle 截断。
+    /// 段名/键名 `OrdinalIgnoreCase`（`ConfigFile.cs:14`）；`;;` 行内注释照 oracle 截断。
     #[test]
     fn section_and_key_are_case_insensitive_and_inline_comment_stripped() {
         let bytes = b"[string]\nhumanshowname=A;;tail\nranklevelname=B ; ; not-comment\n";
@@ -1477,7 +1477,7 @@ Other=1
         assert_eq!(c.attack_mode_msg(7), None, "枚举外 ⇒ 一条都不发");
     }
 
-    /// **E-6 BOM 矩阵**：oracle `ConfigFile.Load`（`ConfigFile.cs:263`）的
+    /// **E-6 BOM 矩阵**：oracle `ConfigFile.Load`（`ConfigFile.cs:256`）的
     /// `StreamReader(..., GB2312)` 做 BOM 探测 ⇒ `String.conf` 的 GBK / UTF-8 BOM /
     /// UTF-16LE BOM 都必须读出同一组中文值。
     ///
