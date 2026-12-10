@@ -490,6 +490,9 @@ pub async fn run_db_link(
                             if let Some(line) = trace.on_read(now, tick, n, &qids, wait_ms) {
                                 crate::glog!("DBG", "{}", line);
                             }
+                            if let Some(line) = trace.take_stats() {
+                                crate::glog!("DBG", "{}", line);
+                            }
                         }
                         for qid in qids {
                             // 照 `PlayerDataService.Enqueue` `:20-24` 的调试日志

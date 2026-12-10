@@ -147585,6 +147585,11 @@ mod entry_telemetry_wiring {
         let tel = include_str!("telemetry.rs");
         assert!(tel.contains("\"FRT_READ conn="), "FRT_READ 行前缀必须原位");
         assert!(tel.contains("\"FRT_WAIT conn="), "FRT_WAIT 行前缀必须原位");
+        assert!(tel.contains("\"FRT_STATS conn="), "FRT_STATS 行前缀必须原位");
+        assert!(
+            DBC.contains("trace.take_stats()"),
+            "FRT_STATS 行必须由 drain 任务在 on_read 之后输出"
+        );
     }
 
     /// 「收到 logon 但没发请求」四分支：每个枚举变体恰好一处，且落在对应分支。
