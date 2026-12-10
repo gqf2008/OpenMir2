@@ -128,7 +128,7 @@ fn can_move_requires_positive_move_time() {
     fs::remove_dir_all(&dir).ok();
 }
 
-/// `Appr` 是入库必填列（`LocalDB.cs:447`）。放宽校验（去掉 `sAppr.is_empty()`）⇒ 本用例必红。
+/// `Appr` 是入库必填列（`LocalDB.cs:448` 的 `sAppr` 非空校验）。放宽校验（去掉 `sAppr.is_empty()`）⇒ 本用例必红。
 #[test]
 fn rows_without_appr_are_dropped() {
     let dir = temp_dir("appr");

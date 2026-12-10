@@ -2,7 +2,7 @@
 //!
 //! 本模块只放「必须独立成 trace 站点组」的取数入口（口径照 `magic_effect.rs` 的迁出理由）：
 //! `consumer_groups.tsv` 按 `#[track_caller]` 的**直接调用点文件**归组，若写在 `world.rs`，
-//! 同文件里既有的 `MabMabe`（`world.rs:1840`）与攻击路径取数会被这条宽 pattern 误吞。
+//! 同文件里既有的 `MabMabeSpellOutcome`（`world.rs:888`）与攻击路径取数会被这条宽 pattern 误吞。
 //!
 //! | 组（`consumer_groups.tsv`） | C# oracle | Rust |
 //! | --- | --- | --- |

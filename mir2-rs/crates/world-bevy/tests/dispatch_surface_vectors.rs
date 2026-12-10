@@ -22,7 +22,7 @@
 //!    `is_warr_skill` / `spell_version_gate` / `get_spell_point` 复算并逐字段比对。
 //!
 //! 真身环境说明（见探针头注释）：`Envir` 为空图 + 新构造 `PlayObject` 处于隐藏模式
-//! （`PlayObject.cs:993`）⇒ `SendRefMsg` 走 `BaseObject.Message.cs:390` 的自身分支，
+//! （`PlayObject.cs:993` 的 `FixedHideMode = true`）⇒ `SendRefMsg` 走 `BaseObject.Message.cs:390` 的自身分支，
 //! 帧落自身 `MsgQueue`。**帧的 ident/参数是 oracle 原值；收件人集合不在本判据内。**
 
 use std::collections::BTreeSet;

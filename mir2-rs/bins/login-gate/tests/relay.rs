@@ -394,7 +394,7 @@ async fn wait_for_log(path: &std::path::Path, needle: &str, within: Duration) ->
 /// 它的帧被 `ProcessLoginMessage` 判成「非法攻击」后丢弃。
 ///
 /// oracle：`GetClientThread()` 返回非 null 但 `ConnectState=false` ⇒
-/// `ServerService.cs:72-77` 打 `未就绪: {GetIPPort()}` 后 return；槽位循环在其后，
+/// `src/LoginGate/Services/ServerService.cs:64-77` 打 `未就绪: {GetIPPort()}` 后 return；槽位循环在其后，
 /// 故**不占槽位**、也不发 `UserLeave`。
 ///
 /// 牙：把未就绪判定删掉（直接建会话/发 Enter）⇒ 假 LoginSrv 早退，本用例只能靠

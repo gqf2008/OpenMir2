@@ -281,7 +281,7 @@ impl Engine<'_, '_> {
     ///
     /// 逐 `playerActor.GroupMembers` 按 `Job` 计数，再按 `sParam2[0]` 的 `=/ >/ </ default(>=)`
     /// 同 `nParam3` 比较。oracle 的 `if (nJob < 0)` 是**死分支**（`PlayerJob.None = 3`，
-    /// byte 枚举无负值，`PlayerJob.cs:3-21`）⇒ 未识别的 `sParam1` 不会报错（缺陷照搬，
+    /// byte 枚举无负值，`PlayerJob.cs:3-21` 的 `PlayerJob` 枚举）⇒ 未识别的 `sParam1` 不会报错（缺陷照搬，
     /// whitelist **T-52**）。
     fn cond_check_group_class(&mut self, info: &QuestConditionInfo, result: &mut bool) {
         *result = false;

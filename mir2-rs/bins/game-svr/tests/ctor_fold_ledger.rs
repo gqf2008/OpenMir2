@@ -23,7 +23,7 @@
 //!    逐项 = [`EXPECTED_BARRIER_A`]、`result` = **独立流同位置**的那一条，并断言段② 起与 oracle
 //!    **整段等距**（删这一抽 / 改 `arg` / 挪位置 ⇒ 必红）；抽数的**消费**（`ItemNumber += r`）由
 //!    `item_number_counter_init` 的断言钉住（第 7 条）；
-//! 3. **段②**（`GameApp.cs:124` ⇒ `Maps.cs:454` 的 `CHECKQUEST`）3 站点 × 4 抽 ⇒ 逐项 = [`EXPECTED_SEG_TWO`]；
+//! 3. **段②**（`GameApp.cs:124` ⇒ `Maps.cs:134` 的 `CHECKQUEST`）3 站点 × 4 抽 ⇒ 逐项 = [`EXPECTED_SEG_TWO`]；
 //! 4. **屏障 B**（`GameApp.cs:155` `InitializeMonster`）：本用例插一抽占位（真机是宿主
 //!    `MonGenHost::start` 的 `Random(limit)`），断言段③ 在它**之后**；
 //! 5. **段③**（`GameApp.cs:184`：M1 行 → L2/L1/L3）5 站点 × 4 抽 ⇒ 逐项 = [`EXPECTED_SEG_THREE`]；
@@ -69,7 +69,7 @@ const EXPECTED_SEG_ONE: [(CtorFoldSite, &str, [i64; 4]); 4] = [
 ];
 
 /// **期望表 · 段②（字面）**：`GameApp.cs:124` `Map.LoadMapInfo()` 的 3 个 `CHECKQUEST` 行
-/// （每个命令一次 `LoadMapQuest` ⇒ `Maps.cs:454` 一次 `new Merchant` ⇒ 4 抽）。
+/// （每个命令一次 `LoadMapQuest` ⇒ `Maps.cs:134` 一次 `new Merchant` ⇒ 4 抽）。
 const EXPECTED_SEG_TWO: [(CtorFoldSite, &str, [i64; 4]); 3] = [
     (
         CtorFoldSite::MapCheckQuest,
@@ -271,7 +271,7 @@ fn ledger_prefix_matches_expected_table() {
         "屏障 A 的抽数加到 `ItemNumber`（`+=`，不是只抽不用、也不是赋值）"
     );
 
-    // ---- 段②（`GameApp.cs:124` ⇒ `Maps.cs:454`）----
+    // ---- 段②（`GameApp.cs:124` ⇒ `Maps.cs:134`）----
     let seg2 = world.fold_ctor_draws_load_map_info(&plan);
     assert_eq!(seg2.len(), 12, "段② 3 站点 × 4 抽");
     assert_eq!(

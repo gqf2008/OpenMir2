@@ -1,7 +1,7 @@
 //! `Envir/NoClearMonList.txt` 不清除怪物名单 —— 解析 + 注册表。
 //!
 //! 1:1 复刻 `src/M2Server/M2Share.cs:1746-1766`（`LoadNoClearMonList`）；
-//! `src/Modules/SystemModule/SystemShare.cs:1658-1678` 为同形副本（同一个 `Load*` 调用点
+//! `src/Modules/SystemModule/SystemShare.cs:1658-1678` 的 `LoadNoClearMonList` 为同形副本（同一个 `Load*` 调用点
 //! `GameApp.cs:109` 走的是 `M2Share` 那份，见下）。
 //!
 //! 交付卡：`openmir2-envir-redlist-batch`（内容对账门 §4-1 报红缺口：

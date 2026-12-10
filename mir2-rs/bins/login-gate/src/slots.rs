@@ -1,7 +1,7 @@
 //! C# LoginGate 的会话槽位表（`ClientThread.SessionArray`）与会话上限（审计 B-3）。
 //!
 //! oracle 事实（`src/LoginGate`，逐行核对）：
-//! - `GateShare.MaxSession = 10000`（`GateShare.cs:10`），`ClientThread` 构造时
+//! - `GateShare.MaxSession = 10000`（`src/LoginGate/GateShare.cs:10` 的 `MaxSession`），`ClientThread` 构造时
 //!   `SessionArray = new TSessionInfo[MaxSession]`（`ClientThread.cs:40`）。
 //! - 接入分配：`ClientManager.GetClientThread():130-149` 先 `SessionIsFull()` 判满；
 //!   满 ⇒ 返回 null ⇒ `ServerService.ServerSocketClientConnect:65-70` 只打

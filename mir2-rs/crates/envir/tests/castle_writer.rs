@@ -3,7 +3,7 @@
 //! oracle 锚：
 //! - `ConfigFile.Load`：`src/OpenMir2/Common/ConfigFile.cs:256-346`
 //! - `ConfigFile.Save`：`ConfigFile.cs:348-380`
-//! - `CastleConf.LoadConfig` / `SaveConfig`：`src/M2Server/Castle/CastleConf.cs:15-94` / `:96-318`
+//! - `CastleConf.LoadConfig`（`src/M2Server/Castle/CastleConf.cs:15-94`）/ `SaveConfig`（`:96-318`）
 //! - `StringList.SaveToFile`（文件不存在 ⇒ 抛）：`src/OpenMir2/Common/StringList.cs:260-271`
 //! - `CastleManager.SaveCastleList`：`CastleManager.cs:178-192`
 //!

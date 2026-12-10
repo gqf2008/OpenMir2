@@ -49,7 +49,7 @@ pub struct SlotOrder(pub Vec<Entity>);
 /// （含非正 id）走 `sparse` HashMap 兜底。内存上界 `DENSE_CAP * 4B`。
 ///
 /// 为什么稠密是合理的：C# `ActorMgr.GetNextIdentity` 用 `HUtil32.Sequence()` +
-/// `_generateQueue` 在小区间内**循环复用** `ActorId`（`ActorManager.cs:31-39`），世界内
+/// `_generateQueue` 在小区间内**循环复用** `ActorId` —— 见 `ActorManager.cs:31-39` 的 `GetNextIdentity`，世界内
 /// 同时存在的 id 稠密且小；`tick_bench` 的 1..=N 即此形态。
 const DENSE_CAP: usize = 1 << 20; // 4MiB（u32）；超过则退化为 HashMap（有界降级）
 

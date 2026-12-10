@@ -145,7 +145,7 @@ pub(crate) fn drop_use_items_on_death_impl<A: crate::entity::EntityAccess>(
                 + (sim.rng.random_below(i32::from(std_item.shape)) as u32);
         }
         // `DropItemDown(...)`：造 `MapItem` → `GetDropPosition` → `Envir.AddItemToMap`
-        // （`BaseObject.cs:529-580`）。**卡 `openmir2-oracle-defect-drop`**：默认臂
+        // （`BaseObject.cs:529-580` 的 `DropItemDown`）。**卡 `openmir2-oracle-defect-drop`**：默认臂
         // `item_id = UserItem.MakeIndex` ⇒ 真落地；literal 臂 id=0 ⇒ 首行门拒绝
         // （原字面形态：本槽不清、不记 DeleteItem）。
         let item_id = if sim.oracle_defects_literal {

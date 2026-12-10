@@ -133,7 +133,7 @@ pub struct GuildCastleConfig {
     pub castle_war_range_x: i16,
     /// `[Setup] CastleWarRangeY`（`ServerConf.cs:258`）。`GameSvrConf.cs:1787` 初值 `100`。
     pub castle_war_range_y: i16,
-    /// 行会文件「公告」段头（`GameSvrConf.cs:1850`，`ServerConf` 不读 ⇒ 恒为初值 `公告`）。
+    /// 行会文件「公告」段头（`GameSvrConf.cs:1850` 的 `GuildNotice`，`ServerConf` 不读 ⇒ 恒为初值 `公告`）。
     pub guild_notice: String,
     /// 行会文件「敌对行会」段头（`GameSvrConf.cs:1851`，恒为初值 `敌对行会`）。
     pub guild_war_header: String,

@@ -291,7 +291,7 @@ fn tamming_mismatches(cases: &[TammingCase]) -> Vec<String> {
             royalty_draw: 0,
             holy_seize_wparam: None,
         };
-        // `royalty_draw`（`MagicManager.cs:770` 的 `Random(caster.Lv*2)`）与
+        // `MagicManager.cs:759` 的 `MasterRoyaltyTick`（`Random(caster.Lv*2)`）即 `royalty_draw`，与
         // `crazy_interval`（`:797/805` 的 `Random(20)+10`）不在这批探针 TSV 的记录列里；
         // 它们是**取数账本的一部分**，已由下面 `rng.divergences()`/`rng.remaining()` 的
         // 逐次对拍钉死（值 = 该次抽数），故此处只对齐其余字段。

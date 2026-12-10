@@ -16,7 +16,7 @@
 //! - `GateShare.CheckServerTick` 只在连接成功时更新；`CheckServerFailCount` 只在
 //!   “就绪态 10s tick” 清零（`TimedService.cs:132-136`）。
 //!
-//! `RestSessionArray`（`Services/ClientThread.cs:231-242`）在 oracle 里**不清空槽位**，
+//! `RestSessionArray`（`src/SelGate/Services/ClientThread.cs:231-242`）在 oracle 里**不清空槽位**，
 //! 只把每个非空槽位的 `SocketId` 置空；我们的等价物是 [`crate::SessionEntry::idle_eligible`]：
 //! 链路每次建立/断开都把**当前**会话标成“不再参与空闲超时”（对应
 //! `TimedService.ProcessDelayMsg` 里 `GetSession("") == null` 的分支），但会话本身

@@ -4,7 +4,7 @@
 //! （`BaseObject.cs:1850`，魔号 30 回落）与 `BaseObject.MapRandomMove`（`:1214`，商人随机移动）——而
 //! RNG 结构一致性门（`rng-trace-probe/consumer_groups.tsv` 的 `groups --require-closed`）按**站点字符串**
 //! 归组。若它留在 `slave.rs`，则只能整文件归组，会把**同文件的另一个 oracle 函数**
-//! （`PlayObject.ProcessSlaveMutiny`，`PlayObject.Base.cs:344`）的抽数一并吞进同一组 ⇒ 真实机 trace
+//! （`PlayObject.ProcessSlaveMutiny`，`PlayObject.Base.cs:331`）的抽数一并吞进同一组 ⇒ 真实机 trace
 //! 在该场景会与 C# 侧分组不一致（假红）。单独成文件后，两侧都按**函数**对齐：
 //! `space_move` 组 = 本文件；`slave_mutiny` 组 = `slave.rs`。
 //!

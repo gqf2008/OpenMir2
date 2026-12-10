@@ -162,7 +162,7 @@ impl RecipientMsgQueue {
         self.q.enqueue(RefMsgItem::Params(msg), prio);
     }
 
-    /// **延迟 RM 入队**（oracle `SendSelfDelayMsg`，`BaseObject.Message.cs:204`）：
+    /// **延迟 RM 入队**（oracle `SendSelfDelayMsg`，`BaseObject.Message.cs:188`）：
     /// `prio = Lowest(255)`、`deliver_at_ms = now + delay_ms`。
     pub fn enqueue_delayed(&mut self, mut msg: SelfDelayMsg, now: i64, delay_ms: i64) {
         msg.deliver_at_ms = now + delay_ms;
