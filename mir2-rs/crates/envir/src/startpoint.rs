@@ -15,7 +15,7 @@
 //! - `:843` 空行 / 首字符 `;` ⇒ 跳过；
 //! - `:845-859` 8 次 `GetValidStr3(..., TextSplitConst)`：
 //!   `MapName / cX / cY / allSay / range / type / zone / fire`，
-//!   `TextSplitConst = { ' ', '\t' }`（`LocalDB.cs:12`，`RemoveEmptyEntries` 语义）；
+//!   `TextSplitConst = { ' ', '\t' }`（`LocalDB.cs:12` 的 `TextSplitConst`，`RemoveEmptyEntries` 语义）；
 //! - `:860` 入库门：`MapName`、`cX`、`cY` **三者非空**（其余列允许缺省）；
 //! - `:862-863` 装配：`CurrX = StrToInt16(cX, 0)`、`CurrY = StrToInt16(cY, 0)`、
 //!   `NotAllowSay = Convert.ToBoolean(StrToInt(allSay, 0))`（**非 0 即 true**，负数也为 true）、
