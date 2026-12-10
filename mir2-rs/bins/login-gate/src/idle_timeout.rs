@@ -1,12 +1,12 @@
 //! LoginGate 会话空闲超时（审计 #12，oracle 两阶段）。
 //!
 //! 逐行对齐 C# `src/LoginGate`：
-//! - `Services/ClientSession.cs:20`：构造时 `m_dwClientTimeOutTick = HUtil32.GetTickCount()`；
-//! - `Services/ClientSession.cs:128-150`：`HandleDelayMsg` 两阶段，判据是**严格大于**
+//! - `src/LoginGate/Services/ClientSession.cs:20`：构造时 `m_dwClientTimeOutTick = HUtil32.GetTickCount()`；
+//! - `src/LoginGate/Services/ClientSession.cs:128-150`：`HandleDelayMsg` 两阶段，判据是**严格大于**
 //!   `HUtil32.GetTickCount() - tick > Config.ClientTimeOutTime`；
 //! - `TimedService.cs:43-85`：每 `> 1000` ms 扫描一次，`success=true` 时**同一次扫描**
 //!   立即 `_sessionManager.CloseSession` 并摘除 `SessionArray` 槽位。
-//! - `Conf/GateConfig.cs:63`：缺省 `ClientTimeOutTime = 60 * 1000`；
+//! - `src/LoginGate/Conf/GateConfig.cs:63`：缺省 `ClientTimeOutTime = 60 * 1000`；
 //!   `Conf/ConfigManager.cs:27-31`：`< 10 * 1000` 一律夹到 `10 * 1000`。
 //!
 //! **与审计表直觉相反的事实（已复核 oracle）**：LoginGate 的 `ProcessClientPacket` 里
@@ -82,7 +82,7 @@ impl IdleTimer {
 
 /// LoginGate 自己产生的 `SM_OUTOFCONNECTION` 帧字节（逐字节照抄 C# 既有缺陷）。
 ///
-/// C# `ClientSession.SendDefMessage`（`Services/ClientSession.cs:181-199`）：
+/// C# `ClientSession.SendDefMessage`（`src/LoginGate/Services/ClientSession.cs:167-199`）：
 /// `sendBuf[0] = '#'`；`iLen = EncryptUtil.Encode(tempBuf, CommandMessage.Size, sendBuf, 1)`
 /// 把 16 个编码字符写到 `sendBuf[1..17]` 并返回 `iLen = 16`；随后 `sendBuf[iLen + 1] = '!'`
 /// （下标 17）；但 `_serverService.SendMessage(connectionId, sendBuf, iLen)` **只发 `iLen`

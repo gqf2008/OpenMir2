@@ -4,7 +4,7 @@
 //!
 //! 移植源（逐条照 oracle，不按常识重推）：
 //!
-//! - **入帧映射**（`WorldServer.cs:835-844`，与 `CM_TURN/WALK/RUN` 同段）：
+//! - **入帧映射**（`WorldServer.cs:959-981`，与 `CM_TURN/WALK/RUN` 同段）：
 //!   `SendMsg(playObject, Ident, Tag, LoWord(Recog), HiWord(Recog), 0)`
 //!   ⇒ `nX = LoWord(Recog)`、`nY = HiWord(Recog)`、`nDir = (byte)Tag`。
 //! - **派发**（`PlayObject.Message.cs:1221-1230`）：9 条 ident **归一个处理器**
@@ -15,7 +15,7 @@
 //!   `CM_HIT→0`、`CM_HEAVYHIT→1`、`CM_BIGHIT→2`、`CM_POWERHIT→3`、`CM_LONGHIT→4`、
 //!   `CM_WIDEHIT→5`、`CM_FIREHIT→7`、`CM_CRSHIT→8`、`CM_TWINHIT→9`（无 6）。
 //! - **动作帧 ident**（`PlayObject.Attack.cs:78-120` 的 `GetHitMode`）：把 `wHitMode`
-//!   映成 `RM_*`，再由观察者的 `PlayObject.Message.cs:1433-1521` 映成 `SM_*`。
+//!   映成 `RM_*`，再由观察者的 `PlayObject.Message.cs:1433-1521` 映成 `SM_HIT` 一类。
 //! - **`nX == CurrX && nY == CurrY` 门**（`PlayObject.Attack.cs:884`）：**只有**点在自己所站格
 //!   才 `result = true`（随后 `AttackDir(null, wHitMode, nDir)` 取**前方格**的目标）。
 //! - **取目标**（`BaseObject.cs:1253-1261` 的 `GetPoseCreate` + `BaseObject.cs:977-1030` 的
@@ -91,7 +91,7 @@ pub fn hit_mode(ident: u16) -> Option<i16> {
     }
 }
 
-/// `ClientHitXY` 的成功门（`PlayObject.Attack.cs:884`）：`nX == CurrX && nY == CurrY`。
+/// `ClientHitXY` 的成功门（`PlayObject.Attack.cs:883`）：`nX == CurrX && nY == CurrY`。
 #[must_use]
 pub fn at_self(nx: i32, ny: i32, cur_x: i32, cur_y: i32) -> bool {
     nx == cur_x && ny == cur_y
@@ -197,7 +197,7 @@ pub fn hit_skill_state_after_get_attack_power_hit(
     after
 }
 
-/// 观察者的 `PlayObject.Message.cs:1433-1521`：`RM_* → SM_*`（`GetMessage` 的 `case` 表）。
+/// 观察者的 `PlayObject.Message.cs:1433-1521`：`RM_HIT` → `SM_HIT`（`GetMessage` 的 `case` 表）。
 ///
 /// 表内遗漏（如 `RM_POWERHIT`）**不猜**：回落 `SM_HIT`（oracle 侧不存在这条 `RM` 的处理器 ⇒
 /// 收不到帧；这里只在显式已知的 9 条上调用，回落支仅作防御）。

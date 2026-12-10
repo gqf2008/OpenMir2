@@ -4,7 +4,7 @@
 //! 移植源（逐条照 oracle 行号，不按常识重推）：
 //!
 //! - **入帧映射**：
-//!   - `CM_SPELL`（`src/GameSrv/Word/WorldServer.cs:783-790`）：
+//!   - `CM_SPELL`（`src/GameSrv/Word/WorldServer.cs:912-921`）：
 //!     `SendUpdateMsg(Ident, Tag, LoWord(Recog), HiWord(Recog), MakeLong(Param, Series), "")`
 //!     （`SendUpdateMsg` 与 `SendMsg` 的形参序同，见 `BaseObject.Message.cs:283/303`）
 //!     ⇒ `wParam = Tag`、`nParam1 = LoWord(Recog)`、`nParam2 = HiWord(Recog)`、
@@ -118,7 +118,7 @@ pub fn takes_default_dir(mag_idx: i32) -> bool {
     !EXPLICIT_CASE_MAG_IDX.contains(&mag_idx)
 }
 
-/// `CM_SPELL` 经 `WorldServer.cs:783-790` 映射后的 `ClientSpellXY` 入参（除 `wIdent`/`LateDelivery`）。
+/// `CM_SPELL` 经 `WorldServer.cs:912-921` 的 `SendUpdateMsg` 映射后的 `ClientSpellXY` 入参（除 `wIdent`/`LateDelivery`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpellRequest {
     /// `ClientSpellXY` 的 `nKey`：**魔法号**（`wParam = Tag`）。
@@ -131,7 +131,7 @@ pub struct SpellRequest {
     pub target_actor_id: i32,
 }
 
-/// `CM_SPELL` 的入帧映射（`WorldServer.cs:783-790` + `BaseObject.Message.cs:283/303`）。
+/// `CM_SPELL` 的入帧映射（`WorldServer.cs:912-921` 的 `SendUpdateMsg` + BaseObject.Message.cs:283/303）。
 ///
 /// 坐标走 `HUtil32.LoWord/HiWord` 后按 `(short)` 解释（C# 处 `(short)processMsg.nParam1`），
 /// 与 `movewire`/`attackwire` 的同段口径一致。
@@ -157,7 +157,7 @@ pub fn parse_magic_key(recog: i32, param: u16) -> (u16, u16) {
 
 /// oracle `PlayObject.GetMagicInfo(int nMagicId)`（`PlayObject.cs:4174-4185`）：
 /// 线性找 `userMagic.Magic.MagicId == nMagicId` 的第一项。玩家魔法表里 `MagIdx` 即 `MagicId`
-/// （`PlayObject.cs:3923-3931` 的 `AddItemSkill` / 记录 `MagicRcd.MagIdx`）。
+/// （`PlayObject.cs:3907-3931` 的 `AddItemSkill` / 记录 `MagicRcd.MagIdx`）。
 #[must_use]
 pub fn find_magic(magics: &[Option<MagicRcd>], magic_id: u16) -> Option<&MagicRcd> {
     magics.iter().flatten().find(|m| m.mag_idx == magic_id)

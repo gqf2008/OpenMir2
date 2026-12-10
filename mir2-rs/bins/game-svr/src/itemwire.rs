@@ -24,7 +24,7 @@
 //! ```
 //!
 //! `ClientItem.WritePacket`（`src/OpenMir2/Packets/ClientPackets/ClientItem.cs:22-84`）与
-//! `EDCode.EncodeBuffer(ClientItem)`（`src/OpenMir2/EDCode.cs:187`）= `EncryptUtil.Encode(GetBuffer())`。
+//! `EDCode.EncodeBuffer(ClientItem)`（`src/OpenMir2/EDCode.cs:187-206`）= `EncryptUtil.Encode(GetBuffer())`。
 //! `WriteAsciiString(v, 14)`（`BinaryWriterExtension.cs`）= 1 字节长度 + 定长 14B（GB2312）。
 //!
 //! # 本片口径与登记
@@ -171,7 +171,7 @@ pub fn encode_client_item_prepared(ci: &ClientItem<'_>) -> Vec<u8> {
     out.extend_from_slice(&ci.dura.to_le_bytes());
     out.extend_from_slice(&ci.dura_max.to_le_bytes());
     // `ClientItem.Desc` 在 oracle 里**恒为 14 个 0**：`ClientItem()` 构造 `new byte[14]`
-    // （`ClientItem.cs:14-18`），全仓没有任何 `clientItem.Desc[...] =` 赋值（`grep clientItem.Desc`
+    // （`ClientItem.cs:14-18`），全仓没有任何 clientItem.Desc[...] = 赋值（grep clientItem.Desc
     // 0 命中）⇒ 线上尾部这 14 字节与 `UserItem.Desc` **无关**。`ci.desc` 只用于升级差量
     // （`encode_client_item` 的入参），不落线。
     out.extend_from_slice(&[0u8; ITEM_NAME_LEN]);
@@ -310,7 +310,7 @@ pub fn encode_client_detail_item_prepared(ci: &ClientItem<'_>) -> Vec<u8> {
     out
 }
 
-/// `ClientMagic.WritePacket`（`src/OpenMir2/Packets/ClientPackets/ClientMagic.cs:29-40`）：
+/// `ClientMagic.WritePacket`（`src/OpenMir2/Packets/ClientPackets/ClientMagic.cs:23-31`）：
 /// `Key(byte) + Level + 0 + 0 + CurTrain(i32) + MagicInfo.GetBuffer()`。
 ///
 /// `MagicInfo.WritePacket`（`src/OpenMir2/Data/MagicInfo.cs:79-123`）= 76B：
@@ -576,7 +576,7 @@ pub fn bagitems_tail(items: &[ClientItem<'_>]) -> Vec<u8> {
     out
 }
 
-/// `SM_BAGITEMS`（`Operate.cs:59-62`）：`MakeMessage(SM_BAGITEMS, ActorId, 0, 0, ItemList.Count)` + 尾原样。
+/// `SM_BAGITEMS`（`PlayObject.Operate.cs:59-62`）：`MakeMessage(SM_BAGITEMS, ActorId, 0, 0, ItemList.Count)` + 尾原样。
 #[must_use]
 pub fn sm_bagitems(actor_id: i32, count: usize, tail: &[u8]) -> Vec<u8> {
     let series = u16::try_from(count).unwrap_or(u16::MAX);
