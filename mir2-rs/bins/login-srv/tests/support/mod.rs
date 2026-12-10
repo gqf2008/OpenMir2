@@ -1,8 +1,8 @@
 //! 进程级测试共用的**无竞态端口 / 就绪门**工具（卡 `openmir2-test-port-hygiene-2`）。
 //!
-//! 口径与 `mir2-rs/bins/game-svr/tests/support/mod.rs`（卡 `openmir2-m2-flaky-relay-testports`）
-//! **逐行相同**：`PORT_LO`/`PORT_HI`/`PORT_SEQ`/`next_port()` 与那份样板源码一致，review 可直接
-//! `diff` 对照。每个 crate 各自复制一份 —— 独立 test target 不跨 crate 引用 tests 模块。
+//! 口径与样板**同构**，`PORT_SEQ`/`next_port()`/就绪门与样板一致。**有意偏离**：候选段不再用
+//! 样板的 `[20000,32000)`（它落在本机 OS 动态段内，见 §1 与卡 `openmir2-test-support-port-range`），
+//! 本拷贝改到互不相交的低段。每个 crate 各自复制一份 —— 独立 test target 不跨 crate 引用 tests 模块。
 //!
 //! ## 为什么不能只用 `free_port()`
 //!
@@ -13,9 +13,12 @@
 //!
 //! ## 口径
 //!
-//! 1. **候选端口来自进程内原子计数器、且落在非临时段** `[PORT_LO, PORT_HI)`：Windows 动态段
-//!    默认 `49152..65535` ⇒ 并行用例的 `bind(:0)` **不可能**返回我们的候选端口；原子计数器保证
-//!    同进程内用例不互相重号。
+//! 1. **候选端口来自进程内原子计数器、且落在 OS 临时段之外的下段** `[PORT_LO, PORT_HI)`：
+//!    本机 `netsh int ipv4 show dynamicport tcp` 实测 **10000 起 / 55535 个**（10000..65534，
+//!    本文旧注的 `49152..65535` 已不再成立）；Linux 缺省 `32768..60999` —— 两平台都低不过 10000。
+//!    旧段 `20000..32000` 落在动态段内：并行用例的 `bind(:0)` 会把刚探过的候选再分走
+//!    （batch25l 的 `29354` 冲突，卡 `openmir2-logingate-relay-port-race`）。本拷贝取 `[9000,10000)`，
+//!    与其它仓测试段互不相交；原子计数器保证同进程内用例不互相重号。
 //! 2. **就绪门**：端口是否真被**本用例的子进程** bind，以子进程在 `TcpListener::bind` 成功之后
 //!    打印的 `…[{addr}:{port}]已启动…` 为准。没等到 ⇒ 把子进程全文日志打进 panic，**fail-closed**；
 //!    绝不再「先 connect 再赌」——那会连上别人的监听。
@@ -29,10 +32,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-/// 候选端口段下界（避开 Windows 动态段 `49152..65535` 与 Linux 默认段 `32768..60999`）。
-pub const PORT_LO: u16 = 20_000;
-/// 候选端口段上界（开区间）——`32000 < 32768`，与两个平台的动态段都不相交。
-pub const PORT_HI: u16 = 32_000;
+/// 候选端口段下界：`9000 > 1024`（免特权），且在两平台 OS 临时段之外（卡 `openmir2-test-support-port-range`）。
+///
+/// 依据：本机 `netsh int ipv4 show dynamicport tcp` 实测 **10000 起 / 55535 个**（10000..65534）；
+/// Linux 缺省 `net.ipv4.ip_local_port_range` = 32768..60999。旧段 20000..32000 落在本机动态段内，
+/// `bind(:0)` 会把刚探过的候选再分给别人（batch25l 的 29354 冲突）。本仓取 `[9000,10000)`，
+/// 与其它仓测试段互不相交（见卡 `openmir2-test-support-port-range`）。
+pub const PORT_LO: u16 = 9000;
+/// 候选端口段上界（开区间）——`10000 <= 10000`，与两平台的 OS 临时段都不相交。
+pub const PORT_HI: u16 = 10000;
 
 static PORT_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -221,22 +229,81 @@ fn tail_lines(path: &Path, n: usize) -> String {
 
 #[cfg(test)]
 mod teeth {
-    use super::{next_port, PORT_HI, PORT_LO};
+    use super::{next_port, port_bindable_for_child, PORT_HI, PORT_LO};
 
-    /// **改坏必红**：候选端口必须落在与 OS 动态段不相交的 `[PORT_LO, PORT_HI)`。
-    ///
-    /// 把 `next_port` 退回旧的 `free_port()`（`bind(:0)` → 取值 → drop）⇒ 返回值进入 OS 动态段，
-    /// 本条立即红。
+    /// 读 OS 动态（临时）端口段，返回**开区间** `[lo, hi)`；读不到即 fail-closed（panic）。
+    fn os_dynamic_range() -> (u16, u16) {
+        if cfg!(windows) {
+            let out = std::process::Command::new("netsh")
+                .args(["int", "ipv4", "show", "dynamicport", "tcp"])
+                .output()
+                .expect("运行 netsh 读取动态端口段失败");
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let get = |key: &str| -> u16 {
+                text.lines()
+                    .find(|l| l.trim_start().starts_with(key))
+                    .and_then(|l| l.split(':').nth(1))
+                    .map_or_else(
+                        || panic!("netsh 输出缺少 {key}：\n{text}"),
+                        |v| v.trim().parse().expect("netsh 端口数字解析失败"),
+                    )
+            };
+            let start = get("Start Port");
+            let count = get("Number of Ports");
+            (start, start.saturating_add(count))
+        } else {
+            let text = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+                .expect("读取 ip_local_port_range 失败");
+            let mut it = text
+                .split_whitespace()
+                .map(|v| v.parse::<u16>().expect("端口段解析失败"));
+            let lo = it.next().expect("缺少下界");
+            let hi = it.next().expect("缺少上界（文件为闭区间）");
+            (lo, hi.saturating_add(1))
+        }
+    }
+
+    /// **改坏必红**：候选端口段必须与 **OS 实测**动态段不相交（旧段 20000..32000 在本机相交）。
     #[test]
     fn ports_live_outside_the_os_dynamic_range() {
+        let (dyn_lo, dyn_hi) = os_dynamic_range();
+        assert!(
+            PORT_HI <= dyn_lo || PORT_LO >= dyn_hi,
+            "候选段 [{PORT_LO},{PORT_HI}) 与 OS 动态段 [{dyn_lo},{dyn_hi}) 相交 ⇒ \
+             并行用例的 bind(:0) 会把候选抢走（batch25l flake 同型）"
+        );
         for _ in 0..64 {
             let p = next_port();
             assert!(
                 (PORT_LO..PORT_HI).contains(&p),
-                "候选端口 {p} 必须落在与动态段不相交的 [{PORT_LO},{PORT_HI})，\
-                 否则并行用例的 bind(:0) 会把它抢走"
+                "候选端口 {p} 必须落在 [{PORT_LO},{PORT_HI})"
             );
         }
+    }
+
+    /// **改坏必红（负例 ①）**：被外部占住的端口，bind 探针必须判「子进程不可绑」。
+    #[test]
+    fn occupied_candidate_is_not_bindable_for_child() {
+        let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("占一个端口");
+        let port = held.local_addr().expect("addr").port();
+        assert!(
+            !port_bindable_for_child(port),
+            "被占端口 {port} 仍被判为可绑（探针失效）"
+        );
+    }
+
+    /// **改坏必红（负例 ②）**：端口被占、子进程没 bind 成功 ⇒ 就绪门必须 panic（fail-closed）。
+    // 期望串取 require_ready 的真实 panic 前缀；不要用 "fail-closed"（末尾 unreachable! 的
+    // 兜底文案也含它，会让「assert 被删」的变异假绿）。
+    #[tokio::test]
+    #[should_panic(expected = "子进程未在超时内 bind 成功")]
+    async fn occupied_port_still_fails_closed() {
+        let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("占一个端口");
+        let port = held.local_addr().expect("addr").port();
+        let log = std::env::temp_dir().join(format!("mir2-tsp-{}-{port}.log", std::process::id()));
+        std::fs::write(&log, "子进程日志：bind 失败，os error 10048\n").expect("写日志");
+        super::gate_ready(&log, port, std::time::Duration::from_millis(200)).await;
+        unreachable!("被占端口仍通过就绪门（require_ready 的就绪断言失效）");
     }
 
     /// **改坏必红**：同进程内（含并行线程）不得重号。旧口径只靠 OS 探测，原子计数器缺失时本用例会红。
