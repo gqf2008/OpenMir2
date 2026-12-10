@@ -126,3 +126,37 @@ workspace test 因 D: 满盘从 gnu 改 msvc 1.99.0 执行（跨宿主未混用�
 - 证据目录 `E:/UserTemp/opc/dbsrv-fetch-promotion/`（测试日志、牙/变异记录、head 记录）。
 - 未起任何服务/客户端/假人/代理进程；未占用 15000/17000/17100/17200/17600。
 - `git status` 干净（交付时）；`git diff --stat c87b38ce3 -- src/ sql/` 为空。
+
+## 8. 判别实验：`MIR2_FETCH_READ_TRACE`（G 窗归因后新增，默认关）
+
+G 窗（2026-12-10，wG-02 arm-A，rev 7b486721a）capacity 臂 in_world=124：DB 侧 p50=1ms 处理完
+1000 条取档应答，但 game 侧只以恒定 ≈10.65 帧/s 摄取（间隔 p50=89ms、无 tick 成簇）。现有日志
+不能区分两种解释——（a）socket 当时无数据（对端慢）；（b）数据早已在 socket，读任务被**调度**
+推迟。归因报告：`E:/UserFleet/evidence-windowG-churn-20261210/ANALYSIS-in_world124.md`。
+
+本开关给 `run_db_link` 的 drain 任务加**读侧轨迹**（只观测，不改读语义）：
+
+| 开关 | 行为 |
+| --- | --- |
+| 未设 / `0` / 其它非法值 | **关**（fail-closed）：读路径与旧版逐调用一致（只有 `read().await`，无 `try_read`、无额外时钟读） |
+| `1` / `true` / `on` / `yes`（大小写不敏感、去空白） | 开：先 `try_read` 判「数据是否已就绪」，不就绪才 `await` |
+
+打开后每次读到字节出一行 `FRT_READ`，每次「无就绪数据、进入等待」出一行 `FRT_WAIT`（`DBG`）：
+
+```
+FRT_READ conn=1 seq=N t=<ms> tick=<world tick> bytes=<n> qids=<q1,q2|-> wait_ms=<尝试→返回> gap_ms=<距上次数据> ready=<0|1> idle_waits=<n>
+FRT_WAIT conn=1 t=<ms> tick=<world tick> idle_waits=<n>
+```
+
+判别口径（三段日志直接可判，无需改代码）：
+
+- 连续 `FRT_READ ready=1`（`wait_ms≈0`）且 `gap_ms≈90ms` ⇒ **调度节流**：数据在 socket 里等读任务；
+- `FRT_WAIT` 多、`FRT_READ wait_ms>0` 占多 ⇒ **socket 无数据（真慢）**；
+- 同 tick 一把多帧、`gap_ms=0` ⇒ **一口气排空**（同 tick 全取；此时吞吐问题不在读侧）。
+
+单测牙（`telemetry.rs`，合成队列驱动，不依赖网络/真机）：10 帧无 sleep ⇒ 全落同一 tick、
+`DrainedInBurst`；94ms 间隔且 `wait=0` ⇒ `SchedulerPaced`；每帧都要等 ⇒ `SocketEmpty`；
+默认关 ⇒ 零输出；样本 <8 ⇒ `Inconclusive`。接线保鲜（`lib.rs`）：world 序号只在单一 tick 源后写；
+`try_read` 唯一且只在 `trace_on` 分支内；`FRT_*` 前缀不得冒充 `ENTRY_TELEMETRY`。
+
+> 本开关只用于归因窗口；定性后按结论决定修「读侧调度」还是「对端/写侧」，本卡不改 drain/预算/10s 门。

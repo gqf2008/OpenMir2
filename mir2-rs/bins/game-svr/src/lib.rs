@@ -46206,6 +46206,10 @@ impl HostLoop {
         // **L2-4 段 6b**：本 tick 的**单源** tick 号（快照/屏障/账本共用）。`ticks` 在本 tick
         // 中段才自增（HostFrames）⇒ 下半段任何要 tick 号的地方一律读这里，不做偏移。
         let tick_no = *ticks;
+        // 卡 `openmir2-fetch-read-trace`：读侧轨迹的 world 序号（默认关 ⇒ 不写，零行为差异）。
+        if telemetry::fetch_read_trace_enabled() {
+            telemetry::record_world_tick(tick_no);
+        }
         // **L2-5 ⑤**：本 tick 的跨区帧 `src_tick`/`seq` 起点。
         cross_zone_frames::begin_tick(tick_no);
         // **P2-3b (A)**：计数器跨片累加，汇总行只片 0 打；N>1 行首带 `shards=N aggregated`。
@@ -147510,6 +147514,36 @@ mod entry_telemetry_wiring {
             1,
             "record_db_read 必须唯一（在 drain 任务的 Ok(n) 分支里）"
         );
+    }
+
+    /// 卡 `openmir2-fetch-read-trace`：读侧轨迹的接线保鲜。
+    /// （a）world 序号只在**单一 tick 源**（`tick_no`）后写入；
+    /// （b）`try_read` 观测点唯一，且只在 `trace_on` 分支里——默认关 ⇒ 读路径与旧版逐调用一致。
+    #[test]
+    fn fetch_read_trace_wiring_sits_on_single_sources() {
+        // 字面量运行时拼，免得 include_str! 数到本测试自己。
+        let tick = format!("let tick_no = *{}", "ticks;");
+        assert_eq!(SRC.matches(&tick).count(), 1, "单一 tick 源必须唯一");
+        let i = SRC.find(&tick).expect("tick 源");
+        assert!(
+            window(SRC, i, 400).contains(&needle("world_tick")),
+            "record_world_tick 必须紧跟单源 tick 号"
+        );
+        let try_read = format!("rd.{}", "try_read(");
+        assert_eq!(
+            DBC.matches(&try_read).count(),
+            1,
+            "try_read 观测点必须唯一（drain 任务）"
+        );
+        let gate = DBC.find("if trace_on").expect("trace 开关分支");
+        assert!(
+            window(DBC, gate, 500).contains(&try_read),
+            "try_read 必须在 trace_on 分支里（默认关 ⇒ 读路径不经过它）"
+        );
+        // 轨迹行前缀不得冒充 ENTRY_TELEMETRY（「最后一条 ENTRY_TELEMETRY = 终值」口径）。
+        let tel = include_str!("telemetry.rs");
+        assert!(tel.contains("\"FRT_READ conn="), "FRT_READ 行前缀必须原位");
+        assert!(tel.contains("\"FRT_WAIT conn="), "FRT_WAIT 行前缀必须原位");
     }
 
     /// 「收到 logon 但没发请求」四分支：每个枚举变体恰好一处，且落在对应分支。

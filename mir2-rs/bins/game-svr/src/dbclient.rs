@@ -445,19 +445,55 @@ pub async fn run_db_link(
                 let drain = tokio::spawn(async move {
                     use tokio::io::AsyncReadExt;
                     let mut buf = [0u8; 4096];
+                    // 卡 `openmir2-fetch-read-trace`（判别实验，默认关）：关 ⇒ `trace_on=false`，
+                    // 读路径与旧版**逐调用一致**（只有 `rd.read().await`，没有 `try_read`）。
+                    let mut trace = crate::telemetry::FetchReadTrace::from_env(connect_count);
+                    let trace_on = trace.enabled();
                     loop {
-                        match rd.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                // 卡 `openmir2-db-write-stall`：记「最后一次读到字节」的时刻，
-                                // 停写时 `db_read_age_ms` 持续变大 ⇒ 读任务没在跑（对端 send 会堵）。
-                                crate::telemetry::record_db_read(crate::clock::now_ms());
-                                let mut r = replies_for_task.lock().expect("DB 应答表锁被毒化");
-                                for qid in r.feed(&buf[..n]) {
-                                    // 照 `PlayerDataService.Enqueue` `:20-24` 的调试日志
-                                    crate::glog!("DBG", "执行任务Id:{qid}成功");
+                        let (n, wait_ms) = if trace_on {
+                            let attempt_ms = crate::clock::now_ms();
+                            match rd.try_read(&mut buf) {
+                                // 数据已就绪：本次尝试直接命中（wait≈0）⇒ 若相邻取帧间隔很大，
+                                // 说明是**调度**推迟了读，而不是网络慢。
+                                Ok(n) => (n, 0),
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                    let tick = crate::telemetry::world_tick();
+                                    if let Some(line) = trace.on_wait(attempt_ms, tick) {
+                                        crate::glog!("DBG", "{}", line);
+                                    }
+                                    match rd.read(&mut buf).await {
+                                        Ok(n) => {
+                                            (n, crate::clock::now_ms().saturating_sub(attempt_ms))
+                                        }
+                                        Err(_) => break,
+                                    }
                                 }
+                                Err(_) => break,
                             }
+                        } else {
+                            match rd.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => (n, 0),
+                            }
+                        };
+                        if n == 0 {
+                            break; // try_read 的 EOF（Ok(0)）
+                        }
+                        let now = crate::clock::now_ms();
+                        // 卡 `openmir2-db-write-stall`：记「最后一次读到字节」的时刻，
+                        // 停写时 `db_read_age_ms` 持续变大 ⇒ 读任务没在跑（对端 send 会堵）。
+                        crate::telemetry::record_db_read(now);
+                        let mut r = replies_for_task.lock().expect("DB 应答表锁被毒化");
+                        let qids = r.feed(&buf[..n]);
+                        if trace_on {
+                            let tick = crate::telemetry::world_tick();
+                            if let Some(line) = trace.on_read(now, tick, n, &qids, wait_ms) {
+                                crate::glog!("DBG", "{}", line);
+                            }
+                        }
+                        for qid in qids {
+                            // 照 `PlayerDataService.Enqueue` `:20-24` 的调试日志
+                            crate::glog!("DBG", "执行任务Id:{qid}成功");
                         }
                     }
                 });
