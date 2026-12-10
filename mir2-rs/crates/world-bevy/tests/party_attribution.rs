@@ -2,7 +2,7 @@
 //! 归属/分配的组队分支 —— `HAM_GROUP` 的 `IsGroupMember` 剔除 + `GainExp` 组队分配。
 //!
 //! oracle 锚点：
-//! - `PlayObject.Attack.cs:667-677`（`HAM_GROUP` 支的 `IsGroupMember` 剔除）；
+//! - `PlayObject.Attack.cs:686-702`（`HAM_GROUP` 支的 `IsGroupMember` 剔除）；
 //! - `PlayObject.cs:5158-5175`（`IsGroupMember`）；
 //! - `PlayObject.Base.cs:764-818`（`GainExp`，含 `|CurrX-x|` **两次都比 `CurrX`、漏 `CurrY`** 的
 //!   oracle 既有缺陷，照搬）；
@@ -163,7 +163,7 @@ fn group_exp_awards_list_members_in_order() {
     assert!(rec.exp_awards.iter().all(|(_, amt, ..)| *amt == 280));
 }
 
-/// `HAM_GROUP`（`PlayObject.Attack.cs:667-677`）：同组玩家被 `IsGroupMember` 剔除；
+/// `HAM_GROUP`（`PlayObject.Attack.cs:686-702`）：同组玩家被 `IsGroupMember` 剔除；
 /// 非成员 / 无组 / 非 Play 目标不受影响。
 #[test]
 fn ham_group_filter_matches_oracle() {
