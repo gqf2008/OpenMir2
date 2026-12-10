@@ -157,7 +157,7 @@ pub struct Session {
     ///
     /// 见 [`PendingGroupRestore`]：`restore_session` 写入、登录重建时恰一次消费；
     /// `None` = 无待恢复（常态）。`allow_group_re_call` 不在暂存/恢复之列：oracle 口径
-    /// 来自存档记录（`apply_login_record_scalars`，`WorldServer.cs:1159`）。
+    /// 来自存档记录（`apply_login_record_scalars` ≡ `WorldServer.cs:1229-1262` 的 `GetHumData`）。
     pub pending_group_restore: Option<PendingGroupRestore>,
 }
 
@@ -438,7 +438,7 @@ impl World {
     /// oracle 的 `SearchTick` 只在 `PlayObject` ctor 写一次（`src/M2Server/Player/PlayObject.cs:901`：
     /// `SearchTime = 1000; SearchTick = GetTickCount();`）；`UserLogon`/`AddToMap`/切图**都不重置**
     /// （全仓 `SearchTick` 写点只有该 ctor 与 `WorldServer.cs:665` 的「命中后再置 now」）。
-    /// 首扫门在 `WorldServer.cs:663-667`：`(now - SearchTick) > SearchTime` ⇒ 先 `SearchTick = now`
+    /// 首扫门在 `WorldServer.cs:792-794`：`(now - SearchTick) > SearchTime` ⇒ 先 `SearchTick = now`
     /// 再 `SearchViewRange()`。⇒ 首个 `SearchViewRange` 的时刻基准 = **对象构造时刻**，
     /// 与何时落图/进世界无关。
     ///
@@ -545,8 +545,8 @@ impl World {
         // 落格失败（目标格越界 / 非 `Valid`）时 **不摘除角色**：`AddtoMapSuccess` 保持 `true`
         //（该字段方向是反的——`true` = 未落图；`WorldServer.Merchant.cs:18` 正是拿它当失败日志）。
         // 角色只是**不进格表**（`Envirnoment.AddMapObject` 早退，`AddObject` 也不执行）。
-        // 玩家侧调用点 `PlayObject.UserLogon`（`Player/PlayObject.cs:1152`）在 `Initialize()`（`:1175`）
-        // 之后**无条件**继续（`:1176` 发 `RM_LOGON`；另见 `WorldServer.cs:659` 调 `UserLogon`）⇒
+        // 玩家侧调用点 `PlayObject.UserLogon`（`src/M2Server/Player/PlayObject.cs:1152`）在 `Initialize()`（`:1175`）
+        // 之后**无条件**继续（`:1176` 发 `RM_LOGON`；另见 `WorldServer.cs:788` 调 `UserLogon`）⇒
         // 会话照常进世界，仅 `entity.add_to_mapped == false`。
         // 故这里**绝不** `entities.remove` / 提前 `Err(CellRejected)`。
         // 红检：改回 `entities.remove(id) + Err(CellRejected)` ⇒
@@ -635,7 +635,7 @@ impl World {
             (e.x, e.y)
         };
         // 旧图摘除（oracle `DisappearA` → `Envir.DeleteFromMap`，`BaseObject.cs:1519-1522`；
-        // `DeleteFromMap` 同时把 `AddToMaped` 置 false，`Envirnoment.cs:660-661`）。
+        // `DeleteFromMap` 同时把 `AddToMaped` 置 false，`Envirnoment.cs:635-661`）。
         self.remove_from_map(actor_id, old_map);
         // 新图登记（先改坐标再登记，否则格子登记到旧坐标）
         // **卡 `openmir2-safe-zone-flag-writepoint`（C0）**：切图写 SAFE 旗标（成功支）。
@@ -807,7 +807,7 @@ impl World {
                 e.life_cycle.ghost = true;
             }
             if let Some(b) = self.entities.map_binding_mut(actor_id) {
-                // `DeleteFromMap`（`Envirnoment.cs:660-661`）把 `AddToMaped` 置 false；
+                // `DeleteFromMap`（`Envirnoment.cs:635-661`）把 `AddToMaped` 置 false；
                 // 视野列表整体失效（ghost 不再 `SearchViewRange`）。
                 b.add_to_mapped = false;
                 b.visible_actors.clear();

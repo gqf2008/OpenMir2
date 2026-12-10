@@ -116,7 +116,7 @@ pub fn get_rpow(rng: &mut impl RandomSource, w_int: i32) -> u16 {
 /// **P3-B1（单体直击/骰门族）**：抗魔骰 `Random(10) >= AntiMagic` 的一抽。
 ///
 /// oracle 三处同式：
-/// - `SKILL_FIREBALL`/`SKILL_FIREBALL2`（`MagicManager.cs:180`：`AntiMagic <= Random(10)`）；
+/// - `SKILL_FIREBALL`/`SKILL_FIREBALL2`（`MagicManager.cs:175-180`：`AntiMagic <= Random(10)`）；
 /// - `SKILL_LIGHTENING`（`:292`：`Random(10) >= AntiMagic`）；
 /// - `SKILL_45`（`:566`：同 11）；
 /// - `SKILL_FIRECHARM`（`:334`：`Random(10) >= AntiMagic`）。
@@ -133,7 +133,7 @@ pub fn anti_magic_roll(rng: &mut impl RandomSource, anti_magic: i32) -> bool {
 /// 取数序（逐项，按 oracle 表达式求值序）：
 /// 1. `MPow`（`:104`）：`Random(MaxPower - Power)`；
 /// 2. `GetPower`（`:110`）：`Random(DefMaxPower - DefPower)`；
-/// 3. `GetAttackPower`（玩家 `PlayObject.cs:2909` override）：`Random(power + 1)`，
+/// 3. `GetAttackPower`（玩家 `PlayObject.cs:2909-2929` override）：`Random(power + 1)`，
 ///    `Luck <= 0` 时再 `Random(10)`。
 ///
 /// 对应 `SKILL_FIREBALL(1)`/`SKILL_FIREBALL2(5)`（`MagicManager.cs:182`）、
@@ -288,7 +288,7 @@ pub fn mag_struck_attack_dir_roll(rng: &mut impl RandomSource) -> bool {
     rng.random_below(6) == 0
 }
 
-/// **P3-B2**：`AnimalObject.Struck` 的 `Random(300)`（`AnimalObject.cs:352`，`Animal=true`）。
+/// **P3-B2**：`AnimalObject.Struck` 的 `Random(300)`（`AnimalObject.cs:352`，`MeatQuality -= Random(300)`）。
 #[must_use]
 pub fn mag_struck_meat_roll(rng: &mut impl RandomSource) -> i32 {
     rng.random_below(300)
@@ -414,7 +414,7 @@ impl Default for MabMabeConfig {
     }
 }
 
-/// `MagicManager.MabMabe`（`MagicManager.cs:1237-1245`）的门与逐抽结果。
+/// `MagicManager.MabMabe`（`MagicManager.cs:1230-1245`）的门与逐抽结果。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MabMabeGates {
     /// `target.AntiMagic <= Random(10)`（第 1 抽；失败 ⇒ 其余门都不执行、不再抽）。
@@ -432,7 +432,7 @@ pub struct MabMabeGates {
     pub success_gate_pass: bool,
 }
 
-/// `MagicManager.MabMabe`（`MagicManager.cs:1233-1245`）的**纯骰门**部分。
+/// `MagicManager.MabMabe`（`MagicManager.cs:1230-1245`）的**纯骰门**部分。
 ///
 /// `MagCanHitTarget` / `IsProperTarget` / 坐标距离门是调用方的纯门（零抽），必须在调用本函数
 /// **之前**过完（oracle `:1233/:1235/:1237` 的 `&&` 短路次序）。
@@ -667,7 +667,7 @@ pub struct TammingOutcome {
     /// 未受奴时为 0（不抽数）。调用方把它交给 `World::tame_adopt` / `tame_royalty_tick`。
     pub royalty_draw: i32,
     /// `RM_MAKEHOLYSEIZEMODE` 的 **wParam**（`(magicLevel*5+10)*1000`）：只在
-    /// `target.Master == playObject` 早退支（`MagicManager.cs:712`）与 `Random(2)!=0` 支
+    /// `target.Master == playObject` 早退支（`MagicManager.cs:707-712`）与 `Random(2)!=0` 支
     /// （`:812`）置 `Some`；两支都发 **内部 RM**（`AnimalObject.cs:134-136` 的
     /// `OpenHolySeizeMode(wParam)`，无 SM 帧）。宿主据此 `send_msg_now`。
     pub holy_seize_wparam: Option<i32>,

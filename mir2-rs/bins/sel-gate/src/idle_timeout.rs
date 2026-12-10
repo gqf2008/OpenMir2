@@ -1,10 +1,10 @@
 //! SelGate 会话空闲超时（审计 #12，oracle 两阶段）。
 //!
 //! 逐行对齐 C# `src/SelGate`：
-//! - `Services/ClientSession.cs:24`：构造时 `_clientTimeOutTick = HUtil32.GetTickCount()`；
-//! - `Services/ClientSession.cs:92-118`：`HandleDelayMsg` 两阶段，判据是**严格大于**
+//! - `src/SelGate/Services/ClientSession.cs:30`：构造时 `_clientTimeOutTick = HUtil32.GetTickCount()`；
+//! - `src/SelGate/Services/ClientSession.cs:92-118`：`HandleDelayMsg` 两阶段，判据是**严格大于**
 //!   `HUtil32.GetTickCount() - _clientTimeOutTick > Config.m_nClientTimeOutTime`；
-//! - `Services/ClientSession.cs:45-75`：`HandleUserPacket` **只**对
+//! - `src/SelGate/Services/ClientSession.cs:44-75`：`HandleUserPacket` **只**对
 //!   `CM_QUERYCHR/CM_NEWCHR/CM_DELCHR/CM_SELCHR`（100..=103）刷新计时；其它帧只记
 //!   `错误的数据包索引` 日志，**不刷新**；
 //! - `TimedService.cs:38-76`：每 `> 20 * 1000` ms 扫描一次，`success=true` 时立即
@@ -12,7 +12,7 @@
 //!   SelGate 的 `SessionManager.CloseSession` **只 `TryRemove`、不调 `ClientSession.CloseSession`**
 //!   （`Services/SessionManager.cs:60-67`，与 LoginGate 相反）⇒ 超时后 **socket 保持打开**，
 //!   后续客户端数据因 `GetSession == null` 被静默丢弃，直到客户端自己断开；
-//! - `Conf/GateConfig.cs:116`：缺省 `m_nClientTimeOutTime = 60 * 1000`；
+//! - `src/SelGate/Conf/GateConfig.cs:116`：缺省 `m_nClientTimeOutTime = 60 * 1000`；
 //!   `Conf/ConfigManager.cs:33-38`：`< 10 * 1000` 夹到 `10 * 1000`。
 //!
 //! 帧字节照抄 C# `SendDefMessage` 的既有缺陷（见 [`out_of_connection_frame`]）。
@@ -91,7 +91,7 @@ pub fn refreshes_on_ident(ident: u16) -> bool {
 
 /// SelGate 自己产生的 `SM_OUTOFCONNECTION` 帧字节（逐字节照抄 C# 既有缺陷）。
 ///
-/// C# `ClientSession.SendDefMessage`（`Services/ClientSession.cs:142-161`）：
+/// C# `ClientSession.SendDefMessage`（`src/SelGate/Services/ClientSession.cs:131`）：
 /// 先 `SendBuf[0] = '#'`，随后 `iLen = EncryptUtil.Encode(TempBuf, CommandMessage.Size,
 /// SendBuf)` 从**下标 0** 开始写，把 `'#'` 覆盖掉；`SendBuf[iLen + 1] = '!'` 落在下标 17，
 /// 最后 `_serverService.SendMessage(Session.SocketId, SendBuf, iLen + 2)` 发送 18 字节

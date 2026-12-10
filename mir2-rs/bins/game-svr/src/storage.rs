@@ -14,9 +14,9 @@
 //! | [`StorageState::is_can_get_back_item`]（取回锁） | `PlayObject.cs:741`；`PlayObject.Operate.cs:1669`（`!IsCanGetBackItem` ⇒ 直接 return、无帧） |
 //! | [`load_from_record`]（读档） | `WorldServer.cs:1213-1227`：跳过 `null` 槽；仅 `Index > 0`；`ToClientItem()`；保持数组次序 |
 //! | [`storage_items_for_save`]（存档） | `WorldServer.cs:1359-1376`：新 `ServerUserItem[50]`；`StorageItemList[i]` → 槽 i；空槽填 `HUtil32.DelfautItem` |
-//! | 落库（差量表） | `Storeages/DBSrv.Storage.MySQL/PlayDataStorage.Save.cs:357-360`（`characters_storageitem`） |
+//! | 落库（差量表） | `src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Save.cs:357-360`（`characters_storageitem`） |
 //!
-//! `MakeSaveRcd`（`WorldServer.cs:1231`）的第一行是 `CharacterData playerInfo = humanRcd.Data;`
+//! `MakeSaveRcd`（`WorldServer.cs:1378-1381`）的第一行数据是 `CharacterData playerInfo = humanRcd.Data;`
 //! 而 `humanRcd` 是**新建**的 `CharacterDataInfo` ⇒ `StorageItems` 恒为 `new CharacterData()`
 //! 里的 `new ServerUserItem[50]`（`PlayerDataInfo.cs:117`）⇒ 存档数组长度**恒 50**（不是记录原长），
 //! 且每次存档都从空槽开始、不会被上一次的旧物品顶掉（[`storage_items_for_save`] 照此实现）。
@@ -26,7 +26,7 @@
 //!   `Config.LockGetBackItemAction` 把它置 false（`PlayObject.cs:1451-1454`，由 `@SetPassword`/
 //!   `@Lock`/`@Unlock` 切换，`PlayObject.Chat.cs:264/324`）。本宿主未装载密码锁脚本与配置
 //!   ⇒ 会话恒初生 true（= oracle 未加锁态），锁为 false 的路径**不可达**（登记）。
-//! - `SendSaveItemList` 的分页下行（每页 50，`SM_SAVEITEMLIST`，`PlayObject.Base.cs:1590`）：
+//! - `SendSaveItemList` 的分页下行（每页 50，`SM_SAVEITEMLIST`，`PlayObject.Base.cs:1620`）：
 //!   帧面归 ⑤-4 第②片。
 
 use crate::record::ServerUserItem;
@@ -126,7 +126,7 @@ pub fn load_from_record(storage_items: Option<&[Option<ServerUserItem>]>) -> Sto
     }
 }
 
-/// `WorldServer.cs:1359-1376`（`MakeSaveRcd` 的 `StorageItems`）：会话仓库 → 存档数组。
+/// `WorldServer.cs:1359-1376` 的 `StorageItems` 支（属 `MakeSaveRcd`）：会话仓库 → 存档数组。
 ///
 /// 存档数组是**新建**的 `ServerUserItem[50]`（见模块头），每次存档从全空槽起：
 /// `items[i]` 写槽 i（超出 50 ⇒ `break`），余下空槽填 `HUtil32.DelfautItem.ToServerItem()`
@@ -179,7 +179,7 @@ mod tests {
         );
     }
 
-    /// `StorageItems == null` ⇒ 空列表（`WorldServer.cs:1215` 的 `if (storageItems != null)` 反支）。
+    /// `StorageItems == null` ⇒ 空列表（`WorldServer.cs:1362` 的 `if (storageItems != null)` 反支）。
     #[test]
     fn load_null_array_is_empty() {
         assert!(storage_items_from_record(None).is_empty());
