@@ -4,7 +4,7 @@
 //! - `src/M2Server/Player/PlayObject.Base.cs:1369`：`GetSpellPoint`（MP 消耗）
 //! - `src/M2Server/Player/PlayObject.Base.cs:2170-2196`：`ReadBook` 的施法前置
 //!   （`!IsTrainingSkill && (Job==99||Job==Job) && Abil.Level >= TrainLevel[0]`）
-//! - `src/M2Server/Player/PlayObject.Attack.cs:1105`：`MagicAttackInterval = DelayTime + MagicHitIntervalTime`
+//! - `src/M2Server/Player/PlayObject.Attack.cs:1084-1113`：`MagicAttackInterval = DelayTime + MagicHitIntervalTime`
 //! - `src/M2Server/Magic/MagicManager.cs:145` `DoSpell` 各分支的**威力表达式**（只取纯数值部分）
 //!
 //! **本批范围（明确不做，报告里登记）**：`DoSpell` 的完整施法流程——地图 `MagCanHitTarget` /
@@ -42,7 +42,7 @@ pub fn get_spell_point(magic: &MagicInfo, level: u8) -> u16 {
         as u16
 }
 
-/// `PlayObject.Base.cs:2178-2180` 的 `ReadBook` 前置（不含 `FindMagic` 查表，由调用方给定魔表行）。
+/// `PlayObject.Base.cs:2171-2180` 的 `ReadBook` 前置（不含 `FindMagic` 查表，由调用方给定魔表行）。
 ///
 /// `is_training_skill` = 该技能已在角色 `MagicList` 中（`PlayObject.IsTrainingSkill`）。
 pub fn can_read_book(magic: &MagicInfo, job: u8, char_level: u8, is_training_skill: bool) -> bool {
@@ -436,7 +436,7 @@ pub fn amulet_requirement(magic_id: i32) -> Option<(u8, u8)> {
 // 本片把这套尾逻辑与它调用的两个**独立可反射直调**的真身方法——`PlayObject.TrainSkill`
 // （`PlayObject.cs:4393-4400`）与 `PlayObject.CheckMagicLevelUp`（`PlayObject.cs:5198-5226`）——
 // 做成可逐字段对拍的实现；攻击路径的同类入口 `PlayObject.CheckSkillProficiency`
-// （`PlayObject.Attack.cs:200-213`）也一并覆盖。向量来源 `mir2-rs/tests/parity/m3/spell-tail-probe`
+// （`PlayObject.Attack.cs:200-213`）也一并覆盖。向量来源 mir2-rs/tests/parity/m3/spell-tail-probe
 // （真身反射直调，记录 `System.Random` 取数账本）。
 
 /// `PlayObject.TrainSkill`（`src/M2Server/Player/PlayObject.cs:4393-4400`）：
