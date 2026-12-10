@@ -62,6 +62,9 @@ pub static LOADDB_REQUEST_SENT: AtomicU64 = AtomicU64::new(0);
 /// 写 6000 面失败次数（`run_db_link` 的 `write_all/flush` 失败 ⇒ 已排队的请求丢了）。
 pub static LOADDB_WRITE_ERROR: AtomicU64 = AtomicU64::new(0);
 /// **已排进 DB 链路但尚未写出**的帧数（卡 `openmir2-db-write-stall`）：
+/// 计数域=**经 `req_tx` 的全部帧**（取档 + 各区断线/周期存档 + 单存档）——writer 对每帧写出
+/// 都递减 1，两侧必须同源（卡 `openmir2-db-write-pending-counter-mismatch`）。
+/// 入队端一律「**先计数后 send**」，send 失败用 [`record_db_written`] 回滚占位；
 /// `loaddb_request_sent` 是**排队成功**计数（`req_tx.send` 返回 Ok），不等于已写到 socket；
 /// 本计数在 `run_db_link` 的 `write_all+flush` 成功后递减，因此
 /// `db_write_pending > 0 且 db_flush_age_ms 持续增大` = 写端被对端背压卡住。
@@ -70,7 +73,7 @@ pub static DB_WRITE_PENDING: AtomicU64 = AtomicU64::new(0);
 /// `db_flush_age_ms = now − 本值`，与 [`DB_WRITE_PENDING`] 一起读才有意义。
 static DB_OLDEST_PENDING_MS: AtomicI64 = AtomicI64::new(0);
 
-/// 取档帧入队（`req_tx.send` 成功）：队首时刻只在 **0→1** 时写，保证是「最老」而不是「最新」。
+/// 一帧入队（**先于 `req_tx.send` 调用**）：队首时刻只在 **0→1** 时写，保证是「最老」而不是「最新」。
 pub fn record_db_enqueued(now_ms: i64) {
     let prev = DB_WRITE_PENDING.fetch_add(1, Relaxed);
     if prev == 0 {
@@ -79,6 +82,7 @@ pub fn record_db_enqueued(now_ms: i64) {
 }
 
 /// 一帧写出（`write_all+flush` 成功）：递减；回到 0 时清空队首时刻。
+/// 亦用于「先计数后 send」的 **send 失败回滚**（该帧不会写出）。
 pub fn record_db_written() {
     let prev = DB_WRITE_PENDING.fetch_sub(1, Relaxed);
     if prev <= 1 {
@@ -1144,6 +1148,33 @@ mod tests {
         // 牙：没有入队时的写出不得把计数减到下溢。
         record_db_written();
         assert_eq!(db_write_pending(), 0);
+
+        // 卡 `openmir2-db-write-pending-counter-mismatch`：同源计数。
+        // 负例（G 窗 219s 挂 1 的成因）：旧顺序「先写后记」—先对 0 递减被钳回 0，
+        // 随后入队留下永不配对的 +1。
+        record_db_pending_reset();
+        record_db_written();
+        record_db_enqueued(5_000);
+        assert_eq!(
+            db_write_pending(),
+            1,
+            "负例：先写后记的旧顺序必然挂 1；新实现不再产生该顺序（由 lib.rs 静态牙钉住）"
+        );
+        record_db_pending_reset();
+
+        // 新顺序：先计数后 send ⇒ 计数→写出严格配对（取档帧与存档帧同一计数域）。
+        record_db_enqueued(6_000); // 取档帧
+        record_db_enqueued(6_100); // 存档帧
+        record_db_written();
+        assert_eq!(db_write_pending(), 1);
+        record_db_written();
+        assert_eq!(db_write_pending(), 0, "取档+存档两帧两写必须归零");
+
+        // send 失败回滚：占位计数被 record_db_written 撤销，不得留在队列里。
+        record_db_enqueued(7_000);
+        record_db_written(); // 回滚
+        assert_eq!(db_write_pending(), 0, "send 失败回滚后不得留占位");
+        assert_eq!(db_flush_age_ms(8_000), 0, "回滚后队首时刻必须清空");
     }
 
     /// 卡 `openmir2-db-write-stall`：`db_read_age_ms` 取**最后一次**读到字节的时刻；
