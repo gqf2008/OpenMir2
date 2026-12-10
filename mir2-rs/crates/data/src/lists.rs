@@ -5,13 +5,13 @@
 //!
 //! | 文件 | oracle 加载点 | `GameApp` 装载点 | oracle 消费点 |
 //! | --- | --- | --- | --- |
-//! | `Envir/ItemNameList.txt` | `CustomItemSystem.LoadCustomItemName`（`M2Server/Items/CustomItemSystem.cs:80-112`） | `GameApp.cs:166` | `CustomItemSystem.GetItemName`（`:119-125`）→ 商人改名 `Merchant.cs:1785-1797` |
-//! | `Envir/DisableSendMsgList.txt` | `M2Share.LoadDisableSendMsgList`（`M2Server/M2Share.cs:1355-1374`，**函数体整段注释**） | `GameApp.cs:167` | `PlayObject.cs:1448`（`FilterSendMsg`，getter 亦注释） |
+//! | `Envir/ItemNameList.txt` | `CustomItemSystem.LoadCustomItemName`（`src/M2Server/Items/CustomItemSystem.cs:80-112`） | `GameApp.cs:166` | `CustomItemSystem.GetItemName`（`:119-125`）→ 商人改名 `Merchant.cs:1785-1797` |
+//! | `Envir/DisableSendMsgList.txt` | `M2Share.LoadDisableSendMsgList`（`src/M2Server/M2Share.cs:1355-1374`，**函数体整段注释**） | `GameApp.cs:167` | `PlayObject.cs:1448`（`FilterSendMsg`，getter 亦注释） |
 //! | `Envir/DenyChrNameList.txt` | `M2Share.LoadDenyChrNameList`（`M2Share.cs:1626-1652`，**函数体整段注释**） | `GameApp.cs:108` | `PlayObject.Base.cs:3400`（拒登，getter 亦注释） |
 //! | `Envir/GameLogItemNameList.txt` | `M2Share.LoadGameLogItemNameList`（`M2Share.cs:1512-1536`） | `GameApp.cs:105` | `MySqlDB.cs:87-90`（`GameLogGold`/`GameLogGameGold`/`GameLogGamePoint`） |
-//! | `Envir/AdminList.txt` | `LocalDb.LoadAdminList`（`GameSrv/DB/LocalDB.cs:16-97`） | `GameApp.cs:209` | `WorldServer.GetHumPermission`（`GameSrv/Word/WorldServer.cs:1021-1039`）GM 判定 |
-//! | `Envir/Robot.txt` | `RobotManage.LoadRobot`（`GameSrv/Robots/RobotManage.cs:21-54`） | `GameApp.cs:58`（`new RobotManage()`） | `AutoBot` 脚本宿主（未移植） |
-//! | `Envir/UnbindList.txt` | `LocalDb.LoadUnbindList`（`DB/LocalDB.cs:872-915`） | `GameApp.cs:174` | `CM_EAT` StdMode 31 解包（`bins/game-svr/src/useitem.rs`，白名单 T-17） |
+//! | `Envir/AdminList.txt` | `LocalDb.LoadAdminList`（`src/GameSrv/DB/LocalDB.cs:16-97`） | `GameApp.cs:209` | `WorldServer.GetHumPermission`（`src/GameSrv/Word/WorldServer.cs:1150-1166`）GM 判定 |
+//! | `Envir/Robot.txt` | `RobotManage.LoadRobot`（`src/GameSrv/Robots/RobotManage.cs:21-54`） | `GameApp.cs:58`（`new RobotManage()`） | `AutoBot` 脚本宿主（未移植） |
+//! | `Envir/UnbindList.txt` | `LocalDb.LoadUnbindList`（`src/GameSrv/DB/LocalDB.cs:872-915`） | `LoadUnbindList`（`GameApp.cs:174`） | `CM_EAT` StdMode 31 解包（`bins/game-svr/src/useitem.rs`，白名单 T-17） |
 //!
 //! ## 编码 / 行切分（与 `StringList.LoadFromFile` 同口径）
 //!
@@ -43,11 +43,11 @@ use std::path::{Path, PathBuf};
 
 use mir2_shared::{hutil, hutil32::get_valid_str_cap};
 
-/// `LocalDB.TextSplitConst`（`DB/LocalDB.cs:12`）= `{' ', '\t'}`。
+/// `LocalDB.TextSplitConst`（`src/GameSrv/DB/LocalDB.cs:12`）= `{' ', '\t'}`。
 const TEXT_SPLIT_CONST: [char; 2] = [' ', '\t'];
-/// `LocalDB.MonsterSpitConst`（`DB/LocalDB.cs:13`）= `{' ', '/', '\t'}`（`Robot.txt` 用）。
+/// `LocalDB.MonsterSpitConst`（`src/GameSrv/DB/LocalDB.cs:13`）= `{' ', '/', '\t'}`（`Robot.txt` 用）。
 const MONSTER_SPIT_CONST: [char; 3] = [' ', '/', '\t'];
-/// `LocalDB.divider`（`DB/LocalDB.cs:14`）= `{"/", "\\", " ", "\t"}`（`AdminList` 用；
+/// `LocalDB.divider`（`src/GameSrv/DB/LocalDB.cs:14`）= `{"/", "\\", " ", "\t"}`（`AdminList` 用；
 /// 每个元素取首字符 ⇒ 等价于 '/'、反斜杠、空格、制表符四者）。
 const ADMIN_DIVIDER: [char; 4] = ['/', 0x5C_u8 as char, ' ', '\t'];
 
@@ -298,7 +298,7 @@ pub struct AdminInfo {
     pub ipaddr: String,
 }
 
-/// `LocalDb.LoadAdminList`（`DB/LocalDB.cs:16-97`）的解析循环。
+/// `LocalDb.LoadAdminList`（`src/GameSrv/DB/LocalDB.cs:16-97`）的解析循环。
 ///
 /// 逐行：空行/首字符 `;` 跳过；首字符定级 `'*'`→10、`'1'..'9'`→9..1，落 0 或未知 ⇒ 跳过；
 /// 否则三次 `GetValidStrCap({'/', '\', ' ', '\t'})`（第一个 token 丢弃）取 `ChrName`/`IPaddr`，
@@ -350,7 +350,7 @@ pub fn parse_admin_list(text: &str) -> Result<Vec<AdminInfo>, ListsError> {
     Ok(list)
 }
 
-/// `WorldServer.GetHumPermission`（`Word/WorldServer.cs:1021-1039`）的名表查找半边：按
+/// `WorldServer.GetHumPermission`（`src/GameSrv/Word/WorldServer.cs:1150-1166`）的名表查找半边：按
 /// `ChrName`（OrdinalIgnoreCase）找首个匹配，返回其 [`AdminInfo`]；找不到 `None`。
 #[must_use]
 pub fn lookup_admin<'a>(list: &'a [AdminInfo], user_name: &str) -> Option<&'a AdminInfo> {
@@ -374,7 +374,7 @@ pub fn load_admin_list_file(path: &Path) -> Result<Option<Vec<AdminInfo>>, Lists
 // ===========================================================================
 
 /// `RobotManage.LoadRobot` 里 `RobotObject` 的 `ChrName`/`ScriptFileName` 两字段
-/// （`Robots/RobotManage.cs:47-49`；`LoadScript()` 属脚本宿主，未移植）。
+/// （`src/GameSrv/Robots/RobotManage.cs:47-51`；`LoadScript()` 属脚本宿主，未移植）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RobotRecord {
     pub chr_name: String,
@@ -417,7 +417,7 @@ pub fn load_robot_list_file(path: &Path) -> Result<Option<Vec<RobotRecord>>, Lis
 // 7. UnbindList.txt —— `LocalDb.LoadUnbindList`（:872-915）
 // ===========================================================================
 
-/// `LocalDb.LoadUnbindList`（`DB/LocalDB.cs:872-915`）的返回值 `(result, UnbindList)`。
+/// `LocalDb.LoadUnbindList`（`src/GameSrv/DB/LocalDB.cs:872-915`）的返回值 `(result, UnbindList)`。
 ///
 /// - `result` = oracle 的 `int` 返回值：正常 `0`；遇到首列 `<= 0` 的行时 = `-i`（该行 **0-based**
 ///   索引的相反数）并 `break`（注意 `i == 0` 时 `-i == 0`，与成功不可区分——照搬）。
@@ -428,7 +428,7 @@ pub struct UnbindListLoad {
     pub map: BTreeMap<i32, String>,
 }
 
-/// `LoadUnbindList`（`DB/LocalDB.cs:872-915`）的解析循环。
+/// `LoadUnbindList`（`src/GameSrv/DB/LocalDB.cs:872-915`）的解析循环。
 ///
 /// 逐行：空行/首字符 `;` 跳过；`GetValidStr3({' ', '\t'})` 取 `sData`；`GetValidStrCap` 取
 /// `sItemName`（前置 `"` 时再 `ArrestStringEx("\"","\"")`）；`n10 = StrToInt(sData, 0)`；
