@@ -8,7 +8,7 @@
 //!
 //! oracle 的观察者消息队列是 `PriorityQueue<SendMessage, byte>`
 //! （`src/M2Server/Actor/ActorEntity.cs:16`），入队 `MsgQueue.Enqueue(msg, (byte)wIdent)`
-//! （`BaseObject.Message.cs:181`），出队 `TryDequeue`
+//! （`BaseObject.Message.cs:181` 的 `MsgQueue.Enqueue`），出队 `TryDequeue`
 //! （`BaseObject.Message.cs:338/361`）。**同优先级元素的出队序不是入队序** —— 它是 d 叉最小堆
 //! 的 sift 结果（.NET 文档明示同优先级「not guaranteed to be stable」）。若按「优先级稳定排序」
 //! 复刻，同优先级多条消息的**相对次序会与 oracle 相反**（`hero_pet_diff.py` 逐项比帧种类序 ⇒ 真机必红）。
