@@ -5,9 +5,9 @@
 //!   每次调用只 `TryDequeue` **一条**；`GetDataSrvMessage` 命中 ⇒ 提升进 `LoadPlayDataMap`，miss ⇒
 //!   `QueryCount++` 后**回队尾轮询**；`QueryCount >= 60` ⇒ `LogService.Warn("超过最大查询次数,放弃此次保存.")`
 //!   并**丢弃**（`:139`）。
-//! - `WorldServer.ProcessHumans`（`src/GameSrv/Word/WorldServer.cs:481-531`）：每 `>200ms`（`:488`，外层
-//!   `UserProcessor` 是 50ms 定时器）扫一遍待开人列表；`FailCount >= 50`（`:501`）⇒
-//!   `LogService.Warn("获取玩家数据[{ChrName}]失败.")`（`:507`）并踢；`GetPlayData` miss ⇒ `FailCount++`；
+//! - `WorldServer.ProcessHumans`（`src/GameSrv/Word/WorldServer.cs:594-632`）：每 `>200ms`（`:600`，外层
+//!   `UserProcessor` 是 50ms 定时器）扫一遍待开人列表；`FailCount >= 50`（`:619`）⇒
+//!   `LogService.Warn("获取玩家数据[{ChrName}]失败.")`（`:621`）并踢；`GetPlayData` miss ⇒ `FailCount++`；
 //!   命中 ⇒ 开人（进世界）。
 //!
 //! **本模块只放纯状态机**（队列/计数/阈值），不碰世界、DB 线上协议或宿主类型——宿主接线在
@@ -231,7 +231,7 @@ impl QueryQueue {
 pub struct PendingOpen<K> {
     pub key: K,
     pub query_id: i32,
-    /// oracle `UserOpenInfo.FailCount`（`WorldServer.cs:495-513`）。
+    /// oracle `UserOpenInfo.FailCount`（`WorldServer.cs:619-628`）。
     pub fail_count: u16,
 }
 
