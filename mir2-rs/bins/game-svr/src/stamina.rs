@@ -35,7 +35,7 @@
 //!
 //! **一次 `Run()` 的 HP 支（`:55`）、MP 支（`:68`）、负值扣血支（`:109`）全部落在同一个
 //! `base.Run` 批次里**：三次 `SendUpdateMsg(RM_HEALTHSPELLCHANGED, …)` 都只 `TryPeek` 队首并
-//! 删除同 ident 旧消息（`BaseObject.Message.cs:283-305`）⇒ 同一 `Run` 的 53 每次替换前一条，
+//! 删除同 ident 旧消息（`BaseObject.Message.cs:283-305` 的 `SendUpdateMsg` 同 ident 去重）⇒ 同一 `Run` 的 53 每次替换前一条，
 //! 队列里**至多一条 pending**；下一 `Run()` 的消息段（`PlayObject.Message.cs:358-366`）才出队。
 //! ⇒ **每个 50ms `Run()` 至多一条帧**，不是「HP 支一条 + MP 支一条」。
 //!
@@ -68,7 +68,7 @@
 //! # 节奏口径（关键）
 //!
 //! oracle 的 `Run()` 由 `UserProcessor : TimerScheduledService(50ms)` 驱动
-//! （`src/GameSrv/Word/Threads/UserProcessor.cs:7`），即**每 50ms 一次**；
+//! （`src/GameSrv/Word/Threads/UserProcessor.cs:3-7` 的 `TimerScheduledService` 50ms 基类），即**每 50ms 一次**；
 //! `recoveryTick = (now - AutoRecoveryTick)/20` 是**整数除法**，每次调用丢掉不足 20ms 的余量
 //! ⇒ 每 50ms 恰好 `+2`，长期回收率 **40/秒**（不是 50/秒）。本宿主的 world tick 是 200ms
 //! （`mir2_world_bevy::TICK_INTERVAL_MS`）≠ 50ms ⇒ 若直接按 200ms 算 `(200/20)=10` 会得到 50/秒，
@@ -88,7 +88,7 @@
 use crate::ability::Ability;
 
 /// `UserProcessor : TimerScheduledService(TimeSpan.FromMilliseconds(50))`
-/// （`src/GameSrv/Word/Threads/UserProcessor.cs:7`）——oracle `BaseObject.Run()` 的调用节奏。
+/// （`src/GameSrv/Word/Threads/UserProcessor.cs:3-7` 的 `TimerScheduledService` 50ms 基类）——oracle `BaseObject.Run()` 的调用节奏。
 pub const RUN_INTERVAL_MS: i64 = 50;
 
 /// `recoveryTick = (GetTickCount() - AutoRecoveryTick) / 20`（`BaseObject.Base.cs:39`）的除数。
@@ -101,7 +101,7 @@ const RECOVERY_DIVISOR: i64 = 20;
 pub struct Stamina {
     /// `BaseObject.HealthTick`（`BaseObject.cs:287`）。
     pub health_tick: i32,
-    /// `BaseObject.SpellTick`（`BaseObject.cs:289`）。
+    /// `BaseObject.SpellTick`（`BaseObject.cs:288`）。
     pub spell_tick: i32,
     /// `BaseObject.AutoRecoveryTick`（`BaseObject.cs:306`；oracle `int`，本宿主 `i64`）。
     pub auto_recovery_tick: i64,

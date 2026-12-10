@@ -3,13 +3,13 @@
 //! 唯一规格：`mir2-rs/tests/parity/m3/design-guild-g3-persistence-v9-20261020.md`（v9）。
 //!
 //! oracle 锚：
-//! - 104 块：`src/M2Server/Player/PlayObject.Message.cs:367-389`（`Run()` 尾段，`!BoReconnection && BoSoftClose`
+//! - 104 块：`src/M2Server/Player/PlayObject.Message.cs:367-389`（`BoSoftClose` 尾段，`!BoReconnection` 分支
 //!   时 `MyGuild = MemberOfGuild(ChrName)` 覆盖 ⇒ 104 + `SS_208`）；
 //! - 清槽：`:2129-2150` 的 `Disappear()` ⇒ `MyGuild.DelHumanObj`（`GuildInfo.cs:534-550`，
 //!   `Compare(...)==1`）；`DelHumanObj` 全仓唯一调用点；
 //! - 10s/30s 门：`src/GameSrv/Word/Threads/SystemProcessor.cs:70-77` +
-//!   `src/M2Server/Guild/GuildManager.cs:145-171`（`Run`）/ `GuildInfo.cs:525-533`（`CheckSaveGuildFile`）；
-//! - `SS_208`：`src/GameSrv/Word/WorldServer.cs:885-895` 拼 `nCode/nServerIdx/sMsg`。
+//!   `src/M2Server/Guild/GuildManager.cs:145-168`（`Run`）/ `GuildInfo.cs:525-533`（`CheckSaveGuildFile`）；
+//! - `SS_208` 由 `SendServerGroupMsg`（`src/GameSrv/Word/WorldServer.cs:1014`）打包 `nCode/nServerIdx/sMsg`。
 //!
 //! ## C1：一个源
 //!

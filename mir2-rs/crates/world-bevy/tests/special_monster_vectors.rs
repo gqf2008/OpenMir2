@@ -457,7 +457,7 @@ fn operate_special_returns_none_for_base_cases() {
 
 // ---- CloneMonster.Operate -----------------------------------------------------------------
 
-/// `Clone.cs:22-27`：`RM_STRUCK` ⇒ `Master.WAbil.MP -= (ushort)wParam`。
+/// `Clone.cs:16-30`：`RM_STRUCK` ⇒ `Master.WAbil.MP -= (ushort)wParam`。
 #[test]
 fn clone_struck_deducts_wparam_from_master_mp() {
     let (mut w, master, clone) = clone_world(100);
@@ -465,7 +465,7 @@ fn clone_struck_deducts_wparam_from_master_mp() {
     assert_eq!(w.entities.get(master).unwrap().mp, 70);
 }
 
-/// `Clone.cs:22-27`：`RM_MAGSTRUCK` 同样扣 `wParam`（已知发送点传 0）。
+/// `Clone.cs:16-30`：`RM_MAGSTRUCK` 同样扣 `wParam`（已知发送点传 0）。
 #[test]
 fn clone_magstruck_deducts_wparam_from_master_mp() {
     let (mut w, master, clone) = clone_world(100);
@@ -558,7 +558,7 @@ fn clone_swallows_poison_delivery() {
     assert_eq!(c.ai.target_creature, None, "不得 SetTargetCreat");
 }
 
-/// **F2**：`RM_MAKEHOLYSEIZEMODE`（`AnimalObject.cs:322-328`）对 Clone 不生效。
+/// **F2**：`RM_MAKEHOLYSEIZEMODE`（`AnimalObject.cs:134`）对 Clone 不生效。
 #[test]
 fn clone_swallows_make_holy_seize_mode_delivery() {
     let (mut w, _master, clone) = clone_world(100);
@@ -571,7 +571,7 @@ fn clone_swallows_make_holy_seize_mode_delivery() {
     assert_eq!(c.ai.holy_seize_interval, 0);
 }
 
-/// **F2**：`RM_DOOPENHEALTH`（`BaseObject.cs:944-950`）对 Clone 不生效。
+/// **F2**：`RM_DOOPENHEALTH`（`BaseObject.Base.cs:763` 的 case 置 `MakeOpenHealth`）对 Clone 不生效。
 #[test]
 fn clone_swallows_do_open_health_delivery() {
     let (mut w, _master, clone) = clone_world(100);

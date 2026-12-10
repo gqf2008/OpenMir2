@@ -6,7 +6,7 @@
 //! 只有通过后才把 `HandleLogin` 置真（`:1228`），后续帧才按命令处理（`:153`）。
 //! 未通过登录就把帧转给 GameSvr，是 **比 oracle 宽的偏差**（协议梳理 §8 第 1 条）。
 
-/// 登录帧的最大长度（`ClientLogin` 里的 `firstPakcetMaxLen`，`ClientSession.cs:1060`）。
+/// 登录帧的最大长度（`ClientLogin` 里的 `firstPakcetMaxLen`，`ClientSession.cs:1072`）。
 const FIRST_PACKET_MAX_LEN: usize = 254;
 
 /// 登录文本的字段分隔符。**照 oracle 的事实值，不照名字**：`src/OpenMir2/HUtil32.cs:12` 是
@@ -76,11 +76,11 @@ pub struct ClientLoginFields {
 ///   ⇒ `Config.IsProcClientHardwareID=false` ⇒ **30 个 `0`**（`:1202` 三元表达式的 false 分支；
 ///   字面量就是 `"000000000000000000000000000000"`，**数一下再写**：我先前凭目测写成 32，
 ///   是 oracle 字节回归用例（`oracle_golden_login_frame_yields_oracle_synthetic_packet`）把它抓出来的）；
-/// - `ServiceId`：该端点线号（`Conf\ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`）；
+/// - `ServiceId`：该端点线号（`src/GameGate/Conf/ConfigManager.cs:18`：`GateList[i].ServiceId = (byte)i`）；
 /// - body = `#0` + `EncryptUtil.Encode(GBK(文本))` + `!`，`PackLength = encodeLen + 3`（`:1204-1218`）。
 #[must_use]
 pub fn synthetic_login_body(f: &ClientLoginFields, service_id: u8) -> Vec<u8> {
-    /// `ClientSession.cs:1202` 里 `IsProcClientHardwareID == false` 时的常量。
+    /// `ClientSession.cs:1214` 里 `IsProcClientHardwareID == false` 时的常量。
     const HARDWARE_DISABLED: &str = "000000000000000000000000000000";
     let text = format!(
         "**{}/{}/{}/{}/{}/{HARDWARE_DISABLED}/{service_id}",
