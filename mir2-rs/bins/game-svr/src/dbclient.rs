@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 /// `Grobal2.PacketCode`（`0xAA9AAA9A`）。
 const PACKET_CODE: u32 = 0xAA9A_AA9A;
 
-/// `ServerDataPacket.FixedHeaderLen`（`ServerDataMessage.cs:26`）。
+/// `ServerDataPacket.FixedHeaderLen`（`ServerDataMessage.cs:22`）。
 pub const SERVER_DATA_FIXED_HEADER_LEN: usize = 6;
 
 /// MemoryPack 的"成员数前缀"（非 unmanaged 类型才有）。
@@ -51,7 +51,7 @@ fn mp_string(s: &str) -> Vec<u8> {
     out
 }
 
-/// `ServerRequestMessage`（`Packets/ServerPackets/ServerRequestMessage.cs:11-30`）：
+/// `ServerRequestMessage`（`src/OpenMir2/Packets/ServerPackets/ServerRequestMessage.cs:11-28`）：
 /// 成员数 5 + Recog(i32) + Ident/Param/Tag/Series(各 u16)。
 #[must_use]
 pub fn server_request_message(ident: u16) -> Vec<u8> {
@@ -70,7 +70,7 @@ pub fn server_request_message_with(ident: u16, recog: i32) -> Vec<u8> {
     out
 }
 
-/// `LoadCharacterData`（`Packets/ServerPackets/PlayerDataInfo.cs:46-52`）：
+/// `LoadCharacterData`（`src/OpenMir2/Packets/ServerPackets/PlayerDataInfo.cs:46-52`）：
 /// 成员数 4 + 三个 string + SessionID(i32)。
 #[must_use]
 pub fn load_character_data(
