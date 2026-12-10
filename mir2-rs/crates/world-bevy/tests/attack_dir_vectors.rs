@@ -1,4 +1,4 @@
-//! owner 2026-10-12 19:20 裁决②的真身对拍：`PlayObject.AttackDir`（`PlayObject.Attack.cs:25`）
+//! owner 2026-10-12 19:20 裁决②的真身对拍：`PlayObject.AttackDir`（`PlayObject.Attack.cs:24`）
 //! 的**完整取数口径**——`GetBaseAttackPoewr`（`PlayObject.GetAttackPower` override，`Luck<=0` 两抽）
 //! → `_Attack`（命中门 `RandomByte(target.SpeedPoint)`；命中再 `GetHitStruckDamage`）
 //! → `AttackSuccess`（`:225` `Random(5)`；**命中/躲闪都抽**）。
