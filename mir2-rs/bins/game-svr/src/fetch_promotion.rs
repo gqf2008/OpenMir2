@@ -27,9 +27,9 @@ use std::collections::VecDeque;
 
 /// `WorldServer.cs:501`：`FailCount >= 50` ⇒ 记失败并踢回（外层 50ms 轮询、内置 200ms 门 ⇒ ≈10s）。
 pub const FAIL_COUNT_LIMIT: u16 = 50;
-/// `PlayerDataService.cs:139`：`QueryCount >= 60` ⇒ 放弃（注释写「60秒后放弃」，即读档轮询 60 次）。
+/// `PlayerDataService.cs:140`：`QueryCount >= 60` ⇒ 放弃（注释写「60秒后放弃」，即读档轮询 60 次）。
 pub const QUERY_COUNT_LIMIT: u16 = 60;
-/// `CharacterDataProcessor.cs:9`：oracle 读档线程定时器周期（ms）——提升每 500ms 一拍。
+/// `CharacterDataProcessor.cs:10`：oracle 读档线程定时器周期（ms）——提升每 500ms 一拍。
 pub const ORACLE_PROMOTE_INTERVAL_MS: i64 = 500;
 /// 容量档放弃预算（墙钟 ms）：oracle `QueryCount >= 60` × 500ms/次 = 30s。
 ///
@@ -41,7 +41,7 @@ pub const GIVEUP_BUDGET_MS: i64 = QUERY_COUNT_LIMIT as i64 * ORACLE_PROMOTE_INTE
 pub const PROCESS_HUMANS_INTERVAL_MS: i64 = 200;
 /// 忠实档每次调用出队条数（`ProcessQueryQueue` 一次 `TryDequeue`）。
 ///
-/// 注意 cadence：`CharacterDataProcessor` 是 **500ms** 定时器（`CharacterDataProcessor.cs:9`），
+/// 注意 cadence：`CharacterDataProcessor` 是 **500ms** 定时器（`CharacterDataProcessor.cs:10`），
 /// 即 oracle 提升吞吐 ≈ **2 条/s**（成功支双出队再丢一条 ⇒ 净 ≈1 条/s）；`UserProcessor` 是 50ms
 /// 定时器 + `>200ms` 门（`WorldServer.cs:488`）⇒ `FailCount-50` ≈ 12.5s。这就是 1000 在途窗里
 /// 991 条失败的算术来源。
