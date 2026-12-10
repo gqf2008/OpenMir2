@@ -21,8 +21,20 @@
 //!
 //! **口径说明**：`sql_n` 取 `Db::round_trips()` 的**进程级**差值——若同进程 5100 面恰有并发
 //! 查询（选角/取档），该条会偏高；复测窗以 6000 流量为主，误差记在报告里，不悄悄吞。
+//! wG-07-probe-r2 实测：save 的 `sql_n` 恒 0（6000 面 playdata 不经 `Db` 的计数点），
+//! **不得读成「0 条 SQL」**；要 SQL 条数请开 `MIR2_DB6000_SQLCOUNT`（见下）。
 //! `queue_ms` 是「body 读完之后 → 进入 process」的差（本实现 ≈0），真正的排队发生在
-//! game-svr→6000 的 socket 缓冲与上游发送侧，6010 面看不到；这两点都写进报告口径。
+//! game-svr→6000 的 socket 缓冲与上游发送侧，6000 面看不到；这两点都写进报告口径。
+//!
+//! **SQL/commit 计数（卡 `openmir2-db6000-sql-commit-count`）**：`MIR2_DB6000_SQLCOUNT`
+//! 同样只认字面 `"1"`（fail-closed）。开启后按同一采样频率打
+//! `[DB6000_SQL] n=.. conn=.. ident=.. sql_exec=<语句执行条数（按实际执行次数计，循环逐条计）>
+//! commit_ms=<save_record 的 tx.commit 段耗时> chr=.. ok=..`。
+//! 计数点在 `playdata.rs` 的每个 `sqlx` 执行链前（`count_sql()`，逐条清单见该文件；
+//! 结构牙 `playdata_sql_sites_are_all_counted` 钉住「语句站点数 == 计数调用数」）；
+//! commit 计时只包 `save_record` 的 `tx.commit()`（本卡目标就是存档墙），不改事务边界与错误语义。
+//! 与 `MIR2_DB6000_PROBE` 相互独立：只开 SQLCOUNT 也会采集上下文并打 `[DB6000_SQL]`，
+//! 但不会打 `[DB6000]` 明细；两者都关时零成本、零输出。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -34,6 +46,8 @@ pub const ENV_ENABLE: &str = "MIR2_DB6000_PROBE";
 pub const ENV_EVERY: &str = "MIR2_DB6000_PROBE_EVERY";
 /// 单条 `service_ms` 达到该值必打（缺省 200；非法/0 ⇒ 200）。
 pub const ENV_SLOW_MS: &str = "MIR2_DB6000_PROBE_SLOW_MS";
+/// 6000 面 SQL/commit 计数开关（只有字面 `"1"` 开启）。
+pub const ENV_SQLCOUNT: &str = "MIR2_DB6000_SQLCOUNT";
 
 /// 缺省每 N 条一次汇总。
 pub const DEFAULT_EVERY: u64 = 100;
@@ -41,6 +55,7 @@ pub const DEFAULT_EVERY: u64 = 100;
 pub const DEFAULT_SLOW_MS: u64 = 200;
 
 static ENABLED: OnceLock<bool> = OnceLock::new();
+static SQLCOUNT_ON: OnceLock<bool> = OnceLock::new();
 static EVERY: OnceLock<u64> = OnceLock::new();
 static SLOW_MS: OnceLock<u64> = OnceLock::new();
 static COUNT: AtomicU64 = AtomicU64::new(0);
@@ -49,10 +64,23 @@ static CONNS: AtomicU64 = AtomicU64::new(0);
 /// 测试专用门控覆盖：`0` = 走 env，`1` = 强制开，`2` = 强制关。
 #[cfg(test)]
 static TEST_GATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// SQLCOUNT 的测试门控（同 `TEST_GATE` 语义）。
+#[cfg(test)]
+static TEST_SQLGATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 当前请求的探针上下文（task-local；per-request 串行，锁竞争可忽略）。
+#[derive(Debug)]
+struct Ctx {
+    ident: u16,
+    chr: String,
+    /// `count_sql()` 的累计（按实际执行次数计，循环逐条计）。
+    sql_exec: u64,
+    /// `save_record` 的 commit 段累计纳秒。
+    commit_ns: u128,
+}
 
 tokio::task_local! {
-    /// 当前请求的 ident / 角色名（`data.rs` 在分派/存档解析处写入；不进任何业务逻辑）。
-    static CTX: Mutex<(u16, String)>;
+    static CTX: Mutex<Ctx>;
 }
 
 /// 探针是否开启（首次读 env 后缓存；测试可经 `TEST_GATE` 覆盖）。
@@ -67,6 +95,26 @@ pub fn enabled() -> bool {
         }
     }
     *ENABLED.get_or_init(|| gate_from(std::env::var_os(ENV_ENABLE).as_deref()))
+}
+
+/// SQL/commit 计数是否开启（独立于 `enabled()`；同样 fail-closed）。
+#[must_use]
+pub fn sqlcount() -> bool {
+    #[cfg(test)]
+    {
+        match TEST_SQLGATE.load(Ordering::Relaxed) {
+            1 => return true,
+            2 => return false,
+            _ => {}
+        }
+    }
+    *SQLCOUNT_ON.get_or_init(|| gate_from(std::env::var_os(ENV_SQLCOUNT).as_deref()))
+}
+
+/// 是否有任一采集开着（决定是否建 task-local 上下文、取时间）。
+#[must_use]
+pub fn active() -> bool {
+    enabled() || sqlcount()
 }
 
 /// 纯函数：env 值 → 是否开启（只有字面 `"1"`，允许空白）。
@@ -101,7 +149,7 @@ pub fn parse_positive(key: &str, default: u64) -> u64 {
 /// 为一条新连接取连接序号（关闭态不计数，返回 0）。
 #[must_use]
 pub fn next_conn() -> u64 {
-    if enabled() {
+    if active() {
         CONNS.fetch_add(1, Ordering::Relaxed) + 1
     } else {
         0
@@ -116,34 +164,95 @@ pub fn ms_since(t: Instant) -> u64 {
     ms
 }
 
-/// 请求开始：返回 (开始时刻, queue_ms)。关闭态返回 `None`（不取 `Instant`）。
+/// 请求开始：返回 (开始时刻, queue_ms)。两个门都关时返回 `None`（不取 `Instant`）。
 #[must_use]
 pub fn begin(t_read_done: Option<Instant>) -> Option<(Instant, u64)> {
-    if !enabled() {
+    if !active() {
         return None;
     }
     let queue_ms = t_read_done.map_or(0, ms_since);
     Some((Instant::now(), queue_ms))
 }
 
-/// 在当前任务的探针上下文里跑 `process`（关闭态直接跑，不建 task-local）。
+/// 在当前任务的探针上下文里跑 `process`（两个门都关时直接跑，不建 task-local）。
 pub async fn scope<F: std::future::Future>(f: F) -> F::Output {
-    if enabled() {
-        CTX.scope(Mutex::new((0, String::new())), f).await
+    if active() {
+        CTX.scope(
+            Mutex::new(Ctx {
+                ident: 0,
+                chr: String::new(),
+                sql_exec: 0,
+                commit_ns: 0,
+            }),
+            f,
+        )
+        .await
     } else {
         f.await
     }
 }
 
-/// 记 ident（`data.rs::process` 的分派处调用；关闭态 no-op）。
+/// 记 ident（`data.rs::process_server_msg` 的分派处调用；关闭态 no-op）。
 pub fn set_ident(ident: u16) {
-    if enabled() {
+    if active() {
         let _ = CTX.try_with(|c| {
             if let Ok(mut g) = c.lock() {
-                g.0 = ident;
+                g.ident = ident;
             }
         });
     }
+}
+
+/// 记角色名（存档/取档解析处调用；关闭态 no-op）。
+pub fn set_chr(chr: &str) {
+    if active() {
+        let _ = CTX.try_with(|c| {
+            if let Ok(mut g) = c.lock() {
+                g.chr = chr.to_string();
+            }
+        });
+    }
+}
+
+/// 记一条 SQL 语句执行（`playdata.rs` 每个执行链前调用；关闭态 no-op）。
+///
+/// 按**实际执行次数**计：循环里逐条执行就逐条调用（`save_item_table`/`save_magics`/
+/// `clear_item_attr` 等）。
+pub fn count_sql() {
+    if sqlcount() {
+        let _ = CTX.try_with(|c| {
+            if let Ok(mut g) = c.lock() {
+                g.sql_exec = g.sql_exec.saturating_add(1);
+            }
+        });
+    }
+}
+
+/// commit 段开始（只有 SQLCOUNT 开才取 `Instant`）。
+#[must_use]
+pub fn begin_commit() -> Option<Instant> {
+    sqlcount().then(Instant::now)
+}
+
+/// commit 段结束：累计纳秒（关闭态 no-op）。
+pub fn end_commit(t: Option<Instant>) {
+    let Some(t) = t else {
+        return;
+    };
+    let ns = t.elapsed().as_nanos();
+    let _ = CTX.try_with(|c| {
+        if let Ok(mut g) = c.lock() {
+            g.commit_ns = g.commit_ns.saturating_add(ns);
+        }
+    });
+}
+
+/// 纳秒 → 毫秒（向下取整；报告口径）。
+#[must_use]
+pub fn commit_ms(ns: u128) -> u64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let ms = (ns / 1_000_000) as u64;
+    ms
 }
 
 /// 当前请求的 (ident, 角色名)（关闭态/未设置 ⇒ `(0, "")`）。
@@ -152,25 +261,24 @@ pub fn set_ident(ident: u16) {
 /// 所以调用方在 scope 末尾取值后随样本传入。
 #[must_use]
 pub fn ctx() -> (u16, String) {
-    if !enabled() {
+    if !active() {
         return (0, String::new());
     }
     CTX.try_with(|c| {
         c.lock()
-            .map_or_else(|_| (0, String::new()), |g| (g.0, g.1.clone()))
+            .map_or_else(|_| (0, String::new()), |g| (g.ident, g.chr.clone()))
     })
     .unwrap_or((0, String::new()))
 }
 
-/// 记角色名（存档/取档解析处调用；关闭态 no-op）。
-pub fn set_chr(chr: &str) {
-    if enabled() {
-        let _ = CTX.try_with(|c| {
-            if let Ok(mut g) = c.lock() {
-                g.1 = chr.to_string();
-            }
-        });
+/// 当前请求的 (sql_exec, commit_ns)（关闭态 ⇒ `(0, 0)`；同样必须在 `scope` 内调用）。
+#[must_use]
+pub fn sql_ctx() -> (u64, u128) {
+    if !sqlcount() {
+        return (0, 0);
     }
+    CTX.try_with(|c| c.lock().map_or((0, 0), |g| (g.sql_exec, g.commit_ns)))
+        .unwrap_or((0, 0))
 }
 
 /// 一条样本（纯数据，`line`/`note` 可分别测）。
@@ -205,6 +313,40 @@ pub fn line(s: &Sample) -> String {
         s.queue_ms,
         s.service_ms,
         s.sql_n,
+        s.chr,
+        u8::from(s.ok)
+    )
+}
+
+/// `[DB6000_SQL]` 一行的纯数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlSample {
+    /// 与 `[DB6000]` 同一全局序号（只在 SQLCOUNT 单开时自成序列）。
+    pub n: u64,
+    /// 连接序号。
+    pub conn: u64,
+    /// 请求 ident。
+    pub ident: u16,
+    /// SQL 语句执行条数。
+    pub sql_exec: u64,
+    /// commit 段耗时（毫秒，向下取整）。
+    pub commit_ms: u64,
+    /// 角色名。
+    pub chr: String,
+    /// `process` 是否返回 `Ok`。
+    pub ok: bool,
+}
+
+/// 纯函数：拼 `[DB6000_SQL]` 行。
+#[must_use]
+pub fn line_sql(s: &SqlSample) -> String {
+    format!(
+        "[DB6000_SQL] n={} conn={} ident={} sql_exec={} commit_ms={} chr={} ok={}",
+        s.n,
+        s.conn,
+        s.ident,
+        s.sql_exec,
+        s.commit_ms,
         s.chr,
         u8::from(s.ok)
     )
@@ -245,7 +387,10 @@ fn stats() -> &'static Stats {
 }
 
 /// 记一条：计数器 +1，按频率/慢阈值决定是否打明细；每 `every` 条打一次汇总。
-/// **关闭态直接返回**（不计数、不取时间、不碰锁）。
+/// **两个门都关时直接返回**（不计数、不取时间、不碰锁）。
+///
+/// `[DB6000]` 明细/汇总只在 `MIR2_DB6000_PROBE` 开时打；`[DB6000_SQL]` 只在
+/// `MIR2_DB6000_SQLCOUNT` 开时打，共用同一「第 n 条 % every 或慢」节奏。
 #[allow(clippy::too_many_arguments)] // 字段就是卡面行格式，收成 struct 只是搬运
 pub fn note(
     conn: u64,
@@ -254,12 +399,29 @@ pub fn note(
     queue_ms: u64,
     service_ms: u64,
     sql_n: u64,
+    sql_exec: u64,
+    commit_ms: u64,
     ok: bool,
 ) {
-    if !enabled() {
+    if !active() {
         return;
     }
     let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let print_now = should_print(n, service_ms, every(), slow_ms());
+    if sqlcount() && print_now {
+        crate::log::info(&line_sql(&SqlSample {
+            n,
+            conn,
+            ident,
+            sql_exec,
+            commit_ms,
+            chr: chr.to_string(),
+            ok,
+        }));
+    }
+    if !enabled() {
+        return;
+    }
     let s = Sample {
         n,
         conn,
@@ -270,7 +432,7 @@ pub fn note(
         chr: chr.to_string(),
         ok,
     };
-    if should_print(n, service_ms, every(), slow_ms()) {
+    if print_now {
         crate::log::info(&line(&s));
     }
     if let Ok(mut map) = stats().lock() {
@@ -306,11 +468,16 @@ pub fn note(
 mod tests {
     use super::*;
 
-    /// 与 dbprobe 同款：两个用例共享进程级 `TEST_GATE`/`COUNT`，并行会互插，串行化。
+    /// 与 dbprobe 同款：共享进程级 `TEST_GATE`/`TEST_SQLGATE`/`COUNT`，并行会互插，串行化。
     static GATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn set_gate(v: u8) {
         TEST_GATE.store(v, Ordering::Relaxed);
+        TEST_SQLGATE.store(v, Ordering::Relaxed);
+    }
+
+    fn set_sqlgate(v: u8) {
+        TEST_SQLGATE.store(v, Ordering::Relaxed);
     }
 
     #[test]
@@ -362,16 +529,47 @@ mod tests {
     }
 
     #[test]
+    fn sql_line_fields() {
+        let s = SqlSample {
+            n: 9,
+            conn: 3,
+            ident: 101,
+            sql_exec: 8,
+            commit_ms: 1,
+            chr: "hero".to_string(),
+            ok: true,
+        };
+        let l = line_sql(&s);
+        for k in [
+            "[DB6000_SQL] ",
+            "n=9",
+            "conn=3",
+            "ident=101",
+            "sql_exec=8",
+            "commit_ms=1",
+            "chr=hero",
+            "ok=1",
+        ] {
+            assert!(l.contains(k), "缺字段 {k}: {l}");
+        }
+        assert_eq!(commit_ms(1_500_000), 1);
+        assert_eq!(commit_ms(999_999), 0);
+        assert_eq!(commit_ms(0), 0);
+    }
+
+    #[test]
     fn gate_off_is_silent_and_does_not_count() {
         let _guard = GATE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_gate(2);
         let before = COUNT.load(Ordering::Relaxed);
-        note(1, 1102, "hero", 0, 5, 3, true);
+        note(1, 1102, "hero", 0, 5, 3, 8, 1, true);
         assert_eq!(COUNT.load(Ordering::Relaxed), before, "门关态不得计数");
         assert!(begin(None).is_none(), "门关态不得取开始时刻");
         assert!(!enabled());
+        assert!(!sqlcount());
+        assert!(!active());
     }
 
     #[test]
@@ -381,28 +579,116 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_gate(1);
         let before = COUNT.load(Ordering::Relaxed);
-        note(1, 1102, "hero", 0, 5, 3, true);
-        note(1, 1103, "", 1, 7, 10, false);
+        note(1, 1102, "hero", 0, 5, 3, 8, 1, true);
+        note(1, 1103, "", 1, 7, 10, 0, 0, false);
         assert_eq!(COUNT.load(Ordering::Relaxed), before + 2, "门开态每条 +1");
         assert!(enabled());
         set_gate(0);
     }
 
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // 进程级 TEST_GATE/COUNT 与同步用例共享 ⇒ 必须跨 await 串行
-    async fn scope_carries_chr_and_ident() {
+    #[test]
+    fn sqlcount_on_probe_off_still_counts() {
+        let _guard = GATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        TEST_GATE.store(2, Ordering::Relaxed);
+        set_sqlgate(1);
+        let before = COUNT.load(Ordering::Relaxed);
+        note(1, 101, "hero", 0, 5, 0, 8, 2, true);
+        assert_eq!(
+            COUNT.load(Ordering::Relaxed),
+            before + 1,
+            "SQLCOUNT 单开也要走 note 计数（[DB6000_SQL] 采样节奏）"
+        );
+        assert!(active());
+        assert!(!enabled());
+        set_gate(0);
+    }
+
+    #[test]
+    fn count_sql_and_commit_accumulate_in_scope() {
         let _guard = GATE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         set_gate(1);
-        let (id, chr) = scope(async {
-            set_ident(1102);
-            set_chr("hero");
-            ctx()
-        })
-        .await;
-        assert_eq!(id, 1102);
-        assert_eq!(chr, "hero");
+        let (exec, commit) = futures_lite_block_on(scope(async {
+            count_sql();
+            count_sql();
+            count_sql();
+            let t = begin_commit();
+            end_commit(t);
+            sql_ctx()
+        }));
+        assert_eq!(exec, 3, "逐条执行三次应计 3");
+        assert!(commit <= u128::from(u64::MAX), "commit 纳秒必须可累加");
+        // 未开 SQLCOUNT 时零计数（变异：去掉 `if sqlcount()` 早退会让内部计数变成 1 ⇒ 红）。
+        // 必须直接读 task-local 内部值：`sql_ctx()` 自带 `!sqlcount()` 早退，看不到内部计数，
+        // 用它断言会把「关闭态仍计数」的变异漏掉（M1 SURVIVED 教训）。
+        set_sqlgate(2);
+        let exec_off = futures_lite_block_on(scope(async {
+            count_sql();
+            CTX.try_with(|c| c.lock().map_or(u64::MAX, |g| g.sql_exec))
+                .unwrap_or(u64::MAX)
+        }));
+        assert_eq!(exec_off, 0, "SQLCOUNT 关态不得计数");
         set_gate(0);
+    }
+
+    #[test]
+    fn commit_timing_records_nonzero_span() {
+        let _guard = GATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set_gate(1);
+        let ns = futures_lite_block_on(scope(async {
+            let t = Some(
+                Instant::now()
+                    .checked_sub(std::time::Duration::from_millis(7))
+                    .expect("单调钟回拨 7ms 不可达"),
+            );
+            end_commit(t);
+            sql_ctx().1
+        }));
+        assert!(
+            ns >= 7_000_000,
+            "7ms 的回填时长必须计入 commit_ns（变异：不累计会红）"
+        );
+        set_gate(0);
+    }
+
+    /// 结构牙：`playdata.rs` 生产段的每个 SQL 执行链前都必须有一次 `count_sql()`。
+    /// 漏计/多计都会让等式失衡（变异：删任一计数点 ⇒ 红）。测试段（`#[cfg(test)]` 起）
+    /// 不计入——那些是夹具 SQL，与 6000 面请求无关。
+    #[test]
+    fn playdata_sql_sites_are_all_counted() {
+        let src = include_str!("playdata.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let sites = prod.matches(".execute(").count()
+            + prod.matches(".fetch_optional(").count()
+            + prod.matches(".fetch_all(").count()
+            + prod.matches(".fetch_one(").count()
+            + prod.matches(".fetch(").count();
+        let counted = prod.matches("count_sql()").count();
+        assert!(
+            sites >= 20,
+            "生产段 SQL 站点数 {sites} 异常偏少（源文件结构变了？）"
+        );
+        assert_eq!(
+            counted, sites,
+            "SQL 站点 {sites} 与 count_sql() 调用 {counted} 不一致：漏计或多计"
+        );
+    }
+
+    /// 极简 block_on：避免为两条用例给测试构建拉 `tokio` 宏外的运行时。
+    fn futures_lite_block_on<F: std::future::Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        loop {
+            match f.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(v) => return v,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
     }
 }

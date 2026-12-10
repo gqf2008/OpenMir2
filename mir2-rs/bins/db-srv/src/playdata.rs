@@ -204,6 +204,7 @@ async fn get_magic_record(
     d: &mut CharacterData,
 ) -> Result<()> {
     d.magic = Some(vec![Some(MagicRcd::default()); MAGIC_SLOTS]);
+    crate::db6000probe::count_sql();
     let rows = sqlx::query("SELECT * FROM characters_magic WHERE PlayerId=?")
         .bind(player_id)
         .fetch_all(&mut *conn)
@@ -260,6 +261,7 @@ async fn get_item_slots(
     let mut items: Vec<Option<ServerUserItem>> = vec![None; slots];
     let mut read_failed = false;
     {
+        crate::db6000probe::count_sql();
         let mut rows = sqlx::query(&sql).bind(player_id).fetch(&mut *conn);
         loop {
             let row = match rows.try_next().await {
@@ -324,6 +326,7 @@ async fn query_item_attr(
         return Ok(());
     }
     let joined = make_indexes.join(",");
+    crate::db6000probe::count_sql();
     let rows =
         sqlx::query("SELECT * FROM characters_item_attr WHERE PlayerId=? and MakeIndex in (?)")
             .bind(player_id)
@@ -354,6 +357,7 @@ async fn get_player_status(
     player_id: i64,
     d: &mut CharacterData,
 ) -> Result<()> {
+    crate::db6000probe::count_sql();
     let row = sqlx::query("SELECT * FROM characters_status WHERE PlayerId=?")
         .bind(player_id)
         .fetch_optional(&mut *conn)
@@ -378,13 +382,16 @@ async fn get_record(
     if player_id == 0 {
         return Ok(None);
     }
+    crate::db6000probe::count_sql();
     let Some(mut data) = get_chr_record(conn, player_id).await? else {
         // C# 此处 `humanRcd.Data` 为 null，紧接着 `.ChrName` NRE ⇒ 上层 catch 返回 false。
         return Ok(None);
     };
     let mut info = CharacterDataInfo::csharp_new();
     info.header.set_name(data.chr_name.clone());
+    crate::db6000probe::count_sql();
     data.abil = Some(get_abil_record(conn, player_id).await?);
+    crate::db6000probe::count_sql();
     get_bonus_abil_record(conn, player_id, &mut data).await?;
     get_magic_record(conn, player_id, &mut data).await?;
     data.hum_items = Some(get_item_slots(conn, player_id, "characters_item", HUM_ITEM_SLOTS).await);
@@ -432,6 +439,7 @@ async fn save_characters(
     d: &CharacterData,
     abil: &Ability,
 ) -> Result<()> {
+    crate::db6000probe::count_sql();
     sqlx::query(SAVE_CHARACTERS_SQL)
         .bind(i32::from(d.server_index))
         .bind(d.account.as_deref())
@@ -482,6 +490,7 @@ async fn save_characters(
 
 /// C# `PlayDataStorage.SaveAblity`（`Ac = @Ac` 绑的是 `Level`，既有 bug）。
 async fn save_ablity(conn: &mut MySqlConnection, player_id: i64, abil: &Ability) -> Result<()> {
+    crate::db6000probe::count_sql();
     sqlx::query(
         "UPDATE characters_ablity SET Level = ?,Ac = ?, Mac = ?, Dc = ?, Mc = ?, Sc = ?, Hp = ?, Mp = ?, MaxHP = ?, MAxMP = ?, Exp = ?, MaxExp = ?, Weight = ?, MaxWeight = ?, WearWeight = ?,MaxWearWeight = ?, HandWeight = ?, MaxHandWeight = ?,ModifyTime=now() WHERE PlayerId = ?",
     )
@@ -516,6 +525,7 @@ async fn save_ablity(conn: &mut MySqlConnection, player_id: i64, abil: &Ability)
 /// 与 [`save_ablity`] 同列、同值（含 `Ac = Level` 的既有 bug），只是语句形态为 INSERT ——
 /// `Add` 兜底建角路径旧实现误用 UPDATE，新角色没有行 ⇒ 影响 0 行，整表字段永不落库（G-20）。
 async fn create_ablity(conn: &mut MySqlConnection, player_id: i64, abil: &Ability) -> Result<()> {
+    crate::db6000probe::count_sql();
     sqlx::query(
         "INSERT INTO characters_ablity (PlayerId, Level, Ac, Mac, Dc, Mc, Sc, Hp, Mp, MaxHP, MAxMP, Exp, MaxExp, Weight, MaxWeight, WearWeight,MaxWearWeight, HandWeight, MaxHandWeight) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -591,6 +601,7 @@ async fn clear_item_attr(
         let sql = format!(
             "UPDATE characters_item_attr SET MakeIndex=0,VALUE0=0,VALUE1=0,VALUE2=0,VALUE3=0,VALUE4=0,VALUE5=0,VALUE6=0,VALUE7=0,VALUE8=0,VALUE9=0,VALUE10=0,VALUE11=0,VALUE12=0,VALUE13=0 WHERE PlayerId={player_id} AND MakeIndex ={mk};"
         );
+        crate::db6000probe::count_sql();
         sqlx::query(&sql)
             .execute(&mut *conn)
             .await
@@ -626,6 +637,7 @@ async fn update_item_attr(
             desc[0], desc[1], desc[2], desc[3], desc[4], desc[5], desc[6], desc[7], desc[8],
             desc[9], desc[10], desc[11], desc[12], desc[13], item.make_index
         );
+        crate::db6000probe::count_sql();
         sqlx::query(&sql)
             .execute(&mut *conn)
             .await
@@ -652,6 +664,7 @@ async fn save_item_table(
         let sql = format!(
             "UPDATE {table} SET Position = ?, MakeIndex = 0, StdIndex = 0, Dura = 0, DuraMax = 0 WHERE PlayerId = ? AND Position = ? AND MakeIndex = ? AND StdIndex = ?;"
         );
+        crate::db6000probe::count_sql();
         sqlx::query(&sql)
             .bind(i32::try_from(i).unwrap_or(i32::MAX))
             .bind(player_id)
@@ -677,6 +690,7 @@ async fn save_item_table(
         let sql = format!(
             "UPDATE {table} SET Position = ?, MakeIndex =?, StdIndex = ?, Dura = ?, DuraMax = ? WHERE PlayerId = ? AND Position = ?;"
         );
+        crate::db6000probe::count_sql();
         sqlx::query(&sql)
             .bind(i32::try_from(i).unwrap_or(i32::MAX))
             .bind(c.make_index)
@@ -702,6 +716,7 @@ async fn save_magics(
     player_id: i64,
     magic: &[Option<MagicRcd>],
 ) -> Result<()> {
+    crate::db6000probe::count_sql();
     sqlx::query("DELETE FROM characters_magic WHERE PlayerId=?")
         .bind(player_id)
         .execute(&mut *conn)
@@ -717,6 +732,7 @@ async fn save_magics(
             m.mag_idx, m.level, m.tran_point
         );
         // C# 这些 INSERT 在 try 内、失败只打日志，不冒泡。
+        crate::db6000probe::count_sql();
         if let Err(e) = sqlx::query(&sql).execute(&mut *conn).await {
             log::error(&format!("[Exception] PlayDataStorage.SaveMagics: {e:#}"));
         }
@@ -730,6 +746,7 @@ async fn save_bonusability(
     player_id: i64,
     b: &NakedAbility,
 ) -> Result<()> {
+    crate::db6000probe::count_sql();
     sqlx::query(
         "UPDATE characters_bonusability SET AC=?, MAC=?, DC=?, MC=?, SC=?, HP=?, MP=?, HIT=?, SPEED=?, RESERVED=? WHERE PlayerId=?",
     )
@@ -760,6 +777,7 @@ async fn save_status(conn: &mut MySqlConnection, player_id: i64, status: &[u16])
         let _ = write!(sql, "Status{i}=?");
     }
     sql.push_str(" WHERE PlayerId=?;");
+    crate::db6000probe::count_sql();
     let mut q = sqlx::query(&sql);
     for i in 0..STATUS_SLOTS {
         q = q.bind(i32::from(status.get(i).copied().unwrap_or(0)));
@@ -875,7 +893,11 @@ async fn save_record(
             );
         }
     }
-    if let Err(e) = tx.commit().await {
+    // 卡 `openmir2-db6000-sql-commit-count`：只包 commit 段计时，事务边界/错误语义不变。
+    let commit_t = crate::db6000probe::begin_commit();
+    let commit_res = tx.commit().await;
+    crate::db6000probe::end_commit(commit_t);
+    if let Err(e) = commit_res {
         log::error(&format!(
             "[Exception] PlayDataStorage.SaveRecord 提交失败: {e:#}"
         ));
@@ -897,6 +919,7 @@ async fn create_characters(conn: &mut MySqlConnection, info: &CharacterDataInfo)
         return Ok(0);
     };
     let abil = d.abil.clone().unwrap_or_default();
+    crate::db6000probe::count_sql();
     let res = sqlx::query(
         "insert into characters (ServerIndex, LoginID, ChrName, MapName, CX, CY, Level, Dir, Hair, Sex, Job, Gold, GamePoint, HomeMap, \
          HomeX, HomeY, PkPoint, ReLevel, AttatckMode, FightZoneDieCount, BodyLuck, IncHealth,IncSpell, IncHealing, CreditPoint, BonusPoint, \
@@ -958,6 +981,7 @@ async fn create_ablity_status(
     if let Err(e) = create_ablity(conn, player_id, &d.abil.clone().unwrap_or_default()).await {
         log::error(&format!("[Exception] PlayDataStorage.CreateAblity: {e:#}"));
     }
+    crate::db6000probe::count_sql();
     if let Err(e) = sqlx::query(
         "INSERT INTO characters_status (PlayerId, Status0, Status1, Status2, Status3, Status4, Status5, Status6, Status7, Status8, Status9, Status10, Status11, Status12, Status13, Status14, Status15) VALUES (?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);",
     )
@@ -1001,6 +1025,7 @@ pub(crate) async fn create_item_attr(
     // C# 用 string.Join 把多条语句拼成一个多语句命令执行；这里在同一连接/事务上
     // 逐条按序执行，语句集合与顺序一致（失败时已执行的语句保留，与多语句批处理同口径）。
     for sql in statements {
+        crate::db6000probe::count_sql();
         sqlx::query(&sql)
             .execute(&mut *conn)
             .await
@@ -1025,6 +1050,7 @@ async fn create_empty_items(
     );
     let mut items: Vec<Option<ServerUserItem>> = Vec::new();
     for pos in 0..count {
+        crate::db6000probe::count_sql();
         match sqlx::query(&sql)
             .bind(player_id)
             .bind(pos)
