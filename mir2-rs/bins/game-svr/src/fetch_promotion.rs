@@ -25,7 +25,7 @@
 
 use std::collections::VecDeque;
 
-/// `WorldServer.cs:501`：`FailCount >= 50` ⇒ 记失败并踢回（外层 50ms 轮询、内置 200ms 门 ⇒ ≈10s）。
+/// `WorldServer.cs:619`：`FailCount >= 50` ⇒ 记失败并踢回（外层 50ms 轮询、内置 200ms 门 ⇒ ≈10s）。
 pub const FAIL_COUNT_LIMIT: u16 = 50;
 /// `PlayerDataService.cs:140`：`QueryCount >= 60` ⇒ 放弃（注释写「60秒后放弃」，即读档轮询 60 次）。
 pub const QUERY_COUNT_LIMIT: u16 = 60;
@@ -37,13 +37,13 @@ pub const ORACLE_PROMOTE_INTERVAL_MS: i64 = 500;
 /// 「60 次调用」判据，放弃窗只有 ≈12s，短于 DB 串行回包 ~20s（F 窗 wF-02：818 条 distinct 在
 /// 回包到达前被判死）。按**实测墙钟**对齐 oracle 的 30s；忠实档仍按 [`QUERY_COUNT_LIMIT`] 计数。
 pub const GIVEUP_BUDGET_MS: i64 = QUERY_COUNT_LIMIT as i64 * ORACLE_PROMOTE_INTERVAL_MS;
-/// `WorldServer.cs:488`：`(GetTickCount() - ProcessLoadPlayTick) > 200` ⇒ 本拍才扫待开人列表。
+/// `WorldServer.cs:600`：`(GetTickCount() - ProcessLoadPlayTick) > 200` ⇒ 本拍才扫待开人列表。
 pub const PROCESS_HUMANS_INTERVAL_MS: i64 = 200;
 /// 忠实档每次调用出队条数（`ProcessQueryQueue` 一次 `TryDequeue`）。
 ///
 /// 注意 cadence：`CharacterDataProcessor` 是 **500ms** 定时器（`CharacterDataProcessor.cs:10`），
 /// 即 oracle 提升吞吐 ≈ **2 条/s**（成功支双出队再丢一条 ⇒ 净 ≈1 条/s）；`UserProcessor` 是 50ms
-/// 定时器 + `>200ms` 门（`WorldServer.cs:488`）⇒ `FailCount-50` ≈ 12.5s。这就是 1000 在途窗里
+/// 定时器 + `>200ms` 门（`WorldServer.cs:600`）⇒ `FailCount-50` ≈ 12.5s。这就是 1000 在途窗里
 /// 991 条失败的算术来源。
 pub const FAITHFUL_DRAIN_PER_CALL: usize = 1;
 /// 容量档：一次调用把队列排空（登记偏离；配合 `drop_next_on_success=false`）。
@@ -226,7 +226,7 @@ impl QueryQueue {
     }
 }
 
-/// `UserOpenInfo`（`WorldServer.cs:501-529` 用的待开人条目）；`K` = 宿主的不透明键（chr/socket 等）。
+/// `UserOpenInfo`（`WorldServer.cs:612-643` 用的待开人条目）；`K` = 宿主的不透明键（chr/socket 等）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingOpen<K> {
     pub key: K,
