@@ -1363,8 +1363,10 @@ P0 的适配器（`crates/world-bevy/src/components.rs` 的 `adapters` 模块）
 >   「刷全部」无牙、facade 侧 archetype 不刷新 StageQueries latent、`EntityAccess` 读/写枚举
 >   残留、patch 写集声明不实、牙注释不精确）；P6b F-1/F-2（trace 非交付 head 产出、
 >   `merchant_goods_count` 第二份实现）；A2 F-1/F-2/F-3（`whitelist.md` 旧符号、设计件 §2.1
->   悬空引用、`try_step_impl` 可见性待收口卡确认）；P7 F1/F2/F3（refresh_views 独立牙口径、
->   历史段落标注、`tick.rs` 写集外 1 行 doc 注释）。
+>   悬空引用、`try_step_impl` 可见性待收口卡确认）；P7 F1/F2 已于 `83f94198b` 修正
+>   （refresh_views 独立牙口径见上节「独立牙（review f6f410d3 F1 更正）」、历史段落已加
+>   「历史快照」标注）；P7 F3（`tick.rs` 写集外 1 行 doc 注释）已由 Leader 在 P7
+>   merge_result 的 pending 中显式接受。
 > - **S5 未做**：`crates/world` 删除**尚未执行**，等 Owner 授权原文后再开工（写集越界项见下节
 >   「S5 的写集越界提醒」）。
 
