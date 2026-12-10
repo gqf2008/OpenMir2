@@ -65,7 +65,7 @@
 //! 全仓**没有任何** `MapItem.ItemId = …` 赋值点（`MapItem.cs:41` 的
 //! `// this.ItemId = M2Share.ActorMgr.GetNextIdentity();` 是注释掉的），而
 //! `Envir.AddItemToMap` 第一行就是 `if (mapItem.ItemId == 0) return false;`
-//! （`Envirnoment.cs:88-92`）⇒ `DropItemDown` 造出的 `MapItem.ItemId` 恒 0 ⇒ 加地图恒失败 ⇒
+//! （`Envirnoment.cs:88` 的 `AddItemToMap`）⇒ `DropItemDown` 造出的 `MapItem.ItemId` 恒 0 ⇒ 加地图恒失败 ⇒
 //! `ClientDropItem` 对普通物品**恒**回 `SM_DROPITEM_FAIL`（背包不动）。这是 oracle 的既有形态，
 //! **Rust 1:1 复刻**（不是本片引入的差异；登记见 whitelist T-19）。拾取则不受影响：地面物品是
 //! 以「已存在于格子、且 `ItemId != 0`」为前提进入 `GetItem` 的。
@@ -947,7 +947,7 @@ pub fn drop_item(
                             state.item_list[i].dura = nd;
                         }
                         let scatter = i32::from(ctx.drop_item_rage).min(3);
-                        // `PlayObject.Operate.cs:251`：`DropItemDown(userItem, dropWide, false, 0, ActorId)`
+                        // `PlayObject.Operate.cs:292`：`DropItemDown(userItem, dropWide, false, 0, ActorId)`
                         // ⇒ itemOfCreat=0（`mapItem.OfBaseObject`），dropCreat=ActorId。
                         if let Some(p) = drop_item_down(ctx, map, &item, 0, ctx.actor_id, scatter) {
                             state.item_list.remove(i);
@@ -1930,7 +1930,7 @@ mod tests {
     }
 
     /// **复验 F6**：P21 的 `DropItemDown` 必须补 StdMode 45 的 `Random(Shape)` 抽数
-    /// （`BaseObject.cs:557-560` → `M2Share.cs:524-527`），即使 `AddItemToMap` 恒失败、
+    /// （`BaseObject.cs:557-560` → `Envirnoment.cs:88` 的 `AddItemToMap`），即使 `AddItemToMap` 恒失败、
     /// 结果不可观测——它推进全局 RNG 流水。
     ///
     /// 牙：删掉 `drop_item_down_p21` 里的 `if std_mode == 45` 抽数 ⇒ 第一条断言必红；
