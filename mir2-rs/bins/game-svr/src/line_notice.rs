@@ -1,7 +1,7 @@
 //! 逐玩家**滚动公告**下发（oracle `WorldServer.cs:669-696`）的宿主等价物
 //! —— 世界 tick 扩容首批（T3）· ③。
 //!
-//! oracle 链（`ProcessPlayObjectData`，`WorldServer.cs:625-670`，每玩家自己的 `RunTime` 门内）：
+//! oracle 链（`ProcessPlayObjectData`，`WorldServer.cs:754-798`，每玩家自己的 `RunTime` 门内）：
 //!
 //! ```text
 //! if ((now - playObject.ShowLineNoticeTick) > Config.ShowLineNoticeTime) {
@@ -119,7 +119,7 @@ pub fn roll(
     frame
 }
 
-/// `WorldServer.cs:672-690` 的 `lineNoticeMsg` → 帧（`SysMsg(…, Notice)` 等价物）。
+/// `WorldServer.cs:801-813` 的 `lineNoticeMsg` → 帧（`SysMsg(…, Notice)` 等价物）。
 ///
 /// 先按首字符 `R`/`G`/`B` 剥离并选色（`WordServer.cs:674-689`），再走
 /// `BaseObject.SysMsg`（`BaseObject.cs:1588-1685`）的 `MsgType.Notice` 分支。
@@ -174,7 +174,7 @@ fn sys_msg_notice(s: &str, color: u8, cfg: &LineNoticeCfg, actor_id: i32) -> Opt
                 &crate::enter::gbk(&text),
             ))
         }
-        // `'{'`：屏幕居中公告（`BaseObject.cs:1624-1636`）。
+        // `'{'`：屏幕居中公告（`BaseObject.cs:1620-1630`）。
         Some(b'{') => {
             let (inner, rest) = mir2_shared::hutil32::arrest_string_ex_ref(s, '{', '}');
             let inner = arrest_value(inner);
@@ -354,7 +354,7 @@ mod tests {
     }
 
     /// `R`/`G`/`B` 前缀被剥离用于选色，剩余走 `SysMsg` 的 default 支 ⇒ `SM_SYSMESSAGE`
-    /// （`BaseObject.cs:1673-1683`），色取 `Config.Red/Green/BlueMsgFColor`。
+    /// （`BaseObject.cs:1663-1678`），色取 `Config.Red/Green/BlueMsgFColor`。
     #[test]
     fn build_frame_rgb_prefix_selects_sysmessage_color() {
         let b = build_frame("R红色公告", &cfg(), 5).expect("应出帧");
@@ -400,10 +400,10 @@ mod tests {
         );
     }
 
-    /// **`'{'` 居中公告支**（`BaseObject.cs:1624-1636`）：`ArrestStringEx(s,'{','}')` 取内层，
+    /// **`'{'` 居中公告支**（`BaseObject.cs:1620-1630`）：`ArrestStringEx(s,'{','}')` 取内层，
     /// 再**逐段** `GetValidStrCap(str, ref {fColor,bColor,nTime}, ',')`（`str` 逐段递进），
     /// 出 `SendMsg(RM_MOVEMESSAGE, 1, f, b, nTime, sMsg)` ⇒ `SM_MOVEMESSAGE`，
-    /// `Tag = nTime`、`Series = 1`（`PlayObject.Message.cs:1727` 的 `RM_MOVEMESSAGE` 支）。
+    /// `Tag = nTime`、`Series = 1`（`PlayObject.Message.cs:1726-1727` 的 `RM_MOVEMESSAGE` 支）。
     #[test]
     fn build_frame_brace_is_centered_move_message_with_time() {
         // 内层 `9,13,7` ⇒ fColor=9、bColor=13、nTime=7；`}` 之后为文本。
