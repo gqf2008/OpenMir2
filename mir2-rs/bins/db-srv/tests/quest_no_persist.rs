@@ -5,7 +5,7 @@
 //!
 //! | 事实 | oracle 锚 |
 //! | --- | --- |
-//! | MySQL 存档 `UPDATE characters SET …` 的**列清单无任务列** | `src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Save.cs:85-88`（`SaveRecord` `:82`，四条 `AppendLine` 自 `:85` 起，`WHERE ID` 在 `:88`） |
+//! | MySQL 存档 `UPDATE characters SET …` 的**列清单无任务列** | `src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Save.cs:82-88`（`SaveRecord` `:82`，四条 `AppendLine` 自 `:85` 起，`WHERE ID` 在 `:88`） |
 //! | `SaveQuest` **只 `DELETE FROM characters_quest`，从不 INSERT** | `src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Save.cs:493`（DELETE `:495`） |
 //! | `SaveQuest` **全仓无调用点**（唯一下文是自身的异常日志 `:505`） | 同上 |
 //! | MySQL 读档 `GetChrRecord` = `SELECT * FROM characters WHERE ID=@ID`，**不读任务数组** | `src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Query.cs:192`（SQL `:194`） |
