@@ -57,7 +57,7 @@
 //!   mir2-rs/tests/parity/m3/fixtures/feature_vectors.json
 //! ```
 
-/// `HUtil32.MakeWord(byte low, byte high)`（`src/OpenMir2/HUtil32.cs:61`）= `(ushort)(high << 8 | low)`。
+/// `HUtil32.MakeWord(byte low, byte high)`（`src/OpenMir2/HUtil32.cs:67`）= `(ushort)(high << 8 | low)`。
 ///
 /// **参数序是（低字节, 高字节）**——oracle 里 `MakeWord(raceImg, weapon)` 得到的是 `weapon << 8 | raceImg`。
 #[must_use]
@@ -65,7 +65,7 @@ pub const fn make_word(low: u8, high: u8) -> u16 {
     ((high as u16) << 8) | (low as u16)
 }
 
-/// `HUtil32.MakeLong(ushort lowPart, ushort highPart)`（`src/OpenMir2/HUtil32.cs:56`）= `lowPart | highPart << 16`。
+/// `HUtil32.MakeLong(ushort lowPart, ushort highPart)`（`src/OpenMir2/HUtil32.cs:62`）= `lowPart | highPart << 16`。
 #[must_use]
 pub const fn make_long(low: u16, high: u16) -> i32 {
     ((high as i32) << 16) | (low as i32)
@@ -91,9 +91,9 @@ pub const fn make_human_feature(race_img: u8, dress: u8, weapon: u8, hair: u8) -
 }
 
 /// `M2Share.MakeMonsterFeature(byte raceImg, byte weapon, ushort appr)`
-/// （`src/M2Server/M2Share.cs:1960`）：`MakeLong(MakeWord(raceImg, weapon), appr)`。
+/// （`src/M2Server/M2Share.cs:1960-1962`）：`MakeLong(MakeWord(raceImg, weapon), appr)`。
 ///
-/// 怪物的 `GetFeature()`（`BaseObject.Base.cs:911`）/`GetFeatureToLong()`（`BaseObject.cs:1487`）
+/// 怪物的 `GetFeature()`（`BaseObject.Base.cs:911`）/GetFeatureToLong()（`BaseObject.cs:1487`）
 /// 都走它；输入全部来自 `MonsterInfo.RaceImg` / `MonsterInfo.Appr` 与
 /// `cert.MonsterWeapon = HUtil32.LoByte(monster.MP)`（`WorldServer.MonGen.cs:902`）。
 ///
