@@ -70,6 +70,8 @@
   powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -StackKind oracle -StackRoot E:/tmp/conformance/csharp-root -Port 17000 -Tiers 20 -HoldSec 60 -Criteria "login,conn"
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestStackKind  # 栈类型闸门两向自测（无栈）
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestStackLogRead  # 运行中日志读取自测（无栈；持写句柄旧读抛/新读通）
 #>
 param(
   # 档位。**故意用 string 收**（同 tools/e2e/stack_e2e.ps1）：`powershell -File` 下
@@ -140,7 +142,8 @@ param(
   [int]$ChurnJitterMs = 0,
   [int]$ChurnDurationSec = 0,           # 0=跟随 -HoldSec（窗口计划建议 >=2 周期且 >=120s）
   [switch]$SelfTestChurnRc,             # review 614298e4 P2-2 牙：churn PREREQ 不得覆盖稳态 RED（无栈）
-  [switch]$SelfTestAccountNames         # 卡 openmir2-churn-rig-account-name-limit：账号名 4..=12 预检无栈自测（旧前缀红/新前缀绿/长度边界）
+  [switch]$SelfTestAccountNames,        # 卡 openmir2-churn-rig-account-name-limit：账号名 4..=12 预检无栈自测（旧前缀红/新前缀绿/长度边界）
+  [switch]$SelfTestStackLogRead         # 卡 openmir2-loadgate-stacklog-silent-read-catch：运行中日志读取自测（无栈；持写句柄旧读抛/新读通/缺 START 仍红）
 )
 
 $ErrorActionPreference = "Stop"
@@ -197,6 +200,24 @@ function Test-CSharpGameSrvPresent {
     return $false
 }
 
+# 卡 openmir2-loadgate-stacklog-silent-read-catch：读「正被别的进程写」的日志文件。
+#
+# 栈活着时 game-svr 的 stdout 句柄由启动器/ExitWatcher 持有（写访问），[IO.File]::ReadAllText
+# 以 FileShare.Read 打开 ⇒ 共享冲突 IOException。旧实现 `catch { }` 吞异常、按空串判
+# `not_rust_stack` ⇒ 假红（wF-01 现场：LogDir 下 game-svr.out.log 由 ExitWatcher 持句柄）。
+# 这里显式 FileShare.ReadWrite（含 Delete，容忍读取期间文件被轮转/删除）打开；
+# IO 异常**原样抛给调用方**（由它把异常类型+路径写进 detail，再判 not_rust_stack）。
+function Read-SharedLogText([string]$Path) {
+    $share = ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+    try {
+        $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+        try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+    } finally {
+        $fs.Dispose()
+    }
+}
+
 # 栈闸门：C# GameSrv 在跑 ⇒ 不是 Rust 栈；$StartLogPath 非空时才要求日志含 START game-svr
 # （默认空 = 不读日志；部署栈的日志名不统一，卡面要求的那份由调用方显式传）。
 function Get-StackGateResult([bool]$CSharpGameSrvPresent, [string]$StartLogPath) {
@@ -208,7 +229,17 @@ function Get-StackGateResult([bool]$CSharpGameSrvPresent, [string]$StartLogPath)
             return @{ ok = $false; reason = "start_log_missing"; detail = ("缺 start 日志 " + $StartLogPath) }
         }
         $txt = ""
-        try { $txt = [System.IO.File]::ReadAllText($StartLogPath) } catch { }
+        $readError = $null
+        try { $txt = Read-SharedLogText $StartLogPath } catch { $readError = $_ }
+        if ($null -ne $readError) {
+            # 不得静默：异常类型 + 路径进 detail，再按 not_rust_stack fail-closed。
+            # PowerShell 会把 .NET 异常包一层 MethodInvocationException，剥到最内层再取类型（实为 IOException）。
+            $ex = $readError.Exception
+            while ($null -ne $ex.InnerException) { $ex = $ex.InnerException }
+            $etype = $ex.GetType().FullName
+            $emsg = $ex.Message
+            return @{ ok = $false; reason = "not_rust_stack"; detail = ("start 日志读取失败（" + $etype + "）：" + $StartLogPath + "；" + $emsg) }
+        }
         if ($txt -notmatch "START\s+game-svr" -or $txt -match "(?i)GameSrv\.exe") {
             return @{ ok = $false; reason = "not_rust_stack"; detail = "start 日志缺 START game-svr 或出现 GameSrv.exe" }
         }
@@ -1342,6 +1373,71 @@ if ($SelfTestStackKind) {
         exit 1
     }
     Write-Output ("SELFTEST_STACK_KIND GREEN（" + $script:skPass + " 牙全过：进程名互斥 / 生产根与端口属主 / rust 回归四型 / oracle 判定表六支 / 认证标注两向；变异任一分支 ⇒ 对应断言必红）")
+    exit 0
+}
+
+# ---- 卡 openmir2-loadgate-stacklog-silent-read-catch：运行中日志读取自测（无栈；持写句柄/拒绝共享/缺行）----
+if ($SelfTestStackLogRead) {
+    $script:slFails = @()
+    $script:slPass = 0
+    function Assert-Sl([bool]$Cond, [string]$Name, [string]$Detail) {
+        if ($Cond) { $script:slPass++; Write-Output ("SELFTEST_STACKLOG PASS " + $Name) }
+        else { $script:slFails += ($Name + " :: " + $Detail) }
+    }
+    $slDir = Join-Path ([System.IO.Path]::GetTempPath()) ("loadgate-stacklog-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $slDir | Out-Null
+    try {
+        # 场景 A（wF-01 现场形状）：栈活着，启动器/ExitWatcher 持写句柄（access=Write, share=Read）。
+        # 旧实现 [IO.File]::ReadAllText 以 share=Read 打开 ⇒ 共享冲突 IOException 被静默吞 ⇒ 假红 not_rust_stack。
+        $live = Join-Path $slDir "game-svr.out.log"
+        [System.IO.File]::WriteAllText($live, "boot`r`nSTART game-svr pid=4242`r`nready`r`n")
+        $hold = [System.IO.File]::Open($live, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+        try {
+            $oldThrew = $false
+            try { [void][System.IO.File]::ReadAllText($live) } catch { $oldThrew = $true }
+            Assert-Sl $oldThrew "old-read-throws" ("持 FileShare.Read 写句柄时 ReadAllText 必须抛（旧实现假红来源），实得 threw=" + $oldThrew)
+            $newTxt = ""
+            $newThrew = $false
+            try { $newTxt = Read-SharedLogText $live } catch { $newThrew = $true }
+            Assert-Sl ((-not $newThrew) -and ($newTxt -match "START\s+game-svr")) "new-read-passes" ("FileShare.ReadWrite 读必须成功且含 START game-svr，实得 threw=" + $newThrew)
+            $g = Get-StackGateResult -CSharpGameSrvPresent $false -StartLogPath $live
+            Assert-Sl ($g.ok) "live-log-rust-ok" ("运行中日志必须判 rust ok，实得 " + $g.reason + " / " + $g.detail)
+        } finally { $hold.Dispose() }
+
+        # 场景 B：拒绝共享（FileShare.None）——新读也打不开，必须把异常类型+路径写进 detail 再判 not_rust_stack（不得静默过）。
+        $denied = Join-Path $slDir "denied.log"
+        [System.IO.File]::WriteAllText($denied, "START game-svr`r`n")
+        $holdNone = [System.IO.File]::Open($denied, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $g = Get-StackGateResult -CSharpGameSrvPresent $false -StartLogPath $denied
+            Assert-Sl ((-not $g.ok) -and $g.reason -eq "not_rust_stack") "denied-share-red" ("拒绝共享应 not_rust_stack，实得 " + $g.reason)
+            Assert-Sl (($g.detail -match "IOException") -and $g.detail.Contains($denied)) "denied-detail-has-type-path" ("detail 必须含异常类型与路径，实得 " + $g.detail)
+        } finally { $holdNone.Dispose() }
+
+        # 场景 C（回归）：真缺 START 行 ⇒ not_rust_stack。
+        $noStart = Join-Path $slDir "nostart.log"
+        [System.IO.File]::WriteAllText($noStart, "hello`r`nno start here`r`n")
+        $g = Get-StackGateResult -CSharpGameSrvPresent $false -StartLogPath $noStart
+        Assert-Sl ((-not $g.ok) -and $g.reason -eq "not_rust_stack" -and $g.detail -notmatch "读取失败") "nostart-still-red" ("缺 START 应 not_rust_stack（非读错），实得 " + $g.reason + " / " + $g.detail)
+
+        # 场景 D（回归）：日志出现 GameSrv.exe 字面 ⇒ not_rust_stack。
+        $csharpLog = Join-Path $slDir "csharp.log"
+        [System.IO.File]::WriteAllText($csharpLog, "START game-svr`r`nlauncher: M2GameSvr/GameSrv.exe spawned`r`n")
+        $g = Get-StackGateResult -CSharpGameSrvPresent $false -StartLogPath $csharpLog
+        Assert-Sl ((-not $g.ok) -and $g.reason -eq "not_rust_stack") "gamesvr-literal-still-red" ("含 GameSvr.exe 应 not_rust_stack，实得 " + $g.reason)
+
+        # 场景 E（回归）：缺文件 ⇒ start_log_missing。
+        $g = Get-StackGateResult -CSharpGameSrvPresent $false -StartLogPath (Join-Path $slDir "nope.log")
+        Assert-Sl ($g.reason -eq "start_log_missing") "missing-file-still-red" ("缺文件应 start_log_missing，实得 " + $g.reason)
+    } finally {
+        Remove-Item -LiteralPath $slDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($script:slFails.Count -gt 0) {
+        Write-Output ("SELFTEST_STACKLOG RED (" + $script:slFails.Count + " failed)：")
+        foreach ($f in $script:slFails) { Write-Output ("  - " + $f) }
+        exit 1
+    }
+    Write-Output ("SELFTEST_STACKLOG GREEN（" + $script:slPass + " 牙全过：持写句柄旧读抛/新读通/live 判 rust / 拒绝共享 detail 带异常类型+路径 / 缺 START 红 / GameSrv.exe 红 / 缺文件红；回收 FileShare.ReadWrite 或删 detail ⇒ 对应断言必红）")
     exit 0
 }
 
