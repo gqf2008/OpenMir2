@@ -6,7 +6,7 @@
 //!
 //! | 本模块 | oracle |
 //! | --- | --- |
-//! | [`UserCastle::run`] | `src/M2Server/Castle/UserCastle.cs:311-446`（每 tick；跨天重置 `UserCastle.cs:328-339`、每日开战 `UserCastle.cs:340-376`、回收 Ghost `UserCastle.cs:377-389`、围墙 `StoneMode` `UserCastle.cs:391-440`） |
+//! | [`UserCastle::run`] | `src/M2Server/Castle/UserCastle.cs:311-446`（每 tick；跨天重置 `UserCastle.cs:328-339`、每日开战 `UserCastle.cs:340-376`、回收 Ghost `UserCastle.cs:377-389` 的 `Guards`/`Archers`、围墙 `StoneMode` `UserCastle.cs:391-440`） |
 //! | [`UserCastle::start_wallconquest_war`] | `UserCastle.cs:564-572`（刷皇宫 100 范围内玩家 `RefShowName`） |
 //! | [`UserCastle::stop_wallconquest_war`] | `UserCastle.cs:577-597`（`UnderWar=false` + 清 `AttackGuildList` + 广播） |
 //! | [`UserCastle::main_door_control`] | `UserCastle.cs:890-909`（幂等：只在 `IsOpened` 与入参不符时动） |
@@ -63,18 +63,18 @@ use mir2_data::guild_castle::GuildCastleConfig;
 use mir2_shared::rng::RandomNumber;
 
 /// `UserCastle.Archers = new ArcherUnit[12]`（`UserCastle.cs:48`）与 `CastleConst.MaxCastleArcher`
-/// （`CastleConst.cs:10`）。`Guards` 数组长度同为 12（`UserCastle.cs:49`），
+/// （`CastleConst.cs:10` 的 `MaxCastleArcher`）。`Guards` 数组长度同为 12（`UserCastle.cs:49`），
 /// 与 `MaxCalsteGuard = 4`（雇佣上限）不同，别混用。
 pub const MAX_CASTLE_ARCHER: usize = 12;
 /// `Guards` 数组长度（`UserCastle.cs:49`）。
 pub const MAX_CASTLE_GUARD: usize = 12;
 /// `CastleWarRangeX` / `CastleWarRangeY` 的 `InCastleWarArea` 默认（`GameSvrConf.cs:1786-1787`）。
 pub const DEFAULT_WAR_RANGE: i32 = 100;
-/// `SM_AREASTATE` 的 bit0：`Envir.Flag.FightZone`（`PlayObject.Base.cs:274`）。
+/// `SM_AREASTATE` 的 bit0：`Envir.Flag.FightZone`（`PlayObject.Base.cs:273`）。
 pub const AREA_STATE_FIGHT_ZONE: u16 = 1;
-/// `SM_AREASTATE` 的 bit1：`Envir.Flag.SafeArea`（`PlayObject.Base.cs:279`）。
+/// `SM_AREASTATE` 的 bit1：`Envir.Flag.SafeArea`（`PlayObject.Base.cs:277`）。
 pub const AREA_STATE_SAFE_AREA: u16 = 2;
-/// `SM_AREASTATE` 的 bit2（值 4）：`InGuildWarArea`（`PlayObject.Base.cs:283`）。
+/// `SM_AREASTATE` 的 bit2（值 4）：`InGuildWarArea`（`PlayObject.Base.cs:281`）。
 pub const AREA_STATE_GUILD_WAR: u16 = 4;
 
 /// `Server.conf:740-745` 的四个名字色（部署值与 `GameSvrConf.cs:1731-1736` 缺省一致）。
@@ -158,7 +158,7 @@ pub struct CastleSiegeConfig {
     pub show_castle_war_end_msg_time: i32,
     /// `[Setup] GetCastleTime`（`ServerConf.cs:643`，可占领最短时长 ms）。
     pub get_castle_time: i32,
-    /// `[Setup] StartCastleWarDays`（`ServerConf.cs:638`，申请日 +N 天；`AddDateTimeOfDay` 实际忽略）。
+    /// `[Setup] StartCastleWarDays`（`ServerConf.cs:638` 的 `StartCastleWarDays`，申请日 +N 天；`AddDateTimeOfDay` 实际忽略）。
     pub start_castle_war_days: u8,
     /// `[Setup] CastleName`（`ServerConf.cs:253`，广播文案里的城堡名）。
     pub castle_name: String,
@@ -316,7 +316,7 @@ impl CastleUnit {
 
     /// oracle `CastleDoor.Die()` 的**子类段**（`CastleDoor.cs:78-82`）：只发 `SetMapXyFlag(2)`。
     ///
-    /// SuperMan 时 `base.Die()` 首行早退（`BaseObject.Base.cs:318-322`）⇒ `Death` **不**置位
+    /// SuperMan 时 `base.Die()` 首行早退（`BaseObject.Base.cs:318-324`）⇒ `Death` **不**置位
     /// （`CastleDoor.Die` 的 `base.Die()` 被跳过、子类段照常执行）。`CastleUnit.death` 是
     /// `BaseObject.Death` 的镜像 ⇒ 本支**只出掩码、不改 `death`**。
     pub fn door_die_flag2_events(&self) -> Vec<StructureEvent> {
@@ -664,7 +664,7 @@ pub enum CastleEvent {
 
 /// `SystemModule.Data.ArcherUnit` 的一条配置（`src/Modules/SystemModule/Data/ArcherUnit.cs:8-16`）。
 ///
-/// `CastleConf.LoadConfig`（`src/M2Server/Castle/CastleConf.cs:39-93`）填好，`UserCastle.Initialize`
+/// `CastleConf.LoadConfig`（`src/M2Server/Castle/CastleConf.cs:15`）填好，`UserCastle.Initialize`
 /// （`src/M2Server/Castle/UserCastle.cs:108-226`）消费。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefenseUnitSpec {
@@ -767,7 +767,7 @@ pub struct CastleSaveSnapshot {
     /// （`CastleConf.cs:118`）。快照只携带**宿主注入的原串**，P1 只存不格式化（T-152）；
     /// `None` = 宿主尚未注入（含 `WarDate` 从未赋值分支），由 P2/P3 宿主按墙钟补全。
     pub war_date: Option<String>,
-    /// `IncomeToday`：同 `war_date`（`CastleConf.cs:119` 无条件写）；`None` = 宿主尚未注入。
+    /// `IncomeToday`：同 `WarDate` 一样无条件写（`CastleConf.cs:119` 的 `IncomeToday`）；`None` = 宿主尚未注入。
     pub income_today: Option<String>,
     /// `TotalGold`。
     pub total_gold: i32,
@@ -811,7 +811,7 @@ pub struct CastleSaveSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CastleSaveSkip {
     /// 未 `LoadConfig`（`specs == None`，只跑 ctor 的装载城）：oracle 在
-    /// `Archers[i].nX` 抛 `NullReferenceException`（`CastleConf.cs:266-269`）。
+    /// `Archers[i].nX` 抛 NullReferenceException（`CastleConf.cs:266-269` 的 `Archers`）。
     NreArchersNull,
     /// `MapMgr.GetMapOfServerIndex(MapName) != ServerIndex`：`CastleConf.SaveConfig`
     /// 直接 `return`（`CastleConf.cs:104-107`）。
@@ -820,7 +820,7 @@ pub enum CastleSaveSkip {
 
 /// `WorldEngine.RegenMonsterByName` 造出的怪物（本模块只取 `WAbil.MaxHP`）。
 ///
-/// `UserCastle.Initialize` 只覆盖 `WAbil.HP = nHP`，**不改** `MaxHP`（`UserCastle.cs:133-211`）
+/// `UserCastle.Initialize` 只覆盖 `WAbil.HP = nHP`（`UserCastle.cs:133` 的 `WAbil`），**不改** `MaxHP`
 /// ⇒ 门/墙的 `Dir = 3 - Round(HP/MaxHP*3)`（⑧-8）用的 `MaxHP` 来自怪物模板。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DefenseCreature {
@@ -1187,7 +1187,7 @@ impl UserCastle {
     }
 
     /// oracle `UserCastle.Initialize()`（`src/M2Server/Castle/UserCastle.cs:108-226`）+ 其
-    /// `LoadConfig()`（`UserCastle.cs:228-232`）的 `MapName` 部分——**⑧-6 第②片「实体挂图」**。
+    /// `LoadConfig`（`UserCastle.cs:228-232`）的 `MapName` 部分——**⑧-6 第②片「实体挂图」**。
     ///
     /// 顺序逐行照搬：
     /// 1. `UserCastle.cs:113` `GetMapOfServerIndex(MapName) == M2Share.ServerIndex` 门；
@@ -1643,7 +1643,7 @@ impl UserCastle {
         self.master_guild == Some(guild)
     }
 
-    /// oracle `IsMember(PlayObject)`（`UserCastle.cs:480-483`）/ `IsMember(IPlayerActor)`（`UserCastle.cs:609-612`）
+    /// oracle `IsMember(PlayObject)`（`UserCastle.cs:480-483` 的 `IsMember`）/ `IsMember(IPlayerActor)`（`UserCastle.cs:609-612`）
     /// ⇒ `IsMasterGuild(member.MyGuild)`。
     #[must_use]
     pub fn is_member(&self, guild: GuildId) -> bool {
@@ -1653,7 +1653,7 @@ impl UserCastle {
     /// **名字口径**的 `IsMasterGuild`（oracle `UserCastle.cs:639-642`：
     /// `MasterGuild != null && MasterGuild == guild`）。
     ///
-    /// `MasterGuild` 只由 `UserCastle.LoadConfig`（`UserCastle.cs:231`）与 `GetCastle`
+    /// `MasterGuild` 只由 `UserCastle.LoadConfig`（`UserCastle.cs:230`）与 `GetCastle`
     /// （`UserCastle.cs:543`）赋值；`CastleMgr.Initialize` 早于 `GuildMgr.LoadGuildInfo` ⇒ **行会表装载前
     /// 恒 `None`**，此时本函数**恒 false**（照 oracle，不拿 `OwnGuild` 名字顶替城主身份）。
     /// 城池被占领（`GetCastle`）后 `master_guild` 才有值；本仓生产路径尚未接线 `GetCastle`
@@ -1871,57 +1871,57 @@ impl UserCastle {
     // N1：10 个 `IUserCastle` 重载的**可观测 no-op**（白名单 T-38）
     // ------------------------------------------------------------------
 
-    /// N1：`UserCastle.cs:601`（`WithDrawalGolds(IPlayerActor,int)`）抛异常被吞 ⇒ no-op。
+    /// N1：`UserCastle.cs:599`（`WithDrawalGolds(IPlayerActor,int)`）抛异常被吞 ⇒ no-op。
     ///
     /// 返回值仅作占位（oracle 抛异常、无返回值）；**不**改 `total_gold`、**不**发事件。
     pub fn with_drawal_golds_n1(&mut self, _guild: GuildId, _gold: i32) -> i32 {
         -1
     }
 
-    /// N1：`UserCastle.cs:646`（`GetCastle(IGuild)`）抛异常被吞 ⇒ no-op（**不**改归属）。
+    /// N1：`UserCastle.cs:644`（`GetCastle(IGuild)`）抛异常被吞 ⇒ no-op（**不**改归属）。
     pub fn get_castle_n1(&mut self, _guild: GuildId) {}
 
-    /// N1：`UserCastle.cs:672`（`AddAttackerInfo(IGuild)`）抛异常被吞 ⇒ no-op（**不**登记）。
+    /// N1：`UserCastle.cs:670`（`AddAttackerInfo(IGuild)`）抛异常被吞 ⇒ no-op（**不**登记）。
     pub fn add_attacker_info_n1(&mut self, _guild: GuildId) -> bool {
         false
     }
 
-    /// N1：`UserCastle.cs:677`（`CanGetCastle(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
+    /// N1：`UserCastle.cs:675`（`CanGetCastle(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
     #[must_use]
     pub fn can_get_castle_n1(&self, _guild: GuildId) -> bool {
         false
     }
 
-    /// N1：`UserCastle.cs:709`（`CheckInPalace(int,int,IPlayerActor)`）抛异常被吞 ⇒ no-op ⇒ `false`。
+    /// N1：`UserCastle.cs:707`（`CheckInPalace(int,int,IPlayerActor)`）抛异常被吞 ⇒ no-op ⇒ `false`。
     #[must_use]
     pub fn check_in_palace_player_n1(&self, _x: i16, _y: i16, _guild: GuildId) -> bool {
         false
     }
 
-    /// N1：`UserCastle.cs:913`（`ReceiptGolds(IPlayerActor,int)`）抛异常被吞 ⇒ no-op。
+    /// N1：`UserCastle.cs:911`（`ReceiptGolds(IPlayerActor,int)`）抛异常被吞 ⇒ no-op。
     pub fn receipt_golds_n1(&mut self, _guild: GuildId, _gold: i32) -> i32 {
         -1
     }
 
-    /// N1：`UserCastle.cs:1042`（`IsAttackAllyGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
+    /// N1：`UserCastle.cs:1040`（`IsAttackAllyGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
     #[must_use]
     pub fn is_attack_ally_guild_n1(&self, _guild: GuildId) -> bool {
         false
     }
 
-    /// N1：`UserCastle.cs:1047`（`IsAttackGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
+    /// N1：`UserCastle.cs:1045`（`IsAttackGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
     #[must_use]
     pub fn is_attack_guild_n1(&self, _guild: GuildId) -> bool {
         false
     }
 
-    /// N1：`UserCastle.cs:1052`（`IsDefenseAllyGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
+    /// N1：`UserCastle.cs:1050`（`IsDefenseAllyGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
     #[must_use]
     pub fn is_defense_ally_guild_n1(&self, _guild: GuildId) -> bool {
         false
     }
 
-    /// N1：`UserCastle.cs:1057`（`IsDefenseGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
+    /// N1：`UserCastle.cs:1055`（`IsDefenseGuild(IGuild)`）抛异常被吞 ⇒ no-op ⇒ `false`。
     #[must_use]
     pub fn is_defense_guild_n1(&self, _guild: GuildId) -> bool {
         false
@@ -2068,7 +2068,7 @@ pub fn relocate_on_enter(
         return None;
     }
     if !castle.is_master_guild_name(input.my_guild_name) {
-        // `WorldServer.cs:305-307`：先 X 后 Y，各一次 `Random(5)`。
+        // `WorldServer.cs:314-315`：先 X 后 Y，各一次 `Random(5)`。
         let x = input.home_x - 2 + rng.random_below(5) as i16;
         let y = input.home_y - 2 + rng.random_below(5) as i16;
         return Some(Relocation {
@@ -2078,7 +2078,7 @@ pub fn relocate_on_enter(
         });
     }
     if castle.palace_map_id == Some(input.map_id) {
-        // `WorldServer.cs:313-315`：`GetMapName()` + `GetHomeX()/GetHomeY()`（各 `Random(9)`）。
+        // `WorldServer.cs:321`：`GetMapName()` + `GetHomeX()/GetHomeY()`（各 `Random(9)`）。
         let x = castle.get_home_x(rng);
         let y = castle.get_home_y(rng);
         return Some(Relocation {
@@ -2140,7 +2140,7 @@ pub fn relocate_on_death(
             y,
         });
     }
-    // `WorldServer.cs:345-347`：`Random(13) + RedDieHomeX`（**先 X 后 Y**）。
+    // `WorldServer.cs:354`：`Random(13) + RedDieHomeX`（**先 X 后 Y**）。
     let x = (i32::from(input.red_die.x) + rng.random_below(13)) as i16;
     let y = (i32::from(input.red_die.y) + rng.random_below(13)) as i16;
     Some(Relocation {
@@ -2308,7 +2308,7 @@ pub struct CastleWarPlayer {
 
 /// `PlayObject` 的城堡会话位（`InGuildWarArea` / `NameColorChanged` / `DiscountForNightTick`）。
 ///
-/// ctor：`InGuildWarArea=false`（`PlayObject.cs:905`）、`NameColorChanged=false`、
+/// ctor：`InGuildWarArea=false`（`PlayObject.cs:905` 的 `InGuildWarArea`）、`NameColorChanged=false`、
 /// `DiscountForNightTick=GetTickCount()`（`PlayObject.cs:914`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CastleWarState {
@@ -2435,7 +2435,7 @@ pub fn castle_war_tick(
                         guild_name,
                         old_guild,
                     });
-                    // `UserCastle.cs:334-337`：`InPalaceGuildCount() <= 1` ⇒ 停战。
+                    // `UserCastle.cs:604`：`InPalaceGuildCount() <= 1` ⇒ 停战。
                     if c.in_palace_guild_count() <= 1 {
                         for ev in c.stop_wallconquest_war() {
                             if let CastleEvent::Broadcast(text) = ev {
@@ -3193,7 +3193,7 @@ mod tests {
         assert_eq!(grid.cell_attribute(672, 330), Some(CellAttribute::Walk));
         assert_eq!(grid.cell_attribute(671, 331), Some(CellAttribute::Walk));
 
-        // 关门：9 个不重复格全 `LowWall`（`CastleDoor.cs:29-37`）。
+        // 关门：9 个不重复格全 LowWall（`CastleDoor.cs:29-37` 的 `SetMapXyFlag`）。
         apply_structure_events(&mut grid, &d.door_close());
         assert_eq!(grid.cell_attribute(672, 330), Some(CellAttribute::LowWall));
         assert_eq!(grid.cell_attribute(671, 329), Some(CellAttribute::LowWall));
@@ -4881,7 +4881,7 @@ mod tests {
     /// Minor-2：归属门无条件比较（oracle `GetMapOfServerIndex(null) == 0`）。
     ///
     /// 未 `initialize` 的装载城 + `ServerIndex != 0` ⇒ `0 != 7` ⇒ `MapOwnerNotSelf`
-    /// （`CastleConf.cs:104-107`）。牙：保留 `map_name.is_some()` 守卫 ⇒ 落到
+    /// （`CastleConf.cs:104-107` 的 `MapName`）。牙：保留 `map_name.is_some()` 守卫 ⇒ 落到
     /// `NreArchersNull` ⇒ 本用例红。
     #[test]
     fn castle_save_owner_gate_is_unconditional_like_oracle() {
