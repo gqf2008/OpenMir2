@@ -172,7 +172,7 @@ pub const ADD_ROBOT_HELP: &str = "命令格式: @AddRobotPlay 数量 地图 X Y"
 // ===== 批次 2/3 的 `Command.CommandHelp` 常量 =====
 //
 // 口径：`命令格式: @{Name} {Help}`（`CommandAttribute.cs` 的 `CommandHelp`），`Name` 已被
-// `command.conf` 覆盖成**现网拼写**（`CommandSystem.cs:100-107`），`Help` 取类属性原文。
+// `command.conf` 覆盖成**现网拼写**（`src/Modules/GameCommand/CommandAttribute.cs:24`），`Help` 取类属性原文。
 /// `DelDenyAccountLogonCommand`：`[Command("DelDenyAccountLogon", "", "登录帐号", 10)]`，现网名 `-jid`。
 pub const DEL_DENY_ACCOUNT_HELP: &str = "命令格式: @-jid 登录帐号";
 /// `DelDenyChrNameLogonCommand`：Help `人物名称`，现网名 `DelDenyChrNameLogon`。
@@ -198,7 +198,7 @@ pub const MOB_FIRE_BURN_NAME: &str = "MobFireBurn";
 // ===== 批次 3（传送/召唤族）的 `Command.CommandHelp` 与 SysMsg 文本常量 =====
 //
 // 口径：`命令格式: @{Name} {Help}`（`CommandAttribute.cs:53`），`Name` 已被 `Command.conf`
-// 覆盖成现网拼写（`CommandSystem.cs:100-107`）；其余文本取 `CommandHelp` 原文，逐字节照抄。
+// 覆盖成现网拼写（`src/Modules/GameCommand/CommandAttribute.cs:53`）；其余文本取 `CommandHelp` 原文，逐字节照抄。
 /// `MapMoveCommand`：`Help = CommandHelp.GameCommandMoveHelpMsg = "地图号"`，现网名 `f`。
 pub const MAP_MOVE_HELP: &str = "命令格式: @f 地图号";
 /// `MapMoveHumanCommand`：`Help = "源地图  目标地图"`（**两个空格**），现网名 `集体传送`。
@@ -265,7 +265,7 @@ pub const DISABLE_FILTER_ENABLED: &str = "已启用文字过滤。";
 /// `DisableFilterCommand.cs:19` 内联字面量（翻为 false 时发）。部署启动 `GameApp.cs:70` 置 true
 /// ⇒ 现网第一条回「已禁止文字过滤。」。
 pub const DISABLE_FILTER_DISABLED: &str = "已禁止文字过滤。";
-/// `TakeOnHorseCommand.cs:15` 内联字面量（`HorseType == 0` 的红字）。oracle `HorseType`
+/// `src/Modules/GameCommand/Commands/TakeOnHorseCommand.cs:17` 内联字面量（`HorseType == 0` 的红字）。oracle `HorseType`
 /// 全仓**无赋值点**（`feature.rs` 模块文档 §4 实证）⇒ 现网恒 0 ⇒ 本红字是**唯一可达支**。
 pub const ON_HORSE_NEED_TAG: &str = "骑马必须先戴上马牌!!!";
 
@@ -306,21 +306,21 @@ pub const Q_FLAG_OFF_FMT: &str = "{0}: [{1}] = OFF";
 
 // ===== 族 M · 刷怪/造物（卡 `openmir2-gm-family-m-spawn-make`）=====
 /// `MobNpcCommand` 的 `Command.CommandHelp`：`Help = CommandHelp.GameCommandMobNpcHelpMsg`
-/// （`CommandHelp.cs:59`），现网名 `MobNpc`。
+/// （`src/Modules/GameCommand/Commands/MobNpcCommand.cs:10`），现网名 `MobNpc`。
 pub const MOB_NPC_HELP: &str = "命令格式: @MobNpc NPC名称 脚本文件名 外形(数字) 属沙城(0,1)";
 /// `MobPlaceCommand` 的 `Help` 字面量（`MobPlaceCommand.cs:11` 的**两个**空格），现网名 `MobPlace`。
 pub const MOB_PLACE_HELP: &str = "命令格式: @MobPlace X  Y 怪物名称 怪物数量";
 /// `MobPlaceCommand.cs:38` 第一条红字。
 pub const MOB_PLACE_NO_MISSION: &str = "还没有设定怪物集中点!!!";
-/// `MobPlaceCommand.cs:39`：`"请先用命令" + Command.Name + "设置怪物的集中点。"`（现网名 `MobPlace`）。
+/// `src/Modules/GameCommand/Commands/MobPlaceCommand.cs:41`：`"请先用命令" + Command.Name + "设置怪物的集中点。"`（现网名 `MobPlace`）。
 pub const MOB_PLACE_HINT: &str = "请先用命令MobPlace设置怪物的集中点。";
-/// `ReCallMobExCommand` 的 `Help`（`ReCallMobExCommand.cs:11`），现网名 `ReCallMobEx`。
+/// `ReCallMobExCommand` 的 Help 文本（`[Command]` 第 3 实参；`Help`（`src/Modules/GameCommand/CommandAttribute.cs:24`）属性），现网名 ReCallMobEx。
 pub const RECALL_MOB_EX_HELP: &str = "命令格式: @ReCallMobEx 怪物名称 名字颜色 X Y";
 /// `MobCommand` 的 `Help`（`CommandHelp.GameCommandMobHelpMsg`），现网名 `怪`。
 pub const MOB_SPAWN_HELP: &str = "命令格式: @怪 怪物名称 数量 等级(0-7)";
 /// `MobCommand` 刷怪失败红字（`CommandHelp.GameCommandMobMsg` = `"怪物名称不正确或其它未问题!!!"`）。
 pub const MOB_SPAWN_FAIL: &str = "怪物名称不正确或其它未问题!!!";
-/// `GiveMineCommand` 的 `Help`（`GiveMineCommand.cs:10`），现网名 `GiveMine`。
+/// `GiveMineCommand` 的 Help 文本（`[Command]` 第 3 实参；`Help`（`src/Modules/GameCommand/CommandAttribute.cs:24`）属性），现网名 GiveMine。
 pub const GIVE_MINE_HELP: &str = "命令格式: @GiveMine 矿石名称 数量 持久";
 /// `MakeItemCommond` 的 `Command.CommandHelp`：`Help = CommandHelp.GamecommandMakeHelpMsg`
 /// = `" 物品名称  数量"`（**前导空格 + 内部两个空格**），现网名 `s`。
@@ -344,11 +344,11 @@ pub const CONTEST_POINT_MSG: &str = "查看行会战的得分数。";
 pub const CONTEST_POINT_HELP: &str = "命令格式: @ContestPoint 行会名称";
 /// `ContestPointCommand.cs:31`：行会不存在绿字（`行会: {0} 不存在!!!`）。
 pub const CONTEST_POINT_NOT_FOUND_FMT: &str = "行会: {0} 不存在!!!";
-/// `ShowSbkGoldCommand.cs:38`：`GameCommandParamUnKnow` + `GameCommandSbkGoldHelpMsg`
+/// `ShowSbkGoldCommand.cs:49`：`GameCommandParamUnKnow` + `GameCommandSbkGoldHelpMsg`
 /// （现网名 `SabukWallGold`）。
 pub const SBK_GOLD_HELP: &str =
     "命令格式: @SabukWallGold 城堡名称 控制符(=、-、+) 金币数(1-100000000)";
-/// `ShowSbkGoldCommand.cs:28`：`GameCommandParamUnKnow` + **空** Help ⇒ 尾随一个空格。
+/// `ShowSbkGoldCommand.cs:26`：`GameCommandParamUnKnow` + **空** Help ⇒ 尾随一个空格。
 pub const SBK_GOLD_HELP_EMPTY: &str = "命令格式: @SabukWallGold ";
 /// `CommandHelp.GameCommandSbkGoldCastleNotFoundMsg`（`CommandHelp.cs:47`）。
 pub const CASTLE_NOT_FOUND_FMT: &str = "城堡{0}未找到!!!";
@@ -358,7 +358,7 @@ pub const CHANGE_LORD_HELP: &str = "命令格式: @沙城 城堡名称 行会名
 pub const CHANGE_LORD_GUILD_MISSING_FMT: &str = "行会 {0}还没建立!!!";
 /// `ForcedWallconquestWarCommand` 的 `Command.CommandHelp`（`Help = "城堡名称"`），现网名 `开始攻城`。
 pub const FORCED_WAR_HELP: &str = "命令格式: @开始攻城 城堡名称";
-/// `StartContestCommand.cs:20`：`Fight3Zone` 门红字。
+/// `src/Modules/GameCommand/Commands/StartContestCommand.cs:21`：`Fight3Zone` 门红字。
 pub const START_CONTEST_NOT_HERE: &str = "此命令不能在当前地图中使用!!!";
 /// `StartContestCommand.cs:24` 第一条红字。
 pub const START_CONTEST_START: &str = "开始行会争霸赛。";
@@ -366,7 +366,7 @@ pub const START_CONTEST_START: &str = "开始行会争霸赛。";
 pub const START_CONTEST_STARTED: &str = "行会争霸赛已经开始。";
 /// `ForcedWallconquestWarCommand.cs:33` 的全服广播正文（`[城堡 攻城战已经开始]`）。
 pub const START_WAR_MSG_FMT: &str = "[{0} 攻城战已经开始]";
-/// `ShowSbkGoldCommand.cs:20-24`：`GetCastleGoldInfo` 的 `List.Add` **整段注释** ⇒ list 恒空
+/// `ShowSbkGoldCommand.cs:32`：`GetCastleGoldInfo` 的 `List.Add` **整段注释** ⇒ list 恒空
 /// ⇒ 无参支零帧（源码文本「列全部城堡金库」真机不可达）。
 pub const NOTE_SBK_GOLD_NO_ARG: &str =
     "SabukWallGold 无参：CastleManager.GetCastleGoldInfo 的 List.Add 被注释 ⇒ list 恒空 ⇒ 零帧";
@@ -379,21 +379,21 @@ pub const NOTE_START_CONTEST_CRY: &str =
     "StartContest：CryCry 的 SendMsg(null,…) 抛 NRE ⇒ 0 cry 帧（有匹配玩家时第一次即中止；无匹配时两次均零帧）";
 
 // ===== 族 W · 行会（卡 `openmir2-gm-family-w-guild`）=====
-/// `AddGuildCommand.cs:22`：`ServerIndex != 0` 红字（部署 `ServerIndex=0` ⇒ 死分支）。
+/// `src/Modules/GameCommand/Commands/AddGuildCommand.cs:23`：`ServerIndex != 0` 红字（部署 `ServerIndex=0` ⇒ 死分支）。
 pub const ADD_GUILD_NOT_MAIN: &str = "这个命令只能使用在主服务器上";
 /// `AddGuildCommand` 的 `Command.CommandHelp`（`Help = "行会名称 掌门人名称"`），现网名 `创建行会`。
 pub const ADD_GUILD_HELP: &str = "命令格式: @创建行会 行会名称 掌门人名称";
-/// `AddGuildCommand.cs:39`：`"行会名称: " + sGuildName + " 掌门人: " + sGuildChief`。
+/// `AddGuildCommand.cs:45`：`"行会名称: " + sGuildName + " 掌门人: " + sGuildChief`。
 pub const ADD_GUILD_OK_FMT: &str = "行会名称: {0} 掌门人: {1}";
 /// `DelGuildCommand.cs:22`：`ServerIndex != 0` 红字（部署 `ServerIndex=0` ⇒ 死分支）。
 pub const DEL_GUILD_NOT_MAIN: &str = "只能在主服务器上才可以使用此命令删除行会!!!";
 /// `DelGuildCommand` 的 `Command.CommandHelp`（`Help = "行会名称"`），现网名 `删除行会`。
 pub const DEL_GUILD_HELP: &str = "命令格式: @删除行会 行会名称";
-/// `DelGuildCommand.cs:35`：`"没找到" + sGuildName + "这个行会!!!"`。
+/// `DelGuildCommand.cs:38`：`"没找到" + sGuildName + "这个行会!!!"`。
 pub const DEL_GUILD_NOT_FOUND_FMT: &str = "没找到{0}这个行会!!!";
 /// `EndGuildCommand.cs:27`：无行会红字。
 pub const END_GUILD_NO_GUILD: &str = "你都没加入行会!!!";
-/// `EndGuildCommand.cs:22`：掌门（`GuildRankNo <= 1`）拒退红字。
+/// `EndGuildCommand.cs:19`：掌门（`GuildRankNo <= 1`）拒退红字。
 pub const END_GUILD_CHIEF_REFUSE: &str = "行会掌门人不能这样退出行会!!!";
 /// `EndGuildCommand.cs:18`：成员退会成功绿字。
 pub const END_GUILD_OK: &str = "你已经退出行会。";
@@ -567,7 +567,7 @@ pub const UNBIND_USE_ITEM_HELP: &str = "命令格式: @UnBindUseItem ";
 /// （`conf[Command].Shutup=禁言`）。
 pub const SHUTUP_HELP: &str = "命令格式: @禁言 人物名称  时间长度(分钟)";
 
-/// `ShutupReleaseCommand` 唯一的可观测帧：`Command.CommandHelp`（`CommandAttribute.cs:56-58`）
+/// `ShutupReleaseCommand` 唯一的可观测帧：`Command.CommandHelp`（`src/Modules/GameCommand/CommandAttribute.cs:53`）
 /// = `命令格式: @{Name} {Help}`。`Name` 被部署 `Command.conf` 的
 /// `[Command] ReleaseShutup=取消禁言` 覆盖，`Help` = `CommandHelp.GameCommandShutupReleaseHelpMsg`
 /// = 「人物名称」（`CommandHelp.cs:41`）。
@@ -863,20 +863,20 @@ pub enum Imp {
     // `CmdName` 覆盖成中文（`Command.conf [Command]`：`AuthAlly=允许联盟` / `Auth=联盟` /
     // `AuthCancel=取消联盟`）。`SbkDoorControlCommand` 注册在字段 **`SbkDoor`**（`GameCommands.cs:314`），
     // 生效名 `@SbkDoor`。
-    /// `AnnouncementCommand`（`AnnouncementCommand.cs:8`；perm 10）；命令体 `:14-41` **整段被注释** ⇒ 真 no-op。
+    /// `AnnouncementCommand`（`AnnouncementCommand.cs:9`；perm 10）；命令体 `:14-41` **整段被注释** ⇒ 真 no-op。
     Announcement,
-    /// `AuthCommand`（`AuthCommand.cs:12-17`；生效名 `@联盟`，perm 10）：
+    /// `AuthCommand`（`AuthCommand.cs:9`；生效名 `@联盟`，perm 10）：
     /// `if (IsGuildMaster()) ClientGuildAlly();` —— 非会长 ⇒ 零帧；会长路径未接（T-263）。
     Auth,
-    /// `AuthallyCommand`（`AuthallyCommand.cs:9-23`；生效名 `@允许联盟`，perm 10）：
+    /// `AuthallyCommand`（`AuthallyCommand.cs:6`；生效名 `@允许联盟`，perm 10）：
     /// `if (IsGuildMaster()) { /* 翻转 EnableAuthAlly + 两条 SysMsg 全被注释 */ } return;` ⇒ 真 no-op。
     Authally,
-    /// `AuthCancelCommand`（`AuthCancelCommand.cs:12-21`；生效名 `@取消联盟`，perm 10）：
+    /// `AuthCancelCommand`（`AuthCancelCommand.cs:9`；生效名 `@取消联盟`，perm 10）：
     /// 空参 ⇒ return；非会长 ⇒ return；会长路径未接（T-263）。
     AuthCancel,
-    /// `GuildWarCommand`（`GuildWarCommand.cs:5`；perm 10）：体只有 `if (Permission < 6) return;` ⇒ 零帧。
+    /// `GuildWarCommand`（`GuildWarCommand.cs:6`；perm 10）：体只有 `if (Permission < 6) return;` ⇒ 零帧。
     GuildWar,
-    /// `SbkDoorControlCommand`（`SbkDoorControlCommand.cs:5`；注册名 `@SbkDoor`，perm 10）：空体 ⇒ 真 no-op。
+    /// `SbkDoorControlCommand`（`SbkDoorControlCommand.cs:6`；注册名 `@SbkDoor`，perm 10）：空体 ⇒ 真 no-op。
     SbkDoorControl,
 
     // ---- 族 P · 密码锁门（7，卡 `openmir2-gm-family-p-passwordlock`，tier=L）----
@@ -1353,7 +1353,7 @@ pub struct GmEntityState {
     /// `(byte)HUtil32._MIN(MessageSettings.MAXUPLEVEL(255), nLevel)`，**unchecked 强转**）。
     /// 卡 `openmir2-gm-target-state-write`。
     pub level: Option<u8>,
-    /// `@允许天地合一` 写回 `PlayObject.AllowGroupReCall`（`AllowGroupReCallCommand.cs:14`）。
+    /// `@允许天地合一` 写回 `PlayObject.AllowGroupReCall`（`src/Modules/GameCommand/Commands/AllowGroupReCallCommand.cs:15`）。
     /// **R 级落库面**：`EntityDerived` 采集本字段，存档写 `PlayerRecordData.allow_group_re_call`
     /// （列已存在、不改 schema；DB 列绑定见 whitelist T-272）。
     pub allow_group_re_call: Option<bool>,
@@ -1422,7 +1422,7 @@ pub struct GmSession {
     // ---- 批次 3 · 传送/召唤族（`PlayObject` 同生命周期字段；ctor 缺省见 `Default`）----
     /// `PlayObject.CanDearRecall`（`@dfsgf567` 翻转）。
     pub can_dear_recall: bool,
-    /// `PlayObject.AllowGuildReCall`（`AllowGuildRecallCommand.cs:15` 的 `@sadasd` 翻转；
+    /// `PlayObject.AllowGuildReCall`（`src/Modules/GameCommand/Commands/AllowGuildRecallCommand.cs:13` 的 `@sadasd` 翻转；
     /// 记录 `characters.AllowGuildReCall` 登录写入）。
     pub allow_guild_re_call: bool,
     /// `PlayObject.AllowGroupReCall`（`AllowGroupReCallCommand.cs:15` 的 `@允许天地合一` 翻转；
@@ -1699,11 +1699,11 @@ impl GmSession {
     /// 登录期把 `GetHumData` 写进 `PlayObject` 的几项装进会话（其余保持 ctor 缺省）。
     ///
     /// 口径：oracle 的 `DearName/Gender/IsMaster/AllowGuildReCall/GroupRcallTime` 由角色记录
-    /// 装入（`WorldServer.cs:279-350` + `PlayObject` 字段），本仓由登录分支从
+    /// 装入（`src/GameSrv/Word/WorldServer.cs:1217` + `PlayObject` 字段），本仓由登录分支从
     /// `record::CharacterData` 传进来（`lib.rs` 一处构造点）。
     ///
     /// 另两项同样在登录时从 `GetHumData` 装入：`AttatckMode = humData.AttatckMode`
-    /// （`WorldServer.cs:1148`）、`ReLevel = humData.ReLevel`（`:1133`）——对应
+    /// （`WorldServer.cs:1262` 的 `ReLevel`；AttatckMode 见 `:1277`）——对应
     /// `record::CharacterData.attatck_mode`/`.re_level`，不装载会让 `@AttackMode` 的
     /// 连加序列整体偏移、`@转生` 印出的发起者 `ReLevel` 为 0。
     #[must_use]
@@ -1785,7 +1785,7 @@ pub struct GmConfig {
     pub win_lottery_count: i32,
     /// `Config.NoWinLotteryCount`（同上口径 ⇒ 0）。
     pub no_win_lottery_count: i32,
-    /// `Config.WinLotteryLevel1..6`（`ServerConf.cs:647-652`；ctor/启动双清零 + 无部署键
+    /// `WinLotteryLevel1`（`ServerConf.cs:647-652`；ctor/启动双清零 + 无部署键
     /// ⇒ 全 0）。格式串 `GameCommandLotteryTicketMsg` 的 {2}..{7}。
     pub win_lottery_level1: i32,
     /// 见 [`Self::win_lottery_level1`]。
@@ -1803,7 +1803,7 @@ pub struct GmConfig {
     /// `@祈祷生效` 缺省持续时长（ms）。`@停止叛变` 不读它。
     pub spirit_mutiny_time: i32,
     /// `SystemShare.ServerIndex`（`SystemShare.cs:45` 缺省 0）。全仓**无写点**
-    /// （只有 `AppService.cs:211` 读）⇒ 部署恒 0 = 主服 ⇒ `ReloadGuild`/`ReloadGuildAll` 永远走成功支。
+    /// （只有 `src/Modules/GameCommand/Conf/GameCmdConf.cs:128` 读）⇒ 部署恒 0 = 主服 ⇒ `ReloadGuild`/`ReloadGuildAll` 永远走成功支。
     pub server_index: u8,
     /// `SystemShare.ManageNPC != null`（`GameApp.cs:85` 启动即 `new Merchant()` ⇒ 部署 true）
     /// 与 `SystemShare.FunctionNPC != null`（`:87` ⇒ true）。
@@ -2033,7 +2033,7 @@ fn add_robot_play(parameters: &str) -> GmResult {
 // 一律「回 oracle 同一句 `SysMsg` + `log_note` 登记」，**不伪造任何重载动作**（任务书要求）。
 // ============================================================================================
 
-/// `HUtil32.StrToInt`（`HUtil32.cs:359-362`）：`int.TryParse` 失败取缺省值。
+/// `HUtil32.StrToInt`（`src/OpenMir2/HUtil32.cs:365`）：`int.TryParse` 失败取缺省值。
 ///
 /// `NumberStyles.Integer` = 允许前后空白 + 一个前导符号 + 十进制数字；不接受小数点/十六进制/
 /// 千分位 ⇒ 与 `str::parse::<i32>` 同口径（`+5`/`-5` 都收）。唯一残余是 `trim` 的空白集合
@@ -2062,7 +2062,7 @@ pub struct GmMissionState {
 #[derive(Clone, Copy)]
 pub struct GmWorld<'a> {
     /// `SystemShare.GuildMgr`；`FindGuild` 是 `GuildName == sGuildName` **精确**比较
-    /// （`GuildManager.cs:66-76`，不是 `OrdinalIgnoreCase`）。
+    /// `GuildName` 精确比较（`GuildManager.cs:71`，不用 OrdinalIgnoreCase）。
     pub guilds: &'a mir2_world_bevy::GuildManager,
     /// `M2Share.MapMgr` 的等价物；`None` = S1 占位世界（无 Envir 注册表）。
     pub maps: Option<&'a mir2_envir::MapRegistry>,
@@ -2243,7 +2243,7 @@ impl<'a> GmWorld<'a> {
         self
     }
 
-    /// `WorldEngine.GetPlayObject`（`WorldServer.cs:937-954`）：`PlayObjectList` 顺序扫，
+    /// `WorldEngine.GetPlayObject`（`src/GameSrv/Word/WorldServer.cs:1066`）：`PlayObjectList` 顺序扫，
     /// `ChrName` **OrdinalIgnoreCase** 命中首个、且 `!Ghost`。本仓实体表含怪物 ⇒ 加 `Race == Play` 门。
     fn play_by_name(&self, name: &str) -> Option<mir2_world_bevy::EntityRef<'a>> {
         let world = self.world?;
@@ -2621,7 +2621,7 @@ fn ban_guild_chat(sess: &mut GmSession) -> GmResult {
     })
 }
 
-/// `TakeOffHorseCommand.Execute`（`TakeOffHorseCommand.cs:10-19`，现网 `@OffHorse`）：
+/// `TakeOffHorseCommand.Execute`（`TakeOffHorseCommand.cs:9`，现网 `@OffHorse`）：
 /// `if (!OnHorse) return;`（静默零帧）⇒ `OnHorse = false; FeatureChanged();`。
 /// `FeatureChanged()`（`BaseObject.cs:1509-1512`）= `SendRefMsg(RM_FEATURECHANGED,
 /// GetFeatureEx(), GetFeatureToLong(), …)` ⇒ 视距广播 `SM_FEATURECHANGED(41)`；本仓命令体纯
@@ -2639,7 +2639,7 @@ fn take_off_horse(sess: &mut GmSession) -> GmResult {
     GmResult::empty()
 }
 
-/// `TakeOnHorseCommand.Execute`（`TakeOnHorseCommand.cs:12-28`，现网 `@OnHorse`）：
+/// `TakeOnHorseCommand.Execute`（`TakeOnHorseCommand.cs:11`，现网 `@OnHorse`）：
 /// `if (OnHorse) return;`（已骑马静默）⇒ `HorseType == 0` 红字（现网唯一可达支：
 /// oracle `HorseType` 全仓无赋值点，见 `feature.rs` §4）⇒ 上马支 `OnHorse = true;
 /// FeatureChanged(); if (OnHorse) SystemShare.FunctionNPC.GotoLable(PlayerActor, "@OnHorse", false)`。
@@ -2902,7 +2902,7 @@ fn q_map(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     r
 }
 
-/// `ShowMapInfoCommand.Execute`（`ShowMapInfoCommand.cs:10-17`，现网 `@MapInfo`）：
+/// `ShowMapInfoCommand.Execute`（`ShowMapInfoCommand.cs:10`，现网 `@MapInfo`）：
 /// 说话者当前图的两条绿字。
 fn show_map_info(world: &GmWorld<'_>) -> GmResult {
     let Some((map_id, _, _)) = world.self_pos() else {
@@ -3062,7 +3062,7 @@ fn show_flag(parameters: &str, world: &GmWorld<'_>) -> GmResult {
 /// 族 F 三条命令写哪一组位阵（oracle 是同一段代码复制的三遍）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GmQuestKind {
-    /// `SetFlagCommand` → `PlayObject.QuestFlag`（`PlayObject.cs:3990`）。
+    /// `SetFlagCommand` → `PlayObject.QuestFlag`（`src/M2Server/Player/PlayObject.cs:3990-4010`）。
     Flag,
     /// `SetOpenCommand` → `PlayObject.QuestUnitOpen`（`:4037`）。
     UnitOpen,
@@ -3281,7 +3281,7 @@ fn recall_mob_ex(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) ->
     GmResult::empty()
 }
 
-/// `MobCommand.Execute`（`MobCommand.cs:12-60`，现网 `@怪`）。
+/// `MobCommand.Execute`（`MobCommand.cs:15`，现网 `@怪`）。
 ///
 /// 空名红帮助；`nCount<=0 ⇒ 1`；`nLevel` 先 `(byte)` 截断再 `>100?`（`!(nLevel<=10) ⇒ 0`）；
 /// `nCount = (byte)_MIN(64, nCount)`；`GetFrontPosition`（**面前格**）后逐只刷；
@@ -3360,7 +3360,7 @@ fn give_mine(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> GmR
     GmResult::empty()
 }
 
-/// `MakeItemCommond.Execute`（`MakeItemCommand.cs:16-125`，现网 `@s`）。
+/// `MakeItemCommond.Execute`（`MakeItemCommand.cs:17`，现网 `@s`）。
 ///
 /// 空名红帮助；`nCount` 夹 `1..=10`；`Permission < PermissionMax(10)` 支（**外门 perm_min=10
 /// ⇒ 生产不可达**）逐门：`!CanMakeItem`（oracle 恒 false ⇒ 恒红）→ 攻城区 → 非安全区 →
@@ -3550,7 +3550,7 @@ fn change_sabuk_lord(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession
     green(format!("{castle_name} 所属行会已经更改为 {s_guild}"))
 }
 
-/// `ForcedWallconquestWarCommand.Execute`（`ForcedWallconquestWarCommand.cs:14-56`，
+/// `ForcedWallconquestWarCommand.Execute`（`ForcedWallconquestWarCommand.cs:15`，
 /// 现网 `@开始攻城`）。
 ///
 /// 空名 ⇒ 红 Help；城堡不存在 ⇒ 红；存在 ⇒ `UnderWar = !UnderWar`。开战支（宿主落地）：
@@ -3663,7 +3663,7 @@ fn add_guild(
     GmResult::empty()
 }
 
-/// `DelGuildCommand.Execute`（`DelGuildCommand.cs:14-43`，现网 `@删除行会`）。
+/// `DelGuildCommand.Execute`（`DelGuildCommand.cs:15`，现网 `@删除行会`）。
 ///
 /// `ServerIndex != 0` ⇒ 红（部署 0 ⇒ 死分支）；空名 ⇒ 红 Help；`DelGuild` 成功 ⇒ SS_206
 /// （无客户端帧）；失败（未找到 / `RankList.Count > 1` 拒删）⇒ 红「没找到X这个行会!!!」。
@@ -3749,7 +3749,7 @@ fn human_local(_world: &GmWorld<'_>) -> GmResult {
     red(Q_HELP_HUMAN_LOCAL)
 }
 
-/// `HumanInfoCommand.Execute`（`HumanInfoCommand.cs:14-36`，现网 `@信息`）：
+/// `HumanInfoCommand.Execute`（`HumanInfoCommand.cs:14`，现网 `@信息`）：
 /// 空名/`?` 名红字帮助；离线红字；**在线零帧**（末行 SysMsg 被注释——非注释是没写，
 /// 1:1 只留静默）。
 fn human_info(parameters: &str, world: &GmWorld<'_>) -> GmResult {
@@ -3829,7 +3829,7 @@ fn lottery_ticket(cfg: &GmConfig) -> GmResult {
 // `DisableSendMsgList`/`DenySayMsgList`（`DisableSendMsgList.txt` 的读/写面在 oracle 侧
 // 亦为全注释/落盘 forbidden，无注入价值）。
 
-/// `DisableSendMsgCommand.Execute`（`DisableSendMsgCommand.cs:12-33`，现网 `@+jy`）。
+/// `DisableSendMsgCommand.Execute`（`DisableSendMsgCommand.cs:11`，现网 `@+jy`）。
 ///
 /// 空名红帮助可达（`:20-23` 不触表）；非空：`:26` 在线置**目标** `FilterSendMsg = true`
 /// （WorldEngine 已初始化 ⇒ 可达、**真实副作用、非帧**）⇒ `:28` 对 null 表 Add 抛 NRE ⇒
@@ -3850,7 +3850,7 @@ fn disable_send_msg(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     }
 }
 
-/// `DisableSendMsgListCommand.Execute`（`DisableSendMsgListCommand.cs:11-29`，现网 `@+-jy`）：
+/// `DisableSendMsgListCommand.Execute`（`DisableSendMsgListCommand.cs:11`，现网 `@+-jy`）：
 /// 首句 `:13` 读 `SystemShare.DisableSendMsgList.Count` 对 null 即 NRE ⇒ **恒零帧**
 /// （源文本「禁言列表为空!!!」/「禁言列表:」两支真机均不可达）。
 fn disable_send_msg_list(_world: &GmWorld<'_>) -> GmResult {
@@ -4005,7 +4005,7 @@ fn spirt_stop(world: &GmWorld<'_>) -> GmResult {
     green("祈祷叛变已停止。")
 }
 
-/// `SearchHumanCommand.Execute`（`SearchHumanCommand.cs:13-58`，现网 `@探测`）。
+/// `SearchHumanCommand.Execute`（`SearchHumanCommand.cs:15`，现网 `@探测`）。
 ///
 /// 门 `ProbeNecklace || Permission >= 6`（项链装备派生未建模 ⇒ 恒 false；外门 10 ⇒ perm 恒 ≥6
 /// ⇒ 恒过，`您现在还无法使用此功能!!!` 为死支照抄）；节流 `now - ProbeTick > 10000 ||
@@ -4196,7 +4196,7 @@ fn kill_cmd(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> GmRe
     }
 }
 
-/// `ReAliveCommand.Execute`（`ReAliveCommand.cs:14-45`，现网 `@复活`）。
+/// `ReAliveCommand.Execute`（`ReAliveCommand.cs:15`，现网 `@复活`）。
 ///
 /// 空名红帮助；离线红；命中 ⇒ ReAlive（death=false）+ HP=MaxHP + RM_ABILITY（宿主用目标
 /// 会话数据向调用者出 SM_ABILITY）+ 双绿字（第一条 ASCII 句点 / 第二条全角句号）。
@@ -4403,7 +4403,7 @@ const NOTE_SIGN_MAP_MOVE: &str = "SignMapMove: oracle 命令体整段注释 ⇒ 
 // `LoadDenyIPAddrList` 的读入体），所以启动后三表恒空、`boDelete` 恒 false。本仓不建这三张表
 // （宿主未接，`whitelist.md` T-162），文本按 oracle 原文发。
 
-/// `DelDenyAccountLogonCommand.Execute`（`DelDenyAccountLogonCommand.cs:12-44`，现网 `@-jid`）。
+/// `DelDenyAccountLogonCommand.Execute`（`DelDenyAccountLogonCommand.cs:11`，现网 `@-jid`）。
 ///
 /// 空名红帮助可达（:19-22 不触表）；非空 `:25` for-init 读 null 表即 NRE ⇒ 零帧
 /// （源文本绿「{名} 没有被禁止登录。」（:41）真机不可达）。
@@ -4431,7 +4431,7 @@ fn del_deny_chr_name(parameters: &str) -> GmResult {
     no_frames(NOTE_SYSTEMSHARE_NULL_TABLE)
 }
 
-/// `DelDenyIPaddrLogonCommand`（`DelDenyIPaddrLogonCommand.cs:12-53`，现网 `@-jip`）：
+/// `DelDenyIPaddrLogonCommand`（`DelDenyIPaddrLogonCommand.cs:8`，现网 `@-jip`）：
 /// 空名红帮助可达（:19-22）；非空 `:26` 倒序 for-init 读 null 表即 NRE ⇒ 零帧
 /// （源文本绿「{名} 没有被禁止登录。」（:50）真机不可达；循环体本就全注释）。
 fn del_deny_ip(parameters: &str) -> GmResult {
@@ -4720,7 +4720,7 @@ fn test_speed_mode(sess: &mut GmSession) -> GmResult {
 /// `TestStatusCommand`（现网 `@TestStatus`）。
 ///
 /// `PlayerActor.StatusTimeArr[nType] = (ushort)(nTime * 1000)`：`StatusTimeArr` 是
-/// `new ushort[15]`（`BaseObject.cs:394`），`nType` **没有任何范围校验**（校验被注释）⇒
+/// `new ushort[15]`（`src/M2Server/Actor/BaseObject.cs:1941`），`nType` **没有任何范围校验**（校验被注释）⇒
 /// `nType < 0 || nType > 14` 抛 `IndexOutOfRangeException` ⇒ catch 吞 ⇒ **零帧**。
 /// 合法下标才回 `状态编号:{nType} 时间长度: {nTime} 秒`（Green）。
 fn test_status(parameters: &str, sess: &GmSession) -> GmResult {
@@ -5853,7 +5853,7 @@ fn parse_csharp_bool(s: &str) -> Option<bool> {
     }
 }
 
-/// `KickHumanCommand.Execute`（`src/Modules/GameCommand/Commands/KickHumanCommand.cs:10-40`，
+/// `KickHumanCommand.Execute`（`src/Modules/GameCommand/Commands/KickHumanCommand.cs:14`，
 /// 现网 `@VV踢人`，`Command.conf` 的 `[Command] Kick=VV踢人` / `[Permission] Kick=10`）。
 ///
 /// **实际执行行**：
@@ -5861,7 +5861,7 @@ fn parse_csharp_bool(s: &str) -> Option<bool> {
 ///   `parameters.Split(' ')`（不返回 null）⇒ 死分支；
 /// - `:20` `sHumName = @params.Length > 0 ? @params[0] : ""`；
 /// - `:21-24` `string.IsNullOrEmpty(sHumName)` ⇒ **静默 return**（无帮助文本、无帧）；
-/// - `:25` `WorldEngine.GetPlayObject(sHumName)`（`WorldServer.cs:937-954`：`ChrName`
+/// - `:25` `WorldEngine.GetPlayObject(sHumName)`（`src/GameSrv/Word/WorldServer.cs:1071`：`ChrName`
 ///   OrdinalIgnoreCase 命中首个、且 `!Ghost`）；
 /// - `:26-31` 命中 ⇒ `mIPlayerActor.BoKickFlag = true; BoEmergencyClose = true;`
 ///   （两行 `m_boPlayOffLine/m_boNotOnlineAddExp` 被注释）；
@@ -5897,7 +5897,7 @@ fn kick_human(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> Gm
 
 // 卡 `openmir2-gm-script-host-seam`（T-210）订正：原先这里还有一个 `execute_script_line`，
 // 自己把 `sess.permission` 抬到 10 再还原——那是**第二份**抬权语义（oracle 的抬权在脚本动作
-// `ActionOfGmExecute`，`ExecutionProcessingSys.cs:4938-4947`，不在命令派发层）。跳线接通后
+// `ActionOfGmExecute`，`ExecutionProcessingSys.cs:4925`，不在命令派发层）。跳线接通后
 // 两条路径会在同一次执行里抬/还两次 ⇒ 本卡**删除**该门面，抬权只保留
 // `crates/script/src/engine/actions.rs` 的 `PermissionGuard`（oracle 同址、`Drop` 还原）。
 // 脚本侧入口现在是宿主 `npc::NpcPlayer::process_user_line_msg`（直接调 [`execute`]）。
@@ -7329,7 +7329,7 @@ fn change_attack_mode(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
         _ => ATTACK_MODE_RED_WHITE,
     };
     // 第二张帧 `SendDefMessage(SM_ATTACKMODE, (byte)AttatckMode, 0, 0, 0)`
-    // （`ChangeAttackModeCommand.cs:65`）：**排在 `SysMsg` 之后**（oracle 同序），
+    // （`src/Modules/GameCommand/Commands/ChangeAttackModeCommand.cs:62`）：**排在 `SysMsg` 之后**（oracle 同序），
     // 模式值与本命令写进 `Entity` 的权威值同源。
     let mut result = green(text);
     result.frames.push(GmFrame::AttackMode(mode));
@@ -9175,7 +9175,7 @@ mod tests {
         // 允许传送 + 地图无 `NORECALL` ⇒ RecallHuman 未接 ⇒ 零帧 + 留痕。
         sess.group_rcall_time = 0;
         {
-            // 允许标记走**登录生产入口**（`WorldServer.cs:1159` 的 `GetHumData` 装载），
+            // 允许标记走**登录生产入口**（`src/GameSrv/Word/WorldServer.cs:1229` 的 `GetHumData` 装载），
             // 不手工置位实体字段——手工置位曾掩盖「登录不装载 `AllowGroupReCall`」的缺口
             // （Important-2）。
             let flags = crate::record::CharacterData {
@@ -9731,7 +9731,7 @@ mod tests {
         assert_eq!(texts(&r), vec![(GmColor::Red, GAME_GOLD_HELP)]);
     }
 
-    /// I-4：登录装载 `AttatckMode`（`WorldServer.cs:1148`）与 `ReLevel`（`:1133`）。
+    /// I-4：登录装载 `AttatckMode`（`src/GameSrv/Word/WorldServer.cs:1277`）与 `ReLevel`（`:1133`）。
     #[test]
     fn gm_session_carries_attack_mode_and_re_level() {
         let mut sess = GmSession::from_character("", 0, false, false, false, 0, 3, 7);
@@ -10688,7 +10688,7 @@ mod tests {
 
     /// **部署形态**（复审 important-1）：`Gmexecute MOBFIREBURN <$CURRENTMAP> <$CURRENTX>
     /// <$CURRENTY> 5 600 0`。`ActionOfGmExecute` 直接拼 `sParam1..6`、不调
-    /// `GetLineVariableText`（`ExecutionProcessingSys.cs:4933`；T-165 同源）⇒ 实参是字面量：
+    /// `GetLineVariableText`（`src/M2Server/Npc/NormNpc.cs:245`；T-165 同源）⇒ 实参是字面量：
     /// `sMap` = `<$CURRENTMAP>`（13 码元，`sMap[1] == '$'`，不越界）；
     /// `StrToInt("<$CURRENTX>", -1) = -1` ⇒ 命中 `:43` 的 `nX < 0` ⇒ **一条红字帮助**
     /// （回填六个原始串，含 `<$…>` 字面量），不是「零帧」。
@@ -10884,7 +10884,7 @@ mod tests {
 
     /// **T1（卡 `openmir2-gm-family-p-passwordlock`）**：部署 `PasswordLockSystem=0`
     /// （`Server.conf:382`）⇒ 7 条命令 perm=10 抬权后**恰好一条** Red `SysMsg` 且正文
-    /// 逐字节 = `NO_PASSWORD_LOCK_SYSTEM_MSG`（`MessageSettings.cs:99` / `String.conf:75`）；
+    /// 逐字节 = `NoPasswordLockSystemMsg`（`MessageSettings.cs:99` / `String.conf:75`）；
     /// `found=true`（不走未知命令回落）、零额外帧、无吞异常登记。带参与不带参同答
     /// （`GameCommand.Handle` case 2 的 `@params` 与各命令体首句无关）。
     ///
@@ -11156,7 +11156,7 @@ mod tests {
     }
 
     /// **A2（卡 `openmir2-gm-family-t-toggle-horse`）**：`@OffHorse`——未骑马（ctor）
-    /// **静默零帧**、会话零变化（`TakeOffHorseCommand.cs:12-14` 的 `if (!OnHorse) return;`）；
+    /// **静默零帧**、会话零变化（`TakeOffHorseCommand.cs:11` 的 `if (!OnHorse) return;`）；
     /// 构造骑马态 ⇒ `OnHorse=false` + **外观帧标记**（`pending_feature_changed`，宿主广播
     /// `SM_FEATURECHANGED(41)`）+ 零 SysMsg（oracle 下马支没有文本）；再敲一次回静默。
     /// 变异红：丢 `pending_feature_changed` 置位 ⇒ 本用例红。
