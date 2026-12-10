@@ -148,15 +148,32 @@ FRT_READ conn=1 seq=N t=<ms> tick=<world tick> bytes=<n> qids=<q1,q2|-> wait_ms=
 FRT_WAIT conn=1 t=<ms> tick=<world tick> idle_waits=<n>
 ```
 
-判别口径（三段日志直接可判，无需改代码）：
+判别口径（分层证据，供离线分类；**不要**用 ready 占比做硬判据——G 窗尾部 200 读 ready 仅 45%，但当时是生产端节拍）：
 
-- 连续 `FRT_READ ready=1`（`wait_ms≈0`）且 `gap_ms≈90ms` ⇒ **调度节流**：数据在 socket 里等读任务；
-- `FRT_WAIT` 多、`FRT_READ wait_ms>0` 占多 ⇒ **socket 无数据（真慢）**；
-- 同 tick 一把多帧、`gap_ms=0` ⇒ **一口气排空**（同 tick 全取；此时吞吐问题不在读侧）。
+- **ready 读**（`wait_ms<=1`）出现大间隔 ⇒ **调度节流**（`SchedulerPaced`）：数据在 socket 里等读任务；
+- **非 ready 读**的正间隔**中位** ∈ [20ms, 2s) ⇒ **生产端节拍**（`ProducerPaced`）：读任务一直停在 await 上，数据按对端节拍到达；
+- 非 ready 正间隔中位 ≥ 2s ⇒ **socket 真停/超长空窗**（`SocketEmpty`）；
+- 同 tick 一把多帧、`gap_ms=0` ⇒ **一口气排空**（`DrainedInBurst`）。
+
+每读满 200 条另出一行 `FRT_STATS`（分层统计 + 结论）：
+
+```
+FRT_STATS conn=1 seq=200 n=200 ready_n=.. nonready_n=.. ready_gap_p50=.. ready_gap_max=.. nonready_gap_p50=.. nonready_gap_max=.. verdict=<ProducerPaced|SchedulerPaced|SocketEmpty|DrainedInBurst|Inconclusive>
+```
 
 单测牙（`telemetry.rs`，合成队列驱动，不依赖网络/真机）：10 帧无 sleep ⇒ 全落同一 tick、
-`DrainedInBurst`；94ms 间隔且 `wait=0` ⇒ `SchedulerPaced`；每帧都要等 ⇒ `SocketEmpty`；
-默认关 ⇒ 零输出；样本 <8 ⇒ `Inconclusive`。接线保鲜（`lib.rs`）：world 序号只在单一 tick 源后写；
-`try_read` 唯一且只在 `trace_on` 分支内；`FRT_*` 前缀不得冒充 `ENTRY_TELEMETRY`。
+`DrainedInBurst`；94ms 间隔且 `wait=0` ⇒ `SchedulerPaced`；每帧都要等 5s ⇒ `SocketEmpty`；
+G 窗画像（3 块/应答、首块 wait≈90ms）与非 ready 过半窗（ready 45%、非 ready 中位 88ms、含 146s 极值）
+⇒ `ProducerPaced`；`FRT_STATS` 每 200 条一次、取走即清；四态两两可分；默认关 ⇒ 零输出；样本 <8 ⇒ `Inconclusive`。
+接线保鲜（`lib.rs`）：world 序号只在单一 tick 源后写；`try_read` 唯一且只在 `trace_on` 分支内；
+`FRT_READ`/`FRT_WAIT`/`FRT_STATS` 前缀原位且不得冒充 `ENTRY_TELEMETRY`；`FRT_STATS` 由 drain 任务在
+`on_read` 之后输出（`trace.take_stats()`）。
 
-> 本开关只用于归因窗口；定性后按结论决定修「读侧调度」还是「对端/写侧」，本卡不改 drain/预算/10s 门。
+### 8.x G 窗实测（wG-03 arm-A，rev b28f99515）与修复走向
+
+- 147s「零 FRT」段 = drain 停在一次 `rd.read().await`、链路零字节（首个新字节=存档应答 qid 1001；存档请求 146s 后才发出），非停摆；
+- 85–90ms 节拍在生产端（db-srv 6000 面每连接串行 × 单请求 ≈90ms），game 读任务事件驱动、跟得上（ready 读 2000 条中 gap>20ms 为 0）；
+- 根因：`mir2_test_db_r` 三张物品表缺 `PlayerId` 索引（111,581/394,932/429,286 行，EXPLAIN `type=ALL`）；应用 `sql/migrations/D-20261117-playerid-indexes.sql` 后 EXPLAIN 变 `type=ref`（证据 `E:/UserFleet/evidence-db-index-20261210/`）；
+- 分析全文 `E:/UserFleet/evidence-windowG-churn-20261210/ANALYSIS-read-pacing.md`；分类口径与 `FRT_STATS` 的改动由 follow-up 卡 `openmir2-fetch-read-pacing-followups` 承载。
+
+> 本开关只用于归因/回归窗口；容量重跑保留 `MIR2_FETCH_READ_TRACE=1` 即可用同一臂验证修复效果。drain/预算/10s 门不在本卡改动范围。

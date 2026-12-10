@@ -958,24 +958,63 @@ pub fn world_tick() -> u64 {
 
 /// 判定「数据已就绪」的 `wait_ms` 上限：try_read 直接命中 ⇒ 0ms。
 const READY_WAIT_MS: i64 = 1;
-/// 判定「取帧间隔大（被调度节流）」的下限（ms）。
+/// 判定「取帧间隔大」的下限（ms）：ready 读用它认调度节流，非 ready 读用它认生产端节拍。
 const PACED_GAP_MS: i64 = 20;
+/// 判定「链路真停/超长空窗」的下限（ms）：非 ready 读的正间隔中位超过它才算 `SocketEmpty`
+/// （单条 146s 空窗毛刺不会把整窗翻面，中位数稳健）。
+const STALL_GAP_MS: i64 = 2_000;
 /// 轨迹样本环大小（分类只吃最近这么多条）。
 const TRACE_SAMPLES: usize = 200;
+/// 每读满这么多条，诊断行输出一次分层统计（`FRT_STATS`）。
+const TRACE_STATS_EVERY: u64 = TRACE_SAMPLES as u64;
 
 /// 读侧轨迹的判别结论（离线分类；不影响任何读行为）。
+///
+/// 三层证据分开看（卡 `openmir2-fetch-read-pacing-followups`）：
+/// * `SchedulerPaced` 只认 **ready 读**（`wait_ms <= READY_WAIT_MS`）的大间隔 ——
+///   数据早就在 socket 里、却隔了很久才被取走，这才是「调度节流」；
+/// * `ProducerPaced` 认 **非 ready 读** 的**有界**间隔（`[PACED_GAP_MS, STALL_GAP_MS)`）——
+///   读任务一直停在 await 上，数据按生产端节拍一块块到达（G 窗实测形态）；
+/// * `SocketEmpty` 认 **非 ready 读** 的**超长**间隔（中位 ≥ `STALL_GAP_MS`）——链路真停。
+///
+/// 不能用「ready 占比」做硬判据：G 窗尾部 200 读 ready 占比 45%，但非 ready 正间隔中位
+/// 88ms（唯一大值是 146.7s 空窗）⇒ 生产端节流，而不是 socket 空。
 #[allow(dead_code)] // 只被离线/单测分类使用（生产日志出原始 FRT_* 行）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadPacing {
-    /// 多数读是 `ready=1`（数据早就在 socket）且取帧间隔 ≥[`PACED_GAP_MS`]
-    /// ⇒ **调度节流**：数据在等读任务，不是网络慢。
+    /// ready 读出现大间隔（数据在 socket 里等读任务）⇒ **调度节流**。
     SchedulerPaced,
-    /// 多数读要等数据（`wait_ms` 大 / `FRT_WAIT` 多）⇒ **socket 无数据（真慢）**。
+    /// 非 ready 读的正间隔中位有界（≥ [`PACED_GAP_MS`]、< [`STALL_GAP_MS`]）⇒ **生产端节拍**。
+    ProducerPaced,
+    /// 非 ready 读的正间隔中位 ≥ [`STALL_GAP_MS`] ⇒ **socket 没数据（真停/空窗）**。
     SocketEmpty,
-    /// 多数读 `ready=1` 且间隔很小 ⇒ 数据已在 socket 里被**一口气排空**（同 tick 全取）。
+    /// 无大间隔（同 tick 一口气排空）。
     DrainedInBurst,
     /// 样本不足（< 8 条）判不了。
     Inconclusive,
+}
+
+impl ReadPacing {
+    /// 诊断行里的稳定拼写（离线解析用；改名即破坏判据，需同步改脚本）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SchedulerPaced => "SchedulerPaced",
+            Self::ProducerPaced => "ProducerPaced",
+            Self::SocketEmpty => "SocketEmpty",
+            Self::DrainedInBurst => "DrainedInBurst",
+            Self::Inconclusive => "Inconclusive",
+        }
+    }
+}
+
+/// 正数的中位（空 ⇒ `None`；偶数长度取下标 `len/2`，与旧实现口径一致）。
+fn median_of(mut values: Vec<i64>) -> Option<i64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    Some(values[values.len() / 2])
 }
 
 /// 用 `(gap_ms, wait_ms)` 样本序列判别读侧节流来源（纯函数；离线与单测共用）。
@@ -987,28 +1026,78 @@ pub fn classify_read_pacing(samples: &[(i64, i64)]) -> ReadPacing {
     if samples.len() < 8 {
         return ReadPacing::Inconclusive;
     }
-    let ready = samples
+    // ① 调度节流：ready 读里存在大间隔。要求「迟到的 ready 读」占 ready 样本 ≥1/10，
+    //    避免个别毛刺把生产端节拍窗误判成调度节流。
+    let ready_n = samples
         .iter()
         .filter(|(_, wait)| *wait <= READY_WAIT_MS)
         .count();
-    if ready * 2 < samples.len() {
-        return ReadPacing::SocketEmpty;
-    }
-    let mut gaps: Vec<i64> = samples
+    let ready_late = samples
         .iter()
+        .filter(|(gap, wait)| *wait <= READY_WAIT_MS && *gap >= PACED_GAP_MS)
+        .count();
+    if ready_late > 0 && ready_late * 10 >= ready_n {
+        return ReadPacing::SchedulerPaced;
+    }
+    // ② 生产端节拍 vs 真空窗：只看非 ready 读的正间隔中位（对单条长空窗稳健）。
+    let gaps: Vec<i64> = samples
+        .iter()
+        .filter(|(_, wait)| *wait > READY_WAIT_MS)
         .map(|(gap, _)| *gap)
         .filter(|gap| *gap > 0)
         .collect();
-    gaps.sort_unstable();
-    let median = if gaps.is_empty() {
-        0
-    } else {
-        gaps[gaps.len() / 2]
+    match median_of(gaps) {
+        Some(m) if m >= STALL_GAP_MS => ReadPacing::SocketEmpty,
+        Some(m) if m >= PACED_GAP_MS => ReadPacing::ProducerPaced,
+        _ => ReadPacing::DrainedInBurst,
+    }
+}
+
+/// 读侧轨迹的分层统计（`FRT_STATS` 诊断行与单测共用；纯函数）。
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadTraceStats {
+    pub samples: usize,
+    pub ready_n: usize,
+    pub nonready_n: usize,
+    pub ready_gap_p50: i64,
+    pub ready_gap_max: i64,
+    pub nonready_gap_p50: i64,
+    pub nonready_gap_max: i64,
+    pub verdict: ReadPacing,
+}
+
+/// 计算分层统计（正间隔口径；`p50` 用与判别一致的中位，空层为 0）。
+#[allow(dead_code)]
+#[must_use]
+pub fn read_trace_stats(samples: &[(i64, i64)]) -> ReadTraceStats {
+    let stratum = |ready: bool| -> (i64, i64) {
+        let gaps: Vec<i64> = samples
+            .iter()
+            .filter(|(_, wait)| (*wait <= READY_WAIT_MS) == ready)
+            .map(|(gap, _)| *gap)
+            .filter(|gap| *gap > 0)
+            .collect();
+        let max = gaps.iter().copied().max().unwrap_or(0);
+        (median_of(gaps).unwrap_or(0), max)
     };
-    if median >= PACED_GAP_MS {
-        ReadPacing::SchedulerPaced
-    } else {
-        ReadPacing::DrainedInBurst
+    let (ready_gap_p50, ready_gap_max) = stratum(true);
+    let (nonready_gap_p50, nonready_gap_max) = stratum(false);
+    ReadTraceStats {
+        samples: samples.len(),
+        ready_n: samples
+            .iter()
+            .filter(|(_, wait)| *wait <= READY_WAIT_MS)
+            .count(),
+        nonready_n: samples
+            .iter()
+            .filter(|(_, wait)| *wait > READY_WAIT_MS)
+            .count(),
+        ready_gap_p50,
+        ready_gap_max,
+        nonready_gap_p50,
+        nonready_gap_max,
+        verdict: classify_read_pacing(samples),
     }
 }
 
@@ -1023,6 +1112,10 @@ pub struct FetchReadTrace {
     idle_waits: u64,
     last_data_ms: i64,
     samples: Vec<(i64, i64)>,
+    /// 下一次输出 `FRT_STATS` 的 seq（每 [`TRACE_STATS_EVERY`] 条一次）。
+    next_stats_seq: u64,
+    /// `on_read` 算出的待输出统计行（由调用方 `take_stats` 取走）。
+    pending_stats: Option<String>,
 }
 
 impl FetchReadTrace {
@@ -1042,6 +1135,8 @@ impl FetchReadTrace {
             idle_waits: 0,
             last_data_ms: 0,
             samples: Vec::new(),
+            next_stats_seq: TRACE_STATS_EVERY,
+            pending_stats: None,
         }
     }
 
@@ -1077,6 +1172,25 @@ impl FetchReadTrace {
         if self.samples.len() > TRACE_SAMPLES {
             self.samples.remove(0);
         }
+        if self.seq == self.next_stats_seq {
+            self.next_stats_seq = self.next_stats_seq.saturating_add(TRACE_STATS_EVERY);
+            let st = read_trace_stats(&self.samples);
+            self.pending_stats = Some(format!(
+                "FRT_STATS conn={} seq={} n={} ready_n={} nonready_n={} \
+                 ready_gap_p50={} ready_gap_max={} nonready_gap_p50={} nonready_gap_max={} \
+                 verdict={}",
+                self.conn,
+                self.seq,
+                st.samples,
+                st.ready_n,
+                st.nonready_n,
+                st.ready_gap_p50,
+                st.ready_gap_max,
+                st.nonready_gap_p50,
+                st.nonready_gap_max,
+                st.verdict.as_str()
+            ));
+        }
         let qids = if qids.is_empty() {
             "-".to_string()
         } else {
@@ -1105,6 +1219,11 @@ impl FetchReadTrace {
             "FRT_WAIT conn={} t={now_ms} tick={tick} idle_waits={}",
             self.conn, self.idle_waits
         ))
+    }
+
+    /// 取走待输出的 `FRT_STATS` 行（无则 `None`；取走即清）。
+    pub fn take_stats(&mut self) -> Option<String> {
+        self.pending_stats.take()
     }
 
     /// 当前样本的判别结论（离线/单测用；生产日志由 `FRT_READ` 行离线分类）。
@@ -1823,6 +1942,7 @@ mod close_attr_tests {
         assert!(!t.enabled());
         assert_eq!(t.on_read(1_000, 7, 512, &[1], 0), None);
         assert_eq!(t.on_wait(1_000, 7), None);
+        assert_eq!(t.take_stats(), None);
         assert_eq!(t.diagnosis(), ReadPacing::Inconclusive);
     }
 
@@ -1866,23 +1986,131 @@ mod close_attr_tests {
         assert_eq!(t.diagnosis(), ReadPacing::SchedulerPaced);
     }
 
-    /// 牙③：合成「每次都要等（wait_ms>0）」+ 空转 ⇒ 判别 = `SocketEmpty`
-    /// （= 另一种解释：socket 当时确实没有数据/对端慢）。空转行计数必须逐次递增。
+    /// 牙③：合成「每次都要等 5s（wait_ms>0）」+ 空转 ⇒ 判别 = `SocketEmpty`
+    /// （= 链路真停/超长空窗；判定用非 ready 正间隔**中位**，单条 146s 毛刺不翻面）。
+    /// 空转行计数必须逐次递增。
     #[test]
     fn fetch_read_trace_blocked_reads_classify_socket_empty() {
         let mut t = FetchReadTrace::with_enabled(4, true);
         for k in 0..10 {
-            let now = 20_000 + k * 500;
+            let now = 20_000 + k * 5_000;
             let wait = t.on_wait(now, 1).expect("开关打开必须出空转行");
             assert!(wait.contains("FRT_WAIT conn=4 "), "{wait}");
             assert!(
                 wait.contains(&format!("idle_waits={}", k + 1)),
                 "空转计数必须逐次递增: {wait}"
             );
-            t.on_read(now + 500, 1, 64, &[1], 500)
+            t.on_read(now + 5_000, 1, 64, &[1], 5_000)
                 .expect("开关打开必须出轨迹行");
         }
         assert_eq!(t.diagnosis(), ReadPacing::SocketEmpty);
+    }
+
+    /// 牙④（G 窗画像）：一条取档应答 = 3 块（首块 wait≈90ms、后两块 ready）⇒
+    /// 判别 = `ProducerPaced`（生产端节拍），**不是** `SchedulerPaced` 也不是 `SocketEmpty`。
+    /// 旧实现（对全部正间隔取中位 ⇒ 90 ≥ 20）会给 `SchedulerPaced`；本牙钉住新口径。
+    #[test]
+    fn fetch_read_trace_producer_paced_three_chunk_replies() {
+        let mut t = FetchReadTrace::with_enabled(5, true);
+        for k in 0..10_i64 {
+            let now = 1_000 + k * 90;
+            t.on_read(now, u64::try_from(k).expect("k>=0"), 4_096, &[], 90)
+                .expect("开关打开必须出轨迹行");
+            t.on_read(now, u64::try_from(k).expect("k>=0"), 4_096, &[], 0)
+                .expect("开关打开必须出轨迹行");
+            t.on_read(now, u64::try_from(k).expect("k>=0"), 2_122, &[1], 0)
+                .expect("开关打开必须出轨迹行");
+        }
+        assert_eq!(t.diagnosis(), ReadPacing::ProducerPaced);
+    }
+
+    /// 牙⑤（1d 指出的三态缺口）：尾部 200 读 ready 占比 45%（90 ready / 110 非 ready）、
+    /// 非 ready 正间隔中位 88ms、含一条 146743ms 空窗极值 ⇒ `ProducerPaced`。
+    /// 旧实现按 ready 占比 <50% 会给 `SocketEmpty`；本牙钉住「中位数不被单条极值带跑」。
+    #[test]
+    fn fetch_read_trace_tail_window_nonready_majority_is_producer_paced() {
+        let mut samples: Vec<(i64, i64)> = Vec::new();
+        for _ in 0..90 {
+            samples.push((1, 0));
+        }
+        for _ in 0..109 {
+            samples.push((88, 88));
+        }
+        samples.push((146_743, 146_742));
+        assert_eq!(samples.len(), 200);
+        assert_eq!(classify_read_pacing(&samples), ReadPacing::ProducerPaced);
+        let st = read_trace_stats(&samples);
+        assert_eq!(st.ready_n, 90);
+        assert_eq!(st.nonready_n, 110);
+        assert_eq!(st.ready_gap_max, 1);
+        assert_eq!(st.nonready_gap_p50, 88);
+        assert_eq!(st.nonready_gap_max, 146_743);
+        assert_eq!(st.verdict, ReadPacing::ProducerPaced);
+    }
+
+    /// 牙⑥a：ready 大间隔**占比居中**（10/20 = 50%）也要判 `SchedulerPaced`：
+    /// 把 1/10 阈值向上变异（如 ≥9/10）时本牙必须变红（阈值收紧的变异臂）。
+    #[test]
+    fn fetch_read_trace_scheduler_paced_ratio_between_thresholds() {
+        let mut samples: Vec<(i64, i64)> = Vec::new();
+        for _ in 0..10 {
+            samples.push((90, 0));
+        }
+        for _ in 0..10 {
+            samples.push((0, 0));
+        }
+        assert_eq!(classify_read_pacing(&samples), ReadPacing::SchedulerPaced);
+    }
+
+    /// 牙⑥：三态两两可分 —— 同一「非 ready 有节拍」样本注入 ready 大间隔 ⇒ `SchedulerPaced`；
+    /// 非 ready 中位拉长到 5s ⇒ `SocketEmpty`；间隔全 0 ⇒ `DrainedInBurst`。
+    #[test]
+    fn fetch_read_trace_three_states_mutually_exclusive() {
+        let paced: Vec<(i64, i64)> = (0..30).map(|_| (88, 88)).collect();
+        assert_eq!(classify_read_pacing(&paced), ReadPacing::ProducerPaced);
+
+        let scheduled: Vec<(i64, i64)> = (0..30).map(|_| (90, 0)).collect();
+        assert_eq!(classify_read_pacing(&scheduled), ReadPacing::SchedulerPaced);
+
+        let stalled: Vec<(i64, i64)> = (0..30).map(|_| (5_000, 5_000)).collect();
+        assert_eq!(classify_read_pacing(&stalled), ReadPacing::SocketEmpty);
+
+        let burst: Vec<(i64, i64)> = (0..30).map(|_| (0, 0)).collect();
+        assert_eq!(classify_read_pacing(&burst), ReadPacing::DrainedInBurst);
+
+        let states = [
+            classify_read_pacing(&paced),
+            classify_read_pacing(&scheduled),
+            classify_read_pacing(&stalled),
+            classify_read_pacing(&burst),
+        ];
+        for (i, a) in states.iter().enumerate() {
+            for b in &states[(i + 1)..] {
+                assert_ne!(*a, *b, "四态必须两两可分");
+            }
+        }
+    }
+
+    /// 牙⑦：`FRT_STATS` 每 200 条输出一次（分层统计 + 结论拼写稳定），取走即清。
+    #[test]
+    fn fetch_read_trace_stats_line_periodic() {
+        let mut t = FetchReadTrace::with_enabled(6, true);
+        for k in 0..200_i64 {
+            t.on_read(5_000 + k, 9, 128, &[], 0)
+                .expect("开关打开必须出轨迹行");
+            let stats = t.take_stats();
+            if k < 199 {
+                assert_eq!(stats, None, "未满 200 条不得出统计行");
+            } else {
+                let line = stats.expect("第 200 条必须出 FRT_STATS");
+                assert!(line.starts_with("FRT_STATS conn=6 seq=200 "), "{line}");
+                assert!(line.contains("n=200 ready_n=200 nonready_n=0"), "{line}");
+                assert!(line.contains("ready_gap_p50=1 ready_gap_max=1"), "{line}");
+                assert!(line.contains("verdict=DrainedInBurst"), "{line}");
+            }
+        }
+        assert_eq!(t.take_stats(), None, "取走即清");
+        assert_eq!(t.diagnosis(), ReadPacing::DrainedInBurst);
     }
 
     /// 判别的边界：样本不足（<8）⇒ `Inconclusive`，不硬判。
