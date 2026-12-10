@@ -971,7 +971,7 @@ async fn db_reply_with_player_data_enters_world_and_unlocks_commands() {
 /// **判据（S2b-4 续：进世界帧经网关下发，生产路径）**：假 DBSvr 回一份**坐标/地图与 M0 金标准一致**
 /// 的角色记录（`CurMap="0"` / `CurX=287` / `CurY=618`）⇒ 进世界后 GameSvr 经该用户的网关线
 /// 下发 `SM_NEWMAP`；假网关收到的 `GM_DATA` body 过**生产编码层** `game_svr::smframe::client_frame`
-/// （= oracle `ClientSession.cs:897-920` 的 `'#' + Encode(头12B) + 尾 + '!'`）后，
+/// （= oracle `ClientSession.cs:924-936` 的 `'#' + Encode(头12B) + 尾 + '!'`）后，
 /// 必须与金标准 #2 的原始线缆字节**逐字节相等**。
 ///
 /// 唯一归一化：`Recog` = `ActorId`（oracle `ActorMgr.GetNextIdentity()` 的随机正数；
