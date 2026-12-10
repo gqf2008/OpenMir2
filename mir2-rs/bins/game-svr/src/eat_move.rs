@@ -46,13 +46,13 @@ use mir2_world_bevy::HomeMoveTarget;
 use crate::ability::ItemCatalog;
 use crate::{OnlineRegistry, SessionGround, SimToGate};
 
-/// `PlayObject.HomeMap/HomeX/HomeY`（`PlayObject.cs:134-142`）与 `SystemShare.Config.RedHome*`
+/// `PlayObject.HomeMap/HomeX/HomeY`（`PlayObject.cs:134-142` 的 `HomeMap`/`HomeX`/`HomeY`）与 `SystemShare.Config.RedHome*`
 /// 的会话快照，挂在 [`SessionGround`] 上（oracle 里 HomeMap 是 `PlayObject` 的字段）。
 ///
 /// - `home_*`：**唯一两个写点** —— ① 登录 `session_ground_from_login`（取
 ///   `apply_get_start_point_on_login` **之后**的 final 记录值）；② 3s 支
 ///   `apply_start_point_for_fired_players`（与 `saves[chr].record.data.home_*` **同拍、同源**写回）。
-///   oracle 的节奏：登录（`PlayObject.cs:1199`）与每 3s `CheckDupObjTick`
+///   oracle 的节奏：登录（`PlayObject.cs:913`）与每 3s `CheckDupObjTick`
 ///   （`PlayObject.Message.cs:266`）各跑一次 `GetStartPoint()`（`PlayObject.Base.cs:704-721`）：
 ///   `PvpLevel()>=2` ⇒ `Config.RedHome*`；否则按**当前地图**命中 `StartPointList` 就覆盖。
 ///   ⇒ 本快照 **≤3s 陈旧**，与 oracle 同节奏（不是「吃物品时才现算」）。
@@ -556,7 +556,7 @@ mod tests {
     /// **尾也逐字节比**：634 尾 = `EDCode(Envir.MapFileName)`（`Envir.MapFileName` 是 MapInfo 的**取图
     /// 文件主干**，`MapManager.AddMapInfo`；本夹具逻辑名 == 主干 ⇒ 两侧同值）；801 尾 = `EDCode(CharDesc)`
     /// （`Feature=0/Status=0`）。801 的 `Series = MakeWord(Dir,Light)` 在夹具固定 `DayLight=true`
-    /// （DayBright=0）、实体 `Dir=4`（`BaseObject.cs:378` ctor）、`Light=0` 下逐值成立——这三个前提
+    /// （DayBright=0）、实体 `Dir=4`（`BaseObject.cs:378` 的 `Dir = 4`）、`Light=0` 下逐值成立——这三个前提
     /// 记在 golden 的 `scenario_note` 与 `ctx.presentation` 里。
     /// **`[名|文件]` 形态**：oracle 发**文件主干**；本夹具无 alias 形态（`map_file_name == map_name`），
     /// 故 634 尾两者同值。alias 覆盖另由 `map_change_634_tail_uses_alias_file_stem` 证明。
