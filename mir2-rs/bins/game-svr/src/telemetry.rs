@@ -1801,8 +1801,8 @@ mod close_attr_tests {
     fn fetch_read_trace_ten_frames_same_tick_all_drained() {
         let mut t = FetchReadTrace::with_enabled(9, true);
         let mut lines = Vec::new();
-        for k in 0..10 {
-            let qid = k + 1;
+        for k in 0..10_i32 {
+            let qid: i32 = k + 1;
             let line = t
                 .on_read(5_000, 42, 128, &[qid], 0)
                 .expect("开关打开必须出轨迹行");
@@ -1826,10 +1826,10 @@ mod close_attr_tests {
     #[test]
     fn fetch_read_trace_94ms_ready_frames_classify_scheduler_paced() {
         let mut t = FetchReadTrace::with_enabled(3, true);
-        for k in 0..10 {
-            let now = 10_000 + k * 94;
-            let qid = 100 + k;
-            t.on_read(now, u64::try_from(k).unwrap(), 256, &[qid], 0)
+        for (k, tick) in (0..10_i32).zip(0..10_u64) {
+            let now = 10_000_i64 + i64::from(k) * 94;
+            let qid: i32 = 100 + k;
+            t.on_read(now, tick, 256, &[qid], 0)
                 .expect("开关打开必须出轨迹行");
         }
         assert_eq!(t.diagnosis(), ReadPacing::SchedulerPaced);
