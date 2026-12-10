@@ -41,7 +41,7 @@
 //! 2. **延时通知** `notices`：`SendMsg` 只入 `MsgQueue`（`PriorityQueue<SendMessage,byte>`，
 //!    优先级 = `(byte)wIdent`），由消息泵在**随后**的 tick 下发：
 //!    - `IncHealthSpell` 尾部 `HealthSpellChanged()` ⇒ `RM_HEALTHSPELLCHANGED=10052`
-//!      （`BaseObject.cs:952`；`Race == Play` ⇒ `SendUpdateMsg`，`SendHp` 关闭时不再发 Ref）；
+//!      （`BaseObject.cs:952` 的 `IncHealthSpell`；`Race == Play` ⇒ `SendUpdateMsg`，`SendHp` 关闭时不再发 Ref）；
 //!    - 成功尾部 `WeightChanged()` ⇒ `RM_WEIGHTCHANGED=10115`（同时 `WAbil.Weight = RecalcBagWeight()`）；
 //!    - `BoCanUseItem == false` ⇒ `RM_MENU_OK=10309`（`nParam1 = ActorId`）；
 //!    - `SysMsg(sMsg, color, Hint)` ⇒ `RM_SYSMESSAGE=11004`，**带文本**（`NoticeText::Inline`；
@@ -111,7 +111,7 @@ use mir2_formula::drop::next_item_number;
 use mir2_world_bevy::components::EXTRA_ABIL_SLOTS;
 
 /// `CM_EAT`（`src/OpenMir2/Messages.cs` 的 `CM_EAT = 1006`；
-/// `PlayObject.Message.cs:826` 的 `case CM_EAT: ClientUseItems(nParam1, Msg)`）。
+/// `PlayObject.Message.cs:827` 的 `case CM_EAT: ClientUseItems(nParam1, Msg)`）。
 pub const CM_EAT: u16 = 1006;
 /// `SM_EAT_OK`（`src/OpenMir2/Messages.cs:297`）。
 pub const SM_EAT_OK: u16 = 635;
@@ -347,7 +347,7 @@ pub struct UseItemContext<'a> {
 /// 不参与判据**（各自按其宿主原语接入并加最小单测后再启用）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ItemsExtraState {
-    /// `PlayObject.BodyLuck`（double，`PlayObject.cs:520`），`AddBodyLuck` 维护（IT-08 `GetExp`）。宿主已有
+    /// `PlayObject.BodyLuck`（double，`PlayObject.cs:520` 的 `BodyLuck`），`AddBodyLuck` 维护（IT-08 `GetExp`）。宿主已有
     /// 同源 `add_body_luck` 纯函数（`lib.rs`）。
     pub body_luck: f64,
     /// `PlayObject.BodyLuckLevel`（`clamp(BodyLuck/BODYLUCKUNIT, -10, 5)`）。
@@ -448,7 +448,7 @@ pub fn use_item(
     ctx: &UseItemContext<'_>,
     state: &mut UseItemActorState,
     item_list: &mut Vec<BagItem>,
-    // `M2Share.GetItemNumber()`（`M2Share.cs:547`）：`CopyToUserItemFromName` 每建一件就取一次
+    // `M2Share.GetItemNumber()`（`M2Share.cs:547` 的 `GetItemNumber`）：`CopyToUserItemFromName` 每建一件就取一次
     // 新 `MakeIndex`。与宿主 `GIVE`/新手物品**共用同一个会话计数器**。
     item_number: &std::sync::atomic::AtomicI32,
 ) -> UseItemOutcome {
@@ -549,7 +549,7 @@ pub fn use_item(
                                 }
                                 eaten = true;
                             }
-                            // StdMode 2（`PlayObject.Base.cs:2095`）：`result = true`，无任何状态变更。
+                            // StdMode 2（`PlayObject.Base.cs:2096`）：`result = true`，无任何状态变更。
                             2 => {
                                 eaten = true;
                             }
@@ -566,7 +566,7 @@ pub fn use_item(
                                 // `UseStdModeFunItem`：只有 `FunctionNPC != null` 才吃掉。
                                 eaten = ctx.function_npc_present;
                             }
-                            // 容量门在**移除本件之前**取 `ItemList.Count`（`PlayObject.Operate.cs:659`）：
+                            // 容量门在**移除本件之前**取 `ItemList.Count`（`PlayObject.Operate.cs:658`）：
                             // `Count + 6 - 1 <= 46`；不满足 ⇒ 落到 `_ => {}`（不吃、`SM_EAT_FAIL`）。
                             31 if item_list.len() + 6 - 1 <= MAX_BAG_ITEM => {
                                 // `ClientUseItemsGetUnbindItemName(stdItem.Shape)`：未命中 ⇒ 空串。
@@ -593,7 +593,7 @@ pub fn use_item(
                                 }
                                 eaten = true;
                             }
-                            // StdMode 3：oracle `EatItems` 的 case 3（`PlayObject.Base.cs:2099`，受 `boNODRUG` 门，已在上方）。
+                            // StdMode 3：oracle `EatItems` 的 case 3（`PlayObject.Base.cs:2099` 的 `Shape`，受 `boNODRUG` 门，已在上方）。
                             // **IT-08**：`Shape 13 → GetExp(DuraMax)`，本片实现**非升级支**（Exp+= / AddBodyLuck(dwExp*0.002) /
                             // RM_WINEXP）；**升级支**（`Exp>=MaxExp → GetLevelExp/RecalcLevelAbilitys/SM_LEVELUP/…`）**未实现**，登记 T-17。
                             // IT-07（Shape12 ExtraAbil×6）与 default → EatUseItems（IT-09/10/11/13 move 组等）亦未实现。
@@ -618,7 +618,7 @@ pub fn use_item(
                             }
                             // StdMode 4（书）与 StdMode 3 其余 Shape 未实现 ⇒ 已证差异，登记 T-17。
                             3 if tpl.shape == 9 => {
-                                // 修复油 `RepairWeapon()`（`PlayObject.cs:1561`；StdMode3 的 `default: EatUseItems(shape)` 的 case 9）。
+                                // 修复油 `RepairWeapon()`（`PlayObject.cs:1561` 的 `RepairWeapon`；StdMode3 的 `default: EatUseItems(shape)` 的 case 9）。
                                 if let Some(w) = state.extra.weapon.as_mut() {
                                     if w.index > 0 && w.dura_max > w.dura {
                                         let dec = ctx.repair_item_dec_dura.max(1) as u16;
@@ -645,7 +645,7 @@ pub fn use_item(
                                 }
                             }
                             3 if tpl.shape == 10 => {
-                                // 特修油 `SuperRepairWeapon()`（`PlayObject.cs:1589`；StdMode3 的 `EatUseItems(shape)` case10）。
+                                // 特修油 `SuperRepairWeapon()`（`PlayObject.cs:1589` 的 `SuperRepairWeapon`；StdMode3 的 `EatUseItems(shape)` case10）。
                                 // **无"已满"守卫**：已满武器也 `Dura=DuraMax`(不变)、仍吃、发 `RM_DURACHANGE`（与 Shape9 相反）。
                                 if let Some(w) = state.extra.weapon.as_mut() {
                                     if w.index > 0 {
@@ -2251,7 +2251,7 @@ mod tests {
         }
         let total = cases.len();
         // **已登记缺口**（不在本卡作用域，全夹具一次核）：`RM_MENU_OK` 也带文本尾
-        // （oracle `Operate.cs:685` 的 `SendMsg(..., MessageSettings.CanotUseItemMsg)`
+        // （oracle `PlayObject.Operate.cs:685` 的 `SendMsg(..., MessageSettings.CanotUseItemMsg)`
         //  → `SM_MENU_OK` 的尾文案；另有 drop/脚本两处同 ident）。本卡只做 sysmsg，
         // 这里钉**集合**：一旦出现新的带文本 ident，必须回来把它纳入比较，不得静默放过。
         let mut gap: Vec<i32> = doc["cases"]
@@ -2480,7 +2480,7 @@ mod tests {
         assert_eq!(item_list, before);
     }
 
-    /// `StdMode 2`（`PlayObject.Base.cs:2095`）：oracle `result = true` ⇒ 吃掉物品 + `SM_EAT_OK` +
+    /// `StdMode 2`（`PlayObject.Base.cs:2096`）：oracle `result = true` ⇒ 吃掉物品 + `SM_EAT_OK` +
     /// `RM_WEIGHTCHANGED`，**没有任何属性/用药状态变更**（改回「不吃」⇒ 必红）。
     #[test]
     fn stdmode2_eats_without_effect() {
@@ -2595,7 +2595,7 @@ mod tests {
         assert_eq!(item_list, before, "禁药不许消耗物品");
     }
 
-    /// `StdMode 31`（`PlayObject.Operate.cs:657-672`）：`AniCount != 0` 时是否吃掉**只**取决于
+    /// `StdMode 31`（`PlayObject.Operate.cs:656-672`）：`AniCount != 0` 时是否吃掉**只**取决于
     /// `SystemShare.FunctionNPC != null`（`UseStdModeFunItem`，`PlayObject.Base.cs:1072`）。
     /// 同一用例构造两次：存在 ⇒ `SM_EAT_OK` + `RM_WEIGHTCHANGED` + 背包移除；缺失 ⇒ `SM_EAT_FAIL`
     /// + 背包不动。把 `&& ctx.function_npc_present` 删掉（或无脑 `eaten = true`）⇒ 后半必红。
