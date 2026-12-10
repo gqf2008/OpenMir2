@@ -1191,9 +1191,12 @@ P0 的适配器（`crates/world-bevy/src/components.rs` 的 `adapters` 模块）
 >   `ProcessNpcs` 后 `ProcessMerchants` ⇒ RNG 消费者序不变）。实现体 =
 >   `merchant::merchant_tick_impl`（`EntityAccess` + `StructuralAccess` + `&mut SimState`）；
 >   facade `World::merchant_tick` 退化为「驱动该段 + 取 `StageOut::merchant`」，签名与全部调用点不变。
-> - **链 port（单份实现）**：`merchant_run` / `refill_goods` → `_impl`；`merchant_goods_count` /
+> - **链 port（除 `merchant_goods_count` 外单份实现）**：`merchant_run` / `refill_goods` → `_impl`；
 >   `merchant_refill_goods_items` / `merchant_del_items_from_end` / `make_merchant_item_by_name` /
 >   `std_item_idx_by_name` / `std_item_by_idx` 抽出访问器/目录参数形态，facade 入口退化为薄包装。
+>   **例外（F-2 P3）**：`merchant_goods_count` 未改动，仍经 `merchant_goods_group` /
+>   `merchant_goods_groups` 自算，与段内 `merchant_goods_count_impl` 构成同一查询的第二份等价
+>   实现（find 首组 + `len`，无分支差异）；生产路径已全走 `_impl`，facade 仅剩本文件测试 3 处调用。
 >   尾段复用既有 `monai::animal_run_impl` / `base_object_run_monster_impl`、
 >   `merchant::map_random_move_impl`、`session::send_ref_msg_targets_at_impl`、
 >   `World::verify_map_time_impl`。
