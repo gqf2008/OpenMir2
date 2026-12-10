@@ -116,7 +116,7 @@ pub enum Maps {
 /// 判据（见 [`Maps`]）：`MapInfo.txt` **不存在** ⇒ [`Maps::Placeholder`]；文件在但 0 条有效 section、
 /// 有 section 但全加载失败、或读失败 ⇒ [`Maps::Broken`]；否则 [`Maps::Envir`]。
 ///
-/// 三态口径照 oracle `Maps.LoadMapInfo`（`src/GameSrv/Maps/Maps.cs:20-31`）用 `File.Exists` 区分
+/// 三态口径照 oracle `Maps.LoadMapInfo`（`src/GameSrv/Maps/Maps.cs:16-31`）用 `File.Exists` 区分
 /// 「无文件」与「文件在」；**R3-1**：`Placeholder` 只留给「无文件」，别把「文件在但空表/全解析失败」
 /// 也吞成占位（那是坏配置，必须响）。
 #[must_use]
@@ -328,7 +328,7 @@ pub struct EnterShift {
     pub home_fallback_error: Option<String>,
 }
 
-/// oracle `WorldServer.cs:371-395`：进图前的**地形移位环** + `HomeMap` 回落。
+/// oracle `WorldServer.cs:371-400`：进图前的**地形移位环** + `HomeMap` 回落。
 ///
 /// ```csharp
 /// int nC = 0;
@@ -718,7 +718,7 @@ mod tests {
     /// **逐值相等**；并与 oracle 定案导出的**硬编码期望值**一致（后一半才钉得住「Low 覆盖 High」：
     /// 若只在 envir 侧把次序判反，两侧会"一起错"，world↔envir 的相等断言仍绿）。
     ///
-    /// 夹具硬编码期望（oracle `Envirnoment.cs:945-951`：先 `wBkImg` 再 `wFrImg`）：
+    /// 夹具硬编码期望（oracle `Envirnoment.cs:943-951`：先 `wBkImg` 再 `wFrImg`）：
     /// - `0.map` 6×6=36 格：`(1,0)`=High、`(2,2)`=Low、`(4,4)`=Both⇒**Low**、`(0,5)`=Low
     ///   ⇒ `walk=32 low=3 high=1`；
     /// - `0100.map` 5×4=20 格：全 `Walk` ⇒ `walk=20 low=0 high=0`。
@@ -1157,7 +1157,7 @@ mod tests {
         assert_eq!(walk + low + high, cells, "三态计数之和 == 总格数");
     }
 
-    // ---- 进图移位环（oracle `WorldServer.cs:371-395`，本片 `openmir2-enter-shift-loop`）----
+    // ---- 进图移位环（oracle `WorldServer.cs:371-400` 的 `CanWalk` 重抽环，本片 openmir2-enter-shift-loop）----
     //
     // **期望表独立复算**（不调用 Rust 取数器）：按 .NET `System.Random(seed)` legacy 减法滞后
     // 斐波那契算法（Knuth；与 `crates/shared/src/rng.rs` 头注释同源）逐项算出 `Next(6)`。
