@@ -2892,6 +2892,9 @@ fn drain_zone_saves(
             }
             let qid = w.next_query_id();
             let frame = dbclient::save_human_rcd_request(qid, &req.packet);
+            // 卡 `openmir2-db-write-pending-counter-mismatch`：存档帧与取档帧同一计数域 ⇒
+            // writer（对每帧写出都递减）与入队侧覆盖同一帧集；顺序同为「先计数后 send」。
+            telemetry::record_db_enqueued(clock::now_ms());
             match w.req_tx.send(frame) {
                 Ok(()) => {
                     engine.begin_save(&req.chr_name);
@@ -2904,11 +2907,14 @@ fn drain_zone_saves(
                     );
                     fired += 1;
                 }
-                Err(_) => glog!(
-                    "WRN",
-                    "区断线存档：请求发送失败（DB 链路断开？）ChrName:{}（未落库）",
-                    req.chr_name
-                ),
+                Err(_) => {
+                    telemetry::record_db_written(); // 回滚占位（send 失败 ⇒ 不会写出）
+                    glog!(
+                        "WRN",
+                        "区断线存档：请求发送失败（DB 链路断开？）ChrName:{}（未落库）",
+                        req.chr_name
+                    );
+                }
             }
         }
     }
@@ -18768,6 +18774,9 @@ fn send_save_packet(
     }
     let qid = w.next_query_id();
     let frame = dbclient::save_human_rcd_request(qid, packet);
+    // 卡 `openmir2-db-write-pending-counter-mismatch`：同 `drain_zone_saves`——存档帧与取档帧
+    // 同一计数域，「先计数后 send」，失败回滚。
+    telemetry::record_db_enqueued(clock::now_ms());
     match w.req_tx.send(frame) {
         Ok(()) => {
             // oracle `SaveHumanRcd` 先 `AddToSaveRcdList`（`WorldServer.cs:1091`）；进世界守卫读
@@ -18782,6 +18791,7 @@ fn send_save_packet(
             Some(qid)
         }
         Err(_) => {
+            telemetry::record_db_written(); // 回滚占位（send 失败 ⇒ 不会写出）
             glog!(
                 "WRN",
                 "存档请求发送失败（DB 链路断开？）ChrName:{chr_name}（未落库）"
@@ -48071,6 +48081,13 @@ impl HostLoop {
                         &info.ipaddr,
                         info.session_id,
                     );
+                    // 排队成功 ≠ 写出（卡 `openmir2-db-write-stall`）：记录「已排队未写出」，
+                    // 由 `run_db_link` 在 write_all+flush 成功后递减。
+                    // **卡 `openmir2-db-write-pending-counter-mismatch`：必须「先计数后 send」**——
+                    // writer 任务可能在 `send` 返回后立刻写出并先调 `record_db_written`
+                    // （对 0 递减被钳回 0），若此时才计数就会留下永不配对的 +1（G 窗 pending 挂 1）。
+                    let enqueued_ms = clock::now_ms();
+                    telemetry::record_db_enqueued(enqueued_ms);
                     match w.req_tx.send(frame) {
                         Ok(()) => {
                             // **入口四段计数 ②**（卡 `openmir2-entry-db-chain-counters`）：请求已排进 DB 链路。
@@ -48078,10 +48095,6 @@ impl HostLoop {
                             if let Some(line) = telemetry::record_loaddb_request_sent() {
                                 glog!("INF", "{}", line);
                             }
-                            // 排队成功 ≠ 写出（卡 `openmir2-db-write-stall`）：记录「已排队未写出」，
-                            // 由 `run_db_link` 在 write_all+flush 成功后递减。
-                            let enqueued_ms = clock::now_ms();
-                            telemetry::record_db_enqueued(enqueued_ms);
                             // **卡 `openmir2-dbsrv-fetch-promotion-throughput`**：请求发出即进
                             // oracle 形态的两张表——`QueryProcessList`（轮询提升）与取档待开人
                             // （`UserOpenInfo`：QueryId + FailCount）。
@@ -48102,7 +48115,10 @@ impl HostLoop {
                             Some(qid)
                         }
                         Err(_) => {
-                            // 分支②：`req_tx.send` 失败（链路已断）——此前只置 `query_fail`、不计数
+                            // 分支②：`req_tx.send` 失败（链路已断）——此前只置 `query_fail`、不计数。
+                            // 卡 `openmir2-db-write-pending-counter-mismatch`：先计数后 send 的占位要回滚
+                            //（该帧不会写出，不能留在「已排队未写出」里）。
+                            telemetry::record_db_written();
                             if let Some(line) = telemetry::record_logon_no_request(
                                 telemetry::LogonNoRequest::SendFail,
                             ) {
@@ -147477,17 +147493,36 @@ mod entry_telemetry_wiring {
     }
 
     /// 卡 `openmir2-db-write-stall`：`db_write_pending` 的两端都必须接线——
-    /// 入队端紧跟 `record_loaddb_request_sent`（排队成功才算），写出端在 `run_db_link` 的
-    /// `write_all/flush` **成功**路径上递减；断链必须归零（否则仪表永久挂住）。
+    /// 写出端在 `run_db_link` 的 `write_all/flush` **成功**路径上递减；断链必须归零。
+    /// 卡 `openmir2-db-write-pending-counter-mismatch`：入队端**三处 `req_tx.send`**
+    /// （取档 / 区断线·周期存档 / 单存档）一律「**先计数后 send**」、Err 臂回滚——
+    /// writer 对**每一帧**写出都递减 ⇒ 两侧必须覆盖同一帧集，否则计数可在两个方向失真
+    /// （G 窗 `pending` 挂 1 持续 219s 的成因）。
     #[test]
     fn db_write_pending_wiring_sits_on_both_ends() {
-        let i = SRC
-            .find(&needle("loaddb_request_sent"))
-            .expect("入队计数点");
-        assert!(
-            window(SRC, i, 600).contains(&needle("db_enqueued")),
-            "record_db_enqueued 必须挂在 req_tx.send 成功分支（删掉 ⇒「排队≠写出」盲区回来）"
+        // 搜索串运行时拼：测试注释/断言里不得出现完整调用串（否则 include_str! 会数到测试自己）。
+        let call = format!("match w.req_tx{}{}", ".send(frame)", " {");
+        let calls: Vec<usize> = SRC.match_indices(&call).map(|(i, _)| i).collect();
+        assert_eq!(
+            calls.len(),
+            3,
+            "req_tx 发送点必须恰三处（取档 / 区断线·周期存档 / 单存档）"
         );
+        for i in calls {
+            let before = &SRC[i.saturating_sub(900)..i];
+            assert!(
+                before.contains(&needle("db_enqueued")),
+                "每个 req_tx 发送点前必须先 record_db_enqueued（先计数后 send）"
+            );
+            let err = SRC[i..]
+                .find("Err(_)")
+                .map(|k| i + k)
+                .expect("send 之后必须紧跟 Err 臂");
+            assert!(
+                window(SRC, err, 400).contains(&needle("db_written")),
+                "每个 req_tx 发送点的 Err 臂必须回滚（record_db_written）"
+            );
+        }
         assert_eq!(
             DBC.matches(&needle("db_written")).count(),
             1,
