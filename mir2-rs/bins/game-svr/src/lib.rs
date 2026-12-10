@@ -38620,6 +38620,39 @@ fn step_mon_gen(
     );
 }
 
+/// **卡 `openmir2-zonek-mongen-zero-spawn`**：一次 MonGen 调度（人数门 + [`step_mon_gen`]）。
+///
+/// 两个生产调用点共用：
+/// - **区 0**：`tick_phase_a` 的 `PERIODIC` 段（进程-only，区 0 的 `ALL` 段集含它）；
+/// - **区 k**：`tick_phase_a` 的 `WORLD_HEAD` 段尾，守卫 `!phases.has(PhaseSet::PERIODIC)`。
+///
+/// 守卫保证**任何 tick 只有一个调用点执行**（区 0/`N=1` 仍只走 `PERIODIC`，RNG 取数序与输出
+/// 不变）。历史教训：M1a-1 曾删掉区 k 驱动的 `step_mon_gen` 并声称「并入 WORLD_HEAD 同一调用
+/// 点」，但当时唯一调用其实在 `PERIODIC` 内（区 k 永不执行）⇒ 区 k 零刷怪（本卡根因）。
+fn step_mon_gen_tick(
+    host: &mut game_svr::mongen::MonGenHost,
+    table: &game_svr::mongen::MonsterTable,
+    registry: &dyn game_svr::mongen::MapLookup,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+) {
+    #[cfg(test)]
+    STEP_MON_GEN_TICK_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+    // oracle 两条门读**同一个** `WorldEngine.PlayObjectCount`（`WorldServer.cs:99/199`
+    // = `PlayObjectList.Count`）。`MakeGhost` 门（`monai.rs`）数的是 `race == Play` 的实体；
+    // 这里必须同口径，否则下线/顶号窗口里「变尸」与「复活」两处 ZenTime 加速档可能不同（复验 F2）。
+    // **L2-5 ② 段 7**：唯一来源（已排除镜像；见 `World::play_object_count`）。
+    let play_object_count = world.play_object_count();
+    step_mon_gen(host, table, registry, world, displays, play_object_count);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 单测专用：`step_mon_gen_tick` 的调用次数（T2 牙：区 0/区 k 每 tick 恰一次）。
+    /// `const` 初始化：clippy `missing_const_for_thread_local`（`-D clippy::all`）要求。
+    static STEP_MON_GEN_TICK_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// **卡 `openmir2-run-gap-monster-specials`（F1）**：`SendRefMsg(RM_HIT, …)` 的出帧半。
 ///
 /// oracle `BeeQueen.MakeChildBee` / `SpiderHouseMonster.GenBb`（`BeeQueen.cs:29` /
@@ -48910,20 +48943,17 @@ impl HostLoop {
             // **M3④-实现 B 第 ③ 片**：MonGen regen 门 + 刷怪（单线程串行版的 `ProcessMonsters`，
             // `WorldServer.MonGen.cs:192-253`）。`dir`/`cool_eye`/构造抽已随生成结果写进
             // `Entity.ai`（卡 C 第 ② 片）；**怪物帧面**（`SM_TURN`/`SM_FEATURECHANGED`）仍属后续分片。
+            // **卡 `openmir2-zonek-mongen-zero-spawn`**：区 0 的常规 MonGen 调度（`PERIODIC` 段）。
+            // 区 k 的对应调用在 `WORLD_HEAD` 段尾（守卫 `!phases.has(PERIODIC)`；`PERIODIC` 属
+            // `PROCESS_ONLY`，区 k 段集不含 ⇒ 必须在那里补一次）。两处共用 `step_mon_gen_tick`。
             if let Some(host) = mon_gen_host.as_mut() {
                 if let Some(reg) = registry.as_ref() {
-                    // oracle 两条门读**同一个** `WorldEngine.PlayObjectCount`（`WorldServer.cs:99/199`
-                    // = `PlayObjectList.Count`）。`MakeGhost` 门（`monai.rs`）数的是 `race == Play` 的实体；
-                    // 这里必须同口径，否则下线/顶号窗口里「变尸」与「复活」两处 ZenTime 加速档可能不同（复验 F2）。
-                    // **L2-5 ② 段 7**：唯一来源（已排除镜像；见 `World::play_object_count`）。
-                    let play_object_count = world.play_object_count();
-                    step_mon_gen(
+                    step_mon_gen_tick(
                         host,
                         &enter_cfg.mon_gen.table,
                         reg,
                         &mut world,
                         &mut displays,
-                        play_object_count,
                     );
                 }
             }
@@ -49021,6 +49051,31 @@ impl HostLoop {
             #[cfg(test)]
             RAN_SEGMENTS.with(|c| c.set(c.get() | PhaseSet::WORLD_HEAD));
             let t = host_prof.begin();
+            // **卡 `openmir2-zonek-mongen-zero-spawn`**：区 k 的常规 MonGen 调度补点。
+            // `PERIODIC` 段（上方 `phases.has(PERIODIC)` 块）只在区 0 执行——它属 `PROCESS_ONLY`，
+            // 区 k 的 `M1A_PROD`/`M1B_ZONE_PROD` 不含它（入口断言亦禁止）⇒ 区 k 原先从不跑 regen
+            //（pilot02：区 1 phaseA +0、kills 0/0）。位置与区 0 的**相对世界 tick 序**对齐：
+            // 下一个东西才是 `tick_world_head_with_specials`（`world.tick_head`），而区 0 的 regen
+            // 在 `PERIODIC`（WORLD_HEAD 之前）执行 ⇒ 区 k 也必须在 `world.tick_head` 之前取数/落库，
+            // 否则新怪晚 1 tick 可见、且取数排在 `flush_special_spawns`/`flush_sculture_spawns` 之后。
+            // oracle 锚：`ProcessMonsters` 是独立 Mob 线程（`WorldServer.MonGen.cs:155`
+            // `new Thread(() => ProcessMonsters(mobThread))`），不在世界 tick 序内；本仓单线程化
+            // 以「世界 tick 之前」为区 0 锚，区 k 在同一段内取等价位。
+            // 守卫 `!phases.has(PERIODIC)` 保证区 0/`N=1` 仍只走 `PERIODIC` 原块（RNG 取数序与
+            // 输出不变），任何 tick 只有一个调用点执行。
+            if !phases.has(PhaseSet::PERIODIC) {
+                if let Some(host) = mon_gen_host.as_mut() {
+                    if let Some(reg) = registry.as_ref() {
+                        step_mon_gen_tick(
+                            host,
+                            &enter_cfg.mon_gen.table,
+                            reg,
+                            &mut world,
+                            &mut displays,
+                        );
+                    }
+                }
+            }
             // **L2-5 ③ 段 2（接线）**：区 0 的 handoff 运行时（切片关 ⇒ None，零参与）。
             // **tick 顶（phase1 之前）**：区 0 排 ack/offer（handoff 两阶段）。
             // **A35-b**：本 tick 已提交（`ack.ok`、实体已移除）的跨界 ⇒ 源区（持本区锁）先按
@@ -61252,6 +61307,206 @@ mod tests {
             RAN_SEGMENTS.with(std::cell::Cell::get),
             PhaseSet::ALL.0,
             "ALL 下全段集必须跑满（删任一 RAN_SEGMENTS 记录 ⇒ 红）"
+        );
+    }
+
+    /// 测试临时地图目录守卫：用例结束（含 panic unwind）即删，避免在 TEMP 留 `gs-zonek-mongen-*`。
+    struct TempMapDir(std::path::PathBuf);
+
+    impl Drop for TempMapDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// **卡 `openmir2-zonek-mongen-zero-spawn`**：T1/T2 共用装置——区 `zone_id` 的 `HostLoop`、
+    /// 一条可刷 MonGen 条目（map "0" (10,10) 蝙蝠，`zen_time=0/start_tick=0`）、真 registry 与
+    /// 怪物表。返回 `(host, shared, tmp)`，`tmp` 是临时地图目录守卫（Drop 即删）；`TickIo` 由
+    /// 用例自建（通道不共享）。
+    fn mon_gen_zero_spawn_harness(
+        zone_id: u32,
+        seed: i32,
+    ) -> (HostLoop, SharedServices, TempMapDir) {
+        use mir2_world_bevy::mongen::{MonGenConfig, MonGenEntry};
+
+        // 32×32 全零地形（与 `mongen` 单测同口径：`parse_map_bytes` 只要求尺寸/字节数）。
+        let base = std::env::temp_dir().join(format!(
+            "gs-zonek-mongen-{}-{zone_id}-{seed}",
+            std::process::id()
+        ));
+        let tmp = TempMapDir(base.clone());
+        let mut bytes = vec![0u8; mir2_envir::HEADER_BYTES];
+        bytes[0..2].copy_from_slice(&32_i16.to_le_bytes());
+        bytes[2..4].copy_from_slice(&32_i16.to_le_bytes());
+        bytes.resize(
+            mir2_envir::HEADER_BYTES + 32 * 32 * mir2_envir::CELL_BYTES,
+            0,
+        );
+        std::fs::create_dir_all(base.join("Map")).unwrap();
+        std::fs::write(base.join("Map").join("0.map"), &bytes).unwrap();
+        let loader = mir2_envir::MapLoader::new(base.clone(), "Map", "Envir");
+        let registry = mir2_envir::MapRegistry::from_entries(
+            loader,
+            vec![mir2_envir::MapInfoEntry {
+                map_name: "0".to_string(),
+                map_file_name: "0".to_string(),
+                desc: String::new(),
+                server_index: 0,
+                flag: mir2_envir::MapInfoFlag::default(),
+            }],
+        );
+
+        let table = std::sync::Arc::new(game_svr::mongen::MonsterTable::new(vec![
+            mir2_data::models::MonsterInfo {
+                name: "蝙蝠".to_string(),
+                race: 81,
+                level: 1,
+                hp: 10,
+                ..mir2_data::models::MonsterInfo::default()
+            },
+        ]));
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let mut host = HostLoop::for_zone(
+            zone::ZoneId::new(zone_id),
+            &[(32, 32)],
+            Some(seed),
+            &counter,
+        );
+        let mut rng = mir2_shared::rng::RandomNumber::with_seed(seed);
+        host.mon_gen_host = Some(game_svr::mongen::MonGenHost::start(
+            vec![MonGenEntry {
+                map_name: "0".to_string(),
+                x: 10,
+                y: 10,
+                mon_name: "蝙蝠".to_string(),
+                range: 0,
+                count: 1,
+                active_count: 0,
+                zen_time: 0,
+                mission_gen_rate: 0,
+                race: 81,
+                start_tick: 0,
+                cert_list: Vec::new(),
+                thread_id: 0,
+            }],
+            &table,
+            true,
+            MonGenConfig::default(),
+            &mut rng,
+        ));
+
+        let mut shared = SharedServices::for_test();
+        shared.registry = Some(registry);
+        shared.enter_cfg.mon_gen.table = table;
+        (host, shared, tmp)
+    }
+
+    /// **T1（行为红牙）**：区 k 的生产段集 `M1B_ZONE_PROD`（不含 `PERIODIC`）下，MonGen 的
+    /// 常规 regen 必须把怪刷进区 k 世界。
+    ///
+    /// 红检（修前）：`step_mon_gen` 唯一调用在 `PERIODIC` 段内 ⇒ 区 k 每 tick 零调度 ⇒
+    /// 5 tick 后实体数为 0 ⇒ 本断言红。修后绿；变异：删 `WORLD_HEAD` 段尾的
+    /// `step_mon_gen_tick` 调用 ⇒ 回到 0 ⇒ 红。
+    ///
+    /// 为什么是 **5 tick**（不是 1）：`sentinel_present=true`（部署口径）把末尾哨兵放进 thread 0
+    /// 的轮询首位 ⇒ 第一个到点的 regen 槽被哨兵占掉（空怪名直接返回），第二次到点才轮到本条。
+    /// 本装置 `regen_time=200ms`、时钟每 tick +200ms（严格 `>` 门）⇒ 到点 tick 为 2/4/…，
+    /// 真实首刷落在第 4 tick，取 5 留一 tick 余量（哨兵偏一槽是 oracle 语义，不是缺口）。
+    #[test]
+    fn zonek_mon_gen_regen_runs_under_production_phase_set() {
+        let (mut host, mut shared, _tmp) = mon_gen_zero_spawn_harness(1, 7);
+        let (_tx, ev_rx) = std::sync::mpsc::channel();
+        let (_ctx, ev_ctl_rx) = std::sync::mpsc::channel();
+        let shutdown = ShutdownSignal::Flag(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let mut io = TickIo {
+            ev_rx,
+            ev_ctl_rx,
+            shutdown,
+            inbound_local_buffer: std::collections::VecDeque::new(),
+            inbound_local_carry_prefix: 0,
+            inbound_local_filled: 0,
+            inbound_local_fill_hit: false,
+            inbound_outstanding: None,
+            control_inbox: None,
+        };
+        let mut process = None::<ProcessServices>;
+        STEP_MON_GEN_TICK_CALLS.with(|c| c.set(0));
+        for tick in 1..=5 {
+            let mut scratch = TickScratch::default();
+            let outcome = host.tick_phase_a(
+                &mut shared,
+                &mut process,
+                &mut io,
+                PhaseSet::M1B_ZONE_PROD,
+                &mut scratch,
+                &mut None,
+            );
+            assert_eq!(outcome, TickOutcome::Continue);
+            assert_eq!(
+                STEP_MON_GEN_TICK_CALLS.with(std::cell::Cell::get),
+                tick,
+                "区 k 每 tick 必须恰一次 regen 调度（tick {tick} 双跑/漏跑 ⇒ 红）"
+            );
+        }
+        let monsters = host
+            .world
+            .entities
+            .iter_ref()
+            .filter(|e| e.race == 81)
+            .count();
+        assert_eq!(
+            monsters, 1,
+            "区 k（M1B_ZONE_PROD 不含 PERIODIC）必须恰刷 1 只（seed=7/单条 count=1/5 tick）；             修前该路径无 regen 调用 ⇒ 此处 0；双跑 ⇒ 计数牙先红"
+        );
+    }
+
+    /// **T2（区 0 / N=1 零变化牙）**：`PhaseSet::ALL`（区 0 生产段集）下 `step_mon_gen_tick`
+    /// **每 tick 恰一次**——`WORLD_HEAD` 的新调用必须被 `!phases.has(PERIODIC)` 守卫挡住，
+    /// 否则区 0 双跑（RNG 取数序与输出都会变）。
+    ///
+    /// 红检：去掉 WORLD_HEAD 守卫 ⇒ ALL 下调用数翻倍 ⇒ 红；刷怪数偏离 1（seed=7/单条目/5 tick
+    /// 基线，哨兵偏一槽见 T1 注释）⇒ RNG 序或时钟门漂移 ⇒ 红。
+    #[test]
+    fn zone0_all_runs_mon_gen_exactly_once_per_tick() {
+        let (mut host, mut shared, _tmp) = mon_gen_zero_spawn_harness(0, 7);
+        let (_tx, ev_rx) = std::sync::mpsc::channel();
+        let (_ctx, ev_ctl_rx) = std::sync::mpsc::channel();
+        let shutdown = ShutdownSignal::Flag(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let mut io = TickIo {
+            ev_rx,
+            ev_ctl_rx,
+            shutdown,
+            inbound_local_buffer: std::collections::VecDeque::new(),
+            inbound_local_carry_prefix: 0,
+            inbound_local_filled: 0,
+            inbound_local_fill_hit: false,
+            inbound_outstanding: None,
+            control_inbox: None,
+        };
+        let mut process = Some(ProcessServices::for_test());
+        STEP_MON_GEN_TICK_CALLS.with(|c| c.set(0));
+        for tick in 1..=5 {
+            let outcome = host.tick(&mut shared, &mut process, &mut io, PhaseSet::ALL);
+            assert_eq!(outcome, TickOutcome::Continue);
+            assert_eq!(
+                STEP_MON_GEN_TICK_CALLS.with(std::cell::Cell::get),
+                tick,
+                "zone0/ALL 每 tick 必须恰一次（tick {tick} 双跑 ⇒ 计数翻倍）"
+            );
+        }
+        let monsters = host
+            .world
+            .entities
+            .iter_ref()
+            .filter(|e| e.race == 81)
+            .count();
+        assert_eq!(
+            monsters, 1,
+            "区 0 基线（seed=7/单条 count=1/5 tick）必须恰刷 1 只；变了 ⇒ RNG 序或 regen 门漂移"
         );
     }
 
@@ -149951,11 +150206,16 @@ mod l2_multi_zone_ledger_tests {
     /// `World::play_object_count()`（已排除镜像）；生产面不得再内联 `iter_ref().filter(race==Play)`
     /// 的重复谓词（两份谓词迟早漂移，镜像只会在其中一份被漏掉）。
     ///
-    /// **M1a（D(i)）**：区 k 的 `step_mon_gen` 已并入 `tick_phase_a` 的 `WORLD_HEAD`（与区 0
-    /// **同一个调用点**、同一来源）⇒ 原「第三处 = 区 k 线程」消失，本断言由 **3 处收敛为 2 处**
-    /// （`WORLD_HEAD` 的 MonGen 门 + IDS 在线数）。
+    /// **卡 `openmir2-zonek-mongen-zero-spawn`（T3）**：`world.play_object_count()` 的生产面两处
+    /// 单一来源 = MonGen 门（[`step_mon_gen_tick`]：区 0 的 `PERIODIC` 段 + 区 k 的 `WORLD_HEAD`
+    /// 段尾，两者由 `!phases.has(PERIODIC)` 守卫互斥，任何 tick 恰一个调用点执行）与 IDS 在线数。
     ///
-    /// 红检：把任一调用点改回内联计数 ⇒ 第一条（计数 == 2）红；内联形状再次出现 ⇒ 第二条红。
+    /// **历史勘正**：M1a-1 曾声称区 k 的 `step_mon_gen`「已并入 `WORLD_HEAD` 同一调用点」，但当时
+    /// 唯一调用其实在 `PERIODIC` 内（进程-only 段，区 k 段集不含）⇒ 区 k 零刷怪。旧牙只数
+    /// `world.play_object_count()` 的出现次数，对**分段位置**失明，因此没拦住——本卡起补上。
+    ///
+    /// 红检：把任一调用点改回内联计数 ⇒ 计数 == 2 红；内联形状再次出现 ⇒ 第二条红；
+    /// 删掉 `WORLD_HEAD` 内的 `step_mon_gen_tick(`（或把它挪回 `PERIODIC`）⇒ 段位置断言红。
     #[test]
     fn step2_play_count_has_a_single_source() {
         let src = include_str!("lib.rs");
@@ -149963,11 +150223,54 @@ mod l2_multi_zone_ledger_tests {
         assert_eq!(
             prod.matches("world.play_object_count()").count(),
             2,
-            "MonGen 门（WORLD_HEAD，区 0/区 k 共用）与 IDS 在线数两处必须都走单一来源"
+            "MonGen 门（step_mon_gen_tick：区 0 PERIODIC + 区 k WORLD_HEAD）与 IDS 在线数两处必须都走单一来源"
         );
         assert!(
             !prod.contains("filter(|e| e.race == mir2_world_bevy::ACTOR_RACE_PLAY)"),
             "生产面不得再内联 play 人数谓词（会漏掉 !mirror）"
+        );
+        // **段位置敏感（T3 修洞）**：上面只数「出现次数」⇒ M1a-1 那次「调用在 PERIODIC 内、
+        // 名义上属于 WORLD_HEAD」的漂移仍绿。这里钉住两个调用点的段位置：
+        //   ① 区 0：`PERIODIC` gate 与 `WORLD_HEAD` gate 之间必须有 `step_mon_gen_tick(`；
+        //   ② 区 k：`WORLD_HEAD` gate 与 `POST_HEAD` gate 之间必须有 `step_mon_gen_tick(`，
+        //      且其前面隔着 `!phases.has(PhaseSet::PERIODIC)` 守卫（防区 0 双跑）。
+        let ta = prod
+            .find("fn tick_phase_a(")
+            .expect("`tick_phase_a` 定义必须存在");
+        let body = &prod[ta..];
+        let periodic = body
+            .find("if phases.has(PhaseSet::PERIODIC) {")
+            .expect("PERIODIC gate");
+        let world_head = body
+            .find("if phases.has(PhaseSet::WORLD_HEAD) {")
+            .expect("WORLD_HEAD gate");
+        let post_head = body
+            .find("if phases.has(PhaseSet::POST_HEAD) {")
+            .expect("POST_HEAD gate");
+        assert!(
+            periodic < world_head && world_head < post_head,
+            "段顺序漂移：PERIODIC < WORLD_HEAD < POST_HEAD"
+        );
+        body[periodic..world_head]
+            .find("step_mon_gen_tick(")
+            .expect("区 0 的 PERIODIC 段必须调用 step_mon_gen_tick（原 step_mon_gen 调用点）");
+        let zonek = body[world_head..post_head]
+            .find("step_mon_gen_tick(")
+            .expect("区 k 的 WORLD_HEAD 段必须调用 step_mon_gen_tick（否则区 k 零刷怪）");
+        assert!(
+            body[world_head..world_head + zonek].contains("!phases.has(PhaseSet::PERIODIC)"),
+            "WORLD_HEAD 内的调用必须带 `!phases.has(PhaseSet::PERIODIC)` 守卫（防区 0 双跑）"
+        );
+        // ③ 时序：区 k 的 regen 必须在 `tick_world_head_with_specials`（`world.tick_head`）**之前**，
+        // 与区 0（`PERIODIC` 在 `WORLD_HEAD` 之前）的相对世界 tick 序一致（oracle `ProcessMonsters`
+        // 是独立 Mob 线程，见 `WorldServer.MonGen.cs:155`；本仓单线程化以「世界 tick 之前」为锚）。
+        let tick_head = body
+            .find("tick_world_head_with_specials(")
+            .expect("WORLD_HEAD 必须调用 tick_world_head_with_specials");
+        assert!(
+            world_head + zonek < tick_head,
+            "区 k 的 regen 必须早于 tick_world_head_with_specials\
+             （否则新怪晚 1 tick、取数排在专有怪排水之后）"
         );
     }
 
