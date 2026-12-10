@@ -782,13 +782,13 @@ fn recog_of(body: &[u8]) -> i32 {
     i32::from_le_bytes([body[0], body[1], body[2], body[3]])
 }
 
-/// **T-127 ①**：`SendBroadCastMsgExt`（`WorldServer.cs:1726-1737`）⇒ 每个 `!Ghost` 在线玩家
+/// **T-127 ①**：`SendBroadCastMsgExt`（`WorldServer.cs:1855`）⇒ 每个 `!Ghost` 在线玩家
 /// 一条 `SM_SYSMESSAGE(100)`，`Recog` = **收件人自己**、`Param = MakeWord(RedF,RedB)`、
 /// `Tag = 0`、`Series = 1`、尾 = `EncodeString(GBK 原文)`；同优先级按四叉堆 sift 出队
 /// （3 条 ⇒ `[0,2,1]`，不是入队序）。
 ///
 /// oracle 锚：`BaseObject.SysMsg` 的非 `Notice` 支（`BaseObject.cs:1656-1675`）、
-/// `PlayObject.Message.cs:1715-1718`、`WorldServer.cs:1726-1737`（`!Ghost` 门、无 caller 排除）。
+/// `PlayObject.Message.cs:1715-1718`、`WorldServer.cs:1855`（`!Ghost` 门、无 caller 排除）。
 #[test]
 fn t127_broadcast_fans_out_to_every_nonghost_player_in_heap_order() {
     let mut world = mir2_world_bevy::World::with_maps(vec![(16, 16)]);
@@ -863,7 +863,7 @@ fn t127_broadcast_fans_out_to_every_nonghost_player_in_heap_order() {
 }
 
 /// **T-127 ②**：`StartWallconquestWar` 的 `RefShowName`——目标 = 皇宫图内 `<=100` 格玩家
-/// （`GetMapRageHuman`，`WorldServer.cs:1698-1725`），收件人 = 目标 ±12 格格扫（含自己）⇒
+/// （`GetMapRageHuman`，`WorldServer.cs:1827`），收件人 = 目标 ±12 格格扫（含自己）⇒
 /// `SM_USERNAME(42)`：`Recog` = **被展示者**、`Param` = `GetChrColor`（这里无行会/无战区 ⇒
 /// `Entity.name_color`）、尾 = `EncodeString(GetShowName())`。
 ///
@@ -1034,7 +1034,7 @@ fn t127_ref_show_name_n1_drops_frame_for_guilded_viewer_in_war_area() {
     );
     assert!(drain_frames(&mut rx0).is_empty());
 
-    // 去掉行会 ⇒ N1 不可达 ⇒ 帧恢复，色 = `InFreePKAreaNameColor`（`PlayObject.cs:3618`）。
+    // 去掉行会 ⇒ N1 不可达 ⇒ 帧恢复，色 = `InFreePKAreaNameColor`（`PlayObject.cs:3616`）。
     let bare: std::collections::HashMap<String, crate::SessionGround> = [
         ("甲".to_string(), crate::tests::test_session_ground(a_id)),
         ("乙".to_string(), crate::tests::test_session_ground(b_id)),
