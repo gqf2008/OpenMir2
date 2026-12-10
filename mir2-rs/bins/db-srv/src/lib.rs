@@ -24,6 +24,7 @@ mod cache;
 mod config;
 mod data;
 mod db;
+mod db6000probe;
 mod dbprobe;
 #[cfg(test)]
 mod gate_accept_tests;
