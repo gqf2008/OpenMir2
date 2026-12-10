@@ -2,7 +2,7 @@
 //!
 //! 本切片只读**网关链路**真正需要的那几个键，键名照现网事实（**不发明**）：
 //! `[Server] GateAddr / GatePort`（网关连上来的监听端点；现网 `GateAddr= 127.0.0.1` **值带前导空格**，
-//! 所以两边都要 trim）、`CheckBlock`（发包阻塞阈值，`ChannelMessageHandler.cs:74` 用它决定何时回 `GM_RECEIVE_OK`）。
+//! 所以两边都要 trim）、`CheckBlock`（发包阻塞阈值，`ChannelMessageHandler.cs:74` 的 `CheckBlock` 决定何时回 `GM_RECEIVE_OK`）。
 //! 世界尺寸（S1 占位）用 `WorldMaps`：形如 `1000x1000` 或 `1000x1000,200x200`。
 //!
 //! **`WorldMaps` 是可选键**（owner 裁决，见 `openmir2-m2-gamesvr-host` 卡 comment `272582e1`）：
@@ -89,7 +89,7 @@ pub struct WeaponMakeLuckCfg {
 }
 
 impl Default for WeaponMakeLuckCfg {
-    /// `GameSvrConf.cs:1879-1884` 构造器缺省（与部署 `Server.conf:843-848` 逐键相同）。
+    /// `GameSvrConf.cs:1879-1884` 的 `WeaponMakeUnLuckRate`…`WeaponMakeLuckPoint3Rate` 构造器缺省（与部署 `Server.conf:843-848` 逐键相同）。
     fn default() -> Self {
         Self {
             un_luck_rate: 20,
@@ -112,12 +112,12 @@ pub struct GateConfig {
     /// `[Server] CheckBlock`（现网 12288）：`ChannelMessageHandler.cs:74` 的阻塞阈值。
     pub check_block: usize,
     /// `[Server] ServerIndex`（oracle `ServerConf.cs:17` 的 `ReadWriteByte`，缺省 0）——
-    /// `MakeSaveRcd` 写 `characters.ServerIndex`（`WorldServer.cs:1236`）的来源。
+    /// `MakeSaveRcd` 写 `characters.ServerIndex`（`WorldServer.cs:1383`）的来源。
     ///
     /// oracle 是 `byte`（`SystemShare.ServerIndex`，`SystemShare.cs:45`）⇒ 越界/非整数报错。
     pub server_index: u8,
     /// `[Server] MsgSrvAddr`（oracle `ServerConf.cs:37` 的 `ReadWriteString`；缺省
-    /// `127.0.0.1`，`GameSvrConf.cs:1275`）：**跨服主服地址**——`ServerIndex == 0` 时
+    /// `127.0.0.1`，`GameSvrConf.cs:1275` 的 `MasterSrvAddr`）：**跨服主服地址**——`ServerIndex == 0` 时
     /// `PlanesServer` 拿它监听，否则 `PlanesClient` 拿它连接（`PlanesService.cs:13-21`）。
     pub master_srv_addr: String,
     /// `[Server] MsgSrvPort`（`ServerConf.cs:38` 的 `ReadWriteInteger`；缺省 4900，
@@ -246,7 +246,7 @@ pub struct GateConfig {
     /// `[Setup] PKLevel2NameColor`（`ServerConf.cs:514`；`GameSvrConf.cs:1733` 缺省 `0xF9`=249）——
     /// `PvpLevel()>=2`。
     pub pk_level2_name_color: u8,
-    /// `[Setup] GroupMembersMax`（`ServerConf.cs:225` 的 `ReadWriteByte`，`GameSvrConf.cs:1402` 缺省 `10`）。
+    /// `[Setup] GroupMembersMax`（`ServerConf.cs:225` 的 `ReadWriteByte`；缺省见 `GameSvrConf.cs:1402` 的 `GroupMembersMax = 10`）。
     /// M3⑦-实现 2：组队状态机的成员上限门（`PlayObject.Operate.cs:855` 的严格大于）。
     pub group_members_max: u8,
     /// `[Setup] GroupMsgFColor`（`ServerConf.cs:337`，`GameSvrConf.cs:1544` 缺省 `0xC4`）。
@@ -298,7 +298,7 @@ pub struct GateConfig {
     /// `true` ⇒ `Format(RankLevelName, ChrName)`，`false` ⇒ 原名/转生名模板。现网 `=1`。
     pub show_rank_level_name: bool,
     /// `[Setup] HumanMaxGold`（oracle `GameSvrConf.cs:1451` 缺省 `10000000`）——
-    /// `ground::PickUpContext.human_max_gold`（`PlayObject.Base.cs:171` 的 `IncGold` 上限）。
+    /// `ground::PickUpContext.human_max_gold`（`PlayObject.Base.cs:168` 的 `IncGold` 上限）。
     pub human_max_gold: i32,
     /// `[Setup] FloorItemCanPickUpTime`（oracle `GameSvrConf.cs:1488` 缺省 `2*60*1000`）——
     /// `ground::PickUpContext.floor_item_can_pick_up_time`（`PlayObject.Base.cs:67`）。
@@ -319,7 +319,7 @@ pub struct GateConfig {
     /// `ground::DropContext.drop_item_rage`（`PlayObject.Operate.cs:291` 的 `_MIN(...,3)` 散布半径）。
     pub drop_item_rage: u8,
     /// `[Setup] DieDropUseItemRate`（oracle `GameSvrConf.cs:768/1714` 缺省 `30`，`int`；
-    /// `ServerConf.cs:492`）——玩家死亡 `DropUseItems` 的逐槽骰 `Random(nRate)`
+    /// `ServerConf.cs:492` 的 `DieDropUseItemRate`）——玩家死亡 `DropUseItems` 的逐槽骰 `Random(nRate)`
     /// （`PlayObject.Message.cs:2183`，`PvpLevel() <= 2`）。部署件 `=50`。
     pub die_drop_use_item_rate: i32,
     /// `[Setup] DieRedDropUseItemRate`（oracle `GameSvrConf.cs:772/1715` 缺省 `15`）——
@@ -334,7 +334,7 @@ pub struct GateConfig {
     /// `[Setup] SendRefMsgRange`（oracle `GameSvrConf.cs:499`，缺省 `12`，`byte`；
     /// `ServerConf.cs:280` 的 `ReadWriteInteger("Setup", "SendRefMsgRange", …)`）。
     ///
-    /// 用途：`BaseObject.SendRefMsg`（`BaseObject.Message.cs:399-402`）扫描周围
+    /// 用途：`BaseObject.SendRefMsg`（`BaseObject.Message.cs:383`）扫描周围
     /// `CurrX/Y ± SendRefMsgRange` 的单元格，向其中的玩家广播 `RM_*`。
     /// `openmir2-m2-gamesvr-host` 的装备/卸下 `FeatureChanged()`（`SM_FEATURECHANGED`）用它。
     /// 缺键用 oracle 缺省 `12`（`GameSvrConf.cs:1503`）。
@@ -372,12 +372,12 @@ pub struct GateConfig {
     /// `[Setup] UpgradeWeaponMaxPoint`（`GameSvrConf.cs:1419` 缺省 `20`；
     /// `ServerConf.cs:233` 的 `ReadWriteByte`，**oracle 字段是 `byte`**（`GameSvrConf.cs:271`），
     /// **部署件 = 7**）——
-    /// `PlayObject.CheckWeaponUpgradeStatus`（`PlayObject.cs:4148`）的破碎门：
+    /// `PlayObject.CheckWeaponUpgradeStatus`（`PlayObject.cs:4146`）的破碎门：
     /// `Desc[0]+Desc[1]+Desc[2] < 上限` 才走升级支，否则 `Index = 0`（碎）。
     pub upgrade_weapon_max_point: i32,
     /// `[Setup] DecLampDura`（`GameSvrConf.cs:1504` 缺省 `true`；
     /// `ServerConf.cs:281` 的 `ReadWriteBool`，部署件 = `1`）——
-    /// `PlayObject.UseLamp`（`PlayObject.Message.cs:2247`）「右手火把每周期 `Dura - 1`」开关。
+    /// `PlayObject.UseLamp`（`PlayObject.Message.cs:2233`）「右手火把每周期 `Dura - 1`」开关。
     pub dec_lamp_dura: bool,
     /// `[Setup] MabMabeHitRandRate`（`GameSvrConf.cs:1778` 缺省 100）—— P3-B4 的 50 第三道成功率门。
     pub mab_mabe_hit_rand_rate: i32,
@@ -403,14 +403,14 @@ pub struct GateConfig {
     pub weapon_make_luck: WeaponMakeLuckCfg,
     /// `[Setup] MakeDurg`（oracle `ServerConf.cs:244` 的 `ReadWriteInteger("Setup","MakeDurg",…)`，
     /// `GameSvrConf.cs:1450` 缺省 `100`）——合成/制药单价
-    /// （`Merchant.cs:1010` 面板价、`Merchant.cs:1510/1518` 收费与扣金）。
+    /// （`Merchant.cs:1012` 的 `MakeDurgPrice` 面板价、`Merchant.cs:1517/1525` 收费与扣金）。
     pub make_durg_price: i32,
     /// `[Names] BlackStone`（`ServerConf.cs:91`，缺省 `黑铁矿`；`GameSvrConf.cs:1310`）——
     /// 武器升级的材料名（`Merchant.cs:537/408`，提交端**精确 `==`**、`CheckItems` 用
     /// `OrdinalIgnoreCase`）。
     pub black_stone: String,
     /// 卡 `openmir2-mining`：`[Setup]` 挖矿 15 键 + `[Names]` 5 矿名
-    /// （oracle `ServerConf.cs:444-461`；缺省 `GameSvrConf.cs:1653-1668 / :1306-1310`）。
+    /// （oracle `ServerConf.cs:444-459` 的 `MakeMineHitRate`…`StoneAddDuraMax`；缺省 `GameSvrConf.cs:1653-1668 / :1306-1310`）。
     /// `[Names] BlackStone` 与上面的武器升级材料同名同键（oracle 同一个字段）。
     pub mining: mir2_world_bevy::stone_mine::StoneMineConfig,
     /// `[Setup] UpgradeWeaponPrice`（`ServerConf.cs:232`，`ReadWriteInteger`，缺省 `10000`）。
@@ -494,7 +494,7 @@ pub struct GateConfig {
     pub item_number_ex: i32,
     /// `[Setup] SaveHumanRcdTime`（oracle `GameSvrConf.cs:423/1484`，缺省 `10*60*1000`，**毫秒**；
     /// `ServerConf.cs:566` 的 `ReadWriteInteger("Setup", "SaveHumanRcdTime", …)`）——
-    /// `WorldServer.ProcessPlayObjectData`（`WorldServer.cs:698-703`）的**周期存档**间隔。
+    /// `WorldServer.ProcessPlayObjectData`（`WorldServer.cs:754`）的**周期存档**间隔。
     pub save_human_rcd_time: i32,
     /// `[Setup] AttackPosionTime`（oracle `GameSvrConf.cs:800/1724` 缺省 `5`；
     /// `ServerConf.cs:502` 的 `ReadWriteInteger` 后强转 `(ushort)`，**部署件 = 4**）——
@@ -524,12 +524,12 @@ pub struct GateConfig {
     /// 部署 `Server.conf:396` = `0` ⇒ 生产整段短路。
     pub hunger_system: bool,
     /// **PL-3 / P26**：`[Setup] HungerDecHP`（oracle `GameSvrConf.cs:502/1506` 缺省 `false`；
-    /// `ServerConf.cs:283`）——`HungerStatus <= 0` 时的扣血支（`PlayObject.Message.cs:612`）。
+    /// `ServerConf.cs:283` 的 `HungerDecHP`）——`HungerStatus <= 0` 时的扣血支（`PlayObject.Message.cs:612`）。
     /// 部署 `Server.conf:398` = `0`。
     pub hunger_dec_hp: bool,
     /// `[Setup] ShowLineNoticeTime`（oracle `GameSvrConf.cs:340/1440`，缺省 `5*60*1000`；
     /// `ServerConf.cs:587` 的 `ReadWriteInteger("Setup", "ShowLineNoticeTime", …)`）——
-    /// 逐玩家滚动公告的周期（`WorldServer.cs:669` 的 `(now - ShowLineNoticeTick) > ShowLineNoticeTime`）。
+    /// 逐玩家滚动公告的周期（`WorldServer.cs:798` 的 `(now - ShowLineNoticeTick) > ShowLineNoticeTime`）。
     /// 现网 `Server.conf:335` = `300000`。
     pub show_line_notice_time: i32,
     /// `[Setup] LineNoticeColor`（oracle `GameSvrConf.cs:341/1441`，缺省 `2`=Blue；
@@ -771,7 +771,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
-        // 键字典同样 `OrdinalIgnoreCase`（`ConfigFile.cs:301`，R3-2）：键名也归一到 ASCII 大写。
+        // 键字典同样 `OrdinalIgnoreCase`（`ConfigFile.cs:307`，R3-2）：键名也归一到 ASCII 大写。
         let (k, v) = (k.trim().to_ascii_uppercase(), v.trim());
         // **IT-16**：`[Setup]` 彩票 27 键（19 参数 + 8 状态初值；`ServerConf.cs:645-652`、
         // `GameSvrConf.cs:1669-1688`）。放在共享大 match **之前**、用槽位表收取，理由同
@@ -976,7 +976,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                 }
                 // `ServerConf.cs:37-38`：跨服主服的地址与端口。取值口径与上面的
                 // `ServerIndex` **不同**——`ReadWriteString` / `ReadWriteInteger` 走
-                // `ReadString` / `ReadInteger`（`ConfigFile.cs:105-113` / `:55-71`），
+                // `ReadString`（`ConfigFile.cs:237`）/ `ReadInteger`（`:170`），
                 // **空串与非数字都回落缺省，不报错**。
                 "MSGSRVADDR" => {
                     if !v.is_empty() {
@@ -1091,13 +1091,13 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                             .with_context(|| format!("GreenMsgBColor 不是合法字节：{v:?}"))?,
                     );
                 }
-                // 22 火墙安全区门（`GameSvrConf.cs:1764` 的 `ReadWriteBool`，源码缺省 false）。
+                // 22 火墙安全区门（`GameSvrConf.cs:1764` 的 `DisableInSafeZoneFireCross = false`）。
                 // `ReadBool` 口径（`ConfigFile.cs:188-203`）：大写后仅 `是`/`YES`/`1`/`TRUE`
                 // 为真；空 ⇒ 缺省 false；其余（含 `False`/`no`/`off`/垃圾）一律 false。
                 "DISABLEINSAFEZONEFIRECROSS" => {
                     disable_in_safe_zone_fire_cross = Some(read_bool_or_false(v));
                 }
-                // P26 饥饿系统（`GameSvrConf.cs:501-502` 的 `ReadWriteBool`，源码缺省 false；
+                // P26 饥饿系统（`GameSvrConf.cs:501-502` 的 `HungerSystem`/`HungerDecHP`，源码缺省 false；
                 // 空/未识别值 ⇒ false，不报错——与 `ReadBool` 同口径）。
                 "HUNGERSYSTEM" => {
                     hunger_system = Some(read_bool_or_false(v));
@@ -1362,7 +1362,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                             .with_context(|| format!("ElecBlizzardRange 不是合法字节：{v:?}"))?,
                     );
                 }
-                // 出生点回落（`WorldServer.cs:250-260` 的 `GetHomeInfo`）：现网 `Server.conf`
+                // 出生点回落（`WorldServer.cs:262` 的 `GetHomeInfo`）：现网 `Server.conf`
                 // 写 `HomeMap=3`/`HomeX=839`/`HomeY=668`/`StartPointSize=2`。
                 "STARTPOINTSIZE" => {
                     start_point_size = Some(
@@ -1383,7 +1383,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                             .with_context(|| format!("HomeY 不是合法整数：{v:?}"))?,
                     );
                 }
-                // 新角色 `IsNewHuman` 的 4 件新手物品（`PlayObject.cs:1205-1245`）+ `GetItemNumber` 初值。
+                // 新角色 `IsNewHuman` 的 4 件新手物品（`PlayObject.cs:1205-1245` 的 `IsNewHuman` 支）+ `GetItemNumber` 初值。
                 "CANDLE" => candle = Some(v.to_string()),
                 "BASICDRUG" => basic_drug = Some(v.to_string()),
                 "WOODENSWORD" => wooden_sword = Some(v.to_string()),
@@ -1420,7 +1420,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                     poison_dec_health_time =
                         Some(read_i32_or_default(v, 2_500, "PosionDecHealthTime")?);
                 }
-                // 体力/魔力点阈值（`ServerConf.cs:152-153`）：现网 `Server.conf:785-786` 写了
+                // 体力/魔力点阈值（`ServerConf.cs:152-153` 的 `HealthFillTime`/`SpellFillTime`）：现网 `Server.conf:785-786` 写了
                 // `HealthFillTime=300` / `SpellFillTime=800`；缺键时 oracle 用
                 // `GameSvrConf.cs:1323-1324` 的源码缺省 `300`/`800`。
                 "HEALTHFILLTIME" => {
@@ -1712,10 +1712,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         deal_ok_time: deal_ok_time.unwrap_or(1_000),
         can_not_get_back_deal: can_not_get_back_deal.unwrap_or(true),
         disable_deal: disable_deal.unwrap_or(false),
-        // oracle 缺省值（`GameSvrConf.cs:1528-1529`）：`HearMsgFColor=0x00` / `HearMsgBColor=0xFF`。
+        // oracle 缺省值（`GameSvrConf.cs:1528-1529`，`btHearMsgFColor = 0x00` / `btHearMsgBColor = 0xFF`）。
         hear_msg_f_color: hear_msg_f_color.unwrap_or(0x00),
         hear_msg_b_color: hear_msg_b_color.unwrap_or(0xFF),
-        // oracle 缺省值（`GameSvrConf.cs:1530-1531`）：`WhisperMsgFColor=0xFC` / `WhisperMsgBColor=0xFF`。
+        // oracle 缺省值（`GameSvrConf.cs:1530-1531`，`btWhisperMsgFColor = 0xFC` / `btWhisperMsgBColor = 0xFF`）。
         whisper_msg_f_color: whisper_msg_f_color.unwrap_or(0xFC),
         whisper_msg_b_color: whisper_msg_b_color.unwrap_or(0xFF),
         // oracle 缺省值（`GameSvrConf.cs:1402/1544/1545`）：`[Setup]` 里没写不算错。
@@ -1759,7 +1759,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         elec_blizzard_range: elec_blizzard_range.unwrap_or(2),
         // oracle 缺省值（`GameSvrConf.cs:1773`）：`MagTurnUndeadLevel = 50`。
         mag_turn_undead_level: mag_turn_undead_level.unwrap_or(50),
-        // oracle 缺省值（`GameSvrConf.cs:1395`）：`PKFlagTime = 60 * 1000`。
+        // oracle 读回（`ServerConf.cs:156`）：`PKFlagTime = 60 * 1000`。
         pk_flag_time: pk_flag_time.unwrap_or(60 * 1000),
         // oracle 缺省值（`GameSvrConf.cs:1393-1397`）。
         dec_pk_point_time: dec_pk_point_time.unwrap_or(2 * 60 * 1000),
@@ -2266,7 +2266,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// `[Setup] StartPointSize/HomeMap/HomeX/HomeY`（`WorldServer.cs:250-260` 的 `GetHomeInfo` 回落地图）：
+    /// `[Setup] StartPointSize/HomeMap/HomeX/HomeY`（`WorldServer.cs:262` 的 `GetHomeInfo` 回落地图）：
     /// 现网实值 `2/3/839/668` 解析到 `GateConfig`；缺键 ⇒ oracle 源码缺省 `2/"0"/289/618`。
     #[test]
     fn setup_home_fallback_keys_and_defaults() {
