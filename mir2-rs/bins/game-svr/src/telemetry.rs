@@ -2048,6 +2048,20 @@ mod close_attr_tests {
         assert_eq!(st.verdict, ReadPacing::ProducerPaced);
     }
 
+    /// 牙⑥a：ready 大间隔**占比居中**（10/20 = 50%）也要判 `SchedulerPaced`：
+    /// 把 1/10 阈值向上变异（如 ≥9/10）时本牙必须变红（阈值收紧的变异臂）。
+    #[test]
+    fn fetch_read_trace_scheduler_paced_ratio_between_thresholds() {
+        let mut samples: Vec<(i64, i64)> = Vec::new();
+        for _ in 0..10 {
+            samples.push((90, 0));
+        }
+        for _ in 0..10 {
+            samples.push((0, 0));
+        }
+        assert_eq!(classify_read_pacing(&samples), ReadPacing::SchedulerPaced);
+    }
+
     /// 牙⑥：三态两两可分 —— 同一「非 ready 有节拍」样本注入 ready 大间隔 ⇒ `SchedulerPaced`；
     /// 非 ready 中位拉长到 5s ⇒ `SocketEmpty`；间隔全 0 ⇒ `DrainedInBurst`。
     #[test]

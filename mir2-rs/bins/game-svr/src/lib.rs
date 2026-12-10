@@ -147581,6 +147581,21 @@ mod entry_telemetry_wiring {
             window(DBC, gate, 500).contains(&try_read),
             "try_read 必须在 trace_on 分支里（默认关 ⇒ 读路径不经过它）"
         );
+        // 默认关等价：取统计行也在同一个 `if trace_on` 分支里（关时 on_read 恒 None、
+        // take_stats 恒 None，本调用点不执行）——静态钉住「关时读路径与旧版逐调用一致」。
+        assert_eq!(
+            DBC.matches("trace.take_stats()").count(),
+            1,
+            "take_stats 调用点必须唯一"
+        );
+        let stats_at = DBC.find("trace.take_stats()").expect("take_stats 调用点");
+        let gate_at = DBC[..stats_at]
+            .rfind("if trace_on")
+            .expect("take_stats 之前必须有 trace 开关分支");
+        assert!(
+            stats_at - gate_at < 800,
+            "take_stats 必须紧跟最近的 trace_on 分支（默认关 ⇒ 不调用）"
+        );
         // 轨迹行前缀不得冒充 ENTRY_TELEMETRY（「最后一条 ENTRY_TELEMETRY = 终值」口径）。
         let tel = include_str!("telemetry.rs");
         assert!(tel.contains("\"FRT_READ conn="), "FRT_READ 行前缀必须原位");
