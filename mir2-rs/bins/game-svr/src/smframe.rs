@@ -36,7 +36,7 @@
 use crate::msgqueue::NetPriorityQueue;
 use mir2_protocol::{edcode, messages};
 
-/// `HUtil32.MakeWord(low, high)`（`src/OpenMir2/HUtil32.cs:61-64`）：`(high << 8) | low`。
+/// `HUtil32.MakeWord(low, high)`（`src/OpenMir2/HUtil32.cs:67`）：`(high << 8) | low`。
 #[must_use]
 pub fn make_word(low: u8, high: u8) -> u16 {
     (u16::from(high) << 8) | u16::from(low)
@@ -201,10 +201,10 @@ pub fn sm_delitem(actor_id: i32, tail: &[u8]) -> Vec<u8> {
 /// `MakeMessage(SM_UPDATEITEM(203), ActorId, 0, 0, 1)` + 尾 `EDCode.EncodeBuffer(clientItem)`。
 ///
 /// 与 [`sm_delitem`] 同形；差别只有 ident。oracle 发点：
-/// - `Operate.cs:462-478`：穿上衣服（`StdMode 10/11`）后按 `Shape` 选
+/// - `PlayObject.Operate.cs:460`：穿上衣服（`StdMode 10/11`）后按 `Shape` 选
 ///   `SendUpdateItem`（其它）/`SendUpdateItemWithLevel`（`Shape==9`）/
 ///   `SendUpdateItemByJob`（`Shape==10/11` 龙袍/王袍）；
-/// - `PlayObject.cs:4131`：武器升级成功（`CheckWeaponUpgrade`，本仓未建模 ⇒ 登记）。
+/// - `PlayObject.cs:4110`：武器升级成功（`CheckWeaponUpgrade`，本仓未建模 ⇒ 登记）。
 #[must_use]
 pub fn sm_updateitem(actor_id: i32, tail: &[u8]) -> Vec<u8> {
     let header = command_header(actor_id, messages::SM_UPDATEITEM, 0, 0, 1);
@@ -256,7 +256,7 @@ pub fn sm_weightchanged(weight: u16, wear_weight: u8, hand_weight: u8) -> Vec<u8
 /// `MakeMessage(SM_HEALTHSPELLCHANGED, processMsg.ActorId, WAbil.HP, WAbil.MP, WAbil.MaxHP)` + `SendSocket`
 /// ⇒ `Recog=ActorId`、`Param=HP`、`Tag=MP`、`Series=MaxHP`（无尾）。
 ///
-/// 调用点：`BaseObject.IncHealthSpell`（`BaseObject.cs:704`）的 `HealthSpellChanged()` ⇒ `SendMsg(RM_HEALTHSPELLCHANGED)`
+/// 调用点：`BaseObject.IncHealthSpell`（`BaseObject.cs:952`）的 `HealthSpellChanged()` ⇒ `SendMsg(RM_HEALTHSPELLCHANGED)`
 /// （`CM_EAT` 的 `StdMode 0` 回帧，`PlayObject.Base.cs:2047`）。
 #[must_use]
 pub fn sm_healthspellchanged(recog: i32, hp: u16, mp: u16, max_hp: u16) -> Vec<u8> {
@@ -347,7 +347,7 @@ pub fn sm_healthspellchanged_frame(recog: i32, hp: u16, mp: u16, max_hp: u16) ->
 
 /// `SM_WINEXP`（`PlayObject.Message.cs:1666-1669` 的 `case RM_WINEXP`）：
 /// `MakeMessage(SM_WINEXP, Abil.Exp, LoWord(processMsg.nParam1), HiWord(processMsg.nParam1), 0)`
-/// + `SendSocket`（无尾）。发点是 `PlayObject.Base.cs:153` 的 `GetExp`（`SendMsg(RM_WINEXP,0,dwExp,0,0)`）。
+/// + `SendSocket`（无尾）。发点是 `PlayObject.Base.cs:149` 的 `GetExp`（`SendMsg(RM_WINEXP,0,dwExp,0,0)`）。
 ///
 /// ⇒ `Recog = 加完后的 Abil.Exp`（**总量**，不是本次增量）、`Param = LoWord(dwExp)`、
 /// `Tag = HiWord(dwExp)`、`Series = 0`。
@@ -365,7 +365,7 @@ pub fn sm_winexp(total_exp: i32, delta: i32) -> Vec<u8> {
 
 /// `SM_LEVELUP`（`PlayObject.Message.cs:1670-1671` 的 `case RM_LEVELUP`）：
 /// `MakeMessage(SM_LEVELUP, Abil.Exp, Abil.Level, 0, 0)` + `SendSocket`（无尾）。
-/// 发点 = `PlayObject.cs:5247` 的 `HasLevelUp`（`SendMsg(RM_LEVELUP, 0, Abil.Exp, 0, 0)`）。
+/// 发点 = `PlayObject.cs:5242` 的 `HasLevelUp`（`SendMsg(RM_LEVELUP, 0, Abil.Exp, 0, 0)`）。
 ///
 /// ⇒ `Recog = 加完后的 Abil.Exp`（**总量**）、`Param = Abil.Level`、`Tag/Series = 0`、无尾。
 #[must_use]
@@ -410,8 +410,8 @@ pub fn sm_dropitem_reply(success: bool, make_index: i32, msg: &[u8]) -> Vec<u8> 
 /// `SendDefMessage(SM_OUTOFCONNECTION, 0, 0, 0, 0)` ⇒ 12B 命令头 + **无尾**（header-only）。
 ///
 /// 场景（`openmir2-m2-session-lifecycle` 的"踢旧"）：同一角色重复进世界时
-/// `WorldServer.KickOnlineUser`（`WorldServer.cs:1052-1064`）给**旧** PlayObject 置 `BoKickFlag`，
-/// 旧对象下一 tick 在 `RunNotice`（`PlayObject.cs:1082-1090`）里先收到本帧、再 `MakeGhost()`。
+/// `WorldServer.KickOnlineUser`（`WorldServer.cs:1181`）给**旧** PlayObject 置 `BoKickFlag`，
+/// 旧对象下一 tick 在 `RunNotice`（`PlayObject.cs:1079`）里先收到本帧、再 `MakeGhost()`。
 #[must_use]
 pub fn sm_outofconnection() -> Vec<u8> {
     let header = command_header(0, messages::SM_OUTOFCONNECTION, 0, 0, 0);
@@ -560,7 +560,7 @@ pub fn sm_ghost(actor_id: i32, x: u16, y: u16) -> Vec<u8> {
     gm_data_body(header, &[])
 }
 
-/// `SM_SENDUSERSTATE`(751)（`PlayObject.Operate.cs:110-111` 的 `ClientQueryUserInformation`）：
+/// `SM_SENDUSERSTATE`(751)（`PlayObject.Operate.cs:71` 的 `ClientQueryUserInformation`）：
 /// `ClientMsg = MakeMessage(SM_SENDUSERSTATE, 0, 0, 0, 0)` + 尾 = `EDCode.EncodeBuffer(userState)`
 /// ⇒ 线缆尾就是 `EncryptUtil.Encode(UserStateInfo.GetBuffer())`。`tail` 传**已编码**缓冲。
 #[must_use]
@@ -712,7 +712,7 @@ pub fn movefail_body(actor_id: i32, x: u16, y: u16, dir: u8, feature: i32, statu
     gm_data_body(header, &tail)
 }
 
-/// `SM_TURN`（`PlayObject.Message.cs:1552` 的 `RM_TURN` 支）：
+/// `SM_TURN`（`PlayObject.Message.cs:1542` 的 `RM_TURN` 支）：
 /// `MakeMessage(SM_TURN, ActorId, nParam1, nParam2, MakeWord((ushort)wParam, baseObject.Light))`
 /// 尾 = `EncodePacket(CharDesc)`（`CharDesc` = `Feature(i32) + Status(i32)` = 8B）；
 /// 若 `processMsg.Msg` 非空，再**直接相接** `EncodeString($"{Msg}/{nObjCount}")`。
@@ -792,7 +792,7 @@ pub fn sm_horserun(actor_id: i32, x: u16, y: u16, dir: u8, light: u8, char_desc:
 /// `SM_WIDEHIT`(24)/`SM_CRSHIT`(25)/`SM_TWINHIT`(26)/`SM_FIREHIT`(8) 共用一条形状：
 /// `MakeMessage(SM_*, processMsg.ActorId, nParam1 /*= 攻方 CurrX */, nParam2 /*= 攻方 CurrY */, wParam /*= Dir */)`，
 /// **尾**（`SendSocket(ClientMsg, processMsg.Msg)`）：普通攻击的 `SendRefMsg(..., "")` 恒空；
-/// `SM_HEAVYHIT` 由挖矿（`PlayObject.Base.cs:1586` 的 `PileStones`）命中时 `s1C = "1"` ⇒ 尾 `b"1"`。
+/// `SM_HEAVYHIT` 由挖矿（`PlayObject.Base.cs:1537` 的 `PileStones`）命中时 `s1C = "1"` ⇒ 尾 `b"1"`。
 /// 本仓世界侧已建模 `PileStones`（卡 `openmir2-mining`，`world-bevy::stone_mine`）；宿主攻击支
 /// （`handle_hit_cmd` 的挖矿分支）仍待总监对齐通知后接——在那之前 `tail` 恒空（编码器按 oracle 留口）。
 #[must_use]
@@ -870,7 +870,7 @@ pub fn sm_magic_lvexp(magic_id: u16, level: u8, tran_point: i32) -> Vec<u8> {
 /// **`openmir2-m3-pet-slave-summon`（第②片）**：`RM_DURACHANGE` → `SM_DURACHANGE(642)`
 /// （`PlayObject.Message.cs:1803-1805`）。
 ///
-/// oracle `MagicBase.UseAmulet`（`MagicBase.cs:118-121`）
+/// oracle `MagicBase.UseAmulet`（`MagicBase.cs:109`）
 /// `SendMsg(this, RM_DURACHANGE, idx, Dura, DuraMax, 0)` → 自有队列 → 收件人：
 /// `SendDefMessage(SM_DURACHANGE, nParam1 /*=Dura*/, wParam /*=idx*/, LoWord(nParam2), HiWord(nParam2))`
 /// （`nParam2 = DuraMax`）。BotSrv（`RobotPlayer.Operate.cs:1042`）回读
@@ -933,7 +933,7 @@ pub fn sm_struck(
 /// ⇒ 客户端布局 = 头 `(Recog=受击者, param=LoWord(HP), tag=HiWord(HP), series=伤害)`
 /// + 尾 `Encode(MessageBodyWL{ Param1=MaxHP, Param2=CharStatus, Tag1=命中者, Tag2=mag })`。
 ///
-/// 与 oracle [`sm_struck`]（`PlayObject.Message.cs:1601`：`param=HP, tag=MaxHP, 尾.Param1=feature`）
+/// 与 oracle [`sm_struck`]（`PlayObject.Message.cs:1603` 的 `GetFeature`：`param=HP, tag=MaxHP, 尾.Param1=feature`）
 /// 只差 HP 的拆分位置与尾 `Param1` 的取值。`feature` 在 `HIGHHP` 下**不被客户端消费**：
 /// `ClMain.pas:10266` 把 `wl.lParam1` 当 `nFeature` 传给 `TActor.UpdateMsg`，而
 /// `TActor.SendMsg` 的 `SM_STRUCK` 支（`Actor.pas:1833-1839`）只取 `nSound`（→ `m_nHiterCode`），
@@ -1195,7 +1195,7 @@ pub fn sm_movefail_frame(
 ///   `SendMsg(baseObject, RM_DISAPPEAR, 0, 0, 0, 0)`；`SendMsg(IActor baseObject, …)`
 ///   （`BaseObject.Message.cs:98-158`）把 `SendMessage.ActorId` 置为 `baseObject.ActorId`
 ///   ⇒ 观察者自己的会话产出该帧，`Recog` = 消失对象；
-/// - `BaseObject.DisappearA`（`BaseObject.cs:1521-1524`）——`SendRefMsg(RM_DISAPPEAR, 0, 0, 0, 0, "")`
+/// - `BaseObject.DisappearA`（`BaseObject.cs:1519`）——`SendRefMsg(RM_DISAPPEAR, 0, 0, 0, 0, "")`
 ///   广播给同图观察者，收件人 `case` 用 `processMsg.ActorId` ⇒ 同样 `Recog` = 消失对象。
 ///
 /// 守卫：前者仅 `!baseObject.FixedHideMode && !baseObject.Ghost` 才发（防重复占带宽）。
@@ -1224,7 +1224,7 @@ pub fn sm_disappear(actor_id: i32) -> Vec<u8> {
 ///
 /// 发射点（**自己发给自己**，进图/切图清屏；两个点都用 5 参 `SendMsg(int wIdent, …)` ⇒
 /// `SendMessage.ActorId = this.ActorId`，`BaseObject.Message.cs:34-95`）：
-/// - `PlayObject.cs:3772`（`SpaceMove`/换图，清 `VisibleItems/Events/Actors` 后）；
+/// - `PlayObject.cs:3772`（`RM_CLEAROBJECTS` 清 `VisibleItems/Events/Actors` 后换图）；
 /// - `BaseObject.cs:1133`（`SpaceMoveGet`，`AddMapObject` 后）。
 ///
 /// 前置清空动作（`VisibleEvents`/`VisibleItems`/`VisibleActors`）是 **观察者侧视图清理**，
@@ -1376,7 +1376,7 @@ pub struct EnterWorldInputs {
     /// （`PlayObject.cs:2764-2779`）。帧在 `658` 之后、登录消息队列出队（`51` 等）之前逐条产出；
     /// 真机实测序 `658 → 212 → 51`。
     pub magic_journal: Vec<MagicEvent>,
-    /// `SM_CHANGELIGHT(654)` = `(Light, Config.nClientKey)`（`Message.cs:1840`；`Recog=ActorId`）。
+/// `SM_CHANGELIGHT(654)` = `(Light, Config.nClientKey)`（`PlayObject.Message.cs:1840`；`Recog=ActorId`）。
     /// 来自 `RM_LOGON` 里排队的 `SendMsg(RM_CHANGELIGHT, 0,0,0,0)`（`Message.cs:1682`）。
     /// `None` ⇒ 跳过并登记（等待世界时钟/AOI 侧的 654 另有通路）。
     pub changelight: Option<(u8, i32)>,
@@ -1390,7 +1390,7 @@ pub struct EnterWorldInputs {
     pub guild_changename: Option<Vec<u8>>,
     /// 登录 `UserLogon` 的 3+1 条 `SysMsg` 正文（GBK 原文；入队序见 [`LoginSysMsgs`]）。
     pub login_sys_msgs: LoginSysMsgs,
-    /// `[Server] TestServer`（`ServerConf.cs:23`）：第三条 `SysMsg`（`StartNoticeMsg`）的入队门
+/// `[Server] TestServer`（`ServerConf.cs:23` 的 `TestServer`）：第三条 `SysMsg`（`StartNoticeMsg`）的入队门
     /// （`PlayObject.cs:1369-1373`）。
     pub test_server: bool,
     /// `PayMent == 3`（`TestServer || ServiceMode` 覆盖后的值，`PlayObject.cs:1145-1148`）：
@@ -1460,7 +1460,7 @@ pub struct LoginSysMsgs {
     /// **G3** 槽 5：`MessageSettings.ForceDisConnect`（同上门命中，`PlayObject.cs:1379`；红字）。
     pub force_disconnect: Option<Vec<u8>>,
     /// `MsgColor.Red` 的 `(RedMsgFColor, RedMsgBColor)`（缺省 0xFF/0x38，
-    /// `GameSvrConf.cs:1536-1537`）：槽 4/5 的 `SM_SYSMESSAGE.Param = make_word(f, b)`。
+/// `GameSvrConf.cs:1540` 的 `RedMsgFColor`）：槽 4/5 的 `SM_SYSMESSAGE.Param = make_word(f, b)`。
     pub red: (u8, u8),
     /// **G1** 槽 6（= 槽 11 共用）：`MessageSettings.ClientSoftVersionError`（红）。
     pub client_soft_version_error: Option<Vec<u8>>,
@@ -1545,15 +1545,15 @@ impl LoginSysMsgs {
 /// 1. `RM_LOGON(10050)`（`PlayObject.cs:1176`）→ High=0。
 ///
 ///    **没有**「自身 `RM_TURN`(17)」这一条：`AddToMap` 的 `SendRefMsg(RM_TURN)` 被
-///    `if (!FixedHideMode)` 挡住（`BaseObject.cs:1373-1376`），而 `PlayObject` 构造时
-///    `FixedHideMode = true`（`PlayObject.cs:993`），直到 `UserLogon` 末尾才置 false
+///    `if (!FixedHideMode)` 挡住（`BaseObject.cs:1373-1376` 的 `FixedHideMode`），而 `PlayObject` 构造时
+///    `FixedHideMode`（`PlayObject.cs:993`，= true），直到 `UserLogon` 末尾才置 false
 ///    （`PlayObject.cs:1442`）⇒ 登录队列里不含该槽位。此前模型把它当槽位是错的：
 ///    net8.0.26 实跑里只要有任一 17 槽（自身或出现帧）参与，四叉堆就会把 `811/46`
 ///    翻成 `46/811`，而 13 次 C# 抓包（N=0..8 个出现对）**从不翻转**。
 ///    （即便走到 `SendRefMsg`，`FixedHideMode` 支也只 `SendMsg` 给自己，
 ///    `BaseObject.Message.cs:390-393`。）
 /// 2. `RecalcAbilitys()` 的两条 `RM_CHARSTATUSCHANGED(10139)`：`StatusChanged()`
-///    （`SendRefMsg`，`PlayObject.cs:2875`）与 `SendUpdateMsg`（`:2876`）各一条，优先级
+///    （`SendRefMsg`，`PlayObject.cs:2884`）与 `SendUpdateMsg`（`:2876`）各一条，优先级
 ///    `(byte)10139 = 155`。`SendUpdateMsg` 的去重扫不到（队首是 LOGON）⇒ 两条都在。
 /// 3. 三条 `SysMsg`（攻击模式 / CTRL-H 帮助 / `TestServer` 欢迎语，`:1320-1383`）⇒ 252。
 /// 4. 六条 `SendPriorityMsg`（`:1385-1390`），**源码序**：
@@ -1594,7 +1594,7 @@ enum LoginQueued {
     SendUseItems,
     /// `RM_SENDMYMAGIC(211)`：`SendPriorityMsg(..., High)` ⇒ 0。
     SendMyMagic,
-    /// **G2b**：`RM_CHANGEGUILDNAME(10301)`（`PlayObject.cs:1397` 的 `GetRankName` 内
+/// **G2b**：`RM_CHANGEGUILDNAME(10301)`（`PlayObject.cs:1395` 的 `GetRankName` 内
     /// `SendMsg(playObject, RM_CHANGEGUILDNAME, ...)`）⇒ 优先级 `(byte)10301 = 61`。
     ///
     /// 入队位置：六条 `SendPriorityMsg`（52/752/811/46/621/211）之后、`RM_USERNAME` 之前
@@ -1643,9 +1643,9 @@ impl OtherAppear {
     }
 }
 
-/// `MessagePriority.High`（`src/OpenMir2/Enums/MessagePriority.cs:16`）= 0。
+/// `MessagePriority.High`（`src/OpenMir2/Enums/MessagePriority.cs:20`）= 0。
 const PRIORITY_HIGH: u8 = 0;
-/// `MessagePriority.Normal`（`src/OpenMir2/Enums/MessagePriority.cs:12`）= 1。
+/// `MessagePriority.Normal`（`src/OpenMir2/Enums/MessagePriority.cs:16`）= 1。
 const PRIORITY_NORMAL: u8 = 1;
 /// `(byte)RM_TURN` = 17（**其他 actor** 出现帧的入队优先级；`SendRefMsg`/`SearchViewRange`
 /// 对目标玩家调 `SendMsg`，落在目标自己的队列里）。
@@ -1673,7 +1673,7 @@ impl EnterWorldInputs {
     /// `(byte)RM_CHANGELIGHT = 153`）。
     ///
     /// **没有自身 `RM_TURN(17)`**：`AddToMap` 的 `SendRefMsg` 被 `!FixedHideMode` 挡住
-    /// （`BaseObject.cs:1373-1376`；构造置 true `PlayObject.cs:993`，`UserLogon` 末尾
+/// （`BaseObject.cs:1373-1376`；构造置 `FixedHideMode`（`PlayObject.cs:993`）= true，`UserLogon` 末尾
     /// 置 false `PlayObject.cs:1442`）。这个槽位若补进来，四叉堆会把 `811/46` 翻成
     /// `46/811`，与全部 13 次 C# 抓包（N=0..8 个出现对）矛盾。
     ///
@@ -1709,7 +1709,7 @@ impl EnterWorldInputs {
     /// 出队时 `PlayObject.Message.cs:1524-1560` 先发 `SM_TURN`、再无条件发
     /// `SM_FEATURECHANGED`。它们不是直发。
     ///
-    /// 时间上它们在**登录 pump 之前**入队：`WorldServer.cs:663-666` 的 `SearchViewRange()`
+/// 时间上它们在**登录 pump 之前**入队：`WorldServer.cs:795` 的 `SearchViewRange()`
     /// 先于 `:697` 的 `playObject.Run()`（`UserLogon` 在上一 tick 已完成）。因此 654（153）
     /// 恒在出现帧之后，但 `811/46`（1）仍在它们之前 —— 这正是抓包序
     /// `52,752,[621,211,]811,46, [10,41]×N, 654,657,657,42,100×4`。
@@ -1740,7 +1740,7 @@ impl EnterWorldInputs {
     ) {
         // ① RM_LOGON（High）。自身 `RM_TURN` 不入队：`AddToMap` 的 `SendRefMsg` 被
         //    `FixedHideMode` 门挡住（`BaseObject.cs:1373-1376`；构造置 true
-        //    `PlayObject.cs:993`，`UserLogon` 末尾才置 false `PlayObject.cs:1442`）。
+//    `PlayObject.cs:993` 的 `FixedHideMode`，`UserLogon` 末尾才置 false（`PlayObject.cs:1442`）。
         queue.enqueue(LoginQueued::Logon, PRIORITY_HIGH);
         // ② RecalcAbilitys：StatusChanged() 的 SendRefMsg 与 SendUpdateMsg 各一条 657。
         queue.enqueue(
@@ -1755,7 +1755,7 @@ impl EnterWorldInputs {
         //     登录时 `BaseObject.Light` 从 0 起（`BaseObject.cs:384` 的 ctor），而
         //     `Light = GetMyLight()`（装备发光 / 高等级基线 1）⇒ `Light != 0` 时**多入队一条**
         //     `RM_CHANGELIGHT(153)`（`SendRefMsg` 把玩家自己也扫进目标）。它与 `RM_LOGON` 出队时
-        //     再入的那条（`Message.cs:1683`）**各发一帧 654**（两次 Param 相同 = 处理时的 `Light`）。
+//     再入的那条（`PlayObject.Message.cs:1683` 的 `RM_CHANGELIGHT`）**各发一帧 654**（两次 Param 相同 = 处理时的 `Light`）。
         //     金标准角色无光源（`Light=0`）⇒ 只有一条；带火把/高等级角色有两条。
         if self.light != 0 {
             queue.enqueue(
@@ -1850,7 +1850,7 @@ impl EnterWorldInputs {
             queue.enqueue(LoginQueued::SysMsg(17 + hit as u8), prio_sysmsg);
         }
 
-        // ⑦ 其他 actor 的出现/死亡槽（`SearchViewRange`，`PlayObject.cs:3220-3240`）：
+// ⑦ 其他 actor 的出现/死亡槽（`SearchViewRange`，`PlayObject.cs:3073`）：
         //    本 tick 的 `VisibleActors` 里 `Show` 且非自己的对象，按 oracle 顺序入队。
         for (idx, other) in others.iter().enumerate() {
             queue.enqueue(LoginQueued::OtherAppear(idx), other.priority());
@@ -2048,7 +2048,7 @@ impl EnterWorldInputs {
                     }
                 }
                 LoginQueued::SendUseItems => {
-                    // `PlayObject.cs:1389`（`UserLogon`）：`RM_SENDUSEITEMS`；oracle 的
+// `PlayObject.cs:1389`（`RM_SENDUSEITEMS`）：oracle 的
                     // 「尾为空则不發」门（`Base.cs:1046`）在出队时判定。
                     if let Some(tail) = &self.use_items_tail {
                         if !tail.is_empty() {
@@ -2057,7 +2057,7 @@ impl EnterWorldInputs {
                     }
                 }
                 LoginQueued::SendMyMagic => {
-                    // `PlayObject.cs:1390`（`UserLogon`）：`RM_SENDMYMAGIC`；空尾门同 `Base.cs:1065`。
+// `PlayObject.cs:1390`（`RM_SENDMYMAGIC`）：空尾门同 `Base.cs:1065`。
                     if let Some((count, tail)) = &self.magic {
                         if !tail.is_empty() {
                             out.push(sm_sendmymagic(*count, tail));
@@ -2093,7 +2093,7 @@ impl EnterWorldInputs {
                     // `RefShowName()`（`PlayObject.cs:1415`，`BaseObject.cs:1174-1177`）
                     // `SendRefMsg(RM_USERNAME, 0,0,0,0, GetShowName())` ⇒ 出队时
                     // `SM_USERNAME(ActorId, GetChrColor(baseObject), 0, 0)` + `EncodeString(GetShowName())`
-                    // （`PlayObject.Message.cs:1662-1666`）。与 `RM_LOGON` 里 `ClientQueryUserName`
+// （`PlayObject.Message.cs:1680`）。与 `RM_LOGON` 里 `ClientQueryUserName`
                     // 直发的那条**同字段同字节** ⇒ 直接复用 `username` 输入。
                     if let Some((id, color, name)) = &self.username {
                         out.push(sm_username(*id, *color, name));
@@ -2368,7 +2368,7 @@ pub fn sm_flyaxe(
     gm_data_body(header, &edcode::encode(&w))
 }
 
-/// `SM_LIGHTING`(23)（`PlayObject.Message.cs:1919-1930` 的 `RM_LIGHTING` 支）：
+/// `SM_LIGHTING`(23)（`PlayObject.Message.cs:1916` 的 `RM_LIGHTING` 支）：
 /// `MakeMessage(SM_LIGHTING, ActorId, nParam1 /*=X*/, nParam2 /*=Y*/, baseObject.Dir)`
 /// `+ EDCode.EncodePacket(MessageBodyWL{ Param1=target.CurrX, Param2=target.CurrY,
 ///                                       Tag1=nParam3 /*=target ActorId*/, Tag2=processMsg.wParam })`。
@@ -2404,7 +2404,7 @@ pub fn sm_lighting(
 /// （`RM_SPACEMOVE_FIRE`→800、`RM_SPACEMOVE_FIRE2`→806）。
 ///
 /// 发帧点：`PlayObject.Base.cs:2234/2241/2247/2308/3334`、`RunAway.cs:27`、`TeleMonster.cs:20`、
-/// `Khazard.cs:28,42`、`MagicManager.cs:881` 的 `SendRefMsg(RM_SPACEMOVE_FIRE(|2), 0, 0, 0, 0, "")`。
+/// `Khazard.cs:28,42`、`MagicManager.cs:881` 的 `SendRefMsg(RM_SPACEMOVE_FIRE2, 0, 0, 0, 0, "")`。
 #[must_use]
 pub fn sm_spacemove_hide(ident: u16, actor_id: i32) -> Vec<u8> {
     let header = command_header(actor_id, ident, 0, 0, 0);
@@ -2967,7 +2967,7 @@ mod tests {
         // 模型 D：六条 + 654 + 两条 657 的出队序 = 52, 752, 621, 211, 811, 46, 654, 657, 657
         // （金标准角色无装备/无技能 ⇒ 621/211 的门关，不产帧，但槽位仍参与堆布局）。
         // 2026-10-20 真机（`winplay0`；抓包文件 mtime，目录名 `20261022`）与 c3 金标准均含
-        // **第二条 42**（`RefShowName`，`PlayObject.cs:1415`）：`654,657,657` 之后、100×4 之前。
+// **第二条 42**（`RefShowName`，`PlayObject.cs:1402`）：`654,657,657` 之后、100×4 之前。
         // 本 fixture 未给 SysMsg 正文 ⇒ 100 不产帧。
         assert_eq!(
             got_idents,
@@ -4036,7 +4036,7 @@ mod tests {
     }
 
     /// **T4/R2 出站编码器**：`SM_CLEAROBJECTS`(633) 头-only
-    /// （`PlayObject.Message.cs:1765-1773`）：`(Recog=0, Param=0, Tag=0, Series=0)`，无尾。
+/// （`PlayObject.Message.cs:1765-1773` 的 `SM_CLEAROBJECTS`）：`(Recog=0, Param=0, Tag=0, Series=0)`，无尾。
     ///
     /// 红检（改坏必红）：① `Recog` 从 0 改成非 0 ⇒ 断言必红；② 尾非空 ⇒ 断言必红。
     #[test]
