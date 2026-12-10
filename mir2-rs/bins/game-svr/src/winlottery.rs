@@ -1,6 +1,6 @@
 //! **IT-16 彩票**（StdMode 3 / Shape 11）：`WinLottery()` 的宿主级状态与纯决策。
 //!
-//! oracle：`PlayObject.Base.cs:2298` 的 `EatUseItems` **case 11** → `WinLottery()`
+//! oracle：`PlayObject.Base.cs:2163-2299` 的 `EatUseItems` **case 11** → `WinLottery()`
 //! （`PlayObject.cs:3809`）。**物品恒被吃**（`case 11: WinLottery(); result=true;`），
 //! 与中/不中无关（卡 §9.11「恒吃单列断言」）。
 //!
@@ -96,7 +96,7 @@ impl WinLotteryCfg {
 /// `WinLottery()` 的决策结果（纯函数输出，不含帧/金币写入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WinLotteryOutcome {
-    /// 中奖。oracle 判据是 **`nGold > 0`**（`PlayObject.cs:3866`），**不是** `nWinLevel > 0`
+    /// 中奖。oracle 判据是 **`nGold > 0`**（`PlayObject.cs:3864-3866`），**不是** `nWinLevel > 0`
     /// ——配置把某档 `Gold` 写成 0 时，oracle 仍走「未中」分支。
     Won {
         /// 中奖档位 1..=6（与 `WinLotteryLevelN` 的 N 同义）。
