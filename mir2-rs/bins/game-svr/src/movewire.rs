@@ -3,7 +3,7 @@
 //!
 //! 移植源（逐条照 oracle，不按常识重推）：
 //!
-//! - `WorldServer.ProcessUserMessage`（`src/GameSrv/Word/WorldServer.cs:831-838`）：四个 ident 共用
+//! - `WorldServer.ProcessUserMessage`（`src/GameSrv/Word/WorldServer.cs:897`）：四个 ident 共用
 //!   一条入帧映射 `SendMsg(Ident, Tag, LoWord(Recog), HiWord(Recog), 0)` ⇒ 目标坐标
 //!   `nX = LoWord(Recog)`、`nY = HiWord(Recog)`、方向 `nDir = (byte)Tag`。
 //!   （whitelist **T-6** 已实测钉住：`Recog = MakeLong(X,Y)`、`Tag = 方向`、`Param = 0`、`Series = 0`；
@@ -36,7 +36,7 @@
 //! （`:1352-1356`/`:1041-1045`）由 `on_run_success` + `recover::Recovery` 的 `per_*` 回绕减接管
 //! （见 `bins/game-svr/src/stamina.rs`）。
 //!
-//! **`Death`/`STONE` 守卫**（`PlayObject.Operate.cs:312`、`PlayObject.Attack.cs:1373/1297/980`）：
+//! **`Death`/`STONE` 守卫**（`PlayObject.Operate.cs:312` 的 `StatusTimeArr` 守卫、`PlayObject.Attack.cs:1373/1297/980`）：
 //! `Death` 已接（`handle_move_cmd` 读 `mir2_world_bevy::Entity.death`，为真则整支拒绝并回
 //! `SM_MOVEFAIL(28)`——oracle `return false` 且 `delayTime == 0`）；
 //! `STONE = StatusTimeArr[PoisonState.STONE] != 0` 属**麻痹/状态位面，未移植** ⇒ **未接登记**
@@ -44,7 +44,7 @@
 
 use mir2_protocol::messages;
 
-/// `Direction`（`src/OpenMir2/Enums/Direction.cs:5-12`）。
+/// `Direction`（`src/OpenMir2/Enums/Direction.cs:3-12`）。
 pub const DIR_UP: u8 = 0;
 /// `Direction.UpRight`
 pub const DIR_UPRIGHT: u8 = 1;
