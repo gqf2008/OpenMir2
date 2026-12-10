@@ -54,7 +54,7 @@ pub struct GateConfig {
     pub chat_interval_enabled: bool,
     /// `[Integer] ChatInterval`（C# `Config.ChatInterval`；现网 `=800`）。缺省 800。
     pub chat_interval_ms: i64,
-    /// `[Integer] NomClientPacketSize`（C# `ConfigManager.cs:99` 的 `ReadWriteInt(..., 默认)`；
+    /// `[Integer] NomClientPacketSize`（C# `src/GameGate/Conf/ConfigManager.cs:99` 的 `ReadWriteInteger(..., 默认)`；
     /// 现网 `=400`）：登录后超过它的帧按 `ClientSession.cs:196-199` **只丢帧、不关会话**。
     /// 缺省 400 —— 照 oracle 的"读配置带默认"口径，**不**硬编码。
     pub nom_client_packet_size: usize,
