@@ -12,7 +12,7 @@
 //!
 //! 全过 ⇒ `MagicList.Add(UserMagic{ MagIdx, **Key=0, Level=0, TranPoint=0** })` → `RecalcAbilitys()` →
 //! `SendAddMagic`（`MakeMessage(SM_ADDMAGIC,0,0,0,1)` + `EDCode(ClientMagic{Key,Level,CurTrain,Def})`）。
-//! 尾段（`Operate.cs:633-653`）：`Dispose/RemoveAt`；`MagicArr[SKILL_ERGUM(12)]!=null && !UseThrusting`
+//! 尾段（`src/M2Server/Player/PlayObject.Operate.cs:633-653`）：`Dispose/RemoveAt`；`MagicArr[SKILL_ERGUM(12)]!=null && !UseThrusting`
 //! ⇒ `ThrustingOnOff(true)`（`UseThrusting=true` + `SysMsg(ThrustingOn, Green)`）+ `SendSocket("+LNG")`；
 //! `SKILL_BANWOL(25)` 同型 `+WID`；`WeightChanged()`（RM_WEIGHTCHANGED）→ `SM_EAT_OK(635)`。
 //!
