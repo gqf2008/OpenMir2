@@ -16,7 +16,7 @@
 //!   归一成 `?`；末位孤立引导字节 → `?`。覆盖表见 [`crate::gbk_overrides`]（7032 条，
 //!   B-105）。
 //! - **BOM 模型有两套，按 oracle 调用点区分，不可混用**（`.NET` 实测；复现命令见下）：
-//!   - [`decode_string_list`]：`StringList.LoadFromFile`（`Common/StringList.cs:276-360`）
+//!   - [`decode_string_list`]：`StringList.LoadFromFile`（`src/OpenMir2/Common/StringList.cs:276-347`）
 //!     先 `GetEncoding` 给出默认编码，再 `new StreamReader(fileName, fs)`。对 `FF FE xx`
 //!     （xx != `FF`）`GetEncoding` 返回 `Encoding.Unicode`，`StreamReader` 因此**不会**
 //!     升级成 UTF-32LE；对 `FF FE FF` 虽保持 gb2312，`StreamReader` 的 BOM 探测仍选
@@ -172,7 +172,7 @@ pub fn decode_string_list(bytes: &[u8]) -> String {
 }
 
 /// `ConfigFile.Load` 的解码模型：裸 `new StreamReader(stream, Encoding.GetEncoding("GB2312"))`
-/// （`src/OpenMir2/Common/ConfigFile.cs:263`），没有 `StringList` 的 `GetEncoding` 预判。
+/// （`src/OpenMir2/Common/ConfigFile.cs:263` 的 `StreamReader`），没有 StringList 的 `GetEncoding` 预判。
 ///
 /// `StreamReader` 的 BOM 探测（`detectEncodingFromByteOrderMarks` 默认 true）顺序：
 /// 1. `EF BB BF` → UTF-8；
