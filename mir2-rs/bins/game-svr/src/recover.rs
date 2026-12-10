@@ -1,7 +1,7 @@
 //! oracle `PlayObject.Run()` 的**周期恢复段**（`src/M2Server/Player/PlayObject.Message.cs:70-141`）。
 //!
 //! 这是 T-28（卡 `openmir2-m3-recovery-tick`）的实现：吃下 `StdMode 0` 的药品后
-//! `IncHealth += AC`（`PlayObject.Base.cs:2073-2076`），oracle 每 `Run()` 一次就按下面的节奏
+//! `IncHealth += AC`（`PlayObject.Base.cs:2073-2076` 的 `IncHealth += AC`），oracle 每 `Run()` 一次就按下面的节奏
 //! 把 `IncHealth/IncSpell/IncHealing` 消费回 `WAbil.HP/MP`，并在消费后调
 //! `BaseObject.IncHealthSpell`（`BaseObject.cs:952-975`）⇒ `HealthSpellChanged()`（`BaseObject.cs:700-710`）。
 //!
@@ -31,7 +31,7 @@
 //!
 //! - **`Death`**：由调用方从世界实体 [`mir2_world_bevy::Entity::death`] 读入（与 `movewire` 同源）。
 //! - **`ShowHp`** 的下行广播（`HealthSpellChanged` 的 `if (ShowHp)` 支）在 oracle 里由
-//!   `MakeOpenHealth()`（`BaseObject.cs:944`）置位，而它只被 `RM_DOOPENHEALTH` 驱动
+//!   `MakeOpenHealth()`（`BaseObject.cs:944-950` 的 `ShowHp` 置位），而它只被 `RM_DOOPENHEALTH` 驱动
 //!   （`BaseObject.Base.cs:763`），发点是技能「心灵启示」`MagicManager.cs:438`
 //!   ⇒ `SKILL_SHOWHP(28)` 已接线（`sg.show_hp` 可达），本模块照 oracle 保留该支并把
 //!   `show_hp` 交给调用方；自发副本/观察者广播由 `healthspell` 槽模型按 ceil 预算出帧。
@@ -68,7 +68,7 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    /// `CharacterObject()` 的初值（`CharacterObject.cs:83-86`）：三项 `Per* = 5`、tick = now。
+    /// `CharacterObject()` 的初值（`CharacterObject.cs:83-86`）：三项 `PerHealth/PerHealing/PerSpell = 5`、tick = now。
     #[must_use]
     pub fn new(now: i64) -> Self {
         Self {
