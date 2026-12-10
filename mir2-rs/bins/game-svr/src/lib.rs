@@ -8968,7 +8968,7 @@ fn handle_inbound_cmd(
             let (curr_x, curr_y) = world.entities.get(actor_id).map_or((0, 0), |e| (e.x, e.y));
             let bt_dir = u8::try_from(cmd.series).unwrap_or(0);
             // `CM_BUTCH` 的 12B 头：`MakeMessage(CM_BUTCH, actorid, x, y, dir)`
-            // （`src/BotSrv/Player/RobotPlayer.cs:5225-5227`，`SendButchAnimal`）⇒
+            // （`src/BotSrv/Player/RobotPlayer.cs:5275-5278` 的 `SendButchAnimal`）⇒
             // `recog` = **目标尸体** ActorId、`param/tag` = nX/nY、`series` = btDir。
             let n_x = i32::from(cmd.param);
             let n_y = i32::from(cmd.tag);
