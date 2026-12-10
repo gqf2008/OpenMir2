@@ -14,8 +14,8 @@
 //!
 //! | 本模块 | oracle |
 //! | --- | --- |
-//! | [`DealOffInfo`] | `OpenMir2/Data/DealOffInfo.cs:9-38`（`sDealChrName`/`sBuyChrName`/`dSellDateTime`/`nSellGold`/`UseItems`/`Flag`） |
-//! | [`SellOffBook`] | `M2Server/M2Share.cs:79`（`SellOffItemList`） |
+//! | [`DealOffInfo`] | `src/OpenMir2/Data/DealOffInfo.cs:9-33`（`sDealChrName`/`sBuyChrName`/`dSellDateTime`/`nSellGold`/`UseItems`/`Flag`） |
+//! | [`SellOffBook`] | `src/M2Server/M2Share.cs:79`（`SellOffItemList`） |
 //! | [`SellOffState`] | `M2Server/Player/PlayObject.cs:856/864`（`SaleDeal`/`SellOffConfirm`/`SellOffItemList`），构造 `:937` |
 //! | [`update_sell_off_info`] | `PlayObject.Sale.cs:19-56` |
 //! | [`client_add_sell_off_item`] | `PlayObject.Sale.cs:60-125` |
@@ -28,7 +28,7 @@
 //! | [`sell_off_in_time`] | `PlayObject.Sale.cs:475-514` |
 //! | [`client_sell_off_end`] | `PlayObject.Sale.cs:516-591`（**上架**） |
 //! | [`get_back_sell_off_items`] | `PlayObject.Sale.cs:602-617`（退回） |
-//! | 派发 | `M2Server/Player/PlayObject.Message.cs:2057-2077`（7 个 `CM_SELLOFF*`） |
+//! | 派发 | `src/M2Server/Player/PlayObject.Message.cs:2057-2077`（`CM_SELLOFFADDITEM` 起 7 个） |
 //!
 //! # 帧面口径（立即 / 排队两桶）
 //!
@@ -72,11 +72,11 @@
 //!   本模块由 [`SellOffSide::send_game_gold_info`] 表示（`false` ⇒ 不发 `SM_GAMEGOLDNAME`）。
 //! - `WeightChanged()` 重算并回 `RM_WEIGHTCHANGED`：本模块只回帧，`WAbil.Weight` 的重算仍归
 //!   `crate::bag`（与 [`crate::trade`] 同口径 ⇒ 帧值可能与 oracle 不同，登记）。
-//! - `DropItemDown`（`Base.cs:529`）：oracle 因 `MapItem.ItemId` 恒 0 而**恒落地失败**（`T-19`/`T-25`）
+//! - `DropItemDown`（`src/M2Server/Actor/BaseObject.cs:529`）：oracle 因 `MapItem.ItemId` 恒 0 而**恒落地失败**（`T-19`/`T-25`）
 //!   ⇒ 本模块的 [`drop_item_down`] 只「消耗」物品、不产帧（1:1 的可见面）。
 //! - **`GetSellOffGlod()` 的登录调用点（A34 片 5 已接线）**：oracle 在 `PlayObject.cs:1486`
 //!   进入世界时结算 `Flag == 1`（已售未取款）条目。**此前本文写"`SaleDeal` 无 setter ⇒ 该函数
-//!   恒 no-op"是不准确的**：`Sale.cs:387-429` 的**付费路径不读 `SaleDeal`**（被注释掉的是
+//!   恒 no-op"是不准确的**：`src/M2Server/Player/PlayObject.Sale.cs:387-429` 的 `GetSellOffGlod` **付费路径不读 `SaleDeal`**（被注释掉的是
 //!   `m_boNotOnlineAddExp`）；只有 `UpdateSellOffInfo(0)` 的**清理段**按 `SaleDeal` 早退。
 //!   ⇒ 登录补偿不需要 `SaleDeal` setter，本仓已在 [`crate::pay_selloff_on_login`] 接线（host 与
 //!   区 k 两条登录完成路径各一处；卖方在登录所在区结算）。`sale_deal == false` 时只有
@@ -383,7 +383,7 @@ impl Emitter {
     }
 }
 
-/// `IsEnoughBag()`（`PlayObject.Base.cs:183`）：`ItemList.Count < Grobal2.MaxBagItem`。
+/// `IsEnoughBag`（`PlayObject.Base.cs:183` 的 `ItemList`）：`ItemList.Count < Grobal2.MaxBagItem`。
 #[must_use]
 fn is_enough_bag(items: &[BagItem], max_bag_item: usize) -> bool {
     items.len() < max_bag_item
@@ -408,7 +408,7 @@ fn add_item_to_bag(
 /// oracle 因 `MapItem.ItemId` 恒 0 而**恒落地失败**（`T-19`/`T-25`）⇒ 只「消耗」、不产帧。
 fn drop_item_down(_item: BagItem) {}
 
-/// `WeightChanged()`（`BaseObject.cs:578`）⇒ `SendUpdateMsg(RM_WEIGHTCHANGED)`（排队 131，同 ident 覆盖）。
+/// `WeightChanged()`（`BaseObject.cs:1774`）⇒ `SendUpdateMsg(RM_WEIGHTCHANGED)`（排队 131，同 ident 覆盖）。
 fn weight_changed(side: &mut SellOffSide<'_>, em: &mut Emitter) {
     em.update(
         PRIO_RM_WEIGHTCHANGED,
@@ -423,7 +423,7 @@ fn weight_changed(side: &mut SellOffSide<'_>, em: &mut Emitter) {
     );
 }
 
-/// `GameGoldChanged()`（`BaseObject.cs:593`）⇒ `SendUpdateMsg(RM_GAMEGOLDCHANGED)`（排队 148，同 ident 覆盖）。
+/// `GameGoldChanged()`（`BaseObject.cs:597`）⇒ `SendUpdateMsg(RM_GAMEGOLDCHANGED)`（排队 148，同 ident 覆盖）。
 fn game_gold_changed(side: &mut SellOffSide<'_>, em: &mut Emitter) {
     if !side.send_game_gold_info {
         return;
@@ -872,7 +872,7 @@ pub fn client_buy_sell_off_item(
             match catalog.get(item.index) {
                 // oracle 成功支只判 `IsEnoughBag()`（`PlayObject.Base.cs:183-186`），
                 // **不判负重**：`IsAddWeightAvailable` 在 oracle 只出现在拾取（`Base.cs:103`）、
-                // `CancelSellOffIng`（`Sale.cs:217`）与 `Operate.cs:1680`，买/卖成交路径没有。
+                // `ClientCancelSellOffIng`（`src/M2Server/Player/PlayObject.Sale.cs:185`）与 `Operate.cs:1680`，买/卖成交路径没有。
                 // ⇒ 背包未满但负重不足时仍入包 + `SendAddItem`（立即）。
                 Some(_) => {
                     if is_enough_bag(me.items, cfg.max_bag_item) {
@@ -918,7 +918,7 @@ pub fn client_buy_sell_off_item(
     em.finish()
 }
 
-/// `IsAddWeightAvailable(nWeight)`（`PlayObject.Base.cs:191`）：`WAbil.Weight + nWeight <= MaxWeight`。
+/// `IsAddWeightAvailable(nWeight)`（`PlayObject.Base.cs:195`）：`WAbil.Weight + nWeight <= MaxWeight`。
 #[must_use]
 fn weight_available(me: &SellOffSide<'_>, n_weight: i32) -> bool {
     i32::from(me.weight) + n_weight <= i32::from(me.max_weight)
@@ -1920,7 +1920,7 @@ mod tests {
         }
     }
 
-    /// **`UserSelectOpenDealOffForm` 三支**（`Merchant.cs:1038-1056`）：未开通 ⇒ `SM_MERCHANTSAY`
+    /// **`UserSelectOpenDealOffForm` 三支**（`Merchant.cs:1040-1055` 的 `UserSelectOpenDealOffForm`）：未开通 ⇒ `SM_MERCHANTSAY`
     /// 失败文案①；开通且无进行中 ⇒ `SM_SENDDEALOFFFORM`（`Recog` = 商人 `ActorId`）；
     /// 已有进行中 ⇒ `SM_MERCHANTSAY` 失败文案②。
     #[test]
