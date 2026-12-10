@@ -1802,7 +1802,7 @@ mod close_attr_tests {
         let mut t = FetchReadTrace::with_enabled(9, true);
         let mut lines = Vec::new();
         for k in 0..10 {
-            let qid = i32::try_from(k + 1).unwrap();
+            let qid = k + 1;
             let line = t
                 .on_read(5_000, 42, 128, &[qid], 0)
                 .expect("开关打开必须出轨迹行");
@@ -1828,7 +1828,7 @@ mod close_attr_tests {
         let mut t = FetchReadTrace::with_enabled(3, true);
         for k in 0..10 {
             let now = 10_000 + k * 94;
-            let qid = i32::try_from(100 + k).unwrap();
+            let qid = 100 + k;
             t.on_read(now, u64::try_from(k).unwrap(), 256, &[qid], 0)
                 .expect("开关打开必须出轨迹行");
         }
