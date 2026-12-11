@@ -98,13 +98,17 @@ world 已在换图入口拒绝，正常不会产生跨片 `MapChange`。宿主�
 | 16 | `apply_pending_gm_castle_commands`（SetMapXyFlag 掩码） | `gm_c_forced_war_skips_stub_castle_map_mask` | 1 |
 | 17 | `tick_phase_a`（城堡 `Run` 支 SetMapXyFlag 掩码） | `castle_tick_skips_stub_castle_map_mask` | 1 |
 
-守卫位置（行号以本批 head 的树为准；world-bevy 源文件在本批未改）：
-`world.rs:9172/9252/11477/11976/12137/13406`、`session.rs:494/622`、
-`space_move.rs:130`、`slave.rs:2874`、`merchant.rs:304/388`、`npc.rs:250/334`、
-`bins/game-svr/src/lib.rs:28847/36968/48917`。
+守卫位置（高 churn 文件按规定写**符号锚**、不写行号；具体行号见变异日志与收据）：
+`World::cast_space_move_spell_with`、`World::base_object_move_player`、
+`World::enter_world_impl`、`World::spawn_monster_now_impl`、
+`World::spawn_monster_precomputed`、`World::route_enter`、
+`SessionRegistry::enter_map_at`、`SessionRegistry::switch_map_inner`、
+`space_move::monster_space_move`、`slave::spawn_clone`、`World::insert_merchant`、
+`World::attach_merchant_to_map`、`World::insert_npc_with_ctor`、`World::attach_npc_to_map`、
+宿主 `drain_map_change_at_time`、`apply_pending_gm_castle_commands`、`tick_phase_a`。
 
-§3 扫描面补充（同一 `is_map_owned` 门，不计入 17 入口）：`world.rs:14545`（单格地面物品
-视图 `floor_items_view_at`）与 `world.rs:14587`（`remove_floor_item`）各变异一次 ⇒
+§3 扫描面补充（同一 `is_map_owned` 门，不计入 17 入口）：`World::floor_items_view_at`
+（单格地面物品视图）与 `World::remove_floor_item` 各变异一次 ⇒
 `remove_floor_item_updates_view_and_fails_closed_on_unowned_map` 各红 1。
 
 ¹ 同一守卫也是拒绝计数点，共享的计数用例 `unowned_refusals_are_counted_in_all_profiles`
