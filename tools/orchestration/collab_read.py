@@ -250,7 +250,8 @@ def project(repo, now=None, board=None):
       1. 只有 `ci_claim` / `ci_result` / `card_claim` 条目的线程**不显示**（`non_card_kind`）；
       2. 线程顺序 = `thread()`：(ts, actor, oid) 排序 + 父子分层；
       3. 状态 = 按该顺序扫一遍，`status` 的最后一次值与 `merge_result{merged 真}` 的最后一次
-         命中者胜，默认 `open`——**不是**最大 ts，也不是叶节点；
+         命中者胜，默认 `open`——**不是**最大 ts，也不是叶节点；`closed` 是终态，
+         其后的 `merge_result` 不得改回 `merged`（只有显式 `status` 能移出 `closed`）；
       4. owner 同样按该顺序回放：字符串值覆盖，`null`/缺失不动，空串是有效值；
       5. open/in-progress 且存在 live claim ⇒ status 变 `in-progress`、owner 变 claim 的 actor；
       6. 命中不了任何列的线程**不显示**。
@@ -291,7 +292,11 @@ def project(repo, now=None, board=None):
                 if body.get("tier_why") is not None:
                     tier_why = body["tier_why"]
             elif kind == "merge_result" and _merged_flag(body.get("merged")):
-                status = "merged"
+                # closed 是终态：其后的 merge_result（账本更正、重跑）不得把卡改回
+                # merged，否则已完成的卡会落到「已合并未收口」列。只有显式 status
+                # 条目能移出 closed（卡片 openmir2-wg-board-closed-terminal）。
+                if status != "closed":
+                    status = "merged"
         claims = _claims(items, now)
         live_claims = [c for c in claims if c["live"]]
         candidate = live_claims[0] if live_claims else None
@@ -585,6 +590,15 @@ def selftest():
         _write_entry(r2, 122, _entry('m21', 'status', 'a', 40, {'status': 'closed'}, parent=j1))
         j3 = _write_entry(r2, 123, _entry('m21', 'status', 'a', 60, {'status': 'in-progress', 'owner': ''}, parent=j1))
         _write_entry(r2, 124, _entry('m21', 'status', 'a', 70, {'status': 'in-progress'}, parent=j3))
+        # 终态门（卡 openmir2-wg-board-closed-terminal）：merged -> closed -> merge 保持 closed
+        w0 = _write_entry(r2, 130, _entry('m22', 'issue', 'a', 1, {}))
+        w1 = _write_entry(r2, 131, _entry('m22', 'merge_result', 'a', 10, {'merged': True}, parent=w0))
+        w2 = _write_entry(r2, 132, _entry('m22', 'status', 'a', 20, {'status': 'closed'}, parent=w1))
+        _write_entry(r2, 133, _entry('m22', 'merge_result', 'a', 30, {'merged': True}, parent=w2))
+        # 门是单向的：closed 之后的显式 status 仍可改
+        w3 = _write_entry(r2, 140, _entry('m23', 'status', 'a', 10, {'status': 'closed'}))
+        w4 = _write_entry(r2, 141, _entry('m23', 'merge_result', 'a', 20, {'merged': True}, parent=w3))
+        _write_entry(r2, 142, _entry('m23', 'status', 'a', 30, {'status': 'needs-review'}, parent=w4))
         # 8) 最新 state → 其 state 子树终端（reviewer 的 y3/n3/k1/k2 四个反例）
         r0 = _write_entry(r2, 200, _entry('y3', 'issue', 'a', 1, {}))
         r1 = _write_entry(r2, 201, _entry('y3', 'status', 'a', 10, {'status': 'in-progress'}, parent=r0))
@@ -650,14 +664,14 @@ def selftest():
                                'ts': _now, 'parent': '', 'body': 'claim-body', 'sig': 'ed25519:x'})
         by = {c['id']: c for c in project(r2, board=wgboard)['cards']}
         checks += 1; assert by['m1']['column'] == '已合并未收口', by.get('m1')
-        checks += 1; assert by['m2']['column'] == '已合并未收口', by.get('m2')
+        checks += 1; assert by['m2']['column'] == '已完成', by.get('m2')  # closed 是终态，其后 merge 不改列
         checks += 1; assert by['m3']['column'] == '待认领', by.get('m3')
         checks += 1; assert 'm4' not in by, '显式未知状态必须隐藏（wg 实测），不得回落 open'
         checks += 1; assert 'm5' not in by, '只有 ci_* 条目的线程必须隐藏'
         checks += 1; assert by['m6']['column'] == '待认领', by.get('m6')
         checks += 1; assert 'm7' not in by, '只有 card_claim 的线程必须隐藏'
         checks += 1; assert by['m8']['column'] == '已完成', by.get('m8')
-        checks += 1; assert by['m9']['column'] == '已合并未收口', by.get('m9')
+        checks += 1; assert by['m9']['column'] == '已完成', by.get('m9')  # 同上（同 ts 父链：closed -> merge）
         checks += 1; assert by['m10']['column'] == '进行中', by.get('m10')
         checks += 1; assert by['m11']['column'] == '已完成', by.get('m11')
         checks += 1; assert by['m12']['owner'] == 'B', by.get('m12')
@@ -675,6 +689,8 @@ def selftest():
         checks += 1; assert by['m19']['tier_why'] == 'why1', by.get('m19')
         checks += 1; assert by['m20']['owner'] == '', by.get('m20')
         checks += 1; assert by['m21']['owner'] == '', by.get('m21')
+        checks += 1; assert by['m22']['column'] == '已完成', by.get('m22')
+        checks += 1; assert by['m23']['column'] == '待审', by.get('m23')
         checks += 1; assert by['y3']['column'] == '待审', by.get('y3')
         checks += 1; assert by['n3']['column'] == '受阻', by.get('n3')
         checks += 1; assert by['k1']['column'] == '已完成', by.get('k1')
@@ -715,7 +731,7 @@ def selftest():
         b3 = project(r3, board=onlyclosed)
         checks += 1; assert b3['cards'] == [] and b3['hidden_threads'] == 1, b3
         # 期望条数锚：删掉任何一条 check 都会让这个数字变，避免『删了仍绿』
-        assert checks == 66, 'checks=%d（改动用例后同步这个锚）' % checks
+        assert checks == 68, 'checks=%d（改动用例后同步这个锚）' % checks
 
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
