@@ -9,7 +9,9 @@
   * **未知段名** ⇒ 解析失败（防止新段名被静默丢进「其它」）；
   * **恒等**：Σ(宿主段, 含 HostSleep) + HostUnaccounted ≈ HostTickTotal（容差 1%），
     不成立 ⇒ 解析失败；工作段 = HostTickTotal − HostSleep；
-  * SLOW 行单独解析，不参与窗口恒等。
+  * SLOW 行单独解析，不参与窗口恒等；
+  * 信息行（`扫描/规模`、`入站 ident 计时`）**计数**后跳过（不携带段数据，不入段表，
+    不参与恒等）；每一行 `[TICKPROF]` 仍必须归入已知类别，归不进 ⇒ 解析失败。
 """
 import re
 import sys
@@ -23,9 +25,11 @@ REQUIRED_HOST = [
 ]
 # 分桶（opc 口径：排水 / 应答扫描 / 广播与下行 / 世界更新 / 其它 / 睡眠）
 BUCKETS = {
-    "drain": ["HostInbound"],
+    "drain": ["HostInbound", "HostChannelDrain", "HostControlDrain"],
     "reply_scan": ["HostDbPoll"],
-    "broadcast_downlink": ["HostFrames", "HostAoiDownlink"],
+    # A20 片 2 / A6（82aca13fd）新增：区 0 频道排水与控制邮箱排水，语义同 HostInbound（排水）。
+    "broadcast_downlink": ["HostFrames", "HostAoiDownlink", "HostMarryShowName"],
+    # 卡 openmir2-marry-pose（7410dfa17）：AOI_DOWNLINK 相位内的展示名重算 + SM_USERNAME 扇出。
     "world_update": ["HostWorldHead", "HostPostHead", "HostPlayerRun", "HostWorldTail", "HostPlanes"],
     "other": ["HostPeriodic", "HostRecovery", "HostDealTick", "HostPersist", "HostSwitch", "HostDiag", "HostShutdown"],
     "sleep": ["HostSleep"],
@@ -47,6 +51,9 @@ RE_STRUCT = re.compile(r"\[TICKPROF\]\s+.{0,10}(SimMonsterAi 结构分解|counts
 RE_SLOW = re.compile(r"\[TICKPROF\] SLOW tick#(\d+) work=([\d.]+)ms total=([\d.]+)ms sleep=([\d.]+)ms unacct=([\d.]+)ms")
 RE_WORLD_OFF = re.compile(r"\[TICKPROF\] World 探针未开启")
 RE_WORLD_HEAD = re.compile(r"\[TICKPROF\] World::tick 内部")
+# A43（3b107ce19）/ 卡 800616766 的信息行族：只计数，不入段表、不参与恒等。
+RE_SCALE_SAMPLE = re.compile(r"\[TICKPROF\]\s+(?:zone=\S+\s+)?扫描/规模（窗口末次采样）：")
+RE_IDENT_TIMING = re.compile(r"\[TICKPROF\]\s+入站 ident 计时（窗口累计；")
 
 
 def parse_windows(text):
@@ -61,6 +68,7 @@ def parse_windows(text):
         "window_headers": 0, "work_lines": 0, "world_markers": 0, "world_rows": 0,
         "segment_rows": 0, "sub_probe_lines_recognized": 0, "sub_probe_lines_skipped": 0,
         "sub_probe_headers": 0, "quantile_lines": 0, "structural_lines": 0, "slow_lines": 0,
+        "scale_sample_lines": 0, "ident_timing_lines": 0,
     }
     cur = None
     for line in text.splitlines():
@@ -75,6 +83,12 @@ def parse_windows(text):
             continue
         if RE_SLOW.search(line):
             counts["slow_lines"] += 1
+            continue
+        if RE_SCALE_SAMPLE.search(line):
+            counts["scale_sample_lines"] += 1
+            continue
+        if RE_IDENT_TIMING.search(line):
+            counts["ident_timing_lines"] += 1
             continue
         if cur is None:
             # 窗口头之前的段/World 行 = orphan（归档被截断或格式变了）⇒ 报错
@@ -276,6 +290,38 @@ def selftest():
         print("  W47 fixture 解析失败:", e)
     print(("PASS " if w47_ok else "FAIL ") + "正例：W47 真实行（分位/结构/Probe.* =）可解析且入分类计数")
     ok = ok and w47_ok
+
+    # 新登记：3 个新段名 + 2 个信息行族被识别（信息行只计数），恒等保持（HostSleep 相应下调）
+    INFO_LINES = ("[TICKPROF]   扫描/规模（窗口末次采样）：snapshot_scans=0 mirror_ids_scans=0 "
+                  "handoff_scans=0 entities_total=0 halo_entities=0 mirror_count=0 "
+                  "handoff_pending_count=0 snapshot_entity_visits=0" + chr(10)
+                  + "[TICKPROF] 入站 ident 计时（窗口累计；共 1 类，显示前 1，按总耗时降序）："
+                  "3010: 141.1ms/256次(551.1µs/次)")
+    reg = (FIXTURE_OK
+           .replace("[TICKPROF]   HostSleep                 35.000", "[TICKPROF]   HostSleep                 29.000", 1)
+           .replace("[TICKPROF]   HostDiag                   1.000 ms/tick    0.23% tick  (1 次)",
+                    "[TICKPROF]   HostDiag                   1.000 ms/tick    0.23% tick  (1 次)" + chr(10)
+                    + "[TICKPROF]   HostChannelDrain           3.000 ms/tick    0.68% tick  (1 次)" + chr(10)
+                    + "[TICKPROF]   HostControlDrain           2.000 ms/tick    0.45% tick  (1 次)" + chr(10)
+                    + "[TICKPROF]   HostMarryShowName          1.000 ms/tick    0.23% tick  (1 次)", 1)
+           .replace("[TICKPROF] 工作段合计", INFO_LINES + chr(10) + "[TICKPROF] 工作段合计", 1)
+           .replace("）= 407.00 ms/tick，占比 92.08%", "）= 413.00 ms/tick，占比 93.44%", 1))
+
+    def reg_ok():
+        ws4, c4 = parse_windows(reg)
+        validate(ws4[0])
+        b = bucketize(ws4[0])
+        assert abs(b["drain"] - (129.000 + 3.000 + 2.000)) < 1e-9, b["drain"]
+        assert abs(b["broadcast_downlink"] - (150.000 + 60.000 + 1.000)) < 1e-9, b["broadcast_downlink"]
+        assert c4["scale_sample_lines"] == 1 and c4["ident_timing_lines"] == 1
+        return True
+    expect("正例：新段名（Channel/ControlDrain、MarryShowName）与两信息行族被识别且入桶",
+           reg_ok, True)
+
+    mystery = reg.replace("[TICKPROF]   HostMarryShowName          1.000",
+                          "[TICKPROF]   HostMysteryDrain           1.000", 1)
+    expect("负例：补登后仍未登记的新段名 ⇒ 报错（牙不放宽）",
+           lambda: validate(parse_windows(mystery)[0][0]), False)
 
     m = RE_SLOW.search(FIXTURE_OK)
     print("SLOW 行解析:", m is not None and (m.group(1), m.group(3)) == ("1234", "555.000"))
