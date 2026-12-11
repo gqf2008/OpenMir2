@@ -184,9 +184,15 @@ pub fn summary_fragment() -> String {
         .map(|(code, n)| format!("{code}:{n}"))
         .collect::<Vec<_>>()
         .join(",");
+    // scope 6：Σ breakdown == close_total 必须可机判（两侧同字段名）。
+    let identity = if s.sum_reasons() == s.total {
+        "ok"
+    } else {
+        "mismatch"
+    };
     format!(
         "close_total={} close_breakdown[client_fin={} server_kick={} tombstone={} timeout={} \
-         error={} unknown={}] close_errno=[{errno}]",
+         error={} unknown={}] close_identity={identity} close_errno=[{errno}]",
         s.total,
         s.count(CloseReason::ClientFin),
         s.count(CloseReason::ServerKick),
@@ -433,10 +439,15 @@ mod tests {
             "timeout=",
             "error=",
             "unknown=",
+            "close_identity=",
             "close_errno=[",
         ] {
             assert!(line.contains(key), "汇总片段缺字段 {key}: {line}");
         }
+        assert!(
+            line.contains("close_identity=ok"),
+            "恒等式正常时必须显式写 ok: {line}"
+        );
     }
 
     /// scope 3/6：登记一次 + 记一次 close ⇒ 两个 delta 都为 0；少记一条 ⇒ delta_sessions 非 0。

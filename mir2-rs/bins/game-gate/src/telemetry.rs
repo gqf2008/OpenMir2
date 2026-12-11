@@ -144,6 +144,7 @@ mod tests {
             // 卡 `openmir2-session-close-attribution`：拆除归因终值必须进同一行。
             "close_total=",
             "close_breakdown[client_fin=",
+            "close_identity=",
             "close_errno=[",
         ] {
             assert!(line.contains(key), "汇总行缺字段 {key}: {line}");

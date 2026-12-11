@@ -137,10 +137,28 @@ fn close_attr_anchor_matches_exit_branches() {
 async fn shutdown_identity_counts_every_session() {
     let _g = close_attr::TEST_LOCK.lock().await;
     let before = close_attr::identity();
+    let _ = crate::glog_capture::take();
     let (client, task) = spawn_client_loop(close_test_ctx(8), 108, 0x1008).await;
     drop(client);
     join(task).await;
     let after = close_attr::identity();
+    // scope 6：gate `close_total` 与 per-session `断开链接` 行数同源（每会话恰一行）；
+    // per-close 全字段行同样每会话恰一行。
+    let lines = crate::glog_capture::take();
+    let mine: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("SessionId=108") || l.contains("sid=108"))
+        .collect();
+    assert_eq!(
+        mine.iter().filter(|l| l.contains("断开链接:")).count(),
+        1,
+        "每会话退出必须恰一行 断开链接（close_total 同源）: {mine:?}"
+    );
+    assert_eq!(
+        mine.iter().filter(|l| l.contains("close reason=")).count(),
+        1,
+        "每会话必须恰一行 per-close 全字段行: {mine:?}"
+    );
     assert_eq!(after.registered - before.registered, 1, "会话登记必须 +1");
     assert_eq!(
         after.sum_reasons - before.sum_reasons,

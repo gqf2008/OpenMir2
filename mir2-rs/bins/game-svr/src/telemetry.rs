@@ -804,9 +804,15 @@ pub fn close_summary_fragment() -> String {
         .map(|(code, n)| format!("{code}:{n}"))
         .collect::<Vec<_>>()
         .join(",");
+    // scope 6：Σ breakdown == close_total 必须可机判（缺字段 = 读数看不出恒等式破没破）。
+    let identity = if s.sum_reasons() == s.total {
+        "ok"
+    } else {
+        "mismatch"
+    };
     format!(
         "close_total={} close_breakdown[client_fin={} server_kick={} tombstone={} timeout={} \
-         error={} unknown={} reject_login={}] close_errno=[{errno}]",
+         error={} unknown={} reject_login={}] close_identity={identity} close_errno=[{errno}]",
         s.total,
         s.count(CloseReason::ClientFin),
         s.count(CloseReason::ServerKick),
@@ -1890,10 +1896,15 @@ mod close_attr_tests {
             "error=",
             "unknown=",
             "reject_login=",
+            "close_identity=",
             "close_errno=[",
         ] {
             assert!(line.contains(key), "汇总行缺字段 {key}: {line}");
         }
+        assert!(
+            line.contains("close_identity=ok"),
+            "恒等式正常时必须显式写 ok: {line}"
+        );
         assert!(line.starts_with("ENTRY_TELEMETRY svc=game-svr "), "{line}");
     }
 
