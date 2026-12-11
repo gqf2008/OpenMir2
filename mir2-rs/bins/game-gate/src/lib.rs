@@ -2785,6 +2785,16 @@ mod tests {
         assert!(!send.await, "写任务消失 ⇒ false（不得一直等）");
     }
 
+    /// `GAME_SID_EXHAUSTED` 是进程级静态计数；并行用例断言 delta 时必须串行，否则互相加数
+    /// （用例各自只 +1，但读-改-写窗口重叠会让 delta 断言假红）。
+    static SID_EXHAUSTED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_sid_exhausted() -> std::sync::MutexGuard<'static, ()> {
+        SID_EXHAUSTED_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// B-4：槽位按「首个空槽」分配；全满时照 oracle 返回**最后一个非空槽**的 handle，
     /// 且不吞掉新连接（`ServerService.cs:131-147`）。
     #[test]
@@ -2851,6 +2861,7 @@ mod tests {
     #[test]
     fn session_slots_sid_exhaustion_fails_closed() {
         use std::sync::atomic::Ordering::Relaxed;
+        let _serial = lock_sid_exhausted();
         // 容量注入 10001：生产 `MaxSession = 10000` 时 10000 键用尽必无空槽 ⇒ 该分支不可达，
         // 只能经测试注入面（`MIR2_GAME_GATE_MAX_SESSION`）构造。
         let mut slots = SessionSlots::new(10_001);
@@ -2884,6 +2895,82 @@ mod tests {
             GAME_SID_EXHAUSTED.load(Relaxed),
             exhausted_before + 1,
             "成功分配不得再计数"
+        );
+    }
+
+    /// **A4 补强（卡 `openmir2-sessionid-exhaustion-fail-closed`，tier=R）**：耗尽拒绝时**既有会话的
+    /// 槽位绑定与路由身份**必须原样保留——旧覆盖行为会把候选键压到既有会话上（D-18 实测：前者的
+    /// 下行帧被改投到后者连接、写端被丢弃）。本牙把不变量钉到「槽表 handle↔sid 逐项不变 +
+    /// 失败后既有 sid 仍能按自己的槽释放」，比只比键集合更接近 route_tx/帧归属面。
+    ///
+    /// 牙：耗尽分支改回 `Some(candidate)`（oracle 覆盖语义）⇒ `allocate` 不再返回 `None`，
+    /// 本用例在首个断言即红（并连带改动槽表/键集合）。
+    #[test]
+    fn session_slots_exhaustion_rejection_keeps_existing_route_identity() {
+        let _serial = lock_sid_exhausted();
+        let mut slots = SessionSlots::new(10_001);
+        // 一条「正在玩」的既有会话：sid=7、socket handle=700。
+        assert_eq!(slots.allocate(7, 700), Some((700, None, 7)));
+        // 其余 9999 个键被别人占着（容量注入 10001 ⇒ 还剩空槽，可走到 claim_sid 的耗尽分支）。
+        for sid in 0..SESSION_ID_SPACE {
+            if sid != 7 {
+                slots.live_sids.insert(sid);
+            }
+        }
+        let before: Vec<Option<(u16, i32)>> = slots
+            .slots
+            .iter()
+            .map(|s| s.as_ref().map(|o| (o.sid, o.handle)))
+            .collect();
+        let keys_before = slots.live_sids.clone();
+        // 候选撞既有会话 7，且空间无空闲 ⇒ 必须拒绝，不得把 7 覆盖/改绑到新连接。
+        assert_eq!(
+            slots.allocate(7, 701),
+            None,
+            "耗尽必须显式失败（不得覆盖既有会话的会话键）"
+        );
+        let after: Vec<Option<(u16, i32)>> = slots
+            .slots
+            .iter()
+            .map(|s| s.as_ref().map(|o| (o.sid, o.handle)))
+            .collect();
+        assert_eq!(
+            after, before,
+            "拒绝不得改动既有会话的槽位绑定（handle↔sid）"
+        );
+        assert_eq!(slots.live_sids, keys_before, "拒绝不得改动会话键集合");
+        // 既有会话仍按自己的 sid 命中自己的槽（路由身份未错位）；释放后键才释放。
+        slots.release(7);
+        assert_eq!(slots.active(), 0, "release(7) 必须命中既有会话自己的槽");
+        assert!(!slots.live_sids.contains(&7), "释放后键才释放");
+    }
+
+    /// **A5（同卡）**：非耗尽路径**零变化**——非撞号候选原样返回（线上 4 位值不变）、
+    /// 无撞号的 `allocate` 仍返回 `(handle, None, candidate)`、槽满借用分支不参与 sid 分配、
+    /// 拒绝计数不涨。
+    ///
+    /// 牙：把 `claim_sid` 的起点改成 `(candidate + 1) % SESSION_ID_SPACE` ⇒ 首个断言红
+    ///（首选候选被改，非撞号会话的线上值随之改变）。
+    #[test]
+    fn session_slots_non_exhausted_path_unchanged() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _serial = lock_sid_exhausted();
+        let exhausted_before = GAME_SID_EXHAUSTED.load(Relaxed);
+        // 非撞号：候选原样返回（oracle 同值 ⇒ 线上字节不变）。
+        let mut slots = SessionSlots::new(4);
+        assert_eq!(slots.claim_sid(7), Some(7), "非撞号必须原样返回候选");
+        assert_eq!(slots.claim_sid(8), Some(8), "下一个非撞号同样原样");
+        // 常规分配形：首个空槽、donor=None、sid=候选。
+        let mut fresh = SessionSlots::new(2);
+        assert_eq!(fresh.allocate(42, 4242), Some((4242, None, 42)));
+        // 槽满借用分支沿用候选、不新占键（oracle 语义），也不触碰拒绝计数。
+        let mut full = SessionSlots::new(1);
+        assert_eq!(full.allocate(3, 30), Some((30, None, 3)));
+        assert_eq!(full.allocate(3, 31), Some((30, Some(3), 3)));
+        assert_eq!(
+            GAME_SID_EXHAUSTED.load(Relaxed),
+            exhausted_before,
+            "非耗尽路径不得触碰拒绝计数"
         );
     }
 
