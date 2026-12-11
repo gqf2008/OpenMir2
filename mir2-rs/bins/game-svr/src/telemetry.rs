@@ -786,8 +786,7 @@ impl CloseSnapshot {
         self.by_reason[reason.slot()]
     }
 
-    /// 各原因之和（恒等式牙用）。
-    #[cfg(test)]
+    /// 各原因之和（恒等式牙 / 汇总行 `close_identity=` 用；含 unknown / reject_login）。
     #[must_use]
     pub fn sum_reasons(&self) -> u64 {
         self.by_reason.iter().sum()
