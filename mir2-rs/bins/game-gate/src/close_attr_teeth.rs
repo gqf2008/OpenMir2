@@ -97,6 +97,38 @@ async fn join(task: tokio::task::JoinHandle<Result<()>>) {
         .expect("client_loop 返回错误");
 }
 
+/// 牙②：`handle_frame` 的 Err 路径必须有日志（含 `exit=frame_error`），不得静默。
+///
+/// 注入：线程本地开关 + `current_thread` 运行时（`client_loop` 与注入同线程）。
+/// 变异：删掉 Err 分支的 `glog!` ⇒ 捕获里没有该行 ⇒ 红。
+#[tokio::test(flavor = "current_thread")]
+async fn frame_error_is_logged_not_silent() {
+    let _g = close_attr::TEST_LOCK.lock().await;
+    inject_frame_error_for_test();
+    let _ = crate::glog_capture::take();
+    let (mut client, task) = spawn_client_loop(close_test_ctx(7), 107, 0x1007).await;
+    // 任意帧都会先命中注入（登录前 ≤3 字节也是先调 handle_frame）。
+    client.write_all(b"#1x!").await.unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("client_loop 未在 5s 内退出")
+        .expect("client_loop 任务 panic");
+    assert!(res.is_err(), "注入的 FrameError 必须作为 Err 返回");
+    let lines = crate::glog_capture::take();
+    assert!(
+        lines.iter().any(|l| l.contains("handle_frame 返回 Err")
+            && l.contains("exit=frame_error")
+            && l.contains("sid=107")),
+        "FrameError 必须留 Err 分支日志（含 handle_frame 返回 Err / exit=frame_error）: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("close reason=unknown") && l.contains("exit=frame_error")),
+        "全字段行也必须带 exit=frame_error: {lines:?}"
+    );
+}
+
 /// 每个 `CloseExit` 分支都有稳定名字（scope 1 全字段行的 `exit=` 列 + scope 4 锚点计数牙）。
 ///
 /// 变异：给任一分支改名/新增分支却不更新 `CloseExit::name`（编译期会拦住穷尽 match，

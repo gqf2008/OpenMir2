@@ -125,13 +125,41 @@ const MAX_READ: usize = 64 * 1024;
 macro_rules! glog {
     ($lvl:expr, $($arg:tt)*) => {{
         let clock_ms = mir2_shared::clock::unix_millis();
-        println!(
+        let line = format!(
             "{} [{}] {}",
             mir2_logfmt::prefix(clock_ms),
             $lvl,
             format!($($arg)*)
         );
+        // 卡 `openmir2-close-attr-hardening` 牙②：测试内捕获同一字符串（生产零成本）。
+        #[cfg(test)]
+        $crate::glog_capture::push(line.clone());
+        println!("{line}");
     }};
+}
+
+/// 测试用日志捕获（仅 `cfg(test)`；与 `glog!` 打印的是**同一字符串**，不另拼一份）。
+#[cfg(test)]
+pub mod glog_capture {
+    use std::sync::Mutex;
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// 记一行（`glog!` 展开调用）。
+    pub fn push(line: String) {
+        if let Ok(mut g) = LINES.lock() {
+            g.push(line);
+        }
+    }
+
+    /// 取走并清空当前线程至今的全部行（测试串行使用）。
+    #[must_use]
+    pub fn take() -> Vec<String> {
+        LINES
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
+    }
 }
 
 /// 会话表：`SessionId → 该客户端连接的发送端`（一条网关→服务器连接一张表）。
@@ -1022,6 +1050,29 @@ fn classify_close(initiator: u8, exit: &CloseExit) -> (close_attr::CloseReason, 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 牙②注入开关（默认 false；只影响当前测试线程的 handle_frame）。
+    static INJECT_FRAME_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 牙②：打开当前线程的 FrameError 注入（`cfg(test)`；配合 current_thread 测试运行时）。
+#[cfg(test)]
+fn inject_frame_error_for_test() {
+    INJECT_FRAME_ERROR.with(|c| c.set(true));
+}
+
+fn frame_error_injected() -> bool {
+    #[cfg(test)]
+    {
+        INJECT_FRAME_ERROR.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// 单客户端会话：登记会话表 → 发 `GM_OPEN` → 逐帧处置 → 断开发 `GM_CLOSE`。
 #[allow(clippy::too_many_arguments)] // sid/handle/槽 handle/宿主/对端 都是 oracle 同名概念
 #[allow(clippy::too_many_lines)] // 登记→读循环→离开三段与 oracle `ClientSession` 生命周期一一对应
@@ -1177,6 +1228,11 @@ async fn client_loop(
                 break CloseExit::RuleClose;
             }
             Err(e) => {
+                // 卡 `openmir2-close-attr-hardening` scope 2：Err 不得静默（`exit` 分支名固定）。
+                glog!(
+                    "WRN",
+                    "handle_frame 返回 Err（exit=frame_error）：sid={sid} err={e:#}"
+                );
                 closed = Err(e);
                 break CloseExit::FrameError;
             }
@@ -1279,6 +1335,12 @@ async fn handle_frame(
     handle: i32,
     now: i32,
 ) -> Result<Step> {
+    // 卡 `openmir2-close-attr-hardening` 牙②：Error 路径目前无生产触发源（handle_login 的
+    // 解析失败走 `Step::Close`）；测试用线程本地开关注入一次 Err，验证「不静默」。
+    // `#[tokio::test(flavor = "current_thread")]` 保证 client_loop 与注入同线程；生产恒 false。
+    if frame_error_injected() {
+        anyhow::bail!("注入的 handle_frame 错误（测试钩子 MIR2_INJECT_FRAME_ERROR）");
+    }
     let frames_in = telemetry::FRAMES_IN.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(line) = telemetry::maybe_summary(frames_in) {
         glog!("INF", "{}", line);
