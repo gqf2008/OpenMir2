@@ -1,8 +1,8 @@
 # openmir2-gate-graceful-shutdown —— game-gate 优雅关服入口（A1–A6）
 
 > 卡：`openmir2-gate-graceful-shutdown`（tier=**R**；分支 `card/gate-graceful-shutdown`）。
-> 状态（2026-12-11，离线段完成）：A1/A2/A3/A4/A5 已落地并有牙；**A6 真机信号面（本机窗口
-> 下发 CTRL_BREAK/CTRL_C）待窗口**，卡保持 R、不因合并转 closed。
+> 状态（2026-12-11）：A1/A2/A3/A4/A5 已落地并有牙（已合并 `bd4a0487c`）；**A6 真机信号面
+> 已由 W-closeattr-20261211 窗口采证**（空载四臂 + a6manual 非空 `in_flight=1000`，见 §5）。
 > 锚约定：本文件只写**符号锚**（函数/常量/日志键名），不写行号——高 churn 文件禁行号锚。
 
 ## 0. 问题与结论
@@ -60,9 +60,9 @@
      registered=<n> close_total=<m> note=in_flight_not_drained
    ```
 
-   该行在广播前取快照；随后的 `CLOSE_ATTR_ASSERT` 在更晚时点取快照，因此断言里的
-   `delta_sessions` 只会 **≤** 本行的 `in_flight`（收尾中的会话可能已记 close），
-   不会更大。两者对不上（断言差值 > 归因在飞数）才说明有关闭路径没记账。
+   该行在 shutdown 广播**之前**取快照：`in_flight` 快照先于广播，`CLOSE_ATTR_ASSERT` 的
+   差值在极端情况下可能**等于或略大于**快照（快照后才登记且仍未被记账的会话）；出现
+   `CLOSE_ATTR_ASSERT_MISMATCH` 时按 `CLOSE_ATTR_SHUTDOWN` 的在飞数逐一解释。
 5. C# oracle 的 GameGate **没有**关服收尾流程（进程被杀即结束），故本路径不引入任何
    oracle 侧行为对照点，也不改 `GM_OPEN`/`GM_CLOSE`/会话表等协议语义。
 
@@ -95,22 +95,29 @@
 `watch::channel(false)` 与 clone 均无副作用。A5 的 workspace 全绿即包含既有 31 条 relay 用例
 （会话/槽位/中继/GM_CLOSE/空闲清理等）全部照旧通过。
 
-## 5. A6 待窗口项（卡保持 R）
+## 5. A6 真机证据（W-closeattr-20261211，已采证）
 
-真机上「真实控制台信号」这一段没法在 `cargo test` 里判（测试只注入触发文件）：
+证据根：`E:/UserFleet/evidence-W-closeattr-20261211/`；报告
+`REPORT-W-closeattr-20261211.md`（sha256 `63f18c7453ca79b4…`）。受测件 pin `bd4a0487c`
+（含本卡全部提交）。四行判据：`收到关服信号（signal）` / `CLOSE_ATTR_SHUTDOWN` /
+`CLOSE_ATTR_ASSERT` / `(final)` **各恰 1 次**、`gate exit=0x0`。
 
-1. `start_rust_stack.ps1` 起的网关窗口里发 `CTRL_BREAK_EVENT`（`GenerateConsoleCtrlEvent`）
-   ⇒ 期望日志出现 `收到关服信号（signal）` + `CLOSE_ATTR_SHUTDOWN trigger=signal …` +
-   `CLOSE_ATTR_ASSERT …` + 终值行，进程码 0；
-2. 同窗口 `Ctrl+C`（Windows 控制台默认映射到 `CTRL_C_EVENT`）⇒ 同上；
-3. 有在线会话时发信号 ⇒ `in_flight>0`、`delta_sessions=in_flight`、`CLOSE_ATTR_ASSERT_MISMATCH`
-   WRN 在场（A2 口径）；
-4. 对照：改造前同窗口发信号无任何上述输出、进程不退出（被后续 `-Force` 杀）。
+| 臂 | 场景 | 结果 |
+| --- | --- | --- |
+| r1 / r2 / r3 | 1000 假人，正常停栈 | 四行各 1、`in_flight=0`、`identity=ok`、exit 0x0 |
+| hp4k / hp4k-retry | 4000 假人（重跑 8GiB 堆） | gate 侧同上（`in_flight=0`、`identity=ok`、exit 0x0）；hp4k 的 RED 是装置侧 in_world 闸门/假人 OOM，**不是关服断言红** |
+| a6manual | 1000 假人在线时停栈（非空分支） | `CLOSE_ATTR_SHUTDOWN trigger=signal in_flight=1000 registered=2000 close_total=1000`；断言行 `delta_sessions=1000 identity=mismatch`；四行各 1、exit 0x0；svr 侧 `在册 1000 / 发起 1000 / 应答 1000 / 超时 false / 耗时 2776ms` + `关服完成` |
+
+- `a6manual` 的 `registered=2000` 来历：前一轮已关 1000（上一轮 load_gate teardown）+ 在飞 1000；
+  `delta_sessions=1000 == in_flight`，按 A6 规则记 WARN、**不判红**。
+- **A6 判据**：`delta_sessions ≤ in_flight`（mismatch 需按 `CLOSE_ATTR_SHUTDOWN` 在飞数归因；
+  该 WRN 属预期，不是失败）。
+- 对照（改造前）：同窗口发信号无上述输出、进程不退出（被后续 `-Force` 杀）。
 
 ## 6. 已知边界与风险
 
 - 信号注册发生在**所有端点起好之后**（`run_inner` 尾部）：启动期（首连 game-svr、bind 端口）
   若卡住，关服信号不会打断启动；与改造前「进程只能强杀」相比不更差，窗口项里一并观察。
-- `in_flight` 是**触发时点快照**，与断言（更晚）存在单会话级竞态窗口：断言差值只会更小，
-  见 §2 第 4 条；两端都是旁路计数，不参与任何判定分支。
+- `in_flight` 是**触发时点快照**，与断言（更晚）存在单会话级竞态窗口：断言差值极端情况下
+  可能等于或略大于快照，见 §2 第 4 条；两端都是旁路计数，不参与任何判定分支。
 - 本卡不引入排空/宽限期（oracle 无此语义）；若未来窗口证据要求排空，另卡（新口径需改 A2）。
