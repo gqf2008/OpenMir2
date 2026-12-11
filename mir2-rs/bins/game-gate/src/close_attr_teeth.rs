@@ -97,6 +97,133 @@ async fn join(task: tokio::task::JoinHandle<Result<()>>) {
         .expect("client_loop 返回错误");
 }
 
+/// 牙④：启动锚与编译期常量同源；分支清单/分支数与 `CloseExit::name()` 穷尽一致。
+///
+/// 变异：改 `CLOSE_EXIT_NAMES`（分支清单）而不改分支实现（或反之）⇒ 本用例红。
+#[test]
+fn close_attr_anchor_matches_exit_branches() {
+    let line = close_attr::anchor_line();
+    assert!(line.starts_with("CloseAttrAnchor "), "{line}");
+    assert!(
+        line.contains(&format!("rev={}", close_attr::CLOSE_ATTR_REV)),
+        "启动锚必须用编译期常量: {line}"
+    );
+    assert!(
+        line.contains(&format!("exits={}", close_attr::CLOSE_ATTR_EXITS)),
+        "启动锚必须用同一分支数常量: {line}"
+    );
+    assert!(
+        !close_attr::CLOSE_ATTR_REV.is_empty(),
+        "编译期锚不得为空串（无 git 元数据时是 unknown）"
+    );
+    let names: Vec<&str> = close_exit_samples().iter().map(CloseExit::name).collect();
+    assert_eq!(
+        names.len(),
+        close_attr::CLOSE_ATTR_EXITS,
+        "分支清单与 exits= 常量必须同源"
+    );
+    assert_eq!(
+        names,
+        close_attr::CLOSE_EXIT_NAMES.to_vec(),
+        "分支名清单与锚不一致"
+    );
+}
+
+/// 牙③：关服恒等式——每个登记会话退出恰记一条 close，差值不漂移。
+///
+/// 变异：删退出路径的 `record_close`（少记一条）⇒ `sum_reasons` 不动而 `registered` +1
+/// ⇒ `delta_sessions` 漂移 ⇒ 红。
+#[tokio::test]
+async fn shutdown_identity_counts_every_session() {
+    let _g = close_attr::TEST_LOCK.lock().await;
+    let before = close_attr::identity();
+    let _ = crate::glog_capture::take();
+    let (client, task) = spawn_client_loop(close_test_ctx(8), 108, 0x1008).await;
+    drop(client);
+    join(task).await;
+    let after = close_attr::identity();
+    // scope 6：gate `close_total` 与 per-session `断开链接` 行数同源（每会话恰一行）；
+    // per-close 全字段行同样每会话恰一行。
+    let lines = crate::glog_capture::take();
+    let mine: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("SessionId=108") || l.contains("sid=108"))
+        .collect();
+    assert_eq!(
+        mine.iter().filter(|l| l.contains("断开链接:")).count(),
+        1,
+        "每会话退出必须恰一行 断开链接（close_total 同源）: {mine:?}"
+    );
+    assert_eq!(
+        mine.iter().filter(|l| l.contains("close reason=")).count(),
+        1,
+        "每会话必须恰一行 per-close 全字段行: {mine:?}"
+    );
+    assert_eq!(after.registered - before.registered, 1, "会话登记必须 +1");
+    assert_eq!(
+        after.sum_reasons - before.sum_reasons,
+        1,
+        "退出必须恰记一条 close"
+    );
+    assert_eq!(
+        after.delta_sessions, before.delta_sessions,
+        "登记与归因必须同步（少记一条 ⇒ delta_sessions 漂移）"
+    );
+    assert_eq!(after.delta_breakdown, 0, "close_total 与 Σ 各原因必须恒等");
+}
+
+/// 牙②：`handle_frame` 的 Err 路径必须有日志（含 `exit=frame_error`），不得静默。
+///
+/// 注入：线程本地开关 + `current_thread` 运行时（`client_loop` 与注入同线程）。
+/// 变异：删掉 Err 分支的 `glog!` ⇒ 捕获里没有该行 ⇒ 红。
+#[tokio::test(flavor = "current_thread")]
+async fn frame_error_is_logged_not_silent() {
+    let _g = close_attr::TEST_LOCK.lock().await;
+    inject_frame_error_for_test();
+    let _ = crate::glog_capture::take();
+    let (mut client, task) = spawn_client_loop(close_test_ctx(7), 107, 0x1007).await;
+    // 任意帧都会先命中注入（登录前 ≤3 字节也是先调 handle_frame）。
+    client.write_all(b"#1x!").await.unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("client_loop 未在 5s 内退出")
+        .expect("client_loop 任务 panic");
+    assert!(res.is_err(), "注入的 FrameError 必须作为 Err 返回");
+    let lines = crate::glog_capture::take();
+    assert!(
+        lines.iter().any(|l| l.contains("handle_frame 返回 Err")
+            && l.contains("exit=frame_error")
+            && l.contains("sid=107")),
+        "FrameError 必须留 Err 分支日志（含 handle_frame 返回 Err / exit=frame_error）: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("close reason=unknown") && l.contains("exit=frame_error")),
+        "全字段行也必须带 exit=frame_error: {lines:?}"
+    );
+}
+
+/// 每个 `CloseExit` 分支都有稳定名字（scope 1 全字段行的 `exit=` 列 + scope 4 锚点计数牙）。
+///
+/// 变异：给任一分支改名/新增分支却不更新 `CloseExit::name`（编译期会拦住穷尽 match，
+/// 本用例钉住取值字面量）⇒ 红。
+#[test]
+fn exit_names_are_stable_tokens() {
+    for (exit, want) in [
+        (CloseExit::ClientFin, "client_fin"),
+        (CloseExit::IdleSweep, "idle_sweep"),
+        (CloseExit::RuleClose, "rule_close"),
+        (
+            CloseExit::ReadError(std::io::Error::from_raw_os_error(1)),
+            "read_error",
+        ),
+        (CloseExit::FrameError, "frame_error"),
+    ] {
+        assert_eq!(exit.name(), want, "分支名必须稳定");
+    }
+}
+
 /// 纯判定：每个退出原因 → 唯一分类；变异「把 timeout 归到 client_fin」⇒ 本用例红。
 #[test]
 fn classifier_maps_every_exit_cause() {

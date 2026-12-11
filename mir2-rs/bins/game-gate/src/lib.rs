@@ -125,13 +125,41 @@ const MAX_READ: usize = 64 * 1024;
 macro_rules! glog {
     ($lvl:expr, $($arg:tt)*) => {{
         let clock_ms = mir2_shared::clock::unix_millis();
-        println!(
+        let line = format!(
             "{} [{}] {}",
             mir2_logfmt::prefix(clock_ms),
             $lvl,
             format!($($arg)*)
         );
+        // 卡 `openmir2-close-attr-hardening` 牙②：测试内捕获同一字符串（生产零成本）。
+        #[cfg(test)]
+        $crate::glog_capture::push(line.clone());
+        println!("{line}");
     }};
+}
+
+/// 测试用日志捕获（仅 `cfg(test)`；与 `glog!` 打印的是**同一字符串**，不另拼一份）。
+#[cfg(test)]
+pub mod glog_capture {
+    use std::sync::Mutex;
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// 记一行（`glog!` 展开调用）。
+    pub fn push(line: String) {
+        if let Ok(mut g) = LINES.lock() {
+            g.push(line);
+        }
+    }
+
+    /// 取走并清空当前线程至今的全部行（测试串行使用）。
+    #[must_use]
+    pub fn take() -> Vec<String> {
+        LINES
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
+    }
 }
 
 /// 会话表：`SessionId → 该客户端连接的发送端`（一条网关→服务器连接一张表）。
@@ -662,6 +690,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         cfg.endpoints.len(),
         conf.display()
     );
+    // 卡 `openmir2-close-attr-hardening` scope 4：二进制-源码一致性锚（编译期 rev + 退出分支数）。
+    glog!("INF", "{}", close_attr::anchor_line());
 
     // **心跳汇总**（卡 openmir2-entry-telemetry）：每 10s 一行；与上一行完全相同就不打，
     // 空载不刷屏。进程被强杀（Ctrl-C / Stop-Process）时最多丢最后一个 10s 窗口，
@@ -989,6 +1019,20 @@ enum CloseExit {
     FrameError,
 }
 
+impl CloseExit {
+    /// 稳定分支名（卡 `openmir2-close-attr-hardening` scope 1：全字段行的 `exit=` 列；
+    /// 也给 `CloseAttrAnchor exits=` 计数牙用）。
+    fn name(&self) -> &'static str {
+        match self {
+            Self::ClientFin => "client_fin",
+            Self::IdleSweep => "idle_sweep",
+            Self::RuleClose => "rule_close",
+            Self::ReadError(_) => "read_error",
+            Self::FrameError => "frame_error",
+        }
+    }
+}
+
 /// 退出原因 → 归因（纯判定；测试可逐个钉住，不必起网络）。
 ///
 /// 优先级：已被 game-svr `GM_CLOSE` 墓碑化（`initiator == Tombstone`）时不看后续退出原因——
@@ -1008,6 +1052,41 @@ fn classify_close(initiator: u8, exit: &CloseExit) -> (close_attr::CloseReason, 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 牙②注入开关（默认 false；只影响当前测试线程的 handle_frame）。
+    static INJECT_FRAME_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 牙②：打开当前线程的 FrameError 注入（`cfg(test)`；配合 current_thread 测试运行时）。
+#[cfg(test)]
+fn inject_frame_error_for_test() {
+    INJECT_FRAME_ERROR.with(|c| c.set(true));
+}
+
+fn frame_error_injected() -> bool {
+    #[cfg(test)]
+    {
+        INJECT_FRAME_ERROR.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// 牙④：五个退出分支的构造样本（新增分支必须同时加到这里，否则锚测试红）。
+#[cfg(test)]
+fn close_exit_samples() -> Vec<CloseExit> {
+    vec![
+        CloseExit::ClientFin,
+        CloseExit::IdleSweep,
+        CloseExit::RuleClose,
+        CloseExit::ReadError(std::io::Error::from_raw_os_error(1)),
+        CloseExit::FrameError,
+    ]
+}
+
 /// 单客户端会话：登记会话表 → 发 `GM_OPEN` → 逐帧处置 → 断开发 `GM_CLOSE`。
 #[allow(clippy::too_many_arguments)] // sid/handle/槽 handle/宿主/对端 都是 oracle 同名概念
 #[allow(clippy::too_many_lines)] // 登记→读循环→离开三段与 oracle `ClientSession` 生命周期一一对应
@@ -1021,6 +1100,8 @@ async fn client_loop(
     ctx: GateCtx,
     slots: Arc<StdMutex<SessionSlots>>,
 ) -> Result<()> {
+    // 卡 `openmir2-close-attr-hardening` scope 3：会话登记计数与「退出必记一次 close」同源。
+    close_attr::note_session_registered();
     // 任何退出路径（含下面的 `?` 早退）都回收槽位。
     let _slot_guard = SlotGuard { slots, sid };
     let (mut rd, mut wr) = sock.into_split();
@@ -1163,6 +1244,11 @@ async fn client_loop(
                 break CloseExit::RuleClose;
             }
             Err(e) => {
+                // 卡 `openmir2-close-attr-hardening` scope 2：Err 不得静默（`exit` 分支名固定）。
+                glog!(
+                    "WRN",
+                    "handle_frame 返回 Err（exit=frame_error）：sid={sid} err={e:#}"
+                );
                 closed = Err(e);
                 break CloseExit::FrameError;
             }
@@ -1197,7 +1283,8 @@ async fn client_loop(
     writer.abort();
     // 拆除唯一出口：归因计数与每会话行**只在这里**落——与 `断开链接` 同一条直线段
     // （中间无 await / 无取消点）⇒ `close_total` 与 `断开链接` 行数同源，强杀时一起缺。
-    let (reason, errno) = classify_close(initiator.load(Ordering::Relaxed), &exit);
+    let initiator_code = initiator.load(Ordering::Relaxed);
+    let (reason, errno) = classify_close(initiator_code, &exit);
     close_attr::record_close(reason, errno);
     glog!(
         "INF",
@@ -1210,6 +1297,18 @@ async fn client_loop(
             sid,
             reason,
             errno
+        )
+    );
+    // 卡 `openmir2-close-attr-hardening` scope 1：全字段行与累计桶并存（`SESSION_CLOSE` 历史行保留）。
+    glog!(
+        "INF",
+        "{}",
+        close_attr::close_line(
+            reason,
+            close_attr::CloseReason::from_code(initiator_code),
+            exit.name(),
+            errno,
+            sid
         )
     );
     glog!("INF", "断开链接: {peer} (SessionId={sid})");
@@ -1252,6 +1351,12 @@ async fn handle_frame(
     handle: i32,
     now: i32,
 ) -> Result<Step> {
+    // 卡 `openmir2-close-attr-hardening` 牙②：Error 路径目前无生产触发源（handle_login 的
+    // 解析失败走 `Step::Close`）；测试用线程本地开关注入一次 Err，验证「不静默」。
+    // `#[tokio::test(flavor = "current_thread")]` 保证 client_loop 与注入同线程；生产恒 false。
+    if frame_error_injected() {
+        anyhow::bail!("注入的 handle_frame 错误（测试钩子 MIR2_INJECT_FRAME_ERROR）");
+    }
     let frames_in = telemetry::FRAMES_IN.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(line) = telemetry::maybe_summary(frames_in) {
         glog!("INF", "{}", line);
@@ -2195,6 +2300,20 @@ pub fn run_with_args(args: &[String]) -> i32 {
         .build()
         .expect("Failed building the Runtime");
     let result = rt.block_on(run_inner(args));
+    // 卡 `openmir2-close-attr-hardening` scope 3/6：关服断言（差值单列、非 0 不静默）。
+    glog!("INF", "{}", close_attr::shutdown_assert_line());
+    if !close_attr::identity().ok() {
+        let id = close_attr::identity();
+        glog!(
+            "WRN",
+            "CLOSE_ATTR_ASSERT_MISMATCH registered={} sum_reasons={} close_total={} delta_sessions={} delta_breakdown={}（差值非 0 必须归因）",
+            id.registered,
+            id.sum_reasons,
+            id.close_total,
+            id.delta_sessions,
+            id.delta_breakdown
+        );
+    }
     // 退出前补一行终值（强杀拿不到，靠 10s 心跳兜底；见 `telemetry` 模块头）。
     glog!("INF", "{} (final)", telemetry::summary_line());
     let code = match result {

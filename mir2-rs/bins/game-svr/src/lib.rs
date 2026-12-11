@@ -6027,6 +6027,37 @@ fn tombstone_dead_socket(gate_line: u8, socket: i32) -> bool {
     inserted
 }
 
+/// 背压**拒绝登录**待归因集合（卡 `openmir2-close-attr-hardening` scope 5）：`(线号, socket)`。
+///
+/// 发 `GM_CLOSE` 前登记（同一时刻也置墓碑——gate 侧只看得到 `GM_CLOSE`，仍归 `tombstone`）；
+/// 随后的 `GateEvent::Closed` 消费本标记 ⇒ svr 侧记 `reject_login` 而不是 `unknown`。
+/// 复用同一 socket 上行时清（[`revive_tombstoned_socket`]），注销整线时清
+/// （[`forget_tombstoned_gate_line`]）。
+static REJECT_LOGIN_SOCKETS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<(u8, i32)>>,
+> = std::sync::OnceLock::new();
+
+fn reject_login_sockets() -> &'static std::sync::Mutex<std::collections::HashSet<(u8, i32)>> {
+    REJECT_LOGIN_SOCKETS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// 拒绝登录路径：**发 `GM_CLOSE` 前**登记标记并置墓碑。
+fn mark_reject_login_close(gate_line: u8, socket: i32) {
+    reject_login_sockets()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((gate_line, socket));
+    let _ = tombstone_dead_socket(gate_line, socket);
+}
+
+/// `Closed` 事件消费拒绝登录标记；`true` = 这条会话确实是背压拒绝登录。
+fn take_reject_login(gate_line: u8, socket: i32) -> bool {
+    reject_login_sockets()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(gate_line, socket))
+}
+
 /// 该 `(线号, socket)` 是否已登记墓碑（无墓碑时走原子快路径、不碰锁）。
 fn socket_is_tombstoned(gate_line: u8, socket: i32) -> bool {
     use std::sync::atomic::Ordering;
@@ -6041,6 +6072,7 @@ fn socket_is_tombstoned(gate_line: u8, socket: i32) -> bool {
 
 /// 上行 ⇒ 清除该槽墓碑；返回 `true` = 之前确实登记过（调用方打一行 DBG，便于复用回归排查）。
 fn revive_tombstoned_socket(gate_line: u8, socket: i32) -> bool {
+    let _ = take_reject_login(gate_line, socket);
     let removed = tombstoned_gate_sockets()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -6053,6 +6085,10 @@ fn revive_tombstoned_socket(gate_line: u8, socket: i32) -> bool {
 
 /// 网关线注销 ⇒ 清掉整条线的墓碑；返回清除条数。
 fn forget_tombstoned_gate_line(gate_line: u8) -> usize {
+    reject_login_sockets()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(line, _)| *line != gate_line);
     let mut set = tombstoned_gate_sockets()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -34450,8 +34486,12 @@ fn collect_script_kick_pending(
 /// - 否则原因只有 gate 知道 ⇒ `unknown`（**绝不**默认塞进 `client_fin`）。
 fn record_closed_event(index: i32, chr_name: &str, socket: i32) {
     let close_line = u8::try_from(index).unwrap_or(u8::MAX);
-    let tombstoned = close_line != u8::MAX && socket_is_tombstoned(close_line, socket);
-    let reason = if tombstoned {
+    let reject_login = close_line != u8::MAX && take_reject_login(close_line, socket);
+    let reason = if reject_login {
+        // 背压拒绝登录：发 GM_CLOSE 前已置墓碑（此处消费，`UnregisterGate` 不重复计）。
+        let _ = revive_tombstoned_socket(close_line, socket);
+        telemetry::CloseReason::RejectLogin
+    } else if close_line != u8::MAX && socket_is_tombstoned(close_line, socket) {
         let _ = revive_tombstoned_socket(close_line, socket);
         telemetry::CloseReason::Tombstone
     } else {
@@ -52640,6 +52680,8 @@ async fn queue_or_reject(
 ) -> Result<gate_backpressure::Note> {
     let (ident, session, socket, _) = wire_identity(wire);
     let now = now_ms();
+    // scope 5：拒绝登录只能在本连接（线号）内归因；`admission=None` 的旧路径没有线号 ⇒ 不登记。
+    let gate_line = admission.as_ref().map(|c| c.events.line);
     match state.pending.enqueue(wire.to_vec()) {
         gate_queue::EnqueueOutcome::Queued => Ok(stats.note_queued(
             ident,
@@ -52751,19 +52793,11 @@ async fn queue_or_reject(
             } else if !stats.claim_session_close(session) {
                 gate_backpressure::CloseOutcome::Duplicate
             } else {
-                match send_gate_close(tx, socket, session).await {
-                    Ok(()) => {
-                        stats.note_close_sent(in_world);
-                        gate_backpressure::CloseOutcome::Sent
-                    }
-                    Err(e) => {
-                        glog!(
-                            "WRN",
-                            "背压溢出：向 session={session} 发 GM_CLOSE 失败：{e:#}"
-                        );
-                        gate_backpressure::CloseOutcome::Failed
-                    }
+                let outcome = reject_login_close(tx, socket, session, gate_line, "背压溢出").await;
+                if outcome == gate_backpressure::CloseOutcome::Sent {
+                    stats.note_close_sent(in_world);
                 }
+                outcome
             };
             if let Some(reason) = admission_reject {
                 return Ok(stats.note_admission_rejected(
@@ -52839,6 +52873,31 @@ async fn send_gate_close(tx: &Arc<Mutex<OwnedWriteHalf>>, socket: i32, session: 
     send_raw(tx, close.to_bytes().as_slice()).await
 }
 
+/// 背压/等待表**拒绝登录**的统一出口（卡 `openmir2-close-attr-hardening` scope 5）：
+/// **先**置墓碑 + 登记 `reject_login`，**再**发 `GM_CLOSE`。gate 侧只看到 `GM_CLOSE`
+/// （仍归 `tombstone`）；svr 侧的 `GateEvent::Closed` 消费标记后记 `reject_login`。
+async fn reject_login_close(
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    socket: i32,
+    session: u16,
+    gate_line: Option<u8>,
+    what: &str,
+) -> gate_backpressure::CloseOutcome {
+    if let Some(line) = gate_line {
+        mark_reject_login_close(line, socket);
+    }
+    match send_gate_close(tx, socket, session).await {
+        Ok(()) => gate_backpressure::CloseOutcome::Sent,
+        Err(e) => {
+            glog!(
+                "WRN",
+                "{what}：向 session={session} 发 GM_CLOSE 失败：{e:#}"
+            );
+            gate_backpressure::CloseOutcome::Failed
+        }
+    }
+}
+
 /// 卡 `openmir2-admission-queue-not-reject`：等待表巡检间隔（**仅在表非空时**挂 select 定时分支，
 /// 空闲 tick 不做 O(n) 扫描）。
 const ADMISSION_TICK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -52891,20 +52950,18 @@ async fn admission_housekeeping(
         let close = if !stats.claim_session_close(entry.session) {
             gate_backpressure::CloseOutcome::Duplicate
         } else {
-            match send_gate_close(tx, entry.socket, entry.session).await {
-                Ok(()) => {
-                    stats.note_close_sent(false);
-                    gate_backpressure::CloseOutcome::Sent
-                }
-                Err(e) => {
-                    glog!(
-                        "WRN",
-                        "准入等待超龄：向 session={} 发 GM_CLOSE 失败：{e:#}",
-                        entry.session
-                    );
-                    gate_backpressure::CloseOutcome::Failed
-                }
+            let outcome = reject_login_close(
+                tx,
+                entry.socket,
+                entry.session,
+                Some(events.line),
+                "准入等待超龄",
+            )
+            .await;
+            if outcome == gate_backpressure::CloseOutcome::Sent {
+                stats.note_close_sent(false);
             }
+            outcome
         };
         let note = stats.note_admission_rejected(
             0,
@@ -148923,6 +148980,88 @@ mod close_attribution_teeth {
             after.count(telemetry::CloseReason::Unknown)
                 - mid.count(telemetry::CloseReason::Unknown),
             1
+        );
+    }
+
+    /// 牙①（scope 5）：拒绝登录统一出口——**发 GM_CLOSE 前**置墓碑 + 登记 `reject_login`；
+    /// 随后的 `Closed` 记 `reject_login`（不是 `unknown`），Σ 恒等式成立。
+    ///
+    /// 变异：删 `reject_login_close` 里的 `mark_reject_login_close`（不置墓碑/不登记）⇒
+    /// 标记缺失 ⇒ `Closed` 落 `unknown` ⇒ 红。
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // 与 lib.rs:58926 同口径：进程级计数被并行用例共享 ⇒ 必须跨 await 串行
+    async fn reject_login_path_marks_tombstone_and_closed_records_reject_login() {
+        use tokio::io::AsyncReadExt as _;
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = forget_tombstoned_gate_line(LINE);
+        let socket = 999_020;
+        let (tx, mut client) = crate::tests::queue_test_socket().await;
+        let before = snap();
+        let outcome = reject_login_close(&tx, socket, 43, Some(LINE), "背压溢出").await;
+        assert_eq!(outcome, gate_backpressure::CloseOutcome::Sent);
+        assert!(
+            socket_is_tombstoned(LINE, socket),
+            "发 GM_CLOSE 前必须先置墓碑（gate 侧仍归 tombstone，svr 侧靠本标记归 reject_login）"
+        );
+        // 客户端确实收到 GM_CLOSE(session=43)——「明确失败」不是静默丢。
+        let mut head = [0u8; ServerMessage::SIZE];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            client.read_exact(&mut head),
+        )
+        .await
+        .expect("1s 内必须收到 GM_CLOSE")
+        .expect("读 20B 头失败");
+        let close = ServerMessage::from_bytes(&head).expect("20B 头必须可解");
+        assert_eq!(close.ident, u16::from(grobal2::GM_CLOSE));
+        assert_eq!(close.session_id, 43);
+
+        record_closed_event(i32::from(LINE), "chr_reject", socket);
+        let after = snap();
+        assert_eq!(
+            after.count(telemetry::CloseReason::RejectLogin)
+                - before.count(telemetry::CloseReason::RejectLogin),
+            1,
+            "拒绝登录的 Closed 必须记 reject_login"
+        );
+        assert_eq!(
+            after.count(telemetry::CloseReason::Unknown),
+            before.count(telemetry::CloseReason::Unknown),
+            "不得落 unknown"
+        );
+        assert_eq!(
+            after.sum_reasons() - before.sum_reasons(),
+            after.total - before.total,
+            "Σ breakdown == close_total 必须恒等"
+        );
+        assert!(!socket_is_tombstoned(LINE, socket), "Closed 必须消费墓碑");
+        // 重复 Closed（同一槽）⇒ 不再记 reject_login，落 unknown。
+        record_closed_event(i32::from(LINE), "chr_reject", socket);
+        assert_eq!(
+            snap().count(telemetry::CloseReason::RejectLogin),
+            after.count(telemetry::CloseReason::RejectLogin)
+        );
+    }
+
+    /// 拒绝登录标记的生命周期：上行复用 socket 时（`revive_tombstoned_socket`）必须一并清掉，
+    /// 否则同一 `(线号, socket)` 的下一次正常关闭会被误记 `reject_login`。
+    ///
+    /// 变异：`revive_tombstoned_socket` 里删 `take_reject_login` ⇒ 本用例红。
+    #[test]
+    fn reject_login_marker_is_cleared_on_socket_reuse() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = forget_tombstoned_gate_line(LINE);
+        let socket = 999_021;
+        mark_reject_login_close(LINE, socket);
+        assert!(socket_is_tombstoned(LINE, socket));
+        assert!(revive_tombstoned_socket(LINE, socket), "墓碑应被清");
+        assert!(
+            !take_reject_login(LINE, socket),
+            "复用同一 socket 时拒绝登录标记必须已被清掉"
         );
     }
 
