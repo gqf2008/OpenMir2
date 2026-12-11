@@ -200,6 +200,36 @@ pub fn session_line(
     )
 }
 
+/// 每会话**全字段**拆除行（卡 `openmir2-close-attr-hardening` scope 1）。
+///
+/// 与 [`session_line`] 并存：`SESSION_CLOSE` 是历史行（缺 `exit`/`initiator`），本行补全
+/// `close reason=<r> initiator=<i> exit=<e> errno=<n> sid=<s>` 五个字段，供日志侧逐会话机判。
+/// `initiator` = 会话表里登记的发起方（`unset` = 尚无登记，即 255 的 `unknown` 码）；
+/// `exit` = 读循环退出的**具体分支**（`CloseExit::name()`），不参与归因、只做证据。
+#[must_use]
+pub fn close_line(
+    reason: CloseReason,
+    initiator: CloseReason,
+    exit: &str,
+    errno: Option<i32>,
+    sid: u16,
+) -> String {
+    let errno = errno.map_or_else(|| "-".to_string(), |e| e.to_string());
+    let initiator = if initiator == CloseReason::Unknown {
+        "unset".to_string()
+    } else {
+        initiator.name().to_string()
+    };
+    format!(
+        "close reason={} initiator={} exit={} errno={} sid={}",
+        reason.name(),
+        initiator,
+        exit,
+        errno,
+        sid
+    )
+}
+
 /// 进程级计数器测试串行锁（统计量是全局的，测试必须串行取快照差值）。
 #[cfg(test)]
 pub static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -312,6 +342,46 @@ mod tests {
         ] {
             assert!(line.contains(key), "汇总片段缺字段 {key}: {line}");
         }
+    }
+
+    /// 每会话**全字段**行（scope 1）：五字段齐全、`=` 恰 5 个；initiator 未登记写 `unset`。
+    ///
+    /// 变异：删掉 `initiator=` / `exit=` / `errno=` 任一字段 ⇒ 本用例红。
+    #[test]
+    fn close_line_carries_five_fields() {
+        let line = close_line(
+            CloseReason::Tombstone,
+            CloseReason::Tombstone,
+            "client_fin",
+            Some(10054),
+            77,
+        );
+        for key in [
+            "close reason=tombstone ",
+            "initiator=tombstone ",
+            "exit=client_fin ",
+            "errno=10054 ",
+            "sid=77",
+        ] {
+            assert!(line.contains(key), "全字段行缺字段 {key}: {line}");
+        }
+        assert_eq!(
+            line.matches('=').count(),
+            5,
+            "全字段行必须恰 5 个字段: {line}"
+        );
+        let unset = close_line(
+            CloseReason::ClientFin,
+            CloseReason::Unknown,
+            "client_fin",
+            None,
+            1,
+        );
+        assert!(
+            unset.contains("initiator=unset "),
+            "未登记发起方必须写 unset: {unset}"
+        );
+        assert!(unset.contains("errno=-"), "{unset}");
     }
 
     /// 每会话行字段固定（gate 线号/socket/sid/原因/errno）。

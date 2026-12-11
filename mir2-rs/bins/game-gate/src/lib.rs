@@ -989,6 +989,20 @@ enum CloseExit {
     FrameError,
 }
 
+impl CloseExit {
+    /// 稳定分支名（卡 `openmir2-close-attr-hardening` scope 1：全字段行的 `exit=` 列；
+    /// 也给 `CloseAttrAnchor exits=` 计数牙用）。
+    fn name(&self) -> &'static str {
+        match self {
+            Self::ClientFin => "client_fin",
+            Self::IdleSweep => "idle_sweep",
+            Self::RuleClose => "rule_close",
+            Self::ReadError(_) => "read_error",
+            Self::FrameError => "frame_error",
+        }
+    }
+}
+
 /// 退出原因 → 归因（纯判定；测试可逐个钉住，不必起网络）。
 ///
 /// 优先级：已被 game-svr `GM_CLOSE` 墓碑化（`initiator == Tombstone`）时不看后续退出原因——
@@ -1197,7 +1211,8 @@ async fn client_loop(
     writer.abort();
     // 拆除唯一出口：归因计数与每会话行**只在这里**落——与 `断开链接` 同一条直线段
     // （中间无 await / 无取消点）⇒ `close_total` 与 `断开链接` 行数同源，强杀时一起缺。
-    let (reason, errno) = classify_close(initiator.load(Ordering::Relaxed), &exit);
+    let initiator_code = initiator.load(Ordering::Relaxed);
+    let (reason, errno) = classify_close(initiator_code, &exit);
     close_attr::record_close(reason, errno);
     glog!(
         "INF",
@@ -1210,6 +1225,18 @@ async fn client_loop(
             sid,
             reason,
             errno
+        )
+    );
+    // 卡 `openmir2-close-attr-hardening` scope 1：全字段行与累计桶并存（`SESSION_CLOSE` 历史行保留）。
+    glog!(
+        "INF",
+        "{}",
+        close_attr::close_line(
+            reason,
+            close_attr::CloseReason::from_code(initiator_code),
+            exit.name(),
+            errno,
+            sid
         )
     );
     glog!("INF", "断开链接: {peer} (SessionId={sid})");

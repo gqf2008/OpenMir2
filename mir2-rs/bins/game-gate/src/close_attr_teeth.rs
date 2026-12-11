@@ -97,6 +97,26 @@ async fn join(task: tokio::task::JoinHandle<Result<()>>) {
         .expect("client_loop 返回错误");
 }
 
+/// 每个 `CloseExit` 分支都有稳定名字（scope 1 全字段行的 `exit=` 列 + scope 4 锚点计数牙）。
+///
+/// 变异：给任一分支改名/新增分支却不更新 `CloseExit::name`（编译期会拦住穷尽 match，
+/// 本用例钉住取值字面量）⇒ 红。
+#[test]
+fn exit_names_are_stable_tokens() {
+    for (exit, want) in [
+        (CloseExit::ClientFin, "client_fin"),
+        (CloseExit::IdleSweep, "idle_sweep"),
+        (CloseExit::RuleClose, "rule_close"),
+        (
+            CloseExit::ReadError(std::io::Error::from_raw_os_error(1)),
+            "read_error",
+        ),
+        (CloseExit::FrameError, "frame_error"),
+    ] {
+        assert_eq!(exit.name(), want, "分支名必须稳定");
+    }
+}
+
 /// 纯判定：每个退出原因 → 唯一分类；变异「把 timeout 归到 client_fin」⇒ 本用例红。
 #[test]
 fn classifier_maps_every_exit_cause() {
