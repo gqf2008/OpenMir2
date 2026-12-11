@@ -229,10 +229,7 @@ pub const CLOSE_ATTR_EXITS: usize = CLOSE_EXIT_NAMES.len();
 /// （只信戳不行——锚必须来自编译期常量、且与运行日志同源）。
 #[must_use]
 pub fn anchor_line() -> String {
-    format!(
-        "CloseAttrAnchor rev={} exits={}",
-        CLOSE_ATTR_REV, CLOSE_ATTR_EXITS
-    )
+    format!("CloseAttrAnchor rev={CLOSE_ATTR_REV} exits={CLOSE_ATTR_EXITS}")
 }
 
 /// 关服恒等式（卡 `openmir2-close-attr-hardening` scope 3/6）：

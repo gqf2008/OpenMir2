@@ -148989,6 +148989,7 @@ mod close_attribution_teeth {
     /// 变异：删 `reject_login_close` 里的 `mark_reject_login_close`（不置墓碑/不登记）⇒
     /// 标记缺失 ⇒ `Closed` 落 `unknown` ⇒ 红。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // 与 lib.rs:58926 同口径：进程级计数被并行用例共享 ⇒ 必须跨 await 串行
     async fn reject_login_path_marks_tombstone_and_closed_records_reject_login() {
         use tokio::io::AsyncReadExt as _;
         let _g = telemetry::TEST_LOCK
