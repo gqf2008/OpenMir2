@@ -547,6 +547,29 @@ impl Gate {
         self.proc.kill().await.ok();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+
+    /// 等子进程**自己退出**（关服用例专用；卡 `openmir2-gate-graceful-shutdown` A3）：
+    /// 有界等待，超时 ⇒ kill + fail-closed（panic 里带日志尾部）。改造前的 `run_inner`
+    /// 永远阻塞在服务循环上 ⇒ 这里必定超时红，不会静默变绿。
+    async fn wait_exit(&mut self, within: Duration) -> std::process::ExitStatus {
+        match tokio::time::timeout(within, self.proc.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(e)) => panic!("等待网关子进程退出失败: {e}"),
+            Err(_) => {
+                let tail = self.log_tail(16 * 1024);
+                self.proc.kill().await.ok();
+                panic!(
+                    "网关子进程未在 {within:?} 内自行退出（关服路径未生效）⇒ fail-closed；\
+                     子进程日志尾部：\n{tail}"
+                );
+            }
+        }
+    }
+}
+
+/// 数 `haystack` 里 `needle` 的非重叠出现次数（A3「各恰好一次」判据）。
+fn count_occurrences(haystack: &str, needle: &str) -> usize {
+    haystack.match_indices(needle).count()
 }
 
 /// 牙（卡 `openmir2-test-port-timewait-race`）：端口在「探闲」与子进程 `bind` 之间被占用
@@ -2080,4 +2103,126 @@ async fn downstream_drop_detaches_existing_sessions_from_idle_close() {
     }
     gate.shutdown().await;
     srv.abort();
+}
+
+// ---- 卡 `openmir2-gate-graceful-shutdown`（tier=R；真信号面待本机窗口，见 docs）---------
+//
+// 注入方式：`MIR2_GAME_GATE_SHUTDOWN_TRIGGER_FILE`（测试钩子）——文件出现即走与真实信号
+// **同一条**关服路径。用结构化事件而不是「延时 N 毫秒」：并行门禁下的墙钟饥饿不会把
+// 「还没到点」误判成「关服没生效」。
+
+/// 牙 A3（关服路径生效 + 默认口径）：关服 ⇒ `run_inner` 返回、`run_with_args` 的关服断言行
+/// 与终值行**各恰好一次**、退出码 0；无在飞会话 ⇒ `identity=ok`。
+/// 删掉关服处理（回到 `for t in tasks { let _ = t.await; }` 永等，或服务循环不看 `watch`）
+/// ⇒ 子进程不退出 ⇒ `wait_exit` 超时红。
+#[tokio::test]
+async fn graceful_shutdown_returns_and_prints_assert_and_final_once() {
+    let srv = FakeSvr::start().await;
+    let trigger = support::unique_temp_dir("gg-shutdown-once-trigger");
+    let trigger_env = trigger.to_str().unwrap().to_string();
+    let gate = Gate::start_with_env(
+        "gg-graceful-shutdown",
+        srv.port,
+        support::next_port(),
+        &[("MIR2_GAME_GATE_SHUTDOWN_TRIGGER_FILE", trigger_env.as_str())],
+    )
+    .await;
+    std::fs::write(&trigger, b"shutdown").expect("写关服触发文件失败");
+    let mut gate = gate;
+    let status = gate.wait_exit(Duration::from_secs(15)).await;
+    let log = gate.log_tail(256 * 1024);
+    std::fs::remove_file(&trigger).ok();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "优雅退出必须返回码 0；子进程日志尾部：\n{log}"
+    );
+    assert!(
+        log.contains("CLOSE_ATTR_SHUTDOWN trigger=test-hook in_flight=0"),
+        "关服归因行缺失或空载在飞数不为 0：\n{log}"
+    );
+    assert!(
+        log.contains("收到关服信号（test-hook）"),
+        "关服入口行必须说明触发源（test-hook = 测试钩子，不是真信号）：\n{log}"
+    );
+    assert_eq!(
+        count_occurrences(&log, "CLOSE_ATTR_ASSERT "),
+        1,
+        "关服断言行必须恰好一次：\n{log}"
+    );
+    assert_eq!(
+        count_occurrences(&log, "CLOSE_ATTR_ASSERT_MISMATCH"),
+        0,
+        "无在飞会话时差值必须为 0（不得打 mismatch）：\n{log}"
+    );
+    assert_eq!(
+        count_occurrences(&log, " (final)"),
+        1,
+        "终值行必须恰好一次：\n{log}"
+    );
+    assert!(
+        log.contains("identity=ok"),
+        "无在飞会话 ⇒ 关服断言 identity=ok：\n{log}"
+    );
+    gate.shutdown().await;
+}
+
+/// 牙 A4（在飞会话口径 = A2 的断言）：关服时有一条**已登记**的在飞会话 ⇒ 不排空；
+/// `delta_sessions>0` 是预期口径，但必须**显式归因**（`CLOSE_ATTR_SHUTDOWN in_flight=1`
+/// + 断言行 `delta_sessions=1` + `CLOSE_ATTR_ASSERT_MISMATCH` 不静默）。
+/// 删掉 `CLOSE_ATTR_SHUTDOWN` 归因行 ⇒ 本用例红（差值只剩 WRN，口径不显式）。
+#[tokio::test]
+async fn graceful_shutdown_with_in_flight_session_is_attributed() {
+    let mut srv = FakeSvr::start().await;
+    let trigger = support::unique_temp_dir("gg-shutdown-inflight-trigger");
+    let trigger_env = trigger.to_str().unwrap().to_string();
+    let gate = Gate::start_with_env(
+        "gg-graceful-inflight",
+        srv.port,
+        support::next_port(),
+        &[("MIR2_GAME_GATE_SHUTDOWN_TRIGGER_FILE", trigger_env.as_str())],
+    )
+    .await;
+    // 同步点：`client_loop` 先 `note_session_registered`、再发 `GM_OPEN` ⇒ 收到 GM_OPEN 即
+    // 证明该会话已进断言的 `registered` 计数；客户端 socket 保持打开（在飞，未拆除）。
+    let client = gate.connect().await;
+    let open = srv
+        .recv_ident(grobal2::GM_OPEN)
+        .await
+        .expect("GM_OPEN（会话登记同步点）");
+    assert_eq!(open.0.ident, u16::from(grobal2::GM_OPEN));
+    std::fs::write(&trigger, b"shutdown").expect("写关服触发文件失败");
+    let mut gate = gate;
+    let status = gate.wait_exit(Duration::from_secs(15)).await;
+    let log = gate.log_tail(256 * 1024);
+    std::fs::remove_file(&trigger).ok();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "优雅退出必须返回码 0；子进程日志尾部：\n{log}"
+    );
+    assert!(
+        log.contains("CLOSE_ATTR_SHUTDOWN trigger=test-hook in_flight=1"),
+        "在飞会话必须被关服归因行显式计数（in_flight=1）：\n{log}"
+    );
+    assert!(
+        log.contains("delta_sessions=1"),
+        "关服断言必须显示 delta_sessions=1（= 触发时点在飞数，预期口径）：\n{log}"
+    );
+    assert!(
+        log.contains("CLOSE_ATTR_ASSERT_MISMATCH"),
+        "差值非 0 不得静默（WRN 必须在）：\n{log}"
+    );
+    assert_eq!(
+        count_occurrences(&log, "CLOSE_ATTR_ASSERT "),
+        1,
+        "关服断言行必须恰好一次：\n{log}"
+    );
+    assert_eq!(
+        count_occurrences(&log, " (final)"),
+        1,
+        "终值行必须恰好一次：\n{log}"
+    );
+    drop(client);
+    gate.shutdown().await;
 }
