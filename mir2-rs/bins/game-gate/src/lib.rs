@@ -1086,6 +1086,8 @@ async fn client_loop(
     ctx: GateCtx,
     slots: Arc<StdMutex<SessionSlots>>,
 ) -> Result<()> {
+    // 卡 `openmir2-close-attr-hardening` scope 3：会话登记计数与「退出必记一次 close」同源。
+    close_attr::note_session_registered();
     // 任何退出路径（含下面的 `?` 早退）都回收槽位。
     let _slot_guard = SlotGuard { slots, sid };
     let (mut rd, mut wr) = sock.into_split();
@@ -2284,6 +2286,20 @@ pub fn run_with_args(args: &[String]) -> i32 {
         .build()
         .expect("Failed building the Runtime");
     let result = rt.block_on(run_inner(args));
+    // 卡 `openmir2-close-attr-hardening` scope 3/6：关服断言（差值单列、非 0 不静默）。
+    glog!("INF", "{}", close_attr::shutdown_assert_line());
+    if !close_attr::identity().ok() {
+        let id = close_attr::identity();
+        glog!(
+            "WRN",
+            "CLOSE_ATTR_ASSERT_MISMATCH registered={} sum_reasons={} close_total={} delta_sessions={} delta_breakdown={}（差值非 0 必须归因）",
+            id.registered,
+            id.sum_reasons,
+            id.close_total,
+            id.delta_sessions,
+            id.delta_breakdown
+        );
+    }
     // 退出前补一行终值（强杀拿不到，靠 10s 心跳兜底；见 `telemetry` 模块头）。
     glog!("INF", "{} (final)", telemetry::summary_line());
     let code = match result {

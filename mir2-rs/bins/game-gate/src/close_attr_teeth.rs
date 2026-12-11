@@ -97,6 +97,31 @@ async fn join(task: tokio::task::JoinHandle<Result<()>>) {
         .expect("client_loop 返回错误");
 }
 
+/// 牙③：关服恒等式——每个登记会话退出恰记一条 close，差值不漂移。
+///
+/// 变异：删退出路径的 `record_close`（少记一条）⇒ `sum_reasons` 不动而 `registered` +1
+/// ⇒ `delta_sessions` 漂移 ⇒ 红。
+#[tokio::test]
+async fn shutdown_identity_counts_every_session() {
+    let _g = close_attr::TEST_LOCK.lock().await;
+    let before = close_attr::identity();
+    let (client, task) = spawn_client_loop(close_test_ctx(8), 108, 0x1008).await;
+    drop(client);
+    join(task).await;
+    let after = close_attr::identity();
+    assert_eq!(after.registered - before.registered, 1, "会话登记必须 +1");
+    assert_eq!(
+        after.sum_reasons - before.sum_reasons,
+        1,
+        "退出必须恰记一条 close"
+    );
+    assert_eq!(
+        after.delta_sessions, before.delta_sessions,
+        "登记与归因必须同步（少记一条 ⇒ delta_sessions 漂移）"
+    );
+    assert_eq!(after.delta_breakdown, 0, "close_total 与 Σ 各原因必须恒等");
+}
+
 /// 牙②：`handle_frame` 的 Err 路径必须有日志（含 `exit=frame_error`），不得静默。
 ///
 /// 注入：线程本地开关 + `current_thread` 运行时（`client_loop` 与注入同线程）。

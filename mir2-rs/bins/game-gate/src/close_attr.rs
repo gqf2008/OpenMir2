@@ -87,6 +87,22 @@ impl CloseReason {
 /// 拆除总数（与 `断开链接` 行数同源：每个 `client_loop` 退出恰好 +1）。
 pub static CLOSE_TOTAL: AtomicU64 = AtomicU64::new(0);
 
+/// **已登记会话数**（卡 `openmir2-close-attr-hardening` scope 3）：每个进入 `client_loop`
+/// 的会话恰 +1（与「本会话退出时必记一次 close」同源）。关服断言
+/// `Σ 各原因（含 unknown） == 已登记会话数`；差值单列打印（非 0 不静默）。
+pub static SESSIONS_REGISTERED: AtomicU64 = AtomicU64::new(0);
+
+/// 记一次会话登记（`client_loop` 入口调用，一次会话恰一次）。
+pub fn note_session_registered() -> u64 {
+    SESSIONS_REGISTERED.fetch_add(1, Relaxed) + 1
+}
+
+/// 已登记会话数（snapshot 用）。
+#[must_use]
+pub fn sessions_registered() -> u64 {
+    SESSIONS_REGISTERED.load(Relaxed)
+}
+
 /// 各原因计数（下标见 [`CloseReason::slot`]）。
 static CLOSE_BY_REASON: [AtomicU64; 6] = [
     AtomicU64::new(0),
@@ -145,8 +161,7 @@ pub fn snapshot() -> CloseSnapshot {
 }
 
 impl CloseSnapshot {
-    /// 各原因之和（恒等式牙用；生产读汇总片段即可）。
-    #[cfg(test)]
+    /// 各原因之和（恒等式 / 关服断言用；含 `unknown`）。
     #[must_use]
     pub fn sum_reasons(&self) -> u64 {
         self.by_reason.iter().sum()
@@ -179,6 +194,54 @@ pub fn summary_fragment() -> String {
         s.count(CloseReason::Timeout),
         s.count(CloseReason::Error),
         s.count(CloseReason::Unknown),
+    )
+}
+
+/// 关服恒等式（卡 `openmir2-close-attr-hardening` scope 3/6）：
+/// `delta_sessions = 已登记会话数 − Σ 各原因（含 unknown）`，
+/// `delta_breakdown = close_total − Σ 各原因`；两者皆 0 ⇒ `identity=ok`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseIdentity {
+    pub registered: u64,
+    pub close_total: u64,
+    pub sum_reasons: u64,
+    pub unknown: u64,
+    pub delta_sessions: i128,
+    pub delta_breakdown: i128,
+}
+
+impl CloseIdentity {
+    /// 两个恒等式都成立。
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.delta_sessions == 0 && self.delta_breakdown == 0
+    }
+}
+
+/// 读当前恒等式（纯读数，不修改计数器）。
+#[must_use]
+pub fn identity() -> CloseIdentity {
+    let s = snapshot();
+    let sum_reasons = s.sum_reasons();
+    CloseIdentity {
+        registered: sessions_registered(),
+        close_total: s.total,
+        sum_reasons,
+        unknown: s.count(CloseReason::Unknown),
+        delta_sessions: i128::from(sessions_registered()) - i128::from(sum_reasons),
+        delta_breakdown: i128::from(s.total) - i128::from(sum_reasons),
+    }
+}
+
+/// 关服断言行（差值**单列**打印，供日志侧机判与牙断言）。
+#[must_use]
+pub fn shutdown_assert_line() -> String {
+    let id = identity();
+    let verdict = if id.ok() { "ok" } else { "mismatch" };
+    format!(
+        "CLOSE_ATTR_ASSERT registered={} close_total={} sum_reasons={} unknown={}          delta_sessions={} delta_breakdown={} identity={verdict}",
+        id.registered, id.close_total, id.sum_reasons, id.unknown, id.delta_sessions,
+        id.delta_breakdown
     )
 }
 
@@ -341,6 +404,44 @@ mod tests {
             "close_errno=[",
         ] {
             assert!(line.contains(key), "汇总片段缺字段 {key}: {line}");
+        }
+    }
+
+    /// scope 3/6：登记一次 + 记一次 close ⇒ 两个 delta 都为 0；少记一条 ⇒ delta_sessions 非 0。
+    ///
+    /// 变异：`record_close` 少调一次（或客户端退出路径删掉 record_close）⇒ 本用例红。
+    #[tokio::test]
+    async fn identity_tracks_registered_sessions_and_breakdown() {
+        let _g = TEST_LOCK.lock().await;
+        let before = snapshot();
+        let before_reg = sessions_registered();
+        note_session_registered();
+        record_close(CloseReason::Unknown, None);
+        let after = snapshot();
+        assert_eq!(sessions_registered() - before_reg, 1);
+        assert_eq!(
+            after.sum_reasons() - before.sum_reasons(),
+            1,
+            "Σ 各原因必须与登记数同步 +1"
+        );
+        let id = identity();
+        assert_eq!(
+            id.delta_breakdown,
+            i128::from(after.total) - i128::from(after.sum_reasons()),
+            "close_total 与 Σ 各原因必须同源"
+        );
+        // 差值行必须把两个 delta 单列写出来（缺字段 ⇒ 读数时看不出哪个恒等式破了）。
+        let line = shutdown_assert_line();
+        for key in [
+            "CLOSE_ATTR_ASSERT registered=",
+            "close_total=",
+            "sum_reasons=",
+            "unknown=",
+            "delta_sessions=",
+            "delta_breakdown=",
+            "identity=",
+        ] {
+            assert!(line.contains(key), "断言行缺字段 {key}: {line}");
         }
     }
 
