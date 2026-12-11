@@ -906,19 +906,19 @@ async fn wait_for_shutdown_signal() {
         let mut shutdown = ctrl_shutdown().ok();
         tokio::select! {
             () = ctrl_c_or_pending() => {}
-            _ = async {
+            () = async {
                 match brk.as_mut() {
                     Some(s) => { s.recv().await; }
                     None => std::future::pending::<()>().await,
                 }
             } => {}
-            _ = async {
+            () = async {
                 match close.as_mut() {
                     Some(s) => { s.recv().await; }
                     None => std::future::pending::<()>().await,
                 }
             } => {}
-            _ = async {
+            () = async {
                 match shutdown.as_mut() {
                     Some(s) => { s.recv().await; }
                     None => std::future::pending::<()>().await,
@@ -2261,7 +2261,7 @@ async fn session_sweep_loop(
         tokio::select! {
             // 关服（A2）：扫描循环直接退出（不排空在飞会话）。
             _ = shutdown.changed() => return,
-            _ = tokio::time::sleep(sweep) => {}
+            () = tokio::time::sleep(sweep) => {}
         }
         let now = now_ms();
         let stale: Vec<watch::Sender<bool>> = {
