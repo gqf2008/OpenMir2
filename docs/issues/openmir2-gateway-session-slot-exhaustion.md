@@ -118,3 +118,20 @@ grep -c "禁止连接\|获取登陆服务失败" <run>/logs/login-gate.out.log
 - **影响面**：仅 login-gate 角色进程；sel-gate 上限不可达、game-gate 断开即回收，不受影响。生产可达性 = 进程寿命内占槽总数是否累计到 10_000（正常登出为主因）。
 - **处置**：本卡不改（行为等价优先于修 bug）；运维缓解（周期重启 login-gate 或阈值告警）按总监安排另开卡。
 - **证据**：§4.2 的 10k 实验单进程 `accepted=10_000 full=0`（阈值边界现场）；在占槽保持 10_000 且无超时回收时，第 10_001 个走 `Admission::Full` 的分支已有构造级用例覆盖。
+
+## 5. SessionId 空间耗尽 fail-closed（卡 `openmir2-sessionid-exhaustion-fail-closed`，2026-12-11 复核）
+
+实现落在 master `caf4c55bb`（2026-12-07，A1/A3/D-18 订正）；本节是 2026-12-11 的 A1–A6 复核记录与补强，不改行为。
+
+- **A1 不覆盖既有会话**：`SessionSlots::allocate` 在**占槽之前**调 `claim_sid`；10_000 键用尽 ⇒ 返回 `None`，
+  `accept_loop` 记录 ERR 后**关闭新连接**（`continue` 发生在路由/键登记之前，`route_owner`/`sessions` 不动）。
+- **A2 客户端可见面**（真机确认**待窗口**）：冻结客户端协议没有「服务器已满」消息 ⇒ 新客户端看到的是
+  **服务端关闭连接**（不静默：网关两行 ERR，一行带 `占用数/空间/candidate`，一行带 `peer/socket`）。
+- **A3 遥测**：`GAME_SID_EXHAUSTED` 并入 `GAME_GATE_ADMISSION` 行（`sid_exhausted=`），ERR 含占用数/上限/被拒 candidate。
+- **A4 牙**：`session_slots_sid_exhaustion_fails_closed`（拒绝、不占槽、键集合不变、计数 +1、腾键恢复）；
+  2026-12-11 补 `session_slots_exhaustion_rejection_keeps_existing_route_identity`（槽表 handle↔sid 逐项不变、
+  既有 sid 仍命中自己的槽 ⇒ 路由身份未错位）。
+- **A5 零变化**：2026-12-11 补 `session_slots_non_exhausted_path_unchanged`（非撞号候选原样、常规 allocate 形不变、
+  槽满借用不占键、拒绝计数不涨）。
+- **A6**：whitelist D-18 行尾的 2026-12-07 订正即本行为；本条不取新号。
+- **回退点**：`SessionSlots::claim_sid` 的 `Option` 形——恢复 oracle 覆盖语义 = 耗尽分支改回 `Some(candidate)`。
