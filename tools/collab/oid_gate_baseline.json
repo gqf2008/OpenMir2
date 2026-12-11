@@ -308,6 +308,17 @@
    "added_by": "opc-b9",
    "entry_oid": "e19a8dc350f4a1330f492e0a8a76dfc0d383e8b5",
    "note_entry_oid": "该条目的条目 oid（git rev-parse e19a8dc35）；新条目复用同一坏值仍判红。"
+  },
+  {
+   "principal": "openmir2-orchestrator",
+   "thread": "openmir2-wg-board-closed-terminal",
+   "field": "body.reviewed_head",
+   "value": "8ee5153",
+   "reason": "跨仓引用:值为 walgit 源仓提交(2026-12-11 核 E:/Users/gxh/Documents/GitHub/walgit `git log -1 8ee5153` = docs(collab): 标注 card_status 的 closed 终态语义),OpenMir2 对象库按设计没有它;本条为对 wg 终态语义修复卡的复核,复核同时给出本仓 head 3df5e387f(可解析),但把跨仓 sha 写进了位置字段 body.reviewed_head——写作失误,按 docs/collab-oid-gate-cross-repo-norm-20261208.md 只登记不改签名历史。豁免只覆盖本条目本字段,不构成对该字段或该 actor 的整体豁免。",
+   "added_at": "2026-12-11",
+   "added_by": "opc-b9",
+   "entry_oid": "24ed2dc762bd65a93c883d660979888f8c8adb91",
+   "note_entry_oid": "该条目的 blob oid（40 hex），豁免键含它 ⇒ 同 principal/同字段/同坏值但不同条目或不同线程仍判红。"
   }
  ],
  "grandfathered_entry_oids": [
