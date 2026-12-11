@@ -39123,6 +39123,38 @@ impl game_svr::bag::WeightSink for P21WeightSink<'_> {
     }
 }
 
+/// **卡 `player-run-seven-collect-sorts`**：本 tick 的玩家会话名序（`ground_sessions` 的键，
+/// `String` 字节序升序）——7 个 per-player drain 的**唯一**一次 `collect()+sort`。
+///
+/// 契约与取点：
+/// 1. 序 = 名字升序，与各站原先的 `keys().cloned().collect()+sort()/sort_unstable()` 逐项同序
+///    （键互异 ⇒ 两种排序等价）；逐站顺序牙（P21/P26/P31/P22/P32 的帧序与 RNG 分配序）继续钉住；
+/// 2. 取点必须在**全部命令/登录写点之后**、首个消费者（P21）之前，即 `PLAYER_RUN` 段首；
+///    快照到最后一个消费者（P32）之间 `ground_sessions` **不得新增会话**，否则新会话会被整 tick
+///    漏掉（逐站自收集时后一相位本可见）。该不变式由 [`debug_assert_player_run_names_current`]
+///    在 debug/测试期看住。
+fn sorted_session_names(
+    sessions: &std::collections::HashMap<String, SessionGround>,
+) -> Vec<String> {
+    let mut names: Vec<String> = sessions.keys().cloned().collect();
+    // 互异键：`sort_unstable` 与 `sort` 同序。原 7 站各自每 tick 做一次；现在每 tick 只做一次。
+    names.sort_unstable();
+    names
+}
+
+/// 共享名序快照的取点不变式牙（debug/测试期）：快照之后 `ground_sessions` 不得被增删。
+/// 删除会话本无害（后续相位 `get_mut` 拿不到即跳过，与逐站自收集等价），但一并拦下，
+/// 让任何离群写点都显式暴露而不是静默分叉。
+fn debug_assert_player_run_names_current(
+    names: &[String],
+    sessions: &std::collections::HashMap<String, SessionGround>,
+) {
+    debug_assert!(
+        sessions.len() == names.len() && names.iter().all(|n| sessions.contains_key(n)),
+        "player-run 名序快照在取点之后被改动（新增/删除会话）：共享快照会与逐站自收集语义分叉；\n         请把取点放在全部插入点之后（卡 player-run-seven-collect-sorts）"
+    );
+}
+
 /// **PL-1 / P21**：玩家 `Run` 的装备需求每-Run 复检（`PlayObject.Message.cs:403-441`）。
 ///
 /// 逐行口径（**连 bug 一起搬**）：
@@ -39160,6 +39192,7 @@ fn drain_player_need_recheck(
     catalog: &dyn game_svr::ability::ItemCatalog,
     drop_item_rage: u8,
 ) {
+    let names = sorted_session_names(sessions);
     drain_player_need_recheck_with_magic(
         world,
         sessions,
@@ -39168,10 +39201,12 @@ fn drain_player_need_recheck(
         catalog,
         drop_item_rage,
         None,
+        &names,
     );
 }
 
 /// 带 210/212 审计的 [`drain_player_need_recheck`]（生产路径）。
+#[allow(clippy::too_many_arguments)]
 fn drain_player_need_recheck_with_magic(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
@@ -39182,22 +39217,18 @@ fn drain_player_need_recheck_with_magic(
     // **Lane B**：装备复检移出戒指后 oracle `RecalcAbilitys()`（`PlayObject.Message.cs:412-434`
     // 循环内）会删技能并发 212。
     mut magic: Option<MagicSource<'_>>,
+    names: &[String],
 ) {
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #7**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数每 tick 被调用 ⇒ 省每 tick
-    // 一次排序临时缓冲分配。**序不止影响帧**：`recalc_session_ability(..., Some(&mut world.rng))`
-    // 的攻杀抽值按循环序分配 ⇒ 帧序与 RNG 分配序都由这行排序钉住（牙同时断言两者）。
-    names.sort_unstable();
     for name in names {
-        let Some(entry) = online.find_by_chr(&name).cloned() else {
+        let Some(entry) = online.find_by_chr(name).cloned() else {
             continue;
         };
-        let Some(sg) = sessions.get_mut(&name) else {
+        let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`。P21 主体只读 `sg.use_items`（移包/丢地/
         // 抽 RNG/发 201·622 全都不需要实体）⇒ 必须显式挡在这里。
-        if !session_in_world(world, &name, sg) {
+        if !session_in_world(world, name, sg) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39308,7 +39339,7 @@ fn drain_player_need_recheck_with_magic(
                 let flame_ring_in = world.entities.get(actor_id).is_some_and(|e| e.flame_ring);
                 let magic_recalc = magic
                     .as_mut()
-                    .and_then(|src| src.recalc_for(&name, flame_ring_in));
+                    .and_then(|src| src.recalc_for(name, flame_ring_in));
                 let effect = recalc_session_ability(
                     sg,
                     catalog,
@@ -39516,6 +39547,9 @@ fn flush_map_mode_writes_into_world(
 ///   [`game_svr::run_frames::RunFrames::health_spell_changed`]。
 ///
 /// 写回：`Entity.hp` 是权威（战斗/死亡读它），`sg.state.wabil.hp` 是 53/存档的投影。
+/// 单测/回归入口：按名升序收集本区会话后委托 [`drain_player_map_hp_with_names`]
+/// （生产 `PLAYER_RUN` 段用一次共享快照，见 [`sorted_session_names`]）。
+#[cfg(test)]
 fn drain_player_map_hp(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
@@ -39524,23 +39558,31 @@ fn drain_player_map_hp(
     now: i64,
     frames: &mut game_svr::run_frames::RunFrames,
 ) {
+    let names = sorted_session_names(sessions);
+    drain_player_map_hp_with_names(world, sessions, online, registry, now, frames, &names)
+}
+/// [`drain_player_map_hp`] 的实现：按调用方给定的名序（升序）逐会话处理。
+fn drain_player_map_hp_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    registry: Option<&mir2_envir::MapRegistry>,
+    now: i64,
+    frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
+) {
     let Some(reg) = registry else {
         return;
     };
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #8**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数每 tick 被调用 ⇒ 省每 tick
-    // 一次排序临时缓冲分配。出口只进 `RunFrames`（flush 按 actor_id）⇒ 本行不影响跨会话
-    // 输出序（表征测试见 `map_hp_outputs_are_stable_characterization_no_tooth`）。
-    names.sort_unstable();
     for name in names {
-        if online.iter().all(|e| e.chr_name != name) {
+        if online.iter().all(|e| e.chr_name.as_str() != name.as_str()) {
             continue;
         }
-        let Some(sg) = sessions.get_mut(&name) else {
+        let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, &name, sg) {
+        if !session_in_world(world, name, sg) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39585,6 +39627,9 @@ fn drain_player_map_hp(
 ///
 /// 帧只入 G-B 队列（53/708 按 RM ident 低字节排序），组边界统一 flush。
 #[allow(clippy::too_many_arguments)]
+/// 单测/回归入口：按名升序收集本区会话后委托 [`drain_player_hunger_with_names`]
+/// （生产 `PLAYER_RUN` 段用一次共享快照，见 [`sorted_session_names`]）。
+#[cfg(test)]
 fn drain_player_hunger(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
@@ -39595,23 +39640,44 @@ fn drain_player_hunger(
     now: i64,
     frames: &mut game_svr::run_frames::RunFrames,
 ) {
+    let names = sorted_session_names(sessions);
+    drain_player_hunger_with_names(
+        world,
+        sessions,
+        online,
+        catalog,
+        hunger_system,
+        hunger_dec_hp,
+        now,
+        frames,
+        &names,
+    )
+}
+/// [`drain_player_hunger`] 的实现：按调用方给定的名序（升序）逐会话处理。
+#[allow(clippy::too_many_arguments)]
+fn drain_player_hunger_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    hunger_system: bool,
+    hunger_dec_hp: bool,
+    now: i64,
+    frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
+) {
     if !hunger_system {
         return;
     }
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #9**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数每 tick 被调用 ⇒ 省每 tick
-    // 一次排序临时缓冲分配。序不只影响帧（帧走 `RunFrames` 按 actor_id flush）：`StatusChanged`
-    // 支的攻杀 `RandomByte(7-L)` 抽值按本循环序分配到各会话 ⇒ 本行同时钉住 RNG 分配序。
-    names.sort_unstable();
     for name in names {
-        if online.iter().all(|e| e.chr_name != name) {
+        if online.iter().all(|e| e.chr_name.as_str() != name.as_str()) {
             continue;
         }
-        let Some(sg) = sessions.get_mut(&name) else {
+        let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, &name, sg) {
+        if !session_in_world(world, name, sg) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39692,6 +39758,10 @@ fn drain_player_hunger(
 /// - `Time = 0` 是永久倍率；
 /// - 归零各发一条**红色** `SysMsg`（`MsgColor.Red` + `MsgType.Hint`），顺序「经验 → 攻击」；
 ///   文本是 oracle 的**硬编码字面量**，走 GBK。
+///
+/// 单测/回归入口：按名升序收集本区会话后委托 [`drain_player_run_rates_with_names`]
+/// （生产 `PLAYER_RUN` 段用一次共享快照，见 [`sorted_session_names`]）。
+#[cfg(test)]
 fn drain_player_run_rates(
     world: &mut mir2_world_bevy::World,
     sessions: &std::collections::HashMap<String, SessionGround>,
@@ -39700,14 +39770,33 @@ fn drain_player_run_rates(
     now: i64,
     frames: &mut game_svr::run_frames::RunFrames,
 ) {
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    names.sort();
+    let names = sorted_session_names(sessions);
+    drain_player_run_rates_with_names(
+        world,
+        sessions,
+        red_f_color,
+        red_b_color,
+        now,
+        frames,
+        &names,
+    )
+}
+/// [`drain_player_run_rates`] 的实现：按调用方给定的名序（升序）逐会话处理。
+fn drain_player_run_rates_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    red_f_color: u8,
+    red_b_color: u8,
+    now: i64,
+    frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
+) {
     for name in names {
-        let Some(sg) = sessions.get(&name) else {
+        let Some(sg) = sessions.get(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, &name, sg) {
+        if !session_in_world(world, name, sg) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39854,6 +39943,10 @@ fn flush_run_frames(
 ///   [`drain_kill_exp_chain`] 按 `53 → 44 → 45/52/752` 出帧。P31 是**裸 `GetExp`**
 ///   （不过 `CalcGetExp`/倍率/组队），所以**不得**走 `World::gain_exp`。
 #[allow(clippy::too_many_arguments)]
+///
+/// 单测/回归入口：按名升序收集本区会话后委托 [`drain_player_auto_get_exp_with_names`]
+/// （生产 `PLAYER_RUN` 段用一次共享快照，见 [`sorted_session_names`]）。
+#[cfg(test)]
 fn drain_player_auto_get_exp(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
@@ -39862,21 +39955,29 @@ fn drain_player_auto_get_exp(
     now: i64,
     record: &mut mir2_world_bevy::TickRecord,
 ) {
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #11**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数每 tick 被调用 ⇒ 省每 tick
-    // 一次排序临时缓冲分配。本处的序是**结果序**：`record.exp_awards` 的 Vec 追加序由此决定，
-    // 后续 `drain_kill_exp_chain` 再按该序出 44/45 帧。
-    names.sort_unstable();
+    let names = sorted_session_names(sessions);
+    drain_player_auto_get_exp_with_names(world, sessions, online, registry, now, record, &names)
+}
+/// [`drain_player_auto_get_exp`] 的实现：按调用方给定的名序（升序）逐会话处理。
+fn drain_player_auto_get_exp_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    registry: Option<&mir2_envir::MapRegistry>,
+    now: i64,
+    record: &mut mir2_world_bevy::TickRecord,
+    names: &[String],
+) {
     for name in names {
         // `AutoGetExp*` 是 `PlayObject` 字段 ⇒ 只对在线玩家结算。
-        if online.iter().all(|e| e.chr_name != name) {
+        if online.iter().all(|e| e.chr_name.as_str() != name.as_str()) {
             continue;
         }
-        let Some(sg) = sessions.get_mut(&name) else {
+        let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, &name, sg) {
+        if !session_in_world(world, name, sg) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39942,6 +40043,9 @@ fn drain_player_auto_get_exp(
 /// `flag` 取**当前图**的 `Envir.Flag`；无 registry（S1 占位）⇒ `None`（地图支不动，登记）。
 /// 两次 `MoveToHome` 之间**重新取** `flag`（oracle 的移动立即改 `Envir`，见设计件 §1.2/§3.2）。
 #[allow(clippy::too_many_arguments)]
+/// 单测/回归入口：按名升序收集本区会话后委托 [`drain_player_game_gold_with_names`]
+/// （生产 `PLAYER_RUN` 段用一次共享快照，见 [`sorted_session_names`]）。
+#[cfg(test)]
 fn drain_player_game_gold(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
@@ -39951,19 +40055,30 @@ fn drain_player_game_gold(
     saves: &std::collections::HashMap<String, SavedHuman>,
     now: i64,
 ) {
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #12**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数每 tick 被调用 ⇒ 省每 tick
-    // 一次排序临时缓冲分配。序 = 653 帧的跨会话发出序（每会话直发自己的网关线）。
-    names.sort_unstable();
+    let names = sorted_session_names(sessions);
+    drain_player_game_gold_with_names(world, sessions, online, gates, registry, saves, now, &names)
+}
+/// [`drain_player_game_gold`] 的实现：按调用方给定的名序（升序）逐会话处理。
+#[allow(clippy::too_many_arguments)]
+fn drain_player_game_gold_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    registry: Option<&mir2_envir::MapRegistry>,
+    saves: &std::collections::HashMap<String, SavedHuman>,
+    now: i64,
+    names: &[String],
+) {
     for name in names {
-        let Some(entry) = online.find_by_chr(&name).cloned() else {
+        let Some(entry) = online.find_by_chr(name).cloned() else {
             continue;
         };
-        let Some(sg) = sessions.get_mut(&name) else {
+        let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, &name, sg) {
+        if !session_in_world(world, name, sg) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39976,7 +40091,7 @@ fn drain_player_game_gold(
         let o = sg.p22.auto_tick_player_dec(sg.game_gold, now);
         sg.game_gold = o.game_gold;
         if o.move_to_home {
-            p22_move_to_home(world, online, gates, registry, saves, &name, actor_id);
+            p22_move_to_home(world, online, gates, registry, saves, name, actor_id);
         }
         // ② 玩家级 INC（与 `Envir` 无关）。
         let o = sg.p22.auto_tick_player_inc(sg.game_gold, now);
@@ -39986,7 +40101,7 @@ fn drain_player_game_gold(
         let o = sg.p22.auto_tick_map_dec(sg.game_gold, flag, now);
         sg.game_gold = o.game_gold;
         if o.move_to_home {
-            p22_move_to_home(world, online, gates, registry, saves, &name, actor_id);
+            p22_move_to_home(world, online, gates, registry, saves, name, actor_id);
         }
         // ④ 地图 INC：flag 取 **③ 之后**当前图的（oracle 的行序 505 在 482 的移动之后）。
         let flag = registry.and_then(|r| r.flag_of(p22_current_map(world, actor_id, map_id)));
@@ -40123,6 +40238,7 @@ fn drain_player_revival(
     ref_msg_range: i32,
 ) {
     // 单测/回归入口：P32 是 G-B（P4+P5）的最后一个生产者，段末 flush 保持既有「调用即出帧」契约。
+    let names = sorted_session_names(sessions);
     let mut frames = game_svr::run_frames::RunFrames::new();
     drain_player_revival_with_magic(
         world,
@@ -40137,6 +40253,7 @@ fn drain_player_revival(
         revival_msg,
         None,
         &mut frames,
+        &names,
     );
     flush_run_frames(&mut frames, world, online, sessions, gates, ref_msg_range);
 }
@@ -40160,21 +40277,17 @@ fn drain_player_revival_with_magic(
     // **PL-3**：G-B（P4+P5）待发队列；53/`RM_DURACHANGE`/`RM_SYSMESSAGE` 只入队，
     // 组边界由调用方（`sim_loop` / 单测包装）flush。
     frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
 ) {
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #13**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数每 tick 被调用 ⇒ 省每 tick
-    // 一次排序临时缓冲分配。直发面（`SM_DELITEM`，复活戒指破零）的跨会话序由此决定；
-    // 53/642/252 走 `RunFrames`（按 actor_id flush），与名字序无关。
-    names.sort_unstable();
     for name in names {
-        let Some(entry) = online.find_by_chr(&name).cloned() else {
+        let Some(entry) = online.find_by_chr(name).cloned() else {
             continue;
         };
-        let Some(sg) = sessions.get_mut(&name) else {
+        let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, &name, sg) {
+        if !session_in_world(world, name, sg) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -40261,7 +40374,7 @@ fn drain_player_revival_with_magic(
                 let flame_ring_in = world.entities.get(actor_id).is_some_and(|e| e.flame_ring);
                 let magic_recalc = magic
                     .as_mut()
-                    .and_then(|src| src.recalc_for(&name, flame_ring_in));
+                    .and_then(|src| src.recalc_for(name, flame_ring_in));
                 let effect = recalc_session_ability(
                     sg,
                     catalog,
@@ -49357,8 +49470,13 @@ impl HostLoop {
             #[cfg(test)]
             RAN_SEGMENTS.with(|c| c.set(c.get() | PhaseSet::PLAYER_RUN));
             let t = host_prof.begin();
+            // **卡 `player-run-seven-collect-sorts`**：7 个 per-player drain 共用本 tick **唯一**一次
+            // `collect()+sort`（[`sorted_session_names`]）。取点=PLAYER_RUN 段首：命令处理与登录
+            // 补偿等全部写点都已在本段之前完成；快照到 P32 之间不得再插入会话（debug 断言看住）。
+            let player_run_names = sorted_session_names(&ground_sessions);
             // **PL-1 宿主段（oracle `PlayObject.Run` 的 P21…P32）**：在 `tick_head` 之后、
             // `tick_tail`（`base.Run` 的 Die + VerifyMapTime）之前。
+            debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             drain_player_need_recheck_with_magic(
                 &mut world,
                 &mut ground_sessions,
@@ -49370,6 +49488,7 @@ impl HostLoop {
                     saves: &mut saves,
                     cfg: magic_cfg_of(&enter_cfg),
                 }),
+                &player_run_names,
             );
             // **PL-3 宿主段（P25 → P26 → P27）**：oracle `PlayObject.Message.cs:569-657`，在 P21
             // 之后、P32（P5）之前。三段的 53 / `SM_MYSTATUS` / `SysMsg` 与 P32 同属 **G-B 组**
@@ -49386,7 +49505,8 @@ impl HostLoop {
             // **卡 `openmir2-setmapmode-map-refresh`**：落库后同一处回填 `world.maps`
             // （世界侧消费者读镜像；oracle 只有一份 `Envir.Flag`）。
             flush_map_mode_writes_into_world(&mut shop_sessions, registry.as_mut(), &mut world);
-            drain_player_game_gold(
+            debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            drain_player_game_gold_with_names(
                 &mut world,
                 &mut ground_sessions,
                 &online,
@@ -49394,16 +49514,20 @@ impl HostLoop {
                 registry.as_ref(),
                 &saves,
                 host_now,
+                &player_run_names,
             );
-            drain_player_map_hp(
+            debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            drain_player_map_hp_with_names(
                 &mut world,
                 &mut ground_sessions,
                 &online,
                 registry.as_ref(),
                 host_now,
                 &mut run_frames,
+                &player_run_names,
             );
-            drain_player_hunger(
+            debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            drain_player_hunger_with_names(
                 &mut world,
                 &mut ground_sessions,
                 &online,
@@ -49412,25 +49536,31 @@ impl HostLoop {
                 enter_cfg.hunger_dec_hp,
                 host_now,
                 &mut run_frames,
+                &player_run_names,
             );
-            drain_player_run_rates(
+            debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            drain_player_run_rates_with_names(
                 &mut world,
                 &ground_sessions,
                 enter_cfg.red_msg_f_color,
                 enter_cfg.red_msg_b_color,
                 host_now,
                 &mut run_frames,
+                &player_run_names,
             );
             // **PL-2 / P31**：`PlayObject.Message.cs:738-745`（P27 之后、P32 之前）。
             // 0 抽数；命中只落 `exp_awards`，帧由后面的 `drain_kill_exp_chain` 按既有链序出。
-            drain_player_auto_get_exp(
+            debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            drain_player_auto_get_exp_with_names(
                 &mut world,
                 &mut ground_sessions,
                 &online,
                 registry.as_ref(),
                 host_now,
                 &mut rec,
+                &player_run_names,
             );
+            debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             drain_player_revival_with_magic(
                 &mut world,
                 &mut ground_sessions,
@@ -49447,6 +49577,7 @@ impl HostLoop {
                     cfg: magic_cfg_of(&enter_cfg),
                 }),
                 &mut run_frames,
+                &player_run_names,
             );
             // **G-B 组边界**（oracle `base.Run()` 的消息段 P6）：53 → 141 → 166 → 252。
             flush_run_frames(
@@ -128532,18 +128663,19 @@ SendRefMsgRange=15
             count_seq(
                 body,
                 &[
-                    "drain_player_auto_get_exp(",
+                    "drain_player_auto_get_exp_with_names(",
                     "&mut world,",
                     "&mut ground_sessions,",
                     "&online,",
                     "registry.as_ref(),",
                     "host_now,",
                     "&mut rec,",
+                    "&player_run_names,",
                     ");",
                 ]
             ),
             1,
-            "sim_loop 里 P31 的 drain_player_auto_get_exp(...) 生产调用行必须仍在且未被注释"
+            "sim_loop 里 P31 的 drain_player_auto_get_exp_with_names(..., &player_run_names) 生产调用行必须仍在且未被注释"
         );
         // ② 生产 ctor（`PlayObject.cs:1009-1012`）。
         //
@@ -143457,6 +143589,398 @@ fn ",
         assert_eq!(m.param, 0x1234, "Param = LoWord(CharStatus)");
         assert_eq!(m.tag, 0, "Tag = HiWord(CharStatus)");
         assert_eq!(m.series, 0x0BCD, "Series = 落地 HitSpeed（不是临时值）");
+    }
+
+    // ─────────────── 卡 `player-run-seven-collect-sorts` ───────────────
+    //
+    // HostPlayerRun 的 7 个 per-player drain 原先各自 `keys().cloned().collect()+sort*()`
+    // 一遍；现在每 tick 由 `sorted_session_names` 收集+排序一次、7 站共用（顺序仍为名字升序）。
+    // 下面钉住：① 共享名序 == 旧收集序（空/单元素/字节序边界）；② 取点不变式牙（快照后插入会炸）；
+    // ③ 空表 no-op；④ RNG 站（P21/P26）的「自收集臂 vs 共享名序臂」逐字节等价 + 消费传入序。
+
+    #[test]
+    fn sorted_session_names_equals_legacy_collect_sort_with_boundaries() {
+        use std::collections::HashMap;
+        let cases: [&[&str]; 3] = [
+            &[],
+            &["solo"],
+            &["Zulu", "alpha", "Alpha", "p10", "p2", "p1", ""],
+        ];
+        for names in cases {
+            let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+            for (i, n) in names.iter().enumerate() {
+                sessions.insert((*n).to_string(), test_session_ground(i as i32 + 1));
+            }
+            let mut legacy_sort: Vec<String> = sessions.keys().cloned().collect();
+            legacy_sort.sort();
+            let mut legacy_unstable: Vec<String> = sessions.keys().cloned().collect();
+            legacy_unstable.sort_unstable();
+            assert_eq!(legacy_sort, legacy_unstable, "互异键 ⇒ 旧两种排序逐项同序");
+            assert_eq!(
+                sorted_session_names(&sessions),
+                legacy_sort,
+                "共享名序必须逐项等于旧逐站 collect+sort（case={names:?}）"
+            );
+        }
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        for (i, n) in ["Zulu", "alpha", "Alpha", "p10", "p2", "p1", ""]
+            .iter()
+            .enumerate()
+        {
+            sessions.insert((*n).to_string(), test_session_ground(i as i32 + 1));
+        }
+        assert_eq!(
+            sorted_session_names(&sessions),
+            vec!["", "Alpha", "Zulu", "alpha", "p1", "p10", "p2"],
+            "字节序边界：大写 < 小写；p1 < p10 < p2；空名最前"
+        );
+    }
+
+    #[test]
+    fn player_run_names_guard_accepts_unchanged_sessions() {
+        use std::collections::HashMap;
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        sessions.insert("a".to_string(), test_session_ground(1));
+        let names = sorted_session_names(&sessions);
+        debug_assert_player_run_names_current(&names, &sessions);
+    }
+
+    /// **取点不变式牙**：快照之后插入会话必须被 debug 断言拦下（不是只写注释）。
+    #[test]
+    #[should_panic(expected = "名序快照在取点之后被改动")]
+    fn player_run_names_guard_catches_post_snapshot_insertion() {
+        use std::collections::HashMap;
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        sessions.insert("a".to_string(), test_session_ground(1));
+        let names = sorted_session_names(&sessions);
+        sessions.insert("late-login".to_string(), test_session_ground(2));
+        debug_assert_player_run_names_current(&names, &sessions);
+    }
+
+    /// 空表边界：7 个 drain 的共享名序入口传空名序 ⇒ 全 no-op（无帧、无经验奖励）。
+    #[test]
+    fn seven_player_drains_with_empty_shared_names_are_noop() {
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::with_maps(vec![(16, 16)]);
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let online: OnlineRegistry = OnlineRegistry::new();
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx);
+        let catalog = p26_catalog();
+        let saves: HashMap<String, SavedHuman> = HashMap::new();
+        let empty: Vec<String> = Vec::new();
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        let mut rec = mir2_world_bevy::TickRecord::default();
+        drain_player_need_recheck_with_magic(
+            &mut world,
+            &mut sessions,
+            &online,
+            &gates,
+            &catalog,
+            0,
+            None,
+            &empty,
+        );
+        drain_player_game_gold_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            &gates,
+            None,
+            &saves,
+            1_000,
+            &empty,
+        );
+        drain_player_map_hp_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            None,
+            1_000,
+            &mut frames,
+            &empty,
+        );
+        drain_player_hunger_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            &catalog,
+            true,
+            false,
+            1_000,
+            &mut frames,
+            &empty,
+        );
+        drain_player_run_rates_with_names(&mut world, &sessions, 0, 0, 1_000, &mut frames, &empty);
+        drain_player_auto_get_exp_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            None,
+            1_000,
+            &mut rec,
+            &empty,
+        );
+        drain_player_revival_with_magic(
+            &mut world,
+            &mut sessions,
+            &online,
+            &gates,
+            &catalog,
+            1_000,
+            0,
+            0,
+            0,
+            &[],
+            None,
+            &mut frames,
+            &empty,
+        );
+        flush_run_frames(&mut frames, &world, &online, &sessions, &gates, 12);
+        assert!(rx.try_recv().is_err(), "空名序不得出任何帧");
+        assert!(rec.exp_awards.is_empty(), "空名序不得产生经验奖励");
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn p26_ab_fixture() -> (
+        mir2_world_bevy::World,
+        HashMap<String, SessionGround>,
+        OnlineRegistry,
+        HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        mpsc::UnboundedReceiver<SimToGate>,
+        Vec<(&'static str, i32)>,
+    ) {
+        use std::collections::HashMap;
+        let names = [
+            "kilo", "alpha", "mike", "bravo", "november", "charlie", "oscar", "delta",
+        ];
+        let mut sorted: Vec<&'static str> = names.to_vec();
+        sorted.sort_unstable();
+        let mut world = mir2_world_bevy::World::with_maps(vec![(400, 400)]);
+        let mut actor_of: HashMap<&str, i32> = HashMap::new();
+        for (i, name) in sorted.iter().copied().enumerate() {
+            world.open_session(name);
+            let id = world
+                .enter_map(
+                    name,
+                    new_player_entity(name.to_string(), 10 + i as i32 * 20, 10),
+                    0,
+                )
+                .expect("进世界");
+            actor_of.insert(name, id);
+        }
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        let (tx0, rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        let mut named: Vec<(&'static str, i32)> = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let name: &'static str = name;
+            let id = actor_of[name];
+            let mut sg = test_session_ground(id);
+            sg.state.wabil.hp = 100;
+            sg.state.wabil.max_hp = 100;
+            sg.hunger_status = 1000;
+            sg.dec_hunger_point_tick = 0;
+            sg.stamina.health_tick = 0;
+            sg.stamina.spell_tick = 5;
+            sg.recovery.per_health = 5;
+            sg.recovery.per_spell = 5;
+            sg.magic.list = vec![Some(record::MagicRcd {
+                mag_idx: game_svr::skill_ability::SKILL_YEDO,
+                level: 0,
+                magic_key: 0,
+                tran_point: 0,
+            })];
+            sessions.insert(name.to_string(), sg);
+            let sock = 901 + i as i32;
+            online_set(&mut online, entry("acct", name, 1, 0, sock, id));
+            named.push((name, sock));
+        }
+        (world, sessions, online, gates, rx0, named)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn p21_ab_fixture() -> (
+        mir2_world_bevy::World,
+        HashMap<String, SessionGround>,
+        OnlineRegistry,
+        HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        mpsc::UnboundedReceiver<SimToGate>,
+        game_svr::ability::StdItemCatalog,
+    ) {
+        use std::collections::HashMap;
+        let names = [
+            "kilo", "alpha", "mike", "bravo", "november", "charlie", "oscar", "delta",
+        ];
+        let mut world = mir2_world_bevy::World::with_maps(vec![(400, 400)]);
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        catalog.insert(
+            500,
+            mir2_data::StdItem {
+                name: "guild-only".into(),
+                std_mode: 5,
+                need: 6,
+                ..Default::default()
+            },
+        );
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        let (tx0, rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+        for (i, name) in names.iter().enumerate() {
+            let x = 10 + i as i32 * 20;
+            world.open_session(name);
+            let id = world
+                .enter_map(name, new_player_entity(name.to_string(), x, 10), 0)
+                .expect("进世界");
+            let mut sg = test_session_ground(id);
+            sg.use_items[game_svr::ability::SLOT_WEAPON] = Some(game_svr::bag::BagItem {
+                make_index: 1 + i as i32,
+                index: 500,
+                dura: 1000,
+                dura_max: 1000,
+                desc: [0; 14],
+            });
+            sg.magic.list = vec![Some(record::MagicRcd {
+                mag_idx: game_svr::skill_ability::SKILL_YEDO,
+                level: 0,
+                magic_key: 0,
+                tran_point: 0,
+            })];
+            sessions.insert(name.to_string(), sg);
+            online_set(&mut online, entry("acct", name, 1, 0, 901 + i as i32, id));
+        }
+        (world, sessions, online, gates, rx0, catalog)
+    }
+
+    fn drain_all_gate_frames(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> Vec<(i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            out.push((socket, body));
+        }
+        out
+    }
+
+    /// **P26 等价牙（8 会话，插入序 ≠ 名字序）**：自收集臂（wrapper，旧行为）与共享名序臂
+    /// （`_with_names` + `sorted_session_names`）的直发帧、RNG 终态与每会话抽值逐项相同。
+    #[test]
+    fn p26_shared_names_arm_equals_self_collect_arm_with_unordered_sessions() {
+        let (mut world1, mut sessions1, online1, gates1, mut rx1, named1) = p26_ab_fixture();
+        let mut frames1 = game_svr::run_frames::RunFrames::new();
+        drain_player_hunger(
+            &mut world1,
+            &mut sessions1,
+            &online1,
+            &p26_catalog(),
+            true,
+            false,
+            1_001,
+            &mut frames1,
+        );
+        flush_run_frames(&mut frames1, &world1, &online1, &sessions1, &gates1, 12);
+
+        let (mut world2, mut sessions2, online2, gates2, mut rx2, named2) = p26_ab_fixture();
+        let names = sorted_session_names(&sessions2);
+        let mut frames2 = game_svr::run_frames::RunFrames::new();
+        drain_player_hunger_with_names(
+            &mut world2,
+            &mut sessions2,
+            &online2,
+            &p26_catalog(),
+            true,
+            false,
+            1_001,
+            &mut frames2,
+            &names,
+        );
+        flush_run_frames(&mut frames2, &world2, &online2, &sessions2, &gates2, 12);
+
+        assert_eq!(named1, named2);
+        let got1 = drain_all_gate_frames(&mut rx1);
+        let got2 = drain_all_gate_frames(&mut rx2);
+        assert!(!got1.is_empty(), "夹具必须真出帧（8 条 708）");
+        assert_eq!(got1, got2, "共享名序臂与自收集臂的直发帧必须逐字节相同");
+        assert_eq!(
+            format!("{:?}", world1.rng),
+            format!("{:?}", world2.rng),
+            "RNG 终态必须相同（不多抽/不少抽）"
+        );
+        for (name, _) in &named1 {
+            assert_eq!(
+                sessions1[*name].magic.passives.attack_skill_point_count,
+                sessions2[*name].magic.passives.attack_skill_point_count,
+                "ChrName={name} 的 RNG 抽值必须相同"
+            );
+        }
+    }
+
+    /// **消费者牙**：`_with_names` 必须消费调用方给的序（不得内部重收集/重排序）。
+    /// 传逆序名序 ⇒ 抽值分配也逆序；若实现偷偷重排，这里必红。
+    #[test]
+    fn drain_player_hunger_with_names_consumes_the_provided_order() {
+        let (mut world, mut sessions, online, gates, _rx, named) = p26_ab_fixture();
+        let mut ascending = sorted_session_names(&sessions);
+        assert_eq!(ascending.len(), 8);
+        ascending.reverse(); // 故意逆序传入
+        let before = world.rng.clone();
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        drain_player_hunger_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            &p26_catalog(),
+            true,
+            false,
+            1_001,
+            &mut frames,
+            &ascending,
+        );
+        let mut probe = before;
+        let expected: Vec<u8> = (0..ascending.len())
+            .map(|_| probe.random_below(7) as u8)
+            .collect();
+        let _ = gates;
+        for (k, name) in ascending.iter().enumerate() {
+            assert_eq!(
+                sessions[name].magic.passives.attack_skill_point_count, expected[k],
+                "抽值第 {k} 个必须分配给传入序第 {k} 位 ChrName={name}（消费传入序，不重排）"
+            );
+        }
+        let _ = named;
+    }
+
+    /// **P21 等价牙（8 会话，插入序 ≠ 名字序）**：自收集臂与共享名序臂的直发帧与 RNG 逐项相同。
+    #[test]
+    fn p21_shared_names_arm_equals_self_collect_arm_with_unordered_sessions() {
+        let (mut world1, mut sessions1, online1, gates1, mut rx1, catalog1) = p21_ab_fixture();
+        drain_player_need_recheck(&mut world1, &mut sessions1, &online1, &gates1, &catalog1, 0);
+
+        let (mut world2, mut sessions2, online2, gates2, mut rx2, catalog2) = p21_ab_fixture();
+        let names = sorted_session_names(&sessions2);
+        drain_player_need_recheck_with_magic(
+            &mut world2,
+            &mut sessions2,
+            &online2,
+            &gates2,
+            &catalog2,
+            0,
+            None,
+            &names,
+        );
+
+        let got1 = drain_all_gate_frames(&mut rx1);
+        let got2 = drain_all_gate_frames(&mut rx2);
+        assert_eq!(got1.len(), 32, "夹具必须每会话 4 帧（200/202/622/657）");
+        assert_eq!(got1, got2, "共享名序臂与自收集臂的直发帧必须逐字节相同");
+        assert_eq!(
+            format!("{:?}", world1.rng),
+            format!("{:?}", world2.rng),
+            "RNG 终态必须相同（攻杀抽值按同一序分配）"
+        );
     }
 }
 
