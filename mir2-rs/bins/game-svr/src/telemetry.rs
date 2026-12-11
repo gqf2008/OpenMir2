@@ -682,6 +682,10 @@ pub enum CloseReason {
     Error = 4,
     /// 无法归因（`Closed` 非墓碑时的诚实默认值；**不得**并入 `client_fin`）。
     Unknown = 255,
+    /// 背压拒绝登录（卡 `openmir2-close-attr-hardening` scope 5）：svr 发 `GM_CLOSE` 前已置
+    /// 墓碑并登记本桶 ⇒ 随后的 `Closed` 记 `reject_login` 而不是 `unknown`。
+    /// gate 侧对同一会话仍记 `tombstone`（gate 只看到 `GM_CLOSE`）。
+    RejectLogin = 5,
 }
 
 impl CloseReason {
@@ -695,6 +699,7 @@ impl CloseReason {
             Self::Timeout => "timeout",
             Self::Error => "error",
             Self::Unknown => "unknown",
+            Self::RejectLogin => "reject_login",
         }
     }
 
@@ -706,6 +711,7 @@ impl CloseReason {
             Self::Timeout => 3,
             Self::Error => 4,
             Self::Unknown => 5,
+            Self::RejectLogin => 6,
         }
     }
 }
@@ -718,7 +724,8 @@ pub static CLOSE_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// 卡 `openmir2-drain-stopped-event`（botfleet 规格）。
 pub static DRAIN_STOPPED_MS: AtomicI64 = AtomicI64::new(-1);
 
-static CLOSE_BY_REASON: [AtomicU64; 6] = [
+static CLOSE_BY_REASON: [AtomicU64; 7] = [
+    AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
@@ -748,8 +755,8 @@ pub fn record_close(reason: CloseReason, errno: Option<i32>) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseSnapshot {
     pub total: u64,
-    /// 顺序同 `client_fin / server_kick / tombstone / timeout / error / unknown`。
-    pub by_reason: [u64; 6],
+    /// 顺序同 `client_fin / server_kick / tombstone / timeout / error / unknown / reject_login`。
+    pub by_reason: [u64; 7],
     pub errno: Vec<(i32, u64)>,
 }
 
@@ -757,7 +764,7 @@ pub struct CloseSnapshot {
 #[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub fn close_snapshot() -> CloseSnapshot {
-    let mut by_reason = [0u64; 6];
+    let mut by_reason = [0u64; 7];
     for (i, c) in CLOSE_BY_REASON.iter().enumerate() {
         by_reason[i] = c.load(Relaxed);
     }
@@ -799,7 +806,7 @@ pub fn close_summary_fragment() -> String {
         .join(",");
     format!(
         "close_total={} close_breakdown[client_fin={} server_kick={} tombstone={} timeout={} \
-         error={} unknown={}] close_errno=[{errno}]",
+         error={} unknown={} reject_login={}] close_errno=[{errno}]",
         s.total,
         s.count(CloseReason::ClientFin),
         s.count(CloseReason::ServerKick),
@@ -807,6 +814,7 @@ pub fn close_summary_fragment() -> String {
         s.count(CloseReason::Timeout),
         s.count(CloseReason::Error),
         s.count(CloseReason::Unknown),
+        s.count(CloseReason::RejectLogin),
     )
 }
 
@@ -1881,6 +1889,7 @@ mod close_attr_tests {
             "timeout=",
             "error=",
             "unknown=",
+            "reject_login=",
             "close_errno=[",
         ] {
             assert!(line.contains(key), "汇总行缺字段 {key}: {line}");
