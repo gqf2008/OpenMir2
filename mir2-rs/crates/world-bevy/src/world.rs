@@ -18629,6 +18629,11 @@ mod tests {
             1,
             "fail-closed：非拥有图不得删格"
         );
+        // 单格视图同门：格子仍有一件物品，但非拥有图 ⇒ 空（不得把它读成真图）。
+        assert!(
+            w.floor_items_view_at(0, 2, 3).is_empty(),
+            "非拥有图 ⇒ 单格地面物品视图必须为空"
+        );
     }
 
     /// 攻击目标判定（`is_proper_target`）：F-K 修复后按 oracle `IsProperTarget` 忠实建模。
