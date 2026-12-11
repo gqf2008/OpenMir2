@@ -197,6 +197,38 @@ pub fn summary_fragment() -> String {
     )
 }
 
+/// 编译期构建锚（与 `--version` 同源：`build.rs` 的 `mir2-build-meta` 注入）。
+/// 没有 git 元数据时是 `unknown`，不是空串。
+pub const CLOSE_ATTR_REV: &str = match option_env!("MIR2_BUILD_REV") {
+    Some(v) => v,
+    None => "unknown",
+};
+
+/// 退出分支名清单（**锚与分支数同源**：`CLOSE_ATTR_EXITS` 由本表长度派生）。
+/// 牙④ 钉住 `CloseExit::name()` 的穷尽清单与本表逐项一致。
+pub const CLOSE_EXIT_NAMES: [&str; 5] = [
+    "client_fin",
+    "idle_sweep",
+    "rule_close",
+    "read_error",
+    "frame_error",
+];
+
+/// 退出分支数（启动锚 `exits=` 列；由 [`CLOSE_EXIT_NAMES`] 派生，不接受手写常量）。
+pub const CLOSE_ATTR_EXITS: usize = CLOSE_EXIT_NAMES.len();
+
+/// 启动锚行（卡 `openmir2-close-attr-hardening` scope 4）：`CloseAttrAnchor rev=<锚> exits=<n>`。
+///
+/// 用**现成构建**反查：`grep -a CloseAttrAnchor <binary>` 必须同时看到本行与 `rev=` 值
+/// （只信戳不行——锚必须来自编译期常量、且与运行日志同源）。
+#[must_use]
+pub fn anchor_line() -> String {
+    format!(
+        "CloseAttrAnchor rev={} exits={}",
+        CLOSE_ATTR_REV, CLOSE_ATTR_EXITS
+    )
+}
+
 /// 关服恒等式（卡 `openmir2-close-attr-hardening` scope 3/6）：
 /// `delta_sessions = 已登记会话数 − Σ 各原因（含 unknown）`，
 /// `delta_breakdown = close_total − Σ 各原因`；两者皆 0 ⇒ `identity=ok`。

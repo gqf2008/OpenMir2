@@ -690,6 +690,8 @@ async fn run_inner(args: &[String]) -> Result<()> {
         cfg.endpoints.len(),
         conf.display()
     );
+    // 卡 `openmir2-close-attr-hardening` scope 4：二进制-源码一致性锚（编译期 rev + 退出分支数）。
+    glog!("INF", "{}", close_attr::anchor_line());
 
     // **心跳汇总**（卡 openmir2-entry-telemetry）：每 10s 一行；与上一行完全相同就不打，
     // 空载不刷屏。进程被强杀（Ctrl-C / Stop-Process）时最多丢最后一个 10s 窗口，
@@ -1071,6 +1073,18 @@ fn frame_error_injected() -> bool {
     {
         false
     }
+}
+
+/// 牙④：五个退出分支的构造样本（新增分支必须同时加到这里，否则锚测试红）。
+#[cfg(test)]
+fn close_exit_samples() -> Vec<CloseExit> {
+    vec![
+        CloseExit::ClientFin,
+        CloseExit::IdleSweep,
+        CloseExit::RuleClose,
+        CloseExit::ReadError(std::io::Error::from_raw_os_error(1)),
+        CloseExit::FrameError,
+    ]
 }
 
 /// 单客户端会话：登记会话表 → 发 `GM_OPEN` → 逐帧处置 → 断开发 `GM_CLOSE`。

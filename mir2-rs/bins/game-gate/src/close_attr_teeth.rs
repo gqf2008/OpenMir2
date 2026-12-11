@@ -97,6 +97,38 @@ async fn join(task: tokio::task::JoinHandle<Result<()>>) {
         .expect("client_loop 返回错误");
 }
 
+/// 牙④：启动锚与编译期常量同源；分支清单/分支数与 `CloseExit::name()` 穷尽一致。
+///
+/// 变异：改 `CLOSE_EXIT_NAMES`（分支清单）而不改分支实现（或反之）⇒ 本用例红。
+#[test]
+fn close_attr_anchor_matches_exit_branches() {
+    let line = close_attr::anchor_line();
+    assert!(line.starts_with("CloseAttrAnchor "), "{line}");
+    assert!(
+        line.contains(&format!("rev={}", close_attr::CLOSE_ATTR_REV)),
+        "启动锚必须用编译期常量: {line}"
+    );
+    assert!(
+        line.contains(&format!("exits={}", close_attr::CLOSE_ATTR_EXITS)),
+        "启动锚必须用同一分支数常量: {line}"
+    );
+    assert!(
+        !close_attr::CLOSE_ATTR_REV.is_empty(),
+        "编译期锚不得为空串（无 git 元数据时是 unknown）"
+    );
+    let names: Vec<&str> = close_exit_samples().iter().map(CloseExit::name).collect();
+    assert_eq!(
+        names.len(),
+        close_attr::CLOSE_ATTR_EXITS,
+        "分支清单与 exits= 常量必须同源"
+    );
+    assert_eq!(
+        names,
+        close_attr::CLOSE_EXIT_NAMES.to_vec(),
+        "分支名清单与锚不一致"
+    );
+}
+
 /// 牙③：关服恒等式——每个登记会话退出恰记一条 close，差值不漂移。
 ///
 /// 变异：删退出路径的 `record_close`（少记一条）⇒ `sum_reasons` 不动而 `registered` +1
