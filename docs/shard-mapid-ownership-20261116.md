@@ -29,9 +29,9 @@ stub 上**禁止实体**，所有换图/落格入口统一 fail-closed。**不�
 | `World::base_object_move_player`（home move） | 视同 `FindMap == null`：`map_found=false`、不动、不抽数 |
 | `space_move::monster_space_move` | 返回 `false`；**在任何写入之前**返回（不摘旧格、不改坐标） |
 | `World::cast_space_move_spell_with`（玩家 SpaceMove/传送；`Random(11)` 门**之后**） | 视同 `FindMap == null`：`map_found=false`、**不动**、**不抽 `MapRandomMove`/`space_move_get_rand_xy`**；门后的 `RM_SPACEMOVE` 帧由宿主钩子在守卫**之前**发出（收件人按施法前旧图/旧坐标算，与目标图归属无关） |
-| `World::spawn_monster_precomputed` / `spawn_monster_now_impl` | `None` / `false`；门在掉落预算之前 ⇒ 被拒时零抽数 |
+| `World::spawn_monster_precomputed` / `spawn_monster_now_impl` | `None` / `false`；门在掉落预算之前 ⇒ 被拒时零抽数；也不消耗 actor id 槽 |
 | `World::enter_world_impl` | `false`（stub 不落格） |
-| `World::insert_merchant` / `insert_npc` | `None`；门在 ctor 取数之前 |
+| `World::insert_merchant` / `insert_npc` / `attach_merchant_to_map` / `attach_npc_to_map` | `None` / `false`；门在 ctor 取数之前。`attach_*` 是两段装载的第二段（独立入口）：实体 `map_id` 已指向 stub（伪造/旧态）时同样拒绝且不落格 |
 | `World::spawn_clone`（防御） | `None`（主人不可能在非拥有图上） |
 
 `cast_space_move_spell_with` 是**玩家空间移动/传送**的落点门（不是怪物 `monster_space_move`）；
@@ -71,3 +71,52 @@ world 已在换图入口拒绝，正常不会产生跨片 `MapChange`。宿主�
 - 判据：五门禁 + golden/parity 逐字节 + `map_ownership_tests`（每个入口一条非拥有用例）+
   三个不变式变异（删入口守卫 / 放 stub 实体 / 扫描遍历全部 id）逐条红。
 - 真机 N>1 不跑（R 窗口留 P2-3b）。
+
+### 6.1 逐入口变异验收（2026-12-11，离线）
+
+判法：**不按表格填满判，按逐入口变异判**——对下表 17 个 `is_map_owned` 守卫点逐个做
+「`if !<expr>` → `if false`」（城堡两处为删掉 `filter(|id| world.is_map_owned(*id))`），
+跑对应 crate 的用例，要求**只红该入口的用例**；恢复后对照 sha256 一致。
+
+| # | 入口（符号） | 用例 | 变异后红 |
+| --- | --- | --- | --- |
+| 1 | `cast_space_move_spell_with` | `space_move_spell_refuses_unowned_after_gate_without_draws` | 1 |
+| 2 | `base_object_move_player` | `home_move_rejects_unowned_target` | 1 |
+| 3 | `enter_world_impl` | `enter_world_refuses_stub_placement` | 1 |
+| 4 | `spawn_monster_now_impl` | `spawn_now_impl_refuses_stub_without_draws` | 1 |
+| 5 | `spawn_monster_precomputed` | `spawn_monster_precomputed_refuses_stub`（含 actor id 不消耗） | 1 |
+| 6 | `route_enter` | `route_enter_refuses_entity_already_on_unowned_map` | 1 |
+| 7 | `enter_map_at` | `enter_map_rejects_unowned_with_distinct_error` | 2¹ |
+| 8 | `switch_map_inner` | `switch_map_rejects_unowned_and_keeps_old_map_cell` + `switch_map_space_rejects_unowned` | 3¹ |
+| 9 | `monster_space_move_impl` | `monster_space_move_rejects_unowned_dest` | 2¹ |
+| 10 | `spawn_clone` | `clone_spawn_refuses_caster_on_unowned_map` | 1 |
+| 11 | `insert_merchant` | `insert_merchant_and_npc_refuse_stub` | 1 |
+| 12 | `attach_merchant_to_map` | `attach_merchant_and_npc_refuse_stub` | 1 |
+| 13 | `insert_npc_with_ctor` | `insert_merchant_and_npc_refuse_stub` | 1 |
+| 14 | `attach_npc_to_map` | `attach_merchant_and_npc_refuse_stub` | 1 |
+| 15 | `drain_map_change_at_time`（stub/跨片跳过） | `foreign_map_change_at_host_drain_is_counted_as_unexpected` | 1 |
+| 16 | `apply_pending_gm_castle_commands`（SetMapXyFlag 掩码） | `gm_c_forced_war_skips_stub_castle_map_mask` | 1 |
+| 17 | `tick_phase_a`（城堡 `Run` 支 SetMapXyFlag 掩码） | `castle_tick_skips_stub_castle_map_mask` | 1 |
+
+守卫位置（高 churn 文件按规定写**符号锚**、不写行号；具体行号见变异日志与收据）：
+`World::cast_space_move_spell_with`、`World::base_object_move_player`、
+`World::enter_world_impl`、`World::spawn_monster_now_impl`、
+`World::spawn_monster_precomputed`、`World::route_enter`、
+`SessionRegistry::enter_map_at`、`SessionRegistry::switch_map_inner`、
+`space_move::monster_space_move`、`slave::spawn_clone`、`World::insert_merchant`、
+`World::attach_merchant_to_map`、`World::insert_npc_with_ctor`、`World::attach_npc_to_map`、
+宿主 `drain_map_change_at_time`、`apply_pending_gm_castle_commands`、`tick_phase_a`。
+
+§3 扫描面补充（同一 `is_map_owned` 门，不计入 17 入口）：`World::floor_items_view_at`
+（单格地面物品视图）与 `World::remove_floor_item` 各变异一次 ⇒
+`remove_floor_item_updates_view_and_fails_closed_on_unowned_map` 各红 1。
+
+¹ 同一守卫也是拒绝计数点，共享的计数用例 `unowned_refusals_are_counted_in_all_profiles`
+（把 `enter_map`/`switch_map`/`monster_space_move` 的拒绝各数一次）会在该入口的断言处先红——
+仍是**该入口自己的拒绝**被二次观测，不是别入口行为变了；#8 的两条是该入口两个门面
+（`switch_map` / `switch_map_space`）各一条用例。
+
+未验项：**无**（17/17 均产红；新增用例 6 条：`route_enter_refuses_entity_already_on_unowned_map`、
+`clone_spawn_refuses_caster_on_unowned_map`、`attach_merchant_and_npc_refuse_stub`、
+`spawn_monster_precomputed_refuses_stub` 补 actor id 断言、`gm_c_forced_war_skips_stub_castle_map_mask`、
+`castle_tick_skips_stub_castle_map_mask`）。

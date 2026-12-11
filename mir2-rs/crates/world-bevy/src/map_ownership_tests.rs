@@ -176,6 +176,7 @@ fn enter_world_refuses_stub_placement() {
 #[test]
 fn spawn_monster_precomputed_refuses_stub() {
     let mut w = world3();
+    let next_before = w.entities.next_actor_id();
     let out = w.spawn_monster_precomputed(
         "m",
         0,
@@ -198,6 +199,44 @@ fn spawn_monster_precomputed_refuses_stub() {
     );
     assert!(out.is_none(), "stub 上禁止生成怪物");
     assert_eq!(w.maps[2].cell(0, 0).count(), 0);
+    // 门在任何实体槽/id 分配之前（否则被拒也会消耗一个 actor id 槽）。
+    assert_eq!(
+        w.entities.next_actor_id(),
+        next_before,
+        "被拒的预置生成不得消耗 actor id"
+    );
+}
+
+#[test]
+fn route_enter_refuses_entity_already_on_unowned_map() {
+    // route_enter 的守卫是**源图**归属（不变式兜底）：实体 map_id 若已指向 stub，
+    // 不得从 stub 的 route 表换图。伪造旧态（transform.map_id）⇒ 入口必须 Skipped。
+    let mut w = World::with_maps(vec![(8, 8), (8, 8), (8, 8)]);
+    w.set_map_ownership(&[true, true, false]);
+    let id = place_player(&mut w, "p", 2, 2);
+    // 在非拥有图 (2,2) 放一条通往拥有图的连接点（局部下标即全局下标）。
+    assert!(w.maps[2].add_map_route(
+        2,
+        2,
+        7,
+        RouteHop {
+            dst_map_id: 0,
+            dst_x: 0,
+            dst_y: 0,
+        },
+    ));
+    w.entities.transform_mut(id).expect("实体在").map_id = 2; // 伪造旧态
+    let before = w.unowned_refusal_count();
+    let check = w.walk_route_check(id);
+    assert_eq!(
+        check,
+        RouteCheck::NoMapChange,
+        "源图不归本 World ⇒ Skipped（不换图）"
+    );
+    assert_eq!(w.unowned_refusal_count(), before + 1, "必须记一次拒绝");
+    let e = w.entities.get(id).expect("实体仍在");
+    assert_eq!((e.map_id, e.x, e.y), (2, 2, 2), "不得从 stub 换图");
+    assert!(w.sessions.map_changes().is_empty(), "不得产生 MapChange");
 }
 
 #[test]
@@ -233,6 +272,63 @@ fn insert_merchant_and_npc_refuse_stub() {
     };
     assert!(w.insert_npc(npc).is_none(), "stub 上禁止固定 NPC");
     assert_eq!(w.maps[2].cell(0, 0).count(), 0);
+}
+
+#[test]
+fn attach_merchant_and_npc_refuse_stub() {
+    // 插入门只保证「新实体」不落 stub；挂图是**独立入口**（两段装载的第二段），
+    // 实体 map_id 若已指向 stub（伪造/旧态），直接调用也必须拒绝且不落格。
+    let mut w = world3();
+    let merchant = MerchantSpawn {
+        name: "m".to_string(),
+        x: 0,
+        y: 0,
+        map_id: 0,
+        state: MerchantState::new(
+            String::new(),
+            String::new(),
+            0,
+            0,
+            100,
+            false,
+            false,
+            0,
+            MerchantFlags::default(),
+            Vec::new(),
+            Vec::new(),
+            0,
+        ),
+    };
+    let mid = w.insert_merchant(merchant).expect("拥有图可插入商人");
+    w.entities.transform_mut(mid).expect("商人实体存在").map_id = 2;
+    assert!(!w.attach_merchant_to_map(mid), "挂图入口必须拒绝 stub 商人");
+    assert_eq!(w.maps[2].cell(0, 0).count(), 0, "stub 格不得落商人");
+    let npc = NpcSpawn {
+        name: "n".to_string(),
+        x: 0,
+        y: 0,
+        map_id: 0,
+        state: NpcState::default(),
+    };
+    let nid = w.insert_npc(npc).expect("拥有图可插入固定 NPC");
+    w.entities.transform_mut(nid).expect("NPC 实体存在").map_id = 2;
+    assert!(!w.attach_npc_to_map(nid), "挂图入口必须拒绝 stub NPC");
+    assert_eq!(w.maps[2].cell(0, 0).count(), 0, "stub 格不得落 NPC");
+}
+
+#[test]
+fn clone_spawn_refuses_caster_on_unowned_map() {
+    // 主人落在非拥有图（伪造旧态）⇒ 克隆入口必须拒绝，且不消耗 ctor 的 5 次抽数。
+    let mut w = world3();
+    let id = place_player(&mut w, "p", 2, 2);
+    w.entities.transform_mut(id).expect("实体在").map_id = 2;
+    let before = w.unowned_refusal_count();
+    assert!(
+        crate::slave::spawn_clone(&mut w, id, 0).is_none(),
+        "主人落在非拥有图 ⇒ 不得生成克隆"
+    );
+    assert_eq!(w.unowned_refusal_count(), before + 1, "必须记一次拒绝");
+    assert_eq!(w.maps[2].cell(2, 2).count(), 0, "stub 格不得登记克隆");
 }
 
 #[test]

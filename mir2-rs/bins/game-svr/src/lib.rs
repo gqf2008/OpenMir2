@@ -79568,6 +79568,172 @@ break
         assert_eq!(c.start_castle_war_tick, 1_000, "StartCastleWarTick=now");
     }
 
+    /// **P2-3a · 开战支 SetMapXyFlag 的 stub 门**：`castle_map_id` 指向非拥有图时，
+    /// 门/墙掩码不得写进那张图（`apply_pending_gm_castle_commands` 内的
+    /// `castle_map_id.filter(|id| world.is_map_owned(*id))`）。删掉该 filter ⇒ 掩码落到
+    /// 图 2 ⇒ `cell_valid(7,7)` 变 false ⇒ 本用例红。
+    #[test]
+    fn gm_c_forced_war_skips_stub_castle_map_mask() {
+        let mut world = mir2_world_bevy::World::with_maps(vec![(32, 32), (32, 32), (32, 32)]);
+        world.set_map_ownership(&[true, true, false]);
+        world.clock_ms = 1_000;
+        let mut hero = mir2_world_bevy::EntitySpawn::new(0, "hero".to_string(), 5, 5);
+        hero.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let hero_id = world.add_entity(hero);
+        assert!(world.enter_world(hero_id), "hero 落格");
+        let mut door = mir2_world_bevy::EntitySpawn::new(0, "城门".to_string(), 7, 7);
+        door.race = 112;
+        let door_id = world.add_entity(door);
+        let mut castle = c_castle_unit(door_id, 7, 7);
+        let mut c = mir2_world_bevy::UserCastle::new(
+            "沙巴克",
+            mir2_world_bevy::CastleSiegeConfig::default(),
+        );
+        c.palace_map_id = Some(0);
+        c.castle_map_id = Some(2); // 非拥有图（stub 语义）
+        c.home_x = 5;
+        c.home_y = 5;
+        castle.opened = true;
+        c.main_door = Some(castle);
+        world.castles.push(c);
+
+        let mut sessions = std::collections::HashMap::new();
+        sessions.insert("hero".to_string(), test_session_ground(hero_id));
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("h", "hero", 1, 0, 901, hero_id));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates = std::collections::HashMap::new();
+        gates.insert(0, tx);
+        let mut saves: std::collections::HashMap<String, SavedHuman> =
+            std::collections::HashMap::new();
+        saves.insert(
+            "hero".to_string(),
+            SavedHuman {
+                account: "h".into(),
+                record: record::PlayerRecord::default(),
+                enter_map: "map".into(),
+                derived: None,
+            },
+        );
+        let war_states = std::collections::HashMap::new();
+        let mut displays = downlink::DisplayTable::new();
+        let mut broadcasts: Vec<String> = Vec::new();
+        sessions.get_mut("hero").unwrap().gm.pending_castle_war = Some(gmcmd::GmCastleWarRequest {
+            castle_index: 0,
+            start: true,
+        });
+        let guilds = mir2_world_bevy::GuildManager::new();
+        apply_pending_gm_castle_commands(
+            &mut sessions,
+            "hero",
+            &mut world,
+            &mut displays,
+            &mut saves,
+            &war_states,
+            &online,
+            &gates,
+            &mut broadcasts,
+            &guilds,
+            None,
+            30,
+        );
+        let _ = c_drain(&mut rx);
+        assert!(world.castles[0].under_war, "开战支已执行（否则本用例空转）");
+        // 非拥有图：掩码一格都不得写（删 filter ⇒ 门九格会被置不可走）。
+        assert!(world.maps[2].cell_valid(7, 7), "stub 图主门格不得被写掩码");
+        assert!(world.maps[2].cell_valid(5, 7), "stub 图门左格不得被写掩码");
+    }
+
+    /// **P2-3a · tick_phase_a 城堡 `Run` 支的 SetMapXyFlag 门**：`castle_map_id`
+    /// 指向非拥有图时，门/墙掩码不得写进那张图（`tick_phase_a` 内
+    /// `castle_map_id.filter(|id| world.is_map_owned(*id))`）。删掉该 filter ⇒ 掩码落到
+    /// 图 2 ⇒ `cell_valid(7,7)` 变 false ⇒ 本用例红。
+    ///
+    /// 开战支由 `UserCastle::run` 的「每日开战」触发（`Now.Hour == StartCastlewarTime`
+    /// 且申请表含今日条目）。墙钟取 `chrono::Local::now()`（与宿主同源，测试在 tick 前现读一次）。
+    #[test]
+    fn castle_tick_skips_stub_castle_map_mask() {
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let mut host = HostLoop::for_zone(
+            zone::ZoneId::new(0),
+            &[(32, 32), (32, 32), (32, 32)],
+            None,
+            &counter,
+        );
+        host.world.set_map_ownership(&[true, true, false]);
+        host.world.clock_ms = 1_000_000;
+        let local = chrono::Local::now();
+        let today = mir2_world_bevy::castle::CastleDate::new(
+            chrono::Datelike::year(&local),
+            chrono::Datelike::month(&local),
+            chrono::Datelike::day(&local),
+        );
+        let hour = chrono::Timelike::hour(&local) as i32;
+        let mut c = mir2_world_bevy::UserCastle::new(
+            "沙巴克",
+            mir2_world_bevy::CastleSiegeConfig::default(),
+        );
+        c.map_name = Some("0".to_string());
+        c.palace_map_id = Some(0);
+        c.castle_map_id = Some(2); // 非拥有图（stub 语义）
+        c.home_x = 5;
+        c.home_y = 5;
+        c.config.start_castlewar_time = hour;
+        c.income_today = today;
+        c.is_start_war = false;
+        c.under_war = false;
+        c.attack_war_list
+            .push(mir2_world_bevy::castle::AttackerInfo {
+                guild_name: String::new(),
+                guild: mir2_world_bevy::castle::GuildId(1),
+                attack_date: today,
+            });
+        c.main_door = Some(c_castle_unit(999, 7, 7)); // opened=true ⇒ 开战支会 Close
+        host.world.castles.push(c);
+
+        let mut shared = SharedServices::for_test();
+        let (_tx, ev_rx) = std::sync::mpsc::channel();
+        let (_ctx, ev_ctl_rx) = std::sync::mpsc::channel();
+        let shutdown = ShutdownSignal::Flag(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let mut io = TickIo {
+            ev_rx,
+            ev_ctl_rx,
+            shutdown,
+            inbound_local_buffer: std::collections::VecDeque::new(),
+            inbound_local_carry_prefix: 0,
+            inbound_local_filled: 0,
+            inbound_local_fill_hit: false,
+            inbound_outstanding: None,
+            control_inbox: None,
+        };
+        let mut process = Some(ProcessServices::for_test());
+        let mut scratch = TickScratch::default();
+        let outcome = host.tick_phase_a(
+            &mut shared,
+            &mut process,
+            &mut io,
+            PhaseSet::ALL,
+            &mut scratch,
+            &mut None,
+        );
+        assert_eq!(outcome, TickOutcome::Continue);
+        assert!(
+            host.world.castles[0].under_war,
+            "前置：本 tick 城堡 Run 必须走开战支（否则本用例空转）"
+        );
+        // 非拥有图：掩码一格都不得写（删 filter ⇒ 门九格会被置不可走）。
+        assert!(
+            host.world.maps[2].cell_valid(7, 7),
+            "stub 图主门格不得被写掩码"
+        );
+        assert!(
+            host.world.maps[2].cell_valid(5, 7),
+            "stub 图门左格不得被写掩码"
+        );
+    }
+
     /// `@开始攻城` 再发一次 = 停战：`UnderWar=false` + `[{名} 攻城战已经结束]` 广播（252），
     /// 无 RefShowName / 门帧。变异红：把停战也走开战支 ⇒ 本用例红。
     #[test]
