@@ -111,6 +111,13 @@ const SESSION_IDLE_ENV: &str = "MIR2_GAME_GATE_SESSION_IDLE_MS";
 const SESSION_SWEEP_MS: u64 = 120_000;
 /// 测试注入：空闲会话扫描周期（生产不设该变量）。
 const SESSION_SWEEP_ENV: &str = "MIR2_GAME_GATE_SESSION_SWEEP_MS";
+/// 测试注入（卡 `openmir2-gate-graceful-shutdown` A3 牙）：设置后网关每
+/// [`SHUTDOWN_TRIGGER_POLL_MS`] 轮询该路径，**文件出现即走与真实信号同一条关服路径**。
+/// 用「文件到达」而不是「延时 N 毫秒」注入：判据是结构化事件，不受并行门禁下的墙钟饥饿影响
+/// （本项目 `openmir2-hygiene-wallclock-flaky-under-load` 的教训）。生产不设 ⇒ 该分支永不触发。
+const SHUTDOWN_TRIGGER_ENV: &str = "MIR2_GAME_GATE_SHUTDOWN_TRIGGER_FILE";
+/// 关服触发文件的轮询间隔（只在 [`SHUTDOWN_TRIGGER_ENV`] 设置时运行）。
+const SHUTDOWN_TRIGGER_POLL_MS: u64 = 50;
 /// C# `TimedService` 的 `PeriodicTimer(TimeSpan.FromMilliseconds(10))`（`TimedService.cs:30`）。
 const TIMED_POLL_MS: u64 = 10;
 /// C# `ushort.MaxValue`：`CheckServerFailCount` 的比较上界（`ClientThread.cs:453/467`）。
@@ -673,6 +680,15 @@ async fn run_inner(args: &[String]) -> Result<()> {
     let gm_close_delay_ms = std::env::var(GM_CLOSE_DELAY_ENV)
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
+    // 关服测试钩子（A3 牙，见 `SHUTDOWN_TRIGGER_ENV`；不设 ⇒ None ⇒ 该分支永不触发）。
+    let shutdown_trigger = std::env::var_os(SHUTDOWN_TRIGGER_ENV).map(std::path::PathBuf::from);
+    if let Some(trigger) = &shutdown_trigger {
+        glog!(
+            "INF",
+            "测试注入：关服触发文件 {}（出现即走与真实信号同一关服路径）",
+            trigger.display()
+        );
+    }
     if max_session != MAX_SESSION
         || keepalive_ms != KEEPALIVE_MS
         || check_server_timeout_ms != i64::from(CHECK_SERVER_TIMEOUT_MS)
@@ -708,6 +724,11 @@ async fn run_inner(args: &[String]) -> Result<()> {
         }
     });
 
+    // 关服广播（卡 `openmir2-gate-graceful-shutdown`）：用 `watch` 而不是 `Notify`——广播值是
+    // 单调状态，迟到的接收者 `changed()` 也会立刻看到「已关服」，不会因为错过一次唤醒就挂死。
+    // 所有服务循环（accept / link / session_sweep）都持有接收端；生产不设触发文件、没收到信号时
+    // 它们的行为与改造前逐字节相同（`changed()` 永远 pending）。
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut tasks = Vec::new();
     for (i, ep) in cfg.endpoints.into_iter().enumerate() {
         let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
@@ -758,17 +779,20 @@ async fn run_inner(args: &[String]) -> Result<()> {
         let generation = downstream.next_generation();
         on_connected(&link_ctx, generation, initial, &link_events).await;
         // `TimedService.KeepAlive`（判定周期 + `CheckConnectedState`）与断链重连在本任务里跑。
+        let link_shutdown = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            link_loop(link_ctx, link_events, link_events_rx).await;
+            link_loop(link_ctx, link_events, link_events_rx, link_shutdown).await;
             Ok::<(), anyhow::Error>(())
         }));
         // `TimedService.ClearIdleSession`（120s 扫描 / 15 天阈值）在本线独立任务里跑。
         let sweep_idle = Arc::clone(&idle);
+        let sweep_shutdown = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
             session_sweep_loop(
                 sweep_idle,
                 Duration::from_millis(session_sweep_ms),
                 i32::try_from(session_idle_ms).unwrap_or(i32::MAX),
+                sweep_shutdown,
             )
             .await;
             Ok::<(), anyhow::Error>(())
@@ -797,12 +821,137 @@ async fn run_inner(args: &[String]) -> Result<()> {
             gate_rules: gate_rules.clone(),
             nom_client_packet_size: cfg.nom_client_packet_size,
         };
-        tasks.push(tokio::spawn(accept_loop(listener, gate_ctx, slots, state)));
+        let accept_shutdown = shutdown_rx.clone();
+        tasks.push(tokio::spawn(accept_loop(
+            listener,
+            gate_ctx,
+            slots,
+            state,
+            accept_shutdown,
+        )));
     }
+
+    // ---- 关服入口（卡 `openmir2-gate-graceful-shutdown` A1/A2）-----------------------
+    //
+    // A1：真实信号（`wait_for_shutdown_signal`：Windows `CTRL_BREAK`/`CTRL_C`/关窗/关机，
+    //     Unix `SIGINT`/`SIGTERM`）或测试触发文件，**任一**到达即进入关服路径；两者都没有时
+    //     这个 `select!` 永远 pending ⇒ 默认路径与改造前一致（`run_inner` 仍靠运行期被杀退出）。
+    // A2 关服语义（本注释与 `docs/issues/openmir2-gate-graceful-shutdown.md` 同一份口径）：
+    //   - **先停止接受新连接、停掉后台循环；不排空在飞会话**。所有服务循环在 `watch` 上看到
+    //     关服后返回；`client_loop` 任务不做收尾（它们随运行期销毁，等价于进程退出）。
+    //   - 因此关服时**在飞会话不会计入 `record_close`**：关服断言的 `delta_sessions` 等于
+    //     触发时点的在飞数，这是**预期口径**，不是违例；本路径显式打一行
+    //     `CLOSE_ATTR_SHUTDOWN in_flight=…` 归因，`CLOSE_ATTR_ASSERT_MISMATCH` 的差值与它
+    //     必须对得上（断言在更晚时点取快照，收尾中的会话只会让差值更小，不会更大）。
+    //   - C# oracle 的 GameGate 没有关服收尾流程（进程被杀即结束）；本路径只补齐「让
+    //     `run_inner` 返回、跑 `run_with_args` 的关服断言与终值行」，不改任何会话协议语义。
+    let trigger = tokio::select! {
+        () = wait_for_shutdown_signal() => "signal",
+        () = wait_shutdown_trigger_file(shutdown_trigger.clone()) => "test-hook",
+    };
+    glog!(
+        "INF",
+        "收到关服信号（{trigger}）：停止接受新连接与后台循环，不排空在飞会话"
+    );
+    let id_at_shutdown = close_attr::identity();
+    let in_flight = id_at_shutdown
+        .registered
+        .saturating_sub(id_at_shutdown.close_total);
+    glog!(
+        "INF",
+        "CLOSE_ATTR_SHUTDOWN trigger={trigger} in_flight={in_flight} registered={} close_total={} note=in_flight_not_drained",
+        id_at_shutdown.registered,
+        id_at_shutdown.close_total
+    );
+    let _ = shutdown_tx.send(true);
     for t in tasks {
         let _ = t.await;
     }
     Ok(())
+}
+
+/// 等待一条关服信号（卡 `openmir2-gate-graceful-shutdown` A1）。
+///
+/// 与 game-svr 的 `wait_for_shutdown_signal`（`bins/game-svr/src/lib.rs`）同一信号集合：
+///
+/// - **Windows**：`CTRL_C_EVENT` / `CTRL_BREAK_EVENT` / `CTRL_CLOSE_EVENT`（关控制台窗口）/
+///   `CTRL_SHUTDOWN_EVENT`（注销/关机）；
+/// - **Unix**：`SIGINT`（Ctrl+C）/ `SIGTERM`；
+/// - 其它平台：永远 pending（不把「平台不支持」误当成关服）。
+///
+/// **注册失败 ≠ 收到信号**：`tokio::signal` 的流在注册失败时以 Err 就绪（例如没有控制台），
+/// 直接 `_ =` 会让网关一启动就「优雅退出」。这里把注册失败落成 pending（照 game-svr 的
+/// 「只等 Ctrl+C」口径），只认真正到达的信号。
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    () = ctrl_c_or_pending() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(e) => {
+                glog!("WRN", "注册 SIGTERM 失败（{e}）⇒ 只等 Ctrl+C");
+                ctrl_c_or_pending().await;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+        let mut brk = ctrl_break().ok();
+        let mut close = ctrl_close().ok();
+        let mut shutdown = ctrl_shutdown().ok();
+        tokio::select! {
+            () = ctrl_c_or_pending() => {}
+            () = async {
+                match brk.as_mut() {
+                    Some(s) => { s.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+            () = async {
+                match close.as_mut() {
+                    Some(s) => { s.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+            () = async {
+                match shutdown.as_mut() {
+                    Some(s) => { s.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Ctrl+C 流；注册失败（无控制台等）⇒ 永不就绪（注册失败不是关服信号）。
+async fn ctrl_c_or_pending() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// 关服测试钩子（A3 牙）：轮询触发文件，出现即返回（与真实信号汇入同一个 `select!`）。
+/// 不设路径 ⇒ 永远 pending ⇒ 生产零行为变化。只在测试注入时每 [`SHUTDOWN_TRIGGER_POLL_MS`]
+/// 做一次 `stat`，跑在 tokio 任务里，`exists()` 的代价可忽略。
+async fn wait_shutdown_trigger_file(path: Option<std::path::PathBuf>) {
+    match path {
+        Some(path) => loop {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(SHUTDOWN_TRIGGER_POLL_MS)).await;
+        },
+        None => std::future::pending::<()>().await,
+    }
 }
 
 /// 端点启动行（含线号）：线号 = 该端点的 `ServiceId`，也是 game-svr 侧的 `GateIdx` ——
@@ -860,9 +1009,14 @@ async fn accept_loop(
     ctx: GateCtx,
     slots: Arc<StdMutex<SessionSlots>>,
     state: Arc<StdMutex<GateState>>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     loop {
-        let (sock, peer) = listener.accept().await.context("accept 失败")?;
+        // 关服（A2）：立刻停止接受新连接；在飞会话不排空（见 `run_inner` 关服入口注释）。
+        let (sock, peer) = tokio::select! {
+            _ = shutdown.changed() => return Ok(()),
+            accepted = listener.accept() => accepted.context("accept 失败")?,
+        };
         sock.set_nodelay(true).ok();
         // `ServerService.cs:123-129`：GM_STOP 后 `ServerManager.GetClientThread` 找不到
         // `RunningState.Runing` 的实例 ⇒ 不建会话、不发 `GM_OPEN`，也**不关**客户端连接
@@ -1901,6 +2055,7 @@ async fn link_loop(
     ctx: LinkCtx,
     events: mpsc::UnboundedSender<LinkEvent>,
     mut events_rx: mpsc::UnboundedReceiver<LinkEvent>,
+    mut shutdown: watch::Receiver<bool>,
 ) {
     let period_ms = i32::try_from(ctx.period.as_millis()).unwrap_or(i32::MAX);
     let mut connecting = false;
@@ -1912,6 +2067,8 @@ async fn link_loop(
 
     loop {
         tokio::select! {
+            // 关服（A2）：链路监督循环随进程一起收工（不排空在飞会话）。
+            _ = shutdown.changed() => break,
             _ = poll.tick() => {
                 let now = now_ms();
                 if !keepalive_due(now, last_check, period_ms) {
@@ -2094,9 +2251,18 @@ fn session_idle_expired(now: i32, last_recv: i32, timeout_ms: i32) -> bool {
 
 /// `TimedService.ClearIdleSession`（`TimedService.cs:151-173`）：每 `sweep` 扫一遍
 /// `SessionArray` 的非空槽，超时者关客户端 socket（读循环退出 ⇒ 发 `GM_CLOSE`）。
-async fn session_sweep_loop(idle: IdleSessions, sweep: Duration, idle_ms: i32) {
+async fn session_sweep_loop(
+    idle: IdleSessions,
+    sweep: Duration,
+    idle_ms: i32,
+    mut shutdown: watch::Receiver<bool>,
+) {
     loop {
-        tokio::time::sleep(sweep).await;
+        tokio::select! {
+            // 关服（A2）：扫描循环直接退出（不排空在飞会话）。
+            _ = shutdown.changed() => return,
+            () = tokio::time::sleep(sweep) => {}
+        }
         let now = now_ms();
         let stale: Vec<watch::Sender<bool>> = {
             let guard = idle.lock().await;
