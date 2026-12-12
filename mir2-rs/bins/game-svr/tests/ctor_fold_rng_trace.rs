@@ -135,7 +135,7 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
     assert_eq!(
         rows.len(),
         ledger.len(),
-        "流水行数必须等于账本条数（4 × 站点数 = {}；多/少都说明 fold 漏抽或多抽）",
+        "流水行数必须等于账本条数（4 × 站点数 + RobotObject 第 5 抽 = {}；多/少都说明 fold 漏抽或多抽）",
         ledger.len()
     );
     for (i, (row, entry)) in rows.iter().zip(ledger.iter()).enumerate() {
@@ -147,6 +147,16 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
                 !row.site.contains("crates/world-bevy/src/")
                     && !row.site.contains("crates\\world-bevy\\src\\"),
                 "第 {i} 行（屏障 A）site 必须外传到调用方（`#[track_caller]`）：{}",
+                row.site
+            );
+        } else if entry.site == CtorFoldSite::RobotRandomNo {
+            // `RobotObject` 第 5 抽（`PlayObject.cs:1047` `Random(999999)`）直接调
+            // `random_below` ⇒ trace site 落 `ctor_fold.rs`（与登录批同一抽数点），
+            // 前 4 抽仍落 `entity.rs`。
+            assert!(
+                row.site.contains("crates/world-bevy/src/ctor_fold.rs:")
+                    || row.site.contains("crates\\world-bevy\\src\\ctor_fold.rs:"),
+                "第 {i} 行（RobotRandomNo）site 必须落 ctor_fold.rs：{}",
                 row.site
             );
         } else {
