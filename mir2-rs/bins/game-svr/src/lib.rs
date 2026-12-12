@@ -10547,7 +10547,7 @@ fn handle_query_bag_cmd(
     if !query_bag_due(now_i32, tick_i32) {
         // `PlayObject.Message.cs:793`：限频内 `SysMsg(MessageSettings.QUERYBAGITEMS,
         // MsgColor.Red, MsgType.Hint)` ⇒ `SendMsg(RM_SYSMESSAGE)` **只入 per-object
-        // `MsgQueue`**（`BaseObject.Message.cs:181`），由 `base.Run()` 的消息段（P6）出队
+        // `MsgQueue`**（`BaseObject.Message.cs:181` 的 `MsgQueue.Enqueue`），由 `base.Run()` 的消息段（P6）出队
         // 才拼 `SM_SYSMESSAGE(100)`（`Recog` = 自己、`Param = MakeWord(RedMsgFColor,
         // RedMsgBColor)`、`Series=1`）。
         //
