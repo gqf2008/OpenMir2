@@ -278,6 +278,7 @@ internal static class Program
                     case "kill":
                     case "attack":
                     case "leave":
+                    case "rush":
                         queue.Enqueue(new QueuedCommand { kind = c.kind, id = c.id, target = c.target, dx = c.dx, dy = c.dy });
                         break;
                 }
@@ -285,6 +286,7 @@ internal static class Program
             // 2) 世界命令 FIFO
             var tickDeaths = new List<(int id, int placed, int gold, int killer, int exp)>();
             var tickAttacks = new List<(int attacker, int target, int power, int hpAfter)>();
+            var tickRush = new List<(int actor, string frame, int x, int y)>();
             while (queue.Count > 0)
             {
                 QueuedCommand cmd = queue.Dequeue();
@@ -337,6 +339,9 @@ internal static class Program
                         break;
                     case "leave":
                         LeaveWorld(envirs, envirOf, actors, order, cmd.id);
+                        break;
+                    case "rush":
+                        RushNow(envirs, envirOf, actors, cmd.id, cmd.dx, cmd.dy, tickRush);
                         break;
                 }
             }
@@ -512,6 +517,11 @@ internal static class Program
                 {
                     sb.Append("death ").Append(d.id).Append(' ').Append(d.placed).Append(' ')
                         .Append(d.gold).Append(' ').Append(d.killer).Append(' ').Append(d.exp).Append('\n');
+                }
+                foreach (var (actor, frame, x, y) in tickRush)
+                {
+                    sb.Append("rush ").Append(actor).Append(' ').Append(frame).Append(' ')
+                        .Append(x).Append(' ').Append(y).Append('\n');
                 }
                 foreach (var (map, x, y, obj) in FloorItems(envirs))
                 {
@@ -742,6 +752,55 @@ internal static class Program
         {
             a.CurrX = tx;
             a.CurrY = ty;
+        }
+    }
+
+    /// <summary>
+    /// **卡 B6/K8-③**：`PlayObject.DoMotaebo`（`src/M2Server/Player/PlayObject.Base.cs:1389-1490`）
+    /// 无正前目标支（`else`，`:1443-1467`）的格子簿记子集，镜像 Rust
+    /// `World::rush_now_impl`：`Dir = nDir` → 每格 `GetFrontPosition` → 单步
+    /// `CellMatch` + `MoveToMovingObject`（与 `TryStep` 同判据；成功记一条 `Rush`）→
+    /// 失败时 `!CanWalk(nX, nY, true)` ⇒ `bo35` 出循环，末尾再 `GetFrontPosition`
+    /// 记一条 `RushKung`（位置 = 被挡的正前格）。零抽数。
+    /// **不在本夹具**：有正前目标支（`GetPoseCreate`/`CharPushed` + 伤害）、
+    /// `bo35 == false` 时的 `RM_STRUCK` 段、`n28 > 0` 的自伤段（登记于 `PlayObject.Base.cs:1469-1503`）。
+    /// </summary>
+    private static void RushNow(List<EnvirnomentStub> envirs, Dictionary<int, int> envirOf,
+        Dictionary<int, ActorStub> actors, int id, int dir, int steps,
+        List<(int actor, string frame, int x, int y)> tickRush)
+    {
+        if (steps <= 0 || !actors.TryGetValue(id, out ActorStub a))
+        {
+            return;
+        }
+        a.Dir = (byte)dir;
+        EnvirnomentStub envir = envirs[envirOf[id]];
+        bool blockedFront = false;
+        for (int i = 0; i < steps; i++)
+        {
+            short nx = 0;
+            short ny = 0;
+            a.GetFrontPosition(ref nx, ref ny);
+            bool moved = envir.CellMatch(nx, ny)
+                && envir.MoveToMovingObject(a.CurrX, a.CurrY, a, nx, ny, false);
+            if (moved)
+            {
+                a.CurrX = nx;
+                a.CurrY = ny;
+                tickRush.Add((id, "Rush", a.CurrX, a.CurrY));
+            }
+            else if (!envir.CanWalk(nx, ny, true))
+            {
+                blockedFront = true;
+                break;
+            }
+        }
+        if (blockedFront)
+        {
+            short nx = 0;
+            short ny = 0;
+            a.GetFrontPosition(ref nx, ref ny);
+            tickRush.Add((id, "RushKung", nx, ny));
         }
     }
 

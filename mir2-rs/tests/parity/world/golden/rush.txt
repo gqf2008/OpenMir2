@@ -1,0 +1,48 @@
+tick 1 clock 200
+ent 1 0 5 5 200 10 0 vis
+tick 2 clock 400
+ent 1 0 5 5 200 10 0 vis
+ent 2 0 9 5 100 1 0 vis
+tick 3 clock 600
+ent 1 0 8 5 200 10 0 vis
+ent 2 0 9 5 100 1 0 vis
+rush 1 Rush 6 5
+rush 1 Rush 7 5
+rush 1 Rush 8 5
+tick 4 clock 800
+ent 1 0 8 5 200 10 0 vis
+ent 2 0 9 5 100 1 0 vis
+tick 5 clock 1000
+ent 1 0 10 7 200 10 0 vis
+ent 2 0 9 5 100 1 0 vis
+rush 1 Rush 9 6
+rush 1 Rush 10 7
+tick 6 clock 1200
+ent 1 0 10 7 200 10 0 vis 2:2 1:2
+ent 2 0 9 5 100 1 0 vis
+tick 7 clock 1400
+ent 1 0 10 15 200 10 0 vis 2:2 1:2
+ent 2 0 9 5 100 1 0 vis
+rush 1 Rush 10 8
+rush 1 Rush 10 9
+rush 1 Rush 10 10
+rush 1 Rush 10 11
+rush 1 Rush 10 12
+rush 1 Rush 10 13
+rush 1 Rush 10 14
+rush 1 Rush 10 15
+tick 8 clock 1600
+ent 1 0 10 15 200 10 0 vis 2:2 1:2
+ent 2 0 9 5 100 1 0 vis
+tick 9 clock 1800
+ent 1 0 10 15 200 10 0 vis 2:2 1:2
+ent 2 0 9 5 100 1 0 vis
+tick 10 clock 2000
+ent 1 0 10 15 200 10 0 vis 2:2 1:2
+ent 2 0 9 5 100 1 0 vis
+tick 11 clock 2200
+ent 1 0 10 15 200 10 0 vis 2:2 1:2
+ent 2 0 9 5 100 1 0 vis
+tick 12 clock 2400
+ent 1 0 10 15 200 10 0 vis 1:1
+ent 2 0 9 5 100 1 0 vis

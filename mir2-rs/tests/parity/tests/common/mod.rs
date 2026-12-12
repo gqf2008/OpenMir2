@@ -274,6 +274,13 @@ pub fn run_scenario(name: &str) -> String {
                 "walk" => world.walk(c.id, c.dx, c.dy),
                 "kill" => world.kill(c.id),
                 "attack" => world.attack_cmd(c.id, c.target),
+                // **卡 B6/K8-③**：`Command::Rush`（`World::rush_now_impl` 的命令入口）——
+                // `dx`=朝向（0..7，oracle `Direction` 枚举）、`dy`=步数；零抽数。
+                "rush" => world.enqueue(mir2_world_bevy::Command::Rush {
+                    actor_id: c.id,
+                    dir: c.dx as u8,
+                    steps: c.dy,
+                }),
                 "leave" => world.leave(c.id),
                 other => panic!("未知命令 {other}"),
             }
@@ -303,6 +310,15 @@ pub fn run_scenario(name: &str) -> String {
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "-1".to_string());
                 out.push_str(&format!("death {id} {placed} {gold} {k} {exp}\n"));
+            }
+            // **卡 B6/K8-③**：冲刺事件（`RushFrame::Rush`/`RushKung` 的稳定拼写；无 rush 命令的
+            // 场景不产此类行 ⇒ 既有 golden 逐字节不变）。
+            for ev in &rec.rushes {
+                let frame = match ev.frame {
+                    mir2_world_bevy::action::RushFrame::Rush => "Rush",
+                    mir2_world_bevy::action::RushFrame::RushKung => "RushKung",
+                };
+                out.push_str(&format!("rush {} {frame} {} {}\n", ev.actor_id, ev.x, ev.y));
             }
             for (map, x, y, obj) in world.floor_items_sorted() {
                 out.push_str(&format!("floor {map} {x} {y} {obj}\n"));

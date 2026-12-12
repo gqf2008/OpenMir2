@@ -128,3 +128,72 @@ fn enter_leave_detail_matches_csharp() {
     assert_eq!(at(12, 1), None, "tick12 leave ⇒ hero 从世界移除");
     assert_eq!(at(13, 1), None, "离图后保持不在");
 }
+
+/// **卡 B6/K8-③**：`Command::Rush`（`World::rush_now_impl`，oracle
+/// `PlayObject.DoMotaebo` 无正前目标支 `PlayObject.Base.cs:1443-1467`）。
+///
+/// 场景 `rush.json` 钉四件事：①多格冲刺逐格记 `Rush`；②被怪物挡住的格不记事件、
+/// 也不产生 `RushKung`（`CanWalk(nX,nY,true)` 为真 ⇒ 照 oracle 继续循环）；
+/// ③对角方向（`DownRight`）逐格 `(x+1,y+1)`；④地图下边界正前原地失败（同样不记事件）。
+/// `RushKung` 需要「正前格 `Valid == false`」，合成图全格 `Walk` ⇒ 本夹具不可达；
+/// 该分支由 `world.rs` 的单元/变异用例覆盖（`rush_now_impl` 换恒成功 ⇒ 撞墙断言红）。
+#[test]
+fn rush_steps_blocked_and_boundary_matches_csharp() {
+    let mine = run_scenario("rush.json");
+    let golden = std::fs::read_to_string(world_dir().join("golden/rush.txt")).unwrap();
+    if mine != golden {
+        for (i, (a, b)) in mine.lines().zip(golden.lines()).enumerate() {
+            if a != b {
+                panic!(
+                    "rush 与 C# oracle 不一致，首个差异在第 {} 行:\n  rust  = {a}\n  csharp= {b}",
+                    i + 1
+                );
+            }
+        }
+        panic!(
+            "rush 行数不一致: rust={} csharp={}",
+            mine.lines().count(),
+            golden.lines().count()
+        );
+    }
+    let rows: Vec<&str> = golden
+        .lines()
+        .filter(|l| l.starts_with("rush "))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            // t3：dir=2（Right）steps=6 —— 走 3 格后被 (9,5) 的「挡路」挡住并重试 3 次。
+            "rush 1 Rush 6 5",
+            "rush 1 Rush 7 5",
+            "rush 1 Rush 8 5",
+            // t5：dir=3（DownRight）steps=2。
+            "rush 1 Rush 9 6",
+            "rush 1 Rush 10 7",
+            // t7：dir=4（Down）steps=8 —— (10,8) 一路到 (10,15)。
+            "rush 1 Rush 10 8",
+            "rush 1 Rush 10 9",
+            "rush 1 Rush 10 10",
+            "rush 1 Rush 10 11",
+            "rush 1 Rush 10 12",
+            "rush 1 Rush 10 13",
+            "rush 1 Rush 10 14",
+            "rush 1 Rush 10 15",
+            // t9：dir=4 steps=3 —— 已在 y=height-1，正前原地失败 ⇒ 零事件、无 RushKung。
+        ],
+        "rush 事件序列（Oracle `RM_RUSH` 逐格、零抽数）"
+    );
+    let last_ent = golden
+        .lines()
+        .filter(|l| l.starts_with("ent 1 "))
+        .last()
+        .expect("hero 至少一 tick 在场");
+    assert!(
+        last_ent.starts_with("ent 1 0 10 15 "),
+        "边界冲刺后 hero 停在 (10,15)：{last_ent}"
+    );
+    assert!(
+        !golden.contains("RushKung"),
+        "全 Walk 合成图 ⇒ CanWalk(...,true) 恒真，RushKung 不可达"
+    );
+}
