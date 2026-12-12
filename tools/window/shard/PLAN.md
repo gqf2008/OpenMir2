@@ -72,14 +72,15 @@ $env:MIR2_SHARDS = '1'
 
 ```powershell
 python -I -B tools/window/shard/golden_compare.py `
-  --a E:/UserFleet/evidence-windowB5-shard-20261212/armA/feature.stdout `
-  --b E:/UserFleet/evidence-windowB5-shard-20261212/armB/feature.stdout `
+  --a E:/UserFleet/evidence-windowB5-shard-20261212/armA/feature.stdout.txt `
+  --b E:/UserFleet/evidence-windowB5-shard-20261212/armB/feature.stdout.txt `
   --json
 # rc=0 逐字节等价；rc=2 不等价（打印 first_diff/context/multiset 差异）
 ```
 
-> 注意 n1 工具产物文件名以其实际输出为准（`*-stdout.txt`/`*.stdout`），窗口时先 `ls` 再喂 `--a/--b`。
+> n1 工具产物固定为 `<OutDir>/baseline.stdout.txt` 与 `<OutDir>/feature.stdout.txt`（pid 差异由工具自身掩码）；
 > 两条臂必须用**同一个 exe**、同一份 conf；`MIR2_SHARDS` 通过父进程环境继承。
+> 臂内 baseline/feature 是同 exe 的两次运行——臂间对照取各臂的 `feature.stdout.txt`。
 
 ## 6. 臂 C：N>1 归属 fail-closed（全栈）
 
