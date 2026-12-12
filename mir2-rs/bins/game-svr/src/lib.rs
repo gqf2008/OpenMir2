@@ -43944,7 +43944,8 @@ fn sim_loop(
     // `entries=None` ⇒ 无 `Envir/MonGen.txt`，不建宿主；`initialize_monster` 在此消耗一次
     // `world.rng`（oracle `InitializeMonster` 同一时机；RNG 次序 = 怪名分组序 + `MonsterList.Values`）。
     // **构造段 fold · 段①**（`openmir2-ctor-draws-fold`）：`GameApp.cs:58`（`Robot.txt` 每有效行
-    // 一个 `new RobotObject`）/`:85-87`（G1–G3 三只孤儿 `new Merchant`）—— 每处恒 **4 抽**。
+    // 一个 `new RobotObject`）/`:85-87`（G1–G3 三只孤儿 `new Merchant`）—— `Merchant` 恒 **4 抽**，
+    // `RobotObject : PlayObject` **5 抽**（另含 `PlayObject.cs:1047` `Random(999999)`）。
     // fold = **只补抽、不建实体**（实体缺口另立条目）；抽数走共享 `world.rng`（同一条流）。
     let ctor_ledger_ctor = world.fold_ctor_draws_game_app_ctor(&enter_cfg.ctor_fold_plan);
     glog!(
@@ -87417,7 +87418,7 @@ SendRefMsgRange=15
 
     #[test]
     fn barrier_a_draw_moves_newbie_make_index() {
-        // 生产位置与生产顺序：段①（1 Robot + 3 孤儿 = 16 抽）→ 屏障 A（1 抽）。
+        // 生产位置与生产顺序：段①（1 Robot 5 抽 + 3 孤儿 × 4 = 17 抽）→ 屏障 A（1 抽）。
         let mut plan = mir2_world_bevy::CtorFoldPlan::new();
         plan.push_robot_objects(1);
         plan.push_orphan_merchants();
@@ -87426,8 +87427,8 @@ SendRefMsgRange=15
         world.rng = mir2_shared::rng::RandomNumber::with_seed(20240229);
         assert_eq!(
             world.fold_ctor_draws_game_app_ctor(&plan).len(),
-            16,
-            "段① 16 抽（部署件形态）"
+            17,
+            "段① 17 抽（部署件形态：RobotObject 5 + 孤儿 × 4）"
         );
         let barrier_a = world.fold_ctor_draw_item_number_barrier_a(&plan);
 

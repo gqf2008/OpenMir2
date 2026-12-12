@@ -70,7 +70,7 @@
 //!   `item_number_counter_init` 把该抽**加到** `bins/game-svr/src/config.rs` 读到的
 //!   `[Setup] ItemNumber` 初值上（消费点**已建模**：该计数器 → `M2Share.GetItemNumber()`
 //!   (`M2Share.cs:547` 的 `GetItemNumber()`) → 新角色新手物品 `MakeIndex`，`lib.rs::add_newbie_items`）。⇒ 段① 在部署件上
-//!   是 **16 抽**（`Robot.txt` 1 有效行 × 4 + 孤儿 G1–G3 × 4），屏障 A 即**第 17 条**，其后段②/段③
+//!   是 **17 抽**（`Robot.txt` 1 有效行 × 5〔PlayObject 继承链含 `RandomNo`〕 + 孤儿 G1–G3 × 4），屏障 A 即**第 18 条**，其后段②/段③
 //!   与 oracle **整段等距**。
 //!   ④ 运行期路径（`M2Share.cs:279/:526`、`ScriptEngine.cs:156`）不在启动构造段内，不计。
 //!   **⇒ 构造段已无阻塞项（可整段等距）**：上面 ①② 已核「读不抽」、③ 已补；余下的缺口只在
@@ -80,12 +80,12 @@
 //! ## 实测计数与影响面（2026-10-17 复验订正，**行号/数字以此段为准**）
 //!
 //! 用生产解析器对部署件（`E:/MirServer/M2GameSvr/Envir`）实测：
-//! `Robot.txt` 有效行 **1** ⇒ 4 抽；`CHECKQUEST` **9** ⇒ 36 抽；`MapQuest.txt` 有效行 **1** ⇒ 4 抽
+//! `Robot.txt` 有效行 **1** ⇒ 5 抽（4 抽公共链 + `PlayObject.cs:1047` `RandomNo`）；`CHECKQUEST` **9** ⇒ 36 抽；`MapQuest.txt` 有效行 **1** ⇒ 4 抽
 //! （唯一行 `Q001` **未被 FindMap 门丢**——`MapInfo.txt:16 [Q001 勇斗寺殿]` 的 `map_file_name` 是
 //! `Q001` 而非描述串，且 `Map/Q001.map` 存在 ⇒ oracle `FindMap("Q001")` 命中 ⇒ `CreateQuest` 建对象）；
-//! 隐藏 NPC **3** ⇒ 12 抽；再加**屏障 A 的 1 抽** ⇒ **共 69 抽 / 18 站点**（原提交信息写的
+//! 隐藏 NPC **3** ⇒ 12 抽；再加**屏障 A 的 1 抽** ⇒ **共 70 抽 / 18 站点**（原提交信息写的
 //! 「MapQuest 0 行 / 64 抽 / 16 站点」系把这个计数算错，已订正；`openmir2-ctor-draws-fold` 的
-//! 「68 抽 / 17 站点」是**未含**屏障 A 的值，本片补上后为 69 抽 / 18 站点）。
+//! 「68 抽 / 17 站点」是**未含**屏障 A 的值；补 `RobotObject` 第 5 抽（卡 `openmir2-rng-robot-startup-randomno`）后为 70 抽 / 18 站点）。
 //! **⇒ 段②/段③ 与 oracle 整段等距。**
 //!
 //! **影响面订正**：`push_orphan_merchants()`（G1–G3）是**无条件**的 ⇒ 计划**永不为空**：任何到达
@@ -142,6 +142,11 @@ use crate::World;
 pub enum CtorFoldSite {
     /// `RobotManage.cs:48` `new RobotObject()`（`Robot.txt` 每有效行一处）。
     RobotObject,
+    /// `RobotObject` ctor **第 5 抽**：`RobotObject : PlayObject` ⇒ `PlayObject.cs:1047`
+    /// `RandomNo = Random(999999).ToString()`（继承链第 5 抽）。对 Robot 该字段**不被消费**
+    /// （脚本 `<$RANDOMNO>` 走 NPC 对话），但**抽数必须发生**（全局 RNG 流位置）。
+    /// 与登录批 [`CtorFoldSite::PlayerRandomNo`] 共用同一抽数点 `ctor_fold.rs:619`。
+    RobotRandomNo,
     /// `GameApp.cs:85` `SystemShare.ManageNPC = new Merchant()`（孤儿 G1）。
     OrphanManageNpc,
     /// `GameApp.cs:86` `SystemShare.RobotNPC = new Merchant()`（孤儿 G2）。
@@ -184,6 +189,9 @@ impl CtorFoldSite {
     pub fn oracle_anchor(self) -> &'static str {
         match self {
             CtorFoldSite::RobotObject => "RobotObject..ctor@RobotManage.cs:48",
+            CtorFoldSite::RobotRandomNo => {
+                "RobotObject..ctor@RobotManage.cs:48->PlayObject.cs:1047"
+            }
             CtorFoldSite::OrphanManageNpc => "Merchant..ctor@GameApp.cs:85",
             CtorFoldSite::OrphanRobotNpc => "Merchant..ctor@GameApp.cs:86",
             CtorFoldSite::OrphanFunctionNpc => "Merchant..ctor@GameApp.cs:87",
@@ -213,6 +221,9 @@ impl CtorFoldSite {
 }
 
 /// 每处构造点的抽数（`BaseObject.cs:439/441` + `AnimalObject.cs:76/77`，恒 4）。
+///
+/// **`RobotObject` 例外 = 5**：`RobotObject : PlayObject` ⇒ 继承链另含第 5 抽
+/// [`CtorFoldSite::RobotRandomNo`]（`PlayObject.cs:1047` `Random(999999)`）。
 pub const CTOR_FOLD_DRAWS_PER_SITE: usize = 4;
 
 /// fold 抽数的 `kind` 列（与 `crates/shared/src/rng.rs::random_below` 的
@@ -315,7 +326,7 @@ impl CtorFoldPlan {
     /// **屏障 A**：`AppService.cs:87` → `ServerConf.cs:114` 的 `Random(10000)`（恒 1 站点）。
     ///
     /// 计划里**恒有**它（`build_plan` 无条件 push）；宿主**必须**在段①之后、段②之前**恰调一次**
-    /// （漏掉 ⇒ 段②/段③ 的绝对位置差 1，账本自第 17 条起分歧）。
+    /// （漏掉 ⇒ 段②/段③ 的绝对位置差 1，账本自第 18 条起分歧）。
     pub fn push_barrier_a(&mut self) {
         self.barrier_a.push(CtorFoldSite::BarrierAItemNumber);
     }
@@ -345,14 +356,21 @@ impl CtorFoldPlan {
         self.load_map_quest.push(site);
     }
 
-    /// ctor 公共链的抽数（三段的站点数 × 4；**不含**屏障 A 的 1 抽）。
+    /// ctor 公共链的抽数（三段的站点数 × 4 + `RobotObject` 各 +1；**不含**屏障 A 的 1 抽）。
     #[must_use]
     pub fn ctor_chain_draws(&self) -> usize {
+        // `RobotObject : PlayObject` ⇒ 每行 5 抽（4 抽公共链 + `RandomNo`）；其余站点 4 抽。
+        let robot_extra = self
+            .game_app_ctor
+            .iter()
+            .filter(|&&site| site == CtorFoldSite::RobotObject)
+            .count();
         (self.game_app_ctor.len() + self.load_map_info.len() + self.load_map_quest.len())
             * CTOR_FOLD_DRAWS_PER_SITE
+            + robot_extra
     }
 
-    /// 计划总抽数（= ctor 公共链的 `站点数 × 4` + 屏障 A 的 1 抽）。
+    /// 计划总抽数（= [`Self::ctor_chain_draws`] + 屏障 A 的 1 抽）。
     #[must_use]
     pub fn total_draws(&self) -> usize {
         self.ctor_chain_draws() + self.barrier_a.len()
@@ -388,7 +406,7 @@ pub enum CtorDrawBatch {
 /// 构造段 fold 账本（按抽数次序）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CtorFoldLedger {
-    /// 抽数批次（startup vs login）。[`Self::by_site`] 只对 startup 的 4 抽/站点账本成立。
+    /// 抽数批次（startup vs login）。[`Self::by_site`] 只对 startup 账本成立（按 4 抽段折叠）。
     pub batch: CtorDrawBatch,
     pub entries: Vec<CtorFoldEntry>,
 }
@@ -406,27 +424,41 @@ impl CtorFoldLedger {
 
     /// ctor 公共链账本逐站点折叠成 `(site, 该处 4 抽的原值)` 的视图（判据用例的期望表按此写）。
     ///
-    /// **只对 4 抽/站点的 startup ctor 链账本成立**：尾余数（屏障 A 的 1 条）被 `as_chunks`
-    /// 丢掉 ⇒ 不要对 [`World::fold_ctor_draw_item_number_barrier_a`] 的返回值用它（直接读
-    /// `entries`）；登录批是 **5 抽/次** 且 `batch = Login` ⇒ 也不得用它。
+    /// 按**连续同站点段**分组：长度 4 的段折叠为一条视图；`RobotObject` 的第 5 抽
+    /// （[`CtorFoldSite::RobotRandomNo`]，长度 1）**不进**本视图（需要时直接读 `entries`）。
+    /// 屏障 A 的 1 条同理被跳过 ⇒ 不要对 [`World::fold_ctor_draw_item_number_barrier_a`] 的
+    /// 返回值用它；登录批 `batch = Login` ⇒ 也不得用它。
     #[must_use]
     pub fn by_site(&self) -> Vec<(CtorFoldSite, [i64; CTOR_FOLD_DRAWS_PER_SITE])> {
         debug_assert_eq!(
             self.batch,
             CtorDrawBatch::Startup,
-            "by_site 只适用于 startup 的 4 抽/站点账本"
+            "by_site 只适用于 startup ctor 链账本"
         );
-        self.entries
-            .as_chunks::<CTOR_FOLD_DRAWS_PER_SITE>()
-            .0
-            .iter()
-            .map(|c| {
-                (
-                    c[0].site,
-                    [c[0].result, c[1].result, c[2].result, c[3].result],
-                )
-            })
-            .collect()
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.entries.len() {
+            let site = self.entries[i].site;
+            if i + CTOR_FOLD_DRAWS_PER_SITE <= self.entries.len()
+                && self.entries[i..i + CTOR_FOLD_DRAWS_PER_SITE]
+                    .iter()
+                    .all(|e| e.site == site)
+            {
+                out.push((
+                    site,
+                    [
+                        self.entries[i].result,
+                        self.entries[i + 1].result,
+                        self.entries[i + 2].result,
+                        self.entries[i + 3].result,
+                    ],
+                ));
+                i += CTOR_FOLD_DRAWS_PER_SITE;
+            } else {
+                i += 1;
+            }
+        }
+        out
     }
 }
 
@@ -435,7 +467,8 @@ impl World {
     ///
     /// **必须早于屏障 A**（`AppService.cs:87` → `ServerConf.cs:114` 的 `Random(10000)`，未建模）。
     ///
-    /// 只抽数、不建实体（fold）：抽出的 4 个分量**全部丢弃**，仅推进共享 `world.rng` 位置。
+    /// 只抽数、不建实体（fold）：抽数**全部丢弃**（`RobotObject` 5 抽 / 其余站点 4 抽），
+    /// 仅推进共享 `world.rng` 位置。
     pub fn fold_ctor_draws_game_app_ctor(&mut self, plan: &CtorFoldPlan) -> CtorFoldLedger {
         Self::fold_sites(self, &plan.game_app_ctor)
     }
@@ -496,31 +529,72 @@ impl World {
     }
 
     /// fold 本体：逐站点走**同一条** ctor 公共链（唯一抽数点 [`BaseAnimalCtorDraws::draw`]）。
+    ///
+    /// **`RobotObject` 例外（5 抽）**：`RobotObject : PlayObject` ⇒ 继承链比 `Merchant` 多
+    /// 第 5 抽 `Random(999999)`（`PlayObject.cs:1047`，[`CtorFoldSite::RobotRandomNo`]）。
+    /// 复用 [`Self::fold_login_player_ctor_draws`] 抽这 5 抽 ⇒ 第 5 抽仍落在
+    /// `ctor_fold.rs:619` 的同一抽数点（配对表 `ctor.play_random_no` 的 Rust 锚），
+    /// 前 4 抽仍落 `entity.rs` 的 `BaseAnimalCtorDraws::draw`；账本按 oracle 站点重建。
     fn fold_sites(&mut self, sites: &[CtorFoldSite]) -> CtorFoldLedger {
+        let robots = sites
+            .iter()
+            .filter(|&&site| site == CtorFoldSite::RobotObject)
+            .count();
         let mut ledger = CtorFoldLedger {
             batch: CtorDrawBatch::Startup,
-            entries: Vec::with_capacity(sites.len() * CTOR_FOLD_DRAWS_PER_SITE),
+            entries: Vec::with_capacity(sites.len() * CTOR_FOLD_DRAWS_PER_SITE + robots),
         };
         for &site in sites {
-            let d = BaseAnimalCtorDraws::draw(&mut self.rng);
-            // `result` 与原值互逆：第 2 项 oracle 是 `Random(2000) + 2000`（`BaseObject.cs:441`），
-            // 而 `rng_trace` 记的是 `Random(2000)` 的**原值** ⇒ 这里减回偏移，保持两本账同列同值。
-            let results = [
-                i64::from(d.run_tick_delta),
-                i64::from(d.base_search_time - BASE_ANIMAL_CTOR_DRAW_MODS[1]),
-                i64::from(d.attack_tick_delta),
-                i64::from(d.walk_tick_delta),
-            ];
-            for (i, result) in results.into_iter().enumerate() {
-                ledger.entries.push(CtorFoldEntry {
+            if site == CtorFoldSite::RobotObject {
+                let d = self.fold_login_player_ctor_draws();
+                Self::push_base_animal_entries(
+                    &mut ledger.entries,
                     site,
+                    d.run_tick_delta,
+                    d.base_search_time - BASE_ANIMAL_CTOR_DRAW_MODS[1],
+                    d.attack_tick_delta,
+                    d.walk_tick_delta,
+                );
+                ledger.entries.push(CtorFoldEntry {
+                    site: CtorFoldSite::RobotRandomNo,
                     kind: CTOR_FOLD_DRAW_KIND,
-                    arg: i64::from(BASE_ANIMAL_CTOR_DRAW_MODS[i]),
-                    result,
+                    arg: i64::from(PLAYER_CTOR_RANDOM_NO_MOD),
+                    result: i64::from(d.random_no),
                 });
+                continue;
             }
+            let d = BaseAnimalCtorDraws::draw(&mut self.rng);
+            Self::push_base_animal_entries(
+                &mut ledger.entries,
+                site,
+                d.run_tick_delta,
+                d.base_search_time - BASE_ANIMAL_CTOR_DRAW_MODS[1],
+                d.attack_tick_delta,
+                d.walk_tick_delta,
+            );
         }
         ledger
+    }
+
+    /// 一组 ctor 公共链 4 抽 → 账本 4 条（`base_search` 传 `Random(2000)` 的**原值**，
+    /// 即已减回 `+2000` 偏移；`rng_trace` 同列同值）。
+    fn push_base_animal_entries(
+        entries: &mut Vec<CtorFoldEntry>,
+        site: CtorFoldSite,
+        run_tick: i32,
+        base_search: i32,
+        attack_tick: i32,
+        walk_tick: i32,
+    ) {
+        let results = [run_tick, base_search, attack_tick, walk_tick];
+        for (i, result) in results.into_iter().enumerate() {
+            entries.push(CtorFoldEntry {
+                site,
+                kind: CTOR_FOLD_DRAW_KIND,
+                arg: i64::from(BASE_ANIMAL_CTOR_DRAW_MODS[i]),
+                result: i64::from(result),
+            });
+        }
     }
 
     /// **登录批**：oracle `WorldServer.cs:242` `new PlayObject()` 的 **5 抽**（继承链顺序）。
@@ -595,7 +669,7 @@ mod tests {
     use super::*;
     use mir2_shared::rng::RandomNumber;
 
-    /// 计划 → 抽数次序：**每站点恒 4 抽、次序 = 计划序**（`arg` 列 = 模数表）。
+    /// 计划 → 抽数次序：**每站点 4 抽（RobotObject 另加第 5 抽）**、次序 = 计划序（`arg` 列 = 模数表）。
     #[test]
     fn plan_draws_four_per_site_in_plan_order() {
         let mut plan = CtorFoldPlan::new();
@@ -614,7 +688,7 @@ mod tests {
         let seg2 = world.fold_ctor_draws_load_map_info(&plan);
         let seg3 = world.fold_ctor_draws_load_map_quest(&plan);
 
-        assert_eq!(seg1.len(), 16, "段① 4 站点 × 4 抽");
+        assert_eq!(seg1.len(), 17, "段① = RobotObject 5 抽 + 3 孤儿 × 4 抽");
         assert!(seg2.is_empty(), "段② 无站点（0 个 CHECKQUEST）");
         assert_eq!(seg3.len(), 4, "段③ 1 站点 × 4 抽");
         let sites: Vec<CtorFoldSite> = seg1
@@ -633,8 +707,21 @@ mod tests {
                 CtorFoldSite::HiddenQManage,
             ]
         );
-        // `arg` 列恒为模数表（`1500/2000/3000/3000`，次序固定）。
-        for c in seg1.entries.as_chunks::<4>().0 {
+        // `arg` 列：RobotObject = 4 抽公共链 + 第 5 抽 999999；其余站点 = 模数表。
+        assert_eq!(
+            seg1.entries[..4].iter().map(|e| e.arg).collect::<Vec<_>>(),
+            vec![1500, 2000, 3000, 3000]
+        );
+        assert_eq!(
+            (
+                seg1.entries[4].site,
+                seg1.entries[4].arg,
+                seg1.entries[4].kind
+            ),
+            (CtorFoldSite::RobotRandomNo, 999_999, CTOR_FOLD_DRAW_KIND),
+            "RobotObject 第 5 抽 = PlayObject.cs:1047 Random(999999)（RandomNo）"
+        );
+        for c in seg1.entries[5..].as_chunks::<4>().0 {
             assert_eq!(
                 c.iter().map(|e| e.arg).collect::<Vec<_>>(),
                 vec![1500, 2000, 3000, 3000]
@@ -664,15 +751,19 @@ mod tests {
         let seg2 = world.fold_ctor_draws_load_map_info(&plan);
         let seg3 = world.fold_ctor_draws_load_map_quest(&plan);
 
-        // 独立流按**同一位置**重建期望：段①（`game_app_ctor` 站点 × 4）→ 屏障 A（1）→ 段②+段③。
+        // 独立流按**同一位置**重建期望：段①（站点 × 4，RobotObject 另加 999999）→ 屏障 A（1）
+        // → 段②+段③（均 4 抽/站点）。
         let mut exp = RandomNumber::with_seed(20240229);
-        let seg1_draws = plan.game_app_ctor.len() * CTOR_FOLD_DRAWS_PER_SITE;
-        let mut expected: Vec<i64> = BASE_ANIMAL_CTOR_DRAW_MODS
-            .iter()
-            .cycle()
-            .take(seg1_draws)
-            .map(|m| i64::from(exp.random_below(*m)))
-            .collect();
+        let mut expected: Vec<i64> = Vec::new();
+        for &site in &plan.game_app_ctor {
+            for m in BASE_ANIMAL_CTOR_DRAW_MODS {
+                expected.push(i64::from(exp.random_below(m)));
+            }
+            if site == CtorFoldSite::RobotObject {
+                expected.push(i64::from(exp.random_below(PLAYER_CTOR_RANDOM_NO_MOD)));
+            }
+        }
+        let seg1_draws = expected.len();
         let expected_barrier_a = i64::from(exp.random_below(CTOR_FOLD_BARRIER_A_MOD as i32));
         expected.push(expected_barrier_a);
         expected.extend(
@@ -754,8 +845,8 @@ mod tests {
         minus.push_robot_objects(1);
         // ← 少 push 三只孤儿商人
 
-        assert_eq!(plan.total_draws(), 16);
-        assert_eq!(minus.total_draws(), 4);
+        assert_eq!(plan.total_draws(), 17);
+        assert_eq!(minus.total_draws(), 5);
 
         let run = |p: &CtorFoldPlan| {
             let mut w = World::with_maps(vec![(8, 8)]);
@@ -781,7 +872,7 @@ mod tests {
         plan.push_robot_objects(1);
         plan.push_barrier_a();
 
-        // 正确位置：段①（4 抽）→ 屏障 A（1 抽）→ 段②…
+        // 正确位置：段①（5 抽）→ 屏障 A（1 抽）→ 段②…
         let mut w1 = World::with_maps(vec![(8, 8)]);
         w1.rng = RandomNumber::with_seed(99);
         let seg1 = w1.fold_ctor_draws_game_app_ctor(&plan);
@@ -845,12 +936,12 @@ mod tests {
         assert_eq!(CTOR_FOLD_BARRIER_A_DRAWS, 1, "屏障 A 是 1 抽");
         // 屏障 A 只在 `barrier_a` 段 ⇒ 不进 ctor 链计数。
         assert_eq!(plan.barrier_a, vec![CtorFoldSite::BarrierAItemNumber]);
-        assert_eq!(plan.ctor_chain_draws(), 4);
-        assert_eq!(plan.total_draws(), 5);
+        assert_eq!(plan.ctor_chain_draws(), 5);
+        assert_eq!(plan.total_draws(), 6);
     }
 
     /// **改坏必红（漏抽屏障 A）**：计划里不 push 屏障 A ⇒ 其后的抽数（段② 首抽 = `Random(1500)`）
-    /// 与 oracle 位置差 1（同种子下两值不同）⇒ 账本自第 17 条起分歧（部署件段① = 16 抽）。
+    /// 与 oracle 位置差 1（同种子下两值不同）⇒ 账本自第 18 条起分歧（部署件段① = 17 抽）。
     #[test]
     fn dropping_barrier_a_shifts_the_following_draws() {
         let mut with = CtorFoldPlan::new();
@@ -870,23 +961,28 @@ mod tests {
         };
         let (n1, b1, first_with) = run(&with);
         let (n2, b2, first_without) = run(&without);
-        assert_eq!((n1, n2), (16, 16), "段① 不受影响（4 站点 × 4 抽）");
+        assert_eq!(
+            (n1, n2),
+            (17, 17),
+            "段① 不受影响（RobotObject 5 抽 + 3 孤儿 × 4 抽）"
+        );
         assert_eq!((b1, b2), (1, 0), "屏障 A 的条数随计划变");
         assert_ne!(
             first_with, first_without,
-            "漏抽屏障 A ⇒ 其后的抽数整体错位（段① 16 抽之后的第 17 条起分歧）"
+            "漏抽屏障 A ⇒ 其后的抽数整体错位（段① 17 抽之后的第 18 条起分歧）"
         );
     }
 
-    /// **行数 × 4 而非常量**：`Robot.txt` 1 行 → 2 行 ⇒ 头部 4 抽变 8 抽。
+    /// **行数 × 5 而非常量**：`Robot.txt` 1 行 → 2 行 ⇒ 头部 5 抽变 10 抽
+    /// （`RobotObject : PlayObject` ⇒ 每行 4 抽公共链 + 1 抽 `RandomNo`）。
     #[test]
-    fn robot_line_count_is_multiplied_by_four() {
+    fn robot_line_count_is_multiplied_by_five() {
         let mut p1 = CtorFoldPlan::new();
         p1.push_robot_objects(1);
         let mut p2 = CtorFoldPlan::new();
         p2.push_robot_objects(2);
-        assert_eq!(p1.total_draws(), 4);
-        assert_eq!(p2.total_draws(), 8, "行数 × 4，不是常量 4");
+        assert_eq!(p1.total_draws(), 5);
+        assert_eq!(p2.total_draws(), 10, "行数 × 5，不是常量 4");
     }
 
     /// **登录批恰 5 抽、次序 = oracle 继承链**（卡 `openmir2-player-ctor-rng-order` A4）：
@@ -965,7 +1061,11 @@ mod tests {
         plan.push_orphan_merchants();
         let startup = w.fold_ctor_draws_game_app_ctor(&plan);
         assert_eq!(startup.batch, CtorDrawBatch::Startup);
-        assert_eq!(startup.len(), 16, "段① = 4 站点 × 4 抽 = 16 条");
+        assert_eq!(
+            startup.len(),
+            17,
+            "段① = RobotObject 5 抽 + 3 孤儿 × 4 抽 = 17 条"
+        );
 
         let login1 = w.fold_login_player_ctor_draws();
         let login2 = w.fold_login_player_ctor_draws();
@@ -974,11 +1074,14 @@ mod tests {
         assert_eq!(login1.ledger.len(), 5);
         assert_eq!(login2.ledger.len(), 5);
 
-        // 同种子回放：`draw` 每次 = 1 站点（4 抽）⇒ 段① 4 次 draw，随后 login1/login2 各 4+1 抽。
+        // 同种子回放：段① = RobotObject 5 抽（4 抽公共链 + RandomNo）+ 3 孤儿 × 4 抽，
+        // 随后 login1/login2 各 4+1 抽。
         let sites = plan.game_app_ctor.len();
         assert_eq!(sites, 4);
         let mut refr = RandomNumber::with_seed(9);
-        for _ in 0..sites {
+        let _ = BaseAnimalCtorDraws::draw(&mut refr);
+        let _ = refr.random_below(PLAYER_CTOR_RANDOM_NO_MOD); // RobotObject 第 5 抽（`RandomNo`）
+        for _ in 0..sites - 1 {
             let _ = BaseAnimalCtorDraws::draw(&mut refr);
         }
         let rd1 = BaseAnimalCtorDraws::draw(&mut refr);
