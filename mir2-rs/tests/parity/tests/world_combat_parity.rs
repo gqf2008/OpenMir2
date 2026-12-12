@@ -292,3 +292,31 @@ fn combat_hit_same_screen_damage_matches_csharp() {
         "同屏怪物必须出现在 hero 的可见集里（vis 目标 2）: {golden}"
     );
 }
+
+/// K7-② 必中 + 必伤害（配装口径的 world 夹具）：HitPoint=1 / SPEED=1 使命中骰必过（RandomByte(1)=0），
+/// DC=MakeWord(30,30) 对 AC=MakeWord(10,14)（随机护甲 ∈ [10,23]）⇒ 每击伤害 ∈ [7,20]，恒 > 0。
+/// 若命中骰被跳过或护甲公式回退成"减 AC"，`atk` 行的 hp_after 会变 ⇒ 本牙红。
+#[test]
+fn combat_strike_guaranteed_hit_and_damage_matches_csharp() {
+    assert_golden_matches("combat_strike.json");
+    let golden = std::fs::read_to_string(world_dir().join("golden/combat_strike.txt")).unwrap();
+    let mut prev = 500_i32;
+    let mut n = 0;
+    for l in golden.lines().filter(|l| l.starts_with("atk ")) {
+        let f: Vec<i32> = l["atk ".len()..]
+            .split_whitespace()
+            .map(|t| t.parse().unwrap())
+            .collect();
+        assert_eq!((f[0], f[1], f[2]), (1, 2, 30), "攻击力恒 30（DC=30,30）");
+        let damage = prev - f[3];
+        assert!(
+            (7..=20).contains(&damage),
+            "必伤害口径：护甲 ∈ [10,23] ⇒ 每击伤害 ∈ [7,20]，实际 {damage}（hp {prev}→{}）",
+            f[3]
+        );
+        prev = f[3];
+        n += 1;
+    }
+    assert_eq!(n, 3, "夹具必须真出 3 次攻击结算: {golden}");
+    assert!(prev < 500, "三次必伤害后目标 HP 必须下降");
+}
