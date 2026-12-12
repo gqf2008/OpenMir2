@@ -3,7 +3,7 @@
 - 窗口：11:58–12:30（放行单 master rev `cd356ec6d96aac4a70e4a3a1e3facd780b704744` 实测；硬收 12:35）
 - 旧件：**b47d005a5 的原始字节未冻结**（旧 stack `E:\...\worker-83\...\mir2-server.exe` sha256 `bc9857bc…` 已不存在；旧 BotSrv 构建全盘未找到）。经 opc-b9「放行 A」：**从 b47d 树重建**，标注「重建件（源树 b47d005a5，非原始字节）」。
 - 重建：
-  - rustc = `rustc 1.99.0`（RUSTUP_TOOLCHAIN=1.99.0-x86_64-pc-windows-gnu；cargo 1.99.0）；debug profile（复刻旧 `SERVER_EXE_BUILD Debug-Fallback`）
+  - **构建用 1.99.0（stable-x86_64-pc-windows-msvc，证据：`E:/target-b7-b47d/.rustc_info.json` 11:59:49 记录 `host: x86_64-pc-windows-msvc` + sysroot `E:\caches\.rustup	oolchains\stable-x86_64-pc-windows-msvc`，二进制内嵌 sysroot 同路径）；环境默认 rustc 1.98.1（gnu，preflight/rebuilt-artifacts 的事后读数；rustc-used.txt 为 12:09 事后读数，不代表构建时选择）**；cargo 1.99.0；debug profile（复刻旧 `SERVER_EXE_BUILD Debug-Fallback`）
   - mir2-server.exe sha256 `9e6c44e4b56a8679ff9431f9b21f6adee37a1287e96616c1c960561e4317cf54`（E:/target-b7-b47d/debug/）
   - dotnet 9.0.313；BotSrv.exe sha256 `b34aab43…`、BotSrv.dll sha256 `af1524b8…`，DLL 版本 `1.0.0+b47d005a59d03a1fd4ca6cded2509ec4f519cfd8`
   - 源树 worktree：E:/UserFleet/b7-b47d-build（b47d005a5，detached）
@@ -36,11 +36,11 @@ RUN 3：`连接=200 distinct_sid=199 重复组=1；进世界=200；自身帧 200
 
 - **整批丢失 0/3 复现**（旧归档基线 20 无自身帧含 3 错投；重建件三次分别 1/1/0 单例无自身帧、错投 0）。
 - 单例 loadbot79/loadbot124 未归层（本轮无 MISDELIVER 插桩日志），属非整批单点，不构成 17 条现象的复现。
-- 条件差异：①重建件非原始字节、rustc 1.99.0（旧构建工具链未记录）；②run1/run2 连接数 225/228 > 200（登录重试/重连），run3 恰为 200；③旧轮 probe_sent=9923，本三轮 probe_sent=0（动作探针未发，不影响 SM_LOGON 自身帧判据）。
+- 条件差异：①重建件非原始字节、构建工具链 1.99.0 stable-msvc（旧构建工具链未记录）；②run1/run2 连接数 225/228 > 200、run3 恰为 200——多出的 25/28 条连接均**未进入世界**（「进世界」恰 200 行），是同一批 bot 的登录重试/重连，按 chr 逐个 join 的自身帧判定不受影响，**不改变 0/3 结论**；③旧轮 probe_sent=9923，本三轮 probe_sent=0（动作探针未发，不影响 SM_LOGON 自身帧判据）。
 
 ## 产物 sha256
 
-见 `artifacts.sha256.txt`（report.json×3、bots.log×3、6 个 stack 日志、analyze_b7.py）。report.json：
+清单 `artifacts.sha256.txt` **于收栈落盘之后重新生成**（生成时点见文件首行 `# generated_at`；此前 12:09:35 版早于 db-srv/game-svr/login-srv `.out.log` 落盘 12:09:36–37，三件不符，已作废）。`sha256sum -c artifacts.sha256.txt` 全量通过（原文见 `artifacts-check.txt`）。覆盖：report.json×3、bots.log×3、6 个 stack 日志、analyze_b7.py。report.json：
 `run-1 dfd3f5d5…`、`run-2 e6f552c7…`、`run-3 0dbedc1d…`。
 
 ## 残留物
