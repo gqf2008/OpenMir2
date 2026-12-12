@@ -242,3 +242,53 @@ fn redcheck_hit_point_zero_branch_consumes_no_rng() {
         "红检失效：稻草人 hit_point 0→5 后整份输出没变"
     );
 }
+
+/// ───────── 卡 B6 离线批（openmir2-48）：K7 攻击判定夹具 ─────────
+///
+/// 三个场景共用本比较器：与 C# `WorldGolden` 逐行一致 + 各自的语义牙（见下）。
+fn assert_golden_matches(name: &str) {
+    let mine = run_scenario(name);
+    let golden = std::fs::read_to_string(world_dir().join("golden").join(name.replace(".json", ".txt")))
+        .unwrap();
+    if mine != golden {
+        for (i, (a, b)) in mine.lines().zip(golden.lines()).enumerate() {
+            if a != b {
+                panic!(
+                    "{name} 与 C# oracle 不一致，首个差异在第 {} 行:\n  rust  = {a}\n  csharp= {b}",
+                    i + 1
+                );
+            }
+        }
+        panic!(
+            "{name} 行数不一致: rust={} csharp={}",
+            mine.lines().count(),
+            golden.lines().count()
+        );
+    }
+}
+
+/// K7-① 同屏怪物 + 伤害：目标 HitPoint=0 ⇒ 不掷命中骰（整段跳过）；AC=Lo=Hi=1 ⇒ 随机护甲恒 1；
+/// 玩家 DC=MakeWord(20,20) ⇒ 攻击力恒 20 ⇒ 每击伤害恒 19。三击后 HP 100→81→62→43，不许闪避。
+#[test]
+fn combat_hit_same_screen_damage_matches_csharp() {
+    assert_golden_matches("combat_hit.json");
+    let golden = std::fs::read_to_string(world_dir().join("golden/combat_hit.txt")).unwrap();
+    let atks: Vec<(i32, i32, i32, i32)> = golden
+        .lines()
+        .filter_map(|l| l.strip_prefix("atk "))
+        .map(|rest| {
+            let f: Vec<i32> = rest.split_whitespace().map(|t| t.parse().unwrap()).collect();
+            (f[0], f[1], f[2], f[3])
+        })
+        .collect();
+    assert_eq!(atks.len(), 3, "夹具必须真出 3 次攻击结算: {golden}");
+    assert_eq!(
+        atks.iter().map(|a| (a.0, a.1, a.2, a.3)).collect::<Vec<_>>(),
+        vec![(1, 2, 20, 81), (1, 2, 20, 62), (1, 2, 20, 43)],
+        "必中（HitPoint=0 跳骰）+ 必伤害（护甲恒 1）：每击 20-1=19"
+    );
+    assert!(
+        golden.lines().any(|l| l.starts_with("ent 1 ") && l.contains(" 2:")),
+        "同屏怪物必须出现在 hero 的可见集里（vis 目标 2）: {golden}"
+    );
+}
