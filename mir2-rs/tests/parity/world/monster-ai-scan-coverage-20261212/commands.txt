@@ -1,0 +1,20 @@
+# raw checks (2026-12-12, wt-b6-f1)
+
+c3c3a669ed3bf5e7dd99328554a7672f78d0372eff17c9710b5c82c3655917a0 *mir2-rs/crates/world-bevy/src/monai.rs
+bf0c50b8b6134a79c2a51a0cc61938e63ff2fdcd1f282809c53f25a94b5414a4 *mir2-rs/tests/parity/csharp/WorldGolden/Program.cs
+b362a37f74d646c59105e7de6fad7c0649ff48afebf221031f8977123a956aa5 *mir2-rs/tests/parity/csharp/WorldGolden/Stubs.cs
+f02185b0b7f05ccbce380ea5143a926d39491679c2f449eebedaf7c3f9055270 *mir2-rs/bins/game-svr/src/simmonsterai_bench.rs
+
+--- gate/test anchors（monai.rs）
+9930:    fn monster_attack_target_gates_on_interval_and_records_attack() {
+10251:    fn invisible_monster_runs_once_per_three_passes() {
+10267:    fn zero_interval_runs_every_pass() {
+10287:    fn visible_monster_ignores_interval_gate() {
+
+--- golden AI contract quotes
+//      本夹具与 parity 驱动同样**不启用怪物 AI** ⇒ 投递队列不消费（与 Rust 侧
+//      `World::tick` + `ai_enabled=false` 逐字节一致）。
+        /// 本夹具与世界侧 parity 驱动一样**不启用怪物 AI / 不消费**消息；队列保留为语义证据。
+**关键设计（缺省关闭）**：`World` 新增私有的 `ai_enabled`（缺省 `false`），`enable_monster_ai()` 开启，
+`monster_ai_enabled()` 读取。理由：`tests/parity/world/scenarios/*.json` 的 golden 是
+- 合成 golden（`tests/parity/world/scenarios/*.json`）**不含**该线程 ⇒ 本片保持 `ai_enabled` 缺省 false；

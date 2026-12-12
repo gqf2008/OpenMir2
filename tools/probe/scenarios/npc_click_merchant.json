@@ -1,0 +1,24 @@
+{
+  "name": "npc_click_merchant",
+  "description": "确定性 discovery：placement 钉死铁器店 map 0103 (19,19)——「卫家店」(19,18) 的正南邻格，按**名字**点它（`click_npc: name:卫家店`），收 `SM_MERCHANTSAY(643)`/`SM_SYSMESSAGE(100)` 即成功。0 等待、不依赖 RNG：`name:` 按可见对象 ShowName 唯一命中，不要求任何转身/外观帧次序（`auto:last_turn` 在 0103 也能靠进图外观帧取到卫家店，但 `name:` 还额外排除了「多命中/无命中」的静默歧义）。离线机判依据：0103.map 两侧逐字节同源、本格 walkable（bk=0/fr=3722，card_window.read_map_cell 实测）；0103 全图唯一 actor = 卫家店（MerChant.txt:26；Npcs.txt 无 0103 行；MonGen.txt 0103 零行）⇒ discovery 点出的 643.recog 必然是卫家店。用途：作为 npc_click.json 的场景级 discovery（卡 openmir2-world-ecs-s4d3-p6a-modules 的 collector 后续；W-A Phase 1 封存根因=出生点附近只有怪物）。",
+  "placement": {
+    "map": "0103",
+    "x": 19,
+    "y": 19,
+    "note": "卫家店 (19,18) 的正南邻格；MapInfo.txt:293 [0103 铁器店] FIGHT（服务器号 0）。起栈前 placement 校验会重验本格。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:卫家店",
+      "note": "按名字唯一命中固定 NPC；无命中/多命中都 fail-closed，绝不回落到 auto:last_turn"
+    },
+    {
+      "wait_for": [
+        643,
+        100
+      ],
+      "timeout_ms": 5000,
+      "note": "643 = 点击应答面板（NPC 应答点击才发）；100 = 脚本/GMEXECUTE 回执。任一到达即 discovery 成功"
+    }
+  ]
+}

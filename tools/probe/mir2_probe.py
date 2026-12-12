@@ -1020,7 +1020,8 @@ def load_scenario(path):
     # 仍能被 --check-scenario / 真跑加载（否则会被下面的 unknown key 拒绝）。
     _need_keys(data, "scenario", required=("name", "steps"),
                optional=("description", "params", "required", "computed",
-                         "placement", "blocked", "requires", "inventory", "assets"))
+                         "placement", "discovery", "blocked", "requires", "inventory",
+                         "assets"))
     if not isinstance(data["name"], str) or not data["name"]:
         raise ScenarioError("scenario.name must be a non-empty string")
     params = data.get("params") or {}
@@ -1039,6 +1040,7 @@ def load_scenario(path):
         if dup:
             raise ScenarioError("scenario.required has duplicates: %s" % dup)
     _check_placement(data.get("placement"))
+    _check_discovery(data.get("discovery"))
     _check_blocked(data.get("blocked"))
     _check_requires(data.get("requires"))
     _check_inventory(data.get("inventory"))
@@ -1073,6 +1075,31 @@ def _check_placement(pl):
     print("note: scenario.placement 声明了 map=%s x=%s y=%s，但**本驱动器不预置位**"
           "（由 tools/conformance/card_window.py 在起栈前改测试库完成）"
           % (pl["map"], pl["x"], pl["y"]), file=sys.stderr)
+
+
+def _check_discovery(decl):
+    """`scenario.discovery` 的**形状**校验（本驱动器不做发现，只负责别让坏声明溜过去）。
+
+    语义：场景可以声明发现阶段该用哪个采集场景（确定性 `name:` 寻址），由
+    `tools/conformance/card_window.py` 的采集器采用（卡
+    `openmir2-world-ecs-s4d3-p6a-modules` 的 collector 后续）。形状（与 card_window.py
+    的 `scenario_discovery()` 同口径，两处各自 fail-closed）::
+
+        "discovery": {"scenario": "<repo 相对/绝对路径>", "note": "<可选 str>"}
+
+    本驱动器**不解析路径、不校验文件存在**（发现由窗口工具跑）；只做形状校验并提示
+    「本驱动器不使用它」——避免有人直接跑 probe 就以为声明生效。
+    """
+    if decl is None:
+        return
+    _need_keys(decl, "scenario.discovery", required=("scenario",), optional=("note",))
+    if not isinstance(decl["scenario"], str) or not decl["scenario"].strip():
+        raise ScenarioError("scenario.discovery.scenario must be a non-empty string")
+    if decl.get("note") is not None and not isinstance(decl["note"], str):
+        raise ScenarioError("scenario.discovery.note must be a string")
+    print("note: scenario.discovery 声明了采集场景 %s，但**本驱动器不使用它**"
+          "（由 tools/conformance/card_window.py 的 discovery 阶段采用）"
+          % decl["scenario"], file=sys.stderr)
 
 
 def _check_blocked(bl):
@@ -3889,6 +3916,50 @@ def _selftest_scenarios():
             continue
         raise AssertionError("bad send accepted: %r" % (bad,))
     return len(paths)
+
+
+def _selftest_scenario_discovery():
+    """`scenario.discovery` 形状校验的牙（collector 后续，卡 …p6a-modules）。"""
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="mir2probe-discdecl-")
+    path = os.path.join(tmp, "scen.json")
+    good = {"name": "selftest_discovery", "steps": [{"wait_for": 100}],
+            "discovery": {"scenario": "tools/probe/scenarios/npc_click_merchant.json",
+                          "note": "x"}}
+
+    def _load(body):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(body, f)
+        return load_scenario(path)
+
+    try:
+        d = _load(good)
+        assert d["discovery"]["scenario"].endswith("npc_click_merchant.json"), d
+        # 真实场景：npc_click.json 必须真带 declaration（删掉声明这条就红）
+        real = load_scenario(os.path.join(SCENARIO_DIR, "npc_click.json"))
+        assert isinstance(real.get("discovery"), dict) and str(
+            real["discovery"].get("scenario") or "").endswith("npc_click_merchant.json"), \
+            real.get("discovery")
+        bad_cases = [
+            ({"discovery": {"scenario": "x", "bogus": 1}}, "unknown"),
+            ({"discovery": "x"}, "object"),
+            ({"discovery": {"scenario": ""}}, "non-empty"),
+            ({"discovery": {"scenario": "x", "note": 1}}, "note"),
+        ]
+        for body, needle in bad_cases:
+            err = None
+            try:
+                _load(dict(good, **body))
+            except ScenarioError as ex:
+                err = str(ex)
+            assert err is not None, "accepted bad discovery decl: %r" % (body,)
+            assert needle in err, (needle, err)
+        return "discovery 声明 1 正 + 4 负（未知键/非对象/空串/note 类型）+ 真实场景"
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def _selftest_helpers():
@@ -7116,7 +7187,20 @@ def _selftest_discovery_addressing():
     def say_frame(actor):
         return build_s2c_frame(actor, SM_MERCHANTSAY, 0, 0, 0, b"")
 
-    def run_doc(path, chunks, late=()):
+    class _ClickGatedSock(_FakeSock):
+        """sendall 之后才放出 `after_send` 块（模拟「点击后才到的应答帧」）。"""
+
+        def __init__(self, chunks, after_send):
+            super().__init__(chunks)
+            self._after_send = list(after_send or [])
+
+        def sendall(self, data):
+            super().sendall(data)
+            if self._after_send:
+                self.chunks.extend(self._after_send)
+                self._after_send = []
+
+    def run_doc(path, chunks, late=(), after_send=()):
         with open(path, "r", encoding="utf-8") as fh:
             doc = json.load(fh)
         plans, _ = expand_scenario(doc, {})
@@ -7124,9 +7208,9 @@ def _selftest_discovery_addressing():
         run = Run(_argparse.Namespace(out=tmpd, no_auto_handshake=True, timeout_ms=200))
         conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
         conn.phase = "gamegate"
-        conn.sock = _FakeSock(list(chunks))
+        conn.sock = _ClickGatedSock(list(chunks), after_send)
         conn.pump(100)
-        conn.sock.chunks.extend(late)   # 点击**之后**才到的应答帧（wait_for 只认 after 之后的帧）
+        conn.sock.chunks.extend(late)   # 点击**之前**就排队的帧（wait_for 只认 after 之后的帧）
         return run, conn, tmpd, plans
 
     king_path = os.path.join("tools", "probe", "scenarios", "npc_click_king.json")
@@ -7712,6 +7796,7 @@ def run_selftest():
     check("scenario-requires", _selftest_scenario_requires)
     check("scenario-inventory", _selftest_scenario_inventory)
     check("scenario-assets", _selftest_scenario_assets)
+    check("scenario-discovery", _selftest_scenario_discovery)
     check("dsl-eat-additems", _selftest_eat_additems)
     check("dsl-dlg-select-any", _selftest_dlg_select_any)
     check("dsl-newchr", _selftest_newchr)

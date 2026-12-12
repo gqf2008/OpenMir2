@@ -41,6 +41,9 @@
 * `unmatched`：不命中任何配对（**设计表缺口**，必须补表或补白名单，不许静默）。
 
 `absent` 与 `unmatched` 分开报：前者是「跑的场景没走到」，后者是「映射没定义」。
+**fail-closed 守卫**：某配对一侧有行、另一侧 0 行时，先怀疑**锚漂移**（站点正则
+行号随代码移动失效），判 `anchor_unresolved`（rc=2 装置红），不按产品缺失判；
+只有 `EXPECTED_ABSENT` 登记过并有证据的 (pid, side) 例外。两侧都 0 行不触发。
 **标记行**：`ISOLATE_ATTACK <seed> isolate_sites=<path>`（C# 隔离口径，`StartupHook.cs:303`
 写在同 log）是**已知**标记，跳过并记入 `markers`；**未知非 int 首行 rc=2**（fail-closed，
 不静默吞坏行）。
@@ -53,7 +56,8 @@ python -I -B rng_crossside_align.py --selftest [--verbose]
 python -I -B rng_crossside_align.py --list-pairs
 ```
 
-退出码：0 ALIGNED；1 NOT_ALIGNED；2 输入不可比 / 用法错；--selftest：0 全过，1 有用例失败。
+退出码：0 ALIGNED；1 NOT_ALIGNED；2 输入不可比 / **锚漂移 anchor_unresolved** / 用法错；
+--selftest：0 全过，1 有用例失败。
 """
 
 from __future__ import annotations
@@ -75,8 +79,8 @@ PAIRS = [
     dict(
         pid="startup.item_number", group="startup", kind="exact",
         csharp=[r"ServerConf\.LoadConfig@ServerConf\.cs:114"],
-        rust=[r"bins/game-svr/src/lib\.rs:42984"],
-        evidence="ServerConf.cs:114 Random(10000) / lib.rs:42984 fold_ctor_draw_item_number_barrier_a（#[track_caller]）",
+        rust=[r"bins/game-svr/src/lib\.rs:43949"],
+        evidence="ServerConf.cs:114 Random(10000) / lib.rs:43949 fold_ctor_draw_item_number_barrier_a（#[track_caller]）",
         note="启动期 ItemNumber += Random(10000)，两侧各 1 抽",
     ),
     # ---- spawn：InitializeMonster 线程分片 --------------------------------
@@ -162,8 +166,8 @@ PAIRS = [
     dict(
         pid="spawn.create.wolf_meat", group="spawn", kind="exact",
         csharp=[r"CreateMonster@WorldServer\.MonGen\.cs:547"],
-        rust=[r"bins/game-svr/src/mongen\.rs:466"],
-        evidence="站点 MonGen.cs:547（调用在 :550）Random(8000)+8000（AnimalWolf）/ bins mongen.rs:466",
+        rust=[r"bins/game-svr/src/mongen\.rs:451"],
+        evidence="站点 MonGen.cs:547（调用在 :550）Random(8000)+8000（AnimalWolf）/ bins mongen.rs:451",
         note="",
     ),
     dict(
@@ -271,22 +275,22 @@ PAIRS = [
     dict(
         pid="merchant.turn_gate", group="merchant", kind="twin",
         csharp=[r"Merchant\.Run@Merchant\.cs:132"],
-        rust=[r"crates/world-bevy/src/merchant\.rs:1603", r"crates/world-bevy/src/npc\.rs:595"],
-        evidence="Merchant.cs:132 Random(50) / merchant.rs:1603（可移动商人）+ npc.rs:595（固定 NPC 等价体）",
+        rust=[r"crates/world-bevy/src/merchant\.rs:1602", r"crates/world-bevy/src/npc\.rs:595"],
+        evidence="Merchant.cs:132 Random(50) / merchant.rs:1602（可移动商人）+ npc.rs:595（固定 NPC 等价体）",
         note="oracle 一个 Run 覆盖两类商人；Rust 按实体族拆两处 ⇒ twin（比多重集）",
     ),
     dict(
         pid="merchant.turn_dir", group="merchant", kind="twin",
         csharp=[r"Merchant\.Run@Merchant\.cs:134"],
-        rust=[r"crates/world-bevy/src/merchant\.rs:1604", r"crates/world-bevy/src/npc\.rs:596"],
-        evidence="Merchant.cs:134 RandomByte(8) / merchant.rs:1604 + npc.rs:596",
+        rust=[r"crates/world-bevy/src/merchant\.rs:1603", r"crates/world-bevy/src/npc\.rs:596"],
+        evidence="Merchant.cs:134 RandomByte(8) / merchant.rs:1603 + npc.rs:596",
         note="",
     ),
     dict(
         pid="merchant.hit_gate", group="merchant", kind="twin",
         csharp=[r"Merchant\.Run@Merchant\.cs:138"],
-        rust=[r"crates/world-bevy/src/merchant\.rs:1613", r"crates/world-bevy/src/npc\.rs:601"],
-        evidence="Merchant.cs:138 Random(50) / merchant.rs:1613 + npc.rs:601",
+        rust=[r"crates/world-bevy/src/merchant\.rs:1612", r"crates/world-bevy/src/npc\.rs:601"],
+        evidence="Merchant.cs:138 Random(50) / merchant.rs:1612 + npc.rs:601",
         note="",
     ),
     # ---- npc_ai ----------------------------------------------------------
@@ -468,15 +472,15 @@ PAIRS = [
     dict(
         pid="butch.item_leathery", group="player_run", kind="exact",
         csharp=[r"ClientGetButchItem@PlayObject\.Operate\.cs:722"],
-        rust=[r"crates/world-bevy/src/world\.rs:14189"],
-        evidence="PlayObject.Operate.cs:722 Random(16)+5 / world.rs:14189",
+        rust=[r"crates/world-bevy/src/world\.rs:14381"],
+        evidence="PlayObject.Operate.cs:722 Random(16)+5 / world.rs:14381",
         note="屠宰尸体：BodyLeathery 扣减（第 1 抽）",
     ),
     dict(
         pid="butch.meat_quality", group="player_run", kind="exact",
         csharp=[r"ClientGetButchItem@PlayObject\.Operate\.cs:723"],
-        rust=[r"crates/world-bevy/src/world\.rs:14190"],
-        evidence="PlayObject.Operate.cs:723 Random(201)+100 / world.rs:14190",
+        rust=[r"crates/world-bevy/src/world\.rs:14382"],
+        evidence="PlayObject.Operate.cs:723 Random(201)+100 / world.rs:14382",
         note="屠宰尸体：MeatQuality 扣减（第 2 抽）",
     ),
     dict(
@@ -494,6 +498,25 @@ PAIRS = [
         note="gm_batch 场景补表",
     ),
 ]
+
+
+# ---------------------------------------------------------------------------
+# 已知非对称缺失（**产品事实**，不是锚失效）
+# ---------------------------------------------------------------------------
+# fail-closed 守卫：某配对一侧有行、另一侧 0 行 ⇒ 默认判 `anchor_unresolved`
+#（装置红，rc=2），因为最常见的原因是站点正则里的行号随代码移动漂移、匹配静默失效。
+# 只有这里登记过的 (pid, side) 才允许单侧 0 行而不触发装置红 —— 每条都必须带
+# 代码/窗口证据；新增条目先在本卡落证据评论，**不许**为了把红变绿现场加。
+EXPECTED_ABSENT = {
+    ("mine.mine_count", "csharp"): (
+        "oracle 矿事件 ctor 字面臂全死（AddToMapMineEvent 恒 false）⇒ C# 0 抽；"
+        "Rust stone_mine.rs:289 意图臂每 200ms 1 抽。"
+        "证据：docs/issues/openmir2-mining.md；W3 窗口 csharp 0 行 / rust 3516 行"
+    ),
+    ("mine.add_stone_count", "csharp"): (
+        "同上（stone_mine.rs:290 第二抽）；证据同 mine.mine_count"
+    ),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -805,6 +828,40 @@ def compare_traces(cs, rs, pairs=None, mode="structure"):
     # ---- structure 模式：站点级映射 + 每对描述符序列 ----
     cs_rows_by_pair = index_rows(cs, "csharp", pairs)
     rs_rows_by_pair = index_rows(rs, "rust", pairs)
+
+    # 装置红守卫：一侧有行、另一侧 0 行 ⇒ 先怀疑锚漂移（正则行号失效），判
+    # `anchor_unresolved`（rc=2），**不**评成产品缺失。EXPECTED_ABSENT 登记过的
+    # (pid, side) 例外（已用证据确认的产品事实）。两侧都 0 行属「场景未触发」，
+    # 不是锚漂移，不触发。
+    anchor_unresolved = []
+    expected_absent_hits = []
+    for p in pairs:
+        cs_rows = cs_rows_by_pair.get(p.pid, [])
+        rs_rows = rs_rows_by_pair.get(p.pid, [])
+        if bool(cs_rows) == bool(rs_rows):
+            continue
+        side = "rust" if cs_rows else "csharp"
+        trace = rs if side == "rust" else cs
+        other_rows = cs_rows if side == "rust" else rs_rows
+        if (p.pid, side) in EXPECTED_ABSENT:
+            expected_absent_hits.append({"pair": p.pid, "side": side,
+                                         "why": EXPECTED_ABSENT[(p.pid, side)]})
+            continue
+        anchor_unresolved.append({
+            "pair": p.pid,
+            "side": side,
+            "expected_regex": " | ".join(rx.pattern for rx in p.rx(side)),
+            "actual_hits": 0,
+            "other_side_hits": len(other_rows),
+            "searched_sites": len(trace.sites),
+            "stream": trace.path,
+            "hint": "核对 --list-pairs 的行号与当前源文件（代码移动后锚会漂移）",
+        })
+    if anchor_unresolved:
+        report["anchor_unresolved"] = anchor_unresolved
+    if expected_absent_hits:
+        report["expected_absent_hits"] = expected_absent_hits
+
     cs_site_class = {site: classify_site(site, "csharp", pairs, rs.sites) for site in cs.sites}
     rs_site_class = {site: classify_site(site, "rust", pairs, cs.sites) for site in rs.sites}
 
@@ -838,7 +895,13 @@ def compare_traces(cs, rs, pairs=None, mode="structure"):
             elif pr["reason"] == "count_delta":
                 report["reasons"].append("count_delta:%s(%d!=%d)" % (p.pid, pr["n_csharp"], pr["n_rust"]))
             elif pr["reason"] == "absent":
-                report["reasons"].append("pair_absent:%s" % p.pid)
+                anchor_side = next((u["side"] for u in anchor_unresolved
+                                    if u["pair"] == p.pid), None)
+                if anchor_side is not None:
+                    report["reasons"].append(
+                        "anchor_unresolved:%s:%s" % (p.pid, anchor_side))
+                else:
+                    report["reasons"].append("pair_absent:%s" % p.pid)
     report["pairs"] = pair_results
 
     for side in ("csharp", "rust"):
@@ -973,7 +1036,22 @@ def render_text(report, samples=5, out=sys.stdout):
         if st["first"]:
             w("  first divergence: %s\n" % json.dumps(st["first"], ensure_ascii=False))
 
-    w("\n[结论] %s\n" % report["verdict"])
+    if report.get("anchor_unresolved"):
+        w("\n[ANCHOR_UNRESOLVED — 装置红：配对锚可能已漂移]\n")
+        for u in report["anchor_unresolved"]:
+            w("  %s side=%s hits=%d/%d sites stream=%s\n" % (
+                u["pair"], u["side"], u["actual_hits"], u["searched_sites"], u["stream"]))
+            w("      expected: %s\n" % u["expected_regex"])
+            w("      %s\n" % u["hint"])
+        w("  处置：改锚后重跑；**不许**当作产品缺失。\n")
+    if report.get("expected_absent_hits"):
+        w("\n[EXPECTED_ABSENT — 已登记的产品事实，单侧 0 行不触发装置红]\n")
+        for u in report["expected_absent_hits"]:
+            w("  %s side=%s：%s\n" % (u["pair"], u["side"], u["why"]))
+
+    w("\n[结论] %s%s\n" % (
+        report["verdict"],
+        "（anchor_unresolved ⇒ rc=2 装置红）" if report.get("anchor_unresolved") else ""))
     if report["reasons"]:
         w("  原因（%d 条）：\n" % len(report["reasons"]))
         for r in report["reasons"]:
@@ -984,6 +1062,9 @@ def render_text(report, samples=5, out=sys.stdout):
 
 
 def verdict_rc(report):
+    # 装置红优先：锚漂移下「缺失」结论不可信，rc=2（不可比），不能混进 NOT_ALIGNED。
+    if report.get("anchor_unresolved"):
+        return 2
     return 0 if report["verdict"] == "ALIGNED" else 1
 
 
@@ -1044,7 +1125,8 @@ def selftest(verbose=False, out=sys.stdout):
     # 2. 红：twin 配对（一个 oracle 站点两套 Rust 实现）⇒ ambiguous。
     expect(
         "ambiguous_twin",
-        _trace_text([(1, "Next(max)", 50, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132")]),
+        _trace_text([(1, "Next(max)", 50, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132"),
+                     (2, "Next(max)", 50, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:134")]),
         _trace_text([(1, "Next(max)", 50, 0, "crates\\world-bevy\\src\\merchant.rs:1603"),
                      (2, "Next(max)", 50, 0, "crates\\world-bevy\\src\\npc.rs:595")]),
         1, "ambiguous_sites",
@@ -1066,12 +1148,13 @@ def selftest(verbose=False, out=sys.stdout):
         1, "descriptor_mismatch",
     )
 
-    # 5. 红：注册过但本次对侧没触发 ⇒ absent（不是静默 matched，也不是 unmatched）。
+    # 5. 红（装置）：配对在一侧有行、对侧 0 行 ⇒ anchor_unresolved/rc=2（fail-closed）；
+    #    不再判 pair_absent —— 单侧缺失先怀疑锚漂移，白名单见 EXPECTED_ABSENT。
     expect(
-        "absent_counterpart",
+        "absent_counterpart_is_anchor_red",
         _trace_text([(1, "Next(max)", 8, 0, dir_site_cs)]),
         _trace_text([(1, "Next(max)", 50, 0, "crates\\world-bevy\\src\\merchant.rs:1603")]),
-        1, "absent",
+        2, "anchor_unresolved:spawn.create.dir:rust",
     )
 
     # 6. 输入不可比：SEED_PROBE 不同 ⇒ rc=2（判不了，不是证伪）。
@@ -1139,9 +1222,9 @@ def selftest(verbose=False, out=sys.stdout):
         _trace_text([(1, "Next(max)", 50, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132"),
                      (2, "Next(max)", 50, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132"),
                      (3, "Next(max)", 51, 0, "GameSrv.Npc.Merchant.Run@Merchant.cs:132")]),
-        _trace_text([(1, "Next(max)", 50, 0, "crates/world-bevy/src/merchant.rs:1603"),
-                     (2, "Next(max)", 51, 0, "crates/world-bevy/src/merchant.rs:1603"),
-                     (3, "Next(max)", 51, 0, "crates/world-bevy/src/merchant.rs:1603")]),
+        _trace_text([(1, "Next(max)", 50, 0, "crates/world-bevy/src/merchant.rs:1602"),
+                     (2, "Next(max)", 51, 0, "crates/world-bevy/src/merchant.rs:1602"),
+                     (3, "Next(max)", 51, 0, "crates/world-bevy/src/merchant.rs:1602")]),
         1, "count_delta",
     )
 
@@ -1198,6 +1281,37 @@ def selftest(verbose=False, out=sys.stdout):
         + "ISOLATE_ATTACK" + chr(10),
         _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)]),
         0,
+    )
+
+    # 19. 红（装置）：Rust 侧 dir 站点行号漂移 ⇒ anchor_unresolved，rc=2（不是 rc=1）。
+    expect(
+        "anchor_unresolved_rust_line_drift",
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_cs), (2, "Next(max)", 8, 5, dir_site_cs)]),
+        _trace_text([(1, "Next(max)", 8, 3, "bins\\game-svr\\src\\mongen.rs:9999"),
+                     (2, "Next(max)", 8, 5, "bins\\game-svr\\src\\mongen.rs:9999")]),
+        2, "anchor_unresolved:spawn.create.dir:rust",
+    )
+
+    # 20. 红（装置）：C# 侧行号漂移同样要红（对称护锚，不只护 Rust）。
+    expect(
+        "anchor_unresolved_csharp_line_drift",
+        _trace_text([(1, "Next(max)", 8, 3,
+                      "GameSrv.Word.WorldServer.CreateMonster@WorldServer.MonGen.cs:9999")]),
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_rs)]),
+        2, "anchor_unresolved:spawn.create.dir:csharp",
+    )
+
+    # 21. 绿：其余配对两侧都 0 行（对称缺失＝场景未触发）⇒ 不触发装置红；
+    #     由用例 1（rc=0）覆盖，此处只留说明，不重复造用例。
+
+    # 22. 绿（白名单）：mine.mine_count 在 EXPECTED_ABSENT 里 ⇒ Rust 有行、C# 0 行
+    #     仍按产品缺失报 pair_absent，rc=1（不是装置红 rc=2）。
+    expect(
+        "expected_absent_allowlisted",
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_cs)]),
+        _trace_text([(1, "Next(max)", 8, 3, dir_site_rs),
+                     (2, "Next(max)", 200, 5, "crates/world-bevy/src/stone_mine.rs:289")]),
+        1, "pair_absent:mine.mine_count",
     )
 
     w = out.write
