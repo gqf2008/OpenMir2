@@ -5,7 +5,7 @@
     "map": "0103",
     "x": 19,
     "y": 19,
-    "note": "卫家店 (19,18) 的正南邻格；MapInfo.txt:293 [0103 铁器店] FIGHT（服务器号 0）。起栈前 placement 校验会重验本格。"
+    "note": "作 discovery 时 placement 不应用/不校验；仅作为独立场景运行时才校验本格。坐标依据：卫家店 (19,18) 的正南邻格；MapInfo.txt:293 [0103 铁器店] FIGHT（服务器号 0）。"
   },
   "steps": [
     {
