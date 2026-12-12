@@ -29,6 +29,7 @@ python -I -B tools/conformance/rng_align_step.py --selftest [--verbose]
 | judge  | 是         | 0=ALIGNED / 1=NOT_ALIGNED | rng-align.json/.txt |
 | judge  | 否         | 2 | rng-align.json |
 | judge  | 比较器判不了 | 2 | rng-align.json |
+| 两种 | **锚漂移**（报告含 `anchor_unresolved`） | 2（status=incomparable） | rng-align.json |
 
 **默认行为不变**：run_batch 的 `--rng-align` 缺省 `off`，本文件不会被调用；场景 verdict /
 compare_rc / 批次 rc 一字不动。`report` 也**不改**场景 verdict，只多一份证据和一行日志。
@@ -124,7 +125,13 @@ def run(mode, scenario_out, tool_path=None):
                 "report_path": jpath, "report": None}
 
     verdict = report["verdict"]
-    status = STATUS_ALIGNED if verdict == "ALIGNED" else STATUS_NOT_ALIGNED
+    anchor_red = bool(report.get("anchor_unresolved"))
+    if anchor_red:
+        # 装置红：配对锚可能漂移（一侧有行、对侧 0 行）。此时「缺失」结论不可信，
+        # 一律 incomparable/rc=2，不能落成 not_aligned。
+        status = STATUS_INCOMPARABLE
+    else:
+        status = STATUS_ALIGNED if verdict == "ALIGNED" else STATUS_NOT_ALIGNED
     payload = {
         "format": "rng-align-step/1",
         "mode": mode,
@@ -132,15 +139,21 @@ def run(mode, scenario_out, tool_path=None):
         "status": status,
         "tool": os.path.abspath(tool_path or ALIGN_TOOL),
         "inputs": {"csharp": cs_path, "rust": rs_path},
+        "anchor_unresolved": report.get("anchor_unresolved", []),
         "report": report,
     }
     import io
     buf = io.StringIO()
     buf.write("== rng_align_step（mode=%s，status=%s）==\n" % (mode, status))
+    if anchor_red:
+        buf.write("装置红 anchor_unresolved=%d：改锚后重跑，不许当产品缺失。\n"
+                  % len(report["anchor_unresolved"]))
     mod.render_text(report, samples=10, out=buf)
     jpath = _write_payload(scenario_out, payload, text=buf.getvalue())
     rc = 0
-    if mode == "judge" and status != STATUS_ALIGNED:
+    if anchor_red:
+        rc = 2
+    elif mode == "judge" and status != STATUS_ALIGNED:
         rc = 1
     return {"mode": mode, "status": status, "rc": rc,
             "report_path": jpath, "report": report}
@@ -199,7 +212,11 @@ def selftest(verbose=False, out=sys.stdout):
     expect("S1_report_aligned", "report", aligned, 0, STATUS_ALIGNED,
            os.path.join(aligned, "rng-align.json"))
 
-    bad = _make_scenario(base, "not_aligned", rust_site="crates/acme/src/foo.rs:1")
+    bad = _make_scenario(base, "not_aligned")
+    with open(os.path.join(bad, "rust", "rng-stream.tsv"), "w",
+              encoding="utf-8", newline="\n") as fh:
+        fh.write(_trace_text([(1, "Next(max)", 8, 3, DIR_SITE_RS),
+                              (2, "Next(max)", 9, 5, DIR_SITE_RS)]))
     expect("S2_report_not_aligned_is_record_only", "report", bad, 0, STATUS_NOT_ALIGNED,
            os.path.join(bad, "rng-align.json"))
 
@@ -226,6 +243,13 @@ def selftest(verbose=False, out=sys.stdout):
         fh.write("BOGUS_MARKER x\n")
     expect("S9_report_incomparable", "report", incomparable, 2, STATUS_INCOMPARABLE,
            os.path.join(incomparable, "rng-align.json"))
+
+    # S10/S11 装置红：Rust 侧站点行号漂移（一侧有行、对侧 0 行）⇒ incomparable/rc=2，
+    # 两种 mode 都不许落成 not_aligned。
+    drifted = _make_scenario(base, "anchor_drift", rust_site="crates/acme/src/foo.rs:1")
+    expect("S10_report_anchor_drift_incomparable", "report", drifted, 2, STATUS_INCOMPARABLE,
+           os.path.join(drifted, "rng-align.json"))
+    expect("S11_judge_anchor_drift_incomparable", "judge", drifted, 2, STATUS_INCOMPARABLE)
 
     w = out.write
     w("rng_align_step --selftest\n")
