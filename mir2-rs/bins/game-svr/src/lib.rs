@@ -163893,6 +163893,123 @@ mod l2_handoff_tests {
         id
     }
 
+    /// 区 k 的两次 `CM_QUERYBAGITEMS`（同 tick、`M1B_ZONE_PROD` 段集）：
+    /// `seq=1` 首查放行（空背包 ⇒ 无 201，但刷新限频基准）；`seq=2` 落限频臂 ⇒ 只入
+    /// G-B 待发槽；`tick_phase_a` 末尾兜底（段集不含 `PLAYER_RUN`）并入 + flush ⇒ 本 tick 内
+    /// 出 `SM_SYSMESSAGE(100)`。
+    ///
+    /// **卡 `openmir2-sysm-message-send-timing` 牙 C（tick 级）**：删兜底块 ⇒ 本 tick 无 100
+    /// ⇒ 本用例红；限频臂改回即时直发 ⇒ 首帧来源改变但 100 仍在（该变异由区 0 用例钉）。
+    fn zonek_querybag_tick_io(chr: &str, socket: i32) -> TickIo {
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+        let (ctl_tx, ev_ctl_rx) = std::sync::mpsc::channel();
+        drop(ev_tx);
+        drop(ctl_tx);
+        let ev = |seq: u64| SeqEvent {
+            seq,
+            ev: GateEvent::Command {
+                line: 0,
+                index: 0,
+                chr_name: chr.to_string(),
+                socket,
+                cmd: CommandMessage {
+                    recog: 0,
+                    ident: mir2_protocol::messages::CM_QUERYBAGITEMS,
+                    param: 0,
+                    tag: 0,
+                    series: 0,
+                },
+                tail: Some(String::new()),
+                tail_raw: None,
+            },
+        };
+        TickIo {
+            ev_rx,
+            ev_ctl_rx,
+            shutdown: ShutdownSignal::Flag(std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            )),
+            inbound_local_buffer: std::collections::VecDeque::from([ev(1), ev(2)]),
+            inbound_local_carry_prefix: 0,
+            inbound_local_filled: 2,
+            inbound_local_fill_hit: false,
+            inbound_outstanding: None,
+            control_inbox: None,
+        }
+    }
+
+    /// **卡 `openmir2-sysm-message-send-timing`（tier=R）牙 C（tick 级区 k 兜底）**：
+    /// `M1B_ZONE_PROD` 不含 `PLAYER_RUN` ⇒ 限频 `SysMsg` 只能由 `tick_phase_a` 末尾兜底
+    /// （并入 `RunFrames` + `flush_run_frames`）出队；本用例断言**同一 tick 内**真的出
+    /// `SM_SYSMESSAGE(100)` 且槽排空。**删兜底块 ⇒ 0 条 100 ⇒ 红**（M5 牙）。
+    #[test]
+    fn zonek_querybag_sysmsg_fallback_flushes_within_tick() {
+        let _guard = super::l2_handoff_prod_tests::PROD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // 限频门钉到正域：seq1 放行并刷新基准；seq2（同 tick）落限频臂。
+        let _now = crate::query_bag_test_clock::guard(40_000);
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let mut host = HostLoop::for_zone(zone(1), &[(20, 10)], Some(0), &counter);
+        let actor = seed_full_session_for_host(&mut host, "hero", 901);
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        host.gates.insert(0, tx);
+
+        let (mut shared, mut process) = (SharedServices::for_test(), None);
+        let mut io = zonek_querybag_tick_io("hero", 901);
+        let mut scratch = TickScratch::default();
+        let outcome = host.tick_phase_a(
+            &mut shared,
+            &mut process,
+            &mut io,
+            PhaseSet::M1B_ZONE_PROD,
+            &mut scratch,
+            &mut None,
+        );
+        assert_eq!(outcome, TickOutcome::Continue);
+
+        // 兜底必须把槽排空（删兜底 ⇒ 限频臂入的那条仍在 ⇒ 本断言红）。
+        assert!(
+            host.ground_sessions["hero"].gb_sysmsg.is_empty(),
+            "区 k tick 尾兜底必须排空 G-B 待发槽（删兜底 ⇒ 仍有一条 ⇒ 红）"
+        );
+        let mut out = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            out.push((socket, body));
+        }
+        let mut hits: Vec<(i32, Vec<u8>)> = out
+            .into_iter()
+            .filter(|(_, body)| {
+                body.len() >= 6
+                    && u16::from_le_bytes([body[4], body[5]])
+                        == mir2_protocol::messages::SM_SYSMESSAGE
+            })
+            .collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "区 k tick 尾兜底必须恰出一条 SM_SYSMESSAGE(100)（删兜底 ⇒ 0 ⇒ 红）"
+        );
+        let (socket, body) = hits.pop().unwrap();
+        assert_eq!(socket, 901);
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(cm.recog, actor, "Recog=ActorId");
+        assert_eq!(cm.series, 1, "Series=1");
+        let colors = crate::MsgColors::default();
+        assert_eq!(
+            cm.param,
+            u16::from(colors.red_f) | (u16::from(colors.red_b) << 8),
+            "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
+        );
+        assert_eq!(cm.param, 14_591, "param=14591（限频红字）");
+        let text = crate::gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+        assert_eq!(
+            text,
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+            "文案=QUERYBAGITEMS"
+        );
+    }
+
     // ------------------------------------------------------------------
     // 3.4：区 k 软关/断线行会槽清理（卡 openmir2-zone-k-guild-slot-not-cleared）
     // ------------------------------------------------------------------
