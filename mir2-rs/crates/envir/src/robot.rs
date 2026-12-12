@@ -13,14 +13,15 @@
 //! - `:41-44` `ChrName`/`ScriptFileName` 赋值 + `LoadScript()`（`RobotObject.cs:202-…`
 //!   **实读不抽 RNG**：只读 `Robot_def/{ScriptFileName}.txt` 建 `AutoRunInfo` 列表）；
 //! - `:48` `new RobotObject()` 走 `RobotObject : PlayObject : CharacterObject : AnimalObject : BaseObject`
-//!   的 ctor 公共链 —— **每行恰抽 4 个数**（`BaseObject.cs:439/441` + `AnimalObject.cs:76/77`；
-//!   `RobotObject.cs:13-18`/`CharacterObject.cs:81-89`/PlayObject.cs:870-… 三个 ctor 体**自身不抽**）。
+//!   的 ctor 公共链 —— **每行恰抽 5 个数**（`BaseObject.cs:439/441` + `AnimalObject.cs:76/77` 四个，
+//!   再加 `PlayObject.cs:1047` 的 `RandomNo = Random(999999)`；`RobotObject.cs:13-18`/
+//!   `CharacterObject.cs:81-89` 的 ctor 体**自身不抽**）。
 //!
 //! ## 建模差异（登记）
 //!
 //! 本模块只做**解析**（行过滤 + 两列分词），产出记录供宿主**计数**用；`RobotObject` **世界实体**
 //! **未建模**（无 `RobotCharacter`/`AutoRun` 驱动器）⇒ 宿主按 **fold** 口径处理：**只按行数补抽
-//! 4×行数、不建实体**（见 `crates/world-bevy/src/ctor_fold.rs` 的 `CtorFoldSite::RobotObject`）。
+//! 5×行数、不建实体**（见 `crates/world-bevy/src/ctor_fold.rs` 的 `CtorFoldSite::RobotObject`）。
 //! 实体缺口另见 `tests/parity/m3/design-buff-and-tick-20261016.md` §4.4.2 与 whitelist 登记。
 
 use mir2_shared::hutil32::get_valid_str3;

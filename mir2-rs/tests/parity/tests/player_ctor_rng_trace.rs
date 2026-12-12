@@ -8,11 +8,12 @@
 //!    `batch = Login`（startup 批 = `batch = Startup`，同一条流首尾相接）；
 //! 2. 前 4 抽的流水 `site` 与 startup **相同**（都落 `crates/world-bevy/src/entity.rs:` 的
 //!    `BaseAnimalCtorDraws::draw`）⇒ **只靠 site 不能分桶**，必须靠 `CtorFoldLedger::batch`；
-//! 3. 第 5 抽（`RandomNo`）的 site 落在 `crates/world-bevy/src/ctor_fold.rs:`（登录 fold 点）。
+//! 3. 第 5 抽（`RandomNo`）的 site 落在 `crates/world-bevy/src/ctor_fold.rs:`（登录 fold 点）；
+//!    `RobotObject` 启动批同形：前 4 抽 `entity.rs` + 第 5 抽 `ctor_fold.rs`（`Random(999999)`）。
 
 use mir2_shared::rng::RandomNumber;
 use mir2_shared::rng_trace;
-use mir2_world_bevy::{CtorDrawBatch, CtorFoldPlan, World, CTOR_FOLD_DRAW_KIND};
+use mir2_world_bevy::{CtorDrawBatch, CtorFoldPlan, CtorFoldSite, World, CTOR_FOLD_DRAW_KIND};
 
 const SEED: i32 = 20261027;
 
@@ -68,12 +69,16 @@ fn login_player_ctor_batch_is_five_draws_and_separately_bucketed() {
     let mut world = World::with_maps(vec![(8, 8)]);
     world.rng = RandomNumber::with_seed(SEED);
 
-    // startup 对照批：1 站点 = 4 抽（与登录批前 4 抽同一条 ctor 公共链）。
+    // startup 对照批：`RobotObject` 1 站点 = 5 抽（4 抽公共链 + `RandomNo`；与登录批同形）。
     let mut plan = CtorFoldPlan::new();
     plan.push_robot_objects(1);
     let startup = world.fold_ctor_draws_game_app_ctor(&plan);
     assert_eq!(startup.batch, CtorDrawBatch::Startup);
-    assert_eq!(startup.len(), 4, "1 站点 × 4 抽");
+    assert_eq!(
+        startup.len(),
+        5,
+        "RobotObject 1 站点 = 4 抽公共链 + 1 抽 RandomNo"
+    );
 
     let login = world.fold_login_player_ctor_draws();
     assert_eq!(login.ledger.batch, CtorDrawBatch::Login);
@@ -89,8 +94,9 @@ fn login_player_ctor_batch_is_five_draws_and_separately_bucketed() {
         startup.len()
     );
 
-    // ① startup 4 行：全部落 entity.rs（`BaseAnimalCtorDraws::draw` 唯一抽数点）。
-    for (i, row) in rows[..startup.len()].iter().enumerate() {
+    // ① startup 前 4 行落 entity.rs（`BaseAnimalCtorDraws::draw` 唯一抽数点）；
+    //    第 5 行 = `RobotObject` 的 `Random(999999)`，落 ctor_fold.rs（与登录 fold 同点）。
+    for (i, row) in rows[..4].iter().enumerate() {
         assert!(
             is_entity_site(&row.site),
             "startup 第 {i} 行 site 必须是 entity.rs：{}",
@@ -100,6 +106,16 @@ fn login_player_ctor_batch_is_five_draws_and_separately_bucketed() {
         assert_eq!(row.arg, startup.entries[i].arg);
         assert_eq!(row.result, startup.entries[i].result);
     }
+    let robot_last = &rows[4];
+    assert!(
+        is_ctor_fold_site(&robot_last.site),
+        "RobotObject 第 5 抽 site 必须落 ctor_fold.rs：{}",
+        robot_last.site
+    );
+    assert_eq!(robot_last.kind, CTOR_FOLD_DRAW_KIND);
+    assert_eq!(robot_last.arg, 999_999);
+    assert_eq!(robot_last.result, startup.entries[4].result);
+    assert_eq!(startup.entries[4].site, CtorFoldSite::RobotRandomNo);
 
     // ② login 前 4 抽：site **与 startup 相同** ⇒ 只靠 site 不能分桶（靠 batch 字段）。
     let login_rows = &rows[startup.len()..];

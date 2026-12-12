@@ -105,7 +105,7 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
         game_svr::ctor_fold::build_plan(&loader, |n| n == "0137" || n == "0").expect("计划成功");
     // 段①（`GameApp` ctor）= 1 Robot + 3 孤儿；屏障 A = 1（`ServerConf.cs:114`，与语料无关）；
     // 段②（`:124`）= 3 `CHECKQUEST`（第 2 行两个）；段③（`:184`）= 2 M1 行 + 3 隐藏 NPC
-    // ⇒ 本用例的账本共 12 站点 × 4 抽 + 屏障 A 1 抽 = 49 条。
+    // ⇒ 本用例的账本共 12 站点 × 4 抽 + RobotObject 第 5 抽 1 + 屏障 A 1 抽 = 50 条。
     assert_eq!(plan.game_app_ctor.len(), 4, "1 Robot + 3 孤儿");
     assert_eq!(plan.barrier_a.len(), 1, "屏障 A（恒 1，与语料无关）");
     assert_eq!(plan.load_map_info.len(), 3, "3 CHECKQUEST");
@@ -125,6 +125,12 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
         .chain(seg2.entries.iter())
         .chain(seg3.entries.iter())
         .collect();
+    // 计数牙：账本条数必须等于计划总抽数（RobotObject 第 5 抽计入）；fold 漏抽 ⇒ 必红。
+    assert_eq!(
+        ledger.len(),
+        plan.total_draws(),
+        "账本条数必须等于计划总抽数（含 RobotObject 第 5 抽）"
+    );
 
     let txt = std::fs::read_to_string(&path).expect("读 trace");
     if from_env.is_none() {
@@ -135,7 +141,7 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
     assert_eq!(
         rows.len(),
         ledger.len(),
-        "流水行数必须等于账本条数（4 × 站点数 = {}；多/少都说明 fold 漏抽或多抽）",
+        "流水行数必须等于账本条数（4 × 站点数 + RobotObject 第 5 抽 = {}；多/少都说明 fold 漏抽或多抽）",
         ledger.len()
     );
     for (i, (row, entry)) in rows.iter().zip(ledger.iter()).enumerate() {
@@ -147,6 +153,16 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
                 !row.site.contains("crates/world-bevy/src/")
                     && !row.site.contains("crates\\world-bevy\\src\\"),
                 "第 {i} 行（屏障 A）site 必须外传到调用方（`#[track_caller]`）：{}",
+                row.site
+            );
+        } else if entry.site == CtorFoldSite::RobotRandomNo {
+            // `RobotObject` 第 5 抽（`PlayObject.cs:1047` `Random(999999)`）直接调
+            // `random_below` ⇒ trace site 落 `ctor_fold.rs`（与登录批同一抽数点），
+            // 前 4 抽仍落 `entity.rs`。
+            assert!(
+                row.site.contains("crates/world-bevy/src/ctor_fold.rs:")
+                    || row.site.contains("crates\\world-bevy\\src\\ctor_fold.rs:"),
+                "第 {i} 行（RobotRandomNo）site 必须落 ctor_fold.rs：{}",
                 row.site
             );
         } else {

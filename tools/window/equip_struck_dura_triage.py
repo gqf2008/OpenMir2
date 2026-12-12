@@ -42,7 +42,7 @@ ATTACK_WINDOW_CANON = (
 # 计数，不进入 shape、不参与等价判定。shape 只取玩家独占 canonical 的有序序列（含重复）。
 PLAYER_ATTACK_CANON = ("atk_power_a", "atk_power_b", "attack_success")
 # 玩家构造抽的站点识别（C# PlayObject..ctor / Rust ctor_fold 折叠点）。抽成常量便于自测钉住。
-PLAYER_CTOR_SITES = ("PlayObject..ctor@PlayObject.cs", "ctor_fold.rs:545")
+PLAYER_CTOR_SITES = ("PlayObject..ctor@PlayObject.cs", "ctor_fold.rs:619")
 
 
 class InputError(Exception):
@@ -622,7 +622,7 @@ def check():
                 "RNG 诊断牙⑤：起点不唯一 ⇒ UNDECIDABLE + attack_windows_total（不静默取第一个）")
 
         ctor_c = "M2Server.Player.PlayObject..ctor@PlayObject.cs:1046"
-        ctor_r = r"crates\world-bevy\src\ctor_fold.rs:545"
+        ctor_r = r"crates\world-bevy\src\ctor_fold.rs:619"
         ctor_csharp = rng_file("ctor-c.tsv", [
             (1, 999999, 168434, ctor_c),
             (2, 5, 3, ca), (3, 10, 8, cb), (4, 5, 3, cc)])

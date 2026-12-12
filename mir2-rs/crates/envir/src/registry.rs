@@ -123,7 +123,7 @@ impl MapLoader {
     /// 读 `Envir/Robot.txt`（`RobotManage.LoadRobot` `RobotManage.cs:21-49` 的装载半）。
     ///
     /// `Ok(None)` = **文件不存在**（oracle `:24-27` 的 `File.Exists` 门 ⇒ 直接 `return`，0 个对象
-    /// ⇒ **0 抽**）；`Ok(Some(records))` = 有效行（每行 1 个 `new RobotObject()` ⇒ 4 抽）。
+    /// ⇒ **0 抽**）；`Ok(Some(records))` = 有效行（每行 1 个 `new RobotObject()` ⇒ 5 抽 = 4 抽公共链 + `PlayObject.cs:1047` `RandomNo`）。
     ///
     /// # Errors
     /// 文件存在但读取失败。
