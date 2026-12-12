@@ -34,12 +34,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/window/shard/check_por
 # 0=IDLE 可起；1=BUSY（打印 pid/进程）；2=剖面缺失
 ```
 
-## 3. 前置门（起栈前）
+## 3. 前置门（起栈前，三条全进证据头）
 
 ```powershell
 python -I -B tools/db/playerid_index_preflight.py --db mir2_test_db_r --explain
 # rc=0 才起栈；rc=2 fail-closed（索引/EXPLAIN 不达）⇒ 停，报总监
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/window/shard/check_ports_b5.ps1
+# rc=0（PORTS_B5_IDLE）才起栈
+$n = @(Get-Process cargo,rustc,zig,dotnet -ErrorAction SilentlyContinue).Count
+# 期望 0（无残留构建进程）⇒ 记 `BUILD_PROCS n=0`
 ```
+
+证据头（`E:/UserFleet/evidence-windowB5-shard-20261212/00-preflight.txt`）记：三条命令原文 + rc + 时间戳 +
+放行消息里的 `git rev-parse master` 实测值。
 
 ## 4. 影子 conf（六份，覆盖层）
 
@@ -100,7 +107,7 @@ python -I -B tools/window/shard/golden_compare.py `
 5. 对照臂：拆栈后 `MIR2_SHARDS` 未设重起同样的登录（或复用臂 A 的 game-svr 日志 + 假人），
    `--mode n1` 断言「无分片行 + 正常进世界」，证明拒绝不是登录坏了。
 
-## 7. 时间预算（约 40–50 分钟）
+## 7. 时间预算（窗口 13:00–13:50，约 40–50 分钟）
 
 | 段 | 预计 |
 | --- | --- |
@@ -110,6 +117,9 @@ python -I -B tools/window/shard/golden_compare.py `
 | golden_compare | <1 min |
 | 臂 C 起栈 + 假人 + 断言 | 8–12 min |
 | 对照臂 + 收尾/证据/回执 | 10 min |
+
+窗口档（总监 2026-12-12）：B5 = 13:00–13:50；13:55 起轮到 B7。驱动 = `tools/botload/load_gate.ps1 -Tiers 1`；
+地图名只从 `mir2_test_db.characters.Map` 只读取用、写进证据，不整表导出。
 
 事故分支：N=1 不等价 ⇒ 保留两侧 stdout + `golden_compare --json`，报差异行，不强行判绿；
 N>1 未出现拒绝 ⇒ 保留启动行/会话行/进图行全量日志，报总监，不补写实现。
