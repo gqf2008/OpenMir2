@@ -107,7 +107,7 @@ python -I -B tools/window/shard/golden_compare.py `
 5. 对照臂：拆栈后 `MIR2_SHARDS` 未设重起同样的登录（或复用臂 A 的 game-svr 日志 + 假人），
    `--mode n1` 断言「无分片行 + 正常进世界」，证明拒绝不是登录坏了。
 
-## 7. 时间预算（窗口 13:00–13:50，约 40–50 分钟）
+## 7. 时间预算（窗口 12:20–13:10，约 40–50 分钟）
 
 | 段 | 预计 |
 | --- | --- |
@@ -118,7 +118,7 @@ python -I -B tools/window/shard/golden_compare.py `
 | 臂 C 起栈 + 假人 + 断言 | 8–12 min |
 | 对照臂 + 收尾/证据/回执 | 10 min |
 
-窗口档（总监 2026-12-12）：B5 = 13:00–13:50；13:55 起轮到 B7。驱动 = `tools/botload/load_gate.ps1 -Tiers 1`；
+窗口档（总监 2026-12-12 顺延）：f1 的 pre 栈冻结占 11:45–12:15，B5 改为 12:20–13:10；放行单 12:15 前后发（附 master rev 实测）。驱动 = `tools/botload/load_gate.ps1 -Tiers 1`；
 地图名只从 `mir2_test_db.characters.Map` 只读取用、写进证据，不整表导出。
 
 事故分支：N=1 不等价 ⇒ 保留两侧 stdout + `golden_compare --json`，报差异行，不强行判绿；
