@@ -1,0 +1,36 @@
+tick 1 clock 200
+ent 1 0 5 5 200 10 0 vis
+tick 2 clock 400
+ent 1 0 5 5 200 10 0 vis
+ent 2 0 6 5 200 10 0 vis
+tick 3 clock 600
+ent 1 0 5 5 200 10 0 vis
+ent 2 0 6 5 200 10 0 vis
+tick 4 clock 800
+ent 1 1 8 8 200 10 0 vis
+ent 2 0 6 5 200 10 0 vis
+tick 5 clock 1000
+ent 1 1 8 8 200 10 0 vis
+ent 2 0 6 5 200 10 0 vis
+tick 6 clock 1200
+ent 1 1 8 8 200 10 0 vis 1:2
+tick 7 clock 1400
+ent 1 1 8 8 200 10 0 vis 1:2
+tick 8 clock 1600
+ent 1 1 8 8 200 10 0 vis 1:2
+ent 2 0 6 5 200 10 0 vis
+tick 9 clock 1800
+ent 1 1 8 8 200 10 0 vis 1:2
+ent 2 0 6 5 200 10 0 vis
+tick 10 clock 2000
+ent 1 0 5 6 200 10 0 vis
+ent 2 0 6 5 200 10 0 vis
+tick 11 clock 2200
+ent 1 0 5 6 200 10 0 vis
+ent 2 0 6 5 200 10 0 vis
+tick 12 clock 2400
+ent 2 0 6 5 200 10 0 vis
+tick 13 clock 2600
+ent 2 0 6 5 200 10 0 vis 2:2
+tick 14 clock 2800
+ent 2 0 6 5 200 10 0 vis 2:2

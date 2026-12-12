@@ -72,3 +72,59 @@ fn redcheck_drop_change_must_alter_death_gold() {
         "红检失效：改掉必掉率后死亡结算行没变（掉落生成未被比对）"
     );
 }
+
+/// ───────── 卡 B6 离线批（openmir2-48）：K8-① 进离图细目 ─────────
+///
+/// 场景 `enter_leave.json`：hero 进图(0) → mate 进图 → hero 切图(1) → mate 离图 → mate 再进
+/// → hero 切回(0) → hero 离图。断言「谁在哪一 tick 的哪张图」与金标准一致，且
+/// 离图后实体不再出现在 `ent` 行、再进后重新出现（进/离/切/再进四支全覆盖）。
+#[test]
+fn enter_leave_detail_matches_csharp() {
+    let mine = run_scenario("enter_leave.json");
+    let golden = std::fs::read_to_string(world_dir().join("golden/enter_leave.txt")).unwrap();
+    if mine != golden {
+        for (i, (a, b)) in mine.lines().zip(golden.lines()).enumerate() {
+            if a != b {
+                panic!(
+                    "enter_leave 与 C# oracle 不一致，首个差异在第 {} 行:\n  rust  = {a}\n  csharp= {b}",
+                    i + 1
+                );
+            }
+        }
+        panic!(
+            "enter_leave 行数不一致: rust={} csharp={}",
+            mine.lines().count(),
+            golden.lines().count()
+        );
+    }
+    // 解析「tick → {id: map}」，断言四支的进/离/切/再进事实。
+    let mut per_tick: Vec<std::collections::HashMap<i32, i32>> = Vec::new();
+    for line in golden.lines() {
+        if line.starts_with("tick ") {
+            per_tick.push(std::collections::HashMap::new());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("ent ") {
+            let f: Vec<i32> = rest
+                .split_whitespace()
+                .take(3)
+                .map(|t| t.parse().unwrap())
+                .collect();
+            per_tick.last_mut().unwrap().insert(f[0], f[1]);
+        }
+    }
+    assert_eq!(per_tick.len(), 14, "场景 ticks=14");
+    let at = |t: usize, id: i32| per_tick[t - 1].get(&id).copied();
+    assert_eq!(at(1, 2), None, "tick1 只有 hero 进图，mate 尚不在世界");
+    assert_eq!(at(1, 1), Some(0), "tick1 enter ⇒ hero 在图 0");
+    assert_eq!(at(2, 2), Some(0), "tick2 enter ⇒ mate 在图 0");
+    assert_eq!(at(4, 1), Some(1), "tick4 switch ⇒ hero 已到图 1");
+    assert_eq!(at(5, 2), Some(0), "mate 仍在图 0（切图只影响 hero）");
+    assert_eq!(at(6, 2), None, "tick6 leave ⇒ mate 从世界移除");
+    assert_eq!(at(7, 2), None, "离图后下一 tick 仍不在");
+    assert_eq!(at(8, 2), Some(0), "tick8 reenter ⇒ mate 回到图 0");
+    assert_eq!(at(9, 1), Some(1), "hero 仍图 1");
+    assert_eq!(at(10, 1), Some(0), "tick10 switch 回图 0");
+    assert_eq!(at(12, 1), None, "tick12 leave ⇒ hero 从世界移除");
+    assert_eq!(at(13, 1), None, "离图后保持不在");
+}

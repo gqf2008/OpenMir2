@@ -1,0 +1,104 @@
+{
+  "maps": [
+    {
+      "width": 16,
+      "height": 16
+    },
+    {
+      "width": 16,
+      "height": 16
+    }
+  ],
+  "ticks": 14,
+  "extended": true,
+  "mon_random_add_value": 40,
+  "high_level_kill_mon_fix_exp": true,
+  "item_catalog": [],
+  "sessions": [
+    {
+      "chr": "hero",
+      "id": 1,
+      "map": 0,
+      "x": 5,
+      "y": 5,
+      "level": 10,
+      "hp": 200,
+      "max_hp": 200,
+      "dc": 5140,
+      "ac": 0,
+      "hit_point": 10,
+      "speed_point": 0,
+      "job": 0,
+      "exp": 0,
+      "max_exp": 100000,
+      "view_range": 5,
+      "race": 0
+    },
+    {
+      "chr": "mate",
+      "id": 2,
+      "map": 0,
+      "x": 6,
+      "y": 5,
+      "level": 10,
+      "hp": 200,
+      "max_hp": 200,
+      "dc": 5140,
+      "ac": 0,
+      "hit_point": 10,
+      "speed_point": 0,
+      "job": 0,
+      "exp": 0,
+      "max_exp": 100000,
+      "view_range": 5,
+      "race": 0
+    }
+  ],
+  "monsters": [],
+  "commands": [
+    {
+      "tick": 1,
+      "kind": "enter",
+      "chr": "hero"
+    },
+    {
+      "tick": 2,
+      "kind": "enter",
+      "chr": "mate"
+    },
+    {
+      "tick": 4,
+      "kind": "switch",
+      "chr": "hero",
+      "map": 1,
+      "x": 8,
+      "y": 8
+    },
+    {
+      "tick": 6,
+      "kind": "leave",
+      "id": 2
+    },
+    {
+      "tick": 8,
+      "kind": "reenter",
+      "chr": "mate",
+      "id": 2,
+      "x": 6,
+      "y": 5
+    },
+    {
+      "tick": 10,
+      "kind": "switch",
+      "chr": "hero",
+      "map": 0,
+      "x": 5,
+      "y": 6
+    },
+    {
+      "tick": 12,
+      "kind": "leave",
+      "id": 1
+    }
+  ]
+}
