@@ -22,6 +22,12 @@ import re
 import sys
 
 REFUSAL = "MapNotInShard"
+# 运行期实际观测到的两种 fail-closed 形态（共同点：都点名被拒角色且「属其它片/MapNotInShard」）：
+REFUSAL_PATTERNS = (
+    "进世界失败 ChrName:{}[^\\n]*" + REFUSAL,
+    "拒绝进图（跨片 fail-closed，P2-2）：ChrName:{}[^\\n]*属其它片",
+)
+REFUSAL_COUNTER = "累计跨片进图拒绝 ([1-9][0-9]*)"
 
 
 def checks_n1(lines: list[str], chr_name: str) -> list[tuple[bool, str]]:
@@ -37,14 +43,16 @@ def checks_n1(lines: list[str], chr_name: str) -> list[tuple[bool, str]]:
 def checks_n2(lines: list[str], chr_name: str) -> list[tuple[bool, str]]:
     has_banner = any("世界分片：MIR2_SHARDS=2" in ln for ln in lines)
     has_shard1 = any("shard 1 已划分" in ln for ln in lines)
-    refusal = re.compile("进世界失败 ChrName:" + re.escape(chr_name) + "[^\\n]*" + REFUSAL)
-    refused = any(refusal.search(ln) for ln in lines)
+    refused = any(re.search(pat.format(re.escape(chr_name)), ln)
+                  for ln in lines for pat in REFUSAL_PATTERNS)
+    counter_hit = any(re.search(REFUSAL_COUNTER, ln) for ln in lines)
     enter = re.compile("进世界 ChrName:" + re.escape(chr_name) + " ")
     entered = any(enter.search(ln) for ln in lines)
     return [
         (has_banner, "n2：启动行「世界分片：MIR2_SHARDS=2」在场"),
         (has_shard1, "n2：启动行「shard 1 已划分 …」在场"),
-        (refused, f"n2：角色 {chr_name} 进图必须 fail-closed（进世界失败 … {REFUSAL}）"),
+        (refused, f"n2：角色 {chr_name} 进图必须 fail-closed（进世界失败 …{REFUSAL} 或 拒绝进图（跨片）…属其它片）"),
+        (counter_hit, "n2：跨片进图拒绝计数 ≥1（累计跨片进图拒绝 N）"),
         (not entered, f"n2：角色 {chr_name} 不得出现进世界成功行（stub 上禁止实体）"),
     ]
 
@@ -63,11 +71,17 @@ def selftest() -> int:
 
     n1_good = ["进世界 ChrName:hero CurMap:3 (330,330) Dir:0 entity=7"]
     n1_bad_line = n1_good + ["世界分片：MIR2_SHARDS=2 MIR2_SHARD_MAP_GROUPS=<unset>"]
+    n2_good_alt = [
+        "世界分片：MIR2_SHARDS=2 MIR2_SHARD_MAP_GROUPS=1:0;0:*",
+        "shard 1 已划分 1 张地图并起独立 World/sim 线程",
+        "拒绝进图（跨片 fail-closed，P2-2）：ChrName:hero CurMap:0 map_id=26 属其它片（handoff 在 P2-5）；累计跨片进图拒绝 1",
+    ]
     n2_good = [
         "世界分片：MIR2_SHARDS=2 MIR2_SHARD_MAP_GROUPS=1:3;0:*（每片一个固定 sim 线程；…）",
         "地图组覆盖校验：shards=2 maps=10 assigned=10 unassigned=0 per_shard=[9,1]",
         "shard 1 已划分 1 张地图并起独立 World/sim 线程，但登录仍只落片 0（无全局会话键）⇒ 该片当前 0 会话；跨片进入按 fail-closed 拒绝",
         "进世界失败 ChrName:hero：MapNotInShard",
+        "累计跨片进图拒绝 1",
     ]
     n2_entered = n2_good + ["进世界 ChrName:hero CurMap:3 (330,330) Dir:0 entity=7"]
     n2_no_refusal = n2_good[:3]
@@ -76,6 +90,8 @@ def selftest() -> int:
     ok &= chk(rc == 0, "n1 正常进世界 ⇒ rc=0")
     rc, _ = run(n1_bad_line, "n1", "hero")
     ok &= chk(rc == 2, "n1 出现分片行 ⇒ rc=2")
+    rc, _ = run(n2_good_alt, "n2", "hero")
+    ok &= chk(rc == 0, "n2 运行期形态（拒绝进图（跨片））⇒ rc=0")
     rc, _ = run(n2_good, "n2", "hero")
     ok &= chk(rc == 0, "n2 拒绝+未进世界 ⇒ rc=0")
     rc, _ = run(n2_entered, "n2", "hero")

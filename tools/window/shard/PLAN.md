@@ -48,6 +48,13 @@ $n = @(Get-Process cargo,rustc,zig,dotnet -ErrorAction SilentlyContinue).Count
 证据头（`E:/UserFleet/evidence-windowB5-shard-20261212/00-preflight.txt`）记：三条命令原文 + rc + 时间戳 +
 放行消息里的 `git rev-parse master` 实测值。
 
+## 3b. 2026-12-12 实跑补记（B5 窗）
+
+- 全栈复用 frozen 根自带 alt 剖面（15xxx/17xxx，完全在总监四段之外）⇒ 不改 conf/路由；golden 臂单独用 2500。
+- `load_gate.ps1` 必须用主检出路径（worktree 缺 `src/BotSrv/bin/Release/BotSrv.exe`）。
+- n2 运行期拒绝形态实际是 `拒绝进图（跨片 fail-closed，P2-2）：ChrName:… 属其它片；累计跨片进图拒绝 N`；
+  `进世界失败 …MapNotInShard` 形态保留兼容。断言脚本两种形态都认，且都要求「跨片拒绝计数≥1 + 无进世界成功行」。
+
 ## 4. 影子 conf（六份，覆盖层）
 
 ```powershell
