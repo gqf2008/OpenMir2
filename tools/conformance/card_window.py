@@ -1405,6 +1405,9 @@ def side_ctx(side, out_dir, scenario, card, discovery=None):
             # 否则 move_walk 的 move_x/move_y 会 fail-closed（安全但跑不起来）。
             "computed": dict(d.get("computed") or {}),
             "frames": d.get("frames"),
+            # 采集场景的来源（explicit|scenario|required-default）与场景声明值（审计用）。
+            "source": d.get("source") or "",
+            "declared": d.get("declared"),
         },
     }
 
@@ -1502,21 +1505,29 @@ def scenario_required(path):
     return list(required)
 
 
-def select_discovery_scenario(required, explicit=None):
-    """按场景 required 选**最小**采集场景（卡 `openmir2-discover-probe-npc-selection`）。
+def select_discovery_scenario(required, explicit=None, scenario_override=None):
+    """选发现阶段的采集场景；返回 (path, source)，source ∈ explicit|scenario|required-default。
 
-    显式 `--discovery-scenario` 永远优先；required 含 NPC 参数（merchant_actor/npc_actor/
-    king_actor）⇒ `npc_click_auto`（点一次 NPC 收 `SM_MERCHANTSAY(643)`）；否则 ⇒
-    `login_only`（登录+延迟帧即可推出 self_x/self_y 与 computed，不需要真实 NPC）。
-    required 为空（仅 `--discover` 强制）保持默认 `npc_click_auto`，与旧行为一致。
+    优先级：
+    1. 显式 `--discovery-scenario` 永远优先；
+    2. 场景顶层 `discovery.scenario` 声明（见 `scenario_discovery`）——场景自己知道要点
+       哪个 NPC（确定性 `name:` 寻址），比 required 的粗分类更准；**不静默回落**；
+    3. required 含 NPC 参数（merchant_actor/npc_actor/king_actor）⇒ `npc_click_auto`
+       （点一次 NPC 收 `SM_MERCHANTSAY(643)`）；否则 ⇒ `login_only`（登录+延迟帧即可
+       推出 self_x/self_y 与 computed）。required 为空（仅 `--discover` 强制）保持默认
+       `npc_click_auto`，与旧行为一致。
+    卡：`openmir2-discover-probe-npc-selection`（按 required 选最小）+ 本卡
+    `openmir2-world-ecs-s4d3-p6a-modules`（场景级声明，collector 后续）。
     """
     if explicit:
-        return os.path.abspath(explicit)
+        return os.path.abspath(explicit), "explicit"
+    if scenario_override:
+        return os.path.abspath(scenario_override), "scenario"
     if any(v in NPC_DISCOVERY_VARS for v in (required or [])):
-        return DEFAULT_DISCOVERY_SCENARIO
+        return DEFAULT_DISCOVERY_SCENARIO, "required-default"
     if required:
-        return LOGIN_DISCOVERY_SCENARIO
-    return DEFAULT_DISCOVERY_SCENARIO
+        return LOGIN_DISCOVERY_SCENARIO, "required-default"
+    return DEFAULT_DISCOVERY_SCENARIO, "required-default"
 
 
 def scenario_computed(path):
@@ -1573,6 +1584,8 @@ def side_discovery_doc(side, ctx, values, missing, probe_rc, probe_argv):
         "scenario": real_scenario,
         "scenario_sha256": (sha256_file(real_scenario)
                             if real_scenario and os.path.isfile(real_scenario) else None),
+        "discovery_source": ctx["discovery"].get("source") or "",
+        "discovery_declared": ctx["discovery"].get("declared") or None,
         "discovery_scenario": disc_scenario,
         "discovery_scenario_sha256": (sha256_file(disc_scenario)
                                       if disc_scenario and os.path.isfile(disc_scenario)
@@ -1773,6 +1786,58 @@ def scenario_placement(path):
         raise ConfigError("%s: scenario.placement.note 必须是字符串" % path)
     return {"map": mp, "x": int(pl["x"]), "y": int(pl["y"]),
             "note": pl.get("note") or ""}
+
+
+DISCOVERY_DECL_KEYS = ("scenario", "note")
+
+
+def scenario_discovery(path):
+    """读场景顶层的 `discovery` 声明（发现阶段采集场景的**场景级**覆写）；没有 => None。
+
+    形状（fail-closed，未知键即 ConfigError）::
+
+        "discovery": {"scenario": "tools/probe/scenarios/npc_click_merchant.json",
+                      "note": "<可选说明>"}
+
+    优先级：显式 `--discovery-scenario` > 本声明 > 按 required 选最小采集场景
+    （`select_discovery_scenario`）。动机（W-A Phase 1 封存根因，卡
+    `openmir2-world-ecs-s4d3-p6a-modules` 的 collector 后续）：默认采集
+    `npc_click_auto` 依赖「最近一条非己 SM_TURN」，出生点附近转身的是怪物 ⇒ 点到怪物
+    静默零帧、5s 超时。场景自带的确定性采集（如 `name:` 寻址的商人/老人）必须能被
+    采集器按声明采用；**不静默回落到 auto:last_turn**。
+
+    与 required/computed/placement 一样**重读场景文件**：不依赖 probe 侧是否跑过。
+    相对路径按仓库根解析；文件必须存在（离线即拒绝，不拖到窗口里才红）。
+    """
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ConfigError("%s: cannot load scenario: %s" % (path, e))
+    if not isinstance(data, dict):
+        raise ConfigError("%s: scenario must be a JSON object" % path)
+    decl = data.get("discovery")
+    if decl is None:
+        return None
+    if not isinstance(decl, dict):
+        raise ConfigError("%s: scenario.discovery 必须是对象（scenario/note）" % path)
+    bad = set(decl) - set(DISCOVERY_DECL_KEYS)
+    if bad:
+        raise ConfigError("%s: scenario.discovery 有未知键 %s（fail-closed）"
+                          % (path, sorted(bad)))
+    sc = decl.get("scenario")
+    if not isinstance(sc, str) or not sc.strip():
+        raise ConfigError("%s: scenario.discovery.scenario 必须是非空字符串" % path)
+    sc_abs = (sc if os.path.isabs(sc)
+              else os.path.join(REPO_ROOT, sc.replace("\\", "/")))
+    note = decl.get("note")
+    if note is not None and not isinstance(note, str):
+        raise ConfigError("%s: scenario.discovery.note 必须是字符串" % path)
+    sc_abs = os.path.normpath(os.path.abspath(sc_abs))
+    if not os.path.isfile(sc_abs):
+        raise ConfigError("%s: scenario.discovery.scenario 指向的文件不存在：%s"
+                          % (path, sc_abs))
+    return {"scenario": sc_abs, "note": note or ""}
 
 
 BLOCKED_REQUIRED = ("reason",)
@@ -6314,6 +6379,7 @@ def execute(cfg):
     required = []
     computed = {}
     placement = None
+    discovery_decl = None
     blocked = None
     inventory = None
     assets = None
@@ -6322,19 +6388,22 @@ def execute(cfg):
         required = scenario_required(scenario)
         computed = scenario_computed(scenario)
         placement = scenario_placement(scenario)
+        discovery_decl = scenario_discovery(scenario)
         blocked = scenario_blocked(scenario)
         inventory = scenario_inventory(scenario)
         assets = scenario_assets(scenario)
         requires_decl = scenario_requires(scenario)
     discover = bool(cfg.get("discover"))
-    # 按场景 required 选最小采集场景（卡 openmir2-discover-probe-npc-selection）；
-    # 显式 --discovery-scenario 永远优先。
-    discovery_scenario = select_discovery_scenario(
-        required, cfg.get("discovery_scenario"))
+    # 发现采集场景优先级（卡 openmir2-discover-probe-npc-selection + p6a-modules collector）：
+    # 显式 --discovery-scenario > 场景 `discovery.scenario` 声明 > required 默认。
+    discovery_scenario, discovery_source = select_discovery_scenario(
+        required, cfg.get("discovery_scenario"),
+        scenario_override=(discovery_decl or {}).get("scenario"))
     needs_discovery = discover or bool(required)
     discovery_cfg = {"needed": needs_discovery, "forced": discover,
                      "scenario": discovery_scenario, "required": required,
-                     "computed": computed,
+                     "computed": computed, "source": discovery_source,
+                     "declared": (discovery_decl or {}).get("scenario"),
                      "frames": cfg.get("discovery_frames")}
 
     _ss_decl = summary_save_settle_decl(prof)   # 存档落定等待：每侧生效配置（非法则 None）
@@ -10126,6 +10195,68 @@ def selftest():
             "DISC-10 显式 --discovery-scenario 覆盖 required 选择（实际 %s/%s）"
             % (s_expl["exit_code"], got_expl))
 
+        # DISC-11（卡 `openmir2-world-ecs-s4d3-p6a-modules` collector 后续）：场景顶层
+        #   `discovery.scenario` 声明——优先级 显式 > 场景声明 > required 默认；声明的
+        #   采集场景落进 discovered.json（source/declared）；坏声明离线即 ConfigError（不拖到窗口）。
+        scen_disc_decl = os.path.join(tmp, "scen-disc-decl.json")
+        with open(scen_disc_decl, "w", encoding="utf-8") as f:
+            json.dump({"name": "scen-disc-decl",
+                       "required": ["npc_actor"],
+                       "steps": [{"wait_for": 50, "timeout_ms": 10}],
+                       "discovery": {
+                           "scenario": "tools/probe/scenarios/npc_click_merchant.json",
+                           "note": "selftest"}}, f)
+        merch_path = os.path.join(REPO_ROOT, "tools", "probe", "scenarios",
+                                  "npc_click_merchant.json")
+        fresh_log()
+        out_decl = os.path.join(tmp, "run-disc-decl")
+        s_decl = execute(base_cfg(out_decl, _selftest_profile(tmp, stub, log),
+                                  scenario=scen_disc_decl))
+        got_decl = disc_scenario_of(out_decl, "csharp")
+        try:
+            with open(os.path.join(out_decl, "csharp", "discovered.json"),
+                      encoding="utf-8") as f:
+                d_decl = json.load(f)
+        except (OSError, ValueError):
+            d_decl = {}
+        chk(s_decl["exit_code"] == 0 and same_path(got_decl, merch_path)
+            and d_decl.get("discovery_source") == "scenario"
+            and same_path(d_decl.get("discovery_declared") or "", merch_path),
+            "DISC-11 场景 discovery.scenario 声明 => 采集用声明场景、"
+            "discovered.json 记 source=scenario（实际 %s/%s/%s）"
+            % (s_decl["exit_code"], got_decl,
+               (d_decl.get("discovery_source"), d_decl.get("discovery_declared"))))
+
+        fresh_log()
+        out_decl_x = os.path.join(tmp, "run-disc-decl-explicit")
+        s_decl_x = execute(base_cfg(out_decl_x, _selftest_profile(tmp, stub, log),
+                                    scenario=scen_disc_decl,
+                                    discovery_scenario=login_only_path))
+        got_decl_x = disc_scenario_of(out_decl_x, "csharp")
+        chk(s_decl_x["exit_code"] == 0 and same_path(got_decl_x, login_only_path),
+            "DISC-11 显式 --discovery-scenario 覆盖场景声明（实际 %s/%s）"
+            % (s_decl_x["exit_code"], got_decl_x))
+
+        bad_path = os.path.join(tmp, "scen-disc-bad.json")
+        for decl, needle in (
+            ({"scenario": "tools/probe/scenarios/no_such_scenario.json"}, "不存在"),
+            ({"scenario": "tools/probe/scenarios/npc_click_merchant.json", "bogus": 1},
+             "未知键"),
+            ({"scenario": "   "}, "非空"),
+            ({"scenario": "x", "note": 1}, "note"),
+        ):
+            with open(bad_path, "w", encoding="utf-8") as f:
+                json.dump({"name": "bad", "steps": [{"wait_for": 50}],
+                           "discovery": decl}, f)
+            err = None
+            try:
+                scenario_discovery(bad_path)
+            except ConfigError as ex:
+                err = str(ex)
+            chk(err is not None and needle in err,
+                "DISC-11 坏 discovery 声明 %r => ConfigError 点名 %r（实际 %r）"
+                % (decl, needle, err))
+
         # 8) 停栈命令碰 mysqld => 拒绝（不碰 MySQL 服务本身）
         prof_mysql = _selftest_profile(tmp, stub, log)
         prof_mysql["sides"]["csharp"]["stop"] = ["powershell", "-Command",
@@ -11880,10 +12011,10 @@ def build_parser():
     ap.add_argument("--discover", action="store_true",
                     help="强制先跑 discovery（参数发现）再跑场景；场景声明 required 时自动启用")
     ap.add_argument("--discovery-scenario",
-                    help="发现阶段的场景（显式给出永远优先；默认按场景 required 选最小"
-                         "采集场景：需要 merchant_actor/npc_actor/king_actor 时用 "
-                         "npc_click_auto（点一次 NPC 收 SM_MERCHANTSAY(643)），否则用 "
-                         "login_only（登录+延迟帧））")
+                    help="发现阶段的场景。优先级：显式给出 > 场景顶层 discovery.scenario "
+                         "声明 > 按 required 选最小采集场景（需要 merchant_actor/npc_actor/"
+                         "king_actor 时用 npc_click_auto（点一次 NPC 收 SM_MERCHANTSAY(643)），"
+                         "否则用 login_only（登录+延迟帧））")
     ap.add_argument("--discovery-frames",
                     help="[仅 --dry-run] 用已录 frames 回放推导，打印带真实值的 --var 命令序列")
     ap.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",

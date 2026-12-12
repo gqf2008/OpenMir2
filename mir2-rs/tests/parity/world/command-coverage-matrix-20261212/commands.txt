@@ -1,0 +1,115 @@
+# K4-1 command coverage matrix — raw command outputs (repo-relative to mir2-rs/)
+# generated 2026-12-12T04:12:08Z at HEAD 298183800
+
+$ grep -n "pub enum Command" -A64 crates/world-bevy/src/world.rs | grep -E "^\s*[0-9]+-\s{4}[A-Z]"
+3:    Enter { actor_id: i32 },
+5:    Leave { actor_id: i32 },
+7:    Walk { actor_id: i32, dx: i32, dy: i32 },
+9:    Attack { actor_id: i32, target_id: i32 },
+12:    Kill { target_id: i32 },
+14:    SpawnMonster {
+33:    Push { actor_id: i32, dir: u8, count: u8 },
+36:    Rush { actor_id: i32, dir: u8, steps: i32 },
+39:    Butch { actor_id: i32, dir: u8 },
+49:    ButchEffect {
+
+$ grep -n "STAGE_ORDER: \[TickStage; 20\]" crates/world-bevy/src/tick.rs
+158:pub const STAGE_ORDER: [TickStage; 20] = [
+
+$ sed -n "158,180p" crates/world-bevy/src/tick.rs
+pub const STAGE_ORDER: [TickStage; 20] = [
+    TickStage::Clock,
+    TickStage::Command,
+    TickStage::SimHiterSnapshot,
+    TickStage::SimExpireHitters,
+    TickStage::SimSettleDeaths,
+    TickStage::SimSelfDeliver,
+    TickStage::SimExtraAbil,
+    TickStage::SimMapEvents,
+    TickStage::SimSlaveCleanup,
+    TickStage::SimBuff,
+    TickStage::SimMonsterAi,
+    TickStage::SimNpc,
+    TickStage::SimMerchant,
+    TickStage::SimPlayerRunExpiry,
+    TickStage::SimDup,
+    TickStage::OutputDrain,
+    TickStage::TailSuperManRefill,
+    TickStage::TailPlayerDeaths,
+    TickStage::TailVerifyMapTime,
+    TickStage::OutputAoi,
+];
+
+
+$ grep -nE "^\s+\"(enter|switch|softclose|reenter|ghost|spawn|walk|kill|attack|leave)\"" tests/parity/tests/common/mod.rs
+216:                "enter" => {
+222:                "switch" => {
+228:                "softclose" => {
+231:                "reenter" => {
+240:                "ghost" => {
+245:                "spawn" => {
+274:                "walk" => world.walk(c.id, c.dx, c.dy),
+275:                "kill" => world.kill(c.id),
+276:                "attack" => world.attack_cmd(c.id, c.target),
+277:                "leave" => world.leave(c.id),
+
+$ python -I -B -c "per-scenario command kind counts"
+basic {'walk': 5, 'leave': 1}
+session {'enter': 1, 'spawn': 1, 'walk': 2, 'kill': 1, 'switch': 1, 'softclose': 1, 'reenter': 1}
+combat {'enter': 2, 'spawn': 4, 'attack': 20}
+aoi_viewrange12 {'walk': 1}
+combat_exp_hitter_ghost {'enter': 2, 'spawn': 1, 'attack': 2, 'ghost': 1}
+combat_exp_nofix {'enter': 1, 'spawn': 1, 'attack': 1}
+same_cell_push {}
+spawn_mongen {'enter': 1, 'spawn': 5, 'attack': 13, 'walk': 1}
+
+$ for pat in ... ; do grep -n "fn \$pat" crates/world-bevy/src/world.rs; done
+push_command_emits_backstep_per_step                         19612:    fn push_command_emits_backstep_per_step() {
+push_now_final_state_matches_magic_char_pushed               19653:    fn push_now_final_state_matches_magic_char_pushed() {
+rush_command_emits_rush_per_step                             19940:    fn rush_command_emits_rush_per_step() {
+rush_blocked_emits_rushkung_at_front_cell                    19985:    fn rush_blocked_emits_rushkung_at_front_cell() {
+butch_command_emits_event_at_current_cell                    20027:    fn butch_command_emits_event_at_current_cell() {
+butch_effect_rng_draws_match_oracle_order_and_mods           20278:    fn butch_effect_rng_draws_match_oracle_order_and_mods() {
+enter_leave_stage_access_lands_and_removes_actor             15705:    fn enter_leave_stage_access_lands_and_removes_actor() {
+session_enter_leave_world                                    17818:    fn session_enter_leave_world() {
+departure_mark_via_command_leave_emits_hide                  18136:    fn departure_mark_via_command_leave_emits_hide() {
+walk_stage_access_blocked_wall_keeps_coords_and_drops_source_cell 15643:    fn walk_stage_access_blocked_wall_keeps_coords_and_drops_source_cell() {
+walk_route_check_triggers_on_current_cell                    20968:    fn walk_route_check_triggers_on_current_cell() {
+spawn_stage_access_path_matches_facade_path                  15882:    fn spawn_stage_access_path_matches_facade_path() {
+spawn_monster_precomputed_consumes_no_rng                    19348:    fn spawn_monster_precomputed_consumes_no_rng() {
+budget_monster_drops_matches_spawn_monster_now_drop_budget   19476:    fn budget_monster_drops_matches_spawn_monster_now_drop_budget() {
+rush_push_stage_access_path_matches_facade_path              15763:    fn rush_push_stage_access_path_matches_facade_path() {
+butch_stage_access_path_matches_facade_path                  16062:    fn butch_stage_access_path_matches_facade_path() {
+pet_kill_awards_exp_to_master                                18322:    fn pet_kill_awards_exp_to_master() {
+map_exp_rate_multiplies_kill_exp                             18361:    fn map_exp_rate_multiplies_kill_exp() {
+
+$ grep -c "fn butch_effect_" crates/world-bevy/src/world.rs
+12
+
+$ grep -n "char_pushed_core\|fn push_now_impl" crates/world-bevy/src/world.rs | head
+3638:/// **写集**：`EntityMutData` 的 20 组件（`get_mut` 组合视图）+ `Transform`（`char_pushed_core`
+11145:    /// `random.Next(8)` **恰一次**、值域 `0..=7`）；随后 [`World::char_pushed_core`] 逐格发
+11189:    /// 过门才抽 `RandomByte(8)` 并调 `char_pushed_core`。
+11264:                pushes.extend(Self::char_pushed_core(access, sim, id, dir, 1));
+11308:    pub(crate) fn char_pushed_core<A: crate::entity::EntityAccess>(
+13826:    /// [`World::char_pushed_core`]（含 `Dir` 复原与 `WalkTick += 800`；帧面在宿主）。
+13837:    /// 逐格推进的唯一实现在 [`World::char_pushed_core`]（P3a 已抽出，`SimDup` 与
+13838:    /// `RM_DELAYPUSHED` 共用）；本函数只是命令面的命名入口，逐格推进体与 `char_pushed_core` 相同。
+13839:    pub(crate) fn push_now_impl<A: crate::entity::EntityAccess>(
+13846:        Self::char_pushed_core(access, sim, actor_id, n_dir, count)
+
+$ ls tests/parity/world/golden/
+aoi_viewrange12.txt
+basic.txt
+combat.txt
+combat_exp_hitter_ghost.txt
+combat_exp_nofix.txt
+same_cell_push.txt
+session.txt
+
+$ python -I -B descriptions of relevant probe scenarios (repo root)
+move_walk | 走到相邻格：CM_WALK(3011) 的 **X/Y 都打包在 recog**（`recog = (move_y<<16) | move_x`；服务端取 LoWord=X、HiWord=Y），`param` 服务端不读（恒 0）。**回执判据（2026-10-26 订正，卡 openmir2-move-walk-waitfor-bug）**：自身走路时 o
+combat_hit | 朝自己所在格砍一刀：CM_HIT(3014) 的 **X/Y 是攻击者自己的坐标**（`ClientHitXY` 只在 `nX==CurrX && nY==CurrY` 时执行，`PlayObject.Attack.cs:883`；同 `CM_TURN` 的 `MakeLong(X,Y)` 口径，`RobotPlayer.cs:358`），打包进 `reco
+combat_strike | 【BLOCKED-FIXTURE，暂不可作窗口输入；且**跑绿 ≠ 玩家命中**】主动发起一次普通攻击（CM_HIT 3014）并等命中帧 SM_STRUCK(31)：预置到 map 4 封魔谷 (256,232)，先 CM_TURN(3010) 把状态化朝向转成正上，再打正上方格 (256,231) 的固定刷怪点「恶魔弓箭手」（Race=112 Arche
+butch_two_draws | W-DG-2：`CM_BUTCH`（`Messages.cs:57`，`=1007`）屠宰到骨架的两抽流位。oracle：`PlayObject.Message.cs:830` ⇒ `ClientGetButchItem(**charId**, nX, nY, btDir)`（`Operate.cs:702`）⇒ 场景发 `recog=@last_kill_
+gm_batch | 现网可达 GM 命令逐条取证：@时间 / @拒绝 <名> / @拒绝私聊 / @help / @LockLogin（各等 SM_SYSMESSAGE(100)）。@AddRobotPlay 实测两侧都无回包，已移出本场景单独记录

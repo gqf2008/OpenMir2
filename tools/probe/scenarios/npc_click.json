@@ -1,9 +1,30 @@
 {
   "name": "npc_click",
-  "description": "进世界后点击固定 NPC（CM_CLICKNPC 1010）-> 等 SM_MERCHANTSAY(643) 或 SM_SYSMESSAGE(100)",
-  "required": ["npc_actor"],
+  "description": "进世界后点击固定 NPC（CM_CLICKNPC 1010）-> 等 SM_MERCHANTSAY(643) 或 SM_SYSMESSAGE(100)。本版以 placement 钉死铁器店 0103 (19,19)（卫家店正南邻格），并用场景级 `discovery` 声明确定性采集（npc_click_merchant：`name:卫家店`，0 等待）；`npc_actor` 由 discovery 的 643.recog 推出，与真实场景同一位置（placement 在 discovery 之前应用）⇒ 点击必在 Chebyshev<=15 内。旧版在默认出生点跑 discovery（auto:last_turn 点到怪物）⇒ 643 零帧、5s 超时（W-A Phase 1 封存）。",
+  "placement": {
+    "map": "0103",
+    "x": 19,
+    "y": 19,
+    "note": "卫家店 (19,18) 正南邻格；0103 唯一 actor=卫家店（MerChant.txt:26），discovery 点出的 recog 必是它。"
+  },
+  "discovery": {
+    "scenario": "tools/probe/scenarios/npc_click_merchant.json",
+    "note": "确定性按名字点卫家店；显式 --discovery-scenario 仍优先于本声明"
+  },
+  "required": [
+    "npc_actor"
+  ],
   "steps": [
-    {"click_npc": "npc_actor", "note": "recog=固定 NPC 的 ActorId，由 --var npc_actor=<id> 提供"},
-    {"wait_for": [643, 100], "timeout_ms": 3000}
+    {
+      "click_npc": "npc_actor",
+      "note": "recog=固定 NPC 的 ActorId，由 --var npc_actor=<id> 提供（来自本侧 discovery 的 643.recog）"
+    },
+    {
+      "wait_for": [
+        643,
+        100
+      ],
+      "timeout_ms": 3000
+    }
   ]
 }
