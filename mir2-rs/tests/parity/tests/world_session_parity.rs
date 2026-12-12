@@ -182,8 +182,7 @@ fn rush_steps_blocked_and_boundary_matches_csharp() {
     );
     let last_ent = golden
         .lines()
-        .filter(|l| l.starts_with("ent 1 "))
-        .last()
+        .rfind(|l| l.starts_with("ent 1 "))
         .expect("hero 至少一 tick 在场");
     assert!(
         last_ent.starts_with("ent 1 0 10 15 "),
