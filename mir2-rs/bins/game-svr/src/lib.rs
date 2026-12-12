@@ -144172,27 +144172,41 @@ fn ",
             present.push(name.clone());
             online_set(&mut online, entry("acct", &name, i, 0, 500 + i, 500 + i));
         }
-        // 重复名条目：by_chr 首命中优先、线性 `any` 同样为真 ⇒ boolean 等价仍须成立。
-        if let Some(first) = present.first().cloned() {
-            online_set(&mut online, entry("acct2", &first, 9_001, 0, 9_001, 9_001));
-        }
+        // **F1 修正**：`set()` 按 chr_name 命中即替换 ⇒ 重复名条目只能经 `From<Vec>`
+        // （entries 直灌 + rebuild；by_chr 首命中优先）构造，不能用 `online_set` 造。
+        let dup = OnlineRegistry::from(vec![
+            entry("acct-a", "dup-汉", 9_001, 0, 9_001, 9_001),
+            entry("acct-b", "dup-汉", 9_002, 0, 9_002, 9_002),
+        ]);
+        assert_eq!(
+            dup.iter().filter(|e| e.chr_name == "dup-汉").count(),
+            2,
+            "夹具必须真有两条同名条目（否则重复名覆盖声明不成立）"
+        );
         let mut hits = 0usize;
-        for _ in 0..300 {
-            let q = gen_name(&mut next);
-            let linear = online.iter().all(|e| e.chr_name.as_str() != q.as_str());
-            assert_eq!(
-                online_has_chr(&online, &q),
-                !linear,
-                "by_chr 与全表线性判断必须逐名等价（q={q:?}）"
-            );
-            if !linear {
-                hits += 1;
+        // **F3**：一半查询直接取 present 名（命中分支确定性覆盖），一半随机。
+        for i in 0..300 {
+            let q = if i % 2 == 0 {
+                present[(i / 2) % present.len()].clone()
+            } else {
+                gen_name(&mut next)
+            };
+            for reg in [&online, &dup] {
+                let linear = reg.iter().all(|e| e.chr_name.as_str() != q.as_str());
+                assert_eq!(
+                    online_has_chr(reg, &q),
+                    !linear,
+                    "by_chr 与全表线性判断必须逐名等价（q={q:?}）"
+                );
+                if !linear {
+                    hits += 1;
+                }
             }
         }
-        assert!(
-            hits > 0,
-            "随机查询必须覆盖命中分支（否则等价牙没有测到真值）"
-        );
+        assert!(hits >= 300 / 2, "半数 present 查询必须命中（hits={hits}）");
+        // 重复名条目直接走一次等价对拍（by_chr 首命中 vs 线性 any，boolean 必须同值）。
+        let linear_dup = dup.iter().all(|e| e.chr_name != "dup-汉");
+        assert_eq!(online_has_chr(&dup, "dup-汉"), !linear_dup);
         let _ = take_online_has_chr_calls();
     }
 
@@ -144252,6 +144266,37 @@ fn ",
             take_online_has_chr_calls(),
             3 * names.len(),
             "三个站点必须对每个名字各走一次 by_chr；回退全表线性扫描会绕过 helper ⇒ 计数减少"
+        );
+    }
+
+    /// **tick-4000 P1 结构牙（F2）**：helper 体必须走 `find_by_chr`（by_chr 索引），
+    /// 不得回退到 `entries.iter()` / `find_linear`。计数牙只钉「站点调用 helper」，
+    /// 本牙钉「helper 内部仍是 O(1)」——把 helper 体改成线性查找 ⇒ 本牙红。
+    #[test]
+    fn online_has_chr_body_uses_by_chr_not_linear_scan() {
+        let src = include_str!("lib.rs");
+        let start = src.find("fn online_has_chr(").expect("helper 必须存在");
+        let rest = &src[start..];
+        let end = rest.find("\n}\n").expect("helper 体结尾") + 3;
+        let body = &rest[..end];
+        // **抽取边界自检**：必须恰好是一个 fn（helper 本体），不得把邻接函数算进来。
+        assert_eq!(
+            body.matches("fn ").count(),
+            1,
+            "结构牙抽取必须只含 helper 一个函数"
+        );
+        assert!(
+            body.trim_end()
+                .ends_with("online.find_by_chr(chr).is_some()\n}"),
+            "结构牙抽取边界必须正好落在 helper 体末尾"
+        );
+        assert!(
+            body.contains("online.find_by_chr("),
+            "helper 必须调用 OnlineRegistry::find_by_chr（by_chr 索引）"
+        );
+        assert!(
+            !body.contains("entries.iter()") && !body.contains("find_linear"),
+            "helper 不得回退全表线性扫描 / find_linear"
         );
     }
 
