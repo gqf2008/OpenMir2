@@ -370,6 +370,31 @@ fn aoi_visible_predicate(
             || other.race == ACTOR_RACE_PLAY)
 }
 
+/// `GuardUnit.SearchViewRange`（`src/M2Server/Monster/Monsters/GuardUnit.cs:127-218`）的
+/// 可见性口径 —— **仅**守卫族（[`crate::monai::is_guard_unit_race`] = 11/12/20/110/111/112）
+/// 使用；其余观察者仍走 [`aoi_visible_predicate`]（基类 `BaseObject.ViewRange.cs:57`）。
+///
+/// oracle 逐条（`:157-180`）：
+/// - `!Death && !Invisible`（`:159-160`）；
+/// - `CanPassiveAttack(baseObject)` 为真 ⇒ `continue` 跳过（`:170-173`；实现 `:228-231` =
+///   `Race <= 52 || Race == 112`）；
+/// - `!Ghost && !FixedHideMode && !ObMode`；
+/// - **`|Δx| <= 6 && |Δy| <= 6`**（`:176` 的字面量 6 —— 与外层扫描窗 `ViewRange` 无关；
+///   ArcherGuard 的 ViewRange=12 只决定「扫描窗」，加不加入可见集由这里的 6 决定）。
+///
+/// **玩家不可见是 oracle 既有行为**（`Play=0 <= 52`）：总监裁定「行为等价优先」，本卡照搬、
+/// 不修；若将来有「守卫打红名玩家」玩法需求，另开卡（本卡不扩）。
+fn guard_visible_predicate(cx: i32, cy: i32, other: &EntityRef<'_>) -> bool {
+    !other.death
+        && !other.invisible
+        && !other.ghost
+        && !other.fixed_hide_mode
+        && !other.ob_mode
+        && !(other.race <= 52 || other.race == 112)
+        && (other.x - cx).abs() <= 6
+        && (other.y - cy).abs() <= 6
+}
+
 /// [`search_view_range_with_updates`] 的兼容包装：只返回「离开视野」的目标（旧签名）。
 ///
 /// 非玩家自我扫描（卫士/宝宝，`BaseObject.SearchViewRange`/`GuardUnit.SearchViewRange`）
@@ -414,6 +439,10 @@ pub fn search_view_range_with_updates<S: AoiStore>(
     // 的 60s 过期块**整段注释掉**（`:3114-3123`）⇒ 玩家观察者**不删格子项**；基类
     // `BaseObject.SearchViewRange`（`BaseObject.ViewRange.cs:57-95`）与 `GuardUnit`（`:155`）仍保留。
     let viewer_is_play = viewer.race == ACTOR_RACE_PLAY;
+    // **卡 `openmir2-archer-guard-targeting-rules`**：`GuardUnit` 家族（11/12/20/110/111/112）
+    // 覆写 `SearchViewRange`（`src/M2Server/Monster/Monsters/GuardUnit.cs:127-218`）——可见性
+    // 口径与基类不同（固定 ±6 + `CanPassiveAttack` 跳过，见 [`guard_visible_predicate`]）。
+    let viewer_is_guard_unit = crate::monai::is_guard_unit_race(viewer.race);
 
     // 置位与打标（C#：IsVisibleActive=false；所有 VisibleActors 标 Hidden）
     {
@@ -486,15 +515,21 @@ pub fn search_view_range_with_updates<S: AoiStore>(
                         //   `Master != null || NastyMode || WantRefMsg`。
                         // 其余两支（`baseObject.Master != null && 距离 <= 3`、
                         // `baseObject.Race == Play`）两份相同。
-                        let visible = aoi_visible_predicate(
-                            viewer_is_play,
-                            viewer_master.is_some(),
-                            viewer_nasty,
-                            viewer_want_ref,
-                            cx,
-                            cy,
-                            &other,
-                        );
+                        let visible = if viewer_is_guard_unit {
+                            // **卡 `openmir2-archer-guard-targeting-rules`**：守卫族走
+                            // `GuardUnit.SearchViewRange` 口径（±6 + 被动过滤），不套基类过滤器。
+                            guard_visible_predicate(cx, cy, &other)
+                        } else {
+                            aoi_visible_predicate(
+                                viewer_is_play,
+                                viewer_master.is_some(),
+                                viewer_nasty,
+                                viewer_want_ref,
+                                cx,
+                                cy,
+                                &other,
+                            )
+                        };
                         if visible {
                             candidates.push(obj.cell_obj_id);
                             // **`PlayObject.SearchViewRange` 的「进入附近怪物视野」段**
@@ -2806,6 +2841,103 @@ mod tests {
 
         assert_eq!(map.cell(11, 10).count(), 0, "非玩家 viewer 必须删除过期项");
         assert!(visible_snapshot(&store, 1).is_empty());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // 卡 `openmir2-archer-guard-targeting-rules`（tier=R）：守卫可见性 = GuardUnit 口径。
+    // oracle `GuardUnit.SearchViewRange`（GuardUnit.cs:127-218）：±6 + CanPassiveAttack。
+    // ---------------------------------------------------------------------------------------
+
+    fn guard_viewer(id: i32, x: i32, y: i32) -> EntitySpawn {
+        let mut e = crate::EntitySpawn::new(id, "g", x, y);
+        e.race = 112; // ArcherGuard（ArcherGuard.cs:12）
+        e.view_range = 12; // ArcherGuard ctor（ArcherGuard.cs:14）
+        e.want_ref_msg = true; // ctor（ArcherGuard.cs:16）
+        e
+    }
+
+    fn race_entity(id: i32, x: i32, y: i32, race: u8) -> EntitySpawn {
+        let mut e = crate::EntitySpawn::new(id, "t", x, y);
+        e.race = race;
+        e
+    }
+
+    /// **守卫可见集牙**：`±6` 且非被动（`Race <= 52 || Race == 112`）。
+    /// 期望可见 = ±6 内的普通怪（含 (6,6) 对角边界）；不可见 = 7 格怪物、鸡(51)、鹿(52)、
+    /// 同族弓箭守卫(112)、**玩家(0)**。
+    ///
+    /// 变异必红：删 `viewer_is_guard_unit` 分支 ⇒ 玩家/鸡/鹿/7 格怪全部可见 ⇒ 红；
+    /// 把字面量 6 改成 `view_range` ⇒ 7 格怪可见 ⇒ 红；删 `CanPassiveAttack` 判定 ⇒
+    /// 玩家/鸡/鹿/112 可见 ⇒ 红。
+    #[test]
+    fn guard_viewer_sees_only_nonpassive_within_six() {
+        let mut map = MapGrid::new(40, 40);
+        let mut store = EntityStore::new();
+        let g = store.insert(guard_viewer(1, 20, 20));
+        put_typed(&mut map, g, 20, 20, CellType::Monster, 0);
+        // 可见：±6 内含边界。
+        let near = store.insert(race_entity(2, 26, 20, ACTOR_RACE_MONSTER)); // Δx=6
+        put_typed(&mut map, near, 26, 20, CellType::Monster, 0);
+        let corner = store.insert(race_entity(3, 14, 14, ACTOR_RACE_MONSTER)); // Δ=(6,6)
+        put_typed(&mut map, corner, 14, 14, CellType::Monster, 0);
+        // 不可见：7 格 / 鸡 / 鹿 / 112 / 玩家。
+        let far = store.insert(race_entity(4, 27, 20, ACTOR_RACE_MONSTER)); // Δx=7
+        put_typed(&mut map, far, 27, 20, CellType::Monster, 0);
+        let chicken = store.insert(race_entity(5, 22, 20, 51));
+        put_typed(&mut map, chicken, 22, 20, CellType::Monster, 0);
+        let deer = store.insert(race_entity(6, 20, 23, 52));
+        put_typed(&mut map, deer, 20, 23, CellType::Monster, 0);
+        let guard2 = store.insert(race_entity(7, 20, 17, 112));
+        put_typed(&mut map, guard2, 20, 17, CellType::Monster, 0);
+        let player = store.insert(race_entity(8, 21, 20, ACTOR_RACE_PLAY));
+        put_typed(&mut map, player, 21, 20, CellType::Play, 0);
+
+        let _ = search_view_range(&mut map, &mut store, g, 1_000);
+
+        let ids: Vec<i32> = visible_snapshot(&store, g)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![corner, near],
+            "守卫只可见 ±6 内的普通怪（扫描序 X 外层升序）：{ids:?}"
+        );
+        assert!(
+            !ids.contains(&player),
+            "玩家 race=0 不得进守卫可见集（oracle 字面语义；总监裁定照搬、不修）"
+        );
+    }
+
+    /// **隔离对照牙**：非守卫观察者（普通怪，`WantRefMsg=true` 走基类 `base_pass`）**不受**
+    /// guard 分支影响——鸡、玩家、7–12 格怪仍可见。
+    ///
+    /// 变异红：把 guard 分支改成按「非玩家」分流（误扩到普通怪）⇒ 本用例红。
+    #[test]
+    fn non_guard_viewer_keeps_base_visibility() {
+        let mut map = MapGrid::new(40, 40);
+        let mut store = EntityStore::new();
+        let mut v = monster_entity(1, 20, 20, 12);
+        v.want_ref_msg = true;
+        let vid = store.insert(v);
+        let chicken = store.insert(race_entity(2, 22, 20, 51));
+        put_typed(&mut map, chicken, 22, 20, CellType::Monster, 0);
+        let player = store.insert(race_entity(3, 21, 20, ACTOR_RACE_PLAY));
+        put_typed(&mut map, player, 21, 20, CellType::Play, 0);
+        let far = store.insert(race_entity(4, 27, 20, ACTOR_RACE_MONSTER));
+        put_typed(&mut map, far, 27, 20, CellType::Monster, 0);
+
+        let _ = search_view_range(&mut map, &mut store, vid, 1_000);
+
+        let ids: Vec<i32> = visible_snapshot(&store, vid)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![player, chicken, far],
+            "普通怪观察者维持基类可见集（含鸡/玩家/7–12 格）：{ids:?}"
+        );
     }
 
     // ---------------------------------------------------------------------------------------

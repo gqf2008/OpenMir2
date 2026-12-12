@@ -12803,6 +12803,70 @@ mod tests {
         );
     }
 
+    /// **卡 `openmir2-archer-guard-targeting-rules` 行为牙（生产 AOI + 类 Run 全链）**：
+    /// 守卫周围 ±5..±10 放 玩家(1)/鸡(2)/鹿(3)/普通怪(4、6、7)；`search_view_range_now`
+    /// 后只对 ±6 内 race>52 取靶（曼哈顿最近 = 距离 4），玩家/鸡/鹿/7 格怪绝不成为 TargetCret。
+    ///
+    /// 变异必红：删 AOI guard 分支 ⇒ 玩家（距离 1）成为最近目标 ⇒ 红；把 ±6 改 `view_range`
+    /// ⇒ 可见集多出 7 格怪 ⇒ 红；删 `CanPassiveAttack` ⇒ 玩家/鸡/鹿可见 ⇒ 红。
+    #[test]
+    fn archer_guard_targets_only_nonpassive_within_six_via_aoi() {
+        let mut world = World::new(30, 30);
+        world.clock_ms = 100_000;
+        let guard = class_monster(&mut world, 112, 10, 10);
+        let player_id = player(&mut world, 11, 10); // 距离 1（若可见 ⇒ 最近，红牙锚点）
+        let chicken = class_monster(&mut world, 51, 12, 10); // 距离 2（被动）
+        let deer = class_monster(&mut world, 52, 13, 10); // 距离 3（被动）
+        let near = class_monster(&mut world, 80, 14, 10); // 距离 4（期望目标）
+        let edge = class_monster(&mut world, 80, 16, 10); // 距离 6（可见）
+        let far = class_monster(&mut world, 80, 17, 10); // 距离 7（不可见）
+        for id in [guard, player_id, chicken, deer, near, edge, far] {
+            assert!(world.enter_world(id), "实体必须落格（act {id}）");
+        }
+        let _ = world.search_view_range_now(guard);
+        let mut vis: Vec<i32> = world
+            .entities
+            .get(guard)
+            .unwrap()
+            .visible_actors
+            .iter()
+            .map(|v| v.target)
+            .collect();
+        vis.sort_unstable();
+        let mut expect = vec![near, edge];
+        expect.sort_unstable();
+        assert_eq!(
+            vis, expect,
+            "守卫可见集 = ±6 内普通怪（玩家(0)/鸡(51)/鹿(52)/7 格怪除外）"
+        );
+
+        {
+            let e = world.entities.get_mut(guard).unwrap();
+            e.ai.walk_speed = 0;
+            e.ai.walk_tick = 99_999;
+            e.ai.attack_tick = 90_000;
+            e.ai.next_hit_time = 0;
+        }
+        archer_guard_run(&mut world, guard);
+        let target = world.entities.get(guard).unwrap().ai.target_creature;
+        assert_eq!(
+            target,
+            Some(near),
+            "只对 ±6 内 race>52 取靶（曼哈顿最近 = 距离 4）"
+        );
+        for t in [player_id, chicken, deer, far] {
+            assert_ne!(target, Some(t), "被动/超距目标不得成为 TargetCret");
+        }
+        assert!(
+            world
+                .pending_ai_attacks
+                .iter()
+                .all(|(a, t, _)| *a != guard || *t == near),
+            "攻击目标只能是 near：{:?}",
+            world.pending_ai_attacks
+        );
+    }
+
     /// MB-3b F1 牙：`class_struck_apply` 的三条非 `_Attack` 路径**不发 `RM_STRUCK`、
     /// 不写 `LastHiter`**。把折叠块（`SetLastHiter` + `pending_struck.push`）恢复 ⇒ 红。
     #[test]
