@@ -10507,7 +10507,9 @@ mod query_bag_test_clock {
 ///
 /// **时钟口径**（卡 `openmir2-rust-querybagitems-cooldown-sysmsg`）：oracle 门用 int32 开机毫秒
 /// （`Environment.TickCount`，可负），`QueryBagItemsTick` ctor = 0 且限频臂不刷新 ⇒ 负 tick 机器上
-/// **首查即限频**（回 `SM_SYSMESSAGE(100)` param=14591；帧路径由 `small-parity-1` 建模）。纯函数见 [`query_bag_due`]。
+/// **首查即限频**（`SysMsg` 入 G-B 队列，P32 之后 flush 出 `SM_SYSMESSAGE(100)` param=14591；
+/// 帧路径由 `small-parity-1` 建模、发送时点由卡 `openmir2-sysm-message-send-timing` 钉正）。
+/// 纯函数见 [`query_bag_due`]。
 #[allow(clippy::too_many_arguments)]
 fn handle_query_bag_cmd(
     chr_name: &str,
@@ -10544,20 +10546,24 @@ fn handle_query_bag_cmd(
     let tick_i32 = sg.query_bag_items_tick.map(|v| v as i32).unwrap_or(0);
     if !query_bag_due(now_i32, tick_i32) {
         // `PlayObject.Message.cs:793`：限频内 `SysMsg(MessageSettings.QUERYBAGITEMS,
-        // MsgColor.Red, MsgType.Hint)` ⇒ `RM_SYSMESSAGE` ⇒ `SM_SYSMESSAGE(100)`，
-        // `Recog` = 自己、`Param = MakeWord(RedMsgFColor, RedMsgBColor)`、`Series=1`。
-        let body = smframe::sm_sysmessage(
-            sg.actor_id,
-            u16::from(colors.red_f),
-            u16::from(colors.red_b),
-            &gbk_encode(query_bag_message),
-        );
-        if let Some(tx) = route_to_gate(gates, gate_idx, socket, "CM_QUERYBAGITEMS 限频提示") {
-            let _ = tx.send(SimToGate::SendFrame { socket, body });
-        }
+        // MsgColor.Red, MsgType.Hint)` ⇒ `SendMsg(RM_SYSMESSAGE)` **只入 per-object
+        // `MsgQueue`**（`BaseObject.Message.cs:181`），由 `base.Run()` 的消息段（P6）出队
+        // 才拼 `SM_SYSMESSAGE(100)`（`Recog` = 自己、`Param = MakeWord(RedMsgFColor,
+        // RedMsgBColor)`、`Series=1`）。
+        //
+        // **卡 `openmir2-sysm-message-send-timing`**：本宿主按 oracle 同一模型 —— **不得**在
+        // 此处直发网关；入本会话 G-B 待发槽，`PLAYER_RUN` 段首按产生序并入该 tick 的
+        // `RunFrames`，P32 之后 [`flush_run_frames`] 统一下发（窗口 `login_only` 的
+        // `100(p14591)` 跨 ident 次序差根因 = 此处即时发）。
+        sg.gb_sysmsg
+            .push(game_svr::run_frames::GroupFrame::SysMessage {
+                f_color: u16::from(colors.red_f),
+                b_color: u16::from(colors.red_b),
+                text: gbk_encode(query_bag_message),
+            });
         glog!(
             "WRN",
-            "CM_QUERYBAGITEMS：30s 限频内重复查询 ChrName={chr_name} ⇒ 回 SysMsg 红字"
+            "CM_QUERYBAGITEMS：30s 限频内重复查询 ChrName={chr_name} ⇒ 入队 SysMsg 红字（G-B 边界 flush）"
         );
         return;
     }
@@ -35243,6 +35249,16 @@ struct SessionGround {
     dec_hunger_point_tick: i64,
     /// `PlayObject.QueryBagItemsTick`（`PlayObject.Message.cs:785-786` 的 30s 限频）：`None` = 未查过（照 oracle 首次即过）。
     query_bag_items_tick: Option<i64>,
+    /// **卡 `openmir2-sysm-message-send-timing`**：玩家段 `Run()` 产生的 `RM_SYSMESSAGE` 待发槽。
+    ///
+    /// oracle 里 `SysMsg(...)`（`BaseObject.cs:1617-1678`）一律 `SendMsg(RM_SYSMESSAGE)` 入
+    /// per-object `MsgQueue`（`BaseObject.Message.cs:181` 的 `(byte)wIdent` 优先级），由
+    /// `base.Run()` 的消息段（`BaseObject.Base.cs:26-30`，P32 之后 = G-B 组边界）出队 ——
+    /// **不在 `Operate` 当场直发**。本仓同一模型：`PLAYER_RUN` 段首按产生序并入该 tick 的
+    /// [`game_svr::run_frames::RunFrames`]，由 [`flush_run_frames`] 统一下发。
+    /// 当前唯一生产者 = `CM_QUERYBAGITEMS` 限频臂（`PlayObject.Message.cs:793`）。
+    /// **不得在产生点直发网关**——窗口 `login_only` 的 `100(p14591)` 跨 ident 次序差即此。
+    gb_sysmsg: Vec<game_svr::run_frames::GroupFrame>,
     /// `PlayObject.ShoutMsgTick`（`PlayObject.cs:267`，auto-property 零值）——
     /// `!` 喊话的 10s 门基准（`PlayObject.Chat.cs:183` 的 `now - ShoutMsgTick > 10*1000`）。
     /// 与 `PlayObject` 同生命周期：进世界建会话 ⇒ 0，离场删会话 ⇒ 重登重新从 0 起算。
@@ -41183,6 +41199,7 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
         // `PlayObject.cs:887`：ctor 取钟 ⇒ 1s 后才触发。
         dec_hunger_point_tick: i.now,
         query_bag_items_tick: None,
+        gb_sysmsg: Default::default(),
         bo_reconnection: false,
         shout_msg_tick: 0,
         say_flood: chat::SayFloodState::new(i.now as i32),
@@ -49494,6 +49511,16 @@ impl HostLoop {
             // 之后、P32（P5）之前。三段的 53 / `SM_MYSTATUS` / `SysMsg` 与 P32 同属 **G-B 组**
             // （P4∪P5），只入队，P32 之后统一 flush。
             let mut run_frames = game_svr::run_frames::RunFrames::new();
+            // **卡 `openmir2-sysm-message-send-timing`**：命令排水期产生的 `RM_SYSMESSAGE`
+            // （`CM_QUERYBAGITEMS` 限频臂；oracle 在 `Run` 的消息泵内 `SendMsg` 入同一
+            // `MsgQueue`）按**产生序**并入本 tick 的 G-B 队列 —— 必须早于 P22/P25/P26/P27/P32
+            // 的入队（同一条 `MsgQueue` 的入队序；出队序由 `NetPriorityQueue` 的 .NET 4 叉堆
+            // 复刻给出）。并入点在 P32 之前、flush 点在其后（段末 [`flush_run_frames`]）。
+            for sg in ground_sessions.values_mut() {
+                for frame in sg.gb_sysmsg.drain(..) {
+                    run_frames.enqueue(sg.actor_id, frame);
+                }
+            }
             // oracle 一次 `Run()` 只取一次 `GetTickCount()`；本宿主同样在段首取一次，P22 与 PL-3
             // 三段/P32 共用，避免同一 tick 内多次墙钟读取造成门比较抖动。
             let host_now = now_ms();
@@ -49653,6 +49680,27 @@ impl HostLoop {
             barriers.is_none() || phases.has(PhaseSet::WORLD_TAIL),
             "切片路径必须开 `WORLD_TAIL`（`world_tail` 缺失 ⇒ TAIL/phase2 会静默少跑）"
         );
+        // **卡 `openmir2-sysm-message-send-timing`·兜底**：段集不含 `PLAYER_RUN`（区 k 的
+        // `M1B_ZONE_PROD`/`M1A_ZONE_REST`）时，G-B 待发槽没有「P32 之后」的出队点 ⇒ 本 tick 尾
+        // 统一直发。帧内容/次数与旧「`Operate` 当场发」一致，只是时点后移到本 tick 尾；区 k 不在
+        // oracle 段序内（oracle 无分区），N=1/区 0 生产路径 pending 在 `PLAYER_RUN` 段末恒空
+        // ⇒ 本段在区 0 零参与（不改变 N=1 的字节与段计时口径）。
+        if ground_sessions.values().any(|sg| !sg.gb_sysmsg.is_empty()) {
+            let mut frames = game_svr::run_frames::RunFrames::new();
+            for sg in ground_sessions.values_mut() {
+                for frame in sg.gb_sysmsg.drain(..) {
+                    frames.enqueue(sg.actor_id, frame);
+                }
+            }
+            flush_run_frames(
+                &mut frames,
+                &*world,
+                &*online,
+                &*ground_sessions,
+                &*gates,
+                enter_cfg.ref_msg_range,
+            );
+        }
         TickOutcome::Continue
     }
 
@@ -64181,6 +64229,7 @@ mod tests {
             inc_hp_tick: 0,
             dec_hunger_point_tick: 0,
             query_bag_items_tick: None,
+            gb_sysmsg: Default::default(),
             bo_reconnection: false,
             shout_msg_tick: 0,
             say_flood: chat::SayFloodState::default(),
@@ -68494,6 +68543,7 @@ break
             inc_hp_tick: 0,
             dec_hunger_point_tick: 0,
             query_bag_items_tick: None,
+            gb_sysmsg: Default::default(),
             bo_reconnection: false,
             shout_msg_tick: 0,
             say_flood: chat::SayFloodState::default(),
@@ -74320,6 +74370,7 @@ break
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -74546,6 +74597,7 @@ break
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -74736,6 +74788,7 @@ break
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -74903,6 +74956,7 @@ break
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -75092,6 +75146,7 @@ break
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -84706,6 +84761,7 @@ SendRefMsgRange=15
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -86317,6 +86373,7 @@ SendRefMsgRange=15
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -88137,6 +88194,7 @@ SendRefMsgRange=15
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -88262,45 +88320,57 @@ SendRefMsgRange=15
     ///
     /// **卡 `small-parity-1`（G3 §2 #6）**：oracle else 臂的
     /// `SysMsg(MessageSettings.QUERYBAGITEMS, Red, Hint)`（`PlayObject.Message.cs:793`）已建模 ⇒
-    /// 窗口内/边界的期望从「零帧」改为「一条 `SM_SYSMESSAGE(100)` 红字」；第四条牙
-    /// 把文案/颜色/Recog 钉住（置空文本或取错色 ⇒ 红）。
+    /// 窗口内/边界的期望从「零帧」改为「一条 `SysMsg` 红字」；第四条牙把文案/颜色钉住
+    /// （置空文本或取错色 ⇒ 红）。
+    /// **卡 `openmir2-sysm-message-send-timing`** 起该帧**不再当场直发**：只入会话 G-B 待发槽
+    /// （`SessionGround::gb_sysmsg`），`PLAYER_RUN` 段首并入 `RunFrames`，P32 之后由
+    /// [`flush_run_frames`] 出 `SM_SYSMESSAGE(100)`。本用例钉入队形状；端到端时点见
+    /// [`throttle_sysmsg_flushed_only_at_gb_boundary`]、黄金序见
+    /// [`gb_group_flush_golden_order_keeps_sysmessages_in_one_block`]。
     #[test]
     fn query_bagitems_throttle_30s() {
         use mir2_protocol::frame::CommandMessage;
         use std::collections::HashMap;
 
-        /// 限频臂必须回一条 `SM_SYSMESSAGE(100)`：`Recog=自己`、`Series=1`、
-        /// `Param=MakeWord(RedMsgFColor, RedMsgBColor)`、尾 = GBK 的 `sQUERYBAGITEMS` 缺省文本。
-        fn expect_throttle_sysmsg(rx: &mut mpsc::UnboundedReceiver<SimToGate>) {
-            let SimToGate::SendFrame { body, .. } =
-                rx.try_recv().expect("限频臂必须回 SM_SYSMESSAGE(100)")
-            else {
-                panic!("应为 SendFrame")
-            };
-            let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
-            assert_eq!(
-                cm.ident,
-                mir2_protocol::messages::SM_SYSMESSAGE,
-                "ident=100"
+        /// 限频臂（卡 `openmir2-sysm-message-send-timing`）：**不得直发网关**，只把一条
+        /// `GroupFrame::SysMessage` 推进会话的 G-B 待发槽（`SessionGround::gb_sysmsg`）；
+        /// `PLAYER_RUN` 段首并入 `RunFrames`、P32 之后 [`flush_run_frames`] 才出
+        /// `SM_SYSMESSAGE(100)`（oracle 同一模型：`SysMsg` → per-object `MsgQueue`，
+        /// `base.Run()` 的 G-B 边界出队）。断言 ① 网关通道此刻无帧；② 槽内恰一条红字
+        /// （`MakeWord(0xFF,0x38)`=14591）文本=`QUERYBAGITEMS`；③ 取走后槽空。
+        fn expect_throttle_queued(
+            rx: &mut mpsc::UnboundedReceiver<SimToGate>,
+            sg: &mut SessionGround,
+        ) {
+            assert!(
+                matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+                "限频臂不得直发网关（必须入 G-B 队列，P32 之后 flush）"
             );
-            assert_eq!(cm.recog, 7, "Recog=ActorId");
-            assert_eq!(cm.series, 1, "Series=1");
-            let colors = MsgColors::default();
-            assert_eq!(
-                cm.param,
-                u16::from(colors.red_f) | (u16::from(colors.red_b) << 8),
-                "Param=MakeWord(RedMsgFColor, RedMsgBColor)"
-            );
-            assert_eq!(
-                cm.param, 14_591,
-                "MakeWord(0xFF,0x38)=14591（窗口 login_only 的 oracle 线上值）"
-            );
-            let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
-            assert_eq!(
-                text,
-                crate::strings::DEFAULT_QUERY_BAG_ITEMS,
-                "文案=QUERYBAGITEMS"
-            );
+            assert_eq!(sg.gb_sysmsg.len(), 1, "每次限频恰入队一条 SysMsg");
+            let frame = sg.gb_sysmsg.remove(0);
+            match frame {
+                game_svr::run_frames::GroupFrame::SysMessage {
+                    f_color,
+                    b_color,
+                    text,
+                } => {
+                    let colors = MsgColors::default();
+                    assert_eq!(u16::from(colors.red_f), f_color, "FColor=RedMsgFColor");
+                    assert_eq!(u16::from(colors.red_b), b_color, "BColor=RedMsgBColor");
+                    assert_eq!(
+                        f_color | (b_color << 8),
+                        14_591,
+                        "Param=MakeWord(0xFF,0x38)=14591（窗口 login_only 的 oracle 线上值）"
+                    );
+                    assert_eq!(
+                        gbk_decode(&text),
+                        crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+                        "文案=QUERYBAGITEMS"
+                    );
+                }
+                other => panic!("限频臂必须入队 SysMessage，得到 {other:?}"),
+            }
+            assert!(sg.gb_sysmsg.is_empty(), "取走后槽必须空");
         }
 
         let catalog = newbie_catalog();
@@ -88350,7 +88420,7 @@ SendRefMsgRange=15
             &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        expect_throttle_sysmsg(&mut rx0);
+        expect_throttle_queued(&mut rx0, sessions.get_mut("hero").unwrap());
         assert_eq!(
             sessions.get_mut("hero").unwrap().query_bag_items_tick,
             None,
@@ -88369,7 +88439,7 @@ SendRefMsgRange=15
             &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        expect_throttle_sysmsg(&mut rx0);
+        expect_throttle_queued(&mut rx0, sessions.get_mut("hero").unwrap());
 
         // ③ 窗口外 now-t=30_001 ⇒ 回 201，且回后刷新限频基准（`Message.cs:787`）。
         sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(i64::from(NOW - 30_001));
@@ -88410,15 +88480,18 @@ SendRefMsgRange=15
             &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        expect_throttle_sysmsg(&mut rx0);
+        expect_throttle_queued(&mut rx0, sessions.get_mut("hero").unwrap());
     }
 
     /// 卡 `openmir2-rust-querybagitems-cooldown-sysmsg` 牙（场景级，对应窗口 `login_only`
     /// oracle 侧 seq=36 的 `SM_SYSMESSAGE(100) param=14591`）：
-    /// 负 tick 机器上**首查**（`query_bag_items_tick` 仍为 ctor 的 `None` = 0 哨兵）就回 14591 红字；
-    /// 间隔内二查仍限频且基准不刷新；把基准拨到 Δ=30_001 后放行 201 并刷新。
+    /// 负 tick 机器上**首查**（`query_bag_items_tick` 仍为 ctor 的 `None` = 0 哨兵）就产生
+    /// 14591 红字（卡 `openmir2-sysm-message-send-timing` 起：只入 G-B 待发槽，P32 之后
+    /// flush，**不**在查询臂直发）；间隔内二查仍限频且基准不刷新；把基准拨到 Δ=30_001
+    /// 后放行 201 并刷新。
     ///
-    /// 变异必红：`unwrap_or(0)` 改成「`None` 直接放行」⇒ 首查臂红（旧缺陷行为）。
+    /// 变异必红：`unwrap_or(0)` 改成「`None` 直接放行」⇒ 首查臂红（旧缺陷行为）；
+    /// 查询臂改回即时直发（`route_to_gate` + `tx.send`）⇒「不得直发」断言红。
     #[test]
     fn query_bag_first_query_throttles_with_14591_on_negative_tick() {
         use mir2_protocol::frame::CommandMessage;
@@ -88453,7 +88526,8 @@ SendRefMsgRange=15
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
         gates.insert(0, tx0);
 
-        // ① 首查：tick = None（0 哨兵）+ 负 tick ⇒ 14591 红字，且**不刷新**基准。
+        // ① 首查：tick = None（0 哨兵）+ 负 tick ⇒ 入队 14591 红字（G-B 边界才 flush），
+        // 且**不刷新**基准。
         handle_query_bag_cmd(
             "hero",
             901,
@@ -88464,24 +88538,29 @@ SendRefMsgRange=15
             &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        let SimToGate::SendFrame { body, .. } = rx0
-            .try_recv()
-            .expect("首查在负 tick 域必须回 SM_SYSMESSAGE(100)")
-        else {
-            panic!("应为 SendFrame")
-        };
-        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
-        assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
-        assert_eq!(cm.param, 14_591, "param=MakeWord(0xFF,0x38)=14591");
-        assert_eq!(cm.series, 1);
-        assert_eq!(cm.recog, 7);
-        assert_eq!(
-            sessions.get_mut("hero").unwrap().query_bag_items_tick,
-            None,
-            "限频臂不得刷新基准"
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "首查限频臂不得直发网关（卡 openmir2-sysm-message-send-timing）"
         );
+        {
+            let sg = sessions.get_mut("hero").unwrap();
+            assert_eq!(sg.gb_sysmsg.len(), 1, "首查必须入队一条 SysMsg");
+            match sg.gb_sysmsg.remove(0) {
+                game_svr::run_frames::GroupFrame::SysMessage {
+                    f_color, b_color, ..
+                } => {
+                    assert_eq!(
+                        f_color | (b_color << 8),
+                        14_591,
+                        "param=MakeWord(0xFF,0x38)=14591"
+                    );
+                }
+                other => panic!("必须入队 SysMessage，得到 {other:?}"),
+            }
+            assert_eq!(sg.query_bag_items_tick, None, "限频臂不得刷新基准");
+        }
 
-        // ② 间隔内二查（+1s）⇒ 仍限频（基准仍与 0 哨兵比），且不得回 201。
+        // ② 间隔内二查（+1s）⇒ 仍限频（基准仍与 0 哨兵比），再入队一条，不得回 201。
         crate::query_bag_test_clock::set(Some(NOW + 1_000));
         handle_query_bag_cmd(
             "hero",
@@ -88493,18 +88572,15 @@ SendRefMsgRange=15
             &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        let SimToGate::SendFrame { body, .. } =
-            rx0.try_recv().expect("间隔内二查必须回 SM_SYSMESSAGE(100)")
-        else {
-            panic!("应为 SendFrame")
-        };
-        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
-        assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
-        assert_eq!(cm.param, 14_591);
         assert!(
             matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "限频臂不得重发 SM_BAGITEMS(201)"
+            "间隔内二查也必须只入队（不得直发 201/100）"
         );
+        {
+            let sg = sessions.get_mut("hero").unwrap();
+            assert_eq!(sg.gb_sysmsg.len(), 1, "二查再入队一条");
+            sg.gb_sysmsg.clear();
+        }
 
         // ③ 超时（Δ=30_001）后放行：基准拨到 NOW-30_001 ⇒ 回 201 并刷新基准。
         crate::query_bag_test_clock::set(Some(NOW));
@@ -88533,6 +88609,270 @@ SendRefMsgRange=15
             Some(i64::from(NOW)),
             "回帧后限频基准必须刷新"
         );
+    }
+
+    /// **卡 `openmir2-sysm-message-send-timing`（tier=R）牙 A（端到端时点）**：限频 SysMsg 走
+    /// 完整 G-B 管线 —— 产生点（`CM_QUERYBAGITEMS` 限频臂）只入队；`PLAYER_RUN` 段首按产生序
+    /// 并入 `RunFrames`；P32 之后的 G-B 组边界 `flush_run_frames` 才出 `SM_SYSMESSAGE(100)`
+    /// （Recog=actor、Series=1、Param=14591、尾=QUERYBAGITEMS 文案）。
+    ///
+    /// 变异必红（**红牙**）：
+    /// ① 把 flush 点改回「QUERYBAGITEMS 当场直发」（恢复 `route_to_gate` + `tx.send`）⇒
+    ///    产生点「不得直发」断言红；
+    /// ② 删掉 P32 之后的 flush（或把并入挪到 flush 之后）⇒ 「flush 后才出帧」/队列非空断言红。
+    #[test]
+    fn throttle_sysmsg_flushed_only_at_gb_boundary() {
+        use mir2_protocol::frame::CommandMessage;
+        use std::collections::HashMap;
+
+        const NOW: i32 = -1_576_421_343;
+        let _now = crate::query_bag_test_clock::guard(NOW);
+
+        let catalog = newbie_catalog();
+        let names = newbie_names();
+        let mut list = Vec::new();
+        let n = std::sync::atomic::AtomicI32::new(names.item_number);
+        add_newbie_items(&mut list, &catalog, &names, 0, &n);
+
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut sg = test_session_ground(7);
+        sg.state.item_list = list;
+        sessions.insert("hero".into(), sg);
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ua".into(),
+                chr_name: "hero".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: 7,
+            },
+        );
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+
+        // ① 产生点（负 tick 首查 = 限频臂）：只入 G-B 待发槽。
+        handle_query_bag_cmd(
+            "hero",
+            901,
+            &online,
+            &mut sessions,
+            &gates,
+            &catalog,
+            &MsgColors::default(),
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+        );
+        assert_eq!(
+            sessions.get("hero").unwrap().gb_sysmsg.len(),
+            1,
+            "限频臂必须入 G-B 队列"
+        );
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "产生点不得直发网关（红牙 ①）"
+        );
+
+        // ② PLAYER_RUN 段首（与生产 `tick_phase_a` 同形）：pending 按产生序并入 RunFrames。
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        for sg in sessions.values_mut() {
+            let actor_id = sg.actor_id;
+            for frame in sg.gb_sysmsg.drain(..) {
+                frames.enqueue(actor_id, frame);
+            }
+        }
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "并入后、P32 之前仍不得出帧（flush 点固定在 G-B 边界）"
+        );
+
+        // ③ P32 之后的 G-B 组边界：flush_run_frames 此刻才下发。
+        let world = mir2_world_bevy::World::new(32, 32);
+        flush_run_frames(&mut frames, &world, &online, &sessions, &gates, 0);
+        let SimToGate::SendFrame { body, .. } = rx0
+            .try_recv()
+            .expect("G-B 边界 flush 必须出 SM_SYSMESSAGE(100)")
+        else {
+            panic!("应为 SendFrame")
+        };
+        let cm = CommandMessage::from_bytes(&body).expect("至少 12B");
+        assert_eq!(
+            cm.ident,
+            mir2_protocol::messages::SM_SYSMESSAGE,
+            "ident=100"
+        );
+        assert_eq!(cm.recog, 7, "Recog=ActorId");
+        assert_eq!(cm.series, 1, "Series=1");
+        assert_eq!(cm.param, 14_591, "param=MakeWord(0xFF,0x38)=14591");
+        let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
+        assert_eq!(
+            text,
+            crate::strings::DEFAULT_QUERY_BAG_ITEMS,
+            "文案=QUERYBAGITEMS"
+        );
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "一条 SysMsg 恰出一帧"
+        );
+    }
+
+    /// **卡 `openmir2-sysm-message-send-timing`（tier=R）牙 B（黄金序）**：并入 G-B 队列的
+    /// SysMsg 与 P25/P26/P27/P32 生产者落在**同一** `RunFrames` 块，出队序 = oracle
+    /// `MsgQueue`（.NET 8 `PriorityQueue` 4 叉最小堆，优先级 = RM ident 低字节）：
+    /// `SM_HEALTHSPELLCHANGED(53|68)` → `SM_DURACHANGE(642|141)` → `SM_MYSTATUS(708|166)` →
+    /// `SM_SYSMESSAGE(100|252)` 块。同优先级（252）的出队序按 4 叉堆 sift 结果，
+    /// **不是**稳定入队序（`NetPriorityQueue` 已逐位复刻；`.NET` 文档明示 not stable）。
+    /// 本用例入队序 `[QUERYBAG(最早), P27 红, P32 绿]` ⇒ 堆给出 `[P27 红, P32 绿, QUERYBAG]`。
+    ///
+    /// 变异必红：
+    /// ① 删段首并入 ⇒ ident-100 块少一条（QUERYBAG 丢失）；
+    /// ② 把 `<Frame>::enqueue` 的优先级从 ident 低字节改成「插入序/全值」⇒ 块次序断言红；
+    /// ③ 把并入挪到 P32 之后再 flush ⇒ QUERYBAG 挤不进本块或堆序改变 ⇒ 红。
+    #[test]
+    fn gb_group_flush_golden_order_keeps_sysmessages_in_one_block() {
+        use game_svr::run_frames::{GroupFrame, RunFrames};
+
+        let mut frames = RunFrames::new();
+        // ① 命令排水期产生的 pending（最早的 SysMsg）在段首并入。
+        frames.enqueue(
+            7,
+            GroupFrame::SysMessage {
+                f_color: 0xFF,
+                b_color: 0x38,
+                text: b"Q".to_vec(),
+            },
+        );
+        // ② P25 `drain_player_map_hp_with_names` ⇒ HealthSpell(10052⇒68)。
+        frames.enqueue(7, GroupFrame::HealthSpell);
+        // ③ P26 饥饿 ⇒ MyStatus(8102⇒166)。
+        frames.enqueue(7, GroupFrame::MyStatus);
+        // ④ P27 `drain_player_run_rates` ⇒ SysMsg 红字(11004⇒252)。
+        frames.enqueue(
+            7,
+            GroupFrame::SysMessage {
+                f_color: 0xFF,
+                b_color: 0x38,
+                text: b"R".to_vec(),
+            },
+        );
+        // ⑤ P32 `drain_player_revival_with_magic` ⇒ DuraChange(10125⇒141) + SysMsg 绿字。
+        frames.enqueue(
+            7,
+            GroupFrame::DuraChange {
+                slot: 5,
+                dura: 1_000,
+                dura_max: 5_000,
+            },
+        );
+        frames.enqueue(
+            7,
+            GroupFrame::SysMessage {
+                f_color: 0x00,
+                b_color: 0x02,
+                text: b"G".to_vec(),
+            },
+        );
+
+        let (out, ref_copies) = frames.take(7);
+        assert_eq!(ref_copies, 0, "无 ShowHp ⇒ 观察者副本 0");
+        assert_eq!(out.len(), 6, "六帧同块出队：{out:?}");
+        assert!(
+            matches!(out[0], GroupFrame::HealthSpell),
+            "首帧 53：{out:?}"
+        );
+        assert!(
+            matches!(out[1], GroupFrame::DuraChange { .. }),
+            "次帧 642：{out:?}"
+        );
+        assert!(matches!(out[2], GroupFrame::MyStatus), "三帧 708：{out:?}");
+        let sysmsgs: Vec<&[u8]> = out[3..]
+            .iter()
+            .map(|f| match f {
+                GroupFrame::SysMessage { text, .. } => text.as_slice(),
+                other => panic!("ident-100 块里混入非 SysMessage：{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            sysmsgs,
+            vec![b"R".as_slice(), b"G".as_slice(), b"Q".as_slice()],
+            "同优先级(252) 出队序 = .NET 4 叉堆序 [P27 红, P32 绿, QUERYBAG]（不是入队序）"
+        );
+        // 黄金不变式：QUERYBAG SysMsg 落在 ident-100 块内（既不在块前，也不丢失）。
+        assert!(
+            out[3..].iter().any(|f| matches!(
+                f,
+                GroupFrame::SysMessage { text, .. } if text.as_slice() == b"Q".as_slice()
+            )),
+            "QUERYBAG SysMsg 必须在 G-B 块的 ident-100 段：{out:?}"
+        );
+    }
+
+    /// **卡 `openmir2-sysm-message-send-timing` 源文本牙（提醒）**：限频臂（`handle_query_bag_cmd`
+    /// 里 `query_bag_due` 判假到 `sg.query_bag_items_tick = Some(…)` 之间）**不得**出现直发面
+    /// （`route_to_gate(` / `tx.send(`），且必须写 `gb_sysmsg`。
+    ///
+    /// 文本牙只是提醒；**行为判据**是 [`throttle_sysmsg_flushed_only_at_gb_boundary`]
+    /// （跑生产函数看实际帧）。红检：查询臂改回即时直发 ⇒ 本用例红。
+    #[test]
+    fn query_bag_throttle_arm_has_no_direct_send_point() {
+        let src = include_str!("lib.rs");
+        let prod = &src[..src.find("mod tests {").expect("`mod tests {` 行")];
+        let code = crate::strip_rust_comments(prod);
+        let start = code
+            .find("fn handle_query_bag_cmd(")
+            .expect("派发函数必须在");
+        let end = code[start..]
+            .find("sg.query_bag_items_tick = Some(i64::from(now_i32));")
+            .map(|o| start + o)
+            .expect("限频臂出口必须在");
+        let arm = &code[start..end];
+        assert!(
+            arm.contains("sg.gb_sysmsg"),
+            "限频臂必须入 G-B 待发槽（gb_sysmsg）"
+        );
+        assert!(
+            !arm.contains("route_to_gate("),
+            "限频臂不得直发网关（route_to_gate 只许出现在放行臂）"
+        );
+        assert!(!arm.contains("tx.send("), "限频臂不得直发网关（tx.send）");
+    }
+
+    /// **卡 `openmir2-sysm-message-send-timing` 源文本牙（段序）**：`PLAYER_RUN` 段内
+    /// 「pending 并入 RunFrames」必须在 `RunFrames::new()` 之后（段首）、P32
+    /// （`drain_player_revival_with_magic(`）之前，且并入到 P32 之间**不得**有
+    /// `flush_run_frames(`（flush 点固定在 P32 之后的 G-B 边界）。
+    ///
+    /// 红检：把并入挪到 P32 之后、或把 flush 提前到 P32 之前 ⇒ 本用例红。
+    #[test]
+    fn player_run_pending_merge_precedes_p32_and_flush() {
+        let src = include_str!("lib.rs");
+        let prod = &src[..src.find("mod tests {").expect("`mod tests {` 行")];
+        let code = crate::strip_rust_comments(prod);
+        let merge = code
+            .find("run_frames.enqueue(sg.actor_id, frame);")
+            .expect("PLAYER_RUN 段首的 pending 并入必须在");
+        let run_frames_new = code[..merge]
+            .rfind("let mut run_frames = game_svr::run_frames::RunFrames::new();")
+            .expect("并入点必须在 RunFrames::new() 之后");
+        let p32 = code[merge..]
+            .find("drain_player_revival_with_magic(")
+            .map(|o| merge + o)
+            .expect("P32 排水必须在并入点之后");
+        let flush = code[p32..]
+            .find("flush_run_frames(")
+            .map(|o| p32 + o)
+            .expect("G-B 边界 flush 必须在 P32 之后");
+        assert!(
+            merge > run_frames_new,
+            "并入必须在段首 RunFrames::new() 之后"
+        );
+        assert!(
+            !code[merge..p32].contains("flush_run_frames("),
+            "并入与 P32 之间不得有 flush（flush 点固定在 P32 之后）"
+        );
+        assert!(flush > p32, "flush 必须在 P32 之后");
     }
 
     // ── 卡 `openmir2-bagitems-201-ordering`（tier=R）：201 与登录尾段的相对序 ──────────────
@@ -93729,6 +94069,7 @@ SendRefMsgRange=15
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -93926,6 +94267,7 @@ SendRefMsgRange=15
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -94085,6 +94427,7 @@ SendRefMsgRange=15
                 inc_hp_tick: 0,
                 dec_hunger_point_tick: 0,
                 query_bag_items_tick: None,
+                gb_sysmsg: Default::default(),
                 bo_reconnection: false,
                 shout_msg_tick: 0,
                 say_flood: chat::SayFloodState::default(),
@@ -157124,12 +157467,16 @@ mod zone_command_tests {
 
     /// **M1c-2b 牙 `zonek_querybag_bagitems`**：区 k 的 `CM_QUERYBAGITEMS` 派发到**与区 0 同一**
     /// `handle_query_bag_cmd`；可观测副作用 = `SM_BAGITEMS(201)`（`Recog=ActorId`、`Series=件数`、
-    /// 带尾）；30s 内二次查询回**红字 `SM_SYSMESSAGE(100)`**（oracle 限频臂
-    /// `PlayObject.Message.cs:784-795` 的 `CM_QUERYBAGITEMS`），且**不重发** `SM_BAGITEMS`（卡 `small-parity-1` G3 §2 #6）。
+    /// 带尾）；30s 内二次查询产生**红字 `SysMsg`**（oracle 限频臂
+    /// `PlayObject.Message.cs:784-795` 的 `CM_QUERYBAGITEMS`），且**不重发** `SM_BAGITEMS`
+    /// （卡 `small-parity-1` G3 §2 #6）。
+    ///
+    /// **卡 `openmir2-sysm-message-send-timing`**：限频红字**不在查询臂直发** —— 只入会话
+    /// G-B 待发槽，区 k tick 尾兜底 flush 才出 `SM_SYSMESSAGE(100)`（本用例复刻该兜底调用）。
     ///
     /// 旧断言「限频窗口内回零帧」编码的正是修复前「静默丢弃」的缺陷行为（与区 0 用例同一错误），
     /// 已按 oracle 更新；变异：删臂 / 臂内直接 `return Dispatched` ⇒ 无 201 ⇒ 红；
-    /// 限频臂不发帧 ⇒ 「必须回 SM_SYSMESSAGE(100)」红。
+    /// 限频臂改回即时直发 ⇒ 「不得直发」断言红；不入队 ⇒ flush 无帧 ⇒ 红。
     #[test]
     fn zonek_querybag_bagitems() {
         let (mut state, actor) = landed("cmd_querybag", zone::ZoneId::new(1));
@@ -157190,7 +157537,7 @@ mod zone_command_tests {
         assert_eq!(cm.recog, actor, "recog=ActorId");
         assert_eq!(cm.series, 1, "series=ItemList.Count=1");
         assert!(body.len() > 12, "必须带尾");
-        // 30s 内二次查询 ⇒ 回红字 SM_SYSMESSAGE(100)（oracle 限频臂），且不重发 SM_BAGITEMS。
+        // 30s 内二次查询 ⇒ 入队红字 SysMsg（oracle 限频臂），且不直发、不重发 SM_BAGITEMS。
         let _ = handle_zone_command_with_tail_and_shared(
             &mut state,
             &gates,
@@ -157200,8 +157547,37 @@ mod zone_command_tests {
             None,
             &shared,
         );
-        let SimToGate::SendFrame { socket, body } =
-            rx.try_recv().expect("限频窗口内必须回 SM_SYSMESSAGE(100)")
+        // **卡 `openmir2-sysm-message-send-timing`**：限频臂不得直发 —— 只入会话 G-B 待发槽。
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "限频臂不得直发网关（必须入 G-B 队列，P32/flush 后才出帧）"
+        );
+        // 区 k tick 尾兜底：槽内 SysMsg 并入 RunFrames 后 flush（与 `tick_phase_a` 尾部
+        // 兜底块同一调用形态；区 k 段集不含 `PLAYER_RUN`）。
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        {
+            let sg = state
+                .host
+                .ground_sessions
+                .get_mut("hero")
+                .expect("刚插入的会话");
+            assert_eq!(sg.gb_sysmsg.len(), 1, "限频臂必须入队一条 SysMsg");
+            let actor_id = sg.actor_id;
+            for frame in sg.gb_sysmsg.drain(..) {
+                frames.enqueue(actor_id, frame);
+            }
+        }
+        crate::flush_run_frames(
+            &mut frames,
+            &state.host.world,
+            &state.host.online,
+            &state.host.ground_sessions,
+            &gates,
+            0,
+        );
+        let SimToGate::SendFrame { socket, body } = rx
+            .try_recv()
+            .expect("G-B 边界 flush 必须出 SM_SYSMESSAGE(100)")
         else {
             panic!("应为 SendFrame")
         };
@@ -157228,7 +157604,7 @@ mod zone_command_tests {
         );
         assert!(
             matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "限频窗口内不得重发 SM_BAGITEMS(201)"
+            "一条 SysMsg 恰出一帧（不得重发 SM_BAGITEMS(201)）"
         );
     }
 
