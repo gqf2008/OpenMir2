@@ -17700,7 +17700,10 @@ mod tests {
         e.ai.search_time = 1000;
         e.ai.walk_speed = i64::MAX;
         let g = w.add_entity(e);
-        let p = mview_player(&mut w, 11, 10, 12);
+        // **卡 `openmir2-archer-guard-targeting-rules`**：守卫走 `GuardUnit.SearchViewRange`
+        // 口径（±6 + `CanPassiveAttack` 跳过）⇒ 玩家（race=0 ≤52）不进守卫可见集；本用例
+        // 只测自扫节拍，观察目标换成普通怪（race=80，非被动）。
+        let p = mview_monster(&mut w, 11, 10, 12, 0);
 
         for _ in 0..5 {
             w.tick(); // 1000ms
@@ -17718,7 +17721,7 @@ mod tests {
                 .visible_actors
                 .iter()
                 .any(|v| v.target == p),
-            "1200ms：1200 - 0 > 1000 ⇒ 卫士自扫看见玩家"
+            "1200ms：1200 - 0 > 1000 ⇒ 卫士自扫看见普通怪（玩家被 CanPassiveAttack 跳过）"
         );
         assert_eq!(w.entities.get(g).unwrap().ai.search_tick, 1200);
 
@@ -22047,9 +22050,12 @@ mod tests {
             id
         };
         w.open_session("t");
-        let t = w
-            .enter_map("t", crate::EntitySpawn::new(0, "t", 20, 22), 0)
-            .expect("t 进图");
+        // **卡 `openmir2-archer-guard-targeting-rules`**：守卫（`GuardUnit.SearchViewRange`，
+        // `CanPassiveAttack` 跳过 race≤52）看不见玩家 ⇒ 观察目标换成普通怪（race=80），
+        // 保留本用例原有的「玩家观察者 / 自扫怪观察者」两路节拍语义。
+        let mut target_spawn = crate::EntitySpawn::new(0, "t", 20, 22);
+        target_spawn.race = ACTOR_RACE_MONSTER;
+        let t = w.enter_map("t", target_spawn, 0).expect("t 进图");
 
         // 首轮扫描（玩家/Guard 的 SearchTime=1000，200ms tick ⇒ 1200ms 命中）：两者都把
         // `t` 收进视野，无消失事件。
