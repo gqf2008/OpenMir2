@@ -1,17 +1,18 @@
 {
   "name": "npc_click_auto",
-  "description": "进世界后点「最近一条非自己的 SM_TURN actor」（固定 NPC），等 SM_MERCHANTSAY(643)/SM_SYSMESSAGE(100)；无需 --var（C# 的 ActorId 每会话不同，不能跨 run 复用）",
+  "description": "进世界后点**商人**（merchant-aware 选靶，卡 openmir2-probe-clicknpc-merchantsay-timeout）：按部署 Envir/MerChant.txt 的 (map,name,x,y) 唯一匹配当前屏幕上的商人 actor，再等 SM_MERCHANTSAY(643)/SM_SYSMESSAGE(100)；无需 --var（C# 的 ActorId 每会话不同，不能跨 run 复用）。旧版 `auto:last_turn` 取「最近一条非己 SM_TURN」，怪/玩家/固定非商人 NPC 都会刷新它 ⇒ 点到非 IMerchant 对象时 oracle 强转异常被吞、Rust 走 NotMerchant 臂，线缆零帧 5s 超时（W1-5b/W2-D1 两处）。0/多命中、MerChant.txt 缺失、当前地图未知一律 fail-closed（报错退出，不回落 auto:last_turn）。",
   "steps": [
     {
-      "click_npc": "auto:last_turn",
-      "note": "recog 由驱动器从「最近一条」非 self 的 SM_TURN(10) 取出；没有则 fail-closed"
+      "click_npc": "auto:merchant",
+      "note": "recog 由驱动器按 MerChant.txt（地图文件名=SM_NEWMAP(51) 的 map_file）匹配可见商人；0 命中/歧义/表缺失 ⇒ StepFailure/ProbeError，不发送 CM_CLICKNPC、不回落 auto:last_turn。表路径：--merchant-table > MIR2_PROBE_MERCHANT_TABLE > MIR2_CONFORMANCE_ROOT/csharp-root/M2GameSvr/Envir/MerChant.txt > E:/tmp/conformance/..."
     },
     {
       "wait_for": [
         643,
         100
       ],
-      "timeout_ms": 5000
+      "timeout_ms": 5000,
+      "note": "643 等待保留：点击应答面板（非商人对象不给 643 ⇒ 这是选靶正确性的硬门）；100 = NPC 系统提示"
     }
   ]
 }

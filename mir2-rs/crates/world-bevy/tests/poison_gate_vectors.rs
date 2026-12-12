@@ -1,6 +1,6 @@
 //! **卡 B6/K7-③**：攻击命中中毒门（`PlayObject.Attack.cs:221-224`）的离线夹具补充。
 //!
-//! 门形状（`combat.rs:1565-1575`，`attack_dir_grouped_poison_ws_mode`）：
+//! 门形状（`combat.rs:1534-1581`，`attack_dir_grouped_poison_ws_mode`）：
 //! `!target.UnParalysis && attacker.Paralysis && Random(target.AntiPoison + AttackPosionRate) == 0`
 //! ⇒ `target.MakePosion(STONE, AttackPosionTime, 0)`——`&&` 短路：两项门都过才抽数。
 //!
