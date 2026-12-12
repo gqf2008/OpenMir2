@@ -1,10 +1,16 @@
 {
   "name": "npc_click_auto",
-  "description": "进世界后点「最近一条非自己的 SM_TURN actor」（固定 NPC），等 SM_MERCHANTSAY(643)/SM_SYSMESSAGE(100)；无需 --var（C# 的 ActorId 每会话不同，不能跨 run 复用）",
+  "description": "进世界后点「最近一条非自己的 SM_TURN actor」，等 SM_MERCHANTSAY(643)/SM_SYSMESSAGE(100)；无需 --var（C# 的 ActorId 每会话不同，不能跨 run 复用）。本版 placement 钉死铁器店 0103 (19,19)（卫家店正南邻格）：0103 零刷怪（MonGen.txt 无 0103 行）、Npcs.txt 无 0103 行 ⇒ 进图时可见对象只有卫家店，其**出现帧就是 SM_TURN**（含名字）⇒ auto:last_turn 必然取到卫家店，不依赖 Merchant.Run 的转身 RNG。旧版在默认出生点（320,328 附近）等：先出现/转身的是怪物 ⇒ 点到怪物，C# 静默不回帧 ⇒ 5s 超时（W-A Phase 1 封存根因；卡 openmir2-world-ecs-s4d3-p6a-modules collector 后续）。",
+  "placement": {
+    "map": "0103",
+    "x": 19,
+    "y": 19,
+    "note": "卫家店 (19,18) 正南邻格；0103 全图唯一 actor=卫家店（MerChant.txt:26），auto:last_turn 不会点到怪物。"
+  },
   "steps": [
     {
       "click_npc": "auto:last_turn",
-      "note": "recog 由驱动器从「最近一条」非 self 的 SM_TURN(10) 取出；没有则 fail-closed"
+      "note": "recog 由驱动器从「最近一条」非 self 的 SM_TURN(10) 取出（进图出现帧即可）；没有则 fail-closed"
     },
     {
       "wait_for": [
