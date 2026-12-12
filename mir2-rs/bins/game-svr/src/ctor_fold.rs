@@ -40,7 +40,7 @@
 //! `lib.rs` 的 `sim_loop` 在段①之后、段②之前**恰调一次**
 //! `mir2_world_bevy::World::fold_ctor_draw_item_number_barrier_a`（走同一条 `world.rng`），再把该抽交给
 //! [`item_number_counter_init`] **加到** `config.rs` 读到的 `[Setup] ItemNumber` 初值上。⇒ 段①（部署件
-//! **16 抽** = `Robot.txt` 1 有效行 × 4 + 孤儿 × 4）→ 屏障 A（**第 17 条**）→ 段②/段③ 与 oracle
+//! **17 抽** = `Robot.txt` 1 有效行 × 5〔PlayObject 继承链含 `RandomNo`〕 + 孤儿 × 4）→ 屏障 A（**第 18 条**）→ 段②/段③ 与 oracle
 //! **整段等距**。
 //! ❗**仍未做的只有消费点/实体层**（与原登记一致，且**不改变抽数位置**）：`RobotObject` 世界实体 +
 //! `AutoRun` 驱动器、任务 NPC 进 `QuestNpcList`、L2/L3 的 `ActorId` 按序分配 —— 见
@@ -317,8 +317,8 @@ mod tests {
         );
         // 屏障 A（`ServerConf.cs:114`，恒 1 站点、**1 抽**，与语料无关）。
         assert_eq!(plan.barrier_a, vec![CtorFoldSite::BarrierAItemNumber]);
-        assert_eq!(plan.ctor_chain_draws(), 44, "(4 + 2 + 5) 站点 × 4 抽");
-        assert_eq!(plan.total_draws(), 45, "44 + 屏障 A 1 抽");
+        assert_eq!(plan.ctor_chain_draws(), 45, "(4 + 2 + 5) 站点 × 4 抽 + RobotObject 1 抽");
+        assert_eq!(plan.total_draws(), 46, "45 + 屏障 A 1 抽");
     }
 
     /// **屏障 A 的 `+=` 语义**（卡 `openmir2-ctor-barrier-a-draw` 判据 ③）：抽数**加到** `[Setup]
@@ -395,7 +395,7 @@ mod tests {
 
         let mut world = mir2_world_bevy::World::with_maps(vec![(8, 8)]);
         world.rng = mir2_shared::rng::RandomNumber::with_seed(20240229);
-        assert_eq!(world.fold_ctor_draws_game_app_ctor(&plan).len(), 16);
+        assert_eq!(world.fold_ctor_draws_game_app_ctor(&plan).len(), 17);
         let ledger = world.fold_ctor_draw_item_number_barrier_a(&plan);
         assert_eq!(ledger.len(), 1);
         let r = i32::try_from(ledger.entries[0].result).unwrap();
@@ -408,7 +408,7 @@ mod tests {
         );
     }
 
-    /// **`Robot.txt` 行数 × 4**：加一行有效行 ⇒ 头部多 4 抽（改坏必红：把计数写成常量就红）。
+    /// **`Robot.txt` 行数 × 5**：加一行有效行 ⇒ 头部多 5 抽（改坏必红：把计数写成常量就红）。
     #[test]
     fn robot_lines_multiply_head_draws() {
         let (base, loader) = minimal_corpus("robot2");
@@ -420,7 +420,7 @@ mod tests {
         let two = build_plan(&loader, |_| true).expect("计划成功");
         assert_eq!(one.game_app_ctor.len(), 4, "1 Robot + 3 孤儿");
         assert_eq!(two.game_app_ctor.len(), 5, "多 1 有效行 ⇒ 多 1 站点");
-        assert_eq!(two.total_draws() - one.total_draws(), 4, "每行 4 抽");
+        assert_eq!(two.total_draws() - one.total_draws(), 5, "每行 5 抽（4 抽公共链 + RandomNo）");
     }
 
     /// **`Robot.txt` 缺失 ⇒ 0 站点**（oracle `File.Exists` 门 `RobotManage.cs:24-27`）。

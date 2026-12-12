@@ -15,7 +15,7 @@
 //!
 //! ## 判据（按 oracle 三段 + 两条屏障）
 //!
-//! 1. **段①**（`GameApp` ctor：`GameApp.cs:58`/`:85-87`）4 站点 × 4 抽 ⇒ `site`/`order`/`kind`/`arg`
+//! 1. **段①**（`GameApp` ctor：`GameApp.cs:58`/`:85-87`）**17 抽**（`RobotObject` 5 抽 + 3 孤儿 × 4）⇒ `site`/`order`/`kind`/`arg`
 //!    逐项 = [`EXPECTED_SEG_ONE`]（字面表），`result` 逐项 = 同种子独立流；
 //! 2. **屏障 A**（`AppService.cs:87` → `ServerConf.cs:114` 的 `Random(10000)`，**恰 1 抽，已补**）：
 //!    卡 `openmir2-ctor-barrier-a-draw` 把这一抽落进账本（`site = BarrierAItemNumber`、`kind` =
@@ -27,7 +27,7 @@
 //! 4. **屏障 B**（`GameApp.cs:155` `InitializeMonster`）：本用例插一抽占位（真机是宿主
 //!    `MonGenHost::start` 的 `Random(limit)`），断言段③ 在它**之后**；
 //! 5. **段③**（`GameApp.cs:184`：M1 行 → L2/L1/L3）5 站点 × 4 抽 ⇒ 逐项 = [`EXPECTED_SEG_THREE`]；
-//! 6. **改坏必红**：见 [`two_line_robot_file_shifts_the_whole_ledger`]（语料改 2 行 ⇒ 从第 4 条起
+//! 6. **改坏必红**：见 [`two_line_robot_file_shifts_the_whole_ledger`]（语料改 2 行 ⇒ 从第 6 条起
 //!    全部错位）、`crates/world-bevy/src/ctor_fold.rs` 的单测（删站点 / 调次序 / 挪屏障 A / 删屏障 A 站点）
 //!    与 `bins/game-svr/src/ctor_fold.rs::barrier_a_counter_init_adds_not_assigns`（`+=` 语义）；
 //! 7. **屏障 A 的消费**：`item_number_counter_init([Setup] ItemNumber, &barrier_a)` = 初值 + 抽数
@@ -245,11 +245,17 @@ fn ledger_prefix_matches_expected_table() {
 
     // ---- 段①（`GameApp` ctor：`:58`/`:85-87`）----
     let seg1 = world.fold_ctor_draws_game_app_ctor(&plan);
-    assert_eq!(seg1.len(), 16, "段① 4 站点 × 4 抽");
+    assert_eq!(seg1.len(), 17, "段① = RobotObject 5 抽 + 3 孤儿 × 4 抽");
+    let mut expected_seg1 = expand(&EXPECTED_SEG_ONE);
+    // `RobotObject : PlayObject` ⇒ 第 5 抽 `RandomNo = Random(999999)`（`PlayObject.cs:1047`）。
+    expected_seg1.insert(
+        4,
+        (CtorFoldSite::RobotRandomNo, CTOR_FOLD_DRAW_KIND, 999_999),
+    );
     assert_eq!(
         rows(&seg1.entries),
-        expand(&EXPECTED_SEG_ONE),
-        "段① site/order/kind/arg 逐项相等"
+        expected_seg1,
+        "段① site/order/kind/arg 逐项相等（含 RobotObject 第 5 抽）"
     );
     assert_results_follow_stream(&seg1.entries, &mut exp, "段①");
 
@@ -281,7 +287,7 @@ fn ledger_prefix_matches_expected_table() {
     );
     assert_results_follow_stream(&seg2.entries, &mut exp, "段②");
 
-    // oracle 侧独立重建（不动 `exp`）：段① 的 16 抽 → 屏障 A 的 1 抽 → 段② 的首抽 ⇒ 必须**相等**
+    // oracle 侧独立重建（不动 `exp`）：段① 的 17 抽 → 屏障 A 的 1 抽 → 段② 的首抽 ⇒ 必须**相等**
     // （屏障 A 已补 ⇒ 段②/段③ 与 oracle **整段等距**；删这一抽 / 改 arg / 挪位置都必红）。
     let oracle_seg2_first = {
         let mut r = RandomNumber::with_seed(SEED);
@@ -330,8 +336,8 @@ fn ledger_prefix_matches_expected_table() {
     assert_eq!(world.rng.random(), exp.random(), "Rust 侧全段流位置对齐");
 }
 
-/// **改坏必红（语料）**：`Robot.txt` 有效行 1 → 2 ⇒ 段① 4 抽变 8 抽、其后**全部错位**
-/// ⇒ 与主判据的字面期望表在 **index 4** 首次分歧（证明计数是**行数 × 4**、不是常量 4）。
+/// **改坏必红（语料）**：`Robot.txt` 有效行 1 → 2 ⇒ 段① 5 抽变 10 抽、其后**全部错位**
+/// ⇒ 与主判据的字面期望表在 **index 5** 首次分歧（证明计数是**行数 × 5**、不是常量 5）。
 #[test]
 fn two_line_robot_file_shifts_the_whole_ledger() {
     let (_base, loader) = corpus("robot2", 1);
@@ -340,23 +346,27 @@ fn two_line_robot_file_shifts_the_whole_ledger() {
     assert_eq!(plan.game_app_ctor.len(), 5, "2 有效行 + 3 孤儿 ⇒ 5 站点");
     assert_eq!(
         plan.total_draws(),
-        53,
-        "52（(5 + 3 + 5) 站点 × 4）+ 屏障 A 1 抽"
+        55,
+        "54（2 RobotObject × 5 + (3 + 3 + 5) 站点 × 4）+ 屏障 A 1 抽"
     );
 
     let mut world = mir2_world_bevy::World::with_maps(vec![(20, 20)]);
     world.rng = RandomNumber::with_seed(SEED);
     let seg1 = world.fold_ctor_draws_game_app_ctor(&plan);
     let got = rows(&seg1.entries);
-    let expect = expand(&EXPECTED_SEG_ONE);
-    // 前 4 条（Robot.txt 第 1 行）仍相同；第 5 条起错位（多出来的第 2 行插在中间）。
-    assert_eq!(got[..4], expect[..4], "第 1 行的 4 抽不受影响");
+    let mut expect = expand(&EXPECTED_SEG_ONE);
+    expect.insert(
+        4,
+        (CtorFoldSite::RobotRandomNo, CTOR_FOLD_DRAW_KIND, 999_999),
+    );
+    // 前 5 条（第 1 行的 4 抽 + RandomNo）仍相同；第 6 条起错位（多出来的第 2 行插在中间）。
+    assert_eq!(got[..5], expect[..5], "第 1 行 4 抽 + RandomNo 不受影响");
     let first_diff = got
         .iter()
         .zip(expect.iter())
         .position(|(a, b)| a != b)
         .expect("必须出现分歧");
-    assert_eq!(first_diff, 4, "第 2 行插在第 5 条 ⇒ 首次分歧 index = 4");
+    assert_eq!(first_diff, 5, "第 2 行整体插在第 1 行之后 ⇒ 首次分歧 index = 5");
 }
 
 /// **`MapQuest.txt` 有效行数 × 4**：多一行有效行 ⇒ 段③多 4 抽（同样会使其后错位）。

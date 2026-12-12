@@ -105,7 +105,7 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
         game_svr::ctor_fold::build_plan(&loader, |n| n == "0137" || n == "0").expect("计划成功");
     // 段①（`GameApp` ctor）= 1 Robot + 3 孤儿；屏障 A = 1（`ServerConf.cs:114`，与语料无关）；
     // 段②（`:124`）= 3 `CHECKQUEST`（第 2 行两个）；段③（`:184`）= 2 M1 行 + 3 隐藏 NPC
-    // ⇒ 本用例的账本共 12 站点 × 4 抽 + 屏障 A 1 抽 = 49 条。
+    // ⇒ 本用例的账本共 12 站点 × 4 抽 + RobotObject 第 5 抽 1 + 屏障 A 1 抽 = 50 条。
     assert_eq!(plan.game_app_ctor.len(), 4, "1 Robot + 3 孤儿");
     assert_eq!(plan.barrier_a.len(), 1, "屏障 A（恒 1，与语料无关）");
     assert_eq!(plan.load_map_info.len(), 3, "3 CHECKQUEST");

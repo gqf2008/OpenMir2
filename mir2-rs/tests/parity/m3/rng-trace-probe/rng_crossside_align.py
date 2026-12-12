@@ -356,8 +356,8 @@ PAIRS = [
     dict(
         pid="ctor.play_random_no", group="construct", kind="exact",
         csharp=[r"PlayObject\.\.ctor@PlayObject\.cs:1046"],
-        rust=[r"crates/world-bevy/src/ctor_fold\.rs:545"],
-        evidence="站点 PlayObject..ctor@PlayObject.cs:1046（调用在 :1047）Random(999999) / ctor_fold.rs:545（PLAYER_CTOR_RANDOM_NO_MOD=999_999）",
+        rust=[r"crates/world-bevy/src/ctor_fold\.rs:619"],
+        evidence="站点 PlayObject..ctor@PlayObject.cs:1046（调用在 :1047）Random(999999) / ctor_fold.rs:619（PLAYER_CTOR_RANDOM_NO_MOD=999_999）",
         note="登录构造第 5 抽",
     ),
     # ---- combat ----------------------------------------------------------
