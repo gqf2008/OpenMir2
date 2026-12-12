@@ -39142,6 +39142,32 @@ fn sorted_session_names(
     names
 }
 
+/// **tick-4000 P1**：player-run 各站的「在线」判断——走 `by_chr` **O(1)** 权威索引
+/// （[`OnlineRegistry::find_by_chr`]），语义逐项等价于此前每名字一次的
+/// `online.iter().all(|e| e.chr_name != name)` 全表线性扫描（boolean 结果相同）。
+/// 测试期计数调用次数，供「不得回退到全表扫描」的计数牙使用（生产构建零开销）。
+fn online_has_chr(online: &OnlineRegistry, chr: &str) -> bool {
+    #[cfg(test)]
+    note_online_has_chr_call();
+    online.find_by_chr(chr).is_some()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 计数牙专用：`online_has_chr` 被调用次数（thread-local，测试串行隔离）。
+    static ONLINE_HAS_CHR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_online_has_chr_call() {
+    ONLINE_HAS_CHR_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_online_has_chr_calls() -> usize {
+    ONLINE_HAS_CHR_CALLS.with(|c| c.replace(0))
+}
+
 /// 共享名序快照的取点不变式牙（debug/测试期）：快照之后 `ground_sessions` 不得被增删。
 /// 删除会话本无害（后续相位 `get_mut` 拿不到即跳过，与逐站自收集等价），但一并拦下，
 /// 让任何离群写点都显式暴露而不是静默分叉。
@@ -39575,7 +39601,7 @@ fn drain_player_map_hp_with_names(
         return;
     };
     for name in names {
-        if online.iter().all(|e| e.chr_name.as_str() != name.as_str()) {
+        if !online_has_chr(online, name) {
             continue;
         }
         let Some(sg) = sessions.get_mut(name) else {
@@ -39670,7 +39696,7 @@ fn drain_player_hunger_with_names(
         return;
     }
     for name in names {
-        if online.iter().all(|e| e.chr_name.as_str() != name.as_str()) {
+        if !online_has_chr(online, name) {
             continue;
         }
         let Some(sg) = sessions.get_mut(name) else {
@@ -39970,7 +39996,7 @@ fn drain_player_auto_get_exp_with_names(
 ) {
     for name in names {
         // `AutoGetExp*` 是 `PlayObject` 字段 ⇒ 只对在线玩家结算。
-        if online.iter().all(|e| e.chr_name.as_str() != name.as_str()) {
+        if !online_has_chr(online, name) {
             continue;
         }
         let Some(sg) = sessions.get_mut(name) else {
@@ -144117,6 +144143,116 @@ fn ",
             );
         }
         let _ = named;
+    }
+
+    /// **tick-4000 P1 等价牙**：`online_has_chr`（by_chr O(1)）与旧的全表线性判断
+    /// `online.iter().all(|e| e.chr_name != q)` 在**随机名集**上逐项等价（含重复名条目）。
+    #[test]
+    fn online_has_chr_equals_full_table_scan_over_random_names() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as u32
+        };
+        let alphabet: Vec<char> = "abZ09_汉x".chars().collect();
+        let gen_name = |next: &mut dyn FnMut() -> u32| -> String {
+            (0..6)
+                .map(|_| alphabet[(next() as usize) % alphabet.len()])
+                .collect()
+        };
+        let mut online = OnlineRegistry::new();
+        let mut present: Vec<String> = Vec::new();
+        for i in 0..200_i32 {
+            let name = gen_name(&mut next);
+            if present.iter().any(|n| n == &name) {
+                continue;
+            }
+            present.push(name.clone());
+            online_set(&mut online, entry("acct", &name, i, 0, 500 + i, 500 + i));
+        }
+        // 重复名条目：by_chr 首命中优先、线性 `any` 同样为真 ⇒ boolean 等价仍须成立。
+        if let Some(first) = present.first().cloned() {
+            online_set(&mut online, entry("acct2", &first, 9_001, 0, 9_001, 9_001));
+        }
+        let mut hits = 0usize;
+        for _ in 0..300 {
+            let q = gen_name(&mut next);
+            let linear = online.iter().all(|e| e.chr_name.as_str() != q.as_str());
+            assert_eq!(
+                online_has_chr(&online, &q),
+                !linear,
+                "by_chr 与全表线性判断必须逐名等价（q={q:?}）"
+            );
+            if !linear {
+                hits += 1;
+            }
+        }
+        assert!(
+            hits > 0,
+            "随机查询必须覆盖命中分支（否则等价牙没有测到真值）"
+        );
+        let _ = take_online_has_chr_calls();
+    }
+
+    /// **tick-4000 P1 计数牙**：三个曾做全表线性扫描的玩家站（map_hp / hunger / auto_get_exp）
+    /// 必须对**每个名字恰好调用一次** `online_has_chr`。把任一站点改回
+    /// `online.iter().all(...)` ⇒ 该名不再经过 helper ⇒ 计数 < 3×N ⇒ 红。
+    #[test]
+    fn player_run_drains_check_online_via_by_chr_not_full_table_scan() {
+        let (mut world, mut sessions, mut online, _gates, _rx, _named) = p26_ab_fixture();
+        // 64 条填充在线条目：若回退全表扫描，每名字至少多访问 64 条。
+        for i in 0..64_i32 {
+            let filler = format!("Zfill{i:02}");
+            online_set(
+                &mut online,
+                entry("fill", &filler, 900 + i, 0, 700 + i, 9_100 + i),
+            );
+        }
+        let names = sorted_session_names(&sessions);
+        assert_eq!(names.len(), 8);
+        let reg = mir2_envir::MapRegistry::from_entries(
+            mir2_envir::MapLoader::new("", "", ""),
+            Vec::new(),
+        );
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        let mut rec = mir2_world_bevy::TickRecord::default();
+        let _ = take_online_has_chr_calls();
+        drain_player_map_hp_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            Some(&reg),
+            1_001,
+            &mut frames,
+            &names,
+        );
+        drain_player_hunger_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            &p26_catalog(),
+            true,
+            false,
+            1_001,
+            &mut frames,
+            &names,
+        );
+        drain_player_auto_get_exp_with_names(
+            &mut world,
+            &mut sessions,
+            &online,
+            None,
+            1_001,
+            &mut rec,
+            &names,
+        );
+        assert_eq!(
+            take_online_has_chr_calls(),
+            3 * names.len(),
+            "三个站点必须对每个名字各走一次 by_chr；回退全表线性扫描会绕过 helper ⇒ 计数减少"
+        );
     }
 
     /// **P21 等价牙（8 会话，插入序 ≠ 名字序）**：自收集臂与共享名序臂的直发帧与 RNG 逐项相同。
