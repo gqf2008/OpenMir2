@@ -49503,6 +49503,7 @@ impl HostLoop {
             // **PL-1 宿主段（oracle `PlayObject.Run` 的 P21…P32）**：在 `tick_head` 之后、
             // `tick_tail`（`base.Run` 的 Die + VerifyMapTime）之前。
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            let pr = host_prof.begin();
             drain_player_need_recheck_with_magic(
                 &mut world,
                 &mut ground_sessions,
@@ -49516,6 +49517,7 @@ impl HostLoop {
                 }),
                 &player_run_names,
             );
+            host_prof.probe("PR.P21NeedRecheck", pr);
             // **PL-3 宿主段（P25 → P26 → P27）**：oracle `PlayObject.Message.cs:569-657`，在 P21
             // 之后、P32（P5）之前。三段的 53 / `SM_MYSTATUS` / `SysMsg` 与 P32 同属 **G-B 组**
             // （P4∪P5），只入队，P32 之后统一 flush。
@@ -49532,6 +49534,7 @@ impl HostLoop {
             // （世界侧消费者读镜像；oracle 只有一份 `Envir.Flag`）。
             flush_map_mode_writes_into_world(&mut shop_sessions, registry.as_mut(), &mut world);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            let pr = host_prof.begin();
             drain_player_game_gold_with_names(
                 &mut world,
                 &mut ground_sessions,
@@ -49542,7 +49545,9 @@ impl HostLoop {
                 host_now,
                 &player_run_names,
             );
+            host_prof.probe("PR.P22GameGold", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            let pr = host_prof.begin();
             drain_player_map_hp_with_names(
                 &mut world,
                 &mut ground_sessions,
@@ -49552,7 +49557,9 @@ impl HostLoop {
                 &mut run_frames,
                 &player_run_names,
             );
+            host_prof.probe("PR.P25MapHp", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            let pr = host_prof.begin();
             drain_player_hunger_with_names(
                 &mut world,
                 &mut ground_sessions,
@@ -49564,7 +49571,9 @@ impl HostLoop {
                 &mut run_frames,
                 &player_run_names,
             );
+            host_prof.probe("PR.P26Hunger", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            let pr = host_prof.begin();
             drain_player_run_rates_with_names(
                 &mut world,
                 &ground_sessions,
@@ -49574,9 +49583,11 @@ impl HostLoop {
                 &mut run_frames,
                 &player_run_names,
             );
+            host_prof.probe("PR.P27RunRates", pr);
             // **PL-2 / P31**：`PlayObject.Message.cs:738-745`（P27 之后、P32 之前）。
             // 0 抽数；命中只落 `exp_awards`，帧由后面的 `drain_kill_exp_chain` 按既有链序出。
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            let pr = host_prof.begin();
             drain_player_auto_get_exp_with_names(
                 &mut world,
                 &mut ground_sessions,
@@ -49586,7 +49597,9 @@ impl HostLoop {
                 &mut rec,
                 &player_run_names,
             );
+            host_prof.probe("PR.P31AutoGetExp", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
+            let pr = host_prof.begin();
             drain_player_revival_with_magic(
                 &mut world,
                 &mut ground_sessions,
@@ -49605,6 +49618,7 @@ impl HostLoop {
                 &mut run_frames,
                 &player_run_names,
             );
+            host_prof.probe("PR.P32Revival", pr);
             // **G-B 组边界**（oracle `base.Run()` 的消息段 P6）：53 → 141 → 166 → 252。
             flush_run_frames(
                 &mut run_frames,
