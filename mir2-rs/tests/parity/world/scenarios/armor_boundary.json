@@ -1,0 +1,175 @@
+{
+  "maps": [
+    {
+      "width": 32,
+      "height": 32
+    }
+  ],
+  "ticks": 16,
+  "extended": true,
+  "mon_random_add_value": 40,
+  "high_level_kill_mon_fix_exp": true,
+  "item_catalog": [],
+  "sessions": [
+    {
+      "chr": "h20",
+      "id": 1,
+      "map": 0,
+      "x": 10,
+      "y": 10,
+      "level": 10,
+      "hp": 200,
+      "max_hp": 200,
+      "dc": 5140,
+      "ac": 0,
+      "hit_point": 10,
+      "speed_point": 0,
+      "job": 0,
+      "exp": 0,
+      "max_exp": 100000,
+      "view_range": 8,
+      "race": 0
+    },
+    {
+      "chr": "h30",
+      "id": 2,
+      "map": 0,
+      "x": 10,
+      "y": 12,
+      "level": 10,
+      "hp": 200,
+      "max_hp": 200,
+      "dc": 7710,
+      "ac": 0,
+      "hit_point": 10,
+      "speed_point": 0,
+      "job": 0,
+      "exp": 0,
+      "max_exp": 100000,
+      "view_range": 8,
+      "race": 0
+    }
+  ],
+  "monsters": [
+    {
+      "id": 12,
+      "name": "甲零",
+      "map": 0,
+      "x": 11,
+      "y": 10,
+      "level": 1,
+      "exp": 100,
+      "hp": 100,
+      "dc": 1,
+      "ac": 0,
+      "undead": 0,
+      "hit_point": 0,
+      "speed_point": 15,
+      "drop": []
+    },
+    {
+      "id": 13,
+      "name": "甲一",
+      "map": 0,
+      "x": 12,
+      "y": 10,
+      "level": 1,
+      "exp": 100,
+      "hp": 100,
+      "dc": 1,
+      "ac": 257,
+      "undead": 0,
+      "hit_point": 0,
+      "speed_point": 15,
+      "drop": []
+    },
+    {
+      "id": 14,
+      "name": "甲区间",
+      "map": 0,
+      "x": 11,
+      "y": 12,
+      "level": 1,
+      "exp": 100,
+      "hp": 500,
+      "dc": 1,
+      "ac": 3594,
+      "undead": 0,
+      "hit_point": 1,
+      "speed_point": 1,
+      "drop": []
+    },
+    {
+      "id": 15,
+      "name": "甲满",
+      "map": 0,
+      "x": 12,
+      "y": 12,
+      "level": 1,
+      "exp": 100,
+      "hp": 100,
+      "dc": 1,
+      "ac": 5140,
+      "undead": 0,
+      "hit_point": 0,
+      "speed_point": 15,
+      "drop": []
+    }
+  ],
+  "commands": [
+    {
+      "tick": 1,
+      "kind": "enter",
+      "chr": "h20"
+    },
+    {
+      "tick": 2,
+      "kind": "enter",
+      "chr": "h30"
+    },
+    {
+      "tick": 3,
+      "kind": "spawn",
+      "id": 12
+    },
+    {
+      "tick": 4,
+      "kind": "spawn",
+      "id": 13
+    },
+    {
+      "tick": 5,
+      "kind": "spawn",
+      "id": 14
+    },
+    {
+      "tick": 6,
+      "kind": "spawn",
+      "id": 15
+    },
+    {
+      "tick": 7,
+      "kind": "attack",
+      "id": 1,
+      "target": 12
+    },
+    {
+      "tick": 8,
+      "kind": "attack",
+      "id": 1,
+      "target": 13
+    },
+    {
+      "tick": 9,
+      "kind": "attack",
+      "id": 2,
+      "target": 14
+    },
+    {
+      "tick": 10,
+      "kind": "attack",
+      "id": 1,
+      "target": 15
+    }
+  ]
+}

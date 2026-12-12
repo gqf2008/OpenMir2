@@ -320,3 +320,32 @@ fn combat_strike_guaranteed_hit_and_damage_matches_csharp() {
     assert_eq!(n, 3, "夹具必须真出 3 次攻击结算: {golden}");
     assert!(prev < 500, "三次必伤害后目标 HP 必须下降");
 }
+
+/// K7-④ 随机护甲边界：四支一次钉住 ——
+/// ① AC=0 ⇒ `nRnd=0` 支（不抽第二次护甲骰），伤害=攻击力（20）；
+/// ② AC=MakeWord(1,1) ⇒ `nRnd>0` 单值支，护甲恒 1，伤害 19；
+/// ③ AC=MakeWord(10,14) ⇒ `Hi≠Lo` 两抽支，护甲 ∈ [10,23]，30 攻击力 ⇒ 伤害 ∈ [7,20] 恒 > 0；
+/// ④ AC=MakeWord(20,20) ⇒ 护甲 ∈ [20,39] ≥ 攻击力 20 ⇒ 伤害恒 0（`max(0, power-armor)` 夹支），
+///    `atk` 行照出、目标 HP 不变。
+#[test]
+fn armor_boundary_random_damage_matches_csharp() {
+    assert_golden_matches("armor_boundary.json");
+    let golden = std::fs::read_to_string(world_dir().join("golden/armor_boundary.txt")).unwrap();
+    let mut got: std::collections::HashMap<i32, (i32, i32)> = std::collections::HashMap::new();
+    for l in golden.lines().filter(|l| l.starts_with("atk ")) {
+        let f: Vec<i32> = l["atk ".len()..]
+            .split_whitespace()
+            .map(|t| t.parse().unwrap())
+            .collect();
+        got.insert(f[1], (f[2], f[3]));
+    }
+    assert_eq!(got.get(&12), Some(&(20, 80)), "AC=0 ⇒ 伤害恒 = 攻击力 20");
+    assert_eq!(got.get(&13), Some(&(20, 81)), "AC=1 ⇒ 护甲恒 1 ⇒ 伤害 19");
+    let (power4, hp4) = *got.get(&14).expect("区间护甲目标必须被攻击");
+    assert_eq!(power4, 30, "区间支用 30 攻击力的 session");
+    assert!(
+        (480..=493).contains(&hp4),
+        "Hi≠Lo 两抽支：护甲 ∈ [10,23] ⇒ 伤害 ∈ [7,20]，实际 hp_after={hp4}"
+    );
+    assert_eq!(got.get(&15), Some(&(20, 100)), "AC=20 ⇒ 护甲 ≥ 20 ⇒ 伤害恒 0、HP 不变");
+}
