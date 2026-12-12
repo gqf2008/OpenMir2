@@ -238,3 +238,39 @@ cargo test -p mir2-parity-tests --test world_aoi_parity   # 含金标准自检 +
 ```
 
 真机探针（run_batch 场景）仍属窗口项待排，不在本卡。
+
+## B6 离线批：K7 攻击判定 + K8 进离图细目（卡 B6 / openmir2-48，2026-12-12）
+
+W-A 判读遗留的四个离线-金标项 + 一个进离图场景，全部用既有 `WorldGolden` 驱动、零生产代码改动：
+
+| 场景 | 覆盖 | 判据要点 |
+| --- | --- | --- |
+| `combat_hit.json` | K7-① 同屏怪物 + 伤害 | 目标 HitPoint=0 ⇒ 命中骰整段跳过；AC=MakeWord(1,1) ⇒ 随机护甲恒 1；DC=MakeWord(20,20) ⇒ 攻击力恒 20 ⇒ 每击伤害恒 19（100→81→62→43）；同屏目标出现在 `vis` |
+| `combat_strike.json` | K7-② 必中 + 必伤害（配装口径） | HitPoint=1/SPEED=1 ⇒ 命中骰必过（`RandomByte(1)=0`）；DC=MakeWord(30,30) 对 AC=MakeWord(10,14)（护甲 ∈ [10,23]）⇒ 每击伤害 ∈ [7,20] 恒 > 0 |
+| `armor_boundary.json` | K7-④ 随机护甲边界 | 四支：AC=0（`nRnd=0` 单抽，伤害=攻击力）、AC=MakeWord(1,1)（单值）、AC=MakeWord(10,14)（Hi≠Lo 两抽，30 攻击力伤害 ∈ [7,20]）、AC=MakeWord(20,20)（护甲 ≥ 攻击力 ⇒ 伤害恒 0、HP 不变） |
+| `enter_leave.json` | K8-① 进离图细目 | enter → switch → leave → reenter → switch 回 → leave：逐 tick 断言实体是否在场、在哪张图 |
+| `rush.json` | K8-③ 冲刺 | `rush` 命令逐格前进（`RM_RUSH`）；被怪挡住不记事件并重试；对角逐格 `(x+1,y+1)`；地图边界正前原地失败 ⇒ 零事件（`RushKung` 需非法格，合成图不可达，由 Rust 单元/变异用例覆盖） |
+
+生成与判据（seed 42，两侧同源）：
+
+```bash
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -- combat_hit.json
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -- combat_strike.json
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -- armor_boundary.json
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -- enter_leave.json
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -- rush.json
+cargo test -p mir2-parity-tests --test world_combat_parity
+cargo test -p mir2-parity-tests --test world_session_parity
+```
+
+口径与边界（登记 ≠ 覆盖）：
+
+- 这些是 **World 层**夹具（`crates/world-bevy` 的 `World`），不是探针栈场景；W-A2 窗口的 `combat_hit`/
+  `combat_strike` **探针**仍未解 BLOCKED（缺同屏/配装的真库夹具），真机判定仍须窗口复采。
+- K7-③「毒/次级攻击分支」不在本批：次级攻击（`SkillAttackDamage`）在 Rust 侧尚未实现
+  （设计件 `docs/issues/openmir2-attack-batch-c-design.md`，J 系列牙待建）；毒门（攻击麻痹毒）
+  需 `buff_enabled` + `attack_poison` 运行态，走 `World::set_attack_poison` 的单元级夹具，见 K7-③ 交付。
+- K8-②「推挤」由既有 `same_cell_push.json`（卡 `openmir2-window-samecell-fixture`）覆盖，不重复建场景。
+- K8-③「冲刺」：`rush` 命令已进两侧驱动（`common/mod.rs` 的 `Command::Rush`；`WorldGolden`
+  的 `RushNow` 镜像 `DoMotaebo` 无正前目标支），`rush.json` 钉住逐格/被挡/对角/边界四支；
+  `RushKung` 与有正前目标支（推挤+伤害）不在本夹具（前者合成图不可达、后者属 P5-A1 推挤面）。
