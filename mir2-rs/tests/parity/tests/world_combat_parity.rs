@@ -248,8 +248,12 @@ fn redcheck_hit_point_zero_branch_consumes_no_rng() {
 /// 三个场景共用本比较器：与 C# `WorldGolden` 逐行一致 + 各自的语义牙（见下）。
 fn assert_golden_matches(name: &str) {
     let mine = run_scenario(name);
-    let golden = std::fs::read_to_string(world_dir().join("golden").join(name.replace(".json", ".txt")))
-        .unwrap();
+    let golden = std::fs::read_to_string(
+        world_dir()
+            .join("golden")
+            .join(name.replace(".json", ".txt")),
+    )
+    .unwrap();
     if mine != golden {
         for (i, (a, b)) in mine.lines().zip(golden.lines()).enumerate() {
             if a != b {
@@ -277,18 +281,25 @@ fn combat_hit_same_screen_damage_matches_csharp() {
         .lines()
         .filter_map(|l| l.strip_prefix("atk "))
         .map(|rest| {
-            let f: Vec<i32> = rest.split_whitespace().map(|t| t.parse().unwrap()).collect();
+            let f: Vec<i32> = rest
+                .split_whitespace()
+                .map(|t| t.parse().unwrap())
+                .collect();
             (f[0], f[1], f[2], f[3])
         })
         .collect();
     assert_eq!(atks.len(), 3, "夹具必须真出 3 次攻击结算: {golden}");
     assert_eq!(
-        atks.iter().map(|a| (a.0, a.1, a.2, a.3)).collect::<Vec<_>>(),
+        atks.iter()
+            .map(|a| (a.0, a.1, a.2, a.3))
+            .collect::<Vec<_>>(),
         vec![(1, 2, 20, 81), (1, 2, 20, 62), (1, 2, 20, 43)],
         "必中（HitPoint=0 跳骰）+ 必伤害（护甲恒 1）：每击 20-1=19"
     );
     assert!(
-        golden.lines().any(|l| l.starts_with("ent 1 ") && l.contains(" 2:")),
+        golden
+            .lines()
+            .any(|l| l.starts_with("ent 1 ") && l.contains(" 2:")),
         "同屏怪物必须出现在 hero 的可见集里（vis 目标 2）: {golden}"
     );
 }
@@ -347,5 +358,9 @@ fn armor_boundary_random_damage_matches_csharp() {
         (480..=493).contains(&hp4),
         "Hi≠Lo 两抽支：护甲 ∈ [10,23] ⇒ 伤害 ∈ [7,20]，实际 hp_after={hp4}"
     );
-    assert_eq!(got.get(&15), Some(&(20, 100)), "AC=20 ⇒ 护甲 ≥ 20 ⇒ 伤害恒 0、HP 不变");
+    assert_eq!(
+        got.get(&15),
+        Some(&(20, 100)),
+        "AC=20 ⇒ 护甲 ≥ 20 ⇒ 伤害恒 0、HP 不变"
+    );
 }

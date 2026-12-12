@@ -156,10 +156,7 @@ fn rush_steps_blocked_and_boundary_matches_csharp() {
             golden.lines().count()
         );
     }
-    let rows: Vec<&str> = golden
-        .lines()
-        .filter(|l| l.starts_with("rush "))
-        .collect();
+    let rows: Vec<&str> = golden.lines().filter(|l| l.starts_with("rush ")).collect();
     assert_eq!(
         rows,
         vec![
