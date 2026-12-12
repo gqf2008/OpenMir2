@@ -754,6 +754,93 @@ def format_actors(rows, snapshot_end_seq=None):
     return "; ".join(parts) or "<无可见对象>"
 
 
+# ---- 商人表（MerChant.txt）与 merchant-aware 选靶 -----------------------------------------
+#
+# 卡 `openmir2-probe-clicknpc-merchantsay-timeout`：`auto:last_turn` 取的是「最近一条非己
+# SM_TURN」，怪/玩家/固定非商人 NPC 都会刷新它；点中非 IMerchant 对象时 oracle 的
+# `FindMerchant()` 强转抛异常被 Run 吞掉、Rust 走 `NotMerchant` 臂 ⇒ 线缆零帧、5s 超时。
+# `auto:merchant` 改为按部署 `Envir/MerChant.txt` 的 `(map, name, x, y)` 唯一匹配一个
+# **商人 actor**；0/多命中、读不到表、当前地图未知一律 fail-closed（报错退出，绝不回落到
+# `auto:last_turn`，也不挑第一个）。
+#
+# 表格式（GBK；部署与两侧窗口件同源）：`地图/商人名 图 x y 显示名 …`——第 2 列是地图文件名
+# （与 `SM_NEWMAP(51)` body 同源），第 5 列才是客户端显示名（SM_TURN 名尾）。
+MERCHANT_TABLE_ENV = "MIR2_PROBE_MERCHANT_TABLE"
+MERCHANT_TABLE_REL = os.path.join("csharp-root", "M2GameSvr", "Envir", "MerChant.txt")
+MERCHANT_TABLE_DEFAULT_ROOT = "E:/tmp/conformance"
+
+
+def merchant_table_candidates(args=None):
+    """MerChant.txt 的查找顺序：显式 `--merchant-table` > env > conformance root > 默认根。
+
+    前两者是**显式配置**：给了但不存在 ⇒ 直接失败（不静默跳过，避免「配了但没读到」）。
+    后两者是**部署根推导**：取第一个存在的文件。
+    """
+    explicit = []
+    if args is not None and getattr(args, "merchant_table", None):
+        explicit.append(("--merchant-table", args.merchant_table))
+    env = os.environ.get(MERCHANT_TABLE_ENV)
+    if env:
+        explicit.append((MERCHANT_TABLE_ENV, env))
+    derived = []
+    root = os.environ.get("MIR2_CONFORMANCE_ROOT")
+    if root:
+        derived.append(os.path.join(root, MERCHANT_TABLE_REL))
+    derived.append(os.path.join(MERCHANT_TABLE_DEFAULT_ROOT, MERCHANT_TABLE_REL))
+    return explicit, derived
+
+
+def resolve_merchant_table(args=None):
+    """返回第一个可读的 MerChant.txt 路径；显式配置缺失 ⇒ ProbeError（rc=2）。"""
+    explicit, derived = merchant_table_candidates(args)
+    for source, path in explicit:
+        if os.path.isfile(path):
+            return path
+        raise ProbeError(
+            "%s 指向的 MerChant.txt 不存在：%r（auto:merchant 需要商人表；"
+            "显式配置不会静默回退）" % (source, path))
+    for path in derived:
+        if os.path.isfile(path):
+            return path
+    raise ProbeError(
+        "找不到 MerChant.txt（试过：%s）；auto:merchant 需要部署 Envir/MerChant.txt "
+        "（可置 MIR2_CONFORMANCE_ROOT，或显式 --merchant-table）⇒ fail-closed"
+        % ", ".join(derived))
+
+
+def parse_merchant_table(path):
+    """解析 MerChant.txt ⇒ [{map,x,y,name,line}]；坏行 fail-closed（带行号）。"""
+    rows = []
+    with open(path, "rb") as fh:
+        text = fh.read().decode("gbk", "replace")
+    for lineno, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith(";"):
+            continue
+        parts = s.split()
+        if len(parts) < 5:
+            raise ProbeError(
+                "%s:%d MerChant.txt 行不足 5 列（地图/商人名 图 x y 显示名）：%r"
+                % (path, lineno, line))
+        map_file, xs, ys, shown = parts[1], parts[2], parts[3], parts[4]
+        try:
+            x, y = int(xs), int(ys)
+        except ValueError:
+            raise ProbeError("%s:%d MerChant.txt 坐标不是整数：%r"
+                             % (path, lineno, line))
+        rows.append({"map": map_file, "x": x, "y": y, "name": shown,
+                     "line": lineno})
+    return rows
+
+
+def merchant_rows_for_map(rows, map_file):
+    """当前地图的商人行（地图文件名不区分大小写）。"""
+    want = (map_file or "").strip().lower()
+    if not want:
+        return []
+    return [r for r in rows if r["map"].strip().lower() == want]
+
+
 # ---- 多会话：会话标注与收件人集合断言（卡 openmir2-multi-session-probe）-----------------
 #
 # 口径（卡上设计 comment bec70baf）：
@@ -1444,8 +1531,14 @@ def plan_step(step, index, params, depth=0):
                    body=val.encode("gbk"))
     elif action == "click_npc":
         if val == "auto:last_turn":
+            # 语义 =「最近一条非己 SM_TURN」（可能不是商人：怪/玩家/非商人 NPC 都会刷新）。
             out.update(ident=CM_CLICKNPC, recog=0, param=0, tag=0, series=0, body=b"",
                        _auto_recog="last_turn")
+        elif val == "auto:merchant":
+            # 商人-aware 选靶（卡 openmir2-probe-clicknpc-merchantsay-timeout）：按 MerChant.txt
+            # 唯一匹配商人 actor；失败 fail-closed（见 _resolve_merchant_selector）。
+            out.update(ident=CM_CLICKNPC, recog=0, param=0, tag=0, series=0, body=b"",
+                       _npc_selector={"kind": "merchant"})
         elif isinstance(val, str) and val.startswith("name:"):
             name = val[len("name:"):].strip()
             if not name:
@@ -1473,8 +1566,8 @@ def plan_step(step, index, params, depth=0):
                                       "allow_any": m.group(3) == "1"})
         elif isinstance(val, str) and ":" in val:
             raise ScenarioError(
-                "%s.click_npc: 未知寻址写法 %r（只认 auto:last_turn / name:<名> / pos:<x>,<y>；"
-                "其余按 params 名或数字）" % (where, val))
+                "%s.click_npc: 未知寻址写法 %r（只认 auto:last_turn / auto:merchant / "
+                "name:<名> / pos:<x>,<y>；其余按 params 名或数字）" % (where, val))
         else:
             out.update(ident=CM_CLICKNPC, recog=resolve_param(val, params, where + ".click_npc"),
                        param=0, tag=0, series=0, body=b"")
@@ -1808,7 +1901,7 @@ def _var_refs(data):
                 if isinstance(v, str):
                     refs.append((where + ".send.text_from", v))
             v = step.get("click_npc")
-            if (isinstance(v, str) and v != "auto:last_turn"
+            if (isinstance(v, str) and v not in ("auto:last_turn", "auto:merchant")
                     and not v.startswith(("name:", "pos:"))):
                 refs.append((where + ".click_npc", v))
             v = step.get("dlg_select")
@@ -2150,7 +2243,9 @@ class Run:
             self.state["page"] = {"ident": frame.ident, "seq": seq, "text": text,
                                   "links": parse_page_links(text)}
         if frame.ident == SM_TURN and frame.recog != self.state.get("self_actor"):
-            # 进世界后首个「非自己」的 actor（固定 NPC/怪）：click_npc 的 "auto:last_turn" 用它
+            # 进世界后**最近一条**「非自己」的 actor（固定 NPC/怪/玩家都会刷新；修正过期注释，
+            # 卡 openmir2-probe-clicknpc-merchantsay-timeout）。`auto:last_turn` 用它，语义是
+            # 「最近一条」，**不保证是商人**；商人-aware 选靶请用 `auto:merchant`。
             self.state["last_turn_recog"] = frame.recog
         if self.args.no_auto_handshake:
             return
@@ -2184,6 +2279,8 @@ class Run:
         snap = self.state.get("snapshot_end_seq")
         rows, order = scan_actors(conn.frames, self.state.get("self_actor"))
         actors = [rows[a] for a in order if not rows[a]["disappeared"]]
+        if sel["kind"] == "merchant":
+            return self._resolve_merchant_selector(actors, idx)
         allow_any = bool(sel.get("allow_any"))
         if sel["kind"] == "name":
             hits = [a for a in actors if a.get("name") == sel["value"]]
@@ -2222,6 +2319,56 @@ class Run:
         raise StepFailure(
             "steps[%s].click_npc: %s 命中 %d 个对象（歧义，fail-closed，不挑第一个）：%s"
             % (idx, what, len(hits), format_actors(hits, snap)))
+
+    def _resolve_merchant_selector(self, actors, idx):
+        """`auto:merchant`：按 MerChant.txt 的 (map,name,x,y) 唯一匹配商人 actor（fail-closed）。
+
+        匹配面：`SM_NEWMAP(51)` 的地图文件名 + SM_TURN 名尾显示名 + 当前坐标。0/多命中、
+        地图未知、表缺失一律报错退出（StepFailure/ProbeError），**不发送 CM_CLICKNPC**、
+        不回落 `auto:last_turn`。红牙：把商人过滤去掉 / 换成 last_turn ⇒
+        `--selftest` 的 merchant-selector 用例红。
+        """
+        snap = self.state.get("snapshot_end_seq")
+        first_pack = self.state.get("first_pack") or {}
+        map_file = first_pack.get("map_file")
+        if not map_file:
+            raise StepFailure(
+                "steps[%s].click_npc: auto:merchant 需要当前地图（SM_NEWMAP(51) 的 map_file），"
+                "尚未收到 ⇒ fail-closed；可见对象：%s"
+                % (idx, format_actors(actors, snap)))
+        path = resolve_merchant_table(getattr(self, "args", None))
+        table = getattr(self, "_merchant_table", None)
+        if table is None or table[0] != path:
+            table = (path, parse_merchant_table(path))
+            self._merchant_table = table
+        rows = merchant_rows_for_map(table[1], map_file)
+        keys = {(r["name"], r["x"], r["y"]) for r in rows}
+        hits = [a for a in actors
+                if a.get("name") and (a["name"], a["x"], a["y"]) in keys]
+        what = "auto:merchant（map=%s，MerChant.txt 本图行=%d）" % (map_file, len(rows))
+        last = self.state.get("last_turn_recog")
+        tail = ""
+        if last is not None:
+            tail = ("；最近一条非己 SM_TURN 的 actor=%d（auto:last_turn 会点它；"
+                    "auto:merchant 只认商人表匹配）" % last)
+        if len(hits) == 1:
+            ok, why = actor_static(hits[0], snap)
+            hits[0]["_static_why"] = why if ok else "商人表匹配（静态启发式未过，表为准）"
+            hits[0]["_allow_any"] = False
+            return hits[0]["actor"], hits[0]
+        if not rows:
+            raise StepFailure(
+                "steps[%s].click_npc: %s 在地图 %s 没有商人行（表与部署不同源？）；"
+                "可见对象：%s%s ⇒ fail-closed，不回落 auto:last_turn"
+                % (idx, what, map_file, format_actors(actors, snap), tail))
+        if not hits:
+            raise StepFailure(
+                "steps[%s].click_npc: %s 没有可见 actor 与商人行 (name,x,y) 匹配；"
+                "可见对象：%s%s ⇒ fail-closed，不回落 auto:last_turn"
+                % (idx, what, format_actors(actors, snap), tail))
+        raise StepFailure(
+            "steps[%s].click_npc: %s 命中 %d 个 actor（歧义，fail-closed，不挑第一个）：%s%s"
+            % (idx, what, len(hits), format_actors(hits, snap), tail))
 
     def _recog_filter(self, plan, idx):
         """把 plan 里的 ``recog`` / ``recog_is`` 编译成 ``frame -> bool``（None = 不过滤）。
@@ -3420,6 +3567,10 @@ def build_argparser():
                          "0 = 旧行为（只 pump --between-ms，会丢延迟段帧）；"
                          "负值 fail-closed（退出 2）"
                          % DEFAULT_DWELL_MS)
+    ap.add_argument("--merchant-table",
+                    help="MerChant.txt 路径（auto:merchant 用；缺省按 "
+                         "MIR2_PROBE_MERCHANT_TABLE / MIR2_CONFORMANCE_ROOT / "
+                         "E:/tmp/conformance 推导；显式给了但不存在 ⇒ 退出 2）")
     ap.add_argument("--game-gate", help="覆盖 SM_STARTPLAY 给的 GameGate 地址 HOST:PORT")
     ap.add_argument("--client-version", type=int, default=CLIENT_VERSION_NUMBER,
                     help="GameGate 登录串里的客户端版本号（默认 Grobal2.ClientVersionNumber）")
@@ -7012,18 +7163,31 @@ def _selftest_discovery_addressing():
     finally:
         _shutil.rmtree(tmpd, ignore_errors=True)
 
-    # 牙 c：既有 auto:last_turn 仍可用
-    run, conn, tmpd, plans = run_doc(auto_path, [turn_frame(701, 10, 10, "商人")],
-                                     late=[say_frame(701)])
+    # 牙 c：`auto:last_turn` 通用路径仍可用（inline 场景；不再依赖 npc_click_auto 文件）
+    inline = {"name": "selftest_last_turn",
+              "steps": [{"click_npc": "auto:last_turn"}]}
+    tmpd = _tempfile.mkdtemp(prefix="mir2probe-disc-")
+    run = Run(_argparse.Namespace(out=tmpd, no_auto_handshake=True, timeout_ms=200))
+    conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
+    conn.phase = "gamegate"
+    conn.sock = _FakeSock([turn_frame(701, 10, 10, "商人")])
+    conn.pump(100)
     try:
-        for plan in plans:
+        for plan in expand_scenario(inline, {})[0]:
             run.execute_step(conn, plan)
         assert len(conn.sock.sent) == 1, conn.sock.sent
         assert encode_bytes(pack_header(701, CM_CLICKNPC)) in conn.sock.sent[0], conn.sock.sent
     finally:
         _shutil.rmtree(tmpd, ignore_errors=True)
 
-    return "牙 a(king 零等待直接点)/b(无目标 fail-closed 不回落)/c(auto:last_turn 仍可跑)"
+    # 牙 d：npc_click_auto.json 已换成 merchant-aware 选靶，643 等待保留
+    with open(auto_path, "r", encoding="utf-8") as fh:
+        auto_doc = json.load(fh)
+    assert auto_doc["steps"][0].get("click_npc") == "auto:merchant", auto_doc["steps"][0]
+    assert auto_doc["steps"][1]["wait_for"] == [643, 100], auto_doc["steps"][1]
+
+    return ("牙 a(king 零等待直接点)/b(无目标 fail-closed 不回落)/c(auto:last_turn 仍可跑)/"
+            "d(npc_click_auto=auto:merchant 且 643 等待保留)")
 
 
 def _selftest_relogin():
@@ -7379,6 +7543,149 @@ def _selftest_eat_additems():
     return "2 正例 + 4 负例 + DSL 默认/越界"
 
 
+def _selftest_merchant_selector():
+    """`auto:merchant`（卡 openmir2-probe-clicknpc-merchantsay-timeout）。
+
+    * 正例：最近一条非己 SM_TURN 是**固定非商人**（卫兵），商人 actor 也在屏
+      ⇒ 选商人（9）、不选 last_turn（7），且恰好发送一条 CM_CLICKNPC(1010, recog=9)；
+    * 红牙①：本图无商人行 ⇒ StepFailure，错误含「没有商人行」/「auto:last_turn」/候选里的
+      非商人名字，且**零 C2S**（把商人过滤删掉或回落到 last_turn ⇒ 本断言红）；
+    * 红牙②：两条商人行都命中可见 actor ⇒ 歧义 fail-closed（不挑第一个）；
+    * 表解析：注释/空行跳过、坏行带行号 rc=2；显式 `--merchant-table` 缺失 ⇒ ProbeError；
+    * 写法：`auto:merchant` 加载期接受；`auto:npc` 仍是 ScenarioError（rc=2）。
+    """
+    import shutil
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="mir2probe-merchant-")
+    try:
+        table = os.path.join(tmp, "MerChant.txt")
+        body = chr(10).join([
+            "; comment",
+            "",
+            "比奇城/卫家店 0103 19 18 卫家店 0 1 0",
+            "比奇城/书店 0103 20 20 书店老板 0 2 0",
+            "新手村/接待 0 292 613 边界老兵 0 1 0",
+        ])
+        with open(table, "wb") as fh:
+            fh.write(body.encode("gbk"))
+        rows = parse_merchant_table(table)
+        assert [r["name"] for r in rows] == ["卫家店", "书店老板", "边界老兵"], rows
+        assert merchant_rows_for_map(rows, "0103")[0]["line"] == 3, rows
+        assert merchant_rows_for_map(rows, "9999") == []
+
+        # 写法校验：auto:merchant 接受；未知 auto:* 拒绝
+        plan = plan_step({"click_npc": "auto:merchant"}, 0, {})
+        assert plan["_npc_selector"] == {"kind": "merchant"}, plan
+        for bad in ("auto:npc", "auto:merchant?x=1", "auto:"):
+            try:
+                plan_step({"click_npc": bad}, 0, {})
+            except ScenarioError:
+                continue
+            raise AssertionError("unknown auto spelling accepted: %r" % (bad,))
+
+        def _turn(actor, x, y, name):
+            # 两段各自 EDCode（与 oracle `SM_TURN` 体同形）：Encode(8B CharDesc) + Encode("名/色")
+            frame_body = encode_bytes(bytes(8)) + encode_text(name + "/255")
+            return (b"#" + encode_bytes(pack_header(actor, SM_TURN, x, y, 0))
+                    + frame_body + b"!")
+
+        logon = build_s2c_frame(6930, SM_LOGON, 5, 9, 0, bytes(16))
+        newmap = build_s2c_frame(0, SM_NEWMAP, 0, 0, 0, b"0103")
+
+        def _make_run(frames, label, table_path):
+            out = os.path.join(tmp, label)
+            os.makedirs(out, exist_ok=True)
+            args = argparse.Namespace(out=out, no_auto_handshake=True,
+                                      timeout_ms=800, merchant_table=table_path)
+            run = Run(args)
+            conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
+            conn.phase = "gamegate"
+            conn.sock = _FakeSock(frames)
+            conn.pump(100)
+            return run, conn
+
+        # 顺序：商人先转身、非商人（卫兵）最后转身 ⇒ last_turn_recog = 7（非商人）
+        frames = [logon, newmap, _turn(9, 19, 18, "卫家店"), _turn(7, 10, 10, "卫兵")]
+        run, conn = _make_run(frames, "ok", table)
+        assert run.state.get("last_turn_recog") == 7, run.state
+        before = len(conn.sock.sent)
+        run.execute_step(conn, plan_step({"click_npc": "auto:merchant"}, 0, {}))
+        clicks = [x for x in run.steps if x["kind"] == "click_npc"]
+        assert len(clicks) == 1 and clicks[0]["actor"] == 9, run.steps
+        step = clicks[0]
+        assert step["selector"] == {"kind": "merchant"}, step
+        assert len(conn.sock.sent) == before + 1, conn.sock.sent
+        assert conn.sock.sent[-1] == build_c2s_frame(9, CM_CLICKNPC),             conn.sock.sent[-1].hex()
+
+        # 红牙①：表里本图无商人 ⇒ fail-closed、零 C2S；最近转身是卫兵要出现在错误里
+        table2 = os.path.join(tmp, "MerChant_map0.txt")
+        with open(table2, "wb") as fh:
+            fh.write(("新手村/接待 0 292 613 边界老兵 0 1 0" + chr(10)).encode("gbk"))
+        run2, conn2 = _make_run(frames, "nomerchant", table2)
+        before2 = len(conn2.sock.sent)
+        try:
+            run2.execute_step(conn2, plan_step({"click_npc": "auto:merchant"}, 0, {}))
+        except StepFailure as ex:
+            msg = str(ex)
+            assert "没有商人行" in msg, msg
+            assert "auto:last_turn" in msg, msg
+            assert "卫兵" in msg, msg
+        else:
+            raise AssertionError("merchant selector accepted a non-merchant-only screen")
+        assert len(conn2.sock.sent) == before2, "fail-closed 前不得发送 CM_CLICKNPC"
+        assert run2.steps == [], run2.steps
+
+        # 红牙①′：表里有本图商人行、但屏幕上一个商人 actor 都没有（只有卫兵）⇒
+        # 「有行无命中」支也必须 fail-closed、零 C2S（静默回落 last_turn 会被这里抓住）
+        frames4 = [logon, newmap, _turn(7, 10, 10, "卫兵")]
+        run4, conn4 = _make_run(frames4, "norowhit", table)
+        before4 = len(conn4.sock.sent)
+        try:
+            run4.execute_step(conn4, plan_step({"click_npc": "auto:merchant"}, 0, {}))
+        except StepFailure as ex:
+            msg = str(ex)
+            assert "没有可见 actor 与商人行" in msg, msg
+            assert "auto:last_turn" in msg, msg
+        else:
+            raise AssertionError("merchant selector accepted a screen without merchants")
+        assert len(conn4.sock.sent) == before4, "有行无命中也不得发送 CM_CLICKNPC"
+        assert run4.steps == [], run4.steps
+
+        # 红牙②：两条商人行都可见 ⇒ 命中 2 ⇒ 歧义 fail-closed
+        frames3 = [logon, newmap, _turn(9, 19, 18, "卫家店"), _turn(10, 20, 20, "书店老板")]
+        run3, conn3 = _make_run(frames3, "ambiguous", table)
+        before3 = len(conn3.sock.sent)
+        try:
+            run3.execute_step(conn3, plan_step({"click_npc": "auto:merchant"}, 0, {}))
+        except StepFailure as ex:
+            assert "命中 2 个 actor" in str(ex), str(ex)
+        else:
+            raise AssertionError("merchant selector picked one of two candidates")
+        assert len(conn3.sock.sent) == before3, conn3.sock.sent
+
+        # 配置/解析负例
+        try:
+            resolve_merchant_table(argparse.Namespace(
+                merchant_table=os.path.join(tmp, "nope.txt")))
+        except ProbeError as ex:
+            assert "不存在" in str(ex), str(ex)
+        else:
+            raise AssertionError("missing explicit merchant table accepted")
+        bad = os.path.join(tmp, "bad.txt")
+        with open(bad, "wb") as fh:
+            fh.write(("only three cols" + chr(10)).encode("gbk"))
+        try:
+            parse_merchant_table(bad)
+        except ProbeError as ex:
+            assert "行不足 5 列" in str(ex) and ":1" in str(ex), str(ex)
+        else:
+            raise AssertionError("malformed MerChant row accepted")
+
+        return "正例 1 + 无商人 fail-closed 1 + 歧义 1 + 写法 3 + 表解析/配置 2"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run_selftest():
     fails = []
     checked = [0]
@@ -7415,6 +7722,7 @@ def run_selftest():
     check("dsl-runtime-token", _selftest_runtime_token)
     check("dsl-track-adjacency", _selftest_track_adjacency)
     check("dsl-npc-discovery", _selftest_npc_discovery)
+    check("dsl-merchant-selector", _selftest_merchant_selector)
     check("discovery-addressing", _selftest_discovery_addressing)
     check("scenario-validation", _selftest_scenario_validation)
     check("helpers", _selftest_helpers)
