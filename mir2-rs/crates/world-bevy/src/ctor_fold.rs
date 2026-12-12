@@ -713,12 +713,12 @@ mod tests {
             vec![1500, 2000, 3000, 3000]
         );
         assert_eq!(
-            (seg1.entries[4].site, seg1.entries[4].arg, seg1.entries[4].kind),
             (
-                CtorFoldSite::RobotRandomNo,
-                999_999,
-                CTOR_FOLD_DRAW_KIND
+                seg1.entries[4].site,
+                seg1.entries[4].arg,
+                seg1.entries[4].kind
             ),
+            (CtorFoldSite::RobotRandomNo, 999_999, CTOR_FOLD_DRAW_KIND),
             "RobotObject 第 5 抽 = PlayObject.cs:1047 Random(999999)（RandomNo）"
         );
         for c in seg1.entries[5..].as_chunks::<4>().0 {
@@ -961,7 +961,11 @@ mod tests {
         };
         let (n1, b1, first_with) = run(&with);
         let (n2, b2, first_without) = run(&without);
-        assert_eq!((n1, n2), (17, 17), "段① 不受影响（RobotObject 5 抽 + 3 孤儿 × 4 抽）");
+        assert_eq!(
+            (n1, n2),
+            (17, 17),
+            "段① 不受影响（RobotObject 5 抽 + 3 孤儿 × 4 抽）"
+        );
         assert_eq!((b1, b2), (1, 0), "屏障 A 的条数随计划变");
         assert_ne!(
             first_with, first_without,
@@ -1057,7 +1061,11 @@ mod tests {
         plan.push_orphan_merchants();
         let startup = w.fold_ctor_draws_game_app_ctor(&plan);
         assert_eq!(startup.batch, CtorDrawBatch::Startup);
-        assert_eq!(startup.len(), 17, "段① = RobotObject 5 抽 + 3 孤儿 × 4 抽 = 17 条");
+        assert_eq!(
+            startup.len(),
+            17,
+            "段① = RobotObject 5 抽 + 3 孤儿 × 4 抽 = 17 条"
+        );
 
         let login1 = w.fold_login_player_ctor_draws();
         let login2 = w.fold_login_player_ctor_draws();

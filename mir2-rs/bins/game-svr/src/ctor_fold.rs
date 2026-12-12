@@ -317,7 +317,11 @@ mod tests {
         );
         // 屏障 A（`ServerConf.cs:114`，恒 1 站点、**1 抽**，与语料无关）。
         assert_eq!(plan.barrier_a, vec![CtorFoldSite::BarrierAItemNumber]);
-        assert_eq!(plan.ctor_chain_draws(), 45, "(4 + 2 + 5) 站点 × 4 抽 + RobotObject 1 抽");
+        assert_eq!(
+            plan.ctor_chain_draws(),
+            45,
+            "(4 + 2 + 5) 站点 × 4 抽 + RobotObject 1 抽"
+        );
         assert_eq!(plan.total_draws(), 46, "45 + 屏障 A 1 抽");
     }
 
@@ -420,7 +424,11 @@ mod tests {
         let two = build_plan(&loader, |_| true).expect("计划成功");
         assert_eq!(one.game_app_ctor.len(), 4, "1 Robot + 3 孤儿");
         assert_eq!(two.game_app_ctor.len(), 5, "多 1 有效行 ⇒ 多 1 站点");
-        assert_eq!(two.total_draws() - one.total_draws(), 5, "每行 5 抽（4 抽公共链 + RandomNo）");
+        assert_eq!(
+            two.total_draws() - one.total_draws(),
+            5,
+            "每行 5 抽（4 抽公共链 + RandomNo）"
+        );
     }
 
     /// **`Robot.txt` 缺失 ⇒ 0 站点**（oracle `File.Exists` 门 `RobotManage.cs:24-27`）。

@@ -74,7 +74,11 @@ fn login_player_ctor_batch_is_five_draws_and_separately_bucketed() {
     plan.push_robot_objects(1);
     let startup = world.fold_ctor_draws_game_app_ctor(&plan);
     assert_eq!(startup.batch, CtorDrawBatch::Startup);
-    assert_eq!(startup.len(), 5, "RobotObject 1 站点 = 4 抽公共链 + 1 抽 RandomNo");
+    assert_eq!(
+        startup.len(),
+        5,
+        "RobotObject 1 站点 = 4 抽公共链 + 1 抽 RandomNo"
+    );
 
     let login = world.fold_login_player_ctor_draws();
     assert_eq!(login.ledger.batch, CtorDrawBatch::Login);

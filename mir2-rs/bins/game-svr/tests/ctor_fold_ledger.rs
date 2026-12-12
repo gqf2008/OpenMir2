@@ -366,7 +366,10 @@ fn two_line_robot_file_shifts_the_whole_ledger() {
         .zip(expect.iter())
         .position(|(a, b)| a != b)
         .expect("必须出现分歧");
-    assert_eq!(first_diff, 5, "第 2 行整体插在第 1 行之后 ⇒ 首次分歧 index = 5");
+    assert_eq!(
+        first_diff, 5,
+        "第 2 行整体插在第 1 行之后 ⇒ 首次分歧 index = 5"
+    );
 }
 
 /// **`MapQuest.txt` 有效行数 × 4**：多一行有效行 ⇒ 段③多 4 抽（同样会使其后错位）。

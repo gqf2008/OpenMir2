@@ -125,6 +125,12 @@ fn fold_ledger_row_by_row_equals_rng_trace() {
         .chain(seg2.entries.iter())
         .chain(seg3.entries.iter())
         .collect();
+    // 计数牙：账本条数必须等于计划总抽数（RobotObject 第 5 抽计入）；fold 漏抽 ⇒ 必红。
+    assert_eq!(
+        ledger.len(),
+        plan.total_draws(),
+        "账本条数必须等于计划总抽数（含 RobotObject 第 5 抽）"
+    );
 
     let txt = std::fs::read_to_string(&path).expect("读 trace");
     if from_env.is_none() {
