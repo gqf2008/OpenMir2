@@ -14,6 +14,18 @@
     "y": 330,
     "note": "玩家站位 `self_pos = MakeLong(330,330) = 21627210`；`target_xy` **仅保留为历史落点记录**（现 profile 在玩家周围 8 格铺 32 只鸡，选靶用 `track: nearest:鸡`、夹具也不再看它）。"
   },
+  "inventory": [
+    {
+      "index": 207,
+      "make_index": 5001,
+      "position": 40,
+      "std_mode": 5,
+      "ani_count": 1,
+      "dura": 4000,
+      "dura_max": 4000,
+      "note": "木剑（stditems#207：StdMode=5、Shape=1、DuraMax 4000）——steps[0] 的 CM_TAKEONITEM 把它穿到武器位（空手 Dc=0 打不死鸡，kill 等不到死亡帧）。ani_count 必须等于 Shape=1（card_window.py 模板校验）；槽 40 在基线里是空占位行，占用谓词只认 StdIndex/MakeIndex 非 0 的「真有物品」行。2026-12-12 W1 实证：缺此夹具时 oracle 正确回 616（SM_TAKEON_FAIL）⇒ 本块为夹具补全，不是判据放宽（总监 2026-12-12 批）。"
+    }
+  ],
   "steps": [
     {
       "send": {
