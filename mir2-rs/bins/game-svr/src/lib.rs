@@ -39881,6 +39881,16 @@ fn drain_player_run_rates_with_names(
     }
 }
 
+/// **卡 `openmir2-sysm-14591-flush-order`**：登录尾段（`login_tails`）尚未补发的会话，
+/// G-B 待发槽必须扣住——oracle 的 14591 与 65499 同属登录尾段那一次 `Run()` 的消息泵
+/// （42 之后同一 100 块），不能在 P32/段尾兜底提前出队。
+fn gb_sysmsg_held_for_login_tail(
+    chr: &str,
+    login_tails: &std::collections::HashMap<String, smframe::EnterWorldInputs>,
+) -> bool {
+    login_tails.contains_key(chr)
+}
+
 /// **G-B 组边界 flush**（P4∪P5 + P27 的 `SysMsg`）：按 oracle `MsgQueue` 的 RM ident 低字节
 /// 出队（53 → `SM_DURACHANGE` → `SM_MYSTATUS` → `SM_SYSMESSAGE`）。
 ///
@@ -49545,7 +49555,13 @@ impl HostLoop {
             // `MsgQueue`）按**产生序**并入本 tick 的 G-B 队列 —— 必须早于 P22/P25/P26/P27/P32
             // 的入队（同一条 `MsgQueue` 的入队序；出队序由 `NetPriorityQueue` 的 .NET 4 叉堆
             // 复刻给出）。并入点在 P32 之前、flush 点在其后（段末 [`flush_run_frames`]）。
-            for sg in ground_sessions.values_mut() {
+            for (chr, sg) in ground_sessions.iter_mut() {
+                // **卡 `openmir2-sysm-14591-flush-order`**：登录尾段还没补发完的会话先扣住
+                // G-B 待发槽。oracle 的 14591 与 65499 同属登录尾段那一次 `Run()` 的消息泵
+                // （42 之后同一 100 块），不能在 P32 提前出队。
+                if gb_sysmsg_held_for_login_tail(chr, login_tails) {
+                    continue;
+                }
                 for frame in sg.gb_sysmsg.drain(..) {
                     run_frames.enqueue(sg.actor_id, frame);
                 }
@@ -49726,9 +49742,16 @@ impl HostLoop {
         // 统一直发。帧内容/次数与旧「`Operate` 当场发」一致，只是时点后移到本 tick 尾；区 k 不在
         // oracle 段序内（oracle 无分区），N=1/区 0 生产路径 pending 在 `PLAYER_RUN` 段末恒空
         // ⇒ 本段在区 0 零参与（不改变 N=1 的字节与段计时口径）。
-        if ground_sessions.values().any(|sg| !sg.gb_sysmsg.is_empty()) {
+        if ground_sessions.iter().any(|(chr, sg)| {
+            !sg.gb_sysmsg.is_empty() && !gb_sysmsg_held_for_login_tail(chr, login_tails)
+        }) {
             let mut frames = game_svr::run_frames::RunFrames::new();
-            for sg in ground_sessions.values_mut() {
+            for (chr, sg) in ground_sessions.iter_mut() {
+                // **卡 `openmir2-sysm-14591-flush-order`**：登录尾段尚未补发 ⇒ 继续扣住，
+                // 由 AOI 段的 `drain_login_tail` 之后同一 100 块补发。
+                if gb_sysmsg_held_for_login_tail(chr, login_tails) {
+                    continue;
+                }
                 for frame in sg.gb_sysmsg.drain(..) {
                     frames.enqueue(sg.actor_id, frame);
                 }
@@ -50236,6 +50259,31 @@ impl HostLoop {
             );
             for (chr, n) in aoi_frames_this_tick {
                 *aoi_frames_total.entry(chr).or_insert(0) += n;
+            }
+            // **卡 `openmir2-sysm-14591-flush-order`**：登录尾段已在本段
+            // `drain_login_tail` 内发完（42 与 65499×4 已出队并清键）的会话，立即把扣住的
+            // 14591 在同一连续 100 块内补发——oracle 登录尾段消息泵的顺序。仍在
+            // `login_tails` 的会话继续扣住到下个 tick。
+            if ground_sessions.iter().any(|(chr, sg)| {
+                !sg.gb_sysmsg.is_empty() && !gb_sysmsg_held_for_login_tail(chr, login_tails)
+            }) {
+                let mut frames = game_svr::run_frames::RunFrames::new();
+                for (chr, sg) in ground_sessions.iter_mut() {
+                    if gb_sysmsg_held_for_login_tail(chr, login_tails) {
+                        continue;
+                    }
+                    for frame in sg.gb_sysmsg.drain(..) {
+                        frames.enqueue(sg.actor_id, frame);
+                    }
+                }
+                flush_run_frames(
+                    &mut frames,
+                    &world,
+                    &online,
+                    &ground_sessions,
+                    &gates,
+                    enter_cfg.ref_msg_range,
+                );
             }
             if let Some(w0) = run_w0 {
                 aoi_dl_probe::add(8, u64::try_from(w0.elapsed().as_nanos()).unwrap_or(0));
@@ -56176,6 +56224,158 @@ mod tests {
             }
             other => panic!("期望 SendFrame，得到 {other:?}"),
         }
+    }
+
+    /// **卡 `openmir2-sysm-14591-flush-order` 行为牙**：登录尾段未补发时，P32/段尾兜底
+    /// 不得取走 `gb_sysmsg`；`drain_login_tail` 发完 `after`（654/42/100×4）并清键后，
+    /// 14591 才在同一连续 100 块内出队，且位于 42 之后。
+    ///
+    /// 变异（红牙）：把 `gb_sysmsg_held_for_login_tail` 改成恒 `false`（或删 P32/兜底/尾段后
+    /// 三处门）⇒ 14591 会在登录尾段之前出队（步骤①/②的红断言）；把尾段后的补发挪到
+    /// `drain_login_tail` 之前 ⇒ 42 与 100 块的先后断言红。
+    #[test]
+    fn sysm_14591_held_until_login_tail_block_after_42() {
+        use mir2_protocol::frame::CommandMessage;
+        use std::collections::HashMap;
+
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        world.open_session("hero");
+        let id = world
+            .enter_map("hero", new_player_entity("hero".to_string(), 10, 10), 0)
+            .unwrap();
+        world.entities.get_mut(id).unwrap().ai.search_tick = world.clock_ms;
+
+        let mut inputs = smframe::EnterWorldInputs {
+            actor_id: id,
+            ..Default::default()
+        };
+        inputs.changelight = Some((0, game_svr::sessionwire::N_CLIENT_KEY_DEFAULT));
+        inputs.username = Some((id, 0xDB, b"hero".to_vec()));
+        inputs.attack_mode = Some(0);
+        inputs.test_server = true;
+        inputs.pay_ment_three = true;
+        inputs.login_sys_msgs = smframe::LoginSysMsgs {
+            attack_mode: Some(b"A".to_vec()),
+            change_help: Some(b"B".to_vec()),
+            notice: Some(b"C".to_vec()),
+            free_play: Some(b"D".to_vec()),
+            green: (0xDB, 0xFF),
+            ..Default::default()
+        };
+        let mut login_tails: HashMap<String, smframe::EnterWorldInputs> = HashMap::new();
+        login_tails.insert("hero".to_string(), inputs);
+
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut sg = test_session_ground(id);
+        sg.gb_sysmsg
+            .push(game_svr::run_frames::GroupFrame::SysMessage {
+                f_color: 0xFF,
+                b_color: 0x38,
+                text: crate::downlink::gbk(crate::strings::DEFAULT_QUERY_BAG_ITEMS),
+            });
+        sessions.insert("hero".to_string(), sg);
+
+        let online: OnlineRegistry = OnlineRegistry::from(vec![OnlineEntry {
+            account: "a".into(),
+            chr_name: "hero".into(),
+            session_id: 1,
+            gate_idx: 0,
+            socket: 5,
+            actor_id: id,
+        }]);
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx0);
+
+        // ① P32 段首：会话仍在 login_tails ⇒ 不并入、不 flush。
+        let mut run_frames = game_svr::run_frames::RunFrames::new();
+        for (chr, sg) in sessions.iter_mut() {
+            if gb_sysmsg_held_for_login_tail(chr, &login_tails) {
+                continue;
+            }
+            for frame in sg.gb_sysmsg.drain(..) {
+                run_frames.enqueue(sg.actor_id, frame);
+            }
+        }
+        assert!(run_frames.is_empty(), "登录尾段未发时 P32 不得取走 14591");
+        assert_eq!(sessions["hero"].gb_sysmsg.len(), 1, "14591 必须留在待发槽");
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "P32 之前/之后均不得提前出 14591"
+        );
+
+        // ② 段尾兜底：同一门槛，仍不得取走。
+        assert!(
+            !sessions.iter().any(|(chr, sg)| !sg.gb_sysmsg.is_empty()
+                && !gb_sysmsg_held_for_login_tail(chr, &login_tails)),
+            "兜底门槛必须看见登录尾段仍未发"
+        );
+
+        // ③ AOI 登录尾段：发 654/42/100×4，并清 `login_tails`。
+        let sent = drain_login_tail(&world, &online, &gates, &mut login_tails, 12);
+        assert!(sent > 0, "登录尾段必须补发");
+        assert!(login_tails.is_empty(), "补发后必须清键");
+
+        // ④ 尾段之后同一 100 块：14591 才出队。
+        assert!(
+            sessions.iter().any(|(chr, sg)| !sg.gb_sysmsg.is_empty()
+                && !gb_sysmsg_held_for_login_tail(chr, &login_tails)),
+            "尾段清键后 14591 必须进入本 tick 的补发臂"
+        );
+        let mut held = game_svr::run_frames::RunFrames::new();
+        for (chr, sg) in sessions.iter_mut() {
+            if gb_sysmsg_held_for_login_tail(chr, &login_tails) {
+                continue;
+            }
+            for frame in sg.gb_sysmsg.drain(..) {
+                held.enqueue(sg.actor_id, frame);
+            }
+        }
+        flush_run_frames(&mut held, &world, &online, &sessions, &gates, 12);
+
+        // ⑤ 收集本 tick 帧序：654 → … → 42 → 100×4 → 100(14591)。
+        let mut idents = Vec::new();
+        let mut params = Vec::new();
+        while let Ok(SimToGate::SendFrame { body, .. }) = rx0.try_recv() {
+            let cm = CommandMessage::from_bytes(&body).expect("SM_* 至少 12B");
+            idents.push(cm.ident);
+            params.push(cm.param);
+        }
+        let u42 = idents
+            .iter()
+            .position(|x| *x == mir2_protocol::messages::SM_USERNAME)
+            .expect("登录尾段必须含 SM_USERNAME(42)");
+        let first100 = idents
+            .iter()
+            .position(|x| *x == mir2_protocol::messages::SM_SYSMESSAGE)
+            .expect("登录尾段必须含 SM_SYSMESSAGE(100) 块");
+        let last100 = idents
+            .iter()
+            .rposition(|x| *x == mir2_protocol::messages::SM_SYSMESSAGE)
+            .expect("必须含 14591");
+        assert!(u42 < first100, "42 必须先于 100 块：{idents:?}");
+        assert_eq!(
+            idents[first100..=last100]
+                .iter()
+                .filter(|x| **x == mir2_protocol::messages::SM_SYSMESSAGE)
+                .count(),
+            5,
+            "65499×4 + 14591 必须同为一个连续 100 块：{idents:?}"
+        );
+        assert_eq!(
+            params[last100], 14_591,
+            "块尾必须是扣住的 14591：{params:?}"
+        );
+        let tail_params: Vec<u16> = params[first100..=last100].to_vec();
+        assert_eq!(
+            tail_params.iter().filter(|p| **p == 65_499).count(),
+            4,
+            "登录尾段自身 65499 必须仍为 4 条：{tail_params:?}"
+        );
+        assert!(
+            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "本 tick 不得再有额外帧"
+        );
     }
 
     /// **lane654 判据⑥（掉线清缓冲）**：扫描前会话已离开在线表 ⇒ 缓冲直接作废（不静默留给
@@ -88914,6 +89114,86 @@ SendRefMsgRange=15
             "并入与 P32 之间不得有 flush（flush 点固定在 P32 之后）"
         );
         assert!(flush > p32, "flush 必须在 P32 之后");
+    }
+
+    /// **卡 `openmir2-sysm-14591-flush-order` 源文本牙（接线）**：生产路径必须在
+    /// ① PLAYER_RUN 段首 P32 并入循环里用 `gb_sysmsg_held_for_login_tail(chr, login_tails)`
+    ///    扣住登录尾段未发的会话；② `tick_phase_a` 末尾兜底也用同一门槛；③ AOI 段的
+    ///    `drain_run_downlinks_with_magic`（内含 `drain_login_tail`）之后、段计时结束之前，
+    ///    对已清键会话补发 `gb_sysmsg`。
+    ///
+    /// 红检：删任一处 `gb_sysmsg_held_for_login_tail` 门，或把 ③ 挪到
+    /// `drain_run_downlinks_with_magic` 之前 ⇒ 本用例红。
+    #[test]
+    fn sysm_14591_hold_wired_before_login_tail_and_flushed_after() {
+        let src = include_str!("lib.rs");
+        let prod = &src[..src.find("mod tests {").expect("`mod tests {` 行")];
+        let code = crate::strip_rust_comments(prod);
+
+        let merge = code
+            .find("run_frames.enqueue(sg.actor_id, frame);")
+            .expect("P32 段首的 pending 并入必须在");
+        let run_frames_new = code[..merge]
+            .rfind("let mut run_frames = game_svr::run_frames::RunFrames::new();")
+            .expect("PLAYER_RUN 段首 RunFrames::new()");
+        let p32 = code[merge..]
+            .find("drain_player_revival_with_magic(")
+            .map(|o| merge + o)
+            .expect("P32 排水必须在并入点之后");
+        let merge_block = &code[run_frames_new..p32];
+        assert!(
+            merge_block.contains("sg.gb_sysmsg.drain(..)"),
+            "P32 段首必须并入 gb_sysmsg"
+        );
+        assert!(
+            merge_block.contains("gb_sysmsg_held_for_login_tail(chr, login_tails)"),
+            "P32 并入必须在登录尾段未发时扣住（删门槛 ⇒ 14591 提前出队）"
+        );
+        let helper = code
+            .find("fn gb_sysmsg_held_for_login_tail(")
+            .expect("扣留判定 helper 必须在");
+        let helper_end = code[helper..]
+            .find("\n}")
+            .map(|o| helper + o)
+            .expect("helper 结束");
+        assert!(
+            code[helper..helper_end].contains("login_tails.contains_key(chr)"),
+            "扣留判定 helper 必须以 login_tails 键为准"
+        );
+
+        let tick_end = code[p32..]
+            .find("TickOutcome::Continue")
+            .map(|o| p32 + o)
+            .expect("tick_phase_a 末尾");
+        let fallback = &code[p32..tick_end];
+        assert!(
+            fallback.contains("!gb_sysmsg_held_for_login_tail(chr, login_tails)"),
+            "段尾兜底必须跳过登录尾段未发的会话"
+        );
+
+        let aoi = code
+            .rfind("drain_run_downlinks_with_magic(")
+            .expect("AOI 下行调用");
+        let aoi_end = code[aoi..]
+            .find("host_prof.end(\"HostAoiDownlink\", t);")
+            .map(|o| aoi + o)
+            .expect("AOI 段计时结束");
+        let aoi_block = &code[aoi..aoi_end];
+        let flush = aoi_block
+            .find("flush_run_frames(")
+            .expect("登录尾段之后必须有 gb_sysmsg 补发");
+        assert!(
+            aoi_block[..flush].contains("gb_sysmsg_held_for_login_tail(chr, login_tails)"),
+            "尾段后补发必须跳过仍在 login_tails 的会话"
+        );
+        assert!(
+            aoi_block[..flush].contains("gb_sysmsg.drain(..)"),
+            "尾段后补发必须取被扣住的 gb_sysmsg"
+        );
+        assert!(
+            code[aoi..aoi + flush].contains("drain_run_downlinks_with_magic("),
+            "补发必须在 drain_login_tail（AOI 下行调用）之后"
+        );
     }
 
     // ── 卡 `openmir2-bagitems-201-ordering`（tier=R）：201 与登录尾段的相对序 ──────────────
@@ -164148,6 +164428,10 @@ mod l2_handoff_tests {
         let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
         let mut host = HostLoop::for_zone(zone(1), &[(20, 10)], Some(0), &counter);
         let actor = seed_full_session_for_host(&mut host, "hero", 901);
+        // 本用例只跑 `tick_phase_a`，专钉「无登录尾段时区 k 兜底」；夹具的 `login_tails`
+        // 是通用种子（`EnterWorldInputs::default()`，无 after 帧），清掉以免把
+        // `openmir2-sysm-14591-flush-order` 的登录尾段扣留语义混进本牙。
+        host.login_tails.clear();
         let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
         host.gates.insert(0, tx);
 
