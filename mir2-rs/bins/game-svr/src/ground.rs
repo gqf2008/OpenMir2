@@ -925,7 +925,9 @@ pub fn drop_item(
 
     let mut result = false;
     let mut placed: Option<PlacedItem> = None;
-    if ctx.now_tick - ctx.deal_last_tick > 3000 {
+    // 0=unset 哨兵（卡 openmir2-negativetick-family-fix；总监 2026-12-13 追加）：
+    // 新会话 deal_last_tick=0 时负 i32 钟不得自锁丢弃门。
+    if ctx.deal_last_tick == 0 || ctx.now_tick - ctx.deal_last_tick > 3000 {
         let mut i = 0usize;
         while i < state.item_list.len() {
             let mut item = state.item_list[i].clone();
