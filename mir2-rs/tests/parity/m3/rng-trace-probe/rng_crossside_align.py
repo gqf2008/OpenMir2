@@ -79,8 +79,8 @@ PAIRS = [
     dict(
         pid="startup.item_number", group="startup", kind="exact",
         csharp=[r"ServerConf\.LoadConfig@ServerConf\.cs:114"],
-        rust=[r"bins/game-svr/src/lib\.rs:43949"],
-        evidence="ServerConf.cs:114 Random(10000) / lib.rs:43949 fold_ctor_draw_item_number_barrier_a（#[track_caller]）",
+        rust=[r"bins/game-svr/src/lib\.rs:43977"],
+        evidence="ServerConf.cs:114 Random(10000) / lib.rs:43977 fold_ctor_draw_item_number_barrier_a（#[track_caller]；2026-12-13 2bc4955ac 源行，原锚 43949 漂移 28 行）",
         note="启动期 ItemNumber += Random(10000)，两侧各 1 抽",
     ),
     # ---- spawn：InitializeMonster 线程分片 --------------------------------
@@ -515,6 +515,11 @@ EXPECTED_ABSENT = {
     ),
     ("mine.add_stone_count", "csharp"): (
         "同上（stone_mine.rs:290 第二抽）；证据同 mine.mine_count"
+    ),
+    ("combat.attack_success.poison", "rust"): (
+        "C# 4 行 PlayObject.Attack.cs:223 均 Next(max)=5（seq 117152/124801/132549/138589），系 :225 武器耐久抽共享归因，非毒抽；"
+        "Rust 源锚正确 combat.rs:1571，但外层 !un_paralysis && paralysis 本窗未满足 ⇒ 毒门 0 行；Rust 武器抽 combat.rs:1426 2 行均 Next(5)。"
+        "证据：W3A-ANCHOR-TRIAGE.md §2.2（sha 67eb8781）；属 pair 歧义 + 场景未触发。"
     ),
 }
 
