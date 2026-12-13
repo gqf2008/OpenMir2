@@ -184,7 +184,7 @@ pub struct NpcState {
     /// 放在墙格（部署件 `0.map` 的 `(0,0)` 是 `HighWall`）时挂图失败但**留在列表**；
     /// ② `ClientMerchantDlgSelect`/`ClientTakeDlgItem` 的 `npc.Envir == Envir &&
     /// IsWithinSight(npc) || npc.IsHide`（`PlayObject.Operate.cs:125` /
-    /// `PlayObject.Base.cs:3492`）——视距外的隐藏 NPC 仍可被选中。
+    /// `PlayObject.Base.cs:3494`）——视距外的隐藏 NPC 仍可被选中。
     /// **它不参与视野过滤**（`BaseObject.ViewRange.cs` 的过滤器只读 `Death/Invisible/Ghost/
     /// FixedHideMode/ObMode`）⇒ 隐藏 NPC 不进他人 AOI 的原因是挂图失败（墙格）而不是本标志。
     pub is_hide: bool,

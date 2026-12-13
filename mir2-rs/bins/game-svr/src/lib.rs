@@ -10908,7 +10908,7 @@ fn handle_query_user_set_cmd(chr_name: &str, socket: i32, online: &OnlineRegistr
 /// `CM_QUERYVAL(1065)` 派发。
 ///
 /// oracle 链：`PlayObject.Message.cs:1400-1402` → `ProcessQueryValue(nParam1, Msg)`
-/// （`PlayObject.Base.cs:3420-3473`）。线缆映射（`WorldServer.cs` 的 `default` 支）：`Recog=npc`、尾 = `Msg`。
+/// （`PlayObject.Base.cs:3422-3475`）。线缆映射（`WorldServer.cs` 的 `default` 支）：`Recog=npc`、尾 = `Msg`。
 ///
 /// ```text
 /// if (!Ghost && GotoNpcLabel != "") sRefMsg = DeCodeString(sData);   // 否则 sRefMsg = ""
@@ -14771,7 +14771,7 @@ fn npc_player_from_session<'r, 'g>(
     }
     // `PlayObject.MNMval`（`PlayObject.cs:543`）是**脚本侧与 `<QUERYVAL>` 共用的同一数组**：
     // 说词 `$STR(M*)` 读 300..399（`NormNpc.cs:1548` 的 `MDyVal`），而 `CM_QUERYVAL` 的 `ValType=1`
-    // 写 `MNMval[ValLabel]`（`PlayObject.Base.cs:3436` 的 `MNSval`）。oracle 里两者天然同一 `PlayObject`；
+    // 写 `MNMval[ValLabel]`（`PlayObject.Base.cs:3438` 的 `MNSval`）。oracle 里两者天然同一 `PlayObject`；
     // 本仓的会话态在 `SessionGround.mnm_val` ⇒ 建 `NpcPlayer` 时必须映射进来（会话→NPC），
     // 否则客户端回填的 `<QUERYVAL>` 值在随后的 `GotoLable` 里读不到（复验 Important 2）。
     for (i, v) in sg.mnm_val.iter().enumerate() {
@@ -35438,7 +35438,7 @@ fn process_switch_data(
 // **只共享 `BoReconnection` 标志、不共享帧** —— 软关**永不**发 802。
 //
 // oracle 全树生产者（`src/` 内 `RM_RECONNECTION`/`SM_RECONNECT` 的**全部**命中）：
-//  ① `src/M2Server/Player/PlayObject.Base.cs:3415-3418` `TransferPlanesServer` ⇒
+//  ① `src/M2Server/Player/PlayObject.Base.cs:3417-3420` `TransferPlanesServer` ⇒
 //     `SendMsg(RM_RECONNECTION, …, serveraddr + '/' + gamePort)`；**唯一调用点
 //     `GameSrv/AppService.cs:179` 被注释** ⇒ 生产不可达（关闭转移链已死）；
 //  ② `src/GameSrv/Word/WorldServer.cs:1194-1204` 的 `SendChangeServer` ⇒ **直接**
@@ -64536,7 +64536,7 @@ mod tests {
 
     /// **复验 Important 2**：会话的 `PlayObject.MNMval`（`SessionGround.mnm_val`）必须映射进
     /// 脚本侧 `NpcPlayer.mnmval`，脚本跑完再写回——oracle 里说词 `$STR(M*)`（`NormNpc.cs:1548`）
-    /// 与 `<QUERYVAL>`（`PlayObject.Base.cs:3436`）读写的是**同一个** `PlayObject.MNMval`
+    /// 与 `<QUERYVAL>`（`PlayObject.Base.cs:3438`）读写的是**同一个** `PlayObject.MNMval`
     /// （`PlayObject.cs:543`）。
     ///
     /// 红检：删掉 `npc_player_from_session` 的 `mnm_val` seeding ⇒ 读断言红；

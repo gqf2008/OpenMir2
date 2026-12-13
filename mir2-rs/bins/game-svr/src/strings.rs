@@ -396,7 +396,7 @@ pub struct StringConf {
     // **G4（`PlayObject.cs:1407`）**：体验模式提示（`StringConf.cs:52` 读键；
     // 踢支两条是 oracle 源码硬编码，不走本表）。
     you_now_is_try_play_mode: Option<String>,
-    // **G5（`PlayObject.Base.cs:3387-3405`）**：禁登名单三条红字
+    // **G5（`PlayObject.Base.cs:3389-3407`）**：禁登名单三条红字
     // （`StringConf.cs:226-228` 读键；命中支在 oracle 恒不可达——见 enter::deny_logon）。
     your_ip_addr_deny_logon: Option<String>,
     your_account_deny_logon: Option<String>,

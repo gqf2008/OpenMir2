@@ -284,7 +284,7 @@ pub struct GuildWarRequest<'a> {
 /// | --- | --- |
 /// | [`GuildWarEvent::GuildMsg`] | `GuildInfo.SendGuildMsg`（`GuildInfo.cs:431-449`）——`AddWarGuild` 两处（`:1035` / `:1049`） |
 /// | [`GuildWarEvent::RefShowName`] | `GuildInfo.RefMemberName` ⇒ `BaseObject.RefShowName`（`GuildInfo.cs:348-364` / `BaseObject.cs:1174-1177`；逐**在线**成员） |
-/// | [`GuildWarEvent::ServerGroupMsg`] | `WorldEngine.SendServerGroupMsg(SS_207, ServerIndex, guildName)`（`PlayObject.Base.cs:3382-3383`） |
+/// | [`GuildWarEvent::ServerGroupMsg`] | `WorldEngine.SendServerGroupMsg(SS_207, ServerIndex, guildName)`（`PlayObject.Base.cs:3384-3385`） |
 /// | [`GuildWarEvent::SysMsg`] | `SysMsg(..., Red, Hint)`（`GuildOfficial.cs:192/197`、`PlayObject.Base.cs:3353/3358/3364`） |
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuildWarEvent {
