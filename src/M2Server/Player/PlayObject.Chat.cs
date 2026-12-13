@@ -180,7 +180,7 @@ namespace M2Server.Player
                                 }
                                 if (!Envir.Flag.boQUIZ)
                                 {
-                                    if ((HUtil32.GetTickCount() - ShoutMsgTick) > 10 * 1000)
+                                    if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), ShoutMsgTick, 10 * 1000))
                                     {
                                         if (Abil.Level <= SystemShare.Config.CanShoutMsgLevel)
                                         {
