@@ -217,7 +217,7 @@ namespace GameSrv.Npc
                 {
                     goods = RefillGoodsList[i];
                     int goodCout = goods.Count;
-                    if ((HUtil32.GetTickCount() - goods.RefillTick) > (goods.RefillTime * 60 * 1000))
+                    if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), goods.RefillTick, goods.RefillTime * 60 * 1000))
                     {
                         goods.RefillTick = HUtil32.GetTickCount();
                         nIndex = SystemShare.ItemSystem.GetStdItemIdx(goods.ItemName);
