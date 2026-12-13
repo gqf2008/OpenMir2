@@ -495,7 +495,9 @@ pub fn deal_try(
     if me.state.dealing {
         return em.finish();
     }
-    if now - me.state.deal_last_tick < i64::from(cfg.try_deal_time) {
+    // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）。
+    if me.state.deal_last_tick != 0 && now - me.state.deal_last_tick < i64::from(cfg.try_deal_time)
+    {
         em.later(
             PRIO_RM_MENU_OK,
             DealEvent::MenuOk {
@@ -825,8 +827,10 @@ pub fn deal_end(
     if me.state.deal_creature.is_none() {
         return em.finish();
     }
-    if now - me.state.deal_last_tick < i64::from(cfg.deal_ok_time)
-        || now - other.state.deal_last_tick < i64::from(cfg.deal_ok_time)
+    // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）。
+    if (me.state.deal_last_tick != 0 && now - me.state.deal_last_tick < i64::from(cfg.deal_ok_time))
+        || (other.state.deal_last_tick != 0
+            && now - other.state.deal_last_tick < i64::from(cfg.deal_ok_time))
     {
         red_msg(&mut em, me.id, cfg, DEAL_OK_TOO_FAST_MSG);
         deal_cancel_em(me, other, cfg, now, &mut em);
