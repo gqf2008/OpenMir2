@@ -8581,9 +8581,10 @@ def _selftest_fixtures_files(tmp, stub=None, log=None, base_cfg=None):
     out.append(("run_fixtures(" in src_side
                 and src_side.index("run_fixtures(") < src_side.index("# 2) 起栈前端口检查"),
                 "FX29 run_side 生产接线：夹具在起栈之前应用"))
-    out.append(("restore_fixtures(res[\"fixtures\"])" in src_side
-                and src_side.index("restore_fixtures(res[\"fixtures\"])")
-                > src_side.index("finally:"),
+    restore_call = 'restore_fixtures(res["fixtures"], runner=runner, prof=prof'
+    out.append((restore_call in src_side
+                and src_side.index(restore_call) > src_side.index("finally:")
+                and src_side.index(restore_call) > src_side.index('"stop"'),
                 "FX30 run_side finally 在停栈之后还原夹具"))
     out.append(("profile_fixtures(prof, side)" in inspect.getsource(load_profile),
                 "FX31 load_profile 加载期校验 profile_fixtures"))
