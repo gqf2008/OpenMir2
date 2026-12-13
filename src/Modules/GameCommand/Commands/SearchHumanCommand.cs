@@ -26,7 +26,7 @@ namespace CommandModule.Commands
                     PlayerActor.SysMsg(Command.CommandHelp, MsgColor.Red, MsgType.Hint);
                     return;
                 }
-                if (HUtil32.GetTickCount() - PlayerActor.ProbeTick > 10000 || PlayerActor.Permission >= 3)
+                if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), PlayerActor.ProbeTick, 10000) || PlayerActor.Permission >= 3)
                 {
                     PlayerActor.ProbeTick = HUtil32.GetTickCount();
                     IPlayerActor mIPlayerActor = SystemShare.WorldEngine.GetPlayObject(sHumanName);
