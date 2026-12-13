@@ -47,7 +47,11 @@ pub fn map_hp_tick(
 ) -> u8 {
     let mut calls = 0_u8;
     // `(Envir.Flag.nDECHPTIME * 1000)`：C# int 乘法 unchecked。
-    if flag.bo_dechp && now - ticks.dec_hp_tick > i64::from(flag.n_dechptime.wrapping_mul(1000)) {
+    // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：负注入钟下首放。
+    if flag.bo_dechp
+        && (ticks.dec_hp_tick == 0
+            || now - ticks.dec_hp_tick > i64::from(flag.n_dechptime.wrapping_mul(1000)))
+    {
         ticks.dec_hp_tick = now;
         if i32::from(*hp) > flag.n_dechppoint {
             *hp = hp.wrapping_sub(flag.n_dechppoint as u16);
@@ -56,7 +60,10 @@ pub fn map_hp_tick(
         }
         calls += 1;
     }
-    if flag.bo_inchp && now - ticks.inc_hp_tick > i64::from(flag.n_inchptime.wrapping_mul(1000)) {
+    if flag.bo_inchp
+        && (ticks.inc_hp_tick == 0
+            || now - ticks.inc_hp_tick > i64::from(flag.n_inchptime.wrapping_mul(1000)))
+    {
         ticks.inc_hp_tick = now;
         // **oracle bug 照抄**：判上限与加血都用 `nDECHPPOINT`（`:585/:587`），不是 `nINCHPPOINT`。
         if i32::from(*hp).wrapping_add(flag.n_dechppoint) < i32::from(max_hp) {
