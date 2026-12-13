@@ -19,6 +19,8 @@
 #   powershell ... -Plan            # 只打印将执行的命令/env，不启动
 #   powershell ... -GateOnly        # 只跑起栈前闸门（C# 戳门：DBSrv 6 + LoginSrv 3），不起任何进程
 #   powershell ... -RequireSymbolPairs  # 可选：起栈前加跑 DLL/PDB 符号配对门（默认关；红 exit 1）
+#   注意：-Plan 只打印计划；但若显式给 -RequireSymbolPairs，门仍会在 Plan 输出前执行，
+#         并按门 rc 退出（默认关时无影响，不调用 python、不新增输出）。
 #   powershell ... -Stop            # 按 pid 文件停掉本栈
 #
 # 退出码：0 = 全部角色端口就绪（或 -Plan/-Stop 成功）；1 = 缺件/构建失败/端口未就绪/
