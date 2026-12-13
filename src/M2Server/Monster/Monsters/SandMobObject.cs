@@ -27,7 +27,7 @@ namespace M2Server.Monster.Monsters
                     }
                     else
                     {
-                        if (WAbil.HP > 0 && WAbil.HP < WAbil.MaxHP / 20 && (HUtil32.GetTickCount() - _mDwAppearStart) > 3000)
+                        if (WAbil.HP > 0 && WAbil.HP < WAbil.MaxHP / 20 && MonsterTickGate.AppearStartDue(_mDwAppearStart))
                         {
                             ComeDown();
                         }
