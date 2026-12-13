@@ -2253,16 +2253,24 @@ class Run:
                 "seq": seq, "actor_id": frame.recog, "x": frame.param, "y": frame.tag,
                 "series": frame.series, "dir": frame.series & 0xFF,
                 "light": (frame.series >> 8) & 0xFF, "body_hex": frame.body.hex(),
-                "map_file": None, "map_desc": None,
+                # 组 D S1：C# 首登可能 **先发 SM_NEWMAP(51) 再发 SM_LOGON(50)**。
+                # map_file/map_desc 在各自帧到达时即缓存；此处把先到的值带进 first_pack。
+                "map_file": self.state.get("map_file"), "map_desc": self.state.get("map_desc"),
             }
         elif frame.ident == SM_MAPDESCRIPTION:
+            desc = decode_text(frame.body_decoded, "gbk", "replace")
+            if self.state.get("map_desc") is None:
+                self.state["map_desc"] = desc
             fp = self.state.get("first_pack")
             if fp is not None and fp["map_desc"] is None:
-                fp["map_desc"] = decode_text(frame.body_decoded, "gbk", "replace")
+                fp["map_desc"] = desc
         elif frame.ident == SM_NEWMAP:
+            map_file = decode_text(frame.body_decoded, "gbk", "replace")
+            if self.state.get("map_file") is None:
+                self.state["map_file"] = map_file
             fp = self.state.get("first_pack")
             if fp is not None and fp["map_file"] is None:
-                fp["map_file"] = decode_text(frame.body_decoded, "gbk", "replace")
+                fp["map_file"] = map_file
         if frame.ident in PAGE_LINK_IDENTS:
             # 记「当前页」：`dlg_select_any` 只在这一页的链接里选候选。文本按 GBK 宽松解码
             # （坏字节只影响链接抽取，不影响其它判据）。
@@ -5758,6 +5766,51 @@ def _selftest_newchr():
             "S-2 与 B1 各 1 钉；F2 载荷序 + first_pack(51/位拆) 各 1" % len(bad))
 
 
+def _selftest_first_pack_order():
+    """卡 `openmir2-probe-newmap-before-logon-mapfile`：SM_NEWMAP(51) 与 SM_LOGON(50) 的帧序解耦。
+
+    组 D S1 实测 C# 侧可能 **先发 51（map_file）再发 50（logon）**。旧实现只在
+    `first_pack` 已存在时收 51 ⇒ map_file 丢失 ⇒ `auto:merchant` 步 0 fail-closed。
+    本牙同时钉两序：
+      a. 51/54 先到：`first_pack.map_file/map_desc` 必须取到先到的值；
+      b. 50 先到：旧序回归仍绿（51 后到写入 first_pack）。
+    """
+    import argparse as _argparse
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    def first_pack(frames):
+        tmpd = _tempfile.mkdtemp(prefix="mir2probe-fp-order-")
+        try:
+            args = _argparse.Namespace(out=tmpd, no_auto_handshake=True, timeout_ms=200)
+            run = Run(args)
+            conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
+            conn.phase = "gamegate"
+            conn.sock = _FakeSock(list(frames))
+            conn.pump(100)
+            return dict(run.state.get("first_pack") or {})
+        finally:
+            _shutil.rmtree(tmpd, ignore_errors=True)
+
+    series = 3 | (5 << 8)  # MakeWord(Dir=3, Light=5)
+    # 牙 a：51 + 54 先于 50（组 D S1 序）
+    fp = first_pack([
+        build_s2c_frame(0, SM_NEWMAP, 10, 20, 0, b"0114"),
+        build_s2c_frame(0, SM_MAPDESCRIPTION, 0, 0, 0, "比奇省".encode("gbk")),
+        build_s2c_frame(7, SM_LOGON, 10, 20, series, b""),
+    ])
+    assert fp.get("map_file") == "0114", fp
+    assert fp.get("map_desc") == "比奇省", fp
+    assert fp.get("actor_id") == 7 and fp.get("x") == 10 and fp.get("y") == 20, fp
+    # 牙 b：50 先于 51（旧序回归）
+    fp2 = first_pack([
+        build_s2c_frame(7, SM_LOGON, 10, 20, series, b""),
+        build_s2c_frame(0, SM_NEWMAP, 10, 20, 0, b"0114"),
+    ])
+    assert fp2.get("map_file") == "0114", fp2
+    return "51-before-50 map_file/map_desc 缓存；旧序回归绿"
+
+
 def _selftest_walk():
     """`walk` 步（卡 `openmir2-probe-walk-step`）：
 
@@ -7800,6 +7853,7 @@ def run_selftest():
     check("dsl-eat-additems", _selftest_eat_additems)
     check("dsl-dlg-select-any", _selftest_dlg_select_any)
     check("dsl-newchr", _selftest_newchr)
+    check("first-pack-order", _selftest_first_pack_order)
     check("dsl-kill", _selftest_kill)
     check("dsl-walk", _selftest_walk)
     check("dsl-kill-track", _selftest_kill_track)
