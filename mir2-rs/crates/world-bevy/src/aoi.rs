@@ -3242,6 +3242,39 @@ mod tests {
         );
     }
 
+    /// **D-25 牙①：`search_tick=0` 在 unix ms 钟下不节流**（D-24 `MonsterObject.cs:138` 修后语义）。
+    ///
+    /// 生产钟 = `mir2_shared::clock::unix_millis()`（2026 年约 1.7e12），tick 初值 0
+    /// 等价「极久以前」。若给门补 `search_tick == 0 ⇒ return false` 的负钟补丁，
+    /// 或改成 `search_tick != 0 && ...`，本牙必红。
+    #[test]
+    fn d25_search_throttle_zero_tick_scans() {
+        let now = 1_700_000_000_000i64; // 生产域 unix ms（恒大于 2^31，远离 0/5s 边界）
+        assert!(now > 5000);
+
+        let mut store = EntityStore::new();
+        store.insert(play_viewer(1, 10, 10, 12));
+        let mut m = monster_entity(2, 10, 11, 5);
+        m.ai.search_tick = 0;
+        m.ai.search_time = 3000;
+        store.insert(m);
+
+        assert!(
+            update_monster_visible(&mut store, 2, 1, now),
+            "search_tick=0（未发生）⇒ now-0 远大于 SearchTime ⇒ 必须扫描"
+        );
+        assert_eq!(store.get(2).unwrap().ai.search_tick, now);
+        assert_eq!(
+            visible_snapshot(&store, 2),
+            vec![(1, VisibleFlag::Show as u8)]
+        );
+
+        assert!(
+            !update_monster_visible(&mut store, 2, 1, now + 1),
+            "对照：search_tick=now ⇒ 1ms ≤ SearchTime ⇒ 节流"
+        );
+    }
+
     /// **判据④：`IsVisibleActive` 置位条件**（`MonsterObject.cs:145-149`）：
     /// `viewer.Race == Play || viewer.Master != null`。
     #[test]

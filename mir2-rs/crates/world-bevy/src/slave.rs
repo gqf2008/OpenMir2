@@ -3794,6 +3794,75 @@ mod tests {
         assert_eq!(s.master, Some(master), "未到期 ⇒ 主人不变");
     }
 
+    /// **D-25 牙②：MasterRoyaltyTick=0（未设）在 unix ms 钟下立即叛变**（D-24 `MonsterObject.cs:374`）。
+    ///
+    /// 生产钟恒为 2023 年之后的 unix ms；0 表示「未设」⇒ `now > 0` 立即到期。
+    /// 若给门补 `royalty_deadline != 0 &&`，本牙必红。
+    #[test]
+    fn d25_royalty_zero_deadline_mutinies() {
+        let now = 1_700_000_000_000i64;
+        let (mut w, master, slave) = slave_world(90);
+        w.clock_ms = now;
+        {
+            let s = w.entities.get_mut(slave).unwrap();
+            assert_eq!(s.slave.master_royalty_tick, 0, "未设 deadline");
+            s.ai.check_royalty_tick = 0;
+        }
+        assert!(now > CHECK_ROYALTY_INTERVAL, "生产域钟必须越过 10s 节拍门");
+        check_royalty(&mut w, slave);
+        assert!(w.entities.get(master).unwrap().slave_list.is_empty());
+        let s = w.entities.get(slave).unwrap();
+        assert_eq!(s.master, None);
+        assert_eq!(s.hp, 9, "HP/10");
+
+        // 对照：已设未来 deadline ⇒ 不叛变。
+        let (mut w, master, slave) = slave_world(90);
+        w.clock_ms = now;
+        {
+            let s = w.entities.get_mut(slave).unwrap();
+            s.slave.master_royalty_tick = now + 1_000_000;
+            s.ai.check_royalty_tick = 0;
+        }
+        check_royalty(&mut w, slave);
+        assert_eq!(w.entities.get(master).unwrap().slave_list.len(), 1);
+        assert_eq!(w.entities.get(slave).unwrap().master, Some(master));
+        assert_eq!(w.entities.get(slave).unwrap().hp, 90);
+    }
+
+    /// **D-25 牙③：MasterTick=0（未入魔）在 unix ms 钟下不判死**（D-24 `MonsterObject.cs:388`）。
+    ///
+    /// 若把 `master_tick > 0 &&` 门去掉，`now - 0` 恒大于 12h ⇒ `HP=0`，本牙必红。
+    #[test]
+    fn d25_master_tick_zero_no_death() {
+        let now = 1_700_000_000_000i64;
+        let (mut w, _master, slave) = slave_world(80);
+        w.clock_ms = now;
+        {
+            let s = w.entities.get_mut(slave).unwrap();
+            s.slave.master_royalty_tick = now + 1_000_000; // 未到期
+            s.slave.master_tick = 0; // 未入魔
+            s.ai.check_royalty_tick = 0;
+        }
+        check_royalty(&mut w, slave);
+        assert_eq!(
+            w.entities.get(slave).unwrap().hp,
+            80,
+            "MasterTick=0 ⇒ 不判死"
+        );
+
+        // 对照：已入魔且超 12h ⇒ 判死。
+        let (mut w, _master, slave) = slave_world(80);
+        w.clock_ms = now;
+        {
+            let s = w.entities.get_mut(slave).unwrap();
+            s.slave.master_royalty_tick = now + 1_000_000;
+            s.slave.master_tick = now - (MASTER_MUTINY_DEATH_MS + 1);
+            s.ai.check_royalty_tick = 0;
+        }
+        check_royalty(&mut w, slave);
+        assert_eq!(w.entities.get(slave).unwrap().hp, 0);
+    }
+
     /// 清表（`BaseObject.Base.cs:208-217`）：删死亡/幽灵/换主，保序保留合法宝宝。
     #[test]
     fn slave_list_cleanup_removes_dead_ghost_and_mismaster() {
