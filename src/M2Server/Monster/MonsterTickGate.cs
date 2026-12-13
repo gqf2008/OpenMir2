@@ -1,4 +1,4 @@
-﻿﻿using OpenMir2;
+﻿using OpenMir2;
 
 namespace M2Server.Monster
 {

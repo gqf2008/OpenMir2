@@ -1,4 +1,4 @@
-﻿﻿using NUnit.Framework;
+﻿using NUnit.Framework;
 using OpenMir2;
 using M2Server.Monster;
 using M2Server.Monster.Monsters;
