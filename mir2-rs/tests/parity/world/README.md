@@ -303,6 +303,10 @@ cargo test -p mir2-parity-tests --test world_butch_parity     # butch_and_butch_
 **门负例零抽数**：`Animal=false`（race 80 的 `MonsterObject` 缺省）、已 `Skeleton`、距离>2、
 坐标格不含目标 —— 四条任一条误抽都会平移后续 A 臂/骨架臂取值，`animal` 行随之红。
 
+**Dir 复原可观测**：骨架臂前对 12 号尸体执行一次 `push dir=2 count=1`（正前格 = 存活玩家 ⇒
+零事件 + `result==0` 支），随后 `skeleton` 行以尸体 `Dir` 输出 ⇒ `CharPushed` 末尾的
+`Dir = olddir` 复原若被删，`skeleton 12 <dir>` 即变（seed 42 下 0→6），golden 必红。
+
 **既有 golden 不变**：`push` 输出行按「场景含 `push` 命令」开闸（`rec.pushes` 另含 dup 推挤段）；
 `butch`/`skeleton`/`animal` 行只由本场景的命令/实体开关产生，其余 7 份既有 golden 逐字节不变。
 
