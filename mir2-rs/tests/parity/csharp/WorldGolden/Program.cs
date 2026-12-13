@@ -114,6 +114,7 @@ internal static class Program
         public int id { get; set; }
         public int x { get; set; }
         public int y { get; set; }
+        public int map { get; set; }
         public int view_range { get; set; } = 5;
         public int race { get; set; }
         public bool ghost { get; set; }
@@ -124,6 +125,14 @@ internal static class Program
         public int master { get; set; } = -1;
         public bool nasty_mode { get; set; }
         public bool want_ref_msg { get; set; }
+        // ---------- 卡 openmir2-p7-push-butch-golden：生成期 fields（缺省对齐夹具） ----------
+        public int hp { get; set; } = 100;
+        public int max_hp { get; set; } = 100;
+        public int body_leathery { get; set; } = 50;
+        public int meat_quality { get; set; }
+        public bool animal { get; set; }
+        public bool skeleton { get; set; }
+        public bool animal_row { get; set; }
     }
 
     private sealed class Scenario
@@ -219,7 +228,11 @@ internal static class Program
                 ObMode = spec.ob_mode,
                 NastyMode = spec.nasty_mode,
                 WantRefMsg = spec.want_ref_msg,
-                Envir = envirs[0],
+                Envir = envirs[spec.map],
+                BodyLeathery = (byte)spec.body_leathery,
+                MeatQuality = (ushort)spec.meat_quality,
+                Animal = spec.animal,
+                Skeleton = spec.skeleton,
             };
             if (a.Race == 0)
             {
@@ -230,9 +243,9 @@ internal static class Program
                 // `PlayObject.cs:913`：ctor 里 `CheckDupObjTick = GetTickCount()`（本夹具构造于 0）。
                 a.CheckDupObjTick = (int)VirtualClock.Now;
             }
-            a.WAbil.HP = 100;
-            a.WAbil.MaxHP = 100;
-            RegisterActor(actors, envirOf, order, a, 0);
+            a.WAbil.HP = (ushort)spec.hp;
+            a.WAbil.MaxHP = (ushort)spec.max_hp;
+            RegisterActor(actors, envirOf, order, a, spec.map);
             queue.Enqueue(new QueuedCommand { kind = "enter", id = spec.id });
         }
         foreach (EntitySpec spec in scenario.entities)
@@ -279,7 +292,14 @@ internal static class Program
                     case "attack":
                     case "leave":
                     case "rush":
+                    // 卡 openmir2-p7-push-butch-golden：Command 覆盖收尾。
+                    case "push":
+                    case "butch":
                         queue.Enqueue(new QueuedCommand { kind = c.kind, id = c.id, target = c.target, dx = c.dx, dy = c.dy });
+                        break;
+                    // butcheffect 的判格坐标是 `nX`/`nY`（场景字段 x/y），入队时搬到 dx/dy 槽。
+                    case "butcheffect":
+                        queue.Enqueue(new QueuedCommand { kind = c.kind, id = c.id, target = c.target, dx = c.x, dy = c.y });
                         break;
                 }
             }
@@ -287,6 +307,9 @@ internal static class Program
             var tickDeaths = new List<(int id, int placed, int gold, int killer, int exp)>();
             var tickAttacks = new List<(int attacker, int target, int power, int hpAfter)>();
             var tickRush = new List<(int actor, string frame, int x, int y)>();
+            var tickPush = new List<(int actor, byte dir, int x, int y)>();
+            var tickButch = new List<(int actor, byte dir, int x, int y)>();
+            var tickSkeleton = new List<(int actor, byte dir, int x, int y)>();
             while (queue.Count > 0)
             {
                 QueuedCommand cmd = queue.Dequeue();
@@ -342,6 +365,27 @@ internal static class Program
                         break;
                     case "rush":
                         RushNow(envirs, envirOf, actors, cmd.id, cmd.dx, cmd.dy, tickRush);
+                        break;
+                    case "push":
+                        if (actors.TryGetValue(cmd.id, out ActorStub pushed))
+                        {
+                            // `BaseObject.CharPushed`（逐字拷贝在 Stubs.cs）；`SendRefMsg` 记录器
+                            // 只在本次命令期间挂上（RM_PUSH = backDir/CurrX/CurrY）。
+                            pushed.RefMsgSink = tickPush;
+                            pushed.CharPushed((byte)cmd.dx, (byte)cmd.dy);
+                            pushed.RefMsgSink = null;
+                        }
+                        break;
+                    case "butch":
+                        if (actors.TryGetValue(cmd.id, out ActorStub butcher))
+                        {
+                            // 世界侧 `ButchEvent`（`butch_now_impl`）：已解析的 dir + 当前坐标。
+                            tickButch.Add((cmd.id, (byte)cmd.dx, butcher.CurrX, butcher.CurrY));
+                        }
+                        break;
+                    case "butcheffect":
+                        ButchEffect(envirs, envirOf, actors, cmd.id, cmd.target,
+                            cmd.dx, cmd.dy, tickSkeleton);
                         break;
                 }
             }
@@ -522,6 +566,36 @@ internal static class Program
                 {
                     sb.Append("rush ").Append(actor).Append(' ').Append(frame).Append(' ')
                         .Append(x).Append(' ').Append(y).Append('\n');
+                }
+                // 卡 openmir2-p7-push-butch-golden：Push 行按场景含 push 命令开闸
+                // （Rust 侧 `rec.pushes` 另含 dup 段，无 push 命令的场景不得新增行）。
+                if (scenario.commands.Any(c => c.kind == "push"))
+                {
+                    foreach (var (actor, dir, x, y) in tickPush)
+                    {
+                        sb.Append("push ").Append(actor).Append(' ').Append(dir).Append(' ')
+                            .Append(x).Append(' ').Append(y).Append('\n');
+                    }
+                }
+                foreach (var (actor, dir, x, y) in tickButch)
+                {
+                    sb.Append("butch ").Append(actor).Append(' ').Append(dir).Append(' ')
+                        .Append(x).Append(' ').Append(y).Append('\n');
+                }
+                foreach (var (actor, dir, x, y) in tickSkeleton)
+                {
+                    sb.Append("skeleton ").Append(actor).Append(' ').Append(dir).Append(' ')
+                        .Append(x).Append(' ').Append(y).Append('\n');
+                }
+                foreach (EntitySpec spec in scenario.entities.Where(e => e.animal_row))
+                {
+                    if (actors.TryGetValue(spec.id, out ActorStub corpse))
+                    {
+                        sb.Append("animal ").Append(spec.id).Append(' ')
+                            .Append(corpse.BodyLeathery).Append(' ')
+                            .Append(corpse.MeatQuality).Append(' ')
+                            .Append(corpse.Skeleton ? 1 : 0).Append('\n');
+                    }
                 }
                 foreach (var (map, x, y, obj) in FloorItems(envirs))
                 {
@@ -802,6 +876,80 @@ internal static class Program
             a.GetFrontPosition(ref nx, ref ny);
             tickRush.Add((id, "RushKung", nx, ny));
         }
+    }
+
+    /// <summary>
+    /// **卡 openmir2-p7-push-butch-golden**：`PlayObject.ClientGetButchItem`（
+    /// `src/M2Server/Player/PlayObject.Operate.cs:716-745`）的**效果体子集**，镜像 Rust
+    /// `World::butch_effect_now_impl`：2 格门 → `IsValidObject`（格内 ObjList 成员）→
+    /// `Death && !Skeleton && Animal` 门 → 恰 2 抽（`Random(16)+5`、`Random(201)+100`）→
+    /// `BodyLeathery`/`MeatQuality` unchecked 回绕减法 → 骨架支（race ∈ [50,80)）→
+    /// `BodyLeathery = 50` → 屠宰者 `DeathTick = now`。
+    /// **不建模**：`TakeBagItems`/`ApplyMeatQuality`（Rust 同样未建模，登记 T-206）、
+    /// 宿主 `CM_BUTCH` 门面与 `RM_BUTCH`（后者由 `butch` 命令的 `ButchEvent` 承载）。
+    /// </summary>
+    private static void ButchEffect(List<EnvirnomentStub> envirs, Dictionary<int, int> envirOf,
+        Dictionary<int, ActorStub> actors, int id, int target, int nX, int nY,
+        List<(int actor, byte dir, int x, int y)> tickSkeleton)
+    {
+        if (!actors.TryGetValue(id, out ActorStub actor) || !actors.TryGetValue(target, out ActorStub corpse))
+        {
+            return;
+        }
+        // `:716` `Math.Abs(nX - CurrX) <= 2 && Math.Abs(nY - CurrY) <= 2`（`this` = 屠宰者）。
+        if (Math.Abs(nX - actor.CurrX) > 2 || Math.Abs(nY - actor.CurrY) > 2)
+        {
+            return;
+        }
+        // `:718` `Envir.IsValidObject(nX, nY, 2, baseObject)`：该格可用且 ObjList 含目标。
+        EnvirnomentStub envir = envirs[envirOf[actor.ActorId]];
+        MapCellInfo cell = envir.GetCellInfo(nX, nY, out bool cellSuccess);
+        bool inCell = cellSuccess && cell.IsAvailable;
+        if (inCell)
+        {
+            inCell = false;
+            foreach (CellObject o in cell.ObjList)
+            {
+                if (o.ActorObject && o.CellObjId == target)
+                {
+                    inCell = true;
+                    break;
+                }
+            }
+        }
+        if (!inCell)
+        {
+            return;
+        }
+        // `:720` `Death && !Skeleton && Animal`（门前置不过 ⇒ 零抽数）。
+        if (!(corpse.Death && !corpse.Skeleton && corpse.Animal))
+        {
+            return;
+        }
+        // `:722-723` 两次抽（次序与模数 = R 级判据）。
+        byte n10 = (byte)(ParityGolden.M2Share.RandomNumber.Random(16) + 5);
+        ushort meatQuality = (ushort)(ParityGolden.M2Share.RandomNumber.Random(201) + 100);
+        // `:724-729` byte/ushort unchecked 回绕；`<= 0` 只命中 0（不做夹取）。
+        corpse.BodyLeathery = unchecked((byte)(corpse.BodyLeathery - n10));
+        corpse.MeatQuality = unchecked((ushort)(corpse.MeatQuality - meatQuality));
+        if (corpse.MeatQuality <= 0)
+        {
+            corpse.MeatQuality = 0;
+        }
+        // `:730` `if (baseObject.BodyLeathery <= 0)`
+        if (corpse.BodyLeathery <= 0)
+        {
+            // `:732-736` race ∈ [Animal(50), Monster(80)) ⇒ Skeleton + RM_SKELETON（以尸体为发送者）。
+            if (corpse.Race >= 50 && corpse.Race < 80)
+            {
+                corpse.Skeleton = true;
+                tickSkeleton.Add((target, corpse.Dir, corpse.CurrX, corpse.CurrY));
+            }
+            // `:738-742` TakeBagItems 未建模；BodyLeathery = 50。
+            corpse.BodyLeathery = 50;
+        }
+        // `:744` 屠宰者 DeathTick = now。
+        actor.DeathTick = (int)VirtualClock.Now;
     }
 
     private static void LeaveWorld(List<EnvirnomentStub> envirs, Dictionary<int, int> envirOf,

@@ -193,3 +193,52 @@ fn rush_steps_blocked_and_boundary_matches_csharp() {
         "全 Walk 合成图 ⇒ CanWalk(...,true) 恒真，RushKung 不可达"
     );
 }
+
+/// ───────── 卡 openmir2-p7-push-butch-golden：Push（`Command::Push`）─────────
+///
+/// 场景 `push.json`：`BaseObject.CharPushed`（`BaseObject.cs:854-901`）的逐格事件
+/// （`RM_PUSH` = `backDir/CurrX/CurrY`，`Rust PushEvent`）。覆盖：多格成功、被静态实体挡、
+/// 地图边界夹边后 self 挡、`count=0` 零事件。语义断言：`dir == back_dir(推进方向)`、
+/// 被挡即停、`count=0` 零事件。
+#[test]
+fn push_cells_blocked_and_boundary_match_csharp() {
+    let mine = run_scenario("push.json");
+    let golden = std::fs::read_to_string(world_dir().join("golden/push.txt")).unwrap();
+    if mine != golden {
+        for (i, (a, b)) in mine.lines().zip(golden.lines()).enumerate() {
+            if a != b {
+                panic!(
+                    "Push 事件与 C# oracle 不一致，首个差异在第 {} 行:\n  rust  = {a}\n  csharp= {b}",
+                    i + 1
+                );
+            }
+        }
+        panic!(
+            "行数不一致: rust={} csharp={}",
+            mine.lines().count(),
+            golden.lines().count()
+        );
+    }
+    // 语义：dir = back_dir（2→6、0→4、4→0、3→7、6→2、0→4、2→6）。
+    assert!(
+        mine.contains("push 1 6 6 5"),
+        "右推 3 格的首事件 back_dir=6"
+    );
+    assert!(
+        mine.contains("push 1 0 8 6"),
+        "下推 2 格的末事件 back_dir=0"
+    );
+    assert!(mine.contains("push 1 7 9 7"), "右下推的 back_dir=7");
+    // 被静态实体（id=9 @15,3）挡住：tick14 只有 (15,5)/(15,4) 两格。
+    assert!(mine.contains("push 1 4 15 5") && mine.contains("push 1 4 15 4"));
+    assert!(
+        !mine.contains("push 1 4 15 3"),
+        "被 9 号实体挡住后不得再推一格"
+    );
+    // count=0 与夹边 self 挡：整场景恰好 29 条 push 行。
+    assert_eq!(
+        mine.lines().filter(|l| l.starts_with("push ")).count(),
+        29,
+        "零事件 push（tick5/tick13）不得产行"
+    );
+}
