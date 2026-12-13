@@ -1,0 +1,77 @@
+tick 1 clock 200
+ent 1 0 5 5 200 10 0 vis
+ent 9 0 15 3 100 1 0 vis
+tick 2 clock 400
+ent 1 0 8 5 200 10 0 vis
+ent 9 0 15 3 100 1 0 vis
+push 1 6 6 5
+push 1 6 7 5
+push 1 6 8 5
+tick 3 clock 600
+ent 1 0 8 4 200 10 0 vis
+ent 9 0 15 3 100 1 0 vis
+push 1 4 8 4
+tick 4 clock 800
+ent 1 0 8 6 200 10 0 vis
+ent 9 0 15 3 100 1 0 vis
+push 1 0 8 5
+push 1 0 8 6
+tick 5 clock 1000
+ent 1 0 8 6 200 10 0 vis
+ent 9 0 15 3 100 1 0 vis
+tick 6 clock 1200
+ent 1 0 12 10 200 10 0 vis 1:2 9:2
+ent 9 0 15 3 100 1 0 vis
+push 1 7 9 7
+push 1 7 10 8
+push 1 7 11 9
+push 1 7 12 10
+tick 7 clock 1400
+ent 1 0 12 10 200 10 0 vis 1:2 9:2
+ent 9 0 15 3 100 1 0 vis
+tick 8 clock 1600
+ent 1 0 7 10 200 10 0 vis 1:2 9:2
+ent 9 0 15 3 100 1 0 vis
+push 1 2 11 10
+push 1 2 10 10
+push 1 2 9 10
+push 1 2 8 10
+push 1 2 7 10
+tick 9 clock 1800
+ent 1 0 7 6 200 10 0 vis 1:2 9:2
+ent 9 0 15 3 100 1 0 vis
+push 1 4 7 9
+push 1 4 7 8
+push 1 4 7 7
+push 1 4 7 6
+tick 10 clock 2000
+ent 1 0 7 6 200 10 0 vis 1:2 9:2
+ent 9 0 15 3 100 1 0 vis
+tick 11 clock 2200
+ent 1 0 11 6 200 10 0 vis 1:2 9:2
+ent 9 0 15 3 100 1 0 vis
+push 1 6 8 6
+push 1 6 9 6
+push 1 6 10 6
+push 1 6 11 6
+tick 12 clock 2400
+ent 1 0 15 6 200 10 0 vis 1:1 9:1
+ent 9 0 15 3 100 1 0 vis
+push 1 6 12 6
+push 1 6 13 6
+push 1 6 14 6
+push 1 6 15 6
+tick 13 clock 2600
+ent 1 0 15 6 200 10 0 vis 1:1 9:1
+ent 9 0 15 3 100 1 0 vis
+tick 14 clock 2800
+ent 1 0 15 4 200 10 0 vis 1:1 9:1
+ent 9 0 15 3 100 1 0 vis
+push 1 4 15 5
+push 1 4 15 4
+tick 15 clock 3000
+ent 1 0 15 4 200 10 0 vis 1:1 9:1
+ent 9 0 15 3 100 1 0 vis
+tick 16 clock 3200
+ent 1 0 15 4 200 10 0 vis 1:1 9:1
+ent 9 0 15 3 100 1 0 vis

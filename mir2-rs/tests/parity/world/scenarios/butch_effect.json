@@ -64,7 +64,7 @@
       "hp": 1,
       "max_hp": 1,
       "animal": true,
-      "body_leathery": 10,
+      "body_leathery": 7,
       "meat_quality": 0,
       "animal_row": true
     },
@@ -91,7 +91,7 @@
       "max_hp": 1,
       "animal": true,
       "body_leathery": 150,
-      "meat_quality": 100,
+      "meat_quality": 152,
       "animal_row": true
     }
   ],
@@ -151,6 +151,13 @@
       "target": 10,
       "x": 6,
       "y": 5
+    },
+    {
+      "tick": 8,
+      "kind": "push",
+      "id": 12,
+      "dx": 2,
+      "dy": 1
     },
     {
       "tick": 9,

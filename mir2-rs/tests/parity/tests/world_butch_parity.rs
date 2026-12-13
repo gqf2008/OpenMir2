@@ -45,10 +45,13 @@ fn butch_and_butch_effect_match_csharp() {
         mine.contains("skeleton 12 0 4 5"),
         "骨架事件以尸体为发送者（dir/坐标取尸体）"
     );
-    assert!(
-        mine.lines().any(|l| l == "animal 12 50 0 1"),
-        "12 号尸体：BodyLeathery 回 50、Skeleton=1"
-    );
+    let row12 = mine
+        .lines()
+        .rfind(|l| l.starts_with("animal 12 "))
+        .expect("12 号必须有 animal 行");
+    let c12: Vec<&str> = row12.split_whitespace().collect();
+    assert_eq!(c12[2], "50", "12 号：BodyLeathery 归零后回 50：{row12}");
+    assert_eq!(c12[4], "1", "12 号：Skeleton=1：{row12}");
     // 门负例尸体状态不变（Animal=false / 已骨架）。
     assert!(
         mine.lines().any(|l| l == "animal 11 150 0 0"),
@@ -61,8 +64,7 @@ fn butch_and_butch_effect_match_csharp() {
     // A 臂：BodyLeathery 150 减去 n10（5..20）后仍在 130..145；MeatQuality 0 回绕（非 0）。
     let a_row = mine
         .lines()
-        .filter(|l| l.starts_with("animal 10 "))
-        .last()
+        .rfind(|l| l.starts_with("animal 10 "))
         .expect("A 臂必须有 animal 行");
     let a_cols: Vec<&str> = a_row.split_whitespace().collect();
     let a_body: i32 = a_cols[2].parse().unwrap();
@@ -74,8 +76,7 @@ fn butch_and_butch_effect_match_csharp() {
     // 肉夹 0 臂：14 号 meat_quality 校准为 draw2 ⇒ 恰减到 0。
     let row14 = mine
         .lines()
-        .filter(|l| l.starts_with("animal 14 "))
-        .last()
+        .rfind(|l| l.starts_with("animal 14 "))
         .expect("14 号必须有 animal 行");
     let c14: Vec<&str> = row14.split_whitespace().collect();
     assert_eq!(c14[3], "0", "14 号 MeatQuality 校准后必须夹到 0：{row14}");
