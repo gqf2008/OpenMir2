@@ -134,7 +134,7 @@ namespace M2Server.Monster.Monsters
                 }
                 if (boChangeFace)
                 {
-                    if ((HUtil32.GetTickCount() - DigDownTick) > (6 * 10 * 1000))
+                    if (MonsterTickGate.DigDownDue(DigDownTick))
                     {
                         BaseObject elfMon = null;
                         string elfName = ChrName;

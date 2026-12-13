@@ -37,7 +37,7 @@ namespace M2Server.Monster.Monsters
                     }
                     if (borunaway)
                     {
-                        if ((HUtil32.GetTickCount() - time1) > 5000)
+                        if (MonsterTickGate.RunDelayDue(time1))
                         {
                             if (Math.Abs(TargetX - CurrX) == 1 && Math.Abs(TargetY - CurrY) == 1)
                             {
