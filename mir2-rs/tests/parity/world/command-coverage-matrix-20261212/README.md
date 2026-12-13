@@ -36,17 +36,23 @@
 | 4 | Attack | combat(20)/combat_exp_*(3)/spawn_mongen(13)（`attack`） | attack 族世界用例（`combat*`） | combat_hit（combat_strike 自注 BLOCKED-FIXTURE） | ✅ golden |
 | 5 | Kill | session(1)（`kill`） | `pet_kill_awards_exp_to_master`:18322、`map_exp_rate_multiplies_kill_exp`:18361 等 | — | ✅ golden（窄：仅 session 一行） |
 | 6 | SpawnMonster | combat(4)/session(1)/spawn_mongen(5)（`spawn`） | `spawn_stage_access_path_matches_facade_path`:15882、`spawn_monster_precomputed_consumes_no_rng`:19348、`budget_monster_drops_matches_spawn_monster_now_drop_budget`:19476 | — | ✅ golden |
-| 7 | Push | **无 kind**；same_cell_push 走的是 SimDup（`check_dup_obj`）→ 同一 `char_pushed_core`，不是 `Command::Push` 入口 | `push_command_emits_backstep_per_step`:19612、`push_now_final_state_matches_magic_char_pushed`:19653、`rush_push_stage_access_path_matches_facade_path`:15763 | — | ⚠ 核心经 same_cell_push 覆盖；命令入口仅单测 |
-| 8 | Rush | **无** | `rush_command_emits_rush_per_step`:19940、`rush_blocked_emits_rushkung_at_front_cell`:19985、`rush_push_stage_access_path…`:15763 | — | ❌ 无 golden、无探针 |
-| 9 | Butch | **无** | `butch_command_emits_event_at_current_cell`:20027、`butch_stage_access_path_matches_facade_path`:16062 | butch_two_draws（CM_BUTCH → 效果体两抽 + RM_BUTCH） | ⚠ 探针有、golden 无 |
-| 10 | ButchEffect | **无** | `butch_effect_*` 10 例（20091–20403，含 `butch_effect_rng_draws_match_oracle_order_and_mods`:20278） | butch_two_draws | ⚠ 探针有、golden 无 |
+| 7 | Push | `push`（push.json；卡 `openmir2-p7-push-butch-golden`） | `push_command_emits_backstep_per_step`:19612、`push_now_final_state_matches_magic_char_pushed`:19653、`rush_push_stage_access_path_matches_facade_path`:15763 | — | ✅ golden（`push` 行按场景含 push 命令开闸；被挡/夹边/`count=0` 三支） |
+| 8 | Rush | `rush`（rush.json；B6 K8-③ `f4c64d61a`） | `rush_command_emits_rush_per_step`:19940、`rush_blocked_emits_rushkung_at_front_cell`:19985、`rush_push_stage_access_path…`:15763 | — | ✅ golden（逐格/被挡/对角/边界；`RushKung` 仍由单测覆盖） |
+| 9 | Butch | `butch`（butch_effect.json；卡 `openmir2-p7-push-butch-golden`） | `butch_command_emits_event_at_current_cell`:20027、`butch_stage_access_path_matches_facade_path`:16062 | butch_two_draws（CM_BUTCH → 效果体两抽 + RM_BUTCH） | ✅ golden（`butch` 事件行，零抽数） |
+| 10 | ButchEffect | `butcheffect`（butch_effect.json；卡 `openmir2-p7-push-butch-golden`） | `butch_effect_*` 10 例（20091–20403，含 `butch_effect_rng_draws_match_oracle_order_and_mods`:20278） | butch_two_draws | ✅ golden（门全过恰 2 抽/门负例零抽/骨架/夹 0 臂） |
 
-汇总：**golden 6/10**（Enter/Leave/Walk/Attack/Kill/SpawnMonster）；**单测 10/10**；
-**探针 3/10 直接 + 1 间接**（Walk/Attack/ButchEffect/Butch；Push/Rush 无探针）。
+汇总：**golden 10/10**（Enter/Leave/Walk/Attack/Kill/SpawnMonster + Push/Rush/Butch/ButchEffect）；
+**单测 10/10**；**探针 3/10 直接 + 1 间接**（Walk/Attack/ButchEffect/Butch；Push/Rush 无探针）。
+口径：golden 覆盖 = World 层双栈事件/状态对拍；**不等于** p7 的 R 级真机窗口判定
+（`SM_BACKSTEP(9)`/`SM_BUTCH(637)`/`SM_SKELETON(33)` 的真机帧面仍随 W-A2 窗口复采）。
 `same_cell_push` 的 golden 覆盖 `Command::Push` 与 SimDup 共用的 `char_pushed_core`（逐格推进体，
 `world.rs:13839`），但**不覆盖 `Command::Push` 的入队→段处理入口**。
 
 ## 2. 缺口与离线补法（工程量）
+
+> **2026-12-13 状态**：§2.1 由 B6 K8-③（rush，`f4c64d61a`）+ 卡 `openmir2-p7-push-butch-golden`
+> （push）交付；§2.2 由同一 p7 卡交付（`butch_effect.json` + `butch`/`butcheffect` 命令与
+> `butch`/`skeleton`/`animal` 输出行）。下表保留当时的估算原文。
 
 ### 2.1 Push / Rush（可离线补双栈 golden，位置面可观测）
 

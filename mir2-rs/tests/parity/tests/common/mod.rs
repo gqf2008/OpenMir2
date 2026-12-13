@@ -45,6 +45,10 @@ struct Scenario {
     sessions: Vec<SessionSpec>,
     #[serde(default)]
     monsters: Vec<MonsterSpec>,
+    /// **卡 openmir2-p7-push-butch-golden**：静态实体（`basic.json`/aoi 场景同形；butch 尸体
+    /// 需要 race/body_leathery/meat_quality/animal 等生成期字段，`spawn` 命令带不了）。
+    #[serde(default)]
+    entities: Vec<EntitySpec>,
     #[serde(default)]
     commands: Vec<CommandSpec>,
 }
@@ -149,6 +153,72 @@ struct DropSpec {
     count: i32,
 }
 
+/// 静态实体 spec（与 `WorldGolden/Program.cs` 的 `EntitySpec` 同名字段；缺省值对齐
+/// C# 夹具的构造缺省：`WAbil.HP/MaxHP = 100`、`BodyLeathery = 50`、`MeatQuality = 0`）。
+#[derive(serde::Deserialize)]
+struct EntitySpec {
+    id: i32,
+    x: i32,
+    y: i32,
+    #[serde(default)]
+    map: usize,
+    #[serde(default = "default_view_range")]
+    view_range: i32,
+    #[serde(default)]
+    race: u8,
+    #[serde(default)]
+    ghost: bool,
+    #[serde(default)]
+    death: bool,
+    #[serde(default)]
+    invisible: bool,
+    #[serde(default)]
+    fixed_hide_mode: bool,
+    #[serde(default)]
+    ob_mode: bool,
+    #[serde(default = "default_master")]
+    master: i32,
+    #[serde(default)]
+    nasty_mode: bool,
+    #[serde(default)]
+    want_ref_msg: bool,
+    #[serde(default = "default_ctor_hp")]
+    hp: u16,
+    #[serde(default = "default_ctor_hp")]
+    max_hp: u16,
+    /// `BaseObject.BodyLeathery`（`BaseObject.cs:186`，byte；ctor 缺省 50）。
+    #[serde(default = "default_body_leathery")]
+    body_leathery: u8,
+    /// `AnimalObject.MeatQuality`（ushort；ctor 缺省 0）。
+    #[serde(default)]
+    meat_quality: u16,
+    /// `BaseObject.Animal`（`BaseObject.cs:161`；鸡/鹿/狼等 `CreateMonster` 初始化式置 true）。
+    #[serde(default)]
+    animal: bool,
+    #[serde(default)]
+    skeleton: bool,
+    /// 是否在 `extended` 段输出 `animal <id> <body> <meat> <skel>` 行（显式开关，
+    /// 保证既有 golden 逐字节不变）。
+    #[serde(default)]
+    animal_row: bool,
+}
+
+fn default_view_range() -> i32 {
+    5
+}
+
+fn default_master() -> i32 {
+    -1
+}
+
+fn default_ctor_hp() -> u16 {
+    100
+}
+
+fn default_body_leathery() -> u8 {
+    50
+}
+
 #[derive(serde::Deserialize)]
 struct CommandSpec {
     tick: u64,
@@ -197,6 +267,35 @@ pub fn run_scenario(name: &str) -> String {
         })
         .collect::<Vec<_>>()
         .into();
+
+    // **卡 openmir2-p7-push-butch-golden**：静态实体（同 `WorldGolden/Program.cs` 的
+    // `scenario.entities` 支；`add_entity` 入队 `Enter`，tick 1 的 FIFO 里落图）。
+    for spec in &sc.entities {
+        let mut e =
+            mir2_world_bevy::EntitySpawn::new(spec.id, format!("e{}", spec.id), spec.x, spec.y);
+        e.map_id = spec.map;
+        e.view_range = spec.view_range;
+        e.race = spec.race;
+        e.ghost = spec.ghost;
+        e.death = spec.death;
+        e.invisible = spec.invisible;
+        e.fixed_hide_mode = spec.fixed_hide_mode;
+        e.ob_mode = spec.ob_mode;
+        e.nasty_mode = spec.nasty_mode;
+        e.want_ref_msg = spec.want_ref_msg;
+        e.hp = spec.hp;
+        e.max_hp = spec.max_hp;
+        e.ai.body_leathery = spec.body_leathery;
+        e.ai.meat_quality = spec.meat_quality;
+        e.ai.animal = spec.animal;
+        e.ai.skeleton = spec.skeleton;
+        e.master = if spec.master < 0 {
+            None
+        } else {
+            Some(spec.master)
+        };
+        world.add_entity(e);
+    }
 
     for s in &sc.sessions {
         world.open_session(&s.chr);
@@ -281,6 +380,24 @@ pub fn run_scenario(name: &str) -> String {
                     dir: c.dx as u8,
                     steps: c.dy,
                 }),
+                // **卡 openmir2-p7-push-butch-golden**：Command 覆盖收尾（Push + Butch/ButchEffect）。
+                // `dx`/`dy` = `nDir`/`nPushCount`（push）或 `btDir`（butch）；
+                // `target`/`x`/`y` = `charId`/`nX`/`nY`（butcheffect）。
+                "push" => world.enqueue(mir2_world_bevy::Command::Push {
+                    actor_id: c.id,
+                    dir: c.dx as u8,
+                    count: c.dy as u8,
+                }),
+                "butch" => world.enqueue(mir2_world_bevy::Command::Butch {
+                    actor_id: c.id,
+                    dir: c.dx as u8,
+                }),
+                "butcheffect" => world.enqueue(mir2_world_bevy::Command::ButchEffect {
+                    actor_id: c.id,
+                    target_id: c.target,
+                    n_x: c.x,
+                    n_y: c.y,
+                }),
                 "leave" => world.leave(c.id),
                 other => panic!("未知命令 {other}"),
             }
@@ -319,6 +436,44 @@ pub fn run_scenario(name: &str) -> String {
                     mir2_world_bevy::action::RushFrame::RushKung => "RushKung",
                 };
                 out.push_str(&format!("rush {} {frame} {} {}\n", ev.actor_id, ev.x, ev.y));
+            }
+            // **卡 openmir2-p7-push-butch-golden**：Push/Butch/ButchEffect 事件与尸体状态。
+            // Push 行必须**按场景是否含 push 命令**开闸：`rec.pushes` 还含 dup 推挤段
+            // （`tick_head` 的 `record.pushes.extend(check_dup_obj())`）⇒ 无 push 命令的场景
+            // （如 `same_cell_push.json`）不得新增行，既有 golden 逐字节不变。
+            if sc.commands.iter().any(|c| c.kind == "push") {
+                for ev in &rec.pushes {
+                    out.push_str(&format!(
+                        "push {} {} {} {}\n",
+                        ev.actor_id, ev.dir, ev.x, ev.y
+                    ));
+                }
+            }
+            for ev in &rec.butches {
+                out.push_str(&format!(
+                    "butch {} {} {} {}\n",
+                    ev.actor_id, ev.dir, ev.x, ev.y
+                ));
+            }
+            for ev in &rec.skeletons {
+                out.push_str(&format!(
+                    "skeleton {} {} {} {}\n",
+                    ev.actor_id, ev.dir, ev.x, ev.y
+                ));
+            }
+            for spec in &sc.entities {
+                if !spec.animal_row {
+                    continue;
+                }
+                if let Some(e) = world.entities.get(spec.id) {
+                    out.push_str(&format!(
+                        "animal {} {} {} {}\n",
+                        spec.id,
+                        e.ai.body_leathery,
+                        e.ai.meat_quality,
+                        u8::from(e.ai.skeleton)
+                    ));
+                }
             }
             for (map, x, y, obj) in world.floor_items_sorted() {
                 out.push_str(&format!("floor {map} {x} {y} {obj}\n"));

@@ -274,3 +274,42 @@ cargo test -p mir2-parity-tests --test world_session_parity
 - K8-③「冲刺」：`rush` 命令已进两侧驱动（`common/mod.rs` 的 `Command::Rush`；`WorldGolden`
   的 `RushNow` 镜像 `DoMotaebo` 无正前目标支），`rush.json` 钉住逐格/被挡/对角/边界四支；
   `RushKung` 与有正前目标支（推挤+伤害）不在本夹具（前者合成图不可达、后者属 P5-A1 推挤面）。
+
+## P7 收尾批：Push + Butch/ButchEffect 双栈 golden（卡 `openmir2-p7-push-butch-golden`，2026-12-13）
+
+Command 覆盖 10/10 的最后三条（Push、Butch、ButchEffect），仍是既有 `WorldGolden` 驱动、
+**零生产代码改动**（`crates/world-bevy/src/**` 与 `src/` 不碰）：
+
+| 场景 | 命令 | 覆盖 | 判据要点 |
+| --- | --- | --- | --- |
+| `push.json` | `push` | `BaseObject.CharPushed`（`BaseObject.cs:854-901`）逐格事件 | 每成功一格一条 `push <actor> <back_dir> <x> <y>`（`back_dir = GetBackDir(nDir)`，非推进方向）；被静态实体挡住即停；地图边界夹边后正前 = 自身格 ⇒ `CanWalk=false` ⇒ 停；`count=0` 零事件；`result==0` 时 `Dir` 复原 |
+| `butch_effect.json` | `butch` / `butcheffect` | `PlayObject.ClientGetButchItem`（`Operate.cs:702-750`）的世界侧两段 | `butch <actor> <dir> <x> <y>`（`RM_BUTCH`，零抽数）；`butcheffect` 效果体：2 格门 → `IsValidObject`（格内 ObjList 含目标）→ `Death && !Skeleton && Animal` 门 → **恰 2 抽** `Random(16)+5` / `Random(201)+100` → `body_leathery`/`meat_quality` unchecked 回绕减法 → 骨架支 race ∈ [50,80) → `animal <id> <body> <meat> <skel>` 行 |
+
+生成与判据（seed 42，两侧同源）：
+
+```bash
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -c Release -- push
+dotnet run --project mir2-rs/tests/parity/csharp/WorldGolden -c Release -- butch_effect
+cargo test -p mir2-parity-tests --test world_session_parity   # push_cells_blocked_and_boundary_match_csharp
+cargo test -p mir2-parity-tests --test world_butch_parity     # butch_and_butch_effect_match_csharp
+```
+
+**oracle 类型事实（校准依据，勿按 int 想当然）**：`BaseObject.BodyLeathery` 是 **byte**、
+`AnimalObject.MeatQuality` 是 **ushort**；效果体的 `-=` 是 **unchecked 回绕**，
+`if (x <= 0) x = 0` 只命中 **恰好减到 0**。因此骨架/夹 0 两臂需要把尸体初值**校准为对应抽值**
+（`butch_effect.json` 的 12 号 `body_leathery`、14 号 `meat_quality` 是 seed 42 下的校准值，
+改动场景里任何前序抽数都必须重校）。
+
+**门负例零抽数**：`Animal=false`（race 80 的 `MonsterObject` 缺省）、已 `Skeleton`、距离>2、
+坐标格不含目标 —— 四条任一条误抽都会平移后续 A 臂/骨架臂取值，`animal` 行随之红。
+
+**Dir 复原可观测**：骨架臂前对 12 号尸体执行一次 `push dir=2 count=1`（正前格 = 存活玩家 ⇒
+零事件 + `result==0` 支），随后 `skeleton` 行以尸体 `Dir` 输出 ⇒ `CharPushed` 末尾的
+`Dir = olddir` 复原若被删，`skeleton 12 <dir>` 即变（seed 42 下 0→6），golden 必红。
+
+**既有 golden 不变**：`push` 输出行按「场景含 `push` 命令」开闸（`rec.pushes` 另含 dup 推挤段）；
+`butch`/`skeleton`/`animal` 行只由本场景的命令/实体开关产生，其余 7 份既有 golden 逐字节不变。
+
+**边界（登记 ≠ 覆盖）**：这些是 World 层夹具；p7 的 R 级真机探针帧（`SM_BACKSTEP(9)`/`SM_BUTCH(637)`/
+`SM_SKELETON(33)` 的收件人与编码）仍属 W-A2 窗口项，不在本批。`TakeBagItems`/`ApplyMeatQuality`
+两侧均未建模（登记 T-206）。

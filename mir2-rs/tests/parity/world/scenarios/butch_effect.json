@@ -1,0 +1,201 @@
+{
+  "maps": [
+    {
+      "width": 16,
+      "height": 16
+    }
+  ],
+  "ticks": 16,
+  "extended": true,
+  "mon_random_add_value": 40,
+  "high_level_kill_mon_fix_exp": true,
+  "item_catalog": [],
+  "sessions": [
+    {
+      "chr": "hero",
+      "id": 1,
+      "map": 0,
+      "x": 5,
+      "y": 5,
+      "level": 10,
+      "hp": 200,
+      "max_hp": 200,
+      "dc": 5140,
+      "ac": 0,
+      "hit_point": 10,
+      "speed_point": 0,
+      "job": 0,
+      "exp": 0,
+      "max_exp": 100000,
+      "view_range": 8,
+      "race": 0
+    }
+  ],
+  "entities": [
+    {
+      "id": 10,
+      "x": 6,
+      "y": 5,
+      "race": 51,
+      "hp": 1,
+      "max_hp": 1,
+      "animal": true,
+      "body_leathery": 150,
+      "meat_quality": 0,
+      "animal_row": true
+    },
+    {
+      "id": 11,
+      "x": 5,
+      "y": 6,
+      "race": 80,
+      "hp": 1,
+      "max_hp": 1,
+      "animal": false,
+      "body_leathery": 150,
+      "meat_quality": 0,
+      "animal_row": true
+    },
+    {
+      "id": 12,
+      "x": 4,
+      "y": 5,
+      "race": 51,
+      "hp": 1,
+      "max_hp": 1,
+      "animal": true,
+      "body_leathery": 7,
+      "meat_quality": 0,
+      "animal_row": true
+    },
+    {
+      "id": 13,
+      "x": 5,
+      "y": 7,
+      "race": 51,
+      "hp": 1,
+      "max_hp": 1,
+      "death": true,
+      "animal": true,
+      "skeleton": true,
+      "body_leathery": 50,
+      "meat_quality": 0,
+      "animal_row": true
+    },
+    {
+      "id": 14,
+      "x": 5,
+      "y": 4,
+      "race": 51,
+      "hp": 1,
+      "max_hp": 1,
+      "animal": true,
+      "body_leathery": 150,
+      "meat_quality": 152,
+      "animal_row": true
+    }
+  ],
+  "monsters": [],
+  "commands": [
+    {
+      "tick": 1,
+      "kind": "enter",
+      "chr": "hero"
+    },
+    {
+      "tick": 2,
+      "kind": "kill",
+      "id": 10
+    },
+    {
+      "tick": 2,
+      "kind": "kill",
+      "id": 11
+    },
+    {
+      "tick": 2,
+      "kind": "kill",
+      "id": 12
+    },
+    {
+      "tick": 2,
+      "kind": "kill",
+      "id": 14
+    },
+    {
+      "tick": 4,
+      "kind": "butch",
+      "id": 1,
+      "dx": 2
+    },
+    {
+      "tick": 5,
+      "kind": "butcheffect",
+      "id": 1,
+      "target": 11,
+      "x": 5,
+      "y": 6
+    },
+    {
+      "tick": 6,
+      "kind": "butcheffect",
+      "id": 1,
+      "target": 13,
+      "x": 5,
+      "y": 7
+    },
+    {
+      "tick": 7,
+      "kind": "butcheffect",
+      "id": 1,
+      "target": 10,
+      "x": 6,
+      "y": 5
+    },
+    {
+      "tick": 8,
+      "kind": "push",
+      "id": 12,
+      "dx": 2,
+      "dy": 1
+    },
+    {
+      "tick": 9,
+      "kind": "butcheffect",
+      "id": 1,
+      "target": 12,
+      "x": 4,
+      "y": 5
+    },
+    {
+      "tick": 11,
+      "kind": "butcheffect",
+      "id": 1,
+      "target": 14,
+      "x": 5,
+      "y": 4
+    },
+    {
+      "tick": 12,
+      "kind": "butcheffect",
+      "id": 1,
+      "target": 12,
+      "x": 4,
+      "y": 6
+    },
+    {
+      "tick": 13,
+      "kind": "butcheffect",
+      "id": 1,
+      "target": 10,
+      "x": 9,
+      "y": 9
+    },
+    {
+      "tick": 15,
+      "kind": "butch",
+      "id": 1,
+      "dx": 6
+    }
+  ]
+}

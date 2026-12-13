@@ -149,6 +149,24 @@ namespace WorldGolden
 
         public string MapName = "0";
 
+        // ---------- 卡 openmir2-p7-push-butch-golden：butch/butcheffect 生成期字段 ----------
+        //
+        // `BaseObject.BodyLeathery`（`BaseObject.cs:186`，byte，ctor 缺省 50）、
+        // `AnimalObject.MeatQuality`（ushort，ctor 缺省 0）、`BaseObject.Skeleton`/`Animal`
+        // （`BaseObject.cs:161` / `:??`）、`DeathTick`（`PlayObject.Operate.cs:744` 屠宰者写）。
+        public byte BodyLeathery = 50;
+        public ushort MeatQuality;
+        public bool Skeleton;
+        public bool Animal;
+        public int DeathTick;
+
+        /// <summary>
+        /// **作用域记录器**（卡 openmir2-p7-push-butch-golden）：非 null 时 `SendRefMsg` 把
+        /// `(actor, param1, param2, param3)` 记入本表。只在驱动显式执行 `push` 命令期间挂上，
+        /// 保证 dup 推挤段（`Program.cs` 3.5 的 `CharPushed`）不污染 golden。
+        /// </summary>
+        public List<(int actor, byte param1, int param2, int param3)> RefMsgSink;
+
         public string Format(string s, params object[] args) => string.Format(s, args);
         public void KickException() { /* 桩 */ }
         public void Dispose(VisibleBaseObject v) { /* 桩 */ }
@@ -277,6 +295,8 @@ namespace WorldGolden
         /// </summary>
         public void SendRefMsg(int wIdent, byte nParam1, int nParam2, int nParam3, int nParam4, string sMsg)
         {
+            // 卡 openmir2-p7-push-butch-golden：作用域记录器（golden 输出行，不是协议帧）。
+            RefMsgSink?.Add((ActorId, nParam1, nParam2, nParam3));
         }
 
         // ---------- src/M2Server/Actor/BaseObject.ViewRange.cs:12 逐字拷贝 ----------

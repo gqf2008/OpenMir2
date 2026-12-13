@@ -1,0 +1,199 @@
+tick 1 clock 200
+ent 1 0 5 5 200 10 0 vis
+ent 10 0 6 5 1 1 0 vis
+ent 11 0 5 6 1 1 0 vis
+ent 12 0 4 5 1 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 1 1 0 vis
+animal 10 150 0 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 2 clock 400
+ent 1 0 5 5 200 10 0 vis
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+death 10 0 0 -1 0
+death 11 0 0 -1 0
+death 12 0 0 -1 0
+death 14 0 0 -1 0
+animal 10 150 0 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 3 clock 600
+ent 1 0 5 5 200 10 0 vis
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 150 0 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 4 clock 800
+ent 1 0 5 5 200 10 0 vis
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+butch 1 2 5 5
+animal 10 150 0 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 5 clock 1000
+ent 1 0 5 5 200 10 0 vis
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 150 0 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 6 clock 1200
+ent 1 0 5 5 200 10 0 vis 12:2 14:2 1:2 11:2 13:2 10:2
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 150 0 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 7 clock 1400
+ent 1 0 5 5 200 10 0 vis 12:2 14:2 1:2 11:2 13:2 10:2
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 8 clock 1600
+ent 1 0 5 5 200 10 0 vis 12:2 14:2 1:2 11:2 13:2 10:2
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 7 0 0
+animal 13 50 0 1
+animal 14 150 152 0
+tick 9 clock 1800
+ent 1 0 5 5 200 10 0 vis 12:2 14:2 1:2 11:2 13:2 10:2
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+skeleton 12 0 4 5
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 150 152 0
+tick 10 clock 2000
+ent 1 0 5 5 200 10 0 vis 12:2 14:2 1:2 11:2 13:2 10:2
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 150 152 0
+tick 11 clock 2200
+ent 1 0 5 5 200 10 0 vis 12:2 14:2 1:2 11:2 13:2 10:2
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 143 0 0
+tick 12 clock 2400
+ent 1 0 5 5 200 10 0 vis 12:1 14:1 1:1 11:1 13:1 10:1
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 143 0 0
+tick 13 clock 2600
+ent 1 0 5 5 200 10 0 vis 12:1 14:1 1:1 11:1 13:1 10:1
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 143 0 0
+tick 14 clock 2800
+ent 1 0 5 5 200 10 0 vis 12:1 14:1 1:1 11:1 13:1 10:1
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 143 0 0
+tick 15 clock 3000
+ent 1 0 5 5 200 10 0 vis 12:1 14:1 1:1 11:1 13:1 10:1
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+butch 1 6 5 5
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 143 0 0
+tick 16 clock 3200
+ent 1 0 5 5 200 10 0 vis 12:1 14:1 1:1 11:1 13:1 10:1
+ent 10 0 6 5 0 1 0 vis
+ent 11 0 5 6 0 1 0 vis
+ent 12 0 4 5 0 1 0 vis
+ent 13 0 5 7 1 1 0 vis
+ent 14 0 5 4 0 1 0 vis
+animal 10 135 65408 0
+animal 11 150 0 0
+animal 12 50 65331 1
+animal 13 50 0 1
+animal 14 143 0 0
