@@ -5453,6 +5453,13 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
                 after["hp"] = hp
             if speed is not None:
                 after["speed"] = speed
+            # review P1（opc d3e17d91）：**先登记后写**。UPDATE 可能已生效而读回失败，
+            # 目标必须先入 targets，外层/内联 restore_fixtures 才能按 before 反向 UPDATE。
+            tgt = {"target": "db", "kind": "db-monster", "db": db, "name": name,
+                   "before": before, "after": after,
+                   "sql": {"read": read, "update": update, "reread": read},
+                   "action": "pending"}
+            targets.append(tgt)
             sql("fixture.monster.update", update)
             reread = [ln for ln in sql("fixture.monster.reread", read).splitlines()
                       if ln.strip()]
@@ -5466,11 +5473,7 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
             if not ok:
                 raise ConfigError("怪物数值覆盖读回不符（%r 期望 %r，实得 %r）"
                                   % (name, after, reread[:1]))
-            tgt = {"target": "db", "kind": "db-monster", "db": db, "name": name,
-                   "before": before, "after": after,
-                   "sql": {"read": read, "update": update, "reread": read},
-                   "action": "applied"}
-            targets.append(tgt)
+            tgt["action"] = "applied"
             runner.log("[%s] 怪物数值覆盖：%s HP %d->%d SPEED %d->%d（库 %s）"
                        % (side, name, before["hp"], after["hp"],
                           before["speed"], after["speed"], db))
@@ -5659,7 +5662,8 @@ def restore_fixtures(res, runner=None, prof=None, side=None, env=None):
                     errs.append("%s/%s 还原后读回不符（rc=%s 实得 %r）"
                                 % (tgt.get("target"), tgt.get("name"), rc2, rows[:1]))
                     continue
-                tgt["restore_sha256"] = "db-restored"
+                # review P2（opc d3e17d91）：sha 字段不再放字符串占位，记还原后的 HP/SPEED 值。
+                tgt["restore_sha256"] = "db:HP=%d,SPEED=%d" % (before["hp"], before["speed"])
                 tgt["action"] = "restored"
             except (ConfigError, OSError, KeyError) as e:
                 errs.append("%s/%s 还原失败：%s"
@@ -8766,6 +8770,20 @@ def _selftest_monster_override(tmp):
                         os.path.join(d, "side6"))
     out.append((res6.get("rc") == 2 and "测试数据库" in (res6.get("error") or ""),
                 "MO-9 非 mir2_test_data* 库 => rc=2「测试数据库」fail-closed"))
+
+    # MO-10（review P1 红牙）：UPDATE 成功但读回不符 ⇒ 目标须先登记，内联/外层还原仍回 before。
+    r7 = _DBRunner({"鸡": (7, 50)}, rows="7\t50\n")
+    res7 = run_fixtures(r7, "csharp", prof, sc, dl3, {}, os.path.join(d, "side7"))
+    pend = [t for t in (res7.get("targets") or [])
+            if t.get("kind") == "db-monster"]
+    out.append((res7.get("rc") == 2 and "读回不符" in (res7.get("error") or "")
+                and len(pend) == 1
+                and pend[0].get("before") == {"hp": 7, "speed": 50}
+                and pend[0].get("action") == "restored"
+                and pend[0].get("restore_sha256") == "db:HP=7,SPEED=50"
+                and r7.state["鸡"] == (7, 50),
+                "MO-10 读回不符 ⇒ 目标先登记、内联还原回 before（实得 %r）"
+                % (r7.state["鸡"],)))
     return out
 
 
