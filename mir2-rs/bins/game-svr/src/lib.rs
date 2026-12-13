@@ -10451,7 +10451,9 @@ fn refresh_login_max_exp(rec: &mut record::CharacterData, need_exps: &[i32]) {
 /// 2^31 ms≈24.9 天后为负、2^32 ms 回绕），C# 的 int 减法 unchecked 回绕 ⇒ [`i32::wrapping_sub`]。
 /// `QueryBagItemsTick` ctor = 0（`PlayObject.cs:819`）且限频臂**不刷新** ⇒ 「首查」也是与 0 哨兵比。
 fn query_bag_due(now_i32: i32, tick_i32: i32) -> bool {
-    now_i32.wrapping_sub(tick_i32) > 30_000
+    // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：oracle 修后为
+    // `QueryBagItemsTick == 0 || now - QueryBagItemsTick > 30_000`；负钟下首查必须放行。
+    tick_i32 == 0 || now_i32.wrapping_sub(tick_i32) > 30_000
 }
 
 /// 限频门读的「当前 tick」：生产 = [`clock::good_tick_i32()`]（与 `+GD` 同源同量纲）。
@@ -10507,7 +10509,7 @@ mod query_bag_test_clock {
 ///
 /// **时钟口径**（卡 `openmir2-rust-querybagitems-cooldown-sysmsg`）：oracle 门用 int32 开机毫秒
 /// （`Environment.TickCount`，可负），`QueryBagItemsTick` ctor = 0 且限频臂不刷新 ⇒ 负 tick 机器上
-/// **首查即限频**（`SysMsg` 入 G-B 队列，P32 之后 flush 出 `SM_SYSMESSAGE(100)` param=14591；
+/// **限频臂**（窗口内二查；`SysMsg` 入 G-B 队列，P32 之后 flush 出 `SM_SYSMESSAGE(100)` param=14591；
 /// 帧路径由 `small-parity-1` 建模、发送时点由卡 `openmir2-sysm-message-send-timing` 钉正）。
 /// 纯函数见 [`query_bag_due`]。
 #[allow(clippy::too_many_arguments)]
@@ -10539,8 +10541,8 @@ fn handle_query_bag_cmd(
     };
     // `PlayObject.Message.cs:785-786`：`(GetTickCount() - QueryBagItemsTick) > 30*1000` 才回；否则 `SysMsg`。
     // 两个位级事实（卡 `openmir2-rust-querybagitems-cooldown-sysmsg`）：
-    //   · `QueryBagItemsTick` ctor = 0（`PlayObject.cs:819`）且限频臂不刷新 ⇒ 首查也与 0 哨兵比；
-    //     本机 `Environment.TickCount` 为负（uptime > 2^31 ms）⇒ **首查即限频**（oracle 线上行为）。
+    //   · `QueryBagItemsTick` ctor = 0（`PlayObject.cs:819`）且限频臂不刷新；修后按
+    //     0=unset 哨兵（`tick == 0 ||`），负 tick 首查放行（卡 openmir2-negativetick-family-fix）。
     //   · 时钟是 int32 开机毫秒、C# int 减法 unchecked 回绕 ⇒ [`query_bag_due`] 用 `wrapping_sub`。
     let now_i32 = query_bag_now_i32();
     let tick_i32 = sg.query_bag_items_tick.map(|v| v as i32).unwrap_or(0);
@@ -11366,7 +11368,9 @@ fn handle_click_npc_cmd(
     // `ClickNpcTime == None` = 未点过（照 oracle「首次即过」；oracle 里 `ClickNpcTime=0` +
     // `GetTickCount()` 为开机毫秒 ⇒ 首次必过，本骨架虚拟时钟从 0 起，用 `None` 表达同一口径）。
     if let Some(t) = sg.click_npc_time {
-        if now - t <= i64::from(CLICK_NPC_TIME_MS) {
+        // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：oracle 修后为
+        // `ClickNpcTime != 0 && now - ClickNpcTime <= window` 才拦。
+        if t != 0 && now - t <= i64::from(CLICK_NPC_TIME_MS) {
             glog!(
                 "DBG",
                 "CM_CLICKNPC：ClickNpcTime 限频内 ⇒ 忽略 ChrName={chr_name}"
@@ -88521,31 +88525,45 @@ SendRefMsgRange=15
         );
     }
 
-    /// 卡 `openmir2-rust-querybagitems-cooldown-sysmsg` 牙（纯函数）：oracle 30s 门的 int32 语义——
-    /// 负 tick 首查即限频、0 哨兵、严格边界、i32 回绕（C# int 减法 unchecked）。
+    /// 卡 `openmir2-negativetick-family-fix` 牙（纯函数）：30s 门的 int32 语义 +
+    /// **0=unset 哨兵**（与 oracle `PlayObject.Message.cs:785` 修后逐条同款）：
+    /// `tick == 0 || now - tick > 30_000`。
     ///
-    /// 变异必红：`>` 改 `>=` ⇒ ②③ 边界臂红；`wrapping_sub` 改 `saturating_sub` ⇒ ④ 回绕臂红。
+    /// 三条牙：a) 负 tick + 0 哨兵 ⇒ 首查放行；b) 正 tick 窗内限频 / 窗外放行（严格 > 与
+    /// 严格边界）；c) 跨 2^31 边界差值按 i32 回绕为小正。
+    /// 变异必红：删 `tick_i32 == 0 ||` ⇒ 牙 a 红；`>` 改 `>=` ⇒ 牙 b 边界臂红；
+    /// `wrapping_sub` 改 `saturating_sub` ⇒ 牙 c/回绕臂红。
     #[test]
     fn query_bag_due_matches_oracle_int32_gate() {
-        // ① 负 tick（本机线上形态；oracle `Environment.TickCount` 同为负）+ ctor 0 哨兵
-        //    ⇒ 首查 `负值 > 30000` 不成立 ⇒ 限频。
+        // 牙 a：负 tick（本机线上形态）+ 0 哨兵 ⇒ 首查放行（修前是限频自锁）。
         assert!(
-            !query_bag_due(-1_576_421_343, 0),
-            "负 tick 域首查（0 哨兵）必须限频"
+            query_bag_due(-1_576_421_343, 0),
+            "负 tick + 0 哨兵 ⇒ 首查必须放行"
         );
-        // ② 0 哨兵 + 正 tick：只有起机 >30s 才放行；`30_000` 严格大于不成立。
-        assert!(!query_bag_due(30_000, 0), "Δ=30_000 必须限频（严格 >）");
-        assert!(query_bag_due(30_001, 0), "Δ=30_001 必须放行");
-        // ③ 严格边界（负 tick 域内，30_001 不溢出）。
-        assert!(!query_bag_due(-1_576_421_343, -1_576_421_343 - 30_000));
-        assert!(query_bag_due(-1_576_421_343, -1_576_421_343 - 30_001));
-        // ④ i32 回绕（C# unchecked int 减法）：真差 4_294_966_000 ⇒ 按位 -1_296 ⇒ 限频；
+        assert!(query_bag_due(30_000, 0), "0 哨兵在任何时钟域都放行");
+        // 牙 a'：正 tick + 0 哨兵 ⇒ 首查也放行（0 只可能是 unset）。
+        assert!(query_bag_due(500, 0), "正 tick 0 哨兵首查放行");
+        // 牙 b：正 tick 窗内限频、严格边界、窗外放行。
+        assert!(!query_bag_due(30_001, 1), "Δ=30_000 必须限频（严格 >）");
+        assert!(query_bag_due(30_002, 1), "Δ=30_001 必须放行");
+        assert!(
+            !query_bag_due(1_000 + 30_000, 1_000),
+            "Δ=30_000 限频（严格 >）"
+        );
+        assert!(query_bag_due(1_000 + 30_001, 1_000), "Δ=30_001 放行");
+        // 牙 c：跨 2^31 符号边界（last 正、now 负）差值按 i32 回绕为真实小正。
+        // last = 2^31-648-500（uptime），now = 2^31+352（i32=-2^31+352）；真差 852。
+        assert!(
+            !query_bag_due(i32::MIN + 352, i32::MAX - 499),
+            "跨边界真差 852ms ⇒ 窗内限频（回绕成小正，不炸成大值）"
+        );
+        // i32 回绕（C# unchecked int 减法）：真差 4_294_966_000 ⇒ 按位 -1_296 ⇒ 限频；
         //    `saturating_sub` 会得 i32::MAX ⇒ 放行（变异必红）。
         assert!(
             !query_bag_due(2_147_483_000, -2_147_483_000),
             "i32 回绕后差为负 ⇒ 必须限频（wrapping_sub 语义）"
         );
-        // ⑤ 跨符号轴（旧基准为负、now 为正）：Δ=1_576_461_343 ⇒ 放行。
+        // 跨符号轴（旧基准为负、now 为正）：Δ=1_576_461_343 ⇒ 放行。
         assert!(query_bag_due(40_000, -1_576_421_343));
     }
 
@@ -88644,8 +88662,9 @@ SendRefMsgRange=15
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
         gates.insert(0, tx0);
 
-        // ① 首查：tick 仍是 ctor 的 0 哨兵（`None`）+ 负 tick ⇒ **首查即限频**（oracle 线上行为），
-        // 回 else 臂的 `SysMsg` 红字（`Message.cs:793`）。
+        // ① 首查：tick 仍是 ctor 的 0 哨兵（`None`）+ 负 tick ⇒ **修后首查放行**
+        // （卡 openmir2-negativetick-family-fix；修前是「首查即限频」自锁），回 SM_BAGITEMS
+        // 并刷新限频基准。
         assert_eq!(
             sessions.get_mut("hero").unwrap().query_bag_items_tick,
             None,
@@ -88661,11 +88680,26 @@ SendRefMsgRange=15
             &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        expect_throttle_queued(&mut rx0, sessions.get_mut("hero").unwrap());
+        {
+            let SimToGate::SendFrame { body, .. } =
+                rx0.try_recv().expect("负 tick 首查必须回 SM_BAGITEMS")
+            else {
+                panic!("应为 SendFrame")
+            };
+            assert_eq!(
+                CommandMessage::from_bytes(&body).expect("至少 12B").ident,
+                mir2_protocol::messages::SM_BAGITEMS,
+                "首查 ident=201（不再限频）"
+            );
+            assert!(
+                sessions.get_mut("hero").unwrap().gb_sysmsg.is_empty(),
+                "首查不得入 14591 SysMsg"
+            );
+        }
         assert_eq!(
             sessions.get_mut("hero").unwrap().query_bag_items_tick,
-            None,
-            "限频臂不得刷新基准（oracle :793 只发 SysMsg）"
+            Some(i64::from(NOW)),
+            "首查放行后必须刷新限频基准"
         );
 
         // ② 精确边界 now-t=30_000 ⇒ 仍被抑制（oracle `> 30*1000` 不成立）。
@@ -88724,17 +88758,15 @@ SendRefMsgRange=15
         expect_throttle_queued(&mut rx0, sessions.get_mut("hero").unwrap());
     }
 
-    /// 卡 `openmir2-rust-querybagitems-cooldown-sysmsg` 牙（场景级，对应窗口 `login_only`
-    /// oracle 侧 seq=36 的 `SM_SYSMESSAGE(100) param=14591`）：
-    /// 负 tick 机器上**首查**（`query_bag_items_tick` 仍为 ctor 的 `None` = 0 哨兵）就产生
-    /// 14591 红字（卡 `openmir2-sysm-message-send-timing` 起：只入 G-B 待发槽，P32 之后
-    /// flush，**不**在查询臂直发）；间隔内二查仍限频且基准不刷新；把基准拨到 Δ=30_001
-    /// 后放行 201 并刷新。
+    /// 卡 `openmir2-negativetick-family-fix` 牙（场景级）：负 tick 机器上**首查**
+    /// （`query_bag_items_tick` 仍为 ctor 的 `None` = 0 哨兵）必须**放行** SM_BAGITEMS
+    /// 并刷新基准（修前是「首查即限频」自锁，对应旧窗口 `login_only` 的 seq=36
+    /// `SM_SYSMESSAGE(100) param=14591`）；间隔内二查（Δt=1s）才限频，且限频臂只入
+    /// G-B 待发槽、不直发；把基准拨到 Δ=30_001 后再次放行 201 并刷新。
     ///
-    /// 变异必红：`unwrap_or(0)` 改成「`None` 直接放行」⇒ 首查臂红（旧缺陷行为）；
-    /// 查询臂改回即时直发（`route_to_gate` + `tx.send`）⇒「不得直发」断言红。
+    /// 变异必红：删 `tick_i32 == 0 ||` ⇒ ① 首查臂红；查询臂改回即时直发 ⇒「不得直发」断言红。
     #[test]
-    fn query_bag_first_query_throttles_with_14591_on_negative_tick() {
+    fn query_bag_negative_tick_first_query_allowed_then_throttles() {
         use mir2_protocol::frame::CommandMessage;
         use std::collections::HashMap;
 
@@ -88767,8 +88799,8 @@ SendRefMsgRange=15
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
         gates.insert(0, tx0);
 
-        // ① 首查：tick = None（0 哨兵）+ 负 tick ⇒ 入队 14591 红字（G-B 边界才 flush），
-        // 且**不刷新**基准。
+        // ① 首查：tick = None（0 哨兵）+ 负 tick ⇒ **放行 201** 并刷新基准（修后语义；
+        // 卡 openmir2-negativetick-family-fix）。不得入 14591 SysMsg。
         handle_query_bag_cmd(
             "hero",
             901,
@@ -88779,29 +88811,27 @@ SendRefMsgRange=15
             &MsgColors::default(),
             crate::strings::DEFAULT_QUERY_BAG_ITEMS,
         );
-        assert!(
-            matches!(rx0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "首查限频臂不得直发网关（卡 openmir2-sysm-message-send-timing）"
-        );
         {
+            let SimToGate::SendFrame { body, .. } =
+                rx0.try_recv().expect("负 tick 首查必须回 SM_BAGITEMS")
+            else {
+                panic!("应为 SendFrame")
+            };
+            assert_eq!(
+                CommandMessage::from_bytes(&body).expect("至少 12B").ident,
+                mir2_protocol::messages::SM_BAGITEMS,
+                "首查 ident=201（不再限频）"
+            );
             let sg = sessions.get_mut("hero").unwrap();
-            assert_eq!(sg.gb_sysmsg.len(), 1, "首查必须入队一条 SysMsg");
-            match sg.gb_sysmsg.remove(0) {
-                game_svr::run_frames::GroupFrame::SysMessage {
-                    f_color, b_color, ..
-                } => {
-                    assert_eq!(
-                        f_color | (b_color << 8),
-                        14_591,
-                        "param=MakeWord(0xFF,0x38)=14591"
-                    );
-                }
-                other => panic!("必须入队 SysMessage，得到 {other:?}"),
-            }
-            assert_eq!(sg.query_bag_items_tick, None, "限频臂不得刷新基准");
+            assert!(sg.gb_sysmsg.is_empty(), "首查不得入 14591 SysMsg");
+            assert_eq!(
+                sg.query_bag_items_tick,
+                Some(i64::from(NOW)),
+                "首查放行后限频基准必须刷新"
+            );
         }
 
-        // ② 间隔内二查（+1s）⇒ 仍限频（基准仍与 0 哨兵比），再入队一条，不得回 201。
+        // ② 间隔内二查（+1s，基准 = NOW）⇒ 限频，入队 14591，不得回 201。
         crate::query_bag_test_clock::set(Some(NOW + 1_000));
         handle_query_bag_cmd(
             "hero",
@@ -88895,7 +88925,9 @@ SendRefMsgRange=15
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
         gates.insert(0, tx0);
 
-        // ① 产生点（负 tick 首查 = 限频臂）：只入 G-B 待发槽。
+        // ① 产生点（限频臂；显式把基准拨到刚查过，避开 0=unset 哨兵）：
+        // 只入 G-B 待发槽。
+        sessions.get_mut("hero").unwrap().query_bag_items_tick = Some(i64::from(NOW));
         handle_query_bag_cmd(
             "hero",
             901,
@@ -134594,6 +134626,10 @@ CHANGELEVEL = 0
                     assert!(rig.drain().is_empty(), "{name}: 死亡零帧");
                 }
                 "click_main_rate_limited" => {
+                    // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：tick==0 表示「从未点过」，
+                    // 不能再用 clk=0 表达「刚点过」。把时钟抬到 2000ms 后再写入基准，
+                    // 语义 = oracle 正 tick 下「刚点过、窗内第二下」。
+                    rig.world.clock_ms = 2_000;
                     let now = rig.world.clock_ms;
                     rig.sessions.get_mut("hero").unwrap().click_npc_time = Some(now);
                     assert!(!rig.click(rig.elder_id), "{name}: 限频必须拒绝");
