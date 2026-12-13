@@ -9499,6 +9499,45 @@ mod tests {
         assert!(build(0, 11, 26, false, 0).is_none(), "|Δy| > 15 ⇒ 清理");
     }
 
+    /// **D-25 牙④：TargetFocusTick=0（设置瞬间未落点）在 unix ms 钟下即过期**
+    /// （D-24 `BaseObject.Base.cs:114` 修后）。
+    ///
+    /// 夹具在 clock=0 时置目标（`TargetFocusTick=0`，不被顺手播种），再把钟推到生产域
+    /// unix ms；若给门补 `focus != 0 &&`，本牙必红。
+    #[test]
+    fn d25_target_focus_zero_expires() {
+        let now = 1_700_000_000_000i64;
+        let mut world = World::new(64, 64);
+        world.clock_ms = 0;
+        let id = monster(&mut world, 10, 10);
+        let tid = player(&mut world, 11, 10);
+        set_target_creature(&mut world, id, tid);
+        assert_eq!(
+            world.entities.get(id).unwrap().ai.target_focus_tick,
+            0,
+            "设置瞬间钟=0 ⇒ focus 初值就是 0"
+        );
+        world.clock_ms = now;
+        base_object_run_monster(&mut world, id);
+        assert!(
+            world.entities.get(id).unwrap().ai.target_creature.is_none(),
+            "focus=0 ⇒ now-0 > 30s ⇒ 立即清理"
+        );
+
+        // 对照：生产钟下设置 ⇒ 未过期。
+        let mut world = World::new(64, 64);
+        world.clock_ms = now;
+        let id = monster(&mut world, 10, 10);
+        let tid = player(&mut world, 11, 10);
+        set_target_creature(&mut world, id, tid);
+        assert_eq!(world.entities.get(id).unwrap().ai.target_focus_tick, now);
+        base_object_run_monster(&mut world, id);
+        assert!(
+            world.entities.get(id).unwrap().ai.target_creature.is_some(),
+            "对照：focus=now ⇒ 保留"
+        );
+    }
+
     /// M-1：清理段走 oracle 的 `ClearTargetCreat`（`BaseObject.Base.cs:568-585`）——
     /// 除 `DelTargetCreat` 外还要把目标从 `VisibleActors` 移除。
     /// 改坏必红：把 `clear_target_creature` 换回 `del_target_creature` ⇒ 第二个断言红。
@@ -16374,6 +16413,53 @@ mod tests {
             assert_eq!(old.master, None);
         }
     }
+
+    /// **D-25 牙⑥：DigDownTick=0 在 unix ms 钟下立即到期，去尾 MakeClone**
+    /// （D-24 `ElfWarriorMonster.cs:137` 修后）。
+    ///
+    /// 若给门补 `dig_down_tick != 0 &&`，本牙必红。
+    #[test]
+    fn d25_elf_dig_down_zero_due() {
+        let now = 1_700_000_000_000i64;
+        let mut w = World::new(30, 30);
+        w.clock_ms = now;
+        let id = class_monster(&mut w, 114, 10, 10);
+        {
+            let mut e = w.entities.get_mut(id).unwrap();
+            e.monster_class.bo_is_first = false;
+            e.name = "神兽1".into();
+            e.monster_class.dig_down_tick = 0;
+        }
+        assert_eq!(monster_class_run(&mut w, id), Some(ClassRunBase::Monster));
+        assert_eq!(
+            w.pending_sculture_spawns.len(),
+            1,
+            "dig_down_tick=0 ⇒ now-0 > 60s ⇒ MakeClone 请求"
+        );
+        assert_eq!(
+            w.pending_sculture_spawns[0].kind,
+            ClassSlaveSpawnKind::MakeClone {
+                name: "神兽".into(),
+                source_race: crate::entity::ACTOR_RACE_ELF_WARRIORMON,
+            }
+        );
+
+        // 对照：生产钟下刷新过 tick ⇒ 未满 60s，不克隆。
+        let mut w = World::new(30, 30);
+        w.clock_ms = now;
+        let id = class_monster(&mut w, 114, 10, 10);
+        {
+            let mut e = w.entities.get_mut(id).unwrap();
+            e.monster_class.bo_is_first = false;
+            e.name = "神兽1".into();
+            e.monster_class.dig_down_tick = now;
+        }
+        assert_eq!(monster_class_run(&mut w, id), Some(ClassRunBase::Monster));
+        assert!(
+            w.pending_sculture_spawns.is_empty(),
+            "对照：tick=now ⇒ 未到 60s"
+        );
+    }
 }
 
 /// **卡 `guard-target`**：`GuardUnit.IsProperTarget` 的 `Castle != null` 分支
@@ -17118,6 +17204,102 @@ mod mb89_tests {
         let before = world.rng.clone();
         run_away_run(&mut world, id);
         stream_eq(&world, &before, "now=4000 ⇒ 不出 WalkTo");
+    }
+
+    /// **D-25 牙⑦：AppearStartTick=0 且 HP<MaxHP/20 在 unix ms 钟下立即 ComeDown**
+    /// （D-24 `SandMobObject.cs:30` 修后）。
+    ///
+    /// 若给门补 `appear_start != 0 &&`，本牙必红。
+    #[test]
+    fn d25_sandmob_appear_zero_due() {
+        let now = 1_700_000_000_000i64;
+        let mut world = World::new(40, 40);
+        world.clock_ms = now;
+        let id = spawn_monster(&mut world, 132, 10, 10, 100);
+        {
+            let e = world.entities.get_mut(id).unwrap();
+            e.flags.fixed_hide_mode = false;
+            e.vitals.hp = 3; // HP < MaxHP/20 = 5
+            e.monster_class.appear_start_tick = 0;
+            e.ai.walk_tick = 0;
+        }
+        world.entities.set_visible_actors(
+            id,
+            vec![VisibleBaseObject {
+                target: 999,
+                flag: VisibleFlag::Show,
+            }],
+        );
+        let _ = sand_mob_object_run(&mut world, id);
+        {
+            let e = world.entities.get(id).unwrap();
+            assert!(
+                e.fixed_hide_mode,
+                "appear_start=0 ⇒ now-0 > 3s ⇒ ComeDown 置 FixedHideMode=true"
+            );
+            assert!(e.visible_actors.is_empty(), "ComeDown 清 VisibleActors");
+        }
+        assert!(
+            world
+                .pending_monster_ref_msgs
+                .iter()
+                .any(|m| m.ident == RM_DIGDOWN && m.actor_id == id),
+            "ComeDown 发 RM_DIGDOWN"
+        );
+
+        // 对照：生产钟下出现时刻 = now ⇒ 未到 3s，不缩回。
+        let mut world = World::new(40, 40);
+        world.clock_ms = now;
+        let id = spawn_monster(&mut world, 132, 10, 10, 100);
+        {
+            let e = world.entities.get_mut(id).unwrap();
+            e.flags.fixed_hide_mode = false;
+            e.vitals.hp = 3;
+            e.monster_class.appear_start_tick = now;
+            e.ai.walk_tick = 0;
+        }
+        let _ = sand_mob_object_run(&mut world, id);
+        assert!(
+            !world.entities.get(id).unwrap().fixed_hide_mode,
+            "对照：appear_start=now ⇒ 不 ComeDown"
+        );
+    }
+
+    /// **D-25 牙⑧：`RunAway` 的 `time1` 死分支在 unix ms 钟下恒放行**
+    /// （D-24 `RunAway.cs:40`，局部 `time1` 恒 0 ⇒ `now > 5000`）。
+    ///
+    /// 生产钟恒 >5000 ⇒ 必进 WalkTo 抽数支；若把门改成 `time1 != 0 && now - time1 > 5000`
+    /// 的「负钟补丁」，本牙必红。clock<=5000 的夹具不代表生产语义，仅作等价域对照。
+    #[test]
+    fn d25_runaway_zero_time_walks() {
+        let now = 1_700_000_000_000i64;
+        let setup = |clock: i64| {
+            let mut world = World::new(30, 30);
+            world.clock_ms = clock;
+            let id = spawn_monster(&mut world, 50, 2, 2, 100);
+            {
+                let e = world.entities.get_mut(id).unwrap();
+                e.vitals.hp = 50;
+                e.vitals.max_hp = 100;
+                e.ai.dir = DIR_RIGHT;
+                e.ai.search_enemy_tick = clock;
+            }
+            let target = spawn_player(&mut world, 2, 1, 100);
+            world.entities.get_mut(id).unwrap().ai.target_creature = Some(target);
+            world.rng = RandomNumber::with_seed(7);
+            (world, id)
+        };
+
+        let (mut world, id) = setup(now);
+        let mut expect = RandomNumber::with_seed(7);
+        expect.random_byte(4); // 斜邻 ⇒ RandomByte(4)
+        run_away_run(&mut world, id);
+        stream_eq(&world, &expect, "unix ms 恒 > 5000 ⇒ 进 WalkTo 支并抽数");
+
+        let (mut world, id) = setup(5_000);
+        let before = world.rng.clone();
+        run_away_run(&mut world, id);
+        stream_eq(&world, &before, "等价域对照：clock=5000 ⇒ 门为假 ⇒ 不抽");
     }
 
     // ------------------------------ R19 FireballMonster ------------------------------

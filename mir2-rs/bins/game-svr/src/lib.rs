@@ -143101,6 +143101,70 @@ fn ",
         assert_eq!(second.get(&(904, ident)), None, "第二次：|Δ|=12 被挡");
     }
 
+    /// **D-25 牙⑤：`show_hp_tick=0`（开血条瞬间未落点）在 unix ms 钟下即到期**
+    /// （D-24 `BaseObject.Base.cs:219` 修后）。
+    ///
+    /// 生产钟恒为 2023 年后的 unix ms；0 等价「极久以前」⇒ 必须出 1101、清 `ShowHp` 位、
+    /// XOR 清 `CharStatusEx` 的 OPENHEATH 位并同步会话镜像。若给门补
+    /// `show_hp_tick != 0 &&`，本牙必红。
+    #[test]
+    fn d25_show_hp_zero_tick_closes() {
+        use std::collections::HashMap;
+        let now = 1_700_000_000_000i64;
+        let openheath = mir2_world_bevy::entity::POISON_OPENHEATH;
+        let (mut world, online, gates, mut rx, actor) = refmsg_657_fixture();
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut sg = test_session_ground(actor);
+        sg.show_hp = true;
+        sessions.insert("src".into(), sg);
+        world.clock_ms = now;
+        {
+            let e = world.entities.get_mut(actor).unwrap();
+            e.buff.show_hp = true;
+            e.buff.show_hp_tick = 0;
+            e.buff.show_hp_interval = 100;
+            e.buff.char_status_ex |= openheath;
+        }
+        let ident = mir2_protocol::messages::SM_CLOSEHEALTH;
+        drain_close_health_for(&mut world, &online, &mut sessions, &gates, actor);
+        let frames = take7c(&mut rx);
+        assert_eq!(
+            frames.get(&(901, ident)),
+            Some(&1),
+            "到期 ⇒ 自己必须收 1101"
+        );
+        {
+            let e = world.entities.get(actor).unwrap();
+            assert!(!e.show_hp, "ShowHp 位清");
+            assert_eq!(
+                e.char_status_ex & openheath,
+                0,
+                "CharStatusEx OPENHEATH XOR 清位"
+            );
+            assert_eq!(
+                e.char_status & openheath,
+                0,
+                "CharStatus 重算后不带 OPENHEATH"
+            );
+            assert_eq!(e.show_hp_tick, 0, "BreakOpenHealth 不改 tick（保持原值）");
+        }
+        assert!(!sessions.get("src").unwrap().show_hp, "会话镜像同步清位");
+
+        // 对照：生产钟下刚开 ⇒ now - tick = 0 ≤ interval，不出 1101、位保持。
+        {
+            let e = world.entities.get_mut(actor).unwrap();
+            e.buff.show_hp = true;
+            e.buff.show_hp_tick = now;
+            e.buff.char_status_ex |= openheath;
+        }
+        sessions.get_mut("src").unwrap().show_hp = true;
+        drain_close_health_for(&mut world, &online, &mut sessions, &gates, actor);
+        assert!(take7c(&mut rx).is_empty(), "对照：未到期 ⇒ 零帧");
+        let e = world.entities.get(actor).unwrap();
+        assert!(e.show_hp, "对照：ShowHp 位保持");
+        assert_ne!(e.char_status_ex & openheath, 0, "对照：OPENHEATH 位保持");
+    }
+
     /// **7c `push_open_health`（1100）**：两次调用同窗 ⇒ 首次刷新、第二次命中。
     #[test]
     fn open_health_two_calls_share_cache_window() {
