@@ -516,25 +516,10 @@ EXPECTED_ABSENT = {
     ("mine.add_stone_count", "csharp"): (
         "同上（stone_mine.rs:290 第二抽）；证据同 mine.mine_count"
     ),
-    ("drop.upgrade_rings", "csharp"): (
-        "C# 本窗未触发 StdMode22 升级：源锚正确 GameItemSystem.cs:381/386/391/396（方法 :378，调用 :1210）；"
-        "W3A-1 csharp/rng-stream.tsv 64 sites 无 UpgradeRandomRings；Rust drop.rs:351/355/359/363 各 1（4 抽）。"
-        "证据：W3A-ANCHOR-TRIAGE.md §2.1（sha 67eb8781）；归 ③ 驱动/夹具基线，非锚漂移。"
-    ),
     ("combat.attack_success.poison", "rust"): (
         "C# 4 行 PlayObject.Attack.cs:223 均 Next(max)=5（seq 117152/124801/132549/138589），系 :225 武器耐久抽共享归因，非毒抽；"
         "Rust 源锚正确 combat.rs:1571，但外层 !un_paralysis && paralysis 本窗未满足 ⇒ 毒门 0 行；Rust 武器抽 combat.rs:1426 2 行均 Next(5)。"
         "证据：W3A-ANCHOR-TRIAGE.md §2.2（sha 67eb8781）；属 pair 歧义 + 场景未触发。"
-    ),
-    ("space_move.dup_push_dir", "csharp"): (
-        "C# 本窗未触发 CheckDupObj：源锚正确 PlayObject.Message.cs:283（CharPushed(RandomByte(8),1)）；"
-        "W3A-1 csharp/rng-stream.tsv 64 sites 无该行；Rust run_gap.rs:26 3 行。"
-        "证据：W3A-ANCHOR-TRIAGE.md §2.3（sha 67eb8781）；归 ③ 驱动/场景，非锚漂移。"
-    ),
-    ("drop.upgrade_helmet", "csharp"): (
-        "C# 本窗未触发 StdMode15 升级：源锚正确 GameItemSystem.cs:443/448/453/458/463/468（方法 :440，调用 :1216）；"
-        "W3A-1 csharp/rng-stream.tsv 无 UpgradeRandomHelmet；Rust drop.rs:403/407/411/415/419/423 各 1（6 抽）。"
-        "证据：W3A-ANCHOR-TRIAGE.md §2.4（sha 67eb8781）；与 rings 同族 ③ 驱动/夹具，非锚漂移。"
     ),
 }
 
