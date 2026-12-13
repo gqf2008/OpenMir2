@@ -28,7 +28,7 @@ namespace CommandModule.Commands
                 {
                     if (PlayerActor.Envir.CanWalkOfItem(nX, nY, SystemShare.Config.boUserMoveCanDupObj, SystemShare.Config.boUserMoveCanOnItem))
                     {
-                        if ((HUtil32.GetTickCount() - PlayerActor.TeleportTick) > SystemShare.Config.dwUserMoveTime * 1000)
+                        if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), PlayerActor.TeleportTick, SystemShare.Config.dwUserMoveTime * 1000))
                         {
                             PlayerActor.TeleportTick = HUtil32.GetTickCount();
                             PlayerActor.SendRefMsg(Messages.RM_SPACEMOVE_FIRE, 0, 0, 0, 0, "");
