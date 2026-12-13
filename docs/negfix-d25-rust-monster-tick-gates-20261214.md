@@ -6,7 +6,7 @@
 
 ## 1. 时钟前提（为什么 Rust 天然等价）
 
-Rust 世界钟 = `mir2_shared::clock::unix_millis()`（i64，`mir2-rs/bins/game-svr/src/lib.rs:281`，`world.clock_ms = origin` 见同文件 `:43734`）。它不是 int32 开机毫秒：初值 0 的 tick 字段在 Rust 里等于「1970 年」，任何 `now - 0` 都是巨大正值。因此：
+Rust 世界钟 = `mir2_shared::clock::unix_millis()`（i64，`mir2-rs/bins/game-svr/src/lib.rs` `unix_millis`，`world.clock_ms = origin` 见同文件 `:43734`）。它不是 int32 开机毫秒：初值 0 的 tick 字段在 Rust 里等于「1970 年」，任何 `now - 0` 都是巨大正值。因此：
 
 - `>` 型门：`now - 0 > window` 恒真 ⇒ 等价 C# 修后的 `tick == 0 || ...`。
 - `<=`/`<` 型门：`now - 0 <= window` 恒假 ⇒ 等价 C# 修后的 `tick != 0 && ...` 才拦。
@@ -17,14 +17,14 @@ C# 侧修后谓词集中在 `src/M2Server/Monster/MonsterTickGate.cs`（8 谓词
 
 | # | C# 站点（修后） | Rust 锚 | 0 值语义 | 判定 |
 | --- | --- | --- | --- | --- |
-| 1 | `src/M2Server/Monster/MonsterObject.cs:138` `SearchThrottled`；0 值构造 `src/M2Server/Monster/Monsters/ExplosionSpider.cs:15`/`SpiderHouseMonster.cs:18` | `mir2-rs/crates/world-bevy/src/aoi.rs:245` `update_monster_visible`；批量段 `aoi.rs:2699`/`:2708`；race116 `mir2-rs/crates/world-bevy/src/special_monster.rs:226`；race117 `mir2-rs/crates/world-bevy/src/mongen.rs:145` | 0 ⇒ 不节流（首扫放行） | 等价 |
-| 2 | `src/M2Server/Monster/MonsterObject.cs:374` `RoyaltyDeadlineReached` | `mir2-rs/crates/world-bevy/src/slave.rs:1211` `if now > royalty_deadline` | 0 ⇒ 立刻叛变 | 等价（clock==0 一瞬除外，见 §3） |
-| 3 | `src/M2Server/Monster/MonsterObject.cs:388` `SlaveTamedTimeout` | `mir2-rs/crates/world-bevy/src/slave.rs:1223` `master_tick > 0 && ...` | 0 ⇒ 不判死 | 等价（Rust 值域非负 ⇒ `>0`≡`!=0`） |
-| 4 | `src/M2Server/Actor/BaseObject.Base.cs:114` `TargetFocusExpired` | `mir2-rs/crates/world-bevy/src/monai.rs:6164` `(now - focus) > 30_000` | 0 ⇒ 目标过期清除 | 等价 |
-| 5 | `src/M2Server/Actor/BaseObject.Base.cs:219` `ShowHpExpired` | `mir2-rs/bins/game-svr/src/lib.rs:31232` `drain_close_health_for` | 0 ⇒ 立即关血条 | 等价 |
-| 6 | `src/M2Server/Monster/Monsters/ElfWarriorMonster.cs:137` `DigDownDue` | `mir2-rs/crates/world-bevy/src/monai.rs:4657` `now - dig_down_tick > 60000` | 0 ⇒ 立即到期（缩回） | 等价 |
-| 7 | `src/M2Server/Monster/Monsters/SandMobObject.cs:30` `AppearStartDue` | `mir2-rs/crates/world-bevy/src/monai.rs:8170` `(now - appear_start) > 3000` | 0 ⇒ 立即 ComeDown | 等价 |
-| 8 | `src/M2Server/Monster/Monsters/RunAway.cs:40` `RunDelayDue`（局部 `time1` 恒 0 死分支） | `mir2-rs/crates/world-bevy/src/monai.rs:8277` `if now > 5000` | 0/恒 0 ⇒ 恒放行 | 等价（unix ms 恒 >5000；等价域见 §3） |
+| 1 | `src/M2Server/Monster/MonsterObject.cs:138` `SearchThrottled`；0 值构造 `src/M2Server/Monster/Monsters/ExplosionSpider.cs:15`/`src/M2Server/Monster/Monsters/SpiderHouseMonster.cs` `SearchTick` | `mir2-rs/crates/world-bevy/src/aoi.rs` `update_monster_visible`；批量段 `mir2-rs/crates/world-bevy/src/aoi.rs` `output_aoi_system`；race116 `mir2-rs/crates/world-bevy/src/special_monster.rs` `apply_ctor_fields`；race117 `mir2-rs/crates/world-bevy/src/mongen.rs` `apply_monster_class_constants` | 0 ⇒ 不节流（首扫放行） | 等价 |
+| 2 | `src/M2Server/Monster/MonsterObject.cs:374` `RoyaltyDeadlineReached` | `mir2-rs/crates/world-bevy/src/slave.rs` `check_royalty_impl` | 0 ⇒ 立刻叛变 | 等价（clock==0 一瞬除外，见 §3） |
+| 3 | `src/M2Server/Monster/MonsterObject.cs:388` `SlaveTamedTimeout` | `mir2-rs/crates/world-bevy/src/slave.rs` `check_royalty_impl` | 0 ⇒ 不判死 | 等价（Rust 值域非负 ⇒ `>0`≡`!=0`） |
+| 4 | `src/M2Server/Actor/BaseObject.Base.cs:114` `TargetFocusExpired` | `mir2-rs/crates/world-bevy/src/monai.rs` `target_cret_cleanup_impl` | 0 ⇒ 目标过期清除 | 等价 |
+| 5 | `src/M2Server/Actor/BaseObject.Base.cs:219` `ShowHpExpired` | `mir2-rs/bins/game-svr/src/lib.rs` `drain_close_health_for` | 0 ⇒ 立即关血条 | 等价 |
+| 6 | `src/M2Server/Monster/Monsters/ElfWarriorMonster.cs:137` `DigDownDue` | `mir2-rs/crates/world-bevy/src/monai.rs` `elf_warrior_run_impl` | 0 ⇒ 立即到期（缩回） | 等价 |
+| 7 | `src/M2Server/Monster/Monsters/SandMobObject.cs:30` `AppearStartDue` | `mir2-rs/crates/world-bevy/src/monai.rs` `sand_mob_object_run_impl` | 0 ⇒ 立即 ComeDown | 等价 |
+| 8 | `src/M2Server/Monster/Monsters/RunAway.cs:40` `RunDelayDue`（局部 `time1` 恒 0 死分支） | `mir2-rs/crates/world-bevy/src/monai.rs` `run_away_run` | 0/恒 0 ⇒ 恒放行 | 等价（unix ms 恒 >5000；等价域见 §3） |
 
 面 1 的批量扫描门与单点门共用 `search_tick`/`search_time` 语义；回归牙只钉单点门 `update_monster_visible`，批量门在同表注明同语义、同 0 值落点。
 
