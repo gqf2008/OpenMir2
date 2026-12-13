@@ -7221,11 +7221,12 @@ def _selftest_kill_track():
 
 
 def _selftest_discovery_addressing():
-    """卡 `openmir2-discovery-deterministic-addressing`：discovery 的确定性寻址（3 牙，构造级）。
+    """卡 `openmir2-discovery-deterministic-addressing`：discovery 的确定性寻址（4 牙，构造级）。
 
     a. `npc_click_king.json`（`name:比奇国王`）在目标格有固定 NPC 时**不发任何等待帧**直接点；
     b. 目标不存在 ⇒ fail-closed 点名，**不静默回落到 `auto:last_turn`**；
-    c. 既有 `npc_click_auto.json`（`auto:last_turn`）仍能跑（通用路径不破坏）。
+    c. `auto:last_turn` 通用路径仍可跑（inline 场景；不再依赖 `npc_click_auto` 文件）；
+    d. `npc_click_auto.json` 已换成 merchant-aware 选靶（`auto:merchant`），643 等待保留。
     """
     import argparse as _argparse
     import shutil as _shutil
