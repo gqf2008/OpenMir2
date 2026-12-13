@@ -284,7 +284,7 @@ pub struct GuildWarRequest<'a> {
 /// | --- | --- |
 /// | [`GuildWarEvent::GuildMsg`] | `GuildInfo.SendGuildMsg`（`GuildInfo.cs:431-449`）——`AddWarGuild` 两处（`:1035` / `:1049`） |
 /// | [`GuildWarEvent::RefShowName`] | `GuildInfo.RefMemberName` ⇒ `BaseObject.RefShowName`（`GuildInfo.cs:348-364` / `BaseObject.cs:1174-1177`；逐**在线**成员） |
-/// | [`GuildWarEvent::ServerGroupMsg`] | `WorldEngine.SendServerGroupMsg(SS_207, ServerIndex, guildName)`（`PlayObject.Base.cs:3382-3383`） |
+/// | [`GuildWarEvent::ServerGroupMsg`] | `WorldEngine.SendServerGroupMsg(SS_207, ServerIndex, guildName)`（`PlayObject.Base.cs:3384-3385`） |
 /// | [`GuildWarEvent::SysMsg`] | `SysMsg(..., Red, Hint)`（`GuildOfficial.cs:192/197`、`PlayObject.Base.cs:3353/3358/3364`） |
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuildWarEvent {
@@ -1307,7 +1307,9 @@ impl GuildManager {
 
         // `if (warGuild.WarTick > 0)`（`:3369`）——只有 N2 的「已战追加重复」路径会给非 0 `WarTick`。
         let mut request_ok = false;
-        if first.result.war_tick > 0 {
+        // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：负 tick 域下开战写入为负，
+        // `> 0` 会把「已开战」误判成「未开战」⇒ 对向 AddWarGuild 跳过、申请静默失败。
+        if first.result.war_tick != 0 {
             let second = self.guilds[target_idx].add_war_guild(my_name, cfg, now_tick);
             for text in &second.messages {
                 events.push(GuildWarEvent::GuildMsg {
@@ -2160,6 +2162,77 @@ mod tests {
                     guild: "会B".into()
                 },
             ]
+        );
+    }
+
+    /// 牙（卡 `openmir2-negativetick-family-fix`，总监 2026-12-13 追加裁定 ②(b)）：
+    /// 负 tick 域下「已战」写入为负，0=unset 哨兵必须把负 `war_tick` 视为已战
+    /// （修前 `war_tick > 0` 会整段跳过反向 `AddWarGuild` ⇒ 掌门申请静默失败、无 `SS_207`）。
+    ///
+    /// 三条牙：① 负域开战申请成功并出现 SS_207×2；② `war_tick == 0` 视为未开战；
+    /// ③ 到期自解路径不变（`now_tick.wrapping_sub(war_tick) > war_time`，负域差值正常）。
+    #[test]
+    fn request_guild_war_negative_tick_still_broadcasts_ss207() {
+        const NEG: i32 = -1_143_801_328; // 本机 2026-12-13 `Environment.TickCount` 形态
+        let mut mgr = GuildManager::new();
+        mgr.guilds.push(guild_with_chief("会A", "A1"));
+        mgr.guilds.push(guild_with_chief("会B", "B1"));
+        mgr.guilds[0].wars.push(WarGuild {
+            guild_name: "会B".into(),
+            war_tick: NEG,
+            war_time: 10_800_000,
+        });
+        let out = mgr.request_guild_war(
+            &war_req(Some("会A"), 1, 0, "会B", 30_000, 30_000),
+            &cfg(),
+            NEG + 1_000,
+            |_| true,
+        );
+        assert!(
+            out.request_ok,
+            "负域已战必须进入反向 AddWarGuild 臂（0=unset 哨兵）"
+        );
+        assert_eq!(mgr.guilds[0].wars.len(), 2, "N2：已战 ⇒ 追加重复条目");
+        assert_eq!(mgr.guilds[0].wars[1].war_tick, NEG + 1_000);
+        assert!(mgr.guilds[1].wars.is_empty(), "目标未在战 ⇒ 不追加");
+        let ss207 = out
+            .events
+            .iter()
+            .filter(|e| matches!(e, GuildWarEvent::ServerGroupMsg { .. }))
+            .count();
+        assert_eq!(ss207, 2, "SS_207 = 2（A/B 两侧；修前为 0）");
+
+        // 牙 ②：返回的 `war_tick == 0`（= now_tick 恰为 0 的退化窗口）视为 unset ⇒ 反向臂不触发。
+        // （`add_war_guild` 会把命中条目的 `war_tick` 覆写为 now_tick，因此只有 now_tick==0 才可能返回 0。）
+        let mut mgr0 = GuildManager::new();
+        mgr0.guilds.push(guild_with_chief("会A", "A1"));
+        mgr0.guilds.push(guild_with_chief("会B", "B1"));
+        mgr0.guilds[0].wars.push(WarGuild {
+            guild_name: "会B".into(),
+            war_tick: 1,
+            war_time: 10_800_000,
+        });
+        let out0 = mgr0.request_guild_war(
+            &war_req(Some("会A"), 1, 0, "会B", 30_000, 30_000),
+            &cfg(),
+            0,
+            |_| true,
+        );
+        assert!(!out0.request_ok, "war_tick == 0（unset）⇒ 不发 SS_207");
+
+        // 牙 ③：到期自解按 wrapping 差值；负域内 now - war_tick 为正常小正。
+        let mut mgr3 = GuildManager::new();
+        mgr3.guilds.push(guild_with_chief("会A", "A1"));
+        mgr3.guilds[0].wars.push(WarGuild {
+            guild_name: "会B".into(),
+            war_tick: NEG,
+            war_time: 1_000,
+        });
+        let ev = mgr3.run(NEG + 1_001); // wrapping 差值 1001 > war_time 1000（严格 >）
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, GuildRunEvent::WarEnded { .. })),
+            "负域到期自解必须仍然生效"
         );
     }
 

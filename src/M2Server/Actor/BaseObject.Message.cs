@@ -336,7 +336,7 @@ namespace M2Server.Actor
             bool result = false;
             if (MsgQueue.TryDequeue(out SendMessage sendMessage, out _))
             {
-                if ((sendMessage.DeliveryTime > 0) && (HUtil32.GetTickCount() < sendMessage.DeliveryTime))
+                if ((sendMessage.DeliveryTime != 0) && (HUtil32.GetTickCount() < sendMessage.DeliveryTime))
                 {
                     MsgQueue.Enqueue(sendMessage, (byte)MessagePriority.Lowest);//延时消息优先级最低
                     return false;
@@ -359,7 +359,7 @@ namespace M2Server.Actor
             bool result = false;
             if (MsgQueue.TryDequeue(out SendMessage sendMessage, out _))
             {
-                if ((sendMessage.DeliveryTime > 0) && (msgTick < sendMessage.DeliveryTime))
+                if ((sendMessage.DeliveryTime != 0) && (msgTick < sendMessage.DeliveryTime))
                 {
                     MsgQueue.Enqueue(sendMessage, (byte)MessagePriority.Lowest);//延时消息优先级最低
                     return false;

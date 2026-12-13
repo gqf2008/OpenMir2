@@ -1136,7 +1136,8 @@ fn war_select(
         sg.state.gold -= outcome.gold_spent;
     }
     // `AddWarGuild` 尾的 `UpdateGuildFile()`：本会（`MyGuild.AddWarGuild`）始终执行；
-    // 目标会只在 `first.result.WarTick > 0`（= 本会已在战且 now > 0）时进入第二层。
+    // 目标会只在 `first.result.WarTick != 0`（= 本会已在战且 now != 0）时进入第二层
+    // （卡 openmir2-negativetick-family-fix：`> 0` 残留在负 tick 域会漏写目标战文件）。
     if war_intent {
         // 意图臂：双向 `add_war_guild_intent` 都跑了 `UpdateGuildFile` ⇒ 两边都当场写。
         if intent_gate_ok {
@@ -1179,7 +1180,7 @@ fn war_select(
                 }
             }
         }
-        if was_at_war && now_tick > 0 {
+        if target_guild_save_due(was_at_war, now_tick) {
             if let Some(state) = guilds.find_guild(target) {
                 if let Err(e) = guild_runtime::save_one(
                     guild_store,
@@ -1220,6 +1221,16 @@ fn war_select(
         ban,
         queue,
     );
+}
+
+/// `first.result.WarTick != 0` 的落盘门（0=unset 哨兵，卡 `openmir2-negativetick-family-fix`）。
+///
+/// 字面臂 `add_war_guild` 只在「本会已在战」命中既有条目时返回非 0 `war_tick`（= `now_tick`）；
+/// 负 tick 域下 `war_tick` 为负，`> 0` 会把「已战」误判成「未战」⇒ 目标会战文件不即时落盘
+/// （≤30s 靠周期保存兜底，与 oracle 修后不对称）。`now_tick == 0`（unset）时 oracle 同样跳过。
+#[must_use]
+fn target_guild_save_due(was_at_war: bool, now_tick: i32) -> bool {
+    was_at_war && now_tick != 0
 }
 
 /// `GuildWarOutcome.events` → 帧（`104`/`42`/`100`；`SS_207` 只落日志）。

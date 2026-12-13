@@ -468,7 +468,7 @@ pub fn is_attack_target_base(attacker: &impl PvpView, target: &impl PvpView) -> 
 ///
 /// - `attacker_guild` = 攻方 `MyGuild`（`None` ⇔ oracle `MyGuild == null`）；
 /// - `target_guild` = 目标行会（`None` ⇔ 目标无行会 / 不在行会名册）；
-/// - `guild_war_area` = oracle `PlayObject.GuildWarArea`（`PlayObject.Base.cs:3529-3546` 的
+/// - `guild_war_area` = oracle `PlayObject.GuildWarArea`（`PlayObject.Base.cs:3531-3548` 的
 ///   `GetGuildRelation` 早段：双方都有行会、都不在安全区、攻方 `GuildWarList.Count > 0` ⇒ `true`）；
 /// - `attacker_allies` = 攻方行会的 `GuildAllList`（`GuildInfo.IsAllyGuild` 的查表源）。
 ///

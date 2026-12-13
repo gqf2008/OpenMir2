@@ -566,7 +566,7 @@ namespace M2Server.Player
                     }
                 }
             }
-            if (Envir.Flag.boDECHP && (HUtil32.GetTickCount() - DecHpTick) > (Envir.Flag.nDECHPTIME * 1000))
+            if (Envir.Flag.boDECHP && TickGate.ElapsedBeyond(HUtil32.GetTickCount(), DecHpTick, Envir.Flag.nDECHPTIME * 1000))
             {
                 DecHpTick = HUtil32.GetTickCount();
                 if (WAbil.HP > Envir.Flag.nDECHPPOINT)
@@ -579,7 +579,7 @@ namespace M2Server.Player
                 }
                 HealthSpellChanged();
             }
-            if (Envir.Flag.boINCHP && (HUtil32.GetTickCount() - IncHpTick) > (Envir.Flag.nINCHPTIME * 1000))
+            if (Envir.Flag.boINCHP && TickGate.ElapsedBeyond(HUtil32.GetTickCount(), IncHpTick, Envir.Flag.nINCHPTIME * 1000))
             {
                 IncHpTick = HUtil32.GetTickCount();
                 if (WAbil.HP + Envir.Flag.nDECHPPOINT < WAbil.MaxHP)
@@ -750,7 +750,7 @@ namespace M2Server.Player
                 {
                     if (((LastHiter == null) || LastHiter.Race == ActorRace.Play && !((IPlayerActor)LastHiter).UnRevival))
                     {
-                        if (Race == ActorRace.Play && Revival && ((HUtil32.GetTickCount() - RevivalTick) > SystemShare.Config.RevivalTime))
+                        if (Race == ActorRace.Play && Revival && TickGate.ElapsedBeyond(HUtil32.GetTickCount(), RevivalTick, SystemShare.Config.RevivalTime))
                         {
                             RevivalTick = HUtil32.GetTickCount();
                             ItemDamageRevivalRing();
@@ -782,7 +782,7 @@ namespace M2Server.Player
                     ClientQueryUserName(processMsg.nParam1, processMsg.nParam2, processMsg.nParam3);
                     break;
                 case Messages.CM_QUERYBAGITEMS: //僵尸攻击：不断刷新包裹发送大量数据，导致网络阻塞
-                    if ((HUtil32.GetTickCount() - QueryBagItemsTick) > 30 * 1000)
+                    if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), QueryBagItemsTick, 30 * 1000))
                     {
                         QueryBagItemsTick = HUtil32.GetTickCount();
                         ClientQueryBagItems();

@@ -1408,7 +1408,7 @@ pub struct EnterWorldInputs {
     /// **G4**：踢人子支（`Abil.Level > TryModeLevel`）⇒ 槽 15/16 + emergency
     /// （oracle **无 return**，登录序走完——与 G3 同机制）。
     pub try_mode_kick: bool,
-    /// **G5**：禁登名单命中支（IP/账号/人物三选一，`PlayObject.Base.cs:3390-3402`）。
+    /// **G5**：禁登名单命中支（IP/账号/人物三选一，`PlayObject.Base.cs:3392-3404`）。
     /// oracle 命中 ⇒ 一条红（槽 17/18/19）+ emergency + `return` 截断（`:1435`）；
     /// **生产恒 `None`**（`GetDeny*` 比较体被注释 ⇒ 恒不命中——BUG-REPLICA 死结构）。
     pub deny_logon_hit: Option<crate::enter::DenyLogonHit>,

@@ -1161,7 +1161,7 @@ fn send_my_magic(a: &AbilityInputs<'_>) -> Option<(u16, Vec<u8>)> {
 ///
 /// 返回本步产生的 WRN 文案（调用方逐条 `glog!`，不静默）。
 #[must_use]
-/// **G5 禁登名单命中形态**（`PlayObject.Base.cs:3390-3402` 的 if/else-if 互斥三支）。
+/// **G5 禁登名单命中形态**（`PlayObject.Base.cs:3392-3404` 的 if/else-if 互斥三支）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DenyLogonHit {
     IpAddr,
@@ -1177,7 +1177,7 @@ pub struct DenyLogonLists {
     pub chr_name: Vec<String>,
 }
 
-/// **G5 禁登判定**（oracle `PlayObject.Base.cs:3387-3405` 的 `CheckDenyLogon` +
+/// **G5 禁登判定**（oracle `PlayObject.Base.cs:3389-3407` 的 `CheckDenyLogon` +
 /// `M2Share.GetDeny*`；BUG-REPLICA **死结构 1:1**）。
 ///
 /// oracle 现状：三个 `GetDeny*` 的**命中比较体全部被注释**（`M2Share.cs:1570-1577/

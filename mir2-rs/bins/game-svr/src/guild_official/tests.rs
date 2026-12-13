@@ -782,3 +782,20 @@ fn war_events_two_ref_show_name_same_member_share_cache_window() {
     assert_eq!(per.get(&904), Some(&1), "|Δ|=12 只收首份");
     assert_eq!(per.get(&905), None, "+13 零帧");
 }
+
+/// 负 TickCount 族（卡 `openmir2-negativetick-family-fix`）：目标会战文件落盘门必须把负
+/// `war_tick` 当「已战」，只把 0 当 unset；`> 0` 残留在负域会漏写（≤30s 不对称）。
+#[test]
+fn war_target_save_due_treats_negative_now_as_at_war() {
+    const NEG: i32 = -1_143_801_328;
+    assert!(
+        super::target_guild_save_due(true, NEG),
+        "负 tick 已战 ⇒ 当刻落盘"
+    );
+    assert!(super::target_guild_save_due(true, 500));
+    assert!(
+        !super::target_guild_save_due(true, 0),
+        "now=0 = unset ⇒ 不落盘"
+    );
+    assert!(!super::target_guild_save_due(false, NEG), "未战 ⇒ 不落盘");
+}

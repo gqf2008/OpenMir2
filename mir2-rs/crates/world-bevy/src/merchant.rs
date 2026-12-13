@@ -1726,7 +1726,8 @@ fn refill_goods_impl<A: crate::entity::EntityAccess>(
         else {
             break;
         };
-        if (now - refill_tick) > i64::from(refill_time) * 60 * 1000 {
+        // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：负注入钟下首放。
+        if refill_tick == 0 || (now - refill_tick) > i64::from(refill_time) * 60 * 1000 {
             if let Some(e) = access.get_mut(actor_id) {
                 if let Some(st) = e.merchant_state.merchant.as_mut() {
                     st.refill_goods[i].refill_tick = now;

@@ -652,7 +652,7 @@ namespace M2Server.Player
 
         private bool AllowFireHitSkill()
         {
-            if (HUtil32.GetTickCount() - LatestFireHitTick > 10 * 1000)
+            if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), LatestFireHitTick, 10 * 1000))
             {
                 LatestFireHitTick = HUtil32.GetTickCount();
                 FireHitSkill = true;
@@ -682,7 +682,7 @@ namespace M2Server.Player
             {
                 return;
             }
-            if (HUtil32.GetTickCount() - ClickNpcTime > SystemShare.Config.ClickNpcTime)
+            if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), ClickNpcTime, SystemShare.Config.ClickNpcTime))
             {
                 ClickNpcTime = HUtil32.GetTickCount();
                 INormNpc normNpc = SystemShare.WorldEngine.FindMerchant(actorId) ?? SystemShare.WorldEngine.FindNpc(actorId);
@@ -3366,7 +3366,9 @@ namespace M2Server.Player
             }
             bool boReQuestOk = false;
             WarGuild warGuild = MyGuild.AddWarGuild(guild);
-            if (warGuild.WarTick > 0)
+            // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：负 tick 域下开战写入为负，
+            // `> 0` 会把「已开战」误判成「未开战」，对向 AddWarGuild 整段跳过 ⇒ 掌门申请静默失败。
+            if (warGuild.WarTick != 0)
             {
                 if (guild.AddWarGuild(MyGuild).Guild != null)
                 {

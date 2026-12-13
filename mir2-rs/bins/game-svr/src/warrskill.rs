@@ -313,7 +313,10 @@ pub(crate) fn run(
         //   `AllowFireHitSkill()`（`PlayObject.Base.cs:653-664`）：10s 门内 ⇒ 红字、false；
         //   否则刷 tick + `FireHitSkill = true` + 绿字、true。true 支再按 MP 扣减 + 53 + `+FIR`。
         Arm::Firesword => {
-            let allowed = if now - sg.magic.latest_fire_hit_tick > 10 * 1000 {
+            // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：负注入钟下首放。
+            let allowed = if sg.magic.latest_fire_hit_tick == 0
+                || now - sg.magic.latest_fire_hit_tick > 10 * 1000
+            {
                 sg.magic.latest_fire_hit_tick = now;
                 sg.magic.fire_hit_skill = true;
                 // ② 会话 → 实体投影（卡 `openmir2-attack-battle-state`）：世界的到期阶段读实体那份
@@ -373,7 +376,8 @@ pub(crate) fn run(
         // 帧序：按执行序入 `SpellFrameBuf`，flush 按 per-收件人 .NET 四叉堆出队序还原
         // oracle `MsgQueue` 序（golden `warr-27-true.json` 的 `Sent` 逐帧一致）。
         Arm::Moteebo => {
-            if now - sg.magic.do_motaebo_tick <= 3 * 1000 {
+            // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：负注入钟下首放。
+            if sg.magic.do_motaebo_tick != 0 && now - sg.magic.do_motaebo_tick <= 3 * 1000 {
                 return true;
             }
             sg.magic.do_motaebo_tick = now;

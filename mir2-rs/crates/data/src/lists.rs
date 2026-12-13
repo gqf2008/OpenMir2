@@ -7,7 +7,7 @@
 //! | --- | --- | --- | --- |
 //! | `Envir/ItemNameList.txt` | `CustomItemSystem.LoadCustomItemName`（`src/M2Server/Items/CustomItemSystem.cs:80-112`） | `GameApp.cs:166` | `CustomItemSystem.GetItemName`（`:119-125`）→ 商人改名 `Merchant.cs:1785-1797` |
 //! | `Envir/DisableSendMsgList.txt` | `M2Share.LoadDisableSendMsgList`（`src/M2Server/M2Share.cs:1355-1374`，**函数体整段注释**） | `GameApp.cs:167` | `PlayObject.cs:1448`（`FilterSendMsg`，getter 亦注释） |
-//! | `Envir/DenyChrNameList.txt` | `M2Share.LoadDenyChrNameList`（`M2Share.cs:1626-1652`，**函数体整段注释**） | `GameApp.cs:108` | `PlayObject.Base.cs:3400`（拒登，getter 亦注释） |
+//! | `Envir/DenyChrNameList.txt` | `M2Share.LoadDenyChrNameList`（`M2Share.cs:1626-1652`，**函数体整段注释**） | `GameApp.cs:108` | `PlayObject.Base.cs:3402`（拒登，getter 亦注释） |
 //! | `Envir/GameLogItemNameList.txt` | `M2Share.LoadGameLogItemNameList`（`M2Share.cs:1512-1536`） | `GameApp.cs:105` | `MySqlDB.cs:87-90`（`GameLogGold`/`GameLogGameGold`/`GameLogGamePoint`） |
 //! | `Envir/AdminList.txt` | `LocalDb.LoadAdminList`（`src/GameSrv/DB/LocalDB.cs:16-97`） | `GameApp.cs:209` | `WorldServer.GetHumPermission`（`src/GameSrv/Word/WorldServer.cs:1150-1166`）GM 判定 |
 //! | `Envir/Robot.txt` | `RobotManage.LoadRobot`（`src/GameSrv/Robots/RobotManage.cs:21-54`） | `GameApp.cs:58`（`new RobotManage()`） | `AutoBot` 脚本宿主（未移植） |
@@ -241,7 +241,7 @@ pub fn load_deny_chr_name_list_file(_path: &Path) -> bool {
 
 /// oracle `GetDenyChrNameList`（`M2Share.cs:1654-1666`）：**函数体整段注释**，恒 `false`。
 ///
-/// 消费点 `PlayObject.Base.cs:3399-3404`（拒登）⇒ oracle 从不因该名单拒登。照搬（BUG-REPLICA）。
+/// 消费点 `PlayObject.Base.cs:3401-3406`（拒登）⇒ oracle 从不因该名单拒登。照搬（BUG-REPLICA）。
 #[must_use]
 pub fn get_deny_chr_name_list(_chr_name: &str) -> bool {
     false

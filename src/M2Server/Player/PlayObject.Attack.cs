@@ -1186,7 +1186,7 @@ namespace M2Server.Player
                     break;
                 case MagicConst.SKILL_MOOTEBO:
                     result = true;
-                    if ((HUtil32.GetTickCount() - DoMotaeboTick) > 3 * 1000)
+                    if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), DoMotaeboTick, 3 * 1000))
                     {
                         DoMotaeboTick = HUtil32.GetTickCount();
                         Dir = (byte)nTargetX;

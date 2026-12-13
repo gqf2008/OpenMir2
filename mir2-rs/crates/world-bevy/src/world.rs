@@ -1712,7 +1712,7 @@ pub struct SimState {
     pub guild_allies: Vec<(crate::castle::GuildId, Vec<crate::castle::GuildId>)>,
     /// **卡 `small-parity-1`（G1 §1 #2）**：`GuildInfo.GuildWarList` 的等价物
     /// （行会 → 交战中行会表）。oracle `PlayObject.GuildWarArea` 由
-    /// `GetGuildRelation`（`PlayObject.Base.cs:3529-3546`）按「攻方 `GuildWarList.Count > 0`」置位。
+    /// `GetGuildRelation`（`PlayObject.Base.cs:3531-3548`）按「攻方 `GuildWarList.Count > 0`」置位。
     ///
     /// 与 [`Self::guild_allies`] 同口径：写侧 = 行会接线车道（`set_guild_wars`），缺省空
     /// ⇔ 现网无行会战数据；空表时 `HAM_GUILD` 只做同会剔除，不剔除盟友。
@@ -6029,7 +6029,7 @@ impl World {
         Self::inc_pk_point_impl(&mut self.entities, id, n_point, level_colors)
     }
 
-    /// `GetGuildRelation`（`PlayObject.Base.cs:3529-3559`）：互宣战 = 2 / 同行会 = 1 /
+    /// `GetGuildRelation`（`PlayObject.Base.cs:3531-3561`）：互宣战 = 2 / 同行会 = 1 /
     /// 互相结盟 = 3 / 其余 0。
     ///
     /// 门序照 oracle：任一**无行会**的判定在调用方（`guild_warkill_impl`）；本函数假定两者
@@ -6060,7 +6060,7 @@ impl World {
                 .find(|(g, _)| *g == guild)
                 .map(|(_, wars)| wars.as_slice())
         };
-        // `play.MyGuild.GuildWarList.Count <= 0`（`PlayObject.Base.cs:3541`）：
+        // `play.MyGuild.GuildWarList.Count <= 0`（`PlayObject.Base.cs:3543`）：
         // 查询方自己的表必须存在且非空。
         if !war_list(play_guild).is_some_and(|wars| !wars.is_empty()) {
             return 0;
@@ -8357,7 +8357,7 @@ impl World {
     /// 整值门）读**同一张** [`SimState::guild_wars`]（行会 → 交战表，单向语义），本函数产出
     /// `GuildWarArea` 快照与盟友表；跨卡未合并实现，口径互指（重构留后续）。
     ///
-    /// `GuildWarArea` 按 `GetGuildRelation`（`PlayObject.Base.cs:3529-3546`）早段复刻：
+    /// `GuildWarArea` 按 `GetGuildRelation`（`PlayObject.Base.cs:3531-3548`）早段复刻：
     /// 双方都有行会 + 都不在安全区（`InSafeArea()`，本仓读实体安全区位）+ 攻方
     /// `GuildWarList.Count > 0`。三个输入当前都由行会/安全区接线车道写入，缺省空 ⇒ false。
     #[must_use]
@@ -9465,7 +9465,7 @@ impl World {
 
     /// 设置某张地图的 `Envir.Flag.SafeArea`（无参 `InSafeZone()` 的真值源）。越界 `map_id`
     /// 静默忽略。幂等。消费方：主击保护 / 22 火墙（卡 `openmir2-safe-zone-flag-writepoint`）、
-    /// `GetGuildRelation`（`PlayObject.Base.cs:3529`）安全区门；卡 openmir2-pk-settlement。
+    /// `GetGuildRelation`（`PlayObject.Base.cs:3531`）安全区门；卡 openmir2-pk-settlement。
     ///
     /// **运行时翻转**：oracle 的 `InSafeZone()` 每次读**当前**地图旗标（脚本 `SETMAPMODE SAFE`
     /// 可翻转）⇒ 这里除写地图值外，还把该图上所有活实体的 `Flags.in_safe_zone` 重同步。
@@ -23989,7 +23989,7 @@ mod weapon_durability_tests {
     }
 
     /// S7 冲突解法条件 3：`GetGuildRelation` 在五种情形下与 oracle
-    /// `PlayObject.Base.cs:3529-3546` 对齐，且**单向宣战非对称**（`IsWarGuild` 只读查询方
+    /// `PlayObject.Base.cs:3531-3548` 对齐，且**单向宣战非对称**（`IsWarGuild` 只读查询方
     /// 自己的 `GuildWarList`；`GuildWarArea` 也随之可异）。
     ///
     /// 牙：把 `at_war` 对称化、或把「`GuildWarList.Count <= 0 ⇒ 0`」门改回「表存在即可」、
