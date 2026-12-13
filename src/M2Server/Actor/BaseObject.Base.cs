@@ -111,7 +111,7 @@ namespace M2Server.Actor
             // 清理目标对象
             if (TargetCret != null)//fix 目标对象走远后还会攻击人物(人物的攻击目标没清除)
             {
-                if (((HUtil32.GetTickCount() - TargetFocusTick) > 30000) || TargetCret.Death || TargetCret.Ghost || (TargetCret.Envir != Envir) || (Math.Abs(TargetCret.CurrX - CurrX) > 15) || (Math.Abs(TargetCret.CurrY - CurrY) > 15))
+                if (MonsterTickGate.TargetFocusExpired(TargetFocusTick, 30000) || TargetCret.Death || TargetCret.Ghost || (TargetCret.Envir != Envir) || (Math.Abs(TargetCret.CurrX - CurrX) > 15) || (Math.Abs(TargetCret.CurrY - CurrY) > 15))
                 {
                     ClearTargetCreat(TargetCret);
                 }
@@ -216,7 +216,7 @@ namespace M2Server.Actor
                     }
                 }
             }
-            if (ShowHp && ((HUtil32.GetTickCount() - ShowHpTick) > ShowHpInterval))
+            if (ShowHp && MonsterTickGate.ShowHpExpired(ShowHpTick, ShowHpInterval))
             {
                 BreakOpenHealth();
             }
