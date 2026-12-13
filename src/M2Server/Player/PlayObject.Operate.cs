@@ -266,7 +266,7 @@ namespace M2Server.Player
                 // 折分物品名称(信件物品的名称后面加了使用次数)
                 HUtil32.GetValidStr3(sItemName, ref sItemName, ' ');
             }
-            if ((HUtil32.GetTickCount() - DealLastTick) > 3000)
+            if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), DealLastTick, 3000))
             {
                 for (int i = 0; i < ItemList.Count; i++)
                 {
@@ -919,7 +919,7 @@ namespace M2Server.Player
             {
                 return;
             }
-            if ((HUtil32.GetTickCount() - DealLastTick) < SystemShare.Config.TryDealTime)
+            if (TickGate.WithinInterval(HUtil32.GetTickCount(), DealLastTick, SystemShare.Config.TryDealTime))
             {
                 SendMsg(SystemShare.ManageNPC, Messages.RM_MENU_OK, 0, ActorId, 0, 0, MessageSettings.PleaseTryDealLaterMsg);
                 return;
@@ -1089,7 +1089,7 @@ namespace M2Server.Player
             {
                 return;
             }
-            if (((HUtil32.GetTickCount() - DealLastTick) < SystemShare.Config.DealOKTime) || ((HUtil32.GetTickCount() - DealCreat.DealLastTick) < SystemShare.Config.DealOKTime))
+            if (TickGate.WithinInterval(HUtil32.GetTickCount(), DealLastTick, SystemShare.Config.DealOKTime) || TickGate.WithinInterval(HUtil32.GetTickCount(), DealCreat.DealLastTick, SystemShare.Config.DealOKTime))
             {
                 SysMsg(MessageSettings.DealOKTooFast, MsgColor.Red, MsgType.Hint);
                 DealCancel();
