@@ -2306,7 +2306,7 @@ namespace ScriptSystem.Processings
         private void ActionOfQueryBagItems(INormNpc normNpc, IPlayerActor playerActor, QuestActionInfo questActionInfo, ref bool Success)
         {
             Success = true;
-            if ((HUtil32.GetTickCount() - playerActor.QueryBagItemsTick) > SystemShare.Config.QueryBagItemsTick)
+            if (TickGate.ElapsedBeyond(HUtil32.GetTickCount(), playerActor.QueryBagItemsTick, SystemShare.Config.QueryBagItemsTick))
             {
                 playerActor.QueryBagItemsTick = HUtil32.GetTickCount();
                 playerActor.ClientQueryBagItems();
