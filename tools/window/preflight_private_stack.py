@@ -1635,6 +1635,348 @@ def selftest():
     return 0
 
 
+# ---------------------------------------------------------------------------
+# 卡 `openmir2-window-symbol-pairing-gate`：DLL/PDB 符号配对门（`--symbol-pairs`）。
+#
+# 事故背景：私有根里 M2Server.dll 与 diag 构建的 PDB 混配时，hook 的
+# `StackTrace(2, true)` 只能取到 `@:0`（C# 站点 0 行），窗口证据只能判 INCOMPLETE。
+# 本门只读 PE/PDB 头：DLL 的 CodeView(type=2, RSDS) GUID 必须等于邻近
+# Portable PDB（BSJB）#Pdb 流前 16 字节。纯标准库、只读、不起栈、不占端口。
+#
+# 退出码：0 = PASS；2 = MISMATCH（读到配对但 GUID 不等）；3 = INCOMPLETE
+# （缺树/缺 DLL/缺 PDB/不可读/非 RSDS/空选择）。MISMATCH 优先于 INCOMPLETE。
+# ---------------------------------------------------------------------------
+
+SYMBOL_TREES = ("M2GameSvr", "M2GameSvr-hook")
+SYMBOL_DLLS = ("M2Server.dll", "GameSrv.dll")
+
+
+def _u16(buf, off):
+    if off < 0 or off + 2 > len(buf):
+        raise ValueError("读 u16 越界")
+    return int.from_bytes(buf[off:off + 2], "little")
+
+
+def _u32(buf, off):
+    if off < 0 or off + 4 > len(buf):
+        raise ValueError("读 u32 越界")
+    return int.from_bytes(buf[off:off + 4], "little")
+
+
+def _pe_sections(buf, opt_off, opt_size, num_sections):
+    sec_off = opt_off + opt_size
+    out = []
+    for i in range(num_sections):
+        b = sec_off + i * 40
+        if b + 40 > len(buf):
+            raise ValueError("节表越界")
+        out.append({
+            "vsize": _u32(buf, b + 8),
+            "va": _u32(buf, b + 12),
+            "raw_size": _u32(buf, b + 16),
+            "raw_ptr": _u32(buf, b + 20),
+        })
+    return out
+
+
+def _rva_to_offset(rva, sections):
+    for sec in sections:
+        span = max(sec["vsize"], sec["raw_size"])
+        if sec["va"] <= rva < sec["va"] + span:
+            return sec["raw_ptr"] + (rva - sec["va"])
+    return None
+
+
+def _parse_pe_codeview(buf):
+    """返回 DLL 调试目录里 CodeView 记录的 GUID / age / PDB 路径。"""
+    if len(buf) < 0x40 or buf[:2] != b"MZ":
+        raise ValueError("不是 PE（缺 MZ）")
+    pe_off = _u32(buf, 0x3C)
+    if buf[pe_off:pe_off + 4] != b"PE\0\0":
+        raise ValueError("不是 PE（缺 PE 签名）")
+    num_sections = _u16(buf, pe_off + 6)
+    opt_size = _u16(buf, pe_off + 20)
+    opt_off = pe_off + 24
+    magic = _u16(buf, opt_off)
+    if magic == 0x10B:
+        data_dir = opt_off + 96
+    elif magic == 0x20B:
+        data_dir = opt_off + 112
+    else:
+        raise ValueError("未知 OptionalHeader Magic 0x%04X" % magic)
+    dbg_rva = _u32(buf, data_dir + 6 * 8)
+    dbg_size = _u32(buf, data_dir + 6 * 8 + 4)
+    if dbg_rva == 0 or dbg_size == 0:
+        raise ValueError("无调试目录")
+    sections = _pe_sections(buf, opt_off, opt_size, num_sections)
+    dbg_off = _rva_to_offset(dbg_rva, sections)
+    if dbg_off is None:
+        raise ValueError("调试目录 RVA 未映射")
+    for i in range(dbg_size // 28):
+        b = dbg_off + i * 28
+        if b + 28 > len(buf):
+            raise ValueError("调试目录项越界")
+        typ = _u32(buf, b + 12)
+        if typ != 2:  # IMAGE_DEBUG_TYPE_CODEVIEW
+            continue
+        size = _u32(buf, b + 16)
+        rva = _u32(buf, b + 20)
+        raw = _u32(buf, b + 24)
+        data_off = raw if raw else _rva_to_offset(rva, sections)
+        if not data_off or data_off + size > len(buf):
+            raise ValueError("CodeView 数据越界")
+        data = buf[data_off:data_off + size]
+        if data[:4] != b"RSDS":
+            raise ValueError("CodeView 记录不是 RSDS")
+        if len(data) < 24:
+            raise ValueError("RSDS 记录过短")
+        pdb_path = data[24:].split(b"\0", 1)[0].decode("utf-8", "replace")
+        return {"guid": data[4:20], "age": _u32(data, 20), "pdb_path": pdb_path}
+    raise ValueError("无 CodeView 调试项")
+
+
+def _parse_portable_pdb(buf):
+    """返回 Portable PDB（BSJB）的 #Pdb 流前 16 字节与 stamp。"""
+    if len(buf) < 20 or buf[:4] != b"BSJB":
+        raise ValueError("不是 Portable PDB（缺 BSJB）")
+    ver_len = _u32(buf, 12)
+    pos = 16 + ver_len
+    if pos + 4 > len(buf):
+        raise ValueError("PDB 头过短")
+    stream_count = _u16(buf, pos + 2)
+    pos += 4
+    for _ in range(stream_count):
+        if pos + 8 > len(buf):
+            raise ValueError("PDB 流头越界")
+        off = _u32(buf, pos)
+        size = _u32(buf, pos + 4)
+        name_area = buf[pos + 8:pos + 8 + 32]
+        name = name_area.split(b"\0", 1)[0]
+        name_len = len(name) + 1
+        pos += 8 + ((name_len + 3) // 4) * 4
+        if name == b"#Pdb":
+            if size < 20 or off + size > len(buf):
+                raise ValueError("#Pdb 流过短/越界")
+            return {"id": buf[off:off + 16], "stamp": _u32(buf, off + 16)}
+    raise ValueError("无 #Pdb 流")
+
+
+def _check_symbol_pair(root, tree, dll_name):
+    rec = {
+        "tree": tree,
+        "dll": dll_name,
+        "path": os.path.join(root, tree, dll_name).replace(chr(92), "/"),
+        "pdb": None,
+        "guid": None,
+        "pdb_id": None,
+        "status": "",
+        "detail": "",
+    }
+    if not os.path.isdir(os.path.join(root, tree)):
+        rec.update(status="INCOMPLETE", detail="树目录缺失")
+        return rec
+    dll_path = os.path.join(root, tree, dll_name)
+    if not os.path.isfile(dll_path):
+        rec.update(status="INCOMPLETE", detail="DLL 缺失")
+        return rec
+    try:
+        with open(dll_path, "rb") as f:
+            dll = f.read()
+    except OSError as ex:
+        rec.update(status="INCOMPLETE", detail="DLL 不可读：%s" % ex)
+        return rec
+    try:
+        cv = _parse_pe_codeview(dll)
+    except ValueError as ex:
+        rec.update(status="INCOMPLETE", detail="DLL 调试目录：%s" % ex)
+        return rec
+    rec["guid"] = cv["guid"].hex()
+    pdb_path = os.path.splitext(dll_path)[0] + ".pdb"
+    rec["pdb"] = pdb_path.replace(chr(92), "/")
+    if not os.path.isfile(pdb_path):
+        rec.update(status="INCOMPLETE", detail="邻近 PDB 缺失")
+        return rec
+    try:
+        with open(pdb_path, "rb") as f:
+            pdb = f.read()
+    except OSError as ex:
+        rec.update(status="INCOMPLETE", detail="PDB 不可读：%s" % ex)
+        return rec
+    try:
+        pdb_rec = _parse_portable_pdb(pdb)
+    except ValueError as ex:
+        rec.update(status="INCOMPLETE", detail="PDB 头：%s" % ex)
+        return rec
+    rec["pdb_id"] = pdb_rec["id"].hex()
+    if cv["guid"] != pdb_rec["id"]:
+        rec.update(status="MISMATCH", detail="DLL GUID != PDB #Pdb 前 16B")
+    else:
+        rec.update(status="MATCH")
+    return rec
+
+
+def collect_symbol_pairs(root):
+    """对 root 的两树 × 两个 DLL 逐对判定，返回 {rc,result,pairs}。"""
+    pairs = [_check_symbol_pair(root, t, d) for t in SYMBOL_TREES for d in SYMBOL_DLLS]
+    n_match = sum(1 for p in pairs if p["status"] == "MATCH")
+    n_mismatch = sum(1 for p in pairs if p["status"] == "MISMATCH")
+    n_incomplete = sum(1 for p in pairs if p["status"] == "INCOMPLETE")
+    if n_mismatch:
+        result, rc = "MISMATCH", 2
+    elif n_incomplete or n_match == 0:
+        result, rc = "INCOMPLETE", 3
+    else:
+        result, rc = "PASS", 0
+    return {
+        "rc": rc,
+        "result": result,
+        "root": root.replace(chr(92), "/"),
+        "pairs": pairs,
+        "summary": {
+            "match": n_match,
+            "mismatch": n_mismatch,
+            "incomplete": n_incomplete,
+        },
+    }
+
+
+def run_symbol_pairs(root, json_out=None):
+    report = collect_symbol_pairs(root)
+    for p in report["pairs"]:
+        extra = []
+        if p["guid"]:
+            extra.append("guid=%s" % p["guid"])
+        if p["pdb_id"]:
+            extra.append("pdb_id=%s" % p["pdb_id"])
+        if p["detail"]:
+            extra.append("detail=%s" % p["detail"])
+        print("SYMBOL_PAIRS tree=%s dll=%s status=%s%s" % (
+            p["tree"], p["dll"], p["status"],
+            (" " + " ".join(extra)) if extra else ""))
+    s = report["summary"]
+    print("SYMBOL_PAIRS SUMMARY match=%d mismatch=%d incomplete=%d pairs=%d" % (
+        s["match"], s["mismatch"], s["incomplete"], len(report["pairs"])))
+    print("SYMBOL_PAIRS %s pairs=%d" % (report["result"], len(report["pairs"])))
+    if json_out:
+        out_dir = os.path.dirname(os.path.abspath(json_out))
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(json_out, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    return report["rc"]
+
+
+# --- 自造最小字节夹具：PE 调试目录 + Portable PDB 头（不依赖任何真实构建件） ---
+
+def _h16(value):
+    return value.to_bytes(2, "little")
+
+
+def _h32(value):
+    return value.to_bytes(4, "little")
+
+
+def _put16(buf, off, value):
+    buf[off:off + 2] = _h16(value)
+
+
+def _put32(buf, off, value):
+    buf[off:off + 4] = _h32(value)
+
+
+def _fixture_pe(guid, sig=b"RSDS", pdb_name="fixture.pdb"):
+    """最小 PE32：一个节 + 调试目录一项 CodeView（RSDS/NB10）。"""
+    buf = bytearray(0x400)
+    buf[0:2] = b"MZ"
+    _put32(buf, 0x3C, 0x40)
+    buf[0x40:0x44] = b"PE\0\0"
+    _put16(buf, 0x40 + 6, 1)       # NumberOfSections
+    _put16(buf, 0x40 + 20, 0xE0)   # SizeOfOptionalHeader
+    opt = 0x40 + 24
+    _put16(buf, opt, 0x10B)        # PE32
+    dd = opt + 96                   # DataDirectory
+    _put32(buf, dd + 6 * 8, 0x1000)  # Debug RVA
+    _put32(buf, dd + 6 * 8 + 4, 28)  # Debug Size
+    sec = opt + 0xE0
+    _put32(buf, sec + 8, 0x400)    # VirtualSize
+    _put32(buf, sec + 12, 0x1000)  # VirtualAddress
+    _put32(buf, sec + 16, 0x400)   # SizeOfRawData
+    _put32(buf, sec + 20, 0x200)   # PointerToRawData
+    dbg = 0x200
+    data = sig + guid + _h32(1) + pdb_name.encode("ascii") + b"\0"
+    if 0x21C + len(data) > len(buf):
+        raise ValueError("夹具 CodeView 数据过大")
+    _put32(buf, dbg + 12, 2)        # IMAGE_DEBUG_TYPE_CODEVIEW
+    _put32(buf, dbg + 16, len(data))
+    _put32(buf, dbg + 20, 0x101C)   # AddressOfRawData
+    _put32(buf, dbg + 24, 0x21C)    # PointerToRawData
+    buf[0x21C:0x21C + len(data)] = data
+    return bytes(buf)
+
+
+def _fixture_pdb(pdb_id, stamp=0):
+    """最小 Portable PDB：BSJB 头 + 单条 #Pdb 流（id = 16B GUID + 4B stamp）。"""
+    ver = b"PDB v1.0\0\0\0\0"
+    header = (b"BSJB" + _h16(1) + _h16(1) + _h32(0) + _h32(len(ver)) + ver
+              + _h16(0) + _h16(1))
+    name = b"#Pdb\0"
+    padded = name + b"\0" * ((4 - len(name) % 4) % 4)
+    data_off = len(header) + 8 + len(padded)
+    stream = _h32(data_off) + _h32(20) + padded
+    return header + stream + b"\0" * (data_off - len(header) - len(stream)) + pdb_id + _h32(stamp)
+
+
+def _write_fixture_pair(root, tree, dll, dll_bytes, pdb_bytes):
+    d = os.path.join(root, tree)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, dll), "wb") as f:
+        f.write(dll_bytes)
+    if pdb_bytes is not None:
+        with open(os.path.join(d, os.path.splitext(dll)[0] + ".pdb"), "wb") as f:
+            f.write(pdb_bytes)
+
+
+def _fixture_root(root, variant):
+    guid = bytes(range(16))
+    for tree in SYMBOL_TREES:
+        for dll in SYMBOL_DLLS:
+            sig = b"RSDS"
+            pdb_id = guid
+            write_pdb = True
+            if variant == "mismatch" and tree == "M2GameSvr" and dll == "M2Server.dll":
+                pdb_id = bytes(reversed(range(16)))
+            if variant == "no_pdb" and tree == "M2GameSvr-hook" and dll == "GameSrv.dll":
+                write_pdb = False
+            if variant == "non_rsds" and tree == "M2GameSvr" and dll == "M2Server.dll":
+                sig = b"NB10"
+            _write_fixture_pair(
+                root, tree, dll,
+                _fixture_pe(guid, sig, os.path.splitext(dll)[0] + ".pdb"),
+                _fixture_pdb(pdb_id) if write_pdb else None)
+
+
+def symbol_pairs_selftest():
+    """离线牙：MATCH/MISMATCH/无 PDB/非 RSDS/空选择。全部临时夹具。"""
+    cases = (("match", 0), ("mismatch", 2), ("no_pdb", 3), ("non_rsds", 3), ("empty", 3))
+    fails = 0
+    with tempfile.TemporaryDirectory(prefix="wsym-selftest-") as tmp:
+        for name, expect in cases:
+            root = os.path.join(tmp, name)
+            os.makedirs(root, exist_ok=True)
+            if name != "empty":
+                _fixture_root(root, name)
+            rep = collect_symbol_pairs(root)
+            ok = rep["rc"] == expect
+            if not ok:
+                fails += 1
+            print("SYMBOL_SELFTEST case=%s expect=%d got=%d status=%s" % (
+                name, expect, rep["rc"], "PASS" if ok else "FAIL"))
+    print("SYMBOL_SELFTEST SUMMARY pass=%d fail=%d" % (len(cases) - fails, fails))
+    print("SYMBOL_SELFTEST RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
+    return 0 if fails == 0 else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="窗口私有栈前置自检（只读，不起栈/不占端口/不连库）")
@@ -1663,7 +2005,20 @@ def main(argv=None):
     ap.add_argument("--castle-after", default=None, metavar="PATH",
                     help="与 --castle-compare 搭配：把跑后三侧状态写到该文件（含分类注释）")
     ap.add_argument("--selftest", action="store_true", help="离线自测（临时夹具，不碰真私栈）")
+    ap.add_argument("--symbol-pairs", action="store_true",
+                    help="只跑 DLL/PDB 符号配对门（root 下 M2GameSvr/M2GameSvr-hook × "
+                         "M2Server/GameSrv；rc 0=PASS 2=MISMATCH 3=INCOMPLETE）")
+    ap.add_argument("--json-out", default=None,
+                    help="--symbol-pairs 的 JSON 报告输出路径（可选）")
+    ap.add_argument("--symbol-pairs-selftest", action="store_true",
+                    help="离线自测符号配对门（自造最小 PE/PDB 字节夹具）")
     args = ap.parse_args(argv)
+
+    if args.symbol_pairs_selftest:
+        return symbol_pairs_selftest()
+
+    if args.symbol_pairs:
+        return run_symbol_pairs(args.root, args.json_out)
 
     if args.selftest:
         return selftest()
