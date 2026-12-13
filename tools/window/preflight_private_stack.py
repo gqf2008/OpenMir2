@@ -1867,6 +1867,116 @@ def run_symbol_pairs(root, json_out=None):
     return report["rc"]
 
 
+# --- 自造最小字节夹具：PE 调试目录 + Portable PDB 头（不依赖任何真实构建件） ---
+
+def _h16(value):
+    return value.to_bytes(2, "little")
+
+
+def _h32(value):
+    return value.to_bytes(4, "little")
+
+
+def _put16(buf, off, value):
+    buf[off:off + 2] = _h16(value)
+
+
+def _put32(buf, off, value):
+    buf[off:off + 4] = _h32(value)
+
+
+def _fixture_pe(guid, sig=b"RSDS", pdb_name="fixture.pdb"):
+    """最小 PE32：一个节 + 调试目录一项 CodeView（RSDS/NB10）。"""
+    buf = bytearray(0x400)
+    buf[0:2] = b"MZ"
+    _put32(buf, 0x3C, 0x40)
+    buf[0x40:0x44] = b"PE\0\0"
+    _put16(buf, 0x40 + 6, 1)       # NumberOfSections
+    _put16(buf, 0x40 + 20, 0xE0)   # SizeOfOptionalHeader
+    opt = 0x40 + 24
+    _put16(buf, opt, 0x10B)        # PE32
+    dd = opt + 96                   # DataDirectory
+    _put32(buf, dd + 6 * 8, 0x1000)  # Debug RVA
+    _put32(buf, dd + 6 * 8 + 4, 28)  # Debug Size
+    sec = opt + 0xE0
+    _put32(buf, sec + 8, 0x400)    # VirtualSize
+    _put32(buf, sec + 12, 0x1000)  # VirtualAddress
+    _put32(buf, sec + 16, 0x400)   # SizeOfRawData
+    _put32(buf, sec + 20, 0x200)   # PointerToRawData
+    dbg = 0x200
+    data = sig + guid + _h32(1) + pdb_name.encode("ascii") + b"\0"
+    if 0x21C + len(data) > len(buf):
+        raise ValueError("夹具 CodeView 数据过大")
+    _put32(buf, dbg + 12, 2)        # IMAGE_DEBUG_TYPE_CODEVIEW
+    _put32(buf, dbg + 16, len(data))
+    _put32(buf, dbg + 20, 0x101C)   # AddressOfRawData
+    _put32(buf, dbg + 24, 0x21C)    # PointerToRawData
+    buf[0x21C:0x21C + len(data)] = data
+    return bytes(buf)
+
+
+def _fixture_pdb(pdb_id, stamp=0):
+    """最小 Portable PDB：BSJB 头 + 单条 #Pdb 流（id = 16B GUID + 4B stamp）。"""
+    ver = b"PDB v1.0\0\0\0\0"
+    header = (b"BSJB" + _h16(1) + _h16(1) + _h32(0) + _h32(len(ver)) + ver
+              + _h16(0) + _h16(1))
+    name = b"#Pdb\0"
+    padded = name + b"\0" * ((4 - len(name) % 4) % 4)
+    data_off = len(header) + 8 + len(padded)
+    stream = _h32(data_off) + _h32(20) + padded
+    return header + stream + b"\0" * (data_off - len(header) - len(stream)) + pdb_id + _h32(stamp)
+
+
+def _write_fixture_pair(root, tree, dll, dll_bytes, pdb_bytes):
+    d = os.path.join(root, tree)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, dll), "wb") as f:
+        f.write(dll_bytes)
+    if pdb_bytes is not None:
+        with open(os.path.join(d, os.path.splitext(dll)[0] + ".pdb"), "wb") as f:
+            f.write(pdb_bytes)
+
+
+def _fixture_root(root, variant):
+    guid = bytes(range(16))
+    for tree in SYMBOL_TREES:
+        for dll in SYMBOL_DLLS:
+            sig = b"RSDS"
+            pdb_id = guid
+            write_pdb = True
+            if variant == "mismatch" and tree == "M2GameSvr" and dll == "M2Server.dll":
+                pdb_id = bytes(reversed(range(16)))
+            if variant == "no_pdb" and tree == "M2GameSvr-hook" and dll == "GameSrv.dll":
+                write_pdb = False
+            if variant == "non_rsds" and tree == "M2GameSvr" and dll == "M2Server.dll":
+                sig = b"NB10"
+            _write_fixture_pair(
+                root, tree, dll,
+                _fixture_pe(guid, sig, os.path.splitext(dll)[0] + ".pdb"),
+                _fixture_pdb(pdb_id) if write_pdb else None)
+
+
+def symbol_pairs_selftest():
+    """离线牙：MATCH/MISMATCH/无 PDB/非 RSDS/空选择。全部临时夹具。"""
+    cases = (("match", 0), ("mismatch", 2), ("no_pdb", 3), ("non_rsds", 3), ("empty", 3))
+    fails = 0
+    with tempfile.TemporaryDirectory(prefix="wsym-selftest-") as tmp:
+        for name, expect in cases:
+            root = os.path.join(tmp, name)
+            os.makedirs(root, exist_ok=True)
+            if name != "empty":
+                _fixture_root(root, name)
+            rep = collect_symbol_pairs(root)
+            ok = rep["rc"] == expect
+            if not ok:
+                fails += 1
+            print("SYMBOL_SELFTEST case=%s expect=%d got=%d status=%s" % (
+                name, expect, rep["rc"], "PASS" if ok else "FAIL"))
+    print("SYMBOL_SELFTEST SUMMARY pass=%d fail=%d" % (len(cases) - fails, fails))
+    print("SYMBOL_SELFTEST RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
+    return 0 if fails == 0 else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="窗口私有栈前置自检（只读，不起栈/不占端口/不连库）")
@@ -1900,7 +2010,12 @@ def main(argv=None):
                          "M2Server/GameSrv；rc 0=PASS 2=MISMATCH 3=INCOMPLETE）")
     ap.add_argument("--json-out", default=None,
                     help="--symbol-pairs 的 JSON 报告输出路径（可选）")
+    ap.add_argument("--symbol-pairs-selftest", action="store_true",
+                    help="离线自测符号配对门（自造最小 PE/PDB 字节夹具）")
     args = ap.parse_args(argv)
+
+    if args.symbol_pairs_selftest:
+        return symbol_pairs_selftest()
 
     if args.symbol_pairs:
         return run_symbol_pairs(args.root, args.json_out)
