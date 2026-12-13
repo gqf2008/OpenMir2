@@ -18,9 +18,11 @@
 #   powershell ... -Seed 42 -RngLog E:/tmp/window/run3/login_only/csharp/rng-stream.tsv
 #   powershell ... -Plan            # 只打印将执行的命令/env，不启动
 #   powershell ... -GateOnly        # 只跑起栈前闸门（C# 戳门：DBSrv 6 + LoginSrv 3），不起任何进程
+#   powershell ... -RequireSymbolPairs  # 可选：起栈前加跑 DLL/PDB 符号配对门（默认关；红 exit 1）
 #   powershell ... -Stop            # 按 pid 文件停掉本栈
 #
-# 退出码：0 = 全部角色端口就绪（或 -Plan/-Stop 成功）；1 = 缺件/构建失败/端口未就绪；2 = 参数错误。
+# 退出码：0 = 全部角色端口就绪（或 -Plan/-Stop 成功）；1 = 缺件/构建失败/端口未就绪/
+#         -RequireSymbolPairs 门红；2 = 参数错误。
 param(
   [string]$Root = '',
   [string]$LogDir = '',
@@ -30,6 +32,7 @@ param(
   [string]$Shadow = '',
   [int]$WaitSeconds = 180,
   [switch]$SkipHookDeploy,
+  [switch]$RequireSymbolPairs,
   [Alias('WhatIf')][switch]$Plan,
   [switch]$GateOnly,
   [switch]$Stop
@@ -149,6 +152,28 @@ if ($rngLogText) {
     Copy-Item -Force $hookPath (Join-Path $Shadow 'RngSeedHook.dll')
     $hookPath = Join-Path $Shadow 'RngSeedHook.dll'
     Write-Output ("HOOK_DEPLOYED {0}" -f $hookPath)
+  }
+}
+
+# 卡 `openmir2-window-symbol-pairing-gate`：可选起栈前门（**默认关**）。开时在影子复制
+# 之后、起栈之前核对两树 × {M2Server,GameSrv} 的 DLL CodeView GUID 与邻近 PDB #Pdb id；
+# 红即打印门原文并 exit 1（start-csharp 退出码 1）。默认关时不调用 python、不新增输出行。
+if ($RequireSymbolPairs) {
+  $symbolGate = Join-Path $Repo 'tools\window\preflight_private_stack.py'
+  if (-not (Test-Path -LiteralPath $symbolGate)) {
+    Write-Output ("RED: 缺符号配对门脚本：{0}" -f $symbolGate); exit 1
+  }
+  $py = Get-Command python -ErrorAction SilentlyContinue
+  if (-not $py) {
+    Write-Output 'RED: -RequireSymbolPairs 需要 python（PATH 上找不到）'; exit 1
+  }
+  Write-Output ("SYMBOL_PAIRS_GATE root={0}" -f $Root)
+  & $py.Source -I -B $symbolGate --symbol-pairs --root $Root
+  $symbolRc = $LASTEXITCODE
+  if ($symbolRc -ne 0) {
+    Write-Output ("RED: 符号配对门失败 rc={0}（门原文见上）" -f $symbolRc)
+    Log-Step ('RED symbol_pairs rc=' + $symbolRc)
+    exit 1
   }
 }
 
