@@ -135,7 +135,7 @@ namespace M2Server.Monster
         /// <param name="acrotId"></param>
         private void UpdateMonsterVisible(int acrotId)
         {
-            if ((HUtil32.GetTickCount() - SearchTick) <= SearchTime)
+            if (MonsterTickGate.SearchThrottled(SearchTick, SearchTime))
             {
                 return;
             }
@@ -371,7 +371,7 @@ namespace M2Server.Monster
                     {
                         MasterRoyaltyTick = 0;
                     }
-                    if (HUtil32.GetTickCount() > MasterRoyaltyTick)
+                    if (MonsterTickGate.RoyaltyDeadlineReached(MasterRoyaltyTick))
                     {
                         for (int i = 0; i < Master.SlaveList.Count; i++)
                         {
@@ -385,12 +385,9 @@ namespace M2Server.Monster
                         WAbil.HP = (ushort)(WAbil.HP / 10);
                         RefShowName();
                     }
-                    if (MasterTick > 0)
+                    if (MonsterTickGate.SlaveTamedTimeout(MasterTick)) //超过叛变时间则死亡
                     {
-                        if ((HUtil32.GetTickCount() - MasterTick) > 12 * 60 * 60 * 1000) //超过叛变时间则死亡
-                        {
-                            WAbil.HP = 0;
-                        }
+                        WAbil.HP = 0;
                     }
                 }
             }
