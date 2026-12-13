@@ -4020,7 +4020,8 @@ fn search_human(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> 
     if name.is_empty() {
         return red(SEARCH_HUMAN_HELP);
     }
-    if world.now_ms - sess.probe_tick > 10_000 || sess.permission >= 3 {
+    // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）。
+    if sess.probe_tick == 0 || world.now_ms - sess.probe_tick > 10_000 || sess.permission >= 3 {
         sess.probe_tick = world.now_ms;
         let Some(target) = world.play_by_name(name) else {
             return red(dotnet_format(SEARCH_HUMAN_OFFLINE_FMT, &[name.to_string()]));
@@ -5434,8 +5435,9 @@ fn user_move_xy(
             // （`GetTickCount() - TeleportTick > dwUserMoveTime * 1000`），
             // 只有红字里的秒数是整秒截断（`:35` 的 `/ 1000`）。先把 elapsed 截成秒再比
             // ⇒ UserMoveTime*1000+1..999 ms 段 oracle 放行、Rust 拒绝（Important-1）。
+            // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）。
             let elapsed_ms = world.now_ms - sess.teleport_tick;
-            if elapsed_ms > i64::from(cfg.user_move_time) * 1000 {
+            if sess.teleport_tick == 0 || elapsed_ms > i64::from(cfg.user_move_time) * 1000 {
                 sess.teleport_tick = world.now_ms;
                 no_frames(NOTE_SPACE_MOVE)
             } else {
@@ -9312,16 +9314,19 @@ mod tests {
             vec![(GmColor::Red, "您现在还无法使用此功能!!!")]
         );
         sess.teleport = true;
-        // 冷却：now=5000、tick=0 ⇒ 10 - 5 = 5。
+        // 0=unset 哨兵（卡 openmir2-negativetick-family-fix）：tick==0 表示「从未用过」，
+        // 冷却臂必须先把基准写成非 0。now=5001、tick=1 ⇒ 10 - 5 = 5。
+        sess.teleport_tick = 1;
         let view = GmWorld::new(&guilds)
             .with_maps(&f.registry)
             .with_world(&w)
             .with_speaker("gm")
-            .with_now(5000);
+            .with_now(5001);
         assert_eq!(
             texts(&execute(&mut sess, &cfg, &view, "@传送 5 5")),
             vec![(GmColor::Red, "5秒之后才可以再使用此功能!!!")]
         );
+        assert_eq!(sess.teleport_tick, 1, "拒绝支不推进 tick");
         // 过冷却 ⇒ SpaceMove 未接 ⇒ 零帧 + 留痕，且 tick 前移。
         let view_ok = GmWorld::new(&guilds)
             .with_maps(&f.registry)
@@ -9347,17 +9352,17 @@ mod tests {
         );
         assert_eq!(sess.teleport_tick, 10500, "放行支推进 TeleportTick");
         // 恰好 10000ms：`>` 严格 ⇒ 仍拒；红字秒数 = `10 - 10000/1000` = 0。
-        sess.teleport_tick = 0;
+        sess.teleport_tick = 1;
         let view_eq = GmWorld::new(&guilds)
             .with_maps(&f.registry)
             .with_world(&w)
             .with_speaker("gm")
-            .with_now(10000);
+            .with_now(10001);
         assert_eq!(
             texts(&execute(&mut sess, &cfg, &view_eq, "@传送 5 5")),
             vec![(GmColor::Red, "0秒之后才可以再使用此功能!!!")]
         );
-        assert_eq!(sess.teleport_tick, 0, "拒绝支不推进 tick");
+        assert_eq!(sess.teleport_tick, 1, "拒绝支不推进 tick");
         // 地图 `NOPOSITIONMOVE`。
         let view_no = GmWorld::new(&guilds)
             .with_maps(&f_no.registry)
