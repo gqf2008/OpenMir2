@@ -97,6 +97,11 @@
 再推进 3s 断言 `ElapsedBeyond(now, AttackTick, NextHitTime)` 与 Walk 门可过——防止「守卫初值 0」误判复发。
 
 运行：`dotnet test TestProject1/GameSrvTest.csproj --filter FullyQualifiedName~MonsterTickGateTest`。
+> **变异与复跑顺序（P3，2026-12-14）**：变异体把谓词体换回原表达式后，必须**先 `dotnet build`**
+> 再 `dotnet test --no-build`；`--no-build` 会直接读旧/变异 dll，把「未重建」伪装成通过或假红
+> （bd 复核实测过该坑）。BOM 修复后重跑的变异日志为 `E:/UserFleet/evidence-d24-20261214/mutation2-*.log`；
+> 修前的 `mutation-*.log` 仅存档、不作证据。
+
 
 ## 5. 归因订正（重要）：archer POS 红 ≠ 怪物侧 tick 自锁
 
