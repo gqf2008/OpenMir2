@@ -21,11 +21,11 @@
 
 | # | 站点（修后行号） | 原式 | 0 的来源 | 修法 |
 | --- | --- | --- | --- | --- |
-| 1 | `src/M2Server/Monster/MonsterObject.cs:138` | `(now - SearchTick) <= SearchTime` → return | `ExplosionSpider.cs:15` / `SpiderHouseMonster.cs:18` 构造期显式 `SearchTick = 0` | `MonsterTickGate.SearchThrottled`（`!ElapsedBeyond`；0=未刷新 ⇒ 不节流） |
+| 1 | `src/M2Server/Monster/MonsterObject.cs:138` | `(now - SearchTick) <= SearchTime` → return | `src/M2Server/Monster/Monsters/ExplosionSpider.cs:15` / `src/M2Server/Monster/Monsters/SpiderHouseMonster.cs:18` 构造期显式 `SearchTick = 0` | `MonsterTickGate.SearchThrottled`（`!ElapsedBeyond`；0=未刷新 ⇒ 不节流） |
 | 2 | `src/M2Server/Monster/MonsterObject.cs:374` | `now > MasterRoyaltyTick` | `:372` 显式置 0 = 立刻叛变（SpiritMutinyTick 生效时） | `RoyaltyDeadlineReached`（`0 || now > tick`） |
-| 3 | `src/M2Server/Monster/MonsterObject.cs:388` | `MasterTick > 0` 守卫 + `(now - MasterTick) > 12h` | `MasterTick` 仅 `MagicManager.cs:763` 在入魔时写；负钟下写成负值，`> 0` 守卫误判「未设」 | `SlaveTamedTimeout`（`!= 0 && ElapsedBeyond(12h)`） |
-| 4 | `src/M2Server/Actor/BaseObject.Base.cs:114` | `(now - TargetFocusTick) > 30000` | `TargetCret` 直赋值路径（`ChickenDeer.cs:45`、`CentipedeKingMonster.cs:76`、`MakeClone` 拷贝）不置 `TargetFocusTick` | `TargetFocusExpired` |
-| 5 | `src/M2Server/Actor/BaseObject.Base.cs:219` | `ShowHp && (now - ShowHpTick) > ShowHpInterval` | `RM_DOOPENHEALTH -> MakeOpenHealth`（`BaseObject.cs:944`）只置 `ShowHp`，`ShowHpTick` 仅 `MagicManager.cs:436` 写 | `ShowHpExpired` |
+| 3 | `src/M2Server/Monster/MonsterObject.cs:388` | `MasterTick > 0` 守卫 + `(now - MasterTick) > 12h` | `MasterTick` 仅 `src/M2Server/Magic/MagicManager.cs:763` 在入魔时写；负钟下写成负值，`> 0` 守卫误判「未设」 | `SlaveTamedTimeout`（`!= 0 && ElapsedBeyond(12h)`） |
+| 4 | `src/M2Server/Actor/BaseObject.Base.cs:114` | `(now - TargetFocusTick) > 30000` | `TargetCret` 直赋值路径（`src/M2Server/Monster/Monsters/ChickenDeer.cs:45`、`src/M2Server/Monster/Monsters/CentipedeKingMonster.cs:76`、`MakeClone` 拷贝）不置 `TargetFocusTick` | `TargetFocusExpired` |
+| 5 | `src/M2Server/Actor/BaseObject.Base.cs:219` | `ShowHp && (now - ShowHpTick) > ShowHpInterval` | `RM_DOOPENHEALTH -> MakeOpenHealth`（`BaseObject.cs:944`）只置 `ShowHp`，`ShowHpTick` 仅 `src/M2Server/Magic/MagicManager.cs:436` 写 | `ShowHpExpired` |
 | 6 | `src/M2Server/Monster/Monsters/ElfWarriorMonster.cs:137` | `(now - DigDownTick) > 6 * 10 * 1000` | `DigDownTick` 仅 `AppearNow()` / 目标离开分支写；初始 0 | `DigDownDue` |
 | 7 | `src/M2Server/Monster/Monsters/SandMobObject.cs:30` | `(now - _mDwAppearStart) > 3000` | `_mDwAppearStart` 仅现身分支写；初始 0（可见刷新时仍 0） | `AppearStartDue` |
 | 8 | `src/M2Server/Monster/Monsters/RunAway.cs:40` | `(now - time1) > 5000` | `time1` 是每次 `Run()` 的局部 0（else 分支写局部无效） | `RunDelayDue` |
@@ -41,7 +41,7 @@
 
 - 覆盖 `MonsterObject` 及其全部 `Monster/**` 子类（`Monsters/*.cs` 里所有 `Run/Walk/Attack/Search`
   覆盖门：AttackTick 21 文件、WalkTick 17 文件、SearchEnemyTick 20 文件——逐行清单见 §3.4）。
-- **也覆盖守卫**：`ArcherGuard : GuardUnit : NormNpc : AnimalObject`（`GuardUnit.cs:14`、`NormNpc.cs:18`），
+- **也覆盖守卫**：`ArcherGuard : GuardUnit : NormNpc : AnimalObject`（`src/M2Server/Monster/Monsters/GuardUnit.cs:14`、`src/M2Server/Npc/NormNpc.cs:18`），
   所以 `ArcherGuard.Run()` 的 `(now - WalkTick) >= WalkSpeed` / `(now - AttackTick) >= NextHitTime`
   在负钟下**不自锁**（构造期牙实证，见 §5）。
 
@@ -49,7 +49,7 @@
 
 `SearchTick`（:442）、`PoisoningTick`（:443）、`VerifyTick`（:444）、`AutoRecoveryTick`（:445）、
 `AutoChangeColorTick`（:456）、`SendRefMsgTick`（:377）、`RunTick`（:439，`now + Random(1500)`）。
-对应门（`MonsterObject.cs:138` 除外的 SearchTick 门、`BaseObject.Base.cs` 的 VerifyTick/AutoChangeColor、
+对应门（`src/M2Server/Monster/MonsterObject.cs:138` 除外的 SearchTick 门、`BaseObject.Base.cs` 的 VerifyTick/AutoChangeColor、
 `WorldServer.MonGen.cs:279` 的 RunTick 处理循环等）在负钟下差值正常。
 
 ### 3.3 标志/指针蕴含 tick 已写（0 不可达）
@@ -58,8 +58,8 @@
 | --- | --- |
 | `ThinkTick` / `CheckRoyaltyTick` | `MonsterObject` 构造器 :62/:67 |
 | `HolySeizeTick` | `OpenHolySeizeMode` 同时置 `HolySeize`、tick、interval（`AnimalObject.cs:323-328`） |
-| `CrazyModeTick` | `OpenCrazyMode` 同时置 `CrazyMode` 与 tick（`MonsterObject.cs:465-470`） |
-| `CrazyReady` / `CrazyTime` | 各自与 `CrazyReadyMode` / `CrazyKingMode` 同时置（`CowKingMonster.cs:60-80`） |
+| `CrazyModeTick` | `OpenCrazyMode` 同时置 `CrazyMode` 与 tick（`src/M2Server/Monster/MonsterObject.cs:465-470`） |
+| `CrazyReady` / `CrazyTime` | 各自与 `CrazyReadyMode` / `CrazyKingMode` 同时置（`src/M2Server/Monster/Monsters/CowKingMonster.cs:60-80`） |
 | `JumpTime` | `CowKingMonster` 构造器 :20 |
 | `GhostTick` | `MakeGhost` 置 tick（`BaseObject.Base.cs:494`）；门只在 `Ghost==true` 下评估 |
 | `DeathTick` | `Die`/`KickException` 置 tick（`:325`、`:922`）；门只在 `Death==true` 下评估 |
@@ -67,17 +67,17 @@
 | `LastHiterTick` / `ExpHitterTick` | `SetLastHiter` 与指针同置（`BaseObject.cs:1756-1766`）；门要求指针非空 |
 | `_attackTick` | `CentipedeKingMonster` 构造器 :17 |
 | `explosionMakeTime` | `ExplosionSpider` 构造器 :16 |
-| `MasterRoyaltyTick` | 入盟/克隆时写成 `now + royalty`（`BaseObject.cs:1195` / `MonsterObject.cs:110`）；0 分支已由 #2 处理 |
-| `MasterTick` | 仅入魔时写（`MagicManager.cs:763`）；守卫 + 差值已由 #3 处理 |
+| `MasterRoyaltyTick` | 入盟/克隆时写成 `now + royalty`（`BaseObject.cs:1195` / `src/M2Server/Monster/MonsterObject.cs:110`）；0 分支已由 #2 处理 |
+| `MasterTick` | 仅入魔时写（`src/M2Server/Magic/MagicManager.cs:763`）；守卫 + 差值已由 #3 处理 |
 
 ### 3.4 非时间戳 / 域外
 
 - `HealthTick` / `SpellTick`（`BaseObject.Base.cs:53-80`）是**计数器**（累加后到阈值清零），不是 tick 差值门；
   `WalkCount` / `ProcessRunCount` 同理。
-- `M2Share.SpiritMutinyTick > now`（`MonsterObject.cs:376`）是 GM 命令写入的**未来截止时刻**，与 now 同一时钟，
+- `M2Share.SpiritMutinyTick > now`（`src/M2Server/Monster/MonsterObject.cs:376`）是 GM 命令写入的**未来截止时刻**，与 now 同一时钟，
   负数域比较自洽；不改。
-- 单元格 `CellObject.AddTime`（`GuardUnit.cs:155`、`BaseObject.ViewRange.cs:95/194/207`、
-  `Envirnoment.cs:870` 等）在所有插入路径都以当前 tick 写入（`Envirnoment.cs:153/186/210/241/277/420/794/840`），
+- 单元格 `CellObject.AddTime`（`src/M2Server/Monster/Monsters/GuardUnit.cs:155`、`BaseObject.ViewRange.cs:95/194/207`、
+  `src/M2Server/Maps/Envirnoment.cs:870` 等）在所有插入路径都以当前 tick 写入（`src/M2Server/Maps/Envirnoment.cs:153/186/210/241/277/420/794/840`），
   不存在 0 初值 ⇒ 差值门 wrap 安全；不改。
 - `BaseObject.Base.cs:622` 的 `WalkTick = WalkTick + 800 + Random(1000)` 是修正而非门；不变。
 - `sendMessage` 是 grep 误报（局部 `SendMessage` 结构体）。
@@ -103,8 +103,8 @@
 `E:/UserFleet/evidence-archer-guard-window-20261213/POS-RED-ANALYSIS.md` §2 的「根因 A：ArcherGuard 的
 WalkTick/AttackTick 默认 0」**不成立**：
 
-- `ArcherGuard : GuardUnit`（`ArcherGuard.cs:10`）、`GuardUnit : NormNpc`（`GuardUnit.cs:14`）、
-  `NormNpc : AnimalObject`（`NormNpc.cs:18`）⇒ 构造链必经 `AnimalObject()` 构造器；
+- `ArcherGuard : GuardUnit`（`src/M2Server/Monster/Monsters/ArcherGuard.cs:10`）、`GuardUnit : NormNpc`（`src/M2Server/Monster/Monsters/GuardUnit.cs:14`）、
+  `NormNpc : AnimalObject`（`src/M2Server/Npc/NormNpc.cs:18`）⇒ 构造链必经 `AnimalObject()` 构造器；
 - `AnimalObject.cs:76-77` 在构造期写 `AttackTick/WalkTick = GetTickCount() - Random(3000)`；
 - 本节 §4 的构造期牙在负钟 seam 下实测两者非 0，3s 后两门均可过。
 
