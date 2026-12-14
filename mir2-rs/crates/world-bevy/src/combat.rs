@@ -2875,7 +2875,7 @@ mod secondary_attack_tests {
 
     #[test]
     fn attack_direct_roll_is_below_speed_point() {
-        let mut rng = RandomNumber::new(0xC2_5EC0);
+        let mut rng = RandomNumber::with_seed(0xC2_5EC0);
         for _ in 0..200 {
             let r = attack_direct_roll(&mut rng, 10);
             assert!(r < 10, "RandomByte(10) 必须 ∈ [0,10)，实际 {r}");
