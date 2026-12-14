@@ -49,7 +49,7 @@ import rng_consumer_groups as rcg  # noqa: E402
 CSHARP_ATTACK_RE = re.compile(
     r"(PlayObject\.GetAttackPower@|BaseObject\._Attack@|PlayObject\.StruckDamage@|"
     r"BaseObject\.GetHitStruckDamage@|PlayObject\.AttackSuccess@|PlayObject\.AttackDir@|"
-    r"BaseObject\.GetAttackPower@)")
+    r"BaseObject\.AttackDirect@|BaseObject\.GetAttackPower@)")
 # Rust 站点（世界层调用点）。
 # 2026-10-17（magic-draws-move，`e7d432189`）：按当时活栈补齐实际取数行
 # 103/106/763/771/790/792/936/1018/1126——其中 **936 = `_Attack` 命中骰**、

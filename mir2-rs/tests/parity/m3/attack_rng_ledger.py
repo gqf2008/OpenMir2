@@ -430,6 +430,17 @@ def cmd_selftest(args):
           RUST_ATTACK_RE.pattern == rld.RUST_ATTACK_RE.pattern,
           "attack_rng_ledger=%r rng_ledger_diff=%r"
           % (RUST_ATTACK_RE.pattern, rld.RUST_ATTACK_RE.pattern))
+    # C2：C# 侧两表也必须逐字同表；`AttackDirect@`（次级命中骰，`BaseObject.Attack.cs:75`）
+    # 两边都必须归 attack——删任一 needle 必红。
+    check("csharp-attack-re-identical-both-files",
+          CSHARP_ATTACK_RE.pattern == rld.CSHARP_ATTACK_RE.pattern,
+          "attack_rng_ledger=%r rng_ledger_diff=%r"
+          % (CSHARP_ATTACK_RE.pattern, rld.CSHARP_ATTACK_RE.pattern))
+    _atk_direct = "M2Server.Actor.BaseObject.AttackDirect@BaseObject.Attack.cs:75"
+    check("csharp-attack-direct-is-attack",
+          bool(CSHARP_ATTACK_RE.search(_atk_direct)), _atk_direct)
+    check("csharp-attack-direct-is-attack-diff",
+          bool(rld.CSHARP_ATTACK_RE.search(_atk_direct)), _atk_direct)
 
     # ---- T-141（2026-10-21，卡 hit-site）：攻击链三处取数的**当前活栈**行必须归 attack ----
     # 表在 2026-10-17（`e7d432189` magic-draws-move）登记的 936/1018/1126 是**当时**的活栈：
