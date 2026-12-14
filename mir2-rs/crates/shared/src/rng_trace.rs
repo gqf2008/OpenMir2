@@ -168,10 +168,6 @@ pub fn write_isolation_marker(attack_seed: i32) {
     }
 }
 
-/// 记录一次取数（C# `RecordingRandom` 的同形）。
-///
-/// `kind` / `arg` 对应 C# 的调用形态与参数：`Next()`→arg=0、`Next(max)`→arg=max、
-/// `Next(min,max)`→arg=`(min<<32)|max`、`NextDouble()`→arg=0。
 /// 一条内存捕获的取数记录（与文件 trace 五列同义 + 线程内 `seq`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawRecord {
@@ -205,6 +201,9 @@ pub struct CaptureGuard {
 /// `CAPTURE_DEPTH` 0→1 时保存 `ENABLED` 原值并临时置真（Drop 归零时恢复）。`record()` 在
 /// `suppressed()` 之后先查本线程 `CAPTURE`：`Some` ⇒ push 一条 `DrawRecord` 并**直接返回**
 /// （不写 `SINK`）；`None` ⇒ 原文件路径。
+///
+/// **同线程勿嵌套**：再次 `capture()` 会重置本线程缓冲、先到的 `CaptureGuard` Drop 也会清空
+/// 缓冲（非栈式）；三颗牙均为单层捕获。需要嵌套时改栈式 `Vec<Vec<DrawRecord>>`。
 pub fn capture() -> CaptureGuard {
     {
         let _g = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,6 +238,10 @@ pub fn take() -> Vec<DrawRecord> {
     })
 }
 
+/// 记录一次取数（C# `RecordingRandom` 的同形）。
+///
+/// `kind` / `arg` 对应 C# 的调用形态与参数：`Next()`→arg=0、`Next(max)`→arg=max、
+/// `Next(min,max)`→arg=`(min<<32)|max`、`NextDouble()`→arg=0。
 #[inline]
 pub fn record(kind: &'static str, arg: i64, result: i64, file: &'static str, line: u32) {
     if !enabled() || suppressed() {
