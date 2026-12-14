@@ -4,7 +4,9 @@
 - 基线代码：master `bd5996663`（`git show bd5996663:<path>` 可复现；本文行号均为该树快照）
 - 输入事实：[实测] W-4k-true 稳态 31 窗（`E:/UserFleet/evidence-tick-decomp-4k-20261212/`）：work 312.11 ms、
   world 桶 192.31（60.4%）、`World.OutputAoi` **104.73 ms**、`HostAoiDownlink` 30.80 ms；
-  [实测] 代码边界：`World.OutputAoi` 只含 `output_aoi_system` 本体（`world.rs` 的 `tick_tail_aoi` 计时），
+  [实测] 代码边界：`World.OutputAoi` 是以 `output_aoi_system` 为主体的 `run_tail_stage`（`world.rs` 的
+  `tick_tail_aoi` 计时；另含 MapsRes/AoiParams 搬入、AoiOut 取出与 `record.*.extend`，见 §3.2 的
+  out_take/out_return/out_append），
   wire 构造/入队在宿主 `HostAoiDownlink`，不在这 104.73 内（DESIGN §1.1 同结论）。
 - 标记：**[实测]** = 归档/代码直接可证；**[估计]** = 代码成本模型推断，实现/窗口前必须由测量替换；
   **[待测]** = 需窗口或新探针才能取得。
@@ -40,7 +42,7 @@
 |---|---|---|---|
 | World 段注册 | `mir2-rs/crates/world-bevy/src/world.rs` `add` | 2603 | `TickStage::OutputAoi` → `output_aoi_stage_system` |
 | 段薄壳 | `mir2-rs/crates/world-bevy/src/world.rs` `output_aoi_stage_system` | 2659 | `StageTrace::record` 后委派 `aoi::output_aoi_system` |
-| 段计时 | `mir2-rs/crates/world-bevy/src/world.rs` `tick_tail_aoi` | 10864；`prof_end(TickStage::OutputAoi)` 在 10914 | 104.73 ms 就是这里包的 `run_tail_stage` |
+| 段计时 | `mir2-rs/crates/world-bevy/src/world.rs` `tick_tail_aoi` | 10864；`prof_end(TickStage::OutputAoi)` 在 10914 | 104.73 ms = 这里包的 `run_tail_stage`（以 `output_aoi_system` 为主体，含资源搬移与 `record.extend`） |
 | 系统入口 | `mir2-rs/crates/world-bevy/src/aoi.rs` `output_aoi_system` | 2587 | 本文分析主体 |
 | 宿主段 | `mir2-rs/bins/game-svr/src/lib.rs` `HostWorldTail` | 49693-49694（`world.tick_tail`） | N=1 非切片路径；切片路径 `OutputAoi` 在 phase2 |
 
@@ -121,7 +123,7 @@
 | `event_hides` | 同上 | 2749-2757 | 事件差集 |
 | 出现帧（wire） | `mir2-rs/bins/game-svr/src/lib.rs` `drain_aoi_downlink` | 27215 | `aoi_show_targets` → `appearance_order` → `appear_frames` → `route_to_gate` → `tx.send` |
 | 消失帧（wire） | `mir2-rs/bins/game-svr/src/lib.rs` `drain_aoi_disappear_with_counts` | 26862 | `disappear_kind_at` → `find_by_actor` → `route_to_gate` → `disappear_frame` → `tx.send` |
-| 事件帧（wire） | `mir2-rs/bins/game-svr/src/lib.rs` `drain_aoi_events` | 27337+ | 804/805 |
+| 事件帧（wire） | `mir2-rs/bins/game-svr/src/lib.rs` `drain_aoi_events` | 27368 | 804/805 |
 | 宿主段计时 | `mir2-rs/bins/game-svr/src/lib.rs` `HostAoiDownlink` | 50228-50298 | [实测] 30.80 ms；子探针 AppearSelect/Build/Enqueue、LeaveKind/Build/Enqueue、Event 等 |
 
 结论：wire 构造/入队合计 [实测] ≈0.13 ms/tick（DESIGN §1.1），**不是**本卡目标；本卡只设计 world 侧分解。
@@ -210,8 +212,9 @@
 
 - 新增 thread-local 累加器（照 `AoiStatsState` 的窗口/重置模式）：`AoiBreakdownState`，
   只存 u64 求和与 32 µs 线性直方图；**不改** `[AOI_STATS]`/`[AOI_IDX]` 既有字段与格式。
-- 关闭态：每个采样点只有一次 `Option` 判别；`aoi_stats_enabled()` 在本 tick 入口判一次并缓存为
-  局部 `bool`，所有点用 `if let Some(t)`；**不取 `Instant`、不写状态、不打印**。
+- 关闭态：每个采样点只有一次 `Option` 判别（[估计] <1 ns/点；**不是**绝对零成本）；
+  `aoi_stats_enabled()` 在本 tick 入口判一次并缓存为局部 `bool`，所有点用 `if let Some(t)`；
+  **不取 `Instant`、不写状态、不打印**。
 - 开启态每趟搜索最多 12 次 `Instant::now`（sweep 2 + legacy 4 或 gate 6 + events 2 + death 2）。
 - 为控制开销，`[AOI_SCAN]` 支持**抽样**：`scan_sampled` 只统计每 `MIR2_AOI_SCAN_SAMPLE` 趟
   （默认 `1` = 全采；建议 4–8 在有尖峰嫌疑时用）。该变量只在 `MIR2_AOI_STATS=1` 下解析一次，
@@ -290,8 +293,17 @@
 ## 5. 窗口读数计划
 
 1. **W1（零改码，最先）**：两臂同开 `MIR2_TICK_PROFILE=1 MIR2_AOI_STATS=1 MIR2_AOI_STATS_TICKS=150`。
-   取每窗 `ns_avg × searches_in_window / OutputAoi` ⇒ 扫描体（不含 sweep/begin_tick/事件）份额上界；
-   `[AOI_IDX] idx_avg × ticks` ⇒ begin_tick 份额；余量 = 事件 + 外层门控 + by_map + sweep + facade。
+   份额按**稳态段均值比**计算，**不做逐窗相除**：AOI 统计窗（默认 500 tick；W1 拟 150）与
+   TICKPROF 窗（50 tick 或 10 s 先到）边界不同，慢 tick 下 10 s 臂会先切，逐窗配对会错位。
+   做法：先按既有稳态窗口径（实体≥60% max、窗口均值≤2×预算、drain≥5 ms）选出两臂的稳态窗集合，
+   分别求真值均值再相除——
+   `share_scan = mean_windows(ns_avg × searches_per_tick) / mean_windows(OutputAoi)`
+   ⇒ 扫描体（不含 sweep/begin_tick/事件）份额上界；
+   `share_begin_tick = mean_windows(idx_avg × ticks_per_window) / mean_windows(OutputAoi)`；
+   余量 = 事件 + 外层门控 + by_map + sweep + facade。
+   若解析器坚持逐窗配对，替代做法是把 `MIR2_AOI_STATS_TICKS` 设到与 TICKPROF **同一有效窗**
+   （需同时按 clock_ms 与 tick_seq 对齐，不能只按 tick 数），并在报告里写明对齐后的窗口数；
+   判据阈值不变（§5.3）。
 2. **W-AOB（本设计落地后）**：同一窗口加 `[AOI_OUT]`/`[AOI_SCAN]`，直接读七段份额；
    抽样默认全采，若自测显示开启态 `out_total` 相对关态偏移 >1%（同 pin A/B），把
    `MIR2_AOI_SCAN_SAMPLE` 设 4–8 重跑。
