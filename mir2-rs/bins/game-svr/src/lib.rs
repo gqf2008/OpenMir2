@@ -146016,6 +146016,46 @@ fn ",
         );
     }
 
+    /// **C3-lite（可选观测，不入判据）**：PLAYER_RUN 三处原语的 ns/op 探针。
+    ///
+    /// `#[ignore]`：常规测试不跑；槽内 `--ignored --exact --nocapture` 手动跑。
+    /// 结果只作「机器实测观察」，不用于对外性能结论（且为 debug 构建数值）。
+    #[test]
+    #[ignore = "ns 探针：手动 --ignored --exact --nocapture"]
+    fn c3_lite_ns_probe_player_run_primitives() {
+        let (world, sessions, online, _g, _r, _n) = p26_ab_fixture();
+        let names = sorted_session_names(&sessions);
+        let iters = 200_000usize;
+        let mut acc = 0usize;
+        let t = std::time::Instant::now();
+        for k in 0..iters {
+            let n = &names[k % names.len()];
+            if session_in_world(&world, n, &sessions[n]) {
+                acc += 1;
+            }
+        }
+        let ns_sw = t.elapsed().as_nanos() as f64 / iters as f64;
+        let t = std::time::Instant::now();
+        for k in 0..iters {
+            if online.coord_of_chr(&names[k % names.len()]).is_some() {
+                acc += 1;
+            }
+        }
+        let ns_coord = t.elapsed().as_nanos() as f64 / iters as f64;
+        let t = std::time::Instant::now();
+        for k in 0..iters {
+            if let Some(e) = online.find_by_chr(&names[k % names.len()]) {
+                let c = e.clone();
+                drop(c);
+                acc += 1;
+            }
+        }
+        let ns_clone = t.elapsed().as_nanos() as f64 / iters as f64;
+        eprintln!(
+            "C3_LITE_NS session_in_world={ns_sw:.1} coord_of_chr={ns_coord:.1} find_by_chr+clone+drop={ns_clone:.1} iters={iters} acc={acc} (debug build)"
+        );
+    }
+
     /// **C1 / T-P2-b-3 结构牙**：一段恰好建 **1** 次视图、`session_in_world` 恰好求值
     /// **1 次/名**、站内直调 **0**。
     ///
