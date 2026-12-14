@@ -181,7 +181,7 @@ private void DecPkPoint(int nPoint)
 - `mir2-rs/crates/world-bevy/src/world.rs` 的 `settle_deaths_impl`：有 `Death/DeathTick` 置位、经验（`gain_exp_impl`，按 `ExpHitter`）、两段 `drop_use_items_on_death_impl`、退组、`ZilKinZombi`、奴隶自投递；**没有 PK 块、没有两条红字、没有武器诅咒、没有武运尾段、没有 `PkDieLost*`**。
 - 注释已逐点对齐 oracle：`KillFunc` 的 `ExpHitter.Master` / `ExpHitter.Race == Play` 两支、第二段 `DropUseItems` 的 `KillTargetTrigger` 尾（`:1787-1798`）都写在结算函数里——PK 块正好接在同一处。
 - `mir2-rs/crates/world-bevy/src/death_drop.rs` 的 `settle_deaths_pvp_calls_drop_use_items_twice` 等已有两段掉落的用例；`pvp_level` 用于红名全爆（`death_drop.rs` 的 `pvp` 门）。
-- **PK 结算的入口是 `exp_hitter`**（`settle_deaths_impl` 读 `e.exp_hitter`）。物理 PvP 的登记链（`RM_REFMESSAGE` → 受击者 `RM_STRUCK` 自收支 → `SetLastHiter`）本次只读未重核；实现卡开工前必须先确认物理主击会写 `exp_hitter`，否则 PK 块不触发（若缺，属于攻击/受击登记的先行项）。
+- **PK 结算的入口是 `exp_hitter`**（`settle_deaths_impl` 读 `e.exp_hitter`）。**2026-12-05 命令级探针已核实：物理 PvP 击杀后受害玩家的 `last_hiter` / `exp_hitter` 仍为 `None`**（`attack_once` 的 `hit=true / damage=20 / killed=true`；死亡 5 元组第 4 位 `None`；探针与输出留档 `E:/UserTemp/s6-pk-evidence/`）。根因：`attack_once_impl` 的 `set_last_hiter` 只在 `target.race > ACTOR_RACE_PLAY` 块内；`RM_REFMESSAGE` 自投 `RM_STRUCK` 只在 `race != ACTOR_RACE_PLAY` 时发生。oracle 由受害者在自己的 `RM_STRUCK`（`SendRefMsg` 含自己）里 `SetLastHiter`（`src/M2Server/Player/PlayObject.Message.cs:1562-1574` `SetLastHiter`）。同根邻接：`deliver_mag_struck` 的 `set_last_hiter` 也只对怪物；中毒路对玩家会登记。⇒ PK 块在受击登记链修复前不会在生产触发（独立写集，另裁）。
 
 ### 3.2 PK 值 / `PvpFlag`
 
@@ -240,7 +240,7 @@ private void DecPkPoint(int nPoint)
 4. **脚本 `CHANGEPKPOINT` 依赖 S4 车道（`set_pk_point` 覆写）**：本卡不碰 `crates/script`；卡面登记依赖。
 5. **开关的读点**：建议由宿主启动时读一次、经 config 传入世界（纯函数消费，测试不读环境），与 `MIR2_NAME_TEMPLATE_FORMAT` 的形态一致；具体落点由实现卡定。
 6. **`PvpLevel` 的 >255 边界**：oracle `(byte)(PkPoint/100)` 是截断；Rust `u8::try_from(...).unwrap_or(0)` 在 `>=25600` 时回 0。现网不可达（256 杀），本卡不修，登记边界即可。
-7. **物理 PvP 的 `exp_hitter` 登记前置**：见 §3.1；若未到位，实现卡先补登记还是先做 PK 块，请总监定。
+7. **物理 PvP 的 `exp_hitter` 登记前置**：**已核实为缺**（2026-12-05 探针，见 §3.1）。请总监裁：先修受击登记链再上 PK，或 PK 先落（生产不触发、夹具人工种 `exp_hitter` 做判据）。
 
 ## 5. ⑤ 判据草案与牙
 
@@ -348,6 +348,7 @@ private void DecPkPoint(int nPoint)
 - 不接 GM `@增加PK` 真写、不接脚本 `CHANGEPOKPOINT` 生产宿主（S4 车道）。
 - 不改 `PvpFlag`（灰名）机制；只在其上补 `PkPoint`。
 - 不做 `PvpLevel > 255` 的边界修正（现网不可达）。
+- 不修「玩家受击自收支 / 命中者登记」链（物理与直接魔法都缺；独立写集，等总监另裁）。
 
 ## 10. 交付与门禁记录
 
@@ -359,5 +360,6 @@ private void DecPkPoint(int nPoint)
 python -I -B tools/hygiene/docs_anchor_gate.py --prose --base fd476919f --paths docs/issues/openmir2-pk-settlement-design.md
 ```
 
+- 第 7 条探针（2026-12-05）：`E:/UserTemp/s6-pk-evidence/`，结论 = 物理 PvP 不写 `exp_hitter`（见 §3.1）。
 - 结果：首跑 **RED**——`PvpDie` 锚沿用了工作令给的 `:1231-1268`，实际函数从 `:1212` 起（`PROSE_ANCHOR_SYMBOL_MISSING`）；订正为 `:1212-1337` 后复跑 **GREEN**：
   `检查 35 / 悬空 0 / 越界 0 / 符号缺失 0 / 高churn 0`，rc=0。
