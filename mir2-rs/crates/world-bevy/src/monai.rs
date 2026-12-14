@@ -5076,7 +5076,7 @@ pub fn open_crazy_mode(world: &mut World, actor_id: i32, interval_seconds: i32) 
         // C# `int * int` 在 int 上计算；正常取值（`Random(20)+10`）远不溢出。
         e.ai.crazy_mode_interval = i64::from(interval_seconds) * 1000;
     }
-    // `MonsterObject.cs:465-470` `OpenCrazyMode` 尾 `RefNameColor()`（556/656 的 8090）。
+    // `MonsterObject.cs:462-467` `OpenCrazyMode` 尾 `RefNameColor()`（556/656 的 8090）。
     send_ref_msg(world, actor_id, RM_CHANGENAMECOLOR, 0, 0, 0, 0);
 }
 
