@@ -26537,3 +26537,283 @@ mod c2_secondary_tests {
         );
     }
 }
+
+/// C2 世界级牙（第二批）：T2/T4/T5/T8/T9/T10a/T10b/T13/T14/T15。
+/// T6/T7/T12 依赖 RNG 计数/序列观测，本批未落（见 C2-TEETH 与验收页「未落」清单）。
+#[cfg(test)]
+mod c2_secondary_teeth {
+    use super::*;
+
+    fn hero(w: &mut World, x: i32, y: i32, hit_point: u8) -> i32 {
+        let mut e = crate::EntitySpawn::new(0, "hero", x, y);
+        e.race = crate::entity::ACTOR_RACE_PLAY;
+        e.hp = 200;
+        e.max_hp = 200;
+        e.dc = 0x0A_14; // 攻力 20
+        e.hit_point = hit_point;
+        e.speed_point = 0;
+        e.ai.dir = 0; // Up
+        w.add_entity(e)
+    }
+
+    fn mon(w: &mut World, name: &str, x: i32, y: i32, hp: u16, speed: u8) -> i32 {
+        let mut e = crate::EntitySpawn::new(0, name, x, y);
+        e.race = 80;
+        e.hp = hp;
+        e.max_hp = hp;
+        e.speed_point = speed;
+        w.add_entity(e)
+    }
+
+    fn learn(w: &mut World, p: i32, magic_id: u16, train_lv: u8, level: u8) {
+        w.set_attack_skill_train(
+            p,
+            AttackSkillInput {
+                abil_level: 10,
+                skills: vec![crate::magic::SkillTrainState {
+                    magic_id,
+                    level,
+                    tran_point: 0,
+                    train_lv,
+                    train_level: [1, 1, 1, 1],
+                    max_train: [1_000; 4],
+                }],
+                ..Default::default()
+            },
+        );
+    }
+
+    fn attack(w: &mut World, p: i32, mode: i16, main: i32) -> TickRecord {
+        w.push_hit_mode(p, mode);
+        w.attack_cmd(p, main);
+        w.tick()
+    }
+
+    /// J6（T2）：模式 4 只打前方**第 2 格**；正前格不被次级扫（dist=1 变异会打正前格 ⇒ 红）。
+    #[test]
+    fn sword_long_hits_second_cell_only() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 5, 5, 10);
+        let main = mon(&mut w, "main", 5, 6, 500, 1); // 主目标放身后，避免与扫描格重叠
+        let front = mon(&mut w, "front", 5, 4, 50, 1);
+        let far = mon(&mut w, "far", 5, 3, 50, 1); // 距 2
+        learn(&mut w, p, 12, 0, 0); // SKILL_ERGUM ⇒ n_sec=Round(20/2*2)=20
+        let _ = attack(&mut w, p, 4, main);
+        assert_eq!(
+            w.entities.get(front).unwrap().hp,
+            50,
+            "正前格不属模式 4 扫描"
+        );
+        assert_eq!(
+            w.entities.get(far).unwrap().hp,
+            30,
+            "第 2 格掉 n_sec=20（不减 AC）"
+        );
+    }
+
+    /// J7（T4）：模式 5 扫 `Dir+{7,1,2}`（UpLeft/UpRight/Right），正前格不扫。
+    #[test]
+    fn sword_wide_scans_three_cells() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 5, 5, 10);
+        let main = mon(&mut w, "main", 5, 6, 500, 1);
+        let a = mon(&mut w, "ul", 4, 4, 50, 1);
+        let b = mon(&mut w, "ur", 6, 4, 50, 1);
+        let c = mon(&mut w, "r", 6, 5, 50, 1);
+        let front = mon(&mut w, "front", 5, 4, 50, 1);
+        learn(&mut w, p, 25, 0, 0);
+        let _ = attack(&mut w, p, 5, main);
+        for (id, name) in [(a, "UpLeft"), (b, "UpRight"), (c, "Right")] {
+            assert!(w.entities.get(id).unwrap().hp < 50, "{name} 应被半月扫中");
+        }
+        assert_eq!(w.entities.get(front).unwrap().hp, 50, "offset 0 不在扫描表");
+    }
+
+    /// J8（T5）：模式 8 扫七格（除正前）。
+    #[test]
+    fn crs_wide_scans_seven_cells() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 5, 5, 10);
+        let main = mon(&mut w, "main", 5, 7, 500, 1);
+        let ring = [(4, 4), (6, 4), (6, 5), (6, 6), (5, 6), (4, 6), (4, 5)];
+        let mut ids = Vec::new();
+        for (i, (x, y)) in ring.iter().enumerate() {
+            ids.push(mon(&mut w, &format!("n{i}"), *x, *y, 50, 1));
+        }
+        let front = mon(&mut w, "front", 5, 4, 50, 1);
+        learn(&mut w, p, 34, 0, 0);
+        let _ = attack(&mut w, p, 8, main);
+        for (i, id) in ids.iter().enumerate() {
+            assert!(
+                w.entities.get(*id).unwrap().hp < 50,
+                "第 {i} 格应被逐日扫中"
+            );
+        }
+        assert_eq!(w.entities.get(front).unwrap().hp, 50, "正前不在七格表");
+    }
+
+    /// J11（T8）：次级伤害不减 AC（目标 AC=20 仍掉 n_sec）。
+    #[test]
+    fn secondary_damage_ignores_armor() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 5, 5, 10);
+        let main = mon(&mut w, "main", 5, 6, 500, 1);
+        let mut te = crate::EntitySpawn::new(0, "t", 6, 5);
+        te.race = 80;
+        te.hp = 50;
+        te.max_hp = 50;
+        te.speed_point = 1;
+        te.ac = 20; // 高 AC 目标：次级不减 AC，仍掉 n_sec
+        let t = w.add_entity(te);
+        learn(&mut w, p, 25, 0, 0);
+        let _ = attack(&mut w, p, 5, main);
+        assert_eq!(w.entities.get(t).unwrap().hp, 46, "不减 AC：掉 n_sec=4");
+    }
+
+    /// J12（T9）：次级受击延时 500ms（主击 200ms 并存）。
+    #[test]
+    fn secondary_struck_frame_is_500ms() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        w.enable_refmessage_delay(); // 默认关闭：生产宿主开启；本牙测 500ms 入队
+        let p = hero(&mut w, 5, 5, 10);
+        let main = mon(&mut w, "main", 5, 6, 500, 1);
+        let t = mon(&mut w, "t", 6, 5, 50, 1);
+        learn(&mut w, p, 25, 0, 0);
+        let _ = attack(&mut w, p, 5, main);
+        let now = w.clock_ms;
+        let hits: Vec<(i32, i64)> = w
+            .sim
+            .self_delay_msgs
+            .iter()
+            .filter(|m| m.ident == crate::slave::RM_REFMESSAGE)
+            .map(|m| (m.actor_id, m.deliver_at_ms))
+            .collect();
+        assert!(
+            hits.iter().any(|(a, at)| *a == t && *at == now + 500),
+            "次级 RM_REFMESSAGE 应 500ms 到点：{hits:?}"
+        );
+    }
+
+    /// J13（T10）：非玩家目标入 RM_STRUCK（wParam=nSecPwr）；玩家目标不入队。
+    #[test]
+    fn secondary_rm_struck_self_investment() {
+        // ① 怪目标入队，w_param=4。
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 5, 5, 10);
+        let main = mon(&mut w, "main", 5, 6, 500, 1);
+        let t = mon(&mut w, "t", 6, 5, 50, 1);
+        learn(&mut w, p, 25, 0, 0);
+        let _ = attack(&mut w, p, 5, main);
+        let q = &w.entities.get(t).unwrap().ai.pending_struck;
+        assert_eq!(q.len(), 1, "怪目标应入一条 RM_STRUCK");
+        assert_eq!(q[0].hiter, p);
+        assert_eq!(q[0].w_param, 4, "wParam = nSecPwr（不减 AC 的 n_sec）");
+
+        // ② 玩家目标不入队（走延时链），但仍掉血。
+        let mut w2 = World::new(16, 16);
+        w2.clock_ms = 1_000;
+        let p2 = hero(&mut w2, 5, 5, 10);
+        let main2 = mon(&mut w2, "main", 5, 6, 500, 1);
+        let mut v = crate::EntitySpawn::new(0, "victim", 6, 5);
+        v.race = crate::entity::ACTOR_RACE_PLAY;
+        v.hp = 50;
+        v.max_hp = 50;
+        v.speed_point = 1;
+        let vid = w2.add_entity(v);
+        learn(&mut w2, p2, 25, 0, 0);
+        let _ = attack(&mut w2, p2, 5, main2);
+        assert!(
+            w2.entities.get(vid).unwrap().ai.pending_struck.is_empty(),
+            "玩家目标不入 RM_STRUCK 队"
+        );
+        assert!(w2.entities.get(vid).unwrap().hp < 50, "玩家目标照掉血");
+    }
+
+    /// J16（T13）：怪物攻方拿模式 5 也不产次级（直调注入 skill + mode）。
+    #[test]
+    fn monster_attacker_has_no_secondary() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let mut a = crate::EntitySpawn::new(0, "mon_atk", 5, 5);
+        a.race = 80;
+        a.hp = 500;
+        a.max_hp = 500;
+        a.dc = 0x0A_14;
+        a.ai.dir = 0;
+        let m = w.add_entity(a);
+        let main = mon(&mut w, "main", 5, 6, 500, 1);
+        let t = mon(&mut w, "t", 6, 5, 50, 1);
+        learn(&mut w, m, 25, 0, 0);
+        let _ = attack(&mut w, m, 5, main);
+        assert_eq!(w.entities.get(t).unwrap().hp, 50, "怪物攻方无次级伤害");
+        assert_ne!(
+            w.entities.get(m).unwrap().ai.target_creature,
+            Some(t),
+            "怪物攻方不写次级 SetTargetCreat"
+        );
+    }
+
+    /// J19（T14）：GetNextPosition 两处怪行为在次级路径上仍成立——
+    /// ① 10×4 图最左列朝 UpRight（偏移 1）⇒ 不扫；② 4×10 图 y=8 朝 Down（偏移 4）⇒ Width 判界不扫。
+    #[test]
+    fn secondary_scan_keeps_next_position_quirks() {
+        let mut w = World::new(10, 4);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 0, 2, 10);
+        let main = mon(&mut w, "main", 0, 3, 500, 1);
+        let ur = mon(&mut w, "ur", 1, 1, 50, 1);
+        learn(&mut w, p, 25, 0, 0);
+        let _ = attack(&mut w, p, 5, main);
+        assert_eq!(
+            w.entities.get(ur).unwrap().hp,
+            50,
+            "最左列的 UpRight 格被怪行为跳过"
+        );
+
+        let mut w2 = World::new(4, 10);
+        w2.clock_ms = 1_000;
+        let p2 = hero(&mut w2, 1, 8, 10);
+        let main2 = mon(&mut w2, "main", 1, 7, 500, 1);
+        let d = mon(&mut w2, "d", 1, 9, 50, 1);
+        learn(&mut w2, p2, 34, 0, 0);
+        let _ = attack(&mut w2, p2, 8, main2);
+        assert_eq!(
+            w2.entities.get(d).unwrap().hp,
+            50,
+            "Down 用 Width 判界：y=8 不扫 y=9"
+        );
+    }
+
+    /// J20（T15）：次级击杀进 record.attacks（宿主镜像消费）并由 settle_deaths 走死亡链。
+    #[test]
+    fn secondary_kill_feeds_record_and_death_chain() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 5, 5, 10);
+        let main = mon(&mut w, "main", 5, 6, 500, 1);
+        let t = mon(&mut w, "t", 6, 5, 3, 1); // n_sec=4 ⇒ 致死
+        learn(&mut w, p, 25, 0, 0);
+        let rec = attack(&mut w, p, 5, main);
+        let sec = rec
+            .attacks
+            .iter()
+            .find(|(a, tid, _)| *a == p && *tid == t)
+            .map(|(_, _, o)| o)
+            .expect("次级命中必须进 record.attacks");
+        assert!(
+            sec.damage > 0,
+            "次级记录 damage>0（宿主镜像据此更新会话 HP）"
+        );
+        assert_eq!(w.entities.get(t).unwrap().hp, 0, "次级把怪打到 0");
+        assert!(
+            rec.deaths.iter().any(|d| d.0 == t),
+            "死亡链由 settle_deaths 扫 hp==0 触发（不依赖并表）"
+        );
+    }
+}

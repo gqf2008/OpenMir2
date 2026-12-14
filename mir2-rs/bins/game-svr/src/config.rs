@@ -2099,6 +2099,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// C2 T16c：`[Setup] SwordLongPowerRate` 显式 110 ⇒ 110；缺键 ⇒ **100**（不得 0，R4-a）。
+    #[test]
+    fn sword_long_power_rate_reads_with_defaults() {
+        let dir = std::env::temp_dir().join(format!("gs-conf-c2slr-{}", std::process::id()));
+        let base = "[DataBase]\nDBPort=6000\n[Server]\nDBPort=6000\nCheckBlock=12288\n\
+                    GateAddr=127.0.0.1\nGatePort=5000\nIDSAddr=127.0.0.1\nIDSPort=5600\n\
+                    DBAddr=127.0.0.1\nDBPort=6000\nWorldMaps=1000x1000,200x200\n\
+                    [Share]\nX=1\n[Setup]\nShowRankLevelName=1\nShowGuildName=0\n";
+        let p = write(&dir, &format!("{base}SwordLongPowerRate=110\n"));
+        let c = load(&p).unwrap();
+        assert_eq!(c.sword_long_power_rate, 110, "显式 110 照读（现网值）");
+        let p2 = write(&dir, base);
+        let c2 = load(&p2).unwrap();
+        assert_eq!(c2.sword_long_power_rate, 100, "缺键必须回落 100（不得 0）");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// **P3 收尾残余 1**：`[Setup] MagTurnUndeadLevel`（oracle 缺省 50）与
     /// `[Setup] PKFlagTime`（oracle 缺省 60*1000）的装载。判据三档：
     /// 键=50 / 键=30 / 缺键 / 空值 ⇒ 缺键与空值都必须回落 oracle 缺省（不静默给 0）。
