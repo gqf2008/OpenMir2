@@ -1,0 +1,28 @@
+{
+  "profile": "shard-b5-bands",
+  "note": "B5 分片窗口端口剖面：db 4000-6000 / game 2000-4000 / login-gate,sel-gate,game-gate 6000-9000 / login-srv 9000-10000。ports_by_role 是 start_mir2_server.ps1 -PortsProfile 的就绪/忙检清单（=各角色的实际监听面）。",
+  "bands": {
+    "db-srv":      [4000, 6000],
+    "game-svr":    [2000, 4000],
+    "login-gate":  [6000, 9000],
+    "sel-gate":    [6000, 9000],
+    "game-gate":   [6000, 9000],
+    "login-srv":   [9000, 10000]
+  },
+  "ports_by_role": {
+    "db-srv":     [4600, 5100, 4700],
+    "login-srv":  [9100, 9200],
+    "game-svr":   [2500],
+    "login-gate": [7000],
+    "sel-gate":   [7100],
+    "game-gate":  [7200, 7201, 7202]
+  },
+  "conf_map": {
+    "db-srv":     {"Setup.ServerPort": 4600, "Setup.GatePort": 5100, "Server.MarketPort": 4700, "Server.IDSPort": 9200},
+    "login-srv":  {"Server.GatePort": 9100, "Server.ServerPort": 9200, "Server.RunPort": 9300, "Server.DBSPort": 4600},
+    "game-svr":   {"Server.GatePort": 2500, "Server.DBPort": 4600, "Server.IDSPort": 9200},
+    "login-gate": {"LoginGate.ServerPort0": 9100, "LoginGate.GatePort0": 7000},
+    "sel-gate":   {"SelGate.ServerPort0": 5100, "SelGate.GatePort0": 7100},
+    "game-gate":  {"GameGate.ServerPortN": 2500, "GameGate.GatePortN": "7200+n-1"}
+  }
+}
