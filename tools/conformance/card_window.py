@@ -4559,8 +4559,28 @@ def _mongen_fixture_layout(raw_before, raw_after, lines):
 #: RNG 台账（`MIR2_RNG_LOG`）体积上限：超过就**跑后**裁剪（只留 head + 统计）。
 #: 背景（卡 `openmir2-fixture-monsters-prepend` ③）：C# 钩子每次抽数都落盘，
 #: 20 分钟实测 899MB ⇒ 不裁剪会写满磁盘/拖垮传输。默认 64MiB / 20 万行。
-RNG_LEDGER_MAX_BYTES = 64 * 1024 * 1024
-RNG_LEDGER_HEAD_LINES = 200000
+_RNG_LEDGER_MAX_BYTES_DEFAULT = 64 * 1024 * 1024
+_RNG_LEDGER_HEAD_LINES_DEFAULT = 200000
+
+
+def _env_positive_int(name, default):
+    """读正整数 env 覆盖：未设/非数字/≤0 ⇒ 回退 `default`（坏 env 不崩）。"""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        v = int(raw.strip())
+    except (TypeError, ValueError):
+        return default
+    return v if v > 0 else default
+
+
+#: 可选 env 覆盖（W1：C# 跑秩 ~973k 行/75.5MiB 会被默认 64MiB/200k 裁到前 200k）；
+#: 默认行为逐字节不变。
+RNG_LEDGER_MAX_BYTES = _env_positive_int(
+    "MIR2_CARD_WINDOW_RNG_MAX_BYTES", _RNG_LEDGER_MAX_BYTES_DEFAULT)
+RNG_LEDGER_HEAD_LINES = _env_positive_int(
+    "MIR2_CARD_WINDOW_RNG_HEAD_LINES", _RNG_LEDGER_HEAD_LINES_DEFAULT)
 
 
 def rng_ledger_trim_allowed(stack_attempted, stop_rc):
@@ -8255,6 +8275,38 @@ def _selftest_rng_ledger(tmp):
     mod = inspect.getsource(sys.modules[__name__])
     out.append(("--rng-log" in mod and "rng_log" in mod,
                 "RNG3 CLI --rng-log 与 cfg/ctx 透传在位"))
+    # RNG4–RNG8：台账裁剪上限的 env 覆盖（W1 卡；默认行为不变）
+    envmax = "MIR2_CARD_WINDOW_RNG_MAX_BYTES"
+    envhead = "MIR2_CARD_WINDOW_RNG_HEAD_LINES"
+    saved = (os.environ.get(envmax), os.environ.get(envhead))
+    try:
+        os.environ.pop(envmax, None)
+        os.environ.pop(envhead, None)
+        out.append((_env_positive_int(envmax, _RNG_LEDGER_MAX_BYTES_DEFAULT) == 64 * 1024 * 1024
+                    and _env_positive_int(envhead, _RNG_LEDGER_HEAD_LINES_DEFAULT) == 200000,
+                    "RNG4 默认不变：未设 env ⇒ 64MiB / 200k"))
+        os.environ[envmax] = "12345"
+        os.environ[envhead] = "777"
+        out.append((_env_positive_int(envmax, _RNG_LEDGER_MAX_BYTES_DEFAULT) == 12345
+                    and _env_positive_int(envhead, _RNG_LEDGER_HEAD_LINES_DEFAULT) == 777,
+                    "RNG5 env 覆盖生效：12345 / 777"))
+        os.environ[envmax] = "abc"
+        os.environ[envhead] = "0"
+        out.append((_env_positive_int(envmax, _RNG_LEDGER_MAX_BYTES_DEFAULT) == 64 * 1024 * 1024
+                    and _env_positive_int(envhead, _RNG_LEDGER_HEAD_LINES_DEFAULT) == 200000,
+                    "RNG6 坏 env（非数字/≤0）回退默认"))
+        os.environ[envmax] = " 4096 "
+        out.append((_env_positive_int(envmax, _RNG_LEDGER_MAX_BYTES_DEFAULT) == 4096,
+                    "RNG7 env 带空白仍解析"))
+    finally:
+        for k, v in ((envmax, saved[0]), (envhead, saved[1])):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    out.append((RNG_LEDGER_MAX_BYTES == _env_positive_int(envmax, _RNG_LEDGER_MAX_BYTES_DEFAULT)
+                and RNG_LEDGER_HEAD_LINES == _env_positive_int(envhead, _RNG_LEDGER_HEAD_LINES_DEFAULT),
+                "RNG8 模块常量与 env 解析一致（%s/%s）" % (RNG_LEDGER_MAX_BYTES, RNG_LEDGER_HEAD_LINES)))
     return out
 
 
