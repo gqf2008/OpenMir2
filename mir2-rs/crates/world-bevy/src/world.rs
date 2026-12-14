@@ -30,8 +30,8 @@ use crate::buff::{
     BUFF_PASS_INTERVAL_MS, MAX_STATUS_ATTRIBUTE,
 };
 use crate::combat::{
-    attack_dir_grouped_poison_ws_mode, generate_drops, get_exp_raw, swing_power, win_exp,
-    AttackOutcome, AttackPoisonState, AttackPowerMode, CombatConfig, WeaponWearEvent,
+    generate_drops, get_exp_raw, swing_power, win_exp, AttackOutcome, AttackPoisonState,
+    AttackPowerMode, CombatConfig, WeaponWearEvent,
 };
 use crate::entity::{EntitySpawn, EntityStore, PvpView, StageSnapshotExt};
 use crate::map::{CellType, FloorItemKind, MapGrid, MapRouteSpec};
@@ -4163,6 +4163,15 @@ impl std::ops::DerefMut for World {
     fn deref_mut(&mut self) -> &mut SimState {
         &mut self.sim
     }
+}
+
+/// `attack_once_impl` 的返回值（C2，总监裁定②：加法式扩展、`main` 语义逐字段不变）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttackOnceOutcome {
+    /// 主击结算（旧返回值的逐字段副本）。
+    pub main: AttackOutcome,
+    /// 次级命中条目 `(target_id, 结算)`；**未命中的邻居不入表**（d9 §6 步 6）。
+    pub secondary: Vec<(i32, AttackOutcome)>,
 }
 
 impl World {
@@ -9587,11 +9596,15 @@ impl World {
                 actor_id,
                 target_id,
             } => {
-                let outcome = Self::attack_once_impl(access, sim, actor_id, target_id);
-                match outcome {
+                match Self::attack_once_impl(access, sim, actor_id, target_id) {
                     Some(o) => {
-                        record.processed.push((actor_id, o.hit));
-                        record.attacks.push((actor_id, target_id, o));
+                        record.processed.push((actor_id, o.main.hit));
+                        record.attacks.push((actor_id, target_id, o.main));
+                        // C2/J20：次级命中条目并进 `TickRecord.attacks`（宿主会话 HP 镜像与
+                        // 对拍消费；击杀链本身由 `settle_deaths` 扫 `hp == 0`，不依赖本表）。
+                        for (tid, sec) in o.secondary {
+                            record.attacks.push((actor_id, tid, sec));
+                        }
                     }
                     None => record.processed.push((actor_id, false)),
                 }
@@ -12859,7 +12872,10 @@ impl World {
 
     #[allow(dead_code)] // P7 起 tick 路径走段系统；本 facade 是用例的 EntityStore 对照入口
     pub(crate) fn attack_once(&mut self, actor_id: i32, target_id: i32) -> Option<AttackOutcome> {
+        // C2：对外签名保持 `Option<AttackOutcome>`（裁定②）——facade 只看主击，次级由
+        // `Command::Attack` 臂并表。
         Self::attack_once_impl(&mut self.entities, &mut self.sim, actor_id, target_id)
+            .map(|o| o.main)
     }
 
     /// **P5-A1**：attack 族 handler 的 facade/段共用实现（`EntityAccess` + `SimState`）。
@@ -12874,7 +12890,7 @@ impl World {
         sim: &mut SimState,
         actor_id: i32,
         target_id: i32,
-    ) -> Option<AttackOutcome> {
+    ) -> Option<AttackOnceOutcome> {
         // **攻击批 B（段 1）**：本击的 `wHitMode`（宿主在 `attack_cmd` 前 push）。**先弹**，任何
         // 早退分支都不会把队列留残（下一击读到上一击的模式）。
         let popped = sim
@@ -12976,9 +12992,9 @@ impl World {
             None
         };
         // 卡 `openmir2-ability-weaponstrong`：`AddAbil.WeaponStrong` 由宿主在派发前灌入；缺省 0。
-        // 作为 [crate::combat::attack_dir_grouped_poison_ws] 的**末位实参**传入——`_ws` 只在原函数
-        // 参数行加参、函数体不移动 ⇒ 毒门 `random_below` 仍在 `combat.rs:1260`（RNG 账本合同，
-        // review `f3be880d1` 修法 (a)）。
+        // 透传给 [`crate::combat::attack_success_phase`] 的 `weapon_strong`（`Random(5) + 2 -
+        // WeaponStrong`，`PlayObject.cs:4424`）。C2 三相拆分后毒门 `random_below` 与 `Random(5)`
+        // 的物理行已移入该相——RNG 账本站点表同步见 C2 实施片的 R7-a 清单。
         let weapon_strong = sim
             .attack_weapon_strong
             .get(&actor_id)
@@ -12987,18 +13003,39 @@ impl World {
         // 卡 `small-parity-1`（G1 §1 #2）：`HAM_GUILD` 的剔除需要 `MyGuild`/`GuildWarArea` 输入
         // （oracle `PlayObject.Attack.cs:702-729`）。关系是拥有所有权的快照，可与 `&mut sim` 并存。
         let guild = Self::guild_relation_impl(access, sim, actor_id, target_id);
-        let (outcome, poisoned, weapon_wear, mode_result) = attack_dir_grouped_poison_ws_mode(
+        // **C2 三相直连**（卡 `openmir2-p5a1-c2-secondary-core`）：攻力相 → 次级 → 主击相 →
+        // AttackSuccess 相。评审 A1：毒门 / `Random(5)` 仍在本函数尾部执行，不得被次级跳过。
+        let power_mode = crate::combat::AttackPowerMode::for_attacker(&attacker);
+        let ph = crate::combat::attack_power_phase(
             Self::attack_rng_of(sim),
-            &mut attacker,
+            &attacker,
+            power_mode,
+            effect,
+        );
+        // 次级攻击（oracle `SkillAttackDamage`；`PlayObject.Attack.cs:74` 的求值位置）：
+        // 攻力抽之后、主击命中骰之前；只对玩家攻方的模式 4/5/8（`skill_attack_damage_impl` 内部门）。
+        let secondary = Self::skill_attack_damage_impl(access, sim, actor_id, hit_mode, ph.n_power);
+        let (mut outcome, _hit) = crate::combat::attack_resolve_phase(
+            Self::attack_rng_of(sim),
+            &attacker,
             &mut target,
+            ph.n_power,
             last_hitter,
             &cfg,
             &attacker_group_members,
-            poison,
-            weapon_strong,
-            effect,
             guild,
         );
+        // `AttackOutcome.power` 语义 = `GetBaseAttackPoewr` 原值（攻力相带回）。
+        outcome.power = ph.power;
+        let (poisoned, weapon_wear) = crate::combat::attack_success_phase(
+            Self::attack_rng_of(sim),
+            power_mode,
+            &mut attacker,
+            poison,
+            &cfg,
+            weapon_strong,
+        );
+        let mode_result = ph.mode_result;
         // **攻击批 B（段 1 / 段 3+4）**：`GetAttackPowerHit` 的消费结果回写世界副本（同 tick 第二击
         // 读到已清的标志，= oracle 同一对象上「第一击消费、第二击不再加成」）；`HitModeEvent` 只作
         // 观测面——卡 `openmir2-attack-same-batch` 起消费已由宿主在**命令时刻**落会话，宿主排水
@@ -13218,7 +13255,186 @@ impl World {
         ) {
             sim.pending_yedo.push(ev);
         }
-        Some(outcome)
+        Some(AttackOnceOutcome {
+            main: outcome,
+            secondary,
+        })
+    }
+
+    /// **C2 主体**：oracle `SkillAttackDamage`（`PlayObject.Attack.cs:140-198`）+
+    /// `SwordLongAttack` / `SwordWideAttack` / `CrsWideAttack`（`BaseObject.Attack.cs:93-171`）。
+    ///
+    /// 逐格顺序与取数（勿改）：
+    /// 1. 门：攻方 `Race == Play` 且 `wHitMode ∈ {4,5,8}`（J16）；技能未学 ⇒ 空返回；
+    /// 2. `n_sec = secondary_power(...)`，`<= 0` ⇒ 空返回（oracle `nSecPwr > 0` 门）；
+    /// 3. 逐格 `GetNextPosition(…, dist)`（模式 4 `dist=2`；5/8 `dist=1` + 偏移表）→
+    ///    `GetMovingObject(nx, ny, true)`（`!Ghost && !Death`）→ **逐邻居** `IsProperTarget`
+    ///    （行会关系按该邻居重算，评审 A2）；不可打 ⇒ 跳过、**不抽**；
+    /// 4. 命中骰 1 抽：`RandomByte(SpeedPoint) < HitPoint`（严格 `<`，无 `hit_point > 0` 门）；
+    /// 5. 命中 ⇒ `StruckDamage(n_sec)`（**不减 AC**，含玩家耐久抽）→ 写回 hp/use_items →
+    ///    500ms `RM_REFMESSAGE` → 非玩家目标 `RM_STRUCK`（`wParam = nSecPwr`）→ `SetLastHiter`；
+    /// 6. `SetTargetCreat`：**可打即写**（命中与否都写，末值胜；J14）；
+    /// 7. 返回值只含**命中**邻居（B2）；`AttackOutcome.power = n_sec`、`struck_power` = 送入
+    ///    延迟消息的 `nSecPwr`（`u16` 饱和截断，`n_sec` 本身以 `i32` 进消息）。
+    fn skill_attack_damage_impl<A: crate::entity::EntityAccess>(
+        access: &mut A,
+        sim: &mut SimState,
+        actor_id: i32,
+        hit_mode: i16,
+        n_power: i32,
+    ) -> Vec<(i32, AttackOutcome)> {
+        if !matches!(hit_mode, 4 | 5 | 8) {
+            return Vec::new();
+        }
+        let Some(attacker) = access.spawn_cloned(actor_id) else {
+            return Vec::new();
+        };
+        if attacker.race != crate::entity::ACTOR_RACE_PLAY {
+            return Vec::new(); // J16：只对玩家攻方生效
+        }
+        let skill_magic = match hit_mode {
+            4 => crate::combat::SKILL_ERGUM,
+            5 => crate::combat::SKILL_BANWOL,
+            _ => crate::combat::SKILL_CROSSMOON,
+        };
+        // oracle：`MagicArr[skill] == null` ⇒ `nSecPwr == 0` ⇒ 整段不扫。
+        let (train_lv, level) = match sim
+            .attack_skill_train
+            .get(&actor_id)
+            .and_then(|input| input.skills.iter().find(|s| s.magic_id == skill_magic))
+        {
+            Some(st) => (st.train_lv, st.level),
+            None => return Vec::new(),
+        };
+        let n_sec = crate::combat::secondary_power(
+            hit_mode,
+            n_power,
+            train_lv,
+            level,
+            sim.combat_config.sword_long_power_rate,
+        );
+        if n_sec <= 0 {
+            return Vec::new(); // oracle `nSecPwr > 0` 门
+        }
+        let (x, y, map_id) = (attacker.x, attacker.y, attacker.map_id);
+        // 裁定①：C2 用实体**当前**朝向；命令前朝向的入队归 C3（J18 不计入 C2 验收）。
+        let pose_dir = attacker.dir();
+        let attacker_hit_point = attacker.hit_point;
+        let group = Self::attacker_group_members_impl(access, &attacker);
+        let cfg = sim.combat_config;
+        let mut out = Vec::new();
+        let cells: Vec<(u8, i32)> = match hit_mode {
+            4 => vec![(pose_dir, 2)],
+            5 => crate::combat::SECONDARY_WIDE_DIRS
+                .iter()
+                .map(|&o| ((pose_dir + o) % 8, 1))
+                .collect(),
+            _ => crate::combat::SECONDARY_CRS_DIRS
+                .iter()
+                .map(|&o| ((pose_dir + o) % 8, 1))
+                .collect(),
+        };
+        for (dir, dist) in cells {
+            // `Envir.GetNextPosition(CurrX, CurrY, nDir, nFlag)`：怪行为（UpRight 判界/Down 用
+            // Width）由 `MapGrid::get_next_position` 逐行移植，**不得**在本函数另写判界（J19）。
+            let Some((nx, ny)) = sim
+                .maps
+                .get(map_id)
+                .and_then(|m| m.get_next_position(x, y, dir, dist))
+            else {
+                continue;
+            };
+            // `Envir.GetMovingObject(nx, ny, true)`：枚举面 `!Ghost && !Death`。
+            let Some(neighbor_id) = Self::moving_object_at_impl(access, sim, map_id, nx, ny, true)
+            else {
+                continue;
+            };
+            let Some(mut target) = access.spawn_cloned(neighbor_id) else {
+                continue;
+            };
+            // 评审 A2：oracle 对**每个**邻居重算 `IsProperTarget`（`HAM_GUILD` 支读双方行会）⇒
+            // 行会关系按该邻居重算，不得复用主目标的 `guild` 或 `GuildRelation::NONE`。
+            let guild = Self::guild_relation_impl(access, sim, actor_id, neighbor_id);
+            if !crate::combat::is_proper_target_grouped_direct_guild(
+                &attacker, &target, &group, guild,
+            ) {
+                continue; // J9：不可打邻居不抽 RNG
+            }
+            // `AttackDirect`：`RandomByte(target.SpeedPoint) < HitPoint`（严格 `<`，无 `HitPoint > 0` 门）。
+            let roll =
+                crate::combat::attack_direct_roll(Self::attack_rng_of(sim), target.speed_point);
+            if roll >= attacker_hit_point {
+                // 未命中：不落血、不发帧，但 `SetTargetCreat` 照写（见下）。
+                if let Some(mut e) = access.get_mut(actor_id) {
+                    e.ai.target_creature = Some(neighbor_id);
+                    e.ai.target_focus_tick = sim.clock_ms;
+                }
+                continue;
+            }
+            // `targetObject.StruckDamage(nSecPwr)`：**不减 AC** 半边（含玩家目标耐久抽）。
+            let last_hitter = target.last_hiter.and_then(|id| access.get(id)).map(|h| {
+                crate::combat::LastHitter {
+                    race: h.race,
+                    job: h.job,
+                    has_master: h.master.is_some(),
+                }
+            });
+            let (damage, killed) = crate::combat::struck_damage_apply(
+                Self::attack_rng_of(sim),
+                &mut target,
+                n_sec,
+                last_hitter,
+                &cfg,
+            );
+            let now = sim.clock_ms;
+            if let Some(mut e) = access.get_mut(neighbor_id) {
+                e.vitals.hp = target.hp;
+                e.inventory.use_items = target.use_items;
+                // `AttackDirect`：`targetObject.Race != ActorRace.Play` ⇒
+                // `SendMsg(targetObject, RM_STRUCK, nSecPwr, …)`；玩家目标走延时链、不入队。
+                if target.race != crate::entity::ACTOR_RACE_PLAY {
+                    if target.race != crate::special_monster::RACE_CLONE_MONSTER {
+                        e.set_last_hiter(actor_id, now);
+                    }
+                    if !e.life_cycle.ghost {
+                        e.ai.pending_struck.push(crate::entity::StruckMsg {
+                            hiter: actor_id,
+                            // oracle `SendMsg(…, RM_STRUCK, nSecPwr, …)` 的 `nParam1`；
+                            // 与主击不同，次级**没有**减 AC 中间值，直接传 `nSecPwr`。
+                            w_param: n_sec,
+                        });
+                    }
+                } else {
+                    e.set_last_hiter(actor_id, now);
+                }
+            }
+            // `SendStruckDelayMsg(RM_REFMESSAGE, nSecPwr, …, 500)`：命中即发（`nSecPwr > 0` 已门）。
+            crate::slave::send_struck_delay_msg_refmessage_impl(
+                access,
+                sim,
+                neighbor_id,
+                actor_id,
+                n_sec,
+                500,
+            );
+            out.push((
+                neighbor_id,
+                AttackOutcome {
+                    power: n_sec,
+                    hit: true,
+                    damage,
+                    struck_power: u16::try_from(n_sec).unwrap_or(u16::MAX),
+                    killed,
+                    target_hp_after: target.hp,
+                },
+            ));
+            // `SetTargetCreat(baseObject)`：命中后也写（与未命中支同口径，末值胜）。
+            if let Some(mut e) = access.get_mut(actor_id) {
+                e.ai.target_creature = Some(neighbor_id);
+                e.ai.target_focus_tick = sim.clock_ms;
+            }
+        }
+        out
     }
 
     /// 把注册表解析出的连接点灌进对应 `MapGrid`（oracle `Maps.LoadMapInfo` 加载即
@@ -16379,7 +16595,9 @@ mod tests {
                 access.get(hero2).is_some(),
                 "段访问器必须能按 id 解析到攻方"
             );
-            World::attack_once_impl(&mut access, sim, hero2, mon2).expect("段路径必须结算")
+            World::attack_once_impl(&mut access, sim, hero2, mon2)
+                .map(|o| o.main)
+                .expect("段路径必须结算")
         };
 
         let key = |o: &crate::combat::AttackOutcome| {
