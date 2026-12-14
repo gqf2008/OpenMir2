@@ -34097,6 +34097,18 @@ impl Clone for OnlineEntry {
     }
 }
 
+/// **C1 / T-P2-a-1（双向）**：只在测试构建存在的 `Drop` 计数器——克隆 `+1`、析构 `+1`，
+/// 两者配对证明计数不是「只增」的假牙。生产构建无 `Drop` impl（零语义变化）。
+///
+/// 注意：测试构建里 `OnlineEntry` 带 `Drop` ⇒ 不允许**部分移出**字段（编译期强制）；
+/// 全仓 `OnlineEntry` 的按值使用只有整体移动（`take` → 迁移结构字段），已核对。
+#[cfg(test)]
+impl Drop for OnlineEntry {
+    fn drop(&mut self) {
+        note_online_entry_drop();
+    }
+}
+
 /// 在线表本体：`entries`（`Vec`）是**唯一**顺序源与内容源，两个 `HashMap` 只是旁挂的保序索引
 /// （容量线 L1/L2）。遍历/切片/下标全部经 `Deref<Target = [OnlineEntry]>` 原样可用；索引只服务
 /// `find_by_actor`/`find_by_chr`，**从不产生迭代序**（`HashMap` 键序不进任何逻辑；
@@ -39234,6 +39246,8 @@ thread_local! {
     static SESSION_IN_WORLD_EVALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// `OnlineEntry` 克隆次数（T-P2-a-1：段内必须 0）。
     static ONLINE_ENTRY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `OnlineEntry` 析构次数（T-P2-a-1 双向计数：与克隆数配对校验，防「只增不减」的假牙）。
+    static ONLINE_ENTRY_DROPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -39266,22 +39280,32 @@ fn take_online_entry_clones() -> usize {
     ONLINE_ENTRY_CLONES.with(|c| c.replace(0))
 }
 
+#[cfg(test)]
+fn note_online_entry_drop() {
+    ONLINE_ENTRY_DROPS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_online_entry_drops() -> usize {
+    ONLINE_ENTRY_DROPS.with(|c| c.replace(0))
+}
+
 /// **C1（tick-4000 P2-b）/ T-P2-b**：`PLAYER_RUN` 段的共享只读视图。
 ///
 /// 段首构建一次、7 个 per-player drain 共用，取代各站每名重复做的两件事：
 /// 1. `in_world[i]`：原各站各调一次的 [`session_in_world`]（软关/急关 + `WorldStage::InWorld`）；
 ///    本段内各站写点都不改 `bo_soft_close`/`bo_emergency_close`/`stage`（设计件 §2.2 审计），
 ///    故一处求值与逐站求值等价（差分/谓词稳定性由 T-P2-b-1 钉住）。
-/// 2. `online_pos[i]`：`names[i]` 在在线表的下标——P21/P22/P32 取 `(gate_idx, socket)` 用，
-///    取代 `find_by_chr(..).cloned()`（T-P2-a-1：段内克隆数必须 0）。
+/// 2. `coords[i]`：P21/P22/P32 用的 `(gate_idx, socket)`——构建期按名复核在线项后**拷贝
+///    两个 `i32`**，取代 `find_by_chr(..).cloned()`（T-P2-a-1：段内克隆数必须 0）。
 ///
-/// **不持有借用**：只存 `Vec<bool>`/`Vec<Option<usize>>`，站内对 `world`/`online`/`sessions`
-/// 的可变借用不受影响。下标在段内有效：本段没有任何增删在线表条目的写点
-/// （`p22_move_to_home` 只改实体与会话）；`coord()` 仍经 `entries.get(pos)` 取用，
-/// 陈旧下标最多得 `None`（`debug_assert` 在构建期已复核名字）。
+/// **不持有借用**：只存 `Vec<bool>`/`Vec<Option<(i32, i32)>>`，站内对 `world`/`online`/`sessions`
+/// 的可变借用不受影响。在线下标在段内有效：本段没有任何增删在线表条目的写点
+/// （`p22_move_to_home` 只改实体与会话）；且坐标在构建期已按名字复核（等价于
+/// [`OnlineRegistry::find_by_chr`] 的 release 复核），陈旧索引不会返回错人的坐标。
 struct PlayerRunView {
     in_world: Vec<bool>,
-    online_pos: Vec<Option<usize>>,
+    coords: Vec<Option<(i32, i32)>>,
 }
 
 impl PlayerRunView {
@@ -39294,9 +39318,16 @@ impl PlayerRunView {
         #[cfg(test)]
         note_player_run_view_build();
         let mut in_world = Vec::with_capacity(names.len());
-        let mut online_pos = Vec::with_capacity(names.len());
+        let mut coords = Vec::with_capacity(names.len());
         for name in names {
-            online_pos.push(online.position_of_chr(name));
+            // 与 `find_by_chr` 同口径：下标命中后再按名复核（release 也复核，宁可 None 不取错人）。
+            coords.push(
+                online
+                    .position_of_chr(name)
+                    .and_then(|pos| online.entries.get(pos))
+                    .filter(|e| e.chr_name == name)
+                    .map(|e| (e.gate_idx, e.socket)),
+            );
             // 求值条件与原逐站实现一致：只有「会话存在」的才需要判定；不在线/无会话的
             // 站点会先因在线检查/`get_mut` 早退，`in_world` 值不得被消费。
             in_world.push(
@@ -39305,10 +39336,7 @@ impl PlayerRunView {
                     .is_some_and(|sg| session_in_world(world, name, sg)),
             );
         }
-        Self {
-            in_world,
-            online_pos,
-        }
+        Self { in_world, coords }
     }
 
     /// `names[i]` 的「在线且在世界」判定分量（在线分量仍由各站自己的 `online` 检查负责，
@@ -39318,10 +39346,8 @@ impl PlayerRunView {
     }
 
     /// `names[i]` 的网关坐标 `(gate_idx, socket)`；不在线 ⇒ `None`。
-    fn coord(&self, online: &OnlineRegistry, i: usize) -> Option<(i32, i32)> {
-        let pos = self.online_pos.get(i).copied().flatten()?;
-        let e = online.entries.get(pos)?;
-        Some((e.gate_idx, e.socket))
+    fn coord(&self, i: usize) -> Option<(i32, i32)> {
+        self.coords.get(i).copied().flatten()
     }
 }
 
@@ -39404,7 +39430,7 @@ fn drain_player_need_recheck_with_view(
     names: &[String],
 ) {
     for (i, name) in names.iter().enumerate() {
-        let Some((entry_gate_idx, entry_socket)) = view.coord(online, i) else {
+        let Some((entry_gate_idx, entry_socket)) = view.coord(i) else {
             continue;
         };
         let Some(sg) = sessions.get_mut(name) else {
@@ -40401,7 +40427,7 @@ fn drain_player_game_gold_with_view(
     names: &[String],
 ) {
     for (i, name) in names.iter().enumerate() {
-        let Some((entry_gate_idx, entry_socket)) = view.coord(online, i) else {
+        let Some((entry_gate_idx, entry_socket)) = view.coord(i) else {
             continue;
         };
         let Some(sg) = sessions.get_mut(name) else {
@@ -40639,7 +40665,7 @@ fn drain_player_revival_with_view(
     names: &[String],
 ) {
     for (i, name) in names.iter().enumerate() {
-        let Some((entry_gate_idx, entry_socket)) = view.coord(online, i) else {
+        let Some((entry_gate_idx, entry_socket)) = view.coord(i) else {
             continue;
         };
         let Some(sg) = sessions.get_mut(name) else {
@@ -145466,6 +145492,38 @@ fn ",
             0,
             "共享视图驱动的 7 站不得克隆 OnlineEntry；回到 `.cloned()` ⇒ 计数 > 0"
         );
+        assert_eq!(
+            take_online_entry_drops(),
+            0,
+            "共享视图驱动的 7 站不得析构 OnlineEntry（段内无摘/换表条目）"
+        );
+    }
+
+    /// **C1 / T-P2-a-1（计数接线 + 双向）**：克隆 `+1`、析构 `+1`，且按 P21/P22/P32 的
+    /// 逐名循环形状各做一遍（克隆的条目在使用后析构）⇒ 名称数 == 克隆数 == 析构数（净 0）。
+    ///
+    /// 变异：删 `Drop` 计数（只增不减）⇒ 析构断言红；删 `Clone` 计数 ⇒ 克隆断言红。
+    #[test]
+    fn online_entry_clone_drop_counters_are_wired() {
+        let _ = take_online_entry_clones();
+        let _ = take_online_entry_drops();
+        let e = entry("acct", "cd-probe", 1, 0, 901, 7);
+        let c = e.clone();
+        assert_eq!(take_online_entry_clones(), 1, "Clone 必须 +1");
+        drop(c);
+        assert_eq!(take_online_entry_drops(), 1, "析构必须 +1");
+        drop(e);
+        let (_, sessions, online, _, _, _) = p26_ab_fixture();
+        let names = sorted_session_names(&sessions);
+        let _ = take_online_entry_clones();
+        let _ = take_online_entry_drops();
+        // P21/P22/P32 旧形态：逐名 `find_by_chr(..).cloned()`，用完即析构。
+        for name in &names {
+            let probe = online.find_by_chr(name).expect("夹具在线").clone();
+            drop(probe);
+        }
+        assert_eq!(take_online_entry_clones(), names.len(), "逐名克隆数");
+        assert_eq!(take_online_entry_drops(), names.len(), "逐名析构数（净 0）");
     }
 
     /// 7 站共享视图驱动（T-P2-b-1/-3 的公共臂；与 sim_loop 的调用顺序一致）。
@@ -145721,7 +145779,7 @@ fn ",
                 "视图快照与段末重算必须一致（{name}）：不一致 ⇒ 段内有改谓词的写点，共享视图不再等价"
             );
             assert_eq!(
-                view.coord(&a.online, i),
+                view.coord(i),
                 a.online.find_by_chr(name).map(|e| (e.gate_idx, e.socket)),
                 "视图里的网关坐标必须与在线表一致（{name}）"
             );
@@ -145743,20 +145801,63 @@ fn ",
 
     /// **C1 / T-P2-b-2 幽灵门牙**：软关/急关会话在 7 站都不得产生写或帧。
     ///
+    /// P25 用真 flag（`DECHP(1/10)`）武装，先跑**控制臂**证明「不软关时 P25 确实扣血并排 53」
+    /// （消掉「空注册表早退 ⇒ 门牙不可观测」的争议），再跑**幽灵臂**断言零写零帧。
     /// 变异：共享视图漏 `bo_soft_close`/`bo_emergency_close` 门 ⇒ 某站推进/出帧 ⇒ 红。
-    /// （P25 的 `flag_of` 在此夹具下因空注册表先早退——P25 的幽灵门另有既有行为牙
-    /// `ghost_*` 族看住；本牙覆盖其余 6 站的共享门。）
     #[test]
     fn player_run_shared_view_ghost_gate_blocks_all_stations() {
-        let mut fx = player_run_fx();
-        let names = sorted_session_names(&fx.sessions);
+        let (reg, dir) = pl3_registry("DECHP(1/10)");
+        let (_, tmp_sessions, _, _, _, _) = p26_ab_fixture();
+        let names = sorted_session_names(&tmp_sessions);
+        // ---- 控制臂：不软关 ⇒ P25 必按 DECHP 扣血并出 53 ----
+        let (mut cw, mut cs, co, _cg, _crx, _) = p26_ab_fixture();
         for name in &names {
-            fx.sessions.get_mut(name).unwrap().bo_soft_close = true;
+            let sg = cs.get_mut(name).unwrap();
+            sg.dec_hp_tick = 0;
+            let id = sg.actor_id;
+            let e = cw.entities.get_mut(id).unwrap();
+            e.vitals.hp = 100;
+            e.vitals.max_hp = 100;
+        }
+        let view = PlayerRunView::build(&cw, &co, &cs, &names);
+        let mut ctl_frames = game_svr::run_frames::RunFrames::new();
+        drain_player_map_hp_with_view(
+            &mut cw,
+            &mut cs,
+            &co,
+            Some(&reg),
+            1_001,
+            &mut ctl_frames,
+            &view,
+            &names,
+        );
+        let hp_after: Vec<i32> = names
+            .iter()
+            .map(|n| cw.entities.get(cs[n].actor_id).unwrap().vitals.hp)
+            .collect();
+        assert!(
+            hp_after.iter().any(|hp| *hp < 100),
+            "控制臂：无软关时 P25 必须按 DECHP(1/10) 扣血（夹具/注册表/地图 id 对得上）"
+        );
+        assert!(
+            ctl_frames.pending_actors().next().is_some(),
+            "控制臂：P25 扣血必须排 53（HealthSpellChanged）"
+        );
+        // ---- 幽灵臂：全部软关 ⇒ 7 站零写/零帧 ----
+        let (mut w, mut s, o, g, mut rx, _) = p26_ab_fixture();
+        for name in &names {
+            let sg = s.get_mut(name).unwrap();
+            sg.bo_soft_close = true;
+            sg.dec_hp_tick = 0;
+            let id = sg.actor_id;
+            let e = w.entities.get_mut(id).unwrap();
+            e.vitals.hp = 100;
+            e.vitals.max_hp = 100;
         }
         let before: Vec<_> = names
             .iter()
             .map(|n| {
-                let sg = &fx.sessions[n];
+                let sg = &s[n];
                 (
                     sg.actor_id,
                     sg.state.wabil.hp,
@@ -145766,18 +145867,18 @@ fn ",
                 )
             })
             .collect();
-        let reg = mir2_envir::MapRegistry::from_entries(
-            mir2_envir::MapLoader::new("", "", ""),
-            Vec::new(),
-        );
+        let hp_before: Vec<i32> = names
+            .iter()
+            .map(|n| w.entities.get(s[n].actor_id).unwrap().vitals.hp)
+            .collect();
         let mut frames = game_svr::run_frames::RunFrames::new();
         let mut rec = mir2_world_bevy::TickRecord::default();
-        let view = PlayerRunView::build(&fx.world, &fx.online, &fx.sessions, &names);
+        let view = PlayerRunView::build(&w, &o, &s, &names);
         run_player_run_stations_with_view(
-            &mut fx.world,
-            &mut fx.sessions,
-            &fx.online,
-            &fx.gates,
+            &mut w,
+            &mut s,
+            &o,
+            &g,
             &p26_catalog(),
             Some(&reg),
             &mut frames,
@@ -145788,7 +145889,7 @@ fn ",
         let after: Vec<_> = names
             .iter()
             .map(|n| {
-                let sg = &fx.sessions[n];
+                let sg = &s[n];
                 (
                     sg.actor_id,
                     sg.state.wabil.hp,
@@ -145798,15 +145899,21 @@ fn ",
                 )
             })
             .collect();
+        let hp_after: Vec<i32> = names
+            .iter()
+            .map(|n| w.entities.get(s[n].actor_id).unwrap().vitals.hp)
+            .collect();
         assert_eq!(before, after, "软关会话不得被任何站写");
+        assert_eq!(hp_before, hp_after, "软关会话的实体血量不得被 P25 动");
         assert!(
             frames.pending_actors().next().is_none(),
             "软关会话不得产生 G-B 帧"
         );
         assert!(
-            drain_all_gate_frames(&mut fx.rx).is_empty(),
+            drain_all_gate_frames(&mut rx).is_empty(),
             "软关会话不得产生直发帧"
         );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// **C1 / P2-c**：P21 有帧可发但 gates 缺失 ⇒ 照旧静默丢帧（不 panic）；无帧可发 ⇒ 不取路由。
