@@ -151113,8 +151113,9 @@ mod tick_starvation {
         );
     }
 
-    /// **I1 / T-I1-2（墙钟阀分离）**：`budget{max_events:1000, max_wall:1ms}` + 每条处理 5ms ⇒
+    /// **I1 / T-I1-2（墙钟阀分离）**：`budget{max_events:1000, max_wall:50ms}` + 每条处理 100ms ⇒
     /// `hit_by_wall=true`、`hit_by_events=false`、`processed_at_exit=1`。
+    /// 余量 ≥10ms：单条睡眠 100ms ≫ 墙钟 50ms，2969 并行调度抖动不会把首条拖过预算边界。
     /// 变异：无条件置 wall ⇒ T-I1-1 红；无条件置 events ⇒ 本牙红。
     #[test]
     fn i1_budget_hit_by_wall_is_separate_from_events() {
@@ -151130,12 +151131,13 @@ mod tick_starvation {
         let mut ctl_carry = None;
         let mut drain = EventDrain::begin(EventDrainBudget {
             max_events: 1_000,
-            max_wall: Duration::from_millis(1),
+            max_wall: Duration::from_millis(50),
         });
         let mut out = Vec::new();
         while let Some(ev) = drain.next(&rx, &ctl_rx, &mut carry, &mut ctl_carry) {
             out.push(index_of(&ev));
-            std::thread::sleep(Duration::from_millis(5));
+            // 单条处理（100ms）必须**大于**墙钟余量（50ms），且余量 ≥10ms。
+            std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(out, vec![0], "墙钟阀必须在第二条前截断");
         assert!(drain.hit_budget);
@@ -151150,12 +151152,66 @@ mod tick_starvation {
         );
     }
 
+    /// **I1 / T-I1-4（结构牙，②方案）**：预算命中路径的两道门必须保持——
+    /// 外层 `if drain.hit_budget {`（hit-only 记账）与内层 `if perf_counters::enabled() {`
+    /// （分离计数 + glog 格式化）。删任一门 ⇒ 本牙红。
+    ///
+    /// 为什么选②而非①（合并门）：外层门管「只在命中时记账/告警」，内层门管「只在 profile 开时
+    /// 计数/格式化」；合并会把 WRN 节流与命中记账也拖进 profile 门（语义变化），故保留两门并用
+    /// brace-aware 源文本牙钉住层属关系（glog 格式串必须在内层门块内）。
+    #[test]
+    fn i1_budget_log_is_inside_hit_and_enabled_gates() {
+        let src = include_str!("lib.rs");
+        let prod = &src[..src.find("\nmod tests {").expect("`mod tests {` 行")];
+        let code = crate::strip_rust_comments(prod);
+        let code = code.as_str();
+        fn block_after<'a>(code: &'a str, needle: &str) -> &'a str {
+            let i = code.find(needle).expect("门必须存在");
+            let open = i + code[i..].find('{').expect("门块开始");
+            let mut depth = 0usize;
+            let mut k = open;
+            loop {
+                match code.as_bytes()[k] {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &code[open..=k];
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+        }
+        let hit_block = block_after(code, "if drain.hit_budget {");
+        let enabled_block = block_after(hit_block, "if perf_counters::enabled() {");
+        assert!(
+            enabled_block.contains("note_inbound_budget_kind("),
+            "分离计数必须在 enabled 门内"
+        );
+        assert!(
+            enabled_block.contains("\"I1 inbound budget:"),
+            "glog 格式串必须在 enabled 门内（关态零格式化）"
+        );
+        assert!(
+            hit_block.contains("INBOUND_BUDGET_HIT"),
+            "hit-only 记账必须在外层 hit_budget 门内"
+        );
+        assert!(
+            !enabled_block.contains("record_drain_budget_hit"),
+            "WRN 节流（telemetry）不得被拖进 profile 门"
+        );
+    }
+
     /// **I1 / T-I1-3（探针门）**：`crate::perf_counters::enabled()==false` ⇒ 分离计数零记账；
     /// 开启后按原因分别累计（同时成立 ⇒ 两列各 +1），`processed` 累加。
     /// 变异：删 `note_inbound_budget_kind` 里的门 ⇒ 关态也记账 ⇒ 本牙红。
     #[test]
     fn i1_kind_counters_respect_probe_gate() {
-        let _g = crate::telemetry::TEST_LOCK
+        // (c) 与全部翻转 `perf_counters::ENABLED` 的测试共用 `crate::perf_counters::TEST_LOCK`
+        // （其余 9 个测试与 `reset_for_tests` 调用点同锁；此前本用例误用 telemetry 锁 ⇒ 可竞态）。
+        let _g = crate::perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::perf_counters::reset_for_tests();
