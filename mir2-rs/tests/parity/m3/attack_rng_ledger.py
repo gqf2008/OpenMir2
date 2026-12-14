@@ -46,7 +46,7 @@ import rng_ledger_diff as rld  # noqa: E402
 CSHARP_ATTACK_RE = re.compile(
     r"(PlayObject\.GetAttackPower@|BaseObject\._Attack@|PlayObject\.StruckDamage@|"
     r"BaseObject\.GetHitStruckDamage@|PlayObject\.AttackSuccess@|PlayObject\.AttackDir@|"
-    r"BaseObject\.GetAttackPower@)"
+    r"BaseObject\.AttackDirect@|BaseObject\.GetAttackPower@)"
 )
 # Rust 侧攻击路径站点（世界层调用点，**不是** `crates/shared/src/rng.rs` 的包装层）。
 # 与 m3cs 决策片 `rng-trace-probe/rng_ledger_diff.py` 的 `RUST_ATTACK_RE` **逐字节同一张表**
@@ -70,7 +70,7 @@ CSHARP_ATTACK_RE = re.compile(
 # **MB-4 F4**：补 `struck_damage_durability` / `get_hit_struck_damage` 的当前取数行
 # 829/837/856/858（CowKing `Attack` 打带装备玩家会触达；改前落 UNCLASSIFIED）。
 RUST_ATTACK_RE = re.compile(
-    r"combat\.rs:(67|103|106|109|111|250|579|587|601|606|608|609|628|630|736|758|763|771|790|792|829|831|837|856|858|936|1014|1016|1018|1126|1128|1150|1152|1258|1260|1268|1410)"
+    r"combat\.rs:(67|103|106|109|111|250|579|587|601|606|608|609|628|630|736|758|763|771|790|792|829|831|837|856|858|936|1014|1016|1018|1126|1128|1150|1152|1258|1260|1268|1410|1335|1383|1403|1552)"
 )
 
 # 每侧缺省：分段锚（每次攻击恰调用一次的站点）+ 攻击路径正则。
@@ -446,6 +446,8 @@ def cmd_selftest(args):
         ("attack-success-random5", "(rng.random_below(5) + 2) as u16"),
         ("attack-success-poison",
          "rng.random_below(i32::from(p.anti_poison) + config.attack_poison_rate)"),
+        # C2（卡 openmir2-p5a1-c2-secondary-core）：`AttackDirect` 的次级命中骰取数点。
+        ("secondary-direct-roll", "rng.random_byte(speed_point)"),
     )
     _src_lines = []
     try:
@@ -464,7 +466,12 @@ def cmd_selftest(args):
         _live_sites.append(_site)
         check("rust-%s-live-line-is-attack" % _tag,
               bool(RUST_ATTACK_RE.search(_site)), _site)
-        _want_canon = "hit_gate" if _tag == "hit-dice" else "attack_success"
+        _want_canon = {
+            "hit-dice": "hit_gate",
+            "attack-success-random5": "attack_success",
+            "attack-success-poison": "attack_success",
+            "secondary-direct-roll": "attack_direct",
+        }[_tag]
         check("rust-%s-live-line-canonical-%s" % (_tag, _want_canon),
               rld.canonical(_site) == _want_canon, _site)
     # 历史别名按 git 事实归类（`e7d432189` 时代）：936=hit_gate、1018/1126=attack_success。

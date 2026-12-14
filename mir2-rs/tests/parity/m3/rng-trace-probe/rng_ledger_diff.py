@@ -61,7 +61,7 @@ CSHARP_ATTACK_RE = re.compile(
 # （`6a774ea79` 只把它从 1002 移到 1007，`bbf9694aa` 才到 1014）。三行都必须分类为 attack，
 # 否则玩家攻击链的两次 `AttackSuccess` 取数被算成 noise。
 # 两处 `RUST_ATTACK_RE` 仍逐字同表（`attack_rng_ledger.py` selftest 钉住）。
-RUST_ATTACK_RE = re.compile(r"combat\.rs:(67|103|106|109|111|250|579|587|601|606|608|609|628|630|736|758|763|771|790|792|829|831|837|856|858|936|1014|1016|1018|1126|1128|1150|1152|1258|1260|1268|1410)")
+RUST_ATTACK_RE = re.compile(r"combat\.rs:(67|103|106|109|111|250|579|587|601|606|608|609|628|630|736|758|763|771|790|792|829|831|837|856|858|936|1014|1016|1018|1126|1128|1150|1152|1258|1260|1268|1410|1335|1383|1403|1552)")
 
 CSHARP_MARKER = "M2Server.Player.PlayObject.GetAttackPower@PlayObject.cs:2929"
 RUST_MARKER = r"crates\world-bevy\src\combat.rs:109"
@@ -79,6 +79,9 @@ CANON_RULES = [
     (re.compile(r"M2Server\.Player\.PlayObject\.AttackSuccess@PlayObject\.Attack\.cs:(221|223|225)$"), "attack_success"),
     (re.compile(r"M2Server\.Player\.PlayObject\.StruckDamage@PlayObject\.cs:2957$"), "struck_durability"),
     (re.compile(r"M2Server\.Actor\.BaseObject\.GetHitStruckDamage@BaseObject\.Base\.cs:792$"), "hit_struck_damage"),
+    # C2（卡 `openmir2-p5a1-c2-secondary-core`）：`AttackDirect` 的次级命中骰（`:75` 的
+    # `RandomByte(target.SpeedPoint)`；真机 PDB 行映射偶发 `:77`）。
+    (re.compile(r"M2Server\.Actor\.BaseObject\.AttackDirect@BaseObject\.Attack\.cs:(75|77)$"), "attack_direct"),
     # Rust（世界层）
     (re.compile(r"crates/world-bevy/src/combat\.rs:109$"), "atk_power_a"),
     (re.compile(r"crates/world-bevy/src/combat\.rs:111$"), "atk_power_b"),
@@ -103,6 +106,12 @@ CANON_RULES = [
     # 2026-11-21：三处取数再次下移（现读 combat.rs：命中骰 1128 / `Random(5)` 1268 / 毒门 1410；
     # 1014/1150/1258 降级为旧 trace 别名）。`hit-dice` 的新活栈行：
     (re.compile(r"crates/world-bevy/src/combat\.rs:1128$"), "hit_gate"),
+    # C2 三相拆分后的活栈（2026-12-14）：命中骰 1335（`attack_resolve_phase`）/
+    # 毒门 1383（`attack_success_phase`）/ `Random(5)` 1552（`attack_success_weapon_damage`）；
+    # 次级命中骰 1403（`attack_direct_roll`，canonical `attack_direct`）。
+    (re.compile(r"crates/world-bevy/src/combat\.rs:1335$"), "hit_gate"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(1383|1552)$"), "attack_success"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:1403$"), "attack_direct"),
     # **MB-4 F4**：`struck_damage_durability` / `get_hit_struck_damage` 的**当前**取数行
     # （改前只登记了旧行号 601/609/628/630 ⇒ 真机 trace 落 `UNCLASSIFIED`）。
     (re.compile(r"crates/world-bevy/src/combat\.rs:829$"), "struck_durability"),
@@ -121,8 +130,8 @@ CANON_RULES = [
 
 ATTACK_CANON = {
     "atk_power_a", "atk_power_b", "atk_power_base", "hit_gate", "attack_success",
-    "hit_struck_damage", "hit_struck_damage2", "struck_durability", "struck_durability_slot",
-    "attack_skill_point_count",
+    "attack_direct", "hit_struck_damage", "hit_struck_damage2", "struck_durability",
+    "struck_durability_slot", "attack_skill_point_count",
 }
 
 SIDES = {"csharp": CSHARP_ATTACK_RE, "rust": RUST_ATTACK_RE}
