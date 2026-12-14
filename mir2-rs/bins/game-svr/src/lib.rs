@@ -29860,6 +29860,8 @@ fn sync_super_man_wabil(
 /// （`WorldServer.cs:661-696`）⇒ 同一族风险，但它们的收件人是「即将断开的 socket」，
 /// 改动会动帧面，按 R 级单独对拍。
 fn session_in_world(world: &mir2_world_bevy::World, chr_name: &str, sg: &SessionGround) -> bool {
+    #[cfg(test)]
+    note_session_in_world_eval();
     if sg.bo_soft_close || sg.bo_emergency_close {
         return false;
     }
@@ -34065,7 +34067,7 @@ mod perf_counters {
 /// `account`/`session_id` 用于账号级顶号（`TCPNetChannel.KickUser` 按 `Account` 或 `SessionID` 匹配）；
 /// `actor_id` 是进世界时拿到的实体 id（= oracle `PlayObject.ActorId`），`SM_SYSMESSAGE` 的 `Recog` 要用它。
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct OnlineEntry {
     account: String,
     chr_name: String,
@@ -34073,6 +34075,26 @@ struct OnlineEntry {
     gate_idx: i32,
     socket: i32,
     actor_id: i32,
+}
+
+/// **C1 / T-P2-a-1**：手写 `Clone`（不再 derive）——测试期计数 `OnlineEntry` 的克隆次数。
+///
+/// `PLAYER_RUN` 段的三站（P21/P22/P32）原先各 `find_by_chr(..).cloned()` 取一份副本；
+/// 改为共享视图后段内克隆数必须为 **0**（把任一站点改回 `.cloned()` ⇒ 计数 > 0 ⇒ 牙红）。
+/// 生产构建只多一个 `#[cfg(test)]` 分支，零运行时开销。
+impl Clone for OnlineEntry {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        note_online_entry_clone();
+        Self {
+            account: self.account.clone(),
+            chr_name: self.chr_name.clone(),
+            session_id: self.session_id,
+            gate_idx: self.gate_idx,
+            socket: self.socket,
+            actor_id: self.actor_id,
+        }
+    }
 }
 
 /// 在线表本体：`entries`（`Vec`）是**唯一**顺序源与内容源，两个 `HashMap` 只是旁挂的保序索引
@@ -34177,6 +34199,21 @@ impl OnlineRegistry {
             e.chr_name
         );
         (e.chr_name == chr).then_some(e)
+    }
+
+    /// 名字 ⇒ `entries` 下标（`by_chr` O(1)；未命中 = 不在线）。
+    ///
+    /// **C1 / P2-b**：`PLAYER_RUN` 共享视图构建时用它把「是否在线」与「网关坐标」一次取齐，
+    /// 取代各站 `find_by_chr(..).cloned()`。与 [`Self::find_by_chr`] 同源的 `debug_assert`
+    /// 字段校验；陈旧索引最多返回错误下标，绝不错名（有 assert 在 debug 期直接爆）。
+    fn position_of_chr(&self, chr: &str) -> Option<usize> {
+        perf_counters::bump(&perf_counters::CHR_INDEXED);
+        let pos = *self.by_chr.get(chr)?;
+        debug_assert!(
+            self.entries.get(pos).is_some_and(|e| e.chr_name == chr),
+            "by_chr[{chr:?}] 指向 entries[{pos}]，但该条目不是该名（索引陈旧/有旁路写点）"
+        );
+        Some(pos)
     }
 
     /// **线性查找（C/D 类未索引调用点）**：只包一个计数，查找语义与
@@ -39188,6 +39225,106 @@ fn take_online_has_chr_calls() -> usize {
     ONLINE_HAS_CHR_CALLS.with(|c| c.replace(0))
 }
 
+// ---- C1（tick-4000 P2-b）共享视图结构牙计数（thread-local；生产构建不存在）----
+#[cfg(test)]
+thread_local! {
+    /// `PlayerRunView::build` 被调用次数（T-P2-b-3：一段恰好 1 次）。
+    static PLAYER_RUN_VIEW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `session_in_world` 求值次数（T-P2-b-3：共享视图下恰好 1 次/名）。
+    static SESSION_IN_WORLD_EVALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `OnlineEntry` 克隆次数（T-P2-a-1：段内必须 0）。
+    static ONLINE_ENTRY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_player_run_view_build() {
+    PLAYER_RUN_VIEW_BUILDS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_player_run_view_builds() -> usize {
+    PLAYER_RUN_VIEW_BUILDS.with(|c| c.replace(0))
+}
+
+#[cfg(test)]
+fn note_session_in_world_eval() {
+    SESSION_IN_WORLD_EVALS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_session_in_world_evals() -> usize {
+    SESSION_IN_WORLD_EVALS.with(|c| c.replace(0))
+}
+
+#[cfg(test)]
+fn note_online_entry_clone() {
+    ONLINE_ENTRY_CLONES.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_online_entry_clones() -> usize {
+    ONLINE_ENTRY_CLONES.with(|c| c.replace(0))
+}
+
+/// **C1（tick-4000 P2-b）/ T-P2-b**：`PLAYER_RUN` 段的共享只读视图。
+///
+/// 段首构建一次、7 个 per-player drain 共用，取代各站每名重复做的两件事：
+/// 1. `in_world[i]`：原各站各调一次的 [`session_in_world`]（软关/急关 + `WorldStage::InWorld`）；
+///    本段内各站写点都不改 `bo_soft_close`/`bo_emergency_close`/`stage`（设计件 §2.2 审计），
+///    故一处求值与逐站求值等价（差分/谓词稳定性由 T-P2-b-1 钉住）。
+/// 2. `online_pos[i]`：`names[i]` 在在线表的下标——P21/P22/P32 取 `(gate_idx, socket)` 用，
+///    取代 `find_by_chr(..).cloned()`（T-P2-a-1：段内克隆数必须 0）。
+///
+/// **不持有借用**：只存 `Vec<bool>`/`Vec<Option<usize>>`，站内对 `world`/`online`/`sessions`
+/// 的可变借用不受影响。下标在段内有效：本段没有任何增删在线表条目的写点
+/// （`p22_move_to_home` 只改实体与会话）；`coord()` 仍经 `entries.get(pos)` 取用，
+/// 陈旧下标最多得 `None`（`debug_assert` 在构建期已复核名字）。
+struct PlayerRunView {
+    in_world: Vec<bool>,
+    online_pos: Vec<Option<usize>>,
+}
+
+impl PlayerRunView {
+    fn build(
+        world: &mir2_world_bevy::World,
+        online: &OnlineRegistry,
+        sessions: &std::collections::HashMap<String, SessionGround>,
+        names: &[String],
+    ) -> Self {
+        #[cfg(test)]
+        note_player_run_view_build();
+        let mut in_world = Vec::with_capacity(names.len());
+        let mut online_pos = Vec::with_capacity(names.len());
+        for name in names {
+            online_pos.push(online.position_of_chr(name));
+            // 求值条件与原逐站实现一致：只有「会话存在」的才需要判定；不在线/无会话的
+            // 站点会先因在线检查/`get_mut` 早退，`in_world` 值不得被消费。
+            in_world.push(
+                sessions
+                    .get(name)
+                    .is_some_and(|sg| session_in_world(world, name, sg)),
+            );
+        }
+        Self {
+            in_world,
+            online_pos,
+        }
+    }
+
+    /// `names[i]` 的「在线且在世界」判定分量（在线分量仍由各站自己的 `online` 检查负责，
+    /// 见各站 prologue：P25/P26/P31 走 `online_has_chr` 计数牙，P27 本就无在线门）。
+    fn in_world(&self, i: usize) -> bool {
+        self.in_world.get(i).copied().unwrap_or(false)
+    }
+
+    /// `names[i]` 的网关坐标 `(gate_idx, socket)`；不在线 ⇒ `None`。
+    fn coord(&self, online: &OnlineRegistry, i: usize) -> Option<(i32, i32)> {
+        let pos = self.online_pos.get(i).copied().flatten()?;
+        let e = online.entries.get(pos)?;
+        Some((e.gate_idx, e.socket))
+    }
+}
+
 /// 共享名序快照的取点不变式牙（debug/测试期）：快照之后 `ground_sessions` 不得被增删。
 /// 删除会话本无害（后续相位 `get_mut` 拿不到即跳过，与逐站自收集等价），但一并拦下，
 /// 让任何离群写点都显式暴露而不是静默分叉。
@@ -39253,7 +39390,7 @@ fn drain_player_need_recheck(
 
 /// 带 210/212 审计的 [`drain_player_need_recheck`]（生产路径）。
 #[allow(clippy::too_many_arguments)]
-fn drain_player_need_recheck_with_magic(
+fn drain_player_need_recheck_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     online: &OnlineRegistry,
@@ -39263,10 +39400,11 @@ fn drain_player_need_recheck_with_magic(
     // **Lane B**：装备复检移出戒指后 oracle `RecalcAbilitys()`（`PlayObject.Message.cs:412-434`
     // 循环内）会删技能并发 212。
     mut magic: Option<MagicSource<'_>>,
+    view: &PlayerRunView,
     names: &[String],
 ) {
-    for name in names {
-        let Some(entry) = online.find_by_chr(name).cloned() else {
+    for (i, name) in names.iter().enumerate() {
+        let Some((entry_gate_idx, entry_socket)) = view.coord(online, i) else {
             continue;
         };
         let Some(sg) = sessions.get_mut(name) else {
@@ -39274,7 +39412,7 @@ fn drain_player_need_recheck_with_magic(
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`。P21 主体只读 `sg.use_items`（移包/丢地/
         // 抽 RNG/发 201·622 全都不需要实体）⇒ 必须显式挡在这里。
-        if !session_in_world(world, name, sg) {
+        if !view.in_world(i) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39421,25 +39559,36 @@ fn drain_player_need_recheck_with_magic(
         }
         // 会话 → 实体（Index=0 / StdMode40 耐久）与存档同源。
         sync_use_items_to_entity(world, sg);
-        let Some(tx) = route_to_gate(gates, entry.gate_idx, entry.socket, "P21 装备复检帧")
-        else {
-            continue;
+        // **C1 / P2-c**：有帧要发才取网关路由。原实现无条件 `route_to_gate` 一次——无帧
+        // 可发时只是空查表 + 失败早退。判定集合 = 下方真正经 `tx` 发出的帧来源
+        // （`immediate` / 622 / 657 观察者）；三者全空时不取路由，后续观察者/自见 657 各自
+        // 走自己的路由（门缺失的语义与原实现一致：经 `tx` 的帧一律不发）。
+        let exit_route = if immediate.is_empty() && !weight_changed && take_char_status.is_empty() {
+            None
+        } else {
+            let Some(tx) = route_to_gate(gates, entry_gate_idx, entry_socket, "P21 装备复检帧")
+            else {
+                continue;
+            };
+            Some(tx)
         };
-        for body in immediate {
-            let _ = tx.send(SimToGate::SendFrame {
-                socket: entry.socket,
-                body,
-            });
-        }
-        if weight_changed {
-            let _ = tx.send(SimToGate::SendFrame {
-                socket: entry.socket,
-                body: game_svr::smframe::sm_weightchanged(
-                    sg.state.wabil.weight,
-                    sg.state.wabil.wear_weight,
-                    sg.state.wabil.hand_weight,
-                ),
-            });
+        if let Some(ref tx) = exit_route {
+            for body in immediate {
+                let _ = tx.send(SimToGate::SendFrame {
+                    socket: entry_socket,
+                    body,
+                });
+            }
+            if weight_changed {
+                let _ = tx.send(SimToGate::SendFrame {
+                    socket: entry_socket,
+                    body: game_svr::smframe::sm_weightchanged(
+                        sg.state.wabil.weight,
+                        sg.state.wabil.wear_weight,
+                        sg.state.wabil.hand_weight,
+                    ),
+                });
+            }
         }
         // **卡 `openmir2-charstatuschanged-wiring` #13**：657 在 622 **之后**发
         // （oracle 队列序 622=131 < 657=155；放进 `immediate` 会排到 622 之前 = 错序）。
@@ -39471,6 +39620,34 @@ fn drain_player_need_recheck_with_magic(
             }
         }
     }
+}
+
+/// 单测/回归入口：现建一次视图后委托 [`drain_player_need_recheck_with_view`]
+/// （= 旧「每站直判」语义；生产 `PLAYER_RUN` 段用段首共享视图）。
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+fn drain_player_need_recheck_with_magic(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    drop_item_rage: u8,
+    magic: Option<MagicSource<'_>>,
+    names: &[String],
+) {
+    let view = PlayerRunView::build(world, online, sessions, names);
+    drain_player_need_recheck_with_view(
+        world,
+        sessions,
+        online,
+        gates,
+        catalog,
+        drop_item_rage,
+        magic,
+        &view,
+        names,
+    );
 }
 
 /// **A-21/T-85**：把 `SETMPAMODE`（`ActionOfSetMapMode`）收集到的地图 Flag 写落进注册表。
@@ -39608,19 +39785,21 @@ fn drain_player_map_hp(
     drain_player_map_hp_with_names(world, sessions, online, registry, now, frames, &names)
 }
 /// [`drain_player_map_hp`] 的实现：按调用方给定的名序（升序）逐会话处理。
-fn drain_player_map_hp_with_names(
+#[allow(clippy::too_many_arguments)]
+fn drain_player_map_hp_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     online: &OnlineRegistry,
     registry: Option<&mir2_envir::MapRegistry>,
     now: i64,
     frames: &mut game_svr::run_frames::RunFrames,
+    view: &PlayerRunView,
     names: &[String],
 ) {
     let Some(reg) = registry else {
         return;
     };
-    for name in names {
+    for (i, name) in names.iter().enumerate() {
         if !online_has_chr(online, name) {
             continue;
         }
@@ -39628,7 +39807,7 @@ fn drain_player_map_hp_with_names(
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, name, sg) {
+        if !view.in_world(i) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39659,6 +39838,21 @@ fn drain_player_map_hp_with_names(
             frames.health_spell_changed(actor_id, sg.show_hp);
         }
     }
+}
+
+/// 单测/回归入口：现建一次视图后委托 [`drain_player_map_hp_with_view`]。
+#[cfg(test)]
+fn drain_player_map_hp_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    registry: Option<&mir2_envir::MapRegistry>,
+    now: i64,
+    frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
+) {
+    let view = PlayerRunView::build(world, online, sessions, names);
+    drain_player_map_hp_with_view(world, sessions, online, registry, now, frames, &view, names);
 }
 
 /// **PL-3 / P26**：饥饿系统（`PlayObject.Message.cs:596-635`）。
@@ -39701,7 +39895,7 @@ fn drain_player_hunger(
 }
 /// [`drain_player_hunger`] 的实现：按调用方给定的名序（升序）逐会话处理。
 #[allow(clippy::too_many_arguments)]
-fn drain_player_hunger_with_names(
+fn drain_player_hunger_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     online: &OnlineRegistry,
@@ -39710,12 +39904,13 @@ fn drain_player_hunger_with_names(
     hunger_dec_hp: bool,
     now: i64,
     frames: &mut game_svr::run_frames::RunFrames,
+    view: &PlayerRunView,
     names: &[String],
 ) {
     if !hunger_system {
         return;
     }
-    for name in names {
+    for (i, name) in names.iter().enumerate() {
         if !online_has_chr(online, name) {
             continue;
         }
@@ -39723,7 +39918,7 @@ fn drain_player_hunger_with_names(
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, name, sg) {
+        if !view.in_world(i) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39797,6 +39992,35 @@ fn drain_player_hunger_with_names(
     }
 }
 
+/// 单测/回归入口：现建一次视图后委托 [`drain_player_hunger_with_view`]。
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+fn drain_player_hunger_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    hunger_system: bool,
+    hunger_dec_hp: bool,
+    now: i64,
+    frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
+) {
+    let view = PlayerRunView::build(world, online, sessions, names);
+    drain_player_hunger_with_view(
+        world,
+        sessions,
+        online,
+        catalog,
+        hunger_system,
+        hunger_dec_hp,
+        now,
+        frames,
+        &view,
+        names,
+    );
+}
+
 /// **PL-3 / P27**：经验/攻击倍率 1s 递减（`PlayObject.Message.cs:636-657`）。
 ///
 /// - 门**严格 `>` 1000**；**过门无条件刷新** `ExpRateTick`；
@@ -39828,21 +40052,23 @@ fn drain_player_run_rates(
     )
 }
 /// [`drain_player_run_rates`] 的实现：按调用方给定的名序（升序）逐会话处理。
-fn drain_player_run_rates_with_names(
+#[allow(clippy::too_many_arguments)]
+fn drain_player_run_rates_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &std::collections::HashMap<String, SessionGround>,
     red_f_color: u8,
     red_b_color: u8,
     now: i64,
     frames: &mut game_svr::run_frames::RunFrames,
+    view: &PlayerRunView,
     names: &[String],
 ) {
-    for name in names {
+    for (i, name) in names.iter().enumerate() {
         let Some(sg) = sessions.get(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, name, sg) {
+        if !view.in_world(i) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -39883,6 +40109,34 @@ fn drain_player_run_rates_with_names(
             );
         }
     }
+}
+
+/// 单测/回归入口：现建一次视图后委托 [`drain_player_run_rates_with_view`]。
+///
+/// P27 没有在线门（旧实现也不查 `online`）⇒ 用空表只为构造视图：`in_world` 的判定与
+/// 在线表无关（[`PlayerRunView::build`] 的 `in_world` 只读会话与世界阶段）。
+#[cfg(test)]
+fn drain_player_run_rates_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    red_f_color: u8,
+    red_b_color: u8,
+    now: i64,
+    frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
+) {
+    let empty = OnlineRegistry::new();
+    let view = PlayerRunView::build(world, &empty, sessions, names);
+    drain_player_run_rates_with_view(
+        world,
+        sessions,
+        red_f_color,
+        red_b_color,
+        now,
+        frames,
+        &view,
+        names,
+    );
 }
 
 /// **卡 `openmir2-sysm-14591-flush-order`**：登录尾段（`login_tails`）尚未补发的会话，
@@ -40015,16 +40269,18 @@ fn drain_player_auto_get_exp(
     drain_player_auto_get_exp_with_names(world, sessions, online, registry, now, record, &names)
 }
 /// [`drain_player_auto_get_exp`] 的实现：按调用方给定的名序（升序）逐会话处理。
-fn drain_player_auto_get_exp_with_names(
+#[allow(clippy::too_many_arguments)]
+fn drain_player_auto_get_exp_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     online: &OnlineRegistry,
     registry: Option<&mir2_envir::MapRegistry>,
     now: i64,
     record: &mut mir2_world_bevy::TickRecord,
+    view: &PlayerRunView,
     names: &[String],
 ) {
-    for name in names {
+    for (i, name) in names.iter().enumerate() {
         // `AutoGetExp*` 是 `PlayObject` 字段 ⇒ 只对在线玩家结算。
         if !online_has_chr(online, name) {
             continue;
@@ -40033,7 +40289,7 @@ fn drain_player_auto_get_exp_with_names(
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, name, sg) {
+        if !view.in_world(i) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -40079,6 +40335,23 @@ fn drain_player_auto_get_exp_with_names(
     }
 }
 
+/// 单测/回归入口：现建一次视图后委托 [`drain_player_auto_get_exp_with_view`]。
+#[cfg(test)]
+fn drain_player_auto_get_exp_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    registry: Option<&mir2_envir::MapRegistry>,
+    now: i64,
+    record: &mut mir2_world_bevy::TickRecord,
+    names: &[String],
+) {
+    let view = PlayerRunView::build(world, online, sessions, names);
+    drain_player_auto_get_exp_with_view(
+        world, sessions, online, registry, now, record, &view, names,
+    );
+}
+
 /// **PL-4 / P22**：元宝/游戏点自动增减（`PlayObject.Message.cs:442-529`）。
 ///
 /// 逐玩家（`names.sort()`，与 P21/P32 同构）四支按序，见 [`gamegold::P22GameGold`]。
@@ -40116,7 +40389,7 @@ fn drain_player_game_gold(
 }
 /// [`drain_player_game_gold`] 的实现：按调用方给定的名序（升序）逐会话处理。
 #[allow(clippy::too_many_arguments)]
-fn drain_player_game_gold_with_names(
+fn drain_player_game_gold_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     online: &OnlineRegistry,
@@ -40124,17 +40397,18 @@ fn drain_player_game_gold_with_names(
     registry: Option<&mir2_envir::MapRegistry>,
     saves: &std::collections::HashMap<String, SavedHuman>,
     now: i64,
+    view: &PlayerRunView,
     names: &[String],
 ) {
-    for name in names {
-        let Some(entry) = online.find_by_chr(name).cloned() else {
+    for (i, name) in names.iter().enumerate() {
+        let Some((entry_gate_idx, entry_socket)) = view.coord(online, i) else {
             continue;
         };
         let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, name, sg) {
+        if !view.in_world(i) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -40153,29 +40427,57 @@ fn drain_player_game_gold_with_names(
         let o = sg.p22.auto_tick_player_inc(sg.game_gold, now);
         sg.game_gold = o.game_gold;
         // ③ 地图 DEC：flag 取 **① 之后**当前图的。
-        let flag = registry.and_then(|r| r.flag_of(p22_current_map(world, actor_id, map_id)));
+        let map_after_dec = p22_current_map(world, actor_id, map_id);
+        let flag = registry.and_then(|r| r.flag_of(map_after_dec));
         let o = sg.p22.auto_tick_map_dec(sg.game_gold, flag, now);
         sg.game_gold = o.game_gold;
-        if o.move_to_home {
+        let dec_moved = o.move_to_home;
+        if dec_moved {
             p22_move_to_home(world, online, gates, registry, saves, name, actor_id);
         }
         // ④ 地图 INC：flag 取 **③ 之后**当前图的（oracle 的行序 505 在 482 的移动之后）。
-        let flag = registry.and_then(|r| r.flag_of(p22_current_map(world, actor_id, map_id)));
+        // **C1 / P2-d**：③ 未移动且图未变 ⇒ 复用 ③ 的 flag（`Envir` 不可能变）；
+        // ③ 移动（或图被旁路改掉）才重取。与「每次重取」逐位等价，省一次注册表查表。
+        let map_after_inc = p22_current_map(world, actor_id, map_id);
+        let flag = if dec_moved || map_after_inc != map_after_dec {
+            registry.and_then(|r| r.flag_of(map_after_inc))
+        } else {
+            flag
+        };
         let o = sg.p22.auto_tick_map_inc(sg.game_gold, flag, now);
         sg.game_gold = o.game_gold;
 
         // 526-529：`if (tObjCount != GameGold) SendUpdateMsg(RM_GOLDCHANGED)`。
         if t_obj_count != sg.game_gold {
             let body = game_svr::smframe::sm_goldchanged(sg.state.gold, sg.game_gold);
-            if let Some(tx) = route_to_gate(gates, entry.gate_idx, entry.socket, "P22 元宝变更")
+            if let Some(tx) = route_to_gate(gates, entry_gate_idx, entry_socket, "P22 元宝变更")
             {
                 let _ = tx.send(SimToGate::SendFrame {
-                    socket: entry.socket,
+                    socket: entry_socket,
                     body,
                 });
             }
         }
     }
+}
+
+/// 单测/回归入口：现建一次视图后委托 [`drain_player_game_gold_with_view`]。
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+fn drain_player_game_gold_with_names(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    registry: Option<&mir2_envir::MapRegistry>,
+    saves: &std::collections::HashMap<String, SavedHuman>,
+    now: i64,
+    names: &[String],
+) {
+    let view = PlayerRunView::build(world, online, sessions, names);
+    drain_player_game_gold_with_view(
+        world, sessions, online, gates, registry, saves, now, &view, names,
+    );
 }
 
 /// P22 的「当前图」：优先读实体（`MoveToHome` 后已变）；实体缺失时退回调用前的快照。
@@ -40316,7 +40618,7 @@ fn drain_player_revival(
 
 /// 带 210/212 审计的 [`drain_player_revival`]（生产路径）。
 #[allow(clippy::too_many_arguments)]
-fn drain_player_revival_with_magic(
+fn drain_player_revival_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     online: &OnlineRegistry,
@@ -40333,17 +40635,18 @@ fn drain_player_revival_with_magic(
     // **PL-3**：G-B（P4+P5）待发队列；53/`RM_DURACHANGE`/`RM_SYSMESSAGE` 只入队，
     // 组边界由调用方（`sim_loop` / 单测包装）flush。
     frames: &mut game_svr::run_frames::RunFrames,
+    view: &PlayerRunView,
     names: &[String],
 ) {
-    for name in names {
-        let Some(entry) = online.find_by_chr(name).cloned() else {
+    for (i, name) in names.iter().enumerate() {
+        let Some((entry_gate_idx, entry_socket)) = view.coord(online, i) else {
             continue;
         };
         let Some(sg) = sessions.get_mut(name) else {
             continue;
         };
         // **共同前置（本卡）**：幽灵不再 `Run()`（`WorldServer.cs:648/697`）。
-        if !session_in_world(world, name, sg) {
+        if !view.in_world(i) {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -40479,12 +40782,12 @@ fn drain_player_revival_with_magic(
         }
         sync_use_items_to_entity(world, sg);
 
-        let Some(tx) = route_to_gate(gates, entry.gate_idx, entry.socket, "P32 复活帧") else {
+        let Some(tx) = route_to_gate(gates, entry_gate_idx, entry_socket, "P32 复活帧") else {
             continue;
         };
         for body in delitem_frames {
             let _ = tx.send(SimToGate::SendFrame {
-                socket: entry.socket,
+                socket: entry_socket,
                 body,
             });
         }
@@ -40512,6 +40815,43 @@ fn drain_player_revival_with_magic(
             },
         );
     }
+}
+
+/// 单测/回归入口：现建一次视图后委托 [`drain_player_revival_with_view`]。
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+fn drain_player_revival_with_magic(
+    world: &mut mir2_world_bevy::World,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    now: i64,
+    revival_time: i64,
+    green_f_color: u8,
+    green_b_color: u8,
+    revival_msg: &[u8],
+    magic: Option<MagicSource<'_>>,
+    frames: &mut game_svr::run_frames::RunFrames,
+    names: &[String],
+) {
+    let view = PlayerRunView::build(world, online, sessions, names);
+    drain_player_revival_with_view(
+        world,
+        sessions,
+        online,
+        gates,
+        catalog,
+        now,
+        revival_time,
+        green_f_color,
+        green_b_color,
+        revival_msg,
+        magic,
+        frames,
+        &view,
+        names,
+    );
 }
 
 /// **卡 `openmir2-run-gap-monster-specials`（F1）**：`world.tick()` + 专用怪的两条排水。
@@ -49532,11 +49872,15 @@ impl HostLoop {
             // `collect()+sort`（[`sorted_session_names`]）。取点=PLAYER_RUN 段首：命令处理与登录
             // 补偿等全部写点都已在本段之前完成；快照到 P32 之间不得再插入会话（debug 断言看住）。
             let player_run_names = sorted_session_names(&ground_sessions);
+            // **C1（tick-4000 P2-b）/ T-P2-b**：段首构建一次共享只读视图（在线下标 + `in_world`），
+            // 7 个 per-player drain 共用；各站不再各自 `session_in_world` / `find_by_chr(..).cloned()`。
+            let player_run_view =
+                PlayerRunView::build(&world, &online, &ground_sessions, &player_run_names);
             // **PL-1 宿主段（oracle `PlayObject.Run` 的 P21…P32）**：在 `tick_head` 之后、
             // `tick_tail`（`base.Run` 的 Die + VerifyMapTime）之前。
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             let pr = host_prof.begin();
-            drain_player_need_recheck_with_magic(
+            drain_player_need_recheck_with_view(
                 &mut world,
                 &mut ground_sessions,
                 &online,
@@ -49547,6 +49891,7 @@ impl HostLoop {
                     saves: &mut saves,
                     cfg: magic_cfg_of(&enter_cfg),
                 }),
+                &player_run_view,
                 &player_run_names,
             );
             host_prof.probe("PR.P21NeedRecheck", pr);
@@ -49583,7 +49928,7 @@ impl HostLoop {
             flush_map_mode_writes_into_world(&mut shop_sessions, registry.as_mut(), &mut world);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             let pr = host_prof.begin();
-            drain_player_game_gold_with_names(
+            drain_player_game_gold_with_view(
                 &mut world,
                 &mut ground_sessions,
                 &online,
@@ -49591,24 +49936,26 @@ impl HostLoop {
                 registry.as_ref(),
                 &saves,
                 host_now,
+                &player_run_view,
                 &player_run_names,
             );
             host_prof.probe("PR.P22GameGold", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             let pr = host_prof.begin();
-            drain_player_map_hp_with_names(
+            drain_player_map_hp_with_view(
                 &mut world,
                 &mut ground_sessions,
                 &online,
                 registry.as_ref(),
                 host_now,
                 &mut run_frames,
+                &player_run_view,
                 &player_run_names,
             );
             host_prof.probe("PR.P25MapHp", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             let pr = host_prof.begin();
-            drain_player_hunger_with_names(
+            drain_player_hunger_with_view(
                 &mut world,
                 &mut ground_sessions,
                 &online,
@@ -49617,18 +49964,20 @@ impl HostLoop {
                 enter_cfg.hunger_dec_hp,
                 host_now,
                 &mut run_frames,
+                &player_run_view,
                 &player_run_names,
             );
             host_prof.probe("PR.P26Hunger", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             let pr = host_prof.begin();
-            drain_player_run_rates_with_names(
+            drain_player_run_rates_with_view(
                 &mut world,
                 &ground_sessions,
                 enter_cfg.red_msg_f_color,
                 enter_cfg.red_msg_b_color,
                 host_now,
                 &mut run_frames,
+                &player_run_view,
                 &player_run_names,
             );
             host_prof.probe("PR.P27RunRates", pr);
@@ -49636,19 +49985,20 @@ impl HostLoop {
             // 0 抽数；命中只落 `exp_awards`，帧由后面的 `drain_kill_exp_chain` 按既有链序出。
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             let pr = host_prof.begin();
-            drain_player_auto_get_exp_with_names(
+            drain_player_auto_get_exp_with_view(
                 &mut world,
                 &mut ground_sessions,
                 &online,
                 registry.as_ref(),
                 host_now,
                 &mut rec,
+                &player_run_view,
                 &player_run_names,
             );
             host_prof.probe("PR.P31AutoGetExp", pr);
             debug_assert_player_run_names_current(&player_run_names, &ground_sessions);
             let pr = host_prof.begin();
-            drain_player_revival_with_magic(
+            drain_player_revival_with_view(
                 &mut world,
                 &mut ground_sessions,
                 &online,
@@ -49664,6 +50014,7 @@ impl HostLoop {
                     cfg: magic_cfg_of(&enter_cfg),
                 }),
                 &mut run_frames,
+                &player_run_view,
                 &player_run_names,
             );
             host_prof.probe("PR.P32Revival", pr);
@@ -89130,7 +89481,7 @@ SendRefMsgRange=15
             .rfind("let mut run_frames = game_svr::run_frames::RunFrames::new();")
             .expect("并入点必须在 RunFrames::new() 之后");
         let p32 = code[merge..]
-            .find("drain_player_revival_with_magic(")
+            .find("drain_player_revival_with_view(")
             .map(|o| merge + o)
             .expect("P32 排水必须在并入点之后");
         let flush = code[p32..]
@@ -89169,7 +89520,7 @@ SendRefMsgRange=15
             .rfind("let mut run_frames = game_svr::run_frames::RunFrames::new();")
             .expect("PLAYER_RUN 段首 RunFrames::new()");
         let p32 = code[merge..]
-            .find("drain_player_revival_with_magic(")
+            .find("drain_player_revival_with_view(")
             .map(|o| merge + o)
             .expect("P32 排水必须在并入点之后");
         let merge_block = &code[run_frames_new..p32];
@@ -129525,19 +129876,20 @@ SendRefMsgRange=15
             count_seq(
                 body,
                 &[
-                    "drain_player_auto_get_exp_with_names(",
+                    "drain_player_auto_get_exp_with_view(",
                     "&mut world,",
                     "&mut ground_sessions,",
                     "&online,",
                     "registry.as_ref(),",
                     "host_now,",
                     "&mut rec,",
+                    "&player_run_view,",
                     "&player_run_names,",
                     ");",
                 ]
             ),
             1,
-            "sim_loop 里 P31 的 drain_player_auto_get_exp_with_names(..., &player_run_names) 生产调用行必须仍在且未被注释"
+            "sim_loop 里 P31 的 drain_player_auto_get_exp_with_view(..., &player_run_view, &player_run_names) 生产调用行必须仍在且未被注释"
         );
         // ② 生产 ctor（`PlayObject.cs:1009-1012`）。
         //
@@ -145004,6 +145356,565 @@ fn ",
             take_online_has_chr_calls(),
             3 * names.len(),
             "三个站点必须对每个名字各走一次 by_chr；回退全表线性扫描会绕过 helper ⇒ 计数减少"
+        );
+    }
+
+    /// **C1 / T-P2-a-1**：`PLAYER_RUN` 段不得克隆 `OnlineEntry`。
+    ///
+    /// 变异靶：把 P21/P22/P32 任一站的 `view.coord(online, i)` 改回
+    /// `online.find_by_chr(name).cloned()` ⇒ 段内克隆数 > 0 ⇒ 本牙红。
+    #[test]
+    fn player_run_stations_do_not_clone_online_entries() {
+        let (mut world, mut sessions, online, gates, _rx, named) = p26_ab_fixture();
+        let names = sorted_session_names(&sessions);
+        assert_eq!(names.len(), 8);
+        assert!(
+            names.iter().all(|n| online.find_by_chr(n).is_some()),
+            "夹具前置：全部会话名都必须在线（否则在线早退分支让克隆计数失去意义）"
+        );
+        let reg = mir2_envir::MapRegistry::from_entries(
+            mir2_envir::MapLoader::new("", "", ""),
+            Vec::new(),
+        );
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        let mut rec = mir2_world_bevy::TickRecord::default();
+        let _ = named;
+        let view = PlayerRunView::build(&world, &online, &sessions, &names);
+        let _ = take_online_entry_clones();
+        drain_player_need_recheck_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            &gates,
+            &p26_catalog(),
+            0,
+            None,
+            &view,
+            &names,
+        );
+        drain_player_game_gold_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            &gates,
+            Some(&reg),
+            &std::collections::HashMap::new(),
+            1_001,
+            &view,
+            &names,
+        );
+        drain_player_map_hp_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            Some(&reg),
+            1_001,
+            &mut frames,
+            &view,
+            &names,
+        );
+        drain_player_hunger_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            &p26_catalog(),
+            true,
+            false,
+            1_001,
+            &mut frames,
+            &view,
+            &names,
+        );
+        drain_player_run_rates_with_view(
+            &mut world,
+            &sessions,
+            0,
+            0,
+            1_001,
+            &mut frames,
+            &view,
+            &names,
+        );
+        drain_player_auto_get_exp_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            None,
+            1_001,
+            &mut rec,
+            &view,
+            &names,
+        );
+        drain_player_revival_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            &gates,
+            &p26_catalog(),
+            1_001,
+            0,
+            0,
+            0,
+            &[],
+            None,
+            &mut frames,
+            &view,
+            &names,
+        );
+        assert_eq!(
+            take_online_entry_clones(),
+            0,
+            "共享视图驱动的 7 站不得克隆 OnlineEntry；回到 `.cloned()` ⇒ 计数 > 0"
+        );
+    }
+
+    /// 7 站共享视图驱动（T-P2-b-1/-3 的公共臂；与 sim_loop 的调用顺序一致）。
+    #[allow(clippy::too_many_arguments)]
+    fn run_player_run_stations_with_view(
+        world: &mut mir2_world_bevy::World,
+        sessions: &mut HashMap<String, SessionGround>,
+        online: &OnlineRegistry,
+        gates: &HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        catalog: &dyn game_svr::ability::ItemCatalog,
+        registry: Option<&mir2_envir::MapRegistry>,
+        frames: &mut game_svr::run_frames::RunFrames,
+        record: &mut mir2_world_bevy::TickRecord,
+        view: &PlayerRunView,
+        names: &[String],
+    ) {
+        drain_player_need_recheck_with_view(
+            world, sessions, online, gates, catalog, 0, None, view, names,
+        );
+        drain_player_game_gold_with_view(
+            world,
+            sessions,
+            online,
+            gates,
+            registry,
+            &std::collections::HashMap::new(),
+            1_001,
+            view,
+            names,
+        );
+        drain_player_map_hp_with_view(
+            world, sessions, online, registry, 1_001, frames, view, names,
+        );
+        drain_player_hunger_with_view(
+            world, sessions, online, catalog, true, false, 1_001, frames, view, names,
+        );
+        drain_player_run_rates_with_view(world, sessions, 0, 0, 1_001, frames, view, names);
+        drain_player_auto_get_exp_with_view(
+            world, sessions, online, registry, 1_001, record, view, names,
+        );
+        drain_player_revival_with_view(
+            world,
+            sessions,
+            online,
+            gates,
+            catalog,
+            1_001,
+            0,
+            0,
+            0,
+            &[],
+            None,
+            frames,
+            view,
+            names,
+        );
+    }
+
+    /// 供差分/幽灵门牙复用的完整夹具（p26 八会话）。
+    struct PlayerRunFx {
+        world: mir2_world_bevy::World,
+        sessions: HashMap<String, SessionGround>,
+        online: OnlineRegistry,
+        gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        rx: mpsc::UnboundedReceiver<SimToGate>,
+        named: Vec<(&'static str, i32)>,
+    }
+
+    fn player_run_fx() -> PlayerRunFx {
+        let (world, sessions, online, gates, rx, named) = p26_ab_fixture();
+        PlayerRunFx {
+            world,
+            sessions,
+            online,
+            gates,
+            rx,
+            named,
+        }
+    }
+
+    /// 场景变异（T-P2-b-1 的「随机世界」覆盖项的确定性版）：软关/急关/离线/零血/计时器。
+    ///
+    /// 覆盖谓词的每个分支：软关与急关（`session_in_world` 两个早退门）、离线（在线门）、
+    /// 零血/饥饿 0/计时器到期（P22/P25/P26 的数值分支）。
+    fn mutate_player_run_fx(fx: &mut PlayerRunFx) {
+        let names = sorted_session_names(&fx.sessions);
+        for (i, name) in names.iter().enumerate() {
+            match i {
+                0 => fx.sessions.get_mut(name).unwrap().bo_soft_close = true,
+                1 => fx.sessions.get_mut(name).unwrap().bo_emergency_close = true,
+                2 => {
+                    let taken = fx.online.take(name);
+                    assert!(taken.is_some(), "场景变异必须真摘掉一条在线项");
+                }
+                3 => {
+                    let sg = fx.sessions.get_mut(name).unwrap();
+                    sg.state.wabil.hp = 0;
+                    sg.hunger_status = 0;
+                }
+                4 => {
+                    let sg = fx.sessions.get_mut(name).unwrap();
+                    sg.game_gold = 0;
+                    sg.dec_hunger_point_tick = 1_000;
+                    sg.stamina.health_tick = 1_000;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 共享视图臂（A：段首建一次）≡ 逐站现建臂（B：每站 wrapper 内部建一次）逐项对比。
+    fn assert_shared_view_arm_equals_fresh_arm(mut a: PlayerRunFx, mut b: PlayerRunFx) {
+        let names = sorted_session_names(&a.sessions);
+        assert_eq!(names, sorted_session_names(&b.sessions));
+        let reg = mir2_envir::MapRegistry::from_entries(
+            mir2_envir::MapLoader::new("", "", ""),
+            Vec::new(),
+        );
+        let mut frames_a = game_svr::run_frames::RunFrames::new();
+        let mut rec_a = mir2_world_bevy::TickRecord::default();
+        let view = PlayerRunView::build(&a.world, &a.online, &a.sessions, &names);
+        run_player_run_stations_with_view(
+            &mut a.world,
+            &mut a.sessions,
+            &a.online,
+            &a.gates,
+            &p26_catalog(),
+            Some(&reg),
+            &mut frames_a,
+            &mut rec_a,
+            &view,
+            &names,
+        );
+        let mut frames_b = game_svr::run_frames::RunFrames::new();
+        let mut rec_b = mir2_world_bevy::TickRecord::default();
+        drain_player_need_recheck_with_magic(
+            &mut b.world,
+            &mut b.sessions,
+            &b.online,
+            &b.gates,
+            &p26_catalog(),
+            0,
+            None,
+            &names,
+        );
+        drain_player_game_gold_with_names(
+            &mut b.world,
+            &mut b.sessions,
+            &b.online,
+            &b.gates,
+            Some(&reg),
+            &std::collections::HashMap::new(),
+            1_001,
+            &names,
+        );
+        drain_player_map_hp_with_names(
+            &mut b.world,
+            &mut b.sessions,
+            &b.online,
+            Some(&reg),
+            1_001,
+            &mut frames_b,
+            &names,
+        );
+        drain_player_hunger_with_names(
+            &mut b.world,
+            &mut b.sessions,
+            &b.online,
+            &p26_catalog(),
+            true,
+            false,
+            1_001,
+            &mut frames_b,
+            &names,
+        );
+        drain_player_run_rates_with_names(
+            &mut b.world,
+            &b.sessions,
+            0,
+            0,
+            1_001,
+            &mut frames_b,
+            &names,
+        );
+        drain_player_auto_get_exp_with_names(
+            &mut b.world,
+            &mut b.sessions,
+            &b.online,
+            None,
+            1_001,
+            &mut rec_b,
+            &names,
+        );
+        drain_player_revival_with_magic(
+            &mut b.world,
+            &mut b.sessions,
+            &b.online,
+            &b.gates,
+            &p26_catalog(),
+            1_001,
+            0,
+            0,
+            0,
+            &[],
+            None,
+            &mut frames_b,
+            &names,
+        );
+        for name in &names {
+            let sa = &a.sessions[name];
+            let sb = &b.sessions[name];
+            assert_eq!(
+                (
+                    sa.actor_id,
+                    sa.game_gold,
+                    sa.hunger_status,
+                    sa.state.wabil.hp,
+                    sa.state.wabil.mp
+                ),
+                (
+                    sb.actor_id,
+                    sb.game_gold,
+                    sb.hunger_status,
+                    sb.state.wabil.hp,
+                    sb.state.wabil.mp
+                ),
+                "共享视图臂与逐站现建臂的会话状态必须逐项相同（{name}）"
+            );
+            assert_eq!(
+                a.world.entities.get(sa.actor_id).map(|e| (e.hp, e.mp)),
+                b.world.entities.get(sb.actor_id).map(|e| (e.hp, e.mp)),
+                "实体血量/mp 必须逐项相同（{name}）"
+            );
+        }
+        for ((name_a, id_a), (name_b, id_b)) in a.named.iter().zip(b.named.iter()) {
+            assert_eq!(name_a, name_b);
+            assert_eq!(
+                frames_a.take(*id_a),
+                frames_b.take(*id_b),
+                "G-B 待发帧必须逐帧相同（{name_a}）"
+            );
+        }
+        assert_eq!(
+            drain_all_gate_frames(&mut a.rx),
+            drain_all_gate_frames(&mut b.rx),
+            "直发网关帧必须逐帧相同"
+        );
+        // A 臂谓词稳定性：段末重算 = 视图快照（本段没有改 `stage`/软关的写点）。
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(
+                view.in_world(i),
+                session_in_world(&a.world, name, &a.sessions[name]),
+                "视图快照与段末重算必须一致（{name}）：不一致 ⇒ 段内有改谓词的写点，共享视图不再等价"
+            );
+            assert_eq!(
+                view.coord(&a.online, i),
+                a.online.find_by_chr(name).map(|e| (e.gate_idx, e.socket)),
+                "视图里的网关坐标必须与在线表一致（{name}）"
+            );
+        }
+    }
+
+    /// **C1 / T-P2-b-1 差分等价牙**：共享视图臂 ≡ 逐站现建视图臂（= 旧「每站直判」语义）。
+    ///
+    /// 变异：去掉 soft_close 门 / 在线门换恒 true / stale `in_world` / 视图坐标取错下标 ⇒ 两臂分叉 ⇒ 红。
+    #[test]
+    fn player_run_shared_view_matches_fresh_view_per_station() {
+        assert_shared_view_arm_equals_fresh_arm(player_run_fx(), player_run_fx());
+        let mut a = player_run_fx();
+        mutate_player_run_fx(&mut a);
+        let mut b = player_run_fx();
+        mutate_player_run_fx(&mut b);
+        assert_shared_view_arm_equals_fresh_arm(a, b);
+    }
+
+    /// **C1 / T-P2-b-2 幽灵门牙**：软关/急关会话在 7 站都不得产生写或帧。
+    ///
+    /// 变异：共享视图漏 `bo_soft_close`/`bo_emergency_close` 门 ⇒ 某站推进/出帧 ⇒ 红。
+    /// （P25 的 `flag_of` 在此夹具下因空注册表先早退——P25 的幽灵门另有既有行为牙
+    /// `ghost_*` 族看住；本牙覆盖其余 6 站的共享门。）
+    #[test]
+    fn player_run_shared_view_ghost_gate_blocks_all_stations() {
+        let mut fx = player_run_fx();
+        let names = sorted_session_names(&fx.sessions);
+        for name in &names {
+            fx.sessions.get_mut(name).unwrap().bo_soft_close = true;
+        }
+        let before: Vec<_> = names
+            .iter()
+            .map(|n| {
+                let sg = &fx.sessions[n];
+                (
+                    sg.actor_id,
+                    sg.state.wabil.hp,
+                    sg.state.wabil.mp,
+                    sg.game_gold,
+                    sg.hunger_status,
+                )
+            })
+            .collect();
+        let reg = mir2_envir::MapRegistry::from_entries(
+            mir2_envir::MapLoader::new("", "", ""),
+            Vec::new(),
+        );
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        let mut rec = mir2_world_bevy::TickRecord::default();
+        let view = PlayerRunView::build(&fx.world, &fx.online, &fx.sessions, &names);
+        run_player_run_stations_with_view(
+            &mut fx.world,
+            &mut fx.sessions,
+            &fx.online,
+            &fx.gates,
+            &p26_catalog(),
+            Some(&reg),
+            &mut frames,
+            &mut rec,
+            &view,
+            &names,
+        );
+        let after: Vec<_> = names
+            .iter()
+            .map(|n| {
+                let sg = &fx.sessions[n];
+                (
+                    sg.actor_id,
+                    sg.state.wabil.hp,
+                    sg.state.wabil.mp,
+                    sg.game_gold,
+                    sg.hunger_status,
+                )
+            })
+            .collect();
+        assert_eq!(before, after, "软关会话不得被任何站写");
+        assert!(
+            frames.pending_actors().next().is_none(),
+            "软关会话不得产生 G-B 帧"
+        );
+        assert!(
+            drain_all_gate_frames(&mut fx.rx).is_empty(),
+            "软关会话不得产生直发帧"
+        );
+    }
+
+    /// **C1 / P2-c**：P21 有帧可发但 gates 缺失 ⇒ 照旧静默丢帧（不 panic）；无帧可发 ⇒ 不取路由。
+    ///
+    /// 变异：route 失败仍发送 / 改 `unwrap` ⇒ panic ⇒ 本用例红。
+    #[test]
+    fn p21_route_gate_missing_with_frames_does_not_panic() {
+        let (mut world, mut sessions, online, _gates, _rx, catalog) = p21_ab_fixture();
+        let names = sorted_session_names(&sessions);
+        let empty_gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        let view = PlayerRunView::build(&world, &online, &sessions, &names);
+        // 夹具的武器（index 500）会产 immediate/622/657 ⇒ 有帧可发；空 gates ⇒ route None ⇒ continue。
+        drain_player_need_recheck_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            &empty_gates,
+            &catalog,
+            0,
+            None,
+            &view,
+            &names,
+        );
+        // 无帧可发臂（p26 夹具无装备）：不取路由，同样不 panic。
+        let (mut world2, mut sessions2, online2, _gates2, _rx2, _named2) = p26_ab_fixture();
+        let names2 = sorted_session_names(&sessions2);
+        let view2 = PlayerRunView::build(&world2, &online2, &sessions2, &names2);
+        drain_player_need_recheck_with_view(
+            &mut world2,
+            &mut sessions2,
+            &online2,
+            &empty_gates,
+            &p26_catalog(),
+            0,
+            None,
+            &view2,
+            &names2,
+        );
+    }
+
+    /// **C1 / T-P2-b-3 结构牙**：一段恰好建 **1** 次视图、`session_in_world` 恰好求值
+    /// **1 次/名**、站内直调 **0**。
+    ///
+    /// 变异靶：① 任一站把 `view.in_world(i)` 改回 `session_in_world(world, name, sg)` ⇒
+    /// 求值数 > N ⇒ 红；② 任一站自己 `PlayerRunView::build(..)`（不共享）⇒ 构建数 > 1 ⇒ 红。
+    #[test]
+    fn player_run_shared_view_builds_once_and_evaluates_once_per_name() {
+        let (mut world, mut sessions, online, gates, _rx, _named) = p26_ab_fixture();
+        let names = sorted_session_names(&sessions);
+        assert!(
+            names.iter().all(|n| online.find_by_chr(n).is_some()),
+            "夹具前置：全部会话名在线，求值数才等于名字数"
+        );
+        let reg = mir2_envir::MapRegistry::from_entries(
+            mir2_envir::MapLoader::new("", "", ""),
+            Vec::new(),
+        );
+        let mut frames = game_svr::run_frames::RunFrames::new();
+        let mut rec = mir2_world_bevy::TickRecord::default();
+        let _ = take_player_run_view_builds();
+        let _ = take_session_in_world_evals();
+        let view = PlayerRunView::build(&world, &online, &sessions, &names);
+        run_player_run_stations_with_view(
+            &mut world,
+            &mut sessions,
+            &online,
+            &gates,
+            &p26_catalog(),
+            Some(&reg),
+            &mut frames,
+            &mut rec,
+            &view,
+            &names,
+        );
+        assert_eq!(
+            take_player_run_view_builds(),
+            1,
+            "7 站必须共享段首的同一份视图（站内自建 ⇒ 构建数 > 1）"
+        );
+        assert_eq!(
+            take_session_in_world_evals(),
+            names.len(),
+            "`session_in_world` 必须每名恰好求值一次（站内直调 ⇒ 求值数 > N）"
+        );
+    }
+
+    /// **C1 / T-P2-d-1 结构牙**：P22 ④ 在「③ 未移动且图未变」时必须复用 ③ 的 flag。
+    ///
+    /// 行为面（跨图 flag 必须在移动后重取）由既有
+    /// `p22_map_flag_is_refetched_after_move_to_home` 钉住——复用点是 **③ 之后** 的 flag，
+    /// 不改变该用例语义；复用与否输出相同 ⇒ 这里钉实现形态：把 ④ 改回「无条件重取」⇒ 本牙红。
+    #[test]
+    fn p22_map_inc_reuses_flag_when_no_move() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("fn drain_player_game_gold_with_view(")
+            .expect("P22 视图实现必须存在");
+        let rest = &src[start..];
+        let end = rest.find("\n}\n").expect("P22 函数体结尾") + 3;
+        let body = &rest[..end];
+        assert!(
+            body.contains("let flag = if dec_moved || map_after_inc != map_after_dec {"),
+            "④ 的 flag 必须按「③ 未移动且图未变 ⇒ 复用」分支取（P2-d）"
+        );
+        assert_eq!(
+            body.matches("r.flag_of(").count(),
+            2,
+            "P22 只允许 ③/④ 两次 `flag_of` 取点（复用时 ④ 不再取）"
         );
     }
 
