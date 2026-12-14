@@ -1,10 +1,10 @@
 {
   "name": "dice_chain_auto",
-  "description": "点庄家（auto）-> @kaiz -> @ya5 -> @ya52；@ya52 走 MESSAGEBOX 支，等 SM_MENU_OK(767)（master e4dd64c77 已实现，修复前 Rust 不发）",
+  "description": "点庄家（auto:merchant 按表匹配）-> @kaiz -> @ya5 -> @ya52；@ya52 走 MESSAGEBOX 支，等 SM_MENU_OK(767)（master e4dd64c77 已实现，修复前 Rust 不发）",
   "steps": [
     {
-      "click_npc": "auto:last_turn",
-      "note": "庄家 ActorId 每会话不同，用 auto（取最近一条非 self 的 SM_TURN）"
+      "click_npc": "auto:merchant",
+      "note": "庄家 ActorId 每会话不同；用 auto:merchant 按 MerChant.txt（B013 8 10 〖庄〗）唯一匹配商人 actor（原 auto:last_turn 取最近一条 SM_TURN，可能点到非商人 ⇒ 5s 零帧；卡 openmir2-probe-clicknpc-merchantsay-timeout 已给 last_turn 加商人门，本场景改用按表匹配）"
     },
     {
       "wait_for": 643,
