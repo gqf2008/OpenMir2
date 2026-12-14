@@ -5134,6 +5134,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
         save_human_rcd_time: i64::from(cfg.save_human_rcd_time),
         attack_poison_time: cfg.attack_poison_time,
         poison_dec_health_time: cfg.poison_dec_health_time,
+        sword_long_power_rate: cfg.sword_long_power_rate,
         health_fill_time: cfg.health_fill_time,
         spell_fill_time: cfg.spell_fill_time,
         // **PL-1 / P32**：`[Setup] RevivalTime`（`GameSvrConf.cs:804/1725`，缺省 60000ms）。
@@ -38414,6 +38415,10 @@ struct EnterConfig {
     /// `[Setup] PosionDecHealthTime`（部署 2000；缺省 2500）——绿毒周期掉血间隔
     /// （`ActorBuffSystem.cs:235`，严格 `>`）。灌进 `World.poison_dec_health_time`。
     poison_dec_health_time: i32,
+    /// `[Setup] SwordLongPowerRate`（oracle `ServerConf.cs:547`；源码缺省 100，部署 110）——
+    /// 刺杀（模式 4）次级威力倍率（`BaseObject.Attack.cs:98`）。灌进
+    /// `World.combat_config.sword_long_power_rate`；**缺键必须 100**（卡 C2 的 T16c 牙）。
+    sword_long_power_rate: i32,
     /// `[Setup] HealthFillTime`（oracle `GameSvrConf.cs:1323`，缺省 `300`）：
     /// 体力点回血/掉血阈值（`BaseObject.Base.cs:44/74/105`）；见 [`game_svr::stamina`]。
     health_fill_time: i32,
@@ -38603,6 +38608,7 @@ impl EnterConfig {
             save_human_rcd_time: 600_000,
             attack_poison_time: 5,
             poison_dec_health_time: 2500,
+            sword_long_power_rate: 100,
             health_fill_time: 300,
             spell_fill_time: 800,
             revival_time: 60_000,
@@ -41294,18 +41300,22 @@ fn production_world(
     world
 }
 
-/// 把 `[Setup]` 的战斗时序两键灌进世界（卡 `small-parity-1`，G1 §2 #12；区 0 / 区 k 同源）。
+/// 把 `[Setup]` 的战斗时序/次级威力三键灌进世界（卡 `small-parity-1` G1 §2 #12 +
+/// 卡 `openmir2-p5a1-c2-secondary-core`；区 0 / 区 k 同源）。
 ///
 /// - `AttackPosionTime`（部署 4 / 缺省 5）⇒ `CombatConfig::attack_poison_time`
 ///   （`PlayObject.Attack.cs:223` 的 `MakePosion(STONE, …)` 时长）。
 /// - `PosionDecHealthTime`（部署 2000 / 缺省 2500）⇒ `World::poison_dec_health_time`
 ///   （`ActorBuffSystem.cs:235` 的绿毒周期门）。
+/// - `SwordLongPowerRate`（部署 110 / 缺省 100）⇒ `CombatConfig::sword_long_power_rate`
+///   （`BaseObject.Attack.cs:98` 刺杀次级倍率；R4-a 双钉）。
 ///
-/// 两类值都只在世界侧消费（buff tick / 命中中毒），宿主只做一次性注入 ⇒ 抽成单一函数，
-/// 区 0 与区 k 的 World 不可能拿到不同的值。
+/// 这些值都只在世界侧消费（buff tick / 命中中毒 / 次级威力），宿主只做一次性注入 ⇒ 抽成
+/// 单一函数，区 0 与区 k 的 World 不可能拿到不同的值。
 fn apply_combat_timing_config(world: &mut mir2_world_bevy::World, cfg: &EnterConfig) {
     world.combat_config.attack_poison_time = cfg.attack_poison_time;
     world.poison_dec_health_time = cfg.poison_dec_health_time;
+    world.combat_config.sword_long_power_rate = cfg.sword_long_power_rate;
 }
 
 /// oracle `WorldServer.cs:298-350` 的进图/死亡落点与 `Abil` 改写（**生产路径**：
@@ -171748,11 +171758,12 @@ mod a43n_aoi_dl_probe_tests {
 mod small_parity_1_tests {
     use super::*;
 
-    /// 卡 `small-parity-1`（G1 §2 #12）：两个 `[Setup]` 键必须落到世界侧的两个字段上。
+    /// 卡 `small-parity-1`（G1 §2 #12）+ 卡 C2：三个 `[Setup]` 键必须落到世界侧对应字段上。
     ///
-    /// 改坏必红：把两处赋值对调 / 只写一个 / 把缺省值写错 ⇒ 下列断言红。
+    /// 改坏必红：把赋值对调 / 只写一个 / 把缺省值写错 / 让 `SwordLongPowerRate` 缺键落 0 ⇒
+    /// 下列断言红（C2 T16c：缺键必须 100，不是 0）。
     #[test]
-    fn apply_combat_timing_config_wires_both_world_fields() {
+    fn apply_combat_timing_config_wires_world_fields() {
         let mut w = mir2_world_bevy::World::with_maps(vec![(8, 8)]);
         let cfg = EnterConfig::for_test(crate::strings::StringConf::defaults());
         assert_eq!(
@@ -171760,9 +171771,14 @@ mod small_parity_1_tests {
             "World 初值 = oracle 缺省"
         );
         assert_eq!(w.poison_dec_health_time, 2500, "World 初值 = oracle 缺省");
+        assert_eq!(
+            w.combat_config.sword_long_power_rate, 100,
+            "World 初值 = 源码缺省 100（不是 0）"
+        );
         let cfg = EnterConfig {
             attack_poison_time: 4,
             poison_dec_health_time: 2000,
+            sword_long_power_rate: 110,
             ..cfg
         };
         apply_combat_timing_config(&mut w, &cfg);
@@ -171773,6 +171789,10 @@ mod small_parity_1_tests {
         assert_eq!(
             w.poison_dec_health_time, 2000,
             "PosionDecHealthTime ⇒ world.poison_dec_health_time"
+        );
+        assert_eq!(
+            w.combat_config.sword_long_power_rate, 110,
+            "SwordLongPowerRate ⇒ combat_config.sword_long_power_rate（现网 110）"
         );
         assert_ne!(w.poison_dec_health_time, 4, "两键不得写串");
     }

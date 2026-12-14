@@ -152,7 +152,7 @@ magic_effect	rust	crates/world-bevy/src/magic_effect\.rs:	crates/world-bevy/src/
 # 组支）同式；Rust 只有一套（2026-10-17 起落 `magic_effect.rs` 的 `mpow`/`get_power`/
 # `get_power13`/`get_rpow`），故 4 个 Rust 站点 ↔ 8 个 C# 站点名。
 # `DoSpell` 行已由 m821fix 提供（方法级，覆盖 :623 无极真气与 :663 共享尾）。
-magic_effect	rust	crates/world-bevy/src/combat\.rs:(1442|1467)$	crates/world-bevy/src/combat.rs:1442	方案 C 搬迁（2026-10-17）：`power_uenhancer` 的 `Random(Level)`（:1383，oracle `MagicManager.cs:623`）与 `group_melee_damage` 的 `Random(SpeedPoint)`（:1408，oracle `MagicManager.cs:957`）从 `magic.rs` **等价搬入** `combat.rs`。二者都不是近战攻击路径（C# 对侧不匹配 `CSHARP_ATTACK_RE`）⇒ 精确行归 `magic_effect`，**不**加入 `RUST_ATTACK_RE`（否则 `--no-attack` 下静默消失，重现历史漂移）；行号漂移 ⇒ 本行失配 ⇒ `other` RED（漂移信号）
+magic_effect	rust	crates/world-bevy/src/combat\.rs:(2002|2027)$	crates/world-bevy/src/combat.rs:2002	方案 C 搬迁（2026-10-17）：`power_uenhancer` 的 `Random(Level)`（:2002，oracle `MagicManager.cs:623`）与 `group_melee_damage` 的 `Random(SpeedPoint)`（:2027，oracle `MagicManager.cs:957`）从 `magic.rs` **等价搬入** `combat.rs`。二者都不是近战攻击路径（C# 对侧不匹配 `CSHARP_ATTACK_RE`）⇒ 精确行归 `magic_effect`，**不**加入 `RUST_ATTACK_RE`（否则 `--no-attack` 下静默消失，重现历史漂移）；行号漂移 ⇒ 本行失配 ⇒ `other` RED（漂移信号）
 magic_effect	csharp	MagicManager\.MPow@MagicManager\.cs:	src/M2Server/Magic/MagicManager.cs:104	MPow：`Random(MaxPower-Power)`（:104；单目标 DoSpell 支）
 magic_effect	csharp	MagicManager\.GetPower@MagicManager\.cs:	src/M2Server/Magic/MagicManager.cs:110	GetPower：`Random(DefMaxPower-DefPower)`（:110）
 magic_effect	csharp	MagicManager\.GetPower13@MagicManager\.cs:	src/M2Server/Magic/MagicManager.cs:117	GetPower13：`Random(DefMaxPower-DefPower)`（:117）

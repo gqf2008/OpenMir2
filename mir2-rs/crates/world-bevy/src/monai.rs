@@ -696,8 +696,10 @@ pub fn attack_target_impl<A: crate::entity::EntityAccess>(
             // `SendRefMsg(RM_STRUCK)` → 视野内广播）。因此把结算记进 `pending_ai_attacks`
             // （宿主 `World::tick` 转抄进 `TickRecord::attacks`）⇒ 既有 `drain_combat_downlink`
             // 的 ① 段无需改动即出「怪打玩家」的 `SM_STRUCK` 帧。
+            // C2：怪物攻方无次级（`skill_attack_damage_impl` 的 J16 攻方门）⇒ 只取主击。
             if let Some(outcome) =
                 crate::world::World::attack_once_impl(access, sim, actor_id, target_id)
+                    .map(|o| o.main)
             {
                 sim.pending_ai_attacks.push((actor_id, target_id, outcome));
             }
@@ -2319,8 +2321,10 @@ fn stick_attack_target_impl<A: crate::entity::EntityAccess>(
             turn_to_impl(access, sim, actor_id, bt_dir);
             // `AnimalObject.Attack`：`GetBaseAttackPoewr()`（`World::attack_once` 等价）
             // → `AttackDir`（置 `Dir` + `_Attack`）→ `SendAttackMsg(RM_HIT, Dir, CurrX, CurrY)`。
+            // C2：怪物攻方无次级（`skill_attack_damage_impl` 的 J16 攻方门）⇒ 只取主击。
             if let Some(outcome) =
                 crate::world::World::attack_once_impl(access, sim, actor_id, target_id)
+                    .map(|o| o.main)
             {
                 sim.pending_ai_attacks.push((actor_id, target_id, outcome));
             }
