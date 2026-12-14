@@ -34223,6 +34223,11 @@ impl OnlineRegistry {
         perf_counters::bump(&perf_counters::CHR_INDEXED);
         let pos = *self.by_chr.get(chr)?;
         let e = self.entries.get(pos)?;
+        debug_assert_eq!(
+            e.chr_name, chr,
+            "by_chr[{chr:?}] 指向 entries[{pos}]，但该条目 chr_name={:?}（索引陈旧/有旁路写点）",
+            e.chr_name
+        );
         (e.chr_name == chr).then_some((e.gate_idx, e.socket))
     }
 
@@ -145393,8 +145398,10 @@ fn ",
         let mut frames = game_svr::run_frames::RunFrames::new();
         let mut rec = mir2_world_bevy::TickRecord::default();
         let _ = named;
-        let view = PlayerRunView::build(&world, &online, &sessions, &names);
+        // P3①：两个计数都必须在构建/段运行**之前**清零（build 不清，段内也不应析构）。
         let _ = take_online_entry_clones();
+        let _ = take_online_entry_drops();
+        let view = PlayerRunView::build(&world, &online, &sessions, &names);
         drain_player_need_recheck_with_view(
             &mut world,
             &mut sessions,
