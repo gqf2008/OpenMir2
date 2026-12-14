@@ -32122,6 +32122,12 @@ mod perf_counters {
     pub(crate) static INBOUND_CARRY: AtomicU64 = AtomicU64::new(0);
     /// 本轮 `EventDrain::hit_budget` 为真的 tick 数（每 tick ≤1）。
     pub(crate) static INBOUND_BUDGET_HIT: AtomicU64 = AtomicU64::new(0);
+    /// **I1**：截断原因分离计数（只增；`perf_counters::enabled()` 关闭时不取值）。
+    pub(crate) static INBOUND_HIT_BY_EVENTS: AtomicU64 = AtomicU64::new(0);
+    /// **I1**：墙钟阀截断次数。
+    pub(crate) static INBOUND_HIT_BY_WALL: AtomicU64 = AtomicU64::new(0);
+    /// **I1**：预算耗尽出口的 `processed` 累计（每 tick 至多一次）。
+    pub(crate) static INBOUND_PROCESSED_AT_EXIT: AtomicU64 = AtomicU64::new(0);
     /// 本轮 `HostInbound` 排水墙钟（微秒；每 tick 覆盖写，不累加）。
     pub(crate) static INBOUND_WALL_US: AtomicU64 = AtomicU64::new(0);
     // **M1b 第 3 步**：区 k 入站有界化（只写 zonek_*；禁止调区 0 的 note_inbound_drained）。
@@ -32676,6 +32682,35 @@ mod perf_counters {
     #[inline]
     pub(crate) fn enabled() -> bool {
         ENABLED.load(Ordering::Relaxed)
+    }
+
+    /// **I1**：预算截断原因分离记账（`perf_counters::enabled()==false` ⇒ 零取值、零格式）。
+    #[inline]
+    pub(crate) fn note_inbound_budget_kind(by_events: bool, by_wall: bool, processed: u64) {
+        if ENABLED.load(Ordering::Relaxed) {
+            if by_events {
+                INBOUND_HIT_BY_EVENTS.fetch_add(1, Ordering::Relaxed);
+            }
+            if by_wall {
+                INBOUND_HIT_BY_WALL.fetch_add(1, Ordering::Relaxed);
+            }
+            INBOUND_PROCESSED_AT_EXIT.fetch_add(processed, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inbound_hit_by_events() -> u64 {
+        INBOUND_HIT_BY_EVENTS.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inbound_hit_by_wall() -> u64 {
+        INBOUND_HIT_BY_WALL.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inbound_processed_at_exit() -> u64 {
+        INBOUND_PROCESSED_AT_EXIT.load(Ordering::Relaxed)
     }
 
     /// 消费端计数：`from_carry` = 该条来自结转槽（不是本轮从通道新取的）；
@@ -34025,6 +34060,9 @@ mod perf_counters {
             &INBOUND_DRAINED,
             &INBOUND_CARRY,
             &INBOUND_BUDGET_HIT,
+            &INBOUND_HIT_BY_EVENTS,
+            &INBOUND_HIT_BY_WALL,
+            &INBOUND_PROCESSED_AT_EXIT,
             &INBOUND_WALL_US,
             &DRAINED_COMMAND,
             &DRAINED_CLOSE,
@@ -41865,6 +41903,13 @@ pub(crate) struct EventDrain {
     started: std::time::Instant,
     /// 本轮因条数/墙钟预算被截断（通道里仍有事件被延后到下一轮）。
     pub(crate) hit_budget: bool,
+    /// **I1**：本轮截断由**条数阀**触发（`processed >= max_events`）。两者同时成立时都置真。
+    /// 只增字段：不参与任何判定，不改早退路径。
+    pub(crate) hit_by_events: bool,
+    /// **I1**：本轮截断由**墙钟阀**触发（`elapsed >= max_wall`）。
+    pub(crate) hit_by_wall: bool,
+    /// **I1**：进入预算耗尽探测支时的 `processed`（本轮产出事件数；被结转的那条算下一轮）。
+    pub(crate) processed_at_exit: u64,
     /// **A43**：是否把本 drain 的消费计入**区 0** 的 `inbound_drained/carry/drained_*` 与
     /// entry telemetry。`true` = 区 0 自己的 tick 排水；`false` = **路由线程**（demux/shard router）
     /// 复用同一 `next` 时的搬运计数——搬运不是区 0 的消费，计入会造成 drained 双计。
@@ -41885,6 +41930,9 @@ impl EventDrain {
             priority_used: 0,
             started: std::time::Instant::now(),
             hit_budget: false,
+            hit_by_events: false,
+            hit_by_wall: false,
+            processed_at_exit: 0,
             count_host: true,
         }
     }
@@ -41922,9 +41970,15 @@ impl EventDrain {
             }
             return Some(ev);
         }
-        if self.processed >= self.budget.max_events
-            || self.started.elapsed() >= self.budget.max_wall
-        {
+        // **I1**：截断判据与原因分离。退出条件逐字同旧（`by_events || by_wall`）；
+        // 差别只有：即使条数阀已命中，也再读一次墙钟（仅发生在预算耗尽这一条出口，每轮 ≤1 次），
+        // 以便「两者同时成立」时分别计数。阈值/早退语义不变。
+        let by_events = self.processed >= self.budget.max_events;
+        let by_wall = self.started.elapsed() >= self.budget.max_wall;
+        if by_events || by_wall {
+            self.hit_by_events |= by_events;
+            self.hit_by_wall |= by_wall;
+            self.processed_at_exit = self.processed;
             // 预算用尽：探一条只为判断「有没有被截断」——取到的结转下一轮（不丢、不改序）。
             // 优先通道先探：被截断的控制事件下一轮仍是第一顺位。
             if let Ok(ev) = ctl_rx.try_recv() {
@@ -48212,6 +48266,21 @@ impl HostLoop {
             }
             if drain.hit_budget {
                 perf_counters::bump(&perf_counters::INBOUND_BUDGET_HIT);
+                // **I1**：原因分离只读消费（`enabled()==false` ⇒ 只一次原子读，无时钟/无格式化）。
+                if perf_counters::enabled() {
+                    perf_counters::note_inbound_budget_kind(
+                        drain.hit_by_events,
+                        drain.hit_by_wall,
+                        drain.processed_at_exit,
+                    );
+                    glog!(
+                        "INF",
+                        "I1 inbound budget: by_events={} by_wall={} processed_at_exit={}",
+                        drain.hit_by_events,
+                        drain.hit_by_wall,
+                        drain.processed_at_exit
+                    );
+                }
                 // 到预算即停：剩余事件留到下一轮。WRN 按 100 次节流（高负载档几乎每轮触达）。
                 if let Some(line) = telemetry::record_drain_budget_hit() {
                     glog!("WRN", "{}", line);
@@ -145947,6 +146016,46 @@ fn ",
         );
     }
 
+    /// **C3-lite（可选观测，不入判据）**：PLAYER_RUN 三处原语的 ns/op 探针。
+    ///
+    /// `#[ignore]`：常规测试不跑；槽内 `--ignored --exact --nocapture` 手动跑。
+    /// 结果只作「机器实测观察」，不用于对外性能结论（且为 debug 构建数值）。
+    #[test]
+    #[ignore = "ns 探针：手动 --ignored --exact --nocapture"]
+    fn c3_lite_ns_probe_player_run_primitives() {
+        let (world, sessions, online, _g, _r, _n) = p26_ab_fixture();
+        let names = sorted_session_names(&sessions);
+        let iters = 200_000usize;
+        let mut acc = 0usize;
+        let t = std::time::Instant::now();
+        for k in 0..iters {
+            let n = &names[k % names.len()];
+            if session_in_world(&world, n, &sessions[n]) {
+                acc += 1;
+            }
+        }
+        let ns_sw = t.elapsed().as_nanos() as f64 / iters as f64;
+        let t = std::time::Instant::now();
+        for k in 0..iters {
+            if online.coord_of_chr(&names[k % names.len()]).is_some() {
+                acc += 1;
+            }
+        }
+        let ns_coord = t.elapsed().as_nanos() as f64 / iters as f64;
+        let t = std::time::Instant::now();
+        for k in 0..iters {
+            if let Some(e) = online.find_by_chr(&names[k % names.len()]) {
+                let c = e.clone();
+                drop(c);
+                acc += 1;
+            }
+        }
+        let ns_clone = t.elapsed().as_nanos() as f64 / iters as f64;
+        eprintln!(
+            "C3_LITE_NS session_in_world={ns_sw:.1} coord_of_chr={ns_coord:.1} find_by_chr+clone+drop={ns_clone:.1} iters={iters} acc={acc} (debug build)"
+        );
+    }
+
     /// **C1 / T-P2-b-3 结构牙**：一段恰好建 **1** 次视图、`session_in_world` 恰好求值
     /// **1 次/名**、站内直调 **0**。
     ///
@@ -150966,6 +151075,182 @@ mod tick_starvation {
             (1..10).collect::<Vec<_>>(),
             "截断后剩余事件必须保序取回"
         );
+    }
+
+    /// **I1 / T-I1-1（条数阀分离）**：`budget{max_events:2, max_wall:1h}` + 3 条事件 ⇒
+    /// `hit_by_events=true`、`hit_by_wall=false`、`processed_at_exit=2`。
+    /// 变异：把「按原因分别置位」改成无条件置 events ⇒ 本牙仍绿、T-I1-2 红（见变异表）。
+    #[test]
+    fn i1_budget_hit_by_events_is_separate_from_wall() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        for i in 0..3 {
+            tx.send(opened(i)).expect("通道未关");
+        }
+        let ctl_rx = empty_priority_channel();
+        let mut carry = None;
+        let mut ctl_carry = None;
+        let mut drain = EventDrain::begin(EventDrainBudget {
+            max_events: 2,
+            max_wall: Duration::from_secs(3_600),
+        });
+        let mut out = Vec::new();
+        while let Some(ev) = drain.next(&rx, &ctl_rx, &mut carry, &mut ctl_carry) {
+            out.push(index_of(&ev));
+        }
+        assert_eq!(out, vec![0, 1], "条数阀必须恰取 max_events 条");
+        assert!(drain.hit_budget);
+        assert!(drain.hit_by_events, "条数阀截断必须置 hit_by_events");
+        assert!(
+            !drain.hit_by_wall,
+            "墙钟远未到（1h）⇒ hit_by_wall 必须 false"
+        );
+        assert_eq!(
+            drain.processed_at_exit, 2,
+            "processed_at_exit = 本轮产出条数"
+        );
+    }
+
+    /// **I1 / T-I1-2（墙钟阀分离）**：`budget{max_events:1000, max_wall:50ms}` + 每条处理 100ms ⇒
+    /// `hit_by_wall=true`、`hit_by_events=false`、`processed_at_exit=1`。
+    /// 余量 ≥10ms：单条睡眠 100ms ≫ 墙钟 50ms，2969 并行调度抖动不会把首条拖过预算边界。
+    /// 变异：无条件置 wall ⇒ T-I1-1 红；无条件置 events ⇒ 本牙红。
+    #[test]
+    fn i1_budget_hit_by_wall_is_separate_from_events() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        for i in 0..10 {
+            tx.send(opened(i)).expect("通道未关");
+        }
+        let ctl_rx = empty_priority_channel();
+        let mut carry = None;
+        let mut ctl_carry = None;
+        let mut drain = EventDrain::begin(EventDrainBudget {
+            max_events: 1_000,
+            max_wall: Duration::from_millis(50),
+        });
+        let mut out = Vec::new();
+        while let Some(ev) = drain.next(&rx, &ctl_rx, &mut carry, &mut ctl_carry) {
+            out.push(index_of(&ev));
+            // 单条处理（100ms）必须**大于**墙钟余量（50ms），且余量 ≥10ms。
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(out, vec![0], "墙钟阀必须在第二条前截断");
+        assert!(drain.hit_budget);
+        assert!(drain.hit_by_wall, "墙钟阀截断必须置 hit_by_wall");
+        assert!(
+            !drain.hit_by_events,
+            "条数远未到（1000）⇒ hit_by_events 必须 false"
+        );
+        assert_eq!(
+            drain.processed_at_exit, 1,
+            "processed_at_exit = 本轮产出条数"
+        );
+    }
+
+    /// **I1 / T-I1-4（结构牙，②方案）**：预算命中路径的两道门必须保持——
+    /// 外层 `if drain.hit_budget {`（hit-only 记账）与内层 `if perf_counters::enabled() {`
+    /// （分离计数 + glog 格式化）。删任一门 ⇒ 本牙红。
+    ///
+    /// 为什么选②而非①（合并门）：外层门管「只在命中时记账/告警」，内层门管「只在 profile 开时
+    /// 计数/格式化」；合并会把 WRN 节流与命中记账也拖进 profile 门（语义变化），故保留两门并用
+    /// brace-aware 源文本牙钉住层属关系（glog 格式串必须在内层门块内）。
+    #[test]
+    fn i1_budget_log_is_inside_hit_and_enabled_gates() {
+        let src = include_str!("lib.rs");
+        let prod = &src[..src.find("\nmod tests {").expect("`mod tests {` 行")];
+        let code = crate::strip_rust_comments(prod);
+        let code = code.as_str();
+        fn block_after<'a>(code: &'a str, needle: &str) -> &'a str {
+            let i = code.find(needle).expect("门必须存在");
+            let open = i + code[i..].find('{').expect("门块开始");
+            let mut depth = 0usize;
+            let mut k = open;
+            loop {
+                match code.as_bytes()[k] {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &code[open..=k];
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+        }
+        let hit_block = block_after(code, "if drain.hit_budget {");
+        let enabled_block = block_after(hit_block, "if perf_counters::enabled() {");
+        assert!(
+            enabled_block.contains("note_inbound_budget_kind("),
+            "分离计数必须在 enabled 门内"
+        );
+        assert!(
+            enabled_block.contains("\"I1 inbound budget:"),
+            "glog 格式串必须在 enabled 门内（关态零格式化）"
+        );
+        assert!(
+            hit_block.contains("INBOUND_BUDGET_HIT"),
+            "hit-only 记账必须在外层 hit_budget 门内"
+        );
+        assert!(
+            !enabled_block.contains("record_drain_budget_hit"),
+            "WRN 节流（telemetry）不得被拖进 profile 门"
+        );
+    }
+
+    /// **I1 / T-I1-3（探针门）**：`crate::perf_counters::enabled()==false` ⇒ 分离计数零记账；
+    /// 开启后按原因分别累计（同时成立 ⇒ 两列各 +1），`processed` 累加。
+    /// 变异：删 `note_inbound_budget_kind` 里的门 ⇒ 关态也记账 ⇒ 本牙红。
+    #[test]
+    fn i1_kind_counters_respect_probe_gate() {
+        // (c) 与全部翻转 `perf_counters::ENABLED` 的测试共用 `crate::perf_counters::TEST_LOCK`
+        // （其余 9 个测试与 `reset_for_tests` 调用点同锁；此前本用例误用 telemetry 锁 ⇒ 可竞态）。
+        let _g = crate::perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::perf_counters::reset_for_tests();
+        crate::perf_counters::note_inbound_budget_kind(true, true, 5);
+        assert_eq!(
+            crate::perf_counters::inbound_hit_by_events(),
+            0,
+            "关态零记账（events）"
+        );
+        assert_eq!(
+            crate::perf_counters::inbound_hit_by_wall(),
+            0,
+            "关态零记账（wall）"
+        );
+        assert_eq!(
+            crate::perf_counters::inbound_processed_at_exit(),
+            0,
+            "关态零记账（processed）"
+        );
+        crate::perf_counters::ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::perf_counters::note_inbound_budget_kind(true, false, 2);
+        crate::perf_counters::note_inbound_budget_kind(false, true, 1);
+        crate::perf_counters::note_inbound_budget_kind(true, true, 3);
+        assert_eq!(
+            crate::perf_counters::inbound_hit_by_events(),
+            2,
+            "events 计数 = 第1+第3次"
+        );
+        assert_eq!(
+            crate::perf_counters::inbound_hit_by_wall(),
+            2,
+            "wall 计数 = 第2+第3次"
+        );
+        assert_eq!(
+            crate::perf_counters::inbound_processed_at_exit(),
+            6,
+            "processed 累计"
+        );
+        crate::perf_counters::reset_for_tests();
     }
 
     // ---- 卡 `openmir2-world-keeps-dead-session`（扩展）：控制/进入事件优先 ----
