@@ -507,6 +507,10 @@ pub struct GateConfig {
     /// `ServerConf.cs:544` 的 `ReadWriteInteger`，**部署件 = 2000**）——绿毒周期掉血的间隔
     /// （`ActorBuffSystem.cs:235`，**严格 `>`**）。
     pub poison_dec_health_time: i32,
+    /// `[Setup] SwordLongPowerRate`（oracle `ServerConf.cs:547`；`GameSvrConf` 源码缺省 `100`，
+    /// **部署件 = 110**）——刺杀（模式 4）次级威力倍率：`Round(nSecPwr * rate / 100.0)`
+    /// （`BaseObject.Attack.cs:98`）。缺键必须回落 100（**不得** 0；卡 C2 的 T16c 牙）。
+    pub sword_long_power_rate: i32,
     /// `[Setup] HealthFillTime`（oracle `GameSvrConf.cs:170/1323`，缺省 `300`；
     /// `ServerConf.cs:152` 的 `ReadWriteInteger("Setup", "HealthFillTime", …)`）——
     /// `BaseObject.Run()`（`BaseObject.Base.cs:44/74/105`）的体力点回血/掉血阈值。
@@ -737,6 +741,7 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut save_human_rcd_time: Option<i32> = None;
     let mut attack_poison_time: Option<i32> = None;
     let mut poison_dec_health_time: Option<i32> = None;
+    let mut sword_long_power_rate: Option<i32> = None;
     let mut health_fill_time: Option<i32> = None;
     let mut spell_fill_time: Option<i32> = None;
     let mut revival_time: Option<i32> = None;
@@ -1420,6 +1425,11 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                     poison_dec_health_time =
                         Some(read_i32_or_default(v, 2_500, "PosionDecHealthTime")?);
                 }
+                // 刺杀次级威力倍率（`ServerConf.cs:547`；现网 110；缺键/空值回落 100）。
+                "SWORDLONGPOWERRATE" => {
+                    sword_long_power_rate =
+                        Some(read_i32_or_default(v, 100, "SwordLongPowerRate")?);
+                }
                 // 体力/魔力点阈值（`ServerConf.cs:152-153` 的 `HealthFillTime`/`SpellFillTime`）：现网 `Server.conf:785-786` 写了
                 // `HealthFillTime=300` / `SpellFillTime=800`；缺键时 oracle 用
                 // `GameSvrConf.cs:1323-1324` 的源码缺省 `300`/`800`。
@@ -1846,6 +1856,8 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         // `:1766` 的 `PosionDecHealthTime = 2500`）。
         attack_poison_time: attack_poison_time.unwrap_or(5),
         poison_dec_health_time: poison_dec_health_time.unwrap_or(2500),
+        // 刺杀倍率（`BaseObject.Attack.cs:98`）：源码缺省 100；缺键**不得**回落 0（T16c）。
+        sword_long_power_rate: sword_long_power_rate.unwrap_or(100),
         // oracle 缺省值（`GameSvrConf.cs:1323-1324` 的 `HealthFillTime = 300` / `SpellFillTime = 800`）。
         health_fill_time: health_fill_time.unwrap_or(300),
         spell_fill_time: spell_fill_time.unwrap_or(800),
