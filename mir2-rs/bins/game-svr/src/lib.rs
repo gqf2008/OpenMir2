@@ -34213,19 +34213,17 @@ impl OnlineRegistry {
         (e.chr_name == chr).then_some(e)
     }
 
-    /// 名字 ⇒ `entries` 下标（`by_chr` O(1)；未命中 = 不在线）。
+    /// 名字 ⇒ 在线项网关坐标 `(gate_idx, socket)`（`by_chr` O(1)；未命中 = 不在线）。
     ///
-    /// **C1 / P2-b**：`PLAYER_RUN` 共享视图构建时用它把「是否在线」与「网关坐标」一次取齐，
-    /// 取代各站 `find_by_chr(..).cloned()`。与 [`Self::find_by_chr`] 同源的 `debug_assert`
-    /// 字段校验；陈旧索引最多返回错误下标，绝不错名（有 assert 在 debug 期直接爆）。
-    fn position_of_chr(&self, chr: &str) -> Option<usize> {
+    /// **C1 / P2-b**：`PLAYER_RUN` 共享视图构建时一次取齐「是否在线」与「网关坐标」，
+    /// 取代各站 `find_by_chr(..).cloned()`。与 [`Self::find_by_chr`] 同口径：命中后**按名复核**
+    /// （release 也复核，陈旧索引返回 `None` 而不是错人的坐标）。
+    /// 只在 `impl` 内取下标/字段，避免生产侧直接触碰 `online.entries`（索引不变量门）。
+    fn coord_of_chr(&self, chr: &str) -> Option<(i32, i32)> {
         perf_counters::bump(&perf_counters::CHR_INDEXED);
         let pos = *self.by_chr.get(chr)?;
-        debug_assert!(
-            self.entries.get(pos).is_some_and(|e| e.chr_name == chr),
-            "by_chr[{chr:?}] 指向 entries[{pos}]，但该条目不是该名（索引陈旧/有旁路写点）"
-        );
-        Some(pos)
+        let e = self.entries.get(pos)?;
+        (e.chr_name == chr).then_some((e.gate_idx, e.socket))
     }
 
     /// **线性查找（C/D 类未索引调用点）**：只包一个计数，查找语义与
@@ -39320,14 +39318,7 @@ impl PlayerRunView {
         let mut in_world = Vec::with_capacity(names.len());
         let mut coords = Vec::with_capacity(names.len());
         for name in names {
-            // 与 `find_by_chr` 同口径：下标命中后再按名复核（release 也复核，宁可 None 不取错人）。
-            coords.push(
-                online
-                    .position_of_chr(name)
-                    .and_then(|pos| online.entries.get(pos))
-                    .filter(|e| e.chr_name == name)
-                    .map(|e| (e.gate_idx, e.socket)),
-            );
+            coords.push(online.coord_of_chr(name));
             // 求值条件与原逐站实现一致：只有「会话存在」的才需要判定；不在线/无会话的
             // 站点会先因在线检查/`get_mut` 早退，`in_world` 值不得被消费。
             in_world.push(
@@ -39598,7 +39589,7 @@ fn drain_player_need_recheck_with_view(
             };
             Some(tx)
         };
-        if let Some(ref tx) = exit_route {
+        if let Some(tx) = exit_route {
             for body in immediate {
                 let _ = tx.send(SimToGate::SendFrame {
                     socket: entry_socket,
@@ -40647,7 +40638,6 @@ fn drain_player_revival(
 fn drain_player_revival_with_view(
     world: &mut mir2_world_bevy::World,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
-    online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     catalog: &dyn game_svr::ability::ItemCatalog,
     now: i64,
@@ -40865,7 +40855,6 @@ fn drain_player_revival_with_magic(
     drain_player_revival_with_view(
         world,
         sessions,
-        online,
         gates,
         catalog,
         now,
@@ -50027,7 +50016,6 @@ impl HostLoop {
             drain_player_revival_with_view(
                 &mut world,
                 &mut ground_sessions,
-                &online,
                 &gates,
                 &enter_cfg.catalog,
                 host_now,
@@ -145474,7 +145462,6 @@ fn ",
         drain_player_revival_with_view(
             &mut world,
             &mut sessions,
-            &online,
             &gates,
             &p26_catalog(),
             1_001,
@@ -145567,7 +145554,6 @@ fn ",
         drain_player_revival_with_view(
             world,
             sessions,
-            online,
             gates,
             catalog,
             1_001,
@@ -145831,9 +145817,9 @@ fn ",
             &view,
             &names,
         );
-        let hp_after: Vec<i32> = names
+        let hp_after: Vec<u16> = names
             .iter()
-            .map(|n| cw.entities.get(cs[n].actor_id).unwrap().vitals.hp)
+            .map(|n| cw.entities.get(cs[n].actor_id).unwrap().hp)
             .collect();
         assert!(
             hp_after.iter().any(|hp| *hp < 100),
@@ -145867,9 +145853,9 @@ fn ",
                 )
             })
             .collect();
-        let hp_before: Vec<i32> = names
+        let hp_before: Vec<u16> = names
             .iter()
-            .map(|n| w.entities.get(s[n].actor_id).unwrap().vitals.hp)
+            .map(|n| w.entities.get(s[n].actor_id).unwrap().hp)
             .collect();
         let mut frames = game_svr::run_frames::RunFrames::new();
         let mut rec = mir2_world_bevy::TickRecord::default();
@@ -145899,9 +145885,9 @@ fn ",
                 )
             })
             .collect();
-        let hp_after: Vec<i32> = names
+        let hp_after: Vec<u16> = names
             .iter()
-            .map(|n| w.entities.get(s[n].actor_id).unwrap().vitals.hp)
+            .map(|n| w.entities.get(s[n].actor_id).unwrap().hp)
             .collect();
         assert_eq!(before, after, "软关会话不得被任何站写");
         assert_eq!(hp_before, hp_after, "软关会话的实体血量不得被 P25 动");
