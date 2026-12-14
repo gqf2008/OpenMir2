@@ -26817,3 +26817,175 @@ mod c2_secondary_teeth {
         );
     }
 }
+
+/// C2 未落三牙（T6/T7/T12）：世界路径 RNG 计数/序列观测（`rng_trace::capture` + `RandomNumber::draws`）。
+#[cfg(test)]
+mod c2_rng_obs_tests {
+    use super::*;
+    use mir2_shared::rng_trace::{self, DrawRecord};
+
+    /// master `96b6e2670` 实读：`combat.rs:1403` = `attack_direct_roll` 体内 `rng.random_byte`；
+    /// `combat.rs:1335` = 主击命中骰（`attack_resolve_phase`）。站名变化时这两条断言会先红。
+    const ATTACK_DIRECT_LINE: u32 = 1403;
+    const MAIN_HIT_LINE: u32 = 1335;
+
+    fn hero(w: &mut World, hit_point: u8) -> i32 {
+        let mut e = crate::EntitySpawn::new(0, "hero", 5, 5);
+        e.race = crate::entity::ACTOR_RACE_PLAY;
+        e.hp = 200;
+        e.max_hp = 200;
+        e.dc = 0x0A_14; // 攻力 20 ⇒ 模式 5 n_sec=4
+        e.hit_point = hit_point;
+        e.speed_point = 0;
+        e.ai.dir = 0; // Up
+        w.add_entity(e)
+    }
+
+    fn mon(w: &mut World, name: &str, x: i32, y: i32, hp: u16, speed: u8, hit_point: u8) -> i32 {
+        let mut e = crate::EntitySpawn::new(0, name, x, y);
+        e.race = 80;
+        e.hp = hp;
+        e.max_hp = hp;
+        e.speed_point = speed;
+        e.hit_point = hit_point;
+        w.add_entity(e)
+    }
+
+    fn learn(w: &mut World, p: i32) {
+        w.set_attack_skill_train(
+            p,
+            AttackSkillInput {
+                abil_level: 10,
+                skills: vec![crate::magic::SkillTrainState {
+                    magic_id: 25, // SKILL_BANWOL（模式 5）
+                    level: 0,
+                    tran_point: 0,
+                    train_lv: 0,
+                    train_level: [1, 1, 1, 1],
+                    max_train: [1_000; 4],
+                }],
+                ..Default::default()
+            },
+        );
+    }
+
+    fn attack(w: &mut World, p: i32, mode: i16, main: i32) -> TickRecord {
+        w.push_hit_mode(p, mode);
+        w.attack_cmd(p, main);
+        w.tick()
+    }
+
+    fn lines_of(recs: &[DrawRecord], line: u32) -> Vec<&DrawRecord> {
+        recs.iter().filter(|r| r.line == line).collect()
+    }
+
+    /// T6（J9）：不可打邻居**不抽**——A（多一个受保护玩家邻居）与 B 的整击取数流逐条相等且
+    /// `draws()` 差相等。Q3：不可打邻居取「受保护玩家」（安全区，复用 T17 夹具）。
+    #[test]
+    fn improper_neighbor_draws_no_rng() {
+        let run = |with_protected: bool| -> (Vec<DrawRecord>, u64) {
+            let mut w = World::new(16, 16);
+            w.clock_ms = 1_000;
+            let p = hero(&mut w, 10);
+            let main = mon(&mut w, "main", 5, 6, 500, 3, 5);
+            if with_protected {
+                let mut v = crate::EntitySpawn::new(0, "victim", 6, 5);
+                v.race = crate::entity::ACTOR_RACE_PLAY;
+                v.hp = 50;
+                v.max_hp = 50;
+                v.speed_point = 1;
+                let vid = w.add_entity(v);
+                w.entities.get_mut(vid).unwrap().flags.in_safe_zone = true;
+                w.entities.get_mut(p).unwrap().flags.in_safe_zone = true;
+            }
+            learn(&mut w, p);
+            let _g = rng_trace::capture();
+            let _ = attack(&mut w, p, 5, main);
+            let recs = rng_trace::take();
+            let draws = w.sim.rng.draws() + w.sim.rng_attack.draws();
+            (recs, draws)
+        };
+        let (a, da) = run(true);
+        let (b, db) = run(false);
+        assert!(!b.is_empty(), "对照世界必须有取数记录");
+        assert_eq!(a, b, "受保护邻居不得产生任何取数（A/B 整击记录逐条相等）");
+        assert_eq!(da, db, "A/B draws() 差必须相等");
+    }
+
+    /// T7（J10）：无 `hit_point > 0` 门——攻方 `hit_point=0` 时次级骰**仍抽 1 次**
+    /// （`draws()` 差恰 1 且恰一条 `combat.rs:1403` 记录，arg=speed=4），结果面 `hit=false` 无掉血。
+    #[test]
+    fn attack_direct_rolls_even_when_hit_point_zero() {
+        let run = |with_neighbor: bool| -> (Vec<DrawRecord>, u64, u16) {
+            let mut w = World::new(16, 16);
+            w.clock_ms = 1_000;
+            let p = hero(&mut w, 0);
+            // 主目标 hit_point=0 ⇒ 主击骰不抽（门 `target.hit_point > 0` 假）⇒ 差只来自次级骰。
+            let main = mon(&mut w, "main", 5, 6, 500, 3, 0);
+            let mut t = 0;
+            if with_neighbor {
+                t = mon(&mut w, "t", 6, 5, 50, 4, 0);
+            }
+            learn(&mut w, p);
+            let _g = rng_trace::capture();
+            let _ = attack(&mut w, p, 5, main);
+            let recs = rng_trace::take();
+            let draws = w.sim.rng.draws() + w.sim.rng_attack.draws();
+            let hp = if with_neighbor {
+                w.entities.get(t).unwrap().hp
+            } else {
+                0
+            };
+            (recs, draws, hp)
+        };
+        let (a, da, hp) = run(true);
+        let (b, db, _) = run(false);
+        assert_eq!(da, db + 1, "hit_point=0 时次级骰仍恰抽 1 次");
+        let sec = lines_of(&a, ATTACK_DIRECT_LINE);
+        assert_eq!(sec.len(), 1, "恰一条 attack_direct_roll 记录：{:?}", a);
+        assert_eq!(sec[0].arg, 4, "arg = 邻居 speed_point");
+        assert!(
+            lines_of(&b, ATTACK_DIRECT_LINE).is_empty(),
+            "无邻居对照不得有次级骰"
+        );
+        assert_eq!(hp, 50, "hit_point=0 ⇒ roll < 0 不成立 ⇒ 未命中、无掉血");
+    }
+
+    /// T12（J15）：抽序 = 攻力抽 → 次级骰（`combat.rs:1403`）→ 主击骰（`combat.rs:1335`）。
+    /// 邻居 speed=5、主目标 speed=3 且 `hit_point=5>0`（否则主击骰不抽——7c ③）。
+    #[test]
+    fn secondary_draws_precede_main_hit_roll() {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let p = hero(&mut w, 10);
+        let main = mon(&mut w, "main", 5, 6, 500, 3, 5);
+        let _t = mon(&mut w, "t", 6, 5, 50, 5, 0);
+        learn(&mut w, p);
+        let recs = {
+            let _g = rng_trace::capture();
+            let _ = attack(&mut w, p, 5, main);
+            rng_trace::take()
+        };
+        assert!(!recs.is_empty(), "必须有取数记录");
+        let idx_sec = recs
+            .iter()
+            .position(|r| r.line == ATTACK_DIRECT_LINE)
+            .unwrap_or_else(|| panic!("缺次级骰记录：{:?}", recs));
+        let idx_main = recs
+            .iter()
+            .position(|r| r.line == MAIN_HIT_LINE)
+            .unwrap_or_else(|| panic!("缺主击骰记录：{:?}", recs));
+        assert_eq!(recs[idx_sec].arg, 5, "次级骰 arg = 邻居 speed=5");
+        assert_eq!(recs[idx_main].arg, 3, "主击骰 arg = 主目标 speed=3");
+        assert!(
+            idx_sec < idx_main,
+            "次级骰必须在主击骰之前：{} < {}；流={:?}",
+            idx_sec,
+            idx_main,
+            recs.iter()
+                .map(|r| (r.kind, r.arg, r.line))
+                .collect::<Vec<_>>()
+        );
+        assert!(idx_main > 0, "两者都在攻力抽之后");
+    }
+}

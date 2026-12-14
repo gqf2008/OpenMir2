@@ -26,10 +26,10 @@
 //! [`suppress_current_thread`] 抑制自己的落账——env 是进程级、无法按片开关，N 份流水交错后
 //! 不可对拍 ⇒ **N>1 时只有片 0 的取数进流水**；`MIR2_SHARDS=1` 不变（无人调用抑制）。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// 开启 trace 的环境变量名（**与 C# 钩子同名**：`StartupHook.cs` 的 `MIR2_RNG_LOG`）。
@@ -172,9 +172,96 @@ pub fn write_isolation_marker(attack_seed: i32) {
 ///
 /// `kind` / `arg` 对应 C# 的调用形态与参数：`Next()`→arg=0、`Next(max)`→arg=max、
 /// `Next(min,max)`→arg=`(min<<32)|max`、`NextDouble()`→arg=0。
+/// 一条内存捕获的取数记录（与文件 trace 五列同义 + 线程内 `seq`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawRecord {
+    pub kind: &'static str,
+    pub arg: i64,
+    pub result: i64,
+    pub file: &'static str,
+    pub line: u32,
+    /// 线程内捕获缓冲的序号（`take()` 排空后归零，从 1 起）。
+    pub seq: u64,
+}
+
+thread_local! {
+    /// 本线程捕获缓冲（`None` = 不捕获）。只在测试/程序化诊断里 `Some`。
+    static CAPTURE: RefCell<Option<Vec<DrawRecord>>> = const { RefCell::new(None) };
+}
+
+/// 捕获守卫计数：>0 时 `ENABLED` 被临时置真（不改 `enabled()` 热路径）。
+static CAPTURE_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static CAPTURE_PREV_ENABLED: AtomicBool = AtomicBool::new(false);
+static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 线程内捕获守卫（RAII）。`capture()` 返回；Drop 时清本线程缓冲并恢复 `ENABLED`。
+pub struct CaptureGuard {
+    _private: (),
+}
+
+/// 在当前线程开启内存捕获（不写文件 sink）。
+///
+/// **零成本保证（设计 R2）**：`enabled()` 一字不改（仍是单个 relaxed 原子读）；本函数在
+/// `CAPTURE_DEPTH` 0→1 时保存 `ENABLED` 原值并临时置真（Drop 归零时恢复）。`record()` 在
+/// `suppressed()` 之后先查本线程 `CAPTURE`：`Some` ⇒ push 一条 `DrawRecord` 并**直接返回**
+/// （不写 `SINK`）；`None` ⇒ 原文件路径。
+pub fn capture() -> CaptureGuard {
+    {
+        let _g = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if CAPTURE_DEPTH.fetch_add(1, Ordering::SeqCst) == 0 {
+            CAPTURE_PREV_ENABLED.store(ENABLED.load(Ordering::Relaxed), Ordering::SeqCst);
+            ENABLED.store(true, Ordering::Relaxed);
+        }
+    }
+    CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    CaptureGuard { _private: () }
+}
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        CAPTURE.with(|c| *c.borrow_mut() = None);
+        let _g = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if CAPTURE_DEPTH.fetch_sub(1, Ordering::SeqCst) == 1 {
+            ENABLED.store(
+                CAPTURE_PREV_ENABLED.load(Ordering::SeqCst),
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+/// 排空当前线程的捕获缓冲并返回（`mem::take`：缓冲留 `Some(空)`，`seq` 归零）。
+#[must_use]
+pub fn take() -> Vec<DrawRecord> {
+    CAPTURE.with(|c| match c.borrow_mut().as_mut() {
+        Some(buf) => std::mem::take(buf),
+        None => Vec::new(),
+    })
+}
+
 #[inline]
-pub fn record(kind: &str, arg: i64, result: i64, file: &'static str, line: u32) {
+pub fn record(kind: &'static str, arg: i64, result: i64, file: &'static str, line: u32) {
     if !enabled() || suppressed() {
+        return;
+    }
+    let captured = CAPTURE.with(|c| {
+        let mut b = c.borrow_mut();
+        if let Some(buf) = b.as_mut() {
+            let seq = buf.len() as u64 + 1;
+            buf.push(DrawRecord {
+                kind,
+                arg,
+                result,
+                file,
+                line,
+                seq,
+            });
+            true
+        } else {
+            false
+        }
+    });
+    if captured {
         return;
     }
     if let Some(sink) = SINK.get() {
