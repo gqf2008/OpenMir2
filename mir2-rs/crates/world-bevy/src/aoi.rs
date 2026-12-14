@@ -1186,21 +1186,16 @@ impl AoiStatsState {
 /// 环境门的进程级缓存（首次调用时读一次 `MIR2_AOI_STATS`）。
 static AOI_STATS_ENV_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-// clippy 0.1.98 对**已写 `const {}` 初值**的 thread_local 报 `missing_const_for_thread_local`
-// 假阳性（0.1.99 不报）；按 `shared/src/rng_trace.rs` 的口径逐 static scoped allow。
 thread_local! {
     /// 本线程窗口累计（关闭态不触碰）。
-    #[allow(clippy::missing_const_for_thread_local)]
     static AOI_STATS_STATE: std::cell::RefCell<AoiStatsState> =
         const { std::cell::RefCell::new(AoiStatsState::new()) };
     /// **测试专用**开关覆盖（`None` = 走环境门缓存）。
     #[cfg(test)]
-    #[allow(clippy::missing_const_for_thread_local)]
     static AOI_STATS_TEST_OVERRIDE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
     /// **测试专用**时钟调用计数（证明关闭态根本没取 `Instant`）。
     #[cfg(test)]
-    #[allow(clippy::missing_const_for_thread_local)]
     static AOI_STATS_CLOCK_CALLS: std::cell::Cell<u64> =
         const { std::cell::Cell::new(0) };
 }
@@ -1208,11 +1203,9 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     /// 测试专用：最近一次扫描实际遍历过的 `cell_obj_id`（**过滤前**的候选全集）。
-    #[allow(clippy::missing_const_for_thread_local)]
     static AOI_LAST_SCAN_UNIVERSE: std::cell::RefCell<Vec<i32>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// 测试专用：是否开启 universe 捕获（关闭态零开销）。
-    #[allow(clippy::missing_const_for_thread_local)]
     static AOI_UNIVERSE_CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
