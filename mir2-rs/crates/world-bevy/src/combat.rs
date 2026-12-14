@@ -1254,6 +1254,42 @@ pub fn attack_with_grouped_mode(
     effect: HitModeEffect,
     guild: GuildRelation,
 ) -> (AttackOutcome, HitModeResult) {
+    let ph = attack_power_phase(rng, attacker, power_mode, effect);
+    let (mut outcome, _hit) = attack_resolve_phase(
+        rng,
+        attacker,
+        target,
+        ph.n_power,
+        last_hitter,
+        config,
+        attacker_group_members,
+        guild,
+    );
+    // `AttackOutcome.power` 语义 = `GetBaseAttackPoewr` 原值（C2 相拆分后由第一相带回）。
+    outcome.power = ph.power;
+    (outcome, ph.mode_result)
+}
+
+/// 一次攻击的**攻力相**（C2 三相拆分的第①相）：`GetBaseAttackPoewr` + `GetAttackPowerHit`
+/// （oracle `PlayObject.Attack.cs:73`），不碰目标、不抽命中骰。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttackPowerPhase {
+    /// `GetBaseAttackPoewr` 的原始结果（= `AttackOutcome.power` 的语义）。
+    pub power: i32,
+    /// `GetAttackPowerHit` 之后的攻力（C2 次级威力的输入 = oracle `nPower`）。
+    pub n_power: i32,
+    /// 战斗态消费结果（攻击批 B 段 1）。
+    pub mode_result: HitModeResult,
+}
+
+/// C2 第①相：攻力抽 + `GetAttackPowerHit`（`PlayObject.Attack.cs:73`）。
+#[must_use]
+pub fn attack_power_phase(
+    rng: &mut impl RandomSource,
+    attacker: &EntitySpawn,
+    power_mode: AttackPowerMode,
+    effect: HitModeEffect,
+) -> AttackPowerPhase {
     let power = match power_mode {
         AttackPowerMode::Base => get_base_attack_power(rng, attacker.dc),
         AttackPowerMode::Player {
@@ -1270,17 +1306,30 @@ pub fn attack_with_grouped_mode(
             power_item,
         ),
     };
-    let mut n_power = power;
-    let mut hit = false;
-    // `GetAttackPowerHit`（`PlayObject.Attack.cs:73`，在 `_Attack` **之前**）：模式 3/7/9 的加成与消费。
-    let (boosted, mode_result) = apply_get_attack_power_hit(effect, n_power, true);
-    n_power = boosted;
+    let (n_power, mode_result) = apply_get_attack_power_hit(effect, power, true);
+    AttackPowerPhase {
+        power,
+        n_power,
+        mode_result,
+    }
+}
 
-    // `_Attack`（`BaseObject.Attack.cs:30-37`）调**虚函数** `IsProperTarget`：怪物 = 基版
-    // `IsAttackTarget`（`BaseObject.Base.cs:470-473`），玩家 = `PlayObject` override
-    // （`PlayObject.cs:1924-1962`）——**都不查 Death/Ghost/Invisible**（审计 G09）。
-    // 用直通版以恢复 `RandomByte(target.SpeedPoint)` 与后续 `GetHitStruckDamage` 抽数；
-    // 折入版 [`is_proper_target_grouped`] 仅供枚举/显示型调用点使用。
+/// C2 第②相：`_Attack`（`BaseObject.Attack.cs:30-37`）——`IsProperTarget` 门 + 主击命中骰 +
+/// 减 AC 落血。语义与拆相前逐位相同（`attack_with_grouped_mode` 为直连薄封装）。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn attack_resolve_phase(
+    rng: &mut impl RandomSource,
+    attacker: &EntitySpawn,
+    target: &mut EntitySpawn,
+    n_power: i32,
+    last_hitter: Option<LastHitter>,
+    config: &CombatConfig,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
+) -> (AttackOutcome, bool) {
+    let mut n_power = n_power;
+    let mut hit = false;
     if is_proper_target_grouped_direct_guild(attacker, target, attacker_group_members, guild) {
         // `if (targetObject.HitPoint > 0) { if (HitPoint < RandomByte(targetObject.SpeedPoint)) nPower = 0; }`
         if target.hit_point > 0 && attacker.hit_point < rng.random_byte(target.speed_point) {
@@ -1291,25 +1340,102 @@ pub fn attack_with_grouped_mode(
     } else {
         n_power = 0;
     }
-
     let (damage, struck_power, killed) = if n_power > 0 {
         apply_struck_damage_detail(rng, attacker, target, n_power, last_hitter, config)
     } else {
         (0, 0, false)
     };
-    // 注意：`_Attack` 里**没有** `LastHiter` 赋值（C# 原文如此）。命中者的登记走
-    // `RM_STRUCK` 消息路径，由调用方在攻击结算之后调用 `Entity::set_last_hiter`。
     (
         AttackOutcome {
-            power,
+            power: n_power, // 调用方用攻力相带出的 `power` 覆盖（薄封装与生产路径同）
             hit,
             damage,
             struck_power,
             killed,
             target_hp_after: target.hp,
         },
-        mode_result,
+        hit,
     )
+}
+
+/// C2 第③相：`PlayObject.AttackSuccess`（`PlayObject.Attack.cs:215-225`）的攻击后置——
+/// 毒门 `Random(AntiPoison + AttackPosionRate)` **先于** `Random(5)` 武器磨损；只对玩家攻方。
+///
+/// **接线约定（评审 A1）**：`attack_once_impl` 直连三相时，本相仍在其后执行——次级攻击插在
+/// 第①相与第②相之间，但**不得**跳过本相（否则丢掉毒门与 `Random(5)` 两次取数）。
+#[must_use]
+pub fn attack_success_phase(
+    rng: &mut impl RandomSource,
+    power_mode: AttackPowerMode,
+    attacker: &mut EntitySpawn,
+    poison: Option<AttackPoisonState>,
+    config: &CombatConfig,
+    weapon_strong: u16,
+) -> (bool, Option<WeaponWearOutcome>) {
+    let (mut poisoned, mut weapon_wear) = (false, None);
+    if matches!(power_mode, AttackPowerMode::Player { .. }) {
+        // `if (!targetObject.UnParalysis && Paralysis && (Random(targetObject.AntiPoison +
+        //  SystemShare.Config.AttackPosionRate) == 0))`（`PlayObject.Attack.cs:221`）——
+        // `&&` 短路：两项门都过才抽。
+        if let Some(p) = poison {
+            if !p.un_paralysis
+                && p.paralysis
+                && rng.random_below(i32::from(p.anti_poison) + config.attack_poison_rate) == 0
+            {
+                poisoned = true;
+            }
+        }
+        // `AttackSuccess(..., targetObject)`：目标非空 ⇒ 抽 `Random(5)`（`PlayObject.Attack.cs:225`）。
+        weapon_wear =
+            attack_success_weapon_wear_with_strong(rng, &mut attacker.use_items, weapon_strong);
+    }
+    (poisoned, weapon_wear)
+}
+
+/// `AttackDirect` 的命中骰取数点（`BaseObject.Attack.cs:75` 的 `RandomByte(SpeedPoint)`）。
+///
+/// **取数点留在 combat.rs**，供 `attack_rng_ledger.py` 的站点表归 attack 类（评审 A1）。
+/// 半径与返回值都是 `u8`（`shared/src/rng.rs:349` 的 `random_byte`），`HitPoint` 也是 `u8`。
+/// 次级命中 ⇔ `roll < HitPoint`（严格 `<`，无 `hit_point > 0` 门）；主击是
+/// `roll ≤ HitPoint` 命中（另有 `target.HitPoint > 0` 前置门）——两者只在 `roll == HitPoint` 处不同。
+#[must_use]
+pub fn attack_direct_roll(rng: &mut impl RandomSource, speed_point: u8) -> u8 {
+    rng.random_byte(speed_point)
+}
+
+// ---- C2 次级攻击（oracle `SkillAttackDamage`，`PlayObject.Attack.cs:140-198`） ----
+
+/// `MagicConst.SKILL_ERGUM`（刺杀；`MagicConst.cs:52`）。
+pub const SKILL_ERGUM: u16 = 12;
+/// `MagicConst.SKILL_BANWOL`（半月弯刀；`MagicConst.cs:104`）。
+pub const SKILL_BANWOL: u16 = 25;
+/// `MagicConst.SKILL_CROSSMOON`（日闪/逐日；`MagicConst.cs:159`）。
+pub const SKILL_CROSSMOON: u16 = 34;
+
+/// `SystemShare.Config.WideAttack`（`GameSvrConf.cs:1330`；oracle 不可配置）——半月三格偏移。
+pub const SECONDARY_WIDE_DIRS: [u8; 3] = [7, 1, 2];
+/// `SystemShare.Config.CrsAttack`（`GameSvrConf.cs:1331`）——逐日七格偏移。
+pub const SECONDARY_CRS_DIRS: [u8; 7] = [7, 1, 2, 3, 4, 5, 6];
+
+/// `SkillAttackDamage` 的 `nSecPwr` 纯函数（含模式 4 的 `SwordLongPowerRate`）。
+///
+/// - 模式 4：`Round(nPower / (TrainLv + 2.0) * (Level + 2.0))`，再 `Round(* rate / 100.0)`
+///   （`BaseObject.Attack.cs:98`，乘点在**寻位之前**，无 RNG）；
+/// - 模式 5 / 8：`Round(nPower / (TrainLv + 10.0) * (Level + 2.0))`；
+/// - 其余（含模式 12，本骨架按不可达不建模）：0。
+#[must_use]
+pub fn secondary_power(mode: i16, n_power: i32, train_lv: u8, level: u8, rate: i32) -> i32 {
+    let (den, mul) = match mode {
+        4 => (f64::from(train_lv) + 2.0, f64::from(level) + 2.0),
+        5 | 8 => (f64::from(train_lv) + 10.0, f64::from(level) + 2.0),
+        _ => return 0,
+    };
+    let base = hutil::round(f64::from(n_power) / den * mul);
+    if mode == 4 {
+        hutil::round(f64::from(base) * f64::from(rate) / 100.0)
+    } else {
+        base
+    }
 }
 
 /// `StruckDamage` + `DamageHealth` 的伤害落体（`attack_with_grouped` 与 MB-3 的
@@ -1548,7 +1674,6 @@ pub fn attack_dir_grouped_poison_ws_mode(
     Option<WeaponWearOutcome>,
     HitModeResult,
 ) {
-    let (mut poisoned, mut weapon_wear) = (false, None);
     let mode = AttackPowerMode::for_attacker(attacker);
     let (outcome, mode_result) = attack_with_grouped_mode(
         rng,
@@ -1561,22 +1686,8 @@ pub fn attack_dir_grouped_poison_ws_mode(
         effect,
         guild,
     );
-    if matches!(mode, AttackPowerMode::Player { .. }) {
-        // `if (!targetObject.UnParalysis && Paralysis && (Random(targetObject.AntiPoison +
-        //  SystemShare.Config.AttackPosionRate) == 0))`（`PlayObject.Attack.cs:221`）——
-        // `&&` 短路：两项门都过才抽。
-        if let Some(p) = poison {
-            if !p.un_paralysis
-                && p.paralysis
-                && rng.random_below(i32::from(p.anti_poison) + config.attack_poison_rate) == 0
-            {
-                poisoned = true;
-            }
-        }
-        // `AttackSuccess(..., targetObject)`：目标非空 ⇒ 抽 `Random(5)`（`PlayObject.Attack.cs:225`）。
-        weapon_wear =
-            attack_success_weapon_wear_with_strong(rng, &mut attacker.use_items, weapon_strong);
-    }
+    let (poisoned, weapon_wear) =
+        attack_success_phase(rng, mode, attacker, poison, config, weapon_strong);
     (outcome, poisoned, weapon_wear, mode_result)
 }
 
@@ -1645,6 +1756,10 @@ pub struct CombatConfig {
     /// `SystemShare.Config.AttackPosionTime`（`GameSvrConf.cs:800/1724` 缺省 5）——命中中毒时
     /// 石化毒（`PoisonState.STONE`）的 `nTime` 取 `AttackPosionTime`（`PlayObject.Attack.cs:223`）。
     pub attack_poison_time: i32,
+    /// `[Setup] SwordLongPowerRate`（oracle `ServerConf.cs:547`；`GameSvrConf` 源码缺省 `100`）——
+    /// 刺杀（模式 4）次级威力的倍率：`nSecPwr = Round(nSecPwr * rate / 100.0)`
+    /// （`BaseObject.Attack.cs:98`，`SwordLongAttack` 内、**寻位之前**）。现网部署件 = `110`。
+    pub sword_long_power_rate: i32,
 }
 
 impl Default for CombatConfig {
@@ -1657,8 +1772,9 @@ impl Default for CombatConfig {
             high_level_kill_mon_fix_exp: true, // 现网 Exps.conf: HighLevelKillMonFixExp=1
             kill_mon_exp_multiple: 1,
             mn_kill_mon_exp_multiple: 1,
-            attack_poison_rate: 5, // GameSvrConf.cs:1723
-            attack_poison_time: 5, // GameSvrConf.cs:1724
+            attack_poison_rate: 5,      // GameSvrConf.cs:1723
+            attack_poison_time: 5,      // GameSvrConf.cs:1724
+            sword_long_power_rate: 100, // R4-a：源码缺省 1.0 倍；现网 110 由 Server.conf 注入
         }
     }
 }
@@ -2732,5 +2848,37 @@ mod tests {
             attacker.use_items[crate::world::ITEM_LOCATION_WEAPON].dura < 500,
             "耐久已扣"
         );
+    }
+}
+
+/// C2 次级攻击的纯函数牙（J5 公式向量 / J10 骰半径）。世界级牙见 C2-TEETH.md。
+#[cfg(test)]
+mod secondary_attack_tests {
+    use super::*;
+    use mir2_shared::rng::RandomNumber;
+
+    #[test]
+    fn secondary_power_matches_oracle_vectors() {
+        // 模式 5：n=5, train=0, level=3 ⇒ 5/10*5 = 2.5 ⇒ 3（AwayFromZero）。
+        assert_eq!(secondary_power(5, 5, 0, 3, 100), 3);
+        // 模式 5：n=25, train=5, level=0 ⇒ 25/15*2 = 3.333 ⇒ 3。
+        assert_eq!(secondary_power(5, 25, 5, 0, 100), 3);
+        // 模式 8：n=100, train=0, level=0 ⇒ 100/10*2 = 20。
+        assert_eq!(secondary_power(8, 100, 0, 0, 100), 20);
+        // 模式 4：n=100, train=2, level=0 ⇒ 100/4*2 = 50；rate 110 ⇒ 55、rate 100 ⇒ 50。
+        assert_eq!(secondary_power(4, 100, 2, 0, 110), 55);
+        assert_eq!(secondary_power(4, 100, 2, 0, 100), 50);
+        // 其余模式（含 oracle 的 12，本骨架不可达）⇒ 0。
+        assert_eq!(secondary_power(12, 100, 0, 0, 100), 0);
+        assert_eq!(secondary_power(0, 100, 0, 0, 100), 0);
+    }
+
+    #[test]
+    fn attack_direct_roll_is_below_speed_point() {
+        let mut rng = RandomNumber::new(0xC2_5EC0);
+        for _ in 0..200 {
+            let r = attack_direct_roll(&mut rng, 10);
+            assert!(r < 10, "RandomByte(10) 必须 ∈ [0,10)，实际 {r}");
+        }
     }
 }
