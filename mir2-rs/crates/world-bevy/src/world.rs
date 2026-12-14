@@ -13365,7 +13365,7 @@ impl World {
                 crate::combat::attack_direct_roll(Self::attack_rng_of(sim), target.speed_point);
             if roll >= attacker_hit_point {
                 // 未命中：不落血、不发帧，但 `SetTargetCreat` 照写（见下）。
-                if let Some(mut e) = access.get_mut(actor_id) {
+                if let Some(e) = access.get_mut(actor_id) {
                     e.ai.target_creature = Some(neighbor_id);
                     e.ai.target_focus_tick = sim.clock_ms;
                 }
@@ -13429,7 +13429,7 @@ impl World {
                 },
             ));
             // `SetTargetCreat(baseObject)`：命中后也写（与未命中支同口径，末值胜）。
-            if let Some(mut e) = access.get_mut(actor_id) {
+            if let Some(e) = access.get_mut(actor_id) {
                 e.ai.target_creature = Some(neighbor_id);
                 e.ai.target_focus_tick = sim.clock_ms;
             }
@@ -26411,5 +26411,129 @@ mod a43i_floor_view_at_tests {
             );
         }
         assert!(w.floor_items_view_at(99, 10, 10).is_empty(), "图越界 ⇒ 空");
+    }
+}
+
+/// C2 世界级牙：T11（J14 SetTargetCreat 末值，命中/未中两支都写）与 T17（J22 安全区两向）。
+#[cfg(test)]
+mod c2_secondary_tests {
+    use super::*;
+
+    /// 攻方 (5,5) pose=Up(0)，模式 5：扫描序 `[7,1,2]` ⇒ UpLeft(4,4) 空 → UpRight(6,4)=B →
+    /// Right(6,5)=C（末位）。主目标在正前 (5,4)，保证 `attack_once_impl` 有目标。
+    fn c2_fixture(hit_point: u8) -> (World, i32, i32, i32) {
+        c2_fixture_with_c_race(hit_point, 80)
+    }
+
+    /// 同 [`c2_fixture`]，但可指定末位格 C 的 race（T17 ① 用玩家目标）。
+    fn c2_fixture_with_c_race(hit_point: u8, c_race: u8) -> (World, i32, i32, i32) {
+        let mut w = World::new(16, 16);
+        w.clock_ms = 1_000;
+        let mut hero = crate::EntitySpawn::new(0, "hero", 5, 5);
+        hero.race = crate::entity::ACTOR_RACE_PLAY;
+        hero.hp = 200;
+        hero.max_hp = 200;
+        hero.dc = 0x0A_14; // LoByte=20 ⇒ 攻力 20 ⇒ 模式 5 的 n_sec=Round(20/10*2)=4
+        hero.hit_point = hit_point;
+        hero.speed_point = 0;
+        hero.ai.dir = 0; // Up
+        let p = w.add_entity(hero);
+
+        let mut main = crate::EntitySpawn::new(0, "main", 5, 4);
+        main.race = 80;
+        main.hp = 500;
+        main.max_hp = 500;
+        let mid = w.add_entity(main);
+
+        let mut b = crate::EntitySpawn::new(0, "b", 6, 4);
+        b.race = 80;
+        b.hp = 50;
+        b.max_hp = 50;
+        b.speed_point = 1;
+        let bid = w.add_entity(b);
+
+        let mut c = crate::EntitySpawn::new(0, "c", 6, 5);
+        c.race = c_race;
+        c.hp = 50;
+        c.max_hp = 50;
+        c.speed_point = 1;
+        let cid = w.add_entity(c);
+
+        w.set_attack_skill_train(
+            p,
+            AttackSkillInput {
+                abil_level: 10,
+                skills: vec![crate::magic::SkillTrainState {
+                    magic_id: 25, // SKILL_BANWOL（半月/模式 5）
+                    level: 0,
+                    tran_point: 0,
+                    train_lv: 0,
+                    train_level: [1, 1, 1, 1],
+                    max_train: [1_000; 4],
+                }],
+                ..Default::default()
+            },
+        );
+        w.push_hit_mode(p, 5);
+        w.attack_cmd(p, mid);
+        (w, p, bid, cid)
+    }
+
+    /// T11（P3 口径）：扫描序末位 C 是**未中格**时末值仍必须是 C（=未中也写）；
+    /// 「仅命中才写」的变体末值=B（先命中的 UpRight 格），删整段=旧值/None ⇒ 本断言两种改坏都红。
+    #[test]
+    fn secondary_target_creature_written_on_miss_and_hit() {
+        // hit_point=0 ⇒ 次级全未中（roll < 0 不成立）；末值必须=C（未中格也写）。
+        let (mut w, p, _bid, cid) = c2_fixture(0);
+        let _ = w.tick();
+        assert_eq!(
+            w.entities.get(p).unwrap().ai.target_creature,
+            Some(cid),
+            "未中也写 SetTargetCreat：末值=扫描序最后一个可打邻居 C（=B 则是『仅命中才写』）"
+        );
+        // hit_point=10、speed=1 ⇒ 全命中；末值同为 C，且 B/C 都掉血（n_sec=4）。
+        let (mut w2, p2, b2, c2) = c2_fixture(10);
+        let _ = w2.tick();
+        assert_eq!(
+            w2.entities.get(p2).unwrap().ai.target_creature,
+            Some(c2),
+            "命中支同样写 SetTargetCreat，末值=C"
+        );
+        assert!(w2.entities.get(b2).unwrap().hp < 50, "B 被次级扣血");
+        assert!(w2.entities.get(c2).unwrap().hp < 50, "C 被次级扣血");
+    }
+
+    /// T17（J22 两向）：SAFE 图双方玩家 ⇒ 次级受保护不掉血；同一 SAFE 图砍怪 ⇒ 怪物仍掉血
+    /// （oracle 对怪物目标不查安全区，d9 §2.7 末）。
+    #[test]
+    fn secondary_safe_zone_protects_players_not_monsters() {
+        // ① 玩家目标：攻守双方 in_safe_zone ⇒ 受保护（`is_protect_target` 只对玩家目标生效）。
+        let (mut w, p, _bid, cid) = c2_fixture_with_c_race(10, crate::entity::ACTOR_RACE_PLAY);
+        {
+            let e = w.entities.get_mut(p).unwrap();
+            e.flags.in_safe_zone = true;
+        }
+        {
+            let e = w.entities.get_mut(cid).unwrap();
+            e.flags.in_safe_zone = true;
+        }
+        let _ = w.tick();
+        assert_eq!(
+            w.entities.get(cid).unwrap().hp,
+            50,
+            "双方在安全区 ⇒ 次级不得命中玩家目标"
+        );
+
+        // ② 怪物目标：同一 SAFE 图照打（安全区对怪物目标无门）。
+        let (mut w2, p2, _b2, _c2) = c2_fixture(10);
+        {
+            let e = w2.entities.get_mut(p2).unwrap();
+            e.flags.in_safe_zone = true;
+        }
+        let _ = w2.tick();
+        assert!(
+            w2.entities.get(_c2).unwrap().hp < 50,
+            "安全区里的怪物仍可被次级打到（oracle 对怪物目标不查安全区）"
+        );
     }
 }
