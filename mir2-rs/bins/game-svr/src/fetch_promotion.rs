@@ -195,7 +195,9 @@ impl QueryQueue {
     /// - 返回命中并提升的 `(query_id, T)`（宿主放进提升表；顺序 = 出队顺序）。
     ///
     /// miss 分支照 oracle：`QueryCount++` 后**回队尾**（轮询）；丢弃分支只在忠实档发生。
-    #[cfg(test)]
+    /// 兼容包装（保留原签名与行为；宿主生产已改调 [`Self::process_with_abandon`]，本包装供纯状态机
+    /// 测试与旧调用面使用；`allow(dead_code)` 仅因生产二进制不再直接调用）。
+    #[allow(dead_code)]
     pub fn process<T>(
         &mut self,
         mode: QueueMode,

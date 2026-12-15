@@ -19300,12 +19300,17 @@ fn shutdown_save_requests(
     }
     // T-342：等待窗口结束仍留在 `save_outstanding` 的 qid ⇒ 显式放弃（expected→abandoned tombstone）
     // 后清空清单；迟到存档应答此后按 abandoned/unknown 丢弃。
+    // 锁协议（16 verify R1-N1）：取锁只包 `mark_abandoned`；清单 take 与 parse/swept 计数全在锁外。
     if let Some(w) = db.as_mut() {
         if !w.save_outstanding.is_empty() {
             let replies = std::sync::Arc::clone(&w.replies);
-            let mut r = replies.lock().expect("DB 应答表锁被毒化");
-            for (qid, _chr) in std::mem::take(&mut w.save_outstanding) {
-                if let Some(reply) = r.mark_abandoned(qid, dbclient::AbandonCause::ShutdownSave) {
+            let leftover = std::mem::take(&mut w.save_outstanding);
+            for (qid, _chr) in leftover {
+                let swept = {
+                    let mut r = replies.lock().expect("DB 应答表锁被毒化");
+                    r.mark_abandoned(qid, dbclient::AbandonCause::ShutdownSave)
+                };
+                if let Some(reply) = swept {
                     let (ident, _recog) =
                         dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
                     if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
@@ -152082,6 +152087,22 @@ mod entry_telemetry_wiring {
                 "每个 req_tx 发送点的 Err 臂必须 unregister_expected(qid)（send 失败无请求在途）"
             );
         }
+        // 防异形第 4 发送点：生产区代码行里的 `req_tx.send(` 连同非标准写法也须恰 3（注释行不计）。
+        let send_call = format!("req_tx{}", ".send(");
+        let code_hits: Vec<usize> = prod
+            .match_indices(&send_call)
+            .map(|(i, _)| i)
+            .filter(|&i| {
+                let line_start = prod[..i].rfind('\n').map_or(0, |k| k + 1);
+                let prefix = prod[line_start..i].trim_start();
+                !prefix.starts_with("//")
+            })
+            .collect();
+        assert_eq!(
+            code_hits.len(),
+            3,
+            "生产区代码行 req_tx.send( 命中必须恰 3（注释行不计；防异形第 4 发送点漏注册）"
+        );
     }
 
     /// T-342 LR-18（静态牙，R9 定稿）：单路径回调 + 锁块只包 mark_abandoned + 既有牙迁移锚。
@@ -152352,6 +152373,62 @@ mod entry_telemetry_wiring {
             prod.matches("query_queue.process(").count(),
             0,
             "lib.rs 生产区不得再调旧 process"
+        );
+    }
+
+    /// T-342 LR-6 补充静态牙（16 verify R1-N1 / 7c）：`shutdown_save_requests` 末尾的
+    /// ShutdownSave 清理块中，`replies.lock()` 的最内层 brace 块只包 `mark_abandoned`；
+    /// `save_outstanding` take、`parse_reply_message`、`record_reply_dropped_abandoned_swept`
+    /// 全在锁外（变异：把锁扩回包住循环/take/parse ⇒ 红）。wait 循环原有的锁不在本牙范围。
+    #[test]
+    fn t342_lr6_shutdown_abandon_lock_scope() {
+        let prod = t342_prod_of(SRC);
+        let f0 = prod
+            .find("fn shutdown_save_requests(")
+            .expect("shutdown_save_requests 定义");
+        let f_open = f0 + prod[f0..].find('{').expect("fn {");
+        let body = brace_block(prod, f_open);
+        let at = body
+            .rfind("replies.lock()")
+            .expect("ShutdownSave 清理块的 replies.lock()");
+        let block = innermost_brace_block(body, at);
+        assert!(
+            block.contains("mark_abandoned(qid, dbclient::AbandonCause::ShutdownSave)"),
+            "锁块必须且只包 mark_abandoned(qid, AbandonCause::ShutdownSave)"
+        );
+        for bad in [
+            "parse_reply_message",
+            "telemetry::",
+            "record_",
+            "save_outstanding",
+            "glog!",
+            "kick_book",
+            "release_slot",
+            "in_flight",
+            "take(",
+        ] {
+            assert!(
+                !block.contains(bad),
+                "ShutdownSave 锁块内不得含 {bad}（parse/计数/清单 take 必须在锁外）"
+            );
+        }
+        // 清单 take/清空必须在锁块之外（rfind 命中 ShutdownSave 清理的 take，须早于取锁）。
+        let take_at = body
+            .rfind("std::mem::take(&mut w.save_outstanding)")
+            .expect("save_outstanding take");
+        assert!(
+            take_at < at,
+            "ShutdownSave 清理的 save_outstanding take 必须在取锁之前（锁外）"
+        );
+        assert_eq!(
+            body.matches("replies.lock()").count(),
+            2,
+            "shutdown_save_requests 恰 2 处锁：wait 循环 1 + ShutdownSave 清理 1"
+        );
+        assert_eq!(
+            body.matches("dbclient::AbandonCause::ShutdownSave").count(),
+            1,
+            "ShutdownSave 唯一 mark 点"
         );
     }
 }
