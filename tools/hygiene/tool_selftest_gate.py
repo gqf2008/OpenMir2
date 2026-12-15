@@ -211,6 +211,9 @@ REGISTRY = [
     ("gate_stats_recompute", ["tools/botload/gate_stats_recompute.py", "--selftest"], False),
     ("prepare_safe_login", ["tools/loginfixture/prepare_safe_login.py", "--selftest"], False),
     ("preflight_private_stack", ["tools/window/preflight_private_stack.py", "--selftest"], False),
+    # RF-6：RngSeedHook 构建戳/dll sha/源 hash 校验离线自检（build-rng-hook -SelfCheckNoStack；
+    # 不起 dotnet/栈，临时夹具：匹配/篡改/期望错/源漂移/缺 dll/缺戳/坏戳）。
+    ("build_rng_hook_selfcheck", ["tools/window/build-rng-hook.ps1", "-SelfCheckNoStack"], False),
     # RF-1（D errata-2 / 12-12 ServerInfo 公告卡）：端口剖面 ↔ DBSrv/ServerInfo.txt 公告端口硬门 +
     # 自动同步；自测含 17600/17200 与 declared_divergence 牙、生成器临时根产出 17600+RunGate
     # GatePort1 一致、conformance 25B（sha f60e6698…）字节保真、同步原子写/幂等，离线。
