@@ -192,6 +192,11 @@ function Add-ConnectStaggerToBotPlay {
     $BotPlay['ConnectStaggerMs'] = [int]$Ms
 }
 
+# RF-3 P3-1（1d）: 显式 -ConnectStaggerMs 非法值在构建/写配置之前就拒绝（exit 2，零副作用）
+if ($PSBoundParameters.ContainsKey('ConnectStaggerMs') -and -not (Test-ConnectStaggerMsValue -Ms $ConnectStaggerMs)) {
+    Write-Output ("RED: -ConnectStaggerMs 非法：" + $ConnectStaggerMs + "（需 0..3600000 的 int；缺省不写=BotSrv 默认 3000）")
+    exit 2
+}
 if ($SelfCheckNoStack) {
     # F-E（m3cs tick21）：攻击序列「等 M3ATTSEQ done」的收尾计数离线自检（改坏正则 ⇒ 必红）。
     # F-E 补丁（m3bag 2026-10-12）：再加「预期 done 数 / 完备性」两向自检——把 attack 的预期改回 $Bots

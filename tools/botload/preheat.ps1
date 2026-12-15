@@ -87,6 +87,25 @@ function Resolve-ExpectNewChars {
   return $ExpectNewChars
 }
 
+function New-PreheatSummaryDoc {
+  param([hashtable]$Values)
+  return [pscustomobject]@{
+    prefix = $Values.prefix; count = $Values.count; expect_new_chars = $Values.expect_new_chars
+    char_created = $Values.char_created; login_ok = $Values.login_ok; in_world = $Values.in_world
+    elapsed_s = $Values.elapsed_s; timed_out = $Values.timed_out
+    max_priv_bytes = $Values.max_priv_bytes; max_priv_gib = $Values.max_priv_gib
+    max_ws_bytes = $Values.max_ws_bytes; max_ws_gib = $Values.max_ws_gib
+    mem_guard_breach = $Values.mem_guard_breach
+    bot_heap_limit_gb = $Values.bot_heap_limit_gb; mem_kill_threshold_gb = $Values.mem_kill_threshold_gb
+    protection_level = $Values.protection_level; protection_missing = $Values.protection_missing
+    refuse_start = $Values.refuse_start; threshold_ceiling_gb = $Values.threshold_ceiling_gb
+    machine_commit_limit_gb = $Values.machine_commit_limit_gb; ceiling_clamped = $Values.ceiling_clamped
+    connect_stagger_ms = $Values.connect_stagger_ms; address = $Values.address; port = $Values.port
+    server_name = $Values.server_name; new_account = $Values.new_account
+    log = $Values.log; stats = $Values.stats; appsetting = $Values.appsetting; summary = $Values.summary
+  }
+}
+
 if ($SelfCheckNoStack) {
   $fail = @()
   if (-not (Test-ConnectStaggerMsValue -Ms 20)) { $fail += 'stagger_20' }
@@ -100,8 +119,12 @@ if ($SelfCheckNoStack) {
   $threw = $false
   try { Resolve-ExpectNewChars -Count 50 -ExpectNewChars 51 | Out-Null } catch { $threw = $true }
   if (-not $threw) { $fail += 'expect_over_count_throws' }
-  $required = @('prefix','count','expect_new_chars','char_created','login_ok','elapsed_s','timed_out','max_priv_bytes','max_priv_gib','max_ws_bytes','max_ws_gib','mem_guard_breach','connect_stagger_ms','log','stats','summary')
-  foreach ($k in $required) { if ([string]::IsNullOrWhiteSpace($k)) { $fail += ('schema_' + $k) } }
+  $required = @('prefix','count','expect_new_chars','char_created','login_ok','in_world','elapsed_s','timed_out','max_priv_bytes','max_priv_gib','max_ws_bytes','max_ws_gib','mem_guard_breach','connect_stagger_ms','log','stats','appsetting','summary')
+  $sampleDoc = New-PreheatSummaryDoc -Values @{}
+  $docKeys = @($sampleDoc.PSObject.Properties.Name)
+  foreach ($k in $required) { if ($docKeys -notcontains $k) { $fail += ('schema_missing_' + $k) } }
+  # 负牙：自检必须能在删掉输出字段时红（required 列表与 summary helper 键集独立）
+  if ((@($docKeys | Where-Object { $required -contains $_ }).Count) -ne $required.Count) { $fail += 'schema_required_not_subset' }
   if ($fail.Count -gt 0) {
     Write-Output ("RED: preheat SelfCheckNoStack: " + ($fail -join ', '))
     exit 1
@@ -110,6 +133,7 @@ if ($SelfCheckNoStack) {
   exit 0
 }
 
+if ([string]::IsNullOrWhiteSpace($Prefix)) { Write-Output 'RED: -Prefix 非法（不能为空）'; exit 2 }
 if ($Count -le 0) { Write-Output ("RED: -Count 非法：" + $Count + "（需 >0）"); exit 2 }
 if ($TimeoutSec -le 0) { Write-Output ("RED: -TimeoutSec 非法：" + $TimeoutSec + "（需 >0）"); exit 2 }
 if (-not (Test-ConnectStaggerMsValue -Ms $ConnectStaggerMs)) {
@@ -228,7 +252,7 @@ if (-not $proc.HasExited) {
 $t1 = Get-Date
 $raw = Read-SharedText $LogFile
 if ($raw) { $charCreated = ([regex]::Matches($raw, '创建角色')).Count }
-$doc = [pscustomobject]@{
+$doc = New-PreheatSummaryDoc -Values @{
   prefix = $Prefix; count = $Count; expect_new_chars = $expectNew
   char_created = $charCreated; login_ok = $loginOk; in_world = $inWorld
   elapsed_s = [math]::Round(($t1 - $t0).TotalSeconds, 1); timed_out = $timedOut
