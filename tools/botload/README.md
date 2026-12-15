@@ -578,3 +578,25 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestFr
   `recog` 归一化、`+GD` 载荷按 mask 处理（与 `judge_window.py` 的 `_stream_slice` 同口径）。
 - 设计取舍：B（进程内缝直接抓帧）**未做**——在 GameSrv 内插抓帧点会把序列化/缓冲路径搅进
   生产代码，字节等价风险不可证；C（仅当代理档被证明改变帧序）为 fallback。
+
+## RF-3：run_bots `-ConnectStaggerMs` 与统一预热入口 `preheat.ps1`（2026-12-15）
+
+- `run_bots.ps1` 增 `[int]$ConnectStaggerMs = 3000`：**显式传才写入** AppSetting `BotPlay.ConnectStaggerMs`；
+  不传 ⇒ 不写该字段（与旧 AppSetting 逐字段相同，BotSrv 默认 3000 保持兼容）。合法范围 `0..3600000`，非法 exit 2 且不写文件。
+  批量预热/压测显式传 `-ConnectStaggerMs 20`。`-SelfCheckNoStack` 覆盖该参数（缺省不写/20/0/3000/非法抛错）。
+- 统一预热入口 `tools/botload/preheat.ps1`（替代 D M1 散落的一次性 `preheat2.ps1`/`preheat3.ps1`/`mem-sampler.ps1`）：
+  ```powershell
+  # 无栈自检
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/botload/preheat.ps1 -SelfCheckNoStack
+  # 预热（alt 剖面 Port 17000；detached 建议 Start-Process 重定向，详见脚本 .DETACHED 说明）
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/botload/preheat.ps1 `
+    -Prefix dbot -Count 50 -Port 17000 -ConnectStaggerMs 20 -TimeoutSec 300 `
+    -LogFile E:/UserTemp/preheat50.log
+  ```
+  参数：`-Prefix/-Count/-TimeoutSec/-ConnectStaggerMs/-ExpectNewChars`（缺省 -1=Count；重复预热已有模具时传实际新增数）、
+  `-Port/-Address/-ServerName/-NewAccount`、内存护栏 `-BotHeapLimitGB/-MemKillThresholdGB`（别名 `-MemGuardGB/-MemGuard`）/
+  `-MemKillThresholdCeilingGB`、`-LogFile/-Summary/-RepoRoot`。
+  行为：AppSetting **只**由 `run_bots.ps1 -WriteConfigOnly` 生成并回读校验；BotGuard 注入堆上限+看门狗（零护栏拒绝启动）；
+  起 BotSrv 到 `StopAfterCharCreated`；输出 JSON（`char_created`/`login_ok`/`in_world`/`elapsed_s`/`timed_out`/`max_priv_*`/`max_ws_*`/
+  `mem_guard_breach`/`protection_*`/`connect_stagger_ms`/`log`/`stats`/`summary`）；达标 exit 0，未达标/超时/越界 exit 1（JSON 如实写）。
+- 两个自测已登记 `tools/hygiene/tool_selftest_gate.py` REGISTRY：`run_bots_selfcheck`、`preheat_selfcheck`。
