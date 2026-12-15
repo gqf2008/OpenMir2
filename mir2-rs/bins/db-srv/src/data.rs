@@ -3026,9 +3026,11 @@ mod priority_tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::await_holding_lock)]
     async fn bounded_queue_backpressure_no_drop_frames_and_bytes() {
-        // 仅本测试使用 record_global=true；用全局快照观察 reader 阻塞（不丢/不拒绝）。
+        // 全局镜像由所有 on 路径连接写入；与其它触达全局统计的测试串行（test_lock），
+        // 用全局快照观察 reader 阻塞（不丢/不拒绝）。
+        let _guard = db6000probe::test_lock();
         // ---- 阶段 1：1024 帧上限 ----
         let base = sched::global_snapshot();
         let state = Arc::new(MockState::default());
