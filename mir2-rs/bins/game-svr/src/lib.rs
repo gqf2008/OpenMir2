@@ -3134,7 +3134,6 @@ fn drain_zone_saves(
 }
 
 /// T-342（LR-13 seam）：[`drain_zone_saves`] 的发送循环（收集留在外层，发送循环原样搬入本函数）。
-/// T-342（LR-13 seam）：[`drain_zone_saves`] 的发送循环（收集留在外层，发送循环原样搬入本函数）。
 fn drain_zone_saves_from(
     db: &mut Option<DbWiring>,
     engine: &mut load::FrontEngine,
