@@ -8,7 +8,9 @@
 #   （已发生三次）。本脚本把启动面收进仓库，并在**给 -RngLog（或环境 MIR2_RNG_LOG）时**：
 #     * 影子复制 `<Root>/M2GameSvr` → `<Root>/M2GameSvr-hook`（冻结基线不动），
 #     * 打开影子 runtimeconfig 的 `System.StartupHookProvider.IsSupported`，
-#     * 用 `dotnet build` 构建 `mir2-rs/tests/parity/m3/rng-hook/RngSeedHook.csproj` 并部署 dll，
+#     * RF-6：**校验**仓库 bin 的 RngSeedHook.dll sha256 == 构建戳 `RngSeedHook.stamp.json`（且源 hash
+#       一致）后直接部署 dll——起栈路径**零 `dotnet build`**（窗口内零编译/VBCSCompiler）；不匹配/
+#       缺 dll/缺戳 ⇒ fail-closed exit 1；重建只在窗口外用 `tools/window/build-rng-hook.ps1`，
 #     * 只给 GameSvr 子进程注入 `DOTNET_STARTUP_HOOKS` + `MIR2_RNG_SEED` + `MIR2_RNG_LOG`
 #       + `MIR2_RNG_SITE=1`（其余角色不注入，行为逐字节不变）。
 #   不给 -RngLog 时**不部署钩子、不注种子**（默认行为与旧 start-csharp3.ps1 相同）。
@@ -51,6 +53,7 @@ if ($args.Count -gt 0) {
 
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Repo = (Resolve-Path (Join-Path $Here '..\..')).Path
+Import-Module (Join-Path $Here 'RngHookGuard.psm1') -Force
 
 # 部署根：MIR2_CONFORMANCE_ROOT 可覆盖（E:/tmp 会被外部清扫；路径不再写死）。
 $Conf = [string]$env:MIR2_CONFORMANCE_ROOT
@@ -146,14 +149,25 @@ if ($busy.Count -gt 0) {
   exit 1
 }
 
-# ---- 影子副本 + 钩子部署（仅在需要 RNG 流水时）----
+# ---- RF-6 钩子校验 + 影子副本/部署（仅在需要 RNG 流水时；起栈路径零 dotnet build）----
 $hookPath = ''
 if ($rngLogText) {
+  $hookPaths = Get-RngHookPaths -RepoRoot $Repo
+  $candidateHook = if ([string]::IsNullOrWhiteSpace($HookDll)) { $hookPaths.dll } else { $HookDll }
+  $hv = Test-RngHookArtifact -RepoRoot $Repo -HookDllPath $candidateHook
+  if (-not $hv.ok) {
+    Write-Output ("RED: " + $hv.detail)
+    Log-Step ("RED rng_hook " + $hv.reason)
+    exit 1
+  }
+  Write-Output ("HOOK_VERIFY_OK dll=" + $hv.dll_path + " sha256=" + $hv.actual_dll_sha256 +
+                " source_sha256=" + $hv.actual_source_sha256 + " stamp=" + $hv.stamp_path)
+
   $shadowGs = Join-Path $Shadow 'GameSvr.exe'
   if (-not (Test-Path -LiteralPath $shadowGs)) {
     $src = Join-Path $Root 'M2GameSvr'
     if (-not (Test-Path -LiteralPath (Join-Path $src 'GameSrv.exe'))) {
-      Write-Output ("RED: 缺 GameSrv.exe：{0}" -f $src); exit 1
+      Write-Output ("RED: 缺 GameSvr.exe：{0}" -f $src); exit 1
     }
     Write-Output ("SHADOW_COPY {0} -> {1}" -f $src, $Shadow)
     if (-not $Plan) {
@@ -167,21 +181,23 @@ if ($rngLogText) {
       [System.IO.File]::WriteAllText($rcPath, $json, (New-Object System.Text.UTF8Encoding($false)))
     }
   }
-  if (-not [string]::IsNullOrWhiteSpace($HookDll)) {
-    $hookPath = $HookDll
+  $shadowHook = Join-Path $Shadow 'RngSeedHook.dll'
+  if ($Plan) {
+    Write-Output ("HOOK_PLAN action=copy src=" + $hv.dll_path + " dst=" + $shadowHook +
+                  " sha256=" + $hv.actual_dll_sha256)
+    $hookPath = $shadowHook
   } else {
-    if (-not $SkipHookDeploy -and -not $Plan) {
-      $hookProj = Join-Path $Repo 'mir2-rs\tests\parity\m3\rng-hook\RngSeedHook.csproj'
-      & dotnet build $hookProj -c Release --nologo -v q | Out-Null
-      if ($LASTEXITCODE -ne 0) { Write-Output 'RED: RngSeedHook 构建失败'; exit 1 }
+    New-Item -ItemType Directory -Force -Path $Shadow | Out-Null
+    Copy-Item -Force -LiteralPath $hv.dll_path -Destination $shadowHook
+    $deployedSha = Get-RngHookSha256Hex -Path $shadowHook
+    if ($deployedSha -ne $hv.expected_dll_sha256) {
+      Write-Output ("RED: 部署后 shadow RngSeedHook.dll sha 不匹配：actual=" + $deployedSha +
+                    " expected=" + $hv.expected_dll_sha256 + " dst=" + $shadowHook)
+      Log-Step 'RED rng_hook deploy_sha_mismatch'
+      exit 1
     }
-    $hookPath = Join-Path $Repo 'mir2-rs\tests\parity\m3\rng-hook\bin\Release\net8.0\RngSeedHook.dll'
-  }
-  if (-not $Plan) {
-    if (-not (Test-Path -LiteralPath $hookPath)) { Write-Output ("RED: 找不到 hook dll：{0}" -f $hookPath); exit 1 }
-    Copy-Item -Force $hookPath (Join-Path $Shadow 'RngSeedHook.dll')
-    $hookPath = Join-Path $Shadow 'RngSeedHook.dll'
-    Write-Output ("HOOK_DEPLOYED {0}" -f $hookPath)
+    $hookPath = $shadowHook
+    Write-Output ("HOOK_DEPLOYED " + $hookPath + " sha256=" + $deployedSha)
   }
 }
 
