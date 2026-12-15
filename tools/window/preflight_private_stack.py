@@ -14,14 +14,21 @@
                  而 stack 步只会报「ready ports missing: 17100」，看不出根因。
                  机判：`ListenPort=17100` + `sha256(SelGate.exe) == sha256(selgate-build/SelGate.exe)`
                  + `LoginSrv/AddrTable.txt` 路由到 `:17100`。
-  ③ route525     **重建期坑 B：525 路由 17200**。`SM_STARTPLAY(525)` 的 body 是
+  ②b server_info_gate **RF-1：profile ↔ ServerInfo.txt 公告端口硬门**（任何根：csharp-root/
+                 rust-root 子根，或单根含 DBSrv 如 rust-root-d）。口径来自
+                 `tools/window/server_info_gate.py`：监听端口 = `ports_by_role.game-gate[0]`；
+                 公告端口 = `server_info_game_gate`（显式 int）否则回退监听端口；ServerInfo
+                 第三列 != 公告端口 ⇒ RED（点名两值 + profile 路径 + declared_divergence）。
+                 输出显式打印 notice/listen/declared_divergence=true|false（conformance
+                 rust-root 公告 17200 / 监听 17600 的登记偏差在 profile 显式声明，见
+                 docs/conformance-rust-root-serverinfo-announce-20261214.md）。
+  ③ route525     **重建期坑 B：525 路由/网关端口**。`SM_STARTPLAY(525)` 的 body 是
                  `GameGate ip/port`；C# 探针**用它**决定连哪个游戏网关。`DBSrv/ServerInfo.txt`
                  若还是默认 7200（或别的端口），C# 侧会连空 ⇒ 进世界失败。
-                 机判：C#/Rust 两侧 `ServerInfo.txt` 的第一行端口都必须含 **17200**
-                 （两侧都要：规则 525 逐字节 compare body）。**注意 Rust 的 525 必须保持
-                 17200 才能与 oracle 逐字节相同**——Rust 实际连的是 17600，由 profile 的
-                 `--game-gate 127.0.0.1:17600` 覆盖，**不要**把 rust ServerInfo 改成 17600。
-                 同时校验 C# RunGate `GatePort1=17200` / Rust RunGate `GatePort1=17600`。
+                 机判（RF-1 后改为 profile 驱动，不再硬编码 17200/17600）：每侧 profile 的
+                 公告端口必须出现在本侧 ServerInfo 首行端口；RunGate `GatePort1` 必须等于
+                 profile 的监听端口 `ports_by_role.game-gate[0]`（C# 17200 / Rust 17600 由
+                 profile 导出）。ServerInfo ≠ 公告端口由 ②b 硬门点名 RED。
   ④ pin          **pin 链 smoke**：静态核对内置 `window-magic`（rust 侧
                  `MIR2_CLIENT_ABILITY_LAYOUT=0` + stack 已接 `-PinChecks/-PinLog`），
                  再用 `start-stack-wmi.ps1 -CheckPinsOnly`（**不派生进程**）对**专属 smoke 件**
@@ -68,6 +75,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import server_info_gate as sig  # noqa: E402  RF-1 单一口径（公告端口硬门/同步）
 DEFAULT_PRIVATE_ROOT = (os.environ.get("MIR2_CONFORMANCE_ROOT") or "E:/tmp/conformance")
 DEFAULT_PRIVATE_ROOT = DEFAULT_PRIVATE_ROOT.replace(chr(92), "/").rstrip("/")
 # 卡 `openmir2-window-tmp-hardening`：启动/停止/恢复脚本收进仓库（E:/tmp 会被外部清扫），
@@ -207,6 +217,7 @@ INVENTORY = [
     "csharp-root/LoginGate/LoginGate.exe",
     "csharp-root/SelGate/SelGate.exe",
     "csharp-root/RunGate/GameGate.exe",
+    "csharp-root/alt-port-profile.json",
     "rust-root/alt-port-profile.json",
     "rust-root/DBSrv/dbsvr.conf",
     "rust-root/DBSrv/AddrTable.txt",
@@ -302,11 +313,56 @@ def check_selgate(root):
 # ---------------------------------------------------------------------------
 # ③ 坑 B：525 路由 17200
 # ---------------------------------------------------------------------------
+def _profile_targets(root):
+    """返回需做 profile/ServerInfo 校验的目标根：csharp-root/rust-root（若在）或单根 DBSrv。"""
+    targets = []
+    for side in ("csharp-root", "rust-root"):
+        d = os.path.join(root, side)
+        if os.path.isdir(d):
+            targets.append(d)
+    if not targets and os.path.isdir(os.path.join(root, "DBSrv")):
+        targets.append(root)
+    return targets
+
+
+def check_server_info_gate(root):
+    """RF-1 硬门：所有目标根的 profile 公告端口 == DBSrv/ServerInfo.txt 第三列（单一口径）。"""
+    targets = _profile_targets(root)
+    if not targets:
+        return (FAIL, "找不到目标根（csharp-root/rust-root 或含 DBSrv 的单根）：%s" % root,
+                "对含 alt-port-profile.json + DBSrv/ServerInfo.txt 的部署根运行")
+    problems, lines = [], []
+    for target in targets:
+        info = sig.check_root(target)
+        line = sig.format_line(info)
+        lines.append(line)
+        if not info.get("ok"):
+            problems.append("%s：%s" % (os.path.basename(target) or target,
+                                        info.get("detail", "RED")))
+    if problems:
+        return (FAIL, "；".join(problems) + " || " + " || ".join(lines),
+                "按 profile 同步：python -I -B tools/window/server_info_gate.py --sync --root <root>"
+                "（或核对 profile 的 server_info_game_gate / ports_by_role.game-gate）")
+    return OK, " || ".join(lines), None
+
+
 def check_route525(root):
+    """③ 525 路由/网关端口（RF-1 后 profile 驱动：公告端口与监听端口从 profile 导出）。"""
     problems = []
     info = {}
-    for side in ("csharp-root", "rust-root"):
-        path = os.path.join(root, side, "DBSrv", "ServerInfo.txt")
+    targets = _profile_targets(root)
+    if not targets:
+        return (FAIL, "找不到目标根（csharp-root/rust-root 或含 DBSrv 的单根）：%s" % root,
+                "对含 csharp-root/rust-root 的窗口私有根运行")
+    for target in targets:
+        side = os.path.basename(target.rstrip("/\\")) or "root"
+        p_path = os.path.join(target, "alt-port-profile.json")
+        try:
+            derived = sig.derive(sig.load_profile(p_path))
+        except sig.GateError as ex:
+            problems.append("%s profile 错误（%s）：%s" % (side, p_path, ex))
+            continue
+        path = os.path.join(target, "DBSrv", "ServerInfo.txt")
         if not os.path.isfile(path):
             problems.append("缺 %s/DBSrv/ServerInfo.txt" % side)
             continue
@@ -314,25 +370,25 @@ def check_route525(root):
         if err:
             problems.append("%s/DBSrv/ServerInfo.txt：%s" % (side, err))
             continue
-        info[side] = doc
+        info[side] = {"doc": doc, **derived}
         if doc["game_ip"] != "127.0.0.1" or doc["login_ip"] != "127.0.0.1":
             problems.append("%s/DBSrv/ServerInfo.txt 的地址不是 127.0.0.1：%r"
                             % (side, doc["line"]))
-        if 17200 not in doc["ports"]:
-            problems.append("%s/DBSrv/ServerInfo.txt 端口 %r 不含 17200（525 body 会不是 "
-                            "127.0.0.1/17200 ⇒ %s）"
-                            % (side, doc["ports"],
-                               "C# 探针按 525 连网关，连空" if side == "csharp-root"
-                               else "Rust 525 与 oracle 逐字节比对必红；Rust 实际连 17600 是 "
-                                    "profile 的 --game-gate 覆盖，不要把本文件改成 17600"))
+        announced = derived["announced_port"]
+        if announced not in doc["ports"]:
+            div = "true" if derived["declared_divergence"] else "false"
+            problems.append(
+                "%s/DBSrv/ServerInfo.txt 端口 %r 不含公告端口 %d（profile=%s "
+                "listen_port=%d announced_port=%d declared_divergence=%s；ServerInfo 第三列与 "
+                "profile 不一致 ⇒ 客户端/机器人被路由到错误 GameGate）"
+                % (side, doc["ports"], announced, p_path, derived["listen_port"],
+                   announced, div))
 
-    gates = {}
-    for side, want in (("csharp-root", 17200), ("rust-root", 17600)):
-        path = os.path.join(root, side, "RunGate", "config.conf")
-        if not os.path.isfile(path):
+        cfg = os.path.join(target, "RunGate", "config.conf")
+        if not os.path.isfile(cfg):
             problems.append("缺 %s/RunGate/config.conf" % side)
             continue
-        ini = parse_ini(read_text(path, "gbk"))
+        ini = parse_ini(read_text(cfg, "gbk"))
         gg = ini.get("gamegate") or {}
         try:
             gate1 = int(gg.get("gateport1", ""))
@@ -342,18 +398,26 @@ def check_route525(root):
             srv1 = int(gg.get("serverport1", ""))
         except ValueError:
             srv1 = None
-        gates[side] = (gate1, srv1)
-        if gate1 != want:
-            problems.append("%s/RunGate GatePort1=%r（应为 %d）" % (side, gate1, want))
-        if srv1 != 15000:
+        info[side]["run_gate"] = (gate1, srv1)
+        if gate1 != derived["listen_port"]:
+            problems.append("%s/RunGate GatePort1=%r（应为 %d = profile ports_by_role.game-gate[0]）"
+                            % (side, gate1, derived["listen_port"]))
+        if srv1 not in (None, 15000):
             problems.append("%s/RunGate ServerPort1=%r（应回连 GameSvr 15000）" % (side, srv1))
 
     if problems:
         return FAIL, "；".join(problems), \
-            "两侧 DBSrv/ServerInfo.txt 首行都写 `127.0.0.1 127.0.0.1 17200`；C# RunGate GatePort1=17200、Rust=17600"
-    detail = "C#/Rust ServerInfo→17200；C# RunGate=%s、Rust RunGate=%s" % (
-        gates.get("csharp-root"), gates.get("rust-root"))
-    return OK, detail, None
+            "按 profile 用 tools/window/server_info_gate.py --sync --root <root> 同步 ServerInfo；" \
+            "RunGate GatePort1 必须等于 profile ports_by_role.game-gate[0]；conformance 公告偏差" \
+            "在 profile 显式声明 server_info_game_gate（见 docs/conformance-rust-root-serverinfo-announce-20261214.md）"
+    parts = []
+    for side in sorted(info):
+        d = info[side]
+        parts.append(
+            "%s announce=%d listen=%d declared_divergence=%s RunGate=%s"
+            % (side, d["announced_port"], d["listen_port"],
+               "true" if d["declared_divergence"] else "false", d.get("run_gate")))
+    return OK, "；".join(parts), None
 
 
 # ---------------------------------------------------------------------------
@@ -998,6 +1062,9 @@ def run_all(root=DEFAULT_PRIVATE_ROOT, start_rust=DEFAULT_START_RUST, repo=REPO,
     status, detail, fix = check_selgate(root)
     rep.add("selgate_listenport", status, detail, fix)
 
+    status, detail, fix = check_server_info_gate(root)
+    rep.add("server_info_gate", status, detail, fix)
+
     status, detail, fix = check_route525(root)
     rep.add("route_525", status, detail, fix)
 
@@ -1127,9 +1194,66 @@ def selftest():
         for side in ("csharp-root", "rust-root"):
             with open(os.path.join(root, side, "DBSrv", "ServerInfo.txt"), "w") as fh:
                 fh.write("127.0.0.1 127.0.0.1 17200\n")
+
+        def _write_profile(side, game_gate, announce=None, gate_ports=None):
+            prof = {"ports_by_role": {
+                "game-gate": gate_ports or [game_gate], "game-svr": [15000],
+                "db-srv": [16000, 15100, 15700], "login-srv": [15500, 15600],
+                "login-gate": [17000], "sel-gate": [17100]}}
+            if announce is not None:
+                prof["server_info_game_gate"] = announce
+            with open(os.path.join(root, side, "alt-port-profile.json"), "w",
+                      encoding="utf-8") as fh:
+                json.dump(prof, fh)
+
+        _write_profile("csharp-root", 17200, gate_ports=[17200, 17201, 17202])
+        _write_profile("rust-root", 17600, announce=17200)
         chk(check_inventory(root)[0] == OK, "inventory: 齐全 => OK")
         chk(check_selgate(root)[0] == OK, "selgate: 补丁构建 + 17100 => OK")
-        chk(check_route525(root)[0] == OK, "route525: 两侧 17200 => OK")
+        chk(check_route525(root)[0] == OK,
+            "route525: profile 驱动（C# announce=listen=17200；Rust announce=17200/listen=17600）=> OK")
+        st, dt, _fx = check_server_info_gate(root)
+        chk(st == OK and "announced_port=17200" in dt and "listen_port=17600" in dt
+            and "declared_divergence=true" in dt and "declared_divergence=false" in dt,
+            "RF-1 server_info_gate: 两侧 PASS 且显式打印公告/监听/declared_divergence")
+
+        # RF-1 牙 A：profile 17600 无 server_info_game_gate + ServerInfo 17200 => RED 含两值
+        _write_profile("rust-root", 17600)
+        st, dt, _fx = check_server_info_gate(root)
+        chk(st == FAIL and "17600" in dt and "17200" in dt
+            and os.path.join(root, "rust-root", "alt-port-profile.json") in dt,
+            "RF-1 牙: profile=17600 无字段 + ServerInfo=17200 => preflight RED（两值+profile 路径）")
+        chk(check_route525(root)[0] == FAIL, "RF-1 牙: 同上 route525 也 RED")
+        # RF-1 牙 B：profile 17600 无字段 + ServerInfo 17600 => PASS declared_divergence=false
+        with open(os.path.join(root, "rust-root", "DBSrv", "ServerInfo.txt"), "w") as fh:
+            fh.write("127.0.0.1 127.0.0.1 17600\n")
+        st, dt, _fx = check_server_info_gate(root)
+        chk(st == OK and "declared_divergence=false" in dt,
+            "RF-1 牙: profile=17600 无字段 + ServerInfo=17600 => PASS declared_divergence=false")
+        chk(check_route525(root)[0] == OK, "RF-1 牙: 同上 route525 PASS（监听 17600 与 ServerInfo 一致）")
+        # RF-1 牙 C：字段 17200 + ServerInfo 17200 => PASS declared_divergence=true
+        _write_profile("rust-root", 17600, announce=17200)
+        with open(os.path.join(root, "rust-root", "DBSrv", "ServerInfo.txt"), "w") as fh:
+            fh.write("127.0.0.1 127.0.0.1 17200\n")
+        st, dt, _fx = check_server_info_gate(root)
+        chk(st == OK and "declared_divergence=true" in dt,
+            "RF-1 牙: 字段 17200 + ServerInfo 17200 => PASS declared_divergence=true")
+        chk(check_route525(root)[0] == OK, "RF-1 牙: conformance 偏差 profile 下 route525 PASS")
+
+        # RF-1 牙 D：单根（rust-root-d 形态，含 DBSrv/alt-port-profile.json）
+        single = os.path.join(tmp, "single-root-d")
+        os.makedirs(os.path.join(single, "DBSrv"), exist_ok=True)
+        with open(os.path.join(single, "alt-port-profile.json"), "w", encoding="utf-8") as fh:
+            json.dump({"ports_by_role": {"game-gate": [17600]}}, fh)
+        with open(os.path.join(single, "DBSrv", "ServerInfo.txt"), "w") as fh:
+            fh.write("127.0.0.1 127.0.0.1 17200")
+        st, dt, _fx = check_server_info_gate(single)
+        chk(st == FAIL and "17600" in dt and "17200" in dt,
+            "RF-1 牙: 单根 D 形态 17600 profile + 17200 ServerInfo => RED（两值）")
+        with open(os.path.join(single, "DBSrv", "ServerInfo.txt"), "w") as fh:
+            fh.write("127.0.0.1 127.0.0.1 17600")
+        chk(check_server_info_gate(single)[0] == OK,
+            "RF-1 牙: 单根 D 形态 17600 profile + 17600 ServerInfo => PASS")
 
         # 牙 1：SelGate 换成 stock（sha 不同）=> FAIL
         with open(os.path.join(root, "csharp-root", "SelGate", "SelGate.exe"), "wb") as fh:
@@ -1152,10 +1276,11 @@ def selftest():
         with open(os.path.join(root, "csharp-root", "DBSrv", "ServerInfo.txt"), "w") as fh:
             fh.write("127.0.0.1 127.0.0.1 17200\n")
 
-        # 牙 4：Rust ServerInfo 被「修」成 17600 => FAIL（说明为什么不能改）
+        # 牙 4：conformance rust profile 显式公告 17200；ServerInfo 被改成 17600 => FAIL
         with open(os.path.join(root, "rust-root", "DBSrv", "ServerInfo.txt"), "w") as fh:
             fh.write("127.0.0.1 127.0.0.1 17600\n")
-        chk(check_route525(root)[0] == FAIL, "牙: Rust ServerInfo=17600 => FAIL（525 逐字节）")
+        chk(check_route525(root)[0] == FAIL,
+            "牙: 声明公告 17200 时 Rust ServerInfo=17600 => FAIL（525 逐字节）")
         with open(os.path.join(root, "rust-root", "DBSrv", "ServerInfo.txt"), "w") as fh:
             fh.write("127.0.0.1 127.0.0.1 17200\n")
 

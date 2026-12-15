@@ -211,6 +211,10 @@ REGISTRY = [
     ("gate_stats_recompute", ["tools/botload/gate_stats_recompute.py", "--selftest"], False),
     ("prepare_safe_login", ["tools/loginfixture/prepare_safe_login.py", "--selftest"], False),
     ("preflight_private_stack", ["tools/window/preflight_private_stack.py", "--selftest"], False),
+    # RF-1（D errata-2 / 12-12 ServerInfo 公告卡）：端口剖面 ↔ DBSrv/ServerInfo.txt 公告端口硬门 +
+    # 自动同步；自测含 17600/17200 与 declared_divergence 牙、生成器临时根产出 17600+RunGate
+    # GatePort1 一致、conformance 25B（sha f60e6698…）字节保真、同步原子写/幂等，离线。
+    ("server_info_gate", ["tools/window/server_info_gate.py", "--selftest"], False),
     # 卡 openmir2-docs-gate-rc-semantics（Leader 2026-10-27 批准扩写集）：窗口期两个 PowerShell
     # 自测此前**不在任何门禁里**。二者都离线、确定性、自带 `-Selftest`（stop-mysql 用注入 hook +
     # 临时 mysqladmin.cmd；invoke-bounded 用临时子进程），且实测**不触碰真实 mysqld**（跑完 pid/StartTime 不变）。
