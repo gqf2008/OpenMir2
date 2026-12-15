@@ -1,7 +1,9 @@
 # DBSrv save/load serial — 阶段 2（T-344）周期存档节流实现记录
 
 - 卡：`openmir2-dbsrv-save-load-serial`（阶段 2 only；设计依据 `docs/design-dbsrv-save-load-serial-R7.md` §2，双审通过）
-- 分支：`feat/openmir2-dbsrv-stage2`（base `feat/openmir2-dbsrv-stage234` `1a35391c4`）
+- 分支：`feat/openmir2-dbsrv-stage2`（merge master `fd2e9f094`（含 T-342 R9 实现）；base 早期为 `bada6ac99` + T-344/345/346 预约）
+- **T-342 集成**：3 个生产发送点（T-342 `drain_zone_saves_from` 批量 helper / `dispatch_load_request` / `send_save_packet`）全部保留 `record_db_enqueued` → `register_expected(qid)` → send，Err 臂 `record_db_written` + `unregister_expected(qid)`；阶段 2 单条区存档派发走 `drain_zone_save_one` 包装（不直接 send，内部调用 T-342 `drain_zone_saves_from(vec![req])` 保持总发送点 = 3）；T-342 `apply_queue_abandons`/`process_with_abandon`/shutdown ShutdownSave 短锁/LR-1..19 全部保留。
+- **P3 记录**：R7 §2.2 的 helper kind 未加到 T-342 batch helper 签名（为保 LR-13 seam 与 LR-14 3 发送点）；on 路径区 k 周期经 `drain_zone_save_one` 沿用 T-342 helper 既有“（区断线）”日志文案，属条件化日志偏离，已在 verify 披露；关服排空 `PeriodicZone0` 时生产调用传入 `Some(&mut ground_sessions)`，成功派发置 `rcd_saved` 并打周期日志；`save_human_rcd` on 路径 db=None 分支同样 supersede 同 chr pending 并 end token（不编码/不打日志），已补 2-R11/R14 db=None 红牙。
 - 开关：`MIR2_SAVE_PACING=<正整数>`（K=每秒正常派发上限）；未设/空/`0`/非法/解析溢出 ⇒ **off**（未设/空/0 无日志；非法非空打一次 WRN 后 off）。默认 off 逐字节现行行为、T-342 既有 admission `pop_ready` 路径不变。
 - 作用范围：仅周期存档（区 0 `drain_periodic_save` + 区 k `zone_save_outbox`）；断线/小退/顶号/kick/关服直通绕过；直接保存 supersede 同 chr pending。
 - 队列算法（`mir2-rs/bins/game-svr/src/save_pacing.rs` 纯状态机）：
