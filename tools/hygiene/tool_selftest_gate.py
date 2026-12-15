@@ -298,6 +298,12 @@ REGISTRY = [
     # 卡 rf5-adopt（RF-5 收编）：W1 frames/rng-stream 分析器（P13-1/2/4 判定；正例/无 14/形错/无 rng/
     # 无命中支/场景锚 34 项；离线 <2s，含 mir2_probe --check-scenario）。
     ("analyze_w1", ["tools/r-batch/analyze_w1.py", "--selftest"], False),
+    # master 478033b6d 既有 UNCLASSIFIED（B5 分片窗口工具，来自已 closed 的
+    # openmir2-shard-mapid-ownership；非 rf5-adopt 两项）。三件实测 --selftest ALL PASS / rc=0，
+    # 仅登记进 CI 入口，不改工具本体（卡 rf5-adopt，总监裁 (a)）。
+    ("assert_shard_ownership", ["tools/window/shard/assert_shard_ownership.py", "--selftest"], False),
+    ("golden_compare", ["tools/window/shard/golden_compare.py", "--selftest"], False),
+    ("make_ports_b5", ["tools/window/shard/make_ports_b5.py", "--selftest"], False),
 ]
 
 #: **单项显式预算（秒）**——卡 `openmir2-tool-gate-self-item-timeout-budget`（2026-12-09）。
