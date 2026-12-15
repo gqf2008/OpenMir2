@@ -535,14 +535,10 @@ namespace OpenMir2
                 }
                 else
                 {
-                    for (int i = 0; i < spanLen; i++)
-                    {
-                        if (sourceSpan[i - 1].ToString() == searchAfter)
-                        {
-                            result = sourceSpan.Slice(i - 1, spanLen - i + 1).ToString();
-                            break;
-                        }
-                    }
+                    // 旧实现 for i=0.. 在 sourceSpan[i - 1] 负下标必然抛 IndexOutOfRangeException，
+                    // 被 catch 吞并清空 arrestStr/result；此处直接保持同一可观测结果（无异常）。
+                    arrestStr = string.Empty;
+                    result = string.Empty;
                 }
             }
             catch
