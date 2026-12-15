@@ -1957,21 +1957,24 @@ def _npc_d13_load_card_window(dirpath):
 
 def resolve_npc_d13_scene_map(o_stream, r_stream):
     """当前场景地图：`card-window.json` 的 `placement.declared.map`，退化取
-    `placement.sides.<arm>.after.map`；两臂必须一致且单图，否则返回 None（族不启用）。"""
-    def pick(cw, arm):
+    `placement.sides.<arm>.after.map`；**所有可见 map（declared + 两臂 after）必须一致且仅单图**，
+    否则返回 None（族不启用）。"""
+    maps = set()
+    for stream, arm in ((o_stream, "csharp"), (r_stream, "rust")):
+        cw = _npc_d13_load_card_window(stream.dirpath)
         if not isinstance(cw, dict):
-            return None
+            continue
         pl = cw.get("placement")
         if not isinstance(pl, dict):
-            return None
+            continue
         decl = pl.get("declared")
         if isinstance(decl, dict):
             m = decl.get("map")
             if isinstance(m, str) and m.strip():
-                return m.strip()
+                maps.add(m.strip())
         sides = pl.get("sides")
         if isinstance(sides, dict):
-            keys = ("csharp", "oracle") if arm == "oracle" else ("rust",)
+            keys = ("csharp", "oracle") if arm == "csharp" else ("rust",)
             for k in keys:
                 sd = sides.get(k)
                 if not isinstance(sd, dict):
@@ -1980,13 +1983,10 @@ def resolve_npc_d13_scene_map(o_stream, r_stream):
                 if isinstance(af, dict):
                     m = af.get("map")
                     if isinstance(m, str) and m.strip():
-                        return m.strip()
+                        maps.add(m.strip())
+    if len(maps) != 1:
         return None
-    om = pick(_npc_d13_load_card_window(o_stream.dirpath), "oracle")
-    rm = pick(_npc_d13_load_card_window(r_stream.dirpath), "rust")
-    if not om or not rm or om != rm:
-        return None
-    return om
+    return next(iter(maps))
 
 
 def _npc_d13_body_len(fr):
@@ -4107,6 +4107,14 @@ def _selftest_npc_d13_family(mod):
     def has_und(c, kind):
         return any(u.get("kind") == kind for u in c["undecidable"])
 
+    def census_mismatch(c, ident=14):
+        """compare_streams 只产 census 行；ignore_rule_mismatch 的 undecidable 由 compare_main 生成。
+        这里断言 ident14 的 census 行两侧计数/形态不等（即旧行为：仍会被判 UN）。"""
+        for row in (c.get("ignored_rule_census") or []):
+            if row.get("ident") == ident and not (row.get("counts_equal") and row.get("shape_equal")):
+                return True
+        return False
+
     # 正牙 P1：两侧同锚同形族帧；rng absent
     b, od, rd = mkenv(CW)
     ofl = [fr(0, 10, 29, 32, recog=901, body=NAMED),
@@ -4173,7 +4181,7 @@ def _selftest_npc_d13_family(mod):
     c = neg_case([fr(1, 14, 19, 18, series=3, recog=901, body=b"")])
     chk("npc_d13 负牙①：异图同坐标 (19,18) 在 0122 场景 ⇒ 非族、仍 ignore_rule_mismatch",
         not has_kind(c, "npc_d13_family")
-        and has_und(c, "ignore_rule_mismatch"),
+        and census_mismatch(c),
         (c["whitelisted"][:2], c["undecidable"][:2]))
     # 负牙②a：bl11 短体 10
     c = neg_case([fr(1, 14, 29, 32, series=3, recog=901, body=b"")])
@@ -4182,7 +4190,7 @@ def _selftest_npc_d13_family(mod):
                 fr(1, 14, 29, 32, series=3, recog=901, body=b"")]
     c = run(od_, rd_, o_frames, [fr(0, 10, 29, 32, recog=901, body=b"12345678901")], R)
     chk("npc_d13 负牙②a：同坐标仅 bl11 短体 10 ⇒ 非带名锚 ⇒ 非族",
-        not has_kind(c, "npc_d13_family") and has_und(c, "ignore_rule_mismatch"),
+        not has_kind(c, "npc_d13_family") and census_mismatch(c),
         (c["whitelisted"][:2], c["undecidable"][:2]))
     # 负牙②b：锚体 sha ≠ 冻结 appearance
     base, od_, rd_ = mkenv(CW)
@@ -4191,7 +4199,7 @@ def _selftest_npc_d13_family(mod):
     c = run(od_, rd_, o_frames, [fr(0, 10, 29, 32, recog=901, body=OTHER_NAMED)], R)
     chk("npc_d13 负牙②b：同坐标 ident10 体 sha ≠ 冻结 appearance sha ⇒ 非族",
         mod.sha256_bytes(OTHER_NAMED) != NAMED_SHA
-        and not has_kind(c, "npc_d13_family") and has_und(c, "ignore_rule_mismatch"),
+        and not has_kind(c, "npc_d13_family") and census_mismatch(c),
         (c["whitelisted"][:2], c["undecidable"][:2]))
     # 负牙③：超 max
     R_small = rules_with(maxn=2)
@@ -4213,28 +4221,28 @@ def _selftest_npc_d13_family(mod):
     # 负牙⑤a：body 非空
     c = neg_case([fr(1, 14, 29, 32, series=3, recog=901, body=b"x")])
     chk("npc_d13 负牙⑤a：body 非空 ⇒ 非族",
-        not has_kind(c, "npc_d13_family") and has_und(c, "ignore_rule_mismatch"),
+        not has_kind(c, "npc_d13_family") and census_mismatch(c),
         (c["whitelisted"][:2], c["undecidable"][:2]))
     # 负牙⑤b：坐标不在表
     c = neg_case([fr(1, 14, 77, 77, series=3, recog=901, body=b"")])
     chk("npc_d13 负牙⑤b：坐标不在 NPC 表 ⇒ 非族",
-        not has_kind(c, "npc_d13_family") and has_und(c, "ignore_rule_mismatch"),
+        not has_kind(c, "npc_d13_family") and census_mismatch(c),
         (c["whitelisted"][:2], c["undecidable"][:2]))
     # 负牙⑤c：decision 缺失/非法 ⇒ 族不启用
     def _no_dec(blk):
         blk["decision"] = "not-a-40hex-oid"
-    c = neg_case(ofl[1:], ofl[1:], rw=rules_with(mutate=_no_dec))
+    c = neg_case(ofl[1:], rw=rules_with(mutate=_no_dec))
     chk("npc_d13 负牙⑤c：decision 缺失/非法 ⇒ 族不启用（旧行为）",
         not has_kind(c, "npc_d13_family") and c.get("npc_d13_family") is None
-        and has_und(c, "ignore_rule_mismatch"),
+        and census_mismatch(c),
         (c["whitelisted"][:2], c["undecidable"][:2], c.get("npc_d13_family")))
     # 负牙⑤d：status=PENDING
     def _pending(blk):
         blk["status"] = "PENDING"
-    c = neg_case(ofl[1:], ofl[1:], rw=rules_with(mutate=_pending))
+    c = neg_case(ofl[1:], rw=rules_with(mutate=_pending))
     chk("npc_d13 负牙⑤d：status=PENDING ⇒ 族不启用（旧行为）",
         not has_kind(c, "npc_d13_family") and c.get("npc_d13_family") is None
-        and has_und(c, "ignore_rule_mismatch"),
+        and census_mismatch(c),
         (c["whitelisted"][:2], c["undecidable"][:2], c.get("npc_d13_family")))
     # 先族后 T-270：oracle 另有非族 14 (77,77) 未在 rust 出现 ⇒ 余下仍进 census
     o_ord = [fr(0, 10, 29, 32, recog=901, body=NAMED),
@@ -4247,7 +4255,7 @@ def _selftest_npc_d13_family(mod):
     wl = [w for w in c["whitelisted"] if w.get("kind") == "npc_d13_family"]
     chk("npc_d13 先族后 T-270：族帧剔除后余下非族 14 仍走 ignore census（不吞）",
         any(w.get("side") == "oracle" and w.get("count") == 1 for w in wl)
-        and has_und(c, "ignore_rule_mismatch"),
+        and census_mismatch(c),
         (wl[:2], c["undecidable"][:2]))
     # 场景图退化：declared 缺 ⇒ sides.<arm>.after.map 一致启用
     cw_fb = {"placement": {"sides": {"csharp": {"after": {"map": "0122"}},
