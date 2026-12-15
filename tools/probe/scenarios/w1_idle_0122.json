@@ -1,0 +1,16 @@
+{
+  "name": "w1_idle_0122",
+  "description": "W1 D-13 正面样本（R 证据方案 495140b1…）：站桩观察，玩家在 0122 (29,33)（比奇国王 (29,32) 南邻格，Chebyshev 1 ≤10），登录后仅 sleep 220s，不发任何命令；等登录帧全部出现后静置收 ident 10/41/14。",
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "比奇国王 (29,32)（Npcs.txt:3 比奇国王 1 0122 29 32）南邻格；0122 无 MonGen/GuardList/MerChant 行（与 spell_cast 同落点）。玩家与国王距离 Chebyshev 1 ≤10 格，规避 T-154 残余④ 11/12 格边界。"
+  },
+  "steps": [
+    {"wait_idents": {"idents": [50, 52, 658, 654, 657, 100], "timeout_ms": 8000},
+     "note": "进世界并收齐登录/延迟段帧（与 login_only 同口径）"},
+    {"sleep": 220000,
+     "note": "W1 站桩 220s（≥180s）；仅收帧，不发命令"}
+  ]
+}

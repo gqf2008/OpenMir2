@@ -292,6 +292,12 @@ REGISTRY = [
     # （冻结共享身份 openmir2-orchestrator）或 --actor 与 identity 不一致 ⇒ 拒签；非 TTY 不弹确认。
     # 自测 13 项（假 wg 只记录 argv）：冻结身份/案例 bd0e09c9 回归/非 TTY fail-closed/rc 透传/未改 identity。
     ("wg_entry_guard", ["tools/orchestration/wg_entry_guard.py", "selftest"], False),
+    # 卡 rf5-adopt（RF-5 收编，2026-12-15）：D 批 admission 计数机读解析（源 E:/OPC/tools/d-batch/，
+    # 保留 --selftest 6/6；两 gate/末行覆盖/不变量/close_inworld/缺字段/无 summary；离线 <1s）。
+    ("parse_admission", ["tools/botload/parse_admission.py", "--selftest"], False),
+    # 卡 rf5-adopt（RF-5 收编）：W1 frames/rng-stream 分析器（P13-1/2/4 判定；正例/无 14/形错/无 rng/
+    # 无命中支/场景锚 34 项；离线 <2s，含 mir2_probe --check-scenario）。
+    ("analyze_w1", ["tools/r-batch/analyze_w1.py", "--selftest"], False),
 ]
 
 #: **单项显式预算（秒）**——卡 `openmir2-tool-gate-self-item-timeout-budget`（2026-12-09）。
