@@ -1,0 +1,413 @@
+mir2-rs/bins/game-svr/src/host_aoi_bench.rs:8: //! CARGO_TARGET_DIR=E:/UserTemp/w84-rel cargo test --release -p game-svr --lib \
+mir2-rs/bins/game-svr/src/hostinbound_bench.rs:7: //! CARGO_TARGET_DIR=E:/UserTemp/w93-rel cargo test --release -p game-svr --lib \
+mir2-rs/bins/game-svr/src/lib.rs:32183: /// 泵迹存档 `E:/UserTemp/s4-mgprobe/err5.txt`，2026-11-29 配方 opc-66 → openmir2-1e）。
+mir2-rs/bins/game-svr/src/lib.rs:62469: /// 测试临时地图目录守卫：用例结束（含 panic unwind）即删，避免在 TEMP 留 `gs-zonek-mongen-*`。
+mir2-rs/bins/game-svr/src/simmonsterai_bench.rs:7: //! MIR2_SIMMON_BENCH=1 CARGO_TARGET_DIR=E:/UserTemp/w84-rel \
+mir2-rs/bins/game-svr/src/simmonsterai_bench.rs:9: //!   > E:/UserTemp/w84-measure/simmon-ai.txt 2>&1
+mir2-rs/crates/data/tests/guild_store_vectors.rs:85: /// 旧实现 `%TEMP%/m3-guild-store-{pid}-{tag}` 有三处并发隐患（设计文档 §17.1「门禁必须同一
+mir2-rs/crates/data/tests/guild_store_vectors.rs:88: /// 留会打破「名单文件不存在 / 名单逐字节」类断言；③ 无用后清理（实测 %TEMP% 积了 3990 棵
+mir2-rs/tests/parity/coverage/recon_gates.py:1870: _tmp_reach = Path(tempfile.mkdtemp(prefix="recon-reach-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:1894: _tmp_dyn = Path(tempfile.mkdtemp(prefix="recon-reach-dyn-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:1934: _tmp_emit = Path(tempfile.mkdtemp(prefix="recon-emit-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2041: _tmp_kind = Path(tempfile.mkdtemp(prefix="recon-emit-kind-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2085: _tmp_inb = Path(tempfile.mkdtemp(prefix="recon-inbound-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2166: _tmp_ct = Path(tempfile.mkdtemp(prefix="recon-content-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2214: tmp_repo = Path(tempfile.mkdtemp(prefix="recon-self-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2241: _tmp_empty = Path(tempfile.mkdtemp(prefix="recon-empty-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2268: _tmp_noop = Path(tempfile.mkdtemp(prefix="recon-noop-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2311: _tmp_dc = Path(tempfile.mkdtemp(prefix="recon-dispatch-counts-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2422: _tmp_card = Path(tempfile.mkdtemp(prefix="recon-cardcol-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2503: _tmp_f67 = Path(tempfile.mkdtemp(prefix="recon-f67-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2561: _tmp_reg = Path(tempfile.mkdtemp(prefix="recon-reg-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2712: tmp = Path(tempfile.mkdtemp(prefix="recon-mut-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2727: _tmp_m4 = Path(tempfile.mkdtemp(prefix="recon-reach-mut-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2760: _tmp_m4d = Path(tempfile.mkdtemp(prefix="recon-reach-mut-dyn-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:2795: _tmp_m6 = Path(tempfile.mkdtemp(prefix="recon-emit-mut-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:3139: _tmp_wnp = Path(tempfile.mkdtemp(prefix="recon-wnp-mut-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:3254: _tmp_m5 = Path(tempfile.mkdtemp(prefix="recon-content-mut-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:3291: _tmp_m7 = Path(tempfile.mkdtemp(prefix="recon-inbound-mut-"))
+mir2-rs/tests/parity/coverage/recon_gates.py:3354: _tmp_m8 = Path(tempfile.mkdtemp(prefix="recon-cardcol-mut-"))
+mir2-rs/tests/parity/csharp/DelayCallProbe/Program.cs:339: var tmp = Path.Combine(Path.GetTempPath(), "delaycall-probe-" + Environment.ProcessId);
+mir2-rs/tests/parity/csharp/MagicGolden/Program.cs:716: /// `openmir2-ensureconffiles-stale-copy` §6）。只用 `Path.GetTempPath()` 下的临时目录
+mir2-rs/tests/parity/csharp/MagicGolden/Program.cs:721: string root = Path.Combine(Path.GetTempPath(),
+mir2-rs/tests/parity/csharp/NpcAoiGolden/Program.cs:82: var outDir = args.Length > 0 ? args[0] : Path.Combine(Path.GetTempPath(), "npc-aoi-golden");
+mir2-rs/tests/parity/csharp/NpcGolden/Program.cs:573: var tmp = Path.Combine(Path.GetTempPath(), "npc-golden-" + Environment.ProcessId);
+mir2-rs/tests/parity/loginsrv/oracle_capture.py:324: work = tempfile.mkdtemp(prefix="a2m1-loginsrv-oracle-")
+mir2-rs/tests/parity/m3/attack_diff.py:557: tmp = tempfile.mkdtemp(prefix="attack-diff-selftest-")
+mir2-rs/tests/parity/m3/attack_rng_ledger.py:322: tmp = tempfile.mkdtemp(prefix="rng-ledger-selftest-")
+mir2-rs/tests/parity/m3/attack_stream_gate.py:249: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/m3/castle_oracle_anchor_gate.py:927: out = args.out or tempfile.mkdtemp(prefix="castle-anchor-mut-")
+mir2-rs/tests/parity/m3/collector_switch_preflight.ps1:304: $tmp = Join-Path $env:TEMP ('coll-preflight-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/collector_switch_preflight.ps1:370: $tmp = Join-Path $env:TEMP ('coll-cross-' + [guid]::NewGuid().ToString('N'))
+mir2-rs/tests/parity/m3/fixture_chain_gate.py:287: tmp = tempfile.mkdtemp(prefix="fixture-chain-selftest-")
+mir2-rs/tests/parity/m3/fixture_matrix.py:220: tmp = tempfile.mkdtemp(prefix="fixture-matrix-selftest-")
+mir2-rs/tests/parity/m3/guild_castle_anchor_gate.py:564: out = args.out or tempfile.mkdtemp(prefix="gc-anchor-mut-")
+mir2-rs/tests/parity/m3/guild_castle_diff.py:554: tmp = tempfile.mkdtemp(prefix="guildc-selftest-")
+mir2-rs/tests/parity/m3/hero_pet_anchor_gate.py:380: out = args.out or tempfile.mkdtemp(prefix="hp-anchor-mut-")
+mir2-rs/tests/parity/m3/hero_pet_diff.py:541: tmp = tempfile.mkdtemp(prefix="heropet-selftest-")
+mir2-rs/tests/parity/m3/m3_fixture_fmt_evidence_gate.py:231: tmp = tempfile.mkdtemp(prefix="fixture-fmt-evidence-mut-")
+mir2-rs/tests/parity/m3/m3hashutil.ps1:57: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('m3hash-hot-' + [System.Guid]::NewGuid().ToString('N'))
+mir2-rs/tests/parity/m3/m3hashutil.ps1:194: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('m3lf-' + [System.Guid]::NewGuid().ToString('N'))
+mir2-rs/tests/parity/m3/marker_prefix_gate.py:297: with tempfile.TemporaryDirectory(prefix="marker-prefix-teeth-") as tmp:
+mir2-rs/tests/parity/m3/marker_prefix_gate.py:411: out = args.out or tempfile.mkdtemp(prefix="marker-prefix-mut-")
+mir2-rs/tests/parity/m3/marker_prefix_gate.py:553: with tempfile.TemporaryDirectory(prefix="marker-prefix-mutselftest-") as tmp:
+mir2-rs/tests/parity/m3/npc_shop_diff.py:543: tmp = tempfile.mkdtemp(prefix="npc-shop-selftest-")
+mir2-rs/tests/parity/m3/party_trade_anchor_gate.py:491: out = args.out or tempfile.mkdtemp(prefix="ptrade-anchor-mut-")
+mir2-rs/tests/parity/m3/party_trade_diff.py:522: tmp = tempfile.mkdtemp(prefix="pairtrade-selftest-")
+mir2-rs/tests/parity/m3/quest_anchor_gate.py:445: out = args.out or tempfile.mkdtemp(prefix="quest-anchor-mut-")
+mir2-rs/tests/parity/m3/quest_diff.py:646: tmp = tempfile.mkdtemp(prefix="quest-selftest-")
+mir2-rs/tests/parity/m3/quest_state_producer.py:207: tmp = tempfile.mkdtemp(prefix="quest-state-producer-selftest-")
+mir2-rs/tests/parity/m3/run_attack_pair.ps1:343: $selfTmp = Join-Path $env:TEMP ('m3attack-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/run_attack_pair.ps1:361: $tmpRoot = Join-Path $env:TEMP ('m3attack-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/run_bag_equip_pair.ps1:270: $tmpSrc = Join-Path $env:TEMP ('m3bag-save-probe-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/run_guild_castle_pair.ps1:209: $selfTmp = Join-Path $env:TEMP ('guildc-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/run_guild_castle_pair.ps1:231: $tmpRoot = Join-Path $env:TEMP ('guildc-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/run_hero_pet_pair.ps1:206: $selfTmp = Join-Path $env:TEMP ('heropet-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/run_hero_pet_pair.ps1:228: $tmpRoot = Join-Path $env:TEMP ('heropet-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/run_npc_shop_pair.ps1:206: $selfTmp = Join-Path $env:TEMP ('npcshop-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/run_npc_shop_pair.ps1:228: $tmpRoot = Join-Path $env:TEMP ('npcshop-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/run_party_trade_pair.ps1:200: $selfTmp = Join-Path $env:TEMP ('pairtrade-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/run_party_trade_pair.ps1:222: $tmpRoot = Join-Path $env:TEMP ('pairtrade-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/run_quest_pair.ps1:196: $selfTmp = Join-Path $env:TEMP ('quest-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/run_quest_pair.ps1:218: $tmpRoot = Join-Path $env:TEMP ('quest-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/run_selloff_pair.ps1:200: $selfTmp = Join-Path $env:TEMP ('selloff-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/run_selloff_pair.ps1:222: $tmpRoot = Join-Path $env:TEMP ('selloff-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/scoped_diff.py:437: tmp = tempfile.mkdtemp(prefix="scoped-diff-selftest-")
+mir2-rs/tests/parity/m3/selloff_anchor_gate.py:418: out = args.out or tempfile.mkdtemp(prefix="so-anchor-mut-")
+mir2-rs/tests/parity/m3/selloff_diff.py:516: tmp = tempfile.mkdtemp(prefix="selloff-selftest-")
+mir2-rs/tests/parity/m3/server_state_gate.py:96: tmp = tempfile.mkdtemp(prefix="server-state-gate-selftest-")
+mir2-rs/tests/parity/m3/whitelist_anchor_gate.py:597: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/m3/whitelist_anchor_gate.py:634: with tempfile.TemporaryDirectory() as td_b:
+mir2-rs/tests/parity/m3/whitelist_anchor_gate.py:669: with tempfile.TemporaryDirectory() as td_c:
+mir2-rs/tests/parity/m3/whitelist_anchor_gate.py:706: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/m3/whitelist_anchor_gate.py:1107: td = tempfile.mkdtemp(prefix="srcdecl-")
+mir2-rs/tests/parity/m3/whitelist_anchor_gate.py:1147: td3 = tempfile.mkdtemp(prefix="blockcmt-")
+mir2-rs/tests/parity/m3/attack-request-sequence/per_strike_requests.py:942: tmp = Path(tempfile.mkdtemp(prefix="m3-requests-selftest-"))
+mir2-rs/tests/parity/m3/attack-request-sequence/stream_equiv.py:233: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/m3/drop-exp/drop_exp_diff.py:280: tmp = tempfile.mkdtemp(prefix="drop-exp-selftest-")
+mir2-rs/tests/parity/m3/drop-exp/drop_exp_purity_gate.py:680: tmp = tempfile.mkdtemp(prefix="drop-exp-purity-selftest-")
+mir2-rs/tests/parity/m3/drop-exp/run_drop_exp_pair.ps1:135: $selfTmp = Join-Path $env:TEMP ('dropexp-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/drop-exp/run_drop_exp_pair.ps1:157: $tmpRoot = Join-Path $env:TEMP ('dropexp-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/evidence-m3-isolate-twophase-fn1-20261013/stream_equiv.py:129: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/m3/guild-probe/Program.cs:678: string tmp = Path.Combine(Path.GetTempPath(), "m3-move-eat-probe");
+mir2-rs/tests/parity/m3/map-effect-probe/Program.cs:282: string tmp = Path.Combine(Path.GetTempPath(), "m3-map-effect-probe");
+mir2-rs/tests/parity/m3/move-eat-probe/Program.cs:624: string tmp = Path.Combine(Path.GetTempPath(), "m3-move-eat-probe");
+mir2-rs/tests/parity/m3/rng-hook/StartupHook.cs:234: : Path.Combine(Path.GetTempPath(), "rng-isolate-sites-" + Process.GetCurrentProcess().Id + ".txt");
+mir2-rs/tests/parity/m3/rng-isolate-attack/check_predicates.py:200: tmp = tempfile.mkdtemp(prefix="check_predicates_")
+mir2-rs/tests/parity/m3/rng-scene/rng_trace_diff.py:281: tmp = tempfile.mkdtemp(prefix="rngtrace-diff-selftest-")
+mir2-rs/tests/parity/m3/rng-scene/run_rng_scene_pair.ps1:201: $selfTmp = Join-Path $env:TEMP ('rngscene-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/rng-scene/run_rng_scene_pair.ps1:222: $tmpRoot = Join-Path $env:TEMP ('rngscene-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/rng-trace-probe/analyze_rng_trace.py:178: tmp = tempfile.mkdtemp(prefix="rng-trace-probe-selftest-")
+mir2-rs/tests/parity/m3/rng-trace-probe/rng_crossside_align.py:1110: _tmpdir_obj = tempfile.TemporaryDirectory(prefix="rng-align-selftest-")
+mir2-rs/tests/parity/m3/rng-trace-probe/rng_ledger_diff.py:635: tmp = tempfile.mkdtemp(prefix="rng-ledger-diff-selftest-")
+mir2-rs/tests/parity/m3/rng-trace-scene/check_anchors.py:403: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/m3/rng-trace-scene/check_evidence_counts.py:210: tmp = tempfile.mkdtemp(prefix="evcount-")
+mir2-rs/tests/parity/m3/rng-trace-scene/check_evidence_head.py:319: tmp = tempfile.mkdtemp(prefix="evhead-")
+mir2-rs/tests/parity/m3/rng-trace-scene/check_window_batch.py:198: tmp = tempfile.mkdtemp(prefix="window-batch-selftest-")
+mir2-rs/tests/parity/m3/rng-trace-scene/rng_scene_gate.py:517: tmp = tempfile.mkdtemp(prefix="rng-scene-gate-selftest-")
+mir2-rs/tests/parity/m3/rng-trace-scene/run_rng_trace_pair.ps1:256: $selfTmp = Join-Path $env:TEMP ('rngtrace-selfcheck-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/m3/rng-trace-scene/run_rng_trace_pair.ps1:277: $tmpRoot = Join-Path $env:TEMP ('rngtrace-selftest-' + (Get-Date -Format 'HHmmssfff'))
+mir2-rs/tests/parity/m3/rng-trace-scene/run_rng_trace_pair.ps1:577: # 改坏必红：复制 head-pack 到**仓内**临时目录（与 repo 同盘的 C: 外 TEMP 会让 check-pack 的
+mir2-rs/tests/parity/m3/tools/it16_fixture_diff.py:23: E:/UserTemp/it16-A1.json E:/UserTemp/it16-B1.json --drop-lottery
+mir2-rs/tests/parity/m3/window-20261023/preflight.py:494: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/m3/window-20261023/run_scenario.ps1:1083: $goldenScratch = Join-Path ([IO.Path]::GetTempPath()) ('wt-fixtures-golden-' + [guid]::NewGuid().ToString('N'))
+mir2-rs/tests/parity/m3/window-20261023/run_scenario.ps1:1112: $g5Json = Join-Path ([IO.Path]::GetTempPath()) ('wt-fixtures-g5-' + [guid]::NewGuid().ToString('N') + '.json')
+mir2-rs/tests/parity/m3/window-20261023/run_scenario.ps1:1124: $emptyCs = Join-Path ([IO.Path]::GetTempPath()) ('wt-fixtures-e1b-cs-' + [guid]::NewGuid().ToString('N'))
+mir2-rs/tests/parity/m3/window-20261023/run_scenario.ps1:1125: $emptyRs = Join-Path ([IO.Path]::GetTempPath()) ('wt-fixtures-e1b-rs-' + [guid]::NewGuid().ToString('N'))
+mir2-rs/tests/parity/m3/window-20261023/run_scenario.ps1:1136: $sentinel = Join-Path ([IO.Path]::GetTempPath()) ('wt-fixtures-' + [guid]::NewGuid().ToString('N') + '.txt')
+mir2-rs/tests/parity/M4/evidence_hashes.py:140: tmp = Path(tempfile.mkdtemp(prefix="m4-hash-selftest-"))
+mir2-rs/tests/parity/M4/m4_parity.py:336: tmp = tempfile.mkdtemp(prefix="m4-multiset-")
+mir2-rs/tests/parity/M4/npc_window_readiness.py:287: tmp = Path(tempfile.mkdtemp(prefix="m4-npcwin-selftest-"))
+mir2-rs/tests/parity/M4/npc_window_readiness.py:368: tmp = Path(tempfile.mkdtemp(prefix="m4-npcwin-write-selftest-"))
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/aoi_visibility_pair.py:181: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_mongen_dense_points.py:715: with tempfile.TemporaryDirectory(prefix="dense-map-") as mdir:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_reverse_point_clean.py:176: with tempfile.TemporaryDirectory() as td:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_reverse_point_clean.py:198: with tempfile.TemporaryDirectory() as td2:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_reverse_point_clean.py:210: with tempfile.TemporaryDirectory() as td3:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_rust_window_preflight.py:894: with tempfile.TemporaryDirectory(prefix="rustpf-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_rust_window_preflight.py:1221: _sd = tempfile.mkdtemp(prefix="rustpf-r8-pid-")
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_rust_window_preflight.py:1246: _bad = os.path.join(tempfile.mkdtemp(prefix="rustpf-r8-"), "bad.json")
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/check_rust_window_preflight.py:1255: with tempfile.TemporaryDirectory(prefix="rustpf-mg-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/verify_client_highhp_family.py:227: with tempfile.TemporaryDirectory() as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1170: with tempfile.TemporaryDirectory(prefix="wh-allgreen-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1177: with tempfile.TemporaryDirectory(prefix="wh-stale-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1269: with tempfile.TemporaryDirectory(prefix="wh-badtool-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1278: with tempfile.TemporaryDirectory(prefix="wh-missing-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1287: with tempfile.TemporaryDirectory(prefix="wh-prereq-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1294: with tempfile.TemporaryDirectory(prefix="wh-norepo-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1301: with tempfile.TemporaryDirectory(prefix="wh-judge-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1317: with tempfile.TemporaryDirectory(prefix="wh-judge-red-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1329: with tempfile.TemporaryDirectory(prefix="wh-judge-run-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1339: with tempfile.TemporaryDirectory(prefix="wh-judge-53-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1349: with tempfile.TemporaryDirectory(prefix="wh-judge-missing-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1410: with tempfile.TemporaryDirectory(prefix="wh-conf-") as tmp:
+mir2-rs/tests/parity/world/client-e2e-enter-gaps-20261013/window_handoff.py:1475: with tempfile.TemporaryDirectory(prefix="wh-g5-") as tmp:
+src/BotSrv/ErrorCensusSelfCheck.cs:162: string tmpDir = Path.Combine(Path.GetTempPath(), "botsrv-census-selftest-" + Guid.NewGuid().ToString("N"));
+src/BotSrv/ErrorCensusSelfCheck.cs:236: string logPath = Path.Combine(Path.GetTempPath(),
+src/BotSrv/LoadMetricsSelfCheck.cs:60: string dir = Path.Combine(Path.GetTempPath(), "botsrv-loadmetrics-selftest-" + Guid.NewGuid().ToString("N"));
+src/BotSrv/MemGaugeSelfCheck.cs:36: string dir = Path.Combine(Path.GetTempPath(), "botsrv-memgauge-selftest-" + Guid.NewGuid().ToString("N"));
+src/BotSrv/SelChrReloginSelfCheck.cs:11: /// 根因（openmir2-1d 2026-12-10 定位，证据链见 E:/UserTemp/relogin-diag-20261210/relogin-locate-20261210.md）：
+src/BotSrv/Scenes/Scene/SelectChrScene.cs:74: // E:/UserTemp/relogin-diag-20261210/relogin-locate-20261210.md）。
+tools/botload/counters_series.py:269: with tempfile.TemporaryDirectory(prefix="counters-series-") as tmp:
+tools/botload/in_world_stability.py:124: with tempfile.TemporaryDirectory() as d:
+tools/botload/judge_window.py:6: E:/UserTemp/windowA-package/scripts/judge_window.py（f2 槽 A 窗口包基线，
+tools/botload/load_gate.ps1:561: $OutDir = Join-Path ([System.IO.Path]::GetTempPath()) ("loadgate-selftest-" + [Guid]::NewGuid().ToString("N"))
+tools/botload/load_gate.ps1:647: $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("memextra-" + [Guid]::NewGuid().ToString("N"))
+tools/botload/load_gate.ps1:1387: $slDir = Join-Path ([System.IO.Path]::GetTempPath()) ("loadgate-stacklog-" + [Guid]::NewGuid().ToString("N"))
+tools/botload/load_report.py:2037: with tempfile.TemporaryDirectory() as _td:
+tools/botload/load_report.py:2303: with tempfile.TemporaryDirectory() as _td2:
+tools/botload/load_report.py:2597: with tempfile.TemporaryDirectory() as _tdc:
+tools/botload/load_report.py:2611: with tempfile.TemporaryDirectory() as _tdm:
+tools/botload/p01_guard_postprocess.py:786: tmp = tempfile.mkdtemp(prefix="p01-post-selftest-")
+tools/botload/p01_sentinel_driver.ps1:601: $root = Join-Path ([System.IO.Path]::GetTempPath()) ("p01-driver-selftest-" + ([guid]::NewGuid().ToString("N")))
+tools/botload/perf_tsv_summary.py:488: with tempfile.TemporaryDirectory() as td:
+tools/botload/preheat.ps1:43: powershell -NoProfile -ExecutionPolicy Bypass -File tools/botload/preheat.ps1 -Prefix dbot -Count 50 -Port 17000 -ConnectStaggerMs 20 -TimeoutSec 300 -LogFile E:/UserTemp/preheat50.log
+tools/botload/run_l25_slice.ps1:73: # 默认仓外（Windows 下 TEMP 通常是 E:\UserTemp；显式 -OutRoot 可覆盖）。
+tools/botload/run_l25_slice.ps1:74: $OutRoot = Join-Path ([System.IO.Path]::GetTempPath()) "mir2-l25-slice"
+tools/capture/golden_fresh_check.py:145: tmp = tempfile.mkdtemp(prefix="goldenfresh-")
+tools/capture/golden_fresh_check.py:219: tmp = tempfile.mkdtemp(prefix="goldenfresh-selftest-")
+tools/capture/segmented_check.py:180: tmp = tempfile.mkdtemp(prefix="segcheck-")
+tools/capture/selftest_proxy.py:108: tmp = tempfile.mkdtemp(prefix="mir2proxy-selftest-")
+tools/capture/clienthook/selftest_sha256.ps1:8: 1. 把 Sha256.pas 拷到 **$env:TEMP 下的临时目录**，写一个一次性 console 程序；
+tools/capture/clienthook/selftest_sha256.ps1:44: $td = Join-Path $env:TEMP ("mir2-sha256-selftest-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+tools/capture/clienthook/selftest_verify_chunks.ps1:7: 在 **$env:TEMP 下的假根** 里造一份 hook 产物（不碰任何生产/Capture 目录），断言：
+tools/capture/clienthook/selftest_verify_chunks.ps1:101: $root = Join-Path $env:TEMP ("mir2-chunks-selftest-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+tools/client/account_provision.ps1:92: $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ("acct-provision-selftest-" + [Guid]::NewGuid().ToString("N"))
+tools/client/mir_flow.selftest.ps1:56: $d = Join-Path $env:TEMP ("mirflow-selftest-" + $name + "-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+tools/client/mir_flow.selftest.ps1:459: # 全部在 **$env:TEMP 假根** 里造 hook 产物（chunks.ndjson + conn-*.bin），不碰生产/真实 capture。
+tools/client/provision_real_machine_fixtures.py:645: tmp = tempfile.mkdtemp(prefix="prov-fixtures-")
+tools/client/provision_real_machine_fixtures.py:875: t2 = tempfile.mkdtemp(prefix="prov-gaps-")
+tools/collab/merge_without_review_audit.py:691: with tempfile.TemporaryDirectory() as tmp:
+tools/collab/oid_gate.py:659: tmp = tempfile.mkdtemp(prefix="oid-audit-")
+tools/collab/oid_gate.py:888: tmp = tempfile.mkdtemp(prefix="oid-gate-")
+tools/collab/oid_gate.py:892: # T1（卡 openmir2-collab-tool-tails）：只清理**本进程用 mkdtemp 建的这一棵**
+tools/collab/sign_entry.py:375: 是只读的，直接 rmtree 会 PermissionError；先去只读位再删（只对**本进程 mkdtemp 自建**的树调用）。"""
+tools/collab/sign_entry.py:425: legacy_tmp = tempfile.mkdtemp(prefix="sign-entry-selftest-legacy-")
+tools/collab/sign_entry.py:465: tmp = tempfile.mkdtemp(prefix="sign-entry-selftest-")
+tools/collab/sign_entry.py:641: # T1（卡 openmir2-sign-entry-selftest-tmp-leak）：只清理**本进程用 mkdtemp 建的这一棵**
+tools/conformance/card_window.py:10077: tmp = tempfile.mkdtemp(prefix="card-window-selftest-")
+tools/conformance/card_window.py:12273: fr = tempfile.mkdtemp(prefix="cw_files_")
+tools/conformance/compare_runs.py:3190: tmp_root = tempfile.mkdtemp(prefix="conformance-db-")
+tools/conformance/compare_runs.py:4020: base = _tf.mkdtemp(prefix="npc-d13-st-")
+tools/conformance/preflight.py:112: """相对仓库的展示路径；**跨盘**（仓库在 E:、TEMP 在 C:）时 relpath 会抛 ValueError
+tools/conformance/preflight.py:506: dry_dir = tempfile.mkdtemp(prefix="preflight-dry-")
+tools/conformance/preflight.py:528: tmp = tempfile.mkdtemp(prefix="preflight-selftest-")
+tools/conformance/rng_align_step.py:198: _tmp = tempfile.TemporaryDirectory(prefix="rng-align-step-selftest-")
+tools/conformance/rng_stream_shape.py:101: with tempfile.TemporaryDirectory(prefix="mir2-shape-") as td:
+tools/conformance/selftest_impl.py:81: self.root = tempfile.mkdtemp(prefix="conformance-selftest-")
+tools/db-parity/dbsnap_pair.py:1244: tmp = tempfile.mkdtemp(prefix="dbsnap-pair-selftest-")
+tools/db-parity/newchr_delchr_selchr_probe.py:582: tmp = tempfile.mkdtemp(prefix="chr-probe-selftest-")
+tools/dbsnap/dbsnap.py:370: tmp = tempfile.mkdtemp(prefix="dbsnap-selftest-")
+tools/dbsnap/dbsnap.py:545: tmp = tempfile.mkdtemp(prefix="dbsnap-restore-selftest-")
+tools/deploy/deps_manifest.py:763: tmp = tempfile.mkdtemp(prefix="deps-manifest-selftest-")
+tools/e2e/run_e2e.ps1:138: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("e2e-gate-selftest-" + [guid]::NewGuid().ToString("N"))
+tools/e2e/stack_e2e.ps1:108: $out = Join-Path $env:TEMP "stack_e2e-startall.out.log"
+tools/e2e/stack_e2e.ps1:109: $err = Join-Path $env:TEMP "stack_e2e-startall.err.log"
+tools/evidence-hash/verify_sha256sums.py:648: tmp = Path(tempfile.mkdtemp(prefix="ehc-selftest-"))
+tools/evidence-hash/fixtures/eol-trap/demo.py:68: tmp = Path(tempfile.mkdtemp(prefix="eol-trap-demo-"))
+tools/goal/goal_gate.py:200: tmpdir = Path(tempfile.mkdtemp(prefix="goal-gate-parsestats-"))
+tools/goal/goal_gate.py:906: tmpdir = Path(tempfile.mkdtemp(prefix="goal-gate-recon-"))
+tools/goal/goal_gate.py:1567: tmpdir = Path(tempfile.mkdtemp(prefix="goal-gate-selftest-"))
+tools/goal/goal_gate.py:1905: _tg_root = _tempfile.mkdtemp(prefix="goal-toolgate-")
+tools/goal/goal_gate.py:1909: _tg_missing_root = _tempfile.mkdtemp(prefix="goal-toolgate-miss-")
+tools/gw-capture/capture_811_pktmon.ps1:20: pwsh -NoProfile -File tools/gw-capture/capture_811_pktmon.ps1 -OutDir E:/UserTemp/pktmon-811
+tools/gw-capture/capture_811_pktmon.ps1:31: [string]$OutDir = 'E:/UserTemp/pktmon-811',
+tools/gw-capture/gate_timer_gate.py:693: tmp = tempfile.mkdtemp(prefix="gwcap-timer-selftest-")
+tools/gw-capture/probe_811.py:86: tmp = tempfile.mkdtemp(prefix="probe811-")
+tools/gw-capture/proxy_811.py:110: tmp = tempfile.mkdtemp(prefix="proxy811-")
+tools/gw-capture/run_proxy_811_window.ps1:40: $OutDir = Join-Path 'E:/UserTemp/proxy-811' $Phase
+tools/gw-capture/selftest_gate_shadow.py:171: tmp = tempfile.mkdtemp(prefix="gwcap-selftest-")
+tools/hygiene/assert_three_way_aligned.ps1:176: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('three-way-selftest-' + $g + '-' + [guid]::NewGuid().ToString('N'))
+tools/hygiene/clock_source_gate.py:150: with tempfile.TemporaryDirectory(prefix="clock-gate-selftest-") as tmp:
+tools/hygiene/conflict_marker_gate.py:102: with tempfile.TemporaryDirectory(prefix="conflict-marker-gate-") as tmp:
+tools/hygiene/docs_anchor_gate.py:806: 先去只读位再重试删除。只对**本进程 mkdtemp 自建**的树调用（绝不按通配删 $TMP）。
+tools/hygiene/docs_anchor_gate.py:841: tmp = tempfile.mkdtemp(prefix="dag-")
+tools/hygiene/docs_anchor_gate.py:918: tmp = tempfile.mkdtemp(prefix="dag-prose-")
+tools/hygiene/docs_anchor_gate.py:1187: tmp = tempfile.mkdtemp(prefix="dag-hdr-")
+tools/hygiene/docs_anchor_gate.py:1227: tmp2 = tempfile.mkdtemp(prefix="dag-o1-")
+tools/hygiene/docs_delivery_gate.py:916: # 连临时目录都建不了（TEMP/TMP 不可写、磁盘满等）同样是「判不了」，不是「门坏了」。
+tools/hygiene/docs_delivery_gate.py:942: tmp = tempfile.mkdtemp(prefix="docs-delivery-gate-")
+tools/hygiene/docs_delivery_gate.py:1289: real_mkdtemp = globals()["tempfile"].mkdtemp
+tools/hygiene/docs_delivery_gate.py:1292: raise OSError("TEMP 不可写（牙注入）")
+tools/hygiene/docs_delivery_gate.py:1294: globals()["tempfile"].mkdtemp = _no_tmp
+tools/hygiene/docs_delivery_gate.py:1304: globals()["tempfile"].mkdtemp = real_mkdtemp
+tools/hygiene/dynamic_count_stamp_gate.py:489: with tempfile.TemporaryDirectory(prefix="dynamic-count-") as top:
+tools/hygiene/dynamic_count_stamp_gate.py:525: with tempfile.TemporaryDirectory(prefix="dynamic-count-") as top:
+tools/hygiene/dynamic_count_stamp_gate.py:595: with tempfile.TemporaryDirectory(prefix="dynamic-count-") as top:
+tools/hygiene/dynamic_count_stamp_gate.py:606: with tempfile.TemporaryDirectory(prefix="dynamic-count-") as td:
+tools/hygiene/dynamic_count_stamp_gate.py:643: with tempfile.TemporaryDirectory(prefix="dynamic-count-") as top:
+tools/hygiene/dynamic_count_stamp_gate.py:682: with tempfile.TemporaryDirectory(prefix="dc-para-") as tmp:
+tools/hygiene/merge_tree_helper.py:204: tmp = tempfile.mkdtemp(prefix="merge-tree-helper-selftest.")
+tools/hygiene/n1_stdout_equivalence.ps1:317: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("n1-stdout-selftest-" + [System.Guid]::NewGuid().ToString('N'))
+tools/hygiene/review_principal_check.py:675: with tempfile.TemporaryDirectory(prefix="review-principal-check-") as tmp:
+tools/hygiene/review_principal_check.py:688: with tempfile.TemporaryDirectory(prefix="review-principal-clean-") as clean:
+tools/hygiene/review_principal_check.py:732: with tempfile.TemporaryDirectory(prefix="review-principal-detached-") as tmp:
+tools/hygiene/review_principal_check.py:743: with tempfile.TemporaryDirectory(prefix="review-principal-branch-") as tmp:
+tools/hygiene/scan_rust_comment_anchors.py:348: tmp = tempfile.mkdtemp(prefix="rust-anchor-selftest-")
+tools/hygiene/scenario_manifest_gate.py:644: tmp = tempfile.mkdtemp(prefix="smg-seam-")
+tools/hygiene/scenario_manifest_gate.py:680: tmp2 = tempfile.mkdtemp(prefix="smg-shape-")
+tools/hygiene/scenario_undecidable_audit.py:131: tmp = tempfile.mkdtemp(prefix="scenario-undecidable-selftest-")
+tools/hygiene/stale_pointer_gate.py:1555: with tempfile.TemporaryDirectory(prefix="stale-pointer-gate-") as tmp:
+tools/hygiene/tool_selftest_gate.py:72: # 卡 openmir2-map-handoff-failure-arm-injection：窗口 A 判据（自 E:/UserTemp/windowA-package/
+tools/hygiene/tool_selftest_gate.py:1540: tmp = tempfile.mkdtemp(prefix="tsg-selftest-")
+tools/hygiene/tool_selftest_gate.py:1712: _r3_root = _tf_r3.mkdtemp(prefix="tsg-docanchor-")
+tools/hygiene/tool_selftest_gate.py:2027: _r3o_repo = _tf_r3.mkdtemp(prefix="tsg-tiprepo-")
+tools/hygiene/tool_selftest_gate.py:2459: "sys.stdout.write('DRIVER TMPDIR=%s TEMP=%s TMP=%s GETTEMP=%s\\n' % (os.environ.get('TMPDIR'), os.environ.get('TEMP'), os.environ.get('TMP'), tempfile.gettempdir()))\n"
+tools/hygiene/tool_selftest_gate.py:2475: # 根序 TMPDIR→TEMP→TMP、pwsh/.NET 看 TEMP/TMP ⇒ 只设一两个键隔离不住。
+tools/hygiene/tool_selftest_gate.py:2479: for _k in ("TMPDIR", "TEMP", "TMP"):
+tools/hygiene/tool_selftest_gate.py:2508: # 继承同一 env ⇒ 门内 `tempfile.gettempdir()` 与 pwsh 的 TEMP/TMP 都落在私有根。
+tools/hygiene/tool_selftest_gate.py:2509: chk(("DRIVER TMPDIR=%s TEMP=%s TMP=%s GETTEMP=%s"
+tools/hygiene/tsv_recompute_legacy.py:175: with tempfile.TemporaryDirectory() as td:
+tools/logdiff/error_curve.py:380: with tempfile.TemporaryDirectory(prefix="ec-selftest-") as d:
+tools/logdiff/timeline.py:150: tmp = tempfile.mkdtemp(prefix="timeline-selftest-")
+tools/loginfixture/capture_login_compare.py:976: with tempfile.TemporaryDirectory(prefix="loginfix-") as td:
+tools/m1-acceptance/count_m1_logs.py:180: d = tempfile.mkdtemp(prefix="m1-count-selftest-")
+tools/m2-acceptance/bin_provenance_selftest.ps1:71: $tmp = Join-Path ([IO.Path]::GetTempPath()) ("binprov-selftest-" + $PID)
+tools/m2-acceptance/db_target_plumb.ps1:320: $root = Join-Path ([System.IO.Path]::GetTempPath()) ("mir2-dbtarget-selftest-" + [Guid]::NewGuid().ToString('N'))
+tools/m2-acceptance/selftest_exit_watch.ps1:15: .PARAMETER TempRoot  自测目录（缺省 %TEMP%\exitwatch-selftest-<随机>）
+tools/m2-acceptance/selftest_exit_watch.ps1:21: if ([string]::IsNullOrWhiteSpace($TempRoot)) { $TempRoot = Join-Path $env:TEMP ('exitwatch-selftest-' + [guid]::NewGuid().ToString('N').Substring(0, 8)) }
+tools/m2-acceptance/selftest_stack_db_target.ps1:29: $OutDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mir2-stack-dbtarget-selftest-" + [Guid]::NewGuid().ToString('N'))
+tools/m2-acceptance/selftest_start_wrapper.ps1:28: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('tsw-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+tools/m2-acceptance/start_mir2_server_safe.ps1:41: if ([string]::IsNullOrWhiteSpace($LogDir)) { $LogDir = Join-Path ([System.IO.Path]::GetTempPath()) ('mir2-start-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)) }
+tools/m5-acceptance/check_botguard.ps1:162: $tmpScript = Join-Path ([System.IO.Path]::GetTempPath()) ("botguard_fake_" + $PID + ".ps1")
+tools/m5-acceptance/check_botguard.ps1:379: $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("botguard_mut_" + $PID + "_" + ([guid]::NewGuid().ToString('N').Substring(0,8)))
+tools/m5-acceptance/check_botguard.ps1:539: $root = Join-Path ([System.IO.Path]::GetTempPath()) ("botguard_rc_" + $PID + "_" + ([guid]::NewGuid().ToString('N').Substring(0,8)))
+tools/mutation/run_mutations.py:558: with tempfile.TemporaryDirectory(prefix="mut-selftest-") as tmp:
+tools/oracle/deploy_gamesvr.ps1:17: 被替换的文件会先备份到 $BackupDir（默认 %TEMP%\s1-deploy-backup-<时间戳>），路径会打印出来。
+tools/oracle/deploy_gamesvr.ps1:38: if ($BackupDir -eq "") { $BackupDir = Join-Path $env:TEMP ("s1-deploy-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss")) }
+tools/oracle/hashutil.ps1:41: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('hashutil-selftest-' + [System.Guid]::NewGuid().ToString('N'))
+tools/oracle/reconcile_deployment.ps1:210: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("s1-reconcile-red-" + (Get-Date -Format 'yyyyMMddHHmmss'))
+tools/orchestration/collab_read.py:389: repo = tempfile.mkdtemp(dir=tmp)
+tools/orchestration/collab_read.py:408: tmp = tempfile.mkdtemp(prefix="collab_read_selftest_")
+tools/orchestration/stamp-binaries.ps1:43: #     -BinDir E:/UserTemp/stack-rel-target-w83/release -Head <sha>
+tools/orchestration/stamp-binaries.ps1:1224: $tmpRoot = [System.IO.Path]::GetTempPath()
+tools/orchestration/walgit_collab.py:654: with tempfile.TemporaryDirectory(prefix="walgit-collab-selftest-") as tmp:
+tools/orchestration/wg_entry_guard.py:250: root = tempfile.mkdtemp(prefix="wg-entry-guard-selftest-")
+tools/parity/manifest_merge_audit.py:41: with tempfile.TemporaryDirectory() as td:
+tools/parity/map_group_closure.py:65: d = tempfile.mkdtemp(prefix="mapcl-")
+tools/parity/oracle_source_sha.py:67: root = tempfile.mkdtemp(prefix="oracle-src-sha-")
+tools/parity/sweep_classify.py:164: root = tempfile.mkdtemp(prefix="sweepcl-")
+tools/parity/zone_align_check.py:483: with tempfile.TemporaryDirectory(prefix="zone-align-selftest-") as tmp:
+tools/probe/mir2_probe.py:3876: tmp = tempfile.mkdtemp(prefix="mir2probe-selftest-")
+tools/probe/mir2_probe.py:3998: tmp = tempfile.mkdtemp(prefix="mir2probe-discdecl-")
+tools/probe/mir2_probe.py:4612: path = os.path.join(tempfile.mkdtemp(prefix="pd-dir-"), "no-such.rs") if text is None \
+tools/probe/mir2_probe.py:4625: bl_dir = tempfile.mkdtemp(prefix="pd-blocked-")
+tools/probe/mir2_probe.py:4748: tmp = tempfile.mkdtemp(prefix="mir2probe-framestotal-")
+tools/probe/mir2_probe.py:4824: tmp = tempfile.mkdtemp(prefix="mir2probe-close-")
+tools/probe/mir2_probe.py:4954: tmp = tempfile.mkdtemp(prefix="mir2probe-c2s-")
+tools/probe/mir2_probe.py:5004: tmp = tempfile.mkdtemp(prefix="mir2probe-dwell-")
+tools/probe/mir2_probe.py:5121: tmp = tempfile.mkdtemp(prefix="mir2probe-recog-")
+tools/probe/mir2_probe.py:5296: tmp = tempfile.mkdtemp(prefix="mir2probe-recog-relogin-")
+tools/probe/mir2_probe.py:5472: tmpd = tempfile.mkdtemp(prefix="mir2probe-dlgany-")
+tools/probe/mir2_probe.py:5538: tmpd = tempfile.mkdtemp(prefix="mir2probe-dlgany-")
+tools/probe/mir2_probe.py:5700: tmpd = tempfile.mkdtemp(prefix="mir2probe-newchr-")
+tools/probe/mir2_probe.py:5777: tmpd = tempfile.mkdtemp(prefix="mir2probe-b1-")
+tools/probe/mir2_probe.py:5807: tmpd = tempfile.mkdtemp(prefix="mir2probe-fp-")
+tools/probe/mir2_probe.py:5849: tmpd = _tempfile.mkdtemp(prefix="mir2probe-fp-order-")
+tools/probe/mir2_probe.py:5931: tmp = tempfile.mkdtemp(prefix="mir2probe-walk-")
+tools/probe/mir2_probe.py:6178: tmpd = _tempfile.mkdtemp(prefix="mir2probe-kill-")
+tools/probe/mir2_probe.py:6359: tmpd = _tempfile.mkdtemp(prefix="mir2probe-adj-")
+tools/probe/mir2_probe.py:6369: tmpd = _tempfile.mkdtemp(prefix="mir2probe-adj-")
+tools/probe/mir2_probe.py:6518: tmpd = _tempfile.mkdtemp(prefix="mir2probe-token-")
+tools/probe/mir2_probe.py:6725: tmpd = _tempfile.mkdtemp(prefix="mir2probe-npc-")
+tools/probe/mir2_probe.py:7039: tmpd = _tempfile.mkdtemp(prefix="mir2probe-kt-")
+tools/probe/mir2_probe.py:7327: tmpd = _tempfile.mkdtemp(prefix="mir2probe-disc-")
+tools/probe/mir2_probe.py:7375: tmpd = _tempfile.mkdtemp(prefix="mir2probe-disc-")
+tools/probe/mir2_probe.py:7476: tmpd = tempfile.mkdtemp(prefix="mir2probe-relogin-")
+tools/probe/mir2_probe.py:7568: tmp = tempfile.mkdtemp(prefix="mir2probe-ackwait-")
+tools/probe/mir2_probe.py:7633: tmp = tempfile.mkdtemp(prefix="mir2probe-null-ident-")
+tools/probe/mir2_probe.py:7769: tmp = tempfile.mkdtemp(prefix="mir2probe-merchant-")
+tools/probe/mir2_probe.py:7913: tmp = tempfile.mkdtemp(prefix="mir2probe-lastturn-")
+tools/probe/mir2_probe.py:8235: tmp = tempfile.mkdtemp(prefix="mir2probe-conn-")
+tools/probe/param_discovery.py:968: tmp = tempfile.mkdtemp(prefix="pd-checkall-")
+tools/probe/param_discovery.py:982: tmp = tempfile.mkdtemp(prefix="pd-frames-")
+tools/probe/param_discovery.py:1096: tmp = tempfile.mkdtemp(prefix="pd-allowmiss-")
+tools/probe/param_discovery.py:1129: tmp = tempfile.mkdtemp(prefix="pd-badline-")
+tools/probe/param_discovery.py:1280: tmp = tempfile.mkdtemp(prefix="pd-novars-")
+tools/probe/param_discovery.py:1304: tmp = tempfile.mkdtemp(prefix="pd-zeroscen-")
+tools/probe/param_discovery.py:1323: tmp = tempfile.mkdtemp(prefix="pd-badscen-")
+tools/probe/selftest_bclass.py:73: tmp = tempfile.mkdtemp(prefix="tooth-bclass-")
+tools/r-batch/analyze_w1.py:309: with tempfile.TemporaryDirectory(prefix="analyze_w1_selftest_") as td:
+tools/release-kit/package_server.py:438: tmp = Path(tempfile.mkdtemp(prefix=SELFTEST_PREFIX))
+tools/release-kit/package_server.py:524: # 创建方清理：只删本次 mkdtemp 出来的目录；先核对它确实是系统临时目录下自己建的那一个。
+tools/testroot/migrate_root.py:38: # Fail-closed: destination must also be outside TEMP (migration target).
+tools/testroot/migrate_root.py:41: raise L.TempRootRefused(f"destination {dst!r} is inside TEMP root {matched!r}")
+tools/testroot/root_base.py:6: root_base.py                     # print resolved base (E:/Mir2TestRoots or $MIR2_TEST_ROOT_BASE)
+tools/testroot/root_base.py:7: root_base.py --join SUBDIR       # print normalized base/SUBDIR (refuses TEMP/escape)
+tools/testroot/root_base.py:8: root_base.py --check PATH        # validate PATH is outside TEMP; print resolved path
+tools/testroot/root_base.py:9: Exit: 0 ok, 3 refused (TEMP/escape), 2 usage/error.
+tools/testroot/root_base.py:43: # absolute/relative arbitrary path: validate it is outside TEMP
+tools/testroot/root_base.py:46: print(f"REFUSED: {args.check!r} resolves to {resolved!r} inside TEMP root {matched!r}", file=sys.stderr)
+tools/testroot/root_base.py:59: print(f"REFUSED: joined path resolves inside TEMP root {matched!r}", file=sys.stderr)
+tools/testroot/scan_temp_roots.py:3: """Read-only scan for TEMP/test-root creation call points (write-set inventory).
+tools/testroot/scan_temp_roots.py:16: r"(TEMP\b|\$env:TEMP|GetTempPath|tempfile\.mkdtemp|mkdtemp|TemporaryDirectory|UserTemp|MIR2_TEST_ROOT_BASE)"
+tools/testroot/scan_temp_roots.py:18: FILTER = re.compile(r"(root|mkdtemp|tempfile|TEMP|UserTemp|New-Item|Join-Path|Path\.Combine)", re.I)
+tools/testroot/selftest.py:6: created under --base-dir (default: an evidence dir outside E:/UserTemp). No
+tools/testroot/selftest.py:7: real E:/UserTemp test root, no E:/tmp/conformance file and no file created by
+tools/testroot/selftest.py:87: print(f"REFUSED: selftest base is inside TEMP: {base}", file=sys.stderr)
+tools/testroot/selftest.py:108: # T-TR-1: TEMP fail-closed (root_base CLI + lib)
+tools/testroot/selftest.py:109: rc1, out1, err1 = run_cli("root_base.py", ["--check", "E:/UserTemp/x"])
+tools/testroot/selftest.py:111: rc3, _o3, _e3 = run_cli("root_base.py", ["--check", "E:/UserTemp/../UserTemp/x"])
+tools/testroot/selftest.py:112: env_rc, _o4, _e4 = run_cli("root_base.py", [], env={"MIR2_TEST_ROOT_BASE": "E:/UserTemp/rebased"})
+tools/testroot/selftest.py:113: # fake TEMP root inside fixture to test env TEMP path rule via --check against $env:TEMP
+tools/testroot/selftest.py:114: rc5, _o5, _e5 = run_cli("root_base.py", ["--check", os.environ.get("TEMP", "E:/UserTemp") + "/y"])
+tools/testroot/selftest.py:115: # junction pointing to E:/UserTemp (created inside fixture; E:/UserTemp untouched)
+tools/testroot/selftest.py:119: mk = subprocess.run(["cmd", "/c", "mklink", "/J", jdir, "E:\\UserTemp"],
+tools/testroot/selftest.py:279: # T-TR-10: manifest location must be outside root and outside TEMP
+tools/testroot/selftest.py:287: L.assert_manifest_location_safe("E:/UserTemp/_manifests/x.manifest.sha256", good_root)
+tools/testroot/testroot_lib.py:6: - single fail-closed root-base helper: roots must live outside TEMP;
+tools/testroot/testroot_lib.py:32: DEFAULT_USER_TEMP = "E:/UserTemp"
+tools/testroot/testroot_lib.py:43: """A path resolves inside a TEMP root."""
+tools/testroot/testroot_lib.py:62: _k32.GetTempPathW.argtypes = [_wt.DWORD, _wt.LPWSTR]
+tools/testroot/testroot_lib.py:63: _k32.GetTempPathW.restype = _wt.DWORD
+tools/testroot/testroot_lib.py:173: n = _k32.GetTempPathW(len(buf), buf)
+tools/testroot/testroot_lib.py:182: """All roots considered TEMP (normalized)."""
+tools/testroot/testroot_lib.py:184: for var in ("TEMP", "TMP"):
+tools/testroot/testroot_lib.py:195: raw.extend([DEFAULT_USER_TEMP, "C:/Windows/Temp"])
+tools/testroot/testroot_lib.py:213: # raw lexical check catches non-existing paths whose ancestor string is TEMP
+tools/testroot/testroot_lib.py:225: Default `E:/Mir2TestRoots`; env `MIR2_TEST_ROOT_BASE` may override.
+tools/testroot/testroot_lib.py:226: Raises TempRootRefused if the resolved base is (or resolves) inside TEMP.
+tools/testroot/testroot_lib.py:229: base = os.environ.get("MIR2_TEST_ROOT_BASE") or DEFAULT_ROOT_BASE
+tools/testroot/testroot_lib.py:235: f"test-root base {base!r} resolves to {resolved!r} inside TEMP root {matched!r}; "
+tools/testroot/testroot_lib.py:707: for prefix in (DEFAULT_USER_TEMP.replace("\\", "/").casefold() + "/",):
+tools/testroot/testroot_lib.py:722: """Manifests must be outside any protected test root and outside TEMP."""
+tools/testroot/testroot_lib.py:728: raise TestRootError(f"manifest path {mp!r} resolves inside TEMP root {matched!r}")
+tools/whitelist/next_t.py:563: tmp = tempfile.mkdtemp(prefix="nextt-selftest-")
+tools/whitelist/t_reservation_gate.py:302: empty = tempfile.mkdtemp(prefix="tresv-selftest-")
+tools/whitelist/t_reservation_gate.py:386: tmp = tempfile.mkdtemp(prefix="tresv-teeth-")
+tools/window/alt_port_profile.py:1554: with tempfile.TemporaryDirectory(prefix="altport-selftest-") as tmp:
+tools/window/blocked_sources_check.py:692: tmp = tempfile.mkdtemp(prefix='blocked-sources-selftest.')
+tools/window/build-rng-hook.ps1:39: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('rnghook-guard-selftest-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+tools/window/card_evidence.py:453: tmp = tempfile.mkdtemp(prefix='card-evidence-selftest.')
+tools/window/equip_struck_dura_triage.py:475: with tempfile.TemporaryDirectory() as tmp:
+tools/window/gm_gate_check.py:234: td = tempfile.mkdtemp(prefix='gm_gate_selftest_')
+tools/window/guild_fixture.ps1:451: Join-Path ([System.IO.Path]::GetTempPath()) ('guild-fixture-backup-' + (Get-Date).ToString('yyyyMMdd-HHmmss'))
+tools/window/guild_fixture.ps1:500: $base = Join-Path ([System.IO.Path]::GetTempPath()) ('guild-fixture-selftest-' + $tag + '-' + [guid]::NewGuid().ToString('N'))
+tools/window/guild_fixture.ps1:700: Assert-True (-not (Test-IsProtectedPath ([System.IO.Path]::GetTempPath()))) 'T6 系统 temp 不是受保护根'
+tools/window/guild_fixture_restore.ps1:277: $base = Join-Path ([System.IO.Path]::GetTempPath()) ('guild-restore-selftest-' + $tag + '-' + [guid]::NewGuid().ToString('N'))
+tools/window/guild_fixture_resume.ps1:226: $base = Join-Path ([System.IO.Path]::GetTempPath()) ('guild-resume-selftest-' + $tag + '-' + [guid]::NewGuid().ToString('N'))
+tools/window/guild_fixture_suspend.ps1:187: Join-Path ([System.IO.Path]::GetTempPath()) ('guild-suspend-' + (Get-Date).ToString('yyyyMMdd-HHmmss'))
+tools/window/guild_fixture_suspend.ps1:213: $base = Join-Path ([System.IO.Path]::GetTempPath()) ('guild-suspend-selftest-' + $tag + '-' + [guid]::NewGuid().ToString('N'))
+tools/window/invoke-bounded.ps1:45: $specPath = Join-Path ([IO.Path]::GetTempPath()) ('bounded-spec-' + [guid]::NewGuid().ToString('N') + '.json')
+tools/window/invoke-bounded.ps1:46: $runnerPath = Join-Path ([IO.Path]::GetTempPath()) ('bounded-run-' + [guid]::NewGuid().ToString('N') + '.ps1')
+tools/window/invoke-bounded.ps1:101: $tmp = Join-Path $env:TEMP ('bounded-selftest-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+tools/window/invoke-bounded.ps1:166: if ($OutFile -eq '') { $OutFile = Join-Path $env:TEMP ('bounded-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.out.log') }
+tools/window/preflight_private_stack.py:1171: tmp = tempfile.mkdtemp(prefix="preflight-private-selftest.")
+tools/window/preflight_private_stack.py:2088: with tempfile.TemporaryDirectory(prefix="wsym-selftest-") as tmp:
+tools/window/rc_attribution.py:135: tmp = tempfile.mkdtemp(prefix="rc-builder-tooth-")
+tools/window/run_batch_selftest.py:286: tmp = tempfile.mkdtemp(prefix="run_batch_selftest_")
+tools/window/server_info_gate.py:440: with tempfile.TemporaryDirectory(prefix="sigate-selftest-") as tmp:
+tools/window/start-rust.ps1:98: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('start-rust-selftest-' + [guid]::NewGuid().ToString('N'))
+tools/window/start-stack-wmi.ps1:104: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('wmi-wrapper-selftest-' + [guid]::NewGuid().ToString('N'))
+tools/window/start-stack-wmi.ps1:294: 'PATHEXT' = $env:PATHEXT; 'TEMP' = $env:TEMP; 'TMP' = $env:TMP; 'PATH' = $env:PATH }
+tools/window/start-stack-wmi.ps1:296: foreach ($k in @('SystemRoot', 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'PATH')) {
+tools/window/stop-mysql-graceful.ps1:25: `mysqladmin` 的原始输出**落盘**到 `-OutFile`（默认 `$env:TEMP\mysql-shutdown-<ts>.log`），
+tools/window/stop-mysql-graceful.ps1:121: $specPath = Join-Path ([IO.Path]::GetTempPath()) ('mysqladmin-spec-' + [guid]::NewGuid().ToString('N') + '.json')
+tools/window/stop-mysql-graceful.ps1:122: $runnerPath = Join-Path ([IO.Path]::GetTempPath()) ('mysqladmin-run-' + [guid]::NewGuid().ToString('N') + '.ps1')
+tools/window/stop-mysql-graceful.ps1:167: $OutFile = Join-Path $env:TEMP ('mysql-shutdown-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+tools/window/stop-mysql-graceful.ps1:224: $script:tmpHome = Join-Path $env:TEMP ('mysql-stop-selftest-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+tools/window/stop-rust.ps1:62: $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('stop-rust-selftest-' + [guid]::NewGuid().ToString('N'))
+tools/window/zone_mapframe_rig.py:275: tmpdir = tempfile.mkdtemp(prefix="zone_mapframe_layout_")
+tools/window/zone_mapframe_rig.py:733: tmp = tempfile.mkdtemp(prefix="zone_mapframe_selftest_")
+tools/worldsample/world_sampler.py:233: tmp = tempfile.mkdtemp(prefix="ws-selftest-")
+# total 412 rows
