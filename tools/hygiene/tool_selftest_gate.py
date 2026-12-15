@@ -202,6 +202,8 @@ REGISTRY = [
     ("probe_811", ["tools/gw-capture/probe_811.py", "--selftest"], False),
     ("proxy_811", ["tools/gw-capture/proxy_811.py", "--selftest"], False),
     ("load_report", ["tools/botload/load_report.py", "selftest"], False),
+    # P0-1-AOI-HIST 只读汇总（hist 校验/分位/溢出>=5120/5000 敏感性表，离线 selftest）。
+    ("aoi_hist_summary", ["tools/botload/aoi_hist_summary.py", "--selftest"], False),
     # P0-1 主门只读后处理（guard 起点 snapshot_start-2s/整区间排除/差分守恒/P99/ack/边界牙 13 项，离线）。
     ("p01_guard_postprocess", ["tools/botload/p01_guard_postprocess.py", "--selftest"], False),
     # P0-1 外部哨兵驱动（p01-dump-marker/1 原子写/去重/磁盘预算/超时杀树/Finalize 必写 driver_done/

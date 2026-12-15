@@ -111,8 +111,12 @@ namespace BotSrv
             }
         }
 
-        /// <summary>Phase0 只读采样：在册 bot 的 PlayScene.ActorList.Count 总/最大（仅 MemGauge on 时调用）。</summary>
-        internal (int bots, int total, int max) SampleActorCountsForGauge()
+        /// <summary>
+        /// Phase0/AOI-HIST 只读采样：在册 bot 的 PlayScene.ActorList.Count 总/最大/最小 + 固定宽直方图
+        /// + per-map 聚合（仅 MemGauge on 时调用；hist/maps 由调用方分配/清空，本方法不保留 bot 引用）。
+        /// </summary>
+        internal (int bots, int total, int max, int min) SampleActorCountsForGauge(
+            int[] hist, Dictionary<string, MemGauge.AoiMapAgg> maps)
         {
             RobotPlayer[] snapshot;
             lock (_clientSync)
@@ -123,7 +127,7 @@ namespace BotSrv
                     snapshot[i] = _clientList[i];
                 }
             }
-            int bots = 0, total = 0, max = 0;
+            int bots = 0, total = 0, max = 0, min = int.MaxValue;
             for (int i = 0; i < snapshot.Length; i++)
             {
                 var bot = snapshot[i];
@@ -134,8 +138,34 @@ namespace BotSrv
                 bots++;
                 total += c;
                 if (c > max) max = c;
+                if (c < min) min = c;
+                if (hist != null)
+                {
+                    int bucket = c / MemGauge.AoiHistWidth;
+                    if (bucket >= MemGauge.AoiHistOverflowBucket) bucket = MemGauge.AoiHistOverflowBucket;
+                    if (bucket >= 0 && bucket < hist.Length) hist[bucket]++;
+                }
+                if (maps != null)
+                {
+                    string mapKey = "__none__";
+                    var map = bot.Map;
+                    if (map != null)
+                    {
+                        string rawMap = Volatile.Read(ref map.m_sCurrentMap);
+                        mapKey = MemGauge.NormalizeAoiMapName(rawMap);
+                    }
+                    if (!maps.TryGetValue(mapKey, out MemGauge.AoiMapAgg agg))
+                    {
+                        agg = new MemGauge.AoiMapAgg();
+                        maps[mapKey] = agg;
+                    }
+                    agg.Bots++;
+                    agg.Sum += c;
+                    if (c < agg.Min) agg.Min = c;
+                    if (c > agg.Max) agg.Max = c;
+                }
             }
-            return (bots, total, max);
+            return (bots, total, max, bots > 0 ? min : 0);
         }
 
         public void AddClient(string sessionId, RobotPlayer objClient)
