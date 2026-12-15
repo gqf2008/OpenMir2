@@ -215,6 +215,10 @@ REGISTRY = [
     # 自动同步；自测含 17600/17200 与 declared_divergence 牙、生成器临时根产出 17600+RunGate
     # GatePort1 一致、conformance 25B（sha f60e6698…）字节保真、同步原子写/幂等，离线。
     ("server_info_gate", ["tools/window/server_info_gate.py", "--selftest"], False),
+    # RF-3：run_bots -ConnectStaggerMs 参数自检（缺省不写字段/显式 20/0/非法）与统一预热入口 preheat.ps1
+    # 离线自检（ConnectStaggerMs/ExpectNewChars/JSON schema；不起进程、不碰栈）。
+    ("run_bots_selfcheck", ["tools/botload/run_bots.ps1", "-SelfCheckNoStack"], False),
+    ("preheat_selfcheck", ["tools/botload/preheat.ps1", "-SelfCheckNoStack"], False),
     # 卡 openmir2-docs-gate-rc-semantics（Leader 2026-10-27 批准扩写集）：窗口期两个 PowerShell
     # 自测此前**不在任何门禁里**。二者都离线、确定性、自带 `-Selftest`（stop-mysql 用注入 hook +
     # 临时 mysqladmin.cmd；invoke-bounded 用临时子进程），且实测**不触碰真实 mysqld**（跑完 pid/StartTime 不变）。

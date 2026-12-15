@@ -98,6 +98,7 @@ param(
   [int]$DropExpRole = 0,             # 仅 -DropExpSequence 时生效：attacker 的账号序号（LoginId = LoginAccount + 该序号）
   [string]$DropExpMonster = '',      # 仅 -DropExpSequence 时生效：目标怪物名（写进每行 `monster`；仅记账用）
   [string]$DropExpOut = '',          # 仅 -DropExpSequence 时生效：drop_exp_raw.jsonl 输出路径（空 ⇒ 只落标记）
+  [int]$ConnectStaggerMs = 3000,     # RF-3：BotSrv 连接错峰（ms/个；显式给才写进 AppSetting，缺省=不写字段=BotSrv 默认 3000；批量预热传 20）
   [int]$SoftCloseAfterWorldMs = 0,   # M1③ 退出路径夹具：进世界后发 CM_SOFTCLOSE(1009)；0=关（默认）
   [switch]$DisableAutoPlay,          # M1③ 退出路径夹具：关掉自动挂机（默认关=原行为）；见 ClientManager.RunAutoPlay
   [switch]$WriteConfigOnly,       # 只写 AppSetting.json 并退出（**强制跳过构建**、不起进程；供无栈自检与红检用）
@@ -177,11 +178,48 @@ function Test-M3SeqComplete {
     return ($Done -ge (Get-M3SeqExpectedDone -Kind $Kind -Bots $Bots))
 }
 
+# RF-3：ConnectStaggerMs 参数校验/写入 helper（离线自检与真实写配置共用；默认缺省不写字段保持旧 AppSetting 逐字段同）
+function Test-ConnectStaggerMsValue {
+    param([int]$Ms)
+    return ($Ms -ge 0 -and $Ms -le 3600000)
+}
+function Add-ConnectStaggerToBotPlay {
+    param([hashtable]$BotPlay, [bool]$Explicit, [int]$Ms)
+    if (-not $Explicit) { return }
+    if (-not (Test-ConnectStaggerMsValue -Ms $Ms)) {
+        throw ("-ConnectStaggerMs 非法：" + $Ms + "（需 0..3600000 的 int；缺省不写=BotSrv 默认 3000）")
+    }
+    $BotPlay['ConnectStaggerMs'] = [int]$Ms
+}
+
+# RF-3 P3-1（1d）: 显式 -ConnectStaggerMs 非法值在构建/写配置之前就拒绝（exit 2，零副作用）
+if ($PSBoundParameters.ContainsKey('ConnectStaggerMs') -and -not (Test-ConnectStaggerMsValue -Ms $ConnectStaggerMs)) {
+    Write-Output ("RED: -ConnectStaggerMs 非法：" + $ConnectStaggerMs + "（需 0..3600000 的 int；缺省不写=BotSrv 默认 3000）")
+    exit 2
+}
 if ($SelfCheckNoStack) {
     # F-E（m3cs tick21）：攻击序列「等 M3ATTSEQ done」的收尾计数离线自检（改坏正则 ⇒ 必红）。
     # F-E 补丁（m3bag 2026-10-12）：再加「预期 done 数 / 完备性」两向自检——把 attack 的预期改回 $Bots
     # ⇒ `attack_expected_not_1` + `attack_1of2_not_complete` 必红（1 个 attacker 跑完整就算完整）。
     $fail = @()
+    # RF-3：-ConnectStaggerMs 参数离线自检（缺省不写字段/显式写值/非法拒）
+    if (-not (Test-ConnectStaggerMsValue -Ms 3000)) { $fail += 'connect_stagger_3000' }
+    if (-not (Test-ConnectStaggerMsValue -Ms 20)) { $fail += 'connect_stagger_20' }
+    if (-not (Test-ConnectStaggerMsValue -Ms 0)) { $fail += 'connect_stagger_0' }
+    if (Test-ConnectStaggerMsValue -Ms -1) { $fail += 'connect_stagger_neg' }
+    if (Test-ConnectStaggerMsValue -Ms 3600001) { $fail += 'connect_stagger_over' }
+    $hDefault = @{}
+    Add-ConnectStaggerToBotPlay -BotPlay $hDefault -Explicit $false -Ms 3000
+    if ($hDefault.ContainsKey('ConnectStaggerMs')) { $fail += 'stagger_default_omitted' }
+    $hExplicit = @{}
+    Add-ConnectStaggerToBotPlay -BotPlay $hExplicit -Explicit $true -Ms 20
+    if (-not $hExplicit.ContainsKey('ConnectStaggerMs') -or [int]$hExplicit['ConnectStaggerMs'] -ne 20) { $fail += 'stagger_explicit_20' }
+    $h3000 = @{}
+    Add-ConnectStaggerToBotPlay -BotPlay $h3000 -Explicit $true -Ms 3000
+    if (-not $h3000.ContainsKey('ConnectStaggerMs') -or [int]$h3000['ConnectStaggerMs'] -ne 3000) { $fail += 'stagger_explicit_3000' }
+    $staggerThrew = $false
+    try { Add-ConnectStaggerToBotPlay -BotPlay @{} -Explicit $true -Ms -1 } catch { $staggerThrew = $true }
+    if (-not $staggerThrew) { $fail += 'stagger_invalid_throws' }
     $t2 = 'M3ATTSEQ {"role":"arm","id":"a","count":2}' + "`n" +
           'M3ATTSEQ {"role":"attack","k":1,"id":"a"}' + "`n" +
           'M3ATTSEQ {"role":"done","id":"a","attacks":2}' + "`n" +
@@ -245,7 +283,7 @@ if ($SelfCheckNoStack) {
         Write-Output ('SELFTEST_RED RED: ' + ($fail -join ', '))
         exit 1
     }
-    Write-Output 'SELFTEST_RED GREEN: M3 序列收尾计数离线自检全过（attack done 2/1/0 + bag done 2/0 + dropexp done 1/0/complete-only + 预期 attack=1/dropexp=1/bag=Bots + 完备性两向）'
+    Write-Output 'SELFTEST_RED GREEN: M3 序列收尾计数离线自检全过（attack done 2/1/0 + bag done 2/0 + dropexp done 1/0/complete-only + 预期 attack=1/dropexp=1/bag=Bots + 完备性两向 + ConnectStaggerMs 参数缺省/20/0/非法）'
     exit 0
 }
 
@@ -286,8 +324,7 @@ if (-not $WriteConfigOnly -and (-not $SkipBuild -or -not (Test-Path $BotExe))) {
 if (-not $WriteConfigOnly -and -not (Test-Path $BotExe)) { throw "找不到 $BotExe" }
 
 # ---- 2. 写配置 ----
-$cfg = @{
-  BotPlay = @{
+$botPlay = @{
     ServerName     = $ServerName
     Address        = $Address
     Port           = $Port
@@ -353,11 +390,20 @@ $cfg = @{
     DropExpRole         = $DropExpRole
     DropExpMonster      = $DropExpMonster
     DropExpOut          = $DropExpOut
-  }
-} | ConvertTo-Json -Depth 4
+}
+try {
+  Add-ConnectStaggerToBotPlay -BotPlay $botPlay -Explicit ($PSBoundParameters.ContainsKey('ConnectStaggerMs')) -Ms $ConnectStaggerMs
+} catch {
+  Write-Output ("RED: " + $_.Exception.Message)
+  exit 2
+}
+$cfg = @{ BotPlay = $botPlay } | ConvertTo-Json -Depth 4
 New-Item -ItemType Directory -Force -Path $BotBinDir | Out-Null
 [System.IO.File]::WriteAllText((Join-Path $BotBinDir "AppSetting.json"), $cfg, (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "CONFIG: $Count bots, prefix=$Prefix, target=$Address`:$Port, NewAccount=$NewAccount, FixedNewChr=$FixedNewChr"
+if ($PSBoundParameters.ContainsKey('ConnectStaggerMs')) {
+    Write-Output ("CONFIG_CONNECTSTAGGER ms=" + $ConnectStaggerMs)
+}
 if ($FixedNewChr) {
     Write-Output "CONFIG_FIXED_NEWCHR Job=$NewChrJob Hair=$NewChrHair Sex=$NewChrSex"
 }
