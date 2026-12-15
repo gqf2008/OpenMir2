@@ -4167,6 +4167,10 @@ async fn run_inner(args: &[String]) -> Result<()> {
         next_query_id: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         replies: db_replies,
         query_queue: fetch_promotion::QueryQueue::new(),
+        admission: fetch_promotion::LoadAdmission::new(fetch_promotion::AdmissionConfig::for_mode(
+            fetch_promotion_mode(),
+        )),
+        kick_book: fetch_promotion::KickBook::new(),
         opens: fetch_promotion::OpenProcessor::new(),
         loaded: std::collections::HashMap::new(),
         save_outstanding: Vec::new(),
@@ -5962,6 +5966,11 @@ struct DbWiring {
     /// **卡 `openmir2-dbsrv-fetch-promotion-throughput`**：oracle `QueryProcessList` 状态机
     /// （`PlayerDataService.cs:18` 的 `LoadPlayDataMap`）：miss 回队尾、`QueryCount>=60` 放弃；容量档一次排空（T-*）。
     query_queue: fetch_promotion::QueryQueue,
+    /// T-342 容量档取档请求准入背压（bounded in-flight admission FIFO + 槽状态机）。
+    admission: fetch_promotion::LoadAdmission<load::LoadDbInfo>,
+    /// T-342：FailCount kick / give-up / 孤儿应答的终态配对账本（1d 勘误
+    /// `R3-ERRATA-FAILKICK-DEFINITION`；事件序无关，集合离开时清空）。
+    kick_book: fetch_promotion::KickBook,
     /// oracle `LoadPlayList` 的取档半边（`WorldServer.cs:495-513`）：`QueryId → FailCount`，
     /// 键 = 原 `outstanding` 元组的宿主字段集（回复到达 / 判失败 / 开人时用）。
     opens: fetch_promotion::OpenProcessor<PendingOpenKey>,
@@ -5986,6 +5995,159 @@ impl DbWiring {
         }
         q
     }
+}
+
+/// T-342（B-14）**唯一 dispatch helper**：容量档准入放行 / faithful 立即发送都只走这里。
+///
+/// 构造 `DB_LOADHUMANRCD` 请求 → 先 `record_db_enqueued` → `req_tx.send`：
+/// - 成功：`record_loaddb_request_sent` + `query_queue.enqueue(qid, enqueued_ms)` + `opens.add`；
+///   槽的取得/释放由调用方（admission）与 QueryQueue 离开点负责；
+/// - 失败：`record_db_written` 回滚 + SendFail 桶；不建队列/opens、不占槽。
+fn dispatch_load_request(w: &mut DbWiring, info: &load::LoadDbInfo) -> load::QueryDispatch {
+    let qid = w.next_query_id();
+    let frame = dbclient::load_human_rcd_request(
+        qid,
+        &info.account,
+        &info.chr_name,
+        &info.ipaddr,
+        info.session_id,
+    );
+    let enqueued_ms = clock::now_ms();
+    telemetry::record_db_enqueued(enqueued_ms);
+    match w.req_tx.send(frame) {
+        Ok(()) => {
+            if let Some(line) = telemetry::record_loaddb_request_sent() {
+                glog!("INF", "{}", line);
+            }
+            w.query_queue.enqueue(qid, enqueued_ms);
+            w.opens.add(
+                PendingOpenKey {
+                    socket: info.socket_id,
+                    gate_idx: info.gate_idx,
+                    soft_version_date: info.soft_version_date,
+                    session_id: info.session_id,
+                    pay_ment: info.pay_ment,
+                    account: info.account.clone(),
+                    chr_name: info.chr_name.clone(),
+                },
+                qid,
+            );
+            telemetry::record_opens_added();
+            load::QueryDispatch::Sent(qid)
+        }
+        Err(_) => {
+            telemetry::record_db_written();
+            if let Some(line) =
+                telemetry::record_logon_no_request(telemetry::LogonNoRequest::SendFail)
+            {
+                glog!("INF", "{}", line);
+            }
+            load::QueryDispatch::Failed
+        }
+    }
+}
+
+/// T-342：容量档 admission dispatch 机会（每 tick 一次 + 槽释放后；faithful 直接返回）。
+///
+/// 有槽才 `pop_ready`；`Ready` ⇒ [`dispatch_load_request`]（成功后 `mark_dispatched` 取槽）；
+/// `Timeout`/断链排空 ⇒ 踢人 + 计数（走既有 `KickUser` 路由 + WRN 原文）。
+fn drive_load_admission(
+    db: &mut Option<DbWiring>,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+) {
+    let mode = fetch_promotion_mode();
+    if mode.is_faithful() {
+        return;
+    }
+    let Some(w) = db.as_mut() else {
+        return;
+    };
+    drive_load_admission_with(w, gates);
+}
+
+/// [`drive_load_admission`] 的 `&mut DbWiring` 版本（供 `if let Some(w) = &mut db` 块内调用）。
+fn drive_load_admission_with(
+    w: &mut DbWiring,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+) {
+    loop {
+        if !w.state.is_connected() {
+            let drained = w.admission.drain_disconnected();
+            if drained.is_empty() {
+                break;
+            }
+            telemetry::record_load_admission_disconnected_kicks(drained.len() as u64);
+            for info in drained {
+                glog!(
+                    "WRN",
+                    "读取用户数据失败,踢出用户. Account:{} ChrName:{}",
+                    info.account,
+                    info.chr_name
+                );
+                if let Some(tx) = route_to_gate(gates, info.gate_idx, info.socket_id, "踢") {
+                    let _ = tx.send(SimToGate::KickUser {
+                        socket: info.socket_id,
+                    });
+                }
+            }
+            break;
+        }
+        match w.admission.pop_ready(clock::now_ms()) {
+            fetch_promotion::AdmissionPop::Ready { key: info, wait_ms } => {
+                match dispatch_load_request(w, &info) {
+                    load::QueryDispatch::Sent(_qid) => {
+                        w.admission.mark_dispatched(wait_ms);
+                        telemetry::record_load_admission_dispatched();
+                        if wait_ms > 0 {
+                            telemetry::record_load_admission_wait_ms_max(wait_ms);
+                        }
+                    }
+                    load::QueryDispatch::Failed => {
+                        w.admission.mark_send_fail();
+                        telemetry::record_load_admission_send_fail();
+                        glog!(
+                            "WRN",
+                            "读取用户数据失败,踢出用户. Account:{} ChrName:{}",
+                            info.account,
+                            info.chr_name
+                        );
+                        if let Some(tx) = route_to_gate(gates, info.gate_idx, info.socket_id, "踢")
+                        {
+                            let _ = tx.send(SimToGate::KickUser {
+                                socket: info.socket_id,
+                            });
+                        }
+                    }
+                    load::QueryDispatch::Deferred => {}
+                }
+            }
+            fetch_promotion::AdmissionPop::Timeout { key: info, wait_ms } => {
+                if wait_ms > 0 {
+                    telemetry::record_load_admission_wait_ms_max(wait_ms);
+                }
+                // T-342 R2：单次记账（failed/timeout + logon_no_request[admission_timeout] 一次）
+                if let Some(line) = telemetry::record_load_admission_timeout() {
+                    glog!("INF", "{}", line);
+                }
+                glog!(
+                    "WRN",
+                    "读取用户数据失败,踢出用户. Account:{} ChrName:{}",
+                    info.account,
+                    info.chr_name
+                );
+                if let Some(tx) = route_to_gate(gates, info.gate_idx, info.socket_id, "踢") {
+                    let _ = tx.send(SimToGate::KickUser {
+                        socket: info.socket_id,
+                    });
+                }
+            }
+            fetch_promotion::AdmissionPop::Empty => break,
+        }
+        telemetry::record_load_admission_queued_current(w.admission.queued_current() as u64);
+        telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
+    }
+    telemetry::record_load_admission_queued_current(w.admission.queued_current() as u64);
+    telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
 }
 
 /// **死槽墓碑**（卡 `openmir2-world-keeps-dead-session`）：`(网关线号, socket)` 在**网关侧首次
@@ -34810,8 +34972,10 @@ impl Default for MsgColors {
 /// 提示帧**立即**发（oracle 里 `KickUser` 当场 `SysMsg`）；离开世界/清槽由同一 tick **后段**的
 /// [`drain_soft_close`] 落地（oracle 是旧 PlayObject **下一 tick** 的 `MakeGhost()`，本骨架早约 1 tick；
 /// 帧序不变，见 docs §4 的 O-1 登记）。
+#[allow(clippy::too_many_arguments)]
 fn handle_kick_account(
     engine: &mut load::FrontEngine,
+    admission: Option<&mut fetch_promotion::LoadAdmission<load::LoadDbInfo>>,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     online: &OnlineRegistry,
     soft_close_pending: &mut Vec<String>,
@@ -34828,8 +34992,14 @@ fn handle_kick_account(
         return;
     }
     // 每个网关各一个（oracle `KickUser` 的每网关 `break`）⇒ 逐条处置。
+    let mut admission = admission;
     for e in targets {
         engine.delete_human(e.socket);
+        if let Some(adm) = admission.as_deref_mut() {
+            let n = adm.cancel_socket(e.socket, |info| info.socket_id);
+            telemetry::record_load_admission_cancelled(n as u64);
+            telemetry::record_load_admission_queued_current(adm.queued_current() as u64);
+        }
         if let Some(tx) = route_to_gate(gates, e.gate_idx, e.socket, "账号级顶号提示") {
             let _ = tx.send(SimToGate::SendFrame {
                 socket: e.socket,
@@ -46875,6 +47045,8 @@ impl HostLoop {
             if let Some(line) = sample_reply_table_at_tick_top(table_len) {
                 glog!("WRN", "{}", line);
             }
+            telemetry::record_reply_in_flight_max_sample();
+            telemetry::record_opens_remaining(w.opens.len() as u64);
         }
         // **M1b（首片）**：`INBOUND` 拆 `INBOUND_LOCAL` / `INBOUND_PROCESS`（别名 `INBOUND` 两位同开）。
         // 区 0 用 `PhaseSet::ALL`（两位都含）⇒ 与拆前逐字节一致；区 k 仍**不**开 `INBOUND`。
@@ -47927,6 +48099,14 @@ impl HostLoop {
                             // 走 `BoSoftClose` ⇒ `RunNotice`（`PlayObject.cs:1081-1090`）的 `MakeGhost()`
                             // 离开世界（摘格子 + 移除实体）。
                             engine.delete_human(socket);
+                            // T-342：断线取消钩子（与 `delete_human` 同点）——摘 admission FIFO 计 cancelled。
+                            if let Some(w) = db.as_mut() {
+                                let n = w.admission.cancel_socket(socket, |info| info.socket_id);
+                                telemetry::record_load_admission_cancelled(n as u64);
+                                telemetry::record_load_admission_queued_current(
+                                    w.admission.queued_current() as u64,
+                                );
+                            }
                             if chr_name.is_empty() {
                                 glog!(
                                     "DBG",
@@ -48166,6 +48346,7 @@ impl HostLoop {
                         } => {
                             handle_kick_account(
                                 &mut engine,
+                                db.as_mut().map(|w| &mut w.admission),
                                 &gates,
                                 &online,
                                 &mut soft_close_pending,
@@ -48714,7 +48895,6 @@ impl HostLoop {
             // 已连上 DBSvr ⇒ 发 `DB_LOADHUMANRCD` 请求并返回 query_id；未连上 ⇒ None（照 `IsConnected`，
             // 走 `SendOutConnectMsg`（**oracle 里是"待实现"、不发帧**）+ `CloseUser` 的失败支）。
             // **收/解析**（`LoadPlayerDataPacket` → 取角色 → 进世界）属 S2b-2b 的第二半（已登记）。
-            let mut query_fail = false;
             let actions = match &mut db {
                 Some(w) => engine.drain_read_storage(|info| {
                     if !w.state.is_connected() {
@@ -48724,72 +48904,26 @@ impl HostLoop {
                         ) {
                             glog!("INF", "{}", line);
                         }
-                        return None; // `IsConnected`（`DataQueryServer.cs:60`）
+                        return load::QueryDispatch::Failed; // `IsConnected`（`DataQueryServer.cs:60`）
                     }
-                    let qid = w.next_query_id();
-                    // N1：把该用户的线号一并记下，回复到达后按它路由（见 `route_to_gate`）
-                    let frame = dbclient::load_human_rcd_request(
-                        qid,
-                        &info.account,
-                        &info.chr_name,
-                        &info.ipaddr,
-                        info.session_id,
+                    if fetch_promotion_mode().is_faithful() {
+                        // 忠实档：逐字旧行为（立即 send，无 admission）
+                        return dispatch_load_request(w, info);
+                    }
+                    // T-342 容量档：入 admission FIFO（不分配 qid / 不发请求 / 不占槽）
+                    w.admission.enqueue(info.clone(), clock::now_ms());
+                    telemetry::record_load_admission_enqueued();
+                    telemetry::record_load_admission_queued_current(
+                        w.admission.queued_current() as u64
                     );
-                    // 排队成功 ≠ 写出（卡 `openmir2-db-write-stall`）：记录「已排队未写出」，
-                    // 由 `run_db_link` 在 write_all+flush 成功后递减。
-                    // **卡 `openmir2-db-write-pending-counter-mismatch`：必须「先计数后 send」**——
-                    // writer 任务可能在 `send` 返回后立刻写出并先调 `record_db_written`
-                    // （对 0 递减被钳回 0），若此时才计数就会留下永不配对的 +1（G 窗 pending 挂 1）。
-                    let enqueued_ms = clock::now_ms();
-                    telemetry::record_db_enqueued(enqueued_ms);
-                    match w.req_tx.send(frame) {
-                        Ok(()) => {
-                            // **入口四段计数 ②**（卡 `openmir2-entry-db-chain-counters`）：请求已排进 DB 链路。
-                            // 只计数，不改分支；与 DBSrv `load_request_seen` 对账即知链路里丢没丢。
-                            if let Some(line) = telemetry::record_loaddb_request_sent() {
-                                glog!("INF", "{}", line);
-                            }
-                            // **卡 `openmir2-dbsrv-fetch-promotion-throughput`**：请求发出即进
-                            // oracle 形态的两张表——`QueryProcessList`（轮询提升）与取档待开人
-                            // （`UserOpenInfo`：QueryId + FailCount）。
-                            // 起算点=入队墙钟：容量档放弃预算 30s（卡 `openmir2-fetch-giveup-cadence-mismatch`）。
-                            w.query_queue.enqueue(qid, enqueued_ms);
-                            w.opens.add(
-                                PendingOpenKey {
-                                    socket: info.socket_id,
-                                    gate_idx: info.gate_idx,
-                                    soft_version_date: info.soft_version_date,
-                                    session_id: info.session_id,
-                                    pay_ment: info.pay_ment,
-                                    account: info.account.clone(),
-                                    chr_name: info.chr_name.clone(),
-                                },
-                                qid,
-                            );
-                            Some(qid)
-                        }
-                        Err(_) => {
-                            // 分支②：`req_tx.send` 失败（链路已断）——此前只置 `query_fail`、不计数。
-                            // 卡 `openmir2-db-write-pending-counter-mismatch`：先计数后 send 的占位要回滚
-                            //（该帧不会写出，不能留在「已排队未写出」里）。
-                            telemetry::record_db_written();
-                            if let Some(line) = telemetry::record_logon_no_request(
-                                telemetry::LogonNoRequest::SendFail,
-                            ) {
-                                glog!("INF", "{}", line);
-                            }
-                            query_fail = true;
-                            None
-                        }
-                    }
+                    load::QueryDispatch::Deferred
                 }),
                 None => engine.drain_read_storage(|_| {
                     // 分支⑤：`db` 未装配（链路窗未建立/已摘）⇒ 该 logon 直接踢、不发请求
                     let _ = telemetry::record_logon_no_db_link();
-                    None
+                    load::QueryDispatch::Failed
                 }),
             };
-            let _ = query_fail;
             for action in actions {
                 match action {
                     load::LoadAction::RequeueSaving { account, chr_name } => {
@@ -48799,6 +48933,7 @@ impl HostLoop {
                         );
                     }
                     load::LoadAction::StartQuery { .. } => {}
+                    load::LoadAction::Deferred { .. } => {}
                     load::LoadAction::KickNoData {
                         gate_idx,
                         socket_id,
@@ -48815,6 +48950,8 @@ impl HostLoop {
                     }
                 }
             }
+            // T-342：容量档 admission dispatch 机会（刚入队的 / 槽已空的）
+            drive_load_admission(&mut *db, &gates);
             // 收侧轮询：已发出且应答已到的查询（`GetDataSrvMessage` `:32-48` 命中即移除）
             if let Some(w) = &mut db {
                 let replies = std::sync::Arc::clone(&w.replies);
@@ -48823,16 +48960,59 @@ impl HostLoop {
                 // 偏离；oracle 是 500ms 一次、一次一条），**短持锁**只做 `take`；解析/开人在锁外
                 // （旧实现整段开人都在锁内，DB 读任务会被长解析堵住）。
                 let queue_mode = fetch_promotion_mode();
+                // T-342：容量档 give-up 预算可经 MIR2_FETCH_GIVEUP_BUDGET_MS 覆盖（默认 30s；
+                // faithful 不读 env/不生效）。
+                if !queue_mode.is_faithful() {
+                    let adm_cfg = fetch_promotion::AdmissionConfig::for_mode(queue_mode);
+                    w.query_queue.set_giveup_budget_ms(adm_cfg.giveup_budget_ms);
+                }
+                let mut given_up_now: Vec<i32> = Vec::new();
                 let promoted = {
                     let mut r = replies.lock().expect("DB 应答表锁被毒化");
                     w.query_queue.process(
                         queue_mode,
                         clock::now_ms(),
                         |qid| r.take(qid),
-                        |qid| glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}"),
+                        |qid| given_up_now.push(qid),
                     )
                 };
+                for qid in given_up_now {
+                    if !queue_mode.is_faithful() {
+                        telemetry::record_given_up();
+                        // T-342（1d 勘误）：终态配对——该 qid 若已被 FailCount kick（r3 默认序
+                        // 先踢后 give-up）⇒ 归 abandoned 并从 kick_inflight 归位；否则若 opens
+                        // 仍在则挂起等后续 kick（反向序）。
+                        let opens_present = w.opens.find(qid).is_some();
+                        match w.kick_book.on_give_up(qid, opens_present) {
+                            fetch_promotion::GiveUpAction::AbandonedAfterKick => {
+                                telemetry::record_abandoned_fail_kick_after_kick();
+                            }
+                            fetch_promotion::GiveUpAction::GivenUp => {}
+                        }
+                        // 槽释放单点①：QueryQueue given_up 离开 ⇒ 单次归还
+                        w.admission.release_slot();
+                        telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
+                    }
+                    glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}");
+                }
+                let mut promoted_qids_this_tick: std::collections::HashSet<i32> =
+                    std::collections::HashSet::new();
                 for (qid, reply) in promoted {
+                    if !queue_mode.is_faithful() {
+                        telemetry::record_reply_taken_total();
+                        // 槽释放单点②：take_reply==Some（含同 tick/孤儿应答）⇒ 单次归还
+                        w.admission.release_slot();
+                        telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
+                    }
+                    promoted_qids_this_tick.insert(qid);
+                    // T-342：孤儿应答 = take_reply==Some 且 `opens.find(qid).is_none()`（未落
+                    // 同 tick FailCount 分支——同 tick 时 opens 仍在，kick 在下方 opens.process 才
+                    // 发生）。终态配对：先 kick 后 take 的孤儿 ⇒ kick_inflight 保持并清挂起集；
+                    // 放在包体过滤之前，任何 promoted 命中都能释放挂起集（不因空包/recog 泄漏）。
+                    if !queue_mode.is_faithful() && w.opens.find(qid).is_none() {
+                        let _ = w.kick_book.on_orphan_take(qid);
+                        telemetry::record_orphan_reply();
+                    }
                     // **匹配到等待者**（取档循环 take 命中）：`reply_matched` 与 `reply_consumed`
                     // 一起把「fed 了但没到 attempt」切干净（卡 `openmir2-entry-gap-buckets`）。
                     telemetry::record_reply_matched();
@@ -48867,7 +49047,7 @@ impl HostLoop {
                         }
                         if w.opens.find(qid).is_none() {
                             // 人已判失败/已断线/从未登记：oracle 照样塞表（queryId 不复用，观察不到）；
-                            // 这里不塞以免无界滞留，并留一行诊断。
+                            // 这里不塞以免无界滞留，并留一行诊断（orphan 计数已在上方统一记）。
                             glog!(
                                 "WRN",
                                 "取档应答孤儿（无待开人）queryId={qid} Ident={ident} Recog={recog} ⇒ 丢弃"
@@ -48928,12 +49108,35 @@ impl HostLoop {
                     // 不复制 oracle 的 `LoadPlayDataMap` 泄漏（`WorldServer.cs:501` 判失败后不再
                     // `GetPlayData`，已提升的包永远留在表里）：连同已到数据一起清掉（T-340 旁注）。
                     w.loaded.remove(&qid);
+                    // T-342：FailCount kick 是 opens 侧事件（**不释放槽**）；按该 qid 查询的
+                    // 最终去向（终态配对，1d 勘误）着色：kick 时暂记 inflight，give-up/take 定色。
+                    if !queue_mode.is_faithful() {
+                        telemetry::record_fail_count_kick();
+                        match w
+                            .kick_book
+                            .classify_fail_kick(qid, promoted_qids_this_tick.contains(&qid))
+                        {
+                            fetch_promotion::KickAction::SameTick => {
+                                telemetry::record_fail_count_kick_inflight();
+                                telemetry::record_same_tick_kick();
+                            }
+                            fetch_promotion::KickAction::InflightPending => {
+                                telemetry::record_fail_count_kick_inflight();
+                            }
+                            fetch_promotion::KickAction::AbandonedAfterGiveUp => {
+                                telemetry::record_abandoned_fail_kick();
+                            }
+                        }
+                    }
                     glog!("WRN", "获取玩家数据[{}]失败. queryId={qid}", key.chr_name);
                     if let Some(tx) = route_to_gate(&gates, key.gate_idx, key.socket, "取档失败")
                     {
                         let _ = tx.send(SimToGate::KickUser { socket: key.socket });
                     }
                 }
+                // T-342：opens 剩余 gauge + 槽释放后的 admission dispatch 机会
+                telemetry::record_opens_remaining(w.opens.len() as u64);
+                drive_load_admission_with(w, &gates);
                 for (key, _qid, reply) in entered {
                     let (ident, recog) =
                         dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
@@ -73135,6 +73338,10 @@ break
             next_query_id: Arc::new(AtomicI32::new(0)),
             replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
             query_queue: fetch_promotion::QueryQueue::new(),
+            admission: fetch_promotion::LoadAdmission::new(
+                fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
+            ),
+            kick_book: fetch_promotion::KickBook::new(),
             opens: fetch_promotion::OpenProcessor::new(),
             loaded: std::collections::HashMap::new(),
             save_outstanding: Vec::new(),
@@ -73247,6 +73454,10 @@ break
             next_query_id: Arc::new(AtomicI32::new(0)),
             replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
             query_queue: fetch_promotion::QueryQueue::new(),
+            admission: fetch_promotion::LoadAdmission::new(
+                fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
+            ),
+            kick_book: fetch_promotion::KickBook::new(),
             opens: fetch_promotion::OpenProcessor::new(),
             loaded: std::collections::HashMap::new(),
             save_outstanding: Vec::new(),
@@ -73451,6 +73662,10 @@ break
                 next_query_id: Arc::new(std::sync::atomic::AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
                 query_queue: fetch_promotion::QueryQueue::new(),
+                admission: fetch_promotion::LoadAdmission::new(
+                    fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
+                ),
+                kick_book: fetch_promotion::KickBook::new(),
                 opens: fetch_promotion::OpenProcessor::new(),
                 loaded: std::collections::HashMap::new(),
                 save_outstanding: Vec::new(),
@@ -84173,6 +84388,7 @@ SendRefMsgRange=15
         // 用**大小写不同**的 account 命中（OrdinalIgnoreCase）；session_id 故意传不存在的值。
         handle_kick_account(
             &mut engine,
+            None,
             &gates,
             &online,
             &mut soft_close_pending,
@@ -84473,6 +84689,7 @@ SendRefMsgRange=15
         // 同账号命中两条（`Account` OrdinalIgnoreCase）；`session_id` 故意传不存在的值。
         handle_kick_account(
             &mut engine,
+            None,
             &gates,
             &online,
             &mut soft_close_pending,
@@ -86740,6 +86957,10 @@ SendRefMsgRange=15
                 next_query_id: Arc::new(AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
                 query_queue: fetch_promotion::QueryQueue::new(),
+                admission: fetch_promotion::LoadAdmission::new(
+                    fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
+                ),
+                kick_book: fetch_promotion::KickBook::new(),
                 opens: fetch_promotion::OpenProcessor::new(),
                 loaded: std::collections::HashMap::new(),
                 save_outstanding: Vec::new(),
@@ -150424,11 +150645,11 @@ mod entry_telemetry_wiring {
             .find("engine.drain_read_storage(|info| {")
             .expect("取档 drain 闭包");
         assert!(window(SRC, i, 900).contains(&variant("Disconnected")));
-        // send 失败分支：记录在 `query_fail = true;` **之前**，所以锚到取档闭包里的 `Err(_) => {`
-        let d = SRC
-            .find("engine.drain_read_storage(|info| {")
-            .expect("取档 drain 闭包");
-        let e = d + SRC[d..].find("Err(_) => {").expect("send 失败分支");
+        // T-342：取档 dispatch 移入唯一 helper `dispatch_load_request`；send 失败桶锚到它的 `Err(_) => {`
+        let h = SRC
+            .find("fn dispatch_load_request(")
+            .expect("唯一 dispatch helper");
+        let e = h + SRC[h..].find("Err(_) => {").expect("send 失败分支");
         assert!(window(SRC, e, 800).contains(&variant("SendFail")));
         let i = LD
             .find("if info.session_id == 0")
@@ -150533,8 +150754,8 @@ mod entry_telemetry_wiring {
     fn every_logon_exit_is_labelled() {
         assert_eq!(
             LD.matches("LogonExitReason::").count(),
-            4,
-            "load.rs 必须恰好 4 个理由标注（ZeroSession/Requeue/Success/Kicked）"
+            5,
+            "load.rs 必须恰好 5 个理由标注（ZeroSession/Requeue/Success/Admitted/Kicked；T-342 新增 Admitted）"
         );
         assert!(
             LD.contains("LogonExitGuard::new()"),
@@ -150667,6 +150888,224 @@ mod entry_telemetry_wiring {
         assert!(
             window(SRC, j.saturating_sub(800), 900).contains(&needle),
             "reply_matched 必须在取档循环里"
+        );
+    }
+
+    /// T-342（B-14）宿主 admission 接线静态牙（1d 评审红因：N1–N7 只打纯状态机，不经
+    /// lib.rs 三段接线；7c R1 终态配对记账）。口径：`SRC` 取 `lib.rs` 生产段（`mod tests {`
+    /// 之前），`fetch_promotion.rs` 同法取生产段。
+    ///
+    /// ① `w.admission.release_slot(` 生产恰 2 处，分落 `given_up_now` 与 `promoted` 两循环窗口，
+    ///    `failed_opens`（FailCount kick）窗口 0 处；两处均在 `!queue_mode.is_faithful()` 守卫内；
+    /// ② 取档 drain 闭包里 faithful 早退在 `w.admission.enqueue(` 之前（faithful 不进 admission）；
+    /// ③ `classify_fail_kick(` 生产恰 1 处且在 `failed_opens` 循环内（三动作记账齐全）；
+    /// ④ `KickBook` 清理成对：`given_up_qids.insert/remove` 各 1 处；`kicked_qids.insert` 1 处、
+    ///    `remove` 2 处（give-up 定色 + 孤儿 take 清理）；
+    /// ⑤ `dispatch_load_request` 唯一且含唯一 `dbclient::load_human_rcd_request` 调用。
+    /// 变异（删 release_slot / 挪进 failed_opens / 删 faithful 早退 / 删 classify 调用）⇒ 红。
+    #[test]
+    fn admission_host_wiring_release_slot_faithful_kickbook_and_dispatch() {
+        fn prod_of(src: &'static str) -> &'static str {
+            match src.find("\nmod tests {") {
+                Some(i) => &src[..i],
+                None => src,
+            }
+        }
+        let prod = prod_of(SRC);
+        let fp = prod_of(include_str!("fetch_promotion.rs"));
+
+        // ① release_slot：生产恰 2 处，分落 given_up_now / promoted 两循环；failed_opens 0 处。
+        let release = format!("w.admission.{}();", "release_slot");
+        assert_eq!(
+            prod.matches(&release).count(),
+            2,
+            "release_slot 生产必须恰 2 处（given_up_now + promoted）"
+        );
+        let g0 = prod
+            .find("for qid in given_up_now {")
+            .expect("given_up_now 循环");
+        let g1 = prod
+            .find("let mut promoted_qids_this_tick")
+            .expect("given_up_now 循环结束");
+        let p0 = prod
+            .find("for (qid, reply) in promoted {")
+            .expect("promoted 循环");
+        let p1 = prod
+            .find("for (key, qid) in failed_opens {")
+            .expect("failed_opens 循环");
+        let f1 = prod
+            .find("// T-342：opens 剩余 gauge")
+            .expect("failed_opens 循环结束");
+        assert!(g0 < g1 && g1 <= p0 && p0 < p1 && p1 < f1, "循环锚点顺序");
+        let given_up_loop = &prod[g0..g1];
+        let promoted_loop = &prod[p0..p1];
+        let failed_loop = &prod[p1..f1];
+        assert_eq!(
+            given_up_loop.matches(&release).count(),
+            1,
+            "release_slot 单点①必须在 given_up_now 循环内"
+        );
+        assert_eq!(
+            promoted_loop.matches(&release).count(),
+            1,
+            "release_slot 单点②必须在 promoted 循环内"
+        );
+        assert_eq!(
+            failed_loop.matches(&release).count(),
+            0,
+            "FailCount kick 循环不得释放槽（kick 不归还槽）"
+        );
+        fn brace_block(s: &str, open: usize) -> &str {
+            let bytes = s.as_bytes();
+            let mut depth = 0i32;
+            for (i, &b) in bytes.iter().enumerate().skip(open) {
+                match b {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &s[open..=i];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("unclosed brace at {open}");
+        }
+        for (name, seg) in [("given_up_now", given_up_loop), ("promoted", promoted_loop)] {
+            let guard = seg
+                .find("if !queue_mode.is_faithful() {")
+                .expect("!faithful 守卫");
+            let open = guard + seg[guard..].find('{').expect("guard {");
+            assert!(
+                brace_block(seg, open).contains(&release),
+                "{name}：release_slot 必须在 !faithful 守卫块内"
+            );
+        }
+        // R3：faithful 不喂 T-342 累计（reply_taken/given_up/fail_count_kick 均在 !faithful 守卫内）
+        for needle in ["record_reply_taken_total(", "record_given_up("] {
+            let seg = if needle == "record_given_up(" {
+                given_up_loop
+            } else {
+                promoted_loop
+            };
+            let guard = seg.find("if !queue_mode.is_faithful() {").expect("守卫");
+            let open = guard + seg[guard..].find('{').expect("guard {");
+            assert!(
+                brace_block(seg, open).contains(needle),
+                "{needle} 必须在 !faithful 守卫块内（faithful 不喂容量档累计）"
+            );
+        }
+        let fguard = failed_loop
+            .find("if !queue_mode.is_faithful() {")
+            .expect("failed_opens !faithful 守卫");
+        let fopen = fguard + failed_loop[fguard..].find('{').expect("guard {");
+        assert!(
+            brace_block(failed_loop, fopen).contains("telemetry::record_fail_count_kick();"),
+            "record_fail_count_kick 必须在 !faithful 守卫块内"
+        );
+
+        // ② faithful 早退在 capacity enqueue 之前（drain 闭包）
+        let d0 = prod
+            .find("engine.drain_read_storage(|info| {")
+            .expect("取档 drain 闭包");
+        let d1 = prod
+            .find("None => engine.drain_read_storage(|_| {")
+            .expect("drain None 臂");
+        let drain = &prod[d0..d1];
+        let faith = drain
+            .find("if fetch_promotion_mode().is_faithful() {")
+            .expect("faithful 早退分支");
+        let ret = drain
+            .find("return dispatch_load_request(w, info);")
+            .expect("faithful 早退返回");
+        let enq = drain
+            .find("w.admission.enqueue(")
+            .expect("容量档 admission 入队");
+        assert!(faith < ret && ret < enq, "faithful 早退必须在 enqueue 之前");
+        let close = ret + drain[ret..].find('}').expect("faithful 分支闭合");
+        assert!(
+            close < enq,
+            "enqueue 必须在 faithful 分支之外（faithful 不进 admission）"
+        );
+        assert!(
+            !drain[faith..close].contains("w.admission."),
+            "faithful 分支不得触碰 admission"
+        );
+        assert!(
+            drain[enq..].contains("load::QueryDispatch::Deferred"),
+            "容量档入队后必须返回 Deferred"
+        );
+
+        // ③ classify_fail_kick：生产恰 1 处且在 failed_opens 循环内；三动作 + on_kick 记账齐全
+        let kick = format!("{}(", "classify_fail_kick");
+        assert_eq!(
+            prod.matches(&kick).count(),
+            1,
+            "classify_fail_kick 生产必须恰 1 处"
+        );
+        assert!(
+            failed_loop.contains(&kick),
+            "classify_fail_kick 必须在 failed_opens 循环内"
+        );
+        assert!(!given_up_loop.contains(&kick) && !promoted_loop.contains(&kick));
+        for arm in [
+            "KickAction::AbandonedAfterGiveUp",
+            "KickAction::SameTick",
+            "KickAction::InflightPending",
+        ] {
+            assert!(failed_loop.contains(arm), "failed_opens 循环缺记账臂 {arm}");
+        }
+        assert_eq!(
+            prod.matches("w.kick_book.on_give_up(").count(),
+            1,
+            "on_give_up 生产恰 1 处"
+        );
+        assert!(
+            given_up_loop.contains("w.kick_book.on_give_up("),
+            "on_give_up 必须在 given_up_now 循环内"
+        );
+        assert_eq!(
+            prod.matches("w.kick_book.on_orphan_take(").count(),
+            1,
+            "on_orphan_take 生产恰 1 处"
+        );
+
+        // ④ KickBook 集合清理成对（防悬挂泄漏）：given_up_qids insert/remove 各 1；kicked_qids
+        //    insert 1 / remove 2（on_give_up 定色 + on_orphan_take 清理）
+        let kb = fp.find("impl KickBook {").expect("KickBook impl");
+        let kb_end = fp[kb..].find("\n#[cfg(test)]").map_or(fp.len(), |k| kb + k);
+        let book = &fp[kb..kb_end];
+        for (call, want) in [
+            ("self.given_up_qids.insert(", 1usize),
+            ("self.given_up_qids.remove(", 1usize),
+            ("self.kicked_qids.insert(", 1usize),
+            ("self.kicked_qids.remove(", 2usize),
+        ] {
+            assert_eq!(
+                book.matches(call).count(),
+                want,
+                "KickBook 生产段 {call} 必须恰 {want} 处（成对清理）"
+            );
+        }
+
+        // ⑤ 唯一 dispatch helper：dbclient::load_human_rcd_request 构造恰 1 处且在函数体内
+        let h = prod
+            .find("fn dispatch_load_request(")
+            .expect("唯一 dispatch helper");
+        let h_end = prod[h + 1..]
+            .find("\nfn ")
+            .map_or(prod.len(), |k| h + 1 + k);
+        let helper = &prod[h..h_end];
+        let send = format!("dbclient::{}(", "load_human_rcd_request");
+        assert_eq!(
+            prod.matches(&send).count(),
+            1,
+            "dbclient::load_human_rcd_request 构造生产必须恰 1 处"
+        );
+        assert!(
+            helper.contains(&send),
+            "取档请求构造必须在 dispatch_load_request 内"
         );
     }
 

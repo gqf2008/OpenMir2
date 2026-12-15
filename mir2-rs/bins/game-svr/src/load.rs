@@ -58,6 +58,25 @@ pub enum LoadAction {
         account: String,
         chr_name: String,
     },
+    /// T-342 容量档准入排队：请求**未发出**（不分配 qid / 不建 opens/QueryQueue / 不占槽），
+    /// 已进 admission FIFO 等 dispatch。`query` 闭包返回 [`QueryDispatch::Deferred`] 时产生。
+    Deferred {
+        gate_idx: i32,
+        socket_id: i32,
+        account: String,
+        chr_name: String,
+    },
+}
+
+/// T-342：`drain_read_storage` 的 `query` 闭包三态返回值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryDispatch {
+    /// 已发出（分配了 qid）⇒ `LoadAction::StartQuery` + 出口 Success。
+    Sent(i32),
+    /// 容量档已入 admission FIFO、尚未发 ⇒ `LoadAction::Deferred` + 出口 Admitted。
+    Deferred,
+    /// 未连接 / send 失败 ⇒ `LoadAction::KickNoData` + 出口 Kicked。
+    Failed,
 }
 
 /// `FrnEngn` 的加载队列（双缓冲）+ 保存名单（`InSaveRcdList` 的判据）。
@@ -158,7 +177,7 @@ impl FrontEngine {
     /// **本切片传的闭包恒返回 `None`**（还没有 DB 链路）⇒ 行为等价于"DBSvr 未连接"时 oracle 的做法。
     pub fn drain_read_storage(
         &mut self,
-        mut query: impl FnMut(&LoadDbInfo) -> Option<i32>,
+        mut query: impl FnMut(&LoadDbInfo) -> QueryDispatch,
     ) -> Vec<LoadAction> {
         self.swap_load_lists();
         let temp = std::mem::take(&mut self.load_temp);
@@ -189,7 +208,7 @@ impl FrontEngine {
                 continue;
             }
             match query(info) {
-                Some(query_id) => {
+                QueryDispatch::Sent(query_id) => {
                     exit_guard.set(crate::telemetry::LogonExitReason::Success);
                     actions.push(LoadAction::StartQuery {
                         query_id,
@@ -197,7 +216,16 @@ impl FrontEngine {
                         chr_name: info.chr_name.clone(),
                     });
                 }
-                None => {
+                QueryDispatch::Deferred => {
+                    exit_guard.set(crate::telemetry::LogonExitReason::Admitted);
+                    actions.push(LoadAction::Deferred {
+                        gate_idx: info.gate_idx,
+                        socket_id: info.socket_id,
+                        account: info.account.clone(),
+                        chr_name: info.chr_name.clone(),
+                    });
+                }
+                QueryDispatch::Failed => {
                     exit_guard.set(crate::telemetry::LogonExitReason::Kicked);
                     actions.push(LoadAction::KickNoData {
                         gate_idx: info.gate_idx,
@@ -264,7 +292,7 @@ mod tests {
         let mut e = FrontEngine::new();
         e.add_to_load_rcd_list(info("a", "hero_a", 5));
         e.add_to_load_rcd_list(info("b", "hero_b", 6));
-        let acts = e.drain_read_storage(|_| Some(11));
+        let acts = e.drain_read_storage(|_| QueryDispatch::Sent(11));
         assert_eq!(acts.len(), 2, "两个请求各出一条动作");
         assert!(matches!(
             acts[0],
@@ -279,7 +307,7 @@ mod tests {
                 }
         );
         // 再 drain 一次：temp 已清 ⇒ 无动作（不会重复处理）
-        assert!(e.drain_read_storage(|_| Some(11)).is_empty());
+        assert!(e.drain_read_storage(|_| QueryDispatch::Sent(11)).is_empty());
     }
 
     #[test]
@@ -287,7 +315,7 @@ mod tests {
         let mut e = FrontEngine::new();
         e.begin_save("Hero_A"); // 大小写不同也命中（OrdinalIgnoreCase）
         e.add_to_load_rcd_list(info("a", "hero_a", 5));
-        let acts = e.drain_read_storage(|_| Some(1));
+        let acts = e.drain_read_storage(|_| QueryDispatch::Sent(1));
         assert_eq!(
             acts,
             vec![LoadAction::RequeueSaving {
@@ -297,7 +325,7 @@ mod tests {
         );
         // 保存结束后下一轮才真取数
         e.end_save("hero_a");
-        let acts2 = e.drain_read_storage(|_| Some(9));
+        let acts2 = e.drain_read_storage(|_| QueryDispatch::Sent(9));
         assert_eq!(
             acts2,
             vec![LoadAction::StartQuery {
@@ -313,7 +341,7 @@ mod tests {
         let mut e = FrontEngine::new();
         e.add_to_load_rcd_list(info("a", "hero_a", 0)); // SessionID == 0 ⇒ 跳过（`:102-105`）
         e.add_to_load_rcd_list(info("b", "hero_b", 6));
-        let acts = e.drain_read_storage(|_| None); // DB 链路不在 ⇒ 取数失败
+        let acts = e.drain_read_storage(|_| QueryDispatch::Failed); // DB 链路不在 ⇒ 取数失败
         assert_eq!(
             acts,
             vec![LoadAction::KickNoData {
@@ -333,5 +361,23 @@ mod tests {
         assert!(e.in_save_rcd_list("Hero"), "OrdinalIgnoreCase");
         e.end_save("hero");
         assert!(!e.in_save_rcd_list("HERO"));
+    }
+
+    /// T-342 N6：`QueryDispatch::Deferred` ⇒ `LoadAction::Deferred` + 出口桶 Admitted（无 qid/无请求）；
+    /// 三态同轮混排时动作各归其位。
+    #[test]
+    fn deferred_produces_deferred_action_and_admitted_exit() {
+        let mut e = FrontEngine::new();
+        e.add_to_load_rcd_list(info("a", "hero_a", 5));
+        let acts = e.drain_read_storage(|_| QueryDispatch::Deferred);
+        assert_eq!(
+            acts,
+            vec![LoadAction::Deferred {
+                gate_idx: 0,
+                socket_id: 4242,
+                account: "a".into(),
+                chr_name: "hero_a".into()
+            }]
+        );
     }
 }

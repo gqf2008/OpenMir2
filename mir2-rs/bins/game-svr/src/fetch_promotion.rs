@@ -23,7 +23,7 @@
 //!   ≈12s，短于 DB 串行回包 ~20s（F 窗 wF-02：818 条 distinct 回包到达前被误弃）。忠实档仍按
 //!   `QueryCount >= 60` 计数，逐字不变。
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// `WorldServer.cs:619`：`FailCount >= 50` ⇒ 记失败并踢回（外层 50ms 轮询、内置 200ms 门 ⇒ ≈10s）。
 pub const FAIL_COUNT_LIMIT: u16 = 50;
@@ -105,13 +105,27 @@ impl QueueMode {
 ///
 /// 提升目标（`LoadPlayDataMap`）不在这里：`process` 把「命中的 `(query_id, T)`」交还调用方
 /// （宿主放进提升表；测试用 `T` 模拟回包）。`T` 由调用方的 `take_reply` 闭包决定。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct QueryQueue {
     queue: VecDeque<PendingQuery>,
     /// `QueryCount >= 60` 放弃的条数（oracle 只打日志，这里计数 + 回调供宿主打同一行）。
     given_up: u64,
     /// 成功支「丢下一条」的条数（忠实档才会涨；容量档恒 0）。
     dropped_by_success: u64,
+    /// 容量档墙钟放弃预算（ms）：默认 [`GIVEUP_BUDGET_MS`]（30s）；T-342 允许宿主按
+    /// `MIR2_FETCH_GIVEUP_BUDGET_MS` 覆盖（默认不变）。忠实档不读它（仍按 `QueryCount>=60`）。
+    giveup_budget_ms: i64,
+}
+
+impl Default for QueryQueue {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            given_up: 0,
+            dropped_by_success: 0,
+            giveup_budget_ms: GIVEUP_BUDGET_MS,
+        }
+    }
 }
 
 impl QueryQueue {
@@ -123,6 +137,13 @@ impl QueryQueue {
     /// `LoadRcd` 成功后 `QueryProcessList.Enqueue(...)`（`PlayerDataService.cs:172-179`）。
     ///
     /// `now_ms` = 入队墙钟（宿主 `clock::now_ms()`），容量档放弃预算的起算点。
+    /// 配置容量档 give-up 预算（ms）。`<=0` 忽略（保持原值）；忠实档判定不读本字段。
+    pub fn set_giveup_budget_ms(&mut self, budget_ms: i64) {
+        if budget_ms > 0 {
+            self.giveup_budget_ms = budget_ms;
+        }
+    }
+
     pub fn enqueue(&mut self, query_id: i32, now_ms: i64) {
         self.queue.push_back(PendingQuery {
             query_id,
@@ -197,7 +218,7 @@ impl QueryQueue {
             let give_up = if mode.is_faithful() {
                 item.query_count >= QUERY_COUNT_LIMIT
             } else {
-                now_ms.saturating_sub(item.enqueued_ms) >= GIVEUP_BUDGET_MS
+                now_ms.saturating_sub(item.enqueued_ms) >= self.giveup_budget_ms
             };
             if give_up {
                 self.given_up += 1;
@@ -275,8 +296,7 @@ impl<K> OpenProcessor<K> {
         });
     }
 
-    /// 诊断读数（仅测试；生产读 `opens` 的副作用在宿主日志）。
-    #[cfg(test)]
+    /// 诊断读数（宿主 `ENTRY_TELEMETRY` 的 `opens_remaining_current` 用；测试亦用）。
     #[must_use]
     pub fn len(&self) -> usize {
         self.opens.len()
@@ -342,6 +362,432 @@ impl<K> OpenProcessor<K> {
         }
         self.opens = remaining;
         promoted
+    }
+}
+
+// ---------------------------------------------------------------------------
+// T-342（B-14）：容量档取档请求准入背压（bounded in-flight load admission）
+// ---------------------------------------------------------------------------
+
+/// T-342（1d 勘误 `R3-ERRATA-FAILKICK-DEFINITION`）：FailCount kick 的宿主侧账本。
+///
+/// 分类**按终态配对、事件序无关**：每个 `FailCount kick`（opens 摘除）按其同 qid 查询在
+/// QueryQueue 的最终去向着色：
+/// - **`abandoned_fail_kick`**：查询最终以 give-up 离开（应答从未被 take；r3 实测「先踢后
+///   give-up」4683；若预算更短导致「先 give-up 后踢」同归此类）；
+/// - **`fail_count_kick_inflight`**：查询最终以 `take_reply == Some` 离开
+///   （`same_tick_kick`：同 tick 先 take 后 kick；`orphan_reply`：kick 后应答到达 take 命中
+///   但 opens 已无）。
+///
+/// 宿主接线（lib.rs `run_sim_loop`）：kick 在 `failed_opens` 循环调
+/// [`KickBook::classify_fail_kick`]，give-up 在 `given_up_now` 循环调
+/// [`KickBook::on_give_up`]，孤儿应答在 promoted 循环 orphan 分支调
+/// [`KickBook::on_orphan_take`]。kick 时先暂记 inflight；give-up 定色时从 inflight 归位到
+/// abandoned ⇒ 守恒 `fail_count_kick = fail_count_kick_inflight + abandoned_fail_kick`
+/// 恒成立（含未定色的挂起期间）。每个 qid 恰归类一次，两个集合离开时清空（无泄漏）。
+#[derive(Debug, Default)]
+pub struct KickBook {
+    /// 已 kick、其 QueryQueue 条目尚未离开（等 take_reply / give-up 定色）。
+    kicked_qids: HashSet<i32>,
+    /// 先 give-up 后尚未 kick（逆序场景）：kick 时归 abandoned 并移除。
+    given_up_qids: HashSet<i32>,
+    kicked_total: u64,
+    inflight_total: u64,
+    abandoned_total: u64,
+    same_tick_total: u64,
+    orphan_total: u64,
+}
+
+/// [`KickBook::classify_fail_kick`] 的宿主动作（决定 `ENTRY_TELEMETRY` 记账）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KickAction {
+    /// 同 tick 先 take 后 kick：`same_tick_kick++` 且计入 `fail_count_kick_inflight`。
+    SameTick,
+    /// 先 kick 后定色（r3 默认序）：暂计入 `fail_count_kick_inflight`，等该 qid 的
+    /// QueryQueue 条目以 take（保持 inflight）或 give-up（归位 abandoned）离开。
+    InflightPending,
+    /// 反向序（先 give-up 后 kick）：直接归 `abandoned_fail_kick`（不进 inflight）。
+    AbandonedAfterGiveUp,
+}
+
+/// [`KickBook::on_give_up`] 的宿主动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GiveUpAction {
+    /// 尚未 kick（或不会再 kick）：若 opens 仍在则记入 `given_up_qids`，等后续 kick 归
+    /// abandoned；否则直接丢弃（不留集合）。
+    GivenUp,
+    /// 该 qid 已被 kick：归 `abandoned_fail_kick` 并从 `fail_count_kick_inflight` 归位。
+    AbandonedAfterKick,
+}
+
+#[allow(dead_code)] // 计数器/集合 getter 供测试与诊断（生产记账走 telemetry action）
+impl KickBook {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// FailCount kick（宿主 `failed_opens` 循环；每次 kick 恰调一次）。
+    pub fn classify_fail_kick(&mut self, qid: i32, promoted_this_tick: bool) -> KickAction {
+        self.kicked_total += 1;
+        if self.given_up_qids.remove(&qid) {
+            self.abandoned_total += 1;
+            KickAction::AbandonedAfterGiveUp
+        } else if promoted_this_tick {
+            self.same_tick_total += 1;
+            self.inflight_total += 1;
+            KickAction::SameTick
+        } else {
+            self.kicked_qids.insert(qid);
+            self.inflight_total += 1;
+            KickAction::InflightPending
+        }
+    }
+
+    /// QueryQueue give-up 离开点（宿主 `given_up_now` 循环；容量档每次 give-up 恰调一次）。
+    /// `opens_present` = 该 qid 仍在 `w.opens`（反向序时它之后还会被 FailCount kick）。
+    pub fn on_give_up(&mut self, qid: i32, opens_present: bool) -> GiveUpAction {
+        if self.kicked_qids.remove(&qid) {
+            self.abandoned_total += 1;
+            self.inflight_total = self.inflight_total.saturating_sub(1);
+            GiveUpAction::AbandonedAfterKick
+        } else {
+            if opens_present {
+                self.given_up_qids.insert(qid);
+            }
+            GiveUpAction::GivenUp
+        }
+    }
+
+    /// promoted take_reply 命中但 `opens.find(qid).is_none()`（孤儿应答分支）：该 qid 若曾
+    /// 被 kick（挂起集成员），其终态为 take ⇒ 保持 `fail_count_kick_inflight` 并清挂起。
+    pub fn on_orphan_take(&mut self, qid: i32) -> bool {
+        self.orphan_total += 1;
+        self.kicked_qids.remove(&qid)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn kicked_total(&self) -> u64 {
+        self.kicked_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn inflight_total(&self) -> u64 {
+        self.inflight_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn abandoned_total(&self) -> u64 {
+        self.abandoned_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn same_tick_total(&self) -> u64 {
+        self.same_tick_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn orphan_total(&self) -> u64 {
+        self.orphan_total
+    }
+
+    /// `(kicked_qids, given_up_qids)` 当前长度（无泄漏检查：终态应为 `(0, 0)`）。
+    #[cfg(test)]
+    #[must_use]
+    pub fn pending_len(&self) -> (usize, usize) {
+        (self.kicked_qids.len(), self.given_up_qids.len())
+    }
+}
+
+/// 容量档准入默认在途槽（`MIR2_FETCH_LOAD_INFLIGHT` 缺省/非法/<=0 回落）。
+pub const DEFAULT_LOAD_INFLIGHT: usize = 8;
+
+/// 容量档 load admission 配置（纯值；env 读取只在容量档 `for_mode`/`from_lookup` 里做）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdmissionConfig {
+    /// 在途槽上限 N（已 dispatch、尚未离开 QueryQueue 的请求数）。
+    pub max_in_flight: usize,
+    /// 容量档 give-up 墙钟预算（ms）；默认 30_000。
+    pub giveup_budget_ms: i64,
+    /// 可选 admission 等待硬上限（ms）；0 = 关闭（仅观测 `wait_ms_max`）。
+    pub admission_max_wait_ms: i64,
+}
+
+impl Default for AdmissionConfig {
+    fn default() -> Self {
+        Self {
+            max_in_flight: DEFAULT_LOAD_INFLIGHT,
+            giveup_budget_ms: GIVEUP_BUDGET_MS,
+            admission_max_wait_ms: 0,
+        }
+    }
+}
+
+impl AdmissionConfig {
+    pub const ENV_LOAD_INFLIGHT: &'static str = "MIR2_FETCH_LOAD_INFLIGHT";
+    pub const ENV_GIVEUP_BUDGET_MS: &'static str = "MIR2_FETCH_GIVEUP_BUDGET_MS";
+    pub const ENV_ADMISSION_MAX_WAIT_MS: &'static str = "MIR2_FETCH_ADMISSION_MAX_WAIT_MS";
+
+    /// 纯解析（测试用；不碰进程环境）：缺省/非法/越界回落默认。
+    #[must_use]
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let def = Self::default();
+        let pos_usize = |name: &str, fallback: usize| {
+            lookup(name)
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .map_or(fallback, |v| usize::try_from(v).unwrap_or(fallback))
+        };
+        let pos_i64 = |name: &str, fallback: i64| {
+            lookup(name)
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(fallback)
+        };
+        Self {
+            max_in_flight: pos_usize(Self::ENV_LOAD_INFLIGHT, def.max_in_flight),
+            giveup_budget_ms: pos_i64(Self::ENV_GIVEUP_BUDGET_MS, def.giveup_budget_ms),
+            admission_max_wait_ms: pos_i64(
+                Self::ENV_ADMISSION_MAX_WAIT_MS,
+                def.admission_max_wait_ms,
+            ),
+        }
+    }
+
+    /// 按档取配置：**faithful 不读 env**（直接返回默认值，发货/提升行为逐字不变）；容量档读 env。
+    #[must_use]
+    pub fn for_mode(mode: QueueMode) -> Self {
+        Self::for_mode_lookup(mode, |k| std::env::var(k).ok())
+    }
+
+    /// 纯版本（测试注入 lookup）：faithful ⇒ 默认且**不调用 lookup**；容量 ⇒ 解析 lookup 值。
+    #[must_use]
+    pub fn for_mode_lookup(mode: QueueMode, lookup: impl Fn(&str) -> Option<String>) -> Self {
+        if mode.is_faithful() {
+            Self::default()
+        } else {
+            Self::from_lookup(lookup)
+        }
+    }
+}
+
+/// 准入队列里一条待 dispatch 的取档请求（未分配 qid、未建 opens/QueryQueue、不占槽）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedLoad<K> {
+    pub key: K,
+    pub arrival_ms: i64,
+}
+
+/// `LoadAdmission::pop_ready` 的结果。
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdmissionPop<K> {
+    /// 有槽且队首未超时 ⇒ 交给 host 立即 dispatch（成功后必须 `mark_dispatched(wait_ms)`）。
+    Ready { key: K, wait_ms: i64 },
+    /// 队首已超 `admission_max_wait_ms`（>0 时）⇒ host 踢人 + `AdmissionTimeout`（已计 failed/timeout）。
+    Timeout { key: K, wait_ms: i64 },
+    /// 无槽或队列空。
+    Empty,
+}
+
+/// T-342 容量档准入 FIFO + 在途槽状态机（纯、可注入时钟；host 接线在 `lib.rs`）。
+#[derive(Debug)]
+pub struct LoadAdmission<K> {
+    cfg: AdmissionConfig,
+    fifo: VecDeque<QueuedLoad<K>>,
+    in_flight: usize,
+    in_flight_max: usize,
+    wait_ms_max: i64,
+    enqueued_total: u64,
+    dispatched_total: u64,
+    cancelled_total: u64,
+    failed_total: u64,
+    disconnected_kicks_total: u64,
+    send_fail_total: u64,
+    timeout_total: u64,
+}
+
+#[allow(dead_code)] // 测试/诊断 getter 在非 test 构建不消耗（host 只直接读字段级 gauge 函数）
+impl<K> LoadAdmission<K> {
+    #[must_use]
+    pub fn new(cfg: AdmissionConfig) -> Self {
+        Self {
+            cfg,
+            fifo: VecDeque::new(),
+            in_flight: 0,
+            in_flight_max: 0,
+            wait_ms_max: 0,
+            enqueued_total: 0,
+            dispatched_total: 0,
+            cancelled_total: 0,
+            failed_total: 0,
+            disconnected_kicks_total: 0,
+            send_fail_total: 0,
+            timeout_total: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn config(&self) -> AdmissionConfig {
+        self.cfg
+    }
+
+    /// 入队（logon 到达且容量档已连接）：不占槽、不分配 qid。
+    pub fn enqueue(&mut self, key: K, now_ms: i64) {
+        self.fifo.push_back(QueuedLoad {
+            key,
+            arrival_ms: now_ms,
+        });
+        self.enqueued_total += 1;
+    }
+
+    #[must_use]
+    pub fn slot_available(&self) -> bool {
+        self.in_flight < self.cfg.max_in_flight
+    }
+
+    /// 弹队首准备 dispatch：超时上限优先（>0 且 wait>=cap ⇒ Timeout，已计 failed/timeout）；否则有槽才 Ready。
+    pub fn pop_ready(&mut self, now_ms: i64) -> AdmissionPop<K> {
+        let Some(front) = self.fifo.front() else {
+            return AdmissionPop::Empty;
+        };
+        let wait_ms = now_ms.saturating_sub(front.arrival_ms).max(0);
+        if self.cfg.admission_max_wait_ms > 0 && wait_ms >= self.cfg.admission_max_wait_ms {
+            let Some(q) = self.fifo.pop_front() else {
+                return AdmissionPop::Empty;
+            };
+            self.timeout_total += 1;
+            self.failed_total += 1;
+            if wait_ms > self.wait_ms_max {
+                self.wait_ms_max = wait_ms;
+            }
+            return AdmissionPop::Timeout {
+                key: q.key,
+                wait_ms,
+            };
+        }
+        if self.in_flight >= self.cfg.max_in_flight {
+            return AdmissionPop::Empty;
+        }
+        let Some(q) = self.fifo.pop_front() else {
+            return AdmissionPop::Empty;
+        };
+        AdmissionPop::Ready {
+            key: q.key,
+            wait_ms,
+        }
+    }
+
+    /// dispatch 的 `req_tx.send` 成功：取槽 + 计数。
+    pub fn mark_dispatched(&mut self, wait_ms: i64) {
+        self.in_flight += 1;
+        if self.in_flight > self.in_flight_max {
+            self.in_flight_max = self.in_flight;
+        }
+        if wait_ms > self.wait_ms_max {
+            self.wait_ms_max = wait_ms;
+        }
+        self.dispatched_total += 1;
+    }
+
+    /// dispatch 的 `req_tx.send` 失败：未取槽（不 touch in_flight），计 failed/send_fail。
+    pub fn mark_send_fail(&mut self) {
+        self.failed_total += 1;
+        self.send_fail_total += 1;
+    }
+
+    /// DB 断链：admission FIFO 整队排空踢出（不占槽、不建 opens/QueryQueue）。
+    pub fn drain_disconnected(&mut self) -> Vec<K> {
+        let keys: Vec<K> = self.fifo.drain(..).map(|q| q.key).collect();
+        let n = keys.len() as u64;
+        self.failed_total += n;
+        self.disconnected_kicks_total += n;
+        keys
+    }
+
+    /// 断线取消：按 socket 摘除未 dispatch 的条目（不占槽）。
+    pub fn cancel_socket(&mut self, socket_id: i32, socket_of: impl Fn(&K) -> i32) -> usize {
+        let before = self.fifo.len();
+        self.fifo.retain(|q| socket_of(&q.key) != socket_id);
+        let removed = before - self.fifo.len();
+        self.cancelled_total += removed as u64;
+        removed
+    }
+
+    /// 槽单次归还（host 在 QueryQueue 离开点：take_reply==Some 或 given_up 各调一次）。
+    pub fn release_slot(&mut self) {
+        if self.in_flight > 0 {
+            self.in_flight -= 1;
+        }
+    }
+
+    #[must_use]
+    pub fn queued_current(&self) -> usize {
+        self.fifo.len()
+    }
+
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+
+    #[must_use]
+    pub fn in_flight_max(&self) -> usize {
+        self.in_flight_max
+    }
+
+    #[must_use]
+    pub fn wait_ms_max(&self) -> i64 {
+        self.wait_ms_max
+    }
+
+    #[must_use]
+    pub fn enqueued_total(&self) -> u64 {
+        self.enqueued_total
+    }
+
+    #[must_use]
+    pub fn dispatched_total(&self) -> u64 {
+        self.dispatched_total
+    }
+
+    #[must_use]
+    pub fn cancelled_total(&self) -> u64 {
+        self.cancelled_total
+    }
+
+    #[must_use]
+    pub fn failed_total(&self) -> u64 {
+        self.failed_total
+    }
+
+    #[must_use]
+    pub fn disconnected_kicks_total(&self) -> u64 {
+        self.disconnected_kicks_total
+    }
+
+    #[must_use]
+    pub fn send_fail_total(&self) -> u64 {
+        self.send_fail_total
+    }
+
+    #[must_use]
+    pub fn timeout_total(&self) -> u64 {
+        self.timeout_total
+    }
+
+    /// 守恒式（§3.1）：`enqueued = queued_current + cancelled + failed + dispatched`。
+    #[must_use]
+    pub fn conservation_ok(&self) -> bool {
+        self.enqueued_total
+            == self.queued_current() as u64
+                + self.cancelled_total
+                + self.failed_total
+                + self.dispatched_total
     }
 }
 
@@ -699,5 +1145,633 @@ mod tests {
         );
         assert_eq!(q.given_up_count(), 1);
         assert!(q.is_empty());
+    }
+    // ------------------------------------------------------------------
+    // T-342（B-14）新增牙：admission 状态机 / 配置 / 守恒
+    // ------------------------------------------------------------------
+
+    fn env_lookup<'a>(
+        map: &'a [(&'static str, &'static str)],
+    ) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            map.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_string())
+        }
+    }
+
+    /// N5a（配置解析）：缺省 = 8 / 30000 / 0；合法正整数生效；非法/≤0 回落默认；
+    /// **faithful 不读 env**（lookup 返回覆盖值也不生效）。
+    #[test]
+    fn admission_config_defaults_parsing_and_faithful_not_reading_env() {
+        let d = AdmissionConfig::default();
+        assert_eq!(
+            (d.max_in_flight, d.giveup_budget_ms, d.admission_max_wait_ms),
+            (8, 30_000, 0)
+        );
+        let over = [
+            (AdmissionConfig::ENV_LOAD_INFLIGHT, "12"),
+            (AdmissionConfig::ENV_GIVEUP_BUDGET_MS, "45000"),
+            (AdmissionConfig::ENV_ADMISSION_MAX_WAIT_MS, "60000"),
+        ];
+        let c = AdmissionConfig::from_lookup(env_lookup(&over));
+        assert_eq!(
+            (c.max_in_flight, c.giveup_budget_ms, c.admission_max_wait_ms),
+            (12, 45_000, 60_000)
+        );
+        let bad = [
+            (AdmissionConfig::ENV_LOAD_INFLIGHT, "abc"),
+            (AdmissionConfig::ENV_GIVEUP_BUDGET_MS, "0"),
+            (AdmissionConfig::ENV_ADMISSION_MAX_WAIT_MS, "-5"),
+        ];
+        assert_eq!(AdmissionConfig::from_lookup(env_lookup(&bad)), d);
+        let zero_n = [(AdmissionConfig::ENV_LOAD_INFLIGHT, "-1")];
+        assert_eq!(
+            AdmissionConfig::from_lookup(env_lookup(&zero_n)).max_in_flight,
+            8
+        );
+        // faithful：即使 env 值合法有效也不读（返回默认）
+        assert_eq!(
+            AdmissionConfig::for_mode_lookup(QueueMode::FAITHFUL, env_lookup(&over)),
+            d
+        );
+        assert_eq!(
+            AdmissionConfig::for_mode_lookup(QueueMode::CAPACITY, env_lookup(&over)).max_in_flight,
+            12
+        );
+    }
+
+    /// N5b：容量档 give-up 预算可配（`set_giveup_budget_ms`），faithful 仍按 60 次计数不受影响。
+    #[test]
+    fn query_queue_giveup_budget_override_and_faithful_count_unchanged() {
+        let mut q = QueryQueue::new();
+        q.set_giveup_budget_ms(5_000);
+        q.enqueue(1, 0);
+        let mut given = Vec::new();
+        let p = q.process(
+            QueueMode::CAPACITY,
+            4_999,
+            |_| None::<u8>,
+            |id| given.push(id),
+        );
+        assert!(p.is_empty() && given.is_empty(), "未到 5s 不放弃");
+        let p = q.process(
+            QueueMode::CAPACITY,
+            5_000,
+            |_| None::<u8>,
+            |id| given.push(id),
+        );
+        assert!(p.is_empty() && given == vec![1], "到 5s 墙钟 ⇒ 放弃");
+        // faithful 不受 giveup_budget_ms 影响：仍按 QueryCount>=60
+        let mut fq = QueryQueue::new();
+        fq.set_giveup_budget_ms(1);
+        fq.enqueue(2, 0);
+        let mut fgiven = Vec::new();
+        let _ = fq.process(QueueMode::FAITHFUL, 1, |_| None::<u8>, |id| fgiven.push(id));
+        assert!(fgiven.is_empty(), "faithful 不按墙钟预算放弃");
+        let mut last = Vec::new();
+        for _ in 0..70 {
+            last = Vec::new();
+            let _ = fq.process(
+                QueueMode::FAITHFUL,
+                10_000,
+                |_| None::<u8>,
+                |id| last.push(id),
+            );
+            if !last.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(last, vec![2], "faithful 在 QueryCount>=60 放弃");
+    }
+
+    /// N1（根因牙）：容量档 N=8 + 50/s logon + DB 8.5/s（118ms/条）模拟 5000 档——
+    /// 全部提升进世界、0 FailCount kick、0 given-up、in_flight 峰值 ≤8、守恒成立。
+    #[test]
+    fn admission_capacity_sim_5000_all_enter_no_kick_no_giveup_within_bound() {
+        const TOTAL: i32 = 5000;
+        const MAXN: usize = 8;
+        const DB_PER_MS: i64 = 118;
+        let cfg = AdmissionConfig {
+            max_in_flight: MAXN,
+            giveup_budget_ms: 30_000,
+            admission_max_wait_ms: 0,
+        };
+        let mut adm: LoadAdmission<i32> = LoadAdmission::new(cfg);
+        let mut queue = QueryQueue::new();
+        queue.set_giveup_budget_ms(cfg.giveup_budget_ms);
+        let mut opens = OpenProcessor::<i32>::new();
+        let mut loaded: std::collections::HashMap<i32, u8> = std::collections::HashMap::new();
+        let mut pending_replies: Vec<(i64, i32)> = Vec::new();
+        let mut next_db_free: i64 = 0;
+        let mut next_qid: i32 = 0;
+        let mut next_load: i32 = 0;
+        let mut entered = 0u32;
+        let mut fail_kick = 0u32;
+        let mut given_up_total = 0u32;
+        let mut reply_taken_total = 0u32;
+        let mut t = 0i64;
+        let mut guard = 0;
+        while (entered < TOTAL as u32 || next_load < TOTAL) && guard < 5000 {
+            guard += 1;
+            // arrivals: 50/s ⇒ 20ms 一个；在 tick 边界前入队
+            while next_load < TOTAL && i64::from(next_load) * 20 <= t {
+                adm.enqueue(next_load, i64::from(next_load) * 20);
+                next_load += 1;
+            }
+            // 1) admission dispatch
+            loop {
+                match adm.pop_ready(t) {
+                    AdmissionPop::Ready { key, wait_ms } => {
+                        let qid = next_qid;
+                        next_qid += 1;
+                        adm.mark_dispatched(wait_ms);
+                        queue.enqueue(qid, t);
+                        opens.add(qid, qid);
+                        let start = next_db_free.max(t);
+                        let reply_at = start + DB_PER_MS;
+                        next_db_free = reply_at;
+                        pending_replies.push((reply_at, qid));
+                        let _ = key;
+                    }
+                    AdmissionPop::Timeout { .. } => panic!("默认 admission_max_wait_ms=0 不得超时"),
+                    AdmissionPop::Empty => break,
+                }
+            }
+            // 2) deliver replies ready by t
+            let mut replies_now: std::collections::HashMap<i32, u8> =
+                std::collections::HashMap::new();
+            pending_replies.retain(|(at, qid)| {
+                if *at <= t {
+                    replies_now.insert(*qid, 1);
+                    false
+                } else {
+                    true
+                }
+            });
+            // 3) QueryQueue process (capacity)
+            let mut given = Vec::new();
+            let promoted = queue.process(
+                QueueMode::CAPACITY,
+                t,
+                |qid| replies_now.remove(&qid),
+                |qid| given.push(qid),
+            );
+            for q in &given {
+                let _ = q;
+                given_up_total += 1;
+                adm.release_slot();
+            }
+            for (qid, v) in promoted {
+                reply_taken_total += 1;
+                adm.release_slot();
+                loaded.insert(qid, v);
+            }
+            // 4) OpenProcessor process (FailCount)
+            let mut fails = Vec::new();
+            let done = opens.process(t, |qid| loaded.remove(&qid), |_k, qid| fails.push(qid));
+            entered += done.len() as u32;
+            fail_kick += fails.len() as u32;
+            // 5) dispatch again after slot release
+            loop {
+                match adm.pop_ready(t) {
+                    AdmissionPop::Ready { key: _k, wait_ms } => {
+                        let qid = next_qid;
+                        next_qid += 1;
+                        adm.mark_dispatched(wait_ms);
+                        queue.enqueue(qid, t);
+                        opens.add(qid, qid);
+                        let start = next_db_free.max(t);
+                        let reply_at = start + DB_PER_MS;
+                        next_db_free = reply_at;
+                        pending_replies.push((reply_at, qid));
+                    }
+                    AdmissionPop::Timeout { .. } => panic!("unexpected timeout"),
+                    AdmissionPop::Empty => break,
+                }
+            }
+            t += 200;
+        }
+        assert_eq!(entered, TOTAL as u32, "全部进世界（t={t}ms）");
+        assert_eq!(fail_kick, 0, "无 FailCount-50 踢");
+        assert_eq!(given_up_total, 0, "无 give-up");
+        assert_eq!(reply_taken_total, TOTAL as u32, "take_reply 全部命中");
+        assert!(
+            adm.in_flight_max() <= MAXN,
+            "in_flight 峰值 ≤ N：{}",
+            adm.in_flight_max()
+        );
+        assert_eq!(adm.in_flight(), 0, "末态 in_flight=0");
+        assert_eq!(adm.queued_current(), 0, "末态 queued=0");
+        assert_eq!(adm.enqueued_total(), TOTAL as u64);
+        assert_eq!(adm.dispatched_total(), TOTAL as u64);
+        assert!(adm.conservation_ok(), "准入守恒式成立");
+        assert_eq!(
+            adm.dispatched_total(),
+            adm.in_flight() as u64 + u64::from(reply_taken_total) + u64::from(given_up_total),
+            "槽守恒：dispatched = in_flight + reply_taken + given_up"
+        );
+        assert!(adm.wait_ms_max() > 0, "有等待（观测值）");
+    }
+
+    /// N3：FailCount kick **不释放槽**（只摘 opens）；give-up（离开 QueryQueue）才单次归还并放行下一条。
+    #[test]
+    fn fail_count_kick_does_not_release_slot_giveup_does() {
+        let cfg = AdmissionConfig {
+            max_in_flight: 1,
+            giveup_budget_ms: 30_000,
+            admission_max_wait_ms: 0,
+        };
+        let mut adm: LoadAdmission<i32> = LoadAdmission::new(cfg);
+        let mut queue = QueryQueue::new();
+        queue.set_giveup_budget_ms(cfg.giveup_budget_ms);
+        let mut opens = OpenProcessor::<i32>::new();
+        adm.enqueue(10, 0);
+        adm.enqueue(20, 0);
+        // dispatch A only (slot=1)
+        match adm.pop_ready(0) {
+            AdmissionPop::Ready { key, wait_ms } => {
+                assert_eq!(key, 10);
+                adm.mark_dispatched(wait_ms);
+                queue.enqueue(1, 0); // enqueued at dispatch time
+                opens.add(10, 1);
+            }
+            _ => panic!("first must be Ready"),
+        }
+        assert!(
+            matches!(adm.pop_ready(0), AdmissionPop::Empty),
+            "槽满 ⇒ B 不得 dispatch"
+        );
+        // 50 拍 FailCount kick（不 reply、不 give-up）
+        let mut kicked = 0;
+        for step in 1..=60i64 {
+            let t = step * 200;
+            let mut fails = Vec::new();
+            let _done = opens.process(t, |_qid| None::<u8>, |_k, _qid| fails.push(()));
+            kicked += fails.len();
+            let mut given = Vec::new();
+            let promoted = queue.process(
+                QueueMode::CAPACITY,
+                t,
+                |_qid| None::<u8>,
+                |qid| given.push(qid),
+            );
+            assert!(promoted.is_empty());
+            for _ in given {
+                // give-up 前不应发生（预算 30s）
+            }
+            if t < 10_000 {
+                assert_eq!(adm.in_flight(), 1, "FailCount kick 前/时槽仍被 A 占");
+                assert!(
+                    matches!(adm.pop_ready(t), AdmissionPop::Empty),
+                    "槽被占 ⇒ B 仍不得放行"
+                );
+            }
+        }
+        assert_eq!(kicked, 1, "A 在 FailCount>=50 被踢一次");
+        assert_eq!(adm.in_flight(), 1, "kick 不释放槽");
+        // 继续到 30s give-up
+        let t_gu = 30_000;
+        let mut given = Vec::new();
+        let _ = queue.process(
+            QueueMode::CAPACITY,
+            t_gu,
+            |_qid| None::<u8>,
+            |qid| given.push(qid),
+        );
+        assert_eq!(given, vec![1], "30s 墙钟 give-up 发生");
+        adm.release_slot();
+        assert_eq!(adm.in_flight(), 0);
+        match adm.pop_ready(t_gu) {
+            AdmissionPop::Ready { key, .. } => assert_eq!(key, 20, "槽归还后 FIFO 放行 B"),
+            _ => panic!("释放后 B 必须 Ready"),
+        }
+    }
+
+    /// N4：FIFO 次序 + 未 dispatch 取消（不占槽）+ 守恒式；timeout 上限与断链排空。
+    #[test]
+    fn admission_fifo_cancel_timeout_disconnected_and_conservation() {
+        let cfg = AdmissionConfig {
+            max_in_flight: 2,
+            giveup_budget_ms: 30_000,
+            admission_max_wait_ms: 100,
+        };
+        let mut adm: LoadAdmission<(i32, i32)> = LoadAdmission::new(cfg); // (socket, id)
+        adm.enqueue((1, 100), 0);
+        adm.enqueue((2, 101), 0);
+        adm.enqueue((3, 102), 0);
+        // 取消 socket=2（未 dispatch）
+        let n = adm.cancel_socket(2, |k| k.0);
+        assert_eq!(n, 1);
+        assert_eq!(adm.cancelled_total(), 1);
+        assert_eq!(adm.in_flight(), 0, "取消不占槽");
+        // FIFO：先 socket1 后 socket3
+        match adm.pop_ready(0) {
+            AdmissionPop::Ready { key, wait_ms } => {
+                assert_eq!(key, (1, 100));
+                adm.mark_dispatched(wait_ms);
+            }
+            _ => panic!("FIFO first"),
+        }
+        match adm.pop_ready(0) {
+            AdmissionPop::Ready { key, wait_ms } => {
+                assert_eq!(key, (3, 102));
+                adm.mark_dispatched(wait_ms);
+            }
+            _ => panic!("FIFO second"),
+        }
+        assert!(adm.conservation_ok());
+        // timeout 上限：cap=100ms，队首等待 >=100 ⇒ Timeout
+        adm.enqueue((4, 103), 500);
+        match adm.pop_ready(600) {
+            AdmissionPop::Timeout { key, wait_ms } => {
+                assert_eq!(key, (4, 103));
+                assert_eq!(wait_ms, 100);
+            }
+            _ => panic!("expect timeout"),
+        }
+        assert_eq!(adm.timeout_total(), 1);
+        assert_eq!(adm.failed_total(), 1);
+        // 断链排空
+        adm.enqueue((5, 104), 700);
+        adm.enqueue((6, 105), 700);
+        let drained = adm.drain_disconnected();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(adm.disconnected_kicks_total(), 2);
+        assert_eq!(adm.failed_total(), 3);
+        assert_eq!(adm.queued_current(), 0);
+        assert!(
+            adm.conservation_ok(),
+            "守恒：enqueued = dispatched + cancelled + failed"
+        );
+    }
+
+    /// N5c：in_flight 不超过 N（N=2 时第 3 条必须等）；send_fail 不占槽。
+    #[test]
+    fn admission_never_exceeds_max_in_flight_and_send_fail_takes_no_slot() {
+        let cfg = AdmissionConfig {
+            max_in_flight: 2,
+            giveup_budget_ms: 30_000,
+            admission_max_wait_ms: 0,
+        };
+        let mut adm: LoadAdmission<i32> = LoadAdmission::new(cfg);
+        adm.enqueue(1, 0);
+        adm.enqueue(2, 0);
+        adm.enqueue(3, 0);
+        for _ in 0..2 {
+            match adm.pop_ready(0) {
+                AdmissionPop::Ready { wait_ms, .. } => adm.mark_dispatched(wait_ms),
+                _ => panic!("two slots"),
+            }
+        }
+        assert!(matches!(adm.pop_ready(0), AdmissionPop::Empty));
+        assert_eq!(adm.in_flight(), 2);
+        assert!(adm.in_flight_max() <= 2);
+        adm.release_slot();
+        match adm.pop_ready(0) {
+            AdmissionPop::Ready { key, wait_ms } => {
+                assert_eq!(key, 3);
+                adm.mark_send_fail();
+                let _ = wait_ms;
+            }
+            _ => panic!("third ready after release"),
+        }
+        assert_eq!(adm.in_flight(), 1, "send 失败不取槽");
+        assert_eq!(adm.send_fail_total(), 1);
+        assert_eq!(adm.failed_total(), 1);
+        assert!(adm.conservation_ok());
+    }
+    /// R1（7c 评审 + 1d 勘误 R3-ERRATA-FAILKICK-DEFINITION）：按 r3 实测事件序驱动
+    /// `LoadAdmission` + `QueryQueue` + `OpenProcessor` + `KickBook`（与 lib.rs `run_sim_loop`
+    /// 同序：① admission dispatch ② QueryQueue.process（promoted/given_up）③ opens.process
+    /// （failed_opens）④ KickBook 分类/定色），结果由状态机事件运行得出，不手写数字。
+    ///
+    /// r3 事件序：qid 1..103 立即 take → opened；104/105 在 FailCount kick 拍先 take 后 kick
+    /// （same_tick）；106..317 kick 后应答到达 take 命中（orphan）；318..5000 先 kick（t=10s）
+    /// 后 give-up（t=30s）⇒ abandoned。
+    #[test]
+    fn r3_event_order_kick_before_giveup_reconciles_through_host_state_machines() {
+        const TOTAL: i32 = 5000;
+        const T_OPENS_KICK: i64 = 10_000; // FailCount 50 × 200ms 拍
+        let mut adm: LoadAdmission<i32> = LoadAdmission::new(AdmissionConfig {
+            max_in_flight: TOTAL as usize, // r3 实测无准入背压（T-342 之前）⇒ 5000 同时发出
+            giveup_budget_ms: GIVEUP_BUDGET_MS,
+            admission_max_wait_ms: 0,
+        });
+        for i in 0..TOTAL {
+            adm.enqueue(i, 0);
+        }
+        let mut queue = QueryQueue::new();
+        queue.set_giveup_budget_ms(GIVEUP_BUDGET_MS);
+        let mut opens = OpenProcessor::<i32>::new();
+        let mut book = KickBook::new();
+        let mut loaded: HashMap<i32, u8> = HashMap::new();
+        let mut taken: std::collections::HashSet<i32> = std::collections::HashSet::new();
+        let mut next_qid = 1i32;
+        while let AdmissionPop::Ready {
+            key: _arrival,
+            wait_ms,
+        } = adm.pop_ready(0)
+        {
+            adm.mark_dispatched(wait_ms);
+            let qid = next_qid;
+            next_qid += 1;
+            queue.enqueue(qid, 0);
+            opens.add(qid, qid);
+        }
+        assert_eq!(next_qid, TOTAL + 1, "5000 条全部 dispatch（qid 1..=5000）");
+        // r3 应答可达时点（按观测事件序）：1..=103 立即；104/105 在 kick 拍；106..=317 在 kick
+        // 后一拍；318..=5000 在 30s give-up 前无应答（r3：应答最晚 08:20:18，give-up 08:11–08:12）。
+        let reply_ready = |qid: i32, t: i64| -> bool {
+            match qid {
+                1..=103 => t >= 0,
+                104 | 105 => t >= T_OPENS_KICK,
+                106..=317 => t > T_OPENS_KICK,
+                _ => false,
+            }
+        };
+        let mut entered = 0u32;
+        let mut reply_taken = 0u32;
+        let mut given_up = 0u32;
+        let mut fail_kick = 0u32;
+        let mut first_kick_t: Option<i64> = None;
+        let mut first_giveup_t: Option<i64> = None;
+        for t in (0..=40_000).step_by(200) {
+            // ② QueryQueue.process（容量档排空）
+            let mut given_now = Vec::new();
+            let promoted = queue.process(
+                QueueMode::CAPACITY,
+                t,
+                |qid| {
+                    if reply_ready(qid, t) && taken.insert(qid) {
+                        Some(1u8)
+                    } else {
+                        None
+                    }
+                },
+                |qid| given_now.push(qid),
+            );
+            // 宿主 given_up_now 循环：release_slot + KickBook::on_give_up 定色
+            for qid in given_now {
+                given_up += 1;
+                if first_giveup_t.is_none() {
+                    first_giveup_t = Some(t);
+                }
+                match book.on_give_up(qid, opens.find(qid).is_some()) {
+                    GiveUpAction::AbandonedAfterKick | GiveUpAction::GivenUp => {}
+                }
+                adm.release_slot();
+            }
+            // 宿主 promoted 循环：release_slot + orphan 分支 KickBook::on_orphan_take
+            let mut promoted_this_tick: std::collections::HashSet<i32> =
+                std::collections::HashSet::new();
+            for (qid, v) in promoted {
+                reply_taken += 1;
+                adm.release_slot();
+                promoted_this_tick.insert(qid);
+                if opens.find(qid).is_none() {
+                    assert!(
+                        book.on_orphan_take(qid),
+                        "r3 孤儿应答必须对应先前 FailCount kick（qid={qid}）"
+                    );
+                } else {
+                    loaded.insert(qid, v);
+                }
+            }
+            // ③ opens.process（FailCount>=50 kick）
+            let mut failed_opens = Vec::new();
+            let done = opens.process(
+                t,
+                |qid| loaded.remove(&qid),
+                |_k, qid| failed_opens.push(qid),
+            );
+            entered += done.len() as u32;
+            // ④ 宿主 failed_opens 循环：KickBook::classify_fail_kick（不释放槽）
+            for qid in failed_opens {
+                fail_kick += 1;
+                if first_kick_t.is_none() {
+                    first_kick_t = Some(t);
+                }
+                match book.classify_fail_kick(qid, promoted_this_tick.contains(&qid)) {
+                    KickAction::SameTick
+                    | KickAction::InflightPending
+                    | KickAction::AbandonedAfterGiveUp => {}
+                }
+            }
+        }
+        // r3 保持口径（全部由状态机事件运行得出）
+        assert_eq!(entered, 103, "opened_total=103");
+        assert_eq!(reply_taken, 317, "reply_taken_total=317");
+        assert_eq!(given_up, 4683, "given_up=4683");
+        assert_eq!(fail_kick, 4897, "fail_count_kick=4897");
+        assert_eq!(book.same_tick_total(), 2, "same_tick_kick=2 (qid 104/105)");
+        assert_eq!(book.orphan_total(), 212, "orphan_reply=212 (qid 106..317)");
+        assert_eq!(
+            book.abandoned_total(),
+            4683,
+            "abandoned_fail_kick=4683（kick 先、give-up 后）"
+        );
+        assert_eq!(
+            book.inflight_total(),
+            214,
+            "fail_count_kick_inflight=214（same_tick 2 + orphan 212）"
+        );
+        assert_eq!(
+            reply_taken,
+            entered + book.same_tick_total() as u32 + book.orphan_total() as u32,
+            "I5: reply_taken 317 = opened 103 + same_tick 2 + orphan 212"
+        );
+        assert_eq!(
+            fail_kick,
+            book.inflight_total() as u32 + book.abandoned_total() as u32,
+            "I4: fail_count_kick 4897 = inflight 214 + abandoned 4683"
+        );
+        assert_eq!(book.pending_len(), (0, 0), "挂起集合清空（无泄漏）");
+        assert_eq!(adm.in_flight(), 0, "终态 in_flight=0");
+        assert_eq!(adm.dispatched_total(), 5000);
+        assert_eq!(
+            adm.dispatched_total(),
+            adm.in_flight() as u64 + u64::from(reply_taken) + u64::from(given_up),
+            "I2: dispatched 5000 = in_flight 0 + reply_taken 317 + given_up 4683"
+        );
+        assert!(adm.conservation_ok(), "admission 守恒式成立");
+        assert!(
+            matches!((first_kick_t, first_giveup_t), (Some(k), Some(g)) if k < g),
+            "r3 事件序：kick 先于 give-up（first_kick_t={first_kick_t:?} first_giveup_t={first_giveup_t:?}）"
+        );
+    }
+
+    /// R1 反向序：give-up 先（短预算/扫描延迟）→ 后 FailCount kick ⇒ 同归 abandoned，
+    /// 不进 inflight、集合清空、每 qid 恰归类一次。
+    #[test]
+    fn kickbook_giveup_before_kick_reverse_order_counts_abandoned_once() {
+        let mut book = KickBook::new();
+        // give-up 时 opens 仍在 ⇒ 挂 given_up_qids
+        assert_eq!(book.on_give_up(7, true), GiveUpAction::GivenUp);
+        assert_eq!(book.pending_len(), (0, 1));
+        // 之后 FailCount kick ⇒ 直接 abandoned（不进 inflight）
+        assert_eq!(
+            book.classify_fail_kick(7, false),
+            KickAction::AbandonedAfterGiveUp
+        );
+        assert_eq!(book.kicked_total(), 1);
+        assert_eq!(book.abandoned_total(), 1);
+        assert_eq!(book.inflight_total(), 0);
+        assert_eq!(
+            book.kicked_total(),
+            book.inflight_total() + book.abandoned_total(),
+            "I4 成立"
+        );
+        assert_eq!(book.pending_len(), (0, 0), "集合清空");
+        // opens 已不在 ⇒ 不挂集合（不会再有 kick）
+        assert_eq!(book.on_give_up(8, false), GiveUpAction::GivenUp);
+        assert_eq!(book.pending_len(), (0, 0));
+    }
+
+    /// R1：kick 后 take（孤儿）⇒ kick_inflight 保持、orphan 计、集合清空；同 tick ⇒ same_tick。
+    #[test]
+    fn kickbook_kick_then_take_orphan_and_same_tick_are_inflight() {
+        let mut book = KickBook::new();
+        assert_eq!(
+            book.classify_fail_kick(10, false),
+            KickAction::InflightPending
+        );
+        assert_eq!(book.inflight_total(), 1);
+        assert_eq!(book.pending_len(), (1, 0));
+        assert!(book.on_orphan_take(10), "孤儿应答命中挂起集");
+        assert_eq!(book.orphan_total(), 1);
+        assert_eq!(book.inflight_total(), 1, "kick_inflight 保持");
+        assert_eq!(book.abandoned_total(), 0);
+        assert_eq!(book.pending_len(), (0, 0));
+        // 同 tick：promoted_this_tick true ⇒ SameTick，不挂起
+        assert_eq!(book.classify_fail_kick(11, true), KickAction::SameTick);
+        assert_eq!(book.same_tick_total(), 1);
+        assert_eq!(book.inflight_total(), 2);
+        assert_eq!(book.pending_len(), (0, 0));
+        assert_eq!(
+            book.kicked_total(),
+            book.inflight_total() + book.abandoned_total()
+        );
+    }
+
+    /// R1：kick → give-up 把暂记的 inflight 归位到 abandoned（恰一次、无泄漏）。
+    #[test]
+    fn kickbook_kick_then_giveup_moves_inflight_to_abandoned_once() {
+        let mut book = KickBook::new();
+        assert_eq!(
+            book.classify_fail_kick(9, false),
+            KickAction::InflightPending
+        );
+        assert_eq!(book.kicked_total(), 1);
+        assert_eq!(book.inflight_total(), 1);
+        assert_eq!(book.on_give_up(9, false), GiveUpAction::AbandonedAfterKick);
+        assert_eq!(book.abandoned_total(), 1);
+        assert_eq!(book.inflight_total(), 0);
+        assert_eq!(book.kicked_total(), 1, "恰归类一次");
+        assert_eq!(book.pending_len(), (0, 0));
+        assert_eq!(
+            book.kicked_total(),
+            book.inflight_total() + book.abandoned_total()
+        );
     }
 }
