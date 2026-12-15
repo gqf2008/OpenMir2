@@ -4,14 +4,26 @@
 取日志里**最后一条** `ENTRY_TELEMETRY svc=game-svr ...` 行（项目口径：最后一条 = 终值），
 校验守衡式与字段齐全。缺任一字段/非整数 ⇒ rc=2（fail-closed 并点名）。
 
-守恒式（R3 §3.1）：
+守恒式（R3 §3.1；`fail_count_kick` 分类按 1d 勘误 `R3-ERRATA-FAILKICK-DEFINITION`
+终态配对、事件序无关）：
   I1 load_admission_enqueued_total = queued_current + cancelled_total + failed_total + dispatched_total
   I2 load_admission_dispatched_total = in_flight_current + reply_taken_total + given_up
   I3 load_admission_failed_total = disconnected_kicks_total + send_fail_total + timeout_total
   I4 fail_count_kick = fail_count_kick_inflight + abandoned_fail_kick
   I5 reply_taken_total = opened_total + same_tick_kick + orphan_reply
   I6 opens_added_total = opened_total + fail_count_kick + opens_remaining_current
-退出码：0 = 字段齐且全部守恒成立；1 = 守恒不成立；2 = 无 ENTRY_TELEMETRY / 字段缺 / 用法错。
+
+档位口径（7c R3 / 1d 勘误 §3）：
+  - **容量档**（默认）：I1–I6 全部校验（D 窗口径不变）。
+  - **faithful 档**：判定条件 `load_admission_dispatched_total==0 and loaddb_request_sent>0`
+    （faithful 不进 admission 且不累计 T-342 计数：reply_taken_total/given_up/fail_count_kick 等
+    保持 0）。I2/I5/I6 是容量档恒等式 ⇒ faithful 档跳过（`skipped` 列名），只校验 I1/I3/I4。
+  - **I5/I6 适用前提（容量档正常窗）**：每个 `take_reply==Some` 的提升应答要么进世界
+    （opened_total，= `enter_ok`）、要么同 tick FailCount kick、要么 orphan。边缘异常分支
+    （recog!=1 / 空包 / 非 DBR ident / 落区拒绝 / 进世界失败）只增 reply_taken_total 而
+    不进三分桶 ⇒ I5/I6 会红，属 fail-closed 信号（D 5000 正常路径不触发）。
+
+退出码：0 = 字段齐且适用守恒全部成立；1 = 守恒不成立；2 = 无 ENTRY_TELEMETRY / 字段缺 / 用法错。
 自测：python -I -B tools/botload/parse_entry_telemetry.py --selftest
 """
 from __future__ import annotations
@@ -45,6 +57,20 @@ def parse_line(line: str) -> dict:
         if m:
             out[key] = int(m.group(1))
     return out
+
+
+CAPACITY_ONLY = [
+    "I2_dispatched_eq_inflight_replytaken_givenup",
+    "I5_replytaken_eq_opened_sametick_orphan",
+    "I6_opensadded_eq_opened_failkick_remaining",
+]
+
+
+def mode_of(r: dict) -> str:
+    """判定日志档位：无 admission dispatch 但确有取档请求发出 ⇒ faithful。"""
+    if r["load_admission_dispatched_total"] == 0 and r["loaddb_request_sent"] > 0:
+        return "faithful"
+    return "capacity"
 
 
 def check_invariants(r: dict) -> dict:
@@ -83,8 +109,18 @@ def analyze(text: str) -> tuple[dict, int]:
     if missing:
         return {"missing": missing, "ok": False}, 2
     inv = check_invariants(rec)
-    ok = all(inv.values())
-    return {"fields": rec, "invariants": inv, "ok": ok, "rc": 0 if ok else 1}, (0 if ok else 1)
+    mode = mode_of(rec)
+    skipped = list(CAPACITY_ONLY) if mode == "faithful" else []
+    ok = all(v for k, v in inv.items() if k not in skipped)
+    doc = {
+        "fields": rec,
+        "invariants": inv,
+        "mode": mode,
+        "skipped": skipped,
+        "ok": ok,
+        "rc": 0 if ok else 1,
+    }
+    return doc, (0 if ok else 1)
 
 
 def _good_line(overrides=None) -> str:
@@ -135,6 +171,28 @@ def selftest() -> int:
     doc, rc = analyze(r3)
     checks.append(("r3 reconciliation (orphan 212/same_tick 2/abandoned 4683) rc=0",
                    rc == 0 and doc["ok"]))
+    # faithful 档（7c R3）：无 admission（dispatched=0）但确有请求发出 ⇒ 只查 I1/I3/I4，
+    # 跳 I2/I5/I6（faithful 不喂 T-342 累计），rc=0 且 skipped 列名。
+    faithful = _good_line({
+        "load_admission_enqueued_total": 0, "load_admission_dispatched_total": 0,
+        "loaddb_request_sent": 5000, "reply_taken_total": 0, "given_up": 0,
+        "opens_added_total": 5000, "opened_total": 5000, "enter_ok": 5000,
+        "opens_remaining_current": 0, "fail_count_kick": 0,
+        "fail_count_kick_inflight": 0, "abandoned_fail_kick": 0,
+        "logon_frames_seen": 5000, "enter_attempt": 5000, "loaddb_reply_seen": 5000,
+        "logon_handler_enter": 5000, "logon_handler_exit_total": 5000,
+        "reply_stored": 5000, "reply_consumed": 5000, "reply_matched": 5000,
+        "load_admission_in_flight_max": 0, "load_admission_wait_ms_max": 0,
+        "reply_in_flight_max": 0, "reply_table_max": 0,
+    })
+    doc, rc = analyze(faithful)
+    checks.append(("faithful mode skips I2/I5/I6 rc=0",
+                   rc == 0 and doc["ok"] and doc["mode"] == "faithful"
+                   and len(doc["skipped"]) == 3))
+    # faithful 档仍查 I3：failed 不守恒 ⇒ rc=1
+    doc, rc = analyze(faithful.replace("load_admission_failed_total=0",
+                                       "load_admission_failed_total=1", 1))
+    checks.append(("faithful mode still checks I3 rc=1", rc == 1))
     missing = good.replace(" reply_taken_total=5000", "")
     doc, rc = analyze(missing)
     checks.append(("missing field rc=2 and names it", rc == 2 and doc.get("missing") == ["reply_taken_total"]))
@@ -176,8 +234,10 @@ def main(argv) -> int:
         print("MISSING=" + ",".join(doc["missing"]), file=sys.stderr)
         return rc
     for k, v in doc["invariants"].items():
-        if not v:
+        if not v and k not in doc.get("skipped", []):
             print("INVARIANT_FAIL " + k)
+    if doc.get("skipped"):
+        print("SKIPPED_CAPACITY_ONLY mode=%s %s" % (doc["mode"], ",".join(doc["skipped"])))
     print("parse_entry_telemetry: %s rc=%d" % ("OK" if doc["ok"] else "INVARIANT_MISMATCH", rc))
     return rc
 

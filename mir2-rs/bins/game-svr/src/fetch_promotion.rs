@@ -23,7 +23,7 @@
 //!   ≈12s，短于 DB 串行回包 ~20s（F 窗 wF-02：818 条 distinct 回包到达前被误弃）。忠实档仍按
 //!   `QueryCount >= 60` 计数，逐字不变。
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// `WorldServer.cs:619`：`FailCount >= 50` ⇒ 记失败并踢回（外层 50ms 轮询、内置 200ms 门 ⇒ ≈10s）。
 pub const FAIL_COUNT_LIMIT: u16 = 50;
@@ -369,27 +369,138 @@ impl<K> OpenProcessor<K> {
 // T-342（B-14）：容量档取档请求准入背压（bounded in-flight load admission）
 // ---------------------------------------------------------------------------
 
-/// T-342：FailCount kick 的 opens 侧分类（不进槽守恒；见 R3 §3.1 守恒式）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailKickClass {
-    /// 已 `given_up` 之后才被 FailCount 踢（r3 = 4683）。
-    Abandoned,
-    /// 同 tick 先 take 后 FailCount 踢（qid 104/105 型；r3 = 2）。
-    SameTick,
-    /// 其余 in-flight 时被踢（r3 = 212，与 orphan_reply 对应）。
-    InflightOther,
+/// T-342（1d 勘误 `R3-ERRATA-FAILKICK-DEFINITION`）：FailCount kick 的宿主侧账本。
+///
+/// 分类**按终态配对、事件序无关**：每个 `FailCount kick`（opens 摘除）按其同 qid 查询在
+/// QueryQueue 的最终去向着色：
+/// - **`abandoned_fail_kick`**：查询最终以 give-up 离开（应答从未被 take；r3 实测「先踢后
+///   give-up」4683；若预算更短导致「先 give-up 后踢」同归此类）；
+/// - **`fail_count_kick_inflight`**：查询最终以 `take_reply == Some` 离开
+///   （`same_tick_kick`：同 tick 先 take 后 kick；`orphan_reply`：kick 后应答到达 take 命中
+///   但 opens 已无）。
+///
+/// 宿主接线（lib.rs `run_sim_loop`）：kick 在 `failed_opens` 循环调
+/// [`KickBook::classify_fail_kick`]，give-up 在 `given_up_now` 循环调
+/// [`KickBook::on_give_up`]，孤儿应答在 promoted 循环 orphan 分支调
+/// [`KickBook::on_orphan_take`]。kick 时先暂记 inflight；give-up 定色时从 inflight 归位到
+/// abandoned ⇒ 守恒 `fail_count_kick = fail_count_kick_inflight + abandoned_fail_kick`
+/// 恒成立（含未定色的挂起期间）。每个 qid 恰归类一次，两个集合离开时清空（无泄漏）。
+#[derive(Debug, Default)]
+pub struct KickBook {
+    /// 已 kick、其 QueryQueue 条目尚未离开（等 take_reply / give-up 定色）。
+    kicked_qids: HashSet<i32>,
+    /// 先 give-up 后尚未 kick（逆序场景）：kick 时归 abandoned 并移除。
+    given_up_qids: HashSet<i32>,
+    kicked_total: u64,
+    inflight_total: u64,
+    abandoned_total: u64,
+    same_tick_total: u64,
+    orphan_total: u64,
 }
 
-/// 纯分类函数（host 在 failed_opens 循环里调用）：
-/// `was_given_up` = qid 已在 given_up_qids；`promoted_this_tick` = 本 tick reply_taken 命中过。
-#[must_use]
-pub fn classify_fail_kick(was_given_up: bool, promoted_this_tick: bool) -> FailKickClass {
-    if was_given_up {
-        FailKickClass::Abandoned
-    } else if promoted_this_tick {
-        FailKickClass::SameTick
-    } else {
-        FailKickClass::InflightOther
+/// [`KickBook::classify_fail_kick`] 的宿主动作（决定 `ENTRY_TELEMETRY` 记账）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KickAction {
+    /// 同 tick 先 take 后 kick：`same_tick_kick++` 且计入 `fail_count_kick_inflight`。
+    SameTick,
+    /// 先 kick 后定色（r3 默认序）：暂计入 `fail_count_kick_inflight`，等该 qid 的
+    /// QueryQueue 条目以 take（保持 inflight）或 give-up（归位 abandoned）离开。
+    InflightPending,
+    /// 反向序（先 give-up 后 kick）：直接归 `abandoned_fail_kick`（不进 inflight）。
+    AbandonedAfterGiveUp,
+}
+
+/// [`KickBook::on_give_up`] 的宿主动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GiveUpAction {
+    /// 尚未 kick（或不会再 kick）：若 opens 仍在则记入 `given_up_qids`，等后续 kick 归
+    /// abandoned；否则直接丢弃（不留集合）。
+    GivenUp,
+    /// 该 qid 已被 kick：归 `abandoned_fail_kick` 并从 `fail_count_kick_inflight` 归位。
+    AbandonedAfterKick,
+}
+
+#[allow(dead_code)] // 计数器/集合 getter 供测试与诊断（生产记账走 telemetry action）
+impl KickBook {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// FailCount kick（宿主 `failed_opens` 循环；每次 kick 恰调一次）。
+    pub fn classify_fail_kick(&mut self, qid: i32, promoted_this_tick: bool) -> KickAction {
+        self.kicked_total += 1;
+        if self.given_up_qids.remove(&qid) {
+            self.abandoned_total += 1;
+            KickAction::AbandonedAfterGiveUp
+        } else if promoted_this_tick {
+            self.same_tick_total += 1;
+            self.inflight_total += 1;
+            KickAction::SameTick
+        } else {
+            self.kicked_qids.insert(qid);
+            self.inflight_total += 1;
+            KickAction::InflightPending
+        }
+    }
+
+    /// QueryQueue give-up 离开点（宿主 `given_up_now` 循环；容量档每次 give-up 恰调一次）。
+    /// `opens_present` = 该 qid 仍在 `w.opens`（反向序时它之后还会被 FailCount kick）。
+    pub fn on_give_up(&mut self, qid: i32, opens_present: bool) -> GiveUpAction {
+        if self.kicked_qids.remove(&qid) {
+            self.abandoned_total += 1;
+            self.inflight_total = self.inflight_total.saturating_sub(1);
+            GiveUpAction::AbandonedAfterKick
+        } else {
+            if opens_present {
+                self.given_up_qids.insert(qid);
+            }
+            GiveUpAction::GivenUp
+        }
+    }
+
+    /// promoted take_reply 命中但 `opens.find(qid).is_none()`（孤儿应答分支）：该 qid 若曾
+    /// 被 kick（挂起集成员），其终态为 take ⇒ 保持 `fail_count_kick_inflight` 并清挂起。
+    pub fn on_orphan_take(&mut self, qid: i32) -> bool {
+        self.orphan_total += 1;
+        self.kicked_qids.remove(&qid)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn kicked_total(&self) -> u64 {
+        self.kicked_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn inflight_total(&self) -> u64 {
+        self.inflight_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn abandoned_total(&self) -> u64 {
+        self.abandoned_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn same_tick_total(&self) -> u64 {
+        self.same_tick_total
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn orphan_total(&self) -> u64 {
+        self.orphan_total
+    }
+
+    /// `(kicked_qids, given_up_qids)` 当前长度（无泄漏检查：终态应为 `(0, 0)`）。
+    #[cfg(test)]
+    #[must_use]
+    pub fn pending_len(&self) -> (usize, usize) {
+        (self.kicked_qids.len(), self.given_up_qids.len())
     }
 }
 
@@ -1430,45 +1541,237 @@ mod tests {
         assert_eq!(adm.failed_total(), 1);
         assert!(adm.conservation_ok());
     }
-    /// N4（r3 对账口径）：失败踢分类 + 同 tick/孤儿分列；守恒等式逐条成立。
+    /// R1（7c 评审 + 1d 勘误 R3-ERRATA-FAILKICK-DEFINITION）：按 r3 实测事件序驱动
+    /// `LoadAdmission` + `QueryQueue` + `OpenProcessor` + `KickBook`（与 lib.rs `run_sim_loop`
+    /// 同序：① admission dispatch ② QueryQueue.process（promoted/given_up）③ opens.process
+    /// （failed_opens）④ KickBook 分类/定色），结果由状态机事件运行得出，不手写数字。
+    ///
+    /// r3 事件序：qid 1..103 立即 take → opened；104/105 在 FailCount kick 拍先 take 后 kick
+    /// （same_tick）；106..317 kick 后应答到达 take 命中（orphan）；318..5000 先 kick（t=10s）
+    /// 后 give-up（t=30s）⇒ abandoned。
     #[test]
-    fn fail_kick_classification_and_r3_reconciliation() {
-        // r3：reply_taken 317 = opened 103 + same_tick 2 + orphan_reply 212
-        // fail_count_kick 4897 = orphan 212 + same_tick 2 + abandoned 4683
-        // fail_count_kick_inflight = same_tick 2 + orphan 212 = 214
-        let mut abandoned = 0u32;
-        let mut same_tick = 0u32;
-        let mut inflight_other = 0u32;
-        for _ in 0..4683 {
-            if classify_fail_kick(true, false) == FailKickClass::Abandoned {
-                abandoned += 1;
+    fn r3_event_order_kick_before_giveup_reconciles_through_host_state_machines() {
+        const TOTAL: i32 = 5000;
+        const T_OPENS_KICK: i64 = 10_000; // FailCount 50 × 200ms 拍
+        let mut adm: LoadAdmission<i32> = LoadAdmission::new(AdmissionConfig {
+            max_in_flight: TOTAL as usize, // r3 实测无准入背压（T-342 之前）⇒ 5000 同时发出
+            giveup_budget_ms: GIVEUP_BUDGET_MS,
+            admission_max_wait_ms: 0,
+        });
+        for i in 0..TOTAL {
+            adm.enqueue(i, 0);
+        }
+        let mut queue = QueryQueue::new();
+        queue.set_giveup_budget_ms(GIVEUP_BUDGET_MS);
+        let mut opens = OpenProcessor::<i32>::new();
+        let mut book = KickBook::new();
+        let mut loaded: HashMap<i32, u8> = HashMap::new();
+        let mut taken: std::collections::HashSet<i32> = std::collections::HashSet::new();
+        let mut next_qid = 1i32;
+        while let AdmissionPop::Ready {
+            key: _arrival,
+            wait_ms,
+        } = adm.pop_ready(0)
+        {
+            adm.mark_dispatched(wait_ms);
+            let qid = next_qid;
+            next_qid += 1;
+            queue.enqueue(qid, 0);
+            opens.add(qid, qid);
+        }
+        assert_eq!(next_qid, TOTAL + 1, "5000 条全部 dispatch（qid 1..=5000）");
+        // r3 应答可达时点（按观测事件序）：1..=103 立即；104/105 在 kick 拍；106..=317 在 kick
+        // 后一拍；318..=5000 在 30s give-up 前无应答（r3：应答最晚 08:20:18，give-up 08:11–08:12）。
+        let reply_ready = |qid: i32, t: i64| -> bool {
+            match qid {
+                1..=103 => t >= 0,
+                104 | 105 => t >= T_OPENS_KICK,
+                106..=317 => t > T_OPENS_KICK,
+                _ => false,
+            }
+        };
+        let mut entered = 0u32;
+        let mut reply_taken = 0u32;
+        let mut given_up = 0u32;
+        let mut fail_kick = 0u32;
+        let mut first_kick_t: Option<i64> = None;
+        let mut first_giveup_t: Option<i64> = None;
+        for t in (0..=40_000).step_by(200) {
+            // ② QueryQueue.process（容量档排空）
+            let mut given_now = Vec::new();
+            let promoted = queue.process(
+                QueueMode::CAPACITY,
+                t,
+                |qid| {
+                    if reply_ready(qid, t) && taken.insert(qid) {
+                        Some(1u8)
+                    } else {
+                        None
+                    }
+                },
+                |qid| given_now.push(qid),
+            );
+            // 宿主 given_up_now 循环：release_slot + KickBook::on_give_up 定色
+            for qid in given_now {
+                given_up += 1;
+                if first_giveup_t.is_none() {
+                    first_giveup_t = Some(t);
+                }
+                match book.on_give_up(qid, opens.find(qid).is_some()) {
+                    GiveUpAction::AbandonedAfterKick | GiveUpAction::GivenUp => {}
+                }
+                adm.release_slot();
+            }
+            // 宿主 promoted 循环：release_slot + orphan 分支 KickBook::on_orphan_take
+            let mut promoted_this_tick: std::collections::HashSet<i32> =
+                std::collections::HashSet::new();
+            for (qid, v) in promoted {
+                reply_taken += 1;
+                adm.release_slot();
+                promoted_this_tick.insert(qid);
+                if opens.find(qid).is_none() {
+                    assert!(
+                        book.on_orphan_take(qid),
+                        "r3 孤儿应答必须对应先前 FailCount kick（qid={qid}）"
+                    );
+                } else {
+                    loaded.insert(qid, v);
+                }
+            }
+            // ③ opens.process（FailCount>=50 kick）
+            let mut failed_opens = Vec::new();
+            let done = opens.process(
+                t,
+                |qid| loaded.remove(&qid),
+                |_k, qid| failed_opens.push(qid),
+            );
+            entered += done.len() as u32;
+            // ④ 宿主 failed_opens 循环：KickBook::classify_fail_kick（不释放槽）
+            for qid in failed_opens {
+                fail_kick += 1;
+                if first_kick_t.is_none() {
+                    first_kick_t = Some(t);
+                }
+                match book.classify_fail_kick(qid, promoted_this_tick.contains(&qid)) {
+                    KickAction::SameTick
+                    | KickAction::InflightPending
+                    | KickAction::AbandonedAfterGiveUp => {}
+                }
             }
         }
-        for _ in 0..2 {
-            if classify_fail_kick(false, true) == FailKickClass::SameTick {
-                same_tick += 1;
-            }
-        }
-        for _ in 0..212 {
-            if classify_fail_kick(false, false) == FailKickClass::InflightOther {
-                inflight_other += 1;
-            }
-        }
-        let reply_taken = 317u32;
-        let opened = 103u32;
-        let orphan_reply = inflight_other; // orphan 在 promoted 分支计（opens 已被摘）
+        // r3 保持口径（全部由状态机事件运行得出）
+        assert_eq!(entered, 103, "opened_total=103");
+        assert_eq!(reply_taken, 317, "reply_taken_total=317");
+        assert_eq!(given_up, 4683, "given_up=4683");
+        assert_eq!(fail_kick, 4897, "fail_count_kick=4897");
+        assert_eq!(book.same_tick_total(), 2, "same_tick_kick=2 (qid 104/105)");
+        assert_eq!(book.orphan_total(), 212, "orphan_reply=212 (qid 106..317)");
+        assert_eq!(
+            book.abandoned_total(),
+            4683,
+            "abandoned_fail_kick=4683（kick 先、give-up 后）"
+        );
+        assert_eq!(
+            book.inflight_total(),
+            214,
+            "fail_count_kick_inflight=214（same_tick 2 + orphan 212）"
+        );
         assert_eq!(
             reply_taken,
-            opened + same_tick + orphan_reply,
-            "reply_taken 317=103+2+212"
+            entered + book.same_tick_total() as u32 + book.orphan_total() as u32,
+            "I5: reply_taken 317 = opened 103 + same_tick 2 + orphan 212"
         );
-        let fail_kick = abandoned + same_tick + inflight_other;
-        assert_eq!(fail_kick, 4897, "fail_count_kick 4897");
         assert_eq!(
-            inflight_other + same_tick,
-            214,
-            "fail_count_kick_inflight 214"
+            fail_kick,
+            book.inflight_total() as u32 + book.abandoned_total() as u32,
+            "I4: fail_count_kick 4897 = inflight 214 + abandoned 4683"
         );
-        assert_eq!(fail_kick, abandoned + same_tick + orphan_reply);
+        assert_eq!(book.pending_len(), (0, 0), "挂起集合清空（无泄漏）");
+        assert_eq!(adm.in_flight(), 0, "终态 in_flight=0");
+        assert_eq!(adm.dispatched_total(), 5000);
+        assert_eq!(
+            adm.dispatched_total(),
+            adm.in_flight() as u64 + u64::from(reply_taken) + u64::from(given_up),
+            "I2: dispatched 5000 = in_flight 0 + reply_taken 317 + given_up 4683"
+        );
+        assert!(adm.conservation_ok(), "admission 守恒式成立");
+        assert!(
+            matches!((first_kick_t, first_giveup_t), (Some(k), Some(g)) if k < g),
+            "r3 事件序：kick 先于 give-up（first_kick_t={first_kick_t:?} first_giveup_t={first_giveup_t:?}）"
+        );
+    }
+
+    /// R1 反向序：give-up 先（短预算/扫描延迟）→ 后 FailCount kick ⇒ 同归 abandoned，
+    /// 不进 inflight、集合清空、每 qid 恰归类一次。
+    #[test]
+    fn kickbook_giveup_before_kick_reverse_order_counts_abandoned_once() {
+        let mut book = KickBook::new();
+        // give-up 时 opens 仍在 ⇒ 挂 given_up_qids
+        assert_eq!(book.on_give_up(7, true), GiveUpAction::GivenUp);
+        assert_eq!(book.pending_len(), (0, 1));
+        // 之后 FailCount kick ⇒ 直接 abandoned（不进 inflight）
+        assert_eq!(
+            book.classify_fail_kick(7, false),
+            KickAction::AbandonedAfterGiveUp
+        );
+        assert_eq!(book.kicked_total(), 1);
+        assert_eq!(book.abandoned_total(), 1);
+        assert_eq!(book.inflight_total(), 0);
+        assert_eq!(
+            book.kicked_total(),
+            book.inflight_total() + book.abandoned_total(),
+            "I4 成立"
+        );
+        assert_eq!(book.pending_len(), (0, 0), "集合清空");
+        // opens 已不在 ⇒ 不挂集合（不会再有 kick）
+        assert_eq!(book.on_give_up(8, false), GiveUpAction::GivenUp);
+        assert_eq!(book.pending_len(), (0, 0));
+    }
+
+    /// R1：kick 后 take（孤儿）⇒ kick_inflight 保持、orphan 计、集合清空；同 tick ⇒ same_tick。
+    #[test]
+    fn kickbook_kick_then_take_orphan_and_same_tick_are_inflight() {
+        let mut book = KickBook::new();
+        assert_eq!(
+            book.classify_fail_kick(10, false),
+            KickAction::InflightPending
+        );
+        assert_eq!(book.inflight_total(), 1);
+        assert_eq!(book.pending_len(), (1, 0));
+        assert!(book.on_orphan_take(10), "孤儿应答命中挂起集");
+        assert_eq!(book.orphan_total(), 1);
+        assert_eq!(book.inflight_total(), 1, "kick_inflight 保持");
+        assert_eq!(book.abandoned_total(), 0);
+        assert_eq!(book.pending_len(), (0, 0));
+        // 同 tick：promoted_this_tick true ⇒ SameTick，不挂起
+        assert_eq!(book.classify_fail_kick(11, true), KickAction::SameTick);
+        assert_eq!(book.same_tick_total(), 1);
+        assert_eq!(book.inflight_total(), 2);
+        assert_eq!(book.pending_len(), (0, 0));
+        assert_eq!(
+            book.kicked_total(),
+            book.inflight_total() + book.abandoned_total()
+        );
+    }
+
+    /// R1：kick → give-up 把暂记的 inflight 归位到 abandoned（恰一次、无泄漏）。
+    #[test]
+    fn kickbook_kick_then_giveup_moves_inflight_to_abandoned_once() {
+        let mut book = KickBook::new();
+        assert_eq!(
+            book.classify_fail_kick(9, false),
+            KickAction::InflightPending
+        );
+        assert_eq!(book.kicked_total(), 1);
+        assert_eq!(book.inflight_total(), 1);
+        assert_eq!(book.on_give_up(9, false), GiveUpAction::AbandonedAfterKick);
+        assert_eq!(book.abandoned_total(), 1);
+        assert_eq!(book.inflight_total(), 0);
+        assert_eq!(book.kicked_total(), 1, "恰归类一次");
+        assert_eq!(book.pending_len(), (0, 0));
+        assert_eq!(
+            book.kicked_total(),
+            book.inflight_total() + book.abandoned_total()
+        );
     }
 }

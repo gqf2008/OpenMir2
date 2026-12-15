@@ -4170,7 +4170,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
         admission: fetch_promotion::LoadAdmission::new(fetch_promotion::AdmissionConfig::for_mode(
             fetch_promotion_mode(),
         )),
-        given_up_qids: std::collections::HashSet::new(),
+        kick_book: fetch_promotion::KickBook::new(),
         opens: fetch_promotion::OpenProcessor::new(),
         loaded: std::collections::HashMap::new(),
         save_outstanding: Vec::new(),
@@ -5968,8 +5968,9 @@ struct DbWiring {
     query_queue: fetch_promotion::QueryQueue,
     /// T-342 容量档取档请求准入背压（bounded in-flight admission FIFO + 槽状态机）。
     admission: fetch_promotion::LoadAdmission<load::LoadDbInfo>,
-    /// T-342：已 given_up 的 qid 集合（用于 `abandoned_fail_kick` 分类；kick 后移除）。
-    given_up_qids: std::collections::HashSet<i32>,
+    /// T-342：FailCount kick / give-up / 孤儿应答的终态配对账本（1d 勘误
+    /// `R3-ERRATA-FAILKICK-DEFINITION`；事件序无关，集合离开时清空）。
+    kick_book: fetch_promotion::KickBook,
     /// oracle `LoadPlayList` 的取档半边（`WorldServer.cs:495-513`）：`QueryId → FailCount`，
     /// 键 = 原 `outstanding` 元组的宿主字段集（回复到达 / 判失败 / 开人时用）。
     opens: fetch_promotion::OpenProcessor<PendingOpenKey>,
@@ -6121,13 +6122,11 @@ fn drive_load_admission_with(
                 }
             }
             fetch_promotion::AdmissionPop::Timeout { key: info, wait_ms } => {
-                telemetry::record_load_admission_timeout();
                 if wait_ms > 0 {
                     telemetry::record_load_admission_wait_ms_max(wait_ms);
                 }
-                if let Some(line) =
-                    telemetry::record_logon_no_request(telemetry::LogonNoRequest::AdmissionTimeout)
-                {
+                // T-342 R2：单次记账（failed/timeout + logon_no_request[admission_timeout] 一次）
+                if let Some(line) = telemetry::record_load_admission_timeout() {
                     glog!("INF", "{}", line);
                 }
                 glog!(
@@ -48978,25 +48977,42 @@ impl HostLoop {
                     )
                 };
                 for qid in given_up_now {
-                    telemetry::record_given_up();
                     if !queue_mode.is_faithful() {
+                        telemetry::record_given_up();
+                        // T-342（1d 勘误）：终态配对——该 qid 若已被 FailCount kick（r3 默认序
+                        // 先踢后 give-up）⇒ 归 abandoned 并从 kick_inflight 归位；否则若 opens
+                        // 仍在则挂起等后续 kick（反向序）。
+                        let opens_present = w.opens.find(qid).is_some();
+                        match w.kick_book.on_give_up(qid, opens_present) {
+                            fetch_promotion::GiveUpAction::AbandonedAfterKick => {
+                                telemetry::record_abandoned_fail_kick_after_kick();
+                            }
+                            fetch_promotion::GiveUpAction::GivenUp => {}
+                        }
                         // 槽释放单点①：QueryQueue given_up 离开 ⇒ 单次归还
                         w.admission.release_slot();
                         telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
                     }
-                    w.given_up_qids.insert(qid);
                     glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}");
                 }
                 let mut promoted_qids_this_tick: std::collections::HashSet<i32> =
                     std::collections::HashSet::new();
                 for (qid, reply) in promoted {
-                    telemetry::record_reply_taken_total();
                     if !queue_mode.is_faithful() {
+                        telemetry::record_reply_taken_total();
                         // 槽释放单点②：take_reply==Some（含同 tick/孤儿应答）⇒ 单次归还
                         w.admission.release_slot();
                         telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
                     }
                     promoted_qids_this_tick.insert(qid);
+                    // T-342：孤儿应答 = take_reply==Some 且 `opens.find(qid).is_none()`（未落
+                    // 同 tick FailCount 分支——同 tick 时 opens 仍在，kick 在下方 opens.process 才
+                    // 发生）。终态配对：先 kick 后 take 的孤儿 ⇒ kick_inflight 保持并清挂起集；
+                    // 放在包体过滤之前，任何 promoted 命中都能释放挂起集（不因空包/recog 泄漏）。
+                    if !queue_mode.is_faithful() && w.opens.find(qid).is_none() {
+                        let _ = w.kick_book.on_orphan_take(qid);
+                        telemetry::record_orphan_reply();
+                    }
                     // **匹配到等待者**（取档循环 take 命中）：`reply_matched` 与 `reply_consumed`
                     // 一起把「fed 了但没到 attempt」切干净（卡 `openmir2-entry-gap-buckets`）。
                     telemetry::record_reply_matched();
@@ -49031,8 +49047,7 @@ impl HostLoop {
                         }
                         if w.opens.find(qid).is_none() {
                             // 人已判失败/已断线/从未登记：oracle 照样塞表（queryId 不复用，观察不到）；
-                            // 这里不塞以免无界滞留，并留一行诊断。
-                            telemetry::record_orphan_reply();
+                            // 这里不塞以免无界滞留，并留一行诊断（orphan 计数已在上方统一记）。
                             glog!(
                                 "WRN",
                                 "取档应答孤儿（无待开人）queryId={qid} Ident={ident} Recog={recog} ⇒ 丢弃"
@@ -49093,23 +49108,24 @@ impl HostLoop {
                     // 不复制 oracle 的 `LoadPlayDataMap` 泄漏（`WorldServer.cs:501` 判失败后不再
                     // `GetPlayData`，已提升的包永远留在表里）：连同已到数据一起清掉（T-340 旁注）。
                     w.loaded.remove(&qid);
-                    // T-342：FailCount kick 是 opens 侧事件（**不释放槽**）；按是否已 give_up /
-                    // 同 tick 已 take 分类计数。
-                    telemetry::record_fail_count_kick();
-                    let was_given_up = w.given_up_qids.remove(&qid);
-                    match fetch_promotion::classify_fail_kick(
-                        was_given_up,
-                        promoted_qids_this_tick.contains(&qid),
-                    ) {
-                        fetch_promotion::FailKickClass::Abandoned => {
-                            telemetry::record_abandoned_fail_kick()
-                        }
-                        fetch_promotion::FailKickClass::SameTick => {
-                            telemetry::record_fail_count_kick_inflight();
-                            telemetry::record_same_tick_kick();
-                        }
-                        fetch_promotion::FailKickClass::InflightOther => {
-                            telemetry::record_fail_count_kick_inflight();
+                    // T-342：FailCount kick 是 opens 侧事件（**不释放槽**）；按该 qid 查询的
+                    // 最终去向（终态配对，1d 勘误）着色：kick 时暂记 inflight，give-up/take 定色。
+                    if !queue_mode.is_faithful() {
+                        telemetry::record_fail_count_kick();
+                        match w
+                            .kick_book
+                            .classify_fail_kick(qid, promoted_qids_this_tick.contains(&qid))
+                        {
+                            fetch_promotion::KickAction::SameTick => {
+                                telemetry::record_fail_count_kick_inflight();
+                                telemetry::record_same_tick_kick();
+                            }
+                            fetch_promotion::KickAction::InflightPending => {
+                                telemetry::record_fail_count_kick_inflight();
+                            }
+                            fetch_promotion::KickAction::AbandonedAfterGiveUp => {
+                                telemetry::record_abandoned_fail_kick();
+                            }
                         }
                     }
                     glog!("WRN", "获取玩家数据[{}]失败. queryId={qid}", key.chr_name);
@@ -73325,7 +73341,7 @@ break
             admission: fetch_promotion::LoadAdmission::new(
                 fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
             ),
-            given_up_qids: std::collections::HashSet::new(),
+            kick_book: fetch_promotion::KickBook::new(),
             opens: fetch_promotion::OpenProcessor::new(),
             loaded: std::collections::HashMap::new(),
             save_outstanding: Vec::new(),
@@ -73441,7 +73457,7 @@ break
             admission: fetch_promotion::LoadAdmission::new(
                 fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
             ),
-            given_up_qids: std::collections::HashSet::new(),
+            kick_book: fetch_promotion::KickBook::new(),
             opens: fetch_promotion::OpenProcessor::new(),
             loaded: std::collections::HashMap::new(),
             save_outstanding: Vec::new(),
@@ -73649,7 +73665,7 @@ break
                 admission: fetch_promotion::LoadAdmission::new(
                     fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
                 ),
-                given_up_qids: std::collections::HashSet::new(),
+                kick_book: fetch_promotion::KickBook::new(),
                 opens: fetch_promotion::OpenProcessor::new(),
                 loaded: std::collections::HashMap::new(),
                 save_outstanding: Vec::new(),
@@ -86944,7 +86960,7 @@ SendRefMsgRange=15
                 admission: fetch_promotion::LoadAdmission::new(
                     fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
                 ),
-                given_up_qids: std::collections::HashSet::new(),
+                kick_book: fetch_promotion::KickBook::new(),
                 opens: fetch_promotion::OpenProcessor::new(),
                 loaded: std::collections::HashMap::new(),
                 save_outstanding: Vec::new(),
@@ -150872,6 +150888,224 @@ mod entry_telemetry_wiring {
         assert!(
             window(SRC, j.saturating_sub(800), 900).contains(&needle),
             "reply_matched 必须在取档循环里"
+        );
+    }
+
+    /// T-342（B-14）宿主 admission 接线静态牙（1d 评审红因：N1–N7 只打纯状态机，不经
+    /// lib.rs 三段接线；7c R1 终态配对记账）。口径：`SRC` 取 `lib.rs` 生产段（`mod tests {`
+    /// 之前），`fetch_promotion.rs` 同法取生产段。
+    ///
+    /// ① `w.admission.release_slot(` 生产恰 2 处，分落 `given_up_now` 与 `promoted` 两循环窗口，
+    ///    `failed_opens`（FailCount kick）窗口 0 处；两处均在 `!queue_mode.is_faithful()` 守卫内；
+    /// ② 取档 drain 闭包里 faithful 早退在 `w.admission.enqueue(` 之前（faithful 不进 admission）；
+    /// ③ `classify_fail_kick(` 生产恰 1 处且在 `failed_opens` 循环内（三动作记账齐全）；
+    /// ④ `KickBook` 清理成对：`given_up_qids.insert/remove` 各 1 处；`kicked_qids.insert` 1 处、
+    ///    `remove` 2 处（give-up 定色 + 孤儿 take 清理）；
+    /// ⑤ `dispatch_load_request` 唯一且含唯一 `dbclient::load_human_rcd_request` 调用。
+    /// 变异（删 release_slot / 挪进 failed_opens / 删 faithful 早退 / 删 classify 调用）⇒ 红。
+    #[test]
+    fn admission_host_wiring_release_slot_faithful_kickbook_and_dispatch() {
+        fn prod_of(src: &'static str) -> &'static str {
+            match src.find("\nmod tests {") {
+                Some(i) => &src[..i],
+                None => src,
+            }
+        }
+        let prod = prod_of(SRC);
+        let fp = prod_of(include_str!("fetch_promotion.rs"));
+
+        // ① release_slot：生产恰 2 处，分落 given_up_now / promoted 两循环；failed_opens 0 处。
+        let release = format!("w.admission.{}();", "release_slot");
+        assert_eq!(
+            prod.matches(&release).count(),
+            2,
+            "release_slot 生产必须恰 2 处（given_up_now + promoted）"
+        );
+        let g0 = prod
+            .find("for qid in given_up_now {")
+            .expect("given_up_now 循环");
+        let g1 = prod
+            .find("let mut promoted_qids_this_tick")
+            .expect("given_up_now 循环结束");
+        let p0 = prod
+            .find("for (qid, reply) in promoted {")
+            .expect("promoted 循环");
+        let p1 = prod
+            .find("for (key, qid) in failed_opens {")
+            .expect("failed_opens 循环");
+        let f1 = prod
+            .find("// T-342：opens 剩余 gauge")
+            .expect("failed_opens 循环结束");
+        assert!(g0 < g1 && g1 <= p0 && p0 < p1 && p1 < f1, "循环锚点顺序");
+        let given_up_loop = &prod[g0..g1];
+        let promoted_loop = &prod[p0..p1];
+        let failed_loop = &prod[p1..f1];
+        assert_eq!(
+            given_up_loop.matches(&release).count(),
+            1,
+            "release_slot 单点①必须在 given_up_now 循环内"
+        );
+        assert_eq!(
+            promoted_loop.matches(&release).count(),
+            1,
+            "release_slot 单点②必须在 promoted 循环内"
+        );
+        assert_eq!(
+            failed_loop.matches(&release).count(),
+            0,
+            "FailCount kick 循环不得释放槽（kick 不归还槽）"
+        );
+        fn brace_block(s: &str, open: usize) -> &str {
+            let bytes = s.as_bytes();
+            let mut depth = 0i32;
+            for (i, &b) in bytes.iter().enumerate().skip(open) {
+                match b {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &s[open..=i];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("unclosed brace at {open}");
+        }
+        for (name, seg) in [("given_up_now", given_up_loop), ("promoted", promoted_loop)] {
+            let guard = seg
+                .find("if !queue_mode.is_faithful() {")
+                .expect("!faithful 守卫");
+            let open = guard + seg[guard..].find('{').expect("guard {");
+            assert!(
+                brace_block(seg, open).contains(&release),
+                "{name}：release_slot 必须在 !faithful 守卫块内"
+            );
+        }
+        // R3：faithful 不喂 T-342 累计（reply_taken/given_up/fail_count_kick 均在 !faithful 守卫内）
+        for needle in ["record_reply_taken_total(", "record_given_up("] {
+            let seg = if needle == "record_given_up(" {
+                given_up_loop
+            } else {
+                promoted_loop
+            };
+            let guard = seg.find("if !queue_mode.is_faithful() {").expect("守卫");
+            let open = guard + seg[guard..].find('{').expect("guard {");
+            assert!(
+                brace_block(seg, open).contains(needle),
+                "{needle} 必须在 !faithful 守卫块内（faithful 不喂容量档累计）"
+            );
+        }
+        let fguard = failed_loop
+            .find("if !queue_mode.is_faithful() {")
+            .expect("failed_opens !faithful 守卫");
+        let fopen = fguard + failed_loop[fguard..].find('{').expect("guard {");
+        assert!(
+            brace_block(failed_loop, fopen).contains("telemetry::record_fail_count_kick();"),
+            "record_fail_count_kick 必须在 !faithful 守卫块内"
+        );
+
+        // ② faithful 早退在 capacity enqueue 之前（drain 闭包）
+        let d0 = prod
+            .find("engine.drain_read_storage(|info| {")
+            .expect("取档 drain 闭包");
+        let d1 = prod
+            .find("None => engine.drain_read_storage(|_| {")
+            .expect("drain None 臂");
+        let drain = &prod[d0..d1];
+        let faith = drain
+            .find("if fetch_promotion_mode().is_faithful() {")
+            .expect("faithful 早退分支");
+        let ret = drain
+            .find("return dispatch_load_request(w, info);")
+            .expect("faithful 早退返回");
+        let enq = drain
+            .find("w.admission.enqueue(")
+            .expect("容量档 admission 入队");
+        assert!(faith < ret && ret < enq, "faithful 早退必须在 enqueue 之前");
+        let close = ret + drain[ret..].find('}').expect("faithful 分支闭合");
+        assert!(
+            close < enq,
+            "enqueue 必须在 faithful 分支之外（faithful 不进 admission）"
+        );
+        assert!(
+            !drain[faith..close].contains("w.admission."),
+            "faithful 分支不得触碰 admission"
+        );
+        assert!(
+            drain[enq..].contains("load::QueryDispatch::Deferred"),
+            "容量档入队后必须返回 Deferred"
+        );
+
+        // ③ classify_fail_kick：生产恰 1 处且在 failed_opens 循环内；三动作 + on_kick 记账齐全
+        let kick = format!("{}(", "classify_fail_kick");
+        assert_eq!(
+            prod.matches(&kick).count(),
+            1,
+            "classify_fail_kick 生产必须恰 1 处"
+        );
+        assert!(
+            failed_loop.contains(&kick),
+            "classify_fail_kick 必须在 failed_opens 循环内"
+        );
+        assert!(!given_up_loop.contains(&kick) && !promoted_loop.contains(&kick));
+        for arm in [
+            "KickAction::AbandonedAfterGiveUp",
+            "KickAction::SameTick",
+            "KickAction::InflightPending",
+        ] {
+            assert!(failed_loop.contains(arm), "failed_opens 循环缺记账臂 {arm}");
+        }
+        assert_eq!(
+            prod.matches("w.kick_book.on_give_up(").count(),
+            1,
+            "on_give_up 生产恰 1 处"
+        );
+        assert!(
+            given_up_loop.contains("w.kick_book.on_give_up("),
+            "on_give_up 必须在 given_up_now 循环内"
+        );
+        assert_eq!(
+            prod.matches("w.kick_book.on_orphan_take(").count(),
+            1,
+            "on_orphan_take 生产恰 1 处"
+        );
+
+        // ④ KickBook 集合清理成对（防悬挂泄漏）：given_up_qids insert/remove 各 1；kicked_qids
+        //    insert 1 / remove 2（on_give_up 定色 + on_orphan_take 清理）
+        let kb = fp.find("impl KickBook {").expect("KickBook impl");
+        let kb_end = fp[kb..].find("\n#[cfg(test)]").map_or(fp.len(), |k| kb + k);
+        let book = &fp[kb..kb_end];
+        for (call, want) in [
+            ("self.given_up_qids.insert(", 1usize),
+            ("self.given_up_qids.remove(", 1usize),
+            ("self.kicked_qids.insert(", 1usize),
+            ("self.kicked_qids.remove(", 2usize),
+        ] {
+            assert_eq!(
+                book.matches(call).count(),
+                want,
+                "KickBook 生产段 {call} 必须恰 {want} 处（成对清理）"
+            );
+        }
+
+        // ⑤ 唯一 dispatch helper：dbclient::load_human_rcd_request 构造恰 1 处且在函数体内
+        let h = prod
+            .find("fn dispatch_load_request(")
+            .expect("唯一 dispatch helper");
+        let h_end = prod[h + 1..]
+            .find("\nfn ")
+            .map_or(prod.len(), |k| h + 1 + k);
+        let helper = &prod[h..h_end];
+        let send = format!("dbclient::{}(", "load_human_rcd_request");
+        assert_eq!(
+            prod.matches(&send).count(),
+            1,
+            "dbclient::load_human_rcd_request 构造生产必须恰 1 处"
+        );
+        assert!(
+            helper.contains(&send),
+            "取档请求构造必须在 dispatch_load_request 内"
         );
     }
 

@@ -457,7 +457,6 @@ pub fn record_logon_no_request(bucket: LogonNoRequest) -> Option<String> {
         LogonNoRequest::SendFail => bump(&LOGON_NO_REQUEST_SEND_FAIL),
         LogonNoRequest::ZeroSession => bump(&LOGON_NO_REQUEST_ZERO_SESSION),
         LogonNoRequest::Requeue => bump(&LOGON_NO_REQUEST_REQUEUE),
-        LogonNoRequest::AdmissionTimeout => bump(&LOGON_NO_REQUEST_ADMISSION_TIMEOUT),
     }
 }
 
@@ -472,8 +471,6 @@ pub enum LogonNoRequest {
     ZeroSession,
     /// 角色数据保存中 ⇒ 重排队。
     Requeue,
-    /// T-342：admission 队首等待超过可选 `MIR2_FETCH_ADMISSION_MAX_WAIT_MS`（默认 0 不发生）。
-    AdmissionTimeout,
 }
 
 /// 应答签名/长度校验不过 +1；整百 ⇒ 返回一行汇总。
@@ -883,9 +880,11 @@ pub static ORPHAN_REPLY: AtomicU64 = AtomicU64::new(0);
 pub static SAME_TICK_KICK: AtomicU64 = AtomicU64::new(0);
 /// `OpenProcessor.process` 的 `FailCount>=50` 踢累计（opens 侧事件，不进槽守恒）。
 pub static FAIL_COUNT_KICK: AtomicU64 = AtomicU64::new(0);
-/// 其中：踢时槽仍 in-flight 或已 Promoted（= orphan_reply + same_tick_kick）。
+/// 其中：被 kick 且该 qid 查询最终以 `take_reply == Some` 离开 QueryQueue
+/// （= orphan_reply + same_tick_kick；终态配对、事件序无关）。
 pub static FAIL_COUNT_KICK_INFLIGHT: AtomicU64 = AtomicU64::new(0);
-/// 其中：已 given_up 之后才被 FailCount 踢。
+/// 其中：被 kick 且该 qid 查询最终以 give-up 离开 QueryQueue（应答从未被 take；
+/// 先踢后 give-up 或先 give-up 后踢均归此类）。
 pub static ABANDONED_FAIL_KICK: AtomicU64 = AtomicU64::new(0);
 /// 应答在飞量（stored−consumed）历史峰值。
 pub static REPLY_IN_FLIGHT_MAX: AtomicU64 = AtomicU64::new(0);
@@ -945,10 +944,14 @@ pub fn record_load_admission_send_fail() {
     LOAD_ADMISSION_SEND_FAIL_TOTAL.fetch_add(1, Relaxed);
 }
 
-pub fn record_load_admission_timeout() {
+/// admission 超时失败：failed + timeout 计数，并经 `bump` 对
+/// `logon_no_request[admission_timeout]` **恰好 bump 一次**（整百返回汇总行）。
+/// 唯一记账点：调用方不得再调 `record_logon_no_request` 重复计。
+#[must_use]
+pub fn record_load_admission_timeout() -> Option<String> {
     LOAD_ADMISSION_FAILED_TOTAL.fetch_add(1, Relaxed);
     LOAD_ADMISSION_TIMEOUT_TOTAL.fetch_add(1, Relaxed);
-    LOGON_NO_REQUEST_ADMISSION_TIMEOUT.fetch_add(1, Relaxed);
+    bump(&LOGON_NO_REQUEST_ADMISSION_TIMEOUT)
 }
 
 pub fn record_load_admission_in_flight(current: u64) {
@@ -984,8 +987,22 @@ pub fn record_fail_count_kick_inflight() {
     FAIL_COUNT_KICK_INFLIGHT.fetch_add(1, Relaxed);
 }
 
+/// 反向序（先 give-up 后 kick）：该 kick 直接归 abandoned（kick 时未暂记 inflight）。
 pub fn record_abandoned_fail_kick() {
     ABANDONED_FAIL_KICK.fetch_add(1, Relaxed);
+}
+
+/// 默认 r3 序（先 kick 后 give-up）：归 abandoned 并从 `fail_count_kick_inflight` 归位
+/// （守恒 `fail_count_kick = inflight + abandoned` 恒成立）。
+pub fn record_abandoned_fail_kick_after_kick() {
+    ABANDONED_FAIL_KICK.fetch_add(1, Relaxed);
+    let mut cur = FAIL_COUNT_KICK_INFLIGHT.load(Relaxed);
+    while cur > 0 {
+        match FAIL_COUNT_KICK_INFLIGHT.compare_exchange(cur, cur - 1, Relaxed, Relaxed) {
+            Ok(_) => break,
+            Err(observed) => cur = observed,
+        }
+    }
 }
 
 pub fn record_reply_in_flight_max_sample() {
@@ -1012,7 +1029,7 @@ pub fn record_opens_remaining(n: u64) {
 #[must_use]
 pub fn summary_line() -> String {
     let base = format!(
-        "ENTRY_TELEMETRY svc=game-svr logon_frames_seen={} enter_attempt={} enter_ok={}          load_reply_other={} first_enter_ms={} last_enter_ms={}          loaddb_request_sent={} loaddb_reply_seen={} loaddb_write_error={} db_link_reconnect={}          logon_handler_enter={} logon_handler_exit_total={} logon_exit_uncounted={} logon_disconnect_drop={} logon_pending_lists_max={} logon_in_flight={} logon_in_flight_max={} reply_in_flight={} reply_dropped_at_shutdown={} logon_no_request[disconnected={} send_fail={} zero_session={} requeue={} no_db_link={}] reply_ident_other={} reply_duplicate_qid={} reply_stored={} reply_consumed={} reply_matched={}          reply_verify_fail={} reply_pending_max={}          drain_events_drained={} drain_budget_hit={}          reply_table_max={} downlink_dead_socket_total={} downlink_skipped_by_tombstone_total={} db_write_pending={} db_flush_age_ms={} db_read_age_ms={} drain_stopped_ms={} load_admission_enqueued_total={} load_admission_queued_current={} load_admission_dispatched_total={} load_admission_cancelled_total={} load_admission_failed_total={} load_admission_disconnected_kicks_total={} load_admission_send_fail_total={} load_admission_timeout_total={} load_admission_in_flight_current={} load_admission_in_flight_max={} load_admission_wait_ms_max={} reply_taken_total={} given_up={} orphan_reply={} same_tick_kick={} fail_count_kick={} fail_count_kick_inflight={} abandoned_fail_kick={} reply_in_flight_max={} opens_added_total={} opened_total={} opens_remaining_current={}",
+        "ENTRY_TELEMETRY svc=game-svr logon_frames_seen={} enter_attempt={} enter_ok={}          load_reply_other={} first_enter_ms={} last_enter_ms={}          loaddb_request_sent={} loaddb_reply_seen={} loaddb_write_error={} db_link_reconnect={}          logon_handler_enter={} logon_handler_exit_total={} logon_exit_uncounted={} logon_disconnect_drop={} logon_pending_lists_max={} logon_in_flight={} logon_in_flight_max={} reply_in_flight={} reply_dropped_at_shutdown={} logon_no_request[disconnected={} send_fail={} zero_session={} requeue={} no_db_link={} admission_timeout={}] reply_ident_other={} reply_duplicate_qid={} reply_stored={} reply_consumed={} reply_matched={}          reply_verify_fail={} reply_pending_max={}          drain_events_drained={} drain_budget_hit={}          reply_table_max={} downlink_dead_socket_total={} downlink_skipped_by_tombstone_total={} db_write_pending={} db_flush_age_ms={} db_read_age_ms={} drain_stopped_ms={} load_admission_enqueued_total={} load_admission_queued_current={} load_admission_dispatched_total={} load_admission_cancelled_total={} load_admission_failed_total={} load_admission_disconnected_kicks_total={} load_admission_send_fail_total={} load_admission_timeout_total={} load_admission_in_flight_current={} load_admission_in_flight_max={} load_admission_wait_ms_max={} reply_taken_total={} given_up={} orphan_reply={} same_tick_kick={} fail_count_kick={} fail_count_kick_inflight={} abandoned_fail_kick={} reply_in_flight_max={} opens_added_total={} opened_total={} opens_remaining_current={}",
         LOGON_FRAMES_SEEN.load(Relaxed),
         ENTER_ATTEMPT.load(Relaxed),
         ENTER_OK.load(Relaxed),
@@ -1037,6 +1054,7 @@ pub fn summary_line() -> String {
         LOGON_NO_REQUEST_ZERO_SESSION.load(Relaxed),
         LOGON_NO_REQUEST_REQUEUE.load(Relaxed),
         LOGON_NO_REQUEST_NO_DB_LINK.load(Relaxed),
+        LOGON_NO_REQUEST_ADMISSION_TIMEOUT.load(Relaxed),
         REPLY_IDENT_OTHER.load(Relaxed),
         REPLY_DUPLICATE_QID.load(Relaxed),
         REPLY_STORED.load(Relaxed),
@@ -1555,6 +1573,7 @@ mod tests {
             "reply_dropped_at_shutdown=",
             "logon_no_request[",
             "no_db_link=",
+            "admission_timeout=",
             "reply_ident_other=",
             "reply_duplicate_qid=",
             "reply_stored=",
@@ -1571,6 +1590,32 @@ mod tests {
         ] {
             assert!(line.contains(key), "汇总行缺字段 {key}: {line}");
         }
+    }
+
+    /// T-342 R2：admission 超时对 `logon_no_request[admission_timeout]` **只 bump 一次**
+    /// （7c 评审：曾 record_load_admission_timeout + record_logon_no_request 各 bump 一次 ⇒ +2），
+    /// 且该计数器进 summary_line 的 `logon_no_request[...]` 括号。
+    #[test]
+    fn admission_timeout_bumps_logon_no_request_exactly_once() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let before = LOGON_NO_REQUEST_ADMISSION_TIMEOUT.load(Relaxed);
+        let before_failed = LOAD_ADMISSION_FAILED_TOTAL.load(Relaxed);
+        let before_to = LOAD_ADMISSION_TIMEOUT_TOTAL.load(Relaxed);
+        let _ = record_load_admission_timeout();
+        let after = LOGON_NO_REQUEST_ADMISSION_TIMEOUT.load(Relaxed);
+        assert_eq!(
+            after,
+            before + 1,
+            "admission_timeout 必须恰好 +1（不得双计）"
+        );
+        assert_eq!(LOAD_ADMISSION_FAILED_TOTAL.load(Relaxed), before_failed + 1);
+        assert_eq!(LOAD_ADMISSION_TIMEOUT_TOTAL.load(Relaxed), before_to + 1);
+        let line = summary_line();
+        let tag = format!("admission_timeout={after}]");
+        assert!(
+            line.contains("logon_no_request[") && line.contains(&tag),
+            "summary_line 的 logon_no_request[...] 括号必须含 admission_timeout={after}: {line}"
+        );
     }
 
     /// 墓碑跳过计数必须落进 `ENTRY_TELEMETRY` 汇总行（窗口对账读最后一条该行）。
