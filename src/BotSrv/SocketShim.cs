@@ -42,6 +42,13 @@ namespace BotSrv
         private Thread _recvThread;
         private volatile bool _connected;
         private static int _connSeqSeed;
+        private volatile bool _suppressOnDisconnected;
+        private int _currentRecvGen;
+        private int _disconnectCountForTest;
+
+        internal int DisconnectCountForTest => Volatile.Read(ref _disconnectCountForTest);
+        internal int CurrentRecvGenForTest => Volatile.Read(ref _currentRecvGen);
+        internal bool IsSuppressedForTest => _suppressOnDisconnected;
 
         /// <summary>P0-1：连接所属场景只读标签（login/select/game/other），用于 per-scene 计数。</summary>
         public string MemTag { get; }
@@ -92,20 +99,34 @@ namespace BotSrv
                 InvokeHandlerGuarded(() => OnError?.Invoke(this, new DSCClientErrorEventArgs(ex.SocketErrorCode)));
                 return;
             }
-            ConnSeq = Interlocked.Increment(ref _connSeqSeed);
+            BeginConnectionState();
+            int gen = ConnSeq;
             LocalEndPoint = _socket.LocalEndPoint as IPEndPoint;
             _connected = true;
-            _recvThread = new Thread(RecvLoop) { IsBackground = true, Name = "ScoketClient-recv" };
+            _recvThread = new Thread(() => RecvLoop(gen)) { IsBackground = true, Name = "ScoketClient-recv" };
             _recvThread.Start();
             InvokeHandlerGuarded(() => OnConnected?.Invoke(this, DSCClientConnectedEventArgs.Instance));
         }
 
-        private void RecvLoop()
+        private void BeginConnectionState()
         {
-            RunRecvLoopCore(RecvLoopReceive);
+            int seq = Interlocked.Increment(ref _connSeqSeed);
+            ConnSeq = seq;
+            Volatile.Write(ref _currentRecvGen, seq);
+            _suppressOnDisconnected = false;
         }
 
-        private void RecvLoopReceive(byte[] buf)
+        internal void SelfCheckBeginConnectionStateForTest()
+        {
+            BeginConnectionState();
+        }
+
+        private void RecvLoop(int connSeq)
+        {
+            RunRecvLoopCore(buf => RecvLoopReceive(buf, connSeq));
+        }
+
+        private void RecvLoopReceive(byte[] buf, int connSeq)
         {
             try
             {
@@ -137,7 +158,19 @@ namespace BotSrv
                 LoadMetrics.WriteFatalMarker("socket_recv_unexpected", ex);
             }
             _connected = false;
+            NotifyDisconnectedIfNeeded(connSeq);
+        }
+
+        private void NotifyDisconnectedIfNeeded(int connSeq)
+        {
+            if (_suppressOnDisconnected) return;
+            if (connSeq != Volatile.Read(ref _currentRecvGen)) return;
             InvokeHandlerGuarded(() => OnDisconnected?.Invoke(this, DSCClientConnectedEventArgs.Instance));
+        }
+
+        internal void SelfCheckNotifyDisconnectedIfNeededForTest(int connSeq)
+        {
+            NotifyDisconnectedIfNeeded(connSeq);
         }
 
         private void RunRecvLoopCore(Action<byte[]> body)
@@ -214,6 +247,16 @@ namespace BotSrv
 
         public void Disconnect()
         {
+            Disconnect(true);
+        }
+
+        public void Disconnect(bool notifyClosed)
+        {
+            if (!notifyClosed)
+            {
+                _suppressOnDisconnected = true;
+            }
+            Interlocked.Increment(ref _disconnectCountForTest);
             _connected = false;
             try { _socket?.Shutdown(SocketShutdown.Both); } catch { /* 已关 */ }
             try { _socket?.Close(); } catch { /* 已关 */ }

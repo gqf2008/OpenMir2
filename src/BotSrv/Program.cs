@@ -105,7 +105,10 @@ namespace BotSrv
             // 卡 `openmir2-botsrv-mem-gauge`（Phase0）：入世内存仪表（queue/socket/actor/TMap）的离线牙
             // （不启动服务/不连端口；MIR2_BOT_MEM_GAUGE=1 才有 mem_gauge.ndjson）。
             ("--selftest-mem-gauge", MemGaugeSelfCheck.Run),
-            // 卡 `botsrv-selftest-prefix-fallthrough`：本分派的回归牙（23 个既有入口仍可精确分派、
+            // 卡 `openmir2-botsrv-inworld-mem`：入世内存结构优化（MapInfo 共享/COW、切场景关旧
+            // select socket、queue 有界、Actor 惰性、TChrMsg 大容量 trim）的离线牙（不启动服务/不连端口）。
+            ("--selftest-inworld-mem", InWorldMemSelfCheck.Run),
+            // 卡 `botsrv-selftest-prefix-fallthrough`：本分派的回归牙（24 个既有入口仍可精确分派、
             // 未登记前缀必拒、非自检参数不受影响；不启动服务/不连端口）。
             ("--selftest-dispatch", SelfTestDispatchSelfCheck.Run),
         };
@@ -119,7 +122,7 @@ namespace BotSrv
 
         /// <summary>在登记表里**逐字精确**（Ordinal）找入口；未登记返回 null（调用方必须 fail-fast，
         /// 不得起服务）。大小写不敏感只用于前缀判定，名字匹配保持精确——`--selftest-AttackRole`
-        /// 仍按未登记拒绝，既有 23 名的行为/退出码不受影响。</summary>
+        /// 仍按未登记拒绝，既有 24 名的行为/退出码不受影响。</summary>
         internal static Func<int> FindSelfTest(string name)
         {
             foreach (var st in SelfTests)

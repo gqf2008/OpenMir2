@@ -149,22 +149,22 @@ namespace BotSrv
                         ReviceData = Frame(ident, otherId, 0, 0, 0, body),
                     });
                     Actor target = bot.PlayScene.FindActor(otherId);
-                    bool sent = target != null && target.m_MsgList.Count == 1
-                        && target.m_MsgList[0].Ident == expectSendIdent;
+                    bool sent = target != null && target.MsgListCount == 1
+                        && target.MsgListAt(0).Ident == expectSendIdent;
                     Check("nonull-" + name + "-other-sends", sent,
-                        $"actor={(target != null)} msg={(target != null ? target.m_MsgList.Count : -1)} " +
-                        $"ident={(target != null && target.m_MsgList.Count > 0 ? target.m_MsgList[0].Ident : -1)} " +
+                        $"actor={(target != null)} msg={(target != null ? target.MsgListCount : -1)} " +
+                        $"ident={(target != null && target.MsgListCount > 0 ? target.MsgListAt(0).Ident : -1)} " +
                         $"want={expectSendIdent}");
 
                     // 相等 ⇒ 该分支必须跳过（不建自己 actor、不发）。
-                    int beforeCount = target != null ? target.m_MsgList.Count : 0;
+                    int beforeCount = target != null ? target.MsgListCount : 0;
                     cm.ProcessOnePacket(new RecvicePacket
                     {
                         SessionId = sid,
                         ReviceData = Frame(ident, selfId, 0, 0, 0, body),
                     });
                     Actor selfActor = bot.PlayScene.FindActor(selfId);
-                    int afterCount = target != null ? target.m_MsgList.Count : 0;
+                    int afterCount = target != null ? target.MsgListCount : 0;
                     Check("nonull-" + name + "-self-skips", selfActor == null && afterCount == beforeCount,
                         $"selfActor={(selfActor != null)} targetMsgs={beforeCount}->{afterCount}");
                 }
@@ -250,7 +250,7 @@ namespace BotSrv
                 });
                 Actor other = bot.PlayScene.FindActor(otherId);
                 bool added = bot.MyActor.SlaveObject.Count == 1 && ReferenceEquals(bot.MyActor.SlaveObject[0], other);
-                bool sentTurn = other != null && other.m_MsgList.Count >= 1 && other.m_MsgList[0].Ident == Messages.SM_TURN;
+                bool sentTurn = other != null && other.MsgListCount >= 1 && other.MsgListAt(0).Ident == Messages.SM_TURN;
                 Check("nonull-turn-slave-add", added && sentTurn, $"slaves={bot.MyActor.SlaveObject.Count} sent={sentTurn}");
                 cm.ProcessOnePacket(new RecvicePacket
                 {
@@ -360,8 +360,8 @@ namespace BotSrv
                     ReviceData = Frame((ushort)Messages.SM_MOVEFAIL, otherId, 0, 0, 0, body),
                 });
                 Actor other = bot.PlayScene.FindActor(otherId);
-                bool sentTurn = other != null && other.m_MsgList.Count >= 1
-                    && other.m_MsgList[0].Ident == Messages.SM_TURN;
+                bool sentTurn = other != null && other.MsgListCount >= 1
+                    && other.MsgListAt(0).Ident == Messages.SM_TURN;
                 bool sideEffects = MShare.TargetX == -1 && MShare.TargetY == -1 && !bot.MyActor.m_boUseCboLib;
                 Check("nonull-movefail-side-effects-and-send", sideEffects && sentTurn,
                     $"tx={MShare.TargetX} ty={MShare.TargetY} cbolib={bot.MyActor.m_boUseCboLib} sent={sentTurn}");

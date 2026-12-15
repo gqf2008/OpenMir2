@@ -61,6 +61,9 @@ namespace BotSrv
         private static long _queueEnqueued;
         private static long _queueDequeued;
         private static long _queuePeak;
+        private static long _queueCapacity;
+        private static long _queueWaitCount;
+        private static long _queueClosedDrops;
         private static long _recvLoopsActive;
         private static long _recvLoopsPeak;
         private static long _recvBufBytesActive;
@@ -79,6 +82,7 @@ namespace BotSrv
         private static Dictionary<string, AoiMapAgg> _aoiMapAgg;
         private static List<AoiMapRow> _aoiMapRows;
         private static long _tmapConstructed;
+        private static long _tmapMArrAllocations;
         private static long _tmapLoadedCurrent;
         private static long _tmapLoadMapCalls;
         private static long _tmapLoadMapOkTotal;
@@ -120,6 +124,24 @@ namespace BotSrv
             if (!Enabled) return;
             // 单调计数；depth 由 enq-deq 派生（无共享 depth 钳位 ⇒ 并发下不会永久漂移）
             Interlocked.Increment(ref _queueDequeued);
+        }
+
+        public static void QueueConfigured(int capacity)
+        {
+            if (!Enabled) return;
+            Interlocked.Exchange(ref _queueCapacity, capacity);
+        }
+
+        public static void QueueWaitStarted()
+        {
+            if (!Enabled) return;
+            Interlocked.Increment(ref _queueWaitCount);
+        }
+
+        public static void QueueClosedDrop()
+        {
+            if (!Enabled) return;
+            Interlocked.Increment(ref _queueClosedDrops);
         }
 
         public static void SocketRecvLoopEnter(int bufferBytes)
@@ -175,6 +197,12 @@ namespace BotSrv
         {
             if (!Enabled) return;
             Interlocked.Increment(ref _tmapConstructed);
+        }
+
+        public static void TMapMArrAllocated()
+        {
+            if (!Enabled) return;
+            Interlocked.Increment(ref _tmapMArrAllocations);
         }
 
         public static void TMapLoadMapCall()
@@ -396,6 +424,9 @@ namespace BotSrv
               .Append(",\"queue_dequeued\":").Append(qDeq)
               .Append(",\"queue_depth\":").Append(qDepth)
               .Append(",\"queue_peak\":").Append(Interlocked.Read(ref _queuePeak))
+              .Append(",\"queue_capacity\":").Append(Interlocked.Read(ref _queueCapacity))
+              .Append(",\"queue_wait_count\":").Append(Interlocked.Read(ref _queueWaitCount))
+              .Append(",\"queue_closed_drops\":").Append(Interlocked.Read(ref _queueClosedDrops))
               .Append(",\"recv_loops_active\":").Append(tagLoopsSum)
               .Append(",\"recv_loops_peak\":").Append(Interlocked.Read(ref _recvLoopsPeak))
               .Append(",\"recv_buf_bytes_active\":").Append(tagBufSum)
@@ -441,6 +472,7 @@ namespace BotSrv
             }
             sb.Append(']')
               .Append(",\"tmap_constructed\":").Append(Interlocked.Read(ref _tmapConstructed))
+              .Append(",\"tmap_marr_allocations\":").Append(Interlocked.Read(ref _tmapMArrAllocations))
               .Append(",\"tmap_loaded_current\":").Append(loadedCur)
               .Append(",\"tmap_loadmap_calls\":").Append(Interlocked.Read(ref _tmapLoadMapCalls))
               .Append(",\"tmap_loadmap_ok_total\":").Append(Interlocked.Read(ref _tmapLoadMapOkTotal))
@@ -499,6 +531,9 @@ namespace BotSrv
             Interlocked.Exchange(ref _queueEnqueued, 0);
             Interlocked.Exchange(ref _queueDequeued, 0);
             Interlocked.Exchange(ref _queuePeak, 0);
+            Interlocked.Exchange(ref _queueCapacity, 0);
+            Interlocked.Exchange(ref _queueWaitCount, 0);
+            Interlocked.Exchange(ref _queueClosedDrops, 0);
             Interlocked.Exchange(ref _recvLoopsActive, 0);
             Interlocked.Exchange(ref _recvLoopsPeak, 0);
             Interlocked.Exchange(ref _recvBufBytesActive, 0);
@@ -521,6 +556,7 @@ namespace BotSrv
                 _aoiMapRows?.Clear();
             }
             Interlocked.Exchange(ref _tmapConstructed, 0);
+            Interlocked.Exchange(ref _tmapMArrAllocations, 0);
             Interlocked.Exchange(ref _tmapLoadedCurrent, 0);
             Interlocked.Exchange(ref _tmapLoadMapCalls, 0);
             Interlocked.Exchange(ref _tmapLoadMapOkTotal, 0);

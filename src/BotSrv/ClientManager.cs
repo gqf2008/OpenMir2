@@ -27,24 +27,47 @@ namespace BotSrv
         // 读写都走这把锁；迭代前取快照，避免持锁跑挂机轮次。
         private readonly object _clientSync = new object();
         private readonly Channel<RecvicePacket> _reviceQueue;
+        internal const int DefaultRecvQueueCapacity = 32768;
+        private readonly int _queueCapacity;
+        private CancellationToken _stoppingToken = CancellationToken.None;
+        internal int QueueCapacityForTest => _queueCapacity;
+        internal static Action<RecvicePacket> ProcessedPacketHookForTest;
+
+        private static int ResolveRecvQueueCapacity()
+        {
+            string raw = Environment.GetEnvironmentVariable("MIR2_BOT_RECV_QUEUE_CAP");
+            if (string.IsNullOrWhiteSpace(raw)) return DefaultRecvQueueCapacity;
+            if (int.TryParse(raw.Trim(), out int cap) && cap > 0) return cap;
+            BotErrorCensus.SafeLog(() => LogService.Warn("MIR2_BOT_RECV_QUEUE_CAP 非法，回退默认 " + DefaultRecvQueueCapacity + "：" + raw));
+            return DefaultRecvQueueCapacity;
+        }
 
         public ClientManager()
         {
             _clientList = new List<RobotPlayer>();
             _autoList = new List<AutoPlayRunTime>();
             _clients = new ConcurrentDictionary<string, RobotPlayer>();
-            _reviceQueue = Channel.CreateUnbounded<RecvicePacket>();
+            _queueCapacity = ResolveRecvQueueCapacity();
+            _reviceQueue = Channel.CreateBounded<RecvicePacket>(new BoundedChannelOptions(_queueCapacity)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.Wait,
+                AllowSynchronousContinuations = false,
+            });
+            MemGauge.QueueConfigured(_queueCapacity);
         }
 
         public Task Start(CancellationToken stoppingToken)
         {
-            LogService.Info("消息处理线程启动...");
+            _stoppingToken = stoppingToken;
+            BotErrorCensus.SafeLog(() => LogService.Info("消息处理线程启动..."));
             return ProcessReviceMessage(stoppingToken);
         }
 
         public void Stop(CancellationToken stoppingToken)
         {
-
+            _reviceQueue.Writer.TryComplete();
         }
 
         private async Task ProcessReviceMessage(CancellationToken stoppingToken)
@@ -65,6 +88,7 @@ namespace BotSrv
         // 「按包设置/恢复 MShare.MySelf」的接线；生产逻辑不变。
         internal void ProcessOnePacket(RecvicePacket message)
         {
+            ProcessedPacketHookForTest?.Invoke(message);
             RunPacketGuard(() =>
             {
                 if (_clients.TryGetValue(message.SessionId, out RobotPlayer client))
@@ -108,6 +132,21 @@ namespace BotSrv
             if (_reviceQueue.Writer.TryWrite(clientPacket))
             {
                 MemGauge.QueueEnqueued();
+                return;
+            }
+            MemGauge.QueueWaitStarted();
+            try
+            {
+                _reviceQueue.Writer.WriteAsync(clientPacket, _stoppingToken).AsTask().GetAwaiter().GetResult();
+                MemGauge.QueueEnqueued();
+            }
+            catch (ChannelClosedException)
+            {
+                MemGauge.QueueClosedDrop();
+            }
+            catch (OperationCanceledException)
+            {
+                MemGauge.QueueClosedDrop();
             }
         }
 

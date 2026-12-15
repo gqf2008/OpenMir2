@@ -407,7 +407,7 @@ namespace BotSrv.Player
             // **真协议直发**（与压测动作探针同一编码路径）。协议实证（oracle
             // `PlayObject.Attack.cs::ClientWalkXY`）：CM_WALK 的 nParam1/nParam2 = LoWord/HiWord(Recog)
             // 是**目的地**格（`GetNextDirection(CurrX,CurrY,nX,nY)` 走一步、并须 `CurrX==nX&&CurrY==nY`）；
-            // 不是当前坐标。不走 `m_MsgList` 的客户端预检（`PlayScene.CanWalk` 依赖地图块加载，
+            // 不是当前坐标。不走本地消息队列的客户端预检（`PlayScene.CanWalk` 依赖地图块加载，
             // 压测环境不可用 ⇒ 会把消息在排空时静默丢弃）——服务端仍是唯一裁决者。
             CommandMessage msg = Messages.MakeMessage(Messages.CM_WALK,
                 HUtil32.MakeLong(nx, y), 0, dir, 0);

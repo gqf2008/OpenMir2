@@ -31,9 +31,12 @@ namespace BotSrv.Scenes.Scene
             ClientSocket.Connect(MShare.SelChrAddr, MShare.SelChrPort);
         }
 
+        internal ScoketClient ClientSocketForTest => ClientSocket;
+
         public override void CloseScene()
         {
-            SetNotifyEvent(CloseSocket, 1000);
+            ClearNotifyEvent();
+            CloseSocket();
         }
 
         /// <summary>A3⑤ churn 重登（卡 openmir2-botload-logout-churn-device-impl）：复位选角场景的
@@ -232,7 +235,7 @@ namespace BotSrv.Scenes.Scene
 
         private void CloseSocket()
         {
-            ClientSocket.Disconnect();
+            ClientSocket.Disconnect(notifyClosed: false);
         }
 
         public void ClientGetReconnect(string body)

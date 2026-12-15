@@ -5,6 +5,7 @@ using OpenMir2.Enums;
 using OpenMir2.Packets.ClientPackets;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace BotSrv.Objects
 {
@@ -74,7 +75,7 @@ namespace BotSrv.Objects
         public long m_dwAutoTecTick = 0;
         protected int m_dwDefFrameTime;
         public long m_dwDeleteTime = 0;
-        /// <summary>最近一次从 m_MsgList 取走消息的时刻（卡 `openmir2-botsrv-actor-pool-leak`）。
+        /// <summary>最近一次从 _msgList 取走消息的时刻（卡 `openmir2-botsrv-actor-pool-leak`）。
         /// 对齐冻结客户端 Actor.pas:1063 / :1695 / :2055：构造时置当前 tick，ProcMsg 每取走一条消息刷新。
         /// AOI 驱逐按 PlayScn.pas:1219 要求本值距今 &gt;2000ms（端口此前缺此守卫）。</summary>
         public long m_dwLastGetMessageTime = 0;
@@ -101,7 +102,7 @@ namespace BotSrv.Objects
         public long m_dwWaitMagicRequest = 0;
         public long m_dwWarModeTime;
         public bool m_fHideMode;
-        public IList<TChrMsg> m_MsgList;
+        private readonly List<TChrMsg> _msgList = new List<TChrMsg>();
         public short m_nActBeforeX;
         public short m_nActBeforeY;
         public int m_nAppearSound = 0;
@@ -164,7 +165,18 @@ namespace BotSrv.Objects
         public int m_nMagLight;
         public int m_nMaxHeroEnergy = 0;
         protected int m_nMaxTick;
-        public ArrayList m_nMoveHpList;
+        private ArrayList _moveHpList;
+        public ArrayList m_nMoveHpList
+        {
+            get
+            {
+                var v = Volatile.Read(ref _moveHpList);
+                if (v != null) return v;
+                var n = new ArrayList();
+                var prev = Interlocked.CompareExchange(ref _moveHpList, n, null);
+                return prev ?? n;
+            }
+        }
         public int m_nMoveSlowLevel;
         protected int m_nMoveStep;
         public int m_nNormalSound;
@@ -213,7 +225,21 @@ namespace BotSrv.Objects
         public string m_sAutoSayMsg;
         public string m_sDescUserName;
         public string m_sLoyaly;
-        public ArrayList m_StruckDamage;
+        private ArrayList _struckDamage;
+        public ArrayList m_StruckDamage
+        {
+            get
+            {
+                var v = Volatile.Read(ref _struckDamage);
+                if (v != null) return v;
+                var n = new ArrayList();
+                var prev = Interlocked.CompareExchange(ref _struckDamage, n, null);
+                return prev ?? n;
+            }
+        }
+
+        internal ArrayList SelfCheckStruckDamageFieldForTest => _struckDamage;
+        internal ArrayList SelfCheckMoveHpListFieldForTest => _moveHpList;
         public short m_wAppearance = 0;
         public short m_wAppr;
         public short m_wGloryPoint;
@@ -226,7 +252,6 @@ namespace BotSrv.Objects
             m_btTitleIndex = 0;
             m_nCurFocusFrame = 0;
             m_nWaitForRecogId = 0;
-            m_MsgList = new List<TChrMsg>();
             RecogId = 0;
             m_wAppr = 0;
             m_btPoisonDecHealth = 0;
@@ -291,11 +316,59 @@ namespace BotSrv.Objects
             m_boMoveSlow = false;
             m_nMoveSlowLevel = 0;
             m_btWeaponEffect = 0;
-            m_StruckDamage = new ArrayList();
-            m_nMoveHpList = new ArrayList();
             m_nTempState = 1;
             m_fHideMode = false;
             Abil = new Ability();
+        }
+
+        internal int MsgListCount
+        {
+            get { lock (_msgList) return _msgList.Count; }
+        }
+
+        internal TChrMsg MsgListAt(int index)
+        {
+            lock (_msgList) return _msgList[index];
+        }
+
+        internal TChrMsg[] MsgListSnapshot()
+        {
+            lock (_msgList) return _msgList.ToArray();
+        }
+
+        internal void AddMsgForTest(TChrMsg msg)
+        {
+            lock (_msgList) _msgList.Add(msg);
+        }
+
+        internal bool TryGetMessageForTest(ref TChrMsg msg)
+        {
+            return GetMessage(ref msg);
+        }
+
+        internal int MsgListCapacityForTest
+        {
+            get { lock (_msgList) return _msgList.Capacity; }
+        }
+
+        private static int NextPow2(int v)
+        {
+            int p = 4;
+            while (p < v) p <<= 1;
+            return p;
+        }
+
+        private void TrimMsgListCapacity()
+        {
+            lock (_msgList)
+            {
+                int cap = _msgList.Capacity;
+                int count = _msgList.Count;
+                if (cap > 256 && count <= cap / 4)
+                {
+                    _msgList.Capacity = count == 0 ? 0 : NextPow2(count);
+                }
+            }
         }
 
         public void SendMsg(int wIdent, ushort nX, ushort nY, int ndir, int nFeature, int nState, string sStr, int nSound, int dwDelay = 0)
@@ -317,50 +390,46 @@ namespace BotSrv.Objects
             {
                 Msg.dwDelay = 0;
             }
-            m_MsgList.Add(Msg);
+            lock (_msgList) _msgList.Add(Msg);
         }
 
         public void UpdateMsg(short wIdent, ushort nX, ushort nY, int ndir, int nFeature, int nState, string sStr, int nSound)
         {
-            TChrMsg Msg;
             int i = 0;
             while (true)
             {
-                if (i >= m_MsgList.Count)
+                bool remove;
+                lock (_msgList)
                 {
-                    break;
+                    if (i >= _msgList.Count) break;
+                    TChrMsg Msg = _msgList[i];
+                    remove = (this == MShare.MySelf && Msg.Ident >= 3000 && Msg.Ident <= 3099) || Msg.Ident == wIdent;
+                    if (remove) _msgList.RemoveAt(i);
                 }
-
-                Msg = m_MsgList[i];
-                if (this == MShare.MySelf && Msg.Ident >= 3000 && Msg.Ident <= 3099 || Msg.Ident == wIdent)
-                {
-                    m_MsgList.RemoveAt(i);
-                    continue;
-                }
+                if (remove) continue;
                 i++;
             }
             SendMsg(wIdent, nX, nY, ndir, nFeature, nState, sStr, nSound);
+            TrimMsgListCapacity();
         }
 
         public void CleanUserMsgs()
         {
-            TChrMsg Msg;
             int i = 0;
             while (true)
             {
-                if (i >= m_MsgList.Count)
+                bool remove;
+                lock (_msgList)
                 {
-                    break;
+                    if (i >= _msgList.Count) break;
+                    TChrMsg Msg = _msgList[i];
+                    remove = Msg.Ident >= 3000 && Msg.Ident <= 3099;
+                    if (remove) _msgList.RemoveAt(i);
                 }
-
-                Msg = m_MsgList[i];
-                if (Msg.Ident >= 3000 && Msg.Ident <= 3099)
-                {
-                    m_MsgList.RemoveAt(i);
-                    continue;
-                }
+                if (remove) continue;
                 i++;
             }
+            TrimMsgListCapacity();
         }
 
         private void ReadyAction(TChrMsg Msg)
@@ -547,22 +616,23 @@ namespace BotSrv.Objects
 
         private bool GetMessage(ref TChrMsg chrMsg)
         {
-            bool result = false;
-            int i = 0;
-            while (m_MsgList.Count > i)
+            lock (_msgList)
             {
-                TChrMsg Msg = m_MsgList[i];
-                if (Msg.dwDelay != 0 && MShare.GetTickCount() < Msg.dwDelay)
+                int i = 0;
+                while (_msgList.Count > i)
                 {
-                    i++;
-                    continue;
+                    TChrMsg Msg = _msgList[i];
+                    if (Msg.dwDelay != 0 && MShare.GetTickCount() < Msg.dwDelay)
+                    {
+                        i++;
+                        continue;
+                    }
+                    chrMsg = Msg;
+                    _msgList.RemoveAt(i);
+                    return true;
                 }
-                chrMsg = Msg;
-                m_MsgList.RemoveAt(i);
-                result = true;
-                break;
+                return false;
             }
-            return result;
         }
 
         public void ProcMsg()
@@ -602,63 +672,57 @@ namespace BotSrv.Objects
                         break;
                 }
             }
+            TrimMsgListCapacity();
         }
 
         public void ProcHurryMsg()
         {
-            TChrMsg Msg;
             int n = 0;
             while (true)
             {
-                if (m_MsgList.Count <= n)
-                {
-                    break;
-                }
-
-                Msg = m_MsgList[n];
                 bool fin = false;
-                switch (Msg.Ident)
+                lock (_msgList)
                 {
-                    case Messages.SM_MAGICFIRE:
-                        if (m_CurMagic.ServerMagicCode != 0)
-                        {
-                            m_CurMagic.ServerMagicCode = 255;
-                            m_CurMagic.Target = Msg.X;
-                            if (Msg.Y >= 0 && Msg.Y <= 16)
+                    if (_msgList.Count <= n) break;
+                    TChrMsg Msg = _msgList[n];
+                    switch (Msg.Ident)
+                    {
+                        case Messages.SM_MAGICFIRE:
+                            if (m_CurMagic.ServerMagicCode != 0)
                             {
-                                m_CurMagic.EffectType = (MagicType)Msg.Y;
-                            }
+                                m_CurMagic.ServerMagicCode = 255;
+                                m_CurMagic.Target = Msg.X;
+                                if (Msg.Y >= 0 && Msg.Y <= 16)
+                                {
+                                    m_CurMagic.EffectType = (MagicType)Msg.Y;
+                                }
 
-                            m_CurMagic.EffectNumber = Msg.Dir % 255;
-                            m_CurMagic.targx = Msg.Feature;
-                            m_CurMagic.targy = Msg.State;
-                            //m_CurMagic.magfirelv = Msg.Saying;
-                            m_CurMagic.Recusion = true;
-                            fin = true;
-                        }
-                        break;
-                    case Messages.SM_MAGICFIRE_FAIL:
-                        if (m_CurMagic.ServerMagicCode != 0)
-                        {
-                            m_CurMagic.ServerMagicCode = 0;
-                            fin = true;
-                        }
-                        break;
+                                m_CurMagic.EffectNumber = Msg.Dir % 255;
+                                m_CurMagic.targx = Msg.Feature;
+                                m_CurMagic.targy = Msg.State;
+                                //m_CurMagic.magfirelv = Msg.Saying;
+                                m_CurMagic.Recusion = true;
+                                fin = true;
+                            }
+                            break;
+                        case Messages.SM_MAGICFIRE_FAIL:
+                            if (m_CurMagic.ServerMagicCode != 0)
+                            {
+                                m_CurMagic.ServerMagicCode = 0;
+                                fin = true;
+                            }
+                            break;
+                    }
+                    if (fin) _msgList.RemoveAt(n);
                 }
-                if (fin)
-                {
-                    m_MsgList.RemoveAt(n);
-                }
-                else
-                {
-                    n++;
-                }
+                if (!fin) n++;
             }
+            TrimMsgListCapacity();
         }
 
         public bool IsIdle()
         {
-            return m_nCurrentAction == 0 && m_MsgList.Count == 0;
+            return m_nCurrentAction == 0 && MsgListCount == 0;
         }
 
         public bool ActionFinished()
@@ -703,16 +767,14 @@ namespace BotSrv.Objects
 
         public bool Strucked()
         {
-            bool result = false;
-            for (int i = 0; i < m_MsgList.Count; i++)
+            lock (_msgList)
             {
-                if (m_MsgList[i].Ident == Messages.SM_STRUCK)
+                for (int i = 0; i < _msgList.Count; i++)
                 {
-                    result = true;
-                    break;
+                    if (_msgList[i].Ident == Messages.SM_STRUCK) return true;
                 }
             }
-            return result;
+            return false;
         }
 
         public void Shift(int dir, int step, int cur, int max)
@@ -1160,7 +1222,7 @@ namespace BotSrv.Objects
             m_boMsgMuch = false;
             if (this != MShare.MySelf)
             {
-                if (m_MsgList.Count >= 2)
+                if (MsgListCount >= 2)
                 {
                     m_boMsgMuch = true;
                 }
@@ -1350,7 +1412,7 @@ namespace BotSrv.Objects
             }
 
             result = false;
-            m_boMsgMuch = this != MShare.MySelf && m_MsgList.Count >= 2;
+            m_boMsgMuch = this != MShare.MySelf && MsgListCount >= 2;
             prv = m_nCurrentFrame;
             if (m_nCurrentAction == Messages.SM_WALK || m_nCurrentAction == Messages.SM_RUN ||
                 m_nCurrentAction == Messages.SM_HORSERUN || m_nCurrentAction == Messages.SM_RUSH ||

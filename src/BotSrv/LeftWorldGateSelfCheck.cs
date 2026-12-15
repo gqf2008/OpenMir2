@@ -103,7 +103,7 @@ namespace BotSrv
                     ReviceData = Frame((ushort)Messages.SM_MOVEFAIL, otherId, 0, 0, 0, descBody),
                 });
                 Actor other = bot.PlayScene.FindActor(otherId);
-                int msgs = other == null ? -1 : other.m_MsgList.Count;
+                int msgs = other == null ? -1 : other.MsgListCount;
                 bool ok = Nre() - n0 == 0 && Oth() - o0 == 0 && Idx() - i0 == 0
                     && MShare.TargetX == 7 && MShare.TargetY == 9 && msgs == 0;
                 Check("L1-set-drops-frame-null", ok,
@@ -132,7 +132,7 @@ namespace BotSrv
                     ReviceData = Frame((ushort)Messages.SM_MOVEFAIL, otherId, 0, 0, 0, descBody),
                 });
                 Actor other = bot.PlayScene.FindActor(otherId);
-                int msgs = other == null ? -1 : other.m_MsgList.Count;
+                int msgs = other == null ? -1 : other.MsgListCount;
                 bool ok = Nre() - n0 == 0 && Oth() - o0 == 0 && Idx() - i0 == 0
                     && MShare.TargetX == 7 && MShare.TargetY == 9 && msgs == 0;
                 Check("L2-set-drops-frame-nonnull", ok,
@@ -160,7 +160,7 @@ namespace BotSrv
                     ReviceData = Frame((ushort)Messages.SM_MOVEFAIL, otherId, 0, 0, 0, descBody),
                 });
                 Actor other = bot.PlayScene.FindActor(otherId);
-                int msgs = other == null ? -1 : other.m_MsgList.Count;
+                int msgs = other == null ? -1 : other.MsgListCount;
                 Check("L3a-unset-null-branch-gate-still-works",
                     Nre() - n0 == 0 && Oth() - o0 == 0 && Idx() - i0 == 0 && MShare.TargetX == 7 && msgs == 0,
                     $"census=({Nre() - n0},{Oth() - o0},{Idx() - i0}) tx={MShare.TargetX} msgs={msgs}");
@@ -181,8 +181,8 @@ namespace BotSrv
                     ReviceData = Frame((ushort)Messages.SM_MOVEFAIL, otherId, 0, 0, 0, descBody),
                 });
                 Actor other2 = bot2.PlayScene.FindActor(otherId);
-                bool sent = other2 != null && other2.m_MsgList.Count >= 1
-                    && other2.m_MsgList[0].Ident == Messages.SM_TURN;
+                bool sent = other2 != null && other2.MsgListCount >= 1
+                    && other2.MsgListAt(0).Ident == Messages.SM_TURN;
                 Check("L3b-unset-preserves-branch",
                     MShare.TargetX == -1 && MShare.TargetY == -1 && !bot2.MyActor.m_boUseCboLib && sent && Nre() - n0 == 0,
                     $"tx={MShare.TargetX} ty={MShare.TargetY} cbolib={bot2.MyActor.m_boUseCboLib} sent={sent} dnre={Nre() - n0}");

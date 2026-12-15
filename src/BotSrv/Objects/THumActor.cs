@@ -4,18 +4,44 @@ using OpenMir2.Enums;
 using OpenMir2.Packets.ClientPackets;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace BotSrv.Objects
 {
     public class THumActor : Actor
     {
-        public IList<Actor> SlaveObject;
-        public TStallMgr StallMgr;
+        private IList<Actor> _slaveObject;
+        private TStallMgr _stallMgr;
+
+        public IList<Actor> SlaveObject
+        {
+            get
+            {
+                var v = Volatile.Read(ref _slaveObject);
+                if (v != null) return v;
+                var n = new List<Actor>();
+                var prev = Interlocked.CompareExchange(ref _slaveObject, n, null);
+                return prev ?? n;
+            }
+        }
+
+        public TStallMgr StallMgr
+        {
+            get
+            {
+                var v = Volatile.Read(ref _stallMgr);
+                if (v != null) return v;
+                var n = new TStallMgr();
+                var prev = Interlocked.CompareExchange(ref _stallMgr, n, null);
+                return prev ?? n;
+            }
+        }
+
+        internal IList<Actor> SelfCheckSlaveObjectFieldForTest => _slaveObject;
+        internal TStallMgr SelfCheckStallMgrFieldForTest => _stallMgr;
 
         public THumActor(RobotPlayer robotClient) : base(robotClient)
         {
-            StallMgr = new TStallMgr();
-            SlaveObject = new List<Actor>();
             m_dwFrameTime = 150;
             m_nHumWinOffset = 0;
             m_nCboHumWinOffSet = 0;
@@ -212,7 +238,7 @@ namespace BotSrv.Objects
                 return;
             }
 
-            m_boMsgMuch = this != MShare.MySelf && m_MsgList.Count >= 2;
+            m_boMsgMuch = this != MShare.MySelf && MsgListCount >= 2;
             bss = new ArrayList(new[] { 105, 109 }).Contains(m_CurMagic.EffectNumber);
             off = m_nCurrentFrame - m_nStartFrame;
             RunFrameAction(off);
@@ -463,8 +489,21 @@ namespace BotSrv.Objects
     public class TClientStallInfo
     {
         public int ItemCount;
-        public ClientItem[] Items = new ClientItem[10];
+        private ClientItem[] _items;
+        public ClientItem[] Items
+        {
+            get
+            {
+                var v = Volatile.Read(ref _items);
+                if (v != null) return v;
+                var n = new ClientItem[10];
+                var prev = Interlocked.CompareExchange(ref _items, n, null);
+                return prev ?? n;
+            }
+        }
         public string StallName;
+
+        internal ClientItem[] SelfCheckItemsFieldForTest => _items;
     }
 }
 
