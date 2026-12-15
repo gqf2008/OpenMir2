@@ -219,6 +219,9 @@ REGISTRY = [
     # 离线自检（ConnectStaggerMs/ExpectNewChars/JSON schema；不起进程、不碰栈）。
     ("run_bots_selfcheck", ["tools/botload/run_bots.ps1", "-SelfCheckNoStack"], False),
     ("preheat_selfcheck", ["tools/botload/preheat.ps1", "-SelfCheckNoStack"], False),
+    # RF-4：变异模板/runner（--repo/--expected-head/--evidence-root/--manifest）；selftest 覆盖错 head
+    # 零写、dirty 未声明、manifest 绝对路径、旧路径缺失、真实变异红/还原绿 SHA-EQ、SURVIVED 不洗绿。
+    ("run_mutations", ["tools/mutation/run_mutations.py", "--selftest"], False),
     # 卡 openmir2-docs-gate-rc-semantics（Leader 2026-10-27 批准扩写集）：窗口期两个 PowerShell
     # 自测此前**不在任何门禁里**。二者都离线、确定性、自带 `-Selftest`（stop-mysql 用注入 hook +
     # 临时 mysqladmin.cmd；invoke-bounded 用临时子进程），且实测**不触碰真实 mysqld**（跑完 pid/StartTime 不变）。
