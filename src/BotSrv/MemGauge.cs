@@ -32,7 +32,6 @@ namespace BotSrv
 
         private static long _queueEnqueued;
         private static long _queueDequeued;
-        private static long _queueDepth;
         private static long _queuePeak;
         private static long _recvLoopsActive;
         private static long _recvLoopsPeak;
@@ -69,20 +68,20 @@ namespace BotSrv
         public static void QueueEnqueued()
         {
             if (!Enabled) return;
-            Interlocked.Increment(ref _queueEnqueued);
-            long depth = Interlocked.Increment(ref _queueDepth);
-            UpdatePeak(ref _queuePeak, depth);
+            long enq = Interlocked.Increment(ref _queueEnqueued);
+            long deq = Interlocked.Read(ref _queueDequeued);
+            long depth = enq - deq;
+            if (depth > 0)
+            {
+                UpdatePeak(ref _queuePeak, depth);
+            }
         }
 
         public static void QueueDequeued()
         {
             if (!Enabled) return;
+            // 单调计数；depth 由 enq-deq 派生（无共享 depth 钳位 ⇒ 并发下不会永久漂移）
             Interlocked.Increment(ref _queueDequeued);
-            long d = Interlocked.Decrement(ref _queueDepth);
-            if (d < 0)
-            {
-                Interlocked.Exchange(ref _queueDepth, 0);
-            }
         }
 
         public static void SocketRecvLoopEnter(int bufferBytes)
@@ -204,18 +203,22 @@ namespace BotSrv
                 catch { }
             }
             Interlocked.Exchange(ref _processThreadCount, threads);
-            long now = Environment.TickCount;
+            long now = Environment.TickCount; // int32 开机毫秒，可为负（解析按有符号）
             long start = Volatile.Read(ref _startTickMs);
             long uptime = start == 0 ? 0 : now - start;
             long loadedCur = Interlocked.Read(ref _tmapLoadedCurrent);
             if (loadedCur < 0) loadedCur = 0;
+            long qEnq = Interlocked.Read(ref _queueEnqueued);
+            long qDeq = Interlocked.Read(ref _queueDequeued);
+            long qDepth = qEnq - qDeq;
+            if (qDepth < 0) qDepth = 0;
             var sb = new StringBuilder(640);
             sb.Append("{\"t_ms\":").Append(now)
               .Append(",\"uptime_ms\":").Append(uptime)
               .Append(",\"mem_gauge_enabled\":").Append(Enabled ? 1 : 0)
-              .Append(",\"queue_enqueued\":").Append(Interlocked.Read(ref _queueEnqueued))
-              .Append(",\"queue_dequeued\":").Append(Interlocked.Read(ref _queueDequeued))
-              .Append(",\"queue_depth\":").Append(Math.Max(0, Interlocked.Read(ref _queueDepth)))
+              .Append(",\"queue_enqueued\":").Append(qEnq)
+              .Append(",\"queue_dequeued\":").Append(qDeq)
+              .Append(",\"queue_depth\":").Append(qDepth)
               .Append(",\"queue_peak\":").Append(Interlocked.Read(ref _queuePeak))
               .Append(",\"recv_loops_active\":").Append(Math.Max(0, Interlocked.Read(ref _recvLoopsActive)))
               .Append(",\"recv_loops_peak\":").Append(Interlocked.Read(ref _recvLoopsPeak))
@@ -270,7 +273,6 @@ namespace BotSrv
             }
             Interlocked.Exchange(ref _queueEnqueued, 0);
             Interlocked.Exchange(ref _queueDequeued, 0);
-            Interlocked.Exchange(ref _queueDepth, 0);
             Interlocked.Exchange(ref _queuePeak, 0);
             Interlocked.Exchange(ref _recvLoopsActive, 0);
             Interlocked.Exchange(ref _recvLoopsPeak, 0);
@@ -292,7 +294,10 @@ namespace BotSrv
 
         internal static string SelfCheckSnapshotJson()
         {
-            SampleActors();
+            if (Enabled)
+            {
+                SampleActors();
+            }
             return BuildSnapshotLine();
         }
     }

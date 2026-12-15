@@ -314,6 +314,7 @@ namespace BotSrv.Maps
                 m_nCurrentMap = null;
                 MemGauge.TMapLoadedExit();
             }
+            bool loadCompleted = false;
             try
             {
                 string sFileName = $"{MAP_BASEPATH}{m_sCurrentMap}{".map"}";
@@ -333,10 +334,11 @@ namespace BotSrv.Maps
                     }
                     UpdateMapPos(nMx, nMy);
                 }
+                loadCompleted = true;
             }
             finally
             {
-                if (m_nCurrentMap != null)
+                if (loadCompleted && m_nCurrentMap != null)
                 {
                     MemGauge.TMapLoadedEnter();
                 }

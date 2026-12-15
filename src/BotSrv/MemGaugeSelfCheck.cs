@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 using BotSrv.Maps;
 using BotSrv.Player;
 
@@ -152,6 +153,37 @@ namespace BotSrv
                     exists && firstLine.Length > 0 && firstLine.StartsWith("{") && firstLine.EndsWith("}")
                     && firstLine.Contains("\"queue_peak\":3") && firstLine.Contains("\"actor_bots_sampled\":1")
                     && firstLine.Contains("\"tmap_loadarr_cells\":3615"), firstLine);
+
+                // G2c: concurrent queue enq/deq conservation (100k each; race must not drift depth)
+                {
+                    string before = MemGauge.SelfCheckSnapshotJson();
+                    long baseEnq = GetInt(before, "queue_enqueued");
+                    long baseDeq = GetInt(before, "queue_dequeued");
+                    const int N = 100000;
+                    var startGate = new ManualResetEventSlim(false);
+                    var producer = new Thread(() =>
+                    {
+                        startGate.Wait();
+                        for (int i = 0; i < N; i++) MemGauge.QueueEnqueued();
+                    });
+                    var consumer = new Thread(() =>
+                    {
+                        startGate.Wait();
+                        for (int i = 0; i < N; i++) MemGauge.QueueDequeued();
+                    });
+                    producer.IsBackground = true;
+                    consumer.IsBackground = true;
+                    producer.Start();
+                    consumer.Start();
+                    startGate.Set();
+                    producer.Join();
+                    consumer.Join();
+                    string after = MemGauge.SelfCheckSnapshotJson();
+                    Check("G2c-concurrent-queue-conservation",
+                        GetInt(after, "queue_enqueued") == baseEnq + N && GetInt(after, "queue_dequeued") == baseDeq + N
+                        && GetInt(after, "queue_depth") == (baseEnq - baseDeq)
+                        && GetInt(after, "queue_peak") >= 3, after);
+                }
             }
             finally
             {
