@@ -32,7 +32,7 @@
 - [ ] 既有窗口收尾：restore-baseline/B013/SabukW/12 口 0；不跑 5000、不宣称 D PASS（Owner A 路线）。
 
 ## 4. 阶段 2–4（仅阶段 1 未达标时，另行设计评审+总监批准+T-*）
-- [ ] 阶段 2 GameSrv 节流：入队时编码（DealCancelA `WorldServer.cs:701` 先于编码）；入队顺序=现行角色名升序；pending 入队即入 in-save 等价门（锚 `WorldServer.cs:1220/617`，`lib.rs:18993/18929-18955/26336-26355/42435-42529`）；**队列满具体动作必须在实现片钉死**（按设计二选一并写清：阻塞发送/绕过限速直发，二者不得丢档、不得破坏 FIFO/入队序；在 T-*/实现说明写明）；内存/字节上界；默认 off；T-* 取号+whitelist+T-RESERVATIONS；红牙全套。
+- [ ] 阶段 2 GameSrv 节流：入队时编码（DealCancelA `WorldServer.cs:701` 先于编码）；入队顺序=现行角色名升序；pending 入队即入 in-save 等价门（锚 `WorldServer.cs:1220/617`，`lib.rs:18993/18929-18955/26336-26355/42435-42529`）；**队列满动作（已钉死）**：先按 FIFO 直接派发队头一项（绕过节流限速但保持队列 FIFO 序）腾出位，再入队新项；记 `pacing_bypass_sends` 计数；不丢档、不重排、不阻塞世界 tick；若直接派发失败按现行 send 失败路径 WRN 且新项不丢；在 T-*/实现说明写明；内存/字节上界；默认 off；T-* 取号+whitelist+T-RESERVATIONS；红牙（队列满先出队头/保序/不丢/计数）全套。
 - [ ] 阶段 3 DBSrv 优先级队列：单 SQL worker 仍串行；同 chr 任意请求局部 FIFO（含执行中 save，save→load→save/load→save，失败/解析错误释放不永久阻塞）；半包/多帧/解析失败与 oracle 一致；有界队列背压不丢；默认 off；T-*；红牙全套。
 - [ ] 阶段 4 多连接：仅架构评审后；qid 全局唯一/路由/同角色 save→load ack 顺序/重连不丢不重/共享锁；默认 N=1；T-*；红牙全套。
 - [ ] 不做：跨角色批处理、补 TimedService T-343、改默认 SaveHumanRcdTime/关闭存档、主库 mir2_db DDL。
