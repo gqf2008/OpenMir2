@@ -33,10 +33,27 @@ namespace BotSrv
 
     public sealed class ScoketClient : IDisposable
     {
+        public const string TagLogin = "login";
+        public const string TagSelect = "select";
+        public const string TagGame = "game";
+        public const string TagOther = "other";
+
         private Socket _socket;
         private Thread _recvThread;
         private volatile bool _connected;
         private static int _connSeqSeed;
+
+        /// <summary>P0-1：连接所属场景只读标签（login/select/game/other），用于 per-scene 计数。</summary>
+        public string MemTag { get; }
+
+        public ScoketClient() : this(TagOther)
+        {
+        }
+
+        public ScoketClient(string tag)
+        {
+            MemTag = string.IsNullOrEmpty(tag) ? TagOther : tag;
+        }
 
         /// <summary>T-11：本进程内第几条登录连接（单调递增）——用来把「同一条 TCP 连接」的观测归到一起。</summary>
         public int ConnSeq { get; private set; }
@@ -85,46 +102,63 @@ namespace BotSrv
 
         private void RecvLoop()
         {
-            var buf = new byte[65536];
-            MemGauge.SocketRecvLoopEnter(buf.Length);
+            RunRecvLoopCore(RecvLoopReceive);
+        }
+
+        private void RecvLoopReceive(byte[] buf)
+        {
             try
             {
-                try
+                while (_connected)
                 {
-                    while (_connected)
-                    {
-                        int n = _socket.Receive(buf);
-                        if (n <= 0) break;
-                        var data = new byte[n];
-                        Buffer.BlockCopy(buf, 0, data, 0, n);
-                        // 收包线程是 fire-and-forget 边界：处理器异常以前会**静默打死整条线程**（.NET 的
-                        // 未处理线程异常会终止进程）。现在计数为 socket_handler_exception 并继续收包。
-                        InvokeHandlerGuarded(() => OnReceivedData?.Invoke(this, new DSCClientDataInEventArgs(data, n)));
-                    }
+                    int n = _socket.Receive(buf);
+                    if (n <= 0) break;
+                    var data = new byte[n];
+                    Buffer.BlockCopy(buf, 0, data, 0, n);
+                    // 收包线程是 fire-and-forget 边界：处理器异常以前会**静默打死整条线程**（.NET 的
+                    // 未处理线程异常会终止进程）。现在计数为 socket_handler_exception 并继续收包。
+                    InvokeHandlerGuarded(() => OnReceivedData?.Invoke(this, new DSCClientDataInEventArgs(data, n)));
                 }
-                catch (SocketException ex)
-                {
-                    BotErrorCensus.SocketExceptionSeen("recv", ex);
-                    if (_connected) InvokeHandlerGuarded(() => OnError?.Invoke(this, new DSCClientErrorEventArgs(ex.SocketErrorCode)));
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Disconnect 主动关：运行期竞态，单独观测（不是故障）。
-                    BotErrorCensus.TeardownRaceSeen();
-                }
-                catch (Exception ex)
-                {
-                    // 兜底：任何非 socket 异常都不得静默杀死收包线程。
-                    BotErrorCensus.Count(BotErrorCensus.SocketRecvFault);
-                    LoadMetrics.WriteFatalMarker("socket_recv_unexpected", ex);
-                }
-                _connected = false;
-                InvokeHandlerGuarded(() => OnDisconnected?.Invoke(this, DSCClientConnectedEventArgs.Instance));
+            }
+            catch (SocketException ex)
+            {
+                BotErrorCensus.SocketExceptionSeen("recv", ex);
+                if (_connected) InvokeHandlerGuarded(() => OnError?.Invoke(this, new DSCClientErrorEventArgs(ex.SocketErrorCode)));
+            }
+            catch (ObjectDisposedException)
+            {
+                // Disconnect 主动关：运行期竞态，单独观测（不是故障）。
+                BotErrorCensus.TeardownRaceSeen();
+            }
+            catch (Exception ex)
+            {
+                // 兜底：任何非 socket 异常都不得静默杀死收包线程。
+                BotErrorCensus.Count(BotErrorCensus.SocketRecvFault);
+                LoadMetrics.WriteFatalMarker("socket_recv_unexpected", ex);
+            }
+            _connected = false;
+            InvokeHandlerGuarded(() => OnDisconnected?.Invoke(this, DSCClientConnectedEventArgs.Instance));
+        }
+
+        private void RunRecvLoopCore(Action<byte[]> body)
+        {
+            var buf = new byte[65536];
+            string tag = MemTag; // local capture: enter/finally must use the same tag
+            MemGauge.SocketRecvLoopEnter(tag, buf.Length);
+            try
+            {
+                body(buf);
             }
             finally
             {
-                MemGauge.SocketRecvLoopExit(buf.Length);
+                MemGauge.SocketRecvLoopExit(tag, buf.Length);
             }
+        }
+
+        /// <summary>P0-1 selftest 接缝：不连端口，直接走生产 RecvLoop 的 tag enter/finally 路径。</summary>
+        internal void RunRecvLoopCoreForTest(Action<byte[]> body)
+        {
+            RunRecvLoopCore(body);
         }
 
         /// <summary>socket 事件处理器的统一护栏（自检注入本方法证明 +1）。</summary>

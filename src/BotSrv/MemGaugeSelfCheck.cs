@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading;
 using BotSrv.Maps;
 using BotSrv.Player;
@@ -184,6 +186,81 @@ namespace BotSrv
                         && GetInt(after, "queue_depth") == (baseEnq - baseDeq)
                         && GetInt(after, "queue_peak") >= 3, after);
                 }
+
+                // G2d: per-scene socket tag counters (total == sum of tags; active & buffer conservation)
+                MemGauge.SelfCheckResetForTest();
+                MemGauge.Init(dir);
+                MemGauge.SocketRecvLoopEnter("login", 65536);
+                MemGauge.SocketRecvLoopEnter("game", 8192);
+                string tagJson = MemGauge.SelfCheckSnapshotJson();
+                Check("G2d-per-tag-active-conservation",
+                    GetInt(tagJson, "recv_loops_active") == 2
+                    && GetInt(tagJson, "recv_loops_active_login") == 1
+                    && GetInt(tagJson, "recv_loops_active_game") == 1
+                    && GetInt(tagJson, "recv_loops_active_select") == 0
+                    && GetInt(tagJson, "recv_loops_active_other") == 0
+                    && GetInt(tagJson, "recv_loops_active_tag_sum") == 2
+                    && GetInt(tagJson, "recv_buf_bytes_active") == 65536 + 8192
+                    && GetInt(tagJson, "recv_buf_bytes_active_tag_sum") == 65536 + 8192
+                    && GetInt(tagJson, "recv_loops_peak_login") == 1
+                    && GetInt(tagJson, "recv_loops_peak_game") == 1
+                    && GetInt(tagJson, "recv_buf_bytes_peak_game") == 8192, tagJson);
+                MemGauge.SocketRecvLoopExit("login", 65536);
+                MemGauge.SocketRecvLoopExit("game", 8192);
+                string tagZero = MemGauge.SelfCheckSnapshotJson();
+                Check("G2d-per-tag-exit-conservation",
+                    GetInt(tagZero, "recv_loops_active") == 0 && GetInt(tagZero, "recv_buf_bytes_active") == 0
+                    && GetInt(tagZero, "recv_loops_active_tag_sum") == 0
+                    && GetInt(tagZero, "recv_buf_bytes_active_tag_sum") == 0, tagZero);
+
+                // G2e: socket tag seam (no real port) + production RecvLoop tag enter/finally exception path
+                MemGauge.SelfCheckResetForTest();
+                MemGauge.Init(dir);
+                var gameClient = RobotPlayer.CreateGameClientForTest();
+                var loginScene = new BotSrv.Scenes.Scene.LoginScene(new RobotPlayer());
+                var selectScene = new BotSrv.Scenes.Scene.SelectChrScene(new RobotPlayer());
+                string loginTag = ReadClientTag(loginScene, "_clientSocket");
+                string selectTag = ReadClientTag(selectScene, "ClientSocket");
+                Check("G2e-socket-tags",
+                    new ScoketClient().MemTag == ScoketClient.TagOther
+                    && gameClient.MemTag == ScoketClient.TagGame
+                    && loginTag == ScoketClient.TagLogin
+                    && selectTag == ScoketClient.TagSelect,
+                    $"game={gameClient.MemTag} login={loginTag} select={selectTag}");
+                bool escaped = false;
+                try
+                {
+                    gameClient.RunRecvLoopCoreForTest(buf => throw new InvalidOperationException("selftest-tag-exit"));
+                }
+                catch (InvalidOperationException)
+                {
+                    escaped = true;
+                }
+                string seamJson = MemGauge.SelfCheckSnapshotJson();
+                Check("G2e-recvloop-finally-conservation",
+                    escaped && GetInt(seamJson, "recv_loops_active") == 0
+                    && GetInt(seamJson, "recv_buf_bytes_active") == 0
+                    && GetInt(seamJson, "recv_loops_active_tag_sum") == 0
+                    && GetInt(seamJson, "recv_buf_bytes_active_tag_sum") == 0
+                    && GetInt(seamJson, "recv_loops_peak_game") == 1
+                    && GetInt(seamJson, "recv_buf_bytes_peak_game") == 65536, seamJson);
+
+                // G6..G9: P0-1 MemGcDump + MemExcTop selftests (isolated temp subdirs + env save/restore)
+                var savedEnv = SaveP01Env();
+                long savedAnchor = LoadMetrics.SelfCheckSetStartTickMs(Environment.TickCount - 1000);
+                try
+                {
+                    RunMemGcDumpChecks((n, o, d) => Check(n, o, d), dir);
+                    RunMemExcTopChecks((n, o, d) => Check(n, o, d), dir);
+                }
+                finally
+                {
+                    MemGcDump.SelfCheckResetForTest();
+                    MemExcTop.Uninstall();
+                    MemExcTop.SelfCheckResetForTest();
+                    LoadMetrics.SelfCheckSetStartTickMs(savedAnchor);
+                    RestoreP01Env(savedEnv);
+                }
             }
             finally
             {
@@ -227,6 +304,416 @@ namespace BotSrv
             while (end < json.Length && (json[end] == '-' || (json[end] >= '0' && json[end] <= '9'))) end++;
             if (end <= start) return long.MinValue;
             return long.TryParse(json.Substring(start, end - start), out long v) ? v : long.MinValue;
+        }
+
+        private static readonly string[] P01EnvNames =
+        {
+            "MIR2_BOT_OUT",
+            "MIR2_BOT_MEM_GC_DUMP", "MIR2_BOT_MEM_GC_DUMP_AT_MS", "MIR2_BOT_MEM_GC_DUMP_DIR",
+            "MIR2_BOT_MEM_EXC_TOP", "MIR2_BOT_MEM_EXC_TOP_N", "MIR2_BOT_MEM_EXC_TOP_MAX_TYPES",
+        };
+
+        private static Dictionary<string, string> SaveP01Env()
+        {
+            var d = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string n in P01EnvNames) d[n] = Environment.GetEnvironmentVariable(n);
+            return d;
+        }
+
+        private static void RestoreP01Env(Dictionary<string, string> saved)
+        {
+            foreach (string n in P01EnvNames)
+            {
+                saved.TryGetValue(n, out string v);
+                Environment.SetEnvironmentVariable(n, v);
+            }
+        }
+
+        private static string ReadClientTag(object owner, string fieldName)
+        {
+            FieldInfo f = owner.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (f == null) return "<missing:" + fieldName + ">";
+            var c = f.GetValue(owner) as ScoketClient;
+            return c == null ? "<null>" : c.MemTag;
+        }
+
+        private static long GetLong(JsonElement e, string name)
+        {
+            if (!e.TryGetProperty(name, out JsonElement v) || v.ValueKind != JsonValueKind.Number) return long.MinValue;
+            if (v.TryGetInt64(out long l)) return l;
+            try { return (long)Math.Floor(v.GetDouble()); } catch { return long.MinValue; }
+        }
+
+        private static long[] GetLongArray(JsonElement e, string name, int expectedLen)
+        {
+            if (!e.TryGetProperty(name, out JsonElement v) || v.ValueKind != JsonValueKind.Array) return null;
+            var list = new List<long>();
+            foreach (JsonElement x in v.EnumerateArray())
+            {
+                if (x.ValueKind != JsonValueKind.Number) return null;
+                list.Add(x.GetInt64());
+            }
+            return list.Count == expectedLen ? list.ToArray() : null;
+        }
+
+
+        private static string[] ReadLinesShared(string path)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var sr = new StreamReader(fs))
+            {
+                var list = new List<string>();
+                string l;
+                while ((l = sr.ReadLine()) != null) list.Add(l);
+                return list.ToArray();
+            }
+        }
+
+        private static string ReadTextShared(string path)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var sr = new StreamReader(fs))
+            {
+                return sr.ReadToEnd();
+            }
+        }
+
+        private static void RunMemGcDumpChecks(Action<string, bool, string> check, string rootDir)
+        {
+            string root = Path.Combine(rootDir, "p01-gc");
+            Directory.CreateDirectory(root);
+
+            // G6: off (env literal 0/unset) => no GC, no file, disabled
+            string offDir = Path.Combine(root, "off");
+            Directory.CreateDirectory(offDir);
+            MemGcDump.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", offDir);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP", "0");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_AT_MS", (LoadMetrics.UptimeMs() + 100000).ToString());
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_DIR", null);
+            int offBefore = GC.CollectionCount(2);
+            MemGcDump.Init(offDir);
+            MemGcDump.Tick();
+            int offAfter = GC.CollectionCount(2);
+            check("G6-gcdump-off-no-gc-no-file",
+                !MemGcDump.IsEnabledForTest && offBefore == offAfter
+                && !File.Exists(Path.Combine(offDir, "mem_gc_dump.ndjson")),
+                $"enabled={MemGcDump.IsEnabledForTest} c2={offBefore}->{offAfter}");
+
+            // G6b: fail-closed on missing MIR2_BOT_OUT
+            string noOutDir = Path.Combine(root, "noout");
+            Directory.CreateDirectory(noOutDir);
+            MemGcDump.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", null);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP", "1");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_AT_MS", "100");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_DIR", null);
+            MemGcDump.Init(noOutDir);
+            check("G6b-gcdump-no-out-failclosed",
+                !MemGcDump.IsEnabledForTest && MemGcDump.LastDisabledReasonForTest == "no_out_dir"
+                && !File.Exists(Path.Combine(noOutDir, "mem_gc_dump.ndjson")),
+                "reason=" + MemGcDump.LastDisabledReasonForTest);
+
+            // G6c: invalid AT_MS fail-closed
+            string badDir = Path.Combine(root, "badmarks");
+            Directory.CreateDirectory(badDir);
+            MemGcDump.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", badDir);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP", "1");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_AT_MS", "abc,100");
+            MemGcDump.Init(badDir);
+            check("G6c-gcdump-invalid-marks-failclosed",
+                !MemGcDump.IsEnabledForTest && MemGcDump.LastDisabledReasonForTest == "invalid_marks"
+                && !File.Exists(Path.Combine(badDir, "mem_gc_dump.ndjson")),
+                "reason=" + MemGcDump.LastDisabledReasonForTest);
+
+            // G7: active two marks (duplicate dedup + past skipped + both due on same tick)
+            string runDir = Path.Combine(root, "run");
+            Directory.CreateDirectory(runDir);
+            MemGcDump.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", runDir);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP", "1");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_DIR", null);
+            long now = LoadMetrics.UptimeMs();
+            long past = now - 500;
+            long mark0 = now + 40;
+            long mark1 = now + 70;
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_AT_MS", past + "," + mark0 + "," + mark0 + "," + mark1);
+            MemGcDump.Init(runDir);
+            bool enabled = MemGcDump.IsEnabledForTest;
+            Thread.Sleep(150);
+            long beforeTick = LoadMetrics.UptimeMs();
+            MemGcDump.Tick();
+            long afterTick = LoadMetrics.UptimeMs();
+            MemGcDump.Tick(); // idempotent: no extra triggers
+            string path = Path.Combine(runDir, "mem_gc_dump.ndjson");
+            string[] lines = File.Exists(path) ? ReadLinesShared(path) : Array.Empty<string>();
+            string sentinel0 = Path.Combine(runDir, "gc_ready_0.json");
+            string sentinel1 = Path.Combine(runDir, "gc_ready_1.json");
+            check("G7-trigger-two-marks-same-tick-meta",
+                enabled && MemGcDump.TriggerCountForTest == 2 && lines.Length == 3
+                && File.Exists(sentinel0) && File.Exists(sentinel1),
+                $"enabled={enabled} triggers={MemGcDump.TriggerCountForTest} lines={lines.Length}");
+            if (lines.Length == 3)
+            {
+                using (var meta = JsonDocument.Parse(lines[0]))
+                using (var s0 = JsonDocument.Parse(lines[1]))
+                using (var s1 = JsonDocument.Parse(lines[2]))
+                using (var rd0 = JsonDocument.Parse(ReadTextShared(sentinel0)))
+                {
+                    JsonElement m = meta.RootElement;
+                    JsonElement a = s0.RootElement;
+                    JsonElement b = s1.RootElement;
+                    JsonElement r0 = rd0.RootElement;
+                    long[] metaMarks = GetLongArray(m, "marks_ms", 3);
+                    long[] metaSkipped = GetLongArray(m, "skipped_ms", 1);
+                    long[] metaActive = GetLongArray(m, "active_marks_ms", 2);
+                    bool metaOk = m.GetProperty("event").GetString() == "meta"
+                        && metaMarks != null && metaMarks[0] == past && metaMarks[1] == mark0 && metaMarks[2] == mark1
+                        && metaSkipped != null && metaSkipped[0] == past
+                        && metaActive != null && metaActive[0] == mark0 && metaActive[1] == mark1
+                        && GetLong(m, "uptime_offset_ms") == 0 && GetLong(m, "anchor_offset_ms") == 0
+                        && m.TryGetProperty("uptime_anchor", out JsonElement anchor)
+                        && anchor.GetString() == "load_metrics.TickCount-_startTickMs";
+                    check("G7-meta-dedup-sorted-skipped-anchor", metaOk, lines[0]);
+
+                    long start0 = GetLong(a, "snapshot_start_uptime_ms");
+                    long done0 = GetLong(a, "gc_done_uptime_ms");
+                    long start1 = GetLong(b, "snapshot_start_uptime_ms");
+                    long done1 = GetLong(b, "gc_done_uptime_ms");
+                    long[] beforeArr = GetLongArray(a, "gc_collect_count_before", 3);
+                    long[] after1 = GetLongArray(a, "gc_collect_count_after_stage1", 3);
+                    long[] after2 = GetLongArray(a, "gc_collect_count_after_stage2", 3);
+                    long[] after3 = GetLongArray(a, "gc_collect_count_after", 3);
+                    long[] d1 = GetLongArray(a, "gc_stage1_collect_delta", 3);
+                    long[] d2 = GetLongArray(a, "gc_stage2_collect_delta", 3);
+                    long[] d3 = GetLongArray(a, "gc_stage3_collect_delta", 3);
+                    long[] dTotal = GetLongArray(a, "gc_collect_count_delta", 3);
+                    bool countsOk = beforeArr != null && after1 != null && after2 != null && after3 != null
+                        && d1 != null && d2 != null && d3 != null && dTotal != null
+                        && d1[2] >= 1 && d2[2] >= 1 && d3[2] >= 1 && dTotal[2] >= 3
+                        && after1[2] - beforeArr[2] == d1[2]
+                        && after2[2] - after1[2] == d2[2]
+                        && after3[2] - after2[2] == d3[2]
+                        && after3[2] - beforeArr[2] == dTotal[2];
+                    bool fieldsOk = a.GetProperty("event").GetString() == "snapshot"
+                        && GetLong(a, "trigger_index") == 0 && GetLong(a, "at_ms") == mark0
+                        && GetLong(a, "snapshot_start_t_ms") > 0 && GetLong(a, "gc_done_t_ms") >= GetLong(a, "snapshot_start_t_ms")
+                        && start0 >= beforeTick && start0 <= afterTick
+                        && done0 >= start0 && GetLong(a, "duration_ms") == done0 - start0
+                        && GetLong(a, "gc_wall_compacting_ms") >= 0
+                        && GetLong(a, "gc_wait_finalizers_ms") >= 0
+                        && GetLong(a, "gc_wall_noncompacting_ms") >= 0
+                        && GetLong(a, "gc_wall_live_ms") >= 0
+                        && GetLong(a, "pre_ws_bytes") > 0 && GetLong(a, "pre_priv_bytes") > 0
+                        && GetLong(a, "post_ws_bytes") > 0 && GetLong(a, "post_priv_bytes") > 0
+                        && GetLong(a, "live_after_full_gc_bytes") >= 0
+                        && GetLong(a, "live_approx_bytes") >= 0
+                        && GetLong(a, "post_heap_size_bytes") > 0
+                        && GetLong(a, "post_fragmented_bytes") >= 0
+                        && GetLong(a, "post_total_committed_bytes") > 0
+                        && GetLong(a, "gc_collect_expected") == 3
+                        && a.TryGetProperty("managed_garbage_approx_bytes", out _);
+                    bool lohOk = a.TryGetProperty("loh_source", out JsonElement lsrc)
+                        && lsrc.GetString() == "generation_info"
+                        && GetLong(a, "loh_after_gc_bytes") >= 0;
+                    bool secondOk = GetLong(b, "trigger_index") == 1 && GetLong(b, "at_ms") == mark1
+                        && start1 >= done0 && done1 >= start1 && GetLong(b, "duration_ms") == done1 - start1;
+                    bool sentinelOk = GetLong(r0, "trigger_index") == 0
+                        && GetLong(r0, "snapshot_start_t_ms") == GetLong(a, "snapshot_start_t_ms")
+                        && GetLong(r0, "snapshot_start_uptime_ms") == start0
+                        && GetLong(r0, "gc_done_t_ms") == GetLong(a, "gc_done_t_ms")
+                        && GetLong(r0, "gc_done_uptime_ms") == done0
+                        && GetLong(r0, "duration_ms") == GetLong(a, "duration_ms")
+                        && GetLong(r0, "live_after_full_gc_bytes") == GetLong(a, "live_after_full_gc_bytes");
+                    check("G7-snapshot-fields-walls", fieldsOk && countsOk, lines[1]);
+                    check("G7-snapshot-loh-generation-info", lohOk, "loh_source=" + (a.TryGetProperty("loh_source", out JsonElement ls) ? ls.GetString() : "<missing>"));
+                    check("G7-second-mark-sequential", secondOk, lines[2]);
+                    check("G7-sentinel-matches-snapshot", sentinelOk, ReadTextShared(sentinel0));
+                }
+            }
+            else
+            {
+                check("G7-snapshot-fields-walls", false, "missing lines");
+                check("G7-snapshot-loh-generation-info", false, "missing lines");
+                check("G7-second-mark-sequential", false, "missing lines");
+                check("G7-sentinel-matches-snapshot", false, "missing lines");
+                check("G7-meta-dedup-sorted-skipped-anchor", false, "missing lines");
+            }
+
+            // G8: GC_DUMP_DIR override (writes there, not MIR2_BOT_OUT)
+            string out2 = Path.Combine(root, "out2");
+            string custom = Path.Combine(root, "custom");
+            Directory.CreateDirectory(out2);
+            Directory.CreateDirectory(custom);
+            MemGcDump.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", out2);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP", "1");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_DIR", custom);
+            long now2 = LoadMetrics.UptimeMs();
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_AT_MS", (now2 + 30).ToString());
+            MemGcDump.Init(out2);
+            Thread.Sleep(80);
+            MemGcDump.Tick();
+            check("G8-gcdump-dir-override",
+                MemGcDump.IsEnabledForTest && MemGcDump.TriggerCountForTest == 1
+                && File.Exists(Path.Combine(custom, "mem_gc_dump.ndjson"))
+                && File.Exists(Path.Combine(custom, "gc_ready_0.json"))
+                && !File.Exists(Path.Combine(out2, "mem_gc_dump.ndjson")),
+                $"custom={File.Exists(Path.Combine(custom, "mem_gc_dump.ndjson"))} out2={File.Exists(Path.Combine(out2, "mem_gc_dump.ndjson"))}");
+            // G7b: forced snapshot failure is isolated in MemGcDump.Tick (no escape, no metric_flush_failed)
+            string failDir = Path.Combine(root, "fail");
+            Directory.CreateDirectory(failDir);
+            MemGcDump.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", failDir);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP", "1");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_DIR", null);
+            long nowFail = LoadMetrics.UptimeMs();
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_GC_DUMP_AT_MS", (nowFail + 30).ToString());
+            MemGcDump.Init(failDir);
+            Thread.Sleep(80);
+            long mfBefore = BotErrorCensus.Get(BotErrorCensus.MetricFlushFailure);
+            bool escapedFail = false;
+            MemGcDump.SelfCheckSetThrowOnSnapshotForTest(true);
+            try { MemGcDump.Tick(); }
+            catch { escapedFail = true; }
+            MemGcDump.SelfCheckSetThrowOnSnapshotForTest(false);
+            long mfAfter = BotErrorCensus.Get(BotErrorCensus.MetricFlushFailure);
+            check("G7b-gcdump-failure-isolated-no-metric-flush-pollution",
+                !escapedFail && mfBefore == mfAfter && MemGcDump.TriggerCountForTest == 0,
+                $"escaped={escapedFail} mf={mfBefore}->{mfAfter} triggers={MemGcDump.TriggerCountForTest}");
+            MemGcDump.SelfCheckResetForTest();
+        }
+
+        private static void RunMemExcTopChecks(Action<string, bool, string> check, string rootDir)
+        {
+            string root = Path.Combine(rootDir, "p01-exc");
+            Directory.CreateDirectory(root);
+
+            // G9: off => not installed, no dictionary, no file, throws not counted
+            string offDir = Path.Combine(root, "off");
+            Directory.CreateDirectory(offDir);
+            MemExcTop.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", offDir);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP", "0");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP_N", null);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP_MAX_TYPES", null);
+            bool offInit = MemExcTop.InitFromEnvironment();
+            for (int i = 0; i < 3; i++)
+            {
+                try { throw new InvalidOperationException("off"); } catch (InvalidOperationException) { }
+            }
+            MemExcTop.FlushSnapshot();
+            check("G9-exctop-off-zero-alloc-not-installed",
+                !offInit && !MemExcTop.IsInstalledForTest && !MemExcTop.HasCountsDictionaryForTest
+                && MemExcTop.TotalCountForTest == 0
+                && !File.Exists(Path.Combine(offDir, "mem_exc_top.ndjson")),
+                $"installed={MemExcTop.IsInstalledForTest} dict={MemExcTop.HasCountsDictionaryForTest}");
+
+            // G9b: missing MIR2_BOT_OUT fail-closed
+            MemExcTop.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", null);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP", "1");
+            bool noOutInit = MemExcTop.InitFromEnvironment();
+            check("G9b-exctop-no-out-failclosed",
+                !noOutInit && !MemExcTop.IsInstalledForTest && !MemExcTop.HasCountsDictionaryForTest
+                && MemExcTop.LastDisabledReasonForTest == "no_out_dir",
+                "reason=" + MemExcTop.LastDisabledReasonForTest);
+
+            // G10: on => install idempotent, handler counts, FullName null -> __unknown__, Uninstall stops
+            string onDir = Path.Combine(root, "on");
+            Directory.CreateDirectory(onDir);
+            MemExcTop.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", onDir);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP", "1");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP_N", "10");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP_MAX_TYPES", "8");
+            bool init1 = MemExcTop.InitFromEnvironment();
+            bool init2 = MemExcTop.InitFromEnvironment();
+            try { throw new InvalidOperationException("one"); } catch (InvalidOperationException) { }
+            try { throw new InvalidOperationException("two"); } catch (InvalidOperationException) { }
+            try { throw new ArgumentException("arg"); } catch (ArgumentException) { }
+            try { throw new FormatException("fmt"); } catch (FormatException) { }
+            Type nullNameType = typeof(List<>).GetGenericArguments()[0];
+            string fmtNull = MemExcTop.FormatTypeNameForTest(nullNameType);
+            MemExcTop.SelfCheckCountTypeForTest(nullNameType);
+            long totalBeforeUninstall = MemExcTop.TotalCountForTest;
+            MemExcTop.FlushSnapshot();
+            string onPath = Path.Combine(onDir, "mem_exc_top.ndjson");
+            string onLine = File.Exists(onPath) ? ReadTextShared(onPath).Trim() : string.Empty;
+            bool lineOk = false;
+            if (onLine.Length > 0)
+            {
+                using (var doc = JsonDocument.Parse(onLine))
+                {
+                    JsonElement r = doc.RootElement;
+                    bool hasInv = false, hasArg = false, hasFmt = false, hasUnknown = false;
+                    foreach (JsonElement t in r.GetProperty("top").EnumerateArray())
+                    {
+                        string name = t.GetProperty("type").GetString();
+                        long cnt = t.GetProperty("count").GetInt64();
+                        if (name == "System.InvalidOperationException" && cnt == 2) hasInv = true;
+                        if (name == "System.ArgumentException" && cnt == 1) hasArg = true;
+                        if (name == "System.FormatException" && cnt == 1) hasFmt = true;
+                        if (name == "__unknown__" && cnt == 1) hasUnknown = true;
+                    }
+                    lineOk = GetLong(r, "total") == 5 && GetLong(r, "other_count") == 0
+                        && hasInv && hasArg && hasFmt && hasUnknown;
+                }
+            }
+            check("G10-exctop-on-idempotent-counts-file",
+                init1 && init2 && MemExcTop.IsInstalledForTest && MemExcTop.HasCountsDictionaryForTest
+                && totalBeforeUninstall == 5 && fmtNull == "__unknown__" && lineOk, onLine);
+            MemExcTop.Uninstall();
+            long totalAfterUninstallStart = MemExcTop.TotalCountForTest;
+            try { throw new InvalidOperationException("after-uninstall"); } catch (InvalidOperationException) { }
+            MemExcTop.FlushSnapshot();
+            string onLine2 = File.Exists(onPath) ? ReadTextShared(onPath).Trim() : string.Empty;
+            check("G10b-exctop-uninstall-stops-counting",
+                !MemExcTop.IsInstalledForTest && MemExcTop.TotalCountForTest == totalAfterUninstallStart
+                && onLine2 == onLine,
+                $"installed={MemExcTop.IsInstalledForTest} total={MemExcTop.TotalCountForTest}");
+            MemExcTop.SelfCheckResetForTest();
+            check("G10c-exctop-reset-dict-null", !MemExcTop.HasCountsDictionaryForTest && !MemExcTop.IsInstalledForTest, "reset");
+
+            // G11: MAX_TYPES cap overflow -> __other__
+            string capDir = Path.Combine(root, "cap");
+            Directory.CreateDirectory(capDir);
+            MemExcTop.SelfCheckResetForTest();
+            Environment.SetEnvironmentVariable("MIR2_BOT_OUT", capDir);
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP", "1");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP_N", "10");
+            Environment.SetEnvironmentVariable("MIR2_BOT_MEM_EXC_TOP_MAX_TYPES", "2");
+            bool capInit = MemExcTop.InitFromEnvironment();
+            try { throw new InvalidOperationException("1"); } catch (InvalidOperationException) { }
+            try { throw new ArgumentException("2"); } catch (ArgumentException) { }
+            try { throw new FormatException("3"); } catch (FormatException) { }
+            MemExcTop.FlushSnapshot();
+            string capPath = Path.Combine(capDir, "mem_exc_top.ndjson");
+            string capLine = File.Exists(capPath) ? ReadTextShared(capPath).Trim() : string.Empty;
+            bool capOk = false;
+            if (capLine.Length > 0)
+            {
+                using (var doc = JsonDocument.Parse(capLine))
+                {
+                    JsonElement r = doc.RootElement;
+                    bool hasOther = false;
+                    long typeSum = 0;
+                    foreach (JsonElement t in r.GetProperty("top").EnumerateArray())
+                    {
+                        string name = t.GetProperty("type").GetString();
+                        long cnt = t.GetProperty("count").GetInt64();
+                        if (name == "__other__") hasOther = true;
+                        else typeSum += cnt;
+                    }
+                    capOk = GetLong(r, "total") == 3 && GetLong(r, "other_count") == 1
+                        && hasOther && typeSum == 2;
+                }
+            }
+            check("G11-exctop-cap-overflow-other",
+                capInit && MemExcTop.OtherCountForTest == 1 && capOk, capLine);
+            MemExcTop.Uninstall();
+            MemExcTop.SelfCheckResetForTest();
         }
     }
 }

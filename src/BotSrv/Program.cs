@@ -35,6 +35,8 @@ namespace BotSrv
             };
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GCSettings.LatencyMode = GCSettings.IsServerGC ? GCLatencyMode.Batch : GCLatencyMode.Interactive;
+            // P0-1：仅非 selftest 服务启动路径在此注册 FirstChanceException topN（默认 off）。
+            MemExcTop.InitFromEnvironment();
             AppServer serviceRunner = new AppServer();
             await serviceRunner.StartAsync(CancellationToken.None);
         }

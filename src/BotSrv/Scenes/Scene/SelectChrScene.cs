@@ -18,7 +18,7 @@ namespace BotSrv.Scenes.Scene
             ChrArr[0].UserChr = new UserCharacterInfo();
             ChrArr[1].UserChr = new UserCharacterInfo();
             NewIndex = 0;
-            ClientSocket = new ScoketClient();
+            ClientSocket = new ScoketClient(ScoketClient.TagSelect);
             ClientSocket.OnConnected += CSocketConnect;
             ClientSocket.OnDisconnected += CSocketDisconnect;
             ClientSocket.OnReceivedData += CSocketRead;

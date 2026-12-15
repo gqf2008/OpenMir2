@@ -198,6 +198,8 @@ namespace BotSrv
                 WriteLineLocked(_stats, StatsLine());
                 _stats.Flush();
             }
+            // P0-1: MemGcDump 在 LoadMetrics 锁外初始化（与 load_stats.uptime_ms 同锚点 _startTickMs）。
+            MemGcDump.Init(_outDir);
             _flusher = new Thread(FlushLoop) { IsBackground = true, Name = "LoadMetricsFlush" };
             _flusher.Start();
         }
@@ -922,6 +924,22 @@ namespace BotSrv
                 // 但**不能静默**：证据链断了要让报告看得见（卡 openmir2-botsrv-recv-thread-nre）。
                 RecordMetricFlushFailure();
             }
+            // P0-1：MemGcDump / MemExcTop 在 LoadMetrics 锁外、各自 try/catch，不污染 metric_flush_failed。
+            MemGcDump.Tick();
+            MemExcTop.FlushSnapshot();
+        }
+
+        /// <summary>P0-1：与 load_stats.ndjson 的 uptime_ms 同一锚点（Environment.TickCount - _startTickMs）。</summary>
+        internal static long UptimeMs()
+        {
+            return Environment.TickCount - _startTickMs;
+        }
+
+        internal static long SelfCheckSetStartTickMs(long value)
+        {
+            long old = _startTickMs;
+            _startTickMs = value;
+            return old;
         }
 
         /// <summary>统计落盘失败（Flush / login_conns 重写）。census-only：这是环境/证据链问题，

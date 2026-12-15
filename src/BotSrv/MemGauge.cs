@@ -37,6 +37,11 @@ namespace BotSrv
         private static long _recvLoopsPeak;
         private static long _recvBufBytesActive;
         private static long _recvBufBytesPeak;
+        private static readonly string[] RecvTags = { "login", "select", "game", "other" };
+        private static readonly long[] _tagRecvLoopsActive = new long[4];
+        private static readonly long[] _tagRecvLoopsPeak = new long[4];
+        private static readonly long[] _tagRecvBufBytesActive = new long[4];
+        private static readonly long[] _tagRecvBufBytesPeak = new long[4];
         private static long _actorBotsSampled;
         private static long _actorsTotal;
         private static long _actorsMax;
@@ -86,20 +91,51 @@ namespace BotSrv
 
         public static void SocketRecvLoopEnter(int bufferBytes)
         {
+            SocketRecvLoopEnter("other", bufferBytes);
+        }
+
+        public static void SocketRecvLoopEnter(string tag, int bufferBytes)
+        {
             if (!Enabled) return;
+            int ti = TagIndex(tag);
             long loops = Interlocked.Increment(ref _recvLoopsActive);
             UpdatePeak(ref _recvLoopsPeak, loops);
             long bytes = Interlocked.Add(ref _recvBufBytesActive, bufferBytes);
             UpdatePeak(ref _recvBufBytesPeak, bytes);
+            long tl = Interlocked.Increment(ref _tagRecvLoopsActive[ti]);
+            UpdatePeak(ref _tagRecvLoopsPeak[ti], tl);
+            long tb = Interlocked.Add(ref _tagRecvBufBytesActive[ti], bufferBytes);
+            UpdatePeak(ref _tagRecvBufBytesPeak[ti], tb);
         }
 
         public static void SocketRecvLoopExit(int bufferBytes)
         {
+            SocketRecvLoopExit("other", bufferBytes);
+        }
+
+        public static void SocketRecvLoopExit(string tag, int bufferBytes)
+        {
             if (!Enabled) return;
+            int ti = TagIndex(tag);
             long l = Interlocked.Decrement(ref _recvLoopsActive);
             if (l < 0) Interlocked.Exchange(ref _recvLoopsActive, 0);
             long b = Interlocked.Add(ref _recvBufBytesActive, -bufferBytes);
             if (b < 0) Interlocked.Exchange(ref _recvBufBytesActive, 0);
+            long tl = Interlocked.Decrement(ref _tagRecvLoopsActive[ti]);
+            if (tl < 0) Interlocked.Exchange(ref _tagRecvLoopsActive[ti], 0);
+            long tb = Interlocked.Add(ref _tagRecvBufBytesActive[ti], -bufferBytes);
+            if (tb < 0) Interlocked.Exchange(ref _tagRecvBufBytesActive[ti], 0);
+        }
+
+        private static int TagIndex(string tag)
+        {
+            switch (tag)
+            {
+                case "login": return 0;
+                case "select": return 1;
+                case "game": return 2;
+                default: return 3;
+            }
         }
 
         public static void TMapConstructed()
@@ -212,7 +248,13 @@ namespace BotSrv
             long qDeq = Interlocked.Read(ref _queueDequeued);
             long qDepth = qEnq - qDeq;
             if (qDepth < 0) qDepth = 0;
-            var sb = new StringBuilder(640);
+            long tagLoopsSum = 0, tagBufSum = 0;
+            for (int ti = 0; ti < RecvTags.Length; ti++)
+            {
+                tagLoopsSum += Math.Max(0, Interlocked.Read(ref _tagRecvLoopsActive[ti]));
+                tagBufSum += Math.Max(0, Interlocked.Read(ref _tagRecvBufBytesActive[ti]));
+            }
+            var sb = new StringBuilder(1200);
             sb.Append("{\"t_ms\":").Append(now)
               .Append(",\"uptime_ms\":").Append(uptime)
               .Append(",\"mem_gauge_enabled\":").Append(Enabled ? 1 : 0)
@@ -223,7 +265,17 @@ namespace BotSrv
               .Append(",\"recv_loops_active\":").Append(Math.Max(0, Interlocked.Read(ref _recvLoopsActive)))
               .Append(",\"recv_loops_peak\":").Append(Interlocked.Read(ref _recvLoopsPeak))
               .Append(",\"recv_buf_bytes_active\":").Append(Math.Max(0, Interlocked.Read(ref _recvBufBytesActive)))
-              .Append(",\"recv_buf_bytes_peak\":").Append(Interlocked.Read(ref _recvBufBytesPeak))
+              .Append(",\"recv_buf_bytes_peak\":").Append(Interlocked.Read(ref _recvBufBytesPeak));
+            for (int ti = 0; ti < RecvTags.Length; ti++)
+            {
+                string t = RecvTags[ti];
+                sb.Append(",\"recv_loops_active_").Append(t).Append("\":").Append(Math.Max(0, Interlocked.Read(ref _tagRecvLoopsActive[ti])))
+                  .Append(",\"recv_loops_peak_").Append(t).Append("\":").Append(Interlocked.Read(ref _tagRecvLoopsPeak[ti]))
+                  .Append(",\"recv_buf_bytes_active_").Append(t).Append("\":").Append(Math.Max(0, Interlocked.Read(ref _tagRecvBufBytesActive[ti])))
+                  .Append(",\"recv_buf_bytes_peak_").Append(t).Append("\":").Append(Interlocked.Read(ref _tagRecvBufBytesPeak[ti]));
+            }
+            sb.Append(",\"recv_loops_active_tag_sum\":").Append(tagLoopsSum)
+              .Append(",\"recv_buf_bytes_active_tag_sum\":").Append(tagBufSum)
               .Append(",\"actor_bots_sampled\":").Append(Interlocked.Read(ref _actorBotsSampled))
               .Append(",\"actors_total\":").Append(Interlocked.Read(ref _actorsTotal))
               .Append(",\"actors_max\":").Append(Interlocked.Read(ref _actorsMax))
@@ -278,6 +330,13 @@ namespace BotSrv
             Interlocked.Exchange(ref _recvLoopsPeak, 0);
             Interlocked.Exchange(ref _recvBufBytesActive, 0);
             Interlocked.Exchange(ref _recvBufBytesPeak, 0);
+            for (int ti = 0; ti < RecvTags.Length; ti++)
+            {
+                Interlocked.Exchange(ref _tagRecvLoopsActive[ti], 0);
+                Interlocked.Exchange(ref _tagRecvLoopsPeak[ti], 0);
+                Interlocked.Exchange(ref _tagRecvBufBytesActive[ti], 0);
+                Interlocked.Exchange(ref _tagRecvBufBytesPeak[ti], 0);
+            }
             Interlocked.Exchange(ref _actorBotsSampled, 0);
             Interlocked.Exchange(ref _actorsTotal, 0);
             Interlocked.Exchange(ref _actorsMax, 0);
