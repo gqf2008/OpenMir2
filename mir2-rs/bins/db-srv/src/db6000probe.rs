@@ -61,12 +61,41 @@ static SLOW_MS: OnceLock<u64> = OnceLock::new();
 static COUNT: AtomicU64 = AtomicU64::new(0);
 static CONNS: AtomicU64 = AtomicU64::new(0);
 
-/// 测试专用门控覆盖：`0` = 走 env，`1` = 强制开，`2` = 强制关。
+// 测试专用门控覆盖（thread-local，避免并行测试线程互插）：
+// `0` = 走 env，`1` = 强制开，`2` = 强制关。
 #[cfg(test)]
-static TEST_GATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-/// SQLCOUNT 的测试门控（同 `TEST_GATE` 语义）。
+thread_local! {
+    static TEST_GATE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static TEST_SQLGATE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static TEST_SAMPLES: std::cell::RefCell<Vec<Sample>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 #[cfg(test)]
-static TEST_SQLGATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 串行化改写全局 `COUNT` 的测试（跨模块共享同一把锁）。
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 测试用：`0` 走 env、`1` 强开、`2` 强关（同时覆盖 PROBE/SQLCOUNT 两门）。
+#[cfg(test)]
+pub(crate) fn test_set_gate(v: u8) {
+    TEST_GATE.with(|c| c.set(v));
+    TEST_SQLGATE.with(|c| c.set(v));
+}
+
+#[cfg(test)]
+pub(crate) fn test_clear_samples() {
+    TEST_SAMPLES.with(|samples| samples.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub(crate) fn test_samples() -> Vec<Sample> {
+    TEST_SAMPLES.with(|samples| samples.borrow().clone())
+}
 
 /// 当前请求的探针上下文（task-local；per-request 串行，锁竞争可忽略）。
 #[derive(Debug)]
@@ -88,7 +117,7 @@ tokio::task_local! {
 pub fn enabled() -> bool {
     #[cfg(test)]
     {
-        match TEST_GATE.load(Ordering::Relaxed) {
+        match TEST_GATE.with(std::cell::Cell::get) {
             1 => return true,
             2 => return false,
             _ => {}
@@ -102,7 +131,7 @@ pub fn enabled() -> bool {
 pub fn sqlcount() -> bool {
     #[cfg(test)]
     {
-        match TEST_SQLGATE.load(Ordering::Relaxed) {
+        match TEST_SQLGATE.with(std::cell::Cell::get) {
             1 => return true,
             2 => return false,
             _ => {}
@@ -432,6 +461,8 @@ pub fn note(
         chr: chr.to_string(),
         ok,
     };
+    #[cfg(test)]
+    TEST_SAMPLES.with(|captured| captured.borrow_mut().push(s.clone()));
     if print_now {
         crate::log::info(&line(&s));
     }
@@ -468,16 +499,16 @@ pub fn note(
 mod tests {
     use super::*;
 
-    /// 与 dbprobe 同款：共享进程级 `TEST_GATE`/`TEST_SQLGATE`/`COUNT`，并行会互插，串行化。
-    static GATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // 与 dbprobe 同款：共享进程级 `TEST_GATE`/`TEST_SQLGATE`/`COUNT`，并行会互插；
+    // 统一使用模块级 `test_lock()` 串行化（data.rs 的探针测试也共用同一把锁）。
 
     fn set_gate(v: u8) {
-        TEST_GATE.store(v, Ordering::Relaxed);
-        TEST_SQLGATE.store(v, Ordering::Relaxed);
+        TEST_GATE.with(|c| c.set(v));
+        TEST_SQLGATE.with(|c| c.set(v));
     }
 
     fn set_sqlgate(v: u8) {
-        TEST_SQLGATE.store(v, Ordering::Relaxed);
+        TEST_SQLGATE.with(|c| c.set(v));
     }
 
     #[test]
@@ -559,9 +590,7 @@ mod tests {
 
     #[test]
     fn gate_off_is_silent_and_does_not_count() {
-        let _guard = GATE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = test_lock();
         set_gate(2);
         let before = COUNT.load(Ordering::Relaxed);
         note(1, 1102, "hero", 0, 5, 3, 8, 1, true);
@@ -574,9 +603,7 @@ mod tests {
 
     #[test]
     fn gate_on_counts_and_overflow_saturates() {
-        let _guard = GATE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = test_lock();
         set_gate(1);
         let before = COUNT.load(Ordering::Relaxed);
         note(1, 1102, "hero", 0, 5, 3, 8, 1, true);
@@ -588,10 +615,8 @@ mod tests {
 
     #[test]
     fn sqlcount_on_probe_off_still_counts() {
-        let _guard = GATE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        TEST_GATE.store(2, Ordering::Relaxed);
+        let _guard = test_lock();
+        TEST_GATE.with(|c| c.set(2));
         set_sqlgate(1);
         let before = COUNT.load(Ordering::Relaxed);
         note(1, 101, "hero", 0, 5, 0, 8, 2, true);
@@ -607,9 +632,7 @@ mod tests {
 
     #[test]
     fn count_sql_and_commit_accumulate_in_scope() {
-        let _guard = GATE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = test_lock();
         set_gate(1);
         let (exec, commit) = futures_lite_block_on(scope(async {
             count_sql();
@@ -636,9 +659,7 @@ mod tests {
 
     #[test]
     fn commit_timing_records_nonzero_span() {
-        let _guard = GATE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = test_lock();
         set_gate(1);
         let ns = futures_lite_block_on(scope(async {
             let t = Some(
