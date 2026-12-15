@@ -45,7 +45,9 @@ use crate::db::Db;
 use crate::db6000probe;
 use crate::gbk;
 use crate::log;
-use crate::sched::{JobClass, JobId, OrderKeys, PriorityStats, Scheduler};
+use crate::sched::{
+    format_stats_line, global_snapshot, JobClass, JobId, OrderKeys, PriorityStats, Scheduler,
+};
 use crate::server::Server;
 
 /// C# `EDCode.BufferSize`（`EncodeBuffer` 超过即返回空数组）。
@@ -68,12 +70,20 @@ pub(crate) enum ConnAction {
 
 /// 阶段 3（T-345）开关：只有字面 `"1"` 开启（未设置/其它值逐字节现行 off 路径）。
 pub(crate) const PRIORITY_ENV: &str = "MIR2_DBSRV_PRIORITY";
+/// 阶段 3 P3 统计出口开关：只有字面 `"1"` 且 `MIR2_DBSRV_PRIORITY=1` 时输出 `[DBPRIO]` 行。
+pub(crate) const PRIORITY_STATS_ENV: &str = "MIR2_DBSRV_PRIORITY_STATS";
+/// 周期统计行间隔（正整数毫秒；缺省/非法/0 回落 5000ms）。
+pub(crate) const PRIORITY_STATS_EVERY_ENV: &str = "MIR2_DBSRV_PRIORITY_STATS_EVERY_MS";
+/// 周期统计行缺省间隔（毫秒）。
+pub(crate) const DEFAULT_PRIORITY_STATS_EVERY_MS: u64 = 5_000;
 /// 连接整体收尾上限（reader 停止后等待 worker 完成已接受作业 + writer 排空）。
 pub(crate) const CONN_SHUTDOWN_DRAIN_TIMEOUT_MS: u64 = 5_000;
 /// 正常收尾等待 writer 排空回包的上限。
 pub(crate) const WRITER_FLUSH_TIMEOUT_MS: u64 = 2_000;
 
 static PRIORITY_ON: OnceLock<bool> = OnceLock::new();
+static PRIORITY_STATS_ON: OnceLock<bool> = OnceLock::new();
+static PRIORITY_STATS_EVERY: OnceLock<u64> = OnceLock::new();
 #[cfg(test)]
 static TEST_PRIORITY_GATE: AtomicU8 = AtomicU8::new(0);
 
@@ -95,6 +105,66 @@ pub(crate) fn priority_enabled() -> bool {
         }
     }
     *PRIORITY_ON.get_or_init(|| priority_gate_from(std::env::var_os(PRIORITY_ENV).as_deref()))
+}
+
+/// 纯函数：统计出口 env 值 → 是否请求输出（只认精确字面 `"1"`）。
+#[must_use]
+pub(crate) fn priority_stats_gate_from(raw: Option<&OsStr>) -> bool {
+    raw.and_then(OsStr::to_str) == Some("1")
+}
+
+/// 纯函数：统计出口仅当阶段 3 本身开启且 stats env 字面 `"1"` 时生效。
+#[must_use]
+pub(crate) fn priority_stats_active(priority_on: bool, stats_raw: Option<&OsStr>) -> bool {
+    priority_on && priority_stats_gate_from(stats_raw)
+}
+
+/// 统计出口是否开启（首次读 env 后缓存；priority off 时恒 false）。
+#[must_use]
+pub(crate) fn priority_stats_enabled() -> bool {
+    *PRIORITY_STATS_ON.get_or_init(|| {
+        priority_stats_active(
+            priority_enabled(),
+            std::env::var_os(PRIORITY_STATS_ENV).as_deref(),
+        )
+    })
+}
+
+/// 纯函数：统计周期 env 值 → 毫秒（正整数；缺省/非法/0 回落 5000）。
+#[must_use]
+pub(crate) fn priority_stats_every_ms_from(raw: Option<&OsStr>) -> u64 {
+    raw.and_then(OsStr::to_str)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_PRIORITY_STATS_EVERY_MS)
+}
+
+/// 周期统计行间隔（毫秒）。
+#[must_use]
+pub(crate) fn priority_stats_every_ms() -> u64 {
+    *PRIORITY_STATS_EVERY.get_or_init(|| {
+        priority_stats_every_ms_from(std::env::var_os(PRIORITY_STATS_EVERY_ENV).as_deref())
+    })
+}
+
+/// 按需输出一条进程级 `[DBPRIO]` 快照（默认 off / stats env 未开时零调用成本）。
+fn log_priority_stats(scope: &str) {
+    if priority_stats_enabled() {
+        log::info(&format_stats_line(scope, &global_snapshot()));
+    }
+}
+
+/// 周期统计任务（仅 priority+stats env 双开时由 `run` 启动；默认 off 不建任务）。
+async fn priority_stats_task() {
+    let every = priority_stats_every_ms();
+    log_priority_stats("start");
+    let mut ticker = tokio::time::interval(Duration::from_millis(every));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        log_priority_stats("periodic");
+    }
 }
 
 /// 测试用门控：`Some(true)` 强开、`Some(false)` 强关、`None` 恢复读 env。
@@ -135,6 +205,9 @@ pub async fn run(server: Arc<Server>, db: Arc<Db>) -> Result<()> {
         "玩家数据存储服务[{}:{}]已启动.等待链接...",
         server.cfg.server_addr, server.cfg.server_port
     ));
+    if priority_stats_enabled() {
+        tokio::spawn(priority_stats_task());
+    }
     loop {
         let (sock, peer) = listener.accept().await.context("accept 失败")?;
         sock.set_nodelay(true).ok();
@@ -845,6 +918,7 @@ async fn conn_task_priority(
         PriorityTimeouts::default(),
     )
     .await;
+    log_priority_stats("conn_close");
     Ok(())
 }
 
@@ -3341,5 +3415,201 @@ mod priority_tests {
             );
         }
         db6000probe::test_set_gate(0);
+    }
+
+    #[test]
+    fn priority_stats_gate_interval_and_active_combo() {
+        assert!(priority_stats_gate_from(Some(OsStr::new("1"))));
+        for bad in [" 1 ", "0", "true", "yes", "on", "", "2", "1x"] {
+            assert!(
+                !priority_stats_gate_from(Some(OsStr::new(bad))),
+                "{bad:?} 必须 off"
+            );
+        }
+        assert!(!priority_stats_gate_from(None));
+        assert!(priority_stats_active(true, Some(OsStr::new("1"))));
+        assert!(!priority_stats_active(false, Some(OsStr::new("1"))));
+        assert!(!priority_stats_active(true, Some(OsStr::new("0"))));
+        assert!(!priority_stats_active(true, None));
+        assert_eq!(priority_stats_every_ms_from(Some(OsStr::new("1"))), 1);
+        assert_eq!(priority_stats_every_ms_from(Some(OsStr::new(" 250 "))), 250);
+        for bad in ["0", "abc", "-1", "", "  "] {
+            assert_eq!(
+                priority_stats_every_ms_from(Some(OsStr::new(bad))),
+                DEFAULT_PRIORITY_STATS_EVERY_MS,
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            priority_stats_every_ms_from(None),
+            DEFAULT_PRIORITY_STATS_EVERY_MS
+        );
+        assert_eq!(DEFAULT_PRIORITY_STATS_EVERY_MS, 5_000);
+    }
+
+    async fn run_envelope_conn(
+        server: Arc<Server>,
+        db: Arc<Db>,
+        priority: bool,
+    ) -> (Vec<Vec<u8>>, Vec<(i32, Vec<u8>)>) {
+        let missing = wire_frame(&ServerRequestData {
+            query_id: 2,
+            message: None,
+            packet: None,
+            sign: None,
+        });
+        let bad_header = wire_frame(&ServerRequestData {
+            query_id: 3,
+            message: Some(Vec::new()),
+            packet: None,
+            sign: None,
+        });
+        let fail_reply = wire_frame(&load_req(0, Some("A"), Some("C")));
+        let unknown_ident = wire_frame(&build_request(9, 777, &[]));
+        let bad_code_req = load_req(4, Some("A"), Some("C"));
+        let bad_code = raw_frame(PacketCode ^ 1, &bad_code_req.to_bytes());
+        let bad_body = raw_frame(PacketCode, b"not-a-memorypack-request");
+        let mut close_req = load_req(41, Some("A"), Some("C"));
+        close_req.sign = Some(edcode::encode(&[0u8; 4]));
+        let close_frame = wire_frame(&close_req);
+        let first_frames = [
+            missing,
+            bad_header,
+            fail_reply,
+            unknown_ident,
+            bad_code,
+            bad_body,
+        ]
+        .concat();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+            sock.set_nodelay(true).ok();
+            let (mut rd, mut wr) = sock.into_split();
+            wr.write_all(&first_frames).await.unwrap();
+            wr.flush().await.unwrap();
+            let mut raw_replies = Vec::new();
+            for _ in 0..2 {
+                let mut head = [0u8; ServerDataPacket::SIZE];
+                rd.read_exact(&mut head).await.unwrap();
+                let pkt = ServerDataPacket::from_bytes(&head).unwrap();
+                let mut body = vec![0u8; usize::from(pkt.packet_len)];
+                rd.read_exact(&mut body).await.unwrap();
+                let mut wire = head.to_vec();
+                wire.extend_from_slice(&body);
+                raw_replies.push(wire);
+            }
+            wr.write_all(&close_frame).await.unwrap();
+            wr.flush().await.unwrap();
+            wr.shutdown().await.unwrap();
+            let mut rest = Vec::new();
+            rd.read_to_end(&mut rest).await.unwrap();
+            assert!(rest.is_empty(), "Close 后不得再回包: {rest:?}");
+            raw_replies
+        });
+        let (sock, peer) = listener.accept().await.unwrap();
+        if priority {
+            conn_task_priority(server, db, sock, peer.to_string())
+                .await
+                .unwrap();
+        } else {
+            conn_task_serial(server, db, sock, peer.to_string())
+                .await
+                .unwrap();
+        }
+        let raw = tokio::time::timeout(Duration::from_secs(5), client)
+            .await
+            .expect("client timeout")
+            .expect("client join");
+        let parsed = raw.iter().map(|w| parse_one_wire(w)).collect::<Vec<_>>();
+        (raw, parsed)
+    }
+
+    fn fake_server_for_envelope_e2e() -> Arc<Server> {
+        let cfg = crate::config::for_test("127.0.0.1".to_string(), 5600);
+        let share = Arc::new(crate::route::Share {
+            server_ips: vec!["127.0.0.1".to_string()],
+            gate_ids: Vec::new(),
+            routes: Vec::new(),
+            map_list: Vec::new(),
+            deny_names: Vec::new(),
+            policy: crate::route::RoutePolicy::Balanced,
+            route_cursors: Vec::new(),
+        });
+        let cache = Arc::new(Mutex::new(crate::cache::CacheStore::default()));
+        let (server, _rx) = Server::new(cfg, share, cache);
+        server
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn off_serial_end_to_end_matches_priority_envelope_frames_and_probe() {
+        let _guard = db6000probe::test_lock();
+        db6000probe::test_set_gate(1);
+        let server = fake_server_for_envelope_e2e();
+        let db = Arc::new(Db::lazy_for_tests());
+
+        db6000probe::test_clear_samples();
+        let (off_raw, off_parsed) =
+            run_envelope_conn(Arc::clone(&server), Arc::clone(&db), false).await;
+        let off_samples = db6000probe::test_samples();
+
+        db6000probe::test_clear_samples();
+        let (on_raw, on_parsed) =
+            run_envelope_conn(Arc::clone(&server), Arc::clone(&db), true).await;
+        let on_samples = db6000probe::test_samples();
+        db6000probe::test_set_gate(0);
+
+        assert_eq!(
+            off_raw, on_raw,
+            "off 串行与 on 优先级对同一组信封帧的回包必须逐字节相同"
+        );
+        assert_eq!(
+            off_parsed.iter().map(|(q, _)| *q).collect::<Vec<_>>(),
+            vec![0, 9]
+        );
+        assert_eq!(on_parsed.len(), 2);
+        for (qid, wire) in &off_parsed {
+            let pkt = ServerDataPacket::from_bytes(&wire[..ServerDataPacket::SIZE]).unwrap();
+            let resp = ServerRequestData::from_bytes(
+                &wire[ServerDataPacket::SIZE..ServerDataPacket::SIZE + usize::from(pkt.packet_len)],
+            )
+            .unwrap();
+            let msg =
+                ServerRequestMessage::from_bytes(&edcode::decode(resp.message.as_ref().unwrap()))
+                    .unwrap();
+            assert_eq!(resp.query_id, *qid);
+            assert_eq!(msg.ident, DBR_FAIL);
+        }
+
+        let sanitize = |samples: &[db6000probe::Sample]| {
+            samples
+                .iter()
+                .map(|s| (s.ident, s.chr.clone(), s.ok))
+                .collect::<Vec<_>>()
+        };
+        let off_sem = sanitize(&off_samples);
+        let on_sem = sanitize(&on_samples);
+        assert_eq!(off_sem.len(), 5, "off samples={off_samples:?}");
+        assert_eq!(on_sem.len(), 5, "on samples={on_samples:?}");
+        assert_eq!(
+            off_sem, on_sem,
+            "off 串行与 on 优先级的 probe ident/chr/ok 归属必须一致"
+        );
+        assert!(
+            off_samples.iter().any(|s| s.ident == 777),
+            "未知 ident 经 process_server_msg 设 ident 进 probe: {off_samples:?}"
+        );
+        for s in &off_samples {
+            let same_conn = off_samples.iter().all(|x| x.conn == s.conn);
+            assert!(same_conn, "同一连接 conn_no 恒定: {off_samples:?}");
+        }
+        for s in &on_samples {
+            let same_conn = on_samples.iter().all(|x| x.conn == s.conn);
+            assert!(same_conn, "同一连接 conn_no 恒定: {on_samples:?}");
+        }
     }
 }

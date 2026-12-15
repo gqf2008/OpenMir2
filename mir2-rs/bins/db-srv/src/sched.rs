@@ -7,7 +7,7 @@
 //! 仅 `MIR2_DBSRV_PRIORITY=1` 的 on 路径使用；off 路径不构造本状态机。
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex as StdMutex, OnceLock, PoisonError};
 
 /// 队列帧数上限（含 in-flight）。
 pub(crate) const QUEUE_MAX_FRAMES: usize = 1024;
@@ -110,49 +110,65 @@ pub(crate) struct PriorityStats {
     pub queue_wait_ms_max: u64,
 }
 
-// 进程级镜像（仅 on 路径更新；测试使用各 Scheduler 的本地快照避免并行污染）。
-static PRIORITY_ENQUEUED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_HIGH_DISPATCHED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_LOW_DISPATCHED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_DISPATCHED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_COMPLETED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_PROCESS_ERR_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_ABORTED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_WRITER_ABORTED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_QUEUED_CURRENT: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_QUEUED_BYTES_CURRENT: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_IN_FLIGHT_CURRENT: AtomicU64 = AtomicU64::new(0);
-static PRIORITY_QUEUE_WAIT_MS_MAX: AtomicU64 = AtomicU64::new(0);
-
-/// 进程级 `priority_*` 快照（仅 on 路径累计）。
-#[must_use]
-#[allow(dead_code)]
-pub(crate) fn global_snapshot() -> PriorityStats {
-    PriorityStats {
-        enqueued_total: PRIORITY_ENQUEUED_TOTAL.load(Ordering::Relaxed),
-        high_dispatched_total: PRIORITY_HIGH_DISPATCHED_TOTAL.load(Ordering::Relaxed),
-        low_dispatched_total: PRIORITY_LOW_DISPATCHED_TOTAL.load(Ordering::Relaxed),
-        dispatched_total: PRIORITY_DISPATCHED_TOTAL.load(Ordering::Relaxed),
-        completed_total: PRIORITY_COMPLETED_TOTAL.load(Ordering::Relaxed),
-        process_err_total: PRIORITY_PROCESS_ERR_TOTAL.load(Ordering::Relaxed),
-        aborted_total: PRIORITY_ABORTED_TOTAL.load(Ordering::Relaxed),
-        writer_aborted_total: PRIORITY_WRITER_ABORTED_TOTAL.load(Ordering::Relaxed),
-        queued_current: PRIORITY_QUEUED_CURRENT.load(Ordering::Relaxed),
-        queued_bytes_current: PRIORITY_QUEUED_BYTES_CURRENT.load(Ordering::Relaxed),
-        in_flight_current: PRIORITY_IN_FLIGHT_CURRENT.load(Ordering::Relaxed),
-        queue_wait_ms_max: PRIORITY_QUEUE_WAIT_MS_MAX.load(Ordering::Relaxed),
+impl PriorityStats {
+    /// 两条守恒式（R7 §3.6）：
+    /// `dispatched = completed + process_err = high_dispatched + low_dispatched`
+    /// 且 `enqueued = dispatched + aborted + queued + in_flight`。
+    #[must_use]
+    pub(crate) fn conserved(&self) -> bool {
+        self.dispatched_total == self.completed_total + self.process_err_total
+            && self.dispatched_total == self.high_dispatched_total + self.low_dispatched_total
+            && self.enqueued_total
+                == self.dispatched_total
+                    + self.aborted_total
+                    + self.queued_current
+                    + self.in_flight_current
     }
 }
 
-fn g_sub(counter: &AtomicU64, n: u64) {
-    // 饱和减法防御（正常记账永不欠账）。
-    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-        Some(v.saturating_sub(n))
-    });
+// 进程级镜像（仅 on 路径更新；单锁读写保证快照字段一致，无跨字段撕裂）。
+static PRIORITY_GLOBAL: OnceLock<StdMutex<PriorityStats>> = OnceLock::new();
+
+fn global_state() -> &'static StdMutex<PriorityStats> {
+    PRIORITY_GLOBAL.get_or_init(|| StdMutex::new(PriorityStats::default()))
 }
 
-fn g_add_bytes_sub(n: u64) {
-    g_sub(&PRIORITY_QUEUED_BYTES_CURRENT, n);
+fn with_global(f: impl FnOnce(&mut PriorityStats)) {
+    let mut guard = global_state()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    f(&mut guard);
+}
+
+/// 进程级 `priority_*` 快照（仅 on 路径累计）。
+#[must_use]
+pub(crate) fn global_snapshot() -> PriorityStats {
+    let guard = global_state()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    guard.clone()
+}
+
+/// 生产 on-path 可读统计行：`[DBPRIO]` 独立前缀，不改 `[DB6000]` 行格式；
+/// 字段名与 R7 §3.6 的 `priority_*` 计数一致，并附派生 `conserved=0|1`。
+#[must_use]
+pub(crate) fn format_stats_line(scope: &str, s: &PriorityStats) -> String {
+    format!(
+        "[DBPRIO] scope={scope} priority_enqueued_total={} priority_high_dispatched_total={} priority_low_dispatched_total={} priority_dispatched_total={} priority_completed_total={} priority_process_err_total={} priority_aborted_total={} priority_writer_aborted_total={} priority_queued_current={} priority_queued_bytes_current={} priority_in_flight_current={} priority_queue_wait_ms_max={} conserved={}",
+        s.enqueued_total,
+        s.high_dispatched_total,
+        s.low_dispatched_total,
+        s.dispatched_total,
+        s.completed_total,
+        s.process_err_total,
+        s.aborted_total,
+        s.writer_aborted_total,
+        s.queued_current,
+        s.queued_bytes_current,
+        s.in_flight_current,
+        s.queue_wait_ms_max,
+        u8::from(s.conserved())
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -244,9 +260,11 @@ impl<T> Scheduler<T> {
         self.stats.queued_current += 1;
         self.stats.queued_bytes_current += bytes as u64;
         if self.global {
-            PRIORITY_ENQUEUED_TOTAL.fetch_add(1, Ordering::Relaxed);
-            PRIORITY_QUEUED_CURRENT.fetch_add(1, Ordering::Relaxed);
-            PRIORITY_QUEUED_BYTES_CURRENT.fetch_add(bytes as u64, Ordering::Relaxed);
+            with_global(|g| {
+                g.enqueued_total += 1;
+                g.queued_current += 1;
+                g.queued_bytes_current += bytes as u64;
+            });
         }
         if terminal {
             self.terminal.push_back(job);
@@ -317,10 +335,13 @@ impl<T> Scheduler<T> {
                 keys: Vec::new(),
             });
             if self.global {
-                PRIORITY_QUEUED_CURRENT.fetch_sub(1, Ordering::Relaxed);
-                g_add_bytes_sub(job.bytes as u64);
-                PRIORITY_IN_FLIGHT_CURRENT.fetch_add(1, Ordering::Relaxed);
-                PRIORITY_QUEUE_WAIT_MS_MAX.fetch_max(wait, Ordering::Relaxed);
+                with_global(|g| {
+                    g.queued_current = g.queued_current.saturating_sub(1);
+                    g.queued_bytes_current =
+                        g.queued_bytes_current.saturating_sub(job.bytes as u64);
+                    g.in_flight_current += 1;
+                    g.queue_wait_ms_max = g.queue_wait_ms_max.max(wait);
+                });
             }
             return Some(job);
         }
@@ -374,10 +395,12 @@ impl<T> Scheduler<T> {
             keys: key_list,
         });
         if self.global {
-            PRIORITY_QUEUED_CURRENT.fetch_sub(1, Ordering::Relaxed);
-            g_add_bytes_sub(job.bytes as u64);
-            PRIORITY_IN_FLIGHT_CURRENT.fetch_add(1, Ordering::Relaxed);
-            PRIORITY_QUEUE_WAIT_MS_MAX.fetch_max(wait, Ordering::Relaxed);
+            with_global(|g| {
+                g.queued_current = g.queued_current.saturating_sub(1);
+                g.queued_bytes_current = g.queued_bytes_current.saturating_sub(job.bytes as u64);
+                g.in_flight_current += 1;
+                g.queue_wait_ms_max = g.queue_wait_ms_max.max(wait);
+            });
         }
         Some(job)
     }
@@ -406,18 +429,21 @@ impl<T> Scheduler<T> {
             self.stats.process_err_total += 1;
         }
         if self.global {
-            PRIORITY_DISPATCHED_TOTAL.fetch_add(1, Ordering::Relaxed);
-            if inf.class.is_high() {
-                PRIORITY_HIGH_DISPATCHED_TOTAL.fetch_add(1, Ordering::Relaxed);
-            } else {
-                PRIORITY_LOW_DISPATCHED_TOTAL.fetch_add(1, Ordering::Relaxed);
-            }
-            if ok {
-                PRIORITY_COMPLETED_TOTAL.fetch_add(1, Ordering::Relaxed);
-            } else {
-                PRIORITY_PROCESS_ERR_TOTAL.fetch_add(1, Ordering::Relaxed);
-            }
-            PRIORITY_IN_FLIGHT_CURRENT.fetch_sub(1, Ordering::Relaxed);
+            let high = inf.class.is_high();
+            with_global(|g| {
+                g.dispatched_total += 1;
+                if high {
+                    g.high_dispatched_total += 1;
+                } else {
+                    g.low_dispatched_total += 1;
+                }
+                if ok {
+                    g.completed_total += 1;
+                } else {
+                    g.process_err_total += 1;
+                }
+                g.in_flight_current = g.in_flight_current.saturating_sub(1);
+            });
         }
         for key in &inf.keys {
             if let Some(front) = self.key_queues.get(key).and_then(VecDeque::front).copied() {
@@ -439,8 +465,10 @@ impl<T> Scheduler<T> {
         self.in_flight_bytes = 0;
         self.stats.aborted_total += 1;
         if self.global {
-            PRIORITY_IN_FLIGHT_CURRENT.fetch_sub(1, Ordering::Relaxed);
-            PRIORITY_ABORTED_TOTAL.fetch_add(1, Ordering::Relaxed);
+            with_global(|g| {
+                g.in_flight_current = g.in_flight_current.saturating_sub(1);
+                g.aborted_total += 1;
+            });
         }
         for key in &inf.keys {
             if let Some(front) = self.key_queues.get(key).and_then(VecDeque::front).copied() {
@@ -471,10 +499,12 @@ impl<T> Scheduler<T> {
         self.in_flight = None;
         self.high_burst_used = 0;
         if self.global {
-            g_sub(&PRIORITY_QUEUED_CURRENT, queued);
-            g_add_bytes_sub(queued_bytes);
-            g_sub(&PRIORITY_IN_FLIGHT_CURRENT, inflight);
-            PRIORITY_ABORTED_TOTAL.fetch_add(total, Ordering::Relaxed);
+            with_global(|g| {
+                g.queued_current = g.queued_current.saturating_sub(queued);
+                g.queued_bytes_current = g.queued_bytes_current.saturating_sub(queued_bytes);
+                g.in_flight_current = g.in_flight_current.saturating_sub(inflight);
+                g.aborted_total += total;
+            });
         }
         total
     }
@@ -483,7 +513,7 @@ impl<T> Scheduler<T> {
     pub(crate) fn record_writer_abort(&mut self) {
         self.stats.writer_aborted_total += 1;
         if self.global {
-            PRIORITY_WRITER_ABORTED_TOTAL.fetch_add(1, Ordering::Relaxed);
+            with_global(|g| g.writer_aborted_total += 1);
         }
     }
 
@@ -509,14 +539,7 @@ impl<T> Scheduler<T> {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn conserved(&self) -> bool {
-        self.stats.dispatched_total == self.stats.completed_total + self.stats.process_err_total
-            && self.stats.dispatched_total
-                == self.stats.high_dispatched_total + self.stats.low_dispatched_total
-            && self.stats.enqueued_total
-                == self.stats.dispatched_total
-                    + self.stats.aborted_total
-                    + self.stats.queued_current
-                    + self.stats.in_flight_current
+        self.stats.conserved()
     }
 }
 
@@ -913,6 +936,50 @@ mod tests {
         assert_eq!(st.completed_total + st.process_err_total, 8);
         assert_eq!(st.high_dispatched_total + st.low_dispatched_total, 8);
         assert!(s.is_idle());
+    }
+
+    #[test]
+    fn stats_line_has_all_fields_and_conserved_flag() {
+        let ok = PriorityStats {
+            enqueued_total: 5,
+            high_dispatched_total: 2,
+            low_dispatched_total: 2,
+            dispatched_total: 4,
+            completed_total: 3,
+            process_err_total: 1,
+            aborted_total: 1,
+            writer_aborted_total: 2,
+            queued_current: 0,
+            queued_bytes_current: 0,
+            in_flight_current: 0,
+            queue_wait_ms_max: 42,
+        };
+        let line = format_stats_line("periodic", &ok);
+        for key in [
+            "[DBPRIO] scope=periodic",
+            "priority_enqueued_total=5",
+            "priority_high_dispatched_total=2",
+            "priority_low_dispatched_total=2",
+            "priority_dispatched_total=4",
+            "priority_completed_total=3",
+            "priority_process_err_total=1",
+            "priority_aborted_total=1",
+            "priority_writer_aborted_total=2",
+            "priority_queued_current=0",
+            "priority_queued_bytes_current=0",
+            "priority_in_flight_current=0",
+            "priority_queue_wait_ms_max=42",
+            "conserved=1",
+        ] {
+            assert!(line.contains(key), "缺字段 {key}: {line}");
+        }
+        let mut bad = ok.clone();
+        bad.aborted_total = 0;
+        let bad_line = format_stats_line("conn_close", &bad);
+        assert!(bad_line.contains("[DBPRIO] scope=conn_close"));
+        assert!(bad_line.contains("conserved=0"), "{bad_line}");
+        assert!(ok.conserved());
+        assert!(!bad.conserved());
     }
 
     #[test]
