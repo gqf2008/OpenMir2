@@ -1,5 +1,7 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -17,6 +19,32 @@ namespace BotSrv
     public static class MemGauge
     {
         public const string EnvName = "MIR2_BOT_MEM_GAUGE";
+
+        // P0-1-AOI-HIST（卡 openmir2-aoi-hist）：每机器人 ActorList.Count 直方图 + 地图聚合。
+        // 桶宽 32：bucket i<160 覆盖 [32i, 32i+31]；bucket 160 = c>=5120 溢出桶。
+        internal const int AoiHistWidth = 32;
+        internal const int AoiHistRegularBuckets = 160;
+        internal const int AoiHistOverflowBucket = 160;
+        internal const int AoiHistLength = 161;
+        internal const int AoiMapsMax = 8;
+        internal const int AoiMapNameMaxChars = 64;
+
+        internal sealed class AoiMapAgg
+        {
+            public int Bots;
+            public long Sum;
+            public int Min = int.MaxValue;
+            public int Max;
+        }
+
+        private sealed class AoiMapRow
+        {
+            public string Map = string.Empty;
+            public int Bots;
+            public long Sum;
+            public int Min;
+            public int Max;
+        }
         private static readonly bool _envEnabled =
             string.Equals((Environment.GetEnvironmentVariable(EnvName) ?? string.Empty).Trim(), "1", StringComparison.Ordinal);
         private static int _enabledOverride = -1; // -1=env, 0=off, 1=on (selftest only)
@@ -45,6 +73,11 @@ namespace BotSrv
         private static long _actorBotsSampled;
         private static long _actorsTotal;
         private static long _actorsMax;
+        private static long _actorsMin;
+        private static readonly object _aoiSync = new object();
+        private static int[] _aoiHist;
+        private static Dictionary<string, AoiMapAgg> _aoiMapAgg;
+        private static List<AoiMapRow> _aoiMapRows;
         private static long _tmapConstructed;
         private static long _tmapLoadedCurrent;
         private static long _tmapLoadMapCalls;
@@ -201,27 +234,128 @@ namespace BotSrv
             }
         }
 
+        internal static string NormalizeAoiMapName(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "__none__";
+            int len = raw.Length;
+            if (len > AoiMapNameMaxChars)
+            {
+                len = AoiMapNameMaxChars;
+                if (char.IsHighSurrogate(raw[len - 1])) len--;
+            }
+            string s = raw.Substring(0, len);
+            if (s == "__none__" || s == "__other__") s += "#";
+            return s;
+        }
+
+        private static void BuildAoiMapRowsLocked(int bots)
+        {
+            if (_aoiMapAgg == null || _aoiMapAgg.Count == 0 || _aoiMapRows == null) return;
+            var names = new List<string>(_aoiMapAgg.Keys);
+            names.Sort(StringComparer.Ordinal);
+            int take = Math.Min(AoiMapsMax, names.Count);
+            for (int i = 0; i < take; i++)
+            {
+                AoiMapAgg agg = _aoiMapAgg[names[i]];
+                if (agg.Bots <= 0) continue;
+                _aoiMapRows.Add(new AoiMapRow
+                {
+                    Map = names[i], Bots = agg.Bots, Sum = agg.Sum,
+                    Min = agg.Min == int.MaxValue ? 0 : agg.Min, Max = agg.Max,
+                });
+            }
+            if (names.Count > AoiMapsMax)
+            {
+                int ob = 0, omin = int.MaxValue, omax = 0;
+                long os = 0;
+                for (int i = AoiMapsMax; i < names.Count; i++)
+                {
+                    AoiMapAgg agg = _aoiMapAgg[names[i]];
+                    if (agg.Bots <= 0) continue;
+                    ob += agg.Bots;
+                    os += agg.Sum;
+                    if (agg.Min < omin) omin = agg.Min;
+                    if (agg.Max > omax) omax = agg.Max;
+                }
+                if (ob > 0)
+                {
+                    _aoiMapRows.Add(new AoiMapRow
+                    {
+                        Map = "__other__", Bots = ob, Sum = os,
+                        Min = omin == int.MaxValue ? 0 : omin, Max = omax,
+                    });
+                }
+            }
+        }
+
         private static void SampleActors()
         {
-            int bots = 0, total = 0, max = 0;
+            int bots = 0, total = 0, max = 0, min = 0;
             var cm = BotShare.ClientMgr;
-            if (cm != null)
+            if (Enabled)
             {
-                try
+                lock (_aoiSync)
                 {
-                    var s = cm.SampleActorCountsForGauge();
-                    bots = s.bots;
-                    total = s.total;
-                    max = s.max;
+                    if (_aoiHist == null) _aoiHist = new int[AoiHistLength];
+                    else Array.Clear(_aoiHist, 0, _aoiHist.Length);
+                    if (_aoiMapAgg == null) _aoiMapAgg = new Dictionary<string, AoiMapAgg>(StringComparer.Ordinal);
+                    else _aoiMapAgg.Clear();
+                    if (_aoiMapRows == null) _aoiMapRows = new List<AoiMapRow>();
+                    else _aoiMapRows.Clear();
+                    if (cm != null)
+                    {
+                        try
+                        {
+                            var s = cm.SampleActorCountsForGauge(_aoiHist, _aoiMapAgg);
+                            bots = s.bots;
+                            total = s.total;
+                            max = s.max;
+                            min = s.min;
+                        }
+                        catch
+                        {
+                            LoadMetrics.RecordMetricFlushFailure();
+                            Array.Clear(_aoiHist, 0, _aoiHist.Length);
+                            _aoiMapAgg.Clear();
+                            bots = 0;
+                            total = 0;
+                            max = 0;
+                            min = 0;
+                        }
+                    }
+                    BuildAoiMapRowsLocked(bots);
+                    Interlocked.Exchange(ref _actorsMin, min);
                 }
-                catch
-                {
-                    LoadMetrics.RecordMetricFlushFailure();
-                }
+            }
+            else
+            {
+                Interlocked.Exchange(ref _actorsMin, 0);
             }
             Interlocked.Exchange(ref _actorBotsSampled, bots);
             Interlocked.Exchange(ref _actorsTotal, total);
             Interlocked.Exchange(ref _actorsMax, max);
+        }
+
+        private static void AppendJsonString(StringBuilder sb, string s)
+        {
+            sb.Append('"');
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            sb.Append('"');
         }
 
         private static string BuildSnapshotLine()
@@ -279,6 +413,33 @@ namespace BotSrv
               .Append(",\"actor_bots_sampled\":").Append(Interlocked.Read(ref _actorBotsSampled))
               .Append(",\"actors_total\":").Append(Interlocked.Read(ref _actorsTotal))
               .Append(",\"actors_max\":").Append(Interlocked.Read(ref _actorsMax))
+              .Append(",\"actors_min\":").Append(Interlocked.Read(ref _actorsMin))
+              .Append(",\"actors_hist_width\":").Append(AoiHistWidth)
+              .Append(",\"actors_hist_overflow_bucket\":").Append(AoiHistOverflowBucket)
+              .Append(",\"actors_hist\":[");
+            int[] aoiHist = Enabled ? _aoiHist : null;
+            for (int i = 0; i < AoiHistLength; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(aoiHist != null ? aoiHist[i] : 0);
+            }
+            sb.Append("],\"aoi_maps_max\":").Append(AoiMapsMax)
+              .Append(",\"aoi_maps\":[");
+            if (Enabled && _aoiMapRows != null)
+            {
+                for (int i = 0; i < _aoiMapRows.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    AoiMapRow r = _aoiMapRows[i];
+                    sb.Append("{\"map\":");
+                    AppendJsonString(sb, r.Map);
+                    sb.Append(",\"bots\":").Append(r.Bots)
+                      .Append(",\"sum\":").Append(r.Sum)
+                      .Append(",\"min\":").Append(r.Min)
+                      .Append(",\"max\":").Append(r.Max).Append('}');
+                }
+            }
+            sb.Append(']')
               .Append(",\"tmap_constructed\":").Append(Interlocked.Read(ref _tmapConstructed))
               .Append(",\"tmap_loaded_current\":").Append(loadedCur)
               .Append(",\"tmap_loadmap_calls\":").Append(Interlocked.Read(ref _tmapLoadMapCalls))
@@ -316,6 +477,18 @@ namespace BotSrv
             Volatile.Write(ref _enabledOverride, !enabled.HasValue ? -1 : (enabled.Value ? 1 : 0));
         }
 
+        internal static bool AoiBuffersAllocatedForTest => _aoiHist != null || _aoiMapAgg != null || _aoiMapRows != null;
+
+        internal static void SelfCheckFreeAoiBuffersForTest()
+        {
+            lock (_aoiSync)
+            {
+                _aoiHist = null;
+                _aoiMapAgg = null;
+                _aoiMapRows = null;
+            }
+        }
+
         internal static void SelfCheckResetForTest()
         {
             lock (_writerSync)
@@ -340,6 +513,13 @@ namespace BotSrv
             Interlocked.Exchange(ref _actorBotsSampled, 0);
             Interlocked.Exchange(ref _actorsTotal, 0);
             Interlocked.Exchange(ref _actorsMax, 0);
+            Interlocked.Exchange(ref _actorsMin, 0);
+            lock (_aoiSync)
+            {
+                if (_aoiHist != null) Array.Clear(_aoiHist, 0, _aoiHist.Length);
+                _aoiMapAgg?.Clear();
+                _aoiMapRows?.Clear();
+            }
             Interlocked.Exchange(ref _tmapConstructed, 0);
             Interlocked.Exchange(ref _tmapLoadedCurrent, 0);
             Interlocked.Exchange(ref _tmapLoadMapCalls, 0);

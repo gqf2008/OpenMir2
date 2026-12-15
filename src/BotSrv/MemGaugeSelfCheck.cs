@@ -1,6 +1,7 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading;
@@ -54,6 +55,10 @@ namespace BotSrv
                 Check("G1-off-counters-zero",
                     GetInt(offJson, "queue_enqueued") == 0 && GetInt(offJson, "recv_loops_active") == 0
                     && GetInt(offJson, "tmap_constructed") == 0 && GetInt(offJson, "tmap_loadarr_cells") == 0,
+                    offJson);
+                Check("G1-off-aoi-zero-noalloc",
+                    !MemGauge.AoiBuffersAllocatedForTest && GetInt(offJson, "actors_min") == 0
+                    && offJson.Contains("\"aoi_maps\":[]"),
                     offJson);
 
                 // G2: on counters
@@ -245,6 +250,9 @@ namespace BotSrv
                     && GetInt(seamJson, "recv_loops_peak_game") == 1
                     && GetInt(seamJson, "recv_buf_bytes_peak_game") == 65536, seamJson);
 
+                // G12..G14: P0-1-AOI-HIST per-bot histogram + map aggregation + off zero behavior
+                RunAoiHistChecks((n, o, d) => Check(n, o, d), dir);
+
                 // G6..G9: P0-1 MemGcDump + MemExcTop selftests (isolated temp subdirs + env save/restore)
                 var savedEnv = SaveP01Env();
                 long savedAnchor = LoadMetrics.SelfCheckSetStartTickMs(Environment.TickCount - 1000);
@@ -271,9 +279,157 @@ namespace BotSrv
             }
 
             Console.WriteLine(failed == 0
-                ? "MEMGAUGE SELFTEST PASS: G1 off 零行为 / G2 队列+socket+TMap 计数守恒 / G3 Actor 采样 / G4 mem_gauge.ndjson 落盘"
+                ? "MEMGAUGE SELFTEST PASS: G1 off 零行为 / G2 队列+socket+TMap 计数守恒 / G3 Actor 采样 / G4 mem_gauge.ndjson 落盘 / G12-G14 AOI hist+map"
                 : $"MEMGAUGE SELFTEST FAIL: {failed} 项不符（见上方 FAIL 行）");
             return failed == 0 ? 0 : 1;
+        }
+
+        private static RobotPlayer NewAoiTestBot(int actorCount, string mapName)
+        {
+            var bot = new RobotPlayer();
+            if (mapName != null) bot.Map.m_sCurrentMap = mapName;
+            for (int i = 0; i < actorCount; i++) bot.PlayScene.ActorList.Add(null);
+            return bot;
+        }
+
+        private static (string map, long bots, long sum, long min, long max)[] ParseAoiMaps(JsonElement root)
+        {
+            var list = new List<(string, long, long, long, long)>();
+            if (!root.TryGetProperty("aoi_maps", out JsonElement arr) || arr.ValueKind != JsonValueKind.Array) return Array.Empty<(string, long, long, long, long)>();
+            foreach (JsonElement m in arr.EnumerateArray())
+            {
+                string map = m.TryGetProperty("map", out JsonElement me) && me.ValueKind == JsonValueKind.String ? me.GetString() : "<missing>";
+                list.Add((map, GetLong(m, "bots"), GetLong(m, "sum"), GetLong(m, "min"), GetLong(m, "max")));
+            }
+            return list.ToArray();
+        }
+
+        private static void RunAoiHistChecks(Action<string, bool, string> Check, string rootDir)
+        {
+            MemGauge.SelfCheckSetEnabledOverride(true);
+            MemGauge.SelfCheckResetForTest();
+            MemGauge.SelfCheckFreeAoiBuffersForTest();
+
+            // G12: boundary buckets 0,1,31,32,33,159,160(overflow) + conservation + overflow upper bound via actors_max
+            int[] counts = { 0, 1, 31, 32, 33, 1023, 1024, 5119, 5120, 6000 };
+            var cm = new ClientManager();
+            for (int i = 0; i < counts.Length; i++) cm.AddClient("aoi-g12-" + i, NewAoiTestBot(counts[i], "m0"));
+            BotShare.ClientMgr = cm;
+            string json = MemGauge.SelfCheckSnapshotJson();
+            using (JsonDocument doc = JsonDocument.Parse(json))
+            {
+                JsonElement root = doc.RootElement;
+                long[] hist = GetLongArray(root, "actors_hist", 161);
+                long total = counts.Sum();
+                long lower = 0, upper = 0;
+                if (hist != null)
+                {
+                    for (int i = 0; i < 160; i++)
+                    {
+                        lower += 32L * i * hist[i];
+                        upper += (32L * i + 31) * hist[i];
+                    }
+                    lower += 5120L * hist[160];
+                    upper += GetLong(root, "actors_max") * hist[160];
+                }
+                bool histOk = hist != null && hist[0] == 3 && hist[1] == 2 && hist[31] == 1
+                    && hist[32] == 1 && hist[159] == 1 && hist[160] == 2 && hist.Sum() == 10;
+                Check("G12-hist-boundaries-conservation",
+                    histOk && GetLong(root, "actors_min") == 0 && GetLong(root, "actors_max") == 6000
+                    && GetLong(root, "actors_total") == total && GetLong(root, "actor_bots_sampled") == 10
+                    && GetLong(root, "actors_hist_width") == 32 && GetLong(root, "actors_hist_overflow_bucket") == 160
+                    && lower <= total && total <= upper,
+                    $"histOk={histOk} lower={lower} total={total} upper={upper}");
+                var maps = ParseAoiMaps(root);
+                Check("G12-map-single-row",
+                    GetLong(root, "aoi_maps_max") == 8 && maps.Length == 1 && maps[0].map == "m0"
+                    && maps[0].bots == 10 && maps[0].sum == total && maps[0].min == 0 && maps[0].max == 6000,
+                    json);
+            }
+
+            // G12b: stale hist/maps cleared between samples (new ClientMgr + different map; old buckets gone)
+            var cmb = new ClientManager();
+            cmb.AddClient("aoi-g12b-0", NewAoiTestBot(7, "zmap"));
+            BotShare.ClientMgr = cmb;
+            string jsonB = MemGauge.SelfCheckSnapshotJson();
+            using (JsonDocument docB = JsonDocument.Parse(jsonB))
+            {
+                JsonElement root = docB.RootElement;
+                long[] hist = GetLongArray(root, "actors_hist", 161);
+                bool zeros = hist != null && hist.Sum() == 1 && hist[0] == 1 && hist[160] == 0;
+                var maps = ParseAoiMaps(root);
+                Check("G12b-hist-map-clear-between-samples",
+                    zeros && GetLong(root, "actors_min") == 7 && GetLong(root, "actors_max") == 7
+                    && GetLong(root, "actors_total") == 7 && maps.Length == 1 && maps[0].map == "zmap",
+                    jsonB);
+            }
+
+            // G13: >8 maps -> sorted first 8 + __other__; long-name truncation-before-merge; reserved __none__/__other__; JSON escape
+            var cm13 = new ClientManager();
+            for (int i = 0; i < 9; i++) cm13.AddClient("aoi-g13-" + i, NewAoiTestBot(i + 1, "m" + (i + 1)));
+            BotShare.ClientMgr = cm13;
+            string json13 = MemGauge.SelfCheckSnapshotJson();
+            using (JsonDocument doc13 = JsonDocument.Parse(json13))
+            {
+                JsonElement root = doc13.RootElement;
+                var maps = ParseAoiMaps(root);
+                string[] names = maps.Select(x => x.map).ToArray();
+                bool namesOk = maps.Length == 9 && names.Take(8).SequenceEqual(new[] { "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8" })
+                    && names[8] == "__other__" && maps[8].bots == 1 && maps[8].sum == 9 && maps[8].min == 9 && maps[8].max == 9
+                    && maps.Sum(x => x.bots) == 9 && maps.Take(8).Select((x, idx) => x.bots == 1 && x.sum == idx + 1 && x.min == idx + 1 && x.max == idx + 1).All(b => b);
+                Check("G13-map-cap-sorted-other", namesOk, string.Join(";", maps.Select(x => $"{x.map}:{x.bots}/{x.sum}")));
+            }
+
+            var cm13b = new ClientManager();
+            string long64 = new string('x', 64);
+            cm13b.AddClient("aoi-g13b-0", NewAoiTestBot(2, long64 + "a"));
+            cm13b.AddClient("aoi-g13b-1", NewAoiTestBot(4, long64 + "b"));
+            BotShare.ClientMgr = cm13b;
+            string json13b = MemGauge.SelfCheckSnapshotJson();
+            using (JsonDocument doc13b = JsonDocument.Parse(json13b))
+            {
+                var maps = ParseAoiMaps(doc13b.RootElement);
+                Check("G13b-map-truncate-before-aggregate",
+                    maps.Length == 1 && maps[0].map == long64 && maps[0].bots == 2 && maps[0].sum == 6
+                    && maps[0].min == 2 && maps[0].max == 4,
+                    string.Join(";", maps.Select(x => $"{x.map}:{x.bots}/{x.sum}/{x.min}/{x.max}")));
+            }
+
+            var cm13c = new ClientManager();
+            cm13c.AddClient("aoi-g13c-0", NewAoiTestBot(1, ""));
+            cm13c.AddClient("aoi-g13c-1", NewAoiTestBot(2, "__none__"));
+            cm13c.AddClient("aoi-g13c-2", NewAoiTestBot(3, "__other__"));
+            cm13c.AddClient("aoi-g13c-3", NewAoiTestBot(4, "a\"b\\c\n"));
+            BotShare.ClientMgr = cm13c;
+            string json13c = MemGauge.SelfCheckSnapshotJson();
+            using (JsonDocument doc13c = JsonDocument.Parse(json13c))
+            {
+                var maps = ParseAoiMaps(doc13c.RootElement);
+                var byMap = maps.ToDictionary(x => x.map, x => x);
+                Check("G13c-map-none-reserved-jsonescape",
+                    maps.Length == 4 && byMap.ContainsKey("__none__") && byMap["__none__"].bots == 1
+                    && byMap.ContainsKey("__none__#") && byMap["__none__#"].bots == 1
+                    && byMap.ContainsKey("__other__#") && byMap["__other__#"].bots == 1
+                    && byMap.ContainsKey("a\"b\\c\n") && byMap["a\"b\\c\n"].sum == 4,
+                    json13c);
+            }
+
+            // G14: off after freeing buffers => no allocation, zeros, empty maps; on => fields present/parseable
+            MemGauge.SelfCheckFreeAoiBuffersForTest();
+            MemGauge.SelfCheckSetEnabledOverride(false);
+            MemGauge.SelfCheckResetForTest();
+            string offJson = MemGauge.SelfCheckSnapshotJson();
+            using (JsonDocument offDoc = JsonDocument.Parse(offJson))
+            {
+                JsonElement root = offDoc.RootElement;
+                long[] hist = GetLongArray(root, "actors_hist", 161);
+                bool zero = hist != null && hist.Sum() == 0;
+                Check("G14-off-aoi-zero-noalloc-json",
+                    !MemGauge.AoiBuffersAllocatedForTest && zero && GetLong(root, "actors_min") == 0
+                    && ParseAoiMaps(root).Length == 0 && GetLong(root, "mem_gauge_enabled") == 0,
+                    offJson);
+            }
+            MemGauge.SelfCheckSetEnabledOverride(true);
         }
 
         private static void WriteOldMap(string path, ushort width, ushort height)
