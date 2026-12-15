@@ -54,8 +54,9 @@ namespace BotSrv
             scene.ClientGetReceiveChrs(string.Empty);
             Check(ref failed, robot.ChrName == string.Empty,
                 "S3 empty body must not select", robot.ChrName);
-            Check(ref failed, scene.NotifyEvent != null,
-                "S3 empty body schedules NewChr", scene.NotifyEvent == null ? "<null>" : "set");
+            bool pendingNewChr = scene.HasPendingNotifyForTest();
+            Check(ref failed, pendingNewChr,
+                "S3 empty body schedules NewChr", pendingNewChr ? "set" : "<null>");
 
             // S4 2 角色：`*` 在第 2 个 ⇒ 1 号槽被选中（旧实现只解析第 1 个 ⇒ 选 tchurn0 必红）。
             robot.ChrName = string.Empty;

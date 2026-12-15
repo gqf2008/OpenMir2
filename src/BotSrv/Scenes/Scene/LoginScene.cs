@@ -70,7 +70,7 @@ namespace BotSrv.Scenes.Scene
         /// 只关本场景自己的 login-gate socket，不碰游戏网关/其它场景（T-12 单会话纪律）。</summary>
         internal void ResetForChurn()
         {
-            NotifyEvent = null;                 // 清掉离场时排的 CloseSocket，防重登后被旧 notify 关掉新连接
+            ClearNotifyEvent();                 // 清掉离场时排的 CloseSocket，防重登后被旧 notify 关掉新连接
             ConnectionStep = ConnectionStep.Connect;
             _loginSent = false;
             _loginResendDone = false;

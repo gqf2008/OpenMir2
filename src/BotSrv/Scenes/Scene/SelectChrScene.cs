@@ -41,7 +41,7 @@ namespace BotSrv.Scenes.Scene
         /// 会把刚建好的 selgate 连接关掉（重登必卡死）。</summary>
         internal void ResetForChurn()
         {
-            NotifyEvent = null;
+            ClearNotifyEvent();
             ConnectionStep = ConnectionStep.QueryChr;
             ClearChrs();
             ClientSocket.Disconnect();
