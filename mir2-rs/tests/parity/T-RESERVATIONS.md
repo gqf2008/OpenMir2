@@ -374,3 +374,6 @@
 | T-341 | openmir2-worldserver-loadplaylist-null-slot-reclaim | 2026-12-09T16:26:06Z | 在用 |
 | T-342 | openmir2-fetch-giveup-capacity | 2026-12-15T01:15:35Z | 在用 |
 | T-343 | openmir2-timedservice-global-save | 2026-12-15T04:56:05Z | 已落地 |
+| T-344 | openmir2-dbsrv-save-pacing | 2026-12-15T15:27:43Z | 在用 |
+| T-345 | openmir2-dbsrv-priority-queue | 2026-12-15T15:27:46Z | 在用 |
+| T-346 | openmir2-dbsrv-multi-conn | 2026-12-15T15:27:49Z | 在用 |

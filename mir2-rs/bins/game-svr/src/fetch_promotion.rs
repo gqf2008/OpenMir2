@@ -702,6 +702,70 @@ impl<K> LoadAdmission<K> {
         }
     }
 
+    /// T-344（R7 §2.3 / §4.4）：带 busy 谓词的队首选择（不改变 `pop_ready` 既有语义）。
+    ///
+    /// - busy 条目原位保留、不改 `arrival_ms`、不占槽、不阻塞后续非 busy 条目；
+    /// - 仅对被选中的非 busy 条目评估 `admission_max_wait_ms` 超时（busy 期间不计超时/不踢，
+    ///   其等待时钟照常数累积，变为非 busy 被选中时若已超限则按 Timeout 移除）；
+    /// - 无槽时保持原 `pop_ready` 对“队首非 busy”的超时先判，否则 Empty；
+    /// - 全 busy 返回 Empty 且无任何队列变更；队列守恒保持。
+    pub fn pop_ready_skipping(
+        &mut self,
+        now_ms: i64,
+        mut is_busy: impl FnMut(&K) -> bool,
+    ) -> AdmissionPop<K> {
+        let Some(front) = self.fifo.front() else {
+            return AdmissionPop::Empty;
+        };
+        let front_wait = now_ms.saturating_sub(front.arrival_ms).max(0);
+        let front_busy = is_busy(&front.key);
+        if !front_busy
+            && self.cfg.admission_max_wait_ms > 0
+            && front_wait >= self.cfg.admission_max_wait_ms
+        {
+            let Some(q) = self.fifo.pop_front() else {
+                return AdmissionPop::Empty;
+            };
+            self.timeout_total += 1;
+            self.failed_total += 1;
+            if front_wait > self.wait_ms_max {
+                self.wait_ms_max = front_wait;
+            }
+            return AdmissionPop::Timeout {
+                key: q.key,
+                wait_ms: front_wait,
+            };
+        }
+        if self.in_flight >= self.cfg.max_in_flight {
+            return AdmissionPop::Empty;
+        }
+        let Some(idx) = self.fifo.iter().position(|q| !is_busy(&q.key)) else {
+            return AdmissionPop::Empty;
+        };
+        let wait_ms = now_ms.saturating_sub(self.fifo[idx].arrival_ms).max(0);
+        if self.cfg.admission_max_wait_ms > 0 && wait_ms >= self.cfg.admission_max_wait_ms {
+            let Some(q) = self.fifo.remove(idx) else {
+                return AdmissionPop::Empty;
+            };
+            self.timeout_total += 1;
+            self.failed_total += 1;
+            if wait_ms > self.wait_ms_max {
+                self.wait_ms_max = wait_ms;
+            }
+            return AdmissionPop::Timeout {
+                key: q.key,
+                wait_ms,
+            };
+        }
+        let Some(q) = self.fifo.remove(idx) else {
+            return AdmissionPop::Empty;
+        };
+        AdmissionPop::Ready {
+            key: q.key,
+            wait_ms,
+        }
+    }
+
     /// dispatch 的 `req_tx.send` 成功：取槽 + 计数。
     pub fn mark_dispatched(&mut self, wait_ms: i64) {
         self.in_flight += 1;
@@ -1793,6 +1857,87 @@ mod tests {
             book.kicked_total(),
             book.inflight_total() + book.abandoned_total()
         );
+    }
+
+    /// T-344 2-R28：pop_ready_skipping 五条语义（busy 原位/arrival 不变、跳过中间 busy、
+    /// 全 busy Empty、超时只在选中非 busy 评估、无槽行为、守恒、连续 busy 不饿死）。
+    #[test]
+    fn r28_pop_ready_skipping_semantics() {
+        let cfg = AdmissionConfig {
+            max_in_flight: 1,
+            giveup_budget_ms: 30_000,
+            admission_max_wait_ms: 100,
+        };
+        let mut adm = LoadAdmission::<(&'static str, i64)>::new(cfg);
+        adm.enqueue(("busy", 0), 0);
+        adm.enqueue(("ok", 10), 10);
+        // front busy at t=20: 选中 ok（idx 1），busy 原位且 arrival 不变
+        let pop = adm.pop_ready_skipping(20, |k| k.0 == "busy");
+        match pop {
+            AdmissionPop::Ready { key, wait_ms } => {
+                assert_eq!(key.0, "ok");
+                assert_eq!(wait_ms, 10);
+            }
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        assert_eq!(adm.queued_current(), 1, "busy 条目原位保留");
+        adm.mark_dispatched(10);
+        assert_eq!(adm.in_flight(), 1);
+        // 无槽：返回 Empty 不改队列（即使 busy 队首已超时也不踢）
+        assert!(matches!(
+            adm.pop_ready_skipping(500, |k| k.0 == "busy"),
+            AdmissionPop::Empty
+        ));
+        assert_eq!(adm.queued_current(), 1, "无槽不得弹出");
+        adm.release_slot();
+        // busy 变为非 busy 且已超 100ms ⇒ Timeout（按原 arrival=0 计 wait=500）
+        let pop = adm.pop_ready_skipping(500, |_k| false);
+        match pop {
+            AdmissionPop::Timeout { key, wait_ms } => {
+                assert_eq!(key.0, "busy");
+                assert_eq!(wait_ms, 500);
+            }
+            other => panic!("expected Timeout, got {other:?}"),
+        }
+        assert_eq!(adm.queued_current(), 0);
+        assert_eq!(adm.timeout_total(), 1);
+        assert_eq!(adm.failed_total(), 1);
+        assert!(adm.conservation_ok());
+
+        // 全 busy ⇒ Empty 无变更；连续 busy 不饿死后面非 busy
+        let mut adm2 = LoadAdmission::<(&'static str, i64)>::new(cfg);
+        adm2.enqueue(("b1", 0), 0);
+        adm2.enqueue(("b2", 1), 1);
+        assert!(matches!(
+            adm2.pop_ready_skipping(10, |_| true),
+            AdmissionPop::Empty
+        ));
+        assert_eq!(adm2.queued_current(), 2);
+        adm2.enqueue(("free", 2), 2);
+        match adm2.pop_ready_skipping(10, |k| k.0.starts_with('b')) {
+            AdmissionPop::Ready { key, wait_ms } => {
+                assert_eq!(key.0, "free");
+                adm2.mark_dispatched(wait_ms);
+            }
+            other => panic!("expected free Ready, got {other:?}"),
+        }
+        assert_eq!(adm2.queued_current(), 2, "两个 busy 原位保留");
+        assert!(adm2.conservation_ok());
+
+        // 非队首非 busy 超时：只移除该条目，其余保持相对序
+        let mut adm3 = LoadAdmission::<(&'static str, i64)>::new(cfg);
+        adm3.enqueue(("b", 0), 0);
+        adm3.enqueue(("late", 1), 0);
+        adm3.enqueue(("tail", 2), 60);
+        match adm3.pop_ready_skipping(150, |k| k.0 == "b") {
+            AdmissionPop::Timeout { key, wait_ms } => {
+                assert_eq!(key.0, "late");
+                assert_eq!(wait_ms, 150);
+            }
+            other => panic!("expected late Timeout, got {other:?}"),
+        }
+        assert_eq!(adm3.queued_current(), 2);
+        assert!(adm3.conservation_ok());
     }
 
     /// T-342（LR-19 faithful / LR-1 状态机臂）：faithful 轮询 60 次 miss 后 give-up 只走

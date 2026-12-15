@@ -66,6 +66,7 @@ mod guild_official;
 mod guild_runtime;
 mod handoff;
 mod map_handoff;
+mod save_pacing;
 
 /// **A35-b · D2 测试缝**（`cfg(test)` 专用）：记录「取消阶段完成」与「detach 完成」的相对序，
 /// 供帧序牙断言 `SM_DEALCANCEL`/`SM_SellOffCANCEL` 的 emit 早于会话搬迁。
@@ -1169,6 +1170,9 @@ struct ZoneState {
 /// （[`drain_zone_saves`]）——区 0 **不读**区 k 的世界，只发这条已定型的载荷。
 struct ZoneSaveRequest {
     chr_name: String,
+    /// T-344：`SaveCharacterData.Account` 来源（`saved.account`）；pacing account 级顺序门与
+    /// 阶段 4 OrderGate 使用。off 路径不读取该字段，帧/日志逐字节不变。
+    account: String,
     /// `record::encode_save_character_data` 的原样载荷（与区 0 `save_human_rcd` 同一编码器）。
     packet: Vec<u8>,
 }
@@ -1682,6 +1686,7 @@ fn handle_zone_closed(
         let packet = record::encode_save_character_data(&saved.account, chr_name, &rec);
         save_outbox.push(ZoneSaveRequest {
             chr_name: chr_name.to_string(),
+            account: saved.account.clone(),
             packet,
         });
     }
@@ -2851,29 +2856,279 @@ fn handle_zone_command_on(
     ZoneCmdOutcome::Unsupported
 }
 
-/// **L2-5 ③ 段 1c**：把各区线程的断线存档请求发进进程级 DB 链（区 0 每 tick 调一次）。
+/// 区断线/区 k 存档发送结果（T-344 pacing 计数映射用；off 仅以 `Sent` 计 fired）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZoneSaveDispatch {
+    Sent(i32),
+    NoDb,
+    Disconnected,
+    SendFailed,
+}
+
+/// T-344：单条区存档发送包装（供 on 路径直通/区 k 周期派发获取结果分类）。
 ///
-/// 顺序照区 0 的 `save_human_rcd`：`next_query_id` → `req_tx.send` → `engine.begin_save` →
-/// `save_outstanding.push`。载荷已由区 k 编码（同一 `encode_save_character_data`），
-/// 区 0 **不读**区 k 的世界。返回本 tick 实际发出的条数。
+/// 实际 send 唯一走 T-342 的 [`drain_zone_saves_from`]（3 发送点不变、expected 登记/注销保留）；
+/// 本函数不直接 `req_tx.send`，只按发送前后状态映射 `ZoneSaveDispatch`（NoDb/Disconnected/SendFailed/Sent）。
+fn drain_zone_save_one(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    req: ZoneSaveRequest,
+) -> ZoneSaveDispatch {
+    let db_none = db.is_none();
+    let connected = db.as_ref().is_some_and(|w| w.state.is_connected());
+    let fired = drain_zone_saves_from(db, engine, vec![req]);
+    if db_none {
+        ZoneSaveDispatch::NoDb
+    } else if !connected {
+        ZoneSaveDispatch::Disconnected
+    } else if fired > 0 {
+        let qid = db
+            .as_ref()
+            .and_then(|w| w.save_outstanding.last().map(|(q, _)| *q))
+            .unwrap_or(0);
+        ZoneSaveDispatch::Sent(qid)
+    } else {
+        ZoneSaveDispatch::SendFailed
+    }
+}
+
+/// 同步 pacing 纯状态计数到 telemetry（仅 on 调用；off 不产生任何写入/日志）。
+fn sync_pacing_telemetry(engine: &load::FrontEngine) {
+    if engine.save_pacing.enabled() {
+        telemetry::sync_pacing_counters(&engine.save_pacing.counters());
+    }
+}
+
+/// 派发一个 pacing 项（正常 token/队列满 bypass/关服排空/oversized 直发共用）：
+/// 真正发送、更新计数/延迟告警、按所有权结束 pending token，并同步 telemetry。
+fn dispatch_pacing_item(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    sessions: Option<&mut std::collections::HashMap<String, SessionGround>>,
+    item: save_pacing::PacingDispatch,
+) -> Option<i32> {
+    let entry = item.entry;
+    if item.warn_delay {
+        glog!(
+            "WRN",
+            "周期存档节流延迟超 30s ChrName={} delay_ms={} bypass={} shutdown={}",
+            entry.chr_name,
+            item.delay_ms,
+            item.bypass,
+            item.shutdown
+        );
+    }
+    if item.oversized_direct {
+        glog!(
+            "WRN",
+            "周期存档节流：单包超过 64MiB 上限 ⇒ 绕过节流直发 ChrName={} 记录 {} 字节",
+            entry.chr_name,
+            entry.packet.len()
+        );
+    }
+    let qid = match entry.source {
+        save_pacing::PacingSource::PeriodicZone0 { save_time } => {
+            let db_none = db.is_none();
+            let connected = db.as_ref().is_some_and(|w| w.state.is_connected());
+            if db_none {
+                glog!(
+                    "WRN",
+                    "周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:{}（未落库）",
+                    entry.chr_name
+                );
+                engine
+                    .save_pacing
+                    .note_discarded_no_db_after_pop(item.bypass, item.shutdown);
+                None
+            } else {
+                let res = send_save_packet(db, engine, &entry.chr_name, &entry.packet);
+                if let Some(qid) = res {
+                    if let Some(sessions) = sessions {
+                        if let Some(sg) = sessions.get_mut(&entry.chr_name) {
+                            sg.switch_state.rcd_saved = true;
+                        }
+                    }
+                    glog!(
+                        "INF",
+                        "周期存档触发（SaveHumanRcdTime={save_time}ms）ChrName={}",
+                        entry.chr_name
+                    );
+                    Some(qid)
+                } else {
+                    if connected {
+                        engine.save_pacing.note_send_fail();
+                    } else {
+                        engine.save_pacing.note_disconnected();
+                    }
+                    None
+                }
+            }
+        }
+        save_pacing::PacingSource::PeriodicZoneK => {
+            let req = ZoneSaveRequest {
+                chr_name: entry.chr_name.clone(),
+                account: entry.account.clone(),
+                packet: entry.packet.clone(),
+            };
+            match drain_zone_save_one(db, engine, req) {
+                ZoneSaveDispatch::Sent(qid) => Some(qid),
+                ZoneSaveDispatch::NoDb => {
+                    engine
+                        .save_pacing
+                        .note_discarded_no_db_after_pop(item.bypass, item.shutdown);
+                    None
+                }
+                ZoneSaveDispatch::Disconnected => {
+                    engine.save_pacing.note_disconnected();
+                    None
+                }
+                ZoneSaveDispatch::SendFailed => {
+                    engine.save_pacing.note_send_fail();
+                    None
+                }
+            }
+        }
+    };
+    engine.end_pending_save(entry.pending_token);
+    sync_pacing_telemetry(engine);
+    qid
+}
+
+/// 入队一个周期存档（on 路径）：同 chr 已有 pacing pending 复用其 token；否则新建 token。
+fn enqueue_paced_periodic(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    req: ZoneSaveRequest,
+    source: save_pacing::PacingSource,
+    now: i64,
+) {
+    let token = match engine.save_pacing.pending_token_for_chr(&req.chr_name) {
+        Some(t) => t,
+        None => engine.begin_pending_save(&req.account, &req.chr_name),
+    };
+    let entry = save_pacing::PacingEntry {
+        chr_name: req.chr_name,
+        account: req.account,
+        packet: req.packet,
+        enqueued_ms: now,
+        source,
+        pending_token: token,
+    };
+    let outcome = engine.save_pacing.enqueue(entry, now);
+    for t in outcome.ended_tokens {
+        engine.end_pending_save(t);
+    }
+    for item in outcome.bypass {
+        let _ = dispatch_pacing_item(db, engine, Some(&mut *sessions), item);
+    }
+    sync_pacing_telemetry(engine);
+}
+
+/// 每 tick 的 pacing pump（正常 token 派发；无新到期也得调用，token 补充后继续排空）。
+fn pump_save_pacing(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    now: i64,
+) {
+    if !engine.save_pacing.enabled() {
+        return;
+    }
+    let items = engine.save_pacing.pump(now);
+    for item in items {
+        let _ = dispatch_pacing_item(db, engine, Some(&mut *sessions), item);
+    }
+    sync_pacing_telemetry(engine);
+}
+
+/// 直接保存覆盖同 chr pacing pending：删除旧快照、按 R6/P3-7 规则保留最小旧 token（无则新建），
+/// 返回贯穿本次直通发送尝试的 token（调用方在发送尝试结束后 end 恰一次）。
+fn supersede_pacing_for_direct(engine: &mut load::FrontEngine, account: &str, chr: &str) -> u64 {
+    let removed = engine.save_pacing.supersede_chr(chr);
+    let old_tokens: Vec<u64> = removed.iter().map(|e| e.pending_token).collect();
+    let (kept, ended) = save_pacing::reconcile_direct_override(&old_tokens);
+    for t in ended {
+        engine.end_pending_save(t);
+    }
+    sync_pacing_telemetry(engine);
+    match kept {
+        Some(t) => t,
+        None => engine.begin_pending_save(account, chr),
+    }
+}
+
+/// **L2-5 ③ 段 1c + T-344**：把各区线程的断线存档/周期存档发进进程级 DB 链（区 0 每 tick 调一次）。
+///
+/// off：保持原合并向量 + helper 逐条发送语义（帧/日志/顺序逐字节不变），返回实际发出条数。
+/// on：断线存档直通（supersede pending、绕过节流）；区 k 周期入队（token bucket/合并/循环 bypass），
+/// 然后 pump；返回 on 语义 = 断线直发尝试数 + 区 k 周期入队/合并数（R7 §2.2/§2.5）。
+fn process_zone_save_batch(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    mut direct_reqs: Vec<ZoneSaveRequest>,
+    mut periodic_reqs: Vec<ZoneSaveRequest>,
+    now: i64,
+) -> usize {
+    let pacing_on = engine.save_pacing.enabled();
+    let mut fired = 0usize;
+    if !pacing_on {
+        direct_reqs.append(&mut periodic_reqs);
+        fired += drain_zone_saves_from(db, engine, direct_reqs);
+    } else {
+        for req in direct_reqs {
+            let token = supersede_pacing_for_direct(engine, &req.account, &req.chr_name);
+            let _ = drain_zone_save_one(db, engine, req);
+            engine.end_pending_save(token);
+            sync_pacing_telemetry(engine);
+            fired += 1;
+        }
+        for req in periodic_reqs {
+            enqueue_paced_periodic(
+                db,
+                engine,
+                sessions,
+                req,
+                save_pacing::PacingSource::PeriodicZoneK,
+                now,
+            );
+            fired += 1;
+        }
+    }
+    fired
+}
+
 fn drain_zone_saves(
     host: &ZoneHost,
     db: &mut Option<DbWiring>,
     engine: &mut load::FrontEngine,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
 ) -> usize {
+    let pacing_on = engine.save_pacing.enabled();
     let mut fired = 0usize;
     for state in host.zone_states.iter().flatten() {
-        let reqs: Vec<ZoneSaveRequest> = {
+        let (direct_reqs, periodic_reqs): (Vec<ZoneSaveRequest>, Vec<ZoneSaveRequest>) = {
             let mut st = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // **A32**：断线存档（`save_outbox`）+ 区 k 周期存档（`host.zone_save_outbox`）同一条
             // 发送路径；两者各自保序，合并序不影响落库结果（请求彼此独立）。
-            let mut reqs = std::mem::take(&mut st.save_outbox);
-            reqs.append(&mut st.host.zone_save_outbox);
-            reqs
+            let direct = std::mem::take(&mut st.save_outbox);
+            let periodic = std::mem::take(&mut st.host.zone_save_outbox);
+            (direct, periodic)
         };
-        fired += drain_zone_saves_from(db, engine, reqs);
+        fired += process_zone_save_batch(
+            db,
+            engine,
+            sessions,
+            direct_reqs,
+            periodic_reqs,
+            clock::now_ms(),
+        );
+    }
+    if pacing_on {
+        pump_save_pacing(db, engine, sessions, clock::now_ms());
     }
     fired
 }
@@ -5952,6 +6207,23 @@ struct PendingOpenKey {
 ///
 /// 进程内只读一次（与其它运行期开关同形：切换需重启）。缺省/未知 ⇒ 容量档（本卡默认臂）；
 /// `faithful` ⇒ oracle 原样档（1 条/调用 + 成功丢一条），供 R 窗口把 Rust 拉回 oracle 语义对拍。
+/// T-344 阶段 2 开关（`MIR2_SAVE_PACING`）：进程内只读一次；未设/空/0/非法 ⇒ off。
+///
+/// 未设/空/0 不打印任何日志（逐字节默认路径）；非空非法/溢出打印一次 WRN 后按 off。
+pub(crate) fn save_pacing_mode() -> save_pacing::PacingMode {
+    static MODE: std::sync::OnceLock<save_pacing::PacingMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let (mode, invalid) = save_pacing::mode_from_lookup(|k| std::env::var(k).ok());
+        if invalid {
+            glog!(
+                "WRN",
+                "MIR2_SAVE_PACING 值非法/溢出 ⇒ 按 off 运行（周期存档节流未启用）"
+            );
+        }
+        mode
+    })
+}
+
 fn fetch_promotion_mode() -> fetch_promotion::QueueMode {
     static MODE: std::sync::OnceLock<fetch_promotion::QueueMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
@@ -6084,6 +6356,7 @@ fn dispatch_load_request(w: &mut DbWiring, info: &load::LoadDbInfo) -> load::Que
 /// `Timeout`/断链排空 ⇒ 踢人 + 计数（走既有 `KickUser` 路由 + WRN 原文）。
 fn drive_load_admission(
     db: &mut Option<DbWiring>,
+    engine: &load::FrontEngine,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
 ) {
     let mode = fetch_promotion_mode();
@@ -6093,12 +6366,17 @@ fn drive_load_admission(
     let Some(w) = db.as_mut() else {
         return;
     };
-    drive_load_admission_with(w, gates);
+    drive_load_admission_with(w, engine, gates);
 }
 
 /// [`drive_load_admission`] 的 `&mut DbWiring` 版本（供 `if let Some(w) = &mut db` 块内调用）。
+///
+/// T-344 on：`pop_ready_skipping` 把 `engine.in_save_rcd_list_for(account,chr)`（含 pending
+/// save / 账号级门）视为 busy，busy 条目原位留 admission FIFO 不改 arrival/give-up 计时；
+/// off：保持原 `pop_ready` 逐行行为。
 fn drive_load_admission_with(
     w: &mut DbWiring,
+    engine: &load::FrontEngine,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
 ) {
     loop {
@@ -6123,7 +6401,15 @@ fn drive_load_admission_with(
             }
             break;
         }
-        match w.admission.pop_ready(clock::now_ms()) {
+        let pop = if engine.save_pacing.enabled() {
+            let now = clock::now_ms();
+            w.admission.pop_ready_skipping(now, |info| {
+                engine.in_save_rcd_list_for(&info.account, &info.chr_name)
+            })
+        } else {
+            w.admission.pop_ready(clock::now_ms())
+        };
+        match pop {
             fetch_promotion::AdmissionPop::Ready { key: info, wait_ms } => {
                 match dispatch_load_request(w, &info) {
                     load::QueryDispatch::Sent(_qid) => {
@@ -18990,6 +19276,7 @@ fn encode_zone_save(
     let packet = record::encode_save_character_data(&saved.account, chr_name, &rec);
     ZoneSaveRequest {
         chr_name: chr_name.to_string(),
+        account: saved.account.clone(),
         packet,
     }
 }
@@ -19060,10 +19347,28 @@ fn save_human_rcd(
     sg: &SessionGround,
     registry: Option<&mir2_envir::MapRegistry>,
 ) -> Option<i32> {
-    // 保持原口径：DB 未装配 ⇒ 不编码、不记日志。
-    db.as_ref()?;
+    // 保持原口径：DB 未装配 ⇒ 不编码、不记日志；但 T-344 on 路径仍须 supersede 同 chr pending
+    // 并结束 token（R7 §2.3 直接保存覆盖含无 DB 分支）。
+    if db.is_none() {
+        if engine.save_pacing.enabled() {
+            let token = supersede_pacing_for_direct(engine, &saved.account, chr_name);
+            engine.end_pending_save(token);
+            sync_pacing_telemetry(engine);
+        }
+        return None;
+    }
     let req = encode_zone_save(saved, chr_name, world, sg, registry);
-    send_save_packet(db, engine, chr_name, &req.packet)
+    if engine.save_pacing.enabled() {
+        // T-344 on：直通保存 supersede 同 chr pending；保留/新建一个 token 贯穿发送尝试，
+        // 成功路径 send_save_packet 内先 begin_save 加 save_list，再 end token（无门空窗）。
+        let token = supersede_pacing_for_direct(engine, &req.account, &req.chr_name);
+        let res = send_save_packet(db, engine, chr_name, &req.packet);
+        engine.end_pending_save(token);
+        sync_pacing_telemetry(engine);
+        res
+    } else {
+        send_save_packet(db, engine, chr_name, &req.packet)
+    }
 }
 
 /// 关服存档的**有界等待**上限。
@@ -19247,14 +19552,37 @@ fn shutdown_save_requests(
     registered: usize,
     db: &mut Option<DbWiring>,
     engine: &mut load::FrontEngine,
+    sessions: Option<&mut std::collections::HashMap<String, SessionGround>>,
     timeout: std::time::Duration,
 ) -> ShutdownSaveSummary {
     let started = std::time::Instant::now();
     let mut fired_qids = std::collections::HashSet::new();
-    for req in &requests {
-        if let Some(qid) = send_save_packet(db, engine, &req.chr_name, &req.packet) {
-            fired_qids.insert(qid);
-            glog!("INF", "关服存档触发 ChrName:{} queryId={qid}", req.chr_name);
+    if engine.save_pacing.enabled() {
+        // T-344 on：关服直通保存先逐个发（supersede 同 chr pending，token 贯穿发送尝试），
+        // 随后把剩余 pending 按 FIFO 全部绕过 token 排空；排空产生的 qid 也进入有界等待。
+        for req in &requests {
+            let token = supersede_pacing_for_direct(engine, &req.account, &req.chr_name);
+            if let Some(qid) = send_save_packet(db, engine, &req.chr_name, &req.packet) {
+                fired_qids.insert(qid);
+                glog!("INF", "关服存档触发 ChrName:{} queryId={qid}", req.chr_name);
+            }
+            engine.end_pending_save(token);
+        }
+        let mut drain_sessions = sessions;
+        let drained = engine.save_pacing.shutdown_drain(clock::now_ms());
+        for item in drained {
+            if let Some(qid) = dispatch_pacing_item(db, engine, drain_sessions.as_deref_mut(), item)
+            {
+                fired_qids.insert(qid);
+            }
+        }
+        sync_pacing_telemetry(engine);
+    } else {
+        for req in &requests {
+            if let Some(qid) = send_save_packet(db, engine, &req.chr_name, &req.packet) {
+                fired_qids.insert(qid);
+                glog!("INF", "关服存档触发 ChrName:{} queryId={qid}", req.chr_name);
+            }
         }
     }
     let fired = fired_qids.len();
@@ -19340,7 +19668,7 @@ fn shutdown_save_all(
     timeout: std::time::Duration,
 ) -> ShutdownSaveSummary {
     let requests = collect_shutdown_zone_saves(sessions, saves, world, registry);
-    shutdown_save_requests(requests, sessions.len(), db, engine, timeout)
+    shutdown_save_requests(requests, sessions.len(), db, engine, None, timeout)
 }
 
 /// **卡 `openmir2-movefail-log-reason`**：`StepOutcome` → 日志里的 `reason=` 字面量。
@@ -31034,6 +31362,25 @@ fn drain_periodic_save(
         return 0;
     }
     let reqs = collect_due_zone_saves(sessions, saves, world, registry, save_time, now, deal);
+    if engine.save_pacing.enabled() {
+        // T-344 on：入队时快照已完成（DealCancelA 先于编码），按收集序入队；每 tick 即使
+        // reqs 为空也 pump（token 补充后继续排空）。`fired` = 本次处理的周期请求数（含合并/
+        // oversized 直发；不等于发送成功数，实际发出看 pacing_sends/bypass 计数）。
+        let fired = reqs.len();
+        for req in reqs {
+            enqueue_paced_periodic(
+                db,
+                engine,
+                sessions,
+                req,
+                save_pacing::PacingSource::PeriodicZone0 { save_time },
+                now,
+            );
+        }
+        pump_save_pacing(db, engine, sessions, now);
+        sync_pacing_telemetry(engine);
+        return fired;
+    }
     let mut fired = 0usize;
     for req in reqs {
         if send_save_packet(db, engine, &req.chr_name, &req.packet).is_some() {
@@ -42495,7 +42842,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
             // **准入判据提前**（oracle `WorldServer.cs:617`）：`IsFull` /
             // `ProcessHumansIsLogined` 的检查在 `ProcessHumansMakeNewHuman`
             // (`:518`) **之前** ⇒ 重复登录**不构造 PlayObject、不抽数**。
-            let in_save = engine.in_save_rcd_list(&head.chr_name);
+            let in_save = engine.in_save_rcd_list_for(&head.account, &head.chr_name);
             // **DEV-HANDOFF-LIMBO（路线②，总监授权 2026-11-29）**：`InWorld` 但实体缺席
             // （limbo，失败跨区迁移回滚的既成事实）按「未登录」放行重建——oracle 无此态
             // （实体在世界 ⇔ 在 PlayObjectList），纯自研机制无 parity 约束。修前：limbo ⇒
@@ -47077,6 +47424,7 @@ impl HostLoop {
                     shutdown_registered,
                     &mut db,
                     &mut engine,
+                    Some(&mut *ground_sessions),
                     SHUTDOWN_SAVE_TIMEOUT,
                 );
                 glog!(
@@ -48981,7 +49329,7 @@ impl HostLoop {
             // **L2-5 ③ 段 1c**：各区线程的断线存档请求 → 进程级 DB 链
             // （qid/`engine.begin_save`/`save_outstanding` 属区 0；载荷已在区线程内编码）。
             if let Some(host) = zone_host.as_deref() {
-                let fired = drain_zone_saves(host, &mut db, &mut engine);
+                let fired = drain_zone_saves(host, &mut db, &mut engine, &mut ground_sessions);
                 if fired > 0 {
                     glog!(
                         "INF",
@@ -49069,7 +49417,7 @@ impl HostLoop {
                 }
             }
             // T-342：容量档 admission dispatch 机会（刚入队的 / 槽已空的）
-            drive_load_admission(&mut *db, &gates);
+            drive_load_admission(&mut *db, &engine, &gates);
             // 收侧轮询：已发出且应答已到的查询（`GetDataSrvMessage` `:32-48` 命中即移除）
             if let Some(w) = &mut db {
                 let replies = std::sync::Arc::clone(&w.replies);
@@ -49244,7 +49592,7 @@ impl HostLoop {
                 }
                 // T-342：opens 剩余 gauge + 槽释放后的 admission dispatch 机会
                 telemetry::record_opens_remaining(w.opens.len() as u64);
-                drive_load_admission_with(w, &gates);
+                drive_load_admission_with(w, &engine, &gates);
                 for (key, _qid, reply) in entered {
                     let (ident, recog) =
                         dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
@@ -73758,6 +74106,705 @@ break
         assert_eq!(requests, 2, "取消不吞存档请求：仍各发一条 DB_SAVEHUMANRCD");
     }
 
+    /// T-344 静态：2-R12 `DealCancelA` 早于快照编码（on/off 共用 collect 路径）+ on 路径
+    /// 入队快照不可变（见 t344_r11_r12）。
+    #[test]
+    fn t344_r12_deal_cancel_precedes_encode_static() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("fn collect_due_zone_saves(")
+            .expect("collect_due_zone_saves");
+        let end = src[start..]
+            .find("\nfn drain_periodic_save(")
+            .map_or(src.len(), |i| start + i);
+        let body = &src[start..end];
+        let cancel = body.find("deal_cancel_a").expect("deal_cancel_a 调用");
+        let encode = body
+            .find("encode_zone_save")
+            .expect("encode_zone_save 调用");
+        assert!(
+            cancel < encode,
+            "DealCancelA 必须先于 encode_zone_save（周期快照读到取消交易后的状态）"
+        );
+        assert!(
+            src.contains("cancel.deal_cancel_a(&name, world, sessions);"),
+            "collect_due_zone_saves 必须调用 deal_cancel_a"
+        );
+    }
+
+    /// T-344 N2：db=None 的直接保存仍 supersede 同 chr pacing pending + 结束 token
+    /// （base 不编码/不记日志口径保持不变）。
+    #[test]
+    fn t344_r11_r14_db_none_direct_save_supersedes_pending() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (world, mut sessions, saves) = two_player_world();
+        let now = clock::now_ms();
+        let mut db: Option<DbWiring> = None;
+        let mut engine = t344_paced_engine(1);
+        let req = encode_zone_save(&saves["beta"], "beta", &world, &sessions["beta"], None);
+        enqueue_paced_periodic(
+            &mut db,
+            &mut engine,
+            &mut sessions,
+            req,
+            save_pacing::PacingSource::PeriodicZone0 { save_time: 5_000 },
+            now,
+        );
+        assert_eq!(engine.save_pacing.pending_len(), 1);
+        assert_eq!(engine.pending_tokens_len(), 1);
+        let res = save_human_rcd(
+            &mut db,
+            &mut engine,
+            &saves["beta"],
+            "beta",
+            &world,
+            &sessions["beta"],
+            None,
+        );
+        assert!(res.is_none(), "db=None 直存仍不发送");
+        assert_eq!(
+            engine.save_pacing.pending_len(),
+            0,
+            "旧 pending 必须被 supersede"
+        );
+        assert_eq!(engine.save_pacing.pending_bytes(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0, "token 必须收敛为 0");
+        assert_eq!(engine.save_pacing.counters().superseded_total, 1);
+        assert!(engine.save_pacing.counters().conservation_ok());
+    }
+
+    fn t344_db_for_test(connected: bool) -> (DbWiring, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let state = dbclient::DbLinkState::new();
+        if connected {
+            state.mark_connected();
+        }
+        let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        (
+            DbWiring {
+                state,
+                req_tx: tx,
+                next_query_id: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
+                query_queue: fetch_promotion::QueryQueue::new(),
+                admission: fetch_promotion::LoadAdmission::new(
+                    fetch_promotion::AdmissionConfig::for_mode(fetch_promotion_mode()),
+                ),
+                kick_book: fetch_promotion::KickBook::new(),
+                opens: fetch_promotion::OpenProcessor::new(),
+                loaded: std::collections::HashMap::new(),
+                save_outstanding: Vec::new(),
+            },
+            rx,
+        )
+    }
+
+    fn t344_paced_engine(k: u64) -> load::FrontEngine {
+        let mut e = load::FrontEngine::new();
+        e.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::On { k });
+        e
+    }
+
+    fn t344_mark_due(sessions: &mut HashMap<String, SessionGround>, now: i64) {
+        for sg in sessions.values_mut() {
+            sg.save_rcd_tick = now - 6_000;
+        }
+    }
+
+    fn t344_load_info(account: &str, chr: &str) -> load::LoadDbInfo {
+        load::LoadDbInfo {
+            account: account.to_string(),
+            chr_name: chr.to_string(),
+            ipaddr: "127.0.0.1".to_string(),
+            session_id: 77,
+            soft_version_date: 0,
+            pay_ment: 0,
+            pay_mode: 0,
+            socket_id: 4242,
+            gate_socket_idx: 1,
+            gate_idx: 0,
+            new_user_tick: 0,
+            play_time: 0,
+        }
+    }
+
+    /// T-344 集成：2-R1/2-R6/2-R8/2-R9/2-R19/2-R22 on 路径（令牌桶 K=1、同 tick 升序、
+    /// 入队不分配 qid/outstanding、pending token 门、ack 前 save_list 保持、rcd_saved 成功派发才置）。
+    #[test]
+    fn t344_r1_r6_r8_r9_r19_r22_on_periodic_budget_order_and_ledger() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (world, mut sessions, saves) = two_player_world();
+        let now = clock::now_ms();
+        t344_mark_due(&mut sessions, now);
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = t344_paced_engine(1);
+
+        let fired = drain_periodic_save(
+            &mut sessions,
+            &saves,
+            &world,
+            &mut db,
+            &mut engine,
+            None,
+            5_000,
+            now,
+            None,
+        );
+        assert_eq!(fired, 2, "on fired = 收集到的周期请求数（非发送成功数）");
+        let frame1 = rx.try_recv().expect("K=1 首 tick 只发 1 条（alpha 升序）");
+        assert_eq!(
+            save_record_of(&frame1).0,
+            "alpha",
+            "同 tick 顺序 == 名字升序"
+        );
+        assert!(rx.try_recv().is_err(), "K=1 不得一次全发");
+        assert_eq!(engine.save_pacing.pending_len(), 1);
+        assert_eq!(
+            engine.pending_tokens_len(),
+            1,
+            "alpha token 已结束，beta 仍 pending"
+        );
+        assert_eq!(
+            db.as_ref().unwrap().save_outstanding.len(),
+            1,
+            "只有真实发出的请求入 outstanding"
+        );
+        assert!(engine.in_save_rcd_list("alpha"));
+        assert!(engine.in_save_rcd_list_for("acct-b", "beta"));
+        assert!(
+            engine.in_save_rcd_list_for("acct-b", "gamma"),
+            "同账号异角色被 pending 挡"
+        );
+        assert!(
+            sessions["alpha"].switch_state.rcd_saved,
+            "成功派发才置 rcd_saved"
+        );
+        assert!(
+            !sessions["beta"].switch_state.rcd_saved,
+            "仍在队内不得提前置 rcd_saved"
+        );
+        let c = engine.save_pacing.counters();
+        assert_eq!((c.new_total, c.sends_total, c.pending_current), (2, 1, 1));
+        assert!(c.conservation_ok());
+
+        // 下一 tick（无新到期）：pump 用补充 token 派发 beta，顺序仍 FIFO。
+        let fired2 = drain_periodic_save(
+            &mut sessions,
+            &saves,
+            &world,
+            &mut db,
+            &mut engine,
+            None,
+            5_000,
+            now + 1_000,
+            None,
+        );
+        assert_eq!(fired2, 0, "无新到期 req ⇒ fired=0，但 pump 仍执行");
+        let frame2 = rx.try_recv().expect("token 补充后派发 beta");
+        assert_eq!(save_record_of(&frame2).0, "beta");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(engine.save_pacing.pending_len(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0);
+        assert_eq!(db.as_ref().unwrap().save_outstanding.len(), 2);
+        assert!(sessions["beta"].switch_state.rcd_saved);
+        // 2-R9：发送后 pending token 已结束，但 save_list 保持直到 1102&&recog==1。
+        assert!(engine.in_save_rcd_list_for("acct-a", "alpha"));
+        apply_save_reply(
+            &mut engine,
+            "alpha",
+            mir2_protocol::messages::DBR_SAVEHUMANRCD,
+            1,
+        );
+        assert!(!engine.in_save_rcd_list_for("acct-a", "alpha"));
+        let c = engine.save_pacing.counters();
+        assert_eq!((c.sends_total, c.pending_current), (2, 0));
+        assert!(c.conservation_ok());
+    }
+
+    /// T-344 集成：2-R7/2-R26/2-R28（account 级 pending 门挡 faithful drain_read_storage 与
+    /// capacity admission；off 行为不变由既有测试覆盖）。
+    #[test]
+    fn t344_r7_r26_r28_account_pending_gate_blocks_load_and_admission() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (world, mut sessions, mut saves) = two_player_world();
+        saves.get_mut("beta").unwrap().account = "acct-a".into();
+        let now = clock::now_ms();
+        t344_mark_due(&mut sessions, now);
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = t344_paced_engine(1);
+        let _ = drain_periodic_save(
+            &mut sessions,
+            &saves,
+            &world,
+            &mut db,
+            &mut engine,
+            None,
+            5_000,
+            now,
+            None,
+        );
+        let _ = rx.try_recv().expect("alpha frame");
+        assert!(engine.in_save_rcd_list_for("acct-a", "gamma"));
+
+        // faithful drain_read_storage：同账号异角色必须 RequeueSaving，不调用 query。
+        engine.add_to_load_rcd_list(t344_load_info("acct-a", "gamma"));
+        let actions = engine.drain_read_storage(|_| panic!("pending token 期间不得 query"));
+        assert!(matches!(
+            actions.as_slice(),
+            [load::LoadAction::RequeueSaving { .. }]
+        ));
+        assert_eq!(engine.load_list_len(), 1);
+
+        // capacity admission：busy 条目原位留 FIFO，不改 arrival、不弹/不踢。
+        let w = db.as_mut().unwrap();
+        w.admission
+            .enqueue(t344_load_info("acct-a", "gamma"), now - 50);
+        let gates = HashMap::new();
+        drive_load_admission_with(w, &engine, &gates);
+        assert_eq!(
+            w.admission.queued_current(),
+            1,
+            "busy 条目原位留 admission FIFO"
+        );
+        assert_eq!(w.admission.in_flight(), 0);
+        assert!(rx.try_recv().is_err(), "busy 不得发 load 帧");
+        assert!(w.admission.conservation_ok());
+
+        // 释放 beta pending token 后，下一 dispatch 发出同账号 gamma load。
+        let beta_token = engine
+            .save_pacing
+            .pending_token_for_chr("beta")
+            .expect("beta pending token");
+        assert!(engine.end_pending_save(beta_token));
+        drive_load_admission_with(w, &engine, &gates);
+        assert_eq!(w.admission.queued_current(), 0);
+        assert_eq!(w.admission.in_flight(), 1);
+        assert!(
+            rx.try_recv().is_ok(),
+            "门释放后 admission dispatch 必须发帧"
+        );
+        assert!(w.admission.conservation_ok());
+
+        // ProcessHumansIsLogined 静态接线（head.account/head.chr_name）。
+        let src = include_str!("lib.rs");
+        assert!(src.contains("engine.in_save_rcd_list_for(&head.account, &head.chr_name)"));
+        let ld = include_str!("load.rs");
+        assert!(ld.contains("if self.in_save_rcd_list_for(&info.account, &info.chr_name)"));
+    }
+
+    /// T-344 集成：2-R10/2-R14/2-R18 断链 / db=None / send Err 清理 pending token 与计数守恒。
+    #[test]
+    fn t344_r10_r14_r18_disconnect_no_db_and_send_fail_clean_pending() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // ① 断链
+        {
+            let (world, mut sessions, saves) = two_player_world();
+            let now = clock::now_ms();
+            t344_mark_due(&mut sessions, now);
+            let (db, mut rx) = t344_db_for_test(false);
+            let mut db = Some(db);
+            let mut engine = t344_paced_engine(1);
+            let fired = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now,
+                None,
+            );
+            assert_eq!(fired, 2);
+            assert!(rx.try_recv().is_err());
+            assert_eq!(engine.save_pacing.pending_len(), 1);
+            assert_eq!(engine.pending_tokens_len(), 1);
+            let c = engine.save_pacing.counters();
+            assert_eq!(c.sends_total, 1);
+            assert_eq!(c.disconnected_total, 1);
+            assert_eq!(c.send_fail_total, 1);
+            assert!(c.conservation_ok());
+        }
+        // ② db=None：两个条目都计 discarded_no_db（不含在 sends/bypass sink）
+        {
+            let (world, mut sessions, saves) = two_player_world();
+            let now = clock::now_ms();
+            t344_mark_due(&mut sessions, now);
+            let mut db: Option<DbWiring> = None;
+            let mut engine = t344_paced_engine(1);
+            let _ = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now,
+                None,
+            );
+            let _ = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now + 1_000,
+                None,
+            );
+            assert_eq!(engine.save_pacing.pending_len(), 0);
+            assert_eq!(engine.pending_tokens_len(), 0);
+            let c = engine.save_pacing.counters();
+            assert_eq!(c.sends_total, 0);
+            assert_eq!(c.discarded_no_db_total, 2);
+            assert!(c.conservation_ok());
+        }
+        // ③ send Err（channel closed）：K=2 一次全弹，send 失败清全部 token/outstanding。
+        {
+            let (world, mut sessions, saves) = two_player_world();
+            let now = clock::now_ms();
+            t344_mark_due(&mut sessions, now);
+            let (db, rx) = t344_db_for_test(true);
+            drop(rx);
+            let mut db = Some(db);
+            let mut engine = t344_paced_engine(2);
+            let _ = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now,
+                None,
+            );
+            assert_eq!(engine.save_pacing.pending_len(), 0);
+            assert_eq!(engine.pending_tokens_len(), 0);
+            assert!(db.as_ref().unwrap().save_outstanding.is_empty());
+            let c = engine.save_pacing.counters();
+            assert_eq!(c.sends_total, 2);
+            assert_eq!(c.send_fail_total, 2);
+            assert!(c.conservation_ok());
+        }
+    }
+
+    /// T-344 集成：2-R11/2-R12 直接保存 supersede 旧 pending + 队内快照不可变（入队时编码）。
+    #[test]
+    fn t344_r11_r12_direct_save_supersedes_and_snapshot_immutable() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use mir2_storage::MemPack;
+        // 快照不可变：beta 入队后改会话 gold，派发帧仍是入队时快照。
+        {
+            let (world, mut sessions, saves) = two_player_world();
+            let now = clock::now_ms();
+            t344_mark_due(&mut sessions, now);
+            let (db, mut rx) = shutdown_db_for_test();
+            let mut db = Some(db);
+            let mut engine = t344_paced_engine(1);
+            let _ = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now,
+                None,
+            );
+            let _ = rx.try_recv().expect("alpha");
+            sessions.get_mut("beta").unwrap().state.gold = 9999;
+            let _ = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now + 1_000,
+                None,
+            );
+            let frame = rx.try_recv().expect("beta");
+            let (chr, raw) = save_record_of(&frame);
+            assert_eq!(chr, "beta");
+            let rec = mir2_storage::SaveCharacterData::from_bytes(&raw).unwrap();
+            let gold = rec.character_data.unwrap().data.unwrap().gold;
+            assert_eq!(gold, 1300, "队内快照必须保持入队时编码值，不读后续状态");
+        }
+        // 直接保存 supersede：beta 旧 pending 被移除且不再发旧帧；直通帧是最新快照。
+        {
+            let (world, mut sessions, saves) = two_player_world();
+            let now = clock::now_ms();
+            t344_mark_due(&mut sessions, now);
+            let (db, mut rx) = shutdown_db_for_test();
+            let mut db = Some(db);
+            let mut engine = t344_paced_engine(1);
+            let _ = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now,
+                None,
+            );
+            let alpha_frame = rx.try_recv().expect("alpha");
+            assert_eq!(save_record_of(&alpha_frame).0, "alpha");
+            sessions.get_mut("beta").unwrap().state.gold = 2222;
+            let qid = save_human_rcd(
+                &mut db,
+                &mut engine,
+                &saves["beta"],
+                "beta",
+                &world,
+                &sessions["beta"],
+                None,
+            );
+            assert!(qid.is_some(), "直通保存必须立即发送");
+            let frame = rx.try_recv().expect("beta direct frame");
+            let (chr, raw) = save_record_of(&frame);
+            assert_eq!(chr, "beta");
+            let rec = mir2_storage::SaveCharacterData::from_bytes(&raw).unwrap();
+            assert_eq!(
+                rec.character_data.unwrap().data.unwrap().gold,
+                2222,
+                "直通帧携带最新快照"
+            );
+            assert_eq!(engine.save_pacing.pending_len(), 0, "旧 pending 已删除");
+            assert_eq!(engine.pending_tokens_len(), 0, "直通 token 结束后无泄漏");
+            assert_eq!(engine.save_pacing.counters().superseded_total, 1);
+            assert!(engine.save_pacing.counters().conservation_ok());
+            let _ = drain_periodic_save(
+                &mut sessions,
+                &saves,
+                &world,
+                &mut db,
+                &mut engine,
+                None,
+                5_000,
+                now + 1_000,
+                None,
+            );
+            assert!(
+                rx.try_recv().is_err(),
+                "不得再发被 supersede 的旧 beta 快照"
+            );
+        }
+    }
+
+    /// T-344 集成：2-R13 关服排空 pending 绕过 token 且进入有界等待/计数。
+    #[test]
+    fn t344_r13_shutdown_drains_pacing_pending() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (world, mut sessions, saves) = two_player_world();
+        let now = clock::now_ms();
+        t344_mark_due(&mut sessions, now);
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = t344_paced_engine(1);
+        let _ = drain_periodic_save(
+            &mut sessions,
+            &saves,
+            &world,
+            &mut db,
+            &mut engine,
+            None,
+            5_000,
+            now,
+            None,
+        );
+        let _ = rx.try_recv().expect("alpha");
+        let summary = shutdown_save_requests(
+            Vec::new(),
+            0,
+            &mut db,
+            &mut engine,
+            Some(&mut sessions),
+            std::time::Duration::from_millis(2),
+        );
+        assert!(
+            sessions["beta"].switch_state.rcd_saved,
+            "关服排空 PeriodicZone0 必须传入 sessions 并置 rcd_saved（R7 §2.6/16 P3-2）"
+        );
+        let frame = rx.try_recv().expect("关服排空 pending beta");
+        assert_eq!(save_record_of(&frame).0, "beta");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(summary.fired, 1, "排空的 qid 计入关服发起并等待");
+        assert!(summary.timed_out, "无应答 ⇒ 有界等待超时");
+        assert_eq!(engine.save_pacing.pending_len(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0);
+        let c = engine.save_pacing.counters();
+        assert_eq!(c.shutdown_drained_total, 1);
+        assert_eq!(c.bypass_sends_total, 1);
+        assert_eq!(c.sends_total, 1);
+        assert!(c.conservation_ok());
+    }
+
+    /// T-344 集成：2-R17/2-R21 区 k 周期入队受节流、source 标签保留/覆盖。
+    #[test]
+    fn t344_r17_r21_zone_k_source_enqueue_and_pump() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (world, mut sessions, saves) = two_player_world();
+        let now = clock::now_ms();
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = t344_paced_engine(1);
+        let req = encode_zone_save(&saves["alpha"], "alpha", &world, &sessions["alpha"], None);
+        assert_eq!(req.account, "acct-a");
+        enqueue_paced_periodic(
+            &mut db,
+            &mut engine,
+            &mut sessions,
+            req,
+            save_pacing::PacingSource::PeriodicZoneK,
+            now,
+        );
+        assert!(rx.try_recv().is_err(), "enqueue 本身不发送");
+        assert_eq!(engine.save_pacing.pending_len(), 1);
+        assert_eq!(
+            engine.save_pacing.pending_entries()[0].source,
+            save_pacing::PacingSource::PeriodicZoneK
+        );
+        assert_eq!(engine.pending_tokens_len(), 1);
+        assert_eq!(
+            db.as_ref()
+                .unwrap()
+                .next_query_id
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "2-R8：入队不得分配 qid"
+        );
+        assert_eq!(
+            engine.save_list_len_for_tests(),
+            0,
+            "2-R8：入队不得 begin_save（直到真实 send Ok）"
+        );
+        pump_save_pacing(&mut db, &mut engine, &mut sessions, now);
+        let frame = rx.try_recv().expect("pump 派发区 k 周期");
+        assert_eq!(save_record_of(&frame).0, "alpha");
+        assert_eq!(engine.save_pacing.pending_len(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0);
+        assert!(engine.save_pacing.counters().conservation_ok());
+        // cross-source：同 chr 先 ZoneK 再 Zone0 更新，source/save_time 取最新。
+        let mut engine2 = t344_paced_engine(0);
+        let req_k = encode_zone_save(&saves["alpha"], "alpha", &world, &sessions["alpha"], None);
+        let req_0 = encode_zone_save(&saves["alpha"], "alpha", &world, &sessions["alpha"], None);
+        enqueue_paced_periodic(
+            &mut db,
+            &mut engine2,
+            &mut sessions,
+            req_k,
+            save_pacing::PacingSource::PeriodicZoneK,
+            now,
+        );
+        enqueue_paced_periodic(
+            &mut db,
+            &mut engine2,
+            &mut sessions,
+            req_0,
+            save_pacing::PacingSource::PeriodicZone0 { save_time: 7_000 },
+            now,
+        );
+        assert_eq!(
+            engine2.save_pacing.pending_entries()[0].source,
+            save_pacing::PacingSource::PeriodicZone0 { save_time: 7_000 }
+        );
+        assert_eq!(engine2.pending_tokens_len(), 1, "合并保留唯一 token");
+        assert_eq!(engine2.save_pacing.counters().coalesced_total, 1);
+    }
+
+    /// T-344 集成：2-R17 断线存档直通 vs 区 k 周期入队受节流（process_zone_save_batch 同源分支）。
+    #[test]
+    fn t344_r17_zone_batch_direct_bypass_vs_periodic_pacing() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (world, mut sessions, saves) = two_player_world();
+        let now = clock::now_ms();
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = t344_paced_engine(1);
+        let direct = encode_zone_save(&saves["alpha"], "alpha", &world, &sessions["alpha"], None);
+        let periodic = encode_zone_save(&saves["beta"], "beta", &world, &sessions["beta"], None);
+        let fired = process_zone_save_batch(
+            &mut db,
+            &mut engine,
+            &mut sessions,
+            vec![direct],
+            vec![periodic],
+            now,
+        );
+        assert_eq!(fired, 2, "on fired = 直通尝试数 + 周期入队数");
+        // 直通 alpha 立即发；周期 beta 只入队（尚未 pump），证明只节流周期存档。
+        let frame = rx.try_recv().expect("断线直发帧");
+        assert_eq!(save_record_of(&frame).0, "alpha");
+        assert!(rx.try_recv().is_err(), "周期 beta 不得绕过 pacing 立即发");
+        assert_eq!(engine.save_pacing.pending_len(), 1);
+        assert_eq!(engine.save_pacing.pending_entries()[0].chr_name, "beta");
+        assert_eq!(
+            engine.pending_tokens_len(),
+            1,
+            "direct token ended; periodic token remains"
+        );
+        pump_save_pacing(&mut db, &mut engine, &mut sessions, now);
+        let frame2 = rx.try_recv().expect("pump 后周期 beta 发出");
+        assert_eq!(save_record_of(&frame2).0, "beta");
+        assert_eq!(engine.save_pacing.pending_len(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0);
+        assert!(engine.save_pacing.counters().conservation_ok());
+        let src = include_str!("lib.rs");
+        let start = src.find("fn drain_zone_saves(").expect("drain_zone_saves");
+        let end = src[start..].find("\nfn ").map_or(src.len(), |i| start + i);
+        let body = &src[start..end];
+        assert!(body.contains("process_zone_save_batch("));
+        assert!(body.contains("zone_save_outbox"));
+    }
+
+    /// T-344 静态：2-R23 发送点仍恰 3 处、helper 抽取后外层仍含 zone_save_outbox 字面。
+    #[test]
+    fn t344_r23_static_three_send_sites_and_outbox_literal() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = include_str!("lib.rs");
+        let call = format!("match w.req_tx{}{}", ".send(frame)", " {");
+        assert_eq!(src.matches(&call).count(), 3, "send 点恰 3 处");
+        let start = src.find("fn drain_zone_saves(").expect("drain_zone_saves");
+        let end = src[start..].find("\nfn ").map_or(src.len(), |i| start + i);
+        assert!(
+            src[start..end].contains("zone_save_outbox"),
+            "A32 静态牙：drain_zone_saves 外层仍必须出现 zone_save_outbox 字面"
+        );
+        assert!(
+            src.contains("fn drain_zone_saves_from("),
+            "helper 抽取必须存在"
+        );
+    }
+
     /// 用例用已连接 DB 链路：请求落到 `rx`，应答表交给调用方/喂数线程。
     fn shutdown_db_for_test() -> (DbWiring, mpsc::UnboundedReceiver<Vec<u8>>) {
         let state = dbclient::DbLinkState::new();
@@ -74121,6 +75168,7 @@ break
             3,
             &mut db,
             &mut engine,
+            None,
             std::time::Duration::from_millis(30),
         );
         assert_eq!(summary.sessions, 3, "在册会话数含区 0 与区 k");
@@ -150887,6 +151935,7 @@ mod t279_dress_eff_tests {
         let mut engine = load::FrontEngine::new();
         let req = ZoneSaveRequest {
             chr_name: "hero".to_string(),
+            account: "acct".to_string(),
             packet: vec![1, 2, 3],
         };
         let abandoned_other0 = telemetry::REPLY_DROPPED_ABANDONED_OTHER.load(Relaxed);
@@ -150895,6 +151944,7 @@ mod t279_dress_eff_tests {
             1,
             &mut db,
             &mut engine,
+            None,
             std::time::Duration::from_millis(30),
         );
         assert_eq!(summary.fired, 1);
@@ -150940,6 +151990,7 @@ mod t279_dress_eff_tests {
         let mut engine = load::FrontEngine::new();
         let req = ZoneSaveRequest {
             chr_name: "hero".to_string(),
+            account: "acct".to_string(),
             packet: vec![7, 8, 9],
         };
         let unknown_other0 = telemetry::REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed);
@@ -151011,6 +152062,7 @@ mod t279_dress_eff_tests {
             &mut engine,
             vec![ZoneSaveRequest {
                 chr_name: "hero".to_string(),
+                account: "acct".to_string(),
                 packet: vec![1],
             }],
         );
@@ -151425,7 +152477,7 @@ mod entry_telemetry_wiring {
             .expect("SessionID==0 分支");
         assert!(window(LD, i, 500).contains(&variant("ZeroSession")));
         let i = LD
-            .find("if self.in_save_rcd_list(&info.chr_name)")
+            .find("if self.in_save_rcd_list_for(&info.account, &info.chr_name)")
             .expect("保存中分支");
         assert!(window(LD, i, 500).contains(&variant("Requeue")));
     }
@@ -156670,6 +157722,7 @@ mod zone_disconnect_tests {
             let rec = build_save_record_with_map_name(saved, "hero", world, sg, cur_map);
             save_outbox.push(ZoneSaveRequest {
                 chr_name: "hero".to_string(),
+                account: saved.account.clone(),
                 packet: record::encode_save_character_data(&saved.account, "hero", &rec),
             });
         }
