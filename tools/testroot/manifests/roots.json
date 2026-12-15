@@ -1,0 +1,89 @@
+{
+ "schema": "testroot-roots/1",
+ "entries": [
+  {
+   "root_rel": "diag643-root-20261213-192407/M2GameSvr",
+   "root_id": "diag643-root-20261213-192407-m2gamesvr-289e5468",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "diag643-root-20261213-192407/M2GameSvr-hook",
+   "root_id": "g643-root-20261213-192407-m2gamesvr-hook-7ae5542c",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "d24-root-20261214-0217/M2GameSvr",
+   "root_id": "d24-root-20261214-0217-m2gamesvr-b4ba4380",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "d24-root-20261214-0217/M2GameSvr-hook",
+   "root_id": "d24-root-20261214-0217-m2gamesvr-hook-223e12ee",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "cf-diag-bd/rust-root/M2GameSvr",
+   "root_id": "cf-diag-bd-rust-root-m2gamesvr-323488b1",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "cf-diag-bd/csharp-root/M2GameSvr",
+   "root_id": "cf-diag-bd-csharp-root-m2gamesvr-357432a9",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "l3-w3-asym/rust-root/M2GameSvr",
+   "root_id": "l3-w3-asym-rust-root-m2gamesvr-5b72d8e8",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "l3-w3-asym/rust-root-d/M2GameSvr",
+   "root_id": "l3-w3-asym-rust-root-d-m2gamesvr-fa725124",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "l3-w3-asym/csharp-root/M2GameSvr",
+   "root_id": "l3-w3-asym-csharp-root-m2gamesvr-130ceb81",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "l3-w3-asym/csharp-root/M2GameSvr-hook",
+   "root_id": "l3-w3-asym-csharp-root-m2gamesvr-hook-3345feb3",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "l3-w3-asym/csharp-root-negfix-96b6e267/M2GameSvr",
+   "root_id": "ym-csharp-root-negfix-96b6e267-m2gamesvr-9e8b1b5e",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "l3-w3-asym/csharp-root-negfix-96b6e267/M2GameSvr-hook",
+   "root_id": "harp-root-negfix-96b6e267-m2gamesvr-hook-377198a9",
+   "status": "confirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "negfix-root-20261213-2008/M2GameSvr",
+   "root_id": "negfix-root-20261213-2008-m2gamesvr-6e303ab1",
+   "status": "unconfirmed",
+   "source_id": "conformance"
+  },
+  {
+   "root_rel": "negfix-rs-20261213/M2GameSvr",
+   "root_id": "negfix-rs-20261213-m2gamesvr-b9ec7395",
+   "status": "unconfirmed",
+   "source_id": "conformance"
+  }
+ ]
+}
