@@ -720,6 +720,27 @@ mod tests {
         assert!(p.counters().conservation_ok());
         assert_eq!(p.counters().coalesced_total, 1);
         assert_eq!(p.counters().new_total, 3, "合并更新不计 new");
+
+        // 净增量 vs 全量判别：pending=62（A10+E10+C42），E 10→12：
+        // 净增量 projected=62-10+12=64<=64 ⇒ 必须原位更新、0 bypass；
+        // 若误用全量 pending+new=74>64 会多弹队头 A（本变异存活 ⇒ 此断言杀死）。
+        const MIB2: usize = 1024 * 1024;
+        let mut q = SavePacing::new(PacingMode::On { k: 10 });
+        q.enqueue(entry("A", "a", 10 * MIB2, 1, 0), 0);
+        q.enqueue(entry("E", "a", 10 * MIB2, 2, 1), 1);
+        q.enqueue(entry("C", "a", 42 * MIB2, 3, 2), 2);
+        assert_eq!(q.pending_bytes(), 62 * MIB2 as u64);
+        let mut e_latest = entry("E", "a", 12 * MIB2, 2, 50);
+        e_latest.packet[0] = 0x5A;
+        let out = q.enqueue(e_latest, 50);
+        assert!(out.bypass.is_empty(), "净增量 64<=64 不得弹任何旧项");
+        let es = q.pending_entries();
+        let order: Vec<&str> = es.iter().map(|e| e.chr_name.as_str()).collect();
+        assert_eq!(order, vec!["A", "E", "C"], "原位更新保 FIFO 位置");
+        assert_eq!(es[1].packet.len(), 12 * MIB2);
+        assert_eq!(es[1].packet[0], 0x5A);
+        assert_eq!(q.pending_bytes(), 64 * MIB2 as u64);
+        assert!(q.counters().conservation_ok());
     }
 
     /// 2-R24 变体：合并后仍 <= 64MiB 必须原位更新（保 FIFO 位置），不弹头、不进队尾。
