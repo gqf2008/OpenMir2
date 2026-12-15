@@ -52,6 +52,7 @@ namespace BotSrv.Maps
             m_nBlockTop = -1;
             m_sOldMap = "";
             m_MArr = new MapInfo[BotConst.MAXX * 3, BotConst.MAXY * 3];
+            MemGauge.TMapConstructed();
         }
 
         public void LoadMapData(bool bFirst = false)
@@ -163,6 +164,11 @@ namespace BotSrv.Maps
             int nRx;
             int nTy;
             int nBy;
+            bool gauge = MemGauge.Enabled;
+            int gaugeCells = 0;
+            int gaugeBtUnknownCells = 0;
+            try
+            {
             if (m_nCurrentMap != null)
             {
                 //FillChar(m_MArr); 
@@ -194,6 +200,7 @@ namespace BotSrv.Maps
                                 byte[] readData = new byte[MapInfo.PacketSize];
                                 m_nCurrentMap.Read(readData, 0, MapInfo.PacketSize);
                                 m_MArr[i - nLx, 0] = new MapInfo(readData);
+                                if (gauge) { gaugeCells++; gaugeBtUnknownCells++; }
                             }
                         }
                         break;
@@ -209,6 +216,7 @@ namespace BotSrv.Maps
                                     byte[] readData = new byte[TMapInfo_2.PacketSize];
                                     m_nCurrentMap.Read(readData, 0, TMapInfo_2.PacketSize);
                                     m_MArr[i - nLx, j] = new MapInfo(readData);
+                                    if (gauge) gaugeCells++;
                                 }
                             }
                         }
@@ -225,10 +233,19 @@ namespace BotSrv.Maps
                                     byte[] readData = new byte[TMapInfo_Old.PacketSize];
                                     m_nCurrentMap.Read(readData, 0, readData.Length);
                                     m_MArr[i - nLx, j] = new MapInfo(readData);
+                                    if (gauge) gaugeCells++;
                                 }
                             }
                         }
                         break;
+                }
+            }
+            }
+            finally
+            {
+                if (gauge)
+                {
+                    MemGauge.TMapLoadArr(gaugeCells, gaugeBtUnknownCells);
                 }
             }
         }
@@ -286,6 +303,7 @@ namespace BotSrv.Maps
 
         public void LoadMap(string sMapName, int nMx, int nMy)
         {
+            MemGauge.TMapLoadMapCall();
             m_nCurUnitX = -1;
             m_nCurUnitY = -1;
             m_sCurrentMap = sMapName;
@@ -294,23 +312,34 @@ namespace BotSrv.Maps
                 m_nCurrentMap.Close();
                 m_nCurrentMap.Dispose();
                 m_nCurrentMap = null;
+                MemGauge.TMapLoadedExit();
             }
-            string sFileName = $"{MAP_BASEPATH}{m_sCurrentMap}{".map"}";
-            if (File.Exists(sFileName))
+            try
             {
-                m_nCurrentMap = File.Open(sFileName, FileMode.Open, FileAccess.Read, FileShare.Read);
+                string sFileName = $"{MAP_BASEPATH}{m_sCurrentMap}{".map"}";
+                if (File.Exists(sFileName))
+                {
+                    m_nCurrentMap = File.Open(sFileName, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (m_nCurrentMap != null)
+                    {
+                        byte[] headerData = new byte[MapHeader.PacketSize];
+                        m_nCurrentMap.Read(headerData, 0, headerData.Length);
+                        m_MapHeader = new MapHeader(headerData);
+                        if (headerData.Length == 0)
+                        {
+                            m_nCurrentMap.Close();
+                            m_nCurrentMap = null;
+                        }
+                    }
+                    UpdateMapPos(nMx, nMy);
+                }
+            }
+            finally
+            {
                 if (m_nCurrentMap != null)
                 {
-                    byte[] headerData = new byte[MapHeader.PacketSize];
-                    m_nCurrentMap.Read(headerData, 0, headerData.Length);
-                    m_MapHeader = new MapHeader(headerData);
-                    if (headerData.Length == 0)
-                    {
-                        m_nCurrentMap.Close();
-                        m_nCurrentMap = null;
-                    }
+                    MemGauge.TMapLoadedEnter();
                 }
-                UpdateMapPos(nMx, nMy);
             }
             m_sOldMap = m_sCurrentMap;
         }

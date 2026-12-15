@@ -187,6 +187,7 @@ namespace BotSrv
                 _statsPath = Path.Combine(_outDir, "load_stats.ndjson");
                 _stats = NewWriter(_statsPath);
                 _loginConnPath = Path.Combine(_outDir, "login_conns.ndjson");
+                MemGauge.Init(_outDir);
                 _loginResendWindowMs = ResolveLoginResendWindow();
                 if (Environment.GetEnvironmentVariable("MIR2_BOT_TICK_SAMPLES") == "1")
                 {
@@ -913,6 +914,7 @@ namespace BotSrv
                     // T-11：连接级明细（整文件重写；1000 连接 ≈ 160KB，远小于 tick 直方图落盘量）
                     WriteLoginConnsLocked();
                 }
+                MemGauge.FlushSnapshot();
             }
             catch
             {

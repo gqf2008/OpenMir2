@@ -53,6 +53,7 @@ namespace BotSrv
             {
                 if (_reviceQueue.Reader.TryRead(out RecvicePacket message))
                 {
+                    MemGauge.QueueDequeued();
                     ProcessOnePacket(message);
                 }
             }
@@ -104,7 +105,37 @@ namespace BotSrv
             RecvicePacket clientPacket = new RecvicePacket();
             clientPacket.SessionId = sessionId;
             clientPacket.ReviceData = reviceData;
-            _reviceQueue.Writer.TryWrite(clientPacket);
+            if (_reviceQueue.Writer.TryWrite(clientPacket))
+            {
+                MemGauge.QueueEnqueued();
+            }
+        }
+
+        /// <summary>Phase0 只读采样：在册 bot 的 PlayScene.ActorList.Count 总/最大（仅 MemGauge on 时调用）。</summary>
+        internal (int bots, int total, int max) SampleActorCountsForGauge()
+        {
+            RobotPlayer[] snapshot;
+            lock (_clientSync)
+            {
+                snapshot = new RobotPlayer[_clientList.Count];
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    snapshot[i] = _clientList[i];
+                }
+            }
+            int bots = 0, total = 0, max = 0;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                var bot = snapshot[i];
+                if (bot == null) continue;
+                var scene = bot.PlayScene;
+                if (scene == null) continue;
+                int c = scene.ActorCountLocked();
+                bots++;
+                total += c;
+                if (c > max) max = c;
+            }
+            return (bots, total, max);
         }
 
         public void AddClient(string sessionId, RobotPlayer objClient)
