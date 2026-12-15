@@ -202,6 +202,11 @@ REGISTRY = [
     ("probe_811", ["tools/gw-capture/probe_811.py", "--selftest"], False),
     ("proxy_811", ["tools/gw-capture/proxy_811.py", "--selftest"], False),
     ("load_report", ["tools/botload/load_report.py", "selftest"], False),
+    # P0-1 主门只读后处理（guard 起点 snapshot_start-2s/整区间排除/差分守恒/P99/ack/边界牙 13 项，离线）。
+    ("p01_guard_postprocess", ["tools/botload/p01_guard_postprocess.py", "--selftest"], False),
+    # P0-1 外部哨兵驱动（p01-dump-marker/1 原子写/去重/磁盘预算/超时杀树/Finalize 必写 driver_done/
+    # stop 信号与 incomplete_marks 对账，离线 selftest 11 项，不连端口不碰 BotSrv）。
+    ("p01_sentinel_driver", ["tools/botload/p01_sentinel_driver.ps1", "--selftest"], False),
     # 卡 openmir2-botsrv-loh-growth：counters CSV -> A8-trend 复算（合成夹具 13 条；缺计数器/空样本/坏时间戳 fail-closed）。
     ("counters_series", ["tools/botload/counters_series.py", "--selftest"], False),
     # 卡 `openmir2-gate-noncritical-flood`：`gate_stats.ndjson` 只读账本复算器（首尾差分出

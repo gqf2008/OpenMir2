@@ -17,7 +17,7 @@ namespace BotSrv.Scenes.Scene
 
         public LoginScene(RobotPlayer robotClient) : base(SceneType.Login, robotClient)
         {
-            _clientSocket = new ScoketClient();
+            _clientSocket = new ScoketClient(ScoketClient.TagLogin);
             _clientSocket.OnConnected += CSocketConnect;
             _clientSocket.OnDisconnected += CSocketDisconnect;
             _clientSocket.OnReceivedData += CSocketRead;

@@ -148,11 +148,17 @@ namespace BotSrv.Player
             InitChurn();
         }
 
+        /// <summary>P0-1 selftest 接缝：只构造带 game tag 的未连接客户端，共用 SocketEvents 的创建入口。</summary>
+        internal static ScoketClient CreateGameClientForTest()
+        {
+            return new ScoketClient(ScoketClient.TagGame);
+        }
+
         public void SocketEvents()
         {
             if (ClientSocket == null)
             {
-                ClientSocket = new ScoketClient();
+                ClientSocket = CreateGameClientForTest();
             }
             ClientSocket.OnConnected -= SocketConnect;
             ClientSocket.OnDisconnected -= SocketDisconnect;
