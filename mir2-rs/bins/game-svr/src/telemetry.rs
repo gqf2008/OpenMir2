@@ -73,6 +73,58 @@ pub static DB_WRITE_PENDING: AtomicU64 = AtomicU64::new(0);
 /// `db_flush_age_ms = now − 本值`，与 [`DB_WRITE_PENDING`] 一起读才有意义。
 static DB_OLDEST_PENDING_MS: AtomicI64 = AtomicI64::new(0);
 
+// ---------------------------------------------------------------------------
+// T-344 阶段 2：周期存档节流（`MIR2_SAVE_PACING`）计数/仪表。
+// 仅 on 路径由 `sync_pacing_counters` 同步；off 不调用 ⇒ 全 0、零开销。
+// ---------------------------------------------------------------------------
+pub static PACING_ENQUEUED_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_NEW_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_COALESCED_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_SENDS_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_BYPASS_SENDS_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_SEND_FAIL_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_DISCONNECTED_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_DISCARDED_NO_DB_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_SUPERSEDED_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_DEFERRED_TO_WAITING_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_SHUTDOWN_DRAINED_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub static PACING_PENDING_CURRENT: AtomicU64 = AtomicU64::new(0);
+pub static PACING_PENDING_BYTES_CURRENT: AtomicU64 = AtomicU64::new(0);
+pub static PACING_PENDING_TOKENS_CURRENT: AtomicU64 = AtomicU64::new(0);
+pub static PACING_DISPATCH_DELAY_MS_MAX: AtomicI64 = AtomicI64::new(0);
+pub static PACING_WARN_30S_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// 同步纯状态机计数到全局仪表（totals/gauges；仅 on 路径调用）。
+pub fn sync_pacing_counters(c: &crate::save_pacing::PacingCounters) {
+    PACING_ENQUEUED_TOTAL.store(c.enqueued_total, Relaxed);
+    PACING_NEW_TOTAL.store(c.new_total, Relaxed);
+    PACING_COALESCED_TOTAL.store(c.coalesced_total, Relaxed);
+    PACING_SENDS_TOTAL.store(c.sends_total, Relaxed);
+    PACING_BYPASS_SENDS_TOTAL.store(c.bypass_sends_total, Relaxed);
+    PACING_SEND_FAIL_TOTAL.store(c.send_fail_total, Relaxed);
+    PACING_DISCONNECTED_TOTAL.store(c.disconnected_total, Relaxed);
+    PACING_DISCARDED_NO_DB_TOTAL.store(c.discarded_no_db_total, Relaxed);
+    PACING_SUPERSEDED_TOTAL.store(c.superseded_total, Relaxed);
+    PACING_DEFERRED_TO_WAITING_TOTAL.store(c.deferred_to_waiting_total, Relaxed);
+    PACING_SHUTDOWN_DRAINED_TOTAL.store(c.shutdown_drained_total, Relaxed);
+    PACING_PENDING_CURRENT.store(c.pending_current, Relaxed);
+    PACING_PENDING_BYTES_CURRENT.store(c.pending_bytes_current, Relaxed);
+    PACING_DISPATCH_DELAY_MS_MAX.store(c.dispatch_delay_ms_max, Relaxed);
+    PACING_WARN_30S_TOTAL.store(c.warn_30s_total, Relaxed);
+}
+
+/// `pacing_pending_tokens_current` 采样入口：`FrontEngine::begin_pending_save` /
+/// `end_pending_save` 变更即更新（两阶段均 off 时无人调用 ⇒ 恒 0；任一阶段 on 反映全量 token）。
+pub fn set_pacing_pending_tokens_current(v: u64) {
+    PACING_PENDING_TOKENS_CURRENT.store(v, Relaxed);
+}
+
+#[allow(dead_code)]
+#[must_use]
+pub fn pacing_pending_tokens_current() -> u64 {
+    PACING_PENDING_TOKENS_CURRENT.load(Relaxed)
+}
+
 /// 一帧入队（**先于 `req_tx.send` 调用**）：队首时刻只在 **0→1** 时写，保证是「最老」而不是「最新」。
 pub fn record_db_enqueued(now_ms: i64) {
     let prev = DB_WRITE_PENDING.fetch_add(1, Relaxed);
@@ -1029,7 +1081,7 @@ pub fn record_opens_remaining(n: u64) {
 #[must_use]
 pub fn summary_line() -> String {
     let base = format!(
-        "ENTRY_TELEMETRY svc=game-svr logon_frames_seen={} enter_attempt={} enter_ok={}          load_reply_other={} first_enter_ms={} last_enter_ms={}          loaddb_request_sent={} loaddb_reply_seen={} loaddb_write_error={} db_link_reconnect={}          logon_handler_enter={} logon_handler_exit_total={} logon_exit_uncounted={} logon_disconnect_drop={} logon_pending_lists_max={} logon_in_flight={} logon_in_flight_max={} reply_in_flight={} reply_dropped_at_shutdown={} logon_no_request[disconnected={} send_fail={} zero_session={} requeue={} no_db_link={} admission_timeout={}] reply_ident_other={} reply_duplicate_qid={} reply_stored={} reply_consumed={} reply_matched={}          reply_verify_fail={} reply_pending_max={}          drain_events_drained={} drain_budget_hit={}          reply_table_max={} downlink_dead_socket_total={} downlink_skipped_by_tombstone_total={} db_write_pending={} db_flush_age_ms={} db_read_age_ms={} drain_stopped_ms={} load_admission_enqueued_total={} load_admission_queued_current={} load_admission_dispatched_total={} load_admission_cancelled_total={} load_admission_failed_total={} load_admission_disconnected_kicks_total={} load_admission_send_fail_total={} load_admission_timeout_total={} load_admission_in_flight_current={} load_admission_in_flight_max={} load_admission_wait_ms_max={} reply_taken_total={} given_up={} orphan_reply={} same_tick_kick={} fail_count_kick={} fail_count_kick_inflight={} abandoned_fail_kick={} reply_in_flight_max={} opens_added_total={} opened_total={} opens_remaining_current={}",
+        "ENTRY_TELEMETRY svc=game-svr logon_frames_seen={} enter_attempt={} enter_ok={}          load_reply_other={} first_enter_ms={} last_enter_ms={}          loaddb_request_sent={} loaddb_reply_seen={} loaddb_write_error={} db_link_reconnect={}          logon_handler_enter={} logon_handler_exit_total={} logon_exit_uncounted={} logon_disconnect_drop={} logon_pending_lists_max={} logon_in_flight={} logon_in_flight_max={} reply_in_flight={} reply_dropped_at_shutdown={} logon_no_request[disconnected={} send_fail={} zero_session={} requeue={} no_db_link={} admission_timeout={}] reply_ident_other={} reply_duplicate_qid={} reply_stored={} reply_consumed={} reply_matched={}          reply_verify_fail={} reply_pending_max={}          drain_events_drained={} drain_budget_hit={}          reply_table_max={} downlink_dead_socket_total={} downlink_skipped_by_tombstone_total={} db_write_pending={} db_flush_age_ms={} db_read_age_ms={} drain_stopped_ms={} load_admission_enqueued_total={} load_admission_queued_current={} load_admission_dispatched_total={} load_admission_cancelled_total={} load_admission_failed_total={} load_admission_disconnected_kicks_total={} load_admission_send_fail_total={} load_admission_timeout_total={} load_admission_in_flight_current={} load_admission_in_flight_max={} load_admission_wait_ms_max={} reply_taken_total={} given_up={} orphan_reply={} same_tick_kick={} fail_count_kick={} fail_count_kick_inflight={} abandoned_fail_kick={} reply_in_flight_max={} opens_added_total={} opened_total={} opens_remaining_current={} pacing_enqueued_total={} pacing_new_total={} pacing_coalesced_total={} pacing_sends_total={} pacing_bypass_sends_total={} pacing_send_fail_total={} pacing_disconnected_total={} pacing_discarded_no_db_total={} pacing_superseded_total={} pacing_deferred_to_waiting_total={} pacing_shutdown_drained_total={} pacing_pending_current={} pacing_pending_bytes_current={} pacing_pending_tokens_current={} pacing_dispatch_delay_ms_max={} pacing_warn_30s_total={}",
         LOGON_FRAMES_SEEN.load(Relaxed),
         ENTER_ATTEMPT.load(Relaxed),
         ENTER_OK.load(Relaxed),
@@ -1092,7 +1144,23 @@ pub fn summary_line() -> String {
         REPLY_IN_FLIGHT_MAX.load(Relaxed),
         OPENS_ADDED_TOTAL.load(Relaxed),
         ENTER_OK.load(Relaxed),
-        OPENS_REMAINING_CURRENT.load(Relaxed)
+        OPENS_REMAINING_CURRENT.load(Relaxed),
+        PACING_ENQUEUED_TOTAL.load(Relaxed),
+        PACING_NEW_TOTAL.load(Relaxed),
+        PACING_COALESCED_TOTAL.load(Relaxed),
+        PACING_SENDS_TOTAL.load(Relaxed),
+        PACING_BYPASS_SENDS_TOTAL.load(Relaxed),
+        PACING_SEND_FAIL_TOTAL.load(Relaxed),
+        PACING_DISCONNECTED_TOTAL.load(Relaxed),
+        PACING_DISCARDED_NO_DB_TOTAL.load(Relaxed),
+        PACING_SUPERSEDED_TOTAL.load(Relaxed),
+        PACING_DEFERRED_TO_WAITING_TOTAL.load(Relaxed),
+        PACING_SHUTDOWN_DRAINED_TOTAL.load(Relaxed),
+        PACING_PENDING_CURRENT.load(Relaxed),
+        PACING_PENDING_BYTES_CURRENT.load(Relaxed),
+        PACING_PENDING_TOKENS_CURRENT.load(Relaxed),
+        PACING_DISPATCH_DELAY_MS_MAX.load(Relaxed),
+        PACING_WARN_30S_TOTAL.load(Relaxed)
     );
     // 卡 `openmir2-session-close-attribution`：拆除归因终值拼进同一行。
     format!("{base} {}", close_summary_fragment())
@@ -1587,6 +1655,22 @@ mod tests {
             "downlink_dead_socket_total=",
             "downlink_skipped_by_tombstone_total=",
             "drain_stopped_ms=",
+            "pacing_enqueued_total=",
+            "pacing_new_total=",
+            "pacing_coalesced_total=",
+            "pacing_sends_total=",
+            "pacing_bypass_sends_total=",
+            "pacing_send_fail_total=",
+            "pacing_disconnected_total=",
+            "pacing_discarded_no_db_total=",
+            "pacing_superseded_total=",
+            "pacing_deferred_to_waiting_total=",
+            "pacing_shutdown_drained_total=",
+            "pacing_pending_current=",
+            "pacing_pending_bytes_current=",
+            "pacing_pending_tokens_current=",
+            "pacing_dispatch_delay_ms_max=",
+            "pacing_warn_30s_total=",
         ] {
             assert!(line.contains(key), "汇总行缺字段 {key}: {line}");
         }

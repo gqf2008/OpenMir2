@@ -79,8 +79,24 @@ pub enum QueryDispatch {
     Failed,
 }
 
-/// `FrnEngn` 的加载队列（双缓冲）+ 保存名单（`InSaveRcdList` 的判据）。
-#[derive(Debug, Default)]
+/// R7 §2.3 pending-save token 记录：账号/角色均存 ASCII 小写折叠键；空串不入键。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingSaveRecord {
+    account: Option<String>,
+    chr: Option<String>,
+}
+
+fn fold_pending_key(s: &str) -> Option<String> {
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_ascii_lowercase())
+    }
+}
+
+/// `FrnEngn` 的加载队列（双缓冲）+ 保存名单（`InSaveRcdList` 的判据）
+/// + T-344 阶段 2 的 pending-save token 门与周期存档节流状态。
+#[derive(Debug)]
 pub struct FrontEngine {
     /// `m_LoadRcdList`（生产者侧）
     load_list: Vec<LoadDbInfo>,
@@ -88,12 +104,30 @@ pub struct FrontEngine {
     load_temp: Vec<LoadDbInfo>,
     /// `m_SaveRcdList` 里本切片只用得到 `ChrName`（`AddToSaveRcdList` 的口径）
     save_list: Vec<String>,
+    /// T-344：pending save 票据表（`token -> account/chr 折叠键`）。
+    pending_save_tokens: std::collections::HashMap<u64, PendingSaveRecord>,
+    next_pending_token: u64,
+    /// T-344：周期存档节流队列（off 时空队列、零堆分配、零观测）。
+    pub(crate) save_pacing: crate::save_pacing::SavePacing,
+}
+
+impl Default for FrontEngine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FrontEngine {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            load_list: Vec::new(),
+            load_temp: Vec::new(),
+            save_list: Vec::new(),
+            pending_save_tokens: std::collections::HashMap::new(),
+            next_pending_token: 0,
+            save_pacing: crate::save_pacing::SavePacing::new(crate::save_pacing_mode()),
+        }
     }
 
     /// `AddToLoadRcdList`（`FrnEngn.cs:138-149`）。
@@ -130,12 +164,93 @@ impl FrontEngine {
         self.load_temp.len()
     }
 
-    /// `InSaveRcdList`（`:156-176`）：**OrdinalIgnoreCase** 比较。
+    /// `InSaveRcdList`（`:156-176`）：**OrdinalIgnoreCase** 比较（旧调用兼容；仅 chr 维度）。
+    #[allow(dead_code)]
     #[must_use]
     pub fn in_save_rcd_list(&self, chr_name: &str) -> bool {
         self.save_list
             .iter()
             .any(|c| c.eq_ignore_ascii_case(chr_name))
+            || (!chr_name.is_empty()
+                && self.pending_save_tokens.values().any(|r| {
+                    r.chr
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(chr_name))
+                }))
+    }
+
+    /// T-344（R7 §2.3）：Account ∪ Chr pending-save 门。
+    ///
+    /// 命中条件：`save_list` 有该 chr（OrdinalIgnoreCase）**或** 任一 pending token 的
+    /// chr 折叠匹配该 chr **或** account 非空且任一 token 的 account 折叠匹配该 account。
+    #[must_use]
+    pub fn in_save_rcd_list_for(&self, account: &str, chr_name: &str) -> bool {
+        if self
+            .save_list
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(chr_name))
+        {
+            return true;
+        }
+        let acct_fold = fold_pending_key(account);
+        let chr_fold = fold_pending_key(chr_name);
+        self.pending_save_tokens.values().any(|r| {
+            (chr_fold.is_some() && r.chr.is_some() && r.chr == chr_fold)
+                || (acct_fold.is_some() && r.account.is_some() && r.account == acct_fold)
+        })
+    }
+
+    /// 创建一个 pending-save token（同 account/chr 可有多个 token，由调用方按所有权释放）；
+    /// 返回唯一 token，并即时更新 `pacing_pending_tokens_current` gauge。
+    pub fn begin_pending_save(&mut self, account: &str, chr_name: &str) -> u64 {
+        let mut token = self.next_pending_token.wrapping_add(1);
+        if token == 0 {
+            token = 1;
+        }
+        while self.pending_save_tokens.contains_key(&token) {
+            token = token.wrapping_add(1);
+            if token == 0 {
+                token = 1;
+            }
+        }
+        self.next_pending_token = token;
+        self.pending_save_tokens.insert(
+            token,
+            PendingSaveRecord {
+                account: fold_pending_key(account),
+                chr: fold_pending_key(chr_name),
+            },
+        );
+        crate::telemetry::set_pacing_pending_tokens_current(self.pending_tokens_len());
+        token
+    }
+
+    /// 释放 pending-save token（**幂等**：重复/未知 token no-op）；仅当无 token 占用时门解除。
+    pub fn end_pending_save(&mut self, token: u64) -> bool {
+        let removed = self.pending_save_tokens.remove(&token).is_some();
+        if removed {
+            crate::telemetry::set_pacing_pending_tokens_current(self.pending_tokens_len());
+        }
+        removed
+    }
+
+    #[must_use]
+    pub fn pending_tokens_len(&self) -> u64 {
+        u64::try_from(self.pending_save_tokens.len()).unwrap_or(u64::MAX)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn save_list_len_for_tests(&self) -> usize {
+        self.save_list.len()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn pending_tokens_snapshot(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.pending_save_tokens.keys().copied().collect();
+        v.sort_unstable();
+        v
     }
 
     /// 保存侧入队（`AddToSaveRcdList`；**存档回写属 S2b-3**，本切片先只有单测用）。
@@ -193,7 +308,7 @@ impl FrontEngine {
                 );
                 continue; // `:102-105`
             }
-            if self.in_save_rcd_list(&info.chr_name) {
+            if self.in_save_rcd_list_for(&info.account, &info.chr_name) {
                 exit_guard.set(crate::telemetry::LogonExitReason::Requeue);
                 // 分支④：保存中重排队（卡 `openmir2-entry-gap-buckets`）
                 let _ = crate::telemetry::record_logon_no_request(
@@ -379,5 +494,56 @@ mod tests {
                 chr_name: "hero_a".into()
             }]
         );
+    }
+
+    /// T-344 2-R7/2-R26：pending token 的 Account∪Chr 门（大小写折叠、空串无键、多 token
+    /// 引用计数、幂等 end、account 异角色阻挡、drain_read_storage requeue）。
+    #[test]
+    fn t344_r7_r26_pending_token_gate_account_and_chr() {
+        let _g = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut e = FrontEngine::new();
+        assert_eq!(e.pending_tokens_len(), 0);
+        let t = e.begin_pending_save("Acct", "Hero");
+        assert_eq!(e.pending_tokens_len(), 1);
+        assert_eq!(crate::telemetry::pacing_pending_tokens_current(), 1);
+        assert!(e.in_save_rcd_list("hero"));
+        assert!(e.in_save_rcd_list_for("ACCT", "HERO"));
+        assert!(
+            e.in_save_rcd_list_for("acct", "other_role"),
+            "同账号异角色被挡"
+        );
+        assert!(!e.in_save_rcd_list_for("other", "other"));
+        e.add_to_load_rcd_list(info("acct", "other_role", 5));
+        let acts = e.drain_read_storage(|_| panic!("pending account gate 必须 requeue"));
+        assert_eq!(
+            acts,
+            vec![LoadAction::RequeueSaving {
+                account: "acct".into(),
+                chr_name: "other_role".into()
+            }]
+        );
+        assert!(e.end_pending_save(t));
+        assert!(!e.end_pending_save(t), "end 幂等");
+        assert_eq!(e.pending_tokens_len(), 0);
+        assert_eq!(crate::telemetry::pacing_pending_tokens_current(), 0);
+        assert!(!e.in_save_rcd_list_for("acct", "hero"));
+        assert!(!e.in_save_rcd_list("hero"));
+
+        // 空 account/chr 不建键：不挡任何请求。
+        let empty = e.begin_pending_save("", "");
+        assert_eq!(e.pending_tokens_snapshot(), vec![empty]);
+        assert!(!e.in_save_rcd_list_for("acct", "hero"));
+        assert!(e.end_pending_save(empty));
+
+        // 多 token 独立：同 chr 两个 token，释放一个仍挡，两个都释放才解门。
+        let a = e.begin_pending_save("a1", "C");
+        let b = e.begin_pending_save("a2", "c");
+        assert!(e.end_pending_save(a));
+        assert!(e.in_save_rcd_list_for("a2", "C"), "仍有 b 持有");
+        assert!(e.end_pending_save(b));
+        assert!(!e.in_save_rcd_list_for("a2", "C"));
+        assert_eq!(e.pending_tokens_len(), 0);
     }
 }
