@@ -97,7 +97,10 @@ namespace BotSrv
             // 卡 `openmir2-botsrv-selchr-relogin-valid-reset`：churn 重登卡死（ClearChrs 未复位 Valid
             // ⇒ 重登不发 CM_SELCHR 干等 30s）与 select/落槽同源的离线牙（不启动服务/不连端口）。
             ("--selftest-selchr-relogin", SelChrReloginSelfCheck.Run),
-            // 卡 `botsrv-selftest-prefix-fallthrough`：本分派的回归牙（20 个既有入口仍可精确分派、
+            // 卡 `openmir2-botsrv-notifyevent-race`：SceneBase.DoNotifyEvent 回调清空竞态
+            // （先摘除后锁外调用 + tick 回绕安全）的无栈自检（不启动服务/不连端口）。
+            ("--selftest-notifyevent-race", NotifyEventRaceSelfCheck.Run),
+            // 卡 `botsrv-selftest-prefix-fallthrough`：本分派的回归牙（22 个既有入口仍可精确分派、
             // 未登记前缀必拒、非自检参数不受影响；不启动服务/不连端口）。
             ("--selftest-dispatch", SelfTestDispatchSelfCheck.Run),
         };
@@ -111,7 +114,7 @@ namespace BotSrv
 
         /// <summary>在登记表里**逐字精确**（Ordinal）找入口；未登记返回 null（调用方必须 fail-fast，
         /// 不得起服务）。大小写不敏感只用于前缀判定，名字匹配保持精确——`--selftest-AttackRole`
-        /// 仍按未登记拒绝，既有 20 名的行为/退出码不受影响。</summary>
+        /// 仍按未登记拒绝，既有 22 名的行为/退出码不受影响。</summary>
         internal static Func<int> FindSelfTest(string name)
         {
             foreach (var st in SelfTests)
