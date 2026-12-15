@@ -284,6 +284,26 @@ impl Db {
         })
     }
 
+    /// 测试专用：惰性 MySQL 池（不建连接、不发网络请求），供仅走信封/无 DB 路径的
+    /// 端到端测试构造 `Db`；生产构造仍只走 [`Db::connect`]/[`Db::connect_with`]。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn lazy_for_tests() -> Self {
+        let pool = MySqlPoolOptions::new()
+            .connect_lazy("mysql://root@127.0.0.1:1/mir2_test_lazy")
+            .expect("lazy MySQL pool");
+        Self {
+            pool,
+            idx: RwLock::new(Indexes::default()),
+            create_gates: (0..CREATE_GATE_SHARDS)
+                .map(|_| Mutex::new(()))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            round_trips: AtomicU64::new(0),
+            acquires: AtomicU64::new(0),
+        }
+    }
+
     /// 载入两张表的快速索引（C# 两个 `LoadQuickList`）。
     ///
     /// 在本地 `Indexes` 上建好再一次替换，避免启动期持写锁跨多条 SQL。
