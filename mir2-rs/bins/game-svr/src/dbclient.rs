@@ -322,6 +322,51 @@ pub fn parse_reply_message(encoded: &[u8]) -> Option<(u16, i32)> {
     Some((ident, recog))
 }
 
+/// T-342：被放弃 qid 的 tombstone FIFO 上限（内存上限；有界性由 expected/unknown 门保证）。
+pub const ABANDONED_QID_CAP: usize = 4096;
+
+/// T-342：放弃 qid 的原因（仅对账/诊断用；表内 tombstone 与计数不区分 cause）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbandonCause {
+    /// QueryQueue give-up（容量档墙钟预算 / faithful `QueryCount>=60`）。
+    GiveUp,
+    /// faithful `drop_next_on_success` 丢弃的下一条。
+    QueueDrop,
+    /// 关服有界等待超时后仍留在 `save_outstanding` 的存档请求。
+    ShutdownSave,
+}
+
+/// T-342：被放弃 qid 的 tombstone 集合（FIFO 淘汰最旧，**不做一次性消费**）。
+#[derive(Debug, Default)]
+struct AbandonedQids {
+    order: std::collections::VecDeque<i32>,
+    set: std::collections::HashSet<i32>,
+}
+
+impl AbandonedQids {
+    fn contains(&self, qid: i32) -> bool {
+        self.set.contains(&qid)
+    }
+
+    fn insert(&mut self, qid: i32) {
+        if !self.set.insert(qid) {
+            return;
+        }
+        self.order.push_back(qid);
+        while self.order.len() > ABANDONED_QID_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+                crate::telemetry::record_abandoned_qid_evicted();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.set.len()
+    }
+}
+
 /// 收侧汇总：分帧 + 签名判定 + 查询表（`PlayerDataService.QueryMap`）。
 #[derive(Debug, Default)]
 pub struct DbReplies {
@@ -330,12 +375,50 @@ pub struct DbReplies {
     map: std::collections::HashMap<i32, Reply>,
     /// `SystemShare.Config.LoadDBErrorCount` 的对应物（`EmptySign`/`BadSign` 的次数；`TooShort` **不**计）
     pub load_db_error_count: u64,
+    /// T-342：活跃已派发 qid（send 前注册；`take` 命中 / `mark_abandoned` / send 失败 移除）。
+    expected: std::collections::HashSet<i32>,
+    /// T-342：被放弃 qid 的 tombstone（cap=`ABANDONED_QID_CAP`，满淘汰最旧；非一次性消费）。
+    abandoned: AbandonedQids,
 }
 
 impl DbReplies {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// T-342：在 `req_tx.send` **之前**登记已派发 qid（应答到达时据此判定是否允许入表）。
+    pub fn register_expected(&mut self, qid: i32) {
+        self.expected.insert(qid);
+    }
+
+    /// T-342：`req_tx.send` 失败回滚（无请求在途，不得留 expected）。
+    pub fn unregister_expected(&mut self, qid: i32) {
+        self.expected.remove(&qid);
+    }
+
+    /// T-342：放弃某个已派发 qid —— 仅当它仍在 `expected` 时移入 tombstone 并扫表（幂等：
+    /// 已 taken / 已 abandoned / 从未注册 ⇒ no-op，返回 `None`，不刷 FIFO、不触发淘汰）。
+    /// 返回被扫出的应答；调用方仅对 `ident==DBR_LOADHUMANRCD` 的应答计 swept。
+    #[must_use]
+    pub fn mark_abandoned(&mut self, qid: i32, _cause: AbandonCause) -> Option<Reply> {
+        if !self.expected.remove(&qid) {
+            return None;
+        }
+        self.abandoned.insert(qid);
+        self.map.remove(&qid)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn expected_len(&self) -> usize {
+        self.expected.len()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn abandoned_len(&self) -> usize {
+        self.abandoned.len()
     }
 
     /// 喂字节并处理所有完整帧；返回"被接受并入表"的 query_id 列表（调用方照 `Enqueue` 记日志）。
@@ -348,21 +431,40 @@ impl DbReplies {
                     let qid = reply.query_id;
                     // **入口四段计数 ④**（卡 `openmir2-entry-db-chain-counters`）：取档应答**到达**——
                     // 位置在 `recog` 判断之前、且只认 `DBR_LOADHUMANRCD`；签名不过的不计。
-                    if let Some((ident, _recog)) = parse_reply_message(&reply.message) {
-                        if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
-                            if let Some(line) = crate::telemetry::record_loaddb_reply_seen() {
-                                crate::glog!("INF", "{}", line);
-                            }
+                    let is_load = matches!(
+                        parse_reply_message(&reply.message),
+                        Some((ident, _recog)) if ident == mir2_protocol::messages::DBR_LOADHUMANRCD
+                    );
+                    if is_load {
+                        if let Some(line) = crate::telemetry::record_loaddb_reply_seen() {
+                            crate::glog!("INF", "{}", line);
                         }
+                    }
+                    // T-342：只有已派发（`expected`）的 qid 才允许入表；被放弃 qid 的迟到应答按
+                    // tombstone 丢弃（非一次性），unknown/evicted/从未派发一律丢弃。
+                    if !self.expected.contains(&qid) {
+                        if self.abandoned.contains(qid) {
+                            if is_load {
+                                crate::telemetry::record_reply_dropped_abandoned_late();
+                            } else {
+                                crate::telemetry::record_reply_dropped_abandoned_other();
+                            }
+                        } else if is_load {
+                            crate::telemetry::record_reply_dropped_unknown();
+                        } else {
+                            crate::telemetry::record_reply_dropped_unknown_other();
+                        }
+                        continue;
                     }
                     if self.map.contains_key(&qid) {
                         // 同一 qid 重复到达：表按 qid 覆盖 ⇒ 多出的那条会消失（卡 `openmir2-entry-gap-buckets`）
-                        let _ = crate::telemetry::record_reply_duplicate_qid();
-                    }
-                    if let Some((ident, _)) = parse_reply_message(&reply.message) {
-                        if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
-                            crate::telemetry::record_reply_stored();
+                        // T-342：duplicate 计数只数取档应答；同时记录被覆盖掉的条目（到达面恒等式）。
+                        if is_load {
+                            let _ = crate::telemetry::record_reply_duplicate_qid();
+                            crate::telemetry::record_reply_dup_overwritten();
                         }
+                    } else if is_load {
+                        crate::telemetry::record_reply_stored();
                     }
                     self.map.insert(qid, reply);
                     accepted.push(qid);
@@ -394,6 +496,10 @@ impl DbReplies {
     #[must_use]
     pub fn take(&mut self, query_id: i32) -> Option<Reply> {
         let taken = self.map.remove(&query_id);
+        // T-342：仅命中才移除 expected（QueryQueue 轮询 miss 不得移除，否则迟到应答被判 unknown）。
+        if taken.is_some() {
+            self.expected.remove(&query_id);
+        }
         // **应答表移除**（只数取档应答）：与 `REPLY_SEEN` 构成
         // `reply_seen == reply_consumed + 仍在表里的条数`（卡 `openmir2-entry-gap-buckets`）。
         if let Some(r) = &taken {
@@ -571,6 +677,8 @@ mod tests {
         use std::sync::atomic::Ordering;
         let before = crate::telemetry::REPLY_CONSUMED.load(Ordering::Relaxed);
         let mut r = DbReplies::new();
+        r.register_expected(31);
+        r.register_expected(32);
         assert_eq!(
             r.feed(&reply_frame(
                 31,
@@ -616,6 +724,8 @@ mod tests {
         let seen0 = crate::telemetry::LOADDB_REPLY_SEEN.load(Ordering::Relaxed);
         let stored0 = crate::telemetry::REPLY_STORED.load(Ordering::Relaxed);
         let mut r = DbReplies::new();
+        r.register_expected(41);
+        r.register_expected(42);
         let _ = r.feed(&reply_frame(
             41,
             mir2_protocol::messages::DBR_SAVEHUMANRCD,
@@ -655,6 +765,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         let before = crate::telemetry::REPLY_DUPLICATE_QID.load(Ordering::Relaxed);
         let mut r = DbReplies::new();
+        r.register_expected(21);
         assert_eq!(
             r.feed(&reply_frame(
                 21,
@@ -698,6 +809,9 @@ mod tests {
         use std::sync::atomic::Ordering;
         let before = crate::telemetry::LOADDB_REPLY_SEEN.load(Ordering::Relaxed);
         let mut r = DbReplies::new();
+        r.register_expected(11);
+        r.register_expected(12);
+        r.register_expected(13);
         assert_eq!(
             r.feed(&reply_frame(
                 11,
@@ -748,6 +862,7 @@ mod tests {
     #[test]
     fn reply_round_trip_and_sign_verdicts() {
         let mut r = DbReplies::new();
+        r.register_expected(7);
         let good = reply_frame(7, 101, 1, b"PAYLOAD", false);
         let accepted = r.feed(&good);
         assert_eq!(accepted, vec![7], "签名对 ⇒ 入表（Enqueue）");
@@ -889,5 +1004,391 @@ mod tests {
             "Packet 原样携带 SaveCharacterData 编码"
         );
         assert!(p.next().is_none());
+    }
+
+    // ---- T-342 late-reply teeth (LR-1/2/4/5/7/8/10/12/15/17；计数器差值均持 TEST_LOCK) ----
+
+    fn t342_load(qid: i32) -> Vec<u8> {
+        reply_frame(
+            qid,
+            mir2_protocol::messages::DBR_LOADHUMANRCD,
+            1,
+            b"L",
+            false,
+        )
+    }
+
+    fn t342_save(qid: i32) -> Vec<u8> {
+        reply_frame(
+            qid,
+            mir2_protocol::messages::DBR_SAVEHUMANRCD,
+            1,
+            b"S",
+            false,
+        )
+    }
+
+    /// 模拟宿主落账：mark_abandoned 扫出的应答若为 LOAD 才计 swept（与 apply_queue_abandons 同口径）。
+    fn t342_mark_and_count(r: &mut DbReplies, qid: i32, cause: AbandonCause) -> Option<Reply> {
+        let swept = r.mark_abandoned(qid, cause);
+        if let Some(reply) = &swept {
+            if let Some((ident, _)) = parse_reply_message(&reply.message) {
+                if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
+                    crate::telemetry::record_reply_dropped_abandoned_swept();
+                }
+            }
+        }
+        swept
+    }
+
+    /// LR-1（give-up 后 feed）：迟到 LOAD 应答不入表、late+1、stored 0、tombstone 保留。
+    #[test]
+    fn t342_lr1_late_load_reply_after_give_up_is_dropped() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let stored0 = crate::telemetry::REPLY_STORED.load(Relaxed);
+        let late0 = crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+        let mut r = DbReplies::new();
+        r.register_expected(1);
+        assert!(r.mark_abandoned(1, AbandonCause::GiveUp).is_none());
+        assert_eq!(r.expected_len(), 0);
+        assert_eq!(r.abandoned_len(), 1);
+        assert!(r.feed(&t342_load(1)).is_empty(), "迟到应答不得入表");
+        assert_eq!(r.len(), 0, "map 0");
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+            late0 + 1,
+            "late+1"
+        );
+        assert_eq!(
+            crate::telemetry::REPLY_STORED.load(Relaxed),
+            stored0,
+            "stored 不得增"
+        );
+        assert_eq!(r.abandoned_len(), 1, "tombstone 保留（非一次性）");
+    }
+
+    /// LR-2（feed 先入表 → give-up 扫表）：map 0、swept+1、stored 守恒成立。
+    #[test]
+    fn t342_lr2_feed_before_give_up_is_swept() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let stored0 = crate::telemetry::REPLY_STORED.load(Relaxed);
+        let consumed0 = crate::telemetry::REPLY_CONSUMED.load(Relaxed);
+        let swept0 = crate::telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+        let active0 = crate::telemetry::reply_in_flight();
+        let mut r = DbReplies::new();
+        r.register_expected(2);
+        assert_eq!(r.feed(&t342_load(2)), vec![2]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(crate::telemetry::REPLY_STORED.load(Relaxed), stored0 + 1);
+        let swept = t342_mark_and_count(&mut r, 2, AbandonCause::GiveUp).expect("扫出已到应答");
+        let (ident, _) = parse_reply_message(&swept.message).unwrap();
+        assert_eq!(ident, mir2_protocol::messages::DBR_LOADHUMANRCD);
+        assert_eq!(r.len(), 0, "map 0");
+        assert_eq!(r.expected_len(), 0);
+        assert_eq!(r.abandoned_len(), 1);
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+            swept0 + 1,
+            "swept+1"
+        );
+        // 守恒：stored1 = consumed0 + swept1 + active0（stored +1 与 swept +1 抵消）
+        assert_eq!(
+            stored0 + 1,
+            consumed0 + (swept0 + 1) + u64::try_from(active0).unwrap_or(0),
+            "stored == consumed + swept + active"
+        );
+    }
+
+    /// LR-4（正常零回归）：活跃应答入表、take 消费、expected 命中移除。
+    #[test]
+    fn t342_lr4_active_reply_round_trip_zero_regression() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let stored0 = crate::telemetry::REPLY_STORED.load(Relaxed);
+        let consumed0 = crate::telemetry::REPLY_CONSUMED.load(Relaxed);
+        let mut r = DbReplies::new();
+        r.register_expected(3);
+        assert_eq!(r.feed(&t342_load(3)), vec![3]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(crate::telemetry::REPLY_STORED.load(Relaxed), stored0 + 1);
+        let reply = r.take(3).expect("活跃应答必须可取走");
+        assert_eq!(reply.query_id, 3);
+        assert_eq!(r.len(), 0);
+        assert_eq!(r.expected_len(), 0, "take 命中移除 expected");
+        assert_eq!(
+            crate::telemetry::REPLY_CONSUMED.load(Relaxed),
+            consumed0 + 1
+        );
+    }
+
+    /// LR-5（evicted 路径）：tombstone 满 CAP 后最旧 qid 被淘汰 ⇒ 其迟到应答走 unknown 丢弃。
+    #[test]
+    fn t342_lr5_evicted_tombstone_falls_to_unknown() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let ev0 = crate::telemetry::ABANDONED_QID_EVICTED.load(Relaxed);
+        let unknown0 = crate::telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed);
+        let late0 = crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+        let stored0 = crate::telemetry::REPLY_STORED.load(Relaxed);
+        let mut r = DbReplies::new();
+        for q in 0..ABANDONED_QID_CAP as i32 {
+            r.register_expected(q);
+            assert!(r.mark_abandoned(q, AbandonCause::GiveUp).is_none());
+        }
+        assert_eq!(r.abandoned_len(), ABANDONED_QID_CAP);
+        assert_eq!(crate::telemetry::ABANDONED_QID_EVICTED.load(Relaxed), ev0);
+        r.register_expected(999_999);
+        let _ = r.mark_abandoned(999_999, AbandonCause::GiveUp);
+        assert_eq!(
+            crate::telemetry::ABANDONED_QID_EVICTED.load(Relaxed),
+            ev0 + 1,
+            "满 CAP ⇒ 淘汰最旧并计数"
+        );
+        assert_eq!(r.abandoned_len(), ABANDONED_QID_CAP);
+        assert!(
+            r.feed(&t342_load(0)).is_empty(),
+            "被淘汰的最旧 qid 不得入表"
+        );
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed),
+            unknown0 + 1,
+            "evicted ⇒ unknown+1"
+        );
+        assert_eq!(r.len(), 0);
+        assert_eq!(crate::telemetry::REPLY_STORED.load(Relaxed), stored0);
+        assert!(r.feed(&t342_load(999_999)).is_empty());
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+            late0 + 1,
+            "未淘汰的 tombstone 仍按 abandoned late"
+        );
+    }
+
+    /// LR-7（表长有界）：混合 100 qid 后 map 只含活跃 expected 条目，迟到/重复不撑表。
+    #[test]
+    fn t342_lr7_table_bounded_by_expected() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut r = DbReplies::new();
+        for q in 0..100i32 {
+            r.register_expected(1000 + q);
+            assert_eq!(r.feed(&t342_load(1000 + q)), vec![1000 + q]);
+        }
+        assert_eq!(r.len(), 100);
+        for q in 0..50i32 {
+            t342_mark_and_count(&mut r, 1000 + q, AbandonCause::GiveUp);
+        }
+        assert_eq!(r.len(), 50);
+        assert_eq!(r.expected_len(), 50);
+        assert_eq!(r.abandoned_len(), 50);
+        for q in 0..25i32 {
+            assert!(r.feed(&t342_load(1000 + q)).is_empty(), "迟到不得入表");
+        }
+        for q in 50..75i32 {
+            assert_eq!(
+                r.feed(&t342_load(1000 + q)),
+                vec![1000 + q],
+                "活跃重复到达覆盖（不增表）"
+            );
+        }
+        assert_eq!(r.len(), 50, "map 只含活跃 expected 条目");
+        assert!(r.len() <= r.expected_len(), "map.len <= 活跃在途");
+    }
+
+    /// LR-8（重复迟到应答）：同一 abandoned qid 两次 feed 都 dropped（late 累计 2），tombstone 仍在。
+    #[test]
+    fn t342_lr8_repeated_late_reply_stays_dropped() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let late0 = crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+        let stored0 = crate::telemetry::REPLY_STORED.load(Relaxed);
+        let mut r = DbReplies::new();
+        r.register_expected(8);
+        let _ = r.mark_abandoned(8, AbandonCause::GiveUp);
+        assert!(r.feed(&t342_load(8)).is_empty());
+        assert!(r.feed(&t342_load(8)).is_empty(), "第二次迟到仍须丢弃");
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+            late0 + 2
+        );
+        assert_eq!(r.len(), 0);
+        assert_eq!(r.abandoned_len(), 1, "命中后 tombstone 不移除");
+        assert_eq!(crate::telemetry::REPLY_STORED.load(Relaxed), stored0);
+    }
+
+    /// LR-10（重复 qid stored 守恒）：同 qid feed 两次 → stored 只 +1、duplicate/overwritten 各 +1。
+    #[test]
+    fn t342_lr10_duplicate_qid_stored_conservation() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let stored0 = crate::telemetry::REPLY_STORED.load(Relaxed);
+        let consumed0 = crate::telemetry::REPLY_CONSUMED.load(Relaxed);
+        let dup0 = crate::telemetry::REPLY_DUPLICATE_QID.load(Relaxed);
+        let dupov0 = crate::telemetry::REPLY_DUP_OVERWRITTEN.load(Relaxed);
+        let swept0 = crate::telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+        let active0 = crate::telemetry::reply_in_flight();
+        let mut r = DbReplies::new();
+        r.register_expected(10);
+        assert_eq!(r.feed(&t342_load(10)), vec![10]);
+        assert_eq!(r.feed(&t342_load(10)), vec![10], "重复仍覆盖入表");
+        assert_eq!(
+            crate::telemetry::REPLY_STORED.load(Relaxed),
+            stored0 + 1,
+            "只 vacant 插入才 +stored"
+        );
+        assert_eq!(
+            crate::telemetry::REPLY_DUPLICATE_QID.load(Relaxed),
+            dup0 + 1
+        );
+        assert_eq!(
+            crate::telemetry::REPLY_DUP_OVERWRITTEN.load(Relaxed),
+            dupov0 + 1
+        );
+        assert!(r.take(10).is_some());
+        assert_eq!(
+            crate::telemetry::REPLY_CONSUMED.load(Relaxed),
+            consumed0 + 1
+        );
+        // 守恒 + 到达面：stored1 == consumed1 + swept0 + active；seen1 == stored1 + dup1 + late0 + unknown0
+        assert_eq!(
+            stored0 + 1,
+            (consumed0 + 1) + swept0 + u64::try_from(active0).unwrap_or(0),
+            "stored == consumed + swept + active"
+        );
+        assert_eq!(
+            crate::telemetry::reply_in_flight(),
+            active0,
+            "活跃量回到初值"
+        );
+    }
+
+    /// LR-12（expected 必需 + 非 LOAD 分列）：从未派发 qid 丢弃；save 应答 expected 命中可入表/取走。
+    #[test]
+    fn t342_lr12_unknown_qid_is_dropped() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let unknown0 = crate::telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed);
+        let unknown_other0 = crate::telemetry::REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed);
+        let stored0 = crate::telemetry::REPLY_STORED.load(Relaxed);
+        let consumed0 = crate::telemetry::REPLY_CONSUMED.load(Relaxed);
+        let mut r = DbReplies::new();
+        assert!(r.feed(&t342_load(77)).is_empty(), "未注册 qid 不得入表");
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed),
+            unknown0 + 1
+        );
+        assert_eq!(r.len(), 0);
+        assert_eq!(crate::telemetry::REPLY_STORED.load(Relaxed), stored0);
+        assert!(
+            r.feed(&t342_save(78)).is_empty(),
+            "未注册 save 应答同样丢弃"
+        );
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed),
+            unknown_other0 + 1
+        );
+        // save expected 命中：入表、取走；不计 LOAD 的 stored/consumed。
+        r.register_expected(79);
+        assert_eq!(r.feed(&t342_save(79)), vec![79]);
+        assert_eq!(crate::telemetry::REPLY_STORED.load(Relaxed), stored0);
+        assert!(r.take(79).is_some());
+        assert_eq!(crate::telemetry::REPLY_CONSUMED.load(Relaxed), consumed0);
+        assert_eq!(r.expected_len(), 0);
+    }
+
+    /// LR-15（take miss 不清 expected）：未到应答前连续 take miss 3 次仍保留 expected。
+    #[test]
+    fn t342_lr15_take_miss_keeps_expected() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut r = DbReplies::new();
+        r.register_expected(15);
+        for _ in 0..3 {
+            assert!(r.take(15).is_none(), "应答未到 ⇒ miss");
+        }
+        assert_eq!(r.expected_len(), 1, "miss 不得移除 expected");
+        assert_eq!(r.feed(&t342_load(15)), vec![15], "应答到达必须仍可入表");
+        assert!(r.take(15).is_some());
+        assert_eq!(r.expected_len(), 0, "命中后才移除 expected");
+    }
+
+    /// LR-17（幂等 mark）：重复 mark / 已 take / 未注册均 no-op；不刷新 FIFO（淘汰仍按原序）。
+    #[test]
+    fn t342_lr17_mark_abandoned_is_idempotent_not_fifo_refreshed() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let ev0 = crate::telemetry::ABANDONED_QID_EVICTED.load(Relaxed);
+        let late0 = crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+        let unknown0 = crate::telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed);
+        let mut r = DbReplies::new();
+        r.register_expected(17);
+        assert!(r.mark_abandoned(17, AbandonCause::GiveUp).is_none());
+        assert_eq!(r.abandoned_len(), 1);
+        assert!(
+            r.mark_abandoned(17, AbandonCause::GiveUp).is_none(),
+            "重复 mark no-op"
+        );
+        assert_eq!(r.abandoned_len(), 1);
+        assert_eq!(crate::telemetry::ABANDONED_QID_EVICTED.load(Relaxed), ev0);
+        // 已 take qid：mark no-op、不插 tombstone；之后迟到走 unknown。
+        r.register_expected(18);
+        assert_eq!(r.feed(&t342_load(18)), vec![18]);
+        assert!(r.take(18).is_some());
+        assert!(r.mark_abandoned(18, AbandonCause::GiveUp).is_none());
+        assert_eq!(r.abandoned_len(), 1, "已 take qid 不得变 tombstone");
+        assert!(r.feed(&t342_load(18)).is_empty());
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed),
+            unknown0 + 1
+        );
+        // 从未注册 qid：no-op。
+        assert!(r.mark_abandoned(19, AbandonCause::GiveUp).is_none());
+        assert_eq!(r.abandoned_len(), 1);
+        // FIFO 不因重复 mark 刷新：填满 CAP（17 是最旧），重复 mark 17 后新增 qid 仍淘汰 17 而非 100。
+        for q in 100..100 + (ABANDONED_QID_CAP as i32 - 1) {
+            r.register_expected(q);
+            let _ = r.mark_abandoned(q, AbandonCause::GiveUp);
+        }
+        assert_eq!(r.abandoned_len(), ABANDONED_QID_CAP);
+        assert_eq!(crate::telemetry::ABANDONED_QID_EVICTED.load(Relaxed), ev0);
+        assert!(r.mark_abandoned(17, AbandonCause::GiveUp).is_none());
+        r.register_expected(777_777);
+        let _ = r.mark_abandoned(777_777, AbandonCause::GiveUp);
+        assert_eq!(
+            crate::telemetry::ABANDONED_QID_EVICTED.load(Relaxed),
+            ev0 + 1
+        );
+        assert!(r.feed(&t342_load(17)).is_empty());
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed),
+            unknown0 + 2,
+            "17 是最旧 ⇒ 被淘汰 ⇒ unknown"
+        );
+        assert!(r.feed(&t342_load(100)).is_empty());
+        assert_eq!(
+            crate::telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+            late0 + 1,
+            "100 仍在 tombstone ⇒ late"
+        );
     }
 }
