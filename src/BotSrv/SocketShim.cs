@@ -86,37 +86,45 @@ namespace BotSrv
         private void RecvLoop()
         {
             var buf = new byte[65536];
+            MemGauge.SocketRecvLoopEnter(buf.Length);
             try
             {
-                while (_connected)
+                try
                 {
-                    int n = _socket.Receive(buf);
-                    if (n <= 0) break;
-                    var data = new byte[n];
-                    Buffer.BlockCopy(buf, 0, data, 0, n);
-                    // 收包线程是 fire-and-forget 边界：处理器异常以前会**静默打死整条线程**（.NET 的
-                    // 未处理线程异常会终止进程）。现在计数为 socket_handler_exception 并继续收包。
-                    InvokeHandlerGuarded(() => OnReceivedData?.Invoke(this, new DSCClientDataInEventArgs(data, n)));
+                    while (_connected)
+                    {
+                        int n = _socket.Receive(buf);
+                        if (n <= 0) break;
+                        var data = new byte[n];
+                        Buffer.BlockCopy(buf, 0, data, 0, n);
+                        // 收包线程是 fire-and-forget 边界：处理器异常以前会**静默打死整条线程**（.NET 的
+                        // 未处理线程异常会终止进程）。现在计数为 socket_handler_exception 并继续收包。
+                        InvokeHandlerGuarded(() => OnReceivedData?.Invoke(this, new DSCClientDataInEventArgs(data, n)));
+                    }
                 }
+                catch (SocketException ex)
+                {
+                    BotErrorCensus.SocketExceptionSeen("recv", ex);
+                    if (_connected) InvokeHandlerGuarded(() => OnError?.Invoke(this, new DSCClientErrorEventArgs(ex.SocketErrorCode)));
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Disconnect 主动关：运行期竞态，单独观测（不是故障）。
+                    BotErrorCensus.TeardownRaceSeen();
+                }
+                catch (Exception ex)
+                {
+                    // 兜底：任何非 socket 异常都不得静默杀死收包线程。
+                    BotErrorCensus.Count(BotErrorCensus.SocketRecvFault);
+                    LoadMetrics.WriteFatalMarker("socket_recv_unexpected", ex);
+                }
+                _connected = false;
+                InvokeHandlerGuarded(() => OnDisconnected?.Invoke(this, DSCClientConnectedEventArgs.Instance));
             }
-            catch (SocketException ex)
+            finally
             {
-                BotErrorCensus.SocketExceptionSeen("recv", ex);
-                if (_connected) InvokeHandlerGuarded(() => OnError?.Invoke(this, new DSCClientErrorEventArgs(ex.SocketErrorCode)));
+                MemGauge.SocketRecvLoopExit(buf.Length);
             }
-            catch (ObjectDisposedException)
-            {
-                // Disconnect 主动关：运行期竞态，单独观测（不是故障）。
-                BotErrorCensus.TeardownRaceSeen();
-            }
-            catch (Exception ex)
-            {
-                // 兜底：任何非 socket 异常都不得静默杀死收包线程。
-                BotErrorCensus.Count(BotErrorCensus.SocketRecvFault);
-                LoadMetrics.WriteFatalMarker("socket_recv_unexpected", ex);
-            }
-            _connected = false;
-            InvokeHandlerGuarded(() => OnDisconnected?.Invoke(this, DSCClientConnectedEventArgs.Instance));
         }
 
         /// <summary>socket 事件处理器的统一护栏（自检注入本方法证明 +1）。</summary>

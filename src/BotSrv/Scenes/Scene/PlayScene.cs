@@ -62,11 +62,11 @@ namespace BotSrv.Scenes.Scene
             }
         }
 
-        private int ActorCountLocked()
+        internal int ActorCountLocked()
         {
             lock (_actorSync)
             {
-                return ActorList.Count;
+                return ActorList != null ? ActorList.Count : 0;
             }
         }
 

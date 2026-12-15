@@ -1,0 +1,304 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+namespace BotSrv
+{
+    /// <summary>
+    /// 卡 `openmir2-botsrv-mem-gauge`（Phase0）：BotSrv 入世内存拆解用的最小仪表（只读、无产品行为改动）。
+    ///
+    /// 开关：环境变量 `MIR2_BOT_MEM_GAUGE=1`（仅字面 `1`；默认/其它值 = off）。
+    /// off：所有计数点立即返回（零日志/零分配/不创建文件，行为与基线一致）。
+    /// on：Interlocked 计数 + 由 LoadMetrics 5s 周期同刻调用 FlushSnapshot() 写
+    ///     `<MIR2_BOT_OUT>/mem_gauge.ndjson`（独立文件，不改 `load_stats.ndjson` schema）。
+    /// </summary>
+    public static class MemGauge
+    {
+        public const string EnvName = "MIR2_BOT_MEM_GAUGE";
+        private static readonly bool _envEnabled =
+            string.Equals((Environment.GetEnvironmentVariable(EnvName) ?? string.Empty).Trim(), "1", StringComparison.Ordinal);
+        private static int _enabledOverride = -1; // -1=env, 0=off, 1=on (selftest only)
+
+        internal static bool Enabled
+        {
+            get
+            {
+                int ov = Volatile.Read(ref _enabledOverride);
+                return ov == 1 || (ov < 0 && _envEnabled);
+            }
+        }
+
+        private static long _queueEnqueued;
+        private static long _queueDequeued;
+        private static long _queuePeak;
+        private static long _recvLoopsActive;
+        private static long _recvLoopsPeak;
+        private static long _recvBufBytesActive;
+        private static long _recvBufBytesPeak;
+        private static long _actorBotsSampled;
+        private static long _actorsTotal;
+        private static long _actorsMax;
+        private static long _tmapConstructed;
+        private static long _tmapLoadedCurrent;
+        private static long _tmapLoadMapCalls;
+        private static long _tmapLoadMapOkTotal;
+        private static long _tmapLoadArrCalls;
+        private static long _tmapLoadArrCells;
+        private static long _tmapBtUnknownCells;
+        private static long _processThreadCount;
+
+        private static readonly object _writerSync = new object();
+        private static StreamWriter _writer;
+        private static string _outDir;
+        private static long _startTickMs;
+
+        private static void UpdatePeak(ref long peak, long value)
+        {
+            long cur = Volatile.Read(ref peak);
+            while (value > cur)
+            {
+                long prev = Interlocked.CompareExchange(ref peak, value, cur);
+                if (prev == cur) break;
+                cur = prev;
+            }
+        }
+
+        public static void QueueEnqueued()
+        {
+            if (!Enabled) return;
+            long enq = Interlocked.Increment(ref _queueEnqueued);
+            long deq = Interlocked.Read(ref _queueDequeued);
+            long depth = enq - deq;
+            if (depth > 0)
+            {
+                UpdatePeak(ref _queuePeak, depth);
+            }
+        }
+
+        public static void QueueDequeued()
+        {
+            if (!Enabled) return;
+            // 单调计数；depth 由 enq-deq 派生（无共享 depth 钳位 ⇒ 并发下不会永久漂移）
+            Interlocked.Increment(ref _queueDequeued);
+        }
+
+        public static void SocketRecvLoopEnter(int bufferBytes)
+        {
+            if (!Enabled) return;
+            long loops = Interlocked.Increment(ref _recvLoopsActive);
+            UpdatePeak(ref _recvLoopsPeak, loops);
+            long bytes = Interlocked.Add(ref _recvBufBytesActive, bufferBytes);
+            UpdatePeak(ref _recvBufBytesPeak, bytes);
+        }
+
+        public static void SocketRecvLoopExit(int bufferBytes)
+        {
+            if (!Enabled) return;
+            long l = Interlocked.Decrement(ref _recvLoopsActive);
+            if (l < 0) Interlocked.Exchange(ref _recvLoopsActive, 0);
+            long b = Interlocked.Add(ref _recvBufBytesActive, -bufferBytes);
+            if (b < 0) Interlocked.Exchange(ref _recvBufBytesActive, 0);
+        }
+
+        public static void TMapConstructed()
+        {
+            if (!Enabled) return;
+            Interlocked.Increment(ref _tmapConstructed);
+        }
+
+        public static void TMapLoadMapCall()
+        {
+            if (!Enabled) return;
+            Interlocked.Increment(ref _tmapLoadMapCalls);
+        }
+
+        public static void TMapLoadedEnter()
+        {
+            if (!Enabled) return;
+            Interlocked.Increment(ref _tmapLoadMapOkTotal);
+            Interlocked.Increment(ref _tmapLoadedCurrent);
+        }
+
+        public static void TMapLoadedExit()
+        {
+            if (!Enabled) return;
+            long c = Interlocked.Decrement(ref _tmapLoadedCurrent);
+            if (c < 0) Interlocked.Exchange(ref _tmapLoadedCurrent, 0);
+        }
+
+        public static void TMapLoadArr(int cells, int btUnknownCells)
+        {
+            if (!Enabled) return;
+            Interlocked.Increment(ref _tmapLoadArrCalls);
+            if (cells > 0) Interlocked.Add(ref _tmapLoadArrCells, cells);
+            if (btUnknownCells > 0) Interlocked.Add(ref _tmapBtUnknownCells, btUnknownCells);
+        }
+
+        public static void Init(string outDir)
+        {
+            if (!Enabled) return;
+            lock (_writerSync)
+            {
+                CloseWriterLocked();
+                _outDir = outDir;
+                if (!string.IsNullOrEmpty(outDir))
+                {
+                    Directory.CreateDirectory(outDir);
+                    string path = Path.Combine(outDir, "mem_gauge.ndjson");
+                    _writer = new StreamWriter(
+                        new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite),
+                        new UTF8Encoding(false)) { AutoFlush = false };
+                }
+                _startTickMs = Environment.TickCount;
+            }
+        }
+
+        private static void CloseWriterLocked()
+        {
+            if (_writer != null)
+            {
+                try { _writer.Flush(); } catch { }
+                try { _writer.Dispose(); } catch { }
+                _writer = null;
+            }
+        }
+
+        private static void SampleActors()
+        {
+            int bots = 0, total = 0, max = 0;
+            var cm = BotShare.ClientMgr;
+            if (cm != null)
+            {
+                try
+                {
+                    var s = cm.SampleActorCountsForGauge();
+                    bots = s.bots;
+                    total = s.total;
+                    max = s.max;
+                }
+                catch
+                {
+                    LoadMetrics.RecordMetricFlushFailure();
+                }
+            }
+            Interlocked.Exchange(ref _actorBotsSampled, bots);
+            Interlocked.Exchange(ref _actorsTotal, total);
+            Interlocked.Exchange(ref _actorsMax, max);
+        }
+
+        private static string BuildSnapshotLine()
+        {
+            int threads = 0;
+            if (Enabled)
+            {
+                try
+                {
+                    using (var p = Process.GetCurrentProcess())
+                    {
+                        threads = p.Threads.Count;
+                    }
+                }
+                catch { }
+            }
+            Interlocked.Exchange(ref _processThreadCount, threads);
+            long now = Environment.TickCount; // int32 开机毫秒，可为负（解析按有符号）
+            long start = Volatile.Read(ref _startTickMs);
+            long uptime = start == 0 ? 0 : now - start;
+            long loadedCur = Interlocked.Read(ref _tmapLoadedCurrent);
+            if (loadedCur < 0) loadedCur = 0;
+            long qEnq = Interlocked.Read(ref _queueEnqueued);
+            long qDeq = Interlocked.Read(ref _queueDequeued);
+            long qDepth = qEnq - qDeq;
+            if (qDepth < 0) qDepth = 0;
+            var sb = new StringBuilder(640);
+            sb.Append("{\"t_ms\":").Append(now)
+              .Append(",\"uptime_ms\":").Append(uptime)
+              .Append(",\"mem_gauge_enabled\":").Append(Enabled ? 1 : 0)
+              .Append(",\"queue_enqueued\":").Append(qEnq)
+              .Append(",\"queue_dequeued\":").Append(qDeq)
+              .Append(",\"queue_depth\":").Append(qDepth)
+              .Append(",\"queue_peak\":").Append(Interlocked.Read(ref _queuePeak))
+              .Append(",\"recv_loops_active\":").Append(Math.Max(0, Interlocked.Read(ref _recvLoopsActive)))
+              .Append(",\"recv_loops_peak\":").Append(Interlocked.Read(ref _recvLoopsPeak))
+              .Append(",\"recv_buf_bytes_active\":").Append(Math.Max(0, Interlocked.Read(ref _recvBufBytesActive)))
+              .Append(",\"recv_buf_bytes_peak\":").Append(Interlocked.Read(ref _recvBufBytesPeak))
+              .Append(",\"actor_bots_sampled\":").Append(Interlocked.Read(ref _actorBotsSampled))
+              .Append(",\"actors_total\":").Append(Interlocked.Read(ref _actorsTotal))
+              .Append(",\"actors_max\":").Append(Interlocked.Read(ref _actorsMax))
+              .Append(",\"tmap_constructed\":").Append(Interlocked.Read(ref _tmapConstructed))
+              .Append(",\"tmap_loaded_current\":").Append(loadedCur)
+              .Append(",\"tmap_loadmap_calls\":").Append(Interlocked.Read(ref _tmapLoadMapCalls))
+              .Append(",\"tmap_loadmap_ok_total\":").Append(Interlocked.Read(ref _tmapLoadMapOkTotal))
+              .Append(",\"tmap_loadarr_calls\":").Append(Interlocked.Read(ref _tmapLoadArrCalls))
+              .Append(",\"tmap_loadarr_cells\":").Append(Interlocked.Read(ref _tmapLoadArrCells))
+              .Append(",\"tmap_btunknown_cells\":").Append(Interlocked.Read(ref _tmapBtUnknownCells))
+              .Append(",\"process_thread_count\":").Append(Interlocked.Read(ref _processThreadCount))
+              .Append('}');
+            return sb.ToString();
+        }
+
+        public static void FlushSnapshot()
+        {
+            if (!Enabled) return;
+            try
+            {
+                SampleActors();
+                string line = BuildSnapshotLine();
+                lock (_writerSync)
+                {
+                    if (_writer == null) return;
+                    _writer.WriteLine(line);
+                    _writer.Flush();
+                }
+            }
+            catch
+            {
+                LoadMetrics.RecordMetricFlushFailure();
+            }
+        }
+
+        internal static void SelfCheckSetEnabledOverride(bool? enabled)
+        {
+            Volatile.Write(ref _enabledOverride, !enabled.HasValue ? -1 : (enabled.Value ? 1 : 0));
+        }
+
+        internal static void SelfCheckResetForTest()
+        {
+            lock (_writerSync)
+            {
+                CloseWriterLocked();
+                _outDir = null;
+            }
+            Interlocked.Exchange(ref _queueEnqueued, 0);
+            Interlocked.Exchange(ref _queueDequeued, 0);
+            Interlocked.Exchange(ref _queuePeak, 0);
+            Interlocked.Exchange(ref _recvLoopsActive, 0);
+            Interlocked.Exchange(ref _recvLoopsPeak, 0);
+            Interlocked.Exchange(ref _recvBufBytesActive, 0);
+            Interlocked.Exchange(ref _recvBufBytesPeak, 0);
+            Interlocked.Exchange(ref _actorBotsSampled, 0);
+            Interlocked.Exchange(ref _actorsTotal, 0);
+            Interlocked.Exchange(ref _actorsMax, 0);
+            Interlocked.Exchange(ref _tmapConstructed, 0);
+            Interlocked.Exchange(ref _tmapLoadedCurrent, 0);
+            Interlocked.Exchange(ref _tmapLoadMapCalls, 0);
+            Interlocked.Exchange(ref _tmapLoadMapOkTotal, 0);
+            Interlocked.Exchange(ref _tmapLoadArrCalls, 0);
+            Interlocked.Exchange(ref _tmapLoadArrCells, 0);
+            Interlocked.Exchange(ref _tmapBtUnknownCells, 0);
+            Interlocked.Exchange(ref _processThreadCount, 0);
+            Interlocked.Exchange(ref _startTickMs, Environment.TickCount);
+        }
+
+        internal static string SelfCheckSnapshotJson()
+        {
+            if (Enabled)
+            {
+                SampleActors();
+            }
+            return BuildSnapshotLine();
+        }
+    }
+}
