@@ -519,7 +519,8 @@ namespace BotSrv
                         && GetLong(a, "loh_after_gc_bytes") >= 0;
                     bool secondOk = GetLong(b, "trigger_index") == 1 && GetLong(b, "at_ms") == mark1
                         && start1 >= done0 && done1 >= start1 && GetLong(b, "duration_ms") == done1 - start1;
-                    bool sentinelOk = GetLong(r0, "trigger_index") == 0
+                    bool sentinelOk = GetLong(r0, "trigger_index") == 0 && GetLong(r0, "idx") == 0
+                        && r0.TryGetProperty("trigger", out JsonElement trig) && trig.GetString() == "gc_done"
                         && GetLong(r0, "snapshot_start_t_ms") == GetLong(a, "snapshot_start_t_ms")
                         && GetLong(r0, "snapshot_start_uptime_ms") == start0
                         && GetLong(r0, "gc_done_t_ms") == GetLong(a, "gc_done_t_ms")

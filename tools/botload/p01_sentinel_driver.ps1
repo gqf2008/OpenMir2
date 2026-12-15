@@ -9,8 +9,9 @@ p01_sentinel_driver.ps1 — P0-1 外部哨兵驱动（只读，pinned；schema p
 
 行为：发现 BotSrv PID（按 sha 防抓错，≤120s 无则 driver_done ok=false reason=no_botsrv exit2）；
 每 500ms 轮询 gc_ready_<idx>.json（实际 idx、去重）；每点 collect（绝对 exe、≤120s 超时杀进程树、
-磁盘预检）；原子写 dump_<idx>.json 并重写 dump_markers.ndjson；收到 driver.stop 后补扫一次 ready
-文件；driver_done.json 按 processed+missing 与 meta 应到 marks/TotalExpected 对账（不一致写
+磁盘预检）；-GateLog 追加 START/done/timeout/disk_insufficient 记录（含 PID+完整命令行，另写
+collect_log.ndjson）；marker schema p01-dump-marker/1 额外键 bot_pid/collect_pid/command；
+原子写 dump_<idx>.json 并重写 dump_markers.ndjson；收到 driver.stop 后重扫 ready 文件；driver_done.json 按 processed+missing 与 meta 应到 marks/TotalExpected 对账（不一致写
 ok=false reason=incomplete_marks）；任何退出路径 driver_done 必存在。-Finalize 为 ready 但无最终
 dump_<idx>.json 的 idx 写 dump_missing=true reason=driver_timeout 并必写 driver_done(ok=false)。
 #>
@@ -19,6 +20,7 @@ param(
     [string]$ToolJson = "",
     [string]$BotExe = "",
     [string]$BotExeSha = "",
+    [string]$GateLog = "",
     [int]$TotalExpected = 2,
     [switch]$Finalize,
     [switch]$Selftest,
@@ -38,6 +40,17 @@ $script:MarkerKeys = @(
 
 function Get-NowMs {
     return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+
+function Write-GateLogLine([string]$Path, [string]$Line) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    try {
+        $dir = Split-Path -Parent $Path
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        }
+        [System.IO.File]::AppendAllText($Path, ($Line + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
 }
 
 function Get-Sha256Hex([string]$Path) {
@@ -428,7 +441,8 @@ function Invoke-CollectForIndex {
         [int]$BotPid,
         [int]$TotalExpected,
         [int]$TimeoutMs,
-        [string]$LogPath
+        [string]$LogPath,
+        [string]$GateLogPath = ""
     )
     $sent = $null
     try { $sent = Get-Content -LiteralPath $SentinelPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $sent = $null }
@@ -445,17 +459,20 @@ function Invoke-CollectForIndex {
             -File $null -Bytes 0 -BotPid $BotPid -CollectPid $null -Command ""
         Write-MarkerAndAggregate -Dir $Dir -Marker $mk
         try { [System.IO.File]::AppendAllText($LogPath, (($mk | ConvertTo-Json -Compress) + "`n"), (New-Object System.Text.UTF8Encoding($false))) } catch { }
+        Write-GateLogLine -Path $GateLogPath -Line ("P01_GC_COLLECT idx=" + $Idx + " bot_pid=" + $BotPid + " state=disk_insufficient free_gib=" + [Math]::Round($freeGiB, 3) + " need_gib=" + $needGiB + " tool_kind=" + $Tool.Kind + " tool_sha=" + $Tool.Sha)
         return $mk
     }
     $ext = if ($Tool.Kind -eq "gcdump") { ".gcdump" } else { ".dmp" }
     $outFile = Join-Path $Dir ("dump_" + $Idx + $ext)
     $args = @("collect", "-p", [string]$BotPid, "-o", $outFile)
     $cmdLine = '"' + $Tool.Path + '" ' + (($args | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
+    $startLineMs = Get-NowMs
+    Write-GateLogLine -Path $GateLogPath -Line ("P01_GC_COLLECT_START idx=" + $Idx + " bot_pid=" + $BotPid + " tool_kind=" + $Tool.Kind + " tool_sha=" + $Tool.Sha + " start_t_ms=" + $startLineMs + " command=" + $cmdLine)
     $res = Invoke-CollectProcess -Exe $Tool.Path -Arguments $args -TimeoutMs $TimeoutMs
     $missing = $false
     $reason = ""
     $doneMs = $null
-    $timeoutMs = $null
+    $markerTimeoutMs = $null
     $mfile = $null
     $mbytes = 0
     if ($res.StartError) {
@@ -465,7 +482,7 @@ function Invoke-CollectForIndex {
     } elseif ($res.TimedOut) {
         $missing = $true
         $reason = "timeout"
-        $timeoutMs = [long]$res.StartWallMs + [long]$TimeoutMs
+        $markerTimeoutMs = [long]$res.StartWallMs + [long]$TimeoutMs
     } else {
         $doneMs = $res.EndWallMs
         $fileExists = Test-Path -LiteralPath $outFile -PathType Leaf
@@ -480,12 +497,12 @@ function Invoke-CollectForIndex {
         }
     }
     $mk = New-CollectMarker -TriggerIndex $Idx -Sentinel $sent -Tool $Tool -DumpStartMs $res.StartWallMs `
-        -DumpDoneMs $doneMs -DumpTimeoutMs $timeoutMs -DumpMissing $missing -Reason $reason `
+        -DumpDoneMs $doneMs -DumpTimeoutMs $markerTimeoutMs -DumpMissing $missing -Reason $reason `
         -File $mfile -Bytes $mbytes -BotPid $BotPid -CollectPid $res.ProcessId -Command $cmdLine
     Write-MarkerAndAggregate -Dir $Dir -Marker $mk
     $logObj = [ordered]@{
         trigger_index = $Idx; bot_pid = $BotPid; collect_pid = $res.ProcessId; command = $cmdLine;
-        start_t_ms = $res.StartWallMs; done_t_ms = $doneMs; timeout_t_ms = $timeoutMs;
+        start_t_ms = $res.StartWallMs; done_t_ms = $doneMs; timeout_t_ms = $markerTimeoutMs;
         dump_missing = $missing; reason = $reason; exit_code = $res.ExitCode;
         file = $mfile; bytes = $mbytes; free_gib_before = [Math]::Round($freeGiB, 3);
         need_gib = $needGiB; tool_sha = $Tool.Sha; t_ms = (Get-NowMs)
@@ -493,6 +510,8 @@ function Invoke-CollectForIndex {
     try {
         [System.IO.File]::AppendAllText($LogPath, (($logObj | ConvertTo-Json -Compress) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
     } catch { }
+    $state = if ($res.StartError) { "start_failed" } elseif ($res.TimedOut) { "timeout" } else { "done" }
+    Write-GateLogLine -Path $GateLogPath -Line ("P01_GC_COLLECT idx=" + $Idx + " bot_pid=" + $BotPid + " collect_pid=" + $res.ProcessId + " state=" + $state + " dump_missing=" + $missing + " reason=" + $reason + " exit_code=" + $res.ExitCode + " start_t_ms=" + $res.StartWallMs + " done_t_ms=" + $doneMs + " timeout_t_ms=" + $markerTimeoutMs + " file=" + $mfile + " bytes=" + $mbytes + " command=" + $cmdLine)
     return $mk
 }
 
@@ -509,7 +528,18 @@ function Invoke-DriverLoop {
             $sentinel = Join-Path $Dir ("gc_ready_" + $idx + ".json")
             & $CollectAction $idx $sentinel
         }
-        if ($stopping) { break }
+        if ($stopping) {
+            # stop 信号后真正重扫 pending（最多 4 轮），处理扫描期间新到的 ready
+            for ($round = 0; $round -lt 4; $round++) {
+                $again = @(Get-PendingReadyIndices -Dir $Dir)
+                if ($again.Count -eq 0) { break }
+                foreach ($idx in $again) {
+                    $sentinel = Join-Path $Dir ("gc_ready_" + $idx + ".json")
+                    & $CollectAction $idx $sentinel
+                }
+            }
+            break
+        }
         Start-Sleep -Milliseconds ([Math]::Max(1, $PollMs))
     }
 }
@@ -530,8 +560,8 @@ function Invoke-FinalizeCore([string]$Dir, [string]$ToolJsonPath) {
             $sentPath = Join-Path $Dir ("gc_ready_" + $idx + ".json")
             $sent = $null
             try { $sent = Get-Content -LiteralPath $sentPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $sent = $null }
-            $mk = New-CollectMarker -TriggerIndex $idx -Sentinel $sent -Tool $tool -DumpStartMs $now `
-                -DumpDoneMs $null -DumpTimeoutMs $now -DumpMissing $true -Reason "driver_timeout" `
+            $mk = New-CollectMarker -TriggerIndex $idx -Sentinel $sent -Tool $tool -DumpStartMs $null `
+                -DumpDoneMs $null -DumpTimeoutMs $null -DumpMissing $true -Reason "driver_timeout" `
                 -File $null -Bytes 0 -BotPid $null -CollectPid $null -Command ""
             Write-MarkerAndAggregate -Dir $Dir -Marker $mk
         }
@@ -649,7 +679,8 @@ function Invoke-Selftest {
         $finDone = Get-Content -LiteralPath (Join-Path $df "driver_done.json") -Raw -Encoding UTF8 | ConvertFrom-Json
         $finAgg = @(Get-Content -LiteralPath (Join-Path $df "dump_markers.ndjson") -Encoding UTF8 | Where-Object { $_.Trim().Length -gt 0 })
         Check "finalize-writes-missing-and-driver_done" ($rcFin -eq 0 -and $fin0.dump_missing -eq $true -and
-            $fin0.reason -eq "driver_timeout" -and $fin2.dump_missing -eq $true -and
+            $fin0.reason -eq "driver_timeout" -and $null -eq $fin0.dump_start_t_ms -and $null -eq $fin0.dump_timeout_t_ms -and
+            $fin2.dump_missing -eq $true -and
             $finDone.ok -eq $false -and $finDone.reason -eq "driver_timeout" -and $finAgg.Count -eq 2) ("ok=" + $finDone.ok + " reason=" + $finDone.reason)
 
         # stop signal completion + driver_done ok=true (fake collect action writes success marker)
@@ -658,20 +689,24 @@ function Invoke-Selftest {
         [System.IO.File]::WriteAllText((Join-Path $ds "mem_gc_dump.ndjson"),
             ((@{ event = "meta"; marks_ms = @(1000, 2000); skipped_ms = @(); active_marks_ms = @(1000, 2000); uptime_offset_ms = 0 } | ConvertTo-Json -Compress) + "`n"),
             (New-Object System.Text.UTF8Encoding($false)))
-        foreach ($i in 0, 1) {
-            Write-JsonFileAtomic -Path (Join-Path $ds ("gc_ready_" + $i + ".json")) -Object ([ordered]@{
-                trigger_index = $i; snapshot_start_t_ms = 100 + $i; snapshot_start_uptime_ms = 200 + $i;
-                gc_done_t_ms = 300 + $i; gc_done_uptime_ms = 400 + $i })
-        }
+        Write-JsonFileAtomic -Path (Join-Path $ds "gc_ready_0.json") -Object ([ordered]@{
+            trigger_index = 0; snapshot_start_t_ms = 100; snapshot_start_uptime_ms = 200;
+            gc_done_t_ms = 300; gc_done_uptime_ms = 400 })
         Write-JsonFileAtomic -Path (Join-Path $ds "driver.stop") -Object ([ordered]@{ stop = $true })
         $fakeTool = $ti
+        $dsLocal = $ds
         $action = {
             param($idx, $sentPath)
             $sent = Get-Content -LiteralPath $sentPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $mk = New-CollectMarker -TriggerIndex $idx -Sentinel $sent -Tool $fakeTool -DumpStartMs 1000 `
                 -DumpDoneMs 1500 -DumpTimeoutMs $null -DumpMissing $false -Reason "" -File ("fake_" + $idx + ".gcdump") `
                 -Bytes 10 -BotPid 111 -CollectPid 222 -Command "fake collect"
-            Write-MarkerAndAggregate -Dir $ds -Marker $mk
+            Write-MarkerAndAggregate -Dir $dsLocal -Marker $mk
+            if ($idx -eq 0) {
+                Write-JsonFileAtomic -Path (Join-Path $dsLocal "gc_ready_1.json") -Object ([ordered]@{
+                    trigger_index = 1; snapshot_start_t_ms = 101; snapshot_start_uptime_ms = 201;
+                    gc_done_t_ms = 301; gc_done_uptime_ms = 401 })
+            }
         }.GetNewClosure()
         Invoke-DriverLoop -Dir $ds -PollMs 10 -CollectAction $action
         $doneS = Complete-DriverDone -Dir $ds -ToolSha $ti.Sha -TotalExpected 2
@@ -711,6 +746,43 @@ function Invoke-Selftest {
             -ToolSha $ti.Sha -ExpectedCount 0 -MetaExpected $null -TotalExpected 2
         Check "no-botsrv-fast-null-and-done" ($null -eq $nb -and $dnb.ok -eq $false -and $dnb.reason -eq "no_botsrv" -and
             (Test-Path -LiteralPath (Join-Path $dnbDir "driver_done.json"))) "ok"
+
+        # GateLog line on disk_insufficient + marker extra keys noted
+        $dg = Join-Path $root "gatelog"
+        New-Item -ItemType Directory -Force -Path $dg | Out-Null
+        $sentG = Join-Path $dg "gc_ready_0.json"
+        Write-JsonFileAtomic -Path $sentG -Object ([ordered]@{ trigger_index = 0; snapshot_start_t_ms = 100;
+            snapshot_start_uptime_ms = 200; gc_done_t_ms = 300; gc_done_uptime_ms = 400 })
+        $toolHi = @{ Ok = $true; Kind = "dotnet-dump"; Path = $exe; Version = "hi 1+abc";
+            Sha = (Get-Sha256Hex $exe); DumpEstGiB = 1000000.0 }
+        $gatePath = Join-Path $dg "gate.log"
+        $clogPath = Join-Path $dg "collect_log.ndjson"
+        $mkDisk = Invoke-CollectForIndex -Dir $dg -Idx 0 -SentinelPath $sentG -Tool $toolHi -BotPid 4321 `
+            -TotalExpected 2 -TimeoutMs 5000 -LogPath $clogPath -GateLogPath $gatePath
+        $gateText = if (Test-Path -LiteralPath $gatePath) { Get-Content -LiteralPath $gatePath -Raw -Encoding UTF8 } else { "" }
+        Check "gatelog-disk-insufficient-and-marker-extra-keys" ($mkDisk.dump_missing -eq $true -and
+            $mkDisk.reason -eq "disk_insufficient" -and $mkDisk.bot_pid -eq 4321 -and
+            $gateText -match "P01_GC_COLLECT idx=0 bot_pid=4321 state=disk_insufficient") ("gate=" + $gateText.Trim())
+
+        # GateLog START + done on a real (failing) child process (cmd.exe rejects 'collect')
+        $dg2 = Join-Path $root "gatelog2"
+        New-Item -ItemType Directory -Force -Path $dg2 | Out-Null
+        $sentG2 = Join-Path $dg2 "gc_ready_0.json"
+        Write-JsonFileAtomic -Path $sentG2 -Object ([ordered]@{ trigger_index = 0; snapshot_start_t_ms = 100;
+            snapshot_start_uptime_ms = 200; gc_done_t_ms = 300; gc_done_uptime_ms = 400 })
+        $toolFail = @{ Ok = $true; Kind = "gcdump"; Path = $exe; Version = "pwsh";
+            Sha = (Get-Sha256Hex $exe); DumpEstGiB = 7.2 }
+        $gatePath2 = Join-Path $dg2 "gate.log"
+        $clogPath2 = Join-Path $dg2 "collect_log.ndjson"
+        $mkFail = Invoke-CollectForIndex -Dir $dg2 -Idx 0 -SentinelPath $sentG2 -Tool $toolFail -BotPid 9876 `
+            -TotalExpected 1 -TimeoutMs 10000 -LogPath $clogPath2 -GateLogPath $gatePath2
+        $gateText2 = if (Test-Path -LiteralPath $gatePath2) { Get-Content -LiteralPath $gatePath2 -Raw -Encoding UTF8 } else { "" }
+        $logExists2 = Test-Path -LiteralPath $clogPath2
+        Check "gatelog-start-done-and-collect-log" ($mkFail.dump_missing -eq $true -and
+            $null -ne $mkFail.collect_pid -and -not [string]::IsNullOrWhiteSpace([string]$mkFail.command) -and
+            $logExists2 -and $gateText2 -match "P01_GC_COLLECT_START idx=0 bot_pid=9876" -and
+            $gateText2 -match "state=done" -and $gateText2 -match "collect_pid=" -and
+            $gateText2 -match "collect -p 9876") ("gate=" + $gateText2.Trim())
     } finally {
         try { if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force } } catch { }
     }
@@ -761,10 +833,12 @@ try {
     $timeoutLocal = $CollectTimeoutMs
     $totalLocal = $TotalExpected
     $logLocal = $logPath
+    $gateLocal = $GateLog
     $action = {
         param($idx, $sentPath)
         Invoke-CollectForIndex -Dir $dirLocal -Idx $idx -SentinelPath $sentPath -Tool $toolLocal `
-            -BotPid $botPid -TotalExpected $totalLocal -TimeoutMs $timeoutLocal -LogPath $logLocal | Out-Null
+            -BotPid $botPid -TotalExpected $totalLocal -TimeoutMs $timeoutLocal -LogPath $logLocal `
+            -GateLogPath $gateLocal | Out-Null
     }.GetNewClosure()
     Invoke-DriverLoop -Dir $GcDir -PollMs $PollMs -CollectAction $action
     $done = Complete-DriverDone -Dir $GcDir -ToolSha $tool.Sha -TotalExpected $TotalExpected

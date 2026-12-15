@@ -84,12 +84,18 @@ def _read_marker_file(path):
 def _load_markers(gc_ready_dir, markers_path):
     by_idx = {}
     sources = {}
+    errors = []
     if markers_path and os.path.isfile(markers_path):
-        for m in _read_marker_file(markers_path):
+        for ln, m in enumerate(_read_marker_file(markers_path), 1):
             idx = m.get("trigger_index")
-            if isinstance(idx, int):
-                by_idx[idx] = m
-                sources[idx] = "aggregate"
+            if not isinstance(idx, int):
+                errors.append("aggregate marker %d missing int trigger_index" % ln)
+                continue
+            if m.get("schema") != "p01-dump-marker/1":
+                errors.append("aggregate marker idx %d bad schema %r" % (idx, m.get("schema")))
+                continue
+            by_idx[idx] = m
+            sources[idx] = "aggregate"
     if gc_ready_dir and os.path.isdir(gc_ready_dir):
         for name in sorted(os.listdir(gc_ready_dir)):
             if not (name.startswith("dump_") and name.endswith(".json")):
@@ -97,13 +103,22 @@ def _load_markers(gc_ready_dir, markers_path):
             stem = name[len("dump_"):-len(".json")]
             if not stem.isdigit():
                 continue
+            stem_idx = int(stem)
             p = os.path.join(gc_ready_dir, name)
             for m in _read_marker_file(p):
                 idx = m.get("trigger_index")
-                if isinstance(idx, int):
-                    by_idx[idx] = m
-                    sources[idx] = "per_point"
-    return by_idx, sources
+                if not isinstance(idx, int):
+                    errors.append("marker %s missing int trigger_index" % name)
+                    continue
+                if idx != stem_idx:
+                    errors.append("marker %s trigger_index %d mismatch filename idx %d" % (name, idx, stem_idx))
+                    continue
+                if m.get("schema") != "p01-dump-marker/1":
+                    errors.append("marker %s bad schema %r" % (name, m.get("schema")))
+                    continue
+                by_idx[idx] = m
+                sources[idx] = "per_point"
+    return by_idx, sources, errors
 
 
 def _num(m, key):
@@ -143,7 +158,10 @@ def _compute_guards(snapshots, markers, marker_sources,
                 dump_timeout_up = dt + anchor
             reason = str(m.get("reason") or "")
             missing = bool(m.get("dump_missing"))
-            if dump_start_up is None:
+            if reason == "driver_timeout":
+                missing = True
+                effective = start_up + budget_ms
+            elif dump_start_up is None:
                 missing = True
                 if not reason:
                     reason = "missing_start"
@@ -288,22 +306,43 @@ def process(load_stats, gc_dump, gc_ready_dir, dump_markers, count,
         errors.append("no_gc_snapshots")
     result["gc_meta"] = meta
     result["gc_snapshot_count"] = len(snapshots)
-    if meta:
+    if meta is None:
+        errors.append("missing_gc_meta")
+    else:
         off = meta.get("uptime_offset_ms")
         if off is None:
             off = meta.get("anchor_offset_ms")
         off2 = meta.get("anchor_offset_ms")
+        if off is None and off2 is None:
+            errors.append("gc meta missing uptime_offset_ms/anchor_offset_ms")
         if off not in (0, None) or (off2 is not None and off2 != 0):
             errors.append("gc meta uptime_offset/anchor_offset != 0: %r/%r" % (off, off2))
+        if not meta.get("uptime_anchor"):
+            errors.append("gc meta missing uptime_anchor")
+        marks = meta.get("marks_ms")
+        active = meta.get("active_marks_ms")
+        skipped = meta.get("skipped_ms")
+        expected = None
+        if active is not None:
+            expected = len(active)
+        elif marks is not None:
+            expected = len(marks) - (len(skipped) if skipped is not None else 0)
+        else:
+            errors.append("gc meta missing marks_ms/active_marks_ms")
+        result["gc_expected_snapshots"] = expected
+        if expected is not None and expected != len(snapshots):
+            errors.append("snapshot count %d != meta expected %d" % (len(snapshots), expected))
         result["gc_anchor"] = {
             "uptime_anchor": meta.get("uptime_anchor"),
             "uptime_offset_ms": off,
             "anchor_offset_ms": off2 if off2 is not None else off,
-            "marks_ms": meta.get("marks_ms"),
-            "skipped_ms": meta.get("skipped_ms"),
+            "marks_ms": marks,
+            "skipped_ms": skipped,
+            "active_marks_ms": active,
         }
 
     ready_checked = 0
+    seen_ready = set()
     if gc_ready_dir and os.path.isdir(gc_ready_dir):
         for name in sorted(os.listdir(gc_ready_dir)):
             if not (name.startswith("gc_ready_") and name.endswith(".json")):
@@ -319,14 +358,19 @@ def process(load_stats, gc_dump, gc_ready_dir, dump_markers, count,
             if idx not in snapshots:
                 errors.append("sentinel %s trigger_index %r has no snapshot" % (name, idx))
                 continue
+            seen_ready.add(idx)
             ready_checked += 1
             for key in ("snapshot_start_t_ms", "snapshot_start_uptime_ms",
                         "gc_done_t_ms", "gc_done_uptime_ms"):
                 if sent.get(key) != snapshots[idx].get(key):
                     errors.append("sentinel %s %s mismatch snapshot" % (name, key))
+    for idx in sorted(snapshots):
+        if idx not in seen_ready:
+            errors.append("missing sentinel gc_ready_%d.json" % idx)
     result["gc_ready_checked"] = ready_checked
 
-    markers, marker_sources = _load_markers(gc_ready_dir, dump_markers)
+    markers, marker_sources, merrs = _load_markers(gc_ready_dir, dump_markers)
+    errors.extend(merrs)
     guards, gerrs = _compute_guards(snapshots, markers, marker_sources,
                                     budget_ms=budget_ms, guard_pre_ms=guard_pre_ms, grace_ms=grace_ms)
     errors.extend(gerrs)
@@ -479,6 +523,14 @@ def process(load_stats, gc_dump, gc_ready_dir, dump_markers, count,
 
     no_ack_intervals = [iv["row_index"] for iv in intervals
                         if iv["included"] and iv["probe_sent_delta"] > 0 and iv["good_tick_frames_delta"] == 0]
+    zero_sample_intervals = [iv["row_index"] for iv in intervals
+                             if iv["included"] and iv["tick_samples_delta"] == 0]
+    zero_sample_no_ack_intervals = [iv["row_index"] for iv in intervals
+                                    if iv["included"] and iv["tick_samples_delta"] == 0
+                                    and iv["probe_sent_delta"] > 0 and iv["good_tick_frames_delta"] == 0]
+    zero_sample_non_ack_intervals = [iv["row_index"] for iv in intervals
+                                     if iv["included"] and iv["tick_samples_delta"] == 0
+                                     and not (iv["probe_sent_delta"] > 0 and iv["good_tick_frames_delta"] == 0)]
     probe_incl = counter_included["probe_sent"]
     good_incl = counter_included["good_tick_frames"]
     tick_incl = counter_included["tick_samples"]
@@ -502,6 +554,10 @@ def process(load_stats, gc_dump, gc_ready_dir, dump_markers, count,
         "no_ack_interval_count": len(no_ack_intervals),
         "no_ack_intervals": no_ack_intervals,
         "no_ack": no_ack,
+        "zero_sample_interval_count": len(zero_sample_intervals),
+        "zero_sample_intervals": zero_sample_intervals,
+        "zero_sample_no_ack_intervals": zero_sample_no_ack_intervals,
+        "zero_sample_non_ack_intervals": zero_sample_non_ack_intervals,
         "login_conn_no_resp_included": counter_included["login_conn_no_resp"],
         "login_conn_no_resp_rx0_included": counter_included["login_conn_no_resp_rx0"],
         "conn_err_timeout_included": counter_included["conn_err_timeout"],
@@ -519,6 +575,10 @@ def process(load_stats, gc_dump, gc_ready_dir, dump_markers, count,
         reasons.append("no_included_intervals")
     if included_samples <= 0:
         reasons.append("no_samples")
+    if zero_sample_intervals:
+        reasons.append("zero_sample_intervals")
+        if zero_sample_non_ack_intervals and "no_samples" not in reasons:
+            reasons.append("no_samples")
     if no_ack:
         reasons.append("no_ack")
     if p50 is None or p50 > 100:
@@ -577,6 +637,7 @@ def process(load_stats, gc_dump, gc_ready_dir, dump_markers, count,
         "tick_p50_ok": p50 is not None and p50 <= 100,
         "tick_p99_ok": p99 is not None and p99 <= 200,
         "tick_samples_ok": tick_incl > 0,
+        "zero_sample_intervals_ok": len(zero_sample_intervals) == 0,
         "no_ack_ok": not no_ack,
         "included_intervals_ok": len(included_intervals) > 0,
         "conn_lost_ok": counter_included["conn_lost"] == 0,
@@ -690,17 +751,36 @@ def selftest():
                 "gc_done_t_ms": done_wall, "gc_done_uptime_ms": done_up,
                 "duration_ms": done_up - start_up}
 
+    def marker(idx, start_t=None, done_t=None, timeout_t=None, missing=False, reason="",
+               schema="p01-dump-marker/1", **extra):
+        m = {"schema": schema, "trigger_index": idx, "dump_start_t_ms": start_t,
+             "dump_done_t_ms": done_t, "dump_timeout_t_ms": timeout_t,
+             "dump_missing": missing, "reason": reason, "file": None, "bytes": 0}
+        m.update(extra)
+        return m
+
     def write_gc(gc_dir, snaps, meta=True):
         os.makedirs(gc_dir, exist_ok=True)
         p = os.path.join(gc_dir, "mem_gc_dump.ndjson")
         with open(p, "w", encoding="utf-8") as f:
             if meta:
+                marks = [s["at_ms"] for s in snaps]
                 f.write(json.dumps({"event": "meta", "uptime_ms": 0, "t_ms": 0,
-                                    "marks_ms": [s["at_ms"] for s in snaps], "skipped_ms": [],
+                                    "marks_ms": marks, "skipped_ms": [],
+                                    "active_marks_ms": marks,
                                     "uptime_anchor": "load_metrics.TickCount-_startTickMs",
-                                    "uptime_offset_ms": 0}) + "\n")
+                                    "uptime_offset_ms": 0, "anchor_offset_ms": 0}) + "\n")
             for s in snaps:
                 f.write(json.dumps(s) + "\n")
+        for s in snaps:
+            idx = s["trigger_index"]
+            with open(os.path.join(gc_dir, "gc_ready_%d.json" % idx), "w", encoding="utf-8") as f:
+                json.dump({"trigger_index": idx, "idx": idx, "at_ms": s["at_ms"],
+                           "snapshot_start_t_ms": s["snapshot_start_t_ms"],
+                           "snapshot_start_uptime_ms": s["snapshot_start_uptime_ms"],
+                           "gc_done_t_ms": s["gc_done_t_ms"],
+                           "gc_done_uptime_ms": s["gc_done_uptime_ms"],
+                           "duration_ms": s["duration_ms"]}, f)
         return p
 
     tmp = tempfile.mkdtemp(prefix="p01-post-selftest-")
@@ -787,9 +867,7 @@ def selftest():
         sp4 = write_stats(d4, rows2)
         gd4 = write_gc(g4, [snap(0, 12000, 1000000, 13000, 1001000)])
         with open(os.path.join(g4, "dump_0.json"), "w", encoding="utf-8") as f:
-            json.dump({"trigger_index": 0, "dump_start_t_ms": 1010000,
-                       "dump_done_t_ms": 1200000, "dump_timeout_t_ms": 1130000,
-                       "dump_missing": True, "reason": "timeout"}, f)
+            json.dump(marker(0, 1010000, 1200000, 1130000, True, "timeout"), f)
         r4 = process(sp4, gd4, g4, os.path.join(g4, "absent.ndjson"), 10)
         gg4 = r4["guards"][0]
         # anchor=-988000; start up=22000; limit=142000; done up=212000; timeout up=142000
@@ -805,12 +883,9 @@ def selftest():
         gd5 = write_gc(g5, [snap(0, 12000, 1000000, 13000, 1001000)])
         agg5 = os.path.join(g5, "dump_markers.ndjson")
         with open(agg5, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"trigger_index": 0, "dump_start_t_ms": 1010000,
-                                "dump_done_t_ms": 1011000, "dump_missing": False}) + "\n")
+            f.write(json.dumps(marker(0, 1010000, 1011000, None, False, "")) + "\n")
         with open(os.path.join(g5, "dump_0.json"), "w", encoding="utf-8") as f:
-            json.dump({"trigger_index": 0, "dump_start_t_ms": 1020000,
-                       "dump_done_t_ms": 1025000, "dump_missing": True,
-                       "reason": "per_point_wins"}, f)
+            json.dump(marker(0, 1020000, 1025000, None, True, "per_point_wins"), f)
         r5 = process(sp5, gd5, g5, agg5, 10)
         gg5 = r5["guards"][0]
         check("per-point-marker-overrides-aggregate",
@@ -834,9 +909,7 @@ def selftest():
         gd6 = write_gc(g6, [snap(0, 1000, 1000000, 2000, 1001000)])
         mk6 = os.path.join(g6, "dump_markers.ndjson")
         with open(mk6, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"trigger_index": 0, "dump_start_t_ms": 994000,
-                                "dump_done_t_ms": 994000, "dump_missing": False,
-                                "reason": ""}) + "\n")
+            f.write(json.dumps(marker(0, 994000, 994000, None, False, "")) + "\n")
         r6 = process(sp6, gd6, g6, mk6, 10)
         t6 = r6["tick"]
         check("p99-over-200-fail-and-slow-split",
@@ -859,9 +932,7 @@ def selftest():
         gd7 = write_gc(g7, [snap(0, 1000, 1000000, 2000, 1001000)])
         mk7 = os.path.join(g7, "dump_markers.ndjson")
         with open(mk7, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"trigger_index": 0, "dump_start_t_ms": 985000,
-                                "dump_done_t_ms": 985000, "dump_missing": False,
-                                "reason": ""}) + "\n")
+            f.write(json.dumps(marker(0, 985000, 985000, None, False, "")) + "\n")
         r7 = process(sp7, gd7, g7, mk7, 10)
         check("no-ack-and-no-samples-fail-closed",
               r7["ack"]["no_ack"] is True and r7["ack"]["tick_missing_cause"] == "no_ack"
@@ -876,8 +947,7 @@ def selftest():
         sp8 = write_stats(d8, rows8)
         gd8 = write_gc(g8, [snap(0, 1000, 1000000, 2000, 1001000)])
         with open(os.path.join(g8, "dump_0.json"), "w", encoding="utf-8") as f:
-            json.dump({"trigger_index": 0, "dump_start_t_ms": 985000,
-                       "dump_done_t_ms": 985000, "dump_missing": False, "reason": ""}, f)
+            json.dump(marker(0, 985000, 985000, None, False, ""), f)
         r8 = process(sp8, gd8, g8, os.path.join(g8, "absent.ndjson"), 10)
         check("zero-intervals-fail-closed",
               r8["conservation"]["intervals_total"] == 0
@@ -894,8 +964,7 @@ def selftest():
               r9["verdict"] == "fail" and any("mismatch snapshot" in e for e in r9["errors"]),
               str(r9["errors"]))
 
-        # --- F10: zero-sample included interval is included and fails no_samples only if all zero ---
-        # (covered by F7); plus one zero-sample interval + one good interval should pass.
+        # --- F10: included zero-sample interval (probe=0) must fail (v1 zero-sample gate) ---
         d10 = os.path.join(tmp, "f10"); g10 = os.path.join(d10, "gc")
         times10 = [0, 5000, 10000, 15000, 20000, 25000]
         specs10 = [{}, {}, {}, {"buckets": [(3, 1)], "probe": 1}, {}, {"buckets": [(3, 1)], "probe": 1}]
@@ -903,14 +972,68 @@ def selftest():
         sp10 = write_stats(d10, rows10)
         gd10 = write_gc(g10, [snap(0, 1000, 1000000, 2000, 1001000)])
         with open(os.path.join(g10, "dump_0.json"), "w", encoding="utf-8") as f:
-            json.dump({"trigger_index": 0, "dump_start_t_ms": 985000,
-                       "dump_done_t_ms": 985000, "dump_missing": False, "reason": ""}, f)
+            json.dump(marker(0, 985000, 985000, None, False, ""), f)
         r10 = process(sp10, gd10, g10, os.path.join(g10, "absent.ndjson"), 10)
-        check("included-zero-sample-interval-still-included",
+        check("included-zero-sample-interval-fails-v1-gate",
               r10["conservation"]["intervals_included"] == 3
-              and r10["tick"]["samples_included"] == 2
-              and r10["gate"]["all_green"] is True and r10["verdict"] == "pass",
-              str(r10["gate"]) + " iv=" + str(r10["conservation"]))
+              and r10["conservation"]["samples_included"] == 2
+              and r10["conservation"]["included_plus_excluded_eq_total"] is True
+              and r10["ack"]["zero_sample_intervals"] == [3]
+              and "zero_sample_intervals" in r10["gate"]["reasons"]
+              and "no_samples" in r10["gate"]["reasons"]
+              and r10["gate"]["all_green"] is False and r10["verdict"] == "fail",
+              str(r10["ack"]) + " " + str(r10["gate"]) + " iv=" + str(r10["conservation"]))
+
+        # --- F11: zero-sample interval intersecting guard is excluded (guard_intersect), not zero-sample ---
+        d11 = os.path.join(tmp, "f11"); g11 = os.path.join(d11, "gc")
+        times11 = [0, 5000, 10000, 15000, 20000]
+        specs11 = [{}, {}, {}, {}, {"buckets": [(2, 1)], "probe": 1}]
+        rows11 = build_rows(times11, lambda i, u: 10 if u >= 10000 else 5, specs11)
+        sp11 = write_stats(d11, rows11)
+        # snapshot_start up=12000 wall=1,000,000 anchor=-988000; marker wall=983000 -> up=-5000;
+        # effective=-5000; guard=[10000,15000) excludes [10000,15000); [15000,20000) included good sample
+        gd11 = write_gc(g11, [snap(0, 12000, 1000000, 13000, 1001000)])
+        with open(os.path.join(g11, "dump_0.json"), "w", encoding="utf-8") as f:
+            json.dump(marker(0, 983000, 983000, None, False, ""), f)
+        r11 = process(sp11, gd11, g11, os.path.join(g11, "absent.ndjson"), 10)
+        iv11 = r11["intervals"]
+        check("zero-sample-guard-intersect-excluded-guard_intersect",
+              len(iv11) == 2 and iv11[0]["included"] is False
+              and iv11[0]["excluded_reason"] == "guard_intersect"
+              and iv11[0]["tick_samples_delta"] == 0 and iv11[1]["included"] is True
+              and r11["ack"]["zero_sample_intervals"] == []
+              and r11["gate"]["all_green"] is True and r11["verdict"] == "pass",
+              str([(x["start_uptime_ms"], x["included"], x["excluded_reason"]) for x in iv11]) + " " + str(r11["gate"]))
+
+        # --- F12: driver_timeout marker forces snapshot_start+120s fallback (not start=now) ---
+        d12 = os.path.join(tmp, "f12"); g12 = os.path.join(d12, "gc")
+        sp12 = write_stats(d12, rows2)
+        gd12 = write_gc(g12, [snap(0, 12000, 1000000, 13000, 1001000)])
+        with open(os.path.join(g12, "dump_0.json"), "w", encoding="utf-8") as f:
+            json.dump(marker(0, 1100000, None, 1100000, True, "driver_timeout"), f)
+        r12 = process(sp12, gd12, g12, os.path.join(g12, "absent.ndjson"), 10)
+        gg12 = r12["guards"][0]
+        check("driver-timeout-marker-fallback-snapshot+120s",
+              gg12["dump_missing"] is True and gg12["reason"] == "driver_timeout"
+              and gg12["effective_dump_end_uptime_ms"] == 132000
+              and gg12["guard_end_uptime_ms"] == 152000,
+              str(gg12))
+
+        # --- F13: bad marker schema / missing sentinel fail-closed ---
+        d13 = os.path.join(tmp, "f13"); g13 = os.path.join(d13, "gc")
+        sp13 = write_stats(d13, rows2)
+        gd13 = write_gc(g13, [snap(0, 12000, 1000000, 13000, 1001000)])
+        with open(os.path.join(g13, "dump_0.json"), "w", encoding="utf-8") as f:
+            json.dump(marker(0, 993000, 993000, None, False, "", schema="bogus/1"), f)
+        r13 = process(sp13, gd13, g13, os.path.join(g13, "absent.ndjson"), 10)
+        os.remove(os.path.join(g13, "gc_ready_0.json"))
+        with open(os.path.join(g13, "dump_0.json"), "w", encoding="utf-8") as f:
+            json.dump(marker(0, 993000, 993000, None, False, ""), f)
+        r13b = process(sp13, gd13, g13, os.path.join(g13, "absent.ndjson"), 10)
+        check("bad-marker-schema-and-missing-sentinel-fail-closed",
+              r13["verdict"] == "fail" and any("bad schema" in e for e in r13["errors"])
+              and r13b["verdict"] == "fail" and any("missing sentinel" in e for e in r13b["errors"]),
+              "schema=%s sentinel=%s" % (r13["errors"], r13b["errors"]))
     finally:
         try:
             import shutil

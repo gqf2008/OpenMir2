@@ -262,9 +262,9 @@ namespace BotSrv
               .Append(",\"queue_dequeued\":").Append(qDeq)
               .Append(",\"queue_depth\":").Append(qDepth)
               .Append(",\"queue_peak\":").Append(Interlocked.Read(ref _queuePeak))
-              .Append(",\"recv_loops_active\":").Append(Math.Max(0, Interlocked.Read(ref _recvLoopsActive)))
+              .Append(",\"recv_loops_active\":").Append(tagLoopsSum)
               .Append(",\"recv_loops_peak\":").Append(Interlocked.Read(ref _recvLoopsPeak))
-              .Append(",\"recv_buf_bytes_active\":").Append(Math.Max(0, Interlocked.Read(ref _recvBufBytesActive)))
+              .Append(",\"recv_buf_bytes_active\":").Append(tagBufSum)
               .Append(",\"recv_buf_bytes_peak\":").Append(Interlocked.Read(ref _recvBufBytesPeak));
             for (int ti = 0; ti < RecvTags.Length; ti++)
             {

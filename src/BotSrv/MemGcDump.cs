@@ -370,6 +370,8 @@ namespace BotSrv
             string line = sb.ToString();
             var sentinel = new StringBuilder(256);
             sentinel.Append("{\"trigger_index\":").Append(triggerIndex)
+                .Append(",\"idx\":").Append(triggerIndex)
+                .Append(",\"trigger\":\"gc_done\"")
                 .Append(",\"at_ms\":").Append(atMs)
                 .Append(",\"snapshot_start_t_ms\":").Append(startWall)
                 .Append(",\"snapshot_start_uptime_ms\":").Append(startUptime)
