@@ -103,6 +103,26 @@ ROUTE_ADDR = "127.0.0.1"
 SELGATE_PORT = 17100
 GAMEGATE_PORT_MAP: dict[int, int] = {7200: 17200, 7201: 17201, 7202: 17202}
 GAMEGATE_PORTS_DEFAULT = "17200,17201,17202"
+GAMEGATE_BASE_DEFAULT = 17200
+GAMEGATE_COUNT_DEFAULT = 3
+
+
+def game_gate_ports_for(base: int = GAMEGATE_BASE_DEFAULT,
+                        count: int = GAMEGATE_COUNT_DEFAULT) -> list[int]:
+    return [int(base) + i for i in range(count)]
+
+
+def ports_by_role_for(base: int = GAMEGATE_BASE_DEFAULT) -> dict[str, list[int]]:
+    out = {k: list(v) for k, v in PORTS_BY_ROLE.items()}
+    out["game-gate"] = game_gate_ports_for(base)
+    return out
+
+
+def profile_desc_for(base: int = GAMEGATE_BASE_DEFAULT) -> dict[str, str]:
+    out = dict(PROFILE)
+    ports = game_gate_ports_for(base)
+    out["game-gate"] = "/".join(str(p) for p in ports) + "（GatePortN；保留 Count=3 间距）"
+    return out
 
 # 固定剖面（用于文档/`mapping` 子命令；实际改写值见 ROLE_SPECS）。
 PROFILE: dict[str, str] = {
@@ -153,7 +173,8 @@ class RoleSpec:
     edits: tuple[Edit, ...] = ()
     dynamic: str = ""  # "game-gate" 时按 Count 展开 ServerPortN/GatePortN
 
-    def planned_edits(self, data: bytes) -> tuple[Edit, ...]:
+    def planned_edits(self, data: bytes,
+                      game_gate_base: int = GAMEGATE_BASE_DEFAULT) -> tuple[Edit, ...]:
         if self.dynamic != "game-gate":
             return self.edits
         count = _read_count(data, "GameGate") or 1
@@ -166,7 +187,7 @@ class RoleSpec:
                 Edit(
                     "GameGate",
                     f"GatePort{n}",
-                    str(17200 + n - 1),
+                    str(int(game_gate_base) + n - 1),
                     (str(7200 + n - 1),),
                 )
             )
@@ -616,9 +637,15 @@ def _verify_addr_table(data: bytes, source: Path) -> None:
             raise ProfileError(f"{source}: gate 端口不是 {SELGATE_PORT}：{gates!r}")
 
 
-def rewrite_server_info(data: bytes, source: Path) -> tuple[bytes, dict[str, Any]]:
+def rewrite_server_info(data: bytes, source: Path,
+                        announce_base: int = GAMEGATE_BASE_DEFAULT
+                        ) -> tuple[bytes, dict[str, Any]]:
     """DBSrv/ServerInfo.txt：`角色网关IP 游戏网关IP 端口[,端口…]` 全部指向本机，
-    GameGate 端口按 7200/7201/7202 → 17200/17201/17202 平移。"""
+    GameGate 端口按 7200/7201/7202 → announce_base/announce_base+1/announce_base+2 平移。
+
+    RF-1：`announce_base` 是 profile 导出的**公告端口**（`server_info_game_gate` 若显式声明，
+    否则 `ports_by_role.game-gate[0]`）；字节保真：保留源文件的行结构与尾换行状态
+    （源 25B 无尾换行 `127.0.0.1 127.0.0.1 7200` → 25B 无尾换行 `... announced`）。"""
     out: list[bytes] = []
     routes = 0
     ports_all: list[int] = []
@@ -647,25 +674,29 @@ def rewrite_server_info(data: bytes, source: Path) -> tuple[bytes, dict[str, Any
                         f"{source}: ServerInfo 端口 {old_port} 不在剖面映射 "
                         f"{sorted(GAMEGATE_PORT_MAP)}（源文件已漂移）"
                     )
-                new_ports.append(str(GAMEGATE_PORT_MAP[old_port]))
-                ports_all.append(GAMEGATE_PORT_MAP[old_port])
+                new_port = int(announce_base) + (old_port - 7200)
+                new_ports.append(str(new_port))
+                ports_all.append(new_port)
+        # 保留前两列（源地址）；只改第三列端口（RF-1：保留前两列）
         out.append(
-            b" ".join([ROUTE_ADDR.encode(), ROUTE_ADDR.encode(), ",".join(new_ports).encode()])
+            b" ".join([toks[0], toks[1], ",".join(new_ports).encode()])
             + (b"\r" if had_cr else b"")
         )
         routes += 1
     if routes == 0:
-        out = [f"{ROUTE_ADDR} {ROUTE_ADDR} {GAMEGATE_PORTS_DEFAULT}".encode(), b""]
-        ports_all = [int(p) for p in GAMEGATE_PORTS_DEFAULT.split(",")]
+        default_ports = ",".join(str(int(announce_base) + i) for i in range(GAMEGATE_COUNT_DEFAULT))
+        out = [f"{ROUTE_ADDR} {ROUTE_ADDR} {default_ports}".encode()]
+        ports_all = [int(p) for p in default_ports.split(",")]
         routes = 1
     new_data = b"\n".join(out)
-    _verify_server_info(new_data, source)
+    _verify_server_info(new_data, source, announce_base)
     return new_data, {
         "file": "DBSrv/ServerInfo.txt",
         "source": str(source),
         "routes": routes,
         "selgate": ROUTE_ADDR,
         "gamegate_ports": sorted(set(ports_all)),
+        "announce_base": int(announce_base),
         "generated": routes == 1 and not data.strip(),
     }
 
@@ -684,16 +715,19 @@ def _parse_server_info(data: bytes, source: Path) -> list[list[bytes]]:
     return routes
 
 
-def _verify_server_info(data: bytes, source: Path) -> None:
+def _verify_server_info(data: bytes, source: Path,
+                        announce_port: int = GAMEGATE_BASE_DEFAULT) -> None:
     routes = _parse_server_info(data, source)
     if not routes:
         raise ProfileError(f"{source}: ServerInfo 无路由")
+    want = str(int(announce_port)).encode()
     for toks in routes:
         if toks[0] != ROUTE_ADDR.encode() or toks[1] != ROUTE_ADDR.encode():
             raise ProfileError(f"{source}: ServerInfo IP 未指向 {ROUTE_ADDR}: {toks[:2]!r}")
         ports = [p for tok in toks[2:] for p in tok.split(b",")]
-        if b"17200" not in ports:
-            raise ProfileError(f"{source}: ServerInfo 未路由到 GameGate 17200：{ports!r}")
+        if want not in ports:
+            raise ProfileError(
+                f"{source}: ServerInfo 未路由到公告 GameGate 端口 {int(announce_port)}：{ports!r}")
 
 
 def rewrite_ip_whitelist(data: bytes, source: Path) -> tuple[bytes, dict[str, Any]]:
@@ -790,6 +824,7 @@ def generate_confs(
     overrides: dict[str, Path],
     what_if: bool = False,
     db_mode: str = "test",
+    game_gate_base: int = GAMEGATE_BASE_DEFAULT,
 ) -> dict[str, Any]:
     if db_mode not in ("test", "prod"):
         raise ProfileError(f"未知 --db-mode：{db_mode}")
@@ -799,7 +834,7 @@ def generate_confs(
     for spec in ROLE_SPECS:
         source = resolve_source(spec, repo_root, mir_root, overrides)
         data = source.read_bytes()
-        edits = spec.planned_edits(data)
+        edits = spec.planned_edits(data, game_gate_base)
         if what_if:
             changed: list[dict[str, Any]] = []
             for edit in edits:
@@ -918,7 +953,8 @@ def copy_role_trees(
 
 
 def deploy_routes(
-    mir_root: Path, deploy_root: Path, what_if: bool
+    mir_root: Path, deploy_root: Path, what_if: bool,
+    announce_port: int = GAMEGATE_BASE_DEFAULT,
 ) -> dict[str, Any]:
     db_src = mir_root / "DBServer"
     lg_src = mir_root / "LoginSrv"
@@ -936,7 +972,7 @@ def deploy_routes(
 
     info_src = read_opt(db_src / "ServerInfo.txt")
     info_new, info_info = rewrite_server_info(
-        info_src or b"", db_src / "ServerInfo.txt"
+        info_src or b"", db_src / "ServerInfo.txt", announce_port
     )
     db_addr_src = read_opt(db_src / "AddrTable.txt")
     db_addr_new, db_addr_info = rewrite_ip_whitelist(
@@ -964,7 +1000,7 @@ def deploy_routes(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(payload)
 
-    verify = verify_deploy_routes(files)
+    verify = verify_deploy_routes(files, announce_port)
     return {
         "files": {rel: str(deploy_root / rel) for rel in files},
         "addr_table": addr_info,
@@ -976,14 +1012,15 @@ def deploy_routes(
     }
 
 
-def verify_deploy_routes(files: dict[str, bytes]) -> dict[str, Any]:
-    """端到端断言：客户端登录 17000 → 选服 17100 → 游戏 17200。"""
+def verify_deploy_routes(files: dict[str, bytes],
+                         announce_port: int = GAMEGATE_BASE_DEFAULT) -> dict[str, Any]:
+    """端到端断言：客户端登录 17000 → 选服 17100 → 游戏 <公告端口>（RF-1 profile 导出）。"""
     addr = files["LoginSrv/AddrTable.txt"]
     info = files["DBSrv/ServerInfo.txt"]
     db_addr = files["DBSrv/AddrTable.txt"]
     server_addr = files["LoginSrv/ServerAddr.txt"]
     _verify_addr_table(addr, Path("LoginSrv/AddrTable.txt"))
-    _verify_server_info(info, Path("DBSrv/ServerInfo.txt"))
+    _verify_server_info(info, Path("DBSrv/ServerInfo.txt"), announce_port)
     for name, payload in (
         ("DBSrv/AddrTable.txt", db_addr),
         ("LoginSrv/ServerAddr.txt", server_addr),
@@ -998,11 +1035,42 @@ def verify_deploy_routes(files: dict[str, bytes]) -> dict[str, Any]:
     return {
         "client_login": f"{ROUTE_ADDR}:17000",
         "selgate": f"{ROUTE_ADDR}:{SELGATE_PORT}",
-        "gamegate": f"{ROUTE_ADDR}:17200",
+        "gamegate": f"{ROUTE_ADDR}:{int(announce_port)}",
+        "announce_port": int(announce_port),
         "db_whitelist": ROUTE_ADDR,
         "ids_whitelist": ROUTE_ADDR,
         "ok": True,
     }
+
+
+def _run_gate_ports_from_conf(data: bytes) -> list[int]:
+    """从 RunGate/config.conf 读出 `[GameGate] GatePort1..Count`（校验 GatePort1 与剖面一致）。"""
+    out: list[int] = []
+    section = ""
+    found: dict[str, str] = {}
+    for line in _lines(data):
+        body, _ = _body(line)
+        name = _section_key(body)
+        if name is not None:
+            section = name
+            continue
+        kv = _kv(body)
+        if kv is None or section.lower() != "gamegate":
+            continue
+        key, _prefix, token, _suffix = kv
+        found[key.lower()] = token.decode("latin-1")
+    try:
+        count = int(found.get("count", "0"))
+    except ValueError:
+        count = 0
+    if count <= 0:
+        count = 1
+    for n in range(1, count + 1):
+        raw = found.get(f"gateport{n}")
+        if raw is None:
+            raise ProfileError(f"RunGate/config.conf 缺 [GameGate] GatePort{n}")
+        out.append(int(raw))
+    return out
 
 
 def deploy_stack(
@@ -1013,19 +1081,43 @@ def deploy_stack(
     db_mode: str,
     force: bool,
     what_if: bool,
+    game_gate_base: int = GAMEGATE_BASE_DEFAULT,
+    announce_port: int = None,
 ) -> dict[str, Any]:
+    announce = int(game_gate_base if announce_port is None else announce_port)
     copy_info = copy_role_trees(mir_root, deploy_root, force=force, what_if=what_if)
     confs = generate_confs(
-        deploy_root, repo_root, mir_root, overrides, what_if=what_if, db_mode=db_mode
+        deploy_root, repo_root, mir_root, overrides, what_if=what_if, db_mode=db_mode,
+        game_gate_base=game_gate_base,
     )
-    routes = deploy_routes(mir_root, deploy_root, what_if=what_if)
+    routes = deploy_routes(mir_root, deploy_root, what_if=what_if, announce_port=announce)
+    gate_check: dict[str, Any] = {
+        "listen_port": int(game_gate_base),
+        "announced_port": announce,
+        "declared_divergence": announce != int(game_gate_base),
+    }
     if not what_if:
         reread = {
             rel: (deploy_root / rel).read_bytes()
             for rel in routes["files"]
         }
-        routes["verify_after_write"] = verify_deploy_routes(reread)
-    return {"copy": copy_info, "confs": confs, "routes": routes}
+        routes["verify_after_write"] = verify_deploy_routes(reread, announce)
+        rg_ports = _run_gate_ports_from_conf(
+            (deploy_root / "RunGate" / "config.conf").read_bytes())
+        gate_check["run_gate_ports"] = rg_ports
+        ok = bool(rg_ports) and rg_ports[0] == int(game_gate_base)
+        gate_check["run_gate_port1_ok"] = ok
+        if not ok:
+            raise ProfileError(
+                f"RunGate/config.conf GatePort1={rg_ports[:1]!r} != profile game-gate[0]={game_gate_base}")
+        # ServerInfo 第三列必须 == 公告端口（profile 导出）
+        si_routes = _parse_server_info(reread["DBSrv/ServerInfo.txt"],
+                                       Path("DBSrv/ServerInfo.txt"))
+        si_ports = [p for tok in si_routes[0][2:] for p in tok.split(b",")]
+        if str(announce).encode() not in si_ports:
+            raise ProfileError(
+                f"DBSrv/ServerInfo.txt 未写出公告端口 {announce}：{si_ports!r}")
+    return {"copy": copy_info, "confs": confs, "routes": routes, "gate_check": gate_check}
 
 
 # ---------------------------------------------------------------------------
@@ -1212,6 +1304,14 @@ def cmd_generate(args: argparse.Namespace) -> int:
         raise ProfileError("请给 --out-dir（覆盖层）或 --deploy DIR（完整部署根）")
     out_dir = deploy_dir or Path(args.out_dir)
 
+    game_gate_base = int(getattr(args, "game_gate_port", GAMEGATE_BASE_DEFAULT))
+    announce_arg = getattr(args, "announce_game_gate_port", None)
+    announce_port = int(game_gate_base if announce_arg is None else announce_arg)
+    for label, val in (("--game-gate-port", game_gate_base),
+                       ("--announce-game-gate-port", announce_port)):
+        if not (1 <= val <= 65535):
+            raise ProfileError(f"{label} 非法（需 1..65535）：{val}")
+
     deploy_info: dict[str, Any] | None = None
     if deploy_dir is not None:
         deploy_info = deploy_stack(
@@ -1222,6 +1322,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
             db_mode=args.db_mode,
             force=args.force,
             what_if=args.what_if,
+            game_gate_base=game_gate_base,
+            announce_port=announce_port,
         )
         result = deploy_info["confs"]
         _print_mapping(result)
@@ -1235,6 +1337,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         result = generate_confs(
             out_dir, repo_root, mir_root, overrides,
             what_if=args.what_if, db_mode=args.db_mode,
+            game_gate_base=game_gate_base,
         )
         _print_mapping(result)
         print(
@@ -1263,6 +1366,11 @@ def cmd_generate(args: argparse.Namespace) -> int:
                 f"decrypt_addr={v['decrypted_addr']} param_len={v['param_len']} OK"
             )
 
+    profile_ports = ports_by_role_for(game_gate_base)
+    if deploy_info is not None and not args.what_if:
+        rg_ports = deploy_info.get("gate_check", {}).get("run_gate_ports")
+        if rg_ports:
+            profile_ports["game-gate"] = [int(p) for p in rg_ports]
     manifest = {
         "profile": "alt-port-15xxx-17xxx",
         "mode": "deploy" if deploy_dir is not None else "overlay",
@@ -1270,8 +1378,12 @@ def cmd_generate(args: argparse.Namespace) -> int:
         "repo_root": str(repo_root),
         "out_dir": str(out_dir),
         "db_mode": args.db_mode,
-        "port_profile": PROFILE,
-        "ports_by_role": PORTS_BY_ROLE,
+        "port_profile": profile_desc_for(game_gate_base),
+        "ports_by_role": profile_ports,
+        # RF-1：公告端口显式声明（int）；缺省=ports_by_role.game-gate[0]。与监听不同时
+        # 构成显式 declared_divergence（conformance 登记偏差见 docs/conformance-rust-root-serverinfo-announce-20261214.md）。
+        "server_info_game_gate": announce_port,
+        "server_info_declared_divergence": announce_port != game_gate_base,
         "db_targets": result["db_targets"],
         "outputs": result["outputs"],
         "port_map": result["port_map"],
@@ -1469,6 +1581,21 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sync_serverinfo(args: argparse.Namespace) -> int:
+    import server_info_gate as sig  # noqa: E402  同目录工具（单一口径）
+    info = sig.sync_root(args.root, args.profile or None, what_if=args.what_if)
+    print(sig.format_line(info))
+    if not info.get("ok"):
+        print("RED: " + str(info.get("detail", "unknown")), file=sys.stderr)
+    if args.json:
+        import json as _json
+        out = Path(args.json)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(_json.dumps(info, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                       encoding="utf-8", newline="\n")
+    return 0 if info.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="备用端口剖面：生成六份影子 conf（15xxx/17xxx）+ 可选整套部署根 + 客户端启动命令"
@@ -1506,6 +1633,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="test=连接串改到 mir2_test_*（默认，窗口用）；prod=保留源连接串",
     )
     p_gen.add_argument(
+        "--game-gate-port", type=int, default=GAMEGATE_BASE_DEFAULT,
+        help="GameGate 监听基端口（RunGate GatePort1；7200.. 映射到 base..；默认 17200）",
+    )
+    p_gen.add_argument(
+        "--announce-game-gate-port", type=int, default=None,
+        help="ServerInfo 公告端口（profile server_info_game_gate；缺省=--game-gate-port）",
+    )
+    p_gen.add_argument(
         "-ClientRunDir", "--client-run-dir", default="",
         help="客户端目录；只写 run-release-alt.cmd（只读源写后哈希断言）",
     )
@@ -1528,6 +1663,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_st = sub.add_parser("selftest", help="roundtrip + 部署/路由/连接串/客户端离线自检")
     common(p_st)
     p_st.set_defaults(func=cmd_selftest)
+
+    p_sync = sub.add_parser(
+        "sync-serverinfo",
+        help="RF-1：按 root/alt-port-profile.json 导出的公告端口同步 DBSrv/ServerInfo.txt（原子写）",
+    )
+    p_sync.add_argument("--root", required=True, help="含 alt-port-profile.json 与 DBSrv/ServerInfo.txt 的根")
+    p_sync.add_argument("--profile", default="", help="profile 路径（缺省 <root>/alt-port-profile.json）")
+    p_sync.add_argument("-WhatIf", "--what-if", dest="what_if", action="store_true")
+    p_sync.add_argument("--json", default="", help="结果 JSON 输出路径")
+    p_sync.set_defaults(func=cmd_sync_serverinfo)
 
     return parser
 

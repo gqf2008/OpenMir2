@@ -271,6 +271,35 @@ if ($null -ne $Ports) {
   $portsSource = 'commandline:-Ports'
 }
 
+# ---- RF-1：端口剖面 ↔ DBSrv/ServerInfo.txt 公告端口硬门（起栈/WhatIf 前；fail-closed 退出 2）。----
+# 单一口径在 tools/window/server_info_gate.py：监听=ports_by_role.game-gate[0]；公告=
+# profile.server_info_game_gate（显式 int）否则回退监听；ServerInfo 第三列 != 公告 ⇒ RED。
+# 未给 -PortsProfile 但 $Root/alt-port-profile.json 存在时也自动启用（禁止手改私有根）。
+$effectivePortsProfile = $PortsProfile
+if ([string]::IsNullOrWhiteSpace($effectivePortsProfile)) {
+  $autoProfile = Join-Path $Root 'alt-port-profile.json'
+  if (Test-Path -LiteralPath $autoProfile -PathType Leaf) { $effectivePortsProfile = $autoProfile }
+}
+if (-not [string]::IsNullOrWhiteSpace($effectivePortsProfile)) {
+  $gateRepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+  $gatePy = Join-Path $gateRepoRoot 'tools\window\server_info_gate.py'
+  if (-not (Test-Path -LiteralPath $gatePy -PathType Leaf)) {
+    Write-Output ("RED: 缺 RF-1 ServerInfo 门脚本：{0}" -f $gatePy)
+    exit 2
+  }
+  $gatePython = Get-Command python -ErrorAction SilentlyContinue
+  if (-not $gatePython) {
+    Write-Output 'RED: RF-1 ServerInfo 公告端口门需要 python（PATH 上找不到）'
+    exit 2
+  }
+  & $gatePython.Source -I -B $gatePy --check --root $Root --profile $effectivePortsProfile
+  $gateRc = $LASTEXITCODE
+  if ($gateRc -ne 0) {
+    Write-Output ("RED: RF-1 ServerInfo 公告端口门失败 rc={0}（profile={1} root={2}；门原文见上）" -f $gateRc, $effectivePortsProfile, $Root)
+    exit 2
+  }
+}
+
 # ---- 名字模板占位符语义（卡 openmir2-launcher-name-format）：只认字面 dotnet / delphi。----
 # 引擎的开关规则是「环境变量恰等于 delphi 才启用」（大小写敏感、不 trim）；这里同口径，非法值不猜。
 $NameTemplateFormatKey = 'MIR2_NAME_TEMPLATE_FORMAT'

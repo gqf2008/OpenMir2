@@ -94,6 +94,34 @@ if ($Stop) {
   exit 0
 }
 
+# ---- RF-1：C# 根 alt-port-profile.json ↔ DBSrv/ServerInfo.txt 公告端口硬门（起栈/Plan 前）。----
+# 单一口径 tools/window/server_info_gate.py；缺 profile / 公告端口不符 ⇒ RED exit 1（fail-closed，
+# 不起任何进程）。conformance rust/csharp 口径同一函数；公告≠监听须 profile 显式
+# server_info_game_gate 声明（登记见 docs/conformance-rust-root-serverinfo-announce-20261214.md）。
+$gateProfile = Join-Path $Root 'alt-port-profile.json'
+$gatePy = Join-Path $Repo 'tools\window\server_info_gate.py'
+if (-not (Test-Path -LiteralPath $gatePy -PathType Leaf)) {
+  Write-Output ("RED: 缺 RF-1 ServerInfo 门脚本：{0}" -f $gatePy)
+  exit 1
+}
+$gatePython = Get-Command python -ErrorAction SilentlyContinue
+if (-not $gatePython) {
+  Write-Output 'RED: RF-1 ServerInfo 公告端口门需要 python（PATH 上找不到）'
+  exit 1
+}
+if (-not (Test-Path -LiteralPath $gateProfile -PathType Leaf)) {
+  Write-Output ("RED: RF-1 缺 profile：{0}（无法核对 ServerInfo 公告端口；fail-closed）" -f $gateProfile)
+  Log-Step 'RED serverinfo_gate missing profile'
+  exit 1
+}
+& $gatePython.Source -I -B $gatePy --check --root $Root --profile $gateProfile
+$gateRc = $LASTEXITCODE
+if ($gateRc -ne 0) {
+  Write-Output ("RED: RF-1 ServerInfo 公告端口门失败 rc={0}（profile={1} root={2}；门原文见上）" -f $gateRc, $gateProfile, $Root)
+  Log-Step ('RED serverinfo_gate rc=' + $gateRc)
+  exit 1
+}
+
 # RNG 口径：显式 -RngLog > 环境 MIR2_RNG_LOG > 不落流水（不部署钩子、不注种子）。
 $rngLogText = if (-not [string]::IsNullOrWhiteSpace($RngLog)) { $RngLog.Trim() }
               elseif (-not [string]::IsNullOrWhiteSpace($env:MIR2_RNG_LOG)) { $env:MIR2_RNG_LOG.Trim() }
