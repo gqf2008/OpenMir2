@@ -372,3 +372,4 @@
 | T-339 | openmir2-world-removeat-tstar-fix-impl | 2026-12-09T05:23:39Z | 在用 |
 | T-340 | openmir2-dbsrv-fetch-promotion-throughput | 2026-12-09T13:39:08Z | 在用 |
 | T-341 | openmir2-worldserver-loadplaylist-null-slot-reclaim | 2026-12-09T16:26:06Z | 在用 |
+| T-342 | openmir2-fetch-giveup-capacity | 2026-12-15T01:15:35Z | 在用 |
