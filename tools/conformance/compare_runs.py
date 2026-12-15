@@ -260,6 +260,8 @@ class RuleSet(object):
         # 「随机分支成对帧」规则（卡 openmir2-rules-random-idle-frames；见 _parse_random_branch_pairs）
         self.random_branch_pairs = None
         self.db = {}
+        # D-13 12B 族白名单（rules.json 顶层 `npc_d13_family`；缺键/未批 ⇒ None = 旧行为）
+        self.npc_d13_family = None
         self.pending_review = []
 
         self._parse_global(data.get("global") or [])
@@ -267,6 +269,7 @@ class RuleSet(object):
         self.random_branch_pairs = self._parse_random_branch_pairs(
             data.get("random_branch_pairs"))
         self._parse_db(data.get("db") or {})
+        self.npc_d13_family = self._parse_npc_d13_family(data.get("npc_d13_family"))
         self.pending_review = sorted(set(self.pending_review))
 
     # -- 解析/校验 --
@@ -421,6 +424,107 @@ class RuleSet(object):
         if str(rule["approved_by"]).upper().startswith("PENDING"):
             self.pending_review.append(where)
         return out
+
+    NPC_D13_CLASSES = ("GuildOfficial", "Merchant")
+
+    def _parse_npc_d13_family(self, rule):
+        """D-13 12B 族白名单（rules 顶层 `npc_d13_family`；R2 设计）。
+
+        **fail-closed**：缺键 / `status != APPROVED` / `decision` 非 40-hex ⇒ 返回 None（旧行为
+        逐字节不变）。块内经 APPROVED 的条目才生效；坐标条目各自 `status` 非 APPROVED ⇒ 该条不生效。
+        """
+        if rule is None:
+            return None
+        if not isinstance(rule, dict):
+            raise InputError("npc_d13_family 必须是对象")
+        if str(rule.get("status") or "").strip().upper() != "APPROVED":
+            return None
+        dec_raw = str(rule.get("decision") or "").strip()
+        if not valid_decision_oid(dec_raw):
+            return None
+        decision = dec_raw.split("decision=", 1)[-1].strip()
+        for key in ("approved_by", "tier"):
+            v = rule.get(key)
+            if not isinstance(v, str) or not v.strip():
+                raise InputError("npc_d13_family 缺 %s" % key)
+        if rule.get("tier") not in TIERS:
+            raise InputError("npc_d13_family 的 tier 非法：%r" % (rule.get("tier"),))
+        ident = rule.get("ident", 14)
+        body_len = rule.get("body_len", 0)
+        smin = rule.get("series_min", 0)
+        smax = rule.get("series_max", 7)
+        for nm, v in (("ident", ident), ("body_len", body_len),
+                      ("series_min", smin), ("series_max", smax)):
+            if not is_int(v) or v < 0:
+                raise InputError("npc_d13_family.%s 必须是非负整数（实际 %r）" % (nm, v))
+        if smin > smax:
+            raise InputError("npc_d13_family.series_min > series_max")
+        if rule.get("require_named_appearance") is not True:
+            raise InputError("npc_d13_family.require_named_appearance 必须为 true（身份锚不可关）")
+        maxn = rule.get("max_family_per_side")
+        if not is_int(maxn) or maxn < 1:
+            raise InputError("npc_d13_family.max_family_per_side 必设且 >= 1（实际 %r）" % (maxn,))
+        if str(rule.get("rng_corroboration") or "") != "when_present":
+            raise InputError("npc_d13_family.rng_corroboration 必须是 when_present")
+        coords_raw = rule.get("npc_coords")
+        if not isinstance(coords_raw, list):
+            raise InputError("npc_d13_family.npc_coords 必须是数组")
+        coords = []
+        for i, e in enumerate(coords_raw):
+            where = "npc_d13_family.npc_coords[%d]" % i
+            if not isinstance(e, dict):
+                raise InputError("%s 必须是对象" % where)
+            if str(e.get("status") or "").strip().upper() != "APPROVED":
+                continue  # 未批条目（如 PENDING 候选）不生效
+            mp = e.get("map")
+            x, y = e.get("x"), e.get("y")
+            cls = e.get("class")
+            sha = str(e.get("appearance_body_sha256") or "").strip().lower()
+            if not isinstance(mp, str) or not mp.strip():
+                raise InputError("%s.map 必须是非空字符串" % where)
+            if not is_int(x) or not is_int(y) or x < 0 or y < 0:
+                raise InputError("%s 的 x/y 必须是非负整数" % where)
+            if cls not in self.NPC_D13_CLASSES:
+                raise InputError("%s.class 只允许 %s（实际 %r）"
+                                 % (where, "/".join(self.NPC_D13_CLASSES), cls))
+            if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                raise InputError("%s.appearance_body_sha256 必须是 64 位 hex" % where)
+            for k in ("source_file", "source_sha256"):
+                if not isinstance(e.get(k), str) or not e[k].strip():
+                    raise InputError("%s 缺 %s" % (where, k))
+            if not is_int(e.get("source_line")) or e["source_line"] < 1:
+                raise InputError("%s.source_line 必须是正整数" % where)
+            coords.append({"map": mp.strip(), "x": x, "y": y, "class": cls,
+                           "appearance_body_sha256": sha,
+                           "source_file": e["source_file"],
+                           "source_sha256": e["source_sha256"].strip().lower(),
+                           "source_line": e["source_line"], "status": "APPROVED"})
+        sites_raw = rule.get("_rng_sites")
+        if not isinstance(sites_raw, dict):
+            raise InputError("npc_d13_family._rng_sites 必须是对象（csharp/rust 两侧都要写）")
+        rng_sites = {}
+        for side in ("csharp", "rust"):
+            lst = sites_raw.get(side)
+            if not isinstance(lst, list) or not lst:
+                raise InputError("npc_d13_family._rng_sites.%s 必须是非空数组" % side)
+            norm = []
+            for j, st in enumerate(lst):
+                wh = "npc_d13_family._rng_sites.%s[%d]" % (side, j)
+                if not isinstance(st, dict):
+                    raise InputError("%s 必须是对象" % wh)
+                if not isinstance(st.get("site"), str) or not st["site"].strip():
+                    raise InputError("%s.site 必须是非空字符串" % wh)
+                if not is_int(st.get("max")) or not is_int(st.get("result")):
+                    raise InputError("%s 的 max/result 必须是整数" % wh)
+                norm.append({"site": st["site"].strip(), "max": st["max"],
+                             "result": st["result"]})
+            rng_sites[side] = norm
+        return {"ident": ident, "body_len": body_len, "series_min": smin, "series_max": smax,
+                "max_family_per_side": maxn, "npc_coords": coords, "rng_sites": rng_sites,
+                "decision": decision, "approved_by": rule["approved_by"],
+                "tier": rule["tier"],
+                "deterministic_scope": rule.get("deterministic_scope"),
+                "require_named_appearance": True}
 
     def _parse_db(self, db):
         if not isinstance(db, dict):
@@ -1829,6 +1933,241 @@ def ignore_rule_census(counts, shapes, rules):
     return rows
 
 
+# ---------------------------------------------------------------------------
+# D-13 12B 族白名单（rules 顶层 `npc_d13_family`；R2 设计）
+# ---------------------------------------------------------------------------
+def _npc_d13_norm_site(site):
+    """rng-stream 站点串归一（Rust 侧落盘是 Windows 反斜杠；rules 可能写 / 或 \\）。"""
+    return str(site or "").replace("\\", "/").strip()
+
+
+def _npc_d13_load_card_window(dirpath):
+    """从侧目录或其父目录找 `card-window.json`（compare 输入是 <out>/csharp|<out>/rust）。"""
+    for pth in (os.path.join(dirpath, "card-window.json"),
+                os.path.join(os.path.dirname(dirpath), "card-window.json")):
+        if os.path.isfile(pth):
+            try:
+                with open(pth, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                return None
+            return data if isinstance(data, dict) else None
+    return None
+
+
+def resolve_npc_d13_scene_map(o_stream, r_stream):
+    """当前场景地图：`card-window.json` 的 `placement.declared.map`，退化取
+    `placement.sides.<arm>.after.map`；**所有可见 map（declared + 两臂 after）必须一致且仅单图**，
+    否则返回 None（族不启用）。"""
+    maps = set()
+    for stream, arm in ((o_stream, "csharp"), (r_stream, "rust")):
+        cw = _npc_d13_load_card_window(stream.dirpath)
+        if not isinstance(cw, dict):
+            continue
+        pl = cw.get("placement")
+        if not isinstance(pl, dict):
+            continue
+        decl = pl.get("declared")
+        if isinstance(decl, dict):
+            m = decl.get("map")
+            if isinstance(m, str) and m.strip():
+                maps.add(m.strip())
+        sides = pl.get("sides")
+        if isinstance(sides, dict):
+            keys = ("csharp", "oracle") if arm == "csharp" else ("rust",)
+            for k in keys:
+                sd = sides.get(k)
+                if not isinstance(sd, dict):
+                    continue
+                af = sd.get("after")
+                if isinstance(af, dict):
+                    m = af.get("map")
+                    if isinstance(m, str) and m.strip():
+                        maps.add(m.strip())
+    if len(maps) != 1:
+        return None
+    return next(iter(maps))
+
+
+def _npc_d13_body_len(fr):
+    b = fr.get("body")
+    if b is not None:
+        return len(b)
+    raw = fr.get("raw")
+    if isinstance(raw, dict) and is_int(raw.get("body_len")):
+        return raw.get("body_len")
+    return None
+
+
+def _npc_d13_body_sha(fr):
+    b = fr.get("body")
+    if b is not None:
+        return sha256_bytes(b)
+    s = fr.get("body_sha256")
+    return s.lower() if isinstance(s, str) and s else None
+
+
+def _npc_d13_anchors(kept_frames):
+    """kept 流中的带名出现帧锚：ident10、body_len>11（同 recog/param/tag 键）。"""
+    out = {}
+    for fr in kept_frames:
+        if fr.get("ident") != 10:
+            continue
+        bl = _npc_d13_body_len(fr)
+        if bl is None or bl <= 11:
+            continue
+        sha = _npc_d13_body_sha(fr)
+        if not sha:
+            continue
+        key = (fr.get("recog"), fr.get("param"), fr.get("tag"))
+        out.setdefault(key, []).append({"seq": fr.get("seq"), "body_len": bl,
+                                        "body_sha256": sha})
+    return out
+
+
+def _npc_d13_rng_hit_draws(side_dir, side, rng_sites):
+    """读该侧 rng-stream：缺文件 ⇒ None；有 ⇒ 命中支抽数（site 归一 + max/result 相等）。"""
+    draws = _side_rng_draws(side_dir)
+    if draws is None:
+        return None
+    want = rng_sites.get("csharp" if side == "oracle" else "rust") or []
+    norm_want = {(_npc_d13_norm_site(x["site"]), str(x["max"]), str(x["result"])) for x in want}
+    n = 0
+    for canon, mx, res in draws:
+        if (_npc_d13_norm_site(canon), str(mx), str(res)) in norm_want:
+            n += 1
+    return n
+
+
+def npc_d13_family_filter(family, scene_map, o_stream, r_stream, o_kept, r_kept,
+                          ignore_frames, ignore_counts, ignore_shapes):
+    """按 R2 从两臂 ignore 帧（ident14）中提取族帧；就地修改 ignore_*/counts/shapes。
+
+    返回 `(summary, undecidable, whitelisted)`。族帧从 ignore census 之前剔除，余下非族 14
+    仍走原 ignore census / T-270 路径。先族后 T-270；缺锚/异图/rng 矛盾 fail-closed。
+    """
+    undecidable = []
+    whitelisted = []
+    ident = family["ident"]
+    coords_by_xy = {}
+    for e in family["npc_coords"]:
+        if e["map"] != scene_map:
+            continue
+        coords_by_xy.setdefault((e["x"], e["y"]), e)
+    summary = {"enabled": True, "scene_map": scene_map,
+               "decision": family["decision"], "tier": family["tier"],
+               "approved_by": family["approved_by"],
+               "max_family_per_side": family["max_family_per_side"],
+               "sides": {}, "frames": []}
+    for side, stream, kept in (("oracle", o_stream, o_kept), ("rust", r_stream, r_kept)):
+        anchors = _npc_d13_anchors(kept)
+        hits = _npc_d13_rng_hit_draws(stream.dirpath, side, family["rng_sites"])
+        rng_state = "absent" if hits is None else "present"
+        deterministic = 0
+        matched = []
+        for fr in ignore_frames.get(side, []):
+            if fr.get("ident") != ident:
+                continue
+            bl = _npc_d13_body_len(fr)
+            sha = _npc_d13_body_sha(fr)
+            if bl is not None:
+                if bl != family["body_len"]:
+                    continue
+            elif sha != EMPTY_BODY_SHA256:
+                continue
+            ser = fr.get("series")
+            if not is_int(ser) or ser < family["series_min"] or ser > family["series_max"]:
+                continue
+            x, y = fr.get("param"), fr.get("tag")
+            if not is_int(x) or not is_int(y):
+                continue
+            entry = coords_by_xy.get((x, y))
+            if entry is None:
+                continue
+            anchor = None
+            for a in anchors.get((fr.get("recog"), x, y), []):
+                if a["body_len"] > 11 and a["body_sha256"] == entry["appearance_body_sha256"]:
+                    anchor = a
+                    break
+            if anchor is None:
+                continue
+            matched.append((fr, entry, anchor))
+        count = len(matched)
+        maxn = family["max_family_per_side"]
+        if count > maxn:
+            undecidable.append({
+                "source": "frame", "kind": "npc_d13_family_max_exceeded", "side": side,
+                "ident": ident, "count": count, "max_family_per_side": maxn,
+                "detail": "npc_d13_family 每侧族帧 %d 超过规则上限 max_family_per_side=%d"
+                          " ⇒ 判不了（fail-closed）" % (count, maxn)})
+        if rng_state == "absent":
+            corr = "absent"
+            rng_backed = "unknown"
+        elif count <= hits + deterministic:
+            corr = "true"
+            rng_backed = True
+        else:
+            corr = "contradicted"
+            rng_backed = False
+            undecidable.append({
+                "source": "frame", "kind": "npc_d13_family_rng_contradiction", "side": side,
+                "ident": ident, "family_frames": count, "rng_hit_draws": hits,
+                "deterministic_declared": deterministic,
+                "detail": "npc_d13_family 族帧 %d > 该侧 rng 命中支抽数 %d + deterministic %d"
+                          " ⇒ rng 矛盾，判不了（fail-closed）"
+                          % (count, hits, deterministic)})
+        hist = {}
+        for fr, _entry, _anchor in matched:
+            shape = _ignore_shape_key(fr)
+            hist[shape] = hist.get(shape, 0) + 1
+        if count:
+            removed_ids = {id(fr) for fr, _e, _a in matched}
+            ignore_frames[side] = [fr for fr in ignore_frames.get(side, [])
+                                   if id(fr) not in removed_ids]
+            buckets = ignore_shapes.get(side, {}).get(ident) or {}
+            for fr, entry, anchor in matched:
+                left = ignore_counts.get(side, {}).get(ident, 0) - 1
+                if left > 0:
+                    ignore_counts[side][ident] = left
+                else:
+                    ignore_counts.get(side, {}).pop(ident, None)
+                shape = _ignore_shape_key(fr)
+                b = ignore_shapes.get(side, {}).get(ident)
+                if isinstance(b, dict) and shape in b:
+                    if b[shape] <= 1:
+                        b.pop(shape, None)
+                    else:
+                        b[shape] -= 1
+                if isinstance(b, dict) and not b:
+                    ignore_shapes.get(side, {}).pop(ident, None)
+                summary["frames"].append({
+                    "side": side, "seq": fr.get("seq"), "t_ms": fr.get("t_ms"),
+                    "recog": fr.get("recog"), "param": fr.get("param"),
+                    "tag": fr.get("tag"), "series": fr.get("series"),
+                    "body_len": _npc_d13_body_len(fr),
+                    "body_sha256": _npc_d13_body_sha(fr),
+                    "anchor": dict(anchor), "class": entry["class"],
+                    "appearance_body_sha256": entry["appearance_body_sha256"],
+                    "rng_backed": rng_backed})
+            whitelisted.append({
+                "source": "frame", "kind": "npc_d13_family", "ident": ident, "side": side,
+                "count": count, "shape_histogram": dict(sorted(hist.items())),
+                "scene_map": scene_map, "rng_corroborated": corr,
+                "rng_hit_draws": hits,
+                "reason": ("D-13 12B 族：ident14 空体/同图 MAP 坐标在冻结 NPC 表内/"
+                           "同名同坐标/recog 带名 ident10 锚体 sha 匹配（appearance_body_sha256）"
+                           " ⇒ 在 ignore census 之前按规则表白名单剔除（显式登记，非静默）"),
+                "tier": family["tier"], "approved_by": family["approved_by"],
+                "decision": family["decision"]})
+        summary["sides"][side] = {"family_frames": count,
+                                  "shape_histogram": dict(sorted(hist.items())),
+                                  "rng_stream": rng_state, "rng_hit_draws": hits,
+                                  "rng_corroborated": corr,
+                                  "deterministic_declared": deterministic,
+                                  "max_family_per_side": maxn}
+    return summary, undecidable, whitelisted
+
+
 def compare_streams(o_stream, r_stream, rules, cli_ignore_idents=frozenset()):
     diffs = []
     whitelisted = []
@@ -1866,6 +2205,18 @@ def compare_streams(o_stream, r_stream, rules, cli_ignore_idents=frozenset()):
 
     o_kept, o_ign, o_ign_cli = split("oracle", o_stream.frames)
     r_kept, r_ign, r_ign_cli = split("rust", r_stream.frames)
+
+    # D-13 12B 族白名单（规则 `npc_d13_family`；R2）：split() 后 / ignore census 前剔除族帧，
+    # 余下非族 14 仍走原 ignore census / T-270。缺键/未批 ⇒ None（旧行为逐字节不变）。
+    npc_d13_summary = None
+    if rules.npc_d13_family is not None:
+        _scene_map = resolve_npc_d13_scene_map(o_stream, r_stream)
+        if _scene_map:
+            npc_d13_summary, _npcd13_und, _npcd13_wl = npc_d13_family_filter(
+                rules.npc_d13_family, _scene_map, o_stream, r_stream, o_kept, r_kept,
+                ignore_frames, ignore_counts, ignore_shapes)
+            undecidable.extend(_npcd13_und)
+            whitelisted.extend(_npcd13_wl)
 
     # T-184：201 的位置不作全序对齐键。必须**先于随机对提取**摘出：若 201 落在
     # 无名 TURN(10)+FEATURECHANGED(41) 之间，晚摘会把随机对拆散，误报 block_align/次数差
@@ -2058,6 +2409,7 @@ def compare_streams(o_stream, r_stream, rules, cli_ignore_idents=frozenset()):
         "compared_frames": compared_frames,
         "masked_ranges": masked_ranges_note,
         "masked_order": masked_order,
+        "npc_d13_family": npc_d13_summary,
     }
 
 
@@ -2737,6 +3089,8 @@ def compare_main(args):
     report["masked_order"] = cmp["masked_order"]
     report["random_branch_pairs"] = cmp["random_branch_pairs"]
     report["movable_frames"] = cmp["movable_frames"]
+    if cmp.get("npc_d13_family") is not None:
+        report["frames"]["npc_d13_family"] = cmp["npc_d13_family"]
     undecidable.extend(cmp["undecidable"])
     for p in o_stream.problems + r_stream.problems:
         undecidable.append({"source": "input", **p})
@@ -3621,6 +3975,311 @@ _IDENT653_TEETH_NAMES = (
 )
 
 
+#: D-13 12B 族白名单（`npc_d13_family`）常驻牙的冻结名字清单（防牙静默消失）。
+_NPC_D13_TEETH_NAMES = (
+    "npc_d13 前提：rules.json 有 APPROVED+40hex decision 的 npc_d13_family 块",
+    "npc_d13 前提：冻结表含 0122 (29,32) GuildOfficial 与 0103 (19,18) Merchant（sha 与 R2 一致）",
+    "npc_d13 正牙：两侧同锚同形族帧 ⇒ whitelisted(kind=npc_d13_family)，无 diffs/undecidable",
+    "npc_d13 正牙：rng-stream 命中支 ≥ 族帧 ⇒ rng_corroborated=true、rng_backed=true",
+    "npc_d13 正牙：rng-stream 缺失 ⇒ rng_corroborated=absent、rng_backed=unknown、不判 UN",
+    "npc_d13 正牙：rust 单独多出族帧（同锚同形）⇒ 族登记、不判 UN",
+    "npc_d13 正牙：一跑两端均无族帧 ⇒ 无 whitelisted 登记（frames 明细为空）",
+    "npc_d13 负牙①：异图同坐标 (19,18) 在 0122 场景 ⇒ 非族、仍 ignore_rule_mismatch",
+    "npc_d13 负牙②a：同坐标仅 bl11 短体 10 ⇒ 非带名锚 ⇒ 非族",
+    "npc_d13 负牙②b：同坐标 ident10 体 sha ≠ 冻结 appearance sha ⇒ 非族",
+    "npc_d13 负牙③：族帧超 max_family_per_side ⇒ UNDECIDABLE(npc_d13_family_max_exceeded)",
+    "npc_d13 负牙④：rng-stream 存在且 hit_draws=0 而族帧>0 ⇒ contradicted+UNDECIDABLE",
+    "npc_d13 负牙⑤a：body 非空 ⇒ 非族",
+    "npc_d13 负牙⑤b：坐标不在 NPC 表 ⇒ 非族",
+    "npc_d13 负牙⑤c：decision 缺失/非法 ⇒ 族不启用（旧行为）",
+    "npc_d13 负牙⑤d：status=PENDING ⇒ 族不启用（旧行为）",
+    "npc_d13 先族后 T-270：族帧剔除后余下非族 14 仍走 ignore census（不吞）",
+    "npc_d13 场景图：placement.declared.map 缺失退化 sides.<arm>.after.map 一致才启用",
+    "npc_d13 场景图：两臂地图不一致 ⇒ 族不启用",
+    "npc_d13 变异只在内存副本：仓内 rules.json sha256 前后相同",
+)
+
+
+def _selftest_npc_d13_family(mod):
+    """D-13 12B 族白名单（rules `npc_d13_family`，R2）常驻牙：正/负牙 + 先族后 T-270 + 场景图。"""
+    checks = []
+
+    def chk(name, cond, detail=""):
+        checks.append((name, bool(cond), detail))
+
+    def fr(idx, ident, param=0, tag=0, series=0, body=b"", recog=7):
+        return {"index": idx, "line": idx + 1, "ident": ident, "body": body,
+                "body_sha256": (mod.sha256_bytes(body) if body is not None else None),
+                "param": param, "tag": tag, "series": series, "phase": "game",
+                "recog": recog, "seq": idx, "t_ms": 1000 + idx, "conn": 1, "raw": {}}
+
+    import tempfile as _tf
+    tmp_roots = []
+
+    def mkenv(cw_body=None, o_rng=None, r_rng=None):
+        base = _tf.mkdtemp(prefix="npc-d13-st-")
+        tmp_roots.append(base)
+        o_dir = os.path.join(base, "csharp")
+        r_dir = os.path.join(base, "rust")
+        os.makedirs(o_dir, exist_ok=True)
+        os.makedirs(r_dir, exist_ok=True)
+        if cw_body is not None:
+            with open(os.path.join(base, "card-window.json"), "w", encoding="utf-8") as f:
+                json.dump(cw_body, f)
+        for d, body in ((o_dir, o_rng), (r_dir, r_rng)):
+            if body is not None:
+                with open(os.path.join(d, "rng-stream.tsv"), "w", encoding="utf-8", newline="") as f:
+                    f.write(body)
+        return base, o_dir, r_dir
+
+    def run(o_dir, r_dir, ofl, rfl, ruleset):
+        os_ = mod.Stream("oracle", o_dir, os.path.join(o_dir, "frames.ndjson"), ofl, [])
+        rs_ = mod.Stream("rust", r_dir, os.path.join(r_dir, "frames.ndjson"), rfl, [])
+        return mod.compare_streams(os_, rs_, ruleset)
+
+    CW = {"placement": {"declared": {"map": "0122"},
+                        "sides": {"csharp": {"after": {"map": "0122"}},
+                                  "rust": {"after": {"map": "0122"}}}}}
+
+    sha_before = mod.sha256_file(mod.DEFAULT_RULES)
+    raw = mod.read_json(mod.DEFAULT_RULES, "规则表")
+    fam_raw = raw.get("npc_d13_family") if isinstance(raw, dict) else None
+    chk("npc_d13 前提：rules.json 有 APPROVED+40hex decision 的 npc_d13_family 块",
+        isinstance(fam_raw, dict)
+        and str(fam_raw.get("status", "")).upper() == "APPROVED"
+        and mod.valid_decision_oid(fam_raw.get("decision")), fam_raw,
+        )
+    coords = (fam_raw or {}).get("npc_coords") if isinstance(fam_raw, dict) else None
+    bykey = {}
+    for e in (coords or []):
+        if isinstance(e, dict):
+            bykey[(e.get("map"), e.get("x"), e.get("y"))] = e
+    c0122 = bykey.get(("0122", 29, 32)) or {}
+    c0103 = bykey.get(("0103", 19, 18)) or {}
+    chk("npc_d13 前提：冻结表含 0122 (29,32) GuildOfficial 与 0103 (19,18) Merchant（sha 与 R2 一致）",
+        c0122.get("class") == "GuildOfficial"
+        and c0122.get("appearance_body_sha256")
+        == "af4e1f20ea91043a19ca5b67a40a1eaea0303d0de4b6f6919cb6454f1e1b8c45"
+        and c0103.get("class") == "Merchant"
+        and c0103.get("appearance_body_sha256")
+        == "7b79364f2da6b7ebdf7845914ddabbf21a055f1884ded57d5996bf2ad3851aec",
+        (c0122.get("class"), c0122.get("appearance_body_sha256"),
+         c0103.get("class"), c0103.get("appearance_body_sha256")))
+
+    NAMED = b"NPC-APPEAR-0122-KING-BODY"  # 26B > 11
+    NAMED_SHA = mod.sha256_bytes(NAMED)
+    OTHER_NAMED = b"NPC-MONSTER-CREATURE-BODY-X"  # sha 不等于冻结 appearance
+    OTHER_SHA = mod.sha256_bytes(OTHER_NAMED)
+
+    def rules_with(appearance_sha=NAMED_SHA, maxn=64, mutate=None):
+        r = json.loads(json.dumps(raw))
+        blk = r.get("npc_d13_family")
+        if not isinstance(blk, dict):
+            blk = {"status": "APPROVED", "decision": "d" * 40, "approved_by": "selftest",
+                   "tier": "L", "ident": 14, "body_len": 0, "series_min": 0, "series_max": 7,
+                   "require_named_appearance": True, "max_family_per_side": maxn,
+                   "rng_corroboration": "when_present", "deterministic_scope": "FixedHideMode",
+                   "npc_coords": [dict(c0122, status="APPROVED")],
+                   "_rng_sites": {"csharp": [{"site": "GameSrv.Npc.GuildOfficial.Run@GuildOfficial.cs:47",
+                                              "max": 30, "result": 0}],
+                                  "rust": [{"site": "crates\\world-bevy\\src\\npc.rs:569",
+                                            "max": 30, "result": 0}]}}
+            r["npc_d13_family"] = blk
+        blk["status"] = "APPROVED"
+        blk["decision"] = "d" * 40
+        blk["approved_by"] = "selftest"
+        blk["tier"] = "L"
+        blk["max_family_per_side"] = maxn
+        blk["rng_corroboration"] = "when_present"
+        for e in blk.get("npc_coords") or []:
+            if e.get("map") == "0122" and e.get("x") == 29 and e.get("y") == 32:
+                e["appearance_body_sha256"] = appearance_sha
+                e["status"] = "APPROVED"
+        if mutate:
+            mutate(blk)
+        return mod.RuleSet(r, "<selftest:npc_d13>", "")
+
+    R = rules_with()
+
+    def has_kind(c, kind):
+        return any(w.get("kind") == kind for w in c["whitelisted"])
+
+    def has_und(c, kind):
+        return any(u.get("kind") == kind for u in c["undecidable"])
+
+    def census_mismatch(c, ident=14):
+        """compare_streams 只产 census 行；ignore_rule_mismatch 的 undecidable 由 compare_main 生成。
+        这里断言 ident14 的 census 行两侧计数/形态不等（即旧行为：仍会被判 UN）。"""
+        for row in (c.get("ignored_rule_census") or []):
+            if row.get("ident") == ident and not (row.get("counts_equal") and row.get("shape_equal")):
+                return True
+        return False
+
+    # 正牙 P1：两侧同锚同形族帧；rng absent
+    b, od, rd = mkenv(CW)
+    ofl = [fr(0, 10, 29, 32, recog=901, body=NAMED),
+           fr(1, 14, 29, 32, series=3, recog=901, body=b"")]
+    rfl = list(ofl)
+    c = run(od, rd, ofl, rfl, R)
+    wl = [w for w in c["whitelisted"] if w.get("kind") == "npc_d13_family"]
+    chk("npc_d13 正牙：两侧同锚同形族帧 ⇒ whitelisted(kind=npc_d13_family)，无 diffs/undecidable",
+        len(wl) >= 1 and all(w.get("count") == 1 for w in wl)
+        and c["diffs"] == [] and c["undecidable"] == []
+        and c.get("npc_d13_family", {}).get("sides", {}).get("oracle", {}).get("family_frames") == 1,
+        (wl[:2], c["diffs"][:2], c["undecidable"][:2], c.get("npc_d13_family")))
+    chk("npc_d13 正牙：rng-stream 缺失 ⇒ rng_corroborated=absent、rng_backed=unknown、不判 UN",
+        all(w.get("rng_corroborated") == "absent" for w in wl)
+        and all(f.get("rng_backed") == "unknown"
+                for f in (c.get("npc_d13_family") or {}).get("frames", [])),
+        (wl[:1], (c.get("npc_d13_family") or {}).get("frames", [])[:2]))
+
+    # 正牙 P2：rng-stream 命中支 ≥ 族帧 ⇒ true
+    rng_o = ("1\tINJECT_OK\t42\t0\t\n2\tSEED_PROBE\t8\t0\t\n"
+             "3\tNext(max)\t30\t0\tGameSrv.Npc.GuildOfficial.Run@GuildOfficial.cs:47\n")
+    rng_r = ("1\tINJECT_OK\t42\t0\t\n2\tSEED_PROBE\t8\t0\t\n"
+             "3\tNext(max)\t30\t0\tcrates\\world-bevy\\src\\npc.rs:569\n")
+    b2, od2, rd2 = mkenv(CW, rng_o, rng_r)
+    c = run(od2, rd2, ofl, rfl, R)
+    wl = [w for w in c["whitelisted"] if w.get("kind") == "npc_d13_family"]
+    chk("npc_d13 正牙：rng-stream 命中支 ≥ 族帧 ⇒ rng_corroborated=true、rng_backed=true",
+        wl and all(w.get("rng_corroborated") == "true" for w in wl)
+        and all(f.get("rng_backed") is True
+                for f in (c.get("npc_d13_family") or {}).get("frames", []))
+        and not has_und(c, "npc_d13_family_rng_contradiction"),
+        (wl[:2], c["undecidable"][:2]))
+
+    # 正牙 P3：rust 单独多出族帧
+    ofl3 = [fr(0, 10, 29, 32, recog=901, body=NAMED)]
+    rfl3 = [fr(0, 10, 29, 32, recog=901, body=NAMED),
+            fr(1, 14, 29, 32, series=1, recog=901, body=b""),
+            fr(2, 14, 29, 32, series=2, recog=901, body=b"")]
+    b3, od3, rd3 = mkenv(CW)
+    c = run(od3, rd3, ofl3, rfl3, R)
+    wl = [w for w in c["whitelisted"] if w.get("kind") == "npc_d13_family"]
+    chk("npc_d13 正牙：rust 单独多出族帧（同锚同形）⇒ 族登记、不判 UN",
+        len(wl) == 1 and wl[0].get("side") == "rust" and wl[0].get("count") == 2
+        and c["diffs"] == [] and c["undecidable"] == [],
+        (wl[:2], c["diffs"][:2], c["undecidable"][:2]))
+
+    # 正牙 P4：两端均无族帧 ⇒ 无登记
+    ofl4 = [fr(0, 10, 29, 32, recog=901, body=NAMED)]
+    c = run(od3, rd3, ofl4, ofl4, R)
+    chk("npc_d13 正牙：一跑两端均无族帧 ⇒ 无 whitelisted 登记（frames 明细为空）",
+        not has_kind(c, "npc_d13_family")
+        and (c.get("npc_d13_family") or {}).get("frames") == []
+        and c["diffs"] == [] and c["undecidable"] == [],
+        (c["whitelisted"][:2], c.get("npc_d13_family")))
+
+    def neg_case(o_extra, r_extra=None, rw=None, cw=CW, o_rng=None, r_rng=None):
+        rw = rw or R
+        base, od_, rd_ = mkenv(cw, o_rng, r_rng)
+        o_frames = [fr(0, 10, 29, 32, recog=901, body=NAMED)] + o_extra
+        r_frames = [fr(0, 10, 29, 32, recog=901, body=NAMED)] + (r_extra or [])
+        return run(od_, rd_, o_frames, r_frames, rw)
+
+    # 负牙①：异图同坐标 (19,18) in 0122
+    c = neg_case([fr(1, 14, 19, 18, series=3, recog=901, body=b"")])
+    chk("npc_d13 负牙①：异图同坐标 (19,18) 在 0122 场景 ⇒ 非族、仍 ignore_rule_mismatch",
+        not has_kind(c, "npc_d13_family")
+        and census_mismatch(c),
+        (c["whitelisted"][:2], c["undecidable"][:2]))
+    # 负牙②a：bl11 短体 10
+    c = neg_case([fr(1, 14, 29, 32, series=3, recog=901, body=b"")])
+    base, od_, rd_ = mkenv(CW)
+    o_frames = [fr(0, 10, 29, 32, recog=901, body=b"12345678901"),
+                fr(1, 14, 29, 32, series=3, recog=901, body=b"")]
+    c = run(od_, rd_, o_frames, [fr(0, 10, 29, 32, recog=901, body=b"12345678901")], R)
+    chk("npc_d13 负牙②a：同坐标仅 bl11 短体 10 ⇒ 非带名锚 ⇒ 非族",
+        not has_kind(c, "npc_d13_family") and census_mismatch(c),
+        (c["whitelisted"][:2], c["undecidable"][:2]))
+    # 负牙②b：锚体 sha ≠ 冻结 appearance
+    base, od_, rd_ = mkenv(CW)
+    o_frames = [fr(0, 10, 29, 32, recog=901, body=OTHER_NAMED),
+                fr(1, 14, 29, 32, series=3, recog=901, body=b"")]
+    c = run(od_, rd_, o_frames, [fr(0, 10, 29, 32, recog=901, body=OTHER_NAMED)], R)
+    chk("npc_d13 负牙②b：同坐标 ident10 体 sha ≠ 冻结 appearance sha ⇒ 非族",
+        mod.sha256_bytes(OTHER_NAMED) != NAMED_SHA
+        and not has_kind(c, "npc_d13_family") and census_mismatch(c),
+        (c["whitelisted"][:2], c["undecidable"][:2]))
+    # 负牙③：超 max
+    R_small = rules_with(maxn=2)
+    o3 = [fr(0, 10, 29, 32, recog=901, body=NAMED)] + [
+        fr(i, 14, 29, 32, series=i % 8, recog=901, body=b"") for i in range(1, 4)]
+    r3 = list(o3)
+    c = neg_case(o3[1:], r3[1:], rw=R_small)
+    chk("npc_d13 负牙③：族帧超 max_family_per_side ⇒ UNDECIDABLE(npc_d13_family_max_exceeded)",
+        has_kind(c, "npc_d13_family") and has_und(c, "npc_d13_family_max_exceeded"),
+        (c["whitelisted"][:2], c["undecidable"][:3]))
+    # 负牙④：rng 存在且 hit=0 而族帧>0
+    rng_zero = "1\tINJECT_OK\t42\t0\t\n2\tSEED_PROBE\t8\t0\t\n3\tNext(max)\t20\t1\tfoo.rs:1\n"
+    c = neg_case(ofl[1:], ofl[1:], o_rng=rng_zero, r_rng=rng_zero)
+    wl = [w for w in c["whitelisted"] if w.get("kind") == "npc_d13_family"]
+    chk("npc_d13 负牙④：rng-stream 存在且 hit_draws=0 而族帧>0 ⇒ contradicted+UNDECIDABLE",
+        wl and all(w.get("rng_corroborated") == "contradicted" for w in wl)
+        and has_und(c, "npc_d13_family_rng_contradiction"),
+        (wl[:2], c["undecidable"][:3]))
+    # 负牙⑤a：body 非空
+    c = neg_case([fr(1, 14, 29, 32, series=3, recog=901, body=b"x")])
+    chk("npc_d13 负牙⑤a：body 非空 ⇒ 非族",
+        not has_kind(c, "npc_d13_family") and census_mismatch(c),
+        (c["whitelisted"][:2], c["undecidable"][:2]))
+    # 负牙⑤b：坐标不在表
+    c = neg_case([fr(1, 14, 77, 77, series=3, recog=901, body=b"")])
+    chk("npc_d13 负牙⑤b：坐标不在 NPC 表 ⇒ 非族",
+        not has_kind(c, "npc_d13_family") and census_mismatch(c),
+        (c["whitelisted"][:2], c["undecidable"][:2]))
+    # 负牙⑤c：decision 缺失/非法 ⇒ 族不启用
+    def _no_dec(blk):
+        blk["decision"] = "not-a-40hex-oid"
+    c = neg_case(ofl[1:], rw=rules_with(mutate=_no_dec))
+    chk("npc_d13 负牙⑤c：decision 缺失/非法 ⇒ 族不启用（旧行为）",
+        not has_kind(c, "npc_d13_family") and c.get("npc_d13_family") is None
+        and census_mismatch(c),
+        (c["whitelisted"][:2], c["undecidable"][:2], c.get("npc_d13_family")))
+    # 负牙⑤d：status=PENDING
+    def _pending(blk):
+        blk["status"] = "PENDING"
+    c = neg_case(ofl[1:], rw=rules_with(mutate=_pending))
+    chk("npc_d13 负牙⑤d：status=PENDING ⇒ 族不启用（旧行为）",
+        not has_kind(c, "npc_d13_family") and c.get("npc_d13_family") is None
+        and census_mismatch(c),
+        (c["whitelisted"][:2], c["undecidable"][:2], c.get("npc_d13_family")))
+    # 先族后 T-270：oracle 另有非族 14 (77,77) 未在 rust 出现 ⇒ 余下仍进 census
+    o_ord = [fr(0, 10, 29, 32, recog=901, body=NAMED),
+             fr(1, 14, 29, 32, series=3, recog=901, body=b""),
+             fr(2, 14, 77, 77, series=4, recog=902, body=b"")]
+    r_ord = [fr(0, 10, 29, 32, recog=901, body=NAMED),
+             fr(1, 14, 29, 32, series=3, recog=901, body=b"")]
+    b_, od_, rd_ = mkenv(CW)
+    c = run(od_, rd_, o_ord, r_ord, R)
+    wl = [w for w in c["whitelisted"] if w.get("kind") == "npc_d13_family"]
+    chk("npc_d13 先族后 T-270：族帧剔除后余下非族 14 仍走 ignore census（不吞）",
+        any(w.get("side") == "oracle" and w.get("count") == 1 for w in wl)
+        and census_mismatch(c),
+        (wl[:2], c["undecidable"][:2]))
+    # 场景图退化：declared 缺 ⇒ sides.<arm>.after.map 一致启用
+    cw_fb = {"placement": {"sides": {"csharp": {"after": {"map": "0122"}},
+                                     "rust": {"after": {"map": "0122"}}}}}
+    c = neg_case(ofl[1:], ofl[1:], cw=cw_fb)
+    chk("npc_d13 场景图：placement.declared.map 缺失退化 sides.<arm>.after.map 一致才启用",
+        has_kind(c, "npc_d13_family") and c["diffs"] == [] and c["undecidable"] == [],
+        (c["whitelisted"][:2], c["undecidable"][:2]))
+    # 场景图不一致 ⇒ 族不启用
+    cw_bad = {"placement": {"declared": {"map": "0122"},
+                            "sides": {"csharp": {"after": {"map": "0122"}},
+                                      "rust": {"after": {"map": "0103"}}}}}
+    b_, od_, rd_ = mkenv(cw_bad)
+    c = run(od_, rd_, ofl, rfl, R)
+    chk("npc_d13 场景图：两臂地图不一致 ⇒ 族不启用",
+        not has_kind(c, "npc_d13_family") and c.get("npc_d13_family") is None,
+        (c["whitelisted"][:2], c.get("npc_d13_family")))
+    for t in tmp_roots:
+        mod.shutil.rmtree(t, ignore_errors=True)
+    chk("npc_d13 变异只在内存副本：仓内 rules.json sha256 前后相同",
+        mod.sha256_file(mod.DEFAULT_RULES) == sha_before, sha_before)
+    return checks
+
+
 def _new_selftest_with_teeth(mod, me, here, teeth):
     """构造携带 ident653 常驻牙的 Selftest（**teeth 是必填构造参数**）。
 
@@ -3640,7 +4299,8 @@ def _new_selftest_with_teeth(mod, me, here, teeth):
                 self.check(name, cond, detail)
             # 元断言（此刻 passed/failed 里应当只有这 8 条）：名字集合必须与冻结清单**完全相等**，
             # 缺谁/多谁都逐条点名。既有 343 条断言一条不改，本条与 8 条牙直接进 GREEN 的分子/分母。
-            expected = set(_IDENT653_TEETH_NAMES) | set(_IDENT656_TEETH_NAMES)
+            expected = (set(_IDENT653_TEETH_NAMES) | set(_IDENT656_TEETH_NAMES)
+                        | set(_NPC_D13_TEETH_NAMES))
             checked = set(self.passed) | {name for name, _detail in self.failed}
             missing = sorted(expected - checked)
             unexpected = sorted(checked - expected)
@@ -3670,6 +4330,11 @@ def cmd_selftest():
         mod.traceback.print_exc()
         teeth = teeth + [("ident656: 常驻牙自身崩溃（INCOMPLETE）", False, "exception")]
     try:
+        teeth = teeth + _selftest_npc_d13_family(me)
+    except Exception:  # noqa: BLE001
+        mod.traceback.print_exc()
+        teeth = teeth + [("npc_d13: 常驻牙自身崩溃（INCOMPLETE）", False, "exception")]
+    try:
         # teeth 是**必填构造参数**；少传（或退回 mod.Selftest(me, here) 的旧写法）走下面的
         # 构造异常/元断言分支判 RED，而不是让 8 条牙静默消失。
         st = _new_selftest_with_teeth(mod, me, here, teeth)
@@ -3680,7 +4345,8 @@ def cmd_selftest():
     # 元断言（跑测试前，**无条件执行**）：Selftest 实例必须真的收到全部 8 条牙。若有人把接线退回
     # `mod.Selftest(me, here)`，这里逐条点名缺了谁——而不是照旧报 GREEN 343/343。
     registered = set(getattr(st, "teeth_names", ()) or ())
-    missing = sorted((set(_IDENT653_TEETH_NAMES) | set(_IDENT656_TEETH_NAMES)) - registered)
+    missing = sorted((set(_IDENT653_TEETH_NAMES) | set(_IDENT656_TEETH_NAMES)
+                      | set(_NPC_D13_TEETH_NAMES)) - registered)
     if missing:
         print("RED: compare_runs selftest 元断言：ident653 常驻牙未接入 Selftest（接缝断了），"
               "missing=%r" % (missing,))

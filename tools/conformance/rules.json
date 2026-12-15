@@ -718,5 +718,130 @@
         "approved_by": "openmir2-coordinator（2026-10-29 owner 裁决：T-269 受控非契约；approve reviewer-21 5bf08563；证据 run9/run13 cs_evidence）"
       }
     ]
+  },
+  "npc_d13_family": {
+    "status": "APPROVED",
+    "decision": "cc6789f4a30d3de508e00fef8765df4b80ef616f",
+    "approved_by": "openmir2-7c review cc6789f4a30d3de508e00fef8765df4b80ef616f（卡 openmir2-rng-w3-content-asymmetry；D-13 提案 R2 sha256 ae6735909c4021f93e8fe80a9254f69f9924552cfcb8b4c81cf5b3cb41431428；评审件 REVIEW-RULES-D13-7c-R2.md sha256 fccf2100…）",
+    "tier": "L",
+    "ident": 14,
+    "body_len": 0,
+    "series_min": 0,
+    "series_max": 7,
+    "require_named_appearance": true,
+    "max_family_per_side": 64,
+    "rng_corroboration": "when_present",
+    "deterministic_scope": "FixedHideMode",
+    "reason": "D-13 12B 族白名单（R2）：SM_HIT(14) 的「12B 带名出现帧族」= 固定 NPC / 商人随机支（GuildOfficial.Run Random(30)==0、Merchant.Run Random(50)==0）与 FixedHideMode 解除（确定性 NPC 14，同形同锚，rng 核对按 deterministic 声明扣减，默认 0）发出的空体 SM_HIT(14)（ident14、body_len=0、series∈0..7）。族成员还须同时满足：①当前场景地图（card-window.json placement.declared.map，退化 placement.sides.<arm>.after.map；两臂一致且单图，否则族不启用）下有冻结坐标条目；②同 recog 同 (param,tag) 的带名出现帧锚 ident10（body_len>11 且 body_sha256==条目 appearance_body_sha256）在该臂 kept 流中；③逐侧族帧数 ≤ max_family_per_side=64（超限 ⇒ UNDECIDABLE）。族帧在 ignore census 之前从 ident14 census 剔除并显式登记 whitelisted(kind=npc_d13_family)+frames.npc_d13_family 逐帧明细；余下非族 14 仍走 ignore census / T-270（先族后 T-270）。rng 核对三态：rng-stream.tsv 存在 ⇒ 族帧须 ≤ 命中支抽数 + deterministic（否则 contradicted ⇒ UNDECIDABLE）；缺 ⇒ absent 按帧面判。缺键/PENDING/decision 非 40-hex ⇒ 旧行为逐字节不变。口径注记：Merchant.Run 站点是全图全局抽 ⇒ rng_hit_draws 是全局弱上界（只拦「零命中支仍出族帧」；过量回归靠 max 64 拦）。证据：W1 三跑六流带名出现帧 10 @(29,32) body_len=27 body_sha=af4e1f20… 逐字相同（W1 判读 1f5808f7…）；spell_cast 两侧锚 (29,32)+41；equip r2 锚 (19,18) body_len=25 sha=7b79364f…；v3.1/v3.2/v3.4 ident14 全 0 ⇒ 族 no-op。",
+    "npc_coords": [
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 32,
+        "class": "GuildOfficial",
+        "appearance_body_sha256": "af4e1f20ea91043a19ca5b67a40a1eaea0303d0de4b6f6919cb6454f1e1b8c45",
+        "source_file": "Npcs.txt",
+        "source_sha256": "19c5f83f91fc902b0e0c7bc01b402a45833cffff5cd54a82afb6d6e3b7f16d23",
+        "source_line": 3,
+        "status": "APPROVED",
+        "note": "Npcs.txt:3「比奇国王 1 0122 29 32 0 8」；W1 六流一致 appearance body_len=27 body_sha=af4e1f20…"
+      },
+      {
+        "map": "0103",
+        "x": 19,
+        "y": 18,
+        "class": "Merchant",
+        "appearance_body_sha256": "7b79364f2da6b7ebdf7845914ddabbf21a055f1884ded57d5996bf2ad3851aec",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 26,
+        "status": "APPROVED",
+        "note": "MerChant.txt:26「比奇城/卫家店 0103 19 18 卫家店 0 1 0」；equip r2 两流一致 body_len=25 body_sha=7b79364f…"
+      },
+      {
+        "map": "3",
+        "x": 327,
+        "y": 327,
+        "class": "Merchant",
+        "appearance_body_sha256": null,
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 15,
+        "status": "PENDING",
+        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+      },
+      {
+        "map": "3",
+        "x": 318,
+        "y": 332,
+        "class": "Merchant",
+        "appearance_body_sha256": null,
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 78,
+        "status": "PENDING",
+        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+      },
+      {
+        "map": "G002",
+        "x": 49,
+        "y": 49,
+        "class": "Merchant",
+        "appearance_body_sha256": null,
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 127,
+        "status": "PENDING",
+        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+      },
+      {
+        "map": "3",
+        "x": 318,
+        "y": 336,
+        "class": "Merchant",
+        "appearance_body_sha256": null,
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 139,
+        "status": "PENDING",
+        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+      }
+    ],
+    "_rng_sites": {
+      "csharp": [
+        {
+          "site": "GameSrv.Npc.GuildOfficial.Run@GuildOfficial.cs:47",
+          "max": 30,
+          "result": 0,
+          "note": "GuildOfficial.Run Random(30)==0 命中支（W1 1r zeros=16）"
+        },
+        {
+          "site": "GameSrv.Npc.Merchant.Run@Merchant.cs:138",
+          "max": 50,
+          "result": 0,
+          "note": "Merchant.Run 第二个 Random(50)==0 命中支（全图全局；W1 1r zeros=1832）"
+        }
+      ],
+      "rust": [
+        {
+          "site": "crates\\world-bevy\\src\\npc.rs:569",
+          "max": 30,
+          "result": 0,
+          "note": "GuildOfficial 命中支（W1 1r zeros=16）"
+        },
+        {
+          "site": "crates\\world-bevy\\src\\npc.rs:601",
+          "max": 50,
+          "result": 0,
+          "note": "固定 NPC Merchant 命中支（W1 1r zeros=47）"
+        },
+        {
+          "site": "crates\\world-bevy\\src\\merchant.rs:1612",
+          "max": 50,
+          "result": 0,
+          "note": "Merchant.Run 命中支（全图全局；W1 1r zeros=1823）"
+        }
+      ]
+    }
   }
 }
