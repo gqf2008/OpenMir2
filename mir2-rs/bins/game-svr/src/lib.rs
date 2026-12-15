@@ -2873,48 +2873,69 @@ fn drain_zone_saves(
             reqs.append(&mut st.host.zone_save_outbox);
             reqs
         };
-        for req in reqs {
-            let Some(w) = db.as_mut() else {
+        fired += drain_zone_saves_from(db, engine, reqs);
+    }
+    fired
+}
+
+/// T-342（LR-13 seam）：[`drain_zone_saves`] 的发送循环（收集留在外层，发送循环原样搬入本函数）。
+fn drain_zone_saves_from(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    reqs: Vec<ZoneSaveRequest>,
+) -> usize {
+    let mut fired = 0usize;
+    for req in reqs {
+        let Some(w) = db.as_mut() else {
+            glog!(
+                "WRN",
+                "区断线存档：DB 链路未装配 ⇒ 跳过 ChrName:{}（未落库）",
+                req.chr_name
+            );
+            continue;
+        };
+        if !w.state.is_connected() {
+            glog!(
+                "WRN",
+                "区断线存档：DB 链路未连接 ⇒ 跳过 ChrName:{}（照 oracle IsConnected 支；未落库）",
+                req.chr_name
+            );
+            continue;
+        }
+        let qid = w.next_query_id();
+        let frame = dbclient::save_human_rcd_request(qid, &req.packet);
+        // 卡 `openmir2-db-write-pending-counter-mismatch`：存档帧与取档帧同一计数域 ⇒
+        // writer（对每帧写出都递减）与入队侧覆盖同一帧集；顺序同为「先计数后 send」。
+        telemetry::record_db_enqueued(clock::now_ms());
+        // T-342：send 之前登记 expected（应答不可能早于注册被 feed）。
+        w.replies
+            .lock()
+            .expect("DB 应答表锁被毒化")
+            .register_expected(qid);
+        match w.req_tx.send(frame) {
+            Ok(()) => {
+                engine.begin_save(&req.chr_name);
+                w.save_outstanding.push((qid, req.chr_name.clone()));
                 glog!(
-                    "WRN",
-                    "区断线存档：DB 链路未装配 ⇒ 跳过 ChrName:{}（未落库）",
-                    req.chr_name
+                    "INF",
+                    "存档请求已发（DB_SAVEHUMANRCD）ChrName:{} queryId={qid} 记录 {} 字节（区断线）",
+                    req.chr_name,
+                    req.packet.len()
                 );
-                continue;
-            };
-            if !w.state.is_connected() {
-                glog!(
-                    "WRN",
-                    "区断线存档：DB 链路未连接 ⇒ 跳过 ChrName:{}（照 oracle IsConnected 支；未落库）",
-                    req.chr_name
-                );
-                continue;
+                fired += 1;
             }
-            let qid = w.next_query_id();
-            let frame = dbclient::save_human_rcd_request(qid, &req.packet);
-            // 卡 `openmir2-db-write-pending-counter-mismatch`：存档帧与取档帧同一计数域 ⇒
-            // writer（对每帧写出都递减）与入队侧覆盖同一帧集；顺序同为「先计数后 send」。
-            telemetry::record_db_enqueued(clock::now_ms());
-            match w.req_tx.send(frame) {
-                Ok(()) => {
-                    engine.begin_save(&req.chr_name);
-                    w.save_outstanding.push((qid, req.chr_name.clone()));
-                    glog!(
-                        "INF",
-                        "存档请求已发（DB_SAVEHUMANRCD）ChrName:{} queryId={qid} 记录 {} 字节（区断线）",
-                        req.chr_name,
-                        req.packet.len()
-                    );
-                    fired += 1;
-                }
-                Err(_) => {
-                    telemetry::record_db_written(); // 回滚占位（send 失败 ⇒ 不会写出）
-                    glog!(
-                        "WRN",
-                        "区断线存档：请求发送失败（DB 链路断开？）ChrName:{}（未落库）",
-                        req.chr_name
-                    );
-                }
+            Err(_) => {
+                telemetry::record_db_written(); // 回滚占位（send 失败 ⇒ 不会写出）
+                                                // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
+                w.replies
+                    .lock()
+                    .expect("DB 应答表锁被毒化")
+                    .unregister_expected(qid);
+                glog!(
+                    "WRN",
+                    "区断线存档：请求发送失败（DB 链路断开？）ChrName:{}（未落库）",
+                    req.chr_name
+                );
             }
         }
     }
@@ -6014,6 +6035,11 @@ fn dispatch_load_request(w: &mut DbWiring, info: &load::LoadDbInfo) -> load::Que
     );
     let enqueued_ms = clock::now_ms();
     telemetry::record_db_enqueued(enqueued_ms);
+    // T-342：send 之前登记 expected（应答不可能早于注册被 feed）。
+    w.replies
+        .lock()
+        .expect("DB 应答表锁被毒化")
+        .register_expected(qid);
     match w.req_tx.send(frame) {
         Ok(()) => {
             if let Some(line) = telemetry::record_loaddb_request_sent() {
@@ -6037,6 +6063,11 @@ fn dispatch_load_request(w: &mut DbWiring, info: &load::LoadDbInfo) -> load::Que
         }
         Err(_) => {
             telemetry::record_db_written();
+            // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
+            w.replies
+                .lock()
+                .expect("DB 应答表锁被毒化")
+                .unregister_expected(qid);
             if let Some(line) =
                 telemetry::record_logon_no_request(telemetry::LogonNoRequest::SendFail)
             {
@@ -18986,6 +19017,11 @@ fn send_save_packet(
     // 卡 `openmir2-db-write-pending-counter-mismatch`：同 `drain_zone_saves`——存档帧与取档帧
     // 同一计数域，「先计数后 send」，失败回滚。
     telemetry::record_db_enqueued(clock::now_ms());
+    // T-342：send 之前登记 expected（应答不可能早于注册被 feed）。
+    w.replies
+        .lock()
+        .expect("DB 应答表锁被毒化")
+        .register_expected(qid);
     match w.req_tx.send(frame) {
         Ok(()) => {
             // oracle `SaveHumanRcd` 先 `AddToSaveRcdList`（`WorldServer.cs:1220`）；进世界守卫读
@@ -19001,6 +19037,11 @@ fn send_save_packet(
         }
         Err(_) => {
             telemetry::record_db_written(); // 回滚占位（send 失败 ⇒ 不会写出）
+                                            // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
+            w.replies
+                .lock()
+                .expect("DB 应答表锁被毒化")
+                .unregister_expected(qid);
             glog!(
                 "WRN",
                 "存档请求发送失败（DB 链路断开？）ChrName:{chr_name}（未落库）"
@@ -19255,6 +19296,28 @@ fn shutdown_save_requests(
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    // T-342：等待窗口结束仍留在 `save_outstanding` 的 qid ⇒ 显式放弃（expected→abandoned tombstone）
+    // 后清空清单；迟到存档应答此后按 abandoned/unknown 丢弃。
+    // 锁协议（16 verify R1-N1）：取锁只包 `mark_abandoned`；清单 take 与 parse/swept 计数全在锁外。
+    if let Some(w) = db.as_mut() {
+        if !w.save_outstanding.is_empty() {
+            let replies = std::sync::Arc::clone(&w.replies);
+            let leftover = std::mem::take(&mut w.save_outstanding);
+            for (qid, _chr) in leftover {
+                let swept = {
+                    let mut r = replies.lock().expect("DB 应答表锁被毒化");
+                    r.mark_abandoned(qid, dbclient::AbandonCause::ShutdownSave)
+                };
+                if let Some(reply) = swept {
+                    let (ident, _recog) =
+                        dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
+                    if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
+                        telemetry::record_reply_dropped_abandoned_swept();
+                    }
+                }
+            }
         }
     }
     ShutdownSaveSummary {
@@ -44013,6 +44076,61 @@ fn unbind_list_shared(shared: &SharedServices, process: Option<&ProcessServices>
     process.is_none_or(|p| std::sync::Arc::ptr_eq(&shared.unbind_list, &p.unbind_list))
 }
 
+/// T-342：处理一轮 QueryQueue 产出的放弃集合（锁外）。
+///
+/// - `given_up_now`：give-up 唯一处理点 —— 锁内 `mark_abandoned(qid, GiveUp)`（扫表），锁外 WRN +
+///   `!faithful` 下 `record_given_up` / `KickBook::on_give_up` / `release_slot` / `in_flight` 各恰一次；
+/// - `abandoned_now`：仅 faithful `drop_next_on_success` 丢弃的下一条（QueueDrop）—— 只 mark，无容量记账。
+fn apply_queue_abandons(
+    w: &mut DbWiring,
+    replies: &std::sync::Mutex<dbclient::DbReplies>,
+    queue_mode: fetch_promotion::QueueMode,
+    given_up_now: &[i32],
+    abandoned_now: &[i32],
+) {
+    for qid in given_up_now {
+        let swept = {
+            let mut r = replies.lock().expect("DB 应答表锁被毒化");
+            r.mark_abandoned(*qid, dbclient::AbandonCause::GiveUp)
+        };
+        if let Some(reply) = swept {
+            let (ident, _recog) = dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
+            if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
+                telemetry::record_reply_dropped_abandoned_swept();
+            }
+        }
+        if !queue_mode.is_faithful() {
+            telemetry::record_given_up();
+            // T-342（1d 勘误）：终态配对——该 qid 若已被 FailCount kick（r3 默认序
+            // 先踢后 give-up）⇒ 归 abandoned 并从 kick_inflight 归位；否则若 opens
+            // 仍在则挂起等后续 kick（反向序）。
+            let opens_present = w.opens.find(*qid).is_some();
+            match w.kick_book.on_give_up(*qid, opens_present) {
+                fetch_promotion::GiveUpAction::AbandonedAfterKick => {
+                    telemetry::record_abandoned_fail_kick_after_kick();
+                }
+                fetch_promotion::GiveUpAction::GivenUp => {}
+            }
+            // 槽释放单点①：QueryQueue given_up 离开 ⇒ 单次归还
+            w.admission.release_slot();
+            telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
+        }
+        glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}");
+    }
+    for qid in abandoned_now {
+        let swept = {
+            let mut r = replies.lock().expect("DB 应答表锁被毒化");
+            r.mark_abandoned(*qid, dbclient::AbandonCause::QueueDrop)
+        };
+        if let Some(reply) = swept {
+            let (ident, _recog) = dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
+            if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
+                telemetry::record_reply_dropped_abandoned_swept();
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sim_loop(
     // **T-202**：`!servertable.txt` 路由表（`SendChangeServer` 的 `GetMultiServerAddrPort` 输入）。
@@ -48967,34 +49085,24 @@ impl HostLoop {
                     w.query_queue.set_giveup_budget_ms(adm_cfg.giveup_budget_ms);
                 }
                 let mut given_up_now: Vec<i32> = Vec::new();
+                let mut abandoned_now: Vec<i32> = Vec::new();
                 let promoted = {
                     let mut r = replies.lock().expect("DB 应答表锁被毒化");
-                    w.query_queue.process(
+                    w.query_queue.process_with_abandon(
                         queue_mode,
                         clock::now_ms(),
                         |qid| r.take(qid),
                         |qid| given_up_now.push(qid),
+                        |qid| abandoned_now.push(qid),
                     )
                 };
-                for qid in given_up_now {
-                    if !queue_mode.is_faithful() {
-                        telemetry::record_given_up();
-                        // T-342（1d 勘误）：终态配对——该 qid 若已被 FailCount kick（r3 默认序
-                        // 先踢后 give-up）⇒ 归 abandoned 并从 kick_inflight 归位；否则若 opens
-                        // 仍在则挂起等后续 kick（反向序）。
-                        let opens_present = w.opens.find(qid).is_some();
-                        match w.kick_book.on_give_up(qid, opens_present) {
-                            fetch_promotion::GiveUpAction::AbandonedAfterKick => {
-                                telemetry::record_abandoned_fail_kick_after_kick();
-                            }
-                            fetch_promotion::GiveUpAction::GivenUp => {}
-                        }
-                        // 槽释放单点①：QueryQueue given_up 离开 ⇒ 单次归还
-                        w.admission.release_slot();
-                        telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
-                    }
-                    glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}");
-                }
+                apply_queue_abandons(
+                    w,
+                    replies.as_ref(),
+                    queue_mode,
+                    &given_up_now,
+                    &abandoned_now,
+                );
                 let mut promoted_qids_this_tick: std::collections::HashSet<i32> =
                     std::collections::HashSet::new();
                 for (qid, reply) in promoted {
@@ -150364,6 +150472,564 @@ mod t279_dress_eff_tests {
             );
         }
     }
+    // ===================== T-342 late-reply behavior teeth =====================
+
+    /// T-342 测试接线：已连接 DB 链路 + 捕获帧通道（admission 默认配置）。
+    fn t342_db_with_rx() -> (DbWiring, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let state = dbclient::DbLinkState::new();
+        state.mark_connected();
+        let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        (
+            DbWiring {
+                state,
+                req_tx: tx,
+                next_query_id: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
+                query_queue: fetch_promotion::QueryQueue::new(),
+                admission: fetch_promotion::LoadAdmission::new(
+                    fetch_promotion::AdmissionConfig::default(),
+                ),
+                kick_book: fetch_promotion::KickBook::new(),
+                opens: fetch_promotion::OpenProcessor::new(),
+                loaded: std::collections::HashMap::new(),
+                save_outstanding: Vec::new(),
+            },
+            rx,
+        )
+    }
+
+    /// R4 B.4 / LR-13 seam 夹具：最小 DbWiring（`req_tx` 接收端存入线程本地保活 ⇒ 发送成功）。
+    fn test_db_wiring_for_zone_save() -> DbWiring {
+        thread_local! {
+            static T342_KEEP_RX: std::cell::RefCell<Vec<mpsc::UnboundedReceiver<Vec<u8>>>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let (db, rx) = t342_db_with_rx();
+        T342_KEEP_RX.with(|v| v.borrow_mut().push(rx));
+        db
+    }
+
+    /// 造一帧合法的 `DBR_*` 应答（与 dbclient 测试同一信封/签名规则）。
+    fn t342_reply_frame(query_id: i32, ident: u16, recog: i32, payload: &[u8]) -> Vec<u8> {
+        let message = dbclient::server_request_message_with(ident, recog);
+        let msg_enc = mir2_protocol::edcode::encode(&message);
+        let pkt_enc = mir2_protocol::edcode::encode(payload);
+        let n_len = msg_enc.len() + pkt_enc.len() + dbclient::SERVER_DATA_FIXED_HEADER_LEN;
+        let sign_id = dbclient::make_long(
+            u16::try_from(query_id ^ 170).unwrap_or(0),
+            u16::try_from(n_len).unwrap_or(u16::MAX),
+        );
+        let sign_enc = mir2_protocol::edcode::encode(&sign_id.to_le_bytes());
+        let mut body = vec![4u8];
+        body.extend_from_slice(&query_id.to_le_bytes());
+        for part in [&msg_enc, &pkt_enc, &sign_enc] {
+            body.extend_from_slice(&i32::try_from(part.len()).unwrap().to_le_bytes());
+            body.extend_from_slice(part);
+        }
+        let mut frame = 0xAA9A_AA9Au32.to_le_bytes().to_vec();
+        frame.extend_from_slice(&u16::try_from(body.len()).unwrap().to_le_bytes());
+        frame.extend_from_slice(&body);
+        frame
+    }
+
+    fn t342_load_reply(query_id: i32) -> dbclient::Reply {
+        dbclient::Reply {
+            query_id,
+            message: mir2_protocol::edcode::encode(&dbclient::server_request_message_with(
+                mir2_protocol::messages::DBR_LOADHUMANRCD,
+                1,
+            )),
+            packet: Vec::new(),
+            sign: Vec::new(),
+        }
+    }
+
+    fn t342_pending_key(chr_name: &str) -> PendingOpenKey {
+        PendingOpenKey {
+            socket: 1,
+            gate_idx: 0,
+            soft_version_date: 0,
+            session_id: 1,
+            pay_ment: 0,
+            account: "acct".to_string(),
+            chr_name: chr_name.to_string(),
+        }
+    }
+
+    fn t342_feed_load(db: &mut DbWiring, qid: i32) -> Vec<i32> {
+        let frame = t342_reply_frame(qid, mir2_protocol::messages::DBR_LOADHUMANRCD, 1, b"L");
+        db.replies.lock().expect("DB 应答表锁被毒化").feed(&frame)
+    }
+
+    /// LR-19（capacity 档侧效应恰一次；M-LR19-DUP 变异：重复处理 ⇒ given_up==2 / in_flight 2→0 ⇒ 红）。
+    #[test]
+    fn t342_lr19_capacity_give_up_side_effects_exactly_once() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut db, _rx) = t342_db_with_rx();
+        let mode = fetch_promotion::QueueMode::CAPACITY;
+        db.admission.mark_dispatched(0);
+        db.admission.mark_dispatched(0);
+        assert_eq!(db.admission.in_flight(), 2, "前置：A/B 两槽在途");
+        assert_eq!(
+            db.kick_book.classify_fail_kick(41, false),
+            fetch_promotion::KickAction::InflightPending
+        );
+        assert_eq!(db.kick_book.pending_len(), (1, 0));
+        assert_eq!(db.kick_book.inflight_total(), 1);
+        assert_eq!(db.kick_book.abandoned_total(), 0);
+        {
+            let mut r = db.replies.lock().expect("DB 应答表锁被毒化");
+            r.register_expected(41);
+            r.register_expected(42);
+            r.insert_for_test(41, t342_load_reply(41));
+        }
+        let g0 = telemetry::GIVEN_UP.load(Relaxed);
+        let swept0 = telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+        let ev0 = telemetry::ABANDONED_QID_EVICTED.load(Relaxed);
+        let a0 = telemetry::ABANDONED_FAIL_KICK.load(Relaxed);
+        let replies = Arc::clone(&db.replies);
+        apply_queue_abandons(&mut db, replies.as_ref(), mode, &[41], &[]);
+        assert_eq!(telemetry::GIVEN_UP.load(Relaxed), g0 + 1, "given_up 恰一次");
+        assert_eq!(
+            db.admission.in_flight(),
+            1,
+            "只释放 A 一槽（2→1），B 槽保留"
+        );
+        assert_eq!(db.kick_book.pending_len(), (0, 0), "KickBook 清空");
+        assert_eq!(db.kick_book.abandoned_total(), 1);
+        assert_eq!(db.kick_book.inflight_total(), 0);
+        assert_eq!(db.kick_book.kicked_total(), 1);
+        assert_eq!(db.kick_book.same_tick_total(), 0);
+        assert_eq!(db.kick_book.orphan_total(), 0);
+        assert_eq!(
+            telemetry::ABANDONED_FAIL_KICK.load(Relaxed),
+            a0 + 1,
+            "AbandonedAfterKick 记账恰一次"
+        );
+        assert_eq!(
+            telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+            swept0 + 1,
+            "扫表恰一次"
+        );
+        assert_eq!(
+            telemetry::ABANDONED_QID_EVICTED.load(Relaxed),
+            ev0,
+            "不触发淘汰"
+        );
+        let r = db.replies.lock().expect("DB 应答表锁被毒化");
+        assert_eq!(r.len(), 0, "表无 A");
+        assert_eq!(r.expected_len(), 1, "expected 仅剩 B(42)");
+        assert_eq!(r.abandoned_len(), 1, "tombstone 恰 1（FIFO 不重复入）");
+    }
+
+    /// LR-19（faithful give-up）：仍 mark+扫表，但不碰容量计数/槽/KickBook；
+    /// 变异（把 mark 挪进 !faithful 守卫）⇒ expected 残留、迟到入表 ⇒ 红。
+    #[test]
+    fn t342_lr19_faithful_give_up_marks_without_capacity_accounting() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut db, _rx) = t342_db_with_rx();
+        let mode = fetch_promotion::QueueMode::FAITHFUL;
+        db.admission.mark_dispatched(0);
+        {
+            let mut r = db.replies.lock().expect("DB 应答表锁被毒化");
+            r.register_expected(51);
+            r.insert_for_test(51, t342_load_reply(51));
+        }
+        let g0 = telemetry::GIVEN_UP.load(Relaxed);
+        let swept0 = telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+        let late0 = telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+        let replies = Arc::clone(&db.replies);
+        apply_queue_abandons(&mut db, replies.as_ref(), mode, &[51], &[]);
+        assert_eq!(
+            telemetry::GIVEN_UP.load(Relaxed),
+            g0,
+            "faithful 不碰 given_up 计数"
+        );
+        assert_eq!(db.admission.in_flight(), 1, "faithful 不 release_slot");
+        assert_eq!(db.kick_book.pending_len(), (0, 0), "faithful 不碰 KickBook");
+        assert_eq!(
+            telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+            swept0 + 1,
+            "faithful 仍 mark+扫表"
+        );
+        {
+            let r = db.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(r.len(), 0);
+            assert_eq!(r.expected_len(), 0);
+            assert_eq!(r.abandoned_len(), 1);
+        }
+        assert!(t342_feed_load(&mut db, 51).is_empty(), "迟到应答不得入表");
+        assert_eq!(
+            telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+            late0 + 1,
+            "迟到按 abandoned late 丢弃"
+        );
+        assert_eq!(
+            db.replies.lock().expect("DB 应答表锁被毒化").len(),
+            0,
+            "map 0"
+        );
+    }
+
+    /// LR-11（faithful drop_next → QueueDrop 表）：helper 只 mark(QueueDrop)，无容量记账/槽/KickBook。
+    #[test]
+    fn t342_lr11_queue_drop_arm_marks_without_capacity_accounting() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut db, _rx) = t342_db_with_rx();
+        let mode = fetch_promotion::QueueMode::FAITHFUL;
+        db.admission.mark_dispatched(0);
+        {
+            let mut r = db.replies.lock().expect("DB 应答表锁被毒化");
+            r.register_expected(61);
+            r.insert_for_test(61, t342_load_reply(61));
+        }
+        let g0 = telemetry::GIVEN_UP.load(Relaxed);
+        let swept0 = telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+        let late0 = telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+        let replies = Arc::clone(&db.replies);
+        apply_queue_abandons(&mut db, replies.as_ref(), mode, &[], &[61]);
+        assert_eq!(
+            telemetry::GIVEN_UP.load(Relaxed),
+            g0,
+            "QueueDrop 不计 given_up"
+        );
+        assert_eq!(db.admission.in_flight(), 1, "QueueDrop 不释放槽");
+        assert_eq!(db.kick_book.pending_len(), (0, 0));
+        assert_eq!(
+            telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+            swept0 + 1
+        );
+        {
+            let r = db.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(r.len(), 0);
+            assert_eq!(r.expected_len(), 0);
+            assert_eq!(r.abandoned_len(), 1);
+        }
+        assert!(t342_feed_load(&mut db, 61).is_empty());
+        assert_eq!(
+            telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+            late0 + 1
+        );
+    }
+
+    /// LR-9（竞态双序，两 cause）：feed 先 ⇒ 入表后 swept；mark 先 ⇒ abandoned late；
+    /// 两序终态 map 0、expected 0、恰 1 条 dropped。
+    #[test]
+    fn t342_lr9_feed_and_mark_race_both_orders_both_causes() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let mode_cap = fetch_promotion::QueueMode::CAPACITY;
+        let mode_f = fetch_promotion::QueueMode::FAITHFUL;
+        // 序 i · GiveUp（feed 先到）
+        {
+            let (mut db, _rx) = t342_db_with_rx();
+            db.replies
+                .lock()
+                .expect("DB 应答表锁被毒化")
+                .register_expected(71);
+            let stored0 = telemetry::REPLY_STORED.load(Relaxed);
+            let swept0 = telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+            let late0 = telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+            let active0 = telemetry::reply_in_flight();
+            assert_eq!(t342_feed_load(&mut db, 71), vec![71]);
+            assert_eq!(telemetry::REPLY_STORED.load(Relaxed), stored0 + 1);
+            let replies = Arc::clone(&db.replies);
+            apply_queue_abandons(&mut db, replies.as_ref(), mode_cap, &[71], &[]);
+            let r = db.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(r.len(), 0, "序 i：扫表后 map 0");
+            assert_eq!(r.expected_len(), 0);
+            assert_eq!(r.abandoned_len(), 1);
+            assert_eq!(
+                telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+                swept0 + 1,
+                "序 i：恰 1 条 swept"
+            );
+            assert_eq!(telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed), late0);
+            assert_eq!(
+                telemetry::reply_in_flight(),
+                active0,
+                "扫出后活跃量回落（stored+1 与 swept+1 抵消）"
+            );
+        }
+        // 序 ii · GiveUp（mark 先到）
+        {
+            let (mut db, _rx) = t342_db_with_rx();
+            db.replies
+                .lock()
+                .expect("DB 应答表锁被毒化")
+                .register_expected(72);
+            let stored0 = telemetry::REPLY_STORED.load(Relaxed);
+            let swept0 = telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+            let late0 = telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+            let replies = Arc::clone(&db.replies);
+            apply_queue_abandons(&mut db, replies.as_ref(), mode_cap, &[72], &[]);
+            assert!(t342_feed_load(&mut db, 72).is_empty());
+            let r = db.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(r.len(), 0, "序 ii：late 丢弃后 map 0");
+            assert_eq!(r.expected_len(), 0);
+            assert_eq!(r.abandoned_len(), 1);
+            assert_eq!(
+                telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+                late0 + 1,
+                "序 ii：恰 1 条 late"
+            );
+            assert_eq!(telemetry::REPLY_STORED.load(Relaxed), stored0);
+            assert_eq!(
+                telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+                swept0
+            );
+        }
+        // 序 i · QueueDrop（feed 先到，faithful）
+        {
+            let (mut db, _rx) = t342_db_with_rx();
+            db.replies
+                .lock()
+                .expect("DB 应答表锁被毒化")
+                .register_expected(73);
+            let swept0 = telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+            assert_eq!(t342_feed_load(&mut db, 73), vec![73]);
+            let replies = Arc::clone(&db.replies);
+            apply_queue_abandons(&mut db, replies.as_ref(), mode_f, &[], &[73]);
+            let r = db.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(r.len(), 0);
+            assert_eq!(r.expected_len(), 0);
+            assert_eq!(r.abandoned_len(), 1);
+            assert_eq!(
+                telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+                swept0 + 1
+            );
+        }
+        // 序 ii · QueueDrop（mark 先到，faithful）
+        {
+            let (mut db, _rx) = t342_db_with_rx();
+            db.replies
+                .lock()
+                .expect("DB 应答表锁被毒化")
+                .register_expected(74);
+            let late0 = telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed);
+            let replies = Arc::clone(&db.replies);
+            apply_queue_abandons(&mut db, replies.as_ref(), mode_f, &[], &[74]);
+            assert!(t342_feed_load(&mut db, 74).is_empty());
+            let r = db.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(r.len(), 0);
+            assert_eq!(r.expected_len(), 0);
+            assert_eq!(r.abandoned_len(), 1);
+            assert_eq!(
+                telemetry::REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+                late0 + 1
+            );
+        }
+    }
+
+    /// LR-3（先 give-up 后 kick 反向序）：KickBook 终态守恒、槽守恒；迟到丢弃不调 release_slot。
+    #[test]
+    fn t342_lr3_give_up_before_kick_reverse_order_and_slot_conservation() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut db, _rx) = t342_db_with_rx();
+        let mode = fetch_promotion::QueueMode::CAPACITY;
+        db.admission.mark_dispatched(0);
+        db.admission.mark_dispatched(0);
+        db.replies
+            .lock()
+            .expect("DB 应答表锁被毒化")
+            .register_expected(81);
+        db.opens.add(t342_pending_key("hero81"), 81); // 反向序：give-up 时 opens 仍在
+        let g0 = telemetry::GIVEN_UP.load(Relaxed);
+        let replies = Arc::clone(&db.replies);
+        apply_queue_abandons(&mut db, replies.as_ref(), mode, &[81], &[]);
+        assert_eq!(
+            db.kick_book.pending_len(),
+            (0, 1),
+            "give-up 先到 ⇒ 挂起等 kick"
+        );
+        assert_eq!(db.admission.in_flight(), 1, "A 槽单次归还（2→1）");
+        assert_eq!(
+            db.kick_book.classify_fail_kick(81, false),
+            fetch_promotion::KickAction::AbandonedAfterGiveUp,
+            "先 give-up 后 kick ⇒ 直接归 abandoned"
+        );
+        assert_eq!(db.kick_book.abandoned_total(), 1);
+        assert_eq!(db.kick_book.pending_len(), (0, 0), "KickBook 终态 (0,0)");
+        assert_eq!(db.admission.in_flight(), 1, "kick 不归还槽（B 槽仍 1）");
+        assert!(t342_feed_load(&mut db, 81).is_empty(), "迟到应答不得入表");
+        assert_eq!(db.admission.in_flight(), 1, "迟到丢弃绝不调 release_slot");
+        assert_eq!(telemetry::GIVEN_UP.load(Relaxed), g0 + 1);
+        let r = db.replies.lock().expect("DB 应答表锁被毒化");
+        assert_eq!(r.len(), 0);
+        assert_eq!(r.expected_len(), 0);
+        assert_eq!(r.abandoned_len(), 1);
+    }
+
+    /// LR-6（shutdown 口径）：超时后剩余 save_outstanding 逐个 mark(ShutdownSave)+clear；
+    /// 迟到 save 应答按 abandoned other 丢弃。
+    #[test]
+    fn t342_lr6_shutdown_abandons_remaining_save_outstanding() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let (db, _rx) = t342_db_with_rx();
+        let mut db = Some(db);
+        let mut engine = load::FrontEngine::new();
+        let req = ZoneSaveRequest {
+            chr_name: "hero".to_string(),
+            packet: vec![1, 2, 3],
+        };
+        let abandoned_other0 = telemetry::REPLY_DROPPED_ABANDONED_OTHER.load(Relaxed);
+        let summary = shutdown_save_requests(
+            vec![req],
+            1,
+            &mut db,
+            &mut engine,
+            std::time::Duration::from_millis(30),
+        );
+        assert_eq!(summary.fired, 1);
+        assert!(summary.timed_out, "DB 无应答 ⇒ 超时");
+        let d = db.as_mut().expect("db");
+        assert!(
+            d.save_outstanding.is_empty(),
+            "等待窗口结束后剩余 save_outstanding 必须清空"
+        );
+        {
+            let r = d.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(
+                r.expected_len(),
+                0,
+                "expected 清空（mark ShutdownSave 移除）"
+            );
+            assert_eq!(r.abandoned_len(), 1, "剩余 save qid 进 abandoned tombstone");
+            assert_eq!(r.len(), 0);
+        }
+        // 迟到 save 应答（首 qid=1）⇒ abandoned other 丢弃、不入表。
+        let frame = t342_reply_frame(1, mir2_protocol::messages::DBR_SAVEHUMANRCD, 1, b"OK");
+        {
+            let mut r = d.replies.lock().expect("DB 应答表锁被毒化");
+            assert!(r.feed(&frame).is_empty(), "迟到 save 应答不得入表");
+            assert_eq!(r.len(), 0);
+        }
+        assert_eq!(
+            telemetry::REPLY_DROPPED_ABANDONED_OTHER.load(Relaxed),
+            abandoned_other0 + 1
+        );
+    }
+
+    /// LR-13：`drain_zone_saves_from` 生产路径端到端（send 前注册 expected → save 应答入表 →
+    /// take 命中 → apply_save_reply 复位 in-save → expected 清空、unknown_other 0）。
+    #[test]
+    fn t342_lr13_drain_zone_saves_from_seam() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let db = test_db_wiring_for_zone_save();
+        let mut db = Some(db);
+        let mut engine = load::FrontEngine::new();
+        let req = ZoneSaveRequest {
+            chr_name: "hero".to_string(),
+            packet: vec![7, 8, 9],
+        };
+        let unknown_other0 = telemetry::REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed);
+        let stored0 = telemetry::REPLY_STORED.load(Relaxed);
+        let fired = drain_zone_saves_from(&mut db, &mut engine, vec![req]);
+        assert_eq!(fired, 1, "1 条区存档发出");
+        let d = db.as_mut().expect("db");
+        assert_eq!(d.save_outstanding.len(), 1);
+        let qid = d.save_outstanding[0].0;
+        assert!(engine.in_save_rcd_list("hero"), "begin_save 已登记");
+        assert_eq!(
+            d.replies.lock().expect("DB 应答表锁被毒化").expected_len(),
+            1,
+            "send 前已登记 expected"
+        );
+        let frame = t342_reply_frame(qid, mir2_protocol::messages::DBR_SAVEHUMANRCD, 1, b"OK");
+        {
+            let mut r = d.replies.lock().expect("DB 应答表锁被毒化");
+            assert_eq!(r.feed(&frame), vec![qid], "save 应答 expected 命中入表");
+            assert_eq!(
+                telemetry::REPLY_STORED.load(Relaxed),
+                stored0,
+                "非 LOAD 不增 stored"
+            );
+            let reply = r.take(qid).expect("save 轮询 take 命中");
+            assert_eq!(r.expected_len(), 0, "take 命中移除 expected");
+            let (ident, recog) = dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
+            assert_eq!(ident, mir2_protocol::messages::DBR_SAVEHUMANRCD);
+            apply_save_reply(&mut engine, "hero", ident, recog);
+        }
+        assert!(!engine.in_save_rcd_list("hero"), "成功应答复位 in-save");
+        assert_eq!(
+            telemetry::REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed),
+            unknown_other0,
+            "无 unknown_other 丢弃"
+        );
+    }
+
+    /// LR-16：req_tx 断开时 `send_save_packet` / `drain_zone_saves_from` Err 臂 unregister expected。
+    #[test]
+    fn t342_lr16_save_send_fail_unregisters_expected() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::Ordering::Relaxed;
+        let (db, rx) = t342_db_with_rx();
+        drop(rx); // 断开 req_tx ⇒ send 失败
+        let mut db = Some(db);
+        let mut engine = load::FrontEngine::new();
+        let unknown0 = telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed);
+        let unknown_other0 = telemetry::REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed);
+        assert!(
+            send_save_packet(&mut db, &mut engine, "hero", b"P").is_none(),
+            "send 失败 ⇒ None"
+        );
+        {
+            let r = db
+                .as_ref()
+                .expect("db")
+                .replies
+                .lock()
+                .expect("DB 应答表锁被毒化");
+            assert_eq!(r.expected_len(), 0, "Err 臂必须 unregister expected");
+            assert_eq!(r.abandoned_len(), 0);
+            assert_eq!(r.len(), 0);
+        }
+        let fired = drain_zone_saves_from(
+            &mut db,
+            &mut engine,
+            vec![ZoneSaveRequest {
+                chr_name: "hero".to_string(),
+                packet: vec![1],
+            }],
+        );
+        assert_eq!(fired, 0);
+        {
+            let r = db
+                .as_ref()
+                .expect("db")
+                .replies
+                .lock()
+                .expect("DB 应答表锁被毒化");
+            assert_eq!(r.expected_len(), 0, "drain Err 臂同样 unregister");
+        }
+        assert_eq!(
+            telemetry::REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed),
+            unknown_other0
+        );
+        assert_eq!(telemetry::REPLY_DROPPED_UNKNOWN.load(Relaxed), unknown0);
+    }
 }
 
 /// 卡 `openmir2-game-svr-entry-triple` 的**接线牙**。
@@ -150480,6 +151146,109 @@ mod entry_telemetry_wiring {
             end -= 1;
         }
         &s[start..end]
+    }
+
+    /// T-342 静态牙切片 helper（`mod entry_telemetry_wiring` 顶层共享；fail-closed：未闭合 panic）。
+    fn brace_block_range(s: &str, open: usize) -> (usize, usize) {
+        assert_eq!(s.as_bytes()[open], b'{', "brace_block 起点必须是 '{{'");
+        let bytes = s.as_bytes();
+        let mut depth = 0i32;
+        for (i, &b) in bytes.iter().enumerate().skip(open) {
+            match b {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return (open, i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unclosed brace at {open}");
+    }
+
+    fn brace_block(s: &str, open: usize) -> &str {
+        let (a, b) = brace_block_range(s, open);
+        &s[a..=b]
+    }
+
+    /// 从 `paren`（必须是 `'('`）括号配平到匹配 `')'`；跟踪 ()/[]/{} 深度；EOF 未闭合 panic。
+    fn paren_slice(s: &str, paren: usize) -> &str {
+        assert_eq!(s.as_bytes()[paren], b'(', "paren_slice 起点必须是 '('");
+        let bytes = s.as_bytes();
+        let (mut par, mut brk, mut brc) = (0i32, 0i32, 0i32);
+        for (i, &b) in bytes.iter().enumerate().skip(paren) {
+            match b {
+                b'(' => par += 1,
+                b')' => {
+                    par -= 1;
+                    if par == 0 {
+                        assert_eq!(brk, 0);
+                        assert_eq!(brc, 0);
+                        return &s[paren..=i];
+                    }
+                }
+                b'[' => brk += 1,
+                b']' => brk -= 1,
+                b'{' => brc += 1,
+                b'}' => brc -= 1,
+                _ => {}
+            }
+        }
+        panic!("unclosed paren at {paren}");
+    }
+
+    /// 顶层逗号切分（()/[]/{} 深度全 0 的 `,`）；每段 trim；丢弃空段（含尾随逗号空串）。
+    fn split_top_level_commas(s: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let (mut par, mut brk, mut brc) = (0i32, 0i32, 0i32);
+        let mut start = 0usize;
+        for (i, b) in s.bytes().enumerate() {
+            match b {
+                b'(' => par += 1,
+                b')' => par -= 1,
+                b'[' => brk += 1,
+                b']' => brk -= 1,
+                b'{' => brc += 1,
+                b'}' => brc -= 1,
+                b',' if par == 0 && brk == 0 && brc == 0 => {
+                    let seg = s[start..i].trim();
+                    if !seg.is_empty() {
+                        out.push(seg);
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        let seg = s[start..].trim();
+        if !seg.is_empty() {
+            out.push(seg);
+        }
+        out
+    }
+
+    /// 包含 `at` 的最内层大括号块（自 `at` 向前找第一个 span 覆盖 `at` 的 `{`）。
+    fn innermost_brace_block(s: &str, at: usize) -> &str {
+        let mut p = at.min(s.len());
+        while p > 0 {
+            p -= 1;
+            if s.as_bytes()[p] == b'{' {
+                let (a, b) = brace_block_range(s, p);
+                if b >= at {
+                    return &s[a..=b];
+                }
+            }
+        }
+        panic!("no enclosing brace block at {at}");
+    }
+
+    fn t342_prod_of(src: &'static str) -> &'static str {
+        match src.find("\nmod tests {") {
+            Some(i) => &src[..i],
+            None => src,
+        }
     }
 
     /// 四段链 ②：请求**排队**计数必须挂在**取档请求**这条链上
@@ -150893,16 +151662,19 @@ mod entry_telemetry_wiring {
 
     /// T-342（B-14）宿主 admission 接线静态牙（1d 评审红因：N1–N7 只打纯状态机，不经
     /// lib.rs 三段接线；7c R1 终态配对记账）。口径：`SRC` 取 `lib.rs` 生产段（`mod tests {`
-    /// 之前），`fetch_promotion.rs` 同法取生产段。
+    /// 之前），`fetch_promotion.rs` 同法取生产段。**R7/R9 迁移**：give-up 宿主处理已抽到
+    /// `apply_queue_abandons` helper —— 本牙改切 helper 体（`brace_block`）并保留原断言意图。
     ///
-    /// ① `w.admission.release_slot(` 生产恰 2 处，分落 `given_up_now` 与 `promoted` 两循环窗口，
-    ///    `failed_opens`（FailCount kick）窗口 0 处；两处均在 `!queue_mode.is_faithful()` 守卫内；
+    /// ① `w.admission.release_slot();` 生产恰 2 处：helper 的 `given_up_now` 循环内 1 处 +
+    ///    `promoted` 循环内 1 处；两处均在 `!queue_mode.is_faithful()` 守卫块内；`abandoned_now`
+    ///    循环与 `failed_opens`（FailCount kick）窗口 0 处；
     /// ② 取档 drain 闭包里 faithful 早退在 `w.admission.enqueue(` 之前（faithful 不进 admission）；
     /// ③ `classify_fail_kick(` 生产恰 1 处且在 `failed_opens` 循环内（三动作记账齐全）；
     /// ④ `KickBook` 清理成对：`given_up_qids.insert/remove` 各 1 处；`kicked_qids.insert` 1 处、
     ///    `remove` 2 处（give-up 定色 + 孤儿 take 清理）；
     /// ⑤ `dispatch_load_request` 唯一且含唯一 `dbclient::load_human_rcd_request` 调用。
-    /// 变异（删 release_slot / 挪进 failed_opens / 删 faithful 早退 / 删 classify 调用）⇒ 红。
+    /// 变异（删 helper release_slot / 挪进 abandoned_now 或守卫外 / 删 on_give_up / 删 faithful 早退 /
+    /// 删 classify 调用 / abandoned_now 加记账）⇒ 红。
     #[test]
     fn admission_host_wiring_release_slot_faithful_kickbook_and_dispatch() {
         fn prod_of(src: &'static str) -> &'static str {
@@ -150911,50 +151683,6 @@ mod entry_telemetry_wiring {
                 None => src,
             }
         }
-        let prod = prod_of(SRC);
-        let fp = prod_of(include_str!("fetch_promotion.rs"));
-
-        // ① release_slot：生产恰 2 处，分落 given_up_now / promoted 两循环；failed_opens 0 处。
-        let release = format!("w.admission.{}();", "release_slot");
-        assert_eq!(
-            prod.matches(&release).count(),
-            2,
-            "release_slot 生产必须恰 2 处（given_up_now + promoted）"
-        );
-        let g0 = prod
-            .find("for qid in given_up_now {")
-            .expect("given_up_now 循环");
-        let g1 = prod
-            .find("let mut promoted_qids_this_tick")
-            .expect("given_up_now 循环结束");
-        let p0 = prod
-            .find("for (qid, reply) in promoted {")
-            .expect("promoted 循环");
-        let p1 = prod
-            .find("for (key, qid) in failed_opens {")
-            .expect("failed_opens 循环");
-        let f1 = prod
-            .find("// T-342：opens 剩余 gauge")
-            .expect("failed_opens 循环结束");
-        assert!(g0 < g1 && g1 <= p0 && p0 < p1 && p1 < f1, "循环锚点顺序");
-        let given_up_loop = &prod[g0..g1];
-        let promoted_loop = &prod[p0..p1];
-        let failed_loop = &prod[p1..f1];
-        assert_eq!(
-            given_up_loop.matches(&release).count(),
-            1,
-            "release_slot 单点①必须在 given_up_now 循环内"
-        );
-        assert_eq!(
-            promoted_loop.matches(&release).count(),
-            1,
-            "release_slot 单点②必须在 promoted 循环内"
-        );
-        assert_eq!(
-            failed_loop.matches(&release).count(),
-            0,
-            "FailCount kick 循环不得释放槽（kick 不归还槽）"
-        );
         fn brace_block(s: &str, open: usize) -> &str {
             let bytes = s.as_bytes();
             let mut depth = 0i32;
@@ -150972,16 +151700,122 @@ mod entry_telemetry_wiring {
             }
             panic!("unclosed brace at {open}");
         }
-        for (name, seg) in [("given_up_now", given_up_loop), ("promoted", promoted_loop)] {
-            let guard = seg
-                .find("if !queue_mode.is_faithful() {")
-                .expect("!faithful 守卫");
-            let open = guard + seg[guard..].find('{').expect("guard {");
+        let prod = prod_of(SRC);
+        let fp = prod_of(include_str!("fetch_promotion.rs"));
+        let release = format!("w.admission.{}();", "release_slot");
+        // ① release_slot：生产恰 2 处（helper given_up_now + promoted）；全在 !faithful 守卫块内。
+        assert_eq!(
+            prod.matches(&release).count(),
+            2,
+            "release_slot 生产必须恰 2 处（helper given_up_now + promoted）"
+        );
+        // 迁移：helper 体切片（brace_block 配平，fail-closed）
+        let h0 = prod
+            .find("fn apply_queue_abandons(")
+            .expect("apply_queue_abandons 定义");
+        let h_open = h0 + prod[h0..].find('{').expect("helper {");
+        let helper = brace_block(prod, h_open);
+        let g0 = helper
+            .find("for qid in given_up_now {")
+            .expect("helper given_up_now 循环");
+        let g1 = helper
+            .find("for qid in abandoned_now {")
+            .expect("helper abandoned_now 循环");
+        let given_up_loop = &helper[g0..g1];
+        let abandoned_loop = &helper[g1..];
+        let p0 = prod
+            .find("for (qid, reply) in promoted {")
+            .expect("promoted 循环");
+        let p1 = prod
+            .find("for (key, qid) in failed_opens {")
+            .expect("failed_opens 循环");
+        let f1 = prod
+            .find("// T-342：opens 剩余 gauge")
+            .expect("failed_opens 循环结束");
+        assert!(p0 < p1 && p1 < f1, "循环锚点顺序");
+        let promoted_loop = &prod[p0..p1];
+        let failed_loop = &prod[p1..f1];
+        assert_eq!(
+            helper.matches(&release).count(),
+            1,
+            "release_slot 单点①必须在 helper 内"
+        );
+        assert_eq!(
+            given_up_loop.matches(&release).count(),
+            1,
+            "release_slot 单点①必须在 helper given_up_now 循环内"
+        );
+        assert_eq!(
+            abandoned_loop.matches(&release).count(),
+            0,
+            "abandoned_now 循环不得 release_slot"
+        );
+        assert_eq!(
+            promoted_loop.matches(&release).count(),
+            1,
+            "release_slot 单点②必须在 promoted 循环内"
+        );
+        assert_eq!(
+            failed_loop.matches(&release).count(),
+            0,
+            "FailCount kick 循环不得释放槽（kick 不归还槽）"
+        );
+        let pguard = promoted_loop
+            .find("if !queue_mode.is_faithful() {")
+            .expect("promoted !faithful 守卫");
+        let popen = pguard + promoted_loop[pguard..].find('{').expect("guard {");
+        assert!(
+            brace_block(promoted_loop, popen).contains(&release),
+            "promoted：release_slot 必须在 !faithful 守卫块内"
+        );
+        // helper 的 !faithful 守卫块：四记账各恰 1 次，且 helper 内仅此一处。
+        let hguard = helper
+            .find("if !queue_mode.is_faithful() {")
+            .expect("helper !faithful 守卫");
+        let hopen = hguard + helper[hguard..].find('{').expect("guard {");
+        let hguard_block = brace_block(helper, hopen);
+        for needle in [
+            "telemetry::record_given_up();",
+            "w.kick_book.on_give_up(",
+            "w.admission.release_slot();",
+            "telemetry::record_load_admission_in_flight(",
+        ] {
             assert!(
-                brace_block(seg, open).contains(&release),
-                "{name}：release_slot 必须在 !faithful 守卫块内"
+                hguard_block.contains(needle),
+                "helper !faithful 守卫块必须含 {needle}"
+            );
+            assert_eq!(
+                helper.matches(needle).count(),
+                1,
+                "helper 内 {needle} 必须恰 1 次（全在守卫块内）"
             );
         }
+        // abandoned_now 循环：无守卫、无三记账、无 glog、无 w.kick_book/w.admission/w.opens、无锁。
+        for bad in [
+            "if !queue_mode.is_faithful()",
+            "telemetry::record_given_up",
+            "w.kick_book.",
+            "w.admission.",
+            "w.opens.",
+            "glog!",
+        ] {
+            assert!(
+                !abandoned_loop.contains(bad),
+                "abandoned_now 循环不得含 {bad}"
+            );
+        }
+        assert!(
+            given_up_loop.contains("mark_abandoned(*qid, dbclient::AbandonCause::GiveUp)"),
+            "given_up_loop 必须带 GiveUp cause 的 mark_abandoned"
+        );
+        assert!(
+            abandoned_loop.contains("mark_abandoned(*qid, dbclient::AbandonCause::QueueDrop)"),
+            "abandoned_loop 必须带 QueueDrop cause 的 mark_abandoned"
+        );
+        assert!(
+            !abandoned_loop.contains("GiveUp"),
+            "abandoned_loop 不得出现 GiveUp（两表互斥）"
+        );
         // R3：faithful 不喂 T-342 累计（reply_taken/given_up/fail_count_kick 均在 !faithful 守卫内）
         for needle in ["record_reply_taken_total(", "record_given_up("] {
             let seg = if needle == "record_given_up(" {
@@ -151048,7 +151882,7 @@ mod entry_telemetry_wiring {
             failed_loop.contains(&kick),
             "classify_fail_kick 必须在 failed_opens 循环内"
         );
-        assert!(!given_up_loop.contains(&kick) && !promoted_loop.contains(&kick));
+        assert!(!helper.contains(&kick) && !promoted_loop.contains(&kick));
         for arm in [
             "KickAction::AbandonedAfterGiveUp",
             "KickAction::SameTick",
@@ -151063,7 +151897,11 @@ mod entry_telemetry_wiring {
         );
         assert!(
             given_up_loop.contains("w.kick_book.on_give_up("),
-            "on_give_up 必须在 given_up_now 循环内"
+            "on_give_up 必须在 helper given_up_now 循环内"
+        );
+        assert!(
+            !abandoned_loop.contains("w.kick_book.on_give_up("),
+            "abandoned_now 循环不得调 on_give_up"
         );
         assert_eq!(
             prod.matches("w.kick_book.on_orphan_take(").count(),
@@ -151096,7 +151934,7 @@ mod entry_telemetry_wiring {
         let h_end = prod[h + 1..]
             .find("\nfn ")
             .map_or(prod.len(), |k| h + 1 + k);
-        let helper = &prod[h..h_end];
+        let helper_dispatch = &prod[h..h_end];
         let send = format!("dbclient::{}(", "load_human_rcd_request");
         assert_eq!(
             prod.matches(&send).count(),
@@ -151104,7 +151942,7 @@ mod entry_telemetry_wiring {
             "dbclient::load_human_rcd_request 构造生产必须恰 1 处"
         );
         assert!(
-            helper.contains(&send),
+            helper_dispatch.contains(&send),
             "取档请求构造必须在 dispatch_load_request 内"
         );
     }
@@ -151210,10 +152048,387 @@ mod entry_telemetry_wiring {
             arm.contains(&needle("ok")),
             "record_ok 必须在 enter_map_at 的 Ok 臂里（挪到 Err 或删掉 ⇒ 本用例红）"
         );
+
         let call = format!("{}{}", needle("ok"), clock_arg());
         assert!(
             arm.contains(&call),
             "record_ok 必须用 world.clock_ms 作时间基准（换基准 ⇒ 本用例红）"
+        );
+    }
+
+    /// T-342 LR-14（静态牙）：3 个生产 `req_tx.send` 点均 register-before-send / Err 臂 unregister；
+    /// 计数锚 = 调用形态（运行时拼接）恰 3（注释不计；只扫生产区）。
+    #[test]
+    fn t342_lr14_three_send_points_register_expected() {
+        let prod = t342_prod_of(SRC);
+        let call = format!("match w.req_tx{}{}", ".send(frame)", " {");
+        let calls: Vec<usize> = prod.match_indices(&call).map(|(i, _)| i).collect();
+        assert_eq!(
+            calls.len(),
+            3,
+            "req_tx 发送点必须恰三处（取档 / 区断线·周期存档 / 单存档）"
+        );
+        for i in calls {
+            let mut start = i.saturating_sub(900);
+            while start > 0 && !prod.is_char_boundary(start) {
+                start -= 1;
+            }
+            let before = &prod[start..i];
+            assert!(
+                before.contains("register_expected(qid"),
+                "每个 req_tx 发送点前必须先 register_expected(qid)"
+            );
+            let err = prod[i..]
+                .find("Err(_)")
+                .map(|k| i + k)
+                .expect("send 之后必须紧跟 Err 臂");
+            assert!(
+                window(prod, err, 1200).contains("unregister_expected(qid"),
+                "每个 req_tx 发送点的 Err 臂必须 unregister_expected(qid)（send 失败无请求在途）"
+            );
+        }
+        // 防异形第 4 发送点：生产区代码行里的 `req_tx.send(` 连同非标准写法也须恰 3（注释行不计）。
+        let send_call = format!("req_tx{}", ".send(");
+        let code_hits: Vec<usize> = prod
+            .match_indices(&send_call)
+            .map(|(i, _)| i)
+            .filter(|&i| {
+                let line_start = prod[..i].rfind('\n').map_or(0, |k| k + 1);
+                let prefix = prod[line_start..i].trim_start();
+                !prefix.starts_with("//")
+            })
+            .collect();
+        assert_eq!(
+            code_hits.len(),
+            3,
+            "生产区代码行 req_tx.send( 命中必须恰 3（注释行不计；防异形第 4 发送点漏注册）"
+        );
+    }
+
+    /// T-342 LR-18（静态牙，R9 定稿）：单路径回调 + 锁块只包 mark_abandoned + 既有牙迁移锚。
+    /// 切片：`promoted_block`（brace_block，guard 在调用前、块内无 mark/记账）；`call_args`
+    /// （圆括号实参，只做禁词反断言）；闭包按顶层逗号切（trim 后精确等值）。所有 needle 运行时拼。
+    #[test]
+    fn t342_lr18_process_with_abandon_single_path_and_lock_scope() {
+        let prod = t342_prod_of(SRC);
+        let fp = t342_prod_of(include_str!("fetch_promotion.rs"));
+        let call = format!("process_with_abandon{}", "(");
+        assert_eq!(
+            prod.matches(&call).count(),
+            1,
+            "lib.rs 生产区 process_with_abandon 调用恰 1 处"
+        );
+        let lb = prod
+            .find("let promoted = {")
+            .expect("process_with_abandon 外层块");
+        let open = lb + "let promoted = ".len();
+        assert_eq!(
+            prod.as_bytes()[open],
+            b'{',
+            "promoted 块起始字符必须是 '{{'"
+        );
+        let promoted_block = brace_block(prod, open);
+        assert_eq!(
+            promoted_block.matches("replies.lock()").count(),
+            1,
+            "promoted 块内 replies.lock() guard 恰 1 次"
+        );
+        assert_eq!(
+            promoted_block.matches(&call).count(),
+            1,
+            "promoted 块内 process_with_abandon( 恰 1 次"
+        );
+        for bad in [
+            "mark_abandoned",
+            "apply_queue_abandons",
+            "telemetry::record_",
+            "w.kick_book",
+            "w.admission",
+            "glog!",
+        ] {
+            assert!(
+                !promoted_block.contains(bad),
+                "promoted 块内不得含 {bad}（mark/记账全在块外 helper）"
+            );
+        }
+        let plock = promoted_block
+            .find("replies.lock()")
+            .expect("promoted 块内 guard");
+        let pcall = promoted_block.find(&call).expect("promoted 块内调用");
+        assert!(plock < pcall, "guard 必须在 process_with_abandon 调用之前");
+
+        let c0 = open + pcall;
+        assert!(
+            prod[c0..].starts_with("process_with_abandon("),
+            "c0 必须落在调用 token 上"
+        );
+        let paren = c0 + "process_with_abandon".len();
+        assert_eq!(prod.as_bytes()[paren], b'(', "paren 必须是 '('");
+        let call_args = paren_slice(prod, paren);
+        for bad in [
+            "replies.lock",
+            "mark_abandoned",
+            "telemetry::",
+            "kick_book",
+            "release_slot",
+        ] {
+            assert!(!call_args.contains(bad), "调用实参（圆括号内）不得含 {bad}");
+        }
+        let args: Vec<&str> = split_top_level_commas(&call_args[1..call_args.len() - 1])
+            .into_iter()
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            args.len(),
+            5,
+            "process_with_abandon 实参个数（尾随逗号丢空段）"
+        );
+        assert_eq!(args[2], "|qid| r.take(qid)");
+        assert_eq!(args[3], "|qid| given_up_now.push(qid)");
+        assert_eq!(args[4], "|qid| abandoned_now.push(qid)");
+        for cb in [args[3], args[4]] {
+            assert_eq!(cb.matches("push(").count(), 1, "收集闭包恰 1 个 push(");
+            for bad in [
+                "replies.lock",
+                "mark_abandoned",
+                "telemetry::",
+                "kick_book",
+                "release_slot",
+                "w.kick_book",
+                "w.admission",
+                "w.opens",
+                "w.replies",
+            ] {
+                assert!(!cb.contains(bad), "收集闭包内不得含 {bad}");
+            }
+        }
+
+        // helper 调用点在 promoted 块之后（fmt-safe：find + 括号/首参自检 + 400B 窗口逐参）
+        let after = open + promoted_block.len();
+        let hrel = prod[after..]
+            .find("apply_queue_abandons(")
+            .expect("helper 调用点（promoted 块之后）");
+        let hc = after + hrel;
+        let hp = hc + "apply_queue_abandons".len();
+        assert_eq!(prod.as_bytes()[hp], b'(', "helper 调用括号");
+        assert!(
+            prod[hp + 1..].trim_start().starts_with("w,"),
+            "helper 首参必须是 w,"
+        );
+        let hcall = window(prod, hc, 400);
+        for arg in [
+            "replies.as_ref()",
+            "queue_mode",
+            "&given_up_now",
+            "&abandoned_now",
+        ] {
+            assert!(hcall.contains(arg), "helper 实参缺 {arg}");
+        }
+
+        // helper 体（brace_block 配平，fail-closed）
+        let h0 = prod.find("fn apply_queue_abandons(").expect("helper 定义");
+        let h_open = h0 + prod[h0..].find('{').expect("helper {");
+        let helper = brace_block(prod, h_open);
+        let g0 = helper
+            .find("for qid in given_up_now {")
+            .expect("given_up_now 循环");
+        let g1 = helper
+            .find("for qid in abandoned_now {")
+            .expect("abandoned_now 循环");
+        let given_up_loop = &helper[g0..g1];
+        let abandoned_loop = &helper[g1..];
+        assert_eq!(
+            helper.matches("replies.lock()").count(),
+            2,
+            "helper 内 replies.lock() 恰 2 处（两循环各 1）"
+        );
+        assert_eq!(
+            given_up_loop.matches("replies.lock()").count(),
+            1,
+            "given_up 循环锁恰 1"
+        );
+        assert_eq!(
+            abandoned_loop.matches("replies.lock()").count(),
+            1,
+            "abandoned 循环锁恰 1"
+        );
+        assert!(
+            !helper.contains("w.replies"),
+            "helper 不得再碰 w.replies（锁只经参数）"
+        );
+        assert!(
+            given_up_loop.contains("mark_abandoned(*qid, dbclient::AbandonCause::GiveUp)"),
+            "given_up 循环 mark(GiveUp)"
+        );
+        assert!(
+            abandoned_loop.contains("mark_abandoned(*qid, dbclient::AbandonCause::QueueDrop)"),
+            "abandoned 循环 mark(QueueDrop)"
+        );
+        assert!(!abandoned_loop.contains("GiveUp"));
+
+        // 锁块：helper 内每个 replies.lock() 的最内层 brace 块只包 mark_abandoned（M-R6-5 杀手）
+        let mut pos = 0usize;
+        let mut locks = 0usize;
+        while let Some(k) = helper[pos..].find("replies.lock()") {
+            let at = pos + k;
+            let block = innermost_brace_block(helper, at);
+            assert!(
+                block.contains("mark_abandoned("),
+                "锁块必须含 mark_abandoned"
+            );
+            for bad in [
+                "kick_book",
+                "release_slot",
+                "record_given_up",
+                "in_flight",
+                "w.opens",
+                "w.admission",
+                "glog!",
+                "telemetry::record_",
+            ] {
+                assert!(
+                    !block.contains(bad),
+                    "replies 锁块内不得含 {bad}（锁只包 mark_abandoned）"
+                );
+            }
+            locks += 1;
+            pos = at + 1;
+        }
+        assert_eq!(locks, 2, "helper 内 replies.lock() 恰 2 处");
+        let guard = helper
+            .find("if !queue_mode.is_faithful() {")
+            .expect("!faithful 守卫");
+        let gopen = guard + helper[guard..].find('{').unwrap();
+        let guard_block = brace_block(helper, gopen);
+        assert!(
+            !guard_block.contains("replies.lock"),
+            "!faithful 守卫块不得含 replies.lock（锁与记账块互斥）"
+        );
+        for needle in [
+            "telemetry::record_given_up();",
+            "w.kick_book.on_give_up(",
+            "w.admission.release_slot();",
+            "telemetry::record_load_admission_in_flight(",
+        ] {
+            assert_eq!(
+                guard_block.matches(needle).count(),
+                1,
+                "守卫块内 {needle} 恰 1"
+            );
+            assert_eq!(helper.matches(needle).count(), 1, "helper 内 {needle} 恰 1");
+        }
+        for bad in [
+            "if !queue_mode.is_faithful()",
+            "telemetry::record_given_up",
+            "w.kick_book.",
+            "w.admission.",
+            "w.opens.",
+            "glog!",
+        ] {
+            assert!(
+                !abandoned_loop.contains(bad),
+                "abandoned_now 循环不得含 {bad}"
+            );
+        }
+
+        // fetch_promotion：on_abandon 仅 1 处且在 process_with_abandon 体内；give-up 不调它。
+        let p0 = fp
+            .find("pub fn process_with_abandon<T>(")
+            .expect("process_with_abandon 定义");
+        let p_open = p0 + fp[p0..].find('{').expect("{");
+        let body = brace_block(fp, p_open);
+        let on_abandon_call = format!("on_abandon(dropped.{}", "query_id)");
+        assert_eq!(
+            fp.matches(&on_abandon_call).count(),
+            1,
+            "fetch_promotion 生产区 on_abandon 代码调用点恰 1 处（注释不计）"
+        );
+        assert_eq!(
+            body.matches(&on_abandon_call).count(),
+            1,
+            "on_abandon 调用点必须在 process_with_abandon 体内"
+        );
+        assert_eq!(
+            prod.matches("on_abandon(").count(),
+            0,
+            "lib.rs 生产区不得直接调 on_abandon"
+        );
+        assert!(
+            body.contains("on_abandon(dropped.query_id)"),
+            "on_abandon 必须传被 pop_front 丢弃的下一条 qid"
+        );
+        let gb = body.find("if give_up {").expect("give_up 分支");
+        let gb_open = gb + body[gb..].find('{').unwrap();
+        let give_up_block = brace_block(body, gb_open);
+        assert!(
+            !give_up_block.contains("on_abandon"),
+            "give-up 不得调 on_abandon（单路径）"
+        );
+        assert!(give_up_block.contains("on_give_up(item.query_id)"));
+        assert!(
+            fp.contains("self.process_with_abandon(mode, now_ms, take_reply, on_give_up, |_| {})"),
+            "旧 process 必须作 wrapper 调 process_with_abandon(…, |_| {{}} ) 丢弃 on_abandon"
+        );
+        assert_eq!(
+            prod.matches("query_queue.process(").count(),
+            0,
+            "lib.rs 生产区不得再调旧 process"
+        );
+    }
+
+    /// T-342 LR-6 补充静态牙（16 verify R1-N1 / 7c）：`shutdown_save_requests` 末尾的
+    /// ShutdownSave 清理块中，`replies.lock()` 的最内层 brace 块只包 `mark_abandoned`；
+    /// `save_outstanding` take、`parse_reply_message`、`record_reply_dropped_abandoned_swept`
+    /// 全在锁外（变异：把锁扩回包住循环/take/parse ⇒ 红）。wait 循环原有的锁不在本牙范围。
+    #[test]
+    fn t342_lr6_shutdown_abandon_lock_scope() {
+        let prod = t342_prod_of(SRC);
+        let f0 = prod
+            .find("fn shutdown_save_requests(")
+            .expect("shutdown_save_requests 定义");
+        let f_open = f0 + prod[f0..].find('{').expect("fn {");
+        let body = brace_block(prod, f_open);
+        let at = body
+            .rfind("replies.lock()")
+            .expect("ShutdownSave 清理块的 replies.lock()");
+        let block = innermost_brace_block(body, at);
+        assert!(
+            block.contains("mark_abandoned(qid, dbclient::AbandonCause::ShutdownSave)"),
+            "锁块必须且只包 mark_abandoned(qid, AbandonCause::ShutdownSave)"
+        );
+        for bad in [
+            "parse_reply_message",
+            "telemetry::",
+            "record_",
+            "save_outstanding",
+            "glog!",
+            "kick_book",
+            "release_slot",
+            "in_flight",
+            "take(",
+        ] {
+            assert!(
+                !block.contains(bad),
+                "ShutdownSave 锁块内不得含 {bad}（parse/计数/清单 take 必须在锁外）"
+            );
+        }
+        // 清单 take/清空必须在锁块之外（rfind 命中 ShutdownSave 清理的 take，须早于取锁）。
+        let take_at = body
+            .rfind("std::mem::take(&mut w.save_outstanding)")
+            .expect("save_outstanding take");
+        assert!(
+            take_at < at,
+            "ShutdownSave 清理的 save_outstanding take 必须在取锁之前（锁外）"
+        );
+        assert_eq!(
+            body.matches("replies.lock()").count(),
+            2,
+            "shutdown_save_requests 恰 2 处锁：wait 循环 1 + ShutdownSave 清理 1"
+        );
+        assert_eq!(
+            body.matches("dbclient::AbandonCause::ShutdownSave").count(),
+            1,
+            "ShutdownSave 唯一 mark 点"
         );
     }
 }

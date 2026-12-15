@@ -195,12 +195,29 @@ impl QueryQueue {
     /// - 返回命中并提升的 `(query_id, T)`（宿主放进提升表；顺序 = 出队顺序）。
     ///
     /// miss 分支照 oracle：`QueryCount++` 后**回队尾**（轮询）；丢弃分支只在忠实档发生。
+    /// 兼容包装（保留原签名与行为；宿主生产已改调 [`Self::process_with_abandon`]，本包装供纯状态机
+    /// 测试与旧调用面使用；`allow(dead_code)` 仅因生产二进制不再直接调用）。
+    #[allow(dead_code)]
     pub fn process<T>(
+        &mut self,
+        mode: QueueMode,
+        now_ms: i64,
+        take_reply: impl FnMut(i32) -> Option<T>,
+        on_give_up: impl FnMut(i32),
+    ) -> Vec<(i32, T)> {
+        self.process_with_abandon(mode, now_ms, take_reply, on_give_up, |_| {})
+    }
+
+    /// T-342：同 [`Self::process`]，另带 `on_abandon(qid)` —— **仅** faithful
+    /// `drop_next_on_success` 丢弃下一条时调用，实参是被 `pop_front` 丢弃的那条条目的
+    /// `query_id`（不是本轮成功提升的当前 qid）；give-up 只走 `on_give_up`。
+    pub fn process_with_abandon<T>(
         &mut self,
         mode: QueueMode,
         now_ms: i64,
         mut take_reply: impl FnMut(i32) -> Option<T>,
         mut on_give_up: impl FnMut(i32),
+        mut on_abandon: impl FnMut(i32),
     ) -> Vec<(i32, T)> {
         let mut promoted = Vec::new();
         // 单次调用只处理**入口时已在队**的条目一次（miss 回队尾后本拍不再碰）：oracle 一次调用
@@ -230,8 +247,11 @@ impl QueryQueue {
                     promoted.push((item.query_id, reply));
                     // oracle `:150-160`：成功支末尾还有一条 `QueryProcessList.TryDequeue(out _)`
                     // ——**丢弃下一个待提升项**。忠实档照抄；容量档登记不复刻。
-                    if mode.drop_next_on_success && self.queue.pop_front().is_some() {
-                        self.dropped_by_success += 1;
+                    if mode.drop_next_on_success {
+                        if let Some(dropped) = self.queue.pop_front() {
+                            self.dropped_by_success += 1;
+                            on_abandon(dropped.query_id);
+                        }
                     }
                 }
                 None => {
@@ -1773,5 +1793,68 @@ mod tests {
             book.kicked_total(),
             book.inflight_total() + book.abandoned_total()
         );
+    }
+
+    /// T-342（LR-19 faithful / LR-1 状态机臂）：faithful 轮询 60 次 miss 后 give-up 只走
+    /// `on_give_up`，不调 `on_abandon`（两表无交集）。
+    #[test]
+    fn t342_process_with_abandon_give_up_only_calls_on_give_up() {
+        let mut q = QueryQueue::new();
+        q.enqueue(41, 0);
+        let mut given_up = Vec::new();
+        let mut abandoned = Vec::new();
+        for _ in 0..60 {
+            let p = q.process_with_abandon(
+                QueueMode::FAITHFUL,
+                0,
+                |_| None::<u8>,
+                |qid| given_up.push(qid),
+                |qid| abandoned.push(qid),
+            );
+            assert!(p.is_empty());
+        }
+        assert_eq!(q.snapshot(), vec![(41, 60)], "60 次 miss ⇒ query_count=60");
+        let p = q.process_with_abandon(
+            QueueMode::FAITHFUL,
+            0,
+            |_| None::<u8>,
+            |qid| given_up.push(qid),
+            |qid| abandoned.push(qid),
+        );
+        assert!(p.is_empty());
+        assert_eq!(given_up, vec![41], "give-up 只进 on_give_up");
+        assert!(
+            abandoned.is_empty(),
+            "give-up 不得进 on_abandon（两表无交集）"
+        );
+        assert_eq!(q.given_up_count(), 1);
+        assert!(q.is_empty());
+    }
+
+    /// T-342（LR-11 状态机臂 + M-LR11-QID）：faithful drop_next 丢弃的是队列下一条 B，
+    /// `on_abandon` 必须收到 B 的 query_id（不是本轮提升的 A）；`on_give_up` 不得调用。
+    #[test]
+    fn t342_process_with_abandon_drop_next_passes_dropped_qid() {
+        let mut q = QueryQueue::new();
+        q.enqueue(10, 0); // A
+        q.enqueue(20, 0); // B（A 成功后应被 pop_front 丢弃）
+        let mut given_up = Vec::new();
+        let mut abandoned = Vec::new();
+        let promoted = q.process_with_abandon(
+            QueueMode::FAITHFUL,
+            0,
+            |qid| (qid == 10).then_some("REPLY-A"),
+            |qid| given_up.push(qid),
+            |qid| abandoned.push(qid),
+        );
+        assert_eq!(promoted, vec![(10, "REPLY-A")], "A 被提升");
+        assert_eq!(
+            abandoned,
+            vec![20],
+            "on_abandon 必须收到被丢弃的下一条 B 的 qid"
+        );
+        assert!(given_up.is_empty(), "drop_next 不是 give-up");
+        assert!(q.is_empty(), "B 已从队列弹出");
+        assert_eq!(q.dropped_by_success_count(), 1);
     }
 }

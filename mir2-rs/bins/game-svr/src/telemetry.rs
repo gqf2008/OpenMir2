@@ -155,6 +155,20 @@ pub static LOGON_NO_REQUEST_NO_DB_LINK: AtomicU64 = AtomicU64::new(0);
 pub static REPLY_IDENT_OTHER: AtomicU64 = AtomicU64::new(0);
 /// `feed` 时同一 query_id **重复到达**（表按 qid 覆盖 ⇒ 多出的应答消失）的次数。
 pub static REPLY_DUPLICATE_QID: AtomicU64 = AtomicU64::new(0);
+/// T-342：被放弃 qid 的**迟到**取档应答（命中 abandoned tombstone，未入表）次数。
+pub static REPLY_DROPPED_ABANDONED_LATE: AtomicU64 = AtomicU64::new(0);
+/// T-342：放弃时扫表**扫出**的已到取档应答（feed 先到、mark 后到）次数；计入 LOAD 守恒。
+pub static REPLY_DROPPED_ABANDONED_SWEPT: AtomicU64 = AtomicU64::new(0);
+/// T-342：命中 abandoned tombstone 的**非取档**应答（存档等）丢弃次数。
+pub static REPLY_DROPPED_ABANDONED_OTHER: AtomicU64 = AtomicU64::new(0);
+/// T-342：不在 expected 也不在 abandoned 的取档应答（unknown/evicted/从未派发）丢弃次数。
+pub static REPLY_DROPPED_UNKNOWN: AtomicU64 = AtomicU64::new(0);
+/// T-342：同上但为**非取档**应答的丢弃次数。
+pub static REPLY_DROPPED_UNKNOWN_OTHER: AtomicU64 = AtomicU64::new(0);
+/// T-342：abandoned tombstone FIFO 满（cap 4096）淘汰最旧 qid 的次数。
+pub static ABANDONED_QID_EVICTED: AtomicU64 = AtomicU64::new(0);
+/// T-342：同 qid 重复到达覆盖旧表项（被覆盖掉的那条）次数；与 `reply_stored` 分开。
+pub static REPLY_DUP_OVERWRITTEN: AtomicU64 = AtomicU64::new(0);
 
 /// **logon 侧出口恒等式的两条边**（卡 `openmir2-entry-gap-buckets` 第三轮）：
 /// `logon_handler_exit_total` 在每个「离开 logon 处理链」的出口 +1（成功发出请求也计入），
@@ -314,12 +328,16 @@ pub fn logon_in_flight() -> i64 {
     i64::try_from(enter).unwrap_or(i64::MAX) - i64::try_from(exit).unwrap_or(i64::MAX)
 }
 
-/// **应答在飞量**：`stored − consumed`（>0 = 应答已入表但还没被取走）。
+/// **应答在飞量**：`stored − consumed − dropped_abandoned_swept`（>0 = 表内仍在的活跃取档应答；
+/// T-342 起扫表丢弃的条目不算在飞）。
 #[must_use]
 pub fn reply_in_flight() -> i64 {
     let stored = REPLY_STORED.load(Relaxed);
     let consumed = REPLY_CONSUMED.load(Relaxed);
-    i64::try_from(stored).unwrap_or(i64::MAX) - i64::try_from(consumed).unwrap_or(i64::MAX)
+    let swept = REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed);
+    i64::try_from(stored).unwrap_or(i64::MAX)
+        - i64::try_from(consumed).unwrap_or(i64::MAX)
+        - i64::try_from(swept).unwrap_or(i64::MAX)
 }
 
 /// 在排水结束处采样 `logon_in_flight` 的峰值。
@@ -447,6 +465,41 @@ pub fn record_reply_ident_other() -> Option<String> {
 #[must_use]
 pub fn record_reply_duplicate_qid() -> Option<String> {
     bump(&REPLY_DUPLICATE_QID)
+}
+
+/// T-342：被放弃 qid 的迟到取档应答丢弃 +1。
+pub fn record_reply_dropped_abandoned_late() {
+    REPLY_DROPPED_ABANDONED_LATE.fetch_add(1, Relaxed);
+}
+
+/// T-342：放弃时扫表扫出的取档应答 +1（计入 LOAD 守恒）。
+pub fn record_reply_dropped_abandoned_swept() {
+    REPLY_DROPPED_ABANDONED_SWEPT.fetch_add(1, Relaxed);
+}
+
+/// T-342：命中 abandoned tombstone 的非取档应答丢弃 +1。
+pub fn record_reply_dropped_abandoned_other() {
+    REPLY_DROPPED_ABANDONED_OTHER.fetch_add(1, Relaxed);
+}
+
+/// T-342：unknown/evicted 取档应答丢弃 +1。
+pub fn record_reply_dropped_unknown() {
+    REPLY_DROPPED_UNKNOWN.fetch_add(1, Relaxed);
+}
+
+/// T-342：unknown/evicted 非取档应答丢弃 +1。
+pub fn record_reply_dropped_unknown_other() {
+    REPLY_DROPPED_UNKNOWN_OTHER.fetch_add(1, Relaxed);
+}
+
+/// T-342：abandoned tombstone 淘汰最旧 +1。
+pub fn record_abandoned_qid_evicted() {
+    ABANDONED_QID_EVICTED.fetch_add(1, Relaxed);
+}
+
+/// T-342：重复 qid 覆盖旧表项 +1。
+pub fn record_reply_dup_overwritten() {
+    REPLY_DUP_OVERWRITTEN.fetch_add(1, Relaxed);
 }
 
 /// 「收到 logon 但没发请求」的四条分支各记一次；整百 ⇒ 返回一行汇总。
@@ -1029,7 +1082,7 @@ pub fn record_opens_remaining(n: u64) {
 #[must_use]
 pub fn summary_line() -> String {
     let base = format!(
-        "ENTRY_TELEMETRY svc=game-svr logon_frames_seen={} enter_attempt={} enter_ok={}          load_reply_other={} first_enter_ms={} last_enter_ms={}          loaddb_request_sent={} loaddb_reply_seen={} loaddb_write_error={} db_link_reconnect={}          logon_handler_enter={} logon_handler_exit_total={} logon_exit_uncounted={} logon_disconnect_drop={} logon_pending_lists_max={} logon_in_flight={} logon_in_flight_max={} reply_in_flight={} reply_dropped_at_shutdown={} logon_no_request[disconnected={} send_fail={} zero_session={} requeue={} no_db_link={} admission_timeout={}] reply_ident_other={} reply_duplicate_qid={} reply_stored={} reply_consumed={} reply_matched={}          reply_verify_fail={} reply_pending_max={}          drain_events_drained={} drain_budget_hit={}          reply_table_max={} downlink_dead_socket_total={} downlink_skipped_by_tombstone_total={} db_write_pending={} db_flush_age_ms={} db_read_age_ms={} drain_stopped_ms={} load_admission_enqueued_total={} load_admission_queued_current={} load_admission_dispatched_total={} load_admission_cancelled_total={} load_admission_failed_total={} load_admission_disconnected_kicks_total={} load_admission_send_fail_total={} load_admission_timeout_total={} load_admission_in_flight_current={} load_admission_in_flight_max={} load_admission_wait_ms_max={} reply_taken_total={} given_up={} orphan_reply={} same_tick_kick={} fail_count_kick={} fail_count_kick_inflight={} abandoned_fail_kick={} reply_in_flight_max={} opens_added_total={} opened_total={} opens_remaining_current={}",
+        "ENTRY_TELEMETRY svc=game-svr logon_frames_seen={} enter_attempt={} enter_ok={}          load_reply_other={} first_enter_ms={} last_enter_ms={}          loaddb_request_sent={} loaddb_reply_seen={} loaddb_write_error={} db_link_reconnect={}          logon_handler_enter={} logon_handler_exit_total={} logon_exit_uncounted={} logon_disconnect_drop={} logon_pending_lists_max={} logon_in_flight={} logon_in_flight_max={} reply_in_flight={} reply_dropped_at_shutdown={} logon_no_request[disconnected={} send_fail={} zero_session={} requeue={} no_db_link={} admission_timeout={}] reply_ident_other={} reply_duplicate_qid={} reply_stored={} reply_consumed={} reply_matched={}          reply_verify_fail={} reply_pending_max={}          drain_events_drained={} drain_budget_hit={}          reply_table_max={} downlink_dead_socket_total={} downlink_skipped_by_tombstone_total={} db_write_pending={} db_flush_age_ms={} db_read_age_ms={} drain_stopped_ms={} load_admission_enqueued_total={} load_admission_queued_current={} load_admission_dispatched_total={} load_admission_cancelled_total={} load_admission_failed_total={} load_admission_disconnected_kicks_total={} load_admission_send_fail_total={} load_admission_timeout_total={} load_admission_in_flight_current={} load_admission_in_flight_max={} load_admission_wait_ms_max={} reply_taken_total={} given_up={} orphan_reply={} same_tick_kick={} fail_count_kick={} fail_count_kick_inflight={} abandoned_fail_kick={} reply_in_flight_max={} opens_added_total={} opened_total={} opens_remaining_current={} reply_dropped_abandoned_late={} reply_dropped_abandoned_swept={} reply_dropped_abandoned_other={} reply_dropped_unknown={} reply_dropped_unknown_other={} abandoned_qid_evicted={} reply_dup_overwritten={}",
         LOGON_FRAMES_SEEN.load(Relaxed),
         ENTER_ATTEMPT.load(Relaxed),
         ENTER_OK.load(Relaxed),
@@ -1092,7 +1145,14 @@ pub fn summary_line() -> String {
         REPLY_IN_FLIGHT_MAX.load(Relaxed),
         OPENS_ADDED_TOTAL.load(Relaxed),
         ENTER_OK.load(Relaxed),
-        OPENS_REMAINING_CURRENT.load(Relaxed)
+        OPENS_REMAINING_CURRENT.load(Relaxed),
+        REPLY_DROPPED_ABANDONED_LATE.load(Relaxed),
+        REPLY_DROPPED_ABANDONED_SWEPT.load(Relaxed),
+        REPLY_DROPPED_ABANDONED_OTHER.load(Relaxed),
+        REPLY_DROPPED_UNKNOWN.load(Relaxed),
+        REPLY_DROPPED_UNKNOWN_OTHER.load(Relaxed),
+        ABANDONED_QID_EVICTED.load(Relaxed),
+        REPLY_DUP_OVERWRITTEN.load(Relaxed)
     );
     // 卡 `openmir2-session-close-attribution`：拆除归因终值拼进同一行。
     format!("{base} {}", close_summary_fragment())
@@ -1842,16 +1902,24 @@ mod tests {
         );
         REPLY_STORED.store(5, Ordering::Relaxed);
         REPLY_CONSUMED.store(2, Ordering::Relaxed);
+        REPLY_DROPPED_ABANDONED_SWEPT.store(0, Ordering::Relaxed);
         assert_eq!(
             reply_in_flight(),
             3,
-            "reply_in_flight 必须是 stored − consumed"
+            "reply_in_flight 必须是 stored − consumed − dropped_abandoned_swept"
+        );
+        REPLY_DROPPED_ABANDONED_SWEPT.store(1, Ordering::Relaxed);
+        assert_eq!(
+            reply_in_flight(),
+            2,
+            "扫表丢弃的条目不算在飞（stored − consumed − swept）"
         );
         // 复位，别污染其它用例
         LOGON_HANDLER_ENTER.store(0, Ordering::Relaxed);
         LOGON_HANDLER_EXIT_TOTAL.store(0, Ordering::Relaxed);
         REPLY_STORED.store(0, Ordering::Relaxed);
         REPLY_CONSUMED.store(0, Ordering::Relaxed);
+        REPLY_DROPPED_ABANDONED_SWEPT.store(0, Ordering::Relaxed);
     }
 
     /// **终值行只打一次**：第一次 `Some`、第二次 `None`（改成恒返回 ⇒ 红）。
@@ -1905,6 +1973,7 @@ mod tests {
         reset_final_line_once_for_tests();
         REPLY_STORED.store(3, Ordering::Relaxed);
         REPLY_CONSUMED.store(0, Ordering::Relaxed);
+        REPLY_DROPPED_ABANDONED_SWEPT.store(0, Ordering::Relaxed);
         REPLY_DROPPED_AT_SHUTDOWN.store(0, Ordering::Relaxed);
         let line = final_line_once().expect("终值行");
         assert!(
@@ -1913,6 +1982,7 @@ mod tests {
         );
         REPLY_STORED.store(0, Ordering::Relaxed);
         REPLY_CONSUMED.store(0, Ordering::Relaxed);
+        REPLY_DROPPED_ABANDONED_SWEPT.store(0, Ordering::Relaxed);
         REPLY_DROPPED_AT_SHUTDOWN.store(0, Ordering::Relaxed);
         reset_final_line_once_for_tests();
     }
@@ -2368,5 +2438,33 @@ mod close_attr_tests {
         assert_eq!(classify_read_pacing(&samples), ReadPacing::Inconclusive);
         let eight: Vec<(i64, i64)> = (0..8).map(|_| (0, 0)).collect();
         assert_eq!(classify_read_pacing(&eight), ReadPacing::DrainedInBurst);
+    }
+
+    /// T-342 LR-6（关服口径）：`reply_dropped_at_shutdown` 只计表内活跃残留
+    /// （`stored − consumed − swept`）；abandoned late 已单独计数，不得混入 shutdown 值。
+    #[test]
+    fn t342_lr6_shutdown_counts_only_active_table_residue() {
+        use std::sync::atomic::Ordering;
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_final_line_once_for_tests();
+        REPLY_STORED.store(1, Ordering::Relaxed); // 1 条活跃在表
+        REPLY_CONSUMED.store(0, Ordering::Relaxed);
+        REPLY_DROPPED_ABANDONED_SWEPT.store(0, Ordering::Relaxed);
+        REPLY_DROPPED_ABANDONED_LATE.store(1, Ordering::Relaxed); // 1 条 abandoned late（不在表）
+        REPLY_DROPPED_AT_SHUTDOWN.store(0, Ordering::Relaxed);
+        let line = final_line_once().expect("终值行");
+        assert!(line.contains("reply_in_flight=1"), "{line}");
+        assert!(
+            line.contains("reply_dropped_at_shutdown=1"),
+            "abandoned late 不得计入 shutdown 值: {line}"
+        );
+        assert!(
+            line.contains("reply_dropped_abandoned_late=1"),
+            "终值行必须带 abandoned late 列: {line}"
+        );
+        REPLY_STORED.store(0, Ordering::Relaxed);
+        REPLY_DROPPED_ABANDONED_LATE.store(0, Ordering::Relaxed);
+        REPLY_DROPPED_AT_SHUTDOWN.store(0, Ordering::Relaxed);
+        reset_final_line_once_for_tests();
     }
 }
