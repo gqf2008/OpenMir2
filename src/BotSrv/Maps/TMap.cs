@@ -20,6 +20,10 @@ namespace BotSrv.Maps
             }
         }
         private Point[] FPath;
+        // R2 design: 无地图文件时所有 TMap 共享全零只读图（写前 COW 到私有实例）。
+        private static readonly MapInfo[,] SharedEmptyMArr =
+            new MapInfo[BotConst.MAXX * 3, BotConst.MAXY * 3];
+        internal static MapInfo[,] SharedEmptyMArrForTest => SharedEmptyMArr;
         public MapInfo[,] m_MArr;
         public bool m_boChange = false;
         public Rectangle m_ClientRect;
@@ -51,8 +55,21 @@ namespace BotSrv.Maps
             m_nBlockLeft = -1;
             m_nBlockTop = -1;
             m_sOldMap = "";
-            m_MArr = new MapInfo[BotConst.MAXX * 3, BotConst.MAXY * 3];
+            m_MArr = SharedEmptyMArr;
             MemGauge.TMapConstructed();
+        }
+
+        private MapInfo[,] EnsurePrivateMArr()
+        {
+            lock (this)
+            {
+                if (ReferenceEquals(m_MArr, SharedEmptyMArr))
+                {
+                    m_MArr = new MapInfo[BotConst.MAXX * 3, BotConst.MAXY * 3];
+                    MemGauge.TMapMArrAllocated();
+                }
+                return m_MArr;
+            }
         }
 
         public void LoadMapData(bool bFirst = false)
@@ -172,6 +189,7 @@ namespace BotSrv.Maps
             if (m_nCurrentMap != null)
             {
                 //FillChar(m_MArr); 
+                EnsurePrivateMArr();
                 nLx = (nCurrX - 1) * BotConst.LOGICALMAPUNIT;
                 nRx = (nCurrX + 2) * BotConst.LOGICALMAPUNIT;
                 nTy = (nCurrY - 1) * BotConst.LOGICALMAPUNIT;
@@ -270,10 +288,12 @@ namespace BotSrv.Maps
         {
             if ((cx == xx / BotConst.LOGICALMAPUNIT) && (cy == yy / BotConst.LOGICALMAPUNIT))
             {
+                if (ReferenceEquals(m_MArr, SharedEmptyMArr)) return;
+                var arr = EnsurePrivateMArr();
                 int ax = xx - m_nBlockLeft;
                 int ay = yy - m_nBlockTop;
-                m_MArr[ax, ay].wFrImg = (ushort)(m_MArr[ax, ay].wFrImg & 0x7FFF);
-                m_MArr[ax, ay].wBkImg = (ushort)(m_MArr[ax, ay].wBkImg & 0x7FFF);
+                arr[ax, ay].wFrImg = (ushort)(arr[ax, ay].wFrImg & 0x7FFF);
+                arr[ax, ay].wBkImg = (ushort)(arr[ax, ay].wBkImg & 0x7FFF);
             }
         }
 
@@ -354,13 +374,14 @@ namespace BotSrv.Maps
             {
                 return;
             }
+            var arr = robotClient.Map.EnsurePrivateMArr();
             if (bowalk)
             {
-                robotClient.Map.m_MArr[cx, cy].wFrImg = (ushort)(robotClient.Map.m_MArr[cx, cy].wFrImg & 0x7FFF);
+                arr[cx, cy].wFrImg = (ushort)(arr[cx, cy].wFrImg & 0x7FFF);
             }
             else
             {
-                robotClient.Map.m_MArr[cx, cy].wFrImg = (ushort)(robotClient.Map.m_MArr[cx, cy].wFrImg | 0x8000);
+                arr[cx, cy].wFrImg = (ushort)(arr[cx, cy].wFrImg | 0x8000);
             }
         }
 
@@ -468,16 +489,17 @@ namespace BotSrv.Maps
             }
             if ((robotClient.Map.m_MArr[cx, cy].btDoorIndex & 0x80) > 0)
             {
-                int idx = robotClient.Map.m_MArr[cx, cy].btDoorIndex & 0x7F;
+                var arr = robotClient.Map.EnsurePrivateMArr();
+                int idx = arr[cx, cy].btDoorIndex & 0x7F;
                 for (int i = cx - 10; i <= cx + 10; i++)
                 {
                     for (int j = cy - 10; j <= cy + 10; j++)
                     {
                         if (InMapRange(i, j))
                         {
-                            if ((robotClient.Map.m_MArr[i, j].btDoorIndex & 0x7F) == idx)
+                            if ((arr[i, j].btDoorIndex & 0x7F) == idx)
                             {
-                                robotClient.Map.m_MArr[i, j].btDoorOffset = (byte)(robotClient.Map.m_MArr[i, j].btDoorOffset | 0x80);
+                                arr[i, j].btDoorOffset = (byte)(arr[i, j].btDoorOffset | 0x80);
                             }
                         }
                     }
@@ -495,14 +517,15 @@ namespace BotSrv.Maps
             }
             if ((robotClient.Map.m_MArr[cx, cy].btDoorIndex & 0x80) > 0)
             {
-                int idx = robotClient.Map.m_MArr[cx, cy].btDoorIndex & 0x7F;
+                var arr = robotClient.Map.EnsurePrivateMArr();
+                int idx = arr[cx, cy].btDoorIndex & 0x7F;
                 for (int i = cx - 8; i <= cx + 10; i++)
                 {
                     for (int j = cy - 8; j <= cy + 10; j++)
                     {
-                        if (InMapRange(i, j) && ((robotClient.Map.m_MArr[i, j].btDoorIndex & 0x7F) == idx))
+                        if (InMapRange(i, j) && ((arr[i, j].btDoorIndex & 0x7F) == idx))
                         {
-                            robotClient.Map.m_MArr[i, j].btDoorOffset = (byte)(robotClient.Map.m_MArr[i, j].btDoorOffset & 0x7F);
+                            arr[i, j].btDoorOffset = (byte)(arr[i, j].btDoorOffset & 0x7F);
                         }
                     }
                 }

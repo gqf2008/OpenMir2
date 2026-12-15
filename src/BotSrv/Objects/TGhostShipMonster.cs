@@ -32,7 +32,7 @@ namespace BotSrv.Objects
             }
 
             m_boMsgMuch = false;
-            if (m_MsgList.Count >= 2)
+            if (MsgListCount >= 2)
             {
                 m_boMsgMuch = true;
             }

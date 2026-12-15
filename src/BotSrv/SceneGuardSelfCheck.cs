@@ -500,12 +500,12 @@ namespace BotSrv
             var procActor = new TestActor(robot) { CurrX = 100, CurrY = 100, RecogId = 987675 };
             SetIdle(procActor, 5000);
             long staleAge = MShare.GetTickCount() - procActor.m_dwLastGetMessageTime;
-            procActor.m_MsgList.Add(new TChrMsg { Ident = 9999 });   // 非动作帧：ProcMsg 只取走、不改状态
+            procActor.AddMsgForTest(new TChrMsg { Ident = 9999 });   // 非动作帧：ProcMsg 只取走、不改状态
             procActor.ProcMsg();
             long freshAge = MShare.GetTickCount() - procActor.m_dwLastGetMessageTime;
             Check("procmessage-refreshes-lastget",
-                procActor.m_MsgList.Count == 0 && freshAge < 2000 && staleAge > 2000,
-                $"left={procActor.m_MsgList.Count} staleAge={staleAge} freshAge={freshAge}");
+                procActor.MsgListCount == 0 && freshAge < 2000 && staleAge > 2000,
+                $"left={procActor.MsgListCount} staleAge={staleAge} freshAge={freshAge}");
 
             // ⑫ 机制证明（A7）：驱逐 N 个 actor 后，它们不再被任何静态结构保留 ⇒ GC 后 WeakReference 全部死亡。
             // 池已删除，池上界 N=0；这条是「机制上真的没漏」的正面证据（不是只看内存不涨）。

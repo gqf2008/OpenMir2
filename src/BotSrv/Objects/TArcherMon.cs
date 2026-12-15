@@ -16,7 +16,7 @@ namespace BotSrv.Objects
             }
 
             m_boMsgMuch = false;
-            if (m_MsgList.Count >= BotConst.MSGMUCH)
+            if (MsgListCount >= BotConst.MSGMUCH)
             {
                 m_boMsgMuch = true;
             }
