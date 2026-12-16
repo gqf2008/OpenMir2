@@ -7,7 +7,8 @@ R2 design (E:/UserFleet/evidence-temp-sweep-20261215/DESIGN-R2.md):
 - manifests stored OUTSIDE protected roots, in two copies (runtime store +
   repo `tools/testroot/manifests`) with a self-describing `MANIFESTS.sha256`;
 - conformance source verified against its own manifest before any restore;
-- restore: dry-run default, only-add (never deletes extra files), path
+- restore: dry-run default, only-add = fill missing + repair mismatched from
+  verified source, never deletes extra files, path
   whitelist (manifest relative paths only, refuses traversal/absolute/ADS/
   reparse points), post-apply re-verification;
 - per-root manifests: `status unconfirmed` refuses --apply (report only).
@@ -587,7 +588,8 @@ def preflight(root: str, root_id: str, store: str, repo_manifests: str, strict_e
 
 
 # ---------------------------------------------------------------------------
-# Restore (dry-run default; only-add; path whitelist; post-apply re-verify)
+# Restore (dry-run default; only-add = fill missing + repair mismatched, never delete extras;
+# path whitelist; post-apply re-verify)
 # ---------------------------------------------------------------------------
 
 def _verify_source(source_root: str, source_manifest: dict):

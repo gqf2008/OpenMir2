@@ -146,7 +146,8 @@ def main(argv=None) -> int:
     ok3 = rc == 1 and rep.get("mismatch") == 1 and "Envir/a.txt" in rep.get("mismatch_sample", [])
     check("T-TR-3", ok3, f"rc={rc} mismatch={rep.get('mismatch')} sample={rep.get('mismatch_sample')}")
 
-    # T-TR-4 / T-TR-9: dry-run writes nothing; apply restores only-add; extras preserved
+    # T-TR-4 / T-TR-9: dry-run writes nothing; apply only-add = fill missing + repair mismatched;
+    # extras preserved (never deleted)
     dmg_root = os.path.join(base, "damaged", "M2GameSvr")
     make_fixture_root(dmg_root, overrides={"Map/m1.map": b"map-one-corrupt"}, skip=("Map/m2.map",))
     write_file(os.path.join(dmg_root, "Map", "extra-unlisted.txt"), b"keep me")
