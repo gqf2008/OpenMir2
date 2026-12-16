@@ -19727,19 +19727,33 @@ fn pump_waiting_saves(db: &mut Option<DbWiring>, engine: &mut load::FrontEngine,
             true,
             false,
         );
-        match outcome {
-            SaveSendOutcome::Sent(_) => {
-                engine.end_pending_save(entry.pending_token);
+        if !apply_waiting_pump_outcome(db, engine, entry, outcome) {
+            break;
+        }
+    }
+}
+
+/// T-346 pump 单条 outcome 处理（DS4-2 独立注入测试入口）：返回 true = 继续派发下一条；
+/// false = 已把条目原域队首回队（保留 token/顺序）并停止本 tick。
+fn apply_waiting_pump_outcome(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    entry: chr_order::WaitingSave,
+    outcome: SaveSendOutcome,
+) -> bool {
+    match outcome {
+        SaveSendOutcome::Sent(_) => {
+            engine.end_pending_save(entry.pending_token);
+            true
+        }
+        SaveSendOutcome::Disconnected
+        | SaveSendOutcome::Failed
+        | SaveSendOutcome::QueuedWaiting => {
+            // 未写出：原域队首回队，保留 token；本 tick 停止，等待重连/LinkReset/下一 tick。
+            if let Some(w) = db.as_mut() {
+                w.order_gate.requeue_waiting_front(entry);
             }
-            SaveSendOutcome::Disconnected
-            | SaveSendOutcome::Failed
-            | SaveSendOutcome::QueuedWaiting => {
-                // 未写出：原域队首回队，保留 token；本 tick 停止，等待重连/LinkReset/下一 tick。
-                if let Some(w) = db.as_mut() {
-                    w.order_gate.requeue_waiting_front(entry);
-                }
-                break;
-            }
+            false
         }
     }
 }
@@ -177170,6 +177184,17 @@ mod t346_tests {
             .expect("read lib.rs");
         let dbc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/dbclient.rs"))
             .expect("read dbclient.rs");
+        // DS4-1（7c Verify R2 P3）：ready_rx Err 分支必须有 WRN 诊断日志。
+        let ready_err = dbc
+            .find("if ready_rx.await.is_err()")
+            .expect("ready_rx err branch");
+        let ready_wrn = dbc
+            .find("fresh reader 就绪握手失败")
+            .expect("ready_rx err WRN");
+        assert!(
+            ready_wrn > ready_err && ready_wrn - ready_err < 500,
+            "ready_rx Err 分支必须紧跟 WRN 日志（DS4-1）"
+        );
         let prod = &src[..src.find("\nmod tests {").unwrap_or(src.len())];
         let link_call = format!("match link.req_tx{}send(frame) {{", ".");
         assert_eq!(
@@ -177401,6 +177426,71 @@ mod t346_tests {
             assert_eq!(telemetry::pacing_pending_tokens_current(), 0);
             assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 0);
         }
+    }
+
+    /// DS4-2（7c Verify R2 P3 残余）：独立注入 `Disconnected` outcome（不依赖 pump 内并发断链竞态）
+    /// 经生产 `apply_waiting_pump_outcome` 同臂处理：requeue_front 保留 token/位置、返回 stop、不 end。
+    #[test]
+    fn t346_r36_disconnected_outcome_requeues_waiting() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let mut engine = load::FrontEngine::new();
+        engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::Off);
+        let acct = account_for_link(0, 2, "disc");
+        let tok = engine.begin_pending_save(&acct, "ChrD");
+        {
+            let w = db.as_mut().unwrap();
+            let out = w.order_gate.push_waiting(
+                &acct,
+                "ChrD",
+                b"D".to_vec(),
+                123,
+                chr_order::WaitingSaveSource::Direct,
+                tok,
+            );
+            assert!(!out.coalesced);
+        }
+        let before = db.as_ref().unwrap().order_gate.waiting_snapshot();
+        assert_eq!(before.len(), 1);
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 1);
+        let entry = db
+            .as_mut()
+            .unwrap()
+            .order_gate
+            .pop_dispatchable_waiting()
+            .expect("waiting entry");
+        // 令本 link 断链后走真实 send_save_packet_ctx ⇒ 返回 Disconnected 且不写帧/不占 qid
+        db.as_mut().unwrap().links[0].state.mark_disconnected();
+        let outcome = send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &entry.account,
+            &entry.chr_name,
+            &entry.packet,
+            entry.source,
+            Some(entry.pending_token),
+            true,
+            false,
+        );
+        assert_eq!(outcome, SaveSendOutcome::Disconnected);
+        assert!(
+            rxs[0].try_recv().is_err(),
+            "Disconnected 不得写出帧或分配 qid"
+        );
+        let cont = apply_waiting_pump_outcome(&mut db, &mut engine, entry, outcome);
+        assert!(!cont, "Disconnected 必须 stop 本 tick pump");
+        let w = db.as_ref().unwrap();
+        assert_eq!(
+            w.order_gate.waiting_snapshot(),
+            before,
+            "Disconnected 条目原域队首回队（原 token/顺序/包不变）"
+        );
+        assert_eq!(w.order_gate.waiting_len(), 1);
+        assert_eq!(engine.pending_tokens_len(), 1, "不得提前 end token");
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 1);
     }
 
     /// P1-2（Verify R2）：pump 派发遇发送失败/断链不得丢弃 waiting 或提前 end token；

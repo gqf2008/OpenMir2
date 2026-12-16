@@ -44,6 +44,8 @@ namespace BotSrv
         private static int _connSeqSeed;
         private volatile bool _suppressOnDisconnected;
         private int _currentRecvGen;
+        // P3 IW-7：命名沿用既有 selftest 契约（DisconnectCountForTest）；生产路径也递增，
+        // 用于观测重复断连（非仅测试存在）。改名会破坏既有自检/证据接缝，保留并说明。
         private int _disconnectCountForTest;
 
         internal int DisconnectCountForTest => Volatile.Read(ref _disconnectCountForTest);
@@ -157,8 +159,23 @@ namespace BotSrv
                 BotErrorCensus.Count(BotErrorCensus.SocketRecvFault);
                 LoadMetrics.WriteFatalMarker("socket_recv_unexpected", ex);
             }
-            _connected = false;
+            FinishRecvLoop(connSeq);
+        }
+
+        /// <summary>P3 IW-2：收包线程结束只允许当前代际落 `_connected=false`；
+        /// 旧代际（新 Connect 已递增 currentRecvGen）退出不得清掉新连接的 connected 位。</summary>
+        private void FinishRecvLoop(int connSeq)
+        {
+            if (connSeq == Volatile.Read(ref _currentRecvGen))
+            {
+                _connected = false;
+            }
             NotifyDisconnectedIfNeeded(connSeq);
+        }
+
+        internal void SelfCheckRecvLoopEndForTest(int connSeq)
+        {
+            FinishRecvLoop(connSeq);
         }
 
         private void NotifyDisconnectedIfNeeded(int connSeq)
@@ -252,10 +269,9 @@ namespace BotSrv
 
         public void Disconnect(bool notifyClosed)
         {
-            if (!notifyClosed)
-            {
-                _suppressOnDisconnected = true;
-            }
+            // P3 IW-1：显式按本次调用意图设置抑制位（notifyClosed=false 抑制；=true 清除既有抑制），
+            // 不再把旧抑制吸留到下一次 Connect。
+            _suppressOnDisconnected = !notifyClosed;
             Interlocked.Increment(ref _disconnectCountForTest);
             _connected = false;
             try { _socket?.Shutdown(SocketShutdown.Both); } catch { /* 已关 */ }

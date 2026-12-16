@@ -49,6 +49,9 @@ python -I -B tools/mutation/run_mutations.py --selftest
   replacements,mutation_diff,command,post_command,rc,post_rc,expected,verdict,log,duration_s`。
 - 退出码：0=全部 KILLED；1=有 SURVIVED/POST_FAIL/RESTORE_FAIL；2=守卫/预检/用法错误。
 
+## 已登记计划
+- `plans/openmir2-t342-M-R6-6.json`：T342-1 取证补录（`M-R6-6-SHUTDOWN-LOCK-SCOPE`，`openmir2-t342-late-reply`；静态牙 `entry_telemetry_wiring::t342_lr6_shutdown_abandon_lock_scope`）。
+
 ## 已登记 selftest
 `tools/hygiene/tool_selftest_gate.py` REGISTRY `run_mutations`（离线临时 git 仓：错 head 零写 / dirty 未声明 /
 绝对路径 / 旧路径缺失 / replace 不命中 / 正例变异红+还原绿 SHA-EQ+post_rc=0+字段齐 / SURVIVED rc=1）。

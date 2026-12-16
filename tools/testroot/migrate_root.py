@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Copy-only migration helper for test roots (never deletes; source stays intact).
+"""Copy-only migration helper for test roots (never deletes/moves; source stays intact).
+TS-1: design R2 "复制/移动" wording is clarified as copy-only — old root is preserved read-only.
 
 Usage:
   migrate_root.py --src <M2GameSvr dir> --dst <new empty M2GameSvr dir>

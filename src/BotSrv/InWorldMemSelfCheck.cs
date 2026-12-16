@@ -16,6 +16,8 @@ namespace BotSrv
     /// <summary>
     /// 卡 `openmir2-botsrv-inworld-mem` Design R2 离线牙（不启动服务/不连端口/不写 DB）。
     /// 覆盖 M1–M8 实现红牙与 M10 静态访问/写点门（M9 既有回归由外部跑 25/25）。
+    /// P3 IW-5/IW-11：M9 变异（SlaveObject getter 返回 null）的击杀形态是 crash-kill——
+    /// 触发未处理 NRE、进程以 0xE0434352 非零退出，而非 selftest FAIL 行（结果仍为 KILLED）。
     /// </summary>
     internal static class InWorldMemSelfCheck
     {
@@ -258,6 +260,29 @@ namespace BotSrv
                 check("M4-reset-for-churn-default-notify-semantics",
                     client2.DisconnectCountForTest == c0 + 1 && !client2.IsSuppressedForTest,
                     $"cnt={client2.DisconnectCountForTest} supp={client2.IsSuppressedForTest}");
+
+                // P3 IW-1: notifyClosed=true clears a prior notifyClosed=false suppression
+                var cSup = new ScoketClient(ScoketClient.TagOther);
+                cSup.Disconnect(notifyClosed: false);
+                bool supSet = cSup.IsSuppressedForTest;
+                cSup.Disconnect(); // notifyClosed=true
+                check("M4-disconnect-notifytrue-clears-suppress",
+                    supSet && !cSup.IsSuppressedForTest,
+                    $"supSet={supSet} afterTrue={cSup.IsSuppressedForTest}");
+
+                // P3 IW-2: old recv generation ending must not clear new connection's _connected
+                var cGen = new ScoketClient(ScoketClient.TagOther);
+                cGen.SelfCheckBeginConnectionStateForTest();
+                int gCur = cGen.CurrentRecvGenForTest;
+                int genFired = 0;
+                cGen.OnDisconnected += (s, e) => Interlocked.Increment(ref genFired);
+                cGen.IsConnected = true;
+                cGen.SelfCheckRecvLoopEndForTest(gCur - 1);
+                bool staleKept = cGen.IsConnected && genFired == 0;
+                cGen.SelfCheckRecvLoopEndForTest(gCur);
+                check("M4-recv-loop-end-generation-guard",
+                    staleKept && !cGen.IsConnected && genFired == 1,
+                    $"staleKept={staleKept} connected={cGen.IsConnected} fired={genFired} gen={gCur}");
             }
             finally
             {
@@ -354,6 +379,23 @@ namespace BotSrv
             check("M5-stop-trycomplete-releases-waiter-counts-closed-drop",
                 !blocked.IsAlive && ex2 == null && JsonLong(jStop, "queue_closed_drops") >= 1,
                 $"alive={blocked.IsAlive} ex={ex2} closed={JsonLong(jStop, "queue_closed_drops")}");
+            ProcessedPacketHookReset();
+
+            // P3 IW-8: hook exception path resets static hook via finally
+            var cmHook = new ClientManager();
+            Exception hookEx = null;
+            ClientManager.ProcessedPacketHookForTest = p => { throw new InvalidOperationException("hook-boom"); };
+            try
+            {
+                cmHook.ProcessOnePacket(new RecvicePacket { SessionId = "s", ReviceData = "x" });
+            }
+            catch (Exception ex)
+            {
+                hookEx = ex;
+            }
+            check("M5-processed-hook-exception-resets-hook",
+                hookEx is InvalidOperationException && ClientManager.ProcessedPacketHookForTest == null,
+                $"ex={(hookEx == null ? "none" : hookEx.GetType().Name)} hook={(ClientManager.ProcessedPacketHookForTest == null ? "null" : "set")}");
             ProcessedPacketHookReset();
         }
 

@@ -29,6 +29,9 @@ namespace BotSrv
         private readonly Channel<RecvicePacket> _reviceQueue;
         internal const int DefaultRecvQueueCapacity = 32768;
         private readonly int _queueCapacity;
+        // P3 IW-9：CancellationToken 是 struct 不能直接标 volatile；Start 在服务启动前单线程赋值，
+        // 慢路径若窗口内读到 None，Stop 的 Writer.TryComplete() 仍会解除 WriteAsync 并走
+        // ChannelClosedException/OperationCanceledException 分支计数，不挂死（窗口观察 queue_closed_drops）。
         private CancellationToken _stoppingToken = CancellationToken.None;
         internal int QueueCapacityForTest => _queueCapacity;
         internal static Action<RecvicePacket> ProcessedPacketHookForTest;
@@ -88,7 +91,7 @@ namespace BotSrv
         // 「按包设置/恢复 MShare.MySelf」的接线；生产逻辑不变。
         internal void ProcessOnePacket(RecvicePacket message)
         {
-            ProcessedPacketHookForTest?.Invoke(message);
+            InvokeProcessedPacketHook(message);
             RunPacketGuard(() =>
             {
                 if (_clients.TryGetValue(message.SessionId, out RobotPlayer client))
@@ -107,6 +110,27 @@ namespace BotSrv
                     }
                 }
             });
+        }
+
+        /// <summary>P3 IW-8：测试 hook 正常路径每包可调用；若 hook 自身抛异常，finally 立即复位
+        /// 静态 hook，避免异常路径污染后续自检/同进程调用（生产 hook 为 null，无额外分支）。</summary>
+        private static void InvokeProcessedPacketHook(RecvicePacket message)
+        {
+            Action<RecvicePacket> hook = ProcessedPacketHookForTest;
+            if (hook == null) return;
+            bool completed = false;
+            try
+            {
+                hook(message);
+                completed = true;
+            }
+            finally
+            {
+                if (!completed)
+                {
+                    ProcessedPacketHookForTest = null;
+                }
+            }
         }
 
         /// <summary>收包线程异常护栏（自检直接注入本方法证明「每类 +1」）。
