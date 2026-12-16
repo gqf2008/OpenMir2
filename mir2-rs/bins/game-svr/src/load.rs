@@ -244,20 +244,6 @@ impl FrontEngine {
         u64::try_from(self.pending_save_tokens.len()).unwrap_or(u64::MAX)
     }
 
-    /// T-346：查找同 chr（或同 account）的现存 pending token（pacing→waiting 直接移交用）。
-    #[must_use]
-    pub fn pending_token_for_save(&self, account: &str, chr_name: &str) -> Option<u64> {
-        let acct = fold_pending_key(account);
-        let chr = fold_pending_key(chr_name);
-        self.pending_save_tokens
-            .iter()
-            .filter(|(_, r)| {
-                (chr.is_some() && r.chr == chr) || (acct.is_some() && r.account == acct)
-            })
-            .map(|(t, _)| *t)
-            .min()
-    }
-
     #[cfg(test)]
     #[must_use]
     pub(crate) fn save_list_len_for_tests(&self) -> usize {

@@ -438,7 +438,7 @@ impl OrderGate {
             if dom_link == link {
                 while let Some(w) = q.pop_front() {
                     crate::telemetry::record_chr_gate_wait_discarded_on_link_reset();
-                    glog_warn_discard(&w);
+                    glog_warn_discard(&w, link);
                     removed.push(w.pending_token);
                 }
                 empty_domains.push(dom.clone());
@@ -449,6 +449,17 @@ impl OrderGate {
         }
         crate::telemetry::set_chr_gate_waiting_current(waiting_count(self));
         removed
+    }
+
+    /// pump 派发遇断链/发送失败：把刚弹出某域的条目放回该域**队首**（保留原 token/包/位置），
+    /// 不结束 token；下一次 pump 或 LinkReset 再按正常路径处理。
+    pub fn requeue_waiting_front(&mut self, entry: WaitingSave) {
+        let dom = Self::domain_key(&entry.account, &entry.chr_name);
+        self.waiting_save_by_domain
+            .entry(dom)
+            .or_default()
+            .push_front(entry);
+        crate::telemetry::set_chr_gate_waiting_current(waiting_count(self));
     }
 
     /// 某 token 是否仍被 waiting 条目持有（pacing/direct 令牌移交后调用方据此避免重复 end）。
@@ -525,10 +536,10 @@ impl OrderGate {
     }
 }
 
-fn glog_warn_discard(w: &WaitingSave) {
+fn glog_warn_discard(w: &WaitingSave, link: usize) {
     crate::glog!(
         "WRN",
-        "LinkReset 丢弃等待存档 ChrName:{} Account:{}（阶段 4 连接重置）",
+        "LinkReset 丢弃等待存档 ChrName:{} Account:{}（阶段 4 连接重置） link={link}",
         w.chr_name,
         w.account
     );
