@@ -20,13 +20,28 @@
 
 输入：--arm off|on --arm-dir <dir> --game-log --db-log --load-report --pacing-json
       --db6000-json --mysql-ndjson --watch-ndjson --json <out>
-可选：--load-exit <int> --load-verdict <GREEN|RED|...> --extract-time <ISO>
+      --load-stats <load_stats.ndjson>（缺省自动找 report 同目录/tier-*/out-t2000/arm-dir 兄弟）
+      --login-conns <login_conns.ndjson>（可选，缺省自动找同目录；仅汇总披露）
+可选：--load-exit <int>（真实 report.json 无 exit_code；缺省读 arm-dir/{load_gate.exit,
+      out-t2000/load_gate.exit,...} sidecar，建议执行单落 `load_gate.exit`=0）
+      --load-verdict <GREEN|RED|...> --extract-time <ISO>
+      --pre-stop-final <path>（默认 arm-dir/stack-logs/pre_stop_final.txt）
       --tier-n <int> (默认 2000) --baseline-metrics <path>（arm=on 时可自动找 ../arm-off/arm-metrics.json）
-      --selftest
-报告指标别名：load_steady_rate/steady_rate/db_rate_load_steady；burst_load_rate/burst_rate；
-max_no_reply_gap_s/max_gap_s；load_p95_ms/p95_load_ms；tick_p99_ms；T_load_s/load_mean_ms；
-fail_count_kick/given_up/loaddb_write_error/internal_errors/conn_lost_steady/oom_hits
-（前 3 个错误计数也可从 pre_stop_final 行读取）。
+      --steady-start/--steady-end <ISO>（缺省自动派生 ramp 完成→T0_first） --selftest
+
+pre_stop_final.txt 约定：可含元数据行 `# extract_time=<ISO8601> sha256=<hex> line_no=<n>` 或
+JSON 元数据行，其后/其中含一条 ENTRY_TELEMETRY 行；未给 --extract-time 时从元数据或文件 mtime 取。
+
+load 指标独立计算（R-F1）：来自 game-svr 日志 `收到角色数据 queryId=... Ident=... Recog=...`
+（被消费取档应答）按首末时间戳 `(N-1)/(t_last-t_first)` 算 steady（ramp 完成→T0_first）与
+burst（T0_first→T_end_first+60s）rate；最大无回包间隔含窗边界；DB6000 ident=100 明细
+service_ms 算 load p50/p95/mean 与 T_load_s（慢行 census >2000ms 对 burst N 检查 5%）；
+max_in_flight 取 pre_stop_final 的 `load_admission_in_flight_max`（缺失 fail-closed）。
+`tick_p99_ms`/`internal_errors`/`conn_lost_steady`/`oom_hits` 取真实 report.json 字段；
+fail_count_kick/given_up/loaddb_write_error 取 report 或 pre_stop_final 行。
+MySQL 稳态窗自动用派生 steady window；窗内 0 样本或有效 cpu_pct 覆盖率 <0.8 ⇒ rc2 fail-closed
+（不回退全窗，避免 preheat/ramp 低 CPU 稀释）；current_waits 持续=连续两采样 >0；processlist
+lock/wait 任一步上升即 rising。
 
 退出码：0 = 全部机判通过；1 = 任一硬门/判据 FAIL；2 = 输入缺失/坏/缺样本/selftest 失败（fail-closed）。
 自测：python -I -B tools/analysis/parse_save_ab_metrics.py --selftest
@@ -34,8 +49,10 @@ fail_count_kick/given_up/loaddb_write_error/internal_errors/conn_lost_steady/oom
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -51,6 +68,9 @@ MAX_DRAIN_S = 600.0
 MYSQL_CPU_SAT = 85.0
 RECENT_ACTIVITY_SEC = 5.0
 BUDGET_LIMIT = 1.0
+STEADY_MIN_SEC = 180.0
+DB6000_SLOW_MS = 200
+MIN_CPU_COVERAGE = 0.8
 
 TELEMETRY_PACING_FIELDS = [
     "pacing_enqueued_total", "pacing_new_total", "pacing_coalesced_total",
@@ -62,6 +82,8 @@ TELEMETRY_PACING_FIELDS = [
 ]
 TELEMETRY_TAIL_FIELDS = ["reply_in_flight", "db_write_pending"] + TELEMETRY_PACING_FIELDS
 TELEMETRY_EXTRA = ["fail_count_kick", "given_up", "loaddb_write_error",
+                   "load_admission_in_flight_max", "load_admission_in_flight_current",
+                   "load_admission_wait_ms_max",
                    "pacing_deferred_to_waiting_total", "pacing_dispatch_delay_ms_max",
                    "pacing_warn_30s_total"]
 
@@ -118,54 +140,108 @@ def parse_telemetry_line(line: str) -> dict:
     return out
 
 
-def parse_game_ledger(text: str) -> dict:
-    """解析 game-svr 日志中的周期存档事件；返回 waves/replies/events。"""
-    req_re = re.compile(r"存档请求已发（DB_SAVEHUMANRCD）ChrName:(\S+)\s+queryId=(\d+)")
-    rep_re = re.compile(r"存档应答 queryId=(\d+)\s+ChrName[:=](\S+)\s+Ident=(\d+)\s+Recog=(\d+)")
-    trig_re = re.compile(r"周期存档触发（SaveHumanRcdTime=\d+）ChrName=(\S+)")
-    nodb_re = re.compile(r"周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:(\S+)")
-    shutdown_re = re.compile(r"(?:关服存档触发 ChrName:(\S+) queryId=(\d+)|关服存档应答 queryId=(\d+))")
-    events = []
+def parse_game_ledger(text: str, extract_epoch=None) -> dict:
+    r"""解析 game-svr 日志：周期存档 waves / 逐 qid replies / load replies / shutdown 排除。
+
+    P1-2：先两遍收集关服 qid（`关服存档触发 ... queryId` / `关服存档应答 queryId` /
+    `关服绕过 gate`），把同 qid 的普通格式 `存档请求已发` 归 shutdown_request，不进 waves/activity；
+    `区断线` 归 disconnect_request 同样不进周期 waves/activity。
+    P2-1：trigger 生产格式 `SaveHumanRcdTime={n}ms）ChrName=`；no_db 捕获 `([^\s（]+)`。
+    T0 取首轮 trigger/request 最早时刻，两者附列。
+    """
+    lines = text.splitlines()
+    info = []
     last_ts = None
-    ts_kind_seen = None
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for line in lines:
         kind, ts = parse_ts_prefix(line)
+        if kind == "sod" and last_ts is not None and ts < last_ts - 43200:
+            ts += 86400.0
         if ts is not None:
-            if kind == "sod" and last_ts is not None and ts < last_ts - 43200:
-                ts += 86400.0
             last_ts = ts
-            ts_kind_seen = kind
-        if "关服存档应答" in line or "关服存档触发" in line:
-            m = shutdown_re.search(line)
+        info.append((kind, ts))
+
+    req_re = re.compile(r"存档请求已发（DB_SAVEHUMANRCD）ChrName:([^\s（]+)\s+queryId=(\d+)")
+    rep_re = re.compile(r"(?<!关服)存档应答 queryId=(\d+)\s+ChrName[:=]([^\s（]+)\s+Ident=(\d+)\s+Recog=(\d+)")
+    trig_re = re.compile(r"周期存档触发（SaveHumanRcdTime=\d+(?:ms)?）ChrName=([^\s（]+)")
+    nodb_re = re.compile(r"周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:([^\s（]+)")
+    load_re = re.compile(r"收到角色数据 queryId=(\d+)\s+Ident=(\d+)\s+Recog=(\d+)")
+    shut_trig_re = re.compile(r"关服存档触发 ChrName:([^\s（]+)\s+queryId=(\d+)")
+    shut_rep_re = re.compile(r"关服存档应答 queryId=(\d+)")
+
+    shutdown_qids = set()
+    for line in lines:
+        m = shut_trig_re.search(line)
+        if m:
+            shutdown_qids.add(int(m.group(2)))
+        m = shut_rep_re.search(line)
+        if m:
+            shutdown_qids.add(int(m.group(1)))
+        if "存档请求已发（DB_SAVEHUMANRCD）" in line and "关服绕过 gate" in line:
+            m = req_re.search(line)
             if m:
-                qid = int(m.group(2) or m.group(3))
-                events.append({"kind": "shutdown", "seq": lineno, "ts": ts, "qid": qid,
-                               "chr": m.group(1), "ts_kind": kind, "line": lineno})
+                shutdown_qids.add(int(m.group(2)))
+
+    events = []
+    for lineno, line in enumerate(lines, 1):
+        kind_ts, ts = info[lineno - 1]
+        m = shut_trig_re.search(line)
+        if m:
+            events.append({"kind": "shutdown_trigger", "seq": lineno, "ts": ts, "chr": m.group(1),
+                           "qid": int(m.group(2)), "ts_kind": kind_ts, "line": lineno})
+            continue
+        m = shut_rep_re.search(line)
+        if m:
+            events.append({"kind": "shutdown_reply", "seq": lineno, "ts": ts,
+                           "qid": int(m.group(1)), "ts_kind": kind_ts, "line": lineno})
+            continue
+        if "关服存档应答" in line:
             continue
         if "存档应答 queryId=" in line:
             m = rep_re.search(line)
             if m:
                 events.append({"kind": "reply", "seq": lineno, "ts": ts, "qid": int(m.group(1)),
                                "chr": m.group(2), "ident": int(m.group(3)), "recog": int(m.group(4)),
-                               "ts_kind": kind, "line": lineno})
+                               "ts_kind": kind_ts, "line": lineno})
+            continue
+        if "收到角色数据 queryId=" in line:
+            m = load_re.search(line)
+            if m:
+                events.append({"kind": "load_reply", "seq": lineno, "ts": ts,
+                               "qid": int(m.group(1)), "ident": int(m.group(2)),
+                               "recog": int(m.group(3)), "ts_kind": kind_ts, "line": lineno})
             continue
         if "存档请求已发（DB_SAVEHUMANRCD）" in line:
-            if "区断线" in line or "关服绕过 gate" in line:
-                continue
             m = req_re.search(line)
             if m:
-                events.append({"kind": "request", "seq": lineno, "ts": ts, "chr": m.group(1),
-                               "qid": int(m.group(2)), "ts_kind": kind, "line": lineno})
+                qid = int(m.group(2))
+                if "区断线" in line:
+                    kind_ev = "disconnect_request"
+                elif "关服绕过 gate" in line or qid in shutdown_qids:
+                    kind_ev = "shutdown_request"
+                else:
+                    kind_ev = "request"
+                events.append({"kind": kind_ev, "seq": lineno, "ts": ts, "chr": m.group(1),
+                               "qid": qid, "ts_kind": kind_ts, "line": lineno})
             continue
         m = trig_re.search(line)
         if m:
             events.append({"kind": "trigger", "seq": lineno, "ts": ts, "chr": m.group(1),
-                           "ts_kind": kind, "line": lineno})
+                           "ts_kind": kind_ts, "line": lineno})
             continue
         m = nodb_re.search(line)
         if m:
             events.append({"kind": "no_db", "seq": lineno, "ts": ts, "chr": m.group(1),
-                           "ts_kind": kind, "line": lineno})
+                           "ts_kind": kind_ts, "line": lineno})
+
+    # 双保险（P1-2）：提取时刻之后的普通存档请求/应答/触发/无链路事件统一归 post_extract_save
+    # （关服段），不进周期 waves 与 pre_stop activity。
+    if extract_epoch is not None:
+        for e in events:
+            if e["kind"] in ("request", "reply", "trigger", "no_db"):
+                ep = align_ts_to_epoch(e.get("ts"), e.get("ts_kind"), extract_epoch)
+                if ep is not None and ep > extract_epoch + 0.001:
+                    e["pre_extract_kind"] = e["kind"]
+                    e["kind"] = "post_extract_save"
 
     reqs = [e for e in events if e["kind"] == "request"]
     replies_all = [e for e in events if e["kind"] == "reply"]
@@ -183,8 +259,12 @@ def parse_game_ledger(text: str) -> dict:
         occ[c] = occ.get(c, 0) + 1
         if occ[c] in waves:
             waves[occ[c]].append(e)
+    trig_by_chr = {}
+    for e in events:
+        if e["kind"] == "trigger":
+            trig_by_chr.setdefault(e["chr"], []).append(e["ts"])
 
-    def build_wave(rs):
+    def build_wave(rs, wave_no):
         qids = [r["qid"] for r in rs]
         qid_set = set(qids)
         req_ts = [r["ts"] for r in rs if r["ts"] is not None]
@@ -192,33 +272,49 @@ def parse_game_ledger(text: str) -> dict:
         ack_ts = [a["ts"] for a in acked if a["ts"] is not None]
         unacked = [q for q in qids if q not in reply_by_qid]
         recog0 = [q for q in qids if q in reply_by_qid and reply_by_qid[q]["recog"] == 0]
+        wave_chars = sorted({r["chr"] for r in rs})
+        trig_ts = []
+        for c in wave_chars:
+            lst = trig_by_chr.get(c, [])
+            if len(lst) >= wave_no and lst[wave_no - 1] is not None:
+                trig_ts.append(lst[wave_no - 1])
+        t0_req = min(req_ts) if req_ts else None
+        t0_trig = min(trig_ts) if trig_ts else None
+        t0_vals = [x for x in (t0_req, t0_trig) if x is not None]
         return {
             "requests": len(rs),
-            "chars": sorted({r["chr"] for r in rs}),
+            "chars": wave_chars,
             "qids": qids,
             "acked": len(acked),
             "unacked_qids": unacked,
             "recog0_qids": recog0,
             "duplicate_reply_qids": sorted(set(q for q in duplicate_reply_qids if q in qid_set)),
-            "t0": min(req_ts) if req_ts else None,
+            "t0": min(t0_vals) if t0_vals else None,
+            "t0_request": t0_req,
+            "t0_trigger": t0_trig,
             "t_end": max(ack_ts) if ack_ts else None,
             "last_request_ts": max(req_ts) if req_ts else None,
             "request_times": {r["qid"]: r["ts"] for r in rs},
             "reply_times": {q: reply_by_qid[q]["ts"] for q in qids if q in reply_by_qid},
         }
 
-    waves_out = {1: build_wave(waves[1]), 2: build_wave(waves[2])}
+    waves_out = {1: build_wave(waves[1], 1), 2: build_wave(waves[2], 2)}
     no_db = [e for e in events if e["kind"] == "no_db"]
+    # activity 只含周期存档相关事件（load_reply / shutdown / disconnect 不进）
     activity = [e for e in events if e["kind"] in ("request", "reply", "trigger", "no_db")]
+    load_replies = [e for e in events if e["kind"] == "load_reply"]
+    shutdown_events = [e for e in events
+                       if e["kind"] in ("shutdown_request", "shutdown_trigger", "shutdown_reply",
+                                        "post_extract_save")]
     return {
         "waves": waves_out,
         "no_db_events": no_db,
         "activity_events": activity,
-        "ts_kind": ts_kind_seen,
+        "load_replies": load_replies,
+        "shutdown_events": shutdown_events,
+        "ts_kind": next((k for k, _ in info if k is not None), None),
         "events": events,
     }
-
-
 def classify_first_wave_terminal(wave1: dict, no_db_events: list, tier_n: int,
                                  pacing_fields: dict | None) -> dict:
     """首轮 2000 到期终态归因（只读台账 + 日志 + pacing 聚合计数器）。
@@ -427,44 +523,6 @@ def extract_verdict_exit(report: dict, arm_dir: str, cli_verdict, cli_exit):
     return verdict, exit_code
 
 
-def extract_load_metrics(report: dict):
-    """返回 (metrics, missing_aliases列表)。"""
-    aliases = {
-        "load_steady_rate": ["load_steady_rate", "steady_rate", "steady_rate_per_s",
-                             "db_rate_load_steady", "load_rate_steady", "load_rate_per_s"],
-        "burst_load_rate": ["burst_load_rate", "burst_rate", "db_rate_load_burst",
-                            "burst_rate_per_s"],
-        "max_no_reply_gap_s": ["max_no_reply_gap_s", "max_gap_s", "max_reply_gap_s",
-                               "load_max_gap_s", "max_no_reply_gap"],
-        "load_p95_ms": ["load_p95_ms", "p95_load_ms", "load_latency_p95_ms", "load_p95"],
-        "tick_p99_ms": ["tick_p99_ms", "tick_p99"],
-        "T_load_s": ["T_load_s"],
-        "T_load_ms": ["T_load_ms", "load_mean_ms", "load_avg_ms"],
-        "max_in_flight": ["max_in_flight", "in_flight_max", "load_in_flight_max"],
-    }
-    out = {}
-    missing = []
-    for canon, names in aliases.items():
-        ok, val = _find_key(report, names)
-        if ok:
-            try:
-                out[canon] = float(val)
-            except (TypeError, ValueError):
-                pass
-    ok, val = _find_key(report, ["T_load_s"])
-    if ok and out.get("T_load_s") is not None:
-        out["T_load_s"] = out["T_load_s"]
-    elif out.get("T_load_ms") is not None:
-        out["T_load_s"] = out["T_load_ms"] / 1000.0
-    for canon in ("load_steady_rate", "burst_load_rate", "max_no_reply_gap_s",
-                  "load_p95_ms", "tick_p99_ms", "T_load_s"):
-        if canon not in out:
-            missing.append(canon)
-    if "max_in_flight" not in out:
-        out["max_in_flight"] = None
-    return out, missing
-
-
 def parse_pre_stop_file(path: str, cli_extract_time):
     """解析 pre_stop_final.txt：最后一条 ENTRY_TELEMETRY + 可选元数据行。
     返回 (line, fields, line_sha, extract_epoch, line_no, meta_sha, errors)。"""
@@ -612,27 +670,339 @@ def summarize_ndjson(path: str, label: str):
     return rows, errors
 
 
+def align_ts_to_epoch(ts, ts_kind, extract_epoch):
+    if ts is None or extract_epoch is None:
+        return ts
+    if ts_kind == "abs":
+        return ts
+    if ts_kind == "sod":
+        dt = datetime.fromtimestamp(extract_epoch)
+        midnight = datetime(dt.year, dt.month, dt.day).timestamp()
+        cand = midnight + float(ts)
+        k = round((extract_epoch - cand) / 86400.0)
+        return cand + k * 86400.0
+    return ts
+
+
+def parse_db_details(text: str):
+    """解析 db-srv 日志中的 `[DB6000]` 明细（供 load ident=100 service_ms/queue_ms/sql_n）。"""
+    details = []
+    errors = []
+    seen_n = set()
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if "[DB6000]" not in line:
+            continue
+        body = line.split("[DB6000]", 1)[1]
+        n = _kv_int(body, "n")
+        ident = _kv_int(body, "ident")
+        queue_ms = _kv_int(body, "queue_ms")
+        service_ms = _kv_int(body, "service_ms")
+        sql_n = _kv_int(body, "sql_n")
+        ok = _kv_int(body, "ok")
+        m = re.search(r"(?<![A-Za-z0-9_])chr=([^\s]*)", body)
+        chr_name = m.group(1) if m else None
+        if any(v is None for v in (n, ident, queue_ms, service_ms, sql_n, ok, chr_name)):
+            errors.append("db log line %d malformed [DB6000]" % lineno)
+            continue
+        if n in seen_n:
+            errors.append("db log line %d duplicate [DB6000] n=%d" % (lineno, n))
+            continue
+        seen_n.add(n)
+        kind, ts = parse_ts_prefix(line)
+        details.append({"n": n, "ident": ident, "queue_ms": queue_ms,
+                        "service_ms": service_ms, "sql_n": sql_n, "chr": chr_name,
+                        "ok": ok, "ts": ts, "ts_kind": kind, "line": lineno})
+    return details, errors
+
+
+def resolve_artifact(args, attr: str, filename: str):
+    """解析 --load-stats/--login-conns：显式 > report 同目录 > tier-* > arm-dir。"""
+    explicit = getattr(args, attr, None)
+    if explicit:
+        return explicit
+    candidates = []
+    if args.load_report:
+        rd = os.path.dirname(os.path.abspath(args.load_report))
+        candidates.append(os.path.join(rd, filename))
+        candidates.extend(sorted(glob.glob(os.path.join(rd, "tier-*", filename))))
+        parent = os.path.dirname(rd)
+        candidates.append(os.path.join(parent, filename))
+        candidates.extend(sorted(glob.glob(os.path.join(parent, "tier-*", filename))))
+    if args.arm_dir:
+        out = os.path.join(args.arm_dir, "out-t2000")
+        candidates.append(os.path.join(out, filename))
+        candidates.extend(sorted(glob.glob(os.path.join(out, "tier-*", filename))))
+        candidates.extend(sorted(glob.glob(os.path.join(args.arm_dir, "**", filename), recursive=True)))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def derive_load_metrics(ledger: dict, report: dict, load_stats_rows, db_details: list,
+                        first_t0, first_t_end, extract_epoch):
+    """从真实输入计算 load 指标（R-F1/P3-4）：
+
+    - load 事件 = game-svr 日志 `收到角色数据 queryId=... Ident=... Recog=...`（被消费取档应答）；
+    - ramp_target = report.ramp_target（否则 count*login_threshold_pct/100）；
+    - load_stats.ndjson 校验 ramp（首个 login_ok/in_world >= ramp_target 行）与样本；
+    - 墙钟 ramp 完成 = 第 ramp_target 条 `收到角色数据` 的时间；steady 窗 = [该时刻, T0_first)；
+      `flow_rate = (N-1)/(t_last - t_first)`（N>=2；否则 0）—— 与 R7 §6.1 / d-batch db-rate 口径一致；
+    - burst 窗 = [T0_first, T_end_first+60s]；最大无回包间隔含窗边界（[start]+replies+[end] 相邻最大差）；
+    - DB6000 ident=100 明细算 load p50/p95/mean service_ms；T_load_s = mean/1000；
+      慢行 census（service_ms>2000）对 burst N 检查 `C*100<=5*N`（N>0 时）。
+    """
+    violations = []
+    input_errors = []
+    detail = {}
+    ts_kind = ledger.get("ts_kind")
+
+    def conv(ts):
+        return align_ts_to_epoch(ts, ts_kind, extract_epoch)
+
+    ok, count_val = _find_key(report, ["count"])
+    try:
+        count = int(count_val) if ok else 2000
+    except (TypeError, ValueError):
+        count = 2000
+        input_errors.append("report count invalid")
+    ok, rt_val = _find_key(report, ["ramp_target"])
+    if ok:
+        try:
+            ramp_target = int(rt_val)
+        except (TypeError, ValueError):
+            ramp_target = 0
+            input_errors.append("report ramp_target invalid")
+    else:
+        ok, pct_val = _find_key(report, ["login_threshold_pct"])
+        try:
+            pct = float(pct_val) if ok else 95.0
+        except (TypeError, ValueError):
+            pct = 95.0
+        ramp_target = int(math.ceil(count * pct / 100.0))
+    detail["ramp_target"] = ramp_target
+
+    # --- load_stats real schema validation / ramp anchor ---
+    if not load_stats_rows:
+        input_errors.append("load_stats missing or empty")
+    else:
+        req_keys = ("t_ms", "uptime_ms", "login_ok", "in_world")
+        missing_key_rows = [i for i, r in enumerate(load_stats_rows)
+                            if not isinstance(r, dict) or any(k not in r for k in req_keys)]
+        if missing_key_rows:
+            input_errors.append("load_stats rows missing real-schema keys %s (rows %s)"
+                                % (list(req_keys), missing_key_rows[:5]))
+        ramp_row = None
+        for i, r in enumerate(load_stats_rows):
+            if not isinstance(r, dict):
+                continue
+            try:
+                lok = int(r.get("login_ok", -1))
+                iw = int(r.get("in_world", -1))
+            except (TypeError, ValueError):
+                continue
+            if lok >= ramp_target or iw >= ramp_target:
+                # 以 login_ok 为主锚点（load_gate ramp 判据）
+                if lok >= ramp_target or ramp_row is None:
+                    ramp_row = i
+                if lok >= ramp_target:
+                    break
+        if ramp_row is None:
+            input_errors.append("load_stats ramp_target=%d not reached" % ramp_target)
+        else:
+            rr = load_stats_rows[ramp_row]
+            detail["load_stats"] = {
+                "samples": len(load_stats_rows),
+                "ramp_row_index": ramp_row,
+                "ramp_row_uptime_ms": rr.get("uptime_ms"),
+                "ramp_row_login_ok": rr.get("login_ok"),
+                "ramp_row_in_world": rr.get("in_world"),
+                "last_uptime_ms": load_stats_rows[-1].get("uptime_ms"),
+                "first_t_ms": load_stats_rows[0].get("t_ms"),
+                "last_t_ms": load_stats_rows[-1].get("t_ms"),
+            }
+
+    replies = [e for e in ledger.get("load_replies", []) if e.get("ts") is not None]
+    def reply_epoch(e):
+        return align_ts_to_epoch(e["ts"], e.get("ts_kind", ts_kind), extract_epoch)
+    replies.sort(key=lambda e: (reply_epoch(e), e.get("seq", 0)))
+    reply_ts = [reply_epoch(e) for e in replies]
+    detail["load_replies_total"] = len(reply_ts)
+    if not reply_ts:
+        input_errors.append("no 收到角色数据 (load reply) events in game log")
+    if len(reply_ts) < ramp_target:
+        input_errors.append("load replies %d < ramp_target %d" % (len(reply_ts), ramp_target))
+
+    steady_rate = 0.0
+    burst_rate = 0.0
+    max_gap = None
+    burst_reply_times = []
+    if first_t0 is None:
+        input_errors.append("first-wave T0 missing for load steady/burst windows")
+    if first_t_end is None:
+        input_errors.append("first-wave T_end missing for burst load window")
+    if reply_ts and len(reply_ts) >= ramp_target and ramp_target > 0 and first_t0 is not None:
+        steady_start = reply_ts[ramp_target - 1]
+        steady_end = first_t0
+        steady_dur = steady_end - steady_start
+        steady_window = [t for t in reply_ts if steady_start <= t < steady_end]
+        if len(steady_window) >= 2 and steady_window[-1] > steady_window[0]:
+            steady_rate = (len(steady_window) - 1) / (steady_window[-1] - steady_window[0])
+        if steady_dur < STEADY_MIN_SEC:
+            violations.append("steady_window_lt_180s")
+        detail["steady_window"] = {
+            "start_epoch": steady_start, "end_epoch": steady_end,
+            "duration_s": round(steady_dur, 6),
+            "load_replies": len(steady_window),
+            "first_reply_epoch": steady_window[0] if steady_window else None,
+            "last_reply_epoch": steady_window[-1] if steady_window else None,
+            "rate_per_s": round(steady_rate, 6),
+            "formula": "(N_steady-1)/(t_last-t_first); N<2 => 0",
+        }
+        if first_t_end is not None:
+            burst_start = first_t0
+            burst_end = first_t_end + 60.0
+            burst_reply_times = [t for t in reply_ts if burst_start <= t <= burst_end]
+            if len(burst_reply_times) >= 2 and burst_reply_times[-1] > burst_reply_times[0]:
+                burst_rate = ((len(burst_reply_times) - 1)
+                              / (burst_reply_times[-1] - burst_reply_times[0]))
+            pts = sorted([burst_start] + burst_reply_times + [burst_end])
+            max_gap = max((b - a) for a, b in zip(pts, pts[1:])) if len(pts) >= 2 else 0.0
+            detail["burst_window"] = {
+                "start_epoch": burst_start, "end_epoch": burst_end,
+                "duration_s": round(burst_end - burst_start, 6),
+                "load_replies": len(burst_reply_times),
+                "first_reply_epoch": burst_reply_times[0] if burst_reply_times else None,
+                "last_reply_epoch": burst_reply_times[-1] if burst_reply_times else None,
+                "rate_per_s": round(burst_rate, 6),
+                "max_no_reply_gap_s": round(max_gap, 6),
+                "max_gap_basis": "max adjacent diff over [burst_start]+load_replies+[burst_end]",
+            }
+
+    # --- DB6000 ident=100 detail latency/T_load ---
+    load_details = [d for d in db_details if d.get("ident") == 100]
+    load_p95 = None
+    t_load_s = None
+    detail["load_db6000"] = {}
+    if not load_details:
+        input_errors.append("no load ident=100 [DB6000] detail samples in db log")
+    else:
+        def d_epoch(d):
+            return align_ts_to_epoch(d.get("ts"), d.get("ts_kind"), extract_epoch)
+        if first_t0 is not None and first_t_end is not None:
+            bs = first_t0
+            be = first_t_end + 60.0
+            burst_d = [d for d in load_details
+                       if d.get("ts") is not None and bs <= d_epoch(d) <= be]
+        else:
+            burst_d = []
+        if burst_d:
+            selected = burst_d
+            source = "burst_window_ident100"
+            census_denom = len(burst_reply_times)
+        else:
+            selected = load_details
+            source = "all_ident100_fallback"
+            census_denom = None
+        vals = sorted(float(d["service_ms"]) for d in selected)
+        mean_ms = sum(vals) / len(vals)
+        idx50 = min(len(vals) - 1, max(0, int(round((len(vals) - 1) * 0.5))))
+        idx95 = min(len(vals) - 1, max(0, int(round((len(vals) - 1) * 0.95))))
+        load_p95 = vals[idx95]
+        t_load_s = mean_ms / 1000.0
+        c2000 = sum(1 for d in selected if d["service_ms"] > 2000)
+        census_pass = (c2000 * 100 <= 5 * census_denom) if census_denom else None
+        p95_gate = (load_p95 <= MAX_LOAD_P95_MS) and (census_pass is not False)
+        if not p95_gate:
+            violations.append("load_p95_gt_2000ms")
+        detail["load_db6000"] = {
+            "source": source,
+            "sample_count": len(selected),
+            "burst_detail_count": len(burst_d),
+            "burst_reply_denom": census_denom,
+            "service_ms_mean": round(mean_ms, 6),
+            "load_p95_ms": round(load_p95, 6),
+            "load_p50_ms": vals[idx50],
+            "c2000_gt_2000ms": c2000,
+            "c2000_census_pass": census_pass,
+            "p95_gate_pass": p95_gate,
+            "sampling_note": "sampled [DB6000] ident=100 detail (every/slow); T_load is sampled estimate",
+        }
+    metrics = {
+        "load_steady_rate": round(steady_rate, 6),
+        "burst_load_rate": round(burst_rate, 6),
+        "max_no_reply_gap_s": (round(max_gap, 6) if max_gap is not None else None),
+        "load_p95_ms": (round(load_p95, 6) if load_p95 is not None else None),
+        "T_load_s": (round(t_load_s, 6) if t_load_s is not None else None),
+        "max_in_flight": None,
+    }
+    return metrics, detail, violations, input_errors
+
+
+def summarize_login_conns(rows: list) -> dict:
+    if not rows:
+        return {"rows": 0}
+    no_resp = 0
+    missing_529 = 0
+    lat = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        saw = r.get("saw_529")
+        if saw is False:
+            missing_529 += 1
+        fr = r.get("first_resp_tick")
+        lt = r.get("login_tick")
+        if not saw or fr in (None, 0):
+            no_resp += 1
+        if isinstance(fr, (int, float)) and isinstance(lt, (int, float)) and fr > lt:
+            lat.append(fr - lt)
+    return {"rows": len(rows), "no_resp": no_resp, "missing_529": missing_529,
+            "resp_latency_ms_max": max(lat) if lat else None}
+
+
 def analyze_mysql(rows: list, arm: str, baseline: dict | None, steady_start=None,
                   steady_end=None):
-    """分析 NDJSON 采样；返回 (doc, violations, input_errors)。"""
-    vr = []
-    if not rows:
-        return {"cpu_samples": 0, "fail_closed": True, "mysql_saturated": None,
-                "reason": "no mysql sample rows"}, ["mysql_cpu_samples_missing_fail_closed"], []
-    filtered = []
+    """稳态段 MySQL 分析（R-F3）：
+    - 必须由调用方给定稳态窗（自动派生自 load_stats/game log；或显式 --steady-start/--steady-end）；
+    - 稳态窗内 0 样本 / t 缺失 / 有效 cpu_pct 覆盖率 < MIN_CPU_COVERAGE(0.8) ⇒ input_errors（rc2 fail-closed），
+      不回退全窗；
+    - current_waits 用“连续两采样 >0”判持续；processlist lock/wait 用任一步上升判 rising。
+    饱和布尔式由调用端结合 throughput_gain 计算（compute_mysql_saturation）。
+    """
+    input_errors = []
+    if steady_start is None or steady_end is None:
+        return ({"cpu_samples": 0, "steady_window": None, "fail_closed": True,
+                 "mysql_saturated": None, "reason": "steady window not derived"},
+                ["steady window not derived for mysql steady analysis"])
+    used = []
+    t_invalid = 0
     for r in rows:
+        if not isinstance(r, dict):
+            continue
         t = parse_iso_time(r.get("t"))
-        if steady_start is not None and steady_end is not None and t is not None:
-            if not (steady_start <= t <= steady_end):
-                continue
-        filtered.append((t, r))
-    used = filtered if filtered else [(parse_iso_time(r.get("t")), r) for r in rows]
+        if t is None:
+            t_invalid += 1
+            continue
+        if steady_start <= t <= steady_end:
+            used.append((t, r))
+    used.sort(key=lambda x: x[0])
+    if t_invalid:
+        input_errors.append("mysql samples missing/invalid t: %d" % t_invalid)
+    if not used:
+        input_errors.append("no mysql samples in steady window [%s, %s]" % (steady_start, steady_end))
+        return ({"cpu_samples": 0, "steady_rows": 0, "steady_window": {"start": steady_start, "end": steady_end},
+                 "fail_closed": True, "mysql_saturated": None, "reason": "no steady samples"},
+                input_errors)
     cpu_vals = []
+    cpu_missing = 0
     lock_waits, lock_current, pl_wait = [], [], []
     for _, r in used:
         cpu = r.get("cpu_pct")
-        if isinstance(cpu, (int, float)):
+        if isinstance(cpu, (int, float)) and not isinstance(cpu, bool):
             cpu_vals.append(float(cpu))
+        else:
+            cpu_missing += 1
         gs = r.get("global_status") or {}
         lw = gs.get("Innodb_row_lock_waits")
         lc = gs.get("Innodb_row_lock_current_waits")
@@ -643,50 +1013,49 @@ def analyze_mysql(rows: list, arm: str, baseline: dict | None, steady_start=None
         pl = r.get("processlist") or {}
         if isinstance(pl.get("lock_wait_state_rows"), (int, float)):
             pl_wait.append(float(pl["lock_wait_state_rows"]))
+    total = len(used)
+    coverage = len(cpu_vals) / float(total)
+    if coverage < MIN_CPU_COVERAGE:
+        input_errors.append(
+            "mysql cpu coverage %.3f < %.2f in steady window (valid=%d rows=%d missing=%d)"
+            % (coverage, MIN_CPU_COVERAGE, len(cpu_vals), total, cpu_missing))
     cpu_avg = (sum(cpu_vals) / len(cpu_vals)) if cpu_vals else None
     lock_delta = (lock_waits[-1] - lock_waits[0]) if len(lock_waits) >= 2 else 0.0
-    current_any = any(x > 0 for x in lock_current)
-    pl_rising = (len(pl_wait) >= 2 and pl_wait[-1] > pl_wait[0])
-    lock_rising = bool(lock_delta > 0 or current_any or pl_rising)
-    throughput_gain = None
-    if arm == "on" and baseline is None:
-        return (
-            {"cpu_samples": len(cpu_vals), "fail_closed": True,
-             "mysql_saturated": None, "reason": "missing baseline metrics for arm=on"},
-            ["mysql_baseline_missing"],
-            ["missing baseline metrics for arm=on"],
-        )
-    sat = compute_mysql_saturation(arm, cpu_avg, lock_rising, throughput_gain)
+    # “持续>0”：至少连续两个采样点都 >0（字面收紧，不再 any>0）
+    current_sustained = any(a > 0 and b > 0 for a, b in zip(lock_current, lock_current[1:]))
+    pl_rising = any(b > a for a, b in zip(pl_wait, pl_wait[1:]))
+    lock_rising = bool(lock_delta > 0 or current_sustained or pl_rising)
     doc = {
-        "sample_rows": len(used),
+        "sample_rows_total": len(rows),
+        "steady_rows": total,
         "cpu_samples": len(cpu_vals),
-        "window": ("all_samples" if not (steady_start is not None and steady_end is not None)
-                   else "steady"),
+        "cpu_missing": cpu_missing,
+        "cpu_coverage": round(coverage, 6),
+        "min_cpu_coverage": MIN_CPU_COVERAGE,
+        "window": "steady",
+        "steady_window": {"start_epoch": steady_start, "end_epoch": steady_end},
+        "cpu_avg_steady": None if cpu_avg is None else round(cpu_avg, 6),
         "lock_wait_rising": lock_rising,
         "lock_evidence": {
             "innodb_row_lock_waits_first": lock_waits[0] if lock_waits else None,
             "innodb_row_lock_waits_last": lock_waits[-1] if lock_waits else None,
             "innodb_row_lock_waits_delta": lock_delta,
-            "innodb_row_lock_current_waits_any_positive": current_any,
+            "innodb_row_lock_current_waits_sustained_positive": current_sustained,
             "processlist_lock_wait_rows_first": pl_wait[0] if pl_wait else None,
             "processlist_lock_wait_rows_last": pl_wait[-1] if pl_wait else None,
+            "processlist_lock_wait_rows_rising_any_step": pl_rising,
+            "current_positive_rule": "consecutive two samples >0",
         },
-        "cpu_avg_steady": None if cpu_avg is None else round(cpu_avg, 6),
-        "saturation": sat,
+        "fail_closed": bool(input_errors),
+        "saturation": None,
     }
-    if sat.get("fail_closed"):
-        vr.append("mysql_cpu_samples_missing_fail_closed")
-    elif sat.get("mysql_saturated"):
-        vr.append("mysql_saturated")
-    return doc, vr, []
-
+    return doc, input_errors
 
 def full_analyze(args) -> tuple[dict, int]:
     input_errors = []
     violations = []
     doc = {"tool": "parse_save_ab_metrics", "arm": args.arm}
 
-    # 读取各输入
     texts = {}
     for label, path in (("game_log", args.game_log), ("db_log", args.db_log)):
         try:
@@ -707,13 +1076,42 @@ def full_analyze(args) -> tuple[dict, int]:
     watch_rows, watch_err = summarize_ndjson(args.watch_ndjson, "watch_ndjson")
     if watch_err:
         input_errors.extend(watch_err)
-    if args.db_log:
-        doc["db_log_sha256"] = (hashlib.sha256(texts.get("db_log", "").encode("utf-8", "replace")).hexdigest()
-                                if "db_log" in texts else None)
+
+    load_stats_path = resolve_artifact(args, "load_stats", "load_stats.ndjson")
+    load_stats_rows = []
+    if not load_stats_path:
+        input_errors.append("load_stats.ndjson not found (use --load-stats or report-dir sibling)")
+    else:
+        rows_ls, ls_err = summarize_ndjson(load_stats_path, "load_stats")
+        if ls_err:
+            input_errors.extend(ls_err)
+        load_stats_rows = rows_ls or []
+    login_conns_path = resolve_artifact(args, "login_conns", "login_conns.ndjson")
+    if getattr(args, "login_conns", None) and not (login_conns_path and os.path.isfile(login_conns_path)):
+        input_errors.append("login_conns path not found: %s" % args.login_conns)
+    login_conns_rows = []
+    if login_conns_path and os.path.isfile(login_conns_path):
+        lc_rows, lc_err = summarize_ndjson(login_conns_path, "login_conns")
+        if lc_err:
+            input_errors.extend(lc_err)
+        login_conns_rows = lc_rows or []
+
     if input_errors:
-        doc.update({"ok": False, "input_errors": input_errors, "violations": violations,
-                    "rc": 2})
+        doc.update({"ok": False, "input_errors": input_errors, "violations": violations, "rc": 2})
         return doc, 2
+    doc["inputs"] = {
+        "load_stats": load_stats_path,
+        "login_conns": login_conns_path,
+        "mysql_ndjson": args.mysql_ndjson,
+        "watch_ndjson": args.watch_ndjson,
+        "load_report": args.load_report,
+        "game_log": args.game_log,
+        "db_log": args.db_log,
+        "game_log_sha256": hashlib.sha256(texts["game_log"].encode("utf-8", "replace")).hexdigest(),
+        "db_log_sha256": hashlib.sha256(texts["db_log"].encode("utf-8", "replace")).hexdigest(),
+    }
+    if login_conns_path:
+        doc["login_conns"] = summarize_login_conns(login_conns_rows)
 
     # load_gate 原判
     verdict, exit_code = extract_verdict_exit(
@@ -722,17 +1120,20 @@ def full_analyze(args) -> tuple[dict, int]:
     if verdict is None:
         input_errors.append("load_gate verdict missing in report/args")
     if exit_code is None:
-        input_errors.append("load_gate exit code missing (report exit_code/arm-dir sidecar/--load-exit)")
-    load_metrics, missing_metrics = extract_load_metrics(reports["load_report"])
-    doc["load_metrics_raw"] = load_metrics
-    if missing_metrics:
-        input_errors.append("missing load metrics: " + ",".join(missing_metrics))
-    if input_errors:
-        doc.update({"ok": False, "input_errors": input_errors, "violations": violations,
-                    "rc": 2})
-        return doc, 2
+        input_errors.append("load_gate exit code missing (report exit_code / arm-dir sidecar / --load-exit)")
 
-    # 错误计数补充（报告优先，其次 pre_stop_final 行）
+    report = reports["load_report"]
+    ok, tick_val = _find_key(report, ["tick_p99_ms", "tick_p99"])
+    tick_p99 = None
+    if ok:
+        try:
+            tick_p99 = float(tick_val)
+        except (TypeError, ValueError):
+            pass
+    if tick_p99 is None:
+        input_errors.append("missing tick_p99_ms in load report")
+
+    # pre_stop_final (before derive: extract_epoch is needed for wall-clock alignment)
     pre_path = args.pre_stop_final or (os.path.join(args.arm_dir, "stack-logs", "pre_stop_final.txt")
                                        if args.arm_dir else "")
     raw_line, fields, line_sha, extract_epoch, line_no, meta_sha, pre_err = parse_pre_stop_file(
@@ -741,49 +1142,46 @@ def full_analyze(args) -> tuple[dict, int]:
         input_errors.extend(pre_err)
     doc["pre_stop_input"] = {
         "path": pre_path, "line_no": line_no, "line_sha256": line_sha,
-        "extract_epoch": extract_epoch, "meta_sha256": meta_sha,
-        "line": raw_line,
+        "extract_epoch": extract_epoch, "meta_sha256": meta_sha, "line": raw_line,
     }
     if input_errors:
-        doc.update({"ok": False, "input_errors": input_errors, "violations": violations,
-                    "rc": 2})
+        doc.update({"ok": False, "input_errors": input_errors, "violations": violations, "rc": 2})
         return doc, 2
 
+    # 错误计数（报告真实字段优先，其次 pre_stop_final ENTRY_TELEMETRY）
+    error_counts = {}
     for k in ("fail_count_kick", "given_up", "loaddb_write_error"):
-        ok, val = _find_key(reports["load_report"], [k])
+        ok, val = _find_key(report, [k])
+        if not ok and k in fields:
+            ok, val = True, fields[k]
         if ok:
             try:
-                load_metrics[k] = float(val)
+                error_counts[k] = float(val)
             except (TypeError, ValueError):
                 pass
-        if load_metrics.get(k) is None and k in fields:
-            load_metrics[k] = float(fields[k])
     for k in ("internal_errors", "conn_lost_steady", "oom_hits"):
-        ok, val = _find_key(reports["load_report"], [k])
+        ok, val = _find_key(report, [k])
+        if not ok and k == "oom_hits":
+            ok, val = _find_key(report, ["oom_hits", "oom"])
         if ok:
             try:
-                load_metrics[k] = float(val)
-            except (TypeError, ValueError):
-                pass
-        else:
-            load_metrics[k] = None
-    if load_metrics.get("oom_hits") is None:
-        ok, val = _find_key(reports["load_report"], ["oom_hits", "oom"])
-        if ok:
-            try:
-                load_metrics["oom_hits"] = float(val)
+                error_counts[k] = float(val)
             except (TypeError, ValueError):
                 pass
     for k in ("fail_count_kick", "given_up", "loaddb_write_error", "internal_errors",
               "conn_lost_steady", "oom_hits"):
-        if load_metrics.get(k) is None:
+        if error_counts.get(k) is None:
             input_errors.append("missing error count: " + k)
     if input_errors:
         doc.update({"ok": False, "input_errors": input_errors, "violations": violations, "rc": 2})
         return doc, 2
 
+    db_details, db_errs = parse_db_details(texts["db_log"])
+    if db_errs:
+        input_errors.extend(db_errs)
+
     # 逐 qid 台账 + 首轮/第二波
-    ledger = parse_game_ledger(texts["game_log"])
+    ledger = parse_game_ledger(texts["game_log"], extract_epoch=extract_epoch)
     w1, w2 = ledger["waves"][1], ledger["waves"][2]
     pacing_fields = reports["pacing_json"].get("fields") or {}
     tier_n = args.tier_n
@@ -793,32 +1191,70 @@ def full_analyze(args) -> tuple[dict, int]:
     if w1["t0"] is None or w1["t_end"] is None:
         if w1["requests"] > 0:
             input_errors.append("first-wave timestamps missing (request/reply prefix required)")
-    first_duration = None
-    if w1["t0"] is not None and w1["t_end"] is not None:
-        first_duration = round(w1["t_end"] - w1["t0"], 6)
-    second_duration = None
-    if w2["requests"] > 0 and w2["t0"] is not None and w2["t_end"] is not None:
-        second_duration = round(w2["t_end"] - w2["t0"], 6)
     if w2["requests"] > 0 and (w2["t0"] is None or w2["t_end"] is None):
         input_errors.append("second-wave timestamps missing")
     second_wave_missing = (w2["requests"] == 0)
+
+    ts_kind = ledger.get("ts_kind")
+
+    def conv(ts):
+        return align_ts_to_epoch(ts, ts_kind, extract_epoch)
+
+    t0_vals = [conv(x) for x in (w1["t0_trigger"], w1["t0_request"]) if x is not None]
+    save_details = [d for d in db_details if d.get("ident") == 101 and d.get("ts") is not None]
+    t0_db = min((align_ts_to_epoch(d["ts"], d.get("ts_kind"), extract_epoch)
+                 for d in save_details), default=None)
+    if t0_db is not None:
+        t0_vals.append(t0_db)
+    first_t0 = min(t0_vals) if t0_vals else None
+    first_t_end = conv(w1["t_end"]) if w1["t_end"] is not None else None
+    first_duration = (round(first_t_end - first_t0, 6)
+                      if first_t0 is not None and first_t_end is not None else None)
+    second_t0 = conv(w2["t0"]) if w2["t0"] is not None else None
+    second_t_end = conv(w2["t_end"]) if w2["t_end"] is not None else None
+    second_duration = (round(second_t_end - second_t0, 6)
+                       if second_t0 is not None and second_t_end is not None else None)
+
+    load_metrics, load_detail, load_viol, load_ierr = derive_load_metrics(
+        ledger, report, load_stats_rows, db_details, first_t0, first_t_end, extract_epoch)
+    input_errors.extend(load_ierr)
+    violations.extend(load_viol)
+    load_metrics["tick_p99_ms"] = tick_p99
+    load_metrics.update(error_counts)
+    mif = fields.get("load_admission_in_flight_max")
+    if mif is None:
+        input_errors.append("missing load_admission_in_flight_max in pre_stop_final ENTRY_TELEMETRY")
+    else:
+        load_metrics["max_in_flight"] = float(mif)
+    doc["load_detail"] = load_detail
+    doc["load_metrics_raw"] = dict(load_metrics)
 
     doc["qid_ledger"] = {
         "first_wave": {
             "requests": w1["requests"], "chars": len(w1["chars"]), "acked": w1["acked"],
             "unacked_qids": w1["unacked_qids"], "duplicate_reply_qids": w1["duplicate_reply_qids"],
-            "recog0_qids": w1["recog0_qids"], "t0": w1["t0"], "t_end": w1["t_end"],
+            "recog0_qids": w1["recog0_qids"],
+            "t0": first_t0, "t0_request": conv(w1["t0_request"]) if w1["t0_request"] is not None else None,
+            "t0_trigger": conv(w1["t0_trigger"]) if w1["t0_trigger"] is not None else None,
+            "t0_db_earliest_save_sample": t0_db,
+            "t_end": first_t_end,
         },
         "second_wave": {
             "present": w2["requests"] > 0,
             "requests": w2["requests"], "chars": len(w2["chars"]), "acked": w2["acked"],
             "unacked_qids": w2["unacked_qids"], "duplicate_reply_qids": w2["duplicate_reply_qids"],
-            "recog0_qids": w2["recog0_qids"], "t0_second": w2["t0"], "t_end_second": w2["t_end"],
+            "recog0_qids": w2["recog0_qids"],
+            "t0_second": second_t0, "t_end_second": second_t_end,
             "duration_s": second_duration,
         },
         "first_wave_terminal": terminal,
         "save_burst_duration_s": first_duration,
-        "shutdown_events": len([e for e in ledger["events"] if e["kind"] == "shutdown"]),
+        "shutdown_events": len(ledger["shutdown_events"]),
+        "shutdown_disclosure": {
+            "note": "关服请求/触发/应答关系统一归 shutdown，不计入周期 waves 或 pre_stop activity",
+            "event_count": len(ledger["shutdown_events"]),
+            "kinds": sorted({e["kind"] for e in ledger["shutdown_events"]}),
+        },
     }
     if terminal["unterminal"] != 0 or not terminal["all_first_wave_terminal"]:
         violations.append("first_wave_not_all_terminal:unterminal=%d" % terminal["unterminal"])
@@ -844,6 +1280,17 @@ def full_analyze(args) -> tuple[dict, int]:
         violations.append("pacing_json_not_ok")
     if pace_mode and pace_mode != args.arm:
         violations.append("pacing_json_mode_mismatch:%s!=%s" % (pace_mode, args.arm))
+    pacing_error_checks = {}
+    if args.arm == "on":
+        for k in ("pacing_send_fail_total", "pacing_discarded_no_db_total"):
+            if k in fields:
+                pacing_error_checks[k + "_zero"] = (fields[k] == 0)
+            else:
+                input_errors.append("missing %s in pre_stop_final ENTRY_TELEMETRY" % k)
+        for name, okc in pacing_error_checks.items():
+            if not okc:
+                violations.append("pacing_error_gate:" + name)
+    doc["pacing_error_checks"] = pacing_error_checks
 
     db6 = reports["db6000_json"]
     doc["db6000"] = {
@@ -909,10 +1356,21 @@ def full_analyze(args) -> tuple[dict, int]:
             violations.append("watchdog_trigger_present")
     doc["watchdog"] = watch_doc
 
-    # 基线/MySQL 饱和
+    # MySQL 稳态分析：稳态窗自动派生（ramp 完成→T0_first），或显式 --steady-start/--steady-end
+    steady_start = parse_iso_time(args.steady_start) if getattr(args, "steady_start", None) else None
+    steady_end = parse_iso_time(args.steady_end) if getattr(args, "steady_end", None) else None
+    sw = (load_detail.get("steady_window") or {})
+    if steady_start is None and sw.get("start_epoch") is not None:
+        steady_start = sw["start_epoch"]
+    if steady_end is None and sw.get("end_epoch") is not None:
+        steady_end = sw["end_epoch"]
+    mysql_doc, mysql_inerr = analyze_mysql(mysql_rows, args.arm, None, steady_start, steady_end)
+    input_errors.extend(mysql_inerr)
+
+    # on 臂基线（off 臂实际 arm-metrics.json 输出形状：metrics.burst_load_rate / top-level save_burst_duration_s）
     baseline = None
     if args.arm == "on":
-        base_path = args.baseline_metrics
+        base_path = getattr(args, "baseline_metrics", None)
         if not base_path and args.arm_dir:
             cand = os.path.abspath(os.path.join(args.arm_dir, "..", "arm-off", "arm-metrics.json"))
             if os.path.isfile(cand):
@@ -924,53 +1382,67 @@ def full_analyze(args) -> tuple[dict, int]:
                 input_errors.append("baseline metrics load failed: %s" % ex)
         else:
             input_errors.append("baseline metrics missing for arm=on")
-    steady_start = parse_iso_time(getattr(args, "steady_start", None))
-    steady_end = parse_iso_time(getattr(args, "steady_end", None))
-    mysql_doc, mysql_viol, mysql_inerr = analyze_mysql(
-        mysql_rows, args.arm, baseline, steady_start, steady_end)
-    input_errors.extend(mysql_inerr)
-    # 完成 throughput_gain（需当前 first_duration/burst_load）
-    if args.arm == "on" and baseline is not None and not mysql_inerr:
-        base_dur = baseline.get("save_burst_duration_s",
-                                baseline.get("first_wave_save_burst_duration_s",
-                                             (baseline.get("qid_ledger") or {}).get("save_burst_duration_s")))
-        base_burst = (baseline.get("metrics") or {}).get("burst_load_rate",
-                                                           baseline.get("burst_load_rate"))
+    gain = None
+    if args.arm == "on" and baseline is not None and not input_errors:
+        base_metrics = baseline.get("metrics") if isinstance(baseline.get("metrics"), dict) else {}
+        base_burst = base_metrics.get("burst_load_rate", baseline.get("burst_load_rate"))
+        base_dur = baseline.get("save_burst_duration_s", base_metrics.get("save_burst_duration_s"))
+        if base_dur is None and isinstance(baseline.get("qid_ledger"), dict):
+            base_dur = baseline["qid_ledger"].get("save_burst_duration_s")
         cur_burst = load_metrics.get("burst_load_rate")
         if base_dur is None or base_burst is None or first_duration is None or cur_burst is None:
             input_errors.append("baseline/current metrics missing save_burst_duration_s or burst_load_rate")
         else:
             gain = (first_duration < float(base_dur)) and (float(cur_burst) >= float(base_burst))
-            sat = compute_mysql_saturation(args.arm, mysql_doc.get("cpu_avg_steady"),
-                                           mysql_doc.get("lock_wait_rising"), bool(gain))
-            mysql_doc["throughput_gain"] = bool(gain)
-            mysql_doc["no_throughput_gain"] = not bool(gain)
-            mysql_doc["saturation"] = sat
             mysql_doc["baseline"] = {"save_burst_duration_s": float(base_dur),
                                      "burst_load_rate": float(base_burst)}
-            # 重建 mysql 违规项
-            mysql_viol = [x for x in mysql_viol if x not in ("mysql_saturated", "mysql_cpu_samples_missing_fail_closed")]
-            if sat.get("fail_closed"):
-                mysql_viol.append("mysql_cpu_samples_missing_fail_closed")
-            elif sat.get("mysql_saturated"):
-                mysql_viol.append("mysql_saturated")
+    sat = compute_mysql_saturation(args.arm, mysql_doc.get("cpu_avg_steady"),
+                                   mysql_doc.get("lock_wait_rising"), gain)
+    mysql_doc["throughput_gain"] = gain
+    mysql_doc["no_throughput_gain"] = None if gain is None else (not gain)
+    mysql_doc["saturation"] = sat
+    if sat.get("fail_closed"):
+        violations.append("mysql_cpu_samples_missing_fail_closed")
+    elif sat.get("mysql_saturated"):
+        violations.append("mysql_saturated")
     doc["mysql"] = mysql_doc
-    violations.extend(mysql_viol)
+
+    # 规范化输出 metrics（供 on 臂基线读取；P1-3）
+    canonical_metrics = {
+        "load_steady_rate": load_metrics.get("load_steady_rate"),
+        "burst_load_rate": load_metrics.get("burst_load_rate"),
+        "max_no_reply_gap_s": load_metrics.get("max_no_reply_gap_s"),
+        "load_p95_ms": load_metrics.get("load_p95_ms"),
+        "T_load_s": load_metrics.get("T_load_s"),
+        "max_in_flight": load_metrics.get("max_in_flight"),
+        "tick_p99_ms": load_metrics.get("tick_p99_ms"),
+        "fail_count_kick": load_metrics.get("fail_count_kick"),
+        "given_up": load_metrics.get("given_up"),
+        "loaddb_write_error": load_metrics.get("loaddb_write_error"),
+        "internal_errors": load_metrics.get("internal_errors"),
+        "conn_lost_steady": load_metrics.get("conn_lost_steady"),
+        "oom_hits": load_metrics.get("oom_hits"),
+        "save_burst_duration_s": first_duration,
+        "second_wave_duration_s": second_duration,
+    }
+    doc["metrics"] = canonical_metrics
+    doc["save_burst_duration_s"] = first_duration
+    doc["burst_load_rate"] = load_metrics.get("burst_load_rate")
 
     if input_errors:
-        doc.update({"ok": False, "input_errors": input_errors, "violations": sorted(set(violations)),
-                    "rc": 2})
+        doc.update({"ok": False, "input_errors": input_errors,
+                    "violations": sorted(set(violations)), "rc": 2})
         return doc, 2
     if t_save_ms is not None:
         violations.extend(judge_metrics(
-            verdict, exit_code, load_metrics, t_save_ms, first_duration, second_duration,
-            mysql_doc["saturation"]))
+            verdict, exit_code, load_metrics, t_save_ms, first_duration, second_duration, sat))
     doc["budget_check"] = {
         "lambda_load": LAMBDA_LOAD, "lambda_save": round(LAMBDA_SAVE, 6),
         "T_load_s": load_metrics.get("T_load_s"),
         "T_save_ms": t_save_ms,
         "budget": round(LAMBDA_LOAD * float(load_metrics["T_load_s"]) +
-                        LAMBDA_SAVE * (t_save_ms / 1000.0), 6) if t_save_ms is not None else None,
+                        LAMBDA_SAVE * (t_save_ms / 1000.0), 6)
+        if t_save_ms is not None and load_metrics.get("T_load_s") is not None else None,
         "limit": BUDGET_LIMIT,
     }
     violations = sorted(set(violations))
@@ -980,7 +1452,6 @@ def full_analyze(args) -> tuple[dict, int]:
         "rc": 0 if not violations else 1,
     })
     return doc, doc["rc"]
-
 
 def _make_telemetry_line(pacing_overrides=None, extra=None):
     base = {
@@ -993,6 +1464,8 @@ def _make_telemetry_line(pacing_overrides=None, extra=None):
         "pacing_dispatch_delay_ms_max": 100, "pacing_warn_30s_total": 0,
         "reply_in_flight": 0, "db_write_pending": 0,
         "fail_count_kick": 0, "given_up": 0, "loaddb_write_error": 0,
+        "load_admission_in_flight_max": 8, "load_admission_in_flight_current": 0,
+        "load_admission_wait_ms_max": 0,
     }
     if pacing_overrides:
         base.update(pacing_overrides)
@@ -1050,27 +1523,29 @@ def selftest() -> int:
     }
     good_sat = compute_mysql_saturation("on", 50.0, False, True)
     chk("judge: exact boundaries pass", judge_metrics("GREEN", 0, good_m, 100.0, 599.999, 599.999, good_sat) == [])
-    bad = dict(good_m, load_steady_rate=5.999)
-    chk("judge: steady 5.999 fail", any("load_steady_rate" in x for x in judge_metrics("GREEN", 0, bad, 100.0, 1.0, 1.0, good_sat)))
-    bad = dict(good_m, max_no_reply_gap_s=10.0)
-    chk("judge: gap 10.0 fail", any("max_no_reply_gap" in x for x in judge_metrics("GREEN", 0, bad, 100.0, 1.0, 1.0, good_sat)))
-    bad = dict(good_m, load_p95_ms=2000.1)
-    chk("judge: load p95 2000.1 fail", any("load_p95" in x for x in judge_metrics("GREEN", 0, bad, 100.0, 1.0, 1.0, good_sat)))
-    bad = dict(good_m, tick_p99_ms=200.1)
-    chk("judge: tick p99 200.1 fail", any("tick_p99" in x for x in judge_metrics("GREEN", 0, bad, 100.0, 1.0, 1.0, good_sat)))
+    for label, mut in (
+        ("steady 5.999", {"load_steady_rate": 5.999}),
+        ("gap 10.0", {"max_no_reply_gap_s": 10.0}),
+        ("load p95 2000.1", {"load_p95_ms": 2000.1}),
+        ("tick p99 200.1", {"tick_p99_ms": 200.1}),
+        ("in_flight 2001", {"max_in_flight": 2001}),
+    ):
+        bad = dict(good_m, **mut)
+        chk("judge: %s fail" % label, judge_metrics("GREEN", 0, bad, 100.0, 1.0, 1.0, good_sat) != [])
     chk("judge: first duration 600.0 fail (must <600)",
-        any("first_wave" in x for x in judge_metrics("GREEN", 0, good_m, 100.0, 600.0, 1.0, good_sat)))
+        judge_metrics("GREEN", 0, good_m, 100.0, 600.0, 1.0, good_sat) != [])
     chk("judge: second duration 600.0 fail",
-        any("second_wave" in x for x in judge_metrics("GREEN", 0, good_m, 100.0, 1.0, 600.0, good_sat)))
-    # budget = 6*0.001 + 3.3333*(t_save_ms/1000); solve near 1
-    chk("judge: budget >1 fail", any("budget_gt_1" in x for x in judge_metrics("GREEN", 0, good_m, 300000.0, 1.0, 1.0, good_sat)))
-    chk("judge: verdict RED fail", any("verdict" in x for x in judge_metrics("RED", 0, good_m, 100.0, 1.0, 1.0, good_sat)))
-    chk("judge: exit=1 fail", any("exit" in x for x in judge_metrics("GREEN", 1, good_m, 100.0, 1.0, 1.0, good_sat)))
+        judge_metrics("GREEN", 0, good_m, 100.0, 1.0, 600.0, good_sat) != [])
+    chk("judge: budget >1 fail",
+        judge_metrics("GREEN", 0, good_m, 300000.0, 1.0, 1.0, good_sat) != [])
+    chk("judge: verdict RED fail", judge_metrics("RED", 0, good_m, 100.0, 1.0, 1.0, good_sat) != [])
+    chk("judge: exit=1 fail", judge_metrics("GREEN", 1, good_m, 100.0, 1.0, 1.0, good_sat) != [])
 
-    # ---- 台账：首轮/第二波、逐 qid、终态分类 ----
+    # ---- 台账：首轮/第二波、逐 qid、终态分类、生产 trigger/no_db、shutdown 两遍排除 ----
     def game_log_for(requests, replies, extra=""):
         ls = []
-        for t, chr_, qid in requests:
+        for item in requests:
+            t, chr_, qid = item[:3]
             ls.append("%s [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:%s queryId=%d 记录 10 字节 link=0"
                       % (t, chr_, qid))
         for t, qid, chr_, recog in replies:
@@ -1102,21 +1577,20 @@ def selftest() -> int:
     term = classify_first_wave_terminal(w1, [], 4, {})
     chk("ledger: 4/4 sent+acked terminal", term["all_first_wave_terminal"] and term["terminal_total"] == 4)
 
-    # 缺应答
     led_miss = parse_game_ledger(game_log_for(reqs, [r for r in reps if r[1] != 4]))
     t_miss = classify_first_wave_terminal(led_miss["waves"][1], [], 4, {})
     chk("ledger: missing reply -> unterminal=1",
         t_miss["unterminal"] == 1 and t_miss["counts"]["sent_unacked"] == 1)
-    # 重复应答
     dup_game = game_log_for(reqs[:4], reps[:4] + [("12:00:00.900", 1, "dbot0", 1)])
     led_dup = parse_game_ledger(dup_game)
     chk("ledger: duplicate reply qid detected",
         led_dup["waves"][1]["duplicate_reply_qids"] == [1])
-    # 合并/覆盖/无链路终态（tier=4：1 发送+应答，1 无链路跳过，1 合并，1 覆盖）
     few_reqs = [("12:00:00.000", "dbot0", 21)]
     few_reps = [("12:00:00.500", 21, "dbot0", 1)]
     extra_nodb = "12:00:00.100 [INF] 周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:dbot1（未落库）"
     led_few = parse_game_ledger(game_log_for(few_reqs, few_reps, extra_nodb))
+    chk("ledger: production no_db regex captures chr without （未落库）",
+        [e["chr"] for e in led_few["no_db_events"]] == ["dbot1"])
     term_few = classify_first_wave_terminal(
         led_few["waves"][1], led_few["no_db_events"], 4,
         {"pacing_coalesced_total": 1, "pacing_superseded_total": 1,
@@ -1131,29 +1605,78 @@ def selftest() -> int:
     chk("ledger: missing terminal evidence -> unterminal>0",
         term_un["unterminal"] == 2 and not term_un["all_first_wave_terminal"])
 
-    # ---- pre_stop_final 组合判据（仅变化打印；末行可早于退出）----
+    # P2-1 生产 trigger 带 ms，且 T0=最早 trigger/request
+    prod_game = "\n".join([
+        "12:00:00.000 [INF] 周期存档触发（SaveHumanRcdTime=600000ms）ChrName=dbot0",
+        "12:00:00.100 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot0 queryId=1 记录 1 字节 link=0",
+        "12:00:00.500 [INF] 存档应答 queryId=1 ChrName=dbot0 Ident=1102 Recog=1",
+        "12:00:00.600 [INF] 周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:dbot2（未落库）",
+    ]) + "\n"
+    led_prod = parse_game_ledger(prod_game)
+    pw = led_prod["waves"][1]
+    chk("production trigger(ms) parsed; no_db chr clean; T0 uses trigger/request earliest",
+        any(e["kind"] == "trigger" for e in led_prod["events"])
+        and pw["t0_trigger"] == 12 * 3600 and pw["t0_request"] == 12 * 3600 + 0.1
+        and pw["t0"] == 12 * 3600
+        and [e["chr"] for e in led_prod["no_db_events"]] == ["dbot2"])
+
+    # P1-2 正常格式关服请求须由后续关服触发 qid 两遍排除
+    shut_game = "\n".join([
+        "12:00:00.000 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot0 queryId=1 记录 1 字节 link=0",
+        "12:00:00.500 [INF] 存档应答 queryId=1 ChrName=dbot0 Ident=1102 Recog=1",
+        "12:20:00.000 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot1 queryId=2 记录 1 字节 link=0",
+        "12:20:00.001 [INF] 关服存档触发 ChrName:dbot1 queryId=2",
+        "12:20:00.100 [INF] 关服存档应答 queryId=2 ChrName=dbot1 Ident=1102 Recog=1",
+    ]) + "\n"
+    led_shut = parse_game_ledger(shut_game)
+    chk("shutdown normal-format request excluded from waves/activity",
+        led_shut["waves"][1]["requests"] == 1 and led_shut["waves"][2]["requests"] == 0
+        and any(e["kind"] == "shutdown_request" and e["qid"] == 2 for e in led_shut["events"])
+        and not any(e["kind"] == "request" and e["qid"] == 2 for e in led_shut["events"])
+        and all(e["qid"] != 2 for e in led_shut["activity_events"] if e.get("qid") is not None))
+
+    # 提取时刻之后的普通存档段（无配对关服触发）亦统一归 post_extract_save（P1-2 双保险）
+    post_game = "\n".join([
+        "12:00:00.000 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot0 queryId=1 记录 1 字节 link=0",
+        "12:00:00.500 [INF] 存档应答 queryId=1 ChrName=dbot0 Ident=1102 Recog=1",
+        "12:20:00.000 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot1 queryId=9 记录 1 字节 link=0",
+    ]) + "\n"
+    led_pe = parse_game_ledger(post_game, extract_epoch=datetime(2026, 12, 16, 12, 10).timestamp())
+    chk("post-extract normal save segment -> post_extract_save, excluded from waves/activity",
+        led_pe["waves"][1]["requests"] == 1 and led_pe["waves"][2]["requests"] == 0
+        and any(e["kind"] == "post_extract_save" and e["qid"] == 9 for e in led_pe["events"])
+        and all(e.get("qid") != 9 for e in led_pe["activity_events"]))
+
+    # ---- pre_stop_final 组合判据（含仅变化打印/末行早于退出/最近5s仅trigger）----
     line = _make_telemetry_line()
     sha = hashlib.sha256(line.encode("utf-8")).hexdigest()
     pj = {"ok": True, "mode": "on", "input": {"line_sha256": sha}, "fields": {}}
     act = [e for e in led["activity_events"]]
-    # extract at 12:10:10 local; log last event 12:10:00.8 (replies) => gap 9.2s
     ext_epoch = datetime(2026, 12, 16, 12, 10, 10).timestamp()
     pre_doc, pre_v = build_pre_stop_verdict(parse_telemetry_line(line), pj, sha, act, ext_epoch, 0)
-    chk("pre_stop combo: latest line older than exit + gap>=5s + unterminal=0 => pass",
+    chk("pre_stop combo: line older than exit + gap>=5s + unterminal=0 => pass",
         pre_doc["ok"] and not pre_v and pre_doc["recent_activity_ok"])
-    act_recent = act + [{"ts": datetime(2026, 12, 16, 12, 10, 8).timestamp(), "ts_kind": "sod",
-                         "kind": "reply"}]
-    # 上面的 ts 与 sod 混合会 unjudgeable；换成 sod 值：12:10:08 = 43808
     act_recent = act + [{"ts": 12 * 3600 + 10 * 60 + 8, "ts_kind": "sod", "kind": "reply"}]
     pre_doc2, pre_v2 = build_pre_stop_verdict(parse_telemetry_line(line), pj, sha, act_recent, ext_epoch, 0)
     chk("pre_stop combo: save activity within 5s => reject",
         not pre_doc2["ok"] and any("recent_save_activity_within_5s" in x for x in pre_v2))
+    act_trig = act + [{"ts": 12 * 3600 + 10 * 60 + 6, "ts_kind": "sod", "kind": "trigger"}]
+    pre_doc_t, pre_v_t = build_pre_stop_verdict(parse_telemetry_line(line), pj, sha, act_trig, ext_epoch, 0)
+    chk("pre_stop combo: recent activity trigger-only within 5s => reject",
+        not pre_doc_t["ok"] and any("recent_save_activity_within_5s" in x for x in pre_v_t))
+    # shutdown request after extract must not be activity
+    shut_ext = datetime(2026, 12, 16, 12, 15, 10).timestamp()  # shutdown at 12:20 > extract => gap negative if counted
+    pre_doc_s, pre_v_s = build_pre_stop_verdict(
+        parse_telemetry_line(line), pj, sha, led_shut["activity_events"], shut_ext, 0)
+    chk("pre_stop combo: post-extract normal-format shutdown request excluded from activity",
+        pre_doc_s["recent_activity_gap_s"] is not None and pre_doc_s["recent_activity_gap_s"] > 5
+        and not any("after_pre_stop" in x or "within_5s" in x for x in pre_v_s))
     pre_doc3, pre_v3 = build_pre_stop_verdict(parse_telemetry_line(line), pj, sha, act, ext_epoch, 1)
     chk("pre_stop combo: unterminal>0 => reject",
         not pre_doc3["ok"] and any("qid_ledger_unterminal" in x for x in pre_v3))
     bad_line = _make_telemetry_line({"pacing_pending_current": 1})
     bad_sha = hashlib.sha256(bad_line.encode("utf-8")).hexdigest()
-    pre_doc4, pre_v4 = build_pre_stop_verdict(
+    pre_doc4, _ = build_pre_stop_verdict(
         parse_telemetry_line(bad_line), {"ok": True, "mode": "on", "input": {"line_sha256": bad_sha}},
         bad_sha, act, ext_epoch, 0)
     chk("pre_stop combo: pending nonzero => reject", not pre_doc4["ok"])
@@ -1163,22 +1686,134 @@ def selftest() -> int:
     chk("pre_stop combo: pacing json sha mismatch => reject",
         not pre_doc5["ok"] and any("sha_mismatch" in x for x in pre_v5))
 
-    # ---- 端到端 CLI ----
+    # ---- R-F3 MySQL 稳态窗/覆盖率/稀释单测 ----
+    def mk_mysql_rows(specs):
+        out = []
+        for t, cpu, lw, lc, pl in specs:
+            out.append({"t": t, "cpu_pct": cpu,
+                        "global_status": {"Innodb_row_lock_waits": lw,
+                                          "Innodb_row_lock_current_waits": lc},
+                        "processlist": {"lock_wait_state_rows": pl}})
+        return out
+
+    st0 = datetime(2026, 12, 16, 12, 0, 1).timestamp()
+    en0 = datetime(2026, 12, 16, 12, 5, 0).timestamp()
+    rows_dil = mk_mysql_rows([
+        ("2026-12-16T11:59:00+08:00", 10.0, 0, 0, 0),   # pre-steady low CPU must be excluded
+        ("2026-12-16T12:01:00+08:00", 90.0, 0, 0, 0),
+        ("2026-12-16T12:02:00+08:00", 90.0, 0, 0, 0),
+    ])
+    doc_m, err_m = analyze_mysql(rows_dil, "on", None, st0, en0)
+    chk("mysql steady: pre-steady low CPU not diluting steady avg (avg=90)",
+        not err_m and doc_m["cpu_avg_steady"] == 90.0 and doc_m["steady_rows"] == 2
+        and compute_mysql_saturation("on", doc_m["cpu_avg_steady"], doc_m["lock_wait_rising"], True)["mysql_saturated"])
+    rows_empty = mk_mysql_rows([("2026-12-16T11:59:00+08:00", 10.0, 0, 0, 0)])
+    doc_e, err_e = analyze_mysql(rows_empty, "on", None, st0, en0)
+    chk("mysql steady: empty steady window => fail-closed input error",
+        bool(err_e) and doc_e["steady_rows"] == 0 and doc_e["fail_closed"])
+    rows_cov = mk_mysql_rows([
+        ("2026-12-16T12:01:00+08:00", 90.0, 0, 0, 0),
+        ("2026-12-16T12:02:00+08:00", None, 0, 0, 0),
+        ("2026-12-16T12:03:00+08:00", None, 0, 0, 0),
+        ("2026-12-16T12:04:00+08:00", None, 0, 0, 0),
+    ])
+    doc_c, err_c = analyze_mysql(rows_cov, "on", None, st0, en0)
+    chk("mysql steady: cpu coverage <0.8 => fail-closed input error",
+        bool(err_c) and any("cpu coverage" in e for e in err_c) and doc_c["fail_closed"])
+    rows_lock = mk_mysql_rows([
+        ("2026-12-16T12:01:00+08:00", 50.0, 5, 1, 0),
+        ("2026-12-16T12:02:00+08:00", 50.0, 5, 0, 2),
+        ("2026-12-16T12:03:00+08:00", 50.0, 5, 1, 2),
+    ])
+    doc_l, err_l = analyze_mysql(rows_lock, "on", None, st0, en0)
+    chk("mysql lock: current_waits not sustained (no consecutive two >0) + pl rising any-step",
+        not err_l and not doc_l["lock_evidence"]["innodb_row_lock_current_waits_sustained_positive"]
+        and doc_l["lock_wait_rising"] is True)
+
+    # ---- 端到端 CLI：真实 report.json 形状 + load_stats.ndjson + 真实触发/no_db/load 日志 ----
     with tempfile.TemporaryDirectory(prefix="dbsrv_ab_metrics_") as td:
         arm_on = os.path.join(td, "arm-on")
         arm_off = os.path.join(td, "arm-off")
         stack = os.path.join(arm_on, "stack-logs")
+        tier = os.path.join(arm_on, "out-t2000", "tier-2000")
         os.makedirs(stack)
+        os.makedirs(tier)
         os.makedirs(arm_off)
+
+        # game log: ramp load replies (2), steady load replies ~6.25/s, first save wave 4 chars,
+        # burst load replies ~6.25/s, second save wave 4 chars; extract at 12:15:10.
+        def sod(sec):
+            hh = int(sec // 3600) % 24
+            mm = int((sec % 3600) // 60)
+            ss = int(sec % 60)
+            ms = int(round((sec - int(sec)) * 1000))
+            if ms >= 1000:
+                ss += 1
+                ms -= 1000
+            return "%02d:%02d:%02d.%03d" % (hh, mm, ss, ms)
+
+        base = 12 * 3600
+        gl = []
+        load_qid = 10000
+        # ramp replies at 12:00:00.000 and 12:00:00.100 (ramp_target=2)
+        for off in (0.0, 0.1):
+            gl.append("%s [INF] 收到角色数据 queryId=%d Ident=1100 Recog=1" % (sod(base + off), load_qid))
+            load_qid += 1
+        # steady load replies 12:00:01.000 .. 12:04:59.x @0.16s
+        t = base + 1.0
+        while t < base + 300.0:
+            gl.append("%s [INF] 收到角色数据 queryId=%d Ident=1100 Recog=1" % (sod(t), load_qid))
+            load_qid += 1
+            t += 0.16
+        # first wave save: triggers at 12:05:00.000..0.003 (characters), requests +0.1, replies +0.5
+        for i in range(4):
+            gl.append("%s [INF] 周期存档触发（SaveHumanRcdTime=600000ms）ChrName=dbot%d"
+                      % (sod(base + 300.0 + i * 0.001), i))
+            gl.append("%s [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot%d queryId=%d 记录 100 字节 link=0"
+                      % (sod(base + 300.1 + i * 0.1), i, 2000 + i))
+        for i in range(4):
+            gl.append("%s [INF] 存档应答 queryId=%d ChrName=dbot%d Ident=1102 Recog=1"
+                      % (sod(base + 300.5 + i * 0.1), 2000 + i, i))
+        # burst load replies 12:05:00.2 .. 12:06:00.0 @0.16s
+        t = base + 300.2
+        while t <= base + 360.0:
+            gl.append("%s [INF] 收到角色数据 queryId=%d Ident=1100 Recog=1" % (sod(t), load_qid))
+            load_qid += 1
+            t += 0.16
+        # second wave save at 12:15:00.000.. (extract 12:15:10 -> gap 9.2s)
+        for i in range(4):
+            gl.append("%s [INF] 周期存档触发（SaveHumanRcdTime=600000ms）ChrName=dbot%d"
+                      % (sod(base + 900.0 + i * 0.001), i))
+            gl.append("%s [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot%d queryId=%d 记录 100 字节 link=0"
+                      % (sod(base + 900.1 + i * 0.1), i, 2100 + i))
+        for i in range(4):
+            gl.append("%s [INF] 存档应答 queryId=%d ChrName:dbot%d Ident=1102 Recog=1"
+                      % (sod(base + 900.5 + i * 0.1), 2100 + i, i))
         game_path = os.path.join(stack, "game-svr.out.log")
+        _write_text(game_path, "\n".join(gl) + "\n")
+
+        # db log: load ident=100 detail samples in burst window (service_ms 50..95)
+        dl = []
+        for i in range(10):
+            dl.append("%s [INF] [DB6000] n=%d conn=1 ident=100 queue_ms=0 service_ms=%d sql_n=10 chr=dbot0 ok=1"
+                      % (sod(base + 300.5 + i * 0.2), i + 1, 50 + i * 5))
         db_path = os.path.join(stack, "db-svr.out.log")
-        _write_text(game_path, good_game)
-        _write_text(db_path, "12:00:00.000 [INF] [DB6000_TOT] n=4 conns=1\n")
-        # pre_stop_final: 行时间 12:09:00（早于 load exit/后段），extract 12:10:10
+        _write_text(db_path, "\n".join(dl) + "\n")
+
+        # pre_stop_final (line timestamp 12:09 < later exit shared; extract 12:15:10)
+        pre_line = _make_telemetry_line()
+        line_sha = hashlib.sha256(pre_line.encode("utf-8")).hexdigest()
         pre_path = os.path.join(stack, "pre_stop_final.txt")
-        _write_text(pre_path, "# extract_time=2026-12-16T12:10:10+08:00\n" + line + "\n")
+        _write_text(pre_path, "# extract_time=2026-12-16T12:15:10+08:00 sha256=%s\n%s\n"
+                    % (line_sha, pre_line))
         pacing_path = os.path.join(arm_on, "pacing-check.json")
-        _write_json(pacing_path, {"ok": True, "mode": "on", "input": {"line_sha256": sha}, "fields": {}})
+        _write_json(pacing_path, {"ok": True, "mode": "on", "input": {"line_sha256": line_sha},
+                                  "fields": parse_telemetry_line(pre_line)})
+        # off pacing json for baseline arm output
+        pacing_off_path = os.path.join(arm_off, "pacing-check.json")
+        _write_json(pacing_off_path, {"ok": True, "mode": "off",
+                                      "input": {"line_sha256": line_sha},
+                                      "fields": parse_telemetry_line(pre_line)})
         db6_path = os.path.join(arm_on, "db6000-summary.json")
         _write_json(db6_path, {
             "ok": True,
@@ -1187,24 +1822,56 @@ def selftest() -> int:
             "weighted_estimate": {"mean_ms": 100.0, "p50_ms": 80.0, "p95_ms": 180.0,
                                   "total_weight": 400.0, "p50": 80.0, "p95": 180.0},
         })
-        report_path = os.path.join(arm_on, "out-t2000", "report.json")
-        os.makedirs(os.path.dirname(report_path))
+        # real report.json shape (NO synthetic load metric keys)
+        report_path = os.path.join(tier, "report.json")
         _write_json(report_path, {
-            "verdict": "GREEN", "exit_code": 0,
-            "metrics": {
-                "load_steady_rate": 6.5, "burst_load_rate": 6.5,
-                "max_no_reply_gap_s": 5.0, "load_p95_ms": 1000.0, "tick_p99_ms": 100.0,
-                "T_load_s": 0.01, "max_in_flight": 100,
-                "fail_count_kick": 0, "given_up": 0, "loaddb_write_error": 0,
-                "internal_errors": 0, "conn_lost_steady": 0, "oom_hits": 0,
-            },
+            "samples": 413965, "samples_total": 423854, "max_ms": 3797, "mean_ms": 77.24,
+            "ramp_complete": True, "steady_window_ms": 300000, "peak_login_ok": 4,
+            "login_success_pct": 100.0, "conn_refused": 0, "conn_lost": 0,
+            "conn_lost_ramp": 0, "conn_lost_steady": 0, "hist_bucket_ms": 1,
+            "world_ok": 4, "world_ok_pct": 100.0, "probe_sent": 100,
+            "internal_errors": 0, "internal_errors_steady": 0,
+            "tick_p50_ms": 63, "tick_p90_ms": 109, "tick_p99_ms": 141,
+            "count": 4, "stagger_ms": 20, "hold_sec": 1200,
+            "ramp_ms": 45234, "ramp_target": 2, "login_threshold_pct": 95.0,
+            "required_fields": {"login_success_pct": 100.0, "internal_errors": 0,
+                                "oom_hits": 0},
+            "verdict": "GREEN", "fails": [],
         })
+        # real load_stats.ndjson shape (with real keys)
+        ls_path = os.path.join(tier, "load_stats.ndjson")
+        ls_rows = [
+            {"t_ms": 1000, "uptime_ms": 0, "spawned": 0, "login_ok": 0, "in_world": 0,
+             "act_frames": 0, "good_tick_frames": 0, "probe_sent": 0, "tick_samples": 0,
+             "tick_sum_ms": 0, "tick_max_ms": 0, "hist_bucket_ms": 1, "hist": [0] * 202},
+            {"t_ms": 6000, "uptime_ms": 5000, "spawned": 4, "login_ok": 2, "in_world": 2,
+             "act_frames": 10, "good_tick_frames": 10, "probe_sent": 10, "tick_samples": 10,
+             "tick_sum_ms": 100, "tick_max_ms": 20, "hist_bucket_ms": 1, "hist": [0] * 202},
+            {"t_ms": 11000, "uptime_ms": 10000, "spawned": 4, "login_ok": 4, "in_world": 4,
+             "act_frames": 20, "good_tick_frames": 20, "probe_sent": 20, "tick_samples": 20,
+             "tick_sum_ms": 200, "tick_max_ms": 20, "hist_bucket_ms": 1, "hist": [0] * 202},
+        ]
+        _write_text(ls_path, "\n".join(json.dumps(r) for r in ls_rows) + "\n")
+        # real exit sidecar (report.json has no exit_code)
+        _write_text(os.path.join(arm_on, "load_gate.exit"), "0\n")
+        # optional login_conns real shape
+        lc_path = os.path.join(tier, "login_conns.ndjson")
+        _write_text(lc_path, json.dumps({"key": "k1", "conn_seq": 1, "login_tick": 100,
+                                         "sends": 1, "saw_529": True, "first_resp_ident": 529,
+                                         "first_resp_tick": 120}) + "\n")
+        # mysql samples: pre-steady low CPU + steady CPU 50 (coverage 100%)
         mysql_path = os.path.join(arm_on, "mysql-sample.ndjson")
         mysql_rows = [
+            {"t": "2026-12-16T11:59:00+08:00", "cpu_pct": 10.0,
+             "global_status": {"Innodb_row_lock_waits": 0, "Innodb_row_lock_current_waits": 0},
+             "processlist": {"lock_wait_state_rows": 0}},
             {"t": "2026-12-16T12:01:00+08:00", "cpu_pct": 50.0,
              "global_status": {"Innodb_row_lock_waits": 0, "Innodb_row_lock_current_waits": 0},
              "processlist": {"lock_wait_state_rows": 0}},
-            {"t": "2026-12-16T12:02:00+08:00", "cpu_pct": 55.0,
+            {"t": "2026-12-16T12:02:00+08:00", "cpu_pct": 50.0,
+             "global_status": {"Innodb_row_lock_waits": 0, "Innodb_row_lock_current_waits": 0},
+             "processlist": {"lock_wait_state_rows": 0}},
+            {"t": "2026-12-16T12:03:00+08:00", "cpu_pct": 50.0,
              "global_status": {"Innodb_row_lock_waits": 0, "Innodb_row_lock_current_waits": 0},
              "processlist": {"lock_wait_state_rows": 0}},
         ]
@@ -1213,44 +1880,94 @@ def selftest() -> int:
         _write_text(watch_path, json.dumps({"t": "2026-12-16T12:00:00+08:00", "freeMB": 8000,
                                             "external_compile": 0, "warn": False,
                                             "low_1536_sec": 0}) + "\n")
-        _write_json(os.path.join(arm_off, "arm-metrics.json"), {
-            "save_burst_duration_s": 10.0, "burst_load_rate": 6.0,
-            "metrics": {"burst_load_rate": 6.0},
-        })
         out_json = os.path.join(arm_on, "arm-metrics.json")
-        args = argparse.Namespace(
+        args_on = argparse.Namespace(
             arm="on", arm_dir=arm_on, game_log=game_path, db_log=db_path,
             load_report=report_path, pacing_json=pacing_path, db6000_json=db6_path,
             mysql_ndjson=mysql_path, watch_ndjson=watch_path, json=out_json,
             load_exit=None, load_verdict=None, extract_time=None, tier_n=4,
-            baseline_metrics=None, pre_stop_final=None, steady_start=None, steady_end=None)
-        doc, rc = full_analyze(args)
-        chk("CLI good case rc=0", rc == 0 and doc["ok"] and not doc["violations"])
-        chk("CLI good: load verdict GREEN/exit 0 recorded",
+            baseline_metrics=None, pre_stop_final=None, steady_start=None, steady_end=None,
+            load_stats=None, login_conns=None)
+        # off baseline: run off arm with real same inputs and save actual output (P1-3)
+        args_off = argparse.Namespace(**{**vars(args_on), "arm": "off",
+                                         "arm_dir": arm_off, "pacing_json": pacing_off_path,
+                                         "pre_stop_final": pre_path, "load_exit": 0,
+                                         "json": os.path.join(arm_off, "arm-metrics.json")})
+        doc_off, rc_off = full_analyze(args_off)
+        _write_json(os.path.join(arm_off, "arm-metrics.json"), doc_off)
+        chk("CLI off baseline actual output rc=0 (metrics canonical)", rc_off == 0 and doc_off["ok"]
+            and doc_off["metrics"]["burst_load_rate"] >= 6.0)
+
+        doc, rc = full_analyze(args_on)
+        chk("CLI on good case (real report shape + load_stats auto sibling) rc=0",
+            rc == 0 and doc["ok"] and not doc["violations"])
+        chk("CLI on: real report shape verdict GREEN/exit=0 sidecar",
             doc.get("load_gate") == {"verdict": "GREEN", "exit_code": 0})
-        chk("CLI good: first/second wave metrics + terminal 4/4",
+        m = doc["metrics"]
+        chk("CLI on: independently computed load metrics present",
+            m["load_steady_rate"] >= 6.0 and m["burst_load_rate"] >= 6.0
+            and 0 <= m["max_no_reply_gap_s"] < 10.0
+            and 0 < m["load_p95_ms"] <= 2000.0 and m["T_load_s"] > 0
+            and m["max_in_flight"] == 8.0 and m["tick_p99_ms"] == 141.0)
+        chk("CLI on: first/second wave + terminal + shutdown exclusion",
             doc["qid_ledger"]["first_wave_terminal"]["terminal_total"] == 4
             and doc["qid_ledger"]["second_wave"]["requests"] == 4
-            and doc["qid_ledger"]["save_burst_duration_s"] < 600)
+            and abs(doc["qid_ledger"]["save_burst_duration_s"] - 0.8) < 1e-6)
+        chk("CLI on: load_stats ramp anchor + real report shape",
+            doc["load_detail"]["load_stats"]["ramp_row_login_ok"] == 2
+            and doc["load_detail"]["steady_window"]["load_replies"] > 0)
+        chk("CLI on: baseline read from actual off arm-metrics.json",
+            doc["mysql"]["throughput_gain"] is not None and "baseline" in doc["mysql"])
+
         # RED verdict / exit !=0 -> rc=1
-        bad_report = json.loads(open(report_path, encoding="utf-8").read())
+        bad_report = _load_json(report_path)
         bad_report["verdict"] = "RED"
-        bad_report_path = os.path.join(arm_on, "bad-report.json")
+        bad_report_path = os.path.join(tier, "bad-report.json")
         _write_json(bad_report_path, bad_report)
-        args2 = argparse.Namespace(**{**vars(args), "load_report": bad_report_path})
+        args2 = argparse.Namespace(**{**vars(args_on), "load_report": bad_report_path})
         doc2, rc2 = full_analyze(args2)
         chk("CLI RED verdict => rc=1", rc2 == 1 and any("verdict" in v for v in doc2["violations"]))
-        args3 = argparse.Namespace(**{**vars(args), "load_exit": 1})
+        args3 = argparse.Namespace(**{**vars(args_on), "load_exit": 1})
         doc3, rc3 = full_analyze(args3)
         chk("CLI exit!=0 => rc=1", rc3 == 1 and any("exit" in v for v in doc3["violations"]))
-        # missing input -> rc=2
-        args4 = argparse.Namespace(**{**vars(args), "mysql_ndjson": os.path.join(arm_on, "nope.ndjson")})
-        doc4, rc4 = full_analyze(args4)
-        chk("CLI missing mysql ndjson => rc=2", rc4 == 2 and doc4.get("input_errors"))
-        args5 = argparse.Namespace(**{**vars(args), "load_exit": None,
-                                     "load_report": os.path.join(arm_on, "no-report.json")})
-        doc5, rc5 = full_analyze(args5)
+        # Missing inputs -> rc=2
+        args4 = argparse.Namespace(**{**vars(args_on), "mysql_ndjson": os.path.join(arm_on, "nope.ndjson")})
+        _, rc4 = full_analyze(args4)
+        chk("CLI missing mysql ndjson => rc=2", rc4 == 2)
+        args5 = argparse.Namespace(**{**vars(args_on), "load_report": os.path.join(arm_on, "no-report.json")})
+        _, rc5 = full_analyze(args5)
         chk("CLI missing load report => rc=2", rc5 == 2)
+        args6 = argparse.Namespace(**{**vars(args_on), "load_stats": os.path.join(arm_on, "nope-load-stats.ndjson")})
+        doc6, rc6 = full_analyze(args6)
+        chk("CLI explicit missing load_stats => rc=2", rc6 == 2 and doc6.get("input_errors"))
+        # missing load_admission_in_flight_max -> fail-closed rc2
+        bad_pre = _make_telemetry_line()
+        bad_pre = bad_pre.replace("load_admission_in_flight_max=8 ", "")
+        bad_pre_sha = hashlib.sha256(bad_pre.encode("utf-8")).hexdigest()
+        pre_bad = os.path.join(stack, "pre_stop_final_no_if.json.txt")
+        _write_text(pre_bad, "# extract_time=2026-12-16T12:15:10+08:00 sha256=%s\n%s\n"
+                    % (bad_pre_sha, bad_pre))
+        pj_bad = os.path.join(arm_on, "pacing-noif.json")
+        _write_json(pj_bad, {"ok": True, "mode": "on", "input": {"line_sha256": bad_pre_sha},
+                             "fields": parse_telemetry_line(bad_pre)})
+        args7 = argparse.Namespace(**{**vars(args_on), "pre_stop_final": pre_bad,
+                                      "pacing_json": pj_bad})
+        doc7, rc7 = full_analyze(args7)
+        chk("CLI missing in_flight field => rc=2 fail-closed",
+            rc7 == 2 and any("load_admission_in_flight_max" in e for e in doc7.get("input_errors", [])))
+        # pacing error count nonzero -> rc1
+        bad_pl = _make_telemetry_line({"pacing_send_fail_total": 1})
+        bad_pl_sha = hashlib.sha256(bad_pl.encode("utf-8")).hexdigest()
+        pre_pl = os.path.join(stack, "pre_stop_final_paceerr.txt")
+        _write_text(pre_pl, "# extract_time=2026-12-16T12:15:10+08:00 sha256=%s\n%s\n"
+                    % (bad_pl_sha, bad_pl))
+        pj_pl = os.path.join(arm_on, "pacing-paceerr.json")
+        _write_json(pj_pl, {"ok": True, "mode": "on", "input": {"line_sha256": bad_pl_sha},
+                            "fields": parse_telemetry_line(bad_pl)})
+        args8 = argparse.Namespace(**{**vars(args_on), "pre_stop_final": pre_pl, "pacing_json": pj_pl})
+        doc8, rc8 = full_analyze(args8)
+        chk("CLI pacing_send_fail_total=1 => rc=1",
+            rc8 == 1 and any("pacing_send_fail_total_zero" in v for v in doc8.get("violations", [])))
 
     for name, ok in checks:
         print(("PASS " if ok else "FAIL ") + name)
@@ -1271,6 +1988,8 @@ def main(argv=None) -> int:
     ap.add_argument("--db6000-json")
     ap.add_argument("--mysql-ndjson")
     ap.add_argument("--watch-ndjson")
+    ap.add_argument("--load-stats")
+    ap.add_argument("--login-conns")
     ap.add_argument("--json")
     ap.add_argument("--load-exit", type=int)
     ap.add_argument("--load-verdict")

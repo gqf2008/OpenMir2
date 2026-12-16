@@ -194,6 +194,15 @@ def analyze(line_text: str, mode: str) -> tuple[dict, int]:
     if not deferred_ok:
         violations.append("pacing_deferred_to_waiting_total_nonzero")
 
+    error_checks = {
+        "pacing_send_fail_total_zero": fields["pacing_send_fail_total"] == 0,
+        "pacing_discarded_no_db_total_zero": fields["pacing_discarded_no_db_total"] == 0,
+    }
+    doc["error_count_gates"] = error_checks
+    for name, ok in error_checks.items():
+        if not ok:
+            violations.append(name + "_violated")
+
     if mode == "off":
         nonzero = {k: fields[k] for k in PACING_FIELDS if fields[k] != 0}
         off_ok = not nonzero
@@ -257,8 +266,8 @@ def selftest() -> int:
         "pacing_coalesced_total": 200,
         "pacing_sends_total": 600,
         "pacing_bypass_sends_total": 100,
-        "pacing_superseded_total": 50,
-        "pacing_discarded_no_db_total": 50,
+        "pacing_superseded_total": 100,
+        "pacing_discarded_no_db_total": 0,
     })
     doc, rc = analyze(mix, "on")
     chk("on mixed buckets conservation rc=0", rc == 0 and doc["ok"])
@@ -307,6 +316,20 @@ def selftest() -> int:
     doc, rc = analyze(deferred, "on")
     chk("deferred_to_waiting nonzero rc=1",
         rc == 1 and not doc["stage2_deferred_to_waiting_zero"]["ok"])
+
+    sf = _make_line({"pacing_send_fail_total": 1})
+    doc, rc = analyze(sf, "on")
+    chk("send_fail_total=1 rc=1 (error gate; C3 still holds)",
+        rc == 1 and doc["conservation"]["C3_send_fail_le_send_attempts"]["ok"]
+        and not doc["error_count_gates"]["pacing_send_fail_total_zero"])
+    nd = _make_line({
+        "pacing_sends_total": 1999,
+        "pacing_discarded_no_db_total": 1,
+    })
+    doc, rc = analyze(nd, "on")
+    chk("discarded_no_db_total=1 rc=1 (error gate; C2 still holds)",
+        rc == 1 and doc["conservation"]["C2_new_eq_pending_plus_terminal_buckets"]["ok"]
+        and not doc["error_count_gates"]["pacing_discarded_no_db_total_zero"])
 
     off_good = _make_line({
         "pacing_sends_total": 0,

@@ -11,6 +11,8 @@ mysql_window_sample.ps1 — DB 阶段 2 A/B 只读 MySQL 采样器（P2-2 / r3 �
     pfs_available=false，不伪造）；
   * 慢日志开关/路径与窗口内新增行数（只读文件；文件共享模式 ReadWrite）。
 每行含 schema/kind/t/host/tool_sha256/pid/mysql_host/mysql_port 与采样值。
+mysql 子进程 stdout/stderr 用 ReadToEndAsync 并发读 + WaitForExit(15000) 超时；慢日志首次全文
+计数作基线，之后按文件字节偏移增量只读新追加字节（不每 5s 全文重读）。
 
 只读约束：所有 SQL 经 Assert-ReadOnlySql 白名单（只允许 SELECT/SHOW/DESCRIBE/DESC/EXPLAIN，
 禁止分号多语句与写关键字）；不执行任何 DML/DDL、不写 DB、不起栈、不占端口。
@@ -73,13 +75,16 @@ function Invoke-ReadOnlyMysql {
   $p = [System.Diagnostics.Process]::new()
   $p.StartInfo = $psi
   [void]$p.Start()
-  $stdout = $p.StandardOutput.ReadToEnd()
-  $stderr = $p.StandardError.ReadToEnd()
-  $p.WaitForExit(15000) | Out-Null
-  if (-not $p.HasExited) {
+  # P3：异步读 stdout/stderr，避免任一管道写满阻塞或 WaitForExit 超时失效
+  $outTask = $p.StandardOutput.ReadToEndAsync()
+  $errTask = $p.StandardError.ReadToEndAsync()
+  $exited = $p.WaitForExit(15000)
+  if (-not $exited) {
     try { $p.Kill($true) } catch { }
     return @{ ok = $false; rc = -1; rows = @(); error = "mysql query timeout" }
   }
+  $stdout = $outTask.GetAwaiter().GetResult()
+  $stderr = $errTask.GetAwaiter().GetResult()
   if ($p.ExitCode -ne 0) {
     $msg = (($stderr -split "`r?`n") | Select-Object -First 2) -join " | "
     return @{ ok = $false; rc = $p.ExitCode; rows = @(); error = ("mysql rc=" + $p.ExitCode + " " + $msg) }
@@ -185,6 +190,15 @@ function Get-PfsSnapshot {
   return @{ pfs_available = $true; error = $null; top = $top }
 }
 
+function Count-LfBytes {
+  param([byte[]]$Buffer, [int]$Count)
+  $n = 0
+  for ($i = 0; $i -lt $Count; $i++) {
+    if ($Buffer[$i] -eq 10) { $n += 1 }
+  }
+  return $n
+}
+
 function Get-SlowLogSnapshot {
   param([hashtable]$Baseline, [string]$OverridePath)
   $varsRes = Invoke-ReadOnlyMysql -Sql "SHOW VARIABLES WHERE Variable_name IN ('slow_query_log','slow_query_log_file','log_output','long_query_time','datadir')"
@@ -202,41 +216,85 @@ function Get-SlowLogSnapshot {
   $exists = $false
   $lineCount = $null
   $err = $null
+  $offsetBytes = $null
+  $readMode = "none"
   if ($path) {
     try {
       if (Test-Path -LiteralPath $path) {
         $exists = $true
-        $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
-                                     [System.IO.FileShare]::ReadWrite)
-        try {
-          $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
-          $n = 0
-          while ($null -ne $sr.ReadLine()) { $n += 1 }
-          $lineCount = $n
-        } finally { $fs.Dispose() }
+        if ((-not $Baseline.ContainsKey("initialized")) -or ($Baseline["path"] -ne $path)) {
+          # 首次/换路径：全文计数一次作基线，并记录末尾字节偏移
+          $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+                                       [System.IO.FileShare]::ReadWrite)
+          try {
+            $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+            $n = 0
+            while ($null -ne $sr.ReadLine()) { $n += 1 }
+            $lineCount = $n
+            $offsetBytes = [int64]$fs.Length
+          } finally { $fs.Dispose() }
+          $Baseline["initialized"] = $true
+          $Baseline["path"] = $path
+          $Baseline["lines"] = [int]$lineCount
+          $Baseline["offset"] = [int64]$offsetBytes
+          $readMode = "full_baseline"
+        } else {
+          # 增量：只读 offset 之后的新字节（P3：避免每 5s 全文重读）
+          $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+                                       [System.IO.FileShare]::ReadWrite)
+          try {
+            $lenNow = [int64]$fs.Length
+            $prevOffset = [int64]$Baseline["offset"]
+            if ($lenNow -lt $prevOffset) {
+              # 截断/轮转：重计全文作新基线
+              [void]$fs.Seek(0, [System.IO.SeekOrigin]::Begin)
+              $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+              $n = 0
+              while ($null -ne $sr.ReadLine()) { $n += 1 }
+              $lineCount = $n
+              $Baseline["lines"] = [int]$lineCount
+              $Baseline["offset"] = $lenNow
+              $offsetBytes = $lenNow
+              $readMode = "rotated_recount"
+            } else {
+              [void]$fs.Seek($prevOffset, [System.IO.SeekOrigin]::Begin)
+              $remaining = $lenNow - $prevOffset
+              $buf = New-Object byte[] 65536
+              $added = 0
+              while ($remaining -gt 0) {
+                $want = [int][math]::Min([int64]$buf.Length, $remaining)
+                $got = $fs.Read($buf, 0, $want)
+                if ($got -le 0) { break }
+                $added += Count-LfBytes -Buffer $buf -Count $got
+                $remaining -= $got
+              }
+              $lineCount = [int]$Baseline["lines"] + $added
+              $Baseline["lines"] = [int]$lineCount
+              $Baseline["offset"] = $lenNow
+              $offsetBytes = $lenNow
+              $readMode = "incremental_append"
+            }
+          } finally { $fs.Dispose() }
+        }
       }
     } catch { $err = $_.Exception.Message }
   }
   $baselineLines = $null
   $newLines = $null
   if ($lineCount -ne $null) {
-    if (-not $Baseline.ContainsKey("lines") -and -not $Baseline.ContainsKey("initialized")) {
-      $Baseline["initialized"] = $true
-      $Baseline["lines"] = [int]$lineCount
-      $Baseline["path"] = $path
-      $baselineLines = [int]$lineCount
-      $newLines = 0
-    } elseif ($Baseline["path"] -eq $path) {
-      $baselineLines = [int]$Baseline["lines"]
-      $newLines = [math]::Max(0, [int]$lineCount - $baselineLines)
+    if ($Baseline.ContainsKey("baseline_lines")) {
+      if (-not $Baseline.ContainsKey("baseline_path") -or $Baseline["baseline_path"] -ne $path) {
+        $Baseline["baseline_path"] = $path
+        $Baseline["baseline_lines"] = [int]$lineCount
+      }
     } else {
-      $Baseline["initialized"] = $true
-      $Baseline["lines"] = [int]$lineCount
-      $Baseline["path"] = $path
-      $baselineLines = [int]$lineCount
-      $newLines = 0
+      $Baseline["baseline_path"] = $path
+      $Baseline["baseline_lines"] = [int]$lineCount
     }
+    $baselineLines = [int]$Baseline["baseline_lines"]
+    $newLines = [math]::Max(0, [int]$lineCount - $baselineLines)
   }
+
   return [ordered]@{
     enabled = $enabledRaw
     configured_path = $pathRaw
@@ -245,6 +303,8 @@ function Get-SlowLogSnapshot {
     baseline_lines = $baselineLines
     line_count = $lineCount
     new_lines = $newLines
+    offset_bytes = $offsetBytes
+    read_mode = $readMode
     log_output = if ($vars.ContainsKey("log_output")) { [string]$vars["log_output"] } else { $null }
     long_query_time = if ($vars.ContainsKey("long_query_time")) { [string]$vars["long_query_time"] } else { $null }
     error = $err
@@ -345,6 +405,11 @@ function Invoke-SelfTest {
     $parsed.pfs_available -eq $false -and $parsed.slow_log.new_lines -eq 2)
   $sha = Get-ToolSha256 -Path $PSCommandPath
   Add-Check "tool sha256 is 64 hex chars" ($sha -match '^[0-9a-f]{64}$')
+  $lfBytes = [System.Text.Encoding]::UTF8.GetBytes("a`nb`n")
+  Add-Check "slow-log incremental LF counter" ((Count-LfBytes -Buffer $lfBytes -Count $lfBytes.Length) -eq 2)
+  Add-Check "Invoke-ReadOnlyMysql uses async ReadToEndAsync + WaitForExit" (
+    (Get-Content -Raw -LiteralPath $PSCommandPath) -match 'ReadToEndAsync\(\)' -and
+    (Get-Content -Raw -LiteralPath $PSCommandPath) -match 'WaitForExit\(15000\)')
 
   $cpuFail = @{ ok = $false; cpu_pct = $null; instances = @(); error = "no instance" }
   $rec2 = Build-SampleRecord -Timestamp "t" -HostName "H" -ToolSha $sha -PidValue 1 `

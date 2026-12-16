@@ -22,10 +22,12 @@
      保守计入 C500。判定 `C500*100 <= 5*N`。
   2) p50<=150ms：取首轮窗口内 save ident 的 `[DB6000_SUM]` 快照，至少一条
      `count >= min(1024,N)` 且**最坏快照 p50_ms≈ <=150**；标注为滚动窗口近似分位。
-  3) T_save mean/p50/p95：加权经验分布（慢行 weight=1；service_ms<SLOW_MS 且
-     n%EVERY==0 的 fast 抽样 weight=EVERY）；总权重 <0.8*N / 缺样本 / 坏行 / 重复 n
-     ⇒ rc=2 fail-closed。标注为「采样加权估计」。
-  4) `[DB6000_SQL]` 输出样本数/sql_exec/commit_ms 汇总；缺 `[DB6000_TOT]` ⇒ rc=2。
+  3) T_save mean/p50/p95：加权经验分布（慢行 weight=1；fast 抽样=service_ms<SLOW_MS 且全局
+     n%EVERY==0，其权重按实际观测抽样率 (N-S)/M 估计，不硬乘 EVERY，混合 ident 负载下权重≈N）；
+     总权重 <0.8*N / 缺 fast 样本 / 坏行 / 重复 n ⇒ rc=2 fail-closed。标注「采样加权估计」。
+  4) `[DB6000_SQL]` 输出样本数/sql_exec/commit_ms；`detail_metric_summary` 另列 per-ident
+     明细样本的 sql_n/queue_ms/service_ms 与 sample_source 来源；缺 `[DB6000_TOT]` ⇒ rc=2。
+  P1-2：game-svr 普通格式关服请求由同日志 `关服存档触发/关服存档应答` qid 两遍排除出周期 waves。
 
 退出码：0 = p95 与 p50 判据均通过；1 = 任一判据不通过；2 = 输入缺失/无 game-log/无首轮/坏行/
         重复 n/缺 SUMMARY/样本不足/缺 TOT（fail-closed）。
@@ -81,47 +83,82 @@ def _kv_int(text: str, key: str):
 
 
 def _kv_str(text: str, key: str):
-    m = re.search(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"=(\S+)", text)
+    # chr= 允许空串（非 save/load ident 可能无 chr）；key 缺失返回 None
+    m = re.search(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"=([^\s]*)", text)
     return m.group(1) if m else None
 
 
 def parse_game_waves(text: str):
-    """解析 game-svr 日志中的周期存档发送/应答，按 chr 出现序归首轮/第二波。"""
-    events = []
-    req_re = re.compile(r"存档请求已发（DB_SAVEHUMANRCD）ChrName:(\S+)\s+queryId=(\d+)")
-    rep_re = re.compile(r"存档应答 queryId=(\d+)\s+ChrName[:=](\S+)\s+Ident=(\d+)\s+Recog=(\d+)")
-    trig_re = re.compile(r"周期存档触发（SaveHumanRcdTime=\d+）ChrName=(\S+)")
-    nodb_re = re.compile(r"周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:(\S+)")
-    seq = 0
+    r"""解析 game-svr 日志中的周期存档发送/应答，按 chr 出现序归首轮/第二波。
+
+    P1-2：正常关服请求（无「关服」字样的普通 `存档请求已发`）的 qid 由同日志的
+    `关服存档触发 ... queryId=` / `关服存档应答 queryId=` / `关服绕过 gate` 两遍收集后
+    从周期 request/waves 排除；`区断线` 请求同样不计周期 wave。
+    P2-1：trigger 生产格式 `SaveHumanRcdTime={n}ms）`；no_db 捕获 `([^\s（]+)`。
+    T0 取首轮首个 trigger/request 的最早时刻（附列两者）。
+    """
+    lines = text.splitlines()
+    lines_info = []
     last_ts = None
-    for lineno, line in enumerate(text.splitlines(), 1):
-        seq += 1
+    for line in lines:
         kind, ts = parse_ts_prefix(line)
-        if kind == "sod" and last_ts is not None:
-            # 单日内回绕（跨午夜）：保持单调
-            if ts < last_ts - 43200:
-                ts += 86400.0
+        if kind == "sod" and last_ts is not None and ts < last_ts - 43200:
+            ts += 86400.0
         if ts is not None:
             last_ts = ts
-        if "存档应答 queryId=" in line:
+        lines_info.append((kind, ts))
+
+    req_re = re.compile(r"存档请求已发（DB_SAVEHUMANRCD）ChrName:([^\s（]+)\s+queryId=(\d+)")
+    rep_re = re.compile(r"(?<!关服)存档应答 queryId=(\d+)\s+ChrName[:=]([^\s（]+)\s+Ident=(\d+)\s+Recog=(\d+)")
+    trig_re = re.compile(r"周期存档触发（SaveHumanRcdTime=\d+(?:ms)?）ChrName=([^\s（]+)")
+    nodb_re = re.compile(r"周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:([^\s（]+)")
+    shut_trig_re = re.compile(r"关服存档触发 ChrName:([^\s（]+)\s+queryId=(\d+)")
+    shut_rep_re = re.compile(r"关服存档应答 queryId=(\d+)")
+
+    # 两遍：先收集 shutdown qids（修复 P1-2：正常格式关服请求本身无「关服」字样）
+    shutdown_qids = set()
+    for line in lines:
+        m = shut_trig_re.search(line) or shut_rep_re.search(line)
+        if m:
+            shutdown_qids.add(int(m.group(m.lastindex)))
+        if "存档请求已发（DB_SAVEHUMANRCD）" in line and "关服绕过 gate" in line:
+            m = req_re.search(line)
+            if m:
+                shutdown_qids.add(int(m.group(2)))
+
+    events = []
+    for lineno, line in enumerate(lines, 1):
+        seq = lineno
+        _kind_ts, ts = lines_info[lineno - 1]
+        m = shut_trig_re.search(line)
+        if m:
+            events.append({"kind": "shutdown_trigger", "seq": seq, "ts": ts, "chr": m.group(1),
+                           "qid": int(m.group(2)), "line": lineno})
+            continue
+        m = shut_rep_re.search(line)
+        if m:
+            events.append({"kind": "shutdown_reply", "seq": seq, "ts": ts, "qid": int(m.group(1)),
+                           "line": lineno})
+            continue
+        if "存档应答 queryId=" in line and "关服存档应答" not in line:
             m = rep_re.search(line)
             if m:
-                kind_ev = "shutdown_reply" if "关服存档应答" in line else "reply"
-                events.append({"kind": kind_ev, "seq": seq, "ts": ts, "qid": int(m.group(1)),
+                events.append({"kind": "reply", "seq": seq, "ts": ts, "qid": int(m.group(1)),
                                "chr": m.group(2), "ident": int(m.group(3)), "recog": int(m.group(4)),
                                "line": lineno})
             continue
         if "存档请求已发（DB_SAVEHUMANRCD）" in line:
             m = req_re.search(line)
             if m:
+                qid = int(m.group(2))
                 if "区断线" in line:
                     kind_ev = "disconnect_request"
-                elif "关服绕过 gate" in line:
+                elif "关服绕过 gate" in line or qid in shutdown_qids:
                     kind_ev = "shutdown_request"
                 else:
                     kind_ev = "request"
                 events.append({"kind": kind_ev, "seq": seq, "ts": ts, "chr": m.group(1),
-                               "qid": int(m.group(2)), "line": lineno})
+                               "qid": qid, "line": lineno})
             continue
         m = trig_re.search(line)
         if m:
@@ -140,6 +177,11 @@ def parse_game_waves(text: str):
         if occ[c] in waves:
             waves[occ[c]].append(e)
     replies = {e["qid"]: e for e in events if e["kind"] == "reply"}
+    # trigger 事件按 chr 出现序归 wave（用于 T0 附列/对齐）
+    trig_by_chr = {}
+    for e in events:
+        if e["kind"] == "trigger":
+            trig_by_chr.setdefault(e["chr"], []).append(e["ts"])
     out = {}
     for w in (1, 2):
         rs = waves[w]
@@ -147,13 +189,24 @@ def parse_game_waves(text: str):
         acked = [replies[q] for q in qids if q in replies]
         times = [r["ts"] for r in rs if r["ts"] is not None]
         ack_times = [a["ts"] for a in acked if a["ts"] is not None]
+        t0_req = min(times) if times else None
+        wave_chars = sorted({r["chr"] for r in rs})
+        trig_times = []
+        for c in wave_chars:
+            ts_list = trig_by_chr.get(c, [])
+            if len(ts_list) >= w and ts_list[w - 1] is not None:
+                trig_times.append(ts_list[w - 1])
+        t0_trig = min(trig_times) if trig_times else None
+        t0_vals = [x for x in (t0_req, t0_trig) if x is not None]
         out[w] = {
             "requests": len(rs),
-            "chars": sorted({r["chr"] for r in rs}),
+            "chars": wave_chars,
             "acks": len(acked),
             "unacked_qids": [q for q in qids if q not in replies],
             "duplicate_reply_qids": [],
-            "t0": min(times) if times else None,
+            "t0": min(t0_vals) if t0_vals else None,
+            "t0_request": t0_req,
+            "t0_trigger": t0_trig,
             "t_end": max(ack_times) if ack_times else None,
             "last_request_ts": max(times) if times else None,
         }
@@ -168,8 +221,6 @@ def parse_game_waves(text: str):
     for w in (1, 2):
         out[w]["duplicate_reply_qids"] = [q for q in dups if q in {r["qid"] for r in waves[w]}]
     return out, events
-
-
 def parse_db_log(text: str):
     """解析 DB6000 日志；返回 (data, errors)。坏行/重复 n 记入 errors。"""
     data = {
@@ -189,6 +240,11 @@ def parse_db_log(text: str):
             }
             if any(v is None for v in vals.values()):
                 data["bad_lines"].append({"line": lineno, "kind": "DB6000", "why": "missing/invalid field",
+                                          "raw": line[:240]})
+                continue
+            if vals["ident"] in (DEFAULT_SAVE_IDENT, DEFAULT_LOAD_IDENT) and not vals["chr"]:
+                data["bad_lines"].append({"line": lineno, "kind": "DB6000",
+                                          "why": "empty chr for save/load ident",
                                           "raw": line[:240]})
                 continue
             if vals["n"] in detail_n:
@@ -373,29 +429,43 @@ def summarize(db_text: str, game_text: str, save_ident: int = DEFAULT_SAVE_IDENT
         "pass": p50_pass,
     }
 
-    # 加权采样分布（只含首轮归属的 save 明细）
-    pairs = []
+    # 加权采样分布（只含首轮归属的 save 明细；P2-4 权重按实际抽样率估计，不按全局 n 的 every 硬乘）
+    slow_first_vals = []
+    fast_first_vals = []
     weighted_ambiguous = 0
     for d in save_detail:
         in_first = ts_in_first(d["ts"], d["chr"])
         if in_first is False:
             continue
         if d["service_ms"] >= slow_ms:
-            w = 1.0
+            if in_first is None:
+                weighted_ambiguous += 1
+            slow_first_vals.append(d["service_ms"])
         elif d["n"] % every == 0:
-            w = float(every)
-        else:
-            continue
-        if in_first is None:
-            weighted_ambiguous += 1
-        pairs.append((d["service_ms"], w))
+            if in_first is None:
+                weighted_ambiguous += 1
+            fast_first_vals.append(d["service_ms"])
+    S = len(slow_first_vals)
+    M = len(fast_first_vals)
+    if S > N:
+        doc["errors"].append("slow detail lines exceed first-wave sends: S=%d > N=%d" % (S, N))
+        doc.update({"save_p95": p95, "save_p50": p50, "ok": False, "rc": 2})
+        return doc, 2
+    non_slow = max(0, N - S)
+    if non_slow > 0 and M == 0:
+        doc["errors"].append(
+            "insufficient weighted detail sample: N=%d S=%d non_slow=%d M_fast=0" % (N, S, non_slow))
+        doc.update({"save_p95": p95, "save_p50": p50, "ok": False, "rc": 2})
+        return doc, 2
+    w_fast = (float(non_slow) / M) if (M > 0 and non_slow > 0) else 0.0
+    pairs = [(v, 1.0) for v in slow_first_vals] + [(v, w_fast) for v in fast_first_vals]
     est = weighted_stats(pairs)
     weight_total = est["total_weight"] if est else 0.0
     min_weight = MIN_WEIGHT_FACTOR * N
     if est is None or weight_total < min_weight:
         doc["errors"].append(
-            "insufficient weighted detail sample: total_weight=%.1f < %.1f (0.8*N); slow=%d, detail=%d"
-            % (weight_total, min_weight, len(slow_save), len(save_detail)))
+            "insufficient weighted detail sample: total_weight=%.1f < %.1f (0.8*N); slow=%d, fast=%d"
+            % (weight_total, min_weight, S, M))
         doc.update({"save_p95": p95, "save_p50": p50, "ok": False, "rc": 2})
         return doc, 2
 
@@ -440,13 +510,38 @@ def summarize(db_text: str, game_text: str, save_ident: int = DEFAULT_SAVE_IDENT
             out[k] = out.get(k, 0) + 1
         return out
 
+    def metric_block(rows):
+        if not rows:
+            return {"sample_count": 0}
+        def q(vals, p):
+            if not vals:
+                return None
+            vs = sorted(vals)
+            return vs[min(len(vs) - 1, max(0, int(round((len(vs) - 1) * p))))]
+        out = {"sample_count": len(rows)}
+        for key in ("sql_n", "queue_ms", "service_ms"):
+            vals = [r[key] for r in rows]
+            out[key] = {
+                "sum": sum(vals),
+                "mean": round(sum(vals) / len(vals), 6),
+                "p50": q(vals, 0.5),
+                "p95": q(vals, 0.95),
+                "max": max(vals),
+            }
+        return out
+
     doc.update({
         "db_totals": {"tot_lines": len(data["tot"]), "last_tot": data["tot"][-1]},
         "save_p95": p95,
         "save_p50": p50,
         "weighted_estimate": {
-            "method": "slow lines weight=1; fast sampled lines (service<slow_ms and n%every==0) weight=every",
+            "method": ("slow lines weight=1; fast sampled lines (service<slow_ms and global n%every==0) "
+                       "weight=(N-S)/M from actual observed sampling rate (not every hard-coded; safe under mixed ident load)"),
             "label": "sampled weighted estimate (NOT exact full-wave distribution)",
+            "N_first_sends": N,
+            "slow_lines_in_first": S,
+            "fast_sampled_lines_in_first": M,
+            "fast_weight_per_sample": round(w_fast, 6),
             "ambiguous_lines_included": weighted_ambiguous,
             "total_weight": weight_total,
             "min_weight_required": min_weight,
@@ -477,6 +572,12 @@ def summarize(db_text: str, game_text: str, save_ident: int = DEFAULT_SAVE_IDENT
         "load_summary": {
             "detail_lines": len(load_detail),
             "summary_snapshots": len(load_sums),
+        },
+        "detail_metric_summary": {
+            "note": ("per-ident [DB6000] detail samples (sampled: every/slow, not full-wave); "
+                     "sql_n/queue_ms/service_ms come from detail lines (DB6000_SQL only has sql_exec/commit_ms)"),
+            "save": metric_block(save_detail),
+            "load": metric_block(load_detail),
         },
         "ok": bool(p95_pass and p50_pass),
         "rc": 0 if (p95_pass and p50_pass) else 1,
@@ -553,6 +654,62 @@ def _fmt_sod(sec: float) -> str:
     return "%02d:%02d:%02d.%03d" % (hh, mm, ss, ms)
 
 
+def _synth_mixed_log(values, stride=3, every=100, slow_ms=200):
+    """混合 ident 合成日志：每 stride 个全局 6000 请求中恰有 1 个 save(ident=101)，其余 load(ident=100)。
+
+    用于 P2-4：save fast 抽样按全局 n%every==0 命中，数量受混合比影响；验证实际抽样率权重
+    恢复 total_weight≈N 而不是因权重<0.8N 误 rc2。
+    """
+    n_total = len(values)
+    game_lines = []
+    base = 600.0
+    for i, _v in enumerate(values):
+        t = base + i * 0.1
+        game_lines.append("%s [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot%d queryId=%d 记录 100 字节 link=0"
+                          % (_fmt_sod(t), i, 1000 + i))
+        game_lines.append("%s [INF] 存档应答 queryId=%d ChrName=dbot%d Ident=1102 Recog=1"
+                          % (_fmt_sod(t + 0.05), 1000 + i, i))
+    db_lines = []
+    ring = []
+    save_idx = -1
+    last_ts = None
+    max_g = n_total * stride
+    for g in range(1, max_g + 1):
+        is_save = (g % stride == 0)
+        if is_save:
+            save_idx += 1
+            v = values[save_idx]
+            ident = 101
+            chr_name = "dbot%d" % save_idx
+            ts = base + save_idx * 0.1 + 0.05
+        else:
+            v = 50
+            ident = 100
+            chr_name = "dbot0"
+            ts = base + (g // stride) * 0.1 + 0.02
+        last_ts = ts
+        emit = (g % every == 0) or (is_save and v >= slow_ms)
+        if emit:
+            db_lines.append("%s [INF] [DB6000] n=%d conn=1 ident=%d queue_ms=0 service_ms=%d sql_n=10 chr=%s ok=1"
+                            % (_fmt_sod(ts), g, ident, v, chr_name))
+        if emit and is_save:
+            db_lines.append("%s [INF] [DB6000_SQL] n=%d conn=1 ident=101 sql_exec=10 commit_ms=5 chr=%s ok=1"
+                            % (_fmt_sod(ts), g, chr_name))
+        if is_save:
+            ring.append(v)
+            if len(ring) > 1024:
+                ring.pop(0)
+        if g % every == 0:
+            if ring:
+                s = sorted(ring)
+                p50 = s[int(round((len(s) - 1) * 0.5))]
+                p90 = s[int(round((len(s) - 1) * 0.9))]
+                db_lines.append("%s [INF] [DB6000_SUM] ident=101 count=%d p50_ms≈%s p90_ms≈%s max_ms=%s"
+                                % (_fmt_sod(ts), len(ring), p50, p90, s[-1]))
+            db_lines.append("%s [INF] [DB6000_TOT] n=%d conns=1" % (_fmt_sod(ts), g))
+    return "\n".join(game_lines) + "\n", "\n".join(db_lines) + "\n"
+
+
 def selftest() -> int:
     checks = []
 
@@ -579,6 +736,48 @@ def selftest() -> int:
     chk("sample_source separates first-wave periodic vs others",
         doc["sample_source"]["slow_lines"].get("first_wave_periodic", 0) == 100
         and doc["sample_source"]["detail_lines"].get("first_wave_periodic", 0) == expected_detail)
+    chk("detail_metric_summary has sql_n/queue_ms/service_ms",
+        doc["detail_metric_summary"]["save"]["sample_count"] > 0
+        and "service_ms" in doc["detail_metric_summary"]["save"]
+        and "sql_n" in doc["detail_metric_summary"]["save"]
+        and "queue_ms" in doc["detail_metric_summary"]["save"])
+
+    # P2-4 混合 ident: 每 stride 个全局请求 1 个 save；fast 抽样数受混合比影响，按实际抽样率权重仍≈N
+    gm, dm = _synth_mixed_log(good_vals, stride=3, every=100, slow_ms=200)
+    doc_mix, rc_mix = summarize(dm, gm)
+    chk("mixed ident load+save weighting uses observed sampling rate (rc=0, weight≈N)",
+        rc_mix == 0 and doc_mix["weighted_estimate"]["fast_sampled_lines_in_first"] < 100
+        and abs(doc_mix["weighted_estimate"]["total_weight"] - 2000.0) < 0.01)
+
+    # P2-1 生产 trigger（带 ms）与 no_db（捕获不含 （未落库））真实格式解析
+    prod_game = "\n".join([
+        "12:00:00.000 [INF] 周期存档触发（SaveHumanRcdTime=600000ms）ChrName=dbot0",
+        "12:00:00.100 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot0 queryId=1 记录 1 字节 link=0",
+        "12:00:00.500 [INF] 存档应答 queryId=1 ChrName=dbot0 Ident=1102 Recog=1",
+        "12:00:00.600 [INF] 周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:dbot2（未落库）",
+    ]) + "\n"
+    wv_prod, ev_prod = parse_game_waves(prod_game)
+    chk("production trigger format (ms) parsed and T0 uses earliest trigger/request",
+        any(e["kind"] == "trigger" for e in ev_prod)
+        and wv_prod[1]["t0_trigger"] == 12 * 3600
+        and wv_prod[1]["t0_request"] == 12 * 3600 + 0.1
+        and wv_prod[1]["t0"] == 12 * 3600)
+    chk("production no_db regex captures chr without （未落库）",
+        any(e["kind"] == "no_db" and e["chr"] == "dbot2" for e in ev_prod))
+
+    # P1-2 正常格式关服请求须由后续关服触发 qid 两遍排除（不进 waves/activity）
+    shut_game = "\n".join([
+        "12:00:00.000 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot0 queryId=1 记录 1 字节 link=0",
+        "12:00:00.500 [INF] 存档应答 queryId=1 ChrName=dbot0 Ident=1102 Recog=1",
+        "12:20:00.000 [INF] 存档请求已发（DB_SAVEHUMANRCD）ChrName:dbot1 queryId=2 记录 1 字节 link=0",
+        "12:20:00.001 [INF] 关服存档触发 ChrName:dbot1 queryId=2",
+        "12:20:00.100 [INF] 关服存档应答 queryId=2 ChrName=dbot1 Ident=1102 Recog=1",
+    ]) + "\n"
+    wv_s, ev_s = parse_game_waves(shut_game)
+    chk("shutdown normal-format request excluded from periodic waves/activity",
+        wv_s[1]["requests"] == 1 and wv_s[2]["requests"] == 0
+        and any(e["kind"] == "shutdown_request" and e["qid"] == 2 for e in ev_s)
+        and not any(e["kind"] == "request" and e["qid"] == 2 for e in ev_s))
 
     # p95 边界：正好 5% >500 (100/2000) PASS；101/2000 FAIL rc=1
     vals_5pct = [50] * 1900 + [600] * 100
@@ -644,6 +843,15 @@ def selftest() -> int:
     chk("first/second wave split + disconnect/shutdown excluded",
         wv[1]["requests"] == 1 and wv[1]["acks"] == 1 and wv[1]["t0"] == 12 * 3600
         and wv[2]["requests"] == 1 and wv[2]["acks"] == 1)
+
+    # P3: 非 save/load ident 允许空 chr；save/load 空 chr 判坏行
+    d_other, bad_other = parse_db_log(
+        "12:00:00.000 [INF] [DB6000] n=1 conn=1 ident=999 queue_ms=0 service_ms=10 sql_n=0 chr= ok=1\n")
+    d_save, bad_save = parse_db_log(
+        "12:00:00.000 [INF] [DB6000] n=2 conn=1 ident=101 queue_ms=0 service_ms=10 sql_n=0 chr= ok=1\n")
+    chk("empty chr allowed for other ident, rejected for save/load ident",
+        len(d_other["detail"]) == 1 and d_other["detail"][0]["chr"] == "" and bad_other == []
+        and len(d_save["detail"]) == 0 and any("empty chr" in b["why"] for b in bad_save))
 
     for name, ok in checks:
         print(("PASS " if ok else "FAIL ") + name)
