@@ -328,6 +328,15 @@ REGISTRY = [
     ("mysql_window_sample", ["tools/analysis/mysql_window_sample.ps1", "-SelfTest"], False),
     # A/B 指标汇总：逐 qid 对账、首轮/第二波、pre_stop_final 组合判据、MySQL 饱和布尔式/边界。
     ("parse_save_ab_metrics", ["tools/analysis/parse_save_ab_metrics.py", "--selftest"], False),
+    # 卡 openmir2-dbsrv-ab-tools（阶段 3/4 冻结前置；只读观测工具）：
+    # [DBPRIO] 14 token/守恒/生命周期/容量(含 in-flight 帧)/low+process_err 硬门。
+    ("parse_dbsrv_priority", ["tools/analysis/parse_dbsrv_priority.py", "--selftest"], False),
+    # 阶段 3 A/B 指标/对账/判据/饱和真值表（priority-json 机判）。
+    ("parse_priority_ab_metrics", ["tools/analysis/parse_priority_ab_metrics.py", "--selftest"], False),
+    # [DBMULTI] 55 字段/schema/G1-G3/scope/5s 间隔/off 零行。
+    ("parse_dbmutil", ["tools/analysis/parse_dbmutil.py", "--selftest"], False),
+    # 阶段 4 全行扫描 ENTRY_TELEMETRY Q15/守恒/M4/M1/configured==N + A/B 指标。
+    ("parse_multiconn_ab_metrics", ["tools/analysis/parse_multiconn_ab_metrics.py", "--selftest"], False),
     # 卡 rf5-adopt（RF-5 收编）：W1 frames/rng-stream 分析器（P13-1/2/4 判定；正例/无 14/形错/无 rng/
     # 无命中支/场景锚 34 项；离线 <2s，含 mir2_probe --check-scenario）。
     ("analyze_w1", ["tools/r-batch/analyze_w1.py", "--selftest"], False),
