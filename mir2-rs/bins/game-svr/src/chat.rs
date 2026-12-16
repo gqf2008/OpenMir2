@@ -1472,6 +1472,52 @@ mod tests {
         assert_eq!(st.disable_say_msg_tick, 12_000 + 60_000, "续期 = now + 60s");
     }
 
+    /// T：负相位 `now`（低 32 位为负）下窗口外/窗口内分类仍按 wrapping 差值语义：
+    /// 夹具 `now - 10s` ⇒ 过期重置；`now - 1s` ⇒ 同负相位窗口内计数第 2 句禁言。
+    #[test]
+    fn flood_negative_now_window_expired_and_in_window_classification() {
+        let l = SayLimits::default();
+        let now = -2_146_205_213_i32;
+        let mut st = SayFloodState::new(now.wrapping_sub(10_000));
+        let v = say_flood_step(now, &mut st, l, false, false);
+        assert_eq!(
+            v,
+            SayGateVerdict {
+                ban_triggered: false,
+                blocked: false
+            },
+            "负 now + 窗口已过期夹具 ⇒ 放行并重置"
+        );
+        assert_eq!((st.say_msg_tick, st.say_msg_count), (now, 0));
+
+        let mut st = SayFloodState::new(now.wrapping_sub(1_000));
+        let v1 = say_flood_step(now, &mut st, l, false, false);
+        assert_eq!(
+            v1,
+            SayGateVerdict {
+                ban_triggered: false,
+                blocked: false
+            },
+            "负 now 窗口内第 1 句：计数 1 < 2 放行"
+        );
+        assert_eq!(st.say_msg_count, 1);
+        let now2 = now.wrapping_add(100);
+        let v2 = say_flood_step(now2, &mut st, l, false, false);
+        assert_eq!(
+            v2,
+            SayGateVerdict {
+                ban_triggered: true,
+                blocked: true
+            },
+            "负 now 窗口内第 2 句：计数 2 >= 2 禁言且本条被挡"
+        );
+        assert!(st.disable_say_msg);
+        assert_eq!(
+            st.disable_say_msg_tick,
+            now2.wrapping_add(l.disable_time_ms)
+        );
+    }
+
     /// `:132` 的 `GetTickCount() >= DisableSayMsgTick` ⇒ 解除（**恰好到点**即解除，`>=`；
     /// 有符号比较、不回绕）。
     ///

@@ -66243,8 +66243,54 @@ mod tests {
         }
     }
 
+    /// 测试夹具的刷屏门初始态：相对当前 `now` 取“窗口早已过期”（`now - 10s`），
+    /// 避免旧 `SayFloodState::default()`（`new(0)`）依赖墙钟低 32 位为正的相位；
+    /// 生产 `session_ground_from_login` 仍按 `SayFloodState::new(i.now as i32)` 初始化（不改）。
+    fn expired_say_flood_at(now: i32) -> chat::SayFloodState {
+        chat::SayFloodState::new(now.wrapping_sub(10_000))
+    }
+
+    /// 回归：刷屏门测试夹具与墙钟相位无关（低 32 位为负时旧 default()=new(0) 必把
+    /// `now.wrapping_sub(0) < 3000` 判成窗口内，导致 3 例多出禁言帧）。
+    #[test]
+    fn say_flood_fixture_is_wall_clock_phase_independent() {
+        let limits = chat::SayLimits::default();
+        for now in [
+            -2_146_206_213_i32,
+            -1,
+            i32::MIN + 20_000,
+            0,
+            1,
+            2_147_000_000,
+        ] {
+            let mut st = expired_say_flood_at(now);
+            let v = chat::say_flood_step(now, &mut st, limits, false, false);
+            assert_eq!(
+                v,
+                chat::SayGateVerdict {
+                    ban_triggered: false,
+                    blocked: false
+                },
+                "窗口已过期夹具在任意相位/符号的 now 都不得触发禁言 now={now}"
+            );
+            assert_eq!(
+                (st.say_msg_tick, st.say_msg_count),
+                (now, 0),
+                "首句走窗口外重置支 now={now}"
+            );
+        }
+        let sg = test_session_ground(1);
+        let now = now_ms() as i32;
+        let diff = now.wrapping_sub(sg.say_flood.say_msg_tick);
+        assert!(
+            (10_000..60_000).contains(&diff),
+            "test_session_ground 夹具应相对当前墙钟处于窗口过期（diff={diff} now={now}）"
+        );
+    }
+
     /// 测试用的最小 `SessionGround`（攻击/受击用例只需 `wabil` 与 `per_*`）。
     pub(crate) fn test_session_ground(actor_id: i32) -> SessionGround {
+        let now = now_ms() as i32;
         SessionGround {
             delay: Default::default(),
             gold_max: 10_000_000,
@@ -66284,7 +66330,7 @@ mod tests {
             gb_sysmsg: Default::default(),
             bo_reconnection: false,
             shout_msg_tick: 0,
-            say_flood: chat::SayFloodState::default(),
+            say_flood: expired_say_flood_at(now),
             bo_soft_close: false,
             bo_emergency_close: false,
             is_can_deal: true,
