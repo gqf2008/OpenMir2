@@ -819,8 +819,12 @@ pub async fn run_db_link_sharded_with(
                 let (mut rd, mut wr) = stream.into_split();
                 let replies_for_task = Arc::clone(&replies);
                 // fresh reader（fresh ReplyParser；旧 reader 已 abort+join）
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
                 let drain = tokio::spawn(async move {
                     let mut parser = ReplyParser::default();
+                    // 确定性就绪握手（R3 Q4-1 / 7c P3）：parser 构造完成、任务已被调度并即将进入
+                    // read 循环后才通知 writer 线程；writer 收到后才会 state.set(true)。
+                    let _ = ready_tx.send(());
                     let mut buf = [0u8; 4096];
                     loop {
                         match rd.read(&mut buf).await {
@@ -845,8 +849,12 @@ pub async fn run_db_link_sharded_with(
                         }
                     }
                 });
-                // 先 spawn/注册 fresh reader，再置 connected（R3 Q4 P3）
-                tokio::task::yield_now().await;
+                // 先 spawn fresh reader 并等待其就绪握手，再置 connected（R3 Q4-1；非 sleep/yield 竞态）。
+                if ready_rx.await.is_err() {
+                    drain.abort();
+                    let _ = drain.await;
+                    continue;
+                }
                 state.set(true);
                 crate::telemetry::record_multiconn_link_connected(true);
                 connect_count += 1;

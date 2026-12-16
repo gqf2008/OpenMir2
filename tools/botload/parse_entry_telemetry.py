@@ -12,12 +12,17 @@
   I4 fail_count_kick = fail_count_kick_inflight + abandoned_fail_kick
   I5 reply_taken_total = opened_total + same_tick_kick + orphan_reply
   I6 opens_added_total = opened_total + fail_count_kick + opens_remaining_current
+     （阶段 4 on N>=2 追加 + multiconn_link_reset_removed_opens_total：LinkReset 的
+     opens.remove_by_qids 按 R3 Q7(d) 不进 fail_count_kick/KickBook，单列 removed_opens 桶；
+     off/旧行无该字段按 0 保持基线）
 
 档位口径（7c R3 / 1d 勘误 §3）：
   - **容量档**（默认）：I1–I6 全部校验（D 窗口径不变）。
   - **faithful 档**：判定条件 `load_admission_dispatched_total==0 and loaddb_request_sent>0`
     （faithful 不进 admission 且不累计 T-342 计数：reply_taken_total/given_up/fail_count_kick 等
     保持 0）。I2/I5/I6 是容量档恒等式 ⇒ faithful 档跳过（`skipped` 列名），只校验 I1/I3/I4。
+    注意：阶段 4 on+faithful 仍按 `mode_of(rec)` 判档（`skipped` 先按 faithful 计算，`doc["mode"]`
+    仅输出标签 `"multiconn"`），不会因 on 标签把 CAPACITY_ONLY 当作容量档校验。
   - **I5/I6 适用前提（容量档正常窗）**：每个 `take_reply==Some` 的提升应答要么进世界
     （opened_total，= `enter_ok`）、要么同 tick FailCount kick、要么 orphan。边缘异常分支
     （recog!=1 / 空包 / 非 DBR ident / 落区拒绝 / 进世界失败）只增 reply_taken_total 而
@@ -127,7 +132,8 @@ def check_invariants(r: dict) -> dict:
             r["reply_taken_total"] == r["opened_total"] + r["same_tick_kick"] + r["orphan_reply"]),
         "I6_opensadded_eq_opened_failkick_remaining": (
             r["opens_added_total"] == r["opened_total"] + r["fail_count_kick"]
-            + r["opens_remaining_current"]),
+            + r["opens_remaining_current"]
+            + r.get("multiconn_link_reset_removed_opens_total", 0)),
     }
     return checks
 
@@ -296,6 +302,37 @@ def selftest() -> int:
     doc, rc = analyze(multi_ok.replace(" db_write_pending=0",
                                        " db_write_pending=1", 1))
     checks.append(("multiconn pending sum conservation rc=1", rc == 1))
+    # 阶段 4 on+faithful：doc["mode"] 标签为 multiconn，但 skipped 仍按 mode_of 计算，
+    # 不得把 CAPACITY_ONLY 当容量档校验（I6 故意破但 faithful 跳过 ⇒ rc=0）。
+    multi_faithful = _good_line({
+        "load_admission_enqueued_total": 0, "load_admission_dispatched_total": 0,
+        "loaddb_request_sent": 5000, "reply_taken_total": 0, "given_up": 0,
+        "opens_added_total": 5000, "opened_total": 0, "enter_ok": 0,
+        "opens_remaining_current": 0, "fail_count_kick": 0,
+        "fail_count_kick_inflight": 0, "abandoned_fail_kick": 0,
+        "load_admission_in_flight_max": 0, "load_admission_wait_ms_max": 0,
+        "reply_in_flight_max": 0, "reply_table_max": 0,
+        "multiconn_links_configured": 2, "multiconn_links_connected_current": 2,
+    })
+    doc, rc = analyze(multi_faithful)
+    checks.append((
+        "multiconn on+faithful skips CAPACITY_ONLY (doc mode label multiconn)",
+        rc == 0 and doc["ok"] and doc["mode"] == "multiconn"
+        and len(doc["skipped"]) == 3
+        and not doc["invariants"]["I6_opensadded_eq_opened_failkick_remaining"]))
+    # 阶段 4 on：LinkReset removed opens 单列桶计入 I6（不污染 fail_count_kick）
+    multi_removed = _good_line({
+        "load_admission_enqueued_total": 6, "load_admission_dispatched_total": 6,
+        "load_admission_in_flight_current": 0, "reply_taken_total": 6, "given_up": 0,
+        "opens_added_total": 10, "opened_total": 6, "fail_count_kick": 1,
+        "fail_count_kick_inflight": 1, "abandoned_fail_kick": 0,
+        "opens_remaining_current": 1,
+        "multiconn_links_configured": 2, "multiconn_links_connected_current": 2,
+        "multiconn_link_reset_removed_opens_total": 2,
+    })
+    doc, rc = analyze(multi_removed)
+    checks.append(("multiconn LinkReset removed opens accounted in I6 rc=0",
+                   rc == 0 and doc["ok"]))
     missing = good.replace(" reply_taken_total=5000", "")
     doc, rc = analyze(missing)
     checks.append(("missing field rc=2 and names it", rc == 2 and doc.get("missing") == ["reply_taken_total"]))
