@@ -319,6 +319,15 @@ REGISTRY = [
     # 卡 openmir2-fetch-giveup-capacity（T-342 / B-14）：game-svr ENTRY_TELEMETRY 守恒解析器
     # （末行覆盖/缺字段 fail-closed rc=2 点名/I1–I6 守恒红；离线 <1s）。
     ("parse_entry_telemetry", ["tools/botload/parse_entry_telemetry.py", "--selftest"], False),
+    # 卡 openmir2-dbsrv-ab-tools（DB 阶段 2 A/B 冻结前置；只读观测工具，r3 草案 §3）：
+    # ENTRY_TELEMETRY pacing_* 守恒/收尾/延迟机判（off 全 0；缺字段 rc2；离线 <1s）。
+    ("parse_save_pacing", ["tools/botload/parse_save_pacing.py", "--selftest"], False),
+    # DB6000 探针聚合：slow-census p95、滚动 summary p50、加权采样 T_save；2000 合成分布与边界。
+    ("db6000_summary", ["tools/analysis/db6000_summary.py", "--selftest"], False),
+    # 只读 MySQL 采样器 -SelfTest：SQL 白名单/解析/NDJSON schema（不连库、不写库）。
+    ("mysql_window_sample", ["tools/analysis/mysql_window_sample.ps1", "-SelfTest"], False),
+    # A/B 指标汇总：逐 qid 对账、首轮/第二波、pre_stop_final 组合判据、MySQL 饱和布尔式/边界。
+    ("parse_save_ab_metrics", ["tools/analysis/parse_save_ab_metrics.py", "--selftest"], False),
     # 卡 rf5-adopt（RF-5 收编）：W1 frames/rng-stream 分析器（P13-1/2/4 判定；正例/无 14/形错/无 rng/
     # 无命中支/场景锚 34 项；离线 <2s，含 mir2_probe --check-scenario）。
     ("analyze_w1", ["tools/r-batch/analyze_w1.py", "--selftest"], False),
