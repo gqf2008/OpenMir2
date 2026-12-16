@@ -32,7 +32,7 @@ import json
 import re
 import sys
 
-FIELDS = [
+BASE_FIELDS = [
     "logon_frames_seen", "enter_attempt", "enter_ok", "loaddb_request_sent",
     "loaddb_reply_seen", "loaddb_write_error", "logon_handler_enter",
     "logon_handler_exit_total", "logon_exit_uncounted", "reply_in_flight",
@@ -48,6 +48,41 @@ FIELDS = [
     "abandoned_fail_kick", "reply_in_flight_max", "opens_added_total",
     "opened_total", "opens_remaining_current",
 ]
+
+# T-346（Q15）：阶段 4 on-only additive 尾部 schema（off/N=1 行无这些字段；N<=8 未用 link 填 0）。
+MULTICONN_FIELDS = (
+    ["multiconn_links_configured", "multiconn_links_connected_current"]
+    + ["multiconn_link_write_errors_total_%d" % i for i in range(8)]
+    + ["multiconn_link_discarded_frames_total_%d" % i for i in range(8)]
+    + ["multiconn_link_reconnects_total_%d" % i for i in range(8)]
+    + [
+        "multiconn_link_reset_abandoned_total",
+        "multiconn_link_reset_removed_loads_total",
+        "multiconn_link_reset_retired_kicked_total",
+        "multiconn_link_reset_swept_load_replies_total",
+        "multiconn_link_reset_removed_opens_total",
+        "multiconn_link_reset_kicked_opens_total",
+        "multiconn_empty_key_routed_total",
+        "multiconn_load_requeued_busy_total",
+    ]
+    + ["db_pending_link_%d" % i for i in range(8)]
+    + [
+        "chr_gate_entered_total",
+        "chr_gate_released_reply_total",
+        "chr_gate_released_send_fail_total",
+        "chr_gate_released_give_up_total",
+        "chr_gate_released_queue_drop_total",
+        "chr_gate_released_abandon_total",
+        "chr_gate_released_link_reset_total",
+        "chr_gate_released_timeout_total",
+        "chr_gate_inflight_current",
+        "chr_gate_waiting_current",
+        "chr_gate_save_coalesced_total",
+        "chr_gate_save_superseded_total",
+        "chr_gate_wait_discarded_on_link_reset_total",
+    ]
+)
+FIELDS = BASE_FIELDS + MULTICONN_FIELDS
 
 
 def parse_line(line: str) -> dict:
@@ -104,18 +139,50 @@ def analyze(text: str) -> tuple[dict, int]:
             last = line
     if last is None:
         return {"error": "no ENTRY_TELEMETRY svc=game-svr line"}, 2
-    rec = parse_line(last)
-    missing = [f for f in FIELDS if f not in rec]
+    rec_all = parse_line(last)
+    multiconn_on = rec_all.get("multiconn_links_configured", 0) > 0
+    required = BASE_FIELDS + (MULTICONN_FIELDS if multiconn_on else [])
+    rec = {k: rec_all[k] for k in required if k in rec_all}
+    missing = [f for f in required if f not in rec_all]
     if missing:
         return {"missing": missing, "ok": False}, 2
     inv = check_invariants(rec)
+    if multiconn_on:
+        n = rec["multiconn_links_configured"]
+        per_link_fields = (
+            ["multiconn_link_write_errors_total_%d" % i for i in range(8)]
+            + ["multiconn_link_discarded_frames_total_%d" % i for i in range(8)]
+            + ["multiconn_link_reconnects_total_%d" % i for i in range(8)]
+            + ["db_pending_link_%d" % i for i in range(8)]
+        )
+        inv["M1_multiconn_connected_le_configured"] = (
+            0 <= rec["multiconn_links_connected_current"] <= n <= 8)
+        inv["M2_db_pending_eq_sum_link"] = (
+            rec["db_write_pending"] == sum(rec["db_pending_link_%d" % i] for i in range(8)))
+        inv["M3_chr_gate_conserved"] = (
+            rec["chr_gate_entered_total"]
+            == rec["chr_gate_released_reply_total"]
+            + rec["chr_gate_released_send_fail_total"]
+            + rec["chr_gate_released_give_up_total"]
+            + rec["chr_gate_released_queue_drop_total"]
+            + rec["chr_gate_released_abandon_total"]
+            + rec["chr_gate_released_link_reset_total"]
+            + rec["chr_gate_released_timeout_total"]
+            + rec["chr_gate_inflight_current"])
+        inv["M4_unused_link_fields_zero"] = all(
+            rec[k] == 0
+            for k in per_link_fields
+            if int(k.rsplit("_", 1)[1]) >= n)
+    else:
+        for k in MULTICONN_FIELDS:
+            rec.pop(k, None)
     mode = mode_of(rec)
     skipped = list(CAPACITY_ONLY) if mode == "faithful" else []
     ok = all(v for k, v in inv.items() if k not in skipped)
     doc = {
         "fields": rec,
         "invariants": inv,
-        "mode": mode,
+        "mode": "multiconn" if multiconn_on else mode,
         "skipped": skipped,
         "ok": ok,
         "rc": 0 if ok else 1,
@@ -193,6 +260,42 @@ def selftest() -> int:
     doc, rc = analyze(faithful.replace("load_admission_failed_total=0",
                                        "load_admission_failed_total=1", 1))
     checks.append(("faithful mode still checks I3 rc=1", rc == 1))
+    # T-346 Q15：off 行无阶段 4 字段仍 rc=0（不要求新字段）；on 行缺字段 rc=2；on 守恒
+    off_no_multi = "ENTRY_TELEMETRY svc=game-svr " + " ".join(
+        "%s=%d" % (k, int(dict(
+            logon_frames_seen=5000, enter_attempt=5000, enter_ok=5000,
+            loaddb_request_sent=5000, loaddb_reply_seen=5000,
+            logon_handler_enter=5000, logon_handler_exit_total=5000,
+            reply_stored=5000, reply_consumed=5000, reply_matched=5000,
+            load_admission_enqueued_total=5000, load_admission_dispatched_total=5000,
+            load_admission_in_flight_max=8, load_admission_wait_ms_max=590000,
+            reply_taken_total=5000, reply_in_flight_max=8, reply_table_max=8,
+            opens_added_total=5000, opened_total=5000,
+        ).get(k, 0))) for k in BASE_FIELDS)
+    doc, rc = analyze(off_no_multi)
+    checks.append(("off line without multiconn fields rc=0", rc == 0 and doc["ok"]))
+    multi_ok = _good_line({
+        "load_admission_enqueued_total": 0, "load_admission_dispatched_total": 0,
+        "loaddb_request_sent": 0, "reply_taken_total": 0, "given_up": 0,
+        "opens_added_total": 0, "opened_total": 0, "enter_ok": 0,
+        "reply_stored": 0, "reply_consumed": 0, "reply_matched": 0,
+        "logon_frames_seen": 0, "enter_attempt": 0, "loaddb_reply_seen": 0,
+        "logon_handler_enter": 0, "logon_handler_exit_total": 0,
+        "load_admission_in_flight_max": 0, "load_admission_wait_ms_max": 0,
+        "reply_in_flight_max": 0, "reply_table_max": 0,
+        "multiconn_links_configured": 2, "multiconn_links_connected_current": 2,
+    })
+    doc, rc = analyze(multi_ok)
+    checks.append(("multiconn on line rc=0", rc == 0 and doc["ok"] and doc["mode"] == "multiconn"))
+    doc, rc = analyze(multi_ok.replace(" chr_gate_inflight_current=0", "", 1))
+    checks.append(("multiconn on missing field rc=2",
+                   rc == 2 and doc.get("missing") == ["chr_gate_inflight_current"]))
+    doc, rc = analyze(multi_ok.replace(" chr_gate_entered_total=0",
+                                       " chr_gate_entered_total=1", 1))
+    checks.append(("multiconn chr_gate conservation rc=1", rc == 1))
+    doc, rc = analyze(multi_ok.replace(" db_write_pending=0",
+                                       " db_write_pending=1", 1))
+    checks.append(("multiconn pending sum conservation rc=1", rc == 1))
     missing = good.replace(" reply_taken_total=5000", "")
     doc, rc = analyze(missing)
     checks.append(("missing field rc=2 and names it", rc == 2 and doc.get("missing") == ["reply_taken_total"]))

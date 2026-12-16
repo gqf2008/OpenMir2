@@ -21,8 +21,10 @@
 
 use mir2_protocol::edcode;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::ffi::OsStr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
@@ -172,12 +174,111 @@ impl DbLinkState {
     pub(crate) fn mark_connected(&self) {
         self.set(true);
     }
+
+    /// 测试用：把链路标成断开（阶段 4 断链/重连测试）。
+    #[cfg(test)]
+    pub(crate) fn mark_disconnected(&self) {
+        self.set(false);
+    }
 }
 
 impl Default for DbLinkState {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 阶段 4（T-346）开关 env 与常量。
+pub const MULTICONN_ENV: &str = "MIR2_DB_LINK_CONNS";
+/// 重连等待 sim reset ack 的单次有界等待（ms）。
+pub const RECONNECT_ACK_WAIT_MS: u64 = 1_000;
+/// 连接失败/ack 超时/断线后的重连退避（ms）。
+pub const RECONNECT_BACKOFF_MS: u64 = 3_000;
+
+/// 纯函数：`MIR2_DB_LINK_CONNS` 解析（0/1/空/未设=Off；2..=8 on；非空非法=Invalid 记一次 WRN）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiConnGate {
+    Off,
+    On(usize),
+    Invalid,
+}
+
+#[must_use]
+pub fn parse_multiconn_gate(raw: Option<&OsStr>) -> MultiConnGate {
+    let Some(s) = raw.and_then(OsStr::to_str) else {
+        return MultiConnGate::Off;
+    };
+    if s.is_empty() || s == "0" || s == "1" {
+        return MultiConnGate::Off;
+    }
+    match s.parse::<usize>() {
+        Ok(n) if (2..=8).contains(&n) => MultiConnGate::On(n),
+        _ => MultiConnGate::Invalid,
+    }
+}
+
+static MULTICONN_N: OnceLock<usize> = OnceLock::new();
+/// 当前进程是否阶段 4 on 及 N（0=off；非法非空打一次 WRN 后 off）。
+pub fn multiconn_n() -> usize {
+    *MULTICONN_N.get_or_init(|| {
+        let raw = std::env::var_os(MULTICONN_ENV);
+        match parse_multiconn_gate(raw.as_deref()) {
+            MultiConnGate::On(n) => n,
+            MultiConnGate::Off => 0,
+            MultiConnGate::Invalid => {
+                let shown = raw.as_deref().and_then(OsStr::to_str).unwrap_or("");
+                crate::glog!(
+                    "WRN",
+                    "MIR2_DB_LINK_CONNS={shown:?} 非法（须纯数字 2..=8；0/1/空/未设=off）⇒ 按 off（单连接）运行"
+                );
+                0
+            }
+        }
+    })
+}
+
+#[allow(dead_code)]
+#[must_use]
+pub fn multiconn_enabled() -> bool {
+    multiconn_n() >= 2
+}
+
+/// 每 link 句柄（阶段 4）：连接位、reset gen、sim ack gen、独立发送端。
+#[derive(Debug, Clone)]
+pub struct DbLink {
+    pub state: DbLinkState,
+    pub reset_generation: Arc<AtomicU64>,
+    pub reset_ack_generation: Arc<AtomicU64>,
+    pub req_tx: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl DbLink {
+    #[must_use]
+    pub fn new(req_tx: mpsc::UnboundedSender<Vec<u8>>) -> Self {
+        Self {
+            state: DbLinkState::new(),
+            reset_generation: Arc::new(AtomicU64::new(0)),
+            reset_ack_generation: Arc::new(AtomicU64::new(0)),
+            req_tx,
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn for_test(req_tx: mpsc::UnboundedSender<Vec<u8>>, connected: bool) -> Self {
+        let link = Self::new(req_tx);
+        if connected {
+            link.state.mark_connected();
+        }
+        link
+    }
+}
+
+/// 测试用：构造 DbLink 列表。
+#[allow(dead_code)]
+#[cfg(test)]
+pub(crate) fn test_links(txs: Vec<mpsc::UnboundedSender<Vec<u8>>>, connected: bool) -> Vec<DbLink> {
+    txs.into_iter()
+        .map(|tx| DbLink::for_test(tx, connected))
+        .collect()
 }
 
 /// DBSvr → GameSvr 的一帧（与请求**同一个信封**：`ServerDataPacket` + `ServerRequestData`）。
@@ -334,6 +435,8 @@ pub enum AbandonCause {
     QueueDrop,
     /// 关服有界等待超时后仍留在 `save_outstanding` 的存档请求。
     ShutdownSave,
+    /// 阶段 4：单 link 写失败/重连代际重置时清理的旧连接 qid。
+    LinkReset,
 }
 
 /// T-342：被放弃 qid 的 tombstone 集合（FIFO 淘汰最旧，**不做一次性消费**）。
@@ -421,66 +524,67 @@ impl DbReplies {
         self.abandoned.len()
     }
 
+    /// T-346：接受一帧已分帧应答（验签/计数/expected-abandoned/map 全逻辑）；返回入表 qid。
+    /// `feed` 与 N>=2 每 link reader 共用本函数（禁止两套实现漂移）。
+    pub fn accept_reply(&mut self, reply: Reply) -> Option<i32> {
+        match verify_sign(&reply) {
+            ReplyVerdict::Accept => {
+                let qid = reply.query_id;
+                let is_load = matches!(
+                    parse_reply_message(&reply.message),
+                    Some((ident, _recog)) if ident == mir2_protocol::messages::DBR_LOADHUMANRCD
+                );
+                if is_load {
+                    if let Some(line) = crate::telemetry::record_loaddb_reply_seen() {
+                        crate::glog!("INF", "{}", line);
+                    }
+                }
+                if !self.expected.contains(&qid) {
+                    if self.abandoned.contains(qid) {
+                        if is_load {
+                            crate::telemetry::record_reply_dropped_abandoned_late();
+                        } else {
+                            crate::telemetry::record_reply_dropped_abandoned_other();
+                        }
+                    } else if is_load {
+                        crate::telemetry::record_reply_dropped_unknown();
+                    } else {
+                        crate::telemetry::record_reply_dropped_unknown_other();
+                    }
+                    return None;
+                }
+                if self.map.contains_key(&qid) {
+                    if is_load {
+                        let _ = crate::telemetry::record_reply_duplicate_qid();
+                        crate::telemetry::record_reply_dup_overwritten();
+                    }
+                } else if is_load {
+                    crate::telemetry::record_reply_stored();
+                }
+                self.map.insert(qid, reply);
+                Some(qid)
+            }
+            ReplyVerdict::TooShort => None,
+            other => {
+                self.load_db_error_count += 1;
+                let _ = crate::telemetry::record_reply_verify_fail();
+                crate::glog!(
+                    "WRN",
+                    "DB 应答被拒（{other:?}）queryId={} —— 照 oracle 只累 LoadDBErrorCount（本条日志是本实现加的可观测性差异）",
+                    reply.query_id
+                );
+                None
+            }
+        }
+    }
+
     /// 喂字节并处理所有完整帧；返回"被接受并入表"的 query_id 列表（调用方照 `Enqueue` 记日志）。
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<i32> {
         self.parser.push(bytes);
         let mut accepted = Vec::new();
         while let Some(reply) = self.parser.next() {
-            match verify_sign(&reply) {
-                ReplyVerdict::Accept => {
-                    let qid = reply.query_id;
-                    // **入口四段计数 ④**（卡 `openmir2-entry-db-chain-counters`）：取档应答**到达**——
-                    // 位置在 `recog` 判断之前、且只认 `DBR_LOADHUMANRCD`；签名不过的不计。
-                    let is_load = matches!(
-                        parse_reply_message(&reply.message),
-                        Some((ident, _recog)) if ident == mir2_protocol::messages::DBR_LOADHUMANRCD
-                    );
-                    if is_load {
-                        if let Some(line) = crate::telemetry::record_loaddb_reply_seen() {
-                            crate::glog!("INF", "{}", line);
-                        }
-                    }
-                    // T-342：只有已派发（`expected`）的 qid 才允许入表；被放弃 qid 的迟到应答按
-                    // tombstone 丢弃（非一次性），unknown/evicted/从未派发一律丢弃。
-                    if !self.expected.contains(&qid) {
-                        if self.abandoned.contains(qid) {
-                            if is_load {
-                                crate::telemetry::record_reply_dropped_abandoned_late();
-                            } else {
-                                crate::telemetry::record_reply_dropped_abandoned_other();
-                            }
-                        } else if is_load {
-                            crate::telemetry::record_reply_dropped_unknown();
-                        } else {
-                            crate::telemetry::record_reply_dropped_unknown_other();
-                        }
-                        continue;
-                    }
-                    if self.map.contains_key(&qid) {
-                        // 同一 qid 重复到达：表按 qid 覆盖 ⇒ 多出的那条会消失（卡 `openmir2-entry-gap-buckets`）
-                        // T-342：duplicate 计数只数取档应答；同时记录被覆盖掉的条目（到达面恒等式）。
-                        if is_load {
-                            let _ = crate::telemetry::record_reply_duplicate_qid();
-                            crate::telemetry::record_reply_dup_overwritten();
-                        }
-                    } else if is_load {
-                        crate::telemetry::record_reply_stored();
-                    }
-                    self.map.insert(qid, reply);
-                    accepted.push(qid);
-                }
-                // N3（reviewer-3）：照 `DataQueryServer.cs:199-208`，`nLen < 12` 落在 `nLen >= 12` 门**之外**
-                // ⇒ 什么都不做（不累 `LoadDBErrorCount`、不打日志）。
-                ReplyVerdict::TooShort => {}
-                other => {
-                    self.load_db_error_count += 1;
-                    let _ = crate::telemetry::record_reply_verify_fail();
-                    crate::glog!(
-                        "WRN",
-                        "DB 应答被拒（{other:?}）queryId={} —— 照 oracle 只累 LoadDBErrorCount（本条日志是本实现加的可观测性差异）",
-                        reply.query_id
-                    );
-                }
+            if let Some(qid) = self.accept_reply(reply) {
+                accepted.push(qid);
             }
         }
         accepted
@@ -607,7 +711,9 @@ pub async fn run_db_link(
                     }
                 });
                 while let Some(frame) = req_rx.recv().await {
-                    if wr.write_all(&frame).await.is_err() || wr.flush().await.is_err() {
+                    let write_err = wr.write_all(&frame).await.is_err();
+                    let flush_err = !write_err && wr.flush().await.is_err();
+                    if write_err || flush_err {
                         // **入口四段计数 ③**：写 6000 面失败 ⇒ 已排队的请求丢了（连接断开/对端不读）。
                         if let Some(line) = crate::telemetry::record_loaddb_write_error() {
                             crate::glog!("INF", "{}", line);
@@ -631,6 +737,204 @@ pub async fn run_db_link(
             }
         }
     }
+}
+
+/// T-346：有界等待 sim 写入 `reset_ack_generation >= target_gen`（Q4-1 方案 2）。
+pub(crate) async fn wait_reset_ack(
+    reset_ack_generation: &AtomicU64,
+    target_gen: u64,
+    wait_ms: u64,
+) -> bool {
+    if reset_ack_generation.load(Ordering::SeqCst) >= target_gen {
+        return true;
+    }
+    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+    loop {
+        if reset_ack_generation.load(Ordering::SeqCst) >= target_gen {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let remain = deadline.saturating_duration_since(now);
+        tokio::time::sleep(remain.min(Duration::from_millis(5))).await;
+    }
+}
+
+/// T-346：排空 req_rx 残留帧并逐帧 discard（不写 DB），返回丢弃帧数。
+fn drain_req_rx_discard(req_rx: &mut mpsc::UnboundedReceiver<Vec<u8>>, link: usize) -> u64 {
+    let mut n = 0u64;
+    while req_rx.try_recv().is_ok() {
+        crate::telemetry::record_db_link_discard(link, 1);
+        n += 1;
+    }
+    n
+}
+
+/// T-346 阶段 4：单 link writer/reconnect 任务（单 owner 持有 req_rx）。
+///
+/// 状态机按 R3 §1.2：
+/// 写失败 → `record_loaddb_write_error` + `record_db_link_write_fail` → state=false → gen++ →
+/// drain 残留逐帧 discard → abort+join 旧 reader/旧 socket → 退避重连；
+/// 重连 TCP connect → 首次 drain → 等待 sim `reset_ack_generation >= gen`（有界；超时关 socket/
+/// 退避重试，禁止强置 connected）→ 二次 drain → spawn fresh reader（fresh ReplyParser）→
+/// state=true → writer 循环。
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub async fn run_db_link_sharded_with(
+    db_addr: String,
+    db_port: u16,
+    link: usize,
+    state: DbLinkState,
+    reset_generation: Arc<AtomicU64>,
+    reset_ack_generation: Arc<AtomicU64>,
+    mut req_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    replies: Arc<StdMutex<DbReplies>>,
+    ack_wait_ms: u64,
+    backoff_ms: u64,
+) {
+    use tokio::io::AsyncReadExt;
+    let mut connect_count: u64 = 0;
+    loop {
+        match tokio::net::TcpStream::connect((db_addr.as_str(), db_port)).await {
+            Ok(stream) => {
+                stream.set_nodelay(true).ok();
+                // 首次 drain（重连前残留）
+                let _ = drain_req_rx_discard(&mut req_rx, link);
+                let target_gen = reset_generation.load(Ordering::SeqCst);
+                let acked = wait_reset_ack(&reset_ack_generation, target_gen, ack_wait_ms).await;
+                if !acked {
+                    drop(stream);
+                    crate::glog!(
+                        "WRN",
+                        "数据库服务器[{db_addr}:{db_port}] link={link} 等待 sim reset ack 超时 ⇒ 本轮连接放弃并重试"
+                    );
+                    if backoff_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                    }
+                    continue;
+                }
+                // 二次 drain（捕获 ack 等待期 race 残留帧）
+                let _ = drain_req_rx_discard(&mut req_rx, link);
+                let (mut rd, mut wr) = stream.into_split();
+                let replies_for_task = Arc::clone(&replies);
+                // fresh reader（fresh ReplyParser；旧 reader 已 abort+join）
+                let drain = tokio::spawn(async move {
+                    let mut parser = ReplyParser::default();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match rd.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                let now = crate::clock::now_ms();
+                                crate::telemetry::record_db_read_for_link(link, now);
+                                let mut accepted = Vec::new();
+                                {
+                                    let mut r = replies_for_task.lock().expect("DB 应答表锁被毒化");
+                                    parser.push(&buf[..n]);
+                                    while let Some(reply) = parser.next() {
+                                        if let Some(qid) = r.accept_reply(reply) {
+                                            accepted.push(qid);
+                                        }
+                                    }
+                                }
+                                for qid in accepted {
+                                    crate::glog!("DBG", "执行任务Id:{qid}成功 link={link}");
+                                }
+                            }
+                        }
+                    }
+                });
+                // 先 spawn/注册 fresh reader，再置 connected（R3 Q4 P3）
+                tokio::task::yield_now().await;
+                state.set(true);
+                crate::telemetry::record_multiconn_link_connected(true);
+                connect_count += 1;
+                if connect_count > 1 {
+                    if let Some(line) = crate::telemetry::record_db_link_reconnect_for_link(link) {
+                        crate::glog!("INF", "{line} link={link}");
+                    }
+                    crate::glog!(
+                        "INF",
+                        "数据库服务器[{db_addr}:{db_port}]连接成功... link={link}"
+                    );
+                } else {
+                    crate::glog!(
+                        "INF",
+                        "数据库服务器[{db_addr}:{db_port}]连接成功... link={link}"
+                    );
+                }
+                // writer 循环（单 owner）
+                while let Some(frame) = req_rx.recv().await {
+                    if wr.write_all(&frame).await.is_err() || wr.flush().await.is_err() {
+                        if let Some(line) = crate::telemetry::record_loaddb_write_error() {
+                            crate::glog!("INF", "{line} link={link}");
+                        }
+                        crate::glog!("ERR", "写数据库服务器失败（连接断开？） link={link}");
+                        // 失败帧回冲该 link/全局 pending（不计 discard）
+                        crate::telemetry::record_db_link_write_fail(link);
+                        state.set(false);
+                        crate::telemetry::record_multiconn_link_connected(false);
+                        let _ = reset_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                        // 写失败时排空已排队帧并逐帧 discard（不写 DB）
+                        let _ = drain_req_rx_discard(&mut req_rx, link);
+                        break;
+                    }
+                    crate::telemetry::record_db_written_for_link(link, true, false);
+                }
+                drain.abort();
+                let _ = drain.await;
+                if state.is_connected() {
+                    state.set(false);
+                    crate::telemetry::record_multiconn_link_connected(false);
+                }
+                crate::glog!("ERR", "数据库服务器[{db_addr}]断开连接... link={link}");
+                if backoff_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                }
+            }
+            Err(e) => {
+                crate::glog!(
+                    "ERR",
+                    "链接数据库服务器[{db_addr}:{db_port}]失败...（{e}） link={link}"
+                );
+                if state.is_connected() {
+                    state.set(false);
+                    crate::telemetry::record_multiconn_link_connected(false);
+                }
+                if backoff_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                }
+            }
+        }
+    }
+}
+
+/// 生产入口（默认 1000ms ack 等待 / 3000ms 退避）。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_db_link_sharded(
+    db_addr: String,
+    db_port: u16,
+    link: usize,
+    state: DbLinkState,
+    reset_generation: Arc<AtomicU64>,
+    reset_ack_generation: Arc<AtomicU64>,
+    req_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    replies: Arc<StdMutex<DbReplies>>,
+) {
+    run_db_link_sharded_with(
+        db_addr,
+        db_port,
+        link,
+        state,
+        reset_generation,
+        reset_ack_generation,
+        req_rx,
+        replies,
+        RECONNECT_ACK_WAIT_MS,
+        RECONNECT_BACKOFF_MS,
+    )
+    .await;
 }
 
 #[cfg(test)]
@@ -1390,5 +1694,280 @@ mod tests {
             late0 + 1,
             "100 仍在 tombstone ⇒ late"
         );
+    }
+    /// T-346：`MIR2_DB_LINK_CONNS` fail-closed 解析（0/1/空/未设=off；2..=8 on；非法=Invalid）。
+    #[test]
+    fn multiconn_gate_parse_fail_closed() {
+        assert_eq!(parse_multiconn_gate(None), MultiConnGate::Off);
+        for v in ["", "0", "1"] {
+            assert_eq!(
+                parse_multiconn_gate(Some(OsStr::new(v))),
+                MultiConnGate::Off,
+                "{v:?}"
+            );
+        }
+        for n in 2..=8usize {
+            assert_eq!(
+                parse_multiconn_gate(Some(OsStr::new(&n.to_string()))),
+                MultiConnGate::On(n)
+            );
+        }
+        for bad in ["9", "abc", "-1", " 2 ", "2x", "true"] {
+            assert_eq!(
+                parse_multiconn_gate(Some(OsStr::new(bad))),
+                MultiConnGate::Invalid,
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// T-346：`accept_reply` 与 `feed` 共用同一判定；LinkReset cause 存在且 tombstone 幂等。
+    #[test]
+    fn accept_reply_matches_feed_and_link_reset_tombstone() {
+        let mut reply = Reply {
+            query_id: 21,
+            message: server_request_message_with(mir2_protocol::messages::DBR_LOADHUMANRCD, 1),
+            packet: vec![1, 2, 3],
+            sign: Vec::new(),
+        };
+        let frame = reply_frame_from_reply(&reply);
+        reply.sign = frame_sign_for(&reply);
+        let mut a = DbReplies::new();
+        a.register_expected(21);
+        assert_eq!(a.feed(&frame), vec![21]);
+        assert!(a.take(21).is_some());
+        let mut b = DbReplies::new();
+        b.register_expected(21);
+        assert_eq!(b.accept_reply(reply), Some(21));
+        assert!(b.take(21).is_some());
+        assert!(b.mark_abandoned(21, AbandonCause::LinkReset).is_none());
+        b.register_expected(22);
+        assert!(b.mark_abandoned(22, AbandonCause::LinkReset).is_none());
+        assert!(b.mark_abandoned(22, AbandonCause::LinkReset).is_none());
+    }
+
+    fn frame_sign_for(reply: &Reply) -> Vec<u8> {
+        let n_len = reply.message.len() + reply.packet.len() + SERVER_DATA_FIXED_HEADER_LEN;
+        let expect = make_long(
+            u16::try_from(reply.query_id ^ 170).unwrap_or(0),
+            u16::try_from(n_len).unwrap_or(u16::MAX),
+        );
+        edcode::encode(&expect.to_le_bytes())
+    }
+
+    fn reply_frame_from_reply(reply: &Reply) -> Vec<u8> {
+        let sign = frame_sign_for(reply);
+        let mut body = mp_prefix(4);
+        body.extend_from_slice(&reply.query_id.to_le_bytes());
+        for part in [&reply.message, &reply.packet, &sign] {
+            body.extend_from_slice(&i32::try_from(part.len()).unwrap_or(i32::MAX).to_le_bytes());
+            body.extend_from_slice(part);
+        }
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&PACKET_CODE.to_le_bytes());
+        frame.extend_from_slice(&u16::try_from(body.len()).unwrap_or(u16::MAX).to_le_bytes());
+        frame.extend_from_slice(&body);
+        frame
+    }
+
+    /// T-346 Q4-1：sim ack 屏障（无 ack 有界超时 false；ack 到达 true）。
+    #[tokio::test]
+    async fn t346_wait_reset_ack_barrier_and_timeout() {
+        let ack = AtomicU64::new(0);
+        assert!(
+            !wait_reset_ack(&ack, 1, 15).await,
+            "未 ack 必须有界超时 false"
+        );
+        ack.store(1, Ordering::SeqCst);
+        assert!(wait_reset_ack(&ack, 1, 100).await, "ack>=gen 立即通过");
+        assert!(wait_reset_ack(&ack, 0, 0).await);
+        assert!(!wait_reset_ack(&ack, 2, 5).await);
+    }
+
+    /// T-346 Q4-1：drain_req_rx_discard 丢弃残留帧并回冲 per-link pending（不写 DB）。
+    #[test]
+    fn t346_drain_req_rx_discard_clears_link_pending() {
+        let _g = crate::telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let before = crate::telemetry::multiconn_link_pending(3);
+        crate::telemetry::record_db_enqueued_for_link(3, true, 1);
+        crate::telemetry::record_db_enqueued_for_link(3, true, 2);
+        assert_eq!(crate::telemetry::multiconn_link_pending(3), before + 2);
+        tx.send(vec![1]).unwrap();
+        tx.send(vec![2]).unwrap();
+        assert_eq!(drain_req_rx_discard(&mut rx, 3), 2);
+        assert_eq!(crate::telemetry::multiconn_link_pending(3), before);
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// T-346 4-R6/R7：每 link 独立 parser 半帧交错不串帧；共享 DbReplies map 按 qid 消费。
+    #[test]
+    fn t346_per_link_parsers_interleaved_and_shared_replies_map() {
+        let mk = |qid: i32| -> Vec<u8> {
+            let reply = Reply {
+                query_id: qid,
+                message: server_request_message_with(mir2_protocol::messages::DBR_LOADHUMANRCD, 1),
+                packet: vec![qid as u8],
+                sign: Vec::new(),
+            };
+            let n_len = reply.message.len() + reply.packet.len() + SERVER_DATA_FIXED_HEADER_LEN;
+            let expect = make_long(
+                u16::try_from(qid ^ 170).unwrap_or(0),
+                u16::try_from(n_len).unwrap_or(u16::MAX),
+            );
+            let sign = edcode::encode(&expect.to_le_bytes());
+            let mut body = mp_prefix(4);
+            body.extend_from_slice(&qid.to_le_bytes());
+            for part in [&reply.message, &reply.packet, &sign] {
+                body.extend_from_slice(
+                    &i32::try_from(part.len()).unwrap_or(i32::MAX).to_le_bytes(),
+                );
+                body.extend_from_slice(part);
+            }
+            let mut frame = Vec::new();
+            frame.extend_from_slice(&PACKET_CODE.to_le_bytes());
+            frame.extend_from_slice(&u16::try_from(body.len()).unwrap_or(u16::MAX).to_le_bytes());
+            frame.extend_from_slice(&body);
+            frame
+        };
+        let fa = mk(101);
+        let fb = mk(202);
+        let mut pa = ReplyParser::default();
+        let mut pb = ReplyParser::default();
+        let mut replies = DbReplies::new();
+        replies.register_expected(101);
+        replies.register_expected(202);
+        // 两条流各喂半帧，交错推进
+        let (a1, a2) = fa.split_at(fa.len() / 2);
+        let (b1, b2) = fb.split_at(fb.len() / 2);
+        pa.push(a1);
+        pb.push(b1);
+        assert!(pa.next().is_none());
+        assert!(pb.next().is_none());
+        pa.push(a2);
+        pb.push(b2);
+        let ra = pa.next().expect("link A complete");
+        let rb = pb.next().expect("link B complete");
+        assert_eq!(ra.query_id, 101);
+        assert_eq!(rb.query_id, 202);
+        assert_eq!(replies.accept_reply(ra), Some(101));
+        assert_eq!(replies.accept_reply(rb), Some(202));
+        assert_eq!(replies.take(101).unwrap().packet, vec![101u8]);
+        assert_eq!(replies.take(202).unwrap().packet, vec![202u8]);
+    }
+
+    /// T-346 Q4-1/R2-N1 端到端状态机：写失败 gen++；重连先等 sim ack（不置 connected/不写帧）；
+    /// ack 后二次 drain 丢弃残留、先 fresh reader 再 connected；新代帧可写、旧残留不写出。
+    #[allow(deprecated)]
+    #[tokio::test]
+    async fn t346_sharded_reconnect_waits_sim_ack_and_discards_residual() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let state = DbLinkState::new();
+        let gen = Arc::new(AtomicU64::new(0));
+        let ack = Arc::new(AtomicU64::new(0));
+        let replies = Arc::new(StdMutex::new(DbReplies::new()));
+        replies.lock().unwrap().register_expected(55);
+        let handle = tokio::spawn(run_db_link_sharded_with(
+            "127.0.0.1".to_string(),
+            addr.port(),
+            0,
+            state.clone(),
+            gen.clone(),
+            ack.clone(),
+            rx,
+            replies.clone(),
+            500,
+            10,
+        ));
+        // 首次连接
+        let (mut s1, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .expect("accept1 timeout")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.is_connected() {
+            assert!(Instant::now() < deadline, "initial connect timeout");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tx.send(vec![1u8; 4]).unwrap();
+        let mut buf = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(2), s1.read_exact(&mut buf))
+            .await
+            .expect("read1 timeout")
+            .unwrap();
+        assert_eq!(buf, [1u8; 4]);
+        // RST 使下一次写失败
+        let _ = s1.set_linger(Some(Duration::ZERO));
+        drop(s1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tx.send(vec![2u8; 4]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.is_connected() || gen.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "write failure/gen not observed");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(gen.load(Ordering::SeqCst), 1);
+        // 重连 TCP connect 成功，但 sim 未 ack ⇒ 不得 connected、不得写帧
+        let (mut s2, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .expect("accept2 timeout")
+            .unwrap();
+        // 先让 writer 越过 TCP connect 后的首次 drain 并阻塞在 ack 等待上（状态仍为未连接），
+        // 再注入 race 残留帧：它只能被 ack 之后的二次 drain 丢弃，不得写出。
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(!state.is_connected(), "ack 前禁止 connected");
+        tx.send(vec![9u8; 4]).unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(!state.is_connected(), "ack 前禁止 connected（残留注入后）");
+        let early = tokio::time::timeout(Duration::from_millis(40), s2.read(&mut buf)).await;
+        assert!(early.is_err(), "ack 前不得写出任何帧（含残留）");
+        // sim ack（模拟 poll_link_resets 完成后写 ack）
+        ack.store(1, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !state.is_connected() {
+            assert!(Instant::now() < deadline, "reconnect after ack timeout");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // 新代帧写出，且旧残留 [2;4] 不写
+        tx.send(vec![3u8; 4]).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), s2.read_exact(&mut buf))
+            .await
+            .expect("read new gen timeout")
+            .unwrap();
+        assert_eq!(buf, [3u8; 4]);
+        // fresh reader 收到应答并进共享 replies map
+        let message = edcode::encode(&server_request_message_with(
+            mir2_protocol::messages::DBR_LOADHUMANRCD,
+            1,
+        ));
+        let packet = edcode::encode(&[9u8]);
+        let reply = Reply {
+            query_id: 55,
+            message,
+            packet,
+            sign: Vec::new(),
+        };
+        let frame = reply_frame_from_reply(&reply);
+        use tokio::io::AsyncWriteExt;
+        s2.write_all(&frame).await.unwrap();
+        s2.flush().await.ok();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if replies.lock().unwrap().take(55).is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fresh reader did not accept reply"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        handle.abort();
+        let _ = handle.await;
     }
 }

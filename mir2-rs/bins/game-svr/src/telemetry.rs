@@ -126,6 +126,7 @@ pub fn pacing_pending_tokens_current() -> u64 {
 }
 
 /// 一帧入队（**先于 `req_tx.send` 调用**）：队首时刻只在 **0→1** 时写，保证是「最老」而不是「最新」。
+#[allow(dead_code)]
 pub fn record_db_enqueued(now_ms: i64) {
     let prev = DB_WRITE_PENDING.fetch_add(1, Relaxed);
     if prev == 0 {
@@ -149,6 +150,338 @@ pub fn record_db_pending_reset() {
     DB_OLDEST_PENDING_MS.store(0, Relaxed);
 }
 
+// ---------------------------------------------------------------------------
+// T-346 阶段 4：多连接 / account 分片 / OrderGate 计数（仅 on 路径更新；off 全 0）。
+// Q15：ENTRY_TELEMETRY 仅在 on N>=2 时于行尾追加固定 schema；`[DBMULTI]` 仅 env 开时输出。
+// ---------------------------------------------------------------------------
+pub const MULTICONN_MAX_LINKS: usize = 8;
+static MULTICONN_LINKS_CONFIGURED: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LINKS_CONNECTED_CURRENT: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LINK_WRITE_ERRORS_TOTAL: [AtomicU64; MULTICONN_MAX_LINKS] =
+    [const { AtomicU64::new(0) }; MULTICONN_MAX_LINKS];
+static MULTICONN_LINK_DISCARDED_FRAMES_TOTAL: [AtomicU64; MULTICONN_MAX_LINKS] =
+    [const { AtomicU64::new(0) }; MULTICONN_MAX_LINKS];
+static MULTICONN_LINK_RECONNECTS_TOTAL: [AtomicU64; MULTICONN_MAX_LINKS] =
+    [const { AtomicU64::new(0) }; MULTICONN_MAX_LINKS];
+static DB_PENDING_LINK: [AtomicU64; MULTICONN_MAX_LINKS] =
+    [const { AtomicU64::new(0) }; MULTICONN_MAX_LINKS];
+static MULTICONN_LINK_RESET_ABANDONED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LINK_RESET_REMOVED_LOADS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LINK_RESET_RETIRED_KICKED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LINK_RESET_SWEPT_LOAD_REPLIES_TOTAL: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LINK_RESET_REMOVED_OPENS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LINK_RESET_KICKED_OPENS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_EMPTY_KEY_ROUTED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static MULTICONN_LOAD_REQUEUED_BUSY_TOTAL: AtomicU64 = AtomicU64::new(0);
+static DB_ENQUEUED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static DB_WRITTEN_TOTAL: AtomicU64 = AtomicU64::new(0);
+static DB_SEND_ERR_ROLLBACKS: AtomicU64 = AtomicU64::new(0);
+static DB_LINK_WRITE_FAIL_FRAMES: AtomicU64 = AtomicU64::new(0);
+static DB_LINK_DISCARDED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_ENTERED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_RELEASED_REPLY_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_RELEASED_SEND_FAIL_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_RELEASED_GIVE_UP_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_RELEASED_QUEUE_DROP_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_RELEASED_ABANDON_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_RELEASED_LINK_RESET_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_RELEASED_TIMEOUT_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_INFLIGHT_CURRENT: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_WAITING_CURRENT: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_SAVE_COALESCED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_SAVE_SUPERSEDED_TOTAL: AtomicU64 = AtomicU64::new(0);
+static CHR_GATE_WAIT_DISCARDED_ON_LINK_RESET_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+fn sat_dec(a: &AtomicU64, n: u64) {
+    let _ = a.try_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(n)));
+}
+
+/// 阶段 4 on 配置的 link 数（0 = off/N=1）。启动装配时设置。
+pub fn set_multiconn_links_configured(n: u64) {
+    MULTICONN_LINKS_CONFIGURED.store(n, Relaxed);
+}
+#[must_use]
+pub fn multiconn_links_configured() -> u64 {
+    MULTICONN_LINKS_CONFIGURED.load(Relaxed)
+}
+#[must_use]
+pub fn multiconn_on() -> bool {
+    multiconn_links_configured() >= 2
+}
+pub fn record_multiconn_link_connected(up: bool) {
+    if up {
+        MULTICONN_LINKS_CONNECTED_CURRENT.fetch_add(1, Relaxed);
+    } else {
+        sat_dec(&MULTICONN_LINKS_CONNECTED_CURRENT, 1);
+    }
+}
+
+/// 一帧入队（先于 send）：N=1/off 与 `record_db_enqueued` 同值；on N>=2 另更新 per-link pending。
+pub fn record_db_enqueued_for_link(link: usize, on: bool, now_ms: i64) {
+    let prev = DB_WRITE_PENDING.fetch_add(1, Relaxed);
+    if prev == 0 {
+        DB_OLDEST_PENDING_MS.store(now_ms, Relaxed);
+    }
+    DB_ENQUEUED_TOTAL.fetch_add(1, Relaxed);
+    if on && link < MULTICONN_MAX_LINKS {
+        DB_PENDING_LINK[link].fetch_add(1, Relaxed);
+    }
+}
+
+/// 一帧写出（或 send Err 回滚）：rollback=true 计 send_err_rollbacks，否则计 written。
+pub fn record_db_written_for_link(link: usize, on: bool, rollback: bool) {
+    let prev = DB_WRITE_PENDING.fetch_sub(1, Relaxed);
+    if prev <= 1 {
+        DB_WRITE_PENDING.store(0, Relaxed);
+        DB_OLDEST_PENDING_MS.store(0, Relaxed);
+    }
+    if rollback {
+        DB_SEND_ERR_ROLLBACKS.fetch_add(1, Relaxed);
+    } else {
+        DB_WRITTEN_TOTAL.fetch_add(1, Relaxed);
+    }
+    if on && link < MULTICONN_MAX_LINKS {
+        sat_dec(&DB_PENDING_LINK[link], 1);
+    }
+}
+
+/// 单 link 写失败帧：回冲该 link/全局 pending，计 write_fail 与 per-link write_errors。
+pub fn record_db_link_write_fail(link: usize) {
+    let prev = DB_WRITE_PENDING.fetch_sub(1, Relaxed);
+    if prev <= 1 {
+        DB_WRITE_PENDING.store(0, Relaxed);
+        DB_OLDEST_PENDING_MS.store(0, Relaxed);
+    }
+    DB_LINK_WRITE_FAIL_FRAMES.fetch_add(1, Relaxed);
+    if link < MULTICONN_MAX_LINKS {
+        sat_dec(&DB_PENDING_LINK[link], 1);
+        MULTICONN_LINK_WRITE_ERRORS_TOTAL[link].fetch_add(1, Relaxed);
+    } else {
+        MULTICONN_LINK_WRITE_ERRORS_TOTAL[0].fetch_add(1, Relaxed);
+    }
+}
+
+/// writer 排空通道丢弃 n 帧：逐帧回冲 pending（不写 DB），计 per-link/全局 discard。
+pub fn record_db_link_discard(link: usize, n: u64) {
+    if n == 0 {
+        return;
+    }
+    sat_dec(&DB_WRITE_PENDING, n);
+    if DB_WRITE_PENDING.load(Relaxed) == 0 {
+        DB_OLDEST_PENDING_MS.store(0, Relaxed);
+    }
+    DB_LINK_DISCARDED_FRAMES.fetch_add(n, Relaxed);
+    let idx = if link < MULTICONN_MAX_LINKS { link } else { 0 };
+    sat_dec(&DB_PENDING_LINK[idx], n);
+    MULTICONN_LINK_DISCARDED_FRAMES_TOTAL[idx].fetch_add(n, Relaxed);
+}
+
+/// on N>=2 每 link 重连成功 +1（同时保留全局 db_link_reconnect）并返回可追加 link 字段的日志前缀行。
+#[must_use]
+pub fn record_db_link_reconnect_for_link(link: usize) -> Option<String> {
+    let idx = if link < MULTICONN_MAX_LINKS { link } else { 0 };
+    MULTICONN_LINK_RECONNECTS_TOTAL[idx].fetch_add(1, Relaxed);
+    record_db_link_reconnect()
+}
+
+pub fn record_multiconn_link_reset_abandoned(n: u64) {
+    MULTICONN_LINK_RESET_ABANDONED_TOTAL.fetch_add(n, Relaxed);
+}
+pub fn record_multiconn_link_reset_removed_loads(n: u64) {
+    MULTICONN_LINK_RESET_REMOVED_LOADS_TOTAL.fetch_add(n, Relaxed);
+}
+pub fn record_multiconn_link_reset_retired_kicked(n: u64) {
+    MULTICONN_LINK_RESET_RETIRED_KICKED_TOTAL.fetch_add(n, Relaxed);
+}
+pub fn record_multiconn_link_reset_swept_load_reply() {
+    MULTICONN_LINK_RESET_SWEPT_LOAD_REPLIES_TOTAL.fetch_add(1, Relaxed);
+}
+pub fn record_multiconn_link_reset_removed_opens(n: u64) {
+    MULTICONN_LINK_RESET_REMOVED_OPENS_TOTAL.fetch_add(n, Relaxed);
+}
+pub fn record_multiconn_link_reset_kicked_opens(n: u64) {
+    MULTICONN_LINK_RESET_KICKED_OPENS_TOTAL.fetch_add(n, Relaxed);
+}
+pub fn record_multiconn_empty_key_routed() {
+    MULTICONN_EMPTY_KEY_ROUTED_TOTAL.fetch_add(1, Relaxed);
+}
+pub fn record_multiconn_load_requeued_busy() {
+    MULTICONN_LOAD_REQUEUED_BUSY_TOTAL.fetch_add(1, Relaxed);
+}
+
+pub fn record_chr_gate_entered() {
+    CHR_GATE_ENTERED_TOTAL.fetch_add(1, Relaxed);
+}
+/// `cause` 取值：Reply/SendFail/GiveUp/QueueDrop/Abandon/LinkReset/Timeout。
+pub fn record_chr_gate_released(cause: crate::chr_order::GateRelease) {
+    use crate::chr_order::GateRelease as G;
+    match cause {
+        G::Reply => CHR_GATE_RELEASED_REPLY_TOTAL.fetch_add(1, Relaxed),
+        G::SendFail => CHR_GATE_RELEASED_SEND_FAIL_TOTAL.fetch_add(1, Relaxed),
+        G::GiveUp => CHR_GATE_RELEASED_GIVE_UP_TOTAL.fetch_add(1, Relaxed),
+        G::QueueDrop => CHR_GATE_RELEASED_QUEUE_DROP_TOTAL.fetch_add(1, Relaxed),
+        G::Abandon => CHR_GATE_RELEASED_ABANDON_TOTAL.fetch_add(1, Relaxed),
+        G::LinkReset => CHR_GATE_RELEASED_LINK_RESET_TOTAL.fetch_add(1, Relaxed),
+        G::ShutdownTimeout | G::StaleTimeout => {
+            CHR_GATE_RELEASED_TIMEOUT_TOTAL.fetch_add(1, Relaxed)
+        }
+    };
+}
+pub fn set_chr_gate_inflight_current(n: u64) {
+    CHR_GATE_INFLIGHT_CURRENT.store(n, Relaxed);
+}
+pub fn set_chr_gate_waiting_current(n: u64) {
+    CHR_GATE_WAITING_CURRENT.store(n, Relaxed);
+}
+pub fn record_chr_gate_save_coalesced() {
+    CHR_GATE_SAVE_COALESCED_TOTAL.fetch_add(1, Relaxed);
+}
+pub fn record_chr_gate_save_superseded() {
+    CHR_GATE_SAVE_SUPERSEDED_TOTAL.fetch_add(1, Relaxed);
+}
+pub fn record_chr_gate_wait_discarded_on_link_reset() {
+    CHR_GATE_WAIT_DISCARDED_ON_LINK_RESET_TOTAL.fetch_add(1, Relaxed);
+}
+
+// 只读诊断/守恒断言（测试/窗口）。
+#[cfg(test)]
+#[allow(dead_code)]
+#[must_use]
+pub fn db_conservation_totals() -> (u64, u64, u64, u64, u64, u64) {
+    (
+        DB_ENQUEUED_TOTAL.load(Relaxed),
+        DB_WRITTEN_TOTAL.load(Relaxed),
+        DB_SEND_ERR_ROLLBACKS.load(Relaxed),
+        DB_LINK_WRITE_FAIL_FRAMES.load(Relaxed),
+        DB_LINK_DISCARDED_FRAMES.load(Relaxed),
+        db_write_pending(),
+    )
+}
+#[cfg(test)]
+#[allow(dead_code)]
+#[must_use]
+pub fn multiconn_link_pending(link: usize) -> u64 {
+    DB_PENDING_LINK.get(link).map_or(0, |a| a.load(Relaxed))
+}
+#[cfg(test)]
+#[allow(dead_code)]
+#[must_use]
+pub fn chr_gate_entered_total() -> u64 {
+    CHR_GATE_ENTERED_TOTAL.load(Relaxed)
+}
+#[cfg(test)]
+#[allow(dead_code)]
+#[must_use]
+pub fn chr_gate_released_totals() -> [u64; 7] {
+    [
+        CHR_GATE_RELEASED_REPLY_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_SEND_FAIL_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_GIVE_UP_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_QUEUE_DROP_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_ABANDON_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_LINK_RESET_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_TIMEOUT_TOTAL.load(Relaxed),
+    ]
+}
+#[cfg(test)]
+#[allow(dead_code)]
+#[must_use]
+pub fn chr_gate_inflight_current() -> u64 {
+    CHR_GATE_INFLIGHT_CURRENT.load(Relaxed)
+}
+#[cfg(test)]
+#[allow(dead_code)]
+#[must_use]
+pub fn chr_gate_waiting_current() -> u64 {
+    CHR_GATE_WAITING_CURRENT.load(Relaxed)
+}
+
+/// 阶段 4 固定 schema 片段（仅在 on N>=2 且 configured>0 时追加到 ENTRY_TELEMETRY）。
+fn multiconn_schema_fragment() -> String {
+    let configured = multiconn_links_configured();
+    let mut out = format!(
+        " multiconn_links_configured={configured} multiconn_links_connected_current={}",
+        MULTICONN_LINKS_CONNECTED_CURRENT.load(Relaxed)
+    );
+    for arr in [
+        &MULTICONN_LINK_WRITE_ERRORS_TOTAL,
+        &MULTICONN_LINK_DISCARDED_FRAMES_TOTAL,
+        &MULTICONN_LINK_RECONNECTS_TOTAL,
+    ] {
+        let names = if std::ptr::eq(arr, &MULTICONN_LINK_WRITE_ERRORS_TOTAL) {
+            "multiconn_link_write_errors_total"
+        } else if std::ptr::eq(arr, &MULTICONN_LINK_DISCARDED_FRAMES_TOTAL) {
+            "multiconn_link_discarded_frames_total"
+        } else {
+            "multiconn_link_reconnects_total"
+        };
+        for (i, a) in arr.iter().enumerate() {
+            out.push_str(&format!(" {names}_{i}={}", a.load(Relaxed)));
+        }
+    }
+    out.push_str(&format!(
+        " multiconn_link_reset_abandoned_total={} multiconn_link_reset_removed_loads_total={} multiconn_link_reset_retired_kicked_total={} multiconn_link_reset_swept_load_replies_total={} multiconn_link_reset_removed_opens_total={} multiconn_link_reset_kicked_opens_total={} multiconn_empty_key_routed_total={} multiconn_load_requeued_busy_total={}",
+        MULTICONN_LINK_RESET_ABANDONED_TOTAL.load(Relaxed),
+        MULTICONN_LINK_RESET_REMOVED_LOADS_TOTAL.load(Relaxed),
+        MULTICONN_LINK_RESET_RETIRED_KICKED_TOTAL.load(Relaxed),
+        MULTICONN_LINK_RESET_SWEPT_LOAD_REPLIES_TOTAL.load(Relaxed),
+        MULTICONN_LINK_RESET_REMOVED_OPENS_TOTAL.load(Relaxed),
+        MULTICONN_LINK_RESET_KICKED_OPENS_TOTAL.load(Relaxed),
+        MULTICONN_EMPTY_KEY_ROUTED_TOTAL.load(Relaxed),
+        MULTICONN_LOAD_REQUEUED_BUSY_TOTAL.load(Relaxed)
+    ));
+    for (i, a) in DB_PENDING_LINK.iter().enumerate() {
+        out.push_str(&format!(" db_pending_link_{i}={}", a.load(Relaxed)));
+    }
+    out.push_str(&format!(
+        " chr_gate_entered_total={} chr_gate_released_reply_total={} chr_gate_released_send_fail_total={} chr_gate_released_give_up_total={} chr_gate_released_queue_drop_total={} chr_gate_released_abandon_total={} chr_gate_released_link_reset_total={} chr_gate_released_timeout_total={} chr_gate_inflight_current={} chr_gate_waiting_current={} chr_gate_save_coalesced_total={} chr_gate_save_superseded_total={} chr_gate_wait_discarded_on_link_reset_total={}",
+        CHR_GATE_ENTERED_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_REPLY_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_SEND_FAIL_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_GIVE_UP_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_QUEUE_DROP_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_ABANDON_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_LINK_RESET_TOTAL.load(Relaxed),
+        CHR_GATE_RELEASED_TIMEOUT_TOTAL.load(Relaxed),
+        CHR_GATE_INFLIGHT_CURRENT.load(Relaxed),
+        CHR_GATE_WAITING_CURRENT.load(Relaxed),
+        CHR_GATE_SAVE_COALESCED_TOTAL.load(Relaxed),
+        CHR_GATE_SAVE_SUPERSEDED_TOTAL.load(Relaxed),
+        CHR_GATE_WAIT_DISCARDED_ON_LINK_RESET_TOTAL.load(Relaxed)
+    ));
+    out
+}
+
+/// `[DBMULTI]` 周期快照行（仅 `MIR2_DB_MULTI_STATS=1` 且 on N>=2 使用；字段同 ENTRY_TELEMETRY schema）。
+#[must_use]
+pub fn multiconn_stats_line(scope: &str) -> String {
+    format!("[DBMULTI] scope={scope}{}", multiconn_schema_fragment())
+}
+
+static MULTI_STATS_ON: OnceLock<bool> = OnceLock::new();
+static MULTI_STATS_LAST_MS: AtomicI64 = AtomicI64::new(0);
+
+/// 可选周期快照 env：只有字面 `"1"` 开启（默认关零输出）。
+#[must_use]
+pub fn multiconn_stats_enabled() -> bool {
+    *MULTI_STATS_ON
+        .get_or_init(|| std::env::var_os("MIR2_DB_MULTI_STATS").is_some_and(|v| v == "1"))
+}
+
+/// 每 5s 至多返回一条 `[DBMULTI]` 行（仅 env 开且 multiconn on）；off/未设 ⇒ None。
+#[must_use]
+pub fn multiconn_periodic_line(now_ms: i64) -> Option<String> {
+    if !multiconn_stats_enabled() || !multiconn_on() {
+        return None;
+    }
+    let last = MULTI_STATS_LAST_MS.load(Relaxed);
+    if last != 0 && now_ms.saturating_sub(last) < 5_000 {
+        return None;
+    }
+    MULTI_STATS_LAST_MS.store(now_ms, Relaxed);
+    Some(multiconn_stats_line("periodic"))
+}
+
 /// 收半边**最后一次读到字节**的时刻（进程时钟 ms；0 = 从未读到）。
 /// `db_read_age_ms = now − 本值`：停写时若它持续变大，说明 svr 的读任务**没在跑**
 /// （被饿死/已退出）——这是「DBSrv 卡在 send」的另一半证据（对端不读 ⇒ 发送缓冲满）。
@@ -159,14 +492,24 @@ pub fn record_db_read(now_ms: i64) {
     DB_LAST_READ_MS.store(now_ms, Relaxed);
 }
 
+/// T-346：per-link reader 的读时刻记录（复用同一 DB_LAST_READ_MS；off 静态牙钉 off 唯一调用点）。
+pub fn record_db_read_for_link(link: usize, now_ms: i64) {
+    let _ = link;
+    record_db_read(now_ms);
+}
+
 /// 距上次读到字节的年龄（ms）；从未读到 ⇒ 0（不伪造"很久没读"）。
 #[must_use]
 pub fn db_read_age_ms(now_ms: i64) -> i64 {
-    let last = DB_LAST_READ_MS.load(Relaxed);
-    if last == 0 {
+    db_read_age_from(DB_LAST_READ_MS.load(Relaxed), now_ms)
+}
+
+/// 纯函数：由最后读时刻算年龄（0 哨兵 ⇒ 0）；拆出便于在全局并发写入下确定性测试。
+fn db_read_age_from(last_ms: i64, now_ms: i64) -> i64 {
+    if last_ms == 0 {
         0
     } else {
-        now_ms.saturating_sub(last)
+        now_ms.saturating_sub(last_ms)
     }
 }
 
@@ -1223,7 +1566,12 @@ pub fn summary_line() -> String {
         PACING_WARN_30S_TOTAL.load(Relaxed)
     );
     // 卡 `openmir2-session-close-attribution`：拆除归因终值拼进同一行。
-    format!("{base} {}", close_summary_fragment())
+    let mut out = format!("{base} {}", close_summary_fragment());
+    // T-346 Q15：off/N=1 行逐字节不变；仅 on N>=2（configured>0）尾部追加固定 schema。
+    if multiconn_on() {
+        out.push_str(&multiconn_schema_fragment());
+    }
+    out
 }
 
 /// 测试专用：复位两个时间戳（生产路径不调用；计数器本身单调不减，只按差值断言）。
@@ -1643,15 +1991,19 @@ mod tests {
     /// 从未读到 ⇒ 0（不伪造「很久没读」）。
     #[test]
     fn db_read_age_tracks_last_read() {
+        // 全局 DB_LAST_READ_MS 会被并行 reader 测试写真实时钟；这里对纯函数做确定性断言，
+        // 与生产 getter 同一分支（0 哨兵 ⇒ 0；非 0 ⇒ now−last）。
         assert_eq!(
-            db_read_age_ms(9_999),
+            db_read_age_from(0, 9_999),
             0,
             "从未读到 ⇒ 0，而不是 now−0 的巨值"
         );
-        record_db_read(3_000);
-        assert_eq!(db_read_age_ms(3_500), 500);
-        record_db_read(4_000);
-        assert_eq!(db_read_age_ms(4_250), 250, "必须取最后一次读的时刻");
+        assert_eq!(db_read_age_from(3_000, 3_500), 500);
+        assert_eq!(
+            db_read_age_from(4_000, 4_250),
+            250,
+            "必须取最后一次读的时刻"
+        );
     }
 
     /// 整百才打印：0 / 半档不打印，第 100 次触达返回 Summary；计数器本身每次 +1。
