@@ -152,6 +152,25 @@ impl QueryQueue {
         });
     }
 
+    /// T-346 LinkReset：只按 qid 集合移除队列条目（保持其余相对序、不计 given_up/dropped、
+    /// 不触发任何回调），返回**实际移除的 query_id 集合（原队列序）**。
+    pub fn remove_abandoned(&mut self, qids: &HashSet<i32>) -> Vec<i32> {
+        if qids.is_empty() || self.queue.is_empty() {
+            return Vec::new();
+        }
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        let mut removed = Vec::new();
+        while let Some(p) = self.queue.pop_front() {
+            if qids.contains(&p.query_id) {
+                removed.push(p.query_id);
+            } else {
+                kept.push_back(p);
+            }
+        }
+        self.queue = kept;
+        removed
+    }
+
     /// 诊断读数（仅测试；生产由宿主 `opens`/应答表观测）。
     #[cfg(test)]
     #[must_use]
@@ -333,6 +352,24 @@ impl<K> OpenProcessor<K> {
     #[must_use]
     pub fn fail_counts(&self) -> Vec<u16> {
         self.opens.iter().map(|p| p.fail_count).collect()
+    }
+
+    /// T-346 LinkReset：按 qid 集合移除待开人条目并按原序返回其 keys（不触发 FailCount 回调）。
+    pub fn remove_by_qids(&mut self, qids: &HashSet<i32>) -> Vec<K> {
+        if qids.is_empty() || self.opens.is_empty() {
+            return Vec::new();
+        }
+        let mut kept = Vec::with_capacity(self.opens.len());
+        let mut removed = Vec::new();
+        for p in self.opens.drain(..) {
+            if qids.contains(&p.query_id) {
+                removed.push(p.key);
+            } else {
+                kept.push(p);
+            }
+        }
+        self.opens = kept;
+        removed
     }
 
     /// 按 query 查待开人（只读；读侧判孤儿/取账号用）。
@@ -521,6 +558,25 @@ impl KickBook {
     #[must_use]
     pub fn pending_len(&self) -> (usize, usize) {
         (self.kicked_qids.len(), self.given_up_qids.len())
+    }
+    /// T-346 LinkReset 终态配对：输入 qids 按稳定升序处理；
+    /// `kicked_qids` 命中 ⇒ `inflight_total-=1, abandoned_total+=1` 并返回该 qid；
+    /// `given_up_qids` 命中 ⇒ 仅摘除（不计新 given_up）；其余 no-op；
+    /// 不改 `kicked_total`/`same_tick_total`/`orphan_total`；不触碰既有两个集合之外数据。
+    pub fn retire_link_reset(&mut self, qids: &HashSet<i32>) -> Vec<i32> {
+        let mut ordered: Vec<i32> = qids.iter().copied().collect();
+        ordered.sort_unstable();
+        let mut retired_kicked = Vec::new();
+        for qid in ordered {
+            if self.kicked_qids.remove(&qid) {
+                self.inflight_total = self.inflight_total.saturating_sub(1);
+                self.abandoned_total += 1;
+                retired_kicked.push(qid);
+            } else {
+                let _ = self.given_up_qids.remove(&qid);
+            }
+        }
+        retired_kicked
     }
 }
 
@@ -2001,5 +2057,52 @@ mod tests {
         assert!(given_up.is_empty(), "drop_next 不是 give-up");
         assert!(q.is_empty(), "B 已从队列弹出");
         assert_eq!(q.dropped_by_success_count(), 1);
+    }
+    /// T-346（4-R19/R31）：LinkReset helpers 只移除、不计 given_up/dropped/回调且保序。
+    #[test]
+    fn t346_link_reset_helpers_remove_only_and_retire() {
+        let mut q = QueryQueue::new();
+        for qid in [1, 2, 3, 4] {
+            q.enqueue(qid, 0);
+        }
+        let set: HashSet<i32> = [2, 4].into_iter().collect();
+        let removed = q.remove_abandoned(&set);
+        assert_eq!(removed, vec![2, 4], "返回实际移除 qid（队列原序）");
+        assert_eq!(
+            q.snapshot().iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(q.given_up_count(), 0);
+        assert_eq!(q.dropped_by_success_count(), 0);
+        assert!(q.remove_abandoned(&[99].into_iter().collect()).is_empty());
+
+        let mut opens: OpenProcessor<String> = OpenProcessor::new();
+        opens.add("a".to_string(), 1);
+        opens.add("b".to_string(), 2);
+        opens.add("c".to_string(), 3);
+        let removed_keys = opens.remove_by_qids(&[1, 3].into_iter().collect());
+        assert_eq!(removed_keys, vec!["a".to_string(), "c".to_string()]);
+        assert_eq!(opens.len(), 1);
+        assert!(opens.find(2).is_some());
+
+        let mut kb = KickBook::new();
+        assert_eq!(
+            kb.classify_fail_kick(10, false),
+            KickAction::InflightPending
+        );
+        assert_eq!(
+            kb.classify_fail_kick(11, false),
+            KickAction::InflightPending
+        );
+        let _ = kb.on_give_up(11, true); // kick 后 give-up ⇒ abandoned 定色
+        assert_eq!(kb.inflight_total(), 1);
+        assert_eq!(kb.abandoned_total(), 1);
+        let qs: HashSet<i32> = [10, 11, 99].into_iter().collect();
+        let retired = kb.retire_link_reset(&qs);
+        assert_eq!(retired, vec![10], "仅 kicked_qids 命中转入 retired");
+        assert_eq!(kb.inflight_total(), 0);
+        assert_eq!(kb.abandoned_total(), 2);
+        assert_eq!(kb.pending_len(), (0, 0));
+        assert_eq!(kb.retire_link_reset(&qs), Vec::<i32>::new(), "幂等");
     }
 }

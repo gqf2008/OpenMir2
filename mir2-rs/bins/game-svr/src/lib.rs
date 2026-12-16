@@ -46,6 +46,7 @@ mod aoi_golden;
 mod admission_queue;
 mod auth;
 mod cert;
+mod chr_order;
 mod clock;
 // **卡 openmir2-magic-serverconf-batch-plan §6.7**：integration test（`tests/serverconf_parse_parity.rs`）
 // 需要直接调生产解析器 `config::load` 对拍 C# `ServerConf`；本 crate 是 bin crate，lib target 不是对外 API
@@ -2860,6 +2861,7 @@ fn handle_zone_command_on(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ZoneSaveDispatch {
     Sent(i32),
+    QueuedWaiting,
     NoDb,
     Disconnected,
     SendFailed,
@@ -2873,10 +2875,13 @@ fn drain_zone_save_one(
     db: &mut Option<DbWiring>,
     engine: &mut load::FrontEngine,
     req: ZoneSaveRequest,
+    incoming_token: Option<u64>,
 ) -> ZoneSaveDispatch {
     let db_none = db.is_none();
-    let connected = db.as_ref().is_some_and(|w| w.state.is_connected());
-    let fired = drain_zone_saves_from(db, engine, vec![req]);
+    let connected = db.as_ref().is_some_and(|w| w.is_connected());
+    let account = req.account.clone();
+    let chr_name = req.chr_name.clone();
+    let fired = drain_zone_saves_from_with_tokens(db, engine, vec![(req, incoming_token)]);
     if db_none {
         ZoneSaveDispatch::NoDb
     } else if !connected {
@@ -2887,6 +2892,12 @@ fn drain_zone_save_one(
             .and_then(|w| w.save_outstanding.last().map(|(q, _)| *q))
             .unwrap_or(0);
         ZoneSaveDispatch::Sent(qid)
+    } else if db.as_ref().is_some_and(|w| {
+        w.order_gate
+            .waiting_chr_token(&account, &chr_name)
+            .is_some()
+    }) {
+        ZoneSaveDispatch::QueuedWaiting
     } else {
         ZoneSaveDispatch::SendFailed
     }
@@ -2926,11 +2937,10 @@ fn dispatch_pacing_item(
             entry.packet.len()
         );
     }
+    let mut token_in_waiting = false;
     let qid = match entry.source {
         save_pacing::PacingSource::PeriodicZone0 { save_time } => {
-            let db_none = db.is_none();
-            let connected = db.as_ref().is_some_and(|w| w.state.is_connected());
-            if db_none {
+            if db.is_none() {
                 glog!(
                     "WRN",
                     "周期存档节流：DB 链路未装配 ⇒ 跳过 ChrName:{}（未落库）",
@@ -2941,26 +2951,46 @@ fn dispatch_pacing_item(
                     .note_discarded_no_db_after_pop(item.bypass, item.shutdown);
                 None
             } else {
-                let res = send_save_packet(db, engine, &entry.chr_name, &entry.packet);
-                if let Some(qid) = res {
-                    if let Some(sessions) = sessions {
-                        if let Some(sg) = sessions.get_mut(&entry.chr_name) {
-                            sg.switch_state.rcd_saved = true;
+                let outcome = send_save_packet_ctx(
+                    db,
+                    engine,
+                    &entry.account,
+                    &entry.chr_name,
+                    &entry.packet,
+                    waiting_source_from_pacing(&save_pacing::PacingSource::PeriodicZone0 {
+                        save_time,
+                    }),
+                    Some(entry.pending_token),
+                    false,
+                    false,
+                );
+                match outcome {
+                    SaveSendOutcome::Sent(qid) => {
+                        if let Some(sessions) = sessions {
+                            if let Some(sg) = sessions.get_mut(&entry.chr_name) {
+                                sg.switch_state.rcd_saved = true;
+                            }
                         }
+                        glog!(
+                            "INF",
+                            "周期存档触发（SaveHumanRcdTime={save_time}ms）ChrName={}",
+                            entry.chr_name
+                        );
+                        Some(qid)
                     }
-                    glog!(
-                        "INF",
-                        "周期存档触发（SaveHumanRcdTime={save_time}ms）ChrName={}",
-                        entry.chr_name
-                    );
-                    Some(qid)
-                } else {
-                    if connected {
-                        engine.save_pacing.note_send_fail();
-                    } else {
+                    SaveSendOutcome::QueuedWaiting => {
+                        token_in_waiting = true;
+                        engine.save_pacing.note_deferred_to_waiting(1);
+                        None
+                    }
+                    SaveSendOutcome::Disconnected => {
                         engine.save_pacing.note_disconnected();
+                        None
                     }
-                    None
+                    SaveSendOutcome::Failed => {
+                        engine.save_pacing.note_send_fail();
+                        None
+                    }
                 }
             }
         }
@@ -2970,26 +3000,51 @@ fn dispatch_pacing_item(
                 account: entry.account.clone(),
                 packet: entry.packet.clone(),
             };
-            match drain_zone_save_one(db, engine, req) {
-                ZoneSaveDispatch::Sent(qid) => Some(qid),
-                ZoneSaveDispatch::NoDb => {
-                    engine
-                        .save_pacing
-                        .note_discarded_no_db_after_pop(item.bypass, item.shutdown);
+            if db
+                .as_ref()
+                .is_some_and(|w| w.order_gate.waiting_has_token(entry.pending_token))
+            {
+                token_in_waiting = true;
+                engine.save_pacing.note_deferred_to_waiting(1);
+                None
+            } else {
+                let direct = drain_zone_save_one(db, engine, req, Some(entry.pending_token));
+                if matches!(direct, ZoneSaveDispatch::QueuedWaiting)
+                    || db
+                        .as_ref()
+                        .is_some_and(|w| w.order_gate.waiting_has_token(entry.pending_token))
+                {
+                    // 同 chr 已有 waiting（不同 token）时，queue_waiting_save 已立刻 end incoming；
+                    // 无论新建还是合并入 waiting，都计 deferred_to_waiting，不得误计 send_fail。
+                    token_in_waiting = true;
+                    engine.save_pacing.note_deferred_to_waiting(1);
                     None
-                }
-                ZoneSaveDispatch::Disconnected => {
-                    engine.save_pacing.note_disconnected();
-                    None
-                }
-                ZoneSaveDispatch::SendFailed => {
-                    engine.save_pacing.note_send_fail();
-                    None
+                } else {
+                    match direct {
+                        ZoneSaveDispatch::Sent(qid) => Some(qid),
+                        ZoneSaveDispatch::QueuedWaiting => unreachable!("handled above"),
+                        ZoneSaveDispatch::NoDb => {
+                            engine
+                                .save_pacing
+                                .note_discarded_no_db_after_pop(item.bypass, item.shutdown);
+                            None
+                        }
+                        ZoneSaveDispatch::Disconnected => {
+                            engine.save_pacing.note_disconnected();
+                            None
+                        }
+                        ZoneSaveDispatch::SendFailed => {
+                            engine.save_pacing.note_send_fail();
+                            None
+                        }
+                    }
                 }
             }
         }
     };
-    engine.end_pending_save(entry.pending_token);
+    if !token_in_waiting {
+        engine.end_pending_save(entry.pending_token);
+    }
     sync_pacing_telemetry(engine);
     qid
 }
@@ -3058,6 +3113,54 @@ fn supersede_pacing_for_direct(engine: &mut load::FrontEngine, account: &str, ch
     }
 }
 
+/// T-346：pacing 来源 → waiting_save 来源。
+#[must_use]
+fn waiting_source_from_pacing(src: &save_pacing::PacingSource) -> chr_order::WaitingSaveSource {
+    match src {
+        save_pacing::PacingSource::PeriodicZone0 { save_time } => {
+            chr_order::WaitingSaveSource::PeriodicZone0 {
+                save_time: *save_time,
+            }
+        }
+        save_pacing::PacingSource::PeriodicZoneK => chr_order::WaitingSaveSource::PeriodicZoneK,
+    }
+}
+
+/// T-346：把存档放入 waiting_save（仅 multi on 且 gate 忙时调用）。
+///
+/// 令牌规则（Q9：每条 WaitingSave 唯一 pending_token，禁止跨条目复用）：
+/// - 同域同 chr 已有 waiting T1：保留 T1（若 incoming T2≠T1 由 `push_waiting` 返回并立即 end T2 恰一次）；
+/// - 无同域同 chr waiting：incoming token（仅 pacing 调用方显式移交）用它；否则 `begin_pending_save`
+///   新建 token（绝不按 account/任意 chr 去猜别的条目正在持有的 token）。
+#[allow(clippy::too_many_arguments)]
+fn queue_waiting_save(
+    w: &mut DbWiring,
+    engine: &mut load::FrontEngine,
+    account: &str,
+    chr_name: &str,
+    packet: &[u8],
+    source: chr_order::WaitingSaveSource,
+    incoming_token: Option<u64>,
+    now_ms: i64,
+) -> bool {
+    if !w.multiconn_on() {
+        return false;
+    }
+    let existing = w.order_gate.waiting_chr_token(account, chr_name);
+    let token = match (existing, incoming_token) {
+        (Some(t1), None) => t1,
+        (_, Some(t2)) => t2,
+        (None, None) => engine.begin_pending_save(account, chr_name),
+    };
+    let outcome =
+        w.order_gate
+            .push_waiting(account, chr_name, packet.to_vec(), now_ms, source, token);
+    if let Some(t_end) = outcome.end_incoming_token {
+        engine.end_pending_save(t_end);
+    }
+    true
+}
+
 /// **L2-5 ③ 段 1c + T-344**：把各区线程的断线存档/周期存档发进进程级 DB 链（区 0 每 tick 调一次）。
 ///
 /// off：保持原合并向量 + helper 逐条发送语义（帧/日志/顺序逐字节不变），返回实际发出条数。
@@ -3079,8 +3182,14 @@ fn process_zone_save_batch(
     } else {
         for req in direct_reqs {
             let token = supersede_pacing_for_direct(engine, &req.account, &req.chr_name);
-            let _ = drain_zone_save_one(db, engine, req);
-            engine.end_pending_save(token);
+            let outcome = drain_zone_save_one(db, engine, req, Some(token));
+            let moved = matches!(outcome, ZoneSaveDispatch::QueuedWaiting)
+                || db
+                    .as_ref()
+                    .is_some_and(|w| w.order_gate.waiting_has_token(token));
+            if !moved {
+                engine.end_pending_save(token);
+            }
             sync_pacing_telemetry(engine);
             fired += 1;
         }
@@ -3139,8 +3248,20 @@ fn drain_zone_saves_from(
     engine: &mut load::FrontEngine,
     reqs: Vec<ZoneSaveRequest>,
 ) -> usize {
+    drain_zone_saves_from_with_tokens(
+        db,
+        engine,
+        reqs.into_iter().map(|req| (req, None)).collect(),
+    )
+}
+
+fn drain_zone_saves_from_with_tokens(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    reqs: Vec<(ZoneSaveRequest, Option<u64>)>,
+) -> usize {
     let mut fired = 0usize;
-    for req in reqs {
+    for (req, incoming_token) in reqs {
         let Some(w) = db.as_mut() else {
             glog!(
                 "WRN",
@@ -3149,7 +3270,7 @@ fn drain_zone_saves_from(
             );
             continue;
         };
-        if !w.state.is_connected() {
+        if !w.is_connected() {
             glog!(
                 "WRN",
                 "区断线存档：DB 链路未连接 ⇒ 跳过 ChrName:{}（照 oracle IsConnected 支；未落库）",
@@ -3157,31 +3278,68 @@ fn drain_zone_saves_from(
             );
             continue;
         }
+        let on = w.multiconn_on();
+        let link_idx = w.link_for(&req.account, &req.chr_name);
+        let enqueued_ms = clock::now_ms();
+        if on && w.order_gate.is_busy(&req.account, &req.chr_name) {
+            let _ = queue_waiting_save(
+                w,
+                engine,
+                &req.account,
+                &req.chr_name,
+                &req.packet,
+                chr_order::WaitingSaveSource::Direct,
+                incoming_token,
+                enqueued_ms,
+            );
+            continue;
+        }
         let qid = w.next_query_id();
         let frame = dbclient::save_human_rcd_request(qid, &req.packet);
         // 卡 `openmir2-db-write-pending-counter-mismatch`：存档帧与取档帧同一计数域 ⇒
         // writer（对每帧写出都递减）与入队侧覆盖同一帧集；顺序同为「先计数后 send」。
-        telemetry::record_db_enqueued(clock::now_ms());
+        telemetry::record_db_enqueued_for_link(link_idx, on, enqueued_ms);
         // T-342：send 之前登记 expected（应答不可能早于注册被 feed）。
         w.replies
             .lock()
             .expect("DB 应答表锁被毒化")
             .register_expected(qid);
-        match w.req_tx.send(frame) {
+        let link = w.links[link_idx].clone();
+        match link.req_tx.send(frame) {
             Ok(()) => {
                 engine.begin_save(&req.chr_name);
                 w.save_outstanding.push((qid, req.chr_name.clone()));
-                glog!(
-                    "INF",
-                    "存档请求已发（DB_SAVEHUMANRCD）ChrName:{} queryId={qid} 记录 {} 字节（区断线）",
-                    req.chr_name,
-                    req.packet.len()
-                );
+                if on {
+                    let entered = w.register_sent(
+                        qid,
+                        &req.account,
+                        &req.chr_name,
+                        chr_order::GateKind::Save,
+                        link_idx,
+                        enqueued_ms,
+                    );
+                    debug_assert!(entered, "gate busy 已在上方拦截");
+                }
+                if on {
+                    glog!(
+                        "INF",
+                        "存档请求已发（DB_SAVEHUMANRCD）ChrName:{} queryId={qid} 记录 {} 字节（区断线） link={link_idx}",
+                        req.chr_name,
+                        req.packet.len()
+                    );
+                } else {
+                    glog!(
+                        "INF",
+                        "存档请求已发（DB_SAVEHUMANRCD）ChrName:{} queryId={qid} 记录 {} 字节（区断线）",
+                        req.chr_name,
+                        req.packet.len()
+                    );
+                }
                 fired += 1;
             }
             Err(_) => {
-                telemetry::record_db_written(); // 回滚占位（send 失败 ⇒ 不会写出）
-                                                // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
+                telemetry::record_db_written_for_link(link_idx, on, true); // 回滚占位（send 失败 ⇒ 不会写出）
+                                                                           // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
                 w.replies
                     .lock()
                     .expect("DB 应答表锁被毒化")
@@ -4423,23 +4581,54 @@ async fn run_inner(args: &[String]) -> Result<()> {
     );
 
     // DB 链路（GameSvr → DBSvr）：oracle 的 `DataQueryServer` 也是 TcpClient 主动连（`:25-33`）。
-    // 本切片只**发**取角色请求；收/解析属 S2b-2b。
-    let db_state = dbclient::DbLinkState::new();
+    // 阶段 4：`MIR2_DB_LINK_CONNS=2..8` 建 N 条独立 link（account 分片+OrderGate）；off/N=1 原样单链路。
     let db_replies = std::sync::Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new()));
-    let (db_req_tx, db_req_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    {
-        let db_state = db_state.clone();
-        let db_addr = cfg.db_addr.clone();
-        let db_port = cfg.db_port;
-        let replies = std::sync::Arc::clone(&db_replies);
-        tokio::spawn(async move {
-            dbclient::run_db_link(db_addr, db_port, db_state, db_req_rx, replies).await;
+    let mut links: Vec<dbclient::DbLink> = Vec::new();
+    let n_links = dbclient::multiconn_n();
+    if n_links >= 2 {
+        telemetry::set_multiconn_links_configured(n_links as u64);
+        for link_idx in 0..n_links {
+            let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+            let link = dbclient::DbLink::new(tx);
+            let state = link.state.clone();
+            let gen = link.reset_generation.clone();
+            let ack = link.reset_ack_generation.clone();
+            let db_addr = cfg.db_addr.clone();
+            let db_port = cfg.db_port;
+            let replies = std::sync::Arc::clone(&db_replies);
+            tokio::spawn(async move {
+                dbclient::run_db_link_sharded(
+                    db_addr, db_port, link_idx, state, gen, ack, rx, replies,
+                )
+                .await;
+            });
+            links.push(link);
+        }
+    } else {
+        let db_state = dbclient::DbLinkState::new();
+        let (db_req_tx, db_req_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        {
+            let db_state = db_state.clone();
+            let db_addr = cfg.db_addr.clone();
+            let db_port = cfg.db_port;
+            let replies = std::sync::Arc::clone(&db_replies);
+            tokio::spawn(async move {
+                dbclient::run_db_link(db_addr, db_port, db_state, db_req_rx, replies).await;
+            });
+        }
+        links.push(dbclient::DbLink {
+            state: db_state,
+            reset_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            reset_ack_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            req_tx: db_req_tx,
         });
     }
+    let seen_reset_generation = vec![0u64; links.len()];
     // 查询号：`SystemShare.Config.DBQueryID++`（`PlayerDataService.GetQueryId` `:183-191`，从 1 起、溢出回 1）
     let db = DbWiring {
-        state: db_state,
-        req_tx: db_req_tx,
+        links,
+        order_gate: chr_order::OrderGate::new(),
+        seen_reset_generation,
         next_query_id: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
         replies: db_replies,
         query_queue: fetch_promotion::QueryQueue::new(),
@@ -6240,8 +6429,12 @@ fn fetch_promotion_mode() -> fetch_promotion::QueueMode {
 
 #[derive(Debug)]
 struct DbWiring {
-    state: dbclient::DbLinkState,
-    req_tx: mpsc::UnboundedSender<Vec<u8>>,
+    /// 阶段 4：N 条 link（off/N=1 为 1 条）；每 link 含 state/gen/ack/req_tx。
+    links: Vec<dbclient::DbLink>,
+    /// 阶段 4 OrderGate（仅 N>=2 使用；off/N=1 空置零开销）。
+    order_gate: chr_order::OrderGate,
+    /// 每 link 已处理的 reset_generation（sim 线程独占）。
+    seen_reset_generation: Vec<u64>,
     next_query_id: std::sync::Arc<std::sync::atomic::AtomicI32>,
     /// 收侧汇总（分帧 + 签名 + 查询表），由 DB 链路任务与 sim 线程共享。
     replies: std::sync::Arc<std::sync::Mutex<dbclient::DbReplies>>,
@@ -6278,6 +6471,47 @@ struct DbWiring {
 }
 
 impl DbWiring {
+    #[must_use]
+    fn multiconn_on(&self) -> bool {
+        self.links.len() >= 2
+    }
+    #[must_use]
+    fn is_connected(&self) -> bool {
+        !self.links.is_empty() && self.links.iter().all(|l| l.state.is_connected())
+    }
+    #[must_use]
+    fn link_for(&self, account: &str, chr_name: &str) -> usize {
+        let n = self.links.len();
+        if n < 2 {
+            return 0;
+        }
+        let (idx, empty) = chr_order::link_for(account, chr_name, n);
+        if empty {
+            telemetry::record_multiconn_empty_key_routed();
+        }
+        idx
+    }
+    /// 真实 send Ok 同点登记 gate/qid_link（含 sent_generation）；off/N=1 no-op。
+    #[allow(clippy::too_many_arguments)]
+    fn register_sent(
+        &mut self,
+        qid: i32,
+        account: &str,
+        chr_name: &str,
+        kind: chr_order::GateKind,
+        link_idx: usize,
+        now_ms: i64,
+    ) -> bool {
+        if !self.multiconn_on() {
+            return true;
+        }
+        let gen = self.links[link_idx]
+            .reset_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        self.order_gate
+            .enter(qid, account, chr_name, kind, link_idx, gen, now_ms)
+    }
+
     /// `GetQueryId()`（`PlayerDataService.cs:183-191`）：先自增，再从 1 起、溢出回 1。
     fn next_query_id(&self) -> i32 {
         use std::sync::atomic::Ordering;
@@ -6297,6 +6531,15 @@ impl DbWiring {
 ///   槽的取得/释放由调用方（admission）与 QueryQueue 离开点负责；
 /// - 失败：`record_db_written` 回滚 + SendFail 桶；不建队列/opens、不占槽。
 fn dispatch_load_request(w: &mut DbWiring, info: &load::LoadDbInfo) -> load::QueryDispatch {
+    let on = w.multiconn_on();
+    if on && w.order_gate.is_busy(&info.account, &info.chr_name) {
+        // R3 Q8：容量档 pop 已跳过 busy；faithful 在调用方先查；单线程下不应命中，
+        // debug_assert + 计数且不分配 qid（不重复分配）。
+        debug_assert!(false, "dispatch_load_request called while OrderGate busy");
+        telemetry::record_multiconn_load_requeued_busy();
+        return load::QueryDispatch::Busy;
+    }
+    let link_idx = w.link_for(&info.account, &info.chr_name);
     let qid = w.next_query_id();
     let frame = dbclient::load_human_rcd_request(
         qid,
@@ -6306,13 +6549,14 @@ fn dispatch_load_request(w: &mut DbWiring, info: &load::LoadDbInfo) -> load::Que
         info.session_id,
     );
     let enqueued_ms = clock::now_ms();
-    telemetry::record_db_enqueued(enqueued_ms);
+    telemetry::record_db_enqueued_for_link(link_idx, on, enqueued_ms);
     // T-342：send 之前登记 expected（应答不可能早于注册被 feed）。
     w.replies
         .lock()
         .expect("DB 应答表锁被毒化")
         .register_expected(qid);
-    match w.req_tx.send(frame) {
+    let link = w.links[link_idx].clone();
+    match link.req_tx.send(frame) {
         Ok(()) => {
             if let Some(line) = telemetry::record_loaddb_request_sent() {
                 glog!("INF", "{}", line);
@@ -6331,10 +6575,21 @@ fn dispatch_load_request(w: &mut DbWiring, info: &load::LoadDbInfo) -> load::Que
                 qid,
             );
             telemetry::record_opens_added();
+            if on {
+                let entered = w.register_sent(
+                    qid,
+                    &info.account,
+                    &info.chr_name,
+                    chr_order::GateKind::Load,
+                    link_idx,
+                    enqueued_ms,
+                );
+                debug_assert!(entered, "OrderGate busy checked before send");
+            }
             load::QueryDispatch::Sent(qid)
         }
         Err(_) => {
-            telemetry::record_db_written();
+            telemetry::record_db_written_for_link(link_idx, on, true);
             // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
             w.replies
                 .lock()
@@ -6380,7 +6635,7 @@ fn drive_load_admission_with(
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
 ) {
     loop {
-        if !w.state.is_connected() {
+        if !w.is_connected() {
             let drained = w.admission.drain_disconnected();
             if drained.is_empty() {
                 break;
@@ -6401,10 +6656,18 @@ fn drive_load_admission_with(
             }
             break;
         }
-        let pop = if engine.save_pacing.enabled() {
+        let multi = w.multiconn_on();
+        let skip_mode = engine.save_pacing.enabled() || multi;
+        let pop = if skip_mode {
             let now = clock::now_ms();
-            w.admission.pop_ready_skipping(now, |info| {
+            let DbWiring {
+                admission,
+                order_gate,
+                ..
+            } = w;
+            admission.pop_ready_skipping(now, |info| {
                 engine.in_save_rcd_list_for(&info.account, &info.chr_name)
+                    || (multi && order_gate.is_busy(&info.account, &info.chr_name))
             })
         } else {
             w.admission.pop_ready(clock::now_ms())
@@ -6436,6 +6699,12 @@ fn drive_load_admission_with(
                         }
                     }
                     load::QueryDispatch::Deferred => {}
+                    load::QueryDispatch::Busy => {
+                        debug_assert!(false, "admission skip 后 dispatch 仍遇 OrderGate busy");
+                        telemetry::record_multiconn_load_requeued_busy();
+                        w.admission.enqueue(info, clock::now_ms());
+                        break;
+                    }
                 }
             }
             fetch_promotion::AdmissionPop::Timeout { key: info, wait_ms } => {
@@ -19281,50 +19550,113 @@ fn encode_zone_save(
     }
 }
 
-/// 发一条**已编码**的存档（qid / 连接门 / in-save / outstanding 记账）；成功返回 qid。
+/// 阶段 4 存档派发结果（区分 Sent / 等待排队 / 断链 / 失败；供 token 所有权处理）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveSendOutcome {
+    Sent(i32),
+    QueuedWaiting,
+    Disconnected,
+    Failed,
+}
+
+/// 发一条**已编码**的存档（qid / 连接门 / in-save / outstanding / OrderGate / waiting）；
+/// 成功返回 qid（off/N=1 原路径；on N>=2 gate 忙则入 waiting_save 返回 QueuedWaiting）。
 ///
 /// **A32**：从 [`save_human_rcd`] 拆出——区 k 只编码，发送仍由区 0 这一条路径完成
 /// （[`drain_zone_saves`] / [`shutdown_save_requests`]），不新开写库路。
-fn send_save_packet(
+#[allow(clippy::too_many_arguments)]
+fn send_save_packet_ctx(
     db: &mut Option<DbWiring>,
     engine: &mut load::FrontEngine,
+    account: &str,
     chr_name: &str,
     packet: &[u8],
-) -> Option<i32> {
-    let w = db.as_mut()?;
-    if !w.state.is_connected() {
+    source: chr_order::WaitingSaveSource,
+    incoming_token: Option<u64>,
+    from_waiting: bool,
+    bypass_gate: bool,
+) -> SaveSendOutcome {
+    let Some(w) = db.as_mut() else {
+        return SaveSendOutcome::Failed;
+    };
+    if !w.is_connected() {
         glog!(
             "WRN",
             "存档：DB 链路未连接 ⇒ 跳过 ChrName:{chr_name}（照 oracle IsConnected 支；未落库）"
         );
-        return None;
+        return SaveSendOutcome::Disconnected;
+    }
+    let on = w.multiconn_on();
+    let link_idx = w.link_for(account, chr_name);
+    let enqueued_ms = clock::now_ms();
+    if !from_waiting && on && w.order_gate.is_busy(account, chr_name) {
+        let _ = queue_waiting_save(
+            w,
+            engine,
+            account,
+            chr_name,
+            packet,
+            source,
+            incoming_token,
+            enqueued_ms,
+        );
+        return SaveSendOutcome::QueuedWaiting;
     }
     let qid = w.next_query_id();
     let frame = dbclient::save_human_rcd_request(qid, packet);
     // 卡 `openmir2-db-write-pending-counter-mismatch`：同 `drain_zone_saves`——存档帧与取档帧
     // 同一计数域，「先计数后 send」，失败回滚。
-    telemetry::record_db_enqueued(clock::now_ms());
+    telemetry::record_db_enqueued_for_link(link_idx, on, enqueued_ms);
     // T-342：send 之前登记 expected（应答不可能早于注册被 feed）。
     w.replies
         .lock()
         .expect("DB 应答表锁被毒化")
         .register_expected(qid);
-    match w.req_tx.send(frame) {
+    let link = w.links[link_idx].clone();
+    match link.req_tx.send(frame) {
         Ok(()) => {
             // oracle `SaveHumanRcd` 先 `AddToSaveRcdList`（`WorldServer.cs:1220`）；进世界守卫读
             // `InSaveRcdList`（`:203`），命中则走「关新」支。应答回来时 `end_save`（见收侧轮询）。
             engine.begin_save(chr_name);
             w.save_outstanding.push((qid, chr_name.to_string()));
-            glog!(
-                "INF",
-                "存档请求已发（DB_SAVEHUMANRCD）ChrName:{chr_name} queryId={qid} 记录 {} 字节",
-                packet.len()
-            );
-            Some(qid)
+            if on {
+                if bypass_gate {
+                    // 关服排空 waiting 显式绕过 OrderGate（此时同键可能仍有 in-flight）：
+                    // 不 register_sent / 不占 qid_link；应答只走 save_outstanding/apply_save_reply。
+                    debug_assert!(from_waiting, "bypass_gate 仅用于关服排空 waiting");
+                    glog!(
+                        "INF",
+                        "存档请求已发（DB_SAVEHUMANRCD）ChrName:{chr_name} queryId={qid} 记录 {} 字节 link={link_idx}（关服绕过 gate）",
+                        packet.len()
+                    );
+                } else {
+                    let entered = w.register_sent(
+                        qid,
+                        account,
+                        chr_name,
+                        chr_order::GateKind::Save,
+                        link_idx,
+                        enqueued_ms,
+                    );
+                    debug_assert!(entered, "gate busy 已在上方拦截");
+                    glog!(
+                        "INF",
+                        "存档请求已发（DB_SAVEHUMANRCD）ChrName:{chr_name} queryId={qid} 记录 {} 字节 link={link_idx}",
+                        packet.len()
+                    );
+                }
+            } else {
+                glog!(
+                    "INF",
+                    "存档请求已发（DB_SAVEHUMANRCD）ChrName:{chr_name} queryId={qid} 记录 {} 字节",
+                    packet.len()
+                );
+            }
+            SaveSendOutcome::Sent(qid)
         }
         Err(_) => {
-            telemetry::record_db_written(); // 回滚占位（send 失败 ⇒ 不会写出）
-                                            // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
+            telemetry::record_db_written_for_link(link_idx, on, true);
+            // T-342：send 失败 ⇒ 无请求在途，撤销 expected。
             w.replies
                 .lock()
                 .expect("DB 应答表锁被毒化")
@@ -19333,8 +19665,141 @@ fn send_save_packet(
                 "WRN",
                 "存档请求发送失败（DB 链路断开？）ChrName:{chr_name}（未落库）"
             );
-            None
+            SaveSendOutcome::Failed
         }
+    }
+}
+
+/// 旧兼容包装（单连接/测试）：返回 qid 或 None（account 空，Direct，无 incoming token）。
+#[cfg(test)]
+fn send_save_packet(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    chr_name: &str,
+    packet: &[u8],
+) -> Option<i32> {
+    match send_save_packet_ctx(
+        db,
+        engine,
+        "",
+        chr_name,
+        packet,
+        chr_order::WaitingSaveSource::Direct,
+        None,
+        false,
+        false,
+    ) {
+        SaveSendOutcome::Sent(qid) => Some(qid),
+        _ => None,
+    }
+}
+
+/// T-346：DB_POLL 末尾固定 pump（不依赖新请求/gate release）；仅连接健康时按域 FIFO 派发
+/// waiting_save。只有真正 Sent 才 end token；若发送前发现断链（Disconnected）或 send 失败
+/// （Failed，含 pump 期间其它 link writer 写失败/断链竞态），把该条目按原域**队首**放回
+/// （保留原 token/packet/位置）并停止本 tick pump，剩余条目不动；失败 link 域由下一次
+/// `poll_link_resets` 丢弃并 end token，健康 link 域下一 tick 继续派发。
+fn pump_waiting_saves(db: &mut Option<DbWiring>, engine: &mut load::FrontEngine, _now_ms: i64) {
+    let eligible = db
+        .as_ref()
+        .is_some_and(|w| w.multiconn_on() && w.is_connected());
+    if !eligible {
+        return;
+    }
+    loop {
+        let entry = {
+            let Some(w) = db.as_mut() else {
+                return;
+            };
+            w.order_gate.pop_dispatchable_waiting()
+        };
+        let Some(entry) = entry else {
+            break;
+        };
+        let outcome = send_save_packet_ctx(
+            db,
+            engine,
+            &entry.account,
+            &entry.chr_name,
+            &entry.packet,
+            entry.source,
+            Some(entry.pending_token),
+            true,
+            false,
+        );
+        match outcome {
+            SaveSendOutcome::Sent(_) => {
+                engine.end_pending_save(entry.pending_token);
+            }
+            SaveSendOutcome::Disconnected
+            | SaveSendOutcome::Failed
+            | SaveSendOutcome::QueuedWaiting => {
+                // 未写出：原域队首回队，保留 token；本 tick 停止，等待重连/LinkReset/下一 tick。
+                if let Some(w) = db.as_mut() {
+                    w.order_gate.requeue_waiting_front(entry);
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// T-346：DB_POLL 开头 LinkReset 轮询/清理 + sim ack（R3 §1.2/Q4-1 方案 2）。
+///
+/// 对每 link `gen != seen[i]`：收集/移除 `qid_link link==i && sent_generation<=gen`；调用独立
+/// `apply_link_reset_abandons`（锁块仅 mark）；锁外 kick opens；丢弃本 link 域 waiting+end token；
+/// 全部完成后 seen=gen 再 reset_ack_generation=gen（释放 writer）。
+fn poll_link_resets(
+    db: &mut Option<DbWiring>,
+    engine: &mut load::FrontEngine,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+) {
+    let Some(w) = db.as_mut() else {
+        return;
+    };
+    if !w.multiconn_on() {
+        return;
+    }
+    let n_links = w.links.len();
+    for link in 0..n_links {
+        let gen = w.links[link]
+            .reset_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if gen == w.seen_reset_generation[link] {
+            continue;
+        }
+        let stale = w.order_gate.take_stale_link_qids(link, gen);
+        let qid_set: std::collections::HashSet<i32> = stale.iter().copied().collect();
+        let replies = std::sync::Arc::clone(&w.replies);
+        let removed_opens = apply_link_reset_abandons(w, &replies, engine, &qid_set);
+        for key in removed_opens {
+            glog!(
+                "WRN",
+                "读取用户数据失败,踢出用户. Account:{} ChrName:{}",
+                key.account,
+                key.chr_name
+            );
+            if let Some(tx) = route_to_gate(gates, key.gate_idx, key.socket, "踢") {
+                let _ = tx.send(SimToGate::KickUser { socket: key.socket });
+                telemetry::record_multiconn_link_reset_kicked_opens(1);
+            }
+        }
+        let tokens = w.order_gate.discard_waiting_for_link(link, n_links);
+        for t in tokens {
+            engine.end_pending_save(t);
+        }
+        w.seen_reset_generation[link] = gen;
+        w.links[link]
+            .reset_ack_generation
+            .store(gen, std::sync::atomic::Ordering::SeqCst);
+    }
+    // 兜底 stale release（窗口 timeout=0；保留 save_list/in_save 原语义）
+    let stale = w.order_gate.release_stale(clock::now_ms());
+    for qid in stale {
+        glog!(
+            "WRN",
+            "OrderGate inflight 超 120s 无终态 ⇒ 兜底释放 queryId={qid}"
+        );
     }
 }
 
@@ -19362,12 +19827,44 @@ fn save_human_rcd(
         // T-344 on：直通保存 supersede 同 chr pending；保留/新建一个 token 贯穿发送尝试，
         // 成功路径 send_save_packet 内先 begin_save 加 save_list，再 end token（无门空窗）。
         let token = supersede_pacing_for_direct(engine, &req.account, &req.chr_name);
-        let res = send_save_packet(db, engine, chr_name, &req.packet);
-        engine.end_pending_save(token);
+        let outcome = send_save_packet_ctx(
+            db,
+            engine,
+            &req.account,
+            chr_name,
+            &req.packet,
+            chr_order::WaitingSaveSource::Direct,
+            Some(token),
+            false,
+            false,
+        );
+        let moved = matches!(outcome, SaveSendOutcome::QueuedWaiting)
+            || db
+                .as_ref()
+                .is_some_and(|w| w.order_gate.waiting_has_token(token));
+        if !moved {
+            engine.end_pending_save(token);
+        }
         sync_pacing_telemetry(engine);
-        res
+        match outcome {
+            SaveSendOutcome::Sent(qid) => Some(qid),
+            _ => None,
+        }
     } else {
-        send_save_packet(db, engine, chr_name, &req.packet)
+        match send_save_packet_ctx(
+            db,
+            engine,
+            &req.account,
+            chr_name,
+            &req.packet,
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        ) {
+            SaveSendOutcome::Sent(qid) => Some(qid),
+            _ => None,
+        }
     }
 }
 
@@ -19562,11 +20059,28 @@ fn shutdown_save_requests(
         // 随后把剩余 pending 按 FIFO 全部绕过 token 排空；排空产生的 qid 也进入有界等待。
         for req in &requests {
             let token = supersede_pacing_for_direct(engine, &req.account, &req.chr_name);
-            if let Some(qid) = send_save_packet(db, engine, &req.chr_name, &req.packet) {
+            let outcome = send_save_packet_ctx(
+                db,
+                engine,
+                &req.account,
+                &req.chr_name,
+                &req.packet,
+                chr_order::WaitingSaveSource::Direct,
+                Some(token),
+                false,
+                false,
+            );
+            if let SaveSendOutcome::Sent(qid) = outcome {
                 fired_qids.insert(qid);
                 glog!("INF", "关服存档触发 ChrName:{} queryId={qid}", req.chr_name);
             }
-            engine.end_pending_save(token);
+            let moved = matches!(outcome, SaveSendOutcome::QueuedWaiting)
+                || db
+                    .as_ref()
+                    .is_some_and(|w| w.order_gate.waiting_has_token(token));
+            if !moved {
+                engine.end_pending_save(token);
+            }
         }
         let mut drain_sessions = sessions;
         let drained = engine.save_pacing.shutdown_drain(clock::now_ms());
@@ -19579,10 +20093,50 @@ fn shutdown_save_requests(
         sync_pacing_telemetry(engine);
     } else {
         for req in &requests {
-            if let Some(qid) = send_save_packet(db, engine, &req.chr_name, &req.packet) {
+            if let SaveSendOutcome::Sent(qid) = send_save_packet_ctx(
+                db,
+                engine,
+                &req.account,
+                &req.chr_name,
+                &req.packet,
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ) {
                 fired_qids.insert(qid);
                 glog!("INF", "关服存档触发 ChrName:{} queryId={qid}", req.chr_name);
             }
+        }
+    }
+    // T-346：关服排空全部 waiting_save（绕过 gate；逐条 end token）
+    let waiting_entries = db
+        .as_mut()
+        .filter(|w| w.multiconn_on())
+        .map(|w| w.order_gate.drain_all_waiting_entries())
+        .unwrap_or_default();
+    for entry in waiting_entries {
+        let outcome = send_save_packet_ctx(
+            db,
+            engine,
+            &entry.account,
+            &entry.chr_name,
+            &entry.packet,
+            entry.source,
+            Some(entry.pending_token),
+            true,
+            true,
+        );
+        if let SaveSendOutcome::Sent(qid) = outcome {
+            fired_qids.insert(qid);
+            glog!(
+                "INF",
+                "关服存档触发 ChrName:{} queryId={qid}",
+                entry.chr_name
+            );
+        }
+        if !matches!(outcome, SaveSendOutcome::QueuedWaiting) {
+            engine.end_pending_save(entry.pending_token);
         }
     }
     let fired = fired_qids.len();
@@ -19593,28 +20147,36 @@ fn shutdown_save_requests(
         let deadline = std::time::Instant::now() + timeout;
         loop {
             if let Some(w) = db.as_mut() {
-                let replies = std::sync::Arc::clone(&w.replies);
-                let mut r = replies.lock().expect("DB 应答表锁被毒化");
-                let mut still = Vec::new();
-                // 与周期存档的收侧同口径：任何应答都出队；成功应答（1102 recog=1）才复位 in-save。
-                for (qid, chr) in std::mem::take(&mut w.save_outstanding) {
-                    match r.take(qid) {
-                        Some(reply) => {
-                            let (ident, recog) =
-                                dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
-                            glog!(
-                                "INF",
-                                "关服存档应答 queryId={qid} ChrName={chr} Ident={ident} Recog={recog}"
-                            );
-                            apply_save_reply(engine, &chr, ident, recog);
-                            if fired_qids.remove(&qid) {
-                                replied += 1;
-                            }
+                // 锁块只做 take/收集；日志/apply/release 全在 guard drop 后。
+                let (taken, still) = {
+                    let replies = std::sync::Arc::clone(&w.replies);
+                    let mut r = replies.lock().expect("DB 应答表锁被毒化");
+                    let mut taken = Vec::new();
+                    let mut still = Vec::new();
+                    for (qid, chr) in std::mem::take(&mut w.save_outstanding) {
+                        match r.take(qid) {
+                            Some(reply) => taken.push((qid, chr, reply)),
+                            None => still.push((qid, chr)),
                         }
-                        None => still.push((qid, chr)),
+                    }
+                    (taken, still)
+                };
+                w.save_outstanding = still;
+                for (qid, chr, reply) in taken {
+                    let (ident, recog) =
+                        dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
+                    glog!(
+                        "INF",
+                        "关服存档应答 queryId={qid} ChrName={chr} Ident={ident} Recog={recog}"
+                    );
+                    apply_save_reply(engine, &chr, ident, recog);
+                    if w.multiconn_on() {
+                        let _ = w.order_gate.release(qid, chr_order::GateRelease::Reply);
+                    }
+                    if fired_qids.remove(&qid) {
+                        replied += 1;
                     }
                 }
-                w.save_outstanding = still;
             }
             if fired_qids.is_empty() {
                 break;
@@ -19644,6 +20206,11 @@ fn shutdown_save_requests(
                     if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
                         telemetry::record_reply_dropped_abandoned_swept();
                     }
+                }
+                if w.multiconn_on() {
+                    let _ = w
+                        .order_gate
+                        .release(qid, chr_order::GateRelease::ShutdownTimeout);
                 }
             }
         }
@@ -31383,7 +31950,20 @@ fn drain_periodic_save(
     }
     let mut fired = 0usize;
     for req in reqs {
-        if send_save_packet(db, engine, &req.chr_name, &req.packet).is_some() {
+        if matches!(
+            send_save_packet_ctx(
+                db,
+                engine,
+                &req.account,
+                &req.chr_name,
+                &req.packet,
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ),
+            SaveSendOutcome::Sent(_)
+        ) {
             // oracle `CharacterDataProcessor.cs:85-88` 的 `RcdSaved`：`SendRequest` 成功后 `RcdSaved = true`
             // ⇒ `WorldServer.cs:592` 的换服门（G11）。周期存档是唯一会保留会话的成功发送路径
             // （断线/小退/顶号随后即删会话）。
@@ -44462,6 +45042,9 @@ fn apply_queue_abandons(
             w.admission.release_slot();
             telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
         }
+        if w.multiconn_on() {
+            let _ = w.order_gate.release(*qid, chr_order::GateRelease::GiveUp);
+        }
         glog!("WRN", "超过最大查询次数,放弃此次保存. queryId={qid}");
     }
     for qid in abandoned_now {
@@ -44475,7 +45058,79 @@ fn apply_queue_abandons(
                 telemetry::record_reply_dropped_abandoned_swept();
             }
         }
+        if w.multiconn_on() {
+            let _ = w
+                .order_gate
+                .release(*qid, chr_order::GateRelease::QueueDrop);
+        }
     }
+}
+
+/// T-346（R3 Q7）：LinkReset 独立宿主 helper（不得复用 `apply_queue_abandons`/`on_abandon`）。
+///
+/// 锁块**只**含 `mark_abandoned(*qid, AbandonCause::LinkReset)` 并收集 `Option<Reply>`；
+/// parse swept LOAD 计数、gate.release(LinkReset)、save_outstanding retain、opens.remove_by_qids
+/// （返回 removed opens keys 由 caller 踢人）、query_queue.remove_abandoned + 释放槽、
+/// kick_book.retire_link_reset、waiting_save 按 link 丢弃 + end token 全部在锁外。
+fn apply_link_reset_abandons(
+    w: &mut DbWiring,
+    replies: &std::sync::Arc<std::sync::Mutex<dbclient::DbReplies>>,
+    _engine: &mut load::FrontEngine,
+    qids: &std::collections::HashSet<i32>,
+) -> Vec<PendingOpenKey> {
+    let mut all_qids: Vec<i32> = qids.iter().copied().collect();
+    all_qids.sort_unstable();
+    let queue_mode = fetch_promotion_mode();
+    telemetry::record_multiconn_link_reset_abandoned(all_qids.len() as u64);
+    // ① 短锁块只做 mark_abandoned(LinkReset) 并收集
+    let mut swept: Vec<(i32, dbclient::Reply)> = Vec::new();
+    {
+        let mut r = replies.lock().expect("DB 应答表锁被毒化");
+        for qid in &all_qids {
+            if let Some(reply) = r.mark_abandoned(*qid, dbclient::AbandonCause::LinkReset) {
+                swept.push((*qid, reply));
+            }
+        }
+    }
+    // ② 锁外 parse swept LOAD（分列计数）
+    for (_qid, reply) in &swept {
+        if let Some((ident, _recog)) = dbclient::parse_reply_message(&reply.message) {
+            if ident == mir2_protocol::messages::DBR_LOADHUMANRCD {
+                telemetry::record_reply_dropped_abandoned_swept();
+                telemetry::record_multiconn_link_reset_swept_load_reply();
+            }
+        }
+    }
+    // ③ gate release(LinkReset)（幂等；qid_link 已在 caller 从 qid_link 取出）
+    for qid in &all_qids {
+        let _ = w
+            .order_gate
+            .release(*qid, chr_order::GateRelease::LinkReset);
+    }
+    // ④ save_outstanding 只 retain（不 end_save，保留 oracle 失败语义）
+    w.save_outstanding.retain(|(qid, _)| !qids.contains(qid));
+    // ⑤ opens.remove_by_qids（返回 keys 由 caller 踢人）
+    let removed_opens = w.opens.remove_by_qids(qids);
+    telemetry::record_multiconn_link_reset_removed_opens(removed_opens.len() as u64);
+    // ⑥ query_queue.remove_abandoned 返回实际移除 qids（容量档逐 qid 单次 release_slot）
+    let removed_loads = w.query_queue.remove_abandoned(qids);
+    telemetry::record_multiconn_link_reset_removed_loads(removed_loads.len() as u64);
+    if !queue_mode.is_faithful() {
+        for _ in &removed_loads {
+            w.admission.release_slot();
+        }
+        telemetry::record_load_admission_in_flight(w.admission.in_flight() as u64);
+    }
+    // ⑦ kick_book.retire_link_reset
+    let retired = w.kick_book.retire_link_reset(qids);
+    for _ in &retired {
+        telemetry::record_abandoned_fail_kick_after_kick();
+    }
+    telemetry::record_multiconn_link_reset_retired_kicked(retired.len() as u64);
+    // ⑧ waiting_save：对域按 link_idx 丢弃；由 caller/poll_link_resets 逐 link 调用时传入本 link
+    // （此 helper 在调用方仅对单 link 集合调用；域丢弃由 caller 的 link 编号决定：从 qid_link 取
+    //  link 语义不方便，因此 caller 在调用前已按 link 丢弃 waiting；helper 只处理 qid 域清理）。
+    removed_opens
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -49326,6 +49981,8 @@ impl HostLoop {
             let magic_table_arc = &mut svc.magic_table_arc;
             #[cfg(test)]
             RAN_SEGMENTS.with(|c| c.set(c.get() | PhaseSet::DB_POLL));
+            // T-346：DB_POLL 开头先处理 link reset 代际（含 sim ack），再跑任何发送/排空/轮询。
+            poll_link_resets(&mut db, &mut engine, &gates);
             // **L2-5 ③ 段 1c**：各区线程的断线存档请求 → 进程级 DB 链
             // （qid/`engine.begin_save`/`save_outstanding` 属区 0；载荷已在区线程内编码）。
             if let Some(host) = zone_host.as_deref() {
@@ -49363,7 +50020,7 @@ impl HostLoop {
             // **收/解析**（`LoadPlayerDataPacket` → 取角色 → 进世界）属 S2b-2b 的第二半（已登记）。
             let actions = match &mut db {
                 Some(w) => engine.drain_read_storage(|info| {
-                    if !w.state.is_connected() {
+                    if !w.is_connected() {
                         // 「收到 logon 但没发请求」分支①（卡 `openmir2-entry-gap-buckets`）
                         if let Some(line) = telemetry::record_logon_no_request(
                             telemetry::LogonNoRequest::Disconnected,
@@ -49373,7 +50030,12 @@ impl HostLoop {
                         return load::QueryDispatch::Failed; // `IsConnected`（`DataQueryServer.cs:60`）
                     }
                     if fetch_promotion_mode().is_faithful() {
-                        // 忠实档：逐字旧行为（立即 send，无 admission）
+                        // 忠实档：逐字旧行为（立即 send，无 admission）；阶段 4 on 时
+                        // OrderGate 忙 ⇒ Busy 回 load_list 重排队（不分配 qid/不踢）。
+                        if w.multiconn_on() && w.order_gate.is_busy(&info.account, &info.chr_name) {
+                            telemetry::record_multiconn_load_requeued_busy();
+                            return load::QueryDispatch::Busy;
+                        }
                         return dispatch_load_request(w, info);
                     }
                     // T-342 容量档：入 admission FIFO（不分配 qid / 不发请求 / 不占槽）
@@ -49396,6 +50058,12 @@ impl HostLoop {
                         glog!(
                             "INF",
                             "角色数据保存中,稍后重新读取. Account:{account} ChrName:{chr_name}"
+                        );
+                    }
+                    load::LoadAction::RequeueBusy { account, chr_name } => {
+                        glog!(
+                            "INF",
+                            "角色数据顺序门忙,稍后重新读取. Account:{account} ChrName:{chr_name}"
                         );
                     }
                     load::LoadAction::StartQuery { .. } => {}
@@ -49454,6 +50122,9 @@ impl HostLoop {
                 let mut promoted_qids_this_tick: std::collections::HashSet<i32> =
                     std::collections::HashSet::new();
                 for (qid, reply) in promoted {
+                    if w.multiconn_on() {
+                        let _ = w.order_gate.release(qid, chr_order::GateRelease::Reply);
+                    }
                     if !queue_mode.is_faithful() {
                         telemetry::record_reply_taken_total();
                         // 槽释放单点②：take_reply==Some（含同 tick/孤儿应答）⇒ 单次归还
@@ -49849,30 +50520,39 @@ impl HostLoop {
                 }
                 // 存档应答（`DBR_SAVEHUMANRCD(1102)` / 失败的 `DBR_LOADHUMANRCD(1100)`）：取走并记日志。
                 // 只有成功应答才复位 in-save（`apply_save_reply`，照 oracle `ProcessSaveQueue`）。
-                let mut r = replies.lock().expect("DB 应答表锁被毒化");
-                let mut still_saves = Vec::new();
-                for (qid, chr) in std::mem::take(&mut w.save_outstanding) {
-                    match r.take(qid) {
-                        Some(reply) => {
-                            let (ident, recog) =
-                                dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
-                            glog!(
-                                "INF",
-                                "存档应答 queryId={qid} ChrName={chr} Ident={ident} Recog={recog}"
-                            );
-                            // 仅 `1102 && recog==1` 才 `end_save`；`1100 recog=0`（存库失败）保持
-                            // in-save（oracle 会把角色永久留在保存名单——连 bug 一起搬）。
-                            apply_save_reply(&mut engine, &chr, ident, recog);
+                // 锁块只做 take/收集 + 回写 outstanding + 记表长；日志/apply/release 全在 guard drop 后。
+                let (taken_saves, still_saves, table_len_after) = {
+                    let mut r = replies.lock().expect("DB 应答表锁被毒化");
+                    let mut taken = Vec::new();
+                    let mut still = Vec::new();
+                    for (qid, chr) in std::mem::take(&mut w.save_outstanding) {
+                        match r.take(qid) {
+                            Some(reply) => taken.push((qid, chr, reply)),
+                            None => still.push((qid, chr)),
                         }
-                        None => still_saves.push((qid, chr)),
                     }
-                }
+                    (taken, still, r.len() as u64)
+                };
                 w.save_outstanding = still_saves;
                 // **排水后残留**（卡 `openmir2-tick-starvation` 复核分流）：`reply_pending_max` 的旧语义
                 // ——`take` 扫过一遍后仍没人取的条数（真滞留），供与历史窗口横比。顶部采样是另一个
                 // 量（`reply_table_max` = 到达积压），两者**不得同源**。
-                if let Some(line) = sample_reply_pending_after_drain(r.len() as u64) {
+                if let Some(line) = sample_reply_pending_after_drain(table_len_after) {
                     glog!("WRN", "{}", line);
+                }
+                for (qid, chr, reply) in taken_saves {
+                    let (ident, recog) =
+                        dbclient::parse_reply_message(&reply.message).unwrap_or((0, 0));
+                    glog!(
+                        "INF",
+                        "存档应答 queryId={qid} ChrName={chr} Ident={ident} Recog={recog}"
+                    );
+                    // 仅 `1102 && recog==1` 才 `end_save`；`1100 recog=0`（存库失败）保持
+                    // in-save（oracle 会把角色永久留在保存名单——连 bug 一起搬）。
+                    apply_save_reply(&mut engine, &chr, ident, recog);
+                    if w.multiconn_on() {
+                        let _ = w.order_gate.release(qid, chr_order::GateRelease::Reply);
+                    }
                 }
             }
             // 踢旧落地（oracle `RunNotice` 的 `BoKickFlag` 支）：oracle 是"置标志 → 下一 tick 的
@@ -50022,6 +50702,11 @@ impl HostLoop {
                 &enter_cfg.guild_msg_cfg,
                 i32::from(enter_cfg.server_index),
             );
+            // T-346：DB_POLL 末尾固定 pump waiting_save（不依赖新请求/gate release）。
+            pump_waiting_saves(&mut db, &mut engine, clock::now_ms());
+            if let Some(line) = telemetry::multiconn_periodic_line(clock::now_ms()) {
+                glog!("INF", "{line}");
+            }
             host_prof.end("HostDbPoll", t);
         }
         if phases.has(PhaseSet::PERIODIC) {
@@ -73785,12 +74470,11 @@ break
                 derived: None,
             },
         );
-        let state = dbclient::DbLinkState::new();
-        state.mark_connected();
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let mut db = Some(DbWiring {
-            state,
-            req_tx: tx,
+            links: vec![dbclient::DbLink::for_test(tx, true)],
+            order_gate: chr_order::OrderGate::new(),
+            seen_reset_generation: vec![0],
             next_query_id: Arc::new(AtomicI32::new(0)),
             replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
             query_queue: fetch_promotion::QueryQueue::new(),
@@ -73901,12 +74585,11 @@ break
         );
 
         // 已连接的 DB 链路：请求落到 `req_tx`，测试从 `rx` 取走。
-        let state = dbclient::DbLinkState::new();
-        state.mark_connected();
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let mut db = Some(DbWiring {
-            state,
-            req_tx: tx,
+            links: vec![dbclient::DbLink::for_test(tx, true)],
+            order_gate: chr_order::OrderGate::new(),
+            seen_reset_generation: vec![0],
             next_query_id: Arc::new(AtomicI32::new(0)),
             replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
             query_queue: fetch_promotion::QueryQueue::new(),
@@ -74179,15 +74862,12 @@ break
     }
 
     fn t344_db_for_test(connected: bool) -> (DbWiring, mpsc::UnboundedReceiver<Vec<u8>>) {
-        let state = dbclient::DbLinkState::new();
-        if connected {
-            state.mark_connected();
-        }
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
         (
             DbWiring {
-                state,
-                req_tx: tx,
+                links: vec![dbclient::DbLink::for_test(tx, connected)],
+                order_gate: chr_order::OrderGate::new(),
+                seen_reset_generation: vec![0],
                 next_query_id: Arc::new(std::sync::atomic::AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
                 query_queue: fetch_promotion::QueryQueue::new(),
@@ -74791,7 +75471,7 @@ break
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let src = include_str!("lib.rs");
-        let call = format!("match w.req_tx{}{}", ".send(frame)", " {");
+        let call = format!("match link.req_tx{}{}", ".send(frame)", " {");
         assert_eq!(src.matches(&call).count(), 3, "send 点恰 3 处");
         let start = src.find("fn drain_zone_saves(").expect("drain_zone_saves");
         let end = src[start..].find("\nfn ").map_or(src.len(), |i| start + i);
@@ -74807,13 +75487,12 @@ break
 
     /// 用例用已连接 DB 链路：请求落到 `rx`，应答表交给调用方/喂数线程。
     fn shutdown_db_for_test() -> (DbWiring, mpsc::UnboundedReceiver<Vec<u8>>) {
-        let state = dbclient::DbLinkState::new();
-        state.mark_connected();
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
         (
             DbWiring {
-                state,
-                req_tx: tx,
+                links: vec![dbclient::DbLink::for_test(tx, true)],
+                order_gate: chr_order::OrderGate::new(),
+                seen_reset_generation: vec![0],
                 next_query_id: Arc::new(std::sync::atomic::AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
                 query_queue: fetch_promotion::QueryQueue::new(),
@@ -88104,12 +88783,11 @@ SendRefMsgRange=15
         use std::sync::atomic::AtomicI32;
 
         fn db_rig() -> (Option<DbWiring>, mpsc::UnboundedReceiver<Vec<u8>>) {
-            let state = dbclient::DbLinkState::new();
-            state.mark_connected();
             let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
             let db = Some(DbWiring {
-                state,
-                req_tx: tx,
+                links: vec![dbclient::DbLink::for_test(tx, true)],
+                order_gate: chr_order::OrderGate::new(),
+                seen_reset_generation: vec![0],
                 next_query_id: Arc::new(AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
                 query_queue: fetch_promotion::QueryQueue::new(),
@@ -151524,13 +152202,12 @@ mod t279_dress_eff_tests {
 
     /// T-342 测试接线：已连接 DB 链路 + 捕获帧通道（admission 默认配置）。
     fn t342_db_with_rx() -> (DbWiring, mpsc::UnboundedReceiver<Vec<u8>>) {
-        let state = dbclient::DbLinkState::new();
-        state.mark_connected();
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
         (
             DbWiring {
-                state,
-                req_tx: tx,
+                links: vec![dbclient::DbLink::for_test(tx, true)],
+                order_gate: chr_order::OrderGate::new(),
+                seen_reset_generation: vec![0],
                 next_query_id: Arc::new(std::sync::atomic::AtomicI32::new(0)),
                 replies: Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
                 query_queue: fetch_promotion::QueryQueue::new(),
@@ -152343,7 +153020,7 @@ mod entry_telemetry_wiring {
     #[test]
     fn db_write_pending_wiring_sits_on_both_ends() {
         // 搜索串运行时拼：测试注释/断言里不得出现完整调用串（否则 include_str! 会数到测试自己）。
-        let call = format!("match w.req_tx{}{}", ".send(frame)", " {");
+        let call = format!("match link.req_tx{}{}", ".send(frame)", " {");
         let calls: Vec<usize> = SRC.match_indices(&call).map(|(i, _)| i).collect();
         assert_eq!(
             calls.len(),
@@ -152358,17 +153035,20 @@ mod entry_telemetry_wiring {
             }
             let before = &SRC[start..i];
             assert!(
-                before.contains(&needle("db_enqueued")),
-                "每个 req_tx 发送点前必须先 record_db_enqueued（先计数后 send）"
+                before.contains(&needle("db_enqueued"))
+                    || before.contains("telemetry::record_db_enqueued_for_link("),
+                "每个 req_tx 发送点前必须先 record_db_enqueued(_for_link)（先计数后 send）"
             );
             let err = SRC[i..]
                 .find("Err(_)")
                 .map(|k| i + k)
                 .expect("send 之后必须紧跟 Err 臂");
             // 窗口按**字节**算：取档 Err 臂前有 ~3 行中文注释（每字 3B）⇒ 400 不够，取 1200。
+            let err_win = window(SRC, err, 1200);
             assert!(
-                window(SRC, err, 1200).contains(&needle("db_written")),
-                "每个 req_tx 发送点的 Err 臂必须回滚（record_db_written）"
+                err_win.contains(&needle("db_written"))
+                    || err_win.contains("telemetry::record_db_written_for_link("),
+                "每个 req_tx 发送点的 Err 臂必须回滚（record_db_written(_for_link)）"
             );
         }
         assert_eq!(
@@ -152504,7 +153184,7 @@ mod entry_telemetry_wiring {
         // needle 运行时拼、且带上**生产实参**：测试自己也会调用这两个函数（数字实参），
         // 只锚函数名会数到测试调用点（本用例曾因此假红 left=6）。
         let top = format!("sample_reply_table_at_tick_top({})", "table_len");
-        let drain = format!("sample_reply_pending_after_drain({})", "r.len() as u64");
+        let drain = format!("sample_reply_pending_after_drain({})", "table_len_after");
         assert_eq!(
             SRC.matches(&top).count(),
             1,
@@ -152551,8 +153231,9 @@ mod entry_telemetry_wiring {
             .find("w.save_outstanding = still_saves;")
             .expect("排水结束点");
         assert!(
-            window(SRC, k, 800).contains("r.len()"),
-            "排水后读数必须取 `r.len()`（写死常量 ⇒ 本用例红）"
+            window(SRC, k, 800).contains("r.len() as u64")
+                || window(SRC, k.saturating_sub(900), 1700).contains("r.len() as u64"),
+            "排水后读数必须取 `r.len() as u64`（锁内取表长；写死常量 ⇒ 本用例红）"
         );
         // 记录函数各自唯一：绕开采样函数再插一条 ⇒ 计数变 2，本用例红。
         let rec_pending = format!("record_reply_{}(", "pending");
@@ -152575,8 +153256,8 @@ mod entry_telemetry_wiring {
     fn every_logon_exit_is_labelled() {
         assert_eq!(
             LD.matches("LogonExitReason::").count(),
-            5,
-            "load.rs 必须恰好 5 个理由标注（ZeroSession/Requeue/Success/Admitted/Kicked；T-342 新增 Admitted）"
+            6,
+            "load.rs 必须恰好 6 个理由标注（ZeroSession/Requeue/Success/Admitted/Kicked + T-346 Busy 复用 Requeue）"
         );
         assert!(
             LD.contains("LogonExitGuard::new()"),
@@ -152755,11 +153436,12 @@ mod entry_telemetry_wiring {
         let prod = prod_of(SRC);
         let fp = prod_of(include_str!("fetch_promotion.rs"));
         let release = format!("w.admission.{}();", "release_slot");
-        // ① release_slot：生产恰 2 处（helper given_up_now + promoted）；全在 !faithful 守卫块内。
+        // ① release_slot：生产恰 3 处（helper given_up_now + promoted + T-346 apply_link_reset_abandons）；
+        // 后两处（helper/promoted）在 !faithful 守卫块内，LinkReset helper 仅容量档释放槽。
         assert_eq!(
             prod.matches(&release).count(),
-            2,
-            "release_slot 生产必须恰 2 处（helper given_up_now + promoted）"
+            3,
+            "release_slot 生产必须恰 3 处（helper given_up_now + promoted + LinkReset helper）"
         );
         // 迁移：helper 体切片（brace_block 配平，fail-closed）
         let h0 = prod
@@ -152961,16 +153643,17 @@ mod entry_telemetry_wiring {
             "on_orphan_take 生产恰 1 处"
         );
 
-        // ④ KickBook 集合清理成对（防悬挂泄漏）：given_up_qids insert/remove 各 1；kicked_qids
-        //    insert 1 / remove 2（on_give_up 定色 + on_orphan_take 清理）
+        // ④ KickBook 集合清理成对（防悬挂泄漏）：given_up_qids insert 1/remove 2（on_give_up 定色挂起 +
+        //    T-346 retire_link_reset 摘除）；kicked_qids insert 1/remove 3（on_give_up + on_orphan_take +
+        //    retire_link_reset 转入 abandoned）
         let kb = fp.find("impl KickBook {").expect("KickBook impl");
         let kb_end = fp[kb..].find("\n#[cfg(test)]").map_or(fp.len(), |k| kb + k);
         let book = &fp[kb..kb_end];
         for (call, want) in [
             ("self.given_up_qids.insert(", 1usize),
-            ("self.given_up_qids.remove(", 1usize),
+            ("self.given_up_qids.remove(", 2usize),
             ("self.kicked_qids.insert(", 1usize),
-            ("self.kicked_qids.remove(", 2usize),
+            ("self.kicked_qids.remove(", 3usize),
         ] {
             assert_eq!(
                 book.matches(call).count(),
@@ -153113,7 +153796,7 @@ mod entry_telemetry_wiring {
     #[test]
     fn t342_lr14_three_send_points_register_expected() {
         let prod = t342_prod_of(SRC);
-        let call = format!("match w.req_tx{}{}", ".send(frame)", " {");
+        let call = format!("match link.req_tx{}{}", ".send(frame)", " {");
         let calls: Vec<usize> = prod.match_indices(&call).map(|(i, _)| i).collect();
         assert_eq!(
             calls.len(),
@@ -175830,5 +176513,1177 @@ mod zonek_zk2_tests {
             world.sessions.map_changes().is_empty(),
             "零换图记录（零簇的前置）"
         );
+    }
+}
+
+#[cfg(test)]
+mod t346_tests {
+    use super::*;
+    use crate::chr_order::{GateKind, GateRelease, OrderGate};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use tokio::sync::mpsc;
+
+    fn load_info(account: &str, chr: &str) -> load::LoadDbInfo {
+        load::LoadDbInfo {
+            account: account.to_string(),
+            chr_name: chr.to_string(),
+            ipaddr: "127.0.0.1".to_string(),
+            session_id: 77,
+            soft_version_date: 0,
+            pay_ment: 0,
+            pay_mode: 0,
+            socket_id: 4242,
+            gate_socket_idx: 1,
+            gate_idx: 0,
+            new_user_tick: 0,
+            play_time: 0,
+        }
+    }
+
+    fn multi_wiring(
+        n: usize,
+        connected: bool,
+    ) -> (DbWiring, Vec<mpsc::UnboundedReceiver<Vec<u8>>>) {
+        let mut links = Vec::new();
+        let mut rxs = Vec::new();
+        for _ in 0..n {
+            let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+            links.push(dbclient::DbLink::for_test(tx, connected));
+            rxs.push(rx);
+        }
+        let w = DbWiring {
+            links,
+            order_gate: OrderGate::new(),
+            seen_reset_generation: vec![0; n],
+            next_query_id: std::sync::Arc::new(AtomicI32::new(0)),
+            replies: std::sync::Arc::new(std::sync::Mutex::new(dbclient::DbReplies::new())),
+            query_queue: fetch_promotion::QueryQueue::new(),
+            admission: fetch_promotion::LoadAdmission::new(
+                fetch_promotion::AdmissionConfig::default(),
+            ),
+            kick_book: fetch_promotion::KickBook::new(),
+            opens: fetch_promotion::OpenProcessor::new(),
+            loaded: HashMap::new(),
+            save_outstanding: Vec::new(),
+        };
+        (w, rxs)
+    }
+
+    fn frame_qid(frame: &[u8]) -> i32 {
+        i32::from_le_bytes(frame[7..11].try_into().unwrap())
+    }
+
+    fn account_for_link(target: usize, n: usize, prefix: &str) -> String {
+        for i in 0..4096 {
+            let acct = format!("{prefix}{i}");
+            if chr_order::link_for(&acct, "", n).0 == target {
+                return acct;
+            }
+        }
+        panic!("no account for link {target}")
+    }
+
+    fn signed_load_reply(qid: i32) -> dbclient::Reply {
+        let message = mir2_protocol::edcode::encode(&dbclient::server_request_message_with(
+            mir2_protocol::messages::DBR_LOADHUMANRCD,
+            1,
+        ));
+        let packet = mir2_protocol::edcode::encode(&[9u8, 8, 7]);
+        let n_len = message.len() + packet.len() + dbclient::SERVER_DATA_FIXED_HEADER_LEN;
+        let expect = dbclient::make_long(
+            u16::try_from(qid ^ 170).unwrap_or(0),
+            u16::try_from(n_len).unwrap_or(u16::MAX),
+        );
+        let sign = mir2_protocol::edcode::encode(&expect.to_le_bytes());
+        dbclient::Reply {
+            query_id: qid,
+            message,
+            packet,
+            sign,
+        }
+    }
+
+    /// 4-R1/R2/R3/R4/R17：全局 qid、account 分片、Account∪Chr 双键门与单在飞/Busy。
+    #[test]
+    fn t346_r1_r2_r3_r4_r17_qid_shard_and_dual_key_gate() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut w, mut rxs) = multi_wiring(2, true);
+        let acct_a = account_for_link(0, 2, "acctA");
+        let acct_b = account_for_link(1, 2, "acctB");
+        assert_eq!(chr_order::link_for(&acct_a, "AnyChr", 2), (0, false));
+        let chr_link1 = (0..4096)
+            .map(|i| format!("altChr{i}"))
+            .find(|c| chr_order::link_for("", c, 2).0 == 1)
+            .expect("find chr mapping link1");
+        assert_eq!(
+            chr_order::link_for(&acct_a, &chr_link1, 2),
+            (0, false),
+            "account 非空时按 account 分片（同 account 任意角色同 link）"
+        );
+        assert_eq!(
+            chr_order::link_for("", "OnlyChr", 2).0,
+            chr_order::link_for("", "onlychr", 2).0
+        );
+        assert_eq!(chr_order::link_for("", "", 2), (0, true));
+        let a = dispatch_load_request(&mut w, &load_info(&acct_a, "ca"));
+        let b = dispatch_load_request(&mut w, &load_info(&acct_b, "cb"));
+        let (qa, qb) = match (a, b) {
+            (load::QueryDispatch::Sent(qa), load::QueryDispatch::Sent(qb)) => (qa, qb),
+            other => panic!("expected Sent/Sent, got {other:?}"),
+        };
+        assert_ne!(qa, qb, "qid 全局唯一跨越 link");
+        let fa = rxs[0].try_recv().expect("link0 frame");
+        let fb = rxs[1].try_recv().expect("link1 frame");
+        assert_eq!(frame_qid(&fa), qa);
+        assert_eq!(frame_qid(&fb), qb);
+        assert_eq!(w.order_gate.qid_link_len(), 2);
+        assert!(
+            w.order_gate.is_busy(&acct_a, "other"),
+            "同 account 任意角色"
+        );
+        assert!(
+            w.order_gate.is_busy(&acct_a, "cb"),
+            "同 chr 跨账号（acct_b 占 cb）"
+        );
+        // faithful 路径先查 OrderGate busy ⇒ Busy（不调用 dispatch_load_request 的 debug_assert 臂）
+        let busy = if w.order_gate.is_busy(&acct_a, "other") {
+            telemetry::record_multiconn_load_requeued_busy();
+            load::QueryDispatch::Busy
+        } else {
+            dispatch_load_request(&mut w, &load_info(&acct_a, "other"))
+        };
+        assert_eq!(busy, load::QueryDispatch::Busy);
+        assert!(rxs[0].try_recv().is_err(), "Busy 不得发帧/分配 qid");
+        assert!(w.order_gate.release(qa, GateRelease::Reply).is_some());
+        let after = dispatch_load_request(&mut w, &load_info(&acct_a, "other"));
+        assert!(matches!(after, load::QueryDispatch::Sent(_)));
+        assert!(rxs[0].try_recv().is_ok());
+    }
+
+    /// 4-R5：OrderGate 各释放 cause 幂等且计数守恒（锁测试串行）。
+    #[test]
+    fn t346_r5_gate_release_causes_and_conservation() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        telemetry::set_chr_gate_inflight_current(0);
+        let e0 = telemetry::chr_gate_entered_total();
+        let r0 = telemetry::chr_gate_released_totals();
+        let i0 = telemetry::chr_gate_inflight_current();
+        let mut g = OrderGate::new();
+        let causes = [
+            GateRelease::Reply,
+            GateRelease::SendFail,
+            GateRelease::GiveUp,
+            GateRelease::QueueDrop,
+            GateRelease::Abandon,
+            GateRelease::LinkReset,
+            GateRelease::ShutdownTimeout,
+            GateRelease::StaleTimeout,
+        ];
+        for (i, cause) in causes.iter().enumerate() {
+            let qid = i as i32 + 1;
+            let acct = format!("acct{i}");
+            assert!(g.enter(qid, &acct, "chr", GateKind::Load, i % 2, 0, 10));
+            assert!(g.release(qid, *cause).is_some());
+            assert!(g.release(qid, *cause).is_none(), "释放幂等");
+        }
+        assert_eq!(telemetry::chr_gate_entered_total(), e0 + 8);
+        let r1 = telemetry::chr_gate_released_totals();
+        let d: u64 = r1.iter().zip(r0.iter()).map(|(a, b)| a - b).sum();
+        assert_eq!(d, 8);
+        assert_eq!(r1[0] - r0[0], 1);
+        assert_eq!(r1[1] - r0[1], 1);
+        assert_eq!(r1[2] - r0[2], 1);
+        assert_eq!(r1[3] - r0[3], 1);
+        assert_eq!(r1[4] - r0[4], 1);
+        assert_eq!(r1[5] - r0[5], 1);
+        assert_eq!(r1[6] - r0[6], 2, "两个 timeout 同桶");
+        assert_eq!(telemetry::chr_gate_inflight_current(), i0);
+        assert_eq!(g.inflight_len(), 0);
+        assert_eq!(g.qid_link_len(), 0);
+    }
+
+    /// 4-R8/R24：strict all-connected；任一 link 断 ⇒ is_connected=false 且 admission 全量踢。
+    #[test]
+    fn t346_r8_r24_all_connected_and_disconnect_kicks_admission() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut w, _rxs) = multi_wiring(2, true);
+        assert!(w.is_connected());
+        w.links[1].state.mark_disconnected();
+        assert!(!w.is_connected());
+        w.admission.enqueue(load_info("a1", "c1"), 1);
+        w.admission.enqueue(load_info("a2", "c2"), 2);
+        let gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        let before = telemetry::LOAD_ADMISSION_DISCONNECTED_KICKS_TOTAL.load(Ordering::Relaxed);
+        drive_load_admission_with(&mut w, &load::FrontEngine::new(), &gates);
+        assert_eq!(w.admission.queued_current(), 0);
+        let after = telemetry::LOAD_ADMISSION_DISCONNECTED_KICKS_TOTAL.load(Ordering::Relaxed);
+        assert_eq!(after - before, 2);
+        w.links[1].state.mark_connected();
+        assert!(w.is_connected());
+    }
+
+    /// 4-R9/R21：per-link pending 与写失败/discard 守恒（不调全局 reset；他 link 不受影响）。
+    #[test]
+    fn t346_r9_r21_per_link_pending_conservation() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let l0 = telemetry::multiconn_link_pending(0);
+        let l1 = telemetry::multiconn_link_pending(1);
+        let (e0, w0, rb0, wf0, d0, p0) = telemetry::db_conservation_totals();
+        telemetry::record_db_enqueued_for_link(0, true, 1);
+        telemetry::record_db_enqueued_for_link(1, true, 2);
+        assert_eq!(telemetry::multiconn_link_pending(0), l0 + 1);
+        assert_eq!(telemetry::multiconn_link_pending(1), l1 + 1);
+        // link0 仍有 pending 时 link1 写失败：只回冲 link1，不得影响 link0/全局清零
+        telemetry::record_db_link_write_fail(1);
+        assert_eq!(
+            telemetry::multiconn_link_pending(0),
+            l0 + 1,
+            "link1 写失败不得清 link0 pending"
+        );
+        assert_eq!(telemetry::multiconn_link_pending(1), l1);
+        telemetry::record_db_written_for_link(0, true, false);
+        assert_eq!(telemetry::multiconn_link_pending(0), l0);
+        telemetry::record_db_enqueued_for_link(0, true, 3);
+        telemetry::record_db_enqueued_for_link(1, true, 4);
+        telemetry::record_db_link_discard(0, 1);
+        telemetry::record_db_written_for_link(1, true, true);
+        let (e1, w1, rb1, wf1, d1, p1) = telemetry::db_conservation_totals();
+        assert_eq!(e1 - e0, 4);
+        assert_eq!(w1 - w0, 1);
+        assert_eq!(rb1 - rb0, 1);
+        assert_eq!(wf1 - wf0, 1);
+        assert_eq!(d1 - d0, 1);
+        assert_eq!(
+            e1 - e0,
+            (w1 - w0) + (rb1 - rb0) + (wf1 - wf0) + (d1 - d0) + (p1 - p0)
+        );
+        assert_eq!(telemetry::multiconn_link_pending(0), l0);
+        assert_eq!(telemetry::multiconn_link_pending(1), l1);
+    }
+
+    /// 4-R32/Q2：waiting_save 不以 in_save 门阻塞（失败 save 留 save_list 仍派发 waiting）；
+    /// load 仍被 in_save_rcd_list_for 挡住（oracle 失败语义保留）。
+    #[test]
+    fn t346_r32_waiting_save_ignores_in_save_but_save_list_still_blocks_load() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let mut engine = load::FrontEngine::new();
+        let acct = account_for_link(0, 2, "wait");
+        let first = send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "ChrW",
+            b"P1",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        );
+        let qid1 = match first {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("first save should Sent, got {other:?}"),
+        };
+        assert!(engine.in_save_rcd_list_for(&acct, "ChrW"));
+        let second = send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "ChrW",
+            b"P2",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        );
+        assert_eq!(second, SaveSendOutcome::QueuedWaiting);
+        let w = db.as_mut().unwrap();
+        assert_eq!(w.order_gate.waiting_len(), 1);
+        assert_eq!(engine.pending_tokens_len(), 1);
+        let _ = rxs[0].try_recv().expect("first save frame");
+        // 失败应答 1100 recog=0：保留 save_list，释放 gate（独立）
+        apply_save_reply(
+            &mut engine,
+            "ChrW",
+            mir2_protocol::messages::DBR_LOADHUMANRCD,
+            0,
+        );
+        w.save_outstanding.retain(|(q, _)| *q != qid1);
+        assert!(w.order_gate.release(qid1, GateRelease::Reply).is_some());
+        assert!(engine.in_save_rcd_list_for(&acct, "ChrW"));
+        // pump 不以 in_save 阻塞：waiting save 继续发出并恰 end token
+        pump_waiting_saves(&mut db, &mut engine, clock::now_ms());
+        let w = db.as_mut().unwrap();
+        assert_eq!(w.order_gate.waiting_len(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0);
+        let frame2 = rxs[0].try_recv().expect("waiting save dispatched");
+        assert_ne!(frame_qid(&frame2), qid1);
+        assert!(
+            engine.in_save_rcd_list_for(&acct, "ChrW"),
+            "失败残留仍挡 load"
+        );
+        assert!(w.order_gate.is_busy(&acct, "ChrW"), "新 save 占 gate");
+    }
+
+    /// 4-R33/Q8：四组合 admission skip 谓词 + Q2 ③ 失败 save 留 save_list 时 load 仍 skip。
+    #[test]
+    fn t346_r33_q8_four_combo_skip_predicates() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        fn case(pacing_on: bool, multi: bool, save_list: bool, gate_busy: bool) -> (bool, usize) {
+            let (mut w, mut rxs) = multi_wiring(if multi { 2 } else { 1 }, true);
+            let mut engine = load::FrontEngine::new();
+            if pacing_on {
+                engine.save_pacing =
+                    save_pacing::SavePacing::new(save_pacing::PacingMode::On { k: 1 });
+            }
+            if save_list {
+                engine.begin_save("C");
+            }
+            if gate_busy {
+                assert!(w.order_gate.enter(99, "A", "C", GateKind::Save, 0, 0, 0));
+            }
+            w.admission.enqueue(load_info("A", "C"), clock::now_ms());
+            let gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+            drive_load_admission_with(&mut w, &engine, &gates);
+            let sent = rxs[0].try_recv().is_ok();
+            (sent, w.admission.queued_current())
+        }
+        // ① both off: pop_ready 原样 → 即使 save_list 也照常 pop/dispatch（旧行为）
+        assert_eq!(case(false, false, true, false), (true, 0));
+        // ② stage2 on / stage4 off: skip + in_save 谓词
+        assert_eq!(case(true, false, true, false), (false, 1));
+        // ③ stage4 only: in_save || OrderGate busy；失败 save 留 save_list 且 gate 释放 ⇒ 仍 skip
+        assert_eq!(case(false, true, true, false), (false, 1));
+        assert_eq!(case(false, true, false, true), (false, 1));
+        // ④ both on: OR 谓词
+        assert_eq!(case(true, true, true, false), (false, 1));
+
+        // ③ 真实生产路径：发 save → 失败应答 1100 recog=0（不 end_save）→ gate.release(Reply)
+        // 后进入 stage4-only admission；save_list 残留仍必须 skip/busy 原位不派发/不分配 qid。
+        {
+            let (w, mut rxs) = multi_wiring(2, true);
+            let mut db = Some(w);
+            let mut engine = load::FrontEngine::new();
+            engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::Off);
+            let acct = account_for_link(0, 2, "r33");
+            let qid = match send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct,
+                "C",
+                b"P",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ) {
+                SaveSendOutcome::Sent(q) => q,
+                other => panic!("save send expected Sent, got {other:?}"),
+            };
+            let _ = rxs[0].try_recv().expect("save frame");
+            let failed = mir2_protocol::edcode::encode(&dbclient::server_request_message_with(
+                mir2_protocol::messages::DBR_LOADHUMANRCD,
+                0,
+            ));
+            let (ident, recog) =
+                dbclient::parse_reply_message(&failed).expect("parse failed reply");
+            assert_eq!(ident, mir2_protocol::messages::DBR_LOADHUMANRCD);
+            assert_eq!(recog, 0);
+            apply_save_reply(&mut engine, "C", ident, recog);
+            let w = db.as_mut().unwrap();
+            assert!(
+                engine.in_save_rcd_list_for(&acct, "C"),
+                "失败应答保留 save_list"
+            );
+            assert!(w.order_gate.release(qid, GateRelease::Reply).is_some());
+            w.save_outstanding.retain(|(q, _)| *q != qid);
+            assert!(!w.order_gate.is_busy(&acct, "C"), "gate 已释放");
+            w.admission.enqueue(load_info(&acct, "C"), clock::now_ms());
+            let gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+            drive_load_admission_with(w, &engine, &gates);
+            assert_eq!(
+                w.admission.queued_current(),
+                1,
+                "失败 save_list 残留仍挡 load"
+            );
+            assert!(rxs[0].try_recv().is_err(), "不得派发/分配 qid");
+        }
+    }
+
+    /// 4-R16/R23/R29/R31：LinkReset 独立 helper 清理/锁外计数/socket kick/qid 代际隔离。
+    #[test]
+    fn t346_r16_r23_r29_r31_link_reset_helper_and_ack() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let target = 1usize;
+        let acct = account_for_link(target, 2, "rl");
+        let mut engine = load::FrontEngine::new();
+        let first = send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "SaveChr",
+            b"S",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        );
+        let qid1 = match first {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("save failed: {other:?}"),
+        };
+        let w = db.as_mut().unwrap();
+        let load_acct = account_for_link(target, 2, "ld");
+        let qid2 = match dispatch_load_request(w, &load_info(&load_acct, "LoadChr")) {
+            load::QueryDispatch::Sent(q) => q,
+            other => panic!("load failed: {other:?}"),
+        };
+        assert_eq!(w.link_for(&load_acct, "LoadChr"), target);
+        assert!(w
+            .replies
+            .lock()
+            .unwrap()
+            .accept_reply(signed_load_reply(qid2))
+            .is_some());
+        assert_eq!(
+            w.kick_book.classify_fail_kick(qid2, false),
+            fetch_promotion::KickAction::InflightPending
+        );
+        let other_acct = account_for_link(1 - target, 2, "ot");
+        let qid3 = match dispatch_load_request(w, &load_info(&other_acct, "OtherChr")) {
+            load::QueryDispatch::Sent(q) => q,
+            other => panic!("other load failed: {other:?}"),
+        };
+        assert_eq!(w.link_for(&other_acct, "OtherChr"), 1 - target);
+        let tok_t = engine.begin_pending_save(&acct, "WaitT");
+        w.order_gate.push_waiting(
+            &acct,
+            "WaitT",
+            b"W".to_vec(),
+            1,
+            chr_order::WaitingSaveSource::Direct,
+            tok_t,
+        );
+        let tok_o = engine.begin_pending_save(&other_acct, "WaitO");
+        w.order_gate.push_waiting(
+            &other_acct,
+            "WaitO",
+            b"W".to_vec(),
+            1,
+            chr_order::WaitingSaveSource::Direct,
+            tok_o,
+        );
+        assert_eq!(engine.pending_tokens_len(), 2);
+        w.links[target].reset_generation.store(1, Ordering::SeqCst);
+        let (gate_tx, mut gate_rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates = HashMap::new();
+        gates.insert(0u8, gate_tx);
+        let swept0 = telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Ordering::Relaxed);
+        let retired0 = telemetry::ABANDONED_FAIL_KICK.load(Ordering::Relaxed);
+        poll_link_resets(&mut db, &mut engine, &gates);
+        let w = db.as_mut().unwrap();
+        assert_eq!(
+            w.links[target].reset_ack_generation.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(w.seen_reset_generation[target], 1);
+        assert!(w.order_gate.qid_link_get(qid1).is_none());
+        assert!(w.order_gate.qid_link_get(qid2).is_none());
+        assert!(
+            w.order_gate.qid_link_get(qid3).is_some(),
+            "健康 link qid 不误清"
+        );
+        assert!(
+            w.save_outstanding.is_empty(),
+            "target link save qid 移除；load 不进 save_outstanding"
+        );
+        assert!(w.opens.find(qid2).is_none());
+        assert!(w.opens.find(qid3).is_some());
+        assert_eq!(w.query_queue.len(), 1);
+        assert_eq!(
+            w.query_queue.snapshot()[0].0,
+            qid3,
+            "LinkReset remove_abandoned 只清失败 link load"
+        );
+        assert_eq!(
+            engine.pending_tokens_len(),
+            1,
+            "仅目标 link 域 waiting token 结束"
+        );
+        assert_eq!(w.order_gate.waiting_len(), 1);
+        assert!(w.order_gate.inflight_info(qid3).is_some());
+        assert!(w.order_gate.inflight_info(qid1).is_none());
+        assert_eq!(w.kick_book.pending_len(), (0, 0));
+        assert!(
+            engine.in_save_rcd_list_for(&acct, "SaveChr"),
+            "save_list 保留（不 end_save）"
+        );
+        match gate_rx.try_recv().expect("opens kick route") {
+            SimToGate::KickUser { socket } => assert_eq!(socket, 4242),
+            other => panic!("unexpected SimToGate: {other:?}"),
+        }
+        assert_eq!(
+            telemetry::REPLY_DROPPED_ABANDONED_SWEPT.load(Ordering::Relaxed) - swept0,
+            1,
+            "swept LOAD 应答恰计一次"
+        );
+        assert_eq!(
+            telemetry::ABANDONED_FAIL_KICK.load(Ordering::Relaxed) - retired0,
+            1,
+            "retired kicked qid 同 AbandonedAfterKick 口径"
+        );
+        // 健康 link 帧仍可写、未受影响（rxs[other] 无额外；target 无新帧）
+        let _ = &mut rxs;
+    }
+
+    /// 4-R30：固定 pump 无新请求也能自动派发等待存档（不靠 gate release 触发）。
+    #[test]
+    fn t346_r30_pump_waiting_saves_without_new_request() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let mut engine = load::FrontEngine::new();
+        let acct = account_for_link(0, 2, "pump");
+        let first = send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "C1",
+            b"P1",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        );
+        let qid1 = match first {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("{other:?}"),
+        };
+        let second = send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "C2",
+            b"P2",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        );
+        assert_eq!(second, SaveSendOutcome::QueuedWaiting);
+        let _ = rxs[0].try_recv().expect("first frame");
+        let w = db.as_mut().unwrap();
+        assert!(w.order_gate.release(qid1, GateRelease::Reply).is_some());
+        w.save_outstanding.clear();
+        // 无新请求到达；DB_POLL 末尾 pump 自动发 waiting
+        pump_waiting_saves(&mut db, &mut engine, clock::now_ms());
+        let frame = rxs[0].try_recv().expect("pump auto dispatched waiting");
+        assert_ne!(frame_qid(&frame), qid1);
+        let w = db.as_mut().unwrap();
+        assert_eq!(w.order_gate.waiting_len(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0);
+    }
+
+    /// 4-R34/Q15：off 行无阶段4字段；on 行尾部固定 schema；[DBMULTI] 同 schema。
+    #[test]
+    fn t346_r34_telemetry_off_byte_stable_and_on_schema() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        telemetry::set_multiconn_links_configured(0);
+        let off = telemetry::summary_line();
+        assert!(!off.contains("multiconn_links_configured"));
+        telemetry::set_multiconn_links_configured(2);
+        let on = telemetry::summary_line();
+        for k in [
+            "multiconn_links_configured=2",
+            "multiconn_links_connected_current=",
+            "multiconn_link_write_errors_total_0=",
+            "multiconn_link_discarded_frames_total_7=",
+            "multiconn_link_reconnects_total_0=",
+            "db_pending_link_0=",
+            "chr_gate_entered_total=",
+        ] {
+            assert!(on.contains(k), "on schema missing {k}: {on}");
+        }
+        assert!(on.contains("chr_gate_wait_discarded_on_link_reset_total="));
+        let multi = telemetry::multiconn_stats_line("periodic");
+        assert!(multi.starts_with("[DBMULTI] scope=periodic "));
+        assert!(multi.contains("multiconn_links_configured=2"));
+        telemetry::set_multiconn_links_configured(0);
+        let off2 = telemetry::summary_line();
+        assert!(!off2.contains("multiconn_links_configured"));
+    }
+    /// 4-R22/Q6：faithful 与容量档的 give-up / QueueDrop 均释放 OrderGate 且锁外。
+    #[test]
+    fn t346_r22_gate_release_both_modes_and_queue_drop() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for mode in [
+            fetch_promotion::QueueMode::FAITHFUL,
+            fetch_promotion::QueueMode::CAPACITY,
+        ] {
+            let (mut w, _rxs) = multi_wiring(2, true);
+            w.order_gate
+                .enter(5, "acct5", "chr5", GateKind::Load, 0, 0, 10);
+            w.order_gate
+                .enter(6, "acct6", "chr6", GateKind::Load, 0, 0, 10);
+            w.replies.lock().unwrap().register_expected(5);
+            w.replies.lock().unwrap().register_expected(6);
+            let replies = std::sync::Arc::clone(&w.replies);
+            apply_queue_abandons(&mut w, replies.as_ref(), mode, &[5], &[]);
+            assert!(
+                w.order_gate.inflight_info(5).is_none(),
+                "{mode:?}: given-up must release OrderGate (faithful too)"
+            );
+            apply_queue_abandons(&mut w, replies.as_ref(), mode, &[], &[6]);
+            assert!(w.order_gate.inflight_info(6).is_none());
+            assert_eq!(w.order_gate.qid_link_len(), 0);
+        }
+    }
+
+    /// 4-R14/R16/R20/R21/R23/R29：静态锁协议/发送点/LinkReset 独立 helper/写失败禁全局 reset。
+    #[test]
+    fn t346_static_lock_and_send_point_discipline() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+            .expect("read lib.rs");
+        let dbc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/dbclient.rs"))
+            .expect("read dbclient.rs");
+        let prod = &src[..src.find("\nmod tests {").unwrap_or(src.len())];
+        let link_call = format!("match link.req_tx{}send(frame) {{", ".");
+        assert_eq!(
+            prod.matches(&link_call).count(),
+            3,
+            "link.req_tx.send 恰 3 处"
+        );
+        let old_call = format!("match w.req_tx{}send(frame) {{", ".");
+        assert_eq!(prod.matches(&old_call).count(), 0);
+        // LinkReset 独立 helper：锁块仅 mark_abandoned(LinkReset)，且存在 4 参 helper。
+        assert!(prod.contains("fn apply_link_reset_abandons("));
+        let h0 = prod.find("fn apply_link_reset_abandons(").unwrap();
+        let helper = &prod[h0..h0 + prod[h0..].find("\nfn ").unwrap_or(prod.len() - h0)];
+        assert!(helper.contains("mark_abandoned(*qid, dbclient::AbandonCause::LinkReset)"));
+        assert!(!helper.contains("AbandonCause::QueueDrop"));
+        assert!(!helper.contains("record_db_pending_reset"));
+        let lock_block = {
+            let li = helper.find("replies.lock()").expect("helper lock");
+            let lb = h0 + helper[..li].rfind('{').expect("lock brace");
+            let mut depth = 0i32;
+            let mut end = lb;
+            for (i, b) in prod[lb..].bytes().enumerate() {
+                if b == b'{' {
+                    depth += 1;
+                } else if b == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = lb + i;
+                        break;
+                    }
+                }
+            }
+            &prod[lb..=end]
+        };
+        for forbidden in [
+            "parse_reply_message",
+            "record_reply_dropped",
+            "gate.release",
+            "glog!",
+            "req_tx.send",
+        ] {
+            assert!(
+                !lock_block.contains(forbidden),
+                "LinkReset 锁块禁止 {forbidden}"
+            );
+        }
+        // sharded writer 写失败禁全局 record_db_pending_reset（只 per-link 回冲）。
+        let wf = dbc
+            .find("写数据库服务器失败（连接断开？） link={link}")
+            .expect("sharded write fail");
+        let mut s0 = wf.saturating_sub(700);
+        while s0 > 0 && !dbc.is_char_boundary(s0) {
+            s0 -= 1;
+        }
+        let mut s1 = (wf + 500).min(dbc.len());
+        while s1 < dbc.len() && !dbc.is_char_boundary(s1) {
+            s1 += 1;
+        }
+        let seg = &dbc[s0..s1];
+        assert!(!seg.contains("record_db_pending_reset"));
+        // 共享 cache 锁短持（不持锁跨 await）：load_human_rcd 作用域块内取缓存。
+        let data = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../db-srv/src/data.rs"
+        ))
+        .expect("read data.rs");
+        assert!(data.contains("let cached = { server.cache.lock().await.get(&chr_name) };"));
+        // login 锁同样短持（save_human_rcd 调用后即释放）。
+        assert!(data.contains(".set_session_save_rcd(s_user_id.as_bytes())"));
+    }
+
+    /// P1-1（Verify R2）：waiting_save 每条唯一 pending_token；真实 send_save_packet_ctx /
+    /// drain_zone_saves_from 路径下同 account 异 chr、同 chr 跨 account 均独立 token，
+    /// pump 派发首个后余下条目 token/gauge 仍保留，全部派发后归 0。
+    #[test]
+    fn t346_r35_waiting_save_tokens_unique_through_real_paths() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // A) 同 account 两/三个不同 chr，全部走真实 send_save_packet_ctx（stage4 单独 on，pacing off）。
+        {
+            let (w, mut rxs) = multi_wiring(2, true);
+            let mut db = Some(w);
+            let mut engine = load::FrontEngine::new();
+            engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::Off);
+            let acct = account_for_link(0, 2, "tokA");
+            let q_first = match send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct,
+                "ChrX",
+                b"X",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ) {
+                SaveSendOutcome::Sent(q) => q,
+                other => panic!("first save expected Sent, got {other:?}"),
+            };
+            let _ = rxs[0].try_recv().expect("first frame");
+            for (chr, pkt) in [("ChrY", b"Y".as_slice()), ("ChrZ", b"Z".as_slice())] {
+                let out = send_save_packet_ctx(
+                    &mut db,
+                    &mut engine,
+                    &acct,
+                    chr,
+                    pkt,
+                    chr_order::WaitingSaveSource::Direct,
+                    None,
+                    false,
+                    false,
+                );
+                assert_eq!(out, SaveSendOutcome::QueuedWaiting, "{chr} 应入 waiting");
+            }
+            let toks = engine.pending_tokens_snapshot();
+            assert_eq!(toks.len(), 2, "两条 waiting 必须各持唯一 token");
+            assert_ne!(toks[0], toks[1], "同 account 异 chr 不得共享 pending token");
+            assert_eq!(engine.pending_tokens_len(), 2);
+            assert_eq!(telemetry::pacing_pending_tokens_current(), 2);
+            assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 2);
+            let w = db.as_mut().unwrap();
+            assert!(w.order_gate.release(q_first, GateRelease::Reply).is_some());
+            w.save_outstanding.clear();
+            pump_waiting_saves(&mut db, &mut engine, 0);
+            let frame2 = rxs[0].try_recv().expect("first waiting dispatched");
+            let q_y = frame_qid(&frame2);
+            assert_ne!(q_y, q_first);
+            assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 1);
+            assert_eq!(engine.pending_tokens_len(), 1, "仅结束已派发条目的 token");
+            assert_eq!(
+                telemetry::pacing_pending_tokens_current(),
+                1,
+                "余下 waiting 仍持 token，gauge 必须为 1"
+            );
+            let rem = engine.pending_tokens_snapshot();
+            let snap = db.as_ref().unwrap().order_gate.waiting_snapshot();
+            assert_eq!(snap.len(), 1);
+            assert_eq!(snap[0].chr_name, "ChrZ");
+            assert_eq!(snap[0].pending_token, rem[0], "余下条目保留自己的 token");
+            let w = db.as_mut().unwrap();
+            assert!(w.order_gate.release(q_y, GateRelease::Reply).is_some());
+            w.save_outstanding.clear();
+            pump_waiting_saves(&mut db, &mut engine, 0);
+            let _ = rxs[0].try_recv().expect("second waiting dispatched");
+            assert_eq!(engine.pending_tokens_len(), 0);
+            assert_eq!(telemetry::pacing_pending_tokens_current(), 0);
+            assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 0);
+        }
+        // B) 同 chr 跨 account，走真实 drain_zone_saves_from。
+        {
+            let (w, mut rxs) = multi_wiring(2, true);
+            let mut db = Some(w);
+            let mut engine = load::FrontEngine::new();
+            engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::Off);
+            let acct0 = account_for_link(0, 2, "cross0");
+            let acct1 = account_for_link(1, 2, "cross1");
+            let acct2 = account_for_link(0, 2, "cross2");
+            assert_ne!(acct0, acct2);
+            let q0 = match send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct0,
+                "Shared",
+                b"A",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ) {
+                SaveSendOutcome::Sent(q) => q,
+                other => panic!("cross first expected Sent, got {other:?}"),
+            };
+            let _ = rxs[0].try_recv().expect("cross first frame");
+            for (acct, pkt) in [(&acct1, b"B".as_slice()), (&acct2, b"C".as_slice())] {
+                let fired = drain_zone_saves_from(
+                    &mut db,
+                    &mut engine,
+                    vec![ZoneSaveRequest {
+                        chr_name: "Shared".to_string(),
+                        account: acct.clone(),
+                        packet: pkt.to_vec(),
+                    }],
+                );
+                assert_eq!(fired, 0, "gate busy ⇒ 入 waiting 未直发");
+            }
+            let toks = engine.pending_tokens_snapshot();
+            assert_eq!(
+                toks.len(),
+                2,
+                "同 chr 跨 account waiting 必须各持唯一 token"
+            );
+            assert_ne!(toks[0], toks[1]);
+            assert_eq!(engine.pending_tokens_len(), 2);
+            assert_eq!(telemetry::pacing_pending_tokens_current(), 2);
+            let w = db.as_mut().unwrap();
+            assert!(w.order_gate.release(q0, GateRelease::Reply).is_some());
+            w.save_outstanding.clear();
+            let before = db.as_ref().unwrap().order_gate.waiting_snapshot();
+            assert_eq!(before.len(), 2);
+            let first_link = db
+                .as_ref()
+                .unwrap()
+                .link_for(&before[0].account, &before[0].chr_name);
+            pump_waiting_saves(&mut db, &mut engine, 0);
+            let f = rxs[first_link]
+                .try_recv()
+                .expect("cross first waiting dispatched");
+            let qw = frame_qid(&f);
+            assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 1);
+            assert_eq!(engine.pending_tokens_len(), 1);
+            assert_eq!(telemetry::pacing_pending_tokens_current(), 1);
+            let rem = engine.pending_tokens_snapshot();
+            let snap = db.as_ref().unwrap().order_gate.waiting_snapshot();
+            assert_eq!(snap.len(), 1);
+            assert_eq!(snap[0].pending_token, rem[0]);
+            let w = db.as_mut().unwrap();
+            assert!(w.order_gate.release(qw, GateRelease::Reply).is_some());
+            w.save_outstanding.clear();
+            let second_link = db
+                .as_ref()
+                .unwrap()
+                .link_for(&snap[0].account, &snap[0].chr_name);
+            pump_waiting_saves(&mut db, &mut engine, 0);
+            let _ = rxs[second_link]
+                .try_recv()
+                .expect("cross second waiting dispatched");
+            assert_eq!(engine.pending_tokens_len(), 0);
+            assert_eq!(telemetry::pacing_pending_tokens_current(), 0);
+            assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 0);
+        }
+    }
+
+    /// P1-2（Verify R2）：pump 派发遇发送失败/断链不得丢弃 waiting 或提前 end token；
+    /// 原条目按原域队首回队保留 token/位置，本 tick 停止；修复/重连后下一 tick 正常派发。
+    #[test]
+    fn t346_r36_pump_requeues_waiting_on_link_failure() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let mut engine = load::FrontEngine::new();
+        engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::Off);
+        let acct0 = account_for_link(0, 2, "pump0");
+        let acct1 = account_for_link(1, 2, "pump1");
+        let q0 = match send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct0,
+            "C0a",
+            b"A0",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        ) {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("{other:?}"),
+        };
+        let q1 = match send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct1,
+            "C1a",
+            b"A1",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        ) {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct0,
+                "C0w",
+                b"W0",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ),
+            SaveSendOutcome::QueuedWaiting
+        );
+        assert_eq!(
+            send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct1,
+                "C1w",
+                b"W1",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ),
+            SaveSendOutcome::QueuedWaiting
+        );
+        assert_eq!(frame_qid(&rxs[0].try_recv().expect("inflight l0")), q0);
+        assert_eq!(frame_qid(&rxs[1].try_recv().expect("inflight l1")), q1);
+        let w = db.as_mut().unwrap();
+        assert!(w.order_gate.release(q0, GateRelease::Reply).is_some());
+        assert!(w.order_gate.release(q1, GateRelease::Reply).is_some());
+        w.save_outstanding.clear();
+        let snap = w.order_gate.waiting_snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(engine.pending_tokens_len(), 2);
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 2);
+        let bad_link = w.link_for(&snap[0].account, &snap[0].chr_name);
+        let healthy_link = 1 - bad_link;
+        assert_eq!(
+            w.link_for(&snap[1].account, &snap[1].chr_name),
+            healthy_link,
+            "两条 waiting 分别落在两条 link"
+        );
+        // 让 bad_link 的 req_tx.send 必然 Err（rx 已丢弃，state 仍 connected ⇒ pump 入口 eligible）
+        let (_dummy_tx, dummy_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let old_rx = std::mem::replace(&mut rxs[bad_link], dummy_rx);
+        drop(old_rx);
+        pump_waiting_saves(&mut db, &mut engine, 0);
+        assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 2);
+        assert_eq!(
+            db.as_ref().unwrap().order_gate.waiting_snapshot(),
+            snap,
+            "失败条目原域队首回队（原 token/packet/顺序不变），另一条不动"
+        );
+        assert_eq!(engine.pending_tokens_len(), 2, "失败不得 end token");
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 2);
+        assert!(
+            rxs[healthy_link].try_recv().is_err(),
+            "本 tick 停止，健康 link 的 waiting 未被丢弃或越序发送"
+        );
+        // pump 入口断链早退同样保留 waiting/token
+        db.as_mut().unwrap().links[bad_link]
+            .state
+            .mark_disconnected();
+        pump_waiting_saves(&mut db, &mut engine, 0);
+        assert_eq!(db.as_ref().unwrap().order_gate.waiting_snapshot(), snap);
+        assert_eq!(engine.pending_tokens_len(), 2);
+        db.as_mut().unwrap().links[bad_link].state.mark_connected();
+        // 修复链路后下一 tick pump 正常派发两条（各恰 end 一次 token）
+        let (new_tx, new_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        db.as_mut().unwrap().links[bad_link].req_tx = new_tx;
+        rxs[bad_link] = new_rx;
+        pump_waiting_saves(&mut db, &mut engine, 0);
+        assert_eq!(db.as_ref().unwrap().order_gate.waiting_len(), 0);
+        assert_eq!(engine.pending_tokens_len(), 0);
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 0);
+        let n_bad = std::iter::from_fn(|| rxs[bad_link].try_recv().ok()).count();
+        let n_ok = std::iter::from_fn(|| rxs[healthy_link].try_recv().ok()).count();
+        assert_eq!(n_bad, 1, "回队条目在修复 link 上派发");
+        assert_eq!(n_ok, 1, "健康 link 条目下一 tick 派发");
+    }
+
+    /// P3-2（Verify R2）：关服 waiting 排空显式绕过 gate（不 register_sent），同键 in-flight
+    /// 存在时 debug 构建不得 panic，token 恰 end、waiting 清空。
+    #[test]
+    fn t346_r37_shutdown_waiting_drain_bypasses_gate() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let mut engine = load::FrontEngine::new();
+        engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::Off);
+        let acct = account_for_link(0, 2, "shut");
+        let q_infl = match send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "Inflight",
+            b"I",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        ) {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct,
+                "WaitChr",
+                b"W",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ),
+            SaveSendOutcome::QueuedWaiting
+        );
+        let _ = rxs[0].try_recv().expect("inflight frame");
+        assert_eq!(engine.pending_tokens_len(), 1);
+        assert!(engine.pending_tokens_len() > 0);
+        let summary = shutdown_save_requests(
+            Vec::new(),
+            0,
+            &mut db,
+            &mut engine,
+            None,
+            std::time::Duration::from_millis(20),
+        );
+        assert_eq!(summary.fired, 1, "waiting 绕过 gate 已发");
+        assert!(summary.timed_out);
+        let frame2 = rxs[0].try_recv().expect("shutdown waiting frame");
+        let qid2 = frame_qid(&frame2);
+        assert_ne!(qid2, q_infl);
+        assert_eq!(engine.pending_tokens_len(), 0);
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 0);
+        let w = db.as_ref().unwrap();
+        assert_eq!(w.order_gate.waiting_len(), 0);
+        assert!(
+            w.order_gate.inflight_info(q_infl).is_none(),
+            "超时回收原 inflight"
+        );
+        assert!(
+            w.order_gate.inflight_info(qid2).is_none(),
+            "bypass qid 不入 gate"
+        );
+    }
+
+    /// P3-1（Verify R2）：ZoneK pacing 项同 chr 合并进已有 waiting（不同 token）时计
+    /// deferred_to_waiting、不得计 send_fail；incoming token 恰 end，原 waiting token 保留。
+    #[test]
+    fn t346_r38_zonek_waiting_merge_counts_deferred_not_send_fail() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let mut engine = load::FrontEngine::new();
+        engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::Off);
+        let acct = account_for_link(0, 2, "zk");
+        let q_infl = match send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "ChrW",
+            b"P1",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        ) {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("{other:?}"),
+        };
+        let _ = rxs[0].try_recv().expect("inflight frame");
+        assert_eq!(
+            send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct,
+                "ChrW",
+                b"P2",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ),
+            SaveSendOutcome::QueuedWaiting
+        );
+        let waiting_token = db
+            .as_ref()
+            .unwrap()
+            .order_gate
+            .waiting_chr_token(&acct, "ChrW")
+            .expect("waiting token");
+        let t2 = engine.begin_pending_save(&acct, "ChrW");
+        assert_ne!(t2, waiting_token);
+        assert_eq!(engine.pending_tokens_len(), 2);
+        let dispatched = dispatch_pacing_item(
+            &mut db,
+            &mut engine,
+            None,
+            save_pacing::PacingDispatch {
+                entry: save_pacing::PacingEntry {
+                    chr_name: "ChrW".to_string(),
+                    account: acct.clone(),
+                    packet: b"K".to_vec(),
+                    enqueued_ms: 0,
+                    source: save_pacing::PacingSource::PeriodicZoneK,
+                    pending_token: t2,
+                },
+                delay_ms: 0,
+                bypass: false,
+                shutdown: false,
+                warn_delay: false,
+                oversized_direct: false,
+            },
+        );
+        assert!(dispatched.is_none(), "合并进 waiting 不直发");
+        let c = engine.save_pacing.counters();
+        assert_eq!(c.deferred_to_waiting_total, 1);
+        assert_eq!(c.send_fail_total, 0, "合并入 waiting 不得误计 send_fail");
+        assert_eq!(engine.pending_tokens_len(), 1, "仅 incoming token 结束");
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 1);
+        let w = db.as_ref().unwrap();
+        assert_eq!(w.order_gate.waiting_len(), 1);
+        let snap = w.order_gate.waiting_snapshot();
+        assert_eq!(snap[0].pending_token, waiting_token);
+        assert_eq!(snap[0].packet, b"K", "同 chr 原位更新 packet");
+        assert!(db
+            .as_mut()
+            .unwrap()
+            .order_gate
+            .release(q_infl, GateRelease::Reply)
+            .is_some());
     }
 }

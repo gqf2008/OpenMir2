@@ -66,6 +66,9 @@ pub enum LoadAction {
         account: String,
         chr_name: String,
     },
+    /// T-346 阶段 4：OrderGate 忙（同 account/chr 有在飞或 waiting）⇒ 不分配 qid、不发帧、
+    /// 回 load_list 重排队（不踢人/不丢失；仅 on 路径出现）。
+    RequeueBusy { account: String, chr_name: String },
 }
 
 /// T-342：`drain_read_storage` 的 `query` 闭包三态返回值。
@@ -77,6 +80,8 @@ pub enum QueryDispatch {
     Deferred,
     /// 未连接 / send 失败 ⇒ `LoadAction::KickNoData` + 出口 Kicked。
     Failed,
+    /// T-346：OrderGate 忙 ⇒ `LoadAction::RequeueBusy`（不分配 qid、不发帧、不踢）。
+    Busy,
 }
 
 /// R7 §2.3 pending-save token 记录：账号/角色均存 ASCII 小写折叠键；空串不入键。
@@ -345,6 +350,15 @@ impl FrontEngine {
                     actions.push(LoadAction::KickNoData {
                         gate_idx: info.gate_idx,
                         socket_id: info.socket_id,
+                        account: info.account.clone(),
+                        chr_name: info.chr_name.clone(),
+                    });
+                }
+                QueryDispatch::Busy => {
+                    exit_guard.set(crate::telemetry::LogonExitReason::Requeue);
+                    crate::telemetry::record_multiconn_load_requeued_busy();
+                    self.load_list.push(info.clone());
+                    actions.push(LoadAction::RequeueBusy {
                         account: info.account.clone(),
                         chr_name: info.chr_name.clone(),
                     });

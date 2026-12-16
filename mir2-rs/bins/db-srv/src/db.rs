@@ -428,6 +428,7 @@ impl Db {
 
     fn note_round_trip(&self) {
         self.round_trips.fetch_add(1, Ordering::Relaxed);
+        crate::db6000probe::count_round_trip();
     }
 
     /// 取连接次数读数（诊断/牙用）。旧实现每条 SQL 内部各取一次 ⇒ = SQL 条数；
