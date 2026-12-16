@@ -851,6 +851,10 @@ pub async fn run_db_link_sharded_with(
                 });
                 // 先 spawn fresh reader 并等待其就绪握手，再置 connected（R3 Q4-1；非 sleep/yield 竞态）。
                 if ready_rx.await.is_err() {
+                    crate::glog!(
+                        "WRN",
+                        "fresh reader 就绪握手失败（reader 任务提前退出），关闭本次连接并重试... link={link}"
+                    );
                     drain.abort();
                     let _ = drain.await;
                     continue;
