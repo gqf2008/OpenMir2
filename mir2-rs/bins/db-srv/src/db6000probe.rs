@@ -12,17 +12,22 @@
 //!
 //! **行格式**（字段固定，供报告机读；一行一请求）：
 //! `[DB6000] n=<累计> conn=<连接序号> ident=<ident> queue_ms=<读完 body→开始处理>
-//! service_ms=<处理总耗时> sql_n=<Db::round_trips 差值> chr=<角色名> ok=<0|1>`
+//! service_ms=<处理总耗时> sql_n=<本请求 scope 内 task-local SQL 往返计数> chr=<角色名> ok=<0|1>`
 //!
 //! **打印频率**：每 `MIR2_DB6000_PROBE_EVERY`（缺省 100）条打一条汇总
 //! （`[DB6000_SUM] ident=.. count=.. p50_ms≈.. p90_ms≈.. max_ms=..` + `[DB6000_TOT] n=.. conns=..`），
 //! 或单条 `service_ms ≥ MIR2_DB6000_PROBE_SLOW_MS`（缺省 200）时**必打**该条明细。
 //! 明细行本身按「第 n 条 % every == 0 或慢」打印，避免 1e4/s 的 AOI 流量把日志拖死。
 //!
-//! **口径说明**：`sql_n` 取 `Db::round_trips()` 的**进程级**差值——若同进程 5100 面恰有并发
-//! 查询（选角/取档），该条会偏高；复测窗以 6000 流量为主，误差记在报告里，不悄悄吞。
-//! wG-07-probe-r2 实测：save 的 `sql_n` 恒 0（6000 面 playdata 不经 `Db` 的计数点），
-//! **不得读成「0 条 SQL」**；要 SQL 条数请开 `MIR2_DB6000_SQLCOUNT`（见下）。
+//! **口径说明（阶段 4 / T-346）**：`sql_n` 改为 `db6000probe::scope` 内的 **task-local
+//! SQL 往返计数**（`round_trip_ctx()`），按请求隔离；master 的进程级
+//! `Db::round_trips()` 差值只保留给 5100 `[DBSEL]` 诊断。Q11 审计的 5 个
+//! `Db::note_round_trip` 调用点覆盖 5100 选角/取档链；6000 面 load/save/add 的
+//! playdata SQL 链不走这些 `Db` 包装，已由 `playdata.rs` 每个 SQL 执行链前的
+//! `count_sql()`（内部调用 `count_round_trip()`）以及事务 `begin/commit/rollback`
+//! 站点显式补挂；pool acquire 不是 SQL 往返，仍只计 `Db::acquires()`（5100 诊断）。
+//! wG-07-probe-r2 实测 master 的 save `sql_n` 恒 0 属旧口径，阶段 4 已修正为涵盖
+//! playdata 链（`[DB6000]` 行格式/字段不变）。
 //! `queue_ms` 是「body 读完之后 → 进入 process」的差（本实现 ≈0），真正的排队发生在
 //! game-svr→6000 的 socket 缓冲与上游发送侧，6000 面看不到；这两点都写进报告口径。
 //!
@@ -106,6 +111,8 @@ struct Ctx {
     sql_exec: u64,
     /// `save_record` 的 commit 段累计纳秒。
     commit_ns: u128,
+    /// 本 task 内 `Db::note_round_trip` 次数（阶段 4 `sql_n` 按请求隔离）。
+    round_trips: u64,
 }
 
 tokio::task_local! {
@@ -212,6 +219,7 @@ pub async fn scope<F: std::future::Future>(f: F) -> F::Output {
                 chr: String::new(),
                 sql_exec: 0,
                 commit_ns: 0,
+                round_trips: 0,
             }),
             f,
         )
@@ -248,6 +256,7 @@ pub fn set_chr(chr: &str) {
 /// 按**实际执行次数**计：循环里逐条执行就逐条调用（`save_item_table`/`save_magics`/
 /// `clear_item_attr` 等）。
 pub fn count_sql() {
+    count_round_trip();
     if sqlcount() {
         let _ = CTX.try_with(|c| {
             if let Ok(mut g) = c.lock() {
@@ -255,6 +264,29 @@ pub fn count_sql() {
             }
         });
     }
+}
+
+/// T-346：记一次 SQL 往返（task-local；两门都关时零开销 no-op）。
+/// 由 `Db::note_round_trip`（5100 五个 Db 站点）与 `playdata.rs` 的 SQL/事务站点调用。
+pub fn count_round_trip() {
+    if !active() {
+        return;
+    }
+    let _ = CTX.try_with(|c| {
+        if let Ok(mut g) = c.lock() {
+            g.round_trips = g.round_trips.saturating_add(1);
+        }
+    });
+}
+
+/// T-346：当前请求 scope 内的 SQL 往返计数（关闭态/未设置 ⇒ 0；必须 scope 内调用）。
+#[must_use]
+pub fn round_trip_ctx() -> u64 {
+    if !active() {
+        return 0;
+    }
+    CTX.try_with(|c| c.lock().map_or(0, |g| g.round_trips))
+        .unwrap_or(0)
 }
 
 /// commit 段开始（只有 SQLCOUNT 开才取 `Instant`）。
@@ -323,7 +355,7 @@ pub struct Sample {
     pub queue_ms: u64,
     /// 处理总耗时。
     pub service_ms: u64,
-    /// `Db::round_trips()` 差值（进程级，见模块头口径）。
+    /// 本请求 scope 内 task-local SQL 往返计数（见模块头口径）。
     pub sql_n: u64,
     /// 角色名（取不到为空串）。
     pub chr: String,
@@ -589,6 +621,34 @@ mod tests {
     }
 
     #[test]
+    fn t346_round_trip_task_local_isolated_across_scopes() {
+        let _guard = test_lock();
+        test_set_gate(1);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (a, b) = rt.block_on(async {
+            tokio::join!(
+                scope(async {
+                    count_round_trip();
+                    (round_trip_ctx(), sql_ctx().0)
+                }),
+                scope(async {
+                    tokio::task::yield_now().await;
+                    count_round_trip();
+                    count_round_trip();
+                    (round_trip_ctx(), sql_ctx().0)
+                })
+            )
+        });
+        assert_eq!(a, (1, 0), "scope A 独立计数 1 次 SQL 往返");
+        assert_eq!(b, (2, 0), "scope B 独立计数 2 次（不串全局差值）");
+        assert_eq!(round_trip_ctx(), 0, "scope 外无计数");
+        test_set_gate(0);
+    }
+
+    #[test]
     fn gate_off_is_silent_and_does_not_count() {
         let _guard = test_lock();
         set_gate(2);
@@ -698,6 +758,35 @@ mod tests {
             counted, sites,
             "SQL 站点 {sites} 与 count_sql() 调用 {counted} 不一致：漏计或多计"
         );
+        // Q11：playdata 事务控制（begin/commit/rollback）站点也必须显式补挂 task-local 往返计数。
+        let tx_sites = prod.matches(".begin()").count()
+            + prod.matches(".commit()").count()
+            + prod.matches(".rollback()").count();
+        let tx_counted = prod.matches("count_round_trip()").count();
+        assert!(tx_sites >= 6, "事务控制站点数 {tx_sites} 异常偏少");
+        assert_eq!(
+            tx_counted, tx_sites,
+            "事务站点 {tx_sites} 与 count_round_trip() 调用 {tx_counted} 不一致：漏补或重复"
+        );
+    }
+
+    #[test]
+    fn t346_count_sql_and_tx_hooks_bump_task_local_round_trip() {
+        let _guard = test_lock();
+        TEST_GATE.with(|c| c.set(1));
+        set_sqlgate(2);
+        let (rt, rt_off) = futures_lite_block_on(scope(async {
+            count_sql();
+            count_sql();
+            let rt = round_trip_ctx();
+            TEST_GATE.with(|c| c.set(2));
+            set_sqlgate(2);
+            count_round_trip();
+            (rt, round_trip_ctx())
+        }));
+        assert_eq!(rt, 2, "PROBE 开 SQLCOUNT 关时 playdata SQL 站点也计 sql_n");
+        assert_eq!(rt_off, 0, "两门都关时 count_round_trip 零开销 no-op");
+        set_gate(0);
     }
 
     /// 极简 block_on：避免为两条用例给测试构建拉 `tokio` 宏外的运行时。

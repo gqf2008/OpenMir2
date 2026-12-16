@@ -294,11 +294,15 @@ async fn conn_task_serial(
         // 真正的排队在 game-svr→6000 的 socket 缓冲里（模块头口径）；关闭态零成本。
         let t_read_done = db6000probe::active().then(std::time::Instant::now);
         let started = db6000probe::begin(t_read_done);
-        let sql_before = started.map_or(0, |_| db.round_trips());
-        // ident/chr/sql 计数都是 task-local，出了 `scope` 就取不到 ⇒ 在 scope 内一并带出。
-        let (outcome, probe_ctx, sql_ctx) = db6000probe::scope(async {
+        // ident/chr/sql/sql_n 计数都是 task-local，出了 `scope` 就取不到 ⇒ 在 scope 内一并带出。
+        let (outcome, probe_ctx, sql_ctx, sql_n) = db6000probe::scope(async {
             let outcome = process(&server, &db, &tx, &request).await;
-            (outcome, db6000probe::ctx(), db6000probe::sql_ctx())
+            (
+                outcome,
+                db6000probe::ctx(),
+                db6000probe::sql_ctx(),
+                db6000probe::round_trip_ctx(),
+            )
         })
         .await;
         if let Some((t0, queue_ms)) = started {
@@ -308,7 +312,7 @@ async fn conn_task_serial(
                 &probe_ctx.1,
                 queue_ms,
                 db6000probe::ms_since(t0),
-                db.round_trips().saturating_sub(sql_before),
+                sql_n,
                 sql_ctx.0,
                 db6000probe::commit_ms(sql_ctx.1),
                 outcome.is_ok(),
@@ -692,17 +696,15 @@ async fn enqueue_with_backpressure(
 }
 
 /// 单 SQL worker：从调度器取可执行作业，调用原 `process`（probe `begin/scope/note` 同串行语义）。
-async fn priority_worker<F, Fut, S>(
+async fn priority_worker<F, Fut>(
     process_fn: F,
     tx: mpsc::UnboundedSender<Vec<u8>>,
     shared: Arc<PriorityShared>,
     conn_no: u64,
-    sql_round_trips: S,
 ) -> WorkerExit
 where
     F: Fn(ServerRequestData, mpsc::UnboundedSender<Vec<u8>>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<ConnAction>> + Send + 'static,
-    S: Fn() -> u64 + Send + Sync + 'static,
 {
     loop {
         let notified = shared.work.notified();
@@ -726,11 +728,15 @@ where
         let job_id = job.id;
         let mut guard = InFlightGuard::new(Arc::clone(&shared), job_id);
         let started = db6000probe::begin(job.payload.t_read_done);
-        let sql_before = started.map_or(0, |_| sql_round_trips());
         let request = job.payload.request;
-        let (outcome, probe_ctx, sql_ctx) = db6000probe::scope(async {
+        let (outcome, probe_ctx, sql_ctx, sql_n) = db6000probe::scope(async {
             let outcome = process_fn(request, tx.clone()).await;
-            (outcome, db6000probe::ctx(), db6000probe::sql_ctx())
+            (
+                outcome,
+                db6000probe::ctx(),
+                db6000probe::sql_ctx(),
+                db6000probe::round_trip_ctx(),
+            )
         })
         .await;
         if let Some((t0, queue_ms)) = started {
@@ -740,7 +746,7 @@ where
                 &probe_ctx.1,
                 queue_ms,
                 db6000probe::ms_since(t0),
-                sql_round_trips().saturating_sub(sql_before),
+                sql_n,
                 sql_ctx.0,
                 db6000probe::commit_ms(sql_ctx.1),
                 outcome.is_ok(),
@@ -763,12 +769,11 @@ where
 
 /// on 路径连接核心：reader/worker/writer 三任务 + 收尾超时；返回本次连接本地 `priority_*` 快照。
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-async fn priority_conn_core<R, W, F, Fut, S>(
+async fn priority_conn_core<R, W, F, Fut>(
     rd: R,
     wr: W,
     conn_no: u64,
     process_fn: F,
-    sql_round_trips: S,
     record_global: bool,
     timeouts: PriorityTimeouts,
 ) -> PriorityStats
@@ -777,7 +782,6 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     F: Fn(ServerRequestData, mpsc::UnboundedSender<Vec<u8>>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<ConnAction>> + Send + 'static,
-    S: Fn() -> u64 + Send + Sync + 'static,
 {
     let shared = Arc::new(PriorityShared {
         sched: StdMutex::new(Scheduler::new(record_global)),
@@ -801,7 +805,6 @@ where
         tx.clone(),
         Arc::clone(&shared),
         conn_no,
-        sql_round_trips,
     ));
 
     let first = tokio::select! {
@@ -906,14 +909,11 @@ async fn conn_task_priority(
         let db = Arc::clone(&db_c);
         async move { process(&server, &db, &tx, &request).await }
     };
-    let db_sql = Arc::clone(&db);
-    let sql_round_trips = move || db_sql.round_trips();
     let _stats = priority_conn_core(
         rd,
         wr,
         conn_no,
         process_fn,
-        sql_round_trips,
         true,
         PriorityTimeouts::default(),
     )
@@ -2228,7 +2228,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             record_global,
             timeouts,
         ));
@@ -2590,7 +2589,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             false,
             PriorityTimeouts::default(),
         ));
@@ -2644,7 +2642,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             false,
             PriorityTimeouts::default(),
         ));
@@ -2708,7 +2705,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             false,
             PriorityTimeouts::default(),
         ));
@@ -2769,7 +2765,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             false,
             PriorityTimeouts::default(),
         ));
@@ -2890,7 +2885,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             false,
             PriorityTimeouts::default(),
         ));
@@ -2954,7 +2948,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             false,
             PriorityTimeouts::default(),
         ));
@@ -3044,7 +3037,6 @@ mod priority_tests {
             wr,
             77,
             process_fn,
-            || 0u64,
             true,
             PriorityTimeouts {
                 drain: Duration::from_secs(5),
@@ -3123,7 +3115,6 @@ mod priority_tests {
             wr2,
             77,
             process_fn2,
-            || 0u64,
             true,
             PriorityTimeouts {
                 drain: Duration::from_secs(10),
@@ -3224,15 +3215,7 @@ mod priority_tests {
             drain: Duration::from_millis(120),
             writer_flush: Duration::from_millis(100),
         };
-        let core = tokio::spawn(priority_conn_core(
-            rd,
-            wr,
-            77,
-            process_fn,
-            || 0u64,
-            false,
-            timeouts,
-        ));
+        let core = tokio::spawn(priority_conn_core(rd, wr, 77, process_fn, false, timeouts));
         let start = Instant::now();
         cw.write_all(&frame).await.unwrap();
         cw.shutdown().await.unwrap();
@@ -3267,15 +3250,7 @@ mod priority_tests {
             drain: Duration::from_millis(1_000),
             writer_flush: Duration::from_millis(120),
         };
-        let core = tokio::spawn(priority_conn_core(
-            rd,
-            wr,
-            77,
-            process_fn,
-            || 0u64,
-            false,
-            timeouts,
-        ));
+        let core = tokio::spawn(priority_conn_core(rd, wr, 77, process_fn, false, timeouts));
         let start = Instant::now();
         cw.write_all(&frame).await.unwrap();
         cw.shutdown().await.unwrap();
@@ -3316,7 +3291,6 @@ mod priority_tests {
                 wr,
                 88,
                 process_fn,
-                || 0u64,
                 false,
                 PriorityTimeouts::default(),
             ));
@@ -3363,7 +3337,6 @@ mod priority_tests {
                 wr,
                 88,
                 process_fn,
-                || 0u64,
                 false,
                 PriorityTimeouts::default(),
             ));

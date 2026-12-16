@@ -820,6 +820,7 @@ async fn save_record(
     let Some(abil) = d.abil.as_ref() else {
         return Ok(false);
     };
+    crate::db6000probe::count_round_trip();
     let mut tx = conn.begin().await.context("开启存档事务失败")?;
     if let Err(e) = save_characters(&mut tx, player_id, d, abil).await {
         log::error(&format!("[Exception] PlayDataStorage.UpdateRecord: {e:#}"));
@@ -865,6 +866,7 @@ async fn save_record(
     // `SaveMagics` 的 DELETE 在 C# try 之外 ⇒ 失败要回滚整个存档。
     if let Err(e) = save_magics(&mut tx, player_id, d.magic.as_deref().unwrap_or(&[])).await {
         log::error(&format!("[Exception] PlayDataStorage.SaveMagics: {e:#}"));
+        crate::db6000probe::count_round_trip();
         tx.rollback().await.ok();
         return Ok(false);
     }
@@ -895,6 +897,7 @@ async fn save_record(
     }
     // 卡 `openmir2-db6000-sql-commit-count`：只包 commit 段计时，事务边界/错误语义不变。
     let commit_t = crate::db6000probe::begin_commit();
+    crate::db6000probe::count_round_trip();
     let commit_res = tx.commit().await;
     crate::db6000probe::end_commit(commit_t);
     if let Err(e) = commit_res {
@@ -1160,9 +1163,11 @@ impl Db {
             );
             return Ok(false);
         }
+        crate::db6000probe::count_round_trip();
         let mut tx = self.pool.begin().await.context("开启建角事务失败")?;
         let player_id = create_characters(&mut tx, info).await?;
         if player_id <= 0 {
+            crate::db6000probe::count_round_trip();
             tx.rollback().await.ok();
             return Ok(false);
         }
@@ -1170,21 +1175,25 @@ impl Db {
         // `characters_item` / `characters_bagitem` 的 Oracle INSERT 循环在 try 外 ⇒
         // 失败即整次建角回滚；`characters_storageitem` 在 try 内 ⇒ 吞错并提交（LB-07）。
         if let Err(e) = create_empty_items(&mut tx, player_id, "characters_item", 13, false).await {
+            crate::db6000probe::count_round_trip();
             tx.rollback().await.ok();
             return Err(e);
         }
         if let Err(e) =
             create_empty_items(&mut tx, player_id, "characters_bagitem", 46, false).await
         {
+            crate::db6000probe::count_round_trip();
             tx.rollback().await.ok();
             return Err(e);
         }
         if let Err(e) =
             create_empty_items(&mut tx, player_id, "characters_storageitem", 50, true).await
         {
+            crate::db6000probe::count_round_trip();
             tx.rollback().await.ok();
             return Err(e);
         }
+        crate::db6000probe::count_round_trip();
         tx.commit().await.context("提交建角事务失败")?;
         {
             let mut idx = self.idx.write().await;
