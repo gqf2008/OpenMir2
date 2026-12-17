@@ -49,7 +49,11 @@ def _int(v):
 
 
 def validate_row(row):
-    """返回该行校验错误列表（空=通过）。"""
+    """返回该行校验错误列表（空=通过）。
+
+    AOI-3 口径：溢出桶上界用全局 `actors_max`（安全但偏松；逐行更紧边界需另设计）；
+    已有 min/mean/max 与 sum/sum-hash fail-closed 保底，维持现状。
+    """
     errs = []
     if not isinstance(row, dict):
         return ["row is not an object: %r" % (type(row).__name__,)]

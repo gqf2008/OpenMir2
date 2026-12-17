@@ -48,6 +48,28 @@ python -I -B tools/testroot/selftest.py
 - **迁移 copy-only**：`migrate_root.py`/`copy_root_only` 只复制到新根并校验 manifest；
   源/旧根保持只读不变，不 move、不删除。
 
+## Root-id 命名规范（TS-2）
+- `root_id_for(path)` = `slug + "-" + sha256(normalize(path).casefold())[:8]`；`slug` 先把
+  `E:/UserTemp/` 前缀剥离（仅该旧根前缀），其余路径把非 `[a-z0-9._-]` 折叠为 `-`；`slug` 超过
+  40 字符时**截取最后 40 字符**（尾段可读性差，SHA 后缀保证唯一；因会改既有 manifest 名/夹具，
+  本轮不改规则，仅文档注明）。
+- 新根基 `E:/Mir2TestRoots`：不在 `E:/UserTemp` 前缀下 ⇒ 完整相对/绝对路径进入 slug 后截尾，
+  易与旧 slug 撞键/难读。新根请使用带命名空间的显式 root-id，例如路径 `new/<lane>/...` 对应
+  规范 root-id 前缀 `new-<lane>-...`（manifest 文件名/root-id 仅允许 `[A-Za-z0-9._-]`，用 `-`
+  表达 `/` 层级），并在 `roots.json` 与 manifest 内保持同一 `root_id`；不要复用旧无命名空间 slug。
+
+## 旧根迁移 / restore 执行边界（TS-4/TS-5/TS-7）
+- **TS-4（root 与 roots.json 不交叉校验）**：`preflight.py`/`restore.py` 只按 manifest 的
+  `root_id` 校验，不校验目标 root 路径是否与 `roots.json` 登记一致；对“被移走/重建同名根”仅
+  按 manifest 校验。执行迁移/恢复前的人工/授权步骤必须保留根路径核对（目标根目录实路径/
+  重新计算 `root_id_for` 对照 `roots.json` 与 manifest `root_id`），并记录在授权执行单。
+- **TS-5（`--apply` 失败不回滚）**：apply 先写后整树 `post_verify`；若 post_verify 失败抛错，
+  已写入文件不回滚（工具只补/修、绝不删除 extras）。执行前必须先 dry-run、确认 `status=confirmed`
+  与源校验通过，并按授权步骤保留目标根备份/恢复点。
+- **TS-7（运行期 manifest 副本保护）**：运行期副本 `E:/Mir2TestRoots/_manifests` 必须纳入备份与
+  ACL 保护，且不在 Storage Sense 清理目标内；`restore --apply` 的检查后写 TOCTOU 在本地单用户
+  受控目录可接受（写入前已 normalize + `safe_join` 复检）；不删除、不清理该目录。
+
 ## Manifest notes
 
 - Root path passed to preflight/restore is the `M2GameSvr` directory (manifest scope =

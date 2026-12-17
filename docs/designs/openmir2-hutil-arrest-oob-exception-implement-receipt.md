@@ -172,3 +172,26 @@ M6: RC=1; 失败 T11_NullSearchAfter_ExceptionIsCaught_ReturnsEmpty_ClearsRef [1
 1. 本轮未重编 C# pinned 根/窗口二进制（按 opc：实现合并后在案，窗口侧重钉 pin）；真机/窗口复验除外。
 2. 生产 FirstChance 未采栈的原始限制仍如 Design R1 §2.3；本卡不改 Rust `db-srv/gbk.rs`（已与旧 C# 观测行为一致）。
 3. 测试中的 FirstChance 计数按增量 + `[NonParallelizable]` 防进程级事件串扰。
+
+## 8. P3 口径补记（p3-cleanup-b2：HUTIL-2 / HUTIL-3）
+
+- **HUTIL-2（文档口径）**：实现提交 `7efc03cc7` 仅 2 文件（`src/OpenMir2/HUtil32.cs` +
+  `TestProject1/HUtil32ArrestStringExTest.cs`）；配套设计/说明文档物化在独立文档提交
+  `81e80fd6c`/`37c4a8750`，不计入 `7efc03cc7` 的文件数。verify 中“文档 3”指文档数量口径，
+  不是实现提交的改动文件数；以此口径为准。
+- **HUTIL-3（证据追溯摘要；文件均位于 `E:/UserTemp/hutil-impl/`）**：
+
+  | 证据 | 摘要 | sha256 |
+  | --- | --- | --- |
+  | `red.txt` | base 旧实现 + 新测试：11 总数 / 5 通过 / 6 失败（T1/T2/T3/T8/T9/T10，`OobDelta=1`） | `36136680bddf812019d5974c4356a2851059d55795fabcd76c0f17144daec681` |
+  | `green.txt` | 方案 A 实现：11/11 通过 | `9ee7fc15dfddbc6b893ef09e1403686894b67aaae3503d190baf5cd922ce4fcf` |
+  | `related.txt` | 相关回归 28/28 通过（含既有 TickGate/MonsterTick/GateUtf8） | `7aa8cd803ff0f8630563ad07625aad74b00c5f6121fc4916729e36a180f8da25` |
+  | `matrix-diff.txt` | 旧/新矩阵仅 5 处 FIRSTCHANCE 行差异；ret/ref 零差异 | `bb555c048b5ca5dace3f331e691553768d5fa74de838f7bacce9d4f30c2ffdb5` |
+  | `mut-M1.txt` | M1 恢复负下标循环：KILLED | `03b1a2d512407793c3050236520a362b177e1ab53820f2150a36e7c0e9a9a5e3` |
+  | `mut-M2.txt` | M2 else 漏清 arrestStr：KILLED | `715c0454e9d2183e387a3e1f5a415daedf5a3f3b2dd15b44a4680dba2febe781` |
+  | `mut-M3p.txt` | M3' 去 catch：KILLED（T11） | `fcfabe9949f655f50344682a4b06273183354f4bc5761509766c18c94582bf0c` |
+  | `mut-M4.txt` | M4 findData 分支：KILLED | `ca316c57007945fdf31c59e7d0504bc9a53634c16dbbcec04b365f7502cac4d1` |
+  | `mut-M5.txt` | M5 else 返回值：KILLED | `e384b30709363b0dec6c764c531f4d12dfb8bd1862c9b721756d5010bc1c883d` |
+  | `mut-M6.txt` | M6 null 提前返回：KILLED（T11） | `684a472a49bb2cfefce25e93c1ffaf03b57c7ac9ec1d7e0d8c31086d52bcdb0c` |
+
+- HUTIL-1（窗口重钉 pin 后 Release 矩阵复跑）属窗口项，保留登记不做。

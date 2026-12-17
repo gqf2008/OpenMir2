@@ -368,6 +368,10 @@ namespace BotSrv.Maps
 
         public void MarkCanWalk(int mx, int my, bool bowalk)
         {
+            // P3 IW-4 设计边界：即使 bowalk=true 在共享零图上清 0x8000，也先 EnsurePrivateMArr()
+            // 做 COW（M2 静态写点门要求所有写经 EnsurePrivateMArr 且写目标=robotClient.Map）；
+            // 该优化（共享零图清位可 no-op）会改 COW 语义/门，留作设计边界；真机小窗以
+            // tmap_marr_allocations≈1 核对（small-window v3 已覆盖，见 p3-cleanup verify）。
             int cx = mx - m_nBlockLeft;
             int cy = my - m_nBlockTop;
             if ((cx < 0) || (cy < 0))
