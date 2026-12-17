@@ -23,6 +23,10 @@
     保持 0）。I2/I5/I6 是容量档恒等式 ⇒ faithful 档跳过（`skipped` 列名），只校验 I1/I3/I4。
     注意：阶段 4 on+faithful 仍按 `mode_of(rec)` 判档（`skipped` 先按 faithful 计算，`doc["mode"]`
     仅输出标签 `"multiconn"`），不会因 on 标签把 CAPACITY_ONLY 当作容量档校验。
+    **DS4-4 消费方提示**：`doc["mode"]=="multiconn"` 只表示 on 行，不表示 capacity 档；判断
+    faithful/capacity 请读 `doc["skipped"]`（含 CAPACITY_ONLY 即 faithful）或原始字段
+    `load_admission_dispatched_total`/`loaddb_request_sent`。另加 `multiconn`/`underlying_mode`
+    字段属输出 schema 变更（消费契约），保留登记、不在文档清理批内改动。
   - **I5/I6 适用前提（容量档正常窗）**：每个 `take_reply==Some` 的提升应答要么进世界
     （opened_total，= `enter_ok`）、要么同 tick FailCount kick、要么 orphan。边缘异常分支
     （recog!=1 / 空包 / 非 DBR ident / 落区拒绝 / 进世界失败）只增 reply_taken_total 而

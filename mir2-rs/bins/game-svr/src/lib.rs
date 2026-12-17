@@ -45086,6 +45086,8 @@ fn apply_queue_abandons(
 /// parse swept LOAD 计数、gate.release(LinkReset)、save_outstanding retain、opens.remove_by_qids
 /// （返回 removed opens keys 由 caller 踢人）、query_queue.remove_abandoned + 释放槽、
 /// kick_book.retire_link_reset、waiting_save 按 link 丢弃 + end token 全部在锁外。
+/// DS4-5（R3 Q7(a) 固定 4 参签名）：`_engine` 当前未直接使用——waiting_save 域丢弃/token end
+/// 由 caller `poll_link_resets` 完成；保留参数以维持 R3 约定的 helper 签名/调用点不变。
 fn apply_link_reset_abandons(
     w: &mut DbWiring,
     replies: &std::sync::Arc<std::sync::Mutex<dbclient::DbReplies>>,
