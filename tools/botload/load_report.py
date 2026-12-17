@@ -246,10 +246,19 @@ def quantile_from_hist(hist, q, bucket_ms=1):
     return (len(hist) - 1) * bucket_ms, total
 
 
-def summarize_tick(stats, count):
-    """稳态窗（登录数达到目标之后）的 tick 分布；爬坡期单列。"""
+def summarize_tick(stats, count, tick_settle_sec=0):
+    """稳态窗（登录数达到目标之后）的 tick 分布；爬坡期单列。
+
+    `tick_settle_sec > 0`（卡 openmir2-tick-settle-gate-20261218）：tick 判据统计段改为
+    `in_world` 首次达 count 的行 `t_inw` 之后至少 N 秒的首行 `settle_idx` 到末行的 hist 差；
+    新增 `tick_settle`（applied/settle_sec/reason/in_world_full_ms/settle_base_ms/settle_window_ms）
+    与 `tick_burst`（ramp_idx..settle_idx 的只披露指标，不判红）。in_world 缺失/从未达 count/
+    settle 窗口未到/样本不足 ⇒ applied=false、保持全窗判据（fail-closed）。
+    `tick_settle_sec <= 0` 保持旧行为（输出键与数值逐字段不变）。
+    """
     if not stats:
         return {"error": "load_stats 为空"}
+    tick_settle_sec = int(tick_settle_sec or 0)
     peak_login = max(r.get("login_ok", 0) for r in stats)
     ramp_idx = None
     for i, r in enumerate(stats):
@@ -259,6 +268,90 @@ def summarize_tick(stats, count):
     last = stats[-1]
     base = stats[ramp_idx] if ramp_idx is not None else stats[0]
     hist = hist_sub(base, last)
+    tick_settle = None
+    tick_burst = None
+    if tick_settle_sec > 0:
+        inw_idx = None
+        has_inw_int = False
+        for i, r in enumerate(stats):
+            v = r.get("in_world")
+            if isinstance(v, int) and not isinstance(v, bool):
+                has_inw_int = True
+                if v >= count:
+                    inw_idx = i
+                    break
+        reason = ""
+        settle_idx = None
+        in_world_full_ms = None
+        if inw_idx is None:
+            reason = ("in_world 字段缺失/非整数（无法确定 settle 起点）"
+                      if not has_inw_int else
+                      "in_world 从未达到 count=%s（无法确定 settle 起点）" % (count,))
+        else:
+            t_inw = stats[inw_idx].get("t_ms")
+            if not isinstance(t_inw, (int, float)) or isinstance(t_inw, bool):
+                reason = "in_world 首次达 count 的行缺少数值 t_ms"
+            else:
+                t0 = stats[0].get("t_ms", 0)
+                if isinstance(t0, (int, float)) and not isinstance(t0, bool):
+                    in_world_full_ms = t_inw - t0
+                for i in range(inw_idx, len(stats)):
+                    ti = stats[i].get("t_ms")
+                    if (isinstance(ti, (int, float)) and not isinstance(ti, bool)
+                            and ti - t_inw >= tick_settle_sec * 1000):
+                        settle_idx = i
+                        break
+                if settle_idx is None:
+                    reason = ("settle 窗口未到达：没有 t_ms - t_in_world >= %dms 的行（保持全窗判据）"
+                              % (tick_settle_sec * 1000))
+        if settle_idx is not None:
+            settle_base = stats[settle_idx]
+            settle_hist = hist_sub(settle_base, last)
+            settle_samples = sum(settle_hist)
+            if settle_idx >= len(stats) - 1 or settle_samples <= 0:
+                reason = ("settle 段样本不足（settle 行之后 samples=%d；保持全窗判据）"
+                          % settle_samples)
+            else:
+                hist = settle_hist
+                bucket_ms = last.get("hist_bucket_ms", 1) or 1
+                t0 = stats[0].get("t_ms", 0)
+                tick_settle = {
+                    "applied": True,
+                    "settle_sec": tick_settle_sec,
+                    "reason": "",
+                    "in_world_full_ms": in_world_full_ms,
+                    "settle_base_ms": settle_base.get("t_ms", 0) - t0,
+                    "settle_window_ms": last.get("t_ms", 0) - settle_base.get("t_ms", 0),
+                }
+                burst_base = stats[ramp_idx] if ramp_idx is not None else stats[0]
+                burst_hist = hist_sub(burst_base, settle_base)
+                b_samples = sum(burst_hist)
+                b_p50, _ = quantile_from_hist(burst_hist, 0.50, bucket_ms)
+                b_p90, _ = quantile_from_hist(burst_hist, 0.90, bucket_ms)
+                b_p95, _ = quantile_from_hist(burst_hist, 0.95, bucket_ms)
+                b_p99, _ = quantile_from_hist(burst_hist, 0.99, bucket_ms)
+                b_gt200 = sum(c for i, c in enumerate(burst_hist)
+                              if i * bucket_ms > 200)
+                tick_burst = {
+                    "samples": b_samples,
+                    "p50": b_p50,
+                    "p90": b_p90,
+                    "p95": b_p95,
+                    "p99": b_p99,
+                    "gt200_count": b_gt200,
+                    "gt200_pct": (round(100.0 * b_gt200 / b_samples, 4)
+                                  if b_samples else None),
+                    "window_ms": settle_base.get("t_ms", 0) - burst_base.get("t_ms", 0),
+                }
+        if tick_settle is None:
+            tick_settle = {
+                "applied": False,
+                "settle_sec": tick_settle_sec,
+                "reason": reason or "tick_settle 未应用（保持全窗判据）",
+                "in_world_full_ms": in_world_full_ms,
+                "settle_base_ms": None,
+                "settle_window_ms": None,
+            }
 
     # 父卡场景并发计数（卡 openmir2-botsrv-autoplay-nre，master 39d418816 已接线）：
     # 上界分母 = 稳态窗内 BeginScene 实际迭代轮次；null 槽位跳过占比必须 <0.5%。
@@ -362,6 +455,9 @@ def summarize_tick(stats, count):
     out["ramp_ms"] = (base.get("t_ms", 0) - stats[0].get("t_ms", 0)) if ramp_idx is not None else None
     out["clock_granularity_note"] = ("Environment.TickCount 在 Windows 上粒度约 15.6ms"
                                      "（单样本 ±16ms 量化，是测量下限，不是噪声消除）")
+    if tick_settle is not None:
+        out["tick_settle"] = tick_settle
+        out["tick_burst"] = tick_burst
     return out
 
 
@@ -1593,6 +1689,10 @@ def judge(tier, thresholds, criteria=("login", "conn", "tick"), allow_missing_ti
             fails.append(f"缺 tick 样本（tick_p99_ms = None）：缺因 {_tick_cause}——{_tick_detail}；"
                          "默认判 RED；确实拿不到 tick 的场景也必须显式加 --allow-missing-tick")
     elif "tick" in criteria:
+        # 2026-12-18 卡 openmir2-tick-settle-gate-20261218：tick_p99_ms/tick_p50_ms 已由
+        # summarize_tick 按所选统计段给出（tick_settle.applied=true ⇒ settle 段；N=0 或
+        # applied=false ⇒ 全窗 fail-closed）。阈值常量不变；tick_burst 只披露，不进入
+        # fails/warns（burst 的 gt200_count/p99 再大也不得判红）。
         # 2026-11-22 总监裁决：FAIL = Owner 验收线（200ms）；>100ms 降为 WARN（内部余量提示）。
         if tier["tick_p99_ms"] > thresholds["tick_p99_ms"]:
             fails.append(
@@ -1754,7 +1854,7 @@ def cmd_summarize(args):
     stat_paths = args.stats if isinstance(args.stats, list) else ([args.stats] if args.stats else [])
     stat_paths = [x for x in stat_paths if x]
     stats = merge_shard_stats([load_ndjson(p) for p in stat_paths])
-    tier = summarize_tick(stats, args.count)
+    tier = summarize_tick(stats, args.count, getattr(args, "tick_settle_sec", 0))
     if len(stat_paths) > 1:
         tier["shards"] = {"stats_files": len(stat_paths), "merged": True}
     if args.mem:
@@ -1910,6 +2010,86 @@ def cmd_selftest(_args):
     t2 = summarize_tick(stats2, 100)
     expect(t2["tick_p99_ms"] == 5, "挪走尾巴后 P99 应降到 5（尾部敏感）")
     expect(t["tick_p99_ms"] != t2["tick_p99_ms"], "改坏输入必须让 P99 变（不是恒绿）")
+
+    # 1b) tick settle window（卡 openmir2-tick-settle-gate-20261218）：
+    #   合成 stats：in_world=count 于 t0；t0..t0+180s 大量 >200ms 溢出桶（201），之后干净桶 5ms。
+    def _tick_hist_add(h, idx, n):
+        out = list(h)
+        out[idx] += n
+        return out
+
+    def _tick_row(t_ms, hist):
+        h = list(hist)
+        nz = [i for i, c in enumerate(h) if c]
+        return {
+            "t_ms": t_ms, "login_ok": 100, "in_world": 100, "conn_lost": 0,
+            "tick_samples": sum(h),
+            "tick_sum_ms": sum(i * c for i, c in enumerate(h)),
+            "tick_max_ms": (max(nz) if nz else 0),
+            "hist_bucket_ms": 1, "hist": h,
+        }
+
+    _h0 = [0] * 202
+    _h30 = _tick_hist_add(_h0, 201, 1000)
+    _h60 = _tick_hist_add(_h30, 201, 1000)
+    _h120 = _tick_hist_add(_h60, 201, 1000)
+    _h180 = _tick_hist_add(_h120, 201, 1000)
+    _h200 = _tick_hist_add(_h180, 5, 5000)
+    _h240 = _tick_hist_add(_h200, 5, 5000)
+    _settle_stats = [
+        _tick_row(0, _h0), _tick_row(30000, _h30), _tick_row(60000, _h60),
+        _tick_row(120000, _h120), _tick_row(180000, _h180),
+        _tick_row(200000, _h200), _tick_row(240000, _h240),
+    ]
+    _tick_zero_orig = summarize_tick(stats, 100, 0)
+    expect(_tick_zero_orig == t,
+           "tick_settle_sec=0 必须与旧 summarize_tick 结果逐字段一致")
+    _tick_zero_syn = summarize_tick(_settle_stats, 100, 0)
+    _tick_old_syn = summarize_tick(_settle_stats, 100)
+    expect(_tick_zero_syn == _tick_old_syn and "tick_settle" not in _tick_zero_syn
+           and "tick_burst" not in _tick_zero_syn,
+           "N=0 必须逐字段等价旧结果且不新增 tick_settle/tick_burst 键")
+    _tick_full = summarize_tick(_settle_stats, 100)
+    expect(_tick_full["tick_p99_ms"] == 201,
+           f"合成 burst 全窗 N=0 tick_p99 应为 201，实得 {_tick_full['tick_p99_ms']}")
+    _tick_settle = summarize_tick(_settle_stats, 100, 180)
+    expect(_tick_settle["tick_p99_ms"] == 5 and _tick_settle["tick_p50_ms"] == 5,
+           f"N=180 settle 段 p99/p50 应为 5/5，实得 {_tick_settle['tick_p99_ms']}/{_tick_settle['tick_p50_ms']}")
+    _ts = _tick_settle.get("tick_settle") or {}
+    expect(_ts.get("applied") is True and _ts.get("settle_sec") == 180
+           and _ts.get("in_world_full_ms") == 0 and _ts.get("settle_base_ms") == 180000
+           and _ts.get("settle_window_ms") == 60000,
+           f"tick_settle 字段不符：{_ts}")
+    _tb = _tick_settle.get("tick_burst") or {}
+    expect(_tb.get("samples") == 4000 and _tb.get("p99") == 201
+           and _tb.get("p95") == 201 and _tb.get("gt200_count") == 4000
+           and _tb.get("gt200_pct") == 100.0 and _tb.get("window_ms") == 180000,
+           f"tick_burst 披露字段不符：{_tb}")
+    _j_full = judge(_tick_full, DEFAULT_THRESHOLDS, ("tick",))
+    _j_settle = judge(_tick_settle, DEFAULT_THRESHOLDS, ("tick",))
+    expect(_j_full["verdict"] == "RED" and any("tick P99 201ms" in f for f in _j_full["fails"]),
+           f"N=0 全窗 201ms 必须判 RED，实得 {_j_full['verdict']} {_j_full['fails']}")
+    expect(_j_settle["verdict"] == "GREEN" and not _j_settle["fails"],
+           f"N=180 settle p99=5 必须 GREEN（burst 不判红），实得 {_j_settle['verdict']} {_j_settle['fails']}")
+    _bad_settle_stats = list(_settle_stats[:-1]) + [_tick_row(240000, _tick_hist_add(_h240, 201, 1000))]
+    _j_bad_settle = judge(summarize_tick(_bad_settle_stats, 100, 180), DEFAULT_THRESHOLDS, ("tick",))
+    expect(_j_bad_settle["verdict"] == "RED"
+           and any("tick P99 201ms" in f for f in _j_bad_settle["fails"])
+           and not any("burst" in f for f in _j_bad_settle["fails"]),
+           "judge 必须按 settle p99 判红且 burst 不入 fails，实得 " + str(_j_bad_settle.get("fails")))
+    # applied=false 情形（in_world 缺失/未达 count/settle 窗口未到/样本不足）：
+    _no_inw = [{k: v for k, v in r.items() if k != "in_world"} for r in _settle_stats]
+    _never = [dict(r, in_world=50) for r in _settle_stats]
+    _no_settle = _settle_stats[:4]
+    _settle_last = _settle_stats[:5]
+    for _label, _rows in (("missing_in_world", _no_inw), ("never_reach_count", _never),
+                          ("settle_window_unreached", _no_settle),
+                          ("settle_samples_missing", _settle_last)):
+        _t = summarize_tick(_rows, 100, 180)
+        _s = _t.get("tick_settle") or {}
+        expect(_s.get("applied") is False and bool(_s.get("reason"))
+               and _t.get("tick_p99_ms") == 201 and _t.get("tick_burst") is None,
+               f"applied=false 情形 {_label} 必须保持全窗判据且写 reason：{_s} p99={_t.get('tick_p99_ms')}")
 
     # 2) 登录没到阈值要判红（2026-10-11 第 5 轮：判据从「爬坡必须到 100%」改成「登录率必须 ≥ 阈值」）
     stats3 = [dict(stats[0], login_ok=10), dict(stats[1], login_ok=10)]
@@ -2865,6 +3045,7 @@ def cmd_selftest(_args):
            + _h_text.strip().splitlines()[-1] if _h_text.strip() else "summarize -h 无输出")
     expect("登录成功率阈值" in _h_text and "在线（本会话收到 SM_LOGON 的假人数）占比阈值" in _h_text,
            "summarize -h 输出必须含阈值文案（登录/在线占比阈值），实得 %d 字符" % len(_h_text))
+    expect("--tick-settle-sec" in _h_text, "summarize -h 必须含 --tick-settle-sec 选项")
 
     # 11) A3⑤ churn 判据（卡 openmir2-botload-logout-churn-device-impl；设计 §4.6）。
     #     每一条都是可红的牙：改坏判据/计数口径 ⇒ 对应项 RED（不是恒绿装饰）。
@@ -3162,6 +3343,10 @@ def main():
     s.add_argument("--allow-missing-tick", action="store_true",
                    help="显式放行「本次没有 tick 样本」（报告里会写入 missing_tick_note）；"
                         "不加则缺样本一律判 RED，且 --criteria 不能替代本开关")
+    s.add_argument("--tick-settle-sec", type=int, default=0,
+                   help="tick 判据稳态段起点：in_world 首次达 --count 后再等 N 秒（默认 0=现行为全窗）；"
+                        "N>0 时输出 tick_settle/tick_burst（burst 只披露不判红）；"
+                        "in_world 缺失/未达 count/样本不足 ⇒ applied=false 保持全窗 fail-closed")
     s.add_argument("--world-threshold", type=float, default=None,
                    help="在线（本会话收到 SM_LOGON 的假人数）占比阈值（%%）；缺省不判（T-12）。"
                         "bot-smoke -RequireWorld 用 100，用于证明「抹掉某假人的进世界证据 ⇒ 判据必红」")
