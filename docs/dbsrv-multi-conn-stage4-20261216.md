@@ -23,3 +23,9 @@
   - `DS4-5`：`apply_link_reset_abandons` 的 `_engine` 未使用注释已在 `lib.rs` 补明（R3 Q7(a) 固定 4 参签名；waiting 域丢弃/token end 在 `poll_link_resets` caller 完成）。
   - `DS4-6` 真机窗口项保留登记（`RECONNECT_ACK_WAIT_MS=1000` 长 tick 重试、strict all-connected 放大已披露；窗口记录，不做代码清理）。
   - `DS4-3`（`drain_zone_save_one` `QueuedWaiting` 判定极窄竞态）需行为/语义评审，保留登记不在纯文档批修改。
+
+## 验收/证据
+
+- 实现 verify（R2）：`E:/UserFleet/evidence-dbsrv-stage4-20261216/VERIFY-dbsrv-stage4-R2.md`（变异 **41/41 KILLED**；`E:/UserFleet/evidence-dbsrv-stage4-20261216/mutation/`）。
+- A/B 执行单草案：`E:/OPC/docs/dbsrv-stage4-ab-run-draft-20261217.md` sha256 `2617ee2809f92360beccb40ad9d803aa115c4e0b3b6d28566c91f9ddd7483bc5`（待阶段 2/3 之后排时段，**未执行**）。
+- 实现口径锚：串行 6000 请求的 task-local `sql_n` 采集入口见 `mir2-rs/bins/db-srv/src/data.rs:237` `conn_task_serial`。

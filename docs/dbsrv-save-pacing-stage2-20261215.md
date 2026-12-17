@@ -21,3 +21,10 @@
 - 静态牙：`match w.req_tx.send(frame)` 仍恰 3 处（`drain_zone_saves_from` 抽取承担区断线/区 k 周期发送，外层 `zone_save_outbox` 字面保留）；`request_sent_counter_sits_in_send_ok_arm`/`write_error_counter_sits_in_write_fail_branch`/`db_write_pending_wiring_sits_on_both_ends` 保持绿。
 - 红牙：`save_pacing.rs` 纯状态测试（2-R1/2/3/4/5/11/13/14/15/16/17/18/20/21/22/24/25/27）、`fetch_promotion.rs` `r28_pop_ready_skipping_semantics`、`load.rs` `t344_r7_r26_pending_token_gate_account_and_chr`、`lib.rs` `t344_*` 集成（2-R1/6/7/8/9/10/11/12/13/14/17/18/19/21/22/23/26/28）；2-R12 DealCancelA 早于编码由既有 `periodic_save_cancels_active_deal_before_saving` + on 快照不可变测试共同钉住。
 - 未做：阶段 3/4 代码（T-345/T-346）、`fetch_promotion.rs` 既有 `pop_ready` 语义改动、DB/DDL/DML、真机窗口/收益实测。依赖说明：T-342 `feat/openmir2-t342-late-reply`（R9）合并顺序若先于本分支，本分支 3 个发送点需携带 `register_expected`/`unregister_expected`（设计 R7 §5.2）；本分支未改 t342 分支。
+
+## 验收/证据（待回填）
+
+- A/B 执行单草案：`E:/OPC/docs/dbsrv-stage2-ab-run-draft-20261216.md`（r4，sha256 `a0c7ab29246a45501300d872b09c9a2f7486c828ae3cbbf6b28cd501173f9dea`）。
+- pin：`E:/UserFleet/dbsrv-ab-pin-20261217b/`（`mir2-server.exe` sha256 `231f45011276d81bf91214a9e3e9ec8b235fe3d285b45251109fb0a3261d104f`，`rev=79888fe86` `dirty=0`；`BUILD-RECEIPT.md` sha256 `23d4430ac96b0a4ba7b55fbd7d67482bdf8957b89610a7016640e2b083b3673b`）。
+- DML bench 授权请求：`E:/OPC/docs/dbsrv-stage2-ab-authorization-request-20261217.md` sha256 `6e1931fd43a7303826a2368c41062ee55d4ff63d3016c99350edd8f7c5f42915`（授权请求已呈递；授权/执行状态与 A/B 实测回执待本节回填，以授权记录与实测回执为准）。
+- 实现/变异证据目录：`E:/UserFleet/evidence-dbsrv-stage2-20261215/`。
