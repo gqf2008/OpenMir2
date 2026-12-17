@@ -26,5 +26,5 @@
 
 - A/B 执行单草案：`E:/OPC/docs/dbsrv-stage2-ab-run-draft-20261216.md`（r4，sha256 `a0c7ab29246a45501300d872b09c9a2f7486c828ae3cbbf6b28cd501173f9dea`）。
 - pin：`E:/UserFleet/dbsrv-ab-pin-20261217b/`（`mir2-server.exe` sha256 `231f45011276d81bf91214a9e3e9ec8b235fe3d285b45251109fb0a3261d104f`，`rev=79888fe86` `dirty=0`；`BUILD-RECEIPT.md` sha256 `23d4430ac96b0a4ba7b55fbd7d67482bdf8957b89610a7016640e2b083b3673b`）。
-- DML bench 授权请求：`E:/OPC/docs/dbsrv-stage2-ab-authorization-request-20261217.md` sha256 `6e1931fd43a7303826a2368c41062ee55d4ff63d3016c99350edd8f7c5f42915`（**Owner 未授权，A/B 未跑**；A/B 实测回执待授权完成后再回填本节）。
+- DML bench 授权请求：`E:/OPC/docs/dbsrv-stage2-ab-authorization-request-20261217.md` sha256 `6e1931fd43a7303826a2368c41062ee55d4ff63d3016c99350edd8f7c5f42915`（授权请求已呈递；授权/执行状态与 A/B 实测回执待本节回填，以授权记录与实测回执为准）。
 - 实现/变异证据目录：`E:/UserFleet/evidence-dbsrv-stage2-20261215/`。
