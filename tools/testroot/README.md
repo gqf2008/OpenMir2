@@ -53,10 +53,12 @@ python -I -B tools/testroot/selftest.py
   `E:/UserTemp/` 前缀剥离（仅该旧根前缀），其余路径把非 `[a-z0-9._-]` 折叠为 `-`；`slug` 超过
   40 字符时**截取最后 40 字符**（尾段可读性差，SHA 后缀保证唯一；因会改既有 manifest 名/夹具，
   本轮不改规则，仅文档注明）。
-- 新根基 `E:/Mir2TestRoots`：不在 `E:/UserTemp` 前缀下 ⇒ 完整相对/绝对路径进入 slug 后截尾，
-  易与旧 slug 撞键/难读。新根请使用带命名空间的显式 root-id，例如路径 `new/<lane>/...` 对应
-  规范 root-id 前缀 `new-<lane>-...`（manifest 文件名/root-id 仅允许 `[A-Za-z0-9._-]`，用 `-`
-  表达 `/` 层级），并在 `roots.json` 与 manifest 内保持同一 `root_id`；不要复用旧无命名空间 slug。
+- 新根基 `E:/Mir2TestRoots`：不在 `E:/UserTemp` 前缀下（`root_id_for` 仅剥 `E:/UserTemp/`
+  前缀）⇒ 自动命名会产出 `e-mir2testroots-...`（完整路径进 slug 后截尾），易与旧 slug 撞键/
+  难读。新根请使用带命名空间的显式 root-id，例如路径 `new/<lane>/...` 对应规范 root-id 前缀
+  `new-<lane>-...`（manifest 文件名/root-id 仅允许 `[A-Za-z0-9._-]`，用 `-` 表达 `/` 层级），
+  生成 manifest/迁移时显式传 `--root-id new-<lane>-...`，并在 `roots.json` 与 manifest 内保持
+  同一 `root_id`；不要复用旧无命名空间 slug。**非阻断说明，不改代码**（`root_id_for` 规则保持）。
 
 ## 旧根迁移 / restore 执行边界（TS-4/TS-5/TS-7）
 - **TS-4（root 与 roots.json 不交叉校验）**：`preflight.py`/`restore.py` 只按 manifest 的
