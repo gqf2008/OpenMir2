@@ -80,6 +80,7 @@ param(
   # 都被下面的 `[,\s]+` 拆回数组。见 tests/loadgate/README.md。
   [string]$Tiers = "200,500,1000",
   [int]$HoldSec = 60,
+  [int]$TickSettleSec = 0,               # 卡 openmir2-tick-settle-gate-20261218：tick 判据稳态段 = in_world 首次达 count 后再等 N 秒；0=全窗现行为（默认）
   [int]$RampTimeoutSec = 600,
   [string]$Prefix = "loadbot",
   [string]$ServerName = "热血传奇",
@@ -510,6 +511,7 @@ if ($TierList.Count -eq 1 -and $TierList[0] -gt $MaxPlausibleTier) {
 }
 if (@($TierList | Where-Object { $_ -le 0 }).Count -gt 0) { throw "档位必须为正整数" }
 if ($Repeat -lt 1) { throw "-Repeat 必须 >= 1" }
+if ($TickSettleSec -lt 0) { throw "-TickSettleSec 必须 >= 0（0=全窗现行为；>0=in_world 首次达 count 后再等 N 秒）" }
 
 # 登录判据：默认按档位取可复现下界（tier>=1000 为 95%，其余 100%）。
 # 为什么 tier-1000 是 95%：被测栈是 C# 部署栈，1000 并发登录下有 ~0-5% 的连接在发出 CM_IDPASSWORD 后
@@ -1903,7 +1905,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
     $botPort = if ($null -ne $framePlan) { $framePlan.ProxyPort } else { $Port }
     $loginThr = Get-LoginThreshold $n
     $rampTarget = [int][math]::Ceiling($n * $loginThr / 100.0)
-    Write-Output ("==== TIER " + $n + " (stagger=" + $StaggerMs + "ms, hold=" + $HoldSec + "s, login_threshold=" + $loginThr + "% => ramp_target=" + $rampTarget + "/" + $n + ") -> " + $tierDir)
+    $tickSettleEcho = if ($TickSettleSec -gt 0) { " tick_settle_sec=" + $TickSettleSec } else { "" }
+    Write-Output ("==== TIER " + $n + " (stagger=" + $StaggerMs + "ms, hold=" + $HoldSec + "s, login_threshold=" + $loginThr + "% => ramp_target=" + $rampTarget + "/" + $n + ")" + $tickSettleEcho + " -> " + $tierDir)
 
     # ---- BotSrv 配置 ----
     $cfg = @{
@@ -2266,7 +2269,8 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
                         "--churn-jitter-ms", $ChurnJitterMs, "--churn-duration-sec", $churnDuration)
     }
     python (Join-Path $RepoRoot "tools\botload\load_report.py") summarize --stats $statsPath --mem $memPath `
-        --count $n --stagger-ms $StaggerMs --hold-sec $HoldSec --in-world-gate-pct $InWorldGatePct `
+        --count $n --stagger-ms $StaggerMs --hold-sec $HoldSec --tick-settle-sec $TickSettleSec `
+        --in-world-gate-pct $InWorldGatePct `
         @criteriaArgs @churnArgs --out $reportPath | Out-Null
     $tierRc = $LASTEXITCODE
     $tierJson = $null
@@ -2322,6 +2326,18 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
         }
         $kindSuffix = if ($StackKind -eq "oracle") { " stack_kind=oracle certification_eligible=false" } else { "" }
         if ($null -eq $churnSuffix) { $churnSuffix = "" }
+        $tickSettleSuffix = ""
+        if ($TickSettleSec -gt 0) {
+            $tickSettleSuffix = " tick_settle_sec=" + $TickSettleSec
+            if ($tierJson.PSObject.Properties.Name -contains "tick_settle" -and $null -ne $tierJson.tick_settle) {
+                $tickSettleSuffix += " tick_settle_applied=" + [string]$tierJson.tick_settle.applied
+            }
+            if ($tierJson.PSObject.Properties.Name -contains "tick_burst" -and $null -ne $tierJson.tick_burst) {
+                $tickSettleSuffix += " tick_burst_samples=" + $tierJson.tick_burst.samples +
+                    " tick_burst_p99=" + $tierJson.tick_burst.p99 +
+                    " tick_burst_gt200_count=" + $tierJson.tick_burst.gt200_count
+            }
+        }
         Write-Output ("  RESULT tier=" + $n + " verdict=" + $tierJson.verdict +
                       " login=" + $tierJson.login_success_pct + "% conn_lost_steady=" + $tierJson.conn_lost_steady +
                       " internal_errors=" + $tierJson.internal_errors +
@@ -2330,7 +2346,7 @@ if ($Repeat -gt 1) { Write-Output ("===== REPEAT " + $run + "/" + $Repeat + " ==
                       " in_world=" + $tierJson.world_ok + " probe_sent=" + $tierJson.probe_sent +
                       " in_world_peak=" + $tierJson.in_world_gate.peak + " in_world_steady=" + $tierJson.in_world_gate.steady +
                       " in_world_gate=" + $tierJson.in_world_gate.gate +
-                      " conclusion=" + $(if ($tierJson.conclusion_prefix) { $tierJson.conclusion_prefix } else { "有效" }) + $kindSuffix + $churnSuffix)
+                      " conclusion=" + $(if ($tierJson.conclusion_prefix) { $tierJson.conclusion_prefix } else { "有效" }) + $kindSuffix + $churnSuffix + $tickSettleSuffix)
         # 总监硬规矩（2026-11-15）：每份结论必须显式列 login / no_resp / internal_errors / OOM。
         $rf = $tierJson.required_fields
         $noResp = if ($null -ne $rf -and $null -ne $rf.login_conn_no_resp) { [string]$rf.login_conn_no_resp } else { "NA(证据缺)" }
@@ -2422,6 +2438,7 @@ $summaryObj = @{
   repeat     = $Repeat
   stagger_ms = $StaggerMs
   hold_sec   = $HoldSec
+  tick_settle_sec = $TickSettleSec
   caliber    = "tick 服务时延 = BotSrv 收到 `#+GD/<rtime>! 的时刻 − rtime（Environment.TickCount，全机同域）；详见 tools/botload/load_report.py"
   criteria   = $Criteria
   criteria_complete = [bool]($Criteria -match '(^|,)\s*internal\s*(,|$)')

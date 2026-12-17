@@ -156,6 +156,21 @@ powershell -ExecutionPolicy Bypass -File tools/botload/load_gate.ps1 -SelfTestSt
 
 ### M5 tick 判据的现状（写实）
 
+**可选稳态段（opt-in，默认 0=现行为；卡 `openmir2-tick-settle-gate-20261218`）**：
+`load_report.py summarize --tick-settle-sec N` / `load_gate.ps1 -TickSettleSec N`（默认 0）。
+- `N=0`：与旧口径逐字段一致（tick 统计从首个 `login_ok >= count` 行起，不输出 `tick_settle`/`tick_burst` 键）。
+- `N>0`：取 `in_world` 首次达 `count` 的行 `t_inw`，再取首个 `t_ms - t_inw.t_ms >= N*1000` 的行 `settle_idx`；
+  `tick_p50/p90/p99` 与 `judge`（200ms FAIL / 100ms WARN / P50 100ms 硬门阈值常量不变）按
+  `settle_idx..last` 的 hist 差计算。另只**披露**（不参与 fails/warns）：
+  - `tick_burst`：`ramp_idx..settle_idx` 的 hist 差，字段 `samples/p50/p90/p95/p99/gt200_count/gt200_pct/window_ms`
+    （`gt200_count` = 桶值 >200ms 的样本数；百分比保留 4 位小数）。
+  - `tick_settle`：`applied/settle_sec/reason/in_world_full_ms/settle_base_ms/settle_window_ms`
+    （时间字段为相对首行 `t_ms` 的毫秒偏移；`settle_window_ms` 为 settle 行到末行的毫秒跨度）。
+- **fail-closed**：`in_world` 字段缺失/非整数、从未达到 `count`、settle 窗口未到、或 settle 段之后无 tick 样本
+  ⇒ `tick_settle.applied=false` 并写 `reason`，**保持全窗判据**（不得静默放松）。
+- `load_gate.ps1` 把 `-TickSettleSec` 透传为 `--tick-settle-sec`；`>0` 时 TIER/RESULT 日志回显
+  `tick_settle_sec`/`tick_settle_applied` 与 `tick_burst` 摘要，`load_gate_summary.json` 记 `tick_settle_sec`。
+
 **判据（2026-11-22 起）**：tick P99 的 **FAIL 线 = 200ms（Owner 验收线）**，>100ms 只记 WARN；P50 ≤ 100ms 仍是硬门。
 历史上 §6 M5 写的是「P99 ≤ 100ms」，此前在任何栈上都未稳定通过——C# 参考栈 1000 档实测 125/201ms
 （加载窗口内，归属待空载复测）；待 Rust 栈接管后（M5 灰度）复测。另：`in_world` 实测只有 ~10%
