@@ -2867,40 +2867,55 @@ enum ZoneSaveDispatch {
     SendFailed,
 }
 
-/// T-344：单条区存档发送包装（供 on 路径直通/区 k 周期派发获取结果分类）。
+/// DS4-3：`drain_zone_saves_from_with_tokens` 的实际逐请求结果汇总（`last` 为最后一次迭代的实际分支）；
+/// `drain_zone_save_one` 只传 1 条请求并直接取 `last`，不再先拍 `connected` 快照/事后查 waiting 表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DrainReport {
+    fired: usize,
+    last: Option<ZoneSaveDispatch>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试一次性 hook：在 `drain_zone_saves_from_with_tokens` 逐请求 `is_connected()` 检查之前触发，
+    /// 用于确定性复现/验证 DS4-3 的跨线程 link 状态翻转窗口（生产编译不存在）。
+    static DRAIN_ZONE_SAVE_BEFORE_CONNECTED_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn arm_drain_zone_save_hook(hook: impl FnOnce() + 'static) {
+    DRAIN_ZONE_SAVE_BEFORE_CONNECTED_HOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(hook));
+    });
+}
+
+#[cfg(test)]
+fn clear_drain_zone_save_hook() {
+    DRAIN_ZONE_SAVE_BEFORE_CONNECTED_HOOK.with(|slot| {
+        let _ = slot.borrow_mut().take();
+    });
+}
+
+#[cfg(test)]
+fn drain_zone_save_hook_pending() -> bool {
+    DRAIN_ZONE_SAVE_BEFORE_CONNECTED_HOOK.with(|slot| slot.borrow().is_some())
+}
+
+/// T-344/T-346（DS4-3）：单条区存档发送包装（供 on 路径直通/区 k 周期派发获取结果分类）。
 ///
-/// 实际 send 唯一走 T-342 的 [`drain_zone_saves_from`]（3 发送点不变、expected 登记/注销保留）；
-/// 本函数不直接 `req_tx.send`，只按发送前后状态映射 `ZoneSaveDispatch`（NoDb/Disconnected/SendFailed/Sent）。
+/// 实际 send 唯一走 T-342 的 [`drain_zone_saves_from_with_tokens`]（3 发送点不变、expected 登记/注销保留）；
+/// 结果直接取本次 drain 的实际分支结果 `DrainReport.last`（`Disconnected`/`QueuedWaiting`/`Sent`/`NoDb`/
+/// `SendFailed`），不再在外层先取 `is_connected()` 快照或用 `waiting_chr_token` 事后猜测——避免
+/// link 状态并发翻转（true→false 或 false→true）时把跳过误判成 `QueuedWaiting` 而泄漏 incoming token。
 fn drain_zone_save_one(
     db: &mut Option<DbWiring>,
     engine: &mut load::FrontEngine,
     req: ZoneSaveRequest,
     incoming_token: Option<u64>,
 ) -> ZoneSaveDispatch {
-    let db_none = db.is_none();
-    let connected = db.as_ref().is_some_and(|w| w.is_connected());
-    let account = req.account.clone();
-    let chr_name = req.chr_name.clone();
-    let fired = drain_zone_saves_from_with_tokens(db, engine, vec![(req, incoming_token)]);
-    if db_none {
-        ZoneSaveDispatch::NoDb
-    } else if !connected {
-        ZoneSaveDispatch::Disconnected
-    } else if fired > 0 {
-        let qid = db
-            .as_ref()
-            .and_then(|w| w.save_outstanding.last().map(|(q, _)| *q))
-            .unwrap_or(0);
-        ZoneSaveDispatch::Sent(qid)
-    } else if db.as_ref().is_some_and(|w| {
-        w.order_gate
-            .waiting_chr_token(&account, &chr_name)
-            .is_some()
-    }) {
-        ZoneSaveDispatch::QueuedWaiting
-    } else {
-        ZoneSaveDispatch::SendFailed
-    }
+    let report = drain_zone_saves_from_with_tokens(db, engine, vec![(req, incoming_token)]);
+    report.last.unwrap_or(ZoneSaveDispatch::SendFailed)
 }
 
 /// 同步 pacing 纯状态计数到 telemetry（仅 on 调用；off 不产生任何写入/日志）。
@@ -3253,14 +3268,22 @@ fn drain_zone_saves_from(
         engine,
         reqs.into_iter().map(|req| (req, None)).collect(),
     )
+    .fired
 }
 
 fn drain_zone_saves_from_with_tokens(
     db: &mut Option<DbWiring>,
     engine: &mut load::FrontEngine,
     reqs: Vec<(ZoneSaveRequest, Option<u64>)>,
-) -> usize {
+) -> DrainReport {
+    #[cfg(test)]
+    DRAIN_ZONE_SAVE_BEFORE_CONNECTED_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
     let mut fired = 0usize;
+    let mut last: Option<ZoneSaveDispatch> = None;
     for (req, incoming_token) in reqs {
         let Some(w) = db.as_mut() else {
             glog!(
@@ -3268,6 +3291,7 @@ fn drain_zone_saves_from_with_tokens(
                 "区断线存档：DB 链路未装配 ⇒ 跳过 ChrName:{}（未落库）",
                 req.chr_name
             );
+            last = Some(ZoneSaveDispatch::NoDb);
             continue;
         };
         if !w.is_connected() {
@@ -3276,6 +3300,7 @@ fn drain_zone_saves_from_with_tokens(
                 "区断线存档：DB 链路未连接 ⇒ 跳过 ChrName:{}（照 oracle IsConnected 支；未落库）",
                 req.chr_name
             );
+            last = Some(ZoneSaveDispatch::Disconnected);
             continue;
         }
         let on = w.multiconn_on();
@@ -3292,6 +3317,7 @@ fn drain_zone_saves_from_with_tokens(
                 incoming_token,
                 enqueued_ms,
             );
+            last = Some(ZoneSaveDispatch::QueuedWaiting);
             continue;
         }
         let qid = w.next_query_id();
@@ -3336,6 +3362,7 @@ fn drain_zone_saves_from_with_tokens(
                     );
                 }
                 fired += 1;
+                last = Some(ZoneSaveDispatch::Sent(qid));
             }
             Err(_) => {
                 telemetry::record_db_written_for_link(link_idx, on, true); // 回滚占位（send 失败 ⇒ 不会写出）
@@ -3349,10 +3376,11 @@ fn drain_zone_saves_from_with_tokens(
                     "区断线存档：请求发送失败（DB 链路断开？）ChrName:{}（未落库）",
                     req.chr_name
                 );
+                last = Some(ZoneSaveDispatch::SendFailed);
             }
         }
     }
-    fired
+    DrainReport { fired, last }
 }
 
 /// **卡 `openmir2-zone-k-guild-slot-not-cleared`**：区 k 的行会断线请求（区线程写、区 0 读）。
@@ -177823,5 +177851,215 @@ mod t346_tests {
             .order_gate
             .release(q_infl, GateRelease::Reply)
             .is_some());
+    }
+
+    /// DS4-3 正向竞态：旧 waiting T1 + pacing on T_new；link 在 drain 的逐请求 `is_connected()`
+    /// 检查前由 true→false（用一次性 hook 在 drain 入口确定性注入）。必须按实际分支返回
+    /// Disconnected、恰 end T_new、旧 waiting/T1 不动、计 disconnected 非 deferred、守恒。
+    #[test]
+    fn t346_ds43_forward_disconnect_with_old_waiting_reports_disconnected() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_drain_zone_save_hook();
+        let (w, mut rxs) = multi_wiring(2, true);
+        let mut db = Some(w);
+        let mut engine = load::FrontEngine::new();
+        engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::On { k: 1 });
+        let acct = account_for_link(0, 2, "ds43f");
+        let q0 = match send_save_packet_ctx(
+            &mut db,
+            &mut engine,
+            &acct,
+            "ChrW",
+            b"H1",
+            chr_order::WaitingSaveSource::Direct,
+            None,
+            false,
+            false,
+        ) {
+            SaveSendOutcome::Sent(q) => q,
+            other => panic!("first save expected Sent, got {other:?}"),
+        };
+        assert_eq!(frame_qid(&rxs[0].try_recv().expect("first frame")), q0);
+        assert_eq!(
+            send_save_packet_ctx(
+                &mut db,
+                &mut engine,
+                &acct,
+                "ChrW",
+                b"H2",
+                chr_order::WaitingSaveSource::Direct,
+                None,
+                false,
+                false,
+            ),
+            SaveSendOutcome::QueuedWaiting
+        );
+        let old_snap = db.as_ref().unwrap().order_gate.waiting_snapshot();
+        assert_eq!(old_snap.len(), 1);
+        let t1 = old_snap[0].pending_token;
+        assert_eq!(old_snap[0].packet, b"H2");
+        assert_eq!(engine.pending_tokens_len(), 1);
+        let mut sessions = HashMap::new();
+        enqueue_paced_periodic(
+            &mut db,
+            &mut engine,
+            &mut sessions,
+            ZoneSaveRequest {
+                chr_name: "ChrW".to_string(),
+                account: acct.clone(),
+                packet: b"NEW".to_vec(),
+            },
+            save_pacing::PacingSource::PeriodicZoneK,
+            0,
+        );
+        let toks = engine.pending_tokens_snapshot();
+        assert_eq!(toks.len(), 2, "T1 waiting + T_new pacing");
+        let t_new = *toks.iter().find(|t| **t != t1).expect("T_new");
+        let state0 = db.as_ref().unwrap().links[0].state.clone();
+        arm_drain_zone_save_hook(move || state0.mark_disconnected());
+        pump_save_pacing(&mut db, &mut engine, &mut sessions, 0);
+        assert!(!drain_zone_save_hook_pending(), "hook consumed once");
+        let w = db.as_ref().unwrap();
+        assert_eq!(
+            w.order_gate.waiting_snapshot(),
+            old_snap,
+            "旧 waiting T1/packet/位置必须保持不动"
+        );
+        assert_eq!(
+            engine.pending_tokens_snapshot(),
+            vec![t1],
+            "T_new 必须恰 end 一次；仅旧 waiting 的 T1 保留"
+        );
+        assert_eq!(engine.pending_tokens_len(), 1);
+        assert_eq!(telemetry::pacing_pending_tokens_current(), 1);
+        let c = engine.save_pacing.counters();
+        assert_eq!(c.deferred_to_waiting_total, 0, "断链跳过不得误计 deferred");
+        assert_eq!(c.disconnected_total, 1, "必须计 disconnected");
+        assert_eq!(c.send_fail_total, 1);
+        assert_eq!(c.sends_total, 1);
+        assert!(c.conservation_ok(), "pacing counters must conserve: {c:?}");
+        assert!(rxs[0].try_recv().is_err(), "断链跳过不得发帧");
+        assert_ne!(t_new, t1);
+    }
+
+    /// DS4-3 反向竞态：调用时 link 快照为 false、drain 入口前恢复 true（hook 确定性注入）。
+    /// 实际 Sent / QueuedWaiting 必须如实返回，不得误报 Disconnected（同时覆盖旧实现快照误判）。
+    #[test]
+    fn t346_ds43_reverse_reconnect_reports_actual_outcome() {
+        let _g = telemetry::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // A) 实际发送：旧实现快照 false→drain true 会返回 Disconnected；新实现应 Sent。
+        {
+            clear_drain_zone_save_hook();
+            let (w, mut rxs) = multi_wiring(2, false);
+            let mut db = Some(w);
+            let mut engine = load::FrontEngine::new();
+            engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::On { k: 1 });
+            let acct = account_for_link(0, 2, "ds43rs");
+            let states: Vec<_> = db
+                .as_ref()
+                .unwrap()
+                .links
+                .iter()
+                .map(|l| l.state.clone())
+                .collect();
+            arm_drain_zone_save_hook(move || {
+                for st in &states {
+                    st.mark_connected();
+                }
+            });
+            let mut sessions = HashMap::new();
+            enqueue_paced_periodic(
+                &mut db,
+                &mut engine,
+                &mut sessions,
+                ZoneSaveRequest {
+                    chr_name: "ChrS".to_string(),
+                    account: acct.clone(),
+                    packet: b"S".to_vec(),
+                },
+                save_pacing::PacingSource::PeriodicZoneK,
+                0,
+            );
+            pump_save_pacing(&mut db, &mut engine, &mut sessions, 0);
+            assert!(!drain_zone_save_hook_pending(), "hook consumed once");
+            let f = rxs[0].try_recv().expect("重连后实际 Sent 必须发帧");
+            let q = frame_qid(&f);
+            let w = db.as_ref().unwrap();
+            assert_eq!(w.save_outstanding.len(), 1);
+            assert_eq!(w.save_outstanding[0].0, q);
+            assert_eq!(engine.pending_tokens_len(), 0, "Sent 后 token end");
+            assert_eq!(telemetry::pacing_pending_tokens_current(), 0);
+            let c = engine.save_pacing.counters();
+            assert_eq!(c.disconnected_total, 0, "实际 Sent 不得误计 disconnected");
+            assert_eq!(c.send_fail_total, 0);
+            assert_eq!(c.deferred_to_waiting_total, 0);
+            assert_eq!(c.sends_total, 1);
+            assert!(c.conservation_ok(), "pacing counters must conserve: {c:?}");
+        }
+        // B) 实际入 waiting（gate busy）：旧实现快照 false 会返回 Disconnected；新实现应 QueuedWaiting。
+        {
+            clear_drain_zone_save_hook();
+            let (w, _rxs) = multi_wiring(2, false);
+            let mut db = Some(w);
+            let mut engine = load::FrontEngine::new();
+            engine.save_pacing = save_pacing::SavePacing::new(save_pacing::PacingMode::On { k: 1 });
+            let acct = account_for_link(0, 2, "ds43rq");
+            assert!(db.as_mut().unwrap().order_gate.enter(
+                9001,
+                &acct,
+                "ChrQ",
+                GateKind::Save,
+                0,
+                0,
+                0
+            ));
+            let tq = engine.begin_pending_save(&acct, "ChrQ");
+            let states: Vec<_> = db
+                .as_ref()
+                .unwrap()
+                .links
+                .iter()
+                .map(|l| l.state.clone())
+                .collect();
+            arm_drain_zone_save_hook(move || {
+                for st in &states {
+                    st.mark_connected();
+                }
+            });
+            let out = drain_zone_save_one(
+                &mut db,
+                &mut engine,
+                ZoneSaveRequest {
+                    chr_name: "ChrQ".to_string(),
+                    account: acct.clone(),
+                    packet: b"Q".to_vec(),
+                },
+                Some(tq),
+            );
+            assert_eq!(
+                out,
+                ZoneSaveDispatch::QueuedWaiting,
+                "实际入 waiting 不得误报 Disconnected"
+            );
+            assert!(!drain_zone_save_hook_pending(), "hook consumed once");
+            let w = db.as_ref().unwrap();
+            assert_eq!(w.order_gate.waiting_len(), 1);
+            let snap = w.order_gate.waiting_snapshot();
+            assert_eq!(snap[0].pending_token, tq);
+            assert_eq!(snap[0].packet, b"Q");
+            assert!(w.order_gate.waiting_has_token(tq));
+            assert_eq!(engine.pending_tokens_len(), 1);
+            assert_eq!(telemetry::pacing_pending_tokens_current(), 1);
+            assert!(db
+                .as_mut()
+                .unwrap()
+                .order_gate
+                .release(9001, GateRelease::Reply)
+                .is_some());
+        }
     }
 }

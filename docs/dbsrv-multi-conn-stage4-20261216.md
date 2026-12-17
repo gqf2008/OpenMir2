@@ -22,10 +22,10 @@
   - `DS4-4`：parser 在 on 行把 `doc["mode"]` 标为 `"multiconn"`；faithful 时 `skipped` 已按 `mode_of(rec)` 正确跳过 CAPACITY_ONLY。消费方若需区分 on+faithful 应读 `skipped` 或原始字段（`load_admission_dispatched_total`/`loaddb_request_sent`），勿仅凭 `mode` 标签判档；新增 `multiconn`/`underlying_mode` 属输出 schema 契约变更，保留登记不改。
   - `DS4-5`：`apply_link_reset_abandons` 的 `_engine` 未使用注释已在 `lib.rs` 补明（R3 Q7(a) 固定 4 参签名；waiting 域丢弃/token end 在 `poll_link_resets` caller 完成）。
   - `DS4-6` 真机窗口项保留登记（`RECONNECT_ACK_WAIT_MS=1000` 长 tick 重试、strict all-connected 放大已披露；窗口记录，不做代码清理）。
-  - `DS4-3`（`drain_zone_save_one` `QueuedWaiting` 判定极窄竞态）需行为/语义评审，保留登记不在纯文档批修改。
+  - `DS4-3`（`drain_zone_save_one` `QueuedWaiting` 判定极窄竞态）：已修复（`card/ds4-3-fix`）——`drain_zone_saves_from_with_tokens` 收集每请求实际分支 `DrainReport{fired,last}`；`drain_zone_save_one` 直接返回实际结果（`Disconnected`/`QueuedWaiting`/`Sent`/`NoDb`/`SendFailed`），删除外层 `is_connected()` 快照与 `waiting_chr_token` 事后推断，覆盖 true→false 与 false→true 两向竞态；off/N=1 路径语义不变。
 
 ## 验收/证据
 
 - 实现 verify（R2）：`E:/UserFleet/evidence-dbsrv-stage4-20261216/VERIFY-dbsrv-stage4-R2.md`（变异 **41/41 KILLED**；`E:/UserFleet/evidence-dbsrv-stage4-20261216/mutation/`）。
 - A/B 执行单草案：`E:/OPC/docs/dbsrv-stage4-ab-run-draft-20261217.md` sha256 `2617ee2809f92360beccb40ad9d803aa115c4e0b3b6d28566c91f9ddd7483bc5`（待阶段 2/3 之后排时段，**未执行**）。
-- 实现口径锚：串行 6000 请求的 task-local `sql_n` 采集入口见 `mir2-rs/bins/db-srv/src/data.rs:237` `conn_task_serial`。
+- 实现口径锚：串行 6000 请求的 task-local `sql_n` 采集入口见 `mir2-rs/bins/db-srv/src/data.rs:237` `conn_task_serial`；DS4-3 修复：`drain_zone_save_one` 使用本次 drain 的实际分支结果，不再按旧 waiting 存在事后推断 `QueuedWaiting`。
