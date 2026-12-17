@@ -357,6 +357,16 @@ namespace BotSrv
             check("M5-bounded-wait-fifo-no-drop",
                 waited && prodEx == null && order && !prod.IsAlive,
                 $"waited={waited} prodEx={prodEx} records={records.Count} order={order}");
+            // P3 IW-3：慢路径在 WriteAsync 返回后才 QueueEnqueued，reader 极快时瞬时可能
+            // enq<deq（快照 depth 已 clamp 0；仅影响瞬时 depth/peak ±1，计数单调）。
+            // 收尾（consumer 已 drain/退出）守恒：enqueued == dequeued + depth。
+            string jCons = MemGauge.SelfCheckSnapshotJson();
+            long enqN = JsonLong(jCons, "queue_enqueued");
+            long deqN = JsonLong(jCons, "queue_dequeued");
+            long depN = JsonLong(jCons, "queue_depth");
+            check("M5-queue-conservation-enq-eq-deq-plus-depth",
+                enqN == deqN + depN && depN == 0 && enqN >= 100,
+                $"enq={enqN} deq={deqN} depth={depN}");
             ProcessedPacketHookReset();
 
             // Stop completes pending writer and counts closed drop, no exception escapes, gauge count set

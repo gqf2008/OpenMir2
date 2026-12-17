@@ -1,4 +1,6 @@
-﻿using System;
+﻿// AOI-1 记录项（维持现状）：本文件与 MemGauge.cs 沿用 UTF-8 BOM；BOM 无功能影响，
+// 后续避免无意义编码变更（不要为“统一编码”重写首行/BOM）。
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;

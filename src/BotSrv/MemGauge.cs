@@ -262,6 +262,8 @@ namespace BotSrv
             }
         }
 
+        // AOI-4 记录项（维持现状）：UTF-16 长度 AoiMapNameMaxChars(64) 截断，仅在截点落在高代理时
+        // 退 1 码元（保 BMP 边界）；JSON 仅转义 <0x20 控制字符（其余属合法 UTF-8/JSON）。
         internal static string NormalizeAoiMapName(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return "__none__";
@@ -386,6 +388,9 @@ namespace BotSrv
             sb.Append('"');
         }
 
+        // AOI-2 约束：`_aoiHist`/`_aoiMapAgg`/`_aoiMapRows` 目前只在采样线程串行读写
+        // （`SampleActors` 写、`FlushSnapshot` 同线程调本方法读；调用方不持 `_aoiSync`）。
+        // 若未来改为跨线程读取，必须取 `_aoiSync` 或先做快照拷贝，勿直接跨线程读这些字段。
         private static string BuildSnapshotLine()
         {
             int threads = 0;
