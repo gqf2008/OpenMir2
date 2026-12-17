@@ -28,3 +28,4 @@
 
 - 实现 verify（R2）：`E:/UserFleet/evidence-dbsrv-stage4-20261216/VERIFY-dbsrv-stage4-R2.md`（变异 **41/41 KILLED**；`E:/UserFleet/evidence-dbsrv-stage4-20261216/mutation/`）。
 - A/B 执行单草案：`E:/OPC/docs/dbsrv-stage4-ab-run-draft-20261217.md` sha256 `2617ee2809f92360beccb40ad9d803aa115c4e0b3b6d28566c91f9ddd7483bc5`（待阶段 2/3 之后排时段，**未执行**）。
+- 实现口径锚：串行 6000 请求的 task-local `sql_n` 采集入口见 `mir2-rs/bins/db-srv/src/data.rs:237` `conn_task_serial`。
