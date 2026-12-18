@@ -317,6 +317,22 @@ impl DisplayTable {
         self.entries.get(idx).map(|(_, d)| d)
     }
 
+    /// **A.3（卡 openmir2-cm-turn-fanout-batch）**：原地更新朝向，免 `ActorDisplay::clone`
+    /// （`show_name: Vec<u8>` 不再每帧分配）。不存在的 actor 返回 `false`。
+    pub fn set_dir(&mut self, actor_id: i32, dir: u8) -> bool {
+        let Some(idx) = self.by_id.get(&actor_id).copied() else {
+            return false;
+        };
+        let Some((id, d)) = self.entries.get_mut(idx) else {
+            return false;
+        };
+        if *id != actor_id {
+            return false;
+        }
+        d.dir = dir;
+        true
+    }
+
     pub fn remove(&mut self, actor_id: i32) {
         // 条目顺序不对外暴露（无 `iter`），故 `swap_remove` 的换位不可观测；只需修正被换位元素的下标。
         let Some(idx) = self.by_id.remove(&actor_id) else {
@@ -1404,5 +1420,17 @@ mod tests {
         );
         assert_eq!(dead.len(), 1);
         assert_ne!(dead.len(), alive.len());
+    }
+
+    #[test]
+    fn display_table_set_dir_updates_in_place_without_cloning_show_name() {
+        let mut t = DisplayTable::new();
+        t.set(42, ActorDisplay::new(1, 2, 3, 4, 5, 6, b"mover".to_vec()));
+        assert!(t.set_dir(42, 7));
+        let d = t.get(42).expect("entry kept");
+        assert_eq!(d.dir, 7);
+        assert_eq!(d.show_name, b"mover");
+        assert_eq!(d.feature, 3);
+        assert!(!t.set_dir(999, 1), "absent actor ⇒ false");
     }
 }
