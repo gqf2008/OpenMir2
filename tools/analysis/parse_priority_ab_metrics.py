@@ -16,6 +16,9 @@
     触发/no_db 日志）+ 逐 qid 无未终态；停栈后行仅 shutdown 披露；
   * MySQL 饱和布尔式：`mysql_saturated = (mysqld_cpu_avg_steady>=85.0) OR
     (arm==on AND lock_wait_rising AND no_throughput_gain)`（缺 CPU 样本 fail-closed）；
+  * 净收益门（L77/L78）：on/n2/n4 臂（arm != off）相对同负载 off 基线 `throughput_gain=false` 时
+    追加 violation `throughput_gain_false:B=...,A=...,burst_B=...,burst_A=...`；`gain is None`
+    （baseline 缺失/坏）仍由 input_errors fail-closed；off 臂不判；`load_burst_na` 退化公式不变；
   * watchdog：external_compile 最大=0、low_1536_sec<30、trigger 文件不存在。
 
 输入：--arm off|on --arm-dir <dir> --game-log --db-log --load-report --load-stats
@@ -1412,6 +1415,7 @@ def full_analyze(args) -> tuple[dict, int]:
         else:
             input_errors.append("baseline metrics missing for arm=on")
     gain = None
+    gain_inputs = None
     if args.arm == "on" and baseline is not None and not input_errors:
         base_metrics = baseline.get("metrics") if isinstance(baseline.get("metrics"), dict) else {}
         base_burst = base_metrics.get("burst_load_rate", baseline.get("burst_load_rate"))
@@ -1425,6 +1429,8 @@ def full_analyze(args) -> tuple[dict, int]:
             gain = (first_duration < float(base_dur)) and (float(cur_burst) >= float(base_burst))
             mysql_doc["baseline"] = {"save_burst_duration_s": float(base_dur),
                                      "burst_load_rate": float(base_burst)}
+            gain_inputs = (float(first_duration), float(base_dur),
+                           float(cur_burst), float(base_burst))
     sat = compute_mysql_saturation(args.arm, mysql_doc.get("cpu_avg_steady"),
                                    mysql_doc.get("lock_wait_rising"), gain)
     mysql_doc["throughput_gain"] = gain
@@ -1434,6 +1440,11 @@ def full_analyze(args) -> tuple[dict, int]:
         violations.append("mysql_cpu_samples_missing_fail_closed")
     elif sat.get("mysql_saturated"):
         violations.append("mysql_saturated")
+    if args.arm != "off" and gain is False and gain_inputs is not None:
+        _b, _a, _bb, _ab = gain_inputs
+        violations.append(
+            "throughput_gain_false:B=%.6f,A=%.6f,burst_B=%.6f,burst_A=%.6f"
+            % (_b, _a, _bb, _ab))
     doc["mysql"] = mysql_doc
 
     # 规范化输出 metrics（供 on 臂基线读取；P1-3）
@@ -1934,6 +1945,13 @@ def selftest() -> int:
                                          "json": os.path.join(arm_off, "arm-metrics.json")})
         doc_off, rc_off = full_analyze(args_off)
         _write_json(os.path.join(arm_off, "arm-metrics.json"), doc_off)
+        # 让 good on 臂相对 off baseline 有净收益（B=0.8<A=1.2, burst_B>=burst_A），避免
+        # 新 L77 净收益 violation 误伤既有 good case；独立 gain=false 正例见下。
+        _off_base = _load_json(os.path.join(arm_off, "arm-metrics.json"))
+        _off_base["save_burst_duration_s"] = 1.2
+        if isinstance(_off_base.get("metrics"), dict):
+            _off_base["metrics"]["save_burst_duration_s"] = 1.2
+        _write_json(os.path.join(arm_off, "arm-metrics.json"), _off_base)
         chk("CLI off baseline actual output rc=0 (metrics canonical)", rc_off == 0 and doc_off["ok"]
             and doc_off["metrics"]["burst_load_rate"] >= 6.0)
 
@@ -1957,6 +1975,39 @@ def selftest() -> int:
             and doc["load_detail"]["steady_window"]["load_replies"] > 0)
         chk("CLI on: baseline read from actual off arm-metrics.json",
             doc["mysql"]["throughput_gain"] is not None and "baseline" in doc["mysql"])
+        chk("CLI on: gain=true no throughput_gain_false violation",
+            doc["mysql"]["throughput_gain"] is True
+            and not any(v.startswith("throughput_gain_false") for v in doc["violations"]))
+        chk("CLI off arm: baseline/net-gain not judged",
+            doc_off["mysql"]["throughput_gain"] is None
+            and not any(v.startswith("throughput_gain_false") for v in doc_off["violations"]))
+        # gain=false on arm (save_B >= save_A, low CPU/no lock) => independent violation + rc1
+        bad_base = _load_json(os.path.join(arm_off, "arm-metrics.json"))
+        bad_base["save_burst_duration_s"] = 0.000001
+        if isinstance(bad_base.get("metrics"), dict):
+            bad_base["metrics"]["save_burst_duration_s"] = 0.000001
+        bad_base["burst_load_rate"] = 0.0
+        if isinstance(bad_base.get("metrics"), dict):
+            bad_base["metrics"]["burst_load_rate"] = 0.0
+        bad_base_path = os.path.join(arm_on, "bad-baseline.json")
+        _write_json(bad_base_path, bad_base)
+        args_bad = argparse.Namespace(**{**vars(args_on), "baseline_metrics": bad_base_path})
+        doc_bad, rc_bad = full_analyze(args_bad)
+        chk("CLI on gain=false => throughput_gain_false violation + rc1",
+            rc_bad == 1 and doc_bad["ok"] is False
+            and doc_bad["mysql"]["throughput_gain"] is False
+            and any(v.startswith("throughput_gain_false:") for v in doc_bad["violations"]))
+        chk("CLI on gain=false violation independent of mysql_saturated (low CPU/no lock)",
+            "mysql_saturated" not in doc_bad["violations"]
+            and doc_bad["mysql"]["saturation"]["mysql_saturated"] is False)
+        # gain is None (missing baseline) => input_errors fail-closed rc2, no gain-false violation
+        args_nb = argparse.Namespace(**{**vars(args_on),
+                                        "baseline_metrics": os.path.join(arm_on, "nope-baseline.json")})
+        doc_nb, rc_nb = full_analyze(args_nb)
+        chk("CLI on missing baseline => gain None input_errors rc2 (fail-closed)",
+            rc_nb == 2 and doc_nb["mysql"]["throughput_gain"] is None
+            and any("baseline" in str(e) for e in doc_nb["input_errors"])
+            and not any(v.startswith("throughput_gain_false") for v in doc_nb["violations"]))
 
         # RED verdict / exit !=0 -> rc=1
         bad_report = _load_json(report_path)
