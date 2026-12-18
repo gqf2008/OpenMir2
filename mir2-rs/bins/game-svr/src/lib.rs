@@ -10644,8 +10644,38 @@ impl PeriodicDealCancel<'_> {
         world: &mir2_world_bevy::World,
         sessions: &mut std::collections::HashMap<String, SessionGround>,
     ) {
-        if let Some(sg) = sessions.get_mut(chr_name) {
-            sg.equip.abil.hp = sg.state.wabil.hp;
+        let Some(sg) = sessions.get_mut(chr_name) else {
+            // 保留原路径：无会话/无在线登记时的 WRN 与早退语义逐字不变。
+            deal_cancel_between(
+                chr_name,
+                self.online,
+                world,
+                self.displays,
+                sessions,
+                self.trade_sessions,
+                self.gates,
+                self.cfg,
+                self.catalog,
+            );
+            return;
+        };
+        sg.equip.abil.hp = sg.state.wabil.hp;
+        // 卡 `openmir2-save-due-index-20261218`：非交易态下 `handle_deal_cmd(CM_DEALCANCEL)`
+        // 走 `deal_cancel_em` 的 `if !dealing return` ⇒ 无事件、无帧、无状态变化；原路径仍做
+        // 一次整包 remove/insert + pose 查询。仅当可证明无副作用时走快路径：
+        // `dealing == false && deal_creature == None && online 有该 chr`（有 deal_creature 或
+        // online 缺失仍走原路径，保留对手回写/告警日志）。原路径缺失 trade 条目时会补一条
+        // default（handler 回写），此处等价补齐。
+        let non_trading = self
+            .trade_sessions
+            .get(chr_name)
+            .is_none_or(|tr| !tr.dealing && tr.deal_creature.is_none());
+        if non_trading && self.online.find_by_chr(chr_name).is_some() {
+            if !self.trade_sessions.contains_key(chr_name) {
+                self.trade_sessions
+                    .insert(chr_name.to_string(), game_svr::trade::DealState::default());
+            }
+            return;
         }
         deal_cancel_between(
             chr_name,
@@ -74901,6 +74931,151 @@ break
             requests += 1;
         }
         assert_eq!(requests, 2, "取消不吞存档请求：仍各发一条 DB_SAVEHUMANRCD");
+    }
+
+    /// **卡 `openmir2-save-due-index-20261218`**：非交易态 `deal_cancel_a` 快路径等价：
+    /// HP 同步保留、missing trade 条目按原路径补 default、不产生帧/状态变化；
+    /// online 缺失仍走原路径（不补 trade 条目）。
+    #[test]
+    fn periodic_save_deal_cancel_a_noop_fastpath_preserves_state() {
+        use std::collections::HashMap;
+        let (world, mut sessions, _saves) = two_player_world();
+        let alpha = sessions["alpha"].actor_id;
+        sessions.get_mut("alpha").unwrap().equip.abil.hp = 3;
+        sessions.get_mut("alpha").unwrap().state.wabil.hp = 77;
+        let mut online = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "acct-a".into(),
+                chr_name: "alpha".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id: alpha,
+            },
+        );
+        let displays = downlink::DisplayTable::new();
+        let gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        let cfg = game_svr::trade::DealConfig::default();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let mut trade_sessions: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        {
+            let mut deal = PeriodicDealCancel {
+                online: &online,
+                displays: &displays,
+                trade_sessions: &mut trade_sessions,
+                gates: &gates,
+                cfg: &cfg,
+                catalog: &catalog,
+            };
+            deal.deal_cancel_a("alpha", &world, &mut sessions);
+        }
+        assert_eq!(
+            sessions["alpha"].equip.abil.hp, 77,
+            "HP 同步不得被快路径跳过"
+        );
+        assert!(
+            trade_sessions.contains_key("alpha"),
+            "原路径对缺失 trade 条目会补 default；快路径必须等价补齐"
+        );
+        assert!(
+            !trade_sessions["alpha"].dealing,
+            "非交易态不得被改为 dealing"
+        );
+        assert!(sessions.contains_key("alpha"), "快路径不得摘除会话条目");
+
+        // online 缺失 ⇒ 原路径早退（不补 trade 条目）；快路径不得误改语义。
+        let empty_online = OnlineRegistry::new();
+        let mut trade_missing: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        sessions.get_mut("alpha").unwrap().equip.abil.hp = 5;
+        sessions.get_mut("alpha").unwrap().state.wabil.hp = 88;
+        {
+            let mut deal = PeriodicDealCancel {
+                online: &empty_online,
+                displays: &displays,
+                trade_sessions: &mut trade_missing,
+                gates: &gates,
+                cfg: &cfg,
+                catalog: &catalog,
+            };
+            deal.deal_cancel_a("alpha", &world, &mut sessions);
+        }
+        assert_eq!(sessions["alpha"].equip.abil.hp, 88);
+        assert!(
+            !trade_missing.contains_key("alpha"),
+            "online 缺失走原路径：不得在早退前插入 trade default"
+        );
+
+        // dealing=false 但 deal_creature=Some：不属于无操作快路径；原 handler 会为缺失的对侧
+        // trade 条目补 default（证明快路径必须要求 deal_creature.is_none()）。
+        let beta = sessions["beta"].actor_id;
+        let mut online_both = OnlineRegistry::new();
+        for (name, id, socket) in [("alpha", alpha, 901), ("beta", beta, 902)] {
+            online_set(
+                &mut online_both,
+                OnlineEntry {
+                    account: format!("acct-{name}"),
+                    chr_name: name.into(),
+                    session_id: socket,
+                    gate_idx: 0,
+                    socket,
+                    actor_id: id,
+                },
+            );
+        }
+        let mut trade_peer: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        trade_peer.insert(
+            "alpha".to_string(),
+            game_svr::trade::DealState {
+                dealing: false,
+                deal_creature: Some(beta),
+                ..Default::default()
+            },
+        );
+        {
+            let mut deal = PeriodicDealCancel {
+                online: &online_both,
+                displays: &displays,
+                trade_sessions: &mut trade_peer,
+                gates: &gates,
+                cfg: &cfg,
+                catalog: &catalog,
+            };
+            deal.deal_cancel_a("alpha", &world, &mut sessions);
+        }
+        assert!(
+            trade_peer.contains_key("beta"),
+            "deal_creature=Some 必须走原路径并为缺失对侧补 trade default"
+        );
+        assert_eq!(sessions["alpha"].equip.abil.hp, 88);
+
+        // dealing=true 且 deal_creature=None：原路径必须执行 DealCancel（dealing 置回 false）；
+        // 证明快路径必须检查 !dealing，不能只看 deal_creature。
+        let mut trade_dealing: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        trade_dealing.insert(
+            "alpha".to_string(),
+            game_svr::trade::DealState {
+                dealing: true,
+                deal_creature: None,
+                ..Default::default()
+            },
+        );
+        {
+            let mut deal = PeriodicDealCancel {
+                online: &online_both,
+                displays: &displays,
+                trade_sessions: &mut trade_dealing,
+                gates: &gates,
+                cfg: &cfg,
+                catalog: &catalog,
+            };
+            deal.deal_cancel_a("alpha", &world, &mut sessions);
+        }
+        assert!(
+            !trade_dealing["alpha"].dealing,
+            "dealing=true 必须走原路径完成 DealCancel（快路径条件必须含 !dealing）"
+        );
     }
 
     /// T-344 静态：2-R12 `DealCancelA` 早于快照编码（on/off 共用 collect 路径）+ on 路径
