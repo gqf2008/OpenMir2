@@ -171,6 +171,98 @@ pub fn hear_targets_probe_end(at: Option<Instant>) {
     });
 }
 
+/// **卡 `openmir2-cm-turn-fanout-batch` A.1**：3010（`CM_TURN`）内部子探针门（默认关闭，
+/// 需 `MIR2_TICK_PROFILE=1` 且字面 `MIR2_TURN3010_PROBE=1`）。关闭态 [`turn3010_probe_begin`]
+/// 只做一次线程局部 `Option` 判别（不取时钟、不分配、不写状态）。
+pub const ENV_TURN3010_PROBE: &str = "MIR2_TURN3010_PROBE";
+/// 3010 子探针分项名（固定 4 项；窗口 probes 行逐字输出）。
+pub const TURN3010_PROBE_NAMES: [&str; 4] = [
+    "turn3010.move_handler",
+    "turn3010.targets_scan",
+    "turn3010.fanout",
+    "turn3010.encode",
+];
+/// 分项下标（与 [`TURN3010_PROBE_NAMES`] 同序）。
+pub const TURN3010_MOVE_HANDLER: usize = 0;
+pub const TURN3010_TARGETS_SCAN: usize = 1;
+pub const TURN3010_FANOUT: usize = 2;
+pub const TURN3010_ENCODE: usize = 3;
+
+thread_local! {
+    /// `None` = 关（默认）；`Some(acc)` 时 `acc[kind] = [ns, calls]`。
+    static TURN3010_TICK: Cell<Option<[[u64; 2]; 4]>> = const { Cell::new(None) };
+}
+
+fn set_turn3010_probe(active: bool) {
+    TURN3010_TICK.with(|c| c.set(if active { Some([[0, 0]; 4]) } else { None }));
+}
+
+/// 测试专用：直接置位/清位 3010 子探针。
+#[cfg(test)]
+pub(crate) fn set_turn3010_probe_for_test(active: bool) {
+    set_turn3010_probe(active);
+}
+
+/// 3010 子探针起点：关闭态只读一次线程局部 `Option`；启用态取 `Instant::now()`。
+#[must_use]
+#[inline]
+pub fn turn3010_probe_begin() -> Option<Instant> {
+    TURN3010_TICK.with(|c| c.get().map(|_| probe_clock_now()))
+}
+
+/// 3010 子探针终点（`at == None` ⇒ 直接返回，不碰线程局部状态）。
+#[inline]
+pub fn turn3010_probe_end(kind: usize, at: Option<Instant>) {
+    let Some(at) = at else { return };
+    if kind >= 4 {
+        return;
+    }
+    let ns = nanos_since(at);
+    TURN3010_TICK.with(|c| {
+        if let Some(mut acc) = c.get() {
+            acc[kind][0] = acc[kind][0].saturating_add(ns);
+            acc[kind][1] = acc[kind][1].saturating_add(1);
+            c.set(Some(acc));
+        }
+    });
+}
+
+/// RAII 作用域探针（早退路径也会落账；关闭态零成本 `Option` 判别）。
+#[must_use]
+pub struct Turn3010Scope {
+    kind: usize,
+    at: Option<Instant>,
+}
+impl Drop for Turn3010Scope {
+    #[inline]
+    fn drop(&mut self) {
+        turn3010_probe_end(self.kind, self.at.take());
+    }
+}
+/// 开一个 3010 子探针作用域（返回类型本身 `#[must_use]`）。
+#[inline]
+pub fn turn3010_scope(kind: usize) -> Turn3010Scope {
+    Turn3010Scope {
+        kind,
+        at: turn3010_probe_begin(),
+    }
+}
+
+/// 测试/bench 专用：取走并清零 3010 子探针累计。
+#[cfg(test)]
+pub(crate) fn take_turn3010_tick_for_test() -> Option<[[u64; 2]; 4]> {
+    take_turn3010_tick()
+}
+
+/// 取走并清零本 tick 的 3010 子探针累计（并保持启用态）。未启用 ⇒ `None`。
+fn take_turn3010_tick() -> Option<[[u64; 2]; 4]> {
+    TURN3010_TICK.with(|c| {
+        let prev = c.get()?;
+        c.set(Some([[0, 0]; 4]));
+        Some(prev)
+    })
+}
+
 /// 宿主段计时器（缺省关闭；`MIR2_TICK_PROFILE=1` 开启）。
 ///
 /// 一条记录 = `(段名, 累计 ns, 调用次数)`，与 `mir2_world_bevy::world::TickProfile` 的
@@ -486,6 +578,9 @@ impl HostTickProfile {
         };
         // `hear_targets_at` 子探针只服务慢 tick 快照 ⇒ 与 SLOW 门同开同关（关闭态零开销）。
         set_hear_targets_probe(enabled && slow.is_some());
+        // 3010 子探针：默认关闭；主门 + 子门都开才计时（关闭态仅 bool 判别）。
+        let turn3010 = enabled && std::env::var(ENV_TURN3010_PROBE).ok().as_deref() == Some("1");
+        set_turn3010_probe(turn3010);
         Self {
             enabled,
             slow_threshold_ns: slow,
@@ -669,6 +764,14 @@ impl HostTickProfile {
             if let Some((ns, calls)) = take_hear_targets_tick() {
                 if calls > 0 {
                     self.record_probe_ns(HEAR_TARGETS_PROBE_NAME, ns, calls);
+                }
+            }
+        }
+        // 3010 子探针（默认关闭）：每 tick 取走线程局部累计并进窗口 probes；关闭态 None 直接跳过。
+        if let Some(acc) = take_turn3010_tick() {
+            for (kind, v) in acc.iter().enumerate() {
+                if v[1] > 0 {
+                    self.record_probe_ns(TURN3010_PROBE_NAMES[kind], v[0], v[1]);
                 }
             }
         }

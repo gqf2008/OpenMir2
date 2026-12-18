@@ -29,8 +29,14 @@ extern crate self as game_svr;
 /// 依据（2026-11-25，8 区 / 1000 人）：区线程执行段 `cpu ≈ wall`（93.75 vs 96.7 ms）而
 /// 跨区总量恒定 ≈370 事件/tick ⇒ 单价随**线程数**上升 ⇒ 分配器跨线程争用是本次容量瓶颈。
 /// **只换分配器，不改任何业务语义**；放在 lib 而不是 `main.rs`，以保持 main 的薄包装门原样。
+#[cfg(not(test))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+/// 测试构建（含 `hostinbound_bench`）的分配计数包装：默认关闭（一次 Relaxed bool 判别），
+/// 仅基准测量区间开启计数；生产构建仍直接用 mimalloc。
+#[cfg(test)]
+#[global_allocator]
+static GLOBAL: hostinbound_bench::CountingAlloc = hostinbound_bench::CountingAlloc;
 
 /// **L2-5 ⑤**：跨区收件人帧的邮箱与排水（详见模块头）。
 mod cross_zone_frames;
@@ -20485,6 +20491,8 @@ fn handle_move_cmd(
 
     match ident {
         mir2_protocol::messages::CM_TURN => {
+            let turn3010_mh =
+                tick_profile::turn3010_scope(tick_profile::TURN3010_MOVE_HANDLER);
             let n_dir = u8::try_from(tag & 0x00FF).unwrap_or(0);
             if !movewire::turn_is_at_target(nx, ny, cur_x, cur_y) {
                 // oracle `ClientChangeDir`（`PlayObject.Operate.cs:310-330`）返回 false（`Dir = nDir`
@@ -20571,11 +20579,16 @@ fn handle_move_cmd(
                 .entities
                 .get(actor_id)
                 .map_or((cur_x, cur_y), |e| (e.x, e.y));
+            drop(turn3010_mh);
             match displays.get(actor_id) {
                 Some(d) => {
                     // `CM_TURN` 的 `Msg` 恒空 ⇒ 无名尾（见 `downlink::turn_pair_nameless`）。
-                    let bodies =
-                        downlink::turn_pair_nameless(actor_id, wire_coord(cx), wire_coord(cy), d);
+                    let bodies = {
+                        let _turn3010_enc = tick_profile::turn3010_scope(
+                            tick_profile::TURN3010_ENCODE,
+                        );
+                        downlink::turn_pair_nameless(actor_id, wire_coord(cx), wire_coord(cy), d)
+                    };
                     broadcast_ref_msg(world, online, gates, actor_id, &bodies);
                 }
                 None => glog!(
@@ -27107,6 +27120,8 @@ fn send_ref_msg_to_targets(
     include_self: bool,
     surface: perf_counters::CrossRecipientSurface,
 ) {
+    let _turn3010_fanout =
+        tick_profile::turn3010_scope(tick_profile::TURN3010_FANOUT);
     perf_counters::bump(&perf_counters::REFMSG_CALLS);
     perf_counters::bump_by(&perf_counters::REFMSG_TARGETS, targets.len() as u64);
     for target_id in targets {

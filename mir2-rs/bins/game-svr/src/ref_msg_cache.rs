@@ -37,6 +37,7 @@ fn hidden_sender_only(world: &World, sender_id: i32) -> Option<Vec<i32>> {
 /// 隐藏发送者按 oracle 早退（只自己、不推进缓存）。
 #[must_use]
 pub fn targets(world: &World, sender_id: i32, range: i32) -> Vec<i32> {
+    let _turn3010 = crate::tick_profile::turn3010_scope(crate::tick_profile::TURN3010_TARGETS_SCAN);
     if let Some(self_only) = hidden_sender_only(world, sender_id) {
         return self_only;
     }
@@ -59,6 +60,7 @@ pub fn targets_at(
     y: i32,
     range: i32,
 ) -> Vec<i32> {
+    let _turn3010 = crate::tick_profile::turn3010_scope(crate::tick_profile::TURN3010_TARGETS_SCAN);
     if let Some(self_only) = hidden_sender_only(world, sender_id) {
         return self_only;
     }
@@ -73,6 +75,7 @@ pub fn targets_at(
 /// 已扫描路径：调用方给出"本次应得的收件人"，由世界侧缓存决定刷新/过滤。
 #[must_use]
 pub fn targets_from_scan(world: &World, sender_id: i32, scanned: Vec<i32>) -> Vec<i32> {
+    let _turn3010 = crate::tick_profile::turn3010_scope(crate::tick_profile::TURN3010_TARGETS_SCAN);
     world.ref_msg_targets_from_scan(sender_id, scanned)
 }
 
