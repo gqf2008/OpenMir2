@@ -11982,7 +11982,15 @@ fn run_script_process_request(
             );
         }
         game_svr::shop::CM_MERCHANTDLGSELECT => {
-            match dlgselect_route_for(ident, world.entities.get(recog), proc.war_intent) {
+            match dlgselect_route_for(
+                ident,
+                if ident == game_svr::shop::CM_MERCHANTDLGSELECT {
+                    world.entities.get(recog)
+                } else {
+                    None
+                },
+                proc.war_intent,
+            ) {
                 DlgSelectRoute::Shop => handle_shop_cmd(
                     ident,
                     recog,
@@ -20619,7 +20627,8 @@ fn handle_move_cmd(
                 .get(actor_id)
                 .is_some_and(|e| e.map_handoff_pending);
             if !route_failed && !turn_handoff_pending {
-                send_good_tick(online, gates, chr_name);
+                // A.3：复用上方已查到的在线条目（免再次 find_by_chr）。
+                send_good_tick_entry(gates, entry);
             }
         }
         _ if ident == mir2_protocol::messages::CM_WALK
@@ -27574,10 +27583,8 @@ fn apply_login_record_scalars(
 /// **`openmir2-player-dir-supply`**：`Entity.ai.dir` 是唯一权威（oracle `BaseObject.Dir`），
 /// 展示表的 `dir` 只是它的**投影**——所有写入点先写实体，再调本函数把实体值抄进展示表。
 pub(crate) fn set_display_dir(displays: &mut downlink::DisplayTable, actor_id: i32, dir: u8) {
-    if let Some(mut d) = displays.get(actor_id).cloned() {
-        d.dir = dir;
-        displays.set(actor_id, d);
-    }
+    // A.3：原地改 dir（免 `ActorDisplay::clone` 的 show_name Vec 分配）。
+    let _ = displays.set_dir(actor_id, dir);
 }
 
 /// 把实体 `Entity.ai.dir` 投影到展示表（展示表缺失时不动）。
@@ -48618,7 +48625,11 @@ impl HostLoop {
                             // 分类点）算出去向；`NotMerchant`/`Absent` 两臂**都零帧但路径不同**，不许合并。
                             let select_route = dlgselect_route_for(
                                 cmd.ident,
-                                world.entities.get(cmd.recog),
+                                if cmd.ident == game_svr::shop::CM_MERCHANTDLGSELECT {
+                                    world.entities.get(cmd.recog)
+                                } else {
+                                    None
+                                },
                                 guild_cfg.guild_war_intent,
                             );
                             let fixed_npc_dialog = select_route == DlgSelectRoute::GuildOfficial;
