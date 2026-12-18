@@ -178534,7 +178534,13 @@ mod t346_tests {
     /// 去掉 Note/JSON 里的真实时钟字段（`uptime_ms=`/`"wall_ms":`/`"t_ms":`），其余逐字保留。
     fn a2_scrub(s: &str) -> String {
         let mut out = s.to_string();
-        for key in ["uptime_ms=", "\"wall_ms\":", "\"t_ms\":"] {
+        for key in [
+            "uptime_ms=",
+            "\"wall_ms\":",
+            "\"t_ms\":",
+            "admission_wait_ms_max=",
+            "\"admission_wait_ms_max\":",
+        ] {
             let mut from = 0usize;
             while let Some(rel) = out[from..].find(key) {
                 let start = from + rel + key.len();
@@ -178599,6 +178605,8 @@ mod t346_tests {
             admission_queue::DeferredAdmission::new(if adm_mode == 2 { 10 } else { 60_000 });
         let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<GateEvent>();
         let (ev_ctl_tx, _ev_ctl_rx) = std::sync::mpsc::channel::<GateEvent>();
+        // queue_or_reject 用内部 now_ms()（真实时钟）计算等待；种子时间须贴近真实时钟。
+        let hook_now = clock::now_ms();
         match adm_mode {
             1 => {
                 let _ = admission.defer(
@@ -178607,11 +178615,18 @@ mod t346_tests {
                     "acct7".into(),
                     "chr7".into(),
                     users.online(),
-                    steps[0].2,
+                    hook_now,
                 );
             }
             2 => {
-                let _ = admission.defer(7, 900, "acct7".into(), "chr7".into(), users.online(), 0);
+                let _ = admission.defer(
+                    7,
+                    900,
+                    "acct7".into(),
+                    "chr7".into(),
+                    users.online(),
+                    hook_now.saturating_sub(100),
+                );
             }
             3 => {
                 for s in 10u16..14 {
@@ -178621,7 +178636,7 @@ mod t346_tests {
                         "a".into(),
                         "c".into(),
                         users.online(),
-                        0,
+                        hook_now,
                     );
                 }
             }
@@ -178916,15 +178931,9 @@ mod t346_tests {
             .unwrap()
             .1
             .clone();
-        let logon_steps = vec![
-            (a2_head(7, 900, logon.len()), logon.clone(), base_now, true),
-            (
-                a2_head(7, 900, logon.len()),
-                logon.clone(),
-                base_now + 60,
-                false,
-            ),
-        ];
+        // 单步 in_world=false + pending 仍满（queue_max_frames=1 已预填 1 帧）⇒ enqueue Overflow
+        // 且 in_world=false 进入 AdmissionCtx 真实分支（不早退、不被 flush_pending 清空）。
+        let logon_steps = vec![(a2_head(7, 900, logon.len()), logon.clone(), base_now, false)];
         for adm_mode in 1..=3u8 {
             let old = a2_run(
                 true,
@@ -178943,6 +178952,53 @@ mod t346_tests {
             )
             .await;
             assert_eq!(old, new, "A.2 golden admission mismatch mode={adm_mode}");
+            match adm_mode {
+                1 => {
+                    assert!(
+                        new.state_summary.contains("admission=(1, [7])"),
+                        "deferred 模式 table 应保留 session 7: {}",
+                        new.state_summary
+                    );
+                    assert!(
+                        new.stats_text.contains("admission_frame_dropped=1"),
+                        "AlreadyDeferred 走 note_admission_frame_dropped: {}",
+                        new.stats_text
+                    );
+                }
+                2 => {
+                    assert!(
+                        new.state_summary.contains("admission=(0, [])"),
+                        "超龄拒绝后 session 7 被摘除: {}",
+                        new.state_summary
+                    );
+                    assert!(
+                        new.stats_text.contains("rejected_by_age=1"),
+                        "RejectedAge 分支必须触发: {}",
+                        new.stats_text
+                    );
+                }
+                3 => {
+                    assert!(
+                        new.state_summary
+                            .contains("admission=(4, [10, 11, 12, 13])"),
+                        "超容拒绝保留预填 4 条: {}",
+                        new.state_summary
+                    );
+                    assert!(
+                        new.stats_text.contains("rejected_by_capacity=1"),
+                        "RejectedCapacity 分支必须触发: {}",
+                        new.stats_text
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    struct A2SlicingGuard;
+    impl Drop for A2SlicingGuard {
+        fn drop(&mut self) {
+            perf_counters::set_slicing_enabled(false);
         }
     }
 
@@ -178953,6 +179009,7 @@ mod t346_tests {
         let _perf_g = perf_counters::TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _slicing_guard = A2SlicingGuard;
         perf_counters::set_slicing_enabled(true);
         let mut world = mir2_world_bevy::World::new(64, 64);
         let mut sp = mir2_world_bevy::EntitySpawn::new(0, "Speaker", 20, 20);
@@ -179189,7 +179246,6 @@ mod t346_tests {
         assert!(saw_batch, "seam 打开时 send_ref_msg_to_targets 必须走批次");
         set_fanout_batch_test(false);
         forget_tombstoned_gate_line(2);
-        perf_counters::set_slicing_enabled(false);
     }
 
     /// P2-1：短包 SendRaw（+GD）路径保持原字节（PackLength=-len；body 原样）。
@@ -179325,15 +179381,79 @@ mod t346_tests {
             }
         }
         assert_eq!(per_socket.len(), 4, "4 个观察者");
-        for (sock, idents) in per_socket {
+        for (sock, idents) in &per_socket {
             assert_eq!(
                 idents,
-                vec![
+                &vec![
                     mir2_protocol::messages::SM_TURN,
                     mir2_protocol::messages::SM_FEATURECHANGED
                 ],
                 "socket {sock} 每 target 10 后 41"
             );
         }
+        // 与 legacy 路径逐字节对拍：相同夹具下再跑 seam=true 收集完整 body bytes，再跑 seam=false legacy。
+        let mut bper: HashMap<i32, Vec<Vec<u8>>> = HashMap::new();
+        set_fanout_batch_test(true);
+        let (btx0, mut brx0) = mpsc::unbounded_channel::<SimToGate>();
+        let (btx1, mut brx1) = mpsc::unbounded_channel::<SimToGate>();
+        let mut bgates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        bgates.insert(0, btx0);
+        bgates.insert(1, btx1);
+        handle_move_cmd(
+            mir2_protocol::messages::CM_TURN,
+            recog,
+            3,
+            "Speaker",
+            9_000,
+            &online,
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &bgates,
+            None,
+        );
+        set_fanout_batch_test(false);
+        for rx in [&mut brx0, &mut brx1] {
+            while let Ok(m) = rx.try_recv() {
+                if let SimToGate::SendFrameBatch { frames, targets } = m {
+                    for socket in targets {
+                        for f in frames.iter() {
+                            bper.entry(socket).or_default().push(f.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let mut lper: HashMap<i32, Vec<Vec<u8>>> = HashMap::new();
+        let (ltx0, mut lrx0) = mpsc::unbounded_channel::<SimToGate>();
+        let (ltx1, mut lrx1) = mpsc::unbounded_channel::<SimToGate>();
+        let mut lgates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        lgates.insert(0, ltx0);
+        lgates.insert(1, ltx1);
+        handle_move_cmd(
+            mir2_protocol::messages::CM_TURN,
+            recog,
+            3,
+            "Speaker",
+            9_000,
+            &online,
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &lgates,
+            None,
+        );
+        for rx in [&mut lrx0, &mut lrx1] {
+            while let Ok(m) = rx.try_recv() {
+                if let SimToGate::SendFrame { socket, body } = m {
+                    lper.entry(socket).or_default().push(body);
+                }
+            }
+        }
+        assert_eq!(
+            bper, lper,
+            "seam-on batch 与 legacy 每 socket 完整帧 bytes 必须逐一致"
+        );
+        assert_eq!(bper.len(), 4);
     }
 }
