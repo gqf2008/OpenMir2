@@ -27137,9 +27137,6 @@ fn send_ref_msg_to_targets(
     let _turn3010_fanout = tick_profile::turn3010_scope(tick_profile::TURN3010_FANOUT);
     perf_counters::bump(&perf_counters::REFMSG_CALLS);
     perf_counters::bump_by(&perf_counters::REFMSG_TARGETS, targets.len() as u64);
-    if bodies.is_empty() {
-        return;
-    }
     if fanout_batch_enabled() {
         deliver_ref_msg_batch(
             world,
@@ -27241,9 +27238,6 @@ fn deliver_ref_msg_batch(
     include_self: bool,
     surface: perf_counters::CrossRecipientSurface,
 ) {
-    if bodies.is_empty() {
-        return;
-    }
     let frames: std::sync::Arc<[Vec<u8>]> = bodies.to_vec().into();
     let mut by_gate: std::collections::BTreeMap<u8, Vec<i32>> = std::collections::BTreeMap::new();
     for target_id in targets {
@@ -27266,6 +27260,9 @@ fn deliver_ref_msg_batch(
         if let Ok(idx) = u8::try_from(t.gate_idx) {
             by_gate.entry(idx).or_default().push(t.socket);
         }
+    }
+    if bodies.is_empty() {
+        return;
     }
     for (idx, sockets) in by_gate {
         if let Some(tx) = gates.get(&idx) {
@@ -178506,6 +178503,7 @@ mod t346_tests {
         coalesce: bool,
         pending_frame: Option<Vec<u8>>,
         queue_enabled: bool,
+        queue_max_frames: usize,
         coalesce_prefill: Option<Vec<u8>>,
         send_checked: i32,
         send_check_tick: i64,
@@ -178515,7 +178513,7 @@ mod t346_tests {
     fn a2_state(seed: &A2Seed, now0: i64) -> KeepAlive {
         let mut state = KeepAlive {
             coalesce: gate_backpressure::CoalesceSlots::new(seed.coalesce),
-            pending: gate_queue::PendingQueue::new(seed.queue_enabled, 4096, 64),
+            pending: gate_queue::PendingQueue::new(seed.queue_enabled, 4096, seed.queue_max_frames),
             send_checked: seed.send_checked,
             ..KeepAlive::default()
         };
@@ -178581,6 +178579,7 @@ mod t346_tests {
         seed: A2Seed,
         steps: &[(ServerMessage, Vec<u8>, i64, bool)],
         check_block: usize,
+        adm_mode: u8,
     ) -> A2Outcome {
         use tokio::io::AsyncReadExt;
         let (tx, mut client) = a2_socket().await;
@@ -178591,10 +178590,60 @@ mod t346_tests {
             state.pending.max_bytes(),
             state.pending.max_frames(),
         );
+        // 真实 AdmissionCtx/DeferredAdmission（P2-1）：0=None；1=deferred(已登记)；
+        // 2=超龄（预算 10ms，登记于 0）；3=超容（1 在线 ⇒ 上限 4，预填 4 条）。
+        let mut users = UserList::new();
+        users.open(900, 7, "127.0.0.1".into());
+        users.certify(900, "acct7", "chr7", 7);
+        let mut admission =
+            admission_queue::DeferredAdmission::new(if adm_mode == 2 { 10 } else { 60_000 });
+        let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<GateEvent>();
+        let (ev_ctl_tx, _ev_ctl_rx) = std::sync::mpsc::channel::<GateEvent>();
+        match adm_mode {
+            1 => {
+                let _ = admission.defer(
+                    7,
+                    900,
+                    "acct7".into(),
+                    "chr7".into(),
+                    users.online(),
+                    steps[0].2,
+                );
+            }
+            2 => {
+                let _ = admission.defer(7, 900, "acct7".into(), "chr7".into(), users.online(), 0);
+            }
+            3 => {
+                for s in 10u16..14 {
+                    let _ = admission.defer(
+                        s,
+                        900 + i32::from(s),
+                        "a".into(),
+                        "c".into(),
+                        users.online(),
+                        0,
+                    );
+                }
+            }
+            _ => {}
+        }
         let mut decisions = Vec::new();
         for (head, body, now, in_world) in steps {
             let (d, n) = if old_path {
                 let wire = build_sim_wire(head, body);
+                let ctx = if adm_mode == 0 {
+                    None
+                } else {
+                    Some(AdmissionCtx {
+                        table: &mut admission,
+                        users: &users,
+                        events: AdmissionEvents {
+                            line: 4,
+                            normal: &ev_tx,
+                            priority: &ev_ctl_tx,
+                        },
+                    })
+                };
                 send_gate_msg_admitting_at(
                     &tx,
                     &mut state,
@@ -178602,12 +178651,25 @@ mod t346_tests {
                     check_block,
                     &wire,
                     *in_world,
-                    None,
+                    ctx,
                     *now,
                 )
                 .await
                 .unwrap()
             } else {
+                let ctx = if adm_mode == 0 {
+                    None
+                } else {
+                    Some(AdmissionCtx {
+                        table: &mut admission,
+                        users: &users,
+                        events: AdmissionEvents {
+                            line: 4,
+                            normal: &ev_tx,
+                            priority: &ev_ctl_tx,
+                        },
+                    })
+                };
                 send_gate_msg_admitting_body_at(
                     &tx,
                     &mut state,
@@ -178616,7 +178678,7 @@ mod t346_tests {
                     head,
                     body,
                     *in_world,
-                    None,
+                    ctx,
                     *now,
                 )
                 .await
@@ -178630,7 +178692,8 @@ mod t346_tests {
             ));
         }
         let state_summary = format!(
-            "checked={} tick={} block={} pending_len={} pending_bytes={} coalesce={:?}",
+            "admission={:?} checked={} tick={} block={} pending_len={} pending_bytes={} coalesce={:?}",
+            (admission.len(), admission.sessions()),
             state.send_checked,
             state.send_check_tick,
             state.send_block_count,
@@ -178691,6 +178754,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: None,
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 0,
                     send_check_tick: 0,
@@ -178703,6 +178767,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: Some(pending_wire.clone()),
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 0,
                     send_check_tick: 0,
@@ -178715,6 +178780,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: None,
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 1,
                     send_check_tick: base_now - 10,
@@ -178727,6 +178793,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: None,
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 1,
                     send_check_tick: base_now - 50,
@@ -178739,6 +178806,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: None,
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 1,
                     send_check_tick: base_now - 51,
@@ -178751,6 +178819,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: None,
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 0,
                     send_check_tick: 0,
@@ -178763,6 +178832,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: None,
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 0,
                     send_check_tick: 0,
@@ -178775,6 +178845,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: None,
                     queue_enabled: false,
+                    queue_max_frames: 64,
                     coalesce_prefill: None,
                     send_checked: 1,
                     send_check_tick: base_now - 10,
@@ -178787,6 +178858,7 @@ mod t346_tests {
                     coalesce: false,
                     pending_frame: Some(pending_wire.clone()),
                     queue_enabled: true,
+                    queue_max_frames: 1,
                     coalesce_prefill: None,
                     send_checked: 0,
                     send_check_tick: 0,
@@ -178799,6 +178871,7 @@ mod t346_tests {
                     coalesce: true,
                     pending_frame: None,
                     queue_enabled: true,
+                    queue_max_frames: 64,
                     coalesce_prefill: Some(turn_wire.clone()),
                     send_checked: 0,
                     send_check_tick: 0,
@@ -178827,8 +178900,8 @@ mod t346_tests {
                         (head, body.clone(), base_now, true),
                         (head, body, base_now + 60, false),
                     ];
-                    let old = a2_run(true, seed.clone(), &steps, check_block).await;
-                    let new = a2_run(false, seed.clone(), &steps, check_block).await;
+                    let old = a2_run(true, seed.clone(), &steps, check_block, 0).await;
+                    let new = a2_run(false, seed.clone(), &steps, check_block, 0).await;
                     assert_eq!(
                         old, new,
                         "A.2 golden mismatch coalesce={coalesce} state={sname} frame={fname}"
@@ -178836,12 +178909,51 @@ mod t346_tests {
                 }
             }
         }
+        // P2-1：真实 AdmissionCtx/DeferredAdmission（deferred/age/capacity）关键帧队列溢出对拍
+        let overflow_seed = states
+            .iter()
+            .find(|(n, _)| *n == "queue_overflow")
+            .unwrap()
+            .1
+            .clone();
+        let logon_steps = vec![
+            (a2_head(7, 900, logon.len()), logon.clone(), base_now, true),
+            (
+                a2_head(7, 900, logon.len()),
+                logon.clone(),
+                base_now + 60,
+                false,
+            ),
+        ];
+        for adm_mode in 1..=3u8 {
+            let old = a2_run(
+                true,
+                overflow_seed.clone(),
+                &logon_steps,
+                check_block,
+                adm_mode,
+            )
+            .await;
+            let new = a2_run(
+                false,
+                overflow_seed.clone(),
+                &logon_steps,
+                check_block,
+                adm_mode,
+            )
+            .await;
+            assert_eq!(old, new, "A.2 golden admission mismatch mode={adm_mode}");
+        }
     }
 
     /// A.2 batch vs direct：同一 World/Online/多 gate 线，批次投递与旧逐条投递在每 socket
     /// 帧字节/顺序上逐项相等；同时验证隐藏发送者、空 bodies、墓碑跳过、Arc 共享。
     #[tokio::test]
     async fn a2_fanout_batch_matches_legacy_per_gate_and_socket() {
+        let _perf_g = perf_counters::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        perf_counters::set_slicing_enabled(true);
         let mut world = mir2_world_bevy::World::new(64, 64);
         let mut sp = mir2_world_bevy::EntitySpawn::new(0, "Speaker", 20, 20);
         sp.race = mir2_world_bevy::ACTOR_RACE_PLAY;
@@ -178870,6 +178982,13 @@ mod t346_tests {
                 actor_id: id,
             });
         }
+        // 镜像实体（无本区 online 项）：验证 legacy/batch 都走 note_mirror_recipient
+        let mut me = mir2_world_bevy::EntitySpawn::new(0, "Mirror", 21, 21);
+        me.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let mirror_id = world.add_entity(me);
+        if let Some(e) = world.entities.get_mut(mirror_id) {
+            e.flags.mirror = true;
+        }
         // 墓碑：O11 所在 (gate 2, socket 9111) 标死
         tombstone_dead_socket(2, 9_111);
         let online = OnlineRegistry::from(entries);
@@ -178877,7 +178996,8 @@ mod t346_tests {
             a2_body(mir2_protocol::messages::SM_TURN, speaker, &[1, 2]),
             a2_body(mir2_protocol::messages::SM_FEATURECHANGED, speaker, &[3]),
         ];
-        let targets = ids.clone();
+        let mut targets = ids.clone();
+        targets.push(mirror_id);
         let make_gates = || {
             let mut g: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
             let mut r = Vec::new();
@@ -178909,6 +179029,9 @@ mod t346_tests {
             }
             out
         };
+        let un_before = perf_counters::cross_recipient_outcome(
+            perf_counters::CrossRecipientOutcome::Unroutable,
+        );
         let (g1, mut r1) = make_gates();
         deliver_ref_msg_legacy(
             &world,
@@ -178931,6 +179054,14 @@ mod t346_tests {
             false,
             perf_counters::CrossRecipientSurface::RefMsg,
         );
+        let un_after = perf_counters::cross_recipient_outcome(
+            perf_counters::CrossRecipientOutcome::Unroutable,
+        );
+        assert!(
+            un_after >= un_before + 2,
+            "镜像分支：legacy 与 batch 各计一次 Unroutable（delta={}）",
+            un_after - un_before
+        );
         let e1 = expand(&mut r1);
         let e2 = expand(&mut r2);
         assert_eq!(
@@ -178949,6 +179080,7 @@ mod t346_tests {
             false,
             perf_counters::CrossRecipientSurface::RefMsg,
         );
+        let mut batches: Vec<std::sync::Arc<[Vec<u8>]>> = Vec::new();
         for (line, rx) in r2b.iter_mut().enumerate() {
             let mut n_batch = 0usize;
             let mut seen_targets = Vec::new();
@@ -178956,7 +179088,7 @@ mod t346_tests {
                 if let SimToGate::SendFrameBatch { frames, targets } = m {
                     n_batch += 1;
                     assert_eq!(frames.len(), 2);
-                    assert!(std::sync::Arc::strong_count(&frames) >= 1, "Arc 共享");
+                    batches.push(frames);
                     seen_targets.extend(targets);
                 }
             }
@@ -178968,6 +179100,17 @@ mod t346_tests {
                 "墓碑 socket 不应进入 batch targets"
             );
         }
+        assert!(batches.len() >= 2, "多个 gate 线应各有批次消息");
+        for b in &batches[1..] {
+            assert!(
+                std::sync::Arc::ptr_eq(&batches[0], b),
+                "各 gate 批次共享同一 Arc frames"
+            );
+        }
+        assert!(
+            batches.iter().any(|b| std::sync::Arc::strong_count(b) >= 2),
+            "同时持有 ≥2 条批次消息时强引用计数必须 >1（证明 Arc 共享）"
+        );
         // 空 bodies：两路都不发消息
         let (g3, mut r3) = make_gates();
         deliver_ref_msg_batch(
@@ -178981,6 +179124,26 @@ mod t346_tests {
             perf_counters::CrossRecipientSurface::RefMsg,
         );
         assert!(r3.iter_mut().all(|rx| rx.try_recv().is_err()));
+        // P3-2：空 bodies 仍须执行 mirror/route 副作用
+        let un_mid = perf_counters::cross_recipient_outcome(
+            perf_counters::CrossRecipientOutcome::Unroutable,
+        );
+        let (g3b, mut r3b) = make_gates();
+        deliver_ref_msg_batch(
+            &world,
+            &online,
+            &g3b,
+            speaker,
+            targets.clone(),
+            &[],
+            false,
+            perf_counters::CrossRecipientSurface::RefMsg,
+        );
+        let un_mid2 = perf_counters::cross_recipient_outcome(
+            perf_counters::CrossRecipientOutcome::Unroutable,
+        );
+        assert!(un_mid2 > un_mid, "空 bodies batch 仍须走 mirror 分支记账");
+        assert!(r3b.iter_mut().all(|rx| rx.try_recv().is_err()));
         // 隐藏发送者：targets 只含自己且 include_self=false ⇒ 两路都不发
         let hidden_world = {
             let mut w = mir2_world_bevy::World::new(64, 64);
@@ -179026,5 +179189,151 @@ mod t346_tests {
         assert!(saw_batch, "seam 打开时 send_ref_msg_to_targets 必须走批次");
         set_fanout_batch_test(false);
         forget_tombstoned_gate_line(2);
+        perf_counters::set_slicing_enabled(false);
+    }
+
+    /// P2-1：短包 SendRaw（+GD）路径保持原字节（PackLength=-len；body 原样）。
+    #[tokio::test]
+    async fn a2_send_raw_good_tick_bytes_unchanged() {
+        use tokio::io::AsyncReadExt;
+        let (tx, mut client) = a2_socket().await;
+        let mut users = UserList::new();
+        users.open(900, 7, "127.0.0.1".into());
+        users.certify(900, "acct7", "chr7", 7);
+        let mut state = KeepAlive::default();
+        let mut stats = gate_backpressure::DropStats::new(4, 1000);
+        let mut admission = admission_queue::DeferredAdmission::new(60_000);
+        let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<GateEvent>();
+        let (ev_ctl_tx, _ev_ctl_rx) = std::sync::mpsc::channel::<GateEvent>();
+        let payload = movewire::good_tick_payload(12_345);
+        apply_sim_cmd_async(
+            SimToGate::SendRaw {
+                socket: 900,
+                payload: payload.clone(),
+            },
+            &mut users,
+            &tx,
+            &mut state,
+            &mut stats,
+            &mut admission,
+            &ev_tx,
+            &ev_ctl_tx,
+            12288,
+            4,
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        let mut bytes = Vec::new();
+        loop {
+            let mut buf = [0u8; 512];
+            match tokio::time::timeout(std::time::Duration::from_millis(20), client.read(&mut buf))
+                .await
+            {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(n)) => bytes.extend_from_slice(&buf[..n]),
+            }
+        }
+        let mut expected = ServerMessage {
+            packet_code: grobal2::PacketCode,
+            socket: 900,
+            session_id: 7,
+            ident: u16::from(grobal2::GM_DATA),
+            session_index: 0,
+            pack_length: -i32::try_from(payload.len()).unwrap(),
+        }
+        .to_bytes()
+        .to_vec();
+        expected.extend_from_slice(&payload);
+        assert_eq!(bytes, expected, "SendRaw +GD 短包字节必须保持原样");
+    }
+
+    /// P3-3：CM_TURN handler 在测试 seam 打开时确实走批次出站（每 gate 一条 SendFrameBatch，
+    /// 每观察者 10 后 41），验证生产路径（fanout_batch_enabled=true）与旧逐条等价。
+    #[tokio::test]
+    async fn a2_cm_turn_handler_seam_on_emits_batch_with_turn_pair() {
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        let mut sp = mir2_world_bevy::EntitySpawn::new(0, "Speaker", 20, 20);
+        sp.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let speaker = world.add_entity(sp);
+        let mut entries = vec![OnlineEntry {
+            account: "acct_s".into(),
+            chr_name: "Speaker".into(),
+            session_id: 1,
+            gate_idx: 0,
+            socket: 9_000,
+            actor_id: speaker,
+        }];
+        for i in 0..4 {
+            let mut e = mir2_world_bevy::EntitySpawn::new(0, format!("O{i}"), 20 + i, 20);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            let id = world.add_entity(e);
+            entries.push(OnlineEntry {
+                account: format!("acct{i}"),
+                chr_name: format!("O{i}"),
+                session_id: i + 2,
+                gate_idx: if i % 2 == 0 { 0 } else { 1 },
+                socket: 9_100 + i,
+                actor_id: id,
+            });
+        }
+        let online = OnlineRegistry::from(entries);
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            speaker,
+            downlink::ActorDisplay::new(1, 0, 0x0102_0304, 7, 0, 0, b"Speaker".to_vec()),
+        );
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        let (tx0, mut rx0) = mpsc::unbounded_channel::<SimToGate>();
+        let (tx1, mut rx1) = mpsc::unbounded_channel::<SimToGate>();
+        gates.insert(0, tx0);
+        gates.insert(1, tx1);
+        set_fanout_batch_test(true);
+        let recog = (20i32 & 0xffff) | ((20i32 & 0xffff) << 16);
+        handle_move_cmd(
+            mir2_protocol::messages::CM_TURN,
+            recog,
+            3,
+            "Speaker",
+            9_000,
+            &online,
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &gates,
+            None,
+        );
+        set_fanout_batch_test(false);
+        let mut per_socket: HashMap<i32, Vec<u16>> = HashMap::new();
+        for rx in [&mut rx0, &mut rx1] {
+            while let Ok(m) = rx.try_recv() {
+                match m {
+                    SimToGate::SendFrame { .. } => panic!("seam-on 不应产生旧逐条 SendFrame"),
+                    SimToGate::SendRaw { .. } => {}
+                    SimToGate::SendFrameBatch { frames, targets } => {
+                        assert_eq!(frames.len(), 2);
+                        for socket in targets {
+                            for f in frames.iter() {
+                                let cm = CommandMessage::from_bytes(f).expect("12B head");
+                                per_socket.entry(socket).or_default().push(cm.ident);
+                            }
+                        }
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+        assert_eq!(per_socket.len(), 4, "4 个观察者");
+        for (sock, idents) in per_socket {
+            assert_eq!(
+                idents,
+                vec![
+                    mir2_protocol::messages::SM_TURN,
+                    mir2_protocol::messages::SM_FEATURECHANGED
+                ],
+                "socket {sock} 每 target 10 后 41"
+            );
+        }
     }
 }

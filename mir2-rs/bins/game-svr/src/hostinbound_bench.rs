@@ -465,6 +465,8 @@ fn hostinbound_bench_cm_turn() {
         let _ = crate::tick_profile::take_turn3010_tick_for_test();
         alloc_count_start();
         crate::set_fanout_batch_test(true); // 测产品批次路径（A.2）
+        let ref_calls0 = crate::perf_counters::REFMSG_CALLS.load(Ordering::Relaxed);
+        let ref_targets0 = crate::perf_counters::REFMSG_TARGETS.load(Ordering::Relaxed);
         let t = Instant::now();
         let mut frames = 0usize;
         for i in 0..iters {
@@ -477,8 +479,12 @@ fn hostinbound_bench_cm_turn() {
         let us_per = ns_per / 1000.0;
         let frames_per = frames as f64 / iters as f64;
         let allocs_per = allocs as f64 / iters as f64;
+        let ref_calls1 = crate::perf_counters::REFMSG_CALLS.load(Ordering::Relaxed);
+        let ref_targets1 = crate::perf_counters::REFMSG_TARGETS.load(Ordering::Relaxed);
         println!(
-            "[CM_TURN] K={k:<4} total={us_per:>8.2} µs/次  frames/次={frames_per:>7.1}  allocs/次={allocs_per:>7.1}"
+            "[CM_TURN] K={k:<4} total={us_per:>8.2} µs/次  frames/次={frames_per:>7.1}  allocs/次={allocs_per:>7.1}  REFMSG_CALLS/次={:.1} REFMSG_TARGETS/次={:.1}",
+            (ref_calls1 - ref_calls0) as f64 / iters as f64,
+            (ref_targets1 - ref_targets0) as f64 / iters as f64
         );
         // 子探针分项（另跑 32 次，开启 3010 子探针；只观测）
         crate::tick_profile::set_turn3010_probe_for_test(true);
@@ -501,4 +507,13 @@ fn hostinbound_bench_cm_turn() {
         println!("[CM_TURN] K={k:<4} 子探针:{parts}");
         crate::set_fanout_batch_test(false);
     }
+    // A.1 关闭态探针开销：直接量 `turn3010_scope`（关闭 = 一次线程局部 Option 判别）单价。
+    crate::tick_profile::set_turn3010_probe_for_test(false);
+    let off_ns = time_ns(2_000_000, || {
+        let _g = crate::tick_profile::turn3010_scope(crate::tick_profile::TURN3010_MOVE_HANDLER);
+        1
+    });
+    println!(
+        "[CM_TURN] probe-off turn3010_scope={off_ns:.2} ns/op（5 处/次 ⇒ 占比相对 K=500 见上）"
+    );
 }
