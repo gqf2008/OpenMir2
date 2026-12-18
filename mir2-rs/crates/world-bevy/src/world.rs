@@ -13638,14 +13638,6 @@ impl World {
             if !(cell_success && cell.is_available()) {
                 return RouteOutcome::Skipped;
             }
-            // A.3：先判本格是否真有 MapRoute 再 collect（无 route 时连临时 Vec 路径都不走）。
-            if !cell
-                .obj_list
-                .iter()
-                .any(|o| o.cell_type == CellType::MapRoute)
-            {
-                return RouteOutcome::Skipped;
-            }
             cell.obj_list
                 .iter()
                 .filter(|o| o.cell_type == CellType::MapRoute)
