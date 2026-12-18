@@ -31885,6 +31885,31 @@ fn drain_mag_healing_delivery(
 /// **A32**：周期存档的**收集面**（区 0 与区 k 共用）。语义逐条来自原
 /// [`drain_periodic_save`]：`!playObject.Ghost` 主干、`periodic_save_due` 先重置 tick、
 /// 无登入记录底稿跳过并 WRN。**不含** `engine.is_full()`（DB 侧门，区 k 无 `engine`）。
+/// 卡 `openmir2-save-due-index-20261218`：从会话表提取**本 tick 到期**的名字并升序排序。
+///
+/// 旧实现每个到期 tick 先克隆全表 2000 个 `String` + 排序全表，再对每个会话执行
+/// `session_in_world`/实体 ghost 查询（大量未到期会话也付这些查询）；本函数只做一次
+/// `i64` 级 `save_rcd_tick` 过滤，仅克隆/排序到期集合（阶段 4 v2 波内 ~8/tick），
+/// 到期的精确判定（严格 `>`、`deal_cancel_a` 副作用后重查）仍由下方循环逐项执行。
+///
+/// 不引入跨 tick 持久索引：`save_rcd_tick`/会话条目会在登录、跨区迁移 attach/restore、
+/// 断线/顶关/交易取放（handler 会 `remove` 后 `insert`）等路径变化；缓存失效风险见
+/// [`periodic_save_maybe_due`] 的注释。到期集合按名字升序与旧全表排序过滤出到期者逐项同序。
+fn collect_due_save_names(
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    save_time: i64,
+    now: i64,
+) -> Vec<String> {
+    let mut names: Vec<String> = sessions
+        .iter()
+        .filter(|(_, sg)| now - sg.save_rcd_tick > save_time)
+        .map(|(name, _)| name.clone())
+        .collect();
+    // 与旧全表 `sort_unstable` 对互异键同序；只对到期集合排序。
+    names.sort_unstable();
+    names
+}
+
 fn collect_due_zone_saves(
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     saves: &std::collections::HashMap<String, SavedHuman>,
@@ -31900,12 +31925,11 @@ fn collect_due_zone_saves(
     if !periodic_save_maybe_due(sessions, save_time, now) {
         return Vec::new();
     }
-    let mut names: Vec<String> = sessions.keys().cloned().collect();
-    // **B4 #5**：`sort_unstable` 与 `sort` 对互异键逐项同序（N 次克隆保留：循环体要 `get_mut`）。
-    // **卡 `persist-collect-sort-every-tick`**：本函数已不再**每 tick** 走到这里——入口的
-    // [`periodic_save_maybe_due`] 水位门让非到期 tick 整段跳过；到期 tick 仍按下面的
-    // 名字升序收集+排序，顺序契约不变。
-    names.sort_unstable();
+    // 卡 `openmir2-save-due-index-20261218`：只对到期候选做排序/ghost/世界门检查，
+    // 避免每 tick 全表 String clone + sort + 未到期会话的 `session_in_world`/实体查询。
+    // 严格 `>` 与 [`periodic_save_due`] 同口径；下方循环仍按原序再判一次（防副作用/重插）。
+    let names = collect_due_save_names(sessions, save_time, now);
+    // **B4 #5**：`sort_unstable` 与 `sort` 对互异键逐项同序；排序只作用于到期集合。
     #[cfg(test)]
     PERSIST_COLLECT_SORT_RUNS.with(|c| c.set(c.get() + 1));
     let mut out = Vec::new();
@@ -75862,6 +75886,502 @@ break
             "到期者先重置（oracle :700）"
         );
         assert_eq!(sessions["beta"].save_rcd_tick, now, "未到期者不动");
+    }
+
+    /// **卡 `openmir2-save-due-index-20261218`**：同一 tick 多个到期会话按名字升序触发；
+    /// 未到期会话（含严格 `>` 相等边界）不再做 `session_in_world`/实体 ghost 查询。
+    #[test]
+    fn periodic_save_due_names_sorted_and_non_due_skip_world_checks() {
+        use std::collections::HashMap;
+        let mut world = mir2_world_bevy::World::with_maps(vec![(100, 100)]);
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut saves: HashMap<String, SavedHuman> = HashMap::new();
+        for (i, name) in ["zeta", "alpha", "mike", "bravo", "oscar"]
+            .iter()
+            .enumerate()
+        {
+            world.open_session(name);
+            let actor_id = world
+                .enter_map(
+                    name,
+                    mir2_world_bevy::EntitySpawn::new(0, *name, 10 + i as i32 * 4, 10),
+                    0,
+                )
+                .expect("进世界");
+            let mut sg = test_session_ground(actor_id);
+            sg.save_rcd_tick = 90_000; // 默认未到期
+            sessions.insert((*name).to_string(), sg);
+            saves.insert(
+                (*name).to_string(),
+                SavedHuman {
+                    account: format!("acct-{name}"),
+                    record: stage6_record(),
+                    enter_map: "0".into(),
+                    derived: None,
+                },
+            );
+        }
+        let now = 100_000;
+        let save_time = 5_000;
+        for name in ["alpha", "mike", "zeta"] {
+            sessions.get_mut(name).unwrap().save_rcd_tick = 1_000;
+        }
+        // bravo 恰在严格 `>` 边界（相等不触发）；oscar 未到期。
+        sessions.get_mut("bravo").unwrap().save_rcd_tick = 95_000;
+        sessions.get_mut("oscar").unwrap().save_rcd_tick = 99_000;
+        let _ = take_session_in_world_evals();
+        let reqs =
+            collect_due_zone_saves(&mut sessions, &saves, &world, None, save_time, now, None);
+        let got: Vec<&str> = reqs.iter().map(|r| r.chr_name.as_str()).collect();
+        assert_eq!(
+            got,
+            vec!["alpha", "mike", "zeta"],
+            "同 tick 请求必须按名字升序（与 HashMap 插入序无关）"
+        );
+        assert_eq!(
+            take_session_in_world_evals(),
+            3,
+            "只对 3 个到期候选做 session_in_world/ghost 检查；2 个未到期者不查"
+        );
+        for name in ["alpha", "mike", "zeta"] {
+            assert_eq!(sessions[name].save_rcd_tick, now, "到期者先重置 {name}");
+        }
+        for (name, want) in [("bravo", 95_000), ("oscar", 99_000)] {
+            assert_eq!(sessions[name].save_rcd_tick, want, "未到期者不动 {name}");
+        }
+    }
+
+    /// **卡 `openmir2-save-due-index-20261218`**：跨 tick 到期、新插入、删除、ghost/软关跳过；
+    /// 每次重新扫描会话表而非缓存旧索引，保证新会话及时触发、移除/ghost 者不触发。
+    #[test]
+    fn periodic_save_due_scan_tracks_cross_tick_new_insert_remove_and_ghost() {
+        let (mut world, mut sessions, mut saves) = two_player_world();
+        let save_time = 5_000;
+        // alpha 到期（1000），beta 恰差 1ms 未到期（1001）。
+        sessions.get_mut("beta").unwrap().save_rcd_tick = 1_001;
+        let r1 =
+            collect_due_zone_saves(&mut sessions, &saves, &world, None, save_time, 6_001, None);
+        assert_eq!(
+            r1.iter().map(|r| r.chr_name.as_str()).collect::<Vec<_>>(),
+            vec!["alpha"],
+            "跨 tick：6001 只 alpha 到期"
+        );
+        assert_eq!(sessions["alpha"].save_rcd_tick, 6_001);
+        assert_eq!(sessions["beta"].save_rcd_tick, 1_001);
+
+        // 下一 tick alpha 已重置，beta 到期。
+        let r2 =
+            collect_due_zone_saves(&mut sessions, &saves, &world, None, save_time, 6_002, None);
+        assert_eq!(
+            r2.iter().map(|r| r.chr_name.as_str()).collect::<Vec<_>>(),
+            vec!["beta"],
+            "跨 tick：6002 只 beta 到期（alpha 已重置）"
+        );
+        assert_eq!(sessions["beta"].save_rcd_tick, 6_002);
+
+        // 新插入：gamma 到期，必须被下一 tick 扫描捕获（旧表缓存/持久索引不得漏新会话）。
+        world.open_session("gamma");
+        let gid = world
+            .enter_map(
+                "gamma",
+                mir2_world_bevy::EntitySpawn::new(0, "gamma", 55, 66),
+                0,
+            )
+            .expect("进世界 gamma");
+        let mut gsg = test_session_ground(gid);
+        gsg.save_rcd_tick = 1_000;
+        sessions.insert("gamma".to_string(), gsg);
+        saves.insert(
+            "gamma".to_string(),
+            SavedHuman {
+                account: "acct-g".into(),
+                record: stage6_record(),
+                enter_map: "0".into(),
+                derived: None,
+            },
+        );
+        let r3 =
+            collect_due_zone_saves(&mut sessions, &saves, &world, None, save_time, 7_002, None);
+        assert_eq!(
+            r3.iter().map(|r| r.chr_name.as_str()).collect::<Vec<_>>(),
+            vec!["gamma"],
+            "新插入的到期会话必须被捕获"
+        );
+        assert_eq!(sessions["gamma"].save_rcd_tick, 7_002);
+
+        // 删除（断线清理/移区）+ 新插入 delta：已删者不触发，新到者按名字升序触发。
+        sessions.remove("gamma");
+        saves.remove("gamma");
+        world.open_session("delta");
+        let did = world
+            .enter_map(
+                "delta",
+                mir2_world_bevy::EntitySpawn::new(0, "delta", 66, 77),
+                0,
+            )
+            .expect("进世界 delta");
+        let mut dsg = test_session_ground(did);
+        dsg.save_rcd_tick = 1_000;
+        sessions.insert("delta".to_string(), dsg);
+        saves.insert(
+            "delta".to_string(),
+            SavedHuman {
+                account: "acct-d".into(),
+                record: stage6_record(),
+                enter_map: "0".into(),
+                derived: None,
+            },
+        );
+        let r4 =
+            collect_due_zone_saves(&mut sessions, &saves, &world, None, save_time, 7_003, None);
+        assert_eq!(
+            r4.iter().map(|r| r.chr_name.as_str()).collect::<Vec<_>>(),
+            vec!["delta"],
+            "已移除的 gamma 不得触发；新插入 delta 触发"
+        );
+
+        // ghost/软关：到期但 session_in_world=false ⇒ 跳过且不重置 SaveRcdTick。
+        let mut ghost_sg = test_session_ground(999_999);
+        ghost_sg.save_rcd_tick = 1_000;
+        ghost_sg.bo_soft_close = true;
+        sessions.insert("ghostly".to_string(), ghost_sg);
+        sessions.get_mut("alpha").unwrap().save_rcd_tick = 1_000;
+        sessions.get_mut("beta").unwrap().save_rcd_tick = 99_999;
+        sessions.get_mut("delta").unwrap().save_rcd_tick = 99_999;
+        let _ = take_session_in_world_evals();
+        let r5 =
+            collect_due_zone_saves(&mut sessions, &saves, &world, None, save_time, 8_000, None);
+        assert_eq!(
+            r5.iter().map(|r| r.chr_name.as_str()).collect::<Vec<_>>(),
+            vec!["alpha"],
+            "ghostly 到期候选被世界门跳过，只发 alpha"
+        );
+        assert_eq!(
+            sessions["ghostly"].save_rcd_tick, 1_000,
+            "被门跳过的到期会话不得重置 SaveRcdTick"
+        );
+        assert_eq!(
+            take_session_in_world_evals(),
+            2,
+            "只对 alpha + ghostly 两个到期候选做世界门检查"
+        );
+    }
+
+    /// **卡 `openmir2-save-due-index-20261218`**：断线直存（`save_human_rcd`）不依赖到期扫描、
+    /// 不重置 `SaveRcdTick`；断线清理移除会话后周期扫描不再对同一角色重复触发。
+    #[test]
+    fn periodic_save_due_scan_keeps_disconnect_direct_save_contract() {
+        use mir2_storage::MemPack;
+        let (world, mut sessions, saves) = two_player_world();
+        let now = 6_001;
+        let save_time = 5_000;
+        sessions.get_mut("alpha").unwrap().save_rcd_tick = 99_999; // 未到期
+        sessions.get_mut("beta").unwrap().save_rcd_tick = 1_000; // 到期
+        sessions.get_mut("beta").unwrap().state.gold = 2222;
+
+        let (db, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db);
+        let mut engine = load::FrontEngine::new();
+        // 断线直存路径：保存当前实时态，不重置 SaveRcdTick（周期计时仍按 oracle SaveHumanRcd）。
+        let qid = save_human_rcd(
+            &mut db,
+            &mut engine,
+            &saves["beta"],
+            "beta",
+            &world,
+            &sessions["beta"],
+            None,
+        );
+        assert!(qid.is_some(), "断线直存必须立即发出");
+        let frame = rx.try_recv().expect("断线直存帧");
+        let (chr, raw) = save_record_of(&frame);
+        assert_eq!(chr, "beta");
+        let rec = mir2_storage::SaveCharacterData::from_bytes(&raw).unwrap();
+        assert_eq!(
+            rec.character_data.unwrap().data.unwrap().gold,
+            2222,
+            "断线直存携带实时态"
+        );
+        assert_eq!(
+            sessions["beta"].save_rcd_tick, 1_000,
+            "直存不重置 SaveRcdTick（SaveHumanRcd 与周期门分离）"
+        );
+
+        // 断线清理语义：条目摘除后周期扫描绝不重复触发 beta。
+        sessions.remove("beta");
+        let reqs =
+            collect_due_zone_saves(&mut sessions, &saves, &world, None, save_time, now, None);
+        assert!(
+            reqs.iter().all(|r| r.chr_name != "beta"),
+            "断线已直存的角色不得被周期扫描重复触发"
+        );
+        assert!(rx.try_recv().is_err(), "无额外周期请求");
+    }
+
+    /// **卡 `openmir2-save-due-index-20261218` 测量 harness**（f2 R2 方式 A，默认 skip）：
+    /// 拆「clone+sort / O(n) scan / encode ×8 / send ×8 / sync B」并给出 ms/tick 与每 save 成本；
+    /// 非判据，用
+    /// `cargo test --release -p game-svr --lib persist_due_scan_vs_encode_bench -- --ignored --nocapture`
+    /// 运行。固定 2000 会话（8 个到期，模拟 stage4 v2 首轮 save 波）。
+    #[test]
+    #[ignore = "测量 harness：persist due scan/clone/sort vs encode vs send vs B 拆分；--ignored --nocapture"]
+    fn persist_due_scan_vs_encode_bench() {
+        use std::time::Instant;
+        let n = 2_000usize;
+        let due_n = 8usize;
+        let now = 1_000_000i64;
+        let save_time = 500_000i64;
+        let mut world = mir2_world_bevy::World::with_maps(vec![(100, 100)]);
+        let mut sessions = std::collections::HashMap::with_capacity(n);
+        let mut saves = std::collections::HashMap::with_capacity(n);
+        let mut actor_ids = Vec::with_capacity(n);
+        for i in 0..n {
+            let name = format!("dbot{i:04}");
+            let x = 5 + (i as i32 % 80);
+            let y = 5 + (i as i32 / 80);
+            world.open_session(&name);
+            let actor_id = world
+                .enter_map(&name, mir2_world_bevy::EntitySpawn::new(0, &name, x, y), 0)
+                .expect("进世界");
+            actor_ids.push(actor_id);
+            let mut sg = test_session_ground(actor_id);
+            sg.save_rcd_tick = if i < due_n { 1_000 } else { 900_000 };
+            sessions.insert(name.clone(), sg);
+            saves.insert(
+                name,
+                SavedHuman {
+                    account: format!("acct{i:04}"),
+                    record: stage6_record(),
+                    enter_map: "0".into(),
+                    derived: None,
+                },
+            );
+        }
+        let due_names: Vec<String> = (0..due_n).map(|i| format!("dbot{i:04}")).collect();
+        let due_reqs: Vec<ZoneSaveRequest> = due_names
+            .iter()
+            .map(|name| encode_zone_save(&saves[name], name, &world, &sessions[name], None))
+            .collect();
+        let time_us = |label: &str, iters: usize, mut f: Box<dyn FnMut() -> usize + '_>| -> f64 {
+            let mut acc = 0usize;
+            for _ in 0..(iters / 8).max(1) {
+                acc ^= f();
+            }
+            let t = Instant::now();
+            for _ in 0..iters {
+                acc ^= f();
+            }
+            let us = t.elapsed().as_nanos() as f64 / 1000.0 / iters as f64;
+            println!("{label:<52} {us:>10.2} us/tick (sink={acc})");
+            us
+        };
+        // (a) 旧路径仅 keys clone + sort_unstable（全表 2000）
+        let clone_sort = time_us(
+            "a) old keys().cloned()+sort_unstable() (2000)",
+            500,
+            Box::new(|| {
+                let mut names: Vec<String> = sessions.keys().cloned().collect();
+                names.sort_unstable();
+                std::hint::black_box(names.len())
+            }),
+        );
+        // (b1) 旧路径全表 eligibility/ghost/world 扫描（不含 encode/deal）
+        let old_scan_full = time_us(
+            "b1) old full scan: clone+sort+get/ghost/world",
+            500,
+            Box::new(|| {
+                let mut names: Vec<String> = sessions.keys().cloned().collect();
+                names.sort_unstable();
+                let mut due = 0usize;
+                for name in &names {
+                    let Some(sg) = sessions.get(name) else {
+                        continue;
+                    };
+                    let ghost = world.entities.get(sg.actor_id).is_some_and(|e| e.ghost);
+                    if !session_in_world(&world, name, sg) || ghost {
+                        continue;
+                    }
+                    if now - sg.save_rcd_tick > save_time {
+                        due += 1;
+                    }
+                }
+                std::hint::black_box(due)
+            }),
+        );
+        // (b2) 新路径：maybe_due 水位 + 无状态 O(n) 到期过滤 + 仅 due 排序
+        let maybe_due = time_us(
+            "b2a) periodic_save_maybe_due O(n) min",
+            2_000,
+            Box::new(|| {
+                std::hint::black_box(periodic_save_maybe_due(&sessions, save_time, now)) as usize
+            }),
+        );
+        let new_scan = time_us(
+            "b2b) new collect_due_save_names O(n)+due sort",
+            2_000,
+            Box::new(|| {
+                let names = collect_due_save_names(&sessions, save_time, now);
+                std::hint::black_box(names.len())
+            }),
+        );
+        // (c) encode_zone_save ×8（隔离编码）
+        let encode8 = time_us(
+            "c) encode_zone_save x8 (due-only)",
+            50,
+            Box::new(|| {
+                let mut acc = 0usize;
+                for name in &due_names {
+                    let req = encode_zone_save(&saves[name], name, &world, &sessions[name], None);
+                    acc = acc.wrapping_add(req.packet.len());
+                }
+                std::hint::black_box(acc)
+            }),
+        );
+        // (d) send_save_packet_ctx ×8（日志关；只测发送/登记成本，日志另计）
+        crate::log_level::set_threshold_for_test(1);
+        let (db_template, mut rx) = shutdown_db_for_test();
+        let mut db = Some(db_template);
+        let mut engine = load::FrontEngine::new();
+        let send8 = time_us(
+            "d) send_save_packet_ctx x8 (log sink off)",
+            100,
+            Box::new(|| {
+                let mut acc = 0usize;
+                for req in &due_reqs {
+                    let outcome = send_save_packet_ctx(
+                        &mut db,
+                        &mut engine,
+                        &req.account,
+                        &req.chr_name,
+                        &req.packet,
+                        chr_order::WaitingSaveSource::Direct,
+                        None,
+                        false,
+                        false,
+                    );
+                    acc += matches!(outcome, SaveSendOutcome::Sent(_)) as usize;
+                }
+                while rx.try_recv().is_ok() {}
+                std::hint::black_box(acc)
+            }),
+        );
+        crate::log_level::set_threshold_for_test(4);
+        // (e) B 基线：sync_use_items_to_session 2000 循环
+        let sync_b = time_us(
+            "e) sync_use_items_to_session x2000 (B baseline)",
+            200,
+            Box::new(|| {
+                let mut acc = 0usize;
+                for sg in sessions.values_mut() {
+                    sync_use_items_to_session(&world, sg);
+                    acc = acc.wrapping_add(sg.actor_id as usize);
+                }
+                std::hint::black_box(acc)
+            }),
+        );
+        let us = |v: f64| v / 1000.0; // ms/tick at 8 due/tick
+        println!(
+            "summary ms/tick: B_full={:.3} clone_sort={:.3} old_scan_full={:.3} new_maybe_due={:.3} new_due_scan={:.3} encode8={:.3} send8={:.3} encode_per_save={:.3}ms",
+            us(sync_b),
+            us(clone_sort),
+            us(old_scan_full),
+            us(maybe_due),
+            us(new_scan),
+            us(encode8),
+            us(send8),
+            encode8 / 1000.0 / due_n as f64
+        );
+        // (f) 完整 drain_periodic_save ×8（新实现，带 deal_cancel_a 生产参数）：日志关 vs 日志开。
+        let mut online = OnlineRegistry::new();
+        for (i, &actor_id) in actor_ids.iter().enumerate() {
+            let name = format!("dbot{i:04}");
+            online_set(
+                &mut online,
+                OnlineEntry {
+                    account: format!("acct{i:04}"),
+                    chr_name: name,
+                    session_id: i as i32,
+                    gate_idx: 0,
+                    socket: 10_000 + i as i32,
+                    actor_id,
+                },
+            );
+        }
+        let displays = downlink::DisplayTable::new();
+        let gates: std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>> =
+            std::collections::HashMap::new();
+        let deal_cfg = game_svr::trade::DealConfig::default();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let mut trade_sessions: std::collections::HashMap<String, game_svr::trade::DealState> =
+            sessions
+                .keys()
+                .map(|name| (name.clone(), game_svr::trade::DealState::default()))
+                .collect();
+        let mut run_drain = |log_on: bool| -> f64 {
+            crate::log_level::set_threshold_for_test(if log_on { 4 } else { 1 });
+            let (db_t, mut rx) = shutdown_db_for_test();
+            let mut db = Some(db_t);
+            let mut engine = load::FrontEngine::new();
+            let mut deal = PeriodicDealCancel {
+                online: &online,
+                displays: &displays,
+                trade_sessions: &mut trade_sessions,
+                gates: &gates,
+                cfg: &deal_cfg,
+                catalog: &catalog,
+            };
+            let warm = 2usize;
+            let iters = 10usize;
+            let mut total_us = 0.0;
+            for iter in 0..(warm + iters) {
+                for name in &due_names {
+                    sessions.get_mut(name).unwrap().save_rcd_tick = 1_000;
+                }
+                let t = Instant::now();
+                let fired = drain_periodic_save(
+                    &mut sessions,
+                    &saves,
+                    &world,
+                    &mut db,
+                    &mut engine,
+                    None,
+                    save_time,
+                    now,
+                    Some(&mut deal),
+                );
+                let dt = t.elapsed().as_nanos() as f64 / 1000.0;
+                while rx.try_recv().is_ok() {}
+                if iter >= warm {
+                    assert_eq!(fired, due_n, "bench drain fired 必须 = 8");
+                    total_us += dt;
+                }
+            }
+            crate::log_level::set_threshold_for_test(4);
+            total_us / iters as f64
+        };
+        let drain_log_off = (run_drain(false) + run_drain(false)) / 2.0;
+        let drain_log_on = (run_drain(true) + run_drain(true)) / 2.0;
+        println!(
+            "f) drain_periodic_save x8: log_off={:.2}us/tick log_on={:.2}us/tick log_delta={:.2}us/tick",
+            drain_log_off,
+            drain_log_on,
+            drain_log_on - drain_log_off
+        );
+        println!(
+            "summary old_est={:.3}ms/tick new_est={:.3}ms/tick drain_log_off={:.3}ms/tick drain_log_on={:.3}ms/tick (new_scan saves ~{:.3}ms/tick vs old_scan)",
+            us(sync_b + old_scan_full + encode8 + send8),
+            us(sync_b + maybe_due + new_scan + encode8 + send8),
+            us(drain_log_off),
+            us(drain_log_on),
+            us(old_scan_full - (maybe_due + new_scan))
+        );
+        for name in &due_names {
+            sessions.get_mut(name).unwrap().save_rcd_tick = 1_000;
+        }
+        assert_eq!(
+            collect_due_save_names(&sessions, save_time, now).len(),
+            due_n
+        );
     }
 
     /// **卡 `persist-collect-sort-every-tick` 牙 ③**：水位门本身的边界/空集语义。
