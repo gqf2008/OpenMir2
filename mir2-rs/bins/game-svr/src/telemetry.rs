@@ -61,6 +61,9 @@ static LAST_ENTER_MS: AtomicI64 = AtomicI64::new(-1);
 pub static LOADDB_REQUEST_SENT: AtomicU64 = AtomicU64::new(0);
 /// 写 6000 面失败次数（`run_db_link` 的 `write_all/flush` 失败 ⇒ 已排队的请求丢了）。
 pub static LOADDB_WRITE_ERROR: AtomicU64 = AtomicU64::new(0);
+/// Q15/阶段 4 per-link pending 上限（配置保证 link < 本值）。
+pub const MULTICONN_MAX_LINKS: usize = 8;
+
 /// **已排进 DB 链路但尚未写出**的帧数（卡 `openmir2-db-write-stall`）：
 /// 计数域=**经 `req_tx` 的全部帧**（取档 + 各区断线/周期存档 + 单存档）——writer 对每帧写出
 /// 都递减 1，两侧必须同源（卡 `openmir2-db-write-pending-counter-mismatch`）。
@@ -68,10 +71,70 @@ pub static LOADDB_WRITE_ERROR: AtomicU64 = AtomicU64::new(0);
 /// `loaddb_request_sent` 是**排队成功**计数（`req_tx.send` 返回 Ok），不等于已写到 socket；
 /// 本计数在 `run_db_link` 的 `write_all+flush` 成功后递减，因此
 /// `db_write_pending > 0 且 db_flush_age_ms 持续增大` = 写端被对端背压卡住。
+/// 兼容镜像：与内部 `DB_PENDING` 同一临界区内更新；**一致性快照用 `db_pending_snapshot`**，
+/// 不要用本静态量与 per-link 字段拼快照（卡 `openmir2-db-pending-counter-atomicity`）。
 pub static DB_WRITE_PENDING: AtomicU64 = AtomicU64::new(0);
-/// 队首（最老）未写出帧的入队时刻（进程时钟 ms；0 = 队列空）。
-/// `db_flush_age_ms = now − 本值`，与 [`DB_WRITE_PENDING`] 一起读才有意义。
-static DB_OLDEST_PENDING_MS: AtomicI64 = AtomicI64::new(0);
+
+/// `db_write_pending` / `db_pending_link_0..7` / `db_flush_age_ms` 的同一份一致快照。
+#[derive(Clone, Copy)]
+struct PendingSnapshot {
+    total: u64,
+    oldest_ms: i64,
+    links: [u64; MULTICONN_MAX_LINKS],
+}
+
+/// global 与 per-link pending 放在同一受保护结构里：更新与快照读共享同一把短锁，
+/// 因此任意一次快照都满足 `total == Σ links`（on N>=2）。
+struct PendingState {
+    total: u64,
+    oldest_ms: i64,
+    links: [u64; MULTICONN_MAX_LINKS],
+}
+
+static DB_PENDING: Mutex<PendingState> = Mutex::new(PendingState {
+    total: 0,
+    oldest_ms: 0,
+    links: [0; MULTICONN_MAX_LINKS],
+});
+
+fn db_pending_lock() -> std::sync::MutexGuard<'static, PendingState> {
+    DB_PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn db_pending_snapshot_locked(st: &PendingState) -> PendingSnapshot {
+    PendingSnapshot {
+        total: st.total,
+        oldest_ms: st.oldest_ms,
+        links: st.links,
+    }
+}
+
+fn db_pending_snapshot() -> PendingSnapshot {
+    db_pending_snapshot_locked(&db_pending_lock())
+}
+
+fn db_pending_decrement_locked(st: &mut PendingState) {
+    if st.total <= 1 {
+        st.total = 0;
+        st.oldest_ms = 0;
+    } else {
+        st.total -= 1;
+    }
+}
+
+/// 扣减指定 link 的实际在途量，并让 global total 同步扣减同一数量（saturating）。
+/// 正常配对路径 `n <= links[idx]` 与旧「global/link 各自 saturating_sub(n)」同值；
+/// link 欠账时也不会把其他 link 的 global 份额扣掉，保持 `total == Σ links`。
+fn db_pending_decrement_link_locked(st: &mut PendingState, idx: usize, n: u64) {
+    let dec = st.links[idx].min(n);
+    st.links[idx] -= dec;
+    if st.total <= dec {
+        st.total = 0;
+        st.oldest_ms = 0;
+    } else {
+        st.total -= dec;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // T-344 阶段 2：周期存档节流（`MIR2_SAVE_PACING`）计数/仪表。
@@ -128,33 +191,35 @@ pub fn pacing_pending_tokens_current() -> u64 {
 /// 一帧入队（**先于 `req_tx.send` 调用**）：队首时刻只在 **0→1** 时写，保证是「最老」而不是「最新」。
 #[allow(dead_code)]
 pub fn record_db_enqueued(now_ms: i64) {
-    let prev = DB_WRITE_PENDING.fetch_add(1, Relaxed);
-    if prev == 0 {
-        DB_OLDEST_PENDING_MS.store(now_ms, Relaxed);
+    let mut st = db_pending_lock();
+    if st.total == 0 {
+        st.oldest_ms = now_ms;
     }
+    st.total = st.total.wrapping_add(1);
+    DB_WRITE_PENDING.store(st.total, Relaxed);
 }
 
 /// 一帧写出（`write_all+flush` 成功）：递减；回到 0 时清空队首时刻。
 /// 亦用于「先计数后 send」的 **send 失败回滚**（该帧不会写出）。
 pub fn record_db_written() {
-    let prev = DB_WRITE_PENDING.fetch_sub(1, Relaxed);
-    if prev <= 1 {
-        DB_WRITE_PENDING.store(0, Relaxed);
-        DB_OLDEST_PENDING_MS.store(0, Relaxed);
-    }
+    let mut st = db_pending_lock();
+    db_pending_decrement_locked(&mut st);
+    DB_WRITE_PENDING.store(st.total, Relaxed);
 }
 
 /// 链路断开：已排队但未写出的帧随连接一起丢（重连后不会重放），计数归零。
 pub fn record_db_pending_reset() {
+    let mut st = db_pending_lock();
+    st.total = 0;
+    st.oldest_ms = 0;
+    st.links = [0; MULTICONN_MAX_LINKS];
     DB_WRITE_PENDING.store(0, Relaxed);
-    DB_OLDEST_PENDING_MS.store(0, Relaxed);
 }
 
 // ---------------------------------------------------------------------------
 // T-346 阶段 4：多连接 / account 分片 / OrderGate 计数（仅 on 路径更新；off 全 0）。
 // Q15：ENTRY_TELEMETRY 仅在 on N>=2 时于行尾追加固定 schema；`[DBMULTI]` 仅 env 开时输出。
 // ---------------------------------------------------------------------------
-pub const MULTICONN_MAX_LINKS: usize = 8;
 static MULTICONN_LINKS_CONFIGURED: AtomicU64 = AtomicU64::new(0);
 static MULTICONN_LINKS_CONNECTED_CURRENT: AtomicU64 = AtomicU64::new(0);
 static MULTICONN_LINK_WRITE_ERRORS_TOTAL: [AtomicU64; MULTICONN_MAX_LINKS] =
@@ -162,8 +227,6 @@ static MULTICONN_LINK_WRITE_ERRORS_TOTAL: [AtomicU64; MULTICONN_MAX_LINKS] =
 static MULTICONN_LINK_DISCARDED_FRAMES_TOTAL: [AtomicU64; MULTICONN_MAX_LINKS] =
     [const { AtomicU64::new(0) }; MULTICONN_MAX_LINKS];
 static MULTICONN_LINK_RECONNECTS_TOTAL: [AtomicU64; MULTICONN_MAX_LINKS] =
-    [const { AtomicU64::new(0) }; MULTICONN_MAX_LINKS];
-static DB_PENDING_LINK: [AtomicU64; MULTICONN_MAX_LINKS] =
     [const { AtomicU64::new(0) }; MULTICONN_MAX_LINKS];
 static MULTICONN_LINK_RESET_ABANDONED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static MULTICONN_LINK_RESET_REMOVED_LOADS_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -217,44 +280,55 @@ pub fn record_multiconn_link_connected(up: bool) {
 }
 
 /// 一帧入队（先于 send）：N=1/off 与 `record_db_enqueued` 同值；on N>=2 另更新 per-link pending。
+/// global 与 per-link 在同一临界区更新（卡 `openmir2-db-pending-counter-atomicity`）。
 pub fn record_db_enqueued_for_link(link: usize, on: bool, now_ms: i64) {
-    let prev = DB_WRITE_PENDING.fetch_add(1, Relaxed);
-    if prev == 0 {
-        DB_OLDEST_PENDING_MS.store(now_ms, Relaxed);
+    {
+        let mut st = db_pending_lock();
+        if st.total == 0 {
+            st.oldest_ms = now_ms;
+        }
+        st.total = st.total.wrapping_add(1);
+        if on && link < MULTICONN_MAX_LINKS {
+            st.links[link] = st.links[link].wrapping_add(1);
+        }
+        DB_WRITE_PENDING.store(st.total, Relaxed);
     }
     DB_ENQUEUED_TOTAL.fetch_add(1, Relaxed);
-    if on && link < MULTICONN_MAX_LINKS {
-        DB_PENDING_LINK[link].fetch_add(1, Relaxed);
-    }
 }
 
 /// 一帧写出（或 send Err 回滚）：rollback=true 计 send_err_rollbacks，否则计 written。
+/// global 与 per-link 在同一临界区更新（卡 `openmir2-db-pending-counter-atomicity`）。
 pub fn record_db_written_for_link(link: usize, on: bool, rollback: bool) {
-    let prev = DB_WRITE_PENDING.fetch_sub(1, Relaxed);
-    if prev <= 1 {
-        DB_WRITE_PENDING.store(0, Relaxed);
-        DB_OLDEST_PENDING_MS.store(0, Relaxed);
+    {
+        let mut st = db_pending_lock();
+        if on && link < MULTICONN_MAX_LINKS {
+            db_pending_decrement_link_locked(&mut st, link, 1);
+        } else {
+            db_pending_decrement_locked(&mut st);
+        }
+        DB_WRITE_PENDING.store(st.total, Relaxed);
     }
     if rollback {
         DB_SEND_ERR_ROLLBACKS.fetch_add(1, Relaxed);
     } else {
         DB_WRITTEN_TOTAL.fetch_add(1, Relaxed);
     }
-    if on && link < MULTICONN_MAX_LINKS {
-        sat_dec(&DB_PENDING_LINK[link], 1);
-    }
 }
 
 /// 单 link 写失败帧：回冲该 link/全局 pending，计 write_fail 与 per-link write_errors。
+/// global 与 per-link 在同一临界区更新（卡 `openmir2-db-pending-counter-atomicity`）。
 pub fn record_db_link_write_fail(link: usize) {
-    let prev = DB_WRITE_PENDING.fetch_sub(1, Relaxed);
-    if prev <= 1 {
-        DB_WRITE_PENDING.store(0, Relaxed);
-        DB_OLDEST_PENDING_MS.store(0, Relaxed);
+    {
+        let mut st = db_pending_lock();
+        if link < MULTICONN_MAX_LINKS {
+            db_pending_decrement_link_locked(&mut st, link, 1);
+        } else {
+            db_pending_decrement_locked(&mut st);
+        }
+        DB_WRITE_PENDING.store(st.total, Relaxed);
     }
     DB_LINK_WRITE_FAIL_FRAMES.fetch_add(1, Relaxed);
     if link < MULTICONN_MAX_LINKS {
-        sat_dec(&DB_PENDING_LINK[link], 1);
         MULTICONN_LINK_WRITE_ERRORS_TOTAL[link].fetch_add(1, Relaxed);
     } else {
         MULTICONN_LINK_WRITE_ERRORS_TOTAL[0].fetch_add(1, Relaxed);
@@ -262,17 +336,18 @@ pub fn record_db_link_write_fail(link: usize) {
 }
 
 /// writer 排空通道丢弃 n 帧：逐帧回冲 pending（不写 DB），计 per-link/全局 discard。
+/// global 与 per-link 在同一临界区更新（卡 `openmir2-db-pending-counter-atomicity`）。
 pub fn record_db_link_discard(link: usize, n: u64) {
     if n == 0 {
         return;
     }
-    sat_dec(&DB_WRITE_PENDING, n);
-    if DB_WRITE_PENDING.load(Relaxed) == 0 {
-        DB_OLDEST_PENDING_MS.store(0, Relaxed);
+    let idx = if link < MULTICONN_MAX_LINKS { link } else { 0 };
+    {
+        let mut st = db_pending_lock();
+        db_pending_decrement_link_locked(&mut st, idx, n);
+        DB_WRITE_PENDING.store(st.total, Relaxed);
     }
     DB_LINK_DISCARDED_FRAMES.fetch_add(n, Relaxed);
-    let idx = if link < MULTICONN_MAX_LINKS { link } else { 0 };
-    sat_dec(&DB_PENDING_LINK[idx], n);
     MULTICONN_LINK_DISCARDED_FRAMES_TOTAL[idx].fetch_add(n, Relaxed);
 }
 
@@ -361,7 +436,7 @@ pub fn db_conservation_totals() -> (u64, u64, u64, u64, u64, u64) {
 #[allow(dead_code)]
 #[must_use]
 pub fn multiconn_link_pending(link: usize) -> u64 {
-    DB_PENDING_LINK.get(link).map_or(0, |a| a.load(Relaxed))
+    db_pending_snapshot().links.get(link).copied().unwrap_or(0)
 }
 #[cfg(test)]
 #[allow(dead_code)]
@@ -397,7 +472,7 @@ pub fn chr_gate_waiting_current() -> u64 {
 }
 
 /// 阶段 4 固定 schema 片段（仅在 on N>=2 且 configured>0 时追加到 ENTRY_TELEMETRY）。
-fn multiconn_schema_fragment() -> String {
+fn multiconn_schema_fragment(pending: &PendingSnapshot) -> String {
     let configured = multiconn_links_configured();
     let mut out = format!(
         " multiconn_links_configured={configured} multiconn_links_connected_current={}",
@@ -430,8 +505,8 @@ fn multiconn_schema_fragment() -> String {
         MULTICONN_EMPTY_KEY_ROUTED_TOTAL.load(Relaxed),
         MULTICONN_LOAD_REQUEUED_BUSY_TOTAL.load(Relaxed)
     ));
-    for (i, a) in DB_PENDING_LINK.iter().enumerate() {
-        out.push_str(&format!(" db_pending_link_{i}={}", a.load(Relaxed)));
+    for (i, v) in pending.links.iter().enumerate() {
+        out.push_str(&format!(" db_pending_link_{i}={v}"));
     }
     out.push_str(&format!(
         " chr_gate_entered_total={} chr_gate_released_reply_total={} chr_gate_released_send_fail_total={} chr_gate_released_give_up_total={} chr_gate_released_queue_drop_total={} chr_gate_released_abandon_total={} chr_gate_released_link_reset_total={} chr_gate_released_timeout_total={} chr_gate_inflight_current={} chr_gate_waiting_current={} chr_gate_save_coalesced_total={} chr_gate_save_superseded_total={} chr_gate_wait_discarded_on_link_reset_total={}",
@@ -455,7 +530,11 @@ fn multiconn_schema_fragment() -> String {
 /// `[DBMULTI]` 周期快照行（仅 `MIR2_DB_MULTI_STATS=1` 且 on N>=2 使用；字段同 ENTRY_TELEMETRY schema）。
 #[must_use]
 pub fn multiconn_stats_line(scope: &str) -> String {
-    format!("[DBMULTI] scope={scope}{}", multiconn_schema_fragment())
+    let pending = db_pending_snapshot();
+    format!(
+        "[DBMULTI] scope={scope}{}",
+        multiconn_schema_fragment(&pending)
+    )
 }
 
 static MULTI_STATS_ON: OnceLock<bool> = OnceLock::new();
@@ -513,21 +592,26 @@ fn db_read_age_from(last_ms: i64, now_ms: i64) -> i64 {
     }
 }
 
-/// 当前排队未写出的帧数。
+/// 当前排队未写出的帧数（与 per-link 同一一致快照）。
+#[allow(dead_code)]
 #[must_use]
 pub fn db_write_pending() -> u64 {
-    DB_WRITE_PENDING.load(Relaxed)
+    db_pending_snapshot().total
+}
+
+fn db_flush_age_from(oldest_ms: i64, now_ms: i64) -> i64 {
+    if oldest_ms == 0 {
+        0
+    } else {
+        now_ms.saturating_sub(oldest_ms)
+    }
 }
 
 /// 队首未写出帧的年龄（ms）；队列空 ⇒ 0。
+#[allow(dead_code)]
 #[must_use]
 pub fn db_flush_age_ms(now_ms: i64) -> i64 {
-    let oldest = DB_OLDEST_PENDING_MS.load(Relaxed);
-    if oldest == 0 {
-        0
-    } else {
-        now_ms.saturating_sub(oldest)
-    }
+    db_flush_age_from(db_pending_snapshot().oldest_ms, now_ms)
 }
 
 /// **收到 logon 但没发出取档请求**的四条分支（卡 `openmir2-entry-gap-buckets`）：
@@ -1476,6 +1560,8 @@ pub fn record_opens_remaining(n: u64) {
 /// `reply_table_max` = **每轮开头表内条数峰值**（本轮新增，不与旧值横比）。
 #[must_use]
 pub fn summary_line() -> String {
+    // DB pending 全局值、per-link 值与队首年龄取自同一份一致快照（on N>=2 恒等式）。
+    let pending = db_pending_snapshot();
     let base = format!(
         "ENTRY_TELEMETRY svc=game-svr logon_frames_seen={} enter_attempt={} enter_ok={}          load_reply_other={} first_enter_ms={} last_enter_ms={}          loaddb_request_sent={} loaddb_reply_seen={} loaddb_write_error={} db_link_reconnect={}          logon_handler_enter={} logon_handler_exit_total={} logon_exit_uncounted={} logon_disconnect_drop={} logon_pending_lists_max={} logon_in_flight={} logon_in_flight_max={} reply_in_flight={} reply_dropped_at_shutdown={} logon_no_request[disconnected={} send_fail={} zero_session={} requeue={} no_db_link={} admission_timeout={}] reply_ident_other={} reply_duplicate_qid={} reply_stored={} reply_consumed={} reply_matched={}          reply_verify_fail={} reply_pending_max={}          drain_events_drained={} drain_budget_hit={}          reply_table_max={} downlink_dead_socket_total={} downlink_skipped_by_tombstone_total={} db_write_pending={} db_flush_age_ms={} db_read_age_ms={} drain_stopped_ms={} load_admission_enqueued_total={} load_admission_queued_current={} load_admission_dispatched_total={} load_admission_cancelled_total={} load_admission_failed_total={} load_admission_disconnected_kicks_total={} load_admission_send_fail_total={} load_admission_timeout_total={} load_admission_in_flight_current={} load_admission_in_flight_max={} load_admission_wait_ms_max={} reply_taken_total={} given_up={} orphan_reply={} same_tick_kick={} fail_count_kick={} fail_count_kick_inflight={} abandoned_fail_kick={} reply_in_flight_max={} opens_added_total={} opened_total={} opens_remaining_current={} reply_dropped_abandoned_late={} reply_dropped_abandoned_swept={} reply_dropped_abandoned_other={} reply_dropped_unknown={} reply_dropped_unknown_other={} abandoned_qid_evicted={} reply_dup_overwritten={} pacing_enqueued_total={} pacing_new_total={} pacing_coalesced_total={} pacing_sends_total={} pacing_bypass_sends_total={} pacing_send_fail_total={} pacing_disconnected_total={} pacing_discarded_no_db_total={} pacing_superseded_total={} pacing_deferred_to_waiting_total={} pacing_shutdown_drained_total={} pacing_pending_current={} pacing_pending_bytes_current={} pacing_pending_tokens_current={} pacing_dispatch_delay_ms_max={} pacing_warn_30s_total={}",
         LOGON_FRAMES_SEEN.load(Relaxed),
@@ -1515,8 +1601,8 @@ pub fn summary_line() -> String {
         REPLY_TABLE_MAX.load(Relaxed),
         DOWNLINK_DEAD_SOCKET_TOTAL.load(Relaxed),
         DOWNLINK_SKIPPED_BY_TOMBSTONE_TOTAL.load(Relaxed),
-        db_write_pending(),
-        db_flush_age_ms(crate::clock::now_ms()),
+        pending.total,
+        db_flush_age_from(pending.oldest_ms, crate::clock::now_ms()),
         db_read_age_ms(crate::clock::now_ms()),
         DRAIN_STOPPED_MS.load(Relaxed),
         LOAD_ADMISSION_ENQUEUED_TOTAL.load(Relaxed),
@@ -1569,7 +1655,7 @@ pub fn summary_line() -> String {
     let mut out = format!("{base} {}", close_summary_fragment());
     // T-346 Q15：off/N=1 行逐字节不变；仅 on N>=2（configured>0）尾部追加固定 schema。
     if multiconn_on() {
-        out.push_str(&multiconn_schema_fragment());
+        out.push_str(&multiconn_schema_fragment(&pending));
     }
     out
 }
@@ -1935,6 +2021,7 @@ mod tests {
     /// 没有入队的「写出」不得下溢。（本测试独占这两个静态量，不与其他用例并发冲突。）
     #[test]
     fn db_write_pending_tracks_oldest_unwritten() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         record_db_pending_reset();
         assert_eq!(db_write_pending(), 0);
         assert_eq!(db_flush_age_ms(1_000), 0, "空队列的年龄必须是 0");
@@ -1985,6 +2072,199 @@ mod tests {
         record_db_written(); // 回滚
         assert_eq!(db_write_pending(), 0, "send 失败回滚后不得留占位");
         assert_eq!(db_flush_age_ms(8_000), 0, "回滚后队首时刻必须清空");
+    }
+
+    fn telemetry_field_u64(line: &str, key: &str) -> u64 {
+        let needle = format!("{key}=");
+        let start = line
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing field {key} in {line}"));
+        let rest = &line[start + needle.len()..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end]
+            .parse()
+            .unwrap_or_else(|e| panic!("bad numeric field {key} in {line}: {e}"))
+    }
+
+    fn pending_line_matches_sum(line: &str) -> (u64, u64) {
+        let total = telemetry_field_u64(line, "db_write_pending");
+        let sum: u64 = (0..MULTICONN_MAX_LINKS)
+            .map(|i| telemetry_field_u64(line, &format!("db_pending_link_{i}")))
+            .sum();
+        (total, sum)
+    }
+
+    /// 卡 `openmir2-db-pending-counter-atomicity`：on N>=2 时每次 ENTRY_TELEMETRY / [DBMULTI]
+    /// 快照的 `db_write_pending` 必须等于 `Σ db_pending_link_0..7`；off/N=1 行不出现阶段 4 字段，
+    /// Q15 字段顺序不变。逐操作覆盖 enqueue / written / rollback / write_fail / discard。
+    #[test]
+    fn pending_snapshot_consistent_across_transitions_and_off_line_stable() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_configured = multiconn_links_configured();
+        record_db_pending_reset();
+        set_multiconn_links_configured(2);
+
+        let check = |tag: &str| {
+            let line = summary_line();
+            let (total, sum) = pending_line_matches_sum(&line);
+            assert_eq!(total, sum, "{tag}: db_write_pending != Σ link: {line}");
+            let stats = multiconn_stats_line("periodic");
+            let mut last = 0usize;
+            for i in 0..MULTICONN_MAX_LINKS {
+                let key = format!("db_pending_link_{i}=");
+                let pos = stats
+                    .find(&key)
+                    .unwrap_or_else(|| panic!("{tag}: [DBMULTI] missing {key}: {stats}"));
+                assert!(pos >= last, "{tag}: db_pending_link_{i} 顺序错: {stats}");
+                last = pos;
+            }
+        };
+
+        check("initial");
+        record_db_enqueued_for_link(0, true, 1_000);
+        check("enqueue link0");
+        record_db_enqueued_for_link(1, true, 1_001);
+        check("enqueue link1");
+        record_db_written_for_link(0, true, false);
+        check("written link0");
+        record_db_enqueued_for_link(0, true, 1_002);
+        record_db_enqueued_for_link(0, true, 1_003);
+        check("enqueue link0 x2");
+        record_db_link_write_fail(1);
+        check("write_fail link1");
+        record_db_link_discard(0, 1);
+        check("discard link0 x1");
+        record_db_written_for_link(0, true, true);
+        check("rollback link0");
+        assert_eq!(db_write_pending(), 0);
+        assert_eq!(multiconn_link_pending(0), 0);
+        assert_eq!(multiconn_link_pending(1), 0);
+
+        // off/N=1：无阶段 4 尾字段；旧行字段顺序保持不变；off enqueue 不动 per-link。
+        for configured in [0u64, 1] {
+            record_db_pending_reset();
+            set_multiconn_links_configured(configured);
+            record_db_enqueued_for_link(0, false, 2_000);
+            let off = summary_line();
+            assert!(
+                !off.contains("multiconn_links_configured"),
+                "configured={configured}: {off}"
+            );
+            assert!(
+                !off.contains("db_pending_link_"),
+                "configured={configured}: {off}"
+            );
+            assert_eq!(telemetry_field_u64(&off, "db_write_pending"), 1);
+            let p_write = off.find("db_write_pending=").expect("db_write_pending");
+            let p_flush = off.find("db_flush_age_ms=").expect("db_flush_age_ms");
+            let p_read = off.find("db_read_age_ms=").expect("db_read_age_ms");
+            assert!(
+                p_write < p_flush && p_flush < p_read,
+                "configured={configured} 行 db pending 字段顺序必须不变: {off}"
+            );
+            assert_eq!(
+                multiconn_link_pending(0),
+                0,
+                "configured={configured} off enqueue 不得写 per-link"
+            );
+        }
+        record_db_pending_reset();
+        set_multiconn_links_configured(prev_configured);
+    }
+
+    /// 卡 `openmir2-db-pending-counter-atomicity`：并发 enqueue/dequeue（含 rollback/fail/discard）
+    /// 与 ENTRY_TELEMETRY / [DBMULTI] 快照交错。旧实现分时读 global 与 links 会违背恒等式（变异红）；
+    /// 新实现同一受保护结构快照恒满足 `db_write_pending == Σ link`。
+    #[test]
+    fn pending_telemetry_snapshot_stays_consistent_under_concurrent_updates() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Barrier};
+
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // t344 pacing 测试走 off 路径 enqueue（只加 global、不加 per-link）且用独立锁：
+        // 串行化它们，避免把 off 路径的 total 增量误当成 N>=2 快照撕裂。
+        let _t344 = crate::save_pacing::T344_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_configured = multiconn_links_configured();
+        record_db_pending_reset();
+        set_multiconn_links_configured(2);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let bad = Arc::new(AtomicU64::new(0));
+        let checked = Arc::new(AtomicU64::new(0));
+        let start = Arc::new(Barrier::new(3));
+        let iters: u64 = 120_000;
+
+        let mut writers = Vec::new();
+        for link in 0..2usize {
+            let start = Arc::clone(&start);
+            writers.push(std::thread::spawn(move || {
+                start.wait();
+                for i in 0..iters {
+                    // 每轮入队 2/3 帧、同数回冲（覆盖 written / rollback / fail / discard），
+                    // 每对操作之间都有非零在途量，放大旧实现分时更新/读取的窗口。
+                    let now = 1_000 + i as i64;
+                    let frames = if i % 7 == 0 { 3u64 } else { 2u64 };
+                    for k in 0..frames {
+                        record_db_enqueued_for_link(link, true, now + k as i64);
+                    }
+                    for seq in i..i + frames {
+                        match seq % 4 {
+                            0 => record_db_written_for_link(link, true, false),
+                            1 => record_db_written_for_link(link, true, true),
+                            2 => record_db_link_write_fail(link),
+                            _ => record_db_link_discard(link, 1),
+                        }
+                    }
+                }
+            }));
+        }
+
+        let stop_r = Arc::clone(&stop);
+        let bad_r = Arc::clone(&bad);
+        let checked_r = Arc::clone(&checked);
+        let reader = std::thread::spawn(move || {
+            start.wait();
+            while !stop_r.load(Ordering::Relaxed) {
+                let snap = db_pending_snapshot();
+                let sum: u64 = snap.links.iter().sum();
+                checked_r.fetch_add(1, Ordering::Relaxed);
+                if snap.total != sum {
+                    bad_r.fetch_add(1, Ordering::Relaxed);
+                }
+                let line = summary_line();
+                let (total, line_sum) = pending_line_matches_sum(&line);
+                checked_r.fetch_add(1, Ordering::Relaxed);
+                if total != line_sum {
+                    bad_r.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+
+        for w in writers {
+            w.join().expect("writer thread");
+        }
+        stop.store(true, Ordering::Relaxed);
+        reader.join().expect("reader thread");
+
+        let checked_n = checked.load(Ordering::Relaxed);
+        let bad_n = bad.load(Ordering::Relaxed);
+        assert!(
+            checked_n > 0,
+            "reader 必须在写线程运行期间至少采样一次（否则测试假绿）"
+        );
+        assert_eq!(
+            bad_n, 0,
+            "并发更新期间出现 {bad_n}/{checked_n} 次 db_write_pending != Σ db_pending_link"
+        );
+        // 回到全 0：两线程各自配对完毕。
+        assert_eq!(db_write_pending(), 0, "写线程结束后队列应清空");
+        assert!(multiconn_link_pending(0) == 0 && multiconn_link_pending(1) == 0);
+        record_db_pending_reset();
+        set_multiconn_links_configured(prev_configured);
     }
 
     /// 卡 `openmir2-db-write-stall`：`db_read_age_ms` 取**最后一次**读到字节的时刻；
