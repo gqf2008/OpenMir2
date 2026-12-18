@@ -441,6 +441,9 @@ fn hostinbound_bench_cm_turn() {
                 while let Ok(m) = rx.try_recv() {
                     match m {
                         SimToGate::SendFrame { .. } => frames += 1,
+                        SimToGate::SendFrameBatch { frames: f, targets } => {
+                            frames += f.len() * targets.len();
+                        }
                         _ => {}
                     }
                 }
@@ -461,6 +464,7 @@ fn hostinbound_bench_cm_turn() {
         crate::tick_profile::set_turn3010_probe_for_test(false);
         let _ = crate::tick_profile::take_turn3010_tick_for_test();
         alloc_count_start();
+        crate::set_fanout_batch_test(true); // 测产品批次路径（A.2）
         let t = Instant::now();
         let mut frames = 0usize;
         for i in 0..iters {
@@ -495,5 +499,6 @@ fn hostinbound_bench_cm_turn() {
             ));
         }
         println!("[CM_TURN] K={k:<4} 子探针:{parts}");
+        crate::set_fanout_batch_test(false);
     }
 }

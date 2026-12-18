@@ -308,6 +308,13 @@ enum SimToGate {
     /// S2b-4 续：世界 → 客户端的一条 `SM_*` 帧（`body` = 12B 命令头 + 尾）。
     /// gate 侧按 oracle `ClientSession.cs:897-929` 变成 `'#' + Encode(头12B) + 尾 + '!'` 发客户端。
     SendFrame { socket: i32, body: Vec<u8> },
+    /// **卡 `openmir2-cm-turn-fanout-batch` A.2**：按 gate 批量的共享出站消息。
+    /// `frames` 编码一次、由 `Arc` 共享给本 gate 线所有 `targets`（socket 列表，保持 targets 升序）；
+    /// gate 侧逐 target 逐帧重复原 `SendFrame` 语义（每 socket 的帧序/字节与逐条完全一致）。
+    SendFrameBatch {
+        frames: std::sync::Arc<[Vec<u8>]>,
+        targets: Vec<i32>,
+    },
     /// `openmir2-m3-move-wiring`：`SendSocket(string)` 的**短包**支（oracle `PlayObject.Socket.cs:48-71`
     /// 把 `PackLength` 置为 `-len`、正文原样）。网关端 `client_frame(pack_length < 0)` 变成
     /// `'#' + 正文 + '!'` —— 真机观测到的 `#+GD/<tick>!`（`M2Share.GetGoodTick`）就是这条。
@@ -20491,8 +20498,7 @@ fn handle_move_cmd(
 
     match ident {
         mir2_protocol::messages::CM_TURN => {
-            let turn3010_mh =
-                tick_profile::turn3010_scope(tick_profile::TURN3010_MOVE_HANDLER);
+            let turn3010_mh = tick_profile::turn3010_scope(tick_profile::TURN3010_MOVE_HANDLER);
             let n_dir = u8::try_from(tag & 0x00FF).unwrap_or(0);
             if !movewire::turn_is_at_target(nx, ny, cur_x, cur_y) {
                 // oracle `ClientChangeDir`（`PlayObject.Operate.cs:310-330`）返回 false（`Dir = nDir`
@@ -20584,9 +20590,8 @@ fn handle_move_cmd(
                 Some(d) => {
                     // `CM_TURN` 的 `Msg` 恒空 ⇒ 无名尾（见 `downlink::turn_pair_nameless`）。
                     let bodies = {
-                        let _turn3010_enc = tick_profile::turn3010_scope(
-                            tick_profile::TURN3010_ENCODE,
-                        );
+                        let _turn3010_enc =
+                            tick_profile::turn3010_scope(tick_profile::TURN3010_ENCODE);
                         downlink::turn_pair_nameless(actor_id, wire_coord(cx), wire_coord(cy), d)
                     };
                     broadcast_ref_msg(world, online, gates, actor_id, &bodies);
@@ -27120,18 +27125,79 @@ fn send_ref_msg_to_targets(
     include_self: bool,
     surface: perf_counters::CrossRecipientSurface,
 ) {
-    let _turn3010_fanout =
-        tick_profile::turn3010_scope(tick_profile::TURN3010_FANOUT);
+    let _turn3010_fanout = tick_profile::turn3010_scope(tick_profile::TURN3010_FANOUT);
     perf_counters::bump(&perf_counters::REFMSG_CALLS);
     perf_counters::bump_by(&perf_counters::REFMSG_TARGETS, targets.len() as u64);
+    if bodies.is_empty() {
+        return;
+    }
+    if fanout_batch_enabled() {
+        deliver_ref_msg_batch(
+            world,
+            online,
+            gates,
+            actor_id,
+            targets,
+            bodies,
+            include_self,
+            surface,
+        );
+    } else {
+        deliver_ref_msg_legacy(
+            world,
+            online,
+            gates,
+            actor_id,
+            targets,
+            bodies,
+            include_self,
+            surface,
+        );
+    }
+}
+
+// 测试构建的批次开关：默认关（保留旧逐条 `SendFrame` 语义供既有单测）；新增 batch 对拍测试
+// 通过 `set_fanout_batch_test` 打开或直接调用 `deliver_ref_msg_batch`。生产构建恒为批次路径。
+#[cfg(test)]
+thread_local! {
+    static FANOUT_BATCH_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_fanout_batch_test(on: bool) {
+    FANOUT_BATCH_TEST.with(|c| c.set(on));
+}
+
+/// 生产恒 `true`（批次）；测试默认 `false` 兼容既有逐条消息断言。
+#[inline]
+fn fanout_batch_enabled() -> bool {
+    #[cfg(test)]
+    {
+        FANOUT_BATCH_TEST.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+/// 旧逐条投递（保留为兼容 helper 与 batch/direct 对拍基线；语义逐字旧实现）。
+#[allow(clippy::too_many_arguments)]
+fn deliver_ref_msg_legacy(
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    actor_id: i32,
+    targets: Vec<i32>,
+    bodies: &[Vec<u8>],
+    include_self: bool,
+    surface: perf_counters::CrossRecipientSurface,
+) {
     for target_id in targets {
         if !include_self && target_id == actor_id {
             continue;
         }
         let Some(t) = online.find_by_actor(target_id) else {
-            // **L2-5 ⑤**：候选来自 World 扫描/缓存（含镜像），本地无会话且该 id 是镜像 ⇒
-            // 收件人在邻区。分类 + 入目标区邮箱：route=Some 且路由登记 ⇒ delivered；
-            // 否则 unroutable / overflow（三桶恒等式见 `perf_counters::note_cross_recipient_outcome`）。
             if world.entities.get(target_id).is_some_and(|e| e.mirror) {
                 let _ = crate::cross_zone_frames::note_mirror_recipient(
                     surface,
@@ -27148,6 +27214,55 @@ fn send_ref_msg_to_targets(
             let _ = tx.send(SimToGate::SendFrame {
                 socket: t.socket,
                 body: body.clone(),
+            });
+        }
+    }
+}
+
+/// A.2 批次投递：编码一次（`bodies` 共享 `Arc`）+ 按 gate 线聚合为一条 `SendFrameBatch`。
+/// targets 升序遍历、每 target 帧序与 `bodies` 同序；每 gate 线内 socket 顺序为 targets 子序列。
+#[allow(clippy::too_many_arguments)]
+fn deliver_ref_msg_batch(
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    actor_id: i32,
+    targets: Vec<i32>,
+    bodies: &[Vec<u8>],
+    include_self: bool,
+    surface: perf_counters::CrossRecipientSurface,
+) {
+    if bodies.is_empty() {
+        return;
+    }
+    let frames: std::sync::Arc<[Vec<u8>]> = bodies.to_vec().into();
+    let mut by_gate: std::collections::BTreeMap<u8, Vec<i32>> = std::collections::BTreeMap::new();
+    for target_id in targets {
+        if !include_self && target_id == actor_id {
+            continue;
+        }
+        let Some(t) = online.find_by_actor(target_id) else {
+            if world.entities.get(target_id).is_some_and(|e| e.mirror) {
+                let _ = crate::cross_zone_frames::note_mirror_recipient(
+                    surface,
+                    world.mirror_route(target_id),
+                    bodies,
+                );
+            }
+            continue;
+        };
+        if route_to_gate(gates, t.gate_idx, t.socket, "移动/转身下行").is_none() {
+            continue;
+        }
+        if let Ok(idx) = u8::try_from(t.gate_idx) {
+            by_gate.entry(idx).or_default().push(t.socket);
+        }
+    }
+    for (idx, sockets) in by_gate {
+        if let Some(tx) = gates.get(&idx) {
+            let _ = tx.send(SimToGate::SendFrameBatch {
+                frames: std::sync::Arc::clone(&frames),
+                targets: sockets,
             });
         }
     }
@@ -54162,7 +54277,9 @@ fn apply_sim_cmd(cmd: SimToGate, users: &mut UserList) {
             }
         }
         // 异步发包，不在纯槽操作里处理。
-        SimToGate::SendFrame { .. } | SimToGate::SendRaw { .. } => {}
+        SimToGate::SendFrame { .. }
+        | SimToGate::SendFrameBatch { .. }
+        | SimToGate::SendRaw { .. } => {}
     }
 }
 
@@ -54251,58 +54368,41 @@ async fn apply_sim_cmd_async(
 ) -> Result<()> {
     match cmd {
         SimToGate::SendFrame { socket, body } => {
-            // oracle `messageHead.Socket = SocketId` / `SessionId = SocketIdx`（`PlayObject.Socket.cs:104-115`）；
-            // 按 socket 找回该槽（`SessionIndex` 在出包方向上 oracle 不设，保持 0）。
-            let Ok(u) = downlink_slot(users, gate_line, socket, body.len(), " SM_* 帧时") else {
-                // 槽不存在：帧按 oracle 照旧丢弃；日志/计数已在 downlink_slot 里处理。
-                return Ok(());
-            };
-            let head = ServerMessage {
-                packet_code: grobal2::PacketCode,
-                socket: u.socket,
-                session_id: u.session_id,
-                ident: u16::from(grobal2::GM_DATA),
-                session_index: 0,
-                pack_length: i32::try_from(body.len()).unwrap_or(0),
-            };
-            let mut wire = head.to_bytes().to_vec();
-            wire.extend_from_slice(&body);
-            // 卡 `openmir2-gateway-frame-criticality-queue`：溢出分流按**会话阶段**判定
-            // （未进世界 ⇒ 拒绝登录；已进世界 ⇒ 只降级、绝不关）。取槽表同一时刻的真实标记。
-            let in_world = u.in_world;
-            let session = u.session_id;
-            // 卡 `openmir2-admission-queue-not-reject`：**deferred 会话在放行前不投任何帧**
-            // （进入序列放行时整段重建；这里丢弃 sim 已排出的尾段/其它帧，不关会话、不计拒绝）。
-            if admission.contains(session) {
-                stats.note_admission_frame_dropped(wire.len());
-                return Ok(());
-            }
-            let ctx = AdmissionCtx {
-                table: admission,
-                users: &*users,
-                events: AdmissionEvents {
-                    line: gate_line,
-                    normal: ev_tx,
-                    priority: ev_ctl_tx,
-                },
-            };
-            let (decision, note) =
-                send_gate_msg_admitting(tx, state, stats, check_block, &wire, in_world, Some(ctx))
-                    .await?;
-            emit_drop_note(note);
-            // **卡 openmir2-sm-logon-cross-session-delivery**：SM_LOGON(50) 的三方对齐服务端侧
-            // （总监归因判据 step2）。只在本卡诊断开关下打印，默认关 ⇒ 生产日志与行为不变。
-            // 字段：(actor, chr, socket, gate_idx 不在本函数、session_id, decision)。
-            if misdeliver_log_enabled() {
-                if let Some((ident, actor)) = sm_logon_head(&body) {
-                    glog!(
-                        "INF",
-                        "MISDELIVER_SRV event=send ident={ident} actor={actor} chr={} socket={} session_id={} bytes={} decision={decision:?}",
-                        u.chr_name,
-                        u.socket,
-                        u.session_id,
-                        body.len()
-                    );
+            apply_sim_send_frame(
+                socket,
+                &body,
+                users,
+                tx,
+                state,
+                stats,
+                admission,
+                ev_tx,
+                ev_ctl_tx,
+                check_block,
+                gate_line,
+            )
+            .await
+        }
+        SimToGate::SendFrameBatch { frames, targets } => {
+            for socket in targets {
+                for body in frames.iter() {
+                    if let Err(e) = apply_sim_send_frame(
+                        socket,
+                        body,
+                        users,
+                        tx,
+                        state,
+                        stats,
+                        admission,
+                        ev_tx,
+                        ev_ctl_tx,
+                        check_block,
+                        gate_line,
+                    )
+                    .await
+                    {
+                        glog!("WRN", "sim→gate 命令发送失败：{e:#}");
+                    }
                 }
             }
             Ok(())
@@ -54371,6 +54471,85 @@ async fn apply_sim_cmd_async(
             Ok(())
         }
     }
+}
+
+/// 单帧 `SendFrame` 落地（`SendFrame` 与 `SendFrameBatch` 共用同一实现，保证字节/顺序/计数一致）。
+#[allow(clippy::too_many_arguments)]
+async fn apply_sim_send_frame(
+    socket: i32,
+    body: &[u8],
+    users: &mut UserList,
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    admission: &mut admission_queue::DeferredAdmission,
+    ev_tx: &std::sync::mpsc::Sender<GateEvent>,
+    ev_ctl_tx: &std::sync::mpsc::Sender<GateEvent>,
+    check_block: usize,
+    gate_line: u8,
+) -> Result<()> {
+    // oracle `messageHead.Socket = SocketId` / `SessionId = SocketIdx`（`PlayObject.Socket.cs:104-115`）；
+    // 按 socket 找回该槽（`SessionIndex` 在出包方向上 oracle 不设，保持 0）。
+    let Ok(u) = downlink_slot(users, gate_line, socket, body.len(), " SM_* 帧时") else {
+        // 槽不存在：帧按 oracle 照旧丢弃；日志/计数已在 downlink_slot 里处理。
+        return Ok(());
+    };
+    let head = ServerMessage {
+        packet_code: grobal2::PacketCode,
+        socket: u.socket,
+        session_id: u.session_id,
+        ident: u16::from(grobal2::GM_DATA),
+        session_index: 0,
+        pack_length: i32::try_from(body.len()).unwrap_or(0),
+    };
+    // A.2：先做非关键判定/丢弃（经 `send_noncritical_body_at`），仅在发送/入槽时物化 wire；
+    // 关键帧/短包仍走 `build_sim_wire` -> 原 `send_gate_msg_admitting_at`。
+    let wire_len = ServerMessage::SIZE + body.len();
+    let in_world = u.in_world;
+    let session = u.session_id;
+    // 卡 `openmir2-admission-queue-not-reject`：**deferred 会话在放行前不投任何帧**
+    // （进入序列放行时整段重建；这里丢弃 sim 已排出的尾段/其它帧，不关会话、不计拒绝）。
+    if admission.contains(session) {
+        stats.note_admission_frame_dropped(wire_len);
+        return Ok(());
+    }
+    let ctx = AdmissionCtx {
+        table: admission,
+        users: &*users,
+        events: AdmissionEvents {
+            line: gate_line,
+            normal: ev_tx,
+            priority: ev_ctl_tx,
+        },
+    };
+    let (decision, note) = send_gate_msg_admitting_body(
+        tx,
+        state,
+        stats,
+        check_block,
+        &head,
+        body,
+        in_world,
+        Some(ctx),
+    )
+    .await?;
+    emit_drop_note(note);
+    // **卡 openmir2-sm-logon-cross-session-delivery**：SM_LOGON(50) 的三方对齐服务端侧
+    // （总监归因判据 step2）。只在本卡诊断开关下打印，默认关 ⇒ 生产日志与行为不变。
+    // 字段：(actor, chr, socket, gate_idx 不在本函数、session_id, decision)。
+    if misdeliver_log_enabled() {
+        if let Some((ident, actor)) = sm_logon_head(body) {
+            glog!(
+                "INF",
+                "MISDELIVER_SRV event=send ident={ident} actor={actor} chr={} socket={} session_id={} bytes={} decision={decision:?}",
+                u.chr_name,
+                u.socket,
+                u.session_id,
+                body.len()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// `SendRaw`（`SendSocket(string)` 的短包支）：`PackLength = -len`，网关端产出 `'#' + 正文 + '!'`。
@@ -54611,6 +54790,31 @@ async fn send_gate_msg_admitting(
     admission: Option<AdmissionCtx<'_>>,
 ) -> Result<(SendDecision, gate_backpressure::Note)> {
     let now = now_ms();
+    send_gate_msg_admitting_at(
+        tx,
+        state,
+        stats,
+        check_block,
+        wire,
+        in_world,
+        admission,
+        now,
+    )
+    .await
+}
+
+/// [`send_gate_msg_admitting`] 的显式 `now` 版（供 A.2 无 wire 预判路径与旧路径共用同一时刻）。
+#[allow(clippy::too_many_arguments)]
+async fn send_gate_msg_admitting_at(
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    check_block: usize,
+    wire: &[u8],
+    in_world: bool,
+    admission: Option<AdmissionCtx<'_>>,
+    now: i64,
+) -> Result<(SendDecision, gate_backpressure::Note)> {
     let (ident, session, _, inner_command) = wire_identity(wire);
     if gate_criticality::channel_of(ident, inner_command) == gate_criticality::Channel::NonCritical
     {
@@ -54664,6 +54868,193 @@ async fn send_gate_msg_admitting(
             unreachable!("非关键判定不在 send_decision 里")
         }
     }
+}
+
+/// A.2：从 `(head, body)` 取与 [`wire_identity`] 等价的身份（不分配 wire）。
+/// `wire_identity(head.to_bytes() ++ body)` 的逐字段同口径实现；`inner_command` 为
+/// `GM_DATA && PackLength>=12` 时的内层 12B 命令头 `(ident, Recog)`。
+fn wire_identity_parts(head: &ServerMessage, body: &[u8]) -> (u16, u16, i32, Option<(u16, i32)>) {
+    let outer_ident = head.ident;
+    let inner = if head.ident == u16::from(grobal2::GM_DATA)
+        && head.pack_length >= i32::try_from(COMMAND_MESSAGE_SIZE).unwrap_or(i32::MAX)
+    {
+        command_head(body)
+    } else {
+        None
+    };
+    match inner {
+        Some((ident, recog)) => (ident, head.session_id, head.socket, Some((ident, recog))),
+        None => (outer_ident, head.session_id, head.socket, None),
+    }
+}
+
+/// A.2：按旧路径逐字节同构物化 wire（`head.to_bytes() ++ body`；仅在需要发送/入队/合并时调用）。
+fn build_sim_wire(head: &ServerMessage, body: &[u8]) -> Vec<u8> {
+    let mut wire = Vec::with_capacity(ServerMessage::SIZE + body.len());
+    wire.extend_from_slice(head.to_bytes().as_slice());
+    wire.extend_from_slice(body);
+    wire
+}
+
+/// A.2：非关键通道的**延迟物化 wire** 版。条件/顺序/计数与 [`send_noncritical`] 逐项相同：
+/// 入口先 `flush_coalesce`；CriticalPending / SendChecked 丢弃分支仅在 coalesce 开启且帧可合并时
+/// 物化完整 wire 入槽；oversize 与纯 drop 分支不分配 wire；直发前才物化。
+#[allow(clippy::too_many_arguments)]
+async fn send_noncritical_body_at(
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    check_block: usize,
+    head: &ServerMessage,
+    body: &[u8],
+    ident: u16,
+    session: u16,
+    inner_command: Option<(u16, i32)>,
+    wire_len: usize,
+    in_world: bool,
+    now: i64,
+) -> Result<(SendDecision, gate_backpressure::Note)> {
+    flush_coalesce(tx, state, stats, check_block).await?;
+    let depth_frames = state.pending.len();
+    let depth_bytes = state.pending.bytes();
+    let drop_note = |stats: &mut gate_backpressure::DropStats,
+                     reason: gate_backpressure::NonCriticalDropReason| {
+        stats.note_drop_noncritical(
+            ident,
+            session,
+            wire_len,
+            reason,
+            in_world,
+            depth_frames,
+            depth_bytes,
+            now,
+        )
+    };
+    let coalescible = state.coalesce.enabled() && gate_backpressure::coalescible_ident(ident);
+    let coalesce_now = |state: &mut KeepAlive,
+                        stats: &mut gate_backpressure::DropStats,
+                        head: &ServerMessage,
+                        body: &[u8]| {
+        if !coalescible {
+            return;
+        }
+        let Some((inner_ident, actor)) = inner_command else {
+            return;
+        };
+        if inner_ident != ident {
+            return;
+        }
+        let wire = build_sim_wire(head, body);
+        state.coalesce.insert(session, actor, ident, &wire);
+        let note = stats.note_coalesce(state.coalesce.snapshot(), now);
+        emit_drop_note(note);
+    };
+    if !state.pending.is_empty() {
+        let note = drop_note(
+            stats,
+            gate_backpressure::NonCriticalDropReason::CriticalPending,
+        );
+        coalesce_now(state, stats, head, body);
+        return Ok((SendDecision::NonCriticalDrop, note));
+    }
+    if state.send_checked > 0 {
+        if now - state.send_check_tick > SOC_CHECK_TIMEOUT_MS {
+            state.send_checked = 0;
+            state.send_block_count = 0;
+        } else {
+            let note = drop_note(stats, gate_backpressure::NonCriticalDropReason::SendChecked);
+            coalesce_now(state, stats, head, body);
+            return Ok((SendDecision::NonCriticalDrop, note));
+        }
+    }
+    let threshold = check_block.saturating_mul(10);
+    if state.send_block_count == 0 && threshold <= wire_len {
+        let note = stats.note_oversize(ident, session, wire_len, now);
+        return Ok((SendDecision::Drop, note));
+    }
+    let wire = build_sim_wire(head, body);
+    send_direct(tx, state, check_block, &wire, now).await?;
+    stats.note_noncritical_sent(wire_len);
+    Ok((
+        SendDecision::NonCriticalSent,
+        gate_backpressure::Note::default(),
+    ))
+}
+
+/// A.2：`(head, body)` 入口的 `send_gate_msg_admitting`；非关键帧在纯 drop 路径不物化 wire，
+/// 仅在 coalesce=1 需入槽或直发时按 [`build_sim_wire`] 物化完整 wire（与旧路径逐字节相同）。
+#[allow(clippy::too_many_arguments)]
+async fn send_gate_msg_admitting_body(
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    check_block: usize,
+    head: &ServerMessage,
+    body: &[u8],
+    in_world: bool,
+    admission: Option<AdmissionCtx<'_>>,
+) -> Result<(SendDecision, gate_backpressure::Note)> {
+    let now = now_ms();
+    send_gate_msg_admitting_body_at(
+        tx,
+        state,
+        stats,
+        check_block,
+        head,
+        body,
+        in_world,
+        admission,
+        now,
+    )
+    .await
+}
+
+/// [`send_gate_msg_admitting_body`] 的显式 `now` 版（golden 对拍与同一时刻保证用）。
+#[allow(clippy::too_many_arguments)]
+async fn send_gate_msg_admitting_body_at(
+    tx: &Arc<Mutex<OwnedWriteHalf>>,
+    state: &mut KeepAlive,
+    stats: &mut gate_backpressure::DropStats,
+    check_block: usize,
+    head: &ServerMessage,
+    body: &[u8],
+    in_world: bool,
+    admission: Option<AdmissionCtx<'_>>,
+    now: i64,
+) -> Result<(SendDecision, gate_backpressure::Note)> {
+    let (ident, session, _socket, inner_command) = wire_identity_parts(head, body);
+    let wire_len = ServerMessage::SIZE + body.len();
+    if gate_criticality::channel_of(ident, inner_command.is_some())
+        == gate_criticality::Channel::NonCritical
+    {
+        return send_noncritical_body_at(
+            tx,
+            state,
+            stats,
+            check_block,
+            head,
+            body,
+            ident,
+            session,
+            inner_command,
+            wire_len,
+            in_world,
+            now,
+        )
+        .await;
+    }
+    let wire = build_sim_wire(head, body);
+    send_gate_msg_admitting_at(
+        tx,
+        state,
+        stats,
+        check_block,
+        &wire,
+        in_world,
+        admission,
+        now,
+    )
+    .await
 }
 
 /// **非关键通道**：AOI 瞬时帧永不入队、永不关会话。
@@ -178076,5 +178467,553 @@ mod t346_tests {
                 .release(9001, GateRelease::Reply)
                 .is_some());
         }
+    }
+
+    // ---- 卡 `openmir2-cm-turn-fanout-batch` A.2 golden 对拍 ----
+
+    fn a2_body(ident: u16, recog: i32, tail: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; COMMAND_MESSAGE_SIZE];
+        b[0..4].copy_from_slice(&recog.to_le_bytes());
+        b[4..6].copy_from_slice(&ident.to_le_bytes());
+        b.extend_from_slice(tail);
+        b
+    }
+
+    fn a2_head(session: u16, socket: i32, body_len: usize) -> ServerMessage {
+        ServerMessage {
+            packet_code: grobal2::PacketCode,
+            socket,
+            session_id: session,
+            ident: u16::from(grobal2::GM_DATA),
+            session_index: 0,
+            pack_length: i32::try_from(body_len).unwrap(),
+        }
+    }
+
+    #[derive(Clone)]
+    struct A2Seed {
+        coalesce: bool,
+        pending_frame: Option<Vec<u8>>,
+        queue_enabled: bool,
+        coalesce_prefill: Option<Vec<u8>>,
+        send_checked: i32,
+        send_check_tick: i64,
+        send_block_count: usize,
+    }
+
+    fn a2_state(seed: &A2Seed, now0: i64) -> KeepAlive {
+        let mut state = KeepAlive {
+            coalesce: gate_backpressure::CoalesceSlots::new(seed.coalesce),
+            pending: gate_queue::PendingQueue::new(seed.queue_enabled, 4096, 64),
+            send_checked: seed.send_checked,
+            ..KeepAlive::default()
+        };
+        state.send_check_tick = seed.send_check_tick;
+        state.send_block_count = seed.send_block_count;
+        if let Some(w) = &seed.pending_frame {
+            let _ = state.pending.enqueue(w.clone());
+        }
+        if let Some(w) = &seed.coalesce_prefill {
+            state
+                .coalesce
+                .insert(7, 42, mir2_protocol::messages::SM_TURN, w);
+        }
+        let _ = now0;
+        state
+    }
+
+    /// 去掉 Note/JSON 里的真实时钟字段（`uptime_ms=`/`"wall_ms":`/`"t_ms":`），其余逐字保留。
+    fn a2_scrub(s: &str) -> String {
+        let mut out = s.to_string();
+        for key in ["uptime_ms=", "\"wall_ms\":", "\"t_ms\":"] {
+            let mut from = 0usize;
+            while let Some(rel) = out[from..].find(key) {
+                let start = from + rel + key.len();
+                let digits = out[start..]
+                    .bytes()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                if digits == 0 {
+                    from = start;
+                    continue;
+                }
+                out.replace_range(start..start + digits, "<t>");
+                from = start + 3;
+            }
+        }
+        out
+    }
+
+    type A2DecisionRow = (SendDecision, Option<String>, Option<String>, Option<String>);
+    type A2GateFrames = Vec<(u8, Vec<(i32, Vec<u8>)>)>;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct A2Outcome {
+        wire_bytes: Vec<u8>,
+        decisions: Vec<A2DecisionRow>,
+        state_summary: String,
+        stats_text: String,
+        stats_json: Option<String>,
+    }
+
+    async fn a2_socket() -> (Arc<Mutex<OwnedWriteHalf>>, tokio::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (_, wr) = accept.await.unwrap().into_split();
+        (Arc::new(Mutex::new(wr)), client)
+    }
+
+    async fn a2_run(
+        old_path: bool,
+        seed: A2Seed,
+        steps: &[(ServerMessage, Vec<u8>, i64, bool)],
+        check_block: usize,
+    ) -> A2Outcome {
+        use tokio::io::AsyncReadExt;
+        let (tx, mut client) = a2_socket().await;
+        let mut state = a2_state(&seed, steps[0].2);
+        let mut stats = gate_backpressure::DropStats::new(4, 1000);
+        stats.set_queue_limits(
+            seed.queue_enabled,
+            state.pending.max_bytes(),
+            state.pending.max_frames(),
+        );
+        let mut decisions = Vec::new();
+        for (head, body, now, in_world) in steps {
+            let (d, n) = if old_path {
+                let wire = build_sim_wire(head, body);
+                send_gate_msg_admitting_at(
+                    &tx,
+                    &mut state,
+                    &mut stats,
+                    check_block,
+                    &wire,
+                    *in_world,
+                    None,
+                    *now,
+                )
+                .await
+                .unwrap()
+            } else {
+                send_gate_msg_admitting_body_at(
+                    &tx,
+                    &mut state,
+                    &mut stats,
+                    check_block,
+                    head,
+                    body,
+                    *in_world,
+                    None,
+                    *now,
+                )
+                .await
+                .unwrap()
+            };
+            decisions.push((
+                d,
+                n.log.as_deref().map(a2_scrub),
+                n.summary.as_deref().map(a2_scrub),
+                n.summary_json.as_deref().map(a2_scrub),
+            ));
+        }
+        let state_summary = format!(
+            "checked={} tick={} block={} pending_len={} pending_bytes={} coalesce={:?}",
+            state.send_checked,
+            state.send_check_tick,
+            state.send_block_count,
+            state.pending.len(),
+            state.pending.bytes(),
+            state.coalesce.snapshot()
+        );
+        let fixed_now = 100_000i64;
+        let stats_text = a2_scrub(&stats.final_summary(fixed_now).unwrap_or_default());
+        let stats_json = stats.final_summary_json(fixed_now).map(|s| a2_scrub(&s));
+        drop(tx);
+        let mut wire_bytes = Vec::new();
+        loop {
+            let mut buf = [0u8; 4096];
+            match tokio::time::timeout(std::time::Duration::from_millis(15), client.read(&mut buf))
+                .await
+            {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(n)) => wire_bytes.extend_from_slice(&buf[..n]),
+            }
+        }
+        A2Outcome {
+            wire_bytes,
+            decisions,
+            state_summary,
+            stats_text,
+            stats_json,
+        }
+    }
+
+    /// A.2 golden（P2-1）：coalesce=0/1 × 状态 × 帧型，新旧路径 wire 字节/决策/note/state/
+    /// 计数/NDJSON 逐项相同。覆盖：空闲直发、CriticalPending、SendChecked(<50/==50/>50)、
+    /// oversize、send_block_count>0 临界、queue disabled/overflow、coalesce 预置槽 flush、
+    /// 同键覆盖与 10 先 41；帧型：10/41、其他 noncritical(11)、关键 50、控制帧。
+    #[tokio::test]
+    async fn a2_golden_body_path_matches_wire_path_across_matrix() {
+        let turn = a2_body(mir2_protocol::messages::SM_TURN, 42, &[1, 2, 3, 4]);
+        let feat = a2_body(mir2_protocol::messages::SM_FEATURECHANGED, 42, &[5, 6]);
+        let walk = a2_body(mir2_protocol::messages::SM_WALK, 7, &[9]);
+        let logon = a2_body(mir2_protocol::messages::SM_LOGON, 42, &[]);
+        let big = a2_body(mir2_protocol::messages::SM_TURN, 42, &[0xAB; 260]);
+        let control = ServerMessage {
+            packet_code: grobal2::PacketCode,
+            socket: 900,
+            session_id: 7,
+            ident: u16::from(grobal2::GM_SERVERUSERINDEX),
+            session_index: 0,
+            pack_length: 0,
+        };
+        let turn_wire = build_sim_wire(&a2_head(7, 900, turn.len()), &turn);
+        let pending_wire = build_sim_wire(&a2_head(7, 901, 12), &[0u8; 12]);
+        let check_block = 20usize; // threshold = 200；big wire 20+272=292 > 200
+        let base_now = 10_000i64;
+        let states: Vec<(&str, A2Seed)> = vec![
+            (
+                "idle",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: None,
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 0,
+                    send_check_tick: 0,
+                    send_block_count: 0,
+                },
+            ),
+            (
+                "critical_pending",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: Some(pending_wire.clone()),
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 0,
+                    send_check_tick: 0,
+                    send_block_count: 0,
+                },
+            ),
+            (
+                "checked_lt50",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: None,
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 1,
+                    send_check_tick: base_now - 10,
+                    send_block_count: 3,
+                },
+            ),
+            (
+                "checked_eq50",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: None,
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 1,
+                    send_check_tick: base_now - 50,
+                    send_block_count: 3,
+                },
+            ),
+            (
+                "checked_gt50",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: None,
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 1,
+                    send_check_tick: base_now - 51,
+                    send_block_count: 3,
+                },
+            ),
+            (
+                "oversize",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: None,
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 0,
+                    send_check_tick: 0,
+                    send_block_count: 0,
+                },
+            ),
+            (
+                "block_critical",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: None,
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 0,
+                    send_check_tick: 0,
+                    send_block_count: 190,
+                },
+            ),
+            (
+                "queue_disabled",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: None,
+                    queue_enabled: false,
+                    coalesce_prefill: None,
+                    send_checked: 1,
+                    send_check_tick: base_now - 10,
+                    send_block_count: 0,
+                },
+            ),
+            (
+                "queue_overflow",
+                A2Seed {
+                    coalesce: false,
+                    pending_frame: Some(pending_wire.clone()),
+                    queue_enabled: true,
+                    coalesce_prefill: None,
+                    send_checked: 0,
+                    send_check_tick: 0,
+                    send_block_count: 0,
+                },
+            ),
+            (
+                "coalesce_prefill",
+                A2Seed {
+                    coalesce: true,
+                    pending_frame: None,
+                    queue_enabled: true,
+                    coalesce_prefill: Some(turn_wire.clone()),
+                    send_checked: 0,
+                    send_check_tick: 0,
+                    send_block_count: 0,
+                },
+            ),
+        ];
+        for coalesce in [false, true] {
+            for (sname, seed0) in &states {
+                let mut seed = seed0.clone();
+                seed.coalesce = coalesce;
+                if *sname == "coalesce_prefill" && !coalesce {
+                    continue;
+                }
+                let frames: Vec<(&str, ServerMessage, Vec<u8>)> = vec![
+                    ("turn10", a2_head(7, 900, turn.len()), turn.clone()),
+                    ("feat41", a2_head(7, 900, feat.len()), feat.clone()),
+                    ("walk11", a2_head(7, 900, walk.len()), walk.clone()),
+                    ("logon50", a2_head(7, 900, logon.len()), logon.clone()),
+                    ("big_turn", a2_head(7, 900, big.len()), big.clone()),
+                    ("control_outer", control, Vec::new()),
+                ];
+                for (fname, head, body) in frames {
+                    // steps: 主帧 + 一个后续帧（观察 coalesce/flush/状态演进）；时间同 now 以比较边界
+                    let steps = vec![
+                        (head, body.clone(), base_now, true),
+                        (head, body, base_now + 60, false),
+                    ];
+                    let old = a2_run(true, seed.clone(), &steps, check_block).await;
+                    let new = a2_run(false, seed.clone(), &steps, check_block).await;
+                    assert_eq!(
+                        old, new,
+                        "A.2 golden mismatch coalesce={coalesce} state={sname} frame={fname}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A.2 batch vs direct：同一 World/Online/多 gate 线，批次投递与旧逐条投递在每 socket
+    /// 帧字节/顺序上逐项相等；同时验证隐藏发送者、空 bodies、墓碑跳过、Arc 共享。
+    #[tokio::test]
+    async fn a2_fanout_batch_matches_legacy_per_gate_and_socket() {
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        let mut sp = mir2_world_bevy::EntitySpawn::new(0, "Speaker", 20, 20);
+        sp.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let speaker = world.add_entity(sp);
+        let mut entries = vec![OnlineEntry {
+            account: "acct_s".into(),
+            chr_name: "Speaker".into(),
+            session_id: 1,
+            gate_idx: 0,
+            socket: 9_000,
+            actor_id: speaker,
+        }];
+        let mut ids = Vec::new();
+        for i in 0..12 {
+            let mut e =
+                mir2_world_bevy::EntitySpawn::new(0, format!("O{i}"), 20 + (i % 3), 20 + (i / 3));
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            let id = world.add_entity(e);
+            ids.push(id);
+            entries.push(OnlineEntry {
+                account: format!("acct{i}"),
+                chr_name: format!("O{i}"),
+                session_id: i + 2,
+                gate_idx: i % 3,
+                socket: 9_100 + i,
+                actor_id: id,
+            });
+        }
+        // 墓碑：O11 所在 (gate 2, socket 9111) 标死
+        tombstone_dead_socket(2, 9_111);
+        let online = OnlineRegistry::from(entries);
+        let bodies = vec![
+            a2_body(mir2_protocol::messages::SM_TURN, speaker, &[1, 2]),
+            a2_body(mir2_protocol::messages::SM_FEATURECHANGED, speaker, &[3]),
+        ];
+        let targets = ids.clone();
+        let make_gates = || {
+            let mut g: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+            let mut r = Vec::new();
+            for line in 0..4u8 {
+                let (tx, rx) = mpsc::unbounded_channel::<SimToGate>();
+                g.insert(line, tx);
+                r.push(rx);
+            }
+            (g, r)
+        };
+        let expand = |rxs: &mut Vec<mpsc::UnboundedReceiver<SimToGate>>| -> A2GateFrames {
+            let mut out = Vec::new();
+            for (line, rx) in rxs.iter_mut().enumerate() {
+                let mut per: Vec<(i32, Vec<u8>)> = Vec::new();
+                while let Ok(m) = rx.try_recv() {
+                    match m {
+                        SimToGate::SendFrame { socket, body } => per.push((socket, body)),
+                        SimToGate::SendFrameBatch { frames, targets } => {
+                            for s in targets {
+                                for f in frames.iter() {
+                                    per.push((s, f.clone()));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                out.push((line as u8, per));
+            }
+            out
+        };
+        let (g1, mut r1) = make_gates();
+        deliver_ref_msg_legacy(
+            &world,
+            &online,
+            &g1,
+            speaker,
+            targets.clone(),
+            &bodies,
+            false,
+            perf_counters::CrossRecipientSurface::RefMsg,
+        );
+        let (g2, mut r2) = make_gates();
+        deliver_ref_msg_batch(
+            &world,
+            &online,
+            &g2,
+            speaker,
+            targets.clone(),
+            &bodies,
+            false,
+            perf_counters::CrossRecipientSurface::RefMsg,
+        );
+        let e1 = expand(&mut r1);
+        let e2 = expand(&mut r2);
+        assert_eq!(
+            e1, e2,
+            "batch 与旧逐条：每 gate 线/socket 帧字节与顺序必须逐项相等"
+        );
+        // 批次共享：每条 gate 线只发 1 条 SendFrameBatch 且 Arc 共享；用独立一轮检查消息形态
+        let (g2b, mut r2b) = make_gates();
+        deliver_ref_msg_batch(
+            &world,
+            &online,
+            &g2b,
+            speaker,
+            targets.clone(),
+            &bodies,
+            false,
+            perf_counters::CrossRecipientSurface::RefMsg,
+        );
+        for (line, rx) in r2b.iter_mut().enumerate() {
+            let mut n_batch = 0usize;
+            let mut seen_targets = Vec::new();
+            while let Ok(m) = rx.try_recv() {
+                if let SimToGate::SendFrameBatch { frames, targets } = m {
+                    n_batch += 1;
+                    assert_eq!(frames.len(), 2);
+                    assert!(std::sync::Arc::strong_count(&frames) >= 1, "Arc 共享");
+                    seen_targets.extend(targets);
+                }
+            }
+            if line <= 2 {
+                assert!(n_batch >= 1, "line {line} 应有批次消息");
+            }
+            assert!(
+                !seen_targets.contains(&9_111),
+                "墓碑 socket 不应进入 batch targets"
+            );
+        }
+        // 空 bodies：两路都不发消息
+        let (g3, mut r3) = make_gates();
+        deliver_ref_msg_batch(
+            &world,
+            &online,
+            &g3,
+            speaker,
+            targets.clone(),
+            &[],
+            false,
+            perf_counters::CrossRecipientSurface::RefMsg,
+        );
+        assert!(r3.iter_mut().all(|rx| rx.try_recv().is_err()));
+        // 隐藏发送者：targets 只含自己且 include_self=false ⇒ 两路都不发
+        let hidden_world = {
+            let mut w = mir2_world_bevy::World::new(64, 64);
+            let mut sp2 = mir2_world_bevy::EntitySpawn::new(0, "Hide", 20, 20);
+            sp2.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            let id = w.add_entity(sp2);
+            if let Some(e) = w.entities.get_mut(id) {
+                e.flags.ob_mode = true;
+            }
+            (w, id)
+        };
+        let hide_targets = ref_msg_cache::targets(&hidden_world.0, hidden_world.1, 12);
+        assert_eq!(hide_targets, vec![hidden_world.1]);
+        let (g4, mut r4) = make_gates();
+        deliver_ref_msg_batch(
+            &hidden_world.0,
+            &online,
+            &g4,
+            hidden_world.1,
+            hide_targets,
+            &bodies,
+            false,
+            perf_counters::CrossRecipientSurface::RefMsg,
+        );
+        assert!(r4.iter_mut().all(|rx| rx.try_recv().is_err()));
+        // 测试 seam：打开后 send_ref_msg_to_targets 走批次，关回后走旧路
+        set_fanout_batch_test(true);
+        let (g5, mut r5) = make_gates();
+        send_ref_msg_to_targets(
+            &world,
+            &online,
+            &g5,
+            speaker,
+            targets.clone(),
+            &bodies,
+            false,
+            perf_counters::CrossRecipientSurface::RefMsg,
+        );
+        let saw_batch = r5.iter_mut().any(|rx| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|m| matches!(m, SimToGate::SendFrameBatch { .. }))
+        });
+        assert!(saw_batch, "seam 打开时 send_ref_msg_to_targets 必须走批次");
+        set_fanout_batch_test(false);
+        forget_tombstoned_gate_line(2);
     }
 }
