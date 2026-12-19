@@ -16,10 +16,15 @@
 //! 键比较口径 = `ConcurrentDictionary<string, short>(StringComparer.OrdinalIgnoreCase)`
 //! （`GameApp.cs:27`）⇒ **大小写不敏感**（地图名都是 ASCII，用 `eq_ignore_ascii_case` 等价）。
 //!
-//! 消费点（**不在本片**，登记）：`MapManager.cs:92` 在地图创建时
-//! `MiniMapList.TryGetValue(envirnoment.MapName, out minMap)` ⇒ `envirnoment.MinMap`；
-//! 下发帧 `CM_WANTMINIMAP(1033)` → `ClientGetMinMap()` → `SM_READMINIMAP_OK/FAIL`
-//! （R1 红名单，Rust 侧未实现）⇒ 本片只做「解析 + 注册表 + 宿主装载」。
+//! 消费点**已接线**（2026-12-20 注释核对；旧卡 `openmir2-minimap-consumer-wire` 已 closed）：
+//! - `Envirnoment.MinMap`（`MapManager.cs:92-95`）的等价还原：`bins/game-svr/src/inbound.rs`
+//!   `session_min_map` 按会话 `map_id` → `MapRegistry::name_of` → 本注册表 `get`（初值 0 见
+//!   `Envirnoment.cs:60`）；
+//! - 下发帧 `CM_WANTMINIMAP(1033)`（`PlayObject.Message.cs:969-971`）→ `ClientGetMinMap()`
+//!   （`PlayObject.Operate.cs:1204-1214`）→ `SM_READMINIMAP_OK/FAIL`：生产入口
+//!   `bins/game-svr/src/lib.rs` `handle_inbound_cmd`（`client_get_min_map`）。
+//!
+//! 宿主装载在 `bins/game-svr/src/contentload.rs::load_minimap_file`，结果进 `EnterConfig.minimap`。
 
 use mir2_shared::hutil32::{get_valid_str3, str_to_int};
 

@@ -13,9 +13,11 @@
 //! `Err` = 读失败 / 解析异常（MiniMap 解析不会失败；MakeItem 的重复组名 ⇒ 对应
 //! `Dictionary.Add` 抛异常，宿主按 WRN 登记）。
 //!
-//! 消费点（**不在本片**，登记）：MiniMap 下发帧 `CM_WANTMINIMAP` → `SM_READMINIMAP_OK/FAIL`
-//! 与 `Envirnoment.MinMap`；MakeItem → `CM_USERMAKEDRUGITEM` → `Merchant.ClientMakeDrugCheckNeedItem`
-//! （两条都在 R1 入站红名单，Rust 侧未实现）。
+//! 消费点**已接线**（2026-12-20 注释核对；旧卡 `openmir2-minimap-consumer-wire` closed，制药片 WB 已闭环）：
+//! - MiniMap：`lib.rs` `handle_inbound_cmd` 的 `CM_WANTMINIMAP` → `inbound::session_min_map`（会话
+//!   `map_id` → `MapName` → `MiniMapRegistry::get` = `Envirnoment.MinMap`）→ `SM_READMINIMAP_OK/FAIL`；
+//! - MakeItem：`lib.rs` `handle_shop_cmd_inner`（及区 k `make_drug_zone_local`）的
+//!   `CM_USERMAKEDRUGITEM` → `shop::make_drug_item` / `check_need_item`。
 
 use mir2_envir::paths::envir_file_path;
 use mir2_envir::{decode_text, MakeItemRegistry, MapLoader, MiniMapRegistry};
