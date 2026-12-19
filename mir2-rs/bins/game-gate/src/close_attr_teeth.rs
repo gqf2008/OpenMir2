@@ -50,6 +50,7 @@ fn link_ctx(ctx: &GateCtx) -> LinkCtx {
         srv_addr: "127.0.0.1".into(),
         srv_port: 0,
         period: Duration::from_millis(10),
+        max_item_speed: 6,
         timeout_ms: 60_000,
         gm_close_delay_ms: None,
     }

@@ -24,10 +24,17 @@
 //!   相位确定化的口径见其文档。
 //! - 其它 `PunishMethod`（TurnPack/DropPack/NullPack）在这三个分支里**什么也不做** ⇒ 本帧照常放行。
 //!
-//! **未接线（登记为余量）**：`SessionSpeedRule.ItemSpeed` 由下行 `SM_CHARSTATUSCHANGED`
-//! （`ClientSession.cs:966-972`）里的 `ItemSpeed`，`SpeedLimit` 由登录时的 `GateShare.PunishList`（`ClientSession.cs:1114-1118`）设置
-//! 本切片的会话循环尚不解析下行 `GM_DATA` 业务帧，故二者保持 oracle 初值
-//! （`0` / `false`）。两条都是本模块的**输入字段**，接线只需赋值，规则本身不变。
+//! **下行接线（2026-12-20 续卡）**：
+//! - `SessionSpeedRule.ItemSpeed` 由下行 `SM_CHARSTATUSCHANGED`（`ClientSession.cs:966-971`）写入：
+//!   `SvrObjectId == Recog` 时 `DefItemSpeed = Series`、`ItemSpeed = min(MaxItemSpeed, Series)`；
+//!   `SvrObjectId` 在 `SM_NEWMAP`/`SM_CHANGEMAP`/`SM_LOGON` 且当前为 0 时采集
+//!   （`ClientSession.cs:956-961`），`SM_RUSH` 同 `Recog` 时重置三条已建模计时（`:940-952`）。
+//! - `SessionSpeedRule.SpeedLimit`：oracle `GateShare.PunishList` 只有空 `Initialize`
+//!   （`GateShare.cs:60`）和登录处 `TryGetValue` + 命中支内赋值（`ClientSession.cs:1114-1117`）
+//!   ——**没有任何新增键写入点** ⇒ 字典恒空 ⇒ `TryGetValue` 恒假 ⇒ `SpeedLimit` 恒 false。
+//!   本仓保持初值 false（行为等价），不造新的惩罚名单。
+//! - `LastDirection`（初值 -1）：move/attack/spell 通过时更新（`ClientSession.cs:248/310/374`），
+//!   `CM_TURN` 读取它（`:458-479`；`on_turn`）。
 
 /// `TableDef.MaigicNameList`（`src/GameGate/TableDef.cs:151`，128 项，空串 = 该 Tag 无名字）。
 ///
@@ -258,6 +265,10 @@ pub struct SpeedRules {
     pub attack_interval_enabled: bool,
     /// `[Switch] SpellInterval`（`Config.IsSpellInterval`）。
     pub spell_interval_enabled: bool,
+    /// `[Switch] TurnInterval`（`Config.IsTurnInterval`；缺省/现网 true，`GateConfig.cs:258`）。
+    pub turn_interval_enabled: bool,
+    /// `[Integer] TurnInterval`（缺省/现网 350，`GateConfig.cs:270`）。
+    pub turn_interval: i64,
     /// `[Integer] MoveInterval`（缺省 570；现网 366）。
     pub move_interval: i64,
     /// `[Integer] AttackInterval`（缺省 900；现网 500）。
@@ -302,6 +313,8 @@ impl SpeedRules {
             move_interval_enabled: true,
             attack_interval_enabled: true,
             spell_interval_enabled: true,
+            turn_interval_enabled: true,
+            turn_interval: 350,
             move_interval: 570,
             attack_interval: 900,
             punish_move_interval: 150,
@@ -355,8 +368,15 @@ pub struct DelayMsgQueue {
     process_delay_tick: i32,
     /// `PeriodicTimer(10ms)` 的上一次触发时刻。
     timer_tick: i32,
-    /// `MsgList` 各条目的 `DelayTime`（`0` = 无延迟）。
-    delay_times: Vec<i32>,
+    /// `MsgList` 各条目：`(DelayTime, Cmd)`（`Cmd` = `SendDelayMsg` 的 `nIdx`，`PeekDelayMsg` 按它匹配）。
+    entries: Vec<DelayEntry>,
+}
+
+/// `MsgList` 的单个条目（本仓只建模 `DelayTime` 与 `Cmd`；`SendDelayMsg` 的缓冲区体不参与规则判定）。
+#[derive(Debug, Clone, Copy)]
+struct DelayEntry {
+    delay_time: i32,
+    cmd: u16,
 }
 
 impl DelayMsgQueue {
@@ -366,20 +386,41 @@ impl DelayMsgQueue {
         Self {
             process_delay_tick: now_ms,
             timer_tick: now_ms,
-            delay_times: Vec::new(),
+            entries: Vec::new(),
         }
     }
 
     /// `SendDelayMsg(..., delayTime)`（`ClientSession.cs:860-890`）：入队 `DelayTime = now + delayTime`。
+    ///
+    /// 生产唯一调用点是登录包（`SendDelayMsg(0, 0, 0, packet.Length, packet, 1)`，`Cmd=0`）；
+    /// `cmd=0` 形态直接走这里，兼容既有测试与登录入队。
     pub fn send_delay_msg(&mut self, now_ms: i32, delay_time: i64) {
+        self.send_delay_msg_for_cmd(now_ms, 0, delay_time);
+    }
+
+    /// `SendDelayMsg(magicId, nDir, nIdx, nLen, pMsg, delayTime)` 的 `Cmd = nIdx` 入队形态
+    /// （`ClientSession.cs:872-888`；`PeekDelayMsg` 按 `Cmd` 匹配，`ClientSession.cs:787-833`）。
+    pub fn send_delay_msg_for_cmd(&mut self, now_ms: i32, cmd: u16, delay_time: i64) {
         // C# `DelayTime = tick + delayTime`：int 加法回绕照抄。
-        self.delay_times.push(now_ms.wrapping_add(i32c(delay_time)));
+        self.entries.push(DelayEntry {
+            delay_time: now_ms.wrapping_add(i32c(delay_time)),
+            cmd,
+        });
     }
 
     /// `GetDelayMsgCount()`（`ClientSession.cs:823-826`）。
     #[must_use]
     pub fn count(&self) -> usize {
-        self.delay_times.len()
+        self.entries.len()
+    }
+
+    /// `PeekDelayMsg(nCmd)`（`ClientSession.cs:787-833`）：当前 `MsgList` 里是否有 `Cmd == nCmd`。
+    ///
+    /// 本片只实现 `CM_TURN` 路径需要的等值判定；oracle 对 `CM_HIT` 家族 / `CM_WALK`/`CM_RUN`
+    /// 的归属合并分支在本仓无对应调用点（`CM_BUTCH` 规则未建模，不在本片范围）。
+    #[must_use]
+    pub fn peek(&self, cmd: u16) -> bool {
+        self.entries.iter().any(|e| e.cmd == cmd)
     }
 
     /// 把 10ms 定时器推进到 `now_ms`，按 `ProcessDelayMsg` drain。
@@ -398,8 +439,8 @@ impl DelayMsgQueue {
 
     /// `GetDelayMessage`（`ClientSession.cs:836-846`）：保留 `DelayTime != 0 && now < DelayTime`。
     fn drain(&mut self, now_ms: i32) {
-        self.delay_times
-            .retain(|&delay_time| delay_time != 0 && now_ms.wrapping_sub(delay_time) < 0);
+        self.entries
+            .retain(|e| e.delay_time != 0 && now_ms.wrapping_sub(e.delay_time) < 0);
     }
 }
 
@@ -415,16 +456,20 @@ pub struct SpeedState {
     pub attack_tick: i32,
     /// `SessionSpeedRule.SpellTick`。
     pub spell_tick: i32,
-    /// `SessionSpeedRule.ItemSpeed`（下行 `SM_CHARSTATUSCHANGED` 设置；本切片恒为初值 0）。
+    /// `SessionSpeedRule.ItemSpeed`（下行 `SM_CHARSTATUSCHANGED` 写入：`min(MaxItemSpeed, Series)`）。
     pub item_speed: i64,
-    /// `SessionSpeedRule.SpeedLimit`（登录时命中 `PunishList` 才置 true；本切片恒为初值 false）。
+    /// `SessionSpeedRule.DefItemSpeed`（下行 `SM_CHARSTATUSCHANGED` 写入：原样 `Series`，供登记/对照）。
+    pub def_item_speed: i64,
+    /// `SessionSpeedRule.SpeedLimit`（oracle `GateShare.PunishList` 无写入点 ⇒ 恒 false，见模块文档）。
     pub speed_limit: bool,
+    /// `ClientSession.SvrObjectId`（初值 0；`SM_NEWMAP`/`SM_CHANGEMAP`/`SM_LOGON` 首帧采集 `Recog`）。
+    pub svr_object_id: i32,
     /// `ClientSession.LastDirection`（初值 -1，`ClientSession.cs:60`）。
     ///
-    /// 三条规则通过时都刷新它（oracle 供 `CM_TURN` 用）。本切片未实现 `CM_TURN`，故只写不读；
-    /// 保留字段是为了把「通过后刷新」的完整状态照搬，后续接 `CM_TURN` 不需改规则。
-    #[allow(dead_code)]
+    /// 三条规则通过时都刷新它（`ClientSession.cs:248/310/374`），`CM_TURN` 读取它（`:461`）。
     pub last_direction: i32,
+    /// `SessionSpeedRule.TurnTick`（初值=会话创建时刻；`CM_TURN` 通过时刷新）。
+    pub turn_tick: i32,
     /// `ClientSession.MsgList` + `TimedService.ProcessDelayMsg` 的等价模型
     /// （`GetDelayMsgCount()` 的唯一来源，`ClientSession.cs:823-826`）。
     ///
@@ -442,10 +487,87 @@ impl SpeedState {
             attack_tick: now_ms,
             spell_tick: now_ms,
             item_speed: 0,
+            def_item_speed: 0,
             speed_limit: false,
+            svr_object_id: 0,
             last_direction: -1,
+            turn_tick: now_ms,
             delays: DelayMsgQueue::new(now_ms),
         }
+    }
+
+    /// 下行 `GM_DATA` 的 `ProcessServerPacket` 分支（`ClientSession.cs:909-971`）。
+    ///
+    /// oracle 只在 `bufferLen >= 0` 且 `bufferLen > 8` 时把 body 前 12B 当 `CommandMessage`
+    /// （`message.Buffer` 明文头；`CommandMessage.Size=12`）并进 switch。这里等价：
+    /// - `pack_length <= 8`（含负长度小包分支）不处理；
+    /// - body 不足 12B（畸形帧）不解析（`CommandMessage::from_bytes` 返回 `None`）；
+    /// - `Ident` 分派：
+    ///   - `SM_RUSH`（`:940-952`）：`SvrObjectId == Recog` 时重置 `MoveTick/AttackTick/SpellTick`
+    ///     （oracle 还重置 `SitDownTick/ButchTick/DealTick`，本仓未建模这三条规则，留档）；
+    ///   - `SM_NEWMAP`/`SM_CHANGEMAP`/`SM_LOGON`（`:956-961`）：仅 `SvrObjectId == 0` 时采集 `Recog`；
+    ///   - `SM_CHARSTATUSCHANGED`（`:966-971`）：`SvrObjectId == Recog` 时
+    ///     `DefItemSpeed = Series`、`ItemSpeed = min(MaxItemSpeed, Series)`。
+    pub fn apply_server_command(
+        &mut self,
+        pack_length: i32,
+        body: &[u8],
+        max_item_speed: i64,
+        now_ms: i32,
+    ) {
+        if pack_length <= 8 {
+            return;
+        }
+        let Some(cmd) = mir2_protocol::frame::CommandMessage::from_bytes(body) else {
+            return;
+        };
+        match cmd.ident {
+            mir2_protocol::messages::SM_RUSH if self.svr_object_id == cmd.recog => {
+                self.move_tick = now_ms;
+                self.attack_tick = now_ms;
+                self.spell_tick = now_ms;
+            }
+            mir2_protocol::messages::SM_NEWMAP
+            | mir2_protocol::messages::SM_CHANGEMAP
+            | mir2_protocol::messages::SM_LOGON
+                if self.svr_object_id == 0 =>
+            {
+                self.svr_object_id = cmd.recog;
+            }
+            mir2_protocol::messages::SM_CHARSTATUSCHANGED if self.svr_object_id == cmd.recog => {
+                self.def_item_speed = i64::from(cmd.series);
+                self.item_speed = max_item_speed.min(i64::from(cmd.series));
+            }
+            _ => {}
+        }
+    }
+
+    /// `CM_TURN`（`ClientSession.cs:458-479`）。
+    ///
+    /// 逐行等价：
+    /// - 仅 `IsTurnInterval && OverSpeedPunishMethod != TurnPack` 才进主体；
+    /// - `LastDirection == Tag` ⇒ 什么都不做（不刷新 `TurnTick`）；
+    /// - 否则 `now - TurnTick >= TurnInterval` ⇒ `LastDirection = Tag; TurnTick = now;`；
+    /// - 超速且 `DelaySend` 只计算 `dwDelay`（oracle 未使用）并 `PeekDelayMsg(CM_TURN)`；
+    /// - **任何分支都返回 `Verdict::Forward`**（oracle 这个 case 没有 `return`/丢帧）。
+    #[must_use]
+    pub fn on_turn(&mut self, now_ms: i32, tag: u16, cfg: &SpeedRules) -> Verdict {
+        if !cfg.turn_interval_enabled || cfg.punish_method == PunishMethod::TurnPack {
+            return Verdict::Forward;
+        }
+        let direction = i32::from(tag);
+        if self.last_direction != direction {
+            self.delays.tick(now_ms);
+            if now_ms.wrapping_sub(self.turn_tick) >= i32c(cfg.turn_interval) {
+                self.last_direction = direction;
+                self.turn_tick = now_ms;
+            } else if cfg.punish_method == PunishMethod::DelaySend {
+                // oracle `:473-476`：`if (!PeekDelayMsg(CM_TURN)) { dwDelay = ...; }`——
+                // `dwDelay` 计算后从不使用，且这里不排队/不丢帧/不改计时（Bug 照搬，无状态变化）。
+                let _ = self.delays.peek(mir2_protocol::messages::CM_TURN);
+            }
+        }
+        Verdict::Forward
     }
 
     /// `CM_WALK`/`CM_RUN`（`ClientSession.cs:221-269`）。
@@ -1115,5 +1237,242 @@ mod tests {
         assert!(MAGIC_DELAY_ARRAY[1]);
         assert!(MAGIC_ATTACK_ARRAY[1], "火球术算攻击魔法");
         assert!(!MAGIC_ATTACK_ARRAY[3], "基本剑术不算攻击魔法");
+    }
+    // ---------------- 下行 GM_DATA / CM_TURN（2026-12-20 续卡） ----------------
+
+    /// 造一条 `GM_DATA` body 的 12B `CommandMessage` 明文头（`crates/protocol/src/frame.rs:50-104`）。
+    fn cmd_body(ident: u16, recog: i32, series: u16) -> Vec<u8> {
+        let mut cmd = vec![0u8; mir2_protocol::frame::CommandMessage::SIZE];
+        cmd[0..4].copy_from_slice(&recog.to_le_bytes());
+        cmd[4..6].copy_from_slice(&ident.to_le_bytes());
+        cmd[10..12].copy_from_slice(&series.to_le_bytes());
+        cmd
+    }
+
+    /// `SvrObjectId` 由 `SM_NEWMAP`/`SM_CHANGEMAP`/`SM_LOGON` 首次采集（`ClientSession.cs:956-961`），
+    /// 已非 0 后不再被覆盖。
+    #[test]
+    fn server_map_frames_capture_first_svr_object_id() {
+        use mir2_protocol::messages as m;
+        for ident in [m::SM_NEWMAP, m::SM_CHANGEMAP, m::SM_LOGON] {
+            let mut s = SpeedState::new(0);
+            s.apply_server_command(12, &cmd_body(ident, 42, 0), 6, 100);
+            assert_eq!(s.svr_object_id, 42, "ident={ident} 首帧必须采集 Recog");
+            s.apply_server_command(12, &cmd_body(ident, 99, 0), 6, 200);
+            assert_eq!(s.svr_object_id, 42, "ident={ident} 已非 0 不得覆盖");
+        }
+    }
+
+    /// `SM_CHARSTATUSCHANGED`（`ClientSession.cs:966-971`）：`SvrObjectId == Recog` 才生效；
+    /// `ItemSpeed = min(MaxItemSpeed, Series)`，`DefItemSpeed = Series`。
+    #[test]
+    fn char_status_changed_requires_recog_match_and_clamps_item_speed() {
+        use mir2_protocol::messages as m;
+        let mut s = SpeedState::new(0);
+        // 还没采到 SvrObjectId(0) ≠ Recog(42) ⇒ 忽略。
+        s.apply_server_command(12, &cmd_body(m::SM_CHARSTATUSCHANGED, 42, 4), 6, 100);
+        assert_eq!((s.item_speed, s.def_item_speed), (0, 0));
+
+        s.apply_server_command(12, &cmd_body(m::SM_LOGON, 42, 0), 6, 100);
+        // Recog 不符 ⇒ 忽略。
+        s.apply_server_command(12, &cmd_body(m::SM_CHARSTATUSCHANGED, 43, 4), 6, 100);
+        assert_eq!((s.item_speed, s.def_item_speed), (0, 0));
+
+        // Series=4 ≤ MaxItemSpeed=6 ⇒ 原值。
+        s.apply_server_command(12, &cmd_body(m::SM_CHARSTATUSCHANGED, 42, 4), 6, 100);
+        assert_eq!((s.item_speed, s.def_item_speed), (4, 4));
+
+        // Series=9 > MaxItemSpeed=6 ⇒ ItemSpeed 夹到 6，DefItemSpeed 保留原 9。
+        s.apply_server_command(12, &cmd_body(m::SM_CHARSTATUSCHANGED, 42, 9), 6, 100);
+        assert_eq!(
+            (s.item_speed, s.def_item_speed),
+            (6, 9),
+            "HUtil32._MIN(MaxItemSpeed, Series)"
+        );
+
+        // Series=0 可以把 ItemSpeed 压回 0（oracle 无单调门）。
+        s.apply_server_command(12, &cmd_body(m::SM_CHARSTATUSCHANGED, 42, 0), 6, 100);
+        assert_eq!((s.item_speed, s.def_item_speed), (0, 0));
+    }
+
+    /// oracle 下行开关：`ProcessServerPacket` 仅 `bufferLen > 8` 才进 switch（`:909/936`）；
+    /// 负长度走小包分支。body 不足 12B 的畸形帧安全忽略。
+    #[test]
+    fn server_command_requires_pack_length_above_eight_and_full_header() {
+        use mir2_protocol::messages as m;
+        let mut s = SpeedState::new(0);
+        s.apply_server_command(12, &cmd_body(m::SM_LOGON, 42, 0), 6, 0);
+        let body = cmd_body(m::SM_CHARSTATUSCHANGED, 42, 4);
+        s.apply_server_command(8, &body, 6, 0);
+        s.apply_server_command(-12, &body, 6, 0);
+        s.apply_server_command(12, &body[..11], 6, 0);
+        assert_eq!((s.item_speed, s.def_item_speed), (0, 0));
+        s.apply_server_command(12, &body, 6, 0);
+        assert_eq!((s.item_speed, s.def_item_speed), (4, 4));
+    }
+
+    /// 把 2.3 的接线变成可观测规则收益：Series=6、MaxItemSpeedRate=60、AttackInterval=500
+    /// ⇒ 攻击间隔 500−60×6=140ms（`ClientSession.cs:294`）；无下行时 140ms 仍要按 500ms 被推迟。
+    #[test]
+    fn downlink_item_speed_shortens_attack_interval_in_rule() {
+        use mir2_protocol::messages as m;
+        let c = deployed();
+        let mut with = SpeedState::new(0);
+        with.apply_server_command(12, &cmd_body(m::SM_LOGON, 42, 0), 6, 0);
+        with.apply_server_command(12, &cmd_body(m::SM_CHARSTATUSCHANGED, 42, 6), 6, 0);
+        assert_eq!(with.item_speed, 6);
+        assert_eq!(with.on_attack(140, 0, &c), Verdict::Forward);
+        assert_eq!(with.attack_tick, 140, "140ms 恰好过 500-360");
+
+        let mut without = SpeedState::new(0);
+        assert_eq!(without.on_attack(140, 0, &c), Verdict::Forward);
+        assert_eq!(
+            without.attack_tick,
+            140 + 20 + (500 - 140),
+            "无 ItemSpeed 时 140ms 落在惩罚窗，tick=140+20+360=520"
+        );
+    }
+
+    /// `SM_RUSH`（`ClientSession.cs:940-952`）：`SvrObjectId == Recog` 时重置已建模的三个 tick；
+    /// 不匹配不动；`turn_tick/last_direction/item_speed` 不受影响。
+    #[test]
+    fn rush_resets_modeled_ticks_only_when_recog_matches() {
+        use mir2_protocol::messages as m;
+        let mut s = SpeedState::new(0);
+        s.apply_server_command(12, &cmd_body(m::SM_LOGON, 42, 0), 6, 0);
+        s.apply_server_command(12, &cmd_body(m::SM_CHARSTATUSCHANGED, 42, 6), 6, 0);
+        s.move_tick = 11;
+        s.attack_tick = 22;
+        s.spell_tick = 33;
+        s.turn_tick = 44;
+        s.last_direction = 5;
+
+        s.apply_server_command(12, &cmd_body(m::SM_RUSH, 43, 0), 6, 1_000);
+        assert_eq!((s.move_tick, s.attack_tick, s.spell_tick), (11, 22, 33));
+        s.apply_server_command(12, &cmd_body(m::SM_RUSH, 42, 0), 6, 1_000);
+        assert_eq!(
+            (s.move_tick, s.attack_tick, s.spell_tick),
+            (1_000, 1_000, 1_000)
+        );
+        assert_eq!((s.turn_tick, s.last_direction, s.item_speed), (44, 5, 6));
+    }
+
+    /// `CM_TURN`（`ClientSession.cs:458-479`）：350ms 边界（`>=`）、同向跳过、任何分支 Forward。
+    #[test]
+    fn cm_turn_interval_boundary_same_direction_and_always_forward() {
+        let c = deployed();
+        let mut s = SpeedState::new(0);
+        assert_eq!(s.on_turn(100, 2, &c), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (-1, 0), "100<350 不改");
+        assert_eq!(s.on_turn(349, 2, &c), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (-1, 0), "349<350 不改");
+        assert_eq!(s.on_turn(350, 2, &c), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (2, 350), "恰好 350 通过");
+
+        // 同向：即使 elapsed=1 也不刷新 TurnTick/不改状态。
+        assert_eq!(s.on_turn(351, 2, &c), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (2, 350), "同向跳过");
+
+        // 异向但 elapsed=349 ⇒ 不改。
+        assert_eq!(s.on_turn(699, 3, &c), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (2, 350));
+        assert_eq!(s.on_turn(700, 3, &c), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (3, 700));
+        // 同向即使 elapsed >= TurnInterval 也不刷新 TurnTick（oracle `:461` 先判同向）。
+        assert_eq!(s.on_turn(1_100, 3, &c), Verdict::Forward);
+        assert_eq!(
+            (s.last_direction, s.turn_tick),
+            (3, 700),
+            "同向超窗也不刷新 TurnTick"
+        );
+    }
+
+    /// `LastDirection` 由三条规则通过时刷新（`ClientSession.cs:248/310/374`），`CM_TURN` 读取它；
+    /// 同一 tag 不再按 TurnInterval 判（否则 move 后立刻同向 turn 会误判成异向）。
+    #[test]
+    fn last_direction_from_move_attack_spell_feeds_cm_turn() {
+        let c = deployed();
+        // move 通过（366ms tag=1）→ last=1；CM_TURN 同 tag 在 366ms 被跳过（turn_tick 仍 0）。
+        let mut s = SpeedState::new(0);
+        assert_eq!(s.on_move(366, 1, &c), Verdict::Forward);
+        assert_eq!(s.last_direction, 1);
+        assert_eq!(s.on_turn(366, 1, &c), Verdict::Forward);
+        assert_eq!(s.turn_tick, 0, "同向 turn 不刷新 TurnTick");
+        assert_eq!(s.on_turn(366, 2, &c), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (2, 366));
+
+        // attack 通过（500ms tag=5）→ last=5，同向 turn 跳过。
+        let mut a = SpeedState::new(0);
+        assert_eq!(a.on_attack(500, 5, &c), Verdict::Forward);
+        assert_eq!(a.last_direction, 5);
+        assert_eq!(a.on_turn(500, 5, &c), Verdict::Forward);
+        assert_eq!(a.turn_tick, 0);
+        assert_eq!(a.on_turn(500, 6, &c), Verdict::Forward);
+        assert_eq!((a.last_direction, a.turn_tick), (6, 500));
+
+        // spell 通过（tag=3 基本剑术 1110ms）→ last=3，同向 turn 跳过。
+        let mut p = SpeedState::new(0);
+        assert_eq!(p.on_spell(1_110, 3, &c), Verdict::Forward);
+        assert_eq!(p.last_direction, 3);
+        assert_eq!(p.on_turn(1_110, 3, &c), Verdict::Forward);
+        assert_eq!(p.turn_tick, 0);
+        assert_eq!(p.on_turn(1_110, 4, &c), Verdict::Forward);
+        assert_eq!((p.last_direction, p.turn_tick), (4, 1_110));
+    }
+
+    /// `CM_TURN` 的开关/惩罚门：`IsTurnInterval=0` 或 `OverSpeedPunishMethod=TurnPack`（0）时整个 if
+    /// 不进（`ClientSession.cs:459`）；队列非空/≥2 也不丢帧（这个 case 没有 return/DropKick）。
+    #[test]
+    fn cm_turn_disabled_turnpack_and_queue_never_change_or_drop() {
+        let mut off = deployed();
+        off.turn_interval_enabled = false;
+        let mut s = SpeedState::new(0);
+        assert_eq!(s.on_turn(1_000, 2, &off), Verdict::Forward);
+        assert_eq!((s.last_direction, s.turn_tick), (-1, 0), "开关关不动");
+
+        let mut pack = deployed();
+        pack.punish_method = PunishMethod::TurnPack;
+        let mut p = SpeedState::new(0);
+        assert_eq!(p.on_turn(1_000, 2, &pack), Verdict::Forward);
+        assert_eq!(
+            (p.last_direction, p.turn_tick),
+            (-1, 0),
+            "TurnPack ⇒ 整个 if 不进"
+        );
+
+        let c = deployed();
+        let mut q = SpeedState::new(0);
+        q.delays.send_delay_msg(0, 1);
+        q.delays.send_delay_msg(0, 1);
+        assert_eq!(q.on_turn(100, 2, &c), Verdict::Forward);
+        assert_eq!((q.last_direction, q.turn_tick), (-1, 0));
+    }
+
+    /// `DelayMsgQueue::peek` 按 `Cmd` 匹配（`PeekDelayMsg`，`ClientSession.cs:787-833`）；
+    /// 登录包 `Cmd=0`，不会误命中 `CM_TURN`；drain 后清空。
+    #[test]
+    fn delay_queue_peek_matches_cmd_and_drains() {
+        let mut q = DelayMsgQueue::new(0);
+        assert!(!q.peek(mir2_protocol::messages::CM_TURN));
+        q.send_delay_msg(0, 1);
+        assert!(!q.peek(mir2_protocol::messages::CM_TURN), "登录包 Cmd=0");
+        q.send_delay_msg_for_cmd(0, mir2_protocol::messages::CM_TURN, 1);
+        assert!(q.peek(mir2_protocol::messages::CM_TURN));
+        q.tick(209);
+        assert!(
+            q.peek(mir2_protocol::messages::CM_TURN),
+            "未到 210ms 未 drain"
+        );
+        q.tick(210);
+        assert!(!q.peek(mir2_protocol::messages::CM_TURN));
+        assert_eq!(q.count(), 0);
+    }
+
+    /// `SpeedLimit` 初值 false；oracle `PunishList` 无新增键写入点 ⇒ 登录不改它（本测试固定初值语义，
+    /// 登录端由 `lib.rs` 的 `login_keeps_speed_limit_false` 做接线牙）。
+    #[test]
+    fn speed_limit_starts_false() {
+        let s = SpeedState::new(0);
+        assert!(!s.speed_limit);
     }
 }
