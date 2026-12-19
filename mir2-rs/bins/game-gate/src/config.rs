@@ -59,11 +59,10 @@ pub struct GateConfig {
     /// 缺省 400 —— 照 oracle 的"读配置带默认"口径，**不**硬编码。
     pub nom_client_packet_size: usize,
     /// `[Integer] MaxItemSpeed`（`HUtil32._MIN(MaxItemSpeed, ItemSpeed)` 的上限，
-    /// `ClientSession.cs:958`）。
+    /// `ClientSession.cs:971`）。
     ///
-    /// 本切片不解析下行 `SM_CHARSTATUSCHANGED`（登记为余量），该键只读入、不参与规则；
-    /// 保留是为了接线时不再改配置结构。缺省 6（`GateConfig.cs:292`）。
-    #[allow(dead_code)]
+    /// 2026-12-20 续卡已接下行 `SM_CHARSTATUSCHANGED`（`apply_server_command` 用本值夹取
+    /// `ItemSpeed`）。缺省 6（`GateConfig.cs:292`）。
     pub max_item_speed: i64,
     /// move/attack/spell 三条速度规则的完整配置（键名与缺省见 `rules::SpeedRules`）。
     pub speed: SpeedRules,
@@ -222,6 +221,7 @@ fn build_speed_rules(
     s.move_interval_enabled = oracle_bool(switch, "MoveInterval", s.move_interval_enabled);
     s.attack_interval_enabled = oracle_bool(switch, "AttackInterval", s.attack_interval_enabled);
     s.spell_interval_enabled = oracle_bool(switch, "SpellInterval", s.spell_interval_enabled);
+    s.turn_interval_enabled = oracle_bool(switch, "TurnInterval", s.turn_interval_enabled);
     s.item_speed_compensate = oracle_bool(switch, "ItemSpeedCompensate", s.item_speed_compensate);
     s.move_interval = oracle_int(integer, "MoveInterval", s.move_interval);
     s.attack_interval = oracle_int(integer, "AttackInterval", s.attack_interval);
@@ -260,6 +260,7 @@ fn build_speed_rules(
         "SpellNextAttackCompensate",
         s.spell_next_attack_compensate,
     );
+    s.turn_interval = oracle_int(integer, "TurnInterval", s.turn_interval);
     s.max_item_speed_rate = oracle_int(integer, "MaxItemSpeedRate", s.max_item_speed_rate);
     s.punish_interval_rate = oracle_float(float, "PunishIntervalRate", s.punish_interval_rate)?;
     // `(PunishMethod)ReadWriteInteger("Method", "OverSpeedPunishMethod", (int)DelaySend)`
@@ -420,11 +421,13 @@ mod tests {
             "[Switch] AttackInterval=1"
         );
         assert!(cfg.speed.spell_interval_enabled, "[Switch] SpellInterval=1");
+        assert!(cfg.speed.turn_interval_enabled, "[Switch] TurnInterval=1");
         assert!(
             !cfg.speed.item_speed_compensate,
             "[Switch] ItemSpeedCompensate=0"
         );
         assert_eq!(cfg.speed.move_interval, 366, "[Integer] MoveInterval=366");
+        assert_eq!(cfg.speed.turn_interval, 350, "[Integer] TurnInterval=350");
         assert_eq!(
             cfg.speed.attack_interval, 500,
             "[Integer] AttackInterval=500"

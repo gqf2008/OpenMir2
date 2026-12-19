@@ -23,8 +23,11 @@
 //! 攻击族、`CM_SPELL` 的间隔 + 惩罚支；聊天间隔保持原实现不变。登录包按 oracle
 //! `SendLoginMessage`（`:1252`）入**延时消息队列**（`DelayTime=1`），三条规则读
 //! `GetDelayMsgCount()` —— 登录后 ~0–210ms 内队列非空，超速帧走「丢帧、不 kick」支。
-//! 余量：`ItemSpeed`（下行 `SM_CHARSTATUSCHANGED`）与 `SpeedLimit`（登录 `PunishList`）
-//! 尚未接线，见 `rules.rs` 模块文档。
+//! **下行接线（2026-12-20 续卡）**：`SM_CHARSTATUSCHANGED` → `ItemSpeed/DefItemSpeed`、
+//! `SM_NEWMAP/SM_CHANGEMAP/SM_LOGON` 首帧采 `SvrObjectId`、`SM_RUSH` 重置计时
+//! （`deliver_gm_data` → `SpeedState::apply_server_command`）；`CM_TURN` → `SpeedState::on_turn`。
+//! `SpeedLimit` 在 oracle GameGate 的 `PunishList` 无新增键写入点 ⇒ 恒 false（行为等价），
+//! 详见 `rules.rs` 模块文档。
 //!
 //! **已接线（B-5 / B-4，2026-10-20）**：`GM_CHECKCLIENT` 10s 健康帧、`GM_RECEIVE_OK` 回显、
 //! `GM_STOP` 停止分配（`ClientThread.cs:431-459`、`:265-300`）；会话槽位按连接生命周期回收
@@ -183,6 +186,9 @@ struct SessionRoute {
     tx: mpsc::UnboundedSender<(Vec<u8>, u16)>,
     /// 发起方；`CloseReason::Unknown.code()` = 尚未登记。
     initiator: Arc<AtomicU8>,
+    /// 会话速度状态（与 `client_loop` 的 `SessionRules.speed` 共享：下行 `SM_CHARSTATUSCHANGED`/
+    /// `SM_RUSH` 由上行读循环 `deliver_gm_data` 在转发前写入；客户端帧规则在 `classify_frame` 读取）。
+    speed: Arc<StdMutex<rules::SpeedState>>,
 }
 
 /// 卡 `openmir2-sm-logon-cross-session-delivery`：**诊断用**的会话键占用者登记
@@ -452,6 +458,9 @@ struct LinkCtx {
     srv_port: u16,
     /// `TimedService.KeepAlive` 的判定周期（生产 10s；测试注入）。
     period: Duration,
+    /// `[Integer] MaxItemSpeed`（下行 `SM_CHARSTATUSCHANGED` 的 `ItemSpeed` 夹取上限；
+    /// `ClientSession.cs:971` 的 `HUtil32._MIN(Config.MaxItemSpeed, Series)`）。
+    max_item_speed: i64,
     /// `GateShare.CheckServerTimeOutTime`（生产 3min；测试注入）。
     timeout_ms: i32,
     /// A3 牙注入：GM_CLOSE 写出前的人为延迟（`GM_CLOSE_DELAY_ENV`；生产恒 `None`）。
@@ -770,6 +779,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
             srv_addr: ep.srv_addr.clone(),
             srv_port: ep.srv_port,
             period: Duration::from_millis(keepalive_ms),
+            max_item_speed: cfg.max_item_speed,
             timeout_ms: i32::try_from(check_server_timeout_ms).unwrap_or(i32::MAX),
             gm_close_delay_ms,
         };
@@ -1280,16 +1290,20 @@ async fn client_loop(
             .get(&donor_sid)
             .map(|r| r.tx.clone()),
     };
+    // 每会话的规则状态：聊天计时 + 三条速度规则的计时 + 延时消息队列
+    // （C# `ClientSession` 里的 `gameSpeed` / `SayMsgTick` / `MsgList`）。
+    // 速度状态同时挂进 `SessionRoute`：下行 `GM_DATA`（`deliver_gm_data`）在转发前按 oracle
+    // `ProcessServerPacket` 更新 `ItemSpeed/SvrObjectId/SM_RUSH`，客户端帧规则读同一份状态。
+    let speed = Arc::new(StdMutex::new(rules::SpeedState::new(now_ms())));
     let route = route_tx.map(|tx| SessionRoute {
         tx,
         initiator: Arc::clone(&initiator),
+        speed: Arc::clone(&speed),
     });
-    // 每会话的规则状态：聊天计时 + 三条速度规则的计时 + 延时消息队列
-    // （C# `ClientSession` 里的 `gameSpeed` / `SayMsgTick` / `MsgList`）。
     let mut session = SessionRules {
         chat: rules::ChatThrottle::new(now_ms()),
         // 三个 tick 的初值 = 会话创建时刻（`SessionSpeedRule()` 构造函数）。
-        speed: rules::SpeedState::new(now_ms()),
+        speed,
     };
 
     // 回写任务：把下行读循环已经拼好的**客户端帧**（`#…!`，见 `client_frame`）原样写给客户端
@@ -1473,8 +1487,9 @@ async fn client_loop(
 struct SessionRules {
     /// `CM_SAY` 的间隔计时。
     chat: rules::ChatThrottle,
-    /// 三条速度规则 + 延时消息队列。
-    speed: rules::SpeedState,
+    /// 三条速度规则 + 延时消息队列（与 `SessionRoute.speed` 共享；锁只在同步规则判定内持有，
+    /// 不跨 `.await`）。
+    speed: Arc<StdMutex<rules::SpeedState>>,
 }
 
 /// 帧的**纯判定结果**：`handle_frame` 据此做 I/O，测试可直接断言（不经网络）。
@@ -1524,7 +1539,7 @@ async fn handle_frame(
         sid,
         now,
     ) {
-        Classified::Login => handle_login(frame, ctx, sid, handle, &mut session.speed, now).await,
+        Classified::Login => handle_login(frame, ctx, sid, handle, &session.speed, now).await,
         Classified::Ignore => Ok(Step::Next),
         Classified::Drop | Classified::DropKick => Ok(Step::Drop),
         Classified::Close(reason) => Ok(Step::Close(reason)),
@@ -1607,22 +1622,27 @@ fn classify_frame(
     // 但惩罚分支的"丢帧/延迟"必须在这里发生（不能让帧先转发出去）。
     let ident = u16::from_le_bytes([decoded[4], decoded[5]]);
     let tag = u16::from_le_bytes([decoded[8], decoded[9]]);
-    let verdict = match ident {
-        mir2_protocol::messages::CM_WALK | mir2_protocol::messages::CM_RUN => {
-            session.speed.on_move(now, tag, &gate_rules.speed)
+    let verdict = {
+        let mut speed = session
+            .speed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match ident {
+            mir2_protocol::messages::CM_WALK | mir2_protocol::messages::CM_RUN => {
+                speed.on_move(now, tag, &gate_rules.speed)
+            }
+            mir2_protocol::messages::CM_HIT
+            | mir2_protocol::messages::CM_HEAVYHIT
+            | mir2_protocol::messages::CM_BIGHIT
+            | mir2_protocol::messages::CM_POWERHIT
+            | mir2_protocol::messages::CM_LONGHIT
+            | mir2_protocol::messages::CM_WIDEHIT
+            | mir2_protocol::messages::CM_CRSHIT
+            | mir2_protocol::messages::CM_FIREHIT => speed.on_attack(now, tag, &gate_rules.speed),
+            mir2_protocol::messages::CM_SPELL => speed.on_spell(now, tag, &gate_rules.speed),
+            mir2_protocol::messages::CM_TURN => speed.on_turn(now, tag, &gate_rules.speed),
+            _ => rules::Verdict::Forward,
         }
-        mir2_protocol::messages::CM_HIT
-        | mir2_protocol::messages::CM_HEAVYHIT
-        | mir2_protocol::messages::CM_BIGHIT
-        | mir2_protocol::messages::CM_POWERHIT
-        | mir2_protocol::messages::CM_LONGHIT
-        | mir2_protocol::messages::CM_WIDEHIT
-        | mir2_protocol::messages::CM_CRSHIT
-        | mir2_protocol::messages::CM_FIREHIT => {
-            session.speed.on_attack(now, tag, &gate_rules.speed)
-        }
-        mir2_protocol::messages::CM_SPELL => session.speed.on_spell(now, tag, &gate_rules.speed),
-        _ => rules::Verdict::Forward,
     };
     match verdict {
         rules::Verdict::Forward => {}
@@ -1674,7 +1694,7 @@ async fn handle_login(
     ctx: &GateCtx,
     sid: u16,
     handle: i32,
-    speed: &mut rules::SpeedState,
+    speed: &StdMutex<rules::SpeedState>,
     now: i32,
 ) -> Result<Step> {
     let text = gbk::decode(&mir2_protocol::edcode::decode(&body[2..body.len() - 1]));
@@ -1697,11 +1717,18 @@ async fn handle_login(
                 pack_length: i32::try_from(login_body.len()).unwrap_or(i32::MAX),
             };
             ctx.downstream.send_internal(head, &login_body);
+            // oracle `ClientSession.cs:1114-1118` 的登录 `GateShare.PunishList.TryGetValue`：
+            // `PunishList` 只有空 `Initialize`、没有任何新增键写入点 ⇒ 恒为空 ⇒ `TryGetValue` 恒假
+            // ⇒ `SpeedLimit` 保持初值 `false`（行为等价；见 `rules.rs` 模块文档）。
             // `src/GameGate/Services/ClientSession.cs:1262` 的 `SendLoginMessage` → `SendDelayMsg(..., 1)`：
             // 登录包入 `MsgList`（`DelayTime = now + 1`），`HandleLogin=true` 之后的三条
             // 速度规则会看到非空队列（`GetDelayMsgCount()`）。**发送本身仍照当前实现立即完成**
             // （oracle 实际会推迟到 drain 时才 `ClientThread.Send`；该延迟不在本片范围，见报告登记）。
-            speed.delays.send_delay_msg(now, 1);
+            speed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .delays
+                .send_delay_msg(now, 1);
             Ok(Step::LoggedIn)
         }
     }
@@ -1718,6 +1745,16 @@ async fn deliver_gm_data(ctx: &LinkCtx, msg: &ServerMessage, body: &[u8]) {
     let ident = inner_ident(body).unwrap_or(0);
     let guard = ctx.sessions.lock().await;
     if let Some(route) = guard.get(&msg.session_id) {
+        // oracle `ProcessServerPacket`：在把帧交给客户端发送队列**之前**，对 `bufferLen > 8` 的
+        // 下行解析 12B `CommandMessage` 并更新会话状态（`ClientSession.cs:936-971`）。
+        // 只改会话规则状态，不改发给客户端的 `wire` 字节。
+        {
+            let mut speed = route
+                .speed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            speed.apply_server_command(msg.pack_length, body, ctx.max_item_speed, now_ms());
+        }
         let ok = route.tx.send((wire, ident)).is_ok();
         // **只对 SM_LOGON(50) 打行**：AOI 帧可达 1e4/s，逐帧日志会拖慢网关读循环
         // （2026-11-15 首轮 200 档实测：24.7 万行 DBG 把进世界流水拖到停滞，结果不可用）。
@@ -2650,9 +2687,14 @@ mod tests {
         let rules = gate_rules();
         let mut session = SessionRules {
             chat: rules::ChatThrottle::new(1_000),
-            speed: rules::SpeedState::new(1_000),
+            speed: Arc::new(StdMutex::new(rules::SpeedState::new(1_000))),
         };
-        session.speed.delays.send_delay_msg(1_000, 1); // = handle_login 的 SendDelayMsg(..., 1)
+        session
+            .speed
+            .lock()
+            .unwrap()
+            .delays
+            .send_delay_msg(1_000, 1); // = handle_login 的 SendDelayMsg(..., 1)
         assert_eq!(
             classify_frame(&walk_frame(1), true, &mut session, &rules, 400, 7, 1_060),
             Classified::Drop,
@@ -2721,9 +2763,14 @@ mod tests {
         };
         let mut session = SessionRules {
             chat: rules::ChatThrottle::new(1_000),
-            speed: rules::SpeedState::new(1_000),
+            speed: Arc::new(StdMutex::new(rules::SpeedState::new(1_000))),
         };
-        session.speed.delays.send_delay_msg(1_000, 1);
+        session
+            .speed
+            .lock()
+            .unwrap()
+            .delays
+            .send_delay_msg(1_000, 1);
         assert_eq!(
             handle_frame(&walk_frame(1), true, &mut session, &ctx, 7, 0x1234, 1_060)
                 .await
@@ -2820,7 +2867,7 @@ mod tests {
     fn fresh_session() -> SessionRules {
         SessionRules {
             chat: rules::ChatThrottle::new(1_000),
-            speed: rules::SpeedState::new(1_000),
+            speed: Arc::new(StdMutex::new(rules::SpeedState::new(1_000))),
         }
     }
 
@@ -3457,6 +3504,7 @@ mod tests {
             srv_addr: "127.0.0.1".into(),
             srv_port: addr.port(),
             period: Duration::from_millis(10),
+            max_item_speed: 6,
             timeout_ms: 60_000,
             gm_close_delay_ms: None,
         };
@@ -3551,6 +3599,207 @@ mod tests {
             )),
             "第 10001 个连接返回最后一个槽（9999）的 handle，不 panic"
         );
+    }
+    // ---------------- 下行 ItemSpeed / CM_TURN 接线牙（2026-12-20 续卡） ----------------
+
+    /// 客户端命令帧：`CM_TURN` + `direction`（与 `walk_frame` 同壳）。
+    fn turn_frame(direction: u16) -> Vec<u8> {
+        let mut cmd = vec![0u8; COMMAND_MESSAGE_SIZE];
+        cmd[4..6].copy_from_slice(&mir2_protocol::messages::CM_TURN.to_le_bytes());
+        cmd[8..10].copy_from_slice(&direction.to_le_bytes());
+        let mut frame = b"#1".to_vec();
+        frame.extend_from_slice(&mir2_protocol::edcode::encode(&cmd));
+        frame.push(b'!');
+        frame
+    }
+
+    /// 客户端 face 登录帧：`#1` + EDCode(GBK(text)) + `!`（照 `relay.rs::login_frame`）。
+    fn login_frame_for_test(text: &str) -> Vec<u8> {
+        let mut frame = b"#1".to_vec();
+        frame.extend_from_slice(&mir2_protocol::edcode::encode(&gbk::encode(text)));
+        frame.push(b'!');
+        frame
+    }
+
+    fn downlink_ctx(sessions: Sessions, max_item_speed: i64) -> LinkCtx {
+        LinkCtx {
+            downstream: Downstream::new("127.0.0.1".into(), 0),
+            sessions,
+            route_owner: Arc::new(Mutex::new(HashMap::new())),
+            indexes: Arc::new(Mutex::new(HashMap::new())),
+            idle: Arc::new(Mutex::new(HashMap::new())),
+            state: Arc::new(StdMutex::new(GateState {
+                running: RunningState::Running,
+                gate_ready: true,
+                check_server_fail: false,
+                check_server_fail_count: 0,
+                last_server_tick: 1_000,
+            })),
+            local_endpoint: "127.0.0.1:0".into(),
+            srv_addr: "127.0.0.1".into(),
+            srv_port: 0,
+            period: Duration::from_millis(10),
+            max_item_speed,
+            timeout_ms: 60_000,
+            gm_close_delay_ms: None,
+        }
+    }
+
+    fn gm_data_head(session_id: u16, pack_length: i32) -> ServerMessage {
+        ServerMessage {
+            packet_code: grobal2::PacketCode,
+            socket: 0x1234,
+            session_id,
+            ident: u16::from(grobal2::GM_DATA),
+            session_index: 0,
+            pack_length,
+        }
+    }
+
+    /// 下行接线牙：`deliver_gm_data` 先按 oracle `ProcessServerPacket` 更新共享 `SpeedState`
+    /// （`SM_LOGON` 采 SvrObjectId，`SM_CHARSTATUSCHANGED` 同 Recog 才写 ItemSpeed/DefItemSpeed，
+    /// Series=9 被 MaxItemSpeed=6 夹到 6），再把同一帧原样写给客户端（wire 字节不变）。
+    ///
+    /// 红检：删掉 `deliver_gm_data` 里的 `apply_server_command` 调用 ⇒ item_speed 保持 0；
+    /// 去掉 `SvrObjectId == Recog` 门 ⇒ 未登录时 Recog=42 也会写 ⇒ 断言红；
+    /// 去掉 `_MIN` 夹取 ⇒ Series=9 写成 9 ⇒ 断言红。
+    #[tokio::test]
+    async fn deliver_gm_data_updates_shared_speed_state_and_forwards_unchanged_wire() {
+        use mir2_protocol::frame::CommandMessage;
+        use mir2_protocol::messages as m;
+
+        let shared_speed = Arc::new(StdMutex::new(rules::SpeedState::new(1_000)));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+        sessions.lock().await.insert(
+            7,
+            SessionRoute {
+                tx,
+                initiator: Arc::new(AtomicU8::new(0)),
+                speed: Arc::clone(&shared_speed),
+            },
+        );
+        let ctx = downlink_ctx(sessions, 6);
+
+        // 未采 SvrObjectId 前：Recog=42 的 CHARSTATUSCHANGED 必须被忽略，但帧仍照常转发。
+        let status_before =
+            CommandMessage::make(i32::from(m::SM_CHARSTATUSCHANGED), 42, 0, 0, 9).to_bytes();
+        deliver_gm_data(&ctx, &gm_data_head(7, 12), &status_before).await;
+        let (wire, ident) = rx.recv().await.unwrap();
+        assert_eq!(ident, m::SM_CHARSTATUSCHANGED);
+        assert_eq!(
+            wire,
+            client_frame(12, &status_before),
+            "下行 wire 字节不得被规则改动"
+        );
+        assert_eq!(
+            {
+                let s = shared_speed.lock().unwrap();
+                (s.item_speed, s.def_item_speed, s.svr_object_id)
+            },
+            (0, 0, 0),
+            "SvrObjectId=0≠Recog(42) ⇒ 不写 ItemSpeed"
+        );
+
+        // SM_LOGON 采 SvrObjectId=42（并转发）。
+        let logon = CommandMessage::make(i32::from(m::SM_LOGON), 42, 0, 0, 0).to_bytes();
+        deliver_gm_data(&ctx, &gm_data_head(7, 12), &logon).await;
+        let (wire, _) = rx.recv().await.unwrap();
+        assert_eq!(wire, client_frame(12, &logon));
+        assert_eq!(shared_speed.lock().unwrap().svr_object_id, 42);
+
+        // 同 Recog：Series=9，MaxItemSpeed=6 ⇒ Def=9、Item=6。
+        deliver_gm_data(&ctx, &gm_data_head(7, 12), &status_before).await;
+        let (wire, _) = rx.recv().await.unwrap();
+        assert_eq!(wire, client_frame(12, &status_before));
+        {
+            let s = shared_speed.lock().unwrap();
+            assert_eq!((s.item_speed, s.def_item_speed), (6, 9));
+        }
+
+        // 不同 Recog 的 CHARSTATUSCHANGED 忽略，但仍转发。
+        let wrong =
+            CommandMessage::make(i32::from(m::SM_CHARSTATUSCHANGED), 43, 0, 0, 2).to_bytes();
+        deliver_gm_data(&ctx, &gm_data_head(7, 12), &wrong).await;
+        let (wire, _) = rx.recv().await.unwrap();
+        assert_eq!(wire, client_frame(12, &wrong));
+        let s = shared_speed.lock().unwrap();
+        assert_eq!((s.item_speed, s.def_item_speed), (6, 9), "Recog 不符不改写");
+    }
+
+    /// `classify_frame` 的 `CM_TURN` 路径：恒 `Forward`（不丢帧），并通过共享 `SpeedState` 读取/
+    /// 更新 `LastDirection` 与 `TurnTick`（350ms 边界；`SpeedState` 初值 turn_tick=会话创建 1_000）。
+    #[test]
+    fn classify_frame_cm_turn_forwards_and_updates_shared_speed_state() {
+        let shared = Arc::new(StdMutex::new(rules::SpeedState::new(1_000)));
+        let mut session = SessionRules {
+            chat: rules::ChatThrottle::new(1_000),
+            speed: Arc::clone(&shared),
+        };
+        let rules = gate_rules();
+
+        match classify_frame(&turn_frame(3), true, &mut session, &rules, 400, 7, 1_100) {
+            Classified::Forward(decoded) => {
+                assert_eq!(
+                    u16::from_le_bytes([decoded[4], decoded[5]]),
+                    mir2_protocol::messages::CM_TURN
+                );
+                assert_eq!(u16::from_le_bytes([decoded[8], decoded[9]]), 3);
+            }
+            other => panic!("CM_TURN 必须 Forward，实得 {other:?}"),
+        }
+        {
+            let s = shared.lock().unwrap();
+            assert_eq!((s.last_direction, s.turn_tick), (-1, 1_000), "100<350 不改");
+        }
+
+        assert!(matches!(
+            classify_frame(&turn_frame(3), true, &mut session, &rules, 400, 7, 1_350),
+            Classified::Forward(_)
+        ));
+        {
+            let s = shared.lock().unwrap();
+            assert_eq!((s.last_direction, s.turn_tick), (3, 1_350), "恰 350 通过");
+        }
+
+        // 同向不刷新；异向在 1_351（elapsed=1<350）不改；1_700 才通过。
+        assert!(matches!(
+            classify_frame(&turn_frame(3), true, &mut session, &rules, 400, 7, 1_351),
+            Classified::Forward(_)
+        ));
+        assert!(matches!(
+            classify_frame(&turn_frame(4), true, &mut session, &rules, 400, 7, 1_699),
+            Classified::Forward(_)
+        ));
+        {
+            let s = shared.lock().unwrap();
+            assert_eq!((s.last_direction, s.turn_tick), (3, 1_350));
+        }
+        assert!(matches!(
+            classify_frame(&turn_frame(4), true, &mut session, &rules, 400, 7, 1_700),
+            Classified::Forward(_)
+        ));
+        let s = shared.lock().unwrap();
+        assert_eq!((s.last_direction, s.turn_tick), (4, 1_700));
+    }
+
+    /// 登录通过后 `speed_limit` 保持 false（oracle GameGate `PunishList` 无新增键写入点 ⇒ 恒为空）；
+    /// 登录延时包仍入队 1 条（原有行为）。
+    #[tokio::test]
+    async fn login_keeps_speed_limit_false_and_enqueues_login_delay() {
+        let ctx = prelogin_ctx();
+        let shared = Arc::new(StdMutex::new(rules::SpeedState::new(1_000)));
+        let frame = login_frame_for_test("**loadbot1/lb1a/1/120020522/1200205220/AABB");
+        let step = handle_login(&frame, &ctx, 7, 0x1234, &shared, 1_000)
+            .await
+            .unwrap();
+        assert_eq!(step, Step::LoggedIn);
+        let s = shared.lock().unwrap();
+        assert!(
+            !s.speed_limit,
+            "oracle PunishList 恒空 ⇒ SpeedLimit 恒 false"
+        );
+        assert_eq!(s.delays.count(), 1, "登录包仍入延时队列（原有 F1 行为）");
     }
 }
 
