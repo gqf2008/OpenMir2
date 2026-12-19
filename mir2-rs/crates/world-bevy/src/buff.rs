@@ -537,9 +537,7 @@ pub fn damage_health_impl<A: EntityAccess>(
     n_damage: i32,
     last_hiter: Option<i32>,
 ) -> Option<(u16, u16)> {
-    if world.get(actor_id).is_none() {
-        return None;
-    }
+    world.get(actor_id)?;
     let mut shield_health_spell = None;
     let guard = match last_hiter.and_then(|h| world.get(h)) {
         None => true,
