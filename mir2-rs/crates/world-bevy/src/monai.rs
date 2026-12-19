@@ -2740,7 +2740,7 @@ fn fly_axe_attack_impl<A: crate::entity::EntityAccess>(
             let final_damage = (i32::from(reduced) * per10 / 10).max(0) as u16;
             let last_hiter_id = target.last_hiter;
             // `BaseObject.StruckDamage` → `DamageHealth`（`BaseObject.Base.cs:827-857`）。
-            let _ = crate::buff::damage_health_impl(
+            crate::buff::damage_health_impl(
                 access,
                 target_id,
                 i32::from(final_damage),
@@ -4288,8 +4288,7 @@ fn class_struck_apply_impl<A: crate::entity::EntityAccess>(
     );
     let final_damage = (reduced * per10 / 10).max(0) as u16;
     let last_hiter_id = target.last_hiter;
-    let _ =
-        crate::buff::damage_health_impl(access, target_id, i32::from(final_damage), last_hiter_id);
+    crate::buff::damage_health_impl(access, target_id, i32::from(final_damage), last_hiter_id);
     if let Some(t) = access.get_mut(target_id) {
         let target_race = t.appearance.race;
         crate::combat::struck_damage_durability(

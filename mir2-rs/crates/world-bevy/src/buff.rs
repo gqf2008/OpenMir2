@@ -457,14 +457,7 @@ impl BuffSystem {
                     }
                 }
                 let last_hiter = world.get(actor_id).and_then(|e| e.last_hiter);
-                let shield_change =
-                    damage_health_impl(world, actor_id, i32::from(point) + 1, last_hiter);
-                // oracle `ActorBuffSystem.cs:252-255`：`DamageHealth` 内部（盾支）
-                // 若调了一次 `HealthSpellChanged()`，它发生在 HP 扣减**之前**、
-                // 而在 `HealthTick/SpellTick = 0` 与第二次 `HealthSpellChanged()` **之前**。
-                if let Some((hp, mp)) = shield_change {
-                    out.health_spell_changes.push((actor_id, hp, mp));
-                }
+                damage_health_impl(world, actor_id, i32::from(point) + 1, last_hiter);
                 if let Some(r) = world.recovery_mut(actor_id) {
                     r.health_tick = 0;
                     r.spell_tick = 0;
@@ -522,23 +515,19 @@ impl BuffSystem {
 /// HP 扣减（`:796-817`）：`nDamage > 0` ⇒ `HP-nDamage > 0 ? HP-=nDamage : HP=0`；
 /// 否则（`nDamage <= 0`，含 0）⇒ `HP-nDamage < MaxHP ? HP-=nDamage : HP=MaxHP`（负值 ⇒ 回血，照搬）。
 pub fn damage_health(world: &mut World, actor_id: i32, n_damage: i32, last_hiter: Option<i32>) {
-    let _ = damage_health_impl(&mut world.entities, actor_id, n_damage, last_hiter);
+    damage_health_impl(&mut world.entities, actor_id, n_damage, last_hiter);
 }
 
 /// [`damage_health`] 的 facade/段共用实现（**P6a**）：`EntityAccess` 形态，逐句与旧实现相同。
-///
-/// 返回 `Some((hp, mp))` = oracle `DamageHealth` 的**盾支内部**调用了一次
-/// `HealthSpellChanged()`（`BaseObject.cs:793`）时的快照（HP 扣减前、MP 已扣减后）；
-/// 由 `BuffSystem::operate` 按 oracle 顺序记录为毒伤段第一次 `health_spell_changes`。
-/// 非盾支/未触发返回 `None`。
 pub fn damage_health_impl<A: EntityAccess>(
     world: &mut A,
     actor_id: i32,
     n_damage: i32,
     last_hiter: Option<i32>,
-) -> Option<(u16, u16)> {
-    world.get(actor_id)?;
-    let mut shield_health_spell = None;
+) {
+    if world.get(actor_id).is_none() {
+        return;
+    }
     let guard = match last_hiter.and_then(|h| world.get(h)) {
         None => true,
         Some(h) => h.race == ACTOR_RACE_PLAY && !h.un_magic_shield,
@@ -563,13 +552,14 @@ pub fn damage_health_impl<A: EntityAccess>(
             // 为忠实起见保留截断语义（毒伤上界若将来放宽即生效）。
             n_damage = i32::from(mir2_shared::hutil::round(f64::from(n_spdam) / 1.5) as u16);
             // `HealthSpellChanged`（`BaseObject.cs:793`）的帧面归接线层（`SM_HEALTHSPELLCHANGED(53)`）。
-            // oracle 在**盾支内**（本处）调一次 `HealthSpellChanged()`，毒伤段
-            // （`ActorBuffSystem.cs:255`）**再**调一次 ⇒ 「中毒 + 魔法盾」同时生效时
-            // **一 pass 两帧**：第一帧 HP 扣减前/MP 已扣，第二帧 HP 扣后/MP 同。
-            // 现毒/魔法盾生产源均已接线（`RM_POISON`→`make_posion_impl`；31→`cast_shield_spell`
-            // →`magic_shield_on`）⇒ 该差异生产可达；此处返回快照，由 `BuffSystem::operate`
-            // 在毒伤段第二次 `HealthSpellChanged()` 之前记录第一帧（顺序/值照 oracle）。
-            shield_health_spell = Some((e.vitals.hp, e.vitals.mp));
+            // **队列语义（旧「两帧」读法已订正）**：盾支内一次 + 毒伤段（`ActorBuffSystem.cs:255`）
+            // 再调一次；两次都走 `SendUpdateMsg(RM_HEALTHSPELLCHANGED)`（同 ident=10052 / 优先级 68）
+            // ⇒ 同组后到覆盖 pending（`BaseObject.Message.cs:283-305`；audit-healthspell-dedup-20261019.md
+            // §1.1/§1.4；`healthspell.rs` `group_later_producer_overwrites_pending`），且 handler 在**出队时**
+            // 用当前 `WAbil.HP/MP/MaxHP` 拼帧（`PlayObject.Message.cs:1736-1739`）⇒ 正常 pump 下规范可观测为
+            // **1 帧终态（HP 扣后/MP 扣后）**，非调用时快照的两帧；仅 actor 线程恰在 MP 扣后/HP 扣前抢出队
+            // 的竞态才可能见到旧 HP，不能写成确定性单测。本仓 `BuffSystem::operate` 在 `damage_health_impl`
+            // 后记一条终态 `health_spell_changes`，与该 oracle 语义等价（毒/盾生产源均已接线）。
         }
     }
     let e = world.get_mut(actor_id).expect("actor exists");
@@ -584,7 +574,6 @@ pub fn damage_health_impl<A: EntityAccess>(
     } else {
         e.vitals.hp = e.vitals.max_hp;
     }
-    shield_health_spell
 }
 
 /// `BaseObject.GetCharStatus()`（`BaseObject.cs:1499-1503`）：
@@ -894,11 +883,14 @@ mod tests {
         );
     }
 
-    /// **oracle 向量（源行）**：`BaseObject.cs:775-793` 盾支内 `HealthSpellChanged()` +
-    /// `ActorBuffSystem.cs:252-255` 毒伤段 `HealthSpellChanged()` ⇒ 中毒+魔法盾同一毒伤
-    /// 恰两次 53/health_spell_changes；第一帧 HP=扣减前/MP=扣后，第二帧 HP=扣后/MP=扣后。
+    /// **oracle 向量（队列语义源行）**：盾支内 `HealthSpellChanged()`（`BaseObject.cs:793`）+
+    /// 毒伤段 `HealthSpellChanged()`（`ActorBuffSystem.cs:252-255`）是两次 `SendUpdateMsg(53)`：
+    /// 同 ident/优先级 68 后到覆盖 pending（`BaseObject.Message.cs:283-305`），且 handler 在
+    /// **出队时**用当前 `WAbil.HP/MP/MaxHP` 拼帧（`PlayObject.Message.cs:1736-1739`；
+    /// `audit-healthspell-dedup-20261019.md` §1.1/§1.4；`healthspell.rs` 组内覆盖用例）
+    /// ⇒ 正常 pump 下规范可观测 = **1 帧终态 (HP 扣后, MP 扣后)**。
     #[test]
-    fn poison_with_magic_shield_emits_two_health_spell_changes_in_oracle_order() {
+    fn poison_with_magic_shield_emits_one_health_spell_change_final_state() {
         let mut w = world_with_players(&[1]);
         w.poison_dec_health_time = 2500;
         let base = w.clock_ms + BUFF_EPOCH_MS;
@@ -914,19 +906,19 @@ mod tests {
         w.magic_shield_on(1, 30);
         assert!(w.make_posion(1, BuffType::GreenPoison as u8, 30, 9));
         // DamageHealth(nDamage=point+1=10)：nSpdam=Round(15)=15 > MP=6 ⇒ MP=0，
-        // nSpdam=9，nDamage=Round(9/1.5)=6 ⇒ HP 100→94；盾支在 HP 扣前记第一帧 (100,0)，
-        // 毒伤段在 HP 扣后记第二帧 (94,0)。
+        // nSpdam=9，nDamage=Round(9/1.5)=6 ⇒ HP 100→94；oracle 两次 HealthSpellChanged
+        // 经 SendUpdateMsg 同 ident 覆盖 + 出队读当前 WAbil ⇒ 仅 1 帧终态 (94, 0)。
         let out = w.buff_do_work(base);
         assert_eq!(
             out.health_spell_changes,
-            vec![(1, 100, 0), (1, 94, 0)],
-            "中毒+魔法盾：第一帧 HP=扣前/MP=扣后，第二帧 HP=扣后/MP=扣后（oracle 两次 HealthSpellChanged）"
+            vec![(1, 94, 0)],
+            "中毒+魔法盾：oracle 同 ident 去重 + 出队读当前 WAbil ⇒ 单帧终态 (hp=94, mp=0)"
         );
         assert_eq!(w.entities.get(1).unwrap().mp, 0);
         assert_eq!(w.entities.get(1).unwrap().hp, 94);
     }
 
-    /// 无魔法盾对照：同一毒伤只产生一次 health_spell_changes（不回归旧行为）。
+    /// 无魔法盾对照：同一毒伤只产生一次 health_spell_changes（终态；不回归旧行为）。
     #[test]
     fn poison_without_magic_shield_emits_one_health_spell_change() {
         let mut w = world_with_players(&[1]);
