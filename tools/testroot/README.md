@@ -39,6 +39,7 @@ operations at all.
 python -I -B tools/testroot/root_base.py --join lane/root
 python -I -B tools/testroot/preflight.py --root 'E:/UserTemp/<root>/M2GameSvr'
 python -I -B tools/testroot/restore.py --root 'E:/UserTemp/<root>/M2GameSvr'   # dry-run
+python -I -B tools/testroot/make_manifest.py --root 'E:/Mir2TestRoots/new/<lane>/...' --root-id 'new-<lane>-...' --write   # 新根显式 --root-id；勿用自动 e-mir2testroots-...
 python -I -B tools/testroot/selftest.py
 ```
 
