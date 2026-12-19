@@ -346,6 +346,11 @@ REGISTRY = [
     ("assert_shard_ownership", ["tools/window/shard/assert_shard_ownership.py", "--selftest"], False),
     ("golden_compare", ["tools/window/shard/golden_compare.py", "--selftest"], False),
     ("make_ports_b5", ["tools/window/shard/make_ports_b5.py", "--selftest"], False),
+    # 卡 openmir2-tool-selftest-gate-d1-red（2026-12-20）：temp-sweep 工具（e482e515c 合入）自带离线
+    # 红牙 T-TR-1..11（11/11 PASS、rc=0；夹具按设计只落 --base-dir 默认
+    # E:/UserFleet/evidence-temp-sweep-20261215/selftest/，不碰真实根、无删除）。
+    # 此前被 discover() 扫到却未分类 ⇒ 工具门 --inventory rc=2 且 --selftest 13 项派生红。
+    ("testroot", ["tools/testroot/selftest.py"], False),
 ]
 
 #: **单项显式预算（秒）**——卡 `openmir2-tool-gate-self-item-timeout-budget`（2026-12-09）。
