@@ -23030,10 +23030,13 @@ fn handle_spell_cmd_with_magic(
     // 下一 tick 即被刷回覆盖（ident53 窗口实测 15/15 + 存档 17；oracle 单份 `WAbil` 连扣
     // = 15/13 + 存档 13，卡 `openmir2-mp-session-projection-clobber`）——两份存储必须在
     // **每个写点**同步，否则就是本段原来登记的「第二份 MP」。
-    // 世界 `Entity` 的 `mp/max_mp`（`entity.rs:421-422`）另有潜在写者毒伤
-    // `buff::damage_health`（`mir2-rs/crates/world-bevy/src/buff.rs:503-520` 的 `damage_health`，唯一调用方 `make_posion` 当前无生产调用者）；
-    // 将来接毒/魔法盾消耗时同样按「写点同步」双写（HP 已有镜像先例：`lib.rs` 的 `e.health`
-    // 同步），不允许出现只写一侧的 MP 写点。
+    // 世界 `Entity` 的 `mp/max_mp` 另有写者：毒伤/魔法盾消耗走 `buff::damage_health_impl`
+    // （`mir2-rs/crates/world-bevy/src/buff.rs`；毒伤 `RM_POISON`→`make_posion_impl` 与
+    // `CM_SPELL` 31→`cast_shield_spell`→`magic_shield_on` 均已生产接线）。盾支内与毒伤段的
+    // 两次 `HealthSpellChanged()` 在 oracle 经 `SendUpdateMsg` 同 ident 覆盖 pending、出队时
+    // 读当前 WAbil（`BaseObject.Message.cs:283-305` + `PlayObject.Message.cs:1736-1739`）
+    // ⇒ 稳态仅 1 帧终态；`BuffSystem::operate` 记一条终态 `health_spell_changes` 与之等价。
+    // 宿主出帧时把记录值写回 `sg.state.wabil`（见 `drain_buff_downlink`），不在本处另造 MP 写点。
     //
     // **`HealthSpellChanged` 收件人**（`BaseObject.cs:700-709`）：`Race == Play` ⇒ `SendUpdateMsg`
     // （`BaseObject.Message.cs:283-305` 的 `SendMsg(this)` ⇒ 仅自己）；`ShowHp` ⇒ 再 `SendRefMsg`

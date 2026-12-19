@@ -552,12 +552,14 @@ pub fn damage_health_impl<A: EntityAccess>(
             // 为忠实起见保留截断语义（毒伤上界若将来放宽即生效）。
             n_damage = i32::from(mir2_shared::hutil::round(f64::from(n_spdam) / 1.5) as u16);
             // `HealthSpellChanged`（`BaseObject.cs:793`）的帧面归接线层（`SM_HEALTHSPELLCHANGED(53)`）。
-            //
-            // **登记（不可达差异，项⑤）**：oracle 在**盾支内**（本处）调一次 `HealthSpellChanged()`，
-            // 毒伤段（`ActorBuffSystem.cs:255`）**再**调一次 ⇒ 「中毒 + 魔法盾」同时生效时**一 pass 两帧**；
-            // Rust 只在毒伤段记一次 `health_spell_changes`（见 [`BuffSystem::operate`]）⇒ 只发一帧。
-            // **当前不可达**：毒与魔法盾的生产源均 deferred（`make_posion`/`magic_shield_on` 无生产调用者）
-            // ⇒ 运行期不会同时出现盾支与毒伤段 ⇒ 与 oracle 无观测差异。**不硬接**（等消费方接线批）。
+            // **队列语义（旧「两帧」读法已订正）**：盾支内一次 + 毒伤段（`ActorBuffSystem.cs:255`）
+            // 再调一次；两次都走 `SendUpdateMsg(RM_HEALTHSPELLCHANGED)`（同 ident=10052 / 优先级 68）
+            // ⇒ 同组后到覆盖 pending（`BaseObject.Message.cs:283-305`；audit-healthspell-dedup-20261019.md
+            // §1.1/§1.4；`healthspell.rs` `group_later_producer_overwrites_pending`），且 handler 在**出队时**
+            // 用当前 `WAbil.HP/MP/MaxHP` 拼帧（`PlayObject.Message.cs:1736-1739`）⇒ 正常 pump 下规范可观测为
+            // **1 帧终态（HP 扣后/MP 扣后）**，非调用时快照的两帧；仅 actor 线程恰在 MP 扣后/HP 扣前抢出队
+            // 的竞态才可能见到旧 HP，不能写成确定性单测。本仓 `BuffSystem::operate` 在 `damage_health_impl`
+            // 后记一条终态 `health_spell_changes`，与该 oracle 语义等价（毒/盾生产源均已接线）。
         }
     }
     let e = world.get_mut(actor_id).expect("actor exists");
@@ -879,6 +881,62 @@ mod tests {
             85,
             "未开 UnMagicShield ⇒ 走 MP 抵扣"
         );
+    }
+
+    /// **oracle 向量（队列语义源行）**：盾支内 `HealthSpellChanged()`（`BaseObject.cs:793`）+
+    /// 毒伤段 `HealthSpellChanged()`（`ActorBuffSystem.cs:252-255`）是两次 `SendUpdateMsg(53)`：
+    /// 同 ident/优先级 68 后到覆盖 pending（`BaseObject.Message.cs:283-305`），且 handler 在
+    /// **出队时**用当前 `WAbil.HP/MP/MaxHP` 拼帧（`PlayObject.Message.cs:1736-1739`；
+    /// `audit-healthspell-dedup-20261019.md` §1.1/§1.4；`healthspell.rs` 组内覆盖用例）
+    /// ⇒ 正常 pump 下规范可观测 = **1 帧终态 (HP 扣后, MP 扣后)**。
+    #[test]
+    fn poison_with_magic_shield_emits_one_health_spell_change_final_state() {
+        let mut w = world_with_players(&[1]);
+        w.poison_dec_health_time = 2500;
+        let base = w.clock_ms + BUFF_EPOCH_MS;
+        {
+            let e = w.entities.get_mut(1).unwrap();
+            e.vitals.hp = 100;
+            e.vitals.max_hp = 100;
+            e.vitals.mp = 6;
+            // 模拟已存活 3000ms ⇒ 首 pass 跨过 PosionDecHealthTime 触发毒伤。
+            e.buff.poisoning_tick = base - 3000;
+        }
+        // 生产入口：魔法盾（buff + magic_shield=true）+ 绿毒（GreenPoisoningPoint=9）。
+        w.magic_shield_on(1, 30);
+        assert!(w.make_posion(1, BuffType::GreenPoison as u8, 30, 9));
+        // DamageHealth(nDamage=point+1=10)：nSpdam=Round(15)=15 > MP=6 ⇒ MP=0，
+        // nSpdam=9，nDamage=Round(9/1.5)=6 ⇒ HP 100→94；oracle 两次 HealthSpellChanged
+        // 经 SendUpdateMsg 同 ident 覆盖 + 出队读当前 WAbil ⇒ 仅 1 帧终态 (94, 0)。
+        let out = w.buff_do_work(base);
+        assert_eq!(
+            out.health_spell_changes,
+            vec![(1, 94, 0)],
+            "中毒+魔法盾：oracle 同 ident 去重 + 出队读当前 WAbil ⇒ 单帧终态 (hp=94, mp=0)"
+        );
+        assert_eq!(w.entities.get(1).unwrap().mp, 0);
+        assert_eq!(w.entities.get(1).unwrap().hp, 94);
+    }
+
+    /// 无魔法盾对照：同一毒伤只产生一次 health_spell_changes（终态；不回归旧行为）。
+    #[test]
+    fn poison_without_magic_shield_emits_one_health_spell_change() {
+        let mut w = world_with_players(&[1]);
+        w.poison_dec_health_time = 2500;
+        let base = w.clock_ms + BUFF_EPOCH_MS;
+        {
+            let e = w.entities.get_mut(1).unwrap();
+            e.vitals.hp = 100;
+            e.vitals.max_hp = 100;
+            e.vitals.mp = 6;
+            e.buff.poisoning_tick = base - 3000;
+        }
+        assert!(w.make_posion(1, BuffType::GreenPoison as u8, 30, 9));
+        let out = w.buff_do_work(base);
+        // 无盾：DamageHealth 直接扣 HP（point+1 = 10）⇒ 100→90；仅毒伤段一次 HealthSpellChanged。
+        assert_eq!(out.health_spell_changes, vec![(1, 90, 6)]);
+        assert_eq!(w.entities.get(1).unwrap().hp, 90);
+        assert_eq!(w.entities.get(1).unwrap().mp, 6);
     }
 
     // ---------------- make_posion：CharStatus/GreenPoisoningPoint + **返回值语义** ----------------

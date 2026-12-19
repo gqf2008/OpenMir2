@@ -173,12 +173,13 @@ pub fn power_transparent(
     get_power13(rng, magic, level, 30) + i32::from(get_rpow(rng, sc)) * 3
 }
 
-// ---- 第二批已实装技能：DoSpell 的**效果表达式**（只取纯数值部分，施加承接后续批次）----------
+// ---- 第二批已实装技能：DoSpell 的**效果表达式**（施加已在 B4/B5 接线）----------------------
 //
 // 下列分支在 `MagicManager.DoSpell` 里对**已落地**的魔号求值；表达式本身只调 oracle 真身子函数
 // （`MPow`/`GetPower`/`GetPower13`/`GetRPow`/`GetAttackPower`），可直接产真身向量。
-// 其**施加**仍依赖地图/目标态（`MagPassThroughMagic` / `MagMakeFireCross` / `MagBigExplosion` /
-// `MagBubbleDefenceUp` 等），本片只对表达式取数，施加承接后续批次（报告『未实现』清单）。
+// 其**施加**已由 world.rs 的 `cast_fire_wall_spell` / `cast_shield_spell` 等效果体实现，
+// 并由 game-svr `CM_SPELL` 的 B4/B5 生产块（`handle_spell_cmd_with_magic`）调用（生产
+// `enable_buff_tick()` 已开）；本文件保留纯表达式/前置 helper，不再处于「施加待后续批次」状态。
 
 /// 火墙（`SKILL_EARTHFIRE = 22`）：`MagicManager.cs:412-413` 的 `MagMakeFireCross` 两个入参。
 ///
@@ -227,8 +228,9 @@ pub fn power_shield(rng: &mut impl RandomSource, magic: &MagicInfo, level: u8, m
 //   [`power_get_power_plus_mc`]。
 // - 48（`SKILL_GROUPAMYOUNSUL` → `MagGroupAmyounsul`，`MagicManager.cs:893-940`）：逐目标同
 //   [`power_poison`]（绿毒 40 / 红毒 30）。
-// 三者的**遍历/施加**仍依赖地图可见集（`GetMapBaseObjects`）、目标态与 `AntiMagic` 骰，
-// 本批只对表达式取数；施加承接攻击/魔法接线后的批次（报告『未实现』清单）。
+// 三者的**遍历/施加**已接到 world.rs 的 `cast_group_lightening_spell` /
+// `cast_group_poison_spell`（地图可见集 `mag_objects_in_range`、目标态与 `AntiMagic` 骰
+// 均在效果体内实现），并由 game-svr `CM_SPELL` 的 B4/B5 生产块调用；本文件仅保留表达式 helper。
 
 // ---- 施法前置（DoSpell 顶层门 + 武器/护身符）--------------------------------------------------
 //
