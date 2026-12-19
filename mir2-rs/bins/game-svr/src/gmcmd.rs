@@ -1403,6 +1403,29 @@ pub enum GmFrame {
     AttackMode(u8),
 }
 
+/// GotoLable 宿主接缝的 NPC 目标（oracle `SystemShare.FunctionNPC` / `ManageNPC`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GmGotoNpc {
+    /// `SystemShare.FunctionNPC`（`QFunction`）。
+    FunctionNpc,
+    /// `SystemShare.ManageNPC`（`QManage`）。
+    ManageNpc,
+}
+
+/// 一次 GM 命令产生的 GotoLable 请求（命令体纯；宿主同一事件内执行脚本）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GmGotoLabel {
+    /// `FunctionNPC` / `ManageNPC`。
+    pub target: GmGotoNpc,
+    /// 脚本标签（`"@Member"` / `"@OnHorse"`）。
+    pub label: &'static str,
+    /// `@是我`：`PlayerActor.ScriptGotoCount = 0`（`MemberFunctionCommand.cs:14`）。
+    pub reset_script_goto_count: bool,
+    /// 命令执行当下的 `PlayerActor.Permission`（脚本 `ISADMIN` 等条件读它；oracle 同步执行，
+    /// 宿主延后落地时必须用这一刻的快照，不能用延后时的会话权限）。
+    pub permission: u8,
+}
+
 /// 会话内 GM 状态（`PlayObject` 的同生命周期字段；随会话建/删）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GmSession {
@@ -1550,6 +1573,10 @@ pub struct GmSession {
     /// 命令体纯 ⇒ 只装标记；宿主在同一事件内按同屏可见性广播并清空
     /// （`lib.rs` 的 `apply_pending_gm_mountride`）。一次只留一条：连续命令不会叠加。
     pub pending_mount_ride: Option<u8>,
+    /// **GotoLable 宿主接缝**（卡 `openmir2-gm-gotolabel-seams`）：`@MemberFuncEx` / `@是我` /
+    /// `@OnHorse` 的 `FunctionNPC`/`ManageNPC.GotoLable` 请求；命令体只装本标记，宿主在同一
+    /// 事件内运行对应 NPC 脚本并排水（`lib.rs` 的 `apply_pending_gm_goto_label`）。
+    pub pending_goto_label: Option<GmGotoLabel>,
     /// **族 X1**：`@查看私聊` 的监听位镜像——oracle 写**目标** `WhisperHuman = PlayerActor`
     /// （谁在监听我；`ViewWhisperCommand.cs:33-39`）。本仓写面消费点（私聊回声路由）未接
     /// ⇒ 该位唯一可观测面 = 本命令的 toggle 回执，故以**说话者侧** `listening_to` 承载
@@ -1670,6 +1697,7 @@ impl Default for GmSession {
             horse_type: 0,
             pending_feature_changed: false,
             pending_mount_ride: None,
+            pending_goto_label: None,
             listening_to: None,
             probe_tick: 0,
             master_name: String::new(),
@@ -2661,17 +2689,25 @@ fn take_on_horse(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
         // 冻结为 0（A4）：`41.Series` 骑乘前后逐字节相同。
         sess.pending_feature_changed = true;
         sess.pending_mount_ride = Some(mount_id);
-        return no_frames(
-            "TakeOnHorse(T-277)：马牌 mount_id 已从背包 Shape 取得并置 HorseType/OnHorse；SM_MOUNTRIDE 与 SM_FEATURECHANGED 由宿主同一事件内广播；FunctionNPC.GotoLable(\"@OnHorse\", false) 脚本跳线未实现（脚本面归脚本卡）",
-        );
+        sess.pending_goto_label = Some(GmGotoLabel {
+            target: GmGotoNpc::FunctionNpc,
+            label: "@OnHorse",
+            reset_script_goto_count: false,
+            permission: sess.permission,
+        });
+        return GmResult::empty();
     }
     sess.on_horse = true;
     sess.pending_feature_changed = true;
     // 构造级 `HorseType != 0` 支（现网 oracle 不可达）：同样下发独立骑乘帧。
     sess.pending_mount_ride = Some(sess.horse_type);
-    no_frames(
-        "TakeOnHorse：FeatureChanged 外观帧已置 pending（宿主同一事件内广播 SM_FEATURECHANGED）；随后 FunctionNPC.GotoLable(PlayerActor,\"@OnHorse\",false) 脚本跳线未实现（卡 openmir2-gm-family-t-toggle-horse forbidden：脚本面归脚本卡；部署 FunctionNPC 在场 ⇒ oracle 该调用无 NRE）",
-    )
+    sess.pending_goto_label = Some(GmGotoLabel {
+        target: GmGotoNpc::FunctionNpc,
+        label: "@OnHorse",
+        reset_script_goto_count: false,
+        permission: sess.permission,
+    });
+    GmResult::empty()
 }
 
 /// `DisableFilterCommand.Execute`（`DisableFilterCommand.cs:12-22`，现网 `@DisableFilter`）：
@@ -4142,18 +4178,31 @@ fn reconnection(parameters: &str, sess: &mut GmSession) -> GmResult {
     GmResult::empty()
 }
 
-/// `MemberFunctionExCommand.Execute`（`MemberFunctionExCommand.cs:10-18`，现网 `@MemberFuncEx`）。
-fn member_func_ex() -> GmResult {
-    no_frames(
-        "MemberFuncEx：FunctionNPC.GotoLable(PlayerActor,\"@Member\",false) 宿主接缝未实现（函数式脚本面归脚本卡）",
-    )
+/// `MemberFunctionExCommand.Execute`（`MemberFunctionExCommand.cs:10-18`，现网 `@MemberFuncEx`）：
+/// `if (SystemShare.FunctionNPC != null) SystemShare.FunctionNPC.GotoLable(PlayerActor, "@Member", false);`
+/// —— 命令体零帧，只装 GotoLable 请求；`FunctionNPC == null` 的守卫在宿主执行处（`has_function_npc`）。
+fn member_func_ex(sess: &mut GmSession) -> GmResult {
+    sess.pending_goto_label = Some(GmGotoLabel {
+        target: GmGotoNpc::FunctionNpc,
+        label: "@Member",
+        reset_script_goto_count: false,
+        permission: sess.permission,
+    });
+    GmResult::empty()
 }
 
-/// `MemberFunctionCommand.Execute`（`MemberFunctionCommand.cs:9-17`，现网 `@是我`）。
-fn member_function() -> GmResult {
-    no_frames(
-        "是我(MemberFunction)：ScriptGotoCount=0 + ManageNPC.GotoLable(\"@Member\") 宿主接缝未实现（脚本面归脚本卡）",
-    )
+/// `MemberFunctionCommand.Execute`（`MemberFunctionCommand.cs:9-17`，现网 `@是我`）：
+/// `if (SystemShare.ManageNPC != null) { PlayerActor.ScriptGotoCount = 0;
+/// SystemShare.ManageNPC.GotoLable(PlayerActor, "@Member", false); }`
+/// —— 命令体零帧，只装 GotoLable 请求；`ManageNPC == null` 的守卫/`ScriptGotoCount=0` 在宿主执行处。
+fn member_function(sess: &mut GmSession) -> GmResult {
+    sess.pending_goto_label = Some(GmGotoLabel {
+        target: GmGotoNpc::ManageNpc,
+        label: "@Member",
+        reset_script_goto_count: true,
+        permission: sess.permission,
+    });
+    GmResult::empty()
 }
 
 /// 敌方两条消息（「正在找你」+ 说话者位置）发给**对方玩家**——本仓 `GmResult` 只有说话者
@@ -5463,6 +5512,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
     sess.pending_clear_bag = None;
     sess.pending_feature_changed = false;
     sess.pending_mount_ride = None;
+    sess.pending_goto_label = None;
     sess.pending_reconnect = None;
     sess.pending_gm_die = None;
     sess.pending_gm_revive = None;
@@ -5703,8 +5753,8 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
         Imp::SearchMaster => search_master(sess, world),
         Imp::SearchDear => search_dear(sess, world),
         Imp::Reconnection => reconnection(parameters, sess),
-        Imp::MemberFuncEx => member_func_ex(),
-        Imp::MemberFunction => member_function(),
+        Imp::MemberFuncEx => member_func_ex(sess),
+        Imp::MemberFunction => member_function(sess),
 
         // ---- 族 X2 · 批 B（重 R 6 条）----
         Imp::KillCmd => kill_cmd(parameters, world, sess),
@@ -11243,10 +11293,19 @@ mod tests {
         assert_eq!(sess.horse_type, 3, "HorseType := 马牌 mount_id");
         assert!(sess.pending_feature_changed, "41 仍按 oracle 登记");
         assert_eq!(sess.pending_mount_ride, Some(3), "SM_MOUNTRIDE(3)");
-        let note = r.log_note.expect("马牌支必须登记来源");
+        assert_eq!(
+            sess.pending_goto_label,
+            Some(GmGotoLabel {
+                target: GmGotoNpc::FunctionNpc,
+                label: "@OnHorse",
+                reset_script_goto_count: false,
+                permission: 10,
+            }),
+            "马牌支必须装 FunctionNPC.GotoLable(\"@OnHorse\", false) 请求（权限快照=10）"
+        );
         assert!(
-            note.contains("T-277") && note.contains("GotoLable"),
-            "{note}"
+            r.log_note.is_none(),
+            "GotoLable 已接缝，不再登记未实现 note"
         );
         // ④ 构造 HorseType≠0（现网 oracle 不可达，支结构 1:1）。
         let mut sess = GmSession {
@@ -11259,16 +11318,23 @@ mod tests {
         assert!(sess.on_horse, "应翻为 true");
         assert!(sess.pending_feature_changed, "外观帧必须登记 pending");
         assert_eq!(sess.pending_mount_ride, Some(5), "骑乘帧带 HorseType");
-        let note = r.log_note.expect("上马支必须登记 @OnHorse 跳线接缝");
-        assert!(
-            note.contains("@OnHorse") && note.contains("GotoLable"),
-            "{note}"
+        assert_eq!(
+            sess.pending_goto_label,
+            Some(GmGotoLabel {
+                target: GmGotoNpc::FunctionNpc,
+                label: "@OnHorse",
+                reset_script_goto_count: false,
+                permission: 10,
+            }),
+            "HorseType≠0 上马支同样装 FunctionNPC.GotoLable(\"@OnHorse\") 请求"
         );
+        assert!(r.log_note.is_none());
         // 上马后再敲：已骑马静默、无重复标记。
         let r = exec(&mut sess, &GmConfig::default(), "@OnHorse");
         assert!(r.msgs.is_empty() && r.log_note.is_none());
         assert!(!sess.pending_feature_changed, "第二次已静默");
         assert_eq!(sess.pending_mount_ride, None, "第二次不登记骑乘帧");
+        assert_eq!(sess.pending_goto_label, None, "已骑马静默不装 GotoLable");
     }
 
     /// **A3（卡 `openmir2-gm-family-t-toggle-horse`）**：`DisableFilter` 翻的是**全局位**
@@ -12906,15 +12972,38 @@ mod tests {
             "RM 泵 ⇒ 命令体零帧"
         );
         assert_eq!(sess.pending_reconnect.as_deref(), Some("1.2.3.4/7200"));
-        // 两个 GotoLable 接缝：零帧 + note。
-        for line in ["@MemberFuncEx", "@是我"] {
-            let r = execute(&mut sess, &cfg, &bare, line);
-            assert!(r.msgs.is_empty() && r.frames.is_empty(), "{line}");
-            assert!(
-                r.log_note.expect("{line} 必须登记").contains("GotoLable"),
-                "{line}"
-            );
-        }
+        // 两个 GotoLable 接缝：命令体零帧；装 pending 目标/标签/权限快照
+        // （oracle MemberFunctionExCommand.cs:10-18 / MemberFunctionCommand.cs:9-17）。
+        let r = execute(&mut sess, &cfg, &bare, "@MemberFuncEx");
+        assert!(r.msgs.is_empty() && r.frames.is_empty() && r.log_note.is_none());
+        assert_eq!(
+            sess.pending_goto_label,
+            Some(GmGotoLabel {
+                target: GmGotoNpc::FunctionNpc,
+                label: "@Member",
+                reset_script_goto_count: false,
+                permission: 10,
+            }),
+            "@MemberFuncEx ⇒ FunctionNPC.GotoLable(@Member,false)"
+        );
+        let r = execute(&mut sess, &cfg, &bare, "@是我");
+        assert!(r.msgs.is_empty() && r.frames.is_empty() && r.log_note.is_none());
+        assert_eq!(
+            sess.pending_goto_label,
+            Some(GmGotoLabel {
+                target: GmGotoNpc::ManageNpc,
+                label: "@Member",
+                reset_script_goto_count: true,
+                permission: 10,
+            }),
+            "@是我 ⇒ ScriptGotoCount=0 + ManageNPC.GotoLable(@Member,false)"
+        );
+        // 一次性：下一条无关命令入口清空。
+        let _ = execute(&mut sess, &cfg, &bare, "@Reconnection");
+        assert_eq!(
+            sess.pending_goto_label, None,
+            "execute 入口清 pending_goto_label"
+        );
         // 宿主线上帧（GmRig 生产入口）在 lib.rs tests 的
         // `gm_reconnection_emits_sm_reconnect_through_handle_say` 覆盖。
     }
