@@ -55,7 +55,9 @@
 //! - **`CM_BUTCH` 的 `MeatQuality`/`Skeleton` RNG 效果体**：`M2Share.RandomNumber` 序列 + 动物实体
 //!   未建模 ⇒ 只产出「是否进入屠宰体」「是否发 `RM_BUTCH`」标志。
 //! - **`CM_USERMAKEDRUGITEM` 的 `Merchant.ClientMakeDrugItem` 体**（`Merchant.cs:1432`）：依赖
-//!   `MakeItem` 配方 + 背包/元宝，归商店车道 ⇒ 本模块只产出商人与距离门。
+//!   `MakeItem` 配方 + 背包/元宝，归商店车道；**生产体已在 `bins/game-svr/src/lib.rs`**
+//!   `handle_shop_cmd_inner`/区 k `make_drug_zone_local` → `shop::make_drug_item` 实现（制药片 WB），
+//!   本模块的 `client_make_drug_item` 仅保留决策门单测/接口说明（不是生产消费体）。
 
 use mir2_protocol::messages;
 use mir2_shared::oracle_defects::OracleDefects;
@@ -1496,5 +1498,98 @@ mod tests {
         ] {
             assert!(set.contains(&id), "派发臂应含 CM_{id}");
         }
+    }
+    /// `session_min_map` 的 oracle 等价：`Envirnoment.MinMap` 由 `MapManager.cs:92-95` 按 Envir 的
+    /// `MapName` 查 `MiniMapList` 固定（初值 0，`Envirnoment.cs:60`）；Rust 以会话 `map_id` →
+    /// `MapRegistry::name_of` → `MiniMapRegistry::get` 读时还原。切换地图后必须读新图的项；
+    /// 任一环缺失（无会话 / 无 Envir 注册表 / 无小地图表 / 地图不在表）⇒ 0（`ClientGetMinMap` 走 FAIL）。
+    #[test]
+    fn session_min_map_follows_session_map_and_returns_zero_when_missing() {
+        use mir2_envir::{MapInfoEntry, MapInfoFlag, MapLoader, MapRegistry};
+
+        // `MapRegistry::from_entries` 会按 `MapLoader` 装载 `Map/*.map`（map_id 只对成功装载的条目分配）；
+        // 造最小合法地图文件（20×20 全 0 格，同 `lib.rs` 的 minimap e2e 夹具）。
+        let base = std::env::temp_dir().join(format!(
+            "gs-minimap-registry-{}-{}",
+            std::process::id(),
+            mir2_shared::clock::boot_millis_i32().unsigned_abs()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Map")).unwrap();
+        let (w, h) = (20_i16, 20_i16);
+        let mut map_bytes = vec![0u8; mir2_envir::HEADER_BYTES];
+        map_bytes[0..2].copy_from_slice(&w.to_le_bytes());
+        map_bytes[2..4].copy_from_slice(&h.to_le_bytes());
+        map_bytes.resize(
+            mir2_envir::HEADER_BYTES
+                + usize::try_from(w).unwrap()
+                    * usize::try_from(h).unwrap()
+                    * mir2_envir::CELL_BYTES,
+            0,
+        );
+        std::fs::write(base.join("Map").join("0.map"), &map_bytes).unwrap();
+        std::fs::write(base.join("Map").join("1.map"), &map_bytes).unwrap();
+
+        let registry = MapRegistry::from_entries(
+            MapLoader::new(base.clone(), "Map", "Envir"),
+            vec![
+                MapInfoEntry {
+                    map_name: "MapA".to_string(),
+                    map_file_name: "0".to_string(),
+                    desc: String::new(),
+                    server_index: 0,
+                    flag: MapInfoFlag::default(),
+                },
+                MapInfoEntry {
+                    map_name: "MapB".to_string(),
+                    map_file_name: "1".to_string(),
+                    desc: String::new(),
+                    server_index: 0,
+                    flag: MapInfoFlag::default(),
+                },
+            ],
+        );
+        assert_eq!(registry.name_of(0), Some("MapA"));
+        assert_eq!(registry.name_of(1), Some("MapB"));
+        // `MapA` 在 MiniMap.txt 里写成小写 `mapa`：查表 OrdinalIgnoreCase。
+        let (minimap, dups) = mir2_envir::load_minimap("mapa 7\nMapB 9\n");
+        assert!(dups.is_empty());
+
+        let mut world = mir2_world_bevy::World::with_maps(vec![(16, 16), (16, 16)]);
+        world.open_session("hero");
+        world
+            .enter_map(
+                "hero",
+                mir2_world_bevy::EntitySpawn::new(0, "hero", 5, 5),
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            session_min_map(&world, "hero", Some(&registry), Some(&minimap)),
+            7,
+            "map 0 (MapA) → MiniMapList[MapA]=7"
+        );
+
+        world.switch_map("hero", 1, 7, 9).unwrap();
+        assert_eq!(
+            session_min_map(&world, "hero", Some(&registry), Some(&minimap)),
+            9,
+            "switch_map 后读新图 MapB 的 MinMap=9（等价 Envir.MinMap 随 Envir 固定）"
+        );
+
+        // 任一环缺失 ⇒ 0（oracle 初值 0 ⇒ ClientGetMinMap 走 SM_READMINIMAP_FAIL）。
+        assert_eq!(
+            session_min_map(&world, "nobody", Some(&registry), Some(&minimap)),
+            0
+        );
+        assert_eq!(session_min_map(&world, "hero", None, Some(&minimap)), 0);
+        assert_eq!(session_min_map(&world, "hero", Some(&registry), None), 0);
+        let empty = mir2_envir::minimap::MiniMapRegistry::default();
+        assert_eq!(
+            session_min_map(&world, "hero", Some(&registry), Some(&empty)),
+            0,
+            "地图不在 MiniMap.txt ⇒ 初值 0"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

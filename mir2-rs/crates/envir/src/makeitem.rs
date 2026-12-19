@@ -17,9 +17,13 @@
 //! （`GameApp.cs:23`），`.Add` 在键已存在时**抛 `ArgumentException`**；`LoadMakeItem` **无 try/catch**
 //! ⇒ oracle 异常穿透（`GameApp.cs:222-226` 的 `InitializeWorld` catch 吞掉、后续装载整段跳过）。
 //! 本模块忠实建模为 [`EnvirError::MakeItemDuplicateGroup`]（`Err`），**不"顺手修"成先到保留**。
-//! 消费点（**不在本片**，登记）：`M2Share.GetMakeItemInfo`（`M2Share.cs:832-840`）→
-//! `Merchant.ClientMakeDrugCheckNeedItem`（`Merchant.cs:1432-1439`），由入站 `CM_USERMAKEDRUGITEM(1034)`
-//! 触发（R1 红名单，Rust 侧未实现）⇒ 本片只做「解析 + 注册表 + 宿主装载」。
+//! 消费点**已接线**（2026-12-20 注释核对；制药片 WB 已闭环）：
+//! - `M2Share.GetMakeItemInfo`（`M2Share.cs:832-840`）→ `Merchant.ClientMakeDrugCheckNeedItem`
+//!   （`Merchant.cs:1432-1500`）与 `Merchant.ClientMakeDrugItem`（`:1500-1551`）；
+//! - 入口：`CM_USERMAKEDRUGITEM(1034)`（`PlayObject.Message.cs:972-974` → `PlayObject.Operate.cs:1216-1226`）
+//!   → 生产 `bins/game-svr/src/lib.rs` `handle_shop_cmd_inner` / 区 k `make_drug_zone_local`
+//!   → `game_svr::shop::{check_need_item, make_drug_item}`；
+//! - 宿主装载在 `bins/game-svr/src/contentload.rs::load_make_item_file`，结果进 `EnterConfig.make_items`。
 
 use mir2_shared::hutil32::{arrest_string_ex_ref, get_valid_str3, str_to_int, ArrestWrite};
 

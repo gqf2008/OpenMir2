@@ -5198,7 +5198,10 @@ async fn run_inner(args: &[String]) -> Result<()> {
     // - `GameApp.cs:204 M2Share.LoadLineNotice(SystemShare.GetNoticeFilePath("LineNotice.txt"))`
     //   （`Initialize` 里公告之后）。
     // 解析半在 `crates/envir`（MiniMap/MakeItem）与本 crate 的 `notice.rs`（LineNotice）；
-    // 本块只做「读文件 + 解析 + 日志」，结果登记进 [`EnterConfig`]（消费点属 R1 入站红名单，未实现 ⇒ 登记）。
+    // 本块只做「读文件 + 解析 + 日志」，结果进 [`EnterConfig`]。消费点**已接线**（2026-12-20 注释核对）：
+    // MiniMap → `handle_inbound_cmd` 的 `CM_WANTMINIMAP`（`inbound::session_min_map` → 710/711）；
+    // MakeItem → `handle_shop_cmd_inner`/`make_drug_zone_local` 的 `CM_USERMAKEDRUGITEM`
+    // → `shop::make_drug_item`/`check_need_item`。
     let minimap = match game_svr::contentload::load_minimap_file(&envir_loader) {
         Ok(Some((reg, dups))) => {
             // 复刻 `Maps.cs:411 LogService.Error($"重复小地图配置信息[...]")`。
@@ -9367,9 +9370,11 @@ struct InboundFramesCtx<'a> {
 /// 非法支只有一条红字 `SysMsg`），oracle 锚见该分支内的逐行注释。
 ///
 /// **未做**（逐项登记在 `inbound` 模块头「未做清单」）：`RM_BUTCH`/
-/// `RM_POWERHIT` 附近广播、`GetGoodTick` 直发字节、`SM_MENU_OK`/`SysMsg` 文案、密码态持久化、
-/// 商人注册表/配方体。（`Envir.MinMap` 已接线：`CM_WANTMINIMAP` 经 [`inbound::session_min_map`]
-/// 按会话 `map_id` 还原 oracle 的 `Envirnoment.MinMap`。）
+/// `RM_POWERHIT` 附近广播、`GetGoodTick` 直发字节、`SM_MENU_OK`/`SysMsg` 文案、密码态持久化。
+/// （`Envir.MinMap` 已接线：`CM_WANTMINIMAP` 经 [`inbound::session_min_map`]
+/// 按会话 `map_id` 还原 oracle 的 `Envirnoment.MinMap`；`CM_USERMAKEDRUGITEM` 的生产体在商店车道
+/// `handle_shop_cmd_inner`/区 k `make_drug_zone_local` → `shop::make_drug_item` 已实现，
+/// 本模块的 `client_make_drug_item` 仅作决策单测/兜底说明。）
 #[allow(clippy::too_many_arguments)]
 fn handle_inbound_cmd(
     cmd: &CommandMessage,
@@ -39724,8 +39729,10 @@ struct EnterConfig {
     /// → `inbound::session_min_map`（会话 `map_id` → `MapName` → 本表 = oracle `Envirnoment.MinMap`）
     /// → `SM_READMINIMAP_OK/FAIL`（`handle_inbound_cmd` 接线）。
     minimap: Option<mir2_envir::minimap::MiniMapRegistry>,
-    /// **R0-3**：`Envir/MakeItem.txt` 解析出的合成配方表（`load_make_item_file`）。消费点
-    /// （`CM_USERMAKEDRUGITEM` → `Merchant.ClientMakeDrugCheckNeedItem`）属 R1 ⇒ 暂只登记。
+    /// **R0-3**：`Envir/MakeItem.txt` 解析出的合成配方表（`load_make_item_file`）。
+    /// 消费点**已接线**（2026-12-20 注释核对；制药片 WB）：`handle_shop_cmd_inner` 及区 k
+    /// `make_drug_zone_local` 的 `CM_USERMAKEDRUGITEM` → `shop::make_drug_item` / `check_need_item`
+    /// （`Merchant.cs:1432-1551`）。
     make_items: Option<mir2_envir::makeitem::MakeItemRegistry>,
     /// **AdminList 消费点（卡 `openmir2-envir-adminlist-consumer`）**：`Envir/AdminList.txt`
     /// 解析出的管理员行（主线程装载，`game_svr::adminlist::load_admin_list_file`）；
