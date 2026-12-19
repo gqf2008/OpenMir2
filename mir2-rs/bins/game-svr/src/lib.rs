@@ -9341,8 +9341,10 @@ fn apply_pending_gm_goto_label(
     }
     // `MAPMOVE`/`MAP`：经临时 `ShopSession::pending_space_moves` 复用唯一落地函数。
     if !space_moves.is_empty() {
-        let mut tmp = ShopSession::default();
-        tmp.pending_space_moves = space_moves;
+        let mut tmp = ShopSession {
+            pending_space_moves: space_moves,
+            ..ShopSession::default()
+        };
         apply_pending_space_moves(world, online, gates, registry, &mut tmp, chr_name);
     }
     if !broadcasts.is_empty() {
