@@ -23,6 +23,7 @@
 //! - 下发帧 `CM_WANTMINIMAP(1033)`（`PlayObject.Message.cs:969-971`）→ `ClientGetMinMap()`
 //!   （`PlayObject.Operate.cs:1204-1214`）→ `SM_READMINIMAP_OK/FAIL`：生产入口
 //!   `bins/game-svr/src/lib.rs` `handle_inbound_cmd`（`client_get_min_map`）。
+//!
 //! 宿主装载在 `bins/game-svr/src/contentload.rs::load_minimap_file`，结果进 `EnterConfig.minimap`。
 
 use mir2_shared::hutil32::{get_valid_str3, str_to_int};
