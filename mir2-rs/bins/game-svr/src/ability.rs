@@ -68,14 +68,13 @@
 //!   （`ApplyItemParameters(UseItems[i], stdItem)`，`PlayObject.cs:2122`），**不**叠
 //!   `GetUpgradeStdItem` 的 `Desc` 差量 ⇒ 本模块保持模板口径（oracle 原样，不是缺口）。
 //!   A-09 的差量只作用于 `ClientItem` 展示路径（`bag::upgrade_std_item` / `itemwire::encode_client_item`）。
-//! - **套装/特殊 Shape 的巨型 else-if 块**（`PlayObject.cs:2538-2849`）：未实现（普通物品不含这些 Shape）。
-//!   已对齐的只有其中影响 **HP 尾钳的门** 的三个 Shape：魔血项链/戒指/手镯（`ActorConst.cs:114/109/110`）。
-//!   `MoXieSuite`/`MuscleRing` 等套装**属性**仍未建模（登记 `T-17`）。
+//! - **套装/特殊 Shape 的巨型 else-if 块**（`PlayObject.cs:2140-2528` 槽位标志、`:2530-2778` 汇总）：**按 B13 有意延后，本卡不改**（`docs/issues/oracle-broken-features-20261205.md` B13「特殊 Shape 与套装物品无获取来源…先不做」；`T-17` 记录 `MoXieSuite`/`MuscleRing` 等套装属性未建模）。已对齐子集保留：影响 HP 尾钳门的魔血项链/戒指/手镯（`ActorConst.cs:114/109/110`）与 Revival/Flame/Recovery 戒指标志。`spiritArr[4]` 为 oracle 越界 bug（无 WAbil 输出），不做。
 //! - **`RecalcLevelAbilitys()` 尾部的 `Abil.HP > Abil.MaxHP ⇒ 钳`**（`PlayObject.cs:5309-5317`）：未单独建模；
 //!   对 `WAbil`/`52`/`752` **无可观测影响**——登录序里 `RecalcAbilitys` 会用 `wOldHP` 把 `WAbil.HP` 复原为
 //!   钳前的值，再由上面第 3 条（`2809-2816`）钳一次，终值相同。
-//! - **buff**（`M2Share.ActorBuffSystem`）、**技能对 HitPoint 的加成**（`MagicList`）：未实现。
-//! - `ApplyItemParametersByJob`（`PlayObject.cs:4889`，只对龙装 Shape 生效）：未实现。
+//! - **buff**（`M2Share.ActorBuffSystem`）：`BaseObject.Abil.cs:77-84` 的 `GetBuff(DefensePower/MagicDefensePower)` 只改 base `WAbil.AC/MAC`，随后 `PlayObject.cs:2902-2903` 尾部以 `Abil+AddAbil` 覆盖 ⇒ 对最终 `WAbil/SubAbility/HitSpeed` **无可观测影响**；oracle 无 buff 读 HitPoint 点（非缺口，不建模）。
+//! - **技能对 HitPoint 的加成**（`MagicList`）：已由 [`crate::skill_ability::recalc_hit_speed_skills`] + [`recalc_abilitys_with_prior_and_skills`] 实现（生产 `lib.rs`/`enter.rs` 接入）。
+//! - **`ApplyItemParametersByJob`**（`PlayObject.cs:4889-5096`，由 `ApplyItemParameters:4413` 调用）：已实现 [`apply_item_parameters_by_job`] / [`apply_item_parameters_for_job`]（Dragon 戒/镯/链/衣/盔/武器、StdMode53 Lollipop/Medals、PBKING 衣，含 MakeWord(ushort,ushort) 回绕与 Hi 夹 255）。
 //! - `HitSpeed`/`Luck`/`Slowdown`/`Poison`/`UndeadPower`：不影响 `WAbil`/`SubAbility`，未纳入
 //!   `AddAbility`。**`WeaponStrong` 已建模**（卡 `openmir2-ability-weaponstrong`）：oracle 在
 //!   `ApplyItemParameters` 的 `StdMode 5/6`（`PlayObject.cs:4424-4426`）与 `24/26`（`:4563-4566`）
@@ -661,7 +660,7 @@ pub fn recalc_abilitys_with_prior_and_skills(
             add_weight(slot, tpl.weight, &mut wear_weight, &mut hand_weight);
             continue;
         }
-        apply_item_parameters(&mut add, tpl);
+        apply_item_parameters_for_job(&mut add, tpl, inputs.job);
         apply_item_parameters_ex(
             tpl,
             &mut max_weight,
@@ -891,6 +890,207 @@ fn bag_weight(catalog: &dyn ItemCatalog, bag: &[u16]) -> u16 {
         }
     }
     result
+}
+
+/// `PlayObject.ApplyItemParametersByJob`（`PlayObject.cs:4889-5096`）：在 `ApplyItemParameters`
+/// （`PlayObject.cs:4413`）内、`GetUpgradeStdItem` 之后按 `Job` 改写有效物品副本。
+///
+/// 纯函数；本仓有效物品=模板口径（probe `GetUpgradeStdItem` 为恒等拷贝），故按模板字段改写副本。
+/// `MakeWord(ushort, ushort)` 为 `lo | (hi << 8)`（低 16 位 OR，不截 8 位）——`Lo+1/Lo+2/Lo-2`
+/// 照 C# `(ushort)` 强转回绕（Lo=255 时 +1 溢入高字节；Lo<2 时 -2 回绕 0xFFFE OR 高字节）。
+/// `Job ∉ {0,1,2}` 时 oracle switch 无分支 ⇒ 原样返回。
+#[must_use]
+pub fn apply_item_parameters_by_job(item: &StdItem, job: u8) -> StdItem {
+    let mut it = item.clone();
+    let cw = |lo: u16, hi: u16| make_word_u16(lo, hi);
+    let cap = |v: u16| if v > 255 { 255 } else { v };
+    match job {
+        0 => match (item.std_mode, item.shape) {
+            (22, 198) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)),
+                    cap(u16::from(hi_byte(item.dc)) + 4),
+                );
+                it.mc = 0;
+                it.sc = 0;
+            }
+            (26, 199) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)) + 1,
+                    cap(u16::from(hi_byte(item.dc)) + 2),
+                );
+                it.mc = 0;
+                it.sc = 0;
+                it.ac = cw(
+                    u16::from(lo_byte(item.ac)),
+                    cap(u16::from(hi_byte(item.ac)) + 1),
+                );
+            }
+            (19, 200) | (10 | 11, 10) | (15, 201) => {
+                it.mc = 0;
+                it.sc = 0;
+            }
+            (5 | 6, 37) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)) + 1,
+                    cap(u16::from(hi_byte(item.dc)) + 28),
+                );
+                it.mc = 0;
+                it.sc = 0;
+                it.ac = cw(
+                    u16::from(lo_byte(item.ac)).wrapping_sub(2),
+                    u16::from(hi_byte(item.ac)),
+                );
+            }
+            (53, 1) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)),
+                    cap(u16::from(hi_byte(item.dc)) + 2),
+                );
+                it.mc = 0;
+                it.sc = 0;
+            }
+            (53, 2..=4) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)),
+                    cap(u16::from(hi_byte(item.dc))),
+                );
+                it.mc = 0;
+                it.sc = 0;
+            }
+            (10 | 11, 11) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)),
+                    cap(u16::from(hi_byte(item.dc)) + 2),
+                );
+                it.mc = 0;
+                it.sc = 0;
+                it.ac = cw(
+                    u16::from(lo_byte(item.ac)) + 2,
+                    cap(u16::from(hi_byte(item.ac)) + 4),
+                );
+                it.mp_add = item.mp_add + 30;
+            }
+            _ => {}
+        },
+        1 => match (item.std_mode, item.shape) {
+            (22, 198) => {
+                it.dc = 0;
+                it.sc = 0;
+            }
+            (26, 199) => {
+                it.dc = 0;
+                it.sc = 0;
+                it.ac = cw(
+                    u16::from(lo_byte(item.ac)),
+                    cap(u16::from(hi_byte(item.ac)) + 1),
+                );
+            }
+            (19, 200) | (10 | 11, 10) | (15, 201) => {
+                it.dc = 0;
+                it.sc = 0;
+            }
+            (5 | 6, 37) => {
+                it.sc = 0;
+                let hi = u16::from(hi_byte(item.mac));
+                it.mac = if hi > 12 {
+                    cw(u16::from(lo_byte(item.mac)), hi - 12)
+                } else {
+                    cw(u16::from(lo_byte(item.mac)), 0)
+                };
+            }
+            (53, 1) => {
+                it.dc = 0;
+                it.mc = cw(
+                    u16::from(lo_byte(item.mc)),
+                    cap(u16::from(hi_byte(item.mc)) + 2),
+                );
+                it.sc = 0;
+            }
+            (53, 2..=4) => {
+                it.dc = 0;
+                it.mc = cw(
+                    u16::from(lo_byte(item.mc)),
+                    cap(u16::from(hi_byte(item.mc))),
+                );
+                it.sc = 0;
+            }
+            (10 | 11, 11) => {
+                it.dc = 0;
+                it.sc = 0;
+                it.mac = cw(
+                    u16::from(lo_byte(item.mac)) + 1,
+                    cap(u16::from(hi_byte(item.mac)) + 2),
+                );
+                it.hp_add = item.hp_add + 30;
+            }
+            _ => {}
+        },
+        2 => match (item.std_mode, item.shape) {
+            (22, 198) | (26, 199) => {
+                it.mc = 0;
+            }
+            (19, 200) | (10 | 11, 10) | (15, 201) => {
+                it.dc = 0;
+                it.mc = 0;
+            }
+            (5 | 6, 37) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)) + 2,
+                    cap(u16::from(hi_byte(item.dc)) + 10),
+                );
+                it.mc = 0;
+                it.ac = cw(
+                    u16::from(lo_byte(item.ac)).wrapping_sub(2),
+                    u16::from(hi_byte(item.ac)),
+                );
+            }
+            (53, 1) => {
+                it.dc = 0;
+                it.mc = 0;
+                it.sc = cw(
+                    u16::from(lo_byte(item.sc)),
+                    cap(u16::from(hi_byte(item.sc)) + 2),
+                );
+            }
+            (53, 2..=4) => {
+                it.dc = 0;
+                it.mc = 0;
+                it.sc = cw(
+                    u16::from(lo_byte(item.sc)),
+                    cap(u16::from(hi_byte(item.sc))),
+                );
+            }
+            (10 | 11, 11) => {
+                it.dc = cw(
+                    u16::from(lo_byte(item.dc)) + 1,
+                    cap(u16::from(hi_byte(item.dc))),
+                );
+                it.mc = 0;
+                it.ac = cw(
+                    u16::from(lo_byte(item.ac)) + 1,
+                    cap(u16::from(hi_byte(item.ac))),
+                );
+                it.mac = cw(
+                    u16::from(lo_byte(item.mac)) + 1,
+                    cap(u16::from(hi_byte(item.mac))),
+                );
+                it.hp_add = item.hp_add + 20;
+                it.mp_add = item.mp_add + 10;
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    it
+}
+
+/// [`apply_item_parameters`] 的 job 版：按 `PlayObject.cs:4413` 先 `ApplyItemParametersByJob`
+/// 改写有效物品副本，再走同一 `StdMode` 累加。`recalc_abilitys*` 主循环使用本函数；
+/// `ApplyItemParametersEx` 在 oracle 中不调 `ByJob`，仍直接吃模板。
+pub fn apply_item_parameters_for_job(add: &mut AddAbility, item: &StdItem, job: u8) {
+    let eff = apply_item_parameters_by_job(item, job);
+    apply_item_parameters(add, &eff);
 }
 
 /// `PlayObject.ApplyItemParameters`（`PlayObject.cs:4407`）的本片子集：把有效物品的属性累加进 `AddAbil`。
@@ -2050,5 +2250,176 @@ mod tests {
             add.weapon_strong, 1,
             "负 SpecialPwr（部署 8 把武器 -1..-8）不写"
         );
+    }
+
+    /// `ApplyItemParametersByJob` 龙武器（`PlayObject.cs:4991-5015`）：`Lo±` 按 ushort 强转回绕 +
+    /// `MakeWord(ushort,ushort)` OR 语义；MAC Hi>12 减法；三职业分支（oracle 真实值见 byjob_1407/1408）。
+    #[test]
+    fn byjob_dragon_weapon_wrap_and_mac_hi() {
+        let tpl = StdItem {
+            std_mode: 5,
+            shape: 37,
+            ac: 0x0100,
+            mac: 0x0F02,
+            dc: 0x0320,
+            mc: 0x0506,
+            sc: 0x0708,
+            ..Default::default()
+        };
+        let w = apply_item_parameters_by_job(&tpl, 0);
+        assert_eq!(w.dc, 0x1F21, "Warr DC Lo+1, Hi+28 capped");
+        assert_eq!((w.mc, w.sc), (0, 0), "Warr 清 MC/SC");
+        assert_eq!(
+            w.ac, 0xFFFE,
+            "Lo=0-2→0xFFFE OR Hi=1<<8(已含于FFFE)；不截 8 位"
+        );
+        let wiz = apply_item_parameters_by_job(&tpl, 1);
+        assert_eq!(wiz.sc, 0);
+        assert_eq!(wiz.mac, 0x0302, "HiMAC=15>12 ⇒ Hi-12=3");
+        let mut low = tpl.clone();
+        low.mac = 0x0A03; // Hi=10 <= 12
+        assert_eq!(
+            apply_item_parameters_by_job(&low, 1).mac,
+            0x0003,
+            "Hi<=12 ⇒ Hi=0"
+        );
+        let t = apply_item_parameters_by_job(&tpl, 2);
+        assert_eq!(t.dc, 0x0D22, "Taos DC Lo+2, Hi+10");
+        assert_eq!((t.mc, t.ac), (0, 0xFFFE), "Taos 清 MC + AC 回绕");
+        let mut overflow = tpl.clone();
+        overflow.dc = 0x01FF; // Lo=255 +1 → 0x100 OR Hi<<8 保持低字节 0、高字节 OR
+        assert_eq!(
+            apply_item_parameters_by_job(&overflow, 0).dc,
+            0x1D00,
+            "Lo+1=0x100 OR (Hi+28=0x1D)<<8"
+        );
+        overflow.dc = 0x02FF;
+        assert_eq!(
+            apply_item_parameters_by_job(&overflow, 2).dc,
+            0x0D01,
+            "Lo+2=0x101 溢位 OR 高字节"
+        );
+    }
+
+    /// `ApplyItemParametersByJob` PBKING 衣（`PlayObject.cs:5059-5094`）：三职业零化 + 属性增量 +
+    /// HpAdd/MpAdd 增量；独立 `if` 不依赖 dragon else-if。
+    #[test]
+    fn byjob_pbking_dress_jobs() {
+        let tpl = StdItem {
+            std_mode: 10,
+            shape: 11,
+            ac: 0x02FF,
+            mac: 0x0405,
+            dc: 0x0A0B,
+            mc: 0x0102,
+            sc: 0x0304,
+            hp_add: 10,
+            mp_add: 20,
+            ..Default::default()
+        };
+        let w = apply_item_parameters_by_job(&tpl, 0);
+        assert_eq!(w.dc, 0x0C0B);
+        assert_eq!((w.mc, w.sc), (0, 0));
+        assert_eq!(
+            w.ac, 0x0701,
+            "LoAC=255+2=0x101 OR Hi(Cap? HiAC=2+4=6)<<8 → 0x0701"
+        );
+        assert_eq!(w.mp_add, 50, "Warr MpAdd+30");
+        let z = apply_item_parameters_by_job(&tpl, 1);
+        assert_eq!((z.dc, z.sc), (0, 0));
+        assert_eq!(z.mac, 0x0606, "LoMAC 5+1=6; Hi=4+2=6");
+        assert_eq!(z.hp_add, 40, "Wiz HpAdd+30");
+        let t = apply_item_parameters_by_job(&tpl, 2);
+        assert_eq!(t.dc, 0x0A0C, "Taos DC Lo+1, Hi cap");
+        assert_eq!(
+            (t.mc, t.hp_add, t.mp_add),
+            (0, 30, 30),
+            "Taos MC=0 + Hp/Mp 增量"
+        );
+        assert_eq!((t.ac, t.mac), (0x0300, 0x0406), "Taos AC/MAC Lo+1, Hi cap");
+        assert_eq!(
+            apply_item_parameters_by_job(&tpl, 7).dc,
+            tpl.dc,
+            "未知职业原样"
+        );
+    }
+
+    /// `ApplyItemParametersByJob` 其余 7 支（龙戒/镯/链/衣/盔 + Lollipop + Medals）矩阵（含零化与 Hi cap）。
+    #[test]
+    fn byjob_dragon_armor_and_symbol_matrix() {
+        let base = StdItem {
+            ac: 0x0203,
+            mac: 0x0405,
+            dc: 0x05FE,
+            mc: 0x0607,
+            sc: 0x0809,
+            ..Default::default()
+        };
+        let mk = |mode: u8, shape: u8| StdItem {
+            std_mode: mode,
+            shape,
+            ..base.clone()
+        };
+        // Dragon ring 22/198
+        let r = mk(22, 198);
+        let rw = apply_item_parameters_by_job(&r, 0);
+        assert_eq!((rw.dc, rw.mc, rw.sc), (0x09FE, 0, 0));
+        assert_eq!(apply_item_parameters_by_job(&r, 1).dc, 0);
+        assert_eq!(apply_item_parameters_by_job(&r, 1).sc, 0);
+        assert_eq!(apply_item_parameters_by_job(&r, 2).mc, 0);
+        // Dragon bracelet 26/199
+        let b = mk(26, 199);
+        let bw = apply_item_parameters_by_job(&b, 0);
+        assert_eq!((bw.mc, bw.sc), (0, 0));
+        assert_eq!(bw.ac, 0x0303, "AC Lo=3 Hi=2+1=3 → 0x0303");
+        let bz = apply_item_parameters_by_job(&b, 1);
+        assert_eq!((bz.dc, bz.sc, bz.ac), (0, 0, 0x0303));
+        assert_eq!(apply_item_parameters_by_job(&b, 2).mc, 0);
+        // Dragon necklace 19/200, dress 10/10, helmet 15/201 zeroing
+        for (mode, shape) in [(19, 200), (10, 10), (15, 201)] {
+            let x = mk(mode, shape);
+            assert_eq!(
+                (
+                    apply_item_parameters_by_job(&x, 0).mc,
+                    apply_item_parameters_by_job(&x, 0).sc
+                ),
+                (0, 0)
+            );
+            assert_eq!(
+                (
+                    apply_item_parameters_by_job(&x, 1).dc,
+                    apply_item_parameters_by_job(&x, 1).sc
+                ),
+                (0, 0)
+            );
+            assert_eq!(
+                (
+                    apply_item_parameters_by_job(&x, 2).dc,
+                    apply_item_parameters_by_job(&x, 2).mc
+                ),
+                (0, 0)
+            );
+        }
+        // Lollipop 53/1
+        let l = mk(53, 1);
+        let lw = apply_item_parameters_by_job(&l, 0);
+        assert_eq!((lw.mc, lw.sc), (0, 0));
+        assert_eq!(lw.dc, 0x07FE, "base DC Lo=254 Hi=5+2=7 → 0x07FE");
+        let lz = apply_item_parameters_by_job(&l, 1);
+        assert_eq!((lz.dc, lz.sc), (0, 0));
+        assert_eq!(lz.mc, 0x0807, "base MC Lo=7 Hi=6+2=8 → 0x0807");
+        let lt = apply_item_parameters_by_job(&l, 2);
+        assert_eq!((lt.dc, lt.mc), (0, 0));
+        assert_eq!(lt.sc, 0x0A09, "base SC Lo=9 Hi=8+2=10 → 0x0A09");
+        // Medals 53/2,3,4
+        for shape in [2, 3, 4] {
+            let m = mk(53, shape);
+            let mw = apply_item_parameters_by_job(&m, 0);
+            assert_eq!((mw.mc, mw.sc, mw.dc), (0, 0, l.dc), "mask cap 255 无变化");
+            let mz = apply_item_parameters_by_job(&m, 1);
+            assert_eq!((mz.dc, mz.sc, mz.mc), (0, 0, l.mc));
+            let mt = apply_item_parameters_by_job(&m, 2);
+            assert_eq!((mt.dc, mt.mc, mt.sc), (0, 0, l.sc));
+        }
     }
 }
