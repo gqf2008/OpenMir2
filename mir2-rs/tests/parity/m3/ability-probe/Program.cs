@@ -11,9 +11,9 @@
 //   * **有效物品 = 模板本身**：`GetUpgradeStdItem` 在探针里是**恒等拷贝**（只做
 //     CopyItemToClientItem 的字段搬运），即 Desc 升级差量与各 StdMode 的 GetUpgradeStdItem
 //     变换**不在本片作用域**（登记为未做）。Rust 侧收的也是"有效物品"，两侧同域。
-//   * **不**覆盖：套装/特殊 Shape 的巨型 else-if 块、buff（`ActorBuffSystem`）、
-//     技能对 HitPoint 的加成（MagicList 置空）、`ApplyItemParametersByJob` 的龙装分支。
-//     这些在卡内登记（见 ability.rs 模块文档）。
+//   * 覆盖 ApplyItemParametersByJob（PlayObject.cs:4889-5096；byjob_* 用例）。
+//   * **不**覆盖：套装/特殊 Shape 的巨型 else-if 块（B13 已登记有意延后）、buff（ActorBuffSystem；
+//     终值被 PlayObject 尾覆盖，无可观测输出）、MagicList 技能加成（置空；由 skill_ability 单测覆盖）。
 //
 // 只读：不连 MySQL、不写任何现网文件（`SystemShare.ItemSystem` 换成内存表）。
 //
@@ -388,6 +388,22 @@ internal static class Program
         SystemShare.Config.BonusAbilofWizard = TickWizard();
         SystemShare.Config.BonusAbilofTaos = TickTaos();
 
+        // ApplyItemParametersByJob（PlayObject.cs:4889-5096）专项模板：含 Lo=255/+1/+2/-2 回绕、
+        // MAC Hi>12、Hi cap=255、HpAdd/MpAdd 等边界；字节/字段由真实 oracle 计算。
+        table.Items[1401] = Tpl(stdMode: 22, shape: 198, weight: 4, ac: 0x0203, mac: 0x0405, dc: 0x05FE, mc: 0x0607, sc: 0x0809, hpAdd: 5, accurate: 2, atkSpd: 1); // DRAGON_RING
+        table.Items[1402] = Tpl(stdMode: 26, shape: 199, weight: 3, ac: 0x0F01, mac: 0x0201, dc: 0x2030, mc: 0x0102, sc: 0x0304, mpAdd: 7, accurate: 1, agility: 2); // DRAGON_BRACELET
+        table.Items[1403] = Tpl(stdMode: 19, shape: 200, weight: 5, ac: 0x0102, mac: 0x0304, dc: 0x0506, mc: 0x0708, sc: 0x090A, accurate: 1, atkSpd: 2); // DRAGON_NECKLACE
+        table.Items[1404] = Tpl(stdMode: 10, shape: 10, weight: 30, ac: 0x0102, mac: 0x0304, dc: 0x0506, mc: 0x0708, sc: 0x090A, hpAdd: 20, mpAdd: 10, agility: 2, mgAvoid: 4, toxAvoid: 3, effType1: 5, effRate1: 2, effValue1: 3); // DRAGON_DRESS male
+        table.Items[1405] = Tpl(stdMode: 11, shape: 10, weight: 30, ac: 0x0102, mac: 0x0304, dc: 0x0506, mc: 0x0708, sc: 0x090A, hpAdd: 20, mpAdd: 10); // DRAGON_DRESS female
+        table.Items[1406] = Tpl(stdMode: 15, shape: 201, weight: 8, ac: 0x0A0B, mac: 0x0C0D, dc: 0x0102, mc: 0x0304, sc: 0x0506, accurate: 2, mgAvoid: 1, toxAvoid: 2); // DRAGON_HELMET
+        table.Items[1407] = Tpl(stdMode: 5, shape: 37, weight: 20, ac: 0x0100, mac: 0x0F02, dc: 0x0320, mc: 0x0506, sc: 0x0708, specialPwr: 3, atkSpd: 2); // DRAGON_WEAPON (LoAC=0 -> -2 wrap; HiMAC=15>12)
+        table.Items[1408] = Tpl(stdMode: 6, shape: 37, weight: 20, ac: 0x0101, mac: 0x0A03, dc: 0x03FF, mc: 0x0506, sc: 0x0708, specialPwr: 4); // DRAGON_WEAPON (HiMAC=10<=12; LoDC=255)
+        table.Items[1410] = Tpl(stdMode: 53, shape: 1, weight: 1, dc: 0x02FE, mc: 0x03FD, sc: 0x04FC, hpAdd: 30, mpAdd: 20); // LOLLIPOP
+        table.Items[1411] = Tpl(stdMode: 53, shape: 2, weight: 1, dc: 0x02FE, mc: 0x03FD, sc: 0x04FC, hpAdd: 30, mpAdd: 20); // GOLD MEDAL
+        table.Items[1412] = Tpl(stdMode: 53, shape: 4, weight: 1, dc: 0x02FE, mc: 0x03FD, sc: 0x04FC, hpAdd: 30, mpAdd: 20); // BRONZE MEDAL
+        table.Items[1413] = Tpl(stdMode: 10, shape: 11, weight: 20, ac: 0x02FF, mac: 0x0405, dc: 0x0A0B, mc: 0x0102, sc: 0x0304, hpAdd: 10, mpAdd: 20); // DRESS_SHAPE_PBKING male (LoAC=255 +2)
+        table.Items[1414] = Tpl(stdMode: 11, shape: 11, weight: 20, ac: 0x02FF, mac: 0x0405, dc: 0x0A0B, mc: 0x0102, sc: 0x0304, hpAdd: 10, mpAdd: 20); // DRESS_SHAPE_PBKING female
+        table.Items[1415] = Tpl(stdMode: 10, shape: 0, weight: 1, dc: 0x0102, mc: 0x0304, sc: 0x0506, ac: 0x0708, mac: 0x090A, hpAdd: 1, mpAdd: 2); // control non-dragon
         // ---- 模板表（只覆盖本片作用域内会被 ApplyItemParameters 读到的字段） ----
         // index 1000+：裸装基线；1101.. 各种 StdMode 的普通物品。
         table.Items[1101] = Tpl(stdMode: 5, shape: 0, weight: 60, dc: 0x050A, mac: 0, sc: 0, specialPwr: 3);      // 武器
@@ -504,6 +520,19 @@ internal static class Program
         Case("repeat_taos_hit_accumulates", PlayerJob.Taoist, BaseAbil(), ZeroBonus(),
             new[] { new EquipSpec(ItemLocation.Weapon, 1303, 10) }, Array.Empty<ushort>());
 
+        // H. ApplyItemParametersByJob（PlayObject.cs:4889-5096）：9 类分支 × 三职业；及对照非龙装。
+        int[] byJobIdx = { 1401, 1402, 1403, 1404, 1405, 1406, 1407, 1408, 1410, 1411, 1412, 1413, 1414, 1415 };
+        int[] byJobSlot = { ItemLocation.Ringl, ItemLocation.ArmRingl, ItemLocation.Necklace, ItemLocation.Dress, ItemLocation.Dress, ItemLocation.Helmet, ItemLocation.Weapon, ItemLocation.Weapon, ItemLocation.Charm, ItemLocation.Charm, ItemLocation.Charm, ItemLocation.Dress, ItemLocation.Dress, ItemLocation.Dress };
+        PlayerJob[] jobs = { PlayerJob.Warrior, PlayerJob.Wizard, PlayerJob.Taoist };
+        for (int i = 0; i < byJobIdx.Length; i++)
+        {
+            for (int j = 0; j < jobs.Length; j++)
+            {
+                Case($"byjob_{byJobIdx[i]}_{jobs[j]}", jobs[j], BaseAbil(), ZeroBonus(),
+                    new[] { new EquipSpec(byJobSlot[i], (ushort)byJobIdx[i], 10) }, Array.Empty<ushort>());
+            }
+        }
+
         // 模板表落盘（cases 只引用 index）
         var templateDtos = new Dictionary<string, object>();
         foreach (var kv in table.Items)
@@ -590,7 +619,7 @@ internal static class Program
                 "WAbil.AC/MAC/DC/MC/SC = word 相加（高字节 _MIN(255, …)）；WAbil.Weight = RecalcBagWeight()",
                 "hp_before/mp_before = 调用前 WAbil.HP/MP（oracle wOldHP/wOldMP，真机 = 记录 HP/MP），是本接缝的**输入**；cur_hp/cur_mp = 调用后 WAbil.HP/MP（**输出**，可能被 PlayObject.cs:2809-2816 钳过）",
                 "WAbil.HP 尾钳（PlayObject.cs:2809-2816）：Race==Play 且 HP>MaxHP 且 !mhNecklace&&!mhBracelet&&!mhRing ⇒ HP=MaxHP；MP 同理但无 mh 门",
-                "未覆盖：套装 else-if 块的**属性**（MoXieSuite/MuscleRing 等；魔血三件套的 Shape 门 135/133/134 已覆盖，但 AniCount≠0 时的 MaxHP/MaxMP 改写未建模）/ buff / MagicList 技能加成 / ApplyItemParametersByJob 龙装分支",
+                "未覆盖：套装 else-if 块的属性（B13 已登记有意延后；魔血三件套 Shape 门 135/133/134 的 AniCount≠0 未建模）/ buff（终值被尾覆盖无可观测输出）/ MagicList 技能加成（由 skill_ability 单测覆盖）；ApplyItemParametersByJob 已由 byjob_* 覆盖",
                 "expect_sub_repeat = 在同一对象上**再调一次** RecalcAbilitys() 的 SubAbility：AntiPoison/AntiMagic 被重置，而 PoisonRecover/HealthRecover/SpellRecover 与道士的 HitPoint 不重置 ⇒ 累加（T-18；PlayObject.cs:2890-2895 / BaseObject.Abil.cs:30-31）",
             },
             templates = templateDtos,
