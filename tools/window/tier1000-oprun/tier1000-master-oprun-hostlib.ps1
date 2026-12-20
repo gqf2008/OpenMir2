@@ -26,7 +26,17 @@ function ConvertTo-OpRunMap {
 function Read-OpRunJsonFile {
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+    $fs = $null; $sr = $null
+    try {
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+        $txt = $sr.ReadToEnd()
+        return ($txt | ConvertFrom-Json)
+    } catch { return $null } finally {
+        if ($null -ne $sr) { try { $sr.Dispose() } catch { } }
+        if ($null -ne $fs) { try { $fs.Dispose() } catch { } }
+    }
 }
 
 function Write-OpRunTextFileAtomic {
@@ -41,17 +51,27 @@ function Write-OpRunTextFileAtomic {
         $fs.Write($bytes, 0, $bytes.Length)
         $fs.Flush($true)
     } finally { $fs.Close() }
-    try {
-        if (Test-Path -LiteralPath $Path -PathType Leaf) {
-            $bak = $tmp + '.bak'
-            [System.IO.File]::Replace($tmp, $Path, $bak)
-            if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }
-        } else {
-            [System.IO.File]::Move($tmp, $Path)
+    $done = $false
+    $lastErr = $null
+    for ($i = 0; $i -lt 10; $i++) {
+        try {
+            if (Test-Path -LiteralPath $Path -PathType Leaf) {
+                $bak = $tmp + '.bak'
+                [System.IO.File]::Replace($tmp, $Path, $bak)
+                if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }
+            } else {
+                [System.IO.File]::Move($tmp, $Path)
+            }
+            $done = $true
+            break
+        } catch {
+            $lastErr = $_
+            Start-Sleep -Milliseconds 50
         }
-    } catch {
+    }
+    if (-not $done) {
         try { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } } catch { }
-        throw
+        throw $lastErr
     }
 }
 
@@ -61,10 +81,19 @@ function Write-OpRunJsonFileAtomic {
     Write-OpRunTextFileAtomic -Path $Path -Text $json
 }
 
+function Write-OpRunAsciiExitAtomic {
+    param([string]$Path, [int]$ExitCode)
+    Write-OpRunTextFileAtomic -Path $Path -Text ([string]$ExitCode + "`r`n")
+}
+
 function Add-OpRunGateLine {
     param([string]$Out, [string]$Line)
     $log = Join-Path $Out 'gate.log'
-    Add-Content -LiteralPath $log -Value $Line -Encoding UTF8
+    $last = $null
+    for ($i = 0; $i -lt 5; $i++) {
+        try { Add-Content -LiteralPath $log -Value $Line -Encoding UTF8 -ErrorAction Stop; return } catch { $last = $_; Start-Sleep -Milliseconds 50 }
+    }
+    throw $last
 }
 
 function Reset-OpRunQuietState {
@@ -139,7 +168,7 @@ function Test-OpRunLockProcessesAlive {
     }
     $launcherPid = 0
     if ($null -ne $Lock -and $null -ne $Lock.launcher_pid) { try { $launcherPid = [int]$Lock.launcher_pid } catch { $launcherPid = 0 } }
-    if ($launcherPid -gt 0 -and ($null -eq $Lock.host_pid -or $hostPid -le 0)) {
+    if ($launcherPid -gt 0) {
         $ls = ''
         if ($null -ne $Lock.launcher_started_at) { $ls = [string]$Lock.launcher_started_at }
         if (Test-OpRunPidMatchesStart -ProcessId $launcherPid -StartIso $ls) { return $true }
@@ -177,7 +206,40 @@ function Get-OpRunUniqueArchivePath {
     }
 }
 
-function Initialize-OpRunLock {
+function Get-OpRunLockGuardName {
+    param([string]$Td)
+    $full = [System.IO.Path]::GetFullPath($Td).ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $h = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($full))
+        $hex = (($h | ForEach-Object { $_.ToString('x2') }) -join '')
+        return ('Local\OpenMir2-oprun-lock-' + $hex.Substring(0, 24))
+    } finally { $sha.Dispose() }
+}
+
+function Invoke-OpRunLockGuard {
+    param([string]$Td, [scriptblock]$Action, [hashtable]$ActionArgs = @{}, [int]$TimeoutMs = 15000)
+    $name = ''
+    $m = $null
+    $acquired = $false
+    try {
+        $name = Get-OpRunLockGuardName -Td $Td
+        try { $m = New-Object System.Threading.Mutex -ArgumentList @($false, $name) } catch {
+            return [pscustomobject]@{ Ok = $false; Code = 'OPRUN_LAUNCH_BUSY'; Rc = 4; Message = ('mutex init failed: ' + $_.Exception.Message) }
+        }
+        try {
+            try { $acquired = $m.WaitOne($TimeoutMs, $false) } catch [System.Threading.AbandonedMutexException] { $acquired = $true }
+            if (-not $acquired) { return [pscustomobject]@{ Ok = $false; Code = 'OPRUN_LAUNCH_BUSY'; Rc = 4; Message = ('lock guard busy name=' + $name) } }
+            return (& $Action $ActionArgs)
+        } finally {
+            if ($acquired) { try { $m.ReleaseMutex() } catch { } }
+        }
+    } finally {
+        if ($null -ne $m) { try { $m.Dispose() } catch { } }
+    }
+}
+
+function Initialize-OpRunLockCore {
     param([string]$Td, [string]$AttemptId, [int]$LauncherPid, [string]$LauncherStartIso)
     $lockPath = Join-Path $Td 'run-host.lock'
     $statusPath = Join-Path $Td 'run-host.status.json'
@@ -235,16 +297,30 @@ function Initialize-OpRunLock {
     return @{ Ok = $true; Code = 'ok'; Rc = 0; LockPath = $lockPath; Lock = $lock; ArchiveLock = $archiveLock; ArchiveStatus = $archiveStatus }
 }
 
+function Initialize-OpRunLock {
+    param([string]$Td, [string]$AttemptId, [int]$LauncherPid, [string]$LauncherStartIso)
+    $a = @{ Td = $Td; AttemptId = $AttemptId; LauncherPid = $LauncherPid; LauncherStartIso = $LauncherStartIso }
+    $r = Invoke-OpRunLockGuard -Td $Td -Action { param($p) Initialize-OpRunLockCore -Td $p.Td -AttemptId $p.AttemptId -LauncherPid $p.LauncherPid -LauncherStartIso $p.LauncherStartIso } -ActionArgs $a
+    return $r
+}
+
 function Update-OpRunLockFromFile {
     param([string]$LockPath, [string]$AttemptId, [hashtable]$Updates)
-    $raw = Read-OpRunJsonFile -Path $LockPath
-    if ($null -eq $raw) { return $false }
-    $m = ConvertTo-OpRunMap $raw
-    if ([string]$m['attempt_id'] -ne $AttemptId) { return $false }
-    foreach ($k in $Updates.Keys) { $m[$k] = $Updates[$k] }
-    $m['updated_at'] = Get-OpRunNowIso
-    Write-OpRunJsonFileAtomic -Path $LockPath -Object $m
-    return $true
+    $td = [System.IO.Path]::GetDirectoryName($LockPath)
+    $a = @{ LockPath = $LockPath; AttemptId = $AttemptId; Updates = $Updates }
+    $r = Invoke-OpRunLockGuard -Td $td -Action {
+        param($p)
+        $raw = Read-OpRunJsonFile -Path $p.LockPath
+        if ($null -eq $raw) { return $false }
+        $m = ConvertTo-OpRunMap $raw
+        if ([string]$m['attempt_id'] -ne $p.AttemptId) { return $false }
+        foreach ($k in $p.Updates.Keys) { $m[$k] = $p.Updates[$k] }
+        $m['updated_at'] = Get-OpRunNowIso
+        Write-OpRunJsonFileAtomic -Path $p.LockPath -Object $m
+        return $true
+    } -ActionArgs $a
+    if ($r -is [pscustomobject] -and $null -ne $r.Code) { return $false }
+    return [bool]$r
 }
 
 function Get-OpRunFullEnvPairs {
@@ -347,22 +423,52 @@ function Invoke-OpRunPwshFile {
     return [int]$LASTEXITCODE
 }
 
+function Invoke-OpRunHostHeartbeat {
+    param($Hb, [switch]$Force)
+    $now = Get-Date
+    if (-not $Force) {
+        try { if (($now - $Hb.Last).TotalSeconds -lt 5) { return } } catch { }
+    }
+    $iso = $now.ToString('o')
+    $Hb.Status['heartbeat_at'] = $iso
+    $Hb.Status['updated_at'] = $iso
+    Write-OpRunJsonFileAtomic -Path $Hb.StatusPath -Object $Hb.Status
+    [void](Update-OpRunLockFromFile -LockPath $Hb.LockPath -AttemptId $Hb.AttemptId -Updates @{ heartbeat_at = $iso })
+    $Hb.Last = $now
+}
+
+function Invoke-OpRunPwshFileWithHeartbeat {
+    param([string]$Out, [string]$Td, [string]$ScriptPath, [string[]]$Arguments, [string]$Name, $Hb)
+    $outLog = Join-Path $Td ('oprun-step-' + $Name + '.out.log')
+    $errLog = Join-Path $Td ('oprun-step-' + $Name + '.err.log')
+    $pargs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath) + $Arguments
+    $p = Start-Process pwsh -ArgumentList $pargs -WindowStyle Hidden -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+    try { $null = $p.Handle } catch { }
+    while (-not $p.HasExited) {
+        Invoke-OpRunHostHeartbeat -Hb $Hb
+        [void]$p.WaitForExit(1000)
+    }
+    return [int]$p.ExitCode
+}
+
 function Set-OpRunStatusTerminal {
     param($Status, $Lock, [string]$StatusPath, [string]$LockPath, [int]$Rc, [string]$State = 'terminal', [string]$LastError = '', [string]$ReleasedBy = 'host')
     $now = Get-OpRunNowIso
+    $td = [System.IO.Path]::GetDirectoryName($StatusPath)
+    $needs = $false
+    try { $needs = Test-OpRunNeedsCloseout -Td $td -Status $Status } catch { }
     $Status['state'] = $State
     $Status['terminal'] = $true
     $Status['rc'] = $Rc
+    $Status['needs_closeout'] = $needs
     $Status['updated_at'] = $now
     $Status['last_error'] = $LastError
     Write-OpRunJsonFileAtomic -Path $StatusPath -Object $Status
-    if ($null -ne $Lock -and (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
-        $Lock['state'] = $State
-        $Lock['released'] = $true
-        $Lock['released_at'] = $now
-        $Lock['released_by'] = $ReleasedBy
-        $Lock['updated_at'] = $now
-        Write-OpRunJsonFileAtomic -Path $LockPath -Object $Lock
+    if (Test-Path -LiteralPath $LockPath -PathType Leaf) {
+        $ok = Update-OpRunLockFromFile -LockPath $LockPath -AttemptId ([string]$Status['attempt_id']) -Updates @{
+            state = $State; released = $true; released_at = $now; released_by = $ReleasedBy; needs_closeout = $needs; updated_at = $now
+        }
+        if (-not $ok) { throw 'lock_attempt_mismatch_terminal' }
     }
 }
 
@@ -404,6 +510,7 @@ function Invoke-OpRunHost {
             }
         }
     } catch { }
+    try {
     $now = Get-OpRunNowIso
     $status = [ordered]@{
         schema = 'tier1000-oprun-host-status/1'
@@ -427,15 +534,12 @@ function Invoke-OpRunHost {
         needs_closeout = $false
         last_error = ''
     }
-    # P3 ①: write initial status BEFORE updating lock host_pid
+    # P3 ①: write initial status BEFORE updating lock host_pid (inside try/catch)
     Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
-    $lock['host_pid'] = $PID
-    $lock['host_started_at'] = $pidStartIso
-    $lock['state'] = 'running'
-    $lock['updated_at'] = $now
-    Write-OpRunJsonFileAtomic -Path $lockPath -Object $lock
+    $lockUpd = Update-OpRunLockFromFile -LockPath $lockPath -AttemptId $attempt -Updates @{ host_pid = $PID; host_started_at = $pidStartIso; state = 'running'; updated_at = $now }
+    if (-not $lockUpd) { throw 'lock_update_failed' }
     Add-OpRunGateLine -Out $out -Line ('RUN_HOST_START pid=' + $PID + ' ppid=' + $ppid + ' parent=' + $parentName + ' attempt_id=' + $attempt + ' t=' + $now)
-    try {
+    $hb = @{ Status = $status; Lock = $lock; StatusPath = $statusPath; LockPath = $lockPath; AttemptId = $attempt; Last = Get-Date }
         if (-not [bool]$cfg.go_confirmed) {
             Add-OpRunGateLine -Out $out -Line 'RUN_RED missing -GoConfirmed'
             Set-OpRunStatusTerminal -Status $status -Lock $lock -StatusPath $statusPath -LockPath $lockPath -Rc 5 -LastError 'missing -GoConfirmed'
@@ -473,7 +577,7 @@ function Invoke-OpRunHost {
         }
         $sc = $cfg.scripts
         if ($null -eq $sc) { throw 'config.scripts missing' }
-        $preRc = Invoke-OpRunPwshFile -ScriptPath ([string]$sc.p0_rest) -Arguments @('-Out',$out,'-ExpectedDbotDb',[string]$cfg.expected_dbot_db,'-ExpectedDbotDbR',[string]$cfg.expected_dbot_db_r)
+        $preRc = Invoke-OpRunPwshFileWithHeartbeat -Out $out -Td $td -ScriptPath ([string]$sc.p0_rest) -Arguments @('-Out',$out,'-ExpectedDbotDb',[string]$cfg.expected_dbot_db,'-ExpectedDbotDbR',[string]$cfg.expected_dbot_db_r) -Name 'p0_rest' -Hb $hb
         Add-OpRunGateLine -Out $out -Line ('OP_RUN_PREFLIGHT p0_rest_rc=' + $preRc + ' expected_db=' + [string]$cfg.expected_dbot_db + ' expected_db_r=' + [string]$cfg.expected_dbot_db_r)
         if ($preRc -ne 0) {
             Reset-OpRunQuietState -Out $out -Reason 'op_run_preflight_p0_red'
@@ -481,7 +585,7 @@ function Invoke-OpRunHost {
             Set-OpRunStatusTerminal -Status $status -Lock $lock -StatusPath $statusPath -LockPath $lockPath -Rc 2 -LastError 'preflight_p0_red'
             return 2
         }
-        $coldRc = Invoke-OpRunPwshFile -ScriptPath ([string]$sc.cold_measure) -Arguments @('-Out',$out)
+        $coldRc = Invoke-OpRunPwshFileWithHeartbeat -Out $out -Td $td -ScriptPath ([string]$sc.cold_measure) -Arguments @('-Out',$out) -Name 'cold_measure' -Hb $hb
         Add-OpRunGateLine -Out $out -Line ('OP_RUN_PREFLIGHT cold_rc=' + $coldRc)
         if ($coldRc -eq 3) {
             $rel = ([string]$cfg.cold_margin_release_text -replace "[\r\n]+", ' ').Trim()
@@ -498,7 +602,7 @@ function Invoke-OpRunHost {
             Set-OpRunStatusTerminal -Status $status -Lock $lock -StatusPath $statusPath -LockPath $lockPath -Rc 2 -LastError ('preflight_cold_rc_' + $coldRc)
             return 2
         }
-        $extRc = Invoke-OpRunPwshFile -ScriptPath ([string]$sc.external_check) -Arguments @('-Out',$out)
+        $extRc = Invoke-OpRunPwshFileWithHeartbeat -Out $out -Td $td -ScriptPath ([string]$sc.external_check) -Arguments @('-Out',$out) -Name 'external_check' -Hb $hb
         Add-OpRunGateLine -Out $out -Line ('OP_RUN_PREFLIGHT external_post_cold_rc=' + $extRc)
         if ($extRc -ne 0) {
             Reset-OpRunQuietState -Out $out -Reason 'op_run_preflight_external_red'
@@ -508,6 +612,8 @@ function Invoke-OpRunHost {
         }
         $status['state'] = 'preflight_green'; $status['updated_at'] = Get-OpRunNowIso
         Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
+        Add-OpRunGateLine -Out $out -Line ('RUN_HOST_STEP state=preflight_green t=' + $status['updated_at'])
+        Invoke-OpRunHostHeartbeat -Hb $hb -Force
         $wsha = Get-OpRunSha256Lower -Path ([string]$sc.watchdog)
         if ($wsha -ne [string]$sc.watchdog_sha) {
             Reset-OpRunQuietState -Out $out -Reason 'watchdog_sha_red'
@@ -521,13 +627,16 @@ function Invoke-OpRunHost {
         Add-OpRunGateLine -Out $out -Line ('WATCHDOG_START pid=' + $wp.Id + ' t=' + (Get-OpRunNowIso) + ' script=' + [string]$sc.watchdog + ' sha=' + $wsha)
         $status['state'] = 'watchdog_started'; $status['updated_at'] = Get-OpRunNowIso
         Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
+        Add-OpRunGateLine -Out $out -Line ('RUN_HOST_STEP state=watchdog_started t=' + $status['updated_at'])
+        Invoke-OpRunHostHeartbeat -Hb $hb -Force
         $root = 'E:/UserTemp/l3-w3-asym/rust-root-d'
         $tierLog = 'E:/UserTemp/l3-w3-asym/rust-logs-tier1000-master-20261221'
         $exePath = 'E:/UserFleet/tier1000-pin-20261221/mir2-server.exe'
         $sargs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',[string]$sc.start_stack,'-Root',$root,'-LogDir',$tierLog,'-PortsProfile',($root + '/alt-port-profile.json'),'-Seed','42','-ServerExe',$exePath,'-WaitSeconds','180','-NoExitWatch')
         $sp = Start-Process pwsh -ArgumentList $sargs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $td 'start.out.log') -RedirectStandardError (Join-Path $td 'start.err.log')
         try { $null = $sp.Handle } catch { }
-        $sp.WaitForExit(); $src = $sp.ExitCode
+        while (-not $sp.HasExited) { Invoke-OpRunHostHeartbeat -Hb $hb; [void]$sp.WaitForExit(1000) }
+        $src = $sp.ExitCode
         $stxt = Get-Content -LiteralPath (Join-Path $td 'start.out.log') -Raw -ErrorAction SilentlyContinue
         Add-OpRunGateLine -Out $out -Line ('STACK_START rc=' + $src + ' has_start=' + ($stxt -match 'START game-svr') + ' has_ok=' + ($stxt -match 'MIR2_SERVER_STACK_OK') + ' t=' + (Get-OpRunNowIso))
         if ($src -ne 0 -or $stxt -notmatch 'MIR2_SERVER_STACK_OK') {
@@ -538,6 +647,8 @@ function Invoke-OpRunHost {
         }
         $status['state'] = 'stack_started'; $status['updated_at'] = Get-OpRunNowIso
         Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
+        Add-OpRunGateLine -Out $out -Line ('RUN_HOST_STEP state=stack_started t=' + $status['updated_at'])
+        Invoke-OpRunHostHeartbeat -Hb $hb -Force
         $lgArgs = @('-NoProfile','-File',[string]$sc.load_gate,'-StackKind','rust','-StackRoot',$root,'-Port','17000','-Tiers','1000','-Prefix','dbot','-HoldSec','600','-StaggerMs','20','-ActionProbeMs','1000','-Criteria','login,conn,tick,internal','-OutDir',(Join-Path $td 'out-t1000'),'-SkipBuild','-StackStartLog',(Join-Path $td 'start.out.log'),'-InWorldGateSec','240','-InWorldGatePct','95','-BotHeapLimitGB','12','-MemKillThresholdGB','14')
         $lg = Start-Process pwsh -ArgumentList $lgArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $td 'load_gate.out.log') -RedirectStandardError (Join-Path $td 'load_gate.err.log')
         try { $null = $lg.Handle } catch { }
@@ -545,6 +656,8 @@ function Invoke-OpRunHost {
         Add-OpRunGateLine -Out $out -Line ('LOAD_GATE_START pid=' + $lg.Id + ' t=' + $lgStartedIso + ' hold=600 inworld=240')
         $status['state'] = 'load_gate_started'; $status['load_gate_pid'] = $lg.Id; $status['load_gate_started_at'] = $lgStartedIso; $status['updated_at'] = $lgStartedIso
         Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
+        Add-OpRunGateLine -Out $out -Line ('RUN_HOST_STEP state=load_gate_started t=' + $lgStartedIso)
+        Invoke-OpRunHostHeartbeat -Hb $hb -Force
         $pf = Read-OpRunJsonFile -Path ([string]$sc.pin_frozen)
         $botSha = ''
         if ($null -ne $pf -and $null -ne $pf.botsrv) { $botSha = [string]$pf.botsrv.sha256 }
@@ -560,6 +673,7 @@ function Invoke-OpRunHost {
             while ((Get-Date) -lt $deadline) {
                 $bp = @(Get-Process BotSrv -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending | Select-Object -First 1)
                 if ($bp.Count -gt 0) { $botp = $bp[0]; break }
+                Invoke-OpRunHostHeartbeat -Hb $hb
                 Start-Sleep -Milliseconds 1000
             }
             if ($null -eq $botp) {
@@ -572,15 +686,8 @@ function Invoke-OpRunHost {
                 Add-OpRunGateLine -Out $out -Line ('COUNTERS_START pid=' + $cp.Id + ' bot_pid=' + $botp.Id + ' t=' + (Get-OpRunNowIso) + ' delay_ms=' + [int]((Get-Date) - $botp.StartTime).TotalMilliseconds)
             }
         }
-        $lastHb = Get-Date
         while (-not $lg.HasExited) {
-            if (((Get-Date) - $lastHb).TotalSeconds -ge 5) {
-                $hb = Get-OpRunNowIso
-                $status['heartbeat_at'] = $hb; $status['updated_at'] = $hb
-                Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
-                [void](Update-OpRunLockFromFile -LockPath $lockPath -AttemptId $attempt -Updates @{ heartbeat_at = $hb })
-                $lastHb = Get-Date
-            }
+            Invoke-OpRunHostHeartbeat -Hb $hb
             [void]$lg.WaitForExit(1000)
         }
         $exitCode = [int]$lg.ExitCode
@@ -597,12 +704,12 @@ function Invoke-OpRunHost {
         $status['verdict'] = $verdict
         $status['updated_at'] = $exitedIso
         Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
-        Set-Content -LiteralPath (Join-Path $td 'load_gate.exit') -Value $exitCode -Encoding ASCII
+        Write-OpRunAsciiExitAtomic -Path (Join-Path $td 'load_gate.exit') -ExitCode $exitCode
         Add-OpRunGateLine -Out $out -Line ('LOAD_GATE_END rc=' + $exitCode + ' verdict=' + $verdict + ' t=' + (Get-OpRunNowIso))
         Add-OpRunGateLine -Out $out -Line ('TIER1000_RUN_SCRIPT_DONE rc=' + $exitCode + ' verdict=' + $verdict)
         Add-OpRunGateLine -Out $out -Line ('RUN_HOST_END host_pid=' + $PID + ' attempt_id=' + $attempt + ' rc=' + $exitCode + ' verdict=' + $verdict + ' t=' + (Get-OpRunNowIso))
-        Set-OpRunStatusTerminal -Status $status -Lock $lock -StatusPath $statusPath -LockPath $lockPath -Rc 0 -LastError ''
-        return 0
+        Set-OpRunStatusTerminal -Status $status -Lock $lock -StatusPath $statusPath -LockPath $lockPath -Rc $exitCode -LastError ''
+        return $exitCode
     } catch {
         $msg = $_.Exception.Message
         try { Add-OpRunGateLine -Out $out -Line ('RUN_RED host_exception=' + $msg) } catch { }
@@ -622,9 +729,15 @@ function Get-OpRunNativeVerdict {
 }
 
 function Test-OpRunNeedsCloseout {
-    param([string]$Td)
+    param([string]$Td, $Status = $null)
     $alive = @(Get-Process -Name mir2-server,BotSrv -ErrorAction SilentlyContinue)
     if ($alive.Count -gt 0) { return $true }
+    if ($null -ne $Status -and $null -ne $Status['load_gate_pid']) {
+        try {
+            $lgpid = [int]$Status['load_gate_pid']
+            if ($lgpid -gt 0 -and (Get-Process -Id $lgpid -ErrorAction SilentlyContinue)) { return $true }
+        } catch { }
+    }
     $wpidPath = Join-Path $Td 'watchdog.pid'
     if (Test-Path -LiteralPath $wpidPath -PathType Leaf) {
         try {
@@ -645,17 +758,52 @@ function Invoke-OpRunHostRecover {
     $rawLock = Read-OpRunJsonFile -Path $lockPath
     $rawStatus = Read-OpRunJsonFile -Path $statusPath
     $rawConfig = Read-OpRunJsonFile -Path $configPath
-    if ($null -eq $rawLock -or $null -eq $rawStatus -or $null -eq $rawConfig) {
-        [Console]::Out.WriteLine('RECOVER_REFUSED missing lock/status/config')
+    if ($null -eq $rawLock -or $null -eq $rawConfig) {
+        [Console]::Out.WriteLine('RECOVER_REFUSED missing lock/config')
         return 4
     }
     $lock = ConvertTo-OpRunMap $rawLock
-    $status = ConvertTo-OpRunMap $rawStatus
     $cfgAttempt = ''
     try { $cfgAttempt = [string]$rawConfig.attempt_id } catch { $cfgAttempt = '' }
     $attemptLock = [string]$lock['attempt_id']
+    if ([string]::IsNullOrWhiteSpace($cfgAttempt) -or $cfgAttempt -ne $attemptLock) {
+        [Console]::Out.WriteLine('RECOVER_REFUSED attempt_mismatch config=' + $cfgAttempt + ' lock=' + $attemptLock + ' status=missing')
+        return 4
+    }
+    if ($null -eq $rawStatus) {
+        # launcher acquired lock but died before host wrote first status
+        $hostPid = 0
+        if ($null -ne $lock['host_pid']) { try { $hostPid = [int]$lock['host_pid'] } catch { $hostPid = 0 } }
+        if (Test-OpRunLockProcessesAlive -Lock $lock) {
+            [Console]::Out.WriteLine('RECOVER_REFUSED host_or_launcher_alive lock_attempt_id=' + $attemptLock)
+            return 4
+        }
+        if ($lock['released'] -eq $true) { [Console]::Out.WriteLine('RECOVER_NOOP released=true'); return 0 }
+        $needs = Test-OpRunNeedsCloseout -Td $td -Status @{ load_gate_pid = $null }
+        $nativeVerdict = Get-OpRunNativeVerdict -Td $td
+        $now = Get-OpRunNowIso
+        $exitExists = Test-Path -LiteralPath (Join-Path $td 'load_gate.exit') -PathType Leaf
+        Add-OpRunGateLine -Out $outFull -Line ('RECOVERED_AFTER_HOST_LOSS attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' state=launching verdict=' + $nativeVerdict + ' exit_code=unobservable status_missing=true t=' + $now)
+        if ($exitExists) {
+            Add-OpRunGateLine -Out $outFull -Line ('RECOVER_EXIT_PRESENT_UNVERIFIED attempt_id=' + $cfgAttempt + ' existing_present=true exit_code_observable=false status_missing=true t=' + $now)
+        }
+        $status = [ordered]@{
+            schema = 'tier1000-oprun-host-status/1'; attempt_id = $attemptLock; host_pid = $hostPid; host_ppid = 0; parent_name = ''
+            host_started_at = (Get-OpRunProcessStartIso -ProcessId $hostPid); state = 'launching'; updated_at = $now; heartbeat_at = $now
+            load_gate_pid = $null; load_gate_started_at = ''; load_gate_exited_at = ''; load_gate_exit_code = $null; exit_code_observable = $false
+            verdict = $nativeVerdict; rc = $null; terminal = $false; recovered = $true; needs_closeout = $needs; last_error = 'recovered_without_status'
+        }
+        Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
+        $ok = Update-OpRunLockFromFile -LockPath $lockPath -AttemptId $attemptLock -Updates @{
+            state = 'recovered'; released = $true; released_at = $now; released_by = 'recover'; recovered = $true; needs_closeout = $needs; updated_at = $now
+        }
+        if (-not $ok) { [Console]::Out.WriteLine('RECOVER_REFUSED lock_update_failed'); return 4 }
+        Add-OpRunGateLine -Out $outFull -Line ('RECOVERED_DONE attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' needs_closeout=' + $needs + ' snapshot=missing t=' + $now)
+        return 0
+    }
+    $status = ConvertTo-OpRunMap $rawStatus
     $attemptStatus = [string]$status['attempt_id']
-    if ([string]::IsNullOrWhiteSpace($cfgAttempt) -or $cfgAttempt -ne $attemptLock -or $cfgAttempt -ne $attemptStatus) {
+    if ($cfgAttempt -ne $attemptStatus) {
         [Console]::Out.WriteLine('RECOVER_REFUSED attempt_mismatch config=' + $cfgAttempt + ' lock=' + $attemptLock + ' status=' + $attemptStatus)
         return 4
     }
@@ -667,24 +815,24 @@ function Invoke-OpRunHostRecover {
         [Console]::Out.WriteLine('RECOVER_REFUSED host_alive pid=' + $hostPid + ' attempt_id=' + $cfgAttempt)
         return 4
     }
-    if ([string]$lock['state'] -eq 'recovered' -and $lock['released'] -eq $true) {
-        $needsNow = Test-OpRunNeedsCloseout -Td $td
+    if ($lock['released'] -eq $true -and $lock['needs_closeout'] -eq $true) {
+        $needsNow = Test-OpRunNeedsCloseout -Td $td -Status $status
         if ($needsNow) {
             Add-OpRunGateLine -Out $outFull -Line ('RECOVER_RECHECK_STILL_ACTIVE attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' needs_closeout=true t=' + (Get-OpRunNowIso))
             [Console]::Out.WriteLine('RECOVER_RECHECK_STILL_ACTIVE needs_closeout=true')
             return 4
         }
-        if ($lock['needs_closeout'] -eq $true) {
-            $lock['needs_closeout'] = $false
-            $lock['updated_at'] = Get-OpRunNowIso
-            Write-OpRunJsonFileAtomic -Path $lockPath -Object $lock
-            $status['needs_closeout'] = $false
-            $status['updated_at'] = Get-OpRunNowIso
-            Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
-            Add-OpRunGateLine -Out $outFull -Line ('RECOVER_RECHECK_CLEAR attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' needs_closeout=false t=' + (Get-OpRunNowIso))
-            [Console]::Out.WriteLine('RECOVER_RECHECK_CLEAR needs_closeout=false')
-            return 0
-        }
+        $ok = Update-OpRunLockFromFile -LockPath $lockPath -AttemptId $attemptLock -Updates @{ needs_closeout = $false; updated_at = (Get-OpRunNowIso) }
+        if (-not $ok) { [Console]::Out.WriteLine('RECOVER_REFUSED lock_update_failed'); return 4 }
+        $status['needs_closeout'] = $false
+        if ([string]$lock['state'] -eq 'recovered') { $status['recovered'] = $true }
+        $status['updated_at'] = Get-OpRunNowIso
+        Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
+        Add-OpRunGateLine -Out $outFull -Line ('RECOVER_RECHECK_CLEAR attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' needs_closeout=false t=' + (Get-OpRunNowIso))
+        [Console]::Out.WriteLine('RECOVER_RECHECK_CLEAR needs_closeout=false')
+        return 0
+    }
+    if ([string]$lock['state'] -eq 'recovered' -and $lock['released'] -eq $true) {
         [Console]::Out.WriteLine('RECOVER_NOOP already_recovered')
         return 0
     }
@@ -721,7 +869,7 @@ function Invoke-OpRunHostRecover {
                 Add-OpRunGateLine -Out $outFull -Line ('RECOVER_EXIT_MISMATCH attempt_id=' + $cfgAttempt + ' existing_bad=' + $existingBad + ' existing_rc=' + [string]$existingRc + ' status_rc=' + [string]$statusRc + ' t=' + (Get-OpRunNowIso))
             }
         } else {
-            Set-Content -LiteralPath $exitPath -Value $statusRc -Encoding ASCII
+            Write-OpRunAsciiExitAtomic -Path $exitPath -ExitCode $statusRc
             Add-OpRunGateLine -Out $outFull -Line ('RECOVERED_AFTER_HOST_LOSS attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' action=backfill_load_gate_exit rc=' + $statusRc + ' verdict=' + $nativeVerdict + ' exit_code_observable=true t=' + (Get-OpRunNowIso))
         }
     } else {
@@ -731,20 +879,16 @@ function Invoke-OpRunHostRecover {
             Add-OpRunGateLine -Out $outFull -Line ('RECOVERED_AFTER_HOST_LOSS attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' state=' + [string]$status['state'] + ' verdict=' + $nativeVerdict + ' exit_code=unobservable t=' + (Get-OpRunNowIso))
         }
     }
-    $needs = Test-OpRunNeedsCloseout -Td $td
+    $needs = Test-OpRunNeedsCloseout -Td $td -Status $status
     $status['recovered'] = $true
     $status['needs_closeout'] = $needs
     $status['updated_at'] = Get-OpRunNowIso
     Write-OpRunJsonFileAtomic -Path $statusPath -Object $status
     $now = Get-OpRunNowIso
-    $lock['state'] = 'recovered'
-    $lock['released'] = $true
-    $lock['released_at'] = $now
-    $lock['released_by'] = 'recover'
-    $lock['recovered'] = $true
-    $lock['needs_closeout'] = $needs
-    $lock['updated_at'] = $now
-    Write-OpRunJsonFileAtomic -Path $lockPath -Object $lock
+    $ok = Update-OpRunLockFromFile -LockPath $lockPath -AttemptId $attemptLock -Updates @{
+        state = 'recovered'; released = $true; released_at = $now; released_by = 'recover'; recovered = $true; needs_closeout = $needs; updated_at = $now
+    }
+    if (-not $ok) { [Console]::Out.WriteLine('RECOVER_REFUSED lock_update_failed'); return 4 }
     Add-OpRunGateLine -Out $outFull -Line ('RECOVERED_DONE attempt_id=' + $cfgAttempt + ' host_pid=' + $hostPid + ' needs_closeout=' + $needs + ' snapshot=' + $snap + ' t=' + $now)
     return 0
 }

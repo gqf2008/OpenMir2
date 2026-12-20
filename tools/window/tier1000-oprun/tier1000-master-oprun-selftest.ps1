@@ -127,6 +127,8 @@ exit 0
 '@
 $stubStart = Join-Path $stubDir 'stub-start-stack.ps1'
 Write-TestFile $stubStart "Write-Output 'START game-svr'`nWrite-Output 'MIR2_SERVER_STACK_OK'`nexit 0`n"
+$stubStartRed = Join-Path $stubDir 'stub-start-stack-red.ps1'
+Write-TestFile $stubStartRed "Write-Output 'START game-svr'`nexit 1`n"
 $stubLoad = Join-Path $stubDir 'stub-load-gate.ps1'
 Write-TestFile $stubLoad @'
 $rest = @($args); $outDir = ''
@@ -137,8 +139,12 @@ if (-not (Test-Path -LiteralPath $tierDir)) { [void](New-Item -ItemType Director
 $ms = 1200
 if ($env:OPRUN_STUB_LOAD_GATE_SLEEP_MS) { try { $ms = [int]$env:OPRUN_STUB_LOAD_GATE_SLEEP_MS } catch { } }
 Start-Sleep -Milliseconds $ms
-Set-Content -LiteralPath (Join-Path $tierDir 'report.json') -Value '{"verdict":"GREEN"}' -Encoding UTF8
-exit 0
+$verdict = 'GREEN'
+if ($env:OPRUN_STUB_LOAD_GATE_VERDICT) { $verdict = [string]$env:OPRUN_STUB_LOAD_GATE_VERDICT }
+Set-Content -LiteralPath (Join-Path $tierDir 'report.json') -Value ('{"verdict":"' + $verdict + '"}') -Encoding UTF8
+$ec = 0
+if ($env:OPRUN_STUB_LOAD_GATE_EXIT) { try { $ec = [int]$env:OPRUN_STUB_LOAD_GATE_EXIT } catch { $ec = 0 } }
+exit $ec
 '@
 $stubDriver = Join-Path $stubDir 'stub-driver.ps1'
 Write-TestFile $stubDriver "Start-Sleep -Milliseconds 300`nexit 0`n"
@@ -156,7 +162,7 @@ Write-TestFile $botStub 'stub'
 $script:StubWatchdogSha = Get-OpRunSha256Lower -Path $stubWatchdog
 
 function New-TestRun {
-    param([string]$Name, [string]$ColdStub = $stubOk, [string]$P0Stub = $stubOk, [string]$WatchdogSha = '', [string]$ColdReleaseText = '')
+    param([string]$Name, [string]$ColdStub = $stubOk, [string]$P0Stub = $stubOk, [string]$WatchdogSha = '', [string]$ColdReleaseText = '', [string]$StartStub = '')
     $out = Join-Path $tmpRoot $Name
     $td = Join-Path $out 'tier1000'
     [void](New-Item -ItemType Directory -Force -Path $out, $td)
@@ -165,6 +171,7 @@ function New-TestRun {
     $lockRes = Initialize-OpRunLock -Td $td -AttemptId $attempt -LauncherPid $PID -LauncherStartIso (Get-OpRunProcessStartIso -ProcessId $PID)
     if (-not $lockRes.Ok) { throw ('lock init failed for ' + $Name + ': ' + [string]$lockRes.Code + ' ' + [string]$lockRes.Message) }
     if ([string]::IsNullOrWhiteSpace($WatchdogSha)) { $WatchdogSha = $script:StubWatchdogSha }
+    if ([string]::IsNullOrWhiteSpace($StartStub)) { $StartStub = $stubStart }
     $config = [ordered]@{
         schema = 'tier1000-oprun-host-config/1'
         out = $out
@@ -182,7 +189,7 @@ function New-TestRun {
             external_check = $stubOk
             watchdog = $stubWatchdog
             watchdog_sha = $WatchdogSha
-            start_stack = $stubStart
+            start_stack = $StartStub
             load_gate = $stubLoad
             driver = $stubDriver
             bot_exe = $botStub
@@ -206,7 +213,10 @@ function Wait-HostTerminal {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
         $st = Read-OpRunJsonFile -Path $Run.StatusPath
-        if ($null -ne $st -and [string]$st.attempt_id -eq $Run.Attempt -and $st.terminal -eq $true) { return $st }
+        if ($null -ne $st -and [string]$st.attempt_id -eq $Run.Attempt -and $st.terminal -eq $true) {
+            $lk = Read-OpRunJsonFile -Path $Run.LockPath
+            if ($null -ne $lk -and $lk.released -eq $true) { return $st }
+        }
         Start-Sleep -Milliseconds 200
     }
     return $null
@@ -304,6 +314,8 @@ Check 'dryrun-load-gate-end-format' ($endLine -match '^LOAD_GATE_END rc=0 verdic
 Check 'dryrun-tier-line-format' ($tierLine -eq 'TIER1000_RUN_SCRIPT_DONE rc=0 verdict=GREEN') ('line=' + $tierLine)
 Check 'dryrun-host-end-has-host-info' ($hostEndLine -match ('^RUN_HOST_END host_pid=' + [int]$spawnA.Pid + ' attempt_id=' + [regex]::Escape($runA.Attempt) + ' rc=0 verdict=GREEN t=')) ('line=' + $hostEndLine)
 Check 'dryrun-host-end-no-old-line-pollution' ($endLine -notmatch 'host_pid' -and $tierLine -notmatch 'host_pid' -and $tierLine -notmatch ' t=') ''
+Check 'dryrun-run-host-step-lines' ($gateA -match '(?m)^RUN_HOST_STEP state=preflight_green ' -and $gateA -match '(?m)^RUN_HOST_STEP state=watchdog_started ' -and $gateA -match '(?m)^RUN_HOST_STEP state=stack_started ' -and $gateA -match '(?m)^RUN_HOST_STEP state=load_gate_started ') ''
+Check 'dryrun-exit-no-tmp' (@(Get-ChildItem -LiteralPath $runA.Td -Filter 'load_gate.exit.tmp*' -ErrorAction SilentlyContinue).Count -eq 0) ''
 $lockA = Read-OpRunJsonFile -Path $runA.LockPath
 Check 'dryrun-lock-released' ($null -ne $lockA -and $lockA.released -eq $true -and [string]$lockA.state -eq 'terminal' -and [string]$lockA.released_by -eq 'host') ('lock=' + ($lockA | ConvertTo-Json -Compress -Depth 4))
 # redaction: sentinel must not appear in evidence/config/status/lock
@@ -342,6 +354,25 @@ $gateRel = Read-TextRaw $runRel.GateLog
 Check 'dryrun-cold-release-continues' ($null -ne $stRel -and $stRel.terminal -eq $true -and [int]$stRel.rc -eq 0 -and $gateRel -match 'COLD_MARGIN_LOW_RELEASE source=Leader text=Leader release text') ''
 Stop-StubWatchdog -Run $runRel
 
+$runLgRed = New-TestRun -Name 'dryrun-load-gate-exit3'
+$env:OPRUN_STUB_LOAD_GATE_SLEEP_MS = '500'
+$env:OPRUN_STUB_LOAD_GATE_EXIT = '3'
+$env:OPRUN_STUB_LOAD_GATE_VERDICT = 'RED'
+$lgRedProc = Start-Process pwsh -ArgumentList @('-NoProfile','-File',$hostScript,'-Config',$runLgRed.ConfigPath) -WindowStyle Hidden -PassThru
+$null = $lgRedProc.Handle
+$lgRedProc.WaitForExit()
+$hostExit3 = $lgRedProc.ExitCode
+Remove-Item Env:OPRUN_STUB_LOAD_GATE_EXIT -ErrorAction SilentlyContinue
+Remove-Item Env:OPRUN_STUB_LOAD_GATE_VERDICT -ErrorAction SilentlyContinue
+$env:OPRUN_STUB_LOAD_GATE_SLEEP_MS = '1200'
+$stLgR = Read-OpRunJsonFile -Path $runLgRed.StatusPath
+$gateLgR = Read-TextRaw $runLgRed.GateLog
+$lgRBytes = @()
+if (Test-Path -LiteralPath (Join-Path $runLgRed.Td 'load_gate.exit') -PathType Leaf) { $lgRBytes = [System.IO.File]::ReadAllBytes((Join-Path $runLgRed.Td 'load_gate.exit')) }
+Check 'dryrun-load-gate-exit3-terminal' ($null -ne $stLgR -and $stLgR.terminal -eq $true -and [int]$stLgR.rc -eq 3 -and [int]$stLgR.load_gate_exit_code -eq 3 -and [string]$stLgR.verdict -eq 'RED' -and $hostExit3 -eq 3) ('status=' + $(if ($stLgR) { ($stLgR | ConvertTo-Json -Compress -Depth 4) } else { 'null' }) + ' hostExit=' + $hostExit3)
+Check 'dryrun-load-gate-exit3-evidence' ((Bytes-Hex $lgRBytes) -eq '330d0a' -and $gateLgR -match '(?m)^LOAD_GATE_END rc=3 verdict=RED t=' -and $gateLgR -match '(?m)^TIER1000_RUN_SCRIPT_DONE rc=3 verdict=RED' -and $gateLgR -match 'RUN_HOST_END host_pid=.* rc=3 verdict=RED' -and @(Get-ChildItem -LiteralPath $runLgRed.Td -Filter 'load_gate.exit.tmp*' -ErrorAction SilentlyContinue).Count -eq 0) ('hex=' + (Bytes-Hex $lgRBytes) + ' hostExit=' + $hostExit3)
+Stop-StubWatchdog -Run $runLgRed
+
 # ---- 6. watchdog sha red before start / stack ----
 $runWsha = New-TestRun -Name 'dryrun-watchdog-sha-red' -WatchdogSha '0000000000000000000000000000000000000000000000000000000000000000'
 $spawnW = Start-OpRunHostDetached -HostScript $hostScript -ConfigPath $runWsha.ConfigPath -WorkingDirectory $tmpRoot -ImmediateExitMs 200
@@ -350,6 +381,22 @@ if ($spawnW.Ok) { $stW = Wait-HostTerminal -Run $runWsha -TimeoutSec 20 }
 $gateW = Read-TextRaw $runWsha.GateLog
 Check 'watchdog-sha-red' ($null -ne $stW -and $stW.terminal -eq $true -and [int]$stW.rc -eq 2 -and $gateW -match 'WATCHDOG_SHA_RED' -and $gateW -notmatch 'WATCHDOG_START' -and $gateW -notmatch 'STACK_START') ''
 Stop-StubWatchdog -Run $runWsha
+
+# ---- 6b. stack-red after watchdog started => terminal needs_closeout=true; Recover after stop clears ----
+$runSr = New-TestRun -Name 'dryrun-stack-red' -StartStub $stubStartRed
+$spawnSr = Start-OpRunHostDetached -HostScript $hostScript -ConfigPath $runSr.ConfigPath -WorkingDirectory $tmpRoot -ImmediateExitMs 200
+$stSr = $null
+if ($spawnSr.Ok) { $stSr = Wait-HostTerminal -Run $runSr -TimeoutSec 20 }
+$lockSr = Read-OpRunJsonFile -Path $runSr.LockPath
+Check 'stack-red-terminal-needs-closeout' ($null -ne $stSr -and $stSr.terminal -eq $true -and [int]$stSr.rc -eq 3 -and $stSr.needs_closeout -eq $true -and $lockSr.released -eq $true -and $lockSr.needs_closeout -eq $true) ('status=' + $(if ($stSr) { ($stSr | ConvertTo-Json -Compress -Depth 4) } else { 'null' }))
+Stop-StubWatchdog -Run $runSr
+$recSrOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File $hostScript -Recover -Out $runSr.Out 2>&1
+$recSrRc = $LASTEXITCODE
+$lockSr2 = Read-OpRunJsonFile -Path $runSr.LockPath
+$stSr2 = Read-OpRunJsonFile -Path $runSr.StatusPath
+Check 'stack-red-recover-clears-needs-closeout' ($recSrRc -eq 0 -and $lockSr2.needs_closeout -eq $false -and $stSr2.needs_closeout -eq $false -and (Read-TextRaw $runSr.GateLog) -match 'RECOVER_RECHECK_CLEAR') ('rc=' + $recSrRc)
+$lkSrNew = Initialize-OpRunLock -Td $runSr.Td -AttemptId ('stackred-new-' + (Get-Date).ToString('HHmmssfff')) -LauncherPid $PID -LauncherStartIso (Get-OpRunProcessStartIso -ProcessId $PID)
+Check 'stack-red-after-clear-new-attempt-allowed' ([bool]$lkSrNew.Ok) ('code=' + [string]$lkSrNew.Code)
 
 # ---- 7. parent tree kill while host in load_gate ----
 $runKill = New-TestRun -Name 'dryrun-parent-kill'
@@ -536,7 +583,11 @@ Remove-Item Env:MIR2_FOO -ErrorAction SilentlyContinue
 $lpGate3 = Read-TextRaw (Join-Path $lpOut3 'gate.log')
 $lpSt3 = Read-OpRunJsonFile -Path (Join-Path $lpOut3 'tier1000\run-host.status.json')
 $lpLk3 = Read-OpRunJsonFile -Path (Join-Path $lpOut3 'tier1000\run-host.lock')
-Check 'launcher-env-unexpected-reset-red' ($lpRc3 -eq 2 -and $lpGate3 -match 'RUN_HOST_LOCK' -and $lpGate3 -match 'QUIET_RESET reason=op_run_env_unexpected' -and $lpGate3 -match 'RUN_RED env_unexpected' -and $lpSt3.state -eq 'launcher_red' -and $lpSt3.terminal -eq $true -and $lpLk3.released -eq $true -and $lpLk3.released_by -eq 'launcher') ('rc=' + $lpRc3)
+$lpGate3Lines = @($lpGate3 -split "`r?`n")
+$envResetCount = (@($lpGate3Lines | Where-Object { $_ -match '^QUIET_RESET reason=op_run_env_unexpected ' })).Count
+$launchResetCount = (@($lpGate3Lines | Where-Object { $_ -match '^QUIET_RESET reason=op_run_launch_red ' })).Count
+$lpQuiet3 = Read-TextRaw (Join-Path $lpOut3 'quiet-since.txt')
+Check 'launcher-env-unexpected-reset-red' ($lpRc3 -eq 2 -and $lpGate3 -match 'RUN_HOST_LOCK' -and $envResetCount -eq 1 -and $launchResetCount -eq 0 -and $lpQuiet3 -match '^RESET:op_run_env_unexpected:' -and $lpGate3 -match 'RUN_RED env_unexpected' -and $lpSt3.state -eq 'launcher_red' -and $lpSt3.terminal -eq $true -and $lpLk3.released -eq $true -and $lpLk3.released_by -eq 'launcher') ('rc=' + $lpRc3 + ' envReset=' + $envResetCount + ' launchReset=' + $launchResetCount + ' quiet=' + $lpQuiet3.Trim())
 
 # launcher WMI launch-red path (temp copy without host script => missing host -> OPRUN_LAUNCH_RED)
 $lpDir4 = Join-Path $tmpRoot 'launcher-red-copy'
@@ -561,6 +612,59 @@ Write-OpRunJsonFileAtomic -Path (Join-Path $lpTd5 'run-host.lock') -Object ([ord
 & pwsh -NoProfile -ExecutionPolicy Bypass -File $launcher -Out $lpOut5 -GoConfirmed 2>&1 | Out-Null
 $lpRc5 = $LASTEXITCODE
 Check 'launcher-stale-lock-exit4-no-gate' ($lpRc5 -eq 4 -and -not (Test-Path -LiteralPath (Join-Path $lpOut5 'gate.log'))) ('rc=' + $lpRc5)
+
+# concurrent Initialize lock via two OS processes (named mutex guard)
+$concTd = Join-Path $tmpRoot 'lock-concurrent'
+[void](New-Item -ItemType Directory -Force -Path $concTd)
+$concScript = Join-Path $tmpRoot 'init-lock-child.ps1'
+Write-TestFile $concScript @'
+param([string]$Lib, [string]$Td, [string]$Attempt, [string]$OutFile)
+. $Lib
+$r = Initialize-OpRunLock -Td $Td -AttemptId $Attempt -LauncherPid $PID -LauncherStartIso (Get-OpRunProcessStartIso -ProcessId $PID)
+$o = [ordered]@{ ok = [bool]$r.Ok; code = [string]$r.Code; attempt = $Attempt }
+[System.IO.File]::WriteAllText($OutFile, ($o | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+Start-Sleep -Seconds 2
+exit 0
+'@
+$cOutA = Join-Path $tmpRoot 'conc-a.json'; $cOutB = Join-Path $tmpRoot 'conc-b.json'
+$cA = Start-Process pwsh -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$concScript,'-Lib',$lib,'-Td',$concTd,'-Attempt','conc-a','-OutFile',$cOutA) -WindowStyle Hidden -PassThru
+$cB = Start-Process pwsh -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$concScript,'-Lib',$lib,'-Td',$concTd,'-Attempt','conc-b','-OutFile',$cOutB) -WindowStyle Hidden -PassThru
+$cA.WaitForExit(); $cB.WaitForExit()
+$rA = Read-OpRunJsonFile -Path $cOutA; $rB = Read-OpRunJsonFile -Path $cOutB
+$lockC = Read-OpRunJsonFile -Path (Join-Path $concTd 'run-host.lock')
+$okCount = @(@($rA, $rB) | Where-Object { $null -ne $_ -and $_.ok -eq $true }).Count
+$winAttempt = ''
+if ($null -ne $rA -and $rA.ok -eq $true) { $winAttempt = 'conc-a' } elseif ($null -ne $rB -and $rB.ok -eq $true) { $winAttempt = 'conc-b' }
+Check 'lock-concurrent-one-winner' ($okCount -eq 1 -and $null -ne $lockC -and [string]$lockC.attempt_id -eq $winAttempt) ('ok=' + $okCount + ' lock=' + [string]$lockC.attempt_id + ' win=' + $winAttempt + ' A=' + ($rA | ConvertTo-Json -Compress) + ' B=' + ($rB | ConvertTo-Json -Compress))
+# concurrent Initialize over released old lock (archive race)
+$concTd2 = Join-Path $tmpRoot 'lock-concurrent-released'
+[void](New-Item -ItemType Directory -Force -Path $concTd2)
+Write-OpRunJsonFileAtomic -Path (Join-Path $concTd2 'run-host.lock') -Object ([ordered]@{ schema = 'tier1000-oprun-lock/1'; attempt_id = 'old-released'; launcher_pid = 0; launcher_started_at = ''; host_pid = 999999; host_started_at = ''; state = 'terminal'; released = $true; released_at = (Get-OpRunNowIso); released_by = 'host'; recovered = $false; needs_closeout = $false; updated_at = (Get-OpRunNowIso) })
+Write-TestFile (Join-Path $concTd2 'run-host.status.json') '{"attempt_id":"old-released","terminal":true}'
+$c2OutA = Join-Path $tmpRoot 'conc2-a.json'; $c2OutB = Join-Path $tmpRoot 'conc2-b.json'
+$c2A = Start-Process pwsh -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$concScript,'-Lib',$lib,'-Td',$concTd2,'-Attempt','conc2-a','-OutFile',$c2OutA) -WindowStyle Hidden -PassThru
+$c2B = Start-Process pwsh -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$concScript,'-Lib',$lib,'-Td',$concTd2,'-Attempt','conc2-b','-OutFile',$c2OutB) -WindowStyle Hidden -PassThru
+$c2A.WaitForExit(); $c2B.WaitForExit()
+$r2A = Read-OpRunJsonFile -Path $c2OutA; $r2B = Read-OpRunJsonFile -Path $c2OutB
+$lockC2 = Read-OpRunJsonFile -Path (Join-Path $concTd2 'run-host.lock')
+$okCount2 = @(@($r2A, $r2B) | Where-Object { $null -ne $_ -and $_.ok -eq $true }).Count
+$win2 = ''
+if ($null -ne $r2A -and $r2A.ok -eq $true) { $win2 = 'conc2-a' } elseif ($null -ne $r2B -and $r2B.ok -eq $true) { $win2 = 'conc2-b' }
+$archived2 = @(Get-ChildItem -LiteralPath $concTd2 -Filter 'run-host.lock.old-released*.json' -ErrorAction SilentlyContinue).Count
+Check 'lock-concurrent-released-archive-one-winner' ($okCount2 -eq 1 -and $archived2 -ge 1 -and $null -ne $lockC2 -and [string]$lockC2.attempt_id -eq $win2) ('ok=' + $okCount2 + ' archived=' + $archived2 + ' lock=' + [string]$lockC2.attempt_id + ' win=' + $win2 + ' A=' + ($r2A | ConvertTo-Json -Compress) + ' B=' + ($r2B | ConvertTo-Json -Compress))
+# Recover lock exists + config exists + status missing => launch state unobservable recovered/released
+$rmOut = Join-Path $tmpRoot 'recover-missing-status'
+$rmTd = Join-Path $rmOut 'tier1000'
+[void](New-Item -ItemType Directory -Force -Path $rmTd)
+$rmAttempt = 'rec-missing-status'
+Write-OpRunJsonFileAtomic -Path (Join-Path $rmTd 'run-host.config.json') -Object ([ordered]@{ schema = 'tier1000-oprun-host-config/1'; attempt_id = $rmAttempt; out = $rmOut })
+Write-OpRunJsonFileAtomic -Path (Join-Path $rmTd 'run-host.lock') -Object ([ordered]@{ schema = 'tier1000-oprun-lock/1'; attempt_id = $rmAttempt; launcher_pid = 0; launcher_started_at = ''; host_pid = 999999; host_started_at = ''; state = 'launching'; released = $false; released_at = ''; released_by = ''; recovered = $false; needs_closeout = $false; updated_at = (Get-OpRunNowIso) })
+$rmOutText = & pwsh -NoProfile -ExecutionPolicy Bypass -File $hostScript -Recover -Out $rmOut 2>&1
+$rmRc = $LASTEXITCODE
+$rmGate = Read-TextRaw (Join-Path $rmOut 'gate.log')
+$rmStatus = Read-OpRunJsonFile -Path (Join-Path $rmTd 'run-host.status.json')
+$rmLock = Read-OpRunJsonFile -Path (Join-Path $rmTd 'run-host.lock')
+Check 'recover-missing-status-launching-released' ($rmRc -eq 0 -and $rmGate -match 'RECOVERED_AFTER_HOST_LOSS .*state=launching .*exit_code=unobservable' -and -not (Test-Path -LiteralPath (Join-Path $rmTd 'load_gate.exit')) -and $null -ne $rmStatus -and $rmStatus.recovered -eq $true -and $rmStatus.terminal -eq $false -and $rmLock.released -eq $true -and $rmLock.released_by -eq 'recover') ('rc=' + $rmRc + ' out=' + (($rmOutText | ForEach-Object { [string]$_ }) -join ' '))
 
 # ---- 11. Recover matrix (unobservable / backfill / mismatch / attempt mismatch / needs_closeout) ----
 function New-RecoverCase {
@@ -591,7 +695,7 @@ $rrc2 = $LASTEXITCODE
 $gB = Read-TextRaw $rcB.Gate
 $bBytes = @()
 if (Test-Path -LiteralPath (Join-Path $rcB.Td 'load_gate.exit') -PathType Leaf) { $bBytes = [System.IO.File]::ReadAllBytes((Join-Path $rcB.Td 'load_gate.exit')) }
-Check 'recover-observable-backfill' ($rrc2 -eq 0 -and $gB -match 'RECOVERED_AFTER_HOST_LOSS .*action=backfill_load_gate_exit rc=0' -and (Bytes-Hex $bBytes) -eq '300d0a') ('rc=' + $rrc2 + ' hex=' + (Bytes-Hex $bBytes))
+Check 'recover-observable-backfill' ($rrc2 -eq 0 -and $gB -match 'RECOVERED_AFTER_HOST_LOSS .*action=backfill_load_gate_exit rc=0' -and (Bytes-Hex $bBytes) -eq '300d0a' -and @(Get-ChildItem -LiteralPath $rcB.Td -Filter 'load_gate.exit.tmp*' -ErrorAction SilentlyContinue).Count -eq 0) ('rc=' + $rrc2 + ' hex=' + (Bytes-Hex $bBytes))
 $rcM = New-RecoverCase -Name 'mismatch' -Observable $true -StatusRc 0 -ExistingExitText "1`r`n"
 $ro3 = & pwsh -NoProfile -ExecutionPolicy Bypass -File $hostScript -Recover -Out $rcM.Out 2>&1
 $rrc3 = $LASTEXITCODE

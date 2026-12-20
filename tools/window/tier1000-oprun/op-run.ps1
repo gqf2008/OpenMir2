@@ -22,9 +22,9 @@ function Fail-PreLock {
 }
 
 function Complete-LauncherRed {
-    param([string]$Code, [string]$Message, [int]$Rc, [int]$HostPid)
+    param([string]$Code, [string]$Message, [int]$Rc, [int]$HostPid, [bool]$ResetQuiet = $true)
     try { Add-OpRunGateLine -Out $outFull -Line ('OPRUN_LAUNCH_RED code=' + $Code + ' host_pid=' + $HostPid + ' msg=' + ($Message -replace "[\r\n]+", ' ') + ' t=' + (Get-OpRunNowIso)) } catch { }
-    try { Reset-OpRunQuietState -Out $outFull -Reason 'op_run_launch_red' } catch { }
+    if ($ResetQuiet) { try { Reset-OpRunQuietState -Out $outFull -Reason 'op_run_launch_red' } catch { } }
     $now = Get-OpRunNowIso
     $status = [ordered]@{
         schema = 'tier1000-oprun-host-status/1'
@@ -86,7 +86,7 @@ $envOk = Write-OpRunEnvSnapshot -Out $outFull -Td $td -Phase 'op-run-pre' -Allow
 if (-not $envOk) {
     Reset-OpRunQuietState -Out $outFull -Reason 'op_run_env_unexpected'
     Add-OpRunGateLine -Out $outFull -Line 'RUN_RED env_unexpected'
-    Complete-LauncherRed -Code 'RUN_RED' -Message 'env_unexpected' -Rc 2 -HostPid 0
+    Complete-LauncherRed -Code 'RUN_RED' -Message 'env_unexpected' -Rc 2 -HostPid 0 -ResetQuiet $false
 }
 
 $scripts = [ordered]@{
