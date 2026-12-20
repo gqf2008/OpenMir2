@@ -7310,6 +7310,10 @@ struct SayEnv<'a> {
     gm_filter_word: &'a std::cell::Cell<bool>,
     gm_mission: &'a std::cell::RefCell<gmcmd::GmMissionState>,
     gm_spirit_mutiny_tick: &'a std::cell::Cell<i64>,
+    /// **GM GotoLable 宿主接缝**（卡 `openmir2-gm-gotolabel-seams`）：`NpcHost`（QFunction/QManage）
+    /// 与共享脚本变量表；由区 0 `CM_SAY` 与 A6 控制邮箱 drain 传入（进程态，非区 k 持有）。
+    npc_host: Option<&'a game_svr::npc::NpcHost>,
+    npc_vars: &'a game_svr::npc::NpcVars,
 }
 
 /// **M1b 第 4 步（A6）**：`CM_SAY`（私聊/频道/普通说话/`@` GM 命令 + `pending_*` 落地）的
@@ -7433,6 +7437,23 @@ fn handle_say_event(env: SayEnv<'_>, chr_name: &str, socket: i32, tail: Option<&
         env.displays,
         env.enter_cfg.shop.send_ref_msg_range,
     );
+    // **GM GotoLable 宿主接缝**（卡 `openmir2-gm-gotolabel-seams`）：`@MemberFuncEx` /
+    // `@是我` / `@OnHorse` 的 `FunctionNPC`/`ManageNPC.GotoLable` 在 41/1118 之后、延后
+    // SysMsg 之前执行（oracle `TakeOnHorseCommand.cs:27-30`：FeatureChanged 后立即 GotoLable）。
+    if gm_drain_gate(tail) {
+        apply_pending_gm_goto_label(
+            env.ground_sessions,
+            chr_name,
+            env.online,
+            env.world,
+            env.saves,
+            env.npc_host,
+            env.npc_vars,
+            &env.enter_cfg.catalog,
+            env.gates,
+            env.registry,
+        );
+    }
     // **族 X2（卡 `openmir2-gm-family-x2-target-control`，review F3）**：
     // `@Reconnection` 的 `RM_RECONNECTION` 落帧支（`PlayObject.Message.cs:
     // 1988-1991`：**先 `BoReconnection = true` 再** `SM_RECONNECT`）走既有
@@ -9109,6 +9130,260 @@ fn run_party_goto_label(
     glog!(
         "INF",
         "组队 GotoLable({label}) 已执行 ChrName={chr_name} 说词 {says_len} 条（下发 {sent}）"
+    );
+}
+
+/// **GM GotoLable 宿主接缝**（卡 `openmir2-gm-gotolabel-seams`）：取走 `GmSession.pending_goto_label`
+/// 并按 oracle `FunctionNPC`/`ManageNPC.GotoLable(player, label, false)` 执行对应隐藏 NPC 脚本。
+///
+/// - `@MemberFuncEx` → `FunctionNPC`（`QFunction`）`@Member`；`ManageNPC`/`FunctionNPC == null`
+///   等价于宿主 `has_*_npc()` 失败 ⇒ 零帧（oracle 的 `if (SystemShare.FunctionNPC != null)` /
+///   `if (SystemShare.ManageNPC != null)` 守卫）。
+/// - `@是我` → `ManageNPC`（`QManage`）`@Member`，并 `ScriptGotoCount = 0`（新建 `NpcPlayer`
+///   默认 0；`reset_script_goto_count` 显式置 0）。
+/// - `@OnHorse` → `FunctionNPC` `@OnHorse`（`TakeOnHorseCommand.cs:27-30`；部署 QFunction 无该
+///   label ⇒ 正常零帧，自定义脚本可执行）。`permission` 用命令执行时快照（`ISADMIN >= 6`）。
+/// - `NpcHost::goto_label` 与 `@Login`/组队/QFunction 同一脚本引擎+`NpcPlayer` 快照：脚本前
+///   seed（金币/任务位/自动泡点/P22/offline/delay/abil_exp/account）、脚本后写回；说词→脚本帧
+///   排水；`SENDMSG 0-3` 扇出；`MAPMOVE`/`MAP`（`space_moves`）经临时 `ShopSession` +
+///   [`apply_pending_space_moves`] 落地（`@Member` 的 `mapmove N109 40 40`）。
+#[allow(clippy::too_many_arguments)]
+fn apply_pending_gm_goto_label(
+    ground_sessions: &mut std::collections::HashMap<String, SessionGround>,
+    chr_name: &str,
+    online: &OnlineRegistry,
+    world: &mut mir2_world_bevy::World,
+    saves: &mut std::collections::HashMap<String, SavedHuman>,
+    npc_host: Option<&game_svr::npc::NpcHost>,
+    npc_vars: &game_svr::npc::NpcVars,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    registry: Option<&mir2_envir::MapRegistry>,
+) {
+    let Some(pending) = ground_sessions
+        .get_mut(chr_name)
+        .and_then(|sg| sg.gm.pending_goto_label.take())
+    else {
+        return;
+    };
+    let Some(host) = npc_host else {
+        return;
+    };
+    let npc_name = match pending.target {
+        gmcmd::GmGotoNpc::FunctionNpc => {
+            if !host.has_function_npc() {
+                return;
+            }
+            "QFunction"
+        }
+        gmcmd::GmGotoNpc::ManageNpc => {
+            if !host.has_manage_npc() {
+                return;
+            }
+            "QManage"
+        }
+    };
+    let Some(entry) = online.find_by_chr(chr_name) else {
+        return;
+    };
+    let actor = entry.actor_id;
+    let socket = entry.socket;
+    let gate_idx = entry.gate_idx;
+    let Some(saved) = saves.get(chr_name) else {
+        glog!(
+            "WRN",
+            "GM GotoLable({} {})：ChrName={chr_name} 无存档记录 ⇒ 不执行",
+            pending.label,
+            npc_name
+        );
+        return;
+    };
+    // 与 `run_party_goto_label` 同一 seed 口径（运行时真身在 `ground_sessions`，无会话回退存档）。
+    let map_name = saved.enter_map.clone();
+    let quest_flag = saved.record.data.quest_flag.clone();
+    let rec_level = saved
+        .record
+        .data
+        .abil
+        .as_ref()
+        .map_or(1, |a| i32::from(a.level));
+    let rec_gold = saved.record.data.gold;
+    let rec_bag = saved.record.data.bag_items.clone();
+    let runtime = ground_sessions.get(chr_name);
+    let level = runtime.map_or(rec_level, |sg| i32::from(sg.state.wabil.level));
+    let gold = runtime.map_or(rec_gold, |sg| sg.state.gold);
+    let bag = runtime.map_or(rec_bag, |sg| Some(bag_items_for_save(&sg.state.item_list)));
+    let (group_owner, group_member_jobs) = world.party_script_group_snapshot(actor);
+    let mut rng = std::mem::replace(&mut world.rng, mir2_shared::rng::RandomNumber::with_seed(0));
+    let mut says_len = 0usize;
+    let mut sent = 0usize;
+    let mut script_out: Option<(i32, i32, i32, i32, i32, Vec<game_svr::npc::SendMsg>)> = None;
+    let broadcasts: Vec<String>;
+    let space_moves: Vec<game_svr::npc::PendingSpaceMove>;
+    let mut level_up_req: Option<u8> = None;
+    {
+        let mut rngf = |v: i32| rng.random_below(v);
+        let mut player = npc_player_from(
+            &mut rngf,
+            chr_name,
+            actor,
+            &map_name,
+            level,
+            gold,
+            bag.as_deref(),
+            quest_flag.as_deref(),
+            catalog,
+            group_owner,
+            &group_member_jobs,
+            npc_vars,
+        );
+        if let Some(e) = world.entities.get(actor) {
+            player.kill_mon_exp_rate = e.kill_mon_exp_rate;
+            player.kill_mon_exp_rate_time = e.kill_mon_exp_rate_time;
+            player.power_rate = e.power_rate;
+            player.power_rate_time = e.power_rate_time;
+        }
+        if let Some(sg) = ground_sessions.get(chr_name) {
+            player.auto_get_exp_in_safe_zone = sg.auto_get_exp_in_safe_zone;
+            player.auto_get_exp_envir = sg.auto_get_exp_envir.clone();
+            player.auto_get_exp_time = sg.auto_get_exp_time;
+            player.auto_get_exp_point = sg.auto_get_exp_point;
+            player.bo_inc_game_gold = sg.p22.bo_inc_game_gold;
+            player.bo_dec_game_gold = sg.p22.bo_dec_game_gold;
+            player.off_line_flag = sg.off_line_flag;
+            player.kick_off_line_tick = sg.kick_off_line_tick;
+            player.delay = sg.delay.clone();
+            player.abil_exp = sg.equip.abil.exp;
+            player.user_account = sg.account.clone();
+            // 生活经验/威力倍率两字段位于实体 `player_run`；脚本写回在下方实体段。
+        }
+        player.tick = now_ms() as i32;
+        // oracle 在命令体同步执行 GotoLable ⇒ 脚本读到的就是命令执行当下的 Permission。
+        player.permission = i32::from(pending.permission);
+        if pending.reset_script_goto_count {
+            // `MemberFunctionCommand.cs:14`：`PlayerActor.ScriptGotoCount = 0;`
+            player.script_goto_count = 0;
+        }
+        if let Some(says) = host.goto_label(npc_name, &mut player, pending.label, false) {
+            says_len = says.len();
+            if let Some(tx) = route_to_gate(gates, gate_idx, socket, "GM GotoLable 说词") {
+                sent = emit_npc_says(tx, socket, actor, &says);
+            }
+            if !player.frames.is_empty() {
+                let (f_gold, f_game_gold, f_game_point, f_svd, f_exp) =
+                    ground_sessions.get(chr_name).map_or(
+                        (player.gold, player.game_gold, player.game_point, 0, 0),
+                        |s| {
+                            (
+                                s.state.gold,
+                                s.game_gold,
+                                s.game_point,
+                                s.soft_version_date,
+                                player.abil_exp,
+                            )
+                        },
+                    );
+                script_out = Some((
+                    f_gold,
+                    f_game_gold,
+                    f_game_point,
+                    f_svd,
+                    f_exp,
+                    std::mem::take(&mut player.frames),
+                ));
+            }
+        }
+        broadcasts = std::mem::take(&mut player.world_broadcasts);
+        space_moves = std::mem::take(&mut player.space_moves);
+        // 回写（与 `run_party_goto_label` 同法）。
+        if let Some(s) = saves.get_mut(chr_name) {
+            s.record.data.gold = player.gold;
+            if let Some(qf) = s.record.data.quest_flag.as_mut() {
+                let n = qf.len().min(player.quest_flag.as_bytes().len());
+                qf[..n].copy_from_slice(&player.quest_flag.as_bytes()[..n]);
+            }
+        }
+        if let Some(sg) = ground_sessions.get_mut(chr_name) {
+            sg.state.gold = player.gold;
+            sg.auto_get_exp_in_safe_zone = player.auto_get_exp_in_safe_zone;
+            sg.auto_get_exp_envir = player.auto_get_exp_envir.clone();
+            sg.auto_get_exp_envir_map_id = None;
+            sg.auto_get_exp_time = player.auto_get_exp_time;
+            sg.auto_get_exp_point = player.auto_get_exp_point;
+            sg.p22.bo_inc_game_gold = player.bo_inc_game_gold;
+            sg.p22.bo_dec_game_gold = player.bo_dec_game_gold;
+            sg.off_line_flag = player.off_line_flag;
+            sg.kick_off_line_tick = player.kick_off_line_tick;
+            sg.delay = player.delay.clone();
+            sg.state.wabil.exp = player.abil_exp;
+            sg.equip.abil.exp = player.abil_exp;
+        }
+        let (r_kill, r_kill_t, r_power, r_power_t, level_up, new_level) = (
+            player.kill_mon_exp_rate,
+            player.kill_mon_exp_rate_time,
+            player.power_rate,
+            player.power_rate_time,
+            player.level_up_requested,
+            player.level,
+        );
+        if let Some(e) = world.entities.get_mut(actor) {
+            e.player_run.kill_mon_exp_rate = r_kill;
+            e.player_run.kill_mon_exp_rate_time = r_kill_t;
+            e.player_run.power_rate = r_power;
+            e.player_run.power_rate_time = r_power_t;
+        }
+        if level_up {
+            level_up_req = Some(u8::try_from(new_level.clamp(0, 255)).unwrap_or(0));
+        }
+    }
+    world.rng = rng;
+    if let Some(new_level) = level_up_req {
+        if let Some(sg) = ground_sessions.get_mut(chr_name) {
+            sg.gm.pending_level_up = Some(new_level);
+        }
+    }
+    // `MAPMOVE`/`MAP`：经临时 `ShopSession::pending_space_moves` 复用唯一落地函数。
+    if !space_moves.is_empty() {
+        let mut tmp = ShopSession {
+            pending_space_moves: space_moves,
+            ..ShopSession::default()
+        };
+        apply_pending_space_moves(world, online, gates, registry, &mut tmp, chr_name);
+    }
+    if !broadcasts.is_empty() {
+        fan_out_world_sysmessage_all_zones(
+            online,
+            &*world,
+            gates,
+            actor,
+            &broadcasts,
+            npc_vars.sys_msg.red.0,
+            npc_vars.sys_msg.red.1,
+        );
+    }
+    if let Some((f_gold, f_game_gold, f_game_point, f_svd, f_exp, frames)) = script_out {
+        if !frames.is_empty() {
+            if let Some(tx) = route_to_gate(gates, gate_idx, socket, "GM GotoLable 脚本帧") {
+                sent += emit_script_frames_raw(
+                    tx,
+                    socket,
+                    0,
+                    actor,
+                    f_gold,
+                    f_game_gold,
+                    f_game_point,
+                    f_svd,
+                    f_exp,
+                    &frames,
+                );
+            }
+        }
+    }
+    glog!(
+        "INF",
+        "GM GotoLable({} {}) 已执行 ChrName={chr_name} 说词 {says_len} 条（下发 {sent}）",
+        pending.label,
+        npc_name
     );
 }
 
@@ -38815,6 +39090,10 @@ fn drain_script_gm_pendings(
     reconnect_pending: &mut Vec<ReconnectPending>,
     castle_broadcasts: &mut Vec<String>,
     item_number: &std::sync::atomic::AtomicI32,
+    // **GM GotoLable 宿主接缝**（卡 `openmir2-gm-gotolabel-seams`）：脚本 GMEXECUTE 路径的宿主
+    // 脚本宿主/变量；`None`/未装载等同 oracle `FunctionNPC/ManageNPC == null` ⇒ 零帧。
+    npc_host: Option<&game_svr::npc::NpcHost>,
+    npc_vars: &game_svr::npc::NpcVars,
 ) {
     // ① 权威 `Entity` 写（`@1/@2/@3/@Rest/@AttackMode`，`@允许天地合一` 同 pending 通道）。
     apply_pending_gm_entity(ground_sessions, chr_name, world);
@@ -38882,6 +39161,20 @@ fn drain_script_gm_pendings(
         gates,
         displays,
         enter_cfg.shop.send_ref_msg_range,
+    );
+    // ⑤c **GM GotoLable 宿主接缝**（卡 `openmir2-gm-gotolabel-seams`）：脚本 `GMEXECUTE`
+    // 抬权执行 `@MemberFuncEx`/`@是我`/`@OnHorse` 的 `pending_goto_label` 与 CM_SAY 同源落地。
+    apply_pending_gm_goto_label(
+        ground_sessions,
+        chr_name,
+        online,
+        world,
+        saves,
+        npc_host,
+        npc_vars,
+        &enter_cfg.catalog,
+        gates,
+        registry,
     );
     // ⑥ `@Reconnection` 的 `RM_RECONNECTION`（唯一排水点 `drain_reconnects`）。
     if let Some(addr) = ground_sessions
@@ -38993,6 +39286,8 @@ fn command_event_tail_gm_drain(
     reconnect_pending: &mut Vec<ReconnectPending>,
     castle_broadcasts: &mut Vec<String>,
     item_number: &std::sync::atomic::AtomicI32,
+    npc_host: Option<&game_svr::npc::NpcHost>,
+    npc_vars: &game_svr::npc::NpcVars,
 ) {
     drain_script_gm_pendings(
         ground_sessions,
@@ -39016,6 +39311,8 @@ fn command_event_tail_gm_drain(
         reconnect_pending,
         castle_broadcasts,
         item_number,
+        npc_host,
+        npc_vars,
     );
 }
 
@@ -39063,6 +39360,8 @@ fn execute_admin_gm_command(
     reconnect_pending: &mut Vec<ReconnectPending>,
     castle_broadcasts: &mut Vec<String>,
     item_number: &std::sync::atomic::AtomicI32,
+    npc_host: Option<&game_svr::npc::NpcHost>,
+    npc_vars: &game_svr::npc::NpcVars,
 ) -> AdminGmReply {
     // ① 执行前提：`chr` 必须是在线会话（oracle 里命令对象就是那个 `PlayObject`）。
     let Some(session) = ground_sessions.get(chr) else {
@@ -39138,6 +39437,8 @@ fn execute_admin_gm_command(
         reconnect_pending,
         castle_broadcasts,
         item_number,
+        npc_host,
+        npc_vars,
     );
     // ④ 回帧（与 `CM_SAY` 支同序）：SysMsg(100) → 未知命令回落 → 非 SysMsg 直发帧。
     let mut texts: Vec<String> = result.msgs.iter().map(|m| m.text.clone()).collect();
@@ -48587,6 +48888,8 @@ impl HostLoop {
                                         gm_filter_word: &*gm_filter_word,
                                         gm_mission: &*gm_mission,
                                         gm_spirit_mutiny_tick: &*gm_spirit_mutiny_tick,
+                                        npc_host: npc_host.as_ref(),
+                                        npc_vars: &*npc_vars_base,
                                     },
                                     &chr_name,
                                     socket,
@@ -49301,6 +49604,8 @@ impl HostLoop {
                                 &mut reconnect_pending,
                                 &mut pending_gm_castle_broadcasts,
                                 item_number,
+                                npc_host.as_ref(),
+                                &*npc_vars_base,
                             );
                         }
                         GateEvent::CertificationPending { index, ip, .. } => {
@@ -49613,6 +49918,8 @@ impl HostLoop {
                                 &mut reconnect_pending,
                                 &mut pending_gm_castle_broadcasts,
                                 item_number,
+                                npc_host.as_ref(),
+                                &*npc_vars_base,
                             );
                             let _ = reply.send(out);
                         }
@@ -49853,6 +50160,8 @@ impl HostLoop {
                                             gm_filter_word: &*gm_filter_word,
                                             gm_mission: &*gm_mission,
                                             gm_spirit_mutiny_tick: &*gm_spirit_mutiny_tick,
+                                            npc_host: npc_host.as_ref(),
+                                            npc_vars: &*npc_vars_base,
                                         },
                                         &chr_name,
                                         socket,
@@ -79442,6 +79751,11 @@ break
         /// 内存 `CharacterData`）。`handle_say` 派发前据此建只读快照，命令后由
         /// `apply_pending_gm_target_ops` 把调用者的写落回这里。
         saves: std::collections::HashMap<String, SavedHuman>,
+        /// **GM GotoLable 接缝**（卡 `openmir2-gm-gotolabel-seams`）：可选 NPC 脚本宿主/变量/地图表；
+        /// 默认 None（等价 oracle `FunctionNPC/ManageNPC == null` ⇒ 零帧）。
+        npc_host: Option<game_svr::npc::NpcHost>,
+        npc_vars: game_svr::npc::NpcVars,
+        registry: Option<mir2_envir::MapRegistry>,
     }
 
     impl GmRig {
@@ -79481,6 +79795,9 @@ break
                 need_exps: vec![10i32; 256],
                 displays: downlink::DisplayTable::new(),
                 saves,
+                npc_host: None,
+                npc_vars: game_svr::npc::NpcVars::default(),
+                registry: None,
             }
         }
 
@@ -79572,6 +79889,19 @@ break
                 &mut self.displays,
                 chat::send_ref_msg_range(),
             );
+            // 与生产 `sim_loop` 的 `CM_SAY` 支同一步（卡 `openmir2-gm-gotolabel-seams`）。
+            apply_pending_gm_goto_label(
+                &mut self.sessions,
+                "aaa",
+                &self.online,
+                &mut self.world,
+                &mut self.saves,
+                self.npc_host.as_ref(),
+                &self.npc_vars,
+                &self.catalog,
+                &self.gates,
+                self.registry.as_ref(),
+            );
             // 族 X2（review F3）：@Reconnection 与 sim_loop 同一步——推入 ReconnectPending
             // ⇒ 唯一排水点 drain_reconnects（先置 BoReconnection=true 再发 SM_RECONNECT）。
             let mut reconnect_pending: Vec<ReconnectPending> = Vec::new();
@@ -79659,6 +79989,335 @@ break
         let param = u16::from_le_bytes([body[6], body[7]]);
         let text = gbk_decode(&mir2_protocol::edcode::decode(&body[12..]));
         (param, text)
+    }
+
+    /// 建一个单隐藏 NPC 脚本宿主（真解析器，临时 GBK 文件；卡 `openmir2-gm-gotolabel-seams` 向量夹具）。
+    fn script_npc_host(
+        npc_name: &str,
+        dir: &str,
+        stem: &str,
+        script: &str,
+        tag: &str,
+        bo_flag: bool,
+    ) -> game_svr::npc::NpcHost {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("gs-gm-goto-{tag}-{}-{seq}", std::process::id()));
+        let script_dir = root.join("Envir").join(dir);
+        std::fs::create_dir_all(&script_dir).unwrap();
+        std::fs::write(
+            script_dir.join(format!("{stem}.txt")),
+            encoding_rs::GBK.encode(script).0,
+        )
+        .unwrap();
+        let parsers = mir2_script::ScriptParsers::new();
+        let mut rename = |_min: i32, _max: i32| 1;
+        let outcome = parsers
+            .load_script_file(
+                &mir2_script::LocalFs,
+                &root.join("Envir"),
+                dir,
+                stem,
+                bo_flag,
+                &mut rename,
+            )
+            .expect("解析不得 panic")
+            .expect("脚本必须存在");
+        std::fs::remove_dir_all(&root).ok();
+        assert!(
+            outcome.errors.is_empty(),
+            "夹具脚本不得有解析错误：{:?}",
+            outcome.errors
+        );
+        game_svr::npc::NpcHost {
+            envir_root: std::path::PathBuf::new(),
+            defs: vec![std::rc::Rc::new(game_svr::npc::NpcDef {
+                chr_name: npc_name.into(),
+                file_path: dir.into(),
+                script_name: Some(stem.into()),
+                is_hide: true,
+                is_quest: false,
+                loaded: true,
+                actor_id: 0,
+                scripts: outcome.scripts,
+            })],
+            failures: Vec::new(),
+            goto_count_limit: 40,
+        }
+    }
+
+    /// 收集某 socket 的帧 ident 与可选 `SM_SYSMESSAGE` 文本（GM GotoLable 宿主牙用）。
+    fn goto_frame_ident(b: &[u8]) -> u16 {
+        u16::from_le_bytes([b[4], b[5]])
+    }
+    fn goto_sys_text(b: &[u8]) -> String {
+        gbk_decode(&mir2_protocol::edcode::decode(&b[12..]))
+    }
+    fn drain_goto_gate_frames(rig: &mut GmRig) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(msg) = rig.rx.try_recv() {
+            match msg {
+                SimToGate::SendFrame { socket, body } => {
+                    assert_eq!(socket, 901);
+                    out.push(body);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        out
+    }
+
+    /// **卡 `openmir2-gm-gotolabel-seams` · @是我（ManageNPC）**：
+    /// `MemberFunctionCommand.cs:9-17`：`ManageNPC != null` → `ScriptGotoCount=0` +
+    /// `ManageNPC.GotoLable(player,"@Member",false)`；部署 `QManage.txt:40 [@Member]` 的
+    /// `ISADMIN`（`ConditionOfIsAdmin`：Permission>=6）与 `SENDMSG 7` 经宿主同一事件执行。
+    /// 牙：permission 快照 5 ⇒ ISADMIN 假零帧、10 ⇒ 恰 1 帧；无 ManageNPC ⇒ 零帧；无 [@Member] label ⇒ 零帧。
+    #[test]
+    fn gm_member_function_runs_qmanage_member_script_with_permission_snapshot() {
+        use mir2_protocol::frame::CommandMessage;
+        let script = "[@Member]\n#IF\nISADMIN\n#ACT\nSENDMSG 7 member-ok\nBREAK\n";
+        let mut rig = GmRig::new();
+        rig.npc_host = Some(script_npc_host(
+            "QManage",
+            "MapQuest_def",
+            "QManage",
+            script,
+            "mfunc",
+            false,
+        ));
+        let frames = rig.say_gm("@是我");
+        assert_eq!(
+            frames.len(),
+            1,
+            "@是我 部署形态应执行 [@Member] 的 SENDMSG 7；{frames:?}"
+        );
+        let cm = CommandMessage::from_bytes(&frames[0]).unwrap();
+        assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+        assert_eq!(goto_sys_text(&frames[0]), "member-ok");
+        // 权限快照 5：ISADMIN 假 ⇒ 零帧（证明脚本条件用命令执行时的 permission 快照）。
+        rig.sessions.get_mut("aaa").unwrap().gm.pending_goto_label = Some(gmcmd::GmGotoLabel {
+            target: gmcmd::GmGotoNpc::ManageNpc,
+            label: "@Member",
+            reset_script_goto_count: true,
+            permission: 5,
+        });
+        apply_pending_gm_goto_label(
+            &mut rig.sessions,
+            "aaa",
+            &rig.online,
+            &mut rig.world,
+            &mut rig.saves,
+            rig.npc_host.as_ref(),
+            &rig.npc_vars,
+            &rig.catalog,
+            &rig.gates,
+            rig.registry.as_ref(),
+        );
+        assert!(
+            drain_goto_gate_frames(&mut rig).is_empty(),
+            "permission=5 ⇒ ISADMIN 假 ⇒ 零帧"
+        );
+        // 权限快照 10：ISADMIN 真 ⇒ 1 帧。
+        rig.sessions.get_mut("aaa").unwrap().gm.pending_goto_label = Some(gmcmd::GmGotoLabel {
+            target: gmcmd::GmGotoNpc::ManageNpc,
+            label: "@Member",
+            reset_script_goto_count: true,
+            permission: 10,
+        });
+        apply_pending_gm_goto_label(
+            &mut rig.sessions,
+            "aaa",
+            &rig.online,
+            &mut rig.world,
+            &mut rig.saves,
+            rig.npc_host.as_ref(),
+            &rig.npc_vars,
+            &rig.catalog,
+            &rig.gates,
+            rig.registry.as_ref(),
+        );
+        let frames = drain_goto_gate_frames(&mut rig);
+        assert_eq!(frames.len(), 1, "permission=10 ⇒ ISADMIN 真 ⇒ 1 帧");
+        assert_eq!(goto_sys_text(&frames[0]), "member-ok");
+        // ManageNPC == null（宿主无 QManage/未装载）：零帧，不 panic。
+        rig.npc_host = None;
+        assert!(rig.say_gm("@是我").is_empty(), "ManageNPC == null ⇒ 零帧");
+        // 有 QManage 但无 [@Member] label：GotoLable 无说词/帧（部署 QFunction 形状同）。
+        rig.npc_host = Some(script_npc_host(
+            "QManage",
+            "MapQuest_def",
+            "QManage",
+            "[@Other]\n#ACT\nSENDMSG 7 other\nBREAK\n",
+            "mfunc-nolabel",
+            false,
+        ));
+        assert!(rig.say_gm("@是我").is_empty(), "无 [@Member] label ⇒ 零帧");
+    }
+
+    /// **卡 `openmir2-gm-gotolabel-seams` · @MemberFuncEx（FunctionNPC）**：
+    /// `MemberFunctionExCommand.cs:10-18`：`FunctionNPC != null → GotoLable("@Member",false)`。
+    /// 构造 QFunction [@Member] 可执行；FunctionNPC==null / 无 [@Member] label（部署
+    /// QFunction-0.txt 57 label 无 [@Member]）均零帧。
+    #[test]
+    fn gm_member_func_ex_runs_qfunction_member_script_and_guards() {
+        use mir2_protocol::frame::CommandMessage;
+        let mut rig = GmRig::new();
+        rig.npc_host = Some(script_npc_host(
+            "QFunction",
+            "Market_Def",
+            "QFunction-0",
+            "[@Member]\n#ACT\nSENDMSG 7 qf-member\nBREAK\n",
+            "mfex",
+            true,
+        ));
+        let frames = rig.say_gm("@MemberFuncEx");
+        assert_eq!(
+            frames.len(),
+            1,
+            "@MemberFuncEx ⇒ QFunction [@Member] SENDMSG 7；{frames:?}"
+        );
+        let cm = CommandMessage::from_bytes(&frames[0]).unwrap();
+        assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+        assert_eq!(goto_sys_text(&frames[0]), "qf-member");
+        // FunctionNPC == null（宿主只有 QManage）：零帧。
+        rig.npc_host = Some(script_npc_host(
+            "QManage",
+            "MapQuest_def",
+            "QManage",
+            "[@Member]\n#ACT\nSENDMSG 7 wrong-npc\nBREAK\n",
+            "mfex-nofn",
+            false,
+        ));
+        assert!(
+            rig.say_gm("@MemberFuncEx").is_empty(),
+            "FunctionNPC == null ⇒ 零帧（不得落到 QManage）"
+        );
+        // QFunction 在场但无 [@Member] label（部署形状）：零帧。
+        rig.npc_host = Some(script_npc_host(
+            "QFunction",
+            "Market_Def",
+            "QFunction-0",
+            "[@Other]\n#ACT\nSENDMSG 7 nope\nBREAK\n",
+            "mfex-nolabel",
+            true,
+        ));
+        assert!(
+            rig.say_gm("@MemberFuncEx").is_empty(),
+            "QFunction 无 [@Member] ⇒ 零帧"
+        );
+    }
+
+    /// **卡 `openmir2-gm-gotolabel-seams` · @OnHorse**：`TakeOnHorseCommand.cs:27-30`
+    /// `OnHorse=true; FeatureChanged(); if (OnHorse) FunctionNPC.GotoLable("@OnHorse",false)`。
+    /// 帧序：`SM_FEATURECHANGED(41)` → `SM_MOUNTRIDE(1118)` → 脚本帧（`SENDMSG 7` ⇒ 53/100? 实际
+    /// `SM_SYSMESSAGE(100)`）；部署 QFunction 无 [@OnHorse] ⇒ 只有 41+1118。
+    #[test]
+    fn gm_on_horse_runs_qfunction_onhorse_script_after_mount_frames() {
+        let make_rig = |script: &str, tag: &str| {
+            let mut rig = GmRig::new();
+            {
+                let sg = rig.sessions.get_mut("aaa").expect("aaa");
+                sg.state
+                    .item_list
+                    .push(game_svr::bag::BagItem::new(1, 1001));
+            }
+            rig.catalog.insert(
+                1001,
+                mir2_data::StdItem {
+                    name: "马牌03".into(),
+                    std_mode: game_svr::mount::HORSE_ITEM_STD_MODE,
+                    shape: 3,
+                    ..mir2_data::StdItem::default()
+                },
+            );
+            rig.npc_host = Some(script_npc_host(
+                "QFunction",
+                "Market_Def",
+                "QFunction-0",
+                script,
+                tag,
+                true,
+            ));
+            rig
+        };
+        let mut rig = make_rig("[@OnHorse]\n#ACT\nSENDMSG 7 onhorse\nBREAK\n", "onhorse");
+        let frames = rig.say_gm("@OnHorse");
+        let idents: Vec<u16> = frames.iter().map(|b| goto_frame_ident(b)).collect();
+        assert_eq!(
+            idents,
+            vec![
+                mir2_protocol::messages::SM_FEATURECHANGED,
+                game_svr::mount::SM_MOUNTRIDE,
+                mir2_protocol::messages::SM_SYSMESSAGE,
+            ],
+            "上马帧序 41 → 1118 → GotoLable(@OnHorse) 脚本帧；{frames:?}"
+        );
+        assert_eq!(goto_sys_text(&frames[2]), "onhorse");
+        // 部署形状：QFunction 无 [@OnHorse] label ⇒ 只 41+1118（零脚本帧）。
+        let mut rig = make_rig("[@Other]\n#ACT\nSENDMSG 7 nope\nBREAK\n", "onhorse-nolabel");
+        let frames = rig.say_gm("@OnHorse");
+        let idents: Vec<u16> = frames.iter().map(|b| goto_frame_ident(b)).collect();
+        assert_eq!(
+            idents,
+            vec![
+                mir2_protocol::messages::SM_FEATURECHANGED,
+                game_svr::mount::SM_MOUNTRIDE,
+            ],
+            "无 [@OnHorse] label ⇒ 仅 41+1118；{frames:?}"
+        );
+        // 无马牌红字支：只回红字，不跑 @OnHorse GotoLable。
+        let mut rig = make_rig(
+            "[@OnHorse]\n#ACT\nSENDMSG 7 onhorse\nBREAK\n",
+            "onhorse-red",
+        );
+        rig.sessions.get_mut("aaa").unwrap().state.item_list.clear();
+        let frames = rig.say_gm("@OnHorse");
+        assert_eq!(frames.len(), 1, "无马牌 ⇒ 仅红字 1 帧；{frames:?}");
+        assert_eq!(
+            goto_frame_ident(&frames[0]),
+            mir2_protocol::messages::SM_SYSMESSAGE
+        );
+        assert_ne!(
+            goto_sys_text(&frames[0]),
+            "onhorse",
+            "红字支不得跑 @OnHorse 脚本"
+        );
+    }
+
+    /// **卡 `openmir2-gm-gotolabel-seams` · MAPMOVE**：QManage `[@Member]` 的
+    /// `mapmove N109 40 40` 经 `NpcPlayer.space_moves` → `apply_pending_space_moves`：
+    /// 即使地图未注册也先向 ±range 含自己广播 `SM_SPACEMOVE_HIDE(800)`（oracle SpaceMove
+    /// 的 RM_SPACEMOVE_FIRE → SM_SPACEMOVE_HIDE 先于落地失败判定）。脚本 `GotoLable` 每个
+    /// `#ACT` 只执行首个已注册动作（`engine/mod.rs:1552-1558` 照 `GotoLableQuestActionProcess`），
+    /// 故本夹具只断言 800 落地；`SENDMSG 7` 帧另由 @是我/@MemberFuncEx/@OnHorse 用例覆盖。
+    #[test]
+    fn gm_member_function_mapmove_emits_spacmove_hide() {
+        let script = "[@Member]\n#IF\nISADMIN\n#ACT\nMAPMOVE N109 40 40\nBREAK\n";
+        let mut rig = GmRig::new();
+        // `apply_pending_space_moves` 读 `world.session(chr).actor_id`；GmRig 默认只建实体/在线表。
+        let actor = rig.actor;
+        rig.world.open_session("aaa");
+        rig.world
+            .sessions
+            .get_mut("aaa")
+            .expect("aaa session")
+            .actor_id = Some(actor);
+        rig.npc_host = Some(script_npc_host(
+            "QManage",
+            "MapQuest_def",
+            "QManage",
+            script,
+            "mfunc-mapmove",
+            false,
+        ));
+        let frames = rig.say_gm("@是我");
+        let idents: Vec<u16> = frames.iter().map(|b| goto_frame_ident(b)).collect();
+        assert_eq!(
+            idents,
+            vec![mir2_protocol::messages::SM_SPACEMOVE_HIDE],
+            "MAPMOVE 必须经 space_moves 发 SM_SPACEMOVE_HIDE(800)；实得 {frames:?}"
+        );
     }
 
     /// **R1 牙**：排水门严格 `starts_with('@')`（与 handle_say 同口径）——前导空格的
@@ -144237,6 +144896,8 @@ fn ",
                 &mut reconnect_pending,
                 &mut castle_broadcasts,
                 &self.item_number,
+                None,
+                &game_svr::npc::NpcVars::default(),
             );
             ScriptDrainOutcome {
                 reconnect: reconnect_pending,
@@ -151141,6 +151802,8 @@ mod admin_channel_tests {
                 &mut reconnect_pending,
                 &mut castle_broadcasts,
                 &item_number,
+                None,
+                &game_svr::npc::NpcVars::default(),
             )
         }
     }
