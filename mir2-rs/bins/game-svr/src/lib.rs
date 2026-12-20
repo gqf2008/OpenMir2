@@ -15269,6 +15269,97 @@ fn apply_marry_effects(
                         .pending_show_name_refresh = true;
                 }
             }
+            // ---- B3b 师徒脚本 4 动作的效应（沿用 MarryEffect 管道）----
+            game_svr::npc::MarryOp::SetMasterName(v) => {
+                if let Some(sg) = sessions.get_mut(&target_chr) {
+                    sg.gm.master_name = v.clone();
+                    if let Some(tid) = target_id {
+                        if let Some(st) = world.master_state(tid) {
+                            world.master_set_name_is_master(tid, v, st.is_master);
+                        }
+                    }
+                } else {
+                    glog!(
+                        "DBG",
+                        "师徒效应 SetMasterName：目标不在线 ⇒ 丢弃 caller={} target={target_chr}",
+                        d.caller
+                    );
+                }
+            }
+            game_svr::npc::MarryOp::SetIsMaster(v) => {
+                if let Some(sg) = sessions.get_mut(&target_chr) {
+                    sg.gm.is_master = *v;
+                    if let Some(tid) = target_id {
+                        if let Some(st) = world.master_state(tid) {
+                            world.master_set_name_is_master(tid, &st.master_name, *v);
+                        }
+                    }
+                } else {
+                    glog!(
+                        "DBG",
+                        "师徒效应 SetIsMaster：目标不在线 ⇒ 丢弃 caller={} target={target_chr}",
+                        d.caller
+                    );
+                }
+            }
+            game_svr::npc::MarryOp::SetIsStartMaster(v) => {
+                if sessions.contains_key(&target_chr) {
+                    let ss = shop_sessions.entry(target_chr.clone()).or_default();
+                    ss.is_start_master = *v;
+                }
+            }
+            game_svr::npc::MarryOp::SetIsStartUnMaster(v) => {
+                if sessions.contains_key(&target_chr) {
+                    let ss = shop_sessions.entry(target_chr.clone()).or_default();
+                    ss.is_start_un_master = *v;
+                }
+            }
+            game_svr::npc::MarryOp::SetPoseBaseObject(v) => {
+                if sessions.contains_key(&target_chr) {
+                    let ss = shop_sessions.entry(target_chr.clone()).or_default();
+                    ss.pose_base_object = *v;
+                }
+            }
+            game_svr::npc::MarryOp::AddMasterListStudent { student_id } => {
+                let Some(tid) = target_id else {
+                    glog!(
+                        "DBG",
+                        "师徒效应 AddMasterListStudent：目标不在线 ⇒ 丢弃 caller={} target={target_chr}",
+                        d.caller
+                    );
+                    continue;
+                };
+                world.master_add_student(tid, *student_id);
+            }
+            game_svr::npc::MarryOp::ForceClearMasterName(master_name) => {
+                // oracle `WorldEngine.GetPlayObject(player.MasterName)`：按名在线解析；离线时
+                // `UnForceMasterList.Add/Save` 两行已注释 ⇒ 不建条目、不落盘、无任何状态写。
+                let Some(tid) = target_id else {
+                    glog!(
+                        "DBG",
+                        "师徒效应 ForceClearMasterName：师傅不在线 ⇒ 无动作（oracle 写表行注释）caller={} master={master_name}",
+                        d.caller
+                    );
+                    continue;
+                };
+                let Some(tname) = world.entities.get(tid).map(|e| e.name.clone()) else {
+                    continue;
+                };
+                let Some(tsg) = sessions.get_mut(&tname) else {
+                    glog!(
+                        "DBG",
+                        "师徒效应 ForceClearMasterName：目标 {tname} 无会话态 ⇒ 无动作 caller={}",
+                        d.caller
+                    );
+                    continue;
+                };
+                tsg.gm.master_name.clear();
+                world.master_clear_name(tid);
+                shop_sessions
+                    .entry(tname)
+                    .or_default()
+                    .pending_show_name_refresh = true;
+            }
             game_svr::npc::MarryOp::GotoLabel(label) => {
                 run_pose_label(
                     d,
@@ -16318,6 +16409,9 @@ fn pose_host_snapshot(
         },
         is_start_marry: ss.is_some_and(|s| s.is_start_marry),
         is_start_un_marry: ss.is_some_and(|s| s.is_start_un_marry),
+        is_start_master: ss.is_some_and(|s| s.is_start_master),
+        is_start_un_master: ss.is_some_and(|s| s.is_start_un_master),
+        pose_base_object: ss.map_or(0, |s| s.pose_base_object),
     })
 }
 
@@ -17667,6 +17761,9 @@ fn run_merchant_goto(
         player.is_master = *seed_is_master;
         player.is_start_marry = session.is_start_marry;
         player.is_start_un_marry = session.is_start_un_marry;
+        player.is_start_master = session.is_start_master;
+        player.is_start_un_master = session.is_start_un_master;
+        player.pose_base_object = session.pose_base_object;
         player.marry_count = session.marry_count;
         player.pose_host = session.pose_host.clone();
         // **卡 `openmir2-clearmapmon-impl`**：`CLEARMAPMON`/`MONGENEX` 的世界副作用**只入队**，
@@ -17765,6 +17862,9 @@ fn run_merchant_goto(
         );
         session.is_start_marry = player.is_start_marry;
         session.is_start_un_marry = player.is_start_un_marry;
+        session.is_start_master = player.is_start_master;
+        session.is_start_un_master = player.is_start_un_master;
+        session.pose_base_object = player.pose_base_object;
         session.marry_count = player.marry_count;
         // 对其它会话/世界的写按动作序入会话队列（调用方在发送者队列 flush 之后应用）。
         session.pending_marry.extend(player.take_marry_effects());
@@ -37403,6 +37503,12 @@ struct ShopSession {
     is_start_marry: bool,
     /// `PlayObject.IsStartUnMarry`（`PlayObject.cs:711`）。
     is_start_un_marry: bool,
+    /// `PlayObject.IsStartMaster`（`PlayObject.cs:710`；B3b 师徒 4 动作，与 Marry 旗同生命周期）。
+    is_start_master: bool,
+    /// `PlayObject.IsStartUnMaster`（`PlayObject.cs:712`）。
+    is_start_un_master: bool,
+    /// `PlayObject.PoseBaseObject`（`PlayObject.cs:666`，`int`；请求/应答互填互指）。
+    pose_base_object: i32,
     /// `PlayObject.MarryCount`（`PlayObject.cs:674`，`byte`；`UNMARRY` 成功支 +1）。
     marry_count: u8,
     /// `GetPoseCreate()` 的命令入口快照（[`game_svr::npc::PoseHostPlayer`]；`None` = 无面向对象）。
@@ -180506,10 +180612,1259 @@ mod marry_pose_wiring {
             world.entities.pvp_state(wife).unwrap().dear_human,
             Some(husband)
         );
+
         assert!(!shops.get("husband").unwrap().is_start_marry);
         assert!(!shops.get("wife").unwrap().is_start_marry);
         assert!(shops.get("husband").unwrap().pending_show_name_refresh);
         assert!(shops.get("wife").unwrap().pending_show_name_refresh);
+    }
+
+    // ---- B3b 师徒脚本 4 动作宿主接线测试（卡 openmir2-masterlist-script-actions-b3b-20261220）----
+
+    fn master_say_record(label: &str, say: &str) -> mir2_script::SayingRecord {
+        mir2_script::SayingRecord {
+            s_label: label.to_string(),
+            procedure_list: vec![mir2_script::SayingProcedure {
+                condition_list: Vec::new(),
+                action_list: Vec::new(),
+                else_action_list: Vec::new(),
+                s_say_msg: say.to_string(),
+                s_else_say_msg: String::new(),
+            }],
+            bo_ext_jmp: false,
+        }
+    }
+
+    fn master_script_book(merchant_id: i32) -> game_svr::npc::MerchantScriptBook {
+        marry_book(
+            merchant_id,
+            vec![
+                master_say_record(
+                    "@main",
+                    "menu <a/@ask> <b/@req> <c/@ok> <d/@no> <e/@get> <f/@del> <g/@unstart> <h/@unreq> <i/@unforce>",
+                ),
+                saying_record("@ask", "", vec![action(206, "", "")]),
+                saying_record("@req", "", vec![action(206, "REQUESTMASTER", "")]),
+                saying_record("@ok", "", vec![action(206, "RESPONSEMASTER", "OK")]),
+                saying_record("@no", "", vec![action(206, "RESPONSEMASTER", "NO")]),
+                saying_record("@get", "", vec![action(178, "", "")]),
+                saying_record("@del", "", vec![action(205, "", "")]),
+                saying_record("@unstart", "", vec![action(207, "", "")]),
+                saying_record("@unreq", "", vec![action(207, "REQUESTUNMASTER", "")]),
+                saying_record("@unforce", "", vec![action(207, "REQUESTUNMASTER", "FORCE")]),
+                master_say_record("@StartGetMaster", "SG"),
+                master_say_record("@StartMaster", "SM"),
+                master_say_record("@WateMaster", "WM"),
+                master_say_record("@RevMaster", "RM"),
+                master_say_record("@EndMaster", "EM"),
+                master_say_record("@EndMasterFail", "EMF"),
+                master_say_record("@MasterCheckDir", "MCD"),
+                master_say_record("@MasterDirErr", "MDE"),
+                master_say_record("@HumanTypeErr", "HTE"),
+                master_say_record("@MasterError", "ME"),
+                master_say_record("@ExeMasterFail", "EXMF"),
+                master_say_record("@UnMasterCheckDir", "UCD"),
+                master_say_record("@UnMasterTypeErr", "UTE"),
+                master_say_record("@UnIsMaster", "UIM"),
+                master_say_record("@StartUnMaster", "SUM"),
+                master_say_record("@WateUnMaster", "WUM"),
+                master_say_record("@RevUnMaster", "RUM"),
+                master_say_record("@UnMasterEnd", "UME"),
+            ],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn master_shop_cmd(
+        chr: &str,
+        sock: i32,
+        label: &str,
+        merchant_id: i32,
+        online: &OnlineRegistry,
+        sessions: &mut HashMap<String, SessionGround>,
+        shops: &mut HashMap<String, ShopSession>,
+        sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+        sell_off_book: &mut game_svr::selloff::SellOffBook,
+        gates: &Gates,
+        world: &mut mir2_world_bevy::World,
+        catalog: &dyn game_svr::ability::ItemCatalog,
+        shop_cfg: &ShopCfg,
+        colors: &MsgColors,
+        item_number: &std::sync::atomic::AtomicI32,
+        book: &game_svr::npc::MerchantScriptBook,
+        npc_vars: &game_svr::npc::NpcVars,
+    ) {
+        let trade: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        // 测试夹具：每次动作前先跑一次 `@main` 刷新可跳标签集（其说词含全部按钮链接），
+        // 再跑目标标签——与「玩家先看到菜单再说下一句」的协议前置一致。
+        let labels: &[&str] = if label == "@main" {
+            &[label]
+        } else {
+            &["@main", label]
+        };
+        for l in labels {
+            handle_shop_cmd(
+                game_svr::shop::CM_MERCHANTDLGSELECT,
+                merchant_id,
+                0,
+                0,
+                Some(l),
+                chr,
+                sock,
+                online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &trade,
+                gates,
+                world,
+                catalog,
+                shop_cfg,
+                colors,
+                None,
+                item_number,
+                book,
+                npc_vars,
+                None,
+                None,
+            );
+        }
+    }
+
+    fn sysmsg_wire(actor_id: i32, npc_vars: &game_svr::npc::NpcVars, text: &str) -> Vec<u8> {
+        let (f, b) = npc_vars.sys_msg.red;
+        let bytes = mir2_script::cp936::encode_gb2312_dotnet(text);
+        game_svr::smframe::sm_sysmessage(actor_id, u16::from(f), u16::from(b), &bytes)
+    }
+
+    fn show42_wire(
+        actor_id: i32,
+        chr: &str,
+        sg: &SessionGround,
+        cfg: &EnterConfig,
+        name_color: u8,
+    ) -> Vec<u8> {
+        let sn = crate::enter::ShowNameInputs {
+            chr_name: chr,
+            re_level: sg.equip.re_level,
+            job: sg.equip.job,
+            sex: sg.gm.gender,
+            dear_name: &sg.gm.dear_name,
+            master_name: &sg.gm.master_name,
+            is_master: sg.gm.is_master,
+            show_rank_level_name: cfg.show_rank_level_name,
+        };
+        let want = crate::enter::gbk(&crate::enter::show_name(&cfg.string_conf, &sn));
+        game_svr::smframe::sm_username(actor_id, name_color, &want)
+    }
+
+    fn recv_wire(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> Vec<(i32, Vec<u8>, u16)> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let SimToGate::SendFrame { socket, body } = ev {
+                let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+                out.push((socket, body, cm.ident));
+            }
+        }
+        out
+    }
+
+    fn say_frames(frames: &[(i32, Vec<u8>, u16)]) -> Vec<(i32, Vec<u8>)> {
+        frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_MERCHANTSAY)
+            .map(|(sock, body, _)| (*sock, msg_text(body)))
+            .collect()
+    }
+
+    /// B3b：MASTER 完整握手 → UNMASTER 双 REQUESTUNMASTER 成功；世界表/GM 视图同步 + SAY 字节级。
+    #[test]
+    fn master_script_flow_handshake_and_unmaster_end_to_end() {
+        let (mut world, husband, wife) = pair_world();
+        world.master_upsert_login(husband, false, "");
+        world.master_upsert_login(wife, false, "");
+        let merchant_id = insert_merchant(&mut world);
+        let book = master_script_book(merchant_id);
+        let mut sessions = sessions_pair(husband, wife);
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+        let call = |chr: &str,
+                    sock: i32,
+                    label: &str,
+                    sessions: &mut HashMap<String, SessionGround>,
+                    shops: &mut HashMap<String, ShopSession>,
+                    sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                    sell_off_book: &mut game_svr::selloff::SellOffBook,
+                    world: &mut mir2_world_bevy::World| {
+            master_shop_cmd(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+
+        // ① MASTER 无参（互向）→ 双方 IsStartMaster；标签各自落位（@StartGetMaster 给 husband，
+        // @StartMaster 给 wife；后者由效应批在发送者队列 flush 后递归执行）。
+        call(
+            "husband",
+            901,
+            "@ask",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert!(shops.get("husband").unwrap().is_start_master);
+        assert!(shops.get("wife").unwrap().is_start_master);
+        let first_frames = recv_wire(&mut rx);
+        let say_texts: Vec<(i32, Vec<u8>)> = first_frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_MERCHANTSAY)
+            .map(|(sock, body, _)| (*sock, msg_text(body)))
+            .collect();
+        assert!(
+            say_texts
+                .iter()
+                .any(|(sock, text)| *sock == 901 && text.windows(2).any(|w| w == b"SG")),
+            "自方标签 @StartGetMaster 说词：{:?}",
+            say_texts
+        );
+        assert!(
+            say_texts
+                .iter()
+                .any(|(sock, text)| *sock == 902 && text.windows(2).any(|w| w == b"SM")),
+            "对方 @StartMaster 标签说词（pose 脚本在命令尾落对方 socket）：{:?}",
+            say_texts
+        );
+
+        // ② REQUESTMASTER → 双向 PoseBaseObject 互指 + @WateMaster/@RevMaster。
+        call(
+            "husband",
+            901,
+            "@req",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(shops.get("husband").unwrap().pose_base_object, wife);
+        assert_eq!(shops.get("wife").unwrap().pose_base_object, husband);
+        let req_frames = recv_wire(&mut rx);
+        let req_says: Vec<(i32, Vec<u8>)> = req_frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_MERCHANTSAY)
+            .map(|(sock, body, _)| (*sock, msg_text(body)))
+            .collect();
+        assert!(
+            req_says
+                .iter()
+                .any(|(sock, text)| *sock == 901 && text.windows(2).any(|w| w == b"WM")),
+            "自方 @WateMaster 标签：{:?}",
+            req_says
+        );
+        assert!(
+            req_says
+                .iter()
+                .any(|(sock, text)| *sock == 902 && text.windows(2).any(|w| w == b"RM")),
+            "对方 @RevMaster 标签：{:?}",
+            req_says
+        );
+
+        // ③ RESPONSEMASTER OK（husband 执行）→ husband 师父 / wife 徒弟；世界表同步。
+        call(
+            "husband",
+            901,
+            "@ok",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "wife");
+        assert!(sessions.get("husband").unwrap().gm.is_master);
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "husband");
+        assert!(!sessions.get("wife").unwrap().gm.is_master);
+        let hs = world.master_state(husband).expect("在线师徒表项");
+        assert!(hs.is_master);
+        assert_eq!(hs.master_name, "wife");
+        assert_eq!(hs.master_list, vec![wife], "MasterList.Add(pose) actor id");
+        assert_eq!(hs.master_human, None, "4 动作不写 MasterHuman");
+        let ws = world.master_state(wife).expect("在线师徒表项");
+        assert!(!ws.is_master);
+        assert_eq!(ws.master_name, "husband");
+        assert!(ws.master_list.is_empty());
+        assert!(!shops.get("husband").unwrap().is_start_master);
+        assert!(!shops.get("wife").unwrap().is_start_master);
+        assert_eq!(
+            shops.get("husband").unwrap().pose_base_object,
+            wife,
+            "成功后 PoseBaseObject 保留"
+        );
+        assert_eq!(shops.get("wife").unwrap().pose_base_object, husband);
+        assert!(shops.get("husband").unwrap().pending_show_name_refresh);
+        assert!(shops.get("wife").unwrap().pending_show_name_refresh);
+        // GM 视图（@jkt76/@fdht7ed 共用的同步口）读世界表。
+        let mut gm_h = gmcmd::GmSession::default();
+        gm_sync_master_view(&mut gm_h, &world, husband);
+        assert!(gm_h.is_master);
+        assert_eq!(gm_h.master_name, "wife");
+        assert_eq!(gm_h.master_list, vec!["wife".to_string()]);
+        let mut gm_w = gmcmd::GmSession::default();
+        gm_sync_master_view(&mut gm_w, &world, wife);
+        assert!(!gm_w.is_master);
+        assert_eq!(gm_w.master_name, "husband");
+        assert!(gm_w.master_list.is_empty());
+        let ok_frames = recv_wire(&mut rx);
+        let ok_says: Vec<(i32, Vec<u8>)> = ok_frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_MERCHANTSAY)
+            .map(|(sock, body, _)| (*sock, msg_text(body)))
+            .collect();
+        assert!(
+            ok_says
+                .iter()
+                .any(|(sock, text)| *sock == 901 && text.windows(2).any(|w| w == b"EM")),
+            "自方 @EndMaster 标签：{:?}",
+            ok_says
+        );
+        assert!(
+            ok_says
+                .iter()
+                .any(|(sock, text)| *sock == 902 && text.windows(2).any(|w| w == b"EM")),
+            "对方 @EndMaster 标签：{:?}",
+            ok_says
+        );
+
+        // ④ wife（徒弟，IsMaster=false）发起 UNMASTER 空参：标签 @StartUnMaster/@WateUnMaster；不改旗。
+        call(
+            "wife",
+            902,
+            "@unstart",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert!(!shops.get("wife").unwrap().is_start_un_master);
+        assert!(!shops.get("husband").unwrap().is_start_un_master);
+        let _ = recv_wire(&mut rx);
+
+        // ⑤ wife REQUESTUNMASTER 空参：自己置 IsStartUnMaster=true，尚未双双就绪。
+        call(
+            "wife",
+            902,
+            "@unreq",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert!(shops.get("wife").unwrap().is_start_un_master);
+        assert!(!shops.get("husband").unwrap().is_start_un_master);
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "husband");
+        let _ = recv_wire(&mut rx);
+
+        // ⑥ husband REQUESTUNMASTER 空参：看到 wife 的旗 ⇒ 成功（广播/双清名/双清旗/双 RefShowName）。
+        call(
+            "husband",
+            901,
+            "@unreq",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "");
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "");
+        assert!(
+            sessions.get("husband").unwrap().gm.is_master,
+            "UNMASTER 不改 IsMaster"
+        );
+        assert!(!sessions.get("wife").unwrap().gm.is_master);
+        assert_eq!(world.master_state(husband).unwrap().master_name, "");
+        assert_eq!(world.master_state(wife).unwrap().master_name, "");
+        assert!(world.master_state(husband).unwrap().is_master);
+        assert_eq!(
+            world.master_state(husband).unwrap().master_list,
+            vec![wife],
+            "UNMASTER 不清 MasterList（oracle 怪癖）"
+        );
+        assert!(!shops.get("husband").unwrap().is_start_un_master);
+        assert!(!shops.get("wife").unwrap().is_start_un_master);
+        assert!(shops.get("husband").unwrap().pending_show_name_refresh);
+        assert!(shops.get("wife").unwrap().pending_show_name_refresh);
+        assert!(world.unforce_master_list().is_empty());
+        assert!(world.unmaster_list().is_empty());
+
+        // ⑦ 广播字节级：OK 模板部署原文（含字面 %n/%d/%s）；自/对方各一条 SM_SYSMESSAGE(100)。
+        let frames = recv_wire(&mut rx);
+        let want_text = "[%n]: 我宣布%d与%s正式脱离师徒关系.";
+        let want_self = sysmsg_wire(husband, &npc_vars, want_text);
+        let want_pose = sysmsg_wire(wife, &npc_vars, want_text);
+        let sys: Vec<(i32, Vec<u8>)> = frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_SYSMESSAGE)
+            .map(|(sock, body, _)| (*sock, body.clone()))
+            .collect();
+        assert!(
+            sys.contains(&(901, want_self.clone())),
+            "自己一份广播字节级（socket 901）：{:?}",
+            sys.iter().map(|(s, _)| *s).collect::<Vec<_>>()
+        );
+        assert!(
+            sys.contains(&(902, want_pose.clone())),
+            "对方一份广播字节级（socket 902）：{:?}",
+            sys.iter().map(|(s, _)| *s).collect::<Vec<_>>()
+        );
+    }
+
+    /// B3b：GETMASTER（覆盖既有名/双 RefShowName）+ DELMASTER + 失败同性别 @MasterError +
+    /// `SM_USERNAME(42)` 字节级（NoMasterName/MasterName 两模板各一次）。
+    #[test]
+    fn master_getmaster_delmaster_and_ref_show_name_42() {
+        let (mut world, husband, wife) = pair_world();
+        world.master_upsert_login(husband, false, "old");
+        world.master_upsert_login(wife, false, "");
+        let merchant_id = insert_merchant(&mut world);
+        let book = master_script_book(merchant_id);
+        let mut sessions = sessions_pair(husband, wife);
+        sessions.get_mut("husband").unwrap().gm.master_name = "old".into();
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+        let call = |chr: &str,
+                    sock: i32,
+                    label: &str,
+                    sessions: &mut HashMap<String, SessionGround>,
+                    shops: &mut HashMap<String, ShopSession>,
+                    sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                    sell_off_book: &mut game_svr::selloff::SellOffBook,
+                    world: &mut mir2_world_bevy::World| {
+            master_shop_cmd(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+        let mut displays = crate::downlink::DisplayTable::new();
+        displays.set(
+            husband,
+            crate::downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, b"STALE".to_vec()),
+        );
+        displays.set(
+            wife,
+            crate::downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, b"STALE".to_vec()),
+        );
+        let cfg = EnterConfig::for_test(crate::strings::StringConf::defaults());
+
+        // ① GETMASTER 成功（覆盖 old）：会话/世界同步；双方 RefShowName pending；无标签帧。
+        call(
+            "husband",
+            901,
+            "@get",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "wife");
+        assert!(!sessions.get("husband").unwrap().gm.is_master);
+        let st = world.master_state(husband).expect("表项");
+        assert_eq!(st.master_name, "wife");
+        assert!(!st.is_master);
+        assert!(shops.get("husband").unwrap().pending_show_name_refresh);
+        assert!(shops.get("wife").unwrap().pending_show_name_refresh);
+        let before_42 = recv_wire(&mut rx);
+        assert!(
+            !before_42.iter().any(|(_, _, id)| {
+                *id == mir2_protocol::messages::SM_SYSMESSAGE
+                    || *id == mir2_protocol::messages::SM_USERNAME
+            }),
+            "GETMASTER 成功在排水前不得已有 42/100：{:?}",
+            before_42.iter().map(|(_, _, id)| *id).collect::<Vec<_>>()
+        );
+        let before_says = say_frames(&before_42);
+        assert!(
+            !before_says
+                .iter()
+                .any(|(_, t)| t.windows(2).any(|w| w == b"ME")),
+            "GETMASTER 成功不得走 @MasterError：{:?}",
+            before_says
+        );
+
+        // ② 42 字节级：husband（NoMasterName 模板）+ wife（无师徒段）各刷给两个收件人。
+        let n = drain_show_name_refresh(
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &sessions,
+            &mut shops,
+            &cfg,
+        );
+        assert_eq!(n, 4, "双方各刷 2 个同屏收件人（含自己）");
+        assert!(!shops.get("husband").unwrap().pending_show_name_refresh);
+        assert!(!shops.get("wife").unwrap().pending_show_name_refresh);
+        let frames = recv_wire(&mut rx);
+        let f42: Vec<(i32, Vec<u8>)> = frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_USERNAME)
+            .map(|(sock, body, _)| (*sock, body.clone()))
+            .collect();
+        let want_h = show42_wire(husband, "husband", &sessions["husband"], &cfg, 255);
+        let want_w = show42_wire(wife, "wife", &sessions["wife"], &cfg, 255);
+        assert_eq!(f42.len(), 4, "恰 4 条 42");
+        for sock in [901, 902] {
+            assert!(
+                f42.contains(&(sock, want_h.clone())),
+                "husband 42 到 socket {sock} 逐字节"
+            );
+            assert!(
+                f42.contains(&(sock, want_w.clone())),
+                "wife 42 到 socket {sock} 逐字节"
+            );
+        }
+        assert_eq!(
+            displays.get(husband).unwrap().show_name,
+            mir2_protocol::edcode::decode(&want_h[mir2_protocol::frame::CommandMessage::SIZE..])
+        );
+
+        // ③ DELMASTER：清名（会话+世界）+ 自己 RefShowName；IsMaster 不变；无标签/广播。
+        call(
+            "husband",
+            901,
+            "@del",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "");
+        assert!(!sessions.get("husband").unwrap().gm.is_master);
+        assert_eq!(world.master_state(husband).unwrap().master_name, "");
+        assert!(shops.get("husband").unwrap().pending_show_name_refresh);
+        let del_frames = recv_wire(&mut rx);
+        assert!(
+            !del_frames.iter().any(|(_, _, id)| {
+                *id == mir2_protocol::messages::SM_SYSMESSAGE
+                    || *id == mir2_protocol::messages::SM_USERNAME
+            }),
+            "DELMASTER 不产 42/100"
+        );
+
+        // ④ GETMASTER 失败（同性别）→ @MasterError；无状态/世界写，无 RefShowName。
+        shops.get_mut("husband").unwrap().pending_show_name_refresh = false;
+        shops.get_mut("wife").unwrap().pending_show_name_refresh = false;
+        sessions.get_mut("wife").unwrap().gm.gender = 0;
+        sessions.get_mut("husband").unwrap().gm.master_name = "keep".into();
+        world.master_set_name_is_master(husband, "keep", false);
+        call(
+            "husband",
+            901,
+            "@get",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "keep");
+        assert_eq!(world.master_state(husband).unwrap().master_name, "keep");
+        assert!(!shops.get("husband").unwrap().pending_show_name_refresh);
+        assert!(!shops.get("wife").unwrap().pending_show_name_refresh);
+        let fail_frames = recv_wire(&mut rx);
+        let fail_says = say_frames(&fail_frames);
+        assert!(
+            fail_says
+                .iter()
+                .any(|(sock, text)| *sock == 901 && text.windows(2).any(|w| w == b"ME")),
+            "同性别 GETMASTER ⇒ @MasterError：{:?}",
+            fail_says
+        );
+
+        // ⑤ IsMaster=true + GETMASTER 成功（MasterName 模板）→ 42 字节级再验。
+        sessions.get_mut("wife").unwrap().gm.gender = 1;
+        sessions.get_mut("husband").unwrap().gm.is_master = true;
+        world.master_set_name_is_master(husband, "keep", true);
+        call(
+            "husband",
+            901,
+            "@get",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "wife");
+        assert!(sessions.get("husband").unwrap().gm.is_master);
+        let st = world.master_state(husband).unwrap();
+        assert_eq!(st.master_name, "wife");
+        assert!(st.is_master);
+        let _ = recv_wire(&mut rx);
+        let n = drain_show_name_refresh(
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &sessions,
+            &mut shops,
+            &cfg,
+        );
+        assert_eq!(n, 4);
+        let frames = recv_wire(&mut rx);
+        let f42: Vec<(i32, Vec<u8>)> = frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_USERNAME)
+            .map(|(sock, body, _)| (*sock, body.clone()))
+            .collect();
+        let want_h2 = show42_wire(husband, "husband", &sessions["husband"], &cfg, 255);
+        let want_w2 = show42_wire(wife, "wife", &sessions["wife"], &cfg, 255);
+        assert_ne!(want_h2, want_h, "IsMaster 切换须改展示名模板");
+        for sock in [901, 902] {
+            assert!(f42.contains(&(sock, want_h2.clone())));
+            assert!(f42.contains(&(sock, want_w2.clone())));
+        }
+    }
+
+    /// B3b：RESPONSEMASTER 的 PoseBaseObject 门/双旗门/非 OK 支（双向 @EndMasterFail）。
+    #[test]
+    fn master_responsemaster_gate_and_failure_labels() {
+        let (mut world, husband, wife) = pair_world();
+        world.master_upsert_login(husband, false, "");
+        world.master_upsert_login(wife, false, "");
+        let merchant_id = insert_merchant(&mut world);
+        let book = master_script_book(merchant_id);
+        let mut sessions = sessions_pair(husband, wife);
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+        let call = |chr: &str,
+                    sock: i32,
+                    label: &str,
+                    sessions: &mut HashMap<String, SessionGround>,
+                    shops: &mut HashMap<String, ShopSession>,
+                    sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                    sell_off_book: &mut game_svr::selloff::SellOffBook,
+                    world: &mut mir2_world_bevy::World| {
+            master_shop_cmd(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+        // ① 先 @ask（互向）⇒ 双 IsStartMaster=true；尚无 PoseBaseObject。
+        call(
+            "husband",
+            901,
+            "@ask",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert!(shops.get("husband").unwrap().is_start_master);
+        assert!(shops.get("wife").unwrap().is_start_master);
+        let _ = recv_wire(&mut rx);
+
+        // ② 直接 RESPONSEMASTER OK（PoseBaseObject 门不过）⇒ 零状态、旗保持 true。
+        call(
+            "husband",
+            901,
+            "@ok",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert!(shops.get("husband").unwrap().is_start_master);
+        assert!(shops.get("wife").unwrap().is_start_master);
+        assert!(sessions.get("husband").unwrap().gm.master_name.is_empty());
+        assert!(!sessions.get("husband").unwrap().gm.is_master);
+        assert!(world.master_state(husband).unwrap().master_name.is_empty());
+        assert!(world.master_state(husband).unwrap().master_list.is_empty());
+        let gate_frames = recv_wire(&mut rx);
+        let gate_says = say_frames(&gate_frames);
+        assert!(
+            !gate_says
+                .iter()
+                .any(|(_, t)| t.windows(2).any(|w| w == b"EM")),
+            "门不过不得跑 @EndMaster 标签：{:?}",
+            gate_says
+        );
+        assert!(
+            !gate_frames.iter().any(|(_, _, id)| {
+                *id == mir2_protocol::messages::SM_SYSMESSAGE
+                    || *id == mir2_protocol::messages::SM_USERNAME
+            }),
+            "门不过不得产 42/100"
+        );
+
+        // ③ @no（非 OK，双旗真）⇒ 双方 @EndMasterFail + 双旗 false；名/表不变。
+        call(
+            "husband",
+            901,
+            "@no",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert!(!shops.get("husband").unwrap().is_start_master);
+        assert!(!shops.get("wife").unwrap().is_start_master);
+        let frames = recv_wire(&mut rx);
+        let says = say_frames(&frames);
+        for sock in [901, 902] {
+            assert!(
+                says.iter()
+                    .any(|(s, text)| *s == sock && text.windows(3).any(|w| w == b"EMF")),
+                "非 OK 双方 @EndMasterFail（socket {sock}）：{:?}",
+                says
+            );
+        }
+        assert!(sessions.get("husband").unwrap().gm.master_name.is_empty());
+        assert!(world.master_state(husband).unwrap().master_list.is_empty());
+
+        // ④ 旗已 false 时再 @ok ⇒ 零动作。
+        call(
+            "husband",
+            901,
+            "@ok",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        let last_frames = recv_wire(&mut rx);
+        let last_says = say_frames(&last_frames);
+        assert!(
+            !last_says
+                .iter()
+                .any(|(_, t)| t.windows(2).any(|w| w == b"EM")),
+            "双旗已假不得跑 @EndMaster：{:?}",
+            last_says
+        );
+        assert!(world.master_state(husband).unwrap().master_list.is_empty());
+    }
+
+    /// B3b：UNMASTER FORCE 在线目标（清目标名 + 目标 RefShowName + 保留 IsMaster/MasterList）+ 字面 SAY 字节级。
+    #[test]
+    fn master_unmaster_force_online_clears_target_and_broadcasts_literal() {
+        let (mut world, husband, wife) = pair_world();
+        let observer = add_player(&mut world, 103, "observer", 12, 10, 6);
+        let mut ghost_e = mir2_world_bevy::EntitySpawn::new(104, "ghost", 13, 10);
+        ghost_e.ghost = true;
+        let ghost = world.add_entity(ghost_e);
+        world.master_upsert_login(husband, true, "oldm");
+        world.master_upsert_login(wife, false, "husband");
+        world.master_add_student(husband, wife);
+        let merchant_id = insert_merchant(&mut world);
+        let book = master_script_book(merchant_id);
+        let mut sessions = sessions_pair(husband, wife);
+        sessions.get_mut("husband").unwrap().gm.master_name = "oldm".into();
+        sessions.get_mut("husband").unwrap().gm.is_master = true;
+        sessions.get_mut("wife").unwrap().gm.master_name = "husband".into();
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        shops.insert(
+            "wife".to_string(),
+            ShopSession {
+                is_start_un_master: true,
+                ..Default::default()
+            },
+        );
+        let mut online = online_pair(husband, wife);
+        online_set(&mut online, online_entry("observer", 903, observer));
+        online_set(&mut online, online_entry("ghost", 904, ghost));
+        let (gates, mut rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+        let call = |chr: &str,
+                    sock: i32,
+                    label: &str,
+                    sessions: &mut HashMap<String, SessionGround>,
+                    shops: &mut HashMap<String, ShopSession>,
+                    sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                    sell_off_book: &mut game_svr::selloff::SellOffBook,
+                    world: &mut mir2_world_bevy::World| {
+            master_shop_cmd(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+        call(
+            "wife",
+            902,
+            "@main",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        let _ = recv_wire(&mut rx);
+
+        call(
+            "wife",
+            902,
+            "@unforce",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "");
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "");
+        assert_eq!(world.master_state(wife).unwrap().master_name, "");
+        let hs = world.master_state(husband).unwrap();
+        assert_eq!(hs.master_name, "", "在线师傅 MasterName 清空");
+        assert!(hs.is_master, "FORCE 不改 IsMaster");
+        assert_eq!(hs.master_list, vec![wife], "FORCE 不清 MasterList");
+        assert_eq!(hs.master_human, None);
+        assert!(
+            shops.get("wife").unwrap().is_start_un_master,
+            "FORCE 不重置 IsStartUnMaster"
+        );
+        assert!(shops.get("wife").unwrap().pending_show_name_refresh);
+        assert!(
+            shops.get("husband").unwrap().pending_show_name_refresh,
+            "在线师傅 RefShowName"
+        );
+        assert!(
+            world.unforce_master_list().is_empty(),
+            "oracle 写表行注释 ⇒ 不入 UnForce 表"
+        );
+        assert!(world.unmaster_list().is_empty());
+
+        let frames = recv_wire(&mut rx);
+        let want = "[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!";
+        let want_self = sysmsg_wire(wife, &npc_vars, want);
+        let want_target = sysmsg_wire(husband, &npc_vars, want);
+        let sys: Vec<(i32, Vec<u8>)> = frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_SYSMESSAGE)
+            .map(|(sock, body, _)| (*sock, body.clone()))
+            .collect();
+        assert_eq!(
+            sys.len(),
+            3,
+            "自 + 在线师傅 + 同屏非 Ghost 观察者各一条 100：{:?}",
+            sys
+        );
+        assert!(sys.contains(&(902, want_self)));
+        assert!(sys.contains(&(901, want_target)));
+        assert!(
+            sys.contains(&(903, sysmsg_wire(observer, &npc_vars, want))),
+            "非 Ghost 观察者收广播"
+        );
+        assert!(
+            !sys.iter().any(|(sock, _)| *sock == 904),
+            "Ghost 不收广播（socket 904 不得有 100）"
+        );
+        let says = say_frames(&frames);
+        assert!(
+            says.iter()
+                .any(|(sock, text)| *sock == 902 && text.windows(3).any(|w| w == b"UME")),
+            "自方 @UnMasterEnd 标签：{:?}",
+            says
+        );
+    }
+
+    /// B3b：UNMASTER FORCE 离线目标 ⇒ 广播照发但无目标写/不建会话/不写 UnForceMasterList。
+    #[test]
+    fn master_unmaster_force_offline_is_noop_on_target() {
+        let (mut world, husband, wife) = pair_world();
+        world.master_upsert_login(husband, false, "keep");
+        world.master_upsert_login(wife, false, "ghost_master");
+        let merchant_id = insert_merchant(&mut world);
+        let book = master_script_book(merchant_id);
+        let mut sessions = sessions_pair(husband, wife);
+        sessions.get_mut("husband").unwrap().gm.master_name = "keep".into();
+        sessions.get_mut("wife").unwrap().gm.master_name = "ghost_master".into();
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+        let call = |chr: &str,
+                    sock: i32,
+                    label: &str,
+                    sessions: &mut HashMap<String, SessionGround>,
+                    shops: &mut HashMap<String, ShopSession>,
+                    sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                    sell_off_book: &mut game_svr::selloff::SellOffBook,
+                    world: &mut mir2_world_bevy::World| {
+            master_shop_cmd(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+        call(
+            "wife",
+            902,
+            "@main",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        let _ = recv_wire(&mut rx);
+
+        call(
+            "wife",
+            902,
+            "@unforce",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "");
+        assert_eq!(world.master_state(wife).unwrap().master_name, "");
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "keep");
+        assert_eq!(world.master_state(husband).unwrap().master_name, "keep");
+        assert!(!sessions.contains_key("ghost_master"), "离线目标不建会话");
+        assert!(
+            !shops.contains_key("ghost_master"),
+            "离线目标不建 ShopSession"
+        );
+        assert!(
+            shops
+                .get("husband")
+                .is_none_or(|s| !s.pending_show_name_refresh),
+            "离线目标不产生目标 RefShowName"
+        );
+        assert!(world.unforce_master_list().is_empty());
+        let frames = recv_wire(&mut rx);
+        let want = "[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!";
+        let sys: Vec<(i32, Vec<u8>)> = frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_SYSMESSAGE)
+            .map(|(sock, body, _)| (*sock, body.clone()))
+            .collect();
+        assert!(sys.contains(&(902, sysmsg_wire(wife, &npc_vars, want))));
+        assert!(sys.contains(&(901, sysmsg_wire(husband, &npc_vars, want))));
+    }
+
+    /// B3b：UNMASTER 空参门（@ExeMasterFail / @UnIsMaster / 名字不等静默）宿主级。
+    #[test]
+    fn master_unmaster_empty_param_branches_host() {
+        let (mut world, husband, wife) = pair_world();
+        world.master_upsert_login(husband, false, "");
+        world.master_upsert_login(wife, false, "husband");
+        let merchant_id = insert_merchant(&mut world);
+        let book = master_script_book(merchant_id);
+        let mut sessions = sessions_pair(husband, wife);
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+        let call = |chr: &str,
+                    sock: i32,
+                    label: &str,
+                    sessions: &mut HashMap<String, SessionGround>,
+                    shops: &mut HashMap<String, ShopSession>,
+                    sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                    sell_off_book: &mut game_svr::selloff::SellOffBook,
+                    world: &mut mir2_world_bevy::World| {
+            master_shop_cmd(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+
+        // ① MasterName 空 ⇒ @ExeMasterFail。
+        call(
+            "wife",
+            902,
+            "@unstart",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        let frames = recv_wire(&mut rx);
+        let says = say_frames(&frames);
+        assert!(
+            says.iter()
+                .any(|(sock, t)| *sock == 902 && t.windows(4).any(|w| w == b"EXMF")),
+            "空 MasterName ⇒ @ExeMasterFail：{:?}",
+            says
+        );
+
+        // ② 互向且名字相等 + IsMaster=true ⇒ @UnIsMaster，不改状态。
+        sessions.get_mut("wife").unwrap().gm.master_name = "husband".into();
+        sessions.get_mut("wife").unwrap().gm.is_master = true;
+        call(
+            "wife",
+            902,
+            "@unstart",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        let frames = recv_wire(&mut rx);
+        let says = say_frames(&frames);
+        assert!(
+            says.iter()
+                .any(|(sock, t)| *sock == 902 && t.windows(3).any(|w| w == b"UIM")),
+            "IsMaster=true ⇒ @UnIsMaster：{:?}",
+            says
+        );
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "husband");
+        assert!(sessions.get("wife").unwrap().gm.is_master);
+        assert_eq!(world.master_state(husband).unwrap().master_name, "");
+
+        // ③ 名字不等 ⇒ 静默（无 SUM/WUM/UIM/EXMF 标签），状态不变。
+        sessions.get_mut("wife").unwrap().gm.is_master = false;
+        sessions.get_mut("wife").unwrap().gm.master_name = "other".into();
+        call(
+            "wife",
+            902,
+            "@unstart",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        let frames = recv_wire(&mut rx);
+        let says = say_frames(&frames);
+        for marker in [b"SUM".as_slice(), b"WUM", b"UIM", b"EXMF"] {
+            assert!(
+                !says
+                    .iter()
+                    .any(|(_, t)| t.windows(marker.len()).any(|w| w == marker)),
+                "名字不等不得有标签 {marker:?}：{:?}",
+                says
+            );
+        }
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "other");
+    }
+
+    /// B3b：UNMASTER pose null 无 return 怪癖（先 @UnMasterCheckDir，FORCE 仍执行广播/清名/@UnMasterEnd）。
+    #[test]
+    fn master_unmaster_pose_null_force_keeps_running_host() {
+        let (mut world, husband, wife) = pair_world();
+        world.master_upsert_login(husband, false, "");
+        world.master_upsert_login(wife, false, "boss");
+        // 让 wife 面向下方空格（(11,10) 向下 (11,11) 无人；商人位于 (11,9) 在正上方）。
+        world.entities.get_mut(wife).unwrap().ai.dir = 4;
+        let merchant_id = insert_merchant(&mut world);
+        let book = master_script_book(merchant_id);
+        let mut sessions = sessions_pair(husband, wife);
+        sessions.get_mut("wife").unwrap().gm.master_name = "boss".into();
+        let mut shops: HashMap<String, ShopSession> = HashMap::new();
+        let online = online_pair(husband, wife);
+        let (gates, mut rx) = gate0();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let item_number = std::sync::atomic::AtomicI32::new(1);
+        let npc_vars = game_svr::npc::NpcVars::default();
+        let mut sell_offs: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut sell_off_book = game_svr::selloff::SellOffBook::default();
+        let shop_cfg = ShopCfg::default();
+        let colors = MsgColors::default();
+        let call = |chr: &str,
+                    sock: i32,
+                    label: &str,
+                    sessions: &mut HashMap<String, SessionGround>,
+                    shops: &mut HashMap<String, ShopSession>,
+                    sell_offs: &mut HashMap<String, game_svr::selloff::SellOffState>,
+                    sell_off_book: &mut game_svr::selloff::SellOffBook,
+                    world: &mut mir2_world_bevy::World| {
+            master_shop_cmd(
+                chr,
+                sock,
+                label,
+                merchant_id,
+                &online,
+                sessions,
+                shops,
+                sell_offs,
+                sell_off_book,
+                &gates,
+                world,
+                &catalog,
+                &shop_cfg,
+                &colors,
+                &item_number,
+                &book,
+                &npc_vars,
+            );
+        };
+        call(
+            "wife",
+            902,
+            "@unforce",
+            &mut sessions,
+            &mut shops,
+            &mut sell_offs,
+            &mut sell_off_book,
+            &mut world,
+        );
+        assert_eq!(sessions.get("wife").unwrap().gm.master_name, "");
+        assert_eq!(sessions.get("husband").unwrap().gm.master_name, "");
+        let frames = recv_wire(&mut rx);
+        let says = say_frames(&frames);
+        for marker in [b"UCD".as_slice(), b"UME"] {
+            assert!(
+                says.iter()
+                    .any(|(sock, t)| *sock == 902 && t.windows(marker.len()).any(|w| w == marker)),
+                "pose null FORCE 应同时有 {marker:?}：{:?}",
+                says
+            );
+        }
+        let sys: Vec<(i32, Vec<u8>)> = frames
+            .iter()
+            .filter(|(_, _, id)| *id == mir2_protocol::messages::SM_SYSMESSAGE)
+            .map(|(sock, body, _)| (*sock, body.clone()))
+            .collect();
+        let want = "[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!";
+        assert!(sys.contains(&(902, sysmsg_wire(wife, &npc_vars, want))));
+        assert!(sys.contains(&(901, sysmsg_wire(husband, &npc_vars, want))));
     }
 }
 

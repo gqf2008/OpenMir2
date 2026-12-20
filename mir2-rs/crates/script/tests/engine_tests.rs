@@ -123,6 +123,15 @@ struct MockPlayer {
     marry_count: i32,
     /// `DearHuman` 引用侧绑定次数（`bind_dear_human`；oracle `ExecutionProcessingSys.cs:3310`）。
     dear_human_bound: i32,
+    // ---- B3b 师徒 4 动作 ----
+    master_name: String,
+    is_master: bool,
+    is_start_master: bool,
+    is_start_un_master: bool,
+    my_pose_base_object: i32,
+    pose_actor_id: i32,
+    master_list_adds: Vec<i32>,
+    force_un_master_targets: Vec<String>,
     pose_state: std::cell::RefCell<PoseState>,
     cleared_map: Option<String>,
     regen: Vec<String>,
@@ -146,6 +155,11 @@ struct PoseState {
     marry_count: i32,
     /// 对方侧 `DearHuman` 绑定次数（`bind_pose_dear_human`；oracle `:3312`）。
     dear_human_bound: i32,
+    master_name: String,
+    is_master: bool,
+    is_start_master: bool,
+    is_start_un_master: bool,
+    pose_base_object: i32,
     goto: Vec<String>,
     ref_show_name: i32,
 }
@@ -252,6 +266,14 @@ impl MockPlayer {
             is_start_un_marry: false,
             marry_count: 0,
             dear_human_bound: 0,
+            master_name: String::new(),
+            is_master: false,
+            is_start_master: false,
+            is_start_un_master: false,
+            my_pose_base_object: 0,
+            pose_actor_id: 999,
+            master_list_adds: Vec::new(),
+            force_un_master_targets: Vec::new(),
             pose_state: std::cell::RefCell::new(PoseState::default()),
             cleared_map: None,
             regen: Vec::new(),
@@ -485,7 +507,74 @@ impl ScriptPlayer for MockPlayer {
         self.marry_count += 1;
     }
     fn pose_actor_id(&self) -> i32 {
-        999
+        self.pose_actor_id
+    }
+    fn master_name(&self) -> String {
+        self.master_name.clone()
+    }
+    fn is_master(&self) -> bool {
+        self.is_master
+    }
+    fn set_master_name(&mut self, v: &str) {
+        self.master_name = v.to_string();
+    }
+    fn set_is_master(&mut self, v: bool) {
+        self.is_master = v;
+    }
+    fn is_start_master(&self) -> bool {
+        self.is_start_master
+    }
+    fn set_is_start_master(&mut self, v: bool) {
+        self.is_start_master = v;
+    }
+    fn is_start_un_master(&self) -> bool {
+        self.is_start_un_master
+    }
+    fn set_is_start_un_master(&mut self, v: bool) {
+        self.is_start_un_master = v;
+    }
+    fn my_pose_base_object(&self) -> i32 {
+        self.my_pose_base_object
+    }
+    fn set_my_pose_base_object(&mut self, v: i32) {
+        self.my_pose_base_object = v;
+    }
+    fn pose_is_start_master(&self) -> bool {
+        self.pose_state.borrow().is_start_master
+    }
+    fn set_pose_is_start_master(&mut self, v: bool) {
+        self.pose_state.borrow_mut().is_start_master = v;
+    }
+    fn pose_is_start_un_master(&self) -> bool {
+        self.pose_state.borrow().is_start_un_master
+    }
+    fn set_pose_is_start_un_master(&mut self, v: bool) {
+        self.pose_state.borrow_mut().is_start_un_master = v;
+    }
+    fn pose_base_object(&self) -> i32 {
+        self.pose_state.borrow().pose_base_object
+    }
+    fn set_pose_base_object(&mut self, v: i32) {
+        self.pose_state.borrow_mut().pose_base_object = v;
+    }
+    fn set_pose_master_name(&mut self, v: &str) {
+        self.pose_state.borrow_mut().master_name = v.to_string();
+        if let Some(p) = self.pose.as_mut() {
+            p.master_name = v.to_string();
+        }
+    }
+    fn set_pose_is_master(&mut self, v: bool) {
+        self.pose_state.borrow_mut().is_master = v;
+        if let Some(p) = self.pose.as_mut() {
+            p.is_master = v;
+        }
+    }
+    fn add_pose_to_master_list(&mut self) {
+        self.master_list_adds.push(self.pose_actor_id);
+    }
+    fn clear_force_un_master_target(&mut self) {
+        let name = self.master_name.clone();
+        self.force_un_master_targets.push(name);
     }
     fn pose_dear_name(&self) -> String {
         self.pose_state.borrow().dear_name.clone()
@@ -1433,6 +1522,10 @@ fn action_batch_closes_corpus_action_targets() {
         ("ActionOfUpgradeItemsEx", 213),
         ("ActionOfMarry", 175),
         ("ActionOfUnMarry", 176),
+        ("ActionOfGetMaster", 178),
+        ("ActionOfDelMaster", 205),
+        ("ActionOfMaster", 206),
+        ("ActionOfUnMaster", 207),
         ("ActionOfAddUseDateList", 335),
         ("ActionOfClearMapMon", 215),
         ("ActionOfMonGenEx", 214),
@@ -3617,4 +3710,517 @@ fn var_cmp_conditions_follow_oracle_pass_by_value_defect() {
             "EQUAL(P3,5) 恒真（oracle 缺陷照搬）"
         );
     }
+}
+
+// ---- B3b 师徒脚本 4 动作（openmir2-masterlist-script-actions-b3b-20261220）----
+
+fn master_script() -> &'static str {
+    "[@main]
+#SAY
+main
+[@MasterError]
+#SAY
+MasterError
+[@MasterCheckDir]
+#SAY
+MasterCheckDir
+[@HumanTypeErr]
+#SAY
+HumanTypeErr
+[@StartGetMaster]
+#SAY
+StartGetMaster
+[@StartMaster]
+#SAY
+StartMaster
+[@MasterDirErr]
+#SAY
+MasterDirErr
+[@WateMaster]
+#SAY
+WateMaster
+[@RevMaster]
+#SAY
+RevMaster
+[@EndMaster]
+#SAY
+EndMaster
+[@EndMasterFail]
+#SAY
+EndMasterFail
+[@ExeMasterFail]
+#SAY
+ExeMasterFail
+[@UnMasterCheckDir]
+#SAY
+UnMasterCheckDir
+[@UnMasterTypeErr]
+#SAY
+UnMasterTypeErr
+[@UnIsMaster]
+#SAY
+UnIsMaster
+[@StartUnMaster]
+#SAY
+StartUnMaster
+[@WateUnMaster]
+#SAY
+WateUnMaster
+[@RevUnMaster]
+#SAY
+RevUnMaster
+[@UnMasterEnd]
+#SAY
+UnMasterEnd
+"
+}
+
+fn own_says(npc: &MockNpc) -> Vec<String> {
+    npc.says.iter().map(|(s, _)| s.trim().to_string()).collect()
+}
+
+fn pose_play(gender: i32, chr_name: &str, is_mutual: bool) -> mir2_script::engine::PoseInfo {
+    mir2_script::engine::PoseInfo {
+        race: mir2_script::engine::ACTOR_RACE_PLAY,
+        gender,
+        chr_name: chr_name.into(),
+        is_mutual,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn master_get_and_del_actions_oracle_semantics() {
+    use mir2_script::engine::{GENDER_MAN, GENDER_WOMAN};
+    let (mut npc, mut player) = setup(master_script());
+    player.gender = GENDER_MAN;
+    // GETMASTER 成功：不检查既有 MasterName（可覆盖）；双方 RefShowName；无标签/广播。
+    player.master_name = "old-master".into();
+    player.is_master = true;
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+    let errors = run_act(&mut npc, &mut player, act(178, "", "", 0, 0));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(player.master_name, "wife", "GETMASTER 覆盖既有 MasterName");
+    assert!(player.is_master, "GETMASTER 不碰 IsMaster");
+    assert_eq!(player.events.iter().filter(|e| *e == "showname").count(), 1);
+    assert_eq!(player.pose_state.borrow().ref_show_name, 1);
+    assert!(npc.says.is_empty(), "成功支无标签：{:?}", npc.says);
+    assert!(player.pose_state.borrow().goto.is_empty());
+
+    // GETMASTER 失败三态：null / 非 Play / 同性别 ⇒ 只 @MasterError。
+    for (pose, gender) in [
+        (None, GENDER_MAN),
+        (
+            Some(mir2_script::engine::PoseInfo {
+                race: 50,
+                gender: GENDER_WOMAN,
+                chr_name: "mon".into(),
+                is_mutual: true,
+                ..Default::default()
+            }),
+            GENDER_MAN,
+        ),
+        (Some(pose_play(GENDER_MAN, "bro", true)), GENDER_MAN),
+    ] {
+        let (mut npc, mut player) = setup(master_script());
+        player.gender = gender;
+        player.master_name = "keep".into();
+        player.pose = pose;
+        let errors = run_act(&mut npc, &mut player, act(178, "", "", 0, 0));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(own_says(&npc), vec!["MasterError"]);
+        assert_eq!(player.master_name, "keep", "失败不写 MasterName");
+        assert!(!player.events.iter().any(|e| e == "showname"));
+        assert_eq!(player.pose_state.borrow().ref_show_name, 0);
+    }
+
+    // DELMASTER：只清 MasterName + 自己 RefShowName；忽略参数；不动 IsMaster/列表。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    player.is_master = true;
+    let errors = run_act(&mut npc, &mut player, act(205, "x", "y", 0, 0));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(player.master_name.is_empty());
+    assert!(player.is_master, "DELMASTER 不碰 IsMaster");
+    assert_eq!(player.events.iter().filter(|e| *e == "showname").count(), 1);
+    assert!(npc.says.is_empty());
+    assert!(player.master_list_adds.is_empty());
+}
+
+#[test]
+fn master_action_handshake_oracle_semantics() {
+    use mir2_script::engine::{GENDER_MAN, GENDER_WOMAN};
+    // 早退：MasterName 非空 ⇒ 静默，不读 pose 不发标签。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "old".into();
+    let _ = run_act(&mut npc, &mut player, act(206, "", "", 0, 0));
+    assert!(npc.says.is_empty());
+    assert!(player.pose_state.borrow().goto.is_empty());
+    assert!(!player.is_start_master);
+    assert!(!player.pose_state.borrow().is_start_master);
+
+    // pose null ⇒ @MasterCheckDir。
+    let (mut npc, mut player) = setup(master_script());
+    let _ = run_act(&mut npc, &mut player, act(206, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["MasterCheckDir"]);
+
+    // 非互向 ⇒ 自 @MasterDirErr + 对方 @MasterCheckDir；无状态。
+    let (mut npc, mut player) = setup(master_script());
+    player.gender = GENDER_MAN;
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", false));
+    let _ = run_act(&mut npc, &mut player, act(206, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["MasterDirErr"]);
+    assert_eq!(*player.pose_state.borrow().goto, vec!["@MasterCheckDir"]);
+    assert!(!player.is_start_master);
+    assert!(!player.pose_state.borrow().is_start_master);
+
+    // 非 Play（即使互向）⇒ 只 @HumanTypeErr。
+    let (mut npc, mut player) = setup(master_script());
+    player.gender = GENDER_MAN;
+    player.pose = Some(mir2_script::engine::PoseInfo {
+        race: 50,
+        gender: GENDER_WOMAN,
+        chr_name: "mon".into(),
+        is_mutual: true,
+        ..Default::default()
+    });
+    let _ = run_act(&mut npc, &mut player, act(206, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["HumanTypeErr"]);
+    assert!(player.pose_state.borrow().goto.is_empty());
+    assert!(!player.is_start_master);
+
+    // 互向 ⇒ @StartGetMaster/@StartMaster + 双 IsStartMaster=true。
+    let (mut npc, mut player) = setup(master_script());
+    player.gender = GENDER_MAN;
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+    let _ = run_act(&mut npc, &mut player, act(206, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["StartGetMaster"]);
+    assert_eq!(*player.pose_state.borrow().goto, vec!["@StartMaster"]);
+    assert!(player.is_start_master);
+    assert!(player.pose_state.borrow().is_start_master);
+
+    // REQUESTMASTER：双旗真 ⇒ 互写 PoseBaseObject + @WateMaster/@RevMaster；大小写忽略。
+    player.pose_state.borrow_mut().is_start_master = true;
+    player.pose_actor_id = 222;
+    let _ = run_act(&mut npc, &mut player, act(206, "requestmaster", "", 0, 0));
+    assert_eq!(player.my_pose_base_object, 222);
+    assert_eq!(player.pose_state.borrow().pose_base_object, 4242);
+    assert_eq!(own_says(&npc), vec!["StartGetMaster", "WateMaster"]);
+    assert_eq!(
+        *player.pose_state.borrow().goto,
+        vec!["@StartMaster", "@RevMaster"]
+    );
+
+    // REQUESTMASTER 缺一旗 ⇒ 无写/无标签。
+    let (mut npc, mut player) = setup(master_script());
+    player.is_start_master = true;
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+    let _ = run_act(&mut npc, &mut player, act(206, "REQUESTMASTER", "", 0, 0));
+    assert_eq!(player.my_pose_base_object, 0);
+    assert_eq!(player.pose_state.borrow().pose_base_object, 0);
+    assert!(npc.says.is_empty());
+    assert!(player.pose_state.borrow().goto.is_empty());
+
+    // RESPONSEMASTER OK 成功。
+    let (mut npc, mut player) = setup(master_script());
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+    player.pose_actor_id = 222;
+    player.is_start_master = true;
+    player.pose_state.borrow_mut().is_start_master = true;
+    player.my_pose_base_object = 222;
+    player.pose_state.borrow_mut().pose_base_object = 4242;
+    let errors = run_act(
+        &mut npc,
+        &mut player,
+        act(206, "responsemaster", "ok", 0, 0),
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(own_says(&npc), vec!["EndMaster"]);
+    assert_eq!(*player.pose_state.borrow().goto, vec!["@EndMaster"]);
+    assert!(!player.is_start_master);
+    assert!(!player.pose_state.borrow().is_start_master);
+    assert_eq!(player.master_name, "wife");
+    assert!(player.is_master);
+    assert_eq!(player.master_list_adds, vec![222]);
+    assert_eq!(player.pose_state.borrow().master_name, "测试玩家");
+    assert!(!player.pose_state.borrow().is_master);
+    assert_eq!(player.events.iter().filter(|e| *e == "showname").count(), 1);
+    assert_eq!(player.pose_state.borrow().ref_show_name, 1);
+
+    // RESPONSEMASTER OK：入口 MasterName 非空 ⇒ 首行早退（静默、零写）。
+    let (mut npc, mut player) = setup(master_script());
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+    player.pose_actor_id = 222;
+    player.master_name = "old".into();
+    player.is_master = false;
+    player.is_start_master = true;
+    player.pose_state.borrow_mut().is_start_master = true;
+    player.my_pose_base_object = 222;
+    player.pose_state.borrow_mut().pose_base_object = 4242;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act(206, "RESPONSEMASTER", "OK", 0, 0),
+    );
+    assert!(npc.says.is_empty(), "入口早退：{:?}", npc.says);
+    assert!(player.pose_state.borrow().goto.is_empty());
+    assert_eq!(player.master_name, "old");
+    assert!(!player.is_master);
+    assert!(player.master_list_adds.is_empty());
+    assert_eq!(player.pose_state.borrow().ref_show_name, 0);
+
+    // RESPONSEMASTER OK：自方 MasterName 在 @EndMaster 标签脚本里被写上 ⇒ 内层
+    // `if (MasterName 为空)` 跳过自方写名/IsMaster，但仍 MasterList.Add + 写 pose + RefShowName。
+    let (mut npc, mut player) = setup(
+        "[@EndMaster]
+#ACT
+getmaster
+",
+    );
+    player.gender = GENDER_MAN;
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+    player.pose_actor_id = 222;
+    player.is_master = false;
+    player.is_start_master = true;
+    player.pose_state.borrow_mut().is_start_master = true;
+    player.my_pose_base_object = 222;
+    player.pose_state.borrow_mut().pose_base_object = 4242;
+    let errors = run_act(
+        &mut npc,
+        &mut player,
+        act(206, "RESPONSEMASTER", "OK", 0, 0),
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(player.master_name, "wife", "@EndMaster 的 GETMASTER 写入");
+    assert!(
+        !player.is_master,
+        "内层 MasterName 非空守卫：不得把自方 IsMaster 置真"
+    );
+    assert_eq!(player.master_list_adds, vec![222], "仍无条件 Add");
+    assert_eq!(player.pose_state.borrow().master_name, "测试玩家");
+    assert!(!player.pose_state.borrow().is_master);
+    assert_eq!(
+        player.pose_state.borrow().ref_show_name,
+        2,
+        "标签内 GETMASTER 的 pose RefShowName + RESPONSE 成功支 pose RefShowName"
+    );
+    assert_eq!(
+        player.events.iter().filter(|e| *e == "showname").count(),
+        2,
+        "标签内 GETMASTER 的自方 RefShowName + RESPONSE 成功支自方 RefShowName"
+    );
+
+    // OK 门不过：PoseBase 单向 / 双旗缺一 ⇒ 零标签零状态。
+    for (self_base, pose_base, self_flag, pose_flag) in [
+        (222, 0, true, true),
+        (0, 4242, true, true),
+        (222, 4242, true, false),
+        (222, 4242, false, true),
+    ] {
+        let (mut npc, mut player) = setup(master_script());
+        player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+        player.pose_actor_id = 222;
+        player.is_start_master = self_flag;
+        player.pose_state.borrow_mut().is_start_master = pose_flag;
+        player.my_pose_base_object = self_base;
+        player.pose_state.borrow_mut().pose_base_object = pose_base;
+        let _ = run_act(
+            &mut npc,
+            &mut player,
+            act(206, "RESPONSEMASTER", "OK", 0, 0),
+        );
+        assert!(npc.says.is_empty(), "门不过无标签: {:?}", npc.says);
+        assert!(player.pose_state.borrow().goto.is_empty());
+        assert!(player.master_list_adds.is_empty());
+        assert!(!player.events.iter().any(|e| e == "showname"));
+        assert_eq!(player.pose_state.borrow().ref_show_name, 0);
+    }
+
+    // 非 OK（含空）：双旗真 ⇒ 双方 @EndMasterFail 并清旗；名/列表/RefShowName 不动。
+    let (mut npc, mut player) = setup(master_script());
+    player.pose = Some(pose_play(GENDER_WOMAN, "wife", true));
+    player.is_start_master = true;
+    player.pose_state.borrow_mut().is_start_master = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act(206, "RESPONSEMASTER", "NO", 0, 0),
+    );
+    assert_eq!(own_says(&npc), vec!["EndMasterFail"]);
+    assert_eq!(*player.pose_state.borrow().goto, vec!["@EndMasterFail"]);
+    assert!(!player.is_start_master);
+    assert!(!player.pose_state.borrow().is_start_master);
+    assert!(player.master_name.is_empty());
+    assert!(player.master_list_adds.is_empty());
+    assert!(!player.events.iter().any(|e| e == "showname"));
+    // 旗已假时再次非 OK ⇒ 零动作。
+    npc.says.clear();
+    player.pose_state.borrow_mut().goto.clear();
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act(206, "RESPONSEMASTER", "NO", 0, 0),
+    );
+    assert!(npc.says.is_empty());
+    assert!(player.pose_state.borrow().goto.is_empty());
+}
+
+#[test]
+fn unmaster_action_oracle_semantics() {
+    use mir2_script::engine::{GENDER_MAN, GENDER_WOMAN};
+    // 首门：MasterName 空 ⇒ 只 @ExeMasterFail（即使 FORCE）。
+    let (mut npc, mut player) = setup(master_script());
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act(207, "REQUESTUNMASTER", "FORCE", 0, 0),
+    );
+    assert_eq!(own_says(&npc), vec!["ExeMasterFail"]);
+    assert!(player.events.is_empty());
+    assert!(player.force_un_master_targets.is_empty());
+
+    // pose null + 空参 ⇒ 只 @UnMasterCheckDir。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    let _ = run_act(&mut npc, &mut player, act(207, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["UnMasterCheckDir"]);
+
+    // pose null + REQUESTUNMASTER 空参（无 return 怪癖的后续支）⇒ 只 checkdir、不置旗。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    let _ = run_act(&mut npc, &mut player, act(207, "REQUESTUNMASTER", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["UnMasterCheckDir"]);
+    assert!(!player.is_start_un_master);
+    assert!(player.events.is_empty());
+
+    // pose null + FORCE 怪癖：checkdir 之后仍广播/清名/@UnMasterEnd/RefShowName；不重置旗。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "boss".into();
+    player.is_start_un_master = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act(207, "requestunmaster", "force", 0, 0),
+    );
+    assert_eq!(own_says(&npc), vec!["UnMasterCheckDir", "UnMasterEnd"]);
+    assert_eq!(
+        player.events,
+        vec![
+            "broadcast 3 [%n]: 我宣布%s与%d已经正式脱离师徒关系!!!".to_string(),
+            "showname".to_string(),
+        ]
+    );
+    assert_eq!(player.force_un_master_targets, vec!["boss"]);
+    assert!(player.master_name.is_empty());
+    assert!(player.is_start_un_master, "FORCE 不重置 IsStartUnMaster");
+    assert!(player.pose_state.borrow().goto.is_empty());
+
+    // pose 非 Play（空参）⇒ 只 @UnMasterTypeErr。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    player.pose = Some(mir2_script::engine::PoseInfo {
+        race: 50,
+        gender: GENDER_MAN,
+        chr_name: "mon".into(),
+        is_mutual: true,
+        ..Default::default()
+    });
+    let _ = run_act(&mut npc, &mut player, act(207, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["UnMasterTypeErr"]);
+    assert!(player.pose_state.borrow().goto.is_empty());
+
+    // 互向 + 名字相等 + IsMaster=true ⇒ 只 @UnIsMaster。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    player.is_master = true;
+    player.pose = Some(pose_play(GENDER_WOMAN, "master", true));
+    let _ = run_act(&mut npc, &mut player, act(207, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["UnIsMaster"]);
+    assert!(player.pose_state.borrow().goto.is_empty());
+
+    // 互向 + 名字相等 + IsMaster=false ⇒ @StartUnMaster/@WateUnMaster；不置 IsStartUnMaster。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    player.pose = Some(pose_play(GENDER_WOMAN, "master", true));
+    let _ = run_act(&mut npc, &mut player, act(207, "", "", 0, 0));
+    assert_eq!(own_says(&npc), vec!["StartUnMaster"]);
+    assert_eq!(*player.pose_state.borrow().goto, vec!["@WateUnMaster"]);
+    assert!(!player.is_start_un_master);
+    assert!(!player.pose_state.borrow().is_start_un_master);
+
+    // 名字不等 / 非互向 ⇒ 静默。
+    for (pose_name, mutual) in [("other", true), ("master", false)] {
+        let (mut npc, mut player) = setup(master_script());
+        player.master_name = "master".into();
+        player.pose = Some(pose_play(GENDER_WOMAN, pose_name, mutual));
+        let _ = run_act(&mut npc, &mut player, act(207, "", "", 0, 0));
+        assert!(npc.says.is_empty(), "静默: {:?}", npc.says);
+        assert!(player.pose_state.borrow().goto.is_empty());
+        assert!(player.events.is_empty());
+    }
+
+    // REQUESTUNMASTER 空参未就绪：自己置旗；@WateUnMaster/@RevUnMaster；不清名/不广播。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    player.pose = Some(pose_play(GENDER_WOMAN, "master", true));
+    let _ = run_act(&mut npc, &mut player, act(207, "REQUESTUNMASTER", "", 0, 0));
+    assert!(player.is_start_un_master);
+    assert!(!player.pose_state.borrow().is_start_un_master);
+    assert_eq!(own_says(&npc), vec!["WateUnMaster"]);
+    assert_eq!(*player.pose_state.borrow().goto, vec!["@RevUnMaster"]);
+    assert_eq!(player.master_name, "master");
+    assert!(player.events.is_empty());
+
+    // REQUESTUNMASTER 空参成功（对方已置旗）：广播部署字面模板 + 双清名/旗/RefShowName/@UnMasterEnd。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "master".into();
+    player.is_master = true;
+    player.is_start_un_master = true;
+    player.pose = Some(pose_play(GENDER_WOMAN, "master", true));
+    player.pose_state.borrow_mut().is_start_un_master = true;
+    player.pose_state.borrow_mut().master_name = "测试玩家".into();
+    let _ = run_act(&mut npc, &mut player, act(207, "REQUESTUNMASTER", "", 0, 0));
+    assert_eq!(
+        player.events,
+        vec![
+            "broadcast 3 [%n]: 我宣布%d与%s正式脱离师徒关系.".to_string(),
+            "showname".to_string(),
+        ]
+    );
+    assert!(player.master_name.is_empty());
+    assert!(player.pose_state.borrow().master_name.is_empty());
+    assert!(!player.is_start_un_master);
+    assert!(!player.pose_state.borrow().is_start_un_master);
+    assert_eq!(player.pose_state.borrow().ref_show_name, 1);
+    assert_eq!(own_says(&npc), vec!["UnMasterEnd"]);
+    assert_eq!(*player.pose_state.borrow().goto, vec!["@UnMasterEnd"]);
+    assert!(player.is_master, "UNMASTER 成功不改 IsMaster");
+    assert!(player.master_list_adds.is_empty());
+
+    // FORCE（pose 存在）：广播字面模板 + 在线清师傅 hook + 清自己 + @UnMasterEnd + 自己 RefShowName；
+    // 不碰面向对象（仅用于目标解析之外无写）、不重置旗、不清列表。
+    let (mut npc, mut player) = setup(master_script());
+    player.master_name = "boss".into();
+    player.is_start_un_master = true;
+    player.pose = Some(pose_play(GENDER_WOMAN, "other", false));
+    player.pose_state.borrow_mut().master_name = "keep-pose".into();
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act(207, "REQUESTUNMASTER", "FORCE", 0, 0),
+    );
+    assert_eq!(own_says(&npc), vec!["UnMasterEnd"]);
+    assert_eq!(
+        player.events,
+        vec![
+            "broadcast 3 [%n]: 我宣布%s与%d已经正式脱离师徒关系!!!".to_string(),
+            "showname".to_string(),
+        ]
+    );
+    assert_eq!(player.force_un_master_targets, vec!["boss"]);
+    assert!(player.master_name.is_empty());
+    assert!(player.is_start_un_master, "FORCE 不重置旗");
+    assert_eq!(player.pose_state.borrow().master_name, "keep-pose");
+    assert!(player.pose_state.borrow().goto.is_empty());
+    assert_eq!(player.pose_state.borrow().ref_show_name, 0);
 }
