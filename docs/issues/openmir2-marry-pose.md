@@ -168,6 +168,12 @@ oracle 动作里 `poseHuman.DearName = …`、`poseHuman.IsStartMarry = …` 写
 | 拜师/出师脚本动作的生产可达 | 不在本卡 | P11：`ActionOfMaster` 族未接 `NpcPlayer`；工作令明确「不为 #7 新开入口」 |
 | 30s `DearHuman` 复查、`GetChrColor` 逐观察者、区 k 展示名段 | 见 §4.2 | — |
 
+> **2026-12-20 后续注记**：`openmir2-masterlist-friend-gate` 的 B1（master `4c2ab9be4`，`d0087dbd0`）已落
+> `MasterRelation` + `_guild_master` 纯逻辑与调用点透传（oracle 绑表/查表源见 `src/M2Server/Player/PlayObject.Base.cs:3069` 与 `src/M2Server/Player/PlayObject.cs:4230`）；运行时 `World::master_relation*` 接缝仍恒 NONE
+> （在线绑表/`CheckMaster` 子集卡 `openmir2-masterlist-lifecycle-b2-20261220`，交付时在办、未合 master）。
+> 上表 165-167 中 `UnForceMasterList`/`UnMasterList` 文件表与出师支仍未实现（B3）；`MasterHuman`/`MasterList`
+> 运行时对象链仍待 B2/B3，上表保留为当时登记留痕。
+
 ## 6. 台账（`script_host_noop_audit`）
 
 22 行翻 `safe / safe_kind=overridden`（`gender`、`dear_name`、`master_name`、`is_master`、`pose`、

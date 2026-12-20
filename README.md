@@ -23,6 +23,12 @@ This project refers to the network Delphi code, which can be used with the origi
 5. SelGate (character gateway, responsible for player query, new creation, deletion, etc., and finally processed by DBSvr, the service will not be able to obtain character data after the client logs in if the service is not activated). 
 6. LoginGate (login gateway, responsible for forwarding the login data to LoginSvr for processing, the service does not start the client and cannot connect to the game). 
 
+## Rust rewrite (dual-stack)
+The repository also contains the Rust rewrite of the server in [`mir2-rs/`](mir2-rs/README.md); the C# sources under `src/` remain the reference/oracle stack.
+- Rust workspace layout and local build/test commands: [`mir2-rs/README.md`](mir2-rs/README.md)
+- Rust six-role stack deployment, start/stop and operations: [`docs/GM运营手册-20261130.md`](docs/GM运营手册-20261130.md)
+- Full merge gate checklist (fmt/clippy/tests/docs anchor/tool gate): [`docs/merge-gate-checklist.md`](docs/merge-gate-checklist.md)
+
 ### Images
 ![](./Images/20220914233717.png)
 ![](./Images/20220914233713.png)

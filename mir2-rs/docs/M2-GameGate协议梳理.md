@@ -277,11 +277,13 @@ GameSvr 的 body；③ 超出部分**重新编码**（用与解码同一个 EDCo
 - 有尾部：`PackLength = 12 + tLen + 1`（`tLen` = 尾部**重编码**后的长度），body = 解码态 12B + **输入的编码态尾部**（`payload[16..]`）+ 固定的 `0`；
 - 两条都有进程级测试钉住（`relays_open_data_heartbeat_and_close` 的无尾部断言、`command_frame_with_tail_is_rebuilt` 的尾部布局断言）。
 
-**仍未做**（登记，**清单以 §7.11 结尾的"仍未做"为准**）：速度规则的**非聊天部分**
-（`SessionSpeedRule` 的 move/attack/spell 预算——现网 `OverSpeedPunishMethod=3`（DelaySend）下它们照转，
-只在异常/持续超速时才可见，见 §7.10.1）、`Filters/*`、OTP（oracle 侧相关代码整段被注释掉）、
-`GM_CHECKCLIENT` 周期帧、`ClientTimeOutTime` 空闲回收、`MaxClientPacketCount` 等上限计数。
-卡内验收 #1/#2 仍需整栈窗口。
+**仍未做**（登记，**清单以 §7.11 结尾的"仍未做"为准**）：`Filters/*`、OTP（oracle 侧相关代码整段被注释掉）、
+`GM_CHECKCLIENT` 周期帧、`ClientTimeOutTime` 空闲回收、`MaxClientPacketCount`/`NomClientPacketSize`
+等上限计数、`SendKickMsg` 的下行回踢文案。卡内验收 #1/#2 仍需整栈窗口。
+（速度规则本身已于 2026-12-20 补齐：`SessionSpeedRule` 的 move/attack/spell/chat 预算与 `CM_TURN` 的
+`TurnInterval`（现网开关开、阈值 1/350）、`ItemSpeed` 下行接线见 `bins/game-gate/src/rules.rs` 与
+`config.rs`，合并 `20ab72485` / `c6bf26ae5`；`SpeedLimit` 恒 false 的 oracle 等价口径、DelaySend 口径见
+`rules.rs` 模块注释与 §7.10.1。）
 
 ## 7.10 结构性发现：命令路径含**墙钟依赖的丢帧**，逐帧差分必须先给两侧上同一只虚拟钟
 
@@ -369,9 +371,10 @@ if (!msgContent.StartsWith(_commandFlagSpan)) {          // 非 @命令
 `@` 开头不判间隔、被丢的帧**不刷新** `SayMsgTick`。判据：`rules.rs` 3 条单测 +
 进程级 `say_interval_drops_the_second_chat_frame`（hello / hello-again / `@move` ⇒ 只有 2 条命令帧到 5000）。
 
-**仍未做**（本轮的完整登记）：`SessionSpeedRule` 的非聊天预算（DelaySend 下照转，异常路径才可见）、
-`Filters/*`、OTP、`GM_CHECKCLIENT` 周期帧、`ClientTimeOutTime`、`MaxClientPacketCount`/`NomClientPacketSize`
-等上限计数（`:196-`）、`SendKickMsg` 的下行回踢文案。
+**仍未做**（本轮的完整登记）：`Filters/*`、OTP、`GM_CHECKCLIENT` 周期帧、`ClientTimeOutTime`、
+`MaxClientPacketCount`/`NomClientPacketSize` 等上限计数（`:196-`）、`SendKickMsg` 的下行回踢文案。
+（`SessionSpeedRule` 的 move/attack/spell/chat 预算、`CM_TURN` `TurnInterval` 与 `ItemSpeed` 下行已于
+2026-12-20 接线，见 §7.9 末 + `bins/game-gate/src/rules.rs`。）
 
 ## 8. 头号风险
 

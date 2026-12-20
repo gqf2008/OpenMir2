@@ -34,6 +34,10 @@ tools/oracle/                 S1 线：oracle 部署件对账 / 铺部署 / 网�
 tools/worldsample/world_sampler.py  世界态采样/对拍（位置·AOI·背包·金币·tick）  selftest（确定性 + 改坏必红）
 tools/hygiene/conflict_marker_gate.py  被跟踪文件的冲突标记门禁（扫 <</>>/= 行）  --selftest（6 项：有标记红、干净绿、Markdown 的 '=' 不误报）
 tools/hygiene/docs_delivery_gate.py  交付文档结构性门（hex 引用 / 表格列数 / 路径引用 / 命令期望值）  --selftest（38 项：临时 git 仓库；块注释/代码块里的 `|`、`\\|` 转义、白名单 rot 都有牙）
+tools/hygiene/tool_selftest_gate.py  工具自测总门（REGISTRY 全量执行；--inventory 清点/未分类门）  --inventory / --selftest
+tools/hygiene/docs_anchor_gate.py  文档行号/符号锚与散文锚增量门（--prose --base <ref>）  --selftest
+tools/whitelist/              T-* 编号预约（next_t.py）与预约/白名单一致性门（t_reservation_gate.py）  selftest / teeth
+tools/testroot/               test-root guard（manifest/preflight/restore 等；见 tools/testroot/README.md）  selftest.py
 ```
 
 冲突标记门禁（合并前可跑，零依赖）：`python -I tools/hygiene/conflict_marker_gate.py`
