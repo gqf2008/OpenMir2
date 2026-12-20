@@ -2700,8 +2700,8 @@ def main(argv=None):
                     help="单项墙钟（秒），超时按进程树终止并判红，默认 300")
     ap.add_argument("--total-timeout", type=int, default=1200,
                     help="总墙钟（秒），超时后未跑的项判红并点名，默认 1200（< CI 任务 1500s=25m；"
-                         "2026-12-09 重校准：91 项空载实测 609.7s（交付头默认跑）/ 724s（base 基线），"
-                         "约 1.66–1.97× 余量）；0=不限")
+                         "当前 REGISTRY %d 项；2026-12-09 按 91 项空载实测 609.7s（交付头默认跑）"
+                         "/ 724s（base 基线）重校准，约 1.66–1.97× 余量）；0=不限" % len(REGISTRY))
     ap.add_argument("--json", default=None)
     ap.add_argument("--inventory", action="store_true")
     ap.add_argument("--selftest", action="store_true")

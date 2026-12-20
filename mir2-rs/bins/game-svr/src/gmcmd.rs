@@ -2192,10 +2192,11 @@ pub struct GmWorld<'a> {
     /// `None` 同时是「未注入 / 没马牌」的合并形态——两条路径的命令体行为完全相同（红字），
     /// 故不需要额外区分位。
     pub horse_plate_mount: Option<u8>,
-    /// **B3**：全会话 `PlayObject.CanMasterRecall` 只读快照（角色名 → bool；由宿主
+    /// **B3**：全会话 `PlayObject.CanMasterRecall` 视图（角色名 → bool；由宿主
     /// `handle_gm_command` 从 `sessions[*].gm.can_master_recall` 汇总）。`None`/未命中 ⇒ false
-    /// （`@jkt76` 拒绝支；oracle 的对方会话字段等价物）。
-    pub master_can_recall: Option<&'a std::collections::HashMap<String, bool>>,
+    /// （`@jkt76` 拒绝支；oracle 的对方会话字段等价物）。用 `RefCell` 以便脚本桥在每条
+    /// GMEXECUTE 后把说话者的活值写回（oracle 执行时读 `masterHuman.CanMasterRecall` 字段）。
+    pub master_can_recall: Option<&'a std::cell::RefCell<std::collections::HashMap<String, bool>>>,
 }
 
 impl<'a> GmWorld<'a> {
@@ -2300,11 +2301,11 @@ impl<'a> GmWorld<'a> {
         self
     }
 
-    /// B3：注入全会话 `CanMasterRecall` 快照（宿主 `handle_gm_command` 用）。
+    /// B3：注入全会话 `CanMasterRecall` 视图（宿主 `handle_gm_command`/测试夹具用）。
     #[must_use]
     pub fn with_master_can_recall(
         mut self,
-        can: &'a std::collections::HashMap<String, bool>,
+        can: &'a std::cell::RefCell<std::collections::HashMap<String, bool>>,
     ) -> Self {
         self.master_can_recall = Some(can);
         self
@@ -2452,6 +2453,7 @@ impl<'a> GmWorld<'a> {
         let Some(map) = self.master_can_recall else {
             return Some(false);
         };
+        let map = map.borrow();
         if let Some(v) = map.get(chr_name) {
             return Some(*v);
         }
@@ -9373,6 +9375,7 @@ mod tests {
         // 边界 `now - tick == 10000` 放行；允许 ⇒ 按 MasterList 顺序进 pending。
         let mut can = std::collections::HashMap::new();
         can.insert("pupil".to_string(), true);
+        let can = std::cell::RefCell::new(can);
         let allowed = GmWorld::new(&guilds)
             .with_now(20000)
             .with_master_can_recall(&can);
@@ -9404,6 +9407,7 @@ mod tests {
         let mut can = std::collections::HashMap::new();
         can.insert("alice".to_string(), true);
         can.insert("bob".to_string(), false);
+        let can = std::cell::RefCell::new(can);
         let view = GmWorld::new(&guilds)
             .with_now(50_000)
             .with_master_can_recall(&can);
@@ -9424,6 +9428,7 @@ mod tests {
         can.insert("ALICE".to_string(), true);
         can.insert("bob".to_string(), false);
         can.insert("carol".to_string(), true);
+        let can = std::cell::RefCell::new(can);
         let view = GmWorld::new(&guilds)
             .with_now(50_000)
             .with_master_can_recall(&can);
