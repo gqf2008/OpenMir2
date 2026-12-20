@@ -1,8 +1,9 @@
 //! Rust 版 **GameGate/RunGate**（M2 入口：顶住 7200，把会话中继进 GameSvr）。
 //!
 //! 协议面与行为面的取证见 `mir2-rs/docs/M2-GameGate协议梳理.md`（含一次实机取证：假 GameSvr +
-//! 真 C# GameGate 的逐帧观测）。本文件按已证实的部分实现，**未证实的字段一律用 `TODO(差分)` 标出**，
-//! 不假装等价：
+//! 真 C# GameGate 的逐帧观测）。本文件按已证实的部分实现；20B 头 `Socket` 字段的语义已定案
+//! （客户端 OS socket handle 的 i32 表示，见 `docs/M2-S3路由修复-20261011.md` 与
+//! `mir2-rs/docs/M2-GameGate协议梳理.md` §7.3），不再用 `TODO(差分)` 占位；不假装等价：
 //!
 //! - 客户端 face：TCP 7200，**没有定长头**——oracle 的客户端 face 是裸 socket（`ServerService.Initialize()`
 //!   的 `TcpService` 没挂任何 `DataHandlingAdapter`）⇒ **一次 read = 一帧**，帧本身是经典 `#…!`
@@ -2409,12 +2410,13 @@ fn client_frame(pack_length: i32, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 客户端 socket 句柄（C# 用 `Socket.Handle.ToInt32()`；Windows 下取 raw socket 低 32 位，
-/// 其它平台给 0——该字段的用途仍属 `TODO(差分)`，见协议梳理 §7.3）。
+/// 客户端 socket 句柄（C# 用 `Socket.Handle.ToInt32()`；Windows 下取 raw socket 低 32 位）。
+/// 该字段是网关↔GameSvr 协议中每连接的不透明匹配键（`GM_OPEN`/`GM_DATA`/`GM_CLOSE` 同源；
+/// 见协议梳理 §7.3 与 `docs/M2-S3路由修复-20261011.md`）。非 Windows 暂给 0（平台差异见报告 §5）。
 #[cfg(windows)]
 fn raw_socket_i32(sock: &TcpStream) -> i32 {
     use std::os::windows::io::AsRawSocket;
-    // C# 用 `Socket.Handle.ToInt32()`（截断到低 32 位，本字段语义见协议梳理 §7.3）
+    // C# 用 `Socket.Handle.ToInt32()`（截断到低 32 位；字段语义见协议梳理 §7.3 与 S3 路由修复）
     let low = u32::try_from(sock.as_raw_socket()).unwrap_or(0);
     i32::from_ne_bytes(low.to_ne_bytes())
 }
