@@ -807,6 +807,51 @@ pub trait ScriptPlayer {
     fn clear_force_un_marry_dear(&mut self) {}
     /// `normNpc.GotoLable(poseHuman, label, false)`
     fn pose_goto_label(&mut self, _label: &str) {}
+
+    // ---- 师徒脚本 4 动作的自身侧与对方（pose）侧钩子（卡 openmir2-masterlist-script-actions-b3b-20261220）----
+    /// `playerActor.IsStartMaster`（`PlayObject.cs:710`；`ExecutionProcessingSys.cs:3334-3414`）。
+    fn is_start_master(&self) -> bool {
+        false
+    }
+    fn set_is_start_master(&mut self, _v: bool) {}
+    /// `playerActor.IsStartUnMaster`（`PlayObject.cs:712`；`ExecutionProcessingSys.cs:4328-4421`）。
+    fn is_start_un_master(&self) -> bool {
+        false
+    }
+    fn set_is_start_un_master(&mut self, _v: bool) {}
+    /// `playerActor.PoseBaseObject`（`PlayObject.cs:666`，`int`）。
+    fn my_pose_base_object(&self) -> i32 {
+        0
+    }
+    fn set_my_pose_base_object(&mut self, _v: i32) {}
+    /// `playerActor.MasterName = v`（`ActionOfGetMaster/ActionOfMaster/ActionOfUnMaster/ActionOfDelMaster`）。
+    fn set_master_name(&mut self, _v: &str) {}
+    /// `playerActor.IsMaster = v`。
+    fn set_is_master(&mut self, _v: bool) {}
+    /// `poseHuman.IsStartMaster`。
+    fn pose_is_start_master(&self) -> bool {
+        false
+    }
+    fn set_pose_is_start_master(&mut self, _v: bool) {}
+    /// `poseHuman.IsStartUnMaster`。
+    fn pose_is_start_un_master(&self) -> bool {
+        false
+    }
+    fn set_pose_is_start_un_master(&mut self, _v: bool) {}
+    /// `poseHuman.PoseBaseObject`。
+    fn pose_base_object(&self) -> i32 {
+        0
+    }
+    fn set_pose_base_object(&mut self, _v: i32) {}
+    /// `poseHuman.MasterName = v`。
+    fn set_pose_master_name(&mut self, _v: &str) {}
+    /// `poseHuman.IsMaster = v`。
+    fn set_pose_is_master(&mut self, _v: bool) {}
+    /// `playerActor.MasterList.Add(poseHuman)`（`ActionOfMaster` RESPONSEMASTER OK 成功支）。
+    fn add_pose_to_master_list(&mut self) {}
+    /// `ActionOfUnMaster` FORCE 支的 `GetPlayObject(player.MasterName)`：对方**在线**时清其
+    /// `MasterName` 并 `RefShowName()`；离线无动作（oracle `UnForceMasterList` 两行被注释）。
+    fn clear_force_un_master_target(&mut self) {}
 }
 
 /// `NormNpc.SendSayMsg` 的返回侧（卡 `openmir2-script-sendmsg-host`）。

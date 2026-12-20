@@ -45,6 +45,20 @@ pub const MSG_TYPE_CASTLE: i32 = 4;
 /// GameManger=6, Mon=7）。`SysMsg` 的非 `Notice` 支按它选 Cust 色词。
 pub const MSG_TYPE_CUST: i32 = 5;
 
+/// `ActionOfUnMaster` REQUESTUNMASTER 成功支的 SAY 正文（`ExecutionProcessingSys.cs:4381`）。
+///
+/// oracle 调用 `string.Format(MessageSettings.NPCSayUnMasterOKMsg, npc, player, pose)`；现网
+/// 部署 `E:/MirServer/M2GameSvr/String.conf:166` 的模板是
+/// `[%n]: 我宣布%d与%s正式脱离师徒关系.`（无 `{0}` 花括号）⇒ .NET `string.Format` 原样返回
+/// 模板原文（`%n/%d/%s` 不替换，代入的姓名实参不生效）。按行为等价照抄部署可见输出
+/// （D2-A；源码默认 `[{0}]: 我宣布{1}与{2}正式脱离师徒关系。` 不在现网触发）。
+pub const NPC_SAY_UNMASTER_OK_MSG_DEPLOYED: &str = "[%n]: 我宣布%d与%s正式脱离师徒关系.";
+/// `ActionOfUnMaster` REQUESTUNMASTER FORCE 支的 SAY 正文（`ExecutionProcessingSys.cs:4403`）。
+///
+/// 同 [`NPC_SAY_UNMASTER_OK_MSG_DEPLOYED`]：部署 `String.conf:167` 模板为
+/// `[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!`，`string.Format` 无花括号 ⇒ 原文输出。
+pub const NPC_SAY_FORCE_UN_MASTER_MSG_DEPLOYED: &str = "[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!";
+
 /// `ItemLocation.Charm`（`src/OpenMir2/Enums/ItemLocation.cs`）。
 pub const ITEM_LOCATION_CHARM: i32 = 12;
 
@@ -980,6 +994,10 @@ impl Engine<'_, '_> {
             "ActionOfUpgradeItemsEx" => self.action_of_upgrade_items_ex(info),
             "ActionOfMarry" => self.action_of_marry(info),
             "ActionOfUnMarry" => self.action_of_un_marry(info),
+            "ActionOfGetMaster" => self.action_of_get_master(),
+            "ActionOfDelMaster" => self.action_of_del_master(),
+            "ActionOfMaster" => self.action_of_master(info),
+            "ActionOfUnMaster" => self.action_of_un_master(info),
             "ActionOfAddUseDateList" => self.action_of_add_use_date_list(info),
             "ActionOfClearMapMon" => self.action_of_clear_map_mon(info),
             "ActionOfMonGenEx" => self.action_of_mon_gen_ex(info),
@@ -2427,6 +2445,169 @@ impl Engine<'_, '_> {
                 self.player.ref_show_name();
             }
         }
+    }
+
+    /// `ActionOfGetMaster`（`GETMASTER`，`ExecutionProcessingSys.cs:3147-3160`）。
+    ///
+    /// 前方对象为 `Play` 且性别不同 ⇒ 写 `MasterName` + 双方 `RefShowName`；否则 `@MasterError`。
+    /// 照抄 oracle 怪癖：不检查既有 `MasterName` 是否为空（可覆盖）。
+    fn action_of_get_master(&mut self) {
+        let pose = self.player.pose();
+        if let Some(pose) = pose {
+            if pose.race == crate::engine::ACTOR_RACE_PLAY && pose.gender != self.player.gender() {
+                self.player.set_master_name(&pose.chr_name);
+                self.player.ref_show_name();
+                self.player.pose_ref_show_name();
+                return;
+            }
+        }
+        self.goto_label("@MasterError", false);
+    }
+
+    /// `ActionOfMaster`（`MASTER`，`ExecutionProcessingSys.cs:3334-3414`）。
+    ///
+    /// 方向/性别门 → 双方 `IsStartMaster` 握手（空参）→ `REQUESTMASTER` 互填
+    /// `PoseBaseObject` → `RESPONSEMASTER OK` 门（先双向 `PoseBaseObject` 互指、再双旗）成功
+    /// 写 `MasterName/IsMaster/MasterList.Add(pose)`；非 OK 支清双旗。早退/静默分支逐行照抄。
+    fn action_of_master(&mut self, info: &QuestActionInfo) {
+        if !self.player.master_name().is_empty() {
+            return;
+        }
+        let Some(pose) = self.player.pose() else {
+            self.goto_label("@MasterCheckDir", false);
+            return;
+        };
+        if info.s_param1.is_empty() {
+            if pose.race != crate::engine::ACTOR_RACE_PLAY {
+                self.goto_label("@HumanTypeErr", false);
+                return;
+            }
+            if pose.is_mutual {
+                self.goto_label("@StartGetMaster", false);
+                self.player.pose_goto_label("@StartMaster");
+                self.player.set_is_start_master(true);
+                self.player.set_pose_is_start_master(true);
+            } else {
+                self.goto_label("@MasterDirErr", false);
+                self.player.pose_goto_label("@MasterCheckDir");
+            }
+            return;
+        }
+        if info.s_param1.eq_ignore_ascii_case("REQUESTMASTER") {
+            if self.player.is_start_master() && self.player.pose_is_start_master() {
+                let pose_id = self.player.pose_actor_id();
+                let my_id = self.player.actor_id();
+                self.player.set_my_pose_base_object(pose_id);
+                self.player.set_pose_base_object(my_id);
+                self.goto_label("@WateMaster", false);
+                self.player.pose_goto_label("@RevMaster");
+            }
+            return;
+        }
+        if info.s_param1.eq_ignore_ascii_case("RESPONSEMASTER") {
+            if info.s_param2.eq_ignore_ascii_case("OK") {
+                if self.player.my_pose_base_object() == self.player.pose_actor_id()
+                    && self.player.pose_base_object() == self.player.actor_id()
+                    && self.player.is_start_master()
+                    && self.player.pose_is_start_master()
+                {
+                    let my_name = self.player.chr_name();
+                    let pose_name = pose.chr_name.clone();
+                    self.goto_label("@EndMaster", false);
+                    self.player.pose_goto_label("@EndMaster");
+                    self.player.set_is_start_master(false);
+                    self.player.set_pose_is_start_master(false);
+                    if self.player.master_name().is_empty() {
+                        self.player.set_master_name(&pose_name);
+                        self.player.set_is_master(true);
+                    }
+                    self.player.add_pose_to_master_list();
+                    self.player.set_pose_master_name(&my_name);
+                    self.player.set_pose_is_master(false);
+                    self.player.ref_show_name();
+                    self.player.pose_ref_show_name();
+                }
+            } else if self.player.is_start_master() && self.player.pose_is_start_master() {
+                self.goto_label("@EndMasterFail", false);
+                self.player.pose_goto_label("@EndMasterFail");
+                self.player.set_is_start_master(false);
+                self.player.set_pose_is_start_master(false);
+            }
+        }
+    }
+
+    /// `ActionOfUnMaster`（`UNMASTER`，`ExecutionProcessingSys.cs:4328-4421`）。
+    ///
+    /// 清名邀请（空参，仅互向且 `MasterName==pose.ChrName`；`IsMaster` 走 `@UnIsMaster`）→
+    /// `REQUESTUNMASTER` 空参：自己置 `IsStartUnMaster=true`、双双就绪才广播/清双方名/清双旗/
+    /// 各自 `@UnMasterEnd`，否则 `@WateUnMaster/@RevUnMaster`；FORCE：广播（部署字面模板）→
+    /// 按名在线清师傅并 `RefShowName`（离线无动作，oracle 写表两行注释）→ 清自己 → `@UnMasterEnd`
+    /// + 自己 `RefShowName`。照抄怪癖：pose null 只 `@UnMasterCheckDir` **不 return**（FORCE 仍走）；
+    /// 非互向/名字不等静默；第一段不置 `IsStartUnMaster`；`@UnMasterError` 死代码不复刻分支。
+    fn action_of_un_master(&mut self, info: &QuestActionInfo) {
+        if self.player.master_name().is_empty() {
+            self.goto_label("@ExeMasterFail", false);
+            return;
+        }
+        let pose = self.player.pose();
+        if pose.is_none() {
+            self.goto_label("@UnMasterCheckDir", false);
+        }
+        if let Some(pose) = pose.as_ref() {
+            if info.s_param1.is_empty() {
+                if pose.race != crate::engine::ACTOR_RACE_PLAY {
+                    self.goto_label("@UnMasterTypeErr", false);
+                    return;
+                }
+                if pose.is_mutual && self.player.master_name() == pose.chr_name {
+                    if self.player.is_master() {
+                        self.goto_label("@UnIsMaster", false);
+                        return;
+                    }
+                    self.goto_label("@StartUnMaster", false);
+                    self.player.pose_goto_label("@WateUnMaster");
+                    return;
+                }
+            }
+        }
+        if info.s_param1.eq_ignore_ascii_case("REQUESTUNMASTER") {
+            if info.s_param2.is_empty() {
+                if pose.is_some() {
+                    self.player.set_is_start_un_master(true);
+                    if self.player.is_start_un_master() && self.player.pose_is_start_un_master() {
+                        self.player
+                            .world_broadcast(NPC_SAY_UNMASTER_OK_MSG_DEPLOYED, MSG_TYPE_SAY);
+                        self.player.set_master_name("");
+                        self.player.set_pose_master_name("");
+                        self.player.set_is_start_un_master(false);
+                        self.player.set_pose_is_start_un_master(false);
+                        self.player.ref_show_name();
+                        self.player.pose_ref_show_name();
+                        self.goto_label("@UnMasterEnd", false);
+                        self.player.pose_goto_label("@UnMasterEnd");
+                    } else {
+                        self.goto_label("@WateUnMaster", false);
+                        self.player.pose_goto_label("@RevUnMaster");
+                    }
+                }
+                return;
+            }
+            if info.s_param2.eq_ignore_ascii_case("FORCE") {
+                self.player
+                    .world_broadcast(NPC_SAY_FORCE_UN_MASTER_MSG_DEPLOYED, MSG_TYPE_SAY);
+                self.player.clear_force_un_master_target();
+                self.player.set_master_name("");
+                self.goto_label("@UnMasterEnd", false);
+                self.player.ref_show_name();
+            }
+        }
+    }
+
+    /// `ActionOfDelMaster`（`DELMASTER`，`ExecutionProcessingSys.cs:5334-5338`）：
+    /// 只清 `MasterName` + 自己 `RefShowName`；不碰 `IsMaster/MasterList/MasterHuman/Start 旗`。
+    fn action_of_del_master(&mut self) {
+        self.player.set_master_name("");
+        self.player.ref_show_name();
     }
 
     /// C# `ActionOfDelList(value, fileName)`：读表（文件不存在 = 空表）→ 逐行 `Trim()` 后忽略大小写
