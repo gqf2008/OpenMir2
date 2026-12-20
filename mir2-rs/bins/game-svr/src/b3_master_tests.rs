@@ -51,14 +51,14 @@ fn online_entry(chr: &str, sock: i32, actor: i32) -> OnlineEntry {
     }
 }
 
-/// 20×20 单图/双图 `MapRegistry`（临时 Envir/Map 文件，与 `gmcmd::tests::map_fixture` 同构）。
+/// 32×32 单图/双图 `MapRegistry`（临时 Envir/Map 文件，与 `gmcmd::tests::map_fixture` 同构）。
 fn map_registry(tag: &str, maps: usize) -> mir2_envir::MapRegistry {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let base =
         std::env::temp_dir().join(format!("gs-b3-master-{tag}-{}-{seq}", std::process::id()));
     std::fs::create_dir_all(base.join("Map")).unwrap();
-    let (w, h) = (20_i16, 20_i16);
+    let (w, h) = (32_i16, 32_i16);
     let mut bytes = vec![0u8; mir2_envir::HEADER_BYTES];
     bytes[0..2].copy_from_slice(&w.to_le_bytes());
     bytes[2..4].copy_from_slice(&h.to_le_bytes());
@@ -111,7 +111,7 @@ impl B3Rig {
         Self {
             gates,
             rx,
-            world: mir2_world_bevy::World::with_maps(vec![(20, 20); maps]),
+            world: mir2_world_bevy::World::with_maps(vec![(32, 32); maps]),
             displays: downlink::DisplayTable::new(),
             online: OnlineRegistry::new(),
             sessions: HashMap::new(),
@@ -548,8 +548,28 @@ fn recall_rig(cfg: EnterConfig) -> (B3Rig, i32, i32, i32) {
 fn b3_master_recall_moves_allowed_targets_recomputes_scan_and_orders_800_before_map_frames() {
     let cfg = EnterConfig::for_test(deployed_conf(""));
     let (mut rig, master, alice, bob) = recall_rig(cfg);
+    // 观察者：old_watcher 只在 alice 旧位 (15,10) ±12 内、不在落点 (11,10) ±12 内；
+    // new_watcher 反之（只在落点 ±12 内）。用来钉住 800 是**移动前**按旧位广播。
+    let old_watcher = rig.add_actor("old_watcher", 0, 24, 15, 0, 907);
+    let new_watcher = rig.add_actor("new_watcher", 0, 1, 10, 0, 908);
     let frames = rig.say("master", "@jkt76");
     assert!(texts_for(&frames, 903).is_empty(), "{:?}", frames);
+    let old_800: Vec<_> = frames
+        .iter()
+        .filter(|(s, b)| *s == 907 && ident_of(b) == mir2_protocol::messages::SM_SPACEMOVE_HIDE)
+        .map(|(_, b)| recog_of(b))
+        .collect();
+    assert!(
+        old_800.contains(&alice),
+        "old_watcher 必须收到 alice 旧位 800（证明 800 在移动前发出）：{old_800:?}"
+    );
+    assert!(
+        !frames.iter().any(|(s, b)| {
+            *s == 908 && ident_of(b) == mir2_protocol::messages::SM_SPACEMOVE_HIDE
+        }),
+        "new_watcher 不应收到移动后的 800（落点在 ±12 内但旧位不在）"
+    );
+    let _ = (old_watcher, new_watcher);
     let a = rig.world.entities.get(alice).unwrap();
     assert_eq!((a.map_id, a.x, a.y), (0, 11, 10), "alice 落正前方");
     let b = rig.world.entities.get(bob).unwrap();
