@@ -491,10 +491,41 @@ impl GuildRelation {
     };
 }
 
+/// `PlayObject.IsMaster` / `MasterList` 的只读关系快照（卡 `openmir2-masterlist-friend-gate` B1）。
+///
+/// oracle `PlayObject.cs:4221-4248`（`IsProperIsFriend` HAM_MASTER）与
+/// `PlayObject.Attack.cs:649-679`（`IsAttackTarget` HAM_MASTER）只读四个布尔事实：
+/// - `attacker_is_master` = 攻方 `IsMaster`（师父侧）；
+/// - `attacker_master_has_target` = 攻方 `MasterList.Contains(target)`；
+/// - `target_is_master` = 目标 `IsMaster`（目标为师父侧）；
+/// - `target_master_has_attacker` = 目标 `MasterList.Contains(attacker)`。
+///
+/// **B1 只落纯门与传参**：`MasterList` 运行时表（`CheckMaster` 绑定/出师/下线/死亡清理）归
+/// B2 `openmir2-masterlist-lifecycle-b2-20261220`；B2 落地前生产 `World::master_relation` 返回
+/// [`MasterRelation::NONE`]，不伪造名单。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MasterRelation {
+    pub attacker_is_master: bool,
+    pub attacker_master_has_target: bool,
+    pub target_is_master: bool,
+    pub target_master_has_attacker: bool,
+}
+
+impl MasterRelation {
+    /// 无师徒关系快照（`MasterList` 运行时未接线时的默认；四布尔全 false）。
+    pub const NONE: MasterRelation = MasterRelation {
+        attacker_is_master: false,
+        attacker_master_has_target: false,
+        target_is_master: false,
+        target_master_has_attacker: false,
+    };
+}
+
 /// `PlayObject.IsAttackTarget`（`PlayObject.Attack.cs:627`）——按 `AttatckMode` 分派的**玩家版**。
 ///
-/// 未建模分支（报告登记）：`PveServer`（现网 `Server.conf NonPKServer=FALSE` ⇒ 默认不触发）、
-/// `MasterList`（师徒）。无行会上下文 ⇒ [`GuildRelation::NONE`]。
+/// 未建模分支（报告登记）：`PveServer`（现网 `Server.conf NonPKServer=FALSE` ⇒ 默认不触发）。
+/// 师徒关系由 [`MasterRelation`] 输入（本包装传 [`MasterRelation::NONE`]）；运行时表见 B2
+/// `openmir2-masterlist-lifecycle-b2-20261220`。无行会上下文 ⇒ [`GuildRelation::NONE`]。
 pub fn is_attack_target_player(attacker: &impl PvpView, target: &impl PvpView) -> bool {
     is_attack_target_player_grouped(attacker, target, &[])
 }
@@ -527,6 +558,26 @@ pub fn is_attack_target_player_grouped_guild(
     attacker_group_members: &[i32],
     guild: GuildRelation,
 ) -> bool {
+    is_attack_target_player_grouped_guild_master(
+        attacker,
+        target,
+        attacker_group_members,
+        guild,
+        MasterRelation::NONE,
+    )
+}
+
+/// [`is_attack_target_player_grouped_guild`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）：
+/// `HAM_MASTER` 支照 `PlayObject.Attack.cs:649-679`——玩家目标恒 `result=true`，再**两个独立 `if`**
+/// 依次剔除（`IsMaster && MasterList.Contains(target)` / `target.IsMaster && target.MasterList.Contains(this)`）。
+/// 不是 else-if（双主且双方名单不含对方时，第一个 `if` 不命中仍会查第二侧）。非玩家目标恒 `true`。
+pub fn is_attack_target_player_grouped_guild_master(
+    attacker: &impl PvpView,
+    target: &impl PvpView,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> bool {
     // S4a：PK 字段在 `PvpState` 组件；判定期间不写 pvp ⇒ 按值取快照。
     // S4b-1：`race`/`attack_mode`/`group_owner` 在组件 ⇒ 经 `PvpView` 读取。
     let apvp = attacker.pvp_state();
@@ -552,7 +603,13 @@ pub fn is_attack_target_player_grouped_guild(
         ATTACK_MODE_HAM_MASTER => {
             if target.race() == ACTOR_RACE_PLAY {
                 result = true;
-                // `MasterList`（师徒）未建模 ⇒ 两处剔除都不发生（登记 `openmir2-guild-friend-gates`）。
+                // `PlayObject.Attack.cs:655-678`：两个独立 `if`（不是 else-if）逐侧剔除。
+                if master.attacker_is_master && master.attacker_master_has_target {
+                    result = false;
+                }
+                if master.target_is_master && master.target_master_has_attacker {
+                    result = false;
+                }
             } else {
                 result = true;
             }
@@ -636,8 +693,9 @@ pub fn paralysis_from_ring_shapes(shapes: impl IntoIterator<Item = Option<u8>>) 
 /// `PlayObject.IsProperIsFriend`（`PlayObject.cs:4202-4296`）——玩家对玩家的「友军」判定。
 ///
 /// 逐 `AttatckMode` 分派；`HAM_GUILD`（5）由 [`is_proper_is_friend_guild`] 接 `GuildRelation`
-/// （`small-parity-1` 已实现本会/战盟友军面）；`HAM_MASTER`（3）的 `MasterList` 仍未建模，
-/// 只保留 `self == cret`（登记，与 [`is_attack_target_player_grouped`] 同源）。
+/// （`small-parity-1` 已实现本会/战盟友军面）；`HAM_MASTER`（3）由
+/// [`is_proper_is_friend_guild_master`] 接 [`MasterRelation`]（卡 `openmir2-masterlist-friend-gate`
+/// B1；严格照 oracle else-if；旧包装传 `NONE`。运行时绑表归 B2）。
 /// `is_group_member` 由调用方按 oracle `IsGroupMember` 解析（`GroupOwner != 0` 且成员表含 `cret`）。
 ///
 /// **登记 F2（订正版，独立复验 2026-10-17，`openmir2-buff-producer-wiring`，未实现；现状更新见
@@ -666,6 +724,9 @@ pub fn paralysis_from_ring_shapes(shapes: impl IntoIterator<Item = Option<u8>>) 
 ///    **现状更新（`openmir2-guild-friend-gates`）**：`HAM_GUILD` 已由 `small-parity-1` 实现
 ///    （`is_proper_is_friend_guild`/`is_proper_target_grouped_guild` + `MagMakeDefenceArea`）；剩余行会
 ///    调用点与 `HAM_MASTER` `MasterList` 归该卡（`openmir2-guild-friend-gates`）；模式 3/5 经 `@AttackMode`/DB 载入。
+///    **B1 更新（`openmir2-masterlist-friend-gate`）**：`HAM_MASTER` 友军/攻击纯门已照 oracle 接
+///    [`MasterRelation`]（`_guild_master` 变体；运行时 `MasterList` 绑表/生命周期归 B2，旧包装/生产
+///    `World::master_relation` 目前返回 `NONE`，不伪造名单）。
 #[must_use]
 pub fn is_proper_is_friend(
     caster: &impl PvpView,
@@ -686,6 +747,23 @@ pub fn is_proper_is_friend_guild(
     is_group_member: bool,
     guild: GuildRelation,
 ) -> bool {
+    is_proper_is_friend_guild_master(caster, cret, is_group_member, guild, MasterRelation::NONE)
+}
+
+/// [`is_proper_is_friend_guild`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）。
+///
+/// `HAM_MASTER` 支严格照 `PlayObject.cs:4221-4248` 的 **else-if 链**：
+/// `this == cret` ⇒ true；否则若 `IsMaster` ⇒ `MasterList.Contains(cret)`（不命中即 false，
+/// **不再看** `cret.IsMaster`）；否则若 `cret.IsMaster` ⇒ `cret.MasterList.Contains(this)`；否则 false。
+/// 非玩家 `cret` 恒 false。与攻击面的两个独立 `if`（`PlayObject.Attack.cs:649-679`）非对称，
+/// 双主且名单不含对方时两面结果不同，须逐面照抄。
+pub fn is_proper_is_friend_guild_master(
+    caster: &impl PvpView,
+    cret: &impl PvpView,
+    is_group_member: bool,
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> bool {
     let cpvp = caster.pvp_state();
     let tpvp = cret.pvp_state();
     if cret.race() != ACTOR_RACE_PLAY {
@@ -696,7 +774,17 @@ pub fn is_proper_is_friend_guild(
         ATTACK_MODE_HAM_DEAR => {
             caster.base().id == cret.base().id || cpvp.dear_human == Some(cret.base().id)
         }
-        ATTACK_MODE_HAM_MASTER => caster.base().id == cret.base().id,
+        ATTACK_MODE_HAM_MASTER => {
+            if caster.base().id == cret.base().id {
+                true
+            } else if master.attacker_is_master {
+                master.attacker_master_has_target
+            } else if master.target_is_master {
+                master.target_master_has_attacker
+            } else {
+                false
+            }
+        }
         ATTACK_MODE_HAM_GROUP => caster.base().id == cret.base().id || is_group_member,
         ATTACK_MODE_HAM_GUILD => {
             if caster.base().id == cret.base().id {
@@ -762,8 +850,20 @@ pub fn is_proper_friend_guild(
     is_group_member: bool,
     guild: GuildRelation,
 ) -> bool {
+    is_proper_friend_guild_master(caster, target, is_group_member, guild, MasterRelation::NONE)
+}
+
+/// [`is_proper_friend_guild`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）：
+/// 玩家目标时把 `guild`/`master` 透传给 [`is_proper_is_friend_guild_master`]；非玩家目标仍走基版。
+pub fn is_proper_friend_guild_master(
+    caster: &impl PvpView,
+    target: &impl PvpView,
+    is_group_member: bool,
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> bool {
     if caster.race() == ACTOR_RACE_PLAY && target.race() == ACTOR_RACE_PLAY {
-        return is_proper_is_friend_guild(caster, target, is_group_member, guild);
+        return is_proper_is_friend_guild_master(caster, target, is_group_member, guild, master);
     }
     base_is_proper_friend(caster, target)
 }
@@ -775,9 +875,15 @@ fn is_proper_target_play_grouped(
     target: &impl PvpView,
     attacker_group_members: &[i32],
     guild: GuildRelation,
+    master: MasterRelation,
 ) -> bool {
-    let mut result =
-        is_attack_target_player_grouped_guild(attacker, target, attacker_group_members, guild);
+    let mut result = is_attack_target_player_grouped_guild_master(
+        attacker,
+        target,
+        attacker_group_members,
+        guild,
+        master,
+    );
     if result {
         if target.race() == ACTOR_RACE_PLAY {
             // `if (baseObject.Race == ActorRace.Play) return IsProtectTarget(baseObject);`
@@ -836,6 +942,23 @@ pub fn is_proper_target_grouped_guild(
     attacker_group_members: &[i32],
     guild: GuildRelation,
 ) -> bool {
+    is_proper_target_grouped_guild_master(
+        attacker,
+        target,
+        attacker_group_members,
+        guild,
+        MasterRelation::NONE,
+    )
+}
+
+/// [`is_proper_target_grouped_guild`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）。
+pub fn is_proper_target_grouped_guild_master(
+    attacker: &impl PvpView,
+    target: &impl PvpView,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> bool {
     if attacker.base().id == target.base().id {
         return false;
     }
@@ -843,7 +966,13 @@ pub fn is_proper_target_grouped_guild(
         return false;
     }
     if attacker.race() == ACTOR_RACE_PLAY {
-        return is_proper_target_play_grouped(attacker, target, attacker_group_members, guild);
+        return is_proper_target_play_grouped(
+            attacker,
+            target,
+            attacker_group_members,
+            guild,
+            master,
+        );
     }
     is_attack_target_base(attacker, target)
 }
@@ -876,6 +1005,23 @@ pub fn is_proper_target_grouped_direct_guild(
     attacker_group_members: &[i32],
     guild: GuildRelation,
 ) -> bool {
+    is_proper_target_grouped_direct_guild_master(
+        attacker,
+        target,
+        attacker_group_members,
+        guild,
+        MasterRelation::NONE,
+    )
+}
+
+/// [`is_proper_target_grouped_direct_guild`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）。
+pub fn is_proper_target_grouped_direct_guild_master(
+    attacker: &impl PvpView,
+    target: &impl PvpView,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> bool {
     if attacker.base().id == target.base().id {
         return false;
     }
@@ -884,7 +1030,13 @@ pub fn is_proper_target_grouped_direct_guild(
     // （`GetMovingObject(...,true)` 的 `!Ghost && !Death`、`GetBaseObjects(...,true)` 的 `!Death`）负责。
     // 折进来会让「枚举面漏掉 Death 过滤」的改坏不可见（B5-9-2 牙）。
     if attacker.race() == ACTOR_RACE_PLAY {
-        return is_proper_target_play_grouped(attacker, target, attacker_group_members, guild);
+        return is_proper_target_play_grouped(
+            attacker,
+            target,
+            attacker_group_members,
+            guild,
+            master,
+        );
     }
     is_attack_target_base(attacker, target)
 }
@@ -1254,8 +1406,36 @@ pub fn attack_with_grouped_mode(
     effect: HitModeEffect,
     guild: GuildRelation,
 ) -> (AttackOutcome, HitModeResult) {
+    attack_with_grouped_mode_guild_master(
+        rng,
+        attacker,
+        target,
+        last_hitter,
+        config,
+        power_mode,
+        attacker_group_members,
+        effect,
+        guild,
+        MasterRelation::NONE,
+    )
+}
+
+/// [`attack_with_grouped_mode`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）。
+#[allow(clippy::too_many_arguments)]
+pub fn attack_with_grouped_mode_guild_master(
+    rng: &mut impl RandomSource,
+    attacker: &mut EntitySpawn,
+    target: &mut EntitySpawn,
+    last_hitter: Option<LastHitter>,
+    config: &CombatConfig,
+    power_mode: AttackPowerMode,
+    attacker_group_members: &[i32],
+    effect: HitModeEffect,
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> (AttackOutcome, HitModeResult) {
     let ph = attack_power_phase(rng, attacker, power_mode, effect);
-    let (mut outcome, _hit) = attack_resolve_phase(
+    let (mut outcome, _hit) = attack_resolve_phase_guild_master(
         rng,
         attacker,
         target,
@@ -1264,6 +1444,7 @@ pub fn attack_with_grouped_mode(
         config,
         attacker_group_members,
         guild,
+        master,
     );
     // `AttackOutcome.power` 语义 = `GetBaseAttackPoewr` 原值（C2 相拆分后由第一相带回）。
     outcome.power = ph.power;
@@ -1328,9 +1509,42 @@ pub fn attack_resolve_phase(
     attacker_group_members: &[i32],
     guild: GuildRelation,
 ) -> (AttackOutcome, bool) {
+    attack_resolve_phase_guild_master(
+        rng,
+        attacker,
+        target,
+        n_power,
+        last_hitter,
+        config,
+        attacker_group_members,
+        guild,
+        MasterRelation::NONE,
+    )
+}
+
+/// [`attack_resolve_phase`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn attack_resolve_phase_guild_master(
+    rng: &mut impl RandomSource,
+    attacker: &EntitySpawn,
+    target: &mut EntitySpawn,
+    n_power: i32,
+    last_hitter: Option<LastHitter>,
+    config: &CombatConfig,
+    attacker_group_members: &[i32],
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> (AttackOutcome, bool) {
     let mut n_power = n_power;
     let mut hit = false;
-    if is_proper_target_grouped_direct_guild(attacker, target, attacker_group_members, guild) {
+    if is_proper_target_grouped_direct_guild_master(
+        attacker,
+        target,
+        attacker_group_members,
+        guild,
+        master,
+    ) {
         // `if (targetObject.HitPoint > 0) { if (HitPoint < RandomByte(targetObject.SpeedPoint)) nPower = 0; }`
         if target.hit_point > 0 && attacker.hit_point < rng.random_byte(target.speed_point) {
             n_power = 0;
@@ -1674,8 +1888,43 @@ pub fn attack_dir_grouped_poison_ws_mode(
     Option<WeaponWearOutcome>,
     HitModeResult,
 ) {
+    attack_dir_grouped_poison_ws_mode_guild_master(
+        rng,
+        attacker,
+        target,
+        last_hitter,
+        config,
+        attacker_group_members,
+        poison,
+        weapon_strong,
+        effect,
+        guild,
+        MasterRelation::NONE,
+    )
+}
+
+/// [`attack_dir_grouped_poison_ws_mode`] 的**师徒感知**版本（卡 `openmir2-masterlist-friend-gate` B1）。
+#[allow(clippy::too_many_arguments)]
+pub fn attack_dir_grouped_poison_ws_mode_guild_master(
+    rng: &mut impl RandomSource,
+    attacker: &mut EntitySpawn,
+    target: &mut EntitySpawn,
+    last_hitter: Option<LastHitter>,
+    config: &CombatConfig,
+    attacker_group_members: &[i32],
+    poison: Option<AttackPoisonState>,
+    weapon_strong: u16,
+    effect: HitModeEffect,
+    guild: GuildRelation,
+    master: MasterRelation,
+) -> (
+    AttackOutcome,
+    bool,
+    Option<WeaponWearOutcome>,
+    HitModeResult,
+) {
     let mode = AttackPowerMode::for_attacker(attacker);
-    let (outcome, mode_result) = attack_with_grouped_mode(
+    let (outcome, mode_result) = attack_with_grouped_mode_guild_master(
         rng,
         attacker,
         target,
@@ -1685,6 +1934,7 @@ pub fn attack_dir_grouped_poison_ws_mode(
         attacker_group_members,
         effect,
         guild,
+        master,
     );
     let (poisoned, weapon_wear) =
         attack_success_phase(rng, mode, attacker, poison, config, weapon_strong);
@@ -2512,6 +2762,289 @@ mod tests {
             (true, false),
             "战中非盟友照打"
         );
+    }
+
+    /// **卡 `openmir2-masterlist-friend-gate` B1**：`HAM_MASTER` 友军面严格照 oracle
+    /// `PlayObject.cs:4221-4248` 的 **else-if 链**：`self`；否则 `IsMaster` 侧 `MasterList` 含对方；
+    /// 否则（仅当攻方不是师父）目标 `IsMaster` 侧 `MasterList` 含攻方。非玩家目标恒 false。
+    #[test]
+    fn master_attack_mode_friend_gate_matrix_follows_oracle_else_if() {
+        let mut caster = crate::EntitySpawn::new(1, "master", 0, 0);
+        caster.race = ACTOR_RACE_PLAY;
+        caster.attack_mode = ATTACK_MODE_HAM_MASTER;
+        let mut target = crate::EntitySpawn::new(2, "student", 1, 0);
+        target.race = ACTOR_RACE_PLAY;
+
+        // 无关系 ⇒ 仅 self 是友军。
+        assert!(!is_proper_is_friend_guild_master(
+            &caster,
+            &target,
+            false,
+            GuildRelation::NONE,
+            MasterRelation::NONE
+        ));
+        assert!(is_proper_is_friend_guild_master(
+            &caster,
+            &caster,
+            false,
+            GuildRelation::NONE,
+            MasterRelation::NONE
+        ));
+
+        // 攻方为师父且名单含对方 ⇒ 友军。
+        let attacker_side = MasterRelation {
+            attacker_is_master: true,
+            attacker_master_has_target: true,
+            ..MasterRelation::NONE
+        };
+        assert!(is_proper_is_friend_guild_master(
+            &caster,
+            &target,
+            false,
+            GuildRelation::NONE,
+            attacker_side
+        ));
+        assert!(is_proper_friend_guild_master(
+            &caster,
+            &target,
+            false,
+            GuildRelation::NONE,
+            attacker_side
+        ));
+
+        // 攻方为师父但名单**不含**对方：oracle else-if 直接 false，不再看目标侧（双主不对称）。
+        let attacker_master_miss_target_master_has = MasterRelation {
+            attacker_is_master: true,
+            attacker_master_has_target: false,
+            target_is_master: false,
+            target_master_has_attacker: false,
+        };
+        assert!(!is_proper_is_friend_guild_master(
+            &caster,
+            &target,
+            false,
+            GuildRelation::NONE,
+            attacker_master_miss_target_master_has
+        ));
+        let both_masters_no_membership = MasterRelation {
+            attacker_is_master: true,
+            attacker_master_has_target: false,
+            target_is_master: true,
+            target_master_has_attacker: true,
+        };
+        assert!(
+            !is_proper_is_friend_guild_master(
+                &caster,
+                &target,
+                false,
+                GuildRelation::NONE,
+                both_masters_no_membership
+            ),
+            "else-if：攻方 IsMaster 为真且不含对方 ⇒ false（不看目标侧）"
+        );
+
+        // 攻方不是师父、目标为师父且目标名单含攻方 ⇒ 友军（反查）。
+        let target_side = MasterRelation {
+            attacker_is_master: false,
+            attacker_master_has_target: false,
+            target_is_master: true,
+            target_master_has_attacker: true,
+        };
+        assert!(is_proper_is_friend_guild_master(
+            &caster,
+            &target,
+            false,
+            GuildRelation::NONE,
+            target_side
+        ));
+
+        // 双向互含 ⇒ 友军。
+        let mutual = MasterRelation {
+            attacker_is_master: true,
+            attacker_master_has_target: true,
+            target_is_master: true,
+            target_master_has_attacker: true,
+        };
+        assert!(is_proper_is_friend_guild_master(
+            &caster,
+            &target,
+            false,
+            GuildRelation::NONE,
+            mutual
+        ));
+
+        // 名单标志不得越过 IsMaster 门：未置 IsMaster 的同侧标志不生效。
+        let stray_flags = MasterRelation {
+            attacker_is_master: false,
+            attacker_master_has_target: true,
+            target_is_master: false,
+            target_master_has_attacker: true,
+        };
+        assert!(!is_proper_is_friend_guild_master(
+            &caster,
+            &target,
+            false,
+            GuildRelation::NONE,
+            stray_flags
+        ));
+
+        // 非玩家目标：oracle `cret.Race == ActorRace.Play` 外门 ⇒ 恒非友军（即便关系表如此）。
+        let mut mon = crate::EntitySpawn::new(3, "mon", 0, 0);
+        mon.race = ACTOR_RACE_MONSTER;
+        assert!(!is_proper_is_friend_guild_master(
+            &caster,
+            &mon,
+            false,
+            GuildRelation::NONE,
+            mutual
+        ));
+        assert!(!is_proper_friend_guild_master(
+            &caster,
+            &mon,
+            false,
+            GuildRelation::NONE,
+            mutual
+        ));
+    }
+
+    /// **卡 `openmir2-masterlist-friend-gate` B1**：`HAM_MASTER` 攻击面严格照 oracle
+    /// `PlayObject.Attack.cs:649-679` 的**两个独立 `if`**：玩家目标先 `result=true`，再逐侧剔除
+    /// （`IsMaster && 名单含目标` / `目标 IsMaster && 目标名单含我`）；非玩家目标恒 true。
+    #[test]
+    fn master_attack_mode_attack_gate_matrix_follows_oracle_two_ifs() {
+        let mut attacker = crate::EntitySpawn::new(1, "master", 0, 0);
+        attacker.race = ACTOR_RACE_PLAY;
+        attacker.attack_mode = ATTACK_MODE_HAM_MASTER;
+        let mut target = crate::EntitySpawn::new(2, "student", 1, 0);
+        target.race = ACTOR_RACE_PLAY;
+
+        // 无关系 ⇒ 可打。
+        assert!(is_attack_target_player_grouped_guild_master(
+            &attacker,
+            &target,
+            &[],
+            GuildRelation::NONE,
+            MasterRelation::NONE
+        ));
+
+        // 攻方为师父且名单含目标 ⇒ 剔除。
+        let attacker_side = MasterRelation {
+            attacker_is_master: true,
+            attacker_master_has_target: true,
+            ..MasterRelation::NONE
+        };
+        assert!(!is_attack_target_player_grouped_guild_master(
+            &attacker,
+            &target,
+            &[],
+            GuildRelation::NONE,
+            attacker_side
+        ));
+
+        // 目标为师父且目标名单含攻方 ⇒ 剔除。
+        let target_side = MasterRelation {
+            attacker_is_master: false,
+            attacker_master_has_target: false,
+            target_is_master: true,
+            target_master_has_attacker: true,
+        };
+        assert!(!is_attack_target_player_grouped_guild_master(
+            &attacker,
+            &target,
+            &[],
+            GuildRelation::NONE,
+            target_side
+        ));
+
+        // 双向互含 ⇒ 剔除。
+        let mutual = MasterRelation {
+            attacker_is_master: true,
+            attacker_master_has_target: true,
+            target_is_master: true,
+            target_master_has_attacker: true,
+        };
+        assert!(!is_attack_target_player_grouped_guild_master(
+            &attacker,
+            &target,
+            &[],
+            GuildRelation::NONE,
+            mutual
+        ));
+
+        // **与友军面的不对称**：攻方 IsMaster 为真但名单不含目标、目标名单含攻方
+        // ⇒ 攻击面第二个独立 `if` 仍把 result 置 false（else-if 会错误保留 true）。
+        let both_masters_target_has = MasterRelation {
+            attacker_is_master: true,
+            attacker_master_has_target: false,
+            target_is_master: true,
+            target_master_has_attacker: true,
+        };
+        assert!(
+            !is_attack_target_player_grouped_guild_master(
+                &attacker,
+                &target,
+                &[],
+                GuildRelation::NONE,
+                both_masters_target_has
+            ),
+            "两个独立 if：攻方侧不命中后仍查目标侧"
+        );
+        assert!(
+            !is_proper_target_grouped_guild_master(
+                &attacker,
+                &target,
+                &[],
+                GuildRelation::NONE,
+                both_masters_target_has,
+            ),
+            "IsProperTarget 链同样经攻击面剔除"
+        );
+        assert!(
+            !is_proper_target_grouped_direct_guild_master(
+                &attacker,
+                &target,
+                &[],
+                GuildRelation::NONE,
+                both_masters_target_has,
+            ),
+            "直通 IsProperTarget 链同样经攻击面剔除"
+        );
+        assert!(
+            is_proper_target_grouped_direct_guild_master(
+                &attacker,
+                &target,
+                &[],
+                GuildRelation::NONE,
+                MasterRelation::NONE,
+            ),
+            "无关系 ⇒ 直通门可打"
+        );
+
+        // 名单标志不得越过 IsMaster 门（不一致快照不生效）⇒ 可打。
+        let stray_flags = MasterRelation {
+            attacker_is_master: false,
+            attacker_master_has_target: true,
+            target_is_master: false,
+            target_master_has_attacker: true,
+        };
+        assert!(is_attack_target_player_grouped_guild_master(
+            &attacker,
+            &target,
+            &[],
+            GuildRelation::NONE,
+            stray_flags
+        ));
+
+        // 非玩家目标：恒可打（关系不参与）。
+        let mut mon = crate::EntitySpawn::new(3, "mon", 0, 0);
+        mon.race = ACTOR_RACE_MONSTER;
+        assert!(is_attack_target_player_grouped_guild_master(
+            &attacker,
+            &mon,
+            &[],
+            GuildRelation::NONE,
+            mutual
+        ));
     }
 
     /// 审计 G09 / MCS-A10：`_Attack`（`BaseObject.Attack.cs:30-37`）走虚函数 `IsProperTarget`

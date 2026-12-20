@@ -2324,11 +2324,14 @@ pub(crate) fn deliver_poison_impl<
         // （`PlayObject.cs:5158-5175`）的成员表，不是 t 自己的 `group_members`（非团长恒空）。
         // HAM_GUILD：同样带上 t/c 的 `GuildRelation`（`openmir2-guild-friend-gates`）。
         let guild = crate::world::World::guild_relation_impl(&*access, &*sim, target_id, caster_id);
-        if crate::combat::is_proper_target_grouped_guild(
+        let master =
+            crate::world::World::master_relation_impl(&*access, &*sim, target_id, caster_id);
+        if crate::combat::is_proper_target_grouped_guild_master(
             t,
             c,
             &crate::world::World::attacker_group_members_impl(access, t),
             guild,
+            master,
         ) {
             if let Some(tm) = access.get_mut(target_id) {
                 tm.ai.target_creature = Some(caster_id);

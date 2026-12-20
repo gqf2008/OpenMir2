@@ -3082,7 +3082,13 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
                     crate::entity::PvpView::flags(&o).in_safe_zone,
                     crate::entity::PvpView::flags(&t).in_safe_zone,
                 );
-                if crate::combat::is_proper_target_grouped_direct_guild(&o, &t, &group, guild) {
+                if crate::combat::is_proper_target_grouped_direct_guild_master(
+                    &o,
+                    &t,
+                    &group,
+                    guild,
+                    World::master_relation_tables(o.id, *tid),
+                ) {
                     pending.push(PendingMagStruck {
                         target_id: *tid,
                         caster_id: o.id,
@@ -5611,11 +5617,12 @@ impl World {
                         continue;
                     }
                     let in_group = group_members.contains(&id);
-                    if !crate::combat::is_proper_friend_guild(
+                    if !crate::combat::is_proper_friend_guild_master(
                         &caster,
                         &obj,
                         in_group,
                         self.guild_relation(caster_id, id),
+                        self.master_relation(caster_id, id),
                     ) {
                         continue;
                     }
@@ -5685,11 +5692,12 @@ impl World {
         if !self.spell_can_hit(&caster, &t) {
             return SpellStrikeOutcome::default();
         }
-        if !crate::combat::is_proper_target_grouped_guild(
+        if !crate::combat::is_proper_target_grouped_guild_master(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
             self.guild_relation(caster_id, tid),
+            self.master_relation(caster_id, tid),
         ) {
             return SpellStrikeOutcome::default();
         }
@@ -5740,11 +5748,12 @@ impl World {
         let Some((caster, t, tid)) = self.spell_strike_targets(caster_id, target) else {
             return SpellStrikeOutcome::default();
         };
-        if !crate::combat::is_proper_target_grouped_guild(
+        if !crate::combat::is_proper_target_grouped_guild_master(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
             self.guild_relation(caster_id, tid),
+            self.master_relation(caster_id, tid),
         ) {
             return SpellStrikeOutcome::default();
         }
@@ -5809,11 +5818,12 @@ impl World {
             target: Some(tid),
             ..SpellStrikeOutcome::default()
         };
-        if !crate::combat::is_proper_target_grouped_guild(
+        if !crate::combat::is_proper_target_grouped_guild_master(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
             self.guild_relation(caster_id, tid),
+            self.master_relation(caster_id, tid),
         ) {
             return stayed;
         }
@@ -5872,11 +5882,12 @@ impl World {
         if !self.spell_can_hit(&caster, &t) {
             return SpellStrikeOutcome::default();
         }
-        if !crate::combat::is_proper_target_grouped_guild(
+        if !crate::combat::is_proper_target_grouped_guild_master(
             &caster,
             &t,
             &self.attacker_group_members(&caster),
             self.guild_relation(caster_id, tid),
+            self.master_relation(caster_id, tid),
         ) {
             return SpellStrikeOutcome::default();
         }
@@ -6409,11 +6420,12 @@ impl World {
             if t.death || t.ghost {
                 continue;
             }
-            if !crate::combat::is_proper_target_grouped_guild(
+            if !crate::combat::is_proper_target_grouped_guild_master(
                 &caster,
                 &t,
                 &self.attacker_group_members(&caster),
                 self.guild_relation(caster_id, tid),
+                self.master_relation(caster_id, tid),
             ) {
                 continue;
             }
@@ -6483,11 +6495,12 @@ impl World {
         };
         // `:1233 MagCanHitTarget` / `:1235 IsProperTarget`（纯门、零抽）。
         if !self.spell_can_hit(&caster, &t)
-            || !crate::combat::is_proper_target_grouped_guild(
+            || !crate::combat::is_proper_target_grouped_guild_master(
                 &caster,
                 &t,
                 &self.attacker_group_members(&caster),
                 self.guild_relation(caster_id, tid),
+                self.master_relation(caster_id, tid),
             )
         {
             return out;
@@ -6696,11 +6709,12 @@ impl World {
             if t.death || t.ghost {
                 continue;
             }
-            if !crate::combat::is_proper_target_grouped_guild(
+            if !crate::combat::is_proper_target_grouped_guild_master(
                 &caster,
                 &t,
                 &self.attacker_group_members(&caster),
                 self.guild_relation(caster_id, tid),
+                self.master_relation(caster_id, tid),
             ) {
                 continue;
             }
@@ -6778,11 +6792,12 @@ impl World {
             let Some(t) = self.entities.spawn_cloned(tid) else {
                 continue;
             };
-            if crate::combat::is_proper_target_grouped_direct_guild(
+            if crate::combat::is_proper_target_grouped_direct_guild_master(
                 &caster,
                 &t,
                 &group,
                 self.guild_relation(caster_id, tid),
+                self.master_relation(caster_id, tid),
             ) {
                 let (power, damage_u16) =
                     crate::combat::group_melee_damage(&mut self.rng, &caster, &t, atk);
@@ -6946,11 +6961,12 @@ impl World {
         };
         let in_group = self.attacker_group_members(&caster).contains(&tid);
         // `:211` —— 门在**抽数之前**；失败 => `allowed=false`、`target` 保留（尾仍带该 id）。
-        if !crate::combat::is_proper_friend_guild(
+        if !crate::combat::is_proper_friend_guild_master(
             &caster,
             &t,
             in_group,
             self.guild_relation(caster_id, tid),
+            self.master_relation(caster_id, tid),
         ) {
             return out;
         }
@@ -7002,11 +7018,12 @@ impl World {
                 continue;
             };
             let in_group = group_members.contains(&tid);
-            if !crate::combat::is_proper_friend_guild(
+            if !crate::combat::is_proper_friend_guild_master(
                 &caster,
                 &t,
                 in_group,
                 self.guild_relation(caster_id, tid),
+                self.master_relation(caster_id, tid),
             ) {
                 continue;
             }
@@ -7061,11 +7078,12 @@ impl World {
             let Some(t) = self.entities.spawn_cloned(tid) else {
                 continue;
             };
-            if !crate::combat::is_proper_target_grouped_guild(
+            if !crate::combat::is_proper_target_grouped_guild_master(
                 &caster,
                 &t,
                 &group_members,
                 self.guild_relation(caster_id, tid),
+                self.master_relation(caster_id, tid),
             ) {
                 continue;
             }
@@ -7134,11 +7152,12 @@ impl World {
             } else {
                 power
             };
-            if !crate::combat::is_proper_target_grouped_guild(
+            if !crate::combat::is_proper_target_grouped_guild_master(
                 &caster,
                 &t,
                 &group_members,
                 self.guild_relation(caster_id, tid),
+                self.master_relation(caster_id, tid),
             ) {
                 continue;
             }
@@ -7684,11 +7703,12 @@ impl World {
                 continue;
             };
             let in_group = self.attacker_group_members(&caster).contains(&id);
-            if crate::combat::is_proper_friend_guild(
+            if crate::combat::is_proper_friend_guild_master(
                 &caster,
                 &obj,
                 in_group,
                 self.guild_relation(caster_id, id),
+                self.master_relation(caster_id, id),
             ) && obj.status_time[crate::entity::POISON_STATETRANSPARENT] == 0
             {
                 self.send_self_delay_msg_full(
@@ -7948,11 +7968,12 @@ impl World {
         };
         let in_group = self.attacker_group_members(&caster).contains(&tid);
         let mut out = UnamyounsulOutcome::default();
-        if !crate::combat::is_proper_friend_guild(
+        if !crate::combat::is_proper_friend_guild_master(
             &caster,
             &t,
             in_group,
             self.guild_relation(caster_id, tid),
+            self.master_relation(caster_id, tid),
         ) {
             return out;
         }
@@ -8396,6 +8417,38 @@ impl World {
         Self::guild_relation_impl(&self.entities, &self.sim, attacker_id, target_id)
     }
 
+    /// `PlayObject.IsMaster` / `MasterList` 的只读关系快照（卡 `openmir2-masterlist-friend-gate` B1）。
+    ///
+    /// **B1 仅接缝**：`MasterList` 运行时表（`CheckMaster` 登录绑定/出师/下线/死亡清理）归 B2
+    /// `openmir2-masterlist-lifecycle-b2-20261220`；B2 落地前恒返回 [`crate::combat::MasterRelation::NONE`]，
+    /// 不伪造名单。纯门语义由 `combat::*_guild_master` 承载。
+    #[must_use]
+    pub fn master_relation(
+        &self,
+        attacker_id: i32,
+        target_id: i32,
+    ) -> crate::combat::MasterRelation {
+        Self::master_relation_impl(&self.entities, &self.sim, attacker_id, target_id)
+    }
+
+    /// [`Self::master_relation`] 的 facade/段共用实现（B1 恒 `NONE`，B2 在此读在线师徒表）。
+    pub(crate) fn master_relation_impl<A: crate::entity::EntityAccess>(
+        _access: &A,
+        _sim: &SimState,
+        _attacker_id: i32,
+        _target_id: i32,
+    ) -> crate::combat::MasterRelation {
+        crate::combat::MasterRelation::NONE
+    }
+
+    /// [`Self::master_relation_impl`] 的纯表实现（SimMapEvents Phase 2 借用快照用；B1 恒 `NONE`）。
+    pub(crate) fn master_relation_tables(
+        _attacker_id: i32,
+        _target_id: i32,
+    ) -> crate::combat::MasterRelation {
+        crate::combat::MasterRelation::NONE
+    }
+
     /// [`Self::guild_relation`] 的 facade/段共用实现（只读 `SimState` + `EntityAccess`）。
     pub(crate) fn guild_relation_impl<A: crate::entity::EntityAccess>(
         access: &A,
@@ -8717,11 +8770,12 @@ impl World {
         for _ in 0..12 {
             if let Some(obj_id) = self.moving_object_at(map_id, sx, sy, true) {
                 let proper = self.entities.get(obj_id).is_some_and(|t| {
-                    crate::combat::is_proper_target_grouped_direct_guild(
+                    crate::combat::is_proper_target_grouped_direct_guild_master(
                         &caster,
                         &t,
                         &group,
                         self.guild_relation(caster_id, obj_id),
+                        self.master_relation(caster_id, obj_id),
                     )
                 });
                 if proper {
@@ -8965,11 +9019,12 @@ impl World {
             };
         };
         let in_group = self.attacker_group_members(&caster).contains(&tid);
-        if !crate::combat::is_proper_friend_guild(
+        if !crate::combat::is_proper_friend_guild_master(
             &caster,
             &t,
             in_group,
             self.guild_relation(caster_id, tid),
+            self.master_relation(caster_id, tid),
         ) {
             return UEnhancerOutcome {
                 allowed: false,
@@ -9067,11 +9122,12 @@ impl World {
             }
             // `PlayObject.IsProperTarget`：组队成员按 `HAM_GROUP` 剔除（oracle 读内存里的
             // `GroupOwner/GroupMembers`；本骨架同源字段在 `Entity::{group_owner,group_members}`）。
-            if !crate::combat::is_proper_target_grouped_guild(
+            if !crate::combat::is_proper_target_grouped_guild_master(
                 &caster,
                 &target,
                 &group_members,
                 self.guild_relation(actor_id, target_id),
+                self.master_relation(actor_id, target_id),
             ) {
                 continue;
             }
@@ -9133,11 +9189,12 @@ impl World {
             return (false, Vec::new());
         }
         let group_members = self.attacker_group_members(&caster);
-        if !crate::combat::is_proper_target_grouped_guild(
+        if !crate::combat::is_proper_target_grouped_guild_master(
             &caster,
             &target,
             &group_members,
             self.guild_relation(actor_id, target_id),
+            self.master_relation(actor_id, target_id),
         ) {
             return (false, Vec::new());
         }
@@ -13054,6 +13111,7 @@ impl World {
         // 卡 `small-parity-1`（G1 §1 #2）：`HAM_GUILD` 的剔除需要 `MyGuild`/`GuildWarArea` 输入
         // （oracle `PlayObject.Attack.cs:702-729`）。关系是拥有所有权的快照，可与 `&mut sim` 并存。
         let guild = Self::guild_relation_impl(access, sim, actor_id, target_id);
+        let master = Self::master_relation_impl(access, sim, actor_id, target_id);
         // **C2 三相直连**（卡 `openmir2-p5a1-c2-secondary-core`）：攻力相 → 次级 → 主击相 →
         // AttackSuccess 相。评审 A1：毒门 / `Random(5)` 仍在本函数尾部执行，不得被次级跳过。
         let power_mode = crate::combat::AttackPowerMode::for_attacker(&attacker);
@@ -13066,7 +13124,7 @@ impl World {
         // 次级攻击（oracle `SkillAttackDamage`；`PlayObject.Attack.cs:74` 的求值位置）：
         // 攻力抽之后、主击命中骰之前；只对玩家攻方的模式 4/5/8（`skill_attack_damage_impl` 内部门）。
         let secondary = Self::skill_attack_damage_impl(access, sim, actor_id, hit_mode, ph.n_power);
-        let (mut outcome, _hit) = crate::combat::attack_resolve_phase(
+        let (mut outcome, _hit) = crate::combat::attack_resolve_phase_guild_master(
             Self::attack_rng_of(sim),
             &attacker,
             &mut target,
@@ -13075,6 +13133,7 @@ impl World {
             &cfg,
             &attacker_group_members,
             guild,
+            master,
         );
         // `AttackOutcome.power` 语义 = `GetBaseAttackPoewr` 原值（攻力相带回）。
         outcome.power = ph.power;
@@ -13406,8 +13465,12 @@ impl World {
             // 评审 A2：oracle 对**每个**邻居重算 `IsProperTarget`（`HAM_GUILD` 支读双方行会）⇒
             // 行会关系按该邻居重算，不得复用主目标的 `guild` 或 `GuildRelation::NONE`。
             let guild = Self::guild_relation_impl(access, sim, actor_id, neighbor_id);
-            if !crate::combat::is_proper_target_grouped_direct_guild(
-                &attacker, &target, &group, guild,
+            if !crate::combat::is_proper_target_grouped_direct_guild_master(
+                &attacker,
+                &target,
+                &group,
+                guild,
+                Self::master_relation_impl(access, sim, actor_id, neighbor_id),
             ) {
                 continue; // J9：不可打邻居不抽 RNG
             }
@@ -26976,8 +27039,10 @@ mod c2_rng_obs_tests {
 
     /// master `96b6e2670` 实读：`combat.rs:1403` = `attack_direct_roll` 体内 `rng.random_byte`；
     /// `combat.rs:1335` = 主击命中骰（`attack_resolve_phase`）。站名变化时这两条断言会先红。
-    const ATTACK_DIRECT_LINE: u32 = 1403;
-    const MAIN_HIT_LINE: u32 = 1335;
+    /// 卡 `openmir2-masterlist-friend-gate` B1 在 `combat.rs` 上半部增 `MasterRelation`/`_guild_master`
+    /// 接缝后两处活栈行移到 `attack_direct_roll` 1617 / 命中骰 1549（取数语句逐字未改）。
+    const ATTACK_DIRECT_LINE: u32 = 1617;
+    const MAIN_HIT_LINE: u32 = 1549;
 
     fn hero(w: &mut World, hit_point: u8) -> i32 {
         let mut e = crate::EntitySpawn::new(0, "hero", 5, 5);
