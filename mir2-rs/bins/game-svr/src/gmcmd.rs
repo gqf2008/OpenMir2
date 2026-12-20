@@ -1,8 +1,10 @@
 //! GM `@` 命令面（oracle `src/Modules/GameCommand/**`）：**第一批 = 表驱动派发 + 现网可达 6 条**。
 //!
 //! 设计件：`mir2-rs/tests/parity/m3/design-gm-commands-20261023.md`（§1 分发链 / §2 可达性 / §4.2 判据 /
-//! §6 批次 G1）。G1 落地派发链 + 5 条命令体；批次 2/3 再落 48 条（见下）。剩余 132 条留在
-//! `Imp::Unimplemented`，等 G4-G6。
+//! §6 批次 G1）。G1 落地派发链 + 5 条命令体；批次 2/3 再落 48 条（见下）；其后各批次与九族卡续接，
+//! 现表 185 条中 176 条已接线；余 9 条（`ClearItemMap`/`EndContest`/`ServerInfo`/`SetMapMode`/
+//! `showopen`/`showunit`/`Total`/`who`/`查看周围`）是 oracle 过权限门后恒零帧的已对齐项，仍落
+//! `Imp::Unimplemented` 通用零帧臂（见 `docs/gm-implementation-report-20261031.md` §1）。
 //!
 //! ## 分发链（逐行照 oracle）
 //!
@@ -5795,7 +5797,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
             parsed: true,
             msgs: Vec::new(),
             frames: Vec::new(),
-            log_note: Some("GM 命令体未实现（G1 + 批次 2/3 之外；现网权限门先挡）"),
+            log_note: Some("GM 命令体已对齐零帧（oracle 过权限门后恒零帧，按 no_frames 口径零帧零消息；见 docs/gm-implementation-report-20261031.md §1）"),
         },
     }
 }

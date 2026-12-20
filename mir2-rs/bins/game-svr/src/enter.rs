@@ -68,7 +68,7 @@ pub struct WorldFrameInputs<'a> {
     pub job: u8,
     /// 帧 811 的 `BonusPoint`（角色记录 `bonus_point`）。
     pub bonus_point: i32,
-    /// oracle `M2Share.GameTime`（世界时钟）。未实现 ⇒ `None`。
+    /// oracle `M2Share.GameTime`（世界时钟）。生产已接线（`lib.rs:44332` 进世界、`lib.rs:30265` `drain_map_change`）；`None` 仅测试/缺省路径。
     pub game_time: Option<u8>,
     /// `String.conf` 的展示名模板（帧 42 的 `GetShowName()`，见 [`show_name`]）。
     pub strings: Option<&'a StringConf>,
@@ -612,7 +612,7 @@ pub fn show_name(cfg: &StringConf, input: &ShowNameInputs<'_>) -> String {
 /// `PlayObject.DayBright()`（`PlayObject.Base.cs:244-269`）的 1:1。
 ///
 /// `Envir.Flag.DayLight` ⇒ 0；`Envir.Flag.boDarkness` ⇒ 1；否则按 `Bright`（= `M2Share.GameTime`）
-/// 映射（1→0、3→1、其它→2）。`game_time = None`（世界时钟未实现）⇒ `None`（调用方记 WRN 并用既有占位值）。
+/// 映射（1→0、3→1、其它→2）。`game_time = None`（仅测试/缺省路径；生产已接线 `lib.rs:44332`/`lib.rs:30265`）⇒ `None`（调用方记 WRN 并用既有占位值）。
 #[must_use]
 pub fn day_bright(flag: &MapInfoFlag, game_time: Option<u8>) -> Option<u16> {
     if flag.day_light {
@@ -1230,7 +1230,7 @@ pub fn apply(base: &mut EnterWorldInputs, wx: &WorldFrameInputs<'_>) -> Vec<Stri
                 }
             }
             None => warns.push(format!(
-                "当前地图的 DayBright 依赖 GameTime（世界时钟未实现）⇒ 帧 51 的 Series 沿用占位 {}（登记）",
+                "当前地图的 DayBright 依赖 GameTime（game_time=None：仅测试/缺省路径，生产已接线）⇒ 帧 51 的 Series 沿用占位 {}（登记）",
                 base.day_bright
             )),
         }
@@ -1882,7 +1882,7 @@ mod tests {
     }
 
     /// 红检：`apply` 的 `soft_version_date == 0` 门或 flag/conf 装配被改坏 ⇒ 上面两个用例必红。
-    /// `DayBright()`：`DAY` ⇒ 0、darkness ⇒ 1、否则依赖 `GameTime`（未实现 ⇒ `None` + WRN）。
+    /// `DayBright()`：`DAY` ⇒ 0、darkness ⇒ 1、否则依赖 `GameTime`（`None` 仅测试/缺省路径 ⇒ WRN；生产已接线 `lib.rs:44332`/`lib.rs:30265`）。
     #[test]
     fn day_bright_matches_oracle() {
         let (day, _) = flag_day();
