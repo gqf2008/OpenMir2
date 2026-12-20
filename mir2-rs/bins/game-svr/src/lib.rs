@@ -15971,6 +15971,76 @@ fn notify_spouse_on_leave(
     }
 }
 
+/// `PlayObject.MakeGhost()` 的师徒段（`PlayObject.cs:3476-3516`；B2）。
+///
+/// - 师父：倒序 `MasterList`，逐徒弟红字 `MasterLongOutMasterListOnlineMsg`（Replace `%s/%m/%x/%y`）
+///   + 置徒弟 `MasterHuman=null`；
+/// - 徒弟：`MasterHuman==null` 且 `MasterList>0` 时 **oracle 早退怪癖**（`:3493-3496` 会跳过
+///   `base.MakeGhost`；本仓按裁定只复刻师徒清理早退——不发通知/不清对方表，仍由宿主
+///   `world.disconnect` 摘除实体并清本 actor 表项，差异在 verify 登记）；否则给师父红字
+///   `MasterListLongOutMasterOnlineMsg`（Replace `%d/%s/%m/%x/%y`）、师父 `MasterName==ChrName`
+///   时清其 `MasterHuman`、从师父 `MasterList` 删本 actor 第一个；
+/// - 结束时 `master_remove_actor(actor_id)`（表项随 PlayObject 销毁；早退分支同样摘本项防陈旧）。
+#[allow(clippy::too_many_arguments)]
+fn notify_master_on_leave(
+    chr_name: &str,
+    actor_id: i32,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    cfg: &EnterConfig,
+    registry: Option<&mir2_envir::MapRegistry>,
+    colors: &game_svr::npc::SysMsgCfg,
+) {
+    let Some(st) = world.master_state(actor_id) else {
+        return;
+    };
+    if st.master_human.is_none() && st.master_list.is_empty() {
+        world.master_remove_actor(actor_id);
+        return;
+    }
+    let (x, y) = world.entities.get(actor_id).map_or((0, 0), |e| (e.x, e.y));
+    let desc = map_desc_for(world, registry, actor_id);
+    let (xs, ys) = (x.to_string(), y.to_string());
+    if st.is_master {
+        for sid in st.master_list.iter().rev() {
+            let msg = cfg
+                .string_conf
+                .master_long_out_master_list_online_msg()
+                .replace("%s", chr_name)
+                .replace("%m", &desc)
+                .replace("%x", &xs)
+                .replace("%y", &ys);
+            send_login_other_sys_msg(online, gates, *sid, colors.red, &msg);
+            world.master_set_human(*sid, None);
+        }
+    } else if let Some(hid) = st.master_human {
+        let msg = cfg
+            .string_conf
+            .master_list_long_out_master_online_msg()
+            .replace("%d", &st.master_name)
+            .replace("%s", chr_name)
+            .replace("%m", &desc)
+            .replace("%x", &xs)
+            .replace("%y", &ys);
+        send_login_other_sys_msg(online, gates, hid, colors.red, &msg);
+        if world
+            .master_state(hid)
+            .is_some_and(|m| m.master_name == chr_name)
+        {
+            world.master_set_human(hid, None);
+        }
+        world.master_remove_student(hid, actor_id);
+    } else {
+        glog!(
+            "WRN",
+            "师徒下线早退（oracle PlayObject.cs:3493-3496 怪癖）：ChrName={chr_name} MasterHuman=null MasterList={} ⇒ 不发通知/不清对方表（仍摘实体）",
+            st.master_list.len()
+        );
+    }
+    world.master_remove_actor(actor_id);
+}
+
 /// `BaseObject.GetPoseCreate()` 的生产快照（卡 `openmir2-marry-pose`）。
 ///
 /// oracle 的脚本执行者是活的 `PlayObject`，`GetPoseCreate()` 每次都重读前方格；本仓
@@ -49986,6 +50056,16 @@ impl HostLoop {
                                         registry.as_ref(),
                                         &colors,
                                     );
+                                    notify_master_on_leave(
+                                        &chr_name,
+                                        sg.actor_id,
+                                        &mut world,
+                                        &online,
+                                        &gates,
+                                        &enter_cfg,
+                                        registry.as_ref(),
+                                        &colors,
+                                    );
                                 }
                                 online_take(&mut online, &chr_name);
                                 // 存档：oracle `CloseUser` 后的 `MakeGhost()` 里调 `SaveHumanRcd`
@@ -51990,6 +52070,11 @@ impl HostLoop {
             // `collect()+sort`（[`sorted_session_names`]）。取点=PLAYER_RUN 段首：命令处理与登录
             // 补偿等全部写点都已在本段之前完成；快照到 P32 之间不得再插入会话（debug 断言看住）。
             let player_run_names = sorted_session_names(&ground_sessions);
+            // B2：oracle `PlayObject.Run` 的 30s `ClearInvalidObjTick`（`PlayObject.Message.cs:679-701`）。
+            // 本 tick 唯一墙钟在此取一次，下传给 7 个 per-player drain（原取点在本段中部，语义同值；
+            // 先做表清理再建只读视图，避免与 `player_run_view` 的 `&world` 借用冲突）。
+            let host_now = now_ms();
+            let _ = world.master_tick_cleanup(host_now);
             // **C1（tick-4000 P2-b）/ T-P2-b**：段首构建一次共享只读视图（在线下标 + `in_world`），
             // 7 个 per-player drain 共用；各站不再各自 `session_in_world` / `find_by_chr(..).cloned()`。
             let player_run_view =
@@ -52033,9 +52118,6 @@ impl HostLoop {
                     run_frames.enqueue(sg.actor_id, frame);
                 }
             }
-            // oracle 一次 `Run()` 只取一次 `GetTickCount()`；本宿主同样在段首取一次，P22 与 PL-3
-            // 三段/P32 共用，避免同一 tick 内多次墙钟读取造成门比较抖动。
-            let host_now = now_ms();
             // **PL-4 / P22**：`PlayObject.Message.cs:442-529`（P21 之后、P24/P25 之前）。
             // 内容不可达 ⇒ 生产 0 抽数；一旦触发 `MoveToHome`，`merchant`/`space_move` 两组的
             // 相对次序变为「玩家 Run 段末尾」（设计件 §4.4，属 R 窗口证据）。
@@ -178000,6 +178082,147 @@ mod marry_pose_wiring {
         assert!(rev.target_is_master && rev.target_master_has_attacker);
         let none = mir2_world_bevy::World::master_relation_tables(&[], 1, 2);
         assert_eq!(none, mir2_world_bevy::combat::MasterRelation::NONE);
+    }
+
+    /// B2：下线 `MakeGhost` 师徒段（`PlayObject.cs:3476-3516`）——师父离场通知在线徒弟并清
+    /// 其 `MasterHuman`；徒弟离场通知师父（Replace `%d/%s/%m/%x/%y`）+ 按 `MasterName` 清
+    /// 师父 `MasterHuman` + 从 `MasterList` 删自己；表项随离场移除。
+    #[test]
+    fn notify_master_on_leave_master_and_student_sides() {
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MASTERLONGOUTMASTERLISTONLINEMSG=ML:%s@%m(%x:%y)\n\
+             MASTERLISTLONGOUTMASTERONLINEMSG=SL:%d:%s@%m(%x:%y)\n",
+        ));
+        let colors = game_svr::npc::SysMsgCfg::default();
+
+        // 师父离场：通知在线徒弟（actor 502, socket 904）红字 + 徒弟 MasterHuman=null。
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let master = add_player(&mut world, 501, "master", 12, 10, 6);
+        let student = add_player(&mut world, 502, "student", 10, 10, 2);
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("student", 904, student));
+        let (gates, mut rx) = gate0();
+        world.master_upsert_login(master, true, "student");
+        world.master_upsert_login(student, false, "master");
+        world.master_add_student(master, student);
+        world.master_set_human(master, Some(student));
+        world.master_set_human(student, Some(master));
+        notify_master_on_leave(
+            "master", master, &mut world, &online, &gates, &cfg, None, &colors,
+        );
+        let mut got = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+            assert_eq!(cm.param, red(&colors));
+            got.push((socket, msg_text(&body)));
+        }
+        assert_eq!(got, vec![(904, b"ML:master@(12:10)".to_vec())]);
+        assert_eq!(
+            world.master_state(student).unwrap().master_human,
+            None,
+            "human.MasterHuman = null"
+        );
+        assert!(world.master_state(master).is_none(), "离场表项摘除");
+
+        // 徒弟离场：通知师父（actor 501, socket 903）+ 清师父 MasterHuman + 删 MasterList 自己。
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let master = add_player(&mut world, 511, "master", 12, 10, 6);
+        let student = add_player(&mut world, 512, "student", 10, 10, 2);
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("master", 903, master));
+        let (gates, mut rx) = gate0();
+        world.master_upsert_login(master, true, "student");
+        world.master_upsert_login(student, false, "master");
+        world.master_add_student(master, student);
+        world.master_set_human(master, Some(student));
+        world.master_set_human(student, Some(master));
+        notify_master_on_leave(
+            "student", student, &mut world, &online, &gates, &cfg, None, &colors,
+        );
+        let mut got = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            assert_eq!(cm.param, red(&colors));
+            got.push((socket, msg_text(&body)));
+        }
+        assert_eq!(got, vec![(903, b"SL:master:student@(10:10)".to_vec())]);
+        let mt = world.master_state(master).unwrap();
+        assert!(mt.master_list.is_empty(), "从师父 MasterList 删本 actor");
+        assert_eq!(
+            mt.master_human, None,
+            "MasterHuman.MasterName==ChrName ⇒ 清 human"
+        );
+        assert!(world.master_state(student).is_none(), "离场表项摘除");
+
+        // 早退怪癖：!IsMaster + MasterHuman==None + MasterList>0 ⇒ 不发通知/不清对方表；仍摘本 actor 项。
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let student = add_player(&mut world, 522, "student", 10, 10, 2);
+        let master = add_player(&mut world, 521, "master", 12, 10, 6);
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("master", 903, master));
+        let (gates, mut rx) = gate0();
+        world.master_upsert_login(student, false, "master");
+        world.master_add_student(student, master); // stale 非空 MasterList
+        world.master_set_human(student, None);
+        notify_master_on_leave(
+            "student", student, &mut world, &online, &gates, &cfg, None, &colors,
+        );
+        assert!(rx.try_recv().is_err(), "早退分支不发任何帧");
+        assert!(
+            world.master_state(student).is_none(),
+            "本 actor 表项仍摘除（防陈旧）"
+        );
+    }
+
+    /// B2：30s `ClearInvalidObjTick`（`PlayObject.Message.cs:679-701`）——严格 `>` 门；
+    /// `IsMaster` 删 `MasterList` 中 Death||Ghost；否则 `MasterHuman` 目标 Death||Ghost ⇒ None。
+    #[test]
+    fn master_tick_cleanup_30s_dead_and_ghost_rules() {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let master = add_player(&mut world, 601, "master", 12, 10, 6);
+        let student = add_player(&mut world, 602, "student", 10, 10, 2);
+        world.master_upsert_login(master, true, "student");
+        world.master_add_student(master, student);
+        world.master_set_human(master, Some(student));
+        world.entities.get_mut(student).unwrap().life_cycle.death = true;
+        assert_eq!(world.master_tick_cleanup(30_000), 0, "30000 不过严格 > 门");
+        assert!(world
+            .master_state(master)
+            .unwrap()
+            .master_list
+            .contains(&student));
+        assert_eq!(world.master_tick_cleanup(30_001), 1, "30s 过门删死亡学生");
+        let mt = world.master_state(master).unwrap();
+        assert!(mt.master_list.is_empty());
+        assert_eq!(
+            mt.master_human,
+            Some(student),
+            "MasterHuman 非 IsMaster 侧才清"
+        );
+        // 过门刷新 ClearInvalidObjTick：紧邻 now 不再清；再过 30s 不重复改动。
+        let mut world2 = mir2_world_bevy::World::new(32, 32);
+        let m2 = add_player(&mut world2, 611, "master", 12, 10, 6);
+        let s2 = add_player(&mut world2, 612, "student", 10, 10, 2);
+        world2.master_upsert_login(s2, false, "master");
+        world2.master_set_human(s2, Some(m2));
+        world2.entities.get_mut(m2).unwrap().life_cycle.ghost = true;
+        assert_eq!(world2.master_tick_cleanup(30_000), 0);
+        assert_eq!(world2.master_state(s2).unwrap().master_human, Some(m2));
+        assert_eq!(
+            world2.master_tick_cleanup(30_001),
+            1,
+            "ghost 师父 ⇒ 清 MasterHuman"
+        );
+        assert_eq!(world2.master_state(s2).unwrap().master_human, None);
+        // 非死/幽灵不清。
+        let mut world3 = mir2_world_bevy::World::new(32, 32);
+        let m3 = add_player(&mut world3, 621, "master", 12, 10, 6);
+        let s3 = add_player(&mut world3, 622, "student", 10, 10, 2);
+        world3.master_upsert_login(m3, true, "student");
+        world3.master_add_student(m3, s3);
+        assert_eq!(world3.master_tick_cleanup(30_001), 0);
+        assert_eq!(world3.master_state(m3).unwrap().master_list, vec![s3]);
     }
 
     /// `MakeGhost` 配偶段（`PlayObject.cs:3452-3475`）：**`.Replace` 臂**——同一份部署模板

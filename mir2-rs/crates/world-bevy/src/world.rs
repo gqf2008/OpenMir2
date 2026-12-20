@@ -8626,6 +8626,36 @@ impl World {
         false
     }
 
+    /// B2：oracle `PlayObject.Run` 的 30s `ClearInvalidObjTick` 清理（`PlayObject.Message.cs:679-701`）。
+    ///
+    /// 每项用自己的 `clear_invalid_obj_tick`（ctor 0；`now - tick > 30_000` 严格 `>` 才过门），
+    /// 过门即刷新 tick 并执行：`IsMaster` 倒序删 `master_list` 中 `Death || Ghost`；否则
+    /// `master_human` 目标 `Death || Ghost` ⇒ `None`。返回本次改动数。
+    pub fn master_tick_cleanup(&mut self, now_ms: i64) -> usize {
+        let entities = &self.entities;
+        let mut changed = 0usize;
+        for m in &mut self.sim.actor_masters {
+            if now_ms - m.clear_invalid_obj_tick <= 30_000 {
+                continue;
+            }
+            m.clear_invalid_obj_tick = now_ms;
+            if m.is_master {
+                let before = m.master_list.len();
+                m.master_list
+                    .retain(|id| entities.get(*id).is_some_and(|e| !(e.death || e.ghost)));
+                if m.master_list.len() != before {
+                    changed += 1;
+                }
+            } else if let Some(hid) = m.master_human {
+                if entities.get(hid).is_some_and(|e| e.death || e.ghost) {
+                    m.master_human = None;
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    }
+
     /// [`Self::guild_relation`] 的 facade/段共用实现（只读 `SimState` + `EntityAccess`）。
     pub(crate) fn guild_relation_impl<A: crate::entity::EntityAccess>(
         access: &A,
