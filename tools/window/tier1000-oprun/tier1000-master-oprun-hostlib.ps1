@@ -370,9 +370,9 @@ function Invoke-OpRunHost {
     param([string]$ConfigPath)
     $cfgPathFull = [System.IO.Path]::GetFullPath($ConfigPath)
     $cfg = Read-OpRunJsonFile -Path $cfgPathFull
-    if ($null -eq $cfg) { return 3 }
+    if ($null -eq $cfg) { [Console]::Error.WriteLine('OPRUN_HOST_LOCK_MISMATCH config_missing'); return 3 }
     $attempt = [string]$cfg.attempt_id
-    if ([string]::IsNullOrWhiteSpace($attempt) -or [string]::IsNullOrWhiteSpace([string]$cfg.out)) { return 3 }
+    if ([string]::IsNullOrWhiteSpace($attempt) -or [string]::IsNullOrWhiteSpace([string]$cfg.out)) { [Console]::Error.WriteLine('OPRUN_HOST_LOCK_MISMATCH config_invalid'); return 3 }
     $out = [System.IO.Path]::GetFullPath([string]$cfg.out)
     $td = Join-Path $out 'tier1000'
     if (-not (Test-Path -LiteralPath $td)) { [void](New-Item -ItemType Directory -Force -Path $td) }
@@ -381,6 +381,7 @@ function Invoke-OpRunHost {
     $rawLock = Read-OpRunJsonFile -Path $lockPath
     if ($null -eq $rawLock -or [string]$rawLock.schema -ne 'tier1000-oprun-lock/1' -or [string]$rawLock.attempt_id -ne $attempt -or $rawLock.released -eq $true) {
         # fail-closed: do not write gate.log/status/other evidence on lock mismatch
+        [Console]::Error.WriteLine('OPRUN_HOST_LOCK_MISMATCH attempt_id=' + $attempt)
         return 3
     }
     $lock = ConvertTo-OpRunMap $rawLock
@@ -389,7 +390,7 @@ function Invoke-OpRunHost {
     if ($existingHostPid -gt 0 -and $existingHostPid -ne $PID) {
         $hs = ''
         if ($null -ne $lock['host_started_at']) { $hs = [string]$lock['host_started_at'] }
-        if (Test-OpRunPidMatchesStart -ProcessId $existingHostPid -StartIso $hs) { return 3 }
+        if (Test-OpRunPidMatchesStart -ProcessId $existingHostPid -StartIso $hs) { [Console]::Error.WriteLine('OPRUN_HOST_LOCK_MISMATCH host_alive pid=' + $existingHostPid); return 3 }
     }
     $pidStartIso = Get-OpRunProcessStartIso -ProcessId $PID
     $ppid = 0; $parentName = ''
