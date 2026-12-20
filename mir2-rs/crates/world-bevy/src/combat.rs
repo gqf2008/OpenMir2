@@ -552,7 +552,7 @@ pub fn is_attack_target_player_grouped_guild(
         ATTACK_MODE_HAM_MASTER => {
             if target.race() == ACTOR_RACE_PLAY {
                 result = true;
-                // `MasterList`（师徒）为空 ⇒ 两处剔除都不发生。
+                // `MasterList`（师徒）未建模 ⇒ 两处剔除都不发生（登记 `openmir2-guild-friend-gates`）。
             } else {
                 result = true;
             }
@@ -635,12 +635,13 @@ pub fn paralysis_from_ring_shapes(shapes: impl IntoIterator<Item = Option<u8>>) 
 
 /// `PlayObject.IsProperIsFriend`（`PlayObject.cs:4202-4296`）——玩家对玩家的「友军」判定。
 ///
-/// 逐 `AttatckMode`（`Entity::attack_mode`）分派；`HAM_MASTER` 的 `MasterList`（师徒）与
-/// `HAM_GUILD` 的 `MyGuild`/`GuildWarArea`（行会）本骨架未建模 ⇒ 只保留 `self == cret`
-/// 支（登记，与 [`is_attack_target_player_grouped`] 的行会/师徒登记同源）。
+/// 逐 `AttatckMode` 分派；`HAM_GUILD`（5）由 [`is_proper_is_friend_guild`] 接 `GuildRelation`
+/// （`small-parity-1` 已实现本会/战盟友军面）；`HAM_MASTER`（3）的 `MasterList` 仍未建模，
+/// 只保留 `self == cret`（登记，与 [`is_attack_target_player_grouped`] 同源）。
 /// `is_group_member` 由调用方按 oracle `IsGroupMember` 解析（`GroupOwner != 0` 且成员表含 `cret`）。
 ///
-/// **登记 F2（订正版，独立复验 2026-10-17，`openmir2-buff-producer-wiring`，未实现）**：
+/// **登记 F2（订正版，独立复验 2026-10-17，`openmir2-buff-producer-wiring`，未实现；现状更新见
+/// `openmir2-guild-friend-gates`）**：
 /// 原文把偏差说成「返回**上界**（比 oracle 宽松，A-5 的 `MagMakeDefenceArea` 可能**多加点**）」
 /// ——**方向说反了**，本处更正。逐条核实：
 ///
@@ -652,7 +653,7 @@ pub fn paralysis_from_ring_shapes(shapes: impl IntoIterator<Item = Option<u8>>) 
 ///    **`target.Master` 链 / PK 值保护 / `MapMoveTick` 3 秒窗**在**玩家目标**路径上永不执行。
 ///    ⇒ 原登记的「三段未建模 ⇒ 上界」**不成立**：省略它们**不产生任何偏差**（无论方向）。
 ///
-/// ② **真实偏差在另一侧、方向相反（收窄 ⇒ 漏加点）**：本函数对
+/// ② **真实偏差在另一侧、方向相反（收窄 ⇒ 漏加点）**：F2 登记时本函数对
 ///    `HAM_MASTER`（= `AttackMode.HAM_MASTER`，3）与 `HAM_GUILD`（5）只保留 `self == cret`
 ///    （见 `match caster.attack_mode`），而 oracle 的 `IsProperIsFriend`（`PlayObject.cs:4202-4296`）
 ///    在这两支还收**名单**：
@@ -662,10 +663,9 @@ pub fn paralysis_from_ring_shapes(shapes: impl IntoIterator<Item = Option<u8>>) 
 ///      ——`PlayObject.cs:4259-4278`。
 ///    ⇒ 本仓这两支**比 oracle 窄** ⇒ 在该模式下 14/15（`MagMakeDefenceArea` 的友军门）会
 ///    **漏加**友军 buff（**漏加点**，不是多加点）。
-///
-/// ③ **可达性 = 生产可达，不是理论面**：`attack_mode` 来自线上报文
-///    （`bins/game-svr/src/lib.rs` `attack_mode: d.attatck_mode`）⇒ 模式 3/5 由客户端上报即可进入。
-///    ⇒ 该缺口是**真实可触发的收窄**，登记为**未实现**（保守方向登记 = 收窄 = 漏加点）。
+///    **现状更新（`openmir2-guild-friend-gates`）**：`HAM_GUILD` 已由 `small-parity-1` 实现
+///    （`is_proper_is_friend_guild`/`is_proper_target_grouped_guild` + `MagMakeDefenceArea`）；剩余行会
+///    调用点与 `HAM_MASTER` `MasterList` 归该卡（`openmir2-guild-friend-gates`）；模式 3/5 经 `@AttackMode`/DB 载入。
 #[must_use]
 pub fn is_proper_is_friend(
     caster: &impl PvpView,

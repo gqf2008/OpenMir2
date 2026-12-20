@@ -2955,8 +2955,10 @@ where
 /// 3. 目标枚举 = 事件格 `GetBaseObjects(..., boFlag=true)`（格内序）→ 段内按 `LifeCycle.death`
 ///    过滤（与旧 `base_objects_at` 的 `!e.death` 同源）；
 /// 4. 组队成员表 = 团长实体的 `GroupMembers`（与旧 `attacker_group_members` 同源）；
-/// 5. `is_proper_target_grouped_direct(&o, &t, &group)` 的 target 是 `EntityRef`（与旧
-///    `entities.get(tid)` 同源）；命中目标按「事件逆序 × 格内序」入 `pending_mag_struck`，
+///    行会关系 = Phase 1/2 之间快照的 `actor_guilds/guild_allies/guild_wars` + 双方
+///    `in_safe_zone`（`World::guild_relation_tables`，与 `guild_relation_impl` 同口径）；
+/// 5. `is_proper_target_grouped_direct_guild(&o, &t, &group, guild)` 的 target 是 `EntityRef`
+///    （与旧 `entities.get(tid)` 同源）；命中目标按「事件逆序 × 格内序」入 `pending_mag_struck`，
 ///    `order` 从段入口的 `msg_order` 起连续递增；
 /// 6. 关闭门（严格 `>`）与 `owner_id` 归一（`Ghost || Death` ⇒ `None`）；`DigOut` 事件同门；
 /// 7. **不抽 RNG**（与旧实现一致）。
@@ -3038,6 +3040,17 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
         }
     }
 
+    // Phase 2 不能同时借用 `SimState`；先把 HAM_GUILD 关系所需的三张表快照出来
+    //（`openmir2-guild-friend-gates` / T-323 合流）。
+    let (actor_guilds, guild_allies, guild_wars) = {
+        let sim = world.resource::<SimState>();
+        (
+            sim.actor_guilds.clone(),
+            sim.guild_allies.clone(),
+            sim.guild_wars.clone(),
+        )
+    };
+
     // ---- Phase 2：只碰实体（快照 / 判定链）；输出 owned 的待入队消息与存活位 ----
     let mut pending: Vec<PendingMagStruck> = Vec::new();
     let mut alive: Vec<(usize, bool)> = Vec::with_capacity(alive_checks.len());
@@ -3060,7 +3073,16 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
                 let Some(t) = ad.entity_ref(*tid) else {
                     continue;
                 };
-                if crate::combat::is_proper_target_grouped_direct(&o, &t, &group) {
+                let guild = World::guild_relation_tables(
+                    &actor_guilds,
+                    &guild_allies,
+                    &guild_wars,
+                    o.id,
+                    *tid,
+                    crate::entity::PvpView::flags(&o).in_safe_zone,
+                    crate::entity::PvpView::flags(&t).in_safe_zone,
+                );
+                if crate::combat::is_proper_target_grouped_direct_guild(&o, &t, &group, guild) {
                     pending.push(PendingMagStruck {
                         target_id: *tid,
                         caster_id: o.id,
@@ -8381,19 +8403,48 @@ impl World {
         attacker_id: i32,
         target_id: i32,
     ) -> crate::combat::GuildRelation {
-        let attacker_guild = Self::actor_guild_impl(sim, attacker_id);
-        let target_guild = Self::actor_guild_impl(sim, target_id);
         let in_safe_zone = |id: i32| {
             access
                 .get(id)
                 .is_some_and(|e| crate::entity::PvpView::flags(&e).in_safe_zone)
         };
+        Self::guild_relation_tables(
+            &sim.actor_guilds,
+            &sim.guild_allies,
+            &sim.guild_wars,
+            attacker_id,
+            target_id,
+            in_safe_zone(attacker_id),
+            in_safe_zone(target_id),
+        )
+    }
+
+    /// [`Self::guild_relation_impl`] 的纯表实现（`SimMapEvents` Phase 2 在
+    /// `StageEntities` 借用下拿不到 `SimState`，先快照三张表再调本函数；口径逐项同 oracle
+    /// `GetGuildRelation` / `GuildRelation`）。
+    pub(crate) fn guild_relation_tables(
+        actor_guilds: &[(i32, crate::castle::GuildId)],
+        guild_allies: &[(crate::castle::GuildId, Vec<crate::castle::GuildId>)],
+        guild_wars: &[(crate::castle::GuildId, Vec<crate::castle::GuildId>)],
+        attacker_id: i32,
+        target_id: i32,
+        attacker_in_safe: bool,
+        target_in_safe: bool,
+    ) -> crate::combat::GuildRelation {
+        let attacker_guild = actor_guilds
+            .iter()
+            .find(|(id, _)| *id == attacker_id)
+            .map(|(_, guild)| *guild);
+        let target_guild = actor_guilds
+            .iter()
+            .find(|(id, _)| *id == target_id)
+            .map(|(_, guild)| *guild);
         let guild_war_area = attacker_guild.is_some()
             && target_guild.is_some()
-            && !in_safe_zone(attacker_id)
-            && !in_safe_zone(target_id)
+            && !attacker_in_safe
+            && !target_in_safe
             && attacker_guild.is_some_and(|g| {
-                sim.guild_wars
+                guild_wars
                     .iter()
                     .find(|(w, _)| *w == g)
                     .is_some_and(|(_, wars)| !wars.is_empty())
@@ -8401,7 +8452,7 @@ impl World {
         // 复制成拥有所有权的快照：调用点常与 `&mut sim`（RNG/写回）并存，借用不可共享。
         let attacker_allies = attacker_guild
             .and_then(|g| {
-                sim.guild_allies
+                guild_allies
                     .iter()
                     .find(|(x, _)| *x == g)
                     .map(|(_, allies)| allies.clone())
@@ -17010,6 +17061,53 @@ mod tests {
         assert_eq!(w.msg_order, base_order + 1, "未入队则 msg_order 不得推进");
     }
 
+    /// **卡 `openmir2-guild-friend-gates`（A 段，T-323 合流）**：火墙 `SimMapEvents` 段 Phase 2
+    /// 的 `IsProperTarget` 必须带 `GuildRelation`：`HAM_GUILD` 下同会/行会战盟友不受伤，
+    /// 异会目标照伤（oracle `PlayObject.IsProperTarget`；`monai` 怪物攻方不读行会）。
+    ///
+    /// 牙：Phase 2 改回 `is_proper_target_grouped_direct`（NONE）⇒ 同会/盟友也入队 ⇒ 红。
+    #[test]
+    fn sim_map_events_stage_uses_guild_relation_for_ham_guild() {
+        let mut w = World::new(8, 8);
+        let g1 = crate::castle::GuildId(1);
+        let g2 = crate::castle::GuildId(2);
+        let g3 = crate::castle::GuildId(3);
+        let mut mk = |id: i32, name: &str| {
+            let mut e = crate::EntitySpawn::new(id, name.to_string(), 2, 2);
+            e.race = crate::entity::ACTOR_RACE_PLAY;
+            e.hp = 100;
+            e.max_hp = 100;
+            if id == 1 {
+                e.attack_mode = crate::combat::ATTACK_MODE_HAM_GUILD;
+            }
+            let actor = w.entities.insert(e);
+            assert!(w.enter_world(actor));
+            actor
+        };
+        let caster = mk(1, "caster");
+        let same = mk(2, "same");
+        let ally = mk(3, "ally");
+        let other = mk(4, "other");
+        w.set_actor_guild(caster, g1);
+        w.set_actor_guild(same, g1);
+        w.set_actor_guild(ally, g3);
+        w.set_actor_guild(other, g2);
+        w.set_guild_wars(g1, &[g2]);
+        w.set_guild_allies(g1, &[g3]);
+        w.add_fire_burn_event(caster, 0, 2, 2, 17, 60_000);
+        w.clock_ms = 5_000;
+        w.fire_burn_events[0].run_start_ms = 1_000;
+        w.fire_burn_events[0].fire_run_tick_ms = 0;
+        w.run_map_events();
+        let struck: Vec<i32> = w.pending_mag_struck.iter().map(|m| m.target_id).collect();
+        assert_eq!(
+            struck,
+            vec![other],
+            "HAM_GUILD：同会({same})/战盟盟友({ally})不入队，异会({other})照伤；实际 {struck:?}"
+        );
+        assert!(!struck.contains(&caster), "施法者自身不入队");
+    }
+
     /// **P2b**：施法者 `Ghost || Death` ⇒ 火墙不结算（旧 `spawn_cloned(...).filter(!ghost && !death)`）。
     ///
     /// 牙：删掉段内 `.filter(|e| !e.ghost && !e.death)` ⇒ 本用例出现 1 条消息 ⇒ 红。
@@ -21442,6 +21540,58 @@ mod tests {
             !w.buffs.has_buff(2, BuffType::DefensePower),
             "btState=1 ⇒ 走 MagDefenceUp"
         );
+    }
+
+    /// **卡 `openmir2-guild-friend-gates`（A 段）**：14/15 `MagMakeDefenceArea` 友军门
+    /// 在 `HAM_GUILD` 下带 `GuildRelation`：同会/行会战盟友可加，异会/无会不加（oracle
+    /// `PlayObject.cs:4259-4278`；`small-parity-1` 已接线，本测钉住世界层行为）。
+    ///
+    /// 牙：把 `world.rs` 的 `is_proper_friend_guild` 改回 `is_proper_friend`（NONE）⇒
+    /// 同会/盟友目标不被加 buff（hits=0）⇒ 红。
+    #[test]
+    fn mag_make_defence_area_ham_guild_friend_gate() {
+        let g1 = crate::castle::GuildId(1);
+        let g2 = crate::castle::GuildId(2);
+        let g3 = crate::castle::GuildId(3);
+        for (skill_id, state, buff) in [
+            (SKILL_DEJIWONHO, 0u8, BuffType::DefensePower),
+            (SKILL_HANGMAJINBUB, 1u8, BuffType::MagicDefensePower),
+        ] {
+            for (label, target_guild, want_hit) in [
+                ("same-guild", Some(g1), true),
+                ("war-ally", Some(g3), true),
+                ("other-guild", Some(g2), false),
+                ("no-guild", None, false),
+            ] {
+                let mut w = World::new(32, 32);
+                w.clock_ms = 100_000;
+                w.enable_buff_tick();
+                let mut caster = ent(1, "caster", 10, 10, ACTOR_RACE_PLAY);
+                caster.attack_mode = crate::combat::ATTACK_MODE_HAM_GUILD;
+                w.add_entity(caster);
+                w.add_entity(ent(2, label, 12, 12, ACTOR_RACE_PLAY));
+                w.set_actor_guild(1, g1);
+                if let Some(g) = target_guild {
+                    w.set_actor_guild(2, g);
+                }
+                // `GuildWarArea` = 双方有会 + 都不在安全区 + 攻方 GuildWarList 非空；
+                // 盟友表 `g3` 命中 `MyGuild.IsAllyGuild(target.MyGuild)`。
+                w.set_guild_wars(g1, &[g2]);
+                w.set_guild_allies(g1, &[g3]);
+                let m = magic(skill_id);
+                let hits = w.cast_defence_area_spell(1, &m, 0, 0, 12, 12, state);
+                assert_eq!(
+                    hits,
+                    if want_hit { 49 } else { 0 },
+                    "[{skill_id}/{label}] HAM_GUILD 友军门 hits"
+                );
+                assert_eq!(
+                    w.buffs.has_buff(2, buff),
+                    want_hit,
+                    "[{skill_id}/{label}] 友军 buff 是否加点"
+                );
+            }
+        }
     }
 
     /// **A-5 技能 31（`SKILL_SHIELD`）→ `magic_shield_on`**：加 `MagicShield` buff + 置实体

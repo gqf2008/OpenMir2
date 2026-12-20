@@ -2322,10 +2322,13 @@ pub(crate) fn deliver_poison_impl<
     if let (Some(t), Some(c)) = (target.as_ref(), caster.as_ref()) {
         // `IsProperTarget` 的 `this` 是**中毒目标** t ⇒ `IsGroupMember` 读 **t 的团长**
         // （`PlayObject.cs:5158-5175`）的成员表，不是 t 自己的 `group_members`（非团长恒空）。
-        if crate::combat::is_proper_target_grouped(
+        // HAM_GUILD：同样带上 t/c 的 `GuildRelation`（`openmir2-guild-friend-gates`）。
+        let guild = crate::world::World::guild_relation_impl(&*access, &*sim, target_id, caster_id);
+        if crate::combat::is_proper_target_grouped_guild(
             t,
             c,
             &crate::world::World::attacker_group_members_impl(access, t),
+            guild,
         ) {
             if let Some(tm) = access.get_mut(target_id) {
                 tm.ai.target_creature = Some(caster_id);
@@ -5024,6 +5027,64 @@ mod tests {
         assert!(
             w.entities.get(lm).unwrap().slave_list.is_empty(),
             "活主人照常清表（门只挡 ghost 主人）"
+        );
+    }
+
+    /// **卡 `openmir2-guild-friend-gates`（A 段）**：`RM_POISON` 到点投递的
+    /// `IsProperTarget(caster)` 门必须带 `GuildRelation`：`this`（中毒目标）为 `HAM_GUILD`
+    /// 时，同会施毒者被判非 proper（不设 `TargetCret`/不记 PK），异会施毒者 proper（照设）。
+    ///
+    /// 牙：改回 `is_proper_target_grouped`（NONE）⇒ 同会也设 `TargetCret` ⇒ 红。
+    #[test]
+    fn poison_delivery_uses_guild_relation_for_ham_guild() {
+        let mut w = World::new(16, 16);
+        let mut target = crate::EntitySpawn::new(10, "target", 5, 5);
+        target.race = crate::entity::ACTOR_RACE_PLAY;
+        target.attack_mode = crate::combat::ATTACK_MODE_HAM_GUILD;
+        target.hp = 100;
+        target.max_hp = 100;
+        let target_id = w.add_entity(target);
+        let mut caster = crate::EntitySpawn::new(11, "caster", 6, 5);
+        caster.race = crate::entity::ACTOR_RACE_PLAY;
+        caster.hp = 100;
+        caster.max_hp = 100;
+        let caster_id = w.add_entity(caster);
+        let g1 = crate::castle::GuildId(1);
+        let g2 = crate::castle::GuildId(2);
+        w.set_actor_guild(target_id, g1);
+        w.set_actor_guild(caster_id, g1);
+        let msg = SelfDelayMsg {
+            actor_id: target_id,
+            ident: RM_POISON,
+            w_param: 0,
+            n_param1: 10,
+            n_param2: caster_id,
+            n_param3: 0,
+            msg: String::new(),
+            actor_ref: 0,
+            deliver_at_ms: 0,
+            enqueue_seq: 0,
+            priority: 255,
+        };
+        let out = w.deliver_refmsg_slot_param(&msg);
+        assert!(out.poison.is_some(), "RM_POISON 必须投递");
+        assert!(
+            w.entities
+                .get(target_id)
+                .unwrap()
+                .ai
+                .target_creature
+                .is_none(),
+            "同会 + HAM_GUILD ⇒ IsProperTarget(caster) 假，不得 SetTargetCreat"
+        );
+        // 异会：proper ⇒ SetTargetCreat(caster)。
+        w.set_actor_guild(caster_id, g2);
+        let out = w.deliver_refmsg_slot_param(&msg);
+        assert!(out.poison.is_some());
+        assert_eq!(
+            w.entities.get(target_id).unwrap().ai.target_creature,
+            Some(caster_id),
+            "异会 + HAM_GUILD ⇒ proper，必须 SetTargetCreat(caster)"
         );
     }
 }
