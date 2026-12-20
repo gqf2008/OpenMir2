@@ -22244,6 +22244,8 @@ fn handle_hit_cmd(
         // 卡 `openmir2-ability-weaponstrong`：`AddAbil.WeaponStrong` 决定磨损量减项
         // （`PlayObject.Attack.cs:225`）；攻击派发前按当前装备重算并灌入。
         set_actor_weapon_strong(world, sessions, catalog, actor_id);
+        // 卡 `openmir2-moxie-hongmo-sets-20261221`：虹魔 `SuckupEnemyHealthRate`（136/137/138）。
+        set_actor_suckup_rate(world, sessions, catalog, actor_id);
         set_actor_poison_state(world, sessions, catalog, tid);
         // **攻击批 B（段 1 / 段 3+4）**：技能训练快照（冷启动注入：世界在两次同步之间是权威副本，
         // 训练会就地改它 ⇒ 宿主不得用旧快照覆盖）+ 本击战斗态（三个标志 + 两个被动，取**命令时刻**
@@ -27759,6 +27761,27 @@ fn set_actor_weapon_strong(
     world.set_attack_weapon_strong(
         actor_id,
         game_svr::ability::weapon_strong_of(&sg.use_items, catalog),
+    );
+}
+
+/// 灌 `PlayObject.SuckupEnemyHealthRate`（虹魔 Shape 136/137/138；见
+/// [`mir2_world_bevy::World::set_attack_suckup_rate`]）。按当前装备用
+/// [`game_svr::ability::suckup_enemy_health_rate_of`] 求值；无虹魔 ⇒ 0 删表项。
+fn set_actor_suckup_rate(
+    world: &mut mir2_world_bevy::World,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    actor_id: i32,
+) {
+    let Some(name) = world.entities.get(actor_id).map(|e| e.name.clone()) else {
+        return;
+    };
+    let Some(sg) = sessions.get(&name) else {
+        return;
+    };
+    world.set_attack_suckup_rate(
+        actor_id,
+        game_svr::ability::suckup_enemy_health_rate_of(&sg.use_items, catalog),
     );
 }
 
@@ -152760,6 +152783,31 @@ mod weapon_strong_wiring_tests {
         assert_eq!(hits, 1, "生产调用必须恰一条（0 = 被删/改坏；>1 = 重复）");
         let hit = src
             .find("set_actor_weapon_strong(world, sessions, catalog, actor_id);")
+            .expect("调用行");
+        let atk = src
+            .find("world.attack_cmd(actor_id, tid);")
+            .expect("攻击派发行");
+        assert!(
+            hit < atk,
+            "必须在 world.attack_cmd 之前灌入（hit={hit} atk={atk}）"
+        );
+    }
+}
+
+/// **接线牙（卡 `openmir2-moxie-hongmo-sets-20261221`）**：`handle_hit_cmd` 必须在攻击派发前恰一次灌
+/// `SuckupEnemyHealthRate`（虹魔 136/137/138）。
+#[cfg(test)]
+mod suckup_wiring_tests {
+    #[test]
+    fn suckup_rate_is_injected_before_attack_dispatch() {
+        let src = include_str!("lib.rs");
+        let hits = src
+            .lines()
+            .filter(|l| l.trim() == "set_actor_suckup_rate(world, sessions, catalog, actor_id);")
+            .count();
+        assert_eq!(hits, 1, "生产调用必须恰一条（0 = 被删/改坏；>1 = 重复）");
+        let hit = src
+            .find("set_actor_suckup_rate(world, sessions, catalog, actor_id);")
             .expect("调用行");
         let atk = src
             .find("world.attack_cmd(actor_id, tid);")
