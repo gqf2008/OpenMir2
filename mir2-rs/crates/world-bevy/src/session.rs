@@ -707,6 +707,75 @@ impl World {
         self.leave_world_inner(chr_name, true)
     }
 
+    /// **卡 `openmir2-player-makeghost-missing-paths-20261220`**：玩家死亡超时
+    /// `PlayObject.MakeGhost()` 的**世界侧半**（`BaseObject.MakeGhost`/`DisappearA`）。
+    ///
+    /// 仅对 `race==PLAY && death && !ghost` 的 `InWorld` 玩家生效（幂等；不满足返回 `false`）：
+    /// - 采集离场格扫 observers 并推入 `sessions.departs`（`SM_DISAPPEAR` 交宿主排水；
+    ///   与 `leave_world_inner` 的 `soft` 支同序，必须在置 ghost/摘格前采样）；
+    /// - `remove_from_map`（oracle `Envir.DeleteFromMap`）；
+    /// - `ghost=true`（若 `can_re_alive` 则 `invisible=true`；玩家恒走 `ghost=true`）、
+    ///   `ghost_tick=clock_ms`；
+    /// - 清 `add_to_mapped/visible_actors/is_visible_active`；world session `stage=Left`
+    ///   但**保留 `actor_id`**（宿主随后做关系通知/存档/清理并 `disconnect`）。
+    ///
+    /// 不负责：配偶/师徒通知（`notify_relations_on_leave`）、`DealCancelA`/存档/CloseUser
+    /// 等会话/DB/网关清理（宿主 `drain_player_death_ghosts`）。不增加 `soft_close_count`
+    /// （死亡超时不是 `CM_SOFTCLOSE`）。
+    pub fn make_ghost_player(&mut self, chr_name: &str) -> bool {
+        let Some(sess) = self.sessions.get(chr_name) else {
+            return false;
+        };
+        if sess.stage != WorldStage::InWorld {
+            return false;
+        }
+        let Some(actor_id) = sess.actor_id else {
+            return false;
+        };
+        let map_id = sess.map_id;
+        let Some(live) = self.entities.get(actor_id) else {
+            return false;
+        };
+        if live.race != ACTOR_RACE_PLAY || !live.death || live.ghost {
+            return false;
+        }
+        let (actor_x, actor_y) = (live.x, live.y);
+        let self_only = live.ob_mode || live.fixed_hide_mode;
+        if !self_only {
+            let observers = send_ref_msg_targets_at(
+                self,
+                actor_id,
+                map_id,
+                actor_x,
+                actor_y,
+                SEND_REF_MSG_RANGE,
+            );
+            for o in observers {
+                self.sessions.departs.push((o, actor_id));
+            }
+        }
+        self.remove_from_map(actor_id, map_id);
+        let can_re_alive = self.entities.get(actor_id).is_some_and(|e| e.can_re_alive);
+        let now = self.clock_ms;
+        if let Some(e) = self.entities.get_mut(actor_id) {
+            e.life_cycle.ghost_tick = now;
+            if can_re_alive {
+                e.flags.invisible = true;
+            } else {
+                e.life_cycle.ghost = true;
+            }
+        }
+        if let Some(b) = self.entities.map_binding_mut(actor_id) {
+            b.add_to_mapped = false;
+            b.visible_actors.clear();
+            b.is_visible_active = false;
+        }
+        let sess = self.sessions.get_mut(chr_name).expect("上面已确认存在");
+        sess.stage = WorldStage::Left;
+        debug_assert_eq!(sess.actor_id, Some(actor_id));
+        true
+    }
+
     /// **orphan 接线第二批**：取走本轮的「离世广播」事件（`(观察者, 离开者)`，保序，取走即清）。
     ///
     /// 供宿主把 `SM_DISAPPEAR(30)` 按 `[GateIdx, Socket]` 路由回**观察者自己**
@@ -1017,5 +1086,99 @@ mod tests {
         let mut want = expected;
         want.sort_unstable();
         assert_eq!(got, want, "depart 收件集合 == 离开时刻格扫结果");
+    }
+
+    fn dead_player_at(world: &mut World, name: &str, x: i32, y: i32, death_tick: i64) -> i32 {
+        let id = enter(world, name, 0, x, y);
+        if let Some(e) = world.entities.get_mut(id) {
+            e.life_cycle.death = true;
+            e.life_cycle.death_tick = death_tick;
+            e.vitals.hp = 0;
+        }
+        id
+    }
+
+    /// W1：玩家死亡超时 strict `>` + 配置值（部署 90000 / 缺省 180000）。
+    #[test]
+    fn player_death_ghost_due_strict_gt_and_config() {
+        let mut w = World::with_maps(vec![(64, 64)]);
+        w.set_corpse_config(90_000, 5000, 300);
+        let dead = dead_player_at(&mut w, "dead", 10, 10, 1_000);
+        w.clock_ms = 1_000 + 90_000;
+        assert!(
+            !w.player_death_make_ghost_due(dead),
+            "恰等 90000：strict > 不得 due"
+        );
+        w.clock_ms = 1_000 + 90_001;
+        assert!(w.player_death_make_ghost_due(dead), "90001 必须 due");
+        w.set_corpse_config(180_000, 5000, 300);
+        w.clock_ms = 1_000 + 90_001;
+        assert!(
+            !w.player_death_make_ghost_due(dead),
+            "配置 180000 时 90001 不得 due"
+        );
+        w.clock_ms = 1_000 + 180_001;
+        assert!(w.player_death_make_ghost_due(dead));
+    }
+
+    /// W2：`make_ghost_player` 置 ghost/ghost_tick、摘格、记录 depart、session Left（保留 actor_id）、
+    /// 幂等且不误伤活人/非世界会话；随后 disconnect 移除实体。
+    #[test]
+    fn make_ghost_player_flags_grid_depart_and_is_idempotent() {
+        let mut w = World::with_maps(vec![(64, 64)]);
+        let obs = enter(&mut w, "obs", 0, 12, 10);
+        let dead = dead_player_at(&mut w, "dead", 10, 10, 1_000);
+        w.clock_ms = 1_500;
+        assert!(!w.make_ghost_player("obs"), "活人不得被死亡 ghost 路径处理");
+        assert!(w.make_ghost_player("dead"));
+        let e = w.entities.get(dead).unwrap();
+        assert!(e.ghost, "玩家 CanReAlive=false ⇒ Ghost=true");
+        assert!(!e.invisible, "玩家不置 Invisible");
+        assert_eq!(e.ghost_tick, 1_500, "GhostTick = 当前世界钟");
+        assert!(
+            w.moving_object_at(0, 10, 10, true).is_none(),
+            "DisappearA 必须从格表摘除"
+        );
+        let sess = w.session("dead").unwrap();
+        assert_eq!(sess.stage, WorldStage::Left);
+        assert_eq!(sess.actor_id, Some(dead), "Left 保留 actor_id 供宿主清理");
+        assert_eq!(
+            departs_sorted(&mut w),
+            vec![(obs, dead)],
+            "离场格扫记录 observer→dead（单帧 depart，D-A/T-353）"
+        );
+        assert!(!w.make_ghost_player("dead"), "已 ghost ⇒ 幂等 false");
+        assert!(!w.make_ghost_player("missing"));
+        w.disconnect("dead").expect("Left 上 disconnect 移除实体");
+        assert!(w.entities.get(dead).is_none());
+        assert_eq!(w.session("dead").unwrap().actor_id, None);
+    }
+
+    /// W4：非玩家/活人/已复活的死亡位不 due；`make_ghost_player` 仅玩家死亡超时可用。
+    #[test]
+    fn player_death_due_ignores_monsters_alive_and_revived() {
+        let mut w = World::with_maps(vec![(64, 64)]);
+        w.set_corpse_config(90_000, 5000, 300);
+        let dead = dead_player_at(&mut w, "dead", 10, 10, 1_000);
+        let live = enter(&mut w, "live", 0, 20, 20);
+        let mon = w.add_entity({
+            let mut e = EntitySpawn::new(0, "mon", 15, 15);
+            e.race = 80;
+            e.death = true;
+            e.death_tick = 1_000;
+            e
+        });
+        w.clock_ms = 1_000 + 90_001;
+        assert!(w.player_death_make_ghost_due(dead));
+        assert!(
+            !w.player_death_make_ghost_due(mon),
+            "怪物不归玩家死亡超时门（走 monai monster_ai_tick）"
+        );
+        assert!(!w.player_death_make_ghost_due(live), "活人不得 due");
+        w.entities.get_mut(dead).unwrap().life_cycle.death = false;
+        assert!(
+            !w.player_death_make_ghost_due(dead),
+            "复活清 Death 后不 due"
+        );
     }
 }
