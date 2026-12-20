@@ -381,3 +381,4 @@
 | T-348 | openmir2-wild-branch-registry#chr-color | 2026-12-20T01:41:48Z | 已落地 |
 | T-349 | openmir2-wild-branch-registry#master-list | 2026-12-20T01:41:50Z | 已落地 |
 | T-350 | openmir2-masterlist-lifecycle-b2-20261220 | 2026-12-20T08:28:03Z | 在用 |
+| T-352 | openmir2-masterlist-leave-helper-20261220 | 2026-12-20T09:09:16Z | 在用 |
