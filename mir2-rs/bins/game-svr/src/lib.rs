@@ -25662,11 +25662,13 @@ fn handle_spell_cmd_with_magic(
                                 .zip(world.entities.get(tid))
                                 .is_some_and(|(c, t)| {
                                     let guild = world.guild_relation(actor_id, tid);
-                                    mir2_world_bevy::combat::is_proper_target_grouped_guild(
+                                    let master = world.master_relation(actor_id, tid);
+                                    mir2_world_bevy::combat::is_proper_target_grouped_guild_master(
                                         &c,
                                         &t,
                                         &world.attacker_group_members(&c),
                                         guild,
+                                        master,
                                     )
                                 })
                         });
@@ -25847,11 +25849,13 @@ fn handle_spell_cmd_with_magic(
                                 .zip(world.entities.get(tid))
                                 .is_some_and(|(c, t)| {
                                     let guild = world.guild_relation(actor_id, tid);
-                                    mir2_world_bevy::combat::is_proper_target_grouped_guild(
+                                    let master = world.master_relation(actor_id, tid);
+                                    mir2_world_bevy::combat::is_proper_target_grouped_guild_master(
                                         &c,
                                         &t,
                                         &caster_group_members,
                                         guild,
+                                        master,
                                     )
                                 })
                         });
@@ -26518,8 +26522,9 @@ fn handle_spell_cmd_with_magic(
                             .is_some_and(|(c, t)| {
                                 let in_group = world.attacker_group_members(&c).contains(&t.id);
                                 let guild = world.guild_relation(actor_id, target_id);
-                                mir2_world_bevy::combat::is_proper_friend_guild(
-                                    &c, &t, in_group, guild,
+                                let master = world.master_relation(actor_id, target_id);
+                                mir2_world_bevy::combat::is_proper_friend_guild_master(
+                                    &c, &t, in_group, guild, master,
                                 )
                             });
                         // `:620 CheckAmulet(1,1)` → `:622 UseAmulet`：642/202 入缓冲/直发。
