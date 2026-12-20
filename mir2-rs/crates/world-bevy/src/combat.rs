@@ -635,10 +635,9 @@ pub fn paralysis_from_ring_shapes(shapes: impl IntoIterator<Item = Option<u8>>) 
 
 /// `PlayObject.IsProperIsFriend`（`PlayObject.cs:4202-4296`）——玩家对玩家的「友军」判定。
 ///
-/// 逐 `AttatckMode`（`Entity::attack_mode`）分派；`HAM_GUILD`（5）由
-/// [`is_proper_is_friend_guild`] 接 `GuildRelation`（`small-parity-1` 已实现本会/战盟友军面）；
-/// `HAM_MASTER`（3）的 `MasterList`（师徒）仍未建模，只保留 `self == cret`
-/// （登记，与 [`is_attack_target_player_grouped`] 的师徒登记同源）。
+/// 逐 `AttatckMode` 分派；`HAM_GUILD`（5）由 [`is_proper_is_friend_guild`] 接 `GuildRelation`
+/// （`small-parity-1` 已实现本会/战盟友军面）；`HAM_MASTER`（3）的 `MasterList` 仍未建模，
+/// 只保留 `self == cret`（登记，与 [`is_attack_target_player_grouped`] 同源）。
 /// `is_group_member` 由调用方按 oracle `IsGroupMember` 解析（`GroupOwner != 0` 且成员表含 `cret`）。
 ///
 /// **登记 F2（订正版，独立复验 2026-10-17，`openmir2-buff-producer-wiring`，未实现；现状更新见
@@ -664,15 +663,9 @@ pub fn paralysis_from_ring_shapes(shapes: impl IntoIterator<Item = Option<u8>>) 
 ///      ——`PlayObject.cs:4259-4278`。
 ///    ⇒ 本仓这两支**比 oracle 窄** ⇒ 在该模式下 14/15（`MagMakeDefenceArea` 的友军门）会
 ///    **漏加**友军 buff（**漏加点**，不是多加点）。
-///    **现状更新（`openmir2-guild-friend-gates`）**：`HAM_GUILD` 已由 `small-parity-1` 在
-///    `is_proper_is_friend_guild`/`is_proper_target_grouped_guild` 及 `World::mag_make_defence_area`
-///    等调用点实现（`GuildRelation`）；剩余未接行会关系的调用点与 `HAM_MASTER` `MasterList`
-///    由 `openmir2-guild-friend-gates` 跟踪，不能再按「HAM_GUILD 未建模」理解本注释。
-///
-/// ③ **可达性 = 生产可达，不是理论面**：模式 3/5 经 `@AttackMode`（`ChangeAttackModeCommand`，
-///    连加两次可达 3/5）或登录载入 DB `attatck_mode` 进入（`bins/game-svr/src/lib.rs`
-///    `attack_mode: d.attatck_mode`；`gmcmd.rs` `change_attack_mode`）。
-///    ⇒ 该缺口是**真实可触发的收窄**，登记为**未实现**（保守方向登记 = 收窄 = 漏加点）。
+///    **现状更新（`openmir2-guild-friend-gates`）**：`HAM_GUILD` 已由 `small-parity-1` 实现
+///    （`is_proper_is_friend_guild`/`is_proper_target_grouped_guild` + `MagMakeDefenceArea`）；剩余行会
+///    调用点与 `HAM_MASTER` `MasterList` 归该卡（`openmir2-guild-friend-gates`）；模式 3/5 经 `@AttackMode`/DB 载入。
 #[must_use]
 pub fn is_proper_is_friend(
     caster: &impl PvpView,
