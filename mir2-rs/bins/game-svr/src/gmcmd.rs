@@ -906,7 +906,7 @@ pub enum Imp {
     /// `TakeOnHorseCommand`（现网 `@OnHorse`）：已骑马静默；`HorseType=0` 且背包有马牌
     /// （**T-277**）⇒ `HorseType := 马牌 Shape` 并上马；无马牌 ⇒ 红字「骑马必须先戴上马牌!!!」
     /// 逐字节保留（oracle 唯一可达支）；上马 ⇒ `OnHorse=true` + 外观帧 + `@OnHorse` NPC 脚本
-    /// 跳线（宿主接缝，只登记不实现脚本面）。
+    /// 跳线（装 `pending_goto_label`，宿主 `apply_pending_gm_goto_label` 执行 QFunction `@OnHorse`）。
     TakeOnHorse,
     /// `DisableFilterCommand`（现网 `@DisableFilter`）：翻转**全局** `SystemShare.FilterWord`
     /// （部署启动 true，`GameApp.cs:70`）+ 绿字「已启用文字过滤。」/「已禁止文字过滤。」。
@@ -1011,11 +1011,12 @@ pub enum Imp {
     /// `ReconnectionCommand`（现网 `@Reconnection`）：内层 `Permission<10` 死支照抄；`?` 蓝字；
     /// 缺参红帮助；足参装 `pending_reconnect`（宿主同事件内经 `sm_reconnect` 出 `SM_RECONNECT`）。
     Reconnection,
-    /// `MemberFunctionExCommand`（现网 `@MemberFuncEx`）：`FunctionNPC.GotoLable(@Member)`
-    /// 宿主接缝（函数式脚本面归脚本卡）⇒ log_note 零帧。
+    /// `MemberFunctionExCommand`（现网 `@MemberFuncEx`）：`FunctionNPC.GotoLable(@Member)` ⇒
+    /// 装 `pending_goto_label`，宿主 `apply_pending_gm_goto_label` 执行 QFunction；本部署
+    /// QFunction-0.txt 无 `[@Member]`，故 oracle/Rust 均零帧（函数式脚本面已接线，非宿主接缝缺口）。
     MemberFuncEx,
-    /// `MemberFunctionCommand`（现网 `@是我`）：`ScriptGotoCount=0` + `ManageNPC.GotoLable(@Member)`
-    /// 宿主接缝 ⇒ log_note 零帧。
+    /// `MemberFunctionCommand`（现网 `@是我`）：`ScriptGotoCount=0` + `ManageNPC.GotoLable(@Member)` ⇒
+    /// 装 `pending_goto_label`，宿主 `apply_pending_gm_goto_label` 执行 QManage `@Member`（部署有该 label）。
     MemberFunction,
 
     // ---- 族 X2 · 批 B（重 R 6 条：真副作用写面）----
@@ -2671,8 +2672,8 @@ fn take_off_horse(sess: &mut GmSession) -> GmResult {
 /// `if (OnHorse) return;`（已骑马静默）⇒ `HorseType == 0` 红字（现网唯一可达支：
 /// oracle `HorseType` 全仓无赋值点，见 `feature.rs` §4）⇒ 上马支 `OnHorse = true;
 /// FeatureChanged(); if (OnHorse) SystemShare.FunctionNPC.GotoLable(PlayerActor, "@OnHorse", false)`。
-/// 跳线是**宿主接缝**（部署 `FunctionNPC` 在场 ⇒ oracle 无 NRE；脚本面归脚本卡，本卡 forbidden
-/// 只登记）。
+/// 跳线装 `pending_goto_label`，由宿主 `apply_pending_gm_goto_label` 执行
+/// `FunctionNPC.GotoLable("@OnHorse")`（部署 QFunction-0.txt 无 `[@OnHorse]` 时零帧）。
 fn take_on_horse(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if sess.on_horse {
         return GmResult::empty();

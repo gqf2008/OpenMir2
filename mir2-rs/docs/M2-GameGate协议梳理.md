@@ -134,8 +134,7 @@
    要做的实验——取 `mir2-rs/tests/golden/c-line-baseline-c3-*.frames.ndjson` 里的客户端帧，
    过一遍 C# 的 `EncryptUtil.DecodeSpan` → `EncryptUtil.Encode`，比对字节。
    另外还要取：客户端**首帧**是什么（连上 7200 后先发哪个 `CM_*`）、网关对哪些 `CM_*` 会**改/拦**（不是全透传）。
-3. `GM_OPEN` 里 `socketId` 的语义（`SessionInfo.SckHandle`=OS socket 句柄？）与 GameSvr 侧怎么用；
-   取证位置：`src/M2Server/**` 里收 `GM_OPEN` 的一侧。
+3. ~~`GM_OPEN` 里 `socketId` 的语义与 GameSvr 侧怎么用~~ **已定案**（`openmir2-gate-socket-field-capture`，2026-12-20；`docs/M2-S3路由修复-20261011.md` / `52d99f0ff`）：`GM_OPEN.Socket` 是发起该连接的客户端 OS socket handle 的 i32 表示（`src/GameGate/Services/ServerService.cs:141` `e.Socket.Handle.ToInt32()`），在网关↔GameSvr 协议里作为每网关进程内、每连接生命周期内的不透明匹配键；GameSvr `GM_DATA` 先按 `SessionIndex-1` + `Socket` 相等匹配、失败再线性按 `Socket` 扫，`GM_CLOSE` 按 `Socket` 关闭（`src/M2Server/Net/ChannelMessageHandler.cs:154-225,383-405`）；下行路由键仍是随机 `SessionId`（`src/GameGate/Services/ClientThread.cs:310-330`），`Socket` 在 oracle 为回显/同源字段（`src/M2Server/Player/PlayObject.Socket.cs:62-80`）。Windows Rust 实现与 oracle 等价；非 Windows `raw_socket_i32` 暂返回 0 及槽满 donor 分支差异另见 `E:/OPC/docs/gate-socket-field-capture-20261220.md` §5。
 4. `Count=3` 时客户端如何被分配到某个 `ClientThread`（`ServerMgr.GetClientThread` 的策略），
    以及 `GateInfo.ServiceId` 与 7200/7201/7202 的对应关系。
 5. `appsettings.json` 与 `config.conf` 的双份配置口径：Rust 侧以哪一份为准（现网部署用的是哪份）。
@@ -158,6 +157,8 @@
 | **客户端 face 的载荷是经典 `#1…!` EDCode 帧**，不是裸 body | `ClientSession.cs:166`：`destinationSpan[2..^1] //跳过#1....! 只保留消息内容`，随后 `:168 EncryptUtil.DecodeSpan` |
 | 解码后长度 **< 12** 或原包长 **< `GateShare.CommandFixedLength`** ⇒ **直接关会话**（"异常消息封包，关闭会话..."） | `ClientSession.cs:155-175`（本次实验里我发的 4 字节假 body 正是这样被关的——**负结果来自夹具不合法，不是网关语义**；这条本身是可钉的行为） |
 | 1 字节包 = 心跳，忽略 | `ClientSession.cs:157-160` |
+
+> 2026-12-20 定案：上述 `GM_OPEN.Socket`/`GM_CLOSE.Socket` 均为客户端 OS socket handle 的 i32 表示（每连接不透明匹配键）；语义与源行见 §7.3 第 3 项及 `E:/OPC/docs/gate-socket-field-capture-20261220.md`。
 
 **对实现的影响（切片 1 改口径）**
 
