@@ -1572,11 +1572,6 @@ pub fn attack_resolve_phase_guild_master(
     )
 }
 
-/// C2 第③相：`PlayObject.AttackSuccess`（`PlayObject.Attack.cs:215-225`）的攻击后置——
-/// 毒门 `Random(AntiPoison + AttackPosionRate)` **先于** `Random(5)` 武器磨损；只对玩家攻方。
-///
-/// **接线约定（评审 A1）**：`attack_once_impl` 直连三相时，本相仍在其后执行——次级攻击插在
-/// 第①相与第②相之间，但**不得**跳过本相（否则丢掉毒门与 `Random(5)` 两次取数）。
 /// `PlayObject.AttackSuccess` 的虹魔吸血结果（`PlayObject.Attack.cs:230-239`）。
 ///
 /// **oracle 怪癖（照抄，不修）**：`DamageHealth((ushort)-n20)` 在 C# 中是
@@ -1660,8 +1655,13 @@ pub fn attack_success_phase_with_suckup(
     (poisoned, weapon_wear, suckup)
 }
 
-/// C2 第③相：`PlayObject.AttackSuccess`（`PlayObject.Attack.cs:215-225`）的攻击后置（旧签名；
-/// 不含虹魔吸血状态）。生产路径用 [`attack_success_phase_with_suckup`]。
+/// C2 第③相：`PlayObject.AttackSuccess`（`PlayObject.Attack.cs:215-225`）的攻击后置——
+/// 毒门 `Random(AntiPoison + AttackPosionRate)` **先于** `Random(5)` 武器磨损；只对玩家攻方。
+///
+/// **接线约定（评审 A1）**：`attack_once_impl` 直连三相时，本相仍在其后执行——次级攻击插在
+/// 第①相与第②相之间，但**不得**跳过本相（否则丢掉毒门与 `Random(5)` 两次取数）。
+///
+/// 以下为旧签名封装（不含虹魔吸血状态）；生产路径用 [`attack_success_phase_with_suckup`]。
 #[must_use]
 pub fn attack_success_phase(
     rng: &mut impl RandomSource,
