@@ -854,8 +854,10 @@ pub enum Imp {
     /// `FormatException` 被 `PlayObject.Chat.cs:402-406` 吞掉 ⇒ 零帧。
     ShutupRelease,
 
-    /// 未接的 80 条（185 − G1 5 条 − 批次 2/3 30 条 − 批次 3 18 条 − 批次 4 44 条 − 批次 5 8 条）：
-    /// 现网全被权限门挡住，命令体留 G4-G6。
+    /// 2026-10-30 盘点时的 74 条余量（G1/批次 2–5 之外）后续已由九族卡续接；现行表 185 条中
+    /// 176 条已接线，余 9 条（`ClearItemMap`/`EndContest`/`ServerInfo`/`SetMapMode`/`showopen`/
+    /// `showunit`/`Total`/`who`/`查看周围`）为 oracle 过权限门后恒零帧的已对齐项，仍落
+    /// `Imp::Unimplemented` 通用零帧臂（见 `docs/gm-implementation-report-20261031.md` §1 与表测试 176/9）。
     // ---- 批次 5A · 行会/城堡族 A 片（6，卡 `openmir2-gm-batch-5a-guild-impl`；
     //      Leader 裁定 `9e7d2227`）----
     //
