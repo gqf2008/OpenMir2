@@ -29,6 +29,12 @@
 5. SelGate (角色网关,新建角色、删除、恢复等操作并转发到DBSvr处理). 
 6. LoginGate (登陆网关,客户端登陆操作 账号注册、找回密码等并转发到LoginSvr处理). 
 
+## Rust 重写（双栈说明）
+本仓库同时包含 Rust 重写版（位于 `mir2-rs/`），`src/` 下的 C# 源码作为参照/oracle 栈保留。
+- Rust 工作区布局与本地构建/测试命令：`mir2-rs/README.md`
+- Rust 六角色栈部署、起停与运维：`docs/GM运营手册-20261130.md`
+- 完整合并门禁清单（fmt/clippy/tests/docs anchor/工具门）：`docs/merge-gate-checklist.md`
+
 ## 游戏截图
 ![](./Images/1632561445962.jpg)
 ![](./Images/1632561467819.jpg)
