@@ -7497,6 +7497,16 @@ fn handle_say_event(env: SayEnv<'_>, chr_name: &str, socket: i32, tail: Option<&
         env.enter_cfg.shop.send_ref_msg_range,
         chr_name,
     );
+    // B2：@MasterName 目标侧写（目标会话 + 世界表 + RefShowName）；与上批同事件、在 GM 回字之前。
+    let _ = apply_pending_master_name_write(
+        env.ground_sessions,
+        env.world,
+        env.displays,
+        env.online,
+        env.gates,
+        env.enter_cfg,
+        chr_name,
+    );
     // **族 M（卡 `openmir2-gm-family-m-spawn-make`）**：刷怪/造物落地
     // （同事件内；`@怪`/`@ReCallMobEx`/`@MobPlace` 的 `RegenMonsterByName`
     // 与世界同一条 RNG 流、`@GiveMine` 的 `Random(18)+3`、`@s` 的
@@ -37721,6 +37731,68 @@ fn classify_local_event(
     }
 }
 
+/// `@MasterName`（`ChangeMasterNameCommand.cs:14-57`）的宿主落地（B2）：一次消费说话者
+/// `GmSession.pending_master_name`；把目标会话/世界在线表写为命令体决定的值（**不碰
+/// `MasterList/MasterHuman`**，照 oracle）；随后 `RefShowName()`（重算展示表 + 同屏 `SM_USERNAME(42)`）。
+/// 目标在命令体执行后已离线/无会话 ⇒ 记录 WRN 并丢弃（一次性已 take）。
+#[allow(clippy::too_many_arguments)]
+fn apply_pending_master_name_write(
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    enter_cfg: &EnterConfig,
+    chr_name: &str,
+) -> bool {
+    let Some(req) = sessions
+        .get_mut(chr_name)
+        .and_then(|sg| sg.gm.pending_master_name.take())
+    else {
+        return false;
+    };
+    let Some(tid) = world
+        .entities
+        .iter_ref()
+        .find(|e| {
+            e.race == mir2_world_bevy::ACTOR_RACE_PLAY
+                && !e.ghost
+                && e.name.eq_ignore_ascii_case(&req.target)
+        })
+        .map(|e| e.id)
+    else {
+        glog!(
+            "WRN",
+            "GM @MasterName 落地：目标 {} 不在线/不在世界 ⇒ 丢弃写",
+            req.target
+        );
+        return false;
+    };
+    let Some(tname) = world.entities.get(tid).map(|e| e.name.clone()) else {
+        return false;
+    };
+    {
+        let Some(tsg) = sessions.get_mut(&tname) else {
+            glog!("WRN", "GM @MasterName 落地：目标 {tname} 无会话态 ⇒ 丢弃写");
+            return false;
+        };
+        tsg.gm.master_name = req.master_name.clone();
+        tsg.gm.is_master = req.is_master;
+    }
+    world.master_set_name_is_master(tid, &req.master_name, req.is_master);
+    let _ = refresh_show_name_target(
+        &tname,
+        world,
+        displays,
+        online,
+        gates,
+        sessions,
+        enter_cfg,
+        "GM MasterName RefShowName",
+    );
+    true
+}
+
 /// **族 X2 批 B（重 R 6 条）的目标侧副作用收口**（卡 `openmir2-gm-family-x2-target-control`）：
 /// 命令体只装 `pending_*`（纯函数），本函数在**同一事件内**落地：
 ///
@@ -39520,6 +39592,16 @@ fn drain_script_gm_pendings(
         gates,
         colors,
         enter_cfg.shop.send_ref_msg_range,
+        chr_name,
+    );
+    // B2：@MasterName 目标侧写（脚本 GMEXECUTE 同源落地）。
+    let _ = apply_pending_master_name_write(
+        ground_sessions,
+        world,
+        displays,
+        online,
+        gates,
+        enter_cfg,
         chr_name,
     );
     // ⑧ 族 M 刷怪/造物（与世界同一条 RNG 流）。
@@ -178223,6 +178305,133 @@ mod marry_pose_wiring {
         world3.master_add_student(m3, s3);
         assert_eq!(world3.master_tick_cleanup(30_001), 0);
         assert_eq!(world3.master_state(m3).unwrap().master_list, vec![s3]);
+    }
+
+    /// B2：GM `@MasterName` 宿主落地——目标 `GmSession` + 世界表 `master_name/is_master` 写；
+    /// `MasterList/MasterHuman` 不动；目标 `RefShowName` 重算展示表并广播 `SM_USERNAME(42)`。
+    #[test]
+    fn gm_master_name_write_updates_session_table_and_refreshes_show_name() {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let speaker = add_player(&mut world, 701, "speaker", 10, 10, 2);
+        let target = add_player(&mut world, 702, "target", 10, 10, 2);
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MASTERNAME=%s的师傅\nNOMASTERNAME=%s的徒弟\n",
+        ));
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("speaker", 901, speaker));
+        online_set(&mut online, online_entry("target", 902, target));
+        let (gates, mut rx) = gate0();
+        let mut sessions = std::collections::HashMap::new();
+        let mut sp = crate::tests::test_session_ground(speaker);
+        sp.gm.permission = 10;
+        sessions.insert("speaker".to_string(), sp);
+        let mut tsg = crate::tests::test_session_ground(target);
+        tsg.gm.master_name = "old".to_string();
+        tsg.gm.is_master = false;
+        sessions.insert("target".to_string(), tsg);
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            speaker,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, b"SP".to_vec()),
+        );
+        displays.set(
+            target,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, b"OLD".to_vec()),
+        );
+        // 预置目标表项 + 非空 MasterList（GM 写不得触碰）。
+        world.master_upsert_login(target, false, "old");
+        world.master_add_student(target, 999);
+        let gm_cfg = gmcmd::GmConfig::default();
+        let guilds = mir2_world_bevy::GuildManager::new();
+        {
+            let view = gmcmd::GmWorld {
+                world: Some(&world),
+                speaker: "speaker",
+                speaker_id: speaker,
+                ..gmcmd::GmWorld::new(&guilds)
+            };
+            let r = gmcmd::execute(
+                &mut sessions.get_mut("speaker").unwrap().gm,
+                &gm_cfg,
+                &view,
+                "@MasterName target teacher 1",
+            );
+            assert!(r.found, "@MasterName 命中");
+            let pending = sessions["speaker"].gm.pending_master_name.clone();
+            assert_eq!(
+                pending,
+                Some(gmcmd::GmMasterNameWrite {
+                    target: "target".to_string(),
+                    master_name: "teacher".to_string(),
+                    is_master: true,
+                })
+            );
+        }
+        assert!(apply_pending_master_name_write(
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &cfg,
+            "speaker",
+        ));
+        assert_eq!(sessions["target"].gm.master_name, "teacher");
+        assert!(sessions["target"].gm.is_master);
+        assert!(
+            sessions["speaker"].gm.pending_master_name.is_none(),
+            "一次性取走"
+        );
+        let tst = world.master_state(target).unwrap();
+        assert_eq!(tst.master_name, "teacher");
+        assert!(tst.is_master);
+        assert_eq!(tst.master_list, vec![999], "不碰 MasterList");
+        assert_eq!(tst.master_human, None, "不碰 MasterHuman");
+        assert_ne!(
+            displays.get(target).unwrap().show_name,
+            b"OLD".to_vec(),
+            "RefShowName 重算 show_name"
+        );
+        let mut got_42 = 0usize;
+        while let Ok(SimToGate::SendFrame { body, .. }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            if cm.ident == mir2_protocol::messages::SM_USERNAME {
+                assert_eq!(cm.recog, target, "Recog=被展示者");
+                got_42 += 1;
+            }
+        }
+        assert!(got_42 >= 1, "目标 RefShowName ⇒ SM_USERNAME(42)");
+
+        // `无` ⇒ MasterName 清空 + IsMaster=false（表同步）。
+        {
+            let view = gmcmd::GmWorld {
+                world: Some(&world),
+                speaker: "speaker",
+                speaker_id: speaker,
+                ..gmcmd::GmWorld::new(&guilds)
+            };
+            let _ = gmcmd::execute(
+                &mut sessions.get_mut("speaker").unwrap().gm,
+                &gm_cfg,
+                &view,
+                "@MasterName target 无",
+            );
+        }
+        assert!(apply_pending_master_name_write(
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &cfg,
+            "speaker",
+        ));
+        assert_eq!(sessions["target"].gm.master_name, "");
+        assert!(!sessions["target"].gm.is_master);
+        let tst = world.master_state(target).unwrap();
+        assert_eq!(tst.master_name, "");
+        assert!(!tst.is_master);
+        assert_eq!(tst.master_list, vec![999], "仍不碰 MasterList");
     }
 
     /// `MakeGhost` 配偶段（`PlayObject.cs:3452-3475`）：**`.Replace` 臂**——同一份部署模板
