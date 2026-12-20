@@ -1042,7 +1042,7 @@ pub fn sm_death(ident: u16, actor_id: i32, x: u16, y: u16, dir: u8, char_desc: &
 ///
 /// 发射点：`ClientChangeDir`/`ClientWalkXY`/`ClientRunXY`/`ClientHorseRunXY` 的失败/超速支
 /// （`PlayObject.Message.cs:850/1018/1038/1069/1089/1099/1128/1148/1176/1196/1202…`，
-/// 均为 `SendRefMsg(RM_MOVEFAIL, 0, 0, 0, 0, "")`）。**本层未接线**（登记项，见 rationale）。
+/// 均为 `SendRefMsg(RM_MOVEFAIL, 0, 0, 0, 0, "")`）。**已接线**（生产选路 `sm_movefail_frame` 默认走本函数）。
 #[must_use]
 pub fn sm_movefail(actor_id: i32, x: u16, y: u16, dir: u8, feature: i32, status: i32) -> Vec<u8> {
     let header = command_header(actor_id, messages::SM_MOVEFAIL, x, y, u16::from(dir));

@@ -11,7 +11,7 @@
 //!     │           ├─ GetStdItem(userItem.Index) == null ⇒ 不处理，落 SM_EAT_FAIL
 //!     │           └─ switch (stdItem.StdMode)
 //!     │               case 0/1/2/3 ⇒ if (EatItems(stdItem, userItem)) { Dispose; RemoveAt(i); eatSuccess=true }
-//!     │               case 4      ⇒ ReadBook（技能书）——未实现（T-17）
+//!     │               case 4      ⇒ ReadBook（技能书）——宿主 `readbook::maybe_read_book` 已接（IT-17a）；本接缝失败支落 636
 //!     │               case 31     ⇒ AniCount==0 ? 解包（UnbindList）: UseStdModeFunItem
 //!     │                             ——`AniCount != 0` 已做（看 FunctionNPC 是否存在），解包已实现（曾登记未做，2026-11-19 核对更正为已实现）
 //!     ├─ if (eatSuccess) { WeightChanged(); SendDefMessage(SM_EAT_OK,0,0,0,0) }
@@ -64,14 +64,14 @@
 //!   mir2-rs/tests/parity/m3/fixtures/eat_vectors.json
 //! ```
 //!
-//! # 未做清单（登记在卡 `openmir2-m3-bag-equip-alignment` 的 whitelist）
+//! # 已实现与残余（登记在卡 `openmir2-m3-bag-equip-alignment` 的 whitelist；2026-12-21 状态订正，卡 `openmir2-t17-residual-cleanup-20261221`）
 //!
-//! - **StdMode 3/4**：`ExtraAbil` buff（Shape12，IT-07）/ `ReadBook`（技能书，IT-17）——**未实现**；
-//!   `GetExp`：**Shape12 未实现；Shape13 已实现，IT-08 verified**（见 `3 if tpl.shape == 13` 臂）。
-//!   且 StdMode 3 的 `default` 还要走 `EatUseItems`（传送/祝福油/修复/彩票等大地图副作用）。
-//!   oracle 对这些 StdMode 有**成功**路径；本接缝**已实现** StdMode3 的 **Shape 9/10/13**（修复油/特修油/GetExp，
-//!   见 `3 if tpl.shape==9/10/13` 臂），**其余**（StdMode3 传送/祝福油/彩票/ExtraAbil 等 Shape、StdMode4 `ReadBook`）
-//!   **未实现** ⇒ 同一输入落 `SM_EAT_FAIL`，**这是已证的行为差异**（不是"一致地不吃"）。
+//! - **StdMode 3/4**：`ReadBook`（IT-17a，`readbook::maybe_read_book` 宿主拦截）与
+//!   `ExtraAbil` buff（Shape12，IT-07，`use_item` + 宿主 `shape12_item`）**已实现**；
+//!   `GetExp`（Shape13，IT-08 verified）：**非升级支**在 `use_item`（`exp_delta` + `RM_WINEXP` +
+//!   `AddBodyLuck`），**升级支**在宿主 `handle_eat_cmd`（`leveled`，复用 `get_level_exp`/
+//!   `level_ability_base`/`recalc_session_ability`/`inc_health_spell`/`add_body_luck`；golden
+//!   `it08_levelup_host_parity` 覆盖 53/44/45/52/752 线序与 `WAbil==Abil`）。
 //!   **`EatUseItems` 的 8 个 case/Shape（IT-09…IT-16）逐条落点**（均 oracle `PlayObject.Base.cs`）：
 //!   - IT-09 Shape1 回城卷（`:2162→2163`、`:2233`）——**已实现**（`crate::eat_move` move 组；模块头 `eat_move.rs:1/15-17`；宿主级对拍 `eat_move.rs:547/879`）；
 //!   - IT-10 Shape2 随机传送（`:2238`，受 `boNORANDOMMOVE`）——**已实现**（同上；对拍 `eat_move.rs:889/901/907`）；
@@ -89,16 +89,11 @@
 //!   `ItemList.Count + 6 - 1 <= Grobal2.MaxBagItem`（46）时移除本件并解包 6 件
 //!   （`UnbindList` 按 `StdItem.Shape` 查名；未命中 ⇒ 空串 ⇒ 0 件）。`StdMode=5`（`case` 名单外）
 //!   才是两侧一致地不吃。
-//! - **StdMode 1 只补到 `HungerStatus` + `RefMyStatus` 的发帧**：oracle `RefMyStatus()` 里的
-//!   `RecalcAbilitys()` **整链**（由装备/buff 算 `WAbil`）只用 `ability::recalc_abilitys` 的最小等价物
-//!   顶上（`ctx.recalc`）；它**尚未**覆盖 `PlayObject.RecalcAbilitys` 的套装/`ExtraAbil`/`GetCharStatus`
-//!   等尾段 ⇒ 有装备/buff 的跨档场景仍可能与 oracle 不同。已登记在 whitelist 的 **T-17**。
-//!   接线前必须先把这些分支补齐。
-//!   （注：`boNODRUG` 开关对 0/1/2/3 都在 `EatItems` 首部生效，故本接缝对 1/3 也做该守卫，
-//!   但未禁药时 1/3 仍落 `SM_EAT_FAIL`。）
-//! - **代码内登记指路**：`useitem.rs` 中段的「StdMode 3/4（ExtraAbil/GetExp、书）未实现」注释
-//!   （`eaten = true` 之后那段）**只覆盖 StdMode 3/4**；`EatUseItems` 的 10 个 Shape（Shape12/13 + IT-09…IT-16 的 8 个）见本节
-//!   「`StdMode 3` 的 `default`…」那一组条目（IT-09…IT-16）。
+//! - **StdMode 1 跨档复算残余（登记 T-17）**：`RefMyStatus()` 的 `RecalcAbilitys()` 在
+//!   `use_item` 里只在调用方提供 `ctx.recalc` 时用 `ability::recalc_abilitys` 首调等价物复算
+//!   `WAbil`；未覆盖技能被动（需 `recalc_hit_speed_skills`）/重复调用 `prior`/套装属性等尾段 ⇒
+//!   有装备/buff/技能的跨档场景仍可能与 oracle 不同。宿主已注入 `RecalcInputs`（`lib.rs`）。
+//!   （`boNODRUG` 对 0/1/2/3 都在 `EatItems` 首部生效；StdMode 5 名单外两侧一致不吃。）
 //! - **`GetUpgradeStdItem` 的 Desc 升级差量**：同 `bag.rs`/`ability.rs`，传入的模板视为「有效物品」。
 //! - `ClientUseItems` 的 `sItemName` 形参在 oracle 里**未被使用**（只按 `MakeIndex` 找），已照搬。
 
@@ -337,7 +332,7 @@ pub struct UseItemContext<'a> {
     /// 宿主墙钟（`HUtil32.GetTickCount()`）：Shape12 的 `ExtraAbilTimes[k] = max(旧, now + 时长)`。
     pub now_ms: i32,
     /// `RefMyStatus()` 里 `RecalcAbilitys()` 的观测输入（`PlayObject.cs:2008`）。StdMode 1 跨档才用到；
-    /// `None` 时**不**复算 `WAbil`（只发 `RM_CHARSTATUSCHANGED`/`RM_MYSTATUS`）——见模块「未做清单」T-17。
+    /// `None` 时**不**复算 `WAbil`（只发 `RM_CHARSTATUSCHANGED`/`RM_MYSTATUS`）——见模块「已实现与残余」T-17。
     pub recalc: Option<RecalcInputs<'a>>,
 }
 
@@ -556,7 +551,7 @@ pub fn use_item(
                             // StdMode 31（`PlayObject.Operate.cs:657-672`）：
                             //   - `AniCount != 0` ⇒ `UseStdModeFunItem(stdItem)`（`PlayObject.Base.cs:1072`）:
                             //     `if (SystemShare.FunctionNPC != null) { GotoLable("@StdModeFunc"+AniCount); return true; }`
-                            //     ——`GotoLable` 的脚本派发本身不在本接缝作用域（登记 T-17），但**是否吃掉**
+                            //     ——`GotoLable` 脚本派发在宿主 `run_std_mode_func_script`；本接缝只判**是否吃掉**
                             //     只取决于 `FunctionNPC` 是否存在，这条已 1:1。
                             //   - `AniCount == 0` ⇒ 解包（`:658-666`）：
                             //     `if (ItemList.Count + 6 - 1 <= Grobal2.MaxBagItem)` 才吃（容量门取**移除前**的 Count）；
@@ -594,9 +589,10 @@ pub fn use_item(
                                 eaten = true;
                             }
                             // StdMode 3：oracle `EatItems` 的 case 3（`PlayObject.Base.cs:2099` 的 `Shape`，受 `boNODRUG` 门，已在上方）。
-                            // **IT-08**：`Shape 13 → GetExp(DuraMax)`，本片实现**非升级支**（Exp+= / AddBodyLuck(dwExp*0.002) /
-                            // RM_WINEXP）；**升级支**（`Exp>=MaxExp → GetLevelExp/RecalcLevelAbilitys/SM_LEVELUP/…`）**未实现**，登记 T-17。
-                            // IT-07（Shape12 ExtraAbil×6）与 default → EatUseItems（IT-09/10/11/13 move 组等）亦未实现。
+                            // **IT-08**：`Shape 13 → GetExp(DuraMax)`，本臂只做**非升级支**（Exp+= / AddBodyLuck(dwExp*0.002) /
+                            // RM_WINEXP）；**升级支**（`Exp>=MaxExp → GetLevelExp/RecalcLevelAbilitys/SM_LEVELUP/…`）在宿主
+                            // `handle_eat_cmd` 的 `leveled` 块（golden `it08_levelup_host_parity`）。Shape12（IT-07）在下方臂，
+                            // Move 组（IT-09/10/11/13）在宿主 `eat_move::maybe_eat_move`。
                             3 if tpl.shape == 13 => {
                                 // `GetExp`（`PlayObject.Base.cs:149-166`）非升级支：**不改 `WAbil.Exp`**
                                 //（oracle 后 WAbil 陈旧），经验增量经 `Outcome.exp_delta` 交宿主落基础 `sg.equip.abil.exp`。
@@ -616,7 +612,7 @@ pub fn use_item(
                                 });
                                 eaten = true;
                             }
-                            // StdMode 4（书）与 StdMode 3 其余 Shape 未实现 ⇒ 已证差异，登记 T-17。
+                            // StdMode 4（书）由宿主 `readbook` 拦截；以下为已实现 Shape 臂（9/10/4/11/12），其余 Shape 按 oracle `EatUseItems` 无 case ⇒ 两侧不吃。
                             3 if tpl.shape == 9 => {
                                 // 修复油 `RepairWeapon()`（`PlayObject.cs:1561` 的 `RepairWeapon`；StdMode3 的 `default: EatUseItems(shape)` 的 case 9）。
                                 if let Some(w) = state.extra.weapon.as_mut() {
@@ -1756,7 +1752,8 @@ mod tests {
 
     /// **IT-08 非升级支**（StdMode3/Shape13 `GetExp(DuraMax)`）：吃掉、`WAbil.Exp += DuraMax`、
     /// `AddBodyLuck(DuraMax*0.002)`、`RM_WINEXP(nParam1=DuraMax)`、`RM_WEIGHTCHANGED`、背包 -1。
-    /// **升级支未覆盖**（`Exp>=MaxExp → HasLevelUp 链`，登记 T-17）⇒ 本用例取 `Exp+DuraMax < MaxExp`。
+    /// **升级支由宿主覆盖**（`handle_eat_cmd` 的 `leveled` 块；golden `it08_levelup_host_parity`）；
+    /// 本纯函数用例只取 `Exp+DuraMax < MaxExp` 测非升级支。
     #[test]
     fn it08_stdmode3_shape13_getexp_nonlevelup() {
         let mut catalog = StdItemCatalog::new();
@@ -2428,9 +2425,8 @@ mod tests {
     /// `StdMode=5`（`ClientUseItems` 的 `case 0/1/2/3/4/31` 名单**外**）：两侧一致地不吃
     /// （落 `SM_EAT_FAIL`、无通知、背包不变）。
     ///
-    /// ⚠️ 本用例**只**锤定"switch 外"这一形态；`StdMode 3/4/31` 是**已证差异**
-    /// （oracle 在 StdMode 3 Shape 13 上**无条件**吃掉 + `SM_EAT_OK`，本接缝 `SM_EAT_FAIL`），
-    /// 登记在 whitelist 的 T-17。
+    /// ⚠️ 本用例**只**锤定"switch 外"这一形态；`StdMode 3/4/31` 已实现（见模块头「已实现与残余」），
+    /// 不是差异登记。
     #[test]
     fn unimplemented_stdmode_does_not_eat() {
         let doc = fixture();

@@ -16,7 +16,7 @@
 //!   │    ├─ AntiPoison = 0; AntiMagic = 1
 //!   │    └─ RecalcHitSpeed()                     PlayObject.cs:3647  → HitPoint/SpeedPoint 基线
 //!   ├─ for i in 0..13: UseItems[i]               称重 + ApplyItemParameters + ApplyItemParametersEx
-//!   ├─ （套装/特殊 Shape 的巨型 else-if 块：**本片未做**，见下"未做清单"）
+//!   ├─ （套装/特殊 Shape 的巨型 else-if 块：**本模块未实现**，见下"未做清单"；B13 旧前提已由 2026-12-21 backlog survey 推翻，实现另卡 `card/moxie-hongmo-sets`）
 //!   ├─ WAbil.Weight = RecalcBagWeight()          BaseObject.cs:1356（背包物品重量和）
 //!   └─ 尾部合成：SubAbility 7 项 + WAbil MaxHP/MaxMP/AC/MAC/DC/MC/SC
 //! ```
@@ -68,7 +68,7 @@
 //!   （`ApplyItemParameters(UseItems[i], stdItem)`，`PlayObject.cs:2122`），**不**叠
 //!   `GetUpgradeStdItem` 的 `Desc` 差量 ⇒ 本模块保持模板口径（oracle 原样，不是缺口）。
 //!   A-09 的差量只作用于 `ClientItem` 展示路径（`bag::upgrade_std_item` / `itemwire::encode_client_item`）。
-//! - **套装/特殊 Shape 的巨型 else-if 块**（`PlayObject.cs:2140-2528` 槽位标志、`:2530-2778` 汇总）：**按 B13 有意延后，本卡不改**（`docs/issues/oracle-broken-features-20261205.md` B13「特殊 Shape 与套装物品无获取来源…先不做」；`T-17` 记录 `MoXieSuite`/`MuscleRing` 等套装属性未建模）。已对齐子集保留：影响 HP 尾钳门的魔血项链/戒指/手镯（`ActorConst.cs:114/109/110`）与 Revival/Flame/Recovery 戒指标志。`spiritArr[4]` 为 oracle 越界 bug（无 WAbil 输出），不做。
+//! - **套装/特殊 Shape 的巨型 else-if 块**（`PlayObject.cs:2140-2528` 槽位标志、`:2530-2778` 汇总）：**本模块未实现**；B13 旧前提「特殊 Shape 与套装物品无获取来源」已被 2026-12-21 backlog survey 推翻（SQL `stditems` 609–614 + 部署掉落存在魔血/虹魔），实现另卡 `card/moxie-hongmo-sets`；`T-17` 记录 `MoXieSuite`/`MuscleRing` 等套装属性未建模。已对齐子集保留：影响 HP 尾钳门的魔血项链/戒指/手镯（`ActorConst.cs:114/109/110`）与 Revival/Flame/Recovery 戒指标志。`spiritArr[4]` 为 oracle 越界 bug（无 WAbil 输出），不做。
 //! - **`RecalcLevelAbilitys()` 尾部的 `Abil.HP > Abil.MaxHP ⇒ 钳`**（`PlayObject.cs:5309-5317`）：未单独建模；
 //!   对 `WAbil`/`52`/`752` **无可观测影响**——登录序里 `RecalcAbilitys` 会用 `wOldHP` 把 `WAbil.HP` 复原为
 //!   钳前的值，再由上面第 3 条（`2809-2816`）钳一次，终值相同。
