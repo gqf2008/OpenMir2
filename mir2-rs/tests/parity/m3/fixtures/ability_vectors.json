@@ -1,7 +1,7 @@
 {
   "generator": "mir2-rs/tests/parity/m3/ability-probe",
   "oracle_assembly": "M2Server.dll",
-  "oracle_assembly_sha256": "99a3b35ea7b99910ec0f9effdabe9e34d463cd5483650ebeda50d36afa707aee",
+  "oracle_assembly_sha256": "06fc06250fee8d44ac412f4906ca2a98b640bf899e74eb1357ae78b8733d47c9",
   "oracle_assembly_sha256_note": "\u751F\u6210\u65F6 M2Server.dll \u6784\u5EFA\u4EA7\u7269 hash\uFF08\u968F\u7F16\u8BD1\u5668/SDK/\u73AF\u5883\u53D8\u5316\uFF09\uFF1B\u4EC5\u4F5C\u6EAF\u6E90\uFF0C\u4E0D\u53C2\u4E0E\u5411\u91CF\u6821\u9A8C\u2014\u2014\u6821\u9A8C\u951A\u70B9\u662F oracle_source_sha256",
   "oracle_source_sha256": "9dfe9cbeeb81ff805da4cc8b072f4f58d56df22fc28e077a41617e306e6218c7",
   "oracle_source_sha256_files": [
@@ -70,7 +70,7 @@
     "WAbil.AC/MAC/DC/MC/SC = word \u76F8\u52A0\uFF08\u9AD8\u5B57\u8282 _MIN(255, \u2026)\uFF09\uFF1BWAbil.Weight = RecalcBagWeight()",
     "hp_before/mp_before = \u8C03\u7528\u524D WAbil.HP/MP\uFF08oracle wOldHP/wOldMP\uFF0C\u771F\u673A = \u8BB0\u5F55 HP/MP\uFF09\uFF0C\u662F\u672C\u63A5\u7F1D\u7684**\u8F93\u5165**\uFF1Bcur_hp/cur_mp = \u8C03\u7528\u540E WAbil.HP/MP\uFF08**\u8F93\u51FA**\uFF0C\u53EF\u80FD\u88AB PlayObject.cs:2809-2816 \u94B3\u8FC7\uFF09",
     "WAbil.HP \u5C3E\u94B3\uFF08PlayObject.cs:2809-2816\uFF09\uFF1ARace==Play \u4E14 HP\u003EMaxHP \u4E14 !mhNecklace\u0026\u0026!mhBracelet\u0026\u0026!mhRing \u21D2 HP=MaxHP\uFF1BMP \u540C\u7406\u4F46\u65E0 mh \u95E8",
-    "\u672A\u8986\u76D6\uFF1A\u5957\u88C5 else-if \u5757\u7684\u5C5E\u6027\uFF08B13 \u5DF2\u767B\u8BB0\u6709\u610F\u5EF6\u540E\uFF1B\u9B54\u8840\u4E09\u4EF6\u5957 Shape \u95E8 135/133/134 \u7684 AniCount\u22600 \u672A\u5EFA\u6A21\uFF09/ buff\uFF08\u7EC8\u503C\u88AB\u5C3E\u8986\u76D6\u65E0\u53EF\u89C2\u6D4B\u8F93\u51FA\uFF09/ MagicList \u6280\u80FD\u52A0\u6210\uFF08\u7531 skill_ability \u5355\u6D4B\u8986\u76D6\uFF09\uFF1BApplyItemParametersByJob \u5DF2\u7531 byjob_* \u8986\u76D6",
+    "\u5DF2\u8986\u76D6\u9B54\u8840/\u8679\u9B54 Shape 133-138\uFF08MoXieSuite/SuckupEnemyHealthRate/\u4E09\u4EF6 \u002B50/\u002B2/\u5C3E\u8986\u76D6\u94B3\u4F4D\uFF09\uFF1B\u672A\u8986\u76D6\u5176\u4F59 B13 \u5957\u88C5/\u7279\u6B8A Shape / buff\uFF08\u7EC8\u503C\u88AB\u5C3E\u8986\u76D6\u65E0\u53EF\u89C2\u6D4B\u8F93\u51FA\uFF09/ MagicList \u6280\u80FD\u52A0\u6210\uFF08\u7531 skill_ability \u5355\u6D4B\u8986\u76D6\uFF09\uFF1BApplyItemParametersByJob \u5DF2\u7531 byjob_* \u8986\u76D6",
     "expect_sub_repeat = \u5728\u540C\u4E00\u5BF9\u8C61\u4E0A**\u518D\u8C03\u4E00\u6B21** RecalcAbilitys() \u7684 SubAbility\uFF1AAntiPoison/AntiMagic \u88AB\u91CD\u7F6E\uFF0C\u800C PoisonRecover/HealthRecover/SpellRecover \u4E0E\u9053\u58EB\u7684 HitPoint \u4E0D\u91CD\u7F6E \u21D2 \u7D2F\u52A0\uFF08T-18\uFF1BPlayObject.cs:2890-2895 / BaseObject.Abil.cs:30-31\uFF09"
   ],
   "templates": {
@@ -1002,6 +1002,180 @@
       "tox_avoid": 0,
       "light": 0
     },
+    "1352": {
+      "name": "t",
+      "std_mode": 22,
+      "shape": 133,
+      "weight": 2,
+      "ani_count": 25,
+      "special_pwr": 0,
+      "ac": 0,
+      "mac": 0,
+      "dc": 0,
+      "mc": 0,
+      "sc": 0,
+      "atk_spd": 0,
+      "agility": 0,
+      "accurate": 0,
+      "mg_avoid": 0,
+      "hp_add": 0,
+      "mp_add": 0,
+      "eff_type1": 0,
+      "eff_rate1": 0,
+      "eff_value1": 0,
+      "eff_type2": 0,
+      "eff_rate2": 0,
+      "eff_value2": 0,
+      "slowdown": 0,
+      "tox": 0,
+      "tox_avoid": 0,
+      "light": 0
+    },
+    "1353": {
+      "name": "t",
+      "std_mode": 26,
+      "shape": 134,
+      "weight": 2,
+      "ani_count": 25,
+      "special_pwr": 0,
+      "ac": 0,
+      "mac": 0,
+      "dc": 0,
+      "mc": 0,
+      "sc": 0,
+      "atk_spd": 0,
+      "agility": 0,
+      "accurate": 0,
+      "mg_avoid": 0,
+      "hp_add": 0,
+      "mp_add": 0,
+      "eff_type1": 0,
+      "eff_rate1": 0,
+      "eff_value1": 0,
+      "eff_type2": 0,
+      "eff_rate2": 0,
+      "eff_value2": 0,
+      "slowdown": 0,
+      "tox": 0,
+      "tox_avoid": 0,
+      "light": 0
+    },
+    "1354": {
+      "name": "t",
+      "std_mode": 20,
+      "shape": 135,
+      "weight": 2,
+      "ani_count": 25,
+      "special_pwr": 0,
+      "ac": 0,
+      "mac": 0,
+      "dc": 0,
+      "mc": 0,
+      "sc": 0,
+      "atk_spd": 0,
+      "agility": 0,
+      "accurate": 0,
+      "mg_avoid": 0,
+      "hp_add": 0,
+      "mp_add": 0,
+      "eff_type1": 0,
+      "eff_rate1": 0,
+      "eff_value1": 0,
+      "eff_type2": 0,
+      "eff_rate2": 0,
+      "eff_value2": 0,
+      "slowdown": 0,
+      "tox": 0,
+      "tox_avoid": 0,
+      "light": 0
+    },
+    "1355": {
+      "name": "t",
+      "std_mode": 22,
+      "shape": 136,
+      "weight": 2,
+      "ani_count": 5,
+      "special_pwr": 0,
+      "ac": 0,
+      "mac": 0,
+      "dc": 0,
+      "mc": 0,
+      "sc": 0,
+      "atk_spd": 0,
+      "agility": 0,
+      "accurate": 0,
+      "mg_avoid": 0,
+      "hp_add": 0,
+      "mp_add": 0,
+      "eff_type1": 0,
+      "eff_rate1": 0,
+      "eff_value1": 0,
+      "eff_type2": 0,
+      "eff_rate2": 0,
+      "eff_value2": 0,
+      "slowdown": 0,
+      "tox": 0,
+      "tox_avoid": 0,
+      "light": 0
+    },
+    "1356": {
+      "name": "t",
+      "std_mode": 26,
+      "shape": 137,
+      "weight": 2,
+      "ani_count": 5,
+      "special_pwr": 0,
+      "ac": 0,
+      "mac": 0,
+      "dc": 0,
+      "mc": 0,
+      "sc": 0,
+      "atk_spd": 0,
+      "agility": 0,
+      "accurate": 0,
+      "mg_avoid": 0,
+      "hp_add": 0,
+      "mp_add": 0,
+      "eff_type1": 0,
+      "eff_rate1": 0,
+      "eff_value1": 0,
+      "eff_type2": 0,
+      "eff_rate2": 0,
+      "eff_value2": 0,
+      "slowdown": 0,
+      "tox": 0,
+      "tox_avoid": 0,
+      "light": 0
+    },
+    "1357": {
+      "name": "t",
+      "std_mode": 20,
+      "shape": 138,
+      "weight": 2,
+      "ani_count": 5,
+      "special_pwr": 0,
+      "ac": 0,
+      "mac": 0,
+      "dc": 0,
+      "mc": 0,
+      "sc": 0,
+      "atk_spd": 0,
+      "agility": 0,
+      "accurate": 0,
+      "mg_avoid": 0,
+      "hp_add": 0,
+      "mp_add": 0,
+      "eff_type1": 0,
+      "eff_rate1": 0,
+      "eff_value1": 0,
+      "eff_type2": 0,
+      "eff_rate2": 0,
+      "eff_value2": 0,
+      "slowdown": 0,
+      "tox": 0,
+      "tox_avoid": 0,
+      "light": 0
+    },
     "1301": {
       "name": "t",
       "std_mode": 10,
@@ -1195,7 +1369,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "naked_wizard",
@@ -1286,7 +1462,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "naked_taos",
@@ -1377,7 +1555,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "login_record_warr",
@@ -1468,7 +1648,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "login_record_wizard",
@@ -1559,7 +1741,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "login_record_taos",
@@ -1650,7 +1834,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "clamp_hp_skipped_by_mh_necklace",
@@ -1747,7 +1933,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "clamp_mp_above_max_naked",
@@ -1838,7 +2026,1420 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_single_ring",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1352,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 1,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 1,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 14,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_single_bracelet",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 5,
+          "index": 1353,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 1,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 1,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 14,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_single_necklace",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 3,
+          "index": 1354,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 1,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 1,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 14,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_two_pieces",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1352,
+          "dura": 10
+        },
+        {
+          "slot": 5,
+          "index": 1353,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 1,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 1,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 4,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 14,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_full_set_level50",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 50,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 400,
+        "mp": 200,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1352,
+          "dura": 10
+        },
+        {
+          "slot": 5,
+          "index": 1353,
+          "dura": 10
+        },
+        {
+          "slot": 3,
+          "index": 1354,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 400,
+      "mp_before": 200,
+      "cur_hp": 400,
+      "cur_mp": 61,
+      "expect_wabil": {
+        "level": 50,
+        "reserved1": 0,
+        "ac": 1792,
+        "mac": 0,
+        "dc": 2569,
+        "mc": 0,
+        "sc": 0,
+        "hp": 400,
+        "mp": 61,
+        "max_hp": 989,
+        "max_mp": 186,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 883,
+        "wear_weight": 6,
+        "max_wear_weight": 140,
+        "hand_weight": 0,
+        "max_hand_weight": 204
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 125,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_dura_zero_ignored",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1352,
+          "dura": 0
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_wrong_slot_ignored",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 3,
+          "index": 1352,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "mh_max_mp_zero_wrap",
+      "job": 3,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "hp": 5,
+        "mp": 0,
+        "max_hp": 10,
+        "max_mp": 0,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 0,
+        "weight": 0,
+        "max_weight": 0,
+        "wear_weight": 0,
+        "max_wear_weight": 0,
+        "hand_weight": 0,
+        "max_hand_weight": 0
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1352,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 5,
+      "mp_before": 0,
+      "cur_hp": 5,
+      "cur_mp": 0,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "hp": 5,
+        "mp": 0,
+        "max_hp": 10,
+        "max_mp": 0,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 0,
+        "weight": 0,
+        "max_weight": 0,
+        "wear_weight": 2,
+        "max_wear_weight": 0,
+        "hand_weight": 0,
+        "max_hand_weight": 0
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": -1,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "hongmo_single_ring",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1355,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 5
+    },
+    {
+      "name": "hongmo_single_bracelet",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 5,
+          "index": 1356,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 5
+    },
+    {
+      "name": "hongmo_single_necklace",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 3,
+          "index": 1357,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 5
+    },
+    {
+      "name": "hongmo_full_set",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1355,
+          "dura": 10
+        },
+        {
+          "slot": 5,
+          "index": 1356,
+          "dura": 10
+        },
+        {
+          "slot": 3,
+          "index": 1357,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 6,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 7,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 7,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 15
+    },
+    {
+      "name": "hongmo_dura_zero_ignored",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 7,
+          "index": 1355,
+          "dura": 0
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
+    },
+    {
+      "name": "hongmo_wrong_slot_ignored",
+      "job": 0,
+      "gender": 0,
+      "hair": 1,
+      "abil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 0,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "bonus_abil": {
+        "dc": 0,
+        "mc": 0,
+        "sc": 0,
+        "ac": 0,
+        "mac": 0,
+        "hp": 0,
+        "mp": 0,
+        "hit": 0,
+        "speed": 0,
+        "reserved": 0
+      },
+      "items": [
+        {
+          "slot": 3,
+          "index": 1355,
+          "dura": 10
+        }
+      ],
+      "bag": [],
+      "hp_before": 15,
+      "mp_before": 15,
+      "cur_hp": 15,
+      "cur_mp": 15,
+      "expect_wabil": {
+        "level": 1,
+        "reserved1": 0,
+        "ac": 0,
+        "mac": 0,
+        "dc": 257,
+        "mc": 0,
+        "sc": 0,
+        "hp": 15,
+        "mp": 15,
+        "max_hp": 19,
+        "max_mp": 15,
+        "reserved2": 0,
+        "exp_count": 0,
+        "exp_max_count": 0,
+        "exp": 0,
+        "max_exp": 10,
+        "weight": 0,
+        "max_weight": 50,
+        "wear_weight": 2,
+        "max_wear_weight": 15,
+        "hand_weight": 0,
+        "max_hand_weight": 12
+      },
+      "expect_sub": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_sub_repeat": {
+        "anti_magic": 1,
+        "hit_point": 5,
+        "speed_point": 15,
+        "anti_poison": 0,
+        "poison_recover": 0,
+        "health_recover": 0,
+        "spell_recover": 0
+      },
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "bonus_warr",
@@ -1929,7 +3530,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "weapon_mode5",
@@ -2026,7 +3629,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "dress_mode10",
@@ -2123,7 +3728,9 @@
         "health_recover": 4,
         "spell_recover": 6
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "helmet_mode15",
@@ -2220,7 +3827,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "necklace_mode19",
@@ -2317,7 +3926,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "ring_mode20",
@@ -2414,7 +4025,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "charm_mode21",
@@ -2511,7 +4124,9 @@
         "health_recover": 4,
         "spell_recover": 6
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "bracelet_mode22",
@@ -2608,7 +4223,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "bracelet_mode23",
@@ -2705,7 +4322,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "bujuk_mode24",
@@ -2802,7 +4421,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "mode26",
@@ -2899,7 +4520,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "belt_mode52",
@@ -2996,7 +4619,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "boots_mode54",
@@ -3093,7 +4718,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "mode53",
@@ -3190,7 +4817,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "mode_default",
@@ -3287,7 +4916,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "durability_zero_weighs_only",
@@ -3384,7 +5015,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "full_plain_set",
@@ -3529,7 +5162,9 @@
         "health_recover": 8,
         "spell_recover": 12
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "index_zero_ignored",
@@ -3626,7 +5261,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "missing_template_ignored",
@@ -3723,7 +5360,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "feature_dress5_weapon7",
@@ -3825,7 +5464,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 185011968
+      "expect_feature": 185011968,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "repeat_taos_hit_accumulates",
@@ -3922,7 +5563,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1401_Warrior",
@@ -4019,7 +5662,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1401_Wizard",
@@ -4116,7 +5761,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1401_Taoist",
@@ -4213,7 +5860,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1402_Warrior",
@@ -4310,7 +5959,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1402_Wizard",
@@ -4407,7 +6058,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1402_Taoist",
@@ -4504,7 +6157,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1403_Warrior",
@@ -4601,7 +6256,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1403_Wizard",
@@ -4698,7 +6355,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1403_Taoist",
@@ -4795,7 +6454,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1404_Warrior",
@@ -4892,7 +6553,9 @@
         "health_recover": 4,
         "spell_recover": 6
       },
-      "expect_feature": 335675392
+      "expect_feature": 335675392,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1404_Wizard",
@@ -4989,7 +6652,9 @@
         "health_recover": 4,
         "spell_recover": 6
       },
-      "expect_feature": 335675392
+      "expect_feature": 335675392,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1404_Taoist",
@@ -5086,7 +6751,9 @@
         "health_recover": 4,
         "spell_recover": 6
       },
-      "expect_feature": 335675392
+      "expect_feature": 335675392,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1405_Warrior",
@@ -5183,7 +6850,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 335675392
+      "expect_feature": 335675392,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1405_Wizard",
@@ -5280,7 +6949,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 335675392
+      "expect_feature": 335675392,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1405_Taoist",
@@ -5377,7 +7048,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 335675392
+      "expect_feature": 335675392,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1406_Warrior",
@@ -5474,7 +7147,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1406_Wizard",
@@ -5571,7 +7246,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1406_Taoist",
@@ -5668,7 +7345,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1407_Warrior",
@@ -5765,7 +7444,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 150016
+      "expect_feature": 150016,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1407_Wizard",
@@ -5862,7 +7543,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 150016
+      "expect_feature": 150016,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1407_Taoist",
@@ -5959,7 +7642,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 150016
+      "expect_feature": 150016,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1408_Warrior",
@@ -6056,7 +7741,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 150016
+      "expect_feature": 150016,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1408_Wizard",
@@ -6153,7 +7840,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 150016
+      "expect_feature": 150016,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1408_Taoist",
@@ -6250,7 +7939,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 150016
+      "expect_feature": 150016,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1410_Warrior",
@@ -6347,7 +8038,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1410_Wizard",
@@ -6444,7 +8137,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1410_Taoist",
@@ -6541,7 +8236,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1411_Warrior",
@@ -6638,7 +8335,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1411_Wizard",
@@ -6735,7 +8434,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1411_Taoist",
@@ -6832,7 +8533,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1412_Warrior",
@@ -6929,7 +8632,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1412_Wizard",
@@ -7026,7 +8731,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1412_Taoist",
@@ -7123,7 +8830,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1413_Warrior",
@@ -7220,7 +8929,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 369229824
+      "expect_feature": 369229824,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1413_Wizard",
@@ -7317,7 +9028,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 369229824
+      "expect_feature": 369229824,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1413_Taoist",
@@ -7414,7 +9127,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 369229824
+      "expect_feature": 369229824,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1414_Warrior",
@@ -7511,7 +9226,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 369229824
+      "expect_feature": 369229824,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1414_Wizard",
@@ -7608,7 +9325,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 369229824
+      "expect_feature": 369229824,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1414_Taoist",
@@ -7705,7 +9424,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 369229824
+      "expect_feature": 369229824,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1415_Warrior",
@@ -7802,7 +9523,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1415_Wizard",
@@ -7899,7 +9622,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     },
     {
       "name": "byjob_1415_Taoist",
@@ -7996,7 +9721,9 @@
         "health_recover": 0,
         "spell_recover": 0
       },
-      "expect_feature": 131072
+      "expect_feature": 131072,
+      "expect_moxie_suite": 0,
+      "expect_suckup_enemy_health_rate": 0
     }
   ]
 }

@@ -138,7 +138,7 @@ internal static class Program
         ushort dc = 0, ushort mc = 0, ushort sc = 0, int hpAdd = 0, int mpAdd = 0, byte agility = 0,
         byte accurate = 0, byte mgAvoid = 0, byte toxAvoid = 0, byte atkSpd = 0, byte slowdown = 0,
         byte tox = 0, sbyte specialPwr = 0, byte effType1 = 0, byte effRate1 = 0, byte effValue1 = 0,
-        byte effType2 = 0, byte effRate2 = 0, byte effValue2 = 0, byte light = 0)
+        byte effType2 = 0, byte effRate2 = 0, byte effValue2 = 0, byte light = 0, byte aniCount = 0)
     {
         return new StdItem
         {
@@ -146,6 +146,7 @@ internal static class Program
             StdMode = stdMode,
             Shape = shape,
             Weight = weight,
+            AniCount = aniCount,
             AC = ac,
             MAC = mac,
             DC = dc,
@@ -318,6 +319,8 @@ internal static class Program
 
         // 首次调用的输出（与旧夹具逐字段相同；必须在重复调用**之前**取样）。
         var expectWabil = AbilityDto(po.WAbil);
+        int expectMoxieSuite = po.MoXieSuite;
+        int expectSuckupRate = po.SuckupEnemyHealthRate;
         var sub = new
         {
             anti_magic = po.AntiMagic,
@@ -369,6 +372,8 @@ internal static class Program
             expect_sub = sub,
             expect_sub_repeat = subRepeat,
             expect_feature = feature,
+            expect_moxie_suite = expectMoxieSuite,
+            expect_suckup_enemy_health_rate = expectSuckupRate,
         };
     }
 
@@ -429,6 +434,13 @@ internal static class Program
         // 魔血项链：`ItemShapeConst.NECKLACE_OF_MANATOHEALTH = 135`（`ActorConst.cs:114`）。AniCount=0
         // ⇒ 不触发 `MoXieSuite`（套装块本子集未建模），只置 `mhNecklace` ⇒ 只影响 HP 钳位门。
         table.Items[1351] = Tpl(stdMode: 19, shape: 135, weight: 0);
+        // 魔血/虹魔测试模板（SQL 609-614：Shape 133-138；AniCount 25 / 5）。
+        table.Items[1352] = Tpl(stdMode: 22, shape: 133, weight: 2, aniCount: 25); // 魔血戒指
+        table.Items[1353] = Tpl(stdMode: 26, shape: 134, weight: 2, aniCount: 25); // 魔血手镯
+        table.Items[1354] = Tpl(stdMode: 20, shape: 135, weight: 2, aniCount: 25); // 魔血项链
+        table.Items[1355] = Tpl(stdMode: 22, shape: 136, weight: 2, aniCount: 5);  // 虹魔戒指
+        table.Items[1356] = Tpl(stdMode: 26, shape: 137, weight: 2, aniCount: 5);  // 虹魔手镯
+        table.Items[1357] = Tpl(stdMode: 20, shape: 138, weight: 2, aniCount: 5);  // 虹魔项链
 
         var cases = new List<object>();
         void Case(string name, PlayerJob job, Ability abil, NakedAbility bonus, EquipSpec[] items, ushort[] bag, byte gender = 0, byte hair = 1, ushort? curHp = null, ushort? curMp = null)
@@ -459,6 +471,56 @@ internal static class Program
             new[] { new EquipSpec(ItemLocation.Necklace, 1351, 10) }, Array.Empty<ushort>(), curMp: 25);
         Case("clamp_mp_above_max_naked", PlayerJob.Wizard, RawRecordAbil(), ZeroBonus(), Array.Empty<EquipSpec>(),
             Array.Empty<ushort>(), curMp: 25);
+        // A4. 魔血/虹魔套装（卡 openmir2-moxie-hongmo-sets-20261221）：
+        // 魔血：MoXieSuite += AniCount（Shape 133/134/135，三件另 +50）⇒ :2793-2805 临时改 MaxHP/MP，
+        // 随后 :2900-2901 覆盖回 Abil+AddAbil；可观测在 :2801 HP 钳与 :2814 MP 钳。
+        // 虹魔：SuckupEnemyHealthRate += AniCount（Shape 136/137/138，三件另 AddAbil.HIT+2）。
+        Case("mh_single_ring", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Ringl, 1352, 10) }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
+        Case("mh_single_bracelet", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.ArmRingl, 1353, 10) }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
+        Case("mh_single_necklace", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Necklace, 1354, 10) }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
+        Case("mh_two_pieces", PlayerJob.Warrior, BaseAbil(), ZeroBonus(), new[]
+        {
+            new EquipSpec(ItemLocation.Ringl, 1352, 10),
+            new EquipSpec(ItemLocation.ArmRingl, 1353, 10),
+        }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
+        var level50Abil = BaseAbil();
+        level50Abil.Level = 50;
+        level50Abil.HP = 400;
+        level50Abil.MP = 200;
+        Case("mh_full_set_level50", PlayerJob.Warrior, level50Abil, ZeroBonus(), new[]
+        {
+            new EquipSpec(ItemLocation.Ringl, 1352, 10),
+            new EquipSpec(ItemLocation.ArmRingl, 1353, 10),
+            new EquipSpec(ItemLocation.Necklace, 1354, 10),
+        }, Array.Empty<ushort>(), curHp: 400, curMp: 200);
+        Case("mh_dura_zero_ignored", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Ringl, 1352, 0) }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
+        Case("mh_wrong_slot_ignored", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Necklace, 1352, 10) }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
+        Case("mh_max_mp_zero_wrap", PlayerJob.None, new Ability
+        {
+            Level = 1, HP = 5, MP = 0, MaxHP = 10, MaxMP = 0,
+        }, ZeroBonus(), new[] { new EquipSpec(ItemLocation.Ringl, 1352, 10) },
+            Array.Empty<ushort>(), curHp: 5, curMp: 0);
+        Case("hongmo_single_ring", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Ringl, 1355, 10) }, Array.Empty<ushort>());
+        Case("hongmo_single_bracelet", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.ArmRingl, 1356, 10) }, Array.Empty<ushort>());
+        Case("hongmo_single_necklace", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Necklace, 1357, 10) }, Array.Empty<ushort>());
+        Case("hongmo_full_set", PlayerJob.Warrior, BaseAbil(), ZeroBonus(), new[]
+        {
+            new EquipSpec(ItemLocation.Ringl, 1355, 10),
+            new EquipSpec(ItemLocation.ArmRingl, 1356, 10),
+            new EquipSpec(ItemLocation.Necklace, 1357, 10),
+        }, Array.Empty<ushort>());
+        Case("hongmo_dura_zero_ignored", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Ringl, 1355, 0) }, Array.Empty<ushort>());
+        Case("hongmo_wrong_slot_ignored", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Necklace, 1355, 10) }, Array.Empty<ushort>());
         // 带 BonusAbil（非 0）⇒ HitPoint/SpeedPoint 走 `DEFHIT + Hit/tick.Hit`
         var bonusWarr = ZeroBonus();
         bonusWarr.Hit = 40;
@@ -619,7 +681,7 @@ internal static class Program
                 "WAbil.AC/MAC/DC/MC/SC = word 相加（高字节 _MIN(255, …)）；WAbil.Weight = RecalcBagWeight()",
                 "hp_before/mp_before = 调用前 WAbil.HP/MP（oracle wOldHP/wOldMP，真机 = 记录 HP/MP），是本接缝的**输入**；cur_hp/cur_mp = 调用后 WAbil.HP/MP（**输出**，可能被 PlayObject.cs:2809-2816 钳过）",
                 "WAbil.HP 尾钳（PlayObject.cs:2809-2816）：Race==Play 且 HP>MaxHP 且 !mhNecklace&&!mhBracelet&&!mhRing ⇒ HP=MaxHP；MP 同理但无 mh 门",
-                "未覆盖：套装 else-if 块的属性（B13 已登记有意延后；魔血三件套 Shape 门 135/133/134 的 AniCount≠0 未建模）/ buff（终值被尾覆盖无可观测输出）/ MagicList 技能加成（由 skill_ability 单测覆盖）；ApplyItemParametersByJob 已由 byjob_* 覆盖",
+                "已覆盖魔血/虹魔 Shape 133-138（MoXieSuite/SuckupEnemyHealthRate/三件 +50/+2/尾覆盖钳位）；未覆盖其余 B13 套装/特殊 Shape / buff（终值被尾覆盖无可观测输出）/ MagicList 技能加成（由 skill_ability 单测覆盖）；ApplyItemParametersByJob 已由 byjob_* 覆盖",
                 "expect_sub_repeat = 在同一对象上**再调一次** RecalcAbilitys() 的 SubAbility：AntiPoison/AntiMagic 被重置，而 PoisonRecover/HealthRecover/SpellRecover 与道士的 HitPoint 不重置 ⇒ 累加（T-18；PlayObject.cs:2890-2895 / BaseObject.Abil.cs:30-31）",
             },
             templates = templateDtos,

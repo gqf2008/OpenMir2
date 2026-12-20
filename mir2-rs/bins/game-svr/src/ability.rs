@@ -16,7 +16,7 @@
 //!   │    ├─ AntiPoison = 0; AntiMagic = 1
 //!   │    └─ RecalcHitSpeed()                     PlayObject.cs:3647  → HitPoint/SpeedPoint 基线
 //!   ├─ for i in 0..13: UseItems[i]               称重 + ApplyItemParameters + ApplyItemParametersEx
-//!   ├─ （套装/特殊 Shape 的巨型 else-if 块：**本模块未实现**，见下"未做清单"；B13 旧前提已由 2026-12-21 backlog survey 推翻，实现另卡 `card/moxie-hongmo-sets`）
+//!   ├─ （套装/特殊 Shape 的巨型 else-if 块：**部分实现**——魔血/虹魔（Shape 133–138）已建模，其余按 B13 延后，见下"未做清单"）
 //!   ├─ WAbil.Weight = RecalcBagWeight()          BaseObject.cs:1356（背包物品重量和）
 //!   └─ 尾部合成：SubAbility 7 项 + WAbil MaxHP/MaxMP/AC/MAC/DC/MC/SC
 //! ```
@@ -33,8 +33,11 @@
 //!    `RecalcHitSpeed` 按 `Job`：战士/法师 `DEFHIT(5)+BonusAbil.Hit/tick.Hit`、`DEFSPEED(15)+BonusAbil.Speed/tick.Speed`；
 //!    道士只设 `SpeedPoint = DEFSPEED + … + 3`（**不重置 HitPoint**）。
 //! 3. `WAbil.MaxHP = Abil.MaxHP + AddAbil.HP`（`HP/MP` 先取**调用前**的当前值，再按 oracle
-//!    `PlayObject.cs:2809-2816` 钳位：HP 钳到当时的 `WAbil.MaxHP`（= `Abil.MaxHP`）但**穿魔血三件套
-//!    任一件时跳过**；MP 钳到 `Abil.MaxMP`（无门）；随后 `MaxHP/MaxMP` 再加 `AddAbil.HP/MP`）。
+//!    `PlayObject.cs:2793-2816` 钳位：若 `MoXieSuite>0`（魔血 Shape 133/134/135 的 `AniCount` 累加，
+//!    三件另 +50）先临时 `MaxMP -= capped suite; MaxHP += capped suite` 并钳 HP；随后 HP 钳门
+//!    `!mhNecklace && !mhBracelet && !mhRing`、MP 钳门无 mh 门；最后 `:2900-2901` 覆盖回
+//!    `Abil+AddAbil`，故 `MoXieSuite` 只影响上述 HP/MP 钳位，不改变最终 MaxHP/MaxMP）。
+//!    虹魔 Shape 136/137/138 累加 `SuckupEnemyHealthRate`（三件另 `AddAbil.HIT += 2`；见攻击链）。
 //! 4. `WAbil.AC/MAC/DC/MC/SC` 是 **word 相加**：低字节 = `Lo(AddAbil)+Lo(Abil)`（**不夹**），
 //!    高字节 = `_MIN(255, Hi(AddAbil)+Hi(Abil))`，再 `MakeWord`（低字节溢出会串进高字节——oracle 原样）。
 //!    ⚠️ 注意 `ApplyItemParameters` 内部的 `MakeWord((ushort)Lo+Lo, (ushort)Hi+Hi)` 用的是 **ushort 重载**
@@ -68,7 +71,7 @@
 //!   （`ApplyItemParameters(UseItems[i], stdItem)`，`PlayObject.cs:2122`），**不**叠
 //!   `GetUpgradeStdItem` 的 `Desc` 差量 ⇒ 本模块保持模板口径（oracle 原样，不是缺口）。
 //!   A-09 的差量只作用于 `ClientItem` 展示路径（`bag::upgrade_std_item` / `itemwire::encode_client_item`）。
-//! - **套装/特殊 Shape 的巨型 else-if 块**（`PlayObject.cs:2140-2528` 槽位标志、`:2530-2778` 汇总）：**本模块未实现**；B13 旧前提「特殊 Shape 与套装物品无获取来源」已被 2026-12-21 backlog survey 推翻（SQL `stditems` 609–614 + 部署掉落存在魔血/虹魔），实现另卡 `card/moxie-hongmo-sets`；`T-17` 记录 `MoXieSuite`/`MuscleRing` 等套装属性未建模。已对齐子集保留：影响 HP 尾钳门的魔血项链/戒指/手镯（`ActorConst.cs:114/109/110`）与 Revival/Flame/Recovery 戒指标志。`spiritArr[4]` 为 oracle 越界 bug（无 WAbil 输出），不做。
+//! - **套装/特殊 Shape 的巨型 else-if 块**（`PlayObject.cs:2140-2528` 槽位标志、`:2530-2778` 汇总）：B13 旧前提「特殊 Shape 与套装物品无获取来源」已被 2026-12-21 backlog survey 推翻（SQL `stditems` 609–614 + 部署掉落存在魔血/虹魔）；**魔血/虹魔已在本卡 `openmir2-moxie-hongmo-sets-20261221` 建模**（Shape 133–138：`MoXieSuite` 含三件 +50 与尾覆盖怪癖、`SuckupEnemyHealthRate` 含三件 +2 HIT，照 oracle）；其余无获取来源套装（`MuscleRing` 等）仍按 B13 有意延后（`docs/issues/oracle-broken-features-20261205.md` B13）；Revival/Flame/Recovery 戒指标志沿用。`spiritArr[4]` 为 oracle 越界 bug（无 WAbil 输出），不做。
 //! - **`RecalcLevelAbilitys()` 尾部的 `Abil.HP > Abil.MaxHP ⇒ 钳`**（`PlayObject.cs:5309-5317`）：未单独建模；
 //!   对 `WAbil`/`52`/`752` **无可观测影响**——登录序里 `RecalcAbilitys` 会用 `wOldHP` 把 `WAbil.HP` 复原为
 //!   钳前的值，再由上面第 3 条（`2809-2816`）钳一次，终值相同。
@@ -158,6 +161,12 @@ const SHAPE_NECKLACE_OF_MANATOHEALTH: u8 = 135;
 const SHAPE_RING_OF_MANATOHEALTH: u8 = 133;
 /// `ItemShapeConst.BRACELET_OF_MANATOHEALTH`（`src/M2Server/Actor/ActorConst.cs:110`）——魔血手镯。
 const SHAPE_BRACELET_OF_MANATOHEALTH: u8 = 134;
+/// `ItemShapeConst.RING_OF_SUCKHEALTH`（`src/M2Server/Actor/ActorConst.cs:115`）——虹魔戒指。
+const SHAPE_RING_OF_SUCKHEALTH: u8 = 136;
+/// `ItemShapeConst.BRACELET_OF_SUCKHEALTH`（`src/M2Server/Actor/ActorConst.cs:116`）——虹魔手镯。
+const SHAPE_BRACELET_OF_SUCKHEALTH: u8 = 137;
+/// `ItemShapeConst.NECKLACE_OF_SUCKHEALTH`（`src/M2Server/Actor/ActorConst.cs:120`）——虹魔项链。
+const SHAPE_NECKLACE_OF_SUCKHEALTH: u8 = 138;
 /// `ItemShapeConst.RING_REVIVAL_ITEM`（`src/M2Server/Actor/ActorConst.cs:64`）——复活戒指。
 const SHAPE_RING_REVIVAL_ITEM: u8 = 114;
 /// `ItemShapeConst.RING_FIREBALL_ITEM`（`src/M2Server/Actor/ActorConst.cs:68`）——火球戒指。
@@ -327,6 +336,42 @@ pub fn weapon_strong_of(
         }
     }
     u16::from(add.weapon_strong)
+}
+
+/// `PlayObject.SuckupEnemyHealthRate`（`PlayObject.cs:2182/2268/2347`）的**装备口径**：
+/// Shape 136/137/138 按槽位累加 `AniCount`（Ringl/Ringr、ArmRingl/ArmRingr、Necklace 各只认对应槽）。
+/// 与 [`crate::ability::recalc_abilitys_with_prior_and_skills`] 的物品循环同门槛：`Index==0`、
+/// `Dura==0`、模板缺失的槽跳过；三件虹魔不额外加 rate（只 `AddAbil.HIT += 2`）。
+///
+/// 宿主 `lib.rs::set_actor_suckup_rate` 在攻击派发前与本 helper 同口径求值并注入 world。
+#[must_use]
+pub fn suckup_enemy_health_rate_of(
+    use_items: &[Option<crate::bag::BagItem>],
+    catalog: &dyn ItemCatalog,
+) -> i32 {
+    let mut rate: i32 = 0;
+    for (slot, cell) in use_items.iter().enumerate() {
+        let Some(inst) = cell else { continue };
+        if inst.index == 0 || inst.dura == 0 {
+            continue;
+        }
+        let Some(tpl) = ItemCatalog::get(catalog, inst.index) else {
+            continue;
+        };
+        let hit = if slot == SLOT_NECKLACE {
+            tpl.shape == SHAPE_NECKLACE_OF_SUCKHEALTH
+        } else if slot == SLOT_RING_L || slot == SLOT_RING_R {
+            tpl.shape == SHAPE_RING_OF_SUCKHEALTH
+        } else if slot == SLOT_ARMRING_L || slot == SLOT_ARMRING_R {
+            tpl.shape == SHAPE_BRACELET_OF_SUCKHEALTH
+        } else {
+            false
+        };
+        if hit {
+            rate = rate.wrapping_add(i32::from(tpl.ani_count));
+        }
+    }
+    rate
 }
 
 impl ItemCatalog for StdItemCatalog {
@@ -518,6 +563,18 @@ pub struct RecalcOutput {
     /// （`PlayObject.cs:2247-2249`）。oracle 每轮开头 `RecoveryRing = false`（`:2017`）⇒
     /// 语义是**每轮重置**，调用方直接取本次值。
     pub recovery_ring: bool,
+    /// **魔血/虹魔套装（卡 `openmir2-moxie-hongmo-sets-20261221`）**：
+    /// oracle `PlayObject.MoXieSuite` 在本轮 `RecalcAbilitys` 结束时的终值（`PlayObject.cs:2520-2535`
+    /// / `:2793-2805`）。三件魔血 25×3+50=125；`>= WAbil.MaxMP` 时被 cap 为 `MaxMP-1`（`MaxMP=0`
+    /// 时为 `-1`，并按 `(ushort)` 回绕参与 `MaxHP/MaxMP` 临时加减）。
+    ///
+    /// 注意 `:2900-2901` 无条件把 `WAbil.MaxHP/MaxMP` 覆盖回 `Abil + AddAbil`；本字段只是 oracle
+    /// 对象上的终值披露，**不是** `WAbil.MaxHP/MaxMP` 的增量（实际可观测仅 HP/MP 钳位，见函数内注释）。
+    pub moxie_suite: i32,
+    /// **虹魔套装**：oracle `PlayObject.SuckupEnemyHealthRate`（`PlayObject.cs:2021` 清零；
+    /// Shape 136/137/138 各 `+= AniCount`，`:2182/2268/2347`）；无尾 cap、无尾覆盖。
+    /// 攻击链（`PlayObject.Attack.cs:230-239`）按此 rate 计算 `SuckupEnemyHealth`。
+    pub suckup_enemy_health_rate: i32,
 }
 
 /// `PlayObject.RecalcLevelAbilitys()`（`PlayObject.cs:5254-5317`）的落库等价物：按 `Job` + `Abil.Level`
@@ -637,10 +694,16 @@ pub fn recalc_abilitys_with_prior_and_skills(
     let mut max_hand_weight = base.max_hand_weight;
     let mut wear_weight: u8 = 0;
     let mut hand_weight: u8 = 0;
-    // 魔血三件套标记（`PlayObject.cs:2176/2262/2341`）：只用作 HP 尾钳的门（见下）。
+    // 魔血三件套标记（`PlayObject.cs:2176/2262/2341`）：HP 尾钳跳门 + MoXieSuite 累加。
     let mut mh_necklace = false;
     let mut mh_ring = false;
     let mut mh_bracelet = false;
+    // 虹魔三件套标记（`PlayObject.cs:2180/2266/2345`）：SuckupEnemyHealthRate 累加 + 三件 HIT+2。
+    let mut sh_necklace = false;
+    let mut sh_ring = false;
+    let mut sh_bracelet = false;
+    let mut moxie_suite: i32 = 0;
+    let mut suckup_enemy_health_rate: i32 = 0;
     // P32：复活戒指（`PlayObject.cs:2241` 的 `RING_REVIVAL_ITEM`）。
     let mut revival = false;
     // Lane B：火球/治愈戒指（`PlayObject.cs:2244/2247`，只在 `Dura > 0` 的 Ringl/Ringr 槽上）。
@@ -667,18 +730,49 @@ pub fn recalc_abilitys_with_prior_and_skills(
             &mut max_wear_weight,
             &mut max_hand_weight,
         );
-        // `PlayObject.cs:2176/2262/2341`：魔血 Shape 置位（只在 `Dura > 0` 的槽上；
-        // oracle 的 `switch(i)` 块位于 `Dura == 0 ⇒ continue` 之后）。
-        if slot == SLOT_NECKLACE && tpl.shape == SHAPE_NECKLACE_OF_MANATOHEALTH {
-            mh_necklace = true;
+        // `PlayObject.cs:2176/2180/2262/2266/2341/2345`：魔血/虹魔 Shape 置位 + AniCount 累加
+        // （只在 `Dura > 0` 的槽上；oracle 的 `switch(i)` 块位于 `Dura == 0 ⇒ continue` 之后）。
+        if slot == SLOT_NECKLACE {
+            match tpl.shape {
+                SHAPE_NECKLACE_OF_MANATOHEALTH => {
+                    mh_necklace = true;
+                    moxie_suite = moxie_suite.wrapping_add(i32::from(tpl.ani_count));
+                }
+                SHAPE_NECKLACE_OF_SUCKHEALTH => {
+                    sh_necklace = true;
+                    suckup_enemy_health_rate =
+                        suckup_enemy_health_rate.wrapping_add(i32::from(tpl.ani_count));
+                }
+                _ => {}
+            }
         }
-        if (slot == SLOT_RING_L || slot == SLOT_RING_R) && tpl.shape == SHAPE_RING_OF_MANATOHEALTH {
-            mh_ring = true;
+        if slot == SLOT_RING_L || slot == SLOT_RING_R {
+            match tpl.shape {
+                SHAPE_RING_OF_MANATOHEALTH => {
+                    mh_ring = true;
+                    moxie_suite = moxie_suite.wrapping_add(i32::from(tpl.ani_count));
+                }
+                SHAPE_RING_OF_SUCKHEALTH => {
+                    sh_ring = true;
+                    suckup_enemy_health_rate =
+                        suckup_enemy_health_rate.wrapping_add(i32::from(tpl.ani_count));
+                }
+                _ => {}
+            }
         }
-        if (slot == SLOT_ARMRING_L || slot == SLOT_ARMRING_R)
-            && tpl.shape == SHAPE_BRACELET_OF_MANATOHEALTH
-        {
-            mh_bracelet = true;
+        if slot == SLOT_ARMRING_L || slot == SLOT_ARMRING_R {
+            match tpl.shape {
+                SHAPE_BRACELET_OF_MANATOHEALTH => {
+                    mh_bracelet = true;
+                    moxie_suite = moxie_suite.wrapping_add(i32::from(tpl.ani_count));
+                }
+                SHAPE_BRACELET_OF_SUCKHEALTH => {
+                    sh_bracelet = true;
+                    suckup_enemy_health_rate =
+                        suckup_enemy_health_rate.wrapping_add(i32::from(tpl.ani_count));
+                }
+                _ => {}
+            }
         }
         if (slot == SLOT_RING_L || slot == SLOT_RING_R) && tpl.shape == SHAPE_RING_REVIVAL_ITEM {
             revival = true;
@@ -692,23 +786,45 @@ pub fn recalc_abilitys_with_prior_and_skills(
         add_weight(slot, tpl.weight, &mut wear_weight, &mut hand_weight);
     }
 
-    // `PlayObject.cs:2809-2816`（`WAbil = Abil.Clone()` 之后、尾部合成 `WAbil.MaxHP = Abil.MaxHP + AddAbil.HP`
-    // 之前；本子集内该处 `WAbil.MaxHP/MP` 就等于 `Abil.MaxHP/MP`——没有 in-loop 写它们的分支，
-    // `MoXieSuite`/`MuscleRing` 等套装分支未建模）：
-    //   ① HP：`Race==Play && WAbil.HP > WAbil.MaxHP && !mhNecklace && !mhBracelet && !mhRing ⇒ HP = MaxHP`；
-    //   ② MP：`Race==Play && WAbil.MP > WAbil.MaxMP ⇒ MP = MaxMP`（**无** mh 门）。
+    // `PlayObject.cs:2532-2539`：三件套汇总（在物品循环之后、HP/MP 钳位之前）。
+    if mh_necklace && mh_bracelet && mh_ring {
+        moxie_suite = moxie_suite.wrapping_add(50);
+    }
+    if sh_necklace && sh_bracelet && sh_ring {
+        add.hit = add.hit.wrapping_add(2);
+    }
+
+    // `PlayObject.cs:2793-2816`（`WAbil.MaxHP/MP` 此时等于 base `Abil.MaxHP/MP`；本子集内
+    // 没有其它 in-loop 写 MaxHP/MP 的分支）：
+    //   ① `MoXieSuite>0`：cap 到 `MaxMP-1`（`MaxMP=0` 时 MoXieSuite=-1，`(ushort)` 回绕），
+    //      `MaxMP -= MoXieSuite`、`MaxHP += MoXieSuite`（均 `(ushort)` 截断），
+    //      然后 `Race==Play && HP > MaxHP ⇒ HP=MaxHP`；
+    //   ② `HP > MaxHP && !mhNecklace && !mhBracelet && !mhRing ⇒ HP=MaxHP`；
+    //   ③ `MP > MaxMP ⇒ MP=MaxMP`（无 mh 门）。
+    // `:2900-2901` 随后把最终 `WAbil.MaxHP/MaxMP` 覆盖为 `Abil + AddAbil`，故这里对 MaxHP/MaxMP
+    // 的临时修改**不进入最终 WAbil**，只影响本段的 HP/MP 钳位结果（oracle 原样怪癖，照抄）。
     // `PlayObject` 的 `Race` 恒为 `ActorRace.Play`（`PlayObject.cs:872`），故门只剩 mh 与大小比较。
     // HP/MP 的输入是**调用前**的当前值（oracle `wOldHP/wOldMP`，真机里 = 记录 HP/MP），不是 `Abil.MaxHP`。
-    let hp = if !(mh_necklace || mh_bracelet || mh_ring) && inputs.cur_hp > base.max_hp {
-        base.max_hp
-    } else {
-        inputs.cur_hp
-    };
-    let mp = if inputs.cur_mp > base.max_mp {
-        base.max_mp
-    } else {
-        inputs.cur_mp
-    };
+    let mut pre_max_hp = base.max_hp;
+    let mut pre_max_mp = base.max_mp;
+    let mut hp = inputs.cur_hp;
+    let mut mp = inputs.cur_mp;
+    if moxie_suite > 0 {
+        if moxie_suite >= i32::from(pre_max_mp) {
+            moxie_suite = i32::from(pre_max_mp) - 1;
+        }
+        pre_max_mp = (i32::from(pre_max_mp) - moxie_suite) as u16;
+        pre_max_hp = (i32::from(pre_max_hp) + moxie_suite) as u16;
+        if hp > pre_max_hp {
+            hp = pre_max_hp;
+        }
+    }
+    if hp > pre_max_hp && !(mh_necklace || mh_bracelet || mh_ring) {
+        hp = pre_max_hp;
+    }
+    if mp > pre_max_mp {
+        mp = pre_max_mp;
+    }
 
     let (base_hit, base_speed) = hit_speed_base(inputs);
     // `RecalcHitSpeed`（`PlayObject.cs:3659`）按 `Job` 的赋值面：
@@ -765,6 +881,8 @@ pub fn recalc_abilitys_with_prior_and_skills(
         revival,
         flame_ring,
         recovery_ring,
+        moxie_suite,
+        suckup_enemy_health_rate,
     }
 }
 
@@ -1463,6 +1581,16 @@ mod tests {
             let got = recalc_abilitys(&cat, &inputs);
             let expect = &case["expect_wabil"];
             assert_eq!(got.wabil, ability(expect), "{name}: WAbil 与 oracle 不符");
+            assert_eq!(
+                got.moxie_suite,
+                i32v(&case["expect_moxie_suite"]),
+                "{name}: MoXieSuite 与 oracle 不符"
+            );
+            assert_eq!(
+                got.suckup_enemy_health_rate,
+                i32v(&case["expect_suckup_enemy_health_rate"]),
+                "{name}: SuckupEnemyHealthRate 与 oracle 不符"
+            );
 
             let es = &case["expect_sub"];
             assert_eq!(
@@ -2421,5 +2549,191 @@ mod tests {
             let mt = apply_item_parameters_by_job(&m, 2);
             assert_eq!((mt.dc, mt.mc, mt.sc), (0, 0, l.sc));
         }
+    }
+    #[test]
+    fn suckup_rate_helper_matches_shapes_slots_and_durability() {
+        let mut catalog = StdItemCatalog::new();
+        for (idx, shape, ani) in [
+            (10u16, SHAPE_RING_OF_SUCKHEALTH, 5u8),
+            (11, SHAPE_BRACELET_OF_SUCKHEALTH, 5),
+            (12, SHAPE_NECKLACE_OF_SUCKHEALTH, 5),
+            (13, SHAPE_RING_OF_MANATOHEALTH, 25),
+        ] {
+            catalog.insert(
+                idx,
+                StdItem {
+                    shape,
+                    ani_count: ani,
+                    ..Default::default()
+                },
+            );
+        }
+        let mk = |idx: u16, dura: u16| {
+            Some(crate::bag::BagItem {
+                make_index: 1,
+                index: idx,
+                dura,
+                dura_max: 0,
+                desc: [0u8; 14],
+            })
+        };
+        let mut slots = vec![None; USE_ITEMS_LEN];
+        slots[SLOT_RING_L] = mk(10, 10);
+        assert_eq!(suckup_enemy_health_rate_of(&slots, &catalog), 5, "戒指");
+        slots[SLOT_RING_R] = mk(10, 10);
+        assert_eq!(
+            suckup_enemy_health_rate_of(&slots, &catalog),
+            10,
+            "两戒指叠加"
+        );
+        slots[SLOT_ARMRING_L] = mk(11, 10);
+        slots[SLOT_NECKLACE] = mk(12, 10);
+        assert_eq!(
+            suckup_enemy_health_rate_of(&slots, &catalog),
+            20,
+            "全槽累加"
+        );
+        slots[SLOT_NECKLACE] = mk(13, 10);
+        assert_eq!(
+            suckup_enemy_health_rate_of(&slots, &catalog),
+            15,
+            "魔血不入虹魔 rate"
+        );
+        slots[SLOT_NECKLACE] = mk(10, 0);
+        assert_eq!(
+            suckup_enemy_health_rate_of(&slots, &catalog),
+            15,
+            "Dura==0 跳过"
+        );
+        slots[SLOT_NECKLACE] = mk(12, 10);
+        slots[SLOT_RING_L] = mk(10, 10);
+        slots[SLOT_RING_R] = None;
+        slots[SLOT_ARMRING_L] = None;
+        let mut bad_slot = vec![None; USE_ITEMS_LEN];
+        bad_slot[SLOT_NECKLACE] = mk(10, 10);
+        assert_eq!(
+            suckup_enemy_health_rate_of(&bad_slot, &catalog),
+            0,
+            "戒指 Shape 放项链槽不计"
+        );
+        slots[SLOT_NECKLACE] = mk(12, 10);
+        slots[SLOT_RING_L] = mk(10, 10);
+        assert_eq!(
+            suckup_enemy_health_rate_of(&slots, &catalog),
+            10,
+            "单戒+项链"
+        );
+    }
+
+    #[test]
+    fn recalc_moxie_tail_overwrite_and_hongmo_hit_bonus() {
+        let mut catalog = StdItemCatalog::new();
+        for (idx, shape, ani) in [
+            (20u16, SHAPE_RING_OF_MANATOHEALTH, 25u8),
+            (21, SHAPE_BRACELET_OF_MANATOHEALTH, 25),
+            (22, SHAPE_NECKLACE_OF_MANATOHEALTH, 25),
+            (23, SHAPE_RING_OF_SUCKHEALTH, 5),
+            (24, SHAPE_BRACELET_OF_SUCKHEALTH, 5),
+            (25, SHAPE_NECKLACE_OF_SUCKHEALTH, 5),
+        ] {
+            catalog.insert(
+                idx,
+                StdItem {
+                    shape,
+                    ani_count: ani,
+                    ..Default::default()
+                },
+            );
+        }
+        let bonus = NakedAbility {
+            dc: 0,
+            mc: 0,
+            sc: 0,
+            ac: 0,
+            mac: 0,
+            hp: 0,
+            mp: 0,
+            hit: 0,
+            speed: 0,
+            reserved: 0,
+        };
+        let abil = Ability {
+            level: 1,
+            hp: 50,
+            mp: 200,
+            max_hp: 100,
+            max_mp: 200,
+            ..Default::default()
+        };
+        let mut use_items = vec![None; USE_ITEMS_LEN];
+        use_items[SLOT_RING_L] = Some(ItemInstance {
+            index: 20,
+            dura: 10,
+        });
+        use_items[SLOT_ARMRING_L] = Some(ItemInstance {
+            index: 21,
+            dura: 10,
+        });
+        use_items[SLOT_NECKLACE] = Some(ItemInstance {
+            index: 22,
+            dura: 10,
+        });
+        let inputs = RecalcInputs {
+            job: 3,
+            abil: &abil,
+            bonus_abil: &bonus,
+            bonus_tick_hit: 20,
+            bonus_tick_speed: 35,
+            cur_hp: 50,
+            cur_mp: 200,
+            use_items: &use_items,
+            bag: &[],
+        };
+        let mh = recalc_abilitys(&catalog, &inputs);
+        assert_eq!(mh.moxie_suite, 125, "25*3 + 50");
+        assert_eq!(mh.wabil.max_hp, 100, "尾覆盖：MaxHP 回 Abil+Add");
+        assert_eq!(mh.wabil.max_mp, 200, "尾覆盖：MaxMP 回 Abil+Add");
+        assert_eq!(mh.wabil.mp, 75, "MP 被 :2814 钳到 200-125");
+        assert_eq!(mh.wabil.hp, 50);
+
+        // 虹魔三件：rate=15；AddAbil.HIT+2 ⇒ HitPoint 5+2=7；不触发魔血。
+        let mut hongmo_items = vec![None; USE_ITEMS_LEN];
+        hongmo_items[SLOT_RING_L] = Some(ItemInstance {
+            index: 23,
+            dura: 10,
+        });
+        hongmo_items[SLOT_ARMRING_L] = Some(ItemInstance {
+            index: 24,
+            dura: 10,
+        });
+        hongmo_items[SLOT_NECKLACE] = Some(ItemInstance {
+            index: 25,
+            dura: 10,
+        });
+        let hinputs = RecalcInputs {
+            use_items: &hongmo_items,
+            ..inputs
+        };
+        let hm = recalc_abilitys(&catalog, &hinputs);
+        assert_eq!(hm.moxie_suite, 0);
+        assert_eq!(hm.suckup_enemy_health_rate, 15);
+        assert_eq!(hm.sub.hit_point, 7, "三件虹魔 AddAbil.HIT+2");
+        assert_eq!(hm.wabil.mp, 200, "无 MoXieSuite 时 MP 不钳");
+
+        // MaxMP=0 的 oracle `(ushort)` 回绕怪癖：MoXieSuite cap 成 -1，HP/MP 临时值回绕但尾覆盖。
+        let mut abil_zero = abil.clone();
+        abil_zero.max_mp = 0;
+        let zero_mp = recalc_abilitys(
+            &catalog,
+            &RecalcInputs {
+                abil: &abil_zero,
+                cur_hp: 5,
+                cur_mp: 0,
+                ..inputs
+            },
+        );
+        assert_eq!(zero_mp.moxie_suite, -1);
+        assert_eq!((zero_mp.wabil.max_hp, zero_mp.wabil.max_mp), (100, 0));
+        assert_eq!((zero_mp.wabil.hp, zero_mp.wabil.mp), (5, 0));
     }
 }
