@@ -15657,6 +15657,18 @@ fn login_check_marry(
     }
 }
 
+/// 出师奖励（`PlayObject.Base.cs:3003-3007/3053-3057`）：`CreditPoint` 仅当
+/// `cur + MasterOKCreditPoint <= 255` 时加 `(byte)MasterOKCreditPoint`（unchecked byte）；
+/// `BonusPoint += MasterOKBonusPoint`（wrapping）。B2 抽为纯 helper 供登录/出师记录/边界测试共用。
+fn apply_master_ok_reward(sg: &mut SessionGround, cfg: &EnterConfig) {
+    let cur = i32::from(sg.equip.credit_point);
+    if cur + cfg.master_ok_credit_point <= 255 {
+        let add = i32::from(cfg.master_ok_credit_point as u8);
+        sg.equip.credit_point = u16::from((cur + add) as u8);
+    }
+    sg.bonus_point = sg.bonus_point.wrapping_add(cfg.master_ok_bonus_point);
+}
+
 /// `PlayObject.CheckMaster()`（`PlayObject.cs:1447` + `PlayObject.Base.cs:2950-3111`）的
 /// **B2 子集**（卡 `openmir2-masterlist-lifecycle-b2-20261220`）。
 ///
@@ -15759,12 +15771,7 @@ fn login_check_master(
             );
             // credit/bonus（byte 边界 + `(byte)cfg` 增量照 oracle）。
             if let Some(ms) = sessions.get_mut(&mchr) {
-                let cur = i32::from(ms.equip.credit_point);
-                if cur + cfg.master_ok_credit_point <= 255 {
-                    let add = i32::from(cfg.master_ok_credit_point as u8);
-                    ms.equip.credit_point = u16::from((cur + add) as u8);
-                }
-                ms.bonus_point = ms.bonus_point.wrapping_add(cfg.master_ok_bonus_point);
+                apply_master_ok_reward(ms, cfg);
             }
             if let (Some(ms), Some(conf)) = (sessions.get(&mchr), cfg.game_conf.as_ref()) {
                 if let Some((a, b, c)) =
@@ -15832,12 +15839,7 @@ fn login_check_master(
             "CheckMaster RefShowName",
         );
         if let Some(sg) = sessions.get_mut(chr_name) {
-            let cur = i32::from(sg.equip.credit_point);
-            if cur + cfg.master_ok_credit_point <= 255 {
-                let add = i32::from(cfg.master_ok_credit_point as u8);
-                sg.equip.credit_point = u16::from((cur + add) as u8);
-            }
-            sg.bonus_point = sg.bonus_point.wrapping_add(cfg.master_ok_bonus_point);
+            apply_master_ok_reward(sg, cfg);
         }
         if let (Some(sg), Some(conf)) = (sessions.get(chr_name), cfg.game_conf.as_ref()) {
             if let Some((a, b, c)) =
@@ -178283,6 +178285,21 @@ mod marry_pose_wiring {
             Some(student),
             "MasterHuman 非 IsMaster 侧才清"
         );
+        // 过门刷新 ClearInvalidObjTick：30001 后 30s 窗内（40000）不重复清；再过 30s 才清。
+        let student2 = add_player(&mut world, 603, "student2", 10, 10, 2);
+        world.entities.get_mut(student2).unwrap().life_cycle.death = true;
+        world.master_add_student(master, student2);
+        assert_eq!(
+            world.master_tick_cleanup(40_000),
+            0,
+            "tick 刷新后未过 30s 不重复清理"
+        );
+        assert_eq!(
+            world.master_state(master).unwrap().master_list,
+            vec![student2]
+        );
+        assert_eq!(world.master_tick_cleanup(60_002), 1, "再过 30s 才清");
+        assert!(world.master_state(master).unwrap().master_list.is_empty());
         // 过门刷新 ClearInvalidObjTick：紧邻 now 不再清；再过 30s 不重复改动。
         let mut world2 = mir2_world_bevy::World::new(32, 32);
         let m2 = add_player(&mut world2, 611, "master", 12, 10, 6);
@@ -178306,6 +178323,114 @@ mod marry_pose_wiring {
         world3.master_add_student(m3, s3);
         assert_eq!(world3.master_tick_cleanup(30_001), 0);
         assert_eq!(world3.master_state(m3).unwrap().master_list, vec![s3]);
+        // master_human：在世健康目标不清；实体已从 entities 删除（下线摘除后未 notify 的路径）⇒ 过门清 None。
+        let mut world4 = mir2_world_bevy::World::new(32, 32);
+        let m4 = add_player(&mut world4, 631, "master", 12, 10, 6);
+        let s4 = add_player(&mut world4, 632, "student", 10, 10, 2);
+        world4.master_upsert_login(s4, false, "master");
+        world4.master_set_human(s4, Some(m4));
+        assert_eq!(world4.master_tick_cleanup(30_001), 0, "健康目标不清");
+        assert_eq!(world4.master_state(s4).unwrap().master_human, Some(m4));
+        // 下一窗：实体已摘除（缺失 ⇒ 等价 oracle Ghost 引用）⇒ 清 None。
+        let _ = world4.entities.remove(m4);
+        assert_eq!(
+            world4.master_tick_cleanup(60_002),
+            1,
+            "缺失（已下线）实体过 30s 门清 MasterHuman"
+        );
+        assert_eq!(world4.master_state(s4).unwrap().master_human, None);
+    }
+
+    /// B2 P3：`apply_master_ok_reward` 的 `CreditPoint` 255 边界/门（oracle `cur+cfg<=255`
+    /// 才加 `(byte)cfg`）与 `BonusPoint` wrapping。
+    #[test]
+    fn apply_master_ok_reward_credit_255_boundary() {
+        let mut cfg = EnterConfig::for_test(crate::strings::StringConf::defaults());
+        cfg.master_ok_credit_point = 10;
+        cfg.master_ok_bonus_point = 5;
+        let mut sg = crate::tests::test_session_ground(1);
+        sg.equip.credit_point = 245;
+        sg.bonus_point = 0;
+        apply_master_ok_reward(&mut sg, &cfg);
+        assert_eq!(sg.equip.credit_point, 255, "245+10=255 允许");
+        assert_eq!(sg.bonus_point, 5);
+
+        let mut sg2 = crate::tests::test_session_ground(2);
+        sg2.equip.credit_point = 246;
+        sg2.bonus_point = 1;
+        apply_master_ok_reward(&mut sg2, &cfg);
+        assert_eq!(sg2.equip.credit_point, 246, "246+10>255 ⇒ credit 不动");
+        assert_eq!(sg2.bonus_point, 6, "bonus 仍加");
+
+        let mut cfg_hi = cfg.clone();
+        cfg_hi.master_ok_credit_point = 300;
+        cfg_hi.master_ok_bonus_point = 2;
+        let mut sg3 = crate::tests::test_session_ground(3);
+        sg3.equip.credit_point = 0;
+        sg3.bonus_point = 0;
+        apply_master_ok_reward(&mut sg3, &cfg_hi);
+        assert_eq!(
+            sg3.equip.credit_point, 0,
+            "门用完整 cfg（300>255）而非 (byte)cfg"
+        );
+        assert_eq!(sg3.bonus_point, 2);
+
+        let mut cfg_max = cfg;
+        cfg_max.master_ok_credit_point = 255;
+        cfg_max.master_ok_bonus_point = 0;
+        let mut sg4 = crate::tests::test_session_ground(4);
+        sg4.equip.credit_point = 0;
+        apply_master_ok_reward(&mut sg4, &cfg_max);
+        assert_eq!(sg4.equip.credit_point, 255, "0+255=255 边界允许");
+    }
+
+    /// B2 P3：`World::master_relation` facade 正面读 `SimState.actor_masters`（非 B1 NONE 路径）；
+    /// 表内成员增删实时反映四布尔。
+    #[test]
+    fn master_relation_facade_reads_actor_masters() {
+        let mut w = mir2_world_bevy::World::new(16, 16);
+        let master = w.add_entity(mir2_world_bevy::EntitySpawn::new(1, "m", 1, 1));
+        let student = w.add_entity(mir2_world_bevy::EntitySpawn::new(2, "s", 1, 2));
+        w.master_upsert_login(master, true, "s");
+        w.master_upsert_login(student, false, "m");
+        w.master_add_student(master, student);
+        assert_eq!(
+            w.master_relation(master, student),
+            mir2_world_bevy::combat::MasterRelation {
+                attacker_is_master: true,
+                attacker_master_has_target: true,
+                target_is_master: false,
+                target_master_has_attacker: false,
+            }
+        );
+        assert_eq!(
+            w.master_relation(student, master),
+            mir2_world_bevy::combat::MasterRelation {
+                attacker_is_master: false,
+                attacker_master_has_target: false,
+                target_is_master: true,
+                target_master_has_attacker: true,
+            }
+        );
+        assert!(w.master_remove_student(master, student));
+        assert_eq!(
+            w.master_relation(master, student),
+            mir2_world_bevy::combat::MasterRelation {
+                attacker_is_master: true,
+                attacker_master_has_target: false,
+                target_is_master: false,
+                target_master_has_attacker: false,
+            }
+        );
+        assert_eq!(
+            w.master_relation(student, master),
+            mir2_world_bevy::combat::MasterRelation {
+                attacker_is_master: false,
+                attacker_master_has_target: false,
+                target_is_master: true,
+                target_master_has_attacker: false,
+            }
+        );
     }
 
     /// B2：GM `@MasterName` 宿主落地——目标 `GmSession` + 世界表 `master_name/is_master` 写；

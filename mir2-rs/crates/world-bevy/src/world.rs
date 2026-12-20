@@ -8647,7 +8647,7 @@ impl World {
                     changed += 1;
                 }
             } else if let Some(hid) = m.master_human {
-                if entities.get(hid).is_some_and(|e| e.death || e.ghost) {
+                if entities.get(hid).is_none_or(|e| e.death || e.ghost) {
                     m.master_human = None;
                     changed += 1;
                 }
