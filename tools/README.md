@@ -32,6 +32,7 @@ tools/e2e/run_e2e.ps1         E2E 回归套件（工具自测+金标准+流程+�
 tools/e2e/stack_e2e.ps1       **整栈 E2E 一条命令**（停栈→开号→起栈→run_e2e→压测档→收尾） -SelfTestRed
 tools/oracle/                 S1 线：oracle 部署件对账 / 铺部署 / 网关重连门禁（见 tools/oracle/README.md）  -SelfTestRed
 tools/worldsample/world_sampler.py  世界态采样/对拍（位置·AOI·背包·金币·tick）  selftest（确定性 + 改坏必红）
+tools/window/tier1000-oprun/  tier1000 op-run 独立宿主（WMI WmiPrvSE 派生、全量 env 转发、CreateNew 锁+Mutex guard、原子 load_gate.exit ASCII+CRLF、Recover 不造 exit；5 件）  selftest 76/0（PS5.1/pwsh；不占端口/不起栈）
 tools/hygiene/conflict_marker_gate.py  被跟踪文件的冲突标记门禁（扫 <</>>/= 行）  --selftest（6 项：有标记红、干净绿、Markdown 的 '=' 不误报）
 tools/hygiene/docs_delivery_gate.py  交付文档结构性门（hex 引用 / 表格列数 / 路径引用 / 命令期望值）  --selftest（38 项：临时 git 仓库；块注释/代码块里的 `|`、`\\|` 转义、白名单 rot 都有牙）
 tools/hygiene/tool_selftest_gate.py  工具自测总门（REGISTRY 全量执行；--inventory 清点/未分类门）  --inventory / --selftest

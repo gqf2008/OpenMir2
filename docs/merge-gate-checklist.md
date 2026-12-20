@@ -1,9 +1,9 @@
 # 合并门禁清单（Leader 实际执行口径）
 
-> **为什么有这份文件**：`AGENTS.md`「本地门禁」只列了 fmt / clippy / test / msgcodegen 四条，
-> 而实际合并还跑卫生门、工具自测门与 merge-tree。**靠记性就会漏**——2026-10-25 就漏了
-> `tool_selftest_gate`，直接导致 master 变红（tick `5050a7ec`，由 tester-1 发现）。
-> 本清单是 Leader 合并时**逐条实跑**的口径；`AGENTS.md` 未列不代表不用跑。
+> **为什么有这份文件**：`AGENTS.md` §3「本地门禁」已列 fmt / clippy / test / msgcodegen /
+> docs_anchor_gate --prose 五门；实际合并还跑卫生门、工具自测门与 merge-tree。**靠记性就会漏**——
+> 2026-10-25 就漏了 `tool_selftest_gate`，直接导致 master 变红（tick `5050a7ec`，由 tester-1 发现）。
+> 本清单是 Leader 合并时**逐条实跑**的口径；这里额外列出的门同样是合并前必跑项。
 
 ## 1. 编译/测试面（在 `mir2-rs/` 下跑；**仓库根没有 Cargo.toml**）
 
@@ -24,7 +24,7 @@
 ## 2. 卫生门（仓库根）
 
 `conflict_marker_gate` / `stale_pointer_gate` / `dynamic_count_stamp_gate` /
-`docs_delivery_gate` / `board_coverage_gate` —— 逐条 rc=0。
+`docs_delivery_gate` / `board_coverage_gate` / `docs_anchor_gate --prose --base <合并目标 ref>` —— 逐条 rc=0。
 
 ## 3. 工具自测门（**2026-10-25 漏过这条**）
 
@@ -37,7 +37,7 @@ python -I -B tools/hygiene/tool_selftest_gate.py               # 全跑必须全
 
 **新增带 selftest 的脚本 ⇒ 必须同时登记进 REGISTRY**，否则 `--inventory` 报「未分类」rc≠0。
 
-**记墙钟、不许 `--skip`**（2026-10-27；2026-12-09 重校准；2026-12-20 补注）：跑全量时把耗时记进 `merge_result`；条目数以 `tool_selftest_gate.py --inventory` 实况为准（当前 REGISTRY **119 项**；2026-12-09 时 91 项空载实测 **609.7s（交付头默认跑）— 724s（base 36cebcfa4 基线）**为历史基线）。
+**记墙钟、不许 `--skip`**（2026-10-27；2026-12-09 重校准；2026-12-20 补注）：跑全量时把耗时记进 `merge_result`；条目数以 `tool_selftest_gate.py --inventory` 实况为准（当前 REGISTRY **119 项**；2026-12-21 `--inventory` 实测：带 selftest 124 / 门禁内 119 / 已分类出域 5 / 未分类 0；2026-12-09 时 91 项空载实测 **609.7s（交付头默认跑）— 724s（base 36cebcfa4 基线）**为历史基线）。
 接近 `--total-timeout`（1200s）或 ci `timeout=25m` 时，**调 timeout**，不是 `--skip` 掉某一项
 —— 跳项会让那一项变回「判据在、没人跑」，正是 `ps1-tool-registry` 那张卡要消灭的形态。
 估算不能代替实测：同一天两台宿主机对同一项给出 37s 与 2–3 分钟的差。

@@ -291,7 +291,7 @@ oracle 状态缩写：**缺口·全实现** = 命令体整段活跃（含副作�
   `EntityDerived` 在**会话内存 record** 往返；oracle 的 `characters.AllowGroupReCall` 列在
   SQL 层绑 `hd.AllowGroup` 且不随本命令变化（Rust db-srv 照抄 bug-for-bug）⇒ **DB 列不变属
   oracle 原样**，不以列 diff 为锚（T-272 登记，含 `build_save_record` 未回写 live
-  `AllowGroup` 的既有偏差））。
+  `AllowGroup` 的既有偏差；**2026-12-21 注：该回写已由 openmir2-save-allowgroup-writeback / a46d3e3c3 修复，T-272 已落地；本清单保留 2026-10-30 历史口径**））。
   宿主 `apply_pending_gm_guild_commands`（GuildMgr 写 + 行会文件/列表落盘 + SS 单服登记 +
   750→42→100 帧序）。变异 12 发全红。
 - **现存 `Imp::Unimplemented` = 74 − 65 = 9**（= 机器台账 `gmcmd.rs::tests::batch2_table_wires_

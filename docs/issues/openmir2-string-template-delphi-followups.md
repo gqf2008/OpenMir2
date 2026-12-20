@@ -70,9 +70,9 @@
 | 11 | 127 | MarryWoManDenyMsg | F（同文件第 3324 行） | 字面 | R（`ObjNpc.pas` 第 3545 行） | 引擎层写死真名；生产不可达 | 不可见 |
 | 12 | 132 | ManLoginDearOnlineDearMsg | F（`src/M2Server/Player/PlayObject.Base.cs:2926`） | 字面（`你的老公%s在:%m上线了!!!`） | R 链（`ObjBase.pas` 第 24100 行起） | 未实现（无该消息；白名单 T-167 配偶在线态未接线） | 不可见 |
 | 13 | 134 | WoManLoginDearOnlineDearMsg | F（同文件第 2933 行） | 字面 | R 链（`ObjBase.pas` 第 24114 行起） | 未实现 | 不可见 |
-| 14 | 149 | MasterListOnlineMasterMsg | F（同文件第 3096 行） | 字面（`你的徒弟%s在:%m上线了!!!`） | R 链（`ObjBase.pas` 第 24299 行起） | 未实现（白名单 T-168 师徒在线列表未接线） | 不可见 |
-| 15 | 151 | MasterOnlineMasterListMsg | F（同文件第 3073 行） | 字面 | R 链（`ObjBase.pas` 第 24271 行起） | 未实现 | 不可见 |
-| 16 | 153 | MasterListLongOutMasterOnlineMsg | R 链（`src/M2Server/Player/PlayObject.cs:3497`） | **正常** | R 链（`ObjBase.pas` 第 24360 行起） | 未实现（下线提示） | 不可见 |
+| 14 | 149 | MasterListOnlineMasterMsg | F（同文件第 3096 行） | 字面（`你的徒弟%s在:%m上线了!!!`） | R 链（`ObjBase.pas` 第 24299 行起） | 未实现（白名单 T-168 师徒在线列表未接线；**2026-12-20 B2/B3 已落地、T-168 已退役，见文末订正**） | 不可见 |
+| 15 | 151 | MasterOnlineMasterListMsg | F（同文件第 3073 行） | 字面 | R 链（`ObjBase.pas` 第 24271 行起） | 未实现（**2026-12-20 B2/B3 已落地、T-168 已退役，见文末订正**） | 不可见 |
+| 16 | 153 | MasterListLongOutMasterOnlineMsg | R 链（`src/M2Server/Player/PlayObject.cs:3497`） | **正常** | R 链（`ObjBase.pas` 第 24360 行起） | 未实现（下线提示；**2026-12-20 B2/B3 已落地、T-168 已退役，见文末订正**） | 不可见 |
 | 17 | 166 | NPCSayUnMasterOKMsg | F（`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:4381`，全服 Say 广播） | 字面 | R（`ObjNpc.pas` 第 11469 行） | 未实现（全树无该文案） | 不可见 |
 | 18 | 167 | NPCSayForceUnMasterMsg | F（同文件第 4403 行，全服 Say 广播） | 字面 | R（`ObjNpc.pas` 第 11490 行） | 未实现 | 不可见 |
 | 19 | 187 | JoinGroupMsg | F（`src/M2Server/Player/PlayObject.Base.cs:2421`，组内消息） | 字面（`%s 已加入小组.`） | `format`（`ObjBase.pas` 第 21973 行） | 源码缺省 `{0} 已加入小组.` + 真名（`mir2-rs/crates/world-bevy/src/party.rs`）；线上可达（T-304） | 入组时组内可见；Rust 显示真名 |
@@ -94,7 +94,7 @@
 | F ⇒ oracle 字面；Rust 写死真值（线上可见，= 原版） | 174、175 | 防御 / 魔御 buff 秒数（`handle_spell_cmd_with_magic` 的 buff 应用事件；T-302 / T-303） |
 | F ⇒ oracle 字面；Rust 引擎层写死真值、**生产不可达** | 128、239、240 | 128 婚礼取消广播（T-313）；239 / 240 脚本改 HP / MP 上限（`config_show_script_action_msg()` 缺省 false 且适配层未覆写；T-314 / T-315） |
 | F ⇒ oracle 字面；Rust 未实现 | 129、130、131、133、147、148、150、163、172、234–238、241 | 登录时的解除夫妻 / 配偶位置 / 逐出师门 / 师父位置 / 徒弟出师提示；在线人数广播（现网 `Server.conf` 的 `SendOnlineCount=0` 本就关闭）；脚本 `CHANGE` 权限 / 经验倍数 / 攻击倍数 / 会员等级 / 会员类型；重复发言禁言提示 |
-| R 链 ⇒ oracle 正常 | 137、138、152、168、223、224、225、226、227、233 | 168（MyInfo）、223 / 224（城堡行会名）、225–227（转生名）、233（HumanShowName）Rust 已实现且一致；137 / 138 / 152（配偶 / 师父下线提示）Rust 未实现 |
+| R 链 ⇒ oracle 正常 | 137、138、152、168、223、224、225、226、227、233 | 168（MyInfo）、223 / 224（城堡行会名）、225–227（转生名）、233（HumanShowName）Rust 已实现且一致；137 / 138 / 152（配偶 / 师父下线提示，**152 已随 2026-12-20 T-168/B2/B3 落地退役，137/138 见下注**） |
 | C# 装载但无消费者 / 无引用 | 242、243、280 | 死配置（原版对 242 / 243 有调用点：`ObjBase.pas` 第 7949 / 7957 行） |
 
 合计：65 = oracle 字面 44（22 + 22）+ oracle 正常 13（3 + 10）+ 死配置 8（5 + 3）。
@@ -199,3 +199,4 @@ T-302 … T-315 各行里。
   8 行不动；普查留档」不变。婚姻/师徒相关的**后续**工作全部归 `openmir2-marry-pose` 卡面 §5/§9
   的未做清单（出师支、`MakeGhost` 师徒段、`MasterHuman/MasterList` 引用链 T-168、`UnMarry.txt`
   不可达登记等）；本卡不再承接该面。新增登记号见白名单 T-319（`pose` 侧标签执行点）。
+- **2026-12-21 状态订正（base master `925004ad0`；docs-only）**：上表 149/151/153（MasterList 在线/下线提示）与第 200 行 T-168 缺口随 `openmir2-masterlist-lifecycle-b2-20261220` / `openmir2-masterlist-full-unmaster-b3-20261220` 合 master 落地；whitelist T-168 已标 2026-12-20 已修/退役、T-RESERVATIONS T-168/T-349 已落地。上表保留为 2026-12-05 普查留档，现行以 `mir2-rs/tests/parity/whitelist.md` T-168/T-349 为准；137/138 配偶下线提示仍按 T-167 现状单独跟踪。

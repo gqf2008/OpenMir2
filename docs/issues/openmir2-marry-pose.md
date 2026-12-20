@@ -99,7 +99,7 @@ oracle 的两条臂**不同**，必须分开实现：
 | `MasterListOnlineMasterMsg`(149) | `你的徒弟%s在:%m上线了!!!` | 原样 |
 | `MasterOnlineSelfMsg`(150) | `你的徒弟当前位于%m` | 原样 |
 | `MasterOnlineMasterListMsg`(151) | `你的师父%s在:%m上线了!!!` | 原样 |
-| `MasterLongOutMasterListOnlineMsg`(152) | `你的师父在:%m下线了!!!` | 本卡未接（MakeGhost 师徒段，T-168） |
+| `MasterLongOutMasterListOnlineMsg`(152) | `你的师父在:%m下线了!!!` | 本卡当时未接（MakeGhost 师徒段，T-168；**2026-12-20 已由 B2/B3 落地并退役，见下订正**） |
 | `MasterListLongOutMasterOnlineMsg`(153) | `你的徒弟%s在:%m下线了!!!` | 同上 |
 | `MasterListNotOnlineMsg`(154) | `你的师父现不在线!!!` | 原样 |
 | `MasterNotOnlineMsg`(155) | `你的徒弟现不在线!!!` | 原样 |
@@ -161,20 +161,21 @@ oracle 动作里 `poseHuman.DearName = …`、`poseHuman.IsStartMarry = …` 写
 | 项 | 状态 | 依据 |
 | --- | --- | --- |
 | `UnMarry.txt` 支（`src/M2Server/Player/PlayObject.Base.cs:2888-2915`） | 不可达，未实现 | 部署文件 0 字节；oracle 唯一写点（FORCE 离线追加）**整段被注释**（`src/Modules/ScriptEngine/Processings/ExecutionProcessingSys.cs:3675-3682`）⇒ 恒空 |
-| `UnForceMasterList` 支（`:2954-2974`） | 不可达，未实现 | 部署无 `UnForceMasterList.txt`；`SaveUnForceMasterList` 函数体被注释（`src/M2Server/M2Share.cs:1240`）⇒ 运行期无写点 |
-| `CheckMaster` 出师支（`:2976-3051`） | **登记：记录可达、本卡未实现** | 触发 = 徒弟记录（`MasterName` 非空、`!IsMaster`）登录且 `Abil.Level >= MasterOKLevel`（部署 30）。在线师父支要 `MasterHuman.MasterList`（对象引用，T-168）与师父侧 `MasterName` 清写；离线师父支要写 `UnMasterList.txt` 文件（新文件管理）。二者都超出 #7「登录提示」范围 ⇒ 交总监裁定是否另开卡 |
-| `CheckMaster` 通知段的 `MasterHuman`/`MasterList` 引用链（`:3069-3111` 的 `MasterHuman.MasterHuman = this` 等） | 未建模（T-168） | 只做「按名解析 + 双方 sysmsg」；对象引用无对等物，引用链本身无客户端可见行为 |
-| `MakeGhost` 师徒段（`src/M2Server/Player/PlayObject.cs:3476-3510`） | 未建模（T-168 同因） | 只做配偶段 |
+| `UnForceMasterList` 支（`:2954-2974`） | 当时登记不可达/未实现（**2026-12-20 B3 已落文件表装载并随 T-349 退役，见下订正**） | 部署无 `UnForceMasterList.txt`；`SaveUnForceMasterList` 函数体被注释（`src/M2Server/M2Share.cs:1240`）⇒ 运行期无写点 |
+| `CheckMaster` 出师支（`:2976-3051`） | **当时登记：记录可达、本卡未实现**（**2026-12-20 已由 B2 落地出师支并随 T-168 退役，见下订正**） | 触发 = 徒弟记录（`MasterName` 非空、`!IsMaster`）登录且 `Abil.Level >= MasterOKLevel`（部署 30）。在线师父支要 `MasterHuman.MasterList`（对象引用，T-168）与师父侧 `MasterName` 清写；离线师父支要写 `UnMasterList.txt` 文件（新文件管理）。二者都超出 #7「登录提示」范围 ⇒ 当时交总监裁定是否另开卡（后续由 B2/B3 承接并已合 master） |
+| `CheckMaster` 通知段的 `MasterHuman`/`MasterList` 引用链（`:3069-3111` 的 `MasterHuman.MasterHuman = this` 等） | 未建模（T-168；**2026-12-20 已由 B2 落地并退役，见下订正**） | 只做「按名解析 + 双方 sysmsg」；对象引用无对等物，引用链本身无客户端可见行为 |
+| `MakeGhost` 师徒段（`src/M2Server/Player/PlayObject.cs:3476-3510`） | 未建模（T-168 同因；**2026-12-20 已由 B2/B3 落地并退役，见下订正**） | 只做配偶段 |
 | 拜师/出师脚本动作的生产可达 | 不在本卡 | P11：`ActionOfMaster` 族未接 `NpcPlayer`；工作令明确「不为 #7 新开入口」 |
 | 30s `DearHuman` 复查、`GetChrColor` 逐观察者、区 k 展示名段 | 见 §4.2 | — |
 
 > **2026-12-20 后续注记**：`openmir2-masterlist-friend-gate` 的 B1（master `4c2ab9be4`，`d0087dbd0`）已落
 > `MasterRelation` + `_guild_master` 纯逻辑与调用点透传（oracle 绑表/查表源见 `src/M2Server/Player/PlayObject.Base.cs:3069` 与 `src/M2Server/Player/PlayObject.cs:4230`）；运行时 `World::master_relation*` 接缝仍恒 NONE
 > （在线绑表/`CheckMaster` 子集卡 `openmir2-masterlist-lifecycle-b2-20261220`，截至 base `4c2ab9be4` 在办、未合 master）。
-> 上表 165-167 中 `UnForceMasterList`/`UnMasterList` **两文件表全量**仍未实现（B3）；出师支与在线
-> `MasterList`/`MasterHuman` 绑表由 B2 卡 `openmir2-masterlist-lifecycle-b2-20261220` 在办覆盖（截至 base
-> `4c2ab9be4` 未合 master；`CheckMaster` 子集含出师支在线/离线支、内存态 `UnMasterList` 怪癖、credit/bonus/811、清名删表）；
-> T-168 在线对象链由 B2 落、其余消费者留 B3；上表保留为当时登记留痕。
+> 上表 165-167 中 `UnForceMasterList`/`UnMasterList` **两文件表全量**当时由 B3 在办（**2026-12-21 订正：B3 已合 master**）；
+> 出师支与在线 `MasterList`/`MasterHuman` 绑表当时由 B2 卡 `openmir2-masterlist-lifecycle-b2-20261220` 在办（**2026-12-21 订正：B2 已合 master `da6b87d47`，B3 已合 `c42abc2fe`**；`CheckMaster` 子集含出师支在线/离线支、内存态 `UnMasterList` 怪癖、credit/bonus/811、清名删表）；
+> T-168 在线对象链由 B2 落、其余消费者当时留 B3（**2026-12-21 订正：B3 已落，T-168/T-349 均已退役，whitelist T-168/T-349 与 T-RESERVATIONS 均记已落地**）；上表保留为当时登记留痕。
+>
+> **2026-12-21 状态订正（base master `925004ad0`；docs-only）**：B2 `openmir2-masterlist-lifecycle-b2-20261220` 与 B3 `openmir2-masterlist-full-unmaster-b3-20261220` 均已合 master；whitelist T-168 已标 2026-12-20 已修/退役、T-349 亦已退役；T-RESERVATIONS T-168/T-349 均「已落地」。上表 102/165-167 与 2026-12-20 注记为当时留痕；现行以 `mir2-rs/tests/parity/whitelist.md` T-168/T-349 为准。
 
 ## 6. 台账（`script_host_noop_audit`）
 
@@ -235,7 +236,7 @@ pre-existing 红**（`space_move`、`send_update_item`、`set_use_item_desc`、`
 ## 9. 未做清单（not-done）
 
 1. 出师支（§5）——记录可达，需总监裁定是否另开卡（涉及 `UnMasterList.txt` 与 credit/bonus 落点）。
-2. `MakeGhost` 师徒段 + `MasterHuman/MasterList` 引用链（T-168）。
+2. `MakeGhost` 师徒段 + `MasterHuman/MasterList` 引用链（T-168；**2026-12-20 已由 B2/B3 落地并退役，见 §5 订正**）。
 3. `GetChrColor` 逐观察者重算（42 的 Param 恒用展示表缓存色）。
 4. 区 k 的 `HostMarryShowName` 段。
 5. 点击漏斗/QFunction/固定 NPC 路径的效应批应用（部署月老流程不受影响）。
