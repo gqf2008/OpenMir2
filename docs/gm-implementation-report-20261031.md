@@ -72,7 +72,7 @@ merge oid 为各族 `merge_result` 记录的合并提交（均为 master `5ef698
 - **C I1 主门掩码**：`@开始攻城` 的 `main_door_control` 产生的 12 条 `SetMapXyFlag(1)` 必须**当场落到该城地图**；只喂 `queue_structure_ref_msg` 会丢门格掩码，主门仍可走且不自愈。帧序按 oracle MsgQueue：`SM_USERNAME(42)` → `SM_DIGDOWN(21)` → `SM_SYSMESSAGE(100)`。
 - **C 怪癖**：`SabukWallGold` 的 `-` 恒减 1（忽略 nGold）、`TotalGold<0` 钳 0；`char ctr = sCtr[1]` 使第二参不足 2 个 UTF-16 码元越界零帧；`StartContest` 的 `!ObMode || !AdminMode` 是**或**语义，照抄。
 - **W I1 独立字段**：`@允许天地合一` 翻的是 `PlayObject.AllowGroupReCall`，与 `@sadasd` 的 `AllowGuildReCall` 是**两个字段**；首翻值取 `characters.AllowGroupReCall` 登录值，并写 `Entity.allow_group_re_call`（`@天地合一` 成员门）。
-- **W I2 / T-272 bug-for-bug**：oracle `PlayDataStorage.Save.cs` 把 `@AllowGroupReCall` 参数绑到 `hd.AllowGroup`，`AllowGroupReCall` 字段从不进 SQL；rust `playdata.rs` 照抄同一 bind ⇒ DB 列不随命令变化属 **oracle 原样**，不以列 diff 为锚；`build_save_record` 未回写 live `AllowGroup` 是既有偏差，另卡另裁。
+- **W I2 / T-272 bug-for-bug**：oracle `PlayDataStorage.Save.cs` 把 `@AllowGroupReCall` 参数绑到 `hd.AllowGroup`，`AllowGroupReCall` 字段从不进 SQL；rust `playdata.rs` 照抄同一 bind ⇒ DB 列不随命令变化属 **oracle 原样**，不以列 diff 为锚；`build_save_record` 未回写 live `AllowGroup` 是当时既有偏差，另卡另裁（**2026-12-21 注：已由卡 `openmir2-save-allowgroup-writeback` / merge a46d3e3c3 修复；T-272 已按已修/退役记入 whitelist，本条保留历史口径**）。
 - **652 双层编码（A1 七层链）**：oracle 尾 = `EncodeString( EncodeBuffer(item1)+"/"+… )`（`Merchant.ClientGetDetailGoodsList` 内层逐件 + `PlayObject.Socket.SendDefMessage` 外层整串）；冻结客户端 `ClMain.pas` 的两遍解码正是期望形态 ⇒ rust 现状逐字节同构，**不改线缆**。注：`651 param=0` 真因是服务端 `ClientItem` 124B 与客户端 `TClientStdItem` 116B（`TClientItem` 总 124B，`MakeIndex@116`）的口径差（`MakeIndex` 读到服务端 `Desc` 全零区），非编码层。见 `docs/gm-652-encoding-layer-a1-20261030.md`。
 - **X1 四命令体零帧（源级证伪）**：`SystemShare.DisableSendMsgList/DenySayMsgList` 声明即 null、全仓零赋值；`+jy` 非空支 / `-jy` 非空支 / `+-jy` / `查看禁言` 触表即 NRE 被 `PlayObject.Chat.cs` 顶层 catch 吞 ⇒ 零帧。`+jy` 在线目标置 `FilterSendMsg=true` 是 NRE 前真实副作用（非帧，note 记语义）。
 - **M I1 三族 recalc**：`@怪` 召出 WhiteSkeleton / ElfMonster / ElfWarriormon 须调 `ApplySlaveLevelAbilitys`；公式按 oracle `DC = round(HiByte + 3*(0.3+exp*0.1)*exp)`、`MaxHP = Abil.MaxHP + round(Abil.MaxHP*(0.3+exp*0.1))*exp`。
@@ -110,7 +110,7 @@ merge oid 为各族 `merge_result` 记录的合并提交（均为 master `5ef698
 ## 6. 残余登记（一处一行，非阻塞）
 
 - **T-271**：`@MobPlace` 的 `Mission/MissionX/MissionY` 三元未建模 + AI 无消费点；生产不可达，接线前不得视为等价（`mir2-rs/tests/parity/whitelist.md`）。
-- **T-272**：`characters.AllowGroupReCall` 列 bind 抄 oracle bug-for-bug；`build_save_record` 未回写 live `AllowGroup` 的既有偏差需另卡（`mir2-rs/tests/parity/whitelist.md`）。
+- **T-272**：`characters.AllowGroupReCall` 列 bind 抄 oracle bug-for-bug；`build_save_record` 未回写 live `AllowGroup` 的既有偏差当时需另卡（`mir2-rs/tests/parity/whitelist.md`；**2026-12-21 注：openmir2-save-allowgroup-writeback / a46d3e3c3 已修该回写，T-272 已落地/修复，保留历史记录**）。
 - **m3（W 注释旧口径）**：`gmcmd.rs`/`lib.rs` 里「存档写 `characters.AllowGroupReCall`」类注释应改为「写 `PlayerRecordData.allow_group_re_call`（DB 列绑定见 T-272）」；随下一次触碰该文件时统一。
 - **m5（扫盲牙强度）**：`@Binduseitem` 13 名槽位只钉住「项链」索引值 3，其余 12 个索引值改错无用例发现（自造变异 M-R21-3 存活）；随窗口批次补。
 - **N1（X2 flame_ring 正支）**：`flame_ring_in=true` 的粘滞落账与 `revival=true` 写回无正向断言；实现与其它 9 处逐点一致，属覆盖缺口（reviewer-20 `cb7519e2`）。
