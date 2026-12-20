@@ -1971,8 +1971,8 @@ fn closed_arm_calls_close_cleanup_residue_once_in_decommented_production_view() 
         .collect();
     assert_eq!(
         calls.len(),
-        2,
-        "生产代码里必须恰好两处 `close_cleanup_residue(` 调用行（区 0 Closed 臂 + 区 k 断线）；命中 {calls:?}（少 = 某条断线路径不再清理；多 = 重复调用）"
+        3,
+        "生产代码里必须恰好三处 `close_cleanup_residue(` 调用行（区 0 Closed 臂 + 区 k 断线 + 玩家死亡超时 drain）；命中 {calls:?}（少 = 某条离场路径不再清理；多 = 重复调用）"
     );
     // 按**所在函数**归位（1c 起两处调用合法，但必须各在其位）。
     let fn_of = |call: usize| -> String {
@@ -1993,6 +1993,15 @@ fn closed_arm_calls_close_cleanup_residue_once_in_decommented_production_view() 
         .find(|&c| fn_of(c).starts_with("fn handle_zone_closed("))
         .unwrap_or_else(|| panic!("区 k `handle_zone_closed` 的调用缺失；命中 {calls:?}"));
     assert_ne!(call, zonek);
+    // **卡 openmir2-player-makeghost-missing-paths-20261220**：第三处合法调用点在
+    // `drain_player_death_ghosts`（玩家死亡超时 MakeGhost 收口），须在自己函数体内。
+    let ghost = calls
+        .iter()
+        .copied()
+        .find(|&c| fn_of(c).starts_with("fn drain_player_death_ghosts("))
+        .unwrap_or_else(|| panic!("玩家死亡超时 drain 的清理调用缺失；命中 {calls:?}"));
+    assert_ne!(ghost, call);
+    assert_ne!(ghost, zonek);
     // 区 k 的调用必须在自己函数体内、且早于它自己的 `world.disconnect(chr_name)`。
     let zonek_fn = (0..zonek)
         .rev()

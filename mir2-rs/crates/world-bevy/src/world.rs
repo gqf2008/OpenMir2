@@ -11810,6 +11810,46 @@ impl World {
         }
     }
 
+    /// **卡 `openmir2-player-makeghost-missing-paths-20261220`**：玩家死亡超时 `MakeGhost`
+    /// 判定（`src/M2Server/Actor/BaseObject.Base.cs:83-104`）。
+    ///
+    /// oracle 死亡支：`if (CanReAlive && MonGen != null)` 用 `GetMonstersZenTime` 门
+    /// （`MAX(10s, zen-20s)`，再截 `Config.MakeGhostTime`）；否则用 `Config.MakeGhostTime`
+    /// （`GameSvrConf` 缺省 180000，部署 `Server.conf [Setup] MakeGhostTime=90000`）。
+    /// 玩家 `CanReAlive=false`/`MonGen=null` ⇒ 普适支；两条门都是**严格 `>`**，int32 语义
+    /// 复用 [`crate::mongen::monster_death_gate`]/[`crate::mongen::monster_due_for_ghost`]
+    /// （时钟转换同 `monai.rs:6062-6064`）。仅判 `race==PLAY && death && !ghost`；
+    /// 关系通知/ghost 状态写由宿主 `drain_player_death_ghosts` 调 [`World::make_ghost_player`]。
+    #[must_use]
+    pub fn player_death_make_ghost_due(&self, actor_id: i32) -> bool {
+        let Some(e) = self.entities.get(actor_id) else {
+            return false;
+        };
+        if e.race != crate::entity::ACTOR_RACE_PLAY || !e.death || e.ghost {
+            return false;
+        }
+        let gate = if e.can_re_alive && e.mon_gen.is_some() {
+            let cfg = crate::mongen::MonGenConfig {
+                user_full: self.mon_gen_user_full,
+                zen_fast_step: self.mon_gen_zen_fast_step,
+                ..crate::mongen::MonGenConfig::default()
+            };
+            crate::mongen::monster_death_gate(
+                e.can_re_alive,
+                e.mon_gen.is_some(),
+                e.mon_gen_zen_time,
+                self.make_ghost_time,
+                self.play_object_count(),
+                &cfg,
+            )
+        } else {
+            self.make_ghost_time
+        };
+        let now_i32 = i32::try_from(self.clock_ms).unwrap_or(i32::MAX);
+        let death_i32 = i32::try_from(e.death_tick).unwrap_or(i32::MAX);
+        crate::mongen::monster_due_for_ghost(death_i32, gate, now_i32)
+    }
+
     /// 旧 facade 入口（`tick_tail` 已走段系统；测试/宿主仍可调）。
     #[allow(dead_code)]
     fn verify_players_map_time(&mut self) {
@@ -27450,5 +27490,72 @@ mod c2_rng_obs_tests {
                 .collect::<Vec<_>>()
         );
         assert!(idx_main > 0, "两者都在攻力抽之后");
+    }
+
+    /// W3：屠宰刷新玩家自己的 `DeathTick`（`PlayObject.Operate.cs:744`）延后死亡超时门。
+    #[test]
+    fn player_death_ghost_due_honors_butcher_death_tick_refresh() {
+        let mut w = World::with_maps(vec![(32, 32)]);
+        w.set_corpse_config(90_000, 5000, 300);
+        w.open_session("p");
+        let mut pe = crate::EntitySpawn::new(0, "p", 10, 10);
+        pe.race = crate::entity::ACTOR_RACE_PLAY;
+        let p = w.enter_map("p", pe, 0).expect("p enter");
+        w.open_session("t");
+        let mut te = crate::EntitySpawn::new(0, "t", 11, 10);
+        te.race = 53;
+        let t = w.enter_map("t", te, 0).expect("t enter");
+        {
+            let e = w.entities.get_mut(p).unwrap();
+            e.life_cycle.death = true;
+            e.life_cycle.death_tick = 1_000;
+        }
+        {
+            let e = w.entities.get_mut(t).unwrap();
+            e.life_cycle.death = true;
+            e.vitals.hp = 0;
+            e.ai.body_leathery = 100;
+            e.ai.animal = true;
+        }
+        w.clock_ms = 1_000 + 90_001;
+        assert!(w.player_death_make_ghost_due(p), "刷新前已到 90001 due");
+        let _ = w.butch_effect_now(&mut TickRecord::default(), p, t, 11, 10);
+        assert_eq!(
+            w.entities.get(p).unwrap().death_tick,
+            w.clock_ms,
+            "但需动作把屠宰者 DeathTick 刷到 now"
+        );
+        assert!(
+            !w.player_death_make_ghost_due(p),
+            "DeathTick 刷新后从 now 重新计 90000 门"
+        );
+    }
+
+    /// W5：怪物死亡超时 MakeGhost 旧路径不受玩家门改动影响（`base_object_run_monster` 仍按
+    /// 普适 `Config.MakeGhostTime` 到点置 ghost）。
+    #[test]
+    fn monster_death_ghost_unchanged_by_player_helper() {
+        let mut w = World::new(64, 64);
+        w.set_corpse_config(90_000, 5000, 300);
+        let id = w.add_entity({
+            let mut e = crate::EntitySpawn::new(0, "mon", 10, 10);
+            e.race = 80;
+            e.death = true;
+            e.death_tick = 1_000;
+            e.can_re_alive = false;
+            e
+        });
+        w.clock_ms = 1_000 + 90_000;
+        crate::monai::base_object_run_monster(&mut w, id);
+        assert!(
+            !w.entities.get(id).unwrap().ghost,
+            "恰等 90000 怪物旧路径也不 Ghost"
+        );
+        w.clock_ms = 1_000 + 90_001;
+        crate::monai::base_object_run_monster(&mut w, id);
+        let e = w.entities.get(id).unwrap();
+        assert!(e.ghost, "90001 怪物旧路径仍 Ghost");
+        assert_eq!(e.ghost_tick, w.clock_ms);
+        assert!(!w.player_death_make_ghost_due(id), "玩家门不接受怪物 race");
     }
 }

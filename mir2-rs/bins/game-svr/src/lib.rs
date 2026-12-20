@@ -1261,6 +1261,16 @@ fn load_zone_map_data(
 // 构造点把「区级运行时的全部只读输入」收在一处（地图/布局/RNG/注册表/经验表/宠物配置/
 // 统一计数器）；参数多是这个构造点的目的，不是坏味道。
 #[allow(clippy::too_many_arguments)]
+/// **卡 `openmir2-player-makeghost-missing-paths-20261220`**：把 `[Setup] MakeGhostTime` 与
+/// `GetMonstersZenTime` 参数灌入 World（区 0 与区 k 共用；`BaseObject.Base.cs:85-101`）。
+fn apply_corpse_config(
+    world: &mut mir2_world_bevy::World,
+    cfg: &mir2_world_bevy::mongen::MonGenConfig,
+) {
+    world.set_corpse_config(cfg.make_ghost_time, cfg.user_full, cfg.zen_fast_step);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn new_zone_state(
     zone_id: zone::ZoneId,
     layout: &zone::RegionLayout,
@@ -1281,10 +1291,16 @@ fn new_zone_state(
     // 卡 `openmir2-zonek-item-catalog-injection`：与区 0 **同一份**只读 `stditems` 顺序表
     // （共享 `Arc`，零表拷贝）。不注入 ⇒ 区 k 掉落/商人查表恒 `None`（零分配/空货架）。
     item_catalog: &std::sync::Arc<Vec<mir2_data::StdItem>>,
+    // **卡 openmir2-player-makeghost-missing-paths-20261220**：区 k 与区 0 同源灌入
+    // `Config.MakeGhostTime`/`UserFull`/`ZenFastStep`（部署 90000；缺此参数将回落 World
+    // 构造缺省 180000 ⇒ 死亡超时晚 90s）。
+    corpse_cfg: &mir2_world_bevy::mongen::MonGenConfig,
 ) -> ZoneState {
     // **M1c-2a**：区 k 的 World 由 `ZoneState::new` → `HostLoop::for_zone` 注入**同一**计数器
     // （掉落/商人 → 与商店/脚本/GM/使用物品共用号段；③ 不再 per-World 从 0 起）。
     let mut state = ZoneState::new(zone_id, map_sizes, rng_seed, counter);
+    // **卡 openmir2-player-makeghost-missing-paths-20261220**：区 k 与区 0 同源 corpse config。
+    apply_corpse_config(&mut state.host.world, corpse_cfg);
     // 卡 `openmir2-oracle-defect-drop`：区 k 与区 0 同一 literal 臂口径（共用 `mir2_shared`
     // 单开关；`run_inner` 的 `install_from_env` 先于本函数执行）。
     state.host.world.set_oracle_defects_literal(
@@ -5890,6 +5906,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                             &sim_enter_cfg.mining,
                             &item_number,
                             &sim_enter_cfg.world_item_catalog,
+                            &sim_enter_cfg.mon_gen.config,
                         );
                         // 卡 `small-parity-1`（G1 §2 #12）：区 k 的 World 与区 0 同源注入战斗时序两键。
                         apply_combat_timing_config(&mut state.host.world, &sim_enter_cfg);
@@ -37355,6 +37372,209 @@ fn drain_login_emergency_close(
     *pending = not_yet;
 }
 
+/// **卡 `openmir2-player-makeghost-missing-paths-20261220`**：玩家死亡超时 `MakeGhost` 宿主收口。
+///
+/// oracle 链：[`BaseObject.Run`](../../../crates/world-bevy) 死亡支（`BaseObject.Base.cs:83-104`，
+/// 严格 `> Config.MakeGhostTime`，部署 90000）→ `PlayObject.MakeGhost`
+/// （`PlayObject.cs:3422-3529`：配偶/师徒通知+清关系 → `Ghost=true`/`GhostTick=now`/`DisappearA`）
+/// → 下一轮 `ProcessPlayObjectData` ghost 支（`WorldServer.cs:836-845`：Remove/Disappear/
+/// `MyGuild.DelHumanObj`/`DealCancelA`/`SaveHumanRcd`/`CloseUser`/`ISM_USERLOGOUT`）。
+///
+/// Rust 映射（N=1 与区 k `FRAMES` 共用；区 k `process=None` 走 `zone_save_outbox` +
+/// `guild_disconnect_outbox`）：候选 = `ground_sessions` 未置 `bo_soft_close/bo_emergency_close`、
+/// world session `InWorld`、[`World::player_death_make_ghost_due`] 为真。顺序：
+/// `online` 副本捕获 → [`notify_relations_on_leave`]（统一 helper，先 spouse 后 master）→
+/// [`World::make_ghost_player`] → guild `on_disconnect(false,false)` →
+/// [`deal_cancel_between`] → 同步 `wabil.hp`（oracle `DealCancelA: Abil.HP = WAbil.HP`）→
+/// [`save_human_rcd`]/`zone_save_outbox` → `KickUser`（无 528）→ [`online_take`] →
+/// [`close_cleanup_residue`] → [`World::disconnect`] → [`drain_depart_downlink`] 发 `SM_DISAPPEAR`。
+///
+/// 偏离（D-A/T-353）：oracle ghost 支 `Disappear()` 第二次 `DisappearA`（可能重复
+/// `RM_DISAPPEAR`）不照抄，保持单帧（与现有离线路径一致）；`ISM_USERLOGOUT`/`HumanFreeDelayList`
+/// 不建模。`T-350` 早退怪癖由 helper 记 WRN 后仍按既定政策继续清理。
+#[allow(clippy::too_many_arguments)]
+fn drain_player_death_ghosts(
+    world: &mut mir2_world_bevy::World,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    online: &mut OnlineRegistry,
+    saves: &mut std::collections::HashMap<String, SavedHuman>,
+    ground_sessions: &mut std::collections::HashMap<String, SessionGround>,
+    shop_sessions: &mut std::collections::HashMap<String, ShopSession>,
+    sell_off_sessions: &mut std::collections::HashMap<String, game_svr::selloff::SellOffState>,
+    trade_sessions: &mut std::collections::HashMap<String, game_svr::trade::DealState>,
+    displays: &mut downlink::DisplayTable,
+    registry: Option<&mir2_envir::MapRegistry>,
+    enter_cfg: &EnterConfig,
+    process: &mut Option<ProcessServices>,
+    zone_save_outbox: &mut Vec<ZoneSaveRequest>,
+    guild_disconnect_outbox: &mut Vec<ZoneGuildDisconnectRequest>,
+    mirrors: bool,
+) -> usize {
+    let mut names: Vec<String> = ground_sessions
+        .iter()
+        .filter(|(name, sg)| {
+            !sg.bo_soft_close
+                && !sg.bo_emergency_close
+                && world.session(name).is_some_and(|s| {
+                    s.stage == mir2_world_bevy::WorldStage::InWorld
+                        && s.actor_id == Some(sg.actor_id)
+                })
+                && world.player_death_make_ghost_due(sg.actor_id)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    names.sort_unstable();
+    let mut handled = 0usize;
+    for chr in names {
+        let Some((actor_id, coords)) = ground_sessions.get(&chr).map(|sg| {
+            (
+                sg.actor_id,
+                online.find_by_chr(&chr).map(|e| (e.gate_idx, e.socket)),
+            )
+        }) else {
+            continue;
+        };
+        let leave_colors = game_svr::npc::SysMsgCfg {
+            red: (enter_cfg.red_msg_f_color, enter_cfg.red_msg_b_color),
+            ..game_svr::npc::SysMsgCfg::default()
+        };
+        if let Some(sg) = ground_sessions.get(&chr) {
+            let leave_ctx = LeaveNotifyCtx {
+                gates,
+                cfg: enter_cfg,
+                registry,
+                colors: &leave_colors,
+            };
+            notify_relations_on_leave(&chr, actor_id, sg, world, online, &leave_ctx);
+        }
+        if !world.make_ghost_player(&chr) {
+            glog!(
+                "WRN",
+                "玩家死亡超时 MakeGhost：世界侧未生效（非死亡玩家/不在世界）ChrName:{chr} actor={actor_id}"
+            );
+            continue;
+        }
+        if let Some(proc) = process.as_mut() {
+            let guild_ban: std::collections::HashMap<String, bool> = ground_sessions
+                .iter()
+                .map(|(k, sg)| (k.clone(), sg.guild.ban_guild_chat))
+                .collect();
+            let guild_rcpt = guild_recipients(&*online, &*world, &guild_ban);
+            let ProcessServices {
+                guilds,
+                guild_store,
+                ..
+            } = &mut *proc;
+            let out = guild_runtime::on_disconnect(
+                guilds,
+                guild_store.as_ref(),
+                &enter_cfg.guild_sections,
+                &enter_cfg.guild_msg_cfg,
+                &mut *ground_sessions,
+                &guild_runtime::DisconnectCtx {
+                    chr_name: &chr,
+                    bo_reconnection: false,
+                    bo_soft_close: false,
+                    now_tick: world.clock_ms as i32,
+                    server_index: i32::from(enter_cfg.server_index),
+                },
+                &guild_rcpt,
+            );
+            send_guild_notices(&out.notices, &*online, gates);
+            drop(guild_rcpt);
+            log_guild_outcome(&out, &chr);
+        } else if let Some(sg) = ground_sessions.get(&chr) {
+            if !sg.guild.guild_done {
+                guild_disconnect_outbox.push(ZoneGuildDisconnectRequest {
+                    chr_name: chr.clone(),
+                    bo_reconnection: false,
+                    bo_soft_close: false,
+                    now_tick: world.clock_ms as i32,
+                    guild_name: sg.guild.guild_name.clone(),
+                    guild_done: false,
+                });
+            }
+        }
+        deal_cancel_between(
+            &chr,
+            &*online,
+            &*world,
+            &*displays,
+            &mut *ground_sessions,
+            &mut *trade_sessions,
+            gates,
+            &enter_cfg.trade,
+            &enter_cfg.catalog,
+        );
+        if let (Some(sg), Some(e)) = (ground_sessions.get_mut(&chr), world.entities.get(actor_id)) {
+            // oracle `DealCancelA`：`Abil.HP = WAbil.HP`（`PlayObject.Base.cs:750`）；存档 hp 取 wabil。
+            sg.state.wabil.hp = e.hp;
+            sg.equip.abil.hp = sg.state.wabil.hp;
+        }
+        if let Some(proc) = process.as_mut() {
+            if let (Some(saved), Some(sg)) = (saves.get(&chr), ground_sessions.get(&chr)) {
+                save_human_rcd(
+                    &mut proc.db,
+                    &mut proc.engine,
+                    saved,
+                    &chr,
+                    world,
+                    sg,
+                    registry,
+                );
+            }
+        } else if let (Some(saved), Some(sg)) = (saves.get(&chr), ground_sessions.get(&chr)) {
+            zone_save_outbox.push(encode_zone_save(saved, &chr, world, sg, registry));
+        }
+        if let Some((gate_idx, socket)) = coords {
+            if let Some(tx) = route_to_gate(gates, gate_idx, socket, "死亡超时 MakeGhost CloseUser")
+            {
+                let _ = tx.send(SimToGate::KickUser { socket });
+            }
+        } else {
+            glog!(
+                "WRN",
+                "玩家死亡超时 MakeGhost：在线表无 ChrName={chr}（无 gate/socket 可关；仍清世界）"
+            );
+        }
+        let _ = online_take(online, &chr);
+        close_cleanup_residue(
+            world,
+            &chr,
+            saves,
+            ground_sessions,
+            shop_sessions,
+            sell_off_sessions,
+            trade_sessions,
+            displays,
+        );
+        match world.disconnect(&chr) {
+            Ok(()) => {
+                handled += 1;
+                glog!(
+                    "INF",
+                    "玩家死亡超时 MakeGhost：ChrName:{chr} socket={:?}（ghost+DisappearA→通知/交易/存档/关网关/清会话）",
+                    coords.map(|(_, s)| s)
+                );
+            }
+            Err(e) => glog!(
+                "WRN",
+                "玩家死亡超时 MakeGhost：world.disconnect 失败 ChrName:{chr}：{e:?}"
+            ),
+        }
+    }
+    if handled > 0 {
+        let sent = drain_depart_downlink(world, &*online, gates, mirrors);
+        if sent > 0 {
+            glog!(
+                "INF",
+                "玩家死亡超时 MakeGhost：离场广播 SM_DISAPPEAR {sent} 帧"
+            );
+        }
+    }
+    handled
+}
+
 /// `CM_PICKUP`/`CM_DROPITEM` 的配置层输入（`Server.conf [Setup]`，逐条 oracle 缺省见 `config.rs`）。
 #[derive(Debug, Clone, Copy)]
 struct GroundCfg {
@@ -47194,11 +47414,7 @@ fn sim_loop(
     // **尸体/复活片**：把 `Config.MakeGhostTime`（`[Setup] MakeGhostTime`，部署 90000）与
     // `GetMonstersZenTime` 的 `UserFull/ZenFastStep` 灌进世界（`BaseObject.Base.cs:85-101`）。
     // 合成 golden 场景不经 `sim_loop` ⇒ 世界保持 oracle 构造缺省，逐字节不变。
-    world.set_corpse_config(
-        enter_cfg.mon_gen.config.make_ghost_time,
-        enter_cfg.mon_gen.config.user_full,
-        enter_cfg.mon_gen.config.zen_fast_step,
-    );
+    apply_corpse_config(&mut world, &enter_cfg.mon_gen.config);
     // **卡 `openmir2-monster-interval-gate`**：`[Setup] ProcessMonsterInterval`
     // （`ServerConf.cs:636`，构造缺省 `GameSvrConf.cs:1895` = 2）灌进世界——唯一消费点 =
     // `monai::monster_ai_tick` 的不可见怪跳步门（`WorldServer.MonGen.cs:294`）。
@@ -53172,6 +53388,8 @@ impl HostLoop {
         let mut login_tails = &mut self.login_tails;
         let aoi_frames_total = &mut self.aoi_frames_total;
         let mut trade_sessions = &mut self.trade_sessions;
+        let shop_sessions = &mut self.shop_sessions;
+        let sell_off_sessions = &mut self.sell_off_sessions;
         let mut monster_walk_seen = &mut self.monster_walk_seen;
         let gates = &mut self.gates;
         let ticks = &mut self.ticks;
@@ -53250,8 +53468,8 @@ impl HostLoop {
                 &*saves,
                 &*online,
                 &*gates,
-                &mut self.shop_sessions,
-                &mut self.sell_off_sessions,
+                &mut *shop_sessions,
+                &mut *sell_off_sessions,
                 &svc.merchant_book,
                 &svc.npc_vars_base,
                 &enter_cfg.catalog,
@@ -53278,6 +53496,32 @@ impl HostLoop {
             #[cfg(test)]
             RAN_SEGMENTS.with(|c| c.set(c.get() | PhaseSet::FRAMES));
             let t = host_prof.begin();
+            // **卡 `openmir2-player-makeghost-missing-paths-20261220`**：玩家死亡超时 MakeGhost
+            // 宿主收口（oracle `BaseObject.Base.cs:83-104` strict > → PlayObject.MakeGhost →
+            // ghost 支清理）；区 0 与区 k 都在本段执行。
+            let death_ghosts = drain_player_death_ghosts(
+                &mut *world,
+                &*gates,
+                online,
+                &mut *saves,
+                &mut *ground_sessions,
+                &mut *shop_sessions,
+                &mut *sell_off_sessions,
+                &mut *trade_sessions,
+                &mut *displays,
+                registry.as_ref(),
+                enter_cfg,
+                process,
+                &mut self.zone_save_outbox,
+                &mut self.guild_disconnect_outbox,
+                self.mirrors,
+            );
+            if death_ghosts > 0 {
+                glog!(
+                    "INF",
+                    "玩家死亡超时 MakeGhost：本 tick 收口 {death_ghosts} 人"
+                );
+            }
             // **run-gap 状态到期**：`PlayObject.Run` 的烈火 20s / 双龙 60s（`PlayObject.Message.cs:54-64`）
             // ⇒ `SpiritsGone` 的 `SM_SYSMESSAGE(100)` + `+UFIR`/`+UTWN` 短包。oracle 在玩家自己的
             // `Run()` 内即时发；本宿主在世界 tick 后按记录出帧。
@@ -162036,6 +162280,7 @@ mod zone_map_data_tests {
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
             // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         )
     }
 
@@ -162066,6 +162311,7 @@ mod zone_map_data_tests {
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
             // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         // 正例：注入生效。
         assert_eq!(
@@ -162101,6 +162347,7 @@ mod zone_map_data_tests {
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
             // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         assert_eq!(
             st2.host.world.need_exps.len(),
@@ -162137,6 +162384,7 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         assert_eq!(st.host.world.party_cfg.group_members_max, 7);
         assert_eq!(st.host.world.party_cfg.group_msg_prefix, "组:");
@@ -162163,6 +162411,7 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &shared,
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         assert!(
             std::sync::Arc::ptr_eq(&st.host.world.item_number_shared(), &shared),
@@ -162197,6 +162446,7 @@ mod zone_map_data_tests {
             &counter,
             // 不注入目录（空共享表 = 旧实现里区 k 的现状）。
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         assert!(st.host.world.item_catalog_shared().is_empty());
         let drop_list = vec![mir2_data::models::MonsterDropItem {
@@ -162249,6 +162499,7 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &counter,
             &cat,
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         assert!(
             std::sync::Arc::ptr_eq(zone0.item_catalog_shared(), &cat),
@@ -162306,6 +162557,7 @@ mod zone_map_data_tests {
             &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
             &shared,
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         // `sim_loop` 的 store（`[Setup]ItemNumber + 屏障A`）之后的任何造件。
         let init = 412_071;
@@ -162377,6 +162629,7 @@ mod zone_map_data_tests {
                         &mir2_world_bevy::stone_mine::StoneMineConfig::default(),
                         &shared,
                         &catalog,
+                        &mir2_world_bevy::mongen::MonGenConfig::default(),
                     );
                     st.host.world
                 };
@@ -162453,6 +162706,7 @@ mod zone_map_data_tests {
             &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
             // 卡 `openmir2-zonek-item-catalog-injection`：本用例不关心目录 ⇒ 共享空表。
             &std::sync::Arc::new(Vec::new()),
+            &mir2_world_bevy::mongen::MonGenConfig::default(),
         );
         let w = &st.host.world;
         assert!(
@@ -181865,6 +182119,615 @@ mod marry_pose_wiring {
         let want = "[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!";
         assert!(sys.contains(&(902, sysmsg_wire(wife, &npc_vars, want))));
         assert!(sys.contains(&(901, sysmsg_wire(husband, &npc_vars, want))));
+    }
+}
+
+#[cfg(test)]
+mod player_makeghost_tests {
+    use super::*;
+    use mir2_storage::MemPack;
+    use std::collections::HashMap;
+
+    type Gates = HashMap<u8, mpsc::UnboundedSender<SimToGate>>;
+
+    fn online_entry(chr: &str, sock: i32, actor: i32) -> OnlineEntry {
+        OnlineEntry {
+            account: format!("acct-{chr}"),
+            chr_name: chr.to_string(),
+            session_id: 1,
+            gate_idx: 0,
+            socket: sock,
+            actor_id: actor,
+        }
+    }
+
+    fn deployed_conf(extra: &str) -> crate::strings::StringConf {
+        let mut text = String::from("[String]\n");
+        text.push_str(extra);
+        crate::strings::parse(text.as_bytes())
+    }
+
+    fn gate0() -> (Gates, mpsc::UnboundedReceiver<SimToGate>) {
+        let (tx, rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: Gates = HashMap::new();
+        gates.insert(0, tx);
+        (gates, rx)
+    }
+
+    fn msg_text(body: &[u8]) -> Vec<u8> {
+        mir2_protocol::edcode::decode(&body[mir2_protocol::frame::CommandMessage::SIZE..])
+    }
+
+    fn add_map_player(
+        world: &mut mir2_world_bevy::World,
+        id: i32,
+        name: &str,
+        x: i32,
+        y: i32,
+        dir: u8,
+    ) -> i32 {
+        world.open_session(name);
+        let mut e = mir2_world_bevy::EntitySpawn::new(id, name, x, y);
+        e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        e.ai.dir = dir;
+        e.hp = 100;
+        e.max_hp = 100;
+        world.enter_map(name, e, 0).expect("进图")
+    }
+
+    struct DeathGhostRig {
+        world: mir2_world_bevy::World,
+        online: OnlineRegistry,
+        ground: HashMap<String, SessionGround>,
+        saves: HashMap<String, SavedHuman>,
+        shop: HashMap<String, ShopSession>,
+        sell: HashMap<String, game_svr::selloff::SellOffState>,
+        trade: HashMap<String, game_svr::trade::DealState>,
+        displays: downlink::DisplayTable,
+        gates: Gates,
+        rx: mpsc::UnboundedReceiver<SimToGate>,
+        cfg: EnterConfig,
+        process: Option<ProcessServices>,
+        zone_saves: Vec<ZoneSaveRequest>,
+        guild_outbox: Vec<ZoneGuildDisconnectRequest>,
+        dead: i32,
+        spouse: i32,
+        master: i32,
+        observer: i32,
+    }
+
+    fn death_ghost_rig(process_on: bool) -> DeathGhostRig {
+        let mut world = mir2_world_bevy::World::with_maps(vec![(64, 64)]);
+        world.set_corpse_config(90_000, 5000, 300);
+        let dead = add_map_player(&mut world, 0, "leaver", 10, 10, 2);
+        {
+            let e = world.entities.get_mut(dead).unwrap();
+            e.life_cycle.death = true;
+            e.life_cycle.death_tick = 1_000;
+            e.vitals.hp = 0;
+        }
+        let spouse = add_map_player(&mut world, 602, "spouse", 11, 10, 6);
+        let master = add_map_player(&mut world, 603, "master", 12, 10, 6);
+        let observer = add_map_player(&mut world, 604, "observer", 13, 10, 6);
+        world.master_upsert_login(master, true, "leaver");
+        world.master_upsert_login(dead, false, "master");
+        world.master_add_student(master, dead);
+        world.master_set_human(master, Some(dead));
+        world.master_set_human(dead, Some(master));
+        world.entities.pvp_state_mut(dead).unwrap().dear_human = Some(spouse);
+        world.entities.pvp_state_mut(spouse).unwrap().dear_human = Some(dead);
+
+        let mut online = OnlineRegistry::new();
+        for (chr, sock, id) in [
+            ("leaver", 901, dead),
+            ("spouse", 902, spouse),
+            ("master", 903, master),
+            ("observer", 904, observer),
+        ] {
+            online_set(&mut online, online_entry(chr, sock, id));
+        }
+        let mut ground = HashMap::new();
+        for (chr, id) in [
+            ("leaver", dead),
+            ("spouse", spouse),
+            ("master", master),
+            ("observer", observer),
+        ] {
+            let mut sg = crate::tests::test_session_ground(id);
+            if chr == "leaver" {
+                sg.gm.dear_name = "spouse".to_string();
+                sg.gm.master_name = "master".to_string();
+                sg.gm.is_master = false;
+                // 用来验证存档前 `DealCancelA` 的 `Abil.HP = WAbil.HP` 同步：会话投影故意留旧值 99。
+                sg.state.wabil.hp = 99;
+                sg.equip.abil.hp = 99;
+            }
+            ground.insert(chr.to_string(), sg);
+        }
+        let mut saves = HashMap::new();
+        saves.insert(
+            "leaver".to_string(),
+            SavedHuman {
+                account: "acct-leaver".to_string(),
+                record: record::PlayerRecord::default(),
+                enter_map: "0".to_string(),
+                derived: None,
+            },
+        );
+        let mut shop: HashMap<String, ShopSession> = HashMap::new();
+        shop.insert("leaver".to_string(), ShopSession::default());
+        let mut sell: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        sell.insert("leaver".to_string(), Default::default());
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            dead,
+            downlink::ActorDisplay::new(2, 0, 0, 0, 0, 255, b"DEAD".to_vec()),
+        );
+        let (gates, rx) = gate0();
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MANLONGOUTDEARONLINEMSG=D:%d@%m(%x:%y)\n\
+             MASTERLISTLONGOUTMASTERONLINEMSG=M:%d:%s@%m(%x:%y)\n\
+             MASTERLONGOUTMASTERLISTONLINEMSG=S:%s@%m(%x:%y)\n",
+        ));
+        DeathGhostRig {
+            world,
+            online,
+            ground,
+            saves,
+            shop,
+            sell,
+            trade: HashMap::new(),
+            displays,
+            gates,
+            rx,
+            cfg,
+            process: process_on.then(ProcessServices::for_test),
+            zone_saves: Vec::new(),
+            guild_outbox: Vec::new(),
+            dead,
+            spouse,
+            master,
+            observer,
+        }
+    }
+
+    impl DeathGhostRig {
+        fn drain(&mut self) -> usize {
+            drain_player_death_ghosts(
+                &mut self.world,
+                &self.gates,
+                &mut self.online,
+                &mut self.saves,
+                &mut self.ground,
+                &mut self.shop,
+                &mut self.sell,
+                &mut self.trade,
+                &mut self.displays,
+                None,
+                &self.cfg,
+                &mut self.process,
+                &mut self.zone_saves,
+                &mut self.guild_outbox,
+                false,
+            )
+        }
+
+        fn events(&mut self) -> Vec<SimToGate> {
+            let mut out = Vec::new();
+            while let Ok(ev) = self.rx.try_recv() {
+                out.push(ev);
+            }
+            out
+        }
+    }
+
+    fn frames(events: &[SimToGate]) -> Vec<(i32, Vec<u8>)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SimToGate::SendFrame { socket, body } => Some((*socket, body.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn sys_texts(frames: &[(i32, Vec<u8>)], socket: i32) -> Vec<Vec<u8>> {
+        frames
+            .iter()
+            .filter(|(s, b)| {
+                *s == socket
+                    && mir2_protocol::frame::CommandMessage::from_bytes(b)
+                        .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_SYSMESSAGE)
+            })
+            .map(|(_, b)| msg_text(b))
+            .collect()
+    }
+
+    /// H1：死亡超时通知配偶/师父并按 oracle 清关系；drain 走统一 `notify_relations_on_leave`。
+    #[test]
+    fn h1_death_timeout_notifies_spouse_and_master_and_clears_relations() {
+        let mut r = death_ghost_rig(true);
+        r.world.clock_ms = 1_000 + 90_000;
+        assert_eq!(r.drain(), 0, "strict >：恰等 90000 不触发");
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        let ev = r.events();
+        let fr = frames(&ev);
+        assert!(
+            sys_texts(&fr, 902).contains(&b"D:spouse@(10:10)".to_vec()),
+            "配偶红字：{:?}",
+            sys_texts(&fr, 902)
+        );
+        assert!(
+            sys_texts(&fr, 903).contains(&b"M:master:leaver@(10:10)".to_vec()),
+            "师父红字：{:?}",
+            sys_texts(&fr, 903)
+        );
+        assert_eq!(
+            r.world.entities.pvp_state(r.spouse).unwrap().dear_human,
+            None
+        );
+        // 死者实体已在收口末尾 world.disconnect 摘除；其 dear_human 清空由
+        // notify_spouse_on_leave 的同源用例直接覆盖（此处断言对侧+师徒表）。
+        let ms = r.world.master_state(r.master).expect("master state");
+        assert_eq!(ms.master_human, None);
+        assert!(ms.master_list.is_empty());
+        assert!(r.world.master_state(r.dead).is_none());
+    }
+
+    /// H1b：师父侧（倒序 `MasterList`）死亡超时同样通知学生并清其 `MasterHuman`。
+    #[test]
+    fn h1b_death_timeout_master_side_notifies_students_and_clears() {
+        let mut r = death_ghost_rig(true);
+        let student = add_map_player(&mut r.world, 605, "student", 14, 10, 6);
+        online_set(&mut r.online, online_entry("student", 905, student));
+        r.ground.insert(
+            "student".to_string(),
+            crate::tests::test_session_ground(student),
+        );
+        r.world.master_upsert_login(r.dead, true, "");
+        r.world.master_set_human(r.dead, None);
+        r.world.master_add_student(r.dead, student);
+        r.world.master_upsert_login(student, false, "leaver");
+        r.world.master_set_human(student, Some(r.dead));
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        let ev = r.events();
+        let fr = frames(&ev);
+        assert!(
+            sys_texts(&fr, 905).contains(&b"S:leaver@(10:10)".to_vec()),
+            "徒弟红字：{:?}",
+            sys_texts(&fr, 905)
+        );
+        let st = r.world.master_state(student).expect("student state");
+        assert_eq!(st.master_human, None, "徒弟 MasterHuman 必须清空");
+        assert!(r.world.master_state(r.dead).is_none());
+    }
+
+    /// H2：ghost/实体/AOI 消失/网关 KickUser（无 528）/online/会话四表/展示清理与幂等。
+    #[test]
+    fn h2_death_timeout_ghosts_removes_session_and_kicks_gate() {
+        let mut r = death_ghost_rig(true);
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        let ev = r.events();
+        assert!(
+            r.online.iter().any(|e| e.actor_id == r.observer),
+            "observer 仍在线（只摘死者）"
+        );
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, SimToGate::KickUser { socket } if *socket == 901)),
+            "必须向死者 socket 发 KickUser（oracle CloseUser）"
+        );
+        let fr = frames(&ev);
+        assert!(
+            !fr.iter().any(|(s, b)| {
+                *s == 901
+                    && mir2_protocol::frame::CommandMessage::from_bytes(b)
+                        .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_OUTOFCONNECTION)
+            }),
+            "死亡不是 BoKickFlag ⇒ 不得发 SM_OUTOFCONNECTION(528)"
+        );
+        let disappear: Vec<i32> = fr
+            .iter()
+            .filter(|(s, b)| {
+                *s == 904
+                    && mir2_protocol::frame::CommandMessage::from_bytes(b)
+                        .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_DISAPPEAR)
+            })
+            .filter_map(|(_, b)| {
+                mir2_protocol::frame::CommandMessage::from_bytes(b).map(|cm| cm.recog)
+            })
+            .collect();
+        assert_eq!(
+            disappear,
+            vec![r.dead],
+            "observer 收到单帧 SM_DISAPPEAR(Recog=死者 id)（D-A/T-353 单帧）"
+        );
+        assert!(r.world.entities.get(r.dead).is_none(), "实体最终摘除");
+        assert!(r.online.iter().all(|e| e.chr_name != "leaver"));
+        assert!(!r.ground.contains_key("leaver"));
+        assert!(!r.saves.contains_key("leaver"));
+        assert!(!r.shop.contains_key("leaver"));
+        assert!(!r.sell.contains_key("leaver"));
+        assert!(!r.trade.contains_key("leaver"));
+        assert!(r.displays.get(r.dead).is_none(), "展示表摘除");
+        assert_eq!(
+            r.world.session("leaver").unwrap().actor_id,
+            None,
+            "world session actor_id 清空"
+        );
+        // 幂等：第二 tick 无任何事件/重复收口。
+        r.world.clock_ms += 200;
+        assert_eq!(r.drain(), 0);
+        assert!(r.events().is_empty());
+    }
+
+    /// H3：交易中死亡超时：`DealCancelA` 先于存档（交易栏物品退回并写进存档、hp=0），
+    /// 对手收到取消帧；覆盖 zone k `process=None` 的 `zone_save_outbox` 分支。
+    #[test]
+    fn h3_death_timeout_trade_cancel_before_save_and_save_contains_returned_item() {
+        let mut r = death_ghost_rig(false);
+        let item = game_svr::bag::BagItem::new(4242, 101);
+        r.trade.insert(
+            "leaver".to_string(),
+            game_svr::trade::DealState {
+                deal_creature: Some(r.spouse),
+                dealing: true,
+                deal_item_list: vec![item.clone()],
+                ..Default::default()
+            },
+        );
+        r.trade.insert(
+            "spouse".to_string(),
+            game_svr::trade::DealState {
+                deal_creature: Some(r.dead),
+                dealing: true,
+                ..Default::default()
+            },
+        );
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        let ev = r.events();
+        let fr = frames(&ev);
+        assert!(
+            fr.iter().any(|(s, b)| {
+                *s == 902
+                    && mir2_protocol::frame::CommandMessage::from_bytes(b)
+                        .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_DEALCANCEL)
+            }),
+            "对手必须收到 SM_DEALCANCEL"
+        );
+        assert_eq!(r.zone_saves.len(), 1, "区 k 分支产出 ZoneSaveRequest");
+        let back = mir2_storage::SaveCharacterData::from_bytes(&r.zone_saves[0].packet)
+            .expect("DBSvr SaveCharacterData 可解");
+        let cdi = back.character_data.as_ref().expect("CharacterDataInfo");
+        let data = cdi.data.as_ref().expect("CharacterData");
+        let abil = data.abil.as_ref().expect("Ability");
+        assert_eq!(
+            abil.hp, 0,
+            "DealCancelA/存档前 hp 同步为 0（旧投影 99 被覆盖）"
+        );
+        let bag = data.bag_items.as_ref().expect("bag_items");
+        assert!(
+            bag.iter()
+                .flatten()
+                .any(|it| it.make_index == 4242 && it.index == 101),
+            "交易栏物品必须在存档前退回背包（否则 DealCancelA 晚于存档）"
+        );
+        assert!(
+            !r.trade.get("spouse").is_some_and(|t| t.dealing),
+            "对手交易态也必须取消"
+        );
+    }
+
+    /// H4：行会成员死亡超时：`guild_runtime::on_disconnect(false,false)` 执行
+    /// check_save + `del_human_obj_member`（oracle DelHumanObj 的 Compare==1 怪癖），无 104。
+    #[test]
+    fn h4_death_timeout_guild_cleanup_no_104() {
+        let mut r = death_ghost_rig(true);
+        let gcfg = mir2_world_bevy::GuildConfig::default();
+        {
+            let proc = r.process.as_mut().expect("process Some");
+            assert!(proc.guilds.add_guild("G", "chief", &gcfg));
+            let g = proc.guilds.find_guild_mut("G").unwrap();
+            g.add_member("leaver", &gcfg, 1_000);
+            g.add_member("m", &gcfg, 1_000); // Compare("m","leaver")==1 ⇒ 命中清槽支
+        }
+        r.ground.get_mut("leaver").unwrap().guild.guild_name = Some("G".to_string());
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        let ev = r.events();
+        let fr = frames(&ev);
+        assert!(
+            !fr.iter().any(|(_, b)| {
+                mir2_protocol::frame::CommandMessage::from_bytes(b)
+                    .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_GUILDMESSAGE)
+            }),
+            "bo_reconnection=false/bo_soft_close=false ⇒ 不发 104"
+        );
+        let g = r
+            .process
+            .as_ref()
+            .unwrap()
+            .guilds
+            .find_guild("G")
+            .expect("guild");
+        let members: Vec<&str> = g
+            .ranks
+            .iter()
+            .flat_map(|rk| rk.members.iter().map(String::as_str))
+            .collect();
+        assert!(
+            !members.contains(&"m"),
+            "Compare==1 支的成员槽被清（guild on_disconnect 真执行）"
+        );
+        assert!(
+            members.contains(&"leaver"),
+            "等值 Compare==0 怪癖照抄：leaver 槽保留"
+        );
+    }
+
+    /// H5：T-350 早退怪癖：`!IsMaster && MasterHuman==null && MasterList>0` 时通知按 oracle
+    /// 早退（不通知/不清对方表），Rust 按 T-350 既定政策仍摘除实体/清会话，不泄漏。
+    #[test]
+    fn h5_death_timeout_t350_early_return_policy() {
+        let mut r = death_ghost_rig(true);
+        r.world.master_upsert_login(r.dead, false, "");
+        r.world.master_set_human(r.dead, None);
+        r.world.master_add_student(r.dead, 999);
+        // master 仍持有 dead（模拟残缺对方表）；早退支不应清它。
+        assert_eq!(
+            r.world.master_state(r.master).unwrap().master_human,
+            Some(r.dead)
+        );
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1, "T-350 政策：仍收割，避免实体永久滞留");
+        let ev = r.events();
+        let fr = frames(&ev);
+        assert!(
+            sys_texts(&fr, 903).is_empty(),
+            "早退支不得给师父发通知：{:?}",
+            sys_texts(&fr, 903)
+        );
+        assert!(
+            r.world.master_state(r.master).unwrap().master_human == Some(r.dead),
+            "早退支不清对方表（T-350 原语义）"
+        );
+        assert!(r.world.entities.get(r.dead).is_none());
+        assert!(!r.ground.contains_key("leaver"));
+    }
+
+    /// H6：未到点/软关会话/活人/二次 tick 幂等均不误触。
+    #[test]
+    fn h6_death_timeout_not_triggered_before_and_not_for_softclose_or_alive() {
+        let mut r = death_ghost_rig(true);
+        r.world.clock_ms = 1_000 + 90_000;
+        assert_eq!(r.drain(), 0);
+        assert!(!r.world.entities.get(r.dead).unwrap().ghost);
+        assert!(r.online.iter().any(|e| e.chr_name == "leaver"));
+        // 软关标志：不抢 Closed 路径
+        r.ground.get_mut("leaver").unwrap().bo_soft_close = true;
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 0, "bo_soft_close 会话不得被死亡超时 drain 抢收");
+        r.ground.get_mut("leaver").unwrap().bo_soft_close = false;
+        // 活人（death=false）不触发
+        r.world.entities.get_mut(r.dead).unwrap().life_cycle.death = false;
+        assert_eq!(r.drain(), 0);
+        r.world.entities.get_mut(r.dead).unwrap().life_cycle.death = true;
+        assert_eq!(r.drain(), 1);
+        r.world.clock_ms += 200;
+        assert_eq!(r.drain(), 0, "第二次 tick 幂等");
+    }
+
+    /// H7：`tick_phase_rest` 的 `FRAMES` 段真实调用 drain；区 k `process=None` 走 outbox；
+    /// `apply_corpse_config` 把部署 90000 灌入区 k World（与区 0 同源）。
+    #[test]
+    fn h7_death_timeout_frames_wiring_zone_k_outbox_and_corpse_config() {
+        // (a) FRAMES 段真实接线：HostLoop 空壳 + 一个到点死亡玩家。
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let mut host = HostLoop::for_zone(zone::ZoneId::new(0), &[(64, 64)], Some(0), &counter);
+        host.world.set_corpse_config(90_000, 5000, 300);
+        host.world.open_session("dead");
+        let mut sp = mir2_world_bevy::EntitySpawn::new(0, "dead", 10, 10);
+        sp.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        sp.ai.dir = 2;
+        let dead = host.world.enter_map("dead", sp, 0).expect("enter");
+        {
+            let e = host.world.entities.get_mut(dead).unwrap();
+            e.life_cycle.death = true;
+            e.life_cycle.death_tick = 1_000;
+            e.vitals.hp = 0;
+        }
+        host.ground_sessions
+            .insert("dead".to_string(), crate::tests::test_session_ground(dead));
+        online_set(&mut host.online, online_entry("dead", 901, dead));
+        host.saves.insert(
+            "dead".to_string(),
+            SavedHuman {
+                account: "acct-dead".to_string(),
+                record: record::PlayerRecord::default(),
+                enter_map: "0".to_string(),
+                derived: None,
+            },
+        );
+        host.world.clock_ms = 1_000 + 90_001;
+        let mut shared = SharedServices::for_test();
+        shared.enter_cfg = EnterConfig::for_test(deployed_conf(""));
+        let mut process = Some(ProcessServices::for_test());
+        let mut scratch = TickScratch {
+            rec: Some(mir2_world_bevy::TickRecord::default()),
+            ..Default::default()
+        };
+        let _ = host.tick_phase_rest(
+            &mut shared,
+            &mut process,
+            PhaseSet(PhaseSet::FRAMES),
+            &mut scratch,
+            std::time::Instant::now(),
+            None,
+        );
+        assert!(
+            !host.ground_sessions.contains_key("dead"),
+            "FRAMES 段必须调用 drain_player_death_ghosts"
+        );
+        assert!(host.online.iter().all(|e| e.chr_name != "dead"));
+        assert!(host.world.entities.get(dead).is_none());
+
+        // (b) 区 k outbox 分支（process=None）：存档进 zone_save_outbox、guild 进 outbox。
+        let mut rk = death_ghost_rig(false);
+        rk.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(rk.drain(), 1);
+        assert_eq!(rk.zone_saves.len(), 1, "区 k 存档走 zone_save_outbox");
+        assert_eq!(rk.guild_outbox.len(), 1, "区 k 行会断线走 outbox");
+        assert_eq!(rk.guild_outbox[0].chr_name, "leaver");
+        assert!(!rk.guild_outbox[0].bo_soft_close);
+        assert!(!rk.guild_outbox[0].bo_reconnection);
+
+        // (c) 区 k corpse config 与区 0 同源（部署 MakeGhostTime=90000，不是默认 180000）。
+        let mut w = mir2_world_bevy::World::with_maps(vec![(8, 8)]);
+        assert_eq!(w.make_ghost_time, 180_000, "World 构造缺省 180000");
+        let mg = mir2_world_bevy::mongen::MonGenConfig {
+            make_ghost_time: 90_000,
+            ..Default::default()
+        };
+        apply_corpse_config(&mut w, &mg);
+        assert_eq!(
+            w.make_ghost_time, 90_000,
+            "apply_corpse_config 灌部署 90000"
+        );
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("apply_corpse_config(&mut state.host.world, corpse_cfg);"),
+            "new_zone_state 必须调用 apply_corpse_config（区 k 90s 同源）"
+        );
+        assert!(
+            src.contains("&sim_enter_cfg.mon_gen.config,"),
+            "区 k spawn_zone 必须把部署 config 传入 new_zone_state"
+        );
+    }
+
+    /// H8：存档取实时实体态（坐标/朝向/HP=0），即使会话投影仍是旧值；`save_human_rcd`
+    /// 必须在 `close_cleanup_residue`/`world.disconnect` 之前（否则 outbox 缺/回落）。
+    #[test]
+    fn h8_death_timeout_save_before_disconnect_uses_live_entity() {
+        let mut r = death_ghost_rig(false);
+        {
+            let e = r.world.entities.get_mut(r.dead).unwrap();
+            e.ai.dir = 2;
+            e.vitals.hp = 0;
+        }
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        assert_eq!(r.zone_saves.len(), 1);
+        let back = mir2_storage::SaveCharacterData::from_bytes(&r.zone_saves[0].packet)
+            .expect("SaveCharacterData");
+        let data = back.character_data.as_ref().unwrap().data.as_ref().unwrap();
+        assert_eq!((data.cur_x, data.cur_y), (10, 10), "实体坐标落档");
+        assert_eq!(data.dir, 2, "实体朝向落档");
+        assert_eq!(data.abil.as_ref().unwrap().hp, 0, "实体 hp=0 落档");
+        assert_eq!(data.cur_map.as_deref(), Some("0"), "当前图名落档");
     }
 }
 
