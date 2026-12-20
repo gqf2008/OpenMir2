@@ -2455,6 +2455,8 @@ impl Engine<'_, '_> {
     /// 方向/性别门 → 双方 `IsStartMaster` 握手（空参）→ `REQUESTMASTER` 互填
     /// `PoseBaseObject` → `RESPONSEMASTER OK` 门（先双向 `PoseBaseObject` 互指、再双旗）成功
     /// 写 `MasterName/IsMaster/MasterList.Add(pose)`；非 OK 支清双旗。早退/静默分支逐行照抄。
+    /// pose 侧标签（`@StartMaster`/`@RevMaster`/`@EndMaster` 等）经 `pose_goto_label` 在命令尾
+    /// 应用，执行点与既有 **T-319** 同族（D3：不改 whitelist 历史行，代码注释 + verify 引用）。
     fn action_of_master(&mut self, info: &QuestActionInfo) {
         if !self.player.master_name().is_empty() {
             return;
