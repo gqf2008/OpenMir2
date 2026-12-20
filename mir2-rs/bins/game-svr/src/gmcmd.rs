@@ -2442,17 +2442,22 @@ impl<'a> GmWorld<'a> {
         maps.map_desc_of(map_id).unwrap_or_default().to_string()
     }
 
-    /// B3：目标会话 `PlayObject.CanMasterRecall`（OrdinalIgnoreCase）；未注入/未命中 ⇒ false。
-    fn master_can_recall(&self, chr_name: &str) -> bool {
+    /// B3：目标会话 `PlayObject.CanMasterRecall`（OrdinalIgnoreCase）。
+    ///
+    /// - 未注入快照（旧夹具/未接线退化）⇒ `Some(false)`（保留原「不允许传送」退化）；
+    /// - 注入快照且命中 ⇒ `Some(bool)`；
+    /// - 注入快照但**无该会话**（离线/已无 `PlayObject` 的 stale MasterList 项）⇒ `None`，
+    ///   调用方按 oracle `RecallHuman` 的 `GetPlayObject == null` 静默（P3 披露/对齐）。
+    fn master_can_recall(&self, chr_name: &str) -> Option<bool> {
         let Some(map) = self.master_can_recall else {
-            return false;
+            return Some(false);
         };
         if let Some(v) = map.get(chr_name) {
-            return *v;
+            return Some(*v);
         }
         map.iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(chr_name))
-            .is_some_and(|(_, v)| *v)
+            .map(|(_, v)| *v)
     }
 
     fn flag_of(&self, map_id: usize) -> Option<&'a mir2_envir::MapInfoFlag> {
@@ -5424,13 +5429,15 @@ fn master_recall(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     }
     let mut r = GmResult::empty();
     for apprentice in sess.master_list.clone() {
-        if world.master_can_recall(&apprentice) {
-            sess.pending_master_recall.push(apprentice);
-        } else {
-            r.msgs.push(GmMsg {
+        match world.master_can_recall(&apprentice) {
+            Some(true) => sess.pending_master_recall.push(apprentice),
+            Some(false) => r.msgs.push(GmMsg {
                 color: GmColor::Red,
                 text: format!("{apprentice} 不允许传送!!!"),
-            });
+            }),
+            // 注入快照里无此会话（离线/stale MasterList 项）：oracle `RecallHuman` 的
+            // `GetPlayObject == null` 支静默（不红字、不装 pending）。
+            None => {}
         }
     }
     r
@@ -9383,6 +9390,26 @@ mod tests {
             vec![(GmColor::Red, "稍等一会才能再次使用此功能!!!")]
         );
         assert!(sess.pending_master_recall.is_empty());
+    }
+
+    /// B3 P3：快照里无该会话（离线/无 PlayObject 的 stale MasterList 项）⇒ 静默跳过（不红字、
+    /// 不装 pending）；有会话 false 才红字；有会话 true 进 pending。
+    #[test]
+    fn master_recall_missing_session_is_silent_like_get_play_object_null() {
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        sess.is_master = true;
+        sess.master_list = vec!["alice".to_string(), "gone".to_string(), "bob".to_string()];
+        let mut can = std::collections::HashMap::new();
+        can.insert("alice".to_string(), true);
+        can.insert("bob".to_string(), false);
+        let view = GmWorld::new(&guilds)
+            .with_now(50_000)
+            .with_master_can_recall(&can);
+        let r = execute(&mut sess, &cfg, &view, "@jkt76");
+        assert_eq!(texts(&r), vec![(GmColor::Red, "bob 不允许传送!!!")]);
+        assert_eq!(sess.pending_master_recall, vec!["alice".to_string()]);
     }
 
     /// B3 `@jkt76` 混合多徒弟：允许/拒绝穿插保序；大小写不敏感匹配快照；不产帧/42。

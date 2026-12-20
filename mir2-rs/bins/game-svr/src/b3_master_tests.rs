@@ -949,3 +949,35 @@ fn b3_search_master_delivers_target_messages_to_each_socket_with_colors_and_cros
         .iter()
         .any(|(_, b)| ident_of(b) == mir2_protocol::messages::SM_USERNAME));
 }
+
+/// **B3 P3**：`UnForceMasterList` 启动 seed helper 行为 + 区 0/区 k 共用接线（源码点名两处调用）。
+#[test]
+fn b3_unforce_seed_helper_covers_sim_loop_and_zone_k() {
+    let mut cfg = EnterConfig::for_test(deployed_conf(""));
+    cfg.unforce_master_list = vec!["师父甲".to_string(), "师父乙".to_string()];
+    let mut world = mir2_world_bevy::World::new(32, 32);
+    seed_master_tables(&mut world, &cfg);
+    assert_eq!(
+        world.unforce_master_list(),
+        &["师父甲".to_string(), "师父乙".to_string()],
+        "seed helper 把 EnterConfig.unforce_master_list 灌入 World"
+    );
+    let src = include_str!("lib.rs");
+    assert!(
+        src.contains("seed_master_tables(&mut world, &enter_cfg);"),
+        "区 0 sim_loop 必须经 seed_master_tables 装载"
+    );
+    assert!(
+        src.contains("seed_master_tables(&mut state.host.world, &sim_enter_cfg);"),
+        "区 k 必须经同一 seed_master_tables 装载"
+    );
+    for needle in [
+        "fn gm_sync_master_view(",
+        "fn gm_master_can_recall_snapshot(",
+        "fn apply_pending_gm_master_outputs(",
+        "master_can_recall: Some(&master_can_recall),\n                                                };",
+        "apply_pending_gm_master_outputs(\n                                                    ground_sessions,\n                                                    world,\n                                                    displays,\n                                                    online,\n                                                    gates,\n                                                    &login_msg_colors,\n                                                    &head.chr_name,",
+    ] {
+        assert!(src.contains(needle), "@Login/admin/脚本共享收口缺接线：{needle}");
+    }
+}

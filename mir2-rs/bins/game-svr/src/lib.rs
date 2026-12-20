@@ -5895,10 +5895,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
                         apply_combat_timing_config(&mut state.host.world, &sim_enter_cfg);
                         // **B3**：`M2Share.UnForceMasterList` 是进程级表（`GameApp.cs:172` 启动装载），
                         // 区 k 的 `CheckMaster` 读同一份 ⇒ 与区 0 同源 seed。
-                        state
-                            .host
-                            .world
-                            .master_seed_unforce_list(&sim_enter_cfg.unforce_master_list);
+                        seed_master_tables(&mut state.host.world, &sim_enter_cfg);
                         *slot = Some(Arc::new(std::sync::Mutex::new(state)));
                     }
                 }
@@ -7557,13 +7554,14 @@ fn handle_say_event(env: SayEnv<'_>, chr_name: &str, socket: i32, tail: Option<&
         env.enter_cfg,
         chr_name,
     );
-    // B3：`@jkt76` 的 `RecallHuman` 宿主落地（命令体只装允许的徒弟名；同事件、在 GM 回字之前）。
-    let _ = apply_pending_master_recall(
+    // B3 R2：`@jkt76` RecallHuman + `@fdht7ed` 目标消息统一收口（命令体只装 pending；同事件、在 GM 回字之前）。
+    apply_pending_gm_master_outputs(
         env.ground_sessions,
         env.world,
         env.displays,
         env.online,
         env.gates,
+        env.colors,
         chr_name,
     );
     // **族 M（卡 `openmir2-gm-family-m-spawn-make`）**：刷怪/造物落地
@@ -7937,6 +7935,90 @@ fn send_self_sysmsg(
     );
 }
 
+/// **B3 R2**：全会话 `GmSession.can_master_recall` 快照（`@jkt76` 逐徒弟 `CanMasterRecall` 的
+/// 对方会话视图）。CM_SAY / admin / 脚本桥 / `@Login` 共用。
+fn gm_master_can_recall_snapshot(
+    sessions: &std::collections::HashMap<String, SessionGround>,
+) -> std::collections::HashMap<String, bool> {
+    sessions
+        .iter()
+        .map(|(name, sg)| (name.clone(), sg.gm.can_master_recall))
+        .collect()
+}
+
+/// **B3 R2**：把 `World::master_state` 在线镜像同步到 `GmSession`（`@jkt76`/`@fdht7ed` 的
+/// `MasterList`/`MasterHuman`/`MasterName`/`IsMaster` 读面）。世界表缺失（单测只设会话字段）
+/// 时保留现有值。CM_SAY / admin / 脚本桥 / `@Login` 共用。
+fn gm_sync_master_view(sess: &mut gmcmd::GmSession, world: &mir2_world_bevy::World, actor_id: i32) {
+    if let Some(st) = world.master_state(actor_id) {
+        sess.master_list = st
+            .master_list
+            .iter()
+            .filter_map(|id| world.entities.get(*id).map(|e| e.name.clone()))
+            .collect();
+        sess.master_human = st
+            .master_human
+            .and_then(|id| world.entities.get(id).map(|e| e.name.clone()));
+        sess.master_name = st.master_name;
+        sess.is_master = st.is_master;
+    }
+}
+
+/// 发送 `GmSession.pending_target_msgs`（`@fdht7ed` 的徒弟/师父两条 `SM_SYSMESSAGE(100)`，
+/// 按目标 gate/socket/actor id）；目标离线/无实体跳过。各 GM 路径共用。
+fn send_gm_target_msgs(
+    target_msgs: Vec<gmcmd::GmTargetMsg>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    colors: &MsgColors,
+) {
+    for tm in target_msgs {
+        let Some(t) = online.find_by_chr(&tm.target) else {
+            continue;
+        };
+        let (f, b) = match tm.color {
+            gmcmd::GmColor::Red => (colors.red_f, colors.red_b),
+            gmcmd::GmColor::Green => (colors.green_f, colors.green_b),
+            gmcmd::GmColor::Blue => (colors.blue_f, colors.blue_b),
+        };
+        send_login_other_sys_msg(online, gates, t.actor_id, (f, b), &tm.text);
+    }
+}
+
+/// 取走并发送某会话的 `pending_target_msgs`（`take()` 语义 ⇒ 重复调用 no-op）。
+fn flush_gm_target_msgs(
+    ground_sessions: &mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    colors: &MsgColors,
+    chr_name: &str,
+) {
+    let target_msgs = ground_sessions
+        .get_mut(chr_name)
+        .map(|sg| std::mem::take(&mut sg.gm.pending_target_msgs))
+        .unwrap_or_default();
+    send_gm_target_msgs(target_msgs, online, gates, colors);
+}
+
+/// **B3 R2 统一收口**：`@fdht7ed` 目标侧消息 + `@jkt76` `RecallHuman` 落地。
+///
+/// `CM_SAY`（`handle_say_event`）、脚本 `GMEXECUTE`（`drain_script_gm_pendings`，含 admin 事件
+/// 尾 `command_event_tail_gm_drain`）与 `@Login` 脚本均调用本函数；`pending_*` 都是 `take()`
+/// 语义，重复调用安全。
+#[allow(clippy::too_many_arguments)]
+fn apply_pending_gm_master_outputs(
+    ground_sessions: &mut std::collections::HashMap<String, SessionGround>,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    colors: &MsgColors,
+    chr_name: &str,
+) {
+    flush_gm_target_msgs(ground_sessions, online, gates, colors, chr_name);
+    let _ = apply_pending_master_recall(ground_sessions, world, displays, online, gates, chr_name);
+}
+
 /// `@` 命令的落地（oracle `PlayObject.Chat.cs:368-400` + `CommandSystem.cs:125-196`）。
 ///
 /// 帧：每条 `SysMsg(text, color, Hint)` ⇒ `SM_SYSMESSAGE(100)`、`Series=1`、`Recog` = 说话者自己的
@@ -7957,10 +8039,7 @@ fn handle_gm_command(
     line: &str,
 ) -> (GmSysMsgs, GmDirectFrames) {
     // **B3**：`@jkt76` 逐徒弟 `CanMasterRecall` 的对方会话快照（`PlayObject` 对方字段等价物）。
-    let master_can_recall: std::collections::HashMap<String, bool> = sessions
-        .iter()
-        .map(|(name, sg)| (name.clone(), sg.gm.can_master_recall))
-        .collect();
+    let master_can_recall = gm_master_can_recall_snapshot(sessions);
     let Some(sg) = sessions.get_mut(&speaker.chr_name) else {
         glog!(
             "WRN",
@@ -7972,18 +8051,7 @@ fn handle_gm_command(
     // **B3**：`@jkt76`/`@fdht7ed` 读 `PlayObject.MasterList/MasterHuman` 的在线镜像：由世界表同步
     // 到本次命令的 `GmSession`（`master_list` 保持表内顺序；离线/无实体 id 跳过）。世界表缺失
     // （单测只设会话字段）时保留测试注入值。
-    if let Some(st) = host.world.master_state(speaker.actor_id) {
-        sg.gm.master_list = st
-            .master_list
-            .iter()
-            .filter_map(|id| host.world.entities.get(*id).map(|e| e.name.clone()))
-            .collect();
-        sg.gm.master_human = st
-            .master_human
-            .and_then(|id| host.world.entities.get(id).map(|e| e.name.clone()));
-        sg.gm.master_name = st.master_name;
-        sg.gm.is_master = st.is_master;
-    }
+    gm_sync_master_view(&mut sg.gm, host.world, speaker.actor_id);
     // **族 X2（review F3）**：`@vv杀死` 无参支的 `GetPoseCreate()` —— 宿主用既有
     // `pose_create(world, displays, speaker)` 解析前方格首个 !Ghost && !Death 对象，
     // 把名字注入 `GmWorld.pose_target`（命令体用它决定 Die 还是红字）。
@@ -8025,20 +8093,11 @@ fn handle_gm_command(
         master_can_recall: Some(&master_can_recall),
     };
     let result = gmcmd::execute(&mut sg.gm, &host.gm_cfg, &world_view, line);
+    let permission = sg.gm.permission;
     // **B3**：`@fdht7ed` 的目标侧 `SysMsg`（在线徒弟/师父的绿字两条）当场按目标 gate/socket 发；
     // 调用者自己的消息仍走返回的 `deferred`（由调用方在 pending 之后发）。目标离线/无实体跳过。
     let target_msgs = std::mem::take(&mut sg.gm.pending_target_msgs);
-    for tm in target_msgs {
-        let Some(t) = host.online.find_by_chr(&tm.target) else {
-            continue;
-        };
-        let (f, b) = match tm.color {
-            gmcmd::GmColor::Red => (host.colors.red_f, host.colors.red_b),
-            gmcmd::GmColor::Green => (host.colors.green_f, host.colors.green_b),
-            gmcmd::GmColor::Blue => (host.colors.blue_f, host.colors.blue_b),
-        };
-        send_login_other_sys_msg(host.online, host.gates, t.actor_id, (f, b), &tm.text);
-    }
+    send_gm_target_msgs(target_msgs, host.online, host.gates, host.colors);
     if let Some(note) = result.log_note {
         glog!(
             "DBG",
@@ -8056,7 +8115,7 @@ fn handle_gm_command(
         deferred.push((f, b, msg.text.clone()));
     }
     if !result.found && result.parsed {
-        let text = gmcmd::incorrect_msg(sg.gm.permission, line);
+        let text = gmcmd::incorrect_msg(permission, line);
         deferred.push((host.colors.red_f, host.colors.red_b, text));
     }
     // **非 `SysMsg` 帧**（oracle `SendDefMessage`）：目前只有 `@AttackMode` 的
@@ -16811,6 +16870,9 @@ pub struct ScriptGmHost<'a> {
     pub pose_target: Option<String>,
     /// 宿主已接刷怪/造物/城堡/行会落地通道（`@MobPlace` 等 `m_host` 门）。
     pub m_host: bool,
+    /// **B3 R2**：全会话 `GmSession.can_master_recall` 快照（`@jkt76` 逐徒弟判定的对方会话）；
+    /// `for_event` 从 `ground_sessions` 取，`bridge` 注入 `GmWorld.master_can_recall`。
+    pub master_can_recall: Option<std::collections::HashMap<String, bool>>,
 }
 
 impl<'a> ScriptGmHost<'a> {
@@ -16838,6 +16900,7 @@ impl<'a> ScriptGmHost<'a> {
                 .map(|sg| sg.actor_id)
                 .and_then(|id| script_pose_target(world, id)),
             m_host: true,
+            master_can_recall: Some(gm_master_can_recall_snapshot(ground_sessions)),
         }
     }
 }
@@ -16946,6 +17009,9 @@ impl ScriptGmEnv<'_> {
         chr_name: &'g str,
         actor_id: i32,
     ) -> game_svr::npc::NpcGm<'g> {
+        // **B3 R2**：脚本 GMEXECUTE 与 CM_SAY/admin 同一会话镜像（`MasterList/Human/Name/IsMaster`
+        // 从世界表同步；`CanMasterRecall` 快照由 ScriptGmHost 事件入口取）。
+        gm_sync_master_view(sess, world, actor_id);
         // 说话者 `Dir`：`actor_dir` 在实体存在时读 `e.ai.dir`（脚本调用者必在世界）。
         //
         // **m3 登记**：`speaker_dir` **不是**宿主通道字段（`ScriptGmHost` 里没有它），而是从
@@ -16980,7 +17046,7 @@ impl ScriptGmEnv<'_> {
                 // 脚本 GMEXECUTE 的 `@OnHorse` 与 oracle 一样落红字支（登记，主路径是 CM_SAY）。
                 horse_plate_mount: None,
                 guild_intent: mir2_shared::guild_intent::current().is_intent(),
-                master_can_recall: None,
+                master_can_recall: self.host.master_can_recall.as_ref(),
             },
             pwd_busy: self.pwd_busy(chr_name),
         }
@@ -31952,6 +32018,8 @@ fn drain_delay_callbacks(
     mode: mir2_shared::oracle_defects::OracleDefects,
 ) -> usize {
     let now = now_ms() as i32;
+    // B3 R2：延时回调脚本桥的 `CanMasterRecall` 快照（与 for_event 同源，取一次供各次 fire）。
+    let master_can_recall = gm_master_can_recall_snapshot(sessions);
     let mut names: Vec<String> = sessions.keys().cloned().collect();
     names.sort_unstable();
     let mut fired = 0usize;
@@ -31999,6 +32067,7 @@ fn drain_delay_callbacks(
                     caller_guild: Some(gm_caller_guild(sg)),
                     pose_target: script_pose_target(world, actor_id),
                     m_host: true,
+                    master_can_recall: Some(master_can_recall.clone()),
                 },
             };
             let session = shop_sessions.entry(name.clone()).or_default();
@@ -39919,6 +39988,16 @@ fn drain_script_gm_pendings(
         enter_cfg,
         chr_name,
     );
+    // B3 R2：@fdht7ed 目标消息 + @jkt76 RecallHuman（脚本/admin/事件尾与 CM_SAY 同一收口）。
+    apply_pending_gm_master_outputs(
+        ground_sessions,
+        world,
+        displays,
+        online,
+        gates,
+        colors,
+        chr_name,
+    );
     // ⑧ 族 M 刷怪/造物（与世界同一条 RNG 流）。
     apply_pending_gm_m_commands(
         ground_sessions,
@@ -40078,6 +40157,7 @@ fn execute_admin_gm_command(
     npc_vars: &game_svr::npc::NpcVars,
 ) -> AdminGmReply {
     // ① 执行前提：`chr` 必须是在线会话（oracle 里命令对象就是那个 `PlayObject`）。
+    let master_can_recall = gm_master_can_recall_snapshot(ground_sessions);
     let Some(session) = ground_sessions.get(chr) else {
         return AdminGmReply::error("unknown_character", &format!("角色 {chr} 不在线"));
     };
@@ -40098,6 +40178,10 @@ fn execute_admin_gm_command(
         spirit_mutiny_time: enter_cfg.spirit_mutiny_time,
         ..gmcmd::GmConfig::default()
     };
+    // B3 R2：admin 与 CM_SAY/脚本同一会话镜像（`MasterList/MasterHuman/MasterName/IsMaster`）。
+    if let Some(sg) = ground_sessions.get_mut(chr) {
+        gm_sync_master_view(&mut sg.gm, world, actor_id);
+    }
     // ② 只对该次调用抬权；`view` 借用的 `&world`/`&guilds` 必须在 drain 的 `&mut` 之前结束。
     let (result, unknown) = {
         let view = gmcmd::GmWorld {
@@ -40118,7 +40202,7 @@ fn execute_admin_gm_command(
             m_host: true,
             horse_plate_mount,
             guild_intent: mir2_shared::guild_intent::current().is_intent(),
-            master_can_recall: None,
+            master_can_recall: Some(&master_can_recall),
         };
         let sg = ground_sessions.get_mut(chr).expect("上面已确认会话存在");
         let old = sg.gm.permission;
@@ -43606,6 +43690,12 @@ fn production_world(
 ///
 /// 这些值都只在世界侧消费（buff tick / 命中中毒 / 次级威力），宿主只做一次性注入 ⇒ 抽成
 /// 单一函数，区 0 与区 k 的 World 不可能拿到不同的值。
+/// **B3**：把 `EnterConfig.unforce_master_list`（`run_inner` 装载的 `UnForceMaster.txt` 行）
+/// seed 进各 World（区 0 / 区 k 共用；`M2Share.UnForceMasterList` 进程级单表等价物）。
+fn seed_master_tables(world: &mut mir2_world_bevy::World, cfg: &EnterConfig) {
+    world.master_seed_unforce_list(&cfg.unforce_master_list);
+}
+
 fn apply_combat_timing_config(world: &mut mir2_world_bevy::World, cfg: &EnterConfig) {
     world.combat_config.attack_poison_time = cfg.attack_poison_time;
     world.poison_dec_health_time = cfg.poison_dec_health_time;
@@ -43778,6 +43868,10 @@ struct SessionGroundInputs<'a> {
     canot_pick_up_item: &'a str,
     /// 构造时刻（oracle 各 ctor 的 `GetTickCount()`）。
     now: i64,
+    /// **B3 R1**：世界虚拟钟 `world.clock_ms`（`GmWorld.now_ms` 的同域值；`@jkt76` 的
+    /// `MasterRecallTick` 必须种在此域，不能种 wall Unix `now`）。`finish_login` 传
+    /// `world.clock_ms`；测试传同域值。
+    world_clock_ms: i64,
     /// **G4/G3 批**：`PlayObject.GoldMax` 种子 = `Config.HumanMaxGold`（ctor `PlayObject.cs:1037`；
     /// 生产传 `enter_cfg.ground.human_max_gold`，与既有各上限消费面同一 `cfg` 源）。
     gold_max: i32,
@@ -43864,9 +43958,11 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
             // `WorldServer.cs:1263`：`playObject.MasterName = humData.MasterName`
             // （`from_character` 未收该字段；卡 `openmir2-marry-pose` 补装载面）。
             gm.master_name = d.master_name.as_deref().unwrap_or("").to_string();
-            // **B3**：`PlayObject` ctor `MasterRecallTick = HUtil32.GetTickCount()`（`PlayObject.cs:985`；
-            // 全仓唯一写点，命令体只读）⇒ 登录/构造时置 now，首 10s 门才与 oracle 等价。
-            gm.master_recall_tick = i.now;
+            // **B3**（R1 修正）：`PlayObject` ctor `MasterRecallTick = HUtil32.GetTickCount()`
+            // （`PlayObject.cs:985`；全仓唯一写点，命令体只读）的等价物必须与 `GmWorld.now_ms`
+            // 同域 = `world.clock_ms`（虚拟钟），不能种 wall Unix `i.now`（否则
+            // `world.clock_ms - tick` 恒为大负 ⇒ `@jkt76` 永久冷却）。其余 wall 域字段仍用 `i.now`。
+            gm.master_recall_tick = i.world_clock_ms;
             gm
         },
         state: game_svr::ground::GroundState {
@@ -45239,6 +45335,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 .string_conf
                                                 .canot_pick_up_item(),
                                             now: now_ms(),
+                                            world_clock_ms: world.clock_ms,
                                         }),
                                     );
                                     // 存档用：留下原始记录 + 进图逻辑名（断线/`MakeGhost` 时用它合成）。
@@ -45553,6 +45650,15 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                         .spirit_mutiny_time,
                                                     ..gmcmd::GmConfig::default()
                                                 };
+                                                // B3 R2：`@Login` 脚本与 CM_SAY/admin 同一会话镜像 +
+                                                // `CanMasterRecall` 快照（同事件仅本会话；其他在线会话一并快照）。
+                                                let master_can_recall =
+                                                    gm_master_can_recall_snapshot(ground_sessions);
+                                                if let Some(sg) =
+                                                    ground_sessions.get_mut(&head.chr_name)
+                                                {
+                                                    gm_sync_master_view(&mut sg.gm, &world, id);
+                                                }
                                                 // **T-277**：`@Login` 时背包里可能已有
                                                 // 马牌（读档即见）⇒ 与 CM_SAY 同源注入。
                                                 let horse_plate_mount_for_login = ground_sessions
@@ -45592,7 +45698,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     guild_intent:
                                                         mir2_shared::guild_intent::current()
                                                             .is_intent(),
-                                                    master_can_recall: None,
+                                                    master_can_recall: Some(&master_can_recall),
                                                 };
                                                 if let Some(sg) =
                                                     ground_sessions.get_mut(&head.chr_name)
@@ -45663,6 +45769,30 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     wb,
                                                 )
                                             };
+                                            // 脚本已跑完、`player` 已 drop（对 `sg.gm`/`world` 的
+                                            // 借用结束）⇒ B3 R2：`@Login` 脚本内 GMEXECUTE 的
+                                            // `@fdht7ed` 目标消息 / `@jkt76` RecallHuman 落地
+                                            // （与 CM_SAY/脚本/admin 同一收口）。
+                                            {
+                                                let login_msg_colors = MsgColors {
+                                                    red_f: enter_cfg.red_msg_f_color,
+                                                    red_b: enter_cfg.red_msg_b_color,
+                                                    green_f: enter_cfg.green_msg_f_color,
+                                                    green_b: enter_cfg.green_msg_b_color,
+                                                    blue_f: enter_cfg.blue_msg_f_color,
+                                                    blue_b: enter_cfg.blue_msg_b_color,
+                                                    ..MsgColors::default()
+                                                };
+                                                apply_pending_gm_master_outputs(
+                                                    ground_sessions,
+                                                    world,
+                                                    displays,
+                                                    online,
+                                                    gates,
+                                                    &login_msg_colors,
+                                                    &head.chr_name,
+                                                );
+                                            }
                                             // 脚本已跑完、`player` 已 drop（对 `sg.gm`/`world` 的
                                             // 借用结束）⇒ 落地脚本里抬权执行的 `@改属性`
                                             // （oracle `SendUpdateItem` 立即 ⇒ 早于下面的脚本帧）。
@@ -46359,7 +46489,7 @@ fn sim_loop(
     apply_combat_timing_config(&mut world, &enter_cfg);
     // **B3**：`UnForceMasterList` 启动 seed（oracle `GameApp.cs:172 LoadUnForceMasterList` 在
     // 世界/会话创建前；此处世界刚建、任何登录前 ⇒ 同拍）。
-    world.master_seed_unforce_list(&enter_cfg.unforce_master_list);
+    seed_master_tables(&mut world, &enter_cfg);
     debug_assert!(
         std::sync::Arc::ptr_eq(&world.item_number_shared(), &item_number),
         "M1c-2a：区 0 的 World 必须与宿主共用同一个 MakeIndex 计数器"
@@ -136973,6 +137103,16 @@ GMEXECUTE f
     /// 显式**不**手工写 `sg.account`：账号只由 `login_account` 经生产路径装入（oracle
     /// `PlayObject.UserAccount`）。返回的会话可直接喂脚本漏斗。
     fn production_session_ground(login_account: &str, actor_id: i32) -> SessionGround {
+        production_session_ground_clocks(login_account, actor_id, 1_000, 1_000)
+    }
+
+    /// B3 R1 跨时钟域夹具：wall `now` 与 `world_clock_ms` 分离传入生产构造器。
+    fn production_session_ground_clocks(
+        login_account: &str,
+        actor_id: i32,
+        wall_now: i64,
+        world_clock_ms: i64,
+    ) -> SessionGround {
         let rec = stage6_record();
         let catalog = game_svr::ability::StdItemCatalog::new();
         let ability_inputs = enter::AbilityInputs {
@@ -137009,21 +137149,55 @@ GMEXECUTE f
             magic: readbook::MagicState::default(),
             red_home: ("3", 845, 674),
             canot_pick_up_item: "",
-            now: 1_000,
+            now: wall_now,
+            world_clock_ms,
         })
     }
 
-    /// **B3**：生产登录构造器 `session_ground_from_login` 必须把 `MasterRecallTick` 置为登录
-    /// 时刻 `i.now`（oracle `PlayObject.cs:985` ctor 唯一写点），`CanMasterRecall` 缺省 false。
-    /// 变异红：删 `gm.master_recall_tick = i.now;`（留 0）⇒ 本用例红。
+    /// **B3**：生产登录构造器 `session_ground_from_login` 必须把 `MasterRecallTick` 种到
+    /// `world.clock_ms` 同域（R1：不能种 wall `now`），`CanMasterRecall` 缺省 false。
+    /// 变异红：删 `gm.master_recall_tick = i.world_clock_ms;`（留 0）或改回 `= i.now;` ⇒ 本用例红。
     #[test]
     fn b3_login_ctor_seeds_master_recall_tick_and_can_master_recall_default() {
         let sg = production_session_ground("acct", 1);
-        assert_eq!(sg.gm.master_recall_tick, 1_000, "ctor 取登录 now");
+        assert_eq!(sg.gm.master_recall_tick, 1_000, "ctor 取 world_clock_ms");
         assert!(
             !sg.gm.can_master_recall,
             "ctor 缺省 false（@fdgh56j 才翻转）"
         );
+        // 跨域回归：wall now=1.7e12，world.clock_ms=1000 ⇒ tick 必须 = 1000（不是 wall）。
+        let cross = production_session_ground_clocks("acct", 1, 1_700_000_000_000, 1_000);
+        assert_eq!(cross.gm.master_recall_tick, 1_000, "必须取 world 域");
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let mut can = std::collections::HashMap::new();
+        let pupil = "pupil".to_string();
+        can.insert(pupil.clone(), true);
+        let cfg = gmcmd::GmConfig::default();
+        let mut sess = cross;
+        sess.gm.permission = 10;
+        sess.gm.is_master = true;
+        sess.gm.master_list = vec![pupil];
+        let refused = gmcmd::GmWorld::new(&guilds)
+            .with_now(5_000)
+            .with_master_can_recall(&can);
+        let r = gmcmd::execute(&mut sess.gm, &cfg, &refused, "@jkt76");
+        assert_eq!(
+            r.msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            vec!["稍等一会才能再次使用此功能!!!"],
+            "world.clock_ms=5000（diff 4000）必须拒"
+        );
+        assert!(sess.gm.pending_master_recall.is_empty());
+        let allowed = gmcmd::GmWorld::new(&guilds)
+            .with_now(11_000)
+            .with_master_can_recall(&can);
+        let r = gmcmd::execute(&mut sess.gm, &cfg, &allowed, "@jkt76");
+        assert!(r.msgs.is_empty(), "{:?}", r.msgs);
+        assert_eq!(
+            sess.gm.pending_master_recall,
+            vec!["pupil".to_string()],
+            "diff 10000 放行"
+        );
+        assert_eq!(sess.gm.master_recall_tick, 1_000, "命令仍只读");
     }
 
     /// T-277 用例共用的生产构造入口：按**同一份** `CharacterData` 重建会话，
@@ -137063,6 +137237,7 @@ GMEXECUTE f
             red_home: ("3", 845, 674),
             canot_pick_up_item: "",
             now: 1_000,
+            world_clock_ms: 1_000,
         })
     }
 
@@ -146019,6 +146194,64 @@ fn ",
         assert_eq!(rig.spirit_mutiny_tick.get(), 0, "停止叛变清零");
     }
 
+    /// **B3 R2**：脚本桥 `GMEXECUTE` 与 CM_SAY/admin 共用 master_state 同步 +
+    /// `can_master_recall` 快照 + `@fdht7ed` 目标消息 / `@jkt76` RecallHuman 收口
+    /// （`ScriptGmEnv::bridge` + `ScriptGmHost::for_event` + `command_event_tail_gm_drain`）。
+    #[test]
+    fn script_bridge_master_search_and_recall_use_shared_wiring() {
+        use mir2_protocol::frame::CommandMessage;
+        let mut rig = ScriptBridgeRig::new();
+        let hero = rig.actor;
+        rig.world.open_session("pupil");
+        let mut sp = mir2_world_bevy::EntitySpawn::new(0, "pupil", 8, 5);
+        sp.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let pupil = rig.world.enter_map("pupil", sp, 0).expect("pupil enter");
+        online_set(&mut rig.online, entry("p", "pupil", 3, 0, 903, pupil));
+        let mut ps = test_session_ground(pupil);
+        ps.gm.can_master_recall = false;
+        rig.sessions.insert("pupil".to_string(), ps);
+        rig.world.master_upsert_login(hero, true, "pupil");
+        rig.world.master_add_student(hero, pupil);
+
+        // `@fdht7ed`：脚本桥必须同步 master_state（否则 master_list 空 ⇒ 红 1 条无目标消息）。
+        let r = rig.run("@fdht7ed");
+        assert_eq!(r.msgs.len(), 2, "{:?}", r.msgs);
+        assert_eq!(r.msgs[0].text, gmcmd::MSG_MASTERLIST_NOW_LOCATE);
+        let _ = rig.drain();
+        let frames = rig.frames();
+        let mut target = Vec::new();
+        for body in &frames {
+            let cm = CommandMessage::from_bytes(body).expect("12B 头");
+            if cm.ident == mir2_protocol::messages::SM_SYSMESSAGE && cm.recog == pupil {
+                target.push(mir2_protocol::edcode::decode(&body[12..]));
+            }
+        }
+        assert_eq!(target.len(), 2, "pupil 收脚本 @fdht7ed 目标两条");
+        assert_eq!(target[0], enter::gbk(gmcmd::MSG_MASTER_SEARCH_LOCATE));
+
+        // `@jkt76`：false（脚本快照）⇒ 红字拒绝；true ⇒ pending 由事件尾 drain 落地到 hero 正面 (6,5)。
+        rig.world.clock_ms = 50_000;
+        rig.sessions.get_mut("hero").unwrap().gm.master_recall_tick = 0;
+        let r = rig.run("@jkt76");
+        assert_eq!(r.msgs.len(), 1, "{:?}", r.msgs);
+        assert_eq!(r.msgs[0].text, "pupil 不允许传送!!!");
+        rig.sessions.get_mut("pupil").unwrap().gm.can_master_recall = true;
+        let r = rig.run("@jkt76");
+        assert!(r.msgs.is_empty(), "{:?}", r.msgs);
+        assert_eq!(
+            rig.sessions["hero"].gm.pending_master_recall,
+            vec!["pupil".to_string()]
+        );
+        let _ = rig.drain();
+        assert!(rig.sessions["hero"].gm.pending_master_recall.is_empty());
+        let p = rig.world.entities.get(pupil).expect("pupil");
+        assert_eq!(
+            (p.x, p.y),
+            (6, 5),
+            "脚本 @jkt76 必须经 drain 执行 RecallHuman（hero 在 (5,5) 朝右 ⇒ 正面 (6,5)）"
+        );
+    }
+
     /// **A3（退化兜底必须保留）**：同一批命令在**未装配** [`ScriptGmHost`] 时仍走原退化形态
     /// （`log_note` 登记、零帧、不写全局）——脚本桥未接线/测试夹具的行为不回归。
     ///
@@ -152939,6 +153172,76 @@ mod admin_channel_tests {
             rig.world.entities.get(actor).expect("实体").admin_mode,
             "pending_entity 必须在同一事件末落地（drain 未接则红）"
         );
+    }
+
+    /// **B3 R2**：admin 路径与 CM_SAY 共用 `World::master_state` 同步 + `can_master_recall`
+    /// 快照 + `@fdht7ed` 目标消息 / `@jkt76` RecallHuman 收口（admin tail drain）。
+    /// 变异红：admin 路径不同步 master_state / 不注入 master_can_recall / drain 不 apply recall ⇒ 本用例红。
+    #[test]
+    fn admin_master_search_and_recall_use_shared_wiring() {
+        use mir2_protocol::frame::CommandMessage;
+        let mut rig = AdminRig::new();
+        let hero = rig.online[0].actor_id;
+        rig.world.open_session("pupil");
+        let mut sp = mir2_world_bevy::EntitySpawn::new(0, "pupil", 12, 10);
+        sp.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let pupil = rig.world.enter_map("pupil", sp, 0).expect("pupil enter");
+        online_set(
+            &mut rig.online,
+            OnlineEntry {
+                account: "p".to_string(),
+                chr_name: "pupil".to_string(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 902,
+                actor_id: pupil,
+            },
+        );
+        let mut ps = crate::tests::test_session_ground(pupil);
+        ps.gm.can_master_recall = true;
+        rig.sessions.insert("pupil".to_string(), ps);
+        rig.world.master_upsert_login(hero, true, "pupil");
+        rig.world.master_add_student(hero, pupil);
+
+        // `@fdht7ed`：调用者 2 条绿字（头 + 行）；目标 pupil 收 2 条绿字（admin tail drain 发）。
+        let reply = rig.exec("aaa", "@fdht7ed");
+        assert!(reply.ok, "{reply:?}");
+        assert_eq!(reply.frames, 2, "{reply:?}");
+        let frames = take_frames(&mut rig.rx);
+        let mut sys: Vec<(i32, u16, Vec<u8>)> = Vec::new();
+        for body in frames {
+            let cm = CommandMessage::from_bytes(&body).expect("12B 头");
+            assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+            sys.push((
+                cm.recog,
+                cm.param,
+                mir2_protocol::edcode::decode(&body[12..]),
+            ));
+        }
+        let caller: Vec<_> = sys.iter().filter(|(r, _, _)| *r == hero).collect();
+        assert_eq!(caller.len(), 2, "admin caller 2 条");
+        assert_eq!(caller[0].2, enter::gbk(gmcmd::MSG_MASTERLIST_NOW_LOCATE));
+        assert_eq!(
+            caller[0].1,
+            u16::from(rig.colors.green_f) | (u16::from(rig.colors.green_b) << 8)
+        );
+        let target: Vec<_> = sys.iter().filter(|(r, _, _)| *r == pupil).collect();
+        assert_eq!(target.len(), 2, "目标 pupil 2 条（Recog=pupil actor id）");
+        assert_eq!(target[0].2, enter::gbk(gmcmd::MSG_MASTER_SEARCH_LOCATE));
+
+        // `@jkt76`：can_master_recall=true ⇒ pending 在 admin tail drain 落地移动到 aaa 正面 (10,9)。
+        rig.world.clock_ms = 50_000;
+        rig.sessions.get_mut("aaa").unwrap().gm.master_recall_tick = 0;
+        let reply = rig.exec("aaa", "@jkt76");
+        assert!(reply.ok, "{reply:?}");
+        assert_eq!(reply.frames, 0, "允许支无调用者红字：{reply:?}");
+        let p = rig.world.entities.get(pupil).expect("pupil");
+        assert_eq!(
+            (p.x, p.y),
+            (10, 9),
+            "admin @jkt76 必须经 drain 执行 RecallHuman（aaa 在 (10,10) 朝上 ⇒ 正面 (10,9)）"
+        );
+        let _ = take_frames(&mut rig.rx);
     }
 
     #[test]
