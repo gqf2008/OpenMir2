@@ -10,7 +10,7 @@
 //! - **派发**（`PlayObject.Message.cs:1221-1230`）：9 条 ident **归一个处理器**
 //!   `ClientHitXY(wIdent, nParam1, nParam2, (byte)wParam, LateDelivery, ref delayTime)`；
 //!   成功 ⇒ `ActionTick = GetTickCount(); SendSocket(GetGoodTick)`（`+GD` ack）；
-//!   失败且 `delayTime == 0` ⇒ `SendRefMsg(RM_MOVEFAIL, …)`（本片未接，只记日志）。
+//!   失败且 `delayTime == 0` ⇒ `SendRefMsg(RM_MOVEFAIL, …)` ⇒ `SM_MOVEFAIL(28)`（`handle_hit_cmd` 已接 `send_movefail`）。
 //! - **命中模式表**（`ClientHitXY` 的 `switch (wIdent)`，`PlayObject.Attack.cs:907-939`）：
 //!   `CM_HIT→0`、`CM_HEAVYHIT→1`、`CM_BIGHIT→2`、`CM_POWERHIT→3`、`CM_LONGHIT→4`、
 //!   `CM_WIDEHIT→5`、`CM_FIREHIT→7`、`CM_CRSHIT→8`、`CM_TWINHIT→9`（无 6）。
@@ -22,7 +22,7 @@
 //!   `GetFrontPosition`）：`Envir.GetMovingObject(frontX, frontY, true)` = 前方格里**首个**
 //!   `!Ghost && !Death` 的对象。
 //!
-//! # 登记（未接，不静默）
+//! # 登记（偏离/未接，不静默）
 //!
 //! - **限速/超速（MG-52 对账定案 2026-11-27）**：`CheckActionStatus` + `AttackTick`/
 //!   `HitIntervalTime`/`HitSpeed` + `AttackCount`/`OverSpeedCount`/`BoEmergencyClose` =
@@ -39,7 +39,7 @@
 //!   `stamina::Stamina::on_attack_success` + `recover::Recovery`）。
 //! - **`IsProperTarget`/`IsAttackTarget`/`InSafeZone`** 与 PK/红名判定：目标筛选沿用
 //!   `GetMovingObject` 的 `!Ghost && !Death`，**不**做安全区/攻击模式过滤（登记）。
-//! - **`RM_MOVEFAIL`**：编码器未接（`movewire` 模块头已登记）。
+//! - **`RM_MOVEFAIL`**：已接（`handle_hit_cmd` 违规点走 `send_movefail` 回 `SM_MOVEFAIL(28)`；`movewire` 模块头同源）。
 
 use mir2_protocol::messages;
 

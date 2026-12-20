@@ -22083,7 +22083,7 @@ fn consume_attack_battle_state_at_command(
 ///   （`WorldServer.cs:835-844`）；
 /// - `Death` 守卫（`PlayObject.Attack.cs:835-836`；`STONE` 未移植登记）⇒ 拒绝支不回 `+GD`；
 /// - **成功门** = `nX == CurrX && nY == CurrY`（`PlayObject.Attack.cs:884`）：不满足则不攻击、
-///   不回 ack（oracle 在 `delayTime == 0` 时改发 `RM_MOVEFAIL`，编码器未接 ⇒ 只记日志）；
+///   不回 ack；违规点已接 `send_movefail` 回 `SM_MOVEFAIL(28)`（`handle_hit_cmd`）；
 /// - 成功 ⇒ `Dir = nDir` + 取目标（`GetPoseCreate` = 前方格首个 `!Ghost && !Death` 对象）⇒
 ///   `world.attack_cmd`（下一 world tick 结算）+ 给附近观察者发动作帧（`SM_HIT` 族，排除自己）+ 回 `+GD`；
 /// - **无目标支**（前方格无 `!Ghost && !Death` 目标）⇒ 仍走 oracle 的「抽攻击力」一击语义

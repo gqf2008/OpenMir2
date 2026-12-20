@@ -20,9 +20,11 @@
 //! `RM_CHARSTATUSCHANGED` 入队；`MagicArr` 由 `MagicList` 填（`:3681-3684`）⇒ 尾段的
 //! `MagicArr[id] != null` 等价于「`MagicList` 含该 id」（本模块如此判定）。
 //!
-//! **17a 的范围**：`RecalcAbilitys` 的**技能被动**（`HitPoint/SpeedPoint/DC` 与 `WAbil` 重算）
-//! 未建模（IT-17b）。本模块按 oracle 的**同值**发 `RM_CHARSTATUSCHANGED`（`GetCharStatus()`
-//! 与当前 `HitSpeed`）——对**无被动技能**与 oracle 逐字节相同；有被动技能时 `17b` 才补齐。
+//! **17a/17b 现状（2026-12-21 核对，卡 `openmir2-t17-residual-cleanup-20261221`）**：
+//! IT-17b 结构层（`skill_ability.rs` 的 `MagicArr`/技能被动 + 生产 `recalc_session_ability`）
+//! 已落地；但本模块学成后目前**未调用** `recalc_session_ability`（只按 oracle 同值发
+//! `RM_CHARSTATUSCHANGED`，`HitSpeed`/`GetCharStatus` 取会话当前值），故新学技能对
+//! `MagicArr`/技能被动/`WAbil` 的即时重算为真实缺口（已报告 Leader 另开卡，T-17 行更新）。
 //! **IT-17 输入注入批**：657 上线三字段的 oracle 语义（转换点 `PlayObject.Message.cs:1845-1848`）
 //! 是 `param=LoWord(CharStatus)`、`tag=HiWord(CharStatus)`、`series=泵时实时 `HitSpeed` 字段`
 //! （发射点 `:2876` 的 wParam 是 `:2024` 重置后的旧值 0，转换点**不读它**）——本模块的
@@ -365,8 +367,9 @@ mod tests {
     /// ⑤ 失败四门（各自只落 636、物品保留、MagicList 不变）⑥ **IT-17 批点亮的两个状态字段**
     /// `hit_speed`/`char_status`（8 例交叉相等：成功例 = case 内 Recalc 后值，失败例 = 预 Recalc 保持值）。
     ///
-    /// **17a 边界**：`RecalcAbilitys` 的技能被动（HitPoint/SpeedPoint/DC/WAbil）未建模（IT-17b）；
-    /// 本批选无被动技能。**IT-17 输入注入批**：按 `ctx.prebuffs`/`ctx.weapon` 装配同款会话输入
+    /// **17a/17b 现状**：IT-17b 结构已落地，但 `maybe_read_book` 尚未调用 `recalc_session_ability`；
+    /// 本批选无被动技能，golden 只比学成瞬间帧面（`HitSpeed` 取会话当前值）。
+    /// **IT-17 输入注入批**：按 `ctx.prebuffs`/`ctx.weapon` 装配同款会话输入
     /// （`world.buffs.add_buff` + `use_items[SLOT_WEAPON]`），并**先跑一次建模 Recalc**（登录态，
     /// oracle 探针预 Recalc 的等价物）——657 的 `tag=HiWord(位公式)`、`series=hit_speed`、
     /// `param=LoWord(…)=0`（转换点 `PlayObject.Message.cs:1845-1848`）。

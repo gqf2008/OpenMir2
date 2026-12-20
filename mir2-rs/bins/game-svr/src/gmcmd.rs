@@ -1006,8 +1006,9 @@ pub enum Imp {
     /// 恒过）+ 10s `ProbeTick` 节流（perm>=3 免——perm 10 ⇒ 免）+ 在线蓝字定位
     /// （**尾坐标 y 用调用者 CurrY** 怪癖）/ 离线红 / 节流红。
     SearchHuman,
-    /// `SearchMasterCommand`（现网 `@fdht7ed`）：未拜师红 / 为师生 `MasterList` 空红
-    /// （本仓师徒在线表恒空 T-168）/ 为徒 `MasterHuman` 未建模（T-167）⇒ 红「师父还没有上线!!!」。
+    /// `SearchMasterCommand`（现网 `@fdht7ed`）：未拜师红 / 为师生 `MasterList` 空红 / 为徒
+    /// `MasterHuman` 离线红；`MasterList`/`MasterHuman` 由宿主每次 GM 派发前从
+    /// `World::master_state` 同步（B3；T-168 已退役）。
     SearchMaster,
     /// `SearchDearCommand`（现网 `@sdasdert`）：未结婚红 / 配偶离线按性别红 / 在线按性别
     /// 双绿字（说话者侧建模；对方两条经 log_note 接缝登记）。
@@ -1628,8 +1629,7 @@ pub struct GmSession {
     /// `PlayObject.ProbeTick`（`@探测` 的 10 s 节流基准，ms；ctor 零值 = 从未使用哨兵）。
     pub probe_tick: i64,
     /// `PlayObject.MasterName`（`@fdht7ed` 的「已拜师」门；`WorldServer` 从角色记录装载）。
-    /// **装载面未接**（登录分支不读师徒记录）⇒ 现网恒空 ⇒ 恒红「你都没师徒关系查什么？」
-    /// （T-167 同源登记；构造级测试可置非空核后续支）。
+    /// 装载已接（登录/存档写回 `sg.gm.master_name`，B2/B3）；构造级测试可置非空核后续支。
     pub master_name: String,
     /// **B2**：`@MasterName` 待落地写（`ChangeMasterNameCommand.cs:14-57`；oracle 写目标
     /// `MasterName/IsMaster` + `RefShowName`，不碰 `MasterList/MasterHuman`）。
@@ -4331,8 +4331,9 @@ fn member_function(sess: &mut GmSession) -> GmResult {
     GmResult::empty()
 }
 
-/// 敌方两条消息（「正在找你」+ 说话者位置）发给**对方玩家**——本仓 `GmResult` 只有说话者
-/// 通道 ⇒ 宿主接缝登记（与 `dear_recall` 的 T-166..T-171 同口径）。
+/// 敌方两条消息（「正在找你」+ 说话者位置）发给**对方玩家**——`SearchMaster`（`@fdht7ed`）
+/// 的目标消息已由 B3 接 `pending_target_msgs`；本接缝仅指 `SearchDear`（`@sdasdert`）的
+/// 目标消息（T-167 同源；T-168 已退役）。常量字面保留历史 `T-167/T-168` 字样（仅 log_note）。
 const NOTE_X2_TARGET_MSG_SEAM: &str =
     "X2：给对方玩家的两条定位绿字经宿主接缝未接（GmResult 仅说话者通道；T-167/T-168 同源）";
 /// X2 全局状态（Mission 四元 / SpiritMutinyTick）未注入（脚本桥）⇒ 登记零帧不伪造写。
@@ -5246,7 +5247,8 @@ fn dear_recall(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if flag.bo_nodearrecall {
         return red("本地图禁止夫妻传送!!!");
     }
-    // `PlayerActor.DearHuman == null`：本仓 `Entity.dear_human` 生产路径无写点（T-167）。
+    // `PlayerActor.DearHuman == null`：`Entity.dear_human` 生产写点已接（marry/leave-helper）；
+    // 配偶离线/未结婚时为空。末端 `DearHuman.CanDearRecall` 对方会话字段仍读不到（T-167 残余）。
     let dear = world
         .self_entity()
         .and_then(|e| e.dear_human)
@@ -9174,7 +9176,7 @@ mod tests {
             texts(&execute(&mut sess, &cfg, &view, "@dsfsdt546")),
             vec![(GmColor::Red, "本地图禁止夫妻传送!!!")]
         );
-        // `DearHuman == null`：男 ⇒ 老婆、女 ⇒ 老公（部署 `Entity.dear_human` 无写点）。
+        // `DearHuman == null`：男 ⇒ 老婆、女 ⇒ 老公（夹具实体未登记 dear_human；生产写点见 marry/leave-helper）。
         let view = GmWorld::new(&guilds)
             .with_maps(&f.registry)
             .with_world(&w)
@@ -13213,7 +13215,7 @@ mod tests {
             ],
             "徒弟侧两条绿字按序"
         );
-        // 为徒（is_master=false）+ MasterHuman 未建模 ⇒ 红「你的师父还没有上线!!!」。
+        // 为徒（is_master=false）+ MasterHuman=None（未在线/未回填）⇒ 红「你的师父还没有上线!!!」。
         sess.is_master = false;
         assert_eq!(
             texts(&execute(&mut sess, &cfg, &view, "@fdht7ed")),
