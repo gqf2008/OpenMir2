@@ -1083,6 +1083,12 @@ pub struct PoseHostPlayer {
     pub is_start_marry: bool,
     /// `poseHuman.IsStartUnMarry`。
     pub is_start_un_marry: bool,
+    /// `poseHuman.IsStartMaster`（`PlayObject.cs:710`；B3b 师徒 4 动作）。
+    pub is_start_master: bool,
+    /// `poseHuman.IsStartUnMaster`（`PlayObject.cs:712`）。
+    pub is_start_un_master: bool,
+    /// `poseHuman.PoseBaseObject`（`PlayObject.cs:666`）。
+    pub pose_base_object: i32,
 }
 
 /// 一次对**别的会话/世界**的写请求（oracle 在动作里当场写同一个对象；本仓 `NpcPlayer` 是
@@ -1117,6 +1123,24 @@ pub enum MarryOp {
     },
     /// `target.RefShowName()`：重算 `GetShowName()` 并给同屏玩家刷 `SM_USERNAME(42)`。
     RefShowName,
+    // ---- B3b 师徒脚本 4 动作的效应（沿用 MarryEffect/pending_marry 管道）----
+    /// `target.MasterName = v`：写 `GmSession.master_name`（目标在线才写）+ 同步世界表
+    /// `ActorMasterState.master_name`（保留 `is_master`）。
+    SetMasterName(String),
+    /// `target.IsMaster = v`：写 `GmSession.is_master`（目标在线才写）+ 同步世界表
+    /// `ActorMasterState.is_master`（保留 `master_name`）。
+    SetIsMaster(bool),
+    /// `target.IsStartMaster = v`（只写在线目标的 `ShopSession`）。
+    SetIsStartMaster(bool),
+    /// `target.IsStartUnMaster = v`（只写在线目标的 `ShopSession`）。
+    SetIsStartUnMaster(bool),
+    /// `target.PoseBaseObject = v`（只写在线目标的 `ShopSession`）。
+    SetPoseBaseObject(i32),
+    /// `playerActor.MasterList.Add(poseHuman)`：对目标（= self/师父）`World::master_add_student`。
+    AddMasterListStudent { student_id: i32 },
+    /// `ActionOfUnMaster` FORCE：按名 `GetPlayObject(master)` 在线清其 `MasterName` +
+    /// 世界表清名 + `RefShowName`；离线无动作（oracle `UnForceMasterList` 两行被注释）。
+    ForceClearMasterName(String),
 }
 
 /// `IPlayerActor` 的宿主适配（第①片：字段由调用方填充；默认值与 C# flow 夹具一致）。
@@ -1371,6 +1395,12 @@ pub struct NpcPlayer<'r, 'g> {
     pub is_start_marry: bool,
     /// `PlayObject.IsStartUnMarry`（`PlayObject.cs:711`）。
     pub is_start_un_marry: bool,
+    /// `PlayObject.IsStartMaster`（`PlayObject.cs:710`；跨 `ShopSession` 保持）。
+    pub is_start_master: bool,
+    /// `PlayObject.IsStartUnMaster`（`PlayObject.cs:712`）。
+    pub is_start_un_master: bool,
+    /// `PlayObject.PoseBaseObject`（`PlayObject.cs:666`，`int`）。
+    pub pose_base_object: i32,
     /// `PlayObject.MarryCount`（`PlayObject.cs:674`，`byte`）。
     pub marry_count: u8,
     /// `GetPoseCreate()` 的对方快照（`None` = 无面向对象，同 oracle `null`）。
@@ -1476,6 +1506,9 @@ impl NpcPlayer<'_, '_> {
             is_master: false,
             is_start_marry: false,
             is_start_un_marry: false,
+            is_start_master: false,
+            is_start_un_master: false,
+            pose_base_object: 0,
             marry_count: 0,
             pose_host: None,
             marry_effects: Vec::new(),
@@ -3203,6 +3236,129 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
                 op,
             });
         }
+    }
+
+    // ---- B3b 师徒脚本 4 动作（ExecutionProcessingSys.cs:3147-3160/3334-3414/4328-4421/5334-5338）----
+    fn is_start_master(&self) -> bool {
+        self.is_start_master
+    }
+    fn set_is_start_master(&mut self, v: bool) {
+        self.is_start_master = v;
+    }
+    fn is_start_un_master(&self) -> bool {
+        self.is_start_un_master
+    }
+    fn set_is_start_un_master(&mut self, v: bool) {
+        self.is_start_un_master = v;
+    }
+    fn my_pose_base_object(&self) -> i32 {
+        self.pose_base_object
+    }
+    fn set_my_pose_base_object(&mut self, v: i32) {
+        self.pose_base_object = v;
+    }
+    /// `playerActor.MasterName = v`：本地同步（同脚本后续读点）+ self 效应（写会话/世界表）。
+    fn set_master_name(&mut self, v: &str) {
+        self.master_name = v.to_string();
+        self.marry_effects.push(MarryEffect {
+            target_chr: self.chr_name.clone(),
+            target_id: self.actor_id,
+            op: MarryOp::SetMasterName(v.to_string()),
+        });
+    }
+    /// `playerActor.IsMaster = v`：本地同步 + self 效应（写会话/世界表）。
+    fn set_is_master(&mut self, v: bool) {
+        self.is_master = v;
+        self.marry_effects.push(MarryEffect {
+            target_chr: self.chr_name.clone(),
+            target_id: self.actor_id,
+            op: MarryOp::SetIsMaster(v),
+        });
+    }
+    fn pose_is_start_master(&self) -> bool {
+        self.pose_host.as_ref().is_some_and(|p| p.is_start_master)
+    }
+    fn set_pose_is_start_master(&mut self, v: bool) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.is_start_master = v;
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetIsStartMaster(v),
+            });
+        }
+    }
+    fn pose_is_start_un_master(&self) -> bool {
+        self.pose_host
+            .as_ref()
+            .is_some_and(|p| p.is_start_un_master)
+    }
+    fn set_pose_is_start_un_master(&mut self, v: bool) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.is_start_un_master = v;
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetIsStartUnMaster(v),
+            });
+        }
+    }
+    fn pose_base_object(&self) -> i32 {
+        self.pose_host.as_ref().map_or(0, |p| p.pose_base_object)
+    }
+    fn set_pose_base_object(&mut self, v: i32) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.pose_base_object = v;
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetPoseBaseObject(v),
+            });
+        }
+    }
+    fn set_pose_master_name(&mut self, v: &str) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.info.master_name = v.to_string();
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetMasterName(v.to_string()),
+            });
+        }
+    }
+    fn set_pose_is_master(&mut self, v: bool) {
+        if let Some(p) = self.pose_host.as_mut() {
+            p.info.is_master = v;
+            self.marry_effects.push(MarryEffect {
+                target_chr: p.info.chr_name.clone(),
+                target_id: p.actor_id,
+                op: MarryOp::SetIsMaster(v),
+            });
+        }
+    }
+    /// `playerActor.MasterList.Add(poseHuman)`：目标 = self（师父），学生 id 取 pose 快照。
+    fn add_pose_to_master_list(&mut self) {
+        if let Some(p) = self.pose_host.as_ref() {
+            self.marry_effects.push(MarryEffect {
+                target_chr: self.chr_name.clone(),
+                target_id: self.actor_id,
+                op: MarryOp::AddMasterListStudent {
+                    student_id: p.actor_id,
+                },
+            });
+        }
+    }
+    /// `ActionOfUnMaster` FORCE 支：`WorldEngine.GetPlayObject(player.MasterName)`；这里按当前
+    /// `master_name` 入队，应用阶段在线解析（离线不建会话、不置 refresh、不写 UnForceMasterList）。
+    fn clear_force_un_master_target(&mut self) {
+        if self.master_name.is_empty() {
+            return;
+        }
+        self.marry_effects.push(MarryEffect {
+            target_chr: self.master_name.clone(),
+            target_id: 0,
+            op: MarryOp::ForceClearMasterName(self.master_name.clone()),
+        });
     }
 }
 
