@@ -1154,6 +1154,37 @@ mod tests {
         assert_eq!(w.session("dead").unwrap().actor_id, None);
     }
 
+    /// W2b：`ObMode || FixedHideMode`（self_only）离开者不推 observer departs；实体仍照常
+    /// ghost/摘格/Left。oracle `SendRefMsg` 在 self_only 下只向自己 `SendMsg(RM_DISAPPEAR)`；
+    /// Rust 沿用既有 leave/soft 偏差（不推 departs，self 帧差异记 T-353 补注）。
+    #[test]
+    fn make_ghost_player_self_only_skips_departs() {
+        for (ob_mode, fixed_hide) in [(true, false), (false, true)] {
+            let mut w = World::with_maps(vec![(64, 64)]);
+            let obs = enter(&mut w, "obs", 0, 12, 10);
+            let dead = dead_player_at(&mut w, "dead", 10, 10, 1_000);
+            {
+                let e = w.entities.get_mut(dead).unwrap();
+                e.flags.ob_mode = ob_mode;
+                e.flags.fixed_hide_mode = fixed_hide;
+            }
+            w.clock_ms = 1_500;
+            assert!(w.make_ghost_player("dead"));
+            assert!(
+                departs_sorted(&mut w).is_empty(),
+                "self_only 不得广播 observer（含 obs={obs}）"
+            );
+            let e = w.entities.get(dead).unwrap();
+            assert!(e.ghost, "ghost 标记不受 self_only 影响");
+            assert!(
+                w.moving_object_at(0, 10, 10, true).is_none(),
+                "仍必须从格表摘除"
+            );
+            assert_eq!(w.session("dead").unwrap().stage, WorldStage::Left);
+            assert_eq!(w.session("dead").unwrap().actor_id, Some(dead));
+        }
+    }
+
     /// W4：非玩家/活人/已复活的死亡位不 due；`make_ghost_player` 仅玩家死亡超时可用。
     #[test]
     fn player_death_due_ignores_monsters_alive_and_revived() {

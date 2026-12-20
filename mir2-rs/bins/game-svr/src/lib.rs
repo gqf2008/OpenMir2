@@ -37389,8 +37389,16 @@ fn drain_login_emergency_close(
 /// [`save_human_rcd`]/`zone_save_outbox` → `KickUser`（无 528）→ [`online_take`] →
 /// [`close_cleanup_residue`] → [`World::disconnect`] → [`drain_depart_downlink`] 发 `SM_DISAPPEAR`。
 ///
+/// 顺序核对（卡 `openmir2-makeghost-p3-followups-20261221`）：oracle `PlayObject.MakeGhost`
+/// 先在 `High*Human` 清理后发配偶/师徒通知（`PlayObject.cs:3452-3516`），最后才调
+/// `base.MakeGhost()`（`BaseObject.Base.cs:484-497` 置 `Ghost=true`/`GhostTick` + `DisappearA`，
+/// `PlayObject.cs:3524`）；本函数先 [`notify_relations_on_leave`] 后
+/// [`World::make_ghost_player`]，与 oracle 同序（通知时实体尚未 ghost/摘格）。
+///
 /// 偏离（D-A/T-353）：oracle ghost 支 `Disappear()` 第二次 `DisappearA`（可能重复
-/// `RM_DISAPPEAR`）不照抄，保持单帧（与现有离线路径一致）；`ISM_USERLOGOUT`/`HumanFreeDelayList`
+/// `RM_DISAPPEAR`）不照抄，保持单帧（与现有离线路径一致）；`self_only`（`ObMode||FixedHideMode`）
+/// 离开者 oracle `SendRefMsg` 只向自己投递 `RM_DISAPPEAR`，Rust 沿用 `leave_world_inner` 的过滤
+/// 不推 departs（观察者无广播；self 帧差异见 T-353 补注）；`ISM_USERLOGOUT`/`HumanFreeDelayList`
 /// 不建模。`T-350` 早退怪癖由 helper 记 WRN 后仍按既定政策继续清理。
 #[allow(clippy::too_many_arguments)]
 fn drain_player_death_ghosts(
@@ -37483,17 +37491,15 @@ fn drain_player_death_ghosts(
             send_guild_notices(&out.notices, &*online, gates);
             drop(guild_rcpt);
             log_guild_outcome(&out, &chr);
-        } else if let Some(sg) = ground_sessions.get(&chr) {
-            if !sg.guild.guild_done {
-                guild_disconnect_outbox.push(ZoneGuildDisconnectRequest {
-                    chr_name: chr.clone(),
-                    bo_reconnection: false,
-                    bo_soft_close: false,
-                    now_tick: world.clock_ms as i32,
-                    guild_name: sg.guild.guild_name.clone(),
-                    guild_done: false,
-                });
-            }
+        } else {
+            // 区 k（process=None）：复用与区 0 同一登记入口（`guild_done` 双门 + 同 chr 合并）；
+            // 死亡超时候选已过滤 `bo_soft_close/bo_emergency_close`，旗标取自会话快照。
+            queue_zone_guild_disconnect(
+                guild_disconnect_outbox,
+                ground_sessions,
+                &chr,
+                world.clock_ms as i32,
+            );
         }
         deal_cancel_between(
             &chr,
@@ -182728,6 +182734,100 @@ mod player_makeghost_tests {
         assert_eq!(data.dir, 2, "实体朝向落档");
         assert_eq!(data.abil.as_ref().unwrap().hp, 0, "实体 hp=0 落档");
         assert_eq!(data.cur_map.as_deref(), Some("0"), "当前图名落档");
+    }
+
+    /// H9：区 k 行会断开复用 `queue_zone_guild_disconnect` —— 同 chr 已有 outbox 请求时
+    /// 合并为一条（旗标/时刻取最新会话态、非空会名覆盖），guild_done 会话不登记。
+    #[test]
+    fn h9_death_timeout_zonek_guild_outbox_reuses_queue_merge_and_done_gate() {
+        let mut r = death_ghost_rig(false);
+        r.ground.get_mut("leaver").unwrap().guild.guild_name = Some("G".to_string());
+        r.ground.get_mut("leaver").unwrap().bo_reconnection = false;
+        r.guild_outbox.push(ZoneGuildDisconnectRequest {
+            chr_name: "leaver".to_string(),
+            bo_reconnection: true,
+            bo_soft_close: true,
+            now_tick: 1,
+            guild_name: Some("OLD".to_string()),
+            guild_done: false,
+        });
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        assert_eq!(
+            r.guild_outbox.len(),
+            1,
+            "同 chr 必须合并为一条（手工 push 会产生 2 条）"
+        );
+        let q = &r.guild_outbox[0];
+        assert_eq!(q.chr_name, "leaver");
+        assert_eq!(q.now_tick, 1_000 + 90_001, "合并取最新断线时刻");
+        assert_eq!(q.guild_name.as_deref(), Some("G"), "会话非空会名覆盖旧请求");
+        assert!(!q.bo_reconnection, "旗标取最新会话态（false）");
+        assert!(!q.bo_soft_close, "候选过滤 softclose ⇒ false");
+        assert!(!q.guild_done);
+
+        // guild_done 会话：helper 早退，不登记 outbox（仍按死亡超时收口世界/会话）。
+        let mut rd = death_ghost_rig(false);
+        rd.ground.get_mut("leaver").unwrap().guild.guild_done = true;
+        rd.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(rd.drain(), 1);
+        assert!(rd.guild_outbox.is_empty(), "guild_done ⇒ 不得再登记");
+        assert!(!rd.ground.contains_key("leaver"));
+    }
+
+    /// H10：drain 源码顺序固定为 `notify_relations_on_leave` 先于 `world.make_ghost_player`，
+    /// 对齐 oracle `PlayObject.MakeGhost`（先配偶/师徒通知，最后 `base.MakeGhost()` 置
+    /// Ghost/DisappearA）。二者在当前 helper 下行为不可观测（通知读实体坐标/图名在摘格后
+    /// 仍保留），以源码顺序钉住防回退。
+    #[test]
+    fn h10_death_timeout_notify_precedes_make_ghost_player() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("fn drain_player_death_ghosts(")
+            .expect("drain_player_death_ghosts 定义");
+        let body = &src[start..];
+        let notify = body
+            .find("notify_relations_on_leave(&chr, actor_id, sg, world, online, &leave_ctx)")
+            .expect("调用 notify_relations_on_leave");
+        let ghost = body
+            .find("world.make_ghost_player(&chr)")
+            .expect("调用 world.make_ghost_player");
+        assert!(
+            notify < ghost,
+            "oracle MakeGhost 顺序：关系通知必须先于 ghost=true/DisappearA（notify={notify} ghost={ghost}）"
+        );
+    }
+
+    /// H11：self_only（`ob_mode||fixed_hide_mode`）死亡超时离开者：不向观察者/自己广播
+    /// `SM_DISAPPEAR`（oracle 只向自己 `SendMsg`；Rust 沿用既有 leave 偏差，T-353 补注），
+    /// 但关系通知、KickUser、清理仍照常执行。
+    #[test]
+    fn h11_death_timeout_self_only_no_disappear_frames_but_kicks_and_cleans() {
+        let mut r = death_ghost_rig(true);
+        r.world.entities.flags_mut(r.dead).unwrap().ob_mode = true;
+        r.world.clock_ms = 1_000 + 90_001;
+        assert_eq!(r.drain(), 1);
+        let ev = r.events();
+        let fr = frames(&ev);
+        assert!(
+            !fr.iter().any(|(_, b)| {
+                mir2_protocol::frame::CommandMessage::from_bytes(b)
+                    .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_DISAPPEAR)
+            }),
+            "self_only 离开：Rust 不广播也不给 self 发 SM_DISAPPEAR（披露于 T-353）"
+        );
+        assert!(
+            sys_texts(&fr, 902).contains(&b"D:spouse@(10:10)".to_vec()),
+            "关系通知仍须发出：{:?}",
+            sys_texts(&fr, 902)
+        );
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, SimToGate::KickUser { socket } if *socket == 901)),
+            "KickUser 仍必须发给离开者网关"
+        );
+        assert!(r.world.entities.get(r.dead).is_none());
+        assert!(!r.ground.contains_key("leaver"));
     }
 }
 
