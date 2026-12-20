@@ -1641,6 +1641,7 @@ fn handle_zone_closed(
     gate_idx: i32,
     socket: i32,
     map_names: &[String],
+    shared: &SharedServices,
 ) -> bool {
     let ZoneState {
         host, save_outbox, ..
@@ -1654,6 +1655,7 @@ fn handle_zone_closed(
         shop_sessions,
         sell_off_sessions,
         trade_sessions,
+        gates,
         guild_disconnect_outbox,
         ..
     } = host;
@@ -1676,6 +1678,21 @@ fn handle_zone_closed(
         chr_name,
         world.clock_ms as i32,
     );
+    // `openmir2-masterlist-leave-helper-20261220`：区 k Closed 与区 0 同一 `MakeGhost` 关系
+    // 通知（配偶→师徒），必须在 `online_take`/`close_cleanup_residue` 之前（坐标/sg 仍在）。
+    if let Some(sg) = ground_sessions.get(chr_name) {
+        let zone_sys_msg = game_svr::npc::SysMsgCfg {
+            red: (shared.colors.red_f, shared.colors.red_b),
+            ..game_svr::npc::SysMsgCfg::default()
+        };
+        let leave_ctx = LeaveNotifyCtx {
+            gates: &*gates,
+            cfg: &shared.enter_cfg,
+            registry: shared.registry.as_ref(),
+            colors: &zone_sys_msg,
+        };
+        notify_relations_on_leave(chr_name, sg.actor_id, sg, world, online, &leave_ctx);
+    }
     online_take(online, chr_name);
     // 存档（实时态，必须在 close_cleanup_residue 之前；与区 0 同序）。
     if let (Some(saved), Some(sg)) = (saves.get(chr_name), ground_sessions.get(chr_name)) {
@@ -4231,6 +4248,7 @@ fn spawn_minimal_zone(
                                 index,
                                 socket,
                                 map_names.as_slice(),
+                                &zone_shared,
                             );
                         }
                     }
@@ -15935,11 +15953,14 @@ fn login_check_master(
 /// `%m`→`MapDesc`、`%x`/`%y`→坐标）——与 `CheckMarry` 的 `string.Format` 臂不同：部署模板的
 /// `%` 占位符在本路径**真的被替换**（卡面「Format/Replace 两臂」节）。
 ///
-/// `MasterHuman/MasterList` 段（师徒下线通知，`:3476-3510`）未建模（T-168）⇒ 只做配偶段（登记）。
-/// 8 参是配偶下线提示的多源上下文（会话/世界/门道/配置），按调用点平铺（同仓约定）。
+/// `MasterHuman/MasterList` 段（师徒下线通知，`:3476-3516`）由 [`notify_master_on_leave`] 负责；
+/// 两段统一经 [`notify_relations_on_leave`] 按 oracle `MakeGhost` 顺序（先配偶、后师徒）调用。
+/// `actor_id` 由调用方显式传入（drain 路径可能已 `online_take`，不能再按名反查 sender）。
+/// 9 参是配偶下线提示的多源上下文（会话/世界/在线表/网关/配置），按调用点平铺（同仓约定）。
 #[allow(clippy::too_many_arguments)]
 fn notify_spouse_on_leave(
     chr_name: &str,
+    actor_id: i32,
     sg: &SessionGround,
     world: &mut mir2_world_bevy::World,
     online: &OnlineRegistry,
@@ -15955,11 +15976,9 @@ fn notify_spouse_on_leave(
     let Some(dear_id) = get_play_object_id(online, world, &dear) else {
         return;
     };
-    let my_id = online.find_by_chr(chr_name).map(|e| e.actor_id);
-    let (x, y) = my_id
-        .and_then(|id| world.entities.get(id))
-        .map_or((0, 0), |e| (e.x, e.y));
-    let desc = my_id.map_or_else(String::new, |id| map_desc_for(world, registry, id));
+    let my_id = Some(actor_id);
+    let (x, y) = world.entities.get(actor_id).map_or((0, 0), |e| (e.x, e.y));
+    let desc = map_desc_for(world, registry, actor_id);
     let tpl = if sg.gm.gender == 0 {
         cfg.string_conf.man_long_out_dear_online_msg()
     } else {
@@ -16051,6 +16070,50 @@ fn notify_master_on_leave(
         );
     }
     world.master_remove_actor(actor_id);
+}
+
+/// 统一离场通知上下文（`MakeGhost` 的配偶 + 师徒段共享）。
+struct LeaveNotifyCtx<'a> {
+    gates: &'a std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    cfg: &'a EnterConfig,
+    registry: Option<&'a mir2_envir::MapRegistry>,
+    colors: &'a game_svr::npc::SysMsgCfg,
+}
+
+/// 统一离场 / `MakeGhost` 关系通知入口（`openmir2-masterlist-leave-helper-20261220`）：
+/// 按 oracle `PlayObject.MakeGhost` 顺序先 [`notify_spouse_on_leave`]、后
+/// [`notify_master_on_leave`]（`PlayObject.cs:3452-3477`）。所有实体离场/被踢/顶号/zone-k
+/// 断线路径共用此入口；调用方须在 `ground_sessions.remove` / `world.disconnect` 之前调用，
+/// 且显式传入 `actor_id`（不依赖 sender 仍在 `online` 表）。
+fn notify_relations_on_leave(
+    chr_name: &str,
+    actor_id: i32,
+    sg: &SessionGround,
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    ctx: &LeaveNotifyCtx<'_>,
+) {
+    notify_spouse_on_leave(
+        chr_name,
+        actor_id,
+        sg,
+        world,
+        online,
+        ctx.gates,
+        ctx.cfg,
+        ctx.registry,
+        ctx.colors,
+    );
+    notify_master_on_leave(
+        chr_name,
+        actor_id,
+        world,
+        online,
+        ctx.gates,
+        ctx.cfg,
+        ctx.registry,
+        ctx.colors,
+    );
 }
 
 /// `BaseObject.GetPoseCreate()` 的生产快照（卡 `openmir2-marry-pose`）。
@@ -36528,6 +36591,8 @@ fn drain_kicks(
     guild_sections: &mir2_data::guild::GuildFileSections,
     guild_msg_cfg: &guild_runtime::GuildMsgCfg,
     guild_server_index: i32,
+    enter_cfg: &EnterConfig,
+    colors: &game_svr::npc::SysMsgCfg,
 ) {
     for chr in std::mem::take(kick_pending) {
         let Some(e) = online_take(online, &chr) else {
@@ -36584,6 +36649,17 @@ fn drain_kicks(
         send_guild_notices(&guild_kick.notices, online, gates);
         drop(guild_rcpt);
         log_guild_outcome(&guild_kick, &chr);
+        // `openmir2-masterlist-leave-helper-20261220`：被踢旧/重复进世界/GM/脚本 KICK 的
+        // `MakeGhost` 配偶/师徒通知（oracle `PlayObject.cs:3452-3517`）；在 sg/实体仍在时调用。
+        if let Some(sg) = ground_sessions.get(&chr) {
+            let leave_ctx = LeaveNotifyCtx {
+                gates,
+                cfg: enter_cfg,
+                registry,
+                colors,
+            };
+            notify_relations_on_leave(&chr, e.actor_id, sg, world, online, &leave_ctx);
+        }
         match world.disconnect(&chr) {
             Ok(()) => glog!(
                 "INF",
@@ -36754,6 +36830,8 @@ fn drain_soft_close(
     guild_sections: &mir2_data::guild::GuildFileSections,
     guild_msg_cfg: &guild_runtime::GuildMsgCfg,
     guild_server_index: i32,
+    enter_cfg: &EnterConfig,
+    colors: &game_svr::npc::SysMsgCfg,
 ) {
     for chr in std::mem::take(soft_close_pending) {
         let Some(e) = online_take(online, &chr) else {
@@ -36810,6 +36888,17 @@ fn drain_soft_close(
         send_guild_notices(&guild_soft.notices, online, gates);
         drop(guild_rcpt);
         log_guild_outcome(&guild_soft, &chr);
+        // `openmir2-masterlist-leave-helper-20261220`：账号级顶号（`BoSoftClose`/`BoEmergencyClose`）
+        // 的 `MakeGhost` 配偶/师徒通知（oracle `PlayObject.cs:3452-3517`）。
+        if let Some(sg) = ground_sessions.get(&chr) {
+            let leave_ctx = LeaveNotifyCtx {
+                gates,
+                cfg: enter_cfg,
+                registry,
+                colors,
+            };
+            notify_relations_on_leave(&chr, e.actor_id, sg, world, online, &leave_ctx);
+        }
         match world.disconnect(&chr) {
             Ok(()) => glog!(
                 "INF",
@@ -36871,6 +36960,8 @@ fn drain_login_emergency_close(
     guild_sections: &mir2_data::guild::GuildFileSections,
     guild_msg_cfg: &guild_runtime::GuildMsgCfg,
     guild_server_index: i32,
+    enter_cfg: &EnterConfig,
+    colors: &game_svr::npc::SysMsgCfg,
 ) {
     let mut not_yet: Vec<String> = Vec::new();
     for chr in std::mem::take(pending) {
@@ -36923,6 +37014,17 @@ fn drain_login_emergency_close(
         send_guild_notices(&guild_out.notices, online, gates);
         drop(guild_rcpt);
         log_guild_outcome(&guild_out, &chr);
+        // `openmir2-masterlist-leave-helper-20261220`：G3 登录在线人数门（裸 `BoEmergencyClose`）
+        // 的 `MakeGhost` 配偶/师徒通知（oracle `PlayObject.cs:3452-3517`）。
+        if let Some(sg) = ground_sessions.get(&chr) {
+            let leave_ctx = LeaveNotifyCtx {
+                gates,
+                cfg: enter_cfg,
+                registry,
+                colors,
+            };
+            notify_relations_on_leave(&chr, e.actor_id, sg, world, online, &leave_ctx);
+        }
         match world.disconnect(&chr) {
             Ok(()) => glog!(
                 "INF",
@@ -50130,26 +50232,19 @@ impl HostLoop {
                                 // **卡 `openmir2-marry-pose`**：`MakeGhost()` 的配偶红字 +
                                 // 双方 `DearHuman` 清空（`PlayObject.cs:3452-3475`）。
                                 if let Some(sg) = ground_sessions.get(&chr_name) {
-                                    let colors = npc_vars_base.sys_msg;
-                                    notify_spouse_on_leave(
+                                    let leave_ctx = LeaveNotifyCtx {
+                                        gates: &gates,
+                                        cfg: &enter_cfg,
+                                        registry: registry.as_ref(),
+                                        colors: &npc_vars_base.sys_msg,
+                                    };
+                                    notify_relations_on_leave(
                                         &chr_name,
+                                        sg.actor_id,
                                         sg,
                                         &mut world,
                                         &online,
-                                        &gates,
-                                        &enter_cfg,
-                                        registry.as_ref(),
-                                        &colors,
-                                    );
-                                    notify_master_on_leave(
-                                        &chr_name,
-                                        sg.actor_id,
-                                        &mut world,
-                                        &online,
-                                        &gates,
-                                        &enter_cfg,
-                                        registry.as_ref(),
-                                        &colors,
+                                        &leave_ctx,
                                     );
                                 }
                                 online_take(&mut online, &chr_name);
@@ -51457,6 +51552,8 @@ impl HostLoop {
                 &enter_cfg.guild_sections,
                 &enter_cfg.guild_msg_cfg,
                 i32::from(enter_cfg.server_index),
+                &enter_cfg,
+                &npc_vars_base.sys_msg,
             );
             // **G3（在线人数门）**：登录时门命中的会话——尾段补发完（`login_tails` 无该键）
             // 才落地断连；同一 tick 里它在 AOI 段之前跑 ⇒ 实际落地在下一 tick（模型登记见
@@ -51481,6 +51578,8 @@ impl HostLoop {
                 &enter_cfg.guild_sections,
                 &enter_cfg.guild_msg_cfg,
                 i32::from(enter_cfg.server_index),
+                &enter_cfg,
+                &npc_vars_base.sys_msg,
             );
             // **卡 `openmir2-gm-impl-smake`**：`@改属性` 佩戴位写的**每 tick 兜底**。四个脚本接缝
             // 已在脚本帧排水前各落一次；这里保证任何残留 pending 不会拖到玩家下次聊天（复审
@@ -51541,6 +51640,8 @@ impl HostLoop {
                 &enter_cfg.guild_sections,
                 &enter_cfg.guild_msg_cfg,
                 i32::from(enter_cfg.server_index),
+                &enter_cfg,
+                &npc_vars_base.sys_msg,
             );
             // T-346：DB_POLL 末尾固定 pump waiting_save（不依赖新请求/gate release）。
             pump_waiting_saves(&mut db, &mut engine, clock::now_ms());
@@ -66432,6 +66533,8 @@ mod tests {
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
 
         assert!(
@@ -66563,6 +66666,8 @@ mod tests {
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
 
         assert!(
@@ -79688,6 +79793,8 @@ break
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         match rx0.try_recv().expect("旧连接必须收到 SM_OUTOFCONNECTION") {
             SimToGate::SendFrame { socket, body } => {
@@ -79748,6 +79855,8 @@ break
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         assert!(kick_pending.is_empty(), "待踢名单必须被消费掉（幂等）");
         assert!(world.session("ghost").is_none());
@@ -79817,6 +79926,8 @@ break
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
 
         assert!(
@@ -79890,6 +80001,8 @@ break
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
 
         assert!(
@@ -79958,6 +80071,8 @@ break
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         assert!(kick_pending.is_empty(), "待踢名单被消费");
         let frames = drain_frames(&mut rx0);
@@ -80040,6 +80155,8 @@ break
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         let frames = drain_frames(&mut rx0);
         assert_eq!(
@@ -88175,6 +88292,8 @@ SendRefMsgRange=15
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         assert_eq!(soft_close_pending.len(), 0, "待软关名单被消费");
         match rx0.try_recv().expect("随后必须清槽（CloseUser）") {
@@ -88261,6 +88380,8 @@ SendRefMsgRange=15
                 b_color: 0x0B,
             },
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         match rx0.try_recv().expect("顶号先发 KickUser") {
             SimToGate::KickUser { socket } => assert_eq!(socket, 901),
@@ -88350,6 +88471,8 @@ SendRefMsgRange=15
                 b_color: 0x0B,
             },
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         match rx0.try_recv().expect("BoKickFlag ⇒ 先发 528") {
             SimToGate::SendFrame { socket, body } => {
@@ -88466,6 +88589,8 @@ SendRefMsgRange=15
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         assert_eq!(
             world.session("lb1a").unwrap().stage,
@@ -88540,6 +88665,8 @@ SendRefMsgRange=15
                 "",
             ),
             0,
+            &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+            &game_svr::npc::SysMsgCfg::default(),
         );
         let _ = rx0.try_recv(); // 528
         let _ = rx0.try_recv(); // KickUser
@@ -90825,6 +90952,8 @@ SendRefMsgRange=15
                     "",
                 ),
                 0,
+                &EnterConfig::for_test(crate::strings::StringConf::defaults()),
+                &game_svr::npc::SysMsgCfg::default(),
             );
             let frame = rx
                 .try_recv()
@@ -160619,7 +160748,14 @@ mod zone_disconnect_tests {
             "前置：登录应已登记同屏展示"
         );
         assert!(
-            handle_zone_closed(&mut zone1, "hero", 0, 7, &map_names),
+            handle_zone_closed(
+                &mut zone1,
+                "hero",
+                0,
+                7,
+                &map_names,
+                &SharedServices::for_test()
+            ),
             "当前在线项的 Closed 必须走完整断线臂"
         );
         let out1 = DisconnectOutcome::of(&zone1, actor1);
@@ -160656,12 +160792,134 @@ mod zone_disconnect_tests {
             std::collections::HashMap::new();
         let saves0: std::collections::HashMap<String, SavedHuman> =
             std::collections::HashMap::new();
-        assert!(handle_zone_closed(&mut zone1, "hero", 0, 7, &map_names));
+        assert!(handle_zone_closed(
+            &mut zone1,
+            "hero",
+            0,
+            7,
+            &map_names,
+            &SharedServices::for_test()
+        ));
         assert!(world0.session("hero").is_none());
         assert!(online0.iter().all(|e| e.chr_name != "hero"));
         assert!(ground0.is_empty() && saves0.is_empty());
         world0.open_session("probe");
         assert!(world0.session("probe").is_some(), "区 0 世界必须可正常写");
+    }
+
+    /// `openmir2-masterlist-leave-helper-20261220`：区 k 断线也必须走统一 `MakeGhost` 关系通知
+    /// （配偶→师徒），并在 online_take/cleanup 前按 `sg.actor_id` 清表；存档/移除门不变。
+    #[test]
+    fn zone_closed_notifies_spouse_and_master_and_clears_relations() {
+        let map_names = vec!["0".to_string()];
+        let (mut state, actor) = landed("leave_rel", zone::ZoneId::new(1));
+        seed_session_tables(&mut state, actor);
+        let spouse = state.host.world.add_entity({
+            let mut e = mir2_world_bevy::EntitySpawn::new(602, "spouse".to_string(), 11, 10);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            e
+        });
+        let master = state.host.world.add_entity({
+            let mut e = mir2_world_bevy::EntitySpawn::new(603, "master".to_string(), 12, 10);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            e
+        });
+        state.host.world.master_upsert_login(master, true, "hero");
+        state.host.world.master_upsert_login(actor, false, "master");
+        state.host.world.master_add_student(master, actor);
+        state.host.world.master_set_human(master, Some(actor));
+        state.host.world.master_set_human(actor, Some(master));
+        state
+            .host
+            .world
+            .entities
+            .pvp_state_mut(actor)
+            .unwrap()
+            .dear_human = Some(spouse);
+        state
+            .host
+            .world
+            .entities
+            .pvp_state_mut(spouse)
+            .unwrap()
+            .dear_human = Some(actor);
+        online_set(
+            &mut state.host.online,
+            OnlineEntry {
+                account: "spouse".to_string(),
+                chr_name: "spouse".to_string(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 902,
+                actor_id: spouse,
+            },
+        );
+        online_set(
+            &mut state.host.online,
+            OnlineEntry {
+                account: "master".to_string(),
+                chr_name: "master".to_string(),
+                session_id: 3,
+                gate_idx: 0,
+                socket: 903,
+                actor_id: master,
+            },
+        );
+        {
+            let sg = state.host.ground_sessions.get_mut("hero").expect("hero sg");
+            sg.gm.dear_name = "spouse".to_string();
+            sg.gm.master_name = "master".to_string();
+            sg.gm.is_master = false;
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>> =
+            std::collections::HashMap::new();
+        gates.insert(0, tx);
+        state.host.gates = gates;
+        let shared = SharedServices::for_test();
+        assert!(
+            handle_zone_closed(&mut state, "hero", 0, 7, &map_names, &shared),
+            "在线项匹配 ⇒ Closed 必须走完整区 k 臂"
+        );
+        let mut got = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            if cm.ident == mir2_protocol::messages::SM_SYSMESSAGE {
+                got.push((socket, body.len()));
+            }
+        }
+        assert_eq!(
+            got.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            vec![902, 903],
+            "区 k 断线通知顺序：配偶(902) → 师父(903)"
+        );
+        assert_eq!(
+            state
+                .host
+                .world
+                .entities
+                .pvp_state(spouse)
+                .unwrap()
+                .dear_human,
+            None
+        );
+        assert_eq!(
+            state.host.world.master_state(master).unwrap().master_human,
+            None
+        );
+        assert!(state
+            .host
+            .world
+            .master_state(master)
+            .unwrap()
+            .master_list
+            .is_empty());
+        assert!(state.host.world.master_state(actor).is_none());
+        assert_eq!(state.save_outbox.len(), 1, "区 k 存档请求仍生成");
+        assert!(
+            state.host.world.session("hero").unwrap().actor_id.is_none(),
+            "world.disconnect 移除门仍生效"
+        );
     }
 
     /// 陈旧 `Closed`（重登后旧 socket）：整臂早退、什么都不清、计 `zone_disconnect_dropped`。
@@ -160673,7 +160931,14 @@ mod zone_disconnect_tests {
         perf_counters::reset_zone_login_counters_for_tests();
         let map_names = vec!["0".to_string()];
         assert!(
-            !handle_zone_closed(&mut state, "hero", 0, 999, &map_names),
+            !handle_zone_closed(
+                &mut state,
+                "hero",
+                0,
+                999,
+                &map_names,
+                &SharedServices::for_test()
+            ),
             "与在线项不匹配的 Closed 必须早退"
         );
         assert_eq!(perf_counters::zone_disconnect_dropped(), 1);
@@ -168932,7 +169197,14 @@ mod zone_command_tests {
         let (gates, mut rx) = gates_and_rx();
         let map_names = vec!["0".to_string()];
         assert!(
-            handle_zone_closed(&mut state, "hero", gate_idx, socket, &map_names),
+            handle_zone_closed(
+                &mut state,
+                "hero",
+                gate_idx,
+                socket,
+                &map_names,
+                &SharedServices::for_test()
+            ),
             "在线项匹配 ⇒ Closed 必须被处理"
         );
         assert!(
@@ -170450,7 +170722,7 @@ mod l2_handoff_tests {
                 .is_some_and(|s| s.stage == mir2_world_bevy::WorldStage::InWorld),
             "前置：目标区 World 会话在"
         );
-        let handled = handle_zone_closed(&mut dst, chr, 0, 901, &[]);
+        let handled = handle_zone_closed(&mut dst, chr, 0, 901, &[], &SharedServices::for_test());
         assert!(handled, "目标区在线项在 ⇒ Closed 必须被处理");
         assert!(
             dst.host.world.entities.get(id).is_none(),
@@ -171144,7 +171416,14 @@ mod l2_handoff_tests {
         // ---- ① 断线（真的区 k Closed 臂）----
         let map_names = vec!["0".to_string()];
         assert!(
-            handle_zone_closed(&mut src, "leader", 0, 901, &map_names),
+            handle_zone_closed(
+                &mut src,
+                "leader",
+                0,
+                901,
+                &map_names,
+                &SharedServices::for_test()
+            ),
             "前置：Closed 臂认领（online/ground 有匹配）"
         );
         assert!(
@@ -171582,7 +171861,7 @@ mod l2_handoff_tests {
             alive: std::sync::atomic::AtomicBool::new(true),
         };
         assert!(
-            handle_zone_closed(&mut st, "hero", 0, 901, &[]),
+            handle_zone_closed(&mut st, "hero", 0, 901, &[], &SharedServices::for_test()),
             "在线项匹配的 Closed 必须被处理"
         );
         assert!(
@@ -171646,7 +171925,14 @@ mod l2_handoff_tests {
             save_outbox: Vec::new(),
             alive: std::sync::atomic::AtomicBool::new(true),
         };
-        assert!(handle_zone_closed(&mut st, "hero", 0, 901, &[]));
+        assert!(handle_zone_closed(
+            &mut st,
+            "hero",
+            0,
+            901,
+            &[],
+            &SharedServices::for_test()
+        ));
         assert!(
             !st.host.ground_sessions.contains_key("hero"),
             "前置：Closed 已把会话摘掉（排水走合成视图）"
@@ -171709,7 +171995,14 @@ mod l2_handoff_tests {
         let (tx, _rx) = mpsc::unbounded_channel::<SimToGate>();
         st.host.gates.insert(0, tx);
 
-        assert!(handle_zone_closed(&mut st, "hero", 0, 901, &[]));
+        assert!(handle_zone_closed(
+            &mut st,
+            "hero",
+            0,
+            901,
+            &[],
+            &SharedServices::for_test()
+        ));
         assert_eq!(st.host.guild_disconnect_outbox.len(), 1, "Closed 必须登记");
         {
             let q = &st.host.guild_disconnect_outbox[0];
@@ -178577,7 +178870,7 @@ mod marry_pose_wiring {
         let (gates, mut rx) = gate0();
         let sg = sessions.get("husband").unwrap();
         notify_spouse_on_leave(
-            "husband", sg, &mut world, &online, &gates, &cfg, None, &colors,
+            "husband", husband, sg, &mut world, &online, &gates, &cfg, None, &colors,
         );
         match rx.try_recv().expect("配偶红字") {
             SimToGate::SendFrame { socket, body } => {
@@ -178595,6 +178888,256 @@ mod marry_pose_wiring {
         }
         assert_eq!(world.entities.pvp_state(wife).unwrap().dear_human, None);
         assert_eq!(world.entities.pvp_state(husband).unwrap().dear_human, None);
+    }
+
+    struct LeaveRig {
+        world: mir2_world_bevy::World,
+        online: OnlineRegistry,
+        ground: HashMap<String, SessionGround>,
+        gates: Gates,
+        rx: mpsc::UnboundedReceiver<SimToGate>,
+        cfg: EnterConfig,
+        colors: game_svr::npc::SysMsgCfg,
+        leaver: i32,
+        spouse: i32,
+        master: i32,
+    }
+
+    fn leave_rig() -> LeaveRig {
+        let mut world = mir2_world_bevy::World::with_maps(vec![(64, 64)]);
+        world.open_session("leaver");
+        let mut spawn = mir2_world_bevy::EntitySpawn::new(0, "leaver".to_string(), 10, 10);
+        spawn.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        spawn.hp = 100;
+        spawn.max_hp = 100;
+        let leaver = world.enter_map("leaver", spawn, 0).expect("leaver enter");
+        let spouse = add_player(&mut world, 602, "spouse", 11, 10, 6);
+        let master = add_player(&mut world, 603, "master", 12, 10, 6);
+        world.master_upsert_login(master, true, "leaver");
+        world.master_upsert_login(leaver, false, "master");
+        world.master_add_student(master, leaver);
+        world.master_set_human(master, Some(leaver));
+        world.master_set_human(leaver, Some(master));
+        world.entities.pvp_state_mut(leaver).unwrap().dear_human = Some(spouse);
+        world.entities.pvp_state_mut(spouse).unwrap().dear_human = Some(leaver);
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("leaver", 901, leaver));
+        online_set(&mut online, online_entry("spouse", 902, spouse));
+        online_set(&mut online, online_entry("master", 903, master));
+        let mut ground = HashMap::new();
+        let mut sg = crate::tests::test_session_ground(leaver);
+        sg.gm.dear_name = "spouse".to_string();
+        sg.gm.master_name = "master".to_string();
+        sg.gm.is_master = false;
+        ground.insert("leaver".to_string(), sg);
+        let (gates, rx) = gate0();
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MANLONGOUTDEARONLINEMSG=D:%d@%m(%x:%y)\n\
+             MASTERLISTLONGOUTMASTERONLINEMSG=M:%d:%s@%m(%x:%y)\n",
+        ));
+        LeaveRig {
+            world,
+            online,
+            ground,
+            gates,
+            rx,
+            cfg,
+            colors: game_svr::npc::SysMsgCfg::default(),
+            leaver,
+            spouse,
+            master,
+        }
+    }
+
+    fn collect_leave_msgs(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> Vec<(i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let SimToGate::SendFrame { socket, body } = ev {
+                let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+                if cm.ident == mir2_protocol::messages::SM_SYSMESSAGE {
+                    out.push((socket, msg_text(&body)));
+                }
+            }
+        }
+        out
+    }
+
+    fn assert_leave_relations_cleared(r: &LeaveRig) {
+        assert_eq!(
+            r.world.entities.pvp_state(r.spouse).unwrap().dear_human,
+            None,
+            "配偶 DearHuman 必须清空"
+        );
+        let master_state = r.world.master_state(r.master).expect("master state");
+        assert_eq!(master_state.master_human, None, "师父 MasterHuman 必须清空");
+        assert!(
+            master_state.master_list.is_empty(),
+            "师父 MasterList 必须删徒弟"
+        );
+        assert!(
+            r.world.master_state(r.leaver).is_none(),
+            "离场者 actor_masters 项必须摘除"
+        );
+    }
+
+    fn assert_spouse_master_msgs(rx: &mut mpsc::UnboundedReceiver<SimToGate>) {
+        assert_eq!(
+            collect_leave_msgs(rx),
+            vec![
+                (902, b"D:spouse@(10:10)".to_vec()),
+                (903, b"M:master:leaver@(10:10)".to_vec()),
+            ],
+            "spouse→master 顺序与 10:10 坐标（显式 actor_id）"
+        );
+    }
+
+    #[test]
+    fn notify_relations_on_leave_actor_id_survives_online_take() {
+        let mut r = leave_rig();
+        online_take(&mut r.online, "leaver");
+        let ctx = LeaveNotifyCtx {
+            gates: &r.gates,
+            cfg: &r.cfg,
+            registry: None,
+            colors: &r.colors,
+        };
+        let sg = r.ground.get("leaver").expect("leaver sg");
+        notify_relations_on_leave("leaver", r.leaver, sg, &mut r.world, &r.online, &ctx);
+        assert_eq!(
+            r.world.entities.pvp_state(r.leaver).unwrap().dear_human,
+            None,
+            "sender dear_human 也须清空（显式 actor_id，不能查已摘 online）"
+        );
+        assert_spouse_master_msgs(&mut r.rx);
+        assert_leave_relations_cleared(&r);
+    }
+
+    #[test]
+    fn drain_kicks_notifies_spouse_and_master_and_clears_relations() {
+        let mut r = leave_rig();
+        let mut kick = vec!["leaver".to_string()];
+        let mut saves: HashMap<String, SavedHuman> = HashMap::new();
+        let mut shop: HashMap<String, ShopSession> = HashMap::new();
+        let mut sell: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut trade: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        let mut displays = downlink::DisplayTable::new();
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        let guild_msg = guild_runtime::GuildMsgCfg::from_config(
+            &mir2_world_bevy::GuildConfig::default(),
+            false,
+            "",
+        );
+        drain_kicks(
+            &mut r.world,
+            &r.gates,
+            &mut r.online,
+            &mut kick,
+            &mut None,
+            &mut crate::load::FrontEngine::new(),
+            &mut saves,
+            &mut r.ground,
+            &mut shop,
+            &mut sell,
+            &mut trade,
+            &mut displays,
+            None,
+            &mut guilds,
+            None,
+            &mir2_data::guild::GuildFileSections::oracle_defaults(),
+            &guild_msg,
+            0,
+            &r.cfg,
+            &r.colors,
+        );
+        assert!(kick.is_empty());
+        assert_spouse_master_msgs(&mut r.rx);
+        assert_leave_relations_cleared(&r);
+    }
+
+    #[test]
+    fn drain_soft_close_notifies_spouse_and_master_and_clears_relations() {
+        let mut r = leave_rig();
+        let mut pending = vec!["leaver".to_string()];
+        let mut saves: HashMap<String, SavedHuman> = HashMap::new();
+        let mut shop: HashMap<String, ShopSession> = HashMap::new();
+        let mut sell: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut trade: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        let mut displays = downlink::DisplayTable::new();
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        let guild_msg = guild_runtime::GuildMsgCfg::from_config(
+            &mir2_world_bevy::GuildConfig::default(),
+            false,
+            "",
+        );
+        drain_soft_close(
+            &mut r.world,
+            &r.gates,
+            &mut r.online,
+            &mut pending,
+            &mut None,
+            &mut crate::load::FrontEngine::new(),
+            &mut saves,
+            &mut r.ground,
+            &mut shop,
+            &mut sell,
+            &mut trade,
+            &mut displays,
+            None,
+            &mut guilds,
+            None,
+            &mir2_data::guild::GuildFileSections::oracle_defaults(),
+            &guild_msg,
+            0,
+            &r.cfg,
+            &r.colors,
+        );
+        assert!(pending.is_empty());
+        assert_spouse_master_msgs(&mut r.rx);
+        assert_leave_relations_cleared(&r);
+    }
+
+    #[test]
+    fn drain_login_emergency_close_notifies_spouse_and_master_and_clears_relations() {
+        let mut r = leave_rig();
+        let mut pending = vec!["leaver".to_string()];
+        let login_tails: HashMap<String, smframe::EnterWorldInputs> = HashMap::new();
+        let mut saves: HashMap<String, SavedHuman> = HashMap::new();
+        let mut shop: HashMap<String, ShopSession> = HashMap::new();
+        let mut sell: HashMap<String, game_svr::selloff::SellOffState> = HashMap::new();
+        let mut trade: HashMap<String, game_svr::trade::DealState> = HashMap::new();
+        let mut displays = downlink::DisplayTable::new();
+        let mut guilds = mir2_world_bevy::GuildManager::new();
+        let guild_msg = guild_runtime::GuildMsgCfg::from_config(
+            &mir2_world_bevy::GuildConfig::default(),
+            false,
+            "",
+        );
+        drain_login_emergency_close(
+            &mut r.world,
+            &r.gates,
+            &mut r.online,
+            &mut pending,
+            &login_tails,
+            &mut None,
+            &mut crate::load::FrontEngine::new(),
+            &mut saves,
+            &mut r.ground,
+            &mut shop,
+            &mut sell,
+            &mut trade,
+            &mut displays,
+            None,
+            &mut guilds,
+            None,
+            &mir2_data::guild::GuildFileSections::oracle_defaults(),
+            &guild_msg,
+            0,
+            &r.cfg,
+            &r.colors,
+        );
+        assert!(pending.is_empty());
+        assert_spouse_master_msgs(&mut r.rx);
+        assert_leave_relations_cleared(&r);
     }
 
     /// 效应批按**动作序**落地；离线目标丢弃且不凭空建条目。
