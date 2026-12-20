@@ -6,6 +6,10 @@
 >
 > 分母：`docs/issues/parity-gap-items.json` 的 `denominator.count = 19`（**不许改**）。
 > 现状（机器口径，`E:/OPC/tools/coverage-report.ps1`）：**物品 7/19**（verified 7 / implemented_unverified 1 / missing 11）。
+>
+> **后续注记（2026-12-20，历史留痕）**：本文是 2026-11-20 判定面草案快照；§9.1 中 IT-09/10/11/13 的 `missing` 已由
+> `openmir2-userstate-castle-small` 的 `eat_move.rs` move 组实现（`useitem.rs` 注释已订正为已实现），IT-12/14/15/16 亦已实现；
+> 历史状态表不改写，现行以 `useitem.rs` 注释与 `whitelist.md` T-17 为准。
 
 ## 0. 本文件对 42 草案的改动一览（先看这一节）
 

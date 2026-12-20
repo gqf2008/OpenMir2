@@ -2,6 +2,12 @@
 
 > **计数订正**：同日族 P（密码锁门 7）、族 T（会话开关/骑马 7）、族 Q（查询/展示 10）与
 > 族 X1（禁言名单 5）已落地，现存 `Imp::Unimplemented` = **45**——见 §7；§1–§6 保留盘点时点值。
+>
+> **后续注记（2026-12-20）**：本文是 2026-10-30 盘点快照（§1–§6 保留时点值；§7 记 74−65=9）。
+> 现行 `gmcmd.rs` 185 条中 **176 条已接线、余 9 条**（`ClearItemMap`/`EndContest`/`ServerInfo`/`SetMapMode`/`showopen`/`showunit`/`Total`/`who`/`查看周围`），
+> 9 条是 oracle 过权限门后恒零帧的已对齐项，仍落 `Imp::Unimplemented` 通用零帧臂（`log_note` 口径已改为「已对齐零帧」）；
+> 表头/该臂注释已由 `openmir2-code-debt-stale-comments-2`（2026-12-20）订正。文首「现存 45」与 §1 的
+> 「74 条全同 / `log_note` = GM 命令体未实现」均为历史时点，不改写；现行见 `gmcmd.rs` 注释、`docs/gm-implementation-report-20261031.md` §1 与表测试 176/9。
 
 - 卡：`openmir2-gm-unimpl-inventory`（tier=L，worker=openmir2-dev-3，分支 `card/gm-unimpl-inventory-dev3`，基线 `walgit/master` `26f88f483`）。
 - 写集：仅本文档。不改 `mir2-rs/**`、不实现任何命令、不动 `Command.conf`。
@@ -11,6 +17,7 @@
 
 - **提取**：对 `gmcmd.rs` 逐 `CommandDef` 块做括号配对解析（非跨块正则），得 186 个表项块、其中 `imp: Imp::Unimplemented` 恰 **74** 块、命令名互异（无重名）。已知样例清单（+-jy/+jy/-jy/ClearCopyItem/…/setunit）全覆盖。
 - **rust 现状（74 条全同）**：`execute` 命中表项 → 权限门 → `Imp::Unimplemented` 臂 ⇒ 恒零帧、恒零消息，`log_note` = 「GM 命令体未实现」。参数串不参与派发（`params` 字段仅登记 oracle `Execute` 形参个数）。
+  - **历史时点说明（2026-12-20）**：上面的「74 条全同 / `log_note` = GM 命令体未实现」是 2026-10-30 盘点时点；现行 185 条中 176 已接线、余 9 条已对齐零帧（见 `docs/gm-implementation-report-20261031.md` §1；本表/§7 其余历史值不改）。
 - **判定口径**（按卡面三类）：
   - **缺口**：oracle `Execute` 过权限门后存在**可观察行为**（SysMsg / 状态写 / 下行帧 / 吞异常路径的帧差），rust 恒零帧 ⇒ 至少一条输入上有帧差；
   - **已对齐**：oracle 过权限门后**恒零帧**（体整段注释 / 空体 / 死分支 / 反射异常被吞），rust 零帧 = oracle 零帧；
