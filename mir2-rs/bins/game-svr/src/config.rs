@@ -148,6 +148,16 @@ pub struct GateConfig {
     /// 卡 `openmir2-oracle-defect-gm-script`（T-317）：本仓此前不解析该键、调用方恒传 0；
     /// A12 修复后它作为 AdminList 未命中时的权限（`adminlist::login_permission`）。
     pub start_permission: u8,
+    /// `[Setup] MasterOKLevel`（`ServerConf.cs:312` 的 `ReadWriteInteger`；
+    /// `GameSvrConf.cs:1519` 缺省 500；部署 `Server.conf` = 30）——徒弟出师等级门
+    /// （`PlayObject.Base.cs:2976-3010`；卡 `openmir2-masterlist-lifecycle-b2-20261220`）。
+    pub master_ok_level: i32,
+    /// `[Setup] MasterOKCreditPoint`（`ServerConf.cs:313`；ctor 缺省 0；部署 = 10）——出师时
+    /// 师父声望增量（`<=255` 门，`PlayObject.Base.cs:3003-3006/3053-3056`）。
+    pub master_ok_credit_point: i32,
+    /// `[Setup] nMasterOKBonusPoint` 键名 `MasterOKBonusPoint`（`ServerConf.cs:314`；ctor 缺省 0；
+    /// 部署 = 0）——出师时师父分配点增量（`PlayObject.Base.cs:3007/3057`）。
+    pub master_ok_bonus_point: i32,
     /// `[Server] TestServer`（`ServerConf.cs:23`：`ReadWriteString("Server","TestServer","FALSE")`
     /// 与 `"TRUE"` 做 **OrdinalIgnoreCase** 比较）。登录 `UserLogon` 的第三条 `SysMsg`
     /// （`StartNoticeMsg`，`PlayObject.cs:1372`）与 `PayMent=3` 覆盖都看它
@@ -608,6 +618,9 @@ pub fn load(path: &Path) -> Result<GateConfig> {
     let mut payment_mode: Option<u8> = None;
     let mut lock_human_login: Option<bool> = None;
     let mut start_permission: Option<u8> = None;
+    let mut master_ok_level: Option<i32> = None;
+    let mut master_ok_credit_point: Option<i32> = None;
+    let mut master_ok_bonus_point: Option<i32> = None;
     let mut test_server: Option<bool> = None;
     let mut service_mode: Option<bool> = None;
     let mut maps: Option<Vec<(i32, i32)>> = None;
@@ -951,6 +964,31 @@ pub fn load(path: &Path) -> Result<GateConfig> {
                 v.parse()
                     .with_context(|| format!("StartPermission 不是合法字节：{v:?}"))?,
             );
+        }
+        // `[Setup]` 出师三键（`ServerConf.cs:312-314` 的 `ReadWriteInteger`；缺键/空串回落 ctor 缺省
+        // 500/0/0，写了非法值 fail-closed）。部署 `Server.conf` = 30/10/0。
+        if section == "SETUP" && !v.is_empty() {
+            match k.as_str() {
+                "MASTEROKLEVEL" => {
+                    master_ok_level = Some(
+                        v.parse()
+                            .with_context(|| format!("MasterOKLevel 不是合法整数：{v:?}"))?,
+                    );
+                }
+                "MASTEROKCREDITPOINT" => {
+                    master_ok_credit_point = Some(
+                        v.parse()
+                            .with_context(|| format!("MasterOKCreditPoint 不是合法整数：{v:?}"))?,
+                    );
+                }
+                "MASTEROKBONUSPOINT" => {
+                    master_ok_bonus_point = Some(
+                        v.parse()
+                            .with_context(|| format!("MasterOKBonusPoint 不是合法整数：{v:?}"))?,
+                    );
+                }
+                _ => {}
+            }
         }
         match section.as_str() {
             // 网关链路真正需要的键（本切片读这些）。
@@ -1686,6 +1724,10 @@ pub fn load(path: &Path) -> Result<GateConfig> {
         lock_human_login: lock_human_login.unwrap_or(false),
         // oracle 缺省 0（`GameSvrConf.cs:1466`）：缺键不算错。
         start_permission: start_permission.unwrap_or(0),
+        // oracle `GameSvrConf.cs:1519-1521` 构造器缺省 500/0/0（`ReadWriteInteger` 缺键/空串回落）。
+        master_ok_level: master_ok_level.unwrap_or(500),
+        master_ok_credit_point: master_ok_credit_point.unwrap_or(0),
+        master_ok_bonus_point: master_ok_bonus_point.unwrap_or(0),
         maps,
         // oracle 缺省 `FALSE`（`ServerConf.cs:23/27`）：缺键不算错。
         test_server: test_server.unwrap_or(false),
@@ -3121,6 +3163,42 @@ HungerSystem=garbage
     /// 缺省 0；部署 `Server.conf:365` = 0。缺键 ⇒ oracle 缺省；写了 ⇒ 照读；非法 ⇒ fail-closed。
     ///
     /// 牙：把 `start_permission.unwrap_or(0)` 的缺省改成非 0 ⇒ 第一条断言必红。
+    /// B2：`[Setup] MasterOKLevel/MasterOKCreditPoint/MasterOKBonusPoint`（`ServerConf.cs:312-314`；
+    /// ctor 缺省 500/0/0，部署 30/10/0；缺键/空串回落缺省；非法值 fail-closed）。
+    #[test]
+    fn parses_setup_master_ok_with_oracle_defaults() {
+        let dir = std::env::temp_dir().join(format!("gs-setup-master-ok-{}", std::process::id()));
+        let base = "[Server]\nGateAddr=127.0.0.1\nGatePort=5000\nCheckBlock=1\n                    IDSAddr=127.0.0.1\nIDSPort=5600\nDBAddr=127.0.0.1\nDBPort=6000\n";
+        let c = load(&write(&dir, base)).unwrap();
+        assert_eq!(
+            c.master_ok_level, 500,
+            "缺键 = GameSvrConf.cs:1519 缺省 500"
+        );
+        assert_eq!(c.master_ok_credit_point, 0, "缺键缺省 0");
+        assert_eq!(c.master_ok_bonus_point, 0, "缺键缺省 0");
+        let deployed = format!(
+            "{base}[Setup]\nMasterOKLevel=30\nMasterOKCreditPoint=10\nMasterOKBonusPoint=0\n"
+        );
+        let c = load(&write(&dir, &deployed)).unwrap();
+        assert_eq!(c.master_ok_level, 30, "部署实测 30");
+        assert_eq!(c.master_ok_credit_point, 10, "部署实测 10");
+        assert_eq!(c.master_ok_bonus_point, 0, "部署实测 0");
+        let empty =
+            format!("{base}[Setup]\nMasterOKLevel=\nMasterOKCreditPoint=\nMasterOKBonusPoint=\n");
+        let c = load(&write(&dir, &empty)).unwrap();
+        assert_eq!(
+            (
+                c.master_ok_level,
+                c.master_ok_credit_point,
+                c.master_ok_bonus_point
+            ),
+            (500, 0, 0),
+            "空串 = ConfigFile.Read 缺省回落"
+        );
+        let bad = format!("{base}[Setup]\nMasterOKLevel=abc\n");
+        assert!(load(&write(&dir, &bad)).is_err(), "非法值 fail-closed");
+    }
+
     #[test]
     fn parses_setup_start_permission_with_oracle_default() {
         let dir = std::env::temp_dir().join(format!("gs-setup-start-perm-{}", std::process::id()));

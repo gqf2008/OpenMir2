@@ -1182,6 +1182,20 @@ impl GmQuestFlags {
 /// oracle 的三条命令把位阵写在**调用者** `PlayerActor` 上（卡面 forbidden 禁修的怪癖），
 /// 而绿字回执发给 **targetObject**——命令体纯（只有 `&mut GmSession`/`&GmWorld`）⇒ 这里装
 /// 「写后整组位阵」+「目标回执」，宿主在同一事件内落到 `saves.record.data.quest_*`
+/// `@MasterName`（`ChangeMasterNameCommand.cs:14-57`）的目标侧待落地写（B2）。
+///
+/// 命令体只记目标/新 `MasterName`/`IsMaster`；宿主在同一事件内写目标 `GmSession` + 世界表
+/// `master_name/is_master`（**不碰 `MasterList/MasterHuman`**，照 oracle）+ `RefShowName`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GmMasterNameWrite {
+    /// 目标 `ChrName`（命令输入的在线名；宿主按规范名解析）。
+    pub target: String,
+    /// 新 `MasterName`（`无` ⇒ 空串）。
+    pub master_name: String,
+    /// 新 `IsMaster`（`无` ⇒ false；否则第 3 参首字符 `'1'` ⇒ true，其余 false）。
+    pub is_master: bool,
+}
+
 /// 并发 `SM_SYSMESSAGE(100)` 给目标。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GmQuestWrite {
@@ -1598,6 +1612,9 @@ pub struct GmSession {
     /// **装载面未接**（登录分支不读师徒记录）⇒ 现网恒空 ⇒ 恒红「你都没师徒关系查什么？」
     /// （T-167 同源登记；构造级测试可置非空核后续支）。
     pub master_name: String,
+    /// **B2**：`@MasterName` 待落地写（`ChangeMasterNameCommand.cs:14-57`；oracle 写目标
+    /// `MasterName/IsMaster` + `RefShowName`，不碰 `MasterList/MasterHuman`）。
+    pub pending_master_name: Option<GmMasterNameWrite>,
     /// **待落地的 `RM_RECONNECTION`**（`@Reconnection`：`SendMsg(RM_RECONNECTION, …,
     /// ip/port)` ⇒ 落帧支 `PlayObject.Message.cs:1988-1991` `SM_RECONNECT`）。
     /// 本仓命令体纯 ⇒ 装地址串，宿主同一事件内经既有 `smframe_ext::sm_reconnect` 发给说话者。
@@ -1706,6 +1723,7 @@ impl Default for GmSession {
             listening_to: None,
             probe_tick: 0,
             master_name: String::new(),
+            pending_master_name: None,
             pending_reconnect: None,
             pending_gm_die: None,
             pending_gm_revive: None,
@@ -5518,6 +5536,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
     sess.pending_feature_changed = false;
     sess.pending_mount_ride = None;
     sess.pending_goto_label = None;
+    sess.pending_master_name = None;
     sess.pending_reconnect = None;
     sess.pending_gm_die = None;
     sess.pending_gm_revive = None;
@@ -5665,7 +5684,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
         Imp::ChangeItemName => change_item_name(parameters),
         Imp::ChangeJob => change_job(parameters, world),
         Imp::ChangeLevel => change_level(parameters, sess, world),
-        Imp::ChangeMasterName => change_master_name(parameters, world),
+        Imp::ChangeMasterName => change_master_name(sess, parameters, world),
         Imp::ChangeObMode => change_ob_mode(sess, world),
         Imp::ChangeSalveStatus => change_salve_status(sess, world),
         Imp::ChangeSuperManMode => change_super_man_mode(sess, world),
@@ -7498,27 +7517,40 @@ fn change_level(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> 
     no_frames(NOTE_CHANGE_LEVEL_PENDING)
 }
 
-/// `ChangeMasterNameCommand`（现网 `@MasterName`）。
-fn change_master_name(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+/// `ChangeMasterNameCommand`（现网 `@MasterName`；B2 写侧）。
+///
+/// oracle `ChangeMasterNameCommand.cs:14-57`：目标在线；`sMasterName == "无"`（OrdinalIgnoreCase）
+/// ⇒ `MasterName=""; IsMaster=false`；否则 `MasterName=sMasterName`、第 3 参首字符 `'1'` ⇒
+/// `IsMaster=true` 否则 false；随后 `RefShowName()`；**不碰 `MasterList/MasterHuman`**。
+/// 命令体纯：只装 `pending_master_name`，宿主同事件收口（`apply_pending_master_name_write`）。
+fn change_master_name(sess: &mut GmSession, parameters: &str, world: &GmWorld<'_>) -> GmResult {
     let params = split_params(parameters);
     let name = params.first().copied().unwrap_or("");
     let master = params.get(1).copied().unwrap_or("");
+    let s_is_master = params.get(2).copied().unwrap_or("");
     if name.is_empty() || master.is_empty() {
         return red(CHANGE_MASTER_NAME_HELP);
     }
     if !target_online(world, name) {
         return red(format!("{name} 现在不在线，或在其它服务器上!!!"));
     }
-    if master.eq_ignore_ascii_case("无") {
-        noted(
-            green(format!("{name} 的师徒名清除成功。")),
-            NOTE_GM4_TARGET_STATE,
-        )
+    let (master_name, is_master) = if master.eq_ignore_ascii_case("无") {
+        (String::new(), false)
     } else {
-        noted(
-            green(format!("{name} 的师徒名更改成功。")),
-            NOTE_GM4_TARGET_STATE,
+        (
+            master.to_string(),
+            s_is_master.chars().next().is_some_and(|c| c == '1'),
         )
+    };
+    sess.pending_master_name = Some(GmMasterNameWrite {
+        target: name.to_string(),
+        master_name,
+        is_master,
+    });
+    if master.eq_ignore_ascii_case("无") {
+        green(format!("{name} 的师徒名清除成功。"))
+    } else {
+        green(format!("{name} 的师徒名更改成功。"))
     }
 }
 
@@ -8514,6 +8546,63 @@ mod tests {
     /// 「加个别名」也能全绿）。
     ///
     /// oracle 活名取 `GameCmd.CmdName`（`CommandSystem.cs:100-107`），不是类 `[Command]` 属性名：
+    /// B2：`@MasterName` 命令体装 `pending_master_name`（目标在线；`无` ⇒ 清名+IsMaster=false；
+    /// 否则第 3 参首字符 `'1'` ⇒ IsMaster=true；离线/缺参不装）。
+    #[test]
+    fn master_name_command_sets_pending_write_and_parses_is_master() {
+        let mut w = mir2_world_bevy::World::new(16, 16);
+        w.add_entity({
+            let mut e = mir2_world_bevy::EntitySpawn::new(1, "bob", 1, 1);
+            e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            e
+        });
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let view = GmWorld {
+            world: Some(&w),
+            speaker: "hero",
+            speaker_id: 2,
+            ..GmWorld::new(&guilds)
+        };
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        let r = execute(&mut sess, &cfg, &view, "@MasterName bob 无");
+        assert!(r.found);
+        assert_eq!(
+            sess.pending_master_name,
+            Some(GmMasterNameWrite {
+                target: "bob".to_string(),
+                master_name: String::new(),
+                is_master: false,
+            })
+        );
+        let r = execute(&mut sess, &cfg, &view, "@MasterName bob teacher 1");
+        assert!(r.found);
+        assert_eq!(
+            sess.pending_master_name,
+            Some(GmMasterNameWrite {
+                target: "bob".to_string(),
+                master_name: "teacher".to_string(),
+                is_master: true,
+            })
+        );
+        let _ = execute(&mut sess, &cfg, &view, "@MasterName bob teacher 2");
+        assert_eq!(
+            sess.pending_master_name.as_ref().map(|p| p.is_master),
+            Some(false),
+            "第 3 参非 '1' 首字符 ⇒ false"
+        );
+        let _ = execute(&mut sess, &cfg, &view, "@MasterName bob teacher 12");
+        assert_eq!(
+            sess.pending_master_name.as_ref().map(|p| p.is_master),
+            Some(true),
+            "首字符 '1' ⇒ true（多字符只看首字符）"
+        );
+        let _ = execute(&mut sess, &cfg, &view, "@MasterName nobody teacher 1");
+        assert!(sess.pending_master_name.is_none(), "离线目标不装 pending");
+        let _ = execute(&mut sess, &cfg, &view, "@MasterName bob");
+        assert!(sess.pending_master_name.is_none(), "缺参不装 pending");
+    }
+
     /// `ChangeMasterName` 字段的 ctor 默认名是 `MasterName`（`GameCommands.cs:528`），
     /// `ShowDenyChrNameLogon` 字段的是 `ShowDenyCharNameLogon`（`GameCommands.cs:541`）；
     /// 部署 `Command.conf` 没有 `GameCmdConf.cs:313/339` 读的 `[Command]` 键 ⇒ 回落 ctor 默认。

@@ -1306,6 +1306,23 @@ pub const REF_MSG_CACHE_TTL_MS: i64 = 500;
 /// 缓存命中时的二次过滤半径（oracle `Math.Abs(...) < 11`，**严格小于**）。
 pub const REF_MSG_CACHED_RANGE: i32 = 11;
 
+/// 在线师徒表项（oracle `PlayObject.IsMaster/MasterName/MasterList/MasterHuman` 的运行时镜像；
+/// 卡 `openmir2-masterlist-lifecycle-b2-20261220` B2）。
+///
+/// `master_list` 存**在线 actor_id**（oracle `MasterList` 是已绑定对象引用；按 `CheckMaster`
+/// 登录/脚本绑定与下线/死亡 30s 清理维护）。`GmSession.master_name/is_master` 仍是持久/显示
+/// 权威，本表是 host 同步的在线副本；关系门只读 `is_master` 与 `master_list.contains`。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActorMasterState {
+    pub actor_id: i32,
+    pub is_master: bool,
+    pub master_name: String,
+    pub master_list: Vec<i32>,
+    pub master_human: Option<i32>,
+    /// `PlayObject.ClearInvalidObjTick`（ctor 缺省 0；30s `>` 门清理 `MasterList`/`MasterHuman` 死/幽灵项）。
+    pub clear_invalid_obj_tick: i64,
+}
+
 #[derive(bevy_ecs::prelude::Resource)]
 pub struct SimState {
     /// 地图表（下标 = `map_id`）；`World::new` 建一张 0 号图。
@@ -1705,6 +1722,11 @@ pub struct SimState {
     /// （入会/退会时调 [`World::set_actor_guild`]）；缺省无记录 = oracle 无行会角色
     /// （`MyGuild == null`）。
     pub actor_guilds: Vec<(i32, crate::castle::GuildId)>,
+    /// 在线师徒表（actor_id → `IsMaster/MasterName/MasterList/MasterHuman`；B2）。
+    pub actor_masters: Vec<ActorMasterState>,
+    /// `M2Share.UnMasterList` 的进程内等价物（出师记录；oracle loader/save 无写盘 ⇒ 内存态即现网语义；
+    /// 文件表全量归 B3）。存师父名（oracle `UnMasterList.Add(MasterName)` 怪癖）。
+    pub unmaster_list: Vec<String>,
     /// **卡 `guard-target`**：`GuildInfo.GuildAllList` 的等价物（行会 → 盟友行会表）。
     ///
     /// oracle 的两处 `GuildAllList.Add` 均被注释（`GuildInfo.cs` 的 `AllyGuild` 与加载分支）
@@ -2200,6 +2222,8 @@ impl SimState {
             castles: Vec::new(),
             pending_castle_structures: Vec::new(),
             actor_guilds: Vec::new(),
+            actor_masters: Vec::new(),
+            unmaster_list: Vec::new(),
             guild_allies: Vec::new(),
             guild_wars: Vec::new(),
             guard_castle_crime: Vec::new(),
@@ -3042,12 +3066,13 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
 
     // Phase 2 不能同时借用 `SimState`；先把 HAM_GUILD 关系所需的三张表快照出来
     //（`openmir2-guild-friend-gates` / T-323 合流）。
-    let (actor_guilds, guild_allies, guild_wars) = {
+    let (actor_guilds, guild_allies, guild_wars, actor_masters) = {
         let sim = world.resource::<SimState>();
         (
             sim.actor_guilds.clone(),
             sim.guild_allies.clone(),
             sim.guild_wars.clone(),
+            sim.actor_masters.clone(),
         )
     };
 
@@ -3087,7 +3112,7 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
                     &t,
                     &group,
                     guild,
-                    World::master_relation_tables(o.id, *tid),
+                    World::master_relation_tables(&actor_masters, o.id, *tid),
                 ) {
                     pending.push(PendingMagStruck {
                         target_id: *tid,
@@ -8431,22 +8456,204 @@ impl World {
         Self::master_relation_impl(&self.entities, &self.sim, attacker_id, target_id)
     }
 
-    /// [`Self::master_relation`] 的 facade/段共用实现（B1 恒 `NONE`，B2 在此读在线师徒表）。
+    /// [`Self::master_relation`] 的 facade/段共用实现（读在线师徒表 `SimState::actor_masters`）。
     pub(crate) fn master_relation_impl<A: crate::entity::EntityAccess>(
         _access: &A,
-        _sim: &SimState,
-        _attacker_id: i32,
-        _target_id: i32,
+        sim: &SimState,
+        attacker_id: i32,
+        target_id: i32,
     ) -> crate::combat::MasterRelation {
-        crate::combat::MasterRelation::NONE
+        Self::master_relation_tables(&sim.actor_masters, attacker_id, target_id)
     }
 
-    /// [`Self::master_relation_impl`] 的纯表实现（SimMapEvents Phase 2 借用快照用；B1 恒 `NONE`）。
-    pub(crate) fn master_relation_tables(
-        _attacker_id: i32,
-        _target_id: i32,
+    /// [`Self::master_relation_impl`] 的纯表实现（SimMapEvents Phase 2 借用快照用）。
+    pub fn master_relation_tables(
+        actor_masters: &[ActorMasterState],
+        attacker_id: i32,
+        target_id: i32,
     ) -> crate::combat::MasterRelation {
-        crate::combat::MasterRelation::NONE
+        let state = |id: i32| actor_masters.iter().find(|m| m.actor_id == id);
+        let attacker = state(attacker_id);
+        let target = state(target_id);
+        crate::combat::MasterRelation {
+            attacker_is_master: attacker.is_some_and(|m| m.is_master),
+            attacker_master_has_target: attacker
+                .is_some_and(|m| m.master_list.contains(&target_id)),
+            target_is_master: target.is_some_and(|m| m.is_master),
+            target_master_has_attacker: target
+                .is_some_and(|m| m.master_list.contains(&attacker_id)),
+        }
+    }
+
+    /// B2：登录进世界时登记/重置在线师徒表项（oracle ctor `MasterList=new List`、`MasterHuman=null`）。
+    pub fn master_upsert_login(&mut self, actor_id: i32, is_master: bool, master_name: &str) {
+        let fresh = ActorMasterState {
+            actor_id,
+            is_master,
+            master_name: master_name.to_string(),
+            master_list: Vec::new(),
+            master_human: None,
+            clear_invalid_obj_tick: 0,
+        };
+        if let Some(slot) = self
+            .sim
+            .actor_masters
+            .iter_mut()
+            .find(|m| m.actor_id == actor_id)
+        {
+            *slot = fresh;
+        } else {
+            self.sim.actor_masters.push(fresh);
+        }
+    }
+
+    /// B2：下线时摘除在线师徒表项。
+    pub fn master_remove_actor(&mut self, actor_id: i32) -> Option<ActorMasterState> {
+        let pos = self
+            .sim
+            .actor_masters
+            .iter()
+            .position(|m| m.actor_id == actor_id)?;
+        Some(self.sim.actor_masters.remove(pos))
+    }
+
+    /// B2：读在线师徒表项快照。
+    #[must_use]
+    pub fn master_state(&self, actor_id: i32) -> Option<ActorMasterState> {
+        self.sim
+            .actor_masters
+            .iter()
+            .find(|m| m.actor_id == actor_id)
+            .cloned()
+    }
+
+    /// B2：同步 `MasterName/IsMaster`（GM `@MasterName`/脚本写回；不碰 `MasterList/MasterHuman`，照 oracle）。
+    pub fn master_set_name_is_master(&mut self, actor_id: i32, master_name: &str, is_master: bool) {
+        if let Some(m) = self
+            .sim
+            .actor_masters
+            .iter_mut()
+            .find(|m| m.actor_id == actor_id)
+        {
+            m.master_name = master_name.to_string();
+            m.is_master = is_master;
+        }
+    }
+
+    /// B2：清 `MasterName`（出师/清名；不碰 `IsMaster`，照 oracle `MasterName=""`）。
+    pub fn master_clear_name(&mut self, actor_id: i32) {
+        if let Some(m) = self
+            .sim
+            .actor_masters
+            .iter_mut()
+            .find(|m| m.actor_id == actor_id)
+        {
+            m.master_name.clear();
+        }
+    }
+
+    /// B2：`MasterList.Add`（允许重复，照 oracle `List.Add`）。
+    pub fn master_add_student(&mut self, master_id: i32, student_id: i32) {
+        if let Some(m) = self
+            .sim
+            .actor_masters
+            .iter_mut()
+            .find(|m| m.actor_id == master_id)
+        {
+            m.master_list.push(student_id);
+        }
+    }
+
+    /// B2：`MasterList.RemoveAt(first == student)`（oracle 循环找第一个 `== this`）。
+    pub fn master_remove_student(&mut self, master_id: i32, student_id: i32) -> bool {
+        if let Some(m) = self
+            .sim
+            .actor_masters
+            .iter_mut()
+            .find(|m| m.actor_id == master_id)
+        {
+            if let Some(pos) = m.master_list.iter().position(|id| *id == student_id) {
+                m.master_list.remove(pos);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// B2：`MasterHuman = human/null`。
+    pub fn master_set_human(&mut self, actor_id: i32, human: Option<i32>) {
+        if let Some(m) = self
+            .sim
+            .actor_masters
+            .iter_mut()
+            .find(|m| m.actor_id == actor_id)
+        {
+            m.master_human = human;
+        }
+    }
+
+    /// B2：`M2Share.UnMasterList` 只读快照（测试/诊断）。
+    #[must_use]
+    pub fn unmaster_list(&self) -> &[String] {
+        &self.sim.unmaster_list
+    }
+
+    /// B2：`UnMasterList` 是否含 `name`（OrdinalIgnoreCase）。
+    #[must_use]
+    pub fn unmaster_list_contains(&self, name: &str) -> bool {
+        self.sim
+            .unmaster_list
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// B2：`UnMasterList.Add(name)`（oracle 直接追加，不做去重；调用方按 oracle 先判 ChrName）。
+    pub fn unmaster_list_push(&mut self, name: &str) {
+        self.sim.unmaster_list.push(name.to_string());
+    }
+
+    /// B2：`UnMasterList` 命中 `ChrName`（OrdinalIgnoreCase）删第一个。
+    pub fn unmaster_list_remove_matching(&mut self, name: &str) -> bool {
+        if let Some(pos) = self
+            .sim
+            .unmaster_list
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name))
+        {
+            self.sim.unmaster_list.remove(pos);
+            return true;
+        }
+        false
+    }
+
+    /// B2：oracle `PlayObject.Run` 的 30s `ClearInvalidObjTick` 清理（`PlayObject.Message.cs:679-701`）。
+    ///
+    /// 每项用自己的 `clear_invalid_obj_tick`（ctor 0；`now - tick > 30_000` 严格 `>` 才过门），
+    /// 过门即刷新 tick 并执行：`IsMaster` 倒序删 `master_list` 中 `Death || Ghost`；否则
+    /// `master_human` 目标 `Death || Ghost` ⇒ `None`。返回本次改动数。
+    pub fn master_tick_cleanup(&mut self, now_ms: i64) -> usize {
+        let entities = &self.entities;
+        let mut changed = 0usize;
+        for m in &mut self.sim.actor_masters {
+            if now_ms - m.clear_invalid_obj_tick <= 30_000 {
+                continue;
+            }
+            m.clear_invalid_obj_tick = now_ms;
+            if m.is_master {
+                let before = m.master_list.len();
+                m.master_list
+                    .retain(|id| entities.get(*id).is_some_and(|e| !(e.death || e.ghost)));
+                if m.master_list.len() != before {
+                    changed += 1;
+                }
+            } else if let Some(hid) = m.master_human {
+                if entities.get(hid).is_none_or(|e| e.death || e.ghost) {
+                    m.master_human = None;
+                    changed += 1;
+                }
+            }
+        }
+        changed
     }
 
     /// [`Self::guild_relation`] 的 facade/段共用实现（只读 `SimState` + `EntityAccess`）。
