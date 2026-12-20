@@ -1603,7 +1603,8 @@ pub fn suckup_health_outcome(n_power: i32, rate: i32) -> Option<SuckupHealthOutc
         return None;
     }
     let suckup_enemy_health = f64::from(n_power) / 100.0 * f64::from(rate);
-    if !(suckup_enemy_health >= 2.0) {
+    // C# `if (SuckupEnemyHealth >= 2.0)`：NaN/小于 2.0 均不进入（显式 NaN 门避免 clippy 负比较改写）。
+    if suckup_enemy_health.is_nan() || suckup_enemy_health < 2.0 {
         return None;
     }
     let rounded = suckup_enemy_health.round_ties_even();

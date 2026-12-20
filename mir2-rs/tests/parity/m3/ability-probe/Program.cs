@@ -477,6 +477,8 @@ internal static class Program
         // 虹魔：SuckupEnemyHealthRate += AniCount（Shape 136/137/138，三件另 AddAbil.HIT+2）。
         Case("mh_single_ring", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
             new[] { new EquipSpec(ItemLocation.Ringl, 1352, 10) }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
+        Case("mh_single_ring_hp_clamped", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
+            new[] { new EquipSpec(ItemLocation.Ringl, 1352, 10) }, Array.Empty<ushort>(), curHp: 40, curMp: 15);
         Case("mh_single_bracelet", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
             new[] { new EquipSpec(ItemLocation.ArmRingl, 1353, 10) }, Array.Empty<ushort>(), curHp: 15, curMp: 15);
         Case("mh_single_necklace", PlayerJob.Warrior, BaseAbil(), ZeroBonus(),
