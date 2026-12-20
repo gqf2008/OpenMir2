@@ -8038,8 +8038,8 @@ fn handle_gm_command(
     speaker: &OnlineEntry,
     line: &str,
 ) -> (GmSysMsgs, GmDirectFrames) {
-    // **B3**：`@jkt76` 逐徒弟 `CanMasterRecall` 的对方会话快照（`PlayObject` 对方字段等价物）。
-    let master_can_recall = gm_master_can_recall_snapshot(sessions);
+    // **B3**：`@jkt76` 逐徒弟 `CanMasterRecall` 的对方会话视图（`PlayObject` 对方字段等价物）。
+    let master_can_recall = std::cell::RefCell::new(gm_master_can_recall_snapshot(sessions));
     let Some(sg) = sessions.get_mut(&speaker.chr_name) else {
         glog!(
             "WRN",
@@ -16870,9 +16870,11 @@ pub struct ScriptGmHost<'a> {
     pub pose_target: Option<String>,
     /// 宿主已接刷怪/造物/城堡/行会落地通道（`@MobPlace` 等 `m_host` 门）。
     pub m_host: bool,
-    /// **B3 R2**：全会话 `GmSession.can_master_recall` 快照（`@jkt76` 逐徒弟判定的对方会话）；
+    /// **B3 R2**：全会话 `GmSession.can_master_recall` 视图（`@jkt76` 逐徒弟判定的对方会话）；
     /// `for_event` 从 `ground_sessions` 取，`bridge` 注入 `GmWorld.master_can_recall`。
-    pub master_can_recall: Option<std::collections::HashMap<String, bool>>,
+    /// `RefCell`：脚本桥在每条 `GMEXECUTE` 后把说话者活值写回，使同脚本后续命令按
+    /// oracle 执行时读取 `masterHuman.CanMasterRecall`。
+    pub master_can_recall: Option<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
 }
 
 impl<'a> ScriptGmHost<'a> {
@@ -16900,7 +16902,9 @@ impl<'a> ScriptGmHost<'a> {
                 .map(|sg| sg.actor_id)
                 .and_then(|id| script_pose_target(world, id)),
             m_host: true,
-            master_can_recall: Some(gm_master_can_recall_snapshot(ground_sessions)),
+            master_can_recall: Some(std::cell::RefCell::new(gm_master_can_recall_snapshot(
+                ground_sessions,
+            ))),
         }
     }
 }
@@ -17010,8 +17014,13 @@ impl ScriptGmEnv<'_> {
         actor_id: i32,
     ) -> game_svr::npc::NpcGm<'g> {
         // **B3 R2**：脚本 GMEXECUTE 与 CM_SAY/admin 同一会话镜像（`MasterList/Human/Name/IsMaster`
-        // 从世界表同步；`CanMasterRecall` 快照由 ScriptGmHost 事件入口取）。
+        // 从世界表同步；`CanMasterRecall` 视图由 ScriptGmHost 事件入口取，并在每条命令后
+        // 按说话者活值刷新）。
         gm_sync_master_view(sess, world, actor_id);
+        if let Some(map) = self.host.master_can_recall.as_ref() {
+            map.borrow_mut()
+                .insert(chr_name.to_string(), sess.can_master_recall);
+        }
         // 说话者 `Dir`：`actor_dir` 在实体存在时读 `e.ai.dir`（脚本调用者必在世界）。
         //
         // **m3 登记**：`speaker_dir` **不是**宿主通道字段（`ScriptGmHost` 里没有它），而是从
@@ -32016,10 +32025,14 @@ fn drain_delay_callbacks(
     registry: Option<&mir2_envir::MapRegistry>,
     red: (u8, u8),
     mode: mir2_shared::oracle_defects::OracleDefects,
+    displays: &mut downlink::DisplayTable,
+    enter_cfg: &EnterConfig,
+    colors: &MsgColors,
 ) -> usize {
     let now = now_ms() as i32;
-    // B3 R2：延时回调脚本桥的 `CanMasterRecall` 快照（与 for_event 同源，取一次供各次 fire）。
-    let master_can_recall = gm_master_can_recall_snapshot(sessions);
+    // B3 R2：延时回调脚本桥的 `CanMasterRecall` 视图（与 for_event 同源）；每次 fire 后按
+    // 说话者会话活值刷新（oracle 在命令执行时读 `masterHuman.CanMasterRecall` 字段）。
+    let mut master_can_recall = gm_master_can_recall_snapshot(sessions);
     let mut names: Vec<String> = sessions.keys().cloned().collect();
     names.sort_unstable();
     let mut fired = 0usize;
@@ -32028,21 +32041,24 @@ fn drain_delay_callbacks(
         let Some(entry) = online.find_by_chr(&name) else {
             continue;
         };
-        let Some(sg) = sessions.get_mut(&name) else {
-            continue;
+        let (actor_id, fires) = {
+            let Some(sg) = sessions.get_mut(&name) else {
+                continue;
+            };
+            if !session_in_world(world, &name, sg) {
+                continue;
+            }
+            let actor_id = sg.actor_id;
+            // 轮询（就地推进两半状态；探针按世界实体给出 `(IMerchant)`/`FindMerchant ?? FindNpc` 可见面）。
+            let fires = {
+                let delay = &mut sg.delay;
+                delaycall::poll_run_checks(delay, now, mode, |id| npc_probe_for_delay(world, id))
+            };
+            if fires.is_empty() {
+                continue;
+            }
+            (actor_id, fires)
         };
-        if !session_in_world(world, &name, sg) {
-            continue;
-        }
-        let actor_id = sg.actor_id;
-        // 轮询（就地推进两半状态；探针按世界实体给出 `(IMerchant)`/`FindMerchant ?? FindNpc` 可见面）。
-        let fires = {
-            let delay = &mut sg.delay;
-            delaycall::poll_run_checks(delay, now, mode, |id| npc_probe_for_delay(world, id))
-        };
-        if fires.is_empty() {
-            continue;
-        }
         let (gate_idx, socket) = (entry.gate_idx, entry.socket);
         let tx = route_to_gate(gates, gate_idx, socket, "脚本延时回调");
         let map_text = world
@@ -32050,87 +32066,107 @@ fn drain_delay_callbacks(
             .get(actor_id)
             .map_or_else(|| "0".to_string(), |e| e.map_id.to_string());
         for fire in fires {
-            // 脚本取数走**同一条**世界 RNG（与点击/固定 NPC 同法：移出 → 跑 → 归位）。
-            let mut rng =
-                std::mem::replace(&mut world.rng, mir2_shared::rng::RandomNumber::with_seed(0));
-            // GM 跳线：与点击路径同一份快照口径（进程态 + 本会话的 caller_guild/pose_target）。
-            let gm_env = ScriptGmEnv {
-                guilds,
-                maps: registry,
-                cfg: gm_cfg,
-                pwd_sessions,
-                host: ScriptGmHost {
-                    filter_word: Some(gm_filter_word),
-                    mission: Some(gm_mission),
-                    spirit_mutiny_tick: Some(gm_spirit_mutiny_tick),
-                    quests: Some(gm_quest_snapshot(saves)),
-                    caller_guild: Some(gm_caller_guild(sg)),
-                    pose_target: script_pose_target(world, actor_id),
-                    m_host: true,
-                    master_can_recall: Some(master_can_recall.clone()),
-                },
+            let (says_sent, frame_sent, fanned) = {
+                let Some(sg) = sessions.get_mut(&name) else {
+                    continue;
+                };
+                // 脚本取数走**同一条**世界 RNG（与点击/固定 NPC 同法：移出 → 跑 → 归位）。
+                let mut rng =
+                    std::mem::replace(&mut world.rng, mir2_shared::rng::RandomNumber::with_seed(0));
+                // GM 跳线：与点击路径同一份快照口径（进程态 + 本会话的 caller_guild/pose_target）。
+                let gm_env = ScriptGmEnv {
+                    guilds,
+                    maps: registry,
+                    cfg: gm_cfg,
+                    pwd_sessions,
+                    host: ScriptGmHost {
+                        filter_word: Some(gm_filter_word),
+                        mission: Some(gm_mission),
+                        spirit_mutiny_tick: Some(gm_spirit_mutiny_tick),
+                        quests: Some(gm_quest_snapshot(saves)),
+                        caller_guild: Some(gm_caller_guild(sg)),
+                        pose_target: script_pose_target(world, actor_id),
+                        m_host: true,
+                        master_can_recall: Some(std::cell::RefCell::new(master_can_recall.clone())),
+                    },
+                };
+                let session = shop_sessions.entry(name.clone()).or_default();
+                let sell_off = sell_off_sessions.entry(name.clone()).or_default();
+                let mut broadcasts: Vec<String> = Vec::new();
+                let (says, script_frames, use_slots, world_actions, item_frames) =
+                    run_merchant_goto(
+                        merchant_book,
+                        fire.npc_id,
+                        &fire.label,
+                        false,
+                        sg,
+                        &name,
+                        &map_text,
+                        catalog,
+                        item_number,
+                        npc_vars,
+                        session,
+                        sell_off,
+                        now,
+                        &mut rng,
+                        Some(&*world),
+                        Some(&gm_env),
+                        &mut broadcasts,
+                        // `CLEARMAPMON`/`MONGENEX`：延时回调路不接线（与固定 NPC 路同口径）。
+                        false,
+                    );
+                world.rng = rng;
+                // 与点击路径同序：物品直发帧 → 脚本世界副作用（未接线，非空则 WRN）→ 传送落点
+                // → 佩戴位镜像 → 说词 → 脚本帧/广播（`drain_script_frames_with_host` 内部按
+                // `RM_*` 优先级堆排水，`RM_HEAR` 按 NPC 方格过滤）。
+                emit_script_item_frames(
+                    gates,
+                    online,
+                    &name,
+                    socket,
+                    actor_id,
+                    catalog,
+                    &item_frames,
+                );
+                let mut no_world_ctx: Option<&mut ScriptWorldCtx<'_>> = None;
+                apply_script_world_actions(world, &mut no_world_ctx, world_actions);
+                // **卡 `openmir2-script-host-setters`（review 1d P2-1）**：延时回调脚本的
+                // `CHANGEPKPOINT` 同样写穿实体并发 656（与点击路径同序、传送落地之前；
+                // 不接则到点回调里的改 PK 当场不生效、登出可能写丢）。
+                apply_script_pk_writeback(&*sg, session, world, online, gates);
+                apply_pending_space_moves(world, online, gates, registry, session, &name);
+                for slot in use_slots {
+                    sync_use_item_slot_to_entity(world, sg, slot);
+                }
+                let says_sent = tx.map_or(0, |tx| emit_npc_says(tx, socket, actor_id, &says));
+                let (frame_sent, fanned) = drain_script_frames_with_host(
+                    tx,
+                    socket,
+                    fire.npc_id,
+                    sg,
+                    &script_frames,
+                    &broadcasts,
+                    &*world,
+                    online,
+                    gates,
+                    actor_id,
+                    Some(fire.npc_id),
+                    red,
+                );
+                (says_sent, frame_sent, fanned)
             };
-            let session = shop_sessions.entry(name.clone()).or_default();
-            let sell_off = sell_off_sessions.entry(name.clone()).or_default();
-            let mut broadcasts: Vec<String> = Vec::new();
-            let (says, script_frames, use_slots, world_actions, item_frames) = run_merchant_goto(
-                merchant_book,
-                fire.npc_id,
-                &fire.label,
-                false,
-                sg,
-                &name,
-                &map_text,
-                catalog,
-                item_number,
-                npc_vars,
-                session,
-                sell_off,
-                now,
-                &mut rng,
-                Some(&*world),
-                Some(&gm_env),
-                &mut broadcasts,
-                // `CLEARMAPMON`/`MONGENEX`：延时回调路不接线（与固定 NPC 路同口径）。
-                false,
-            );
-            world.rng = rng;
-            // 与点击路径同序：物品直发帧 → 脚本世界副作用（未接线，非空则 WRN）→ 传送落点
-            // → 佩戴位镜像 → 说词 → 脚本帧/广播（`drain_script_frames_with_host` 内部按
-            // `RM_*` 优先级堆排水，`RM_HEAR` 按 NPC 方格过滤）。
-            emit_script_item_frames(
-                gates,
-                online,
-                &name,
-                socket,
-                actor_id,
-                catalog,
-                &item_frames,
-            );
-            let mut no_world_ctx: Option<&mut ScriptWorldCtx<'_>> = None;
-            apply_script_world_actions(world, &mut no_world_ctx, world_actions);
-            // **卡 `openmir2-script-host-setters`（review 1d P2-1）**：延时回调脚本的
-            // `CHANGEPKPOINT` 同样写穿实体并发 656（与点击路径同序、传送落地之前；
-            // 不接则到点回调里的改 PK 当场不生效、登出可能写丢）。
-            apply_script_pk_writeback(&*sg, session, world, online, gates);
-            apply_pending_space_moves(world, online, gates, registry, session, &name);
-            for slot in use_slots {
-                sync_use_item_slot_to_entity(world, sg, slot);
+            // 本 fire 的脚本可能翻转说话者 `CanMasterRecall`（`@fdgh56j`）⇒ 写回本轮视图，
+            // 后续 fire 的 `@jkt76` 读到执行时值（不沿用 drain 入口旧快照）。
+            if let Some(live) = sessions.get(&name).map(|sg| sg.gm.can_master_recall) {
+                master_can_recall.insert(name.clone(), live);
             }
-            let says_sent = tx.map_or(0, |tx| emit_npc_says(tx, socket, actor_id, &says));
-            let (frame_sent, fanned) = drain_script_frames_with_host(
-                tx,
-                socket,
-                fire.npc_id,
-                sg,
-                &script_frames,
-                &broadcasts,
-                &*world,
-                online,
-                gates,
-                actor_id,
-                Some(fire.npc_id),
-                red,
+            // B2/B3 收口：与事件尾 `drain_script_gm_pendings` 同序（`@MasterName` 目标写先，
+            // 随后 `@fdht7ed` 目标消息 + `@jkt76` RecallHuman）；`pending_*` 为 `take()` 语义。
+            let _ = apply_pending_master_name_write(
+                sessions, world, displays, online, gates, enter_cfg, &name,
+            );
+            apply_pending_gm_master_outputs(
+                sessions, world, displays, online, gates, colors, &name,
             );
             fired += 1;
             glog!(
@@ -40157,7 +40193,7 @@ fn execute_admin_gm_command(
     npc_vars: &game_svr::npc::NpcVars,
 ) -> AdminGmReply {
     // ① 执行前提：`chr` 必须是在线会话（oracle 里命令对象就是那个 `PlayObject`）。
-    let master_can_recall = gm_master_can_recall_snapshot(ground_sessions);
+    let master_can_recall = std::cell::RefCell::new(gm_master_can_recall_snapshot(ground_sessions));
     let Some(session) = ground_sessions.get(chr) else {
         return AdminGmReply::error("unknown_character", &format!("角色 {chr} 不在线"));
     };
@@ -45652,8 +45688,9 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 };
                                                 // B3 R2：`@Login` 脚本与 CM_SAY/admin 同一会话镜像 +
                                                 // `CanMasterRecall` 快照（同事件仅本会话；其他在线会话一并快照）。
-                                                let master_can_recall =
-                                                    gm_master_can_recall_snapshot(ground_sessions);
+                                                let master_can_recall = std::cell::RefCell::new(
+                                                    gm_master_can_recall_snapshot(ground_sessions),
+                                                );
                                                 if let Some(sg) =
                                                     ground_sessions.get_mut(&head.chr_name)
                                                 {
@@ -53122,6 +53159,9 @@ impl HostLoop {
                 registry.as_ref(),
                 (enter_cfg.red_msg_f_color, enter_cfg.red_msg_b_color),
                 mir2_shared::oracle_defects::current(),
+                &mut displays,
+                enter_cfg,
+                colors,
             );
             if delay_fired > 0 {
                 glog!("INF", "脚本延时回调：本 tick 执行 {delay_fired} 条");
@@ -137172,6 +137212,7 @@ GMEXECUTE f
         let mut can = std::collections::HashMap::new();
         let pupil = "pupil".to_string();
         can.insert(pupil.clone(), true);
+        let can = std::cell::RefCell::new(can);
         let cfg = gmcmd::GmConfig::default();
         let mut sess = cross;
         sess.gm.permission = 10;
@@ -138765,6 +138806,48 @@ GMEXECUTE f
             drain_frames(&mut self.rx)
         }
 
+        /// 保留 socket 的排水（收件人断言用）。
+        fn drain_sockets(&mut self) -> Vec<(i32, Vec<u8>)> {
+            let mut out = Vec::new();
+            while let Ok(msg) = self.rx.try_recv() {
+                if let SimToGate::SendFrame { socket, body } = msg {
+                    out.push((socket, body));
+                }
+            }
+            out
+        }
+
+        /// 延时回调 GM 收口用例：进图玩家（世界会话 InWorld + 在线登记 + 会话态）。
+        fn add_world_player(&mut self, name: &str, x: i32, y: i32, socket: i32) -> i32 {
+            self.world.open_session(name);
+            let mut spawn = mir2_world_bevy::EntitySpawn::new(0, name, x, y);
+            spawn.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            let id = self.world.enter_map(name, spawn, 0).expect("进图");
+            online_set(
+                &mut self.online,
+                OnlineEntry {
+                    account: format!("u-{name}"),
+                    chr_name: name.to_string(),
+                    session_id: socket,
+                    gate_idx: 0,
+                    socket,
+                    actor_id: id,
+                },
+            );
+            self.sessions
+                .insert(name.to_string(), test_session_ground(id));
+            id
+        }
+
+        /// 把指定玩家的 `DelayCall` 两半拨成到期（strict `>` 门内），标签指向脚本。
+        fn arm_delay_callback(&mut self, who: &str, npc_id: i32, label: &str) {
+            let now = now_ms() as i32;
+            let due = now.wrapping_sub(10_000);
+            let mut st = game_svr::delaycall::DelayState::default();
+            st.set_delay_call(1, label, npc_id, due, due);
+            self.sessions.get_mut(who).expect("玩家会话").delay = st;
+        }
+
         /// 直驱 `GotoLable(label, boExtJmp=false)`（等价"可跳标签"入口；NP-04/07 用）。
         fn direct_goto(&mut self, label: &str) {
             let sg = self.sessions.get_mut("hero").unwrap();
@@ -138825,6 +138908,9 @@ GMEXECUTE f
             let saves: HashMap<String, SavedHuman> = HashMap::new();
             let pwd: HashMap<String, game_svr::inbound::PwdSession> = HashMap::new();
             let guilds = mir2_world_bevy::GuildManager::new();
+            let mut displays = game_svr::downlink::DisplayTable::new();
+            let enter_cfg = EnterConfig::for_test(crate::strings::StringConf::defaults());
+            let colors = MsgColors::default();
             let fired = drain_delay_callbacks(
                 &mut self.sessions,
                 &mut self.world,
@@ -138846,6 +138932,9 @@ GMEXECUTE f
                 None,
                 (255, 56),
                 mir2_shared::oracle_defects::current(),
+                &mut displays,
+                &enter_cfg,
+                &colors,
             );
             let _ = fired;
         }
@@ -138970,6 +139059,199 @@ break
         );
         rig.drain_delay();
         assert_eq!(rig.game_gold(), gold0, "取消后轮询零执行");
+    }
+
+    /// **followups #1（B2/B3 P3）**：延时回调里 `GMEXECUTE MasterName` 的 `pending_master_name`
+    /// 必须在 fire 末尾落地（与事件尾 `drain_script_gm_pendings` 同源）；不接
+    /// `apply_pending_master_name_write` 则目标会话/世界表不变、pending 滞留。
+    #[test]
+    fn delay_callback_gm_master_name_write_lands() {
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试\n国王 1 0 11 10 0 8\n老人 0 0 12 10 0 1\n",
+            &[
+                ("Npc_def/国王-0.txt", "[@main]\n国王。\n"),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]\n#ACT\nDelayCall 1000 @later\nbreak\n\n[@later]\n#ACT\nGMEXECUTE MasterName pupil NewMaster 1\nbreak\n",
+                ),
+            ],
+            2,
+        );
+        let pupil = rig.add_world_player("pupil", 8, 8, 903);
+        rig.world.master_upsert_login(pupil, false, "");
+        let elder = rig.elder_id;
+        rig.arm_delay_callback("hero", elder, "@later");
+        rig.drain_delay();
+        let sg = &rig.sessions["pupil"];
+        assert_eq!(sg.gm.master_name, "NewMaster", "目标会话 master_name 落地");
+        assert!(sg.gm.is_master, "目标会话 is_master 落地");
+        let st = rig.world.master_state(pupil).expect("世界师徒表条目");
+        assert_eq!(st.master_name, "NewMaster");
+        assert!(st.is_master);
+        assert!(
+            rig.sessions["hero"].gm.pending_master_name.is_none(),
+            "pending 已消费（不留到下个事件）"
+        );
+        let frames = rig.drain();
+        assert!(
+            frames
+                .iter()
+                .any(|b| gnp_ident(b) == mir2_protocol::messages::SM_SYSMESSAGE),
+            "MasterName 命令回执绿字落地"
+        );
+    }
+
+    /// **followups #1（B3 P3）**：延时回调里 `GMEXECUTE fdht7ed`（SearchMaster）的
+    /// `pending_target_msgs` 必须在 fire 末尾经 `apply_pending_gm_master_outputs` 发到目标。
+    #[test]
+    fn delay_callback_gm_search_master_target_msgs_land() {
+        use mir2_protocol::frame::CommandMessage;
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试\n国王 1 0 11 10 0 8\n老人 0 0 12 10 0 1\n",
+            &[
+                ("Npc_def/国王-0.txt", "[@main]\n国王。\n"),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]\n#ACT\nDelayCall 1000 @later\nbreak\n\n[@later]\n#ACT\nGMEXECUTE fdht7ed\nbreak\n",
+                ),
+            ],
+            2,
+        );
+        let pupil = rig.add_world_player("pupil", 8, 8, 903);
+        let hero = rig.sessions["hero"].actor_id;
+        rig.world.master_upsert_login(hero, true, "pupil");
+        rig.world.master_add_student(hero, pupil);
+        let elder = rig.elder_id;
+        rig.arm_delay_callback("hero", elder, "@later");
+        rig.drain_delay();
+        let frames = rig.drain_sockets();
+        let pupil_frames: Vec<_> = frames
+            .iter()
+            .filter(|(sock, body)| {
+                *sock == 903
+                    && CommandMessage::from_bytes(body)
+                        .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_SYSMESSAGE)
+            })
+            .collect();
+        assert_eq!(
+            pupil_frames.len(),
+            2,
+            "徒弟收两条目标消息（sockets: {:?}）",
+            frames.iter().map(|(s, _)| *s).collect::<Vec<_>>()
+        );
+        let mut texts = Vec::new();
+        for (_, body) in &pupil_frames {
+            let cm = CommandMessage::from_bytes(body).unwrap();
+            assert_eq!(cm.recog, pupil, "Recog=目标 actor id");
+            texts.push(mir2_protocol::edcode::decode(&body[12..]));
+        }
+        assert_eq!(
+            texts,
+            vec![
+                enter::gbk(gmcmd::MSG_MASTER_SEARCH_LOCATE),
+                enter::gbk("hero (10:10)"),
+            ],
+            "目标侧两条按生成序（T137Rig 无地图注册表 ⇒ MapDesc 空）"
+        );
+        assert!(
+            rig.sessions["hero"].gm.pending_target_msgs.is_empty(),
+            "pending 已消费"
+        );
+    }
+
+    /// **followups #1（B3 P3）**：延时回调里 `GMEXECUTE jkt76`（MasterRecall）的
+    /// `pending_master_recall` 必须由 `apply_pending_master_recall` 落地移动徒弟。
+    #[test]
+    fn delay_callback_gm_master_recall_moves_pupil() {
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试\n国王 1 0 11 10 0 8\n老人 0 0 12 10 0 1\n",
+            &[
+                ("Npc_def/国王-0.txt", "[@main]\n国王。\n"),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]\n#ACT\nDelayCall 1000 @later\nbreak\n\n[@later]\n#ACT\nGMEXECUTE jkt76\nbreak\n",
+                ),
+            ],
+            2,
+        );
+        let pupil = rig.add_world_player("pupil", 8, 8, 903);
+        let hero = rig.sessions["hero"].actor_id;
+        rig.world.clock_ms = 50_000;
+        rig.world.entities.get_mut(hero).unwrap().ai.dir = 0; // up ⇒ front (10,9)
+        rig.world.master_upsert_login(hero, true, "pupil");
+        rig.world.master_add_student(hero, pupil);
+        rig.sessions.get_mut("pupil").unwrap().gm.can_master_recall = true;
+        rig.sessions.get_mut("hero").unwrap().gm.master_recall_tick = 0;
+        let elder = rig.elder_id;
+        rig.arm_delay_callback("hero", elder, "@later");
+        rig.drain_delay();
+        let e = rig.world.entities.get(pupil).expect("pupil");
+        assert_eq!((e.x, e.y), (10, 9), "徒弟落到师父正前方 (10,9)");
+        assert!(
+            rig.sessions["hero"].gm.pending_master_recall.is_empty(),
+            "pending_master_recall 已消费"
+        );
+    }
+
+    /// **followups #2（B3 P3）**：oracle 执行时读对方 `PlayObject.CanMasterRecall` 字段；
+    /// 延时回调同一批轮询里 `alice`（徒弟）先 fire `@fdgh56j` 翻 true，随后 `hero` fire
+    /// `@jkt76` 必须看到执行时值（不能沿用 drain 入口快照的 false）。
+    #[test]
+    fn delay_callback_same_tick_allow_then_recall_uses_live_value() {
+        use mir2_protocol::frame::CommandMessage;
+        let mut rig = T137Rig::new_two_merchants(
+            ";测试\n国王 1 0 11 10 0 8\n老人 0 0 12 10 0 1\n",
+            &[
+                ("Npc_def/国王-0.txt", "[@main]\n国王。\n"),
+                (
+                    "Npc_def/老人-0.txt",
+                    "[@main]\n#ACT\nDelayCall 1000 @toggle\nbreak\n\n[@toggle]\n#ACT\nGMEXECUTE fdgh56j\nbreak\n\n[@recall]\n#ACT\nGMEXECUTE jkt76\nbreak\n",
+                ),
+            ],
+            2,
+        );
+        let alice = rig.add_world_player("alice", 8, 8, 903);
+        let hero = rig.sessions["hero"].actor_id;
+        rig.world.clock_ms = 50_000;
+        rig.world.entities.get_mut(hero).unwrap().ai.dir = 0;
+        rig.world.master_upsert_login(hero, true, "alice");
+        rig.world.master_add_student(hero, alice);
+        rig.world.master_upsert_login(alice, false, "hero");
+        rig.world.master_set_human(alice, Some(hero));
+        rig.sessions.get_mut("alice").unwrap().gm.can_master_recall = false;
+        rig.sessions.get_mut("hero").unwrap().gm.master_recall_tick = 0;
+        let elder = rig.elder_id;
+        // 名字升序 alice < hero：先翻允许，再 @jkt76。
+        rig.arm_delay_callback("alice", elder, "@toggle");
+        rig.arm_delay_callback("hero", elder, "@recall");
+        rig.drain_delay();
+        assert!(
+            rig.sessions["alice"].gm.can_master_recall,
+            "@fdgh56j 翻转并落回会话"
+        );
+        let e = rig.world.entities.get(alice).expect("alice");
+        assert_eq!(
+            (e.x, e.y),
+            (10, 9),
+            "同 tick 后序 @jkt76 必须按执行时值允许并召回 alice"
+        );
+        let frames = rig.drain_sockets();
+        let needle = enter::gbk("不允许传送");
+        let reds: Vec<Vec<u8>> = frames
+            .iter()
+            .filter(|(sock, body)| {
+                if *sock != 901
+                    || !CommandMessage::from_bytes(body)
+                        .is_some_and(|cm| cm.ident == mir2_protocol::messages::SM_SYSMESSAGE)
+                {
+                    return false;
+                }
+                let text = mir2_protocol::edcode::decode(&body[12..]);
+                text.windows(needle.len()).any(|w| w == needle.as_slice())
+            })
+            .map(|(_, body)| mir2_protocol::edcode::decode(&body[12..]))
+            .collect();
+        assert!(reds.is_empty(), "不得红字拒绝：{reds:?}");
     }
 
     /// **卡 `openmir2-script-host-setters`（S4）**：`CREDITPOINT` 的宿主写面（会话 + 存档）。

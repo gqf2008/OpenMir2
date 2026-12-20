@@ -2129,6 +2129,15 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
             return;
         }
         let result = crate::gmcmd::execute(bridge.sess, bridge.cfg, &bridge.world, line);
+        // B3 follow-up：`@fdgh56j` 会翻转说话者 `GmSession.can_master_recall`；把执行后的活值
+        // 写回共享 `RefCell` 视图，让同一脚本后续 `GMEXECUTE` 的 `@jkt76` 按执行时读取
+        // （oracle 读对方 `IPlayerActor.CanMasterRecall` 字段本身，不是事件入口快照）。
+        if let Some(map) = bridge.world.master_can_recall {
+            map.borrow_mut().insert(
+                bridge.world.speaker.to_string(),
+                bridge.sess.can_master_recall,
+            );
+        }
         if let Some(note) = result.log_note {
             gm_notes.push(note);
         }
@@ -5680,6 +5689,43 @@ Other
             assert_eq!(player.gm_notes.len(), 1, "登记被密码支吃掉的路径");
         }
         assert_eq!(sess.permission, 0);
+    }
+
+    /// **followups #2（B3 P3）**：脚本桥 `GMEXECUTE @fdgh56j` 翻转说话者 `CanMasterRecall`
+    /// 后，必须把执行时活值写回共享 `RefCell` 视图（oracle 执行时读 `PlayObject` 字段本身；
+    /// 同一脚本后续 `GMEXECUTE @jkt76` 读这份视图）。
+    #[test]
+    fn gmexecute_refreshes_live_master_can_recall_view_after_toggle() {
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let mut can = std::collections::HashMap::new();
+        can.insert("新人".to_string(), false);
+        let can = std::cell::RefCell::new(can);
+        let world = gmcmd::GmWorld::new(&guilds)
+            .with_speaker("新人")
+            .with_master_can_recall(&can);
+        let cfg = gmcmd::GmConfig::default();
+        let mut sess = gmcmd::GmSession {
+            permission: 10,
+            ..gmcmd::GmSession::default()
+        };
+        let mut rng = no_rng();
+        {
+            let mut player = NpcPlayer::empty(&mut rng);
+            player.chr_name = "新人".to_string();
+            player.gm = Some(NpcGm {
+                sess: &mut sess,
+                cfg: &cfg,
+                world,
+                pwd_busy: false,
+            });
+            player.process_user_line_msg("@fdgh56j");
+        }
+        assert!(sess.can_master_recall, "@fdgh56j 翻转会话位");
+        assert_eq!(
+            can.borrow().get("新人"),
+            Some(&true),
+            "执行后视图已刷新为活值（同脚本后续 @jkt76 读它）"
+        );
     }
 
     /// 「无泄漏」探针（reviewer-6 I-2）：脚本抬权执行后，**客户端直呼**同一条 perm-10 命令
