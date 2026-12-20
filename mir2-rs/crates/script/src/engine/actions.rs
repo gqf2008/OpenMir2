@@ -2542,7 +2542,7 @@ impl Engine<'_, '_> {
     /// `REQUESTUNMASTER` 空参：自己置 `IsStartUnMaster=true`、双双就绪才广播/清双方名/清双旗/
     /// 各自 `@UnMasterEnd`，否则 `@WateUnMaster/@RevUnMaster`；FORCE：广播（部署字面模板）→
     /// 按名在线清师傅并 `RefShowName`（离线无动作，oracle 写表两行注释）→ 清自己 → `@UnMasterEnd`
-    /// + 自己 `RefShowName`。照抄怪癖：pose null 只 `@UnMasterCheckDir` **不 return**（FORCE 仍走）；
+    /// 再加自己 `RefShowName`。照抄怪癖：pose null 只 `@UnMasterCheckDir` **不 return**（FORCE 仍走）；
     /// 非互向/名字不等静默；第一段不置 `IsStartUnMaster`；`@UnMasterError` 死代码不复刻分支。
     fn action_of_un_master(&mut self, info: &QuestActionInfo) {
         if self.player.master_name().is_empty() {
