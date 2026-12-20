@@ -15762,7 +15762,7 @@ fn login_check_master(
                 let cur = i32::from(ms.equip.credit_point);
                 if cur + cfg.master_ok_credit_point <= 255 {
                     let add = i32::from(cfg.master_ok_credit_point as u8);
-                    ms.equip.credit_point = u16::from(((cur + add) as u8) as u8);
+                    ms.equip.credit_point = u16::from((cur + add) as u8);
                 }
                 ms.bonus_point = ms.bonus_point.wrapping_add(cfg.master_ok_bonus_point);
             }
@@ -15835,7 +15835,7 @@ fn login_check_master(
             let cur = i32::from(sg.equip.credit_point);
             if cur + cfg.master_ok_credit_point <= 255 {
                 let add = i32::from(cfg.master_ok_credit_point as u8);
-                sg.equip.credit_point = u16::from(((cur + add) as u8) as u8);
+                sg.equip.credit_point = u16::from((cur + add) as u8);
             }
             sg.bonus_point = sg.bonus_point.wrapping_add(cfg.master_ok_bonus_point);
         }
@@ -29901,6 +29901,7 @@ fn resend_admission_login(
 /// 入队序 = 会话名序（`shop_sessions` 键排序）× 收件人序。`GetChrColor` 逐观察者重算
 /// （PK/行会/攻城区）**未接**：直接用展示表缓存的 `name_color`（登记卡面；本骨架里玩家恒
 /// `PLAY_NAME_COLOR`）。
+#[allow(clippy::too_many_arguments)]
 fn refresh_show_name_target(
     chr: &str,
     world: &mut mir2_world_bevy::World,
