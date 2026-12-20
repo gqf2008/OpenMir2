@@ -45,20 +45,6 @@ pub const MSG_TYPE_CASTLE: i32 = 4;
 /// GameManger=6, Mon=7）。`SysMsg` 的非 `Notice` 支按它选 Cust 色词。
 pub const MSG_TYPE_CUST: i32 = 5;
 
-/// `ActionOfUnMaster` REQUESTUNMASTER 成功支的 SAY 正文（`ExecutionProcessingSys.cs:4381`）。
-///
-/// oracle 调用 `string.Format(MessageSettings.NPCSayUnMasterOKMsg, npc, player, pose)`；现网
-/// 部署 `E:/MirServer/M2GameSvr/String.conf:166` 的模板是
-/// `[%n]: 我宣布%d与%s正式脱离师徒关系.`（无 `{0}` 花括号）⇒ .NET `string.Format` 原样返回
-/// 模板原文（`%n/%d/%s` 不替换，代入的姓名实参不生效）。按行为等价照抄部署可见输出
-/// （D2-A；源码默认 `[{0}]: 我宣布{1}与{2}正式脱离师徒关系。` 不在现网触发）。
-pub const NPC_SAY_UNMASTER_OK_MSG_DEPLOYED: &str = "[%n]: 我宣布%d与%s正式脱离师徒关系.";
-/// `ActionOfUnMaster` REQUESTUNMASTER FORCE 支的 SAY 正文（`ExecutionProcessingSys.cs:4403`）。
-///
-/// 同 [`NPC_SAY_UNMASTER_OK_MSG_DEPLOYED`]：部署 `String.conf:167` 模板为
-/// `[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!`，`string.Format` 无花括号 ⇒ 原文输出。
-pub const NPC_SAY_FORCE_UN_MASTER_MSG_DEPLOYED: &str = "[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!";
-
 /// `ItemLocation.Charm`（`src/OpenMir2/Enums/ItemLocation.cs`）。
 pub const ITEM_LOCATION_CHARM: i32 = 12;
 
@@ -2900,6 +2886,20 @@ fn conf_split_key_val(line: &str) -> Option<(String, String)> {
         line[pos + 1..].trim().to_string(),
     ))
 }
+
+/// `ActionOfUnMaster` REQUESTUNMASTER 成功支的 SAY 正文（`ExecutionProcessingSys.cs:4381`）。
+///
+/// oracle 调用 `string.Format(MessageSettings.NPCSayUnMasterOKMsg, npc, player, pose)`；现网
+/// 部署 `E:/MirServer/M2GameSvr/String.conf:166` 的模板是
+/// `[%n]: 我宣布%d与%s正式脱离师徒关系.`（无 `{0}` 花括号）⇒ .NET `string.Format` 原样返回
+/// 模板原文（`%n/%d/%s` 不替换，代入的姓名实参不生效）。按行为等价照抄部署可见输出
+/// （D2-A；源码默认 `[{0}]: 我宣布{1}与{2}正式脱离师徒关系。` 不在现网触发）。
+pub const NPC_SAY_UNMASTER_OK_MSG_DEPLOYED: &str = "[%n]: 我宣布%d与%s正式脱离师徒关系.";
+/// `ActionOfUnMaster` REQUESTUNMASTER FORCE 支的 SAY 正文（`ExecutionProcessingSys.cs:4403`）。
+///
+/// 同 [`NPC_SAY_UNMASTER_OK_MSG_DEPLOYED`]：部署 `String.conf:167` 模板为
+/// `[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!`，`string.Format` 无花括号 ⇒ 原文输出。
+pub const NPC_SAY_FORCE_UN_MASTER_MSG_DEPLOYED: &str = "[%n]: 我宣布%s与%d已经正式脱离师徒关系!!!";
 
 #[cfg(test)]
 mod permission_guard_tests {
