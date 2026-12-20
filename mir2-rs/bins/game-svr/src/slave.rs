@@ -386,10 +386,11 @@ fn tamming_input(world: &World, input: &TammingCastInput<'_>) -> Option<magic::T
     let target = world.entities.get(target_id)?;
     // `IsGroupMember` 读的是**团长**（`caster.GroupOwner`）的成员表（`PlayObject.cs:5158-5175`）；
     // 非团长施法者自身的 `group_members` 恒空（`party.rs` 的 `JoinGroup` 只写 `group_owner`）。
-    if !mir2_world_bevy::combat::is_proper_target_grouped(
+    if !mir2_world_bevy::combat::is_proper_target_grouped_guild(
         &caster,
         &target,
         &world.attacker_group_members(&caster),
+        world.guild_relation(input.caster_id, target_id),
     ) {
         return None;
     }

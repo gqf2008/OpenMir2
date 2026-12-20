@@ -25661,10 +25661,12 @@ fn handle_spell_cmd_with_magic(
                                 .get(actor_id)
                                 .zip(world.entities.get(tid))
                                 .is_some_and(|(c, t)| {
-                                    mir2_world_bevy::combat::is_proper_target_grouped(
+                                    let guild = world.guild_relation(actor_id, tid);
+                                    mir2_world_bevy::combat::is_proper_target_grouped_guild(
                                         &c,
                                         &t,
                                         &world.attacker_group_members(&c),
+                                        guild,
                                     )
                                 })
                         });
@@ -25844,10 +25846,12 @@ fn handle_spell_cmd_with_magic(
                                 .get(actor_id)
                                 .zip(world.entities.get(tid))
                                 .is_some_and(|(c, t)| {
-                                    mir2_world_bevy::combat::is_proper_target_grouped(
+                                    let guild = world.guild_relation(actor_id, tid);
+                                    mir2_world_bevy::combat::is_proper_target_grouped_guild(
                                         &c,
                                         &t,
                                         &caster_group_members,
+                                        guild,
                                     )
                                 })
                         });
@@ -26513,7 +26517,10 @@ fn handle_spell_cmd_with_magic(
                             .zip(world.entities.get(target_id))
                             .is_some_and(|(c, t)| {
                                 let in_group = world.attacker_group_members(&c).contains(&t.id);
-                                mir2_world_bevy::combat::is_proper_friend(&c, &t, in_group)
+                                let guild = world.guild_relation(actor_id, target_id);
+                                mir2_world_bevy::combat::is_proper_friend_guild(
+                                    &c, &t, in_group, guild,
+                                )
                             });
                         // `:620 CheckAmulet(1,1)` → `:622 UseAmulet`：642/202 入缓冲/直发。
                         // **2b-②**：队列路的 642 入统一队列（via_unified）。
@@ -127790,6 +127797,274 @@ SendRefMsgRange=15
         );
         assert_eq!(sf_count(&frames, 911, SM_638), 0);
     }
+    /// **卡 `openmir2-guild-friend-gates`（A 段）**：36 无极真气的宿主 `IsProperFriend` 前门
+    /// 必须带 `guild_relation`（oracle `MagicManager.cs:618`）：
+    /// - `HAM_GUILD` + 同会目标 ⇒ 友军门通过（有抽数、638、耗护身符）；
+    /// - 异会目标 ⇒ 失败支（零抽、恰 639、护身符不耗）。
+    ///
+    /// 牙：改回 `is_proper_friend`（NONE）⇒ 同会目标零抽 + 639 ⇒ 红。
+    #[test]
+    fn ham_guild_skill36_friend_gate_uses_guild_relation() {
+        const SM_53: u16 = mir2_protocol::messages::SM_HEALTHSPELLCHANGED;
+        const SM_638: u16 = mir2_protocol::messages::SM_MAGICFIRE;
+        const SM_639: u16 = mir2_protocol::messages::SM_MAGICFIRE_FAIL;
+        let g1 = mir2_world_bevy::castle::GuildId(1);
+        let g2 = mir2_world_bevy::castle::GuildId(2);
+
+        // 同会：成功支（抽数 > 0、638、护身符耐久下降）。
+        let mut rig = B5Rig::new(b5_magic_info(36), 2, Some(600));
+        {
+            let c = rig.world.entities.get_mut(rig.caster).unwrap();
+            c.flags.attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+        }
+        let caster = rig.caster;
+        let observer = rig.observer;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(observer, g1);
+        rig.seed(0);
+        let before = rig.world.rng.clone();
+        rig.cast(36, (11, 9), observer);
+        let frames = rig.drain();
+        assert!(
+            draws_between(&before, &rig.world.rng) > 0,
+            "同会 + HAM_GUILD ⇒ 友军门通过，必须进入 36 抽数（旧 NONE 前门会零抽）"
+        );
+        assert_eq!(sf_seq(&frames, 911).first(), Some(&SM_53));
+        assert_eq!(sf_count(&frames, 911, SM_639), 0, "同会目标不得 639");
+        assert_eq!(sf_count(&frames, 911, SM_638), 1, "成功支恰一条 638");
+        assert!(
+            rig.amulet_dura().is_some_and(|d| d < 600),
+            "成功支必须消耗护身符（dura 下降）"
+        );
+
+        // 异会：失败支（零抽、639、护身符不动）。
+        let mut rig = B5Rig::new(b5_magic_info(36), 2, Some(600));
+        {
+            let c = rig.world.entities.get_mut(rig.caster).unwrap();
+            c.flags.attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+        }
+        let caster = rig.caster;
+        let observer = rig.observer;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(observer, g2);
+        rig.seed(0);
+        let before = rig.world.rng.clone();
+        rig.cast(36, (11, 9), observer);
+        let frames = rig.drain();
+        assert_eq!(
+            draws_between(&before, &rig.world.rng),
+            0,
+            "异会 + HAM_GUILD ⇒ 友军门拒绝，零抽"
+        );
+        assert_eq!(sf_seq(&frames, 911), vec![SM_53, SM_639]);
+        assert_eq!(sf_count(&frames, 911, SM_638), 0);
+        assert_eq!(rig.amulet_dura(), Some(600), "失败支不得耗护身符");
+    }
+
+    /// **卡 `openmir2-guild-friend-gates`（A 段）**：32 圣言术宿主 `IsProperTarget` 门带行会关系：
+    /// `HAM_GUILD` 同会玩家 ⇒ 非 proper（零抽、共享尾 638、无 639）；异会玩家 ⇒ proper
+    /// ⇒ 玩家目标 `(AnimalObject)` 防御臂 639（无 638）。oracle `MagicManager.cs:481`。
+    ///
+    /// 牙：改回 `is_proper_target_grouped`（NONE）⇒ 同会目标也走 639 ⇒ 红。
+    #[test]
+    fn ham_guild_skill32_target_gate_uses_guild_relation() {
+        const SM_53: u16 = mir2_protocol::messages::SM_HEALTHSPELLCHANGED;
+        const SM_638: u16 = mir2_protocol::messages::SM_MAGICFIRE;
+        const SM_639: u16 = mir2_protocol::messages::SM_MAGICFIRE_FAIL;
+        let g1 = mir2_world_bevy::castle::GuildId(1);
+        let g2 = mir2_world_bevy::castle::GuildId(2);
+
+        let mut rig = B5Rig::new(b5_magic_info(32), 2, None);
+        let ally = rig.add_player("ally", 11, 10, 913);
+        {
+            let c = rig.world.entities.get_mut(rig.caster).unwrap();
+            c.flags.attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+            let a = rig.world.entities.get_mut(ally).unwrap();
+            a.progression.life_attrib = mir2_world_bevy::magic_effect::LA_UNDEAD;
+        }
+        let caster = rig.caster;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(ally, g1);
+        rig.seed(0);
+        let before = rig.world.rng.clone();
+        rig.cast(32, (11, 10), ally);
+        let frames = rig.drain();
+        assert_eq!(
+            b5_ledger(&before, &rig.world.rng, &[]),
+            vec![],
+            "同会 ⇒ 非 proper 零抽"
+        );
+        assert_eq!(sf_seq(&frames, 911), vec![SM_53, SM_638]);
+        assert_eq!(sf_count(&frames, 911, SM_639), 0);
+
+        let mut rig = B5Rig::new(b5_magic_info(32), 2, None);
+        let ally = rig.add_player("ally", 11, 10, 913);
+        {
+            let c = rig.world.entities.get_mut(rig.caster).unwrap();
+            c.flags.attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+            let a = rig.world.entities.get_mut(ally).unwrap();
+            a.progression.life_attrib = mir2_world_bevy::magic_effect::LA_UNDEAD;
+        }
+        let caster = rig.caster;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(ally, g2);
+        rig.seed(0);
+        rig.cast(32, (11, 10), ally);
+        let frames = rig.drain();
+        assert_eq!(
+            sf_seq(&frames, 911),
+            vec![SM_53, SM_639],
+            "异会 ⇒ proper → 玩家防御臂 639"
+        );
+        assert_eq!(sf_count(&frames, 911, SM_638), 0);
+    }
+
+    /// **卡 `openmir2-guild-friend-gates`（A 段）**：6 施毒术宿主 `IsProperTarget` 门带行会关系
+    /// （oracle `MagicManager.cs:227`）：
+    /// - 同会玩家 + `HAM_GUILD` ⇒ 零抽、639、无 638/642/202、护身符不动、无 RM_POISON/训练；
+    /// - 异会玩家 ⇒ proper：有抽数、638、耗护身符、入队 RM_POISON。
+    ///
+    /// 牙：改回 `is_proper_target_grouped`（NONE）⇒ 同会目标多抽并耗护身符 ⇒ 红。
+    #[test]
+    fn ham_guild_skill6_target_gate_uses_guild_relation() {
+        const SM_53: u16 = mir2_protocol::messages::SM_HEALTHSPELLCHANGED;
+        const SM_638: u16 = mir2_protocol::messages::SM_MAGICFIRE;
+        const SM_639: u16 = mir2_protocol::messages::SM_MAGICFIRE_FAIL;
+        let g1 = mir2_world_bevy::castle::GuildId(1);
+        let g2 = mir2_world_bevy::castle::GuildId(2);
+
+        let mut rig = B4Rig::new(b4_magic_info(6, "6"), 2, Some(600));
+        let ally = rig.add_player("ally", 11, 10, 913);
+        let caster = rig.caster;
+        rig.world
+            .entities
+            .get_mut(caster)
+            .unwrap()
+            .flags
+            .attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(ally, g1);
+        rig.seed(0);
+        let before = rig.world.rng.clone();
+        rig.cast(6, (11, 10), ally);
+        let frames = rig.drain();
+        assert_eq!(draws_between(&before, &rig.world.rng), 0, "同会目标 ⇒ 零抽");
+        assert_eq!(b4_seq(&frames, 911), vec![SM_53, SM_639]);
+        assert_eq!(b4_count(&frames, 911, SM_638), 0);
+        assert_eq!(
+            b4_count(&frames, 911, mir2_protocol::messages::SM_DURACHANGE)
+                + b4_count(&frames, 911, mir2_protocol::messages::SM_DELITEM),
+            0,
+            "不得消耗护身符"
+        );
+        assert_eq!(
+            rig.ground_sessions["caster"].use_items[5]
+                .as_ref()
+                .unwrap()
+                .dura,
+            600
+        );
+        assert!(rig.delay_msgs(mir2_world_bevy::slave::RM_POISON).is_empty());
+        assert_eq!(rig.tran_point(), 0, "无训练尾");
+
+        let mut rig = B4Rig::new(b4_magic_info(6, "6"), 2, Some(600));
+        let ally = rig.add_player("ally", 11, 10, 913);
+        let caster = rig.caster;
+        rig.world
+            .entities
+            .get_mut(caster)
+            .unwrap()
+            .flags
+            .attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(ally, g2);
+        rig.seed(0);
+        let before = rig.world.rng.clone();
+        rig.cast(6, (11, 10), ally);
+        let frames = rig.drain();
+        assert!(
+            draws_between(&before, &rig.world.rng) > 0,
+            "异会目标 ⇒ proper，施毒抽数发生"
+        );
+        assert_eq!(b4_count(&frames, 911, SM_638), 1, "成功支发 638");
+        assert_eq!(
+            rig.delay_msgs(mir2_world_bevy::slave::RM_POISON).len(),
+            1,
+            "proper 玩家目标 ⇒ 入队 RM_POISON"
+        );
+        assert!(
+            rig.ground_sessions["caster"].use_items[5]
+                .as_ref()
+                .is_none_or(|it| it.dura < 600),
+            "成功支必须消耗护身符"
+        );
+    }
+
+    /// **卡 `openmir2-guild-friend-gates`（A 段）**：20 诱惑的 `IsProperTarget` 门带行会关系：
+    /// `HAM_GUILD` 同会玩家 ⇒ 零抽、不受奴、无训练尾；异会玩家 ⇒ 进入 MagTamming 抽数。
+    ///
+    /// 牙：改回 `is_proper_target_grouped`（NONE）⇒ 同会玩家被受奴/抽数 ⇒ 红。
+    #[test]
+    fn ham_guild_tamming_target_gate_uses_guild_relation() {
+        let g1 = mir2_world_bevy::castle::GuildId(1);
+        let g2 = mir2_world_bevy::castle::GuildId(2);
+
+        let mut rig = SpellFrameRig::new(
+            mir2_world_bevy::slave::SKILL_TAMMING,
+            &[(mir2_world_bevy::slave::SKILL_TAMMING, 3)],
+            &[("obs", 12, 11, false, 912)],
+        );
+        let ally = b1_player(&mut rig, 11, 10, 1, 0);
+        let caster = rig.caster;
+        rig.world
+            .entities
+            .get_mut(caster)
+            .unwrap()
+            .flags
+            .attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(ally, g1);
+        rig.world.rng = mir2_shared::rng::RandomNumber::with_seed(7);
+        let before = rig.world.rng.clone();
+        rig.cast(mir2_world_bevy::slave::SKILL_TAMMING, (11, 10), ally);
+        let (frames, _raws) = rig.drain();
+        assert_eq!(
+            draws_between(&before, &rig.world.rng),
+            0,
+            "同会玩家 + HAM_GUILD ⇒ 不进 MagTamming（零抽）"
+        );
+        assert_eq!(rig.world.entities.get(ally).unwrap().master, None);
+        assert_eq!(
+            sf_count(&frames, 911, mir2_protocol::messages::SM_MAGIC_LVEXP),
+            0,
+            "boTrain=false ⇒ 无训练尾"
+        );
+
+        let mut rig = SpellFrameRig::new(
+            mir2_world_bevy::slave::SKILL_TAMMING,
+            &[(mir2_world_bevy::slave::SKILL_TAMMING, 3)],
+            &[("obs", 12, 11, false, 912)],
+        );
+        let ally = b1_player(&mut rig, 11, 10, 1, 0);
+        let caster = rig.caster;
+        rig.world
+            .entities
+            .get_mut(caster)
+            .unwrap()
+            .flags
+            .attack_mode = mir2_world_bevy::combat::ATTACK_MODE_HAM_GUILD;
+        rig.world.set_actor_guild(caster, g1);
+        rig.world.set_actor_guild(ally, g2);
+        rig.world.rng = mir2_shared::rng::RandomNumber::with_seed(7);
+        let before = rig.world.rng.clone();
+        rig.cast(mir2_world_bevy::slave::SKILL_TAMMING, (11, 10), ally);
+        let (_frames, _raws) = rig.drain();
+        assert!(
+            draws_between(&before, &rig.world.rng) > 0,
+            "异会玩家 ⇒ proper，必须进入 MagTamming 抽数"
+        );
+    }
+
     // ==== 本批（AOI 卫士可见性 / VerifyMapTime）判据 ====
 
     /// 生成一只**静止**卫士（race 11；`is_guard_race` ⇒ `monster_ai_tick` 只跑
