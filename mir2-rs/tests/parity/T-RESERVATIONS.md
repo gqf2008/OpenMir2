@@ -383,5 +383,5 @@
 | T-350 | openmir2-masterlist-lifecycle-b2-20261220 | 2026-12-20T08:28:03Z | 已落地 |
 | T-351 | openmir2-masterlist-full-unmaster-b3-20261220 | 2026-12-20T08:45:25Z | 已落地 |
 | T-352 | openmir2-masterlist-leave-helper-20261220 | 2026-12-20T09:09:16Z | 已落地 |
-| T-353 | openmir2-player-makeghost-missing-paths-20261220#second-disappear | 2026-12-20T17:17:40Z | 在用 |
-| T-354 | openmir2-player-makeghost-missing-paths-20261220#run-exception | 2026-12-20T17:17:41Z | 在用 |
+| T-353 | openmir2-player-makeghost-missing-paths-20261220#second-disappear | 2026-12-20T17:17:40Z | 已落地 |
+| T-354 | openmir2-player-makeghost-missing-paths-20261220#run-exception | 2026-12-20T17:17:41Z | 已落地 |
