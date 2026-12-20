@@ -3,7 +3,7 @@
 //! 协议面与行为面的取证见 `mir2-rs/docs/M2-GameGate协议梳理.md`（含一次实机取证：假 GameSvr +
 //! 真 C# GameGate 的逐帧观测）。本文件按已证实的部分实现；20B 头 `Socket` 字段的语义已定案
 //! （客户端 OS socket handle 的 i32 表示，见 `docs/M2-S3路由修复-20261011.md` 与
-//! `mir2-rs/docs/M2-GameGate协议梳理.md` §7.3），不再用 `TODO(差分)` 占位；不假装等价：
+//! `mir2-rs/docs/M2-GameGate协议梳理.md` §7.3），不留未决占位注释；不假装等价：
 //!
 //! - 客户端 face：TCP 7200，**没有定长头**——oracle 的客户端 face 是裸 socket（`ServerService.Initialize()`
 //!   的 `TcpService` 没挂任何 `DataHandlingAdapter`）⇒ **一次 read = 一帧**，帧本身是经典 `#…!`
@@ -1052,7 +1052,16 @@ async fn accept_loop(
             });
             continue;
         }
-        let handle = raw_socket_i32(&sock);
+        let Some(handle) = raw_socket_i32(&sock) else {
+            // oracle `src/GameGate/Services/ServerService.cs:141` `e.Socket.Handle.ToInt32()` 对
+            // 超出 int32 的句柄抛 OverflowException（发生在写 `SessionArray[nIdx]`/`GM_OPEN` 之前
+            // ⇒ 不建会话、不发 GM_OPEN）。Rust 保守等价：WRN + 丢弃该连接（drop sock），不 panic。
+            glog!(
+                "WRN",
+                "客户端 socket handle 超出 int32 范围（oracle Socket.Handle.ToInt32() 抛 OverflowException）⇒ 拒连 peer={peer}"
+            );
+            continue;
+        };
         let candidate = gen_session_id(&format!("{peer}|{}|{}", ctx.gate_addr, ctx.gate_port));
         // `ServerService.cs:131-147`：找首个空槽；全满则返回**最后一个非空槽**的 SckHandle
         // （`donor` 是那个宿主会话，复用其下行路由，见 `client_loop`）。
@@ -2410,20 +2419,38 @@ fn client_frame(pack_length: i32, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 客户端 socket 句柄（C# 用 `Socket.Handle.ToInt32()`；Windows 下取 raw socket 低 32 位）。
-/// 该字段是网关↔GameSvr 协议中每连接的不透明匹配键（`GM_OPEN`/`GM_DATA`/`GM_CLOSE` 同源；
-/// 见协议梳理 §7.3 与 `docs/M2-S3路由修复-20261011.md`）。非 Windows 暂给 0（平台差异见报告 §5）。
-#[cfg(windows)]
-fn raw_socket_i32(sock: &TcpStream) -> i32 {
-    use std::os::windows::io::AsRawSocket;
-    // C# 用 `Socket.Handle.ToInt32()`（截断到低 32 位；字段语义见协议梳理 §7.3 与 S3 路由修复）
-    let low = u32::try_from(sock.as_raw_socket()).unwrap_or(0);
-    i32::from_ne_bytes(low.to_ne_bytes())
+/// oracle `IntPtr.ToInt32()` 的可表示范围检查（`0..=i32::MAX`）：超出范围返回 `None`
+/// （C# 抛 `OverflowException`）。Windows raw `SOCKET`/Unix fd 句柄都按无符号原值传入。
+#[must_use]
+fn socket_handle_to_i32(raw: u64) -> Option<i32> {
+    i32::try_from(raw).ok()
 }
 
-#[cfg(not(windows))]
-fn raw_socket_i32(_sock: &TcpStream) -> i32 {
-    0
+/// 客户端 socket 句柄（C# `src/GameGate/Services/ServerService.cs:141`
+/// `e.Socket.Handle.ToInt32()`）。该字段是网关↔GameSvr 协议中每连接的不透明匹配键
+/// （`GM_OPEN`/`GM_DATA`/`GM_CLOSE` 同源；见协议梳理 §7.3 与 `docs/M2-S3路由修复-20261011.md`）。
+///
+/// - Windows：`as_raw_socket()` 转 i32；超出 `i32::MAX` ⇒ `None`（oracle `ToInt32()` 的
+///   `OverflowException` 语义，调用方拒连且不建会话/不发 `GM_OPEN`）。
+/// - Unix（POSIX）：`as_raw_fd()` 即 `fd: c_int = i32`（oracle POSIX 下 `Socket.Handle.ToInt32()`
+///   返回同一 fd）；此前恒 0 的平台差异已收口。
+/// - 其它非 Windows/Unix 平台：保留旧 0 兜底（无 POSIX fd 模型）。
+#[cfg(windows)]
+#[allow(clippy::unnecessary_cast)] // RawSocket 在目标平台可能已是 u64 或 usize
+fn raw_socket_i32(sock: &TcpStream) -> Option<i32> {
+    use std::os::windows::io::AsRawSocket;
+    socket_handle_to_i32(sock.as_raw_socket() as u64)
+}
+
+#[cfg(unix)]
+fn raw_socket_i32(sock: &TcpStream) -> Option<i32> {
+    use std::os::unix::io::AsRawFd;
+    Some(sock.as_raw_fd())
+}
+
+#[cfg(not(any(windows, unix)))]
+fn raw_socket_i32(_sock: &TcpStream) -> Option<i32> {
+    Some(0)
 }
 
 /// 取客户端 IP 的字节（`GM_OPEN` 体；C# 侧 `HUtil32.GetBytes(IP字符串)`，ASCII 下与字节串一致）。
@@ -3825,6 +3852,62 @@ mod bind_addr_teeth {
             l.local_addr().unwrap().ip().to_string(),
             ep.gate_addr,
             "端点监听必须按 conf GateAddress 字面绑定（C# parity）"
+        );
+    }
+}
+
+#[cfg(test)]
+mod socket_platform_tests {
+    use super::*;
+
+    /// **卡 `openmir2-gate-socket-platform-p3-20261221`**：`IntPtr.ToInt32()` 范围语义。
+    /// 超出 `i32::MAX` 的 handle（0x8000_0000..）必须 `None`（oracle OverflowException），
+    /// 不得回绕负数或静默给 0；`0..=i32::MAX` 原样保留（Windows 真实小句柄 1260 等）。
+    #[test]
+    fn socket_handle_to_i32_matches_intptr_toint32_range() {
+        assert_eq!(socket_handle_to_i32(0), Some(0));
+        assert_eq!(socket_handle_to_i32(1260), Some(1260));
+        assert_eq!(
+            socket_handle_to_i32(u64::from(i32::MAX as u32)),
+            Some(i32::MAX)
+        );
+        assert_eq!(socket_handle_to_i32(0x8000_0000), None);
+        assert_eq!(socket_handle_to_i32(0xFFFF_FFFF), None);
+        assert_eq!(socket_handle_to_i32(u64::MAX), None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_raw_socket_i32_matches_as_raw_socket() {
+        use std::os::windows::io::AsRawSocket;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let _client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let (server, _) = listener.accept().await.expect("accept");
+        let raw = server.as_raw_socket();
+        assert_eq!(
+            raw_socket_i32(&server),
+            socket_handle_to_i32(raw),
+            "Windows 取 raw socket（超 i32::MAX 为 None）"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_raw_socket_i32_uses_as_raw_fd() {
+        use std::os::unix::io::AsRawFd;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let _client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let (server, _) = listener.accept().await.expect("accept");
+        assert_eq!(
+            raw_socket_i32(&server),
+            Some(server.as_raw_fd()),
+            "Unix 必须用 as_raw_fd()（oracle POSIX fd），不得恒 0"
         );
     }
 }
