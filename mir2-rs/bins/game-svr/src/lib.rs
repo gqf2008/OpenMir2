@@ -15632,9 +15632,10 @@ fn login_check_marry(
 /// - 师父在线 ⇒ 自方蓝字 + 对方蓝字（`IsMaster` 用 `MasterOnline*`、否则 `MasterListOnline*`）；
 /// - 师父不在线 ⇒ 自方红字（`MasterNotOnlineMsg` / `MasterListNotOnlineMsg`）。
 ///
-/// **未实现（登记）**：`UnForceMasterList/UnMasterList` 两个文件表（部署 0 字节、`SaveUnMasterList`
-/// 无写点）、出师支（`:2970-3010`，需 `MasterOKLevel/CreditPoint/BonusPoint` 三键与
-/// `credit/bonus` 奖励落点）、`MasterHuman/MasterList` 对象引用链（T-168）。
+/// **未建模（登记 T-349）**：`UnForceMasterList/UnMasterList` 两个文件表（`UnForceMaster.txt`/`UnMaster.txt`，
+/// 部署 0 字节、`SaveUnMasterList`/`SaveUnForceMasterList` 无写点）、出师支（`PlayObject.Base.cs:2976-3051`，
+/// 需 `MasterOKLevel/CreditPoint/BonusPoint` 三键与 `credit/bonus` 奖励落点）；
+/// `MasterHuman/MasterList` 对象引用链另归 T-168。
 /// 11 参是师徒提示的多源上下文（会话/世界/在线表/脚本配置），按调用点平铺（同仓约定）。
 #[allow(clippy::too_many_arguments)]
 fn login_check_master(

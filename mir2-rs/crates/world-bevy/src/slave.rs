@@ -46,10 +46,10 @@
 //!   归 `CM_SPELL`/宿主接线片；本层实现**自投递队列本体 + 主人死触发点**（卡
 //!   `openmir2-m3-pet-slave-masterdie-wire`），只改实体状态。
 //! - **`MakeGhost` 的 `CanReAlive` 分支未建模**（`BaseObject.Base.cs:484-497`）：召唤物常态
-//!   `Ghost=true`；`CanReAlive ⇒ Invisible=true` 变体（需 `MonGen` 字段）登记未实现。
+//!   `Ghost=true`；`CanReAlive ⇒ Invisible=true` 变体（需 `MonGen` 字段）未建模（登记 **T-347**）。
 //! - **`CrazyMode` 字段不在骨架**：`MagTamming` 的 `OpenCrazyMode`/`BreakCrazyMode` 与
-//!   `MonsterObject.GetChrColor` 的 `CrazyMode/HolySeize` 前置色支登记未实现（`mag_tamming`
-//!   已把 `crazy_mode` 作为纯输出给出，见 `crate::magic`）。
+//!   `MonsterObject.GetChrColor` 的 `CrazyMode/HolySeize` 前置色支未建模（登记 **T-348**；
+//!   `mag_tamming` 已把 `crazy_mode` 作为纯输出给出，见 `crate::magic`）。
 //! - **诱惑诱饵到期抽数未表面积化**：`mag_tamming` 已按 oracle 位置消费 `Random(caster.Level*2)`
 //!   （RNG 账本不变），但该值未随 `TammingOutcome` 返回 ⇒ [`World::tame_adopt`] 需调用方传
 //!   `royalty_draw`；把它接到真实 `CM_SPELL(20)` 接线片（登记）。
@@ -1305,7 +1305,7 @@ pub(crate) fn process_slave_mutiny_impl<A: crate::entity::EntityAccess>(
 
 /// `PlayObject.ProcessSlaveGhost`（`PlayObject.Base.cs:360-370`）：`Ghost` 主人逐个宝宝 `MakeGhost()`。
 ///
-/// `!Ghost` ⇒ 直接返回。返回被处理的宝宝 id（末尾往前序）。`MakeGhost` 的 `CanReAlive` 变体未建模（登记）。
+/// `!Ghost` ⇒ 直接返回。返回被处理的宝宝 id（末尾往前序）。`MakeGhost` 的 `CanReAlive` 变体未建模（登记 **T-347**）。
 pub fn process_slave_ghost(world: &mut World, master_id: i32) -> Vec<i32> {
     let World { entities, sim, .. } = world;
     process_slave_ghost_impl(entities, sim, master_id)
@@ -1328,7 +1328,7 @@ pub(crate) fn process_slave_ghost_impl<A: crate::entity::EntityAccess>(
     for sid in slave_ids.iter().rev() {
         if let Some(s) = access.get_mut(*sid) {
             // `MakeGhost`（`BaseObject.Base.cs:484-497`）：`CanReAlive => Invisible=true` 否则 `Ghost=true`。
-            // 本骨架未建模 `CanReAlive`/`DisappearA` ⇒ 按召唤物常态置 `ghost`（登记）。
+            // 本骨架未建模 `CanReAlive`/`DisappearA` ⇒ 按召唤物常态置 `ghost`（登记 **T-347**）。
             s.life_cycle.ghost = true;
         }
         out.push(*sid);
@@ -2782,8 +2782,8 @@ pub(crate) fn deliver_self_delay_msgs_impl_with<
 /// ① `Race == NPC` ⇒ `npn_name_color`；② `Master != null` 且 `SlaveExpLevel <= SlaveMaxLevel`
 /// ⇒ `slave_color[SlaveExpLevel]`；③ 否则 `GetNameColor()`（= `Entity::name_color`）。
 ///
-/// `MonsterObject.GetChrColor`（`MonsterObject.cs:482-492`）的 `CrazyMode`/`HolySeize` 前置支
-/// 未建模（`CrazyMode` 字段不在骨架里，登记）；调用方可先判这两支再落本函数。
+/// `MonsterObject.GetChrColor`（`MonsterObject.cs:479-490`）的 `CrazyMode`(0xF9)/`HolySeize`(0x7D) 前置支
+/// 未建模（登记 **T-348**）；调用方可先判这两支再落本函数。
 #[must_use]
 pub fn get_chr_color(e: &impl PvpView, slave_color: &[u8], npc_name_color: u8) -> u8 {
     if e.race() == ACTOR_RACE_NPC {

@@ -377,3 +377,6 @@
 | T-344 | openmir2-dbsrv-save-pacing | 2026-12-15T15:27:43Z | 在用 |
 | T-345 | openmir2-dbsrv-priority-queue | 2026-12-15T15:27:46Z | 在用 |
 | T-346 | openmir2-dbsrv-multi-conn | 2026-12-15T15:27:49Z | 在用 |
+| T-347 | openmir2-wild-branch-registry#can-revive | 2026-12-20T01:41:46Z | 在用 |
+| T-348 | openmir2-wild-branch-registry#chr-color | 2026-12-20T01:41:48Z | 在用 |
+| T-349 | openmir2-wild-branch-registry#master-list | 2026-12-20T01:41:50Z | 在用 |

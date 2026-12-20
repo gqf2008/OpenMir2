@@ -62,7 +62,7 @@
 //!   （[`open_crazy_mode`]/[`break_crazy_mode`]/[`crazy_mode_expiry`]）；生产写入点 =
 //!   20 诱惑之光的 `OpenCrazyMode(Random(20)+10)`（`MagicManager.cs:797/805`，抽数先由
 //!   [`crate::magic_effect::mag_tamming`] 按同序消费并把值随 `crazy_interval` 返回，
-//!   宿主 `cast_tamming_spell` 落状态）。`GetChrColor` 的 `crazy_mode ⇒ 0xF9` 色支仍登记未实现。
+//!   宿主 `cast_tamming_spell` 落状态）。`GetChrColor` 的 `crazy_mode ⇒ 0xF9` 色支未建模（登记 **T-348**）。
 //! - **`AnimalObject.Run` 的 HolySeize 到期**（`AnimalObject.cs:142-149`）已建模为
 //!   [`animal_run`]（严格 `>`），由 [`monster_ai_tick`] 在 `monster_run` 之后、`base.Run` 之前调用
 //!   （= oracle 的 `MonsterObject.Run` 尾 `base.Run()` → `AnimalObject.Run`）。`RefNameColor` 帧不在此层。
@@ -5071,7 +5071,7 @@ fn archer_guard_run(world: &mut World, actor_id: i32) {
 
 /// `MonsterObject.OpenCrazyMode(int nTime)`（`MonsterObject.cs:465-471`）——
 /// `CrazyMode = true; CrazyModeTick = now; CrazyModeInterval = nTime * 1000; RefNameColor();`
-/// （`RefNameColor` 是帧面，不在 world 层；`GetChrColor` 的 0xF9 支仍登记未实现）。
+/// （`RefNameColor` 是帧面，不在 world 层；`GetChrColor` 的 0xF9 支未建模，登记 **T-348**）。
 pub fn open_crazy_mode(world: &mut World, actor_id: i32, interval_seconds: i32) {
     let now = world.clock_ms;
     if let Some(e) = world.entities.get_mut(actor_id) {
