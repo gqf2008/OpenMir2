@@ -1139,6 +1139,16 @@ pub struct GmMsg {
     pub text: String,
 }
 
+/// 目标侧 `SysMsg`（`@fdht7ed` 给在线徒弟/师父的两条绿字；oracle 直接 `human.SysMsg`）。
+/// 命令体只装进 [`GmSession::pending_target_msgs`]，宿主在 `handle_gm_command` 内按目标
+/// gate/socket 发送（同 `SM_SYSMESSAGE(100)` 口径）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GmTargetMsg {
+    pub target: String,
+    pub color: GmColor,
+    pub text: String,
+}
+
 /// 会话任务态三组位图（`PlayObject.QuestFlag/QuestUnit/QuestUnitOpen`，各 `byte[128]`）的
 /// **只读快照**（族 F，卡 `openmir2-gm-family-f-script-flags`）。
 ///
@@ -1495,8 +1505,17 @@ pub struct GmSession {
     pub group_rcall_tick: i64,
     /// `PlayObject.GroupRcallTime`（秒；记录 `group_rcall_time`，ctor 缺省 0）。
     pub group_rcall_time: i16,
-    /// `PlayObject.MasterList` 的**在线**徒弟名（本仓无师徒在线表 ⇒ 恒空，T-168）。
+    /// `PlayObject.MasterList` 的**在线**徒弟名（B3：宿主每次 GM 派发前从
+    /// `World::master_state` 同步；单元测试可直接置）。
     pub master_list: Vec<String>,
+    /// `PlayObject.MasterHuman` 的对象名（B3：直派 `@fdht7ed` 为徒支；宿主同步自世界表；
+    /// oracle `MasterHuman: IPlayerActor` 的字符串化在线镜像）。
+    pub master_human: Option<String>,
+    /// B3 `@fdht7ed` 的目标侧消息（宿主在 `handle_gm_command` 内发完即清）。
+    pub pending_target_msgs: Vec<GmTargetMsg>,
+    /// B3 `@jkt76` 允许召回的徒弟名（按 `MasterList` 顺序；宿主 `apply_pending_master_recall`
+    /// 同事件落地 `RecallHuman`）。空 = 本次无召回。
+    pub pending_master_recall: Vec<String>,
     // ---- 批次 4 · 数值/角色族（`PlayObject` 同生命周期字段）----
     /// `PlayObject.AdminMode`（`@1` 翻转）。
     pub admin_mode: bool,
@@ -1695,6 +1714,9 @@ impl Default for GmSession {
             group_rcall_tick: 0,
             group_rcall_time: 0,
             master_list: Vec::new(),
+            master_human: None,
+            pending_target_msgs: Vec::new(),
+            pending_master_recall: Vec::new(),
             admin_mode: false,
             ob_mode: false,
             super_man: false,
@@ -2170,6 +2192,10 @@ pub struct GmWorld<'a> {
     /// `None` 同时是「未注入 / 没马牌」的合并形态——两条路径的命令体行为完全相同（红字），
     /// 故不需要额外区分位。
     pub horse_plate_mount: Option<u8>,
+    /// **B3**：全会话 `PlayObject.CanMasterRecall` 只读快照（角色名 → bool；由宿主
+    /// `handle_gm_command` 从 `sessions[*].gm.can_master_recall` 汇总）。`None`/未命中 ⇒ false
+    /// （`@jkt76` 拒绝支；oracle 的对方会话字段等价物）。
+    pub master_can_recall: Option<&'a std::collections::HashMap<String, bool>>,
 }
 
 impl<'a> GmWorld<'a> {
@@ -2193,6 +2219,7 @@ impl<'a> GmWorld<'a> {
             filter_word: None,
             horse_plate_mount: None,
             guild_intent: false,
+            master_can_recall: None,
         }
     }
 
@@ -2270,6 +2297,16 @@ impl<'a> GmWorld<'a> {
         quests: &'a std::collections::HashMap<String, GmQuestFlags>,
     ) -> Self {
         self.quests = Some(quests);
+        self
+    }
+
+    /// B3：注入全会话 `CanMasterRecall` 快照（宿主 `handle_gm_command` 用）。
+    #[must_use]
+    pub fn with_master_can_recall(
+        mut self,
+        can: &'a std::collections::HashMap<String, bool>,
+    ) -> Self {
+        self.master_can_recall = Some(can);
         self
     }
 
@@ -2403,6 +2440,24 @@ impl<'a> GmWorld<'a> {
             return String::new();
         };
         maps.map_desc_of(map_id).unwrap_or_default().to_string()
+    }
+
+    /// B3：目标会话 `PlayObject.CanMasterRecall`（OrdinalIgnoreCase）。
+    ///
+    /// - 未注入快照（旧夹具/未接线退化）⇒ `Some(false)`（保留原「不允许传送」退化）；
+    /// - 注入快照且命中 ⇒ `Some(bool)`；
+    /// - 注入快照但**无该会话**（离线/已无 `PlayObject` 的 stale MasterList 项）⇒ `None`，
+    ///   调用方按 oracle `RecallHuman` 的 `GetPlayObject == null` 静默（P3 披露/对齐）。
+    fn master_can_recall(&self, chr_name: &str) -> Option<bool> {
+        let Some(map) = self.master_can_recall else {
+            return Some(false);
+        };
+        if let Some(v) = map.get(chr_name) {
+            return Some(*v);
+        }
+        map.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(chr_name))
+            .map(|(_, v)| *v)
     }
 
     fn flag_of(&self, map_id: usize) -> Option<&'a mir2_envir::MapInfoFlag> {
@@ -4119,29 +4174,75 @@ fn search_human(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> 
 }
 
 /// `SearchMasterCommand.Execute`（`SearchMasterCommand.cs:12-52`，现网 `@fdht7ed`）。
-fn search_master(sess: &GmSession, world: &GmWorld<'_>) -> GmResult {
+///
+/// B3：`MasterList`/`MasterHuman` 由宿主每次 GM 派发前从 `World::master_state` 同步；
+/// 目标消息（徒弟/师父的绿字两条）装进 `sess.pending_target_msgs`，由 `handle_gm_command`
+/// 按目标 gate/socket 发送。为徒支头色 **Red**（`YourMasterNowLocateMsg` 是红字，
+/// `SearchMasterCommand.cs:44`），为师支头色 **Green**；行格式仅 `MapDesc(X:Y)`。
+fn search_master(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if sess.master_name.is_empty() {
         return red(MSG_NOT_MASTER);
     }
+    let (_, cx, cy) = world.self_pos().unwrap_or((0, 0, 0));
+    let caller_desc = world
+        .self_pos()
+        .map_or_else(String::new, |(m, _, _)| world.map_desc(m));
+    let caller_line = format!("{} {}({cx}:{cy})", world.speaker, caller_desc);
     if sess.is_master {
         if sess.master_list.is_empty() {
             return red(MSG_MASTERLIST_NOT_ONLINE);
         }
-        // 为师生：逐在线徒弟 → 说话者绿字两行 + 给对方两条（宿主接缝 log_note）。
         let mut r = GmResult::one(GmColor::Green, MSG_MASTERLIST_NOW_LOCATE.to_string());
-        for apprentice in &sess.master_list {
-            if let Some(t) = world.play_by_name(apprentice) {
-                r.msgs.push(GmMsg {
-                    color: GmColor::Green,
-                    text: format!("{} {}({}:{})", t.name, world.map_desc(t.map_id), t.x, t.y),
-                });
-            }
+        for apprentice in sess.master_list.clone() {
+            let Some(t) = world.play_by_name(&apprentice) else {
+                continue;
+            };
+            r.msgs.push(GmMsg {
+                color: GmColor::Green,
+                text: format!("{} {}({}:{})", t.name, world.map_desc(t.map_id), t.x, t.y),
+            });
+            sess.pending_target_msgs.push(GmTargetMsg {
+                target: t.name.clone(),
+                color: GmColor::Green,
+                text: MSG_MASTER_SEARCH_LOCATE.to_string(),
+            });
+            sess.pending_target_msgs.push(GmTargetMsg {
+                target: t.name.clone(),
+                color: GmColor::Green,
+                text: caller_line.clone(),
+            });
         }
-        r.log_note = Some(NOTE_X2_TARGET_MSG_SEAM);
         r
     } else {
-        // `PlayerActor.MasterHuman` 未建模（T-167 同源）⇒ 红「你的师父还没有上线!!!」。
-        red(MSG_MASTER_NOT_ONLINE)
+        let Some(master) = sess
+            .master_human
+            .as_deref()
+            .and_then(|name| world.play_by_name(name))
+        else {
+            return red(MSG_MASTER_NOT_ONLINE);
+        };
+        let mut r = GmResult::one(GmColor::Red, MSG_MASTER_NOW_LOCATE.to_string());
+        r.msgs.push(GmMsg {
+            color: GmColor::Green,
+            text: format!(
+                "{} {}({}:{})",
+                master.name,
+                world.map_desc(master.map_id),
+                master.x,
+                master.y
+            ),
+        });
+        sess.pending_target_msgs.push(GmTargetMsg {
+            target: master.name.clone(),
+            color: GmColor::Green,
+            text: MSG_MASTERLIST_SEARCH_LOCATE.to_string(),
+        });
+        sess.pending_target_msgs.push(GmTargetMsg {
+            target: master.name.clone(),
+            color: GmColor::Green,
+            text: caller_line,
+        });
+        r
     }
 }
 
@@ -4461,8 +4562,6 @@ const NOTE_SPACE_MOVE: &str =
     "SpaceMove 未接 ⇒ 不换图、不抽 SpaceMoveGetRandXY 移位环（oracle 本支零 SysMsg，另有 RM_CLEAROBJECTS/RM_CHANGEMAP/RM_SPACEMOVE_SHOW*）";
 const NOTE_TARGET_CAN_DEAR_RECALL: &str =
     "DearHuman.CanDearRecall 是对方会话字段，GmWorld 读不到 ⇒ 无法判定召唤/拒绝支（DearRecallTick 已按 oracle 先置）";
-const NOTE_MASTER_RECALL_TARGET: &str =
-    "MasterList[*].CanMasterRecall 是对方会话字段，GmWorld 读不到 ⇒ 无法判定召唤/拒绝支";
 const NOTE_RECALL_MOB_SPAWN: &str =
     "GetFrontPosition/RegenMonsterByName/SlaveList 未接 ⇒ 不刷宝宝、不写 Master/SlaveExpLevel（oracle 本支零文本）";
 const NOTE_MOVE_MOB_TO: &str =
@@ -5312,7 +5411,12 @@ fn map_move_human(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     no_frames(NOTE_MAP_RANDOM_MOVE)
 }
 
-/// `MasterRecallCommand`（现网 `@jkt76`）：师父把在线徒弟召到身边。
+/// `MasterRecallCommand`（现网 `@jkt76`）：师父把在线徒弟召到身边（`MasterRecallCommand.cs:16-46`）。
+///
+/// 门序：`!IsMaster` → `MasterList` 空 → `now - MasterRecallTick < 10000`（tick 只读；ctor=登录时刻）。
+/// 地图禁传块在 oracle 是注释（不实现）。循环 `MasterList`：`CanMasterRecall` 真 ⇒ 装
+/// `pending_master_recall`（宿主 `apply_pending_master_recall` 落实 `RecallHuman`）；假 ⇒
+/// 调用者红字 `"{name} 不允许传送!!!"`。命令体不移动、不写 tick。
 fn master_recall(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if !sess.is_master {
         return red("只能师父才能使用此功能!!!");
@@ -5323,8 +5427,20 @@ fn master_recall(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     if world.now_ms - sess.master_recall_tick < 10000 {
         return red("稍等一会才能再次使用此功能!!!");
     }
-    // oracle 只读 MasterRecallTick、**不写**；末端 `CanMasterRecall` 是对方会话字段 ⇒ 残余（T-168）。
-    no_frames(NOTE_MASTER_RECALL_TARGET)
+    let mut r = GmResult::empty();
+    for apprentice in sess.master_list.clone() {
+        match world.master_can_recall(&apprentice) {
+            Some(true) => sess.pending_master_recall.push(apprentice),
+            Some(false) => r.msgs.push(GmMsg {
+                color: GmColor::Red,
+                text: format!("{apprentice} 不允许传送!!!"),
+            }),
+            // 注入快照里无此会话（离线/stale MasterList 项）：oracle `RecallHuman` 的
+            // `GetPlayObject == null` 支静默（不红字、不装 pending）。
+            None => {}
+        }
+    }
+    r
 }
 
 /// `MoveMobToCommand`（现网 `@MoveMobTo`）：两个移动支整段注释 ⇒ 参数合法时 no-op。
@@ -5537,6 +5653,8 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
     sess.pending_mount_ride = None;
     sess.pending_goto_label = None;
     sess.pending_master_name = None;
+    sess.pending_target_msgs.clear();
+    sess.pending_master_recall.clear();
     sess.pending_reconnect = None;
     sess.pending_gm_die = None;
     sess.pending_gm_revive = None;
@@ -8171,6 +8289,7 @@ mod tests {
             filter_word: None,
             horse_plate_mount: None,
             guild_intent: false,
+            master_can_recall: None,
         };
         assert!(world.is_guild_master("boss"), "chief 必须是会长（rank 1）");
         let mut sess = GmSession {
@@ -9221,7 +9340,8 @@ mod tests {
         }
     }
 
-    /// `@jkt76`：师父门、徒弟列表空、10s 冷却、末端对方字段残余。
+    /// `@jkt76`（B3）：师父门、徒弟列表空、10s 冷却（`<10000` 拒、`==10000` 放行）、
+    /// `CanMasterRecall` 快照消费（允许进 `pending_master_recall`，拒绝红字）、tick 只读。
     #[test]
     fn master_recall_branches() {
         let guilds = mir2_world_bevy::GuildManager::new();
@@ -9243,10 +9363,82 @@ mod tests {
             texts(&execute(&mut sess, &cfg, &view, "@jkt76")),
             vec![(GmColor::Red, "稍等一会才能再次使用此功能!!!")]
         );
+        // 未注入 CanMasterRecall 快照 ⇒ 缺省 false ⇒ 红字拒绝，且不装 pending、不写 tick。
         sess.master_recall_tick = 0;
         let r = execute(&mut sess, &cfg, &view, "@jkt76");
-        assert!(r.msgs.is_empty() && r.log_note.is_some());
+        assert_eq!(texts(&r), vec![(GmColor::Red, "pupil 不允许传送!!!")]);
+        assert!(sess.pending_master_recall.is_empty());
         assert_eq!(sess.master_recall_tick, 0, "oracle 只读不写");
+
+        // 边界 `now - tick == 10000` 放行；允许 ⇒ 按 MasterList 顺序进 pending。
+        let mut can = std::collections::HashMap::new();
+        can.insert("pupil".to_string(), true);
+        let allowed = GmWorld::new(&guilds)
+            .with_now(20000)
+            .with_master_can_recall(&can);
+        sess.master_recall_tick = 10000;
+        let r = execute(&mut sess, &cfg, &allowed, "@jkt76");
+        assert!(r.msgs.is_empty(), "{:?}", texts(&r));
+        assert_eq!(sess.pending_master_recall, vec!["pupil".to_string()]);
+        assert_eq!(sess.master_recall_tick, 10000, "oracle 只读不写");
+
+        // 9999 仍拒（严格 `< 10000`）。
+        sess.master_recall_tick = 10001;
+        sess.pending_master_recall.clear();
+        assert_eq!(
+            texts(&execute(&mut sess, &cfg, &allowed, "@jkt76")),
+            vec![(GmColor::Red, "稍等一会才能再次使用此功能!!!")]
+        );
+        assert!(sess.pending_master_recall.is_empty());
+    }
+
+    /// B3 P3：快照里无该会话（离线/无 PlayObject 的 stale MasterList 项）⇒ 静默跳过（不红字、
+    /// 不装 pending）；有会话 false 才红字；有会话 true 进 pending。
+    #[test]
+    fn master_recall_missing_session_is_silent_like_get_play_object_null() {
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        sess.is_master = true;
+        sess.master_list = vec!["alice".to_string(), "gone".to_string(), "bob".to_string()];
+        let mut can = std::collections::HashMap::new();
+        can.insert("alice".to_string(), true);
+        can.insert("bob".to_string(), false);
+        let view = GmWorld::new(&guilds)
+            .with_now(50_000)
+            .with_master_can_recall(&can);
+        let r = execute(&mut sess, &cfg, &view, "@jkt76");
+        assert_eq!(texts(&r), vec![(GmColor::Red, "bob 不允许传送!!!")]);
+        assert_eq!(sess.pending_master_recall, vec!["alice".to_string()]);
+    }
+
+    /// B3 `@jkt76` 混合多徒弟：允许/拒绝穿插保序；大小写不敏感匹配快照；不产帧/42。
+    #[test]
+    fn master_recall_mixed_order_and_case_insensitive_lookup() {
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        sess.is_master = true;
+        sess.master_list = vec!["alice".to_string(), "Bob".to_string(), "carol".to_string()];
+        let mut can = std::collections::HashMap::new();
+        can.insert("ALICE".to_string(), true);
+        can.insert("bob".to_string(), false);
+        can.insert("carol".to_string(), true);
+        let view = GmWorld::new(&guilds)
+            .with_now(50_000)
+            .with_master_can_recall(&can);
+        let r = execute(&mut sess, &cfg, &view, "@jkt76");
+        assert_eq!(
+            texts(&r),
+            vec![(GmColor::Red, "Bob 不允许传送!!!")],
+            "拒绝支只用目标名原文；顺序保 MasterList 顺序"
+        );
+        assert!(r.frames.is_empty(), "命令体零帧");
+        assert_eq!(
+            sess.pending_master_recall,
+            vec!["alice".to_string(), "carol".to_string()]
+        );
+        assert_eq!(sess.master_recall_tick, 0);
     }
 
     /// `@bb` / `@MoveMobTo` / `@SignMapMove`：帮助、参数越界、oracle 自身 no-op。
@@ -12996,13 +13188,60 @@ mod tests {
         assert_eq!(r.msgs[0].text, MSG_MASTERLIST_NOW_LOCATE);
         // F1（review）：行只拼 MapDesc（不是 MapDesc(MapName)）⇒ "bob 测试地图(6:6)"。
         assert_eq!(r.msgs[1].text, "bob 测试地图(6:6)");
-        assert!(r.log_note.expect("对方消息接缝").contains("接缝"));
+        assert!(
+            r.log_note.is_none(),
+            "B3 目标消息走 pending，不再留接缝 note"
+        );
+        assert_eq!(
+            sess.pending_target_msgs,
+            vec![
+                GmTargetMsg {
+                    target: "bob".to_string(),
+                    color: GmColor::Green,
+                    text: MSG_MASTER_SEARCH_LOCATE.to_string(),
+                },
+                GmTargetMsg {
+                    target: "bob".to_string(),
+                    color: GmColor::Green,
+                    text: "gm 测试地图(5:5)".to_string(),
+                },
+            ],
+            "徒弟侧两条绿字按序"
+        );
         // 为徒（is_master=false）+ MasterHuman 未建模 ⇒ 红「你的师父还没有上线!!!」。
         sess.is_master = false;
         assert_eq!(
             texts(&execute(&mut sess, &cfg, &view, "@fdht7ed")),
             vec![(GmColor::Red, MSG_MASTER_NOT_ONLINE)]
         );
+        // B3：为徒 + MasterHuman 在线 ⇒ 调用者 Red 头 + 绿行；师父收两条绿字。
+        sess.master_human = Some("bob".to_string());
+        let r = execute(&mut sess, &cfg, &view, "@fdht7ed");
+        assert_eq!(
+            texts(&r),
+            vec![
+                (GmColor::Red, MSG_MASTER_NOW_LOCATE),
+                (GmColor::Green, "bob 测试地图(6:6)"),
+            ],
+            "为徒头 Red、定位行 Green"
+        );
+        assert_eq!(
+            sess.pending_target_msgs,
+            vec![
+                GmTargetMsg {
+                    target: "bob".to_string(),
+                    color: GmColor::Green,
+                    text: MSG_MASTERLIST_SEARCH_LOCATE.to_string(),
+                },
+                GmTargetMsg {
+                    target: "bob".to_string(),
+                    color: GmColor::Green,
+                    text: "gm 测试地图(5:5)".to_string(),
+                },
+            ],
+            "师父侧两条绿字按序"
+        );
+        sess.master_human = None;
         // sdasdert：未结婚 ⇒ 红。
         assert_eq!(
             texts(&execute(&mut sess, &cfg, &view, "@sdasdert")),
@@ -13041,6 +13280,52 @@ mod tests {
         assert_eq!(r.msgs[1].text, "bob 测试地图(6:6)");
         // 「他」怪癖字逐字节（YourWifeSearchLocateMsg 用「他」不是「她」）。
         assert_eq!(MSG_WIFE_SEARCH_LOCATE, "你的老婆正在找你，他现在位于:");
+    }
+
+    /// B3 `@fdht7ed` 多徒弟：按 `MasterList` 顺序逐人（行 + 目标两条）；不在线/无实体跳过；
+    /// 全绿（头绿/行绿/目标绿），不产 42/帧。
+    #[test]
+    fn b3_search_master_multi_student_order_and_offline_skip() {
+        let (fx, mut w, _gm_id, _bob_id) = q_fixture();
+        w.add_entity(mir2_world_bevy::EntitySpawn::new(0, "carol", 7, 7));
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        sess.master_name = "师父".to_string();
+        sess.is_master = true;
+        sess.master_list = vec![
+            "bob".to_string(),
+            "offline".to_string(),
+            "carol".to_string(),
+        ];
+        let view = q_view(&fx, &w, &guilds);
+        let r = execute(&mut sess, &cfg, &view, "@fdht7ed");
+        assert_eq!(
+            r.msgs
+                .iter()
+                .map(|m| (m.color, m.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (GmColor::Green, MSG_MASTERLIST_NOW_LOCATE),
+                (GmColor::Green, "bob 测试地图(6:6)"),
+                (GmColor::Green, "carol 测试地图(7:7)"),
+            ],
+            "按 MasterList 顺序；offline 无实体跳过"
+        );
+        assert!(r.frames.is_empty() && r.log_note.is_none());
+        assert_eq!(
+            sess.pending_target_msgs
+                .iter()
+                .map(|m| (m.target.as_str(), m.color, m.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("bob", GmColor::Green, MSG_MASTER_SEARCH_LOCATE),
+                ("bob", GmColor::Green, "gm 测试地图(5:5)"),
+                ("carol", GmColor::Green, MSG_MASTER_SEARCH_LOCATE),
+                ("carol", GmColor::Green, "gm 测试地图(5:5)"),
+            ],
+            "每徒弟两条按生成序"
+        );
     }
 
     /// **Reconnection + 两个 GotoLable 接缝**：`?` 蓝字 / 缺参红帮助 / 足参零帧+装 pending；
@@ -14649,6 +14934,7 @@ mod test_permission_seam {
             filter_word: None,
             horse_plate_mount: Some(1),
             guild_intent: false,
+            master_can_recall: None,
         }
     }
 

@@ -59,6 +59,87 @@ pub fn load_make_item_file(loader: &MapLoader) -> Result<Option<MakeItemRegistry
         .map_err(|e| format!("解析 MakeItem.txt 失败：{e}"))
 }
 
+/// `M2Share.LoadUnForceMasterList`（`M2Share.cs:1215-1235`）的 B3 文件半。
+///
+/// - 文件存在：`StringList.LoadFromFile`（`decode_text` = `mir2_encoding::decode_string_list` 的
+///   BOM 模型；行切分 = .NET `StreamReader.ReadLine`：`\r\n`/`\r`/`\n`）逐行读取 → 每行
+///   `Trim()` → 保序/保空行/保重复返回（oracle `LoadList[i].Trim()`）。
+/// - 文件缺失：oracle 源码会走 `LoadList.SaveToFile` → `GetEncoding` `FileMode.Open` 抛
+///   `FileNotFoundException`（被 `AppService.StartingAsync` catch，跳过 `GameApp.Initialize`
+///   余下装载）。按 Leader 2026-12-20 裁定 **(b)**：Rust 返回 [`UnForceMasterLoad::Missing`]，
+///   调用方写 WRN、表置空、**不创建文件**、其余装载照常（偏离登记 T-351）。
+/// - 读失败（非 NotFound）返回 `Err`（调用方 WRN 登记，表空，不建文件）。
+pub enum UnForceMasterLoad {
+    /// 文件不存在（裁定 (b)：WRN + 表空 + 不建文件 + 继续）。
+    Missing,
+    /// 文件存在（可能 0 字节）：逐行 Trim 后的表（顺序/空行/重复保留）。
+    Loaded(Vec<String>),
+}
+
+/// `StringList.LoadFromFile` 的 BOM 感知解码（`StringList.cs:276-360`）。
+///
+/// 直接复用 `mir2_envir::decode_text`（= `mir2_encoding::decode_string_list`，与
+/// `StringList` 的 GetEncoding+StreamReader 两段 BOM 模型逐字节一致）。
+#[must_use]
+pub fn decode_unforce_master_text(bytes: &[u8]) -> String {
+    decode_text(bytes)
+}
+
+/// .NET `StreamReader.ReadLine` 的行切分：`\r\n`、单独 `\r`、单独 `\n` 均为终止符；
+/// 文件末尾有换行时不产生额外空行，中间空行保留。
+#[must_use]
+pub fn split_read_lines(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut it = text.char_indices().peekable();
+    while let Some((idx, ch)) = it.next() {
+        if ch == '\n' {
+            out.push(&text[start..idx]);
+            start = idx + 1;
+        } else if ch == '\r' {
+            out.push(&text[start..idx]);
+            let mut next = idx + 1;
+            if matches!(it.peek(), Some((_, '\n'))) {
+                if let Some((ni, _)) = it.next() {
+                    next = ni + 1;
+                }
+            }
+            start = next;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// `M2Share.LoadUnForceMasterList`（`M2Share.cs:1215-1235`）的文件半。
+///
+/// # Errors
+/// 读文件失败（非 NotFound）。
+pub fn load_unforce_master_file(loader: &MapLoader) -> Result<UnForceMasterLoad, String> {
+    let path = envir_file_path(
+        &loader.base_path,
+        &loader.envir_dir,
+        "",
+        "UnForceMaster.txt",
+    );
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UnForceMasterLoad::Missing)
+        }
+        Err(e) => return Err(format!("读 {} 失败：{e}", path.display())),
+    };
+    let text = decode_unforce_master_text(&bytes);
+    Ok(UnForceMasterLoad::Loaded(
+        split_read_lines(&text)
+            .into_iter()
+            .map(|line| line.trim().to_string())
+            .collect(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +250,102 @@ mod tests {
         .unwrap();
         let err = load_make_item_file(&f.loader()).unwrap_err();
         assert!(err.contains("MakeItem.txt"), "错误信息应点名文件：{err}");
+    }
+    /// B3：`load_unforce_master_file` 的 oracle 语义（存在=BOM 感知逐行 Trim；缺失=Missing 且不建文件）。
+    #[test]
+    fn unforce_master_load_matches_string_list_semantics() {
+        let f = Fixture::new();
+        let p = f.base.join("Envir").join("UnForceMaster.txt");
+        // 缺失 ⇒ Missing，且不得创建文件（裁定 (b)：oracle 实际是 FileNotFoundException，也不建）。
+        assert!(matches!(
+            load_unforce_master_file(&f.loader()).unwrap(),
+            UnForceMasterLoad::Missing
+        ));
+        assert!(!p.exists(), "缺失分支不得创建 UnForceMaster.txt");
+
+        // 0 字节存在 ⇒ Loaded(空表)（StringList.LoadFromFile 空文件 0 行）。
+        std::fs::write(&p, b"").unwrap();
+        match load_unforce_master_file(&f.loader()).unwrap() {
+            UnForceMasterLoad::Loaded(v) => assert!(v.is_empty()),
+            UnForceMasterLoad::Missing => panic!("0 字节文件是存在支"),
+        }
+
+        // GBK + CRLF + 中间空行 + 首尾空白 + 重复项：逐行 Trim、保序、保空行、保重复。
+        let gbk = crate::downlink::gbk("  甲  \r\n\r\n乙\r丙\n  甲  \r\n");
+        std::fs::write(&p, &gbk).unwrap();
+        match load_unforce_master_file(&f.loader()).unwrap() {
+            UnForceMasterLoad::Loaded(v) => {
+                assert_eq!(
+                    v,
+                    vec!["甲", "", "乙", "丙", "甲"],
+                    "ReadLine 认 \\r\\n/\\r/\\n；Trim；保空行/重复"
+                );
+            }
+            UnForceMasterLoad::Missing => panic!("文件存在"),
+        }
+
+        // UTF-8 BOM（StringList 的 BOM 模型）⇒ 正确去 BOM/解码。
+        let mut utf8 = vec![0xEF, 0xBB, 0xBF];
+        utf8.extend_from_slice("师父A\n师父B\n".as_bytes());
+        std::fs::write(&p, &utf8).unwrap();
+        match load_unforce_master_file(&f.loader()).unwrap() {
+            UnForceMasterLoad::Loaded(v) => assert_eq!(v, vec!["师父A", "师父B"]),
+            UnForceMasterLoad::Missing => panic!("BOM 文件存在"),
+        }
+
+        // UTF-16 LE BOM（FF FE）与 UTF-16 BE BOM（FE FF）：StringList.GetEncoding 的两种 Unicode 支。
+        let mut le = vec![0xFF, 0xFE];
+        for u in "甲\r\n乙".encode_utf16() {
+            le.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&p, &le).unwrap();
+        match load_unforce_master_file(&f.loader()).unwrap() {
+            UnForceMasterLoad::Loaded(v) => assert_eq!(v, vec!["甲", "乙"]),
+            UnForceMasterLoad::Missing => panic!("UTF-16LE BOM 文件存在"),
+        }
+        let mut be = vec![0xFE, 0xFF];
+        for u in "丙\n丁".encode_utf16() {
+            be.extend_from_slice(&u.to_be_bytes());
+        }
+        std::fs::write(&p, &be).unwrap();
+        match load_unforce_master_file(&f.loader()).unwrap() {
+            UnForceMasterLoad::Loaded(v) => assert_eq!(v, vec!["丙", "丁"]),
+            UnForceMasterLoad::Missing => panic!("UTF-16BE BOM 文件存在"),
+        }
+
+        // `UnMaster.txt` loader 整段注释（M2Share.cs:1180-1206）：存在也不读、不建、不改内容；
+        // `load_unforce_master_file` 只认 UnForceMaster.txt，且两个 Save* 无写盘。
+        let unmaster = f.base.join("Envir").join("UnMaster.txt");
+        let unmaster_bytes = crate::downlink::gbk("不应被读入\r\n");
+        std::fs::write(&unmaster, &unmaster_bytes).unwrap();
+        std::fs::write(&p, crate::downlink::gbk("甲\r\n")).unwrap();
+        let before_force = std::fs::read(&p).unwrap();
+        match load_unforce_master_file(&f.loader()).unwrap() {
+            UnForceMasterLoad::Loaded(v) => {
+                assert_eq!(v, vec!["甲"], "UnMaster.txt 不得混入强制表")
+            }
+            UnForceMasterLoad::Missing => panic!("UnForceMaster.txt 存在"),
+        }
+        assert_eq!(
+            std::fs::read(&unmaster).unwrap(),
+            unmaster_bytes,
+            "UnMaster.txt 存在也不得被读/改/删"
+        );
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            before_force,
+            "加载只读，不改 UnForceMaster.txt 字节"
+        );
+        std::fs::remove_file(&p).unwrap();
+        assert!(matches!(
+            load_unforce_master_file(&f.loader()).unwrap(),
+            UnForceMasterLoad::Missing
+        ));
+        assert!(!p.exists(), "UnForceMaster.txt 缺失支仍不得创建文件");
+        assert_eq!(
+            std::fs::read(&unmaster).unwrap(),
+            unmaster_bytes,
+            "UnMaster.txt 依然不动"
+        );
     }
 }
