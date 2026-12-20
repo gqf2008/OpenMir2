@@ -7548,15 +7548,9 @@ fn change_master_name(sess: &mut GmSession, parameters: &str, world: &GmWorld<'_
         is_master,
     });
     if master.eq_ignore_ascii_case("无") {
-        noted(
-            green(format!("{name} 的师徒名清除成功。")),
-            NOTE_GM4_TARGET_STATE,
-        )
+        green(format!("{name} 的师徒名清除成功。"))
     } else {
-        noted(
-            green(format!("{name} 的师徒名更改成功。")),
-            NOTE_GM4_TARGET_STATE,
-        )
+        green(format!("{name} 的师徒名更改成功。"))
     }
 }
 
