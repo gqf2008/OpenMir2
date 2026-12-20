@@ -134,6 +134,11 @@ pub const DEFAULT_YOUR_MASTER_LIST_UN_MASTER_OK_MSG: &str = "你的徒弟{0}已�
 pub const DEFAULT_YOU_ARE_UN_MASTER_OK_MSG: &str = "你已经出师了!!!";
 /// `MessageSettings.UnMasterLoginMsg`（`MessageSettings.cs:191`）。
 pub const DEFAULT_UN_MASTER_LOGIN_MSG: &str = "你的一个徒弟已经圆满出师了!!!";
+/// `MessageSettings.fUnMasterLoginMsg`（`MessageSettings.cs:173`；`StringConf.cs:183` 键 `FUnMasterLoginMsg`）。
+/// 注意 oracle 原字是「背判」（照抄）。
+pub const DEFAULT_F_UN_MASTER_LOGIN_MSG: &str = "你的徒弟{0}已经背判师门了!!!";
+/// `MessageSettings.fUnMasterListLoginMsg`（`MessageSettings.cs:174`；`StringConf.cs:184` 键 `UnMasterListLoginMsg`）。
+pub const DEFAULT_F_UN_MASTER_LIST_LOGIN_MSG: &str = "你的师父{0}已经将你逐出师门了!!!";
 
 /// oracle `MessageSettings.CanotSendmsg`（`MessageSettings.cs:223`）——私聊目标已在线但未就绪
 /// （`PlayObject.Chat.cs:23`；`StringConf.cs:231` 读键 `CanotSendmsg`）。
@@ -439,6 +444,8 @@ pub struct StringConf {
     your_master_list_un_master_ok_msg: Option<String>,
     you_are_un_master_ok_msg: Option<String>,
     un_master_login_msg: Option<String>,
+    f_un_master_login_msg: Option<String>,
+    f_un_master_list_login_msg: Option<String>,
     /// 头顶名字五模板的占位符语义（部署开关 `MIR2_NAME_TEMPLATE_FORMAT`，白名单 D-*）。
     /// **不是 `String.conf` 的键**：进程启动时读一次环境变量写入（见
     /// [`NameTemplateFormat`]）；`parse`/`defaults` 恒为现状 `DotNet` ⇒ 默认行为逐字节不变。
@@ -993,6 +1000,22 @@ impl StringConf {
             .unwrap_or(DEFAULT_UN_MASTER_LOGIN_MSG)
     }
 
+    /// `MessageSettings.fUnMasterLoginMsg`（强行脱离：`IsMaster` 支；参数 `{0}=MasterName`）。
+    #[must_use]
+    pub fn f_un_master_login_msg(&self) -> &str {
+        self.f_un_master_login_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_F_UN_MASTER_LOGIN_MSG)
+    }
+
+    /// `MessageSettings.fUnMasterListLoginMsg`（强行脱离：`!IsMaster` 支；参数 `{0}=MasterName`）。
+    #[must_use]
+    pub fn f_un_master_list_login_msg(&self) -> &str {
+        self.f_un_master_list_login_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_F_UN_MASTER_LIST_LOGIN_MSG)
+    }
+
     /// `[String] RevivalRecoverMsg`（P32 复活提示；缺键回落 `MessageSettings.cs:226`）。
     #[must_use]
     pub fn revival_recover(&self) -> &str {
@@ -1382,6 +1405,8 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             }
             (Section::String, "YOUAREUNMASTEROKMSG") => &mut conf.you_are_un_master_ok_msg,
             (Section::String, "UNMASTERLOGINMSG") => &mut conf.un_master_login_msg,
+            (Section::String, "FUNMASTERLOGINMSG") => &mut conf.f_un_master_login_msg,
+            (Section::String, "UNMASTERLISTLOGINMSG") => &mut conf.f_un_master_list_login_msg,
             (Section::Guild, "GUILDNOTICE") => &mut conf.guild_notice,
             (Section::Guild, "GUILDWAR") => &mut conf.guild_war,
             (Section::Guild, "GUILDALL") => &mut conf.guild_all,
@@ -1438,6 +1463,15 @@ mod tests {
         assert_eq!(c.your_master_list_un_master_ok_msg(), "Y:%d");
         assert_eq!(c.you_are_un_master_ok_msg(), "YOU");
         assert_eq!(c.un_master_login_msg(), "U");
+        // B3：强行脱离两模板默认 + 覆盖（键 FUnMasterLoginMsg / UnMasterListLoginMsg）。
+        assert_eq!(c.f_un_master_login_msg(), DEFAULT_F_UN_MASTER_LOGIN_MSG);
+        assert_eq!(
+            c.f_un_master_list_login_msg(),
+            DEFAULT_F_UN_MASTER_LIST_LOGIN_MSG
+        );
+        let c2 = parse(b"[String]\nFUnMasterLoginMsg=F:%d\nUnMasterListLoginMsg=U:%d\n");
+        assert_eq!(c2.f_un_master_login_msg(), "F:%d");
+        assert_eq!(c2.f_un_master_list_login_msg(), "U:%d");
     }
 
     /// 段名/键名 `OrdinalIgnoreCase`（`ConfigFile.cs:14`）；`;;` 行内注释照 oracle 截断。

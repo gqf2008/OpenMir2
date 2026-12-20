@@ -5261,6 +5261,31 @@ async fn run_inner(args: &[String]) -> Result<()> {
             None
         }
     };
+    // **B3（openmir2-masterlist-full-unmaster-b3-20261220）**：`M2Share.LoadUnForceMasterList`
+    // 文件半（`M2Share.cs:1215-1235`）。存在：decode_text=BOM 感知 StringList 模型 + ReadLine
+    // 切行 + 逐行 Trim；缺失：按 Leader 2026-12-20 裁定 (b) WRN + 空表 + **不建文件** + 继续装载
+    // （oracle 缺失支 `StringList.SaveToFile` 抛 FileNotFoundException 被 AppService catch 跳过
+    // 余下 Initialize 装载；偏离登记 T-351）。`UnMaster.txt` loader 整段注释 ⇒ 不读不建、表恒空。
+    let unforce_master_list = match game_svr::contentload::load_unforce_master_file(&envir_loader) {
+        Ok(game_svr::contentload::UnForceMasterLoad::Loaded(list)) => {
+            glog!("INF", "强制脱离师徒表加载成功...[{}]", list.len());
+            list
+        }
+        Ok(game_svr::contentload::UnForceMasterLoad::Missing) => {
+            glog!(
+                    "WRN",
+                    "无 Envir/UnForceMaster.txt ⇒ 强制脱离表空（不建文件；oracle 缺失支抛 FileNotFoundException 跳过余初始化，裁定(b) 偏离登记 T-351）"
+                );
+            Vec::new()
+        }
+        Err(e) => {
+            glog!(
+                "WRN",
+                "加载 Envir/UnForceMaster.txt 失败（{e}）⇒ 强制脱离表空（不建文件）"
+            );
+            Vec::new()
+        }
+    };
     let line_notice = notice::load_line_notice(&base, &cfg.notice_dir);
     if line_notice.is_empty() {
         glog!(
@@ -5521,6 +5546,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
     let sim_win_lottery = win_lottery.clone();
     // **P2-3b**：每片一份 sim 输入模板。N=1 时字段与原来的单份逐项相同（后面只 clone 一次）。
     let sim_enter_cfg = EnterConfig {
+        unforce_master_list,
         repair_item_dec_dura: cfg.repair_item_dec_dura,
         mining: cfg.mining.clone(),
         win_lottery: cfg.win_lottery,
@@ -5867,6 +5893,12 @@ async fn run_inner(args: &[String]) -> Result<()> {
                         );
                         // 卡 `small-parity-1`（G1 §2 #12）：区 k 的 World 与区 0 同源注入战斗时序两键。
                         apply_combat_timing_config(&mut state.host.world, &sim_enter_cfg);
+                        // **B3**：`M2Share.UnForceMasterList` 是进程级表（`GameApp.cs:172` 启动装载），
+                        // 区 k 的 `CheckMaster` 读同一份 ⇒ 与区 0 同源 seed。
+                        state
+                            .host
+                            .world
+                            .master_seed_unforce_list(&sim_enter_cfg.unforce_master_list);
                         *slot = Some(Arc::new(std::sync::Mutex::new(state)));
                     }
                 }
@@ -7525,6 +7557,15 @@ fn handle_say_event(env: SayEnv<'_>, chr_name: &str, socket: i32, tail: Option<&
         env.enter_cfg,
         chr_name,
     );
+    // B3：`@jkt76` 的 `RecallHuman` 宿主落地（命令体只装允许的徒弟名；同事件、在 GM 回字之前）。
+    let _ = apply_pending_master_recall(
+        env.ground_sessions,
+        env.world,
+        env.displays,
+        env.online,
+        env.gates,
+        chr_name,
+    );
     // **族 M（卡 `openmir2-gm-family-m-spawn-make`）**：刷怪/造物落地
     // （同事件内；`@怪`/`@ReCallMobEx`/`@MobPlace` 的 `RegenMonsterByName`
     // 与世界同一条 RNG 流、`@GiveMine` 的 `Random(18)+3`、`@s` 的
@@ -7915,6 +7956,11 @@ fn handle_gm_command(
     speaker: &OnlineEntry,
     line: &str,
 ) -> (GmSysMsgs, GmDirectFrames) {
+    // **B3**：`@jkt76` 逐徒弟 `CanMasterRecall` 的对方会话快照（`PlayObject` 对方字段等价物）。
+    let master_can_recall: std::collections::HashMap<String, bool> = sessions
+        .iter()
+        .map(|(name, sg)| (name.clone(), sg.gm.can_master_recall))
+        .collect();
     let Some(sg) = sessions.get_mut(&speaker.chr_name) else {
         glog!(
             "WRN",
@@ -7923,6 +7969,21 @@ fn handle_gm_command(
         );
         return (Vec::new(), Vec::new());
     };
+    // **B3**：`@jkt76`/`@fdht7ed` 读 `PlayObject.MasterList/MasterHuman` 的在线镜像：由世界表同步
+    // 到本次命令的 `GmSession`（`master_list` 保持表内顺序；离线/无实体 id 跳过）。世界表缺失
+    // （单测只设会话字段）时保留测试注入值。
+    if let Some(st) = host.world.master_state(speaker.actor_id) {
+        sg.gm.master_list = st
+            .master_list
+            .iter()
+            .filter_map(|id| host.world.entities.get(*id).map(|e| e.name.clone()))
+            .collect();
+        sg.gm.master_human = st
+            .master_human
+            .and_then(|id| host.world.entities.get(id).map(|e| e.name.clone()));
+        sg.gm.master_name = st.master_name;
+        sg.gm.is_master = st.is_master;
+    }
     // **族 X2（review F3）**：`@vv杀死` 无参支的 `GetPoseCreate()` —— 宿主用既有
     // `pose_create(world, displays, speaker)` 解析前方格首个 !Ghost && !Death 对象，
     // 把名字注入 `GmWorld.pose_target`（命令体用它决定 Die 还是红字）。
@@ -7961,8 +8022,23 @@ fn handle_gm_command(
         m_host: true,
         horse_plate_mount,
         guild_intent: mir2_shared::guild_intent::current().is_intent(),
+        master_can_recall: Some(&master_can_recall),
     };
     let result = gmcmd::execute(&mut sg.gm, &host.gm_cfg, &world_view, line);
+    // **B3**：`@fdht7ed` 的目标侧 `SysMsg`（在线徒弟/师父的绿字两条）当场按目标 gate/socket 发；
+    // 调用者自己的消息仍走返回的 `deferred`（由调用方在 pending 之后发）。目标离线/无实体跳过。
+    let target_msgs = std::mem::take(&mut sg.gm.pending_target_msgs);
+    for tm in target_msgs {
+        let Some(t) = host.online.find_by_chr(&tm.target) else {
+            continue;
+        };
+        let (f, b) = match tm.color {
+            gmcmd::GmColor::Red => (host.colors.red_f, host.colors.red_b),
+            gmcmd::GmColor::Green => (host.colors.green_f, host.colors.green_b),
+            gmcmd::GmColor::Blue => (host.colors.blue_f, host.colors.blue_b),
+        };
+        send_login_other_sys_msg(host.online, host.gates, t.actor_id, (f, b), &tm.text);
+    }
     if let Some(note) = result.log_note {
         glog!(
             "DBG",
@@ -15723,6 +15799,35 @@ fn login_check_master(
     // oracle `PlayObject` 构造期 `MasterList = new List`、`MasterHuman = null`（登录新对象）。
     world.master_upsert_login(actor_id, is_master, &master_name);
     let mut msgs = 0usize;
+    // ---- 强行脱离（B3：`PlayObject.Base.cs:2954-2975`）----
+    // `UnForceMasterList` 命中 `ChrName`（OrdinalIgnoreCase）⇒ 删**首个** + `SaveUnForceMasterList`
+    // （no-op）；按 `IsMaster` 选 `fUnMasterLoginMsg`/`fUnMasterListLoginMsg`（参数 `MasterName`）红字；
+    // `MasterName=""` + `RefShowName()`。**不清 `MasterList`/`MasterHuman`/师父名单**（oracle 怪癖）。
+    if world.unforce_master_list_remove_matching(chr_name) {
+        let tpl = if is_master {
+            strings.f_un_master_login_msg()
+        } else {
+            strings.f_un_master_list_login_msg()
+        };
+        let msg = crate::strings::format_dotnet(tpl, &[master_name.as_str()]);
+        send_login_self_sys_msg(tx, socket, actor_id, colors.red, &msg);
+        msgs += 1;
+        if let Some(sg) = sessions.get_mut(chr_name) {
+            sg.gm.master_name.clear();
+        }
+        world.master_clear_name(actor_id);
+        master_name.clear();
+        let _ = refresh_show_name_target(
+            chr_name,
+            world,
+            displays,
+            online,
+            gates,
+            sessions,
+            cfg,
+            "CheckMaster UnForceMaster RefShowName",
+        );
+    }
     let online_chr = |id: i32| -> String {
         online
             .find_linear_actor(id)
@@ -16875,6 +16980,7 @@ impl ScriptGmEnv<'_> {
                 // 脚本 GMEXECUTE 的 `@OnHorse` 与 oracle 一样落红字支（登记，主路径是 CM_SAY）。
                 horse_plate_mount: None,
                 guild_intent: mir2_shared::guild_intent::current().is_intent(),
+                master_can_recall: None,
             },
             pwd_busy: self.pwd_busy(chr_name),
         }
@@ -37898,6 +38004,110 @@ fn apply_pending_master_name_write(
     true
 }
 
+/// **B3**：`@jkt76` 的 `RecallHuman` 宿主落地（`PlayObject.Base.cs:3321-3347`）。
+///
+/// 命令体只装 `GmSession.pending_master_recall`（按 `MasterList` 顺序的允许徒弟名）；
+/// 这里同事件内逐个执行：
+/// - `GetFrontPosition`（调用者 `Dir`；`BaseObject.GetFrontPosition` 源码恒返回 true，越界 clamp）；
+/// - `GetRecallXy(front, range=3)`（`BaseObject.cs:1996-2038`：先判 front 空地；否则
+///   `i=0,1,2`、`j=-i..=i`（y 偏移）外、`k=-i..=i`（x 偏移）内，首个
+///   `moving_object_at(map, x, y, true)==None`；全占 ⇒ 静默不动）。**每个允许徒弟单独重扫**
+///   （oracle `RecallHuman` 在 `MasterRecallCommand` 循环体内逐个调用）：前一个徒弟已落格，
+///   其占格必须影响下一个徒弟的扫描；
+/// - 找到落点：目标旧位置 ±12（含自己）先收 `SM_SPACEMOVE_HIDE(800)`（oracle `RM_SPACEMOVE_FIRE`
+///   在 `SpaceMove` 前）；再 `World::base_object_move_player`（= `SpaceMove(callerMap, x, y, 0)`：
+///   `SpaceMoveGetRandXY` 移位环 + `switch_map_space(show2=false)` 记 `MapChange` ⇒ 后续
+///   `drain_map_change` 发 633/634/801）。
+///
+/// 目标离线/无实体静默（oracle `GetPlayObject` null）；返回实际落地数。
+#[allow(clippy::too_many_arguments)]
+fn apply_pending_master_recall(
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    world: &mut mir2_world_bevy::World,
+    displays: &downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    chr_name: &str,
+) -> usize {
+    let Some(targets) = sessions
+        .get_mut(chr_name)
+        .map(|sg| std::mem::take(&mut sg.gm.pending_master_recall))
+    else {
+        return 0;
+    };
+    if targets.is_empty() {
+        return 0;
+    }
+    let Some(caller_id) = sessions.get(chr_name).map(|sg| sg.actor_id) else {
+        return 0;
+    };
+    let Some(caller) = world.entities.get(caller_id) else {
+        return 0;
+    };
+    let (caller_map, cx, cy) = (caller.map_id, caller.x, caller.y);
+    if caller_map >= world.maps.len() {
+        return 0;
+    }
+    let dir = actor_dir(world, displays, caller_id);
+    let mut moved = 0usize;
+    for target in targets {
+        // oracle `RecallHuman` 逐个徒弟调用：先 `GetPlayObject`（离线/幽灵 ⇒ 静默，不扫描不移动），
+        // 再 `GetFrontPosition` + `GetRecallXy`（**每个徒弟重扫**：前一个徒弟已落格，下一格的占用
+        // 必须可见，否则多个徒弟会落同一格；oracle `RecallHuman` 内两次调用都在循环体内）。
+        let Some(tid) = get_play_object_id(online, world, &target) else {
+            continue;
+        };
+        let tname = world
+            .entities
+            .get(tid)
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| target.clone());
+        let Some(grid) = world.maps.get(caller_map) else {
+            return moved;
+        };
+        let (fx, fy) = mir2_world_bevy::magic::front_position(cx, cy, dir, grid.width, grid.height);
+        let free = |x: i32, y: i32| world.moving_object_at(caller_map, x, y, true).is_none();
+        let mut dest = None;
+        if free(fx, fy) {
+            dest = Some((fx, fy));
+        } else {
+            'scan: for i in 0..3 {
+                for j in -i..=i {
+                    for k in -i..=i {
+                        let (dx, dy) = (fx + k, fy + j);
+                        if free(dx, dy) {
+                            dest = Some((dx, dy));
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+        }
+        let Some((dx, dy)) = dest else {
+            continue;
+        };
+        // oracle `playObject.SendRefMsg(RM_SPACEMOVE_FIRE, ...)` 在 `SpaceMove` 之前：目标旧位置
+        // ±12（含自己）收 `SM_SPACEMOVE_HIDE(800)`。
+        let hide =
+            game_svr::smframe::sm_spacemove_hide(mir2_protocol::messages::SM_SPACEMOVE_HIDE, tid);
+        broadcast_ref_msg_with_self(world, online, gates, tid, &[hide]);
+        // `playObject.SpaceMove(MapName, n18, n1C, 0)`（调用者当前地图；nInt=0 ⇒ SHOW(801)）。
+        let outcome = world.base_object_move_player(
+            &tname,
+            tid,
+            Some(mir2_world_bevy::HomeMoveTarget::Fixed {
+                map_id: caller_map,
+                x: dx,
+                y: dy,
+            }),
+        );
+        if outcome.moved {
+            moved += 1;
+        }
+    }
+    moved
+}
+
 /// **族 X2 批 B（重 R 6 条）的目标侧副作用收口**（卡 `openmir2-gm-family-x2-target-control`）：
 /// 命令体只装 `pending_*`（纯函数），本函数在**同一事件内**落地：
 ///
@@ -39908,6 +40118,7 @@ fn execute_admin_gm_command(
             m_host: true,
             horse_plate_mount,
             guild_intent: mir2_shared::guild_intent::current().is_intent(),
+            master_can_recall: None,
         };
         let sg = ground_sessions.get_mut(chr).expect("上面已确认会话存在");
         let old = sg.gm.permission;
@@ -40544,6 +40755,9 @@ struct EnterConfig {
     /// `make_drug_zone_local` 的 `CM_USERMAKEDRUGITEM` → `shop::make_drug_item` / `check_need_item`
     /// （`Merchant.cs:1432-1551`）。
     make_items: Option<mir2_envir::makeitem::MakeItemRegistry>,
+    /// **B3**：`M2Share.UnForceMasterList` 的启动 seed（`load_unforce_master_file`；缺失按裁定 (b)
+    /// 空表 + 不建文件）。`sim_loop` 建世界后 `World::master_seed_unforce_list` 灌入 `SimState`。
+    unforce_master_list: Vec<String>,
     /// **AdminList 消费点（卡 `openmir2-envir-adminlist-consumer`）**：`Envir/AdminList.txt`
     /// 解析出的管理员行（主线程装载，`game_svr::adminlist::load_admin_list_file`）；
     /// 对应 oracle `SystemShare.WorldEngine.AdminList`（`WorldServer.cs:38`，装载点
@@ -40596,6 +40810,7 @@ impl EnterConfig {
     fn for_test(string_conf: crate::strings::StringConf) -> Self {
         Self {
             game_conf: None,
+            unforce_master_list: Vec::new(),
             start_permission: 0,
             master_ok_level: 500,
             master_ok_credit_point: 0,
@@ -43649,6 +43864,9 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
             // `WorldServer.cs:1263`：`playObject.MasterName = humData.MasterName`
             // （`from_character` 未收该字段；卡 `openmir2-marry-pose` 补装载面）。
             gm.master_name = d.master_name.as_deref().unwrap_or("").to_string();
+            // **B3**：`PlayObject` ctor `MasterRecallTick = HUtil32.GetTickCount()`（`PlayObject.cs:985`；
+            // 全仓唯一写点，命令体只读）⇒ 登录/构造时置 now，首 10s 门才与 oracle 等价。
+            gm.master_recall_tick = i.now;
             gm
         },
         state: game_svr::ground::GroundState {
@@ -45374,6 +45592,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     guild_intent:
                                                         mir2_shared::guild_intent::current()
                                                             .is_intent(),
+                                                    master_can_recall: None,
                                                 };
                                                 if let Some(sg) =
                                                     ground_sessions.get_mut(&head.chr_name)
@@ -46138,6 +46357,9 @@ fn sim_loop(
     // 卡 `small-parity-1`（G1 §2 #12）：`AttackPosionTime` / `PosionDecHealthTime` 两个
     // 部署键灌入世界（此前宿主从不写 `combat_config` / `poison_dec_health_time`）。
     apply_combat_timing_config(&mut world, &enter_cfg);
+    // **B3**：`UnForceMasterList` 启动 seed（oracle `GameApp.cs:172 LoadUnForceMasterList` 在
+    // 世界/会话创建前；此处世界刚建、任何登录前 ⇒ 同拍）。
+    world.master_seed_unforce_list(&enter_cfg.unforce_master_list);
     debug_assert!(
         std::sync::Arc::ptr_eq(&world.item_number_shared(), &item_number),
         "M1c-2a：区 0 的 World 必须与宿主共用同一个 MakeIndex 计数器"
@@ -136791,6 +137013,19 @@ GMEXECUTE f
         })
     }
 
+    /// **B3**：生产登录构造器 `session_ground_from_login` 必须把 `MasterRecallTick` 置为登录
+    /// 时刻 `i.now`（oracle `PlayObject.cs:985` ctor 唯一写点），`CanMasterRecall` 缺省 false。
+    /// 变异红：删 `gm.master_recall_tick = i.now;`（留 0）⇒ 本用例红。
+    #[test]
+    fn b3_login_ctor_seeds_master_recall_tick_and_can_master_recall_default() {
+        let sg = production_session_ground("acct", 1);
+        assert_eq!(sg.gm.master_recall_tick, 1_000, "ctor 取登录 now");
+        assert!(
+            !sg.gm.can_master_recall,
+            "ctor 缺省 false（@fdgh56j 才翻转）"
+        );
+    }
+
     /// T-277 用例共用的生产构造入口：按**同一份** `CharacterData` 重建会话，
     /// 不手工改 `on_horse/horse_type`，确保登录/重连派生走的是真路径。
     fn mount_test_session_ground(
@@ -181550,3 +181785,6 @@ mod t346_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod b3_master_tests;

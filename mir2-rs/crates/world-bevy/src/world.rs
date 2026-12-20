@@ -1725,8 +1725,11 @@ pub struct SimState {
     /// 在线师徒表（actor_id → `IsMaster/MasterName/MasterList/MasterHuman`；B2）。
     pub actor_masters: Vec<ActorMasterState>,
     /// `M2Share.UnMasterList` 的进程内等价物（出师记录；oracle loader/save 无写盘 ⇒ 内存态即现网语义；
-    /// 文件表全量归 B3）。存师父名（oracle `UnMasterList.Add(MasterName)` 怪癖）。
+    /// `UnMaster.txt` loader 整段注释 ⇒ 启动恒空）。存师父名（oracle `UnMasterList.Add(MasterName)` 怪癖）。
     pub unmaster_list: Vec<String>,
+    /// `M2Share.UnForceMasterList`（B3）：启动从 `Envir/UnForceMaster.txt` 逐行 Trim 读入；两 `Save*`
+    /// 无写盘；全仓无 active Add 写点（脚本 FORCE 两行注释）⇒ 仅文件可非空。
+    pub unforce_master_list: Vec<String>,
     /// **卡 `guard-target`**：`GuildInfo.GuildAllList` 的等价物（行会 → 盟友行会表）。
     ///
     /// oracle 的两处 `GuildAllList.Add` 均被注释（`GuildInfo.cs` 的 `AllyGuild` 与加载分支）
@@ -2224,6 +2227,7 @@ impl SimState {
             actor_guilds: Vec::new(),
             actor_masters: Vec::new(),
             unmaster_list: Vec::new(),
+            unforce_master_list: Vec::new(),
             guild_allies: Vec::new(),
             guild_wars: Vec::new(),
             guard_castle_crime: Vec::new(),
@@ -8621,6 +8625,43 @@ impl World {
             .position(|n| n.eq_ignore_ascii_case(name))
         {
             self.sim.unmaster_list.remove(pos);
+            return true;
+        }
+        false
+    }
+
+    /// B3：启动 seed `UnForceMasterList`（`M2Share.LoadUnForceMasterList` 存在支的逐行 Trim 结果）。
+    /// 缺失/空文件 ⇒ 空表；clear 后再写入（照 oracle `UnForceMasterList.Clear()` 后逐行 Add）。
+    pub fn master_seed_unforce_list(&mut self, names: &[String]) {
+        self.sim.unforce_master_list.clear();
+        self.sim.unforce_master_list.extend(names.iter().cloned());
+    }
+
+    /// B3：`M2Share.UnForceMasterList` 只读快照（测试/诊断）。
+    #[must_use]
+    pub fn unforce_master_list(&self) -> &[String] {
+        &self.sim.unforce_master_list
+    }
+
+    /// B3：`UnForceMasterList` 是否含 `name`（OrdinalIgnoreCase）。
+    #[must_use]
+    pub fn unforce_master_list_contains(&self, name: &str) -> bool {
+        self.sim
+            .unforce_master_list
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// B3：`CheckMaster` 强行脱离支（`PlayObject.Base.cs:2954-2960`）：OrdinalIgnoreCase 命中
+    /// `ChrName` ⇒ 删**第一个**并返回 true（`SaveUnForceMasterList` 是 no-op，只改内存）。
+    pub fn unforce_master_list_remove_matching(&mut self, name: &str) -> bool {
+        if let Some(pos) = self
+            .sim
+            .unforce_master_list
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name))
+        {
+            self.sim.unforce_master_list.remove(pos);
             return true;
         }
         false
