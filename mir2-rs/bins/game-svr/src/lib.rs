@@ -5536,6 +5536,9 @@ async fn run_inner(args: &[String]) -> Result<()> {
         server_index: cfg.server_index,
         lock_human_login: cfg.lock_human_login,
         start_permission: cfg.start_permission,
+        master_ok_level: cfg.master_ok_level,
+        master_ok_credit_point: cfg.master_ok_credit_point,
+        master_ok_bonus_point: cfg.master_ok_bonus_point,
         oracle_defects: oracle_defects_mode,
         spirit_mutiny_time: cfg.spirit_mutiny_time,
         guild_castle_cfg,
@@ -15523,6 +15526,26 @@ fn send_login_other_sys_msg(
     });
 }
 
+/// 向别的在线玩家发一条已编码帧（B2：CheckMaster 811 / 后续 GM 写侧帧）。
+fn send_frame_to_other(
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    target_id: i32,
+    body: Vec<u8>,
+    label: &str,
+) {
+    let Some(t) = online.find_linear_actor(target_id) else {
+        return;
+    };
+    let Some(tx) = route_to_gate(gates, t.gate_idx, t.socket, label) else {
+        return;
+    };
+    let _ = tx.send(SimToGate::SendFrame {
+        socket: t.socket,
+        body,
+    });
+}
+
 /// `Envirnoment.MapDesc`（`MapInfo` 的图标题；本仓 = `MapRegistry::map_desc_of`）。
 fn map_desc_for(
     world: &mir2_world_bevy::World,
@@ -15624,27 +15647,23 @@ fn login_check_marry(
     }
 }
 
-/// `PlayObject.CheckMaster()`（`PlayObject.cs:1446` + `PlayObject.Base.cs:2950-3111`）的
-/// **通知段**（卡 `openmir2-marry-pose`，#7「登录师徒提示」；P11 生产不可达 ⇒ 只做「已有记录
-/// 可达」部分，不新增入口）。
+/// `PlayObject.CheckMaster()`（`PlayObject.cs:1447` + `PlayObject.Base.cs:2950-3111`）的
+/// **B2 子集**（卡 `openmir2-masterlist-lifecycle-b2-20261220`）。
 ///
-/// 已实现（依赖记录的 `MasterName/IsMaster`，二者登录装入）：
-/// - 师父在线 ⇒ 自方蓝字 + 对方蓝字（`IsMaster` 用 `MasterOnline*`、否则 `MasterListOnline*`）；
-/// - 师父不在线 ⇒ 自方红字（`MasterNotOnlineMsg` / `MasterListNotOnlineMsg`）。
-///
-/// **未建模（登记 T-349）**：`UnForceMasterList/UnMasterList` 两个文件表（`UnForceMaster.txt`/`UnMaster.txt`，
-/// 部署 0 字节、`SaveUnMasterList`/`SaveUnForceMasterList` 无写点）、出师支（`PlayObject.Base.cs:2976-3051`，
-/// 需 `MasterOKLevel/CreditPoint/BonusPoint` 三键与 `credit/bonus` 奖励落点）；
-/// `MasterHuman/MasterList` 对象引用链另归 T-168。
-/// 11 参是师徒提示的多源上下文（会话/世界/在线表/脚本配置），按调用点平铺（同仓约定）。
+/// 已实现：出师支（部署 `MasterOKLevel=30/10/0`：在线师父双红字/清名/删 `MasterList` 首个/
+/// credit+bonus+`RM_ADJUST_BONUS` 811；离线/死亡 `UnMasterList.Add(MasterName)` oracle 怪癖 +
+/// 徒弟清名）；`UnMasterList` 命中 `IsMaster` 出师记录（`UnMasterLoginMsg`+奖励+811）；绑表
+/// 双向（`MasterList`/`MasterHuman`；6 类蓝/红提示与既有模板参数次序逐字一致）。
+/// B3 留：`UnForceMasterList`/`UnMaster.txt` 文件表全量；脚本 4 动作另卡 B3b。
 #[allow(clippy::too_many_arguments)]
 fn login_check_master(
     chr_name: &str,
     actor_id: i32,
     socket: i32,
     tx: Option<&mpsc::UnboundedSender<SimToGate>>,
-    sg: &mut SessionGround,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
     world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
     online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
     cfg: &EnterConfig,
@@ -15652,19 +15671,209 @@ fn login_check_master(
     colors: &game_svr::npc::SysMsgCfg,
 ) -> usize {
     let strings = &cfg.string_conf;
-    let master = sg.gm.master_name.clone();
-    if master.is_empty() {
+    let Some((mut master_name, is_master, level)) = sessions.get(chr_name).map(|sg| {
+        (
+            sg.gm.master_name.clone(),
+            sg.gm.is_master,
+            i32::from(sg.equip.abil.level),
+        )
+    }) else {
         return 0;
+    };
+    // oracle `PlayObject` 构造期 `MasterList = new List`、`MasterHuman = null`（登录新对象）。
+    world.master_upsert_login(actor_id, is_master, &master_name);
+    let mut msgs = 0usize;
+    let online_chr = |id: i32| -> String {
+        online
+            .find_linear_actor(id)
+            .map(|e| e.chr_name.clone())
+            .unwrap_or_default()
+    };
+
+    // ---- 出师支（`PlayObject.Base.cs:2976-3052`）----
+    if !master_name.is_empty() && !is_master && level >= cfg.master_ok_level {
+        let master_id = get_play_object_id(online, world, &master_name).filter(|mid| {
+            world
+                .entities
+                .get(*mid)
+                .is_some_and(|e| !e.death && !e.ghost)
+        });
+        if let Some(mid) = master_id {
+            let mchr = online_chr(mid);
+            let tpl = strings.your_master_list_un_master_ok_msg();
+            let mmsg = crate::strings::format_dotnet(tpl, &[chr_name]);
+            send_login_other_sys_msg(online, gates, mid, colors.red, &mmsg);
+            msgs += 1;
+            send_login_self_sys_msg(
+                tx,
+                socket,
+                actor_id,
+                colors.red,
+                strings.you_are_un_master_ok_msg(),
+            );
+            msgs += 1;
+            let master_field = sessions
+                .get(&mchr)
+                .map_or_else(String::new, |ms| ms.gm.master_name.clone());
+            if master_field == chr_name {
+                if let Some(ms) = sessions.get_mut(&mchr) {
+                    ms.gm.master_name.clear();
+                }
+                world.master_clear_name(mid);
+                let _ = refresh_show_name_target(
+                    &mchr,
+                    world,
+                    displays,
+                    online,
+                    gates,
+                    sessions,
+                    cfg,
+                    "CheckMaster RefShowName",
+                );
+            }
+            world.master_remove_student(mid, actor_id);
+            if let Some(sg) = sessions.get_mut(chr_name) {
+                sg.gm.master_name.clear();
+            }
+            world.master_clear_name(actor_id);
+            master_name.clear();
+            let _ = refresh_show_name_target(
+                chr_name,
+                world,
+                displays,
+                online,
+                gates,
+                sessions,
+                cfg,
+                "CheckMaster RefShowName",
+            );
+            // credit/bonus（byte 边界 + `(byte)cfg` 增量照 oracle）。
+            if let Some(ms) = sessions.get_mut(&mchr) {
+                let cur = i32::from(ms.equip.credit_point);
+                if cur + cfg.master_ok_credit_point <= 255 {
+                    let add = i32::from(cfg.master_ok_credit_point as u8);
+                    ms.equip.credit_point = u16::from(((cur + add) as u8) as u8);
+                }
+                ms.bonus_point = ms.bonus_point.wrapping_add(cfg.master_ok_bonus_point);
+            }
+            if let (Some(ms), Some(conf)) = (sessions.get(&mchr), cfg.game_conf.as_ref()) {
+                if let Some((a, b, c)) =
+                    enter::adjust_bonus_parts(conf, ms.equip.job, Some(&ms.equip.bonus_abil))
+                {
+                    let body = smframe::sm_adjust_bonus(ms.bonus_point, &a, &b, &c);
+                    send_frame_to_other(online, gates, mid, body, "CheckMaster 811");
+                }
+            }
+        } else {
+            // 师父不在线/Death/Ghost：UnMasterList 判 ChrName，追加 MasterName（oracle 怪癖）。
+            if !world.unmaster_list_contains(chr_name) {
+                world.unmaster_list_push(&master_name);
+            }
+            send_login_self_sys_msg(
+                tx,
+                socket,
+                actor_id,
+                colors.red,
+                strings.you_are_un_master_ok_msg(),
+            );
+            msgs += 1;
+            if let Some(sg) = sessions.get_mut(chr_name) {
+                sg.gm.master_name.clear();
+            }
+            world.master_clear_name(actor_id);
+            master_name.clear();
+            let _ = refresh_show_name_target(
+                chr_name,
+                world,
+                displays,
+                online,
+                gates,
+                sessions,
+                cfg,
+                "CheckMaster RefShowName",
+            );
+        }
     }
-    let Some(mid) = get_play_object_id(online, world, &master) else {
-        let tpl = if sg.gm.is_master {
+
+    // ---- 出师记录（`PlayObject.Base.cs:3038-3061`）----
+    let unmaster_hit = world.unmaster_list_remove_matching(chr_name);
+    if unmaster_hit && is_master {
+        send_login_self_sys_msg(
+            tx,
+            socket,
+            actor_id,
+            colors.red,
+            strings.un_master_login_msg(),
+        );
+        msgs += 1;
+        if let Some(sg) = sessions.get_mut(chr_name) {
+            sg.gm.master_name.clear();
+        }
+        world.master_clear_name(actor_id);
+        master_name.clear();
+        let _ = refresh_show_name_target(
+            chr_name,
+            world,
+            displays,
+            online,
+            gates,
+            sessions,
+            cfg,
+            "CheckMaster RefShowName",
+        );
+        if let Some(sg) = sessions.get_mut(chr_name) {
+            let cur = i32::from(sg.equip.credit_point);
+            if cur + cfg.master_ok_credit_point <= 255 {
+                let add = i32::from(cfg.master_ok_credit_point as u8);
+                sg.equip.credit_point = u16::from(((cur + add) as u8) as u8);
+            }
+            sg.bonus_point = sg.bonus_point.wrapping_add(cfg.master_ok_bonus_point);
+        }
+        if let (Some(sg), Some(conf)) = (sessions.get(chr_name), cfg.game_conf.as_ref()) {
+            if let Some((a, b, c)) =
+                enter::adjust_bonus_parts(conf, sg.equip.job, Some(&sg.equip.bonus_abil))
+            {
+                if let Some(tx) = tx {
+                    let body = smframe::sm_adjust_bonus(sg.bonus_point, &a, &b, &c);
+                    let _ = tx.send(SimToGate::SendFrame { socket, body });
+                }
+            }
+        }
+    }
+
+    if master_name.is_empty() {
+        world.master_set_name_is_master(actor_id, "", is_master);
+        return msgs;
+    }
+
+    // ---- 绑表（`PlayObject.Base.cs:3062-3104`）----
+    let Some(mid) = get_play_object_id(online, world, &master_name) else {
+        let tpl = if is_master {
             strings.master_not_online_msg()
         } else {
             strings.master_list_not_online_msg()
         };
         send_login_self_sys_msg(tx, socket, actor_id, colors.red, tpl);
-        return 1;
+        msgs += 1;
+        return msgs;
     };
+    if is_master {
+        // `MasterHuman = GetPlayObject(MasterName)`（自己的 MasterHuman=徒弟）；再
+        // `MasterHuman.MasterHuman = this`（徒弟的 MasterHuman=自己）；`MasterList.Add(MasterHuman)`。
+        world.master_set_human(actor_id, Some(mid));
+        world.master_set_human(mid, Some(actor_id));
+        world.master_add_student(actor_id, mid);
+    } else {
+        let mchr = online_chr(mid);
+        world.master_set_human(actor_id, Some(mid));
+        let master_field = sessions
+            .get(&mchr)
+            .map_or_else(String::new, |ms| ms.gm.master_name.clone());
+        if master_field == chr_name {
+            world.master_set_human(mid, Some(actor_id));
+        }
+        world.master_add_student(mid, actor_id);
+    }
     let (mx, my) = world.entities.get(mid).map_or((0, 0), |e| (e.x, e.y));
     let (sx, sy) = world.entities.get(actor_id).map_or((0, 0), |e| (e.x, e.y));
     let mdesc = map_desc_for(world, registry, mid);
@@ -15672,7 +15881,7 @@ fn login_check_master(
     let chr = chr_name.to_string();
     let (mxs, mys) = (mx.to_string(), my.to_string());
     let (sxs, sys) = (sx.to_string(), sy.to_string());
-    let (self_tpl, other_tpl) = if sg.gm.is_master {
+    let (self_tpl, other_tpl) = if is_master {
         (
             strings.master_online_self_msg(),
             strings.master_online_master_list_msg(),
@@ -15686,7 +15895,7 @@ fn login_check_master(
     let self_msg = crate::strings::format_dotnet(
         self_tpl,
         &[
-            master.as_str(),
+            master_name.as_str(),
             chr.as_str(),
             mdesc.as_str(),
             mxs.as_str(),
@@ -15697,7 +15906,7 @@ fn login_check_master(
     let other_msg = crate::strings::format_dotnet(
         other_tpl,
         &[
-            master.as_str(),
+            master_name.as_str(),
             chr.as_str(),
             sdesc.as_str(),
             sxs.as_str(),
@@ -15705,7 +15914,8 @@ fn login_check_master(
         ],
     );
     send_login_other_sys_msg(online, gates, mid, colors.blue, &other_msg);
-    2
+    world.master_set_name_is_master(actor_id, &master_name, is_master);
+    msgs + 2
 }
 
 /// `PlayObject.MakeGhost()` 的配偶段（`PlayObject.cs:3452-3475`）：向在线配偶发红字，并清双方
@@ -29611,6 +29821,64 @@ fn resend_admission_login(
 /// 入队序 = 会话名序（`shop_sessions` 键排序）× 收件人序。`GetChrColor` 逐观察者重算
 /// （PK/行会/攻城区）**未接**：直接用展示表缓存的 `name_color`（登记卡面；本骨架里玩家恒
 /// `PLAY_NAME_COLOR`）。
+fn refresh_show_name_target(
+    chr: &str,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    cfg: &EnterConfig,
+    label: &str,
+) -> usize {
+    let Some(sg) = sessions.get(chr) else {
+        return 0;
+    };
+    let Some(entry) = online.find_by_chr(chr) else {
+        return 0;
+    };
+    let actor_id = entry.actor_id;
+    // `GetShowName()`：与登录帧 42 的输入同源（`PlayObject.GetShowName` 的 override）。
+    let sn = enter::ShowNameInputs {
+        chr_name: chr,
+        re_level: sg.equip.re_level,
+        job: sg.equip.job,
+        sex: sg.gm.gender,
+        dear_name: &sg.gm.dear_name,
+        master_name: &sg.gm.master_name,
+        is_master: sg.gm.is_master,
+        show_rank_level_name: cfg.show_rank_level_name,
+    };
+    let show = enter::gbk(&enter::show_name(&cfg.string_conf, &sn));
+    let Some(mut d) = displays.get(actor_id).cloned() else {
+        glog!(
+            "WRN",
+            "RefShowName：ActorId={actor_id} 无展示表条目 ⇒ 42 不产帧（登记）"
+        );
+        return 0;
+    };
+    d.show_name = show.clone();
+    let color = d.name_color;
+    displays.set(actor_id, d);
+    let priority = (mir2_protocol::messages::RM_USERNAME & 0xFF) as u8;
+    let mut frames = TickFrameQueue::new();
+    let mut sent = 0usize;
+    for recipient in crate::ref_msg_cache::targets(world, actor_id, cfg.ref_msg_range) {
+        let Some(re) = online.find_linear_actor(recipient) else {
+            continue;
+        };
+        frames.push(
+            re.gate_idx,
+            re.socket,
+            priority,
+            smframe::sm_username(actor_id, color, &show),
+        );
+        sent += 1;
+    }
+    let _ = frames.flush(online, gates, label);
+    sent
+}
+
 fn drain_show_name_refresh(
     world: &mut mir2_world_bevy::World,
     displays: &mut downlink::DisplayTable,
@@ -29626,56 +29894,22 @@ fn drain_show_name_refresh(
         .map(|(k, _)| k.clone())
         .collect();
     keys.sort();
-    let priority = (mir2_protocol::messages::RM_USERNAME & 0xFF) as u8;
-    let mut frames = TickFrameQueue::new();
     let mut sent = 0usize;
     for chr in keys {
         if let Some(ss) = shop_sessions.get_mut(&chr) {
             ss.pending_show_name_refresh = false;
         }
-        let Some(sg) = sessions.get(&chr) else {
-            continue;
-        };
-        let Some(entry) = online.find_by_chr(&chr) else {
-            continue;
-        };
-        let actor_id = entry.actor_id;
-        // `GetShowName()`：与登录帧 42 的输入同源（`PlayObject.GetShowName` 的 override）。
-        let sn = enter::ShowNameInputs {
-            chr_name: &chr,
-            re_level: sg.equip.re_level,
-            job: sg.equip.job,
-            sex: sg.gm.gender,
-            dear_name: &sg.gm.dear_name,
-            master_name: &sg.gm.master_name,
-            is_master: sg.gm.is_master,
-            show_rank_level_name: cfg.show_rank_level_name,
-        };
-        let show = enter::gbk(&enter::show_name(&cfg.string_conf, &sn));
-        let Some(mut d) = displays.get(actor_id).cloned() else {
-            glog!(
-                "WRN",
-                "RefShowName：ActorId={actor_id} 无展示表条目 ⇒ 42 不产帧（登记）"
-            );
-            continue;
-        };
-        d.show_name = show.clone();
-        let color = d.name_color;
-        displays.set(actor_id, d);
-        for recipient in crate::ref_msg_cache::targets(world, actor_id, cfg.ref_msg_range) {
-            let Some(re) = online.find_linear_actor(recipient) else {
-                continue;
-            };
-            frames.push(
-                re.gate_idx,
-                re.socket,
-                priority,
-                smframe::sm_username(actor_id, color, &show),
-            );
-            sent += 1;
-        }
+        sent += refresh_show_name_target(
+            &chr,
+            world,
+            displays,
+            online,
+            gates,
+            sessions,
+            cfg,
+            "婚姻 RefShowName",
+        );
     }
-    let _ = frames.flush(online, gates, "婚姻 RefShowName");
     sent
 }
 
@@ -39857,6 +40091,11 @@ struct EnterConfig {
     /// 缺省 0；部署 `Server.conf:365` = 0）——登录权限回填的**未命中缺省**
     /// （卡 `openmir2-oracle-defect-gm-script`，T-317）。
     start_permission: u8,
+    /// `[Setup] MasterOKLevel/CreditPoint/BonusPoint`（部署 30/10/0；缺省 500/0/0）——
+    /// 登录 `CheckMaster` 出师支（`PlayObject.Base.cs:2976-3052`；卡 `openmir2-masterlist-lifecycle-b2-20261220`）。
+    master_ok_level: i32,
+    master_ok_credit_point: i32,
+    master_ok_bonus_point: i32,
     /// 原版缺陷修复臂（`MIR2_ORACLE_DEFECTS`；卡 `openmir2-oracle-defect-gm-script`，T-317/T-318）。
     ///
     /// 启动期安装一次（`mir2_shared::oracle_defects::install_from_env`）；登录权限回填与脚本
@@ -40101,6 +40340,9 @@ impl EnterConfig {
         Self {
             game_conf: None,
             start_permission: 0,
+            master_ok_level: 500,
+            master_ok_credit_point: 0,
+            master_ok_bonus_point: 0,
             oracle_defects: mir2_shared::oracle_defects::OracleDefects::Fixed,
             repair_item_dec_dura: 90,
             mining: mir2_world_bevy::stone_mine::StoneMineConfig::default(),
@@ -45191,20 +45433,23 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     reg,
                                                     &colors,
                                                 );
-                                                let _ = login_check_master(
-                                                    &head.chr_name,
-                                                    id,
-                                                    socket,
-                                                    own_tx,
-                                                    sg,
-                                                    world,
-                                                    &online,
-                                                    &gates,
-                                                    &enter_cfg,
-                                                    reg,
-                                                    &colors,
-                                                );
                                             }
+                                            // B2 CheckMaster 需访问在线师父会话（出师 credit/bonus/
+                                            // 清名）+ displays（RefShowName 42）⇒ 在单会话借用结束后调用。
+                                            let _ = login_check_master(
+                                                &head.chr_name,
+                                                id,
+                                                socket,
+                                                own_tx,
+                                                ground_sessions,
+                                                world,
+                                                displays,
+                                                &online,
+                                                &gates,
+                                                &enter_cfg,
+                                                reg,
+                                                &colors,
+                                            );
                                         }
                                     }
                                 }
@@ -177184,16 +177429,25 @@ mod marry_pose_wiring {
         online_set(&mut online, online_entry("master", 903, master));
         let (gates, mut rx) = gate0();
         let tx = gates.get(&0).expect("gate0").clone();
-        let mut sg = crate::tests::test_session_ground(husband);
-        sg.gm.master_name = "master".to_string();
-        sg.gm.is_master = true;
+        let mut sessions = std::collections::HashMap::new();
+        sessions.insert(
+            "husband".to_string(),
+            crate::tests::test_session_ground(husband),
+        );
+        let mut displays = downlink::DisplayTable::new();
+        {
+            let sg = sessions.get_mut("husband").unwrap();
+            sg.gm.master_name = "master".to_string();
+            sg.gm.is_master = true;
+        }
         let n = login_check_master(
             "husband",
             husband,
             901,
             Some(&tx),
-            &mut sg,
+            &mut sessions,
             &mut world,
+            &mut displays,
             &online,
             &gates,
             &cfg,
@@ -177220,14 +177474,15 @@ mod marry_pose_wiring {
             other => panic!("期望 SendFrame，得到 {other:?}"),
         }
         // 师父离线 + IsMaster ⇒ MasterNotOnlineMsg 红字。
-        sg.gm.master_name = "ghostmaster".to_string();
+        sessions.get_mut("husband").unwrap().gm.master_name = "ghostmaster".to_string();
         let n = login_check_master(
             "husband",
             husband,
             901,
             Some(&tx),
-            &mut sg,
+            &mut sessions,
             &mut world,
+            &mut displays,
             &online,
             &gates,
             &cfg,
@@ -177242,14 +177497,15 @@ mod marry_pose_wiring {
             other => panic!("期望 SendFrame，得到 {other:?}"),
         }
         // 名单支（IsMaster=false）⇒ MasterListNotOnlineMsg。
-        sg.gm.is_master = false;
+        sessions.get_mut("husband").unwrap().gm.is_master = false;
         let n = login_check_master(
             "husband",
             husband,
             901,
             Some(&tx),
-            &mut sg,
+            &mut sessions,
             &mut world,
+            &mut displays,
             &online,
             &gates,
             &cfg,
@@ -177263,6 +177519,487 @@ mod marry_pose_wiring {
             }
             other => panic!("期望 SendFrame，得到 {other:?}"),
         }
+    }
+
+    /// B2：登录 `CheckMaster` 双向绑表（`MasterList`/`MasterHuman`）+ 表→`master_relation` 四布尔
+    /// + HAM_MASTER 模式 3 的友军/攻击门首次经真实表生效。
+    #[test]
+    fn login_check_master_binds_table_both_directions_and_relation() {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let master = add_player(&mut world, 201, "master", 12, 10, 6);
+        let student = add_player(&mut world, 202, "student", 10, 10, 2);
+        world.entities.get_mut(master).unwrap().flags.attack_mode =
+            mir2_world_bevy::combat::ATTACK_MODE_HAM_MASTER;
+        world.entities.get_mut(student).unwrap().flags.attack_mode =
+            mir2_world_bevy::combat::ATTACK_MODE_HAM_MASTER;
+        let cfg = EnterConfig::for_test(deployed_conf(
+            "MASTERONLINESELFMSG=S:%d@%m(%x:%y)\nMASTERONLINEMASTERLISTMSG=M:%d@%m(%x:%y)\n\
+             MASTERLISTONLINESELFMSG=LS:%d@%m(%x:%y)\nMASTERLISTONLINEMASTERMSG=LM:%d@%m(%x:%y)\n\
+             MASTERNOTONLINEMSG=off-%d\nMASTERLISTNOTONLINEMSG=off-list-%d\n",
+        ));
+        let colors = game_svr::npc::SysMsgCfg::default();
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("master", 903, master));
+        online_set(&mut online, online_entry("student", 904, student));
+        let (gates, mut rx) = gate0();
+        let tx = gates.get(&0).expect("gate0").clone();
+        let mut sessions = std::collections::HashMap::new();
+        let mut sm = crate::tests::test_session_ground(master);
+        sm.gm.master_name = "student".to_string();
+        sm.gm.is_master = true;
+        sessions.insert("master".to_string(), sm);
+        let mut ss = crate::tests::test_session_ground(student);
+        ss.gm.master_name = "master".to_string();
+        ss.gm.is_master = false;
+        sessions.insert("student".to_string(), ss);
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            master,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+        displays.set(
+            student,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+
+        // 学生在世界内（在线表已有）⇒ 其表项已由学生先前登录建立（oracle 对象在 PlayObjectList）。
+        world.master_upsert_login(student, false, "master");
+        // 师父先登：MasterList.Add(student)、student.MasterHuman=master + 蓝字 2 条。
+        let n = login_check_master(
+            "master",
+            master,
+            903,
+            Some(&tx),
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 2, "师父在线绑表 2 条蓝字");
+        let mut texts = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+            assert_eq!(cm.param, blue(&colors));
+            texts.push((socket, msg_text(&body)));
+        }
+        assert_eq!(
+            texts,
+            vec![
+                (903, b"S:%d@%m(%x:%y)".to_vec()),
+                (904, b"M:%d@%m(%x:%y)".to_vec())
+            ]
+        );
+        let mt = world.master_state(master).expect("master 表项");
+        assert!(mt.is_master && mt.master_list == vec![student]);
+        assert_eq!(mt.master_human, Some(student));
+        assert_eq!(
+            world.master_state(student).unwrap().master_human,
+            Some(master)
+        );
+
+        // 徒弟再登：student.MasterHuman=master；master.MasterName==student ⇒ master.MasterHuman=student；
+        // master.MasterList.Add(student)（oracle 会重复 Add；现表已含一个）。
+        let n = login_check_master(
+            "student",
+            student,
+            904,
+            Some(&tx),
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 2, "徒弟在线绑表 2 条蓝字");
+        texts.clear();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            assert_eq!(cm.ident, mir2_protocol::messages::SM_SYSMESSAGE);
+            assert_eq!(cm.param, blue(&colors));
+            texts.push((socket, msg_text(&body)));
+        }
+        assert_eq!(
+            texts,
+            vec![
+                (904, b"LS:%d@%m(%x:%y)".to_vec()),
+                (903, b"LM:%d@%m(%x:%y)".to_vec())
+            ]
+        );
+        let mt = world.master_state(master).unwrap();
+        assert_eq!(
+            mt.master_list,
+            vec![student, student],
+            "oracle List.Add 重复"
+        );
+        assert_eq!(mt.master_human, Some(student));
+        let st = world.master_state(student).unwrap();
+        assert!(st.master_list.is_empty());
+        assert_eq!(st.master_human, Some(master));
+
+        // 表 → MasterRelation 四布尔 + B1 门生效（模式 3）。
+        let rel_m_to_s = world.master_relation(master, student);
+        assert_eq!(
+            rel_m_to_s,
+            mir2_world_bevy::combat::MasterRelation {
+                attacker_is_master: true,
+                attacker_master_has_target: true,
+                target_is_master: false,
+                target_master_has_attacker: false,
+            }
+        );
+        let rel_s_to_m = world.master_relation(student, master);
+        assert_eq!(
+            rel_s_to_m,
+            mir2_world_bevy::combat::MasterRelation {
+                attacker_is_master: false,
+                attacker_master_has_target: false,
+                target_is_master: true,
+                target_master_has_attacker: true,
+            }
+        );
+        let mref = world.entities.get(master).unwrap();
+        let sref = world.entities.get(student).unwrap();
+        assert!(mir2_world_bevy::combat::is_proper_is_friend_guild_master(
+            &mref,
+            &sref,
+            false,
+            mir2_world_bevy::combat::GuildRelation::NONE,
+            rel_m_to_s,
+        ));
+        assert!(
+            !mir2_world_bevy::combat::is_attack_target_player_grouped_guild_master(
+                &mref,
+                &sref,
+                &[],
+                mir2_world_bevy::combat::GuildRelation::NONE,
+                rel_m_to_s,
+            )
+        );
+        assert!(mir2_world_bevy::combat::is_proper_is_friend_guild_master(
+            &sref,
+            &mref,
+            false,
+            mir2_world_bevy::combat::GuildRelation::NONE,
+            rel_s_to_m,
+        ));
+        assert!(
+            !mir2_world_bevy::combat::is_attack_target_player_grouped_guild_master(
+                &sref,
+                &mref,
+                &[],
+                mir2_world_bevy::combat::GuildRelation::NONE,
+                rel_s_to_m,
+            )
+        );
+    }
+
+    /// B2：出师在线支（部署 30/10/0）：双红字 + 清 `MasterName`/`RefShowName` + 删
+    /// `MasterList` 首个 + 师父 credit/bonus + `RM_ADJUST_BONUS` 811；等级 29 不触发。
+    #[test]
+    fn login_check_master_graduation_online_credit_bonus_811_and_clear() {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let master = add_player(&mut world, 301, "master", 12, 10, 6);
+        let student = add_player(&mut world, 302, "student", 10, 10, 2);
+        let mut cfg = EnterConfig::for_test(deployed_conf(
+            "YOURMASTERLISTUNMASTEROKMSG=OK:{0}\nYOUAREUNMASTEROKMSG=YOU\nUNMASTERLOGINMSG=LOGIN\n",
+        ));
+        cfg.master_ok_level = 30;
+        cfg.master_ok_credit_point = 10;
+        cfg.master_ok_bonus_point = 5;
+        cfg.game_conf = Some(mir2_envir::GameSvrConf::from_bytes(b"[Setup]\n"));
+        let colors = game_svr::npc::SysMsgCfg::default();
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("master", 903, master));
+        online_set(&mut online, online_entry("student", 904, student));
+        let (gates, mut rx) = gate0();
+        let tx = gates.get(&0).expect("gate0").clone();
+        let mut sessions = std::collections::HashMap::new();
+        let mut sm = crate::tests::test_session_ground(master);
+        sm.gm.master_name = "student".to_string();
+        sm.gm.is_master = true;
+        sm.equip.credit_point = 240;
+        sm.bonus_point = 10;
+        sm.equip.job = 0;
+        sessions.insert("master".to_string(), sm);
+        let mut ss = crate::tests::test_session_ground(student);
+        ss.gm.master_name = "master".to_string();
+        ss.gm.is_master = false;
+        ss.equip.abil.level = 30;
+        sessions.insert("student".to_string(), ss);
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            master,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+        displays.set(
+            student,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+        // 预置在线表（师父先登已绑）。
+        world.master_upsert_login(master, true, "student");
+        world.master_add_student(master, student);
+        world.master_set_human(master, Some(student));
+        world.master_set_human(student, Some(master));
+
+        let n = login_check_master(
+            "student",
+            student,
+            904,
+            Some(&tx),
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 2, "师父红字 + 自方红字");
+        assert_eq!(
+            sessions["student"].gm.master_name, "",
+            "徒弟 MasterName 清空"
+        );
+        assert_eq!(
+            sessions["master"].gm.master_name, "",
+            "大徒弟 ⇒ 师父 MasterName 清空"
+        );
+        assert_eq!(sessions["master"].equip.credit_point, 250, "240+10");
+        assert_eq!(sessions["master"].bonus_point, 15, "10+5");
+        let mt = world.master_state(master).unwrap();
+        assert!(mt.master_list.is_empty(), "从 MasterList 删除");
+        assert_eq!(mt.master_name, "", "表 MasterName 同步清空");
+        assert_eq!(world.master_state(student).unwrap().master_name, "");
+        // 帧：M/S 系统消息 + 42 + 811（recog=15, ident=SM_ADJUST_BONUS）。
+        let mut frames = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            frames.push((socket, body));
+        }
+        let mut sys = Vec::new();
+        let mut has_811 = false;
+        let mut has_42 = 0usize;
+        for (socket, body) in &frames {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(body).expect("12B 头");
+            if cm.ident == mir2_protocol::messages::SM_SYSMESSAGE {
+                assert_eq!(cm.param, red(&colors));
+                sys.push((*socket, msg_text(body)));
+            } else if cm.ident == mir2_protocol::messages::SM_ADJUST_BONUS {
+                assert_eq!((*socket, cm.recog), (903, 15));
+                has_811 = true;
+            } else if cm.ident == mir2_protocol::messages::SM_USERNAME {
+                has_42 += 1;
+            } else {
+                panic!("unexpected frame ident={}", cm.ident);
+            }
+        }
+        assert_eq!(
+            sys,
+            vec![(903, b"OK:student".to_vec()), (904, b"YOU".to_vec())],
+            "师父红字在前、自方红字在后"
+        );
+        assert!(has_811, "RM_ADJUST_BONUS ⇒ 811");
+        assert!(has_42 >= 2, "清理 MasterName 的双方 RefShowName ⇒ 42");
+
+        // 等级 29 不出师：保留 MasterName 并走绑表支（师父在线蓝字）。
+        let mut world2 = mir2_world_bevy::World::new(32, 32);
+        let m2 = add_player(&mut world2, 311, "master", 12, 10, 6);
+        let s2 = add_player(&mut world2, 312, "student", 10, 10, 2);
+        let mut sessions2 = std::collections::HashMap::new();
+        let mut sm2 = crate::tests::test_session_ground(m2);
+        sm2.gm.master_name = "student".to_string();
+        sm2.gm.is_master = true;
+        sessions2.insert("master".to_string(), sm2);
+        let mut ss2 = crate::tests::test_session_ground(s2);
+        ss2.gm.master_name = "master".to_string();
+        ss2.equip.abil.level = 29;
+        sessions2.insert("student".to_string(), ss2);
+        let mut online2 = OnlineRegistry::new();
+        online_set(&mut online2, online_entry("master", 913, m2));
+        online_set(&mut online2, online_entry("student", 914, s2));
+        let mut displays2 = downlink::DisplayTable::new();
+        displays2.set(
+            m2,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+        displays2.set(
+            s2,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+        world2.master_upsert_login(m2, true, "student");
+        let n2 = login_check_master(
+            "student",
+            s2,
+            914,
+            Some(&tx),
+            &mut sessions2,
+            &mut world2,
+            &mut displays2,
+            &online2,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n2, 2, "29 级走绑表蓝字 2 条");
+        assert_eq!(
+            sessions2["student"].gm.master_name, "master",
+            "未出师保留 MasterName"
+        );
+        assert_eq!(
+            sessions2["master"].equip.credit_point, 0,
+            "未出师不加 credit"
+        );
+        assert_eq!(world2.master_state(s2).unwrap().master_human, Some(m2));
+        assert!(world2.master_state(m2).unwrap().master_list.contains(&s2));
+    }
+
+    /// B2：出师离线支（`UnMasterList.Add(MasterName)` oracle 怪癖）+ 师父登录命中出师记录
+    /// （`UnMasterLoginMsg` + credit/bonus + 811）+ 强制脱离表留 B3。
+    #[test]
+    fn login_check_master_graduation_offline_unmaster_list_and_master_claim() {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        let master = add_player(&mut world, 401, "master", 12, 10, 6);
+        let student = add_player(&mut world, 402, "student", 10, 10, 2);
+        let mut cfg = EnterConfig::for_test(deployed_conf(
+            "YOURMASTERLISTUNMASTEROKMSG=OK:{0}\nYOUAREUNMASTEROKMSG=YOU\nUNMASTERLOGINMSG=LOGIN\n",
+        ));
+        cfg.master_ok_level = 30;
+        cfg.master_ok_credit_point = 10;
+        cfg.master_ok_bonus_point = 5;
+        cfg.game_conf = Some(mir2_envir::GameSvrConf::from_bytes(b"[Setup]\n"));
+        let colors = game_svr::npc::SysMsgCfg::default();
+        let mut online = OnlineRegistry::new();
+        online_set(&mut online, online_entry("student", 904, student));
+        let (gates, mut rx) = gate0();
+        let tx = gates.get(&0).expect("gate0").clone();
+        let mut sessions = std::collections::HashMap::new();
+        let mut ss = crate::tests::test_session_ground(student);
+        ss.gm.master_name = "master".to_string();
+        ss.gm.is_master = false;
+        ss.equip.abil.level = 30;
+        sessions.insert("student".to_string(), ss);
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            student,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+        let n = login_check_master(
+            "student",
+            student,
+            904,
+            Some(&tx),
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 1, "离线出师自方红字");
+        assert_eq!(sessions["student"].gm.master_name, "");
+        assert_eq!(
+            world.unmaster_list(),
+            &["master".to_string()],
+            "oracle 怪癖：追加 MasterName（师父名）"
+        );
+        assert_eq!(world.master_state(student).unwrap().master_name, "");
+        let mut first_texts = Vec::new();
+        while let Ok(SimToGate::SendFrame { body, .. }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            if cm.ident == mir2_protocol::messages::SM_SYSMESSAGE {
+                first_texts.push(msg_text(&body));
+            }
+        }
+        assert_eq!(first_texts, vec![b"YOU".to_vec()]);
+
+        // 师父随后登录：命中 UnMasterList（ChrName=master）且 IsMaster ⇒ 清名 + LOGIN +
+        // credit(240+10→250) + bonus(+5) + 811（recog=5）。
+        let mut sm = crate::tests::test_session_ground(master);
+        sm.gm.master_name = "student".to_string();
+        sm.gm.is_master = true;
+        sm.equip.credit_point = 240;
+        sm.bonus_point = 0;
+        sm.equip.job = 0;
+        sessions.insert("master".to_string(), sm);
+        online_set(&mut online, online_entry("master", 903, master));
+        displays.set(
+            master,
+            downlink::ActorDisplay::new(0, 0, 0, 0, 0, 255, Vec::new()),
+        );
+        let n = login_check_master(
+            "master",
+            master,
+            903,
+            Some(&tx),
+            &mut sessions,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &cfg,
+            None,
+            &colors,
+        );
+        assert_eq!(n, 1, "出师记录 LOGIN 1 条");
+        assert!(world.unmaster_list().is_empty(), "命中后移除");
+        assert_eq!(sessions["master"].gm.master_name, "");
+        assert_eq!(sessions["master"].equip.credit_point, 250);
+        assert_eq!(sessions["master"].bonus_point, 5);
+        let mut got = Vec::new();
+        let mut has_811 = false;
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            let cm = mir2_protocol::frame::CommandMessage::from_bytes(&body).expect("12B 头");
+            if cm.ident == mir2_protocol::messages::SM_SYSMESSAGE {
+                got.push((socket, msg_text(&body)));
+            } else if cm.ident == mir2_protocol::messages::SM_ADJUST_BONUS {
+                assert_eq!((socket, cm.recog), (903, 5));
+                has_811 = true;
+            }
+        }
+        assert_eq!(got, vec![(903, b"LOGIN".to_vec())]);
+        assert!(has_811, "UnMasterList 出师记录 ⇒ 811");
+    }
+
+    /// B2 存档/表同步口径：`master_upsert_login` 重置、`master_clear_invalid_objs` 30s 清理
+    /// 由下线/tick 步骤覆盖；此处先钉表四布尔与 `master_relation_tables` 快照。
+    #[test]
+    fn master_relation_tables_matches_state() {
+        let states = vec![
+            mir2_world_bevy::world::ActorMasterState {
+                actor_id: 1,
+                is_master: true,
+                master_name: "s".to_string(),
+                master_list: vec![2],
+                master_human: Some(2),
+                clear_invalid_obj_tick: 0,
+            },
+            mir2_world_bevy::world::ActorMasterState {
+                actor_id: 2,
+                is_master: false,
+                master_name: "m".to_string(),
+                master_list: vec![],
+                master_human: Some(1),
+                clear_invalid_obj_tick: 0,
+            },
+        ];
+        let rel = mir2_world_bevy::World::master_relation_tables(&states, 1, 2);
+        assert!(rel.attacker_is_master && rel.attacker_master_has_target);
+        assert!(!rel.target_is_master && !rel.target_master_has_attacker);
+        let rev = mir2_world_bevy::World::master_relation_tables(&states, 2, 1);
+        assert!(!rev.attacker_is_master && !rev.attacker_master_has_target);
+        assert!(rev.target_is_master && rev.target_master_has_attacker);
+        let none = mir2_world_bevy::World::master_relation_tables(&[], 1, 2);
+        assert_eq!(none, mir2_world_bevy::combat::MasterRelation::NONE);
     }
 
     /// `MakeGhost` 配偶段（`PlayObject.cs:3452-3475`）：**`.Replace` 臂**——同一份部署模板

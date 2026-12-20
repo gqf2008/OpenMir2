@@ -128,6 +128,12 @@ pub const DEFAULT_MASTER_LIST_LONG_OUT_MASTER_ONLINE_MSG: &str =
 pub const DEFAULT_MASTER_LIST_NOT_ONLINE_MSG: &str = "你的师父现不在线!!!";
 /// `MessageSettings.MasterNotOnlineMsg`。
 pub const DEFAULT_MASTER_NOT_ONLINE_MSG: &str = "你的徒弟现不在线!!!";
+/// `MessageSettings.YourMasterListUnMasterOKMsg`（`MessageSettings.cs:189`）。
+pub const DEFAULT_YOUR_MASTER_LIST_UN_MASTER_OK_MSG: &str = "你的徒弟{0}已经圆满出师了!!!";
+/// `MessageSettings.YouAreUnMasterOKMsg`（`MessageSettings.cs:190`）。
+pub const DEFAULT_YOU_ARE_UN_MASTER_OK_MSG: &str = "你已经出师了!!!";
+/// `MessageSettings.UnMasterLoginMsg`（`MessageSettings.cs:191`）。
+pub const DEFAULT_UN_MASTER_LOGIN_MSG: &str = "你的一个徒弟已经圆满出师了!!!";
 
 /// oracle `MessageSettings.CanotSendmsg`（`MessageSettings.cs:223`）——私聊目标已在线但未就绪
 /// （`PlayObject.Chat.cs:23`；`StringConf.cs:231` 读键 `CanotSendmsg`）。
@@ -430,6 +436,9 @@ pub struct StringConf {
     master_list_long_out_master_online_msg: Option<String>,
     master_list_not_online_msg: Option<String>,
     master_not_online_msg: Option<String>,
+    your_master_list_un_master_ok_msg: Option<String>,
+    you_are_un_master_ok_msg: Option<String>,
+    un_master_login_msg: Option<String>,
     /// 头顶名字五模板的占位符语义（部署开关 `MIR2_NAME_TEMPLATE_FORMAT`，白名单 D-*）。
     /// **不是 `String.conf` 的键**：进程启动时读一次环境变量写入（见
     /// [`NameTemplateFormat`]）；`parse`/`defaults` 恒为现状 `DotNet` ⇒ 默认行为逐字节不变。
@@ -965,6 +974,24 @@ impl StringConf {
             .as_deref()
             .unwrap_or(DEFAULT_MASTER_NOT_ONLINE_MSG)
     }
+    #[must_use]
+    pub fn your_master_list_un_master_ok_msg(&self) -> &str {
+        self.your_master_list_un_master_ok_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOUR_MASTER_LIST_UN_MASTER_OK_MSG)
+    }
+    #[must_use]
+    pub fn you_are_un_master_ok_msg(&self) -> &str {
+        self.you_are_un_master_ok_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_YOU_ARE_UN_MASTER_OK_MSG)
+    }
+    #[must_use]
+    pub fn un_master_login_msg(&self) -> &str {
+        self.un_master_login_msg
+            .as_deref()
+            .unwrap_or(DEFAULT_UN_MASTER_LOGIN_MSG)
+    }
 
     /// `[String] RevivalRecoverMsg`（P32 复活提示；缺键回落 `MessageSettings.cs:226`）。
     #[must_use]
@@ -1350,6 +1377,11 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             }
             (Section::String, "MASTERLISTNOTONLINEMSG") => &mut conf.master_list_not_online_msg,
             (Section::String, "MASTERNOTONLINEMSG") => &mut conf.master_not_online_msg,
+            (Section::String, "YOURMASTERLISTUNMASTEROKMSG") => {
+                &mut conf.your_master_list_un_master_ok_msg
+            }
+            (Section::String, "YOUAREUNMASTEROKMSG") => &mut conf.you_are_un_master_ok_msg,
+            (Section::String, "UNMASTERLOGINMSG") => &mut conf.un_master_login_msg,
             (Section::Guild, "GUILDNOTICE") => &mut conf.guild_notice,
             (Section::Guild, "GUILDWAR") => &mut conf.guild_war,
             (Section::Guild, "GUILDALL") => &mut conf.guild_all,
@@ -1384,6 +1416,28 @@ mod tests {
             "只认 [String] 段"
         );
         assert_eq!(c.master_name(), DEFAULT_MASTER_NAME, "缺键 ⇒ 源码默认值");
+    }
+
+    /// B2：出师三模板默认值与 `[String]` 解析（`StringConf.cs:199-201`；
+    /// `MessageSettings.cs:189-191`）。
+    #[test]
+    fn parses_master_graduation_strings_with_oracle_defaults() {
+        let c = StringConf::defaults();
+        assert_eq!(
+            c.your_master_list_un_master_ok_msg(),
+            DEFAULT_YOUR_MASTER_LIST_UN_MASTER_OK_MSG
+        );
+        assert_eq!(
+            c.you_are_un_master_ok_msg(),
+            DEFAULT_YOU_ARE_UN_MASTER_OK_MSG
+        );
+        assert_eq!(c.un_master_login_msg(), DEFAULT_UN_MASTER_LOGIN_MSG);
+        let c = parse(
+            b"[String]\nYourMasterListUnMasterOKMsg=Y:%d\nYouAreUnMasterOKMsg=YOU\nUnMasterLoginMsg=U\n",
+        );
+        assert_eq!(c.your_master_list_un_master_ok_msg(), "Y:%d");
+        assert_eq!(c.you_are_un_master_ok_msg(), "YOU");
+        assert_eq!(c.un_master_login_msg(), "U");
     }
 
     /// 段名/键名 `OrdinalIgnoreCase`（`ConfigFile.cs:14`）；`;;` 行内注释照 oracle 截断。
