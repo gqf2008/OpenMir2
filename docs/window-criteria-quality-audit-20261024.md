@@ -221,3 +221,5 @@ python -I tools/goal/goal_gate.py --json > <tmp>/gg.json
 ```
 
 本次审计的临时文件均在 `E:/tmp/worker69-audit/`（`gg.json`、`sample.json`、`digest.txt` 等），**已删除**，仓库内只保留本文件。未启动任何服务端/客户端进程，未占端口，未改卡片/whitelist/工具。
+
+> **2026-12-21 注（T-199，merge `3b3b552f6`）**：本文历史行引用 T-199 原文「654（RM_CHANGELIGHT）/709（SendDelItems）本窗口显式不比对（Rust 未实现）」已过期——whitelist T-199 2026-12-21 注订正旧「709」系笔误（单件 `SendDelItems` 编码是 `SM_DELITEM(202)`），且 `openmir2-weapon-durability-tail-20261221` 已接燃尽 202/654/655+Recalc、成功支 203+Recalc 等；历史窗口记录保留，新真机窗口按更新后判据另采。

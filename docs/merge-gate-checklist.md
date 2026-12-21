@@ -15,6 +15,7 @@
 | 4 | `cargo test --workspace` | rc=0，并记 **running = passed + ignored** 三元组与 suite 数（单报一个数必对不上） |
 
 > **例外禁止（2026-10-27 教训）**：为了避开与车道并发构建而只跑 `-p <crate> --lib` **不算跑过**。
+> （历史 crate 名注：下两行的 `crates/world` / `-p mir2-world --lib` 为当时名称；2026-12-21 现状是 `crates/world-bevy` / `-p mir2-world-bevy --lib`，规则不变。）
 > 当天合 M-3（碰 `crates/world` 与 `lib.rs`）时只跑了 `-p game-svr --lib` + `-p mir2-world --lib`，
 > **对拍 crate（`mir2-parity-tests`）不在其中** ⇒ `world_session_parity::session_and_drops_match_csharp`
 > 与冻结 C# golden 不一致，master 红了近半小时才被 tester 车道发现。

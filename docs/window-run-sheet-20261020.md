@@ -565,3 +565,5 @@ python -I tools/dbsnap/dbsnap.py --password= snap --out E:/tmp/window/db/before
    报告末段列「残留物清单」。
 5. 线程：`patch(base,head)` + `review`（独立 principal，写 `tier`+`tier_why`+窗口证据）+ `merge_result`；
    R 卡窗口未跑不得 `closed`。
+
+> **2026-12-21 注（T-251，merge `6630bcc75`）**：本文历史行提及的「未接的 7 参调用点（AttackDirect/Fireball/ExplosionSpider/DoubleCritical/MagCow/SpitSpider/ElectronicScolpion/BoneKing/CowKing）」已由 `openmir2-rm-refmessage-7arg-sites-20261221` 只读差分核对为 base 已全接（9 类均触发延时 Struck 并由宿主构造牙固定；whitelist T-251 2026-12-21 注）；仍未采真机 R 窗口，历史正文保留。

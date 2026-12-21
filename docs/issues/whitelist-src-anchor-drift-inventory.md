@@ -296,3 +296,5 @@
 python -I mir2-rs/tests/parity/m3/whitelist_anchor_gate.py report-src-drift --tsv <out.tsv> --json <out.json>
 python -I mir2-rs/tests/parity/m3/whitelist_anchor_gate.py report-selftest
 ```
+
+> **2026-12-21 注（anchor 修复）**：本文件为 2026-11-21 Phase 0 源锚漂移底账，保留历史结果；2026-12-21 已由 `openmir2-anchor-20red-triage-20261221`（merge `9b12a11e5`）清零 20 条基线 RED，并由 `openmir2-string-template-config-20261221` 的 `de513a7f6` 更新 T-142 锚（`engine/mod.rs` 第 578 行 / `engine/actions.rs` 第 887 行）；当前 `whitelist_anchor_gate.py check` 实跑 ALL PASS 790 条锚，现行以 whitelist 为准。

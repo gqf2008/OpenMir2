@@ -36,18 +36,20 @@
 //!
 //! | oracle | 魔号 | 效果要点（oracle） | Rust 现状 | Rust 位置 |
 //! | --- | --- | --- | --- | --- |
-//! | `:1120` | 12 `SKILL_ERGUM` | `ThrustingOnOff` 切换 + `SendSocket("+LNG"/"+ULNG")` | 已接 | `bins/game-svr/src/warrskill.rs` `Arm::Ergum`（`run` 内 `:181`）；入口 `lib.rs:14268` |
-//! | `:1136` | 25 `SKILL_BANWOL` | `HalfMoonOnOff` 切换 + `"+WID"/"+UWID"` | 已接 | `warrskill.rs` `Arm::Banwol`（`:209`） |
+//! | `:1120` | 12 `SKILL_ERGUM` | `ThrustingOnOff` 切换 + `SendSocket("+LNG"/"+ULNG")` | 已接 | `bins/game-svr/src/warrskill.rs` `Arm::Ergum`（`:201`）；入口 `lib.rs:23925`（`warrskill::arm`） |
+//! | `:1136` | 25 `SKILL_BANWOL` | `HalfMoonOnOff` 切换 + `"+WID"/"+UWID"` | 已接 | `warrskill.rs` `Arm::Banwol`（`:229`） |
 //! | `:1152` | 56 `SKILL_REDBANWOL` | `RedHalfMoonOnOff` 切换 + `"+WID"/"+UWID"` | **不适用**：oracle 先 `MagicArr[56]` 越界（`MagicArr` 长 50，`PlayObject.cs:1041/:3684`）⇒ 崩溃路径，见卡 `openmir2-magic-56-oracle-index-out-of-range` | — |
-//! | `:1168` | 26 `SKILL_FIRESWORD` | `AllowFireHitSkill` → MP/`DamageSpell`/`HealthSpellChanged` + `"+FIR"` | 已接 | `warrskill.rs` `Arm::Firesword`（`:267`） |
-//! | `:1187` | 27 `SKILL_MOOTEBO` | 3s 戳 → `Dir=(byte)nTargetX` → MP/`DamageSpell` → `DoMotaebo`（+ 640） | **部分**：`DoMotaebo` 真支未建模（退化支 + WRN 登记） | `warrskill.rs` `Arm::Moteebo`（`:318`），偏差见该文件头 |
-//! | `:1218` | 34 `SKILL_CROSSMOON` | `SkillCrsOnOff` 切换 + `"+CRS"/"+UCRS"` | 已接 | `warrskill.rs` `Arm::Crossmoon`（`:237`） |
-//! | `:1234` | 38 `SKILL_TWINBLADE` | `AllowTwinHitSkill` → MP/`DamageSpell` + `"+TWN"` | 已接 | `warrskill.rs` `Arm::Twinblade`（`:381`） |
-//! | `:1253` | 43 `SKILL_43` | `Skill43OnOff` 切换 + `"+CID"/"+UCID"` | 已接 | `warrskill.rs` `Arm::Skill43`；会话位 `MagicState::mbo43_kill` |
+//! | `:1168` | 26 `SKILL_FIRESWORD` | `AllowFireHitSkill` → MP/`DamageSpell`/`HealthSpellChanged` + `"+FIR"` | 已接 | `warrskill.rs` `Arm::Firesword`（`:315`） |
+//! | `:1187` | 27 `SKILL_MOOTEBO` | 3s 戳 → `Dir=(byte)nTargetX` → MP/`DamageSpell` → `DoMotaebo`（+ 640） | **已接**（`e1850af04`，2026-11-27 DEV-MG-07 ③：真支 `World::do_motaebo` + `Arm::Moteebo`：推挤/`SM_RUSH`/`SM_STRUCK`/自伤/训练尾 `Random(3)+1`/640；原退化支 + WRN 登记已删） | `warrskill.rs` `Arm::Moteebo`（`:378`）；牙 `warr_27_true_branch_pushes_struck_trains` |
+//! | `:1218` | 34 `SKILL_CROSSMOON` | `SkillCrsOnOff` 切换 + `"+CRS"/"+UCRS"` | 已接 | `warrskill.rs` `Arm::Crossmoon`（`:257`） |
+//! | `:1234` | 38 `SKILL_TWINBLADE` | `AllowTwinHitSkill` → MP/`DamageSpell` + `"+TWN"` | 已接 | `warrskill.rs` `Arm::Twinblade`（`:566`） |
+//! | `:1253` | 43 `SKILL_43` | `Skill43OnOff` 切换 + `"+CID"/"+UCID"` | 已接 | `warrskill.rs` `Arm::Skill43`（`:285`）；会话位 `MagicState::mbo43_kill` |
 //!
 //! 逐条核对后的**残留**（不要按常识补）：
-//! - **27 真支**：推挤移动 / `SM_RUSH` / `SM_STRUCK` / 自伤 / 训练尾 `Random(3)+1` 未建模
-//!   （见 `warrskill.rs` 文件头「已登记偏差（本模块）」）。
+//! - **27 真支**：**已实装**（`e1850af04`，2026-11-27 DEV-MG-07 ③）：`World::do_motaebo` +
+//!   `warrskill.rs` `Arm::Moteebo`（推挤/`SM_RUSH`/`SM_STRUCK`/自伤/训练尾 `Random(3)+1`/640 均在，原
+//!   「退化支 + WRN 登记」已删；见 `warrskill.rs` 文件头）。仅余 53 帧尾 16B 客户端布局属 D-9
+//!   已登记 wire 偏差，与 27 无关。
 //! - **包装层限速（MG-52 对账定案 2026-11-27）**：动作限速（`CheckActionStatus` +
 //!   `MagicAttackTick`/`MagicAttackInterval`/`MagicAttackCount`/`OverSpeedCount`/
 //!   `BoEmergencyClose`/`SendSelfDelayMsg` 延迟重投）= **oracle 死代码**——
@@ -66,8 +68,12 @@
 //!   **已接**：`GetSpellPoint`/`DamageSpell`/`HealthSpellChanged`（`PlayObject.Base.cs:1505-1531`）与蓝不足
 //!   早退的 `RM_MAGICFIREFAIL` ⇒ `SM_MAGICFIRE_FAIL(639)`；**距离门**（`MagicManager.cs:155-157`）与
 //!   **战士门**（`:151-153`）的 639；`:644-647 boSpellFail` 在已建模召唤面（17/30/41）的 639。
-//! - **仍未接**：`:167` 版本门；未建模 `boSpellFail` 站点（6/13/16/18/19/36 —— 本仓没有对应效果体/
-//!   护身符门，见 `lib.rs::handle_spell_cmd` 的登记）；20/46 无 `boSpellFail` 站点 ⇒ 不接（登记）。
+//! - **已接（2026-12-21 订正）**：`:167` 版本门已实现（2026-11-20 收口，见 `docs/issues/openmir2-magic-parity.md` 与
+//!   `lib.rs` `handle_spell_cmd` 的 `Some(magic)` 分支）；`boSpellFail` 护身符/失败门站点
+//!   6/13/14/15/16/18/19/36 已落地（whitelist T-234 2026-12-21 注；宿主构造牙见
+//!   `tests/spell_explicit_magidx_tail_tests.rs`；代码位置均在 `lib.rs::handle_spell_cmd_with_magic`：
+//!   P2 14/15、P3-B1 13、P3-B3 16/18/19、P3-B4 6、P3-B5 36）；20/46 无 `boSpellFail` 站点 ⇒ 不接（登记）。
+//!   `warrskill.rs` 的 7 个显式 case（12/25/26/27/34/38/43；56 剔除）与此 8 号无交集。
 //!   **14/15 已建模**（2026-10-17，`openmir2-spell-shared-tail-p2`：`CheckAmulet(1,1)`/`UseAmulet(1,1)` + 共享尾）。
 //!   技能效果面的向量与用例在 `openmir2-m3-combat-skills-align`（m3cs）的离线片。
 //!
@@ -107,7 +113,8 @@ pub const fn is_magic_key_ident(ident: u16) -> bool {
 /// （`src/Modules/SystemModule/Const/MagicConst.cs:52-197`；`case` 行号 `:1120/1136/1152/1168/1187/1218/1234/1253`）。
 ///
 /// 这 8 支**不执行** `default:` 首句 `Dir = M2Share.GetNextDirection(...)`（`:1269-1270`）；逐支的
-/// 效果体实接状态见本模块头表格（12/25/26/34/38 已接、27 部分、43/56 未接，2026-11-21 核）。
+/// 效果体实接状态见本模块头表格（12/25/26/27/34/38/43 已接；27 真支按 `e1850af04` 实装；
+/// 56 不适用：oracle `MagicArr[56]` 越界；2026-12-21 按表订正）。
 /// 本表只用于对齐“走哪条分支”：不在表内的魔号才套用 `default` 首句。
 /// （reviewer-5 `1de8fca5` 的 **F-2** 收口。）
 pub const EXPLICIT_CASE_MAG_IDX: [i32; 8] = [12, 25, 26, 27, 34, 38, 43, 56];

@@ -27,6 +27,7 @@ tools/m5-acceptance/start_full_rust_stack.ps1  含 game-svr 的全 Rust 栈起�
 tools/m5-acceptance/stage_gray_rollback.ps1   灰度阶梯 + 回滚演练 + 计时口径（每步时间戳落 ndjson；MySQL 永不停）  PARSE 检查 + 真机红检归 R 窗口
 tools/dbsnap/dbsnap.py        MySQL 快照/字段级比对                          selftest（2 项）
 tools/db-parity/              LB-10 字段级证据：快照逐列 diff + 建/删/选角后态骨架  selftest 30/30；probe selftest 25/25（离线）
+tools/db/playerid_index_preflight.py  窗口起栈前 DB-srv 8 条索引在位预检（--explain 计划断言；缺一/判不了 rc≠0）  --selftest（离线）
 tools/loginfixture/           窗口受控登录夹具（安全格摆位 + 两侧入图 15 帧对账）  --selftest（缺布局表 ⇒ PREREQ、缺金标准 ⇒ INCOMPLETE rc≠0）
 tools/e2e/run_e2e.ps1         E2E 回归套件（工具自测+金标准+流程+冒烟）      -SelfTestRed；-FailOnSkip 严格模式
 tools/e2e/stack_e2e.ps1       **整栈 E2E 一条命令**（停栈→开号→起栈→run_e2e→压测档→收尾） -SelfTestRed
@@ -39,6 +40,24 @@ tools/hygiene/tool_selftest_gate.py  工具自测总门（REGISTRY 全量执行�
 tools/hygiene/docs_anchor_gate.py  文档行号/符号锚与散文锚增量门（--prose --base <ref>）  --selftest
 tools/whitelist/              T-* 编号预约（next_t.py）与预约/白名单一致性门（t_reservation_gate.py）  selftest / teeth
 tools/testroot/               test-root guard（manifest/preflight/restore 等；见 tools/testroot/README.md）  selftest.py
+# 其它顶层工具目录（2026-12-21 补齐索引；各目录内脚本/README 为准）
+tools/analysis/               分析脚本（见目录内容）
+tools/collab/                 协作签名/oid 闸/审计脚本（sign_entry.sh/sign_entry.py 等）
+tools/conformance/            一致性夹具/规则/证据（fixtures、rules 等）
+tools/deploy/                 部署脚本（见目录内容）
+tools/diagnose/               诊断工具（见目录内容）
+tools/evidence-hash/          证据哈希工具
+tools/goal/                   goal_gate 目标门与窗口判据 lint
+tools/gw-capture/             网关抓包工具
+tools/m1-acceptance/          M1 验收工具
+tools/m2-acceptance/          M2 验收证据/工具
+tools/mutation/               变异测试工具
+tools/orchestration/          owner 侧编排运行时与约定（见 tools/orchestration/README.md）
+tools/parity/                 对拍辅助工具
+tools/planes-probe/           跨服 planes 探针
+tools/probe/                  探针/场景工具（见 tools/probe/README.md）
+tools/r-batch/                R 批窗口脚本
+tools/release-kit/            发布套件工具
 ```
 
 冲突标记门禁（合并前可跑，零依赖）：`python -I tools/hygiene/conflict_marker_gate.py`
