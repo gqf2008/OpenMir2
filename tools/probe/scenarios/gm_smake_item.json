@@ -1,0 +1,120 @@
+{
+  "name": "gm_smake_item",
+  "description": "C6 / T-217（GM `@改属性` / SmakeItemCommand）场景：依赖 C1 `fixtures.equipment_seed` 在槽 3（项链）放金项链 StdIndex=298 / MakeIndex=900003 / Dura=8000 / DuraMax=8000（两侧同声明、空槽校验、停栈还原），profile `gm_smake_item.json` 用 `fixtures.files` 两侧同写 `Envir/Market_Def/沙巴克铁匠-3.txt` 注入 5 个纯 #ACT 标签（每标签一条 GMEXECUTE，无 #SAY），placement 复用 map3 (320,328) + `name:沙巴克铁匠` 点击（与 gm_commands 同法）。**注意直连 say**：部署 Permission 恒 0 ⇒ `@改属性` 直呼只回 `权限不够!!!`；本场景走脚本 GMEXECUTE 抬权桥（T-217 白名单窗口项同形）。**分支/期望（字节看 frames.ndjson，顺序含已知 T-288 偏差）**：① `GMEXECUTE 改属性 3 2 <$STR(M3)>`（部署字面量）→ `StrToInt(\"<$STR(M3)>\")=0`；Desc[9] 无条件 +1、Desc[2]=0；两侧各 1 条 `SM_UPDATEITEM(203)`（Recog=ActorId、Param/Tag=0、Series=1、尾 EDCode(124B ClientItem：Name 金项链、StdMode20、MakeIndex900003、Dura8000、DuraMax8000、Desc[2]=0、Desc[9]=1)）**先于**蓝字 `SM_SYSMESSAGE(100)`，蓝字正文逐字节 `298-900003 8000/8000 0/0/0/0/0/0/0/0/0/1/0/0/0/0`；**已知 T-288**：oracle 序 `203→657→100`，Rust 序 `657→203→100`（whitelist T-288 已登记；本 profile compare_extra 显式 `--ignore-idents 657` 仅为让 T-217 自身判据（203/Desc/Dura/蓝字）可机判，不宣称 657 顺序已对齐，T-288 仍独立跟踪）。② `GMEXECUTE 改属性 3 14 4` → Dura=min(65,4)*1000=4000；Desc[9]=2；203 + 蓝字 `298-900003 4000/8000 0/0/0/0/0/0/0/0/0/2/0/0/0/0`（203 先于蓝字）。③ `GMEXECUTE 改属性 3 15 6` → DuraMax=min(65,6)*1000=6000；Desc[9]=3；203 + 蓝字 `298-900003 4000/6000 0/0/0/0/0/0/0/0/0/3/0/0/0/0`。④ `GMEXECUTE 改属性 2 2 1`（槽 2 空）→ 恰 1 条红字 `身上没指定物品!!!`，无 203。⑤ `GMEXECUTE 改属性 13 1 1`（nWhere=13 越界）→ 静默**零帧**。**DB 后态观察面与边界**：C1 equipment_seed 只写 `characters_item`（7 列，无 Desc 列），不写 `characters_item_attr`；存档 `UpdateItemAttr` 是 UPDATE-only ⇒ 种子 MakeIndex=900003 无 attr 行时 Desc 不会写进 DB（两侧同）；因此 Dura/DuraMax 可由快照 `characters_item` 槽 3（4000/6000）核对、Desc 由 203 帧尾与蓝字 dump 核对；若窗口要核 `characters_item_attr` Desc 落库需另补 attr 行夹具（不在本卡）。真机证据待 W-A2。",
+  "placement": {
+    "map": "3",
+    "x": 320,
+    "y": 328,
+    "note": "复用 gm_commands/repair_script_chain 已验格（沙巴克铁匠 (332,317) 西南邻格，3.map bk=671/fr=0 可走）。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:沙巴克铁匠",
+      "note": "确定性点沙巴克铁匠（map3 (320,328) 站位）；注入脚本来自 profile fixtures.files。"
+    },
+    {
+      "wait_for": 643,
+      "timeout_ms": 8000,
+      "note": "[@main] 说词面板（643），含 5 个改属性标签链接。"
+    },
+    {
+      "dlg_select": "@g_smake_lit",
+      "note": "T-217 部署字面量支：`GMEXECUTE 改属性 3 2 <$STR(M3)>`；脚本不展开 $ 变量，第三参字面量 ⇒ StrToInt 失败=0；SmakeItemCommand 写 Desc[2]=0、Desc[9]+1=1、RecalcAbilitys、SendUpdateItem(203)、蓝字回执。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "298-900003 8000/8000 0/0/0/0/0/0/0/0/0/1/0/0/0/0"
+      },
+      "timeout_ms": 5000,
+      "note": "等蓝字回执（批次最后一条：oracle 203→657→100；Rust 657→203→100）。蓝字正文逐字节 `298-900003 8000/8000 0/0/0/0/0/0/0/0/0/1/0/0/0/0`，Param=MakeWord(BlueMsgFColor=251,BlueMsgBColor=252)=0xFCFB。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          203
+        ],
+        "timeout_ms": 3000
+      },
+      "note": "203 存在性回执（已随蓝字泵入缓冲）：期望恰 1 条 SM_UPDATEITEM(203)，尾=EDCode(124B ClientItem) 含 MakeIndex=900003、Dura/DuraMax=8000/8000、Desc[2]=0、Desc[9]=1；与蓝字序差见 T-288。"
+    },
+    {
+      "dlg_select": "@g_smake_dura",
+      "note": "T-217 耐久支：`GMEXECUTE 改属性 3 14 4`；nValueType=14 ⇒ Dura=min(65,4)*1000=4000；Desc[9] 再 +1=2。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "298-900003 4000/8000 0/0/0/0/0/0/0/0/0/2/0/0/0/0"
+      },
+      "timeout_ms": 5000,
+      "note": "蓝字回执 `298-900003 4000/8000 0/0/0/0/0/0/0/0/0/2/0/0/0/0`；203 尾 Dura=4000/DuraMax=8000/Desc[9]=2。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          203
+        ],
+        "timeout_ms": 3000
+      },
+      "note": "203 存在性回执（累计口径；条数由 frames.ndjson compare 核）。"
+    },
+    {
+      "dlg_select": "@g_smake_duramax",
+      "note": "T-217 耐久上限支：`GMEXECUTE 改属性 3 15 6`；nValueType=15 ⇒ DuraMax=min(65,6)*1000=6000；Desc[9]=3；Dura 维持 4000。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "298-900003 4000/6000 0/0/0/0/0/0/0/0/0/3/0/0/0/0"
+      },
+      "timeout_ms": 5000,
+      "note": "蓝字回执 `298-900003 4000/6000 0/0/0/0/0/0/0/0/0/3/0/0/0/0`；203 尾 DuraMax=6000/Dura=4000/Desc[9]=3。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          203
+        ],
+        "timeout_ms": 3000
+      },
+      "note": "203 存在性回执。"
+    },
+    {
+      "dlg_select": "@g_smake_empty",
+      "note": "T-217 空槽支：`GMEXECUTE 改属性 2 2 1`；槽 2 空（只 seed 槽 3）⇒ UseItems[2].Index=0 走红字支，不 Recalc、不发 203。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "身上没指定物品!!!"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字 `身上没指定物品!!!`；零 203/657。"
+    },
+    {
+      "dlg_select": "@g_smake_range",
+      "note": "T-217 范围守卫支：`GMEXECUTE 改属性 13 1 1`；nWhere=13 越界 ⇒ 静默 return 无帧。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "期望零帧；收尾窗口后 probe 默认 softclose 触发存档。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "收尾收帧窗口。"
+    }
+  ]
+}
