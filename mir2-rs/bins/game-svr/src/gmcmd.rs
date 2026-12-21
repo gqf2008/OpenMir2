@@ -1527,7 +1527,7 @@ pub struct GmSession {
     pub is_master: bool,
     /// `PlayObject.GuildMove`（`PlayObject.cs:151`；脚本 `GuildMove` 置位，`@df56dfs` 的门之一）。
     pub guild_move: bool,
-    /// `PlayObject.Teleport`（装备派生；本仓未建模该派生 ⇒ 缺省 false，见 T-169）。
+    /// `PlayObject.Teleport`（T-169：Ringl/Ringr `Shape==112` 且 `Dura>0` 由 `RecalcAbilitys` 置 true；oracle 无 false 重置点 ⇒ 粘滞，新登录对象默认 false）。
     pub teleport: bool,
     /// `PlayObject.DearName`（记录 `dear_name`；空 = 未婚）。
     pub dear_name: String,

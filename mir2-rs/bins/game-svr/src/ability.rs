@@ -167,6 +167,9 @@ const SHAPE_RING_OF_SUCKHEALTH: u8 = 136;
 const SHAPE_BRACELET_OF_SUCKHEALTH: u8 = 137;
 /// `ItemShapeConst.NECKLACE_OF_SUCKHEALTH`（`src/M2Server/Actor/ActorConst.cs:120`）——虹魔项链。
 const SHAPE_NECKLACE_OF_SUCKHEALTH: u8 = 138;
+/// `ItemShapeConst.RING_SPACEMOVE_ITEM`（`src/M2Server/Actor/ActorConst.cs:56`）——传送戒指。
+/// 命中即置 `Teleport = true`（`PlayObject.cs:2235-2237`；oracle 无 false 重置点 ⇒ 粘滞）。
+const SHAPE_RING_SPACEMOVE_ITEM: u8 = 112;
 /// `ItemShapeConst.RING_REVIVAL_ITEM`（`src/M2Server/Actor/ActorConst.cs:64`）——复活戒指。
 const SHAPE_RING_REVIVAL_ITEM: u8 = 114;
 /// `ItemShapeConst.RING_FIREBALL_ITEM`（`src/M2Server/Actor/ActorConst.cs:68`）——火球戒指。
@@ -546,6 +549,12 @@ pub struct RecalcOutput {
     /// `PlayObject.HitSpeed`（`PlayObject.cs:2899` 的 `HitSpeed = AddAbil.HitSpeed`）——
     /// 657 `SM_CHARSTATUSCHANGED` 末参的**收件人自己**的值（`PlayObject.Message.cs:1846`）。
     pub hit_speed: u16,
+    /// **T-169**：本次 `RecalcAbilitys()` 里 Ringr/Ringl 槽（`Dura > 0`）的
+    /// `Shape == RING_SPACEMOVE_ITEM(112)` 是否命中（`PlayObject.cs:2235-2237`）。
+    ///
+    /// oracle 只在命中时写 `Teleport = true`，全仓**没有任何 `Teleport = false`** ⇒ 粘滞
+    /// 锁存（同 Revival/FlameRing；新 `PlayObject` 默认 false）。落账方 `sg.gm.teleport |= …`。
+    pub teleport: bool,
     /// **PL-1 / P32**：本次 `RecalcAbilitys()` 里 Ringr/Ringl 槽的
     /// `Shape == RING_REVIVAL_ITEM(114)` 是否命中（`PlayObject.cs:2241-2243`）。
     ///
@@ -704,6 +713,8 @@ pub fn recalc_abilitys_with_prior_and_skills(
     let mut sh_bracelet = false;
     let mut moxie_suite: i32 = 0;
     let mut suckup_enemy_health_rate: i32 = 0;
+    // T-169：传送戒指（`PlayObject.cs:2235-2237` 的 `RING_SPACEMOVE_ITEM`）。
+    let mut teleport = false;
     // P32：复活戒指（`PlayObject.cs:2241` 的 `RING_REVIVAL_ITEM`）。
     let mut revival = false;
     // Lane B：火球/治愈戒指（`PlayObject.cs:2244/2247`，只在 `Dura > 0` 的 Ringl/Ringr 槽上）。
@@ -773,6 +784,9 @@ pub fn recalc_abilitys_with_prior_and_skills(
                 }
                 _ => {}
             }
+        }
+        if (slot == SLOT_RING_L || slot == SLOT_RING_R) && tpl.shape == SHAPE_RING_SPACEMOVE_ITEM {
+            teleport = true;
         }
         if (slot == SLOT_RING_L || slot == SLOT_RING_R) && tpl.shape == SHAPE_RING_REVIVAL_ITEM {
             revival = true;
@@ -878,6 +892,7 @@ pub fn recalc_abilitys_with_prior_and_skills(
         sub,
         add,
         hit_speed,
+        teleport,
         revival,
         flame_ring,
         recovery_ring,
@@ -2123,6 +2138,101 @@ mod tests {
             !recalc_abilitys(&cat, &inputs).revival,
             "Dura==0 的戒指不置 Revival（oracle 在 Shape 分支前 continue）"
         );
+    }
+
+    /// **T-169**：传送戒指 `Shape==112`（`PlayObject.cs:2235-2237`）派生：只认 Ringl/Ringr
+    /// 且 `Dura > 0`（Dura==0 在 Shape 分支前 `continue`）；其它槽/其它 Shape 不置位。
+    #[test]
+    fn recalc_reports_teleport_ring_only_from_durable_ring_slots() {
+        let ring = StdItem {
+            name: "TeleportRing".to_string(),
+            std_mode: 22,
+            shape: 112,
+            dura_max: 5000,
+            ..StdItem::default()
+        };
+        let cat = StdItemCatalog::from_items([(1u16, ring)]);
+        let abil = Ability {
+            level: 1,
+            ..Ability::default()
+        };
+        let bonus = NakedAbility {
+            dc: 0,
+            mc: 0,
+            sc: 0,
+            ac: 0,
+            mac: 0,
+            hp: 0,
+            mp: 0,
+            hit: 0,
+            speed: 0,
+            reserved: 0,
+        };
+        let run = |slots: &[Option<ItemInstance>]| {
+            recalc_abilitys(
+                &cat,
+                &RecalcInputs {
+                    job: 0,
+                    abil: &abil,
+                    bonus_abil: &bonus,
+                    bonus_tick_hit: 25,
+                    bonus_tick_speed: 35,
+                    cur_hp: 0,
+                    cur_mp: 0,
+                    use_items: slots,
+                    bag: &[],
+                },
+            )
+            .teleport
+        };
+        let mut slots = vec![None; USE_ITEMS_LEN];
+        slots[SLOT_RING_L] = Some(ItemInstance {
+            index: 1,
+            dura: 5000,
+        });
+        assert!(run(&slots), "Ringl + Shape 112 + Dura>0 ⇒ teleport=true");
+        slots[SLOT_RING_L] = None;
+        slots[SLOT_RING_R] = Some(ItemInstance { index: 1, dura: 1 });
+        assert!(run(&slots), "Ringr 同样命中");
+        slots[SLOT_RING_R] = None;
+        slots[SLOT_DRESS] = Some(ItemInstance {
+            index: 1,
+            dura: 5000,
+        });
+        assert!(!run(&slots), "非戒指槽的 Shape 112 不置 Teleport");
+        slots[SLOT_DRESS] = None;
+        slots[SLOT_RING_L] = Some(ItemInstance { index: 1, dura: 0 });
+        assert!(
+            !run(&slots),
+            "Dura==0 的传送戒指不置 Teleport（oracle Shape 分支前 continue）"
+        );
+        let other = StdItem {
+            name: "RevivalRing".to_string(),
+            std_mode: 22,
+            shape: 114,
+            dura_max: 5000,
+            ..StdItem::default()
+        };
+        let cat_other = StdItemCatalog::from_items([(1u16, other)]);
+        slots[SLOT_RING_L] = Some(ItemInstance {
+            index: 1,
+            dura: 5000,
+        });
+        let out = recalc_abilitys(
+            &cat_other,
+            &RecalcInputs {
+                job: 0,
+                abil: &abil,
+                bonus_abil: &bonus,
+                bonus_tick_hit: 25,
+                bonus_tick_speed: 35,
+                cur_hp: 0,
+                cur_mp: 0,
+                use_items: &slots,
+                bag: &[],
+            },
+        );
+        assert!(!out.teleport, "其它戒指 Shape(114) 不置 Teleport");
     }
 
     /// **Lane B**：`Shape 115/116` 戒指标志（`PlayObject.cs:2244-2249`）：
