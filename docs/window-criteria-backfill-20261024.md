@@ -379,3 +379,5 @@
 > 模板同步：返工期 master 合入 `a30a6fa79`（`docs/window-criteria-template.md` + 只告警的
 > `tools/goal/window_criteria_lint.py`）。本文件的 ①–⑥ 与模板 §1 同名同义，**未改判据口径**；
 > lint 的输入契约是 `status.work` 散文段（本卡受 acceptance ⑦ 约束只发 comment，不改他人 status），故未调用 lint 改任何卡。
+
+> **2026-12-21 注（T-199，merge `3b3b552f6`）**：本文历史行引用 T-199 原文「654（RM_CHANGELIGHT）/709（SendDelItems）本窗口显式不比对（Rust 未实现）」已过期——whitelist T-199 2026-12-21 注订正旧「709」系笔误（单件 `SendDelItems` 编码是 `SM_DELITEM(202)`），且 `openmir2-weapon-durability-tail-20261221` 已接燃尽 202/654/655+Recalc、成功支 203+Recalc 等；历史窗口记录保留，新真机窗口按更新后判据另采。

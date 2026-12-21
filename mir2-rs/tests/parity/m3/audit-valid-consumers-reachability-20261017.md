@@ -506,3 +506,5 @@ sed -n '1337,1341p' src/M2Server/Magic/MagicManager.cs
 - 仓库：**零改动**（未写任何文件、未建 worktree、未 `git add`/`commit`）。
 - 未起任何服务/客户端/假人；未占端口；未写库；未动 `E:/MirServer/**`。
 - **未跑 cargo**（全程静态调用图 + `grep`/`sed`/`cat`）。
+
+> **2026-12-21 注（T-258，merge `36ec49e44`）**：本报告关于 `castle.rs::apply_structure_events`「无生产调用方（归卡 M3⑧）」的历史行已过期——`openmir2-structure-events-wiring-20261221` 已把 world tick `apply_castle_map_event_impl`、宿主 `castle_official_action_exec`/`initialize_castle`/`StartWallconquestWar`/城堡 tick 循环统一接到该 helper，并补齐 `mag_make_defence_area`/`chat::hear_targets_at`/走位扇出候选集的 `Valid` 门；现行以 `crates/world-bevy/src/castle.rs`/`world.rs` 与 whitelist T-258 为准（历史正文保留）。

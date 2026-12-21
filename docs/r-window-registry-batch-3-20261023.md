@@ -129,3 +129,5 @@ need_items 重新出现：{"condition":2,"item":"openmir2-run-gap-mb3",
 - 只动写集三文件；未改任何卡片 status（无 comment——本批无需裁决项）、未改 `approved_by`。
 - 未起栈、未连库、未占端口；未合并、未自签 review、未删 worktree。
 - 剩余 **17 张**（下一批仍是本卡；名单每批现取）。
+
+> **2026-12-21 注（T-251，merge `6630bcc75`）**：本文历史行提及的「未接的 7 参调用点（AttackDirect/Fireball/ExplosionSpider/DoubleCritical/MagCow/SpitSpider/ElectronicScolpion/BoneKing/CowKing）」已由 `openmir2-rm-refmessage-7arg-sites-20261221` 只读差分核对为 base 已全接（9 类均触发延时 Struck 并由宿主构造牙固定；whitelist T-251 2026-12-21 注）；仍未采真机 R 窗口，历史正文保留。

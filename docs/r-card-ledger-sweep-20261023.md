@@ -282,3 +282,5 @@ grep "^| T-" mir2-rs/tests/parity/whitelist.md   # T-* 与卡片的关联
 ```
 
 > **未做**：未 closed 任何卡；未改代码/白名单/board.toml；未动其他 agent 的 worktree 或 inbox。本线只写本文件 + 各卡一条签名条目。
+
+> **2026-12-21 注（T-251，merge `6630bcc75`）**：本文历史行提及的「未接的 7 参调用点（AttackDirect/Fireball/ExplosionSpider/DoubleCritical/MagCow/SpitSpider/ElectronicScolpion/BoneKing/CowKing）」已由 `openmir2-rm-refmessage-7arg-sites-20261221` 只读差分核对为 base 已全接（9 类均触发延时 Struck 并由宿主构造牙固定；whitelist T-251 2026-12-21 注）；仍未采真机 R 窗口，历史正文保留。

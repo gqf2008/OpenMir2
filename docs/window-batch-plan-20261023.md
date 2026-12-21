@@ -517,3 +517,5 @@ python -I tools/goal/goal_gate.py --json
 | A-4 Important：`rules.json` 概念混用 | 新增 §7.1「概念边界」：rules.json = 比较器掩码，≠ Rust 出帧；`upgrade_retrieve` 的能跑理由改追 T-95 接缝（`shop.rs:1346` / `lib.rs:5741` / `merchant.rs:1348`） |
 | A-5 Minor：`upgrade_retrieve` 夹具前置不全 | §7.4 补「武器在手、金币 ≥ 10000、背包有黑铁矿」三项（场景 note 原文：缺一必红） |
 | A-6 Minor：全文件 CRLF→LF 噪声 | 本分支基于 `80935bac9`，相对它的 diff 只含 §7 文本，不再扩大换行噪声；CRLF→LF 已在 `80935bac9` 一次性发生（`git diff --ignore-cr-at-eol 38ffb0bfe 80935bac9` 只剩 §7 的 +60 行），合并时随该提交带入 |
+
+> **2026-12-21 注（T-251，merge `6630bcc75`）**：本文历史行提及的「未接的 7 参调用点（AttackDirect/Fireball/ExplosionSpider/DoubleCritical/MagCow/SpitSpider/ElectronicScolpion/BoneKing/CowKing）」已由 `openmir2-rm-refmessage-7arg-sites-20261221` 只读差分核对为 base 已全接（9 类均触发延时 Struck 并由宿主构造牙固定；whitelist T-251 2026-12-21 注）；仍未采真机 R 窗口，历史正文保留。

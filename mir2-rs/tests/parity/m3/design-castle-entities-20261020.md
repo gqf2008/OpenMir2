@@ -307,3 +307,5 @@ grep -n "settle_deaths(&mut record, false)\|monster_ai_tick" mir2-rs/crates/worl
   ⇒ 部署应为 **0 实体、仅 4 条告警**；`Castle/0` 夹具成功 **16 个**（1 门+3 墙+12 弓手），墙名中/右互换照抄。
 - RNG：成功造怪 6 抽（ctor 4 + Dir + CoolEye）；未知名 0 抽。插入点 `LoadMapQuest` 之后、`LoadMerchant` 之前，
   复用 `create_monster_oracle` 与同一 `world.rng`。tier=R。
+
+> **2026-12-21 注（T-258，merge `36ec49e44`）**：本报告关于 `castle.rs::apply_structure_events`「无生产调用方（归卡 M3⑧）」的历史行已过期——`openmir2-structure-events-wiring-20261221` 已把 world tick `apply_castle_map_event_impl`、宿主 `castle_official_action_exec`/`initialize_castle`/`StartWallconquestWar`/城堡 tick 循环统一接到该 helper，并补齐 `mag_make_defence_area`/`chat::hear_targets_at`/走位扇出候选集的 `Valid` 门；现行以 `crates/world-bevy/src/castle.rs`/`world.rs` 与 whitelist T-258 为准（历史正文保留）。
