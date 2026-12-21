@@ -1,0 +1,619 @@
+{
+  "name": "frame_queue_order",
+  "description": "W-B WB-C2 / T-208：单场景/3 会话覆盖 4 处部署可达批内排水点。每个排水点收件人各自建 .NET 四叉最小堆；比较器对 ident=100 默认 multiset 会掩序 ⇒ 本 profile 用 strict_order_idents=[100,31,767,200] 把 masked_order 判 FAIL（不靠 ignore-idents）。注：① npc::dequeue_order 是构造级，不在此场景；② 交易四条前置中两条背包容量在 MaxBagItem=46 下不可能同时失败（sum 矛盾），两场交易反向覆盖四条文案（每条 3 red + cancel 绿字同排 4-tie）；③ 多颗金刚石 SM_SYSMESSAGE 无生产可达路径（sell_off_end 首循环已滤掉 catalog None 物品），只验多寄售取消（3×767 count + 3×SM_ADDITEM 逆序可辨；767 同 body 堆序字节不可区分）。离线 shape 只证可达；真机证据由 W-B 窗生产。",
+  "sessions": [
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "params": {},
+  "steps": [
+    {
+      "session": "s1",
+      "sleep": 500,
+      "note": "等 MonGen 前插 3 行首刷稳定（每 200ms 一行）"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 3017,
+        "recog": 2490397,
+        "tag": 9,
+        "param": 0,
+        "series": 0
+      },
+      "note": "CM_SPELL(3017)：tag=9 地狱火；recog=MakeLong(29,38) 目标 (29,38)（南向 5 格，|dy|=5≤8）；param/series=0 无 targetActor（B5 穿透过 click 坐标命中 (29,34..38) 的 3 只牛）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          638
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "成功支 638（非 self 守卫，施法者收 638）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          31
+        ],
+        "recog_is": "other"
+      },
+      "timeout_ms": 4000,
+      "note": "600ms 后 pending_mag_struck 交付：施法者收 3 条 SM_STRUCK(31)，recog=受击怪(非 self)；顺序由每收件人四叉堆决定（逐字节/序由 compare+strict 判）"
+    },
+    {
+      "session": "s1",
+      "sleep": 500,
+      "note": "收齐同批 3 条 31 与尾帧"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 23002,
+        "recog": 6001,
+        "text": "★武器★"
+      },
+      "note": "CM_SELLOFFADDITEM recog=MakeIndex 6001 tail=★武器★"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          23003
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_SELLOFFADDITEM_OK(23003)"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 23015,
+        "recog": 1000,
+        "text": "winplay6"
+      },
+      "note": "CM_SELLOFFEND recog=nSellGold=1000 param=nGameDiamond=0 tag=nCode=0 tail=买方名 winplay6（≠自己）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          23016
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_SELLOFFEND_OK(23016)；767 同批稍后"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 23002,
+        "recog": 6002,
+        "text": "★武器★"
+      },
+      "note": "CM_SELLOFFADDITEM recog=MakeIndex 6002 tail=★武器★"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          23003
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_SELLOFFADDITEM_OK(23003)"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 23015,
+        "recog": 1000,
+        "text": "winplay6"
+      },
+      "note": "CM_SELLOFFEND recog=nSellGold=1000 param=nGameDiamond=0 tag=nCode=0 tail=买方名 winplay6（≠自己）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          23016
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_SELLOFFEND_OK(23016)；767 同批稍后"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 23002,
+        "recog": 6003,
+        "text": "★武器★"
+      },
+      "note": "CM_SELLOFFADDITEM recog=MakeIndex 6003 tail=★武器★"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          23003
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_SELLOFFADDITEM_OK(23003)"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 23015,
+        "recog": 1000,
+        "text": "winplay6"
+      },
+      "note": "CM_SELLOFFEND recog=nSellGold=1000 param=nGameDiamond=0 tag=nCode=0 tail=买方名 winplay6（≠自己）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          23016
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_SELLOFFEND_OK(23016)；767 同批稍后"
+    },
+    {
+      "session": "s1",
+      "sleep": 200,
+      "note": "等上架帧收齐"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 23024
+      },
+      "note": "CM_CANCELSELLOFFITEMING：逆序遍历 3 条自身 entry（6003/6002/6001）→ 3×AddItem(200, Dura 103/102/101 逆序)+3×menu_ok(767)+WeightChanged(622)"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          767
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_MENU_OK 到（3 条同 body=取消寄售成功!；count/序由 compare 判）"
+    },
+    {
+      "session": "s1",
+      "sleep": 300,
+      "note": "收齐取消批"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1025
+      },
+      "note": "CM_DEALTRY：s1 面向 (30,33) 的 s2，双方对面（Dir 2/6）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          673
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "SM_DEALMENU(673)"
+    },
+    {
+      "session": "s1",
+      "sleep": 200
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1026,
+        "recog": 6001,
+        "text": "★武器★"
+      },
+      "note": "s1 放 1 件（DealItemList=1）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          675
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1026,
+        "recog": 7001,
+        "text": "★武器★"
+      },
+      "note": "s2 放第 1 件"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          675
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1026,
+        "recog": 7002,
+        "text": "★武器★"
+      },
+      "note": "s2 放第 2 件（DealItemList=2；双方背包 46 满：cond1 me=46-(46-1)=1 < 2 true，cond3 other=46-(46-2)=2 < 1 false）"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          675
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1029,
+        "recog": 1
+      },
+      "note": "CM_DEALCHGGOLD recog=1：s1 押 1 金（Gold=500000000）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          684
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1029,
+        "recog": 1
+      },
+      "note": "s2 押 1 金"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          684
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "sleep": 1300,
+      "note": "越过 DealOKTime=1000ms（两端 deal_last_tick）"
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1030
+      },
+      "note": "s2 先 CM_DEALEND：置 s2.DealSuccess=true（s1 未确认 ⇒ 回双方绿字）"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          100
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s2",
+      "sleep": 250
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1030
+      },
+      "note": "s1 再 CM_DEALEND：other.DealSuccess=true ⇒ 四检全评；本场 cond1(YourBagSizeTooSmall)+cond2(YourGoldLargeThenLimit)+cond4(DealHumanGoldLargeThenLimit)=3 red + cancel 绿字（同 ident 100，入队序 [r1,r2,r3,g] ⇒ 四叉堆出队 [r1,g,r3,r2]）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          681
+        ]
+      },
+      "timeout_ms": 4000,
+      "note": "SM_DEALCANCEL(681)"
+    },
+    {
+      "session": "s1",
+      "sleep": 450,
+      "note": "收齐 4 条 100 与取消帧"
+    },
+    {
+      "session": "s1",
+      "sleep": 3300,
+      "note": "越过 TryDealTime=3000ms（上轮 cancel 写 deal_last_tick）"
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1025
+      },
+      "note": "第二场：s2 发起交易（面向 s1）"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          673
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s2",
+      "sleep": 200
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1026,
+        "recog": 7001,
+        "text": "★武器★"
+      },
+      "note": "s2 放 2 件（此时 s2=后续 me）"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          675
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1026,
+        "recog": 7002,
+        "text": "★武器★"
+      }
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          675
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1026,
+        "recog": 6001,
+        "text": "★武器★"
+      },
+      "note": "s1 放 1 件"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          675
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1029,
+        "recog": 1
+      },
+      "note": "s2 押 1 金"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          684
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1029,
+        "recog": 1
+      },
+      "note": "s1 押 1 金"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          684
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "sleep": 1300
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1030
+      },
+      "note": "s1 先确认"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          100
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "sleep": 250
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1030
+      },
+      "note": "s2 再确认（me=s2）：cond3(DealHumanBagSizeTooSmall)+cond2+cond4=3 red + cancel 绿字，入队 [r2,r3,r4,g] ⇒ 堆出 [r2,g,r4,r3]；两场合计覆盖全部 4 条前置文案"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          681
+        ]
+      },
+      "timeout_ms": 4000
+    },
+    {
+      "session": "s2",
+      "sleep": 450
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1019,
+        "param": 1
+      },
+      "note": "s2 CM_GROUPMODE param=1 AllowGroup=true"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          659
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s3",
+      "send": {
+        "ident": 1019,
+        "param": 1
+      },
+      "note": "s3 CM_GROUPMODE param=1"
+    },
+    {
+      "session": "s3",
+      "wait_for": {
+        "idents": [
+          659
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1020,
+        "text": "winplay6"
+      },
+      "note": "s1(团长 L) CM_CREATEGROUP 目标 winplay6 ⇒ [L,T]"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          660
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "sleep": 200
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1021,
+        "text": "winplay22"
+      },
+      "note": "s1 CM_ADDGROUPMEMBER 目标 winplay22 ⇒ [L,T,U]；尾 GotoLabel @GroupAddMember 执行注入脚本 GMEXECUTE vv杀死 winplay0（抬权）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          662
+        ]
+      },
+      "timeout_ms": 3000
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "已经退出了本组."
+      },
+      "timeout_ms": 6000,
+      "note": "团长死亡 settle_deaths→party_del_member：逆序 LeaveGroup 使每成员收 3 条 RM_GROUPMESSAGE（U/T/L 退出文案，逐员四叉堆 [0,2,1]）"
+    },
+    {
+      "session": "s1",
+      "sleep": 400
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "已经退出了本组."
+      },
+      "timeout_ms": 4000
+    },
+    {
+      "session": "s3",
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "已经退出了本组."
+      },
+      "timeout_ms": 4000
+    },
+    {
+      "session": "s1",
+      "sleep": 300,
+      "note": "收尾"
+    }
+  ]
+}
