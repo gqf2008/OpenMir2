@@ -152173,6 +152173,9 @@ fn ",
 
     #[path = "spell_explicit_magidx_tail_tests.rs"]
     mod spell_explicit_magidx_tail_tests;
+
+    #[path = "rm_refmessage_7arg_sites_tests.rs"]
+    mod rm_refmessage_7arg_sites_tests;
 }
 
 #[cfg(test)]

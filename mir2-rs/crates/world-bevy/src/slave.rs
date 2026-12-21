@@ -1859,19 +1859,24 @@ impl World {
     /// `AnimalObject.HitMagAttackTarget` 200ms、`ArcherGuard.AttackTarger`
     /// `max(|Δx|,|Δy|)*50+600`）共用。
     ///
-    /// HP/MaxHP 是**发送时刻的快照**（oracle 在调用行读 `target.WAbil.HP/MaxHP`），
+    /// HP/MaxHP 是**发送时刻的快照**（oracle 在调用行读该调用点所写的对象：多数为收件人，
+    /// `DoubleCriticalMonster`/`SpitSpider` 为攻方——见 `send_struck_delay_msg_attacker_hp_impl`），
     /// 到点广播的 `SM_STRUCK` 用的就是它们，不是到点时的实时值。
     ///
-    /// **oracle 7 参调用点清单**（`src/**` 全扫，2026-10-18）：
-    /// - **已接**：`_Attack` 200ms（`BaseObject.Attack.cs:57`）、
-    ///   `AnimalObject.HitMagAttackTarget` 200ms（`AnimalObject.cs:377`；Rust 侧
-    ///   ScultureKing 已接，BoneKing/CowKing 未移植）、`GasAttackMonster.GasAttack` 300ms
-    ///   （`:30`）、`ArcherGuard.AttackTarger`（`:34`）与 `DualAxeMonster.FlyAxeAttack`
-    ///   （`:27`）的 `max(|Δx|,|Δy|)*50+600`。
-    /// - **登记（未移植/未接）**：`AttackDirect` 500ms（`BaseObject.Attack.cs:78`，函数未建模）、
-    ///   `ExplosionSpider.DoSelfExplosion` 700ms（类未移植）、`DoubleCriticalMonster` 300ms、
-    ///   `ElectronicScolpionMon` 200ms、`MagCowMonster` 300ms、`SpitSpider` 300ms（类未移植）、
-    ///   `FireballMonster.cs:41`（ident = `RM_DELAYMAGIC`，600ms，**MB-9 归属**，未接）。
+    /// **oracle 7 参调用点清单**（`src/**` 全扫；2026-12-21 T-251 复核：全部已接）：
+    /// - `_Attack` 200ms（`BaseObject.Attack.cs:57`）；
+    /// - `AnimalObject.HitMagAttackTarget` 200ms（`AnimalObject.cs:377`；ScultureKing 102 与
+    ///   BoneKing 134 共用）；`GasAttackMonster.GasAttack` 300ms（`:30`）；`ArcherGuard.AttackTarger`
+    ///   （`:34`）与 `DualAxeMonster.FlyAxeAttack`（`:27`）的 `max(|Δx|,|Δy|)*50+600`；
+    /// - `AttackDirect` 500ms（`BaseObject.Attack.cs:78`，`world.rs::skill_attack_damage_impl`）；
+    /// - `ExplosionSpider.DoSelfExplosion` 700ms（`ExplosionSpider.cs:40`）；
+    /// - `DoubleCriticalMonster.DoubleAttack` 300ms（`:67`，攻方 HP 快照）、
+    ///   `SpitSpider.SpitAttack` 300ms（`SpitSpider.cs:43`，攻方 HP 快照）、
+    ///   `MagCowMonster.MagicAttack` 300ms（`MagCowMonster.cs:27`，收件人 HP 快照）；
+    /// - `ElectronicScolpionMon.LightingAttack` 200ms（`ElectronicScolpionMon.cs:28`）；
+    /// - `CowKingMonster.Attack` 200ms（经 `HitMagAttackTarget`）；
+    /// - `FireballMonster.cs:41`（ident = `RM_DELAYMAGIC`，600ms，入怪自己队列，走
+    ///   `send_struck_delay_msg_7_impl`，不是本函数）。
     pub fn send_struck_delay_msg_refmessage(
         &mut self,
         receiver_id: i32,
