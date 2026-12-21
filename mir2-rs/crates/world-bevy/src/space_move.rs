@@ -67,6 +67,68 @@ where
     None
 }
 
+/// `Messages.RM_SPACEMOVE_SHOW`（`mir2-rs/crates/protocol/src/messages.rs:543`；`SpaceMove` `nInt != 1`）。
+pub const RM_SPACEMOVE_SHOW: u16 = 8100;
+/// `Messages.RM_SPACEMOVE_SHOW2`（`mir2-rs/crates/protocol/src/messages.rs:542`；`SpaceMove` `nInt == 1`）。
+pub const RM_SPACEMOVE_SHOW2: u16 = 8099;
+
+/// `SpaceMove` 的 `DeleteFromMap(CurrX, CurrY, CellType, ActorId, this)` 半边（oracle
+/// `BaseObject.cs:1114` / `Envirnoment.cs:635-702`）：按 `(cell_type, actor_id)` 精确删格对象，
+/// 并把 `AddToMaped` 清 false（仅真的删到时，对应 oracle `CellObject.ActorObject && mapObject != null`）。
+///
+/// 同时复刻 `VisibleHumanList.Clear()`/`VisibleActors.Clear()`（`:1115-1120`）：清空实体
+/// `visible_actors`/`is_visible_active`（成功/失败都清，oracle 在随机移位环之前就清）。
+pub(crate) fn space_move_delete_old<A: crate::entity::EntityAccess>(
+    access: &mut A,
+    sim: &mut crate::world::SimState,
+    actor_id: i32,
+    map_id: usize,
+    x: i32,
+    y: i32,
+    cell_type: CellType,
+) -> bool {
+    let removed = sim
+        .maps
+        .get_mut(map_id)
+        .is_some_and(|map| map.delete_from_map(x, y, cell_type, actor_id));
+    if removed {
+        if let Some(b) = access.map_binding_mut(actor_id) {
+            b.add_to_mapped = false;
+        }
+    }
+    if let Some(b) = access.map_binding_mut(actor_id) {
+        b.visible_actors.clear();
+        b.is_visible_active = false;
+    }
+    removed
+}
+
+/// `SpaceMove` 把旧格对象重新 `AddMapObject` 回旧坐标（201 轮回滚 / 切图失败回滚）：
+/// 用 `cell_type` 新建 `CellObject`（新 `AddTime`、追加到旧格 `obj_list` **末尾**），并维护
+/// `add_to_mapped` 不变量。oracle 忽略 `AddMapObject` 返回值，这里返回是否真的追加。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn space_move_readd_old<A: crate::entity::EntityAccess>(
+    access: &mut A,
+    sim: &mut crate::world::SimState,
+    actor_id: i32,
+    map_id: usize,
+    x: i32,
+    y: i32,
+    cell_type: CellType,
+    add_time: i64,
+) -> bool {
+    let added = sim
+        .maps
+        .get_mut(map_id)
+        .is_some_and(|map| map.add_map_object(x, y, cell_type, actor_id, add_time));
+    if added {
+        if let Some(b) = access.map_binding_mut(actor_id) {
+            b.add_to_mapped = true;
+        }
+    }
+    added
+}
+
 /// `BaseObject.SpaceMove(sMap, nX, nY, nInt)`（`BaseObject.cs:1103-1180`）的**同服分支**。
 ///
 /// 验收形态是「单 GameSvr 单区单 World」⇒ `M2Share.ServerIndex == envir.ServerIndex` 恒真，
@@ -74,25 +136,30 @@ where
 ///
 /// 逐句对照：
 /// 1. `oldEnvir = Envir; nOldX = CurrX; nOldY = CurrY;`（`:1110-1112`）；
-/// 2. `Envir.DeleteFromMap(CurrX, CurrY, CellType, ActorId, this)` ⇒ [`World::disappear_a`]（只摘格）；
+/// 2. `Envir.DeleteFromMap(CurrX, CurrY, CellType, ActorId, this)` ⇒
+///    [`space_move_delete_old`]（按 `(CellType, ActorId)` 删格 + 清空 `visible_actors`）；
 /// 3. `Envir = envir; MapName = ...; CurrX = nX; CurrY = nY;`（`:1118-1121`）——
 ///    **在取数之前**就写落地图/坐标（oracle 同序）；
 /// 4. `SpaceMoveGetRandXY(Envir, ref tempX, ref tempY)`（`:1128`）⇒
 ///    [`space_move_get_rand_xy`]（**唯一取数点**；站点仍在本文件 ⇒ `space_move` 组，
 ///    与 `BaseObject.SpaceMoveGetRandXY@BaseObject.cs:1040` 对齐）；
-/// 5. 成功 ⇒ 写临时坐标、`AddMapObject`（返回 bool 在 oracle 被忽略）、`SpaceMoved = true`；
-///    失败（201 轮仍不可走）⇒ 回滚 `Envir/CurrX/CurrY` 并 `AddMapObject` 旧格（`:1147-1153`）；
+/// 5. 成功 ⇒ 写临时坐标、`AddMapObject(CurrX, CurrY, CellType, ActorId, this)`（新 `CellObject`，
+///    不复制源格的旧 `CellType`/对象字段）、`SpaceMoved = true`；失败（201 轮仍不可走）⇒
+///    回滚 `Envir/CurrX/CurrY` 并 `AddMapObject` 旧格（`:1147-1153`）；
 /// 6. `OnEnvirnomentChanged()`（`:1173`）：`CanReAlive && MonGen.Envir != Envir` ⇒
 ///    `CanReAlive = false; MonGen = null; ActiveCount--`（`BaseObject.cs:2747-2760`）。
 ///
-/// **登记（未建模）**：
-/// - 出帧面：`SendMsg(RM_CLEAROBJECTS/RM_CHANGEMAP)` + `SendRefMsg(RM_SPACEMOVE_SHOW2|SHOW)`
-///   （怪物无会话；AOI 由下一 tick 视野差集表现，见 `World::disappear_a` 同款登记）；
-/// - 跨服支；
-/// - `OnEnvirnomentChanged` 的 `MonGen.ActiveCount--`：`MonGenState` 归宿主持有、不在 `World` 内
-///   ⇒ 只复刻实体侧可见效果（`can_re_alive=false; mon_gen=None`）。`mon_gen.is_some()` 期间实体
-///   恒在其出生的 MonGen 图上（首次异图移动即清位）⇒ `old_map_id != dest_map_id` 是
-///   `MonGen.Envir != Envir` 的等价判据。
+/// **出帧面**：成功时 `SendRefMsg(RM_SPACEMOVE_SHOW2|SHOW, Dir, CurrX, CurrY, 0, "")`
+/// （`:1137/1141`）由 [`crate::monai::send_ref_msg_impl_default`] 写入 `pending_monster_ref_msgs`
+/// （ident = [`RM_SPACEMOVE_SHOW2`] / [`RM_SPACEMOVE_SHOW`]，`nInt == 1` 分叉），宿主
+/// `drain_monster_ref_msgs` 转成 `SM_SPACEMOVE_SHOW2(807)` / `SM_SPACEMOVE_SHOW(801)` 投给
+/// ±12 格玩家。`RM_CLEAROBJECTS`/`RM_CHANGEMAP` 是 `SendMsg(this,…)` 只投怪物自己的
+/// MsgQueue（非玩家无客户端）⇒ 不产客户端帧。
+///
+/// **登记（未建模）**：跨服支；`OnEnvirnomentChanged` 的 `MonGen.ActiveCount--`：
+/// `MonGenState` 归宿主持有、不在 `World` 内 ⇒ 只复刻实体侧可见效果（`can_re_alive=false;
+/// mon_gen=None`）。`mon_gen.is_some()` 期间实体恒在其出生的 MonGen 图上（首次异图移动即清位）
+/// ⇒ `old_map_id != dest_map_id` 是 `MonGen.Envir != Envir` 的等价判据。
 ///
 /// 返回 `SpaceMoved`（落点成功）；`false` 表示已回滚到调用前的地图/坐标。
 pub(crate) fn monster_space_move(
@@ -102,6 +169,19 @@ pub(crate) fn monster_space_move(
     n_x: i32,
     n_y: i32,
 ) -> bool {
+    monster_space_move_with_int(world, actor_id, dest_map_id, n_x, n_y, 0)
+}
+
+/// 带 `nInt` 的入口：`nInt == 1` ⇒ `RM_SPACEMOVE_SHOW2`（oracle `BaseObject.cs:1137`），否则
+/// `RM_SPACEMOVE_SHOW`（`:1141`）。`monster_follow_master`（`MonsterObject.cs:322`）传 1。
+pub(crate) fn monster_space_move_with_int(
+    world: &mut World,
+    actor_id: i32,
+    dest_map_id: usize,
+    n_x: i32,
+    n_y: i32,
+    n_int: i32,
+) -> bool {
     monster_space_move_impl(
         &mut world.entities,
         &mut world.sim,
@@ -109,6 +189,7 @@ pub(crate) fn monster_space_move(
         dest_map_id,
         n_x,
         n_y,
+        n_int,
     )
 }
 
@@ -122,6 +203,7 @@ pub(crate) fn monster_space_move_impl<A: crate::entity::EntityAccess>(
     dest_map_id: usize,
     n_x: i32,
     n_y: i32,
+    n_int: i32,
 ) -> bool {
     let Some(dest_map) = sim.maps.get(dest_map_id) else {
         return false;
@@ -132,13 +214,15 @@ pub(crate) fn monster_space_move_impl<A: crate::entity::EntityAccess>(
         return false;
     }
     let (width, height) = (dest_map.width, dest_map.height);
-    let Some((old_map_id, old_x, old_y)) = access.get(actor_id).map(|e| (e.map_id, e.x, e.y))
+    let Some((old_map_id, old_x, old_y, cell_type)) = access
+        .get(actor_id)
+        .map(|e| (e.map_id, e.x, e.y, crate::world::entity_cell_type(&e)))
     else {
         return false;
     };
 
-    // 2. 摘旧格（oracle `DeleteFromMap`）。
-    crate::world::World::disappear_a_impl(access, sim, actor_id);
+    // 2. 摘旧格（oracle `DeleteFromMap(CurrX, CurrY, CellType, ActorId, this)`）+ 清可见列表。
+    space_move_delete_old(access, sim, actor_id, old_map_id, old_x, old_y, cell_type);
     // 3. 先写目标图/目标格（oracle 在 `SpaceMoveGetRandXY` 之前写 `CurrX/CurrY`）。
     if let Some(e) = access.transform_mut(actor_id) {
         e.map_id = dest_map_id;
@@ -160,14 +244,36 @@ pub(crate) fn monster_space_move_impl<A: crate::entity::EntityAccess>(
 
     let now = sim.clock_ms;
     let space_moved = found.is_some();
-    let added = match found {
+    match found {
         Some((x, y)) => {
             if let Some(e) = access.transform_mut(actor_id) {
                 e.x = x;
                 e.y = y;
             }
-            // 5-success. `AddMapObject`（`CellType = Monster`，`AnimalObject.cs:86`）。
-            sim.maps[dest_map_id].add_map_object(x, y, CellType::Monster, actor_id, now)
+            // 5-success. `AddMapObject(CurrX, CurrY, CellType, ActorId, this)`（新 CellObject；
+            // 不复制源格对象，落格类型 = entity_cell_type）。
+            let added = sim.maps[dest_map_id].add_map_object(x, y, cell_type, actor_id, now);
+            if let Some(b) = access.map_binding_mut(actor_id) {
+                b.add_to_mapped = added;
+            }
+            // 6. `SendRefMsg(RM_SPACEMOVE_SHOW2|SHOW, Dir, CurrX, CurrY, 0, "")`（`:1137/1141`）：
+            // 收件人由 `send_ref_msg_impl` 在新坐标处快照（±12 格玩家）。
+            let dir = access.get(actor_id).map_or(0, |e| e.ai.dir);
+            let ident = if n_int == 1 {
+                RM_SPACEMOVE_SHOW2
+            } else {
+                RM_SPACEMOVE_SHOW
+            };
+            crate::monai::send_ref_msg_impl_default(
+                access,
+                sim,
+                actor_id,
+                ident,
+                i32::from(dir),
+                x,
+                y,
+                0,
+            );
         }
         None => {
             // 5-fail. 回滚 `Envir/CurrX/CurrY` 并把对象重新登记到旧格（`BaseObject.cs:1147-1153`）。
@@ -180,12 +286,10 @@ pub(crate) fn monster_space_move_impl<A: crate::entity::EntityAccess>(
             if let Some(f) = access.flags_mut(actor_id) {
                 f.in_safe_zone = sim.maps.get(old_map_id).is_some_and(|m| m.safe_area());
             }
-            sim.maps[old_map_id].add_map_object(old_x, old_y, CellType::Monster, actor_id, now)
+            space_move_readd_old(
+                access, sim, actor_id, old_map_id, old_x, old_y, cell_type, now,
+            );
         }
-    };
-    // 本仓内部状态位（oracle `AddToMaped` 不在此处语义内）；保持「已落格」不变量。
-    if let Some(b) = access.map_binding_mut(actor_id) {
-        b.add_to_mapped = added;
     }
 
     // 6. `OnEnvirnomentChanged()`（实体侧可见效果；ActiveCount 登记未建模）。
@@ -198,4 +302,64 @@ pub(crate) fn monster_space_move_impl<A: crate::entity::EntityAccess>(
         }
     }
     space_moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::EntitySpawn;
+    use crate::map::CellObject;
+
+    /// `monster_space_move_with_int` 成功支：先删旧格、新格 `AddMapObject(CellType)` +
+    /// `SendRefMsg(RM_SPACEMOVE_SHOW2|SHOW, Dir, X, Y, 0, "")` 入队（nInt 分叉 807/801）。
+    #[test]
+    fn monster_space_move_emits_refmsg_show2_or_show_and_registers_cell_object() {
+        let mut w = World::new(32, 32);
+        w.clock_ms = 100_000;
+        w.open_session("p");
+        let mut pe = EntitySpawn::new(0, "p", 10, 10);
+        pe.race = crate::entity::ACTOR_RACE_PLAY;
+        let p = w.enter_map("p", pe, 0).expect("player");
+        let mut me = EntitySpawn::new(0, "m", 5, 5);
+        me.race = 80;
+        let mid = w.add_entity(me);
+        assert!(w.maps[0].add_map_object(5, 5, CellType::Monster, mid, 1));
+        w.clock_ms += 500;
+
+        assert!(monster_space_move_with_int(&mut w, mid, 0, 10, 10, 1));
+        let e = w.entities.get(mid).expect("monster");
+        assert_eq!((e.map_id, e.x, e.y), (0, 10, 10));
+        assert!(e.add_to_mapped);
+        let old = w.maps[0].cell(5, 5);
+        assert!(old.obj_list.is_empty(), "旧格对象已删");
+        let dst = w.maps[0].cell(10, 10);
+        let mo = dst
+            .obj_list
+            .iter()
+            .find(|o| o.cell_obj_id == mid)
+            .expect("新格含 monster");
+        assert_eq!(mo.cell_type, CellType::Monster);
+        assert_eq!(mo.add_time, w.clock_ms);
+        assert_eq!(w.pending_monster_ref_msgs.len(), 1);
+        let m = &w.pending_monster_ref_msgs[0];
+        assert_eq!(m.ident, RM_SPACEMOVE_SHOW2);
+        assert_eq!(m.actor_id, mid);
+        assert_eq!((m.n_param1, m.n_param2), (10, 10));
+        assert_eq!(m.w_param, i32::from(e.ai.dir));
+        assert!(m.recipients.contains(&p), "新位置 ±12 内的玩家收 RefMsg");
+
+        // nInt != 1 ⇒ RM_SPACEMOVE_SHOW。
+        w.pending_monster_ref_msgs.clear();
+        assert!(monster_space_move_with_int(&mut w, mid, 0, 12, 12, 0));
+        let m = w.pending_monster_ref_msgs.last().expect("show msg");
+        assert_eq!(m.ident, RM_SPACEMOVE_SHOW);
+        assert_eq!((m.n_param1, m.n_param2), (12, 12));
+        let _ = CellObject {
+            cell_obj_id: 0,
+            cell_type: CellType::Event,
+            actor_object: false,
+            add_time: 0,
+            item: None,
+        };
+    }
 }
