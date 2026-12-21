@@ -194,6 +194,29 @@
     {
       "session": "s1",
       "send": {
+        "ident": 3010,
+        "recog": 2162717,
+        "tag": 2
+      },
+      "note": "CM_TURN(3010) s1 面向东(2)：前方格 (30,33)=s2（状态化 Dir 供 GetPoseCreate；不依赖 DB Dir 载入细节）"
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 3010,
+        "recog": 2162718,
+        "tag": 6
+      },
+      "note": "CM_TURN(3010) s2 面向西(6)：前方格 (29,33)=s1（双方互面，CM_DEALTRY 的 faces_me 门）"
+    },
+    {
+      "session": "s1",
+      "sleep": 400,
+      "note": "越过 ActionIntervalTime=300ms 后再发 CM_DEALTRY"
+    },
+    {
+      "session": "s1",
+      "send": {
         "ident": 1025
       },
       "note": "CM_DEALTRY：s1 面向 (30,33) 的 s2，双方对面（Dir 2/6）"

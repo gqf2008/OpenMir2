@@ -4383,7 +4383,8 @@ def restore_equipment_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
 #   - dry-run：只打印计划，不连库/不写 DB。
 # ---------------------------------------------------------------------------
 CHARACTER_FIXTURE_KEYS = {"account", "char_name", "map", "x", "y", "dir", "gold",
-                          "hp", "mp", "max_hp", "max_mp", "bag", "bag_fill", "magic", "note"}
+                          "level", "hp", "mp", "max_hp", "max_mp",
+                          "bag", "bag_fill", "magic", "note"}
 CHARACTER_BAG_FILL_KEYS = {"index", "make_index_start", "count", "dura", "dura_max",
                            "std_mode", "ani_count", "note"}
 CHARACTER_BAG_KEYS = {"position", "index", "make_index", "std_mode", "ani_count",
@@ -4431,6 +4432,9 @@ def _validate_characters_fixture(value, where):
         if "gold" in it:
             _fixture_int(it["gold"], w + ".gold", 0, 0x7FFFFFFF)
             rec["gold"] = int(it["gold"])
+        if "level" in it:
+            _fixture_int(it["level"], w + ".level", 1, 255)
+            rec["level"] = int(it["level"])
         for k in ("hp", "mp", "max_hp", "max_mp"):
             if k in it:
                 _fixture_int(it[k], "%s.%s" % (w, k), 1, CHARACTER_ABIL_MAX)
@@ -4524,6 +4528,8 @@ def _chars_read_sql(db, pid, entry, colmap):
         cols.append(colmap["dir"])
     if "gold" in entry:
         cols.append(colmap["gold"])
+    if "level" in entry:
+        cols.append(colmap["level"])
     return ("SELECT %s FROM `%s`.`characters` WHERE `Id` = %d;\n"
             % (", ".join("`%s`" % c for c in cols), db, int(pid)), cols)
 
@@ -4609,7 +4615,7 @@ def run_characters_fixture(runner, side, prof, sc, decl, env, side_dir,
                 raise ConfigError("%s.characters 缺列 %s" % (db, need))
         # abilities / bag columns 只在需要时读
         abil_cols = bag_cols = None
-        if any(any(k in e for k in ("hp", "mp", "max_hp", "max_mp")) for e in entries):
+        if any(any(k in e for k in ("hp", "mp", "max_hp", "max_mp", "level")) for e in entries):
             abil_cols = [ln.split("\t")[0] for ln in sql(
                 "characters_fixture.abil.columns",
                 "SHOW COLUMNS FROM `%s`.`characters_ablity`;\n" % db).splitlines() if ln.strip()]
@@ -4658,7 +4664,7 @@ def run_characters_fixture(runner, side, prof, sc, decl, env, side_dir,
                     "map": e["map"], "x": e["x"], "y": e["y"],
                     "note": "fixtures.characters 落位校验"})
             # --- characters 字段 ---
-            if any(k in e for k in ("map", "x", "y", "dir", "gold")):
+            if any(k in e for k in ("map", "x", "y", "dir", "gold", "level")):
                 rd, cols = _chars_read_sql(db, pid, e, cmap_char)
                 fp_sql = _chars_fp_sql(db, pid, char_cols, cols)
                 row = (sql(tag0 + ".char.read", rd) or "").strip().split("\t")
@@ -4667,7 +4673,7 @@ def run_characters_fixture(runner, side, prof, sc, decl, env, side_dir,
                 before, idx = {}, 0
                 for c in cols:
                     v = row[idx]; idx += 1
-                    if c in ("CX", "CY", "Dir", "Gold"):
+                    if c in ("CX", "CY", "Dir", "Gold", "Level"):
                         before[c] = int(v)
                     else:
                         before[c] = v
@@ -4680,6 +4686,8 @@ def run_characters_fixture(runner, side, prof, sc, decl, env, side_dir,
                     sets.append("`%s` = %d" % (cmap_char["dir"], e["dir"]))
                 if "gold" in e:
                     sets.append("`%s` = %d" % (cmap_char["gold"], e["gold"]))
+                if "level" in e:
+                    sets.append("`%s` = %d" % (cmap_char["level"], e["level"]))
                 upd = ("UPDATE `%s`.`characters` SET %s WHERE `Id` = %d;\n"
                        % (db, ", ".join(sets), pid))
                 det["sql"]["char_update"] = upd.strip()
@@ -4696,9 +4704,11 @@ def run_characters_fixture(runner, side, prof, sc, decl, env, side_dir,
                     want[cmap_char["dir"]] = e["dir"]
                 if "gold" in e:
                     want[cmap_char["gold"]] = e["gold"]
+                if "level" in e:
+                    want[cmap_char["level"]] = e["level"]
                 got = {}
                 for c, v in zip(cols, after_row):
-                    got[c] = int(v) if c in ("CX", "CY", "Dir", "Gold") else v
+                    got[c] = int(v) if c in ("CX", "CY", "Dir", "Gold", "Level") else v
                 if got != want:
                     raise ConfigError("%s 角色字段写后读回不符：got=%r want=%r" % (tag0, got, want))
                 fp_after = _parse_bag_fp(sql(tag0 + ".char.fp2", fp_sql))
@@ -4707,18 +4717,19 @@ def run_characters_fixture(runner, side, prof, sc, decl, env, side_dir,
                 det["char"]["after"] = got
                 det["char"]["fp_after"] = fp_after
             # --- abilities ---
-            if any(k in e for k in ("hp", "mp", "max_hp", "max_mp")):
-                acols = ["Hp", "Mp", "MaxHP", "MAxMP"]
+            if any(k in e for k in ("hp", "mp", "max_hp", "max_mp", "level")):
+                acols = ["Hp", "Mp", "MaxHP", "MAxMP"] + (["Level"] if "level" in e else [])
                 acmap = _fixture_col_map(abil_cols)
                 acols = [acmap[c.lower()] for c in acols]
                 asel = "SELECT %s FROM `%s`.`characters_ablity` WHERE `PlayerId` = %d;\n" % (
                     ", ".join("`%s`" % c for c in acols), db, pid)
                 arow = (sql(tag0 + ".abil.read", asel) or "").strip().split("\t")
-                if len(arow) != 4 or any(x in ("", "NULL") for x in arow):
+                if len(arow) != len(acols) or any(x in ("", "NULL") for x in arow):
                     raise ConfigError("%s characters_ablity 缺行或列读不回：%r" % (tag0, arow))
                 abefore = dict(zip(acols, [int(x) for x in arow]))
                 asets = []
-                amap = {"hp": "Hp", "mp": "Mp", "max_hp": "MaxHP", "max_mp": "MAxMP"}
+                amap = {"hp": "Hp", "mp": "Mp", "max_hp": "MaxHP", "max_mp": "MAxMP",
+                        "level": "Level"}
                 for k, c in amap.items():
                     if k in e:
                         asets.append("`%s` = %d" % (acmap[c.lower()], e[k]))
@@ -4900,7 +4911,7 @@ def _char_restore_one(runner, res, env, timeout, tag_prefix):
                     row = (out or "").strip().split("\t")
                     vals = {}
                     for c, v in zip(obj["columns"], row):
-                        vals[c] = int(v) if c in ("CX", "CY", "Dir", "Gold") else v
+                        vals[c] = int(v) if c in ("CX", "CY", "Dir", "Gold", "Level") else v
                     if vals != obj["before"]:
                         errs.append("%s 角色字段还原后 %r != 原 %r" % (e["char_name"], vals, obj["before"]))
                     rc, out, _ = runner.run(side, "%s_%d_char_fp" % (tag_prefix, pid), argv,
@@ -13462,13 +13473,14 @@ def _selftest_wb_c2(tmp):
     # ---- 声明期 ----
     decl = _validate_fixture_decl({"characters": [
         {"account": "winplay0", "char_name": "winplay0", "map": "0122", "x": 29, "y": 33,
-         "dir": 2, "gold": 500000001, "hp": 500, "max_hp": 500, "mp": 500, "max_mp": 500,
+         "dir": 2, "gold": 500000001, "level": 46, "hp": 238, "max_hp": 238, "mp": 1000, "max_mp": 1000,
          "bag_fill": {"index": 206, "make_index_start": 6001, "count": 3,
                       "dura": 0, "dura_max": 4000},
          "magic": [{"magic_id": 9, "level": 0, "use_key": "1", "curr_train": 0}]},
     ]}, "selftest.fixtures")
     ch = decl["characters"][0]
     out.append((ch["map"] == "0122" and ch["dir"] == 2 and ch["gold"] == 500000001
+                and ch.get("level") == 46
                 and len(ch["bag"]) == 3 and [b["make_index"] for b in ch["bag"]] == [6001, 6002, 6003]
                 and ch["magic"][0]["magic_id"] == 9,
                 "WB2-1 characters 声明解析（位置/朝向/金币/HP/bag_fill 展开/magic）"))
@@ -13607,9 +13619,10 @@ def _selftest_wb_c2(tmp):
             self.chars = {
                 "a": {"Id": 6228, "ChrName": "winplay0", "LoginID": "winplay0",
                       "MapName": "B013", "CX": 7, "CY": 12, "Dir": 3, "Gold": 100,
-                      "Deleted": 0, "Extra": "x"},
+                      "Level": 1, "Deleted": 0, "Extra": "x"},
             }
-            self.abil = {"a": {"PlayerId": 6228, "Hp": 16, "Mp": 17, "MaxHP": 16, "MAxMP": 18}}
+            self.abil = {"a": {"PlayerId": 6228, "Level": 1, "Hp": 16, "Mp": 17,
+                               "MaxHP": 16, "MAxMP": 18}}
             self.bag = {"a": {i: {"Id": 100 + i, "Position": i, "MakeIndex": 0, "StdIndex": 0,
                                   "Dura": 0, "DuraMax": 0} for i in range(46)}}
             self.magic = {"a": {}}
@@ -13621,7 +13634,8 @@ def _selftest_wb_c2(tmp):
             if self.drift and self.writes:
                 return "deadbeef" * 4
             blob = "|".join("%s=%s" % (k, st[k]) for k in sorted(st) if k not in
-                            ("Id", "ChrName", "LoginID", "Deleted", "MapName", "CX", "CY", "Dir", "Gold"))
+                            ("Id", "ChrName", "LoginID", "Deleted", "MapName", "CX", "CY",
+                             "Dir", "Gold", "Level"))
             return hashlib.md5(blob.encode("utf-8")).hexdigest()
 
         def _bagfp(self, st, excl):
@@ -13640,9 +13654,9 @@ def _selftest_wb_c2(tmp):
             t = (stdin_text or "").strip()
             rc, out = 0, ""
             if "SHOW COLUMNS FROM `mir2_test_db`.`characters`" in t:
-                out = "\n".join("Id ChrName LoginID MapName CX CY Dir Gold Deleted Extra".split())
+                out = "\n".join("Id ChrName LoginID MapName CX CY Dir Gold Level Deleted Extra".split())
             elif "SHOW COLUMNS FROM `mir2_test_db`.`characters_ablity`" in t:
-                out = "\n".join("PlayerId Hp Mp MaxHP MAxMP".split())
+                out = "\n".join("PlayerId Level Hp Mp MaxHP MAxMP".split())
             elif "SHOW COLUMNS FROM `mir2_test_db`.`characters_bagitem`" in t:
                 out = "\n".join("Id PlayerId Position MakeIndex StdIndex Dura DuraMax".split())
             elif "SHOW COLUMNS FROM `mir2_test_db`.`characters_magic`" in t:
@@ -13753,12 +13767,14 @@ def _selftest_wb_c2(tmp):
         res = run_characters_fixture(fake, "rust", prof, sc, decl, {}, None)
         ap_ok = (res.get("rc") == 0 and fake.chars["a"]["MapName"] == "0122"
                  and fake.chars["a"]["CX"] == 29 and fake.chars["a"]["Gold"] == 500000001
-                 and fake.abil["a"]["Hp"] == 500 and fake.bag["a"][0]["StdIndex"] == 206
+                 and fake.chars["a"]["Level"] == 46 and fake.abil["a"]["Level"] == 46
+                 and fake.abil["a"]["Hp"] == 238 and fake.abil["a"]["MAxMP"] == 1000
+                 and fake.bag["a"][0]["StdIndex"] == 206
                  and fake.magic["a"].get(9, {}).get("level") == 0)
         err = restore_characters_fixture(fake, res, {})
         rs_ok = (err is None and fake.chars["a"]["MapName"] == orig["chars"]["a"]["MapName"]
                  and fake.chars["a"]["Gold"] == orig["chars"]["a"]["Gold"]
-                 and fake.abil["a"] == orig["abil"]["a"]
+                 and fake.chars["a"]["Level"] == 1 and fake.abil["a"] == orig["abil"]["a"]
                  and fake.bag["a"][0]["StdIndex"] == 0 and not fake.magic["a"])
         out.append((ap_ok and rs_ok, "WB2-8 characters 应用（落位/金币/HP/bag/magic 写读回）+ 还原回原值 [rc=%r err=%r restore=%r]"
                     % (res.get("rc"), (res.get("error") or "")[:160], err)))

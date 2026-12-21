@@ -202,11 +202,12 @@
         "y": 33,
         "dir": 4,
         "gold": 100,
-        "hp": 500,
-        "max_hp": 500,
-        "mp": 500,
-        "max_mp": 500,
-        "note": "s1：0122 (22,33)；HP/MaxHP=500；魔法 9 由 profile.magic 预置；MP 500"
+        "hp": 238,
+        "max_hp": 238,
+        "mp": 1000,
+        "max_mp": 1146,
+        "note": "s1：0122 (22,33)；HP/MaxHP=500；魔法 9 由 profile.magic 预置；MP 500",
+        "level": 46
       },
       {
         "account": "winplay6",
@@ -216,11 +217,12 @@
         "y": 33,
         "dir": 4,
         "gold": 100,
-        "hp": 510,
-        "max_hp": 510,
-        "mp": 500,
-        "max_mp": 500,
-        "note": "s2：0122 (25,33)；HP/MaxHP=510；距 s1 3 格（≤12 互见）"
+        "hp": 271,
+        "max_hp": 271,
+        "mp": 1000,
+        "max_mp": 1333,
+        "note": "s2：0122 (25,33)；HP/MaxHP=510；距 s1 3 格（≤12 互见）",
+        "level": 50
       }
     ],
     "monsters": [
@@ -273,6 +275,6 @@
         "walk_speed": 60000
       }
     ],
-    "note": "0122：玩家 (22,33)/(25,33)；毒蜘蛛贴北邻（7 参 SendStruckDelayMsg 生产）+ 南线 3 被动靶（鹿/羊/牛 hp 310/320/330，MAC=1）；walk_speed=60000 冻结走位；rng-log 固定种子"
+    "note": "0122：玩家 (22,33)/(25,33)；毒蜘蛛贴北邻（7 参 SendStruckDelayMsg 生产）+ 南线 3 被动靶（鹿/羊/牛 hp 310/320/330，MAC=1）；walk_speed=60000 冻结走位；rng-log 固定种子；角色 level/hp/mp：登录 RecalcLevelAbilitys 按 Level 重算上限并夹回，故 level46=MaxHP238、level50=MaxHP271（tag 可辨），MP 1000 足够一次地狱火"
   }
 }
