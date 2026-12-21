@@ -1,0 +1,175 @@
+{
+  "format": "card-window-profile/1",
+  "name": "repair_script_chain",
+  "description": "C10 / T-207 修理/脚本链 profile：alt 私有测试库结构 + D-9 oracle 布局 pin（Rust 侧 `MIR2_CLIENT_ABILITY_LAYOUT=0`，WMI `-PinChecks/-PinLog` 自证），并用 `fixtures.files` 在**两侧**同时把 `Envir/Market_Def/沙巴克铁匠-3.txt` 换成同一段 GBK 脚本：`[@main]` 给出 `<加经验/@gainexp> <修理/@fixall> <关闭/@do_close> <离 开/@exit>`，三个标签各只含一条已注册命令（`CHANGEEXP + 1000` / `REPAIRALL` / `CLOSE`；按 oracle `#ACT` 只执行首条已注册命令的硬规则拆成三个标签、记录间空行），无 #SAY ⇒ 不额外产生 643。配合 scenario `repair_script_chain.json`（木剑夹具 + CM_TAKEONITEM 上手 + name:沙巴克铁匠 点击）触发 `SM_WINEXP(44)` / `SM_DURACHANGE(642)` / `SM_MERCHANTDLGCLOSE(644)` 三帧。夹具由 card_window 备份原脚本 sha 并在停栈后还原；真机逐字节证据待窗口。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 20000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "files": {
+      "Envir/Market_Def/沙巴克铁匠-3.txt": "[@main]\n请选择: <加经验/@gainexp> <修理/@fixall> <关闭/@do_close> <离 开/@exit>\n\n[@gainexp]\n#ACT\nCHANGEEXP + 1000\n\n[@fixall]\n#ACT\nREPAIRALL\n\n[@do_close]\n#ACT\nCLOSE\n"
+    },
+    "note": "files 通道：两侧逐字节相同（UTF-8 JSON 文本在 card_window 写盘时编成 GBK）；写前备份原脚本、停栈后按 sha 还原（before_sha == restore_sha）。"
+  }
+}

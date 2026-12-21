@@ -1,0 +1,99 @@
+{
+  "name": "repair_script_chain",
+  "description": "C10 / T-207（`RM_WINEXP(8075)` / `RM_DURACHANGE(10125)` / `RM_MERCHANTDLGCLOSE(10127)` 三条脚本动作帧）的修理/脚本链场景：复用 `upgrade_retrieve`（rc0）已验的 act 1 站位（盟重省 map 3 (320,328)，沙巴克铁匠 (332,317) 西南邻格）与木剑装备夹具，profile `repair_script_chain.json` 用 `fixtures.files` 在两侧把 `Envir/Market_Def/沙巴克铁匠-3.txt` 整体换成同一段 GBK 脚本（`[@main]` 三个链接 → 三个只含一条动作的标签：`@gainexp`=`CHANGEEXP + 1000`、`@fixall`=`REPAIRALL`、`@do_close`=`CLOSE`；按 oracle 硬规则每个 `#ACT` 只放一条已注册命令、记录间空行）。步骤：`CM_TAKEONITEM(1003)` 把夹具木剑 `#5001` 穿到 Weapon 槽 → 615 → 按名字 `name:沙巴克铁匠` 点击（确定性寻址；不写 `required`/discovery：该站位同屏有 4 条 MerChant 行，默认 `npc_click_auto` 的 `auto:merchant` 会歧义 fail-closed）→ 643 → `@gainexp` → 44 → `@fixall` → 蓝字 100+642 → `@do_close` → 644。**三帧期望（字节/观察面）**：① 44 `SM_WINEXP`：`Recog`=加完后 `Abil.Exp` 总量（基线 winplay0 `characters_ablity.Exp=0` ⇒ 1000）、`Param=1000`、`Tag=0`、`Series=0`、无尾 12B，rules 44 已 `head_compare:[\"recog\"]`；② 642 `SM_DURACHANGE`：木剑在槽 1（`ItemLocation.Weapon=1`），`Dura=DuraMax=4000` ⇒ `Recog=4000`、`Param=1`、`Tag=4000`、`Series=0`、无尾 12B，**恰 1 条**；现有 rules 642 按 `head_mask:[\"recog\"]` 掩掉 Dura（跨场景磨损 RNG 口径），本次修复支全字节（含 Recog=4000）在 `frames.ndjson` 观察面核对；③ 644 `SM_MERCHANTDLGCLOSE`：`Recog`=NPC ActorId（= 643.recog，会话作用域/全局 recog 掩码）、`Param=Tag=Series=0`、header-only 12B、无尾，**恰 1 条**。`REPAIRALL` 命中 ≥1 件装备还会按 oracle 发一条蓝色 `SM_SYSMESSAGE(100)` 「您身上的的装备修复成功了...」（原文两个「的」，优先级 252，排在 642 的 141 之后）——场景用它做修复完成的活体同步；rules 100 为 multiset_by_tick。**覆盖边界**：本场景只穿 1 件木剑（1 条 642）；whitelist T-207 窗口项里「≥3 件装备 ⇒ 3 条 642 且槽位序 `[0,2,1]`」的四叉堆出队序由既有单测 `script_drain_orders_same_priority_by_dotnet_heap` 覆盖，真机多装备排序未含在本场景。真机逐字节对拍待窗口；本卡只造场景/profile，不改产品/不改规则/不新增判据。",
+  "params": {
+    "make_index": 5001,
+    "takeon_where": 1,
+    "item_name": "木剑"
+  },
+  "inventory": [
+    {
+      "index": 207,
+      "make_index": 5001,
+      "position": 40,
+      "std_mode": 5,
+      "ani_count": 0,
+      "dura": 4000,
+      "dura_max": 4000,
+      "note": "木剑（stditems#207，StdMode=5）——复制 `upgrade_retrieve` 的已验装备夹具；positions[0]=40 由 CM_TAKEONITEM(1003) 穿到 Weapon 槽（1），给 `REPAIRALL` 至少一件可修装备（否则零 642、无蓝字，步骤 7 超时）。"
+    }
+  ],
+  "placement": {
+    "map": "3",
+    "x": 320,
+    "y": 328,
+    "note": "与 `upgrade_retrieve` / `softclose_relogin` 同格（盟重省土城街区）：沙巴克铁匠 (332,317) 的西南邻格（Chebyshev (12,11)，在 CM_CLICKNPC 的 |dx|<=15&&|dy|<=15 门内、且落在 view_range=12 闭区间最后列）；避开 (325,311)/(336,321)/(339,313) 弓箭护卫的 ViewRange=12（到三只护卫 Chebyshev 17/16/19）；3.map 该格 bk=671/fr=0 walkable（card_window.read_map_cell 口径）。"
+  },
+  "steps": [
+    {
+      "send": {
+        "ident": 1003,
+        "recog": "make_index",
+        "param": "takeon_where",
+        "text_from": "item_name"
+      },
+      "note": "`CM_TAKEONITEM(1003)`（与 `upgrade_retrieve` steps[0] 同形）：recog=MakeIndex=5001（夹具钉死）、param=1（`ItemLocation.Weapon`）、body=物品名「木剑」GBK；把背包槽 40 的木剑穿到 UseItems[1]，供 `REPAIRALL` 遍历。"
+    },
+    {
+      "wait_for": 615,
+      "timeout_ms": 8000,
+      "note": "`SM_TAKEON_OK(615)`（失败 616 不在集合 ⇒ 响亮超时）：确保装备成功；没有装备时 `REPAIRALL` 零 642 且无蓝字，后续步骤必红。"
+    },
+    {
+      "click_npc": "name:沙巴克铁匠",
+      "note": "`CM_CLICKNPC(1010)`：按可见对象 ShowName 精确匹配「沙巴克铁匠」（`MerChant.txt:82` 沙巴克/沙巴克铁匠 map3 (332,317)，从 placement (320,328) 的 dx=12/dy=-11 落在 view_range=12 闭区间内）。不用 `merchant_actor`+默认 discovery：该点位同屏可见 4 条 MerChant 行（传送员/足球/铁匠/会战），`npc_click_auto` 的 `auto:merchant` 会因多命中 fail-closed；`name:` 唯一命中且不依赖 RNG 转身。"
+    },
+    {
+      "wait_for": 643,
+      "timeout_ms": 8000,
+      "note": "注入脚本 `[@main]` 的说词面板（`SM_MERCHANTSAY(643)`）：含 `<加经验/@gainexp> <修理/@fixall> <关闭/@do_close> <离 开/@exit>`；`GetScriptLabel` 把四个标签写进 CanJmpScriptLableMap。"
+    },
+    {
+      "dlg_select": "@gainexp",
+      "note": "`CM_MERCHANTDLGSELECT(1011)`，recog 取最近 643.recog：跳 `[@gainexp]`，`#ACT` 唯一命令 `CHANGEEXP + 1000`（`ActionOfChangeExp` '+' 支：`Abil.Exp += 1000` + `SendMsg(playerActor, RM_WINEXP, 0, 1000, 0, 0)`）。该标签无 `#SAY` ⇒ 不发 643、CanJmp 表保留 @main 链接。"
+    },
+    {
+      "wait_for": 44,
+      "timeout_ms": 5000,
+      "note": "= 第一帧 `SM_WINEXP(44)`：`Recog`=加完后 `Abil.Exp` 总量（基线 0+1000=1000）、`Param=1000`、`Tag=0`、`Series=0`、无尾 12B；整段会话唯一一条 44 来源即本步（登录/装备不发 44），故非累计等也直接证明脚本动作真触发。"
+    },
+    {
+      "dlg_select": "@fixall",
+      "note": "跳 `[@fixall]`（自定义标签，避开系统保留 `@repair`），`#ACT` 唯一命令 `REPAIRALL`（`ActionOfRepairAllItem`）：遍历 UseItems；槽 1 木剑 `Index>0` 且非 Charm ⇒ `Dura=DuraMax=4000`，`SendMsg(normNpc, RM_DURACHANGE, 1, 4000, 4000, 0)`，并置 `boIsHasItem`。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "修复成功"
+      },
+      "timeout_ms": 5000,
+      "note": "= 修复完成活体锚：`REPAIRALL` 命中至少一件装备时必发蓝色 `SysMsg(\"您身上的的装备修复成功了...\", Blue, Hint)` ⇒ `SM_SYSMESSAGE(100)`（队列优先级 `(byte)RM_SYSMESSAGE=252`，排在 642 的 141 之后）；`body_text_contains` 走 GBK 解码后的 `body_text`，同时排除登录期固定文案 100。若装备夹具没生效/REPAIRALL 空跑则本条超时 fail-loud。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          642
+        ],
+        "timeout_ms": 3000
+      },
+      "note": "= 第二帧 `SM_DURACHANGE(642)` 存在性回执（累计口径，与蓝字 100 同批或更早到达）：期望恰 1 条、12B 无尾、`Recog=4000`（Dura）、`Param=1`（槽位 Weapon）、`Tag=4000`（DuraMax）、`Series=0`。现有 rules 642 `head_mask:[\"recog\"]` 掩 Dura，故 Recog=4000 与完整字节由离线 `frames.ndjson` 观察面核对。"
+    },
+    {
+      "dlg_select": "@do_close",
+      "note": "跳 `[@do_close]`（自定义标签），`#ACT` 唯一命令 `CLOSE`（`ActionOfClose`：`SendMsg(normNpc, RM_MERCHANTDLGCLOSE, 0, normNpc.ActorId, 0, 0)`）。"
+    },
+    {
+      "wait_for": 644,
+      "timeout_ms": 5000,
+      "note": "= 第三帧 `SM_MERCHANTDLGCLOSE(644)`：header-only 12B、无尾、`Recog`=NPC ActorId（= 643.recog，全局 recog 掩码）、`Param=Tag=Series=0`；整段会话唯一 644 来源即本脚本动作（未走 @exit 系统分支），故非累计等直接钉「CLOSE 脚本动作触发」。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "收尾收帧窗口：让三帧（及可能的队列尾帧）落盘后再由 do_finish 发 CM_SOFTCLOSE；不写 DB 判据（本场景仅取帧面，DB 照常快照）。"
+    }
+  ]
+}
