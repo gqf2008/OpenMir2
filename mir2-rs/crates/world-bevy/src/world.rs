@@ -1927,6 +1927,10 @@ pub struct SimState {
     /// [`World::set_attack_weapon_strong`] 灌入。**缺省空表 ⇒ 0**（oracle 新角色默认），
     /// 既有 golden 与不含该属性的部署逐字节不变。
     pub attack_weapon_strong: HashMap<i32, u16>,
+    /// `PlayObject.SuckupEnemyHealthRate`（虹魔套装 `Shape 136/137/138` 的 `AniCount` 累加，
+    /// `PlayObject.cs:2182/2268/2347`）——按 actor id 挂世界侧。宿主 `bins/game-svr` 在攻击派发前用
+    /// [`World::set_attack_suckup_rate`] 灌入；**缺省空表 ⇒ 0**（既有 golden/无虹魔逐字节不变）。
+    pub attack_suckup_rate: HashMap<i32, i32>,
 }
 
 /// **P2-3a 诊断**：`is_map_owned` 走到「归属表之外」兜底分支的次数（进程级、跨 World 累加）。
@@ -2264,6 +2268,7 @@ impl SimState {
             pending_ai_attacks: Vec::new(),
             attack_poison: HashMap::new(),
             attack_weapon_strong: HashMap::new(),
+            attack_suckup_rate: HashMap::new(),
         }
     }
 }
@@ -5220,6 +5225,15 @@ impl World {
             self.attack_weapon_strong.remove(&actor_id);
         } else {
             self.attack_weapon_strong.insert(actor_id, weapon_strong);
+        }
+    }
+
+    /// 灌 `PlayObject.SuckupEnemyHealthRate`（见 [`World::attack_suckup_rate`]）。0 ⇒ 删表项。
+    pub fn set_attack_suckup_rate(&mut self, actor_id: i32, rate: i32) {
+        if rate == 0 {
+            self.attack_suckup_rate.remove(&actor_id);
+        } else {
+            self.attack_suckup_rate.insert(actor_id, rate);
         }
     }
 
@@ -13396,6 +13410,8 @@ impl World {
             .get(&actor_id)
             .copied()
             .unwrap_or(0);
+        // 卡 `openmir2-moxie-hongmo-sets-20261221`：虹魔吸血 rate；缺省 0（既有 golden 不变）。
+        let suckup_rate = sim.attack_suckup_rate.get(&actor_id).copied().unwrap_or(0);
         // 卡 `small-parity-1`（G1 §1 #2）：`HAM_GUILD` 的剔除需要 `MyGuild`/`GuildWarArea` 输入
         // （oracle `PlayObject.Attack.cs:702-729`）。关系是拥有所有权的快照，可与 `&mut sim` 并存。
         let guild = Self::guild_relation_impl(access, sim, actor_id, target_id);
@@ -13425,13 +13441,15 @@ impl World {
         );
         // `AttackOutcome.power` 语义 = `GetBaseAttackPoewr` 原值（攻力相带回）。
         outcome.power = ph.power;
-        let (poisoned, weapon_wear) = crate::combat::attack_success_phase(
+        let (poisoned, weapon_wear, suckup) = crate::combat::attack_success_phase_with_suckup(
             Self::attack_rng_of(sim),
             power_mode,
             &mut attacker,
             poison,
             &cfg,
             weapon_strong,
+            ph.n_power,
+            suckup_rate,
         );
         let mode_result = ph.mode_result;
         // **攻击批 B（段 1 / 段 3+4）**：`GetAttackPowerHit` 的消费结果回写世界副本（同 tick 第二击
@@ -13573,6 +13591,17 @@ impl World {
                 actor_id,
                 frames: wear.frames,
             });
+        }
+        // `PlayObject.Attack.cs:230-239` 虹魔吸血（照抄 `(ushort)-n20` 怪癖）：`AttackSuccess`
+        // 在 `_Attack` 之后对攻方执行 `DamageHealth(65536-n20)`（正常 HP 下自伤到 0；不是回血）。
+        // 使用攻方自己的 `LastHiter`/`MagicShield`（`BaseObject.cs:777-795`）——复用已有 1:1 实现。
+        if let Some(suckup) = suckup {
+            crate::buff::damage_health_impl(
+                access,
+                actor_id,
+                suckup.damage_health_arg,
+                attacker.last_hiter,
+            );
         }
         // **攻击批 B（段 1）**：`AttackSuccess` 末尾的 `TrainCurrentSkill(wHitMode)`
         // （`PlayObject.Attack.cs:337`）——在 A 的攻杀尾巴**之前**跑（oracle：AttackSuccess 在
@@ -27329,7 +27358,9 @@ mod c2_rng_obs_tests {
     /// `combat.rs:1335` = 主击命中骰（`attack_resolve_phase`）。站名变化时这两条断言会先红。
     /// 卡 `openmir2-masterlist-friend-gate` B1 在 `combat.rs` 上半部增 `MasterRelation`/`_guild_master`
     /// 接缝后两处活栈行移到 `attack_direct_roll` 1617 / 命中骰 1549（取数语句逐字未改）。
-    const ATTACK_DIRECT_LINE: u32 = 1617;
+    /// 卡 `openmir2-moxie-hongmo-sets-20261221` 在 `combat.rs` 增虹魔吸血液后
+    /// `attack_direct_roll` 体内取数行移到 1695（命中骰仍 1549；取数语句逐字未改）。
+    const ATTACK_DIRECT_LINE: u32 = 1695;
     const MAIN_HIT_LINE: u32 = 1549;
 
     fn hero(w: &mut World, hit_point: u8) -> i32 {
@@ -27416,7 +27447,7 @@ mod c2_rng_obs_tests {
     }
 
     /// T7（J10）：无 `hit_point > 0` 门——攻方 `hit_point=0` 时次级骰**仍抽 1 次**
-    /// （`draws()` 差恰 1 且恰一条 `combat.rs:1403` 记录，arg=speed=4），结果面 `hit=false` 无掉血。
+    /// （`draws()` 差恰 1 且恰一条 `combat.rs:1695` 记录，arg=speed=4），结果面 `hit=false` 无掉血。
     #[test]
     fn attack_direct_rolls_even_when_hit_point_zero() {
         let run = |with_neighbor: bool| -> (Vec<DrawRecord>, u64, u16) {
@@ -27454,7 +27485,7 @@ mod c2_rng_obs_tests {
         assert_eq!(hp, 50, "hit_point=0 ⇒ roll < 0 不成立 ⇒ 未命中、无掉血");
     }
 
-    /// T12（J15）：抽序 = 攻力抽 → 次级骰（`combat.rs:1403`）→ 主击骰（`combat.rs:1335`）。
+    /// T12（J15）：抽序 = 攻力抽 → 次级骰（`combat.rs:1695`）→ 主击骰（`combat.rs:1549`）。
     /// 邻居 speed=5、主目标 speed=3 且 `hit_point=5>0`（否则主击骰不抽——7c ③）。
     #[test]
     fn secondary_draws_precede_main_hit_roll() {
@@ -27557,5 +27588,102 @@ mod c2_rng_obs_tests {
         assert!(e.ghost, "90001 怪物旧路径仍 Ghost");
         assert_eq!(e.ghost_tick, w.clock_ms);
         assert!(!w.player_death_make_ghost_due(id), "玩家门不接受怪物 race");
+    }
+    #[test]
+    fn attack_suckup_rate_self_damages_attacker_with_oracle_ushort_cast() {
+        // 卡 openmir2-moxie-hongmo-sets-20261221：oracle `AttackSuccess` 对 `DamageHealth((ushort)-n20)`
+        // 传正数 65536-n20，正常 HP 下自伤到 0；本用例钉住该怪癖（不是回血）。
+        let mut w = World::new(16, 16);
+        w.clock_ms = 100_000;
+        w.rng = RandomNumber::with_seed(42);
+        w.set_weapon_durability_config(true, 7);
+        let hero = w.add_entity({
+            let mut e = crate::EntitySpawn::new(1, "hero", 10, 10);
+            e.race = crate::entity::ACTOR_RACE_PLAY;
+            e.dc = 0x6464; // Lo=Hi=100 ⇒ 攻力 100（rate=5 ⇒ n20=5）
+            e.hp = 100;
+            e.max_hp = 100;
+            e.mp = 50;
+            e.max_mp = 50;
+            e.hit_point = 100;
+            e
+        });
+        let foe = w.add_entity({
+            let mut e = crate::EntitySpawn::new(2, "foe", 11, 10);
+            e.race = crate::entity::ACTOR_RACE_MONSTER;
+            e.hp = 1000;
+            e.max_hp = 1000;
+            e.hit_point = 10;
+            e.speed_point = 10;
+            e
+        });
+        w.set_attack_suckup_rate(hero, 5);
+        let out = w.attack_once(hero, foe).expect("有目标攻击必须结算");
+        assert!(out.hit, "夹具命中门应过");
+        assert_eq!(
+            w.entities.get(hero).unwrap().hp,
+            0,
+            "oracle (ushort)-n20 正数自伤 ⇒ 攻方 HP=0（若“修成”回血则此断言红）"
+        );
+        assert!(w.entities.get(foe).unwrap().hp < 1000);
+    }
+
+    #[test]
+    fn attack_suckup_hp_near_u16_max_subtracts_65536_minus_n20() {
+        // HP=65535、n20=5 ⇒ DamageHealth(65531) ⇒ HP - 65531 = 4 > 0 ⇒ HP=4（精确正数减血，不是回血）。
+        let mut w = World::new(16, 16);
+        w.clock_ms = 100_000;
+        w.rng = RandomNumber::with_seed(42);
+        w.set_weapon_durability_config(true, 7);
+        let hero = w.add_entity({
+            let mut e = crate::EntitySpawn::new(1, "hero", 10, 10);
+            e.race = crate::entity::ACTOR_RACE_PLAY;
+            e.dc = 0x6464;
+            e.hp = 65535;
+            e.max_hp = 65535;
+            e.hit_point = 100;
+            e
+        });
+        let foe = w.add_entity({
+            let mut e = crate::EntitySpawn::new(2, "foe", 11, 10);
+            e.race = crate::entity::ACTOR_RACE_MONSTER;
+            e.hp = 1000;
+            e.max_hp = 1000;
+            e.hit_point = 10;
+            e.speed_point = 10;
+            e
+        });
+        w.set_attack_suckup_rate(hero, 5);
+        let _ = w.attack_once(hero, foe).expect("结算");
+        assert_eq!(w.entities.get(hero).unwrap().hp, 4, "65535 - (65536-5) = 4");
+    }
+
+    #[test]
+    fn attack_suckup_triggers_even_when_not_hit_and_zero_rate_noops() {
+        // AttackSuccess 只在 targetObject != null 时执行；不要求 hit。self-target 非 proper ⇒ hit=false，
+        // 但虹魔段仍执行（oracle 原样）；rate=0 删表项且不回血/不伤。
+        let mut w = World::new(16, 16);
+        w.clock_ms = 100_000;
+        w.rng = RandomNumber::with_seed(42);
+        w.set_weapon_durability_config(true, 7);
+        let hero = w.add_entity({
+            let mut e = crate::EntitySpawn::new(1, "hero", 10, 10);
+            e.race = crate::entity::ACTOR_RACE_PLAY;
+            e.dc = 0x6464;
+            e.hp = 100;
+            e.max_hp = 100;
+            e.hit_point = 100;
+            e
+        });
+        w.set_attack_suckup_rate(hero, 5);
+        let out = w.attack_once(hero, hero).expect("目标存在即结算");
+        assert!(!out.hit, "self/非 proper target ⇒ hit=false");
+        assert_eq!(
+            w.entities.get(hero).unwrap().hp,
+            0,
+            "非 proper/未命中也执行 AttackSuccess 虹魔段"
+        );
+        w.set_attack_suckup_rate(hero, 0);
+        assert!(w.attack_suckup_rate.is_empty(), "0 ⇒ 删表项");
     }
 }

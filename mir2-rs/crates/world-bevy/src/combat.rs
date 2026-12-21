@@ -1572,21 +1572,68 @@ pub fn attack_resolve_phase_guild_master(
     )
 }
 
-/// C2 第③相：`PlayObject.AttackSuccess`（`PlayObject.Attack.cs:215-225`）的攻击后置——
-/// 毒门 `Random(AntiPoison + AttackPosionRate)` **先于** `Random(5)` 武器磨损；只对玩家攻方。
+/// `PlayObject.AttackSuccess` 的虹魔吸血结果（`PlayObject.Attack.cs:230-239`）。
 ///
-/// **接线约定（评审 A1）**：`attack_once_impl` 直连三相时，本相仍在其后执行——次级攻击插在
-/// 第①相与第②相之间，但**不得**跳过本相（否则丢掉毒门与 `Random(5)` 两次取数）。
+/// **oracle 怪癖（照抄，不修）**：`DamageHealth((ushort)-n20)` 在 C# 中是
+/// `unchecked((ushort)(-n20)) = 65536 - n20`（正数），传给 `DamageHealth(int)` 后走“扣血”
+/// 分支而非“回血”分支。`damage_health_arg` 即该正数实参；正常 HP 下会把攻方 HP 打到 0。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuckupHealthOutcome {
+    /// `SuckupEnemyHealth = n20`（`Convert.ToUInt16` 四舍六入五成双后的值）。
+    pub n20: u16,
+    /// `DamageHealth((ushort)-n20)` 传给 `DamageHealth(int)` 的实参（`65536 - n20`）。
+    pub damage_health_arg: i32,
+}
+
+/// 虹魔吸血的计算段（`PlayObject.Attack.cs:230-239`；**不抽 RNG**）。
+///
+/// - `rate <= 0`：oracle 不进该 `if`（`SuckupEnemyHealth` 也不写）⇒ `None`；
+/// - `SuckupEnemyHealth = nPower / 100.0 * rate`（double，C# 语义）；
+/// - 仅当 `>= 2.0` 时 `Convert.ToUInt16`（.NET 默认 `ToEven` 舍入）并 `DamageHealth((ushort)-n20)`；
+/// - 越界/NaN 时 C# `Convert.ToUInt16` 抛 `OverflowException`；Rust 侧 fail-closed 返回 `None`
+///   （部署模板/玩家攻力范围不触发；不 panic、不伪造回血）。
 #[must_use]
-pub fn attack_success_phase(
+pub fn suckup_health_outcome(n_power: i32, rate: i32) -> Option<SuckupHealthOutcome> {
+    if rate <= 0 {
+        return None;
+    }
+    let suckup_enemy_health = f64::from(n_power) / 100.0 * f64::from(rate);
+    // C# `if (SuckupEnemyHealth >= 2.0)`：NaN/小于 2.0 均不进入（显式 NaN 门避免 clippy 负比较改写）。
+    if suckup_enemy_health.is_nan() || suckup_enemy_health < 2.0 {
+        return None;
+    }
+    let rounded = suckup_enemy_health.round_ties_even();
+    if !rounded.is_finite() || !(0.0..=65535.0).contains(&rounded) {
+        return None;
+    }
+    let n20 = rounded as u16;
+    // C# `(ushort)-n20`：负 int 显式转 ushort（unchecked）⇒ 65536 - n20。
+    let damage_health_arg = i32::from((-(i32::from(n20))) as u16);
+    Some(SuckupHealthOutcome {
+        n20,
+        damage_health_arg,
+    })
+}
+
+/// [`attack_success_phase`] 的**带虹魔吸血参数**版本（卡 `openmir2-moxie-hongmo-sets-20261221`）：
+/// 在毒门 + `Random(5)` 武器磨损之后追加 `AttackSuccess` 的虹魔吸血段（无 RNG）。
+///
+/// `n_power` 必须是 `AttackDir` 里 `GetAttackPowerHit` 之后的 `nPower`（护甲/命中前）；只要
+/// `targetObject != null`（本函数仅在有目标攻击时调用）即参与，与命中/闪避无关（oracle 原样）。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn attack_success_phase_with_suckup(
     rng: &mut impl RandomSource,
     power_mode: AttackPowerMode,
     attacker: &mut EntitySpawn,
     poison: Option<AttackPoisonState>,
     config: &CombatConfig,
     weapon_strong: u16,
-) -> (bool, Option<WeaponWearOutcome>) {
+    n_power: i32,
+    suckup_enemy_health_rate: i32,
+) -> (bool, Option<WeaponWearOutcome>, Option<SuckupHealthOutcome>) {
     let (mut poisoned, mut weapon_wear) = (false, None);
+    let mut suckup = None;
     if matches!(power_mode, AttackPowerMode::Player { .. }) {
         // `if (!targetObject.UnParalysis && Paralysis && (Random(targetObject.AntiPoison +
         //  SystemShare.Config.AttackPosionRate) == 0))`（`PlayObject.Attack.cs:221`）——
@@ -1602,7 +1649,38 @@ pub fn attack_success_phase(
         // `AttackSuccess(..., targetObject)`：目标非空 ⇒ 抽 `Random(5)`（`PlayObject.Attack.cs:225`）。
         weapon_wear =
             attack_success_weapon_wear_with_strong(rng, &mut attacker.use_items, weapon_strong);
+        // `PlayObject.Attack.cs:230-239`：虹魔（无 RNG）。
+        suckup = suckup_health_outcome(n_power, suckup_enemy_health_rate);
     }
+    (poisoned, weapon_wear, suckup)
+}
+
+/// C2 第③相：`PlayObject.AttackSuccess`（`PlayObject.Attack.cs:215-225`）的攻击后置——
+/// 毒门 `Random(AntiPoison + AttackPosionRate)` **先于** `Random(5)` 武器磨损；只对玩家攻方。
+///
+/// **接线约定（评审 A1）**：`attack_once_impl` 直连三相时，本相仍在其后执行——次级攻击插在
+/// 第①相与第②相之间，但**不得**跳过本相（否则丢掉毒门与 `Random(5)` 两次取数）。
+///
+/// 以下为旧签名封装（不含虹魔吸血状态）；生产路径用 [`attack_success_phase_with_suckup`]。
+#[must_use]
+pub fn attack_success_phase(
+    rng: &mut impl RandomSource,
+    power_mode: AttackPowerMode,
+    attacker: &mut EntitySpawn,
+    poison: Option<AttackPoisonState>,
+    config: &CombatConfig,
+    weapon_strong: u16,
+) -> (bool, Option<WeaponWearOutcome>) {
+    let (poisoned, weapon_wear, _) = attack_success_phase_with_suckup(
+        rng,
+        power_mode,
+        attacker,
+        poison,
+        config,
+        weapon_strong,
+        0,
+        0,
+    );
     (poisoned, weapon_wear)
 }
 
@@ -3413,5 +3491,84 @@ mod secondary_attack_tests {
             let r = attack_direct_roll(&mut rng, 10);
             assert!(r < 10, "RandomByte(10) 必须 ∈ [0,10)，实际 {r}");
         }
+    }
+    #[test]
+    fn suckup_health_outcome_matches_oracle_threshold_rounding_and_ushort_cast() {
+        // rate<=0：不进 oracle if（SuckupEnemyHealth 不写，无 DamageHealth）。
+        assert_eq!(suckup_health_outcome(1000, 0), None);
+        assert_eq!(suckup_health_outcome(1000, -5), None);
+        // nPower / 100.0 * rate：39/100*5=1.95 (<2.0) ⇒ 无；40/100*5=2.0 ⇒ n20=2。
+        assert_eq!(suckup_health_outcome(39, 5), None);
+        let two = suckup_health_outcome(40, 5).expect("2.0 门");
+        assert_eq!(two.n20, 2);
+        assert_eq!(two.damage_health_arg, 65534, "(ushort)-2 = 65534");
+        // Convert.ToUInt16(double) 四舍六入五成双：2.5→2、3.5→4、3.0→3。
+        assert_eq!(suckup_health_outcome(50, 5).unwrap().n20, 2);
+        assert_eq!(suckup_health_outcome(70, 5).unwrap().n20, 4);
+        assert_eq!(suckup_health_outcome(60, 5).unwrap().n20, 3);
+        // n20=65535 ⇒ (ushort)-65535 = 1；n20=65536（溢出）⇒ fail-closed None（C# 抛 OverflowException）。
+        let max = suckup_health_outcome(1_310_700, 5).expect("65535.0 在范围内");
+        assert_eq!((max.n20, max.damage_health_arg), (65535, 1));
+        assert_eq!(suckup_health_outcome(1_310_720, 5), None);
+        // 负数 nPower ⇒ double 负 <2.0 ⇒ None。
+        assert_eq!(suckup_health_outcome(-1000, 5), None);
+    }
+    #[test]
+    fn attack_success_phase_with_suckup_uses_post_hit_n_power_and_no_extra_rng() {
+        let mut attacker = EntitySpawn::new(1, "hero", 10, 10);
+        attacker.race = ACTOR_RACE_PLAY;
+        attacker.dc = 0x0A0A; // Lo=Hi=10 ⇒ base attack power 10（固定）
+        attacker.hit_point = 100;
+        let mode = AttackPowerMode::Player {
+            luck: 0,
+            power_rate: 100,
+            bo_power_item: false,
+            power_item: 0,
+        };
+        let cfg = CombatConfig::default();
+        // GetAttackPowerHit mode=3 + HitPlus=50 ⇒ nPower = 10 + 50 = 60；rate=5 ⇒ 3.0 ⇒ n20=3。
+        let mut rng = RandomNumber::with_seed(7);
+        let ph = attack_power_phase(
+            &mut rng,
+            &attacker,
+            mode,
+            HitModeEffect {
+                mode: 3,
+                power_hit: true,
+                hit_plus: 50,
+                ..Default::default()
+            },
+        );
+        assert_eq!((ph.power, ph.n_power), (10, 60));
+        let (_, _, suckup) = attack_success_phase_with_suckup(
+            &mut rng,
+            mode,
+            &mut attacker,
+            None,
+            &cfg,
+            0,
+            ph.n_power,
+            5,
+        );
+        assert_eq!(
+            suckup.unwrap().n20,
+            3,
+            "必须用 GetAttackPowerHit 后的 nPower"
+        );
+        // 若误用 pre-hit ph.power=10 ⇒ 10/100*5=0.5 <2 ⇒ None（上述断言红）。
+
+        // 吸血段不抽 RNG：rate=0 与 rate=5 的后续流必须一致（仅毒门+Random(5)）。
+        let mut r1 = RandomNumber::with_seed(99);
+        let mut a1 = EntitySpawn::new(1, "a", 0, 0);
+        a1.race = ACTOR_RACE_PLAY;
+        let _ = attack_success_phase_with_suckup(&mut r1, mode, &mut a1, None, &cfg, 0, 100, 0);
+        let mut r2 = RandomNumber::with_seed(99);
+        let mut a2 = EntitySpawn::new(1, "a", 0, 0);
+        a2.race = ACTOR_RACE_PLAY;
+        let (_, _, s2) =
+            attack_success_phase_with_suckup(&mut r2, mode, &mut a2, None, &cfg, 0, 100, 5);
+        assert!(s2.is_some());
+        assert_eq!(r1.random_below(1000), r2.random_below(1000));
+        assert_eq!(r1.random_below(1000), r2.random_below(1000));
     }
 }
