@@ -1,0 +1,118 @@
+{
+  "name": "adjust_bonus",
+  "description": "C9 / T-201（`CM_ADJUST_BONUS(1043)`）：在同一条会话里把 `nPoint == BonusPoint` 与 `!=` 两支都打到服务端，再小退（`CM_SOFTCLOSE(1009)`）→ 同账号/角色重登，供 profile 的 DB snapshot 核对重登后的 `characters.BonusPoint` 与 `characters_bonusability` 前后态。基线 `winplay0`（Id=6228，`mir2_test_db.sql`）`BonusPoint=0`，`characters_bonusability` 无 6228 行（只有 13339）。**跨侧逐字节对拍必须走 oracle 字面臂**（whitelist T-320：C# oracle 的 A04 缺陷不 DecodeBuffer，门退化为 `nPoint == BonusPoint`；默认修复臂会在 `BonusPoint=0` 时拒掉等值支）⇒ profile 给 Rust 侧钉 `MIR2_ORACLE_DEFECTS=literal` + `MIR2_CLIENT_ABILITY_LAYOUT=0`（WMI `-PinChecks` 日志自证）。**支 1（等值，recog=0）**：C#/literal 侧真跑 `RecalcAbilitys()`，线上恰好 `SM_SUBABILITY(752) → SM_ABILITY(52) → SM_CHARSTATUSCHANGED(657)` 各 1 条（MsgQueue 优先级 `RM_SUBABILITY=62 < RM_ABILITY=67 < RM_CHARSTATUSCHANGED=155`；657 头-only 去重只剩 1 条）；20B body 故意给 DC=3（`0300`+18×`00`）以钉「literal 臂忽略客户端体」；无红字。**支 2（失配，recog=1）**：恰 1 条红色 `SysMsg(\"非法数据调整!!!\")`（线缆 ident=100 `SM_SYSMESSAGE`；T-201 里的「252」是 `RM_SYSMESSAGE(11004)&0xFF=252` 队列优先级，不是线缆 ident），`param=253/0`（`RedMsgFColor/RedMsgBColor` 缺省口径）、`tag=0`、`series=1`、GBK 尾；零 752/52/657，状态不动。**判据/观察面**（离线读 `<side>/frames.ndjson` 与 `<side>/db/`，本场景只造步骤、不新增判据）：752/52/657/红字 100 的**字节、条数、次序**按现有 rules.json（52=ability_layout 40B、44/752/657 compare、100 multiset_by_tick）；DB 快照 `characters.BonusPoint` 前后均 0、`characters_bonusability` 6228 行前后均不存在（literal 等值支 `BonusPoint=nPoint=0`、`BonusAbil += 0`，重登/小退只刷新 `LASTUPDATE`/`ModifyTime`）。**覆盖边界**：本场景不覆盖 whitelist T-201 备注的「带火球/治愈戒指再跑一次」与修复臂真实扣点（需要非 0 `BonusPoint` 的 DB 夹具/固定臂 profile，另卡）；场景不写库、不起栈。",
+  "params": {
+    "equal_n_point": 0,
+    "neq_n_point": 1
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          41,
+          657
+        ],
+        "recog_is": "self"
+      },
+      "timeout_ms": 8000,
+      "note": "登录收口锚：`SM_FEATURECHANGED(41)` 与延迟段 `SM_CHARSTATUSCHANGED(657)`（两者 recog 都=自身 ActorId）。累计口径把登录阶段（含每 tick 的 52/752/红字 100）与后续两支隔开，避免 `wait_for 657` 误中登录 657。"
+    },
+    {
+      "sleep": {
+        "ms": 400
+      },
+      "note": "登录收口后的排空窗：登录自身会发两条 657（recalc 支 + status 支，见 `enter.rs`/日志用例），等它们都进入缓冲后再发支 1，避免成功支的 `wait_for 657` 误中第二条登录 657。"
+    },
+    {
+      "send": {
+        "ident": 1043,
+        "recog": "equal_n_point",
+        "param": 0,
+        "tag": 0,
+        "series": 0,
+        "raw_hex": "0300000000000000000000000000000000000000"
+      },
+      "note": "支 1（等值）：`CM_ADJUST_BONUS(1043)`，recog=`nPoint`=0=`BonusPoint`；param/tag/series 恒 0；body 20B `TNakedAbility` = 10×u16 LE（DC=3 + 9×0，`0300`+18×`00`）。WorldServer 映射 `nParam1=Recog` → `ClientAdjustBonus(nPoint, Msg)`；字面臂忽略 body、门仅 `nPoint == BonusPoint`（T-320），因此本支成功并出 752/52/657；若误跑修复臂会在 `BonusPoint=0` 被拒为红字（默认步 `wait_for 657` 响亮超时）。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          657
+        ],
+        "recog_is": "self"
+      },
+      "timeout_ms": 5000,
+      "note": "成功支的**最后一条**帧：657（优先级 155）在 752(62) 与 52(67) 之后出队、recog=自身 ActorId。等它即活体同步整批三帧；若得到红字/零帧则本步超时 fail-loud。三帧字节/条数/次序仍以离线 `frames.ndjson` 为准。"
+    },
+    {
+      "sleep": {
+        "ms": 300
+      },
+      "note": "留出成功支后续帧（若有）落盘窗口，避免与下一支混在同一 recv 批次。"
+    },
+    {
+      "send": {
+        "ident": 1043,
+        "recog": "neq_n_point",
+        "param": 0,
+        "tag": 0,
+        "series": 0,
+        "raw_hex": "0000000000000000000000000000000000000000"
+      },
+      "note": "支 2（失配）：recog=`nPoint`=1 ≠ `BonusPoint`=0，body=20B 全零。字面臂门 `1+0 == 0` 不成立 ⇒ 恰一条红字 `SysMsg(\"非法数据调整!!!\", Red, Hint)`；不重算、不动 `BonusPoint`/`BonusAbil`、零 752/52/657。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "非法数据调整!!!"
+      },
+      "timeout_ms": 5000,
+      "note": "红字活体锚：线缆 `SM_SYSMESSAGE(100)`，body 按 GBK 解码后含「非法数据调整!!!」（谓词 `body_text_contains` 走 `body_text`，排除登录期固定文案 100 的假匹配）。期望帧：recog=自身 ActorId、param=253（MakeWord(RedMsgFColor=253, RedMsgBColor=0)）、tag=0、series=1；仅 1 条，无 752/52/657。"
+    },
+    {
+      "sleep": {
+        "ms": 300
+      },
+      "note": "留出失配支后续帧落盘窗口（若错误地多出 752/52/657，会被离线条数/次序比对抓到）。"
+    },
+    {
+      "send": {
+        "ident": 1009,
+        "recog": 0,
+        "param": 0
+      },
+      "note": "`CM_SOFTCLOSE(1009)` 普通小退（wParam=0）：服务端 MakeGhost 并触发移除时存档；随后断开/重登。"
+    },
+    {
+      "sleep": {
+        "ms": 300
+      },
+      "note": "留出 soft-close 收帧/清场时间；真正等待在 relogin.settle_ms。"
+    },
+    {
+      "relogin": {
+        "settle_ms": 1500,
+        "assert_same_actor": false
+      },
+      "note": "同一 account/角色重登（段 2）：关旧连接 → settle 1500ms（等小退存档/清场）→ 重走 login→selgate→gamegate。`assert_same_actor: false` 必须显式写：本场景不判 ActorId 复用（C# 释放后可复用、Rust 单调递增，DB 快照按 ChrName/Id 6228 定位）；重登用于证「落库后的 `BonusPoint`/`bonusability` 被重新载入」，收尾 `do_finish` 的第二次 softclose 再触发一次存档供 `wait_save_settled`+`dbsnap`。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          41
+        ],
+        "recog_is": "self"
+      },
+      "timeout_ms": 15000,
+      "note": "段 2 出现帧：`SM_FEATURECHANGED(41)`（recog_is=self 取新会话的 self actor id）；同时满足 check_scenario R7（最后一个 relogin 后必须有等待步）。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "收尾收帧窗口：让段 2 延迟帧落地后再由 do_finish 发 `CM_SOFTCLOSE`（默认 finish=softclose）触发重登后的存档。"
+    }
+  ]
+}
