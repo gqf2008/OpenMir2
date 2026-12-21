@@ -27358,7 +27358,9 @@ mod c2_rng_obs_tests {
     /// `combat.rs:1335` = 主击命中骰（`attack_resolve_phase`）。站名变化时这两条断言会先红。
     /// 卡 `openmir2-masterlist-friend-gate` B1 在 `combat.rs` 上半部增 `MasterRelation`/`_guild_master`
     /// 接缝后两处活栈行移到 `attack_direct_roll` 1617 / 命中骰 1549（取数语句逐字未改）。
-    const ATTACK_DIRECT_LINE: u32 = 1617;
+    /// 卡 `openmir2-moxie-hongmo-sets-20261221` 在 `combat.rs` 增虹魔吸血液后
+    /// `attack_direct_roll` 体内取数行移到 1695（命中骰仍 1549；取数语句逐字未改）。
+    const ATTACK_DIRECT_LINE: u32 = 1695;
     const MAIN_HIT_LINE: u32 = 1549;
 
     fn hero(w: &mut World, hit_point: u8) -> i32 {
@@ -27445,7 +27447,7 @@ mod c2_rng_obs_tests {
     }
 
     /// T7（J10）：无 `hit_point > 0` 门——攻方 `hit_point=0` 时次级骰**仍抽 1 次**
-    /// （`draws()` 差恰 1 且恰一条 `combat.rs:1403` 记录，arg=speed=4），结果面 `hit=false` 无掉血。
+    /// （`draws()` 差恰 1 且恰一条 `combat.rs:1695` 记录，arg=speed=4），结果面 `hit=false` 无掉血。
     #[test]
     fn attack_direct_rolls_even_when_hit_point_zero() {
         let run = |with_neighbor: bool| -> (Vec<DrawRecord>, u64, u16) {
@@ -27483,7 +27485,7 @@ mod c2_rng_obs_tests {
         assert_eq!(hp, 50, "hit_point=0 ⇒ roll < 0 不成立 ⇒ 未命中、无掉血");
     }
 
-    /// T12（J15）：抽序 = 攻力抽 → 次级骰（`combat.rs:1403`）→ 主击骰（`combat.rs:1335`）。
+    /// T12（J15）：抽序 = 攻力抽 → 次级骰（`combat.rs:1695`）→ 主击骰（`combat.rs:1549`）。
     /// 邻居 speed=5、主目标 speed=3 且 `hit_point=5>0`（否则主击骰不抽——7c ③）。
     #[test]
     fn secondary_draws_precede_main_hit_roll() {
