@@ -1,0 +1,33 @@
+{
+  "name": "sm_additem",
+  "description": "W-A T-261：登录后点击药店-0153（profile sm_additem 注入 [@giveitem] GIVE 木剑 1）→ SM_MERCHANTSAY(643) → 选择 @giveitem → 等 SM_ADDITEM(200) 尾帧。判据来源 T-79/T-80 帧尾逐字节；不做产品判据创新。",
+  "required": [
+    "merchant_actor"
+  ],
+  "placement": {
+    "map": "0153",
+    "x": 15,
+    "y": 7,
+    "note": "与 gm_script_level0 同格：城堡药店（MerChant.txt:90）正东邻格，Chebyshev 1。"
+  },
+  "steps": [
+    {
+      "click_npc": "merchant_actor",
+      "note": "CM_CLICKNPC(1010)；[@main] 由 sm_additem profile 注入。"
+    },
+    {
+      "wait_for": 643,
+      "timeout_ms": 3000,
+      "note": "SM_MERCHANTSAY(643)：@main 说词。"
+    },
+    {
+      "dlg_select": "@giveitem",
+      "note": "CM_MERCHANTDLGSELECT(1011) ⇒ 脚本 GIVE 木剑 1 ⇒ SM_ADDITEM(200)。"
+    },
+    {
+      "wait_for": 200,
+      "timeout_ms": 5000,
+      "note": "SM_ADDITEM(200)：Recog=ActorId、Series=1、尾=ClientItem（T-79/T-80 帧尾判据）。"
+    }
+  ]
+}
