@@ -1245,6 +1245,26 @@ mod tests {
         assert!(chg[0].is_none());
     }
 
+    /// 卡 `openmir2-t261-bagitem-persist-parity-20261222`：oracle `ComparerUserItem` 对
+    /// `old.MakeIndex=0`、`new.MakeIndex<0`（C# `ItemNumber + HUtil32.GetTickCount()` 在
+    /// 主机 uptime > 24.8d 时 TickCount 为负）两个条件都不成立 ⇒ 不置 chg/del ⇒
+    /// `characters_bagitem` 行保持零占位；Rust 保存逻辑照搬该怪癖（T-72 的 Rust MakeIndex
+    /// 确定性正数才使 Rust DBSrv 写行）。牙：把条件改成 `new.make_index != 0` ⇒ 本测试红。
+    #[test]
+    fn comparer_negative_make_index_skips_like_oracle() {
+        let old = vec![Some(ServerUserItem::csharp_new())];
+        let new = vec![Some(ServerUserItem {
+            make_index: -411_364_448,
+            index: 207,
+            dura: 4000,
+            dura_max: 4000,
+            ..ServerUserItem::csharp_new()
+        })];
+        let (chg, del) = comparer_user_item(&new, &old).unwrap();
+        assert!(chg[0].is_none(), "负 MakeIndex 不得进 chg（oracle ComparerUserItem:186 条件）");
+        assert!(del[0].is_none(), "负 MakeIndex 不得进 del");
+    }
+
     /// `new` 在 `old` 非空处为 null ⇒ C# NRE；这里显式报错。
     #[test]
     fn comparer_errors_on_new_null() {
