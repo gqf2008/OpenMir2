@@ -217,6 +217,8 @@ FORMAT = "card-window/1"
 PROFILE_FORMAT = "card-window-profile/1"
 POST_STOP_KEYS = ("db_snapshot", "logs", "note")
 PROFILE_PLACEMENT_KEYS = ("map", "x", "y", "note", "allow_blocked")
+SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+PROFILE_SESSION_KEYS = ("name", "account", "char_name", "server_name", "note")
 DISCOVERY_FORMAT = "param-discovery/1"
 DISCOVERED_FORMAT = "discovered/1"
 #: 默认 discovery 场景：进世界后点「最近一条非自己的 SM_TURN」→ 收 SM_MERCHANTSAY(643)。
@@ -1023,6 +1025,102 @@ def validate_db_client(value, where):
     return value
 
 
+def profile_sessions(prof):
+    """profile 顶层可选 `sessions`（2..3 个会话）→ 规范化列表；无则 None。
+
+    每项 `{name, account?, char_name?, server_name?, note?}`；缺省账号/角色/服务器回落 profile 顶层
+    同名键。名唯一且匹配 [A-Za-z0-9_]+；account/char_name 非空（fail-closed）。
+    """
+    v = prof.get("sessions")
+    if v is None:
+        return None
+    if not isinstance(v, list) or not (2 <= len(v) <= 3):
+        raise ConfigError("profile.sessions 必须是 2..3 个会话对象的数组")
+    out, seen = [], set()
+    base = {"account": prof.get("account") or "",
+            "char_name": prof.get("char_name") or "",
+            "server_name": prof.get("server_name") or ""}
+    for i, it in enumerate(v):
+        where = "profile.sessions[%d]" % i
+        if not isinstance(it, dict):
+            raise ConfigError("%s 必须是对象" % where)
+        bad = set(it) - set(PROFILE_SESSION_KEYS)
+        if bad:
+            raise ConfigError("%s 有未知键 %s（allow=%s）" % (where, sorted(bad), list(PROFILE_SESSION_KEYS)))
+        name = it.get("name")
+        if not isinstance(name, str) or not SESSION_NAME_RE.match(name):
+            raise ConfigError("%s.name 必须是 [A-Za-z0-9_]+ 非空字符串" % where)
+        if name in seen:
+            raise ConfigError("profile.sessions 有重复 name %r" % name)
+        seen.add(name)
+        row = {"name": name}
+        for key in ("account", "char_name", "server_name"):
+            val = it.get(key)
+            if val is None:
+                val = base[key]
+            if not isinstance(val, str):
+                raise ConfigError("%s.%s 必须是字符串" % (where, key))
+            if key in ("account", "char_name") and not val:
+                raise ConfigError("%s.%s 不能为空（可由 profile 顶层回落）" % (where, key))
+            row[key] = val
+        note = it.get("note")
+        if note is not None and not isinstance(note, str):
+            raise ConfigError("%s.note 必须是字符串" % where)
+        if note:
+            row["note"] = note
+        out.append(row)
+    return out
+
+
+def scenario_sessions(path):
+    """读场景顶层 `sessions` 列表（2..8 唯一会话名）；无则 []；坏形状 fail-closed。"""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as ex:
+        raise ConfigError("%s: cannot load scenario: %s" % (path, ex))
+    if not isinstance(doc, dict):
+        raise ConfigError("%s: scenario must be a JSON object" % path)
+    v = doc.get("sessions")
+    if v is None:
+        return []
+    if not isinstance(v, list) or not (2 <= len(v) <= 8):
+        raise ConfigError("%s: scenario.sessions must be a list of 2..8 names" % path)
+    seen = set()
+    for i, name in enumerate(v):
+        if not isinstance(name, str) or not SESSION_NAME_RE.match(name):
+            raise ConfigError("%s: scenario.sessions[%d]=%r invalid" % (path, i, name))
+        if name in seen:
+            raise ConfigError("%s: scenario.sessions duplicate %r" % (path, name))
+        seen.add(name)
+    return list(v)
+
+
+def validate_session_binding(prof, scenario_path):
+    """profile.sessions 与 scenario.sessions 双向要求且名字同序；返回 profile_sessions 结果。"""
+    ps = profile_sessions(prof)
+    has_file = bool(scenario_path) and os.path.isfile(scenario_path)
+    ss = scenario_sessions(scenario_path) if has_file else []
+    if ps is None and not ss:
+        return None
+    if ps is None:
+        raise ConfigError(
+            "scenario %s declares sessions %r but profile has no `sessions` (2..3) — "
+            "refusing to run multi-session scenario as single-session" % (scenario_path, ss))
+    if not has_file:
+        raise ConfigError("profile.sessions requires an existing scenario file: %s" % scenario_path)
+    if not ss:
+        raise ConfigError(
+            "profile.sessions declares %r but scenario %s has no top-level `sessions` list"
+            % ([x["name"] for x in ps], scenario_path))
+    names = [x["name"] for x in ps]
+    if names != ss:
+        raise ConfigError(
+            "profile.sessions names %r != scenario.sessions %r (order and names must match)"
+            % (names, ss))
+    return ps
+
+
 def load_profile(value):
     if isinstance(value, dict):
         prof = copy.deepcopy(value)
@@ -1158,6 +1256,7 @@ def load_profile(value):
             raise ConfigError("profile.sides.%s.envir_root 必须是非空字符串（部署内容根目录）"
                               % side)
     profile_placement(prof)
+    profile_sessions(prof)
     validate_db_client(prof.get("db_client"), "profile.db_client")
     for side in SIDES:
         validate_db_client(sides[side].get("db_client"),
@@ -1503,6 +1602,20 @@ def build_probe_argv(side_cfg, ctx, prof, password, vars_argv=None):
         argv += ["--char-name", str(prof["char_name"])]
     if prof.get("probe_timeout_ms"):
         argv += ["--timeout-ms", str(int(prof["probe_timeout_ms"]))]
+    sessions = profile_sessions(prof)
+    scen_path = ctx.get("scenario")
+    scen_sessions = (scenario_sessions(scen_path)
+                     if scen_path and os.path.isfile(scen_path) else [])
+    # 多会话参数只给声明了同序 sessions 的场景（discovery 场景通常无 sessions，仍走单会话）
+    if sessions and scen_sessions == [x["name"] for x in sessions]:
+        argv += ["--sessions", str(len(sessions))]
+        for sess in sessions:
+            spec = {"name": sess["name"]}
+            for key in ("account", "char_name", "server_name"):
+                if sess.get(key):
+                    spec[key] = sess[key]
+            argv += ["--session-json",
+                     json.dumps(spec, ensure_ascii=False, separators=(",", ":"))]
     for extra in side_cfg.get("probe_extra") or []:
         argv.append(str(extra))
     # --var 只来自本侧 discovery 的推导结果（render_vars 已按变量名排序，确定性）
@@ -7411,6 +7524,7 @@ def execute(cfg):
         inventory = scenario_inventory(scenario)
         assets = scenario_assets(scenario)
         requires_decl = scenario_requires(scenario)
+    validate_session_binding(prof, scenario)
     discover = bool(cfg.get("discover"))
     # 发现采集场景优先级（卡 openmir2-discover-probe-npc-selection + p6a-modules collector）：
     # 显式 --discovery-scenario > 场景 `discovery.scenario` 声明 > required 默认。
@@ -11489,6 +11603,124 @@ def _selftest_post_stop(tmp, stub, log, base_cfg):
     return out
 
 
+def _selftest_multi_session_card_window(tmp, stub, log, base_cfg):
+    """C7b：多会话 profile/scenario 绑定、probe argv 透传、stub 真跑与 fail-closed 校验。"""
+    out = []
+    prof = _selftest_profile(tmp, stub, log)
+    p2 = copy.deepcopy(prof)
+    p2["sessions"] = [
+        {"name": "s1", "account": "a1", "char_name": "c1"},
+        {"name": "s2", "account": "a2", "char_name": "c2"},
+    ]
+    try:
+        load_profile(p2)
+        ps = profile_sessions(p2)
+        ok = [x["name"] for x in ps] == ["s1", "s2"] and ps[1]["account"] == "a2"
+    except Exception as e:  # noqa: BLE001
+        ok = False
+    out.append((ok, "MS-1 profile.sessions 2 会话加载/缺省校验通过"))
+
+    bad_cases = [
+        ("1 个会话", [{"name": "s1"}]),
+        ("4 个会话", [{"name": "s1"}, {"name": "s2"}, {"name": "s3"}, {"name": "s4"}]),
+        ("重复 name", [{"name": "s1"}, {"name": "s1"}]),
+        ("坏 name", [{"name": "s-1"}, {"name": "s2"}]),
+        ("未知键", [{"name": "s1", "bogus": 1}, {"name": "s2"}]),
+        ("空 account", [{"name": "s1", "account": ""}, {"name": "s2"}]),
+    ]
+    for label, sess in bad_cases:
+        p = copy.deepcopy(prof)
+        p["sessions"] = sess
+        err = ""
+        try:
+            load_profile(p)
+        except ConfigError as e:
+            err = str(e)
+        out.append((bool(err) and ("sessions" in err or "name" in err or "account" in err),
+                    "MS-2 profile.sessions 非法（%s）=> ConfigError 点名（%r）" % (label, err[:70])))
+
+    scen_ms = os.path.join(tmp, "scen-ms-ok.json")
+    with open(scen_ms, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"name": "selftest_ms", "sessions": ["s1", "s2"],
+                   "steps": [{"session": "s1", "send": {"ident": 3030, "text": "@时间"}},
+                             {"session": "s1", "wait_for": 100}]}, f, ensure_ascii=False)
+    scen_single = os.path.join(tmp, "scen-ms-single.json")
+    with open(scen_single, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"name": "selftest_single",
+                   "steps": [{"send": {"ident": 3030, "text": "@时间"}},
+                             {"wait_for": 100}]}, f, ensure_ascii=False)
+    scen_badnames = os.path.join(tmp, "scen-ms-badnames.json")
+    with open(scen_badnames, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"name": "selftest_ms_bad", "sessions": ["s1", "s3"],
+                   "steps": [{"session": "s1", "send": {"ident": 3030, "text": "@时间"}},
+                             {"session": "s1", "wait_for": 100}]}, f, ensure_ascii=False)
+
+    fres_log = log
+    fresh_log = lambda: open(fres_log, "w", encoding="utf-8").close()
+    fresh_log()
+    out_dry = os.path.join(tmp, "run-ms-dry")
+    try:
+        s_dry = execute(base_cfg(out_dry, p2, scenario=scen_ms, dry_run=True))
+        probes = [c for c in s_dry["commands"] if c["step"] == "probe"]
+        av0 = probes[0]["argv"] if probes else []
+        n_sess = sum(1 for i, a in enumerate(av0) if a == "--sessions" and i + 1 < len(av0)
+                     and av0[i + 1] == "2")
+        n_json = sum(1 for a in av0 if a == "--session-json")
+        js = [json.loads(av0[i + 1]) for i, a in enumerate(av0[:-1])
+              if a == "--session-json"]
+        ok = (s_dry["exit_code"] == 0 and s_dry["verdict"] == "DRY-RUN"
+              and len(probes) == 2 and n_sess == 1 and n_json == 2
+              and [x["name"] for x in js] == ["s1", "s2"]
+              and js[0]["account"] == "a1" and js[1]["char_name"] == "c2"
+              and not os.path.exists(out_dry))
+    except Exception as e:  # noqa: BLE001
+        ok = False
+    out.append((ok, "MS-3 多会话 dry-run rc=0：两侧 probe argv 带 --sessions 2 + 两个 --session-json（不建 out）"))
+
+    fresh_log()
+    out_real = os.path.join(tmp, "run-ms-real")
+    s_real = execute(base_cfg(out_real, p2, scenario=scen_ms))
+    argvs = {}
+    for side in SIDES:
+        try:
+            with open(os.path.join(out_real, side, "stub-argv.json"), encoding="utf-8") as f:
+                argvs[side] = json.load(f).get("argv") or []
+        except (OSError, ValueError):
+            argvs[side] = []
+    ok_real = (s_real["exit_code"] == 0 and s_real["verdict"] == "PASS"
+               and all("--sessions" in argvs[s] and "--session-json" in argvs[s] for s in SIDES)
+               and all((s_real["sides"].get(s) or {}).get("rc") == 0 for s in SIDES))
+    out.append((ok_real, "MS-4 stub 真跑 PASS：两侧 probe 收到多会话参数（rc0）"))
+
+    def _err(scen, prof_use):
+        msg = ""
+        try:
+            execute(base_cfg(os.path.join(tmp, "run-ms-bad"), prof_use,
+                             scenario=scen, dry_run=True))
+        except ConfigError as e:
+            msg = str(e)
+        return msg
+
+    e1 = _err(scen_single, p2)
+    out.append(("has no top-level `sessions`" in e1,
+                "MS-5 profile.sessions + scenario 无 sessions => ConfigError（%r）" % e1[:80]))
+    e2 = _err(scen_ms, prof)
+    out.append(("declares sessions" in e2 and "no `sessions`" in e2,
+                "MS-6 scenario.sessions + profile 无 sessions => ConfigError（%r）" % e2[:80]))
+    e3 = _err(scen_badnames, p2)
+    out.append(("scenario.sessions" in e3 and "must match" in e3,
+                "MS-7 profile/scenario sessions 名字不同 => ConfigError（%r）" % e3[:80]))
+    # 无会话的既有行为回归：旧 profile + 旧场景仍走单会话（无 --sessions）
+    fresh_log()
+    s_single = execute(base_cfg(os.path.join(tmp, "run-ms-single"), prof,
+                                scenario=scen_single, dry_run=True))
+    sp = [c for c in s_single["commands"] if c["step"] == "probe"]
+    out.append((s_single["exit_code"] == 0 and len(sp) == 2
+                and all("--sessions" not in c["argv"] for c in sp),
+                "MS-8 无 sessions 的既有 profile/scenario 走原单会话 argv（零回归）"))
+    return out
+
+
 def selftest():
     tmp = tempfile.mkdtemp(prefix="card-window-selftest-")
     # **C3（review 62ac57e1）**：本函数里所有「拿生产根当靶」的用例（FX27 / FX-F13 / F14 / F17）
@@ -13424,6 +13656,8 @@ def selftest():
         for cond, msg in _selftest_rng_ledger(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_post_stop(tmp, stub, log, base_cfg):
+            chk(cond, msg)
+        for cond, msg in _selftest_multi_session_card_window(tmp, stub, log, base_cfg):
             chk(cond, msg)
 
         # ⑰ execute 读 res["inventory"]（卡 openmir2-card-window-teeth-mg7）：

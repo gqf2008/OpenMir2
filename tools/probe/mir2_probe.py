@@ -180,6 +180,7 @@ class Recorder:
         self.seq = 0
         self.counts = {}
         self.ident_hist = {}
+        self.rows = []
         # 卡 openmir2-probe-c2s-capture：**方向的采集开关**。关掉不是「静默省略」——
         # 关闭时 `close()` 会写一条 `direction="meta"` 的账目（`capture="off"` + 跳过条数）。
         self.capture_c2s = bool(capture_c2s)
@@ -213,6 +214,7 @@ class Recorder:
             "body_text": decode_text(frame.body_decoded, "gbk", "replace"),
         }
         self._fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        self.rows.append(row)
         self.counts[conn_label] = self.counts.get(conn_label, 0) + 1
         key = ("%s/%s" % (conn_label, frame.ident) if frame.ident is not None
                else "%s/plain:%s" % (conn_label, frame.frame_class))
@@ -468,10 +470,10 @@ class Conn:
 # ==========================================================================
 # 场景 DSL
 # ==========================================================================
-STEP_META_KEYS = {"timeout_ms", "note", "delay_ms"}
+STEP_META_KEYS = {"timeout_ms", "note", "delay_ms", "session"}
 ACTION_KEYS = {"send", "wait_for", "wait_frames", "wait_idents", "sleep",
                "say", "click_npc", "dlg_select", "dlg_select_any", "repeat", "newchr",
-               "kill", "relogin", "eat_additems", "walk"}
+               "kill", "relogin", "eat_additems", "walk", "expect_recipients"}
 #: `ClientItem.WritePacket`（`src/OpenMir2/Packets/ClientPackets/ClientItem.cs`）定长 124B：
 #: `Name`@0 = 1B 长度 + 14B 定长 GBK、`MakeIndex`@100 = i32 LE。
 #: **与 `tools/probe/param_discovery.py` 同一契约**；`--selftest` 的 `dsl-eat-additems`
@@ -865,6 +867,11 @@ def session_label(session, hop):
     return "%s.%s" % (session, hop)
 
 
+def _run_conn_label(run, hop):
+    sid = getattr(run, "session_id", None)
+    return session_label(sid, hop) if sid else hop
+
+
 def within_radius(distance, radius=RADIUS_CELLS):
     """一维 `±N` 判定（含边界）。
 
@@ -1023,7 +1030,7 @@ def load_scenario(path):
     _need_keys(data, "scenario", required=("name", "steps"),
                optional=("description", "params", "required", "computed",
                          "placement", "discovery", "blocked", "requires", "inventory",
-                         "assets"))
+                         "assets", "sessions"))
     if not isinstance(data["name"], str) or not data["name"]:
         raise ScenarioError("scenario.name must be a non-empty string")
     params = data.get("params") or {}
@@ -1047,7 +1054,27 @@ def load_scenario(path):
     _check_requires(data.get("requires"))
     _check_inventory(data.get("inventory"))
     _check_assets(data.get("assets"))
+    _check_sessions(data.get("sessions"))
     return data
+
+
+SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _check_sessions(sessions):
+    """多会话场景顶层 `sessions`：2..8 个唯一会话名（fail-closed）。"""
+    if sessions is None:
+        return
+    if not isinstance(sessions, list) or not (2 <= len(sessions) <= 8):
+        raise ScenarioError("scenario.sessions must be a list of 2..8 session names")
+    seen = set()
+    for i, name in enumerate(sessions):
+        if not isinstance(name, str) or not SESSION_NAME_RE.match(name):
+            raise ScenarioError("scenario.sessions[%d]=%r is not a valid session name "
+                                "(allowed [A-Za-z0-9_]+)" % (i, name))
+        if name in seen:
+            raise ScenarioError("scenario.sessions contains duplicate name %r" % name)
+        seen.add(name)
 
 
 def _check_placement(pl):
@@ -1347,6 +1374,11 @@ def plan_step(step, index, params, depth=0):
         raise ScenarioError("%s.note must be a string" % where)
     out = {"index": index, "kind": action, "timeout_ms": timeout_ms,
            "delay_ms": delay_ms, "note": note}
+    sess = step.get("session")
+    if sess is not None:
+        if not isinstance(sess, str) or not SESSION_NAME_RE.match(sess):
+            raise ScenarioError("%s.session must be a session name [A-Za-z0-9_]+" % where)
+        out["session"] = sess
 
     val = step[action]
     if action == "relogin":
@@ -1778,6 +1810,40 @@ def plan_step(step, index, params, depth=0):
         else:
             _need_keys(val, where + ".sleep", required=("ms",))
             out["ms"] = _need_int(val["ms"], where + ".sleep.ms", 0, 3600000)
+    elif action == "expect_recipients":
+        _need_keys(val, where + ".expect_recipients", required=("ident", "sessions"),
+                   optional=("recog", "param", "tag", "series", "body_text_contains",
+                             "settle_ms", "timeout_ms"))
+        ids = val["ident"]
+        if isinstance(ids, int) and not isinstance(ids, bool):
+            ids = [ids]
+        if not isinstance(ids, list) or not ids:
+            raise ScenarioError("%s.expect_recipients.ident must be int or non-empty list" % where)
+        out["idents"] = [_need_int(x, where + ".expect_recipients.ident[]") for x in ids]
+        sessions_val = val["sessions"]
+        if (not isinstance(sessions_val, list) or not sessions_val
+                or any(not isinstance(x, str) or not SESSION_NAME_RE.match(x)
+                       for x in sessions_val)):
+            raise ScenarioError("%s.expect_recipients.sessions must be a non-empty list of "
+                                "session names" % where)
+        if len(set(sessions_val)) != len(sessions_val):
+            raise ScenarioError("%s.expect_recipients.sessions has duplicates" % where)
+        out["sessions"] = list(sessions_val)
+        for key, lo, hi in (("recog", -0x80000000, 0x7FFFFFFF), ("param", 0, 0xFFFF),
+                            ("tag", 0, 0xFFFF), ("series", 0, 0xFFFF)):
+            if key in val:
+                out[key] = _need_int(val[key], where + ".expect_recipients." + key, lo, hi)
+        if "body_text_contains" in val:
+            needle = val["body_text_contains"]
+            if not isinstance(needle, str) or not needle:
+                raise ScenarioError("%s.expect_recipients.body_text_contains must be a "
+                                    "non-empty string" % where)
+            out["body_text_contains"] = needle
+        out["settle_ms"] = _need_int(val.get("settle_ms", 200),
+                                     where + ".expect_recipients.settle_ms", 0, 3600000)
+        if "timeout_ms" in val:
+            out["timeout_ms"] = _need_int(val["timeout_ms"],
+                                          where + ".expect_recipients.timeout_ms", 0, 3600000)
     return out
 
 
@@ -1826,7 +1892,8 @@ SEND_KINDS = frozenset({"send", "say", "click_npc", "dlg_select", "dlg_select_an
 # （CM_LOGINNOTICEOK / CM_QUERYBAGITEMS）本来就会发帧，所以纯观察场景（login_only）合法。
 # `kill` 也归入累计观察（卡 `openmir2-probe-kill-step`）：它内部等死亡帧，
 # 只含 kill 的场景本身就有「观察」语义，不需要再补一条空 wait。
-CUMULATIVE_WAIT_KINDS = frozenset({"wait_idents", "wait_frames", "kill"})
+CUMULATIVE_WAIT_KINDS = frozenset({"wait_idents", "wait_frames", "kill",
+                                   "expect_recipients"})
 WAIT_KINDS = frozenset({"wait_for"}) | CUMULATIVE_WAIT_KINDS
 
 # 只认「整行就是一个常量定义」：先按行剥 `//` 注释、再锚定 `pub const ... ;`。
@@ -2035,8 +2102,40 @@ def check_scenario(data, plans, params=None, messages=None):
                 | set(data.get("required") or [])
                 | set((data.get("computed") or {}).keys()))
 
-    # R2：wait_for 之前必须已有发帧步骤。先判这一步，坏样例拿到最具体的诊断。
+    # 多会话：声明了 sessions 时，步骤必须逐条带合法 session（expect_recipients 指定收件人集合）。
     leaves = list(_iter_plan_leaves(plans))
+    scen_sessions = data.get("sessions")
+    if scen_sessions is not None:
+        names = set(scen_sessions)
+        for p in leaves:
+            if p["kind"] in ("newchr", "repeat"):
+                raise ScenarioError(
+                    "steps[%s].%s is not supported in multi-session scenarios (fail-closed)"
+                    % (p["index"], p["kind"]))
+            if p["kind"] == "expect_recipients":
+                unknown = sorted(set(p["sessions"]) - names)
+                if unknown:
+                    raise ScenarioError(
+                        "steps[%s].expect_recipients.sessions has unknown session(s) %s"
+                        % (p["index"], unknown))
+                continue
+            sess = p.get("session")
+            if not sess:
+                raise ScenarioError(
+                    "steps[%s].%s: multi-session scenario requires `session` (one of %s)"
+                    % (p["index"], p["kind"], sorted(names)))
+            if sess not in names:
+                raise ScenarioError(
+                    "steps[%s].%s references unknown session %r (declared %s)"
+                    % (p["index"], p["kind"], sess, sorted(names)))
+    else:
+        for p in leaves:
+            if p["kind"] == "expect_recipients":
+                raise ScenarioError(
+                    "steps[%s].expect_recipients is only supported in multi-session mode "
+                    "(scenario must declare top-level `sessions`)" % p["index"])
+
+    # R2：wait_for 之前必须已有发帧步骤。先判这一步，坏样例拿到最具体的诊断。
     first_send = None
     for p in leaves:
         if p["kind"] in SEND_KINDS:
@@ -2222,11 +2321,16 @@ def gamegate_login_body(account, char_name, session, version=CLIENT_VERSION_NUMB
 # 运行器
 # ==========================================================================
 class Run:
-    def __init__(self, args):
+    def __init__(self, args, recorder=None, session_id=None):
         self.args = args
-        self.t0_ms = now_ms()
+        self.session_id = session_id
+        if recorder is not None:
+            self.recorder = recorder
+            self.t0_ms = recorder.t0_ms
+        else:
+            self.t0_ms = now_ms()
+            self.recorder = Recorder(args.out, self.t0_ms)
         self.start_wall = iso_wall(self.t0_ms)
-        self.recorder = Recorder(args.out, self.t0_ms)
         self.steps = []
         self.auto = []
         self.unclassified = []
@@ -2244,7 +2348,7 @@ class Run:
 
     # ---- 自动握手（全在 GameGate 相位） ----
     def on_frame(self, conn, frame, seq):
-        if conn.label != "gamegate":
+        if not (conn.label == "gamegate" or conn.label.endswith(".gamegate")):
             return
         if frame.ident == SM_MERCHANTSAY:
             self.state["last_merchant_recog"] = frame.recog
@@ -3245,7 +3349,7 @@ def do_login_gate(run, args, phase="login"):
     `phase` 只影响 `frames.ndjson` 的段标注（`relogin` 步传 `"login2"`，见 [Run.relogin]）；
     连接标签仍是 `login`，行为与首登逐字节相同。
     """
-    conn = Conn("login", run.recorder)
+    conn = Conn(_run_conn_label(run, "login"), run.recorder)
     run.conns.append(conn)
     conn.phase = phase
     host, port = parse_hostport(args.login_gate, "--login-gate")
@@ -3374,7 +3478,7 @@ def do_select_char(run, args, selgate_addr, session, plans=None, phase="selgate"
     `plans` 里的 `newchr` 步在**这里**执行（进世界之前）；主步骤循环会跳过它。
     `relogin` 重跑本链时传 `plans=None`（不许重复建号）与 `phase="selgate2"`。
     """
-    conn = Conn("selgate", run.recorder)
+    conn = Conn(_run_conn_label(run, "selgate"), run.recorder)
     run.conns.append(conn)
     conn.phase = phase
     sg_ip, sg_port = selgate_addr
@@ -3446,7 +3550,7 @@ def do_enter_world(run, args, gamegate_addr, char_name, session, phase="gamegate
     `phase` 只做段标注（`relogin` 传 `"gamegate2"`）；**连接标签仍是 `gamegate`**——
     `Run.on_frame` 的自动握手与首包采集按标签门控，第二段必须走同一条路径。
     """
-    conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
+    conn = Conn(_run_conn_label(run, "gamegate"), run.recorder, on_frame=run.on_frame)
     run.conns.append(conn)
     conn.phase = phase
     if args.game_gate:
@@ -3538,6 +3642,218 @@ def do_finish(run, args, conn):
             pass
 
 
+def _multi_row_matches(row, plan):
+    if row.get("ident") not in set(plan["idents"]):
+        return False
+    pred = {k: plan[k] for k in ("recog", "param", "tag", "series", "body_text_contains")
+            if k in plan}
+    return _row_matches(row, pred)
+
+
+def multi_recipients(rows, plan, start_seq):
+    """按 seq > start_seq 与谓词返回匹配帧的会话集合（slice-1 session_of 口径）。"""
+    got = set()
+    for row in rows:
+        if row.get("seq", 0) <= start_seq:
+            continue
+        if not _multi_row_matches(row, plan):
+            continue
+        got.add(session_of(row.get("conn", "")))
+    return sorted(got)
+
+
+class MultiSessionRun:
+    """N 条并发登录会话的协调器（--sessions N）：共享 Recorder，按会话独立 Run。"""
+
+    def __init__(self, args, recorder, session_specs):
+        self.args = args
+        self.recorder = recorder
+        self.t0_ms = recorder.t0_ms
+        self.start_wall = iso_wall(self.t0_ms)
+        self.session_specs = list(session_specs)
+        self.runs = {}
+        self.gamegates = {}
+        self.session_meta = []
+        self.sessions = None
+        self.multi_assertions = []
+        self.steps = []
+        self.auto = []
+        self.unclassified = []
+        self.conns = []
+        self.chain = {"sessions": {}}
+        self.dwell = {}
+        self.exit_code = 0
+        self.exit_reason = "completed"
+
+    def active_conns(self):
+        for name, conn in list(self.gamegates.items()):
+            if conn is not None and getattr(conn, "sock", None) is not None \
+                    and not getattr(conn, "closed", False):
+                yield name, conn
+
+
+def _aggregate_multi(mr):
+    for name, srun in mr.runs.items():
+        mr.auto.extend(dict(a, session=name) for a in srun.auto)
+        mr.unclassified.extend(srun.unclassified)
+        mr.dwell[name] = srun.dwell
+        mr.chain["sessions"][name] = srun.chain
+    mr.chain["multi_session"] = {"schema": "multi-session-probe/1",
+                                 "assertions": list(mr.multi_assertions)}
+    mr.sessions = list(mr.session_meta)
+    mr.conns = [c for srun in mr.runs.values() for c in srun.conns]
+
+
+def _multi_execute_expect(mr, plan):
+    idx = plan["index"]
+    start_seq = mr.recorder.seq
+    timeout = plan["timeout_ms"] if plan.get("timeout_ms") is not None else mr.args.timeout_ms
+    expected = list(plan["sessions"])
+    t0 = now_ms()
+    deadline = time.time() + timeout / 1000.0
+    while True:
+        for _name, conn in list(mr.active_conns()):
+            try:
+                conn.pump(25)
+            except StepFailure:
+                raise
+            except OSError as ex:
+                raise StepFailure("steps[%s].expect_recipients: pump failed: %r" % (idx, ex))
+        got = multi_recipients(mr.recorder.rows, plan, start_seq)
+        if set(expected) <= set(got):
+            break
+        if time.time() >= deadline:
+            break
+    settle_ms = plan.get("settle_ms", 200)
+    if settle_ms > 0:
+        end = time.time() + settle_ms / 1000.0
+        while True:
+            remain = int((end - time.time()) * 1000)
+            if remain <= 0:
+                break
+            for _name, conn in list(mr.active_conns()):
+                try:
+                    conn.pump(max(1, min(25, remain)))
+                except StepFailure:
+                    raise
+                except OSError as ex:
+                    raise StepFailure("steps[%s].expect_recipients: pump failed: %r" % (idx, ex))
+    got = multi_recipients(mr.recorder.rows, plan, start_seq)
+    rec = {"index": idx, "kind": "expect_recipients", "idents": list(plan["idents"]),
+           "expected": expected, "actual": got, "timeout_ms": timeout,
+           "settle_ms": settle_ms, "waited_ms": now_ms() - t0,
+           "matched": set(expected) == set(got), "note": plan.get("note", "")}
+    mr.steps.append(rec)
+    mr.multi_assertions.append(rec)
+    try:
+        assert_recipients(expected, got)
+    except AssertionError as ex:
+        raise StepFailure("steps[%s].expect_recipients: %s" % (idx, ex))
+
+
+def _run_multi_sessions(mr, data, plans, params):
+    specs = {s["name"]: s for s in mr.session_specs}
+    order = list(data.get("sessions") or [])
+    for name in order:
+        spec = specs[name]
+        sargs = argparse.Namespace(**vars(mr.args))
+        for key in ("account", "password", "char_name", "server_name"):
+            setattr(sargs, key, spec.get(key, "") or "")
+        srun = Run(sargs, recorder=mr.recorder, session_id=name)
+        try:
+            login_conn, sg_addr, srv_session = do_login_gate(srun, sargs)
+            sg_conn, char_name, gg_addr = do_select_char(srun, sargs, sg_addr, srv_session, None)
+            gg = do_enter_world(srun, sargs, gg_addr, char_name, srv_session)
+            for c in (login_conn, sg_conn):
+                c.close()
+                srun.chain.setdefault("closed", []).append(c.label)
+            srun.gamegate = gg
+        except Exception:
+            # 登录中途失败：局部 conns 不在 mr.runs 里，仍交给 _finish_evidence 关闭。
+            mr.conns.extend(srun.conns)
+            raise
+        mr.runs[name] = srun
+        mr.gamegates[name] = gg
+        mr.conns.extend(srun.conns)
+        mr.session_meta.append({
+            "name": name, "account": sargs.account, "char_name": char_name,
+            "actor_id": srun.state.get("self_actor"),
+            "server_session": srv_session,
+            "gamegate_conn": gg.label,
+        })
+    for i, plan in enumerate(plans):
+        if i > 0:
+            delay = plan["delay_ms"] if plan["delay_ms"] is not None else mr.args.between_ms
+            if delay:
+                time.sleep(delay / 1000.0)
+        if plan["kind"] == "expect_recipients":
+            _multi_execute_expect(mr, plan)
+            continue
+        sname = plan.get("session")
+        if not sname or sname not in mr.runs:
+            raise ScenarioError(
+                "steps[%s].%s: unknown/missing session %r (multi-session mode requires a "
+                "declared session)" % (plan["index"], plan["kind"], sname))
+        srun = mr.runs[sname]
+        before = len(srun.steps)
+        if plan["kind"] == "relogin":
+            gg = srun.relogin(mr.gamegates[sname], plan)
+            mr.gamegates[sname] = gg
+            srun.gamegate = gg
+        else:
+            srun.execute_step(mr.gamegates[sname], plan)
+        for rec in srun.steps[before:]:
+            rec2 = dict(rec)
+            rec2.setdefault("session", sname)
+            mr.steps.append(rec2)
+    for name in order:
+        srun = mr.runs.get(name)
+        if srun is not None:
+            do_finish(srun, srun.args, mr.gamegates[name])
+
+
+def _write_multi_session_outputs(run, args):
+    """每会话独立 out 文件：`<out>/sessions/<name>/{frames.ndjson,c2s.ndjson,session.json}`。"""
+    root = args.out
+    sess_root = os.path.join(root, "sessions")
+    names = [m["name"] for m in (run.sessions or [])]
+    for m in run.sessions or []:
+        d = os.path.join(sess_root, m["name"])
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "session.json"), "w", encoding="utf-8") as fh:
+            json.dump(m, fh, ensure_ascii=False, indent=1)
+
+    def split(src_rel, dst_name):
+        src = os.path.join(root, src_rel)
+        buckets = {n: [] for n in names}
+        try:
+            with open(src, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.rstrip("\n")
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if row.get("direction") == "meta":
+                        continue
+                    s = session_of(row.get("conn", ""))
+                    if s in buckets:
+                        buckets[s].append(line)
+        except OSError:
+            return
+        for n in names:
+            d = os.path.join(sess_root, n)
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, dst_name), "w", encoding="utf-8", newline="\n") as fh:
+                for line in buckets[n]:
+                    fh.write(line + "\n")
+
+    split("frames.ndjson", "frames.ndjson")
+    split("c2s.ndjson", "c2s.ndjson")
+
+
 def _finish_evidence(run, args, scenario, params, error):
     """收尾顺序（卡 `openmir2-probe-close-evidence-teeth`）：**run.json 先落盘**，再关 recorder。
 
@@ -3558,6 +3874,11 @@ def _finish_evidence(run, args, scenario, params, error):
             c.close()
         except Exception as ex:  # noqa: BLE001
             print("mir2_probe: 连接关闭失败（证据已落盘）：%r" % (ex,), file=sys.stderr)
+    if getattr(run, "sessions", None) is not None:
+        try:
+            _write_multi_session_outputs(run, args)
+        except Exception as ex:  # noqa: BLE001
+            print("mir2_probe: 多会话独立 out 写入失败：%r" % (ex,), file=sys.stderr)
     # 卡 openmir2-probe-frames-total-callsite：控制台与 run.json **同一口径**
     # （都 = s2c + c2s 数据行，**不含 meta 账目行**）
     print("mir2_probe: exit=%d reason=%s frames=%d out=%s"
@@ -3579,7 +3900,7 @@ def build_run_json(run, args, scenario, params, error):
     frames_total = _frames_total(run.recorder)
     by_conn = dict(run.recorder.counts)
     hist = dict(run.recorder.ident_hist)
-    return {
+    out = {
         "tool": TOOL,
         "schema_version": SCHEMA_VERSION,
         "argv": masked_argv(getattr(args, "_argv", sys.argv)),
@@ -3607,24 +3928,53 @@ def build_run_json(run, args, scenario, params, error):
         "exit": {"code": run.exit_code, "reason": run.exit_reason,
                  "error": error},
     }
+    if getattr(run, "sessions", None) is not None:
+        out["sessions"] = run.sessions
+        out["multi_session"] = {
+            "schema": "multi-session-probe/1",
+            "session_count": len(run.sessions),
+            "assertions": list(getattr(run, "multi_assertions", [])),
+        }
+    return out
+
+
+def _mask_session_json(raw):
+    try:
+        obj = json.loads(raw)
+    except (TypeError, ValueError):
+        return "***"
+    if isinstance(obj, dict) and "password" in obj:
+        obj["password"] = "***"
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return raw
 
 
 def masked_argv(argv):
     out = []
-    hide = False
-    for a in argv:
-        if hide:
-            out.append("***")
-            hide = False
-            continue
+    i = 0
+    while i < len(argv):
+        a = argv[i]
         if a == "--password":
             out.append(a)
-            hide = True
+            out.append("***")
+            i += 2
+            continue
+        if a == "--session-json":
+            out.append(a)
+            nxt = argv[i + 1] if i + 1 < len(argv) else ""
+            out.append(_mask_session_json(nxt))
+            i += 2
+            continue
+        if a.startswith("--session-json="):
+            out.append("--session-json=" + _mask_session_json(a[len("--session-json="):]))
+            i += 1
             continue
         if a.startswith("--password="):
             out.append("--password=***")
+            i += 1
             continue
         out.append(a)
+        i += 1
     return out
 
 
@@ -3687,8 +4037,66 @@ def build_argparser():
                          "\"missing_fixture\": <str，可选>}）是**合法的形状**：合法 blocked 场景"
                          "仍 rc=0（只是不可跑，card_window 见到会 rc=2）；`blocked` 结构非法"
                          "（缺 reason / 类型错 / 未知键）⇒ rc=2 并点名 scenario.blocked.*")
+    ap.add_argument("--sessions", type=int, default=None,
+                    help="多会话模式：并发登录 N(2..8) 条会话；需配合 N 个 --session-json，"
+                         "且场景顶层 sessions 声明同序会话名")
+    ap.add_argument("--session-json", action="append", default=[], metavar="JSON",
+                    help="多会话配置 JSON：{\"name\":...,\"account\":...,\"password\":...,"
+                         "\"char_name\":...,\"server_name\":...}（可重复；缺省回落 --account 等）")
     ap.add_argument("--selftest", action="store_true", help="离线自测（不连网）")
     return ap
+
+
+def parse_session_specs(args):
+    """解析 `--sessions N` + N 个 `--session-json`（fail-closed）；无 --sessions 返回 None。"""
+    if getattr(args, "sessions", None) is None:
+        if getattr(args, "session_json", None):
+            raise ProbeError("--session-json requires --sessions N")
+        return None
+    n = args.sessions
+    if not isinstance(n, int) or isinstance(n, bool) or not (2 <= n <= 8):
+        raise ProbeError("--sessions must be an integer in 2..8, got %r" % (n,))
+    raws = list(getattr(args, "session_json", None) or [])
+    if len(raws) != n:
+        raise ProbeError("--sessions %d requires exactly %d --session-json entries (got %d)"
+                         % (n, n, len(raws)))
+    allowed = {"name", "account", "password", "char_name", "server_name"}
+    fallback = {"account": getattr(args, "account", None),
+                "password": getattr(args, "password", None),
+                "char_name": getattr(args, "char_name", None),
+                "server_name": getattr(args, "server_name", None)}
+    specs, seen = [], set()
+    for i, raw in enumerate(raws):
+        try:
+            obj = json.loads(raw)
+        except (TypeError, ValueError) as ex:
+            raise ProbeError("--session-json[%d] is not valid JSON: %s" % (i, ex))
+        if not isinstance(obj, dict):
+            raise ProbeError("--session-json[%d] must be a JSON object" % i)
+        bad = set(obj) - allowed
+        if bad:
+            raise ProbeError("--session-json[%d] has unknown key(s): %s"
+                             % (i, sorted(bad)))
+        name = obj.get("name")
+        if not isinstance(name, str) or not SESSION_NAME_RE.match(name):
+            raise ProbeError("--session-json[%d].name must match [A-Za-z0-9_]+" % i)
+        if name in seen:
+            raise ProbeError("duplicate session name %r" % name)
+        seen.add(name)
+        spec = {"name": name}
+        for key in ("account", "password", "char_name", "server_name"):
+            val = obj.get(key)
+            if val is None:
+                val = fallback.get(key)
+            if val is None:
+                val = ""
+            if not isinstance(val, str):
+                raise ProbeError("--session-json[%d].%s must be a string" % (i, key))
+            spec[key] = val
+        if not spec["account"]:
+            raise ProbeError("--session-json[%d]: empty account and no --account fallback" % i)
+        specs.append(spec)
+    return specs
 
 
 def _check_required(args):
@@ -3700,6 +4108,7 @@ def _check_required(args):
         raise ProbeError("missing required argument(s): %s" % ", ".join(missing))
     if getattr(args, "dwell_ms", 0) < 0:
         raise ProbeError("--dwell-ms must be >= 0 (0 = 旧行为), got %d" % args.dwell_ms)
+    parse_session_specs(args)
 
 
 def main(argv=None):
@@ -3716,7 +4125,17 @@ def main(argv=None):
             data = load_scenario(args.scenario)
             plans, params = expand_scenario(data, parse_vars(args.var))
             check_scenario(data, plans, params)
-        except ScenarioError as ex:
+            specs = parse_session_specs(args)
+            if specs is not None:
+                declared = data.get("sessions") or []
+                if len(declared) != args.sessions:
+                    raise ScenarioError("--sessions %d != scenario.sessions length %d"
+                                        % (args.sessions, len(declared)))
+                if [s["name"] for s in specs] != list(declared):
+                    raise ScenarioError(
+                        "--session-json names %r must match scenario.sessions %r in order"
+                        % ([s["name"] for s in specs], list(declared)))
+        except (ScenarioError, ProbeError) as ex:
             print("scenario-error: %s" % ex, file=sys.stderr)
             return 2
         print("scenario OK: %s (%d steps, params=%s)"
@@ -3731,6 +4150,60 @@ def main(argv=None):
     except ProbeError as ex:
         print("mir2_probe: %s" % ex, file=sys.stderr)
         return 2
+    if args.sessions is not None:
+        try:
+            specs = parse_session_specs(args)
+        except ProbeError as ex:
+            print("mir2_probe: %s" % ex, file=sys.stderr)
+            return 2
+        try:
+            shared_rec = Recorder(args.out, now_ms())
+        except OSError as ex:
+            print("mir2_probe: cannot create evidence dir %r: %r" % (args.out, ex),
+                  file=sys.stderr)
+            return 2
+        mr = MultiSessionRun(args, shared_rec, specs)
+        scenario = None
+        params = {}
+        error = None
+        try:
+            data = load_scenario(args.scenario)
+            plans, params = expand_scenario(data, parse_vars(args.var))
+            scenario = {"path": args.scenario, "data": data}
+            declared = data.get("sessions")
+            if not declared:
+                raise ScenarioError("--sessions N requires scenario.sessions list")
+            if [s["name"] for s in specs] != list(declared):
+                raise ScenarioError(
+                    "--session-json names %r must match scenario.sessions %r in order"
+                    % ([s["name"] for s in specs], list(declared)))
+            _run_multi_sessions(mr, data, plans, params)
+            mr.exit_code, mr.exit_reason = 0, "completed"
+        except ScenarioError as ex:
+            error = str(ex)
+            mr.exit_code, mr.exit_reason = 2, "scenario-error"
+        except FrameError as ex:
+            error = str(ex)
+            mr.exit_code, mr.exit_reason = 2, "frame-parse"
+            mr.unclassified.append({"kind": "frame", "detail": str(ex)})
+        except ProbeError as ex:
+            error = str(ex)
+            mr.exit_code, mr.exit_reason = 2, "protocol/unclassified"
+            mr.unclassified.append({"kind": "probe", "detail": str(ex)})
+        except StepFailure as ex:
+            error = str(ex)
+            mr.exit_code, mr.exit_reason = 1, "step-failed"
+        except OSError as ex:
+            error = repr(ex)
+            mr.exit_code, mr.exit_reason = 1, "network"
+        except Exception as ex:  # noqa: BLE001
+            error = "%s: %s" % (type(ex).__name__, ex)
+            mr.exit_code, mr.exit_reason = 2, "internal"
+        finally:
+            _aggregate_multi(mr)
+            _finish_evidence(mr, args, scenario, params, error)
+        return mr.exit_code
+
     try:
         run = Run(args)
     except OSError as ex:
@@ -3745,6 +4218,14 @@ def main(argv=None):
         data = load_scenario(args.scenario)
         plans, params = expand_scenario(data, parse_vars(args.var))
         scenario = {"path": args.scenario, "data": data}
+        if data.get("sessions") is not None:
+            raise ScenarioError(
+                "scenario declares sessions %r; run with --sessions N and matching "
+                "--session-json entries (fail-closed)" % (data.get("sessions"),))
+        if any(p["kind"] == "expect_recipients" for p in _iter_plan_leaves(plans)):
+            raise ScenarioError(
+                "scenario contains expect_recipients but declares no top-level `sessions` "
+                "(multi-session mode only, fail-closed)")
         # walk 步的起点回退源（自身 SM_LOGON/SM_NEWMAP 缺失时）——placement 只是声明，不预置位。
         run.state["placement"] = data.get("placement")
 
@@ -8076,6 +8557,7 @@ def run_selftest():
     check("helpers", _selftest_helpers)
     check("conn-semantics", _selftest_conn_semantics)
     check("multi-session", _selftest_multi_session)
+    check("multi-session-cli", _selftest_multi_session_cli)
     check("dwell-after-enter", _selftest_dwell)
     check("wait-recog-filter", _selftest_wait_recog_filter)
     check("recog-self-after-relogin", _selftest_recog_self_after_relogin)
@@ -8227,6 +8709,339 @@ def _selftest_multi_session():
     # 单会话回归：旧标签不含 `.` ⇒ 归 "main"
     rows_main = [row(1, "gamegate", 657), row(2, "selgate", 657)]
     assert recipients(rows_main, pred) == ["main"]
+
+
+def _selftest_multi_session_cli():
+    """C7a：--sessions N + --session-json 校验、多会话场景 check、收件人断言 helper。"""
+    import tempfile
+
+    def _args(**kw):
+        base = {"account": "acct", "password": "pw", "char_name": "chr",
+                "server_name": "srv", "sessions": 2, "session_json": []}
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def _must_err(fn, what):
+        try:
+            fn()
+        except (ProbeError, ScenarioError) as ex:
+            return str(ex)
+        raise AssertionError("%s did not raise" % what)
+
+    # 1) session spec parse
+    raws = [json.dumps({"name": "s1", "account": "a1", "char_name": "c1"}),
+            json.dumps({"name": "s2"})]
+    specs = parse_session_specs(_args(session_json=raws))
+    assert [s["name"] for s in specs] == ["s1", "s2"]
+    assert specs[0]["account"] == "a1" and specs[0]["char_name"] == "c1"
+    assert specs[1]["account"] == "acct" and specs[1]["char_name"] == "chr"
+    assert "sessions" in _must_err(lambda: parse_session_specs(_args(sessions=1, session_json=raws[:1])),
+                                   "sessions=1")
+    assert "requires exactly" in _must_err(
+        lambda: parse_session_specs(_args(sessions=2, session_json=raws[:1])), "count mismatch")
+    assert "duplicate" in _must_err(
+        lambda: parse_session_specs(_args(session_json=[raws[0], raws[0]])), "duplicate")
+    assert "valid JSON" in _must_err(
+        lambda: parse_session_specs(_args(session_json=["{", raws[1]])), "bad json")
+    assert "unknown key" in _must_err(
+        lambda: parse_session_specs(_args(session_json=[json.dumps({"name": "s1", "x": 1}),
+                                                        raws[1]])), "unknown key")
+    assert "empty account" in _must_err(
+        lambda: parse_session_specs(_args(account="", session_json=[raws[1], raws[1]])),
+        "empty account")
+    # password masking
+    mj = _mask_session_json(json.dumps({"name": "s1", "password": "secret"}))
+    assert "secret" not in mj and "***" in mj
+    ma = masked_argv(["prog", "--session-json", json.dumps({"name": "s1", "password": "secret"})])
+    assert "secret" not in " ".join(ma)
+    ma_eq = masked_argv(["prog", '--session-json={"name":"s1","password":"secret"}'])
+    assert "secret" not in " ".join(ma_eq) and "***" in " ".join(ma_eq), ma_eq
+    # F2: --session-json without --sessions must fail closed in _check_required
+    req_args = argparse.Namespace(login_gate="127.0.0.1:1", account="acct", password="pw",
+                                  server_name="srv", scenario="x.json", out="out",
+                                  dwell_ms=0, sessions=None, session_json=[raws[0]])
+    assert "--session-json requires --sessions" in _must_err(
+        lambda: _check_required(req_args), "session-json without sessions")
+
+    # 2) scenario shape/check positive
+    doc = {
+        "name": "ms_selftest",
+        "sessions": ["s1", "s2"],
+        "steps": [
+            {"session": "s1", "send": {"ident": 3030, "text": "@时间"}},
+            {"session": "s1", "wait_for": 100, "timeout_ms": 1000},
+            {"expect_recipients": {"ident": 100, "sessions": ["s1", "s2"],
+                                   "settle_ms": 0, "timeout_ms": 1000}},
+        ],
+    }
+    fd, path = tempfile.mkstemp(suffix=".json")
+    os.close(fd)
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False)
+        data = load_scenario(path)
+        plans, params = expand_scenario(data)
+        assert check_scenario(data, plans, params) is True
+        assert plans[2]["kind"] == "expect_recipients" and plans[2]["sessions"] == ["s1", "s2"]
+        # bad session reference
+        bad1 = json.loads(json.dumps(doc))
+        del bad1["steps"][0]["session"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad1, fh, ensure_ascii=False)
+        d = load_scenario(path)
+        try:
+            check_scenario(d, expand_scenario(d)[0])
+            raise AssertionError("missing session did not raise")
+        except ScenarioError as ex:
+            assert "requires `session`" in str(ex)
+        bad2 = json.loads(json.dumps(doc))
+        bad2["steps"][0]["session"] = "s3"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad2, fh, ensure_ascii=False)
+        d = load_scenario(path)
+        try:
+            check_scenario(d, expand_scenario(d)[0])
+            raise AssertionError("unknown session did not raise")
+        except ScenarioError as ex:
+            assert "unknown session" in str(ex)
+        bad3 = json.loads(json.dumps(doc))
+        bad3["steps"][2]["expect_recipients"]["sessions"] = ["s1", "s9"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad3, fh, ensure_ascii=False)
+        d = load_scenario(path)
+        try:
+            check_scenario(d, expand_scenario(d)[0])
+            raise AssertionError("unknown recipient did not raise")
+        except ScenarioError as ex:
+            assert "unknown session" in str(ex)
+        bad4 = json.loads(json.dumps(doc))
+        bad4["steps"][2]["expect_recipients"]["ident"] = 3030
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad4, fh, ensure_ascii=False)
+        d = load_scenario(path)
+        try:
+            check_scenario(d, expand_scenario(d)[0])
+            raise AssertionError("CM ident in expect did not raise")
+        except ScenarioError as ex:
+            assert "expected SM_*" in str(ex)
+        bad5 = dict(doc, sessions=["s1"])
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad5, fh, ensure_ascii=False)
+        try:
+            load_scenario(path)
+            raise AssertionError("single-session sessions list did not raise")
+        except ScenarioError as ex:
+            assert "2..8" in str(ex)
+        # duplicate session names
+        bad6 = dict(doc, sessions=["s1", "s1"])
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad6, fh, ensure_ascii=False)
+        try:
+            load_scenario(path)
+            raise AssertionError("duplicate scenario sessions did not raise")
+        except ScenarioError as ex:
+            assert "duplicate" in str(ex)
+        # P3: single-session scenario with expect_recipients must be rejected by check
+        bad_single = {"name": "single_expect",
+                      "steps": [{"send": {"ident": 3030, "text": "@时间"}},
+                                {"expect_recipients": {"ident": 100, "sessions": ["s1"],
+                                                       "settle_ms": 0, "timeout_ms": 100}}]}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad_single, fh, ensure_ascii=False)
+        d = load_scenario(path)
+        try:
+            check_scenario(d, expand_scenario(d)[0])
+            raise AssertionError("single-session expect_recipients did not raise")
+        except ScenarioError as ex:
+            assert "multi-session" in str(ex), str(ex)
+        # F2/P3: check-scenario rejects stray --session-json and mismatched names/order.
+        import contextlib
+        import io as _io
+        smoke = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "scenarios", "multi_session_smoke.json")
+        buf = _io.StringIO()
+        with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
+            rc_stray = main(["--check-scenario", "--scenario", smoke,
+                             "--session-json", '{"name":"s1"}'])
+        assert rc_stray == 2 and "requires --sessions" in buf.getvalue(), (rc_stray, buf.getvalue())
+        buf = _io.StringIO()
+        with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
+            rc_badnames = main(["--check-scenario", "--scenario", smoke, "--sessions", "2",
+                                "--account", "acct",
+                                "--session-json", '{"name":"x1"}',
+                                "--session-json", '{"name":"x2"}'])
+        assert rc_badnames == 2 and "must match scenario.sessions" in buf.getvalue(), (
+            rc_badnames, buf.getvalue())
+        buf = _io.StringIO()
+        with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
+            rc_ok = main(["--check-scenario", "--scenario", smoke, "--sessions", "2",
+                          "--account", "acct",
+                          "--session-json", '{"name":"s1"}',
+                          "--session-json", '{"name":"s2"}'])
+        assert rc_ok == 0, (rc_ok, buf.getvalue())
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+    # 3) recipient helper exact-set semantics (missing + extra both fail)
+    rows = [
+        {"seq": 1, "conn": "s1.gamegate", "ident": 100, "recog": 1, "param": 2, "tag": 0,
+         "series": 0, "body_text": "before"},
+        {"seq": 2, "conn": "s1.gamegate", "ident": 100, "recog": 1, "param": 2, "tag": 0,
+         "series": 0, "body_text": "hi"},
+        {"seq": 3, "conn": "s2.gamegate", "ident": 100, "recog": 1, "param": 2, "tag": 0,
+         "series": 0, "body_text": "hi"},
+        {"seq": 4, "conn": "s3.gamegate", "ident": 100, "recog": 1, "param": 2, "tag": 0,
+         "series": 0, "body_text": "hi"},
+    ]
+    plan = {"idents": [100], "sessions": ["s1", "s2"], "param": 2,
+            "body_text_contains": "hi"}
+    got = multi_recipients(rows, plan, 1)
+    assert got == ["s1", "s2", "s3"]
+    try:
+        assert_recipients(["s1", "s2"], got)
+        raise AssertionError("extra recipient did not raise")
+    except AssertionError as ex:
+        assert "extra" in str(ex)
+    assert multi_recipients(rows[:3], plan, 1) == ["s1", "s2"]
+    assert multi_recipients(rows[:3], plan, 3) == []
+    assert_recipients(["s1", "s2"], multi_recipients(rows[:3], plan, 1))
+
+    # 4) 真执行器（monkeypatch 登录链 + _FakeSock）：两条独立登录会话并发、
+    #    共享 Recorder 标签 <name>.gamegate、expect_recipients 正例/缺收件人负例。
+    import shutil as _shutil
+    tmpd = tempfile.mkdtemp(prefix="mir2probe-ms-cli-")
+    orig = (globals()["do_login_gate"], globals()["do_select_char"], globals()["do_enter_world"])
+    try:
+        args = argparse.Namespace(out=os.path.join(tmpd, "out"), timeout_ms=120,
+                                  between_ms=0, finish="none", drain_ms=0,
+                                  no_auto_handshake=True, client_version=CLIENT_VERSION_NUMBER,
+                                  account="acct", password="pw", char_name="chr",
+                                  server_name="srv",
+                                  sessions=2, session_json=raws, _argv=["mir2_probe.py"])
+        specs2 = parse_session_specs(args)
+
+        def fake_login(run, a, phase="login"):
+            c = Conn(_run_conn_label(run, "login"), run.recorder)
+            run.conns.append(c)
+            return c, ("127.0.0.1", 1), "srv-" + str(run.session_id)
+
+        def fake_select(run, a, sg_addr, srv_session, plans=None, phase="selgate"):
+            c = Conn(_run_conn_label(run, "selgate"), run.recorder)
+            run.conns.append(c)
+            return c, a.char_name or a.account, ("127.0.0.1", 2)
+
+        def fake_enter_factory(s2_ident):
+            def fake_enter(run, a, gg_addr, char_name, srv_session, phase="gamegate"):
+                c = Conn(_run_conn_label(run, "gamegate"), run.recorder, on_frame=run.on_frame)
+                c.phase = phase
+                ident = s2_ident if run.session_id == "s2" else SM_SYSMESSAGE
+                c.sock = _FakeSock([build_s2c_frame(1, ident, 0, 0, 0, b"ok")])
+                run.conns.append(c)
+                run.state["self_actor"] = 100 + len(run.recorder.rows)
+                run.gamegate = c
+                return c
+            return fake_enter
+
+        for s2_ident, expect_fail in ((SM_SYSMESSAGE, False), (SM_OUTOFCONNECTION, True)):
+            globals()["do_login_gate"] = fake_login
+            globals()["do_select_char"] = fake_select
+            globals()["do_enter_world"] = fake_enter_factory(s2_ident)
+            outd = os.path.join(tmpd, "pos" if not expect_fail else "neg")
+            a2 = argparse.Namespace(**vars(args)); a2.out = outd
+            rec = Recorder(outd, now_ms())
+            mr = MultiSessionRun(a2, rec, specs2)
+            plans_ms = [
+                plan_step({"session": "s1", "say": "@时间"}, 0, {}),
+                plan_step({"expect_recipients": {"ident": SM_SYSMESSAGE,
+                                                  "sessions": ["s1", "s2"],
+                                                  "settle_ms": 0, "timeout_ms": 120}}, 1, {}),
+            ]
+            try:
+                _run_multi_sessions(mr, {"sessions": ["s1", "s2"]}, plans_ms, {})
+                assert not expect_fail, "missing recipient should fail"
+                assert mr.multi_assertions and mr.multi_assertions[0]["actual"] == ["s1", "s2"]
+                assert mr.multi_assertions[0]["matched"] is True
+                assert mr.session_meta[0]["gamegate_conn"] == "s1.gamegate"
+                assert mr.session_meta[1]["gamegate_conn"] == "s2.gamegate"
+                assert any(r["conn"] == "s1.gamegate" and r["ident"] == SM_SYSMESSAGE
+                           for r in rec.rows)
+                _aggregate_multi(mr)
+                rec.close()
+                _write_multi_session_outputs(mr, a2)
+                for sn in ("s1", "s2"):
+                    assert os.path.isfile(os.path.join(outd, "sessions", sn, "session.json"))
+                    assert os.path.isfile(os.path.join(outd, "sessions", sn, "frames.ndjson"))
+                    assert os.path.isfile(os.path.join(outd, "sessions", sn, "c2s.ndjson"))
+                with open(os.path.join(outd, "sessions", "s2", "frames.ndjson"),
+                          encoding="utf-8") as fh:
+                    assert SM_SYSMESSAGE in [json.loads(l)["ident"] for l in fh if l.strip()]
+            except StepFailure as ex:
+                if not expect_fail:
+                    raise
+                assert "missing=['s2']" in str(ex), str(ex)
+                assert "expected" in str(ex) and "actual" in str(ex), str(ex)
+                mr.exit_code, mr.exit_reason = 1, "step-failed"
+                _aggregate_multi(mr)
+                rec.close()
+            if not expect_fail:
+                assert mr.exit_code == 0
+        assert not os.path.exists(os.path.join(tmpd, "neg", "sessions", "s1", "session.json"))
+
+        # F1: delivered smoke scenario (say -> expect_recipients, no consuming wait_for)
+        # must pass through the real executor, and fail on an extra recipient.
+        smoke_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "scenarios", "multi_session_smoke.json")
+        sdata = load_scenario(smoke_path)
+        splans, sparams = expand_scenario(sdata)
+        assert check_scenario(sdata, splans, sparams) is True
+        assert [p["kind"] for p in splans] == ["say", "expect_recipients"], splans
+        globals()["do_login_gate"] = fake_login
+        globals()["do_select_char"] = fake_select
+        # positive: only s1 emits SM_SYSMESSAGE; s2 emits an unrelated frame.
+        globals()["do_enter_world"] = fake_enter_factory(SM_OUTOFCONNECTION)
+        out_smoke = os.path.join(tmpd, "smoke-pos")
+        a_sm = argparse.Namespace(**vars(args)); a_sm.out = out_smoke
+        rec_sm = Recorder(out_smoke, now_ms())
+        mr_sm = MultiSessionRun(a_sm, rec_sm, specs2)
+        try:
+            _run_multi_sessions(mr_sm, sdata, splans, sparams)
+            assert mr_sm.multi_assertions and mr_sm.multi_assertions[0]["actual"] == ["s1"]
+            assert mr_sm.multi_assertions[0]["matched"] is True
+            _aggregate_multi(mr_sm)
+        finally:
+            rec_sm.close()
+            for c in mr_sm.conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        # negative: both sessions emit SM_SYSMESSAGE while smoke expects only s1.
+        globals()["do_enter_world"] = fake_enter_factory(SM_SYSMESSAGE)
+        out_extra = os.path.join(tmpd, "smoke-extra")
+        a_ex = argparse.Namespace(**vars(args)); a_ex.out = out_extra
+        rec_ex = Recorder(out_extra, now_ms())
+        mr_ex = MultiSessionRun(a_ex, rec_ex, specs2)
+        try:
+            try:
+                _run_multi_sessions(mr_ex, sdata, splans, sparams)
+                raise AssertionError("extra recipient did not fail smoke scenario")
+            except StepFailure as ex:
+                assert "extra=['s2']" in str(ex), str(ex)
+                assert "expected" in str(ex) and "actual" in str(ex), str(ex)
+        finally:
+            rec_ex.close()
+            for c in mr_ex.conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+    finally:
+        globals()["do_login_gate"], globals()["do_select_char"], globals()["do_enter_world"] = orig
+        _shutil.rmtree(tmpd, ignore_errors=True)
+    return "parse/check/mask/recipients + 执行器正反例（两独立登录/expect 缺收件人）"
 
 
 def _selftest_conn_semantics():
