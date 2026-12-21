@@ -23816,6 +23816,7 @@ fn handle_spell_cmd_with_magic(
         return;
     };
     let actor_id = entry.actor_id;
+    let gate_idx = entry.gate_idx;
     let Some(e) = world.entities.get(actor_id) else {
         glog!(
             "WRN",
@@ -23823,7 +23824,7 @@ fn handle_spell_cmd_with_magic(
         );
         return;
     };
-    let (cur_x, cur_y) = (e.x, e.y);
+    let (cur_x, cur_y, caster_dir) = (e.x, e.y, e.ai.dir);
     // 本方（施法者）当前图 —— oracle `CretInNearXy` 扫的是 `this.Envir`（`PlayObject.Base.cs:991-995`）。
     // 取法与既有生产调用点一致（`lib.rs` 的 `let self_map = se.map_id;` 两处，
     // 服务 `CM_QUERYUSERNAME` / `CM_QUERYUSERSTATE`）。
@@ -23844,9 +23845,17 @@ fn handle_spell_cmd_with_magic(
     let has_magic = matched.is_some();
     // `IsCanSpell`（`PlayObject.cs:960` 初值 true；`LockSpellAction` 状态面未移植 ⇒ 恒 true，登记）。
     if let Some(reject) = magicwire::spell_reject(true, is_dead, has_magic) {
+        // oracle `ClientSpellXY` 开头三条守卫（`PlayObject.Attack.cs:1054-1068`）返回 false 时
+        // `delayTime` 仍为入口置的 0 ⇒ 外层 CM_SPELL `PlayObject.Message.cs:1339-1350` 走
+        // `SendRefMsg(RM_MOVEFAIL, 0, 0, 0, 0, "")` ⇒ `PlayObject.Message.cs:1468-1474` 回一条
+        // `SM_MOVEFAIL(ActorId, CurrX, CurrY, Dir)` + `EDCode(CharDesc)`，收件人=请求者。
+        // 复用既有 [`send_movefail`]（Recog=actor_id / Param=x / Tag=y / Series=dir / 尾 EDCode）。
+        send_movefail(
+            gates, displays, world, actor_id, socket, gate_idx, caster_dir,
+        );
         glog!(
             "DBG",
-            "CM_SPELL：ChrName={chr_name} magic_id={} 被守卫拒绝 {reject:?}（oracle 回 RM_MOVEFAIL，编码器未接）",
+            "CM_SPELL：ChrName={chr_name} magic_id={} 被守卫拒绝 {reject:?} ⇒ 回 SM_MOVEFAIL(28)（oracle CM_SPELL delayTime==0 支）",
             req.magic_id
         );
         return;
@@ -95398,13 +95407,16 @@ SendRefMsgRange=15
     }
 
     /// **`openmir2-m3-attack-magic-wiring`（第二片）**：`CM_SPELL`/`CM_MAGICKEYCHANGE` 派发——
-    /// 守卫（未知魔法号 / `Death` ⇒ 不回 ack）、成功后 `+GD` + `Dir = GetNextDirection`
-    /// （**仅 `default` 支的魔号**，见 F-2），以及 `ClientChangeMagicKey` 的魔法键切换（无回帧）。
+    /// 守卫（未知魔法号 / `Death` ⇒ 只回一条 `SM_MOVEFAIL(28)` 给请求者、无 `+GD`）、成功后
+    /// `+GD` + `Dir = GetNextDirection`（**仅 `default` 支的魔号**，见 F-2），以及
+    /// `ClientChangeMagicKey` 的魔法键切换（无回帧）。
     ///
     /// 红检：① `magicwire::change_magic_key` 改比 `magic_key` 而不是 `mag_idx` ⇒ 段 ④ 必红；
     /// ② `magicwire::spell_reject` 不看 `has_magic`（未知魔法号也过）⇒ 段 ① 必红；
     /// ③（旧 F-2 收口）`magicwire::EXPLICIT_CASE_MAG_IDX` 里任一魔号改错 ⇒ 段 ⑤ 与
-    ///   `magicwire::tests::default_dir_only_for_non_explicit_case_magics` 必红。
+    ///   `magicwire::tests::default_dir_only_for_non_explicit_case_magics` 必红；
+    /// ④ 删守卫拒绝支的 `send_movefail(...)` 调用 ⇒ 段 ①/③ 必红（oracle `CM_SPELL` delayTime==0
+    ///   ⇒ `RM_MOVEFAIL` ⇒ `SM_MOVEFAIL`）。
     #[test]
     fn spell_cmd_dispatches_guard_ack_and_magic_key_change() {
         use std::collections::HashMap;
@@ -95485,7 +95497,39 @@ SendRefMsgRange=15
             1,
             2,
         );
-        assert!(rx0.try_recv().is_err(), "未知魔法号 ⇒ 不回 ack / 无帧");
+        // 未知魔法号（守卫 NoMagic）⇒ 按 oracle CM_SPELL delayTime==0 支只回一条 SM_MOVEFAIL(28)
+        // 给请求者（`PlayObject.Message.cs:1339-1350` → `:1468-1474`），无 +GD/魔法帧。
+        let (fail_socket, fail_body) = match rx0.try_recv() {
+            Ok(SimToGate::SendFrame { socket, body }) => (socket, body),
+            other => panic!("未知魔法号守卫拒绝应回 SM_MOVEFAIL(28)：{other:?}"),
+        };
+        assert_eq!(fail_socket, 911, "SM_MOVEFAIL 只回请求者 socket");
+        let fail_cm = CommandMessage::from_bytes(&fail_body).expect("至少 12B");
+        assert_eq!(
+            fail_cm.ident,
+            mir2_protocol::messages::SM_MOVEFAIL,
+            "ident=28"
+        );
+        assert_eq!(fail_cm.recog, caster, "Recog=ActorId");
+        assert_eq!(
+            (fail_cm.param, fail_cm.tag),
+            (10, 10),
+            "Param/Tag=CurrX/CurrY"
+        );
+        assert_eq!(
+            fail_cm.series & 0xFF,
+            0,
+            "Series=实体当前 Dir（守卫支不改向）"
+        );
+        assert_eq!(
+            &fail_body[12..],
+            &mir2_protocol::edcode::encode(&downlink::char_desc(111, 0)),
+            "尾=EDCode(CharDesc{{Feature,Status}})"
+        );
+        assert!(
+            rx0.try_recv().is_err(),
+            "守卫拒绝只回一条 SM_MOVEFAIL，无 +GD/魔法帧"
+        );
 
         // ② 有该魔法 + 目标在右 ⇒ 回 `+GD`，且展示方向朝向目标（`GetNextDirection`）。
         handle_spell_cmd(
@@ -95528,8 +95572,9 @@ SendRefMsgRange=15
             "default 支 `Dir = GetNextDirection(10,10 → 12,10)` = 右"
         );
 
-        // ③ `Death` 守卫 ⇒ 不回 ack。
+        // ③ `Death` 守卫 ⇒ 按 oracle CM_SPELL delayTime==0 支只回一条 SM_MOVEFAIL(28)，无 +GD。
         world.entities.get_mut(caster).unwrap().life_cycle.death = true;
+        let death_dir = world.entities.get(caster).unwrap().ai.dir;
         handle_spell_cmd(
             game_svr::feature::make_long(12, 10),
             FIREBALL,
@@ -95553,7 +95598,37 @@ SendRefMsgRange=15
             1,
             2,
         );
-        assert!(rx0.try_recv().is_err(), "Death ⇒ 不回 ack");
+        let (death_socket, death_body) = match rx0.try_recv() {
+            Ok(SimToGate::SendFrame { socket, body }) => (socket, body),
+            other => panic!("Death 守卫拒绝应回 SM_MOVEFAIL(28)：{other:?}"),
+        };
+        assert_eq!(death_socket, 911, "SM_MOVEFAIL 只回请求者 socket");
+        let death_cm = CommandMessage::from_bytes(&death_body).expect("至少 12B");
+        assert_eq!(
+            death_cm.ident,
+            mir2_protocol::messages::SM_MOVEFAIL,
+            "ident=28"
+        );
+        assert_eq!(death_cm.recog, caster, "Recog=ActorId");
+        assert_eq!(
+            (death_cm.param, death_cm.tag),
+            (10, 10),
+            "Param/Tag=CurrX/CurrY"
+        );
+        assert_eq!(
+            death_cm.series & 0xFF,
+            u16::from(death_dir),
+            "Series=实体当前 Dir（守卫支不改向）"
+        );
+        assert_eq!(
+            &death_body[12..],
+            &mir2_protocol::edcode::encode(&downlink::char_desc(111, 0)),
+            "尾=EDCode(CharDesc{{Feature,Status}})"
+        );
+        assert!(
+            rx0.try_recv().is_err(),
+            "Death 守卫拒绝只回一条 SM_MOVEFAIL，无 +GD"
+        );
         world.entities.get_mut(caster).unwrap().life_cycle.death = false;
 
         // ④ `CM_MAGICKEYCHANGE`：命中 `mag_idx == Recog` ⇒ 改 `Key`；无回帧。
