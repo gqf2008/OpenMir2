@@ -1140,6 +1140,33 @@ pub struct GmMsg {
     pub text: String,
 }
 
+/// **T-166/T-167（卡 `openmir2-gm-teleport-recall-rest-20261221`）**：本事件待落地的世界移动/召回操作。
+/// 命令体只做参数/门/文案与装 op；`&mut World` 的真实移动与 RNG 抽数由宿主在事件收口执行。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GmWorldOp {
+    /// `@ff`（PositionMove）/ `@传送`（UserMoveXY）：调用者 `SpaceMove(map, x, y, 0)`；
+    /// `fire=true` ⇒ 先 `RM_SPACEMOVE_FIRE`（800）再移动（UserMoveXY）；`@ff` 无 FIRE。
+    SelfSpace {
+        map: String,
+        x: i16,
+        y: i16,
+        fire: bool,
+    },
+    /// `@f`（MapMove）：调用者先 `RM_SPACEMOVE_FIRE` 再 `MapRandomMove(map, 0)`。
+    SelfRandom { map: String, fire: bool },
+    /// `@ReGotoHuman`：调用者 `SpaceMove(target.Envir.MapName, target.CurrX, target.CurrY, 0)`（无 FIRE）。
+    SelfGotoPlayer { target: String },
+    /// `@RecallHuman`/`@dsfsdt546`/`@天地合一`：调用者 `RecallHuman(target)`（front+GetRecallXy 每目标重扫，
+    /// 目标旧位 800 后目标 SpaceMove 到调用者当前地图落点）。
+    RecallToCaller { target: String },
+    /// `@集体传送`：源图中心 ±1000 在线玩家（排除调用者，顺序=online 入表序）逐个 `MapRandomMove(den,0)`。
+    MapMoveHuman { src: String, den: String },
+    /// `@Tingwa`：目标 `MapRandomMove(target.HomeMap, 0)`。
+    Ting { target: String },
+    /// `@SuperTingwa`：目标周围 ±range 玩家（排除调用者）逐个 `MapRandomMove(各自 HomeMap, 0)`。
+    SuperTing { target: String, range: i32 },
+}
+
 /// 目标侧 `SysMsg`（`@fdht7ed` 给在线徒弟/师父的两条绿字；oracle 直接 `human.SysMsg`）。
 /// 命令体只装进 [`GmSession::pending_target_msgs`]，宿主在 `handle_gm_command` 内按目标
 /// gate/socket 发送（同 `SM_SYSMESSAGE(100)` 口径）。
@@ -1241,6 +1268,16 @@ pub enum GmSpawnRequest {
         name_color: u8,
         x: i16,
         y: i16,
+    },
+    /// `RecallMobCommand`（现网 `@bb`）：调用者面前格逐只刷 `count` 只并收为宝宝；
+    /// `auto_change_color` = `nAutoChangeColor==1`；`fix_color_idx` = 非 auto 且 `nFixColor>0`
+    /// 时的 `(byte)(nFixColor-1)`（None = 不设 FixColor）。
+    RecallMob {
+        name: String,
+        count: i32,
+        level: u8,
+        auto_change_color: bool,
+        fix_color_idx: Option<u8>,
     },
     /// `MobPlaceCommand`（现网 `@MobPlace`）：在 Mission 集中点刷 `count` 只。
     MobPlace {
@@ -1517,6 +1554,8 @@ pub struct GmSession {
     /// B3 `@jkt76` 允许召回的徒弟名（按 `MasterList` 顺序；宿主 `apply_pending_master_recall`
     /// 同事件落地 `RecallHuman`）。空 = 本次无召回。
     pub pending_master_recall: Vec<String>,
+    /// T-166/T-167：本次命令待落地的世界移动/召回 op（执行序；`execute` 入口清空）。
+    pub pending_world_ops: Vec<GmWorldOp>,
     // ---- 批次 4 · 数值/角色族（`PlayObject` 同生命周期字段）----
     /// `PlayObject.AdminMode`（`@1` 翻转）。
     pub admin_mode: bool,
@@ -1717,6 +1756,7 @@ impl Default for GmSession {
             master_human: None,
             pending_target_msgs: Vec::new(),
             pending_master_recall: Vec::new(),
+            pending_world_ops: Vec::new(),
             admin_mode: false,
             ob_mode: false,
             super_man: false,
@@ -2197,6 +2237,9 @@ pub struct GmWorld<'a> {
     /// （`@jkt76` 拒绝支；oracle 的对方会话字段等价物）。用 `RefCell` 以便脚本桥在每条
     /// GMEXECUTE 后把说话者的活值写回（oracle 执行时读 `masterHuman.CanMasterRecall` 字段）。
     pub master_can_recall: Option<&'a std::cell::RefCell<std::collections::HashMap<String, bool>>>,
+    /// **T-167/本卡**：全会话 `PlayObject.CanDearRecall` 视图（目标会话字段；`@dsfsdt546` 读）。
+    /// 同 `master_can_recall`：`RefCell` 供脚本桥每条 GMEXECUTE 后写回说话者活值。
+    pub dear_can_recall: Option<&'a std::cell::RefCell<std::collections::HashMap<String, bool>>>,
 }
 
 impl<'a> GmWorld<'a> {
@@ -2221,6 +2264,7 @@ impl<'a> GmWorld<'a> {
             horse_plate_mount: None,
             guild_intent: false,
             master_can_recall: None,
+            dear_can_recall: None,
         }
     }
 
@@ -2308,6 +2352,16 @@ impl<'a> GmWorld<'a> {
         can: &'a std::cell::RefCell<std::collections::HashMap<String, bool>>,
     ) -> Self {
         self.master_can_recall = Some(can);
+        self
+    }
+
+    /// T-167：注入全会话 `CanDearRecall` 视图（宿主 `handle_gm_command`/测试夹具用）。
+    #[must_use]
+    pub fn with_dear_can_recall(
+        mut self,
+        can: &'a std::cell::RefCell<std::collections::HashMap<String, bool>>,
+    ) -> Self {
+        self.dear_can_recall = Some(can);
         self
     }
 
@@ -2451,6 +2505,20 @@ impl<'a> GmWorld<'a> {
     ///   调用方按 oracle `RecallHuman` 的 `GetPlayObject == null` 静默（P3 披露/对齐）。
     fn master_can_recall(&self, chr_name: &str) -> Option<bool> {
         let Some(map) = self.master_can_recall else {
+            return Some(false);
+        };
+        let map = map.borrow();
+        if let Some(v) = map.get(chr_name) {
+            return Some(*v);
+        }
+        map.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(chr_name))
+            .map(|(_, v)| *v)
+    }
+
+    /// T-167：目标会话 `PlayObject.CanDearRecall`（OrdinalIgnoreCase；语义同 [`Self::master_can_recall`]）。
+    fn dear_can_recall(&self, chr_name: &str) -> Option<bool> {
+        let Some(map) = self.dear_can_recall else {
             return Some(false);
         };
         let map = map.borrow();
@@ -4555,18 +4623,6 @@ const NOTE_NO_MAP_REGISTRY: &str =
     "GmWorld 未注入 Envir 地图注册表 ⇒ 无法执行 MapMgr.FindMap（oracle 按 FindMap 结果分支）";
 const NOTE_X1_NULL_TABLE: &str =
     "X1 禁言名单命令体：SystemShare.DisableSendMsgList/DenySayMsgList 声明即 null（SystemShare.cs:103/:64）全仓零赋值 ⇒ 触表即 NRE、被 PlayObject.Chat.cs:402 顶层 catch 吞 ⇒ 零帧（review F1，Leader 复核成立；源文本恒字/绿字分支真机不可达）";
-const NOTE_RECALL_HUMAN: &str =
-    "RecallHuman: GetPlayObject/GetRecallXy/SpaceMove 未接 ⇒ 不移动、不抽 SpaceMoveGetRandXY（oracle 本支零文本）";
-const NOTE_MAP_RANDOM_MOVE: &str =
-    "MapRandomMove/SpaceMove 未接 ⇒ 不移动、不抽 Random(Width-nEgdey-1)/Random(Height-nEgdey-1)（oracle 本支零文本）";
-const NOTE_MAP_RANDOM_MOVE_HOME: &str =
-    "MapRandomMove(HomeMap)/SpaceMove 未接 ⇒ 不移动、不抽 RNG；HomeMap 本仓未建模（oracle 本支零文本）";
-const NOTE_SPACE_MOVE: &str =
-    "SpaceMove 未接 ⇒ 不换图、不抽 SpaceMoveGetRandXY 移位环（oracle 本支零 SysMsg，另有 RM_CLEAROBJECTS/RM_CHANGEMAP/RM_SPACEMOVE_SHOW*）";
-const NOTE_TARGET_CAN_DEAR_RECALL: &str =
-    "DearHuman.CanDearRecall 是对方会话字段，GmWorld 读不到 ⇒ 无法判定召唤/拒绝支（DearRecallTick 已按 oracle 先置）";
-const NOTE_RECALL_MOB_SPAWN: &str =
-    "GetFrontPosition/RegenMonsterByName/SlaveList 未接 ⇒ 不刷宝宝、不写 Master/SlaveExpLevel（oracle 本支零文本）";
 const NOTE_MOVE_MOB_TO: &str =
     "MoveMobTo: 两个移动支（含 GetMapRangeMonster/SpaceMove）整段注释 ⇒ oracle 本身就是 no-op";
 const NOTE_SIGN_MAP_MOVE: &str = "SignMapMove: oracle 命令体整段注释 ⇒ no-op（零帧）";
@@ -5265,8 +5321,17 @@ fn dear_recall(sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
         return red("稍等会才能再次使用此功能!!!");
     }
     sess.dear_recall_tick = world.now_ms;
-    let _ = dear;
-    no_frames(NOTE_TARGET_CAN_DEAR_RECALL)
+    let dear_name = dear.name.clone();
+    match world.dear_can_recall(&dear_name) {
+        Some(true) => {
+            sess.pending_world_ops
+                .push(GmWorldOp::RecallToCaller { target: dear_name });
+            GmResult::empty()
+        }
+        Some(false) => red(format!("{dear_name} 不允许传送!!!")),
+        // 注入快照无该会话（stale DearHuman/GetPlayObject null）：静默。
+        None => GmResult::empty(),
+    }
 }
 
 /// `GroupRecallCommand`（现网 `@天地合一`）：团长把组员召到身边。
@@ -5295,7 +5360,6 @@ fn group_recall(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>) -> Gm
         return no_frames(NOTE_NO_WORLD);
     };
     let mut msgs = Vec::new();
-    let mut recalled = false;
     if me.group_owner == me.id {
         for &member_id in me.group_members {
             let Some(member) = world.entity(member_id) else {
@@ -5308,7 +5372,9 @@ fn group_recall(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>) -> Gm
                         text: format!("{} 所在的地图不允许传送。", member.name),
                     });
                 } else {
-                    recalled = true;
+                    sess.pending_world_ops.push(GmWorldOp::RecallToCaller {
+                        target: member.name.clone(),
+                    });
                 }
             } else {
                 msgs.push(GmMsg {
@@ -5325,7 +5391,7 @@ fn group_recall(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>) -> Gm
         parsed: true,
         msgs,
         frames: Vec::new(),
-        log_note: recalled.then_some(NOTE_RECALL_HUMAN),
+        log_note: None,
     }
 }
 
@@ -5379,7 +5445,7 @@ fn guild_recall(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>) -> Gm
 }
 
 /// `MapMoveCommand`（现网 `@f`）：在指定地图随机移动自己。
-fn map_move(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+fn map_move(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     let params = split_params(parameters);
     let map = params.first().copied().unwrap_or("");
     if map.is_empty() {
@@ -5392,11 +5458,16 @@ fn map_move(parameters: &str, world: &GmWorld<'_>) -> GmResult {
         return red(format!("{map} 此地图号不存在!!!"));
     }
     // `Permission >= PermissionMin || CanMoveMap` 恒真（`CanMoveMap` 的函数体注释，`M2Share.cs:915-927`）。
-    no_frames(NOTE_MAP_RANDOM_MOVE)
+    // `MapMoveCommand.cs:35-36`：先 `SendRefMsg(RM_SPACEMOVE_FIRE)` 再 `MapRandomMove`。
+    sess.pending_world_ops.push(GmWorldOp::SelfRandom {
+        map: map.to_string(),
+        fire: true,
+    });
+    GmResult::empty()
 }
 
 /// `MapMoveHumanCommand`（现网 `@集体传送`）：把源地图全部玩家随机移到目标地图。
-fn map_move_human(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+fn map_move_human(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     let params = split_params(parameters);
     let src = params.first().copied().unwrap_or("");
     let den = params.get(1).copied().unwrap_or("");
@@ -5412,7 +5483,11 @@ fn map_move_human(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     if maps.id_of(den).is_none() {
         return red(format!("地图{den}不存在!!!"));
     }
-    no_frames(NOTE_MAP_RANDOM_MOVE)
+    sess.pending_world_ops.push(GmWorldOp::MapMoveHuman {
+        src: src.to_string(),
+        den: den.to_string(),
+    });
+    GmResult::empty()
 }
 
 /// `MasterRecallCommand`（现网 `@jkt76`）：师父把在线徒弟召到身边（`MasterRecallCommand.cs:16-46`）。
@@ -5463,7 +5538,7 @@ fn move_mob_to(parameters: &str) -> GmResult {
 }
 
 /// `PositionMoveCommand`（现网 `@ff`）：移动到指定地图坐标。
-fn position_move(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+fn position_move(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     let params = split_params(parameters);
     let map = params.first().copied().unwrap_or("");
     let s_x = params.get(1).copied().unwrap_or("");
@@ -5482,13 +5557,21 @@ fn position_move(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     let n_y = str_to_int16(s_y, 0);
     match world.can_walk(map_id, i32::from(n_x), i32::from(n_y)) {
         None => no_frames(NOTE_NO_MAP_REGISTRY),
-        Some(true) => no_frames(NOTE_SPACE_MOVE),
+        Some(true) => {
+            sess.pending_world_ops.push(GmWorldOp::SelfSpace {
+                map: map.to_string(),
+                x: n_x,
+                y: n_y,
+                fire: false,
+            });
+            GmResult::empty()
+        }
         Some(false) => green(format!("无法移动到地图: {map} X:{s_x} Y:{s_y}")),
     }
 }
 
 /// `RecallHumanCommand`（现网 `@RecallHuman`）：把指定人物召到身边（判空用 `sHumanName[1]`）。
-fn recall_human(parameters: &str) -> GmResult {
+fn recall_human(parameters: &str, sess: &mut GmSession) -> GmResult {
     let params = split_params(parameters);
     let name = params.first().copied().unwrap_or("");
     if name.is_empty() {
@@ -5497,24 +5580,77 @@ fn recall_human(parameters: &str) -> GmResult {
     match second_utf16_is_question(name) {
         None => no_frames(NOTE_INDEX_OUT_OF_RANGE),
         Some(true) => red(RECALL_HUMAN_HELP),
-        // 离线支的 SysMsg 在 oracle 里被注释；在线支只有移动 ⇒ 帧面恒零。
-        Some(false) => no_frames(NOTE_RECALL_HUMAN),
+        // 离线支的 SysMsg 在 oracle 里被注释；在线支只有移动 ⇒ 命令体零帧，宿主落地。
+        Some(false) => {
+            sess.pending_world_ops.push(GmWorldOp::RecallToCaller {
+                target: name.to_string(),
+            });
+            GmResult::empty()
+        }
     }
 }
 
 /// `RecallMobCommand`（现网 `@bb`）：召唤指定怪物为宠物。
-fn recall_mob(parameters: &str) -> GmResult {
+fn recall_mob(parameters: &str, world: &GmWorld<'_>, sess: &mut GmSession) -> GmResult {
     let params = split_params(parameters);
     let mon = params.first().copied().unwrap_or("");
     if mon.is_empty() || mon.starts_with('?') {
         return red(RECALL_MOB_HELP);
     }
-    // `nCount/nLevel/nTick/nAutoChangeColor/nFixColor` 只喂已注释的宝宝字段与刷怪支 ⇒ 帧面恒零。
-    no_frames(NOTE_RECALL_MOB_SPAWN)
+    if !world.m_host {
+        return no_frames(NOTE_M_HOST);
+    }
+    let mut n_count = if params.len() > 1 {
+        str_to_int(params[1], 0)
+    } else {
+        0
+    };
+    let mut n_level = if params.len() > 2 {
+        str_to_int(params[2], 0)
+    } else {
+        0
+    };
+    let _n_tick = if params.len() > 3 {
+        str_to_int(params[3], 86_400_000)
+    } else {
+        86_400_000
+    };
+    let n_auto_change_color = if params.len() > 4 {
+        str_to_int(params[4], 0)
+    } else {
+        0
+    };
+    let n_fix_color = if params.len() > 5 {
+        str_to_int(params[5], 0)
+    } else {
+        0
+    };
+    if n_level >= 10 {
+        n_level = 0;
+    }
+    if n_count <= 0 {
+        n_count = 1;
+    }
+    let auto_change_color = n_auto_change_color == 1;
+    // oracle `RecallMobCommand.cs:58-66`：`if (nAutoChangeColor == 1) AutoChangeColor=true;
+    // else if (nFixColor > 0) { FixColor=true; FixColorIdx=(byte)(nFixColor-1); }`（unchecked 截断）。
+    let fix_color_idx = if auto_change_color || n_fix_color <= 0 {
+        None
+    } else {
+        Some((n_fix_color - 1) as u8)
+    };
+    sess.pending_spawn = Some(GmSpawnRequest::RecallMob {
+        name: mon.to_string(),
+        count: n_count,
+        level: n_level as u8,
+        auto_change_color,
+        fix_color_idx,
+    });
+    GmResult::empty()
 }
 
 /// `ReGotoHumanCommand`（现网 `@ReGotoHuman`）：飞到指定玩家身边。
-fn regoto_human(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+fn regoto_human(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     let params = split_params(parameters);
     let name = params.first().copied().unwrap_or("");
     if name.is_empty() {
@@ -5531,7 +5667,10 @@ fn regoto_human(parameters: &str, world: &GmWorld<'_>) -> GmResult {
     if world.play_by_name(name).is_none() {
         return red(format!("{name} 现在不在线，或在其它服务器上!!!"));
     }
-    no_frames(NOTE_SPACE_MOVE)
+    sess.pending_world_ops.push(GmWorldOp::SelfGotoPlayer {
+        target: name.to_string(),
+    });
+    GmResult::empty()
 }
 
 /// `SignMapMoveCommand`（现网 `@SignMapMove`）：oracle 体**整段注释** ⇒ no-op。
@@ -5540,7 +5679,7 @@ fn sign_map_move() -> GmResult {
 }
 
 /// `SuperTingCommand`（现网 `@SuperTingwa`）：随机传送指定玩家与他身边的人。
-fn super_ting(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+fn super_ting(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     let params = split_params(parameters);
     let name = params.first().copied().unwrap_or("");
     let range = params.get(1).copied().unwrap_or("");
@@ -5552,19 +5691,24 @@ fn super_ting(parameters: &str, world: &GmWorld<'_>) -> GmResult {
         Some(true) => return red(SUPER_TING_HELP),
         Some(false) => {}
     }
-    // `nRange = HUtil32._MAX(10, HUtil32.StrToInt(sRange, 2))` 只用于已未接的范围扫描。
+    // `nRange = HUtil32._MAX(10, HUtil32.StrToInt(sRange, 2))`。
+    let n_range = str_to_int(range, 2).max(10);
     if world.world.is_none() {
         return no_frames(NOTE_NO_WORLD);
     }
     if world.play_by_name(name).is_some() {
-        no_frames(NOTE_MAP_RANDOM_MOVE_HOME)
+        sess.pending_world_ops.push(GmWorldOp::SuperTing {
+            target: name.to_string(),
+            range: n_range,
+        });
+        GmResult::empty()
     } else {
         red(format!("{name} 现在不在线，或在其它服务器上!!!"))
     }
 }
 
 /// `TingCommand`（现网 `@Tingwa`）：把指定人物随机传送。
-fn ting(parameters: &str, world: &GmWorld<'_>) -> GmResult {
+fn ting(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmResult {
     let params = split_params(parameters);
     let name = params.first().copied().unwrap_or("");
     if name.is_empty() {
@@ -5579,7 +5723,10 @@ fn ting(parameters: &str, world: &GmWorld<'_>) -> GmResult {
         return no_frames(NOTE_NO_WORLD);
     }
     if world.play_by_name(name).is_some() {
-        no_frames(NOTE_MAP_RANDOM_MOVE_HOME)
+        sess.pending_world_ops.push(GmWorldOp::Ting {
+            target: name.to_string(),
+        });
+        GmResult::empty()
     } else {
         red(format!("{name} 现在不在线，或在其它服务器上!!!"))
     }
@@ -5631,7 +5778,14 @@ fn user_move_xy(
             let elapsed_ms = world.now_ms - sess.teleport_tick;
             if sess.teleport_tick == 0 || elapsed_ms > i64::from(cfg.user_move_time) * 1000 {
                 sess.teleport_tick = world.now_ms;
-                no_frames(NOTE_SPACE_MOVE)
+                let map_name = world.map_name(map_id).unwrap_or("").to_string();
+                sess.pending_world_ops.push(GmWorldOp::SelfSpace {
+                    map: map_name,
+                    x: n_x,
+                    y: n_y,
+                    fire: true,
+                });
+                GmResult::empty()
             } else {
                 red(format!(
                     "{}秒之后才可以再使用此功能!!!",
@@ -5659,6 +5813,7 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
     sess.pending_master_name = None;
     sess.pending_target_msgs.clear();
     sess.pending_master_recall.clear();
+    sess.pending_world_ops.clear();
     sess.pending_reconnect = None;
     sess.pending_gm_die = None;
     sess.pending_gm_revive = None;
@@ -5778,17 +5933,17 @@ pub fn execute(sess: &mut GmSession, cfg: &GmConfig, world: &GmWorld<'_>, line: 
         Imp::DearRecall => dear_recall(sess, world),
         Imp::GroupRecall => group_recall(sess, cfg, world),
         Imp::GuildRecall => guild_recall(sess, cfg, world),
-        Imp::MapMove => map_move(parameters, world),
-        Imp::MapMoveHuman => map_move_human(parameters, world),
+        Imp::MapMove => map_move(parameters, sess, world),
+        Imp::MapMoveHuman => map_move_human(parameters, sess, world),
         Imp::MasterRecall => master_recall(sess, world),
         Imp::MoveMobTo => move_mob_to(parameters),
-        Imp::PositionMove => position_move(parameters, world),
-        Imp::RecallHuman => recall_human(parameters),
-        Imp::RecallMob => recall_mob(parameters),
-        Imp::ReGotoHuman => regoto_human(parameters, world),
+        Imp::PositionMove => position_move(parameters, sess, world),
+        Imp::RecallHuman => recall_human(parameters, sess),
+        Imp::RecallMob => recall_mob(parameters, world, sess),
+        Imp::ReGotoHuman => regoto_human(parameters, sess, world),
         Imp::SignMapMove => sign_map_move(),
-        Imp::SuperTing => super_ting(parameters, world),
-        Imp::Ting => ting(parameters, world),
+        Imp::SuperTing => super_ting(parameters, sess, world),
+        Imp::Ting => ting(parameters, sess, world),
         Imp::UserMoveXy => user_move_xy(parameters, sess, cfg, world),
 
         // ---- 批次 4 · 数值/角色族（44）----
@@ -8294,6 +8449,7 @@ mod tests {
             horse_plate_mount: None,
             guild_intent: false,
             master_can_recall: None,
+            dear_can_recall: None,
         };
         assert!(world.is_guild_master("boss"), "chief 必须是会长（rank 1）");
         let mut sess = GmSession {
@@ -9219,13 +9375,22 @@ mod tests {
                 "{line}"
             );
         }
-        // `FindMap == null` ⇒ 零帧（oracle 什么也不做）。
+        // `FindMap == null` ⇒ 零帧（oracle 什么也不做），不装 pending。
         let r = execute(&mut sess, &cfg, &view, "@ff nope 1 1");
         assert!(r.msgs.is_empty() && r.log_note.is_none(), "{r:?}");
-        // 可走 ⇒ SpaceMove 未接 ⇒ 零帧 + 留痕。
+        assert!(sess.pending_world_ops.is_empty());
+        // 可走 ⇒ 零帧，装 `SelfSpace`（无 FIRE、Fixed 精确坐标）。
         let r = execute(&mut sess, &cfg, &view, "@ff map 5 5");
-        assert!(r.msgs.is_empty());
-        assert!(r.log_note.is_some());
+        assert!(r.msgs.is_empty() && r.log_note.is_none());
+        assert_eq!(
+            sess.pending_world_ops,
+            vec![GmWorldOp::SelfSpace {
+                map: "map".to_string(),
+                x: 5,
+                y: 5,
+                fire: false,
+            }]
+        );
         // 越界 = 不可走 ⇒ Green（正文用**原字符串** X/Y）。
         assert_eq!(
             texts(&execute(&mut sess, &cfg, &view, "@ff map 25 25")),
@@ -9241,7 +9406,14 @@ mod tests {
             vec![(GmColor::Red, "nope 此地图号不存在!!!")]
         );
         let r = execute(&mut sess, &cfg, &view, "@f map");
-        assert!(r.msgs.is_empty() && r.log_note.is_some());
+        assert!(r.msgs.is_empty() && r.log_note.is_none());
+        assert_eq!(
+            sess.pending_world_ops,
+            vec![GmWorldOp::SelfRandom {
+                map: "map".to_string(),
+                fire: true,
+            }]
+        );
         // MapMoveHuman：帮助（两个空格）、两张图都要存在。
         assert_eq!(
             texts(&execute(&mut sess, &cfg, &view, "@集体传送")),
@@ -9256,7 +9428,14 @@ mod tests {
             vec![(GmColor::Red, "地图nope不存在!!!")]
         );
         let r = execute(&mut sess, &cfg, &view, "@集体传送 map map");
-        assert!(r.msgs.is_empty() && r.log_note.is_some());
+        assert!(r.msgs.is_empty() && r.log_note.is_none());
+        assert_eq!(
+            sess.pending_world_ops,
+            vec![GmWorldOp::MapMoveHuman {
+                src: "map".to_string(),
+                den: "map".to_string(),
+            }]
+        );
         // 未注入注册表 ⇒ 零帧留痕（不伪造「地图不存在」）。
         let bare = GmWorld::new(&guilds).with_world(&w).with_speaker("gm");
         let r = execute(&mut sess, &cfg, &bare, "@f map");
@@ -9275,15 +9454,46 @@ mod tests {
             .with_maps(&f.registry)
             .with_world(&w)
             .with_speaker("gm");
-        for line in [
-            "@ReGotoHuman bob",
-            "@Tingwa bob",
-            "@SuperTingwa bob 5",
-            "@RecallHuman bob",
+        for (line, expected) in [
+            (
+                "@ReGotoHuman bob",
+                GmWorldOp::SelfGotoPlayer {
+                    target: "bob".to_string(),
+                },
+            ),
+            (
+                "@Tingwa bob",
+                GmWorldOp::Ting {
+                    target: "bob".to_string(),
+                },
+            ),
+            (
+                "@SuperTingwa bob 5",
+                GmWorldOp::SuperTing {
+                    target: "bob".to_string(),
+                    range: 10,
+                },
+            ),
+            (
+                "@RecallHuman bob",
+                GmWorldOp::RecallToCaller {
+                    target: "bob".to_string(),
+                },
+            ),
         ] {
             let r = execute(&mut sess, &cfg, &view, line);
             assert!(r.msgs.is_empty(), "{line} 在线支应零帧");
-            assert!(r.log_note.is_some(), "{line} 必须留痕");
+            assert!(r.log_note.is_none(), "{line} 在线支无留痕");
+            assert_eq!(sess.pending_world_ops, vec![expected], "{line}");
+        }
+        // 在线判定只装 pending（离线红字另一组：离线名字必须不装任何 op）：
+        for line in [
+            "@ReGotoHuman alice",
+            "@Tingwa alice",
+            "@SuperTingwa alice 5",
+        ] {
+            let _ = execute(&mut sess, &cfg, &view, line);
+            assert!(sess.pending_world_ops.is_empty(), "{line}");
         }
         for (line, text) in [
             (
@@ -9342,6 +9552,220 @@ mod tests {
                 r.log_note
             );
         }
+    }
+
+    /// `@SuperTingwa`：`nRange = max(10, StrToInt(sRange, 2))`；在线只装 `SuperTing`。
+    #[test]
+    fn super_ting_range_clamp_and_pending() {
+        let w = {
+            let mut w = mir2_world_bevy::World::with_maps(vec![(20, 20)]);
+            w.add_entity(mir2_world_bevy::EntitySpawn::new(0, "gm", 5, 5));
+            w.add_entity(mir2_world_bevy::EntitySpawn::new(0, "bob", 6, 6));
+            w
+        };
+        let f = map_fixture(mir2_envir::MapInfoFlag::default());
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        let view = GmWorld::new(&guilds)
+            .with_maps(&f.registry)
+            .with_world(&w)
+            .with_speaker("gm");
+        for (range, expect) in [
+            ("5", 10),
+            ("0", 10),
+            ("-3", 10),
+            ("x", 10),
+            ("10", 10),
+            ("12", 12),
+        ] {
+            let line = format!("@SuperTingwa bob {range}");
+            let r = execute(&mut sess, &cfg, &view, &line);
+            assert!(r.msgs.is_empty() && r.log_note.is_none(), "{line}: {r:?}");
+            assert_eq!(
+                sess.pending_world_ops,
+                vec![GmWorldOp::SuperTing {
+                    target: "bob".to_string(),
+                    range: expect,
+                }],
+                "{line}"
+            );
+        }
+        let r = execute(&mut sess, &cfg, &view, "@SuperTingwa alice 12");
+        assert_eq!(
+            texts(&r),
+            vec![(GmColor::Red, "alice 现在不在线，或在其它服务器上!!!")]
+        );
+        assert!(sess.pending_world_ops.is_empty());
+    }
+
+    /// `@bb`：参数解析/钳位（`len<=1→1`、`level>=10→0`、auto 优先于 fix、`(byte)(n-1)`）
+    /// 与 `GmSpawnRequest::RecallMob` pending。
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn recall_mob_params_and_pending_request() {
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        let view = GmWorld {
+            guilds: &guilds,
+            maps: None,
+            world: None,
+            speaker: "gm",
+            speaker_id: 1,
+            now_ms: 0,
+            pose_target: None,
+            mission: None,
+            spirit_mutiny_tick: None,
+            quests: None,
+            speaker_dir: 0,
+            m_host: true,
+            caller_guild: None,
+            filter_word: None,
+            horse_plate_mount: None,
+            guild_intent: false,
+            master_can_recall: None,
+            dear_can_recall: None,
+        };
+        let cases: [(&str, &str, i32, u8, bool, Option<u8>); 5] = [
+            ("@bb mob 0 10 0 0 0", "mob", 1, 0, false, None),
+            ("@bb mob 2 3 0 1 5", "mob", 2, 3, true, None),
+            ("@bb mob 2 3 0 0 3", "mob", 2, 3, false, Some(2)),
+            ("@bb mob 2 3 0 0 -1", "mob", 2, 3, false, None),
+            ("@bb mob", "mob", 1, 0, false, None),
+        ];
+        for (line, name, count, level, auto, fix) in cases {
+            let r = execute(&mut sess, &cfg, &view, line);
+            assert!(r.msgs.is_empty() && r.log_note.is_none(), "{line}: {r:?}");
+            assert_eq!(
+                sess.pending_spawn,
+                Some(GmSpawnRequest::RecallMob {
+                    name: name.to_string(),
+                    count,
+                    level,
+                    auto_change_color: auto,
+                    fix_color_idx: fix,
+                }),
+                "{line}"
+            );
+        }
+        // 越界截断 `(byte)(nFixColor - 1)`：`256 - 1 = 255`、`300 - 1 = 299 as u8 = 43`。
+        let r = execute(&mut sess, &cfg, &view, "@bb mob 1 0 0 0 300");
+        assert!(r.msgs.is_empty());
+        assert_eq!(
+            sess.pending_spawn,
+            Some(GmSpawnRequest::RecallMob {
+                name: "mob".to_string(),
+                count: 1,
+                level: 0,
+                auto_change_color: false,
+                fix_color_idx: Some(43),
+            })
+        );
+        // 未装配宿主（m_host=false）：帮助仍先出；合法名退化留痕且不装 pending。
+        let bare = GmWorld::new(&guilds);
+        assert_eq!(
+            texts(&execute(&mut sess, &cfg, &bare, "@bb")),
+            vec![(GmColor::Red, RECALL_MOB_HELP)]
+        );
+        let r = execute(&mut sess, &cfg, &bare, "@bb mob 1");
+        assert!(r.msgs.is_empty() && r.log_note.is_some());
+        assert!(sess.pending_spawn.is_none());
+    }
+
+    /// `@dsfsdt546`：对方 `CanDearRecall` 快照（true 装 RecallHuman / false 红字 / 缺会话静默），
+    /// `DearRecallTick` 在判定前写（拒绝也写），冷却 `<10000` 拒。
+    #[test]
+    fn dear_recall_uses_snapshot_and_writes_tick_before_decision() {
+        let f = map_fixture(mir2_envir::MapInfoFlag::default());
+        let mut w = mir2_world_bevy::World::with_maps(vec![(20, 20)]);
+        let gm_id = w.add_entity(mir2_world_bevy::EntitySpawn::new(0, "gm", 5, 5));
+        let spouse_id = w.add_entity(mir2_world_bevy::EntitySpawn::new(0, "spouse", 6, 6));
+        w.entities.pvp_state_mut(gm_id).unwrap().dear_human = Some(spouse_id);
+        let guilds = mir2_world_bevy::GuildManager::new();
+        let cfg = GmConfig::default();
+        let mut sess = gm_session();
+        sess.dear_name = "spouse".to_string();
+        sess.dear_recall_tick = 0;
+        fn view_at<'a>(
+            guilds: &'a mir2_world_bevy::GuildManager,
+            registry: &'a mir2_envir::MapRegistry,
+            world: &'a mir2_world_bevy::World,
+            now: i64,
+            map: &'a std::cell::RefCell<std::collections::HashMap<String, bool>>,
+        ) -> GmWorld<'a> {
+            GmWorld::new(guilds)
+                .with_maps(registry)
+                .with_world(world)
+                .with_speaker("gm")
+                .with_now(now)
+                .with_dear_can_recall(map)
+        }
+        // false ⇒ 红字拒绝，但 tick 已写到 now（oracle 顺序：先写 tick 再判）。
+        let can_false = std::cell::RefCell::new(std::collections::HashMap::from([(
+            "spouse".to_string(),
+            false,
+        )]));
+        let r = execute(
+            &mut sess,
+            &cfg,
+            &view_at(&guilds, &f.registry, &w, 50_000, &can_false),
+            "@dsfsdt546",
+        );
+        assert_eq!(texts(&r), vec![(GmColor::Red, "spouse 不允许传送!!!")]);
+        assert_eq!(sess.dear_recall_tick, 50_000, "拒绝支也写 tick");
+        assert!(sess.pending_world_ops.is_empty());
+        // true 但冷却未过（diff 9999）⇒ 红字冷却，tick 不变。
+        let can_true = std::cell::RefCell::new(std::collections::HashMap::from([(
+            "spouse".to_string(),
+            true,
+        )]));
+        let r = execute(
+            &mut sess,
+            &cfg,
+            &view_at(&guilds, &f.registry, &w, 59_999, &can_true),
+            "@dsfsdt546",
+        );
+        assert_eq!(
+            texts(&r),
+            vec![(GmColor::Red, "稍等会才能再次使用此功能!!!")]
+        );
+        assert_eq!(sess.dear_recall_tick, 50_000);
+        assert!(sess.pending_world_ops.is_empty());
+        // true 且 diff == 10000 ⇒ 放行，装共享 RecallToCaller。
+        let r = execute(
+            &mut sess,
+            &cfg,
+            &view_at(&guilds, &f.registry, &w, 60_000, &can_true),
+            "@dsfsdt546",
+        );
+        assert!(r.msgs.is_empty(), "{r:?}");
+        assert_eq!(sess.dear_recall_tick, 60_000);
+        assert_eq!(
+            sess.pending_world_ops,
+            vec![GmWorldOp::RecallToCaller {
+                target: "spouse".to_string(),
+            }]
+        );
+        // 注入快照但无该会话（stale DearHuman）⇒ 静默，tick 仍写。
+        let can_missing = std::cell::RefCell::new(std::collections::HashMap::new());
+        let r = execute(
+            &mut sess,
+            &cfg,
+            &view_at(&guilds, &f.registry, &w, 70_000, &can_missing),
+            "@dsfsdt546",
+        );
+        assert!(r.msgs.is_empty(), "{r:?}");
+        assert_eq!(sess.dear_recall_tick, 70_000);
+        assert!(sess.pending_world_ops.is_empty());
+        // 未注入快照 ⇒ 旧语义 Some(false) ⇒ 红字拒绝。
+        let bare_snapshot = GmWorld::new(&guilds)
+            .with_maps(&f.registry)
+            .with_world(&w)
+            .with_speaker("gm")
+            .with_now(80_000);
+        let r = execute(&mut sess, &cfg, &bare_snapshot, "@dsfsdt546");
+        assert_eq!(texts(&r), vec![(GmColor::Red, "spouse 不允许传送!!!")]);
     }
 
     /// `@jkt76`（B3）：师父门、徒弟列表空、10s 冷却（`<10000` 拒、`==10000` 放行）、
@@ -9542,7 +9966,19 @@ mod tests {
         {
             let view = GmWorld::new(&guilds).with_world(&w).with_speaker("gm");
             let r = execute(&mut sess, &cfg, &view, "@天地合一");
-            assert!(r.msgs.is_empty() && r.log_note.is_some());
+            assert!(r.msgs.is_empty() && r.log_note.is_none());
+            assert_eq!(
+                sess.pending_world_ops,
+                vec![
+                    GmWorldOp::RecallToCaller {
+                        target: "gm".to_string()
+                    },
+                    GmWorldOp::RecallToCaller {
+                        target: "bob".to_string()
+                    },
+                ],
+                "GroupMembers 顺序含团长自己，逐个装 RecallHuman"
+            );
         }
         // 非团长：静默（不置 tick/time）。
         sess.group_rcall_time = 0;
@@ -9670,14 +10106,23 @@ mod tests {
             vec![(GmColor::Red, "5秒之后才可以再使用此功能!!!")]
         );
         assert_eq!(sess.teleport_tick, 1, "拒绝支不推进 tick");
-        // 过冷却 ⇒ SpaceMove 未接 ⇒ 零帧 + 留痕，且 tick 前移。
+        // 过冷却 ⇒ 零帧 + 装 `SelfSpace`（FIRE 先于移动），且 tick 前移。
         let view_ok = GmWorld::new(&guilds)
             .with_maps(&f.registry)
             .with_world(&w)
             .with_speaker("gm")
             .with_now(20000);
         let r = execute(&mut sess, &cfg, &view_ok, "@传送 5 5");
-        assert!(r.msgs.is_empty() && r.log_note.is_some());
+        assert!(r.msgs.is_empty() && r.log_note.is_none());
+        assert_eq!(
+            sess.pending_world_ops,
+            vec![GmWorldOp::SelfSpace {
+                map: "map".to_string(),
+                x: 5,
+                y: 5,
+                fire: true,
+            }]
+        );
         assert_eq!(sess.teleport_tick, 20000);
         // **毫秒口径边界（Important-1）**：tick=0、now=10500 ⇒ 原始毫秒 `10500 > 10000`
         // ⇒ oracle 放行（`UserMoveXYCommand.cs:31`）；旧实现先 `/1000` 截成 10 秒 ⇒
@@ -9690,8 +10135,17 @@ mod tests {
             .with_now(10500);
         let r = execute(&mut sess, &cfg, &view_edge, "@传送 5 5");
         assert!(
-            r.msgs.is_empty() && r.log_note.is_some(),
+            r.msgs.is_empty() && r.log_note.is_none(),
             "10500ms > UserMoveTime*1000 ⇒ 放行"
+        );
+        assert_eq!(
+            sess.pending_world_ops,
+            vec![GmWorldOp::SelfSpace {
+                map: "map".to_string(),
+                x: 5,
+                y: 5,
+                fire: true,
+            }]
         );
         assert_eq!(sess.teleport_tick, 10500, "放行支推进 TeleportTick");
         // 恰好 10000ms：`>` 严格 ⇒ 仍拒；红字秒数 = `10 - 10000/1000` = 0。
@@ -14942,6 +15396,7 @@ mod test_permission_seam {
             horse_plate_mount: Some(1),
             guild_intent: false,
             master_can_recall: None,
+            dear_can_recall: None,
         }
     }
 

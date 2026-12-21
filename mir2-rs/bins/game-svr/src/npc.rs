@@ -2171,6 +2171,13 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
                 bridge.sess.can_master_recall,
             );
         }
+        // T-167 同形：`@fdght7` 翻转 `can_dear_recall`，写回共享视图供同脚本后续 `@dsfsdt546` 读取。
+        if let Some(map) = bridge.world.dear_can_recall {
+            map.borrow_mut().insert(
+                bridge.world.speaker.to_string(),
+                bridge.sess.can_dear_recall,
+            );
+        }
         if let Some(note) = result.log_note {
             gm_notes.push(note);
         }

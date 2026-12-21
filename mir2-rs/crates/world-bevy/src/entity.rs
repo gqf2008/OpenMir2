@@ -697,6 +697,13 @@ pub struct EntitySpawn {
     pub master_royalty_tick: i64,
     pub master_tick: i64,
     pub class_slave_list: Vec<i32>,
+    // ---- T-166 @bb：AutoChangeColor/FixColor 下游（`BaseObject.cs:352-360`）----
+    pub auto_change_color: bool,
+    pub auto_change_color_tick: i64,
+    pub auto_change_idx: u8,
+    pub fix_color: bool,
+    pub fix_color_idx: u8,
+    pub fix_status: i32,
     pub use_items: [UseItemSlot; USE_ITEM_SLOTS],
     pub merchant: Option<crate::merchant::MerchantState>,
     pub npc: Option<crate::npc::NpcState>,
@@ -923,6 +930,12 @@ impl EntitySpawn {
             master_royalty_tick: self.master_royalty_tick,
             master_tick: self.master_tick,
             class_slave_list: self.class_slave_list.clone(),
+            auto_change_color: self.auto_change_color,
+            auto_change_color_tick: self.auto_change_color_tick,
+            auto_change_idx: self.auto_change_idx,
+            fix_color: self.fix_color,
+            fix_color_idx: self.fix_color_idx,
+            fix_status: self.fix_status,
         }
     }
 
@@ -1252,6 +1265,12 @@ pub struct EntityRef<'a> {
     pub master_royalty_tick: i64,
     pub master_tick: i64,
     pub class_slave_list: &'a Vec<i32>,
+    pub auto_change_color: bool,
+    pub auto_change_color_tick: i64,
+    pub auto_change_idx: u8,
+    pub fix_color: bool,
+    pub fix_color_idx: u8,
+    pub fix_status: i32,
     pub use_items: &'a [UseItemSlot; USE_ITEM_SLOTS],
     pub merchant: Option<&'a crate::merchant::MerchantState>,
     pub npc: Option<&'a crate::npc::NpcState>,
@@ -1446,6 +1465,12 @@ impl<'a> EntityRef<'a> {
             master_royalty_tick: slave.master_royalty_tick,
             master_tick: slave.master_tick,
             class_slave_list: &slave.class_slave_list,
+            auto_change_color: slave.auto_change_color,
+            auto_change_color_tick: slave.auto_change_color_tick,
+            auto_change_idx: slave.auto_change_idx,
+            fix_color: slave.fix_color,
+            fix_color_idx: slave.fix_color_idx,
+            fix_status: slave.fix_status,
             use_items: &inventory.use_items,
             merchant: merchant.merchant.as_ref(),
             npc: npc.npc.as_ref(),
@@ -2057,6 +2082,12 @@ impl EntitySpawn {
             master_royalty_tick: 0,
             master_tick: 0,
             class_slave_list: Vec::new(),
+            auto_change_color: false,
+            auto_change_color_tick: 0,
+            auto_change_idx: 0,
+            fix_color: false,
+            fix_color_idx: 0,
+            fix_status: -1,
             use_items: [UseItemSlot::default(); USE_ITEM_SLOTS],
             merchant: None,
             npc: None,
@@ -3447,6 +3478,12 @@ impl EntityStore {
             master_royalty_tick: slave.master_royalty_tick,
             master_tick: slave.master_tick,
             class_slave_list: slave.class_slave_list.clone(),
+            auto_change_color: slave.auto_change_color,
+            auto_change_color_tick: slave.auto_change_color_tick,
+            auto_change_idx: slave.auto_change_idx,
+            fix_color: slave.fix_color,
+            fix_color_idx: slave.fix_color_idx,
+            fix_status: slave.fix_status,
             use_items: inventory.use_items,
             merchant: merchant.merchant.clone(),
             npc: npc.npc,
@@ -4708,6 +4745,12 @@ mod tests {
         c.master_royalty_tick = 94;
         c.master_tick = 95;
         c.class_slave_list = vec![96, 97];
+        c.auto_change_color = true;
+        c.auto_change_color_tick = 98;
+        c.auto_change_idx = 3;
+        c.fix_color = true;
+        c.fix_color_idx = 4;
+        c.fix_status = -7;
         c.use_items[0] = UseItemSlot {
             make_index: 98,
             index: 99,
@@ -4864,7 +4907,13 @@ mod tests {
                 && r.slave_make_level == 6
                 && r.master_royalty_tick == 94
                 && r.master_tick == 95
-                && r.class_slave_list.as_slice() == [96, 97],
+                && r.class_slave_list.as_slice() == [96, 97]
+                && r.auto_change_color
+                && r.auto_change_color_tick == 98
+                && r.auto_change_idx == 3
+                && r.fix_color
+                && r.fix_color_idx == 4
+                && r.fix_status == -7,
             "SlaveState 全字段"
         );
         assert_eq!(

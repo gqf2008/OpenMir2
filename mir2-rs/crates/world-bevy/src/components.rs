@@ -352,7 +352,7 @@ pub struct Revival {
 // ============================ 4. 宝宝/归属 ============================
 
 /// 宝宝/下属关系与主仆生命周期。
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct SlaveState {
     pub master: Option<i32>,
     pub slave_relax: bool,
@@ -365,6 +365,43 @@ pub struct SlaveState {
     pub master_royalty_tick: i64,
     pub master_tick: i64,
     pub class_slave_list: Vec<i32>,
+    /// `BaseObject.AutoChangeColor`（`BaseObject.cs:352`；`@bb` 第 5 参 = 1 置 true）。
+    pub auto_change_color: bool,
+    /// `BaseObject.AutoChangeColorTick`（`BaseObject.cs:353`；ctor = `GetTickCount()`，
+    /// `@bb` adopt 时取 `world.clock_ms`）。Run 变色门：`now - tick > BBMonAutoChangeColorTime`。
+    pub auto_change_color_tick: i64,
+    /// `BaseObject.AutoChangeIdx`（`byte`；`BaseObject.cs:354`）。Run 变色轮换后 `u8` 回绕。
+    pub auto_change_idx: u8,
+    /// `BaseObject.FixColor`（`BaseObject.cs:358`；`@bb` 第 6 参 > 0 且非自动时置 true）。
+    pub fix_color: bool,
+    /// `BaseObject.FixColorIdx`（`byte`；`BaseObject.cs:359`）= `(byte)(nFixColor - 1)`。
+    pub fix_color_idx: u8,
+    /// `BaseObject.FixStatus`（`BaseObject.cs:360`；ctor = -1，`FixColor` 变色后记新 `CharStatus`）。
+    pub fix_status: i32,
+}
+
+impl Default for SlaveState {
+    fn default() -> Self {
+        SlaveState {
+            master: None,
+            slave_relax: false,
+            slave_list: Vec::new(),
+            special_children: Vec::new(),
+            is_slave: false,
+            is_clone: false,
+            slave_exp_level: 0,
+            slave_make_level: 0,
+            master_royalty_tick: 0,
+            master_tick: 0,
+            class_slave_list: Vec::new(),
+            auto_change_color: false,
+            auto_change_color_tick: 0,
+            auto_change_idx: 0,
+            fix_color: false,
+            fix_color_idx: 0,
+            fix_status: -1,
+        }
+    }
 }
 
 /// 生成/归属绑定：城堡防御单元、MonGen 下标、ZenTime 缓存、ctor 抽数。
@@ -502,7 +539,13 @@ mod adapters {
         slave_make_level,
         master_royalty_tick,
         master_tick,
-        class_slave_list
+        class_slave_list,
+        auto_change_color,
+        auto_change_color_tick,
+        auto_change_idx,
+        fix_color,
+        fix_color_idx,
+        fix_status
     );
 
     impl FromSpawn for Inventory<UseItemSlot> {
@@ -762,6 +805,12 @@ mod tests {
         e.master_royalty_tick = 113;
         e.master_tick = 114;
         e.class_slave_list = vec![115];
+        e.auto_change_color = true;
+        e.auto_change_color_tick = 116;
+        e.auto_change_idx = 3;
+        e.fix_color = true;
+        e.fix_color_idx = 4;
+        e.fix_status = -7;
         // SpawnBinding
         e.castle_binding = Some(CastleBinding {
             castle_index: 2,
