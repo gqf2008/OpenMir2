@@ -5279,8 +5279,23 @@ FIXTURE_CASTLE_KEYS = {
 FIXTURE_CASTLE_MAX = 8
 #: 生产内容根：窗口夹具只许写私有根（写到这里 = 改冻结内容，直接拒绝）。
 FIXTURE_PROD_ROOT = "E:/MirServer"
+#: 怪物数值覆盖字段（W-B WB-C1 / T-206/242/249/253/254/255）：
+#: 原卡 `openmir2-cardwindow-monster-fixture-override` 只给 HP/SPEED；战斗场景还需要
+#: 可控 AC/DC/HIT/步速/攻击节拍（确定性命中与伤害、怪不还手/不走位）。键名 → (DB 列,
+#: 下界, 上界)，全部只写测试库 `mir2_test_data*`、两侧同声明、先登记后写、停栈整行回滚。
+FIXTURE_MONSTER_OVERRIDE_FIELDS = (
+    ("hp", "HP", 1, 65535),
+    ("speed", "SPEED", 0, 255),
+    ("ac", "AC", 0, 65535),
+    ("dc", "DC", 0, 65535),
+    ("dcmax", "DCMAX", 0, 65535),
+    ("hit", "HIT", 0, 255),
+    ("walk_spd", "WALK_SPD", 200, 65535),
+    ("attack_spd", "ATTACK_SPD", 200, 65535),
+)
+FIXTURE_MONSTER_COLUMNS = {k: col for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS}
 #: 单个怪物夹具条目的字段白名单。
-FIXTURE_MONSTER_ALLOWED = {"map", "x", "y", "name", "count", "hp", "speed"}
+FIXTURE_MONSTER_ALLOWED = {"map", "x", "y", "name", "count"} | set(FIXTURE_MONSTER_COLUMNS)
 
 
 def _validate_monsters(mons, where):
@@ -5318,8 +5333,9 @@ def _validate_monsters(mons, where):
             raise ConfigError("%s.count 必须是 1..100 的整数（实际 %r）" % (w, count))
         spec_out = {"map": mp.strip(), "x": m["x"], "y": m["y"],
                     "name": name, "count": count}
-        # 卡 openmir2-cardwindow-monster-fixture-override：可选 HP/SPEED 覆盖（per-name）。
-        for k, lo, hi in (("hp", 1, 65535), ("speed", 0, 255)):
+        # 卡 openmir2-cardwindow-monster-fixture-override：可选数值覆盖（per-name）。
+        # WB-C1 扩到 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD；范围/类型/未知键仍 fail-closed。
+        for k, _col, lo, hi in FIXTURE_MONSTER_OVERRIDE_FIELDS:
             if k in m:
                 v = m[k]
                 if not isinstance(v, int) or isinstance(v, bool):
@@ -5332,12 +5348,12 @@ def _validate_monsters(mons, where):
     # per-name 覆盖：同名条目共享同一 monsters 行；不同覆盖值必须显式拒绝（fail-closed）。
     seen = {}
     for spec in out:
-        ov = (spec.get("hp"), spec.get("speed"))
-        if ov == (None, None):
+        ov = tuple(spec.get(k) for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+        if all(v is None for v in ov):
             continue
         nm = spec["name"]
         if nm in seen and seen[nm] != ov:
-            raise ConfigError("%s 同名怪物 %r 声明了不同的 hp/speed 覆盖：%r vs %r"
+            raise ConfigError("%s 同名怪物 %r 声明了不同的数值覆盖：%r vs %r"
                               "（per-name 覆盖下同名共享同一行，fail-closed）"
                               % (where, nm, list(seen[nm]), list(ov)))
         seen[nm] = ov
@@ -6023,8 +6039,50 @@ def _fixture_data_db(envir_root):
     return db
 
 
+def _monster_read_sql(db, name):
+    cols = ", ".join("CAST(`%s` AS CHAR)" % col
+                     for _k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+    return ("SELECT %s FROM `%s`.`monsters` WHERE `Name` = %s;\n"
+            % (cols, db, _sql_quote(name)))
+
+
+def _parse_monster_row(rows, name):
+    """解析 8 列数值行（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD）⇒ dict。"""
+    if len(rows) != 1:
+        raise ConfigError("怪物数值覆盖要求 %r 恰 1 行 monsters（实际 %d 行；"
+                          "per-name fail-closed）" % (name, len(rows)))
+    parts = rows[0].split("\t")
+    n = len(FIXTURE_MONSTER_OVERRIDE_FIELDS)
+    if len(parts) != n:
+        raise ConfigError("怪物数值覆盖读 %r 的列数不是 %d：%r"
+                          % (name, n, rows[0][:200]))
+    try:
+        return {k: int(parts[i])
+                for i, (k, _col, _lo, _hi) in enumerate(FIXTURE_MONSTER_OVERRIDE_FIELDS)}
+    except ValueError:
+        raise ConfigError("怪物数值覆盖读 %r 的数值列非整数：%r"
+                          % (name, rows[0][:200]))
+
+
+def _monster_tuple(values):
+    return tuple(int(values[k]) for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+
+
+def _monster_update_sql(db, name, values, keys=None):
+    keys = list(keys or [k for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS])
+    sets = ", ".join("`%s` = %d" % (FIXTURE_MONSTER_COLUMNS[k], int(values[k]))
+                     for k in keys)
+    return ("UPDATE `%s`.`monsters` SET %s WHERE `Name` = %s;\n"
+            % (db, sets, _sql_quote(name)))
+
+
+def _monster_restore_tag(values):
+    return "db:" + ",".join("%s=%d" % (col, int(values[k]))
+                            for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+
+
 def run_monster_overrides(runner, side, prof, decl, envir_root, env):
-    """per-name HP/SPEED 覆盖（卡 `openmir2-cardwindow-monster-fixture-override`）。
+    """per-name 数值覆盖（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD）。
 
     返回 (targets[], error)：`targets[]` 为已写入的 `kind="db-monster"` 记录（含 before/after
     与 SQL，供 restore_fixtures 反向 UPDATE）；error 非空时调用方须回滚已写项并 rc=2。
@@ -6032,12 +6090,14 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
     """
     specs = {}
     for spec in decl.get("monsters") or []:
-        if "hp" not in spec and "speed" not in spec:
+        overrides = {k: spec[k] for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS
+                     if k in spec}
+        if not overrides:
             continue
         key = spec["name"]
         if key in specs:  # 同名不同值已被 _validate_monsters 拒绝；相同值共用一次覆盖
             continue
-        specs[key] = (spec.get("hp"), spec.get("speed"))
+        specs[key] = overrides
     targets = []
     if not specs:
         return targets, None
@@ -6059,43 +6119,22 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
         return out
 
     try:
-        for name, (hp, speed) in specs.items():
-            read = ("SELECT CAST(`HP` AS CHAR), CAST(`SPEED` AS CHAR)"
-                    " FROM `%s`.`monsters` WHERE `Name` = %s;\n"
-                    % (db, _sql_quote(name)))
-            sets = []
-            if hp is not None:
-                sets.append("`HP` = %d" % hp)
-            if speed is not None:
-                sets.append("`SPEED` = %d" % speed)
-            update = ("UPDATE `%s`.`monsters` SET %s WHERE `Name` = %s;\n"
-                      % (db, ", ".join(sets), _sql_quote(name)))
+        for name, overrides in specs.items():
+            read = _monster_read_sql(db, name)
+            update = _monster_update_sql(db, name, overrides, list(overrides))
             if dry:
                 runner.log("[%s] 怪物数值覆盖（dry-run 不执行）：%s" % (side, read.strip()))
                 runner.log("[%s] 怪物数值覆盖（dry-run 不执行）：%s" % (side, update.strip()))
                 targets.append({"target": "db", "kind": "db-monster", "db": db,
                                 "name": name, "action": "dry-run",
-                                "planned": {"read": read, "update": update}})
+                                "planned": {"read": read, "update": update,
+                                            "fields": sorted(overrides)}})
                 continue
             out = sql("fixture.monster.read", read)
             rows = [ln for ln in out.splitlines() if ln.strip()]
-            if len(rows) != 1:
-                raise ConfigError("怪物数值覆盖要求 %r 恰 1 行 monsters（实际 %d 行；"
-                                  "per-name fail-closed）" % (name, len(rows)))
-            parts = rows[0].split("\t")
-            if len(parts) != 2:
-                raise ConfigError("怪物数值覆盖读 %r 的列数不是 2：%r"
-                                  % (name, rows[0][:200]))
-            try:
-                before = {"hp": int(parts[0]), "speed": int(parts[1])}
-            except ValueError:
-                raise ConfigError("怪物数值覆盖读 %r 的 HP/SPEED 非整数：%r"
-                                  % (name, rows[0][:200]))
+            before = _parse_monster_row(rows, name)
             after = dict(before)
-            if hp is not None:
-                after["hp"] = hp
-            if speed is not None:
-                after["speed"] = speed
+            after.update(overrides)
             # review P1（opc d3e17d91）：**先登记后写**。UPDATE 可能已生效而读回失败，
             # 目标必须先入 targets，外层/内联 restore_fixtures 才能按 before 反向 UPDATE。
             tgt = {"target": "db", "kind": "db-monster", "db": db, "name": name,
@@ -6107,19 +6146,18 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
             reread = [ln for ln in sql("fixture.monster.reread", read).splitlines()
                       if ln.strip()]
             ok = False
-            if len(reread) == 1:
-                rp = reread[0].split("\t")
-                try:
-                    ok = (int(rp[0]), int(rp[1])) == (after["hp"], after["speed"])
-                except (ValueError, IndexError):
-                    ok = False
+            try:
+                ok = _monster_tuple(_parse_monster_row(reread, name)) == _monster_tuple(after)
+            except ConfigError:
+                ok = False
             if not ok:
                 raise ConfigError("怪物数值覆盖读回不符（%r 期望 %r，实得 %r）"
                                   % (name, after, reread[:1]))
             tgt["action"] = "applied"
-            runner.log("[%s] 怪物数值覆盖：%s HP %d->%d SPEED %d->%d（库 %s）"
-                       % (side, name, before["hp"], after["hp"],
-                          before["speed"], after["speed"], db))
+            diffs = ", ".join("%s=%d->%d" % (col, before[k], after[k])
+                              for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS
+                              if k in overrides)
+            runner.log("[%s] 怪物数值覆盖：%s %s（库 %s）" % (side, name, diffs, db))
         return targets, None
     except ConfigError as e:
         return targets, str(e)
@@ -6278,10 +6316,7 @@ def restore_fixtures(res, runner=None, prof=None, side=None, env=None):
             try:
                 before = tgt["before"]
                 argv = _mysql_argv(client)
-                update = ("UPDATE `%s`.`monsters` SET `HP` = %d, `SPEED` = %d"
-                          " WHERE `Name` = %s;\n"
-                          % (tgt["db"], before["hp"], before["speed"],
-                             _sql_quote(tgt["name"])))
+                update = _monster_update_sql(tgt["db"], tgt["name"], before)
                 rc, out, err = runner.run(side, "fixture.monster.restore", argv, env=env,
                                           timeout=SUBPROCESS_TIMEOUT_S,
                                           stdin_text=update, capture=True)
@@ -6295,18 +6330,17 @@ def restore_fixtures(res, runner=None, prof=None, side=None, env=None):
                                              stdin_text=tgt["sql"]["read"], capture=True)
                 rows = [ln for ln in (out2 or "").splitlines() if ln.strip()]
                 ok = False
-                if rc2 == 0 and len(rows) == 1:
-                    p = rows[0].split("\t")
+                if rc2 == 0:
                     try:
-                        ok = (int(p[0]), int(p[1])) == (before["hp"], before["speed"])
-                    except (ValueError, IndexError):
+                        ok = _monster_tuple(_parse_monster_row(rows, tgt["name"])) == _monster_tuple(before)
+                    except ConfigError:
                         ok = False
                 if not ok:
                     errs.append("%s/%s 还原后读回不符（rc=%s 实得 %r）"
                                 % (tgt.get("target"), tgt.get("name"), rc2, rows[:1]))
                     continue
-                # review P2（opc d3e17d91）：sha 字段不再放字符串占位，记还原后的 HP/SPEED 值。
-                tgt["restore_sha256"] = "db:HP=%d,SPEED=%d" % (before["hp"], before["speed"])
+                # review P2（opc d3e17d91）：sha 字段不再放字符串占位，记还原后的数值。
+                tgt["restore_sha256"] = _monster_restore_tag(before)
                 tgt["action"] = "restored"
             except (ConfigError, OSError, KeyError) as e:
                 errs.append("%s/%s 还原失败：%s"
@@ -9598,7 +9632,8 @@ def _selftest_fixtures_files(tmp, stub=None, log=None, base_cfg=None):
 
 
 def _selftest_monster_override(tmp):
-    """卡 openmir2-cardwindow-monster-fixture-override：hp/speed schema、DB 覆盖、restore、无覆盖不变。"""
+    """怪物数值覆盖：hp/speed + WB-C1 扩展 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD schema、
+    DB 覆盖、restore、无覆盖不变；扩展字段为战斗场景可控命中的最小通道。"""
     import re as _re
     out = []
     d = os.path.join(tmp, "monoverride")
@@ -9613,6 +9648,14 @@ def _selftest_monster_override(tmp):
               newline="\n") as f:
         f.write("[DataBase]\nconnctionstring=Provider=MySQL;Server=127.0.0.1;"
                 "database=mir2_test_data_r;uid=root;\n")
+
+    field_keys = [k for k, _c, _l, _h in FIXTURE_MONSTER_OVERRIDE_FIELDS]
+    col_to_key = {c: k for k, c, _l, _h in FIXTURE_MONSTER_OVERRIDE_FIELDS}
+    base_state = {"hp": 7, "speed": 50, "ac": 1, "dc": 2, "dcmax": 3,
+                  "hit": 4, "walk_spd": 500, "attack_spd": 500}
+
+    def read_row(state):
+        return "\t".join(str(state[k]) for k in field_keys) + "\n"
 
     def decl_of(mons):
         return profile_fixtures({"sides": {"csharp": {
@@ -9631,8 +9674,15 @@ def _selftest_monster_override(tmp):
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": 0}], "1..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": 65536}], "1..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "speed": 256}], "0..255"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "ac": -1}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "dc": 65536}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "dcmax": -1}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hit": 256}], "0..255"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "walk_spd": 199}], "200..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "attack_spd": 199}], "200..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": "5"}], "必须是整数"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "speed": True}], "必须是整数"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "bogus": 1}], "未知字段"),
         ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "hp": 1},
           {"map": "0", "x": 331, "y": 331, "name": "鸡", "hp": 2}], "同名"),
     ]
@@ -9644,11 +9694,12 @@ def _selftest_monster_override(tmp):
         except ConfigError as ex:
             if word not in str(ex):
                 bad_ok = False
-    out.append((bad_ok, "MO-2 负例：hp 0/65536、speed 256、非整数/bool、同名不同覆盖 => ConfigError"))
+    out.append((bad_ok, "MO-2 负例：hp/speed/ac/dc/dcmax/hit/walk_spd/attack_spd 越界、"
+                        "非整数/bool、未知键、同名不同覆盖 => ConfigError"))
 
     class _DBRunner:
         def __init__(self, state, rows=None, fail_step=None, dry=False):
-            self.state = dict(state)
+            self.state = {k: dict(v) for k, v in state.items()}
             self.rows = rows
             self.fail_step = fail_step
             self.dry_run = dry
@@ -9668,15 +9719,13 @@ def _selftest_monster_override(tmp):
             if step == "fixture.monster.read" or step.endswith("reread"):
                 if self.rows is not None:
                     return (0, self.rows, "") if capture else 0
-                hp, sp = self.state["鸡"]
-                return (0, "%d\t%d\n" % (hp, sp), "") if capture else 0
+                return (0, read_row(self.state["鸡"]), "") if capture else 0
             if step in ("fixture.monster.update", "fixture.monster.restore"):
-                hp, sp = self.state["鸡"]
-                m = _re.search(r"`HP` = (\d+)", stdin_text or "")
-                hp = int(m.group(1)) if m else hp
-                m = _re.search(r"`SPEED` = (\d+)", stdin_text or "")
-                sp = int(m.group(1)) if m else sp
-                self.state["鸡"] = (hp, sp)
+                st = self.state["鸡"]
+                for col, key in col_to_key.items():
+                    mm = _re.search(r"`%s` = (\d+)" % col, stdin_text or "")
+                    if mm:
+                        st[key] = int(mm.group(1))
                 return (0, "", "") if capture else 0
             return (0, "", "") if capture else 0
 
@@ -9690,40 +9739,42 @@ def _selftest_monster_override(tmp):
                     "count": 1, "hp": 1, "speed": 0}])
     monp = os.path.join(root, "Envir", "MonGen.txt")
 
-    state = {"鸡": (7, 50)}
+    state = {"鸡": dict(base_state)}
     r = _DBRunner(state)
     res = run_fixtures(r, "csharp", prof, sc, dl3, {}, os.path.join(d, "side1"))
     db_t = [t for t in (res.get("targets") or []) if t.get("kind") == "db-monster"]
+    after_expect = dict(base_state, hp=1, speed=0)
     out.append((res.get("rc") == 0 and len(db_t) == 1
-                and db_t[0].get("before") == {"hp": 7, "speed": 50}
-                and db_t[0].get("after") == {"hp": 1, "speed": 0}
-                and r.state["鸡"] == (1, 0),
-                "MO-3 run_fixtures 写 HP/SPEED 并读回（7/50 -> 1/0）"))
+                and db_t[0].get("before") == base_state
+                and db_t[0].get("after") == after_expect
+                and r.state["鸡"] == after_expect,
+                "MO-3 run_fixtures 写 HP/SPEED 并读回（before/after 8 列完整）"))
 
-    r2 = _DBRunner({"鸡": (7, 50)})
+    r2 = _DBRunner({"鸡": dict(base_state)})
     dl_no = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡"}])
     res2 = run_fixtures(r2, "csharp", prof, sc, dl_no, {}, os.path.join(d, "side2"))
     out.append((res2.get("rc") == 0 and not r2.calls,
-                "MO-4 无 hp/speed 声明 => 不发任何 DB SQL（无覆盖路径不变）"))
+                "MO-4 无数值覆盖声明 => 不发任何 DB SQL（无覆盖路径不变）"))
 
     ferr = restore_fixtures(res, runner=r, prof=prof, side="csharp", env={})
-    out.append((ferr is None and r.state["鸡"] == (7, 50),
+    out.append((ferr is None and r.state["鸡"] == base_state,
                 "MO-5 restore_fixtures 反向 UPDATE 回 before 并读回（%r %r）"
                 % (ferr, r.state["鸡"])))
 
-    r3 = _DBRunner({"鸡": (7, 50)}, rows="")
+    r3 = _DBRunner({"鸡": dict(base_state)}, rows="")
     mon0 = sha_of(monp)
     res3 = run_fixtures(r3, "csharp", prof, sc, dl3, {}, os.path.join(d, "side3"))
     out.append((res3.get("rc") == 2 and "恰 1 行" in (res3.get("error") or "")
                 and sha_of(monp) == mon0,
                 "MO-6 0 行 monsters => rc=2 点名「恰 1 行」且 MonGen 已回滚"))
 
-    r4 = _DBRunner({"鸡": (7, 50)}, rows="1\t50\n2\t60\n")
+    r4 = _DBRunner({"鸡": dict(base_state)},
+                   rows=read_row(base_state) + read_row(base_state))
     res4 = run_fixtures(r4, "csharp", prof, sc, dl3, {}, os.path.join(d, "side4"))
     out.append((res4.get("rc") == 2 and "实际 2 行" in (res4.get("error") or ""),
                 "MO-7 多行 monsters => rc=2 点名「实际 2 行」（per-name fail-closed）"))
 
-    r5 = _DBRunner({"鸡": (7, 50)}, dry=True)
+    r5 = _DBRunner({"鸡": dict(base_state)}, dry=True)
     mon1 = sha_of(monp)
     res5 = run_fixtures(r5, "csharp", prof, sc, dl3, {}, os.path.join(d, "side5"))
     dry_t = [t for t in (res5.get("targets") or []) if t.get("kind") == "db-monster"]
@@ -9749,27 +9800,43 @@ def _selftest_monster_override(tmp):
         "envir_root": root2,
         "fixtures": {"monsters": [{"map": "0", "x": 1, "y": 2, "name": "鸡",
                                    "hp": 1}]}}}}, "csharp")
-    r6 = _DBRunner({"鸡": (7, 50)})
+    r6 = _DBRunner({"鸡": dict(base_state)})
     res6 = run_fixtures(r6, "csharp", prof2, prof2["sides"]["csharp"], dl2, {},
                         os.path.join(d, "side6"))
     out.append((res6.get("rc") == 2 and "测试数据库" in (res6.get("error") or ""),
                 "MO-9 非 mir2_test_data* 库 => rc=2「测试数据库」fail-closed"))
 
     # MO-10（review P1 红牙）：UPDATE 成功但读回不符 ⇒ 目标须先登记，内联/外层还原仍回 before。
-    r7 = _DBRunner({"鸡": (7, 50)}, rows="7\t50\n")
+    r7 = _DBRunner({"鸡": dict(base_state)}, rows=read_row(base_state))
     res7 = run_fixtures(r7, "csharp", prof, sc, dl3, {}, os.path.join(d, "side7"))
     pend = [t for t in (res7.get("targets") or [])
             if t.get("kind") == "db-monster"]
     out.append((res7.get("rc") == 2 and "读回不符" in (res7.get("error") or "")
                 and len(pend) == 1
-                and pend[0].get("before") == {"hp": 7, "speed": 50}
+                and pend[0].get("before") == base_state
                 and pend[0].get("action") == "restored"
-                and pend[0].get("restore_sha256") == "db:HP=7,SPEED=50"
-                and r7.state["鸡"] == (7, 50),
+                and pend[0].get("restore_sha256") == _monster_restore_tag(base_state)
+                and r7.state["鸡"] == base_state,
                 "MO-10 读回不符 ⇒ 目标先登记、内联还原回 before（实得 %r）"
                 % (r7.state["鸡"],)))
-    return out
 
+    # MO-11（WB-C1 扩展牙）：AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD 写入、读回、还原（8 列）。
+    dl_ext = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
+                       "count": 1, "hp": 1000, "speed": 0, "ac": 0,
+                       "dc": 1, "dcmax": 1, "hit": 255,
+                       "walk_spd": 65535, "attack_spd": 5000}])
+    r8 = _DBRunner({"鸡": dict(base_state)})
+    res8 = run_fixtures(r8, "csharp", prof, sc, dl_ext, {}, os.path.join(d, "side8"))
+    after_ext = dict(base_state, hp=1000, speed=0, ac=0, dc=1, dcmax=1,
+                     hit=255, walk_spd=65535, attack_spd=5000)
+    db8 = [t for t in (res8.get("targets") or []) if t.get("kind") == "db-monster"]
+    ferr8 = restore_fixtures(res8, runner=r8, prof=prof, side="csharp", env={})
+    out.append((res8.get("rc") == 0 and len(db8) == 1
+                and db8[0].get("before") == base_state
+                and db8[0].get("after") == after_ext
+                and ferr8 is None and r8.state["鸡"] == base_state,
+                "MO-11 扩展 8 字段 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD 写入并还原"))
+    return out
 
 def _selftest_fixtures(tmp):
     """卡 openmir2-window-fixture-corpse：声明式怪物夹具（解析/负例/写+还原/接线）。"""
