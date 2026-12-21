@@ -1114,6 +1114,54 @@ pub struct ExtraAbilExpiry {
     pub health_changed: bool,
 }
 
+/// `EventProcessor.cs:7` `TimerScheduledService(TimeSpan.FromMilliseconds(20), "EventProcessor")`。
+pub const EVENT_PROCESSOR_INTERVAL_MS: i64 = 20;
+/// `MapEvent.cs:77` `RunTick = 500`（`>` 严格门：`now - RunStart > RunTick`）。
+pub const EVENT_PROCESSOR_RUN_TICK_MS: i64 = 500;
+/// `EventProcessor.cs:48-54`：`ClosedEvents` 中 `now - CloseTick > 5 * 60 * 1000` 才清理（严格 `>`）。
+pub const EVENT_PROCESSOR_CLOSED_RETENTION_MS: i64 = 5 * 60 * 1000;
+/// 每个 world tick（200ms）里模拟的 20ms 子拍数（200 / 20 = 10；与 oracle 20ms 定时器同拍）。
+pub const EVENT_PROCESSOR_PASSES_PER_TICK: usize =
+    (TICK_INTERVAL_MS / EVENT_PROCESSOR_INTERVAL_MS) as usize;
+
+/// `EventProcessor`（`src/GameSrv/Word/Threads/EventProcessor.cs`）的节拍/非重入状态。
+///
+/// oracle `TimerScheduledService` 以 20ms `PeriodicTimer` 循环 `await ExecuteInternal(ct)`：
+/// 单次执行完成前不会进入下一次执行（**不重入**）；`ExecuteInternal` 逆插入序遍历
+/// `Events`，只对 `Active && (now - RunStart) > RunTick(500)` 的事件置 `RunStart=now` 再
+/// `Run()`；`Closed` 的移入 `ClosedEvents`，后者按 `now - CloseTick > 5*60*1000` 清理。
+///
+/// 本仓 world tick 固定 200ms：`tick_head` 把 `batch_end_ms` 设为当前 `clock_ms`，`SimMapEvents`
+/// 段在**同一 StageTrace 记录内**按 20ms 子拍 `end-180, end-160, …, end` 逐拍执行同一套
+/// `ExecuteInternal` 条件（与 `buff` 的 50ms×4 同构）。直接调用 [`World::run_map_events`]
+/// 仍是**单拍**（`batch_end_ms == None`），供 golden/驱动按任意注入时钟逐拍对拍。
+#[derive(Clone, Debug, Default)]
+pub struct EventProcessor {
+    /// 非重入闸：`true` = 一次 `ExecuteInternal` 批次尚未结束。
+    pub executing: bool,
+    /// 已执行的 `ExecuteInternal` 拍数（诊断/测试；200ms tick 正常 +10）。
+    pub executed_passes: u64,
+    /// 在 `executing` 期间再次进入 `SimMapEvents` 的次数（oracle 不重入：跳过并留痕）。
+    pub skipped_reentrant: u64,
+    /// `ClosedEvents` 的 `CloseTick` 列表（只做 `>` 5 分钟清理的建模面；防无界增长）。
+    pub closed_event_ticks: Vec<i64>,
+    /// `Some(end)` = 本 tick 以 20ms 子拍拍到 `end`；`None` = 单拍执行当前 `clock_ms`。
+    pub batch_end_ms: Option<i64>,
+}
+
+impl EventProcessor {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `EventProcessor.cs:48-54` 的 `ClosedEvents` 清理（严格 `>` 5 分钟保留）。
+    pub fn purge_closed(&mut self, now_ms: i64) {
+        self.closed_event_ticks
+            .retain(|t| now_ms - *t <= EVENT_PROCESSOR_CLOSED_RETENTION_MS);
+    }
+}
+
 /// **P3-B5**：一格火墙事件（`MapEvent` + `FireBurnEvent` 的最小字段集）。
 ///
 /// **BUG-REPLICA 1**：`MapEvent.Id` 恒 0（赋值行被注释）⇒ `CellObjectMgr.TryAdd(0, …)`
@@ -1839,6 +1887,8 @@ pub struct SimState {
     /// `Envir.GetEvent(x,y)` 的判据 = 「该格有 `CellType::Event` 对象」**且**本标记为真
     /// （`:1344-1360` 先找格对象，再 `CellObjectMgr.Get<MapEvent>(0)`）。
     pub event_registered: bool,
+    /// **T-244**：`EventProcessor` 的 20ms 子拍/非重入/ClosedEvents 状态（见 [`EventProcessor`]）。
+    pub event_processor: EventProcessor,
     /// **卡 `openmir2-mining`**：矿脉事件表（`ET_MINE`，按格；意图读实现）。
     ///
     /// 字面 oracle 因 `GetCellInfo`/`Valid` 矛盾**从不建矿**（见 [`crate::stone_mine`] 模块头）；
@@ -2290,6 +2340,7 @@ impl SimState {
             event_sight: (0, 0),
             dig_out_events: Vec::new(),
             event_registered: false,
+            event_processor: EventProcessor::default(),
             stone_mines: Vec::new(),
             pile_stones: Vec::new(),
             mine_cfg: crate::stone_mine::StoneMineConfig::default(),
@@ -3046,18 +3097,53 @@ where
 /// 段内没有实体写入，因此三个阶段的拆分不改变任何可观测顺序。
 pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
     StageTrace::record(world, TickStage::SimMapEvents);
+    let (batch_end, single_now) = {
+        let mut sim = world.resource_mut::<SimState>();
+        if sim.event_processor.executing {
+            sim.event_processor.skipped_reentrant += 1;
+            return;
+        }
+        sim.event_processor.executing = true;
+        (sim.event_processor.batch_end_ms.take(), sim.clock_ms)
+    };
+    if let Some(end) = batch_end {
+        // 200ms world tick ⇒ 10 个 20ms 子拍，末拍 = 本 tick 结束时钟。
+        let start = end - TICK_INTERVAL_MS + EVENT_PROCESSOR_INTERVAL_MS;
+        for k in 0..EVENT_PROCESSOR_PASSES_PER_TICK {
+            let now = start + (k as i64) * EVENT_PROCESSOR_INTERVAL_MS;
+            run_sim_map_events_pass(world, now);
+        }
+        let mut sim = world.resource_mut::<SimState>();
+        sim.event_processor.executing = false;
+        sim.event_processor.executed_passes += EVENT_PROCESSOR_PASSES_PER_TICK as u64;
+        sim.event_processor.purge_closed(end);
+    } else {
+        run_sim_map_events_pass(world, single_now);
+        let mut sim = world.resource_mut::<SimState>();
+        sim.event_processor.executing = false;
+        sim.event_processor.executed_passes += 1;
+        sim.event_processor.purge_closed(single_now);
+    }
+}
 
+/// **T-244**：一趟 `EventProcessor.ExecuteInternal`（`EventProcessor.cs:27-56`）的单线程等价物。
+///
+/// 逆插入序遍历 `Events`、`Active && (now - RunStart) > RunTick(500)` 才 `RunStart=now; Run()`；
+/// `Run()` 造成的 `RM_MAGSTRUCK_MINE` 进入各目标自己的队列（`pending_mag_struck.mine=true`），
+/// 由宿主随后 [`World::deliver_mag_struck`] 处理（MSD 照抽、**无** `R(1000)`）。
+/// `RunTick` 门与关闭门都是严格 `>`；`Closed` 即从事件表移除并 `DeleteFromMap` 格对象。
+fn run_sim_map_events_pass(world: &mut bevy_ecs::world::World, now: i64) {
     // ---- Phase 1：只碰 SimState；收集实体工作与「存活检查」清单 ----
     let mut work: Vec<MapEventWork> = Vec::new();
     let mut alive_checks: Vec<(usize, Option<i32>)> = Vec::new();
     {
         let mut sim_guard = world.resource_mut::<SimState>();
-        let now = sim_guard.clock_ms;
         let SimState {
             maps,
             fire_burn_events,
             dig_out_events,
             pile_stones,
+            event_processor,
             ..
         } = &mut *sim_guard;
         let len = fire_burn_events.len();
@@ -3086,32 +3172,45 @@ pub fn sim_map_events_stage_system(world: &mut bevy_ecs::world::World) {
             if now - open_start > continue_ms {
                 fire_burn_events[i].closed = true;
                 fire_burn_events[i].visible = false;
+                if let Some(map) = maps.get_mut(map_id) {
+                    map.remove_event_cell(x, y);
+                }
+                event_processor.closed_event_ticks.push(now);
             }
             alive_checks.push((i, owner_id));
         }
-        // `ET_DIGOUTZOMBI`：`RunTick=500ms` 门 + 关闭门（严格 `>`），`Closed` 即 retain 掉。
+        // `ET_DIGOUTZOMBI` / `ET_SCULPEICE` / 通用 `MapEvent`：逆插入序；`RunTick=500ms` 门 +
+        // 关闭门（严格 `>`），`Closed` 即 `DeleteFromMap` 格对象并从表移除。
         if !dig_out_events.is_empty() {
-            for ev in dig_out_events.iter_mut() {
+            for ev in dig_out_events.iter_mut().rev() {
                 if ev.closed || now - ev.run_start_ms <= ev.run_tick_ms {
                     continue;
                 }
                 ev.run_start_ms = now;
                 if now - ev.open_start_ms > ev.continue_ms {
                     ev.closed = true;
+                    if let Some(map) = maps.get_mut(ev.map_id) {
+                        map.remove_event_cell(ev.x, ev.y);
+                    }
+                    event_processor.closed_event_ticks.push(now);
                 }
             }
             dig_out_events.retain(|e| !e.closed);
         }
-        // `ET_PILESTONES`（挖矿脚下矿石堆）：同一条 `EventProcessor` 节奏——`RunTick=500ms`
-        // 门 + 5 分钟关闭门（严格 `>`），`Closed` 即 `DeleteFromMap` 后从表里移除。
+        // `ET_PILESTONES`（挖矿脚下矿石堆）：同一条 `EventProcessor` 节奏——逆插入序、
+        // `RunTick=500ms` 门 + 5 分钟关闭门（严格 `>`），`Closed` 即 `DeleteFromMap` 后移除。
         if !pile_stones.is_empty() {
-            for ev in pile_stones.iter_mut() {
+            for ev in pile_stones.iter_mut().rev() {
                 if ev.closed || now - ev.run_start_ms <= ev.run_tick_ms {
                     continue;
                 }
                 ev.run_start_ms = now;
                 if now - ev.open_start_ms > ev.continue_ms {
                     ev.closed = true;
+                    if let Some(map) = maps.get_mut(ev.map_id) {
+                        map.remove_event_cell(ev.x, ev.y);
+                    }
+                    event_processor.closed_event_ticks.push(now);
                 }
             }
             pile_stones.retain(|e| !e.closed);
@@ -8371,10 +8470,9 @@ impl World {
     /// **MB-1**：`new MapEvent(Envir, X, Y, ET_DIGOUTZOMBI, 5*60*1000, true) + EventMgr.AddEvent`
     /// （`DigOutZombi.cs:59-60`）。
     ///
-    /// **建模差异（登记）**：oracle ctor 的 `Envir.AddMapEvent` 还会在该格追加一个
-    /// `CellType.Event`、`CellObjId=0` 的格子对象；本仓的 `event_at`（火墙）与
-    /// `CellObjectMgr` 是简化模型，混入 dig-out 格会让火墙判据串味 ⇒ 这里只维护
-    /// `EventMgr.Events` 注册表（NEEDHOLE 门的唯一消费面），不落格子对象。
+    /// **T-244**：oracle ctor 的 `Envir.AddMapEvent` 会同时在该格追加 `CellType.Event /
+    /// CellObjId=0` 格子对象；本入口经 [`Self::add_map_event_at_impl`] 落格（事件仍入
+    /// `dig_out_events` 表，NEEDHOLE 门口径不变）。
     pub fn add_dig_out_event(&mut self, map_id: usize, x: i32, y: i32) {
         Self::add_dig_out_event_impl(&mut self.sim, map_id, x, y);
     }
@@ -8412,6 +8510,12 @@ impl World {
         continue_ms: i64,
     ) {
         let now = sim.clock_ms;
+        // oracle `MapEvent` ctor（`MapEvent.cs:72-75`）：`Envirnoment != null && Visible` ⇒
+        // `Envir.AddMapEvent(nX, nY, this)` 在该格追加 `CellType.Event / CellObjId=0`
+        //（`Envir.GetEvent` 的格门依赖它；越界/不可走格 `AddMapEvent` no-op，但事件仍进表）。
+        if let Some(map) = sim.maps.get_mut(map_id) {
+            let _ = map.add_event_cell(x, y, now);
+        }
         sim.dig_out_events.push(DigOutEvent {
             map_id,
             x,
@@ -8420,7 +8524,7 @@ impl World {
             open_start_ms: now,
             continue_ms,
             run_start_ms: now,
-            run_tick_ms: 500,
+            run_tick_ms: EVENT_PROCESSOR_RUN_TICK_MS,
             closed: false,
         });
     }
@@ -9334,6 +9438,16 @@ impl World {
         // S4d-3/P2b #7：段系统（`SimMapEvents`），段位与旧内联调用完全相同。
         // 段内实现见 [`sim_map_events_stage_system`]；本入口保留给宿主（`bins/game-svr`）
         // 与直接驱动一段的用例（与 [`World::expire_player_run_state`] 同形的兼容入口）。
+        // **单拍**（`batch_end_ms = None`）：按当前 `clock_ms` 走一次 `ExecuteInternal`，
+        // 供 golden/驱动按任意注入时钟逐拍对拍（MG-36）。
+        self.sim.event_processor.batch_end_ms = None;
+        self.run_head_stage(|world, head| head.run(TickStage::SimMapEvents, world));
+    }
+
+    /// **T-244**：`tick_head` 内的 `EventProcessor` 20ms 批量入口（200ms tick ⇒ 10 个 20ms
+    /// 子拍，末拍 = 本 tick 结束时钟；单次 `StageTrace::SimMapEvents` 记录，不改变段序）。
+    fn run_event_processor_tick(&mut self) {
+        self.sim.event_processor.batch_end_ms = Some(self.clock_ms);
         self.run_head_stage(|world, head| head.run(TickStage::SimMapEvents, world));
     }
 
@@ -11190,7 +11304,7 @@ impl World {
         record.extra_abil_expiries = self.take_extra_abil_expiries();
         self.prof_end(TickStage::SimExtraAbil, __prof_ea);
         let __prof_me = self.prof_begin();
-        self.run_map_events();
+        self.run_event_processor_tick();
         self.prof_end(TickStage::SimMapEvents, __prof_me);
 
         // **M3⑨-实现 3**：`BaseObject.Run` 的宝宝列表清理（`BaseObject.Base.cs:208-217`）。

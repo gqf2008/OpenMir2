@@ -538,6 +538,38 @@ impl MapGrid {
         success && cell.obj_list.iter().any(|o| o.cell_type == CellType::Event)
     }
 
+    /// `Envirnoment.DeleteFromMap(nX, nY, CellType.Event, id=0, null)`（`:635-702`）的格子半边。
+    ///
+    /// **`MapEvent.Id == 0` 的 else 支（`:676-688`）**：当 `CellObjId <= 0` 时，oracle 不走
+    /// 「按 type/id 匹配」的 `:654` 支，而是从**该格**按下标删除这个零号对象，删完若还有对象
+    /// 就继续（`continue`），直到遇到正 id 对象（`nIdx++`）；清空时 `cellInfo.Clear()`。
+    /// 不碰 `CellObjectMgr`（`:664-667` 的 `Remove` 只在 `CellObjId > 0` 支）⇒ key 0 折叠槽
+    /// 关闭后不再替换，但地图格对象必须消失（否则 `Envir.GetEvent` 的格门仍开着）。
+    ///
+    /// 返回是否至少删掉一个对象。
+    pub fn remove_event_cell(&mut self, x: i32, y: i32) -> bool {
+        let (cell, success) = self.get_cell_info_mut(x, y);
+        if !(success && cell.is_available()) {
+            return false;
+        }
+        let mut removed = false;
+        let mut idx = 0usize;
+        while idx < cell.obj_list.len() {
+            if cell.obj_list[idx].cell_obj_id <= 0 {
+                cell.remove_at(idx);
+                removed = true;
+                if cell.count() > 0 {
+                    // oracle `continue`：不 nIdx++，同一位置的新元素继续判。
+                    continue;
+                }
+                cell.clear();
+                break;
+            }
+            idx += 1;
+        }
+        removed
+    }
+
     /// 地面物品落格（`CellType::Item`）——与 `add_map_object` 同一格子语义，额外记账
     /// [`FloorItemMeta`]（world 侧只读分片，owner §25.1 (A)）。
     pub fn add_floor_item(
