@@ -49,30 +49,43 @@ static PORT_SEQ: AtomicU32 = AtomicU32::new(0);
 /// 「bind 后立刻 drop」只用来**筛掉已被外部进程占用**的候选（有界重试）；真正的就绪契约是
 /// [`gate_ready`] 看到的子进程 bind 成功标记 —— 见本文件头部口径 ①/②。
 pub fn next_port() -> u16 {
+    next_port_with(&PORT_SEQ, port_bindable_for_child)
+}
+
+/// [`next_port`] 的序列推进/探测骨架（测试可用独立 `seq` 与探针确定性地验证“跳过已占候选”）。
+fn next_port_with(seq: &AtomicU32, probe: impl Fn(u16) -> bool) -> u16 {
     let span = u32::from(PORT_HI - PORT_LO);
     // 进程内原子唯一 + 按 pid 错开起点：即便 cargo 并行跑多个 test binary，两个进程也不会从
-    // 同一段位置起步；若候选恰被外部（含另一个 test binary）占用，`bind` 失败就换下一个。
+    // 同一段位置起步；若候选恰被外部（含另一个 test binary）占用，`probe` 失败就换下一个。
     // `17` 与 `span` 互素 ⇒ `seq` 在 `0..span` 内取到的偏移两两不同。
     let base = std::process::id().wrapping_mul(977);
     for _ in 0..span {
-        let seq = PORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let seq = seq.fetch_add(1, Ordering::Relaxed);
         let off = base.wrapping_add(seq.wrapping_mul(17)) % span;
         let port = PORT_LO + u16::try_from(off).expect("段内偏移必落 u16");
-        if port_bindable_for_child(port) {
+        if probe(port) {
             return port;
         }
     }
     panic!("测试端口段 [{PORT_LO},{PORT_HI}) 已全被占用；检查是否有残留服务进程");
 }
 
-/// 子进程实际按 **`0.0.0.0`** 绑定（各 bin 的 `bind_listeners`/监听点都是 `0.0.0.0`）⇒ 探针必须同形。
-///
-/// 反例（2026-11-23 实测，卡 `zone-loop-m0`（M0/A1）的合并门）：ToDesk 有一条
-/// `127.0.0.1:24670 <-> 127.0.0.1:35600` 的 **established 连接**——此时 `bind("127.0.0.1", 24670)`
-/// **成功**、`bind("0.0.0.0", 24670)` 报 `10048`。旧探针（127.0.0.1）会把这个端口当空闲发出去，
-/// 子进程 `0.0.0.0` 绑定失败 ⇒ 就绪门超时，表现为「测试莫名挂起」。
+/// 子进程实际绑定的地址随 bin/配置而变：本仓测试子进程既有按配置字面绑 `127.0.0.1` 的
+///（如 LoginGate/SelGate relay 的 `GateAddr0`、DBSvr 数据/拍卖面），也有绑 `0.0.0.0` 的
+///（如 DBSvr 的 `GateAddr` 面、LoginSrv 的 Gate 监听）；LoginSrv 会话面固定 `127.0.0.1`。
+/// Windows 上 **`bind(0.0.0.0:P)` 不会因 `127.0.0.1:P` 已被独占监听而失败**
+///（实测：mysqld 监听 `127.0.0.1:3306` 时 wildcard bind 仍成功，子进程随后绑
+/// `127.0.0.1:3306` 报 `10048`；反之亦然：ToDesk 的 `127.0.0.1` established 连接会让
+/// `bind(127.0.0.1)` 成功而 wildcard 报 `10048`）⇒ 探针必须**同时**验证 `127.0.0.1` 与
+/// `0.0.0.0`，任一不可绑即判不可用（先绑后立刻释放，仅用于筛选候选）。
 pub fn port_bindable_for_child(port: u16) -> bool {
-    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+    // 0.0.0.0 先探：若已有 wildcard 监听/冲突，直接排除；drop 后再探 127.0.0.1（子进程在
+    // relay 测试可能绑定的 loopback 地址）。两探不并行持握，避免自己与自己冲突。
+    let Ok(any) = std::net::TcpListener::bind(("0.0.0.0", port)) else {
+        return false;
+    };
+    drop(any);
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// 有超时地轮询日志直到出现 `needle`，返回**最后一次**读到的全文。
@@ -109,7 +122,7 @@ pub async fn gate_ready(log: &Path, port: u16, timeout: Duration) {
 
 #[cfg(test)]
 mod teeth {
-    use super::{next_port, port_bindable_for_child, PORT_HI, PORT_LO};
+    use super::{next_port, next_port_with, port_bindable_for_child, PORT_HI, PORT_LO};
 
     /// 读 OS 动态（临时）端口段，返回**开区间** `[lo, hi)`；读不到即 fail-closed（panic）。
     fn os_dynamic_range() -> (u16, u16) {
@@ -169,6 +182,43 @@ mod teeth {
         assert!(
             !port_bindable_for_child(port),
             "被占端口 {port} 仍被判为可绑（探针失效）"
+        );
+    }
+
+    /// **改坏必红（负例 ①b，卡 `openmir2-test-support-port-probe-4bins-20261221`）**：只占
+    /// `127.0.0.1:P`（不占 wildcard）时，Windows 上旧探针 `bind(0.0.0.0:P)` 会假成功；
+    /// 探针必须同时验证 loopback ⇒ 判不可绑，且 `next_port` 遇到该候选会跳过。
+    #[test]
+    fn loopback_occupied_candidate_is_not_bindable_and_skipped() {
+        use std::sync::atomic::AtomicU32;
+        let span = u32::from(PORT_HI - PORT_LO);
+        let mut chosen = None;
+        for cand in PORT_LO..PORT_HI {
+            if !port_bindable_for_child(cand) {
+                continue;
+            }
+            if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", cand)) {
+                chosen = Some((cand, listener));
+                break;
+            }
+        }
+        let (port, _held) = chosen.expect("端口段内找不到可占用的 127.0.0.1 候选");
+        assert!(
+            !port_bindable_for_child(port),
+            "127.0.0.1:{port} 已独占监听 ⇒ 子进程探针必须判不可绑（Windows wildcard 假成功回归）"
+        );
+        // 确定性让 next_port_with 的首个候选就是该 port，验证它被跳过。
+        let base = std::process::id().wrapping_mul(977);
+        let off = u32::from(port - PORT_LO);
+        let start = (0..span)
+            .find(|seq| base.wrapping_add(seq.wrapping_mul(17)) % span == off)
+            .expect("17 与 span 互素必有解");
+        let seq = AtomicU32::new(start);
+        let got = next_port_with(&seq, port_bindable_for_child);
+        assert_ne!(got, port, "next_port 必须跳过 127.0.0.1 已占的候选 {port}");
+        assert!(
+            (PORT_LO..PORT_HI).contains(&got),
+            "跳过后的候选仍须落在 [{PORT_LO},{PORT_HI})"
         );
     }
 
