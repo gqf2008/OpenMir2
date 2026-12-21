@@ -1,0 +1,121 @@
+{
+  "name": "move_object_multi",
+  "description": "WB-C5 / T-240 多对象同格移动：3 会话在 0153 (15,7) 同格；s1 CM_WALK(3011) (15,7)→(15,8)：观察者 s2/s3 应收 SM_WALK(11)，s1 不自收；s2 CM_RUN(3013) (15,7)→(15,9)：s1/s3 应收 SM_RUN(13)；随后 s1 点药店注入脚本 MAPMOVE 3 321 328（SpaceMove/召回同路径）并等 SM_CLEAROBJECTS/CHANGEMAP/SPACEMOVE_SHOW 帧。窗口判据：frames 源/目标格身份序列两侧一致；执行必须 --rng-log 固定种子。",
+  "sessions": [
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "steps": [
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s1 登录帧"
+    },
+    {
+      "session": "s2",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s2 登录帧"
+    },
+    {
+      "session": "s3",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s3 登录帧"
+    },
+    {
+      "session": "s1",
+      "sleep": {
+        "ms": 400
+      },
+      "note": "同格三人稳定"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 3011,
+        "recog": 524303,
+        "param": 0
+      },
+      "note": "CM_WALK(3011) recog=MakeLong(x=15,y=8)=524303；同格源格有 s2/s3"
+    },
+    {
+      "expect_recipients": {
+        "ident": 11,
+        "sessions": [
+          "s2",
+          "s3"
+        ],
+        "settle_ms": 150,
+        "timeout_ms": 2500
+      },
+      "note": "SM_WALK(11)：同格其余玩家收到；s1 自身不收（oracle ActorId!=self 门）"
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 3013,
+        "recog": 589839,
+        "param": 0
+      },
+      "note": "CM_RUN(3013) recog=MakeLong(15,9)=589839（两格 y+2）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 13,
+        "sessions": [
+          "s1",
+          "s3"
+        ],
+        "settle_ms": 150,
+        "timeout_ms": 2500
+      },
+      "note": "SM_RUN(13)：s1(15,8)/s3(15,7) 收到；s2 自身不收"
+    },
+    {
+      "session": "s1",
+      "click_npc": "name:药店",
+      "note": "CM_CLICKNPC 触发注入脚本 MAPMOVE 3 321 328（SpaceMove→MoveToMovingObject；召回同路径）"
+    },
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          633,
+          634,
+          801,
+          807
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "SM_CLEAROBJECTS/SM_CHANGEMAP/SM_SPACEMOVE_SHOW(2) 帧"
+    },
+    {
+      "session": "s2",
+      "sleep": {
+        "ms": 800
+      },
+      "note": "收尾观察"
+    }
+  ]
+}

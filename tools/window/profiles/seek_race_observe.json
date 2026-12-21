@@ -1,0 +1,229 @@
+{
+  "format": "card-window-profile/1",
+  "name": "seek_race_observe",
+  "description": "WB-C5 / T-252 9 个 seek race 的 world_observe 抽数/帧：单会话 winplay0 placement 0122 (29,33)（清场图）；fixtures.monsters 前插 7 个数据可达 seek race 怪（82 毒蜘蛛、84 蝎子、90 洞蛆、91 火焰沃玛、97 沃玛战士、106 粪虫、119 花吻蜘蛛；地址各距玩家 1..3 格）；118 HighRiskSpider / 130 DoubleCriticalMonster 依 whitelist 数据不可达保持豁免、不造数据。场景观察 ≥12s 索敌窗（8000ms 门）；窗口执行必须 --rng-log 固定种子（42；rng_log_trim.trimmed=false）。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 30000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "清场图 0122 比奇国王房（无 MonGen/Guard/MerChant）；玩家落点可走。"
+  },
+  "fixtures": {
+    "monsters": [
+      {
+        "map": "0122",
+        "x": 28,
+        "y": 33,
+        "name": "毒蜘蛛",
+        "count": 1
+      },
+      {
+        "map": "0122",
+        "x": 30,
+        "y": 33,
+        "name": "蝎子",
+        "count": 1
+      },
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 34,
+        "name": "洞蛆",
+        "count": 1
+      },
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 35,
+        "name": "火焰沃玛",
+        "count": 1
+      },
+      {
+        "map": "0122",
+        "x": 27,
+        "y": 33,
+        "name": "沃玛战士",
+        "count": 1
+      },
+      {
+        "map": "0122",
+        "x": 31,
+        "y": 32,
+        "name": "粪虫",
+        "count": 1
+      },
+      {
+        "map": "0122",
+        "x": 32,
+        "y": 33,
+        "name": "花吻蜘蛛",
+        "count": 1
+      }
+    ],
+    "note": "7 个可达 seek race 各 1；118/130 豁免不造数据。"
+  }
+}
