@@ -4,8 +4,9 @@
 //! 脚本写的命令会落到「前一个」成员的实现上；**B2/M4 已同批翻转**（`parser.rs` 现取字段序号，
 //! 与 C# S3 修正后一致）⇒ 本模块按 CmdCode 直查即命中“这条命令自己的”处理器。
 
-use crate::engine::{DynVar, DynVarKind, Engine, EngineError, VarVal};
+use crate::engine::{DynVar, DynVarKind, Engine, EngineError, ScriptTemplateKey, VarVal};
 use crate::model::{QuestActionInfo, QuestConditionInfo};
+use mir2_shared::dotnet_format::format_dotnet;
 
 /// C# `Messages` 常量（`src/OpenMir2/Messages.cs`）。
 pub const RM_MERCHANTDLGCLOSE: i32 = 10127;
@@ -507,11 +508,13 @@ impl Engine<'_, '_> {
                     } else {
                         self.player.wabil_max_mp()
                     };
-                    let msg = if is_hp {
-                        format!("当前HP值为:{max}")
+                    let key = if is_hp {
+                        ScriptTemplateKey::ScriptChangeHumanHpMsg
                     } else {
-                        format!("当前MP值为:{max}")
+                        ScriptTemplateKey::ScriptChangeHumanMpMsg
                     };
+                    let max_text = max.to_string();
+                    let msg = format_dotnet(self.player.script_template(key), &[max_text.as_str()]);
                     self.player.sys_msg(&msg, MSG_COLOR_GREEN, MSG_TYPE_HINT);
                 }
             }
@@ -2261,19 +2264,34 @@ impl Engine<'_, '_> {
                 if self.player.gender() != pose.gender {
                     self.goto_label("@StartMarry", false);
                     self.player.pose_goto_label("@StartMarry");
-                    if (self.player.gender() == crate::engine::GENDER_MAN
-                        && pose.gender == crate::engine::GENDER_WOMAN)
-                        || (self.player.gender() == crate::engine::GENDER_WOMAN
-                            && pose.gender == crate::engine::GENDER_MAN)
+                    // oracle `EPS:3242-3251`：男→女用 `StartMarryManMsg`/`StartMarryManAskQuestionMsg`，
+                    // 女→男用 `StartMarryWoManMsg`/`StartMarryWoManAskQuestionMsg`；两臂分别取模板。
+                    let start_keys = if self.player.gender() == crate::engine::GENDER_MAN
+                        && pose.gender == crate::engine::GENDER_WOMAN
                     {
-                        let msg = format!(
-                            "[{}]: {} 与 {} 的婚礼现在开始...",
-                            npc_name, me_name, pose_name
+                        Some((
+                            ScriptTemplateKey::StartMarryManMsg,
+                            ScriptTemplateKey::StartMarryManAskQuestionMsg,
+                        ))
+                    } else if self.player.gender() == crate::engine::GENDER_WOMAN
+                        && pose.gender == crate::engine::GENDER_MAN
+                    {
+                        Some((
+                            ScriptTemplateKey::StartMarryWoManMsg,
+                            ScriptTemplateKey::StartMarryWoManAskQuestionMsg,
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some((start_key, ask_key)) = start_keys {
+                        let msg = format_dotnet(
+                            self.player.script_template(start_key),
+                            &[npc_name.as_str(), me_name.as_str(), pose_name.as_str()],
                         );
                         self.player.world_broadcast(&msg, MSG_TYPE_SAY);
-                        let msg = format!(
-                            "[{}]: {} 你愿意娶 {} 小姐为妻，并照顾她一生一世吗？",
-                            npc_name, me_name, pose_name
+                        let msg = format_dotnet(
+                            self.player.script_template(ask_key),
+                            &[npc_name.as_str(), me_name.as_str(), pose_name.as_str()],
                         );
                         self.player.world_broadcast(&msg, MSG_TYPE_SAY);
                     }
@@ -2319,14 +2337,16 @@ impl Engine<'_, '_> {
         {
             if info.s_param2.eq_ignore_ascii_case("OK") {
                 if self.player.is_start_marry() && self.player.pose_is_start_marry() {
-                    let msg = format!(
-                        "[{}]: 我愿意!!!，{} 先生我愿意让你来照顾我，保护我。",
-                        npc_name, pose_name
+                    let msg = format_dotnet(
+                        self.player
+                            .script_template(ScriptTemplateKey::MarryWoManAnswerQuestionMsg),
+                        &[npc_name.as_str(), me_name.as_str(), pose_name.as_str()],
                     );
                     self.player.world_broadcast(&msg, MSG_TYPE_SAY);
-                    let msg = format!(
-                        "[{}]: 我宣布 {} 先生与 {} 小姐正式成为合法夫妻。",
-                        npc_name, me_name, pose_name
+                    let msg = format_dotnet(
+                        self.player
+                            .script_template(ScriptTemplateKey::MarryWoManGetMarryMsg),
+                        &[npc_name.as_str(), me_name.as_str(), pose_name.as_str()],
                     );
                     self.player.world_broadcast(&msg, MSG_TYPE_SAY);
                     self.goto_label("@EndMarry", false);
@@ -2345,14 +2365,16 @@ impl Engine<'_, '_> {
                 self.player.pose_goto_label("@EndMarryFail");
                 self.player.set_is_start_marry(false);
                 self.player.set_pose_is_start_marry(false);
-                let msg = format!(
-                    "[{}]: {} 你这个好色之徒，谁会愿意嫁给你呀!!!，癞蛤蟆想吃天鹅肉。",
-                    npc_name, me_name
+                let msg = format_dotnet(
+                    self.player
+                        .script_template(ScriptTemplateKey::MarryWoManDenyMsg),
+                    &[npc_name.as_str(), me_name.as_str(), pose_name.as_str()],
                 );
                 self.player.world_broadcast(&msg, MSG_TYPE_SAY);
-                let msg = format!(
-                    "[{}]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!",
-                    npc_name
+                let msg = format_dotnet(
+                    self.player
+                        .script_template(ScriptTemplateKey::MarryWoManCancelMsg),
+                    &[npc_name.as_str(), me_name.as_str(), pose_name.as_str()],
                 );
                 self.player.world_broadcast(&msg, MSG_TYPE_SAY);
             }
