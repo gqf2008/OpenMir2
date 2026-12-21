@@ -340,7 +340,10 @@ fn valid_consumer_mag_make_defence_area_skips_masked_center_cell() {
     let mut world = World::with_maps(vec![(16, 16)]);
     let caster = world.add_entity(player_spawn("caster", 10, 10));
     let friend = world.add_entity(player_spawn("friend", 12, 12));
-    world.tick(); // Enter：把友军落进 (12,12) 的 ObjList
+    // `cells[0]`=(0,0) 也放一个友军：掩码后 `GetCellInfo` 失败回落 cells[0]；若漏掉
+    // `cellSuccess` 门会误给 cells[0] 的友军追加 `MagicDefensePower`（Valid 牙的咬点）。
+    let cell0_friend = world.add_entity(player_spawn("cell0", 0, 0));
+    world.tick(); // Enter：把友军落进 ObjList
 
     assert_eq!(
         world.mag_make_defence_area(caster, 12, 12, 0, 5, 0),
@@ -370,5 +373,11 @@ fn valid_consumer_mag_make_defence_area_skips_masked_center_cell() {
             .buffs
             .has_buff(friend, mir2_world_bevy::BuffType::MagicDefensePower),
         "掩码后不得再加 MagicDefensePower"
+    );
+    assert!(
+        !world
+            .buffs
+            .has_buff(cell0_friend, mir2_world_bevy::BuffType::MagicDefensePower),
+        "`GetCellInfo` 失败回落 cells[0] 不得被误当中心格"
     );
 }
