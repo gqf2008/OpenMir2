@@ -554,7 +554,8 @@ fn f_host_emits_800_before_random_move_and_matches_two_draws() {
 fn map_move_human_host_filters_map_range_death_ghost_and_excludes_caller() {
     // 2032×16：中心 (1016,8)，可测 ±1000 闭区间边界（dx=1000 含、dx=1001 不含）。
     let mut rig = GmRig::new(&[(2032, 16), (32, 32)]);
-    let gm = rig.add_actor("gm", 0, 10, 8, 0, 901);
+    // 调用者放在源图中心 ±1000 内（|100-1016|=916）⇒ M3「不过滤调用者」必红。
+    let gm = rig.add_actor("gm", 0, 100, 8, 0, 901);
     let inside = rig.add_actor("inside", 0, 2016, 8, 0, 902);
     let outside = rig.add_actor("outside", 0, 2017, 8, 0, 903);
     let dead = rig.add_actor("dead", 0, 500, 8, 0, 904);
@@ -581,7 +582,7 @@ fn map_move_human_host_filters_map_range_death_ghost_and_excludes_caller() {
             let e = rig.world.entities.get(gm).unwrap();
             (e.map_id, e.x, e.y)
         },
-        (0, 10, 8),
+        (0, 100, 8),
         "调用者自己不动"
     );
     for (id, name, want) in [
@@ -794,7 +795,8 @@ fn ting_host_moves_target_to_own_home_map_and_unregistered_home_is_noop() {
 #[test]
 fn super_ting_host_clamps_range_uses_each_home_map_and_online_order() {
     let mut rig = GmRig::new(&[(32, 32), (32, 32)]);
-    let gm = rig.add_actor("gm", 0, 1, 1, 0, 901);
+    // 调用者也在 target 的 ±10 内（dx=6, dy=6）且有自己的 home ⇒「包含 caller」变异必红。
+    let gm = rig.add_actor("gm", 0, 10, 10, 0, 901);
     let target = rig.add_actor("target", 0, 16, 16, 0, 902);
     let near_in = rig.add_actor("near_in", 0, 26, 16, 0, 903); // dx=10 含
     let near_out = rig.add_actor("near_out", 0, 27, 16, 0, 904); // dx=11 不含
@@ -804,6 +806,7 @@ fn super_ting_host_clamps_range_uses_each_home_map_and_online_order() {
     rig.world.entities.get_mut(ghost).unwrap().life_cycle.ghost = true;
     rig.sessions.get_mut("target").unwrap().home.home_map = "map2".to_string();
     rig.sessions.get_mut("near_in").unwrap().home.home_map = "map".to_string();
+    rig.sessions.get_mut("gm").unwrap().home.home_map = "map2".to_string();
     rig.set_gm("gm");
     // `range=5` ⇒ clamp 10；movers 按 online 序：target → near_in（各自 HomeMap）。
     let frames = rig.say("gm", "@SuperTingwa target 5");
@@ -828,7 +831,7 @@ fn super_ting_host_clamps_range_uses_each_home_map_and_online_order() {
         "near_in(dx=10) 落自己 HomeMap(map)"
     );
     for (id, name, want) in [
-        (gm, "gm", (0, 1, 1)),
+        (gm, "gm", (0, 10, 10)),
         (near_out, "near_out", (0, 27, 16)),
         (dead, "dead", (0, 17, 16)),
         (ghost, "ghost", (0, 18, 16)),
