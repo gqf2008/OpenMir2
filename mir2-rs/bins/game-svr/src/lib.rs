@@ -7581,6 +7581,16 @@ fn handle_say_event(env: SayEnv<'_>, chr_name: &str, socket: i32, tail: Option<&
         env.colors,
         chr_name,
     );
+    // T-166/T-167：传送/召回/群体移动/`@bb` 以外的世界 op 统一收口（同事件、在 GM 回字之前）。
+    apply_pending_gm_world_ops(
+        env.ground_sessions,
+        env.world,
+        env.displays,
+        env.online,
+        env.gates,
+        env.registry,
+        chr_name,
+    );
     // **族 M（卡 `openmir2-gm-family-m-spawn-make`）**：刷怪/造物落地
     // （同事件内；`@怪`/`@ReCallMobEx`/`@MobPlace` 的 `RegenMonsterByName`
     // 与世界同一条 RNG 流、`@GiveMine` 的 `Random(18)+3`、`@s` 的
@@ -7963,6 +7973,17 @@ fn gm_master_can_recall_snapshot(
         .collect()
 }
 
+/// **T-167**：全会话 `GmSession.can_dear_recall` 快照（`@dsfsdt546` 的 `CanDearRecall` 对方会话
+/// 视图）。CM_SAY / admin / 脚本桥 / `@Login` 共用。
+fn gm_dear_can_recall_snapshot(
+    sessions: &std::collections::HashMap<String, SessionGround>,
+) -> std::collections::HashMap<String, bool> {
+    sessions
+        .iter()
+        .map(|(name, sg)| (name.clone(), sg.gm.can_dear_recall))
+        .collect()
+}
+
 /// **B3 R2**：把 `World::master_state` 在线镜像同步到 `GmSession`（`@jkt76`/`@fdht7ed` 的
 /// `MasterList`/`MasterHuman`/`MasterName`/`IsMaster` 读面）。世界表缺失（单测只设会话字段）
 /// 时保留现有值。CM_SAY / admin / 脚本桥 / `@Login` 共用。
@@ -8057,6 +8078,7 @@ fn handle_gm_command(
 ) -> (GmSysMsgs, GmDirectFrames) {
     // **B3**：`@jkt76` 逐徒弟 `CanMasterRecall` 的对方会话视图（`PlayObject` 对方字段等价物）。
     let master_can_recall = std::cell::RefCell::new(gm_master_can_recall_snapshot(sessions));
+    let dear_can_recall = std::cell::RefCell::new(gm_dear_can_recall_snapshot(sessions));
     let Some(sg) = sessions.get_mut(&speaker.chr_name) else {
         glog!(
             "WRN",
@@ -8108,6 +8130,7 @@ fn handle_gm_command(
         horse_plate_mount,
         guild_intent: mir2_shared::guild_intent::current().is_intent(),
         master_can_recall: Some(&master_can_recall),
+        dear_can_recall: Some(&dear_can_recall),
     };
     let result = gmcmd::execute(&mut sg.gm, &host.gm_cfg, &world_view, line);
     let permission = sg.gm.permission;
@@ -16986,6 +17009,9 @@ pub struct ScriptGmHost<'a> {
     /// `RefCell`：脚本桥在每条 `GMEXECUTE` 后把说话者活值写回，使同脚本后续命令按
     /// oracle 执行时读取 `masterHuman.CanMasterRecall`。
     pub master_can_recall: Option<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
+    /// **T-167**：全会话 `GmSession.can_dear_recall` 视图（`@dsfsdt546` 判定对方会话）；
+    /// 与 `master_can_recall` 同形：`for_event` 取快照，`bridge` 每条命令后写回说话者活值。
+    pub dear_can_recall: Option<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
 }
 
 impl<'a> ScriptGmHost<'a> {
@@ -17014,6 +17040,9 @@ impl<'a> ScriptGmHost<'a> {
                 .and_then(|id| script_pose_target(world, id)),
             m_host: true,
             master_can_recall: Some(std::cell::RefCell::new(gm_master_can_recall_snapshot(
+                ground_sessions,
+            ))),
+            dear_can_recall: Some(std::cell::RefCell::new(gm_dear_can_recall_snapshot(
                 ground_sessions,
             ))),
         }
@@ -17132,6 +17161,10 @@ impl ScriptGmEnv<'_> {
             map.borrow_mut()
                 .insert(chr_name.to_string(), sess.can_master_recall);
         }
+        if let Some(map) = self.host.dear_can_recall.as_ref() {
+            map.borrow_mut()
+                .insert(chr_name.to_string(), sess.can_dear_recall);
+        }
         // 说话者 `Dir`：`actor_dir` 在实体存在时读 `e.ai.dir`（脚本调用者必在世界）。
         //
         // **m3 登记**：`speaker_dir` **不是**宿主通道字段（`ScriptGmHost` 里没有它），而是从
@@ -17167,6 +17200,7 @@ impl ScriptGmEnv<'_> {
                 horse_plate_mount: None,
                 guild_intent: mir2_shared::guild_intent::current().is_intent(),
                 master_can_recall: self.host.master_can_recall.as_ref(),
+                dear_can_recall: self.host.dear_can_recall.as_ref(),
             },
             pwd_busy: self.pwd_busy(chr_name),
         }
@@ -32182,6 +32216,7 @@ fn drain_delay_callbacks(
     // B3 R2：延时回调脚本桥的 `CanMasterRecall` 视图（与 for_event 同源）；每次 fire 后按
     // 说话者会话活值刷新（oracle 在命令执行时读 `masterHuman.CanMasterRecall` 字段）。
     let mut master_can_recall = gm_master_can_recall_snapshot(sessions);
+    let mut dear_can_recall = gm_dear_can_recall_snapshot(sessions);
     let mut names: Vec<String> = sessions.keys().cloned().collect();
     names.sort_unstable();
     let mut fired = 0usize;
@@ -32237,6 +32272,7 @@ fn drain_delay_callbacks(
                         pose_target: script_pose_target(world, actor_id),
                         m_host: true,
                         master_can_recall: Some(std::cell::RefCell::new(master_can_recall.clone())),
+                        dear_can_recall: Some(std::cell::RefCell::new(dear_can_recall.clone())),
                     },
                 };
                 let session = shop_sessions.entry(name.clone()).or_default();
@@ -32309,6 +32345,9 @@ fn drain_delay_callbacks(
             if let Some(live) = sessions.get(&name).map(|sg| sg.gm.can_master_recall) {
                 master_can_recall.insert(name.clone(), live);
             }
+            if let Some(live) = sessions.get(&name).map(|sg| sg.gm.can_dear_recall) {
+                dear_can_recall.insert(name.clone(), live);
+            }
             // B2/B3 收口：与事件尾 `drain_script_gm_pendings` 同序（`@MasterName` 目标写先，
             // 随后 `@fdht7ed` 目标消息 + `@jkt76` RecallHuman）；`pending_*` 为 `take()` 语义。
             let _ = apply_pending_master_name_write(
@@ -32317,6 +32356,7 @@ fn drain_delay_callbacks(
             apply_pending_gm_master_outputs(
                 sessions, world, displays, online, gates, colors, &name,
             );
+            apply_pending_gm_world_ops(sessions, world, displays, online, gates, registry, &name);
             fired += 1;
             glog!(
                 "INF",
@@ -38473,22 +38513,94 @@ fn apply_pending_master_name_write(
     true
 }
 
+/// **B3 + T-166 共享原语**：把单个在线目标 `RecallHuman` 到调用者身边
+/// （`PlayObject.Base.cs:3321-3347`）。
+///
+/// `GetPlayObject(target)`（离线/`!Ghost` 缺失 ⇒ 静默 false）；`GetFrontPosition`（调用者
+/// `Dir`；`BaseObject.GetFrontPosition` 源码恒返回 true，越界 clamp）；`GetRecallXy(front,
+/// range=3)`（`BaseObject.cs:1996-2038`：先判 front 空地；否则 `i=0,1,2`、`j=-i..=i`（y 偏移）
+/// 外、`k=-i..=i`（x 偏移）内，首个 `moving_object_at(map, x, y, true)==None`；全占 ⇒ 静默
+/// false）。**每次调用都重读调用者当前位置并重扫落点**（oracle `RecallHuman` 在
+/// `MasterRecallCommand`/`GroupRecallCommand`/`DearRecallCommand` 的循环体里逐个调用）：
+/// 前一个目标已落格会占用下一目标的扫描面；`GroupMembers` 含团长自己时 `RecallHuman(self)`
+/// 会把调用者先挪到 front/相邻格，后续目标的 front 随之更新。
+///
+/// 找到落点：目标旧位置 ±12（含自己）先收 `SM_SPACEMOVE_HIDE(800)`（oracle
+/// `RM_SPACEMOVE_FIRE` 在 `SpaceMove` 前）；再 `World::base_object_move_player`
+/// （= `SpaceMove(callerMap, x, y, 0)`：`SpaceMoveGetRandXY` 移位环 + `switch_map_space`
+/// 记 `MapChange` ⇒ 后续 `drain_map_change` 发 633/634/801）。返回是否真实移动。
+#[allow(clippy::too_many_arguments)]
+fn recall_target_to_caller(
+    world: &mut mir2_world_bevy::World,
+    displays: &downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    caller_id: i32,
+    target: &str,
+) -> bool {
+    let Some(caller) = world.entities.get(caller_id) else {
+        return false;
+    };
+    let (caller_map, cx, cy) = (caller.map_id, caller.x, caller.y);
+    if caller_map >= world.maps.len() {
+        return false;
+    }
+    let dir = actor_dir(world, displays, caller_id);
+    let Some(tid) = get_play_object_id(online, world, target) else {
+        return false;
+    };
+    let tname = world
+        .entities
+        .get(tid)
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| target.to_string());
+    let Some(grid) = world.maps.get(caller_map) else {
+        return false;
+    };
+    let (fx, fy) = mir2_world_bevy::magic::front_position(cx, cy, dir, grid.width, grid.height);
+    let free = |x: i32, y: i32| world.moving_object_at(caller_map, x, y, true).is_none();
+    let mut dest = None;
+    if free(fx, fy) {
+        dest = Some((fx, fy));
+    } else {
+        'scan: for i in 0..3 {
+            for j in -i..=i {
+                for k in -i..=i {
+                    let (dx, dy) = (fx + k, fy + j);
+                    if free(dx, dy) {
+                        dest = Some((dx, dy));
+                        break 'scan;
+                    }
+                }
+            }
+        }
+    }
+    let Some((dx, dy)) = dest else {
+        return false;
+    };
+    // oracle `playObject.SendRefMsg(RM_SPACEMOVE_FIRE, ...)` 在 `SpaceMove` 之前：目标旧位置
+    // ±12（含自己）收 `SM_SPACEMOVE_HIDE(800)`。
+    let hide =
+        game_svr::smframe::sm_spacemove_hide(mir2_protocol::messages::SM_SPACEMOVE_HIDE, tid);
+    broadcast_ref_msg_with_self(world, online, gates, tid, &[hide]);
+    // `playObject.SpaceMove(MapName, n18, n1C, 0)`（调用者当前地图；nInt=0 ⇒ SHOW(801)）。
+    let outcome = world.base_object_move_player(
+        &tname,
+        tid,
+        Some(mir2_world_bevy::HomeMoveTarget::Fixed {
+            map_id: caller_map,
+            x: dx,
+            y: dy,
+        }),
+    );
+    outcome.moved
+}
+
 /// **B3**：`@jkt76` 的 `RecallHuman` 宿主落地（`PlayObject.Base.cs:3321-3347`）。
 ///
 /// 命令体只装 `GmSession.pending_master_recall`（按 `MasterList` 顺序的允许徒弟名）；
-/// 这里同事件内逐个执行：
-/// - `GetFrontPosition`（调用者 `Dir`；`BaseObject.GetFrontPosition` 源码恒返回 true，越界 clamp）；
-/// - `GetRecallXy(front, range=3)`（`BaseObject.cs:1996-2038`：先判 front 空地；否则
-///   `i=0,1,2`、`j=-i..=i`（y 偏移）外、`k=-i..=i`（x 偏移）内，首个
-///   `moving_object_at(map, x, y, true)==None`；全占 ⇒ 静默不动）。**每个允许徒弟单独重扫**
-///   （oracle `RecallHuman` 在 `MasterRecallCommand` 循环体内逐个调用）：前一个徒弟已落格，
-///   其占格必须影响下一个徒弟的扫描；
-/// - 找到落点：目标旧位置 ±12（含自己）先收 `SM_SPACEMOVE_HIDE(800)`（oracle `RM_SPACEMOVE_FIRE`
-///   在 `SpaceMove` 前）；再 `World::base_object_move_player`（= `SpaceMove(callerMap, x, y, 0)`：
-///   `SpaceMoveGetRandXY` 移位环 + `switch_map_space(show2=false)` 记 `MapChange` ⇒ 后续
-///   `drain_map_change` 发 633/634/801）。
-///
-/// 目标离线/无实体静默（oracle `GetPlayObject` null）；返回实际落地数。
+/// 这里同事件内逐个经共享 [`recall_target_to_caller`] 执行（离线静默、每目标重扫 front/scan、
+/// 800 先于目标 `SpaceMove`）。返回实际落地数。
 #[allow(clippy::too_many_arguments)]
 fn apply_pending_master_recall(
     sessions: &mut std::collections::HashMap<String, SessionGround>,
@@ -38510,71 +38622,219 @@ fn apply_pending_master_recall(
     let Some(caller_id) = sessions.get(chr_name).map(|sg| sg.actor_id) else {
         return 0;
     };
-    let Some(caller) = world.entities.get(caller_id) else {
-        return 0;
-    };
-    let (caller_map, cx, cy) = (caller.map_id, caller.x, caller.y);
-    if caller_map >= world.maps.len() {
-        return 0;
-    }
-    let dir = actor_dir(world, displays, caller_id);
     let mut moved = 0usize;
     for target in targets {
-        // oracle `RecallHuman` 逐个徒弟调用：先 `GetPlayObject`（离线/幽灵 ⇒ 静默，不扫描不移动），
-        // 再 `GetFrontPosition` + `GetRecallXy`（**每个徒弟重扫**：前一个徒弟已落格，下一格的占用
-        // 必须可见，否则多个徒弟会落同一格；oracle `RecallHuman` 内两次调用都在循环体内）。
-        let Some(tid) = get_play_object_id(online, world, &target) else {
-            continue;
-        };
-        let tname = world
-            .entities
-            .get(tid)
-            .map(|e| e.name.clone())
-            .unwrap_or_else(|| target.clone());
-        let Some(grid) = world.maps.get(caller_map) else {
-            return moved;
-        };
-        let (fx, fy) = mir2_world_bevy::magic::front_position(cx, cy, dir, grid.width, grid.height);
-        let free = |x: i32, y: i32| world.moving_object_at(caller_map, x, y, true).is_none();
-        let mut dest = None;
-        if free(fx, fy) {
-            dest = Some((fx, fy));
-        } else {
-            'scan: for i in 0..3 {
-                for j in -i..=i {
-                    for k in -i..=i {
-                        let (dx, dy) = (fx + k, fy + j);
-                        if free(dx, dy) {
-                            dest = Some((dx, dy));
-                            break 'scan;
-                        }
-                    }
-                }
-            }
-        }
-        let Some((dx, dy)) = dest else {
-            continue;
-        };
-        // oracle `playObject.SendRefMsg(RM_SPACEMOVE_FIRE, ...)` 在 `SpaceMove` 之前：目标旧位置
-        // ±12（含自己）收 `SM_SPACEMOVE_HIDE(800)`。
-        let hide =
-            game_svr::smframe::sm_spacemove_hide(mir2_protocol::messages::SM_SPACEMOVE_HIDE, tid);
-        broadcast_ref_msg_with_self(world, online, gates, tid, &[hide]);
-        // `playObject.SpaceMove(MapName, n18, n1C, 0)`（调用者当前地图；nInt=0 ⇒ SHOW(801)）。
-        let outcome = world.base_object_move_player(
-            &tname,
-            tid,
-            Some(mir2_world_bevy::HomeMoveTarget::Fixed {
-                map_id: caller_map,
-                x: dx,
-                y: dy,
-            }),
-        );
-        if outcome.moved {
+        if recall_target_to_caller(world, displays, online, gates, caller_id, &target) {
             moved += 1;
         }
     }
     moved
+}
+
+/// **T-166/T-167**：`GmWorldOp` 统一收口（命令体只装 `pending_world_ops`，同事件内按入队序落地）。
+///
+/// - `SelfSpace`：`@ff`（无 FIRE，`Fixed`）/`@传送`（FIRE 先于 `Fixed`）；`FindMap` 失败 ⇒
+///   0 抽不动（FIRE 已照发）。
+/// - `SelfRandom`：`@f`（FIRE 先于 `Random`）。
+/// - `SelfGotoPlayer`：`@ReGotoHuman`（调用者 `Fixed` 到目标当前图/坐标，无 FIRE）。
+/// - `RecallToCaller`：`@RecallHuman`/`@天地合一`/`@dsfsdt546` 共享 [`recall_target_to_caller`]。
+/// - `MapMoveHuman`：`@集体传送`（源图中心 ±1000 的在线玩家，排除调用者，逐个 `Random` 到
+///   `den`，无 FIRE）。
+/// - `Ting`：`@Tingwa`（目标 `Random` 到自己的 `home.home_map`，无 FIRE）。
+/// - `SuperTing`：`@SuperTingwa`（目标为中心 ±range 的在线玩家，排除调用者，各自 `Random`
+///   到自己的 `home.home_map`，无 FIRE）。
+///
+/// 帧面：800 走 `broadcast_ref_msg_with_self`（旧位置 ±12 含自己，ObMode/FixedHideMode 只自己）；
+/// 633/634/801 由既有 `drain_map_change` 在世界 tick 排水（与 `apply_pending_space_moves`
+/// 同口径）。`pending_world_ops` 为 `take()` 语义，重复调用安全。
+#[allow(clippy::too_many_arguments)]
+fn apply_pending_gm_world_ops(
+    ground_sessions: &mut std::collections::HashMap<String, SessionGround>,
+    world: &mut mir2_world_bevy::World,
+    displays: &downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    registry: Option<&mir2_envir::MapRegistry>,
+    chr_name: &str,
+) {
+    let Some(ops) = ground_sessions
+        .get_mut(chr_name)
+        .map(|sg| std::mem::take(&mut sg.gm.pending_world_ops))
+    else {
+        return;
+    };
+    if ops.is_empty() {
+        return;
+    }
+    let Some(caller_id) = ground_sessions.get(chr_name).map(|sg| sg.actor_id) else {
+        glog!(
+            "WRN",
+            "GM 世界 op：ChrName={chr_name} 无会话态 ⇒ 丢弃 {} 条",
+            ops.len()
+        );
+        return;
+    };
+    let caller_name = world
+        .entities
+        .get(caller_id)
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| chr_name.to_string());
+    for op in ops {
+        match op {
+            gmcmd::GmWorldOp::SelfSpace { map, x, y, fire } => {
+                if world.entities.get(caller_id).is_none() {
+                    continue;
+                }
+                if fire {
+                    let hide = game_svr::smframe::sm_spacemove_hide(
+                        mir2_protocol::messages::SM_SPACEMOVE_HIDE,
+                        caller_id,
+                    );
+                    broadcast_ref_msg_with_self(world, online, gates, caller_id, &[hide]);
+                }
+                let target = registry.and_then(|r| r.id_of(&map)).map(|map_id| {
+                    mir2_world_bevy::HomeMoveTarget::Fixed {
+                        map_id,
+                        x: i32::from(x),
+                        y: i32::from(y),
+                    }
+                });
+                let _ = world.base_object_move_player(&caller_name, caller_id, target);
+            }
+            gmcmd::GmWorldOp::SelfRandom { map, fire } => {
+                if world.entities.get(caller_id).is_none() {
+                    continue;
+                }
+                if fire {
+                    let hide = game_svr::smframe::sm_spacemove_hide(
+                        mir2_protocol::messages::SM_SPACEMOVE_HIDE,
+                        caller_id,
+                    );
+                    broadcast_ref_msg_with_self(world, online, gates, caller_id, &[hide]);
+                }
+                let target = registry
+                    .and_then(|r| r.id_of(&map))
+                    .map(|map_id| mir2_world_bevy::HomeMoveTarget::Random { map_id });
+                let _ = world.base_object_move_player(&caller_name, caller_id, target);
+            }
+            gmcmd::GmWorldOp::SelfGotoPlayer { target } => {
+                let Some(tid) = get_play_object_id(online, world, &target) else {
+                    continue;
+                };
+                let Some((map_id, tx, ty)) = world.entities.get(tid).map(|e| (e.map_id, e.x, e.y))
+                else {
+                    continue;
+                };
+                let _ = world.base_object_move_player(
+                    &caller_name,
+                    caller_id,
+                    Some(mir2_world_bevy::HomeMoveTarget::Fixed {
+                        map_id,
+                        x: tx,
+                        y: ty,
+                    }),
+                );
+            }
+            gmcmd::GmWorldOp::RecallToCaller { target } => {
+                let _ = recall_target_to_caller(world, displays, online, gates, caller_id, &target);
+            }
+            gmcmd::GmWorldOp::MapMoveHuman { src, den } => {
+                let Some(reg) = registry else {
+                    continue;
+                };
+                let Some((sid, (cx, cy))) = reg
+                    .map_by_name(&src)
+                    .map(|m| (m.width, m.height))
+                    .and_then(|(w, h)| reg.id_of(&src).map(|sid| (sid, (w / 2, h / 2))))
+                else {
+                    continue;
+                };
+                let Some(den_id) = reg.id_of(&den) else {
+                    continue;
+                };
+                // `GetMapRageHuman(srcEnvir, Width/2, Height/2, 1000, list, true)`：按
+                // `PlayObjectList`（host `online.iter()` 插入序）筛，Bot 循环在 oracle 整段注释。
+                let movers: Vec<(String, i32)> = online
+                    .iter()
+                    .filter(|e| e.actor_id != caller_id)
+                    .filter_map(|e| {
+                        let ent = world.entities.get(e.actor_id)?;
+                        let in_range = !ent.death
+                            && !ent.ghost
+                            && ent.map_id == sid
+                            && (ent.x - cx).abs() <= 1000
+                            && (ent.y - cy).abs() <= 1000;
+                        in_range.then(|| (e.chr_name.clone(), e.actor_id))
+                    })
+                    .collect();
+                for (name, actor_id) in movers {
+                    let _ = world.base_object_move_player(
+                        &name,
+                        actor_id,
+                        Some(mir2_world_bevy::HomeMoveTarget::Random { map_id: den_id }),
+                    );
+                }
+            }
+            gmcmd::GmWorldOp::Ting { target } => {
+                let Some(tid) = get_play_object_id(online, world, &target) else {
+                    continue;
+                };
+                let Some(entry) = online.find_by_actor(tid) else {
+                    continue;
+                };
+                let home = ground_sessions
+                    .get(&entry.chr_name)
+                    .map(|sg| sg.home.home_map.clone())
+                    .unwrap_or_default();
+                let Some(home_id) = registry.and_then(|r| r.id_of(&home)) else {
+                    continue;
+                };
+                let _ = world.base_object_move_player(
+                    &entry.chr_name,
+                    tid,
+                    Some(mir2_world_bevy::HomeMoveTarget::Random { map_id: home_id }),
+                );
+            }
+            gmcmd::GmWorldOp::SuperTing { target, range } => {
+                let Some(tid) = get_play_object_id(online, world, &target) else {
+                    continue;
+                };
+                let Some((tmap, tx, ty)) = world.entities.get(tid).map(|e| (e.map_id, e.x, e.y))
+                else {
+                    continue;
+                };
+                // `GetMapRageHuman(target.Envir, target.CurrX, target.CurrY, nRange)`（botPlay
+                // 默认 false）：按 `PlayObjectList` 序筛，含 target 自己、排除调用者。
+                let movers: Vec<(String, i32)> = online
+                    .iter()
+                    .filter(|e| e.actor_id != caller_id)
+                    .filter_map(|e| {
+                        let ent = world.entities.get(e.actor_id)?;
+                        let in_range = !ent.death
+                            && !ent.ghost
+                            && ent.map_id == tmap
+                            && (ent.x - tx).abs() <= range
+                            && (ent.y - ty).abs() <= range;
+                        in_range.then(|| (e.chr_name.clone(), e.actor_id))
+                    })
+                    .collect();
+                for (name, actor_id) in movers {
+                    let home = ground_sessions
+                        .get(&name)
+                        .map(|sg| sg.home.home_map.clone())
+                        .unwrap_or_default();
+                    let Some(home_id) = registry.and_then(|r| r.id_of(&home)) else {
+                        continue;
+                    };
+                    let _ = world.base_object_move_player(
+                        &name,
+                        actor_id,
+                        Some(mir2_world_bevy::HomeMoveTarget::Random { map_id: home_id }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// **族 X2 批 B（重 R 6 条）的目标侧副作用收口**（卡 `openmir2-gm-family-x2-target-control`）：
@@ -39189,6 +39449,46 @@ fn gm_recall_ex_adopt(
     }
 }
 
+/// `@bb`（`RecallMobCommand.cs:52-70`）的落尾：`Master=调用者`、`SlaveExpLevel=level`、
+/// 颜色字段、`RecalcAbilitys()`、`SlaveList.Add`。
+///
+/// oracle 注释掉了 `IsSlave`/`MasterRoyaltyTick`/`SlaveMakeLevel`，也不补血 ⇒ 与
+/// [`gm_recall_ex_adopt`] 同款覆写掉 `make_slave_adopt` 的 `MakeSlave` 尾项（`is_slave=false`、
+/// `master_royalty_tick=0`、恢复 spawn 时 HP）；`SlaveMakeLevel` 传 0（ctor 缺省）。
+/// `AutoChangeColor`/`FixColor` 改走 `crates/world-bevy::SlaveState` 字段（Run 变色 +
+/// `GetAttackPower` 倍率消费）；`auto_change_color_tick` 取 `now`（等价新 spawn ctor 时刻）。
+#[allow(clippy::too_many_arguments)]
+fn gm_recall_mob_adopt(
+    world: &mut mir2_world_bevy::World,
+    caster_id: i32,
+    mon_id: i32,
+    level: u8,
+    auto_change_color: bool,
+    fix_color_idx: Option<u8>,
+    now: i64,
+) {
+    let hp_before = world.entities.get(mon_id).map_or(0, |e| e.hp);
+    let adopted = world.make_slave_adopt(caster_id, mon_id, 0, i32::from(level), 0);
+    if let Some(e) = world.entities.get_mut(mon_id) {
+        if adopted {
+            e.slave.is_slave = false;
+            e.slave.master_royalty_tick = 0;
+            e.vitals.hp = hp_before;
+        } else {
+            e.slave.master = Some(caster_id);
+            e.slave.slave_exp_level = level;
+        }
+        e.slave.auto_change_color_tick = now;
+        if auto_change_color {
+            e.slave.auto_change_color = true;
+        } else if let Some(idx) = fix_color_idx {
+            e.slave.fix_color = true;
+            e.slave.fix_color_idx = idx;
+        }
+    }
+    gm_mob_recalc(world, mon_id, level, now);
+}
+
 /// `RefNameColor()`（`BaseObject.cs:730-733`）在宿主侧的 656 帧：色彩由接收者侧
 /// `GetChrColor(baseObject)` 现算（`crates/world-bevy::slave::get_chr_color`；NPC 支传 oracle 缺省 255）。
 fn gm_push_name_color(
@@ -39333,6 +39633,68 @@ fn apply_pending_gm_m_commands(
                     gm_push_name_color(&mut buf, world, online, id, &pet_cfg.slave_color);
                     buf.flush(online, gates);
                 }
+            }
+            gmcmd::GmSpawnRequest::RecallMob {
+                name,
+                count,
+                level,
+                auto_change_color,
+                fix_color_idx,
+            } => {
+                let Some(host) = mon_host else {
+                    glog!("WRN", "@bb：无 MonGenHost ⇒ 丢弃 ChrName={chr_name}");
+                    return;
+                };
+                let (Some(reg), Some(map_name)) = (registry, caller_map.as_deref()) else {
+                    return;
+                };
+                let dir = actor_dir(world, displays, entry.actor_id);
+                let Some((cx, cy, caller_map_id)) = world
+                    .entities
+                    .get(entry.actor_id)
+                    .map(|e| (e.x, e.y, e.map_id))
+                else {
+                    return;
+                };
+                let mut buf = SpellFrameBuf::new();
+                for _ in 0..count {
+                    // `if (PlayerActor.SlaveList.Count >= 20) break;`
+                    if world
+                        .entities
+                        .get(entry.actor_id)
+                        .is_some_and(|e| e.slave_list.len() >= 20)
+                    {
+                        break;
+                    }
+                    // `PlayerActor.GetFrontPosition(ref nX, ref nY)`（每轮调用；调用者不移动）。
+                    let Some(grid) = world.maps.get(caller_map_id) else {
+                        break;
+                    };
+                    let (fx, fy) = mir2_world_bevy::magic::front_position(
+                        cx,
+                        cy,
+                        dir,
+                        grid.width,
+                        grid.height,
+                    );
+                    let Some(id) = gm_regen_monster(
+                        world, displays, host, reg, table, map_name, fx as i16, fy as i16, &name,
+                    ) else {
+                        // `RegenMonsterByName == null` ⇒ 跳过该轮继续下一轮。
+                        continue;
+                    };
+                    gm_recall_mob_adopt(
+                        world,
+                        entry.actor_id,
+                        id,
+                        level,
+                        auto_change_color,
+                        fix_color_idx,
+                        now,
+                    );
+                    gm_push_name_color(&mut buf, world, online, id, &pet_cfg.slave_color);
+                }
+                buf.flush(online, gates);
             }
             gmcmd::GmSpawnRequest::MobPlace {
                 name,
@@ -40398,6 +40760,16 @@ fn drain_script_gm_pendings(
         colors,
         chr_name,
     );
+    // T-166/T-167：脚本/admin 路径的传送/召回/群体移动世界 op（与 CM_SAY 同一收口）。
+    apply_pending_gm_world_ops(
+        ground_sessions,
+        world,
+        displays,
+        online,
+        gates,
+        registry,
+        chr_name,
+    );
     // ⑧ 族 M 刷怪/造物（与世界同一条 RNG 流）。
     apply_pending_gm_m_commands(
         ground_sessions,
@@ -40558,6 +40930,7 @@ fn execute_admin_gm_command(
 ) -> AdminGmReply {
     // ① 执行前提：`chr` 必须是在线会话（oracle 里命令对象就是那个 `PlayObject`）。
     let master_can_recall = std::cell::RefCell::new(gm_master_can_recall_snapshot(ground_sessions));
+    let dear_can_recall = std::cell::RefCell::new(gm_dear_can_recall_snapshot(ground_sessions));
     let Some(session) = ground_sessions.get(chr) else {
         return AdminGmReply::error("unknown_character", &format!("角色 {chr} 不在线"));
     };
@@ -40603,6 +40976,7 @@ fn execute_admin_gm_command(
             horse_plate_mount,
             guild_intent: mir2_shared::guild_intent::current().is_intent(),
             master_can_recall: Some(&master_can_recall),
+            dear_can_recall: Some(&dear_can_recall),
         };
         let sg = ground_sessions.get_mut(chr).expect("上面已确认会话存在");
         let old = sg.gm.permission;
@@ -44362,7 +44736,11 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
             // （`PlayObject.cs:985`；全仓唯一写点，命令体只读）的等价物必须与 `GmWorld.now_ms`
             // 同域 = `world.clock_ms`（虚拟钟），不能种 wall Unix `i.now`（否则
             // `world.clock_ms - tick` 恒为大负 ⇒ `@jkt76` 永久冷却）。其余 wall 域字段仍用 `i.now`。
+            // **T-166/T-167**：同域种子（`PlayObject.cs:888,984,985` ctor
+            // `GroupRcallTick/DearRecallTick/MasterRecallTick = GetTickCount()`）。
             gm.master_recall_tick = i.world_clock_ms;
+            gm.group_rcall_tick = i.world_clock_ms;
+            gm.dear_recall_tick = i.world_clock_ms;
             gm
         },
         state: game_svr::ground::GroundState {
@@ -46055,6 +46433,9 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                 let master_can_recall = std::cell::RefCell::new(
                                                     gm_master_can_recall_snapshot(ground_sessions),
                                                 );
+                                                let dear_can_recall = std::cell::RefCell::new(
+                                                    gm_dear_can_recall_snapshot(ground_sessions),
+                                                );
                                                 if let Some(sg) =
                                                     ground_sessions.get_mut(&head.chr_name)
                                                 {
@@ -46100,6 +46481,7 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                         mir2_shared::guild_intent::current()
                                                             .is_intent(),
                                                     master_can_recall: Some(&master_can_recall),
+                                                    dear_can_recall: Some(&dear_can_recall),
                                                 };
                                                 if let Some(sg) =
                                                     ground_sessions.get_mut(&head.chr_name)
@@ -46191,6 +46573,15 @@ fn finish_login(ctx: &mut LoginCtx<'_>) {
                                                     online,
                                                     gates,
                                                     &login_msg_colors,
+                                                    &head.chr_name,
+                                                );
+                                                apply_pending_gm_world_ops(
+                                                    ground_sessions,
+                                                    world,
+                                                    displays,
+                                                    online,
+                                                    gates,
+                                                    registry.as_ref(),
                                                     &head.chr_name,
                                                 );
                                             }
@@ -137695,6 +138086,26 @@ GMEXECUTE f
         assert_eq!(sess.gm.master_recall_tick, 1_000, "命令仍只读");
     }
 
+    /// **T-166/T-167**：生产登录构造器把 `GroupRcallTick`/`DearRecallTick` 与 `MasterRecallTick`
+    /// 一样种到 `world.clock_ms`（`PlayObject.cs:888,984,985` ctor），不能留 0 或取 wall `i.now`。
+    /// 变异红（M12）：改回 `= i.now` / 删赋值 ⇒ 本用例红。
+    #[test]
+    fn gm_rest_login_ctor_seeds_group_and_dear_recall_ticks_in_world_domain() {
+        let sg = production_session_ground("acct", 1);
+        assert_eq!(sg.gm.master_recall_tick, 1_000);
+        assert_eq!(sg.gm.group_rcall_tick, 1_000, "ctor 取 world_clock_ms");
+        assert_eq!(sg.gm.dear_recall_tick, 1_000, "ctor 取 world_clock_ms");
+        let cross = production_session_ground_clocks("acct", 1, 1_700_000_000_000, 1_000);
+        assert_eq!(
+            cross.gm.group_rcall_tick, 1_000,
+            "必须取 world 域（不是 wall）"
+        );
+        assert_eq!(
+            cross.gm.dear_recall_tick, 1_000,
+            "必须取 world 域（不是 wall）"
+        );
+    }
+
     /// T-277 用例共用的生产构造入口：按**同一份** `CharacterData` 重建会话，
     /// 不手工改 `on_horse/horse_type`，确保登录/重连派生走的是真路径。
     fn mount_test_session_ground(
@@ -184814,3 +185225,5 @@ mod t346_tests {
 
 #[cfg(test)]
 mod b3_master_tests;
+#[cfg(test)]
+mod gm_teleport_tests;

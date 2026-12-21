@@ -67,6 +67,37 @@ pub fn get_attack_power(rng: &mut impl RandomSource, base_power: i32, power: i32
     base_power + rng.random_range(0, power + 1)
 }
 
+/// `BaseObject.GetAttackPower`（`BaseObject.Base.cs:886-902`）抽数之后的宝宝变色倍率段：
+///
+/// ```csharp
+/// if (AutoChangeColor) { result = result * AutoChangeIdx + 1; }
+/// if (FixColor) { result = result * FixColorIdx + 1; }
+/// ```
+///
+/// 不抽随机数；C# `int` 运算 unchecked ⇒ 用 `wrapping_*` 复刻回绕（`AutoChangeIdx`/`FixColorIdx`
+/// 是 `byte`，提升为 `int` 参与乘法）。
+#[must_use]
+pub fn apply_color_attack_power(
+    result: i32,
+    auto_change_color: bool,
+    auto_change_idx: u8,
+    fix_color: bool,
+    fix_color_idx: u8,
+) -> i32 {
+    let mut result = result;
+    if auto_change_color {
+        result = result
+            .wrapping_mul(i32::from(auto_change_idx))
+            .wrapping_add(1);
+    }
+    if fix_color {
+        result = result
+            .wrapping_mul(i32::from(fix_color_idx))
+            .wrapping_add(1);
+    }
+    result
+}
+
 /// `BaseObject.GetBaseAttackPoewr`（`BaseObject.Attack.cs:25`）：
 /// `GetAttackPower(LoByte(DC), (sbyte)(HiByte(DC) - LoByte(DC)))`。
 pub fn get_base_attack_power(rng: &mut impl RandomSource, dc: i32) -> i32 {
@@ -1472,7 +1503,13 @@ pub fn attack_power_phase(
     effect: HitModeEffect,
 ) -> AttackPowerPhase {
     let power = match power_mode {
-        AttackPowerMode::Base => get_base_attack_power(rng, attacker.dc),
+        AttackPowerMode::Base => apply_color_attack_power(
+            get_base_attack_power(rng, attacker.dc),
+            attacker.auto_change_color,
+            attacker.auto_change_idx,
+            attacker.fix_color,
+            attacker.fix_color_idx,
+        ),
         AttackPowerMode::Player {
             luck,
             power_rate,
@@ -3482,6 +3519,73 @@ mod secondary_attack_tests {
         // 其余模式（含 oracle 的 12，本骨架不可达）⇒ 0。
         assert_eq!(secondary_power(12, 100, 0, 0, 100), 0);
         assert_eq!(secondary_power(0, 100, 0, 0, 100), 0);
+    }
+
+    /// **T-166 `@bb` GetAttackPower 倍率**（`BaseObject.Base.cs:886-902`）：先 Auto（`*idx + 1`），
+    /// 再 Fix（`*idx + 1`）；C# unchecked ⇒ `wrapping_*`。
+    #[test]
+    fn bb_color_attack_power_applies_auto_then_fix_and_wraps() {
+        assert_eq!(apply_color_attack_power(10, false, 5, false, 5), 10);
+        assert_eq!(
+            apply_color_attack_power(10, true, 0, false, 0),
+            1,
+            "idx0 ⇒ *0+1"
+        );
+        assert_eq!(apply_color_attack_power(10, true, 3, false, 0), 31);
+        assert_eq!(apply_color_attack_power(10, false, 0, true, 2), 21);
+        assert_eq!(apply_color_attack_power(10, true, 3, true, 2), 63);
+        assert_eq!(
+            apply_color_attack_power(i32::MAX, true, 2, false, 0),
+            i32::MAX.wrapping_mul(2).wrapping_add(1),
+            "unchecked int 回绕"
+        );
+        // `attack_power_phase` 的 Base 支消费 Auto/Fix；Player override 不乘（oracle 虚分派）。
+        let mut rng = RandomNumber::with_seed(0xB5);
+        let mut e = EntitySpawn::new(0, "mob", 0, 0);
+        e.dc = 10 | (10 << 8); // lo=10, hi=10 ⇒ Random(1)=0 ⇒ result=10
+        e.auto_change_color = true;
+        e.auto_change_idx = 3;
+        e.fix_color = true;
+        e.fix_color_idx = 2;
+        let ph = attack_power_phase(
+            &mut rng,
+            &e,
+            AttackPowerMode::Base,
+            HitModeEffect::default(),
+        );
+        assert_eq!(ph.power, 63, "10*3+1=31; 31*2+1=63");
+        let mut rng2 = RandomNumber::with_seed(0xB5);
+        let player_e = EntitySpawn::new(0, "hero", 0, 0);
+        let mut pe = player_e;
+        pe.dc = 10 | (10 << 8);
+        pe.auto_change_color = true;
+        pe.auto_change_idx = 3;
+        let ph_player = attack_power_phase(
+            &mut rng2,
+            &pe,
+            AttackPowerMode::Player {
+                luck: 0,
+                power_rate: 100,
+                bo_power_item: false,
+                power_item: 0,
+            },
+            HitModeEffect::default(),
+        );
+        let mut rng3 = RandomNumber::with_seed(0xB5);
+        let mut plain = EntitySpawn::new(0, "hero", 0, 0);
+        plain.dc = 10 | (10 << 8);
+        let ph_plain = attack_power_phase(
+            &mut rng3,
+            &plain,
+            AttackPowerMode::Player {
+                luck: 0,
+                power_rate: 100,
+                bo_power_item: false,
+                power_item: 0,
+            },
+            HitModeEffect::default(),
+        );
+        assert_eq!(ph_player.power, ph_plain.power, "Player override 不乘颜色");
     }
 
     #[test]

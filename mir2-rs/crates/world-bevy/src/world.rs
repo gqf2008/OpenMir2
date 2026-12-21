@@ -27358,10 +27358,11 @@ mod c2_rng_obs_tests {
     /// `combat.rs:1335` = 主击命中骰（`attack_resolve_phase`）。站名变化时这两条断言会先红。
     /// 卡 `openmir2-masterlist-friend-gate` B1 在 `combat.rs` 上半部增 `MasterRelation`/`_guild_master`
     /// 接缝后两处活栈行移到 `attack_direct_roll` 1617 / 命中骰 1549（取数语句逐字未改）。
-    /// 卡 `openmir2-moxie-hongmo-sets-20261221` 在 `combat.rs` 增虹魔吸血液后
-    /// `attack_direct_roll` 体内取数行移到 1695（命中骰仍 1549；取数语句逐字未改）。
-    const ATTACK_DIRECT_LINE: u32 = 1695;
-    const MAIN_HIT_LINE: u32 = 1549;
+    /// 卡 `openmir2-moxie-hongmo-sets-20261221` 在 `combat.rs` 增虹魔吸血液、卡
+    /// `openmir2-gm-teleport-recall-rest-20261221` 在 `combat.rs` 上半部增宝宝变色攻力倍率后：
+    /// `attack_direct_roll` 体内取数行移到 1732，命中骰移到 1586（取数语句逐字未改）。
+    const ATTACK_DIRECT_LINE: u32 = 1732;
+    const MAIN_HIT_LINE: u32 = 1586;
 
     fn hero(w: &mut World, hit_point: u8) -> i32 {
         let mut e = crate::EntitySpawn::new(0, "hero", 5, 5);

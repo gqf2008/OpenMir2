@@ -975,7 +975,7 @@ fn b3_unforce_seed_helper_covers_sim_loop_and_zone_k() {
         "fn gm_sync_master_view(",
         "fn gm_master_can_recall_snapshot(",
         "fn apply_pending_gm_master_outputs(",
-        "master_can_recall: Some(&master_can_recall),\n                                                };",
+        "master_can_recall: Some(&master_can_recall),\n                                                    dear_can_recall: Some(&dear_can_recall),\n                                                };",
         "apply_pending_gm_master_outputs(\n                                                    ground_sessions,\n                                                    world,\n                                                    displays,\n                                                    online,\n                                                    gates,\n                                                    &login_msg_colors,\n                                                    &head.chr_name,",
     ] {
         assert!(src.contains(needle), "@Login/admin/脚本共享收口缺接线：{needle}");

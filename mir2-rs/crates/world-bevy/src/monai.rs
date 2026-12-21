@@ -1627,7 +1627,16 @@ fn electronic_scolpion_lighting_attack_impl<A: crate::entity::EntityAccess>(
     else {
         return;
     };
-    let dc = access.get(actor_id).map_or(0, |e| e.dc);
+    let (dc, auto_change_color, auto_change_idx, fix_color, fix_color_idx) =
+        access.get(actor_id).map_or((0, false, 0, false, 0), |e| {
+            (
+                e.dc,
+                e.auto_change_color,
+                e.auto_change_idx,
+                e.fix_color,
+                e.fix_color_idx,
+            )
+        });
     if let Some(e) = access.get_mut(actor_id) {
         e.ai.dir = n_dir;
     }
@@ -1635,7 +1644,13 @@ fn electronic_scolpion_lighting_attack_impl<A: crate::entity::EntityAccess>(
     let hi = i32::from(crate::combat::hi_byte(dc));
     // `GetAttackPower(HUtil32.LoByte(WAbil.DC), Math.Abs(HUtil32.HiByte(WAbil.DC) - LoByte))`
     // （`:18`）：`power < 0` 归零后 `Random(power + 1)` ⇒ **恰 1 抽**。
-    let n_power = crate::combat::get_attack_power(&mut sim.rng, lo, (hi - lo).abs());
+    let n_power = crate::combat::apply_color_attack_power(
+        crate::combat::get_attack_power(&mut sim.rng, lo, (hi - lo).abs()),
+        auto_change_color,
+        auto_change_idx,
+        fix_color,
+        fix_color_idx,
+    );
     // `GetMagStruckDamage` 的 undead 加项读**接收者的** `AddAbil.UndeadPower`，门 `LA_UNDEAD`。
     let (mac, undead): (u16, Option<i32>) = access.get(target_id).map_or((0, None), |t| {
         (
@@ -1814,9 +1829,24 @@ fn ron_object_around_attack_impl<A: crate::entity::EntityAccess>(
     }
     let list = map_base_objects_1_impl(access, sim, map_id, cx, cy);
     if !list.is_empty() {
-        let dc = access.get(actor_id).map_or(0, |e| e.dc);
+        let (dc, auto_change_color, auto_change_idx, fix_color, fix_color_idx) =
+            access.get(actor_id).map_or((0, false, 0, false, 0), |e| {
+                (
+                    e.dc,
+                    e.auto_change_color,
+                    e.auto_change_idx,
+                    e.fix_color,
+                    e.fix_color_idx,
+                )
+            });
         // `int nPower = GetBaseAttackPoewr();`（`BaseObject.Attack.cs:25-28`）——**一次**，全目标共用。
-        let n_power = crate::combat::get_base_attack_power(&mut sim.rng, dc);
+        let n_power = crate::combat::apply_color_attack_power(
+            crate::combat::get_base_attack_power(&mut sim.rng, dc),
+            auto_change_color,
+            auto_change_idx,
+            fix_color,
+            fix_color_idx,
+        );
         // `for (int i = objectList.Count - 1; i >= 0; i--) { _Attack(nPower, objectList[i]); RemoveAt(i); }`
         // ⇒ 倒序访问，每项恰一次。
         for tid in list.into_iter().rev() {
@@ -4701,12 +4731,30 @@ fn sculture_king_attack_impl<A: crate::entity::EntityAccess>(
     actor_id: i32,
     target_id: i32,
 ) {
-    let Some((cx, cy, dc)) = access.get(actor_id).map(|e| (e.x, e.y, e.dc)) else {
+    let Some((cx, cy, dc, auto_change_color, auto_change_idx, fix_color, fix_color_idx)) =
+        access.get(actor_id).map(|e| {
+            (
+                e.x,
+                e.y,
+                e.dc,
+                e.auto_change_color,
+                e.auto_change_idx,
+                e.fix_color,
+                e.fix_color_idx,
+            )
+        })
+    else {
         return;
     };
     let lo = i32::from(crate::combat::lo_byte(dc));
     let hi = i32::from(crate::combat::hi_byte(dc));
-    let n_power = crate::combat::get_attack_power(&mut sim.rng, lo, (hi - lo).abs());
+    let n_power = crate::combat::apply_color_attack_power(
+        crate::combat::get_attack_power(&mut sim.rng, lo, (hi - lo).abs()),
+        auto_change_color,
+        auto_change_idx,
+        fix_color,
+        fix_color_idx,
+    );
     let Some((tx, ty)) = access.get(target_id).map(|t| (t.x, t.y)) else {
         return;
     };
@@ -5516,13 +5564,31 @@ fn cow_king_attack_impl<A: crate::entity::EntityAccess>(
     actor_id: i32,
     target_id: i32,
 ) {
-    let Some((cx, cy, dc)) = access.get(actor_id).map(|e| (e.x, e.y, e.dc)) else {
+    let Some((cx, cy, dc, auto_change_color, auto_change_idx, fix_color, fix_color_idx)) =
+        access.get(actor_id).map(|e| {
+            (
+                e.x,
+                e.y,
+                e.dc,
+                e.auto_change_color,
+                e.auto_change_idx,
+                e.fix_color,
+                e.fix_color_idx,
+            )
+        })
+    else {
         return;
     };
     let lo = i32::from(crate::combat::lo_byte(dc));
     let hi = i32::from(crate::combat::hi_byte(dc));
     // **1 抽**：`Random(|Hi-Lo| + 1)`。
-    let n_power = crate::combat::get_attack_power(&mut sim.rng, lo, (hi - lo).abs());
+    let n_power = crate::combat::apply_color_attack_power(
+        crate::combat::get_attack_power(&mut sim.rng, lo, (hi - lo).abs()),
+        auto_change_color,
+        auto_change_idx,
+        fix_color,
+        fix_color_idx,
+    );
     let Some((tx, ty)) = access.get(target_id).map(|t| (t.x, t.y)) else {
         return;
     };
@@ -6141,6 +6207,85 @@ pub(crate) fn base_object_run_monster_impl_cached<A: crate::entity::EntityAccess
         }
     }
     target_cret_cleanup_impl(access, actor_id, now);
+    // `BaseObject.Base.cs:132-206`：`if (Master != null) { NoItem = true; 宝宝变色 }`（位于目标清理
+    // 之后、宝宝列表清理/ShowHp/VerifyTick 之前）。`NoItem` 本骨架无消费点，登记。
+    // AutoChangeColor：`now - AutoChangeColorTick > BBMonAutoChangeColorTime`（严格 >）⇒ 刷 tick，
+    // 按 AutoChangeIdx 轮换 PoisonState 单一状态位；`CharStatus = CharStatusEx | (0x80000000u >> n)`；
+    // `AutoChangeIdx++`（byte 回绕；default 支先归 0 再 ++）⇒ `StatusChanged()` 发 657。
+    let run_auto = access.get(actor_id).and_then(|e| {
+        e.master.map(|_| {
+            (
+                e.auto_change_color,
+                e.auto_change_color_tick,
+                e.auto_change_idx,
+                e.char_status_ex,
+            )
+        })
+    });
+    if let Some((true, tick, idx, ex)) = run_auto {
+        if now - tick > i64::from(sim.pet_slave_cfg.bb_mon_auto_change_color_time) {
+            let mut next_idx = idx;
+            let n: u8 = match next_idx {
+                0 => 8,
+                1 => 5,
+                2 => 4,
+                3 => 68,
+                4 => 0,
+                5 => 2,
+                6 => 1,
+                _ => {
+                    next_idx = 0;
+                    8
+                }
+            };
+            next_idx = next_idx.wrapping_add(1);
+            let status = ex | ((0x8000_0000u32 >> (n & 31)) as i32);
+            if let Some(e) = access.get_mut(actor_id) {
+                e.slave.auto_change_color_tick = now;
+                e.slave.auto_change_idx = next_idx;
+                e.buff.char_status = status;
+            }
+            send_ref_msg_impl_default(access, sim, actor_id, RM_CHARSTATUSCHANGED, 0, status, 0, 0);
+        }
+    }
+    // FixColor：`FixStatus != CharStatus` ⇒ 按 FixColorIdx 选状态位（default 支 FixColorIdx 归 0），
+    // `CharStatus = CharStatusEx | (0x80000000u >> n)`，`FixStatus = CharStatus`，`StatusChanged()`。
+    let run_fix = access.get(actor_id).and_then(|e| {
+        e.master.map(|_| {
+            (
+                e.fix_color,
+                e.fix_color_idx,
+                e.fix_status,
+                e.char_status,
+                e.char_status_ex,
+            )
+        })
+    });
+    if let Some((true, fix_idx, fix_status, char_status, ex)) = run_fix {
+        if fix_status != char_status {
+            let mut next_idx = fix_idx;
+            let n: u8 = match next_idx {
+                0 => 8,
+                1 => 5,
+                2 => 4,
+                3 => 68,
+                4 => 0,
+                5 => 2,
+                6 => 1,
+                _ => {
+                    next_idx = 0;
+                    8
+                }
+            };
+            let status = ex | ((0x8000_0000u32 >> (n & 31)) as i32);
+            if let Some(e) = access.get_mut(actor_id) {
+                e.slave.fix_color_idx = next_idx;
+                e.slave.fix_status = status;
+                e.buff.char_status = status;
+            }
+            send_ref_msg_impl_default(access, sim, actor_id, RM_CHARSTATUSCHANGED, 0, status, 0, 0);
+        }
+    }
     // `BaseObject.Base.cs:223-228`：`(now - VerifyTick) > 30s` ⇒ `Envir.VerifyMapTime(...)`
     // 刷新本格 `CellObject.AddTime`（静止怪/卫士/NPC 不被 60s 过期逐出）。不抽随机数。
     crate::world::World::verify_map_time_impl(access, sim, actor_id);
@@ -9938,6 +10083,210 @@ mod tests {
     /// W4-E：`RM_STRUCK` 队列（`AnimalState::pending_struck`）在怪物自己的 `base.Run()`
     /// （[`base_object_run_monster`]）里按**入队序**出队；已消失的命中者跳过。
     /// 改坏必红：删掉出队循环 ⇒ 第一个断言红。
+    /// **T-166 `@bb` AutoChangeColor 下游**（`BaseObject.Base.cs:138-171`）：
+    /// Master 非空且 `now - AutoChangeColorTick > BBMonAutoChangeColorTime`（严格 >）⇒ 刷 tick、
+    /// `AutoChangeIdx` 轮换 `STATETRANSPARENT(8)→STONE(5)→DONTMOVE(4)→…`、`AutoChangeIdx++`
+    /// （byte 回绕；default 支先归 0 再 ++）、`CharStatus = CharStatusEx | (0x80000000u >> n)`，
+    /// 并发 `RM_CHARSTATUSCHANGED`（宿主转 657，`nParam1=CharStatus`）。
+    #[test]
+    fn bb_auto_change_color_ticks_status_and_emits_char_status_changed() {
+        let mut world = World::new(30, 30);
+        let pid = player(&mut world, 10, 10);
+        let mid = monster(&mut world, 12, 10);
+        {
+            let e = world.entities.get_mut(mid).unwrap();
+            e.slave.master = Some(pid);
+            e.slave.auto_change_color = true;
+            e.slave.auto_change_color_tick = 0;
+            e.slave.auto_change_idx = 0;
+        }
+        // 门是严格 >：diff == 3000 不触发。
+        world.sim.clock_ms = 3000;
+        base_object_run_monster(&mut world, mid);
+        {
+            let e = world.entities.get(mid).unwrap();
+            assert_eq!(e.auto_change_idx, 0, "diff==3000 不得轮换");
+            assert_eq!(e.auto_change_color_tick, 0);
+            assert_eq!(e.char_status, 0);
+        }
+        assert!(
+            world
+                .take_monster_ref_msgs()
+                .iter()
+                .all(|m| m.ident != RM_CHARSTATUSCHANGED),
+            "未过门不得发状态帧"
+        );
+        // diff == 3001 ⇒ 首个状态 = STATETRANSPARENT(8)，0x80000000 >> 8。
+        world.sim.clock_ms = 3001;
+        base_object_run_monster(&mut world, mid);
+        let first = (0x8000_0000u32 >> 8) as i32;
+        {
+            let e = world.entities.get(mid).unwrap();
+            assert_eq!(e.auto_change_idx, 1, "0 → 8 后 AutoChangeIdx++ = 1");
+            assert_eq!(e.auto_change_color_tick, 3001);
+            assert_eq!(e.char_status, first);
+        }
+        let msgs = world.take_monster_ref_msgs();
+        let st: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.ident == RM_CHARSTATUSCHANGED)
+            .collect();
+        assert_eq!(st.len(), 1, "到点恰一条 StatusChanged");
+        assert_eq!((st[0].actor_id, st[0].n_param1), (mid, first));
+        // diff == 3000（6001 - 3001）⇒ 不再触发。
+        world.sim.clock_ms = 6001;
+        base_object_run_monster(&mut world, mid);
+        assert_eq!(world.entities.get(mid).unwrap().auto_change_idx, 1);
+        assert!(world
+            .take_monster_ref_msgs()
+            .iter()
+            .all(|m| m.ident != RM_CHARSTATUSCHANGED));
+        // diff == 3001 ⇒ 第二个状态 = STONE(5)。
+        world.sim.clock_ms = 6002;
+        base_object_run_monster(&mut world, mid);
+        let second = (0x8000_0000u32 >> 5) as i32;
+        {
+            let e = world.entities.get(mid).unwrap();
+            assert_eq!(e.auto_change_idx, 2);
+            assert_eq!(e.char_status, second, "STONE(5)");
+            assert_eq!(e.auto_change_color_tick, 6002);
+        }
+        assert_eq!(
+            world
+                .take_monster_ref_msgs()
+                .iter()
+                .find(|m| m.ident == RM_CHARSTATUSCHANGED)
+                .map(|m| m.n_param1),
+            Some(second)
+        );
+        // default 支（idx=7）：先归 0 再 ++（结果 1），状态回 STATETRANSPARENT 且叠加 CharStatusEx。
+        {
+            let e = world.entities.get_mut(mid).unwrap();
+            e.slave.auto_change_idx = 7;
+            e.slave.auto_change_color_tick = 0;
+            e.buff.char_status_ex = 0x2;
+        }
+        world.sim.clock_ms = 3001;
+        base_object_run_monster(&mut world, mid);
+        let e = world.entities.get(mid).unwrap();
+        assert_eq!(e.auto_change_idx, 1, "default: idx=0 后 ++ ⇒ 1");
+        assert_eq!(e.char_status, 0x2 | first, "保留 CharStatusEx 位");
+        // 无 Master ⇒ 不变色不出帧。
+        {
+            let e = world.entities.get_mut(mid).unwrap();
+            e.slave.master = None;
+            e.slave.auto_change_idx = 0;
+            e.slave.auto_change_color_tick = 0;
+        }
+        world.take_monster_ref_msgs();
+        world.sim.clock_ms = 10_000;
+        base_object_run_monster(&mut world, mid);
+        assert_eq!(world.entities.get(mid).unwrap().auto_change_idx, 0);
+        assert!(world
+            .take_monster_ref_msgs()
+            .iter()
+            .all(|m| m.ident != RM_CHARSTATUSCHANGED));
+    }
+
+    /// **T-166 `@bb` FixColor 下游**（`BaseObject.Base.cs:173-205`）：`FixStatus != CharStatus`
+    /// 按 `FixColorIdx` 选位（default 支归 0）并写回 `FixStatus`；状态一致后不再发帧。
+    #[test]
+    fn bb_fix_color_sets_status_once_and_default_resets_idx() {
+        let mut world = World::new(30, 30);
+        let pid = player(&mut world, 10, 10);
+        let mid = monster(&mut world, 12, 10);
+        {
+            let e = world.entities.get_mut(mid).unwrap();
+            e.slave.master = Some(pid);
+            e.slave.fix_color = true;
+            e.slave.fix_color_idx = 2; // DONTMOVE(4)
+            e.slave.fix_status = -1;
+        }
+        world.sim.clock_ms = 1_000;
+        base_object_run_monster(&mut world, mid);
+        let want = (0x8000_0000u32 >> 4) as i32;
+        {
+            let e = world.entities.get(mid).unwrap();
+            assert_eq!(e.char_status, want);
+            assert_eq!(e.fix_status, want, "FixStatus = CharStatus");
+            assert_eq!(e.fix_color_idx, 2, "有效 idx 不递增");
+        }
+        let msgs = world.take_monster_ref_msgs();
+        let st: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.ident == RM_CHARSTATUSCHANGED)
+            .collect();
+        assert_eq!(st.len(), 1);
+        assert_eq!(st[0].n_param1, want);
+        // 再跑：FixStatus == CharStatus ⇒ 不重发。
+        base_object_run_monster(&mut world, mid);
+        assert!(world
+            .take_monster_ref_msgs()
+            .iter()
+            .all(|m| m.ident != RM_CHARSTATUSCHANGED));
+        // 越界 idx（9）⇒ default 归 0 + 状态 = STATETRANSPARENT(8)。
+        {
+            let e = world.entities.get_mut(mid).unwrap();
+            e.slave.fix_color_idx = 9;
+            e.slave.fix_status = -1;
+        }
+        base_object_run_monster(&mut world, mid);
+        let e = world.entities.get(mid).unwrap();
+        assert_eq!(e.fix_color_idx, 0, "default 支 FixColorIdx = 0");
+        assert_eq!(e.char_status, (0x8000_0000u32 >> 8) as i32);
+        assert_eq!(
+            world
+                .take_monster_ref_msgs()
+                .iter()
+                .find(|m| m.ident == RM_CHARSTATUSCHANGED)
+                .map(|m| m.n_param1),
+            Some((0x8000_0000u32 >> 8) as i32)
+        );
+    }
+
+    /// **T-166 `@bb` GetAttackPower 倍率（monai 怪物技能直接调用点）**：
+    /// `sculture_king_attack_impl` 的 `nPower` 必须经 `apply_color_attack_power`（Auto 后 Fix）。
+    #[test]
+    fn bb_color_multiplier_reaches_sculture_king_attack_power() {
+        let mut world = World::new(30, 30);
+        let pid = player(&mut world, 11, 10);
+        let mid = monster(&mut world, 10, 10);
+        // `base_objects_at_including_dead_impl` 扫格表 ⇒ 目标必须在图格上。
+        assert!(world.sim.maps[0].add_map_object(11, 10, crate::CellType::Play, pid, 0));
+        {
+            let e = world.entities.get_mut(mid).unwrap();
+            e.vitals.dc = 10 | (10 << 8); // lo=hi=10 ⇒ Random(1)=0 ⇒ base 10
+            e.slave.master = Some(pid);
+            e.flags.nasty_mode = true; // 有主怪需 NastyMode 才把玩家当 proper target
+            e.slave.auto_change_color = true;
+            e.slave.auto_change_idx = 2; // 10*2+1 = 21
+            e.slave.fix_color = true;
+            e.slave.fix_color_idx = 0; // 21*0+1 = 1
+        }
+        sculture_king_attack(&mut world, mid, pid);
+        let outcome = world
+            .pending_ai_attacks
+            .iter()
+            .find(|(a, t, _)| *a == mid && *t == pid)
+            .map(|(_, _, o)| *o)
+            .expect("sculture king 攻击应入 pending_ai_attacks");
+        assert_eq!(outcome.power, 1, "10 → Auto(2)=21 → Fix(0)=1");
+        // 清掉 Fix：只剩 Auto ⇒ 21。
+        world.pending_ai_attacks.clear();
+        {
+            let e = world.entities.get_mut(mid).unwrap();
+            e.slave.fix_color = false;
+        }
+        sculture_king_attack(&mut world, mid, pid);
+        let outcome = world
+            .pending_ai_attacks
+            .iter()
+            .find(|(a, t, _)| *a == mid && *t == pid)
+            .map(|(_, _, o)| *o)
+            .expect("second attack");
+        assert_eq!(outcome.power, 21, "仅 Auto idx=2 ⇒ *2+1");
+    }
+
     #[test]
     fn base_object_run_monster_drains_struck_queue_in_order() {
         let mut world = World::new(30, 30);
