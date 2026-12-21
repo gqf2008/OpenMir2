@@ -1,0 +1,25 @@
+{
+  "name": "script_five_path_click",
+  "description": "C8 / T-211 点击路：placement 0153 (15,7)，CM_CLICKNPC(name:药店) 触发 @main（#ACT GMEXECUTE 禁言 self 10000 + #SAY C8 click path）→ 两侧各一条 SM_SYSMESSAGE(100) 禁言回执；profile: script_five_path_click。",
+  "placement": {
+    "map": "0153",
+    "x": 15,
+    "y": 7,
+    "note": "药店 (14,7) 正东邻格（同 gm_script_level0）。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:药店",
+      "note": "CM_CLICKNPC(1010) → NormNpc.Click → GotoLable(@main) → 点击路装桥执行 GMEXECUTE。"
+    },
+    {
+      "wait_for": 100,
+      "timeout_ms": 5000,
+      "note": "SM_SYSMESSAGE(100) 禁言回执。"
+    },
+    {
+      "sleep": 300,
+      "note": "收尾收帧窗口（含可能的 643 说词）。"
+    }
+  ]
+}

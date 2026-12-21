@@ -1,0 +1,30 @@
+{
+  "name": "script_sendmsg_zero_four",
+  "description": "C8 / T-224 脚本 SENDMSG 0–4 单接收者场景：profile script_sendmsg_zero_four 注入 药店-0153 [@main] 五块 SENDMSG 0..4；placement 0153 (15,7)（距药店 (14,7) 1 格 ≤ SendRefMsgRange 12），CM_CLICKNPC(name:药店) 触发。两侧 expect 4 条 SM_SYSMESSAGE(100) + 1 条 SM_HEAR(40)（case4，Recog=药店 ActorId）；**多接收者扇出待 C7**。",
+  "placement": {
+    "map": "0153",
+    "x": 15,
+    "y": 7,
+    "note": "药店 (14,7) 正东邻格（Chebyshev 1，≤12 格 hear 范围）。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:药店",
+      "note": "CM_CLICKNPC(1010) → @main 五块 SENDMSG 0..4。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          100,
+          40
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "累计口径：case0-3 的 SM_SYSMESSAGE(100) 与 case4 的 SM_HEAR(40) 都要到。"
+    },
+    {
+      "sleep": 600,
+      "note": "排空同批 4 条 100 及 643/其它帧。"
+    }
+  ]
+}

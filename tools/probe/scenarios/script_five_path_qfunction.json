@@ -1,0 +1,32 @@
+{
+  "name": "script_five_path_qfunction",
+  "description": "C8 / T-211 QFunction 路：profile script_five_path_qfunction 在槽 40 种入 item#13 金创药(小)包（StdMode31/AniCount=1，make_index=5003）并注入 QFunction-0.txt @StdModeFunc1 GMEXECUTE 禁言 self 10000。CM_EAT(1006) recog=5003 → 脚本 SM_SYSMESSAGE(100) + SM_EAT_OK(635)（脚本先于物品移除）。无需 discovery：make_index/item_name 由夹具固定。",
+  "params": {
+    "make_index": 5003,
+    "item_name": "金创药(小)包"
+  },
+  "steps": [
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "make_index",
+        "text_from": "item_name"
+      },
+      "note": "CM_EAT(1006)：recog=5003、body=金创药(小)包；StdMode31/AniCount!=0 ⇒ @StdModeFunc1 脚本。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          100,
+          635
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "累计口径：脚本回执 SM_SYSMESSAGE(100) + SM_EAT_OK(635) 都要到。"
+    },
+    {
+      "sleep": 300,
+      "note": "收尾收帧窗口。"
+    }
+  ]
+}
