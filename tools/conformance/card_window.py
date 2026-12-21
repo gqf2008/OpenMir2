@@ -215,6 +215,8 @@ import param_discovery  # noqa: E402
 
 FORMAT = "card-window/1"
 PROFILE_FORMAT = "card-window-profile/1"
+POST_STOP_KEYS = ("db_snapshot", "logs", "note")
+PROFILE_PLACEMENT_KEYS = ("map", "x", "y", "note", "allow_blocked")
 DISCOVERY_FORMAT = "param-discovery/1"
 DISCOVERED_FORMAT = "discovered/1"
 #: 默认 discovery 场景：进世界后点「最近一条非自己的 SM_TURN」→ 收 SM_MERCHANTSAY(643)。
@@ -1053,6 +1055,24 @@ def load_profile(value):
             if key not in sc:
                 raise ConfigError("profile.sides.%s 缺 %r 命令" % (side, key))
             validate_cmd_argv(sc[key], "profile.sides.%s.%s" % (side, key))
+        if sc.get("stop_graceful") is not None:
+            validate_cmd_argv(sc["stop_graceful"], "profile.sides.%s.stop_graceful" % side)
+        ps = sc.get("post_stop")
+        if ps is not None:
+            if not isinstance(ps, dict):
+                raise ConfigError("profile.sides.%s.post_stop 必须是对象" % side)
+            bad = set(ps) - set(POST_STOP_KEYS)
+            if bad:
+                raise ConfigError("profile.sides.%s.post_stop 有未知键 %s（allow=%s）"
+                                  % (side, sorted(bad), list(POST_STOP_KEYS)))
+            if "db_snapshot" in ps and not isinstance(ps.get("db_snapshot"), bool):
+                raise ConfigError("profile.sides.%s.post_stop.db_snapshot 必须是布尔" % side)
+            if "logs" in ps:
+                lv = ps.get("logs")
+                if not isinstance(lv, list) or any(not isinstance(x, str) or not x for x in lv):
+                    raise ConfigError("profile.sides.%s.post_stop.logs 必须是非空字符串数组" % side)
+            if "note" in ps and ps.get("note") is not None and not isinstance(ps.get("note"), str):
+                raise ConfigError("profile.sides.%s.post_stop.note 必须是字符串" % side)
         # restore 的 bash 必须 Git bash 绝对路径（裸 bash / System32 stub 加载期拒绝；
         # 卡 openmir2-window-profile-env-hardening——内置 profile 也受同一校验管）。
         check_restore_bash(sc["restore"], "profile.sides.%s.restore" % side)
@@ -1137,6 +1157,7 @@ def load_profile(value):
         if er is not None and (not isinstance(er, str) or not er):
             raise ConfigError("profile.sides.%s.envir_root 必须是非空字符串（部署内容根目录）"
                               % side)
+    profile_placement(prof)
     validate_db_client(prof.get("db_client"), "profile.db_client")
     for side in SIDES:
         validate_db_client(sides[side].get("db_client"),
@@ -1250,7 +1271,7 @@ def _any_argv_text(prof):
     texts = []
     for side in SIDES:
         sc = prof["sides"][side]
-        for key in ("stack", "stop", "restore"):
+        for key in ("stack", "stop", "restore", "stop_graceful"):
             argv = sc.get(key)
             if isinstance(argv, list):
                 texts.append(" ".join(str(x) for x in argv))
@@ -1274,15 +1295,18 @@ def check_profile_safety(prof, allow_production_db, dry_run=False):
     # I-2：按「效果」判，而不是字面子串。归一化（去 .exe / 折叠空白/大小写）后，
     # 任何 mysql/mysqld 提及、或服务控制族（Stop-Service/spsv/net stop/sc stop）一律拒。
     for side in SIDES:
-        txt = _norm_stop_text(prof["sides"][side]["stop"])
-        if "mysql" in txt:
-            raise ConfigError(
-                "profile.sides.%s.stop 提到 MySQL/mysqld：停栈命令不允许操作 MySQL 服务本身"
-                "（只停游戏栈；MySQL 由 owner 保持运行）" % side)
-        if SERVICE_CONTROL_RE.search(txt):
-            raise ConfigError(
-                "profile.sides.%s.stop 使用服务控制（Stop-Service/spsv/net stop/sc stop 等）："
-                "可能误停 MySQL；停栈只允许按进程名/pid 停游戏栈" % side)
+        for stop_key in ("stop", "stop_graceful"):
+            if prof["sides"][side].get(stop_key) is None:
+                continue
+            txt = _norm_stop_text(prof["sides"][side][stop_key])
+            if "mysql" in txt:
+                raise ConfigError(
+                    "profile.sides.%s.%s 提到 MySQL/mysqld：停栈命令不允许操作 MySQL 服务本身"
+                    "（只停游戏栈；MySQL 由 owner 保持运行）" % (side, stop_key))
+            if SERVICE_CONTROL_RE.search(txt):
+                raise ConfigError(
+                    "profile.sides.%s.%s 使用服务控制（Stop-Service/spsv/net stop/sc stop 等）："
+                    "可能误停 MySQL；停栈只允许按进程名/pid 停游戏栈" % (side, stop_key))
 
     # I-3：先把 db 规格「展开」成最终库名集合再判定，不看原始文本是否含字面量。
     prod_hits, unknown = [], []
@@ -1736,6 +1760,38 @@ def stop_ok(attempted, stop_rc):
     if not attempted:
         return True
     return stop_rc == 0
+
+
+def profile_placement(prof):
+    """profile 顶层可选 `placement`：为无 placement 的场景提供固定预置位（W-A C4）。
+
+    与场景 placement 同形状/同校验；仅 profile 额外允许 `allow_blocked: true`（墙格出生场景
+    的显式逃生口，默认 false；场景 placement 仍禁止不可走格）。只增 profile 字段，
+    场景自带 placement 仍优先。
+    """
+    pl = prof.get("placement")
+    if pl is None:
+        return None
+    where = "profile.placement"
+    if not isinstance(pl, dict):
+        raise ConfigError("%s 必须是对象（map/x/y）" % where)
+    bad_keys = set(pl) - set(PROFILE_PLACEMENT_KEYS)
+    if bad_keys:
+        raise ConfigError("%s 有未知键 %s（fail-closed）" % (where, sorted(bad_keys)))
+    mp = pl.get("map")
+    if not isinstance(mp, str) or not mp or not PLACEMENT_MAP_RE.match(mp):
+        raise ConfigError("%s.map=%r 非法（只允许 [A-Za-z0-9_]{1,10}）" % (where, mp))
+    for axis in ("x", "y"):
+        v = pl.get(axis)
+        if not isinstance(v, int) or isinstance(v, bool) or not (0 <= v <= 0xFFFF):
+            raise ConfigError("%s.%s 必须是 0..65535 整数（实际 %r）" % (where, axis, v))
+    if pl.get("note") is not None and not isinstance(pl["note"], str):
+        raise ConfigError("%s.note 必须是字符串" % where)
+    ab = pl.get("allow_blocked", False)
+    if not isinstance(ab, bool):
+        raise ConfigError("%s.allow_blocked 必须是布尔" % where)
+    return {"map": mp, "x": int(pl["x"]), "y": int(pl["y"]),
+            "note": pl.get("note") or "", "allow_blocked": ab, "source": "profile"}
 
 
 # ---------------------------------------------------------------------------
@@ -2302,16 +2358,19 @@ def validate_placement_content(side, prof_side, placement):
             "placement 坐标越界：%r (%d,%d) 不在 %dx%d 的 %s 内"
             % (name, placement["x"], placement["y"], cell["width"], cell["height"],
                os.path.basename(map_path)))
-    if not cell["walkable"]:
+    allow_blocked = bool(placement.get("allow_blocked"))
+    if not cell["walkable"] and not allow_blocked:
         raise ConfigError(
             "placement 坐标不可走：%r (%d,%d) 是阻挡格（bk=%#06x fr=%#06x）。"
             "oracle 登录期 CanWalk(x,y,true) 为假时会随机挪 5 次再回落到 HomeMap —— "
-            "探针只会点不到 NPC、不会报错，所以这里 fail-closed"
+            "探针只会点不到 NPC、不会报错，所以这里 fail-closed（profile 显式 "
+            "allow_blocked: true 的墙格出生 profile 除外）"
             % (name, placement["x"], placement["y"], cell["bk"], cell["fr"]))
     return {"envir_root": envir_root, "envir_dir": envir_dir, "map_info": map_info_path,
             "map_file": map_path, "map_size": [cell["width"], cell["height"]],
             "server_index": server_index,
-            "map_server_index": int(entry.get("server_index") or 0)}
+            "map_server_index": int(entry.get("server_index") or 0),
+            "walkable": cell["walkable"], "allow_blocked": allow_blocked}
 
 
 def _mysql_argv(client):
@@ -2332,7 +2391,8 @@ def run_placement(runner, side, prof, sc, placement, env):
         "side": side,
         "declared": {"map": placement["map"], "x": placement["x"], "y": placement["y"],
                      "note": placement.get("note") or ""},
-        "source": "scenario",
+        "source": placement.get("source") or "scenario",
+        "allow_blocked": bool(placement.get("allow_blocked")),
         "db": None,
         "db_pairing": None,
         "envir_root": None,
@@ -4369,10 +4429,11 @@ def preview_placement(runner, side, prof, sc, placement, ctx):
                    % (db, placement["map"], placement["x"], placement["y"]))},
         {"argv": _redact_argv(argv), "stdin": "SELECT ... （读回校验：目标值 + 其余列指纹）"},
     ]
-    runner.log("[%s] 预置位（dry-run 不连库）：map=%s x=%d y=%d db=%s 图=%s %dx%d 可走"
+    runner.log("[%s] 预置位（dry-run 不连库）：map=%s x=%d y=%d db=%s 图=%s %dx%d %s"
                % (side, placement["map"], placement["x"], placement["y"], db,
                   os.path.basename(info["map_file"]), info["map_size"][0],
-                  info["map_size"][1]))
+                  info["map_size"][1],
+                  "可走" if info.get("walkable", True) else "墙格（profile allow_blocked）"))
     out["rc"] = 0
     return out, False
 
@@ -5742,6 +5803,131 @@ def restore_fixtures(res, runner=None, prof=None, side=None, env=None):
     return ("；".join(errs) if errs else None)
 
 
+POST_STOP_MARKERS = (
+    "DB_SAVEHUMANRCD", "MIR2_SERVER_STACK_STOPPED", "STOPPED game-svr graceful",
+    "GRACEFUL_EXIT", "CTRL_C_SENT", "STILL_ALIVE", "ATTACH_FAILED",
+)
+
+
+def scan_stop_markers(text):
+    """只做证据计数（不改判据）：停栈/关服日志中的关键行。"""
+    out = {}
+    for m in POST_STOP_MARKERS:
+        n = (text or "").count(m)
+        if n:
+            out[m] = n
+    return out
+
+
+def read_pid_file_pids(path):
+    """读 start-csharp / mir2-server pid 文件里的 pid 列表（只用于停后存活核对）。"""
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    items = []
+    if isinstance(data, dict):
+        if isinstance(data.get("roles"), list):
+            items = data["roles"]
+        else:
+            items = [data]
+    elif isinstance(data, list):
+        items = data
+        if len(items) == 1 and isinstance(items[0], list):
+            items = items[0]
+    out = []
+    for it in items:
+        if isinstance(it, dict):
+            pid = it.get("pid", it.get("Pid"))
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                out.append(pid)
+    return sorted(set(out))
+
+
+def pid_alive(pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.windll.kernel32
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not h:
+                return False
+            try:
+                code = wintypes.DWORD()
+                if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return True
+                return code.value == STILL_ACTIVE
+            finally:
+                k.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _write_side_text(side_dir, name, text):
+    path = os.path.join(side_dir, name)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text or "")
+    return name
+
+
+def archive_post_stop_logs(side_dir, patterns, side, ctx):
+    """停后归档 profile 声明的日志路径/glob 到 `<side_dir>/post_stop_logs/`。
+
+    `patterns` 每项可含 `{conformance_root}` / `{repo}` / `{side_dir}` 占位。fail-closed：
+    配置了 logs 而任一 pattern 无匹配文件 ⇒ error（证据缺日志不静默）；每份日志记 sha256/size/标记计数。
+    """
+    import glob as _glob
+    import shutil as _shutil
+    out_dir = os.path.join(side_dir, "post_stop_logs")
+    os.makedirs(out_dir, exist_ok=True)
+    files = []
+    missing = []
+    idx = 0
+    for raw in patterns:
+        pat = str(raw).replace("{side_dir}", side_dir)
+        pat = expand_config_path(pat)
+        matches = sorted(p for p in _glob.glob(pat) if os.path.isfile(p))
+        if not matches:
+            missing.append(str(raw))
+            continue
+        for src in matches:
+            idx += 1
+            base = os.path.basename(src) or ("log%d" % idx)
+            dst_name = "%02d-%s" % (idx, base)
+            dst = os.path.join(out_dir, dst_name)
+            try:
+                _shutil.copyfile(src, dst)
+                with open(dst, "r", encoding="utf-8", errors="replace") as f:
+                    txt = f.read()
+                files.append({"source": src, "archived": "post_stop_logs/" + dst_name,
+                              "sha256": sha256_file(dst), "bytes": os.path.getsize(dst),
+                              "markers": scan_stop_markers(txt)})
+            except OSError as e:
+                return {"side": side, "patterns": list(patterns), "files": files,
+                        "missing_patterns": missing,
+                        "error": "日志归档失败 %s：%s" % (src, e)}
+    res = {"side": side, "patterns": list(patterns), "files": files,
+           "missing_patterns": missing, "error": None}
+    if missing:
+        res["error"] = "post_stop.logs 有 pattern 无匹配文件（fail-closed）：%s" % ", ".join(missing)
+    return res
+
+
 def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
              assets=None, user_vars=None):
     sc = prof["sides"][side]
@@ -5765,6 +5951,9 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
         "probe_rc": None,
         "db_rc": None,
         "stop_rc": None,
+        "stop_graceful": None,
+        "stop_log": None,
+        "post_stop": None,
         "frames": None,
         "rc": 2,
         "error": None,
@@ -6108,10 +6297,43 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
         return res
     finally:
         # 8) 停栈：只要尝试过起栈就执行（无论成败）；不做这一步会占端口、污染下一侧
+        pids_before_stop = []
+        pid_file_before = None
         if stack_attempted:
             try:
+                pf = pid_file_path(side_dir, sc)
+                pid_file_before = {"path": pf, "exists": os.path.exists(pf),
+                                   "pids": read_pid_file_pids(pf) if os.path.exists(pf) else []}
+            except Exception as e:
+                pid_file_before = {"path": None, "exists": False, "pids": [],
+                                   "error": str(e)}
+            res["pid_file_before_stop"] = pid_file_before
+            pids_before_stop = list(pid_file_before.get("pids") or [])
+            # 8a) 可选 graceful 前置停栈（如 C# stop-csharp-graceful.ps1）；随后 stop 兜底清理
+            if sc.get("stop_graceful") is not None:
+                try:
+                    gargv = expand_argv(sc["stop_graceful"], ctx)
+                    grc, gout, gerr = runner.run(side, "stop_graceful", gargv, env=env,
+                                                 timeout=180, capture=True)
+                    glog = "stop_graceful.log"
+                    gtext = ("---- stop_graceful rc=%s ----\n%s%s" % (grc, gout or "", gerr or ""))
+                    _write_side_text(side_dir, glog, gtext)
+                    res["stop_graceful"] = {"rc": grc, "log": glog,
+                                            "markers": scan_stop_markers(gtext)}
+                except (ConfigError, OSError) as e:
+                    msg = "graceful 停栈命令无法执行：%s" % e
+                    res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
+                    if res["rc"] == 0:
+                        res["rc"] = 2
+            try:
                 stop_argv = expand_argv(sc["stop"], ctx)
-                res["stop_rc"] = runner.run(side, "stop", stop_argv, env=env, timeout=180)
+                src, sout, serr = runner.run(side, "stop", stop_argv, env=env,
+                                              timeout=180, capture=True)
+                res["stop_rc"] = src
+                stext = ("---- stop rc=%s ----\n%s%s" % (src, sout or "", serr or ""))
+                _write_side_text(side_dir, "stop.log", stext)
+                res["stop_log"] = {"file": "stop.log", "rc": src,
+                                   "markers": scan_stop_markers(stext)}
             except (ConfigError, OSError) as e:
                 res["stop_rc"] = None
                 msg = "停栈命令无法执行：%s" % e
@@ -6122,6 +6344,100 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
             res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
             if res["rc"] == 0:
                 res["rc"] = 2
+        # 8a-post) 停后链（profile.sides.<side>.post_stop）：进程/端口清零 + 停后 DB snapshot
+        # + 日志归档；全部写入本侧独立 `out/<side>/`；任一失败 rc=2（不改 comparator 判据）。
+        post_cfg = sc.get("post_stop")
+        if stack_attempted and post_cfg:
+            try:
+                pev = {"side": side, "note": post_cfg.get("note") or "",
+                       "process": None, "db_snapshot": None, "logs": None,
+                       "stop_markers": {}, "rc": 0, "error": None}
+                alive = [pid for pid in pids_before_stop if pid_alive(pid)]
+                ports_open = []
+                for port in (sc.get("ports") or []):
+                    try:
+                        if port_open(port):
+                            ports_open.append(int(port))
+                    except Exception:
+                        pass
+                pev["process"] = {"pids_before_stop": pids_before_stop,
+                                  "alive_after_stop": alive,
+                                  "ports_open": ports_open,
+                                  "zero": (not alive and not ports_open)}
+                if alive or ports_open:
+                    emsg = ("停后进程/端口未清零（alive_pids=%s ports_open=%s）"
+                            % (alive, ports_open))
+                    pev["error"] = emsg
+                    pev["rc"] = 2
+                    res["error"] = (res["error"] + "；" + emsg) if res["error"] else emsg
+                    if res["rc"] == 0:
+                        res["rc"] = 2
+                if post_cfg.get("db_snapshot"):
+                    post_dir = os.path.join(side_dir, "db_post_stop")
+                    try:
+                        os.makedirs(post_dir, exist_ok=True)
+                        pctx = dict(ctx)
+                        pctx["db_dir"] = post_dir
+                        dargv = build_db_argv(sc, pctx)
+                        drc = runner.run(side, "db_post_stop", dargv, env=env, timeout=600)
+                        man = os.path.exists(os.path.join(post_dir, "manifest.json"))
+                        dev = {"rc": drc, "dir": "db_post_stop", "manifest": man,
+                               "pointer": "db_snapshot_post_stop.json", "pointer_written": False}
+                        if drc == 0 and man:
+                            ppath = os.path.join(side_dir, "db_snapshot_post_stop.json")
+                            with open(ppath, "w", encoding="utf-8", newline="\n") as f:
+                                json.dump({"snapshot_dir": "db_post_stop",
+                                           "format": "card-window-db-pointer/1"},
+                                          f, ensure_ascii=False, indent=2, sort_keys=True)
+                                f.write("\n")
+                            dev["pointer_written"] = True
+                        else:
+                            emsg = "停后库快照失败（db_post_stop rc=%s manifest=%s）" % (drc, man)
+                            dev["error"] = emsg
+                            pev["error"] = ((pev["error"] + "；" + emsg) if pev["error"] else emsg)
+                            pev["rc"] = 2
+                            res["error"] = (res["error"] + "；" + emsg) if res["error"] else emsg
+                            if res["rc"] == 0:
+                                res["rc"] = 2
+                        pev["db_snapshot"] = dev
+                    except (ConfigError, OSError) as e:
+                        emsg = "停后库快照无法执行：%s" % e
+                        pev["db_snapshot"] = {"error": emsg, "rc": None}
+                        pev["error"] = ((pev["error"] + "；" + emsg) if pev["error"] else emsg)
+                        pev["rc"] = 2
+                        res["error"] = (res["error"] + "；" + emsg) if res["error"] else emsg
+                        if res["rc"] == 0:
+                            res["rc"] = 2
+                if post_cfg.get("logs") is not None:
+                    arch = archive_post_stop_logs(side_dir, post_cfg["logs"], side, ctx)
+                    pev["logs"] = arch
+                    if arch.get("error"):
+                        pev["error"] = ((pev["error"] + "；" + arch["error"])
+                                        if pev["error"] else arch["error"])
+                        pev["rc"] = 2
+                        res["error"] = ((res["error"] + "；" + arch["error"])
+                                        if res["error"] else arch["error"])
+                        if res["rc"] == 0:
+                            res["rc"] = 2
+                # 汇总 stop / graceful / 归档日志中的可证据标记（计数，不作判据）
+                m = {}
+                for src_ev in (res.get("stop_graceful"), res.get("stop_log")):
+                    if isinstance(src_ev, dict):
+                        for k, n in (src_ev.get("markers") or {}).items():
+                            m[k] = m.get(k, 0) + n
+                if isinstance(pev.get("logs"), dict):
+                    for lf in pev["logs"].get("files") or []:
+                        for k, n in (lf.get("markers") or {}).items():
+                            m[k] = m.get(k, 0) + n
+                pev["stop_markers"] = m
+                ppath = os.path.join(side_dir, "post_stop.json")
+                write_json_file(ppath, pev)
+                res["post_stop"] = pev
+            except Exception as e:
+                emsg = "停后采集链内部错误：%s: %s" % (type(e).__name__, e)
+                res["error"] = (res["error"] + "；" + emsg) if res["error"] else emsg
+                if res["rc"] == 0:
+                    res["rc"] = 2
         # 8b) 还原窗口夹具（怪物 + 文件；**停栈之后**——服务端运行时会改写
         # `Castle/<n>/SabukW.txt`，栈没停就还原会被覆盖）。还原失败 => 该侧 rc=2
         # （配置文件留在被改状态会污染下一轮）。
@@ -6606,6 +6922,8 @@ def execute(cfg):
         required = scenario_required(scenario)
         computed = scenario_computed(scenario)
         placement = scenario_placement(scenario)
+        if placement is None:
+            placement = profile_placement(prof)
         discovery_decl = scenario_discovery(scenario)
         blocked = scenario_blocked(scenario)
         inventory = scenario_inventory(scenario)
@@ -6965,7 +7283,17 @@ def execute(cfg):
                                             vars_argv=list(vars_argv)
                                             + list(user_vars or [])))
                 runner.run(side, "db", build_db_argv(sc, ctx))
+            if sc.get("stop_graceful") is not None:
+                runner.run(side, "stop_graceful", expand_argv(sc["stop_graceful"], ctx))
             runner.run(side, "stop", expand_argv(sc["stop"], ctx))
+            if sc.get("post_stop"):
+                ps = sc["post_stop"]
+                runner.log("[%s] post_stop 预览：process_zero=pid/ports 核验；db_snapshot=%s；logs=%s"
+                           % (side, bool(ps.get("db_snapshot")), ps.get("logs")))
+                if ps.get("db_snapshot"):
+                    pctx = dict(ctx)
+                    pctx["db_dir"] = os.path.join(ctx["side_dir"], "db_post_stop")
+                    runner.run(side, "db_post_stop", build_db_argv(sc, pctx))
         compare_argv = [sys.executable, "-I", "-B", COMPARE,
                         "--oracle", os.path.join(out_dir, "csharp"),
                         "--rust", os.path.join(out_dir, "rust"),
@@ -9649,7 +9977,7 @@ def _selftest_monsters_prepend(tmp):
 
     import inspect
     src = inspect.getsource(run_side)
-    i_stop = src.index('res["stop_rc"] = runner.run(side, "stop"')
+    i_stop = src.index('runner.run(side, "stop"')
     i_trim = src.index("trim_rng_ledger(res[\"rng_log\"])")
     out.append((i_stop < i_trim,
                 "MERGE6 接线：停栈之后才裁剪台账（进程退出前台账仍在增长）"))
@@ -10070,6 +10398,129 @@ def _selftest_layout_pin(tmp):
         ok_eq = False
     out.append((not ok_eq,
                 "PIN-10 等号形式覆盖成 alt ⇒ 该行 pin 判据拒绝（清单牙在等号形式上同样生效）"))
+    return out
+
+
+def _selftest_post_stop(tmp, stub, log, base_cfg):
+    """W-A C2+C4 selftest：graceful stop / 停后 DB snapshot+日志归档 / profile.placement。"""
+    out = []
+    py = sys.executable
+    # 1) archive_post_stop_logs 直接单测（标记计数 + fail-closed missing pattern）
+    srcd = os.path.join(tmp, "ps-logs-src")
+    os.makedirs(srcd, exist_ok=True)
+    lp = os.path.join(srcd, "game.log")
+    with open(lp, "w", encoding="utf-8") as f:
+        f.write("DB_SAVEHUMANRCD ChrName:stub\nSTOPPED game-svr graceful\n")
+    sd = os.path.join(tmp, "ps-side")
+    os.makedirs(sd, exist_ok=True)
+    arch = archive_post_stop_logs(sd, [os.path.join(srcd, "*")], "rust", {})
+    out.append((arch.get("error") is None and len(arch.get("files") or []) == 1
+                and (arch["files"][0].get("markers") or {}).get("DB_SAVEHUMANRCD") == 1
+                and (arch["files"][0].get("markers") or {}).get("STOPPED game-svr graceful") == 1
+                and os.path.isfile(os.path.join(sd, "post_stop_logs", "01-game.log")),
+                "PS-1 post_stop 日志归档：复制+sha+标记计数（DB_SAVEHUMANRCD/graceful）"))
+    miss = archive_post_stop_logs(sd, [os.path.join(tmp, "no-such-logs", "*")], "rust", {})
+    out.append((bool(miss.get("error")) and "fail-closed" in (miss.get("error") or ""),
+                "PS-2 post_stop.logs 无匹配 => fail-closed error"))
+    # 2) dry-run 预览 graceful/db_post_stop 顺序
+    scen = os.path.join(tmp, "scen-post-stop.json")
+    with open(scen, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"name": "selftest_post_stop",
+                   "steps": [{"send": {"ident": 3030, "text": "@时间"}}, {"wait_for": 100}]}, f)
+    prof = _selftest_profile(tmp, stub, log)
+    for side in SIDES:
+        prof["sides"][side]["post_stop"] = {
+            "db_snapshot": True, "logs": [os.path.join(srcd, "*")]}
+    prof["sides"]["csharp"]["stop_graceful"] = [py, stub, "stop", "csharp", log]
+    load_profile(prof)
+    s_dry = execute(base_cfg(os.path.join(tmp, "run-ps-dry"), prof,
+                             scenario=scen, dry_run=True))
+    cs_steps = [c["step"] for c in s_dry["commands"] if c["side"] == "csharp"]
+    rs_steps = [c["step"] for c in s_dry["commands"] if c["side"] == "rust"]
+    out.append((s_dry["exit_code"] == 0
+                and cs_steps.count("stop_graceful") == 1
+                and cs_steps.index("stop_graceful") < cs_steps.index("stop")
+                < cs_steps.index("db_post_stop")
+                and "stop_graceful" not in rs_steps
+                and rs_steps.index("stop") < rs_steps.index("db_post_stop"),
+                "PS-3 dry-run 预览：stop_graceful→stop→db_post_stop（%s | %s）"
+                % (cs_steps, rs_steps)))
+    # 3) 真跑（stub）：stop logs / post_stop.json / db_post_stop pointer+manifest / 日志归档
+    out_dir = os.path.join(tmp, "run-ps-real")
+    s_real = execute(base_cfg(out_dir, prof, scenario=scen))
+    cs = (s_real["sides"].get("csharp") or {})
+    rs = (s_real["sides"].get("rust") or {})
+    cs_ps = cs.get("post_stop") or {}
+    rs_ps = rs.get("post_stop") or {}
+    want = ["csharp/stop.log", "csharp/stop_graceful.log", "csharp/post_stop.json",
+            "csharp/db_snapshot_post_stop.json", "csharp/db_post_stop/manifest.json",
+            "csharp/post_stop_logs/01-game.log", "rust/stop.log", "rust/post_stop.json",
+            "rust/db_snapshot_post_stop.json", "rust/db_post_stop/manifest.json",
+            "rust/post_stop_logs/01-game.log"]
+    missing = [w for w in want if not os.path.isfile(os.path.join(out_dir, w.replace("/", os.sep)))]
+    out.append((s_real["exit_code"] == 0 and s_real["verdict"] == "PASS"
+                and not missing
+                and (cs_ps.get("process") or {}).get("zero") is True
+                and (rs_ps.get("process") or {}).get("zero") is True
+                and (cs_ps.get("stop_markers") or {}).get("DB_SAVEHUMANRCD", 0) >= 1
+                and (cs_ps.get("stop_markers") or {}).get("STOPPED game-svr graceful", 0) >= 1,
+                "PS-4 真跑 stub：PASS + stop/db_post_stop/pointer/logs/post_stop.json 齐（缺 %s；rc=%s/verdict=%s）"
+                % (missing, s_real.get("exit_code"), s_real.get("verdict"))))
+    # 4) 停后仍存活 pid => rc=2 并点名（停后进程 0 门）
+    alive_pf = os.path.join(tmp, "ps-alive.pid.json")
+    with open(alive_pf, "w", encoding="utf-8") as f:
+        json.dump({"roles": [{"role": "game-svr", "pid": os.getpid()}]}, f)
+    prof_alive = _selftest_profile(tmp, stub, log)
+    prof_alive["sides"]["csharp"]["pid_file"] = alive_pf
+    prof_alive["sides"]["csharp"]["post_stop"] = {"db_snapshot": False}
+    s_alive = execute(base_cfg(os.path.join(tmp, "run-ps-alive"), prof_alive, scenario=scen))
+    cs_alive_err = (s_alive["sides"].get("csharp") or {}).get("error") or ""
+    out.append((s_alive["exit_code"] == 2 and "停后进程/端口未清零" in cs_alive_err,
+                "PS-5 停后存活 pid => rc=2 点名（%r）" % cs_alive_err[:90]))
+    # 5) profile.placement 入口 + 场景 placement 不新增 allow_blocked 逃生口
+    prof_pl = _selftest_profile(tmp, stub, log)
+    prof_pl["placement"] = {"map": "0", "x": 292, "y": 666, "allow_blocked": True}
+    try:
+        load_profile(prof_pl)
+        pl_ok = profile_placement(load_profile(prof_pl)).get("allow_blocked") is True
+        pl_err = ""
+    except ConfigError as e:
+        pl_ok = False
+        pl_err = str(e)
+    out.append((pl_ok, "PS-6 profile.placement allow_blocked 加载通过（%r）" % pl_err[:80]))
+    prof_badpl = _selftest_profile(tmp, stub, log)
+    prof_badpl["placement"] = {"map": "0", "x": 1, "y": 1, "bogus": 1}
+    badpl_err = ""
+    try:
+        load_profile(prof_badpl)
+    except ConfigError as e:
+        badpl_err = str(e)
+    out.append(("placement 有未知键" in badpl_err and "bogus" in badpl_err,
+                "PS-7 profile.placement 未知键 fail-closed（%r）" % badpl_err[:80]))
+    scen_pl = os.path.join(tmp, "scen-pl-allow.json")
+    with open(scen_pl, "w", encoding="utf-8") as f:
+        json.dump({"name": "bad_pl_allow", "placement": {
+            "map": "0", "x": 1, "y": 1, "allow_blocked": True}, "steps": [{"wait_for": 100}]}, f)
+    scen_pl_err = ""
+    try:
+        scenario_placement(scen_pl)
+    except ConfigError as e:
+        scen_pl_err = str(e)
+    out.append(("allow_blocked" in scen_pl_err,
+                "PS-8 scenario.placement 仍拒绝 allow_blocked（profile-only 逃生口，%r）"
+                % scen_pl_err[:80]))
+    # 6) 新 profile 文件可加载（墙格/缩窗/graceful/sm_additem）
+    for fn in ("wall_spawn.json", "narrow_view.json", "graceful_stop.json", "sm_additem.json"):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "window", "profiles", fn)
+        ok = False
+        err = ""
+        try:
+            load_profile(path)
+            ok = True
+        except Exception as e:  # noqa: BLE001
+            err = str(e)
+        out.append((ok, "PS-9 load_profile(%s) => 通过（%r）" % (fn, err[:70])))
     return out
 
 
@@ -12002,6 +12453,8 @@ def selftest():
         for cond, msg in _selftest_fixtures_files(tmp, stub, log, base_cfg):
             chk(cond, msg)
         for cond, msg in _selftest_rng_ledger(tmp):
+            chk(cond, msg)
+        for cond, msg in _selftest_post_stop(tmp, stub, log, base_cfg):
             chk(cond, msg)
 
         # ⑰ execute 读 res["inventory"]（卡 openmir2-card-window-teeth-mg7）：

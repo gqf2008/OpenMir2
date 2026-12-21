@@ -1,0 +1,175 @@
+{
+  "format": "card-window-profile/1",
+  "name": "sm_additem",
+  "description": "W-A T-261：用 fixtures.files 在两侧药店-0153脚本注入 [@giveitem] GIVE 木剑 1；点击 NPC→643→选择 @giveitem→服务端发 SM_ADDITEM(200)（Recog=ActorId、Series=1、尾=ClientItem）。判据按 T-79/T-80 帧尾逐字节；只作真机场景/profile，不改产品逻辑。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 20000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "files": {
+      "Envir/Market_Def/沙巴克/药店-0153.txt": "(@buy @sell)\n%100\n+0\n[@main]\n欢迎, 您想要些什么? \\n<买/@buy> 药品\\n<给物/@giveitem>\\n<离 开/@exit>\n\n[@buy]\n你想买点什么药品？\\ \\ \\n <返 回/@Main>\n[@sell]\n给我看看你的东西。\\ \\ \\n <返 回/@Main>\n[@giveitem]\n#ACT\nGIVE 木剑 1\n[goods]\n金创药(小量)          100       3\n"
+    },
+    "note": "两侧同字节注入药店脚本（fixtures.files）；restore 后按 sha 还原；GIVE 木剑 1 触发 SM_ADDITEM(200)。"
+  }
+}
