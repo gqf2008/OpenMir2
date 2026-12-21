@@ -7274,9 +7274,14 @@ def write_readme(path, summary):
     if plc.get("session_declared"):
         lines.append("placement: profile.sessions[].placement (%d sessions)"
                      % len(plc.get("session_declared") or []))
-        smap = ((plc.get("sides") or {}).get("sessions") or {})
         for side in SIDES:
-            plist = smap.get(side) or []
+            plist = (plc.get("sessions") or {}).get(side) or []
+            if not plist:
+                side_pl = (plc.get("sides") or {}).get(side)
+                if isinstance(side_pl, dict):
+                    plist = side_pl.get("sessions") or []
+                elif isinstance(side_pl, list):
+                    plist = side_pl
             if not plist:
                 lines.append("  %-6s session placements (not run)" % side)
             for p in plist:

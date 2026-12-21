@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "move_object_multi",
-  "description": "WB-C5 / T-240 MoveToMovingObject 多对象同格移动：3 会话 s1/s2/s3（winplay0/winplay1/winplay2；s2/s3 口令仅运行期 env WB_C5_PASSWORD_S2/S3）placement 同在 0153 药店南邻格 (15,7)；夹具注入 0153 药店脚本 @main=MAPMOVE 3 321 328（SpaceMove/召回同路径；fixtures.files 停栈还原）。场景先走/跑验证同格源格身份与收件人，再 click_npc 触发 MAPMOVE/SpaceMove；walk/run/SpaceMove/召回共用 move_object 路径，窗口按 frames 的源/目标格身份序列逐帧对拍。实时窗口需 --rng-log 固定种子（seed=42，trimmed=false）。",
+  "description": "WB-C5 / T-240 MoveToMovingObject 多对象同格移动：3 会话 s1/s2/s3（winplay0/winplay1/winplay2；s2/s3 口令仅运行期 env WB_C5_PASSWORD_S2/S3）placement 同在 0153 药店南邻格 (15,7)；夹具注入 0153 药店脚本 @main=MAPMOVE 3 321 328（SpaceMove/召回同路径；fixtures.files 停栈还原）。场景先由 s2 从同格源格 CM_RUN→(15,9)（目标路径格空，避免 s1 先占 (15,8) 导致 CanWalkEx 拒绝），再由 s1 CM_WALK→(15,8)（s2 已在 15,9），验证同格源格身份与收件人，最后 s1 click_npc 触发 MAPMOVE/SpaceMove；walk/run/SpaceMove/召回共用 move_object 路径，窗口按 frames 的源/目标格身份序列逐帧对拍。实时窗口需 --rng-log 固定种子（seed=42，trimmed=false）。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",

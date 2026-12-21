@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "monster_view_observe",
-  "description": "WB-C5 / T-245 怪物视野节流 world_observe：2 会话 s1=winplay0、s2=winplay1（s2 口令仅运行期 env WB_C5_PASSWORD_S2）；placement map0 卫士 (281,661)（GuardList.txt）同图 ±6 边界：s1=(287,661) dx=+6、s2=(288,661) dx=+7；fixtures.monsters 在卫士邻格 (281,662) 放 1 只 hp=1/speed=0 的鸡作受控目标。观察 GuardUnit 6 格/CanPassiveAttack、自扫相位差与多玩家投递序；窗口执行必须 --rng-log 固定种子（42；rng_log_trim.trimmed=false）。",
+  "description": "WB-C5 / T-245 怪物视野节流 world_observe：2 会话 s1=winplay0、s2=winplay1（s2 口令仅运行期 env WB_C5_PASSWORD_S2）；placement map0 卫士 (281,661)（GuardList.txt）同图 ±6 边界：s1=(287,661) dx=+6、s2=(288,661) dx=+7；fixtures.monsters 在卫士邻格 (281,662) 放 1 只 hp=1/speed=0 的鸡作受控目标。观察 GuardUnit 6 格/CanPassiveAttack、自扫相位差与多玩家投递序（GuardUnit 6/7 格判定只靠窗口 frames/日志读帧，无离线硬断言；窗口须按 frames 人工/脚本核对，未观测到即未验）；窗口执行必须 --rng-log 固定种子（42；rng_log_trim.trimmed=false）。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
