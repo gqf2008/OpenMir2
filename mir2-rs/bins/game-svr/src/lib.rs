@@ -21924,6 +21924,9 @@ fn recalc_session_ability(
     sg.sub = recalc.sub;
     // `PlayObject.cs:2899` `HitSpeed = AddAbil.HitSpeed;`。
     sg.hit_speed = recalc.hit_speed;
+    // **T-169**：`PlayObject.cs:2235-2237` Ringl/Ringr `Shape==112`（Dura>0）⇒ `Teleport=true`；
+    // oracle 全仓无 `Teleport=false` ⇒ 粘滞锁存（新 PlayObject 默认 false，脱戒指不清）。
+    sg.gm.teleport |= recalc.teleport;
     // **ExtraAbil 修正（`qa-extraabil-adjudication-20261120`，2026-11-20）**：
     // oracle `RecalcAbilitys()` 里把 `ExtraAbil` 折进 `WAbil`/`HitSpeed` 的段（`PlayObject.cs:2818-2846`）
     // 随后被**同方法体、无 early return** 的 `:2899-2906`（`WAbil = Abil + AddAbil`、`HitSpeed = AddAbil.HitSpeed`）
@@ -44741,6 +44744,8 @@ fn session_ground_from_login(i: SessionGroundInputs<'_>) -> SessionGround {
             gm.master_recall_tick = i.world_clock_ms;
             gm.group_rcall_tick = i.world_clock_ms;
             gm.dear_recall_tick = i.world_clock_ms;
+            // **T-169**：登录首次 `RecalcAbilitys()` 的传送戒指派生（Ringl/Ringr Shape112 Dura>0）。
+            gm.teleport |= out.teleport;
             gm
         },
         state: game_svr::ground::GroundState {

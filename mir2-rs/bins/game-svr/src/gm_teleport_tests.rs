@@ -1292,3 +1292,225 @@ fn login_and_npc_wiring_structural_assertions() {
     assert!(npc_src.contains("bridge.world.dear_can_recall"));
     assert!(npc_src.contains("bridge.sess.can_dear_recall"));
 }
+
+// ---------------- T-169 传送戒指 Teleport 派生 ----------------
+
+fn teleport_ring_catalog() -> game_svr::ability::StdItemCatalog {
+    let ring = mir2_data::StdItem {
+        name: "TeleportRing".to_string(),
+        std_mode: 22,
+        shape: 112,
+        weight: 1,
+        dura_max: 20,
+        ..Default::default()
+    };
+    game_svr::ability::StdItemCatalog::from_items([(9001u16, ring)])
+}
+
+fn teleport_ring_item(dura: u16) -> game_svr::bag::BagItem {
+    game_svr::bag::BagItem {
+        make_index: 9001,
+        index: 9001,
+        dura,
+        dura_max: 20,
+        desc: [0; 14],
+    }
+}
+
+/// **T-169**：`RecalcAbilitys` 的 Ringl/Ringr `Shape==112`（Dura>0）派生 `Teleport=true`；
+/// 无戒指/`Dura==0` 不派生（`@传送` 仍红）；戴上后 `@传送` 真移动；**oracle 粘滞**
+/// （全仓无 `Teleport=false`；脱下并重算仍 true，同一会话继续可传；披露牙）。
+#[test]
+fn teleport_ring_recalc_derives_sticky_teleport_and_user_move_xy_moves() {
+    let mut rig = GmRig::new(&[(32, 32)]);
+    let gm = rig.add_actor("gm", 0, 5, 5, 2, 901);
+    rig.set_gm("gm");
+    let catalog = teleport_ring_catalog();
+
+    // 无戒指：recalc ⇒ Teleport=false；@传送 红字、不移动。
+    {
+        let (sessions, world) = (&mut rig.sessions, &mut rig.world);
+        let sg = sessions.get_mut("gm").unwrap();
+        let _ = recalc_session_ability(sg, &catalog, None, None, Some(&mut world.rng));
+        assert!(!sg.gm.teleport, "无戒指不得派生 Teleport");
+    }
+    let frames = rig.say("gm", "@传送 6 7");
+    assert_eq!(
+        texts_for(&frames, 901),
+        vec!["您现在还无法使用此功能!!!"],
+        "无戒指 `@传送` 仍红"
+    );
+    let e = rig.world.entities.get(gm).unwrap();
+    assert_eq!((e.x, e.y), (5, 5), "无戒指不得移动");
+
+    // 戴传送戒指（Ringl，Dura=10>0）：recalc ⇒ Teleport=true；@传送 真移动。
+    rig.sessions.get_mut("gm").unwrap().use_items[game_svr::ability::SLOT_RING_L] =
+        Some(teleport_ring_item(10));
+    {
+        let (sessions, world) = (&mut rig.sessions, &mut rig.world);
+        let sg = sessions.get_mut("gm").unwrap();
+        let _ = recalc_session_ability(sg, &catalog, None, None, Some(&mut world.rng));
+        assert!(sg.gm.teleport, "Ringl Shape112 Dura>0 ⇒ Teleport=true");
+    }
+    rig.world.clock_ms = 5_000;
+    let frames = rig.say("gm", "@传送 6 7");
+    assert!(
+        hide_recogs(&frames, 901).contains(&gm),
+        "@传送 成功发旧位 800"
+    );
+    let post = rig.drain_map_changes();
+    let e = rig.world.entities.get(gm).unwrap();
+    assert_eq!((e.map_id, e.x, e.y), (0, 6, 7), "戴传送戒指 @传送 真移动");
+    assert_cluster(&post, 901, "@传送 ring");
+    assert_eq!(rig.sessions["gm"].gm.teleport_tick, 5_000);
+
+    // 脱下戒指并重算：oracle 全仓无 Teleport=false ⇒ 粘滞仍 true（披露牙），冷却后仍可传。
+    rig.sessions.get_mut("gm").unwrap().use_items[game_svr::ability::SLOT_RING_L] = None;
+    {
+        let (sessions, world) = (&mut rig.sessions, &mut rig.world);
+        let sg = sessions.get_mut("gm").unwrap();
+        let _ = recalc_session_ability(sg, &catalog, None, None, Some(&mut world.rng));
+        assert!(
+            sg.gm.teleport,
+            "oracle 粘滞锁存：戴上后脱下仍 Teleport=true（勿每轮覆盖 false）"
+        );
+    }
+    rig.world.clock_ms = 15_001;
+    let frames = rig.say("gm", "@传送 7 7");
+    assert!(hide_recogs(&frames, 901).contains(&gm));
+    let _ = rig.drain_map_changes();
+    let e = rig.world.entities.get(gm).unwrap();
+    assert_eq!((e.x, e.y), (7, 7), "粘滞：脱戒指后仍可 @传送");
+}
+
+/// **T-169**：`Dura==0` 戒指不派生；登录构造器 `session_ground_from_login` 读取
+/// `RecalcOutput.teleport`（戴戒指登录 true；无戒指新登录 false），且不得每次 recalc 清粘滞。
+#[test]
+fn teleport_ring_zero_durability_and_login_ctor_follow_recalc() {
+    let catalog = teleport_ring_catalog();
+    let mut rig = GmRig::new(&[(32, 32)]);
+    let gm = rig.add_actor("gm", 0, 5, 5, 2, 901);
+    rig.set_gm("gm");
+    rig.sessions.get_mut("gm").unwrap().use_items[game_svr::ability::SLOT_RING_R] =
+        Some(teleport_ring_item(0));
+    {
+        let (sessions, world) = (&mut rig.sessions, &mut rig.world);
+        let sg = sessions.get_mut("gm").unwrap();
+        let _ = recalc_session_ability(sg, &catalog, None, None, Some(&mut world.rng));
+        assert!(!sg.gm.teleport, "Dura==0 的传送戒指不派生 Teleport");
+    }
+    let frames = rig.say("gm", "@传送 6 7");
+    assert_eq!(
+        texts_for(&frames, 901),
+        vec!["您现在还无法使用此功能!!!"],
+        "Dura==0 戒指 @传送 仍红"
+    );
+    let e = rig.world.entities.get(gm).unwrap();
+    assert_eq!((e.x, e.y), (5, 5));
+
+    // 登录构造器路径：戴戒指 → RecalcOutput.teleport=true → sg.gm.teleport=true。
+    let mut data = record::CharacterData {
+        job: 0,
+        abil: Some(Default::default()),
+        bonus_abil: Some(game_svr::ability::NakedAbility {
+            dc: 0,
+            mc: 0,
+            sc: 0,
+            ac: 0,
+            mac: 0,
+            hp: 0,
+            mp: 0,
+            hit: 0,
+            speed: 0,
+            reserved: 0,
+        }),
+        ..Default::default()
+    };
+    let mut hum_items = vec![None; game_svr::ability::USE_ITEMS_LEN];
+    hum_items[game_svr::ability::SLOT_RING_L] = Some(record::ServerUserItem {
+        make_index: 1,
+        index: 9001,
+        dura: 10,
+        dura_max: 20,
+        desc: None,
+        color_r: 0,
+        color_g: 0,
+        color_b: 0,
+        prefix: None,
+    });
+    data.hum_items = Some(hum_items);
+    let ability_inputs = enter::AbilityInputs {
+        catalog: &catalog,
+        abil: data.abil.as_ref().unwrap(),
+        bonus_abil: data.bonus_abil.as_ref().unwrap(),
+        bonus_tick_hit: 25,
+        bonus_tick_speed: 35,
+        use_items: data.hum_items.as_deref(),
+        bag_items: data.bag_items.as_deref(),
+        magics: data.magic.as_deref(),
+        magic_table: None,
+        gold: data.gold,
+        client_ability_layout: false,
+    };
+    let recalc =
+        enter::recalc_for_session_with_skills(&ability_inputs, data.job, Default::default());
+    assert!(recalc.teleport, "登录 RecalcOutput.teleport 必须带戒指命中");
+    let guild_session = guild_cmd::GuildSession::default();
+    let sg = session_ground_from_login(SessionGroundInputs {
+        login_account: "acct",
+        record: &data,
+        recalc: &recalc,
+        ability: &ability_inputs,
+        use_items: use_items_from(data.hum_items.as_deref()),
+        guild_session: &guild_session,
+        soft_version_date: 0,
+        actor_id: 1,
+        server_index: 0,
+        magic: readbook::MagicState::default(),
+        red_home: ("3", 845, 674),
+        canot_pick_up_item: "",
+        now: 1_000,
+        world_clock_ms: 1_000,
+        gold_max: 10_000_000,
+        permission: 0,
+    });
+    assert!(sg.gm.teleport, "登录构造器必须消费 RecalcOutput.teleport");
+
+    // 新登录无戒指（新 PlayObject）：false。
+    data.hum_items = Some(vec![None; game_svr::ability::USE_ITEMS_LEN]);
+    let ability_inputs = enter::AbilityInputs {
+        catalog: &catalog,
+        abil: data.abil.as_ref().unwrap(),
+        bonus_abil: data.bonus_abil.as_ref().unwrap(),
+        bonus_tick_hit: 25,
+        bonus_tick_speed: 35,
+        use_items: data.hum_items.as_deref(),
+        bag_items: data.bag_items.as_deref(),
+        magics: data.magic.as_deref(),
+        magic_table: None,
+        gold: data.gold,
+        client_ability_layout: false,
+    };
+    let recalc =
+        enter::recalc_for_session_with_skills(&ability_inputs, data.job, Default::default());
+    assert!(!recalc.teleport);
+    let sg = session_ground_from_login(SessionGroundInputs {
+        login_account: "acct",
+        record: &data,
+        recalc: &recalc,
+        ability: &ability_inputs,
+        use_items: use_items_from(data.hum_items.as_deref()),
+        guild_session: &guild_session,
+        soft_version_date: 0,
+        actor_id: 1,
+        server_index: 0,
+        magic: readbook::MagicState::default(),
+        red_home: ("3", 845, 674),
+        canot_pick_up_item: "",
+        now: 1_000,
+        world_clock_ms: 1_000,
+        gold_max: 10_000_000,
+        permission: 0,
+    });
+    assert!(!sg.gm.teleport, "新登录无戒指 ⇒ Teleport=false");
+}
