@@ -136,9 +136,12 @@ impl Default for PartyConfig {
 
 impl PartyConfig {
     /// `Format(MessageSettings.JoinGroup, ChrName)`（`PlayObject.Base.cs:2421`）。
+    ///
+    /// oracle `string.Format` 语义（卡 `openmir2-string-template-config-20261221`）：只认 `{0}`；
+    /// 部署 `String.conf` 的 `%s` 模板原样露出（= oracle 配现网）。
     #[must_use]
     pub fn join_msg(&self, name: &str) -> String {
-        self.join_group_msg.replace("{0}", name)
+        mir2_shared::dotnet_format::format_dotnet(&self.join_group_msg, &[name])
     }
 
     /// `Format(sExitGroupMsg, ChrName)`（`PlayObject.cs:5181`）。
@@ -994,5 +997,26 @@ mod tests {
         // 负例的负例：清掉 ghost 位 ⇒ 立刻能命中（证明上面 None 确由 ghost 门给出）。
         w.entities.get_mut(gid).unwrap().life_cycle.ghost = false;
         assert_eq!(w.party_play_object_by_name("ghost"), Some(gid));
+    }
+
+    /// 卡 `openmir2-string-template-config-20261221`（T-304）：`join_msg` = oracle `string.Format`
+    /// （只认 `{0}`）。缺省 `{0}` 替换真名；覆盖自定义 `{0}` 生效；部署 `%s` 模板原样露出。
+    #[test]
+    fn join_msg_uses_oracle_string_format_semantics() {
+        assert_eq!(PartyConfig::default().join_msg("阿明"), "阿明 已加入小组.");
+        let custom = PartyConfig {
+            join_group_msg: "JOIN:{0}!".to_string(),
+            ..PartyConfig::default()
+        };
+        assert_eq!(custom.join_msg("阿明"), "JOIN:阿明!");
+        let deployed = PartyConfig {
+            join_group_msg: "%s 已加入小组.".to_string(),
+            ..PartyConfig::default()
+        };
+        assert_eq!(
+            deployed.join_msg("阿明"),
+            "%s 已加入小组.",
+            "C# string.Format 不认 %s ⇒ 部署模板原样露出（oracle 配现网）"
+        );
     }
 }

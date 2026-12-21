@@ -314,6 +314,10 @@ pub struct NpcVars {
     /// `SystemShare.Config.{Red,Green,Blue}CustMsgF/BColor`（`BaseObject.SysMsg` 的
     /// `SM_SYSMESSAGE` 色词；见 [`SysMsgCfg`]）。
     pub sys_msg: SysMsgCfg,
+    /// 脚本引擎消费的 10 个字符串模板（`String.conf [String]` T-306..T-315；卡
+    /// `openmir2-string-template-config-20261221`）。`Default` = `MessageSettings` 源码缺省；
+    /// 生产由 `npc_vars_from` 从 `EnterConfig.string_conf.script_templates()` 灌入。
+    pub script_templates: mir2_script::engine::ScriptTemplates,
 }
 
 /// `WorldServer.SendBroadCastMsg`（`WorldServer.cs:1867`）读的 `SystemShare.Config` 半边。
@@ -434,6 +438,7 @@ impl Default for NpcVars {
             map_names: Vec::new(),
             broadcast: BroadcastCfg::default(),
             sys_msg: SysMsgCfg::default(),
+            script_templates: mir2_script::engine::ScriptTemplates::default(),
         }
     }
 }
@@ -2261,6 +2266,10 @@ impl ScriptPlayer for NpcPlayer<'_, '_> {
     /// "元宝" `GameSvrConf.cs:1320`）：宿主经 [`NpcVars::game_gold_name`] 注入部署值。
     fn config_game_gold_name(&self) -> String {
         self.vars.game_gold_name.clone()
+    }
+    /// `MessageSettings.*` 字符串模板（`StringConf.cs:155-164/252-253` 读键；缺键=源码缺省）。
+    fn script_template(&self, key: mir2_script::engine::ScriptTemplateKey) -> &str {
+        self.vars.script_templates.get(key)
     }
     /// `playerActor.GamePoint = v`（`ActionOfGamePoint`，`ExecutionProcessingSys.cs:3105/3112/3117`）。
     /// 写 `NpcPlayer.game_point`；宿主 `write_back_player_gold_deal` 回写 `SessionGround.game_point`。

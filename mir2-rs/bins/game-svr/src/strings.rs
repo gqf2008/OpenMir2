@@ -16,6 +16,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+pub use mir2_shared::dotnet_format::format_dotnet;
+
 /// oracle `MessageSettings.HumanShowName`（`MessageSettings.cs:238`）。
 pub const DEFAULT_HUMAN_SHOW_NAME: &str = "%chrname\\%guildname\\%dearname\\%mastername";
 /// oracle `MessageSettings.RankLevelName`（`MessageSettings.cs:233`）。
@@ -318,6 +320,40 @@ impl NameTemplateFormat {
     }
 }
 
+// ---- T-302..T-315 模板：C# `MessageSettings.cs` 源码缺省（缺键/空值回落；不是部署 `%` 行）----
+/// `MessageSettings.DefenceUpTime`（`MessageSettings.cs:200`）。
+pub const DEFAULT_DEFENCE_UP_TIME: &str = "防御力增加{0}秒";
+/// `MessageSettings.MagDefenceUpTime`（`MessageSettings.cs:201`）。
+pub const DEFAULT_MAG_DEFENCE_UP_TIME: &str = "魔法防御力增加{0}秒";
+/// `MessageSettings.JoinGroup`（`MessageSettings.cs:215`）。
+pub const DEFAULT_JOIN_GROUP_MSG: &str = "{0} 已加入小组.";
+/// `MessageSettings.StartMarryManMsg`（`MessageSettings.cs:145`）。
+pub const DEFAULT_START_MARRY_MAN_MSG: &str = "[{0}]: {1} 与 {2} 的婚礼现在开始...";
+/// `MessageSettings.StartMarryWoManMsg`（`MessageSettings.cs:146`）。
+pub const DEFAULT_START_MARRY_WO_MAN_MSG: &str = "[{0}]: {1} 与 {2} 的婚礼现在开始...";
+/// `MessageSettings.StartMarryManAskQuestionMsg`（`MessageSettings.cs:147`）。
+pub const DEFAULT_START_MARRY_MAN_ASK_QUESTION_MSG: &str =
+    "[{0}]: {1} 你愿意娶 {2} 小姐为妻，并照顾她一生一世吗？";
+/// `MessageSettings.StartMarryWoManAskQuestionMsg`（`MessageSettings.cs:148`）。
+pub const DEFAULT_START_MARRY_WO_MAN_ASK_QUESTION_MSG: &str =
+    "[{0}]: {1} 你愿意娶 {2} 小姐为妻，并照顾她一生一世吗？";
+/// `MessageSettings.MarryWoManAnswerQuestionMsg`（`MessageSettings.cs:151`）。
+pub const DEFAULT_MARRY_WO_MAN_ANSWER_QUESTION_MSG: &str =
+    "[{0}]: 我愿意!!!，{2} 先生我愿意让你来照顾我，保护我。";
+/// `MessageSettings.MarryWoManGetMarryMsg`（`MessageSettings.cs:152`）。
+pub const DEFAULT_MARRY_WO_MAN_GET_MARRY_MSG: &str =
+    "[{0}]: 我宣布 {1} 先生与 {2} 小姐正式成为合法夫妻。";
+/// `MessageSettings.MarryWoManDenyMsg`（`MessageSettings.cs:153`）。
+pub const DEFAULT_MARRY_WO_MAN_DENY_MSG: &str =
+    "[{0}]: {1} 你这个好色之徒，谁会愿意嫁给你呀!!!，癞蛤蟆想吃天鹅肉。";
+/// `MessageSettings.MarryWoManCancelMsg`（`MessageSettings.cs:154`）。
+pub const DEFAULT_MARRY_WO_MAN_CANCEL_MSG: &str =
+    "[{0}]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!";
+/// `MessageSettings.ScriptChangeHumanHPMsg`（`MessageSettings.cs:244`）。
+pub const DEFAULT_SCRIPT_CHANGE_HUMAN_HP_MSG: &str = "当前HP值为:{0}";
+/// `MessageSettings.ScriptChangeHumanMPMsg`（`MessageSettings.cs:245`）。
+pub const DEFAULT_SCRIPT_CHANGE_HUMAN_MP_MSG: &str = "当前MP值为:{0}";
+
 /// `[String]` 段里帧 42 用到的键（键名照 `StringConf.cs`，**不发明**）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StringConf {
@@ -446,6 +482,33 @@ pub struct StringConf {
     un_master_login_msg: Option<String>,
     f_un_master_login_msg: Option<String>,
     f_un_master_list_login_msg: Option<String>,
+    // ---- 卡 `openmir2-string-template-config-20261221`（T-302..T-315；缺键=MS 源码缺省）----
+    /// `[String] DefenceUpTime`（T-302；`BaseObject.cs:2159`）。
+    defence_up_time: Option<String>,
+    /// `[String] MagDefenceUpTime`（T-303；`BaseObject.cs:2183`）。
+    mag_defence_up_time: Option<String>,
+    /// `[String] JoinGroupMsg`（T-304；`PlayObject.Base.cs:2421`）。
+    join_group_msg: Option<String>,
+    /// `[String] StartMarryManMsg`（T-306；`EPS:3242`）。
+    start_marry_man_msg: Option<String>,
+    /// `[String] StartMarryWoManMsg`（T-307；`EPS:3249`）。
+    start_marry_wo_man_msg: Option<String>,
+    /// `[String] StartMarryManAskQuestionMsg`（T-308；`EPS:3244`）。
+    start_marry_man_ask_question_msg: Option<String>,
+    /// `[String] StartMarryWoManAskQuestionMsg`（T-309；`EPS:3251`）。
+    start_marry_wo_man_ask_question_msg: Option<String>,
+    /// `[String] MarryWoManAnswerQuestionMsg`（T-310；`EPS:3300`）。
+    marry_wo_man_answer_question_msg: Option<String>,
+    /// `[String] MarryWoManGetMarryMsg`（T-311；`EPS:3302`）。
+    marry_wo_man_get_marry_msg: Option<String>,
+    /// `[String] MarryWoManDenyMsg`（T-312；`EPS:3324`）。
+    marry_wo_man_deny_msg: Option<String>,
+    /// `[String] MarryWoManCancelMsg`（T-313；`EPS:3326`）。
+    marry_wo_man_cancel_msg: Option<String>,
+    /// `[String] ScriptChangeHumanHPMsg`（T-314；`EPS:5221`）。
+    script_change_human_hp_msg: Option<String>,
+    /// `[String] ScriptChangeHumanMPMsg`（T-315；`EPS:5261`）。
+    script_change_human_mp_msg: Option<String>,
     /// 头顶名字五模板的占位符语义（部署开关 `MIR2_NAME_TEMPLATE_FORMAT`，白名单 D-*）。
     /// **不是 `String.conf` 的键**：进程启动时读一次环境变量写入（见
     /// [`NameTemplateFormat`]）；`parse`/`defaults` 恒为现状 `DotNet` ⇒ 默认行为逐字节不变。
@@ -1155,6 +1218,131 @@ impl StringConf {
             .as_deref()
             .unwrap_or(DEFAULT_YOUR_CHR_NAME_DENY_LOGON)
     }
+
+    // ---- 卡 `openmir2-string-template-config-20261221`：缺键/空值回落 C# 源码缺省 ----
+    fn template_or<'a>(slot: &'a Option<String>, default: &'a str) -> &'a str {
+        slot.as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(default)
+    }
+
+    /// `[String] DefenceUpTime`（T-302；缺键回落 `MessageSettings.cs:200`）。
+    #[must_use]
+    pub fn defence_up_time(&self) -> &str {
+        Self::template_or(&self.defence_up_time, DEFAULT_DEFENCE_UP_TIME)
+    }
+
+    /// `[String] MagDefenceUpTime`（T-303；缺键回落 `MessageSettings.cs:201`）。
+    #[must_use]
+    pub fn mag_defence_up_time(&self) -> &str {
+        Self::template_or(&self.mag_defence_up_time, DEFAULT_MAG_DEFENCE_UP_TIME)
+    }
+
+    /// `[String] JoinGroupMsg`（T-304；缺键回落 `MessageSettings.cs:215`）。
+    #[must_use]
+    pub fn join_group_msg(&self) -> &str {
+        Self::template_or(&self.join_group_msg, DEFAULT_JOIN_GROUP_MSG)
+    }
+
+    /// `[String] StartMarryManMsg`（T-306；缺键回落 `MessageSettings.cs:145`）。
+    #[must_use]
+    pub fn start_marry_man_msg(&self) -> &str {
+        Self::template_or(&self.start_marry_man_msg, DEFAULT_START_MARRY_MAN_MSG)
+    }
+
+    /// `[String] StartMarryWoManMsg`（T-307；缺键回落 `MessageSettings.cs:146`）。
+    #[must_use]
+    pub fn start_marry_wo_man_msg(&self) -> &str {
+        Self::template_or(&self.start_marry_wo_man_msg, DEFAULT_START_MARRY_WO_MAN_MSG)
+    }
+
+    /// `[String] StartMarryManAskQuestionMsg`（T-308；缺键回落 `MessageSettings.cs:147`）。
+    #[must_use]
+    pub fn start_marry_man_ask_question_msg(&self) -> &str {
+        Self::template_or(
+            &self.start_marry_man_ask_question_msg,
+            DEFAULT_START_MARRY_MAN_ASK_QUESTION_MSG,
+        )
+    }
+
+    /// `[String] StartMarryWoManAskQuestionMsg`（T-309；缺键回落 `MessageSettings.cs:148`）。
+    #[must_use]
+    pub fn start_marry_wo_man_ask_question_msg(&self) -> &str {
+        Self::template_or(
+            &self.start_marry_wo_man_ask_question_msg,
+            DEFAULT_START_MARRY_WO_MAN_ASK_QUESTION_MSG,
+        )
+    }
+
+    /// `[String] MarryWoManAnswerQuestionMsg`（T-310；缺键回落 `MessageSettings.cs:151`）。
+    #[must_use]
+    pub fn marry_wo_man_answer_question_msg(&self) -> &str {
+        Self::template_or(
+            &self.marry_wo_man_answer_question_msg,
+            DEFAULT_MARRY_WO_MAN_ANSWER_QUESTION_MSG,
+        )
+    }
+
+    /// `[String] MarryWoManGetMarryMsg`（T-311；缺键回落 `MessageSettings.cs:152`）。
+    #[must_use]
+    pub fn marry_wo_man_get_marry_msg(&self) -> &str {
+        Self::template_or(
+            &self.marry_wo_man_get_marry_msg,
+            DEFAULT_MARRY_WO_MAN_GET_MARRY_MSG,
+        )
+    }
+
+    /// `[String] MarryWoManDenyMsg`（T-312；缺键回落 `MessageSettings.cs:153`）。
+    #[must_use]
+    pub fn marry_wo_man_deny_msg(&self) -> &str {
+        Self::template_or(&self.marry_wo_man_deny_msg, DEFAULT_MARRY_WO_MAN_DENY_MSG)
+    }
+
+    /// `[String] MarryWoManCancelMsg`（T-313；缺键回落 `MessageSettings.cs:154`）。
+    #[must_use]
+    pub fn marry_wo_man_cancel_msg(&self) -> &str {
+        Self::template_or(
+            &self.marry_wo_man_cancel_msg,
+            DEFAULT_MARRY_WO_MAN_CANCEL_MSG,
+        )
+    }
+
+    /// `[String] ScriptChangeHumanHPMsg`（T-314；缺键回落 `MessageSettings.cs:244`）。
+    #[must_use]
+    pub fn script_change_human_hp_msg(&self) -> &str {
+        Self::template_or(
+            &self.script_change_human_hp_msg,
+            DEFAULT_SCRIPT_CHANGE_HUMAN_HP_MSG,
+        )
+    }
+
+    /// `[String] ScriptChangeHumanMPMsg`（T-315；缺键回落 `MessageSettings.cs:245`）。
+    #[must_use]
+    pub fn script_change_human_mp_msg(&self) -> &str {
+        Self::template_or(
+            &self.script_change_human_mp_msg,
+            DEFAULT_SCRIPT_CHANGE_HUMAN_MP_MSG,
+        )
+    }
+
+    /// 脚本引擎消费的 10 个模板（8 婚嫁 T-306..313 + HP/MP T-314/315），已含缺键/空值回落。
+    #[must_use]
+    pub fn script_templates(&self) -> mir2_script::engine::ScriptTemplates {
+        mir2_script::engine::ScriptTemplates {
+            start_marry_man_msg: self.start_marry_man_msg().to_string(),
+            start_marry_wo_man_msg: self.start_marry_wo_man_msg().to_string(),
+            start_marry_man_ask_question_msg: self.start_marry_man_ask_question_msg().to_string(),
+            start_marry_wo_man_ask_question_msg: self
+                .start_marry_wo_man_ask_question_msg()
+                .to_string(),
+            marry_wo_man_answer_question_msg: self.marry_wo_man_answer_question_msg().to_string(),
+            marry_wo_man_get_marry_msg: self.marry_wo_man_get_marry_msg().to_string(),
+            marry_wo_man_deny_msg: self.marry_wo_man_deny_msg().to_string(),
+            marry_wo_man_cancel_msg: self.marry_wo_man_cancel_msg().to_string(),
+            script_change_human_hp_msg: self.script_change_human_hp_msg().to_string(),
+            script_change_human_mp_msg: self.script_change_human_mp_msg().to_string(),
+        }
+    }
 }
 
 /// 读 `String.conf` 并解析 `[String]` 段。
@@ -1171,51 +1359,8 @@ pub fn load(path: &Path) -> Result<StringConf> {
     Ok(parse(&bytes))
 }
 
-/// `string.Format(template, args…)` 的最小等价（`{0}`..`{9}` 按序替换，其余字符原样）。
-///
-/// 用于 `CheckMarry`/`CheckMaster` 的 **`string.Format` 臂**（`PlayObject.Base.cs:2895+`）。
-/// 部署 `String.conf` 的模板是 `%d/%m/%s` 写法（无 `{n}` 占位符）⇒ `string.Format` 原样返回
-/// ⇒ 线上文本含字面 `%d`/`%m`（卡 `openmir2-marry-pose` 的「Format/Replace 两臂」节）。
-/// C# 的 `{{`/`}}` 转义与 `FormatException` 分支不在本函数范围（模板由 `String.conf` 控制，
-/// 部署件无这些形态；越界占位符原样保留，不 panic）。
-#[must_use]
-pub fn format_dotnet(template: &str, args: &[&str]) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut chars = template.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '{' {
-            out.push(c);
-            continue;
-        }
-        let mut num = String::new();
-        let mut closed = false;
-        while let Some(&n) = chars.peek() {
-            if n == '}' {
-                chars.next();
-                closed = true;
-                break;
-            }
-            if n.is_ascii_digit() {
-                num.push(n);
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if closed && !num.is_empty() {
-            if let Some(a) = num.parse::<usize>().ok().and_then(|i| args.get(i)) {
-                out.push_str(a);
-                continue;
-            }
-        }
-        out.push('{');
-        out.push_str(&num);
-        if closed {
-            out.push('}');
-        }
-    }
-    out
-}
+// `format_dotnet` 已迁至 `mir2_shared::dotnet_format`（上方 `pub use`）；单一实现供
+// game-svr / mir2-script / mir2-world-bevy 共用。
 
 /// 解析 `[String]` 段（`ConfigFile.Load` 的 1:1 子集：BOM 探测 + cp936 + Trim + `;;` 行内注释 + 首次为准）。
 ///
@@ -1407,6 +1552,25 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             (Section::String, "UNMASTERLOGINMSG") => &mut conf.un_master_login_msg,
             (Section::String, "FUNMASTERLOGINMSG") => &mut conf.f_un_master_login_msg,
             (Section::String, "UNMASTERLISTLOGINMSG") => &mut conf.f_un_master_list_login_msg,
+            (Section::String, "DEFENCEUPTIME") => &mut conf.defence_up_time,
+            (Section::String, "MAGDEFENCEUPTIME") => &mut conf.mag_defence_up_time,
+            (Section::String, "JOINGROUPMSG") => &mut conf.join_group_msg,
+            (Section::String, "STARTMARRYMANMSG") => &mut conf.start_marry_man_msg,
+            (Section::String, "STARTMARRYWOMANMSG") => &mut conf.start_marry_wo_man_msg,
+            (Section::String, "STARTMARRYMANASKQUESTIONMSG") => {
+                &mut conf.start_marry_man_ask_question_msg
+            }
+            (Section::String, "STARTMARRYWOMANASKQUESTIONMSG") => {
+                &mut conf.start_marry_wo_man_ask_question_msg
+            }
+            (Section::String, "MARRYWOMANANSWERQUESTIONMSG") => {
+                &mut conf.marry_wo_man_answer_question_msg
+            }
+            (Section::String, "MARRYWOMANGETMARRYMSG") => &mut conf.marry_wo_man_get_marry_msg,
+            (Section::String, "MARRYWOMANDENYMSG") => &mut conf.marry_wo_man_deny_msg,
+            (Section::String, "MARRYWOMANCANCELMSG") => &mut conf.marry_wo_man_cancel_msg,
+            (Section::String, "SCRIPTCHANGEHUMANHPMSG") => &mut conf.script_change_human_hp_msg,
+            (Section::String, "SCRIPTCHANGEHUMANMPMSG") => &mut conf.script_change_human_mp_msg,
             (Section::Guild, "GUILDNOTICE") => &mut conf.guild_notice,
             (Section::Guild, "GUILDWAR") => &mut conf.guild_war,
             (Section::Guild, "GUILDALL") => &mut conf.guild_all,
@@ -1889,33 +2053,113 @@ mod query_bag_items_key_tests {
     }
 }
 
-/// **卡 `openmir2-marry-pose`**：`CheckMarry`/`CheckMaster` 的 **`string.Format` 臂**最小等价。
-///
-/// 两条臂必须分开钉住：C# 源码缺省模板用 `{0}` ⇒ 真替换；部署 `String.conf` 用 `%d/%m/%s`
-/// ⇒ `string.Format` 视作字面量、原样上屏（现网玩家看到的 `%d现在不在线!!!` 的成因）。
-///
-/// 红检：把 `format_dotnet` 的 `{n}` 替换支删掉 ⇒ 首条断言红；把 `%d` 也当占位符 ⇒ 第二条红。
+/// 卡 `openmir2-string-template-config-20261221`（T-302..T-315）：13 键 `String.conf` 解析/
+/// 缺键与空值回落 C# 源码缺省/首次为准/大小写不敏感/`script_templates()` 10 字段映射。
 #[cfg(test)]
-mod marry_pose_format_arm_tests {
-    use super::format_dotnet;
+mod string_template_config_tests {
+    use super::*;
 
     #[test]
-    fn format_dotnet_substitutes_braces_only() {
+    fn overrides_parse_all_thirteen_keys_case_insensitively_and_first_wins() {
+        let c = parse(
+            b"[string]\ndefenceuptime=DEF %d\nMAGDEFENCEUPTIME=MAG %d\nJOINGROUPMSG=JOIN %s\nSTARTMARRYMANMSG=SM {0}\nSTARTMARRYWOMANMSG=SW {0}\nSTARTMARRYMANASKQUESTIONMSG=QM {0}\nSTARTMARRYWOMANASKQUESTIONMSG=QW {0}\nMARRYWOMANANSWERQUESTIONMSG=ANS {0}\nMARRYWOMANGETMARRYMSG=GET {0}\nMARRYWOMANDENYMSG=DENY {0}\nMARRYWOMANCANCELMSG=CANCEL {0}\nSCRIPTCHANGEHUMANHPMSG=HP {0}\nSCRIPTCHANGEHUMANMPMSG=MP {0}\nDEFENCEUPTIME=SECOND-IGNORED\n",
+        );
+        assert_eq!(c.defence_up_time(), "DEF %d", "首次为准 + 键名大写匹配");
+        assert_eq!(c.mag_defence_up_time(), "MAG %d");
+        assert_eq!(c.join_group_msg(), "JOIN %s");
+        assert_eq!(c.start_marry_man_msg(), "SM {0}");
+        assert_eq!(c.start_marry_wo_man_msg(), "SW {0}");
+        assert_eq!(c.start_marry_man_ask_question_msg(), "QM {0}");
+        assert_eq!(c.start_marry_wo_man_ask_question_msg(), "QW {0}");
+        assert_eq!(c.marry_wo_man_answer_question_msg(), "ANS {0}");
+        assert_eq!(c.marry_wo_man_get_marry_msg(), "GET {0}");
+        assert_eq!(c.marry_wo_man_deny_msg(), "DENY {0}");
+        assert_eq!(c.marry_wo_man_cancel_msg(), "CANCEL {0}");
+        assert_eq!(c.script_change_human_hp_msg(), "HP {0}");
+        assert_eq!(c.script_change_human_mp_msg(), "MP {0}");
+        let st = c.script_templates();
+        assert_eq!(st.start_marry_man_msg, "SM {0}");
+        assert_eq!(st.start_marry_wo_man_msg, "SW {0}");
         assert_eq!(
-            format_dotnet("你的老婆{0}当前位于{1}。", &["阿花", "比奇"]),
-            "你的老婆阿花当前位于比奇。",
-            "C# 缺省模板（Format 臂）：{{n}} 真替换"
+            st.start_marry_man_ask_question_msg,
+            "SM {0}".replace("SM", "QM")
+        );
+        assert_eq!(st.start_marry_wo_man_ask_question_msg, "QW {0}");
+        assert_eq!(st.marry_wo_man_answer_question_msg, "ANS {0}");
+        assert_eq!(st.marry_wo_man_get_marry_msg, "GET {0}");
+        assert_eq!(st.marry_wo_man_deny_msg, "DENY {0}");
+        assert_eq!(st.marry_wo_man_cancel_msg, "CANCEL {0}");
+        assert_eq!(st.script_change_human_hp_msg, "HP {0}");
+        assert_eq!(st.script_change_human_mp_msg, "MP {0}");
+    }
+
+    #[test]
+    fn missing_and_empty_keys_fall_back_to_message_settings_source_defaults() {
+        // 缺键（[String] 空段）：逐一断言字面（不是只比常量，防常量被改）。
+        let d = parse(b"[String]\n");
+        assert_eq!(d.defence_up_time(), "防御力增加{0}秒");
+        assert_eq!(d.mag_defence_up_time(), "魔法防御力增加{0}秒");
+        assert_eq!(d.join_group_msg(), "{0} 已加入小组.");
+        assert_eq!(
+            d.start_marry_man_msg(),
+            "[{0}]: {1} 与 {2} 的婚礼现在开始..."
         );
         assert_eq!(
-            format_dotnet("%d现在不在线!!!", &["阿花"]),
-            "%d现在不在线!!!",
-            "部署模板（Format 臂）：% 占位符原样输出"
+            d.start_marry_wo_man_msg(),
+            "[{0}]: {1} 与 {2} 的婚礼现在开始..."
         );
         assert_eq!(
-            format_dotnet("{0} 在 {1} 上线了", &["网名"]),
-            "网名 在 {1} 上线了",
-            "越界占位符原样保留、不 panic（C# FormatException 面不在范围）"
+            d.start_marry_man_ask_question_msg(),
+            "[{0}]: {1} 你愿意娶 {2} 小姐为妻，并照顾她一生一世吗？"
         );
-        assert_eq!(format_dotnet("no-placeholder", &["x"]), "no-placeholder");
+        assert_eq!(
+            d.start_marry_wo_man_ask_question_msg(),
+            "[{0}]: {1} 你愿意娶 {2} 小姐为妻，并照顾她一生一世吗？"
+        );
+        assert_eq!(
+            d.marry_wo_man_answer_question_msg(),
+            "[{0}]: 我愿意!!!，{2} 先生我愿意让你来照顾我，保护我。"
+        );
+        assert_eq!(
+            d.marry_wo_man_get_marry_msg(),
+            "[{0}]: 我宣布 {1} 先生与 {2} 小姐正式成为合法夫妻。"
+        );
+        assert_eq!(
+            d.marry_wo_man_deny_msg(),
+            "[{0}]: {1} 你这个好色之徒，谁会愿意嫁给你呀!!!，癞蛤蟆想吃天鹅肉。"
+        );
+        assert_eq!(
+            d.marry_wo_man_cancel_msg(),
+            "[{0}]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!"
+        );
+        assert_eq!(d.script_change_human_hp_msg(), "当前HP值为:{0}");
+        assert_eq!(d.script_change_human_mp_msg(), "当前MP值为:{0}");
+        // 空值（`Key=`）：C# `ReadString` 空串回落缺省。
+        let e = parse(
+            b"[String]\nDefenceUpTime=\nJoinGroupMsg=\nStartMarryManMsg=\nScriptChangeHumanHPMsg=\n",
+        );
+        assert_eq!(e.defence_up_time(), DEFAULT_DEFENCE_UP_TIME);
+        assert_eq!(e.join_group_msg(), DEFAULT_JOIN_GROUP_MSG);
+        assert_eq!(e.start_marry_man_msg(), DEFAULT_START_MARRY_MAN_MSG);
+        assert_eq!(
+            e.script_change_human_hp_msg(),
+            DEFAULT_SCRIPT_CHANGE_HUMAN_HP_MSG
+        );
+        // `StringConf::defaults()`（缺文件路径）同样回落源码缺省。
+        let d2 = StringConf::defaults();
+        assert_eq!(d2.defence_up_time(), "防御力增加{0}秒");
+        assert_eq!(
+            d2.script_templates(),
+            mir2_script::engine::ScriptTemplates::default()
+        );
+    }
+
+    #[test]
+    fn the_map_not_found_is_not_a_string_conf_key() {
+        // oracle `StringConf.cs:265-288` 整块注释掉 CommandHelp.* 读取 ⇒ 该键被解析器忽略
+        // （无字段/不影响任何 13 键；行为断言由 game-svr 的 `@f nope` 端到端用例覆盖）。
+        let c = parse(b"[String]\nTheMapNotFound=CUSTOM %s\nDefenceUpTime=DEF %d\n");
+        assert_eq!(c.defence_up_time(), "DEF %d");
+        assert_eq!(c.join_group_msg(), "{0} 已加入小组.");
     }
 }

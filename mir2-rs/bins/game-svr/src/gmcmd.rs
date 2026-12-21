@@ -5455,6 +5455,9 @@ fn map_move(parameters: &str, sess: &mut GmSession, world: &GmWorld<'_>) -> GmRe
         return no_frames(NOTE_NO_MAP_REGISTRY);
     };
     if maps.id_of(map).is_none() {
+        // oracle `StringConf.cs:265-288` 整块注释掉 `CommandHelp.*` 读取 ⇒ `TheMapNotFound`
+        // 是死键、永远用 `CommandHelp.cs:130` 缺省 `{0} 此地图号不存在!!!`；`MapMoveCommand.cs:30`
+        // 经 `string.Format` 代入图名。T-305 订正/退役（卡 `openmir2-string-template-config-20261221`）。
         return red(format!("{map} 此地图号不存在!!!"));
     }
     // `Permission >= PermissionMin || CanMoveMap` 恒真（`CanMoveMap` 的函数体注释，`M2Share.cs:915-927`）。

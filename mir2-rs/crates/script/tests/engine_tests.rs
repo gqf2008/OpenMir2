@@ -144,6 +144,10 @@ struct MockPlayer {
     kill_mon_exp_rate_time: i32,
     power_rate: i32,
     power_rate_time: i32,
+    /// 卡 `openmir2-string-template-config-20261221`：`String.conf` 模板的测试覆盖面。
+    script_templates: mir2_script::engine::ScriptTemplates,
+    /// `SystemShare.Config.ShowScriptActionMsg`（CHANGEHUMANHP/MP 提示门）。
+    show_script_action_msg: bool,
 }
 
 /// 对方（pose）侧的可观测状态。
@@ -285,6 +289,8 @@ impl MockPlayer {
             kill_mon_exp_rate_time: 0,
             power_rate: 100,
             power_rate_time: 0,
+            script_templates: mir2_script::engine::ScriptTemplates::default(),
+            show_script_action_msg: false,
         }
     }
 }
@@ -928,6 +934,12 @@ impl ScriptPlayer for MockPlayer {
     }
     fn config_game_gold_name(&self) -> String {
         self.game_gold_name.clone()
+    }
+    fn script_template(&self, key: mir2_script::engine::ScriptTemplateKey) -> &str {
+        self.script_templates.get(key)
+    }
+    fn config_show_script_action_msg(&self) -> bool {
+        self.show_script_action_msg
     }
     fn set_auto_get_exp(
         &mut self,
@@ -4223,4 +4235,286 @@ fn unmaster_action_oracle_semantics() {
     assert_eq!(player.pose_state.borrow().master_name, "keep-pose");
     assert!(player.pose_state.borrow().goto.is_empty());
     assert_eq!(player.pose_state.borrow().ref_show_name, 0);
+}
+
+// ---- 卡 `openmir2-string-template-config-20261221`：T-306..T-315 模板缺省 + 覆盖 ----
+
+fn broadcasts_of(player: &MockPlayer) -> Vec<String> {
+    player
+        .events
+        .iter()
+        .filter_map(|e| e.strip_prefix("broadcast 3 ").map(str::to_string))
+        .collect()
+}
+
+fn sys_of(player: &MockPlayer) -> Vec<String> {
+    player
+        .events
+        .iter()
+        .filter_map(|e| e.strip_prefix("sys 1 2 ").map(str::to_string))
+        .collect()
+}
+
+fn pose(gender: i32, chr_name: &str) -> mir2_script::engine::PoseInfo {
+    mir2_script::engine::PoseInfo {
+        race: mir2_script::engine::ACTOR_RACE_PLAY,
+        gender,
+        chr_name: chr_name.into(),
+        is_mutual: true,
+        ..Default::default()
+    }
+}
+
+/// 8 条婚嫁模板缺省（C# `MessageSettings` 缺省经 `string.Format`）：男→女/女→男 Start 两臂、
+/// 女答 OK、女答拒四支各两条广播。
+#[test]
+fn marry_templates_default_match_message_settings_format() {
+    use mir2_script::engine::{GENDER_MAN, GENDER_WOMAN};
+    // 男→女：StartMarryManMsg / StartMarryManAskQuestionMsg
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.gender = GENDER_MAN;
+    player.pose = Some(pose(GENDER_WOMAN, "女方"));
+    let _ = run_act(&mut npc, &mut player, act(175, "", "", 0, 0));
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "[测试NPC]: 测试玩家 与 女方 的婚礼现在开始...".to_string(),
+            "[测试NPC]: 测试玩家 你愿意娶 女方 小姐为妻，并照顾她一生一世吗？".to_string(),
+        ],
+        "StartMarryManMsg/StartMarryManAskQuestionMsg 缺省"
+    );
+    // 女→男：StartMarryWoManMsg / StartMarryWoManAskQuestionMsg（C# 缺省男版同文）
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.gender = GENDER_WOMAN;
+    player.pose = Some(pose(GENDER_MAN, "男方"));
+    let _ = run_act(&mut npc, &mut player, act(175, "", "", 0, 0));
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "[测试NPC]: 测试玩家 与 男方 的婚礼现在开始...".to_string(),
+            "[测试NPC]: 测试玩家 你愿意娶 男方 小姐为妻，并照顾她一生一世吗？".to_string(),
+        ],
+        "StartMarryWoManMsg/StartMarryWoManAskQuestionMsg 缺省"
+    );
+    // 女答 OK：MarryWoManAnswerQuestionMsg / MarryWoManGetMarryMsg
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.gender = GENDER_WOMAN;
+    player.pose = Some(pose(GENDER_MAN, "男方"));
+    player.is_start_marry = true;
+    player.pose_state.borrow_mut().is_start_marry = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(175, &["RESPONSEMARRY", "OK"], &[]),
+    );
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "[测试NPC]: 我愿意!!!，男方 先生我愿意让你来照顾我，保护我。".to_string(),
+            "[测试NPC]: 我宣布 测试玩家 先生与 男方 小姐正式成为合法夫妻。".to_string(),
+        ],
+        "MarryWoManAnswerQuestionMsg/MarryWoManGetMarryMsg 缺省"
+    );
+    // 女答拒：MarryWoManDenyMsg / MarryWoManCancelMsg
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.gender = GENDER_WOMAN;
+    player.pose = Some(pose(GENDER_MAN, "男方"));
+    player.is_start_marry = true;
+    player.pose_state.borrow_mut().is_start_marry = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(175, &["RESPONSEMARRY", "NO"], &[]),
+    );
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "[测试NPC]: 测试玩家 你这个好色之徒，谁会愿意嫁给你呀!!!，癞蛤蟆想吃天鹅肉。"
+                .to_string(),
+            "[测试NPC]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!".to_string(),
+        ],
+        "MarryWoManDenyMsg/MarryWoManCancelMsg 缺省"
+    );
+}
+
+/// 每键覆盖值：男女 Start 分支各取自己的键（不串用）、参数次序 `npc|me|pose`、4 个应答键
+/// 引用 `{2}`；并钉住 `%` 模板在 oracle `string.Format` 下原样露出（部署形态）。
+#[test]
+fn marry_templates_overrides_and_percent_literal() {
+    use mir2_script::engine::{ScriptTemplateKey as K, GENDER_MAN, GENDER_WOMAN};
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    for (key, val) in [
+        (K::StartMarryManMsg, "M_START:{0}|{1}|{2}"),
+        (K::StartMarryWoManMsg, "W_START:{0}|{1}|{2}"),
+        (K::StartMarryManAskQuestionMsg, "M_ASK:{0}|{1}|{2}"),
+        (K::StartMarryWoManAskQuestionMsg, "W_ASK:{0}|{1}|{2}"),
+    ] {
+        player.script_templates.set(key, val);
+    }
+    // 男→女只用 M_*，女→男只用 W_*。
+    player.gender = GENDER_MAN;
+    player.pose = Some(pose(GENDER_WOMAN, "女方"));
+    let _ = run_act(&mut npc, &mut player, act(175, "", "", 0, 0));
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "M_START:测试NPC|测试玩家|女方".to_string(),
+            "M_ASK:测试NPC|测试玩家|女方".to_string(),
+        ]
+    );
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    for (key, val) in [
+        (K::StartMarryManMsg, "M_START:{0}|{1}|{2}"),
+        (K::StartMarryWoManMsg, "W_START:{0}|{1}|{2}"),
+        (K::StartMarryManAskQuestionMsg, "M_ASK:{0}|{1}|{2}"),
+        (K::StartMarryWoManAskQuestionMsg, "W_ASK:{0}|{1}|{2}"),
+    ] {
+        player.script_templates.set(key, val);
+    }
+    player.gender = GENDER_WOMAN;
+    player.pose = Some(pose(GENDER_MAN, "男方"));
+    let _ = run_act(&mut npc, &mut player, act(175, "", "", 0, 0));
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "W_START:测试NPC|测试玩家|男方".to_string(),
+            "W_ASK:测试NPC|测试玩家|男方".to_string(),
+        ]
+    );
+    // 4 个应答键各自覆盖 + 参数次序（含 {2} 的 Deny/Cancel）。
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player
+        .script_templates
+        .set(K::MarryWoManAnswerQuestionMsg, "ANS:{0}|{1}|{2}");
+    player
+        .script_templates
+        .set(K::MarryWoManGetMarryMsg, "GET:{0}|{1}|{2}");
+    player
+        .script_templates
+        .set(K::MarryWoManDenyMsg, "DENY:{0}|{1}|{2}");
+    player
+        .script_templates
+        .set(K::MarryWoManCancelMsg, "CANCEL:{0}|{1}|{2}");
+    player.gender = GENDER_WOMAN;
+    player.pose = Some(pose(GENDER_MAN, "男方"));
+    player.is_start_marry = true;
+    player.pose_state.borrow_mut().is_start_marry = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(175, &["RESPONSEMARRY", "OK"], &[]),
+    );
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "ANS:测试NPC|测试玩家|男方".to_string(),
+            "GET:测试NPC|测试玩家|男方".to_string(),
+        ]
+    );
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player
+        .script_templates
+        .set(K::MarryWoManDenyMsg, "DENY:{0}|{1}|{2}");
+    player
+        .script_templates
+        .set(K::MarryWoManCancelMsg, "CANCEL:{0}|{1}|{2}");
+    player.gender = GENDER_WOMAN;
+    player.pose = Some(pose(GENDER_MAN, "男方"));
+    player.is_start_marry = true;
+    player.pose_state.borrow_mut().is_start_marry = true;
+    let _ = run_act(
+        &mut npc,
+        &mut player,
+        act_full(175, &["RESPONSEMARRY", "NO"], &[]),
+    );
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "DENY:测试NPC|测试玩家|男方".to_string(),
+            "CANCEL:测试NPC|测试玩家|男方".to_string(),
+        ]
+    );
+    // 部署 `%` 模板：C# string.Format 只认 `{n}` ⇒ 原样露出（oracle 配现网行为）。
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player
+        .script_templates
+        .set(K::StartMarryManMsg, "[%n]: %s 与 %d 的婚礼现在开始...");
+    player.script_templates.set(
+        K::StartMarryManAskQuestionMsg,
+        "[%n]: %s 你愿意娶 %d 小姐为妻，并照顾她一生一世吗？",
+    );
+    player.gender = GENDER_MAN;
+    player.pose = Some(pose(GENDER_WOMAN, "女方"));
+    let _ = run_act(&mut npc, &mut player, act(175, "", "", 0, 0));
+    assert_eq!(
+        broadcasts_of(&player),
+        vec![
+            "[%n]: %s 与 %d 的婚礼现在开始...".to_string(),
+            "[%n]: %s 你愿意娶 %d 小姐为妻，并照顾她一生一世吗？".to_string(),
+        ],
+        "部署 % 模板在 Format 臂下原样露出"
+    );
+}
+
+/// T-314/T-315：缺省、覆盖、部署 `%d` 字面与 `ShowScriptActionMsg` 门。
+#[test]
+fn human_hp_mp_templates_default_override_percent_and_gate() {
+    use mir2_script::engine::ScriptTemplateKey as K;
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.show_script_action_msg = true;
+    player.wabil_max_hp = 123;
+    player.wabil_max_mp = 456;
+    player.events.clear();
+    let _ = run_act(&mut npc, &mut player, act(221, "=", "50", 0, 0));
+    let _ = run_act(&mut npc, &mut player, act(222, "=", "50", 0, 0));
+    assert_eq!(
+        sys_of(&player),
+        vec!["当前HP值为:123".to_string(), "当前MP值为:456".to_string()],
+        "缺省模板 = MessageSettings 源码缺省"
+    );
+    // 覆盖：各取各的 key（HP 覆盖不应影响 MP）。
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.show_script_action_msg = true;
+    player.wabil_max_hp = 123;
+    player.wabil_max_mp = 456;
+    player
+        .script_templates
+        .set(K::ScriptChangeHumanHpMsg, "HP:{0}");
+    player
+        .script_templates
+        .set(K::ScriptChangeHumanMpMsg, "MP:{0}");
+    player.events.clear();
+    let _ = run_act(&mut npc, &mut player, act(221, "=", "50", 0, 0));
+    let _ = run_act(&mut npc, &mut player, act(222, "=", "50", 0, 0));
+    assert_eq!(
+        sys_of(&player),
+        vec!["HP:123".to_string(), "MP:456".to_string()]
+    );
+    // 部署 `%d` 模板 ⇒ 字面露出（oracle 配现网）。
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.show_script_action_msg = true;
+    player.wabil_max_hp = 123;
+    player.wabil_max_mp = 456;
+    player
+        .script_templates
+        .set(K::ScriptChangeHumanHpMsg, "当前HP值为:%d");
+    player
+        .script_templates
+        .set(K::ScriptChangeHumanMpMsg, "当前MP值为:%d");
+    player.events.clear();
+    let _ = run_act(&mut npc, &mut player, act(221, "=", "50", 0, 0));
+    let _ = run_act(&mut npc, &mut player, act(222, "=", "50", 0, 0));
+    assert_eq!(
+        sys_of(&player),
+        vec!["当前HP值为:%d".to_string(), "当前MP值为:%d".to_string()]
+    );
+    // 门关闭 ⇒ 不发提示（与基线程一致）。
+    let (mut npc, mut player) = setup("[@main]\n#SAY\nx\n");
+    player.show_script_action_msg = false;
+    player.wabil_max_hp = 123;
+    player.wabil_max_mp = 456;
+    player.events.clear();
+    let _ = run_act(&mut npc, &mut player, act(221, "=", "50", 0, 0));
+    let _ = run_act(&mut npc, &mut player, act(222, "=", "50", 0, 0));
+    assert!(sys_of(&player).is_empty(), "ShowScriptActionMsg=false 不发");
 }

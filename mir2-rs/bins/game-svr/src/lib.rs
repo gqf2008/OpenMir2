@@ -5771,6 +5771,7 @@ async fn run_inner(args: &[String]) -> Result<()> {
         cfg.group_msg_b_color,
         cfg.red_msg_f_color,
         cfg.red_msg_b_color,
+        sim_enter_cfg.string_conf.join_group_msg(),
     );
     // N=1：无目录（chr→片 路由全部空操作）；N>1：共享目录 + 路由线程 + 关服广播。
     let shard_directory = if shard_total > 1 {
@@ -15741,6 +15742,8 @@ fn npc_vars_from(
     // `SystemShare.Config.HumanMaxGold`（`[Setup] HumanMaxGold`）——脚本侧 `IncGold` 上限。
     // 生产取自 `ShopCfg`/`GameSvrConf` 的同一字段（`config.rs:143`）。
     human_max_gold: i32,
+    // 卡 `openmir2-string-template-config-20261221`：脚本引擎 10 个 `String.conf` 模板（T-306..315）。
+    string_conf: &game_svr::strings::StringConf,
 ) -> game_svr::npc::NpcVars {
     let mut v = game_svr::npc::NpcVars::default();
     if let Some(c) = conf {
@@ -15750,6 +15753,7 @@ fn npc_vars_from(
     v.server_name = server_name.to_string();
     v.upgrade_weapon_price = upgrade_weapon_price;
     v.human_max_gold = human_max_gold;
+    v.script_templates = string_conf.script_templates();
     v
 }
 
@@ -24652,22 +24656,25 @@ fn handle_spell_cmd_with_magic(
                             // oracle `DefenceUp`/`MagDefenceUp`（`BaseObject.cs:2159/2165-2186`）恒发
                             // `SysMsg(...)`（100，仅自己）+ `RecalcAbilitys()`（`StatusChanged()` 广播含自
                             // + `SendUpdateMsg` 自更新 ⇒ 657×2）+ `SendMsg(RM_ABILITY)`（52，仅自己）。
-                            // 文案取自 `MessageSettings` 源码缺省并代入秒数（`防御力增加{0}秒`/`魔法防御力增加{0}秒`），
-                            // 配置面未接入 `handle_spell_cmd`。注意部署 `String.conf` 的 `DefenceUpTime`/
-                            // `MagDefenceUpTime` 是 `%d` 写法：oracle 配部署配置经 `Format`（只认 `{0}`）
-                            // 会露出字面 `%d`；本仓代入真秒数 ⇒ 与原版服务端一致、与 oracle 配部署配置
-                            // 不同（白名单 T-302 / T-303，卡 `openmir2-string-template-delphi-followups`）；
+                            // 文案由 `strings.defence_up_time()`/`mag_defence_up_time()` 读
+                            // `String.conf`（缺键/空值回落 `MessageSettings.cs:200/201` 源码缺省
+                            // `防御力增加{0}秒`/`魔法防御力增加{0}秒`），按 oracle C# `string.Format`
+                            // （`format_dotnet`）渲染 ⇒ 配部署 `%d` 模板原样露出字面 `%d`（= oracle 配现网；
+                            // 白名单 T-302/T-303 已修，卡 `openmir2-string-template-config-20261221`）；
                             // 绿色 `[Setup] GreenMsgFColor/BColor = 219/255`（部署值）。
                             for ev in world.take_buff_applies() {
-                                let text = match ev.kind {
+                                let template = match ev.kind {
                                     mir2_world_bevy::world::BuffApplyKind::MagDefenceUp => {
-                                        format!("魔法防御力增加{}秒", ev.seconds)
+                                        strings.mag_defence_up_time()
                                     }
                                     mir2_world_bevy::world::BuffApplyKind::DefenceUp => {
-                                        format!("防御力增加{}秒", ev.seconds)
+                                        strings.defence_up_time()
                                     }
                                     mir2_world_bevy::world::BuffApplyKind::MagicShield => continue,
                                 };
+                                let seconds = ev.seconds.to_string();
+                                let text =
+                                    crate::strings::format_dotnet(template, &[seconds.as_str()]);
                                 // **镜像缺口 P1（`card/recalc-mirror-gap`）**：oracle
                                 // `DefenceUp`/`MagDefenceUp` 先 `RecalcAbilitys()`，657 在
                                 // `StatusChanged()`/`SendUpdateMsg` 时读 `this.HitSpeed` = **重算后**值
@@ -47387,6 +47394,7 @@ fn sim_loop(
         &enter_cfg.server_name,
         enter_cfg.upgrade_weapon_price,
         enter_cfg.shop.human_max_gold,
+        &enter_cfg.string_conf,
     );
     // **CastleOfficial**：`$REPAIRDOORGOLD/$REPAIRWALLGOLD/$GUARDFEE/$ARCHERFEE`
     // （`CastleOfficial.cs:70-89`）的配置源 = `SystemShare.Config.*Price`，宿主侧同源 =
@@ -68508,7 +68516,13 @@ mod tests {
         use mir2_script::engine::ScriptPlayer as _;
         let mut sg = test_session_ground(7);
         sg.mnm_val[9] = 77;
-        let vars = npc_vars_from(None, "SKY引擎", 10_000, 10_000_000);
+        let vars = npc_vars_from(
+            None,
+            "SKY引擎",
+            10_000,
+            10_000_000,
+            &game_svr::strings::StringConf::defaults(),
+        );
         let catalog = game_svr::ability::StdItemCatalog::new();
         let mut rng = |_v: i32| 0;
         {
@@ -68536,7 +68550,13 @@ mod tests {
         use mir2_script::engine::ScriptPlayer as _;
         let mut sg = test_session_ground(7);
         sg.account = "ua".to_string();
-        let vars = npc_vars_from(None, "SKY引擎", 10_000, 10_000_000);
+        let vars = npc_vars_from(
+            None,
+            "SKY引擎",
+            10_000,
+            10_000_000,
+            &game_svr::strings::StringConf::defaults(),
+        );
         let catalog = game_svr::ability::StdItemCatalog::new();
         let mut rng = |_v: i32| 0;
         let p = npc_player_from_session(&mut rng, "hero", &sg, "0", &catalog, &vars);
@@ -185232,3 +185252,6 @@ mod t346_tests {
 mod b3_master_tests;
 #[cfg(test)]
 mod gm_teleport_tests;
+
+#[cfg(test)]
+mod string_template_tests;

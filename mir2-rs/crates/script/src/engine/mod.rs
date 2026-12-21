@@ -16,6 +16,152 @@ pub const MAX_BAG_ITEM: i32 = 46;
 /// `SystemShare.Config.GameGoldName` 的部署缺省（`GameSvrConf.cs:1320`）。
 pub const DEFAULT_GAME_GOLD_NAME: &str = "元宝";
 
+/// `MessageSettings.*` 婚姻/脚本改 HP-MP 模板的 C# 源码缺省（`MessageSettings.cs:145-154/244-245`）。
+///
+/// 卡 `openmir2-string-template-config-20261221`：`String.conf` 缺失/空值时用这些缺省，键存在时
+/// 由宿主经 [`ScriptTemplates`] 覆盖；消费按 oracle `string.Format`（[`format_dotnet`]）语义
+/// （部署 `%n/%s/%d` 模板会原样露出 `%`，= oracle 配现网行为）。
+pub const DEFAULT_START_MARRY_MAN_MSG: &str = "[{0}]: {1} 与 {2} 的婚礼现在开始...";
+/// `MessageSettings.StartMarryWoManMsg`（`MessageSettings.cs:146`，与男版同文）。
+pub const DEFAULT_START_MARRY_WO_MAN_MSG: &str = "[{0}]: {1} 与 {2} 的婚礼现在开始...";
+/// `MessageSettings.StartMarryManAskQuestionMsg`（`MessageSettings.cs:147`）。
+pub const DEFAULT_START_MARRY_MAN_ASK_QUESTION_MSG: &str =
+    "[{0}]: {1} 你愿意娶 {2} 小姐为妻，并照顾她一生一世吗？";
+/// `MessageSettings.StartMarryWoManAskQuestionMsg`（`MessageSettings.cs:148`，与男版同文）。
+pub const DEFAULT_START_MARRY_WO_MAN_ASK_QUESTION_MSG: &str =
+    "[{0}]: {1} 你愿意娶 {2} 小姐为妻，并照顾她一生一世吗？";
+/// `MessageSettings.MarryWoManAnswerQuestionMsg`（`MessageSettings.cs:151`）。
+pub const DEFAULT_MARRY_WO_MAN_ANSWER_QUESTION_MSG: &str =
+    "[{0}]: 我愿意!!!，{2} 先生我愿意让你来照顾我，保护我。";
+/// `MessageSettings.MarryWoManGetMarryMsg`（`MessageSettings.cs:152`）。
+pub const DEFAULT_MARRY_WO_MAN_GET_MARRY_MSG: &str =
+    "[{0}]: 我宣布 {1} 先生与 {2} 小姐正式成为合法夫妻。";
+/// `MessageSettings.MarryWoManDenyMsg`（`MessageSettings.cs:153`）。
+pub const DEFAULT_MARRY_WO_MAN_DENY_MSG: &str =
+    "[{0}]: {1} 你这个好色之徒，谁会愿意嫁给你呀!!!，癞蛤蟆想吃天鹅肉。";
+/// `MessageSettings.MarryWoManCancelMsg`（`MessageSettings.cs:154`）。
+pub const DEFAULT_MARRY_WO_MAN_CANCEL_MSG: &str =
+    "[{0}]: 真是可惜，二个人这个时候才翻脸，你们培养好感情后再来找我吧!!!";
+/// `MessageSettings.ScriptChangeHumanHPMsg`（`MessageSettings.cs:244`）。
+pub const DEFAULT_SCRIPT_CHANGE_HUMAN_HP_MSG: &str = "当前HP值为:{0}";
+/// `MessageSettings.ScriptChangeHumanMPMsg`（`MessageSettings.cs:245`）。
+pub const DEFAULT_SCRIPT_CHANGE_HUMAN_MP_MSG: &str = "当前MP值为:{0}";
+
+/// `String.conf` `[String]` 中脚本引擎消费的 10 个字符串模板键（T-306..T-315）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptTemplateKey {
+    StartMarryManMsg,
+    StartMarryWoManMsg,
+    StartMarryManAskQuestionMsg,
+    StartMarryWoManAskQuestionMsg,
+    MarryWoManAnswerQuestionMsg,
+    MarryWoManGetMarryMsg,
+    MarryWoManDenyMsg,
+    MarryWoManCancelMsg,
+    ScriptChangeHumanHpMsg,
+    ScriptChangeHumanMpMsg,
+}
+
+/// [`ScriptTemplateKey`] 的 C# 源码缺省。
+#[must_use]
+pub fn default_script_template(key: ScriptTemplateKey) -> &'static str {
+    match key {
+        ScriptTemplateKey::StartMarryManMsg => DEFAULT_START_MARRY_MAN_MSG,
+        ScriptTemplateKey::StartMarryWoManMsg => DEFAULT_START_MARRY_WO_MAN_MSG,
+        ScriptTemplateKey::StartMarryManAskQuestionMsg => DEFAULT_START_MARRY_MAN_ASK_QUESTION_MSG,
+        ScriptTemplateKey::StartMarryWoManAskQuestionMsg => {
+            DEFAULT_START_MARRY_WO_MAN_ASK_QUESTION_MSG
+        }
+        ScriptTemplateKey::MarryWoManAnswerQuestionMsg => DEFAULT_MARRY_WO_MAN_ANSWER_QUESTION_MSG,
+        ScriptTemplateKey::MarryWoManGetMarryMsg => DEFAULT_MARRY_WO_MAN_GET_MARRY_MSG,
+        ScriptTemplateKey::MarryWoManDenyMsg => DEFAULT_MARRY_WO_MAN_DENY_MSG,
+        ScriptTemplateKey::MarryWoManCancelMsg => DEFAULT_MARRY_WO_MAN_CANCEL_MSG,
+        ScriptTemplateKey::ScriptChangeHumanHpMsg => DEFAULT_SCRIPT_CHANGE_HUMAN_HP_MSG,
+        ScriptTemplateKey::ScriptChangeHumanMpMsg => DEFAULT_SCRIPT_CHANGE_HUMAN_MP_MSG,
+    }
+}
+
+/// 脚本引擎消费的 10 个字符串模板（宿主从 `StringConf` 填充；缺省 = C# 源码缺省）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptTemplates {
+    pub start_marry_man_msg: String,
+    pub start_marry_wo_man_msg: String,
+    pub start_marry_man_ask_question_msg: String,
+    pub start_marry_wo_man_ask_question_msg: String,
+    pub marry_wo_man_answer_question_msg: String,
+    pub marry_wo_man_get_marry_msg: String,
+    pub marry_wo_man_deny_msg: String,
+    pub marry_wo_man_cancel_msg: String,
+    pub script_change_human_hp_msg: String,
+    pub script_change_human_mp_msg: String,
+}
+
+impl Default for ScriptTemplates {
+    fn default() -> Self {
+        Self {
+            start_marry_man_msg: DEFAULT_START_MARRY_MAN_MSG.to_string(),
+            start_marry_wo_man_msg: DEFAULT_START_MARRY_WO_MAN_MSG.to_string(),
+            start_marry_man_ask_question_msg: DEFAULT_START_MARRY_MAN_ASK_QUESTION_MSG.to_string(),
+            start_marry_wo_man_ask_question_msg: DEFAULT_START_MARRY_WO_MAN_ASK_QUESTION_MSG
+                .to_string(),
+            marry_wo_man_answer_question_msg: DEFAULT_MARRY_WO_MAN_ANSWER_QUESTION_MSG.to_string(),
+            marry_wo_man_get_marry_msg: DEFAULT_MARRY_WO_MAN_GET_MARRY_MSG.to_string(),
+            marry_wo_man_deny_msg: DEFAULT_MARRY_WO_MAN_DENY_MSG.to_string(),
+            marry_wo_man_cancel_msg: DEFAULT_MARRY_WO_MAN_CANCEL_MSG.to_string(),
+            script_change_human_hp_msg: DEFAULT_SCRIPT_CHANGE_HUMAN_HP_MSG.to_string(),
+            script_change_human_mp_msg: DEFAULT_SCRIPT_CHANGE_HUMAN_MP_MSG.to_string(),
+        }
+    }
+}
+
+impl ScriptTemplates {
+    /// 按 key 取模板（空串/缺省已由 [`Default`] 填好）。
+    #[must_use]
+    pub fn get(&self, key: ScriptTemplateKey) -> &str {
+        match key {
+            ScriptTemplateKey::StartMarryManMsg => &self.start_marry_man_msg,
+            ScriptTemplateKey::StartMarryWoManMsg => &self.start_marry_wo_man_msg,
+            ScriptTemplateKey::StartMarryManAskQuestionMsg => {
+                &self.start_marry_man_ask_question_msg
+            }
+            ScriptTemplateKey::StartMarryWoManAskQuestionMsg => {
+                &self.start_marry_wo_man_ask_question_msg
+            }
+            ScriptTemplateKey::MarryWoManAnswerQuestionMsg => {
+                &self.marry_wo_man_answer_question_msg
+            }
+            ScriptTemplateKey::MarryWoManGetMarryMsg => &self.marry_wo_man_get_marry_msg,
+            ScriptTemplateKey::MarryWoManDenyMsg => &self.marry_wo_man_deny_msg,
+            ScriptTemplateKey::MarryWoManCancelMsg => &self.marry_wo_man_cancel_msg,
+            ScriptTemplateKey::ScriptChangeHumanHpMsg => &self.script_change_human_hp_msg,
+            ScriptTemplateKey::ScriptChangeHumanMpMsg => &self.script_change_human_mp_msg,
+        }
+    }
+
+    /// 覆盖单个模板（宿主从 `String.conf` 装配 / 测试用）。
+    pub fn set(&mut self, key: ScriptTemplateKey, value: impl Into<String>) {
+        let value = value.into();
+        match key {
+            ScriptTemplateKey::StartMarryManMsg => self.start_marry_man_msg = value,
+            ScriptTemplateKey::StartMarryWoManMsg => self.start_marry_wo_man_msg = value,
+            ScriptTemplateKey::StartMarryManAskQuestionMsg => {
+                self.start_marry_man_ask_question_msg = value
+            }
+            ScriptTemplateKey::StartMarryWoManAskQuestionMsg => {
+                self.start_marry_wo_man_ask_question_msg = value
+            }
+            ScriptTemplateKey::MarryWoManAnswerQuestionMsg => {
+                self.marry_wo_man_answer_question_msg = value
+            }
+            ScriptTemplateKey::MarryWoManGetMarryMsg => self.marry_wo_man_get_marry_msg = value,
+            ScriptTemplateKey::MarryWoManDenyMsg => self.marry_wo_man_deny_msg = value,
+            ScriptTemplateKey::MarryWoManCancelMsg => self.marry_wo_man_cancel_msg = value,
+            ScriptTemplateKey::ScriptChangeHumanHpMsg => self.script_change_human_hp_msg = value,
+            ScriptTemplateKey::ScriptChangeHumanMpMsg => self.script_change_human_mp_msg = value,
+        }
+    }
+}
+
 /// `ActorRace.Play`（`src/OpenMir2/Enums/Race.cs`）。
 pub const ACTOR_RACE_PLAY: i32 = 0;
 
@@ -573,6 +719,13 @@ pub trait ScriptPlayer {
     /// `SystemShare.Config.ShowScriptActionMsg`
     fn config_show_script_action_msg(&self) -> bool {
         false
+    }
+    /// `MessageSettings.*` 字符串模板（`String.conf` `[String]` 读键；缺省 = C# 源码缺省）。
+    ///
+    /// 宿主适配层（`bins/game-svr` 的 `NpcPlayer`）从 `NpcVars.script_templates` 覆盖；缺省实现
+    /// 供 `MockPlayer`/`NoopPlayer`/`PanicPlayer` 与未装配配置的夹具使用源码缺省。
+    fn script_template(&self, key: ScriptTemplateKey) -> &str {
+        default_script_template(key)
     }
     /// `SystemShare.Config.ReNewLevelClearExp`（C# 分支体已注释，仅读配置）
     fn config_renewlevel_clear_exp(&self) -> bool {

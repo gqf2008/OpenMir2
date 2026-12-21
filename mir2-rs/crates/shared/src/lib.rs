@@ -14,6 +14,8 @@ pub const DUE_MS_TOLERANCE_MS: i64 = 32;
 
 /// **卡 `openmir2-clock-source-single`**：唯一时钟源（`boot_millis_i32` / `unix_millis`）。
 pub mod clock;
+/// `string.Format` 的最小等价（`{0}` 占位符；`String.conf` 模板的 oracle 语义）。
+pub mod dotnet_format;
 pub mod guild_intent;
 pub mod guild_war_intent;
 pub mod hutil;
