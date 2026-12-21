@@ -225,6 +225,12 @@ pub const DEFAULT_WEAPTON_NOT_MAKE_LUCK: &str = "无效!!!";
 /// oracle `MessageSettings.TheWeaponIsCursed`（`MessageSettings.cs:213`；`StringConf.cs:221`）
 /// ——祝福油诅咒支（`SysMsg(Red)`，IT-12）。
 pub const DEFAULT_THE_WEAPON_IS_CURSED: &str = "您的武器被诅咒了。";
+/// oracle `MessageSettings.TheWeaponBroke`（`MessageSettings.cs:62`；`StringConf.cs:74` 读键
+/// `TheWeaponBroke`）——`CheckWeaponUpgrade` 破碎支 `SysMsg(Red, Hint)` 文本。
+pub const DEFAULT_THE_WEAPON_BROKE: &str = "武器破碎!!!";
+/// oracle `MessageSettings.TheWeaponRefineSuccessfull`（`MessageSettings.cs:63`；
+/// `StringConf.cs:75` 读键）——`CheckWeaponUpgrade` 成功支 `SysMsg(Red, Hint)` 文本。
+pub const DEFAULT_THE_WEAPON_REFINE_SUCCESSFULL: &str = "升级成功!!!";
 /// oracle `MessageSettings.WinLottery1Msg..=WinLottery6Msg`（`MessageSettings.cs:204-209`；
 /// `StringConf.cs:212-217` 逐键读），idx0 = `WinLottery1Msg`（一等奖）。
 pub const DEFAULT_WIN_LOTTERY_MSGS: [&str; 6] = [
@@ -397,6 +403,10 @@ pub struct StringConf {
     weapton_make_luck: Option<String>,
     weapton_not_make_luck: Option<String>,
     the_weapon_is_cursed: Option<String>,
+    /// `[String] TheWeaponBroke`（`StringConf.cs:74`；`MessageSettings.cs:62`）。
+    the_weapon_broke: Option<String>,
+    /// `[String] TheWeaponRefineSuccessfull`（`StringConf.cs:75`；`MessageSettings.cs:63`）。
+    the_weapon_refine_successfull: Option<String>,
     // 卡 `openmir2-pk-settlement`：`KillTargetTrigger` 罚则块三条（`StringConf.cs:261-263`）。
     you_murdered_msg: Option<String>,
     you_killed_by_msg: Option<String>,
@@ -671,6 +681,22 @@ impl StringConf {
         self.the_weapon_is_cursed
             .as_deref()
             .unwrap_or(DEFAULT_THE_WEAPON_IS_CURSED)
+    }
+
+    /// `[String] TheWeaponBroke`（`StringConf.cs:74`；`MessageSettings.cs:62`）。
+    #[must_use]
+    pub fn the_weapon_broke(&self) -> &str {
+        self.the_weapon_broke
+            .as_deref()
+            .unwrap_or(DEFAULT_THE_WEAPON_BROKE)
+    }
+
+    /// `[String] TheWeaponRefineSuccessfull`（`StringConf.cs:75`；`MessageSettings.cs:63`）。
+    #[must_use]
+    pub fn the_weapon_refine_successfull(&self) -> &str {
+        self.the_weapon_refine_successfull
+            .as_deref()
+            .unwrap_or(DEFAULT_THE_WEAPON_REFINE_SUCCESSFULL)
     }
 
     /// `[String] YouMurderedMsg`（`StringConf.cs:261`；`MessageSettings.cs:262`）。
@@ -1464,6 +1490,10 @@ pub fn parse(bytes: &[u8]) -> StringConf {
             (Section::String, "WEAPTONMAKELUCK") => &mut conf.weapton_make_luck,
             (Section::String, "WEAPTONNOTMAKELUCK") => &mut conf.weapton_not_make_luck,
             (Section::String, "THEWEAPONISCURSED") => &mut conf.the_weapon_is_cursed,
+            (Section::String, "THEWEAPONBROKE") => &mut conf.the_weapon_broke,
+            (Section::String, "THEWEAPONREFINESUCCESSFULL") => {
+                &mut conf.the_weapon_refine_successfull
+            }
             (Section::String, "YOUMURDEREDMSG") => &mut conf.you_murdered_msg,
             (Section::String, "YOUKILLEDBYMSG") => &mut conf.you_killed_by_msg,
             (Section::String, "YOUPROTECTEDBYLAWOFDEFENSE") => &mut conf.you_protected_msg,
@@ -2152,6 +2182,16 @@ mod string_template_config_tests {
             d2.script_templates(),
             mir2_script::engine::ScriptTemplates::default()
         );
+    }
+
+    #[test]
+    fn parses_weapon_break_and_refine_sysmsg_keys_with_source_defaults() {
+        let c = parse(b"[String]\nTheWeaponBroke=BROKEN!\nTheWeaponRefineSuccessfull=REFINED!\n");
+        assert_eq!(c.the_weapon_broke(), "BROKEN!");
+        assert_eq!(c.the_weapon_refine_successfull(), "REFINED!");
+        let d = StringConf::defaults();
+        assert_eq!(d.the_weapon_broke(), "武器破碎!!!");
+        assert_eq!(d.the_weapon_refine_successfull(), "升级成功!!!");
     }
 
     #[test]

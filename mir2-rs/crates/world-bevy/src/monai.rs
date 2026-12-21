@@ -1882,6 +1882,7 @@ fn ron_attack_impl<A: crate::entity::EntityAccess>(
     target_id: i32,
     n_power: i32,
 ) {
+    crate::world::World::begin_durability_op(sim);
     let Some(attacker) = access.spawn_cloned(actor_id) else {
         return;
     };
@@ -1917,6 +1918,12 @@ fn ron_attack_impl<A: crate::entity::EntityAccess>(
                 last_hitter,
                 &cfg,
             );
+            for ev in std::mem::take(&mut target.pending_struck_durability) {
+                crate::world::World::push_durability_event(
+                    sim,
+                    crate::world::DurabilityTimelineEvent::StruckDurability(ev),
+                );
+            }
             damage = d;
             killed = k;
             struck_power = reduced;
@@ -2724,6 +2731,7 @@ fn fly_axe_attack_impl<A: crate::entity::EntityAccess>(
     actor_id: i32,
     target_id: i32,
 ) {
+    crate::world::World::begin_durability_op(sim);
     let Some((cx, cy, map_id)) = access.get(actor_id).map(|e| (e.x, e.y, e.map_id)) else {
         return;
     };
@@ -2778,12 +2786,27 @@ fn fly_axe_attack_impl<A: crate::entity::EntityAccess>(
             );
             // `PlayObject.StruckDamage` 在 `base.StruckDamage` **之后**的耐久段
             // （`PlayObject.cs:2957/2998-3039`）；函数自身对非玩家目标零动作。
-            if let Some(t) = access.get_mut(target_id) {
+            let struck_outcome = if let Some(t) = access.get_mut(target_id) {
                 let target_race = t.appearance.race;
-                crate::combat::struck_damage_durability(
+                crate::combat::struck_damage_durability_outcome(
                     &mut sim.rng,
                     &mut t.inventory.use_items,
                     target_race,
+                )
+            } else {
+                Default::default()
+            };
+            if !struck_outcome.frames.is_empty() || struck_outcome.recalc {
+                crate::world::World::push_durability_event(
+                    sim,
+                    crate::world::DurabilityTimelineEvent::StruckDurability(
+                        crate::combat::StruckDurabilityEvent {
+                            actor_id: target_id,
+                            frames: struck_outcome.frames,
+                            recalc: struck_outcome.recalc,
+                            items_after: struck_outcome.items_after,
+                        },
+                    ),
                 );
             }
             let (hp, killed) = access
@@ -4305,6 +4328,7 @@ fn class_struck_apply_impl<A: crate::entity::EntityAccess>(
     reduced: i32,
     power: i32,
 ) -> Option<crate::combat::AttackOutcome> {
+    crate::world::World::begin_durability_op(sim);
     let target = access.spawn_cloned(target_id)?;
     let last_hitter = current_last_hitter_impl(access, sim, target_id);
     let cfg = sim.combat_config;
@@ -4319,12 +4343,27 @@ fn class_struck_apply_impl<A: crate::entity::EntityAccess>(
     let final_damage = (reduced * per10 / 10).max(0) as u16;
     let last_hiter_id = target.last_hiter;
     crate::buff::damage_health_impl(access, target_id, i32::from(final_damage), last_hiter_id);
-    if let Some(t) = access.get_mut(target_id) {
+    let struck_outcome = if let Some(t) = access.get_mut(target_id) {
         let target_race = t.appearance.race;
-        crate::combat::struck_damage_durability(
+        crate::combat::struck_damage_durability_outcome(
             &mut sim.rng,
             &mut t.inventory.use_items,
             target_race,
+        )
+    } else {
+        Default::default()
+    };
+    if !struck_outcome.frames.is_empty() || struck_outcome.recalc {
+        crate::world::World::push_durability_event(
+            sim,
+            crate::world::DurabilityTimelineEvent::StruckDurability(
+                crate::combat::StruckDurabilityEvent {
+                    actor_id: target_id,
+                    frames: struck_outcome.frames,
+                    recalc: struck_outcome.recalc,
+                    items_after: struck_outcome.items_after,
+                },
+            ),
         );
     }
     let (hp, killed) = access

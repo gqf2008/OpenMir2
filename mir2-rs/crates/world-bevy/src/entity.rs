@@ -709,6 +709,9 @@ pub struct EntitySpawn {
     pub npc: Option<crate::npc::NpcState>,
     // ---- S4c-2：AI 整块（`insert` 时落成 AiState 组件）----
     pub ai: AnimalState,
+    /// **暂存**（非组件）：`struck_damage_apply` 产生的 `StruckDamage` 耐久/收尾事件；
+    /// 世界侧读取后转抄进 `TickRecord::durability_timeline`（不进 ECS 组件，不回写存档）。
+    pub pending_struck_durability: Vec<crate::combat::StruckDurabilityEvent>,
 }
 
 impl EntitySpawn {
@@ -2096,6 +2099,7 @@ impl EntitySpawn {
                 search_time: PLAYER_SEARCH_TIME,
                 ..AnimalState::default()
             },
+            pending_struck_durability: Vec::new(),
         }
     }
 }
@@ -3488,6 +3492,7 @@ impl EntityStore {
             merchant: merchant.merchant.clone(),
             npc: npc.npc,
             ai: ai.ai.clone(),
+            pending_struck_durability: Vec::new(),
         }
     }
 

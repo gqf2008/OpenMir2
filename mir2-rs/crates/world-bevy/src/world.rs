@@ -31,7 +31,7 @@ use crate::buff::{
 };
 use crate::combat::{
     generate_drops, get_exp_raw, swing_power, win_exp, AttackOutcome, AttackPoisonState,
-    AttackPowerMode, CombatConfig, WeaponWearEvent,
+    AttackPowerMode, CombatConfig, StruckDurabilityEvent, WeaponWearEvent,
 };
 use crate::entity::{EntitySpawn, EntityStore, PvpView, StageSnapshotExt};
 use crate::map::{CellType, FloorItemKind, MapGrid, MapRouteSpec};
@@ -305,6 +305,11 @@ pub struct LampDuraChange {
     pub actor_id: i32,
     /// 线上 `Recog`：燃尽支 = `0`（`:2265`）；千位变化支 = 当前 `Dura`（`:2274`）。
     pub recog: i32,
+    /// 燃尽支 `SendDelItems(UseItems[RighThand])` 的**清位前**槽快照（`Dura` 已先置 0，
+    /// `Index/MakeIndex/DuraMax/Desc` 保留；oracle `PlayObject.Message.cs:2258-2260`）。
+    pub deleted_item: Option<crate::entity::UseItemSlot>,
+    /// 燃尽支 `Light = GetMyLight()` 的新值（`SendRefMsg(RM_CHANGELIGHT)` 的载荷来源）。
+    pub light: Option<u8>,
 }
 
 /// `CheckWeaponUpgrade` 的两个分支（`src/M2Server/Player/PlayObject.cs:4110-4144`）。
@@ -321,6 +326,30 @@ pub enum WeaponUpgradeOutcome {
 pub struct WeaponUpgradeEvent {
     pub actor_id: i32,
     pub outcome: WeaponUpgradeOutcome,
+    /// `CheckWeaponUpgrade` 之前的武器槽快照（`SendDelItems(useItems)` 用；oracle 在
+    /// `CheckWeaponUpgradeStatus` 前 `new UserItem(UseItems[Weapon])`）。
+    pub before: crate::entity::UseItemSlot,
+    /// `CheckWeaponUpgradeStatus` 之后的武器槽快照（成功支 `SendUpdateItem` 用）。
+    pub after: crate::entity::UseItemSlot,
+}
+
+/// **统一耐久事件时间轴**：按 oracle 事件发生序（攻击内 `CheckWeaponUpgrade` → 次级/主目标
+/// `StruckDamage` → `AttackSuccess` 武器磨损）记录同一 tick 的耐久相关事件，供宿主按序单队列出帧
+/// （T-266 ③）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DurabilityTimelineEvent {
+    WeaponUpgrade(WeaponUpgradeEvent),
+    StruckDurability(StruckDurabilityEvent),
+    WeaponWear(WeaponWearEvent),
+}
+
+/// 时间轴条目：`op` 是一次 oracle `Operate`/一次伤害结算的操作序号。宿主按 `op` 分组：
+/// 同一 `op` 的直发帧先发、队列帧共用**一个**收件人优先级堆；不同 `op` 之间按发生序 flush
+/// （跨 actor 的同 tick 事件因此保持 oracle `CheckWeaponUpgrade` 先于后续 `AttackSuccess` 的次序）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DurabilityTimelineEntry {
+    pub op: u64,
+    pub event: DurabilityTimelineEvent,
 }
 
 /// `HUtil32.Round(double)`（`System.Math.Round(x, MidpointRounding.AwayFromZero)`）——值域非负。
@@ -428,6 +457,10 @@ pub struct TickRecord {
     /// 空挥走 `attack_swing` ⇒ 不结算）。宿主按 [`WeaponWearEvent::frames`] 的发帧序出
     /// `SM_DELITEM(202)`（`SendDelItems` 直发）与 `SM_DURACHANGE(642)`。
     pub weapon_wears: Vec<WeaponWearEvent>,
+    /// **统一耐久时间轴**（`openmir2-weapon-durability-tail-20261221`）：同一 tick 内
+    /// `CheckWeaponUpgrade`、`StruckDamage` 耐久段、`AttackSuccess` 武器磨损按**发生序**混排；
+    /// 宿主用这一条队列出帧（取代旧版 `weapon_breaks` 与 `weapon_wears` 两族分别 flush）。
+    pub durability_timeline: Vec<DurabilityTimelineEntry>,
     /// 本 tick 的死亡结算：`(死者 id, 掉落物品数, 金币, 经验归属者, 获得经验)`
     /// —— 归属者取 C# `ExpHitter`（不是 `LastHiter`），见 `Entity::exp_hitter`
     pub deaths: Vec<(i32, usize, i32, Option<i32>, i32)>,
@@ -1565,6 +1598,11 @@ pub struct SimState {
     /// 本 tick `attack_once` 里 `AttackSuccess` 产生的武器磨损待抄事件（见
     /// [`TickRecord::weapon_wears`]）；tick 末尾转抄进记录。
     pub(crate) pending_weapon_wears: Vec<WeaponWearEvent>,
+    /// 统一耐久时间轴待抄事件（见 [`TickRecord::durability_timeline`]）。
+    pub(crate) pending_durability_timeline: Vec<DurabilityTimelineEntry>,
+    /// 当前/下一个耐久操作序号（[`DurabilityTimelineEntry::op`]）。
+    pub(crate) durability_op_current: u64,
+    pub(crate) durability_op_next: u64,
     /// **攻击批 A**：攻杀剑法的可注入运行时（[`YedoRuntime`]）。宿主在每条攻击命令前
     /// [`World::set_attack_skill`] 注入。**缺省空表 ⇒ 无攻杀 ⇒ 整段不跑**（既有 golden 逐字节不变）。
     pub attack_skill: HashMap<i32, YedoRuntime>,
@@ -2195,6 +2233,9 @@ impl SimState {
             lamp_tick_initialized: false,
             pending_weapon_breaks: Vec::new(),
             pending_weapon_wears: Vec::new(),
+            pending_durability_timeline: Vec::new(),
+            durability_op_current: 0,
+            durability_op_next: 0,
             attack_skill: HashMap::new(),
             pending_yedo: Vec::new(),
             pending_hit_modes: std::collections::HashMap::new(),
@@ -2461,6 +2502,10 @@ pub fn output_drain_system(
     record.weapon_breaks.append(&mut sim.pending_weapon_breaks);
     // **642 武器磨损**：同一发生序。
     record.weapon_wears.append(&mut sim.pending_weapon_wears);
+    // **统一耐久时间轴**：升级 → 受击耐久 → 武器磨损，按发生序。
+    record
+        .durability_timeline
+        .append(&mut sim.pending_durability_timeline);
     // **monster-showhp-53**：非 Play 实体的 `ShowHp` 53 事件。
     record
         .show_hp_health_changes
@@ -5396,20 +5441,29 @@ impl World {
         };
         if n_dura == 0 {
             // 燃尽支（`:2260-2272`）。`SendDelItems` 只对 `Race == Play`；本函数的调用面
-            // 恒为玩家（`use_lamps` 的 `Race` 门），`709` 未接（登记）。
+            // 恒为玩家（`use_lamps` 的 `Race` 门）。
+            let mut deleted_item = None;
             if let Some(e) = self.entities.get_mut(actor_id) {
                 e.inventory.use_items[ITEM_LOCATION_RIGHTHAND].dura = 0;
-                // oracle 先 `SendDelItems(UseItems[RighThand])` 再 `Index = 0`；
-                // `SendDelItems` 读的是清位**前**的槽（709 未接 ⇒ 只落状态）。
+                // oracle 先 `SendDelItems(UseItems[RighThand])`（此时 Dura 已置 0、Index 仍 >0）
+                // 再 `Index = 0`；宿主用此快照编码 SM_DELITEM(202)。
+                deleted_item = Some(e.inventory.use_items[ITEM_LOCATION_RIGHTHAND]);
                 e.inventory.use_items[ITEM_LOCATION_RIGHTHAND].index = 0;
             }
             // `Light = GetMyLight()`（`:2263`，在 `Index = 0` 之后算）。
+            let mut new_light = None;
             if let Some(light) = self.my_light_of(actor_id) {
                 if let Some(e) = self.entities.get_mut(actor_id) {
                     e.appearance.light = light;
                 }
+                new_light = Some(light);
             }
-            out.push(LampDuraChange { actor_id, recog: 0 });
+            out.push(LampDuraChange {
+                actor_id,
+                recog: 0,
+                deleted_item,
+                light: new_light,
+            });
         } else if let Some(e) = self.entities.get_mut(actor_id) {
             e.inventory.use_items[ITEM_LOCATION_RIGHTHAND].dura = n_dura;
         }
@@ -5422,8 +5476,29 @@ impl World {
             out.push(LampDuraChange {
                 actor_id,
                 recog: i32::from(dura),
+                deleted_item: None,
+                light: None,
             });
         }
+    }
+
+    /// 开始一次耐久操作（oracle：一次命令/伤害结算的 `Operate` 边界）。同一 `op` 内产生的
+    /// 所有耐久帧共用收件人优先级堆；不同 `op` 依次 flush。
+    pub(crate) fn begin_durability_op(sim: &mut SimState) -> u64 {
+        sim.durability_op_next = sim.durability_op_next.wrapping_add(1);
+        sim.durability_op_current = sim.durability_op_next;
+        sim.durability_op_current
+    }
+
+    /// 把事件按当前 `op` 记入时间轴（`op==0` 时自动开启一个新 op）。
+    pub(crate) fn push_durability_event(sim: &mut SimState, event: DurabilityTimelineEvent) {
+        let op = if sim.durability_op_current == 0 {
+            Self::begin_durability_op(sim)
+        } else {
+            sim.durability_op_current
+        };
+        sim.pending_durability_timeline
+            .push(DurabilityTimelineEntry { op, event });
     }
 
     /// `PlayObject.CheckWeaponUpgrade` + `CheckWeaponUpgradeStatus`
@@ -10878,6 +10953,7 @@ impl World {
             attacks: Vec::new(),
             weapon_breaks: Vec::new(),
             weapon_wears: Vec::new(),
+            durability_timeline: Vec::new(),
             deaths: Vec::new(),
             pk_settlements: Vec::new(),
             death_use_item_drops: Vec::new(),
@@ -13347,6 +13423,8 @@ impl World {
             hit_plus: battle.hit_plus,
             hit_double: battle.hit_double,
         };
+        Self::begin_durability_op(sim);
+        let weapon_before = attacker.use_items[ITEM_LOCATION_WEAPON];
         let weapon_outcome: Option<WeaponUpgradeOutcome> =
             if attacker.race == crate::entity::ACTOR_RACE_PLAY {
                 Self::check_weapon_upgrade_status_impl(
@@ -13356,6 +13434,15 @@ impl World {
             } else {
                 None
             };
+        let weapon_upgrade_event = weapon_outcome.map(|outcome| WeaponUpgradeEvent {
+            actor_id,
+            outcome,
+            before: weapon_before,
+            after: attacker.use_items[ITEM_LOCATION_WEAPON],
+        });
+        if let Some(ev) = weapon_upgrade_event {
+            Self::push_durability_event(sim, DurabilityTimelineEvent::WeaponUpgrade(ev));
+        }
         // `StruckDamage` 的倍率取目标**当下存着**的 `LastHiter`（= 上一次命中者：本次命中者要等
         // 目标下一轮 `Run()` 处理 `RM_STRUCK` 才登记）。默认倍率 10 时数值不可分辨，非默认配置下
         // 才有差异 ⇒ 必须照 oracle 取，别改成本次攻击者。
@@ -13439,6 +13526,10 @@ impl World {
             guild,
             master,
         );
+        // 主目标 `PlayObject.StruckDamage` 的耐久事件（发生在 `_Attack` 内、`AttackSuccess` 之前）。
+        for ev in std::mem::take(&mut target.pending_struck_durability) {
+            Self::push_durability_event(sim, DurabilityTimelineEvent::StruckDurability(ev));
+        }
         // `AttackOutcome.power` 语义 = `GetBaseAttackPoewr` 原值（攻力相带回）。
         outcome.power = ph.power;
         let (poisoned, weapon_wear, suckup) = crate::combat::attack_success_phase_with_suckup(
@@ -13572,12 +13663,11 @@ impl World {
         }
         // 武器升级结算的回写（`UseItems[Weapon]` 是 oracle 的同一个对象；本仓攻方是副本）。
         // 只回写 `use_items`：其余攻方字段在 oracle 里也不由 `AttackDir` 改。
-        if let Some(outcome) = weapon_outcome {
+        if let Some(ev) = weapon_upgrade_event {
             if let Some(e) = access.get_mut(actor_id) {
                 e.inventory.use_items = attacker.use_items;
             }
-            sim.pending_weapon_breaks
-                .push(WeaponUpgradeEvent { actor_id, outcome });
+            sim.pending_weapon_breaks.push(ev);
         }
         // **卡 `openmir2-attack-weapon-wear-642`**：`AttackSuccess` 的武器耐久磨损
         // （`PlayObject.Attack.cs:225-229` → `DoDamageWeapon`）改的是 oracle 的同一个
@@ -13587,10 +13677,12 @@ impl World {
             if let Some(e) = access.get_mut(actor_id) {
                 e.inventory.use_items = attacker.use_items;
             }
-            sim.pending_weapon_wears.push(WeaponWearEvent {
+            let ev = WeaponWearEvent {
                 actor_id,
                 frames: wear.frames,
-            });
+            };
+            Self::push_durability_event(sim, DurabilityTimelineEvent::WeaponWear(ev.clone()));
+            sim.pending_weapon_wears.push(ev);
         }
         // `PlayObject.Attack.cs:230-239` 虹魔吸血（照抄 `(ushort)-n20` 怪癖）：`AttackSuccess`
         // 在 `_Attack` 之后对攻方执行 `DamageHealth(65536-n20)`（正常 HP 下自伤到 0；不是回血）。
@@ -13817,6 +13909,9 @@ impl World {
                 last_hitter,
                 &cfg,
             );
+            for ev in std::mem::take(&mut target.pending_struck_durability) {
+                Self::push_durability_event(sim, DurabilityTimelineEvent::StruckDurability(ev));
+            }
             let now = sim.clock_ms;
             if let Some(mut e) = access.get_mut(neighbor_id) {
                 e.vitals.hp = target.hp;
@@ -14690,6 +14785,7 @@ impl World {
         magic_level: u8,
         caster_level: u8,
     ) -> MotaeboOutcome {
+        Self::begin_durability_op(sim);
         // :1396-1397 `result=false; bo35=true`——Path A 的任何失败分支都留红字支
         //（Path B 入口改 false；被墙挡再置回 true）。
         let mut out = MotaeboOutcome {
@@ -14862,6 +14958,9 @@ impl World {
                 last_hitter,
                 &cfg,
             );
+            for ev in std::mem::take(&mut target.pending_struck_durability) {
+                Self::push_durability_event(sim, DurabilityTimelineEvent::StruckDurability(ev));
+            }
             // 登记不在本卡（golden l0 用 HP=4000 避开）：HP 归 0 的死亡链属怪物 AI 面（B27 同族）。
             if let Some(e) = access.get_mut(tid) {
                 e.vitals.hp = target.hp;
@@ -14905,6 +15004,9 @@ impl World {
                 None,
                 &cfg,
             );
+            for ev in std::mem::take(&mut me.pending_struck_durability) {
+                Self::push_durability_event(sim, DurabilityTimelineEvent::StruckDurability(ev));
+            }
             if let Some(e) = access.get_mut(actor_id) {
                 e.vitals.hp = me.hp;
                 e.inventory.use_items = me.use_items;
@@ -23970,7 +24072,9 @@ mod weapon_durability_tests {
             out,
             vec![LampDuraChange {
                 actor_id: p,
-                recog: 1500
+                recog: 1500,
+                deleted_item: None,
+                light: None,
             }],
             "`:2274` ⇒ Recog = 新 Dura（不是 Param）"
         );
@@ -23992,7 +24096,9 @@ mod weapon_durability_tests {
             out,
             vec![LampDuraChange {
                 actor_id: p,
-                recog: 1500
+                recog: 1500,
+                deleted_item: None,
+                light: None,
             }],
             "耐久未变但两侧取整口径不同 ⇒ 仍发一条（oracle 既有怪癖）"
         );
@@ -24023,7 +24129,15 @@ mod weapon_durability_tests {
             out,
             vec![LampDuraChange {
                 actor_id: p,
-                recog: 0
+                recog: 0,
+                deleted_item: Some(UseItemSlot {
+                    make_index: 1,
+                    index: 1,
+                    dura: 0,
+                    dura_max: 10_000,
+                    desc: [0; 14],
+                }),
+                light: Some(0),
             }],
             "燃尽支 Recog = 0，且不与千位支重复"
         );
@@ -24052,7 +24166,9 @@ mod weapon_durability_tests {
             out,
             vec![LampDuraChange {
                 actor_id: p,
-                recog: 65535
+                recog: 65535,
+                deleted_item: None,
+                light: None,
             }]
         );
         assert_eq!(
@@ -26551,13 +26667,9 @@ mod weapon_durability_tests {
         desc[ITEM_ATTR_WEAPON_UPGRADE] = 13;
         let (mut w, p, mid) = weapon_world(desc);
         let rec = attack_once(&mut w, p, mid);
-        assert_eq!(
-            rec.weapon_breaks,
-            vec![WeaponUpgradeEvent {
-                actor_id: p,
-                outcome: WeaponUpgradeOutcome::Refined
-            }]
-        );
+        assert_eq!(rec.weapon_breaks.len(), 1);
+        assert_eq!(rec.weapon_breaks[0].actor_id, p);
+        assert_eq!(rec.weapon_breaks[0].outcome, WeaponUpgradeOutcome::Refined);
         let wslot = w.entities.get(p).unwrap().use_items[ITEM_LOCATION_WEAPON];
         assert_eq!(wslot.desc[0], 4, "`Desc[0] + Desc[10] - 9`（`:4153`）");
         assert_eq!(wslot.desc[ITEM_ATTR_WEAPON_UPGRADE], 0, "末尾无条件清标记");
@@ -26572,13 +26684,9 @@ mod weapon_durability_tests {
         desc[ITEM_ATTR_WEAPON_UPGRADE] = 10;
         let (mut w, p, mid) = weapon_world(desc);
         let rec = attack_once(&mut w, p, mid);
-        assert_eq!(
-            rec.weapon_breaks,
-            vec![WeaponUpgradeEvent {
-                actor_id: p,
-                outcome: WeaponUpgradeOutcome::Broke
-            }]
-        );
+        assert_eq!(rec.weapon_breaks.len(), 1);
+        assert_eq!(rec.weapon_breaks[0].actor_id, p);
+        assert_eq!(rec.weapon_breaks[0].outcome, WeaponUpgradeOutcome::Broke);
         let wslot = w.entities.get(p).unwrap().use_items[ITEM_LOCATION_WEAPON];
         assert_eq!(
             wslot.index, 0,
@@ -26595,13 +26703,9 @@ mod weapon_durability_tests {
         desc[ITEM_ATTR_WEAPON_UPGRADE] = 1;
         let (mut w, p, mid) = weapon_world(desc);
         let rec = attack_once(&mut w, p, mid);
-        assert_eq!(
-            rec.weapon_breaks,
-            vec![WeaponUpgradeEvent {
-                actor_id: p,
-                outcome: WeaponUpgradeOutcome::Broke
-            }]
-        );
+        assert_eq!(rec.weapon_breaks.len(), 1);
+        assert_eq!(rec.weapon_breaks[0].actor_id, p);
+        assert_eq!(rec.weapon_breaks[0].outcome, WeaponUpgradeOutcome::Broke);
         assert_eq!(
             w.entities.get(p).unwrap().use_items[ITEM_LOCATION_WEAPON].index,
             0
@@ -27361,8 +27465,10 @@ mod c2_rng_obs_tests {
     /// 卡 `openmir2-moxie-hongmo-sets-20261221` 在 `combat.rs` 增虹魔吸血液、卡
     /// `openmir2-gm-teleport-recall-rest-20261221` 在 `combat.rs` 上半部增宝宝变色攻力倍率后：
     /// `attack_direct_roll` 体内取数行移到 1732，命中骰移到 1586（取数语句逐字未改）。
-    const ATTACK_DIRECT_LINE: u32 = 1732;
-    const MAIN_HIT_LINE: u32 = 1586;
+    /// 卡 `openmir2-weapon-durability-tail-20261221` 在 `combat.rs` 增 `StruckDamage` 耐久事件段后：
+    /// `attack_direct_roll` 体内取数行移到 1813，命中骰移到 1667（取数语句逐字未改）。
+    const ATTACK_DIRECT_LINE: u32 = 1813;
+    const MAIN_HIT_LINE: u32 = 1667;
 
     fn hero(w: &mut World, hit_point: u8) -> i32 {
         let mut e = crate::EntitySpawn::new(0, "hero", 5, 5);
@@ -27448,7 +27554,7 @@ mod c2_rng_obs_tests {
     }
 
     /// T7（J10）：无 `hit_point > 0` 门——攻方 `hit_point=0` 时次级骰**仍抽 1 次**
-    /// （`draws()` 差恰 1 且恰一条 `combat.rs:1695` 记录，arg=speed=4），结果面 `hit=false` 无掉血。
+    /// （`draws()` 差恰 1 且恰一条 `combat.rs:1813` 记录，arg=speed=4），结果面 `hit=false` 无掉血。
     #[test]
     fn attack_direct_rolls_even_when_hit_point_zero() {
         let run = |with_neighbor: bool| -> (Vec<DrawRecord>, u64, u16) {
@@ -27486,7 +27592,7 @@ mod c2_rng_obs_tests {
         assert_eq!(hp, 50, "hit_point=0 ⇒ roll < 0 不成立 ⇒ 未命中、无掉血");
     }
 
-    /// T12（J15）：抽序 = 攻力抽 → 次级骰（`combat.rs:1695`）→ 主击骰（`combat.rs:1549`）。
+    /// T12（J15）：抽序 = 攻力抽 → 次级骰（`combat.rs:1813`）→ 主击骰（`combat.rs:1667`）。
     /// 邻居 speed=5、主目标 speed=3 且 `hit_point=5>0`（否则主击骰不抽——7c ③）。
     #[test]
     fn secondary_draws_precede_main_hit_roll() {
