@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "script_account_list",
-  "description": "W-A 前置 C8 / T-223 CHECKACCOUNTLIST + DELACCOUNTLIST（账号名单文件落盘/CRLF/幂等）：fixtures.files 注入 Envir/AccountList.txt = `  WINPLAY0  \\r\\nother\\r\\n`（两点前缀 `..\\AccountList.txt` 经 envir_file_path 剥 `..\\` 指向 Envir/AccountList.txt；登录账号 winplay0 Trim+OrdinalIgnoreCase 命中），并注入 药店-0153 脚本 [@main]：CHECKACCOUNTLIST 命中 → C8_ACCT_HIT；DELACCOUNTLIST 后再次 CHECK → C8_ACCT_DELETED；第二次 DEL 幂等后再 CHECK → C8_ACCT_DELETED2。预期 DEL 后文件逐字节 = `other\\r\\n`（del_from_string_list CRLF 重写；sha256 见 verify），第二次 DEL 不改字节（幂等）。配场景 script_account_list。停栈后 fixtures 还原注入前内容并核对 restore_sha==before_sha。fixtures.files 走既有 sha 门：restore 后/起栈前备份 before_sha256 → GBK 原子写 → 读回 after_sha256；停栈后 restore_fixtures 还原并记 restore_sha256（须 == before_sha256；新建文件还原时删除）；只写私有测试 Envir 根，不改冻结 Envir；两侧由 _check_fixture_symmetry 核同声明。",
+  "description": "W-A 前置 C8 / T-223 CHECKACCOUNTLIST + DELACCOUNTLIST（账号名单文件落盘/CRLF/幂等）：fixtures.files 注入 Envir/AccountList.txt = `  WINPLAY0  \\r\\nother\\r\\n`（药店 Script=Market_Def：脚本 `npc.path()`=`Market_Def`；参数写 `\\..\\AccountList.txt` ⇒ 拼成 `Market_Def\\..\\AccountList.txt`，不以 `..` 开头所以 envir_file_path 不剥前缀，文件系统归一为 Envir/AccountList.txt；若写 `..\\AccountList.txt` 会得 `Market_Def..\\AccountList.txt` 不存在（f1 F1 修正）；登录账号 winplay0 Trim+OrdinalIgnoreCase 命中），并注入 药店-0153 脚本 [@main]：CHECKACCOUNTLIST 命中 → C8_ACCT_HIT；DELACCOUNTLIST 后再次 CHECK → C8_ACCT_DELETED；第二次 DEL 幂等后再 CHECK → C8_ACCT_DELETED2。预期 DEL 后文件逐字节 = `other\\r\\n`（del_from_string_list CRLF 重写；sha256 见 verify），第二次 DEL 不改字节（幂等）。配场景 script_account_list（3 条标记 100：C8_ACCT_HIT / C8_ACCT_DELETED / C8_ACCT_DELETED2）。停栈后 fixtures 还原注入前内容并核对 restore_sha==before_sha。fixtures.files 走既有 sha 门：restore 后/起栈前备份 before_sha256 → GBK 原子写 → 读回 after_sha256；停栈后 restore_fixtures 还原并记 restore_sha256（须 == before_sha256；新建文件还原时删除）；只写私有测试 Envir 根，不改冻结 Envir；两侧由 _check_fixture_symmetry 核同声明。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -168,9 +168,9 @@
   },
   "fixtures": {
     "files": {
-      "Envir/Market_Def/沙巴克/药店-0153.txt": "[@main]\n#IF\nCHECKACCOUNTLIST ..\\AccountList.txt\n#ACT\nSENDMSG 5 C8_ACCT_HIT\n#ELSEACT\nSENDMSG 5 C8_ACCT_MISS\n#IF\nCHECKLEVELEX > 0\n#ACT\nDELACCOUNTLIST ..\\AccountList.txt\n#IF\nCHECKACCOUNTLIST ..\\AccountList.txt\n#ACT\nSENDMSG 5 C8_ACCT_STILL\n#ELSEACT\nSENDMSG 5 C8_ACCT_DELETED\n#IF\nCHECKLEVELEX > 0\n#ACT\nDELACCOUNTLIST ..\\AccountList.txt\n#IF\nCHECKACCOUNTLIST ..\\AccountList.txt\n#ACT\nSENDMSG 5 C8_ACCT_STILL2\n#ELSEACT\nSENDMSG 5 C8_ACCT_DELETED2\n#SAY\nC8 ACCT PROBE\n",
+      "Envir/Market_Def/沙巴克/药店-0153.txt": "[@main]\n#IF\nCHECKACCOUNTLIST \\..\\AccountList.txt\n#ACT\nSENDMSG 5 C8_ACCT_HIT\n#ELSEACT\nSENDMSG 5 C8_ACCT_MISS\n#IF\nCHECKLEVELEX > 0\n#ACT\nDELACCOUNTLIST \\..\\AccountList.txt\n#IF\nCHECKACCOUNTLIST \\..\\AccountList.txt\n#ACT\nSENDMSG 5 C8_ACCT_STILL\n#ELSEACT\nSENDMSG 5 C8_ACCT_DELETED\n#IF\nCHECKLEVELEX > 0\n#ACT\nDELACCOUNTLIST \\..\\AccountList.txt\n#IF\nCHECKACCOUNTLIST \\..\\AccountList.txt\n#ACT\nSENDMSG 5 C8_ACCT_STILL2\n#ELSEACT\nSENDMSG 5 C8_ACCT_DELETED2\n#SAY\nC8 ACCT PROBE\n",
       "Envir/AccountList.txt": "  WINPLAY0  \r\nother\r\n"
     },
-    "note": "C8/T-223：隔离 AccountList.txt（两点前缀、Trim/忽略大小写命中）+ 药店脚本 CHECK/DEL；fixtures.files 走既有 sha 门：restore 后/起栈前备份 before_sha256 → GBK 原子写 → 读回 after_sha256；停栈后 restore_fixtures 还原并记 restore_sha256（须 == before_sha256；新建文件还原时删除）；只写私有测试 Envir 根，不改冻结 Envir；两侧由 _check_fixture_symmetry 核同声明。"
+    "note": "C8/T-223：隔离 AccountList.txt（脚本参数 `\\..\\AccountList.txt` 拼 `Market_Def\\..\\AccountList.txt` ⇒ Envir/AccountList.txt；Trim/忽略大小写命中）+ 药店脚本 CHECK/DEL；fixtures.files 走既有 sha 门：restore 后/起栈前备份 before_sha256 → GBK 原子写 → 读回 after_sha256；停栈后 restore_fixtures 还原并记 restore_sha256（须 == before_sha256；新建文件还原时删除）；只写私有测试 Envir 根，不改冻结 Envir；两侧由 _check_fixture_symmetry 核同声明。"
   }
 }

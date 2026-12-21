@@ -1,6 +1,6 @@
 {
   "name": "script_var_dyn_relogin",
-  "description": "C8 / T-222 W-2 重登隔离场景（docs/dyn-var-host-20261023.md §6）：与 script_var_dyn 同 profile，登录后 click 药店触发 @main 的 VAR/CALCVAR/CHECKVAR 标记；随后 CM_SOFTCLOSE(1009) → relogin 同一账号/角色再 click 药店。oracle 语义：HUMAN/ACCOUNT 表随 PlayObject 销毁 ⇒ 第二次登录应为空再重新计算（时长=180 仍命中 C8_VAR_HUMAN_180）；GLOBAL 服务器级跨重登保留（C8_VAR_GLOBAL_42）。Rust 已知偏差（T-222 M-3）：HUMAN/ACCOUNT 表为进程级 ⇒ 重登残留（时长 180+180=360 ⇒ 按 CHECKVAR `>=` 等值口径变 C8_VAR_HUMAN_MISS）；窗口若观察到残留不得记 PASS（依 docs §6 W-2）。",
+  "description": "C8 / T-222 W-2 重登隔离场景（docs/dyn-var-host-20261023.md §6）：与 script_var_dyn 同 profile，登录后 click 药店触发 @main 的 VAR/CALCVAR/CHECKVAR 标记；随后 CM_SOFTCLOSE(1009) → relogin 同一账号/角色再 click 药店（同一 profile 脚本，不含 CHECKVAR ACCOUNT——oracle 无 Account 分支）。oracle 语义：HUMAN/ACCOUNT 表随 PlayObject 销毁 ⇒ 第二次登录应为空再重新计算（时长=180 仍命中 C8_VAR_HUMAN_180）；GLOBAL 服务器级跨重登保留（C8_VAR_GLOBAL_42）。Rust 已知偏差（T-222 M-3）：HUMAN/ACCOUNT 表为进程级 ⇒ 重登残留（时长 180+180=360 ⇒ 按 CHECKVAR `>=` 等值口径变 C8_VAR_HUMAN_MISS）；窗口若观察到残留不得记 PASS（依 docs §6 W-2）。",
   "placement": {
     "map": "0153",
     "x": 15,

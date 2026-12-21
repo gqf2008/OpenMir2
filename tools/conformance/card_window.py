@@ -10830,6 +10830,7 @@ def _selftest_wa_script_profiles_c8(tmp):
             "files": {"Envir/Market_Def/沙巴克/药店-0153.txt":
                       ["VAR INTEGER GLOBAL 全服数 42", "CALCVAR HUMAN 时长 + 180",
                        "C8_VAR_GLOBAL_42"]},
+            "forbid": ["CHECKVAR ACCOUNT"],
         },
         "script_account_list": {
             "scenarios": ["script_account_list"],
@@ -10859,7 +10860,9 @@ def _selftest_wa_script_profiles_c8(tmp):
             files_decl = (fx_c or {}).get("files") or {}
             ok = (fx_c == fx_r and sorted(files_decl) == sorted(spec["files"])
                   and all(all(n in files_decl[rel] for n in needles)
-                          for rel, needles in spec["files"].items()))
+                          for rel, needles in spec["files"].items())
+                  and all(all(n not in txt for txt in files_decl.values())
+                          for n in spec.get("forbid", [])))
             if "inv" in spec:
                 inv = (fx_c or {}).get("inventory_replace") or []
                 pos, idx, mk, sm = spec["inv"]
@@ -10898,7 +10901,8 @@ def _selftest_wa_script_profiles_c8(tmp):
     expected_acct = b"  WINPLAY0  \r\nother\r\n"
     sha_gate_ok = (fres.get("rc") == 0 and len(recs) == 2
                    and written_acct == expected_acct
-                   and b"CHECKACCOUNTLIST" in open(shop_path, "rb").read()
+                   and b"CHECKACCOUNTLIST \\..\\AccountList.txt" in open(shop_path, "rb").read()
+                   and b"DELACCOUNTLIST \\..\\AccountList.txt" in open(shop_path, "rb").read()
                    and all(r["before_sha256"] == hashlib.sha256(
                        old_shop if r["rel"].endswith("0153.txt") else old_acct).hexdigest()
                            for r in recs)
@@ -10910,7 +10914,8 @@ def _selftest_wa_script_profiles_c8(tmp):
                    and open(shop_path, "rb").read() == old_shop
                    and all(r.get("restore_sha256") == r.get("before_sha256") for r in recs))
     out.append((sha_gate_ok and restored_ok,
-                "C8-2 fixtures.files sha 门：AccountList.txt 注入逐字节 CRLF（`  WINPLAY0  \\r\\nother\\r\\n`）"
+                "C8-2 fixtures.files sha 门：AccountList.txt 注入逐字节 CRLF（`  WINPLAY0  \\r\\nother\\r\\n`）、"
+                "药店脚本参数 \\..\\AccountList.txt（Path=Market_Def）"
                 "与药店脚本覆盖 before_sha→after_sha，还原 restore_sha==before_sha"))
 
     # 全部新场景 --check-scenario rc=0（login_only 只查一次）。
