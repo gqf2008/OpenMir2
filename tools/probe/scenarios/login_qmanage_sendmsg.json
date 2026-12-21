@@ -1,0 +1,24 @@
+{
+  "name": "login_qmanage_sendmsg",
+  "description": "W-A 前置 C5 / T-267 单接收者子集场景：配 profile `login_qmanage_sendmsg.json`（隔离 QManage.txt `@Login` 四个独立块 SENDMSG 0–3）或 `login_qmanage_sendmsg_call.json`（`@Login` #CALL 链形状，目标文件 SENDMSG 2）。仅触发者自己在线（单会话）：direct 脚本预期 4 条 SM_SYSMESSAGE(100)（`C5登录广播0` / `(*) C5登录广播1` / `[QManage]C5登录广播2` / `[winplay0]C5登录广播3`，红字 255/56）；#CALL 脚本预期 1 条 `[QManage]构造店招`。**多接收者（第二在线客户端）扇出依赖 C7 未落 ⇒ 列未验**；QManage 隐藏 NPC 不扇 SM_HEAR(40)。窗口真跑需 CONFORMANCE_PASSWORD。",
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "累计口径等登录帧 + @Login 的 SENDMSG 100（四块可能同批到达，先等首帧）。"
+    },
+    {
+      "sleep": 600,
+      "note": "排空同一批 @Login 的 4 条 100 / #CALL 的 1 条 100（compare 逐帧判）。"
+    }
+  ]
+}

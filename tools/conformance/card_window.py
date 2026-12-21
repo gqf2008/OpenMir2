@@ -10347,6 +10347,121 @@ def _selftest_equipment_fixture(tmp):
     return out
 
 
+def _selftest_wa_login_script_profiles(tmp):
+    """卡 openmir2-wa-login-qmanage-script-fixtures-20261222（C5）：@Login/QManage 脚本 profile + sha 门。"""
+    import subprocess, sys as _sys
+    out = []
+    here = os.path.dirname(os.path.abspath(__file__))
+    prof_dir = os.path.join(here, "..", "window", "profiles")
+    scen_dir = os.path.join(here, "..", "probe", "scenarios")
+    probe = os.path.join(here, "..", "probe", "mir2_probe.py")
+    expected = {
+        "login_qmanage_shutup": {
+            "scenarios": ["login_newchar_qmanage_shutup",
+                          "login_newchar_qmanage_shutup_leak"],
+            "files": {"Envir/MapQuest_def/QManage.txt": "Gmexecute 禁言 self 10000"},
+        },
+        "login_qmanage_startquest_nonempty": {
+            "scenarios": ["login_qmanage_startquest"],
+            "files": {"Envir/MapQuest_def/QManage.txt": "GMEXECUTE 开始提问 @假人指哪打哪"},
+        },
+        "login_qmanage_startquest_empty": {
+            "scenarios": ["login_qmanage_startquest_empty"],
+            "files": {"Envir/MapQuest_def/QManage.txt": "GMEXECUTE 开始提问\n"},
+        },
+        "login_qmanage_sendmsg": {
+            "scenarios": ["login_qmanage_sendmsg"],
+            "files": {"Envir/MapQuest_def/QManage.txt": "SENDMSG 3 C5登录广播3"},
+        },
+        "login_qmanage_sendmsg_call": {
+            "scenarios": ["login_qmanage_sendmsg"],
+            "files": {
+                "Envir/MapQuest_def/QManage.txt": "#CALL [\\ZZ-WA-C5\\ZZ-WA-C5.txt] @构造广播",
+                "Envir/QuestDiary/ZZ-WA-C5/ZZ-WA-C5.txt": "SENDMSG 2 构造店招",
+            },
+        },
+    }
+    profs = {}
+    load_ok = True
+    why = []
+    for name, spec in expected.items():
+        try:
+            prof = load_profile(os.path.join(prof_dir, name + ".json"))
+            fx_c = profile_fixtures(prof, "csharp")
+            fx_r = profile_fixtures(prof, "rust")
+            files_decl = (fx_c or {}).get("files") or {}
+            ok = (fx_c == fx_r and sorted(files_decl) == sorted(spec["files"])
+                  and all(needle in files_decl[rel]
+                          for rel, needle in spec["files"].items()))
+            if name == "login_qmanage_shutup":
+                ok = ok and prof.get("char_name") == "qmgnew01"
+            else:
+                ok = ok and prof.get("char_name") == "winplay0"
+            if not ok:
+                why.append(name)
+            profs[name] = prof
+        except Exception as e:
+            load_ok = False
+            why.append("%s:%s" % (name, e))
+    out.append((load_ok and not why,
+                "C5-1 5 个 script profile 加载/两侧同声明/fixtures.files 脚本形状（%s）"
+                % ("; ".join(why) or "OK")))
+
+    # profile 的 fixtures.files 真走 sha 门：注入（旧 QManage 覆盖 + 新建 #CALL 目标）→ 还原逐字节/新件删除。
+    root = os.path.join(tmp, "c5-login-envir")
+    os.makedirs(os.path.join(root, "Envir", "MapQuest_def"), exist_ok=True)
+    qm_path = os.path.join(root, "Envir", "MapQuest_def", "QManage.txt")
+    old_qm = "[@Login]\n#ACT\n; baseline placeholder\n".encode("gbk")
+    with open(qm_path, "wb") as f:
+        f.write(old_qm)
+    new_file = os.path.join(root, "Envir", "QuestDiary", "ZZ-WA-C5", "ZZ-WA-C5.txt")
+    if os.path.exists(new_file):
+        os.unlink(new_file)
+    decl = profile_fixtures(profs["login_qmanage_sendmsg_call"], "csharp")
+    side_dir = os.path.join(tmp, "c5-login-side")
+    os.makedirs(side_dir, exist_ok=True)
+    runner = Runner(tmp, None, dry_run=False)
+    fres = run_fixtures(runner, "csharp", {}, {"envir_root": root}, decl, {}, side_dir)
+    recs = fres.get("targets") or []
+    injected = open(qm_path, "rb").read()
+    created_txt = open(new_file, "rb").read() if os.path.isfile(new_file) else b""
+    sha_gate_ok = (fres.get("rc") == 0 and len(recs) == 2
+                   and any(r["rel"] == "Envir/MapQuest_def/QManage.txt"
+                           and r["before_sha256"] == hashlib.sha256(old_qm).hexdigest()
+                           and r["after_sha256"] == hashlib.sha256(injected).hexdigest()
+                           and r["changed"] for r in recs)
+                   and any(r["rel"] == "Envir/QuestDiary/ZZ-WA-C5/ZZ-WA-C5.txt"
+                           and r.get("created") for r in recs)
+                   and b"#CALL" in injected and b"SENDMSG 2 " in created_txt)
+    ferr = restore_fixtures(fres) if sha_gate_ok else "inject failed"
+    restored_ok = (ferr is None and open(qm_path, "rb").read() == old_qm
+                   and not os.path.exists(new_file)
+                   and all((r.get("restore_sha256") == "absent" if r.get("created")
+                            else r.get("restore_sha256") == r.get("before_sha256"))
+                           for r in recs))
+    out.append((sha_gate_ok and restored_ok,
+                "C5-2 fixtures.files sha 门：注入备份 before_sha/写后 after_sha、还原 restore_sha==before_sha，"
+                "新建 #CALL 目标还原后删除"))
+
+    # 全部新场景 --check-scenario rc=0。
+    scen_names = sorted({sc for spec in expected.values() for sc in spec["scenarios"]})
+    bad_scen = []
+    for sc in scen_names:
+        try:
+            r = subprocess.run([_sys.executable, "-I", "-B", probe, "--check-scenario",
+                                "--scenario", os.path.join(scen_dir, sc + ".json")],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               timeout=SUBPROCESS_TIMEOUT_S)
+            if r.returncode != 0:
+                bad_scen.append("%s(rc=%s)" % (sc, r.returncode))
+        except subprocess.TimeoutExpired:
+            bad_scen.append("%s(timeout)" % sc)
+    out.append((not bad_scen,
+                "C5-3 %d 个新场景 mir2_probe --check-scenario rc=0（%s）"
+                % (len(scen_names), ", ".join(bad_scen) or "OK")))
+    return out
+
+
 def _selftest_monsters_prepend(tmp):
     """卡 openmir2-fixture-monsters-prepend：前插布局（含反 append 牙）+ RNG 台账裁剪。"""
     out = []
@@ -12840,6 +12955,8 @@ def selftest():
         for cond, msg in _selftest_inventory_fixture(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_equipment_fixture(tmp):
+            chk(cond, msg)
+        for cond, msg in _selftest_wa_login_script_profiles(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_main_exit_code(tmp):
             chk(cond, msg)

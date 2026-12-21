@@ -1,0 +1,40 @@
+{
+  "name": "login_newchar_qmanage_shutup",
+  "description": "W-A 前置 C5 / T-209 + T-210：新角登录 + @Login GMEXECUTE 禁言。`newchr` 步新建角色 qmgnew01（默认参数；账号 winplay0 的基线仅有 winplay0 一个角色，restore 后每侧新建 ⇒ 触发 `#IF ISNEWHUMAN`）；profile `login_qmanage_shutup.json` 的 fixtures.files 注入隔离 QManage.txt `@Login`：`Gmexecute 禁言 self 10000`。预期：两侧各一条禁言回执 SM_SYSMESSAGE(100)（`<角色名> 已被禁言10000分钟`，红字 255/56）且与同批登录帧相对次序一致（compare 逐帧判）；新角登录帧 [50,52,658,654,657,100] 累计口径等齐。窗口真跑需 CONFORMANCE_PASSWORD。",
+  "params": {
+    "newchr_name": "qmgnew01",
+    "job": 0,
+    "hair": 0,
+    "sex": 0
+  },
+  "steps": [
+    {
+      "newchr": {
+        "name": "newchr_name",
+        "job": "job",
+        "hair": "hair",
+        "sex": "sex",
+        "on_exists": "reuse"
+      },
+      "note": "SelGate 相位建新角 qmgnew01（CM_NEWCHR 101）；侧间 restore 复位基线所以每侧都是新角（ISNEWHUMAN）。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "累计口径等登录帧 + 禁言回执 100（profile 的 @Login 脚本产出）。"
+    },
+    {
+      "sleep": 300,
+      "note": "收尾收帧窗口（保证与登录同批的 100 全部落地后再结束）。"
+    }
+  ]
+}
