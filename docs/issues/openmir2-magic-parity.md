@@ -723,6 +723,8 @@ RM 多重集、RNG 序列（4 抽 / 2 抽）、`DrainPasses=2`、`hit_cap=false`
 T-302 / T-303，卡 `openmir2-string-template-delphi-followups`；替换点一旦接上需同步 100 尾）；
 buff 时长的 tick 淘汰由 `enable_buff_tick` 生产线负责，本对拍夹具只显式开启、不推进淘汰窗口。
 
+> **2026-12-21 收口注（卡 `openmir2-string-template-config-20261221`，merge `6849fc068`）**：本节 `:634-636` 与 `:720-723` 的「配置面未接入 `handle_spell_cmd`」「未做 / 登记」「白名单 T-302 / T-303」为 2026-12-05/11-20 历史口径。`DefenceUpTime`/`MagDefenceUpTime` 已由 `String.conf [String]` 13 键接线（缺键/空值回落 `MessageSettings` 源码缺省，`format_dotnet` 语义），whitelist T-302/T-303 2026-12-21 已标已修/退役；旧文保留作历史记录。
+
 ### 25. 28 心灵启示（`SKILL_SHOWHP`）：接线前口径（opc-07 批准）
 
 清单条目 `MG-39`（`src/M2Server/Magic/MagicManager.cs:431-442`）；无外层组条目。以下三条口径先定死，

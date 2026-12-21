@@ -39,6 +39,24 @@ tools/hygiene/tool_selftest_gate.py  工具自测总门（REGISTRY 全量执行�
 tools/hygiene/docs_anchor_gate.py  文档行号/符号锚与散文锚增量门（--prose --base <ref>）  --selftest
 tools/whitelist/              T-* 编号预约（next_t.py）与预约/白名单一致性门（t_reservation_gate.py）  selftest / teeth
 tools/testroot/               test-root guard（manifest/preflight/restore 等；见 tools/testroot/README.md）  selftest.py
+# 其它顶层工具目录（2026-12-21 补齐索引；各目录内脚本/README 为准）
+tools/analysis/               分析脚本（见目录内容）
+tools/collab/                 协作签名/oid 闸/审计脚本（sign_entry.sh/sign_entry.py 等）
+tools/conformance/            一致性夹具/规则/证据（fixtures、rules 等）
+tools/deploy/                 部署脚本（见目录内容）
+tools/diagnose/               诊断工具（见目录内容）
+tools/evidence-hash/          证据哈希工具
+tools/goal/                   goal_gate 目标门与窗口判据 lint
+tools/gw-capture/             网关抓包工具
+tools/m1-acceptance/          M1 验收工具
+tools/m2-acceptance/          M2 验收证据/工具
+tools/mutation/               变异测试工具
+tools/orchestration/          owner 侧编排运行时与约定（见 tools/orchestration/README.md）
+tools/parity/                 对拍辅助工具
+tools/planes-probe/           跨服 planes 探针
+tools/probe/                  探针/场景工具（见 tools/probe/README.md）
+tools/r-batch/                R 批窗口脚本
+tools/release-kit/            发布套件工具
 ```
 
 冲突标记门禁（合并前可跑，零依赖）：`python -I tools/hygiene/conflict_marker_gate.py`
