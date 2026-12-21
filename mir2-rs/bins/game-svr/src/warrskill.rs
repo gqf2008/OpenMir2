@@ -5,7 +5,7 @@
 //! oracle 出处（`src/M2Server/Player/PlayObject.Attack.cs`，行号按 oracle 文件）：
 //! `case SKILL_ERGUM` `:1120`、`SKILL_BANWOL` `:1136`、`SKILL_FIRESWORD` `:1168`、
 //! `SKILL_MOOTEBO` `:1187`、`SKILL_CROSSMOON` `:1218`、`SKILL_TWINBLADE` `:1234`、`SKILL_43` `:1253`。
-//! 这 6 个魔号**不进 `default` 支、不调 `DoSpell`**；3/4/7（同样在 `IsWarrSkill` 名单里）走
+//! 这 7 个魔号**不进 `default` 支、不调 `DoSpell`**；3/4/7（同样在 `IsWarrSkill` 名单里）走
 //! `default`（`:1269`）⇒ 战士门 ⇒ `RM_MAGICFIREFAIL` ⇒ `SM_MAGICFIRE_FAIL(639)`，由
 //! `lib.rs::handle_spell_cmd_with_magic` 既有的 `default_arm && is_warr_skill` 块负责（本模块不碰）。
 //!
@@ -22,10 +22,11 @@
 //! （53=68 < SM_RUSHKUNG 的 RM 低字节 169 < SM100=252）。故本模块按**线上序**直接发：
 //! 短包 → 53 → RUSHKUNG → SM100。
 //!
-//! **已登记偏差（本模块）**：27 的 `DoMotaebo` **真支**（推挤移动/`SM_RUSH`/`SM_STRUCK`/自伤/
-//! 训练尾 `Random(3)+1`）未建模——golden 只有退化输入（`Dir=(byte)nTargetX=101` ⇒ 前方格=自己脚下
-//! ⇒ 假支）；合法方向变体排在 `MagicGolden/Program.cs` 释放之后。走到真支条件时**记 WRN**，
-//! 仍按退化支发 RUSHKUNG/红字（不伪造推挤帧）。
+//! **27 真支（已实装，2026-11-27 `e1850af04`，DEV-MG-07 ③）**：`Arm::Moteebo` 门后调
+//! `World::do_motaebo`（推挤/`SM_RUSH`/`SM_STRUCK`/自伤，含 `n24`/`n28` byte 回绕 BUG-REPLICA）
+//! 与调用点训练尾 `Random(3)+1`/640；原「退化支 + WRN 登记」分支已删。现存 WRN 仅为缺展示表时
+//! 跳过帧的登记；53 帧尾 16B 客户端布局属 D-9 已登记 wire 偏差，与本模块无关。
+//! 合法方向变体待 `MagicGolden/Program.cs` 释放后补 golden（见设计件 dev-mg07-moteebo-design）。
 use crate::downlink;
 use crate::magics::MagicTable;
 use crate::{OnlineRegistry, SessionGround, SimToGate};
