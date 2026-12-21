@@ -274,6 +274,9 @@ fn valid_consumers_hear_targets_skip_masked_cell() {
     let speaker = world.add_entity(player_spawn("speaker", 10, 10));
     let target = world.add_entity(player_spawn("target", 6, 3));
     let other = world.add_entity(player_spawn("other", 8, 8));
+    // `cells[0]`=(0,0) 也放玩家并一起掩码：`map.cell()` 在失败格回落 cells[0]，若格扫漏掉
+    // `cellSuccess` 门，会把 cells[0] 的玩家当成掩码格的对象收进来（本卡 Valid 牙的咬点）。
+    let cell0_player = world.add_entity(player_spawn("cell0", 0, 0));
     world.tick(); // Enter：全部落格
 
     let range = crate::chat::send_ref_msg_range();
@@ -281,32 +284,44 @@ fn valid_consumers_hear_targets_skip_masked_cell() {
         crate::chat::hear_targets(&world, speaker, range)
             .iter()
             .copied()
-            .filter(|id| [speaker, target, other].contains(id))
+            .filter(|id| [speaker, target, other, cell0_player].contains(id))
             .collect::<Vec<_>>(),
         {
-            let mut v = vec![speaker, target, other];
+            let mut v = vec![speaker, target, other, cell0_player];
             v.sort_unstable();
             v
         },
-        "前置：未掩码时三人都收"
+        "前置：未掩码时四人都收"
     );
 
-    // 运行期掩码：目标格 → LowWall。
+    // 运行期掩码：目标格与 cells[0] → LowWall。
     let changed = mir2_world_bevy::castle::apply_structure_events(
         &mut world.maps[0],
-        &[mir2_world_bevy::castle::StructureEvent::SetMapXyFlag {
-            x: 6,
-            y: 3,
-            walk: false,
-        }],
+        &[
+            mir2_world_bevy::castle::StructureEvent::SetMapXyFlag {
+                x: 6,
+                y: 3,
+                walk: false,
+            },
+            mir2_world_bevy::castle::StructureEvent::SetMapXyFlag {
+                x: 0,
+                y: 0,
+                walk: false,
+            },
+        ],
     );
-    assert_eq!(changed, 1);
+    assert_eq!(changed, 2);
     assert!(!world.maps[0].cell_valid(6, 3));
+    assert!(!world.maps[0].cell_valid(0, 0));
 
     let got = crate::chat::hear_targets(&world, speaker, range);
     assert!(
         !got.contains(&target),
         "掩码格上的目标必须被 hear_targets_at 跳过"
+    );
+    assert!(
+        !got.contains(&cell0_player),
+        "GetCellInfo 失败回落 cells[0] 不得误收 cells[0] 的玩家"
     );
     assert!(
         got.contains(&speaker) && got.contains(&other),
