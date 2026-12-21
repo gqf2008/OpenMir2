@@ -1,0 +1,53 @@
+{
+  "name": "login_newchar_qmanage_shutup_leak",
+  "description": "W-A 前置 C5 / T-210 泄漏探针（reviewer-6 I-2 订正口径）：与 login_newchar_qmanage_shutup 同一 profile/新角脚本（@Login `Gmexecute 禁言 self 10000`），登录完成后客户端直呼 `@禁言 qmgnew01 1`（perm 10 命令）。预期：两侧都回 `权限不够!!!`（SM_SYSMESSAGE(100)，红字 255/56）——若 Rust 把 GMEXECUTE 的 Permission=10 泄漏到会话态，会真的执行并回禁言文本，compare 逐帧暴露。窗口真跑需 CONFORMANCE_PASSWORD。",
+  "params": {
+    "newchr_name": "qmgnew01",
+    "job": 0,
+    "hair": 0,
+    "sex": 0
+  },
+  "steps": [
+    {
+      "newchr": {
+        "name": "newchr_name",
+        "job": "job",
+        "hair": "hair",
+        "sex": "sex",
+        "on_exists": "reuse"
+      },
+      "note": "同 login_newchar_qmanage_shutup：新角 qmgnew01（ISNEWHUMAN）。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "等登录帧 + @Login 禁言回执 100。"
+    },
+    {
+      "sleep": 300,
+      "note": "排空登录延迟段后再发客户端直呼命令。"
+    },
+    {
+      "say": "@禁言 qmgnew01 1",
+      "note": "客户端直呼 perm-10 命令（正常权限 0）；oracle 必回 `权限不够!!!`，不应有效果。"
+    },
+    {
+      "wait_for": 100,
+      "timeout_ms": 3000,
+      "note": "等权限门回执（红字），compare 判正文逐字节与两侧一致。"
+    },
+    {
+      "sleep": 200,
+      "note": "收尾收帧窗口。"
+    }
+  ]
+}

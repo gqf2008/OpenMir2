@@ -1,0 +1,24 @@
+{
+  "name": "login_qmanage_startquest_empty",
+  "description": "W-A 前置 C5 / T-219 空名帮助文本场景：配 profile `login_qmanage_startquest_empty.json`（隔离 QManage.txt `@Login` 执行 `GMEXECUTE 开始提问`，无第二参）。ActionOfGmExecute 抬权 10 → 拼 `@开始提问` → StartQuestCommand 空名分支 ⇒ 两侧各一条红字 `命令格式: @开始提问 问答名称`（SM_SYSMESSAGE(100)，Param=MakeWord(255,56)=0x38FF）。窗口真跑需 CONFORMANCE_PASSWORD。",
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "累计口径等登录帧 + 空名帮助 100。"
+    },
+    {
+      "sleep": 300,
+      "note": "收尾收帧窗口。"
+    }
+  ]
+}

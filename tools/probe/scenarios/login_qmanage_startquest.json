@@ -1,0 +1,36 @@
+{
+  "name": "login_qmanage_startquest",
+  "description": "W-A 前置 C5 / T-219 非空名零帧场景：配 profile `login_qmanage_startquest_nonempty.json`（隔离 QManage.txt `@Login` 执行 `GMEXECUTE 开始提问 @假人指哪打哪`）。oracle StartQuestCommand.cs:22 的 SendQuestMsg 整行被注释 ⇒ 非空名零帧、零副作用。步骤：等登录帧 [50,52,658,654,657] → sleep 500 排空延迟段 → 发 `@时间`（正常权限 0 的 DataCommand，必回 100）→ 等 100。若 StartQuest 误发帮助帧，会多出一条 100（compare 暴露）。",
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "等登录核心帧（不依赖隔离 QManage 是否产 100）。"
+    },
+    {
+      "sleep": 500,
+      "note": "排空登录延迟段（654/657 之后可能同批到达的帧）。"
+    },
+    {
+      "say": "@时间",
+      "note": "100 sentinel：@时间 是权限 0 可达命令（gm_batch 同款）。"
+    },
+    {
+      "wait_for": 100,
+      "timeout_ms": 3000,
+      "note": "等 @时间 回执；若 StartQuest 非空名误发帮助会先出现额外 100。"
+    },
+    {
+      "sleep": 200,
+      "note": "收尾收帧窗口。"
+    }
+  ]
+}
