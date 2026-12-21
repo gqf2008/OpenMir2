@@ -3692,6 +3692,385 @@ def restore_inventory_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
 
 
 # ---------------------------------------------------------------------------
+# 装备槽 seeding 夹具（`fixtures.equipment_seed`）
+#
+# 卡 `openmir2-wa-equip-slot-humitems-20261222`（T-226 前置，工具/夹具/场景 only）。
+# 与 `fixtures.inventory_replace` 对称，但目标是装备表 `characters_item`
+# （UseItems 槽 0..12；槽 3 = 项链、槽 4 = 头盔，见 `ItemLocation.cs`）：
+#   - 声明期：`_validate_fixture_equip_seed` 校验形状/越界/重复；
+#     `_fixture_symmetry_key` 要求两侧声明逐字节相同（否则对拍无效）；
+#   - 运行期（restore 之后、起栈之前）：解析角色 → 快照声明槽位整行 →
+#     **目标槽必须为空**（`StdIndex=0 AND MakeIndex=0`；零占位行允许原地 UPDATE 保留 Id）→
+#     模板 `mir2_data.stditems` 存在且 `StdMode`/`Shape` 与声明一致 → 写 → 读回断言 →
+#     未声明槽位行数/指纹不变；失败就地回滚，rc=2；
+#   - 停栈后 `restore_equipment_fixture` 按快照整行（含 Id）写回并重读校验。
+# ---------------------------------------------------------------------------
+EQUIPMENT_FIXTURE_ROW_COLUMNS = ("Id", "Position", "MakeIndex", "StdIndex", "Dura", "DuraMax")
+
+
+def _fixture_equipment_ops(decl):
+    """把 fixtures.equipment_seed 归一成有序操作列表。"""
+    out = []
+    for it in decl.get("equipment_seed") or []:
+        out.append({"op": "seed", "position": int(it["position"]),
+                    "std_index": int(it["index"]), "make_index": int(it["make_index"]),
+                    "std_mode": it.get("std_mode"), "ani_count": it.get("ani_count"),
+                    "dura": int(it.get("dura") or 0),
+                    "dura_max": int(it.get("dura_max") or 0),
+                    "note": it.get("note") or ""})
+    return out
+
+
+def equipment_fingerprint_sql(db, player_id, columns, exclude_positions=()):
+    """读该角色**其它装备槽位**的快照：行数 + 除声明列外余列的 MD5 指纹。
+
+    口径与 `inventory_fingerprint_sql` 相同（`characters_item` 的实表 7 列全属声明列 ⇒
+    退化为只比行数；声明槽位逐行值另由 `targets[].before/after` 与还原校验覆盖）。
+    """
+    skip = {"Id", "PlayerId", "MakeIndex", "Position", "StdIndex", "Dura", "DuraMax"}
+    fp_cols = [c for c in columns if c not in skip]
+    fp = ("COALESCE(MIN(MD5(CONCAT_WS(%s))), '')"
+          % ", CHAR(31), ".join("IFNULL(CAST(`%s` AS CHAR), '~')" % c for c in fp_cols)
+          ) if fp_cols else "''"
+    excl = ""
+    if exclude_positions:
+        excl = " AND `Position` NOT IN (%s)" % ", ".join(str(int(x)) for x in exclude_positions)
+    return ("SELECT COUNT(*), %s\n"
+            "FROM `%s`.`characters_item` WHERE `PlayerId` = %d%s;\n"
+            % (fp, db, int(player_id), excl))
+
+
+def _equipment_char_sql(db, chr_name, login_id, has_deleted):
+    tail = ", `Deleted`" if has_deleted else ""
+    return ("/* equipment */ SELECT COUNT(*), COALESCE(MIN(`Id`), 0)%s FROM `%s`.`characters` "
+            "WHERE `ChrName` = %s AND `LoginID` = %s;\n"
+            % (tail, db, _sql_quote(chr_name), _sql_quote(login_id)))
+
+
+def _equip_row_sql(db, player_id, positions):
+    return ("SELECT `Position`, `Id`, `MakeIndex`, `StdIndex`, `Dura`, `DuraMax`\n"
+            "FROM `%s`.`characters_item`\n"
+            " WHERE `PlayerId` = %d AND `Position` IN (%s)\n"
+            " ORDER BY `Position`, `Id`;\n"
+            % (db, int(player_id), ", ".join(str(int(p)) for p in positions)))
+
+
+def _parse_equip_rows(out):
+    """解析 `_equip_row_sql` 的输出；同槽多行/列数不对 => ConfigError（拒绝在有脏数据的槽上动手）。"""
+    rows = {}
+    for ln in (out or "").splitlines():
+        if not ln.strip():
+            continue
+        parts = ln.split("\t")
+        if len(parts) != len(EQUIPMENT_FIXTURE_ROW_COLUMNS):
+            raise ConfigError("装备行读回列数不是 %d：%r"
+                              % (len(EQUIPMENT_FIXTURE_ROW_COLUMNS), ln[:200]))
+        try:
+            row = {"Position": int(parts[0]), "Id": int(parts[1]),
+                   "MakeIndex": int(parts[2]), "StdIndex": int(parts[3]),
+                   "Dura": int(parts[4]), "DuraMax": int(parts[5])}
+        except ValueError:
+            raise ConfigError("装备行读回含非整数/NULL：%r" % ln[:200])
+        pos = row["Position"]
+        if pos in rows:
+            raise ConfigError("Position=%d 在装备读回里出现多行（脏数据，拒绝预置）" % pos)
+        rows[pos] = row
+    return rows
+
+
+def _equip_write_sql(db, player_id, op, before):
+    """seeding 写语句：零占位行原地 UPDATE（保留 Id）；无行则 INSERT。"""
+    pos = int(op["position"])
+    if before:
+        return ("UPDATE `%s`.`characters_item`\n"
+                " SET `MakeIndex` = %d, `StdIndex` = %d, `Dura` = %d, `DuraMax` = %d\n"
+                " WHERE `Id` = %d AND `PlayerId` = %d AND `Position` = %d;\n"
+                % (db, int(op["make_index"]), int(op["std_index"]),
+                   int(op["dura"]), int(op["dura_max"]),
+                   int(before["Id"]), int(player_id), pos))
+    return ("INSERT INTO `%s`.`characters_item`\n"
+            " (`PlayerId`, `Position`, `MakeIndex`, `StdIndex`, `Dura`, `DuraMax`)\n"
+            " VALUES (%d, %d, %d, %d, %d, %d);\n"
+            % (db, int(player_id), pos, int(op["make_index"]), int(op["std_index"]),
+               int(op["dura"]), int(op["dura_max"])))
+
+
+def _equip_restore_sql(db, player_id, position, row):
+    text = ("DELETE FROM `%s`.`characters_item`\n"
+            " WHERE `PlayerId` = %d AND `Position` = %d;\n"
+            % (db, int(player_id), int(position)))
+    if row:
+        text += ("INSERT INTO `%s`.`characters_item`\n"
+                 " (`Id`, `PlayerId`, `Position`, `MakeIndex`, `StdIndex`, `Dura`, `DuraMax`)\n"
+                 " VALUES (%d, %d, %d, %d, %d, %d, %d);\n"
+                 % (db, int(row["Id"]), int(player_id), int(position),
+                    int(row["MakeIndex"]), int(row["StdIndex"]),
+                    int(row["Dura"]), int(row["DuraMax"])))
+    return text
+
+
+def _equip_resolve_player(runner, side, prof, sc, env, timeout):
+    """解析目标库/角色行与 `characters_item` 列（与 `_inv_resolve_player` 同口径）。"""
+    db = placement_characters_db(side, sc)
+    pairing = _check_db_pairing(side, placement_envir_root(side, sc), db)
+    client = placement_db_client(prof, side)
+    argv = _mysql_argv(client)
+    chr_name = str(prof.get("char_name") or "")
+    login_id = str(prof.get("account") or "")
+    if not chr_name or not login_id:
+        raise ConfigError("装备槽夹具需要 profile 的 char_name/account")
+
+    def sql(tag, text):
+        rc, out, err = runner.run(side, tag, argv, env=env, timeout=timeout,
+                                  stdin_text=text, capture=True)
+        if rc != 0:
+            raise ConfigError("%s 执行失败（mysql rc=%s）：%s"
+                              % (tag, rc, (err or out or "").strip()[:400]))
+        return out
+
+    char_cols_out = sql("equipment_fixture.character.columns",
+                        "SHOW COLUMNS FROM `%s`.`characters`;\n" % db)
+    char_columns = [ln.split("\t")[0] for ln in char_cols_out.splitlines() if ln.strip()]
+    char_missing = [c for c in ("Id", "ChrName", "LoginID") if c not in char_columns]
+    if char_missing:
+        raise ConfigError("%s.characters 缺列 %s：表结构与预期不符" % (db, char_missing))
+    char_sql = _equipment_char_sql(db, chr_name, login_id, "Deleted" in char_columns)
+    parts = (sql("equipment_fixture.character", char_sql) or "").strip().split("\t")
+    try:
+        count = int(parts[0])
+        player_id = int(parts[1])
+        deleted = int(parts[2]) if len(parts) > 2 else 0
+    except (ValueError, IndexError):
+        raise ConfigError("equipment_fixture.character 返回无法解析：%r" % (parts,))
+    if count == 0:
+        raise ConfigError("角色不存在：%s.characters 无 ChrName=%r LoginID=%r 的行"
+                          % (db, chr_name, login_id))
+    if count > 1:
+        raise ConfigError("角色行不唯一：ChrName=%r LoginID=%r 命中 %d 行"
+                          % (chr_name, login_id, count))
+    if deleted:
+        raise ConfigError("角色已删除（Deleted=%d）：ChrName=%r" % (deleted, chr_name))
+    cols_out = sql("equipment_fixture.columns",
+                   "SHOW COLUMNS FROM `%s`.`characters_item`;\n" % db)
+    columns = [ln.split("\t")[0] for ln in cols_out.splitlines() if ln.strip()]
+    for need in ("PlayerId", "Position", "MakeIndex", "StdIndex", "Dura", "DuraMax"):
+        if need not in columns:
+            raise ConfigError("%s.characters_item 缺列 %s（表结构与预期不符，拒绝）"
+                              % (db, need))
+    return {"db": db, "pairing": pairing, "client": client, "argv": argv,
+            "chr_name": chr_name, "player_id": player_id, "columns": columns,
+            "sql": sql, "char_sql": char_sql}
+
+
+def run_equipment_fixture(runner, side, prof, sc, decl, env, side_dir,
+                          timeout=SUBPROCESS_TIMEOUT_S):
+    """起栈前应用 `fixtures.equipment_seed`（返回证据 dict；rc=0 才算完成）。
+
+    fail-closed：目标角色/模板不存在、槽位已占用、同槽多行、模板 StdMode/Shape 与声明不符、
+    写后读回不符、其它槽位行数/指纹变化 ⇒ rc=2；已写项就地回滚。停栈后的最终还原由
+    `restore_equipment_fixture` 负责。
+    """
+    ops = _fixture_equipment_ops(decl)
+    res = {"side": side, "declared": {"equipment_seed": decl.get("equipment_seed")},
+           "action": None, "db": None, "player_id": None,
+           "fingerprint": {"before": None, "after": None},
+           "targets": [], "sql": {}, "rc": None, "error": None}
+    if not ops:
+        res["action"] = "noop"
+        res["rc"] = 0
+        return res
+    if getattr(runner, "dry_run", False):
+        res["action"] = "dry-run"
+        res["sql"]["write"] = [_equip_write_sql("<db>", -1, op, None).strip() for op in ops]
+        positions = [op["position"] for op in ops]
+        runner.log("[%s] 装备槽夹具（dry-run 不连库）：%d 项 positions=%s"
+                   % (side, len(ops), positions))
+        for op in ops:
+            runner.log("[%s]   seed    Position=%d StdIndex=%d MakeIndex=%d"
+                       % (side, op["position"], op["std_index"], op["make_index"]))
+        res["rc"] = 0
+        return res
+    try:
+        ctx = _equip_resolve_player(runner, side, prof, sc, env, timeout)
+    except ConfigError as e:
+        res["error"] = "装备槽夹具前置校验失败：%s" % e
+        res["rc"] = 2
+        return res
+    # 凭据只放内存 `_session`；写盘一律经 `level_evidence()` 过滤（与 inventory_fixture 同款）。
+    res["_session"] = {"client": ctx["client"], "argv": ctx["argv"]}
+    res["db"] = ctx["db"]
+    res["db_pairing"] = ctx["pairing"]
+    res["player_id"] = ctx["player_id"]
+    sql = ctx["sql"]
+    db, pid = ctx["db"], ctx["player_id"]
+    positions = [op["position"] for op in ops]
+    try:
+        fp_sql = equipment_fingerprint_sql(db, pid, ctx["columns"],
+                                           exclude_positions=positions)
+        res["sql"]["read"] = fp_sql.strip()
+        res["fingerprint"]["before"] = _parse_inventory_fp(
+            sql("equipment_fixture.read", fp_sql))
+        snap_sql = _equip_row_sql(db, pid, positions)
+        res["sql"]["snapshot"] = snap_sql.strip()
+        before_rows = _parse_equip_rows(sql("equipment_fixture.snapshot", snap_sql))
+
+        # 先把全部槽位/模板前置校验完，一个字节都不写。
+        for op in ops:
+            ev = {"position": op["position"], "op": op["op"],
+                  "before": before_rows.get(op["position"]), "after": None}
+            b = ev["before"]
+            # 占用 = 这一格真有物品（空占位行 StdIndex=0 且 MakeIndex=0 不算占用；
+            # 与 inventory_replace 的占用谓词同口径）。
+            if b is not None and (b["StdIndex"] != 0 or b["MakeIndex"] != 0):
+                raise ConfigError(
+                    "equipment_seed: Position=%d 已占用（StdIndex=%d MakeIndex=%d）"
+                    "——seeding 只写空槽，拒绝覆盖" % (op["position"],
+                                                     b["StdIndex"], b["MakeIndex"]))
+            tpl = sql("equipment_fixture.template",
+                      "SELECT `StdMode`, `Shape` FROM `mir2_data`.`stditems`\n"
+                      " WHERE `Id` = %d;\n" % op["std_index"]).strip().splitlines()
+            if not tpl:
+                raise ConfigError("equipment_seed: 物品模板 index=%d 不存在"
+                                  "（mir2_data.stditems）" % op["std_index"])
+            tparts = tpl[0].split("\t")
+            try:
+                std_mode = (int(tparts[0])
+                            if tparts[0] not in ("", "NULL") else None)
+                shape = (int(tparts[1])
+                         if len(tparts) > 1 and tparts[1] not in ("", "NULL") else None)
+            except ValueError:
+                raise ConfigError(
+                    "equipment_seed: 模板 index=%d 的 StdMode/Shape 无法解析：%r"
+                    % (op["std_index"], tpl[0][:200]))
+            if op["std_mode"] is not None and std_mode != op["std_mode"]:
+                raise ConfigError(
+                    "equipment_seed: index=%d 的 StdMode=%r 与声明 %r 不符"
+                    % (op["std_index"], std_mode, op["std_mode"]))
+            if op["ani_count"] is not None and shape != op["ani_count"]:
+                raise ConfigError(
+                    "equipment_seed: index=%d 的 Shape=%r 与声明 ani_count=%r 不符"
+                    % (op["std_index"], shape, op["ani_count"]))
+            ev.update({"std_index": op["std_index"], "make_index": op["make_index"],
+                       "dura": op["dura"], "dura_max": op["dura_max"]})
+            res["targets"].append(ev)
+
+        for op, ev in zip(ops, res["targets"]):
+            pos = op["position"]
+            write_sql = _equip_write_sql(db, pid, op, ev["before"])
+            res["sql"]["write_%d" % pos] = write_sql.strip()
+            sql("equipment_fixture.write_%d" % pos, write_sql)
+            ev["applied"] = True
+            got = _parse_equip_rows(sql("equipment_fixture.verify_%d" % pos,
+                                        _equip_row_sql(db, pid, [pos])))
+            ev["after"] = got.get(pos)
+            row = ev["after"]
+            if row is None:
+                raise ConfigError("equipment_seed: Position=%d 写后读不到行" % pos)
+            want = {"Position": pos, "MakeIndex": op["make_index"],
+                    "StdIndex": op["std_index"], "Dura": op["dura"],
+                    "DuraMax": op["dura_max"]}
+            for k, v in want.items():
+                if row.get(k) != v:
+                    raise ConfigError(
+                        "equipment_seed: Position=%d 读回 %s=%r != %r"
+                        % (pos, k, row.get(k), v))
+        after_fp = _parse_inventory_fp(sql("equipment_fixture.verify", fp_sql))
+        res["fingerprint"]["after"] = after_fp
+        b, a = res["fingerprint"]["before"], after_fp
+        if a["count"] != b["count"]:
+            raise ConfigError(
+                "装备槽 seeding: 其它槽位的行数变了（%d → %d）——动到了未声明的行"
+                % (b["count"], a["count"]))
+        if a["fp"] != b["fp"]:
+            raise ConfigError("装备槽 seeding: 其它槽位的指纹变了（%r → %r）"
+                              % (b["fp"], a["fp"]))
+        res["action"] = "applied"
+        res["rc"] = 0
+        return res
+    except (ConfigError, OSError) as e:
+        rb = _rollback_equipment_fixture(runner, res, env, timeout)
+        res["rollback_error"] = rb
+        res["error"] = "装备槽夹具失败：%s" % e
+        res["rc"] = 2
+        return res
+
+
+def _rollback_equipment_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
+    """就地回滚已应用项（写后校验失败时用）；返回错误串或 None。"""
+    sess = res.get("_session") or {}
+    argv = sess.get("argv")
+    db = res.get("db")
+    pid = res.get("player_id")
+    if not argv or not db or pid is None:
+        return "装备槽夹具回滚缺少连接信息"
+    errs = []
+    for ev in reversed(res.get("targets") or []):
+        if not ev.get("applied"):
+            continue
+        pos = ev["position"]
+        try:
+            text = _equip_restore_sql(db, pid, pos, ev.get("before"))
+            rc, out, e = runner.run(res["side"], "equipment_fixture.rollback_%d" % pos,
+                                    argv, env=env, timeout=timeout,
+                                    stdin_text=text, capture=True)
+            if rc != 0:
+                errs.append("Position=%d 回滚 mysql rc=%s：%s"
+                            % (pos, rc, (e or out or "").strip()[:200]))
+                continue
+            rc, out, e = runner.run(
+                res["side"], "equipment_fixture.rollback_verify_%d" % pos, argv,
+                env=env, timeout=timeout,
+                stdin_text=_equip_row_sql(db, pid, [pos]), capture=True)
+            if rc != 0:
+                errs.append("Position=%d 回滚后读回失败（mysql rc=%s）" % (pos, rc))
+                continue
+            got = _parse_equip_rows(out)
+            if got.get(pos) != ev.get("before"):
+                errs.append("Position=%d 回滚后行 %r != 写前 %r"
+                            % (pos, got.get(pos), ev.get("before")))
+        except (ConfigError, OSError) as e:
+            errs.append("Position=%d 回滚异常：%s" % (pos, e))
+    return "；".join(errs) if errs else None
+
+
+def restore_equipment_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
+    """停栈后按快照整行还原装备槽，并**重读**逐槽校验；失败返回错误串（调用方升级 rc=2）。"""
+    if not res or res.get("action") not in ("applied",):
+        return None
+    errs = []
+    sess = res.get("_session") or {}
+    argv = sess.get("argv")
+    db, pid = res.get("db"), res.get("player_id")
+    if not argv or not db or pid is None:
+        return "装备槽夹具还原缺少连接信息"
+    for ev in reversed(res.get("targets") or []):
+        pos = ev["position"]
+        try:
+            text = _equip_restore_sql(db, pid, pos, ev.get("before"))
+            rc, out, e = runner.run(res["side"], "equipment_fixture.restore_%d" % pos,
+                                    argv, env=env, timeout=timeout,
+                                    stdin_text=text, capture=True)
+            if rc != 0:
+                errs.append("Position=%d 还原 mysql rc=%s：%s"
+                            % (pos, rc, (e or out or "").strip()[:200]))
+                continue
+            rc, out, e = runner.run(
+                res["side"], "equipment_fixture.restore_verify_%d" % pos, argv,
+                env=env, timeout=timeout,
+                stdin_text=_equip_row_sql(db, pid, [pos]), capture=True)
+            if rc != 0:
+                errs.append("Position=%d 还原后读回失败（mysql rc=%s）" % (pos, rc))
+                continue
+            got = _parse_equip_rows(out)
+            if got.get(pos) != ev.get("before"):
+                errs.append("Position=%d 还原后行 %r != 写前 %r"
+                            % (pos, got.get(pos), ev.get("before")))
+        except (ConfigError, OSError) as e:
+            errs.append("Position=%d 还原异常：%s" % (pos, e))
+    return "；".join(errs) if errs else None
+
+
+# ---------------------------------------------------------------------------
 # 资产声明通道（assets）：restore 之后、起栈之前把「角色资产列」UPDATE 到目标值
 #
 # 卡 `openmir2-window-gold-declaration-channel`。部署前置卡
@@ -4428,7 +4807,7 @@ def check_rng_ledger(path):
 #:   * `config_overrides` / `castle_list` / `castle_files` —— 配置文件与城堡前置
 #:     （卡 `openmir2-window-fixture-castle`）。
 FIXTURE_KEYS = ("monsters", "config_overrides", "castle_list", "castle_files", "level",
-                "inventory_replace", "inventory_drop", "files", "note")
+                "inventory_replace", "inventory_drop", "equipment_seed", "files", "note")
 
 #: 卡 `openmir2-gm-script-fixture` A5：`fixtures.files` 的白名单根 —— 只许写
 #: `<envir_root>/Envir/` 下的相对路径（脚本注入面），禁绝对路径与 `..`。
@@ -4507,6 +4886,66 @@ def _validate_fixture_inv_drop(value, where):
             raise ConfigError("%s.position=%d 重复" % (w, pos))
         seen.add(pos)
         out.append({"position": pos, "note": note})
+    return out
+
+
+#: `fixtures.equipment_seed`（卡 `openmir2-wa-equip-slot-humitems-20261222`）：
+#: 装备槽 seeding（`characters_item`，UseItems 槽 0..12；oracle `ItemLocation`：
+#: 槽 3 = 项链、槽 4 = 头盔）。语义 = **只写空槽**：目标槽原有真实物品
+#: （`StdIndex <> 0 OR MakeIndex <> 0`）⇒ fail-closed（拒绝覆盖）；基线零占位行
+#: 可被原地 UPDATE（保留 `Id`），停栈后按写前快照整行还原并重读校验。
+EQUIPMENT_MAX_SLOTS = 13
+FIXTURE_EQUIP_SEED_KEYS = {"position", "index", "make_index", "std_mode",
+                           "ani_count", "dura", "dura_max", "note"}
+
+
+def _validate_fixture_equip_seed(value, where):
+    if not isinstance(value, list) or not value:
+        raise ConfigError("%s.equipment_seed 必须是非空数组" % where)
+    out, seen_pos, seen_make = [], set(), set()
+    for i, it in enumerate(value):
+        w = "%s.equipment_seed[%d]" % (where, i)
+        if not isinstance(it, dict):
+            raise ConfigError("%s 必须是对象" % w)
+        bad = set(it) - FIXTURE_EQUIP_SEED_KEYS
+        if bad:
+            raise ConfigError("%s 有未知键 %s（allow=%s）"
+                              % (w, sorted(bad), sorted(FIXTURE_EQUIP_SEED_KEYS)))
+        for k in ("position", "index", "make_index"):
+            if k not in it:
+                raise ConfigError("%s 缺必填键 %s" % (w, k))
+        vals = {}
+        for k in ("position", "index", "make_index", "std_mode", "ani_count",
+                  "dura", "dura_max"):
+            if k not in it or it[k] is None:
+                continue
+            v = it[k]
+            if not isinstance(v, int) or isinstance(v, bool):
+                raise ConfigError("%s.%s 必须是整数（实际 %r）" % (w, k, v))
+            if v < 0 or v > 0xFFFFFFFF:
+                raise ConfigError("%s.%s=%r 越界（0..4294967295）" % (w, k, v))
+            vals[k] = v
+        pos = vals["position"]
+        if pos >= EQUIPMENT_MAX_SLOTS:
+            raise ConfigError("%s.position=%d 越界（0..%d）"
+                              % (w, pos, EQUIPMENT_MAX_SLOTS - 1))
+        if pos in seen_pos:
+            raise ConfigError("%s.position=%d 重复（同一槽位只能声明一次）" % (w, pos))
+        seen_pos.add(pos)
+        mk = vals["make_index"]
+        if mk <= 0:
+            raise ConfigError("%s.make_index 必须 >0" % w)
+        if mk in seen_make:
+            raise ConfigError("%s.make_index=%d 重复（同一侧唯一）" % (w, mk))
+        seen_make.add(mk)
+        if it.get("note") is not None and not isinstance(it["note"], str):
+            raise ConfigError("%s.note 必须是字符串" % w)
+        out.append({"position": pos, "index": vals["index"],
+                    "make_index": mk,
+                    "std_mode": vals.get("std_mode"),
+                    "ani_count": vals.get("ani_count"),
+                    "dura": vals.get("dura", 0), "dura_max": vals.get("dura_max", 0),
+                    "note": it.get("note") or ""})
     return out
 
 #: 夹具行的第 7 列 `ZenTime`（分钟）**必须 > 0**：两端解析器都按 `ZenTime = 列值*60*1000` 后
@@ -4878,7 +5317,7 @@ def _validate_fixture_decl(decl, where):
         raise ConfigError("%s.note 必须是字符串" % where)
     out = {"monsters": None, "config_overrides": {}, "castle_list": None,
            "castle_files": {}, "level": None, "inventory_replace": None,
-           "inventory_drop": None, "note": note}
+           "inventory_drop": None, "equipment_seed": None, "note": note}
     if "monsters" in decl:
         out["monsters"] = _validate_monsters(decl["monsters"], where + ".monsters")
     out.update(_validate_fixture_files(decl, where))
@@ -4887,6 +5326,9 @@ def _validate_fixture_decl(decl, where):
             decl["inventory_replace"], where)
     if "inventory_drop" in decl:
         out["inventory_drop"] = _validate_fixture_inv_drop(decl["inventory_drop"], where)
+    if "equipment_seed" in decl:
+        out["equipment_seed"] = _validate_fixture_equip_seed(
+            decl["equipment_seed"], where)
     pos_r = {it["position"] for it in (out["inventory_replace"] or [])}
     pos_d = {it["position"] for it in (out["inventory_drop"] or [])}
     if pos_r & pos_d:
@@ -4901,9 +5343,10 @@ def _validate_fixture_decl(decl, where):
     if not (out["monsters"] or out["config_overrides"]
             or out["castle_list"] is not None or out["castle_files"] or out["files"]
             or out["level"] is not None or out["inventory_replace"]
-            or out["inventory_drop"]):
+            or out["inventory_drop"] or out["equipment_seed"]):
         raise ConfigError("%s 只声明了 note：至少要给 monsters / config_overrides / "
-                          "castle_list / castle_files / level 之一" % where)
+                          "castle_list / castle_files / level / inventory_replace / "
+                          "inventory_drop / equipment_seed 之一" % where)
     return out
 
 
@@ -4930,12 +5373,14 @@ def profile_fixtures(prof, side=None):
 
 
 def _fixture_symmetry_key(decl):
-    """两侧必须一致的**六项**：castle 三件套（`castle_list` / `castle_files` /
-    `config_overrides`）+ `level` + `inventory_replace` + `inventory_drop`。
+    """两侧必须一致的**七项**：castle 三件套（`castle_list` / `castle_files` /
+    `config_overrides`）+ `level` + `inventory_replace` + `inventory_drop` +
+    `equipment_seed`。
 
     `monsters` **不**在这些里（怪物夹具允许按侧独立声明；其语义是「往本侧 MonGen 前插」，
-    不改变两侧配置基线）。其余六项直接决定两侧运行时的城堡/配置/角色状态——不同就是对拍
-    无效（W-TAX-2 尤其要求同值；inventory 写的是同一角色的背包槽）。
+    不改变两侧配置基线）。其余项直接决定两侧运行时的城堡/配置/角色状态——不同就是对拍
+    无效（W-TAX-2 尤其要求同值；inventory 写的是同一角色的背包槽，equipment_seed 写的是
+    同一角色的装备槽 `characters_item`）。
     """
     decl = decl or {}
     cl = decl.get("castle_list")
@@ -4949,12 +5394,14 @@ def _fixture_symmetry_key(decl):
             json.dumps(decl.get("inventory_replace") or [], sort_keys=True,
                        ensure_ascii=False),
             json.dumps(decl.get("inventory_drop") or [], sort_keys=True,
+                       ensure_ascii=False),
+            json.dumps(decl.get("equipment_seed") or [], sort_keys=True,
                        ensure_ascii=False))
 
 
 def _check_fixture_symmetry(fixtures_by_side):
-    """两侧**夹具声明**（castle 三件套 / `level` / `inventory_replace` / `inventory_drop`）
-    必须一致。
+    """两侧**夹具声明**（castle 三件套 / `level` / `inventory_replace` / `inventory_drop` /
+    `equipment_seed`）必须一致。
 
     为什么必须在这里拦：`castle_list_symmetry` 门（preflight）跑在**起栈前**，看的是夹具
     写盘**之前**的 `Castle/List.txt`；而夹具在 `run_side` 里 restore 之后、起栈之前才按侧写，
@@ -4970,19 +5417,21 @@ def _check_fixture_symmetry(fixtures_by_side):
         for side in sorted(keys):
             decl = fixtures_by_side[side] or {}
             shown.append("%s{castle_list=%r, castle_files=%r, config_overrides=%r, "
-                         "level=%r, inventory_replace=%r, inventory_drop=%r}"
+                         "level=%r, inventory_replace=%r, inventory_drop=%r, "
+                         "equipment_seed=%r}"
                          % (side, decl.get("castle_list"),
                             decl.get("castle_files") or {},
                             decl.get("config_overrides") or {},
                             decl.get("level"),
                             decl.get("inventory_replace"),
-                            decl.get("inventory_drop")))
+                            decl.get("inventory_drop"),
+                            decl.get("equipment_seed")))
         raise ConfigError(
             "两侧夹具不一致（castle 三件套 / level / inventory）（%s）：`castle_list` 会让 "
             "`castle_list_symmetry` 门失效（门在写盘**之前**检查，夹具在写**之后**生效）；"
-            "`castle_files`/`config_overrides`/`level`/`inventory_*` 不同则两侧运行时状态"
-            "不同、对拍无效 ⇒ 把这些项只写在**顶层 fixtures**（两侧同值）；若某侧必须用 "
-            "`sides.<side>.fixtures` 覆盖，也要把同一份声明一起带上"
+            "`castle_files`/`config_overrides`/`level`/`inventory_*`/`equipment_seed` "
+            "不同则两侧运行时状态不同、对拍无效 ⇒ 把这些项只写在**顶层 fixtures**（两侧同值）；"
+            "若某侧必须用 `sides.<side>.fixtures` 覆盖，也要把同一份声明一起带上"
             % ", ".join(shown))
 
 
@@ -5793,6 +6242,7 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
     stack_attempted = False
     level_state = None  # 等级夹具的内存态（含凭据）；落盘只用 level_evidence()
     inventory_fixture_state = None  # 背包替换/丢弃夹具内存态（含凭据）
+    equipment_fixture_state = None  # 装备槽 seeding 夹具内存态（含凭据）
     try:
         # 1) 恢复基线
         restore_argv = expand_argv(sc["restore"], ctx)
@@ -5919,6 +6369,24 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
                 if inventory_fixture_state.get("rc") != 0:
                     res["error"] = (inventory_fixture_state.get("error")
                                     or "背包替换/丢弃夹具失败")
+                    return res
+            # 装备槽 seeding 夹具（DB 侧 `characters_item`，卡 openmir2-wa-equip-slot-humitems）：
+            # 同款「起栈前写 + 停栈后整行还原」；槽位已占/模板缺失/声明不符 ⇒ fail-closed。
+            if fixtures_decl.get("equipment_seed"):
+                equipment_fixture_state = run_equipment_fixture(
+                    runner, side, prof, sc, fixtures_decl, env, side_dir)
+                try:
+                    write_json_file(os.path.join(side_dir, "equipment_fixture.json"),
+                                    level_evidence(equipment_fixture_state))
+                except OSError as e:
+                    equipment_fixture_state["error"] = (
+                        (equipment_fixture_state.get("error") or "")
+                        + "；写 equipment_fixture.json 失败：%s" % e).strip("；")
+                    equipment_fixture_state["rc"] = 2
+                res["equipment_fixture"] = level_evidence(equipment_fixture_state)
+                if equipment_fixture_state.get("rc") != 0:
+                    res["error"] = (equipment_fixture_state.get("error")
+                                    or "装备槽夹具失败")
                     return res
 
         # 2) 起栈前端口检查（有人占 => rc=2 并点名 pid；不启动栈）
@@ -6163,6 +6631,20 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
                 pass
             if ierr:
                 msg = "背包替换/丢弃夹具还原失败：%s" % ierr
+                res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
+                if res["rc"] == 0:
+                    res["rc"] = 2
+        # 8d2) 还原装备槽 seeding 夹具（DB）：停栈后按快照整行写回并重读；失败该侧 rc=2。
+        if res.get("equipment_fixture"):
+            eerr = restore_equipment_fixture(runner, equipment_fixture_state, env)
+            res["equipment_fixture"]["restore_error"] = eerr
+            try:
+                write_json_file(os.path.join(side_dir, "equipment_fixture.json"),
+                                res["equipment_fixture"])
+            except OSError:
+                pass
+            if eerr:
+                msg = "装备槽夹具还原失败：%s" % eerr
                 res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
                 if res["rc"] == 0:
                     res["rc"] = 2
@@ -6863,6 +7345,14 @@ def execute(cfg):
                     if frev.get("rc") != 0:
                         runner.log("[%s] 背包替换夹具不可行 ⇒ 真跑 rc=2：%s"
                                    % (side, frev.get("error")))
+                        preview_failed = True
+                        side_failed = True
+                if fdecl and fdecl.get("equipment_seed"):
+                    erev = run_equipment_fixture(runner, side, prof, sc, fdecl, {}, None)
+                    summary.setdefault("fixtures", {}).setdefault("sides", {})[side] = erev
+                    if erev.get("rc") != 0:
+                        runner.log("[%s] 装备槽夹具不可行 ⇒ 真跑 rc=2：%s"
+                                   % (side, erev.get("error")))
                         preview_failed = True
                         side_failed = True
             if not side_failed and assets:
@@ -9497,6 +9987,366 @@ def _selftest_inventory_fixture(tmp):
     return out
 
 
+def _selftest_equipment_fixture(tmp):
+    """卡 openmir2-wa-equip-slot-humitems-20261222：equipment_seed 声明/对称/写读回/回滚/还原。"""
+    import re as _re
+    out = []
+
+    # ---- 声明期 ----
+    raw = {"equipment_seed": [
+        {"position": 3, "index": 298, "make_index": 900003, "std_mode": 20,
+         "ani_count": 0, "dura": 8000, "dura_max": 8000, "note": "项链"},
+        {"position": 4, "index": 192, "make_index": 900004, "std_mode": 15,
+         "ani_count": 0, "dura": 8000, "dura_max": 8000, "note": "头盔"},
+    ]}
+    decl = _validate_fixture_decl(dict(raw), "selftest.fixtures")
+    out.append(([it["position"] for it in decl["equipment_seed"]] == [3, 4]
+                and [it["index"] for it in decl["equipment_seed"]] == [298, 192]
+                and decl["equipment_seed"][0]["make_index"] == 900003
+                and decl["equipment_seed"][1]["std_mode"] == 15
+                and decl["equipment_seed"][1]["ani_count"] == 0,
+                "EQ1 声明解析：槽 3=298 / 槽 4=192（两件不同物品，std_mode/ani_count 保留）"))
+
+    bad_ok = True
+    for bad in (
+        {"equipment_seed": []},
+        {"equipment_seed": [{"position": 3, "index": 298}]},
+        {"equipment_seed": [{"position": 3, "index": 298, "make_index": 1, "bogus": 1}]},
+        {"equipment_seed": [{"position": 13, "index": 298, "make_index": 1}]},
+        {"equipment_seed": [{"position": 3, "index": 298, "make_index": 0}]},
+        {"equipment_seed": [{"position": 3, "index": 298, "make_index": 1},
+                            {"position": 3, "index": 192, "make_index": 2}]},
+        {"equipment_seed": [{"position": 3, "index": 298, "make_index": 1},
+                            {"position": 4, "index": 192, "make_index": 1}]},
+        {"equipment_seed": [{"position": "3", "index": 298, "make_index": 1}]},
+    ):
+        try:
+            _validate_fixture_decl(dict(bad), "x")
+            bad_ok = False
+        except ConfigError:
+            pass
+    out.append((bad_ok, "EQ 牙1 空数组/缺键/未知键/越界(>=13)/make_index=0/同槽重复/"
+                        "make_index 重复/类型错 => ConfigError"))
+
+    # ---- 对称性（两侧声明必须逐字节相同） ----
+    d1 = _validate_fixture_decl(dict(raw), "a")
+    d2 = _validate_fixture_decl(
+        {"equipment_seed": [{"position": 3, "index": 298, "make_index": 9999}]}, "b")
+    try:
+        _check_fixture_symmetry({"csharp": d1, "rust": d2})
+        sym_ok = False
+    except ConfigError as ex:
+        sym_ok = "不一致" in str(ex) and "equipment_seed" in str(ex)
+    out.append((sym_ok, "EQ 牙2 两侧 equipment_seed 不同 => ConfigError（declared mismatch，对拍无效）"))
+    try:
+        _check_fixture_symmetry({"csharp": d1, "rust": _validate_fixture_decl(
+            dict(raw), "a2")})
+        same_ok = True
+    except ConfigError:
+        same_ok = False
+    out.append((same_ok, "EQ2 两侧声明相同 => 通过"))
+
+    # ---- SQL 构造/解析 ----
+    op = {"op": "seed", "position": 3, "std_index": 298, "make_index": 900003,
+          "std_mode": 20, "ani_count": 0, "dura": 8000, "dura_max": 8000}
+    w_u = _equip_write_sql("mir2_test_db", 6228, op, {"Id": 103})
+    w_i = _equip_write_sql("mir2_test_db", 6228, op, None)
+    rs = _equip_restore_sql("mir2_test_db", 6228, 3,
+                            {"Id": 103, "Position": 3, "MakeIndex": 900003,
+                             "StdIndex": 298, "Dura": 8000, "DuraMax": 8000})
+    rs_empty = _equip_restore_sql("mir2_test_db", 6228, 3, None)
+    out.append(("UPDATE `mir2_test_db`.`characters_item`" in w_u
+                and "`Id` = 103" in w_u and "`StdIndex` = 298" in w_u
+                and "INSERT INTO" in w_i and "DELETE FROM" in rs
+                and "`Id`, `PlayerId`" in rs and "103, 6228, 3" in rs
+                and "INSERT INTO" not in rs_empty,
+                "EQ3 SQL 形态：零占位行原地 UPDATE 保留 Id，无行 INSERT；还原连 Id 写回"))
+    dup_ok = True
+    for bad_rows in ("1\t2\t3\t4\t5\n", "0\t1\t2\t3\t4\t5\n0\t6\t2\t3\t4\t5\n",
+                     "0\t1\t2\t3\t4\tNULL\n"):
+        try:
+            _parse_equip_rows(bad_rows)
+            dup_ok = False
+        except ConfigError:
+            pass
+    out.append((dup_ok, "EQ 牙3 装备行读回列数不对/同槽多行/NULL => ConfigError"))
+
+    # ---- 仓库 profile / 场景 / DB 快照口径 ----
+    here = os.path.dirname(os.path.abspath(__file__))
+    prof_path = os.path.join(here, "..", "window", "profiles", "humitems_slots.json")
+    scen_path = os.path.join(here, "..", "probe", "scenarios", "humitems-slots.json")
+    repo_ok = False
+    try:
+        prof_repo = load_profile(prof_path)
+        fx_c = profile_fixtures(prof_repo, "csharp")
+        fx_r = profile_fixtures(prof_repo, "rust")
+        seed = fx_c["equipment_seed"]
+        eqmap = {it["position"]: it for it in seed}
+        tabs = (((prof_repo.get("sides") or {}).get("rust") or {}).get("db") or {}).get("tables") or []
+        cdb = (((prof_repo.get("sides") or {}).get("csharp") or {}).get("db") or {})
+        repo_ok = (fx_c == fx_r and sorted(eqmap) == [3, 4]
+                   and eqmap[3]["index"] == 298 and eqmap[4]["index"] == 192
+                   and eqmap[3]["index"] != eqmap[4]["index"]
+                   and "mir2_test_db_r.characters_item" in tabs
+                   and "mir2_test_db_r.characters_ablity" in tabs
+                   and cdb.get("preset") == "test")
+    except Exception:
+        repo_ok = False
+    out.append((repo_ok, "EQ4 仓库 profile humitems_slots：槽 3=298/4=192 不同物品、两侧同声明、"
+                        "DB 快照含 characters_item + characters_ablity（csharp preset=test）"))
+
+    import subprocess, sys as _sys
+    probe = os.path.join(here, "..", "probe", "mir2_probe.py")
+    try:
+        r = subprocess.run([_sys.executable, "-I", "-B", probe, "--check-scenario",
+                            "--scenario", scen_path],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           timeout=SUBPROCESS_TIMEOUT_S)
+        rc_probe = r.returncode
+    except subprocess.TimeoutExpired:
+        rc_probe = 124
+    out.append((rc_probe == 0, "EQ5 mir2_probe --check-scenario 接受 humitems-slots.json（rc=%s）"
+                % rc_probe))
+
+    # ---- 运行期：有状态假栈（模拟 characters_item 13 槽） ----
+    class _Equip:
+        def __init__(self):
+            self.items = {p: {"Id": 100 + p, "Position": p, "MakeIndex": 0,
+                              "StdIndex": 0, "Dura": 0, "DuraMax": 0}
+                          for p in range(EQUIPMENT_MAX_SLOTS)}
+            self.next_id = 900
+            self.tags = []
+            self.fail_verify_pos = None
+            self.drift_after_write = False
+            self.written = 0
+            self.templates = {298: "20\t0\n", 192: "15\t0\n"}
+
+        def _rows(self, positions):
+            return "".join("%d\t%d\t%d\t%d\t%d\t%d\n"
+                           % (p, r["Id"], r["MakeIndex"], r["StdIndex"],
+                              r["Dura"], r["DuraMax"])
+                           for p, r in sorted(self.items.items())
+                           if p in positions)
+
+        def _fp(self, excluded):
+            rows = [r for p, r in sorted(self.items.items()) if p not in excluded]
+            blob = "|".join("%d:%d:%d:%d:%d" % (r["Position"], r["MakeIndex"],
+                                                r["StdIndex"], r["Dura"], r["DuraMax"])
+                            for r in rows)
+            h = hashlib.md5(blob.encode("utf-8")).hexdigest()
+            if self.drift_after_write and self.written:
+                h = "deadbeef" * 4
+            return "%d\t%s\n" % (len(rows), h)
+
+        def _apply_write(self, text):
+            m = _re.search(r"VALUES \((\d+), (\d+), (\d+), (\d+), (\d+), (\d+)\)\s*;",
+                           text)
+            if m:
+                _pid, p, mk, idx, dura, dmax = (int(x) for x in m.groups())
+                self.items[p] = {"Id": self.next_id, "Position": p, "MakeIndex": mk,
+                                 "StdIndex": idx, "Dura": dura, "DuraMax": dmax}
+                self.next_id += 1
+                return
+            m = _re.search(
+                r"SET `MakeIndex` = (\d+), `StdIndex` = (\d+), `Dura` = (\d+), "
+                r"`DuraMax` = (\d+)\s+WHERE `Id` = (\d+)", text)
+            if m:
+                mk, idx, dura, dmax, rid = (int(x) for x in m.groups())
+                for r in self.items.values():
+                    if r["Id"] == rid:
+                        r.update(MakeIndex=mk, StdIndex=idx, Dura=dura, DuraMax=dmax)
+                        return
+
+        def _apply_restore(self, text):
+            m = _re.search(r"WHERE `PlayerId` = \d+ AND `Position` = (\d+);", text)
+            if m:
+                self.items.pop(int(m.group(1)), None)
+            m2 = _re.search(
+                r"VALUES \((\d+), (\d+), (\d+), (\d+), (\d+), (\d+), (\d+)\)\s*;", text)
+            if m2:
+                rid, _pid, p, mk, idx, dura, dmax = (int(x) for x in m2.groups())
+                self.items[p] = {"Id": rid, "Position": p, "MakeIndex": mk,
+                                 "StdIndex": idx, "Dura": dura, "DuraMax": dmax}
+
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S,
+                stdin_text=None, capture=True):
+            self.tags.append(tag)
+            text = stdin_text or ""
+            if tag == "equipment_fixture.character.columns":
+                return 0, "Id\nChrName\nLoginID\nDeleted\n", ""
+            if tag == "equipment_fixture.character":
+                return 0, "1\t6228\t0\n", ""
+            if tag == "equipment_fixture.columns":
+                return 0, "Id\nPlayerId\nPosition\nMakeIndex\nStdIndex\nDura\nDuraMax\n", ""
+            if tag in ("equipment_fixture.read", "equipment_fixture.verify"):
+                m = _re.search(r"NOT IN \(([^)]*)\)", text)
+                excluded = {int(x) for x in m.group(1).split(",")} if m else set()
+                return 0, self._fp(excluded), ""
+            if tag == "equipment_fixture.snapshot":
+                m = _re.search(r"IN \(([^)]*)\)", text)
+                positions = {int(x) for x in m.group(1).split(",")} if m else set()
+                return 0, self._rows(positions), ""
+            if tag == "equipment_fixture.template":
+                m = _re.search(r"`Id` = (\d+)", text)
+                idx = int(m.group(1)) if m else 0
+                return 0, self.templates.get(idx, ""), ""
+            m = _re.match(r"equipment_fixture\.(write|verify|restore|restore_verify|"
+                          r"rollback|rollback_verify)_(\d+)$", tag)
+            if m:
+                kind, pos = m.group(1), int(m.group(2))
+                if kind == "write":
+                    self.written += 1
+                    self._apply_write(text)
+                elif kind in ("restore", "rollback"):
+                    self._apply_restore(text)
+                if kind == "verify" and self.fail_verify_pos == pos:
+                    r = dict(self.items[pos])
+                    r["MakeIndex"] = 1
+                    return 0, "%d\t%d\t%d\t%d\t%d\t%d\n" % (
+                        pos, r["Id"], r["MakeIndex"], r["StdIndex"],
+                        r["Dura"], r["DuraMax"]), ""
+                return 0, self._rows({pos}), ""
+            return 1, "", "unexpected tag %s" % tag
+
+    class _DryEq:
+        dry_run = True
+
+        def __init__(self):
+            self.lines = []
+            self.calls = []
+
+        def log(self, t):
+            self.lines.append(t)
+
+        def run(self, *a, **k):
+            self.calls.append(a)
+            return 0, "", ""
+
+    prof = {"char_name": "winplay0", "account": "winplay0",
+            "sides": {"csharp": {"db": {"characters_db": "mir2_test_db"}}}}
+    sc = prof["sides"]["csharp"]
+    orig = (globals()["_check_db_pairing"], globals()["placement_envir_root"],
+            globals()["placement_characters_db"], globals()["placement_db_client"])
+    globals()["_check_db_pairing"] = lambda *a, **k: None
+    globals()["placement_envir_root"] = lambda *a, **k: tmp
+    globals()["placement_characters_db"] = lambda side, sc_: "mir2_test_db"
+    globals()["placement_db_client"] = lambda prof_, side_: {
+        "mysql": [DEFAULT_MYSQL], "host": "127.0.0.1", "port": 3306,
+        "user": "root", "password": "SECRETPW"}
+
+    try:
+        logs = []
+        ok_dry = True
+        for side in ("csharp", "rust"):
+            dr = _DryEq()
+            dres = run_equipment_fixture(dr, side, prof, sc, decl, {}, tmp)
+            logs.extend(dr.lines)
+            if (dres.get("rc") != 0 or dres.get("action") != "dry-run" or dr.calls):
+                ok_dry = False
+        out.append((ok_dry
+                    and sum("装备槽夹具（dry-run 不连库）" in l for l in logs) == 2
+                    and any("seed    Position=3 StdIndex=298 MakeIndex=900003" in l
+                            for l in logs)
+                    and any("seed    Position=4 StdIndex=192 MakeIndex=900004" in l
+                            for l in logs),
+                    "EQ6 dry-run：两侧打印装备槽夹具（seed Position=3/4）且不执行任何 mysql"))
+
+        eq = _Equip()
+        before = {p: dict(r) for p, r in eq.items.items()}
+        res = run_equipment_fixture(eq, "csharp", prof, sc, decl, {}, tmp)
+        ev = level_evidence(res)
+        blob = json.dumps(ev, ensure_ascii=False)
+        applied_ok = (res.get("rc") == 0 and res.get("action") == "applied"
+                      and eq.items[3]["StdIndex"] == 298
+                      and eq.items[3]["MakeIndex"] == 900003
+                      and eq.items[3]["Id"] == 103
+                      and eq.items[4]["StdIndex"] == 192
+                      and eq.items[4]["MakeIndex"] == 900004
+                      and eq.items[4]["Id"] == 104
+                      and eq.items[5] == before[5]
+                      and "SECRETPW" not in blob and "_session" not in ev
+                      and "_session" in res)
+        out.append((applied_ok,
+                    "EQ7 生产路径：槽 3=298/900003、槽 4=192/900004（零占位行原地 UPDATE 保 Id），"
+                    "其它槽不动；证据不含凭据（_session 只在内存）"))
+        err = restore_equipment_fixture(eq, res, {})
+        out.append((err is None and eq.items == before,
+                    "EQ8 还原：按快照整行写回（含 Id），13 槽与写前逐字段相同"))
+
+        eq = _Equip()
+        eq.fail_verify_pos = 4
+        before = {p: dict(r) for p, r in eq.items.items()}
+        res_fail = run_equipment_fixture(eq, "csharp", prof, sc, decl, {}, tmp)
+        out.append((res_fail.get("rc") == 2
+                    and "读回" in (res_fail.get("error") or "")
+                    and res_fail.get("rollback_error") is None
+                    and eq.items == before,
+                    "EQ 牙4 写后读回不符 => rc=2，且已写项就地回滚到写前"))
+
+        eq = _Equip()
+        eq.drift_after_write = True
+        res_fp = run_equipment_fixture(eq, "csharp", prof, sc, decl, {}, tmp)
+        out.append((res_fp.get("rc") == 2 and "指纹变了" in (res_fp.get("error") or ""),
+                    "EQ 牙5 其它槽位指纹变化 => rc=2（动到了未声明的行）"))
+
+        eq = _Equip()
+        eq.items[3].update(StdIndex=298, MakeIndex=900003, Dura=8000, DuraMax=8000)
+        before = {p: dict(r) for p, r in eq.items.items()}
+        res_occ = run_equipment_fixture(eq, "csharp", prof, sc, decl, {}, tmp)
+        out.append((res_occ.get("rc") == 2
+                    and "已占用" in (res_occ.get("error") or "")
+                    and not any(t.startswith("equipment_fixture.write_") for t in eq.tags)
+                    and eq.items == before,
+                    "EQ 牙6 槽位已占（StdIndex/MakeIndex 非 0）=> rc=2，且一个写语句都没发"))
+
+        bad_tpl = _validate_fixture_decl(
+            {"equipment_seed": [{"position": 3, "index": 999999, "make_index": 1}]}, "x")
+        eq = _Equip()
+        before = {p: dict(r) for p, r in eq.items.items()}
+        res_tpl = run_equipment_fixture(eq, "csharp", prof, sc, bad_tpl, {}, tmp)
+        out.append((res_tpl.get("rc") == 2 and "模板" in (res_tpl.get("error") or "")
+                    and not any(t.startswith("equipment_fixture.write_") for t in eq.tags)
+                    and eq.items == before,
+                    "EQ 牙7 模板不存在 => rc=2，且一个写语句都没发（先校验后写）"))
+
+        eq = _Equip()
+        mm = _validate_fixture_decl(
+            {"equipment_seed": [{"position": 3, "index": 298, "make_index": 1,
+                                 "std_mode": 99}]}, "x")
+        res_mm = run_equipment_fixture(eq, "csharp", prof, sc, mm, {}, tmp)
+        out.append((res_mm.get("rc") == 2
+                    and "StdMode" in (res_mm.get("error") or "")
+                    and not any(t.startswith("equipment_fixture.write_") for t in eq.tags),
+                    "EQ 牙8 声明 std_mode 与模板不符 => rc=2"))
+
+        eq = _Equip()
+        mm2 = _validate_fixture_decl(
+            {"equipment_seed": [{"position": 3, "index": 298, "make_index": 1,
+                                 "ani_count": 1}]}, "x")
+        res_mm2 = run_equipment_fixture(eq, "csharp", prof, sc, mm2, {}, tmp)
+        out.append((res_mm2.get("rc") == 2
+                    and "ani_count" in (res_mm2.get("error") or "")
+                    and not any(t.startswith("equipment_fixture.write_") for t in eq.tags),
+                    "EQ 牙9 声明 ani_count 与模板 Shape 不符 => rc=2"))
+    finally:
+        (globals()["_check_db_pairing"], globals()["placement_envir_root"],
+         globals()["placement_characters_db"], globals()["placement_db_client"]) = orig
+
+    import inspect
+    src = inspect.getsource(run_side)
+    i_fix = src.index("run_equipment_fixture(")
+    i_stack = src.index('stack_argv = expand_argv(sc["stack"], ctx)')
+    i_restore = src.index("restore_equipment_fixture(")
+    out.append((i_fix < i_stack < i_restore,
+                "EQ10 接线：run_side 起栈前应用、finally 停栈后还原"))
+    src_exec = inspect.getsource(execute)
+    i_dry = src_exec.index("run_equipment_fixture(")
+    i_pf = src_exec.index("preview_fixtures(")
+    out.append((i_dry < i_pf,
+                "EQ11 主 CLI --dry-run 接线：execute 调 run_equipment_fixture 预览（两侧打印夹具）"))
+    return out
+
+
 def _selftest_monsters_prepend(tmp):
     """卡 openmir2-fixture-monsters-prepend：前插布局（含反 append 牙）+ RNG 台账裁剪。"""
     out = []
@@ -11988,6 +12838,8 @@ def selftest():
         for cond, msg in _selftest_postrun_symmetry(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_inventory_fixture(tmp):
+            chk(cond, msg)
+        for cond, msg in _selftest_equipment_fixture(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_main_exit_code(tmp):
             chk(cond, msg)

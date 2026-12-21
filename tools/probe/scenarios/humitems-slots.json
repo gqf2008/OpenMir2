@@ -1,0 +1,20 @@
+{
+  "name": "humitems-slots",
+  "description": "T-226（openmir2-oracle-humitems-align）前置场景：login_only + DB 快照口径。装备槽 seeding 由 profile `tools/window/profiles/humitems_slots.json` 的 `fixtures.equipment_seed` 在 restore 之后、起栈之前写入：`characters_item` 槽 3（项链）= 金项链 StdIndex=298/MakeIndex=900003，槽 4（头盔）= 青铜头盔 StdIndex=192/MakeIndex=900004（两件不同物品；两侧同声明）。T-226 窗口判据（whitelist 不改，不发明新判据）：① 两栈同一角色槽 3/4 各放不同物品（本 profile/fixture 摆位）；② 空槽/ablity 对应列不得 NRE——基线 winplay0 的 `characters_item` 13 行零占位、`characters_ablity` 有行，登录序列（50/52/658/654/657/100）即观测面；③ save 后 DB 槽 3/4 仍是各自那件（不交叉污染）——probe 默认收尾发 CM_SOFTCLOSE 触发存档，card_window 在 probe 后 wait_save_settled + dbsnap，DB 快照含 `characters_item` 槽 3/4 与 `characters_ablity`（两侧逐行 diff）。本场景只做窗口前置与 DB 快照口径；真机证据待窗口。",
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "同 login_only：累计口径（含进世界前已收的帧）等 SM_LOGON(50)/SM_ABILITY(52)/SM_SENDNOTICE(658) 与延迟段 SM_CHANGELIGHT(654)/SM_CHARSTATUSCHANGED(657)/SM_SYSMESSAGE(100)；随后 probe 默认 finish=softclose 发 CM_SOFTCLOSE(1009) 触发移除时存档，card_window 再 wait_save_settled + dbsnap。"
+    }
+  ]
+}
