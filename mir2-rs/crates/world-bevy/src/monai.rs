@@ -115,7 +115,8 @@ pub const RM_ALIVE: u16 = 10153;
 pub const RM_CHARSTATUSCHANGED: u16 = 10139;
 
 /// `_Attack` 的 `SendStruckDelayMsg(RM_REFMESSAGE, …, 200)`（`BaseObject.Attack.cs:57`）。
-/// `AttackDirect` 的 500ms（`:78`）尚无移植调用点（`AttackDirect` 未建模，登记）。
+/// `AttackDirect` 的 500ms（`:78`）由 `world.rs::skill_attack_damage_impl` 直接入 7 参延时消息；
+/// 本常量亦用于 `ElectronicScolpionMon.LightingAttack` 200ms（`ElectronicScolpionMon.cs:28`）。
 pub const ATTACK_STRUCK_DELAY_MS: i64 = 200;
 /// `AnimalObject.HitMagAttackTarget` 的 `SendStruckDelayMsg(…, 200)`
 /// （`AnimalObject.cs:379`；ScultureKing 走它）。
