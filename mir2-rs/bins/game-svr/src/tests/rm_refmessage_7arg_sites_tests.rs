@@ -240,7 +240,7 @@ fn assert_delayed_struck(
                 "{what}: SM_STRUCK 收件人 = 受击者(5) + 观察者(6)"
             );
             let live_hp = rig.world.entities.get(victim).unwrap().hp;
-            let damage = u16::try_from(VICTIM_HP - live_hp).unwrap();
+            let damage = VICTIM_HP - live_hp;
             assert!(damage > 0, "{what}: 受击后 HP 必须下降");
             let expect = game_svr::smframe::sm_struck_frame(
                 victim,
