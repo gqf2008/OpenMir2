@@ -1,0 +1,200 @@
+{
+  "name": "gm_commands",
+  "description": "C6 / T-212、T-214（离线支）、T-215、T-216、T-218 的 GM 命令场景。**为什么不用客户端 `say \"@命令\"` 打命令体**：部署 `Server.conf:365 StartPermission=0`、`AdminList.txt` 唯一行缺 IP 被丢弃、oracle 的 `GetHumPermission` 唯一调用点被注释 ⇒ 玩家直连 `Permission` 恒 0，6 条命令 `PermissionMin=10` 会先在 `GameCommand.Handle` 被 `权限不够!!!` 挡住（`gm_level0_gate` 同源）。本场景保留一条 `say` 权限门对照（`@取消禁言 self` ⇒ 红字 `权限不够!!!`），命令体统一走**两侧同构的脚本 `GMEXECUTE` 抬权桥**（`ActionOfGmExecute` 临时置 10 / finally 还原；白名单 T-212/214/215/216/218 窗口项同口径）。profile `gm_commands.json` 用 `fixtures.files` 在两侧把 `Envir/Market_Def/沙巴克铁匠-3.txt` 整体换成同一段 GBK 脚本：`[@main]` 链接到 13 个纯 `#ACT` 标签（每标签只放**一条** GMEXECUTE、记录间空行，避开 oracle `#ACT` 只执行首条已注册命令的硬规则；标签无 `#SAY` ⇒ 不额外产生 643），另用 `fixtures.inventory_replace` 在背包槽 40/41/42 放 黑铁矿石#5003 / 青铜头盔#5004 / 金项链#5005（T-218 清包夹具）。**各分支期望（全部写入 frames.ndjson 离线判读；零帧支用 sleep 留窗，异常帧会被 compare 抓到）**：① T-212：`GMEXECUTE 取消禁言 self` → 恰 1 条红字 `SM_SYSMESSAGE(100)`，正文逐字节 `命令格式: @取消禁言 人物名称`（GBK 28B；`param=MakeWord(RedMsgFColor=255,RedMsgBColor=56)=0x38FF(14591)`、`tag=0`、`series=1`）；对照 `GMEXECUTE 取消禁言 self 1` → `bool.Parse(\"1\")` 抛 FormatException 被 `PlayObject.Chat.cs:402-406` 吞 ⇒ **零帧**；T-212 名单：`DenySayMsgList` 整段注释 ⇒ 两侧名单/DB 无变化（该表不落库；服务端注释明确不解禁）。② T-214 离线支：`GMEXECUTE VV踢人 nobody` → 恰 1 条红字 `nobody 现在不在线，或在其它服务器上!!!`（GBK 字节），**无 `SM_OUTOFCONNECTION(528)`、无离场/存档副作用**；在线目标/多会话 528 支依赖 C7 未落，本卡列未验（不写假分支）。③ T-215：`GMEXECUTE showeffect 78 4000` 与 `GMEXECUTE ShowEffect 87 89 90` ⇒ 命令体整段注释 ⇒ 两侧**零帧**、零副作用。④ T-216：`GMEXECUTE MOBFIREBURN <$CURRENTMAP> <$CURRENTX> <$CURRENTY> 5 600 0`（部署原行）→ 脚本动作只有 sParam1..6（命令名+5 参），第 7 token `0` 被解析器丢弃 ⇒ sPoint 空；`<$CURRENTX>` 字面量 `StrToInt=-1` ⇒ 红字帮助 `命令格式: MobFireBurn <$CURRENTMAP> <$CURRENTX> <$CURRENTY> 5 600␠`（**末尾 1 个空格**，六参槽原样回填；不是零帧；注：whitelist T-216 文字写含 `0` 与实际脚本解析口径不一致，本场景按代码事实记）；`GMEXECUTE MOBFIREBURN nowhere 10 10 5 600` → 红字 `地图MobFireBurn 不存在`（模板单占位符 bug：填命令名不是地图名）；`GMEXECUTE MOBFIREBURN 3 320 328 5 600` → map 3 存在 ⇒ **零帧**（oracle 侧 `FireBurnEvent` 入 `EventMgr`，Rust 侧 `NOTE_EVENT_MGR` 登记；无 wire 帧，后态不做 DB 判据）；`GMEXECUTE MOBFIREBURN a 10 10 5 600`（单 UTF-16 码元地图名）→ oracle `sMap[1]` 越界被 catch 吞 ⇒ **零帧**（构造级支）。⑤ T-218：`GMEXECUTE 清理垃圾 <$USERNAME>` → 字面量不展开 ⇒ 恰 1 条红字 `<$USERNAME> 现在不在线，或在其它服务器上!!!`，零 709、背包不动；`GMEXECUTE 清理垃圾 ?` → 红字 `命令格式: @清理垃圾 人物名称`；`GMEXECUTE 清理垃圾 self`（self 折成 winplay0）→ 目标（=自己）收到**恰好 1 条** `SM_DELITEMS(709)`（`Recog=Param=Tag=0`、`Series=3`、尾=EDCode(\"金项链/5005/青铜头盔/5004/黑铁矿石/5003/\") = 倒序收集 + 名/makeindex/），目标背包清空（save 后 `characters_bagitem` 槽 40/41/42 归零）；再次 `GMEXECUTE 清理垃圾 self`（空包）→ **零帧**。真机逐字节证据待 W-A2 窗口；本卡只造场景/profile，不改产品/不改规则/不新增判据。",
+  "placement": {
+    "map": "3",
+    "x": 320,
+    "y": 328,
+    "note": "复用 upgrade_retrieve/repair_script_chain 已验格：沙巴克铁匠 (332,317) 西南邻格（Chebyshev (12,11)，CM_CLICKNPC 15 格门与 view_range=12 闭区间内；避开三只弓箭护卫 ViewRange=12；3.map bk=671/fr=0 可走）。"
+  },
+  "steps": [
+    {
+      "say": "@取消禁言 self",
+      "note": "CM_SAY(3030) 直呼权限门对照：部署 Permission=0 ⇒ GameCommand.Handle 先判 `Permission < PermissionMin(10)`。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "权限不够!!!"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字 `权限不够!!!`（Param=0x38FF）；不进命令体，无其它帧。证明直连 say 不能作为 perm-10 命令体的双栈通道。"
+    },
+    {
+      "click_npc": "name:沙巴克铁匠",
+      "note": "确定性按可见 ShowName 点 map3 (332,317) 沙巴克铁匠（placement (320,328) 视野 dx=12/dy=-11 内）；注入脚本由 profile fixtures.files 提供。"
+    },
+    {
+      "wait_for": 643,
+      "timeout_ms": 8000,
+      "note": "注入 `[@main]` 说词面板（SM_MERCHANTSAY 643），含全部 13 个自定义标签链接；GetScriptLabel 建 CanJmpScriptLableMap。"
+    },
+    {
+      "dlg_select": "@g_shutup",
+      "note": "T-212：跳 [@g_shutup]，#ACT `GMEXECUTE 取消禁言 self`（sParam2=self→winplay0）；临时抬权 10；ShutupReleaseCommand 恒真支只回 CommandHelp。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "命令格式: @取消禁言 人物名称"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字 SM_SYSMESSAGE(100)：GBK 正文 `命令格式: @取消禁言 人物名称`，Param=MakeWord(255,56)=0x38FF，Tag=0，Series=1，Recog=自身 ActorId；无其它帧。"
+    },
+    {
+      "dlg_select": "@g_shutup_bad",
+      "note": "T-212 对照：`GMEXECUTE 取消禁言 self 1` ⇒ `@取消禁言 winplay0 1`；第二参 `1` 使 C# `bool.Parse` 抛 FormatException 被顶层 catch 吞。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "期望**零帧**（无帮助文本/无任何 SM_*）；sleep 让可能的异常帧落盘，compare 会抓到两侧差异或数量。"
+    },
+    {
+      "dlg_select": "@g_kick_off",
+      "note": "T-214 离线支：`GMEXECUTE VV踢人 nobody` ⇒ `@VV踢人 nobody`；GetPlayObject 未命中 → NowNotOnLineOrOnOtherServer 红字。在线目标/528 支依赖 C7 多会话未落 → 列未验。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "nobody 现在不在线，或在其它服务器上!!!"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字 SM_SYSMESSAGE(100)：`nobody 现在不在线，或在其它服务器上!!!`；无 528、无离场、无 DB 变化。"
+    },
+    {
+      "dlg_select": "@g_showeffect",
+      "note": "T-215：`GMEXECUTE showeffect 78 4000`；ShowEffectCommand 20-70 整段注释 ⇒ 最小 no-op。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "期望**零帧**、零状态变化（78/4000 参数全部不使用）。"
+    },
+    {
+      "dlg_select": "@g_showeffect2",
+      "note": "T-215 对照：`GMEXECUTE ShowEffect 87 89 90`；87/89/90 的 RM_MYSHOW/烟花/EventManager 均在注释内。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "期望**零帧**（证明 Rust 没有多实现特效帧）。"
+    },
+    {
+      "dlg_select": "@g_mobfb_deploy",
+      "note": "T-216 部署字面量形态：脚本行照部署 `QFunction-0.txt:156` 写 7 个 token；GMEXECUTE 只解析 sParam1..6（命令名+5参）⇒ 末尾 `0` 丢弃，sPoint 空；sX=<$CURRENTX> ⇒ StrToInt=-1 ⇒ nX<0 帮助支。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "命令格式: MobFireBurn"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字帮助（不是零帧）：`命令格式: MobFireBurn <$CURRENTMAP> <$CURRENTX> <$CURRENTY> 5 600 `（末尾 1 个空格；---- 无 @ 前缀、单空格、六槽原样回填）。全串字节以 frames.ndjson 为准。"
+    },
+    {
+      "dlg_select": "@g_mobfb_nomap",
+      "note": "T-216 地图不存在支：`GMEXECUTE MOBFIREBURN nowhere 10 10 5 600`（5 参；sPoint 缺省⇒-1 抬到 1 合法）；MapMgr.FindMap(\"nowhere\") 未命中。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "地图MobFireBurn 不存在"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字 `地图MobFireBurn 不存在`（模板单占位符 bug：实参地图名被丢弃，文案填命令名）。"
+    },
+    {
+      "dlg_select": "@g_mobfb_hit",
+      "note": "T-216 地图命中支：`GMEXECUTE MOBFIREBURN 3 320 328 5 600`；map 3 存在（与 placement 同图）；oracle 临时改 Envir、FireBurnEvent 入 EventMgr，无回帧；Rust 事件队列未接（NOTE_EVENT_MGR）无回帧。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "期望**零帧**（wire 面）；C# EventMgr 入事件仅服务端内存副作用、不可由单客户端帧/DB 观测，本场景只记录观察面；不据此宣称事件队列等价。"
+    },
+    {
+      "dlg_select": "@g_mobfb_oob",
+      "note": "T-216 构造级支：`GMEXECUTE MOBFIREBURN a 10 10 5 600`；sMap 长度 1 UTF-16 码元 ⇒ oracle `sMap[1]` 抛 IndexOutOfRange 被 catch 吞；Rust second_utf16_is_question 返 None 零帧。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "期望**零帧**（构造级，不是部署形态）。"
+    },
+    {
+      "dlg_select": "@g_clearbag_lit",
+      "note": "T-218 部署字面量形态：`GMEXECUTE 清理垃圾 <$USERNAME>`；GMEXECUTE 不展开变量 ⇒ 目标名字面量 `<$USERNAME>` 不在线。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "<$USERNAME> 现在不在线，或在其它服务器上!!!"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字：`<$USERNAME> 现在不在线，或在其它服务器上!!!`；零 709、背包 3 件不动。"
+    },
+    {
+      "dlg_select": "@g_clearbag_help",
+      "note": "T-218 帮助支：`GMEXECUTE 清理垃圾 ?`；sHumanName 首字符 `?` ⇒ Command.CommandHelp 红字。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "命令格式: @清理垃圾 人物名称"
+      },
+      "timeout_ms": 5000,
+      "note": "期望恰 1 条红字 `命令格式: @清理垃圾 人物名称`。"
+    },
+    {
+      "dlg_select": "@g_clearbag_self",
+      "note": "T-218 self 形态：`GMEXECUTE 清理垃圾 self` ⇒ 第 2 槽 self 折成 winplay0；目标背包 3 件（槽 40/41/42 夹具）；倒序收集 DeleteItem 并清空 ItemList。"
+    },
+    {
+      "wait_for": 709,
+      "timeout_ms": 5000,
+      "note": "期望恰好 1 条 SM_DELITEMS(709)：Recog=Param=Tag=0、Series=3、尾=EDCode(\"金项链/5005/青铜头盔/5004/黑铁矿石/5003/\")（倒序 + 每项 `名/makeindex/`，含尾斜杠）；收件人=目标（自己）。"
+    },
+    {
+      "sleep": {
+        "ms": 300
+      },
+      "note": "留出 709 落盘/潜在尾帧窗口；随后再清一次空包。"
+    },
+    {
+      "dlg_select": "@g_clearbag_empty",
+      "note": "T-218 空包支：再次 `GMEXECUTE 清理垃圾 self`；目标 ItemList 已空 ⇒ delList 保持 null。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "期望**零帧**（空包完全静默）；save 后 characters_bagitem 槽 40/41/42 归零供 DB 快照后态核对。"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "收尾收帧窗口；probe 默认 finish=softclose 触发小退存档，card_window 随后 wait_save_settled + dbsnap。"
+    }
+  ]
+}
