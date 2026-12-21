@@ -24034,7 +24034,7 @@ fn handle_spell_cmd_with_magic(
     // ⇒ 用 [`broadcast_ref_msg_with_self`]（**不可**用 `broadcast_ref_msg`）。
     //
     // **适用面**：`default` 支（[`default_arm`]）+ 非战士技；8 个显式 `case`
-    // （12/25/26/27/34/38/43/56）各有自己的 MP 逻辑、不进 `default` ⇒ 本块不碰。
+    // （12/25/26/27/34/38/43/56）的 MP/开关逻辑已由 [`warrskill`] 接线（26/27/38 扣 MP/53；56 剔除见卡）⇒ 不进 `default`、本块不碰。
     // `nSpellPoint == 0` ⇒ 不扣、不发 53、正常施放。
     if default_arm && !magic::is_warr_skill(i32::from(req.magic_id)) {
         if let Some(magic) = magic_table.get(req.magic_id) {
@@ -24161,8 +24161,8 @@ fn handle_spell_cmd_with_magic(
     // 本函数上方 `default_arm && is_warr_skill` 块：3/4/7 等走 default 的战士魔号，
     // **无 MP 扣减/无 53/无 SM_SPELL**），以及 `:644-647 if (boSpellFail) return false`
     // 在**已建模**召唤面（17/30/41）上的 639（下方召唤块的 `!outcome.accepted` 支）。
-    // 仍未接：8 个显式 MagIdx case 各自的 MP 逻辑（`:167` 版本门已于 2026-10-17 接线，
-    // 见下方 `Some(magic)` 分支）。
+    // 已接：8 个显式 MagIdx case 的 MP/开关逻辑见 `warrskill`（12/25/26/27/34/38/43；
+    // 26/27/38 的 MP 扣减/不足门；56 因 oracle `MagicArr[56]` 越界不入对拍家族；`:167` 版本门见下方 `Some(magic)` 分支）。
     //
     // **`userMagic.Magic.Effect` 的来源**：本仓 `magic_table`（`magics::load_magics`，oracle
     // `MySqlDB.LoadMagicDB`）。表里无该魔号 ⇒ 造不出帧（oracle 侧等价于 `userMagic.Magic == null`，
@@ -152170,6 +152170,9 @@ fn ",
             "RNG 终态必须相同（攻杀抽值按同一序分配）"
         );
     }
+
+    #[path = "spell_explicit_magidx_tail_tests.rs"]
+    mod spell_explicit_magidx_tail_tests;
 }
 
 #[cfg(test)]
