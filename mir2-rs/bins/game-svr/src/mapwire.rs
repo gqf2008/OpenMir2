@@ -858,7 +858,9 @@ mod tests {
     ///
     /// **夹具次序说明（必须写清）**：先落实体、后灌属性——因为 `add_map_object` 有 `cell.Valid`
     /// 门，实体**进不了**墙格。生产里「实体已在场上、其格随后被掩码」只可能来自**运行期**掩码
-    /// （城门/城墙结构事件 `crates/world-bevy/src/castle.rs::apply_structure_events`，归卡 `M3⑧`）；
+    /// （城门/城墙结构事件 `crates/world-bevy/src/castle.rs::apply_structure_events`；卡
+    /// `openmir2-structure-events-wiring-20261221` 已把 world tick / 宿主官方动作 / 城堡 tick /
+    /// 启动期四条生产路径统一接到该 helper）；
     /// `.map` 静态装载本身发生在任何实体落图**之前**（故生产次序上本牙的「装载前后」两半不会同时
     /// 真实发生，这里是把它当**等价状态**构造出来）。两侧共同点：`get_cell_info` 对 `LowWall` 格
     /// 返回 `ok=false` ⇒ `cetin_near_xy` 跳过 ⇒ 下游 `spell_snap_target` 不 snap。

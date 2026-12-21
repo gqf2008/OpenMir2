@@ -266,8 +266,10 @@ fn hear_targets_at_scan(
     if x0 <= x1 && y0 <= y1 {
         for cx in x0..=x1 {
             for cy in y0..=y1 {
-                let cell = map.cell(cx, cy);
-                if !cell.is_available() {
+                // `BaseObject.Message.cs:411` 的 `Envir.GetCellInfo(nCx,nCy,out cellSuccess)`
+                // 门：`cellSuccess` = 界内且 `Valid`（墙格/越界格跳过），再 `IsAvailable`。
+                let (cell, cell_success) = map.get_cell_info(cx, cy);
+                if !cell_success || !cell.is_available() {
                     continue;
                 }
                 for obj in &cell.obj_list {
@@ -302,6 +304,7 @@ fn hear_targets_at_scan(
             && !t.ghost
             && (t.x - x).abs() <= range
             && (t.y - y).abs() <= range
+            && map.get_cell_info(t.x, t.y).1
         {
             out.push(id);
         }

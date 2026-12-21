@@ -432,6 +432,7 @@ fn friend_sites_read_leader_group_table() {
         t.x = 11;
         t.y = 11;
     }
+    w.tick(); // `Enter`：按改后坐标落进 `MapGrid` 的 `ObjList`（`GetCellInfo` 枚举面）
     assert_eq!(
         w.mag_make_defence_area(a, 11, 11, 0, 5, 0),
         1,
