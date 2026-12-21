@@ -9646,6 +9646,16 @@ impl World {
         };
         // `MapRandomMove` 的两次初始取数（`merchant` 组）。
         let (nx, ny) = crate::merchant::map_random_move_xy(&mut self.rng, w, h);
+        // `BaseObject.SpaceMove` 同服支（`:1114`）：在随机移位环**之前** `DeleteFromMap` 旧格并清可见列表。
+        crate::space_move::space_move_delete_old(
+            &mut self.entities,
+            &mut self.sim,
+            actor_id,
+            out.map_id,
+            out.x,
+            out.y,
+            crate::map::CellType::Play,
+        );
         // `SpaceMove` 的移位环（`space_move` 组）；`can_walk` = `CanWalk(x,y,true)`（`cellSuccess && Valid`）。
         let found = {
             let World { sim, .. } = self;
@@ -9656,10 +9666,41 @@ impl World {
             })
         };
         let Some((fx, fy)) = found else {
+            // 201 轮仍不可走：回滚旧图旧坐标并 `AddMapObject(旧格, CellType=Play)`（`:1150`）。
+            let now = self.clock_ms;
+            crate::space_move::space_move_readd_old(
+                &mut self.entities,
+                &mut self.sim,
+                actor_id,
+                out.map_id,
+                out.x,
+                out.y,
+                crate::map::CellType::Play,
+                now,
+            );
             return out;
         };
-        // `BaseObject.SpaceMove` 同服支：旧图摘除 -> 新图登记 -> 记 `MapChange`（宿主出 633/634/SHOW2）。
+        // 成功：新图登记 + 记 `MapChange`（宿主出 633/634/SHOW2）。
         if self.switch_map_space(chr_name, dst, fx, fy, true).is_err() {
+            // `switch_map_inner` 的 CellRejected 支已把旧格重新登记（add_to_mapped=true）；
+            // 只有更早的会话错误（未触碰格表）才需要这里补读回。
+            if self
+                .entities
+                .get(actor_id)
+                .is_some_and(|e| !e.add_to_mapped)
+            {
+                let now = self.clock_ms;
+                crate::space_move::space_move_readd_old(
+                    &mut self.entities,
+                    &mut self.sim,
+                    actor_id,
+                    out.map_id,
+                    out.x,
+                    out.y,
+                    crate::map::CellType::Play,
+                    now,
+                );
+            }
             return out;
         }
         out.moved = true;
@@ -9731,6 +9772,16 @@ impl World {
                 crate::merchant::map_random_move_xy(&mut self.rng, w, h)
             }
         };
+        // `BaseObject.SpaceMove` 同服支（`:1114`）：先 `DeleteFromMap` 旧格并清可见列表，再进移位环。
+        crate::space_move::space_move_delete_old(
+            &mut self.entities,
+            &mut self.sim,
+            actor_id,
+            out.map_id,
+            out.x,
+            out.y,
+            crate::map::CellType::Play,
+        );
         // `SpaceMove` 的移位环（`space_move` 组）；`can_walk` = `CanWalk(x,y,true)`。
         let found = {
             let World { sim, .. } = self;
@@ -9741,13 +9792,42 @@ impl World {
             })
         };
         let Some((fx, fy)) = found else {
+            // 201 轮仍不可走：回滚旧图旧坐标并 `AddMapObject(旧格, CellType=Play)`（`:1150`）。
+            let now = self.clock_ms;
+            crate::space_move::space_move_readd_old(
+                &mut self.entities,
+                &mut self.sim,
+                actor_id,
+                out.map_id,
+                out.x,
+                out.y,
+                crate::map::CellType::Play,
+                now,
+            );
             return out;
         };
-        // `SpaceMove` 同服支：删旧格 -> 新图登记 -> 记 `MapChange`（`nInt == 0` ⇒ SHOW(801)）。
+        // 成功：新图登记 + 记 `MapChange`（`nInt == 0` ⇒ SHOW(801)）。
         if self
             .switch_map_space(chr_name, map_id, fx, fy, false)
             .is_err()
         {
+            if self
+                .entities
+                .get(actor_id)
+                .is_some_and(|e| !e.add_to_mapped)
+            {
+                let now = self.clock_ms;
+                crate::space_move::space_move_readd_old(
+                    &mut self.entities,
+                    &mut self.sim,
+                    actor_id,
+                    out.map_id,
+                    out.x,
+                    out.y,
+                    crate::map::CellType::Play,
+                    now,
+                );
+            }
             return out;
         }
         out.moved = true;
@@ -23456,6 +23536,77 @@ mod pl4_base_object_move_tests {
         replay.random_below(40);
         assert_eq!(w.rng.random_below(1000), replay.random_below(1000));
         assert_eq!(out.map_id, 1);
+    }
+
+    /// T-231 尾（player SpaceMove）：201 轮失败回滚同样先 `DeleteFromMap` 再
+    /// `AddMapObject(旧格, CellType::Play, now)`——旧格有 sibling 时本对象移到 `obj_list` 末尾；
+    /// 成功支 `switch_map_space` 的 AddMapObject 落格类型 = Play（既有实现，测试固定）。
+    #[test]
+    fn p22_move_home_rollback_and_success_use_delete_add_cell_semantics() {
+        use crate::map::CellType;
+        let (mut w, id) = world_with_player();
+        w.clock_ms = 100_000;
+        assert!(w.maps[0].add_map_object(5, 5, CellType::Monster, 9001, 111));
+        let attrs = vec![CellAttribute::HighWall; 32 * 32];
+        assert_eq!(w.maps[1].set_cell_attributes(&attrs), 32 * 32);
+        w.clock_ms += 1000;
+        let out = w.base_object_move_player(
+            "hero",
+            id,
+            Some(HomeMoveTarget::Fixed {
+                map_id: 1,
+                x: 3,
+                y: 4,
+            }),
+        );
+        assert!(!out.moved, "全墙 ⇒ 201 轮失败回滚");
+        assert_eq!((out.map_id, out.x, out.y), (0, 5, 5));
+        let cell = w.maps[0].cell(5, 5);
+        assert_eq!(
+            cell.obj_list
+                .iter()
+                .map(|o| o.cell_obj_id)
+                .collect::<Vec<_>>(),
+            vec![9001, id],
+            "回滚：先删 player，再追加到旧格末尾（sibling 在前）"
+        );
+        let pobj = cell.obj_list[1];
+        assert_eq!(pobj.cell_type, CellType::Play);
+        assert!(pobj.actor_object);
+        assert_eq!(pobj.add_time, w.clock_ms);
+        assert!(w.entities.get(id).unwrap().add_to_mapped);
+
+        // 成功支：另建世界，旧格放 sibling，移去 map1 可走格 (7,9)。
+        let (mut w2, id2) = world_with_player();
+        w2.clock_ms = 100_000;
+        assert!(w2.maps[0].add_map_object(5, 5, CellType::Monster, 9002, 222));
+        w2.clock_ms += 1000;
+        let out2 = w2.base_object_move_player(
+            "hero",
+            id2,
+            Some(HomeMoveTarget::Fixed {
+                map_id: 1,
+                x: 7,
+                y: 9,
+            }),
+        );
+        assert!(out2.moved);
+        assert_eq!(
+            w2.maps[0]
+                .cell(5, 5)
+                .obj_list
+                .iter()
+                .map(|o| o.cell_obj_id)
+                .collect::<Vec<_>>(),
+            vec![9002],
+            "成功支：旧格只删 player（sibling 保留）"
+        );
+        let dst = w2.maps[1].cell(7, 9);
+        assert_eq!(dst.obj_list.len(), 1);
+        assert_eq!(dst.obj_list[0].cell_obj_id, id2);
+        assert_eq!(dst.obj_list[0].cell_type, CellType::Play);
+        assert_eq!(dst.obj_list[0].add_time, w2.clock_ms);
+        assert!(w2.entities.get(id2).unwrap().add_to_mapped);
     }
 }
 

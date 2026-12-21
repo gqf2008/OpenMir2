@@ -42608,16 +42608,25 @@ fn drain_monster_ref_msgs(
             }
             continue;
         }
-        // **MG-41**：神兽回召 `SpaceMove(nInt=1)` 的 `RM_SPACEMOVE_SHOW2`（`BaseObject.cs:1137`）。
-        // 收件人支 = `PlayObject.Message.cs:1968-1985`：`SM_SPACEMOVE_SHOW2(807)`，
-        // `MakeMessage(807, ActorId, nParam1=x, nParam2=y, MakeWord(wParam=Dir, Light))` +
+        // **MG-41 + T-231**：`SpaceMove` 的 `RM_SPACEMOVE_SHOW2(8099)` / `RM_SPACEMOVE_SHOW(8100)`
+        // （`BaseObject.cs:1137/1141` 的 `SendRefMsg(..., Dir, CurrX, CurrY, 0, "")`）。
+        // 收件人支 = `PlayObject.Message.cs:1968-1985`：`SM_SPACEMOVE_SHOW2(807)`/`SHOW(801)`，
+        // `MakeMessage(807/801, ActorId, nParam1=x, nParam2=y, MakeWord(wParam=Dir, Light))` +
         // 尾 `EncodePacket(CharDesc{Feature=GetFeature(收件人), Status})`（`sMsg` 空 ⇒ 无名尾）。
-        if m.ident == mir2_world_bevy::slave::RM_SPACEMOVE_SHOW2 {
+        // 怪物/商人/神兽的 SpaceMove 成功均走这里（host 用展示表的 Light/Feature/Status）。
+        if m.ident == mir2_world_bevy::slave::RM_SPACEMOVE_SHOW2
+            || m.ident == mir2_protocol::messages::RM_SPACEMOVE_SHOW
+        {
             let Some(d) = displays.get(m.actor_id) else {
                 continue;
             };
+            let ident = if m.ident == mir2_world_bevy::slave::RM_SPACEMOVE_SHOW2 {
+                mir2_protocol::messages::SM_SPACEMOVE_SHOW2
+            } else {
+                mir2_protocol::messages::SM_SPACEMOVE_SHOW
+            };
             let body = smframe::sm_spacemove_show(
-                mir2_protocol::messages::SM_SPACEMOVE_SHOW2,
+                ident,
                 m.actor_id,
                 u16::try_from(m.n_param1).unwrap_or(0),
                 u16::try_from(m.n_param2).unwrap_or(0),
@@ -42630,7 +42639,8 @@ fn drain_monster_ref_msgs(
                 let Some(t) = online.find_by_actor(*target_id) else {
                     continue;
                 };
-                let Some(tx) = route_to_gate(gates, t.gate_idx, t.socket, "MG-41 回召 807 下行")
+                let Some(tx) =
+                    route_to_gate(gates, t.gate_idx, t.socket, "SpaceMove 回显 801/807 下行")
                 else {
                     continue;
                 };
@@ -186709,5 +186719,286 @@ mod weapon_durability_tail_tests {
             p657[1], &want657,
             "队列首 41(132)<657(155) ⇒ SendUpdateMsg 去重失效 ⇒ 2 条"
         );
+    }
+}
+
+/// **卡 `openmir2-map-random-move-tail-20261221`（T-231 尾，tier L）**：host 构造级判据——
+/// 201 轮回滚落格顺序/CellType、非玩家 `SpaceMove` 出帧（801/807）字段与收件人。
+#[cfg(test)]
+mod map_random_move_tail_tests {
+    use super::*;
+    use mir2_protocol::frame::CommandMessage;
+    use mir2_world_bevy::map::CellType;
+    use mir2_world_bevy::merchant::{MerchantFlags, MerchantSpawn, MerchantState};
+    use std::collections::HashMap;
+
+    fn entry(account: &str, chr: &str, sock: i32, actor: i32) -> OnlineEntry {
+        OnlineEntry {
+            account: account.to_string(),
+            chr_name: chr.to_string(),
+            session_id: 1,
+            gate_idx: 0,
+            socket: sock,
+            actor_id: actor,
+        }
+    }
+
+    fn take(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> Vec<(i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            out.push((socket, body));
+        }
+        out
+    }
+
+    fn cm(body: &[u8]) -> CommandMessage {
+        CommandMessage::from_bytes(body).expect("12B 命令头")
+    }
+
+    fn spawn_at(name: &str, x: i32, y: i32, can_move: bool, move_time: i32) -> MerchantSpawn {
+        MerchantSpawn {
+            name: name.to_string(),
+            x,
+            y,
+            map_id: 0,
+            state: MerchantState::new(
+                name.to_string(),
+                "0".to_string(),
+                0,
+                16,
+                100,
+                false,
+                can_move,
+                move_time,
+                MerchantFlags::default(),
+                Vec::new(),
+                Vec::new(),
+                0,
+            ),
+        }
+    }
+
+    /// `merchant_run → map_random_move` 成功支：host `drain_monster_ref_msgs` 应把
+    /// `RM_SPACEMOVE_SHOW(8100)` 编成 `SM_SPACEMOVE_SHOW(801)`：
+    /// 头 `(Recog=merchant ActorId, Param=x, Tag=y, Series=MakeWord(Dir, Light))` +
+    /// `EncodePacket(CharDesc{Feature,Status})` 尾；只投新坐标 ±12 格玩家（含发送者不在线）。
+    #[test]
+    fn merchant_map_random_move_success_emits_sm_spacemove_show_fields_and_recipients() {
+        let mut world = mir2_world_bevy::World::with_maps(vec![(32, 32), (32, 32)]);
+        world.clock_ms = 100_000;
+        world.rng = mir2_shared::rng::RandomNumber::with_seed(7);
+        world.open_session("p");
+        let p = world
+            .enter_map("p", new_player_entity("p".to_string(), 25, 25), 0)
+            .expect("p");
+        world.open_session("q");
+        let q = world
+            .enter_map("q", new_player_entity("q".to_string(), 25, 25), 1)
+            .expect("q（另一张图，收不到该格扫）");
+        let mut displays = downlink::DisplayTable::new();
+        let spawn = spawn_at("移动商人", 10, 10, true, 1);
+        let (kept, failed, _) = game_svr::merchant::spawn_merchants_with_scripts(
+            &mut world,
+            vec![spawn],
+            Vec::new(),
+            &mut displays,
+        );
+        assert_eq!((kept, failed.len()), (1, 0));
+        let mer = world.merchant_ids_sorted()[0];
+        {
+            let st = world.entities.merchant_mut(mer).expect("merchant state");
+            st.move_tick = 0;
+            st.run_tick = -1000;
+            st.can_move = true;
+            st.move_time = 1;
+        }
+        let out = mir2_world_bevy::merchant::merchant_run(&mut world, mer);
+        assert!(out.space_moved, "到点 ⇒ 进入 MapRandomMove");
+        let e = world.entities.get(mer).expect("merchant entity");
+        let (mx, my, mdir) = (e.x, e.y, e.ai.dir);
+        assert!(
+            (20..=30).contains(&mx) && (20..=30).contains(&my),
+            "32×32 MapRandomMove 落点区间（nEdgeY=20，Random(11)+20），实得 ({mx},{my})"
+        );
+        assert!(
+            (mx - 25).abs() <= 12 && (my - 25).abs() <= 12,
+            "夹具前提：落点在 p(25,25) ±12 格内"
+        );
+        let d = displays.get(mer).expect("展示表有商人");
+        let (light, feature, status) = (d.light, d.feature, d.status);
+
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("up", "p", 901, p));
+        online_set(&mut online, entry("uq", "q", 902, q));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates = HashMap::new();
+        gates.insert(0u8, tx);
+        drain_monster_ref_msgs(
+            &mut world,
+            &displays,
+            &online,
+            &gates,
+            &mir2_data::pet_slave::PetSlaveConfig::default(),
+        );
+        let frames = take(&mut rx);
+        assert_eq!(
+            frames.len(),
+            1,
+            "只在同图 ±12 格内 p 收一条；另一张图的 q 零帧"
+        );
+        assert_eq!(frames[0].0, 901);
+        let m = cm(&frames[0].1);
+        assert_eq!(m.ident, mir2_protocol::messages::SM_SPACEMOVE_SHOW);
+        assert_eq!(m.recog, mer, "Recog = 商人 ActorId");
+        assert_eq!(
+            (m.param, m.tag),
+            (mx as u16, my as u16),
+            "Param/Tag = 新 X/Y"
+        );
+        let want = game_svr::smframe::sm_spacemove_show(
+            mir2_protocol::messages::SM_SPACEMOVE_SHOW,
+            mer,
+            mx as u16,
+            my as u16,
+            mdir,
+            light,
+            &downlink::char_desc(feature, status),
+            &[],
+        );
+        assert_eq!(
+            frames[0].1, want,
+            "801 逐字节 = 头(Series=MakeWord(Dir,Light))+CharDesc 尾"
+        );
+    }
+
+    /// 201 轮失败回滚（host 构造级）：格子顺序 `[sibling, merchant]`（DeleteFromMap 后再
+    /// AddMapObject 追加到末尾）、CellType=Merchant、AddTime=now、无 801 帧。
+    #[test]
+    fn host_map_random_move_201_rollback_restores_old_cell_tail_without_frames() {
+        let found = (1..500i32).find(|&seed| {
+            let mut world = mir2_world_bevy::World::new(64, 64);
+            world.clock_ms = 100_000;
+            world.rng = mir2_shared::rng::RandomNumber::with_seed(seed);
+            let mut displays = downlink::DisplayTable::new();
+            let (kept, _, _) = game_svr::merchant::spawn_merchants_with_scripts(
+                &mut world,
+                vec![spawn_at("回滚商人", 10, 10, true, 1)],
+                Vec::new(),
+                &mut displays,
+            );
+            assert_eq!(kept, 1);
+            let mer = world.merchant_ids_sorted()[0];
+            assert!(world.maps[0].add_map_object(10, 10, CellType::Monster, 9001, 111));
+            // 只留旧格 (10,10) 可走：随机移位环 201 轮不落到旧格 ⇒ 回滚。
+            let (w, h) = (world.maps[0].width, world.maps[0].height);
+            for x in 0..w {
+                for y in 0..h {
+                    if (x, y) != (10, 10) {
+                        let (cell, _) = world.maps[0].get_cell_info_mut(x, y);
+                        cell.set_attribute(mir2_world_bevy::map::CellAttribute::LowWall);
+                    }
+                }
+            }
+            {
+                let st = world.entities.merchant_mut(mer).expect("merchant state");
+                st.move_tick = 0;
+                st.run_tick = -1000;
+                st.can_move = true;
+                st.move_time = 1;
+            }
+            world.clock_ms += 1000;
+            let _ = mir2_world_bevy::merchant::merchant_run(&mut world, mer);
+            let e = world.entities.get(mer).expect("merchant");
+            let cell = world.maps[0].cell(10, 10);
+            let ids: Vec<i32> = cell.obj_list.iter().map(|o| o.cell_obj_id).collect();
+            if (e.x, e.y) == (10, 10)
+                && world.pending_monster_ref_msgs.is_empty()
+                && ids == vec![9001, mer]
+            {
+                assert_eq!(cell.obj_list[1].cell_type, CellType::Merchant);
+                assert!(cell.obj_list[1].actor_object);
+                assert_eq!(cell.obj_list[1].add_time, world.clock_ms);
+                assert!(e.add_to_mapped);
+                return true;
+            }
+            false
+        });
+        assert!(
+            found.is_some(),
+            "应存在 201 轮失败且旧格顺序 [9001, mer] 的种子"
+        );
+    }
+
+    /// 非玩家 `SpaceMove` 的 nInt 分叉：`RM_SPACEMOVE_SHOW2(8099)` → `SM_SPACEMOVE_SHOW2(807)`，
+    /// `RM_SPACEMOVE_SHOW(8100)` → `SM_SPACEMOVE_SHOW(801)`，两者字段/CharDesc 尾同构。
+    #[test]
+    fn spacemove_refmsg_show2_and_show_map_to_807_and_801() {
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        world.clock_ms = 100_000;
+        world.open_session("p");
+        let p = world
+            .enter_map("p", new_player_entity("p".to_string(), 10, 10), 0)
+            .expect("p");
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(
+            77,
+            downlink::ActorDisplay::new(3, 5, 0x1122_3344, 0x5566, 9, 255, b"mon".to_vec()),
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("up", "p", 901, p));
+        for (ident, want_ident) in [
+            (
+                mir2_protocol::messages::RM_SPACEMOVE_SHOW2,
+                mir2_protocol::messages::SM_SPACEMOVE_SHOW2,
+            ),
+            (
+                mir2_protocol::messages::RM_SPACEMOVE_SHOW,
+                mir2_protocol::messages::SM_SPACEMOVE_SHOW,
+            ),
+        ] {
+            world
+                .pending_monster_ref_msgs
+                .push(mir2_world_bevy::monai::MonsterRefMsg {
+                    actor_id: 77,
+                    ident,
+                    w_param: 4,
+                    n_param1: 11,
+                    n_param2: 12,
+                    n_param3: 0,
+                    target_x: 0,
+                    target_y: 0,
+                    dir: 4,
+                    x: 11,
+                    y: 12,
+                    map_id: 0,
+                    status: 9,
+                    self_only: false,
+                    recipients: vec![p],
+                });
+            let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+            let mut gates = HashMap::new();
+            gates.insert(0u8, tx);
+            drain_monster_ref_msgs(
+                &mut world,
+                &displays,
+                &online,
+                &gates,
+                &mir2_data::pet_slave::PetSlaveConfig::default(),
+            );
+            let frames = take(&mut rx);
+            assert_eq!(frames.len(), 1);
+            let want = game_svr::smframe::sm_spacemove_show(
+                want_ident,
+                77,
+                11,
+                12,
+                4,
+                5,
+                &downlink::char_desc(0x1122_3344, 9),
+                &[],
+            );
+            assert_eq!(frames[0].1, want);
+            assert_eq!(cm(&frames[0].1).ident, want_ident);
+        }
     }
 }

@@ -447,6 +447,64 @@ impl MapGrid {
         self.add_cell_object(x, y, cell_type, cell_obj_id, None, add_time)
     }
 
+    /// `Envirnoment.DeleteFromMap(int nX, int nY, CellType cellType, int cellId, IActor mapObject)`
+    /// （`src/M2Server/Maps/Envirnoment.cs:635-702`）的格子簿记半边。
+    ///
+    /// 逐字复刻 oracle 的筛选与循环：
+    /// - 门：`GetCellInfo` 的 `success`（`CellMatch && Valid`）且格内 `ObjList` 非空；
+    /// - 只删 **`CellObjId > 0 && CellType == cellType && CellObjId == cellId`** 的对象
+    ///   （不是只看 ActorId——`CellType` 是筛选必要条件）；
+    /// - 删后仍有对象 ⇒ `continue`（**不递增下标**，重扫前移到当前位的新元素）；空 ⇒ `Clear` + break；
+    /// - 遇到 `CellObjId == 0` 的格对象时 oracle 的 `else` 支会把它删掉（`if (nIdx < Count) Remove(nIdx)`），
+    ///   照抄该怪癖（不与 actor 删除分支混淆）。
+    ///
+    /// 返回 `true` = 删到了该 actor 对象（oracle `result == 1`）。
+    pub fn delete_from_map(
+        &mut self,
+        x: i32,
+        y: i32,
+        cell_type: CellType,
+        cell_obj_id: i32,
+    ) -> bool {
+        if !self.cell_match(x, y) {
+            return false;
+        }
+        let (cell, cell_success) = self.get_cell_info_mut(x, y);
+        if !cell_success || cell.count() == 0 {
+            return false;
+        }
+        let mut removed = false;
+        let mut n_idx = 0usize;
+        loop {
+            if cell.count() <= n_idx {
+                break;
+            }
+            let obj = cell.obj_list[n_idx];
+            if obj.cell_obj_id > 0 {
+                if obj.cell_type == cell_type && obj.cell_obj_id == cell_obj_id {
+                    cell.remove_at(n_idx);
+                    removed = true;
+                    if cell.count() > 0 {
+                        continue;
+                    }
+                    cell.clear();
+                    break;
+                }
+            } else {
+                if n_idx < cell.count() {
+                    cell.remove_at(n_idx);
+                }
+                if cell.count() > 0 {
+                    continue;
+                }
+                cell.clear();
+                break;
+            }
+            n_idx += 1;
+        }
+        removed
+    }
+
     /// **P3-B5**：`Envirnoment.AddMapEvent`（`:220-246`）的格子面。
     ///
     /// 追加 `CellObject { CellType = Event, CellObjId = mapEvent.Id, ActorObject = false,
@@ -1520,5 +1578,65 @@ mod tests {
             "金币按自身 id 命中"
         );
         assert!(g.cell(5, 5).obj_list.is_empty(), "两件都删完 ⇒ 空格");
+    }
+}
+
+#[cfg(test)]
+mod delete_from_map_tests {
+    use super::*;
+
+    fn obj(id: i32, ty: CellType) -> CellObject {
+        CellObject {
+            cell_obj_id: id,
+            cell_type: ty,
+            actor_object: true,
+            add_time: 1,
+            item: None,
+        }
+    }
+
+    /// `Envirnoment.DeleteFromMap`：按 `(CellType, CellObjId)` 精确过滤，删中间对象后保持其余顺序，
+    /// 且同 id 不同 CellType 的对象不被误删。
+    #[test]
+    fn delete_from_map_matches_cell_type_and_id_and_preserves_other_entries() {
+        let mut g = MapGrid::new(4, 4);
+        g.add_map_object(2, 2, CellType::Monster, 7, 10);
+        g.add_map_object(2, 2, CellType::Play, 7, 11);
+        g.add_map_object(2, 2, CellType::Monster, 8, 12);
+        assert!(g.delete_from_map(2, 2, CellType::Play, 7));
+        let left: Vec<(CellType, i32, i64)> = g
+            .cell(2, 2)
+            .obj_list
+            .iter()
+            .map(|o| (o.cell_type, o.cell_obj_id, o.add_time))
+            .collect();
+        assert_eq!(
+            left,
+            vec![(CellType::Monster, 7, 10), (CellType::Monster, 8, 12)],
+            "只删同 CellType+Id 的 Play/7；顺序不变"
+        );
+        assert!(!g.delete_from_map(2, 2, CellType::Play, 7), "再删 ⇒ false");
+    }
+
+    /// oracle `DeleteFromMap` 的 `CellObjId == 0` else 支会删掉零 id 对象并继续扫描；照抄该怪癖。
+    #[test]
+    fn delete_from_map_zero_id_else_branch_is_copied() {
+        let mut g = MapGrid::new(4, 4);
+        g.add_map_object(1, 1, CellType::Event, 0, 1);
+        g.add_map_object(1, 1, CellType::Play, 5, 2);
+        g.add_map_object(1, 1, CellType::Play, 6, 3);
+        assert!(g.delete_from_map(1, 1, CellType::Play, 6));
+        let ids: Vec<i32> = g
+            .cell(1, 1)
+            .obj_list
+            .iter()
+            .map(|o| o.cell_obj_id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![5],
+            "零 id 对象在扫描中按 oracle else 支被移除；目标 6 删除"
+        );
+        let _ = obj(1, CellType::Play);
     }
 }

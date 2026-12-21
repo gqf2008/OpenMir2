@@ -40,7 +40,7 @@ use mir2_shared::rng::RandomNumber;
 
 use crate::castle_tax::MerchantCastleBinding;
 use crate::entity::{BaseAnimalCtorDraws, BASE_OBJECT_DIR, NORM_NPC_ANTI_POISON, NORM_NPC_LIGHT};
-use crate::map::{CellType, MoveRequest};
+use crate::map::CellType;
 use crate::world::World;
 
 /// `ActorRace.Merchant`（`src/OpenMir2/Enums/Race.cs`：`Merchant = 50`，与 `Animal` 同值）。
@@ -1955,16 +1955,18 @@ pub(crate) fn map_random_move_xy(
 /// 两次取数（站点归 `merchant` 组），然后 `SpaceMove`（`BaseObject.cs:1103-1172`）——
 /// **落点不可走时进 `SpaceMoveGetRandXY` 移位环继续取数**（至多 201 轮）。
 ///
-/// 逐行对照（本片 2026-10-17）：
+/// 逐行对照（2026-12-21 收尾）：
 ///
 /// | oracle | 本仓 |
 /// | --- | --- |
 /// | `MapRandomMove` 首两抽 `Random(Width-nEgdey-1)` / `Random(Height-nEgdey-1)`（`:1235-1236`） | 同（`nEdgeY` 分段见下） |
-/// | `SpaceMove` 同服分支：删旧格 → `CurrX/CurrY = nX/nY` → `SpaceMoveGetRandXY`（`:1128`） | [`crate::slave::space_move_get_rand_xy`]（与 `RecallSlave` **同一** oracle 函数，不复制第二份） |
-/// | `CanWalk(x, y, true)`（`Envirnoment.cs:442-485`）：只判 `cellSuccess && Valid`，忽略格上活体 | `get_cell_info(x, y).1` |
+/// | `SpaceMove` 同服分支：先 `DeleteFromMap(CurrX,CurrY,CellType,ActorId,this)`（`:1114`）+ 清 `VisibleHumanList/VisibleActors` | [`crate::space_move::space_move_delete_old`]（按 `(CellType, ActorId)` 精确删格 + 清 `visible_actors`） |
+/// | `CurrX/CurrY=nX/nY` → `SpaceMoveGetRandXY`（`:1128`） | 以 `(nx,ny)` 起点调用 [`crate::space_move::space_move_get_rand_xy`]（同一实现，不复制） |
+/// | `CanWalk(x, y, true)`（`:442-485`）：只判 `cellSuccess && Valid`，忽略格上活体 | `get_cell_info(x, y).1` |
 /// | 不可走：`x < Width-n1C-1 ⇒ x += n18`，否则 `x = Random(Width)`；`y` 同段推进 / `Random(Height)`；`n14++ >= 201` 放弃（`:1067-1094`） | 复用的函数逐句同构 |
-/// | 201 轮仍不可走 ⇒ 回滚旧坐标（`:1147-1153`） | 直接返回（坐标不动；取数流水已推进）——见下「未建模」 |
-/// | 落点可走 ⇒ `AddMapObject`（`ignore_block`，且 `SpaceMoveGetRandXY` 已保证 `Valid`） | [`crate::map::MapGrid::move_object`]（`ignore_block = true`） |
+/// | 成功：`AddMapObject(CurrX,CurrY,CellType,ActorId,this)`（`:1130`，新 CellObject，不复制源格字段） | `MapGrid::add_map_object(..., cert_cell_type, actor_id, now)`；**不用** `move_object`（后者复制循环变量对象，会带错 CellType） |
+/// | 成功：`SendRefMsg(RM_SPACEMOVE_SHOW, Dir, CurrX, CurrY, 0, "")`（`:1141`） | [`crate::monai::send_ref_msg_impl_default`]（ident 8100；收件人按新坐标 ±12 快照）；宿主出 `SM_SPACEMOVE_SHOW(801)`；`SendMsg(CLEAROBJECTS/CHANGEMAP)` 非玩家无客户端（登记不产帧） |
+/// | 201 轮失败：回滚旧 `Envir/CurrX/CurrY` 并 `AddMapObject(旧格, 旧坐标, CellType)`（`:1147-1153`） | [`crate::space_move::space_move_readd_old`]（新 CellObject 追加到旧格末尾；位置/坐标不变，旧格内顺序与 oracle 同） |
 ///
 /// 不改 `Dir`。
 ///
@@ -1977,9 +1979,6 @@ pub(crate) fn map_random_move_xy(
 /// `npc_run` 的该支**不可达**——固定 NPC 经 `Npcs.txt` 装载 `BoCanMove` 恒 `false`
 /// （`npc.rs` 已登记）⇒ 不改 NPC 面。
 ///
-/// **未建模（登记）**：201 轮失败时 oracle 先 `DeleteFromMap` 再回滚 `AddMapObject`（`BaseObject.cs:1114/1150`）。
-/// 本仓不预删，故失败时**坐标/取数/RNG 流水完全一致**，仅当旧格 `Valid` 且同格还有其它对象时
-/// oracle 会把本对象挪到 `obj_list` 末尾（格内顺序）——位置与可达行为无差。
 /// **`pub(crate)`**：`Merchant.Run`（`merchant.rs`）与固定 NPC 的 `Merchant` 类 Run
 /// （`npc.rs::merchant_body_run`，`CastleOfficial : Merchant`）**共用**本函数。
 pub(crate) fn map_random_move(world: &mut World, actor_id: i32) {
@@ -2007,36 +2006,64 @@ pub(crate) fn map_random_move_impl<A: crate::entity::EntityAccess>(
     let (w, h) = (map.width, map.height);
     // 首两抽（oracle `BaseObject.cs:1235-1236`）——与魔号 21 共用同一抽数点。
     let (nx, ny) = map_random_move_xy(&mut sim.rng, w, h);
-    // `SpaceMove`（`BaseObject.cs:1103`）：以 `(nX, nY)` 为起点找可走格；起点即墙时
-    // `SpaceMoveGetRandXY` 进移位环继续抽数（201 轮上限）。
+    // `SpaceMove`（`BaseObject.cs:1114`）：**先** `DeleteFromMap(CurrX, CurrY, CellType, ...)`
+    // 并清可见列表；失败回滚支再 `AddMapObject` 回旧格（`:1150`）。
+    crate::space_move::space_move_delete_old(
+        access,
+        sim,
+        actor_id,
+        map_id,
+        from_x,
+        from_y,
+        cert_cell_type,
+    );
+    // `SpaceMoveGetRandXY`（`:1128`）：以 `(nX, nY)` 为起点找可走格；起点即墙时进移位环（201 轮上限）。
     let found = {
         let map = &sim.maps[map_id];
         crate::slave::space_move_get_rand_xy(&mut sim.rng, w, h, nx, ny, |x, y| {
             map.get_cell_info(x, y).1
         })
     };
-    let Some((nx, ny)) = found else {
-        // oracle 回滚到旧坐标（`BaseObject.cs:1147-1153`）：坐标不动。
-        return;
-    };
     let now = sim.clock_ms;
-    let moved = sim.maps[map_id].move_object(
-        MoveRequest {
-            from_x,
-            from_y,
-            actor_id,
-            cert_cell_type,
-            to_x: nx,
-            to_y: ny,
-            ignore_block: true,
-            add_time: now,
-        },
-        |_| false,
-    );
-    if moved {
-        if let Some(t) = access.transform_mut(actor_id) {
-            t.x = nx;
-            t.y = ny;
+    match found {
+        Some((nx, ny)) => {
+            if let Some(t) = access.transform_mut(actor_id) {
+                t.x = nx;
+                t.y = ny;
+            }
+            // 5-success. `AddMapObject(CurrX, CurrY, CellType, ActorId, this)`（新 CellObject，
+            // 落格类型 = 本对象 CellType；不再走 MoveToMovingObject 的循环变量复制怪癖）。
+            let added = sim.maps[map_id].add_map_object(nx, ny, cert_cell_type, actor_id, now);
+            if let Some(b) = access.map_binding_mut(actor_id) {
+                b.add_to_mapped = added;
+            }
+            // oracle `SendRefMsg(RM_SPACEMOVE_SHOW, Dir, CurrX, CurrY, 0, "")`（`:1141`）：
+            // 收件人按新位置 ±12 格在发帧时刻快照，宿主出 `SM_SPACEMOVE_SHOW(801)`。
+            let dir = access.get(actor_id).map_or(0, |e| e.ai.dir);
+            crate::monai::send_ref_msg_impl_default(
+                access,
+                sim,
+                actor_id,
+                crate::space_move::RM_SPACEMOVE_SHOW,
+                i32::from(dir),
+                nx,
+                ny,
+                0,
+            );
+        }
+        None => {
+            // 201 轮仍不可走：oracle 回滚旧地图/旧坐标并 `AddMapObject(旧格, CellType)`（`:1150`）。
+            // 旧格有效时新 CellObject 追加到 `obj_list` 末尾（与 oracle 同；旧格无效则 AddMapObject 返回 false）。
+            crate::space_move::space_move_readd_old(
+                access,
+                sim,
+                actor_id,
+                map_id,
+                from_x,
+                from_y,
+                cert_cell_type,
+                now,
+            );
         }
     }
 }
@@ -4971,6 +4998,114 @@ mod tests {
             crate::world::entity_cell_type(&e),
             CellType::Merchant,
             "Merchant.cs:109 CellType = Merchant"
+        );
+    }
+    /// T-231 尾：成功支 `SpaceMove` 用 `DeleteFromMap + AddMapObject(CellType)`（不是
+    /// `move_object` 的循环变量复制怪癖）。旧格对象序 `[merchant, sibling1, sibling2]`：
+    /// 旧 `move_object` 会把末尾 sibling 对象复制到目标格；oracle 目标格应是**新 CellObject**
+    /// `(ActorId=merchant, CellType=Merchant, AddTime=now)`，旧格只删 merchant。
+    #[test]
+    fn map_random_move_success_adds_fresh_cell_object_with_merchant_type() {
+        let mut w = World::new(64, 64);
+        w.rng = RandomNumber::with_seed(12_345);
+        w.clock_ms = 100_000;
+        let id = w.spawn_merchant(spawn_at(10, 10)).expect("挂图成功");
+        assert!(w.maps[0].add_map_object(10, 10, CellType::Monster, 9001, 111));
+        assert!(w.maps[0].add_map_object(10, 10, CellType::Monster, 9002, 222));
+        assert_eq!(
+            w.maps[0]
+                .cell(10, 10)
+                .obj_list
+                .iter()
+                .map(|o| o.cell_obj_id)
+                .collect::<Vec<_>>(),
+            vec![id, 9001, 9002],
+            "夹具：旧格 [merchant, 9001, 9002]（cert 在首位，足以触发旧 move_object 的复制怪癖）"
+        );
+        w.clock_ms += 1000;
+
+        map_random_move(&mut w, id);
+        let e = w.entities.get(id).expect("实体在");
+        assert_eq!((e.map_id, e.x, e.y), (0, 54, 55), "seed 12_345 首两抽落点");
+        assert!(e.add_to_mapped, "AddMapObject 成功 ⇒ AddToMaped=true");
+
+        let src = w.maps[0].cell(10, 10);
+        assert_eq!(
+            src.obj_list
+                .iter()
+                .map(|o| o.cell_obj_id)
+                .collect::<Vec<_>>(),
+            vec![9001, 9002],
+            "DeleteFromMap 只按 (CellType=Merchant, ActorId) 删商家；旧格其它对象保留"
+        );
+        let dst = w.maps[0].cell(54, 55);
+        assert_eq!(dst.obj_list.len(), 1, "目标格恰一个新 CellObject");
+        let o = dst.obj_list[0];
+        assert_eq!(
+            o.cell_obj_id, id,
+            "落格对象 id = 商家 ActorId（不得复制源格末尾 9002）"
+        );
+        assert_eq!(
+            o.cell_type,
+            CellType::Merchant,
+            "落格 CellType = Merchant（不是 Play/Monster）"
+        );
+        assert!(o.actor_object);
+        assert_eq!(o.add_time, w.clock_ms, "AddMapObject 新 AddTime = now");
+
+        assert_eq!(
+            w.pending_monster_ref_msgs.len(),
+            1,
+            "成功支入队 RM_SPACEMOVE_SHOW"
+        );
+        let m = &w.pending_monster_ref_msgs[0];
+        assert_eq!(m.ident, crate::space_move::RM_SPACEMOVE_SHOW);
+        assert_eq!(m.actor_id, id);
+        assert_eq!((m.n_param1, m.n_param2), (54, 55));
+        assert_eq!(m.w_param, i32::from(e.ai.dir));
+    }
+
+    /// T-231 尾：201 轮失败回滚 = 先 `DeleteFromMap` 再 `AddMapObject(旧格, CellType, now)`；
+    /// 旧格仍有 sibling 时本对象被重新追加到 `obj_list` 末尾（旧实现只 return，顺序不变）。
+    #[test]
+    fn map_random_move_201_failure_deletes_and_readds_at_tail_with_fresh_object() {
+        let seed = (1..10_000i32)
+            .find(|&s| {
+                let mut o = oracle_after_ctor(s);
+                let (ok, _, _, _, _) =
+                    oracle_map_random_move(&mut o, 64, 64, |x, y| x == 10 && y == 10);
+                !ok
+            })
+            .expect("存在 201 轮内不落到 (10,10) 的种子");
+        let mut w = World::new(64, 64);
+        w.rng = RandomNumber::with_seed(seed);
+        w.clock_ms = 100_000;
+        let id = w.spawn_merchant(spawn_at(10, 10)).expect("挂图成功");
+        assert!(w.maps[0].add_map_object(10, 10, CellType::Monster, 9001, 111));
+        // 只留 (10,10) 可走：落点不在旧格 ⇒ 201 轮耗尽回滚。
+        block_cells(&mut w, |x, y| !(x == 10 && y == 10));
+        w.clock_ms += 1000;
+
+        map_random_move(&mut w, id);
+        let e = w.entities.get(id).expect("实体在");
+        assert_eq!((e.map_id, e.x, e.y), (0, 10, 10), "回滚旧坐标");
+        assert!(e.add_to_mapped, "回滚 AddMapObject 成功 ⇒ AddToMaped=true");
+        let cell = w.maps[0].cell(10, 10);
+        assert_eq!(
+            cell.obj_list
+                .iter()
+                .map(|o| o.cell_obj_id)
+                .collect::<Vec<_>>(),
+            vec![9001, id],
+            "先 DeleteFromMap 删商家，再 AddMapObject 追加到旧格末尾（sibling 在前）"
+        );
+        let o = cell.obj_list[1];
+        assert_eq!(o.cell_type, CellType::Merchant);
+        assert!(o.actor_object);
+        assert_eq!(o.add_time, w.clock_ms, "重登记 AddTime 更新为 now");
+        assert!(
+            w.pending_monster_ref_msgs.is_empty(),
+            "失败支不回滚出帧（oracle 只在 moveSuccess 分支 SendRefMsg）"
         );
     }
 }

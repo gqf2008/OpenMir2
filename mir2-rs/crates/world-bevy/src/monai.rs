@@ -1093,7 +1093,7 @@ fn send_ref_msg_with_target_impl<A: crate::entity::EntityAccess>(
 
 /// **P6b2**：`send_ref_msg`（无 target）的段侧实现——`target = None`。
 #[allow(clippy::too_many_arguments)]
-fn send_ref_msg_impl_default<A: crate::entity::EntityAccess>(
+pub(crate) fn send_ref_msg_impl_default<A: crate::entity::EntityAccess>(
     access: &mut A,
     sim: &mut crate::world::SimState,
     actor_id: i32,
@@ -1319,7 +1319,7 @@ fn khazard_run_impl<A: crate::entity::EntityAccess>(
                         0,
                     );
                     let _ = crate::space_move::monster_space_move_impl(
-                        access, sim, target_id, map_id, n_x, n_y,
+                        access, sim, target_id, map_id, n_x, n_y, 0,
                     );
                     let anti_poison_limit =
                         crate::world::World::target_anti_poison_impl(sim, target_id) + 7;
@@ -1356,7 +1356,7 @@ fn khazard_run_impl<A: crate::entity::EntityAccess>(
                         0,
                     );
                     let _ = crate::space_move::monster_space_move_impl(
-                        access, sim, target_id, map_id, n_x, n_y,
+                        access, sim, target_id, map_id, n_x, n_y, 0,
                     );
                     let anti_poison_limit =
                         crate::world::World::target_anti_poison_impl(sim, target_id) + 7;
@@ -1466,7 +1466,7 @@ fn tele_monster_run_impl<A: crate::entity::EntityAccess>(
             let dest = access.get(target_id).map(|t| (t.map_id, t.x, t.y));
             if let Some((dest_map, dx, dy)) = dest {
                 let _ = crate::space_move::monster_space_move_impl(
-                    access, sim, actor_id, dest_map, dx, dy,
+                    access, sim, actor_id, dest_map, dx, dy, 0,
                 );
             }
         }
@@ -5475,7 +5475,9 @@ fn cow_king_run_impl<A: crate::entity::EntityAccess>(
             let map_id = access.get(actor_id).map_or(0, |e| e.map_id);
             // `Envir.CanWalk(nX, nY, false)` —— `Envir` 是**自己**的地图。
             if crate::world::World::can_walk_at_impl(access, sim, map_id, n_x, n_y, false) {
-                crate::space_move::monster_space_move_impl(access, sim, actor_id, map_id, n_x, n_y);
+                crate::space_move::monster_space_move_impl(
+                    access, sim, actor_id, map_id, n_x, n_y, 0,
+                );
                 return true;
             }
             crate::merchant::map_random_move_impl(access, sim, actor_id);
@@ -5916,7 +5918,7 @@ fn monster_follow_master_impl<A: crate::entity::EntityAccess>(
             if !m_relax && (s_map != m_map || (s_x - m_x).abs() > 20 || (s_y - m_y).abs() > 20) {
                 // `SpaceMove(..., nInt=1)` ⇒ `RM_SPACEMOVE_SHOW2`（怪物无会话；出帧面登记）。
                 let _ = crate::space_move::monster_space_move_impl(
-                    access, sim, actor_id, m_map, tx, ty,
+                    access, sim, actor_id, m_map, tx, ty, 1,
                 );
             }
         }
