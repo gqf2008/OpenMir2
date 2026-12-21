@@ -304,7 +304,6 @@ fn hear_targets_at_scan(
             && !t.ghost
             && (t.x - x).abs() <= range
             && (t.y - y).abs() <= range
-            && map.get_cell_info(t.x, t.y).1
         {
             out.push(id);
         }
