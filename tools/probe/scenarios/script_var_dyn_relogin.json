@@ -1,0 +1,75 @@
+{
+  "name": "script_var_dyn_relogin",
+  "description": "C8 / T-222 W-2 重登隔离场景（docs/dyn-var-host-20261023.md §6）：与 script_var_dyn 同 profile，登录后 click 药店触发 @main 的 VAR/CALCVAR/CHECKVAR 标记；随后 CM_SOFTCLOSE(1009) → relogin 同一账号/角色再 click 药店（同一 profile 脚本，不含 CHECKVAR ACCOUNT——oracle 无 Account 分支）。oracle 语义：HUMAN/ACCOUNT 表随 PlayObject 销毁 ⇒ 第二次登录应为空再重新计算（时长=180 仍命中 C8_VAR_HUMAN_180）；GLOBAL 服务器级跨重登保留（C8_VAR_GLOBAL_42）。Rust 已知偏差（T-222 M-3）：HUMAN/ACCOUNT 表为进程级 ⇒ 重登残留（时长 180+180=360 ⇒ 按 CHECKVAR `>=` 等值口径变 C8_VAR_HUMAN_MISS）；窗口若观察到残留不得记 PASS（依 docs §6 W-2）。",
+  "placement": {
+    "map": "0153",
+    "x": 15,
+    "y": 7,
+    "note": "药店 (14,7) 正东邻格。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:药店",
+      "note": "第一次登录：@main VAR/CALCVAR/CHECKVAR 标记。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          100
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "等首条标记 100。"
+    },
+    {
+      "sleep": 600,
+      "note": "排空同批多条 100。"
+    },
+    {
+      "send": {
+        "ident": 1009,
+        "recog": 0,
+        "param": 0
+      },
+      "note": "CM_SOFTCLOSE(1009) 普通小退，触发离线存档/销毁会话。"
+    },
+    {
+      "sleep": 300,
+      "note": "收帧/清场。"
+    },
+    {
+      "relogin": {
+        "settle_ms": 1500,
+        "assert_same_actor": false
+      },
+      "note": "同账号同角色重连（settle 1500ms；assert_same_actor 显式 false，同 softclose_relogin）。"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          41
+        ],
+        "recog_is": "self"
+      },
+      "timeout_ms": 15000,
+      "note": "段2 出现帧 SM_FEATURECHANGED(41) recog=自己。"
+    },
+    {
+      "sleep": 500,
+      "note": "等新会话进图外观帧稳定（name:药店 选靶）。"
+    },
+    {
+      "click_npc": "name:药店",
+      "note": "第二次登录：再次触发 @main（重登隔离观测面）。"
+    },
+    {
+      "wait_for": 100,
+      "timeout_ms": 5000,
+      "note": "第二次标记 100。"
+    },
+    {
+      "sleep": 600,
+      "note": "排空第二次同批标记。"
+    }
+  ]
+}

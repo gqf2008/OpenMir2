@@ -1,0 +1,29 @@
+{
+  "name": "script_account_list",
+  "description": "C8 / T-223 账号名单场景：profile script_account_list 注入 Envir/AccountList.txt（`  WINPLAY0  \\r\\nother\\r\\n`）与药店-0153 [@main] `CHECKACCOUNTLIST \\..\\AccountList.txt` → `DELACCOUNTLIST \\..\\AccountList.txt` → 再 CHECK → 再 DEL → 再 CHECK（药店 Path=Market_Def，路径拼成 `Market_Def\\..\\AccountList.txt` ⇒ Envir/AccountList.txt）；placement 0153 (15,7)，CM_CLICKNPC(name:药店) 触发。两侧同一脚本：compare 逐帧比 3 条标记 100（C8_ACCT_HIT / C8_ACCT_DELETED / C8_ACCT_DELETED2，及任何额外分支）；DEL 后名单文件应为 other + CRLF（sha256 见 verify）。",
+  "placement": {
+    "map": "0153",
+    "x": 15,
+    "y": 7,
+    "note": "药店 (14,7) 正东邻格。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:药店",
+      "note": "CM_CLICKNPC(1010) → @main：CHECKACCOUNTLIST 命中 → DELACCOUNTLIST → 再 CHECK（应 miss）→ 再 DEL（幂等）→ 再 CHECK（仍 miss）。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          100
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "等首条标记 100。"
+    },
+    {
+      "sleep": 600,
+      "note": "排空同批多条 100。"
+    }
+  ]
+}

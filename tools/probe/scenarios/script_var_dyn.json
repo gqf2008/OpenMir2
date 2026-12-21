@@ -1,0 +1,29 @@
+{
+  "name": "script_var_dyn",
+  "description": "C8 / T-222 动态变量场景：placement 0153 (15,7)，CM_CLICKNPC(name:药店) 触发 @main 多块 VAR/CALCVAR/CHECKVAR；两侧同一脚本、compare 逐帧比 3 条标记 100（C8_VAR_HUMAN_180 / C8_VAR_HUMAN_ACCOUNT_7 / C8_VAR_GLOBAL_42）；不含 CHECKVAR ACCOUNT（oracle GeDynamicVarList 无 Account 分支，Rust 多认 Account 为真实偏差，另卡 openmir2-checkvar-account-oracle-parity-20261222）；profile: script_var_dyn。",
+  "placement": {
+    "map": "0153",
+    "x": 15,
+    "y": 7,
+    "note": "药店 (14,7) 正东邻格。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:药店",
+      "note": "CM_CLICKNPC(1010) → @main 执行 VAR/CALCVAR/CHECKVAR 并 SENDMSG 5 标记。"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          100
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "等首条标记 100。"
+    },
+    {
+      "sleep": 600,
+      "note": "排空同批多条 100（4 条标记同批到达）。"
+    }
+  ]
+}

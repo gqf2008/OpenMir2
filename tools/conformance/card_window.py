@@ -10904,6 +10904,153 @@ def _selftest_wa_login_script_profiles(tmp):
     return out
 
 
+def _selftest_wa_script_profiles_c8(tmp):
+    """卡 openmir2-wa-script-five-path-var-account-20261222（C8）：五路/VAR/名单/SENDMSG 脚本 profile。"""
+    import subprocess, sys as _sys
+    out = []
+    here = os.path.dirname(os.path.abspath(__file__))
+    prof_dir = os.path.join(here, "..", "window", "profiles")
+    scen_dir = os.path.join(here, "..", "probe", "scenarios")
+    probe = os.path.join(here, "..", "probe", "mir2_probe.py")
+    expected = {
+        "script_five_path_merchant": {
+            "scenarios": ["script_five_path_merchant"],
+            "files": {"Envir/Market_Def/沙巴克/药店-0153.txt":
+                      ["@gmtest", "GMEXECUTE 禁言 self 10000"]},
+        },
+        "script_five_path_click": {
+            "scenarios": ["script_five_path_click"],
+            "files": {"Envir/Market_Def/沙巴克/药店-0153.txt":
+                      ["[@main]", "GMEXECUTE 禁言 self 10000"]},
+        },
+        "script_five_path_qfunction": {
+            "scenarios": ["script_five_path_qfunction"],
+            "files": {"Envir/Market_Def/QFunction-0.txt":
+                      ["@StdModeFunc1", "GMEXECUTE 禁言 self 10000"]},
+            "inv": (40, 13, 5003, 31),
+        },
+        "script_five_path_party": {
+            "scenarios": ["login_only"],
+            "files": {"Envir/Market_Def/QFunction-0.txt":
+                      ["@GroupCreate", "GMEXECUTE 禁言 self 10000"]},
+        },
+        "script_five_path_fixed_npc": {
+            "scenarios": ["login_only"],
+            "files": {"Envir/Npc_def/比奇国王-0122.txt":
+                      ["[@main]", "GMEXECUTE 禁言 self 10000"]},
+        },
+        "script_var_dyn": {
+            "scenarios": ["script_var_dyn", "script_var_dyn_relogin"],
+            "files": {"Envir/Market_Def/沙巴克/药店-0153.txt":
+                      ["VAR INTEGER GLOBAL 全服数 42", "CALCVAR HUMAN 时长 + 180",
+                       "C8_VAR_GLOBAL_42"]},
+            "forbid": ["CHECKVAR ACCOUNT"],
+        },
+        "script_account_list": {
+            "scenarios": ["script_account_list"],
+            "files": {"Envir/Market_Def/沙巴克/药店-0153.txt":
+                      ["CHECKACCOUNTLIST", "DELACCOUNTLIST", "C8_ACCT_DELETED2"],
+                      "Envir/AccountList.txt": ["WINPLAY0", "other"]},
+        },
+        "script_sendmsg_zero_four": {
+            "scenarios": ["script_sendmsg_zero_four"],
+            "files": {"Envir/Market_Def/沙巴克/药店-0153.txt":
+                      ["SENDMSG 0 C8广播0 %s %d", "SENDMSG 4 C8喊话4"]},
+        },
+        "script_t267_playdie_constructed": {
+            "scenarios": ["login_only"],
+            "files": {"Envir/Market_Def/QFunction-0.txt":
+                      ["@PlayDie", "SENDMSG 1 C8死亡广播"]},
+        },
+    }
+    profs = {}
+    load_ok = True
+    why = []
+    for name, spec in expected.items():
+        try:
+            prof = load_profile(os.path.join(prof_dir, name + ".json"))
+            fx_c = profile_fixtures(prof, "csharp")
+            fx_r = profile_fixtures(prof, "rust")
+            files_decl = (fx_c or {}).get("files") or {}
+            ok = (fx_c == fx_r and sorted(files_decl) == sorted(spec["files"])
+                  and all(all(n in files_decl[rel] for n in needles)
+                          for rel, needles in spec["files"].items())
+                  and all(all(n not in txt for txt in files_decl.values())
+                          for n in spec.get("forbid", [])))
+            if "inv" in spec:
+                inv = (fx_c or {}).get("inventory_replace") or []
+                pos, idx, mk, sm = spec["inv"]
+                ok = ok and len(inv) == 1 and inv[0]["position"] == pos \
+                    and inv[0]["index"] == idx and inv[0]["make_index"] == mk \
+                    and inv[0]["std_mode"] == sm
+            if not ok:
+                why.append(name)
+            profs[name] = prof
+        except Exception as e:
+            load_ok = False
+            why.append("%s:%s" % (name, e))
+    out.append((load_ok and not why,
+                "C8-1 9 个 script profile 加载/两侧同声明/fixtures.files 形状与命令词（%s）"
+                % ("; ".join(why) or "OK")))
+
+    # fixtures.files 真走 sha 门（script_account_list：覆盖既有药店脚本 + AccountList.txt 必须 GBK+CRLF 逐字节）。
+    root = os.path.join(tmp, "c8-envir")
+    md = os.path.join(root, "Envir", "Market_Def", "沙巴克")
+    os.makedirs(md, exist_ok=True)
+    shop_path = os.path.join(md, "药店-0153.txt")
+    acct_path = os.path.join(root, "Envir", "AccountList.txt")
+    old_shop = b"old shop script\r\n"
+    old_acct = b"old account list\r\n"
+    with open(shop_path, "wb") as f:
+        f.write(old_shop)
+    with open(acct_path, "wb") as f:
+        f.write(old_acct)
+    decl = profile_fixtures(profs["script_account_list"], "csharp")
+    side_dir = os.path.join(tmp, "c8-side")
+    os.makedirs(side_dir, exist_ok=True)
+    runner = Runner(tmp, None, dry_run=False)
+    fres = run_fixtures(runner, "csharp", {}, {"envir_root": root}, decl, {}, side_dir)
+    recs = fres.get("targets") or []
+    written_acct = open(acct_path, "rb").read()
+    expected_acct = b"  WINPLAY0  \r\nother\r\n"
+    sha_gate_ok = (fres.get("rc") == 0 and len(recs) == 2
+                   and written_acct == expected_acct
+                   and b"CHECKACCOUNTLIST \\..\\AccountList.txt" in open(shop_path, "rb").read()
+                   and b"DELACCOUNTLIST \\..\\AccountList.txt" in open(shop_path, "rb").read()
+                   and all(r["before_sha256"] == hashlib.sha256(
+                       old_shop if r["rel"].endswith("0153.txt") else old_acct).hexdigest()
+                           for r in recs)
+                   and any(r["after_sha256"] == hashlib.sha256(expected_acct).hexdigest()
+                           for r in recs))
+    ferr = restore_fixtures(fres) if sha_gate_ok else "inject failed"
+    restored_ok = (ferr is None
+                   and open(acct_path, "rb").read() == old_acct
+                   and open(shop_path, "rb").read() == old_shop
+                   and all(r.get("restore_sha256") == r.get("before_sha256") for r in recs))
+    out.append((sha_gate_ok and restored_ok,
+                "C8-2 fixtures.files sha 门：AccountList.txt 注入逐字节 CRLF（`  WINPLAY0  \\r\\nother\\r\\n`）、"
+                "药店脚本参数 \\..\\AccountList.txt（Path=Market_Def）"
+                "与药店脚本覆盖 before_sha→after_sha，还原 restore_sha==before_sha"))
+
+    # 全部新场景 --check-scenario rc=0（login_only 只查一次）。
+    scen_names = sorted({sc for spec in expected.values() for sc in spec["scenarios"]})
+    bad_scen = []
+    for sc in scen_names:
+        try:
+            r = subprocess.run([_sys.executable, "-I", "-B", probe, "--check-scenario",
+                                "--scenario", os.path.join(scen_dir, sc + ".json")],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               timeout=SUBPROCESS_TIMEOUT_S)
+            if r.returncode != 0:
+                bad_scen.append("%s(rc=%s)" % (sc, r.returncode))
+        except subprocess.TimeoutExpired:
+            bad_scen.append("%s(timeout)" % sc)
+    out.append((not bad_scen,
+                "C8-3 %d 个相关场景 mir2_probe --check-scenario rc=0（%s）"
+                % (len(scen_names), ", ".join(bad_scen) or "OK")))
+    return out
+
+
 def _selftest_monsters_prepend(tmp):
     """卡 openmir2-fixture-monsters-prepend：前插布局（含反 append 牙）+ RNG 台账裁剪。"""
     out = []
@@ -13640,6 +13787,8 @@ def selftest():
         for cond, msg in _selftest_equipment_fixture(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_wa_login_script_profiles(tmp):
+            chk(cond, msg)
+        for cond, msg in _selftest_wa_script_profiles_c8(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_main_exit_code(tmp):
             chk(cond, msg)
