@@ -1,0 +1,67 @@
+{
+  "name": "combat_dead_target",
+  "description": "W-B WB-C1 / T-253：map 0 (330,330) 先木剑 CM_HIT 击杀正右 (331,330) 的鸡（hp=1），拿到死亡帧与尸体格；随后 CM_TURN(3010) 朝右 + CM_HIT(3014) 对已死目标格再砍，等 `+GD/` 动作 ack（`frame_class=server_ack_time`），再 sleep 1000 收帧。判据：`--rng-log` 账本记录两次出手（含 GetBaseAttackPoewr 抽数）与死亡帧/SM_STRUCK 是否有差；frames 对拍。未验：尸体消失/摘格后的分支（3min MakeGhost 前不触发）。",
+  "params": {
+    "self_pos": 21627210,
+    "target_xy": 21627211
+  },
+  "placement": {
+    "map": "0",
+    "x": 330,
+    "y": 330,
+    "note": "目标 (331,330) 相邻，尸体保留至少 3 分钟"
+  },
+  "steps": [
+    {
+      "sleep": 800,
+      "note": "登录 dwell 后稳定落位（怪物静止 hp=1/ac=0/speed=0）"
+    },
+    {
+      "kill": {
+        "target_xy": 21627211,
+        "self_pos": 21627210,
+        "max_swings": 8,
+        "interval_ms": 1000,
+        "wait_ident": 34
+      },
+      "note": "击杀鸡：死亡帧 ident=34、param/tag=(331,330)；写入尸体格/@last_kill_*"
+    },
+    {
+      "sleep": 500,
+      "note": "过攻击间隔门（HitIntervalTime=850），保留尸体"
+    },
+    {
+      "send": {
+        "ident": 3010,
+        "recog": "self_pos",
+        "tag": 2
+      },
+      "note": "CM_TURN(3010) 面向正右：recog=self_pos，tag=2（Direction.Right）"
+    },
+    {
+      "sleep": 500,
+      "note": "过 ActionIntervalTime（350ms）"
+    },
+    {
+      "send": {
+        "ident": 3014,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": 2
+      },
+      "note": "CM_HIT(3014) 打正右 (331,330) 的已死目标：recog 必须是自身坐标，tag=2"
+    },
+    {
+      "wait_for": {
+        "frame_class": "server_ack_time",
+        "body_text_contains": "+GD/"
+      },
+      "timeout_ms": 3000,
+      "note": "ClientHitXY 返回 true 的明文动作 ack（M2Share.GetGoodTick）；此处也证明已死目标出手被服务端受理"
+    },
+    {
+      "sleep": 1000,
+      "note": "泵出可能的延迟帧并让 RNG 账本落盘（已死目标预期无 SM_STRUCK；若有任何差异由比较器如实抓）"
+    }
+  ]
+}

@@ -1,0 +1,221 @@
+{
+  "format": "card-window-profile/1",
+  "name": "butch_skeleton",
+  "description": "W-B WB-C1 / T-206 `SM_SKELETON(33)` 场景 profile（多会话 s1=winplay0 主号，s2=winplay6 静止观察者，s3=winplay11 静止观察者）。placement 主号 (290,634) map 0；尸体格 (291,634) 由 fixtures.monsters 前插一只 `鸡`（hp=1/speed=0/ac=0/dc=0/dcmax=0/hit=0/walk_spd=65535/attack_spd=60000，见 WB-C1 扩展字段）。s2 基线坐标 (291,621) 距尸体 |dy|=13（±12 外，预期不接 33）；s3 基线坐标 (291,622) 距尸体 |dy|=12（冷路径边界内，预期接 33；D-13 500ms 热缓存 `<11` 可能影响同次后续 637，按帧差披露，不在场景层掩）。fixtures.equipment_seed 槽 1 木剑（index207）供 s1 击杀。**真机运行必须加 `--rng-log`（两栈固定种子、rng_log_trim.trimmed==false）**，无 ignore-idents；`s2` 负向收件人只能由双栈帧差核对（DSL 无「未收到」断言），不可改写成宽松断言。多会话口令只走运行期环境，禁止写盘。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 200000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "sessions": [
+    {
+      "name": "s1",
+      "account": "winplay0",
+      "char_name": "winplay0",
+      "note": "主号：placement (290,634)，kill + 连续 CM_BUTCH；期望接收 33/637"
+    },
+    {
+      "name": "s2",
+      "account": "winplay6",
+      "char_name": "winplay6",
+      "note": "静止观察者：基线 (291,621) 距尸体 13 格（±12 外，负向）"
+    },
+    {
+      "name": "s3",
+      "account": "winplay11",
+      "char_name": "winplay11",
+      "note": "静止观察者：基线 (291,622) 距尸体 12 格（边界内，正向）"
+    }
+  ],
+  "fixtures": {
+    "monsters": [
+      {
+        "map": "0",
+        "x": 291,
+        "y": 634,
+        "name": "鸡",
+        "count": 1,
+        "hp": 1,
+        "speed": 0,
+        "ac": 0,
+        "dc": 0,
+        "dcmax": 0,
+        "hit": 0,
+        "walk_spd": 65535,
+        "attack_spd": 60000
+      }
+    ],
+    "equipment_seed": [
+      {
+        "position": 1,
+        "index": 207,
+        "make_index": 900001,
+        "std_mode": 5,
+        "ani_count": 1,
+        "dura": 4000,
+        "dura_max": 4000,
+        "note": "木剑（stditems#207 StdMode=5 Shape=1 Dc=2-5；装备槽 1）— 给 winplay0 提供非 0 DC，使 CM_HIT 能打出确定伤害；槽 1 基线为空"
+      }
+    ],
+    "note": "T-206：唯一尸体怪 + 主号木剑；多会话 s1/s2/s3 见 profile.sessions；两侧同声明（顶层 fixtures）"
+  }
+}

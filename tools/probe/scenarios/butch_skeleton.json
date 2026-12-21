@@ -1,0 +1,1173 @@
+{
+  "name": "butch_skeleton",
+  "description": "W-B WB-C1 / T-206：在 map 0 让主号 (290,634) 先木剑击杀前方 (291,634) 的鸡，再对尸体连续 CM_BUTCH(1007) 100 次（600ms 间隔），累计等待 SM_SKELETON(33) 与 SM_BUTCH(637)。判据：两栈 `--rng-log` 固定种子账本逐条（每刀两次抽的次序/模数/真骨架刀）、frames 中每刀账本与 637、骨架刀 33 先于同刀 637；s3 (291,622，|dy|=12) 冷路径边界必须收到 33；s2 (291,621，|dy|=13) 不得收到 33（由帧差核）。注意 D-13 热路径缓存 500ms/`<11` 可能让同次后续 637 的收件人不同，按既有偏差披露，不在场景或规则中掩盖。profile `butch_skeleton` 必须配 `--rng-log`。",
+  "sessions": [
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "params": {
+    "self_pos": 41550114,
+    "target_xy": 41550115
+  },
+  "placement": {
+    "map": "0",
+    "x": 290,
+    "y": 634,
+    "note": "主号 s1 站位；目标尸体 (291,634)；s2 静态在 (291,621) 距 13、s3 静态在 (291,622) 距 12（基线 characters 坐标，非比赛动作）"
+  },
+  "steps": [
+    {
+      "session": "s1",
+      "sleep": 800,
+      "note": "登录 dwell 后落位 (290,634)；s2/s3 已登录在 (291,621)/(291,622)"
+    },
+    {
+      "session": "s1",
+      "kill": {
+        "target_xy": 41550115,
+        "self_pos": 41550114,
+        "max_swings": 20,
+        "interval_ms": 1000,
+        "wait_ident": 34
+      },
+      "note": "击杀 (291,634) 的鸡（hp=1/speed=0/ac=0，木剑一击）；wait_ident=34 取死亡帧并写 @last_kill_actor/x/y；尸体格保持 (291,634) 供后续屠宰"
+    },
+    {
+      "session": "s1",
+      "sleep": 500,
+      "note": "让尸体 Death 状态/帧排水落定"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #1: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #2: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #3: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #4: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #5: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #6: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #7: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #8: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #9: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #10: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #11: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #12: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #13: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #14: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #15: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #16: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #17: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #18: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #19: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #20: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #21: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #22: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #23: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #24: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #25: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #26: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #27: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #28: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #29: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #30: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #31: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #32: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #33: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #34: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #35: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #36: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #37: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #38: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #39: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #40: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #41: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #42: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #43: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #44: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #45: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #46: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #47: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #48: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #49: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #50: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #51: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #52: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #53: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #54: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #55: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #56: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #57: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #58: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #59: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #60: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #61: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #62: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #63: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #64: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #65: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #66: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #67: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #68: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #69: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #70: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #71: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #72: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #73: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #74: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #75: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #76: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #77: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #78: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #79: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #80: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #81: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #82: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #83: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #84: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #85: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #86: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #87: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #88: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #89: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #90: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #91: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #92: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #93: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #94: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #95: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #96: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #97: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #98: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #99: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "delay_ms": 600,
+      "send": {
+        "ident": 1007,
+        "recog": "@last_kill_actor",
+        "param": "@last_kill_x",
+        "tag": "@last_kill_y"
+      },
+      "note": "CM_BUTCH #100: 对同一只鸡尸体连续屠宰；BodyLeathery 从 50 起，每刀抽 Random(16)+5 与 Random(201)+100；命中 ==0 时置 Skeleton 并发 SM_SKELETON(33)，随后同刀仍发 SM_BUTCH(637)。间隔 600ms > TurnIntervalTime-150=450ms（防速查门丢弃）。出骨架后继续发只会过门外支并回 637（无额外抽数）。"
+    },
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          33,
+          637
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "累计断言：s1 必须收到 33 与 637（100 刀内未出骨架即 fail-closed 红）；33 先于同刀 637 的次序由 frames 比较器逐帧核"
+    },
+    {
+      "session": "s3",
+      "wait_idents": {
+        "idents": [
+          33
+        ],
+        "timeout_ms": 5000
+      },
+      "note": "s3=winplay11 在 corpse (291,634) 的正上 12 格 (291,622)：冷路径 ±12 边界内，必须收到 SM_SKELETON(33)（Race==Play&&!Ghost；发送者为尸体）"
+    },
+    {
+      "session": "s2",
+      "sleep": 1200,
+      "note": "s2=winplay6 在 (291,621) 距尸体 13 格（±12 外）：无正向断言，pump 后由 frames 比较器核其不得出现 33 帧（DSL 无未收到断言，不做伪断言）"
+    },
+    {
+      "session": "s1",
+      "sleep": 500,
+      "note": "收尾排水（同时让 s3/s2 帧落盘）"
+    }
+  ]
+}
