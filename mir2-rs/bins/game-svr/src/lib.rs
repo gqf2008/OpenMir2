@@ -22756,6 +22756,11 @@ impl SpellFrameBuf {
         self.frames.push((socket, priority, body));
     }
 
+    /// 当前缓冲内已入队（未含 deferred）的帧数（统一耐久排水统计用）。
+    pub(crate) fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
     /// **广播投递段（单一实现）**：收件人 id 已算好，逐收件人 `include_self` 过滤 +
     /// `push_socket`（共享 body）。唯一调用方是 [`Self::push_broadcast_cached`]
     /// （收件人 = `ref_msg_cache::targets`）。
@@ -33292,171 +33297,645 @@ fn push_name_color_self(
     );
 }
 
-/// **卡 `openmir2-weapon-durability-frames`（tier=R）**：武器耐久族的两条下行帧。
+/// **卡 `openmir2-weapon-durability-tail-20261221`**：武器/装甲耐久族的**统一事件队列**。
 ///
-/// # oracle 触发链（对照表，文件:行）
+/// oracle 侧同一 tick 内 `CheckWeaponUpgrade`（`AttackDir` 开头）→ 目标 `StruckDamage` 耐久段
+/// （`PlayObject.cs:2954-3039`）→ `AttackSuccess` 的 `DoDamageWeapon`（`PlayObject.Attack.cs:1436-1470`）
+/// 都即时把帧塞进各自对象的 `MsgQueue`/直发；旧宿主把 `weapon_breaks`、`weapon_wears`、`use_lamps`
+/// 分三处 flush，跨 actor 顺序与 oracle 事件序不一致（T-266 ③）。本函数按
+/// [`mir2_world_bevy::DurabilityTimelineEvent`] 的**发生序**统一出帧，每个事件的所有帧共用
+/// 一个 [`SpellFrameBuf`]（同一收件人按 `(byte)RM_*` 四叉堆出队），事件之间严格按发生序：
 ///
-/// | 帧 | 上游生产者 | 发射点 | 处理器（→ `Recog`/`Param`） |
-/// |---|---|---|---|
-/// | `SM_LAMPCHANGEDURA(655)` | `PlayObject.Run` 的 `DecLightItemDrugTime` 周期块（`PlayObject.Message.cs:257-262`）⇒ `UseLamp()`（`:2233-2278`）；右手槽耐久 `-1`（`DecLampDura`）；千位门 = `Round((ushort)(Dura / 1000.0))`（**左值先截断**，`:2245`）vs `Round(nDura / 1000.0)`（右值四舍五入，`:2272`） | 燃尽 `SendMsg(RM_LAMPCHANGEDURA, 0, 0, 0, 0)`（`:2265`）；跨千位 `SendMsg(RM_LAMPCHANGEDURA, 0, UseItems[RighThand].Dura, 0, 0)`（`:2274`） | `:1843` `SendDefMessage(SM_LAMPCHANGEDURA, nParam1, 0, 0, 0)` ⇒ **`Recog = Dura`、`Param = 0`** |
-/// | `SM_BREAKWEAPON(1102)` | `AttackDir`（`PlayObject.Attack.cs:24-31`；门 = 武器 `Index>0 && Desc[10]>0` **且 `attackTarget != null`**）⇒ `CheckWeaponUpgrade`（`PlayObject.cs:4110`）⇒ `Index==0` | `SendRefMsg(RM_BREAKWEAPON, 0, 0, 0, 0, "")`（`:4121`） | `PlayObject.Message.cs:2015-2017` ⇒ `Recog = 断武器者 ActorId`、其余 0 |
+/// - `WeaponUpgrade`：破支 `SysMsg(武器破碎)` → 直发 `SendDelItems(before)`（`SM_DELITEM(202)`）→
+///   队列 `FeatureChanged`（`RM_FEATURECHANGED`=132）/`RM_BREAKWEAPON`（173）/`SysMsg`（252）；
+///   成功支 `SysMsg(升级成功)` → 直发 `SendUpdateItem(after)`（`SM_UPDATEITEM(203)`）→
+///   `RecalcAbilitys`（657 自 1 条 + 观察者、可选 654、之后 752/52）。
+/// - `StruckDurability`：每个破零格直发 `SendDelItems(清位前快照)`（`SM_DELITEM(202)`），
+///   队列 `FeatureChanged`（41，132）/尾部 `RM_DURACHANGE`（642，141）；`recalc=true` 时
+///   `RecalcAbilitys`（657 自 2 条 + 观察者、可选 654、752/52）。
+/// - `WeaponWear`：`DoDamageWeapon` 的直发 202 + 队列 642（保持 `WeaponWearFrame` 原序）。
+/// - 最后 `world.use_lamps()` 的周期事件（`UseLamp`，`PlayObject.Message.cs:2233-2278`）：
+///   燃尽支直发 202 → 队列 `RM_CHANGELIGHT`（654，153）/`RM_LAMPCHANGEDURA`（655，154）→
+///   `RecalcAbilitys`（657 自 2 条 + 观察者；无 52/752——oracle `UseLamp` 不 `SendMsg(RM_ABILITY)`）。
 ///
-/// # 世界侧
-///
-/// - `world.use_lamps()`（`crates/world-bevy/src/world.rs`，按 `DecLightItemDrugTime` 节流）
-///   → `TickRecord` 不需要通道（返回值直接是 [`mir2_world_bevy::LampDuraChange`] 列表）；
-/// - `World::attack_once` 的 `CheckWeaponUpgrade` 结算 → `TickRecord::weapon_breaks`。
-///
-/// # 收件人
-///
-/// - 655 是 `SendMsg(RM_LAMPCHANGEDURA)` ⇒ **只投自己**（`BaseObject.Message.cs:152-183`），
-///   优先级 `(byte)10138 = 154`；
-/// - 1102 是 `SendRefMsg` ⇒ ±`SendRefMsgRange` 的 `Race==Play && !Ghost`（**含自己**；
-///   `ObMode || FixedHideMode` 时只自送，`chat::hear_targets` 已复刻该头门），
-///   优先级 `(byte)10413 = 173`。
-///
-/// # 未接的伴随帧（登记，本卡不扩范围）
-///
-/// - 燃尽支的 `SendDelItems`（709）与 `RM_CHANGELIGHT`（654）、`RecalcAbilitys` 的宿主侧重算；
-/// - 破碎支/成功支的 `SysMsg`（100）、`SM_UPDATEITEM(203)`、`RM_ABILITY(19)`/`RM_SUBABILITY(62)`、
-///   `FeatureChanged`（10116）。T-79⑥/T-95① 已登记。
+/// 所有直发帧（`SendSocket` 语义）在该事件内先于队列帧发出；队列帧按收件人优先级堆出队。
+/// 返回本次发出的帧数（直发 + 队列）。
+#[allow(clippy::too_many_arguments)]
 fn drain_weapon_durability(
     rec: &mir2_world_bevy::TickRecord,
     world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
     online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
-) -> usize {
-    let mut buf = SpellFrameBuf::new();
-    let mut sent = 0usize;
-    // ① `SM_LAMPCHANGEDURA(655)`：自投递，`Recog = Dura`（燃尽 = 0）。
-    for d in world.use_lamps() {
-        let body = smframe_ext::sm_lampchangedura(d.recog);
-        if online.iter().any(|e| e.actor_id == d.actor_id) {
-            buf.push_actor(
-                online,
-                d.actor_id,
-                (mir2_protocol::messages::RM_LAMPCHANGEDURA & 0xFF) as u8,
-                body,
-            );
-            sent += 1;
-        }
-    }
-    // ② `SM_BREAKWEAPON(1102)`：`SendRefMsg` 收件人（±12 格 Play；`hear_targets` 已含
-    //    ObMode/FixedHideMode 的「只自送」头门），`Recog = 断武器者 ActorId`。
-    for ev in &rec.weapon_breaks {
-        if !matches!(ev.outcome, mir2_world_bevy::WeaponUpgradeOutcome::Broke) {
-            continue;
-        }
-        let body = smframe_ext::sm_breakweapon(ev.actor_id);
-        // **T-287 残余 #10**：破武器 1102 同走缓存（sender = 断武器者）。
-        for target_id in ref_msg_cache::targets(world, ev.actor_id, chat::SEND_REF_MSG_RANGE) {
-            let Some(t) = online.find_by_actor(target_id) else {
-                continue;
-            };
-            buf.push_socket(
-                t.socket,
-                (mir2_protocol::messages::RM_BREAKWEAPON & 0xFF) as u8,
-                body.clone(),
-            );
-            sent += 1;
-        }
-    }
-    buf.flush(online, gates);
-    sent
-}
-
-/// **卡 `openmir2-attack-weapon-wear-642`（tier=R）**：`PlayObject.AttackSuccess` 的**武器耐久磨损**
-/// 下行（`DoDamageWeapon`，`PlayObject.Attack.cs:1436-1470`）。
-///
-/// # oracle 触发链（文件:行）
-///
-/// - 抽数：`AttackSuccess` 对**有目标**的每次攻击无条件抽 `Random(5)`（`:225`；
-///   躲闪/伤害 0 都抽）；该次抽数**已在** [`mir2_world_bevy::combat::attack_dir_grouped_poison`] 里
-///   发生（本函数**不抽数**，只用世界给出的结果）；
-/// - 扣耐久/破零/发帧：`DoDamageWeapon`（`:1436-1470`）——`Dura -= nWeaponDamage`（ushort 回绕）；
-///   `nDura == 0` 支：`Dura = 0` → `SendDelItems` → `Index = 0` → `SendMsg(RM_DURACHANGE, …)`；
-///   两支共同的尾部桶位检查（`:1465-1469`）可再发一条 `RM_DURACHANGE`；
-/// - `SendDelItems`（`PlayObject.Base.cs:1648-1665`）走 `SendSocket` **直发** ⇒ `SM_DELITEM(202)`；
-///   `SendMsg(this, RM_DURACHANGE)` 走**自己**的优先级队列（`(byte)RM_DURACHANGE = 141`）⇒
-///   `PlayObject.Message.cs:1803-1804` 出 `SM_DURACHANGE(642)`：`Recog = Dura`、`Param = 槽位`、
-///   `Tag/Series = DuraMax`。
-///
-/// # 帧序 / 收件人
-///
-/// - 同一击里 **202 先于 642**（直发 vs 队列；本函数先 `send` 202，再把 642 放进
-///   [`SpellFrameBuf`] 末了 flush）；
-/// - 两者都**只投攻击者自己**（`SendDelItems`/`SendMsg(this)`），同图其它玩家零帧。
-///
-/// 帧序列完全由世界侧 [`mir2_world_bevy::combat::WeaponWearFrame`] 给出（含破零支的重复 642 怪癖），
-/// 本函数不重算 oracle 的分支。
-fn drain_attack_weapon_wear(
-    rec: &mir2_world_bevy::TickRecord,
-    online: &OnlineRegistry,
-    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
     catalog: &dyn game_svr::ability::ItemCatalog,
+    strings: &game_svr::strings::StringConf,
+    red: (u16, u16),
 ) -> usize {
-    let mut buf = SpellFrameBuf::new();
     let mut sent = 0usize;
-    for ev in &rec.weapon_wears {
-        let Some(me) = online.find_by_actor(ev.actor_id) else {
-            continue;
-        };
-        for frame in &ev.frames {
-            match frame {
-                mir2_world_bevy::combat::WeaponWearFrame::DelItem { slot } => {
-                    let Some(body) = weapon_broken_body(ev.actor_id, slot, catalog) else {
-                        continue;
-                    };
-                    // `SendSocket` 直发（不经消息队列）⇒ 先于紧随其后的 642。
-                    let Some(tx) = route_to_gate(gates, me.gate_idx, me.socket, "武器破零 202")
-                    else {
-                        continue;
-                    };
-                    let _ = tx.send(SimToGate::SendFrame {
-                        socket: me.socket,
-                        body,
-                    });
-                    sent += 1;
-                }
-                mir2_world_bevy::combat::WeaponWearFrame::DuraChange {
-                    dura,
-                    dura_max,
-                    slot,
-                } => {
-                    // `SendMsg(this, RM_DURACHANGE)` ⇒ 自己队列，优先级 `(byte)RM_DURACHANGE = 141`。
-                    let body = game_svr::smframe::sm_durachange(*dura, *slot, *dura_max);
-                    buf.push_socket(
-                        me.socket,
-                        (mir2_protocol::messages::RM_DURACHANGE & 0xFF) as u8,
-                        body,
-                    );
-                    sent += 1;
-                }
+    let timeline: Vec<mir2_world_bevy::DurabilityTimelineEntry> =
+        if !rec.durability_timeline.is_empty() {
+            rec.durability_timeline.clone()
+        } else {
+            // 兼容仅手工构造旧字段的单元夹具（生产 tick 永远填 durability_timeline）。
+            let mut out = Vec::new();
+            for ev in &rec.weapon_breaks {
+                out.push(mir2_world_bevy::DurabilityTimelineEntry {
+                    op: 1,
+                    event: mir2_world_bevy::DurabilityTimelineEvent::WeaponUpgrade(*ev),
+                });
             }
+            for ev in &rec.weapon_wears {
+                out.push(mir2_world_bevy::DurabilityTimelineEntry {
+                    op: 1,
+                    event: mir2_world_bevy::DurabilityTimelineEvent::WeaponWear(ev.clone()),
+                });
+            }
+            out
+        };
+    // 同一 `op`（一次 oracle Operate/伤害结算）的队列帧共用一个逐收件人四叉堆；直发帧在
+    // 处理各事件时即时发出。不同 `op` 之间先 flush 前一组，再处理下一组（跨 actor 的
+    // CheckWeaponUpgrade 先于后继 AttackSuccess/磨损，T-266 ③）。
+    let mut buf = SpellFrameBuf::new();
+    let mut current_op: Option<u64> = None;
+    let mut op_direct = 0usize;
+    for entry in &timeline {
+        if current_op != Some(entry.op) {
+            if current_op.is_some() {
+                sent += op_direct + buf.frame_count();
+                buf.flush(online, gates);
+                buf = SpellFrameBuf::new();
+                op_direct = 0;
+            }
+            current_op = Some(entry.op);
         }
+        op_direct += match &entry.event {
+            mir2_world_bevy::DurabilityTimelineEvent::WeaponUpgrade(ev) => {
+                drain_weapon_upgrade_event(
+                    ev, world, displays, online, gates, sessions, catalog, strings, red, &mut buf,
+                )
+            }
+            mir2_world_bevy::DurabilityTimelineEvent::StruckDurability(ev) => {
+                drain_struck_durability_event(
+                    ev, world, displays, online, gates, sessions, catalog, &mut buf,
+                )
+            }
+            mir2_world_bevy::DurabilityTimelineEvent::WeaponWear(ev) => {
+                drain_weapon_wear_event(ev, online, gates, catalog, &mut buf)
+            }
+        };
     }
-    buf.flush(online, gates);
+    if current_op.is_some() {
+        sent += op_direct + buf.frame_count();
+        buf.flush(online, gates);
+    }
+    // `UseLamp` 周期块（oracle `PlayObject.Run` 的 `DecLightItemDrugTime` 段）。事件仍按
+    // 世界/宿主产生的顺序处理；这里放在攻击时间轴之后，保持旧宿主「attack 先、lamp 后」的顺序。
+    let lamps = world.use_lamps();
+    for d in lamps {
+        sent +=
+            drain_lamp_durability_event(d, world, displays, online, gates, sessions, catalog, red);
+    }
     sent
 }
 
-/// `SendDelItems(UserItem)`（`PlayObject.Base.cs:1648-1665`）的帧体 = `SM_DELITEM(202)`：
-/// 载荷是**破零瞬间**的槽快照（`Dura = 0`，`Index/DuraMax/Desc/MakeIndex` 保留）。
-///
-/// 与护身符扣光支共用 [`game_svr::slave::deleted_amulet_body`]（oracle 同一个 `SendDelItems`；
-/// 含 `StdMode == 50` 的 `" #"+Dura` 名尾怪癖）。`GetStdItem(Index) == null` ⇒ 无帧（oracle 同）。
-fn weapon_broken_body(
+fn send_actor_direct_frame(
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    actor_id: i32,
+    body: Vec<u8>,
+    what: &str,
+) -> bool {
+    let Some(me) = online.find_by_actor(actor_id) else {
+        return false;
+    };
+    let Some(tx) = route_to_gate(gates, me.gate_idx, me.socket, what) else {
+        return false;
+    };
+    tx.send(SimToGate::SendFrame {
+        socket: me.socket,
+        body,
+    })
+    .is_ok()
+}
+
+fn slot_to_bag_item(slot: &mir2_world_bevy::entity::UseItemSlot) -> game_svr::bag::BagItem {
+    game_svr::bag::BagItem {
+        make_index: slot.make_index,
+        index: slot.index,
+        dura: slot.dura,
+        dura_max: slot.dura_max,
+        desc: slot.desc,
+    }
+}
+
+fn del_item_frame_body(
     actor_id: i32,
     slot: &mir2_world_bevy::entity::UseItemSlot,
     catalog: &dyn game_svr::ability::ItemCatalog,
 ) -> Option<Vec<u8>> {
-    let item = game_svr::bag::BagItem {
-        make_index: slot.make_index,
-        index: slot.index,
-        dura: 0,
-        dura_max: slot.dura_max,
-        desc: slot.desc,
+    let item = slot_to_bag_item(slot);
+    let tail = game_svr::trade::del_item_tail(&item, catalog)?;
+    Some(game_svr::smframe::sm_delitem(actor_id, &tail))
+}
+
+fn update_item_frame_body(
+    actor_id: i32,
+    slot: &mir2_world_bevy::entity::UseItemSlot,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+) -> Option<Vec<u8>> {
+    let item = slot_to_bag_item(slot);
+    let tail = game_svr::trade::update_item_tail(&item, catalog)?;
+    Some(game_svr::smframe::sm_updateitem(actor_id, &tail))
+}
+
+fn session_equip_identity(
+    sessions: &std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    actor_id: i32,
+) -> (u8, u8) {
+    online
+        .find_by_actor(actor_id)
+        .and_then(|e| sessions.get(&e.chr_name))
+        .map_or((0, 0), |sg| (sg.equip.gender, sg.equip.hair))
+}
+
+fn session_ground_for_actor_mut<'a>(
+    sessions: &'a mut std::collections::HashMap<String, SessionGround>,
+    online: &OnlineRegistry,
+    actor_id: i32,
+) -> Option<&'a mut SessionGround> {
+    let name = online.find_by_actor(actor_id)?.chr_name.clone();
+    sessions.get_mut(&name)
+}
+
+fn feature_and_ex_from_slots(
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    dress_index: u16,
+    weapon_index: u16,
+    gender: u8,
+    hair: u8,
+) -> (i32, u16) {
+    let mut use_inst: Vec<Option<game_svr::ability::ItemInstance>> =
+        vec![None; game_svr::ability::USE_ITEMS_LEN];
+    if dress_index > 0 {
+        use_inst[game_svr::ability::SLOT_DRESS] = Some(game_svr::ability::ItemInstance {
+            index: dress_index,
+            dura: 1,
+        });
+    }
+    if weapon_index > 0 {
+        use_inst[game_svr::ability::SLOT_WEAPON] = Some(game_svr::ability::ItemInstance {
+            index: weapon_index,
+            dura: 1,
+        });
+    }
+    let feature = game_svr::ability::equipped_feature(catalog, &use_inst, gender, hair);
+    let feature_ex = game_svr::feature::feature_ex(
+        false,
+        0,
+        game_svr::bag::dress_eff_of_index(catalog, dress_index),
+    );
+    (feature, feature_ex)
+}
+
+fn push_feature_changed_cached(
+    buf: &mut SpellFrameBuf,
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    actor_id: i32,
+    feature: i32,
+    feature_ex: u16,
+) {
+    let body = game_svr::smframe::sm_featurechanged(actor_id, feature, feature_ex);
+    let priority = (mir2_protocol::messages::RM_FEATURECHANGED & 0xFF) as u8;
+    buf.push_broadcast_cached(world, online, actor_id, true, priority, &body);
+}
+
+fn push_changelight_cached(
+    buf: &mut SpellFrameBuf,
+    world: &mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    actor_id: i32,
+    light: u8,
+) {
+    let body = game_svr::sessionwire::changelight_frame(
+        actor_id,
+        light,
+        game_svr::sessionwire::N_CLIENT_KEY_DEFAULT,
+    )
+    .body;
+    let priority = (mir2_protocol::messages::RM_CHANGELIGHT & 0xFF) as u8;
+    buf.push_broadcast_cached(world, online, actor_id, true, priority, &body);
+}
+
+fn push_self_sysmsg_buffered(
+    buf: &mut SpellFrameBuf,
+    online: &OnlineRegistry,
+    actor_id: i32,
+    red: (u16, u16),
+    text: &str,
+) {
+    let Some(me) = online.find_by_actor(actor_id) else {
+        return;
     };
-    game_svr::slave::deleted_amulet_body(actor_id, &item, catalog)
+    let body = game_svr::smframe::sm_sysmessage(actor_id, red.0, red.1, &gbk_encode(text));
+    let priority = (mir2_protocol::messages::RM_SYSMESSAGE & 0xFF) as u8;
+    buf.push_socket(me.socket, priority, body);
+}
+
+/// `RecalcAbilitys()`（`PlayObject.cs:2008-2905`）的宿主侧收尾：同步会话装备 → 重算 WAbil/SubAbility
+/// → 写回实体 → 队列 654（灯变）/657（自 `self_657_copies` 条 + 观察者 1 条）/52/752。
+///
+/// `self_657_copies`：oracle `RecalcAbilitys` 内先 `StatusChanged()` 入队一条 657，随后
+/// `SendUpdateMsg(RM_CHARSTATUSCHANGED)` 只在**队首同 ident**时去重。`CheckWeaponUpgrade` 成功支
+/// 队列里只有 `SysMsg(252)` 与刚入的 657(155) ⇒ 队首是 657，净 1 条；`UseLamp` 燃尽支已有
+/// 654(153)/655(154)，`StruckDamage` 破零支已有 41(132)/642(141) ⇒ 队首不是 657，净 2 条。
+enum RecalcItemsOverride {
+    Slot(usize, Option<game_svr::bag::BagItem>),
+    All(Vec<Option<game_svr::bag::BagItem>>),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recalc_after_durability_event(
+    sg: &mut SessionGround,
+    actor_id: i32,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    buf: &mut SpellFrameBuf,
+    self_657_copies: usize,
+    emit_ability_frames: bool,
+    recalc_items_override: Option<RecalcItemsOverride>,
+) {
+    sync_use_items_to_session(world, sg);
+    // oracle 的 `UseItems` 是同一个对象：成功升级支的 `RecalcAbilitys` 在 `AttackSuccess` 磨损**之前**
+    // 执行；同一击后续磨损可能把武器耐久降到 0（清 Index），若用结算后的世界态复算会丢掉武器属性。
+    // StruckDamage 的 RecalcAbilitys 同样以该次 StruckDamage 后的装备为准（同 tick 后续命中可能再改）。
+    // 因此允许调用方按事件时点覆盖待复算装备；复算完/出帧后恢复会话的最终装备镜像（存档读它）。
+    let final_use_items = sg.use_items.clone();
+    match recalc_items_override {
+        Some(RecalcItemsOverride::Slot(slot, item)) => {
+            if let Some(cell) = sg.use_items.get_mut(slot) {
+                *cell = item;
+            }
+        }
+        Some(RecalcItemsOverride::All(items)) => {
+            sg.use_items = items;
+        }
+        None => {}
+    }
+    if let Some(e) = world.entities.get(actor_id) {
+        sg.state.wabil.hp = e.hp;
+        sg.state.wabil.mp = e.mp;
+    }
+    let effect = recalc_session_ability(sg, catalog, None, None, Some(&mut world.rng));
+    let status = world.get_char_status(actor_id);
+    if let Some(mut e) = world.entities.get_mut(actor_id) {
+        apply_ability_to_entity(&mut e, &sg.state.wabil, &sg.sub, sg.hit_speed);
+        e.buff.char_status = status;
+        if effect.revival {
+            e.revival.revival = true;
+        }
+        e.revival.flame_ring |= effect.flame_ring;
+    }
+    let use_inst: Vec<Option<game_svr::ability::ItemInstance>> = sg
+        .use_items
+        .iter()
+        .map(|c| {
+            c.as_ref().map(|it| game_svr::ability::ItemInstance {
+                index: it.index,
+                dura: it.dura,
+            })
+        })
+        .collect();
+    let feature =
+        game_svr::ability::equipped_feature(catalog, &use_inst, sg.equip.gender, sg.equip.hair);
+    let dress_index = sg
+        .use_items
+        .get(game_svr::ability::SLOT_DRESS)
+        .and_then(Option::as_ref)
+        .map_or(0, |it| it.index);
+    let feature_ex = game_svr::feature::feature_ex(
+        false,
+        0,
+        game_svr::bag::dress_eff_of_index(catalog, dress_index),
+    );
+    let light_pairs: Vec<(u16, u16)> = sg
+        .use_items
+        .iter()
+        .take(downlink::USE_ITEM_SLOTS)
+        .map(|c| c.as_ref().map_or((0, 0), |it| (it.index, it.dura)))
+        .collect();
+    let light = downlink::my_light(sg.equip.abil.level, &light_pairs, catalog);
+    let old_light = displays.get(actor_id).map(|d| d.light);
+    if let Some(mut d) = displays.get(actor_id).cloned() {
+        d.feature = feature;
+        d.feature_ex = feature_ex;
+        d.light = light;
+        displays.set(actor_id, d);
+    }
+    if let Some(old) = old_light {
+        if old != light {
+            push_changelight_cached(buf, world, online, actor_id, light);
+        }
+    }
+    let priority = CHARSTATUS_PRIORITY;
+    let self_hit_speed = world
+        .entities
+        .get(actor_id)
+        .map_or(sg.hit_speed, |e| e.hit_speed);
+    let self_body = game_svr::smframe_ext::sm_charstatuschanged(actor_id, status, self_hit_speed);
+    if let Some(me) = online.find_linear_actor(actor_id) {
+        for _ in 0..self_657_copies {
+            buf.push_addressed(actor_id, me.socket, priority, self_body.clone());
+        }
+    }
+    for target_id in ref_msg_cache::targets(world, actor_id, chat::send_ref_msg_range()) {
+        if target_id == actor_id {
+            continue;
+        }
+        let Some(t) = online.find_linear_actor(target_id) else {
+            continue;
+        };
+        let hit_speed = world.entities.get(target_id).map_or(0, |e| e.hit_speed);
+        let body = game_svr::smframe_ext::sm_charstatuschanged(actor_id, status, hit_speed);
+        buf.push_addressed(target_id, t.socket, priority, body);
+    }
+    if emit_ability_frames {
+        if let Some(me) = online.find_linear_actor(actor_id) {
+            let sb = sg.sub.to_frame_bytes();
+            buf.push_socket(
+                me.socket,
+                (mir2_protocol::messages::RM_SUBABILITY & 0xFF) as u8,
+                game_svr::smframe::sm_subability(
+                    sb[0],
+                    u8::try_from(sb[1]).unwrap_or(0),
+                    u8::try_from(sb[2]).unwrap_or(0),
+                    u8::try_from(sb[3]).unwrap_or(0),
+                    u8::try_from(sb[4]).unwrap_or(0),
+                    u8::try_from(sb[5]).unwrap_or(0),
+                    u8::try_from(sb[6]).unwrap_or(0),
+                ),
+            );
+            buf.push_socket(
+                me.socket,
+                (mir2_protocol::messages::RM_ABILITY & 0xFF) as u8,
+                game_svr::smframe::sm_ability(
+                    sg.state.gold,
+                    sg.equip.job,
+                    sg.game_gold,
+                    &ability_tail(&sg.state.wabil, game_svr::smframe::client_layout_enabled()),
+                ),
+            );
+        }
+    }
+    // 会话 `use_items` 镜像恢复为世界最终态（例如升级成功同击武器又被磨损破零）。
+    sg.use_items = final_use_items;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_weapon_upgrade_event(
+    ev: &mir2_world_bevy::WeaponUpgradeEvent,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    strings: &game_svr::strings::StringConf,
+    red: (u16, u16),
+    buf: &mut SpellFrameBuf,
+) -> usize {
+    let mut sent = 0usize;
+    match ev.outcome {
+        mir2_world_bevy::WeaponUpgradeOutcome::Broke => {
+            push_self_sysmsg_buffered(buf, online, ev.actor_id, red, strings.the_weapon_broke());
+            if let Some(body) = del_item_frame_body(ev.actor_id, &ev.before, catalog) {
+                if send_actor_direct_frame(online, gates, ev.actor_id, body, "武器破碎 202") {
+                    sent += 1;
+                }
+            }
+            let body = smframe_ext::sm_breakweapon(ev.actor_id);
+            let priority = (mir2_protocol::messages::RM_BREAKWEAPON & 0xFF) as u8;
+            buf.push_broadcast_cached(world, online, ev.actor_id, true, priority, &body);
+            let (gender, hair) = session_equip_identity(sessions, online, ev.actor_id);
+            let dress_index = world
+                .entities
+                .get(ev.actor_id)
+                .map_or(0, |e| e.use_items[game_svr::ability::SLOT_DRESS].index);
+            let (feature, feature_ex) =
+                feature_and_ex_from_slots(catalog, dress_index, ev.after.index, gender, hair);
+            if let Some(mut d) = displays.get(ev.actor_id).cloned() {
+                d.feature = feature;
+                d.feature_ex = feature_ex;
+                displays.set(ev.actor_id, d);
+            }
+            push_feature_changed_cached(buf, world, online, ev.actor_id, feature, feature_ex);
+        }
+        mir2_world_bevy::WeaponUpgradeOutcome::Refined => {
+            push_self_sysmsg_buffered(
+                buf,
+                online,
+                ev.actor_id,
+                red,
+                strings.the_weapon_refine_successfull(),
+            );
+            if let Some(body) = update_item_frame_body(ev.actor_id, &ev.after, catalog) {
+                if send_actor_direct_frame(online, gates, ev.actor_id, body, "武器升级 203") {
+                    sent += 1;
+                }
+            }
+            if let Some(sg) = session_ground_for_actor_mut(sessions, online, ev.actor_id) {
+                recalc_after_durability_event(
+                    sg,
+                    ev.actor_id,
+                    world,
+                    displays,
+                    online,
+                    catalog,
+                    buf,
+                    1,
+                    true,
+                    Some(RecalcItemsOverride::Slot(
+                        game_svr::ability::SLOT_WEAPON,
+                        Some(slot_to_bag_item(&ev.after)),
+                    )),
+                );
+            }
+        }
+    }
+    sent
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_struck_durability_event(
+    ev: &mir2_world_bevy::combat::StruckDurabilityEvent,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    buf: &mut SpellFrameBuf,
+) -> usize {
+    let mut sent = 0usize;
+    let Some(me) = online.find_by_actor(ev.actor_id) else {
+        return 0;
+    };
+    let socket = me.socket;
+    for frame in &ev.frames {
+        match frame {
+            mir2_world_bevy::combat::StruckDurabilityFrame::DelItem { slot } => {
+                if let Some(body) = del_item_frame_body(ev.actor_id, slot, catalog) {
+                    if send_actor_direct_frame(online, gates, ev.actor_id, body, "受击耐久 202")
+                    {
+                        sent += 1;
+                    }
+                }
+            }
+            mir2_world_bevy::combat::StruckDurabilityFrame::FeatureChanged {
+                dress_index,
+                weapon_index,
+            } => {
+                let (gender, hair) = session_equip_identity(sessions, online, ev.actor_id);
+                let (feature, feature_ex) =
+                    feature_and_ex_from_slots(catalog, *dress_index, *weapon_index, gender, hair);
+                if let Some(mut d) = displays.get(ev.actor_id).cloned() {
+                    d.feature = feature;
+                    d.feature_ex = feature_ex;
+                    displays.set(ev.actor_id, d);
+                }
+                push_feature_changed_cached(buf, world, online, ev.actor_id, feature, feature_ex);
+            }
+            mir2_world_bevy::combat::StruckDurabilityFrame::DuraChange {
+                slot,
+                dura,
+                dura_max,
+            } => {
+                let body = game_svr::smframe::sm_durachange(*dura, *slot, *dura_max);
+                let priority = (mir2_protocol::messages::RM_DURACHANGE & 0xFF) as u8;
+                buf.push_socket(socket, priority, body);
+            }
+        }
+    }
+    if ev.recalc {
+        let items_after: Vec<Option<game_svr::bag::BagItem>> = ev
+            .items_after
+            .iter()
+            .map(|s| {
+                if s.index > 0 {
+                    Some(slot_to_bag_item(s))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if let Some(sg) = session_ground_for_actor_mut(sessions, online, ev.actor_id) {
+            recalc_after_durability_event(
+                sg,
+                ev.actor_id,
+                world,
+                displays,
+                online,
+                catalog,
+                buf,
+                2,
+                true,
+                Some(RecalcItemsOverride::All(items_after)),
+            );
+        }
+    }
+    sent
+}
+
+fn drain_weapon_wear_event(
+    ev: &mir2_world_bevy::combat::WeaponWearEvent,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    buf: &mut SpellFrameBuf,
+) -> usize {
+    let mut sent = 0usize;
+    let Some(me) = online.find_by_actor(ev.actor_id) else {
+        return 0;
+    };
+    let socket = me.socket;
+    for frame in &ev.frames {
+        match frame {
+            mir2_world_bevy::combat::WeaponWearFrame::DelItem { slot } => {
+                if let Some(body) = del_item_frame_body(ev.actor_id, slot, catalog) {
+                    if send_actor_direct_frame(online, gates, ev.actor_id, body, "武器破零 202")
+                    {
+                        sent += 1;
+                    }
+                }
+            }
+            mir2_world_bevy::combat::WeaponWearFrame::DuraChange {
+                dura,
+                dura_max,
+                slot,
+            } => {
+                let body = game_svr::smframe::sm_durachange(*dura, *slot, *dura_max);
+                let priority = (mir2_protocol::messages::RM_DURACHANGE & 0xFF) as u8;
+                buf.push_socket(socket, priority, body);
+            }
+        }
+    }
+    sent
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_lamp_durability_event(
+    d: mir2_world_bevy::LampDuraChange,
+    world: &mut mir2_world_bevy::World,
+    displays: &mut downlink::DisplayTable,
+    online: &OnlineRegistry,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    catalog: &dyn game_svr::ability::ItemCatalog,
+    red: (u16, u16),
+) -> usize {
+    let _ = red;
+    let mut sent = 0usize;
+    let mut buf = SpellFrameBuf::new();
+    let Some(me) = online.find_by_actor(d.actor_id) else {
+        return 0;
+    };
+    let socket = me.socket;
+    if let Some(item) = &d.deleted_item {
+        if let Some(body) = del_item_frame_body(d.actor_id, item, catalog) {
+            if send_actor_direct_frame(online, gates, d.actor_id, body, "火把燃尽 202") {
+                sent += 1;
+            }
+        }
+    }
+    if d.deleted_item.is_some() {
+        // `Light = GetMyLight()` 后的 `SendRefMsg(RM_CHANGELIGHT)`；先更新展示表以免 Recalc 重复。
+        let light = d.light.unwrap_or(0);
+        if let Some(mut disp) = displays.get(d.actor_id).cloned() {
+            disp.light = light;
+            displays.set(d.actor_id, disp);
+        }
+        push_changelight_cached(&mut buf, world, online, d.actor_id, light);
+        // `SendMsg(RM_LAMPCHANGEDURA, 0, 0, 0, 0)` ⇒ 自投，Recog=0（handler 取 nParam1=0）。
+        let body = smframe_ext::sm_lampchangedura(0);
+        let priority = (mir2_protocol::messages::RM_LAMPCHANGEDURA & 0xFF) as u8;
+        buf.push_socket(socket, priority, body);
+        if let Some(sg) = session_ground_for_actor_mut(sessions, online, d.actor_id) {
+            recalc_after_durability_event(
+                sg, d.actor_id, world, displays, online, catalog, &mut buf, 2, false, None,
+            );
+        }
+    } else {
+        let body = smframe_ext::sm_lampchangedura(d.recog);
+        let priority = (mir2_protocol::messages::RM_LAMPCHANGEDURA & 0xFF) as u8;
+        buf.push_socket(socket, priority, body);
+    }
+    sent += buf.frame_count();
+    buf.flush(online, gates);
+    sent
 }
 
 /// **卡 `openmir2-script-host-setters`**：脚本 `CHANGEPKPOINT` 的宿主落地。
@@ -42053,19 +42532,24 @@ fn drain_special_ref_msgs(
 ///
 /// oracle：玩家 `AttackSuccess` 的 `DoDamageWeapon` 先发 `SM_DURACHANGE(642)` 给攻击者；
 /// 目标的 `RM_STRUCK` 在目标自己的 `Run` 中才经 `BreakHolySeizeMode → RefNameColor` 发 656。
-/// 本宿主把 642 交给 [`drain_attack_weapon_wear`]，656 在 [`drain_monster_ref_msgs`]；
+/// 本宿主把 642（及统一耐久队列）交给 [`drain_weapon_durability`]，656 在 [`drain_monster_ref_msgs`]；
 /// 两种帧共用同一 gate channel ⇒ 必须按此函数顺序调用，否则线上反序。
 #[allow(clippy::too_many_arguments)]
 fn drain_attack_wear_then_monster_refs(
     rec: &mir2_world_bevy::TickRecord,
     world: &mut mir2_world_bevy::World,
-    displays: &downlink::DisplayTable,
+    displays: &mut downlink::DisplayTable,
     online: &OnlineRegistry,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
     catalog: &game_svr::ability::StdItemCatalog,
+    strings: &game_svr::strings::StringConf,
+    red: (u16, u16),
     pet_cfg: &mir2_data::pet_slave::PetSlaveConfig,
 ) -> usize {
-    let sent = drain_attack_weapon_wear(rec, online, gates, catalog);
+    let sent = drain_weapon_durability(
+        rec, world, displays, online, gates, sessions, catalog, strings, red,
+    );
     drain_monster_ref_msgs(world, displays, online, gates, pet_cfg);
     sent
 }
@@ -53360,14 +53844,18 @@ impl HostLoop {
             // `drain_mag_struck_b2` 出。
             world.clear_struck_log();
             let t = host_prof.begin();
-            // 同拍帧序：642（攻击者武器磨损）先于怪物 ref 656（目标 BreakHolySeizeMode）。
+            // 同拍帧序：武器/装甲耐久统一事件队列（含 UseLamp）先于怪物 ref 656
+            // （目标 BreakHolySeizeMode）；按 T-266 ③ 单队列出帧。
             let _attack_weapon_wear = drain_attack_wear_then_monster_refs(
                 &rec,
                 &mut world,
-                &displays,
+                &mut displays,
                 &online,
                 &gates,
+                &mut ground_sessions,
                 &enter_cfg.catalog,
+                &enter_cfg.string_conf,
+                (u16::from(colors.red_f), u16::from(colors.red_b)),
                 &enter_cfg.pet_cfg,
             );
             // oracle `PlayObject.Message.cs:262-266`：3s `CheckDupObjTick` 支里的 `GetStartPoint()`。
@@ -53979,13 +54467,10 @@ impl HostLoop {
             // **P3 收尾残余**：`PvpFlag` 过期（`CheckPkStatus`）⇒ 656。oracle 在玩家 `Run()` 的
             // `DecLightItemDrugTime` 周期块里调用（`PlayObject.Message.cs:257-262`）；本骨架在
             // world tick 之后按同一周期节流（见 `World::check_pk_status`）。
-            // **卡 `openmir2-weapon-durability-frames`**：`UseLamp` / `CheckWeaponUpgrade` 的两条帧
-            // （655 / 1102）。位于 `CheckPkStatus` 之前：oracle 同一周期块里 `UseLamp()` 先于
-            // `CheckPkStatus()`（`PlayObject.Message.cs:257-262`）。
-            // **卡 `openmir2-attack-weapon-wear-642`**：本 tick `AttackSuccess` 的武器磨损下行
-            // （202 直发 + 642 入队，只投攻击者自己）。与武器耐久族相邻：同属「武器状态」帧，
-            // oracle 都在攻击/Run 段内即时或入队发出。
-            let _weapon_durability = drain_weapon_durability(&rec, &mut world, &online, &gates);
+            // **卡 `openmir2-weapon-durability-tail-20261221`**：`UseLamp` / `CheckWeaponUpgrade` /
+            // `StruckDamage` 耐久段 / `DoDamageWeapon` 已合并为 POST_HEAD 的统一 `drain_weapon_durability`
+            // 单队列（见 `drain_attack_wear_then_monster_refs`）；仍位于此处 `CheckPkStatus` 之前
+            // （oracle 同周期块 `UseLamp()` 先于 `CheckPkStatus()`，`PlayObject.Message.cs:257-262`）。
             drain_pk_flag_downlink(&mut world, &online, &gates);
             // **M3⑦-实现 2 F-1**：死亡退组（oracle `Die()`→`DelMember`）帧——在本 tick 的
             // `settle_deaths` 里已按 oracle 序算好事件，这里只负责回帧（死亡者仍在线，自身帧照发）。
@@ -148287,6 +148772,8 @@ fn ",
             weapon_breaks: vec![mir2_world_bevy::WeaponUpgradeEvent {
                 actor_id: hero,
                 outcome: mir2_world_bevy::WeaponUpgradeOutcome::Broke,
+                before: Default::default(),
+                after: Default::default(),
             }],
             ..Default::default()
         };
@@ -148298,13 +148785,37 @@ fn ",
             }
             count_by_socket_ident(&frames)
         };
-        let _ = drain_weapon_durability(&rec, &mut world, &online, &gates);
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let strings = game_svr::strings::StringConf::defaults();
+        let catalog = game_svr::ability::StdItemCatalog::new();
+        let _ = drain_weapon_durability(
+            &rec,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &mut sessions,
+            &catalog,
+            &strings,
+            (253, 0),
+        );
         let first = take(&mut rx0);
         assert_eq!(first.get(&(902, ident)), Some(&1), "首事件：+5 收");
         assert_eq!(first.get(&(903, ident)), Some(&1), "首事件：|Δ|=11 收");
         assert_eq!(first.get(&(904, ident)), Some(&1), "首事件：|Δ|=12 收");
         assert_eq!(first.get(&(905, ident)), None, "首事件：+13 零帧");
-        let _ = drain_weapon_durability(&rec, &mut world, &online, &gates);
+        let _ = drain_weapon_durability(
+            &rec,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &mut sessions,
+            &catalog,
+            &strings,
+            (253, 0),
+        );
         let second = take(&mut rx0);
         assert_eq!(second.get(&(902, ident)), Some(&1), "次事件：+5 仍收");
         assert_eq!(second.get(&(903, ident)), None, "次事件：|Δ|=11 被挡");
@@ -152962,17 +153473,37 @@ mod weapon_durability_downlink_tests {
         gates
     }
 
-    /// **接线牙**：`sim_loop` 里必须恰有一条 `drain_weapon_durability` 生产调用，
-    /// 且位于 `drain_pk_flag_downlink` 之前（oracle `UseLamp()` 先于 `CheckPkStatus()`，
-    /// `PlayObject.Message.cs:257-262`）。
-    ///
-    /// 红检（实测）：把该调用行注释掉 ⇒ 本用例必红（0 命中）。
+    fn drain_w(
+        rec: &mir2_world_bevy::TickRecord,
+        world: &mut mir2_world_bevy::World,
+        online: &OnlineRegistry,
+        gates: &HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        catalog: &dyn game_svr::ability::ItemCatalog,
+    ) -> usize {
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let strings = game_svr::strings::StringConf::defaults();
+        drain_weapon_durability(
+            rec,
+            world,
+            &mut displays,
+            online,
+            gates,
+            &mut sessions,
+            catalog,
+            &strings,
+            (253, 0),
+        )
+    }
+
+    /// **接线牙（统一队列）**：`sim_loop` 里恰有一条统一耐久 helper 调用（其体内先调
+    /// `drain_weapon_durability`、后调怪物 ref 656），且位于 `drain_pk_flag_downlink` 之前
+    /// （oracle `UseLamp()` 先于 `CheckPkStatus()`，`PlayObject.Message.cs:257-262`）。
     #[test]
     fn drain_weapon_durability_call_is_wired_in_sim_loop() {
         let src = include_str!("lib.rs");
         let lines: Vec<&str> = src.lines().collect();
-        const CALL: &str =
-            "let _weapon_durability = drain_weapon_durability(&rec, &mut world, &online, &gates);";
+        const CALL: &str = "let _attack_weapon_wear = drain_attack_wear_then_monster_refs(";
         let hits: Vec<usize> = lines
             .iter()
             .enumerate()
@@ -152982,7 +153513,7 @@ mod weapon_durability_downlink_tests {
         assert_eq!(
             hits.len(),
             1,
-            "生产调用行必须恰一条（0 = 被删/被注释/改坏；>1 = 重复）；命中 {hits:?}"
+            "统一耐久生产调用行必须恰一条（0 = 被删/被注释/改坏；>1 = 重复）；命中 {hits:?}"
         );
         let call = hits[0];
         let sim_start = lines
@@ -152996,6 +153527,23 @@ mod weapon_durability_downlink_tests {
         assert!(
             call > sim_start && call < pk,
             "必须落在 `sim_loop` 内、`drain_pk_flag_downlink` 之前（call={call} sim={sim_start} pk={pk}）"
+        );
+        let helper = lines
+            .iter()
+            .position(|l| l.starts_with("fn drain_attack_wear_then_monster_refs("))
+            .expect("helper 定义行");
+        let drain = (helper..lines.len())
+            .find(|&i| lines[i].contains("let sent = drain_weapon_durability("))
+            .expect("helper 体内统一 drain 调用");
+        let refs = (helper..lines.len())
+            .find(|&i| {
+                lines[i].trim()
+                    == "drain_monster_ref_msgs(world, displays, online, gates, pet_cfg);"
+            })
+            .expect("helper 体内 monster refs 调用");
+        assert!(
+            drain > helper && drain < refs,
+            "helper 内必须先 drain_weapon_durability 后 drain_monster_ref_msgs"
         );
     }
 
@@ -153037,11 +153585,23 @@ mod weapon_durability_downlink_tests {
         let rec = mir2_world_bevy::TickRecord::default();
 
         // 首次调用只初始化周期游标（`DecLightItemDrugTick`，T-78 口径）⇒ 零帧。
-        let _ = drain_weapon_durability(&rec, &mut world, &online, &gates);
+        let _ = drain_w(
+            &rec,
+            &mut world,
+            &online,
+            &gates,
+            &game_svr::ability::StdItemCatalog::new(),
+        );
         assert!(take(&mut rx).is_empty(), "周期未到 ⇒ 零帧");
 
         world.clock_ms += 501;
-        let sent = drain_weapon_durability(&rec, &mut world, &online, &gates);
+        let sent = drain_w(
+            &rec,
+            &mut world,
+            &online,
+            &gates,
+            &game_svr::ability::StdItemCatalog::new(),
+        );
         let frames = take(&mut rx);
         assert_eq!(sent, 1);
         assert_eq!(frames.len(), 1, "恰好一条 655（不得泄漏给同图 q）");
@@ -153061,8 +153621,9 @@ mod weapon_durability_downlink_tests {
         );
     }
 
-    /// 判据 ②（帧面）：武器升级结算 ⇒ `Index = 0` ⇒ **一条 `SM_BREAKWEAPON(1102)`**
-    /// 给 ±12 格内每个玩家（含自己），`Recog = 断武器者 ActorId`；12 格外零帧。
+    /// 判据 ②（帧面）：`CheckWeaponUpgrade` 破碎支 ⇒ 直发 `SendDelItems(清位前快照)` +
+    /// 队列 `FeatureChanged(41)`/`SM_BREAKWEAPON(1102)`/`SysMsg(100 武器破碎)`；±12 格内每个
+    /// 玩家各 41/1102，自己另收 100，12 格外零帧。
     #[test]
     fn weapon_break_frame_is_one_1102_per_nearby_player() {
         let mut world = mir2_world_bevy::World::new(64, 64);
@@ -153084,6 +153645,7 @@ mod weapon_durability_downlink_tests {
         foe.race = 80;
         let foe = world.add_entity(foe);
         let mut desc = [0u8; 14];
+        desc[0] = 3;
         desc[10] = 1; // `ItemAttr.WeaponUpgrade`：1 ⇒ 必碎（`PlayObject.cs:4150-4152`）
         world.entities.get_mut(p).unwrap().inventory.use_items[1] =
             mir2_world_bevy::entity::UseItemSlot {
@@ -153093,6 +153655,16 @@ mod weapon_durability_downlink_tests {
                 dura_max: 10_000,
                 desc,
             };
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        catalog.insert(
+            10,
+            mir2_data::StdItem {
+                name: "炼狱".to_string(),
+                std_mode: 5,
+                shape: 5,
+                ..mir2_data::StdItem::default()
+            },
+        );
 
         let mut online: OnlineRegistry = OnlineRegistry::new();
         online_set(&mut online, entry("ap", "p", 1, 0, 901, p));
@@ -153104,21 +153676,71 @@ mod weapon_durability_downlink_tests {
         world.attack_cmd(p, foe);
         let rec = world.tick();
         assert_eq!(rec.weapon_breaks.len(), 1, "一次攻击一次结算");
-        let sent = drain_weapon_durability(&rec, &mut world, &online, &gates);
+        let _ = drain_w(&rec, &mut world, &online, &gates, &catalog);
         let frames = take(&mut rx);
-        assert_eq!(sent, 2, "±12 格内两个玩家各一条");
-        assert_eq!(frames.len(), 2);
-        let sockets: Vec<i32> = frames.iter().map(|f| f.0).collect();
-        assert!(sockets.contains(&901) && sockets.contains(&902));
-        assert!(!sockets.contains(&903), "12 格外的 r 零帧");
-        for (_, body) in &frames {
-            let m = cm(body);
-            assert_eq!(m.ident, 1102);
-            assert_eq!(m.recog, p, "`Recog` = 断武器者 ActorId（不是 0）");
-            assert_eq!((m.param, m.tag, m.series), (0, 0, 0));
-            assert_eq!(body.len(), 12);
-            assert_eq!(*body, smframe_ext::sm_breakweapon(p));
+        let idents = |sock: i32| -> Vec<u16> {
+            frames
+                .iter()
+                .filter(|(s, _)| *s == sock)
+                .map(|(_, b)| cm(b).ident)
+                .collect()
+        };
+        assert_eq!(
+            idents(901),
+            vec![202, 41, 1102, 100],
+            "p：直发 202 → 41(132) → 1102(173) → 100(252)"
+        );
+        assert_eq!(idents(902), vec![41, 1102], "q：41 → 1102（无 100/202）");
+        assert!(idents(903).is_empty(), "12 格外的 r 零帧");
+
+        // 202 快照 = `CheckWeaponUpgrade` 前的武器槽（`new UserItem` 在状态改写前）。
+        let before = mir2_world_bevy::entity::UseItemSlot {
+            make_index: 7,
+            index: 10,
+            dura: 5000,
+            dura_max: 10_000,
+            desc,
+        };
+        let del_tail = game_svr::trade::del_item_tail(
+            &game_svr::bag::BagItem {
+                make_index: 7,
+                index: 10,
+                dura: 5000,
+                dura_max: 10_000,
+                desc,
+            },
+            &catalog,
+        )
+        .expect("模板存在");
+        let p202 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 202)
+            .unwrap();
+        assert_eq!(p202.1, game_svr::smframe::sm_delitem(p, &del_tail));
+        assert_eq!(before.dura, 5000, "快照是扣前/改前原值");
+        // 41 = FeatureChanged（武器已清 Index ⇒ 无武器外形）。
+        let f_expect = game_svr::feature::human_feature(None, None, 0, 0);
+        let fx = game_svr::feature::feature_ex(false, 0, 0);
+        for sock in [901, 902] {
+            let f41 = frames
+                .iter()
+                .find(|(s, b)| *s == sock && cm(b).ident == 41)
+                .unwrap();
+            assert_eq!(f41.1, game_svr::smframe::sm_featurechanged(p, f_expect, fx));
+            let b1102 = frames
+                .iter()
+                .find(|(s, b)| *s == sock && cm(b).ident == 1102)
+                .unwrap();
+            assert_eq!(b1102.1, smframe_ext::sm_breakweapon(p));
         }
+        let sys = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 100)
+            .unwrap();
+        assert_eq!(
+            sys.1,
+            game_svr::smframe::sm_sysmessage(p, 253, 0, &gbk_encode("武器破碎!!!"))
+        );
         assert_eq!(
             world.entities.get(p).unwrap().use_items[1].index,
             0,
@@ -153146,14 +153768,27 @@ mod weapon_durability_downlink_tests {
         let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
         let gates = gates_with(tx);
 
-        // ① 空手（无武器）：照常攻击，零事件。
+        let catalog = {
+            let mut c = game_svr::ability::StdItemCatalog::new();
+            c.insert(
+                10,
+                mir2_data::StdItem {
+                    name: "炼狱".to_string(),
+                    std_mode: 5,
+                    ..mir2_data::StdItem::default()
+                },
+            );
+            c
+        };
+        // ① 空手（无武器）：照常攻击，零事件 ⇒ 零帧。
         world.attack_cmd(p, foe);
         let rec = world.tick();
         assert!(rec.weapon_breaks.is_empty());
-        let _ = drain_weapon_durability(&rec, &mut world, &online, &gates);
+        let _ = drain_w(&rec, &mut world, &online, &gates, &catalog);
         assert!(take(&mut rx).is_empty(), "空手 ⇒ 零帧");
 
-        // ② 有武器但 `Desc[10] == 0`：不进 `CheckWeaponUpgrade`。
+        // ② 有普通武器（`Desc[10] == 0`）：不进 `CheckWeaponUpgrade`，但仍走 AttackSuccess
+        // 武器磨损 ⇒ 只有 642、绝无 1102/100/41（1102 等是破碎/升级支专属）。
         let mut desc = [0u8; 14];
         desc[0] = 3;
         world.entities.get_mut(p).unwrap().inventory.use_items[1] =
@@ -153166,11 +153801,18 @@ mod weapon_durability_downlink_tests {
             };
         world.attack_cmd(p, foe);
         let rec = world.tick();
-        assert!(rec.weapon_breaks.is_empty(), "Desc[10]==0 ⇒ 不结算");
-        let _ = drain_weapon_durability(&rec, &mut world, &online, &gates);
-        assert!(take(&mut rx).is_empty(), "零帧");
+        assert!(rec.weapon_breaks.is_empty(), "Desc[10]==0 ⇒ 不结算升级支");
+        let _ = drain_w(&rec, &mut world, &online, &gates, &catalog);
+        let frames = take(&mut rx);
+        assert!(!frames.is_empty(), "普通武器磨损发 642");
+        assert!(
+            frames
+                .iter()
+                .all(|(_, b)| cm(b).ident == mir2_protocol::messages::SM_DURACHANGE),
+            "只有 642，无 1102/100/41：{frames:?}"
+        );
 
-        // ③ 有标记但**空挥**（attackTarget == null）：`attack_swing` 不跑结算。
+        // ③ 有升级标记但**空挥**（attackTarget == null）：`attack_swing` 不跑升级/磨损结算。
         let mut desc = [0u8; 14];
         desc[10] = 1;
         world.entities.get_mut(p).unwrap().inventory.use_items[1].desc = desc;
@@ -153180,8 +153822,8 @@ mod weapon_durability_downlink_tests {
             rec.weapon_breaks.is_empty(),
             "空挥不结算（Attack.cs:27 的门）"
         );
-        let _ = drain_weapon_durability(&rec, &mut world, &online, &gates);
-        assert!(take(&mut rx).is_empty(), "零帧");
+        let _ = drain_w(&rec, &mut world, &online, &gates, &catalog);
+        assert!(take(&mut rx).is_empty(), "空挥 ⇒ 零帧");
         assert_eq!(
             world.entities.get(p).unwrap().use_items[1].index,
             10,
@@ -153666,7 +154308,7 @@ mod sm_skeleton_downlink_tests {
     }
 }
 
-/// **卡 `openmir2-attack-weapon-wear-642`（tier=R）**：`drain_attack_weapon_wear` 的帧面判据。
+/// **卡 `openmir2-attack-weapon-wear-642`（tier=R）**：统一耐久队列 `drain_weapon_durability` 的帧面判据。
 ///
 /// 生产链：`World::attack_once` → `combat::attack_dir_grouped_poison` →
 /// `combat::attack_success_weapon_wear`（`DoDamageWeapon`，`PlayObject.Attack.cs:225-229`）
@@ -153708,6 +154350,29 @@ mod attack_weapon_wear_tests {
         gates
     }
 
+    fn drain_wear_test(
+        rec: &mir2_world_bevy::TickRecord,
+        world: &mut mir2_world_bevy::World,
+        online: &OnlineRegistry,
+        gates: &HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        catalog: &dyn game_svr::ability::ItemCatalog,
+    ) -> usize {
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let strings = game_svr::strings::StringConf::defaults();
+        drain_weapon_durability(
+            rec,
+            world,
+            &mut displays,
+            online,
+            gates,
+            &mut sessions,
+            catalog,
+            &strings,
+            (253, 0),
+        )
+    }
+
     fn catalog_with_weapon(index: u16) -> game_svr::ability::StdItemCatalog {
         let mut catalog = game_svr::ability::StdItemCatalog::new();
         catalog.insert(
@@ -153722,12 +154387,14 @@ mod attack_weapon_wear_tests {
     }
 
     fn weapon_slot(dura: u16, dura_max: u16) -> mir2_world_bevy::entity::UseItemSlot {
+        let mut desc = [0u8; 14];
+        desc[0] = 3;
         mir2_world_bevy::entity::UseItemSlot {
             make_index: 7,
             index: 10,
             dura,
             dura_max,
-            desc: [3; 14],
+            desc,
         }
     }
 
@@ -153787,7 +154454,7 @@ mod attack_weapon_wear_tests {
         let gates = gates_with(tx);
         let catalog = catalog_with_weapon(10);
 
-        let sent = drain_attack_weapon_wear(&rec, &online, &gates, &catalog);
+        let sent = drain_wear_test(&rec, &mut world, &online, &gates, &catalog);
         let frames = take(&mut rx);
         assert_eq!(sent, 1);
         assert_eq!(frames.len(), 1, "同图旁观者 q 零帧（`SendMsg(this)`）");
@@ -153807,10 +154474,8 @@ mod attack_weapon_wear_tests {
         );
     }
 
-    /// **接线牙**：`sim_loop` 里必须恰有一条 `drain_attack_wear_then_monster_refs`
-    /// 生产调用，且位于 `drain_weapon_durability` 之前。该 helper 自身保证 642 先于 656。
-    ///
-    /// 红检（实测）：把该调用行注释掉 ⇒ 本用例必红（0 命中）。
+    /// **接线牙**：`sim_loop` 内（`drain_pk_flag_downlink` 之前）恰有一条统一耐久 helper
+    /// 生产调用；helper 自身保证统一队列帧（含 642）先于怪物 ref 656。
     #[test]
     fn drain_attack_wear_then_monster_refs_is_wired_in_sim_loop() {
         let src = include_str!("lib.rs");
@@ -153819,20 +154484,18 @@ mod attack_weapon_wear_tests {
             .iter()
             .position(|l| l.starts_with("fn sim_loop("))
             .expect("`fn sim_loop(` 定义行");
-        let lamp = lines
+        let pk = lines
             .iter()
             .enumerate()
             .skip(sim_start)
-            .find(|(_, l)| {
-                l.trim() == "let _weapon_durability = drain_weapon_durability(&rec, &mut world, &online, &gates);"
-            })
+            .find(|(_, l)| l.trim() == "drain_pk_flag_downlink(&mut world, &online, &gates);")
             .map(|(i, _)| i)
-            .expect("`drain_weapon_durability` 生产调用行");
+            .expect("`drain_pk_flag_downlink` 生产调用行");
         let hits: Vec<usize> = lines
             .iter()
             .enumerate()
             .filter(|(i, l)| {
-                (sim_start..lamp).contains(i)
+                (sim_start..pk).contains(i)
                     && l.trim() == "let _attack_weapon_wear = drain_attack_wear_then_monster_refs("
             })
             .map(|(i, _)| i)
@@ -153840,7 +154503,7 @@ mod attack_weapon_wear_tests {
         assert_eq!(
             hits.len(),
             1,
-            "`sim_loop` 内（`drain_weapon_durability` 之前）必须恰一条生产 helper 调用；命中 {hits:?}"
+            "`sim_loop` 内（`drain_pk_flag_downlink` 之前）必须恰一条统一耐久 helper 生产调用；命中 {hits:?}"
         );
     }
 
@@ -153888,15 +154551,20 @@ mod attack_weapon_wear_tests {
         online_set(&mut online, online_entry("p", 901, p));
         let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
         let gates = gates_with(tx);
-        let displays = downlink::DisplayTable::new();
+        let mut displays = downlink::DisplayTable::new();
         let catalog = catalog_with_weapon(10);
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let strings = game_svr::strings::StringConf::defaults();
         let _ = drain_attack_wear_then_monster_refs(
             &rec,
             &mut world,
-            &displays,
+            &mut displays,
             &online,
             &gates,
+            &mut sessions,
             &catalog,
+            &strings,
+            (253, 0),
             &mir2_data::pet_slave::PetSlaveConfig::default(),
         );
         let idents: Vec<u16> = take(&mut rx)
@@ -153945,7 +154613,7 @@ mod attack_weapon_wear_tests {
         let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
         let gates = gates_with(tx);
         let catalog = catalog_with_weapon(10);
-        let sent = drain_attack_weapon_wear(&rec, &online, &gates, &catalog);
+        let sent = drain_wear_test(&rec, &mut world, &online, &gates, &catalog);
         assert_eq!(sent, 0);
         assert!(take(&mut rx).is_empty(), "零帧");
     }
@@ -153981,7 +154649,7 @@ mod attack_weapon_wear_tests {
         let gates = gates_with(tx);
         let catalog = catalog_with_weapon(10);
 
-        let sent = drain_attack_weapon_wear(&rec, &online, &gates, &catalog);
+        let sent = drain_wear_test(&rec, &mut world, &online, &gates, &catalog);
         let frames = take(&mut rx);
         assert_eq!(sent, 3, "202 + 642(0) + 642(0)（尾部桶位检查的重复帧）");
         assert_eq!(frames.len(), 3);
@@ -185261,3 +185929,757 @@ mod gm_teleport_tests;
 
 #[cfg(test)]
 mod string_template_tests;
+
+/// **卡 `openmir2-weapon-durability-tail-20261221`**：统一耐久事件队列的宿主构造级判据
+/// （燃尽支、破碎/成功支、受击破零收尾、跨 actor 事件序）。
+#[cfg(test)]
+mod weapon_durability_tail_tests {
+    use super::*;
+    use mir2_protocol::frame::CommandMessage;
+    use std::collections::HashMap;
+
+    fn entry(account: &str, chr: &str, sock: i32, actor: i32) -> OnlineEntry {
+        OnlineEntry {
+            account: account.to_string(),
+            chr_name: chr.to_string(),
+            session_id: 1,
+            gate_idx: 0,
+            socket: sock,
+            actor_id: actor,
+        }
+    }
+
+    fn take(rx: &mut mpsc::UnboundedReceiver<SimToGate>) -> Vec<(i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            out.push((socket, body));
+        }
+        out
+    }
+
+    fn cm(body: &[u8]) -> CommandMessage {
+        CommandMessage::from_bytes(body).expect("12B 命令头")
+    }
+
+    fn gates_with(
+        tx: mpsc::UnboundedSender<SimToGate>,
+    ) -> HashMap<u8, mpsc::UnboundedSender<SimToGate>> {
+        let mut g = HashMap::new();
+        g.insert(0u8, tx);
+        g
+    }
+
+    fn slot(
+        make_index: i32,
+        index: u16,
+        dura: u16,
+        dura_max: u16,
+        desc: [u8; 14],
+    ) -> mir2_world_bevy::entity::UseItemSlot {
+        mir2_world_bevy::entity::UseItemSlot {
+            make_index,
+            index,
+            dura,
+            dura_max,
+            desc,
+        }
+    }
+
+    fn item_of(s: &mir2_world_bevy::entity::UseItemSlot) -> game_svr::bag::BagItem {
+        game_svr::bag::BagItem {
+            make_index: s.make_index,
+            index: s.index,
+            dura: s.dura,
+            dura_max: s.dura_max,
+            desc: s.desc,
+        }
+    }
+
+    fn test_session(actor_id: i32) -> SessionGround {
+        let mut sg = crate::tests::test_session_ground(actor_id);
+        sg.equip.abil.level = 1;
+        sg
+    }
+
+    fn run_drain(
+        rec: &mir2_world_bevy::TickRecord,
+        world: &mut mir2_world_bevy::World,
+        displays: &mut downlink::DisplayTable,
+        online: &OnlineRegistry,
+        gates: &HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+        sessions: &mut HashMap<String, SessionGround>,
+        catalog: &dyn game_svr::ability::ItemCatalog,
+    ) -> usize {
+        let strings = game_svr::strings::StringConf::defaults();
+        drain_weapon_durability(
+            rec,
+            world,
+            displays,
+            online,
+            gates,
+            sessions,
+            catalog,
+            &strings,
+            (253, 0),
+        )
+    }
+
+    fn idents_on(frames: &[(i32, Vec<u8>)], sock: i32) -> Vec<u16> {
+        frames
+            .iter()
+            .filter(|(s, _)| *s == sock)
+            .map(|(_, b)| cm(b).ident)
+            .collect()
+    }
+
+    /// 燃尽支（oracle `PlayObject.Message.cs:2258-2272`）：
+    /// 直发 `SM_DELITEM(202)`（Dura=0、Index 仍 >0）→ `RM_CHANGELIGHT(654)`（广播含自己）→
+    /// `RM_LAMPCHANGEDURA(655, Recog=0)` 只自己 → `RecalcAbilitys` 的 657 自己 2 条 + 观察者 1 条。
+    #[test]
+    fn lamp_burn_emits_delitem_changelight_655_and_recalc_frames_in_oracle_order() {
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.clock_ms = 100_000;
+        world.set_item_catalog(vec![mir2_data::StdItem {
+            name: "蜡烛".to_string(),
+            special_pwr: 0,
+            light: 3,
+            ..mir2_data::StdItem::default()
+        }]);
+        world.open_session("p");
+        let p = world
+            .enter_map("p", new_player_entity("p".to_string(), 10, 10), 0)
+            .expect("p");
+        world.open_session("q");
+        let q = world
+            .enter_map("q", new_player_entity("q".to_string(), 11, 10), 0)
+            .expect("q");
+        let desc = [7u8; 14];
+        let burn_item = slot(42, 1, 1, 1000, desc);
+        world.entities.get_mut(p).unwrap().inventory.use_items[2] = burn_item;
+
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        catalog.insert(
+            1,
+            mir2_data::StdItem {
+                name: "蜡烛".to_string(),
+                special_pwr: 0,
+                light: 3,
+                ..mir2_data::StdItem::default()
+            },
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ap", "p", 901, p));
+        online_set(&mut online, entry("aq", "q", 902, q));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let gates = gates_with(tx);
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions = HashMap::new();
+        sessions.insert("p".to_string(), test_session(p));
+
+        // 首次调用只初始化 `DecLightItemDrugTick` 游标 ⇒ 零帧。
+        let rec0 = mir2_world_bevy::TickRecord::default();
+        assert_eq!(
+            run_drain(
+                &rec0,
+                &mut world,
+                &mut displays,
+                &online,
+                &gates,
+                &mut sessions,
+                &catalog
+            ),
+            0
+        );
+        assert!(take(&mut rx).is_empty());
+
+        world.clock_ms += 501;
+        let _ = run_drain(
+            &rec0,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &mut sessions,
+            &catalog,
+        );
+        let frames = take(&mut rx);
+        assert_eq!(
+            idents_on(&frames, 901),
+            vec![202, 654, 655, 657, 657],
+            "p：直发 202 → 654(153) → 655(154) → 657x2(155)"
+        );
+        assert_eq!(
+            idents_on(&frames, 902),
+            vec![654, 657],
+            "q：654 → 657（燃尽 655/DelItem 只投自己）"
+        );
+
+        let p202 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 202)
+            .unwrap();
+        let deleted_snapshot = slot(42, 1, 0, 1000, desc);
+        let tail = game_svr::trade::del_item_tail(&item_of(&deleted_snapshot), &catalog)
+            .expect("蜡烛模板存在");
+        assert_eq!(p202.1, game_svr::smframe::sm_delitem(p, &tail));
+        assert_eq!(
+            world.entities.get(p).unwrap().use_items[2].index,
+            0,
+            "槽已清 Index"
+        );
+        assert_eq!(
+            world.entities.get(p).unwrap().light,
+            0,
+            "Light=GetMyLight()=0"
+        );
+
+        let p654 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 654)
+            .unwrap();
+        let light_body = game_svr::sessionwire::changelight_frame(
+            p,
+            0,
+            game_svr::sessionwire::N_CLIENT_KEY_DEFAULT,
+        )
+        .body;
+        assert_eq!(p654.1, light_body);
+        let q654 = frames
+            .iter()
+            .find(|(s, b)| *s == 902 && cm(b).ident == 654)
+            .unwrap();
+        assert_eq!(q654.1, light_body, "观察者收同一 ActorId/Light 的 654");
+        let p655 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 655)
+            .unwrap();
+        assert_eq!(p655.1, smframe_ext::sm_lampchangedura(0));
+        let status = world.get_char_status(p);
+        let hp_p = world.entities.get(p).unwrap().hit_speed;
+        let hp_q = world.entities.get(q).unwrap().hit_speed;
+        let want657_p = smframe_ext::sm_charstatuschanged(p, status, hp_p);
+        let want657_q = smframe_ext::sm_charstatuschanged(p, status, hp_q);
+        let p657: Vec<&Vec<u8>> = frames
+            .iter()
+            .filter(|(s, b)| *s == 901 && cm(b).ident == 657)
+            .map(|(_, b)| b)
+            .collect();
+        assert_eq!(p657.len(), 2);
+        assert_eq!(p657[0], &want657_p);
+        assert_eq!(p657[1], &want657_p);
+        let q657 = frames
+            .iter()
+            .find(|(s, b)| *s == 902 && cm(b).ident == 657)
+            .unwrap();
+        assert_eq!(q657.1, want657_q, "观察者 657 的 HitSpeed 取收件人自己的");
+    }
+
+    /// 统一事件序（T-266 ③）：op1 的 `CheckWeaponUpgrade` 破武器（1102）先于 op2 的
+    /// `AttackSuccess`/`DoDamageWeapon`（其直发 202 与 642）落地。
+    #[test]
+    fn unified_timeline_emits_upgrade_break_before_later_actor_wear_frames() {
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.clock_ms = 100_000;
+        world.open_session("p");
+        let p = world
+            .enter_map("p", new_player_entity("p".to_string(), 10, 10), 0)
+            .expect("p");
+        world.open_session("q");
+        let q = world
+            .enter_map("q", new_player_entity("q".to_string(), 11, 10), 0)
+            .expect("q");
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        catalog.insert(
+            10,
+            mir2_data::StdItem {
+                name: "炼狱".to_string(),
+                std_mode: 5,
+                shape: 5,
+                ..mir2_data::StdItem::default()
+            },
+        );
+        let mut before = slot(7, 10, 5000, 10_000, [0u8; 14]);
+        before.desc[10] = 1;
+        let after = slot(7, 0, 5000, 10_000, [0u8; 14]);
+        let wear_slot = slot(8, 10, 5, 9000, [2u8; 14]);
+        let rec = mir2_world_bevy::TickRecord {
+            durability_timeline: vec![
+                mir2_world_bevy::DurabilityTimelineEntry {
+                    op: 1,
+                    event: mir2_world_bevy::DurabilityTimelineEvent::WeaponUpgrade(
+                        mir2_world_bevy::WeaponUpgradeEvent {
+                            actor_id: p,
+                            outcome: mir2_world_bevy::WeaponUpgradeOutcome::Broke,
+                            before,
+                            after,
+                        },
+                    ),
+                },
+                mir2_world_bevy::DurabilityTimelineEntry {
+                    op: 2,
+                    event: mir2_world_bevy::DurabilityTimelineEvent::WeaponWear(
+                        mir2_world_bevy::combat::WeaponWearEvent {
+                            actor_id: q,
+                            frames: vec![
+                                mir2_world_bevy::combat::WeaponWearFrame::DelItem {
+                                    slot: wear_slot,
+                                },
+                                mir2_world_bevy::combat::WeaponWearFrame::DuraChange {
+                                    dura: 0,
+                                    dura_max: 9000,
+                                    slot: 1,
+                                },
+                            ],
+                        },
+                    ),
+                },
+            ],
+            ..mir2_world_bevy::TickRecord::default()
+        };
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ap", "p", 901, p));
+        online_set(&mut online, entry("aq", "q", 902, q));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let gates = gates_with(tx);
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions = HashMap::new();
+        let _ = run_drain(
+            &rec,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &mut sessions,
+            &catalog,
+        );
+        let frames = take(&mut rx);
+        assert_eq!(
+            idents_on(&frames, 901),
+            vec![202, 41, 1102, 100],
+            "p（op1）：直发 202 → 41 → 1102 → 100"
+        );
+        assert_eq!(
+            idents_on(&frames, 902),
+            vec![41, 1102, 202, 642],
+            "q：op1 的 41/1102 必须先于 op2 的直发 202 与 642（T-266 ③）"
+        );
+        // 全局序列也要满足：任一 1102 在 q 的 202/642 之前。
+        let pos_1102 = frames
+            .iter()
+            .position(|(_, b)| cm(b).ident == 1102 && cm(b).recog == p)
+            .unwrap();
+        let pos_q202 = frames
+            .iter()
+            .position(|(s, b)| *s == 902 && cm(b).ident == 202)
+            .unwrap();
+        let pos_q642 = frames
+            .iter()
+            .position(|(s, b)| *s == 902 && cm(b).ident == 642)
+            .unwrap();
+        assert!(pos_1102 < pos_q202 && pos_1102 < pos_q642);
+        let q202 = frames
+            .iter()
+            .find(|(s, b)| *s == 902 && cm(b).ident == 202)
+            .unwrap();
+        let tail = game_svr::trade::del_item_tail(&item_of(&wear_slot), &catalog).unwrap();
+        assert_eq!(q202.1, game_svr::smframe::sm_delitem(q, &tail));
+        let q642 = frames
+            .iter()
+            .find(|(s, b)| *s == 902 && cm(b).ident == 642)
+            .unwrap();
+        assert_eq!(q642.1, game_svr::smframe::sm_durachange(0, 1, 9000));
+    }
+
+    /// 破碎支（`PlayObject.cs:4110-4127`）的完整帧族：
+    /// 直发 `SendDelItems(before)` → `SysMsg(武器破碎)`/`FeatureChanged`/`RM_BREAKWEAPON`
+    /// （无 Recalc：oracle 破碎支不调 `RecalcAbilitys`）。`before` 是状态改写前快照。
+    #[test]
+    fn upgrade_break_emits_sysmsg_delitem_feature_and_1102_without_recalc() {
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.clock_ms = 100_000;
+        world.open_session("p");
+        let p = world
+            .enter_map("p", new_player_entity("p".to_string(), 10, 10), 0)
+            .expect("p");
+        world.open_session("q");
+        let q = world
+            .enter_map("q", new_player_entity("q".to_string(), 11, 10), 0)
+            .expect("q");
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        catalog.insert(
+            10,
+            mir2_data::StdItem {
+                name: "炼狱".to_string(),
+                std_mode: 5,
+                shape: 5,
+                ..mir2_data::StdItem::default()
+            },
+        );
+        let mut before = slot(7, 10, 5000, 10_000, [0u8; 14]);
+        before.desc[10] = 1; // upgrade marker 1 ⇒ 必碎
+        let after = slot(7, 10, 5000, 10_000, [0u8; 14]);
+        let rec = mir2_world_bevy::TickRecord {
+            durability_timeline: vec![mir2_world_bevy::DurabilityTimelineEntry {
+                op: 7,
+                event: mir2_world_bevy::DurabilityTimelineEvent::WeaponUpgrade(
+                    mir2_world_bevy::WeaponUpgradeEvent {
+                        actor_id: p,
+                        outcome: mir2_world_bevy::WeaponUpgradeOutcome::Broke,
+                        before,
+                        after: mir2_world_bevy::entity::UseItemSlot { index: 0, ..after },
+                    },
+                ),
+            }],
+            ..mir2_world_bevy::TickRecord::default()
+        };
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ap", "p", 901, p));
+        online_set(&mut online, entry("aq", "q", 902, q));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let gates = gates_with(tx);
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions = HashMap::new();
+        let _ = run_drain(
+            &rec,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &mut sessions,
+            &catalog,
+        );
+        let frames = take(&mut rx);
+        assert_eq!(idents_on(&frames, 901), vec![202, 41, 1102, 100]);
+        assert!(
+            !idents_on(&frames, 901).contains(&52)
+                && !idents_on(&frames, 901).contains(&752)
+                && !idents_on(&frames, 901).contains(&657),
+            "破碎支 oracle 不调 RecalcAbilitys，不得发 52/752/657"
+        );
+        let p202 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 202)
+            .unwrap();
+        let tail = game_svr::trade::del_item_tail(&item_of(&before), &catalog).unwrap();
+        assert_eq!(p202.1, game_svr::smframe::sm_delitem(p, &tail));
+        let p100 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 100)
+            .unwrap();
+        assert_eq!(
+            p100.1,
+            game_svr::smframe::sm_sysmessage(p, 253, 0, &gbk_encode("武器破碎!!!"))
+        );
+        let p41 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 41)
+            .unwrap();
+        let f = game_svr::feature::human_feature(None, None, 0, 0);
+        let fx = game_svr::feature::feature_ex(false, 0, 0);
+        assert_eq!(p41.1, game_svr::smframe::sm_featurechanged(p, f, fx));
+    }
+
+    /// 成功支（`PlayObject.cs:4130-4138`）：直发 `SendUpdateItem(after)`（武器槽改后快照）→
+    /// 队列 `SysMsg(升级成功)` + `RecalcAbilitys` 的 657(自己 1 条=SendUpdateMsg 去重后)/52/752；
+    /// 随后同 op 的 `DoDamageWeapon` 642 共用同一收件人堆 ⇒ 线上 `752,52,642,657,100`。
+    #[test]
+    fn upgrade_refine_emits_sysmsg_updateitem_recalc_and_wear_in_one_operation_queue() {
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.clock_ms = 100_000;
+        world.set_weapon_durability_config(true, 7);
+        world.open_session("p");
+        let p = world
+            .enter_map("p", new_player_entity("p".to_string(), 10, 10), 0)
+            .expect("p");
+        world.open_session("q");
+        let q = world
+            .enter_map("q", new_player_entity("q".to_string(), 11, 10), 0)
+            .expect("q");
+        let mut foe_e = mir2_world_bevy::EntitySpawn::new(0, "foe", 10, 11);
+        foe_e.race = 80;
+        foe_e.hp = 1000;
+        foe_e.max_hp = 1000;
+        let foe = world.add_entity(foe_e);
+        let mut desc = [0u8; 14];
+        desc[10] = 10; // status 0 < 7，upgrade 10..=13 ⇒ Desc[0] += 1；Index 不动 = 成功
+        let weapon_before = slot(7, 10, 5000, 10_000, desc);
+        world.entities.get_mut(p).unwrap().inventory.use_items[1] = weapon_before;
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        catalog.insert(
+            10,
+            mir2_data::StdItem {
+                name: "炼狱".to_string(),
+                std_mode: 5,
+                shape: 5,
+                ..mir2_data::StdItem::default()
+            },
+        );
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ap", "p", 901, p));
+        online_set(&mut online, entry("aq", "q", 902, q));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let gates = gates_with(tx);
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions = HashMap::new();
+        sessions.insert("p".to_string(), test_session(p));
+
+        world.attack_cmd(p, foe);
+        let rec = world.tick();
+        assert_eq!(rec.weapon_breaks.len(), 1);
+        assert_eq!(
+            rec.weapon_breaks[0].outcome,
+            mir2_world_bevy::WeaponUpgradeOutcome::Refined
+        );
+        assert_eq!(
+            rec.weapon_wears.len(),
+            1,
+            "成功支后同击继续 AttackSuccess 磨损"
+        );
+        let _ = run_drain(
+            &rec,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &mut sessions,
+            &catalog,
+        );
+        let frames = take(&mut rx);
+        assert_eq!(
+            idents_on(&frames, 901),
+            vec![203, 752, 52, 642, 657, 100],
+            "p：直发 203 → 同一 op 队列按优先级 752(62)<52(67)<642(141)<657(155)<100(252)"
+        );
+        assert_eq!(
+            idents_on(&frames, 902),
+            vec![657],
+            "观察者只收 Recalc 的 657"
+        );
+
+        // 203 用 `after` 快照（成功改写 Desc 后、AttackSuccess 磨损前：Dura 仍 5000）。
+        let mut after_desc = [0u8; 14];
+        after_desc[0] = 1;
+        after_desc[10] = 0;
+        let after_slot = slot(7, 10, 5000, 10_000, after_desc);
+        let tail = game_svr::trade::update_item_tail(&item_of(&after_slot), &catalog).unwrap();
+        let p203 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 203)
+            .unwrap();
+        assert_eq!(p203.1, game_svr::smframe::sm_updateitem(p, &tail));
+        let p100 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 100)
+            .unwrap();
+        assert_eq!(
+            p100.1,
+            game_svr::smframe::sm_sysmessage(p, 253, 0, &gbk_encode("升级成功!!!"))
+        );
+        let final_dura = world.entities.get(p).unwrap().use_items[1].dura;
+        assert!(final_dura < 5000, "AttackSuccess 磨损已写回实体");
+        let p642 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 642)
+            .unwrap();
+        assert_eq!(
+            p642.1,
+            game_svr::smframe::sm_durachange(final_dura, 1, 10_000)
+        );
+        let sg = sessions.get("p").unwrap();
+        let want52 = game_svr::smframe::sm_ability(
+            sg.state.gold,
+            sg.equip.job,
+            sg.game_gold,
+            &ability_tail(&sg.state.wabil, game_svr::smframe::client_layout_enabled()),
+        );
+        let sb = sg.sub.to_frame_bytes();
+        let want752 = game_svr::smframe::sm_subability(
+            sb[0],
+            u8::try_from(sb[1]).unwrap_or(0),
+            u8::try_from(sb[2]).unwrap_or(0),
+            u8::try_from(sb[3]).unwrap_or(0),
+            u8::try_from(sb[4]).unwrap_or(0),
+            u8::try_from(sb[5]).unwrap_or(0),
+            u8::try_from(sb[6]).unwrap_or(0),
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .find(|(s, b)| *s == 901 && cm(b).ident == 52)
+                .unwrap()
+                .1,
+            want52
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .find(|(s, b)| *s == 901 && cm(b).ident == 752)
+                .unwrap()
+                .1,
+            want752
+        );
+        let status = world.get_char_status(p);
+        let hp_p = world.entities.get(p).unwrap().hit_speed;
+        let p657 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 657)
+            .unwrap();
+        assert_eq!(p657.1, smframe_ext::sm_charstatuschanged(p, status, hp_p));
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|(s, b)| *s == 901 && cm(b).ident == 657)
+                .count(),
+            1,
+            "队列首为 657(155)（SysMsg 252 排后）⇒ SendUpdateMsg 去重后自己净 1 条"
+        );
+    }
+
+    /// `PlayObject.StruckDamage` 破零支的宿主收尾（T-247）：
+    /// 直发 `SendDelItems(清位前快照)` → 队列 41/642 → `RecalcAbilitys` 的 657（自己 2 条 +
+    /// 观察者 1 条）/52/752；多收尾按优先级堆 `752,52,41,642,657,657`。
+    #[test]
+    fn struck_durability_break_emits_delitem_feature_dura_recalc_frames() {
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.clock_ms = 100_000;
+        world.open_session("p");
+        let p = world
+            .enter_map("p", new_player_entity("p".to_string(), 10, 10), 0)
+            .expect("p");
+        world.open_session("q");
+        let q = world
+            .enter_map("q", new_player_entity("q".to_string(), 11, 10), 0)
+            .expect("q");
+        world.entities.get_mut(p).unwrap().vitals.hp = 100;
+        world.entities.get_mut(p).unwrap().vitals.max_hp = 100;
+        let mut catalog = game_svr::ability::StdItemCatalog::new();
+        catalog.insert(
+            20,
+            mir2_data::StdItem {
+                name: "重盔甲".to_string(),
+                std_mode: 10,
+                shape: 5,
+                ..mir2_data::StdItem::default()
+            },
+        );
+        let old_slot = slot(42, 20, 50, 1000, [1u8; 14]);
+        let ev = mir2_world_bevy::combat::StruckDurabilityEvent {
+            actor_id: p,
+            frames: vec![
+                mir2_world_bevy::combat::StruckDurabilityFrame::DelItem { slot: old_slot },
+                mir2_world_bevy::combat::StruckDurabilityFrame::FeatureChanged {
+                    dress_index: 0,
+                    weapon_index: 0,
+                },
+                mir2_world_bevy::combat::StruckDurabilityFrame::DuraChange {
+                    slot: 2,
+                    dura: 0,
+                    dura_max: 1000,
+                },
+            ],
+            recalc: true,
+            items_after: Box::new([mir2_world_bevy::entity::UseItemSlot::default(); 13]),
+        };
+        let rec = mir2_world_bevy::TickRecord {
+            durability_timeline: vec![mir2_world_bevy::DurabilityTimelineEntry {
+                op: 3,
+                event: mir2_world_bevy::DurabilityTimelineEvent::StruckDurability(ev),
+            }],
+            ..mir2_world_bevy::TickRecord::default()
+        };
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(&mut online, entry("ap", "p", 901, p));
+        online_set(&mut online, entry("aq", "q", 902, q));
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let gates = gates_with(tx);
+        let mut displays = downlink::DisplayTable::new();
+        let mut sessions = HashMap::new();
+        sessions.insert("p".to_string(), test_session(p));
+        let _ = run_drain(
+            &rec,
+            &mut world,
+            &mut displays,
+            &online,
+            &gates,
+            &mut sessions,
+            &catalog,
+        );
+        let frames = take(&mut rx);
+        assert_eq!(
+            idents_on(&frames, 901),
+            vec![202, 752, 52, 41, 642, 657, 657],
+            "p：直发 202 → 队列 752(62),52(67),41(132),642(141),657x2(155)"
+        );
+        assert_eq!(idents_on(&frames, 902), vec![41, 657]);
+
+        let p202 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 202)
+            .unwrap();
+        let tail = game_svr::trade::del_item_tail(&item_of(&old_slot), &catalog).unwrap();
+        assert_eq!(
+            p202.1,
+            game_svr::smframe::sm_delitem(p, &tail),
+            "StruckDamage 的 202 是清位前快照（Dura 仍 50，不是 0）"
+        );
+        let p41 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 41)
+            .unwrap();
+        let f = game_svr::feature::human_feature(None, None, 0, 0);
+        let fx = game_svr::feature::feature_ex(false, 0, 0);
+        assert_eq!(p41.1, game_svr::smframe::sm_featurechanged(p, f, fx));
+        let p642 = frames
+            .iter()
+            .find(|(s, b)| *s == 901 && cm(b).ident == 642)
+            .unwrap();
+        assert_eq!(p642.1, game_svr::smframe::sm_durachange(0, 2, 1000));
+        let sg = sessions.get("p").unwrap();
+        let want52 = game_svr::smframe::sm_ability(
+            sg.state.gold,
+            sg.equip.job,
+            sg.game_gold,
+            &ability_tail(&sg.state.wabil, game_svr::smframe::client_layout_enabled()),
+        );
+        let sb = sg.sub.to_frame_bytes();
+        let want752 = game_svr::smframe::sm_subability(
+            sb[0],
+            u8::try_from(sb[1]).unwrap_or(0),
+            u8::try_from(sb[2]).unwrap_or(0),
+            u8::try_from(sb[3]).unwrap_or(0),
+            u8::try_from(sb[4]).unwrap_or(0),
+            u8::try_from(sb[5]).unwrap_or(0),
+            u8::try_from(sb[6]).unwrap_or(0),
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .find(|(s, b)| *s == 901 && cm(b).ident == 52)
+                .unwrap()
+                .1,
+            want52
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .find(|(s, b)| *s == 901 && cm(b).ident == 752)
+                .unwrap()
+                .1,
+            want752
+        );
+        let status = world.get_char_status(p);
+        let hp_p = world.entities.get(p).unwrap().hit_speed;
+        let p657: Vec<&Vec<u8>> = frames
+            .iter()
+            .filter(|(s, b)| *s == 901 && cm(b).ident == 657)
+            .map(|(_, b)| b)
+            .collect();
+        assert_eq!(p657.len(), 2);
+        let want657 = smframe_ext::sm_charstatuschanged(p, status, hp_p);
+        assert_eq!(p657[0], &want657);
+        assert_eq!(
+            p657[1], &want657,
+            "队列首 41(132)<657(155) ⇒ SendUpdateMsg 去重失效 ⇒ 2 条"
+        );
+    }
+}

@@ -1092,13 +1092,75 @@ pub const ITEM_LOCATION_DRESS: usize = 0;
 ///
 /// 为什么必须逐字：破零清 `Index` 会改变**同一击**里逐格循环是否给该格抽 `Random(8)`
 /// （衣服位特判在循环之前跑），从而让全局 RNG 流错位。
-fn wear_durability(slot: &mut UseItemSlot, n_dam: u16) {
-    let next = slot.dura.wrapping_sub(n_dam);
+/// `StruckDamage` 破零/桶位变化的**下行事件**（按 oracle 发帧序）。
+///
+/// `PlayObject.StruckDamage`（`PlayObject.cs:2954-3039`）的每个破零格依次：
+/// `SendDelItems(UseItems[i])`（**清位前快照**：`Dura` 仍是扣前值！）→ `FeatureChanged()`（队列 41）→
+/// 尾部 `RM_DURACHANGE`（队列 642，`nDura` 为扣后值，破零时为 0）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StruckDurabilityFrame {
+    /// `SendDelItems(UseItems[i])` 的快照（`Index`/`Dura` 均为清位前的旧值；与 `DoDamageWeapon`
+    /// 先把 `Dura` 置 0 再发不同，照 oracle 的 StruckDamage 字面）。
+    DelItem { slot: UseItemSlot },
+    /// `FeatureChanged()`（`BaseObject.cs:1509`）的取值时点快照（只依赖 Dress/Weapon 槽的 Index）。
+    FeatureChanged { dress_index: u16, weapon_index: u16 },
+    /// 尾部 `SendMsg(RM_DURACHANGE, i, nDura, DuraMax, 0)`（`nDura` 为扣后值）。
+    DuraChange { slot: u8, dura: u16, dura_max: u16 },
+}
+
+/// `PlayObject.StruckDamage` 耐久段的结果：事件序 + 是否需要 `RecalcAbilitys()`。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StruckDurabilityOutcome {
+    pub frames: Vec<StruckDurabilityFrame>,
+    pub recalc: bool,
+    pub items_after: Box<[UseItemSlot; USE_ITEM_SLOTS]>,
+}
+
+/// 挂在 `EntitySpawn` 上的暂存事件：由 [`struck_damage_apply`] 填充，世界侧取出后转抄进
+/// [`crate::world::TickRecord::durability_timeline`]。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StruckDurabilityEvent {
+    pub actor_id: i32,
+    pub frames: Vec<StruckDurabilityFrame>,
+    pub recalc: bool,
+    /// `StruckDamage` 耐久段结束时的完整装备快照：`RecalcAbilitys` 的输入必须是**事件时点**的
+    /// `UseItems`（同 tick 后续伤害/磨损可能再改它，宿主排水时不能读最终世界态）。
+    pub items_after: Box<[UseItemSlot; USE_ITEM_SLOTS]>,
+}
+
+/// 单格 `PlayObject.StruckDamage` 衣服位特判 / 逐格循环共用（`PlayObject.cs:2965-2996` /
+/// `:3005-3038`）。返回是否破零；事件按 oracle 调用序追加进 `out`。
+fn struck_wear_slot(
+    items: &mut [UseItemSlot; USE_ITEM_SLOTS],
+    i: usize,
+    n_dam: u16,
+    out: &mut StruckDurabilityOutcome,
+) {
+    let old = items[i];
+    let next = old.dura.wrapping_sub(n_dam);
+    let n_old_dura = hutil::round(f64::from(old.dura) / 1000.0);
     if next == 0 {
-        slot.index = 0;
-        slot.dura = 0;
+        // oracle：SendDelItems 用的是**尚未清位**的 UseItems[i]（Dura 仍为旧值）；
+        // 随后 Index=0 → FeatureChanged() → Index=0 → Dura=0，boRecalcAbi=true。
+        out.frames
+            .push(StruckDurabilityFrame::DelItem { slot: old });
+        items[i].index = 0;
+        out.frames.push(StruckDurabilityFrame::FeatureChanged {
+            dress_index: items[ITEM_LOCATION_DRESS].index,
+            weapon_index: items[crate::world::ITEM_LOCATION_WEAPON].index,
+        });
+        items[i].dura = 0;
+        out.recalc = true;
     } else {
-        slot.dura = next;
+        items[i].dura = next;
+    }
+    let new_dura = if next == 0 { 0 } else { next };
+    if n_old_dura != hutil::round(f64::from(new_dura) / 1000.0) {
+        out.frames.push(StruckDurabilityFrame::DuraChange {
+            slot: u8::try_from(i).unwrap_or(0),
+            dura: new_dura,
+            dura_max: old.dura_max,
+        });
     }
 }
 
@@ -1154,22 +1216,41 @@ pub fn struck_damage_durability(
     items: &mut [UseItemSlot; USE_ITEM_SLOTS],
     race: u8,
 ) {
+    let _ = struck_damage_durability_outcome(rng, items, race);
+}
+
+/// [`struck_damage_durability`] 的**事件版**（`PlayObject.StruckDamage` 的耐久段 + 收尾帧序）。
+///
+/// 逐字保持 RNG 抽取：玩家目标先 `Random(10)`（`nDam = +5`），衣服位特判**不抽数**，
+/// 随后逐格 `Index > 0` 若成立才 `Random(8)`（短路口径：`Index == 0` 不抽）。
+#[must_use]
+pub fn struck_damage_durability_outcome(
+    rng: &mut impl RandomSource,
+    items: &mut [UseItemSlot; USE_ITEM_SLOTS],
+    race: u8,
+) -> StruckDurabilityOutcome {
+    let mut out = StruckDurabilityOutcome {
+        frames: Vec::new(),
+        recalc: false,
+        items_after: Box::new(*items),
+    };
     if race != ACTOR_RACE_PLAY {
-        return;
+        return out;
     }
-    // `usort nDam = (ushort)(Random(10) + 5)`（`PlayObject.cs:2957`）。
+    // `ushort nDam = (ushort)(Random(10) + 5)`（`PlayObject.cs:2957`）。
     let n_dam = (rng.random_below(10) + 5) as u16;
     // 衣服位特判（`PlayObject.cs:2965-2996`）：**不抽数**，只扣耐久；破零先清 `Index`。
-    let dress = &mut items[ITEM_LOCATION_DRESS];
-    if dress.index > 0 {
-        wear_durability(dress, n_dam);
+    if items[ITEM_LOCATION_DRESS].index > 0 {
+        struck_wear_slot(items, ITEM_LOCATION_DRESS, n_dam, &mut out);
     }
     // 逐格循环（`PlayObject.cs:2998-3039`）：每格 `Index > 0` **先抽一次 `Random(8)`**。
-    for slot in items.iter_mut() {
-        if slot.index > 0 && rng.random_below(8) == 0 {
-            wear_durability(slot, n_dam);
+    for i in 0..USE_ITEM_SLOTS {
+        if items[i].index > 0 && rng.random_below(8) == 0 {
+            struck_wear_slot(items, i, n_dam, &mut out);
         }
     }
+    out.items_after = Box::new(*items);
+    out
 }
 
 /// `BaseObject.GetHitStruckDamage`（`BaseObject.Base.cs:789`）——目标侧护甲减免。
@@ -1847,7 +1928,17 @@ pub fn struck_damage_apply(
     // 玩家目标走这个 override，怪物走 `BaseObject.StruckDamage`（无随机数）。
     // 漏掉任一条都会让同种子跨侧取数账本从第一次命中起整体错位。
     let target_race = target.race;
-    struck_damage_durability(rng, &mut target.use_items, target_race);
+    let outcome = struck_damage_durability_outcome(rng, &mut target.use_items, target_race);
+    if !outcome.frames.is_empty() || outcome.recalc {
+        target
+            .pending_struck_durability
+            .push(StruckDurabilityEvent {
+                actor_id: target.id,
+                frames: outcome.frames,
+                recalc: outcome.recalc,
+                items_after: outcome.items_after,
+            });
+    }
     (final_damage, killed)
 }
 
@@ -3674,5 +3765,121 @@ mod secondary_attack_tests {
         assert!(s2.is_some());
         assert_eq!(r1.random_below(1000), r2.random_below(1000));
         assert_eq!(r1.random_below(1000), r2.random_below(1000));
+    }
+}
+
+#[cfg(test)]
+mod struck_durability_outcome_tests {
+    use super::*;
+    use mir2_shared::rng::RandomNumber;
+
+    /// 选一个种子使 `Random(10)+5 == n_dam` 且槽 2 的 `Random(8) == 0`。
+    fn seed_for(n_dam: i32) -> i32 {
+        for seed in 0..10_000i32 {
+            let mut r = RandomNumber::with_seed(seed);
+            let d = r.random_below(10) + 5;
+            let eight = r.random_below(8);
+            if d == n_dam && eight == 0 {
+                return seed;
+            }
+        }
+        panic!("找不到种子：n_dam={n_dam}");
+    }
+
+    #[test]
+    fn struck_damage_outcome_records_old_dura_delitem_feature_and_bucket_change() {
+        let n_dam = 7i32;
+        let seed = seed_for(n_dam);
+        let mut rng = RandomNumber::with_seed(seed);
+        let mut items = [UseItemSlot::default(); USE_ITEM_SLOTS];
+        let desc = [9u8; 14];
+        let dress_old = UseItemSlot {
+            make_index: 11,
+            index: 10,
+            dura: n_dam as u16, // 衣服位特判必破零（不抽 Random(8)）
+            dura_max: 1000,
+            desc,
+        };
+        items[ITEM_LOCATION_DRESS] = dress_old;
+        // 槽 2：旧桶 Round(2500/1000)=3；扣 7 后 2493 ⇒ Round(2.493)=2（必发 642）。
+        let slot2_old = UseItemSlot {
+            make_index: 22,
+            index: 11,
+            dura: 2500,
+            dura_max: 4000,
+            desc: [3u8; 14],
+        };
+        items[2] = slot2_old;
+
+        let out = struck_damage_durability_outcome(&mut rng, &mut items, ACTOR_RACE_PLAY);
+        assert!(out.recalc, "破零 ⇒ boRecalcAbi=true");
+        assert_eq!(
+            out.frames,
+            vec![
+                StruckDurabilityFrame::DelItem { slot: dress_old },
+                StruckDurabilityFrame::FeatureChanged {
+                    dress_index: 0,
+                    weapon_index: 0,
+                },
+                StruckDurabilityFrame::DuraChange {
+                    slot: 2,
+                    dura: 2493,
+                    dura_max: 4000,
+                },
+            ],
+            "StruckDamage：SendDelItems(旧 Dura/旧 Index 快照) → FeatureChanged → 642；破零 Dura 不进 642 因为旧桶 0==新桶 0"
+        );
+        assert_eq!(items[ITEM_LOCATION_DRESS].index, 0);
+        assert_eq!(items[ITEM_LOCATION_DRESS].dura, 0);
+        assert_eq!(items[2].dura, 2493);
+        assert_eq!(
+            out.frames[0],
+            StruckDurabilityFrame::DelItem { slot: dress_old },
+            "202 是清位前快照（Dura 仍 = nDam，不是 0）"
+        );
+    }
+
+    #[test]
+    fn struck_damage_outcome_skips_random8_for_dress_broken_in_special_branch() {
+        // 衣服位在特判先破零 ⇒ 逐格循环到 i=0 时 Index==0，短路不得抽 Random(8)；
+        // 只应有槽 2 的 1 次 `Random(8)`（总共 2 抽：Random(10) + 1 次 Random(8)）。
+        let n_dam = 9i32;
+        let seed = seed_for(n_dam);
+        let mut probe = RandomNumber::with_seed(seed);
+        probe.random_below(10);
+        let _ = probe.random_below(8);
+        let expected_next = probe.random_below(1000);
+
+        let mut rng = RandomNumber::with_seed(seed);
+        let mut items = [UseItemSlot::default(); USE_ITEM_SLOTS];
+        items[ITEM_LOCATION_DRESS] = UseItemSlot {
+            make_index: 1,
+            index: 10,
+            dura: n_dam as u16,
+            dura_max: 100,
+            desc: [0; 14],
+        };
+        items[2] = UseItemSlot {
+            make_index: 2,
+            index: 10,
+            dura: 5000,
+            dura_max: 9000,
+            desc: [0; 14],
+        };
+        let _ = struck_damage_durability_outcome(&mut rng, &mut items, ACTOR_RACE_PLAY);
+        assert_eq!(
+            rng.random_below(1000),
+            expected_next,
+            "破零后的衣服槽在逐格循环不再抽 Random(8)"
+        );
+    }
+
+    #[test]
+    fn struck_damage_outcome_is_empty_for_non_player() {
+        let mut rng = RandomNumber::with_seed(1);
+        let mut items = [UseItemSlot::default(); USE_ITEM_SLOTS];
+        let out = struck_damage_durability_outcome(&mut rng, &mut items, 80);
+        assert!(out.frames.is_empty());
+        assert!(!out.recalc);
     }
 }
