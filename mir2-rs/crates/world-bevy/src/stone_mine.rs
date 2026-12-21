@@ -403,9 +403,14 @@ impl World {
                 if self.pile_stones[pi].event_param < 5 {
                     self.pile_stones[pi].event_param += 1;
                 }
-            } else if self.maps[map_id].cell_valid(x, y) {
-                // `AddMapEvent` 只在格可走时落格子对象；不可走的脚下格不建（对象仍会在
-                // EventMgr 里，但 `GetEvent` 取不到 ⇒ 对意图读不可观测）。
+            } else if self
+                .maps
+                .get_mut(map_id)
+                .is_some_and(|m| m.add_event_cell(x, y, now))
+            {
+                // **T-244**：oracle `new PileStones(...)` 的 `MapEvent` ctor（`MapEvent.cs:72-75`）
+                // 走 `Envir.AddMapEvent` 在脚下格落 `CellType.Event / CellObjId=0`；只在格可走时
+                // 落格成功（不可走格不建 ⇒ `GetEvent` 取不到）。
                 self.pile_stones.push(PileStoneEvent {
                     map_id,
                     x,
@@ -905,5 +910,34 @@ mod tests {
         };
         assert!(!pile_stone_expired(&ev, 5 * 60 * 1000), "等于不算到期");
         assert!(pile_stone_expired(&ev, 5 * 60 * 1000 + 1));
+    }
+
+    /// **T-244**：`PileStones` 构造时按 oracle `MapEvent` ctor 落 `CellType.Event` 格对象；
+    /// 5 分钟到期经 EventProcessor 关闭后 `DeleteFromMap` 摘格。
+    #[test]
+    fn pile_creates_event_cell_and_close_removes_it() {
+        let seed = seed_where(|r| r.random_below(1) == 0 && r.random_below(2) != 0);
+        let mut w = test_world();
+        block(&mut w, 1, 2);
+        add_mine(&mut w, 1, 2, 50, 10);
+        w.mine_cfg.make_mine_hit_rate = 1;
+        w.mine_cfg.make_mine_rate = 2;
+        w.rng = RandomNumber::with_seed(seed);
+        let hero = add_hero(&mut w, 2, 2, DIR_LEFT);
+        let out = w.pile_stones(hero, false);
+        assert!(out.hit && out.dug);
+        assert!(w.pile_stone_at(0, 2, 2).is_some(), "命中后建 pile");
+        assert!(
+            w.maps[0].has_event_cell(2, 2),
+            "new PileStones ⇒ Envir.AddMapEvent 必须落 CellType.Event 格"
+        );
+        // 5 分钟 + 1ms：单拍 ExecuteInternal 过 RunTick(500) 门并关闭 ⇒ 摘格 + 移表。
+        w.clock_ms = 5 * 60 * 1000 + 1;
+        w.run_map_events();
+        assert!(w.pile_stone_at(0, 2, 2).is_none(), "到期关闭后移出表");
+        assert!(
+            !w.maps[0].has_event_cell(2, 2),
+            "MapEvent.Close ⇒ DeleteFromMap 摘格"
+        );
     }
 }

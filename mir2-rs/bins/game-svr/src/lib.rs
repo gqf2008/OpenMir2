@@ -187002,3 +187002,6 @@ mod map_random_move_tail_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod rungap_event_rm_hit_tests;

@@ -11900,20 +11900,25 @@ mod tests {
                 e.fixed_hide_mode,
                 e.ai.walk_tick,
                 world.dig_out_event_at(0, 10, 10),
+                world.maps[0].has_event_cell(10, 10),
                 world.pending_monster_ref_msgs.len(),
             )
         };
-        let (hidden, walk_tick, event, refs) = run(false, false, 3);
+        let (hidden, walk_tick, event, cell, refs) = run(false, false, 3);
         assert!(!hidden, "Turned ⇒ FixedHideMode=false");
         assert_eq!(walk_tick, 101_000, "WalkTick = now + 1000");
         assert!(event, "ET_DIGOUTZOMBI 事件注册");
+        assert!(cell, "T-244：MapEvent ctor 必须落 CellType.Event 格对象");
         assert_eq!(refs, 1);
-        let (hidden, _, event, refs) = run(false, false, 4);
-        assert!(hidden && !event && refs == 0, "Δ=4 不触发");
-        let (hidden, _, _, refs) = run(true, false, 1);
-        assert!(hidden && refs == 0, "HideMode + CoolEye=false ⇒ 不触发");
-        let (hidden, _, _, refs) = run(true, true, 1);
-        assert!(!hidden && refs == 1, "CoolEye 破 HideMode");
+        let (hidden, _, event, cell, refs) = run(false, false, 4);
+        assert!(hidden && !event && !cell && refs == 0, "Δ=4 不触发");
+        let (hidden, _, _, cell, refs) = run(true, false, 1);
+        assert!(
+            hidden && !cell && refs == 0,
+            "HideMode + CoolEye=false ⇒ 不触发"
+        );
+        let (hidden, _, _, cell, refs) = run(true, true, 1);
+        assert!(!hidden && cell && refs == 1, "CoolEye 破 HideMode");
     }
 
     /// R35 边界：`StoneMode` + 目标两轴 ≤2 ⇒ `MeltStoneAll`：
@@ -13086,6 +13091,10 @@ mod tests {
                 && ev.y == 10
                 && ev.continue_ms == 5 * 60 * 1000),
             "MeltStone 必须注册 ET_SCULPEICE 5min MapEvent（删掉必红）"
+        );
+        assert!(
+            world.maps[0].has_event_cell(10, 10),
+            "T-244：MeltStone 的 MapEvent ctor 必须落 CellType.Event 格对象"
         );
     }
 
