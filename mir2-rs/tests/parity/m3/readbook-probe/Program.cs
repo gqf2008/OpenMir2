@@ -501,10 +501,14 @@ internal static class Program
                 use_half_moon = po.UseHalfMoon,
                 char_status = po.CharStatus,
                 hit_speed = (int)po.HitSpeed,
+                hit_plus = (int)po.HitPlus,
+                hit_double = (int)po.HitDouble,
+                attack_skill_count = (int)po.AttackSkillCount,
+                attack_skill_point_count = (int)po.AttackSkillPointCount,
                 abil_level = (int)po.Abil.Level,
                 item_list = po.ItemList.Select(ItemDto).ToArray(),
                 weight = (int)po.WAbil.Weight,
-                // IT-17a：ReadBook 路径**无抽**；记录器自证 0 抽（不是「没有字段」）。
+                // IT-17a/17b：ReadBook 路径除攻杀被动 RecalcHitSpeed 的 RandomByte(7)（1 抽）外无抽；记录器逐例自证 0/1 抽。
                 rng_draw_count = ((RecordingRandom)typeof(RandomNumber)
                     .GetField("random", BindingFlags.NonPublic | BindingFlags.Static)
                     .GetValue(null)).Draws.Count,
@@ -531,6 +535,7 @@ internal static class Program
         [3005] = "烈火剑法",
         [3006] = "高级刺杀",
         [3007] = "边界技能",
+        [3008] = "攻杀剑法",
     };
 
     private static string BookName(GameItemSystem table, ushort idx)
@@ -576,6 +581,7 @@ internal static class Program
             ["半月弯刀"] = MkMagic(25, "半月弯刀", 0, 15),
             ["火球术"] = MkMagic(1, "火球术", 1, 7),
             ["烈火剑法"] = MkMagic(26, "烈火剑法", 0, 40),
+            ["攻杀剑法"] = MkMagic(7, "攻杀剑法", 0, 10),
             ["高级刺杀"] = MkMagic(46, "高级刺杀", 0, 30),
             // 等级门边界：`Abil.Level(20) >= TrainLevel[0](20)` ⇒ **恰好可学**（`>=` 的边界牙）。
             ["边界技能"] = MkMagic(49, "边界技能", 0, 20),
@@ -640,6 +646,24 @@ internal static class Program
                 PreBuffs = preBuffsDouble,
                 Weapon = weapon,
                 Note = "半月弯刀(id25, Job0, TL[0]=15)：成功 ⇒ SM_ADDMAGIC + `+WID` + 635；双 buff ⇒ 657 tag=0xC000（位 31|30）",
+            }),
+            RunCase(table, net, "eat_ok_book_firesword_passive_hit_double", new Ctx
+            {
+                Name = "eat_ok_book_firesword_passive_hit_double",
+                Index = 3005,
+                Level = 40,
+                PreBuffs = preBuffs,
+                Weapon = weapon,
+                Note = "被动技能烈火剑法(id26, TrainLevel[0]=40)：学成 RecalcAbilitys ⇒ HitDouble=4、MagicArr[26] 填充（书 Level=0）",
+            }),
+            RunCase(table, net, "eat_ok_book_yedo_passive_hit_plus_and_rng", new Ctx
+            {
+                Name = "eat_ok_book_yedo_passive_hit_plus_and_rng",
+                Index = 3008,
+                Level = 20,
+                PreBuffs = preBuffs,
+                Weapon = weapon,
+                Note = "被动+RNG 攻杀剑法(id7, TrainLevel[0]=10)：学成 RecalcAbilitys ⇒ HitPlus=5、AttackSkillCount=7、RandomByte(7) 恰 1 抽、MagicArr[7] 填充",
             }),
             RunCase(table, net, "eat_fail_book_magic_not_in_table", new Ctx
             {
@@ -710,9 +734,11 @@ internal static class Program
             var ok = ids.Contains(210) && ids.Contains(635) && !ids.Contains(636) && mlAfter == mlBefore + 1;
             var fail = ids.Count == 1 && ids[0] == 636 && mlAfter == mlBefore;
             var draws = (int)c.expect.rng_draw_count;
-            if (draws != 0)
+            // oracle `RecalcHitSpeed` 攻杀支 `RandomByte(7-L)`：仅攻杀书例恰 1 抽，其余 ReadBook 例 0 抽。
+            var expectedDraws = (string)c.name == "eat_ok_book_yedo_passive_hit_plus_and_rng" ? 1 : 0;
+            if (draws != expectedDraws)
             {
-                Console.Error.WriteLine($"PROBE_SELFTEST_FAIL case={c.name} ReadBook 路径应 0 抽，记录器实得 {draws}");
+                Console.Error.WriteLine($"PROBE_SELFTEST_FAIL case={c.name} ReadBook 路径应 {expectedDraws} 抽，记录器实得 {draws}");
                 return 2;
             }
             if (!(ok || fail))

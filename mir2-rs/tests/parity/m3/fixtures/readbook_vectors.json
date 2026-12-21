@@ -1,6 +1,6 @@
 {
   "generator": "mir2-rs/tests/parity/m3/readbook-probe",
-  "oracle_source_sha256": "a0b07deef4422d53d18ec122388ca6090b41e3cb576036c3bd7ff7eb575aad73",
+  "oracle_source_sha256": "2d655fefe33e031151ecb6f44a10541ddb1314fb3c2e66014df75e24e1dd2c98",
   "oracle_source_sha256_files": [
     "src/M2Server/Player/PlayObject.Operate.cs",
     "src/M2Server/Player/PlayObject.Base.cs",
@@ -146,6 +146,34 @@
       "desc": ""
     },
     {
+      "magic_id": 7,
+      "name": "\u653B\u6740\u5251\u6CD5",
+      "effect_type": 1,
+      "effect": 8,
+      "spell": 10,
+      "power": 10,
+      "max_power": 10,
+      "train_level": [
+        10,
+        11,
+        12,
+        0
+      ],
+      "max_train": [
+        100,
+        200,
+        300,
+        0
+      ],
+      "train_lv": 3,
+      "job": 0,
+      "delay_time": 0,
+      "def_spell": 0,
+      "def_power": 0,
+      "def_max_power": 0,
+      "desc": ""
+    },
+    {
       "magic_id": 46,
       "name": "\u9AD8\u7EA7\u523A\u6740",
       "effect_type": 1,
@@ -254,6 +282,14 @@
     {
       "index": 3007,
       "name": "\u8FB9\u754C\u6280\u80FD",
+      "std_mode": 4,
+      "shape": 0,
+      "weight": 5,
+      "mac": 0
+    },
+    {
+      "index": 3008,
+      "name": "\u653B\u6740\u5251\u6CD5",
       "std_mode": 4,
       "shape": 0,
       "weight": 5,
@@ -445,6 +481,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [],
         "weight": 0,
@@ -642,6 +682,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [
           {
@@ -842,11 +886,351 @@
         "use_half_moon": true,
         "char_status": -1073741824,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [],
         "weight": 0,
         "rng_draw_count": 0,
         "rng": [],
+        "drain": {
+          "passes": 1,
+          "max_passes": 8,
+          "hit_cap": false
+        }
+      }
+    },
+    {
+      "name": "eat_ok_book_firesword_passive_hit_double",
+      "ctx": {
+        "index": 3005,
+        "actor_id": 943005,
+        "level": 40,
+        "job": 0,
+        "known": [],
+        "note": "\u88AB\u52A8\u6280\u80FD\u70C8\u706B\u5251\u6CD5(id26, TrainLevel[0]=40)\uFF1A\u5B66\u6210 RecalcAbilitys \u21D2 HitDouble=4\u3001MagicArr[26] \u586B\u5145\uFF08\u4E66 Level=0\uFF09",
+        "seed": 20261120,
+        "prebuffs": [
+          {
+            "type": 2,
+            "dura": 60000,
+            "state_val": 1
+          }
+        ],
+        "weapon": {
+          "index": 5001,
+          "dura": 10,
+          "make_index": 2
+        },
+        "wabil_before": {
+          "weight": 5,
+          "wear_weight": 0,
+          "hand_weight": 7
+        },
+        "bag": null,
+        "magic": {
+          "magic_id": 26,
+          "name": "\u70C8\u706B\u5251\u6CD5",
+          "effect_type": 1,
+          "effect": 8,
+          "spell": 10,
+          "power": 10,
+          "max_power": 10,
+          "train_level": [
+            40,
+            41,
+            42,
+            0
+          ],
+          "max_train": [
+            100,
+            200,
+            300,
+            0
+          ],
+          "train_lv": 3,
+          "job": 0,
+          "delay_time": 0,
+          "def_spell": 0,
+          "def_power": 0,
+          "def_max_power": 0,
+          "desc": ""
+        },
+        "templates": [
+          {
+            "index": 3005,
+            "name": "\u70C8\u706B\u5251\u6CD5"
+          }
+        ]
+      },
+      "expect": {
+        "immediate_frames": [
+          {
+            "ident": 210,
+            "recog": 0,
+            "param": 0,
+            "tag": 0,
+            "series": 1,
+            "payload": "00000000d2000000000001006464686b6464686b6464726b646469595a435859413f573f3c6468636464686b6465606b64666869666440635d5e68616c6468676454686964643c6b6564686b6464686b6467686b6464686b6464686b6464626b6464686b6464686b6464686b6464686b6464686b6464686b6464686b",
+            "len": 144
+          },
+          {
+            "ident": 635,
+            "recog": 0,
+            "param": 0,
+            "tag": 0,
+            "series": 0,
+            "payload": "000000007b02000000000000",
+            "len": 32
+          }
+        ],
+        "notices": [
+          {
+            "ident": 10115,
+            "w_param": 0,
+            "n_param1": 0,
+            "n_param2": 0,
+            "n_param3": 0,
+            "priority": 131,
+            "late": 0
+          },
+          {
+            "ident": 10139,
+            "w_param": 0,
+            "n_param1": -2147483648,
+            "n_param2": 0,
+            "n_param3": 0,
+            "priority": 155,
+            "late": 0
+          }
+        ],
+        "pumped": [
+          {
+            "ident": 622,
+            "recog": 0,
+            "param": 0,
+            "tag": 7,
+            "series": 36684,
+            "payload": "000000006e02000007004c8f",
+            "len": 32
+          },
+          {
+            "ident": 657,
+            "recog": 943005,
+            "param": 0,
+            "tag": 32768,
+            "series": 2,
+            "payload": "9d630e009102000000800200",
+            "len": 32
+          }
+        ],
+        "pump_idents": [
+          10115,
+          10139
+        ],
+        "magic_list_before": [],
+        "magic_arr_before": [],
+        "magic_list": [
+          {
+            "mag_idx": 26,
+            "level": 0,
+            "key": 0,
+            "train_point": 0
+          }
+        ],
+        "magic_arr": [
+          {
+            "id": 26,
+            "level": 0
+          }
+        ],
+        "use_thrusting": false,
+        "use_half_moon": false,
+        "char_status": -2147483648,
+        "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 4,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
+        "abil_level": 40,
+        "item_list": [],
+        "weight": 0,
+        "rng_draw_count": 0,
+        "rng": [],
+        "drain": {
+          "passes": 1,
+          "max_passes": 8,
+          "hit_cap": false
+        }
+      }
+    },
+    {
+      "name": "eat_ok_book_yedo_passive_hit_plus_and_rng",
+      "ctx": {
+        "index": 3008,
+        "actor_id": 943008,
+        "level": 20,
+        "job": 0,
+        "known": [],
+        "note": "\u88AB\u52A8\u002BRNG \u653B\u6740\u5251\u6CD5(id7, TrainLevel[0]=10)\uFF1A\u5B66\u6210 RecalcAbilitys \u21D2 HitPlus=5\u3001AttackSkillCount=7\u3001RandomByte(7) \u6070 1 \u62BD\u3001MagicArr[7] \u586B\u5145",
+        "seed": 20261120,
+        "prebuffs": [
+          {
+            "type": 2,
+            "dura": 60000,
+            "state_val": 1
+          }
+        ],
+        "weapon": {
+          "index": 5001,
+          "dura": 10,
+          "make_index": 2
+        },
+        "wabil_before": {
+          "weight": 5,
+          "wear_weight": 0,
+          "hand_weight": 7
+        },
+        "bag": null,
+        "magic": {
+          "magic_id": 7,
+          "name": "\u653B\u6740\u5251\u6CD5",
+          "effect_type": 1,
+          "effect": 8,
+          "spell": 10,
+          "power": 10,
+          "max_power": 10,
+          "train_level": [
+            10,
+            11,
+            12,
+            0
+          ],
+          "max_train": [
+            100,
+            200,
+            300,
+            0
+          ],
+          "train_lv": 3,
+          "job": 0,
+          "delay_time": 0,
+          "def_spell": 0,
+          "def_power": 0,
+          "def_max_power": 0,
+          "desc": ""
+        },
+        "templates": [
+          {
+            "index": 3008,
+            "name": "\u653B\u6740\u5251\u6CD5"
+          }
+        ]
+      },
+      "expect": {
+        "immediate_frames": [
+          {
+            "ident": 210,
+            "recog": 0,
+            "param": 0,
+            "tag": 0,
+            "series": 1,
+            "payload": "00000000d2000000000001006464686b6464686b6464676b646451493d555945413f573f3c6468636464686b6465606b6466686966646263676468606c6468676454686964643c6b6564686b6464686b6467686b6464686b6464686b6464626b6464686b6464686b6464686b6464686b6464686b6464686b6464686b",
+            "len": 144
+          },
+          {
+            "ident": 635,
+            "recog": 0,
+            "param": 0,
+            "tag": 0,
+            "series": 0,
+            "payload": "000000007b02000000000000",
+            "len": 32
+          }
+        ],
+        "notices": [
+          {
+            "ident": 10115,
+            "w_param": 0,
+            "n_param1": 0,
+            "n_param2": 0,
+            "n_param3": 0,
+            "priority": 131,
+            "late": 0
+          },
+          {
+            "ident": 10139,
+            "w_param": 0,
+            "n_param1": -2147483648,
+            "n_param2": 0,
+            "n_param3": 0,
+            "priority": 155,
+            "late": 0
+          }
+        ],
+        "pumped": [
+          {
+            "ident": 622,
+            "recog": 0,
+            "param": 0,
+            "tag": 7,
+            "series": 36684,
+            "payload": "000000006e02000007004c8f",
+            "len": 32
+          },
+          {
+            "ident": 657,
+            "recog": 943008,
+            "param": 0,
+            "tag": 32768,
+            "series": 2,
+            "payload": "a0630e009102000000800200",
+            "len": 32
+          }
+        ],
+        "pump_idents": [
+          10115,
+          10139
+        ],
+        "magic_list_before": [],
+        "magic_arr_before": [],
+        "magic_list": [
+          {
+            "mag_idx": 7,
+            "level": 0,
+            "key": 0,
+            "train_point": 0
+          }
+        ],
+        "magic_arr": [
+          {
+            "id": 7,
+            "level": 0
+          }
+        ],
+        "use_thrusting": false,
+        "use_half_moon": false,
+        "char_status": -2147483648,
+        "hit_speed": 2,
+        "hit_plus": 5,
+        "hit_double": 0,
+        "attack_skill_count": 7,
+        "attack_skill_point_count": 4,
+        "abil_level": 20,
+        "item_list": [],
+        "weight": 0,
+        "rng_draw_count": 1,
+        "rng": [
+          {
+            "seq": 1,
+            "kind": "Next(max)",
+            "arg": 7,
+            "value": 4,
+            "site": "PlayObject.RecalcHitSpeed"
+          }
+        ],
         "drain": {
           "passes": 1,
           "max_passes": 8,
@@ -913,6 +1297,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [
           {
@@ -1036,6 +1424,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [
           {
@@ -1141,6 +1533,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [
           {
@@ -1246,6 +1642,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [
           {
@@ -1413,6 +1813,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [],
         "weight": 0,
@@ -1529,6 +1933,10 @@
         "use_half_moon": false,
         "char_status": -2147483648,
         "hit_speed": 2,
+        "hit_plus": 0,
+        "hit_double": 0,
+        "attack_skill_count": 0,
+        "attack_skill_point_count": 0,
         "abil_level": 20,
         "item_list": [
           {

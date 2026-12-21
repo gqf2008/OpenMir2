@@ -20,11 +20,12 @@
 //! `RM_CHARSTATUSCHANGED` 入队；`MagicArr` 由 `MagicList` 填（`:3681-3684`）⇒ 尾段的
 //! `MagicArr[id] != null` 等价于「`MagicList` 含该 id」（本模块如此判定）。
 //!
-//! **17a/17b 现状（2026-12-21 核对，卡 `openmir2-t17-residual-cleanup-20261221`）**：
-//! IT-17b 结构层（`skill_ability.rs` 的 `MagicArr`/技能被动 + 生产 `recalc_session_ability`）
-//! 已落地；但本模块学成后目前**未调用** `recalc_session_ability`（只按 oracle 同值发
-//! `RM_CHARSTATUSCHANGED`，`HitSpeed`/`GetCharStatus` 取会话当前值），故新学技能对
-//! `MagicArr`/技能被动/`WAbil` 的即时重算为真实缺口（已报告 Leader 另开卡，T-17 行更新）。
+//! **17a/17b 现状（2026-12-21，卡 `openmir2-readbook-recalc-20261221`）**：
+//! 学成后按 oracle `ReadBook`（`PlayObject.Base.cs:2186-2196`）：`MagicList.Add` 之后、发
+//! `SM_ADDMAGIC` 之前调用 `recalc_session_ability`（IT-17b 的 `RecalcHitSpeed` 填 `MagicArr`/
+//! 技能被动 + `WAbil`/`SubAbility`/`HitSpeed` 重算；必须传 `Some(&mut world.rng)`——攻杀剑法
+//! 每次重算抽 1 次）；随后按 oracle `StatusChanged()`/`SendUpdateMsg` 发自身 657 与观察者 657
+//! （`push_charstatuschanged_except_self`，同一 500ms ref-msg 口径）。
 //! **IT-17 输入注入批**：657 上线三字段的 oracle 语义（转换点 `PlayObject.Message.cs:1845-1848`）
 //! 是 `param=LoWord(CharStatus)`、`tag=HiWord(CharStatus)`、`series=泵时实时 `HitSpeed` 字段`
 //! （发射点 `:2876` 的 wParam 是 `:2024` 重置后的旧值 0，转换点**不读它**）——本模块的
@@ -165,19 +166,27 @@ pub(crate) fn maybe_read_book(
     if tpl.std_mode != 4 {
         return false;
     }
-    let Some(table) = sg.magic.table.as_deref() else {
-        // 未装配魔法表 ⇒ 无法判定「表里有没有」——按失败回落（不伪造）。
-        return false;
-    };
     // ① `FindMagic(stdItem.Name)`：缺表项 ⇒ 失败（回落 use_item ⇒ 636）。
-    let Some(magic) = table.find_by_name(&tpl.name) else {
+    // 取出 owned 克隆以释放 `sg.magic.table` 借（学成后要 `&mut sg` 调 `recalc_session_ability`）。
+    let Some(magic) = sg
+        .magic
+        .table
+        .as_deref()
+        .and_then(|table| table.find_by_name(&tpl.name))
+        .cloned()
+    else {
+        // 未装配魔法表 / 表里没有 ⇒ 无法判定——按失败回落（不伪造）。
         return false;
     };
     // ②③④ 三门的**唯一实现**在 `world-bevy::magic::can_read_book`（`is_training_skill` 由
     // `magicaudit::is_training_skill` 给出）——本模块不复制第二份判定（防两处口径漂移）。
     let is_training = crate::magicaudit::is_training_skill(&sg.magic.list, magic.magic_id);
-    if !mir2_world_bevy::magic::can_read_book(magic, sg.equip.job, sg.equip.abil.level, is_training)
-    {
+    if !mir2_world_bevy::magic::can_read_book(
+        &magic,
+        sg.equip.job,
+        sg.equip.abil.level,
+        is_training,
+    ) {
         return false;
     }
 
@@ -195,11 +204,22 @@ pub(crate) fn maybe_read_book(
         tran_point: 0,
     }));
 
+    // oracle `ReadBook`（`PlayObject.Base.cs:2189`）：`MagicList.Add` 后**先 `RecalcAbilitys()`**，
+    // 再 `SendAddMagic`。`recalc_session_ability` 完成 IT-17b 的 `RecalcHitSpeed`（`MagicArr`/
+    // 被动，攻杀抽 1 次 RNG）与 `WAbil`/`SubAbility`/`HitSpeed` 重算；必须传 `world.rng`（不得
+    // None）。按既有不变量把会话 `hit_speed` 镜像进实体（同 `handle_eat_cmd` Shape12 支）。
+    let extra = world.entities.get(actor_id).map(|e| e.extra_abil);
+    let _ = crate::recalc_session_ability(sg, catalog, extra.as_ref(), None, Some(&mut world.rng));
+    let hit_speed = sg.hit_speed;
+    if let Some(e) = world.entities.get_mut(actor_id) {
+        e.vitals.hit_speed = hit_speed;
+    }
+
     // ① `SM_ADDMAGIC(210)`：`ReadBook` 的 `UserMagic.Level = 0`（**不是** `AddItemSkill` 的 1）。
     if let Some(tx) = &tx {
         let _ = tx.send(SimToGate::SendFrame {
             socket,
-            body: crate::smframe::sm_addmagic_with(0, magic),
+            body: crate::smframe::sm_addmagic_with(0, &magic),
         });
     }
     // ② 战士技开关：只在学到 12/25 且当前关着时触发（`MagicArr[id]!=null && !Use*`）。
@@ -247,15 +267,14 @@ pub(crate) fn maybe_read_book(
             ),
         });
     }
-    // ⑤ `RecalcAbilitys` 的 `RM_CHARSTATUSCHANGED`（657）：与本字段快照同值。
+    // ⑤ `RecalcAbilitys` 的 `RM_CHARSTATUSCHANGED`（657）：取重算后的 `CharStatus`/`HitSpeed`
+    //（oracle `PlayObject.cs:2874-2876` `CharStatus=GetCharStatus(); StatusChanged();
+    // SendUpdateMsg(RM_CHARSTATUSCHANGED, HitSpeed, CharStatus)`）。
+    let char_status = world.get_char_status(actor_id);
     if let Some(tx) = &tx {
         let _ = tx.send(SimToGate::SendFrame {
             socket,
-            body: crate::smframe_ext::sm_charstatuschanged(
-                actor_id,
-                world.get_char_status(actor_id),
-                sg.hit_speed,
-            ),
+            body: crate::smframe_ext::sm_charstatuschanged(actor_id, char_status, sg.hit_speed),
         });
     }
     // ⑥ `ThrustingOnOff/HalfMoonOnOff` 的绿字（`RM_SYSMESSAGE` ⇒ 100）。
@@ -270,6 +289,18 @@ pub(crate) fn maybe_read_book(
             ),
         });
     }
+    // oracle `StatusChanged()` → `SendRefMsg(RM_CHARSTATUSCHANGED)`：附近可见玩家各收一条
+    // 观察者 657（`Series` 逐收件人取自己的 `HitSpeed`；复用宿主同一 500ms ref-msg 口径）。
+    let mut frame_q = crate::TickFrameQueue::new();
+    crate::push_charstatuschanged_except_self(
+        &mut frame_q,
+        world,
+        online,
+        actor_id,
+        char_status,
+        crate::chat::send_ref_msg_range(),
+    );
+    let _ = frame_q.flush(online, gates, "ReadBook 657 观察者");
     true
 }
 
@@ -367,8 +398,9 @@ mod tests {
     /// ⑤ 失败四门（各自只落 636、物品保留、MagicList 不变）⑥ **IT-17 批点亮的两个状态字段**
     /// `hit_speed`/`char_status`（8 例交叉相等：成功例 = case 内 Recalc 后值，失败例 = 预 Recalc 保持值）。
     ///
-    /// **17a/17b 现状**：IT-17b 结构已落地，但 `maybe_read_book` 尚未调用 `recalc_session_ability`；
-    /// 本批选无被动技能，golden 只比学成瞬间帧面（`HitSpeed` 取会话当前值）。
+    /// **17a/17b 现状（卡 `openmir2-readbook-recalc-20261221`）**：学成后已按 oracle 调
+    /// `recalc_session_ability`（含 `world.rng`），golden 覆盖 11 例（含烈火剑法 `HitDouble=4`
+    /// 与攻杀剑法 `HitPlus=5`/`RandomByte(7)` 1 抽）；断言 `MagicArr`/被动字段/RNG 抽数。
     /// **IT-17 输入注入批**：按 `ctx.prebuffs`/`ctx.weapon` 装配同款会话输入
     /// （`world.buffs.add_buff` + `use_items[SLOT_WEAPON]`），并**先跑一次建模 Recalc**（登录态，
     /// oracle 探针预 Recalc 的等价物）——657 的 `tag=HiWord(位公式)`、`series=hit_speed`、
@@ -410,13 +442,19 @@ mod tests {
             cases.retain(|c| c["name"].as_str() == Some(name));
             assert_eq!(cases.len(), 1, "单例筛选 {name} 未命中");
         } else {
-            assert!(cases.len() >= 8, "至少 8 例（成功×3 + 四门 + 双失败）");
+            assert!(
+                cases.len() >= 10,
+                "至少 10 例（含被动/RNG 成功例 + 原有 9 例）"
+            );
         }
         for c in &cases {
             let ctx = &c["ctx"];
             let expect = &c["expect"];
             let index = ctx["index"].as_u64().unwrap() as u16;
             let mut world = mir2_world_bevy::World::new(32, 32);
+            // 攻杀书例的 `RandomByte(7)` 需与 oracle RecordingRandom(seed) 同流：按 ctx.seed 设种子。
+            world.rng =
+                mir2_shared::rng::RandomNumber::with_seed(ctx["seed"].as_i64().unwrap() as i32);
             world.open_session("hero");
             let mut e = mir2_world_bevy::EntitySpawn::new(0, "hero", 5, 5);
             e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
@@ -584,16 +622,20 @@ mod tests {
             }
             assert_eq!(got, want, "{}: 帧逐字节（含原始串帧）", c["name"]);
 
-            // ⑤ 0 抽由**记录器**自证（ReadBook 路径无 `Random`）。
+            // ⑤ RNG 抽数：非攻杀书例 0 抽；攻杀书例 `RecalcHitSpeed` 恰 1 抽（`RandomByte(7)`）。
+            // Rust 侧同样按 ctx.seed 初始化 `world.rng`，断言抽数与 oracle 账本一致（且被动
+            // `attack_skill_point_count` 已在上方对齐 oracle 抽值）。
+            let want_draws = expect["rng_draw_count"].as_i64().unwrap();
             assert_eq!(
-                expect["rng_draw_count"].as_i64().unwrap(),
-                0,
-                "{}: ReadBook 路径记录器抽数必须为 0",
+                world.rng.draws() as i64,
+                want_draws,
+                "{}: ReadBook RNG 抽数（必须传 Some(&mut world.rng)）",
                 c["name"]
             );
-            assert!(
-                expect["rng"].as_array().unwrap().is_empty(),
-                "{}: 抽数为 0 ⇒ 逐次账本为空",
+            assert_eq!(
+                expect["rng"].as_array().unwrap().len() as i64,
+                want_draws,
+                "{}: golden rng 账本长度 = rng_draw_count",
                 c["name"]
             );
 
@@ -627,6 +669,44 @@ mod tests {
                 })
                 .collect();
             assert_eq!(got_list, want_list, "{}: MagicList 终态", c["name"]);
+
+            // ②b `MagicArr` 终态（oracle `RecalcHitSpeed` 从 MagicList 填充；只写不清）与
+            // IT-17b 技能被动（烈火 HitDouble / 攻杀 HitPlus+Count+Point）。
+            let got_arr: Vec<(i64, i64)> = sg
+                .magic
+                .arr
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| m.as_ref().map(|m| (i as i64, i64::from(m.level))))
+                .collect();
+            let want_arr: Vec<(i64, i64)> = expect["magic_arr"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| (m["id"].as_i64().unwrap(), m["level"].as_i64().unwrap()))
+                .collect();
+            assert_eq!(
+                got_arr, want_arr,
+                "{}: MagicArr 终态（RecalcHitSpeed 填充）",
+                c["name"]
+            );
+            let got_passives = (
+                i64::from(sg.magic.passives.hit_plus),
+                i64::from(sg.magic.passives.hit_double),
+                i64::from(sg.magic.passives.attack_skill_count),
+                i64::from(sg.magic.passives.attack_skill_point_count),
+            );
+            let want_passives = (
+                expect["hit_plus"].as_i64().unwrap(),
+                expect["hit_double"].as_i64().unwrap(),
+                expect["attack_skill_count"].as_i64().unwrap(),
+                expect["attack_skill_point_count"].as_i64().unwrap(),
+            );
+            assert_eq!(
+                got_passives, want_passives,
+                "{}: RecalcHitSpeed 技能被动（hit_plus/hit_double/count/point）",
+                c["name"]
+            );
 
             // ③ 战士技开关。
             assert_eq!(
@@ -694,7 +774,193 @@ mod tests {
         }
     }
 
-    /// 全量（8 例）。
+    /// **卡 `openmir2-readbook-recalc-20261221` 观察者 657**：ReadBook 的 `RecalcAbilitys()`
+    /// 走 `StatusChanged()` → `SendRefMsg(RM_CHARSTATUSCHANGED)`，附近可见玩家各收一条 657；
+    /// 自身恰一条（取 recalc 后 `HitSpeed`/`CharStatus`），观察者 `Series` 取**收件人自己**
+    /// 的 `HitSpeed`（oracle `PlayObject.Message.cs:1845-1848`）。
+    #[test]
+    fn it17b_read_book_observer_657_uses_recipient_hit_speed() {
+        let doc = fixture();
+        let magics: Vec<mir2_data::MagicInfo> = doc["magic_table"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(magic_from)
+            .collect();
+        let magic_table = game_svr::magics::MagicTable::new(magics);
+        let mut catalog = StdItemCatalog::new();
+        for t in doc["templates"].as_array().unwrap() {
+            catalog.insert(
+                t["index"].as_u64().unwrap() as u16,
+                mir2_data::StdItem {
+                    name: t["name"].as_str().unwrap().to_string(),
+                    std_mode: t["std_mode"].as_u64().unwrap() as u8,
+                    shape: t["shape"].as_u64().unwrap() as u8,
+                    weight: t["weight"].as_u64().unwrap() as u8,
+                    dura_max: 20,
+                    mac: t["mac"].as_u64().unwrap() as u16,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut world = mir2_world_bevy::World::new(32, 32);
+        world.open_session("hero");
+        let mut e = mir2_world_bevy::EntitySpawn::new(0, "hero", 5, 5);
+        e.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let actor_id = world.enter_map("hero", e, 0).expect("hero enter");
+        world.open_session("obs");
+        let mut oe = mir2_world_bevy::EntitySpawn::new(0, "obs", 6, 5);
+        oe.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+        let obs_id = world.enter_map("obs", oe, 0).expect("obs enter");
+        world.entities.get_mut(obs_id).unwrap().vitals.hit_speed = 9;
+
+        let mut sg = crate::tests::test_session_ground(actor_id);
+        sg.equip.job = 0;
+        sg.equip.abil.level = 20;
+        sg.state.item_list = vec![BagItem {
+            make_index: 1,
+            index: 3001,
+            dura: 10,
+            dura_max: 20,
+            desc: [0; 14],
+        }];
+        sg.use_items[crate::ability::SLOT_WEAPON] = Some(BagItem {
+            make_index: 2,
+            index: 5001,
+            dura: 10,
+            dura_max: 20,
+            desc: [0; 14],
+        });
+        sg.magic = MagicState {
+            table: Some(std::sync::Arc::new(magic_table)),
+            ..MagicState::default()
+        };
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        sessions.insert("hero".into(), sg);
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ua".into(),
+                chr_name: "hero".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 901,
+                actor_id,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "ua2".into(),
+                chr_name: "obs".into(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 902,
+                actor_id: obs_id,
+            },
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0, tx);
+        let colors = MsgColors {
+            red_f: 255,
+            red_b: 56,
+            hear_f: 0,
+            hear_b: 255,
+            whisper_f: 0,
+            whisper_b: 0,
+            green_f: 0xDB,
+            green_b: 0xFF,
+            blue_f: 0xFF,
+            blue_b: 0xFC,
+        };
+        let unbind = game_svr::unbindlist::UnbindList::default();
+        let item_number = std::sync::atomic::AtomicI32::new(0);
+        handle_eat_cmd(
+            1,
+            0,
+            0,
+            None,
+            "hero",
+            901,
+            &online,
+            &mut sessions,
+            &gates,
+            &catalog,
+            &mut world,
+            &colors,
+            90,
+            &game_svr::strings::StringConf::default(),
+            None,
+            &unbind,
+            &item_number,
+            Some(EatProcessEnv {
+                npc_host: None,
+                npc_vars: &game_svr::npc::NpcVars::default(),
+                gm: None,
+                lottery: &crate::winlottery::WinLotteryShared::new(
+                    crate::config::WinLotteryCfg::default().init_state(),
+                ),
+                castle_war_states: &std::collections::HashMap::new(),
+            }),
+            crate::config::WinLotteryCfg::default(),
+            10_000_000,
+            crate::config::WeaponMakeLuckCfg::default(),
+        );
+        use mir2_protocol::frame::CommandMessage;
+        let mut hero657: Vec<(u16, u16, u16)> = Vec::new();
+        let mut obs657: Vec<(u16, u16, u16)> = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            let SimToGate::SendFrame { socket, body } = ev else {
+                continue;
+            };
+            let Some(m) = CommandMessage::from_bytes(&body) else {
+                continue;
+            };
+            if m.ident != mir2_protocol::messages::SM_CHARSTATUSCHANGED {
+                continue;
+            }
+            match socket {
+                901 => hero657.push((m.param, m.tag, m.series)),
+                902 => obs657.push((m.param, m.tag, m.series)),
+                _ => {}
+            }
+        }
+        let sg = &sessions["hero"];
+        assert!(
+            sg.magic.arr[12].is_some(),
+            "学成后 RecalcHitSpeed 必须填 MagicArr[12]"
+        );
+        let status = world.get_char_status(actor_id) as u32;
+        let low = (status & 0xFFFF) as u16;
+        let high = (status >> 16) as u16;
+        let hero_hs = sg.hit_speed;
+        assert_eq!(
+            hero657,
+            vec![(low, high, hero_hs)],
+            "自身恰一条 657（recalc 后 CharStatus/HitSpeed）"
+        );
+        assert_eq!(
+            obs657,
+            vec![(low, high, 9)],
+            "观察者恰一条 657，Series = 观察者自己的 HitSpeed(9)"
+        );
+    }
+
+    /// 被动 golden：烈火剑法（id26, Level=40）学成即 `HitDouble=4`、`MagicArr[26]`。
+    #[test]
+    fn it17b_success_firesword_passive_hit_double() {
+        run_readbook_parity(Some("eat_ok_book_firesword_passive_hit_double"));
+    }
+
+    /// 被动+RNG golden：攻杀剑法（id7）学成 `HitPlus=5`/`AttackSkillCount=7`/恰 1 抽。
+    #[test]
+    fn it17b_success_yedo_passive_hit_plus_and_rng() {
+        run_readbook_parity(Some("eat_ok_book_yedo_passive_hit_plus_and_rng"));
+    }
+
+    /// 全量（11 例）。
     #[test]
     fn it17a_read_book_host_parity() {
         run_readbook_parity(None);
