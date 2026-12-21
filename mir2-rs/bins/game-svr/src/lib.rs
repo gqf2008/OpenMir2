@@ -29909,7 +29909,17 @@ fn hear_targets_from_walk_candidates(
     let mut out: Vec<i32> = candidates
         .iter()
         .filter(|c| {
-            c.map_id == map_id && !c.ghost && (c.x - x).abs() <= range && (c.y - y).abs() <= range
+            c.map_id == map_id
+                && !c.ghost
+                && (c.x - x).abs() <= range
+                && (c.y - y).abs() <= range
+                // **卡 `openmir2-structure-events-wiring`（T-258）**：`SendRefMsg` 的格扫经
+                // `GetCellInfo` ⇒ 目标格非 `Valid`（墙格/越界）不收。候选集版与
+                // `chat::hear_targets_at` 同口径（图缺失时后者走 store fallback，故 map_or(true)）。
+                && world
+                    .maps
+                    .get(map_id)
+                    .is_none_or(|m| m.get_cell_info(c.x, c.y).1)
         })
         .map(|c| c.id)
         .collect();
@@ -40635,13 +40645,17 @@ fn apply_pending_gm_castle_commands(
             let castle_map_id = world.castles[idx].castle_map_id;
             for ev in &door_events {
                 if let mir2_world_bevy::castle::CastleEvent::Structure(structure) = ev {
-                    if let mir2_world_bevy::castle::StructureEvent::SetMapXyFlag { x, y, walk } =
-                        structure
+                    if let mir2_world_bevy::castle::StructureEvent::SetMapXyFlag { .. } = structure
                     {
                         // **P2-3a**：stub（非拥有图）不写掩码；`is_map_owned` 同时兜住越界。
                         if let Some(id) = castle_map_id.filter(|id| world.is_map_owned(*id)) {
                             if let Some(grid) = world.maps.get_mut(id) {
-                                grid.set_map_xy_flag(i32::from(*x), i32::from(*y), *walk);
+                                // **卡 `openmir2-structure-events-wiring`（T-258）**：掩码统一经
+                                // `apply_structure_events`（不再宿主手写 `set_map_xy_flag`）。
+                                let _ = mir2_world_bevy::castle::apply_structure_events(
+                                    grid,
+                                    std::slice::from_ref(structure),
+                                );
                             }
                         }
                     } else {
@@ -53449,7 +53463,18 @@ impl HostLoop {
                                 if let Some(id) = castle_map_id.filter(|id| world.is_map_owned(*id))
                                 {
                                     if let Some(grid) = world.maps.get_mut(id) {
-                                        grid.set_map_xy_flag(i32::from(x), i32::from(y), walk);
+                                        let ev =
+                                            mir2_world_bevy::castle::StructureEvent::SetMapXyFlag {
+                                                x,
+                                                y,
+                                                walk,
+                                            };
+                                        // **卡 `openmir2-structure-events-wiring`（T-258）**：城堡
+                                        // tick 的掩码统一经 `apply_structure_events`。
+                                        let _ = mir2_world_bevy::castle::apply_structure_events(
+                                            grid,
+                                            std::slice::from_ref(&ev),
+                                        );
                                     }
                                 }
                             }
@@ -152687,6 +152712,9 @@ fn ",
 
     #[path = "rm_refmessage_7arg_sites_tests.rs"]
     mod rm_refmessage_7arg_sites_tests;
+
+    #[path = "structure_events_wiring_tests.rs"]
+    mod structure_events_wiring_tests;
 }
 
 #[cfg(test)]

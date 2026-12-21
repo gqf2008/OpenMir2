@@ -223,13 +223,14 @@ pub fn initialize_castle(
             // 启动期的 `SetMapXyFlag`（`MainDoorOpen=1` 的 `Open()`）——按序落到地图。
             // `Ref*` 此时无在线玩家，`SendRefMsg` 无收件人 ⇒ 不出帧（oracle 同）。
             CastleEvent::Structure(ev) => {
-                if let (
-                    Some(map_id),
-                    mir2_world_bevy::castle::StructureEvent::SetMapXyFlag { x, y, walk },
-                ) = (map_id, *ev)
-                {
+                if let Some(map_id) = map_id {
                     if let Some(grid) = world.maps.get_mut(map_id) {
-                        grid.set_map_xy_flag(i32::from(x), i32::from(y), walk);
+                        // **卡 `openmir2-structure-events-wiring`（T-258）**：启动期掩码经
+                        // `apply_structure_events` 统一作用（`Ref*` 被 helper 忽略，同旧口径）。
+                        let _ = mir2_world_bevy::castle::apply_structure_events(
+                            grid,
+                            std::slice::from_ref(ev),
+                        );
                     }
                 }
             }
@@ -1597,7 +1598,7 @@ pub fn castle_official_action_exec(
     let mut emit = |world: &mut mir2_world_bevy::World, events: Vec<StructureEvent>| {
         for ev in events {
             match ev {
-                StructureEvent::SetMapXyFlag { x, y, walk } => {
+                StructureEvent::SetMapXyFlag { .. } => {
                     if let Some(map_id) = world
                         .castles
                         .get(castle_index)
@@ -1605,7 +1606,12 @@ pub fn castle_official_action_exec(
                         .filter(|id| *id < world.maps.len())
                     {
                         if let Some(grid) = world.maps.get_mut(map_id) {
-                            grid.set_map_xy_flag(i32::from(x), i32::from(y), walk);
+                            // **卡 `openmir2-structure-events-wiring`（T-258）**：官方动作的
+                            // 门格掩码统一走 `castle::apply_structure_events`。
+                            let _ = mir2_world_bevy::castle::apply_structure_events(
+                                grid,
+                                std::slice::from_ref(&ev),
+                            );
                         }
                     }
                 }

@@ -5693,9 +5693,11 @@ impl World {
     /// （`BaseObject.cs:2117-2125`）。友军门 = [`crate::combat::is_proper_friend`]（`IsProperFriend`）；
     /// `Ghost` 目标跳过（oracle `!baseObject.Ghost`）。返回 `result`（命中次数求和，供 `boTrain` 的 `> 0` 门）。
     ///
-    /// **登记**：oracle 的格 `ObjList` 只含**地图落格对象**（本仓 actors 不落格）⇒ 这里按
-    /// 「世界内坐标 == `(nX,nY)` 且 `Race` 属 `Play`/`Monster`」的实体（槽位序）代替格列表；
-    /// `cellSuccess`/`IsAvailable` 两支由「格内无实体 ⇒ 无命中」自然覆盖（登记）。
+    /// 枚举面 = oracle 的格 `ObjList`：`GetCellInfo(nX,nY)` 必须 `cellSuccess && IsAvailable`
+    /// （`cellSuccess` 同时含 `Valid`；墙格/越界 ⇒ 0 命中），逐项 `CellObjId > 0 &&
+    /// CellType ∈ {Play, Monster}`，顺序 = `ObjList` 插入序（`BaseObject.cs:2105-2130`）。
+    /// 中心格在循环里被重复读 `(2*range+1)^2` 次（oracle bug）；格状态在本函数内不变 ⇒
+    /// 先按同一 `GetCellInfo` 口径取一次 `ObjList` 序等价。
     pub fn mag_make_defence_area(
         &mut self,
         caster_id: i32,
@@ -5710,24 +5712,30 @@ impl World {
         };
         let map_id = caster.map_id;
         let group_members = self.attacker_group_members(&caster);
+        let ids: Vec<i32> = self.maps.get(map_id).map_or_else(Vec::new, |map| {
+            let (cell, cell_success) = map.get_cell_info(n_x, n_y);
+            if !(cell_success && cell.is_available()) {
+                return Vec::new();
+            }
+            cell.obj_list
+                .iter()
+                .filter(|o| {
+                    o.cell_obj_id > 0
+                        && matches!(
+                            o.cell_type,
+                            crate::map::CellType::Play | crate::map::CellType::Monster
+                        )
+                })
+                .map(|o| o.cell_obj_id)
+                .collect()
+        });
+        if ids.is_empty() {
+            return 0;
+        }
         let mut result = 0;
         for _c_x in (n_x - n_range)..=(n_x + n_range) {
             for _c_y in (n_y - n_range)..=(n_y + n_range) {
-                // oracle bug：读的是中心格 `(nX,nY)`（见方法文档）。
-                let ents = &self.entities;
-                let ids: Vec<i32> = self
-                    .entities
-                    .iter_ref()
-                    .filter(|e| {
-                        ents.map_id(e.id) == Some(map_id)
-                            && ents.x(e.id) == Some(n_x)
-                            && ents.y(e.id) == Some(n_y)
-                            && (e.race == crate::entity::ACTOR_RACE_PLAY
-                                || e.race >= crate::entity::ACTOR_RACE_ANIMAL)
-                    })
-                    .map(|e| e.id)
-                    .collect();
-                for id in ids {
+                for &id in &ids {
                     let Some(obj) = self.entities.spawn_cloned(id) else {
                         continue;
                     };
@@ -8991,9 +8999,13 @@ impl World {
         map_id: usize,
         event: &crate::castle::StructureEvent,
     ) {
-        if let crate::castle::StructureEvent::SetMapXyFlag { x, y, walk } = *event {
+        if matches!(event, crate::castle::StructureEvent::SetMapXyFlag { .. }) {
             if let Some(grid) = sim.maps.get_mut(map_id) {
-                grid.set_map_xy_flag(i32::from(x), i32::from(y), walk);
+                // **卡 `openmir2-structure-events-wiring`（T-258）**：统一经
+                // `castle::apply_structure_events`（`Envir.SetMapXyFlag` 的单一入口）；
+                // 不再在本处另写 `grid.set_map_xy_flag`。`SetMapXyFlag` 的循环
+                // 由 helper 负责，失败/越界语义不变。
+                let _ = crate::castle::apply_structure_events(grid, std::slice::from_ref(event));
             }
         }
     }
@@ -21984,6 +21996,7 @@ mod tests {
         w.add_entity(ent(1, "caster", 10, 10, ACTOR_RACE_PLAY));
         w.add_entity(ent(2, "friend", 12, 12, ACTOR_RACE_PLAY));
         w.add_entity(ent(3, "bystander", 11, 10, ACTOR_RACE_PLAY));
+        w.tick(); // `Enter`：把实体落到 `MapGrid` 的 `ObjList`（`GetCellInfo` 枚举面）
         let m = magic(SKILL_DEJIWONHO);
         let hits = w.cast_defence_area_spell(1, &m, 0, 0, 12, 12, 0);
         assert_eq!(
@@ -22014,6 +22027,7 @@ mod tests {
         w.enable_buff_tick();
         w.add_entity(ent(1, "caster", 10, 10, ACTOR_RACE_PLAY));
         w.add_entity(ent(2, "friend", 12, 12, ACTOR_RACE_PLAY));
+        w.tick(); // `Enter`：落格（`ObjList` 枚举面）
         let m = magic(SKILL_HANGMAJINBUB);
         let hits = w.cast_defence_area_spell(1, &m, 0, 0, 12, 12, 1);
         assert_eq!(hits, 49, "中心格友军各 49 次");
@@ -22056,8 +22070,9 @@ mod tests {
                 if let Some(g) = target_guild {
                     w.set_actor_guild(2, g);
                 }
-                // `GuildWarArea` = 双方有会 + 都不在安全区 + 攻方 GuildWarList 非空；
-                // 盟友表 `g3` 命中 `MyGuild.IsAllyGuild(target.MyGuild)`。
+                w.tick(); // `Enter`：把中心格目标落进 `ObjList`（`GetCellInfo` 枚举面）
+                          // `GuildWarArea` = 双方有会 + 都不在安全区 + 攻方 GuildWarList 非空；
+                          // 盟友表 `g3` 命中 `MyGuild.IsAllyGuild(target.MyGuild)`。
                 w.set_guild_wars(g1, &[g2]);
                 w.set_guild_allies(g1, &[g3]);
                 let m = magic(skill_id);
@@ -22110,6 +22125,7 @@ mod tests {
         caster.dear_human = Some(99); // 配偶不是 (12,12) 的那位
         w.add_entity(caster);
         w.add_entity(ent(2, "stranger", 12, 12, ACTOR_RACE_PLAY));
+        w.tick(); // `Enter`：落格（否则 `GetCellInfo` 中心格空 ⇒ 阴性断言空转）
         let m = magic(SKILL_DEJIWONHO);
         let hits = w.cast_defence_area_spell(1, &m, 0, 0, 12, 12, 0);
         assert_eq!(hits, 0, "HAM_DEAR ⇒ 非配偶友军不被加点");
