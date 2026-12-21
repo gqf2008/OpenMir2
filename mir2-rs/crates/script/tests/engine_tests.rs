@@ -2517,6 +2517,101 @@ fn var_dynamic_var_declare_calc_and_check_var() {
     assert!(!engine.check_conditions(&[cond6(139, ["HUMAN", "不存在", ">=", "1", "", ""])]));
 }
 
+/// 卡 `openmir2-checkvar-account-oracle-parity-20261222`：
+/// oracle `ConditionOfCheckVar` 走 `GeDynamicVarList`（只认 HUMAN/GUILD/GLOBAL），
+/// `Account` 返回 null ⇒ `ScriptConditionError` + `success=false`（#ELSEACT 生效）；
+/// HUMAN/GUILD/GLOBAL 语义保持不变；`VAR` 等动作仍走 `GetDynamicVarMap`（Account 合法）。
+#[test]
+fn checkvar_account_rejected_like_oracle_while_human_guild_global_kept() {
+    use mir2_script::engine::{DynVar, DynVarKind};
+
+    let src = "[@main]
+#IF
+CHECKVAR ACCOUNT 时长 >= 200
+#ACT
+goto @hit
+#ELSEACT
+goto @miss
+[@hit]
+#SAY
+HIT
+[@miss]
+#SAY
+MISS
+";
+    let (mut npc, mut player) = setup(src);
+    player.guild = Some("g1".into());
+    for kind in [
+        DynVarKind::Account,
+        DynVarKind::Human,
+        DynVarKind::Guild,
+        DynVarKind::Global,
+    ] {
+        assert!(player.dyn_var_insert(kind, "时长", DynVar::Integer(200)));
+    }
+    let errors = run(&mut npc, &mut player, "@main");
+    assert!(
+        npc.says.iter().any(|(s, _)| s.contains("MISS")),
+        "CHECKVAR ACCOUNT 必须走 #ELSEACT：{:?}",
+        npc.says
+    );
+    assert!(
+        !npc.says.iter().any(|(s, _)| s.contains("HIT")),
+        "CHECKVAR ACCOUNT 不得命中：{:?}",
+        npc.says
+    );
+    let errs = script_errors(&errors);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("[脚本参数不正确]") && e.contains("Cmd:CHECKVAR")),
+        "oracle GeDynamicVarList null ⇒ ScriptConditionError(CHECKVAR)：{errors:?}"
+    );
+
+    // HUMAN/GUILD/GLOBAL 仍按 GeDynamicVarList 命中（Account 变量存在也不影响）。
+    for s_type in ["HUMAN", "GUILD", "GLOBAL"] {
+        let mut engine = Engine::new(&mut npc, &mut player);
+        assert!(
+            engine.check_conditions(&[cond6(139, [s_type, "时长", ">=", "200", "", ""])]),
+            "CHECKVAR {s_type} 应命中"
+        );
+        assert!(engine.errors.is_empty(), "{s_type}: {:?}", engine.errors);
+    }
+    // Account 直接条件：false + ScriptConditionError（即便 Account 表里有该变量）。
+    let mut engine = Engine::new(&mut npc, &mut player);
+    assert!(!engine.check_conditions(&[cond6(139, ["Account", "时长", ">=", "200", "", ""])]));
+    assert!(
+        script_errors(&engine.errors)
+            .iter()
+            .any(|e| e.contains("Cmd:CHECKVAR")),
+        "{:?}",
+        engine.errors
+    );
+    // GUILD 无行会 ⇒ GeDynamicVarList null ⇒ 条件错误 + false。
+    player.guild = None;
+    let mut engine = Engine::new(&mut npc, &mut player);
+    assert!(!engine.check_conditions(&[cond6(139, ["GUILD", "时长", ">=", "200", "", ""])]));
+    assert!(
+        script_errors(&engine.errors)
+            .iter()
+            .any(|e| e.contains("Cmd:CHECKVAR")),
+        "{:?}",
+        engine.errors
+    );
+
+    // 动作 VAR 仍按 GetDynamicVarMap 接受 Account（只改 CHECKVAR，不误伤动作口径）。
+    let mut player2 = MockPlayer::new();
+    let e = run_act(
+        &mut npc,
+        &mut player2,
+        act_full(237, &["Integer", "Account", "时长"], &[]),
+    );
+    assert!(e.is_empty(), "{e:?}");
+    assert_eq!(
+        player2.dyn_var_get(DynVarKind::Account, "时长"),
+        Some(DynVar::Integer(0))
+    );
+}
+
 /// **卡 `openmir2-script-dyn-var-host`（review `24132993` I-3 / `3836d717` I-1）**：
 /// `CALCVAR <type> <var> / 0` 必须**中止整条 GotoLable**。
 ///

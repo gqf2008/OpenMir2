@@ -196,6 +196,9 @@ pub enum DynVarKind {
 ///
 /// C# 的匹配顺序为 `HUMAN` → `GUILD` → `GLOBAL` → `Account`，均用 `CompareLStr` 前缀比较。
 /// 未命中返回 `None`（对应 C# `GetDynamicVarMap` 返回 null）。
+///
+/// 注意：oracle 另有 `ProcessingBase.GeDynamicVarList`（仅 `ConditionOfCheckVar` 使用）只认
+/// `HUMAN`/`GUILD`/`GLOBAL`、**不认 Account**，对应 [`checkvar_dyn_var_kind_of`]；不要把两者合并。
 pub fn dyn_var_kind_of(s_type: &str) -> Option<DynVarKind> {
     use mir2_shared::hutil32::compare_lstr_prefix as p;
     if p(s_type, "HUMAN", 5) {
@@ -206,6 +209,23 @@ pub fn dyn_var_kind_of(s_type: &str) -> Option<DynVarKind> {
         Some(DynVarKind::Global)
     } else if p(s_type, "Account", 7) {
         Some(DynVarKind::Account)
+    } else {
+        None
+    }
+}
+
+/// `ProcessingBase.GeDynamicVarList`（`ConditionProcessingSys.cs` `ConditionOfCheckVar`）的类型解析。
+///
+/// oracle：只有 `HUMAN`/`GUILD`/`GLOBAL` 三支；`Account` 落到 `result = null` ⇒
+/// `ScriptConditionError(CHECKVAR)` + `success = false`。前缀/大小写口径与 [`dyn_var_kind_of`] 相同。
+pub fn checkvar_dyn_var_kind_of(s_type: &str) -> Option<DynVarKind> {
+    use mir2_shared::hutil32::compare_lstr_prefix as p;
+    if p(s_type, "HUMAN", 5) {
+        Some(DynVarKind::Human)
+    } else if p(s_type, "GUILD", 5) {
+        Some(DynVarKind::Guild)
+    } else if p(s_type, "GLOBAL", 6) {
+        Some(DynVarKind::Global)
     } else {
         None
     }

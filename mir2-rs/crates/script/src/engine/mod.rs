@@ -1534,17 +1534,27 @@ impl<'n, 'p> Engine<'n, 'p> {
         true
     }
 
+    fn dyn_var_name(&self, kind: DynVarKind) -> Option<String> {
+        match kind {
+            DynVarKind::Human => Some(self.player.chr_name()),
+            DynVarKind::Guild => self.player.guild_name(),
+            DynVarKind::Global => Some("GLOBAL".to_string()),
+            DynVarKind::Account => Some(self.player.user_account()),
+        }
+    }
+
     /// `GetDynamicVarMap` 的 null 判定 + `sName` 解析：`(kind, sName)`。
-    /// `GUILD` 且无行会 ⇒ `None`（C# 返回 null）。
+    /// `GUILD` 且无行会 ⇒ `None`（C# 返回 null）；含 `Account`（VAR/CALCVAR/MOV 等动作口径）。
     pub(crate) fn dyn_var_resolve(&self, s_type: &str) -> Option<(DynVarKind, String)> {
         let kind = crate::engine::vars::dyn_var_kind_of(s_type)?;
-        let name = match kind {
-            DynVarKind::Human => self.player.chr_name(),
-            DynVarKind::Guild => self.player.guild_name()?,
-            DynVarKind::Global => "GLOBAL".to_string(),
-            DynVarKind::Account => self.player.user_account(),
-        };
-        Some((kind, name))
+        Some((kind, self.dyn_var_name(kind)?))
+    }
+
+    /// `GeDynamicVarList`（仅 `ConditionOfCheckVar`）的 null 判定 + `sName` 解析：`(kind, sName)`。
+    /// oracle 侧只认 `HUMAN`/`GUILD`/`GLOBAL`；`Account` ⇒ `None`（ScriptConditionError + false）。
+    pub(crate) fn checkvar_dyn_var_resolve(&self, s_type: &str) -> Option<(DynVarKind, String)> {
+        let kind = crate::engine::vars::checkvar_dyn_var_kind_of(s_type)?;
+        Some((kind, self.dyn_var_name(kind)?))
     }
 
     /// `ProcessingBase.GetMovDataDynamicVarValue`。
