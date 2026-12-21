@@ -1,6 +1,6 @@
 {
   "name": "multi_session_smoke",
-  "description": "C7 多会话契约冒烟场景：sessions [s1,s2]；s1 say @时间→等 SM_SYSMESSAGE(100)，再以 expect_recipients 断言收件人集合恰为声明集合（本场景仅形状/契约用，真机判据由 W-A1 场景定义）。",
+  "description": "C7 多会话契约冒烟场景：sessions [s1,s2]；s1 say @时间后直接 expect_recipients 断言 SM_SYSMESSAGE(100) 的收件人集合恰为声明集合（观测窗为本步起始 seq 之后，前序 wait_for 会消费帧；本场景仅形状/契约用，真机判据由 W-A1 场景定义）。",
   "sessions": [
     "s1",
     "s2"
@@ -9,11 +9,6 @@
     {
       "session": "s1",
       "say": "@时间"
-    },
-    {
-      "session": "s1",
-      "wait_for": 100,
-      "timeout_ms": 3000
     },
     {
       "expect_recipients": {

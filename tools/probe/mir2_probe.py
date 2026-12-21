@@ -2128,6 +2128,12 @@ def check_scenario(data, plans, params=None, messages=None):
                 raise ScenarioError(
                     "steps[%s].%s references unknown session %r (declared %s)"
                     % (p["index"], p["kind"], sess, sorted(names)))
+    else:
+        for p in leaves:
+            if p["kind"] == "expect_recipients":
+                raise ScenarioError(
+                    "steps[%s].expect_recipients is only supported in multi-session mode "
+                    "(scenario must declare top-level `sessions`)" % p["index"])
 
     # R2：wait_for 之前必须已有发帧步骤。先判这一步，坏样例拿到最具体的诊断。
     first_send = None
@@ -3754,13 +3760,18 @@ def _run_multi_sessions(mr, data, plans, params):
         for key in ("account", "password", "char_name", "server_name"):
             setattr(sargs, key, spec.get(key, "") or "")
         srun = Run(sargs, recorder=mr.recorder, session_id=name)
-        login_conn, sg_addr, srv_session = do_login_gate(srun, sargs)
-        sg_conn, char_name, gg_addr = do_select_char(srun, sargs, sg_addr, srv_session, None)
-        gg = do_enter_world(srun, sargs, gg_addr, char_name, srv_session)
-        for c in (login_conn, sg_conn):
-            c.close()
-            srun.chain.setdefault("closed", []).append(c.label)
-        srun.gamegate = gg
+        try:
+            login_conn, sg_addr, srv_session = do_login_gate(srun, sargs)
+            sg_conn, char_name, gg_addr = do_select_char(srun, sargs, sg_addr, srv_session, None)
+            gg = do_enter_world(srun, sargs, gg_addr, char_name, srv_session)
+            for c in (login_conn, sg_conn):
+                c.close()
+                srun.chain.setdefault("closed", []).append(c.label)
+            srun.gamegate = gg
+        except Exception:
+            # 登录中途失败：局部 conns 不在 mr.runs 里，仍交给 _finish_evidence 关闭。
+            mr.conns.extend(srun.conns)
+            raise
         mr.runs[name] = srun
         mr.gamegates[name] = gg
         mr.conns.extend(srun.conns)
@@ -3954,6 +3965,10 @@ def masked_argv(argv):
             out.append(_mask_session_json(nxt))
             i += 2
             continue
+        if a.startswith("--session-json="):
+            out.append("--session-json=" + _mask_session_json(a[len("--session-json="):]))
+            i += 1
+            continue
         if a.startswith("--password="):
             out.append("--password=***")
             i += 1
@@ -4093,8 +4108,7 @@ def _check_required(args):
         raise ProbeError("missing required argument(s): %s" % ", ".join(missing))
     if getattr(args, "dwell_ms", 0) < 0:
         raise ProbeError("--dwell-ms must be >= 0 (0 = 旧行为), got %d" % args.dwell_ms)
-    if getattr(args, "sessions", None) is not None:
-        parse_session_specs(args)
+    parse_session_specs(args)
 
 
 def main(argv=None):
@@ -4111,12 +4125,16 @@ def main(argv=None):
             data = load_scenario(args.scenario)
             plans, params = expand_scenario(data, parse_vars(args.var))
             check_scenario(data, plans, params)
-            if args.sessions is not None:
-                parse_session_specs(args)
+            specs = parse_session_specs(args)
+            if specs is not None:
                 declared = data.get("sessions") or []
                 if len(declared) != args.sessions:
                     raise ScenarioError("--sessions %d != scenario.sessions length %d"
                                         % (args.sessions, len(declared)))
+                if [s["name"] for s in specs] != list(declared):
+                    raise ScenarioError(
+                        "--session-json names %r must match scenario.sessions %r in order"
+                        % ([s["name"] for s in specs], list(declared)))
         except (ScenarioError, ProbeError) as ex:
             print("scenario-error: %s" % ex, file=sys.stderr)
             return 2
@@ -4204,6 +4222,10 @@ def main(argv=None):
             raise ScenarioError(
                 "scenario declares sessions %r; run with --sessions N and matching "
                 "--session-json entries (fail-closed)" % (data.get("sessions"),))
+        if any(p["kind"] == "expect_recipients" for p in _iter_plan_leaves(plans)):
+            raise ScenarioError(
+                "scenario contains expect_recipients but declares no top-level `sessions` "
+                "(multi-session mode only, fail-closed)")
         # walk 步的起点回退源（自身 SM_LOGON/SM_NEWMAP 缺失时）——placement 只是声明，不预置位。
         run.state["placement"] = data.get("placement")
 
@@ -8732,6 +8754,14 @@ def _selftest_multi_session_cli():
     assert "secret" not in mj and "***" in mj
     ma = masked_argv(["prog", "--session-json", json.dumps({"name": "s1", "password": "secret"})])
     assert "secret" not in " ".join(ma)
+    ma_eq = masked_argv(["prog", '--session-json={"name":"s1","password":"secret"}'])
+    assert "secret" not in " ".join(ma_eq) and "***" in " ".join(ma_eq), ma_eq
+    # F2: --session-json without --sessions must fail closed in _check_required
+    req_args = argparse.Namespace(login_gate="127.0.0.1:1", account="acct", password="pw",
+                                  server_name="srv", scenario="x.json", out="out",
+                                  dwell_ms=0, sessions=None, session_json=[raws[0]])
+    assert "--session-json requires --sessions" in _must_err(
+        lambda: _check_required(req_args), "session-json without sessions")
 
     # 2) scenario shape/check positive
     doc = {
@@ -8811,6 +8841,44 @@ def _selftest_multi_session_cli():
             raise AssertionError("duplicate scenario sessions did not raise")
         except ScenarioError as ex:
             assert "duplicate" in str(ex)
+        # P3: single-session scenario with expect_recipients must be rejected by check
+        bad_single = {"name": "single_expect",
+                      "steps": [{"send": {"ident": 3030, "text": "@时间"}},
+                                {"expect_recipients": {"ident": 100, "sessions": ["s1"],
+                                                       "settle_ms": 0, "timeout_ms": 100}}]}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(bad_single, fh, ensure_ascii=False)
+        d = load_scenario(path)
+        try:
+            check_scenario(d, expand_scenario(d)[0])
+            raise AssertionError("single-session expect_recipients did not raise")
+        except ScenarioError as ex:
+            assert "multi-session" in str(ex), str(ex)
+        # F2/P3: check-scenario rejects stray --session-json and mismatched names/order.
+        import contextlib
+        import io as _io
+        smoke = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "scenarios", "multi_session_smoke.json")
+        buf = _io.StringIO()
+        with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
+            rc_stray = main(["--check-scenario", "--scenario", smoke,
+                             "--session-json", '{"name":"s1"}'])
+        assert rc_stray == 2 and "requires --sessions" in buf.getvalue(), (rc_stray, buf.getvalue())
+        buf = _io.StringIO()
+        with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
+            rc_badnames = main(["--check-scenario", "--scenario", smoke, "--sessions", "2",
+                                "--account", "acct",
+                                "--session-json", '{"name":"x1"}',
+                                "--session-json", '{"name":"x2"}'])
+        assert rc_badnames == 2 and "must match scenario.sessions" in buf.getvalue(), (
+            rc_badnames, buf.getvalue())
+        buf = _io.StringIO()
+        with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
+            rc_ok = main(["--check-scenario", "--scenario", smoke, "--sessions", "2",
+                          "--account", "acct",
+                          "--session-json", '{"name":"s1"}',
+                          "--session-json", '{"name":"s2"}'])
+        assert rc_ok == 0, (rc_ok, buf.getvalue())
     finally:
         try:
             os.unlink(path)
@@ -8921,6 +8989,55 @@ def _selftest_multi_session_cli():
             if not expect_fail:
                 assert mr.exit_code == 0
         assert not os.path.exists(os.path.join(tmpd, "neg", "sessions", "s1", "session.json"))
+
+        # F1: delivered smoke scenario (say -> expect_recipients, no consuming wait_for)
+        # must pass through the real executor, and fail on an extra recipient.
+        smoke_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "scenarios", "multi_session_smoke.json")
+        sdata = load_scenario(smoke_path)
+        splans, sparams = expand_scenario(sdata)
+        assert check_scenario(sdata, splans, sparams) is True
+        assert [p["kind"] for p in splans] == ["say", "expect_recipients"], splans
+        globals()["do_login_gate"] = fake_login
+        globals()["do_select_char"] = fake_select
+        # positive: only s1 emits SM_SYSMESSAGE; s2 emits an unrelated frame.
+        globals()["do_enter_world"] = fake_enter_factory(SM_OUTOFCONNECTION)
+        out_smoke = os.path.join(tmpd, "smoke-pos")
+        a_sm = argparse.Namespace(**vars(args)); a_sm.out = out_smoke
+        rec_sm = Recorder(out_smoke, now_ms())
+        mr_sm = MultiSessionRun(a_sm, rec_sm, specs2)
+        try:
+            _run_multi_sessions(mr_sm, sdata, splans, sparams)
+            assert mr_sm.multi_assertions and mr_sm.multi_assertions[0]["actual"] == ["s1"]
+            assert mr_sm.multi_assertions[0]["matched"] is True
+            _aggregate_multi(mr_sm)
+        finally:
+            rec_sm.close()
+            for c in mr_sm.conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        # negative: both sessions emit SM_SYSMESSAGE while smoke expects only s1.
+        globals()["do_enter_world"] = fake_enter_factory(SM_SYSMESSAGE)
+        out_extra = os.path.join(tmpd, "smoke-extra")
+        a_ex = argparse.Namespace(**vars(args)); a_ex.out = out_extra
+        rec_ex = Recorder(out_extra, now_ms())
+        mr_ex = MultiSessionRun(a_ex, rec_ex, specs2)
+        try:
+            try:
+                _run_multi_sessions(mr_ex, sdata, splans, sparams)
+                raise AssertionError("extra recipient did not fail smoke scenario")
+            except StepFailure as ex:
+                assert "extra=['s2']" in str(ex), str(ex)
+                assert "expected" in str(ex) and "actual" in str(ex), str(ex)
+        finally:
+            rec_ex.close()
+            for c in mr_ex.conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
     finally:
         globals()["do_login_gate"], globals()["do_select_char"], globals()["do_enter_world"] = orig
         _shutil.rmtree(tmpd, ignore_errors=True)

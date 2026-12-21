@@ -7524,7 +7524,7 @@ def execute(cfg):
         inventory = scenario_inventory(scenario)
         assets = scenario_assets(scenario)
         requires_decl = scenario_requires(scenario)
-    session_decl = validate_session_binding(prof, scenario)
+    validate_session_binding(prof, scenario)
     discover = bool(cfg.get("discover"))
     # 发现采集场景优先级（卡 openmir2-discover-probe-npc-selection + p6a-modules collector）：
     # 显式 --discovery-scenario > 场景 `discovery.scenario` 声明 > required 默认。
