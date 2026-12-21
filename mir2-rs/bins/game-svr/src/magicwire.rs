@@ -66,8 +66,11 @@
 //!   **已接**：`GetSpellPoint`/`DamageSpell`/`HealthSpellChanged`（`PlayObject.Base.cs:1505-1531`）与蓝不足
 //!   早退的 `RM_MAGICFIREFAIL` ⇒ `SM_MAGICFIRE_FAIL(639)`；**距离门**（`MagicManager.cs:155-157`）与
 //!   **战士门**（`:151-153`）的 639；`:644-647 boSpellFail` 在已建模召唤面（17/30/41）的 639。
-//! - **仍未接**：`:167` 版本门；未建模 `boSpellFail` 站点（6/13/16/18/19/36 —— 本仓没有对应效果体/
-//!   护身符门，见 `lib.rs::handle_spell_cmd` 的登记）；20/46 无 `boSpellFail` 站点 ⇒ 不接（登记）。
+//! - **已接（2026-12-21 订正）**：`:167` 版本门已实现（2026-11-20 收口，见 `docs/issues/openmir2-magic-parity.md` 与
+//!   `lib.rs` `handle_spell_cmd` 的 `Some(magic)` 分支）；`boSpellFail` 护身符/失败门站点
+//!   6/13/14/15/16/18/19/36 已落地（whitelist T-234 2026-12-21 注；宿主构造牙见
+//!   `tests/spell_explicit_magidx_tail_tests.rs`；代码位置见 `lib.rs::handle_spell_cmd` 共享尾与
+//!   `warrskill.rs` 8 个显式 case）；20/46 无 `boSpellFail` 站点 ⇒ 不接（登记）。
 //!   **14/15 已建模**（2026-10-17，`openmir2-spell-shared-tail-p2`：`CheckAmulet(1,1)`/`UseAmulet(1,1)` + 共享尾）。
 //!   技能效果面的向量与用例在 `openmir2-m3-combat-skills-align`（m3cs）的离线片。
 //!
@@ -107,7 +110,8 @@ pub const fn is_magic_key_ident(ident: u16) -> bool {
 /// （`src/Modules/SystemModule/Const/MagicConst.cs:52-197`；`case` 行号 `:1120/1136/1152/1168/1187/1218/1234/1253`）。
 ///
 /// 这 8 支**不执行** `default:` 首句 `Dir = M2Share.GetNextDirection(...)`（`:1269-1270`）；逐支的
-/// 效果体实接状态见本模块头表格（12/25/26/34/38 已接、27 部分、43/56 未接，2026-11-21 核）。
+/// 效果体实接状态见本模块头表格（12/25/26/34/38/43 已接；27 `DoMotaebo` 真支部分登记；
+/// 56 不适用：oracle `MagicArr[56]` 越界；2026-12-21 按表订正）。
 /// 本表只用于对齐“走哪条分支”：不在表内的魔号才套用 `default` 首句。
 /// （reviewer-5 `1de8fca5` 的 **F-2** 收口。）
 pub const EXPLICIT_CASE_MAG_IDX: [i32; 8] = [12, 25, 26, 27, 34, 38, 43, 56];
