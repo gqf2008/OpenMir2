@@ -3701,7 +3701,13 @@ def _aggregate_multi(mr):
     mr.chain["multi_session"] = {"schema": "multi-session-probe/1",
                                  "assertions": list(mr.multi_assertions)}
     mr.sessions = list(mr.session_meta)
-    mr.conns = [c for srun in mr.runs.values() for c in srun.conns]
+    # 保留登录中途失败时并入的局部 conns；再补有 srun 的 conns，按对象去重。
+    merged = list(mr.conns)
+    for srun in mr.runs.values():
+        for c in srun.conns:
+            if not any(c is x for x in merged):
+                merged.append(c)
+    mr.conns = merged
 
 
 def _multi_execute_expect(mr, plan):
@@ -9034,6 +9040,30 @@ def _selftest_multi_session_cli():
         finally:
             rec_ex.close()
             for c in mr_ex.conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        # P3: mid-login failure local conns survive _aggregate_multi for cleanup.
+        def fake_enter_fail(run, a, gg_addr, char_name, srv_session, phase="gamegate"):
+            raise ProbeError("boom-mid-login")
+        globals()["do_enter_world"] = fake_enter_fail
+        out_fail = os.path.join(tmpd, "fail-mid")
+        a_f = argparse.Namespace(**vars(args)); a_f.out = out_fail
+        rec_f = Recorder(out_fail, now_ms())
+        mr_f = MultiSessionRun(a_f, rec_f, specs2)
+        try:
+            try:
+                _run_multi_sessions(mr_f, {"sessions": ["s1", "s2"]}, splans, sparams)
+                raise AssertionError("mid-login failure did not raise")
+            except ProbeError as ex:
+                assert "boom-mid-login" in str(ex), str(ex)
+            _aggregate_multi(mr_f)
+            labels = [c.label for c in mr_f.conns]
+            assert "s1.login" in labels and "s1.selgate" in labels, labels
+        finally:
+            rec_f.close()
+            for c in mr_f.conns:
                 try:
                     c.close()
                 except Exception:
