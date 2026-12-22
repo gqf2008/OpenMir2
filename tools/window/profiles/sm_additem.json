@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "sm_additem",
-  "description": "W-A T-261：用 fixtures.files 在两侧药店-0153脚本注入 [@giveitem] GIVE 木剑 1；点击 NPC→643→选择 @giveitem→服务端发 SM_ADDITEM(200)（Recog=ActorId、Series=1、尾=ClientItem）。判据按 T-79/T-80 帧尾逐字节；只作真机场景/profile，不改产品逻辑。",
+  "description": "W-A T-261：用 fixtures.files 在两侧药店-0153脚本注入 [@giveitem] GIVE 木剑 1；点击 NPC→643→选择 @giveitem→服务端发 SM_ADDITEM(200)（Recog=ActorId、Series=1、尾=ClientItem）。判据按 T-79/T-80 帧尾逐字节；只作真机场景/profile，不改产品逻辑、不掩帧。按 attempt5 判读（report 9ec3d4a2）：oracle 额外 SM_HIT(14) (14,7,1) 来自 Merchant.Run 随机受击支（Random(50)==0；非 FixedHideMode 确定性支），Rust 无该帧只是短窗口内同随机支未命中；本 profile 按 graceful_stop 同形补 C# stop_graceful/pid_file 与两侧 post_stop（db_snapshot+日志归档）以保证停栈/DB 快照时机对称；重跑须由 W-A plan entry 加 --rng-log（两侧固定种子 42 并落 rng-stream.tsv），不 ignore ident 14、不加掩码。DB characters_bagitem 行 369 差异属 openmir2-t261-bagitem-persist-parity-20261222，不在本 profile 处理。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -74,6 +74,28 @@
       "db": {
         "preset": "test",
         "characters_db": "mir2_test_db"
+      },
+      "pid_file": "{conformance_root}/csharp-root/logs/start-csharp.pid.json",
+      "stop_graceful": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-csharp-graceful.ps1",
+        "-PidFile",
+        "{conformance_root}/csharp-root/logs/start-csharp.pid.json",
+        "-Name",
+        "GameSvr",
+        "-TimeoutSec",
+        "10"
+      ],
+      "post_stop": {
+        "db_snapshot": true,
+        "logs": [
+          "{conformance_root}/csharp-root/logs/*"
+        ],
+        "note": "停后进程/端口清零 + db_post_stop + 日志归档（与 graceful_stop 同口径；主 db 快照仍在停栈前）"
       }
     },
     "rust": {
@@ -163,6 +185,13 @@
           "mir2_test_db_r",
           "mir2_test_account_r"
         ]
+      },
+      "post_stop": {
+        "db_snapshot": true,
+        "logs": [
+          "{conformance_root}/rust-logs/*"
+        ],
+        "note": "stop-rust.ps1 已优雅停；停后 db_post_stop + 日志归档（与 graceful_stop 同口径）"
       }
     }
   },
