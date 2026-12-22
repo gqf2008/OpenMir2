@@ -61,7 +61,7 @@ CSHARP_ATTACK_RE = re.compile(
 # （`6a774ea79` 只把它从 1002 移到 1007，`bbf9694aa` 才到 1014）。三行都必须分类为 attack，
 # 否则玩家攻击链的两次 `AttackSuccess` 取数被算成 noise。
 # 两处 `RUST_ATTACK_RE` 仍逐字同表（`attack_rng_ledger.py` selftest 钉住）。
-RUST_ATTACK_RE = re.compile(r"combat\.rs:(67|103|106|109|111|250|579|587|601|606|608|609|628|630|736|758|763|771|790|792|829|831|837|856|858|936|1014|1016|1018|1126|1128|1150|1152|1258|1260|1268|1410|1335|1383|1403|1552)")
+RUST_ATTACK_RE = re.compile(r"combat\.rs:(67|103|106|109|111|134|137|140|142|250|281|579|587|601|606|608|609|628|630|736|758|763|771|790|792|829|831|837|856|858|936|1014|1016|1018|1126|1128|1150|1152|1241|1248|1258|1260|1268|1269|1271|1335|1383|1403|1410|1426|1552|1667|1762|1813|1972)")
 
 CSHARP_MARKER = "M2Server.Player.PlayObject.GetAttackPower@PlayObject.cs:2929"
 RUST_MARKER = r"crates\world-bevy\src\combat.rs:109"
@@ -69,8 +69,8 @@ RUST_MARKER = r"crates\world-bevy\src\combat.rs:109"
 # canonical 映射：两侧语义一一对应的站点 → 同一名（顺序敏感比对才有仲裁力）。
 CANON_RULES = [
     # C#（oracle）
-    (re.compile(r"M2Server\.Player\.PlayObject\.GetAttackPower@PlayObject\.cs:2929$"), "atk_power_a"),
-    (re.compile(r"M2Server\.Player\.PlayObject\.GetAttackPower@PlayObject\.cs:2934$"), "atk_power_b"),
+    (re.compile(r"M2Server\.Player\.PlayObject\.GetAttackPower@PlayObject\.cs:(2918|2929)$"), "atk_power_a"),
+    (re.compile(r"M2Server\.Player\.PlayObject\.GetAttackPower@PlayObject\.cs:(2924|2932|2934)$"), "atk_power_b"),
     (re.compile(r"M2Server\.Actor\.BaseObject\.GetAttackPower@BaseObject\.Base\.cs:892$"), "atk_power_base"),
     (re.compile(r"M2Server\.Actor\.BaseObject\._Attack@BaseObject\.Attack\.cs:41$"), "hit_gate"),
     # `AttackSuccess` 内有两次取数：`:221` 毒门（`Random(AntiPoison+Rate)`，`&&` 短路）与
@@ -83,8 +83,8 @@ CANON_RULES = [
     # `RandomByte(target.SpeedPoint)`；真机 PDB 行映射偶发 `:77`）。
     (re.compile(r"M2Server\.Actor\.BaseObject\.AttackDirect@BaseObject\.Attack\.cs:(75|77)$"), "attack_direct"),
     # Rust（世界层）
-    (re.compile(r"crates/world-bevy/src/combat\.rs:109$"), "atk_power_a"),
-    (re.compile(r"crates/world-bevy/src/combat\.rs:111$"), "atk_power_b"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(109|134|140)$"), "atk_power_a"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(111|137|142)$"), "atk_power_b"),
     (re.compile(r"crates/world-bevy/src/combat\.rs:67$"), "atk_power_base"),
     (re.compile(r"crates/world-bevy/src/combat\.rs:758$"), "hit_gate"),
     # 命中骰（`_Attack` 的 `RandomByte(target.SpeedPoint)`）：**当前**活栈 1014（`bbf9694aa` 起），
@@ -106,18 +106,20 @@ CANON_RULES = [
     # 2026-11-21：三处取数再次下移（现读 combat.rs：命中骰 1128 / `Random(5)` 1268 / 毒门 1410；
     # 1014/1150/1258 降级为旧 trace 别名）。`hit-dice` 的新活栈行：
     (re.compile(r"crates/world-bevy/src/combat\.rs:1128$"), "hit_gate"),
-    # C2 三相拆分后的活栈（2026-12-14）：命中骰 1335（`attack_resolve_phase`）/
+    # C2 三相拆分后的历史活栈（2026-12-14）：命中骰 1335（`attack_resolve_phase`）/
     # 毒门 1383（`attack_success_phase`）/ `Random(5)` 1552（`attack_success_weapon_damage`）；
     # 次级命中骰 1403（`attack_direct_roll`，canonical `attack_direct`）。
-    (re.compile(r"crates/world-bevy/src/combat\.rs:1335$"), "hit_gate"),
-    (re.compile(r"crates/world-bevy/src/combat\.rs:(1383|1552)$"), "attack_success"),
-    (re.compile(r"crates/world-bevy/src/combat\.rs:1403$"), "attack_direct"),
+    # 2026-12-21 `weapon-durability-tail` 等合并后当前活栈（master 8232062e5）：
+    # 命中骰 1667 / 毒门 1762 / 次级 1813 / `Random(5)` 1972；旧行号保留为别名。
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(1335|1667)$"), "hit_gate"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(1383|1426|1552|1762|1972)$"), "attack_success"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(1403|1813)$"), "attack_direct"),
     # **MB-4 F4**：`struck_damage_durability` / `get_hit_struck_damage` 的**当前**取数行
     # （改前只登记了旧行号 601/609/628/630 ⇒ 真机 trace 落 `UNCLASSIFIED`）。
-    (re.compile(r"crates/world-bevy/src/combat\.rs:829$"), "struck_durability"),
-    (re.compile(r"crates/world-bevy/src/combat\.rs:837$"), "struck_durability_slot"),
-    (re.compile(r"crates/world-bevy/src/combat\.rs:856$"), "hit_struck_damage"),
-    (re.compile(r"crates/world-bevy/src/combat\.rs:858$"), "hit_struck_damage2"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(829|1241)$"), "struck_durability"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(837|1248)$"), "struck_durability_slot"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(856|1269)$"), "hit_struck_damage"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(858|1271)$"), "hit_struck_damage2"),
     # 旧代码 trace 的行号别名（本片把 attack_success/attack_dir 加进 combat.rs 后行号位移；
     # 2026-10-12 之前采集的 Rust 活栈 trace 仍按旧行号落盘，别名保证旧件可复算）。
     (re.compile(r"crates/world-bevy/src/combat\.rs:736$"), "hit_gate"),
@@ -125,7 +127,7 @@ CANON_RULES = [
     (re.compile(r"crates/world-bevy/src/combat\.rs:608$"), "hit_struck_damage2"),
     (re.compile(r"crates/world-bevy/src/combat\.rs:579$"), "struck_durability"),
     (re.compile(r"crates/world-bevy/src/combat\.rs:587$"), "struck_durability_slot"),
-    (re.compile(r"crates/world-bevy/src/combat\.rs:250$"), "attack_skill_point_count"),
+    (re.compile(r"crates/world-bevy/src/combat\.rs:(250|281)$"), "attack_skill_point_count"),
 ]
 
 ATTACK_CANON = {
@@ -703,6 +705,7 @@ def cmd_selftest(args):
         ("attack-success-poison",
          "rng.random_below(i32::from(p.anti_poison) + config.attack_poison_rate)",
          "attack_success"),
+        ("secondary-direct-roll", "rng.random_byte(speed_point)", "attack_direct"),
     )
     _src_lines = []
     try:
@@ -732,6 +735,29 @@ def cmd_selftest(args):
         _cs = "M2Server.Player.PlayObject.AttackSuccess@PlayObject.Attack.cs:" + _cs_line
         check("csharp-attack-success-%s-canonical" % _cs_line,
               is_attack(_cs, "csharp") and canonical(_cs) == "attack_success", _cs)
+    # 2026-12-22（卡 openmir2-wa-harness-rules-rngfix）：当前 combat.rs 全部攻击路径取数点的
+    # canonical 归类（含 12-21 合并后的活栈行与历史别名）；magic_effect 组（GetMagStruckDamage/
+    # power_uenhancer/group_melee_damage）不进 RUST_ATTACK_RE（避免 --attack-only 静默吞）。
+    for _line, _want in (
+        (67, "atk_power_base"), (109, "atk_power_a"), (111, "atk_power_b"),
+        (134, "atk_power_a"), (137, "atk_power_b"), (140, "atk_power_a"), (142, "atk_power_b"),
+        (250, "attack_skill_point_count"), (281, "attack_skill_point_count"),
+        (829, "struck_durability"), (837, "struck_durability_slot"), (1241, "struck_durability"),
+        (1248, "struck_durability_slot"), (856, "hit_struck_damage"), (858, "hit_struck_damage2"),
+        (1269, "hit_struck_damage"), (1271, "hit_struck_damage2"),
+        (1335, "hit_gate"), (1667, "hit_gate"),
+        (1383, "attack_success"), (1426, "attack_success"), (1552, "attack_success"),
+        (1762, "attack_success"), (1972, "attack_success"),
+        (1403, "attack_direct"), (1813, "attack_direct"),
+    ):
+        _site = r"crates\world-bevy\src\combat.rs:%d" % _line
+        check("canonical-%d-%s" % (_line, _want),
+              is_attack(_site, "rust") and canonical(_site) == _want,
+              "%s => %s" % (_site, canonical(_site)))
+    for _line in (1199, 2458, 2483):
+        _site = r"crates\world-bevy\src\combat.rs:%d" % _line
+        check("magic-effect-site-%d-not-attack" % _line,
+              not is_attack(_site, "rust") and canonical(_site) == norm(_site), _site)
 
     # ---- Claim B（owner 2026-10-13 09:35）：非攻击站点组口径（groups / groupdiff）----
     W = "M2Server.Actor.AnimalObject.Wondering@AnimalObject.cs:427"

@@ -1,6 +1,6 @@
 {
   "name": "sm_additem",
-  "description": "W-A T-261：登录后点击药店-0153（profile sm_additem 注入 [@giveitem] GIVE 木剑 1）→ SM_MERCHANTSAY(643) → 选择 @giveitem → 等 SM_ADDITEM(200) 尾帧。判据来源 T-79/T-80 帧尾逐字节；不做产品判据创新。",
+  "description": "W-A T-261：登录后点击药店-0153（profile sm_additem 注入 [@giveitem] GIVE 木剑 1）→ SM_MERCHANTSAY(643) → 选择 @giveitem → 等 SM_ADDITEM(200) 尾帧。判据来源 T-79/T-80 帧尾逐字节；不做产品判据创新、不掩帧/不改 recog。attempt5 实测：oracle 多 1 帧 SM_HIT(14) shape=(param=14,tag=7,series=1,body 空) = 药店 (14,7) 朝向 1，来自 Merchant.Run 第二抽 Random(50)==0 的纯随机受击支（同次无 SM_TURN，非 FixedHideMode 确定性支）；Rust 同实现同分支在短 probe 窗口内未命中。W-A 重跑本场景必须加 --rng-log（两侧固定种子 42 并落 rng-stream.tsv）；若仍出现额外 14，须由 Leader 走规则卡（T-270 新形状 14,7,1 裁决 / D-13 坐标条目），不得整类 ignore 14 或放宽 recog。DB characters_bagitem 行 369 差异另卡 openmir2-t261-bagitem-persist-parity-20261222。",
   "required": [
     "merchant_actor"
   ],

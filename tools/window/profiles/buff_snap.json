@@ -1,0 +1,204 @@
+{
+  "format": "card-window-profile/1",
+  "name": "buff_snap",
+  "description": "W-B WB-C4 / T-227 buff 生产者接线 snap 场景 profile（配 buff_snap，requires magic）。map0 起始 (330,330)；profile.magic 配 14 幽灵盾 / 15 神圣战甲术 / 31 魔法盾（level 0、use_key=1）；equipment_seed 槽 5 护身符（index45 StdMode25 Shape5 Dura30000/30000）过 14/15 的 CheckAmulet(1,1) 门并各扣 100 耐久（14/15 各一次，余量充足）。场景以 CM_SPELL(3017) 打自己格（recog=self_pos、param/series=0 ⇒ targetObject=null、nTargetX/Y=自身格）触发 14/15 的 MagMakeDefenceArea（oracle 怪癖：只作用 nTargetX/nTargetY 中心格，自身 Race=Play 且默认 HAM_ALL ⇒ IsProperFriend 真 ⇒ 加 DefenceUp/MagDefenceUp 并发绿字 100/657/52）与 31 的 MagBubbleDefenceUp（MagicShield buff、StatusChanged 657）；末步以距自身 9 格（>MagicAttackRage=8）的 far_pos 打 31 验证距离门失败只回 639、零 RNG/零 buff。**必须 `--rng-log`**（14/15/31 取数与 buff 帧面）；无 ignore-idents。**未验/边界**：本场景 targetObject=null，`CretInNearXy` 的非空目标 snap 分支（targetObject 需 32-bit ActorId 拆进 CM_SPELL param/series 两 u16，而现有 probe DSL 无 32-bit actor 拆分/发现；且 `cetin_near_xy` 窗口上界与掩码格由 Rust 离线牙覆盖）在 live 场景未触发，按未验列明；14/15 对第二玩家目标的友军/攻击模式分支也未验。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 30000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "equipment_seed": [
+      {
+        "position": 5,
+        "index": 45,
+        "make_index": 900045,
+        "std_mode": 25,
+        "ani_count": 5,
+        "dura": 30000,
+        "dura_max": 30000,
+        "note": "护身符（stditems#45 StdMode25 Shape5 Dura30000）— 槽 5 ArmRingl；magic 14/15 的 MagicBase.CheckAmulet(1,1) 需 Shape==5 且 Round(Dura/100)>=1"
+      }
+    ],
+    "note": "T-227：仅装备槽 5 护身符供 14/15 护身符门；无 QFunction/无物品触发器；两侧同声明、停栈还原。"
+  },
+  "magic": [
+    {
+      "magic_id": 14,
+      "level": 0,
+      "use_key": "1",
+      "curr_train": 0
+    },
+    {
+      "magic_id": 15,
+      "level": 0,
+      "use_key": "1",
+      "curr_train": 0
+    },
+    {
+      "magic_id": 31,
+      "level": 0,
+      "use_key": "1",
+      "curr_train": 0
+    }
+  ]
+}

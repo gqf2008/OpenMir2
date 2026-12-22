@@ -1,0 +1,126 @@
+{
+  "name": "spell_recall",
+  "description": "W-B WB-C4 / T-230 recall slave 异图移位（requires magic）。map0 (330,330) 起始：QFunction-0.txt @StdModeFunc2=GMEXECUTE bb 神兽 1 0 召唤神兽（SlaveList=1）；@StdModeFunc1=GMEXECUTE Rest 打开 SlaveRelax（防止宠物随主人异图自动跟随）；@StdModeFunc3=GMEXECUTE ff 0122 29 33 把主人移到异图 0122 (29,33)（宠物留 map0）。CM_TURN 朝右后发 CM_SPELL(3017) 魔号 30（SKILL_SINSU，tag=30，click=(30,33) 距离 1，target actor 0）：CheckAmulet(5,1) 用 profile equipment_seed 槽 5 护身符 index45 Shape5/Dura30000 过门（扣 500 并发 642）；MakeSlave(sMonName=神兽, nMaxMob=1) 因已有宝宝返回 null ⇒ RecallSlave(\"神兽\") 从 SlaveList 末尾匹配原图宠物并 `SpaceMove(Master.Envir.MapName, 前格=(30,33), 1)`，异图移回主人面前并出 SM_SPACEMOVE_SHOW2(807, recog=宠物)。判据：两栈 `--rng-log` 固定种子账本 VERDICT IDENTICAL + 807 落点同坐标 + 642/638/635 等帧逐项一致；无 ignore。",
+  "requires": [
+    "magic"
+  ],
+  "params": {
+    "self_pos": 21627210,
+    "new_self_pos": 2162717,
+    "spell_xy": 2162718,
+    "magic_id": 30,
+    "item_summon": 900201,
+    "item_name_summon": "魔法药(小)包",
+    "item_rest": 900101,
+    "item_name_rest": "金创药(小)包",
+    "item_move": 900301,
+    "item_name_move": "强效太阳水包"
+  },
+  "placement": {
+    "map": "0",
+    "x": 330,
+    "y": 330,
+    "note": "起始 map0 (330,330)；异图 0122 (29,33) 与前方 (30,33) 均在 51×55 可走（spell_cast 已验 0122 (29,33)）"
+  },
+  "steps": [
+    {
+      "send": {
+        "ident": 3010,
+        "recog": "self_pos",
+        "tag": 4
+      },
+      "note": "CM_TURN(3010) 朝下：保证 bb 神兽的 GetFrontPosition=(330,331) 可走"
+    },
+    {
+      "sleep": 400,
+      "note": "过 ActionIntervalTime=350ms"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_summon",
+        "text_from": "item_name_summon"
+      },
+      "note": "CM_EAT 消费 魔法药(小)包（AniCount=2）⇒ @StdModeFunc2 ⇒ GMEXECUTE bb 神兽 1 0"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)（脚本先跑、物品后移除）"
+    },
+    {
+      "sleep": 2000,
+      "note": "等神兽首个 Run 出土并落定 SlaveList"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_rest",
+        "text_from": "item_name_rest"
+      },
+      "note": "CM_EAT 消费 金创药(小)包（AniCount=1）⇒ @StdModeFunc1 ⇒ GMEXECUTE Rest（SlaveRelax=true，宠物留在 map0）"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)"
+    },
+    {
+      "sleep": 500,
+      "note": "让 Rest 的实体写回落地"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_move",
+        "text_from": "item_name_move"
+      },
+      "note": "CM_EAT 消费 强效太阳水包（AniCount=3）⇒ @StdModeFunc3 ⇒ GMEXECUTE ff 0122 29 33（PositionMove 异图）"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)"
+    },
+    {
+      "sleep": 1500,
+      "note": "等换图落点/帧排水（SlaveRelax=true ⇒ 宠物不自动跟随，留 map0）"
+    },
+    {
+      "send": {
+        "ident": 3010,
+        "recog": "new_self_pos",
+        "tag": 2
+      },
+      "note": "CM_TURN 在新图 (29,33) 朝右：RecallSlave 的 GetFrontPosition=(30,33) 可走"
+    },
+    {
+      "sleep": 500,
+      "note": "过 ActionIntervalTime/让转向生效"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "spell_xy",
+        "param": 0,
+        "tag": "magic_id",
+        "series": 0
+      },
+      "note": "CM_SPELL(3017) 魔号 30 SINSU：recog=(30,33) 打包 X/Y；param=series=0 ⇒ target actor 0；CheckAmulet(5,1) 过门 → MakeSlave 因已有 1 只神兽返回 null → RecallSlave(\"神兽\") 将 map0 的神兽 SpaceMove 到主人当前图前方（nInt=1）"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          807
+        ],
+        "recog_is": "other"
+      },
+      "timeout_ms": 5000,
+      "note": "SM_SPACEMOVE_SHOW2(807) recog=宠物：异图回召成功并给出落点"
+    },
+    {
+      "sleep": 1000,
+      "note": "收尾排水（含 642 护身符耐久/638 等帧与 RNG 账本落盘）"
+    }
+  ]
+}
