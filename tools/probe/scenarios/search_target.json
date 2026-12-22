@@ -1,0 +1,115 @@
+{
+  "name": "search_target",
+  "description": "W-B WB-C1 / T-254 SearchTarget ClearTarget/RemoveAt 怪癖（多会话 s2 先登录 / s1 主号后登录）。map 0：角蝇(race103 BeeQueen, 291,622) 固定不动（不追人），s1 主号在 (291,623) 邻格，s2 基线在 (291,621) 邻格。先让两者登录并被 BeeQueen 的 VisibleActors 收录（顺序 [s2, s1]）；再令 s2 沿 15 步 waypoints 撤到 (278,606)（距怪 |dy|=16 >15 ⇒ 无效项）；BeeQueen 后续 SearchTarget 在无效项上走 ClearTargetCreat/RemoveAt + continue 跳项怪癖（该轮跳过 s1、清 TargetCret），后续轮再选回 s1 并恢复产仔/RM_HIT。判据：`--rng-log` 账本抽数序 + frames（SM_HIT(14) 与子体相关帧）两栈逐项对拍。说明：oracle 怪物 VisibleActors 仅收玩家（不因杀鸡尸入列），故用「第二玩家出 15 格」构造可清无效项而非死鸡；死鸡目标面由 T-253 场景覆盖。",
+  "sessions": [
+    "s2",
+    "s1"
+  ],
+  "params": {
+    "self_pos": 40829219,
+    "monster_pos": 40763683
+  },
+  "placement": {
+    "map": "0",
+    "x": 291,
+    "y": 623,
+    "note": "主号 s1 站位（角蝇 291,622 的南邻格）；s2=winplay6 基线 (291,621) 为北邻格"
+  },
+  "steps": [
+    {
+      "session": "s1",
+      "sleep": 2500,
+      "note": "等两会话都完成首轮 SearchViewRange/怪物视野收录（s2 先登录在前，s1 在后）"
+    },
+    {
+      "session": "s2",
+      "walk": {
+        "waypoints": [
+          [
+            290,
+            620
+          ],
+          [
+            289,
+            619
+          ],
+          [
+            288,
+            618
+          ],
+          [
+            287,
+            617
+          ],
+          [
+            286,
+            616
+          ],
+          [
+            285,
+            615
+          ],
+          [
+            284,
+            614
+          ],
+          [
+            283,
+            613
+          ],
+          [
+            282,
+            612
+          ],
+          [
+            281,
+            611
+          ],
+          [
+            280,
+            610
+          ],
+          [
+            279,
+            609
+          ],
+          [
+            279,
+            608
+          ],
+          [
+            279,
+            607
+          ],
+          [
+            278,
+            606
+          ]
+        ],
+        "interval_ms": 700
+      },
+      "note": "s2 沿 8 向可走路径 15 步撤到 (278,606)：|dy|=16 >15 ⇒ 成为 BeeQueen VisibleActors 的无效项（walk 用实测当前格逐格 CM_WALK，+GD ack；SM_MOVEFAIL 即失败）"
+    },
+    {
+      "session": "s1",
+      "sleep": 3000,
+      "note": "等 BeeQueen 多轮 SearchTarget：先清 s2 无效项并因 RemoveAt+continue 跳项清空目标，再在下一轮选回 s1；产仔/RM_HIT 是否按该节奏恢复由 frames/RNG 账本体现"
+    },
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          14
+        ],
+        "timeout_ms": 8000,
+        "recog_is": "other"
+      },
+      "note": "累计等到 BeeQueen 产仔 MakeChildBee 的 SM_HIT(14)（recog=角蝇≠自身）"
+    },
+    {
+      "session": "s1",
+      "sleep": 1000,
+      "note": "收尾泵帧/RNG 账本落盘"
+    }
+  ]
+}

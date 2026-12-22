@@ -1,0 +1,124 @@
+{
+  "name": "multi_session_probe",
+  "description": "WB-C5 / T-221 多会话探针真机场景：s1/s2/s3 独立账号/角色（口令仅运行期 env，见 profile）；0122 摆位 s1(20,33)、s2(32,33)=+12、s3(20,46)=13；say→SM_HEAR(40) 精确收件人集合（+12 内 s1+s2；13 格 s3 不收）；s2 回发确认双向；s3 发 CM_SOFTCLOSE(1009) 后退场，s1 再发应只达 s1+s2（断线后不收，若 s3 收即 extra 红）。expect_recipients 要求 body_text_contains 唯一 token，禁止放宽成有人收到就算过；本场景不重建 multi_session_smoke。",
+  "sessions": [
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "steps": [
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s1 登录帧（累计）"
+    },
+    {
+      "session": "s2",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s2 登录帧（累计）"
+    },
+    {
+      "session": "s3",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s3 登录帧（累计）"
+    },
+    {
+      "session": "s1",
+      "say": "WB221-BOUNDARY",
+      "note": "s1 发言；SendRefMsgRange=12 方形边界：s1 自己+s2(+12)应收，s3(13)不收"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "sessions": [
+          "s1",
+          "s2"
+        ],
+        "body_text_contains": "WB221-BOUNDARY",
+        "settle_ms": 200,
+        "timeout_ms": 3000
+      },
+      "note": "精确集合断言（缺 s2/多 s3 即失败）"
+    },
+    {
+      "session": "s2",
+      "say": "WB221-REPLY",
+      "note": "s2 回发（s1/s2 应达；s3 相对 s2 Chebyshev 13 不收）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "sessions": [
+          "s1",
+          "s2"
+        ],
+        "body_text_contains": "WB221-REPLY",
+        "settle_ms": 200,
+        "timeout_ms": 3000
+      },
+      "note": "双向收件人精确断言"
+    },
+    {
+      "session": "s3",
+      "send": {
+        "ident": 1009,
+        "recog": 0,
+        "param": 0
+      },
+      "note": "s3 CM_SOFTCLOSE(1009) 主动断开（profile finish none 防收尾 send-on-closed）"
+    },
+    {
+      "session": "s2",
+      "sleep": {
+        "ms": 600
+      },
+      "note": "留出 softclose 清场/断链时间"
+    },
+    {
+      "session": "s1",
+      "say": "WB221-AFTER-DROP",
+      "note": "s3 断线后再发；断线会话不得再收"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "sessions": [
+          "s1",
+          "s2"
+        ],
+        "body_text_contains": "WB221-AFTER-DROP",
+        "settle_ms": 300,
+        "timeout_ms": 3000
+      },
+      "note": "断线后精确收件人 s1+s2（s3 若出现在 actual ⇒ extra 红）"
+    },
+    {
+      "session": "s1",
+      "sleep": {
+        "ms": 300
+      },
+      "note": "收尾收帧"
+    }
+  ]
+}

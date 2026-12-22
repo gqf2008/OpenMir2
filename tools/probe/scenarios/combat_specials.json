@@ -1,0 +1,29 @@
+{
+  "name": "combat_specials",
+  "description": "W-B WB-C1 / T-242 怪物特技/产仔观察（profile combat_fixture）：map 0 (330,330) 玩家两侧各有 角蝇(race103 BeeQueen, 331,330) 与 幻影蜘蛛(race116 SpiderHouse, 329,330)，dc=0 不还手、attack_spd=500 使其尽快产仔。步骤仅等观察帧：wait_idents 14（recog_is other，RM_HIT→SM_HIT 由产仔者 SendRefMsg 发出）再 sleep 2500 泵出子体出现/自延时 500ms 的 RM_ZEN_BEE 后继效果。判据由 `--rng-log` 账本（产仔者 SearchTime/产仔/MakeChild RNG 顺序与同 tick 相对次序）与 frames/SM_HIT 比较器给出。未验子项（明确列出）：CloneMonster(Race=201) 扣主 MP（无 DB race 201 行且 MonGen 产出 Clone 无 Master）、RM_RANDOMSPACEMOVE/RM_DELAYPUSHED 投递（Rust 未建模，登记缺口）。",
+  "params": {
+    "self_pos": 21627210
+  },
+  "placement": {
+    "map": "0",
+    "x": 330,
+    "y": 330,
+    "note": "比奇省开阔格；两侧邻居分别放角蝇/幻影蜘蛛"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          14
+        ],
+        "timeout_ms": 12000,
+        "recog_is": "other"
+      },
+      "note": "等到任一产仔者 RM_HIT 发出的 SM_HIT(14)；recog_is=other 排除自身来源（玩家不攻击本场景）"
+    },
+    {
+      "sleep": 2500,
+      "note": "泵出 500ms 自投递与子体产出后的帧/RNG 抽数（产仔者 dc=0 不伤玩家；子体模板数值已被 profile 远端锚点覆盖为安全静止）"
+    }
+  ]
+}

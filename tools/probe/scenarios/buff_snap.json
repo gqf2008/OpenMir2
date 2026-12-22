@@ -1,0 +1,114 @@
+{
+  "name": "buff_snap",
+  "description": "W-B WB-C4 / T-227 buff 生产者接线（requires magic）。map0 (330,330) 起始；profile magic 配 14/15/31（level 0），equipment_seed 槽 5 护身符 Shape5/Dura30000 过 14/15 的 CheckAmulet(1,1)（各扣 100 耐久）。三步 CM_SPELL(3017) 点击自身格（recog=self_pos，X/Y 打包；param/series=0 无目标实体）依次施放 14 幽灵盾 / 15 神圣战甲术 / 31 魔法盾，各等 SM_MAGICFIRE(638) 并 sleep 800 收 100/657/52 等 buff 生产帧（14/15 的 MagMakeDefenceArea 中心格=自身格，自身 Race=Play 且默认 HAM_ALL ⇒ IsProperFriend 真；31 的 MagBubbleDefenceUp 加 MagicShield 并 StatusChanged 657）。末步以距自身 dx=9（> MagicAttackRage=8）的 far_pos 打 31：距离门失败仅回 SM_MAGICFIRE_FAIL(639)，零 RNG/零 buff。**必须 `--rng-log`**；无 ignore。未验边界：本场景 targetObject=null，`CretInNearXy` 非空目标 snap 分支（CM_SPELL 目标 ActorId 需把 32-bit 拆成 param/series 两 u16，现有 probe DSL 无 32-bit actor 拆分/发现变量）未在 live 触发；cetin_near_xy 窗口上界/掩码格由既有 Rust 离线牙覆盖，如要 live 覆盖需另开 probe 变量/夹具卡；14/15 对第二玩家友军分支未验。",
+  "requires": [
+    "magic"
+  ],
+  "params": {
+    "self_pos": 21627210,
+    "far_pos": 21627201,
+    "magic_def": "14",
+    "magic_mag": "15",
+    "magic_shield": "31"
+  },
+  "placement": {
+    "map": "0",
+    "x": 330,
+    "y": 330,
+    "note": "map0 开阔格；无默认 MonGen/NPC；self_pos=(330,330)，far_pos=(321,330) dx=9 越 MagicAttackRage=8"
+  },
+  "steps": [
+    {
+      "sleep": 500,
+      "note": "进世界后稳定（角色默认 HAM_ALL；`magic` 夹具已写入 14/15/31）"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": "magic_def",
+        "series": 0
+      },
+      "note": "CM_SPELL 魔号 14 幽灵盾：点击自身格（中心格=自身）；CheckAmulet(1,1) 用槽 5 护身符；MagMakeDefenceArea 只读中心格 → 自身 DefenceUp，发绿字 100/657/52 等"
+    },
+    {
+      "wait_for": 638,
+      "timeout_ms": 3000,
+      "note": "SM_MAGICFIRE(638) 成功支（DoSpell boSpellFire=true）"
+    },
+    {
+      "sleep": 800,
+      "note": "收 buff 应用帧（SysMsg/RecalcAbilitys/657 等）与 RNG 落盘"
+    },
+    {
+      "sleep": 1600,
+      "note": "过 MagicAttackInterval（Delay 40 + 1350 = 1390ms）"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": "magic_mag",
+        "series": 0
+      },
+      "note": "CM_SPELL 魔号 15 神圣战甲术：同样点击自身格；护身符扣 100；自身 MagDefenceUp"
+    },
+    {
+      "wait_for": 638,
+      "timeout_ms": 3000,
+      "note": "SM_MAGICFIRE(638)"
+    },
+    {
+      "sleep": 800,
+      "note": "收 buff 应用帧"
+    },
+    {
+      "sleep": 1600,
+      "note": "过 MagicAttackInterval"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": "magic_shield",
+        "series": 0
+      },
+      "note": "CM_SPELL 魔号 31 魔法盾：无需护身符；MagBubbleDefenceUp 加 MagicShield，StatusChanged 发 657（旧状态!=新状态）"
+    },
+    {
+      "wait_for": 638,
+      "timeout_ms": 3000,
+      "note": "SM_MAGICFIRE(638)"
+    },
+    {
+      "sleep": 800,
+      "note": "收 657/状态帧与 RNG 落盘"
+    },
+    {
+      "sleep": 1600,
+      "note": "过 MagicAttackInterval"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "far_pos",
+        "param": 0,
+        "tag": "magic_shield",
+        "series": 0
+      },
+      "note": "CM_SPELL 魔号 31 点击 (321,330)，dx=9 > MagicAttackRage=8，且 targetObject=null 不 snap ⇒ DoSpell 距离门 false ⇒ ClientSpellXY 发 RM_MAGICFIREFAIL"
+    },
+    {
+      "wait_for": 639,
+      "timeout_ms": 3000,
+      "note": "SM_MAGICFIRE_FAIL(639)：越界零抽数、零新 buff 的硬帧（不是 638）"
+    },
+    {
+      "sleep": 500,
+      "note": "收尾排水"
+    }
+  ]
+}

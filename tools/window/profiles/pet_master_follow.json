@@ -1,0 +1,231 @@
+{
+  "format": "card-window-profile/1",
+  "name": "pet_master_follow",
+  "description": "W-B WB-C4 / T-241 怪物 master follow（异图/超距/SlaveRelax）场景 profile。map0 起始 (330,330)；fixtures.files 注入 Envir/Market_Def/QFunction-0.txt 五个 @StdModeFunc* 标签，每个 #ACT 只放一条 GMEXECUTE：`Rest`（Ani1 ×2：开/关 SlaveRelax）、`bb 神兽 1 0`（Ani2：召唤神兽，GM RecallMobCommand 设置 Master=PlayerActor、SlaveList.Add；oracle 注释掉 IsSlave，照原样）、`ff 0122 29 33`（Ani3：PositionMove 异图落点）、`ff 0 352 330`（Ani45：同图距起点 22 格 >20）、`ff 0 330 330`（Ani46：回起点图/格）。fixtures.inventory_replace 槽 40..45 种入 6 件 StdMode31 触发器物品（金创药(小)包/金创药(中)包/魔法药(小)包/强效太阳水包/金条/金砖；make_index 900101/900102/900201/900301/900451/900461）；场景用 CM_EAT(1006) recog=make_index 触发对应 @StdModeFunc<N> 脚本（脚本先跑、物品随后移除，随后等 SM_EAT_OK(635)）。**必须 `--rng-log`**（GM 召唤/切换/PositionMove 的构造抽与 RNG 流水；`ff` 落点可走时 SpaceMoveGetRandXY 首轮成功=零抽，但宠物 SpaceMove/ElfMonster ctor 等仍入账）。无 ignore-idents。未验：怪物 SpaceMove/跨服支、ElfMonster→ElfWarrior 换形（Master 有 TargetCret/LastHiter 时才触发，本场景不制造目标）按 whitelist 既有登记保留。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 35000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "files": {
+      "Envir/Market_Def/QFunction-0.txt": "[@StdModeFunc1]\n#ACT\nGMEXECUTE Rest\n\n[@StdModeFunc2]\n#ACT\nGMEXECUTE bb 神兽 1 0\n\n[@StdModeFunc3]\n#ACT\nGMEXECUTE ff 0122 29 33\n\n[@StdModeFunc45]\n#ACT\nGMEXECUTE ff 0 352 330\n\n[@StdModeFunc46]\n#ACT\nGMEXECUTE ff 0 330 330\n"
+    },
+    "inventory_replace": [
+      {
+        "position": 40,
+        "index": 13,
+        "make_index": 900101,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "金创药(小)包（StdMode31；AniCount=1 ⇒ @StdModeFunc1 = GMEXECUTE Rest（第 1 次：SlaveRelax=true）；make_index=900101）"
+      },
+      {
+        "position": 41,
+        "index": 15,
+        "make_index": 900102,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "金创药(中)包（StdMode31；AniCount=1 ⇒ @StdModeFunc1 = GMEXECUTE Rest（第 2 次：SlaveRelax=false）；make_index=900102）"
+      },
+      {
+        "position": 42,
+        "index": 14,
+        "make_index": 900201,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "魔法药(小)包（StdMode31；AniCount=2 ⇒ @StdModeFunc2 = GMEXECUTE bb 神兽 1 0（召唤神兽，Master=自身）；make_index=900201）"
+      },
+      {
+        "position": 43,
+        "index": 27,
+        "make_index": 900301,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "强效太阳水包（StdMode31；AniCount=3 ⇒ @StdModeFunc3 = GMEXECUTE ff 0122 29 33（异图落点）；make_index=900301）"
+      },
+      {
+        "position": 44,
+        "index": 60,
+        "make_index": 900451,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "金条（StdMode31；AniCount=45 ⇒ @StdModeFunc45 = GMEXECUTE ff 0 352 330（同图 >20 格落点）；make_index=900451）"
+      },
+      {
+        "position": 45,
+        "index": 61,
+        "make_index": 900461,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "金砖（StdMode31；AniCount=46 ⇒ @StdModeFunc46 = GMEXECUTE ff 0 330 330（回 map0 原落点）；make_index=900461）"
+      }
+    ],
+    "note": "T-241 宝宝/主从夹具走既有生产可达路径：fixtures.files 注入 QFunction-0.txt 的 @StdModeFunc{1,2,3,45,46} 各一条 GMEXECUTE；fixtures.inventory_replace 在槽 40..45 种入 6 件 StdMode31 触发器物品（不同 AniCount 对应不同 label；用 CM_EAT 消费后脚本先跑、物品后移除）。不改产品、不新增 card_window schema；两侧同声明、停栈还原。"
+  }
+}

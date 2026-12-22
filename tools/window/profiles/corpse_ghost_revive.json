@@ -1,0 +1,214 @@
+{
+  "format": "card-window-profile/1",
+  "name": "corpse_ghost_revive",
+  "description": "WB-C3 / T-239 尸体/幽灵/复活 world_observe ≥300s：placement map0 (605,578)，fixtures.monsters 刷两只受控鸡/鹿（hp=1、speed=0：鸡 (606,578) zen_minutes=1 → ZenTime=60s，makeGhostTime=max(10s,ZenTime-20s)=40s < 部署 Config.MakeGhostTime cap=90s，真正走 ZenTime-20s 支，60s 后重新可复活；鹿 (604,578) zen_minutes=360 → 21600s-20s 被部署 cap=90s 截成 90s，走 cap 支）；fixtures.inventory_replace 预置木剑#5001@40 供穿武器击杀；fixtures.level=30（同写 characters.Level 与 characters_ablity.Level，登录读后者）+ hp=128 保活（winplay0 Job=1 Wizard L30 公式 MaxHP=128 可达）。场景穿木剑后依次 track 击杀鸡/鹿，随后仅 sleep 320s 观察变尸/复活/移除帧（两帧 RM_TURN 等由窗口帧判据分析）。注意部署 Server.conf（两侧私有根 line 357）MakeGhostTime=90000（90s，非默认 180000），故无法在 fixture 内保 180s 分支；5 分钟移除属 CanReAlive=false/Ghost==true 分支，MonGen 夹具生成的 cert 恒 CanReAlive=true，当前不可达 ⇒ 标『部分/未验』。probe_timeout_ms=450000 覆盖登录+击杀+320s 观察（≥约420s）；执行显式 --rng-log 固定种子并确认 rng_log_trim.trimmed==false。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 450000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "placement": {
+    "map": "0",
+    "x": 605,
+    "y": 578,
+    "note": "T-239 观察点；map0 (605,578) 可走，(606,578)/(604,578) 邻格可走（受控怪落点）。"
+  },
+  "fixtures": {
+    "level": 30,
+    "hp": 128,
+    "monsters": [
+      {
+        "map": "0",
+        "x": 606,
+        "y": 578,
+        "name": "鸡",
+        "count": 1,
+        "hp": 1,
+        "speed": 0,
+        "zen_minutes": 1
+      },
+      {
+        "map": "0",
+        "x": 604,
+        "y": 578,
+        "name": "鹿",
+        "count": 1,
+        "hp": 1,
+        "speed": 0,
+        "zen_minutes": 360
+      }
+    ],
+    "inventory_replace": [
+      {
+        "position": 40,
+        "index": 207,
+        "make_index": 5001,
+        "std_mode": 5,
+        "ani_count": 1,
+        "dura": 4000,
+        "dura_max": 4000,
+        "note": "木剑 StdMode5 Shape1 ⇒ ani_count=1；CM_TAKEONITEM 装备后 Dc>0 可击杀 hp=1 目标"
+      }
+    ],
+    "note": "T-239：两只受控 MonGen 怪（鸡 zen_minutes=1 → ZenTime 60s → ZenTime-20s=40s < 部署 cap 90s；鹿 zen_minutes=360 → 部署 MakeGhostTime=90000ms cap 90s）+ 木剑 + L30（两表同写）/HP128（Wizard L30 公式上限）保活；停栈还原 MonGen/DB。"
+  }
+}

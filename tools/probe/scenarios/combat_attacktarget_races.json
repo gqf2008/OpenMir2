@@ -1,0 +1,29 @@
+{
+  "name": "combat_attacktarget_races",
+  "description": "W-B WB-C1 / T-255：map 0 (330,330) 六个相邻受控怪覆盖可达 races 82 毒蜘蛛(331,330)、119 花吻蜘蛛(331,331)、130 爆毒蚂蚁(330,331)、91 火焰沃玛(329,331)、107 触龙神(329,330)、105 楔蛾(329,329)；统一 dc=1/dcmax=1/hit=255/walk_spd=200/attack_spd=5000，首击 2–5s 内共 6 点伤害（玩家 HP16 安全）。判据：`--rng-log` 账本抽数序 + frames 逐项对拍。114/117/118/215 不可达豁免，不在场景造数据。 **race107 可达性披露（未验子项）**：触龙神=CentipedeKingMonster 继承 StickMonster，构造期 FixedHideMode=true；oracle 普通 MonGen 怪的 VisibleActors 由玩家 SearchViewRange 的 RM_UPDATEVIEWRANGE 填充，而该发送条件要求 `!baseObject.FixedHideMode`，且本类非 Guard/ArcherGuard/SlaveMonster、IsSlave=false ⇒ 常规路径下它不会被玩家看见也不会收到视野更新、10s 出土/AttackTarget 无法触发（与 DigOutZombi 同型可见性阻断；除非另以纯玩家不可达的 slave/脚本构造）。本场景仍按 race 107 刷怪并留足 ~13s 窗口以观察双栈行为；race107 的攻击抽数/帧面在本卡列未验，不把「两侧都没帧」当覆盖。",
+  "params": {
+    "self_pos": 21627210
+  },
+  "placement": {
+    "map": "0",
+    "x": 330,
+    "y": 330,
+    "note": "map0 开阔格，六邻格各一只可达 race 目标"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          14
+        ],
+        "timeout_ms": 15000,
+        "recog_is": "other"
+      },
+      "note": "等任一目标攻击的 SM_HIT(14)（recog=攻击者≠自身）"
+    },
+    {
+      "sleep": 12000,
+      "note": "覆盖 race107 触龙神（CentipedeKing：FixedHideMode 起手，存活 10s 后出土再 +3s 才攻击，~13s 首击）与其余 race 的 2–5s 首击窗口；多轮 dc=1 伤害由 profile 的 明光凰甲 归零（玩家 HP16 安全）。逐 race 抽数账本/帧面由比较器核对。"
+    }
+  ]
+}

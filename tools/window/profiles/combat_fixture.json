@@ -1,0 +1,234 @@
+{
+  "format": "card-window-profile/1",
+  "name": "combat_fixture",
+  "description": "W-B WB-C1 / T-242 怪物特技/产仔 profile（配 scenario combat_specials）。map 0 玩家 (330,330)；fixtures.monsters 前插 `角蝇`(race 103 BeeQueen, 331,330) 与 `幻影蜘蛛`(race 116 SpiderHouse, 329,330)，`attack_spd=500` 促使产仔门尽快满足；`dc=0/dcmax=0` 保证不还手；产仔者 `walk_spd=200`（若设 65535 会过不了 BeeQueen/SpiderHouse `Run` 的 `(now-WalkTick)>=WalkSpeed` 门、永不产仔），子体远端锚点 `walk_spd=65535` 保持静止。子体名 `蝙蝠`/`爆裂蜘蛛` 也按名覆写为 hp=1000/dc=0/dcmax=0 并各在远端 (345,330)/(330,350) 放 1 只（>12 格，不参与视野），只为让 `RegenMonsterByName` 读到受控数值；否则 爆裂蜘蛛 DC=20-40 会直接击杀 winplay0。**真机运行必须加 `--rng-log`**（产仔抽数序/构造抽与 SM_HIT(14) 帧面）；无 ignore。未验：CloneMonster(Race=201) 扣主 MP（monsters 表无 201 行且 MonGen 产出的 Clone 无 Master，当前夹具不可达）、RM_RANDOMSPACEMOVE/RM_DELAYPUSHED 投递未建模（登记缺口，不在场景伪造）。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 30000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "monsters": [
+      {
+        "map": "0",
+        "x": 331,
+        "y": 330,
+        "name": "角蝇",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 0,
+        "dcmax": 0,
+        "hit": 0,
+        "walk_spd": 200,
+        "attack_spd": 500
+      },
+      {
+        "map": "0",
+        "x": 329,
+        "y": 330,
+        "name": "幻影蜘蛛",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 0,
+        "dcmax": 0,
+        "hit": 0,
+        "walk_spd": 200,
+        "attack_spd": 500
+      },
+      {
+        "map": "0",
+        "x": 345,
+        "y": 330,
+        "name": "蝙蝠",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 0,
+        "dcmax": 0,
+        "hit": 0,
+        "walk_spd": 65535,
+        "attack_spd": 60000
+      },
+      {
+        "map": "0",
+        "x": 330,
+        "y": 350,
+        "name": "爆裂蜘蛛",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 0,
+        "dcmax": 0,
+        "hit": 0,
+        "walk_spd": 65535,
+        "attack_spd": 60000
+      }
+    ],
+    "note": "T-242 产仔观察：角蝇/幻影蜘蛛 + 子体模板数值覆写（远端锚点）；两侧同声明"
+  }
+}

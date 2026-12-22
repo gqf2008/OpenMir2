@@ -1,0 +1,218 @@
+{
+  "format": "card-window-profile/1",
+  "name": "search_target",
+  "description": "W-B WB-C1 / T-254 SearchTarget ClearTarget/RemoveAt 怪癖 profile（多会话，顺序 s2=winplay6 先登录、s1=winplay0 主号后登录）。map 0：角蝇(race103 BeeQueen) 固定在 (291,622)（不追人、不位移；其 Run 内调 `AnimalObject.SearchTarget`），主号 s1 placement 在 (291,623)（邻格），s2 基线在 (291,621)（邻格）。BeeQueen 的 VisibleActors 只由玩家 `RM_UPDATEVIEWRANGE` 填充（oracle 不把别的怪塞进去），先登录的 s2 在列表前、s1 在后；s2 按场景 walk 撤离到 (278,606)（距怪 |dy|=16 >15）变成无效项，下一次 SearchTarget 走 `ClearTargetCreat`/`RemoveAt` + `continue`（i++）跳项支 ⇒ 该轮 s1 被跳过、TargetCret 被清空；后续轮再选回 s1。BeeQueen `walk_spd=200`（Run 门放行）、`attack_spd=500`、`dc=0/dcmax=0` 不还手；hp=1000。子体模板 `蝙蝠` 在远端 (345,330) 仅作数值覆写锚点（hp=1000/dc=0/dcmax=0/walk_spd=65535/attack_spd=60000），避免子体伤人或走位。**必须 `--rng-log`** 核对 SearchTarget/产仔抽数与 SM_HIT(14) 帧面；无 ignore。多会话口令只走运行期环境，禁止写盘。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 40000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "sessions": [
+    {
+      "name": "s2",
+      "account": "winplay6",
+      "char_name": "winplay6",
+      "note": "先登录的观察玩家，基线 (291,621)；按场景 walk 撤离 >15 格成为 VisibleActors 无效项"
+    },
+    {
+      "name": "s1",
+      "account": "winplay0",
+      "char_name": "winplay0",
+      "note": "主号，placement (291,623) 邻格；后登录，位于 VisibleActors 后位（被无效项 skip 的合法项）"
+    }
+  ],
+  "fixtures": {
+    "monsters": [
+      {
+        "map": "0",
+        "x": 291,
+        "y": 622,
+        "name": "角蝇",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 0,
+        "dcmax": 0,
+        "hit": 0,
+        "walk_spd": 200,
+        "attack_spd": 500
+      },
+      {
+        "map": "0",
+        "x": 345,
+        "y": 330,
+        "name": "蝙蝠",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 0,
+        "dcmax": 0,
+        "hit": 0,
+        "walk_spd": 65535,
+        "attack_spd": 60000
+      }
+    ],
+    "note": "T-254：角蝇 (291,622) + 远端 蝙蝠 数值覆写锚点；两会话 s2/s1 见 sessions"
+  }
+}

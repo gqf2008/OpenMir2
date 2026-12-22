@@ -218,7 +218,9 @@ PROFILE_FORMAT = "card-window-profile/1"
 POST_STOP_KEYS = ("db_snapshot", "logs", "note")
 PROFILE_PLACEMENT_KEYS = ("map", "x", "y", "note", "allow_blocked")
 SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
-PROFILE_SESSION_KEYS = ("name", "account", "char_name", "server_name", "note")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+PROFILE_SESSION_KEYS = ("name", "account", "char_name", "server_name", "note",
+                        "password_env", "placement")
 DISCOVERY_FORMAT = "param-discovery/1"
 DISCOVERED_FORMAT = "discovered/1"
 #: 默认 discovery 场景：进世界后点「最近一条非自己的 SM_TURN」→ 收 SM_MERCHANTSAY(643)。
@@ -862,8 +864,19 @@ def _join_argv(argv):
     return " ".join(out)
 
 
+def _redact_session_json(raw):
+    try:
+        obj = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if isinstance(obj, dict) and "password" in obj:
+        obj["password"] = "***"
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return raw
+
+
 def _redact_argv(argv):
-    """命令行进日志/README 前把 --password 的值抹掉（真跑仍用原 argv）。"""
+    """命令行进日志/README 前把 --password / --session-json 的密码抹掉（真跑仍用原 argv）。"""
     out = list(argv)
     redact = False
     for i, a in enumerate(out):
@@ -874,6 +887,11 @@ def _redact_argv(argv):
             redact = True
         elif isinstance(a, str) and a.startswith("--password="):
             out[i] = "--password=***"
+        elif a == "--session-json":
+            if i + 1 < len(out):
+                out[i + 1] = _redact_session_json(out[i + 1])
+        elif isinstance(a, str) and a.startswith("--session-json="):
+            out[i] = "--session-json=" + _redact_session_json(a.split("=", 1)[1])
     return out
 
 
@@ -1068,8 +1086,53 @@ def profile_sessions(prof):
             raise ConfigError("%s.note 必须是字符串" % where)
         if note:
             row["note"] = note
+        pe = it.get("password_env")
+        if pe is not None:
+            if not isinstance(pe, str) or not ENV_NAME_RE.match(pe):
+                raise ConfigError("%s.password_env 必须是合法环境变量名（实际 %r）"
+                                  % (where, pe))
+            row["password_env"] = pe
+        if "placement" in it:
+            pl = it["placement"]
+            wpl = "%s.placement" % where
+            if not isinstance(pl, dict):
+                raise ConfigError("%s 必须是对象（map/x/y）" % wpl)
+            bad_pl = set(pl) - set(PROFILE_PLACEMENT_KEYS)
+            if bad_pl:
+                raise ConfigError("%s 有未知键 %s（fail-closed）"
+                                  % (wpl, sorted(bad_pl)))
+            mp = pl.get("map")
+            if not isinstance(mp, str) or not mp or not PLACEMENT_MAP_RE.match(mp):
+                raise ConfigError("%s.map=%r 非法（只允许 [A-Za-z0-9_]{1,10}）" % (wpl, mp))
+            for axis in ("x", "y"):
+                v = pl.get(axis)
+                if not isinstance(v, int) or isinstance(v, bool) or not (0 <= v <= 0xFFFF):
+                    raise ConfigError("%s.%s 必须是 0..65535 整数（实际 %r）"
+                                      % (wpl, axis, v))
+            if pl.get("note") is not None and not isinstance(pl.get("note"), str):
+                raise ConfigError("%s.note 必须是字符串" % wpl)
+            ab = pl.get("allow_blocked", False)
+            if not isinstance(ab, bool):
+                raise ConfigError("%s.allow_blocked 必须是布尔" % wpl)
+            row["placement"] = {"map": mp, "x": int(pl["x"]), "y": int(pl["y"]),
+                                "note": pl.get("note") or "", "allow_blocked": ab,
+                                "source": "profile.sessions"}
         out.append(row)
+    pls = [x for x in out if x.get("placement") is not None]
+    if pls and len(pls) != len(out):
+        raise ConfigError("profile.sessions 的 placement 必须所有会话都声明或都不声明（fail-closed）")
+    if pls and prof.get("placement") is not None:
+        raise ConfigError("profile.placement 与 profile.sessions[].placement 不能同时声明（fail-closed）")
     return out
+
+
+def profile_session_placements(prof):
+    """多会话预置位：返回 [{session, account, char_name, placement}] 或 None。"""
+    ps = profile_sessions(prof)
+    if not ps or not any(x.get("placement") is not None for x in ps):
+        return None
+    return [{"session": x["name"], "account": x["account"],
+             "char_name": x["char_name"], "placement": x["placement"]} for x in ps]
 
 
 def scenario_sessions(path):
@@ -1614,6 +1677,10 @@ def build_probe_argv(side_cfg, ctx, prof, password, vars_argv=None):
             for key in ("account", "char_name", "server_name"):
                 if sess.get(key):
                     spec[key] = sess[key]
+            env_name = sess.get("password_env")
+            if env_name:
+                secret = os.environ.get(env_name)
+                spec["password"] = secret if secret else "<ENV:%s unset>" % env_name
             argv += ["--session-json",
                      json.dumps(spec, ensure_ascii=False, separators=(",", ":"))]
     for extra in side_cfg.get("probe_extra") or []:
@@ -4981,7 +5048,8 @@ def check_rng_ledger(path):
 #:   * `config_overrides` / `castle_list` / `castle_files` —— 配置文件与城堡前置
 #:     （卡 `openmir2-window-fixture-castle`）。
 FIXTURE_KEYS = ("monsters", "config_overrides", "castle_list", "castle_files", "level",
-                "inventory_replace", "inventory_drop", "equipment_seed", "files", "note")
+                "hp", "inventory_replace", "inventory_drop", "equipment_seed", "files",
+                "note")
 
 #: 卡 `openmir2-gm-script-fixture` A5：`fixtures.files` 的白名单根 —— 只许写
 #: `<envir_root>/Envir/` 下的相对路径（脚本注入面），禁绝对路径与 `..`。
@@ -5279,8 +5347,26 @@ FIXTURE_CASTLE_KEYS = {
 FIXTURE_CASTLE_MAX = 8
 #: 生产内容根：窗口夹具只许写私有根（写到这里 = 改冻结内容，直接拒绝）。
 FIXTURE_PROD_ROOT = "E:/MirServer"
+#: 怪物数值覆盖字段（W-B WB-C1 / T-206/242/249/253/254/255；WB-C6 R2 加 MAC）：
+#: 原卡 `openmir2-cardwindow-monster-fixture-override` 只给 HP/SPEED；战斗场景还需要
+#: 可控 AC/DC/HIT/步速/攻击节拍（确定性命中与伤害、怪不还手/不走位）；WB-C6 的
+#: magic9 受控目标还需把 MAC（魔防）覆写为 0（否则 L0 伤害 10 被吸成 0，无 31/656）。
+#: 键名 → (DB 列, 下界, 上界)，全部只写测试库 `mir2_test_data*`、两侧同声明、先登记后写、
+#: 停栈整行回滚。
+FIXTURE_MONSTER_OVERRIDE_FIELDS = (
+    ("hp", "HP", 1, 65535),
+    ("speed", "SPEED", 0, 255),
+    ("ac", "AC", 0, 65535),
+    ("dc", "DC", 0, 65535),
+    ("dcmax", "DCMAX", 0, 65535),
+    ("hit", "HIT", 0, 255),
+    ("walk_spd", "WALK_SPD", 200, 65535),
+    ("attack_spd", "ATTACK_SPD", 200, 65535),
+    ("mac", "MAC", 0, 65535),
+)
+FIXTURE_MONSTER_COLUMNS = {k: col for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS}
 #: 单个怪物夹具条目的字段白名单。
-FIXTURE_MONSTER_ALLOWED = {"map", "x", "y", "name", "count", "hp", "speed", "mac"}
+FIXTURE_MONSTER_ALLOWED = {"map", "x", "y", "name", "count"} | set(FIXTURE_MONSTER_COLUMNS) | {"zen_minutes"}
 
 
 def _validate_monsters(mons, where):
@@ -5318,10 +5404,9 @@ def _validate_monsters(mons, where):
             raise ConfigError("%s.count 必须是 1..100 的整数（实际 %r）" % (w, count))
         spec_out = {"map": mp.strip(), "x": m["x"], "y": m["y"],
                     "name": name, "count": count}
-        # 卡 openmir2-cardwindow-monster-fixture-override：可选 HP/SPEED/MAC 覆盖（per-name）。
-        # WB-C6 R2：mac（魔防 MAC）用于 magic9 命中受控目标（MAC=100 会让 L0 伤害 10 被吸成 0）
-        # 时把 MAC 覆写设 0；范围 0..65535（monsters.MAC int(11)）。
-        for k, lo, hi in (("hp", 1, 65535), ("speed", 0, 255), ("mac", 0, 65535)):
+        # 卡 openmir2-cardwindow-monster-fixture-override：可选数值覆盖（per-name）。
+        # WB-C1 扩到 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD；范围/类型/未知键仍 fail-closed。
+        for k, _col, lo, hi in FIXTURE_MONSTER_OVERRIDE_FIELDS:
             if k in m:
                 v = m[k]
                 if not isinstance(v, int) or isinstance(v, bool):
@@ -5330,16 +5415,23 @@ def _validate_monsters(mons, where):
                     raise ConfigError("%s.%s=%r 越界（允许 %d..%d；fail-closed）"
                                       % (w, k, v, lo, hi))
                 spec_out[k] = v
+        if "zen_minutes" in m:
+            zm = m["zen_minutes"]
+            if (not isinstance(zm, int) or isinstance(zm, bool)
+                    or not (1 <= zm <= 360)):
+                raise ConfigError("%s.zen_minutes 必须是 1..360 的整数（实际 %r；MonGen "
+                                  "ZenTime 列以分钟计，fail-closed）" % (w, zm))
+            spec_out["zen_minutes"] = zm
         out.append(spec_out)
     # per-name 覆盖：同名条目共享同一 monsters 行；不同覆盖值必须显式拒绝（fail-closed）。
     seen = {}
     for spec in out:
-        ov = (spec.get("hp"), spec.get("speed"), spec.get("mac"))
-        if ov == (None, None, None):
+        ov = tuple(spec.get(k) for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+        if all(v is None for v in ov):
             continue
         nm = spec["name"]
         if nm in seen and seen[nm] != ov:
-            raise ConfigError("%s 同名怪物 %r 声明了不同的 hp/speed/mac 覆盖：%r vs %r"
+            raise ConfigError("%s 同名怪物 %r 声明了不同的数值覆盖：%r vs %r"
                               "（per-name 覆盖下同名共享同一行，fail-closed）"
                               % (where, nm, list(seen[nm]), list(ov)))
         seen[nm] = ov
@@ -5492,7 +5584,7 @@ def _validate_fixture_decl(decl, where):
     if not isinstance(note, str):
         raise ConfigError("%s.note 必须是字符串" % where)
     out = {"monsters": None, "config_overrides": {}, "castle_list": None,
-           "castle_files": {}, "level": None, "inventory_replace": None,
+           "castle_files": {}, "level": None, "hp": None, "inventory_replace": None,
            "inventory_drop": None, "equipment_seed": None, "note": note}
     if "monsters" in decl:
         out["monsters"] = _validate_monsters(decl["monsters"], where + ".monsters")
@@ -5516,12 +5608,20 @@ def _validate_fixture_decl(decl, where):
             raise ConfigError("%s.level 必须是 1..255 的整数（实际 %r；characters.Level 是 "
                               "int(11)，部署最大 255）" % (where, lv))
         out["level"] = lv
+    if "hp" in decl:
+        hp = decl["hp"]
+        if (not isinstance(hp, int) or isinstance(hp, bool)
+                or not (1 <= hp <= 32767)):
+            raise ConfigError("%s.hp 必须是 1..32767 的整数（实际 %r；characters_ablity."
+                              "Hp/MaxHP 是 smallint(11)）" % (where, hp))
+        out["hp"] = hp
     if not (out["monsters"] or out["config_overrides"]
             or out["castle_list"] is not None or out["castle_files"] or out["files"]
-            or out["level"] is not None or out["inventory_replace"]
-            or out["inventory_drop"] or out["equipment_seed"]):
+            or out["level"] is not None or out["hp"] is not None
+            or out["inventory_replace"] or out["inventory_drop"]
+            or out["equipment_seed"]):
         raise ConfigError("%s 只声明了 note：至少要给 monsters / config_overrides / "
-                          "castle_list / castle_files / level / inventory_replace / "
+                          "castle_list / castle_files / level / hp / inventory_replace / "
                           "inventory_drop / equipment_seed 之一" % where)
     return out
 
@@ -5549,8 +5649,8 @@ def profile_fixtures(prof, side=None):
 
 
 def _fixture_symmetry_key(decl):
-    """两侧必须一致的**七项**：castle 三件套（`castle_list` / `castle_files` /
-    `config_overrides`）+ `level` + `inventory_replace` + `inventory_drop` +
+    """两侧必须一致的**八项**：castle 三件套（`castle_list` / `castle_files` /
+    `config_overrides`）+ `level` + `hp` + `inventory_replace` + `inventory_drop` +
     `equipment_seed`。
 
     `monsters` **不**在这些里（怪物夹具允许按侧独立声明；其语义是「往本侧 MonGen 前插」，
@@ -5567,6 +5667,7 @@ def _fixture_symmetry_key(decl):
             json.dumps(decl.get("config_overrides") or {}, sort_keys=True,
                        ensure_ascii=False),
             decl.get("level"),
+            decl.get("hp"),
             json.dumps(decl.get("inventory_replace") or [], sort_keys=True,
                        ensure_ascii=False),
             json.dumps(decl.get("inventory_drop") or [], sort_keys=True,
@@ -5593,19 +5694,20 @@ def _check_fixture_symmetry(fixtures_by_side):
         for side in sorted(keys):
             decl = fixtures_by_side[side] or {}
             shown.append("%s{castle_list=%r, castle_files=%r, config_overrides=%r, "
-                         "level=%r, inventory_replace=%r, inventory_drop=%r, "
+                         "level=%r, hp=%r, inventory_replace=%r, inventory_drop=%r, "
                          "equipment_seed=%r}"
                          % (side, decl.get("castle_list"),
                             decl.get("castle_files") or {},
                             decl.get("config_overrides") or {},
                             decl.get("level"),
+                            decl.get("hp"),
                             decl.get("inventory_replace"),
                             decl.get("inventory_drop"),
                             decl.get("equipment_seed")))
         raise ConfigError(
-            "两侧夹具不一致（castle 三件套 / level / inventory）（%s）：`castle_list` 会让 "
+            "两侧夹具不一致（castle 三件套 / level / hp / inventory）（%s）：`castle_list` 会让 "
             "`castle_list_symmetry` 门失效（门在写盘**之前**检查，夹具在写**之后**生效）；"
-            "`castle_files`/`config_overrides`/`level`/`inventory_*`/`equipment_seed` "
+            "`castle_files`/`config_overrides`/`level`/`hp`/`inventory_*`/`equipment_seed` "
             "不同则两侧运行时状态不同、对拍无效 ⇒ 把这些项只写在**顶层 fixtures**（两侧同值）；"
             "若某侧必须用 `sides.<side>.fixtures` 覆盖，也要把同一份声明一起带上"
             % ", ".join(shown))
@@ -6045,6 +6147,189 @@ def level_evidence(res):
     return out
 
 
+def _parse_hp_row(out):
+    """解析 HP 夹具读行（COUNT, Hp, MaxHP, 其余列 MD5 指纹）。"""
+    lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+    if len(lines) != 1:
+        raise ConfigError("HP 夹具读行结果不是 1 行（实际 %d 行）：%r"
+                          % (len(lines), out[:300]))
+    parts = lines[0].split("\t")
+    if len(parts) != 4:
+        raise ConfigError("HP 夹具读行结果的列数不是 4（实际 %d）：%r"
+                          % (len(parts), lines[0][:300]))
+    try:
+        return {"count": int(parts[0]), "hp": int(parts[1]),
+                "maxhp": int(parts[2]), "fp": parts[3]}
+    except ValueError as e:
+        raise ConfigError("HP 夹具读行结果无法解析：%r（%s）" % (lines[0][:300], e))
+
+
+def _hp_ablity_read_sql(db, player_id, columns):
+    """读 characters_ablity 单行：COUNT, Hp, MaxHP, 其余列 MD5 指纹。"""
+    decl_cols = ("Hp", "MaxHP")
+    fp_cols = [c for c in columns if c not in decl_cols]
+    fp_inner = ("MD5(CONCAT_WS(%s))" % ", CHAR(31), ".join(
+        "IFNULL(CAST(`%s` AS CHAR), '~')" % c for c in fp_cols)) if fp_cols else "''"
+    return (
+        "SELECT COUNT(*), COALESCE(MIN(`Hp`), 0), COALESCE(MIN(`MaxHP`), 0),\n"
+        "       COALESCE(MIN(`_fp`), '')\n"
+        "FROM (SELECT `Hp`, `MaxHP`, %s AS `_fp`\n"
+        "      FROM `%s`.`characters_ablity` WHERE `PlayerId` = %d) AS `t`;\n"
+        % (fp_inner, db, player_id))
+
+
+def run_hp_fixture(runner, side, prof, sc, hp, env, side_dir,
+                   timeout=SUBPROCESS_TIMEOUT_S):
+    """起栈前把测试角色 `characters_ablity.Hp/MaxHP` 设成声明值（T-225 HP19）。
+
+    与 level 夹具同族：定位 characters(ChrName+LoginID) → PlayerId → 读前快照
+    （Hp/MaxHP + 其余列 MD5 指纹）→ UPDATE → 读回校验 → 停栈后 restore_hp_fixture。
+    失败一律 rc=2，绝不带着错位继续起栈。
+    """
+    res = {"side": side, "declared": hp, "action": None, "db": None,
+           "player_id": None, "before_hp": None, "before_maxhp": None,
+           "after_hp": None, "after_maxhp": None, "sql": {}, "rc": None,
+           "error": None}
+    try:
+        db = placement_characters_db(side, sc)
+        res["db"] = db
+        res["db_pairing"] = _check_db_pairing(side, placement_envir_root(side, sc), db)
+        client = placement_db_client(prof, side)
+    except ConfigError as e:
+        res["error"] = "HP 夹具前置校验失败：%s" % e
+        res["rc"] = 2
+        return res
+    argv = _mysql_argv(client)
+    res["_session"] = {"client": client, "argv": argv}
+    chr_name = str(prof.get("char_name") or "")
+    login_id = str(prof.get("account") or "")
+    if not chr_name or not login_id:
+        res["error"] = "HP 夹具需要 profile 的 char_name/account"
+        res["rc"] = 2
+        return res
+    if getattr(runner, "dry_run", False):
+        res["action"] = "dry-run"
+        res["sql"] = {"update": "UPDATE `%s`.`characters_ablity` SET `Hp`=%d, "
+                               "`MaxHP`=%d WHERE PlayerId=<row>" % (db, hp, hp)}
+        runner.log("[%s] HP 夹具（dry-run 不连库）：db=%s UPDATE characters_ablity "
+                   "SET Hp=%d, MaxHP=%d WHERE PlayerId=<row> 角色=%s"
+                   % (side, db, hp, hp, chr_name))
+        res["rc"] = 0
+        return res
+
+    def sql(tag, text):
+        rc, out, err = runner.run(side, tag, argv, env=env, timeout=timeout,
+                                  stdin_text=text, capture=True)
+        if rc != 0:
+            raise ConfigError("%s 执行失败（mysql rc=%s）：%s"
+                              % (tag, rc, (err or out or "").strip()[:400]))
+        return out
+
+    try:
+        resolve_sql = (
+            "SELECT COUNT(*), COALESCE(MIN(`Id`), 0), COALESCE(MIN(`Deleted`), 0)\n"
+            "FROM `%s`.`characters` WHERE `ChrName` = %s AND `LoginID` = %s;\n"
+            % (db, _sql_quote(chr_name), _sql_quote(login_id)))
+        res["sql"]["resolve"] = resolve_sql.strip()
+        rrows = [ln for ln in sql("hp.resolve", resolve_sql).splitlines() if ln.strip()]
+        if len(rrows) != 1:
+            raise ConfigError("HP 夹具定位角色结果不是 1 行：%r" % rrows[:2])
+        rp = rrows[0].split("\t")
+        if len(rp) != 3:
+            raise ConfigError("HP 夹具定位角色列数不是 3：%r" % rrows[0][:200])
+        try:
+            rcount, player_id, deleted = int(rp[0]), int(rp[1]), int(rp[2])
+        except ValueError:
+            raise ConfigError("HP 夹具定位角色值非整数：%r" % rrows[0][:200])
+        res["player_id"] = player_id
+        if rcount != 1 or player_id <= 0 or deleted == 1:
+            raise ConfigError("HP 夹具定位角色失败：命中 %d 行 / Id=%d / Deleted=%d "
+                              "（ChrName=%r）" % (rcount, player_id, deleted, chr_name))
+        cols_out = sql("hp.columns",
+                       "SHOW COLUMNS FROM `%s`.`characters_ablity`;\n" % db)
+        columns = [ln.split("\t")[0] for ln in cols_out.splitlines() if ln.strip()]
+        missing = [c for c in ("PlayerId", "Hp", "MaxHP") if c not in columns]
+        if missing:
+            raise ConfigError("%s.characters_ablity 缺列 %s（表结构与预期不符，拒绝）"
+                              % (db, missing))
+        read_sql = _hp_ablity_read_sql(db, player_id, columns)
+        res["sql"]["read"] = read_sql.strip()
+        before = _parse_hp_row(sql("hp.read", read_sql))
+        if before["count"] != 1:
+            raise ConfigError("HP 夹具要求角色 characters_ablity 恰 1 行（实际 %d 行，"
+                              "PlayerId=%d）" % (before["count"], player_id))
+        res["before_hp"] = before["hp"]
+        res["before_maxhp"] = before["maxhp"]
+        if before["hp"] == hp and before["maxhp"] == hp:
+            res["action"] = "noop"
+            res["after_hp"] = hp
+            res["after_maxhp"] = hp
+            res["rc"] = 0
+            return res
+        # review P3：先登记 pending（UPDATE 可能已生效而读回失败），停栈后仍能还原。
+        res["action"] = "pending"
+        upd = ("UPDATE `%s`.`characters_ablity` SET `Hp` = %d, `MaxHP` = %d "
+               "WHERE `PlayerId` = %d;\n" % (db, hp, hp, player_id))
+        res["sql"]["update"] = upd.strip()
+        sql("hp.update", upd)
+        after = _parse_hp_row(sql("hp.verify", read_sql))
+        res["after_hp"] = after["hp"]
+        res["after_maxhp"] = after["maxhp"]
+        if after["count"] != 1 or (after["hp"], after["maxhp"]) != (hp, hp):
+            raise ConfigError("HP 夹具读回与目标不符：Hp=%r MaxHP=%r（期望 %d/%d）"
+                              % (after["hp"], after["maxhp"], hp, hp))
+        if before["fp"] != after["fp"]:
+            raise ConfigError("HP 夹具写后其它列指纹变化（连带写坏）")
+        res["action"] = "updated"
+        res["rc"] = 0
+        return res
+    except (ConfigError, OSError) as e:
+        res["error"] = "HP 夹具失败：%s" % e
+        res["rc"] = 2
+        return res
+
+
+def hp_evidence(res):
+    """可落盘的 HP 夹具证据（剔除内存 `_session`，与 level_evidence 同口径）。"""
+    return level_evidence(res)
+
+
+def restore_hp_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
+    """停栈后把 `characters_ablity.Hp/MaxHP` 还原到写前值并**重读**校验。
+    接受 updated/pending（P3：读回失败也还原）。"""
+    if not res or res.get("action") not in ("updated", "pending"):
+        return None
+    try:
+        sess = res.get("_session") or {}
+        client = sess.get("client")
+        db = res.get("db")
+        argv = sess.get("argv")
+        if not client or not db or not argv:
+            return "HP 夹具还原缺少连接信息"
+        pid = int(res["player_id"])
+        upd = ("UPDATE `%s`.`characters_ablity` SET `Hp` = %d, `MaxHP` = %d "
+               "WHERE `PlayerId` = %d;\n"
+               % (db, int(res["before_hp"]), int(res["before_maxhp"]), pid))
+        rc, out, err = runner.run(res["side"], "hp.restore", argv, env=env,
+                                  timeout=timeout, stdin_text=upd, capture=True)
+        if rc != 0:
+            return "HP 夹具还原 UPDATE 失败（mysql rc=%s）：%s" % (
+                rc, (err or out or "").strip()[:300])
+        rc, out, err = runner.run(res["side"], "hp.restore_verify", argv, env=env,
+                                  timeout=timeout, stdin_text=res["sql"]["read"],
+                                  capture=True)
+        if rc != 0:
+            return "HP 夹具还原后读回失败（mysql rc=%s）" % rc
+        after = _parse_hp_row(out)
+        if after["count"] != 1 or (after["hp"], after["maxhp"]) != (
+                int(res["before_hp"]), int(res["before_maxhp"])):
+            return "HP 夹具还原后 Hp/MaxHP=%r/%r != 写前 %r/%r" % (
+                after["hp"], after["maxhp"], res["before_hp"], res["before_maxhp"])
+        return None
+    except (ConfigError, OSError, ValueError, KeyError) as e:
+        return "HP 夹具还原失败：%s" % e
+
+
 def restore_level_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
     """停栈后把 `Level`（characters 与 characters_ablity 两表）还原到写前值并**重读**校验；
     失败返回错误串（调用方升级 rc=2）。接受 updated/pending（P3：读回失败也还原）。"""
@@ -6109,8 +6394,50 @@ def _fixture_data_db(envir_root):
     return db
 
 
+def _monster_read_sql(db, name):
+    cols = ", ".join("CAST(`%s` AS CHAR)" % col
+                     for _k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+    return ("SELECT %s FROM `%s`.`monsters` WHERE `Name` = %s;\n"
+            % (cols, db, _sql_quote(name)))
+
+
+def _parse_monster_row(rows, name):
+    """解析 9 列数值行（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD/MAC）⇒ dict。"""
+    if len(rows) != 1:
+        raise ConfigError("怪物数值覆盖要求 %r 恰 1 行 monsters（实际 %d 行；"
+                          "per-name fail-closed）" % (name, len(rows)))
+    parts = rows[0].split("\t")
+    n = len(FIXTURE_MONSTER_OVERRIDE_FIELDS)
+    if len(parts) != n:
+        raise ConfigError("怪物数值覆盖读 %r 的列数不是 %d：%r"
+                          % (name, n, rows[0][:200]))
+    try:
+        return {k: int(parts[i])
+                for i, (k, _col, _lo, _hi) in enumerate(FIXTURE_MONSTER_OVERRIDE_FIELDS)}
+    except ValueError:
+        raise ConfigError("怪物数值覆盖读 %r 的数值列非整数：%r"
+                          % (name, rows[0][:200]))
+
+
+def _monster_tuple(values):
+    return tuple(int(values[k]) for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+
+
+def _monster_update_sql(db, name, values, keys=None):
+    keys = list(keys or [k for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS])
+    sets = ", ".join("`%s` = %d" % (FIXTURE_MONSTER_COLUMNS[k], int(values[k]))
+                     for k in keys)
+    return ("UPDATE `%s`.`monsters` SET %s WHERE `Name` = %s;\n"
+            % (db, sets, _sql_quote(name)))
+
+
+def _monster_restore_tag(values):
+    return "db:" + ",".join("%s=%d" % (col, int(values[k]))
+                            for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS)
+
+
 def run_monster_overrides(runner, side, prof, decl, envir_root, env):
-    """per-name HP/SPEED 覆盖（卡 `openmir2-cardwindow-monster-fixture-override`）。
+    """per-name 数值覆盖（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD/MAC）。
 
     返回 (targets[], error)：`targets[]` 为已写入的 `kind="db-monster"` 记录（含 before/after
     与 SQL，供 restore_fixtures 反向 UPDATE）；error 非空时调用方须回滚已写项并 rc=2。
@@ -6118,12 +6445,14 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
     """
     specs = {}
     for spec in decl.get("monsters") or []:
-        if "hp" not in spec and "speed" not in spec and "mac" not in spec:
+        overrides = {k: spec[k] for k, _col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS
+                     if k in spec}
+        if not overrides:
             continue
         key = spec["name"]
         if key in specs:  # 同名不同值已被 _validate_monsters 拒绝；相同值共用一次覆盖
             continue
-        specs[key] = (spec.get("hp"), spec.get("speed"), spec.get("mac"))
+        specs[key] = overrides
     targets = []
     if not specs:
         return targets, None
@@ -6145,49 +6474,22 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
         return out
 
     try:
-        for name, (hp, speed, mac) in specs.items():
-            read = ("SELECT CAST(`HP` AS CHAR), CAST(`SPEED` AS CHAR),"
-                    " CAST(`MAC` AS CHAR)"
-                    " FROM `%s`.`monsters` WHERE `Name` = %s;\n"
-                    % (db, _sql_quote(name)))
-            sets = []
-            if hp is not None:
-                sets.append("`HP` = %d" % hp)
-            if speed is not None:
-                sets.append("`SPEED` = %d" % speed)
-            if mac is not None:
-                sets.append("`MAC` = %d" % mac)
-            update = ("UPDATE `%s`.`monsters` SET %s WHERE `Name` = %s;\n"
-                      % (db, ", ".join(sets), _sql_quote(name)))
+        for name, overrides in specs.items():
+            read = _monster_read_sql(db, name)
+            update = _monster_update_sql(db, name, overrides, list(overrides))
             if dry:
                 runner.log("[%s] 怪物数值覆盖（dry-run 不执行）：%s" % (side, read.strip()))
                 runner.log("[%s] 怪物数值覆盖（dry-run 不执行）：%s" % (side, update.strip()))
                 targets.append({"target": "db", "kind": "db-monster", "db": db,
                                 "name": name, "action": "dry-run",
-                                "planned": {"read": read, "update": update}})
+                                "planned": {"read": read, "update": update,
+                                            "fields": sorted(overrides)}})
                 continue
             out = sql("fixture.monster.read", read)
             rows = [ln for ln in out.splitlines() if ln.strip()]
-            if len(rows) != 1:
-                raise ConfigError("怪物数值覆盖要求 %r 恰 1 行 monsters（实际 %d 行；"
-                                  "per-name fail-closed）" % (name, len(rows)))
-            parts = rows[0].split("\t")
-            if len(parts) != 3:
-                raise ConfigError("怪物数值覆盖读 %r 的列数不是 3：%r"
-                                  % (name, rows[0][:200]))
-            try:
-                before = {"hp": int(parts[0]), "speed": int(parts[1]),
-                          "mac": int(parts[2])}
-            except ValueError:
-                raise ConfigError("怪物数值覆盖读 %r 的 HP/SPEED/MAC 非整数：%r"
-                                  % (name, rows[0][:200]))
+            before = _parse_monster_row(rows, name)
             after = dict(before)
-            if hp is not None:
-                after["hp"] = hp
-            if speed is not None:
-                after["speed"] = speed
-            if mac is not None:
-                after["mac"] = mac
+            after.update(overrides)
             # review P1（opc d3e17d91）：**先登记后写**。UPDATE 可能已生效而读回失败，
             # 目标必须先入 targets，外层/内联 restore_fixtures 才能按 before 反向 UPDATE。
             tgt = {"target": "db", "kind": "db-monster", "db": db, "name": name,
@@ -6199,21 +6501,18 @@ def run_monster_overrides(runner, side, prof, decl, envir_root, env):
             reread = [ln for ln in sql("fixture.monster.reread", read).splitlines()
                       if ln.strip()]
             ok = False
-            if len(reread) == 1:
-                rp = reread[0].split("\t")
-                try:
-                    ok = ((int(rp[0]), int(rp[1]), int(rp[2]))
-                          == (after["hp"], after["speed"], after["mac"]))
-                except (ValueError, IndexError):
-                    ok = False
+            try:
+                ok = _monster_tuple(_parse_monster_row(reread, name)) == _monster_tuple(after)
+            except ConfigError:
+                ok = False
             if not ok:
                 raise ConfigError("怪物数值覆盖读回不符（%r 期望 %r，实得 %r）"
                                   % (name, after, reread[:1]))
             tgt["action"] = "applied"
-            runner.log("[%s] 怪物数值覆盖：%s HP %d->%d SPEED %d->%d MAC %d->%d（库 %s）"
-                       % (side, name, before["hp"], after["hp"],
-                          before["speed"], after["speed"],
-                          before["mac"], after["mac"], db))
+            diffs = ", ".join("%s=%d->%d" % (col, before[k], after[k])
+                              for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS
+                              if k in overrides)
+            runner.log("[%s] 怪物数值覆盖：%s %s（库 %s）" % (side, name, diffs, db))
         return targets, None
     except ConfigError as e:
         return targets, str(e)
@@ -6248,7 +6547,8 @@ def run_fixtures(runner, side, prof, sc, decl, env, side_dir, timeout=SUBPROCESS
                                       "（fail-closed）" % spec["map"])
                 monster_lines.append("\t".join([
                     spec["map"], str(spec["x"]), str(spec["y"]), spec["name"], "0",
-                    str(spec["count"]), str(FIXTURE_MONGEN_ZEN_TIME)]))
+                    str(spec["count"]),
+                    str(spec.get("zen_minutes", FIXTURE_MONGEN_ZEN_TIME))]))
             res["prepend"] = monster_lines
             if dry:
                 for root in roots:
@@ -6372,10 +6672,7 @@ def restore_fixtures(res, runner=None, prof=None, side=None, env=None):
             try:
                 before = tgt["before"]
                 argv = _mysql_argv(client)
-                update = ("UPDATE `%s`.`monsters` SET `HP` = %d, `SPEED` = %d,"
-                          " `MAC` = %d WHERE `Name` = %s;\n"
-                          % (tgt["db"], before["hp"], before["speed"], before["mac"],
-                             _sql_quote(tgt["name"])))
+                update = _monster_update_sql(tgt["db"], tgt["name"], before)
                 rc, out, err = runner.run(side, "fixture.monster.restore", argv, env=env,
                                           timeout=SUBPROCESS_TIMEOUT_S,
                                           stdin_text=update, capture=True)
@@ -6389,20 +6686,17 @@ def restore_fixtures(res, runner=None, prof=None, side=None, env=None):
                                              stdin_text=tgt["sql"]["read"], capture=True)
                 rows = [ln for ln in (out2 or "").splitlines() if ln.strip()]
                 ok = False
-                if rc2 == 0 and len(rows) == 1:
-                    p = rows[0].split("\t")
+                if rc2 == 0:
                     try:
-                        ok = ((int(p[0]), int(p[1]), int(p[2]))
-                              == (before["hp"], before["speed"], before["mac"]))
-                    except (ValueError, IndexError):
+                        ok = _monster_tuple(_parse_monster_row(rows, tgt["name"])) == _monster_tuple(before)
+                    except ConfigError:
                         ok = False
                 if not ok:
                     errs.append("%s/%s 还原后读回不符（rc=%s 实得 %r）"
                                 % (tgt.get("target"), tgt.get("name"), rc2, rows[:1]))
                     continue
-                # review P2（opc d3e17d91）：sha 字段不再放字符串占位，记还原后的 HP/SPEED 值。
-                tgt["restore_sha256"] = ("db:HP=%d,SPEED=%d,MAC=%d"
-                                         % (before["hp"], before["speed"], before["mac"]))
+                # review P2（opc d3e17d91）：sha 字段不再放字符串占位，记还原后的数值。
+                tgt["restore_sha256"] = _monster_restore_tag(before)
                 tgt["action"] = "restored"
             except (ConfigError, OSError, KeyError) as e:
                 errs.append("%s/%s 还原失败：%s"
@@ -6587,7 +6881,7 @@ def archive_post_stop_logs(side_dir, patterns, side, ctx):
 
 
 def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
-             assets=None, user_vars=None):
+             assets=None, user_vars=None, session_placements=None):
     sc = prof["sides"][side]
     side_dir = ctx["side_dir"]
     db_dir = ctx["db_dir"]
@@ -6639,6 +6933,7 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
 
     stack_attempted = False
     level_state = None  # 等级夹具的内存态（含凭据）；落盘只用 level_evidence()
+    hp_state = None  # HP 夹具内存态（含凭据）；落盘只用 hp_evidence()
     inventory_fixture_state = None  # 背包替换/丢弃夹具内存态（含凭据）
     equipment_fixture_state = None  # 装备槽 seeding 夹具内存态（含凭据）
     try:
@@ -6651,7 +6946,40 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
 
         # 1b) 角色预置位（声明了才跑）：restore 之后、起栈之前；完成不了 => rc=2，
         #     **绝不让 probe 带着错位去超时**（点不到 NPC 时探针不会报错，只会等超时）。
-        if placement:
+        if session_placements:
+            pl_list = []
+            all_rc = 0
+            for sp in session_placements:
+                prof_s = copy.deepcopy(prof)
+                prof_s["char_name"] = sp["char_name"]
+                prof_s["account"] = sp["account"]
+                pres = run_placement(runner, side, prof_s, sc, sp["placement"], env)
+                pres["session"] = sp["session"]
+                try:
+                    write_json_file(os.path.join(
+                        side_dir, "placement-%s.json" % sp["session"]), pres)
+                except OSError as e:
+                    pres["error"] = ((pres.get("error") or "")
+                                     + "；写 placement-%s.json 失败：%s"
+                                     % (sp["session"], e)).strip("；")
+                    pres["rc"] = 2
+                pl_list.append(pres)
+                if pres.get("rc") != 0:
+                    all_rc = 2
+                    break
+            combined = {"session": True, "sessions": pl_list, "rc": all_rc,
+                        "error": next((p.get("error") for p in pl_list if p.get("error")), None)}
+            try:
+                write_json_file(os.path.join(side_dir, "placement.json"), combined)
+            except OSError as e:
+                combined["error"] = ((combined.get("error") or "")
+                                     + "；写 placement.json 失败：%s" % e).strip("；")
+                combined["rc"] = 2
+            res["placement"] = combined
+            if combined.get("rc") != 0:
+                res["error"] = combined.get("error") or "多会话角色预置位失败"
+                return res
+        elif placement:
             pres = run_placement(runner, side, prof, sc, placement, env)
             try:
                 write_json_file(os.path.join(side_dir, "placement.json"), pres)
@@ -6748,6 +7076,22 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
                 res["level"] = level_evidence(lres)
                 if lres.get("rc") != 0:
                     res["error"] = lres.get("error") or "等级夹具失败"
+                    return res
+            # HP 夹具（DB 侧，T-225）：restore 之后、起栈之前；停栈后还原。
+            if fixtures_decl.get("hp") is not None:
+                hres = run_hp_fixture(runner, side, prof, sc, fixtures_decl["hp"],
+                                      env, side_dir)
+                hp_state = hres
+                try:
+                    write_json_file(os.path.join(side_dir, "hp.json"),
+                                    hp_evidence(hres))
+                except OSError as e:
+                    hres["error"] = ((hres.get("error") or "")
+                                     + "；写 hp.json 失败：%s" % e).strip("；")
+                    hres["rc"] = 2
+                res["hp"] = hp_evidence(hres)
+                if hres.get("rc") != 0:
+                    res["error"] = hres.get("error") or "HP 夹具失败"
                     return res
             # 背包替换/丢弃夹具（DB 侧，卡 openmir2-window-fixture-inventory）：同款
             # 「起栈前写 + 停栈后整行还原」；失败 fail-closed。
@@ -7145,6 +7489,19 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
                 res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
                 if res["rc"] == 0:
                     res["rc"] = 2
+        # 8c2) 还原 HP 夹具（DB）：停栈后把 Hp/MaxHP 写回并重读校验；失败该侧 rc=2。
+        if res.get("hp"):
+            herr = restore_hp_fixture(runner, hp_state, env)
+            res["hp"]["restore_error"] = herr
+            try:
+                write_json_file(os.path.join(side_dir, "hp.json"), res["hp"])
+            except OSError:
+                pass
+            if herr:
+                msg = "HP 夹具还原失败：%s" % herr
+                res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
+                if res["rc"] == 0:
+                    res["rc"] = 2
         # 8d) 还原背包替换/丢弃夹具（DB）：停栈后按快照整行写回并重读；失败该侧 rc=2。
         if res.get("inventory_fixture"):
             ierr = restore_inventory_fixture(runner, inventory_fixture_state, env)
@@ -7267,7 +7624,32 @@ def write_readme(path, summary):
                  % (summary.get("diffs"), summary.get("undecidable"),
                     summary.get("whitelisted")))
     plc = summary.get("placement") or {}
-    if plc.get("enabled"):
+    if plc.get("session_declared"):
+        lines.append("placement: profile.sessions[].placement (%d sessions)"
+                     % len(plc.get("session_declared") or []))
+        for side in SIDES:
+            plist = (plc.get("sessions") or {}).get(side) or []
+            if not plist:
+                side_pl = (plc.get("sides") or {}).get(side)
+                if isinstance(side_pl, dict):
+                    plist = side_pl.get("sessions") or []
+                elif isinstance(side_pl, list):
+                    plist = side_pl
+            if not plist:
+                lines.append("  %-6s session placements (not run)" % side)
+            for p in plist:
+                b = p.get("before") or {}
+                a = p.get("after") or {}
+                lines.append("  %-6s placement[%s] rc=%s db=%s action=%s "
+                             "before=%s(%s,%s) after=%s(%s,%s) fp=%s->%s"
+                             % (side, p.get("session"), p.get("rc"), p.get("db"),
+                                p.get("action"), b.get("map"), b.get("x"), b.get("y"),
+                                a.get("map"), a.get("x"), a.get("y"),
+                                (b.get("fingerprint") or "-")[:12],
+                                (a.get("fingerprint") or "-")[:12]))
+                if p.get("error"):
+                    lines.append("         error=%s" % p["error"])
+    elif plc.get("enabled"):
         d = plc.get("declared") or {}
         lines.append("placement: map=%s x=%s y=%s (scenario 顶层声明)"
                      % (d.get("map"), d.get("x"), d.get("y")))
@@ -7604,6 +7986,7 @@ def execute(cfg):
     required = []
     computed = {}
     placement = None
+    session_placements = profile_session_placements(prof)
     discovery_decl = None
     blocked = None
     inventory = None
@@ -7613,7 +7996,9 @@ def execute(cfg):
         required = scenario_required(scenario)
         computed = scenario_computed(scenario)
         placement = scenario_placement(scenario)
-        if placement is None:
+        if session_placements and placement is not None:
+            raise ConfigError("scenario.placement 与 profile.sessions[].placement 不能同时声明（fail-closed）")
+        if placement is None and not session_placements:
             placement = profile_placement(prof)
         discovery_decl = scenario_discovery(scenario)
         blocked = scenario_blocked(scenario)
@@ -7663,12 +8048,13 @@ def execute(cfg):
         "binaries": {side: bin_info(prof["sides"][side]) for side in SIDES},
         "sides": {},
         "placement": {
-            "enabled": bool(placement),
+            "enabled": bool(placement) or bool(session_placements),
             "declared": placement,
+            "session_declared": session_placements,
             "sides": {},
-            "note": ("场景顶层 placement => 每侧 restore 之后、起栈之前把该侧测试库 "
+            "note": ("场景顶层/profile placement => 每侧 restore 之后、起栈之前把该侧测试库 "
                      "characters 的 MapName/CX/CY 改到位；完成不了 rc=2（不让 probe 超时）"
-                     if placement else None),
+                     if (placement or session_placements) else None),
         },
         "magic": {
             "enabled": any(profile_magic(prof, s) for s in SIDES),
@@ -7784,6 +8170,13 @@ def execute(cfg):
             summary["notes"].append(
                 "缺密码：用环境变量 CONFORMANCE_PASSWORD 提供（不要写进命令行历史）")
             return summary
+    if not dry_run:
+        for sess in profile_sessions(prof) or []:
+            env_name = sess.get("password_env")
+            if env_name and not os.environ.get(env_name):
+                summary["notes"].append(
+                    "缺会话密码环境变量：%s（session %s）" % (env_name, sess["name"]))
+                return summary
 
     if dry_run:
         runner = Runner(out_dir, None, dry_run=True)
@@ -7840,7 +8233,24 @@ def execute(cfg):
             sc = prof["sides"][side]
             side_failed = False
             runner.run(side, "restore", expand_argv(sc["restore"], ctx))
-            if placement:
+            if session_placements:
+                pl_list = []
+                summary["placement"].setdefault("sessions", {})[side] = pl_list
+                for sp in session_placements:
+                    prof_s = copy.deepcopy(prof)
+                    prof_s["char_name"] = sp["char_name"]
+                    prof_s["account"] = sp["account"]
+                    pres, failed = preview_placement(runner, side, prof_s, sc,
+                                                     sp["placement"], ctx)
+                    pres["session"] = sp["session"]
+                    pl_list.append(pres)
+                    if failed:
+                        runner.log("[%s] 会话 %s 预置位不可行 ⇒ 真跑 rc=2（不起栈、不跑场景）：%s"
+                                   % (side, sp["session"], pres.get("error")))
+                        preview_failed = True
+                        side_failed = True
+                        break
+            elif placement:
                 pres, failed = preview_placement(runner, side, prof, sc, placement, ctx)
                 summary["placement"]["sides"][side] = pres
                 if failed:
@@ -7927,6 +8337,14 @@ def execute(cfg):
                                    % (side, fprev.get("error")))
                         preview_failed = True
                         side_failed = True
+                    if not side_failed and fixture_side.get("hp") is not None:
+                        hprev = run_hp_fixture(runner, side, prof, sc,
+                                               fixture_side["hp"], {}, None)
+                        if hprev.get("rc") != 0:
+                            runner.log("[%s] HP 夹具不可行 ⇒ 真跑 rc=2：%s"
+                                       % (side, hprev.get("error")))
+                            preview_failed = True
+                            side_failed = True
             if not side_failed:
                 runner.log("[%s] 端口预检：%s" % (side, sc.get("ports") or []))
                 runner.log("[%s] 就绪等待：%s（timeout %ss）"
@@ -8040,7 +8458,8 @@ def execute(cfg):
         ctx["rng_log"] = bool(cfg.get("rng_log"))
         try:
             res = run_side(runner, side, prof, ctx, password, placement=placement,
-                           inventory=inventory, assets=assets, user_vars=user_vars)
+                           inventory=inventory, assets=assets, user_vars=user_vars,
+                           session_placements=session_placements)
         except (ConfigError, OSError) as e:
             res = {"side": side, "rc": 2, "error": "配置/执行错误：%s" % e}
             summary["notes"].append("%s: %s" % (side, e))
@@ -9694,7 +10113,9 @@ def _selftest_fixtures_files(tmp, stub=None, log=None, base_cfg=None):
 
 
 def _selftest_monster_override(tmp):
-    """卡 openmir2-cardwindow-monster-fixture-override：hp/speed schema、DB 覆盖、restore、无覆盖不变。"""
+    """怪物数值覆盖：hp/speed + WB-C1 扩展 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD，
+    及 WB-C6 R2 的 MAC schema、DB 覆盖、restore、无覆盖不变；扩展字段为战斗/施法场景可控
+    命中与受控承伤的最小通道。"""
     import re as _re
     out = []
     d = os.path.join(tmp, "monoverride")
@@ -9710,19 +10131,29 @@ def _selftest_monster_override(tmp):
         f.write("[DataBase]\nconnctionstring=Provider=MySQL;Server=127.0.0.1;"
                 "database=mir2_test_data_r;uid=root;\n")
 
+    field_keys = [k for k, _c, _l, _h in FIXTURE_MONSTER_OVERRIDE_FIELDS]
+    col_to_key = {c: k for k, c, _l, _h in FIXTURE_MONSTER_OVERRIDE_FIELDS}
+    base_state = {"hp": 7, "speed": 50, "ac": 1, "dc": 2, "dcmax": 3,
+                  "hit": 4, "walk_spd": 500, "attack_spd": 500, "mac": 100}
+
+    def read_row(state):
+        return "\t".join(str(state[k]) for k in field_keys) + "\n"
+
     def decl_of(mons):
         return profile_fixtures({"sides": {"csharp": {
             "envir_root": root, "fixtures": {"monsters": mons}}}}, "csharp")
 
     try:
         dl = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
-                       "count": 1, "hp": 1, "speed": 0, "mac": 0}])
+                       "count": 1, "hp": 1, "speed": 0, "walk_spd": 60000,
+                       "mac": 0}])
         ok1 = (dl["monsters"][0].get("hp") == 1
                and dl["monsters"][0].get("speed") == 0
+               and dl["monsters"][0].get("walk_spd") == 60000
                and dl["monsters"][0].get("mac") == 0)
     except ConfigError:
         ok1 = False
-    out.append((ok1, "MO-1 schema 接受 hp=1/speed=0/mac=0 并透传"))
+    out.append((ok1, "MO-1 schema 接受 hp=1/speed=0/walk_spd=60000/mac=0 并透传"))
 
     bad = [
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": 0}], "1..65535"),
@@ -9730,11 +10161,20 @@ def _selftest_monster_override(tmp):
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "speed": 256}], "0..255"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "mac": -1}], "0..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "mac": 65536}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "ac": -1}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "dc": 65536}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "dcmax": -1}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hit": 256}], "0..255"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "walk_spd": 199}], "200..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "attack_spd": 199}], "200..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": "5"}], "必须是整数"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "speed": True}], "必须是整数"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "mac": True}], "必须是整数"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "bogus": 1}], "未知字段"),
         ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "hp": 1},
           {"map": "0", "x": 331, "y": 331, "name": "鸡", "hp": 2}], "同名"),
+        ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "walk_spd": 400},
+          {"map": "0", "x": 331, "y": 331, "name": "鸡", "walk_spd": 500}], "同名"),
         ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "mac": 1},
           {"map": "0", "x": 331, "y": 331, "name": "鸡", "mac": 2}], "同名"),
     ]
@@ -9746,11 +10186,12 @@ def _selftest_monster_override(tmp):
         except ConfigError as ex:
             if word not in str(ex):
                 bad_ok = False
-    out.append((bad_ok, "MO-2 负例：hp 0/65536、speed 256、mac -1/65536、非整数/bool、同名不同覆盖 => ConfigError"))
+    out.append((bad_ok, "MO-2 负例：hp/speed/ac/dc/dcmax/hit/walk_spd/attack_spd/mac 越界、"
+                        "非整数/bool、未知键、同名不同覆盖 => ConfigError"))
 
     class _DBRunner:
         def __init__(self, state, rows=None, fail_step=None, dry=False):
-            self.state = dict(state)
+            self.state = {k: dict(v) for k, v in state.items()}
             self.rows = rows
             self.fail_step = fail_step
             self.dry_run = dry
@@ -9770,17 +10211,13 @@ def _selftest_monster_override(tmp):
             if step == "fixture.monster.read" or step.endswith("reread"):
                 if self.rows is not None:
                     return (0, self.rows, "") if capture else 0
-                hp, sp, mc = self.state["鸡"]
-                return (0, "%d\t%d\t%d\n" % (hp, sp, mc), "") if capture else 0
+                return (0, read_row(self.state["鸡"]), "") if capture else 0
             if step in ("fixture.monster.update", "fixture.monster.restore"):
-                hp, sp, mc = self.state["鸡"]
-                m = _re.search(r"`HP` = (\d+)", stdin_text or "")
-                hp = int(m.group(1)) if m else hp
-                m = _re.search(r"`SPEED` = (\d+)", stdin_text or "")
-                sp = int(m.group(1)) if m else sp
-                m = _re.search(r"`MAC` = (\d+)", stdin_text or "")
-                mc = int(m.group(1)) if m else mc
-                self.state["鸡"] = (hp, sp, mc)
+                st = self.state["鸡"]
+                for col, key in col_to_key.items():
+                    mm = _re.search(r"`%s` = (\d+)" % col, stdin_text or "")
+                    if mm:
+                        st[key] = int(mm.group(1))
                 return (0, "", "") if capture else 0
             return (0, "", "") if capture else 0
 
@@ -9791,43 +10228,45 @@ def _selftest_monster_override(tmp):
     prof = {"sides": {"csharp": {"envir_root": root}}}
     sc = prof["sides"]["csharp"]
     dl3 = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
-                    "count": 1, "hp": 1, "speed": 0, "mac": 0}])
+                    "count": 1, "hp": 1, "speed": 0}])
     monp = os.path.join(root, "Envir", "MonGen.txt")
 
-    state = {"鸡": (7, 50, 100)}
+    state = {"鸡": dict(base_state)}
     r = _DBRunner(state)
     res = run_fixtures(r, "csharp", prof, sc, dl3, {}, os.path.join(d, "side1"))
     db_t = [t for t in (res.get("targets") or []) if t.get("kind") == "db-monster"]
+    after_expect = dict(base_state, hp=1, speed=0)
     out.append((res.get("rc") == 0 and len(db_t) == 1
-                and db_t[0].get("before") == {"hp": 7, "speed": 50, "mac": 100}
-                and db_t[0].get("after") == {"hp": 1, "speed": 0, "mac": 0}
-                and r.state["鸡"] == (1, 0, 0),
-                "MO-3 run_fixtures 写 HP/SPEED/MAC 并读回（7/50/100 -> 1/0/0）"))
+                and db_t[0].get("before") == base_state
+                and db_t[0].get("after") == after_expect
+                and r.state["鸡"] == after_expect,
+                "MO-3 run_fixtures 写 HP/SPEED 并读回（before/after 9 列完整，mac 按声明保持 100）"))
 
-    r2 = _DBRunner({"鸡": (7, 50, 100)})
+    r2 = _DBRunner({"鸡": dict(base_state)})
     dl_no = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡"}])
     res2 = run_fixtures(r2, "csharp", prof, sc, dl_no, {}, os.path.join(d, "side2"))
     out.append((res2.get("rc") == 0 and not r2.calls,
-                "MO-4 无 hp/speed 声明 => 不发任何 DB SQL（无覆盖路径不变）"))
+                "MO-4 无数值覆盖声明 => 不发任何 DB SQL（无覆盖路径不变）"))
 
     ferr = restore_fixtures(res, runner=r, prof=prof, side="csharp", env={})
-    out.append((ferr is None and r.state["鸡"] == (7, 50, 100),
+    out.append((ferr is None and r.state["鸡"] == base_state,
                 "MO-5 restore_fixtures 反向 UPDATE 回 before 并读回（%r %r）"
                 % (ferr, r.state["鸡"])))
 
-    r3 = _DBRunner({"鸡": (7, 50, 100)}, rows="")
+    r3 = _DBRunner({"鸡": dict(base_state)}, rows="")
     mon0 = sha_of(monp)
     res3 = run_fixtures(r3, "csharp", prof, sc, dl3, {}, os.path.join(d, "side3"))
     out.append((res3.get("rc") == 2 and "恰 1 行" in (res3.get("error") or "")
                 and sha_of(monp) == mon0,
                 "MO-6 0 行 monsters => rc=2 点名「恰 1 行」且 MonGen 已回滚"))
 
-    r4 = _DBRunner({"鸡": (7, 50, 100)}, rows="1\t50\t100\n2\t60\t100\n")
+    r4 = _DBRunner({"鸡": dict(base_state)},
+                   rows=read_row(base_state) + read_row(base_state))
     res4 = run_fixtures(r4, "csharp", prof, sc, dl3, {}, os.path.join(d, "side4"))
     out.append((res4.get("rc") == 2 and "实际 2 行" in (res4.get("error") or ""),
                 "MO-7 多行 monsters => rc=2 点名「实际 2 行」（per-name fail-closed）"))
 
-    r5 = _DBRunner({"鸡": (7, 50, 100)}, dry=True)
+    r5 = _DBRunner({"鸡": dict(base_state)}, dry=True)
     mon1 = sha_of(monp)
     res5 = run_fixtures(r5, "csharp", prof, sc, dl3, {}, os.path.join(d, "side5"))
     dry_t = [t for t in (res5.get("targets") or []) if t.get("kind") == "db-monster"]
@@ -9853,55 +10292,71 @@ def _selftest_monster_override(tmp):
         "envir_root": root2,
         "fixtures": {"monsters": [{"map": "0", "x": 1, "y": 2, "name": "鸡",
                                    "hp": 1}]}}}}, "csharp")
-    r6 = _DBRunner({"鸡": (7, 50, 100)})
+    r6 = _DBRunner({"鸡": dict(base_state)})
     res6 = run_fixtures(r6, "csharp", prof2, prof2["sides"]["csharp"], dl2, {},
                         os.path.join(d, "side6"))
     out.append((res6.get("rc") == 2 and "测试数据库" in (res6.get("error") or ""),
                 "MO-9 非 mir2_test_data* 库 => rc=2「测试数据库」fail-closed"))
 
     # MO-10（review P1 红牙）：UPDATE 成功但读回不符 ⇒ 目标须先登记，内联/外层还原仍回 before。
-    r7 = _DBRunner({"鸡": (7, 50, 100)}, rows="7\t50\t100\n")
+    r7 = _DBRunner({"鸡": dict(base_state)}, rows=read_row(base_state))
     res7 = run_fixtures(r7, "csharp", prof, sc, dl3, {}, os.path.join(d, "side7"))
     pend = [t for t in (res7.get("targets") or [])
             if t.get("kind") == "db-monster"]
     out.append((res7.get("rc") == 2 and "读回不符" in (res7.get("error") or "")
                 and len(pend) == 1
-                and pend[0].get("before") == {"hp": 7, "speed": 50, "mac": 100}
+                and pend[0].get("before") == base_state
                 and pend[0].get("action") == "restored"
-                and pend[0].get("restore_sha256") == "db:HP=7,SPEED=50,MAC=100"
-                and r7.state["鸡"] == (7, 50, 100),
+                and pend[0].get("restore_sha256") == _monster_restore_tag(base_state)
+                and r7.state["鸡"] == base_state,
                 "MO-10 读回不符 ⇒ 目标先登记、内联还原回 before（实得 %r）"
                 % (r7.state["鸡"],)))
 
-    # MO-11（WB-C6 R2）：mac 单独声明写/读回/还原；只改 MAC 不动 HP/SPEED；stale reread 牙。
+    # MO-11（WB-C1 扩展牙）：AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD 写入、读回、还原（8 列）。
+    dl_ext = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
+                       "count": 1, "hp": 1000, "speed": 0, "ac": 0,
+                       "dc": 1, "dcmax": 1, "hit": 255,
+                       "walk_spd": 65535, "attack_spd": 5000}])
+    r8 = _DBRunner({"鸡": dict(base_state)})
+    res8 = run_fixtures(r8, "csharp", prof, sc, dl_ext, {}, os.path.join(d, "side8"))
+    after_ext = dict(base_state, hp=1000, speed=0, ac=0, dc=1, dcmax=1,
+                     hit=255, walk_spd=65535, attack_spd=5000)
+    db8 = [t for t in (res8.get("targets") or []) if t.get("kind") == "db-monster"]
+    ferr8 = restore_fixtures(res8, runner=r8, prof=prof, side="csharp", env={})
+    out.append((res8.get("rc") == 0 and len(db8) == 1
+                and db8[0].get("before") == base_state
+                and db8[0].get("after") == after_ext
+                and ferr8 is None and r8.state["鸡"] == base_state,
+                "MO-11 扩展 8 字段 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD 写入并还原（mac=100 未声明不动）"))
+
+    # MO-12（WB-C6 R2 牙）：mac 单独声明写/读回/还原；只改 MAC 不动 HP/SPEED 等列；
+    # 另用 stale reread 牙证还原后的 MAC 读回核对确实把 MAC 纳入（不是静默成功）。
     dl_mac = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
                        "count": 1, "mac": 0}])
-    r8 = _DBRunner({"鸡": (7, 50, 100)})
-    res8 = run_fixtures(r8, "csharp", prof, sc, dl_mac, {}, os.path.join(d, "side8"))
-    t8 = [t for t in (res8.get("targets") or []) if t.get("kind") == "db-monster"]
-    ferr8 = restore_fixtures(res8, runner=r8, prof=prof, side="csharp", env={})
-    out.append((res8.get("rc") == 0 and len(t8) == 1
-                and t8[0].get("before") == {"hp": 7, "speed": 50, "mac": 100}
-                and t8[0].get("after") == {"hp": 7, "speed": 50, "mac": 0}
-                and ferr8 is None and r8.state["鸡"] == (7, 50, 100),
-                "MO-11 mac 单独声明：只改 MAC 100->0 并还原回 100（HP/SPEED 不动）"))
+    r9 = _DBRunner({"鸡": dict(base_state)})
+    res9 = run_fixtures(r9, "csharp", prof, sc, dl_mac, {}, os.path.join(d, "side9"))
+    t9 = [t for t in (res9.get("targets") or []) if t.get("kind") == "db-monster"]
+    ferr9 = restore_fixtures(res9, runner=r9, prof=prof, side="csharp", env={})
+    out.append((res9.get("rc") == 0 and len(t9) == 1
+                and t9[0].get("before") == base_state
+                and t9[0].get("after") == dict(base_state, mac=0)
+                and ferr9 is None and r9.state["鸡"] == base_state,
+                "MO-12 mac 单独声明：只改 MAC 100->0 并还原回 100（HP/SPEED 等列不动）"))
 
     class _StaleMacRunner(_DBRunner):
         def run(self, side, step, argv, env=None, timeout=600, stdin_text=None,
                 capture=False):
             if step == "fixture.monster.restore.reread":
-                return (0, "7\t50\t0\n", "") if capture else 0
+                return (0, read_row(dict(base_state, mac=0)), "") if capture else 0
             return super().run(side, step, argv, env=env, timeout=timeout,
                                stdin_text=stdin_text, capture=capture)
 
-    r9 = _StaleMacRunner({"鸡": (7, 50, 100)})
-    res9 = run_fixtures(r9, "csharp", prof, sc, dl_mac, {}, os.path.join(d, "side9"))
-    ferr9 = restore_fixtures(res9, runner=r9, prof=prof, side="csharp", env={})
-    out.append((ferr9 is not None and "还原后读回不符" in ferr9,
-                "MO-11 牙：还原后 MAC 读回不符 => restore_fixtures 返回错误（不是静默成功）"))
+    r10 = _StaleMacRunner({"鸡": dict(base_state)})
+    res10 = run_fixtures(r10, "csharp", prof, sc, dl_mac, {}, os.path.join(d, "side10"))
+    ferr10 = restore_fixtures(res10, runner=r10, prof=prof, side="csharp", env={})
+    out.append((ferr10 is not None and "还原后读回不符" in ferr10,
+                "MO-12 牙：还原后 MAC 读回仍为 0（期望 100）=> restore_fixtures 返回错误"))
     return out
-
-
 
 def _selftest_fixtures(tmp):
     """卡 openmir2-window-fixture-corpse：声明式怪物夹具（解析/负例/写+还原/接线）。"""
@@ -10235,6 +10690,199 @@ def _selftest_level_fixture(tmp):
     out.append(("run_level_fixture(" in src and "restore_level_fixture(" in src
                 and src.index("run_level_fixture(") < src.index('"stack"'),
                 "LEVEL4 接线：run_side 起栈前应用 level，finally 还原"))
+    return out
+
+
+def _selftest_hp_fixture(tmp):
+    """WB-C3：hp 声明（校验/对称/dry-run/写读回/还原/凭据）+ zen_minutes 校验。"""
+    out = []
+    d = _validate_fixture_decl({"hp": 19, "note": "T-225 HP19"}, "selftest.fixtures")
+    out.append((d.get("hp") == 19, "HP1 声明 hp=19 => 解析透传"))
+    ok_edges = all(_validate_fixture_decl({"hp": v}, "x").get("hp") == v
+                   for v in (1, 32767))
+    out.append((ok_edges, "HP1b 边界 1 与 32767 放行"))
+    bad_ok = True
+    for v in (0, 32768, -1, True, "19", 19.5, None):
+        try:
+            _validate_fixture_decl({"hp": v}, "x")
+            bad_ok = False
+        except ConfigError as ex:
+            if "1..32767" not in str(ex):
+                bad_ok = False
+    out.append((bad_ok, "HP 牙1 hp 0/32768/负数/bool/字符串/浮点/null => ConfigError 点名 1..32767"))
+    try:
+        _validate_fixture_decl({"hps": 19}, "x")
+        unknown_ok = False
+    except ConfigError as ex:
+        unknown_ok = "hps" in str(ex) and "未知字段" in str(ex)
+    out.append((unknown_ok, "HP 牙2 未知键 hps => ConfigError 点名"))
+    try:
+        _check_fixture_symmetry({"csharp": {"hp": 19}, "rust": {"hp": 20}})
+        sym_ok = False
+    except ConfigError as ex:
+        sym_ok = "不一致" in str(ex) and "hp=20" in str(ex)
+    out.append((sym_ok, "HP 牙3 两侧 hp 不同 => ConfigError（对拍无效）"))
+
+    dz = _validate_fixture_decl({"monsters": [
+        {"map": "0", "x": 1, "y": 2, "name": "鸡", "zen_minutes": 1}]}, "x")
+    zm_ok = dz["monsters"][0].get("zen_minutes") == 1
+    bad_zm = True
+    for v in (0, 361, True, "1", 1.5):
+        try:
+            _validate_fixture_decl({"monsters": [
+                {"map": "0", "x": 1, "y": 2, "name": "鸡", "zen_minutes": v}]}, "x")
+            bad_zm = False
+        except ConfigError as ex:
+            if "1..360" not in str(ex):
+                bad_zm = False
+    out.append((zm_ok and bad_zm,
+                "ZEN1 monsters.zen_minutes 1..360 接受；0/361/bool/字符串/浮点拒绝"))
+    zroot = os.path.join(tmp, "hp-zen-root")
+    os.makedirs(os.path.join(zroot, "Envir"), exist_ok=True)
+    with open(os.path.join(zroot, "Envir", "MapInfo.txt"), "w",
+              encoding="gbk", newline="\n") as f:
+        f.write("[0 主城]\n")
+
+    class _ZDry:
+        dry_run = True
+
+        def log(self, t):
+            pass
+
+    zres = run_fixtures(_ZDry(), "csharp", {}, {"envir_root": zroot},
+                        _validate_fixture_decl({"monsters": [
+                            {"map": "0", "x": 1, "y": 2, "name": "鸡",
+                             "zen_minutes": 1}]}, "x"), {}, tmp)
+    zline = (zres.get("prepend") or [""])[0]
+    out.append((zres.get("rc") == 0 and zline.split("\t")[-1] == "1",
+                "ZEN2 MonGen 前插行第 7 列使用 zen_minutes=1（不再固定 360）"))
+
+    class _Dry:
+        dry_run = True
+
+        def __init__(self):
+            self.lines = []
+            self.calls = []
+
+        def log(self, t):
+            self.lines.append(t)
+
+        def run(self, *a, **k):
+            self.calls.append(a)
+            return 0, "", ""
+
+    class _R:
+        dry_run = False
+
+        def __init__(self, read_hp=16, verify_hp=19, restore_hp=16,
+                     restore_ok=True, missing_col=False):
+            self.read_hp = read_hp
+            self.verify_hp = verify_hp
+            self.restore_hp = restore_hp
+            self.restore_ok = restore_ok
+            self.missing_col = missing_col
+            self.tags = []
+
+        def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S,
+                stdin_text=None, capture=True):
+            self.tags.append(tag)
+            if tag == "hp.resolve":
+                return 0, "1\t6228\t0\n", ""
+            if tag == "hp.columns":
+                cols = "PlayerId\nHp\nMaxHP\nLevel\nModifyTime\n"
+                if self.missing_col:
+                    cols = "PlayerId\nHp\nLevel\n"
+                return 0, cols, ""
+            if tag == "hp.read":
+                return 0, "1\t%d\t%d\t%s\n" % (self.read_hp, self.read_hp,
+                                                  "a" * 32), ""
+            if tag == "hp.update":
+                return 0, "", ""
+            if tag == "hp.verify":
+                return 0, "1\t%d\t%d\t%s\n" % (self.verify_hp, self.verify_hp,
+                                                  "a" * 32), ""
+            if tag == "hp.restore":
+                return 0, "", ""
+            if tag == "hp.restore_verify":
+                v = self.restore_hp if self.restore_ok else 99
+                return 0, "1\t%d\t%d\t%s\n" % (v, v, "a" * 32), ""
+            return 1, "", "unexpected tag %s" % tag
+
+    prof = {"char_name": "winplay0", "account": "winplay0",
+            "sides": {"csharp": {"db": {"characters_db": "mir2_test_db"}}}}
+    sc = prof["sides"]["csharp"]
+    orig = (globals()["_check_db_pairing"], globals()["placement_envir_root"],
+            globals()["placement_characters_db"], globals()["placement_db_client"])
+    globals()["_check_db_pairing"] = lambda *a, **k: None
+    globals()["placement_envir_root"] = lambda *a, **k: tmp
+    globals()["placement_characters_db"] = lambda side, sc_: "mir2_test_db"
+    globals()["placement_db_client"] = lambda prof_, side_: {
+        "mysql": [DEFAULT_MYSQL], "host": "127.0.0.1", "port": 3306,
+        "user": "root", "password": ""}
+    try:
+        dr = _Dry()
+        dres = run_hp_fixture(dr, "csharp", prof, sc, 19, {}, tmp)
+        out.append((dres.get("rc") == 0 and dres.get("action") == "dry-run"
+                    and any("dry-run 不连库" in l and "Hp=19" in l for l in dr.lines)
+                    and not dr.calls,
+                    "HP2 dry-run：打印 UPDATE 预览且不执行任何 mysql"))
+
+        r = _R()
+        res = run_hp_fixture(r, "csharp", prof, sc, 19, {}, tmp)
+        restored = restore_hp_fixture(r, res, {})
+        out.append((res.get("rc") == 0 and res.get("action") == "updated"
+                    and res.get("before_hp") == 16 and res.get("before_maxhp") == 16
+                    and res.get("after_hp") == 19 and res.get("after_maxhp") == 19
+                    and restored is None and "hp.restore" in r.tags
+                    and "hp.restore_verify" in r.tags,
+                    "HP3 生产路径：写前 16/16 -> 写 19/19 -> 读回；停栈后还原并重读为 16/16"))
+
+        globals()["placement_db_client"] = lambda prof_, side_: {
+            "mysql": [DEFAULT_MYSQL], "host": "127.0.0.1", "port": 3306,
+            "user": "root", "password": "SECRETPW"}
+        r_sec = _R()
+        res_sec = run_hp_fixture(r_sec, "csharp", prof, sc, 19, {}, tmp)
+        ev = hp_evidence(res_sec)
+        blob = json.dumps(ev, ensure_ascii=False)
+        raw_blob = json.dumps(res_sec, ensure_ascii=False, default=str)
+        out.append(("_session" in res_sec and "_session" not in ev
+                    and "SECRETPW" not in blob and "--password" not in blob
+                    and "SECRETPW" in raw_blob,
+                    "HP 牙6 凭据只留在内存 _session：hp_evidence/hp.json 不含口令（原始 res 里确有）"))
+
+        r_noop = _R(read_hp=19)
+        noop = run_hp_fixture(r_noop, "csharp", prof, sc, 19, {}, tmp)
+        out.append((noop.get("rc") == 0 and noop.get("action") == "noop"
+                    and "hp.update" not in r_noop.tags,
+                    "HP3b 已是目标 HP => noop（不打 UPDATE）"))
+
+        r_bad = _R(verify_hp=18)
+        bad = run_hp_fixture(r_bad, "csharp", prof, sc, 19, {}, tmp)
+        err_bad_restore = restore_hp_fixture(r_bad, bad, {})
+        out.append((bad.get("rc") == 2 and "读回与目标不符" in (bad.get("error") or "")
+                    and bad.get("action") == "pending" and err_bad_restore is None
+                    and "hp.restore" in r_bad.tags,
+                    "HP 牙4 写后读回不符 => rc=2；action=pending，restore 仍执行回写"))
+
+        r_restore_bad = _R(restore_ok=False)
+        res_rb = run_hp_fixture(r_restore_bad, "csharp", prof, sc, 19, {}, tmp)
+        err = restore_hp_fixture(r_restore_bad, res_rb, {})
+        out.append((err is not None and "还原后 Hp/MaxHP" in err,
+                    "HP 牙5 还原后重读不符 => 返回错误（调用方升级 rc=2）"))
+
+        r_miss = _R(missing_col=True)
+        miss = run_hp_fixture(r_miss, "csharp", prof, sc, 19, {}, tmp)
+        out.append((miss.get("rc") == 2 and "缺列" in (miss.get("error") or ""),
+                    "HP 牙7 characters_ablity 缺 MaxHP 列 => rc=2 点名缺列"))
+    finally:
+        (globals()["_check_db_pairing"], globals()["placement_envir_root"],
+         globals()["placement_characters_db"], globals()["placement_db_client"]) = orig
+
+    import inspect
+    src = inspect.getsource(run_side)
+    out.append(("run_hp_fixture(" in src and "restore_hp_fixture(" in src
+                and src.index("run_hp_fixture(") < src.index('"stack"'),
+                "HP4 接线：run_side 起栈前应用 hp，finally 还原"))
     return out
 
 
@@ -12034,6 +12682,86 @@ def _selftest_multi_session_card_window(tmp, stub, log, base_cfg):
     out.append((s_single["exit_code"] == 0 and len(sp) == 2
                 and all("--sessions" not in c["argv"] for c in sp),
                 "MS-8 无 sessions 的既有 profile/scenario 走原单会话 argv（零回归）"))
+    # MS-9..MS-13（WB-C5）：profile.sessions[].placement / password_env 运行时环境
+    p3 = copy.deepcopy(prof)
+    p3["sessions"] = [
+        {"name": "s1", "account": "winplay0", "char_name": "winplay0",
+         "placement": {"map": "0122", "x": 20, "y": 33}},
+        {"name": "s2", "account": "winplay1", "char_name": "winplay1",
+         "password_env": "WB_C5_TEST_PW",
+         "placement": {"map": "0122", "x": 32, "y": 33}},
+    ]
+    try:
+        load_profile(p3)
+        ps3 = profile_sessions(p3)
+        sps = profile_session_placements(p3)
+        ok9 = (len(ps3) == 2 and ps3[1].get("password_env") == "WB_C5_TEST_PW"
+               and sps is not None and [x["session"] for x in sps] == ["s1", "s2"]
+               and sps[0]["placement"]["map"] == "0122"
+               and sps[1]["placement"]["x"] == 32)
+    except Exception:  # noqa: BLE001
+        ok9 = False
+    out.append((ok9, "MS-9 会话 placement + password_env 加载/解析通过"))
+
+    bad9 = []
+    p_part = copy.deepcopy(prof)
+    p_part["sessions"] = [
+        {"name": "s1", "account": "a1", "char_name": "c1"},
+        {"name": "s2", "account": "a2", "char_name": "c2",
+         "placement": {"map": "0122", "x": 1, "y": 1}}]
+    p_badkey = copy.deepcopy(prof)
+    p_badkey["sessions"] = [
+        {"name": "s1", "account": "a1", "char_name": "c1",
+         "placement": {"map": "0122", "x": 1, "y": 1, "bogus": 1}},
+        {"name": "s2", "account": "a2", "char_name": "c2",
+         "placement": {"map": "0122", "x": 2, "y": 2}}]
+    p_both = copy.deepcopy(p3)
+    p_both["placement"] = {"map": "0122", "x": 1, "y": 1}
+    p_badenv = copy.deepcopy(prof)
+    p_badenv["sessions"] = [
+        {"name": "s1", "account": "a1", "char_name": "c1", "password_env": "1BAD"},
+        {"name": "s2", "account": "a2", "char_name": "c2"}]
+    for pp, what in ((p_part, "部分 placement"), (p_badkey, "placement 未知键"),
+                     (p_both, "顶层 placement 与会话 placement 并存"),
+                     (p_badenv, "password_env 非法")):
+        err = ""
+        try:
+            load_profile(pp)
+        except ConfigError as e:
+            err = str(e)
+        bad9.append(bool(err))
+    out.append((all(bad9), "MS-10 会话 placement/password_env 非法形状 fail-closed（%r）" % bad9))
+
+    sc_p = {"probe": [sys.executable, "-I", "-B", PROBE]}
+    ctx_p = {"scenario": scen_ms, "side_dir": os.path.join(tmp, "ms-side")}
+    os.environ["WB_C5_TEST_PW"] = "s3cret-pw"
+    try:
+        av = build_probe_argv(sc_p, ctx_p, p3, "top-pw")
+        js = [json.loads(av[i + 1]) for i, a in enumerate(av[:-1]) if a == "--session-json"]
+        red = _redact_argv(av)
+        joined = " ".join(red)
+        ok11 = (len(js) == 2 and js[1].get("password") == "s3cret-pw"
+                and "password" not in js[0]
+                and "s3cret-pw" not in joined and "top-pw" not in joined
+                and len(red) == len(av))
+        red_eq = _redact_argv(["p", '--session-json={"name":"s2","password":"s3cret-pw"}'])
+        ok11 = ok11 and "s3cret-pw" not in " ".join(red_eq)
+    except Exception:  # noqa: BLE001
+        ok11 = False
+    out.append((ok11, "MS-11 会话密码只从 env 注入，argv 日志/等号形式均脱敏"))
+    del os.environ["WB_C5_TEST_PW"]
+    av2 = build_probe_argv(sc_p, ctx_p, p3, "top-pw")
+    js2 = [json.loads(av2[i + 1]) for i, a in enumerate(av2[:-1]) if a == "--session-json"]
+    out.append((js2[1].get("password") == "<ENV:WB_C5_TEST_PW unset>"
+                and "s3cret-pw" not in " ".join(_redact_argv(av2)),
+                "MS-12 env 未设时只生成占位符（不打印/不落盘明文）"))
+    fresh_log()
+    out_env = os.path.join(tmp, "run-ms-env-miss")
+    s_env = execute(base_cfg(out_env, p3, scenario=scen_ms))
+    out.append((s_env.get("exit_code") == 2
+                and any("WB_C5_TEST_PW" in n for n in (s_env.get("notes") or []))
+                and not os.path.exists(out_env),
+                "MS-13 真跑缺会话密码 env ⇒ rc=2 点名且不建 out"))
     return out
 
 
@@ -13948,6 +14676,8 @@ def selftest():
         for cond, msg in _selftest_save_settle():
             chk(cond, msg)
         for cond, msg in _selftest_level_fixture(tmp):
+            chk(cond, msg)
+        for cond, msg in _selftest_hp_fixture(tmp):
             chk(cond, msg)
         for cond, msg in _selftest_postrun_symmetry(tmp):
             chk(cond, msg)

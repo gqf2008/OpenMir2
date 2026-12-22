@@ -1,0 +1,30 @@
+{
+  "name": "cadence",
+  "description": "WB-C3 / T-225 怪物攻击节拍 cadence 固定配方：placement map0 (605,578)（5 行 MonGen 刷怪中心），L1 + 受控可达 HP16 由 profile fixtures（level=1 同写 characters/characters_ablity；hp=16 直写 Hp/MaxHP=16）设置——基线 winplay0 为 Job=1 Wizard，L1 公式 MaxHP=16，原卡 HP19 在 L1 Wizard 不可达，按 Leader R2 裁决改用可达受控 HP16/16 并须在 verify 披露（不得称 HP19）；登录后仅 sleep 65s，不点怪、不发命令、不发 CM_HIT；每侧 3 趟独立运行，窗口判据另核 SM_NEWMAP==(605,578)、同怪相邻 SM_STRUCK 间隔≥3000ms、伤害 DC−AC、首击时刻≤1.5s；显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "placement": {
+    "map": "0",
+    "x": 605,
+    "y": 578,
+    "note": "T-225 固定点位 (605,578)：MonGen 5 行刷怪中心；map0 该格可走（window-shrink 实测）。"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 15000
+      },
+      "note": "登录+延迟段帧（累计）"
+    },
+    {
+      "sleep": 65000,
+      "note": "站桩 ≥60s（65s 余量）；固定配方不点怪、不发任何 C2S 动作；期间记录 SM_STRUCK/SM_HIT/伤害与首击时刻"
+    }
+  ]
+}
