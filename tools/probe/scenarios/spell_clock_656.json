@@ -1,6 +1,6 @@
 {
   "name": "spell_clock_656",
-  "description": "WB-C6 / T-260 spell shared tail 656 帧序/注入时钟骨架：placement map 0122 (29,33)，profile 设 L30（两表同写）+ 东邻静止受控「热血足球」(30,33) + magic 9（地狱火 level0）。步骤：登录+settle → CM_SPELL(3017) magic9 向东侧地面 (30,33) 施放 → 共享尾 638（SM_MAGICFIRE）立即、MagPassThroughMagic 命中受控怪经 600ms RM_DELAYMAGIC ⇒ SM_STRUCK(31) + 怪物 BreakHolySeizeMode→RefNameColor 656、共享尾 640（+1000ms 延迟训练帧）。判据口径（Leader）：只把同 tick 序确定子项（638→31→656→640 的帧序/主体）作为真实时钟臂；MIR2_CLOCK_MS 仅 Rust 侧有（C# 侧 0 命中、start-csharp 无接线、O3 未裁），本 profile 不设置也不伪造 MIR2_CLOCK_MS；时钟相关判据（640 due_ms_rel=1000ms/墙钟边界、PK flag 60s 到期 656 等）在 C# 注入半边落地前标『未验』，不得用墙钟抖动/放宽 recog 洗绿，不得 ignore 657/656。窗口必须 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "description": "WB-C6 / T-260 spell shared tail 656 帧序/注入时钟骨架：placement map 0122 (29,33)，profile 设 L30（两表同写）+ 东邻静止受控「热血足球」(30,33)（profile 覆写 mac=0：原库 MAC=100 会把 magic9 L0 伤害约 10 吸成 0 ⇒ 无 31/656；mac=0 后伤害>0，MagPassThroughMagic 的 Random(10)>=AntiMagic 门对 AntiMagic=0 恒过但仍消耗 1 抽）+ magic 9（地狱火 level0）。步骤：登录+settle → CM_SPELL(3017) magic9 向东侧地面 (30,33) 施放 → 共享尾 638（SM_MAGICFIRE）立即、MagPassThroughMagic 命中受控怪经 600ms RM_DELAYMAGIC ⇒ SM_STRUCK(31) + 怪物 BreakHolySeizeMode→RefNameColor 656、共享尾 640（+1000ms 延迟训练帧）。判据口径（Leader）：只把同 tick 序确定子项（638→31→656→640 的帧序/主体）作为真实时钟臂；MIR2_CLOCK_MS 仅 Rust 侧有（C# 侧 0 命中、start-csharp 无接线、O3 未裁），本 profile 不设置也不伪造 MIR2_CLOCK_MS；时钟相关判据（640 due_ms_rel=1000ms/墙钟边界、PK flag 60s 到期 656 等）在 C# 注入半边落地前标『未验』，不得用墙钟抖动/放宽 recog 洗绿，不得 ignore 657/656。窗口必须 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
   "requires": [
     "magic"
   ],

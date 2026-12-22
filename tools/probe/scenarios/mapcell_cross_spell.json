@@ -1,6 +1,6 @@
 {
   "name": "mapcell_cross_spell",
-  "description": "WB-C6 / T-229 mapcell + 异图 spell 骨架：placement map 0122 (29,33)，profile 设 L30（两表同写）+ magic [1,21] + 推进一只静止受控「热血足球」在旧图 0122 (28,33)。步骤：登录+settle → CM_WALK(3011) 目标阻挡格 (31,33)（0122.map bk=0x8000 不可走）等 SM_MOVEFAIL(28)（mapcell 属性门可达子集）→ CM_SPELL magic 21 (level3) 传送 HomeMap=\"0\"，等 806/633/634/807 换图簇 → sleep 过间隔 → 在 map 0 向旧图 0122 坐标 (28,33) 发 CM_SPELL magic 1 地面施法等 638（异图 spell 可达子集）。说明：base 8232062e5 已含 T-258 structure-events-wiring 合入 36ec49e44（apply_structure_events 生产接线与 Valid 消费点修复），但 T-229 真机判据（被掩码格目标不 snap、异图同坐标存活 actor 不 snap、受控怪命中 snap 正面臂）未验：probe 场景 DSL 无“按名字绑定可见存活怪物 ActorId 到 send.param/series”的运行时令牌，本场景只能覆盖 wall-cell CanWalk 阻断 + 异图地面施法可达子集；这些子项保持未验，不得以本骨架 rc0/dry-run 冒称真机通过。窗口必须 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false；不 ignore 100/14591/657。",
+  "description": "WB-C6 / T-229 mapcell + 异图 spell 骨架（R2）：placement map 0122 (29,33)，profile 设 L30（两表同写）+ magic [1,21] + 旧图静止受控「热血足球」在 0122 (28,33)。步骤：登录+settle → CM_WALK(3011) 目标阻挡格 (31,33)（0122.map bk=0x8000 不可走）等 SM_MOVEFAIL(28)（mapcell 属性门可达子集）→ CM_SPELL magic 21 (level3) 传送 HomeMap=\"0\"（成功概率 10/11；失败则无 806/633/634/807、本步超时红），等 806/633/634/807 换图簇 → sleep 过间隔 → 在 map 0（落点 x,y≥50）向旧图 0122 坐标 (28,33) 发 CM_SPELL magic 1：绝对距离至少 17 > MagicAttackRage=8 ⇒ DoSpell 距离门 false ⇒ 确定性 SM_MAGICFIRE_FAIL(639)，等 639（不是 638；证明未 snap 到旧图目标）。限制与未验：probe DSL 无按名绑定存活怪物 ActorId 到 send.param/series 的运行时令牌，故异图成功施法 638、被掩码格目标不 snap、异图同坐标存活 actor 不 snap 等 target-actor 臂未验；不得以本骨架 rc0/dry-run 冒称真机通过。base 已含 T-258 structure-events-wiring 合入 36ec49e44（apply_structure_events 生产接线），真机 T-229 判据仍待窗口。窗口必须 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false；不 ignore 100/14591/657。",
   "requires": [
     "magic"
   ],
@@ -87,12 +87,12 @@
         "tag": "magic1_id",
         "series": 0
       },
-      "note": "异图 spell 可达子集：在 map 0 向旧图 0122 坐标 (28,33) 发 CM_SPELL magic1 地面施法（目标 ActorId=0 ⇒ 不触发 actor snap；旧图怪 (28,33) 仍留在 0122）"
+      "note": "异图 spell 可达子集（R2 订正）：在 map 0（magic21 落点 x,y≥50）向旧图 0122 坐标 (28,33) 发 CM_SPELL magic1；距离门 |CurrX-28|>8 或 |CurrY-33|>8 必成立 ⇒ DoSpell false ⇒ 639（不再错误等待 638）"
     },
     {
-      "wait_for": 638,
+      "wait_for": 639,
       "timeout_ms": 4000,
-      "note": "SM_MAGICFIRE(638)：异图地面施法成功支（不报错/可出帧）；被掩码格目标不 snap、异图同坐标存活 actor 不 snap 的 target-actor 臂因 DSL 无运行时 ActorId 绑定保持未验"
+      "note": "SM_MAGICFIRE_FAIL(639)：异图坐标距离门硬门（确定性；>=22/>=17 格 > MagicAttackRage 8）；跨图成功施法 638 与 target-actor snap 臂未验"
     },
     {
       "sleep": 1200,
