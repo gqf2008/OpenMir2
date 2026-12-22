@@ -1,11 +1,13 @@
 # AGENTS.md — OpenMir2 项目协作章程（通用模板）
 
 > **本项目特化规范（必读，优先级高于本文件）**：[`docs/AGENTS.project.md`](docs/AGENTS.project.md)。
-> 该文件是 `walgit` host 规范 `SKILL.md` 的本仓库落地版，含：项目目标与三条硬约束
-> （客户端冻结 / 内容冻结 / 行为等价优先于修 bug）、principal 与 Ed25519 身份体系、
-> `refs/collab/*` 签名线程协议、写集切分与并行拓扑、判据分级 R/L、五门禁、`walgit` 主源与看板、
-> 每批收尾清单、已知偏差。**开工前必须先读该文件**；本文件与它冲突时以它为准
-> （全局安全规则与人类指令仍最优先）。
+> 该文件是 `walgit`（v0.18 plain-git）规范 `SKILL.md` / `skills/workflow/SKILL.md` 的本仓库落地版，
+> 含：项目目标与三条硬约束（客户端冻结 / 内容冻结 / 行为等价优先于修 bug）、
+> `refs/issues/<id>` 工作记录（`work-record.sh`：card/design/verify/artifact/review/accept/ci）、
+> `refs/inboxes/<principal>` 消息（`agent-msg.sh`）、`refs/notes/*`、workboard/issue 状态流转、
+> 写集切分与并行拓扑、判据分级 R/L、五门禁、`walgit` 主源与看板、每批收尾清单、已知偏差。
+> 旧 D1 `wg collab`/`refs/collab/*` 签名线程协议已下线，仅可读历史。**开工前必须先读该文件**；
+> 本文件与它冲突时以它为准（全局安全规则与人类指令仍最优先）。
 >
 > 本文件是项目无关的协作章程模板（来自 `team-charter` 技能），§0 参数表已按本仓库填写；
 > 未填的以 `<...>` 标出。与全局规则（如 `~/.claude/CLAUDE.md`、`~/.agents/rules/`）冲突时，
@@ -24,10 +26,10 @@
 | 检查命令 `<CHECK_CMD>` | `cd mir2-rs && cargo fmt --all -- --check`；`cargo clippy --workspace --all-targets -- -D warnings`；`cargo run -p msgcodegen -- --check` |
 | 测试命令 `<TEST_CMD>` | `cd mir2-rs && cargo test --workspace` |
 | 集成测试 `<INTEGRATION_CMD>` | 真机对拍：`mir2-rs/tests/parity` 场景（C# / Rust 双栈），R 级片占用独占窗口 |
-| 评审方式 `<REVIEW_CMD/流程>` | 另一个 principal 在**钉住的 commit** 上签名 `review`（`wg collab`），不是作者自审、也不是 `/code-review` 代签 |
-| 定时推进间隔 `<TICK_INTERVAL>` | 不适用会话内定时；见 §4 注（外部 watcher + Windows 计划任务） |
+| 评审方式 `<REVIEW_CMD/流程>` | 另一个 principal 在**钉住的 commit** 上向 `refs/issues/<id>` 追加 `review`（`work-record.sh append <id> review --target <sha> --decision approve|request-changes --from <你的principal> --push walgit`；`Review-Of`=目标 SHA、作者非目标作者、最新决定生效），不是作者自审、也不是 `/code-review` 代签 |
+| 定时推进间隔 `<TICK_INTERVAL>` | 不适用会话内定时；见 §4 注（外部进程/计划任务/Leader tick 驱动；v0.18 无 `wg collab watch`） |
 | 决策辅助模型 `<DECISION_MODEL>` | 留空 —— 本项目不启用 §6，判定依赖确定性门禁与卡面证据 |
-| 跨团队 tracker `<TRACKER>` | `walgit` 看板卡片（即 issue）；GitHub `origin` 仅为镜像，见 §7 注 |
+| 跨团队 tracker `<TRACKER>` | `walgit` 看板与 issue 记录 `refs/issues/<id>`（状态由记录事件 replay 推导）；GitHub `origin` 仅为镜像，见 §7 注 |
 
 > 注意：`cargo` 命令必须在 `mir2-rs/` 下执行（仓库根没有 `Cargo.toml`）；含 `tools/...` 的命令在仓库根执行。
 > 门禁清单与判据的权威定义在 [`docs/AGENTS.project.md`](docs/AGENTS.project.md)「本地门禁」「判据分级」两节，本表只是同一命令的参数化复述。
@@ -112,9 +114,11 @@ python -I -B tools/hygiene/docs_anchor_gate.py --prose --base <合并目标 ref>
 - 定时任务仅在当前会话内有效；需要长期维护时重新评估。
 - 若没有新进展，只汇报状态，不重复派发相同任务。
 
-> **本项目注**：不使用会话内定时任务。推进由**外部进程**驱动 ——
-> `wg collab watch --once` 交由 Windows 计划任务，失败批次下次 tick 自动重放；
-> 勿用控制台程序做常驻 watcher。车道运行时见 `tools/orchestration/README.md`。
+> **本项目注**：不使用会话内定时任务。推进由**外部进程**（计划任务/agent-waker/Leader tick）驱动：
+> 到点 fetch 后用 `work-record.sh log <id>` 与 `git log refs/issues/<id>` 重读记录并按最新
+> verify/review/accept/ci 事件派下一步；失败批次下次 tick 从记录重放。walgit v0.18 已移除
+> `wg collab watch`/D1 聚合层，勿用控制台程序做常驻 watcher。车道运行时见
+> `tools/orchestration/README.md`（该文档若仍写旧接口，以 `docs/AGENTS.project.md` §0c 为准）。
 
 ## 5. 沟通与权限
 
@@ -176,9 +180,11 @@ python -I -B tools/hygiene/docs_anchor_gate.py --prose --base <合并目标 ref>
 若暂时没有 tracker：把跨团队事项记录在仓库内的 issue 草稿目录（如
 `docs/issues/`），并在 tracker 就绪后迁移为正式 issue，不得省略。
 
-> **本项目注**：tracker 就是 `walgit` 看板 —— 一条卡片（thread）= 一个 issue，状态流转靠**签名条目**
-> 而不是编辑看板文件；GitHub `origin` 只是镜像，不承接协作。完整流程（认领、patch、review、
-> merge_result、closed）见 `docs/AGENTS.project.md` §1–7 与「远端与看板」节。
+> **本项目注**：tracker 就是 `walgit` 看板与 `refs/issues/<id>` 工作记录 —— 一条 issue = 一条 append-only
+> 记录（helper `work-record.sh`：`card`/`design`/`verify`/`artifact`/`review`/`accept`/`ci`），状态由记录历史
+> replay 推导（workboard/issue 视图），**不再写 `refs/collab/*` 或旧签名 `status` 条目**；协作消息走
+> `agent-msg.sh`（`refs/inboxes/<principal>`），提交注走 `refs/notes/*`。GitHub `origin` 只是镜像，不承接
+> 协作。完整流程见 `docs/AGENTS.project.md` §0 / §0a–0d / §1–7 与「远端、记录与看板」节。
 
 ## 8. 软件工程纪律
 
@@ -238,9 +244,10 @@ cd mir2-rs && cargo run -p msgcodegen -- --check
 全绿；新增行为有测试。R 级片另需真机对拍证据。
 
 ## 交付
-小步提交，每个提交可构建；不合并；交付到 needs-review 为止（不自行 approve、不自行 merge）。
-**R 级卡在窗口证据补齐前，state 一律不得 closed**：合并后保持 `in-progress`（或 needs-review），
-把待窗口判据逐条写进 `work`；只有窗口证据回填后才签 `closed`。L 级卡合并后可 `closed`。
+小步提交，每个提交可构建；不合并；交付到分支 push + `verify`/`artifact` 记录并请另一 principal `review` 为止
+（不自行 approve、不自行 merge；不用旧 `status: needs-review` 条目）。**R 级卡在窗口证据补齐前不得收口**：
+合并/`accept` 后仍保持未收口，把待窗口判据逐条写进 `verify`/`artifact` 或 `accept`；只有窗口证据回填后才由
+Leader 收口。L 级卡合并后可收口。
 报告：分支、commit SHA、改动摘要、红→绿证据、命令与结果、剩余风险、残留物清单。
 ```
 

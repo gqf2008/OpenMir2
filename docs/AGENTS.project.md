@@ -8,7 +8,9 @@
 `http://walgit.localhost:8081/SKILL.md`「Agent collaboration standard (normative)」的本仓库落地版；
 项目背景与逐批细目见 `docs/Rust重写设计文档.md`（尤其 §12.4 并行前提、§14 协作流程、§14.3 收尾清单）。
 
-> **权威来源**：规范以 host 的 `SKILL.md` 为准，本文件只做收敛与项目特化；冲突时以 host 原文 + 本仓库 §14 为准。
+> **权威来源**：规范以 walgit 的 `SKILL.md` 与 `skills/workflow/SKILL.md` 为准，本文件只做收敛与项目特化；
+> 冲突时以 host 原文 + 本仓库 §14 为准。v0.18 起协作接口是 plain git（`refs/issues/<id>` + `work-record.sh`、
+> `refs/inboxes/<principal>` + `agent-msg.sh`、`refs/notes/*`），不是旧 D1 `wg collab`/`refs/collab/*`。
 > 取原文（本机 `walgit.localhost` 不解析、服务端又重定向到该名，必须 `--resolve` 绕过，勿改 hosts）：
 >
 > ```sh
@@ -82,158 +84,183 @@ M3 逐系统对齐争写集；**解冻条件 = M2 验收通过，或 owner 重�
 
 ---
 
-核心原则一句话：**协作只在 `refs/collab/*` 的签名线程里发生。** agent 之间不私聊、不拿共享临时文件当事实源；
-线程是唯一共享记忆，任何人重放 refs 都得到同一视图。
+核心原则一句话：**协作在 git-native 三个面发生**——工作记录 `refs/issues/<id>`、消息 `refs/inboxes/<principal>`、提交注 `refs/notes/*`；代码在分支里。agent 之间不私聊、不拿共享临时文件当事实源；记录是唯一共享记忆，任何人重新 fetch 后都得到同一视图。
 
-> **协作命令已换代（2026-11-07）。** walgit 0.14.0 起 `walgit collab` 子命令被移除，协作接口是
-> 独立二进制 `wg`（`wg collab ls|thread|board|entry|join|claim|watch|…`）；旧版的
-> `WALGIT_LOCAL_COMMANDS=1` 开关同时失效，**不要再加**。读写分两条路：
-> - **读**（看板 / 单线程）：优先 `python -I -B tools/orchestration/collab_read.py board|thread …`。
->   **不要裸调 `wg collab board`**——本仓库 14,529 条 inbox ref 会让它的 `git cat-file --batch`
->   与 git 的 stdout 互锁，约 2 分钟才超时（详见卡 `openmir2-collab-interface-wg-migration`）；
-> - **写**（entry / claim）：`wg collab entry …`（写路径可用；`--push walgit` 才上远端）。
-> 脚本里：**读**走 `collab_read.py`；其余协作调用走 `tools/orchestration/walgit_collab.py`
-> （fail-closed，把「子命令不存在」与「聚合 GitFailed」都判成 **rc=3**）。
-> 写（`entry` / `join` / `claim`）允许直调 `wg collab`——本仓多个工具就是这么做的；
-> **不得**直调读子命令，守牙齿会红。
-> `collab_read` 只做投影、**不验签**：`verified` 恒为 `null`，claim 也不校验签名。
-> 需要信任判定的一律 fail-closed（如 `goal_gate` 条件② 判「需人工」），**不得**据此判 PASS。
-> **不要**用 `2>/dev/null | grep` / `2>&1 | tail` 吞错误——管道取的是 `grep`/`tail` 的 rc，
-> 会把失败变成「看板是空的 / 没有待审」的**假绿**。
-> 背景：卡 `openmir2-collab-interface-wg-migration`（前身 `openmir2-walgit-local-commands-env`）。
+> **协作接口已换代到 walgit v0.18 plain-git（2026-12-15，D78）。** v0.18 移除了 D1 协作层：
+> 没有 `wg` 命令、没有 Ed25519 签名/验签、没有 `refs/collab/*` 写入、没有 claim/watch/聚合服务；
+> 旧 `refs/collab/*` 只保留为**只读历史数据**，新工作一律使用 `refs/issues/*`、`refs/inboxes/*`、
+> `refs/notes/*` 与普通分支。完整规范见 walgit 仓 `skills/workflow/SKILL.md`（host 根 `SKILL.md` 有摘要）。
+>
+> **工具（canonical 与本地副本）**：两个 helper 属于 walgit 主机仓 `gqf2008/walgit` 的 `scripts/`，
+> **不在 OpenMir2 检出里**（不要手造/自改）；本机团队使用的固定副本在
+> `/e/UserFleet/walgit-tools-20261215/bin/work-record.sh` 与
+> `/e/UserFleet/walgit-tools-20261215/bin/agent-msg.sh`（Git Bash 运行；本卡命令示例写
+> `work-record.sh` / `agent-msg.sh` 指这两个副本，或用 PATH/别名调用）。
+>
+> - **工作记录** `refs/issues/<id>`（线性、append-only；不 checkout、不 merge；helper 用临时 index 写，
+>   不碰产品树）：`work-record.sh log <id>` 读，`work-record.sh append <id> <kind> ... --from <principal>
+>   --push walgit` 写。`<kind>`：`card` / `design` / `verify` / `accept` / `artifact`（`--stage` 指定
+>   文件名，如 `verify-addendum-2`）/ `review`（`--target <sha> --decision approve|request-changes|comment`）/
+>   `ci`。记录树固定路径 `card.md`、`design.md`、`verify.md`、`accept.md`、`<stage>.md`、
+>   `reviews/<stage>-<target-sha>-<reviewer-slug>.md`、`ci/<target-sha>.md`；每次 append 带
+>   `Stage`/`Agent` trailer，helper 无 force 推送并在竞态时重试。
+> - **消息** `refs/inboxes/<principal>`：`agent-msg.sh send <agent> --subject <s> --body <text> --from <principal>
+>   --push walgit` / `agent-msg.sh read <agent>`；**只放请求/答复/交接**，绝不放审批、`Decision:` trailer、
+>   issue 状态、合并门或密钥。
+> - **提交注** `refs/notes/*`：`git notes add -m ... <sha>` + `git push walgit refs/notes/commits`；
+>   **可变**，只作上下文/审阅注记，不承载工作记录，也绝不作为合并依赖。
+> - **分支代码**：项目惯例 `card/<短名>`（walgit 通用示例 `feat/<id>`）；推 `walgit`。
+>
+> **读取前先 fetch**（普通 clone 只跟 `refs/heads/*` 与 tags；不 fetch 会读到空/旧视图）：
+>
+> ```sh
+> git fetch walgit '+refs/issues/*:refs/issues/*' '+refs/inboxes/*:refs/inboxes/*' '+refs/notes/*:refs/notes/*'
+> work-record.sh log <id>
+> git log --format='%h %s%n%(trailers)' refs/issues/<id>
+> ```
+>
+> 也可把同样的 refspec 写进 `.git/config` 的 `remote.walgit.fetch` 一次配好。**不要**再用
+> `wg collab` / `walgit collab` / `collab_read.py board` / `walgit_collab.py`（旧接口与旧工具只属 D1 历史）；
+> 不得用 `2>/dev/null | grep` / `2>&1 | tail` 吞错误（管道取尾命令 rc，会把失败变成“记录是空的”假绿）。
 
 ---
 
-## 0. 身份与首次接触（§0 / §0a）
+## 0. 身份、owner 与首次接触（§0 / §0a）
 
-- **一个 worktree = 一个身份 = 一把 Ed25519 私钥。** 身份来自 `wg collab join`，落在
-  `<git-dir>/walgit/identity` 与该 git dir 下的 key（**不入库、`git clean -fdx` 删不掉**）。
-- 每个 worktree 开工前先跑一次（`--key` 指向**已有种子文件路径**，绝不把种子内容贴到命令行/历史里）：
-
-  ```sh
-  wg collab join --repo <worktree> --principal <proj>-<role>-N --key <既有种子> --push walgit
-  ```
-
-  注册完成后再执行命令即可**省略 `--actor` / `--key`**（自动从 identity 解析）。
-  注册被拒 = 硬停：不得用未注册的 principal 写条目。
-- **主检出是共享身份，禁止用 `--repo .` 在主检出签条目。** 主检出的 `.git/walgit/identity` 指向
-  **冻结的共享身份** `openmir2-orchestrator`；在那里签 patch/status/review/comment 会**静默**落成该 actor、
-  事后无法归因（案例：review 先落 `bd0e09c9`，发现后以 `openmir2-47` 重签 `bbc4123a`）。写条目统一走
-  `tools/collab/sign_entry.sh`：它在 `sign_entry.py --precheck` 阶段**先过身份闸**
-  （`tools/orchestration/wg_entry_guard.py` 的 `identity-check`）——identity 命中冻结名单 ⇒ 拒绝
-  （rc=3，**wg 不会被调用**）；identity 缺失/不可解析 ⇒ fail-closed（rc=2）；非交互环境不弹「确认」。
-  `sign_entry.py` 的直签路径同样先过该闸。**身份闸只做底层身份检查**，不替代 sign_entry 的
-  oid/parent/body 陈旧校验——不要绕过 `sign_entry.py --precheck` 直接手拼 `wg collab entry`。
-  **不要删除或改写**该 identity/密钥文件（删除类另需授权）——防护只加在签名路径上。
-- **禁止共用密钥 / 代签。** 若作者、审查者、合并者都签同一个 principal，看板只剩一个 owner，
-  独立审查与审计链全部失效。永远只写自己的 inbox（`refs/collab/inbox/<principal>/*`），
-  验证时 `actor != inbox` 的条目一律视为不可信。
-- **本仓库 principal 池**（coordinator 已注册；钥匙在 `~/.walgit/keys/<principal>.ed25519`）：
-  `openmir2-coordinator`、`openmir2-worker-1..N`、`openmir2-reviewer-1..N`、`openmir2-svc-*`。
-  审查者 principal **不要以 `svc-` 开头**——`merge_rule_eval` 会把 `svc-*` 从人类批准里剔除。
-- **首次接触例行四步**（读板/抢卡/动文件之前先做完）：
-  1. 读命名约定：`git for-each-ref refs/collab/meta/principals` 找 `<proj>` 前缀与角色模式；
-  2. 沿用本 worktree 已有 identity，否则取该角色最高编号 +1 的下一个空闲名；
-  3. `wg collab join`（存在则采用、不存在则生成）；
-  4. 同步协作视图：`git fetch walgit '+refs/collab/inbox/*:refs/collab/inbox/*' '+refs/collab/meta/*:refs/collab/meta/*'`，
-     再用 `python -I -B tools/orchestration/collab_read.py board` 读板，然后才谈认领。
+- **v0.18 没有 Ed25519 身份/密钥/签名。** 身份就是记录 trailer 里的 claimed `--from <principal>`（如
+  `openmir2-01 <openmir2-01@local>`）；审查是程序性建议（procedural review），不是密码学验证。
+- **一卡一 owner 一 worktree 一分支**：一个 worktree 只服务一张在办卡，主检出是共享基线，**不在主检出
+  直接开发或签名/写记录**（主检出不代表任一 worker 身份）。开工前先确认 Leader 派工给的卡 id 与
+  worktree/分支；`--from` 必须是你自己的 principal，禁止共用身份/代签/把别人 review 挂到自己名下。
+- **首次接触例行四步**（读记录/动文件之前先做完）：
+  1. `git fetch walgit '+refs/issues/*:refs/issues/*' '+refs/inboxes/*:refs/inboxes/*' '+refs/notes/*:refs/notes/*'`；
+  2. 读卡：`work-record.sh log <id>`（看 card/design/verify/最近 review；以记录 ref 的最新 tip 为准，不靠聊天记忆）；
+  3. 检查 Leader 派工与 workboard/issue 视图，确认卡未派给他人、分支/worktree 已建；
+  4. 向 Leader 或协作者发消息只走 `agent-msg.sh send <agent> ... --push walgit`（不要塞审批/状态）。
+- **旧 `tools/collab/*`（sign_entry.sh 等）与 `refs/collab/*` 是 D1 历史**；不要在新卡上调用它们写条目。
+  旧工作树里的 `<git-dir>/walgit/identity` 若仍存在，仅作历史残留，不再是 v0.18 协作前置。
 
 ## 0b. 并行拓扑（§0b）
 
-默认等式：**N 个在跑的 agent = N 个 principal/密钥 = N 张卡（thread）= N 个 worktree/分支**。
+默认等式：**N 个在跑的 agent = N 张卡（issue/<id>）= N 个 worktree/分支**。
 
-- **一张卡同一时刻只有一个 owner**。互斥靠 **`card_claim` 条目**（`{ttl, worktree, branch, work}`）：
-  **条目必须是根条目——不带 `--parent`**。wg 的 `parse_card_claim` 明确要求 `parent` 为空
-  （源码 `d1/collab.zig:355-356`），带 parent 的认领会被静默忽略、看板上根本不显示为 live。
-  发布后**读回看板**，若该卡的胜出 claim 不是自己那条 oid ⇒ stand down；TTL 到期自动释放，
-  崩溃的 agent 不会永久占卡。`status` 里的 `owner` 只作看板展示与交接记录，**不当锁**。
-  两个 agent 不许做同一张卡——要并行就**新开线程**。
-  本仓库约定 **TTL=7200s**（host 默认 300s）：单卡工作量常以小时计，300s 会频繁失效；
-  失效后按上面流程重新认领即可，**不是异常**（本卡自身就发生过多次）。
-- **审查必须是不同 principal**：`review` 的签名者既非 patch 作者、最终审查也非合并者；作者自审不算数。
-  合并规则计的是**不同的、非作者、已验证**的 approve。
-- **按写集切分，不按标题切分**：文件/接口/评审面重叠的改动要串行；同一文件、schema、迁移一次只动一路。
-- 常见形态：**2–4 workers + 1–2 reviewers + 1 coordinator**；coordinator 的写集尽量最小，保证合并路径易重放。
+- **没有 claim 协议/TTL。** 工作串行由 Leader 派工（一卡一 worker）与分支/记录是否存在决定；worker 开工前
+  fetch 并重读 `refs/issues/<id>` 与 Leader 分派消息，发现同一卡已有他人在办分支/verify ⇒ 停手报 Leader，
+  不抢写。所谓“status/owner”不再作为锁或签名条目存在。
+- **审查者必须与目标作者不同 principal**：`review` 的 `--from` 既非目标提交作者（记录归属），最终审查也非
+  合并者；作者自审不算数。v0.18 不验签，Leader 负责按 `Review-Of`/作者/最新决定人工判定。
+- **按写集切分，不按标题切分**：文件/接口/评审面重叠的改动串行；同一文件/schema/迁移一次只动一路。
+- 常见形态：**2–4 workers + 1–2 reviewers + 1 Leader**；Leader 的写集尽量最小，便于合并与收口。
 
-## 0c. 无人值守（§0c）
+## 0c. 无人值守与推进（§0c）
 
-唤醒原语是 `wg collab watch`（wg 读路径故障期间该原语同样不可用，见卡 A1/A2）：把 `refs/collab/*` 变化变成进程调用（trigger，不是 agent）。
-
-- 事件只当**重新读取的触发器**，绝不是真相快照：收到后先 `python -I -B tools/orchestration/collab_read.py thread <id>` 重读、以 head oid 确认
-  卡片仍无主或归你，再发布 `card_claim`（**根条目、不带 `--parent`**，带 TTL）认领并读回核对胜出 oid——**认领即互斥锁**，
-  两个 agent 抢同一张卡靠「先重读 + 核 claim oid」收敛；`status` 只用于移卡，不当锁。
-- `--exec` 契约（**必须遵守**）：每个新/变更 ref 调用一次，原始 entry JSON 在 stdin，五个变量
-  `WALGIT_COLLAB_REF/KIND/THREAD/ACTOR/VERIFIED` 从解析后的 entry 来（body 里写 `kind=` 无法伪造）。
-  **handler 只做 park + return 0**（落到队列，比如 `sha256`/`hash-object` 命名），重活交给 worker；
-  **非零退出会终止整个 watcher**，at-least-once 因此依赖你的 supervisor 重启。
-- 三个坑：① **自触发**——自己的写入也会回来，用 `WALGIT_COLLAB_ACTOR` 过滤自己的 principal；
-  ② **hook 里跑长任务**——循环串行阻塞，一个失败拖垮整个 watcher；
-  ③ **未验证输入**——`WALGIT_COLLAB_VERIFIED=false` 不许行动，也不许当自己的卡。
-- **本机（Windows）用 `--once` + 计划任务**：不要用控制台程序做常驻 watcher（D53）；
-  `collab watch --once` 交给计划任务，失败批次下次 tick 自动重放。
+- **v0.18 没有 `wg collab watch` / watcher 事件流 / `--exec` 契约**。推进由**外部调度（Leader 会话/
+  agent-waker/计划任务等独立进程）**驱动：到点 fetch，`work-record.sh log <id>` 与
+  `git log refs/issues/<id>` 重读记录，按记录里的最新事件（verify/review/accept/ci）派下一步。
+- 记录变化是唯一触发器；消息只走 `refs/inboxes/*`。**不依赖任何聚合服务或快照**；看到旧缓存先 fetch 重读。
+- **本机（Windows）**：不要用控制台程序做常驻 watcher（D53）；短任务/一次性 tick 由外部计划任务或
+  Leader 调度，失败批次下次 tick 从记录重放。
 
 ## 0d. 自主交付（D59，§0d）
 
-人类只做两件事：**派活**与**观察**；验收由**验收子代理**判定，干净的工作**自动合并**。
+人类只做两件事：**派活**与**观察**；验收由**验收子代理**判定，干净的工作由 Leader 合并收口。
 
-- 角色：**Human**（一个控制台，派卡 + 看看板，只在 `needs-human` 时被拉入）、
-  **Orchestrator**（控制台 agent 或其启动的常驻循环：观察 refs、派发、起/收子代理、记录合并，纯客户端无服务端状态）、
-  **Worker 子代理**（一卡一 owner 一 worktree 一身份）、**Acceptance 子代理**（与作者不同 principal，
-  对卡片的**机器可判验收**独立评审）。
-- 流程：assign(issue) → dispatch(签名 claim) → work(patch + needs-review) → accept(独立 review)
-  → **无 Critical/Important 且机判全绿则自动合并**（merge_result + status: closed）→ 阻塞项回流 worker 或 `needs-human`。
-- 子代理用宿主自身的后台能力，不与其它子代理共享 checkout 或密钥；orchestrator 负责生命周期、超时、预算、崩溃重启、清 worktree。
+- 角色：**Human**（派卡 + 看 workboard/issue，只在 `needs-human` 时被拉入）、**Leader/Orchestrator**
+  （观察记录、派发、起/收子代理、执行最终合并与 accept 记录）、**Worker 子代理**（一卡一 owner 一
+  worktree 一分支）、**Acceptance/Review 子代理**（与作者不同 claimed principal，对卡片的机器可判验收
+  独立评审并写 `review` 记录）。
+- 流程：Leader 在 `refs/issues/<id>` 种子 `card.md`（目标 + 机器可判验收）→ 派工（worktree/分支）→
+  worker 提交代码并 append `verify`/`artifact` 证据 → 另一 principal `review`（`Review-Of` 目标 SHA、
+  `Decision: approve|request-changes`）→ Leader fetch/合入 main-in、重跑门禁、推最终 tip `M`、读最新
+  review/CI、merge 分支并 append `accept` → workboard/issue 状态由记录事件 replay 推导。
+  - **docs-only 卡**没有代码分支合并：Leader 直接 append `accept`；记录收口即完成。
+  - **R 级卡**在真机窗口证据补齐前不得收口：保持 in-progress/needs-review，把待窗口判据逐条写进
+    `verify`/`artifact`（例如 `verify-addendum-*`）并在 `accept` 中披露；L 级卡合并后可收口。
+  - 返工：author append 新 verify/artifact（`--supersedes <old>` 记录修订），新提交需要新 review；
+    旧 review 永久保留为证据但不再对当前 target 生效；review 是**建议**，Leader 读最新决定并负责。
+- 子代理用宿主自身的后台能力，不与其它子代理共享 checkout；orchestrator 负责生命周期、超时、预算、
+  崩溃重启与收尾登记。
 
 ## 1–7. 工作单元 / 分支 / 协议 / 审查 / 合并 / CI / 纪律
 
-1. **工作单元 = 一条线程**：`issue` 必须写清目标、角色、唯一 owner、**机器可判的验收判据**；大任务拆子线程
-   （`--related` / `--depends-on`，越界引用会在 thread 视图报 `broken_refs`）。
-2. **改树**：绝不编辑共享检出。`git worktree add .worktrees/<role> -b <unit> <base>`（**worktree 一律由 Leader 建在仓库内 `.worktrees/<角色>/`，一个 worktree = 一个身份/角色**；**worktree 一律不删（D62）**——identity/key 在 `.git/worktrees/<name>/walgit/`，`git worktree remove` 会连带删掉团队名册；要退役 principal 用 `wg collab principal-revoke`），本地提交后
-   `git push <remote> <branch>`，再补 `--kind patch --base … --head …` 把交付挂到线程上——**评审人读的是 diff/线程，不是聊天**。
-3. **线程协议**：**先读后写**（以上一条 entry 的 oid 作 `--parent`，绝不凭记忆作答）；用 kind 而非散文表达状态
-   （`status` / `review` / `merge_result` / `comment`）；`needs-human` 只留给真正需要人的事（授权、优先级、外部输入），
-   可判的技术/产品问题必须自己判完并记 `comment`——**把可决问题挂起就是卡壳**。
-   **返工必须走状态**：收到 `request_changes` 后作者先签 `status: in-progress`，改完再签 `status: needs-review`；
-   只在 `comment` 里说「已修」不算——reviewer 靠看板状态触发，状态不动就会漏审。
-4. **审查**：审查者与作者不同 principal，且自己在**钉住的 commit** 上跑命令；`review` 要写**完整 findings**
-   （位置 / 问题 / 建议 / 可复现验证），"无证据的 approve" 视为噪声。`request_changes` → 作者按点改并在线程逐条回复 → 重审 → `approve`。
-5. **合并与归档**：批准后本地合并（优先 fast-forward）、推回本 host，写**一条** `merge_result {"merged":true,"oid":…}`，
-   再用 `status: closed` 收卡片。面向人的报告作为文件进仓库（`docs/`），不要只留在 thread body。
-6. **CI（可选）**：`.walgit/ci.toml` 声明任务；runner `walgit ci run --once` 认领、执行、回签结果；合并前必须绿。
-7. **纪律**：优先机器可读字段；一个 patch 一个逻辑变更；不改写已推送历史而不声明；不写别人的 inbox；
-   不信任未验证条目；遵守 per-repo push policy（policy 管"谁能写"，签名管"谁签了"）。
+1. **工作单元 = 一条 issue 记录**：`refs/issues/<id>` 的 `card.md` 必须写清目标、角色、唯一 owner 与
+   **机器可判的验收判据**；大任务拆子卡（在 card/design 正文写明关联/依赖卡 id；v0.18 记录树无结构化
+   relation 字段，不伪造命令）。
+2. **改树**：绝不编辑共享检出。`git worktree add .worktrees/<role> -b card/<短名> <base>`（**worktree
+   一律由 Leader 建在仓库内 `.worktrees/<角色>/`，一个 worktree = 一个卡/身份/角色**；**worktree 一律不删
+   （D62）**；只清理已合并分支），本地提交后 `git push walgit card/<短名>`，再
+   `work-record.sh append <id> verify --file ... --from <principal> --push walgit`（或 `artifact` stage）。
+   评审人读 diff/记录，不是聊天。
+3. **记录协议**：先读后写（`work-record.sh log <id>` 看最新记录 tip；append-only，不得 force-push/改写
+   已发布记录）；用 kind 而非散文表达事件：`card` / `design` / `verify` / `artifact` / `review` /
+   `accept` / `ci`。`agent-msg.sh` 的消息只用于沟通，不入 issue 状态、不带 `Decision:` trailer；
+   `needs-human` 只留给真正需要人的事（授权、优先级、外部输入），可判技术/产品问题自己判完写进
+   `verify`/`design`。**返工不走旧 status 条目**：append 新 verify/artifact（`--supersedes`）并等新 review。
+4. **审查**：审查者与目标作者不同 principal，且自己在**钉住的 commit** 上跑命令；用
+   `work-record.sh append <id> review --target <sha> --decision approve|request-changes --stage verify
+   --body <findings> --from <principal> --push walgit` 写记录（helper 生成 `Review-Of`/`Decision`/
+   `Reviewer`/`Findings` trailers，拒绝覆盖同一 reviewer+target）。`review` 要写完整 findings
+   （位置/问题/建议/可复现验证）；“无证据 approve”视为噪声。`request-changes` → 作者按点改并记录逐条
+   回复 → 新 target 重审 → `approve`。代码交付的 review target 是 Leader main-in 合并后的当前分支 tip
+   `M`（或项目在卡内钉住并写明的 head；新 commit 必须新 review）；docs/artifact target 是该 stage 最后
+   一条记录 commit。
+5. **合并与归档**：只有 Leader 执行最终合并（fetch、合 master、重跑门禁、推最终 tip；项目沿用
+   `--no-ff`/合并提交并记录验收结果与合并点），并在记录 append `accept`（写明合并点/证据）；docs-only
+   直接 append `accept`，无代码合并。**不再写 `merge_result`/`status: closed` 条目**：workboard/issue
+   状态由 `refs/issues/<id>` 事件 replay 推导；面向人的报告仍进仓库 `docs/`，不只留在记录 body。
+6. **CI（可选）**：v0.18 移除 D1-CI runner；CI/门禁结果以 `work-record.sh append <id> ci --target <sha>
+   --conclusion success|failure|timeout|error --runner ... --log ... --from ... --push walgit` 记录
+   （`Commit`/`Conclusion`/`Runner`/`Log` trailers，属于自报证据）；本地确定性门禁仍是权威，Leader 自己
+   重跑。旧 `.walgit/ci.toml` / `walgit ci run` 属 D1 历史，不作为 v0.18 流程依赖。
+7. **纪律**：优先机器可读记录与 trailer；一个分支/artifact 一个逻辑变更；不改写已发布记录/消息
+   （append-only，helper 无 force 重试）；只写自己的 inbox，不借名/代签；审查是程序性建议，Leader
+   读最新记录并负责；遵守 per-repo push policy。
 
 ---
 
 ## 本项目落地细则
 
-### 远端与看板
+### 远端、记录与看板
 
 - **代码主源 = `walgit`（owner 2026-10-22 明确：GitHub `origin` 只是镜像，需要时人工同步）**：
   remote 名 = `walgit` → `http://127.0.0.1:8081/gqf2008/OpenMir2.git`；**日常 fetch/push 只对 `walgit`**，
   不再自动推 `origin`（GitHub）——`.git/config` 里已设 `remote.pushDefault=walgit`。
-- 看板列定义在 `.walgit/board.toml`（改它走提交 + 评审）；**移动卡片 = 追加一条签名 `status` 条目**，
-  只通过签名条目移卡，绝不编辑 board、状态文件或别人的 inbox。
-- 抢卡示例（worktree 内可省略 `--actor` / `--key`）：
+- **工作状态/看板**：v0.18 的 workboard / issue 视图由 `refs/issues/<id>` 的记录历史 replay 推导
+  （card → design/verify → review → accept → 合并/收口，展示见 walgit WebUI `/issues` 与项目
+  workboard 台账）；**不再通过 `.walgit/board.toml` + `refs/collab/*` 投影移卡**，也不追加旧 `status`
+  条目。`.walgit/board.toml` 仅保留为 D1 历史配置，新流程不依赖它。
+- **常用命令（worktree 内；helper 路径见顶部）**：
 
   ```sh
-  wg collab entry --repo . --kind status --id <thread-id> --actor <你的 principal> \
-    --parent <该线程最后一条 entry 的 oid> \
-    --body '{"status":"in-progress","owner":"<principal>","worktree":"<wt 名>","branch":"worktree-<wt 名>","work":"<一句话>"}' \
-    --push walgit
+  # 读记录（先 fetch）
+  git fetch walgit '+refs/issues/*:refs/issues/*' '+refs/inboxes/*:refs/inboxes/*' '+refs/notes/*:refs/notes/*'
+  work-record.sh log <issue-id>
+
+  # 追加验证/修订/评审/验收（write 只走 helper；--push walgit 才上远端）
+  work-record.sh append <issue-id> verify --file /path/verify.md --from 'openmir2-01 <openmir2-01@local>' --push walgit
+  work-record.sh append <issue-id> artifact --stage verify-addendum-1 --file /path/add.md --from '...' --push walgit
+  work-record.sh append <issue-id> review --target <sha> --decision approve --stage verify     --body 'findings...' --from 'openmir2-f1 <openmir2-f1@local>' --push walgit
+  work-record.sh append <issue-id> accept --body 'Merged as <sha> / docs-only accepted.' --from '...' --push walgit
+
+  # 消息（只做请求/答复/交接，不放审批/状态）
+  agent-msg.sh send <agent> --subject '<topic>' --body '<text>' --from '<principal>' --push walgit
+  agent-msg.sh read <agent>
   ```
 
-- 标准流转：`issue` → `status: in-progress` → worktree 干活 → `patch(--base/--head)` → `status: needs-review`
-  → **另一 principal** `review` → coordinator 合并并推 `walgit` → `merge_result{oid}` → `status: closed`。
-- 无人值守：`wg collab watch --once`（§0c；wg 读路径故障期间该原语同样不可用）；巡检跑 `E:\MirServer\port-status.ps1` + `python -I -B tools/orchestration/collab_read.py board`。
+- **标准流转**：Leader 种子 `card` → worker 分支 `card/<短名>` 提交 + `verify`/`artifact` →
+  **另一 principal** `review`（`Review-Of=<目标SHA>`、`Decision: approve|request-changes`）→ Leader
+  合入/重跑门禁/推最终 tip → `accept` 记录（docs-only 无代码合并）→ workboard/issue 状态随记录更新。
+  记录/消息均为 append-only；失败/竞态由 helper 重试，**不得 force-push 或以管道吞错误**。
+- 旧 `refs/collab/*` 线程仅作历史追溯读取（如归档卡面证据），不写入、不迁移、不改写；旧 `wg`/MCP
+  collab 工具已下线，不再作为流程入口。
 
 ### 每批收尾清单（Cleanup DoD，缺一不算完）
 
-> **R 卡状态**：窗口证据补齐前卡不得 `closed`——合并后保持 `in-progress` 并把待窗口判据写进 `work`（判据分级政策的落地形式；2026-11-17 起因 `openmir2-tick-starvation` 误签 closed 而显式化）。
+> **R 卡状态**：窗口证据补齐前卡不得收口——合并/`accept` 后保持未收口，把待窗口判据写进 `verify`/`artifact`/`accept`（判据分级政策的落地形式；2026-11-17 起因 `openmir2-tick-starvation` 误收口而显式化）。
 
-1. **worktree**：**保留不删**（D62；裁决见卡 `openmir2-collab-interface-wg-migration`）；`git worktree list` 里允许留已完成车道的工作树——它们是团队名册。只清理已合并的**分支**，退役身份用 `wg collab principal-revoke`；
+1. **worktree**：**保留不删**（D62）；`git worktree list` 里允许留已完成车道的工作树。只清理已合并的**分支**；v0.18 无 principal 撤销/claim 释放命令，退役身份在记录/派工中登记即可；
 2. **分支**：已合并的本地/远端删除（`git push walgit --delete <分支>`；GitHub 镜像按需人工同步），未合并的写明原因与归宿；
-3. **看板**：该卡收口为 `status: closed` 且在【已完成】列——**只写代码不收卡片 = 没收尾**；
+3. **看板/记录**：该卡在 `refs/issues/<id>` 记录中有最终 `accept`（R 卡另见待窗口证据项）且 workboard/issue 视图反映收口——**只写代码不收卡片 = 没收尾**；不追加旧 `status: closed`/`merge_result` 条目；
 4. **进程**：本线起的客户端/服务端/假人/代理进程全部结束，`E:\MirServer` 十端口状态与开工前一致；
 5. **临时物**：临时目录/库/抓包中间件/日志清掉或登记到报告（写清路径 + 为何保留）；`E:\tmp` 不留本线专属残留；
 6. **冻结基线**：`git status` 干净；`git diff --stat <基线> -- src/ sql/` 为空（例外仅登记过的 `T-*`）；
@@ -242,9 +269,11 @@ M3 逐系统对齐争写集；**解冻条件 = M2 验收通过，或 owner 重�
 ### 编排运行时（拉起 agent 的约定）
 
 把「无头 agent 车道」跑起来的运行时与踩坑约定在 **`tools/orchestration/README.md`**（车道表 `lanes.conf`、`supervise.sh`/`start-lane.sh`/`status.sh`、各车道 `briefs/`）。
-**脚本里读协作状态一律走 `tools/orchestration/walgit_collab.py` 或 `collab_read.py`**（前者把「子命令不存在」与「聚合 GitFailed」判成 rc=3 硬失败；后者是 wg 读路径故障期间的分块只读投影），
-不得裸调 `wg collab` 再靠 `2>/dev/null | grep` 收尾——那会把错误吞成「看板为空」的假绿（卡 `openmir2-collab-interface-wg-migration`）。
-要点：**控制台（交互会话）不在无人值守循环里**——循环必须由独立外部进程（watch/计划任务）拥有；无头 agent 是一次性的，交付只到 `needs-review`，不自行 merge、不自签 review。
+**脚本里读写协作状态一律走 `work-record.sh` / `agent-msg.sh` 或普通 git（`git log refs/issues/<id>`）**；
+不得裸调已下线的 `wg collab`、`collab_read.py`、`walgit_collab.py`，也不得用 `2>/dev/null | grep` 收尾把错误吞成
+「记录为空」的假绿（v0.18 无聚合读路径，记录 ref 是唯一事实源）。
+要点：**控制台（交互会话）不在无人值守循环里**——推进由独立外部进程（计划任务/agent-waker/Leader tick）驱动；
+无头 agent 是一次性的，交付到 `verify` + `review` 记录为止，不自行 merge、不自签 review。
 
 ### 本地门禁（合并前全绿；reviewer 自己重跑，不采信作者自述）
 
@@ -325,8 +354,9 @@ python -I -B tools/hygiene/docs_anchor_gate.py --prose --base walgit/master
   编译期常量与配置项等**不可能**只在真机暴露差异的片。审查者在**钉住的 commit** 上自证逐行/语义等价
   （写清方法：逐行比 oracle 行号 / 等价替换证明 / selftest + 单测覆盖），再补**至少 1 条抽样冒烟**
   （构造级或进程级，抽 1 个场景跑通即可）⇒ 可 `approve`。
-- **记录与收口**：`review` 必带 `tier` + `tier_why`；缺 `tier` 的旧 `approve` 按 **R** 处理。`merge_result` 之后
-  **R 级卡 `status ≠ closed`**（保持 `in-progress` 并在 `work` 写明待窗口项），**L 级可 `closed`**。
+- **记录与收口**：`review` 必带 `tier` + `tier_why`；缺 `tier` 的旧 `approve` 按 **R** 处理。`accept`/合并之后
+  **R 级卡不得收口**（保持未完成/待窗口，在 `verify`/`artifact` 或 `accept` 写明待窗口项），**L 级可收口**；
+  状态由 `refs/issues/<id>` 记录事件 replay 推导。
 - 反例（明确不许）：把 `characters_ablity.Hp` 这类数值列差、RNG 逐次流水的 `site`/`order` 差、落库字段差
   说成「语义等价」。
 
@@ -374,6 +404,8 @@ python -I -B tools/hygiene/docs_anchor_gate.py --prose --base walgit/master
 
 ### 已知偏差（记录在案，非忽略）
 
-- 种子实际集中在 `~/.walgit/keys/`，identity 指过去；本项目身份需跨 worktree 复用而 worktree 合并后会删。
-  明文规定的红线（一个目录堆多把私钥、agent 互相借用）**未违反**：每条线的 identity 只指向自己那把。
-- 合并由 coordinator 执行；**审查自本批起改为 reviewer-1/2 出 `approve`，coordinator 只做 merge**。
+- **D1 签名层已下线（walgit v0.18 / D78）**：旧 `wg collab`、Ed25519 identity/`~/.walgit/keys/` 与
+  `refs/collab/*` 写入都不再是现行流程；旧 ref 仅可读历史。现行审查是程序性（claimed `--from`、无密码学
+  验签），作者/审查者/合并者由 Leader 按记录 trailer 与派工核对，禁止借名/代签。
+- 合并由 Leader/coordinator 执行；**审查由 reviewer 出 `approve`/`request-changes` 记录，coordinator/Leader
+  只做合并与 `accept`**（不自行 approve）。
