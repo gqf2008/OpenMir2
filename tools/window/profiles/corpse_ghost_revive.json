@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "corpse_ghost_revive",
-  "description": "WB-C3 / T-239 尸体/幽灵/复活 world_observe ≥300s：placement map0 (605,578)，fixtures.monsters 刷两只受控鸡/鹿（hp=1、speed=0：鸡 (606,578) zen_minutes=3 走可复活支 makeGhostTime=ZenTime-20s=160s，鹿 (604,578) zen_minutes=360 走 3 分钟 cap=180s）；fixtures.inventory_replace 预置木剑#5001@40 供穿武器击杀；fixtures.level=30 + hp=300 保活。场景穿木剑后依次 track 击杀鸡/鹿，随后仅 sleep 320s 观察变尸/复活/移除帧（两帧 RM_TURN 等由窗口帧判据分析）。5 分钟移除属 CanReAlive=false/Ghost 分支，MonGen 夹具生成的 cert 恒 CanReAlive=true，当前不可达 ⇒ 标『部分/未验』。probe_timeout_ms=450000 覆盖登录+击杀+320s 观察（≥约420s）；执行显式 --rng-log 固定种子并确认 rng_log_trim.trimmed==false。",
+  "description": "WB-C3 / T-239 尸体/幽灵/复活 world_observe ≥300s：placement map0 (605,578)，fixtures.monsters 刷两只受控鸡/鹿（hp=1、speed=0：鸡 (606,578) zen_minutes=1 → ZenTime=60s，makeGhostTime=max(10s,ZenTime-20s)=40s < 部署 Config.MakeGhostTime cap=90s，真正走 ZenTime-20s 支，60s 后重新可复活；鹿 (604,578) zen_minutes=360 → 21600s-20s 被部署 cap=90s 截成 90s，走 cap 支）；fixtures.inventory_replace 预置木剑#5001@40 供穿武器击杀；fixtures.level=30 + hp=300 保活。场景穿木剑后依次 track 击杀鸡/鹿，随后仅 sleep 320s 观察变尸/复活/移除帧（两帧 RM_TURN 等由窗口帧判据分析）。注意部署 Server.conf（两侧私有根 line 357）MakeGhostTime=90000（90s，非默认 180000），故无法在 fixture 内保 180s 分支；5 分钟移除属 CanReAlive=false/Ghost==true 分支，MonGen 夹具生成的 cert 恒 CanReAlive=true，当前不可达 ⇒ 标『部分/未验』。probe_timeout_ms=450000 覆盖登录+击杀+320s 观察（≥约420s）；执行显式 --rng-log 固定种子并确认 rng_log_trim.trimmed==false。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -184,7 +184,7 @@
         "count": 1,
         "hp": 1,
         "speed": 0,
-        "zen_minutes": 3
+        "zen_minutes": 1
       },
       {
         "map": "0",
@@ -209,6 +209,6 @@
         "note": "木剑 StdMode5 Shape1 ⇒ ani_count=1；CM_TAKEONITEM 装备后 Dc>0 可击杀 hp=1 目标"
       }
     ],
-    "note": "T-239：两只受控 MonGen 怪（鸡 zen=3 分钟 → ZenTime-20s=160s；鹿 zen=360 分钟 → cap 180s）+ 木剑 + L30/HP300 保活；停栈还原 MonGen/DB。"
+    "note": "T-239：两只受控 MonGen 怪（鸡 zen_minutes=1 → ZenTime 60s → ZenTime-20s=40s < 部署 cap 90s；鹿 zen_minutes=360 → 部署 MakeGhostTime=90000ms cap 90s）+ 木剑 + L30/HP300 保活；停栈还原 MonGen/DB。"
   }
 }
