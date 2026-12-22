@@ -622,6 +622,11 @@ impl Engine<'_, '_> {
     // ==== B2/M4 var 家族批次（2026-10-11）：CHECKVAR / CHECKNAMEDATELIST ====
 
     /// `ConditionOfCheckVar`（`CHECKVAR 类型 变量名 方法 值`）。
+    ///
+    /// oracle `ConditionProcessingSys.cs:1536` 调 `ProcessingBase.GeDynamicVarList`（只认
+    /// `HUMAN`/`GUILD`/`GLOBAL`）：`Account` 返回 null ⇒ `ScriptConditionError(CHECKVAR)` +
+    /// `success = false`；不能用 `GetDynamicVarMap` 口径的 `dyn_var_resolve`（后者给 VAR/CALCVAR 等
+    /// 动作接受 Account）。卡 `openmir2-checkvar-account-oracle-parity-20261222`。
     fn cond_check_var(&mut self, info: &QuestConditionInfo, result: &mut bool) {
         *result = false;
         let s_type = info.s_param1.clone();
@@ -634,7 +639,7 @@ impl Engine<'_, '_> {
             return;
         }
         let c_method = s_method.chars().nth(1).unwrap_or('\0');
-        let Some((kind, _)) = self.dyn_var_resolve(&s_type) else {
+        let Some((kind, _)) = self.checkvar_dyn_var_resolve(&s_type) else {
             self.script_condition_error("CHECKVAR", info);
             return;
         };

@@ -4453,6 +4453,82 @@ Other
         );
     }
 
+    /// 卡 `openmir2-checkvar-account-oracle-parity-20261222` 宿主面：
+    /// `NpcPlayer` 的 Human/Account 共用同一张 DynamicVarMap；oracle `CHECKVAR ACCOUNT`
+    /// 走 `GeDynamicVarList`（无 Account）⇒ 条件失败 + `#ELSEACT`，即使 Account 表里有该变量；
+    /// `CHECKVAR HUMAN` 仍命中。
+    #[test]
+    fn host_checkvar_account_rejected_and_human_still_hits() {
+        use mir2_script::engine::vars::{DynVar, DynVarKind};
+        use mir2_script::engine::ScriptPlayer;
+        let mut rng = no_rng();
+        let mut p = NpcPlayer::empty(&mut rng);
+        p.chr_name = "hero".to_string();
+        p.user_account = "ua".to_string();
+        assert!(p.dyn_var_insert(DynVarKind::Account, "时长", DynVar::Integer(200)));
+        let cond = |typ: &str| mir2_script::QuestConditionInfo {
+            cmd_code: 139, // CHECKVAR
+            s_param1: typ.to_string(),
+            s_param2: "时长".to_string(),
+            s_param3: ">=".to_string(),
+            s_param4: "200".to_string(),
+            ..Default::default()
+        };
+        let proc = |typ: &str, say: &str, else_say: &str| SayingProcedure {
+            condition_list: vec![cond(typ)],
+            action_list: Vec::new(),
+            else_action_list: Vec::new(),
+            s_say_msg: say.to_string(),
+            s_else_say_msg: else_say.to_string(),
+        };
+        let def = NpcDef {
+            chr_name: "QManage".to_string(),
+            file_path: "MapQuest_def".to_string(),
+            script_name: None,
+            is_hide: true,
+            is_quest: false,
+            loaded: true,
+            actor_id: 0,
+            scripts: vec![ScriptInfo {
+                is_quest: false,
+                quest_info: Default::default(),
+                record_list: vec![
+                    SayingRecord {
+                        s_label: "@Login".to_string(),
+                        procedure_list: vec![proc("ACCOUNT", "HIT", "MISS")],
+                        bo_ext_jmp: false,
+                    },
+                    SayingRecord {
+                        s_label: "@human".to_string(),
+                        procedure_list: vec![proc("HUMAN", "HIT_H", "MISS_H")],
+                        bo_ext_jmp: false,
+                    },
+                ],
+                quest_count: 0,
+            }],
+        };
+        let host = NpcHost {
+            envir_root: std::path::PathBuf::new(),
+            defs: vec![std::rc::Rc::new(def)],
+            failures: Vec::new(),
+            goto_count_limit: 40,
+        };
+        let says = host.run_login(&mut p).expect("QManage 可解析");
+        assert!(says.iter().any(|s| s.text.contains("MISS")), "{says:?}");
+        assert!(!says.iter().any(|s| s.text.contains("HIT")), "{says:?}");
+        let says_h = host
+            .goto_label("QManage", &mut p, "@human", false)
+            .expect("QManage 可解析");
+        assert!(
+            says_h.iter().any(|s| s.text.contains("HIT_H")),
+            "{says_h:?}"
+        );
+        assert!(
+            !says_h.iter().any(|s| s.text.contains("MISS_H")),
+            "{says_h:?}"
+        );
+    }
+
     /// **卡 `openmir2-script-user-account`**：`NpcPlayer::user_account` 覆写返回注入的账号名
     /// （缺省空串给其它实现方；不 Trim/不改大小写）。牙：删覆写 ⇒ 注入段红。
     #[test]
