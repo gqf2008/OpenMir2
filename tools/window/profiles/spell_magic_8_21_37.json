@@ -1,0 +1,218 @@
+{
+  "format": "card-window-profile/1",
+  "name": "spell_magic_8_21_37",
+  "description": "WB-C6 / T-233 magic 8/21/37 臂：placement 0122 (29,33)；fixtures.level=30（同写 characters.Level 与登录读取的 characters_ablity.Level，保证玩家等级 30 > 受控怪 Lvl1 且过账目抽数门；停栈还原）；fixtures.monsters 刷两只「热血足球」（Race=120 SoccerBall，Lvl=1、HP9999、DC0、N550=0 时静止不动）在 (28,33)（西邻）与 (29,35)（南距 2）；magic 段声明 8/21/37（8/37 level=1，21 level=3）。场景先 CM_SPELL magic 8 打自格：MagPushArround 邻格只含西侧 热血足球（南侧距离 2 不入邻格），Random(20)+Random(2) ⇒ 逐格 SM_BACKSTEP(9) 与共享尾 638；sleep 1700 后 walk 一步到 (29,34)，此时西侧被推走的怪已 Chebyshev 3、南侧怪 (29,35) 成为唯一邻格；CM_SPELL magic 37 再推南侧怪 ⇒ 逐格 SM_BACKSTEP；再 sleep 1700 后 CM_SPELL magic 21：MagSaceMove Random(11)<10（level3）→ RM_SPACEMOVE_FIRE2 ⇒ 806，再 SpaceMove HomeMap=\"0\"（map 0122→0）⇒ 633/634/807 换图落点（MapRandomMove Random(W-21)+20 / Random(H-21)+20 两抽）。窗口必须显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false，逐格比对 SM_BACKSTEP/806 与落点；不 ignore 100/14591/657。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 30000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "清场图 0122（MonGen 无 0122 行，仅 fixtures 刷受控怪）(29,33) 可走；邻格 (28,33)/(30,33)/(29,34)/(29,35) 可走，(31,33) 为阻挡格（0122.map 实测）。"
+  },
+  "fixtures": {
+    "level": 30,
+    "monsters": [
+      {
+        "map": "0122",
+        "x": 28,
+        "y": 33,
+        "name": "热血足球",
+        "count": 1
+      },
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 35,
+        "name": "热血足球",
+        "count": 1
+      }
+    ],
+    "note": "T-233：L30（两表同写）+ 两只静止受控 热血足球(SoccerBall Race120) 放在西邻/南距2；停栈还原 MonGen/DB。"
+  },
+  "magic": [
+    {
+      "magic_id": 8,
+      "level": 1,
+      "use_key": "1",
+      "curr_train": 0,
+      "note": "抗拒火环：MagPushArround(level=1) 推邻格"
+    },
+    {
+      "magic_id": 21,
+      "level": 3,
+      "use_key": "3",
+      "curr_train": 0,
+      "note": "瞬息移动：level3 ⇒ Random(11)<10；MapRandomMove(HomeMap,1)"
+    },
+    {
+      "magic_id": 37,
+      "level": 1,
+      "use_key": "2",
+      "curr_train": 0,
+      "note": "气功波/能量反冲：同 MagPushArround(level=1)"
+    }
+  ]
+}

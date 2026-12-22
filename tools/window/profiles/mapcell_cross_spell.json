@@ -1,0 +1,204 @@
+{
+  "format": "card-window-profile/1",
+  "name": "mapcell_cross_spell",
+  "description": "WB-C6 / T-229 mapcell + 异图 spell 骨架：placement 0122 (29,33)；fixtures.level=30（两表同写，登录读 characters_ablity.Level）；fixtures.monsters 刷一只静止 热血足球 在 (28,33)（作为异图后仍留停在 0122 的旧图对象）；magic 段声明 1/21（21 level=3）。场景先 CM_WALK 到阻挡格 (31,33)（0122.map bk=0x8000/Blocked，实测不可走）预期 SM_MOVEFAIL(28)——覆盖 mapcell 属性装载后的 CanWalk 门（不靠成功走墙假绿）；再 CM_SPELL magic 21 传送到 HomeMap=\"0\"（806/633/634/807 换图落点），sleep 1700 后在 map 0 向旧图坐标 (28,33) 发 CM_SPELL magic 1 地面施法并等 638——覆盖异图施法可达子集（目标 ActorId=0 ⇒ 无 snap；异图目标 actor snap 子项未验，见 description）。当前 base 已含 T-258 structure-events-wiring 合入 36ec49e44（apply_structure_events 生产接线），但真机窗口判据（含被掩码格目标不 snap/异图同坐标 actor 不 snap）未验；窗口必须 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 30000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "清场图 0122（MonGen 无 0122 行，仅 fixtures 刷受控怪）(29,33) 可走；邻格 (28,33)/(30,33)/(29,34)/(29,35) 可走，(31,33) 为阻挡格（0122.map 实测）。"
+  },
+  "fixtures": {
+    "level": 30,
+    "monsters": [
+      {
+        "map": "0122",
+        "x": 28,
+        "y": 33,
+        "name": "热血足球",
+        "count": 1
+      }
+    ],
+    "note": "T-229：L30（两表同写）+ 旧图 0122 静止受控怪 (28,33)；停栈还原 MonGen/DB。"
+  },
+  "magic": [
+    {
+      "magic_id": 1,
+      "level": 0,
+      "use_key": "1",
+      "curr_train": 0,
+      "note": "火球术：地面施法 638"
+    },
+    {
+      "magic_id": 21,
+      "level": 3,
+      "use_key": "3",
+      "curr_train": 0,
+      "note": "瞬息移动：level3 传送 HomeMap 0"
+    }
+  ]
+}
