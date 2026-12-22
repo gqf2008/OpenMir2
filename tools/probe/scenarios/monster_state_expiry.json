@@ -1,0 +1,30 @@
+{
+  "name": "monster_state_expiry",
+  "description": "WB-C3 / T-238 怪物状态到期 world_observe：placement map0 (605,578)，profile 设 L30（characters+characters_ablity 同写）+ HP128（Wizard L30 公式可达 MaxHP=128），登录后仅 sleep 120s（60–180s 窗）；观察 CrazyMode 色变 0xF9、RefNameColor 帧面、FireHit/TwinHit 到期消息。FireHit/TwinHit 写入点依赖未移植技能层 ⇒ 该子项标『部分/未验』，不得冒称全绿；窗口执行显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "placement": {
+    "map": "0",
+    "x": 605,
+    "y": 578,
+    "note": "T-238/T-239 world_observe 观察点；map0 (605,578) 可走，5 行 MonGen 刷怪中心。"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 15000
+      },
+      "note": "登录+延迟段帧（累计）"
+    },
+    {
+      "sleep": 120000,
+      "note": "world_observe 120s：收集状态颜色/名字色/到期帧；不点怪不发动作"
+    }
+  ]
+}
