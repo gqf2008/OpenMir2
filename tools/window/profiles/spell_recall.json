@@ -1,0 +1,224 @@
+{
+  "format": "card-window-profile/1",
+  "name": "spell_recall",
+  "description": "W-B WB-C4 / T-230 recall slave 异图移位 profile（配 spell_recall 场景，requires magic）。map0 起始 (330,330)：QFunction-0.txt 注入 @StdModeFunc1=GMEXECUTE Rest（开 SlaveRelax，防宠物自动跟随）、@StdModeFunc2=GMEXECUTE bb 神兽 1 0（召唤神兽）、@StdModeFunc3=GMEXECUTE ff 0122 29 33（主人异图移至 0122 (29,33)）；inventory_replace 槽 40/41/42 种入 AniCount 1/2/3 的 StdMode31 触发物品。profile.magic 配 `{\"magic_id\":30,\"level\":0,\"use_key\":\"1\",\"curr_train\":0}`（神兽召唤 SKILL_SINSU）；equipment_seed 槽 5（ArmRingl）护身符 index45 StdMode25 Shape5 Dura30000/30000 供 CheckAmulet(5,1)。SINSU 的 MakeSlave 因玩家已有 1 只神兽（DragonCount=1）返回 null ⇒ 走 `RecallSlave(\"神兽\")`：按名从 SlaveList 末尾匹配 Grid 到原图 (map0) 的神兽，`SpaceMove(Master.Envir.MapName, 前格, 1)` 异图移回主人面前并出 SM_SPACEMOVE_SHOW2(807)。**必须 `--rng-log`**：窗口核两栈账本 `VERDICT IDENTICAL` 且 807 落点同坐标；无 ignore-idents。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 35000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "files": {
+      "Envir/Market_Def/QFunction-0.txt": "[@StdModeFunc1]\n#ACT\nGMEXECUTE Rest\n\n[@StdModeFunc2]\n#ACT\nGMEXECUTE bb 神兽 1 0\n\n[@StdModeFunc3]\n#ACT\nGMEXECUTE ff 0122 29 33\n"
+    },
+    "inventory_replace": [
+      {
+        "position": 40,
+        "index": 13,
+        "make_index": 900101,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "金创药(小)包（StdMode31；AniCount=1 ⇒ @StdModeFunc1 = GMEXECUTE Rest（SlaveRelax=true，令宠物留在原图不自动跟随）；make_index=900101）"
+      },
+      {
+        "position": 41,
+        "index": 14,
+        "make_index": 900201,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "魔法药(小)包（StdMode31；AniCount=2 ⇒ @StdModeFunc2 = GMEXECUTE bb 神兽 1 0（召唤神兽）；make_index=900201）"
+      },
+      {
+        "position": 42,
+        "index": 27,
+        "make_index": 900301,
+        "std_mode": 31,
+        "dura": 0,
+        "dura_max": 0,
+        "note": "强效太阳水包（StdMode31；AniCount=3 ⇒ @StdModeFunc3 = GMEXECUTE ff 0122 29 33（主人异图落点）；make_index=900301）"
+      }
+    ],
+    "equipment_seed": [
+      {
+        "position": 5,
+        "index": 45,
+        "make_index": 900045,
+        "std_mode": 25,
+        "ani_count": 5,
+        "dura": 30000,
+        "dura_max": 30000,
+        "note": "护身符（stditems#45：StdMode=25 Shape=5 DuraMax=30000，MagicBase.CheckAmulet(5,1) 要求 Shape==5 且 Round(Dura/100)>=5）— 装备槽 5（ItemLocation.ArmRingl）；供 SINSU(30) 回召分支过护身符门"
+      }
+    ],
+    "note": "T-230：QFunction 触发器（Rest/bb/ff）+ 装备槽 5 护身符（StdMode25/Shape5/Dura30000）；两侧同声明、停栈还原。"
+  },
+  "magic": [
+    {
+      "magic_id": 30,
+      "level": 0,
+      "use_key": "1",
+      "curr_train": 0
+    }
+  ]
+}
