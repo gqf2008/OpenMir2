@@ -1,0 +1,246 @@
+{
+  "format": "card-window-profile/1",
+  "name": "combat_race",
+  "description": "W-B WB-C1 / T-249 race 107/105/102/112 战斗抽数/帧面 profile。map 0 玩家 (330,330)；fixtures.monsters 前插 4 只相邻目标：触龙神(107,331,330)、楔蛾(105,329,330)、祖玛教主(102,330,329)、恶魔弓箭手(112,330,331)。统一 hp=1000（不被玩家误杀）、speed=0、ac=0、dc=1/dcmax=1（非零攻击力路径与 RM_HIT/SM_HIT）、hit=255（命中）、walk_spd=200（让 MonsterObject Run 的 WalkSpeed 门及时放行；相邻目标使 AttackTarget 返回 true 而不走位）、attack_spd=5000（首击在 2–5s 内，至多一轮，玩家 HP16 安全）。**必须 `--rng-log`** 核对攻击目标/抽数账本与帧面；无 ignore。未验/边界：`SendStruckDelayMsg` 200ms 延时面、`flush_sculture_spawns` 排水时序、`GuardUnit.IsProperTarget` Castle 分支需城堡/慢放配置，本 profile 不造城堡（仅常规非城堡目标选择），交付时明确列未验。 另以 fixtures.equipment_seed 槽 0 种入 `明光凰甲`(StdIndex=169/MakeIndex=900010/StdMode=10/Shape=78/Dura 60000/60000；Ac 26-42、Mac 23-35) 让多轮 dc=1 攻击的伤害被护甲归零、保证玩家 HP16 不在等待 race107 就位/多轮抽数期间死亡；两侧同声明、停栈整行还原。 **race107 可达性披露（未验子项）**：触龙神=CentipedeKingMonster 继承 StickMonster，构造期 FixedHideMode=true；oracle 普通 MonGen 怪的 VisibleActors 由玩家 SearchViewRange 的 RM_UPDATEVIEWRANGE 填充，而该发送条件要求 `!baseObject.FixedHideMode`，且本类非 Guard/ArcherGuard/SlaveMonster、IsSlave=false ⇒ 常规路径下它不会被玩家看见也不会收到视野更新、10s 出土/AttackTarget 无法触发（与 DigOutZombi 同型可见性阻断；除非另以纯玩家不可达的 slave/脚本构造）。本场景仍按 race 107 刷怪并留足 ~13s 窗口以观察双栈行为；race107 的攻击抽数/帧面在本卡列未验，不把「两侧都没帧」当覆盖。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 40000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "monsters": [
+      {
+        "map": "0",
+        "x": 331,
+        "y": 330,
+        "name": "触龙神",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 1,
+        "dcmax": 1,
+        "hit": 255,
+        "walk_spd": 200,
+        "attack_spd": 5000
+      },
+      {
+        "map": "0",
+        "x": 329,
+        "y": 330,
+        "name": "楔蛾",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 1,
+        "dcmax": 1,
+        "hit": 255,
+        "walk_spd": 200,
+        "attack_spd": 5000
+      },
+      {
+        "map": "0",
+        "x": 330,
+        "y": 329,
+        "name": "祖玛教主",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 1,
+        "dcmax": 1,
+        "hit": 255,
+        "walk_spd": 200,
+        "attack_spd": 5000
+      },
+      {
+        "map": "0",
+        "x": 330,
+        "y": 331,
+        "name": "恶魔弓箭手",
+        "count": 1,
+        "hp": 1000,
+        "speed": 0,
+        "ac": 0,
+        "dc": 1,
+        "dcmax": 1,
+        "hit": 255,
+        "walk_spd": 200,
+        "attack_spd": 5000
+      }
+    ],
+    "note": "T-249：四 race 受控攻击者；两侧同声明",
+    "equipment_seed": [
+      {
+        "position": 0,
+        "index": 169,
+        "make_index": 900010,
+        "std_mode": 10,
+        "ani_count": 78,
+        "dura": 60000,
+        "dura_max": 60000,
+        "note": "明光凰甲（stditems#169 StdMode=10 Shape=78，Ac 26-42 / Mac 23-35）— 装备槽 0（衣服），保护 HP16 的 winplay0 不被多轮 dc=1 攻击打死（1 点伤害被护甲归 0）；槽 0 基线为空"
+      }
+    ]
+  }
+}
