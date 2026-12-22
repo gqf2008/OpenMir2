@@ -1,6 +1,6 @@
 {
   "name": "corpse_ghost_revive",
-  "description": "WB-C3 / T-239 尸体/幽灵/复活长观察：placement map0 (605,578)；profile fixtures 刷两只受控怪（鸡 (606,578) hp1 speed0 zen_minutes=3 ⇒ 可复活支 makeGhostTime=ZenTime-20s=160s；鹿 (604,578) hp1 speed0 zen_minutes=360 ⇒ 3 分钟 cap=180s）并预置木剑#5001@40。先 CM_TAKEONITEM 穿木剑等 SM_TAKEON_OK(615)，再依次 kill track nearest:鸡、nearest:鹿，随后仅 sleep 320s 观察变尸/复活/移除帧。5 分钟移除属 CanReAlive=false/Ghost 分支，MonGen 夹具 cert 恒 CanReAlive=true ⇒ 该子项不可达标『部分/未验』。probe_timeout_ms 由 profile 设 450000；显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "description": "WB-C3 / T-239 尸体/幽灵/复活长观察：placement map0 (605,578)；profile fixtures 刷两只受控怪（鸡 (606,578) hp1 speed0 zen_minutes=1 → ZenTime=60s，makeGhostTime=max(10s,ZenTime-20s)=40s < 部署 Config.MakeGhostTime=90000ms（90s），走 ZenTime-20s 支，60s 后复活；鹿 (604,578) hp1 speed0 zen_minutes=360 → 21600s-20s 被部署 cap=90s 截成 90s，走 cap 支）并预置木剑#5001@40。先 CM_TAKEONITEM 穿木剑等 SM_TAKEON_OK(615)，再依次 kill track nearest:鸡、nearest:鹿，随后仅 sleep 320s 观察变尸（40s/90s）/复活（鸡 60s）/移除帧。部署 MakeGhostTime=90000 不支持 fixture 覆盖；5 分钟移除属 CanReAlive=false/Ghost==true 分支，MonGen 夹具 cert 恒 CanReAlive=true ⇒ 该子项不可达标『部分/未验』。probe_timeout_ms 由 profile 设 450000；显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
   "params": {
     "self_pos": 37880413,
     "item_make_index": 5001,
@@ -44,7 +44,7 @@
     },
     {
       "sleep": 1500,
-      "note": "装备后 settle"
+      "note": "world_observe 320s：覆盖 40s(鸡 ZenTime-20s) / 90s(鹿 部署 cap) 变尸与鸡 60s 复活/移除观察；两帧 RM_TURN 由窗口帧判据分析"
     },
     {
       "kill": {
@@ -55,7 +55,7 @@
         "interval_ms": 1000,
         "wait_ident": 34
       },
-      "note": "击杀受控鸡 (606,578)，hp=1 speed=0 zen_minutes=3（可复活支）"
+      "note": "击杀受控鸡 (606,578)，hp=1 speed=0 zen_minutes=1（ZenTime 60s → makeGhostTime=40s 走 ZenTime-20s 支）"
     },
     {
       "kill": {
@@ -66,11 +66,11 @@
         "interval_ms": 1000,
         "wait_ident": 34
       },
-      "note": "击杀受控鹿 (604,578)，hp=1 speed=0 zen_minutes=360（3 分钟 cap 支）"
+      "note": "击杀受控鹿 (604,578)，hp=1 speed=0 zen_minutes=360（被部署 MakeGhostTime=90000ms cap 到 90s）"
     },
     {
       "sleep": 320000,
-      "note": "world_observe 320s：覆盖 160s(鸡 ZenTime-20s) / 180s(鹿 3min cap) 变尸与到期复活/移除观察；两帧 RM_TURN 由窗口帧判据分析"
+      "note": "world_observe 320s：覆盖 40s(鸡 ZenTime-20s) / 90s(鹿 部署 cap) 变尸与鸡 60s 复活/移除观察；两帧 RM_TURN 由窗口帧判据分析"
     }
   ]
 }
