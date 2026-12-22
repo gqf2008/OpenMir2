@@ -1,0 +1,667 @@
+{
+  "format": "card-window-profile/1",
+  "name": "frame_queue_order",
+  "description": "W-B WB-C2 / T-208 批内排水帧序（MsgQueue 四叉堆，4 处部署可达点）：① 法术多目标 SM_STRUCK(31)（SpellFrameBuf/统一队列每收件人堆）；② 交易四门同失败 SM_SYSMESSAGE(100)（trade::Emitter::finish；两场反向交易覆盖全部四条 red 文案；注：Grobal2.MaxBagItem=46 时双方背包两条前置在数学上不能同时失败，故每场 3 red + 取消绿字 = 4 条同 ident）；③ 多寄售取消（3 条 listing → CM_CANCELSELLOFFITEMING 循环 3 个 menu_ok(767) + 3 条 SM_ADDITEM(200) 逆序；金刚石多颗 sysmsg 生产路径不可达：sell_off_end 的 catalog None 分支在首循环已被滤掉，登记不伪造）；④ 3 人组（L/T/U）团长死亡散组 RM_GROUPMESSAGE→SM_SYSMESSAGE(100) 每人 3 条不同文案；npc::dequeue_order 仅构造级，不冒充真机。strict_order_idents=[100,31,767,200]：命中的 masked_order 直接判 FAIL。rng-log 由窗口 CLI --rng-log 显式开启（种子 42）。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 60000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "sessions": [
+    {
+      "name": "s1",
+      "account": "winplay0",
+      "char_name": "winplay0",
+      "note": "leader/trade caller/spell caster/selloff seller"
+    },
+    {
+      "name": "s2",
+      "account": "winplay6",
+      "char_name": "winplay6",
+      "password_env": "CONFORMANCE_PASSWORD_S2",
+      "note": "trade partner/second party member；口令仅走环境"
+    },
+    {
+      "name": "s3",
+      "account": "winplay22",
+      "char_name": "winplay22",
+      "password_env": "CONFORMANCE_PASSWORD_S3",
+      "note": "third party member；口令仅走环境"
+    }
+  ],
+  "strict_order_idents": [
+    100,
+    31,
+    767,
+    200
+  ],
+  "magic": [
+    {
+      "magic_id": 9,
+      "level": 0,
+      "use_key": "1",
+      "curr_train": 0
+    }
+  ],
+  "fixtures": {
+    "characters": [
+      {
+        "account": "winplay0",
+        "char_name": "winplay0",
+        "map": "0122",
+        "x": 29,
+        "y": 33,
+        "dir": 2,
+        "gold": 500000001,
+        "hp": 271,
+        "max_hp": 271,
+        "mp": 1000,
+        "max_mp": 1333,
+        "bag": [
+          {
+            "position": 0,
+            "index": 206,
+            "make_index": 6001,
+            "dura": 101,
+            "dura_max": 4000,
+            "note": "★武器★（stditems#206，Weight=0；占位/交易/寄售用）"
+          },
+          {
+            "position": 1,
+            "index": 206,
+            "make_index": 6002,
+            "dura": 102,
+            "dura_max": 4000,
+            "note": "★武器★（stditems#206，Weight=0；占位/交易/寄售用）"
+          },
+          {
+            "position": 2,
+            "index": 206,
+            "make_index": 6003,
+            "dura": 103,
+            "dura_max": 4000,
+            "note": "★武器★（stditems#206，Weight=0；占位/交易/寄售用）"
+          },
+          {
+            "position": 3,
+            "index": 206,
+            "make_index": 6004,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 4,
+            "index": 206,
+            "make_index": 6005,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 5,
+            "index": 206,
+            "make_index": 6006,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 6,
+            "index": 206,
+            "make_index": 6007,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 7,
+            "index": 206,
+            "make_index": 6008,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 8,
+            "index": 206,
+            "make_index": 6009,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 9,
+            "index": 206,
+            "make_index": 6010,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 10,
+            "index": 206,
+            "make_index": 6011,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 11,
+            "index": 206,
+            "make_index": 6012,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 12,
+            "index": 206,
+            "make_index": 6013,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 13,
+            "index": 206,
+            "make_index": 6014,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 14,
+            "index": 206,
+            "make_index": 6015,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 15,
+            "index": 206,
+            "make_index": 6016,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 16,
+            "index": 206,
+            "make_index": 6017,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 17,
+            "index": 206,
+            "make_index": 6018,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 18,
+            "index": 206,
+            "make_index": 6019,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 19,
+            "index": 206,
+            "make_index": 6020,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 20,
+            "index": 206,
+            "make_index": 6021,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 21,
+            "index": 206,
+            "make_index": 6022,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 22,
+            "index": 206,
+            "make_index": 6023,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 23,
+            "index": 206,
+            "make_index": 6024,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 24,
+            "index": 206,
+            "make_index": 6025,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 25,
+            "index": 206,
+            "make_index": 6026,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 26,
+            "index": 206,
+            "make_index": 6027,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 27,
+            "index": 206,
+            "make_index": 6028,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 28,
+            "index": 206,
+            "make_index": 6029,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 29,
+            "index": 206,
+            "make_index": 6030,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 30,
+            "index": 206,
+            "make_index": 6031,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 31,
+            "index": 206,
+            "make_index": 6032,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 32,
+            "index": 206,
+            "make_index": 6033,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 33,
+            "index": 206,
+            "make_index": 6034,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 34,
+            "index": 206,
+            "make_index": 6035,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 35,
+            "index": 206,
+            "make_index": 6036,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 36,
+            "index": 206,
+            "make_index": 6037,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 37,
+            "index": 206,
+            "make_index": 6038,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 38,
+            "index": 206,
+            "make_index": 6039,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 39,
+            "index": 206,
+            "make_index": 6040,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 40,
+            "index": 206,
+            "make_index": 6041,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 41,
+            "index": 206,
+            "make_index": 6042,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 42,
+            "index": 206,
+            "make_index": 6043,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 43,
+            "index": 206,
+            "make_index": 6044,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 44,
+            "index": 206,
+            "make_index": 6045,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          },
+          {
+            "position": 45,
+            "index": 206,
+            "make_index": 6046,
+            "dura": 0,
+            "dura_max": 4000,
+            "note": "占位"
+          }
+        ],
+        "note": "s1：朝东(2)面对 s2；金 500000001 > HumanMaxGold(500000000) 使两条金币前置在放 1 金后仍失败；46 件 0 重占位填满 MaxBagItem；3 件寄售取消后 SM_ADDITEM(Dura 101/102/103) 逆序可辨",
+        "level": 50
+      },
+      {
+        "account": "winplay6",
+        "char_name": "winplay6",
+        "map": "0122",
+        "x": 30,
+        "y": 33,
+        "dir": 6,
+        "gold": 500000001,
+        "hp": 271,
+        "max_hp": 271,
+        "mp": 1000,
+        "max_mp": 1333,
+        "bag_fill": {
+          "index": 206,
+          "make_index_start": 7001,
+          "count": 46,
+          "dura": 200,
+          "dura_max": 4000
+        },
+        "note": "s2：朝西(6)面对 s1；46 件占位填满背包；金同上",
+        "level": 50
+      },
+      {
+        "account": "winplay22",
+        "char_name": "winplay22",
+        "map": "0122",
+        "x": 28,
+        "y": 33,
+        "dir": 2,
+        "gold": 500000001,
+        "hp": 271,
+        "max_hp": 271,
+        "mp": 1000,
+        "max_mp": 1333,
+        "note": "s3：第三人（队 U），旁观/组队",
+        "level": 50
+      }
+    ],
+    "monsters": [
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 34,
+        "name": "鹿",
+        "count": 1,
+        "hp": 310,
+        "speed": 1,
+        "walk_speed": 60000
+      },
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 35,
+        "name": "羊",
+        "count": 1,
+        "hp": 320,
+        "speed": 1,
+        "walk_speed": 60000
+      },
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 36,
+        "name": "牛",
+        "count": 1,
+        "hp": 330,
+        "speed": 1,
+        "walk_speed": 60000
+      }
+    ],
+    "files": {
+      "Envir/Market_Def/QFunction-0.txt": "[@GroupAddMember]\n#IF\nCHECKLEVELEX > 0\n#ACT\nGMEXECUTE vv杀死 winplay0\n"
+    },
+    "note": "monsters：0122 南向 (34/35/36) 鹿/羊/牛（race52，hp 310/320/330 使 31 帧 tag 可辨；非主动攻击；walk_speed=60000 冻结走位）；magic 9(地狱火) 角色夹具 MP=1000 足够（level50 法师 MaxMP=1333）；files：party @GroupAddMember 用抬权 GMEXECUTE 杀团长触发散组（私有根夹具，停栈还原）；角色夹具 level=50/hp=271/mp=1000：登录 RecalcLevelAbilitys 会按 Level 重算 MaxHP/MaxMP 并把越界 HP/MP 夹回上限，故以角色等级承载血量/蓝量（level50 法师 MaxHP=271/MaxMP=1333）"
+  }
+}

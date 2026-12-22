@@ -219,8 +219,8 @@ POST_STOP_KEYS = ("db_snapshot", "logs", "note")
 PROFILE_PLACEMENT_KEYS = ("map", "x", "y", "note", "allow_blocked")
 SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-PROFILE_SESSION_KEYS = ("name", "account", "char_name", "server_name", "note",
-                        "password_env", "placement")
+PROFILE_SESSION_KEYS = ("name", "account", "char_name", "server_name",
+                        "password_env", "note", "placement")
 DISCOVERY_FORMAT = "param-discovery/1"
 DISCOVERED_FORMAT = "discovered/1"
 #: 默认 discovery 场景：进世界后点「最近一条非自己的 SM_TURN」→ 收 SM_MERCHANTSAY(643)。
@@ -1184,6 +1184,60 @@ def validate_session_binding(prof, scenario_path):
     return ps
 
 
+def profile_strict_order_idents(prof):
+    """可选 `profile.strict_order_idents`（int 数组）：这些 ident 不许被 compare_runs
+    的 multiset_by_tick 掩成 masked_order；被掩即判本轮 FAIL（fail-closed）。"""
+    v = prof.get("strict_order_idents")
+    if v is None:
+        return []
+    if not isinstance(v, list) or not v:
+        raise ConfigError("profile.strict_order_idents 必须是非空整数数组")
+    out, seen = [], set()
+    for i, x in enumerate(v):
+        if not isinstance(x, int) or isinstance(x, bool) or not (0 <= x <= 65535):
+            raise ConfigError("profile.strict_order_idents[%d] 必须是 0..65535 的整数（实际 %r）"
+                              % (i, x))
+        if x in seen:
+            raise ConfigError("profile.strict_order_idents 有重复 ident %d" % x)
+        seen.add(x)
+        out.append(x)
+    return out
+
+
+def _compare_ignored_idents(compare_extra):
+    """从 compare_extra 里解析 `--ignore-idents` 点名的 ident（用于 strict 行拒掩序）。"""
+    out = set()
+    lst = list(compare_extra or [])
+    i = 0
+    while i < len(lst):
+        a = str(lst[i])
+        vals = []
+        if a == "--ignore-idents" and i + 1 < len(lst):
+            vals = [str(lst[i + 1])]
+            i += 2
+        elif a.startswith("--ignore-idents="):
+            vals = [a.split("=", 1)[1]]
+            i += 1
+        else:
+            i += 1
+            continue
+        for v in vals:
+            for part in v.split(","):
+                part = part.strip()
+                if part.isdigit():
+                    out.add(int(part))
+    return out
+
+
+def strict_order_violations(report, strict_ids):
+    """返回 report.masked_order 中落在 strict_ids 里的条目（非空 ⇒ 掩序差，判 FAIL）。"""
+    ids = set(strict_ids or [])
+    if not ids or not isinstance(report, dict):
+        return []
+    return [e for e in (report.get("masked_order") or [])
+            if isinstance(e, dict) and e.get("ident") in ids]
+
+
 def load_profile(value):
     if isinstance(value, dict):
         prof = copy.deepcopy(value)
@@ -1320,6 +1374,13 @@ def load_profile(value):
                               % side)
     profile_placement(prof)
     profile_sessions(prof)
+    strict_ids = profile_strict_order_idents(prof)
+    if strict_ids:
+        ignored = _compare_ignored_idents(prof.get("compare_extra"))
+        hit = sorted(set(strict_ids) & ignored)
+        if hit:
+            raise ConfigError("profile.strict_order_idents=%r 与 compare_extra 的 --ignore-idents 冲突："
+                              "%r（禁止用 ignore 掩序差）" % (strict_ids, hit))
     validate_db_client(prof.get("db_client"), "profile.db_client")
     for side in SIDES:
         validate_db_client(sides[side].get("db_client"),
@@ -4311,6 +4372,604 @@ def restore_equipment_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
 
 
 # ---------------------------------------------------------------------------
+# 多角色夹具（`fixtures.characters`；W-B WB-C2 最小扩展）
+#
+# 单顶层 placement 只能移动 profile 顶层 char；多会话场景（交易/组队/双观察者）
+# 需要逐会话独立角色落位、金币/HP/MP 与背包种子。语义与 placement/inventory 同款：
+#   - 声明期 fail-closed：未知键/越界/重复/同角色重复 ⇒ ConfigError；两侧声明对称；
+#   - 起栈前（restore 之后）：解析 characters（ChrName+LoginID 唯一未删）→ 写前快照
+#     → UPDATE/INSERT → 读回逐字段断言 → 其余列指纹对比；任何一步失败就地回滚；
+#   - 停栈后：按快照还原并重读校验（失败 rc=2）；
+#   - dry-run：只打印计划，不连库/不写 DB。
+# ---------------------------------------------------------------------------
+CHARACTER_FIXTURE_KEYS = {"account", "char_name", "map", "x", "y", "dir", "gold",
+                          "level", "hp", "mp", "max_hp", "max_mp",
+                          "bag", "bag_fill", "magic", "note"}
+CHARACTER_BAG_FILL_KEYS = {"index", "make_index_start", "count", "dura", "dura_max",
+                           "std_mode", "ani_count", "note"}
+CHARACTER_BAG_KEYS = {"position", "index", "make_index", "std_mode", "ani_count",
+                      "dura", "dura_max", "note"}
+CHARACTER_MAP_RE = __import__("re").compile(r"^[A-Za-z0-9_]{1,10}$")
+CHARACTER_ABIL_MAX = 30000
+
+
+def _validate_characters_fixture(value, where):
+    if not isinstance(value, list) or not value:
+        raise ConfigError("%s.characters 必须是非空数组" % where)
+    out, seen_key = [], set()
+    for i, it in enumerate(value):
+        w = "%s.characters[%d]" % (where, i)
+        if not isinstance(it, dict):
+            raise ConfigError("%s 必须是对象" % w)
+        bad = set(it) - CHARACTER_FIXTURE_KEYS
+        if bad:
+            raise ConfigError("%s 有未知键 %s（allow=%s）" % (w, sorted(bad), sorted(CHARACTER_FIXTURE_KEYS)))
+        acct, chr_name = it.get("account"), it.get("char_name")
+        if not isinstance(acct, str) or not acct:
+            raise ConfigError("%s.account 必须是非空字符串" % w)
+        if not isinstance(chr_name, str) or not chr_name:
+            raise ConfigError("%s.char_name 必须是非空字符串" % w)
+        key = (acct, chr_name)
+        if key in seen_key:
+            raise ConfigError("%s 角色 (%r,%r) 重复声明" % (w, acct, chr_name))
+        seen_key.add(key)
+        rec = {"account": acct, "char_name": chr_name, "note": it.get("note") or ""}
+        if it.get("note") is not None and not isinstance(it.get("note"), str):
+            raise ConfigError("%s.note 必须是字符串" % w)
+        loc_keys = ("map", "x", "y")
+        if any(k in it for k in loc_keys) and not all(k in it for k in loc_keys):
+            raise ConfigError("%s.map/x/y 必须同时声明" % w)
+        if "map" in it:
+            mp = it["map"]
+            if not isinstance(mp, str) or not CHARACTER_MAP_RE.match(mp):
+                raise ConfigError("%s.map=%r 非法（只允许 [A-Za-z0-9_]{1,10}）" % (w, mp))
+            for k in ("x", "y"):
+                _fixture_int(it[k], "%s.%s" % (w, k), 0, 65535)
+            rec.update(map=mp, x=int(it["x"]), y=int(it["y"]))
+        if "dir" in it:
+            _fixture_int(it["dir"], w + ".dir", 0, 7)
+            rec["dir"] = int(it["dir"])
+        if "gold" in it:
+            _fixture_int(it["gold"], w + ".gold", 0, 0x7FFFFFFF)
+            rec["gold"] = int(it["gold"])
+        if "level" in it:
+            _fixture_int(it["level"], w + ".level", 1, 255)
+            rec["level"] = int(it["level"])
+        for k in ("hp", "mp", "max_hp", "max_mp"):
+            if k in it:
+                _fixture_int(it[k], "%s.%s" % (w, k), 1, CHARACTER_ABIL_MAX)
+                rec[k] = int(it[k])
+        if "hp" in rec and "max_hp" in rec and rec["hp"] > rec["max_hp"]:
+            raise ConfigError("%s.hp > max_hp（%d > %d）" % (w, rec["hp"], rec["max_hp"]))
+        if "mp" in rec and "max_mp" in rec and rec["mp"] > rec["max_mp"]:
+            raise ConfigError("%s.mp > max_mp（%d > %d）" % (w, rec["mp"], rec["max_mp"]))
+        if "magic" in it:
+            rec["magic"] = _validate_magic_list(it["magic"], w + ".magic")
+        if "bag" in it and "bag_fill" in it:
+            raise ConfigError("%s.bag 与 bag_fill 只能二选一" % w)
+        if "bag_fill" in it:
+            bf = it["bag_fill"]
+            bw = w + ".bag_fill"
+            if not isinstance(bf, dict):
+                raise ConfigError("%s 必须是对象" % bw)
+            badf = set(bf) - CHARACTER_BAG_FILL_KEYS
+            if badf:
+                raise ConfigError("%s 有未知键 %s（allow=%s）"
+                                  % (bw, sorted(badf), sorted(CHARACTER_BAG_FILL_KEYS)))
+            for rk in ("index", "make_index_start", "count"):
+                if rk not in bf:
+                    raise ConfigError("%s 缺必填键 %s" % (bw, rk))
+            idx = _fixture_int(bf["index"], bw + ".index", 1, 65535)
+            start = _fixture_int(bf["make_index_start"], bw + ".make_index_start", 1, 0x7FFFFFFF)
+            cnt = _fixture_int(bf["count"], bw + ".count", 1, INVENTORY_MAX_BAG)
+            if start + cnt - 1 > 0x7FFFFFFF:
+                raise ConfigError("%s make_index_start+count-1 越界" % bw)
+            dura = _fixture_int(bf.get("dura", 0), bw + ".dura", 0, 65535)
+            dmax = _fixture_int(bf.get("dura_max", 0), bw + ".dura_max", 0, 65535)
+            sm = (_fixture_int(bf["std_mode"], bw + ".std_mode", 0, 255)
+                  if bf.get("std_mode") is not None else None)
+            an = (_fixture_int(bf["ani_count"], bw + ".ani_count", 0, 255)
+                  if bf.get("ani_count") is not None else None)
+            items = [{"position": k, "index": idx, "make_index": start + k,
+                      "dura": dura, "dura_max": dmax, "std_mode": sm,
+                      "ani_count": an, "note": bf.get("note") or ""} for k in range(cnt)]
+            rec["bag"] = items
+        elif "bag" in it:
+            bag = it["bag"]
+            if not isinstance(bag, list) or not bag:
+                raise ConfigError("%s.bag 必须是非空数组" % w)
+            items, pos_seen, mk_seen = [], set(), set()
+            for j, bi in enumerate(bag):
+                bw = "%s.bag[%d]" % (w, j)
+                if not isinstance(bi, dict):
+                    raise ConfigError("%s 必须是对象" % bw)
+                bb = set(bi) - CHARACTER_BAG_KEYS
+                if bb:
+                    raise ConfigError("%s 有未知键 %s（allow=%s）"
+                                      % (bw, sorted(bb), sorted(CHARACTER_BAG_KEYS)))
+                for rk in ("position", "index", "make_index"):
+                    if rk not in bi:
+                        raise ConfigError("%s 缺必填键 %s" % (bw, rk))
+                pos = _fixture_int(bi["position"], bw + ".position", 0, INVENTORY_MAX_BAG - 1)
+                idx = _fixture_int(bi["index"], bw + ".index", 1, 65535)
+                mk = _fixture_int(bi["make_index"], bw + ".make_index", 1, 0x7FFFFFFF)
+                if pos in pos_seen:
+                    raise ConfigError("%s.position=%d 重复（同角色唯一）" % (bw, pos))
+                if mk in mk_seen:
+                    raise ConfigError("%s.make_index=%d 重复（同角色唯一）" % (bw, mk))
+                pos_seen.add(pos)
+                mk_seen.add(mk)
+                row = {"position": pos, "index": idx, "make_index": mk,
+                       "dura": _fixture_int(bi.get("dura", 0), bw + ".dura", 0, 65535),
+                       "dura_max": _fixture_int(bi.get("dura_max", 0), bw + ".dura_max", 0, 65535),
+                       "std_mode": None, "ani_count": None, "note": bi.get("note") or ""}
+                if bi.get("std_mode") is not None:
+                    row["std_mode"] = _fixture_int(bi["std_mode"], bw + ".std_mode", 0, 255)
+                if bi.get("ani_count") is not None:
+                    row["ani_count"] = _fixture_int(bi["ani_count"], bw + ".ani_count", 0, 255)
+                if bi.get("note") is not None and not isinstance(bi.get("note"), str):
+                    raise ConfigError("%s.note 必须是字符串" % bw)
+                items.append(row)
+            rec["bag"] = items
+        out.append(rec)
+    return out
+
+
+def _fixture_col_map(columns):
+    return {c.lower(): c for c in columns}
+
+
+def _chars_read_sql(db, pid, entry, colmap):
+    """返回 (select_sql, columns_out)；只读本 entry 声明会改的列。"""
+    cols = []
+    if "map" in entry:
+        cols += ["MapName", "CX", "CY"]
+    if "dir" in entry:
+        cols.append(colmap["dir"])
+    if "gold" in entry:
+        cols.append(colmap["gold"])
+    if "level" in entry:
+        cols.append(colmap["level"])
+    return ("SELECT %s FROM `%s`.`characters` WHERE `Id` = %d;\n"
+            % (", ".join("`%s`" % c for c in cols), db, int(pid)), cols)
+
+
+def _chars_fp_sql(db, pid, columns, updated_cols):
+    skip = {"Id", "ChrName", "LoginID", "Deleted"} | set(updated_cols)
+    fp_cols = [c for c in columns if c not in skip]
+    fp = ("COALESCE(MIN(MD5(CONCAT_WS(%s))), '')"
+          % ", CHAR(31), ".join("IFNULL(CAST(`%s` AS CHAR), '~')" % c for c in fp_cols)
+          ) if fp_cols else "''"
+    return ("SELECT %s FROM `%s`.`characters` WHERE `Id` = %d;\n" % (fp, db, int(pid)))
+
+
+def _parse_bag_fp(out):
+    lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+    if not lines:
+        raise ConfigError("角色夹具指纹读回为空")
+    return lines[0].strip()
+
+
+def run_characters_fixture(runner, side, prof, sc, decl, env, side_dir,
+                           timeout=SUBPROCESS_TIMEOUT_S):
+    """起栈前应用 `fixtures.characters`（多角色落位/金币/HP/MP/背包）；返回证据 dict。"""
+    entries = decl.get("characters") or []
+    res = {"side": side, "declared": decl, "action": None, "db": None,
+           "entries": [], "rc": None, "error": None}
+    if not entries:
+        res["action"] = "noop"
+        res["rc"] = 0
+        return res
+    dry = getattr(runner, "dry_run", False)
+    if dry:
+        res["action"] = "dry-run"
+        for e in entries:
+            runner.log("[%s] 角色夹具（dry-run 不连库）：%s/%s loc=%r dir=%r gold=%r "
+                       "abil=(%r,%r,%r,%r) bag=%d 项"
+                       % (side, e["account"], e["char_name"],
+                          (e.get("map"), e.get("x"), e.get("y")) if "map" in e else None,
+                          e.get("dir"), e.get("gold"),
+                          e.get("hp"), e.get("mp"), e.get("max_hp"), e.get("max_mp"),
+                          len(e.get("bag") or [])))
+            for b in e.get("bag") or []:
+                runner.log("[%s]   bag pos=%d index=%d make_index=%d"
+                           % (side, b["position"], b["index"], b["make_index"]))
+        res["rc"] = 0
+        return res
+    try:
+        db = placement_characters_db(side, sc)
+        pairing = _check_db_pairing(side, placement_envir_root(side, sc), db)
+        client = placement_db_client(prof, side)
+        argv = _mysql_argv(client)
+    except ConfigError as e:
+        res["error"] = "角色夹具前置失败：%s" % e
+        res["rc"] = 2
+        return res
+
+    def sql(tag, text):
+        rc, out, err = runner.run(side, tag, argv, env=env, timeout=timeout,
+                                  stdin_text=text, capture=True)
+        if rc != 0:
+            raise ConfigError("%s 执行失败（mysql rc=%s）：%s"
+                              % (tag, rc, (err or out or "").strip()[:400]))
+        return out
+
+    res["_session"] = {"argv": argv, "db": db}
+    res["db"] = db
+    res["db_pairing"] = pairing
+    all_bag_make = []
+    for e in entries:
+        for b in e.get("bag") or []:
+            all_bag_make.append(b["make_index"])
+    if len(set(all_bag_make)) != len(all_bag_make):
+        res["error"] = "角色夹具 bag make_index 跨角色重复（全局必须唯一）"
+        res["rc"] = 2
+        return res
+    try:
+        char_cols = [ln.split("\t")[0] for ln in sql(
+            "characters_fixture.columns",
+            "SHOW COLUMNS FROM `%s`.`characters`;\n" % db).splitlines() if ln.strip()]
+        cmap_char = _fixture_col_map(char_cols)
+        for need in ("Id", "ChrName", "LoginID", "MapName", "CX", "CY", "Dir", "Gold"):
+            if need.lower() not in cmap_char:
+                raise ConfigError("%s.characters 缺列 %s" % (db, need))
+        # abilities / bag columns 只在需要时读
+        abil_cols = bag_cols = None
+        if any(any(k in e for k in ("hp", "mp", "max_hp", "max_mp", "level")) for e in entries):
+            abil_cols = [ln.split("\t")[0] for ln in sql(
+                "characters_fixture.abil.columns",
+                "SHOW COLUMNS FROM `%s`.`characters_ablity`;\n" % db).splitlines() if ln.strip()]
+            cmap_abil = _fixture_col_map(abil_cols)
+            for need in ("PlayerId", "Hp", "Mp", "MaxHP", "MAxMP"):
+                if need.lower() not in cmap_abil:
+                    raise ConfigError("%s.characters_ablity 缺列 %s" % (db, need))
+        if any(e.get("bag") for e in entries):
+            bag_cols = [ln.split("\t")[0] for ln in sql(
+                "characters_fixture.bag.columns",
+                "SHOW COLUMNS FROM `%s`.`characters_bagitem`;\n" % db).splitlines() if ln.strip()]
+            for need in ("PlayerId", "Position", "MakeIndex", "StdIndex", "Dura", "DuraMax"):
+                if need not in bag_cols:
+                    raise ConfigError("%s.characters_bagitem 缺列 %s" % (db, need))
+        if any(e.get("magic") for e in entries):
+            mcols = [ln.split("\t")[0] for ln in sql(
+                "characters_fixture.magic.columns",
+                "SHOW COLUMNS FROM `%s`.`characters_magic`;\n" % db).splitlines() if ln.strip()]
+            for need in ("PlayerId", "MagicId", "Level", "UseKey", "CurrTrain"):
+                if need not in mcols:
+                    raise ConfigError("%s.characters_magic 缺列 %s" % (db, need))
+
+        for ei, e in enumerate(entries):
+            acct, cn = e["account"], e["char_name"]
+            tag0 = "characters_fixture[%d]" % ei
+            has_deleted = "deleted" in cmap_char
+            c_sql = _inventory_char_sql(db, cn, acct, has_deleted)
+            parts = (sql(tag0 + ".character", c_sql) or "").strip().split("\t")
+            try:
+                count, pid = int(parts[0]), int(parts[1])
+                deleted = int(parts[2]) if len(parts) > 2 else 0
+            except (ValueError, IndexError):
+                raise ConfigError("角色夹具字符解析失败：%r" % (parts,))
+            if count == 0:
+                raise ConfigError("角色不存在：%s.characters ChrName=%r LoginID=%r" % (db, cn, acct))
+            if count > 1:
+                raise ConfigError("角色行不唯一：ChrName=%r LoginID=%r 命中 %d 行" % (cn, acct, count))
+            if deleted:
+                raise ConfigError("角色已删除（Deleted=%d）：ChrName=%r" % (deleted, cn))
+            det = {"account": acct, "char_name": cn, "player_id": pid, "fields": {},
+                   "applied": {"char": False, "ability": False, "bag": False, "magic": False},
+                   "sql": {}}
+            res["entries"].append(det)
+            if "map" in e:
+                validate_placement_content(side, sc, {
+                    "map": e["map"], "x": e["x"], "y": e["y"],
+                    "note": "fixtures.characters 落位校验"})
+            # --- characters 字段 ---
+            if any(k in e for k in ("map", "x", "y", "dir", "gold", "level")):
+                rd, cols = _chars_read_sql(db, pid, e, cmap_char)
+                fp_sql = _chars_fp_sql(db, pid, char_cols, cols)
+                row = (sql(tag0 + ".char.read", rd) or "").strip().split("\t")
+                if len(row) != len(cols):
+                    raise ConfigError("角色字段读回列数不符：%r" % (row,))
+                before, idx = {}, 0
+                for c in cols:
+                    v = row[idx]; idx += 1
+                    if c in ("CX", "CY", "Dir", "Gold", "Level"):
+                        before[c] = int(v)
+                    else:
+                        before[c] = v
+                fp_before = _parse_bag_fp(sql(tag0 + ".char.fp", fp_sql))
+                sets = []
+                if "map" in e:
+                    sets += ["`MapName` = %s" % _sql_quote(e["map"]),
+                             "`CX` = %d" % e["x"], "`CY` = %d" % e["y"]]
+                if "dir" in e:
+                    sets.append("`%s` = %d" % (cmap_char["dir"], e["dir"]))
+                if "gold" in e:
+                    sets.append("`%s` = %d" % (cmap_char["gold"], e["gold"]))
+                if "level" in e:
+                    sets.append("`%s` = %d" % (cmap_char["level"], e["level"]))
+                upd = ("UPDATE `%s`.`characters` SET %s WHERE `Id` = %d;\n"
+                       % (db, ", ".join(sets), pid))
+                det["sql"]["char_update"] = upd.strip()
+                det["char"] = {"before": before, "columns": cols, "fp_before": fp_before,
+                               "fp_sql": fp_sql.strip(), "read_sql": rd.strip()}
+                sql(tag0 + ".char.update", upd)
+                det["applied"]["char"] = True
+                after_row = (sql(tag0 + ".char.verify", rd) or "").strip().split("\t")
+                # 校验期望值
+                want = dict(before)
+                if "map" in e:
+                    want.update(MapName=e["map"], CX=e["x"], CY=e["y"])
+                if "dir" in e:
+                    want[cmap_char["dir"]] = e["dir"]
+                if "gold" in e:
+                    want[cmap_char["gold"]] = e["gold"]
+                if "level" in e:
+                    want[cmap_char["level"]] = e["level"]
+                got = {}
+                for c, v in zip(cols, after_row):
+                    got[c] = int(v) if c in ("CX", "CY", "Dir", "Gold", "Level") else v
+                if got != want:
+                    raise ConfigError("%s 角色字段写后读回不符：got=%r want=%r" % (tag0, got, want))
+                fp_after = _parse_bag_fp(sql(tag0 + ".char.fp2", fp_sql))
+                if fp_after != fp_before:
+                    raise ConfigError("%s 角色其余列指纹变了（%r -> %r）" % (tag0, fp_before, fp_after))
+                det["char"]["after"] = got
+                det["char"]["fp_after"] = fp_after
+            # --- abilities ---
+            if any(k in e for k in ("hp", "mp", "max_hp", "max_mp", "level")):
+                acols = ["Hp", "Mp", "MaxHP", "MAxMP"] + (["Level"] if "level" in e else [])
+                acmap = _fixture_col_map(abil_cols)
+                acols = [acmap[c.lower()] for c in acols]
+                asel = "SELECT %s FROM `%s`.`characters_ablity` WHERE `PlayerId` = %d;\n" % (
+                    ", ".join("`%s`" % c for c in acols), db, pid)
+                arow = (sql(tag0 + ".abil.read", asel) or "").strip().split("\t")
+                if len(arow) != len(acols) or any(x in ("", "NULL") for x in arow):
+                    raise ConfigError("%s characters_ablity 缺行或列读不回：%r" % (tag0, arow))
+                abefore = dict(zip(acols, [int(x) for x in arow]))
+                asets = []
+                amap = {"hp": "Hp", "mp": "Mp", "max_hp": "MaxHP", "max_mp": "MAxMP",
+                        "level": "Level"}
+                for k, c in amap.items():
+                    if k in e:
+                        asets.append("`%s` = %d" % (acmap[c.lower()], e[k]))
+                aupd = "UPDATE `%s`.`characters_ablity` SET %s WHERE `PlayerId` = %d;\n" % (
+                    db, ", ".join(asets), pid)
+                det["sql"]["ability_update"] = aupd.strip()
+                det["ability"] = {"before": abefore, "select": asel.strip()}
+                sql(tag0 + ".abil.update", aupd)
+                det["applied"]["ability"] = True
+                arow2 = (sql(tag0 + ".abil.verify", asel) or "").strip().split("\t")
+                after = dict(zip(acols, [int(x) for x in arow2]))
+                wanta = dict(abefore)
+                for k, c in amap.items():
+                    if k in e:
+                        wanta[acmap[c.lower()]] = e[k]
+                if after != wanta:
+                    raise ConfigError("%s abilities 写后读回不符：got=%r want=%r" % (tag0, after, wanta))
+                det["ability"]["after"] = after
+            # --- bag ---
+            if e.get("bag"):
+                positions = [b["position"] for b in e["bag"]]
+                snap = _parse_inv_rows(sql(tag0 + ".bag.snapshot", _inv_row_sql(db, pid, positions)))
+                fp_sql = inventory_fingerprint_sql(db, pid, bag_cols, exclude_positions=positions)
+                fp_before = _parse_inventory_fp(sql(tag0 + ".bag.fp", fp_sql))
+                bt = []
+                for b in e["bag"]:
+                    tpl = sql(tag0 + ".bag.template_%d" % b["position"],
+                              "SELECT `StdMode`, `Shape` FROM `mir2_data`.`stditems` WHERE `Id` = %d;\n"
+                              % b["index"]).strip().splitlines()
+                    if not tpl:
+                        raise ConfigError("%s bag 模板 index=%d 不存在（mir2_data.stditems）"
+                                          % (tag0, b["index"]))
+                    tp = tpl[0].split("\t")
+                    sm = int(tp[0]) if tp[0] not in ("", "NULL") else None
+                    sh = int(tp[1]) if len(tp) > 1 and tp[1] not in ("", "NULL") else None
+                    if b.get("std_mode") is not None and sm != b["std_mode"]:
+                        raise ConfigError("%s bag index=%d StdMode=%r != 声明 %r"
+                                          % (tag0, b["index"], sm, b["std_mode"]))
+                    if b.get("ani_count") is not None and sh != b["ani_count"]:
+                        raise ConfigError("%s bag index=%d Shape=%r != 声明 %r"
+                                          % (tag0, b["index"], sh, b["ani_count"]))
+                    bt.append({"position": b["position"], "before": snap.get(b["position"]),
+                               "std_index": b["index"], "make_index": b["make_index"],
+                               "dura": b["dura"], "dura_max": b["dura_max"]})
+                det["bag"] = {"targets": bt, "fp_before": fp_before,
+                              "fp_sql": fp_sql.strip(), "positions": positions}
+                for b in e["bag"]:
+                    op = {"op": "replace", "position": b["position"], "std_index": b["index"],
+                          "make_index": b["make_index"], "dura": b["dura"],
+                          "dura_max": b["dura_max"]}
+                    wsql = _inv_write_sql(db, pid, op)
+                    det["sql"]["bag_%d" % b["position"]] = wsql.strip()
+                    sql(tag0 + ".bag.write_%d" % b["position"], wsql)
+                    det["applied"]["bag"] = True
+                    got = _parse_inv_rows(sql(tag0 + ".bag.verify_%d" % b["position"],
+                                              _inv_row_sql(db, pid, [b["position"]])))
+                    row = got.get(b["position"])
+                    want = {"Position": b["position"], "MakeIndex": b["make_index"],
+                            "StdIndex": b["index"], "Dura": b["dura"], "DuraMax": b["dura_max"]}
+                    if row is None or any(row.get(k) != v for k, v in want.items()):
+                        raise ConfigError("%s bag pos=%d 写后读回不符：%r"
+                                          % (tag0, b["position"], row))
+                fp_after = _parse_inventory_fp(sql(tag0 + ".bag.fp2", fp_sql))
+                if fp_after != fp_before:
+                    raise ConfigError("%s bag 其它槽位指纹变了（%r -> %r）"
+                                      % (tag0, fp_before, fp_after))
+                det["bag"]["fp_after"] = fp_after
+            # --- magic ---
+            if e.get("magic"):
+                mids = [m["magic_id"] for m in e["magic"]]
+                dup = (sql(tag0 + ".magic.dup", _magic_dup_sql(db, pid, mids)) or "").strip()
+                if dup:
+                    raise ConfigError("%s 预置前 characters_magic 已有重复 MagicId 行：%r" % (tag0, dup))
+                rows_sql = _magic_rows_sql(db, pid, mids)
+                fp_sql = _magic_fingerprint_sql(db, pid, mids)
+                before = _parse_magic_rows(sql(tag0 + ".magic.read", rows_sql))
+                fp_before = _parse_bag_fp(sql(tag0 + ".magic.fp", fp_sql))
+                det["magic"] = {"ids": mids, "before": before, "rows_sql": rows_sql.strip(),
+                                 "fp_sql": fp_sql.strip(), "fp_before": fp_before}
+                for m in e["magic"]:
+                    wsql = _magic_write_sql(db, pid, m, m["magic_id"] in before)
+                    det["sql"]["magic_%d" % m["magic_id"]] = wsql.strip()
+                    sql(tag0 + ".magic.write_%d" % m["magic_id"], wsql)
+                    det["applied"]["magic"] = True
+                after = _parse_magic_rows(sql(tag0 + ".magic.verify", rows_sql))
+                want = dict(before)
+                for m in e["magic"]:
+                    want[m["magic_id"]] = {"level": m["level"], "use_key": m["use_key"],
+                                            "curr_train": m["curr_train"]}
+                if after != want:
+                    raise ConfigError("%s magic 写后读回不符：got=%r want=%r" % (tag0, after, want))
+                fp_after = _parse_bag_fp(sql(tag0 + ".magic.fp2", fp_sql))
+                if fp_after != fp_before:
+                    raise ConfigError("%s magic 其它行指纹变了（%r -> %r）"
+                                      % (tag0, fp_before, fp_after))
+                det["magic"]["fp_after"] = fp_after
+            det["applied"]["done"] = True
+        res["action"] = "applied"
+        res["rc"] = 0
+        return res
+    except (ConfigError, OSError) as e:
+        rb = _rollback_characters_fixture(runner, res, env, timeout)
+        res["rollback_error"] = rb
+        res["error"] = "角色夹具失败：%s" % e
+        res["rc"] = 2
+        return res
+
+
+def _chars_restore_sql(db, pid, e):
+    stmts = []
+    if e["applied"].get("char"):
+        ch = e["char"]
+        sets = ["`%s` = %s" % (c, _sql_quote(ch["before"][c]) if c == "MapName"
+                               else str(int(ch["before"][c])))
+                for c in ch["columns"]]
+        stmts.append(("char", "UPDATE `%s`.`characters` SET %s WHERE `Id` = %d;\n"
+                      % (db, ", ".join(sets), pid), ch["read_sql"], ch["fp_sql"], ch))
+    if e["applied"].get("ability"):
+        ab = e["ability"]
+        sets = ["`%s` = %d" % (c, int(v)) for c, v in ab["before"].items()]
+        stmts.append(("ability", "UPDATE `%s`.`characters_ablity` SET %s WHERE `PlayerId` = %d;\n"
+                      % (db, ", ".join(sets), pid), ab["select"], None, ab))
+    if e["applied"].get("bag"):
+        for t in reversed(e["bag"]["targets"]):
+            stmts.append(("bag", _inv_restore_sql(db, pid, t["position"], t["before"]),
+                          _inv_row_sql(db, pid, [t["position"]]), e["bag"]["fp_sql"], t))
+    if e["applied"].get("magic"):
+        mg = e["magic"]
+        ids = ", ".join(str(int(x)) for x in mg["ids"])
+        stmt = ("DELETE FROM `%s`.`characters_magic` WHERE `PlayerId` = %d AND `MagicId` IN (%s);\n"
+                % (db, pid, ids))
+        for mid in mg["ids"]:
+            r = mg["before"].get(mid)
+            if r is not None:
+                stmt += ("INSERT INTO `%s`.`characters_magic` (`PlayerId`, `MagicId`, `Level`, "
+                         "`UseKey`, `CurrTrain`) VALUES (%d, %d, %d, %s, %d);\n"
+                         % (db, pid, int(mid), int(r["level"]), _sql_quote(r["use_key"]),
+                            int(r["curr_train"])))
+        stmts.append(("magic", stmt, mg["rows_sql"], mg["fp_sql"], mg))
+    return stmts
+
+
+def _char_restore_one(runner, res, env, timeout, tag_prefix):
+    sess = res.get("_session") or {}
+    argv, db = sess.get("argv"), res.get("db")
+    if not argv or not db:
+        return "角色夹具还原缺少连接信息"
+    errs = []
+    side = res["side"]
+    for e in reversed(res.get("entries") or []):
+        pid = e["player_id"]
+        for kind, stmt, verify, fp_sql, obj in _chars_restore_sql(db, pid, e):
+            try:
+                rc, out, err = runner.run(side, "%s_%d_%s" % (tag_prefix, pid, kind), argv,
+                                          env=env, timeout=timeout, stdin_text=stmt, capture=True)
+                if rc != 0:
+                    errs.append("%s/%s 还原 mysql rc=%s：%s"
+                                % (e["char_name"], kind, rc, (err or out or "").strip()[:200]))
+                    continue
+                if kind == "bag":
+                    rc, out, _ = runner.run(side, "%s_%d_bag_verify" % (tag_prefix, pid), argv,
+                                            env=env, timeout=timeout, stdin_text=verify,
+                                            capture=True)
+                    if rc != 0:
+                        errs.append("%s bag pos=%d 还原后读回失败（rc=%s）"
+                                    % (e["char_name"], obj["position"], rc))
+                        continue
+                    got = _parse_inv_rows(out).get(obj["position"])
+                    if got != obj["before"]:
+                        errs.append("%s bag pos=%d 还原后 %r != 原 %r"
+                                    % (e["char_name"], obj["position"], got, obj["before"]))
+                elif kind == "char":
+                    rc, out, _ = runner.run(side, "%s_%d_char_verify" % (tag_prefix, pid), argv,
+                                            env=env, timeout=timeout, stdin_text=verify,
+                                            capture=True)
+                    if rc != 0:
+                        errs.append("%s 角色字段还原后读回失败（rc=%s）" % (e["char_name"], rc))
+                        continue
+                    row = (out or "").strip().split("\t")
+                    vals = {}
+                    for c, v in zip(obj["columns"], row):
+                        vals[c] = int(v) if c in ("CX", "CY", "Dir", "Gold", "Level") else v
+                    if vals != obj["before"]:
+                        errs.append("%s 角色字段还原后 %r != 原 %r" % (e["char_name"], vals, obj["before"]))
+                    rc, out, _ = runner.run(side, "%s_%d_char_fp" % (tag_prefix, pid), argv,
+                                            env=env, timeout=timeout, stdin_text=fp_sql,
+                                            capture=True)
+                    if rc != 0 or _parse_bag_fp(out) != obj["fp_before"]:
+                        errs.append("%s 角色其余列指纹还原后不符" % e["char_name"])
+                elif kind == "ability":
+                    rc, out, _ = runner.run(side, "%s_%d_abil_verify" % (tag_prefix, pid), argv,
+                                            env=env, timeout=timeout, stdin_text=verify,
+                                            capture=True)
+                    if rc != 0:
+                        errs.append("%s ablity 还原后读回失败（rc=%s）" % (e["char_name"], rc))
+                        continue
+                    row = (out or "").strip().split("\t")
+                    vals = dict(zip(obj["before"].keys(), [int(x) for x in row]))
+                    if vals != obj["before"]:
+                        errs.append("%s ablity 还原后 %r != 原 %r" % (e["char_name"], vals, obj["before"]))
+                elif kind == "magic":
+                    rc, out, _ = runner.run(side, "%s_%d_magic_verify" % (tag_prefix, pid), argv,
+                                            env=env, timeout=timeout, stdin_text=verify,
+                                            capture=True)
+                    if rc != 0:
+                        errs.append("%s magic 还原后读回失败（rc=%s）" % (e["char_name"], rc))
+                        continue
+                    vals = _parse_magic_rows(out)
+                    if vals != obj["before"]:
+                        errs.append("%s magic 还原后 %r != 原 %r" % (e["char_name"], vals, obj["before"]))
+                    rc, out, _ = runner.run(side, "%s_%d_magic_fp" % (tag_prefix, pid), argv,
+                                            env=env, timeout=timeout, stdin_text=fp_sql,
+                                            capture=True)
+                    if rc != 0 or _parse_bag_fp(out) != obj["fp_before"]:
+                        errs.append("%s magic 其它行指纹还原后不符" % e["char_name"])
+            except (ConfigError, OSError, ValueError) as ex:
+                errs.append("%s %s 还原异常：%s" % (e["char_name"], kind, ex))
+        if e.get("applied", {}).get("bag"):
+            try:
+                rc, out, _ = runner.run(side, "%s_%d_bag_fp" % (tag_prefix, pid), argv,
+                                        env=env, timeout=timeout,
+                                        stdin_text=e["bag"]["fp_sql"], capture=True)
+                if rc != 0 or _parse_inventory_fp(out) != e["bag"]["fp_before"]:
+                    errs.append("%s bag 其它槽指纹还原后不符" % e["char_name"])
+            except (ConfigError, OSError, ValueError) as ex:
+                errs.append("%s bag 指纹还原异常：%s" % (e["char_name"], ex))
+    return "；".join(errs) if errs else None
+
+
+def _rollback_characters_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
+    return _char_restore_one(runner, res, env, timeout, "characters_fixture.rollback")
+
+
+def restore_characters_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
+    if not res or res.get("action") not in ("applied",):
+        return None
+    return _char_restore_one(runner, res, env, timeout, "characters_fixture.restore")
+
+
+# ---------------------------------------------------------------------------
 # 资产声明通道（assets）：restore 之后、起栈之前把「角色资产列」UPDATE 到目标值
 #
 # 卡 `openmir2-window-gold-declaration-channel`。部署前置卡
@@ -5048,8 +5707,8 @@ def check_rng_ledger(path):
 #:   * `config_overrides` / `castle_list` / `castle_files` —— 配置文件与城堡前置
 #:     （卡 `openmir2-window-fixture-castle`）。
 FIXTURE_KEYS = ("monsters", "config_overrides", "castle_list", "castle_files", "level",
-                "hp", "inventory_replace", "inventory_drop", "equipment_seed", "files",
-                "note")
+                "hp", "inventory_replace", "inventory_drop", "equipment_seed",
+                "characters", "files", "note")
 
 #: 卡 `openmir2-gm-script-fixture` A5：`fixtures.files` 的白名单根 —— 只许写
 #: `<envir_root>/Envir/` 下的相对路径（脚本注入面），禁绝对路径与 `..`。
@@ -5363,7 +6022,7 @@ FIXTURE_MONSTER_OVERRIDE_FIELDS = (
 )
 FIXTURE_MONSTER_COLUMNS = {k: col for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS}
 #: 单个怪物夹具条目的字段白名单。
-FIXTURE_MONSTER_ALLOWED = {"map", "x", "y", "name", "count"} | set(FIXTURE_MONSTER_COLUMNS) | {"zen_minutes"}
+FIXTURE_MONSTER_ALLOWED = {"map", "x", "y", "name", "count"} | set(FIXTURE_MONSTER_COLUMNS) | {"zen_minutes", "walk_speed"}
 
 
 def _validate_monsters(mons, where):
@@ -5419,6 +6078,20 @@ def _validate_monsters(mons, where):
                 raise ConfigError("%s.zen_minutes 必须是 1..360 的整数（实际 %r；MonGen "
                                   "ZenTime 列以分钟计，fail-closed）" % (w, zm))
             spec_out["zen_minutes"] = zm
+        # W-B WB-C2 最小扩展：可选 WALK_SPD 覆盖（多目标法术站桩靶；1..65535）。
+        # 与 WB-C1 的 walk_spd 同写 WALK_SPD 列：别名归一化到 walk_spd 供通用覆盖/还原路径使用；
+        # 两键并存且值不同 => fail-closed。
+        if "walk_speed" in m:
+            v = m["walk_speed"]
+            if not isinstance(v, int) or isinstance(v, bool):
+                raise ConfigError("%s.walk_speed 必须是整数（实际 %r）" % (w, v))
+            if not (1 <= v <= 65535):
+                raise ConfigError("%s.walk_speed=%r 越界（允许 1..65535；fail-closed）" % (w, v))
+            if "walk_spd" in m and m["walk_spd"] != v:
+                raise ConfigError("%s.walk_speed=%r 与 walk_spd=%r 冲突（同写 WALK_SPD 列；"
+                                  "fail-closed）" % (w, v, m["walk_spd"]))
+            spec_out["walk_speed"] = v
+            spec_out["walk_spd"] = v
         out.append(spec_out)
     # per-name 覆盖：同名条目共享同一 monsters 行；不同覆盖值必须显式拒绝（fail-closed）。
     seen = {}
@@ -5582,7 +6255,8 @@ def _validate_fixture_decl(decl, where):
         raise ConfigError("%s.note 必须是字符串" % where)
     out = {"monsters": None, "config_overrides": {}, "castle_list": None,
            "castle_files": {}, "level": None, "hp": None, "inventory_replace": None,
-           "inventory_drop": None, "equipment_seed": None, "note": note}
+           "inventory_drop": None, "equipment_seed": None, "characters": None,
+           "note": note}
     if "monsters" in decl:
         out["monsters"] = _validate_monsters(decl["monsters"], where + ".monsters")
     out.update(_validate_fixture_files(decl, where))
@@ -5594,6 +6268,8 @@ def _validate_fixture_decl(decl, where):
     if "equipment_seed" in decl:
         out["equipment_seed"] = _validate_fixture_equip_seed(
             decl["equipment_seed"], where)
+    if "characters" in decl:
+        out["characters"] = _validate_characters_fixture(decl["characters"], where)
     pos_r = {it["position"] for it in (out["inventory_replace"] or [])}
     pos_d = {it["position"] for it in (out["inventory_drop"] or [])}
     if pos_r & pos_d:
@@ -5616,10 +6292,10 @@ def _validate_fixture_decl(decl, where):
             or out["castle_list"] is not None or out["castle_files"] or out["files"]
             or out["level"] is not None or out["hp"] is not None
             or out["inventory_replace"] or out["inventory_drop"]
-            or out["equipment_seed"]):
+            or out["equipment_seed"] or out["characters"]):
         raise ConfigError("%s 只声明了 note：至少要给 monsters / config_overrides / "
                           "castle_list / castle_files / level / hp / inventory_replace / "
-                          "inventory_drop / equipment_seed 之一" % where)
+                          "inventory_drop / equipment_seed / characters 之一" % where)
     return out
 
 
@@ -5670,6 +6346,8 @@ def _fixture_symmetry_key(decl):
             json.dumps(decl.get("inventory_drop") or [], sort_keys=True,
                        ensure_ascii=False),
             json.dumps(decl.get("equipment_seed") or [], sort_keys=True,
+                       ensure_ascii=False),
+            json.dumps(decl.get("characters") or [], sort_keys=True,
                        ensure_ascii=False))
 
 
@@ -5692,7 +6370,7 @@ def _check_fixture_symmetry(fixtures_by_side):
             decl = fixtures_by_side[side] or {}
             shown.append("%s{castle_list=%r, castle_files=%r, config_overrides=%r, "
                          "level=%r, hp=%r, inventory_replace=%r, inventory_drop=%r, "
-                         "equipment_seed=%r}"
+                         "equipment_seed=%r, characters=%r}"
                          % (side, decl.get("castle_list"),
                             decl.get("castle_files") or {},
                             decl.get("config_overrides") or {},
@@ -5700,9 +6378,10 @@ def _check_fixture_symmetry(fixtures_by_side):
                             decl.get("hp"),
                             decl.get("inventory_replace"),
                             decl.get("inventory_drop"),
-                            decl.get("equipment_seed")))
+                            decl.get("equipment_seed"),
+                            decl.get("characters")))
         raise ConfigError(
-            "两侧夹具不一致（castle 三件套 / level / hp / inventory）（%s）：`castle_list` 会让 "
+            "两侧夹具不一致（castle 三件套 / level / hp / characters / inventory）（%s）：`castle_list` 会让 "
             "`castle_list_symmetry` 门失效（门在写盘**之前**检查，夹具在写**之后**生效）；"
             "`castle_files`/`config_overrides`/`level`/`hp`/`inventory_*`/`equipment_seed` "
             "不同则两侧运行时状态不同、对拍无效 ⇒ 把这些项只写在**顶层 fixtures**（两侧同值）；"
@@ -6933,6 +7612,7 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
     hp_state = None  # HP 夹具内存态（含凭据）；落盘只用 hp_evidence()
     inventory_fixture_state = None  # 背包替换/丢弃夹具内存态（含凭据）
     equipment_fixture_state = None  # 装备槽 seeding 夹具内存态（含凭据）
+    characters_fixture_state = None  # 多角色夹具内存态（含凭据）
     try:
         # 1) 恢复基线
         restore_argv = expand_argv(sc["restore"], ctx)
@@ -7126,6 +7806,22 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
                 if equipment_fixture_state.get("rc") != 0:
                     res["error"] = (equipment_fixture_state.get("error")
                                     or "装备槽夹具失败")
+                    return res
+            if fixtures_decl.get("characters"):
+                characters_fixture_state = run_characters_fixture(
+                    runner, side, prof, sc, fixtures_decl, env, side_dir)
+                try:
+                    write_json_file(os.path.join(side_dir, "characters_fixture.json"),
+                                    level_evidence(characters_fixture_state))
+                except OSError as e:
+                    characters_fixture_state["error"] = (
+                        (characters_fixture_state.get("error") or "")
+                        + "；写 characters_fixture.json 失败：%s" % e).strip("；")
+                    characters_fixture_state["rc"] = 2
+                res["characters_fixture"] = level_evidence(characters_fixture_state)
+                if characters_fixture_state.get("rc") != 0:
+                    res["error"] = (characters_fixture_state.get("error")
+                                    or "多角色夹具失败")
                     return res
 
         # 2) 起栈前端口检查（有人占 => rc=2 并点名 pid；不启动栈）
@@ -7524,6 +8220,19 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
                 pass
             if eerr:
                 msg = "装备槽夹具还原失败：%s" % eerr
+                res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
+                if res["rc"] == 0:
+                    res["rc"] = 2
+        if res.get("characters_fixture"):
+            cerr = restore_characters_fixture(runner, characters_fixture_state, env)
+            res["characters_fixture"]["restore_error"] = cerr
+            try:
+                write_json_file(os.path.join(side_dir, "characters_fixture.json"),
+                                res["characters_fixture"])
+            except OSError:
+                pass
+            if cerr:
+                msg = "多角色夹具还原失败：%s" % cerr
                 res["error"] = (res["error"] + "；" + msg) if res["error"] else msg
                 if res["rc"] == 0:
                     res["rc"] = 2
@@ -8069,6 +8778,14 @@ def execute(cfg):
                      "characters_bagitem 写到位；完成不了 rc=2（不让 probe 超时）"
                      if inventory else None),
         },
+        "characters_fixture": {
+            "enabled": any((profile_fixtures(prof, s) or {}).get("characters") for s in SIDES),
+            "declared": None,
+            "sides": {},
+            "note": ("profile.fixtures.characters => 每侧 restore 之后、起栈之前按角色写 "
+                     "MapName/CX/CY/Dir/Gold、abilities Hp/Mp/MaxHP/MAxMP、背包槽；停栈后"
+                     "按快照还原并重读校验"),
+        },
         "fixtures": {
             "enabled": any(profile_fixtures(prof, s) for s in SIDES),
             "declared": profile_fixtures(prof),
@@ -8290,6 +9007,14 @@ def execute(cfg):
                                    % (side, erev.get("error")))
                         preview_failed = True
                         side_failed = True
+                if fdecl and fdecl.get("characters"):
+                    crev = run_characters_fixture(runner, side, prof, sc, fdecl, {}, None)
+                    summary.setdefault("characters_fixture", {}).setdefault("sides", {})[side] = crev
+                    if crev.get("rc") != 0:
+                        runner.log("[%s] 多角色夹具不可行 ⇒ 真跑 rc=2：%s"
+                                   % (side, crev.get("error")))
+                        preview_failed = True
+                        side_failed = True
             if not side_failed and assets:
                 aprev, afailed = preview_assets(runner, side, prof, sc, assets, ctx)
                 summary.setdefault("assets", {}).setdefault("sides", {})[side] = aprev
@@ -8483,6 +9208,8 @@ def execute(cfg):
             summary["assets"]["sides"][side] = res["assets"]
         if res.get("fixtures"):
             summary["fixtures"]["sides"][side] = res["fixtures"]
+        if res.get("characters_fixture"):
+            summary["characters_fixture"]["sides"][side] = res["characters_fixture"]
         if res.get("save_settle"):
             # review `b48197f6` F2①：窗口报告必须能直接看出每侧「有没有真的等到存档」
             # （changes/settled/elapsed_ms），否则 DB 面 diff 无从判断是真差异还是快照早拍。
@@ -8544,6 +9271,16 @@ def execute(cfg):
         else:
             summary["report_kind"] = "compare"
             summary["verdict"] = rep.get("verdict") or "UNDECIDABLE"
+            _strict_ids = profile_strict_order_idents(prof)
+            _sv = strict_order_violations(rep, _strict_ids)
+            if _sv:
+                summary["strict_order_violations"] = [
+                    {"ident": e.get("ident"), "oracle_frame_indices": e.get("oracle_frame_indices"),
+                     "rust_frame_indices": e.get("rust_frame_indices")} for e in _sv]
+                summary["verdict"] = "FAIL"
+                summary["notes"].append(
+                    "strict_order_idents=%r 命中 masked_order %r：同 ident 帧序被掩，按严格序判 FAIL"
+                    % (_strict_ids, sorted({e.get("ident") for e in _sv})))
             fr = rep.get("frames") or {}
             summary["frames"] = {"oracle_total": fr.get("oracle_total"),
                                  "rust_total": fr.get("rust_total"),
@@ -12726,6 +13463,373 @@ def _selftest_multi_session_card_window(tmp, stub, log, base_cfg):
     return out
 
 
+def _selftest_wb_c2(tmp):
+    """W-B WB-C2：fixtures.characters（多角色落位/金币/HP/MP/背包/魔法）、
+    monsters.walk_speed、profile.sessions.password_env、strict_order_idents 与 WB-C2 仓库 profile/场景。"""
+    import re as _re
+    import subprocess
+    import sys as _sys
+    out = []
+    # ---- 声明期 ----
+    decl = _validate_fixture_decl({"characters": [
+        {"account": "winplay0", "char_name": "winplay0", "map": "0122", "x": 29, "y": 33,
+         "dir": 2, "gold": 500000001, "level": 46, "hp": 238, "max_hp": 238, "mp": 1000, "max_mp": 1000,
+         "bag_fill": {"index": 206, "make_index_start": 6001, "count": 3,
+                      "dura": 0, "dura_max": 4000},
+         "magic": [{"magic_id": 9, "level": 0, "use_key": "1", "curr_train": 0}]},
+    ]}, "selftest.fixtures")
+    ch = decl["characters"][0]
+    out.append((ch["map"] == "0122" and ch["dir"] == 2 and ch["gold"] == 500000001
+                and ch.get("level") == 46
+                and len(ch["bag"]) == 3 and [b["make_index"] for b in ch["bag"]] == [6001, 6002, 6003]
+                and ch["magic"][0]["magic_id"] == 9,
+                "WB2-1 characters 声明解析（位置/朝向/金币/HP/bag_fill 展开/magic）"))
+    bad_ok = True
+    for bad in (
+        {"characters": []},
+        {"characters": [{"account": "a"}]},
+        {"characters": [{"account": "a", "char_name": "b", "bogus": 1}]},
+        {"characters": [{"account": "a", "char_name": "b", "map": "0122"}]},
+        {"characters": [{"account": "a", "char_name": "b", "dir": 8}]},
+        {"characters": [{"account": "a", "char_name": "b", "hp": 10, "max_hp": 5}]},
+        {"characters": [{"account": "a", "char_name": "b",
+                         "bag_fill": {"index": 206, "make_index_start": 1, "count": 47}}]},
+        {"characters": [{"account": "a", "char_name": "b",
+                         "bag_fill": {"index": 206, "make_index_start": 1, "count": 1}},
+                        {"account": "a", "char_name": "b"}]},
+    ):
+        try:
+            _validate_fixture_decl(dict(bad), "x")
+            bad_ok = False
+        except ConfigError:
+            pass
+    out.append((bad_ok, "WB2 牙1 characters 空/缺 account/未知键/map 无 xy/越界/hp>max/bag_fill 越界/重复角色 => ConfigError"))
+
+    # walk_speed
+    wd = _validate_fixture_decl({"monsters": [
+        {"map": "0", "x": 1, "y": 2, "name": "牛", "count": 1, "hp": 330, "walk_speed": 60000}]},
+        "selftest.fixtures")
+    ws_ok = (wd["monsters"][0].get("walk_speed") == 60000
+             and wd["monsters"][0].get("walk_spd") == 60000)
+    for bad in (0, 65536, -1, "60000"):
+        try:
+            _validate_fixture_decl({"monsters": [
+                {"map": "0", "x": 1, "y": 2, "name": "牛", "walk_speed": bad}]}, "x")
+            ws_ok = False
+        except ConfigError:
+            pass
+    # 合并 WB-C1 后：walk_speed 是 WB-C1 walk_spd（同写 WALK_SPD 列）的别名。
+    try:
+        _validate_fixture_decl({"monsters": [
+            {"map": "0", "x": 1, "y": 2, "name": "牛", "walk_speed": 60000,
+             "walk_spd": 500}]}, "x")
+        ws_ok = False
+    except ConfigError:
+        pass
+    eq = _validate_fixture_decl({"monsters": [
+        {"map": "0", "x": 1, "y": 2, "name": "牛", "walk_speed": 500,
+         "walk_spd": 500}]}, "x")
+    ws_ok = ws_ok and eq["monsters"][0].get("walk_spd") == 500
+    log = []
+    class _DR:
+        dry_run = True
+        def log(self, t): log.append(t)
+        def run(self, *a, **k): return (0, "", "") if (len(a) > 2 and k.get("capture")) else 0
+    wroot = os.path.join(tmp, "wb2-walk-root")
+    os.makedirs(os.path.join(wroot, "Envir"), exist_ok=True)
+    with open(os.path.join(wroot, "Server.conf"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("[DataBase]\nconnctionstring=Provider=MySQL;database=mir2_test_data;\n")
+    dres = run_monster_overrides(
+        _DR(), "rust",
+        {"sides": {"rust": {}}, "db_client": {"mysql": ["mysql"], "host": "127.0.0.1",
+                                               "port": 3306, "user": "root", "password": ""}},
+        wd, wroot, {})
+    ws_ok = ws_ok and dres[1] is None and any("WALK_SPD" in l for l in log)
+    out.append((ws_ok, "WB2 牙2 walk_speed 0/65536/非整数 => ConfigError；dry-run 计划含 WALK_SPD"))
+
+    # ---- 对称性 ----
+    d1 = _validate_fixture_decl({"characters": [
+        {"account": "a", "char_name": "b", "x": 0}]}, "x") if False else None
+    try:
+        _validate_fixture_decl({"characters": [{"account": "a", "char_name": "b", "gold": 1}]}, "a")
+        a_decl = _validate_fixture_decl({"characters": [{"account": "a", "char_name": "b", "gold": 1}]}, "a")
+        b_decl = _validate_fixture_decl({"characters": [{"account": "a", "char_name": "b", "gold": 2}]}, "b")
+        _check_fixture_symmetry({"csharp": a_decl, "rust": b_decl})
+        sym_ok = False
+    except ConfigError as ex:
+        sym_ok = "不一致" in str(ex) and "characters" in str(ex)
+    out.append((sym_ok, "WB2 牙3 两侧 characters 声明不同 => ConfigError"))
+
+    # ---- profile 解析/密码/strict ----
+    here = os.path.dirname(os.path.abspath(__file__))
+    prof_dir = os.path.join(here, "..", "window", "profiles")
+    scen_dir = os.path.join(here, "..", "probe", "scenarios")
+    load_ok = True
+    try:
+        for nm in ("frame_queue_order", "pr1_queue_order"):
+            pdoc = load_profile(os.path.join(prof_dir, nm + ".json"))
+            sess = profile_sessions(pdoc)
+            if not sess or len(sess) < 2:
+                load_ok = False
+            if nm == "frame_queue_order":
+                if profile_strict_order_idents(pdoc) != [100, 31, 767, 200]:
+                    load_ok = False
+                if len(profile_magic(pdoc) or []) != 1:
+                    load_ok = False
+                fx = profile_fixtures(pdoc, "csharp")
+                if not fx or len(fx.get("characters") or []) != 3:
+                    load_ok = False
+            else:
+                if profile_strict_order_idents(pdoc) != [31]:
+                    load_ok = False
+                if len(profile_fixtures(pdoc, "rust")["monsters"]) != 5:
+                    load_ok = False
+    except Exception as ex:
+        load_ok = False
+        log.append("load_profile err: %s" % ex)
+    out.append((load_ok, "WB2-4 仓库 profile frame_queue_order/pr1_queue_order load_profile 成功（sessions/fixtures/magic/strict）"))
+
+    # strict_order_idents 拒绝掩序 + 与 --ignore-idents 冲突
+    sc_ok = False
+    try:
+        load_profile({"format": PROFILE_FORMAT, "sides": {
+            "csharp": {"stack": ["a"], "stop": ["a"],
+                       "restore": ["C:/Program Files/Git/usr/bin/bash.exe", "x"],
+                       "binaries": ["x"], "db": {"preset": "test"}},
+            "rust": {"stack": ["a"], "stop": ["a"],
+                     "restore": ["C:/Program Files/Git/usr/bin/bash.exe", "x"],
+                     "binaries": ["x"], "db": {"preset": "test"}}},
+            "strict_order_idents": [100], "compare_extra": ["--ignore-idents", "100"]})
+        sc_ok = False
+    except ConfigError as ex:
+        sc_ok = "strict_order_idents" in str(ex) and "ignore" in str(ex)
+    out.append((sc_ok and strict_order_violations({"masked_order": [{"ident": 100}]}, [100])
+                and not strict_order_violations({"masked_order": [{"ident": 100}]}, [31]),
+                "WB2-5 strict_order_idents 与 --ignore-idents 冲突 => ConfigError；masked_order 命中即违规"))
+
+    # password_env: 会话口令 env 缺失 fail-closed 复用 WB-C5 实现（MS-13），此处仅验脱敏。
+    masked = _redact_argv(["p", "--session-json",
+                           json.dumps({"name": "s2", "account": "b", "password": "secret"}),
+                           "--password", "pw"])
+    mok = ("secret" not in " ".join(masked) and "***" in " ".join(masked)
+           and "pw" not in masked)
+    out.append((mok,
+                "WB2-6 _redact_argv 掩 session-json/password（会话 password_env 缺失 fail-closed 复用 WB-C5 MS-13）"))
+
+    # ---- 有状态假栈：characters fixture 应用/还原/回滚 + dry-run ----
+    log = []
+    dr = _DR()
+    dchar = run_characters_fixture(dr, "rust", {"sides": {"rust": {}}},
+                                   {"envir_root": "E:/tmp/conformance/rust-root/M2GameSvr"}, decl, {}, None)
+    out.append((dchar.get("rc") == 0 and dchar.get("action") == "dry-run"
+                and any("角色夹具（dry-run 不连库）" in l for l in log)
+                and any("bag pos=0" in l for l in log),
+                "WB2-7 characters dry-run 只打印计划不连库"))
+
+    class _CharsFake:
+        def __init__(self):
+            self.dry_run = False
+            self.chars = {
+                "a": {"Id": 6228, "ChrName": "winplay0", "LoginID": "winplay0",
+                      "MapName": "B013", "CX": 7, "CY": 12, "Dir": 3, "Gold": 100,
+                      "Level": 1, "Deleted": 0, "Extra": "x"},
+            }
+            self.abil = {"a": {"PlayerId": 6228, "Level": 1, "Hp": 16, "Mp": 17,
+                               "MaxHP": 16, "MAxMP": 18}}
+            self.bag = {"a": {i: {"Id": 100 + i, "Position": i, "MakeIndex": 0, "StdIndex": 0,
+                                  "Dura": 0, "DuraMax": 0} for i in range(46)}}
+            self.magic = {"a": {}}
+            self.drift = False
+            self.writes = 0
+            self.fail_magic = False
+
+        def _fp(self, st):
+            if self.drift and self.writes:
+                return "deadbeef" * 4
+            blob = "|".join("%s=%s" % (k, st[k]) for k in sorted(st) if k not in
+                            ("Id", "ChrName", "LoginID", "Deleted", "MapName", "CX", "CY",
+                             "Dir", "Gold", "Level"))
+            return hashlib.md5(blob.encode("utf-8")).hexdigest()
+
+        def _bagfp(self, st, excl):
+            rows = [r for p, r in sorted(st.items()) if p not in excl]
+            blob = "|".join("%d:%d:%d:%d:%d" % (r["Position"], r["MakeIndex"], r["StdIndex"],
+                                                r["Dura"], r["DuraMax"]) for r in rows)
+            return "%d\t%s\n" % (len(rows), hashlib.md5(blob.encode("utf-8")).hexdigest())
+
+        def _magicfp(self, st, ids):
+            rows = [r for k, r in sorted(st.items()) if k not in ids]
+            blob = "|".join("%d:%d:%s:%d" % (k, r["level"], r["use_key"], r["curr_train"])
+                            for k, r in sorted(st.items()) if k not in ids)
+            return "%d\t%s\n" % (len(rows), hashlib.md5(blob.encode("utf-8")).hexdigest())
+
+        def run(self, side, step, argv, env=None, timeout=600, stdin_text=None, capture=False):
+            t = (stdin_text or "").strip()
+            rc, out = 0, ""
+            if "SHOW COLUMNS FROM `mir2_test_db`.`characters`" in t:
+                out = "\n".join("Id ChrName LoginID MapName CX CY Dir Gold Level Deleted Extra".split())
+            elif "SHOW COLUMNS FROM `mir2_test_db`.`characters_ablity`" in t:
+                out = "\n".join("PlayerId Level Hp Mp MaxHP MAxMP".split())
+            elif "SHOW COLUMNS FROM `mir2_test_db`.`characters_bagitem`" in t:
+                out = "\n".join("Id PlayerId Position MakeIndex StdIndex Dura DuraMax".split())
+            elif "SHOW COLUMNS FROM `mir2_test_db`.`characters_magic`" in t:
+                out = "\n".join("Id PlayerId MagicId Level UseKey CurrTrain".split())
+            elif "/* inventory */ SELECT COUNT(*)" in t:
+                out = "1\t6228\t0\n"
+            elif t.startswith("SELECT COALESCE(MIN(MD5(CONCAT_WS"):
+                out = self._fp(self.chars["a"]) + "\n"
+            elif t.startswith("SELECT ") and "FROM `mir2_test_db`.`characters` WHERE `Id` =" in t:
+                st = self.chars["a"]
+                cols = _re.search(r"SELECT (.+) FROM", t).group(1).split(", ")
+                out = "\t".join(str(st[c.strip("`")]) for c in cols) + "\n"
+            elif t.startswith("UPDATE `mir2_test_db`.`characters` SET"):
+                self.writes += 1
+                for m in _re.finditer(r"`(\w+)` = ('[^']*'|\d+)", t.split("WHERE")[0]):
+                    k, v = m.group(1), m.group(2)
+                    self.chars["a"][k] = v[1:-1] if v.startswith("'") else int(v)
+            elif t.startswith("SELECT ") and "FROM `mir2_test_db`.`characters_ablity` WHERE `PlayerId` =" in t:
+                cols = _re.search(r"SELECT (.+) FROM", t).group(1).split(", ")
+                st = self.abil["a"]
+                out = "\t".join(str(st[col.strip("`")]) for col in cols) + "\n"
+            elif t.startswith("UPDATE `mir2_test_db`.`characters_ablity` SET"):
+                self.writes += 1
+                for m in _re.finditer(r"`(\w+)` = (\d+)", t.split("WHERE")[0]):
+                    self.abil["a"][m.group(1)] = int(m.group(2))
+            elif "SELECT `Position`, `Id`, `MakeIndex`" in t:
+                m = _re.search(r"IN \(([^)]*)\)", t)
+                poss = [int(x) for x in m.group(1).split(",")] if m else []
+                out = "".join("%d\t%d\t%d\t%d\t%d\t%d\n" %
+                              (p, self.bag["a"][p]["Id"], self.bag["a"][p]["MakeIndex"],
+                               self.bag["a"][p]["StdIndex"], self.bag["a"][p]["Dura"],
+                               self.bag["a"][p]["DuraMax"]) for p in poss)
+            elif t.startswith("SELECT COUNT(*),") and "characters_bagitem` WHERE `PlayerId` =" in t:
+                m = _re.search(r"NOT IN \(([^)]*)\)", t)
+                excl = [int(x) for x in m.group(1).split(",")] if m else []
+                out = self._bagfp(self.bag["a"], excl)
+            elif "DELETE FROM `mir2_test_db`.`characters_bagitem`" in t:
+                self.writes += 1
+                m = _re.search(r"Position` = (\d+);", t)
+                if m:
+                    self.bag["a"].pop(int(m.group(1)), None)
+                m = _re.search(r"VALUES \(([^)]*)\)", t)
+                if m:
+                    parts = [p.strip() for p in m.group(1).split(",")]
+                    if len(parts) == 6:
+                        rid = 900 + int(parts[1])
+                        pid, p, mk, idx, du, dm = [int(x) for x in parts]
+                    else:
+                        rid, pid, p, mk, idx, du, dm = [int(x) for x in parts]
+                    self.bag["a"][p] = {"Id": rid, "Position": p, "MakeIndex": mk,
+                                        "StdIndex": idx, "Dura": du, "DuraMax": dm}
+            elif "SELECT `StdMode`, `Shape` FROM `mir2_data`.`stditems`" in t:
+                out = "0\t0\n"
+            elif "SELECT `MagicId`, COUNT(*) FROM `mir2_test_db`.`characters_magic`" in t:
+                out = ""
+            elif "SELECT `MagicId`, `Level`, `UseKey`, `CurrTrain` FROM" in t:
+                m = _re.search(r"IN \(([^)]*)\)", t)
+                ids = [int(x) for x in m.group(1).split(",")] if m else []
+                out = "".join("%d\t%d\t%s\t%d\n" % (k, self.magic["a"][k]["level"],
+                                                    self.magic["a"][k]["use_key"],
+                                                    self.magic["a"][k]["curr_train"])
+                              for k in sorted(self.magic["a"]) if k in ids)
+            elif "SELECT COUNT(*), COALESCE(MIN(MD5(CONCAT_WS(CHAR(31), `MagicId`" in t:
+                m = _re.search(r"NOT IN \(([^)]*)\)", t)
+                ids = [int(x) for x in m.group(1).split(",")] if m else []
+                out = self._magicfp(self.magic["a"], ids)
+            elif "UPDATE `mir2_test_db`.`characters_magic` SET" in t:
+                self.writes += 1
+                m = _re.search(r"SET `Level` = (\d+), `UseKey` = '([^']*)', `CurrTrain` = (\d+) "
+                               r"WHERE `PlayerId` = \d+ AND `MagicId` = (\d+)", t)
+                if m:
+                    self.magic["a"][int(m.group(4))] = {"level": int(m.group(1)),
+                                                        "use_key": m.group(2),
+                                                        "curr_train": int(m.group(3))}
+            elif "INSERT INTO `mir2_test_db`.`characters_magic`" in t:
+                self.writes += 1
+                if self.fail_magic:
+                    rc, out = 1, "boom"
+                else:
+                    m = _re.search(r"VALUES \((\d+), (\d+), (\d+), '([^']*)', (\d+)\)", t)
+                    if m:
+                        _pid, mid, lv, key, tr = m.groups()
+                        self.magic["a"][int(mid)] = {"level": int(lv), "use_key": key,
+                                                      "curr_train": int(tr)}
+            elif "DELETE FROM `mir2_test_db`.`characters_magic`" in t:
+                self.writes += 1
+                md = _re.search(r"`MagicId` IN \(([^)]*)\)", t)
+                if md:
+                    for x in md.group(1).split(","):
+                        self.magic["a"].pop(int(x.strip()), None)
+                for m in _re.finditer(r"INSERT INTO `mir2_test_db`.`characters_magic`[^;]*"
+                                      r"VALUES \(\d+, (\d+), (\d+), '([^']*)', (\d+)\);", t):
+                    self.magic["a"][int(m.group(1))] = {"level": int(m.group(2)),
+                                                        "use_key": m.group(3),
+                                                        "curr_train": int(m.group(4))}
+            return (rc, out, "" if rc == 0 else out) if capture else rc
+
+    fake = _CharsFake()
+    prof = {"db_client": {"mysql": ["mysql"]}, "sides": {"rust": {}}}
+    sc = {"envir_root": "E:/tmp/conformance/rust-root/M2GameSvr", "db": {"characters_db": "mir2_test_db"}}
+    old_root, old_pair = placement_envir_root, _check_db_pairing
+    old_validate_pl = validate_placement_content
+    globals()["placement_envir_root"] = lambda side, sc: "E:/tmp/fake"
+    globals()["_check_db_pairing"] = lambda *a, **k: "selftest"
+    globals()["validate_placement_content"] = lambda *a, **k: None
+    try:
+        orig = json.loads(json.dumps({"chars": fake.chars, "abil": fake.abil, "magic": fake.magic}))
+        res = run_characters_fixture(fake, "rust", prof, sc, decl, {}, None)
+        ap_ok = (res.get("rc") == 0 and fake.chars["a"]["MapName"] == "0122"
+                 and fake.chars["a"]["CX"] == 29 and fake.chars["a"]["Gold"] == 500000001
+                 and fake.chars["a"]["Level"] == 46 and fake.abil["a"]["Level"] == 46
+                 and fake.abil["a"]["Hp"] == 238 and fake.abil["a"]["MAxMP"] == 1000
+                 and fake.bag["a"][0]["StdIndex"] == 206
+                 and fake.magic["a"].get(9, {}).get("level") == 0)
+        err = restore_characters_fixture(fake, res, {})
+        rs_ok = (err is None and fake.chars["a"]["MapName"] == orig["chars"]["a"]["MapName"]
+                 and fake.chars["a"]["Gold"] == orig["chars"]["a"]["Gold"]
+                 and fake.chars["a"]["Level"] == 1 and fake.abil["a"] == orig["abil"]["a"]
+                 and fake.bag["a"][0]["StdIndex"] == 0 and not fake.magic["a"])
+        out.append((ap_ok and rs_ok, "WB2-8 characters 应用（落位/金币/HP/bag/magic 写读回）+ 还原回原值 [rc=%r err=%r restore=%r]"
+                    % (res.get("rc"), (res.get("error") or "")[:160], err)))
+        # 牙：magic 写失败 => 回滚已写项，rc=2
+        fake2 = _CharsFake()
+        fake2.fail_magic = True
+        res2 = run_characters_fixture(fake2, "rust", prof, sc, decl, {}, None)
+        out.append((res2.get("rc") == 2 and fake2.chars["a"]["MapName"] == "B013"
+                    and fake2.chars["a"]["Gold"] == 100 and fake2.abil["a"]["Hp"] == 16
+                    and fake2.bag["a"][0]["StdIndex"] == 0,
+                    "WB2 牙4 magic 写失败 => rc=2 且已写 char/abil/bag 全部回滚"))
+        # 牙：指纹漂移 => 写后校验红
+        fake3 = _CharsFake()
+        fake3.drift = True
+        res3 = run_characters_fixture(fake3, "rust", prof, sc,
+                                      _validate_fixture_decl({"characters": [
+                                          {"account": "winplay0", "char_name": "winplay0",
+                                           "gold": 123}]}, "x"), {}, None)
+        out.append((res3.get("rc") == 2 and "指纹" in (res3.get("error") or ""),
+                    "WB2 牙5 角色其余列指纹漂移 => rc=2 拒绝"))
+    finally:
+        globals()["placement_envir_root"] = old_root
+        globals()["_check_db_pairing"] = old_pair
+        globals()["validate_placement_content"] = old_validate_pl
+
+    # ---- 仓库场景 check-scenario ----
+    probe = os.path.join(here, "..", "probe", "mir2_probe.py")
+    rc_all = 0
+    for nm in ("frame_queue_order", "pr1_queue_order"):
+        try:
+            r = subprocess.run([_sys.executable, "-I", "-B", probe, "--check-scenario",
+                                "--scenario", os.path.join(scen_dir, nm + ".json")],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               timeout=SUBPROCESS_TIMEOUT_S)
+            if r.returncode != 0:
+                rc_all = r.returncode or 2
+        except subprocess.TimeoutExpired:
+            rc_all = 124
+    out.append((rc_all == 0, "WB2-9 仓库场景 frame_queue_order/pr1_queue_order --check-scenario rc=0"))
+    return out
+
+
 def selftest():
     tmp = tempfile.mkdtemp(prefix="card-window-selftest-")
     # **C3（review 62ac57e1）**：本函数里所有「拿生产根当靶」的用例（FX27 / FX-F13 / F14 / F17）
@@ -14667,6 +15771,8 @@ def selftest():
         for cond, msg in _selftest_post_stop(tmp, stub, log, base_cfg):
             chk(cond, msg)
         for cond, msg in _selftest_multi_session_card_window(tmp, stub, log, base_cfg):
+            chk(cond, msg)
+        for cond, msg in _selftest_wb_c2(tmp):
             chk(cond, msg)
 
         # ⑰ execute 读 res["inventory"]（卡 openmir2-card-window-teeth-mg7）：

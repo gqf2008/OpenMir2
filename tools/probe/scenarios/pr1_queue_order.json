@@ -1,0 +1,53 @@
+{
+  "name": "pr1_queue_order",
+  "description": "W-B WB-C2 / T-243：与 frame_queue_order 分场景。覆盖 ① pending_mag_struck 排水序（创建序 vs actor 序：南线三被动靶 MonGen 顺序反向 牛(远)→羊→鹿(近)，hp=330/320/310 作 31 tag）；② 跨 actor 泵序（首次入队序 [s2,s1] vs 实体序 [s1,s2]：两只毒蜘蛛 300ms 7 参受击帧到点后由 take_refmessage_frames 按 turn 序直接广播给共同观察者；s1 收 s2 受击 tag=271 应先于 s1 受击 tag=238（tag=MaxHP=271/238，对应 s2 level50 / s1 level46 法师上限）；两栈逐帧比对该顺序）；③ 7 参 SendStruckDelayMsg 生产者 = race82 毒蜘蛛 SpitAttack 的 attacker-hp 重载（MB-9 race215 在 monsters 表 0 行，数据不可达登记豁免不造数据）。注意：毒蜘蛛攻击时序由怪物 AI + 固定种子决定（--rng-log 必开）；离线 shape 通过不等于真机通过，真机证据留 W-B 窗。",
+  "sessions": [
+    "s1",
+    "s2"
+  ],
+  "params": {},
+  "steps": [
+    {
+      "session": "s1",
+      "sleep": 1500,
+      "note": "等 5 条 MonGen 前插行全部首刷（200ms/行）且两只毒蜘蛛完成首攻/入队"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 3017,
+        "recog": 2490390,
+        "tag": 9,
+        "param": 0,
+        "series": 0
+      },
+      "note": "CM_SPELL 3017：s1(22,33) 地狱火 tag=9，recog=MakeLong(22,38)；穿透过 (22,34)鹿/(22,35)羊/(22,36)牛；无 targetActor（B5 用 click 坐标）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          638
+        ]
+      },
+      "timeout_ms": 3000,
+      "note": "共享尾 638（施法成功）"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          31
+        ],
+        "tag": 330
+      },
+      "timeout_ms": 4000,
+      "note": "600ms 后 pending_mag_struck 按创建序 [鹿,羊,牛] 交付；同批次 3 条 31（tag 310/320/330）入 s1 收件队列四叉堆出队 [鹿(310),牛(330),羊(320)]（await tag=330=牛，证明命中远靶且 pump 已收批）"
+    },
+    {
+      "session": "s1",
+      "sleep": 600,
+      "note": "收齐同批 31/656 及毒蜘蛛 300ms 受击帧（s2 受击 tag=271、s1 受击 tag=238 均广播给 s1/s2）"
+    }
+  ]
+}
