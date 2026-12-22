@@ -1,0 +1,171 @@
+{
+  "name": "pet_master_follow",
+  "description": "W-B WB-C4 / T-241 怪物 master follow（异图 / 超距 / SlaveRelax）。map0 (330,330) 起始；通过 profile fixtures.files 的 QFunction-0.txt @StdModeFunc{1,2,3,45,46} + fixtures.inventory_replace 六件 StdMode31 触发物品，以 CM_EAT(1006) 依次执行生产可达 GMEXECUTE：`bb 神兽 1 0` 召唤神兽（Master=自身、SlaveList 1 只）→ `ff 0 352 330`（同图 dx=22>20，宠物跟随 807）→ `ff 0122 29 33`（异图，宠物跟随 807）→ `Rest`（SlaveRelax=true）→ `ff 0 330 330`（跨图回 map0，宠物应不跟随：负向，sleep 后由 frames 比较器核无 807）→ 再次 `Rest`（SlaveRelax=false）→ 宠物恢复跟随并出 807。判据：两栈 `--rng-log` 固定种子账本（GM 刷怪/构造抽、SpaceMove 取数）+ frames（SM_EAT_OK 635、807 落点 recog=宠物、Rest 绿字 100/657 等）逐项一致；SlaveRelax 负向由帧差核，不用 ignore/放宽 recog。未验（whitelist 既有登记）：怪物 SpaceMove/跨服支、ElfMonster→ElfWarrior 换形（需 Master.TargetCret/LastHiter，本场景不设目标）。",
+  "params": {
+    "self_pos": 21627210,
+    "item_rest_a": 900101,
+    "item_name_rest_a": "金创药(小)包",
+    "item_rest_b": 900102,
+    "item_name_rest_b": "金创药(中)包",
+    "item_summon": 900201,
+    "item_name_summon": "魔法药(小)包",
+    "item_move_same": 900451,
+    "item_name_move_same": "金条",
+    "item_move_other": 900301,
+    "item_name_move_other": "强效太阳水包",
+    "item_move_back": 900461,
+    "item_name_move_back": "金砖"
+  },
+  "placement": {
+    "map": "0",
+    "x": 330,
+    "y": 330,
+    "note": "map0 开阔格；无默认 MonGen/NPC；朝下前方 (330,331) 可走（card_window.read_map_cell 实测）"
+  },
+  "steps": [
+    {
+      "send": {
+        "ident": 3010,
+        "recog": "self_pos",
+        "tag": 4
+      },
+      "note": "CM_TURN(3010) 设玩家朝向=4（Down），使 `GMEXECUTE bb 神兽` 的 GetFrontPosition=(330,331) 为可走格；后续 GetBackPosition 也按此朝向算宠物落点"
+    },
+    {
+      "sleep": 400,
+      "note": "过 ActionIntervalTime=350ms"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_summon",
+        "text_from": "item_name_summon"
+      },
+      "note": "CM_EAT(1006) 消费 魔法药(小)包（StdMode31/AniCount=2）⇒ QFunction @StdModeFunc2 ⇒ GMEXECUTE bb 神兽 1 0（RecallMobCommand：Master=调用者、SlaveList.Add；oracle 不置 IsSlave）"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)：脚本先跑、物品随后移除"
+    },
+    {
+      "sleep": 2000,
+      "note": "等神兽 ElfMonster 首个 Run 出土（BoIsFirst→FixedHideMode=false、ResetElfMon 设 WalkTick=now+2000）与 SlaveList 落定"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_move_same",
+        "text_from": "item_name_move_same"
+      },
+      "note": "AniCount=45 金条 ⇒ @StdModeFunc45 ⇒ GMEXECUTE ff 0 352 330（PositionMove：同图距起点 dx=22 >20）"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          807
+        ],
+        "recog_is": "other"
+      },
+      "timeout_ms": 6000,
+      "note": "SM_SPACEMOVE_SHOW2(807) recog=宠物（other）：同图超距 >20 触发 MonsterObject.Run 的 Master != null 跟随支 `SpaceMove(Master.Envir.MapName, TargetX, TargetY, 1)`"
+    },
+    {
+      "sleep": 600,
+      "note": "宠物落点/帧排水"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_move_other",
+        "text_from": "item_name_move_other"
+      },
+      "note": "AniCount=3 强效太阳水包 ⇒ @StdModeFunc3 ⇒ GMEXECUTE ff 0122 29 33（PositionMove 异图落点）"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          807
+        ],
+        "recog_is": "other"
+      },
+      "timeout_ms": 6000,
+      "note": "异图（Envir != Master.Envir）同样触发 Master 跟随 SpaceMove，收 807 recog=宠物"
+    },
+    {
+      "sleep": 600,
+      "note": "宠物落点/帧排水"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_rest_a",
+        "text_from": "item_name_rest_a"
+      },
+      "note": "AniCount=1 金创药(小)包 ⇒ @StdModeFunc1 ⇒ GMEXECUTE Rest（第 1 次翻转 SlaveRelax=true；宠物随后不走 SpaceMove 跟随）"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)（Rest 成功另有 PET_REST 绿字 100，由 frames 比对）"
+    },
+    {
+      "sleep": 500,
+      "note": "让 Rest 的实体写回/pending 落地"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_move_back",
+        "text_from": "item_name_move_back"
+      },
+      "note": "AniCount=46 金砖 ⇒ @StdModeFunc46 ⇒ GMEXECUTE ff 0 330 330（从 0122 回 map0 起点）"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)"
+    },
+    {
+      "sleep": 2500,
+      "note": "SlaveRelax=true 期间宠物留在 0122：本步 sleep 只泵帧，不 wait_for 807（负向由 frames 比较器核；若误跟随则多出 807 由 compare 抓）"
+    },
+    {
+      "send": {
+        "ident": 1006,
+        "recog": "item_rest_b",
+        "text_from": "item_name_rest_b"
+      },
+      "note": "AniCount=1 金创药(中)包 ⇒ @StdModeFunc1 ⇒ 第 2 次 GMEXECUTE Rest 翻转 SlaveRelax=false"
+    },
+    {
+      "wait_for": 635,
+      "timeout_ms": 3000,
+      "note": "SM_EAT_OK(635)（PET_ATTACK 绿字 100 由 frames 比对）"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          807
+        ],
+        "recog_is": "other"
+      },
+      "timeout_ms": 6000,
+      "note": "恢复跟随后，异图的宠物下一轮 MonsterObject.Run 立刻 SpaceMove 回主人图/身后格，收 807 recog=宠物"
+    },
+    {
+      "sleep": 800,
+      "note": "收尾排水"
+    }
+  ]
+}
