@@ -13509,7 +13509,8 @@ def _selftest_wb_c2(tmp):
     wd = _validate_fixture_decl({"monsters": [
         {"map": "0", "x": 1, "y": 2, "name": "牛", "count": 1, "hp": 330, "walk_speed": 60000}]},
         "selftest.fixtures")
-    ws_ok = wd["monsters"][0].get("walk_speed") == 60000
+    ws_ok = (wd["monsters"][0].get("walk_speed") == 60000
+             and wd["monsters"][0].get("walk_spd") == 60000)
     for bad in (0, 65536, -1, "60000"):
         try:
             _validate_fixture_decl({"monsters": [
@@ -13517,6 +13518,18 @@ def _selftest_wb_c2(tmp):
             ws_ok = False
         except ConfigError:
             pass
+    # 合并 WB-C1 后：walk_speed 是 WB-C1 walk_spd（同写 WALK_SPD 列）的别名。
+    try:
+        _validate_fixture_decl({"monsters": [
+            {"map": "0", "x": 1, "y": 2, "name": "牛", "walk_speed": 60000,
+             "walk_spd": 500}]}, "x")
+        ws_ok = False
+    except ConfigError:
+        pass
+    eq = _validate_fixture_decl({"monsters": [
+        {"map": "0", "x": 1, "y": 2, "name": "牛", "walk_speed": 500,
+         "walk_spd": 500}]}, "x")
+    ws_ok = ws_ok and eq["monsters"][0].get("walk_spd") == 500
     log = []
     class _DR:
         dry_run = True
