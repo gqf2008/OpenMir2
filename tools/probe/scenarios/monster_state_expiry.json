@@ -1,6 +1,6 @@
 {
   "name": "monster_state_expiry",
-  "description": "WB-C3 / T-238 怪物状态到期 world_observe：placement map0 (605,578)，登录后仅 sleep 120s（60–180s 窗）；观察 CrazyMode 色变 0xF9、RefNameColor 帧面、FireHit/TwinHit 到期消息。FireHit/TwinHit 写入点依赖未移植技能层 ⇒ 该子项标『部分/未验』，不得冒称全绿；窗口执行显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "description": "WB-C3 / T-238 怪物状态到期 world_observe：placement map0 (605,578)，profile 设 L30（characters+characters_ablity 同写）+ HP128（Wizard L30 公式可达 MaxHP=128），登录后仅 sleep 120s（60–180s 窗）；观察 CrazyMode 色变 0xF9、RefNameColor 帧面、FireHit/TwinHit 到期消息。FireHit/TwinHit 写入点依赖未移植技能层 ⇒ 该子项标『部分/未验』，不得冒称全绿；窗口执行显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
   "placement": {
     "map": "0",
     "x": 605,

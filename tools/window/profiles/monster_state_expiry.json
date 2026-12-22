@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "monster_state_expiry",
-  "description": "WB-C3 / T-238 怪物状态到期 world_observe 60–180s：placement map0 (605,578)，登录后仅 sleep 120s，观察 CrazyMode 色变 0xF9 / RefNameColor 帧面 / FireHit-TwinHit 到期帧；fixtures.level=30 + fixtures.hp=300 保活（两侧同值，停栈还原）。FireHit/TwinHit 写入点依赖未移植技能层 ⇒ 子项标『部分/未验』，不得冒称全绿；窗口执行显式 --rng-log 固定种子并确认 rng_log_trim.trimmed==false。probe_timeout_ms=180000 覆盖登录+120s 观察。",
+  "description": "WB-C3 / T-238 怪物状态到期 world_observe 60–180s：placement map0 (605,578)，登录后仅 sleep 120s，观察 CrazyMode 色变 0xF9 / RefNameColor 帧面 / FireHit-TwinHit 到期帧；fixtures.level=30（同写 characters.Level 与 characters_ablity.Level=30，登录真正读后者）与 fixtures.hp=128 保活：winplay0 Job=1 Wizard L30 公式 MaxHP=14+round(((30/15)+1.8)*30)=128，故 Hp/MaxHP=128 可达并保持（停栈还原；不再写不可达的 300）。两侧同值；FireHit/TwinHit 写入点依赖未移植技能层 ⇒ 子项标『部分/未验』，不得冒称全绿；窗口执行显式 --rng-log 固定种子并确认 rng_log_trim.trimmed==false。probe_timeout_ms=180000 覆盖登录+120s 观察。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -174,7 +174,7 @@
   },
   "fixtures": {
     "level": 30,
-    "hp": 300,
-    "note": "T-238：L30 + Hp/MaxHP=300 保活（不改怪物/地图/配置）。"
+    "hp": 128,
+    "note": "T-238：L30（两表同写）+ Hp/MaxHP=128（Wizard L30 公式上限，可达）保活（不改怪物/地图/配置）。"
   }
 }

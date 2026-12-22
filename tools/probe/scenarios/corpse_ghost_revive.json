@@ -1,6 +1,6 @@
 {
   "name": "corpse_ghost_revive",
-  "description": "WB-C3 / T-239 尸体/幽灵/复活长观察：placement map0 (605,578)；profile fixtures 刷两只受控怪（鸡 (606,578) hp1 speed0 zen_minutes=1 → ZenTime=60s，makeGhostTime=max(10s,ZenTime-20s)=40s < 部署 Config.MakeGhostTime=90000ms（90s），走 ZenTime-20s 支，60s 后复活；鹿 (604,578) hp1 speed0 zen_minutes=360 → 21600s-20s 被部署 cap=90s 截成 90s，走 cap 支）并预置木剑#5001@40。先 CM_TAKEONITEM 穿木剑等 SM_TAKEON_OK(615)，再依次 kill track nearest:鸡、nearest:鹿，随后仅 sleep 320s 观察变尸（40s/90s）/复活（鸡 60s）/移除帧。部署 MakeGhostTime=90000 不支持 fixture 覆盖；5 分钟移除属 CanReAlive=false/Ghost==true 分支，MonGen 夹具 cert 恒 CanReAlive=true ⇒ 该子项不可达标『部分/未验』。probe_timeout_ms 由 profile 设 450000；显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "description": "WB-C3 / T-239 尸体/幽灵/复活长观察：placement map0 (605,578)；profile 设 fixtures.level=30（characters+characters_ablity 同写）+ hp=128（Wizard L30 公式可达 MaxHP=128），profile fixtures 刷两只受控怪（鸡 (606,578) hp1 speed0 zen_minutes=1 → ZenTime=60s，makeGhostTime=max(10s,ZenTime-20s)=40s < 部署 Config.MakeGhostTime=90000ms（90s），走 ZenTime-20s 支，60s 后复活；鹿 (604,578) hp1 speed0 zen_minutes=360 → 21600s-20s 被部署 cap=90s 截成 90s，走 cap 支）并预置木剑#5001@40。先 CM_TAKEONITEM 穿木剑等 SM_TAKEON_OK(615)，再依次 kill track nearest:鸡、nearest:鹿，随后仅 sleep 320s 观察变尸（40s/90s）/复活（鸡 60s）/移除帧。部署 MakeGhostTime=90000 不支持 fixture 覆盖；5 分钟移除属 CanReAlive=false/Ghost==true 分支，MonGen 夹具 cert 恒 CanReAlive=true ⇒ 该子项不可达标『部分/未验』。probe_timeout_ms 由 profile 设 450000；显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
   "params": {
     "self_pos": 37880413,
     "item_make_index": 5001,

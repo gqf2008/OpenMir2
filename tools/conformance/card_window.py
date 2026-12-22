@@ -5912,14 +5912,45 @@ def _apply_files(runner, side, root, decl, side_dir, tag, sink_targets=None,
     return recs, backup_dir
 
 
+def _parse_ablity_level_row(out):
+    """解析 characters_ablity 等级读行（COUNT, Level, 其余列 MD5 指纹）。"""
+    lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+    if len(lines) != 1:
+        raise ConfigError("等级夹具读 characters_ablity 不是 1 行（实际 %d 行）：%r"
+                          % (len(lines), out[:300]))
+    parts = lines[0].split("\t")
+    if len(parts) != 3:
+        raise ConfigError("等级夹具读 characters_ablity 列数不是 3（实际 %d）：%r"
+                          % (len(parts), lines[0][:300]))
+    try:
+        return {"count": int(parts[0]), "level": int(parts[1]), "fp": parts[2]}
+    except ValueError as e:
+        raise ConfigError("等级夹具读 characters_ablity 无法解析：%r（%s）"
+                          % (lines[0][:300], e))
+
+
+def _ablity_level_read_sql(db, player_id, columns):
+    """读 characters_ablity 单行：COUNT, Level, 其余列 MD5 指纹。"""
+    fp_cols = [c for c in columns if c != "Level"]
+    fp_inner = ("MD5(CONCAT_WS(%s))" % ", CHAR(31), ".join(
+        "IFNULL(CAST(`%s` AS CHAR), '~')" % c for c in fp_cols)) if fp_cols else "''"
+    return (
+        "SELECT COUNT(*), COALESCE(MIN(`Level`), 0), COALESCE(MIN(`_fp`), '')\n"
+        "FROM (SELECT `Level`, %s AS `_fp`\n"
+        "      FROM `%s`.`characters_ablity` WHERE `PlayerId` = %d) AS `t`;\n"
+        % (fp_inner, db, player_id))
+
+
 def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=SUBPROCESS_TIMEOUT_S):
-    """起栈前把测试角色 `characters.Level` 设成声明值（写前快照 → 写 → 读回校验）。
+    """起栈前把测试角色等级设成声明值：**同时写 `characters.Level` 与登录真正读取的
+    `characters_ablity.Level`**（写前快照 → 写 → 两表读回校验）。
 
     与 assets 通道同族（定位 ChrName+LoginID、其余列 MD5 指纹、写后读回断言）；
     停栈后的还原由 `restore_level_fixture` 负责。失败一律 rc=2，绝不带着错位继续起栈。
     """
     res = {"side": side, "declared": level, "action": None, "db": None,
            "player_id": None, "before_level": None, "after_level": None,
+           "before_ablity_level": None, "after_ablity_level": None,
            "sql": {}, "rc": None, "error": None}
     try:
         db = placement_characters_db(side, sc)
@@ -5942,10 +5973,13 @@ def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=SUBP
         return res
     if getattr(runner, "dry_run", False):
         res["action"] = "dry-run"
-        res["sql"] = {"update": "UPDATE `%s`.`characters` SET `Level`=%d WHERE Id=<row>"
-                               % (db, level)}
-        runner.log("[%s] 等级夹具（dry-run 不连库）：db=%s UPDATE characters SET Level=%d "
-                   "WHERE Id=<row> 角色=%s" % (side, db, level, chr_name))
+        res["sql"] = {
+            "update": "UPDATE `%s`.`characters` SET `Level`=%d WHERE Id=<row>; "
+                      "UPDATE `%s`.`characters_ablity` SET `Level`=%d WHERE PlayerId=<row>"
+                      % (db, level, db, level)}
+        runner.log("[%s] 等级夹具（dry-run 不连库）：db=%s UPDATE characters + "
+                   "characters_ablity SET Level=%d WHERE Id/PlayerId=<row> 角色=%s"
+                   % (side, db, level, chr_name))
         res["rc"] = 0
         return res
 
@@ -5970,17 +6004,41 @@ def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=SUBP
         if before["count"] != 1 or before["deleted"] == 1:
             raise ConfigError("等级夹具定位失败：命中 %d 行 / Deleted=%d（ChrName=%r）"
                               % (before["count"], before["deleted"], chr_name))
-        if before["values"] == [level]:
+        ab_cols_out = sql("level.ablity.columns",
+                          "SHOW COLUMNS FROM `%s`.`characters_ablity`;\n" % db)
+        ab_columns = [ln.split("\t")[0] for ln in ab_cols_out.splitlines()
+                      if ln.strip()]
+        off = ("登录等级读取 characters_ablity.Level（PlayDataStorage.Query.cs:283/"
+               "WorldServer.cs:1242），夹具必须写该表")
+        missing_ab = [c for c in ("PlayerId", "Level") if c not in ab_columns]
+        if missing_ab:
+            raise ConfigError("%s.characters_ablity 缺列 %s（%s；拒绝）"
+                              % (db, missing_ab, off))
+        ab_read_sql = _ablity_level_read_sql(db, before["id"], ab_columns)
+        res["sql"]["ablity_read"] = ab_read_sql.strip()
+        ab_before = _parse_ablity_level_row(sql("level.ablity.read", ab_read_sql))
+        res["before_ablity_level"] = ab_before["level"]
+        if ab_before["count"] != 1:
+            raise ConfigError("等级夹具要求 characters_ablity 恰 1 行（实际 %d 行，"
+                              "PlayerId=%d）" % (ab_before["count"], before["id"]))
+        if before["values"] == [level] and ab_before["level"] == level:
             res["action"] = "noop"
             res["after_level"] = level
+            res["after_ablity_level"] = level
             res["rc"] = 0
             return res
+        # review P3：先登记 pending（UPDATE 可能已生效而读回失败），停栈后仍能还原。
+        res["action"] = "pending"
         upd = ("UPDATE `%s`.`characters` SET `Level` = %d WHERE `Id` = %d;\n"
                % (db, level, before["id"]))
+        ab_upd = ("UPDATE `%s`.`characters_ablity` SET `Level` = %d "
+                  "WHERE `PlayerId` = %d;\n" % (db, level, before["id"]))
         res["sql"]["update"] = upd.strip()
+        res["sql"]["ablity_update"] = ab_upd.strip()
         out = sql("level.update", upd)
         if str(out).strip() not in ("1", ""):
             raise ConfigError("等级夹具 UPDATE 影响了 %r 行（期望 1）" % str(out).strip())
+        sql("level.ablity.update", ab_upd)
         after = _parse_assets_row(sql("level.verify", read_sql), 1)
         res["after_level"] = after["values"][0]
         if after["values"] != [level]:
@@ -5988,6 +6046,13 @@ def run_level_fixture(runner, side, prof, sc, level, env, side_dir, timeout=SUBP
                               % (after["values"][0], level))
         if before["fp"] != after["fp"]:
             raise ConfigError("等级夹具写后其它列指纹变化（连带写坏）")
+        ab_after = _parse_ablity_level_row(sql("level.ablity.verify", ab_read_sql))
+        res["after_ablity_level"] = ab_after["level"]
+        if ab_after["count"] != 1 or ab_after["level"] != level:
+            raise ConfigError("等级夹具读回与目标不符：characters_ablity.Level=%r != %r"
+                              % (ab_after["level"], level))
+        if ab_before["fp"] != ab_after["fp"]:
+            raise ConfigError("等级夹具写后 characters_ablity 其它列指纹变化（连带写坏）")
         res["action"] = "updated"
         res["rc"] = 0
         return res
@@ -6131,6 +6196,8 @@ def run_hp_fixture(runner, side, prof, sc, hp, env, side_dir,
             res["after_maxhp"] = hp
             res["rc"] = 0
             return res
+        # review P3：先登记 pending（UPDATE 可能已生效而读回失败），停栈后仍能还原。
+        res["action"] = "pending"
         upd = ("UPDATE `%s`.`characters_ablity` SET `Hp` = %d, `MaxHP` = %d "
                "WHERE `PlayerId` = %d;\n" % (db, hp, hp, player_id))
         res["sql"]["update"] = upd.strip()
@@ -6158,8 +6225,9 @@ def hp_evidence(res):
 
 
 def restore_hp_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
-    """停栈后把 `characters_ablity.Hp/MaxHP` 还原到写前值并**重读**校验。"""
-    if not res or res.get("action") not in ("updated",):
+    """停栈后把 `characters_ablity.Hp/MaxHP` 还原到写前值并**重读**校验。
+    接受 updated/pending（P3：读回失败也还原）。"""
+    if not res or res.get("action") not in ("updated", "pending"):
         return None
     try:
         sess = res.get("_session") or {}
@@ -6193,8 +6261,9 @@ def restore_hp_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
 
 
 def restore_level_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
-    """停栈后把 `Level` 还原到写前值并**重读**校验；失败返回错误串（调用方升级 rc=2）。"""
-    if not res or res.get("action") not in ("updated",):
+    """停栈后把 `Level`（characters 与 characters_ablity 两表）还原到写前值并**重读**校验；
+    失败返回错误串（调用方升级 rc=2）。接受 updated/pending（P3：读回失败也还原）。"""
+    if not res or res.get("action") not in ("updated", "pending"):
         return None
     try:
         sess = res.get("_session") or {}
@@ -6203,12 +6272,21 @@ def restore_level_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
         argv = sess.get("argv")
         if not client or not db or not argv:
             return "等级夹具还原缺少连接信息"
+        pid = int(res["player_id"])
         upd = ("UPDATE `%s`.`characters` SET `Level` = %d WHERE `Id` = %d;\n"
-               % (db, int(res["before_level"]), int(res["player_id"])))
+               % (db, int(res["before_level"]), pid))
+        ab_upd = ("UPDATE `%s`.`characters_ablity` SET `Level` = %d "
+                  "WHERE `PlayerId` = %d;\n"
+                  % (db, int(res["before_ablity_level"]), pid))
         rc, out, err = runner.run(res["side"], "level.restore", argv, env=env,
                                   timeout=timeout, stdin_text=upd, capture=True)
         if rc != 0:
             return "等级夹具还原 UPDATE 失败（mysql rc=%s）：%s" % (
+                rc, (err or out or "").strip()[:300])
+        rc, out, err = runner.run(res["side"], "level.ablity.restore", argv, env=env,
+                                  timeout=timeout, stdin_text=ab_upd, capture=True)
+        if rc != 0:
+            return "等级夹具还原 characters_ablity UPDATE 失败（mysql rc=%s）：%s" % (
                 rc, (err or out or "").strip()[:300])
         rc, out, err = runner.run(res["side"], "level.restore_verify", argv, env=env,
                                   timeout=timeout, stdin_text=res["sql"]["read"], capture=True)
@@ -6218,6 +6296,15 @@ def restore_level_fixture(runner, res, env, timeout=SUBPROCESS_TIMEOUT_S):
         if after["values"] != [int(res["before_level"])]:
             return "等级夹具还原后 Level=%r != 写前 %r" % (
                 after["values"][0], res["before_level"])
+        rc, out, err = runner.run(res["side"], "level.ablity.restore_verify", argv,
+                                  env=env, timeout=timeout,
+                                  stdin_text=res["sql"]["ablity_read"], capture=True)
+        if rc != 0:
+            return "等级夹具还原后 characters_ablity 读回失败（mysql rc=%s）" % rc
+        ab_after = _parse_ablity_level_row(out)
+        if ab_after["count"] != 1 or ab_after["level"] != int(res["before_ablity_level"]):
+            return "等级夹具还原后 Level（characters_ablity）=%r != 写前 %r" % (
+                ab_after["level"], res["before_ablity_level"])
         return None
     except (ConfigError, OSError, ValueError, KeyError) as e:
         return "等级夹具还原失败：%s" % e
@@ -10277,11 +10364,20 @@ def _selftest_level_fixture(tmp):
         dry_run = False
 
         def __init__(self, read_level=1, verify_level=43, restore_level=1,
-                     restore_ok=True):
+                     restore_ok=True, ablity_read_level=None,
+                     ablity_verify_level=None, ablity_restore_level=None,
+                     ablity_restore_ok=True):
             self.read_level = read_level
             self.verify_level = verify_level
             self.restore_level = restore_level
             self.restore_ok = restore_ok
+            self.ablity_read_level = (read_level if ablity_read_level is None
+                                      else ablity_read_level)
+            self.ablity_verify_level = (verify_level if ablity_verify_level is None
+                                        else ablity_verify_level)
+            self.ablity_restore_level = (restore_level if ablity_restore_level is None
+                                         else ablity_restore_level)
+            self.ablity_restore_ok = ablity_restore_ok
             self.tags = []
 
         def run(self, side, tag, argv, env=None, timeout=SUBPROCESS_TIMEOUT_S, stdin_text=None,
@@ -10289,17 +10385,30 @@ def _selftest_level_fixture(tmp):
             self.tags.append(tag)
             if tag == "level.columns":
                 return 0, "Id\nChrName\nLoginID\nLevel\nDeleted\n", ""
+            if tag == "level.ablity.columns":
+                return 0, "PlayerId\nLevel\nHp\nModifyTime\n", ""
             if tag in ("level.read",):
                 return 0, "1\t6228\t%d\t%s\t0\n" % (self.read_level, "a" * 32), ""
+            if tag == "level.ablity.read":
+                return 0, "1\t%d\t%s\n" % (self.ablity_read_level, "b" * 32), ""
             if tag == "level.update":
                 return 0, "1\n", ""
+            if tag == "level.ablity.update":
+                return 0, "", ""
             if tag == "level.verify":
                 return 0, "1\t6228\t%d\t%s\t0\n" % (self.verify_level, "a" * 32), ""
+            if tag == "level.ablity.verify":
+                return 0, "1\t%d\t%s\n" % (self.ablity_verify_level, "b" * 32), ""
             if tag == "level.restore":
                 return 0, "1\n", ""
+            if tag == "level.ablity.restore":
+                return 0, "", ""
             if tag == "level.restore_verify":
                 return 0, "1\t6228\t%d\t%s\t0\n" % (
                     self.restore_level if self.restore_ok else 99, "a" * 32), ""
+            if tag == "level.ablity.restore_verify":
+                v = self.ablity_restore_level if self.ablity_restore_ok else 99
+                return 0, "1\t%d\t%s\n" % (v, "b" * 32), ""
             return 1, "", "unexpected tag %s" % tag
 
     prof = {"char_name": "winplay0", "account": "winplay0",
@@ -10326,9 +10435,15 @@ def _selftest_level_fixture(tmp):
         restored = restore_level_fixture(r, res, {})
         out.append((res.get("rc") == 0 and res.get("action") == "updated"
                     and res.get("before_level") == 1 and res.get("after_level") == 43
+                    and res.get("before_ablity_level") == 1
+                    and res.get("after_ablity_level") == 43
                     and restored is None and "level.restore" in r.tags
-                    and "level.restore_verify" in r.tags,
-                    "LEVEL3 生产路径：写前 1 -> 写 43 -> 读回 43；停栈后还原并重读为 1"))
+                    and "level.ablity.restore" in r.tags
+                    and "level.restore_verify" in r.tags
+                    and "level.ablity.restore_verify" in r.tags
+                    and "level.ablity.update" in r.tags,
+                    "LEVEL3 生产路径：characters+characters_ablity Level 同写 1->43、读回；"
+                    "停栈后两表还原并重读为 1"))
 
         # LEVEL 牙6（review Minor）：凭据不得进证据 dict / level.json
         globals()["placement_db_client"] = lambda prof_, side_: {
@@ -10345,22 +10460,31 @@ def _selftest_level_fixture(tmp):
                     "LEVEL 牙6 凭据只留在内存 _session：level_evidence/level.json 不含 "
                     "--password/SECRETPW（原始 res 里确有此值，证明牙有效）"))
 
-        r_noop = _R(read_level=43)
+        r_noop = _R(read_level=43, ablity_read_level=43)
         noop = run_level_fixture(r_noop, "csharp", prof, sc, 43, {}, tmp)
         out.append((noop.get("rc") == 0 and noop.get("action") == "noop"
-                    and "level.update" not in r_noop.tags,
-                    "LEVEL3b 已是目标等级 => noop（不打 UPDATE）"))
+                    and "level.update" not in r_noop.tags
+                    and "level.ablity.update" not in r_noop.tags,
+                    "LEVEL3b 两表都已是目标等级 => noop（不打 UPDATE）"))
 
-        r_bad = _R(verify_level=42)
+        r_bad = _R(ablity_verify_level=42)
         bad = run_level_fixture(r_bad, "csharp", prof, sc, 43, {}, tmp)
         out.append((bad.get("rc") == 2 and "读回与目标不符" in (bad.get("error") or ""),
-                    "LEVEL 牙4 写后读回不符 => rc=2"))
+                    "LEVEL 牙4 写后 characters_ablity 读回不符 => rc=2"))
 
-        r_restore_bad = _R(restore_ok=False)
+        r_p3 = _R(ablity_verify_level=42)
+        res_p3 = run_level_fixture(r_p3, "csharp", prof, sc, 43, {}, tmp)
+        err_p3 = restore_level_fixture(r_p3, res_p3, {})
+        out.append((res_p3.get("action") == "pending" and err_p3 is None
+                    and "level.restore" in r_p3.tags
+                    and "level.ablity.restore" in r_p3.tags,
+                    "LEVEL P3 读回失败时 action=pending，停栈后两表还原仍执行"))
+
+        r_restore_bad = _R(ablity_restore_ok=False)
         res_rb = run_level_fixture(r_restore_bad, "csharp", prof, sc, 43, {}, tmp)
         err = restore_level_fixture(r_restore_bad, res_rb, {})
         out.append((err is not None and "还原后 Level" in err,
-                    "LEVEL 牙5 还原后重读不符 => 返回错误（调用方升级 rc=2）"))
+                    "LEVEL 牙5 还原后 characters_ablity 重读不符 => 返回错误（调用方升级 rc=2）"))
     finally:
         (globals()["_check_db_pairing"], globals()["placement_envir_root"],
          globals()["placement_characters_db"], globals()["placement_db_client"]) = orig
@@ -10538,8 +10662,11 @@ def _selftest_hp_fixture(tmp):
 
         r_bad = _R(verify_hp=18)
         bad = run_hp_fixture(r_bad, "csharp", prof, sc, 19, {}, tmp)
-        out.append((bad.get("rc") == 2 and "读回与目标不符" in (bad.get("error") or ""),
-                    "HP 牙4 写后读回不符 => rc=2"))
+        err_bad_restore = restore_hp_fixture(r_bad, bad, {})
+        out.append((bad.get("rc") == 2 and "读回与目标不符" in (bad.get("error") or "")
+                    and bad.get("action") == "pending" and err_bad_restore is None
+                    and "hp.restore" in r_bad.tags,
+                    "HP 牙4 写后读回不符 => rc=2；action=pending，restore 仍执行回写"))
 
         r_restore_bad = _R(restore_ok=False)
         res_rb = run_hp_fixture(r_restore_bad, "csharp", prof, sc, 19, {}, tmp)
