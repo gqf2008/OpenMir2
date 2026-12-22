@@ -1,0 +1,26 @@
+{
+  "name": "seek_race_observe",
+  "description": "WB-C5 / T-252 9 个 seek race 的 world_observe：单会话 0122 (29,33)，7 个数据可达 seek race 怪（82 毒蜘蛛/84 蝎子/90 洞蛆/91 火焰沃玛/97 沃玛战士/106 粪虫/119 花吻蜘蛛）由 profile fixtures.monsters 刷在 3..4 格内（Chebyshev 3..4；profile 亦覆盖 walk_spd=60000 使 WalkSpeed=max(200,WALK_SPD)=60000ms，12s 窗内不游走/不攻击）；118 HighRiskSpider / 130 DoubleCriticalMonster 依 whitelist 保持数据不可达豁免、不造数据。步骤等登录帧后 sleep 12s 覆盖 SearchEnemyTick 8000ms 索敌门（两侧同 seed/--rng-log 对拍抽数与帧）。",
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 15000
+      },
+      "note": "登录+延迟段帧（累计）"
+    },
+    {
+      "sleep": {
+        "ms": 12000
+      },
+      "note": "world_observe 12s：覆盖 8000ms 主动索敌门及攻击/移动帧；执行必须 --rng-log 固定种子（rng_log_trim.trimmed=false）"
+    }
+  ]
+}

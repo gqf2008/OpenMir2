@@ -1,0 +1,66 @@
+{
+  "name": "monster_view_observe",
+  "description": "WB-C5 / T-245 怪物视野节流与多玩家投递序：2 会话 s1(287,661,+6 格)、s2(288,661,+7 格) 相对 map0 GuardUnit(281,661)；受控目标鸡 (281,662) hp=1/speed=0。步骤仅建观察窗：登录帧→1.5s settle→s1 say 验证 SM_HEAR(40) 精确投递 s1+s2→再 8s 观察 GuardUnit 自扫/CanPassiveAttack/6 格边界帧。窗口须带 --rng-log 固定种子（seed=42）并核对抽数与帧；parity 驱动不启 AI 项另按既有登记披露。",
+  "sessions": [
+    "s1",
+    "s2"
+  ],
+  "steps": [
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s1 登录帧"
+    },
+    {
+      "session": "s2",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 8000
+      },
+      "note": "s2 登录帧"
+    },
+    {
+      "session": "s1",
+      "sleep": {
+        "ms": 1500
+      },
+      "note": "GuardUnit/怪 AI 初始窗口"
+    },
+    {
+      "session": "s1",
+      "say": "WB245-MULTI-ORDER",
+      "note": "多玩家投递序：s1/s2 相距 1 格，两者都在 SendRefMsgRange=12 内"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "sessions": [
+          "s1",
+          "s2"
+        ],
+        "body_text_contains": "WB245-MULTI-ORDER",
+        "settle_ms": 200,
+        "timeout_ms": 3000
+      },
+      "note": "精确收件人集合（<s1,s2> 同帧顺序由 frames.ndjson seq 记录）"
+    },
+    {
+      "session": "s1",
+      "sleep": {
+        "ms": 8000
+      },
+      "note": "GuardUnit 6/7 格边界/自扫相位/多玩家投递观察窗（长时参数由 profile probe_timeout_ms 覆盖）"
+    }
+  ]
+}

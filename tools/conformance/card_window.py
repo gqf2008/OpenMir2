@@ -218,7 +218,9 @@ PROFILE_FORMAT = "card-window-profile/1"
 POST_STOP_KEYS = ("db_snapshot", "logs", "note")
 PROFILE_PLACEMENT_KEYS = ("map", "x", "y", "note", "allow_blocked")
 SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
-PROFILE_SESSION_KEYS = ("name", "account", "char_name", "server_name", "note")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+PROFILE_SESSION_KEYS = ("name", "account", "char_name", "server_name", "note",
+                        "password_env", "placement")
 DISCOVERY_FORMAT = "param-discovery/1"
 DISCOVERED_FORMAT = "discovered/1"
 #: 默认 discovery 场景：进世界后点「最近一条非自己的 SM_TURN」→ 收 SM_MERCHANTSAY(643)。
@@ -862,8 +864,19 @@ def _join_argv(argv):
     return " ".join(out)
 
 
+def _redact_session_json(raw):
+    try:
+        obj = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if isinstance(obj, dict) and "password" in obj:
+        obj["password"] = "***"
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return raw
+
+
 def _redact_argv(argv):
-    """命令行进日志/README 前把 --password 的值抹掉（真跑仍用原 argv）。"""
+    """命令行进日志/README 前把 --password / --session-json 的密码抹掉（真跑仍用原 argv）。"""
     out = list(argv)
     redact = False
     for i, a in enumerate(out):
@@ -874,6 +887,11 @@ def _redact_argv(argv):
             redact = True
         elif isinstance(a, str) and a.startswith("--password="):
             out[i] = "--password=***"
+        elif a == "--session-json":
+            if i + 1 < len(out):
+                out[i + 1] = _redact_session_json(out[i + 1])
+        elif isinstance(a, str) and a.startswith("--session-json="):
+            out[i] = "--session-json=" + _redact_session_json(a.split("=", 1)[1])
     return out
 
 
@@ -1068,8 +1086,53 @@ def profile_sessions(prof):
             raise ConfigError("%s.note 必须是字符串" % where)
         if note:
             row["note"] = note
+        pe = it.get("password_env")
+        if pe is not None:
+            if not isinstance(pe, str) or not ENV_NAME_RE.match(pe):
+                raise ConfigError("%s.password_env 必须是合法环境变量名（实际 %r）"
+                                  % (where, pe))
+            row["password_env"] = pe
+        if "placement" in it:
+            pl = it["placement"]
+            wpl = "%s.placement" % where
+            if not isinstance(pl, dict):
+                raise ConfigError("%s 必须是对象（map/x/y）" % wpl)
+            bad_pl = set(pl) - set(PROFILE_PLACEMENT_KEYS)
+            if bad_pl:
+                raise ConfigError("%s 有未知键 %s（fail-closed）"
+                                  % (wpl, sorted(bad_pl)))
+            mp = pl.get("map")
+            if not isinstance(mp, str) or not mp or not PLACEMENT_MAP_RE.match(mp):
+                raise ConfigError("%s.map=%r 非法（只允许 [A-Za-z0-9_]{1,10}）" % (wpl, mp))
+            for axis in ("x", "y"):
+                v = pl.get(axis)
+                if not isinstance(v, int) or isinstance(v, bool) or not (0 <= v <= 0xFFFF):
+                    raise ConfigError("%s.%s 必须是 0..65535 整数（实际 %r）"
+                                      % (wpl, axis, v))
+            if pl.get("note") is not None and not isinstance(pl.get("note"), str):
+                raise ConfigError("%s.note 必须是字符串" % wpl)
+            ab = pl.get("allow_blocked", False)
+            if not isinstance(ab, bool):
+                raise ConfigError("%s.allow_blocked 必须是布尔" % wpl)
+            row["placement"] = {"map": mp, "x": int(pl["x"]), "y": int(pl["y"]),
+                                "note": pl.get("note") or "", "allow_blocked": ab,
+                                "source": "profile.sessions"}
         out.append(row)
+    pls = [x for x in out if x.get("placement") is not None]
+    if pls and len(pls) != len(out):
+        raise ConfigError("profile.sessions 的 placement 必须所有会话都声明或都不声明（fail-closed）")
+    if pls and prof.get("placement") is not None:
+        raise ConfigError("profile.placement 与 profile.sessions[].placement 不能同时声明（fail-closed）")
     return out
+
+
+def profile_session_placements(prof):
+    """多会话预置位：返回 [{session, account, char_name, placement}] 或 None。"""
+    ps = profile_sessions(prof)
+    if not ps or not any(x.get("placement") is not None for x in ps):
+        return None
+    return [{"session": x["name"], "account": x["account"],
+             "char_name": x["char_name"], "placement": x["placement"]} for x in ps]
 
 
 def scenario_sessions(path):
@@ -1614,6 +1677,10 @@ def build_probe_argv(side_cfg, ctx, prof, password, vars_argv=None):
             for key in ("account", "char_name", "server_name"):
                 if sess.get(key):
                     spec[key] = sess[key]
+            env_name = sess.get("password_env")
+            if env_name:
+                secret = os.environ.get(env_name)
+                spec["password"] = secret if secret else "<ENV:%s unset>" % env_name
             argv += ["--session-json",
                      json.dumps(spec, ensure_ascii=False, separators=(",", ":"))]
     for extra in side_cfg.get("probe_extra") or []:
@@ -6525,7 +6592,7 @@ def archive_post_stop_logs(side_dir, patterns, side, ctx):
 
 
 def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
-             assets=None, user_vars=None):
+             assets=None, user_vars=None, session_placements=None):
     sc = prof["sides"][side]
     side_dir = ctx["side_dir"]
     db_dir = ctx["db_dir"]
@@ -6589,7 +6656,40 @@ def run_side(runner, side, prof, ctx, password, placement=None, inventory=None,
 
         # 1b) 角色预置位（声明了才跑）：restore 之后、起栈之前；完成不了 => rc=2，
         #     **绝不让 probe 带着错位去超时**（点不到 NPC 时探针不会报错，只会等超时）。
-        if placement:
+        if session_placements:
+            pl_list = []
+            all_rc = 0
+            for sp in session_placements:
+                prof_s = copy.deepcopy(prof)
+                prof_s["char_name"] = sp["char_name"]
+                prof_s["account"] = sp["account"]
+                pres = run_placement(runner, side, prof_s, sc, sp["placement"], env)
+                pres["session"] = sp["session"]
+                try:
+                    write_json_file(os.path.join(
+                        side_dir, "placement-%s.json" % sp["session"]), pres)
+                except OSError as e:
+                    pres["error"] = ((pres.get("error") or "")
+                                     + "；写 placement-%s.json 失败：%s"
+                                     % (sp["session"], e)).strip("；")
+                    pres["rc"] = 2
+                pl_list.append(pres)
+                if pres.get("rc") != 0:
+                    all_rc = 2
+                    break
+            combined = {"session": True, "sessions": pl_list, "rc": all_rc,
+                        "error": next((p.get("error") for p in pl_list if p.get("error")), None)}
+            try:
+                write_json_file(os.path.join(side_dir, "placement.json"), combined)
+            except OSError as e:
+                combined["error"] = ((combined.get("error") or "")
+                                     + "；写 placement.json 失败：%s" % e).strip("；")
+                combined["rc"] = 2
+            res["placement"] = combined
+            if combined.get("rc") != 0:
+                res["error"] = combined.get("error") or "多会话角色预置位失败"
+                return res
+        elif placement:
             pres = run_placement(runner, side, prof, sc, placement, env)
             try:
                 write_json_file(os.path.join(side_dir, "placement.json"), pres)
@@ -7205,7 +7305,32 @@ def write_readme(path, summary):
                  % (summary.get("diffs"), summary.get("undecidable"),
                     summary.get("whitelisted")))
     plc = summary.get("placement") or {}
-    if plc.get("enabled"):
+    if plc.get("session_declared"):
+        lines.append("placement: profile.sessions[].placement (%d sessions)"
+                     % len(plc.get("session_declared") or []))
+        for side in SIDES:
+            plist = (plc.get("sessions") or {}).get(side) or []
+            if not plist:
+                side_pl = (plc.get("sides") or {}).get(side)
+                if isinstance(side_pl, dict):
+                    plist = side_pl.get("sessions") or []
+                elif isinstance(side_pl, list):
+                    plist = side_pl
+            if not plist:
+                lines.append("  %-6s session placements (not run)" % side)
+            for p in plist:
+                b = p.get("before") or {}
+                a = p.get("after") or {}
+                lines.append("  %-6s placement[%s] rc=%s db=%s action=%s "
+                             "before=%s(%s,%s) after=%s(%s,%s) fp=%s->%s"
+                             % (side, p.get("session"), p.get("rc"), p.get("db"),
+                                p.get("action"), b.get("map"), b.get("x"), b.get("y"),
+                                a.get("map"), a.get("x"), a.get("y"),
+                                (b.get("fingerprint") or "-")[:12],
+                                (a.get("fingerprint") or "-")[:12]))
+                if p.get("error"):
+                    lines.append("         error=%s" % p["error"])
+    elif plc.get("enabled"):
         d = plc.get("declared") or {}
         lines.append("placement: map=%s x=%s y=%s (scenario 顶层声明)"
                      % (d.get("map"), d.get("x"), d.get("y")))
@@ -7542,6 +7667,7 @@ def execute(cfg):
     required = []
     computed = {}
     placement = None
+    session_placements = profile_session_placements(prof)
     discovery_decl = None
     blocked = None
     inventory = None
@@ -7551,7 +7677,9 @@ def execute(cfg):
         required = scenario_required(scenario)
         computed = scenario_computed(scenario)
         placement = scenario_placement(scenario)
-        if placement is None:
+        if session_placements and placement is not None:
+            raise ConfigError("scenario.placement 与 profile.sessions[].placement 不能同时声明（fail-closed）")
+        if placement is None and not session_placements:
             placement = profile_placement(prof)
         discovery_decl = scenario_discovery(scenario)
         blocked = scenario_blocked(scenario)
@@ -7601,12 +7729,13 @@ def execute(cfg):
         "binaries": {side: bin_info(prof["sides"][side]) for side in SIDES},
         "sides": {},
         "placement": {
-            "enabled": bool(placement),
+            "enabled": bool(placement) or bool(session_placements),
             "declared": placement,
+            "session_declared": session_placements,
             "sides": {},
-            "note": ("场景顶层 placement => 每侧 restore 之后、起栈之前把该侧测试库 "
+            "note": ("场景顶层/profile placement => 每侧 restore 之后、起栈之前把该侧测试库 "
                      "characters 的 MapName/CX/CY 改到位；完成不了 rc=2（不让 probe 超时）"
-                     if placement else None),
+                     if (placement or session_placements) else None),
         },
         "magic": {
             "enabled": any(profile_magic(prof, s) for s in SIDES),
@@ -7722,6 +7851,13 @@ def execute(cfg):
             summary["notes"].append(
                 "缺密码：用环境变量 CONFORMANCE_PASSWORD 提供（不要写进命令行历史）")
             return summary
+    if not dry_run:
+        for sess in profile_sessions(prof) or []:
+            env_name = sess.get("password_env")
+            if env_name and not os.environ.get(env_name):
+                summary["notes"].append(
+                    "缺会话密码环境变量：%s（session %s）" % (env_name, sess["name"]))
+                return summary
 
     if dry_run:
         runner = Runner(out_dir, None, dry_run=True)
@@ -7778,7 +7914,24 @@ def execute(cfg):
             sc = prof["sides"][side]
             side_failed = False
             runner.run(side, "restore", expand_argv(sc["restore"], ctx))
-            if placement:
+            if session_placements:
+                pl_list = []
+                summary["placement"].setdefault("sessions", {})[side] = pl_list
+                for sp in session_placements:
+                    prof_s = copy.deepcopy(prof)
+                    prof_s["char_name"] = sp["char_name"]
+                    prof_s["account"] = sp["account"]
+                    pres, failed = preview_placement(runner, side, prof_s, sc,
+                                                     sp["placement"], ctx)
+                    pres["session"] = sp["session"]
+                    pl_list.append(pres)
+                    if failed:
+                        runner.log("[%s] 会话 %s 预置位不可行 ⇒ 真跑 rc=2（不起栈、不跑场景）：%s"
+                                   % (side, sp["session"], pres.get("error")))
+                        preview_failed = True
+                        side_failed = True
+                        break
+            elif placement:
                 pres, failed = preview_placement(runner, side, prof, sc, placement, ctx)
                 summary["placement"]["sides"][side] = pres
                 if failed:
@@ -7978,7 +8131,8 @@ def execute(cfg):
         ctx["rng_log"] = bool(cfg.get("rng_log"))
         try:
             res = run_side(runner, side, prof, ctx, password, placement=placement,
-                           inventory=inventory, assets=assets, user_vars=user_vars)
+                           inventory=inventory, assets=assets, user_vars=user_vars,
+                           session_placements=session_placements)
         except (ConfigError, OSError) as e:
             res = {"side": side, "rc": 2, "error": "配置/执行错误：%s" % e}
             summary["notes"].append("%s: %s" % (side, e))
@@ -9663,12 +9817,13 @@ def _selftest_monster_override(tmp):
 
     try:
         dl = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
-                       "count": 1, "hp": 1, "speed": 0}])
+                       "count": 1, "hp": 1, "speed": 0, "walk_spd": 60000}])
         ok1 = (dl["monsters"][0].get("hp") == 1
-               and dl["monsters"][0].get("speed") == 0)
+               and dl["monsters"][0].get("speed") == 0
+               and dl["monsters"][0].get("walk_spd") == 60000)
     except ConfigError:
         ok1 = False
-    out.append((ok1, "MO-1 schema 接受 hp=1/speed=0 并透传"))
+    out.append((ok1, "MO-1 schema 接受 hp=1/speed=0/walk_spd=60000 并透传"))
 
     bad = [
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": 0}], "1..65535"),
@@ -9685,6 +9840,8 @@ def _selftest_monster_override(tmp):
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "bogus": 1}], "未知字段"),
         ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "hp": 1},
           {"map": "0", "x": 331, "y": 331, "name": "鸡", "hp": 2}], "同名"),
+        ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "walk_spd": 400},
+          {"map": "0", "x": 331, "y": 331, "name": "鸡", "walk_spd": 500}], "同名"),
     ]
     bad_ok = True
     for mons, word in bad:
@@ -11932,6 +12089,86 @@ def _selftest_multi_session_card_window(tmp, stub, log, base_cfg):
     out.append((s_single["exit_code"] == 0 and len(sp) == 2
                 and all("--sessions" not in c["argv"] for c in sp),
                 "MS-8 无 sessions 的既有 profile/scenario 走原单会话 argv（零回归）"))
+    # MS-9..MS-13（WB-C5）：profile.sessions[].placement / password_env 运行时环境
+    p3 = copy.deepcopy(prof)
+    p3["sessions"] = [
+        {"name": "s1", "account": "winplay0", "char_name": "winplay0",
+         "placement": {"map": "0122", "x": 20, "y": 33}},
+        {"name": "s2", "account": "winplay1", "char_name": "winplay1",
+         "password_env": "WB_C5_TEST_PW",
+         "placement": {"map": "0122", "x": 32, "y": 33}},
+    ]
+    try:
+        load_profile(p3)
+        ps3 = profile_sessions(p3)
+        sps = profile_session_placements(p3)
+        ok9 = (len(ps3) == 2 and ps3[1].get("password_env") == "WB_C5_TEST_PW"
+               and sps is not None and [x["session"] for x in sps] == ["s1", "s2"]
+               and sps[0]["placement"]["map"] == "0122"
+               and sps[1]["placement"]["x"] == 32)
+    except Exception:  # noqa: BLE001
+        ok9 = False
+    out.append((ok9, "MS-9 会话 placement + password_env 加载/解析通过"))
+
+    bad9 = []
+    p_part = copy.deepcopy(prof)
+    p_part["sessions"] = [
+        {"name": "s1", "account": "a1", "char_name": "c1"},
+        {"name": "s2", "account": "a2", "char_name": "c2",
+         "placement": {"map": "0122", "x": 1, "y": 1}}]
+    p_badkey = copy.deepcopy(prof)
+    p_badkey["sessions"] = [
+        {"name": "s1", "account": "a1", "char_name": "c1",
+         "placement": {"map": "0122", "x": 1, "y": 1, "bogus": 1}},
+        {"name": "s2", "account": "a2", "char_name": "c2",
+         "placement": {"map": "0122", "x": 2, "y": 2}}]
+    p_both = copy.deepcopy(p3)
+    p_both["placement"] = {"map": "0122", "x": 1, "y": 1}
+    p_badenv = copy.deepcopy(prof)
+    p_badenv["sessions"] = [
+        {"name": "s1", "account": "a1", "char_name": "c1", "password_env": "1BAD"},
+        {"name": "s2", "account": "a2", "char_name": "c2"}]
+    for pp, what in ((p_part, "部分 placement"), (p_badkey, "placement 未知键"),
+                     (p_both, "顶层 placement 与会话 placement 并存"),
+                     (p_badenv, "password_env 非法")):
+        err = ""
+        try:
+            load_profile(pp)
+        except ConfigError as e:
+            err = str(e)
+        bad9.append(bool(err))
+    out.append((all(bad9), "MS-10 会话 placement/password_env 非法形状 fail-closed（%r）" % bad9))
+
+    sc_p = {"probe": [sys.executable, "-I", "-B", PROBE]}
+    ctx_p = {"scenario": scen_ms, "side_dir": os.path.join(tmp, "ms-side")}
+    os.environ["WB_C5_TEST_PW"] = "s3cret-pw"
+    try:
+        av = build_probe_argv(sc_p, ctx_p, p3, "top-pw")
+        js = [json.loads(av[i + 1]) for i, a in enumerate(av[:-1]) if a == "--session-json"]
+        red = _redact_argv(av)
+        joined = " ".join(red)
+        ok11 = (len(js) == 2 and js[1].get("password") == "s3cret-pw"
+                and "password" not in js[0]
+                and "s3cret-pw" not in joined and "top-pw" not in joined
+                and len(red) == len(av))
+        red_eq = _redact_argv(["p", '--session-json={"name":"s2","password":"s3cret-pw"}'])
+        ok11 = ok11 and "s3cret-pw" not in " ".join(red_eq)
+    except Exception:  # noqa: BLE001
+        ok11 = False
+    out.append((ok11, "MS-11 会话密码只从 env 注入，argv 日志/等号形式均脱敏"))
+    del os.environ["WB_C5_TEST_PW"]
+    av2 = build_probe_argv(sc_p, ctx_p, p3, "top-pw")
+    js2 = [json.loads(av2[i + 1]) for i, a in enumerate(av2[:-1]) if a == "--session-json"]
+    out.append((js2[1].get("password") == "<ENV:WB_C5_TEST_PW unset>"
+                and "s3cret-pw" not in " ".join(_redact_argv(av2)),
+                "MS-12 env 未设时只生成占位符（不打印/不落盘明文）"))
+    fresh_log()
+    out_env = os.path.join(tmp, "run-ms-env-miss")
+    s_env = execute(base_cfg(out_env, p3, scenario=scen_ms))
+    out.append((s_env.get("exit_code") == 2
+                and any("WB_C5_TEST_PW" in n for n in (s_env.get("notes") or []))
+                and not os.path.exists(out_env),
+                "MS-13 真跑缺会话密码 env ⇒ rc=2 点名且不建 out"))
     return out
 
 
