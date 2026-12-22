@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "cadence",
-  "description": "WB-C3 / T-225 怪物攻击节拍 cadence：站桩观察 profile；placement map0 (605,578)，fixtures.level=1 + fixtures.hp=19 起栈前直写 characters_ablity.Hp/MaxHP=19（T-225 受控 HP19；停栈还原），登录后仅 sleep 65s、不点怪、固定配方；每侧需用本 profile+scenario 独立跑 3 趟（3 runs/side），每趟核对 SM_NEWMAP==(605,578)，窗口执行显式 --rng-log --seed 42 固定种子并确认 rng_log_trim.trimmed==false；同怪 SM_STRUCK 间隔≥3000ms、伤害 DC−AC、首击与几何预测≤1.5s 由窗口帧判据分析。probe_timeout_ms=150000 覆盖登录+65s 观察。",
+  "description": "WB-C3 / T-225 怪物攻击节拍 cadence：站桩观察 profile；placement map0 (605,578)，fixtures.level=1（同写 characters.Level 与登录读取的 characters_ablity.Level）+ fixtures.hp=16 起栈前直写 characters_ablity.Hp/MaxHP=16（停栈还原）。可达 HP 结论：基线 winplay0 为 Job=1 Wizard（公式 MaxHP=14+round(((Level/15)+1.8)*Level)），L1 上限=16；T-225 原卡 HP19 在 L1 Wizard 不可达（HP19 只在 Job=0 Warrior L1 或改角色），R2 按 Leader 指示改用同角色 L1 受控可达值 HP=16/16（每趟窗口须以 SM_ABILITY 实测 16/16 为前置披露，不得冒称 HP19）。登录后仅 sleep 65s、不点怪、固定配方；每侧需用本 profile+scenario 独立跑 3 趟（3 runs/side），每趟核对 SM_NEWMAP==(605,578)，窗口执行显式 --rng-log --seed 42 固定种子并确认 rng_log_trim.trimmed==false；同怪 SM_STRUCK 间隔≥3000ms、伤害 DC−AC、首击与几何预测≤1.5s 由窗口帧判据分析。probe_timeout_ms=150000 覆盖登录+65s 观察。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -174,7 +174,7 @@
   },
   "fixtures": {
     "level": 1,
-    "hp": 19,
-    "note": "T-225：L1 + characters_ablity Hp=MaxHP=19 直写夹具（不造怪、不改地图/配置）；写前快照+读回+停栈还原。"
+    "hp": 16,
+    "note": "T-225：L1 + characters_ablity Hp=MaxHP=16（Wizard L1 可达 MaxHP=16；HP19 不可达，见 description/verify）；level=1 同写两表；停栈两表+HP 还原。"
   }
 }
