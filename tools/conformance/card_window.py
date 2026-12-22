@@ -14416,6 +14416,25 @@ def selftest():
             "DISC-10 显式 --discovery-scenario 覆盖 required 选择（实际 %s/%s）"
             % (s_expl["exit_code"], got_expl))
 
+        # DISC-13（卡 `openmir2-probe-merchant-discovery-map3-20261222`）：map3 多商人下
+        #   upgrade_retrieve / castle_merchant_tax_upgrade 必须声明按名点沙巴克铁匠的确定性
+        #   discovery，不回落默认 npc_click_auto（auto:merchant 在 map3 视野 4 商人歧义 fail-closed）。
+        shabake_path = os.path.join(REPO_ROOT, "tools", "probe", "scenarios",
+                                    "npc_click_merchant_shabake.json")
+        for _sc_name in ("upgrade_retrieve.json", "castle_merchant_tax_upgrade.json"):
+            _sc_abs = os.path.join(REPO_ROOT, "tools", "probe", "scenarios", _sc_name)
+            _decl = scenario_discovery(_sc_abs) or {}
+            _pick, _src = select_discovery_scenario(scenario_required(_sc_abs),
+                                                  scenario_override=_decl.get("scenario"))
+            chk(_decl.get("scenario") and os.path.normcase(_decl["scenario"]) == os.path.normcase(shabake_path)
+                and _src == "scenario" and same_path(_pick, shabake_path),
+                "DISC-13 %s 声明确定性沙巴克铁匠 discovery，优先于 required-default（实际 %s/%s）"
+                % (_sc_name, _pick, _src))
+        _sh = json.load(open(shabake_path, encoding="utf-8"))
+        chk(_sh["steps"][0].get("click_npc") == "name:沙巴克铁匠"
+            and _sh["steps"][1].get("wait_for") == [643, 100],
+            "DISC-13 npc_click_merchant_shabake 按名点沙巴克铁匠并等 643/100（实际 %r）"
+            % (_sh.get("steps"),))
         # DISC-11（卡 `openmir2-world-ecs-s4d3-p6a-modules` collector 后续）：场景顶层
         #   `discovery.scenario` 声明——优先级 显式 > 场景声明 > required 默认；声明的
         #   采集场景落进 discovered.json（source/declared）；坏声明离线即 ConfigError（不拖到窗口）。
