@@ -1955,33 +1955,58 @@ def _npc_d13_load_card_window(dirpath):
     return None
 
 
+def _npc_d13_load_side_placement(dirpath):
+    """读 `<side>/placement.json`（card_window 在 compare **之前**已落盘的单侧预置位证据）。
+
+    card-window.json 是 card_window **收尾**才写的产物：compare 运行时它通常还不存在 ⇒ 只靠
+    card-window.json 会让 D-13 族在所有真机窗口 run 都静默不启用（07/05 实测 family=null）。
+    placement.json 形状：{declared:{map,...}, after:{map,...}, before:{...}, ...}。
+    """
+    pth = os.path.join(dirpath, "placement.json")
+    if not os.path.isfile(pth):
+        return None
+    try:
+        with open(pth, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def resolve_npc_d13_scene_map(o_stream, r_stream):
-    """当前场景地图：`card-window.json` 的 `placement.declared.map`，退化取
-    `placement.sides.<arm>.after.map`；**所有可见 map（declared + 两臂 after）必须一致且仅单图**，
+    """当前场景地图：优先 `card-window.json` 的 `placement.declared.map` / `sides.<arm>.after.map`；
+    若 compare 运行时尚无该收尾产物（card_window 在 compare 之后才写），退化读每侧
+    `<side>/placement.json` 的 `declared.map` + `after.map`。**所有可见 map 必须一致且仅单图**，
     否则返回 None（族不启用）。"""
     maps = set()
     for stream, arm in ((o_stream, "csharp"), (r_stream, "rust")):
         cw = _npc_d13_load_card_window(stream.dirpath)
-        if not isinstance(cw, dict):
-            continue
-        pl = cw.get("placement")
-        if not isinstance(pl, dict):
-            continue
-        decl = pl.get("declared")
-        if isinstance(decl, dict):
-            m = decl.get("map")
-            if isinstance(m, str) and m.strip():
-                maps.add(m.strip())
-        sides = pl.get("sides")
-        if isinstance(sides, dict):
-            keys = ("csharp", "oracle") if arm == "csharp" else ("rust",)
-            for k in keys:
-                sd = sides.get(k)
-                if not isinstance(sd, dict):
-                    continue
-                af = sd.get("after")
-                if isinstance(af, dict):
-                    m = af.get("map")
+        if isinstance(cw, dict):
+            pl = cw.get("placement")
+            if isinstance(pl, dict):
+                decl = pl.get("declared")
+                if isinstance(decl, dict):
+                    m = decl.get("map")
+                    if isinstance(m, str) and m.strip():
+                        maps.add(m.strip())
+                sides = pl.get("sides")
+                if isinstance(sides, dict):
+                    keys = ("csharp", "oracle") if arm == "csharp" else ("rust",)
+                    for k in keys:
+                        sd = sides.get(k)
+                        if not isinstance(sd, dict):
+                            continue
+                        af = sd.get("after")
+                        if isinstance(af, dict):
+                            m = af.get("map")
+                            if isinstance(m, str) and m.strip():
+                                maps.add(m.strip())
+        side_pl = _npc_d13_load_side_placement(stream.dirpath)
+        if isinstance(side_pl, dict):
+            for k in ("declared", "after"):
+                d = side_pl.get(k)
+                if isinstance(d, dict):
+                    m = d.get("map")
                     if isinstance(m, str) and m.strip():
                         maps.add(m.strip())
     if len(maps) != 1:
@@ -3979,6 +4004,7 @@ _IDENT653_TEETH_NAMES = (
 _NPC_D13_TEETH_NAMES = (
     "npc_d13 前提：rules.json 有 APPROVED+40hex decision 的 npc_d13_family 块",
     "npc_d13 前提：冻结表含 0122 (29,32) GuildOfficial 与 0103 (19,18) Merchant（sha 与 R2 一致）",
+    "npc_d13 前提：冻结表含 0153 (14,7) Merchant（attempt5 05 证据 sha 959003cd… / MerChant.txt:90 / decision）",
     "npc_d13 正牙：两侧同锚同形族帧 ⇒ whitelisted(kind=npc_d13_family)，无 diffs/undecidable",
     "npc_d13 正牙：rng-stream 命中支 ≥ 族帧 ⇒ rng_corroborated=true、rng_backed=true",
     "npc_d13 正牙：rng-stream 缺失 ⇒ rng_corroborated=absent、rng_backed=unknown、不判 UN",
@@ -3996,6 +4022,8 @@ _NPC_D13_TEETH_NAMES = (
     "npc_d13 先族后 T-270：族帧剔除后余下非族 14 仍走 ignore census（不吞）",
     "npc_d13 场景图：placement.declared.map 缺失退化 sides.<arm>.after.map 一致才启用",
     "npc_d13 场景图：两臂地图不一致 ⇒ 族不启用",
+    "npc_d13 场景图：无 card-window.json 时退化 side placement.json（compare 早于收尾产物）",
+    "npc_d13 场景图：side placement.json 两臂 map 不一致 ⇒ 族不启用",
     "npc_d13 变异只在内存副本：仓内 rules.json sha256 前后相同",
 )
 
@@ -4016,7 +4044,7 @@ def _selftest_npc_d13_family(mod):
     import tempfile as _tf
     tmp_roots = []
 
-    def mkenv(cw_body=None, o_rng=None, r_rng=None):
+    def mkenv(cw_body=None, o_rng=None, r_rng=None, o_pl=None, r_pl=None):
         base = _tf.mkdtemp(prefix="npc-d13-st-")
         tmp_roots.append(base)
         o_dir = os.path.join(base, "csharp")
@@ -4030,6 +4058,10 @@ def _selftest_npc_d13_family(mod):
             if body is not None:
                 with open(os.path.join(d, "rng-stream.tsv"), "w", encoding="utf-8", newline="") as f:
                     f.write(body)
+        for d, body in ((o_dir, o_pl), (r_dir, r_pl)):
+            if body is not None:
+                with open(os.path.join(d, "placement.json"), "w", encoding="utf-8") as f:
+                    json.dump(body, f)
         return base, o_dir, r_dir
 
     def run(o_dir, r_dir, ofl, rfl, ruleset):
@@ -4056,6 +4088,7 @@ def _selftest_npc_d13_family(mod):
             bykey[(e.get("map"), e.get("x"), e.get("y"))] = e
     c0122 = bykey.get(("0122", 29, 32)) or {}
     c0103 = bykey.get(("0103", 19, 18)) or {}
+    c0153 = bykey.get(("0153", 14, 7)) or {}
     chk("npc_d13 前提：冻结表含 0122 (29,32) GuildOfficial 与 0103 (19,18) Merchant（sha 与 R2 一致）",
         c0122.get("class") == "GuildOfficial"
         and c0122.get("appearance_body_sha256")
@@ -4065,6 +4098,18 @@ def _selftest_npc_d13_family(mod):
         == "7b79364f2da6b7ebdf7845914ddabbf21a055f1884ded57d5996bf2ad3851aec",
         (c0122.get("class"), c0122.get("appearance_body_sha256"),
          c0103.get("class"), c0103.get("appearance_body_sha256")))
+    chk("npc_d13 前提：冻结表含 0153 (14,7) Merchant（attempt5 05 证据 sha 959003cd… / MerChant.txt:90 / decision）",
+        c0153.get("class") == "Merchant"
+        and c0153.get("appearance_body_sha256")
+        == "959003cdecd025b4ed427943678c3bf9f4936059484f9b6e48eb594d7fb8beae"
+        and c0153.get("source_file") == "MerChant.txt"
+        and c0153.get("source_line") == 90
+        and c0153.get("status") == "APPROVED"
+        and c0153.get("decision") == "25fa264ebc991fbae0f834019ccbe23f8e927091"
+        and isinstance(c0153.get("decision_note"), str)
+        and bool(c0153.get("decision_note").strip()),
+        (c0153.get("class"), c0153.get("appearance_body_sha256"),
+         c0153.get("source_file"), c0153.get("source_line"), c0153.get("decision")))
 
     NAMED = b"NPC-APPEAR-0122-KING-BODY"  # 26B > 11
     NAMED_SHA = mod.sha256_bytes(NAMED)
@@ -4271,6 +4316,22 @@ def _selftest_npc_d13_family(mod):
     b_, od_, rd_ = mkenv(cw_bad)
     c = run(od_, rd_, ofl, rfl, R)
     chk("npc_d13 场景图：两臂地图不一致 ⇒ 族不启用",
+        not has_kind(c, "npc_d13_family") and c.get("npc_d13_family") is None,
+        (c["whitelisted"][:2], c.get("npc_d13_family")))
+    # compare 跑在 card-window.json 落盘前（真机 07/05 实测根因）：仅有每侧 placement.json
+    # 时也必须能解析场景图并启用族（此前 family=null 的根因）。
+    pl = {"declared": {"map": "0122"}, "after": {"map": "0122"}}
+    b_, od_, rd_ = mkenv(None, o_pl=pl, r_pl=pl)
+    c = run(od_, rd_, ofl, rfl, R)
+    chk("npc_d13 场景图：无 card-window.json 时退化 side placement.json（compare 早于收尾产物）",
+        has_kind(c, "npc_d13_family") and c["diffs"] == [] and c["undecidable"] == []
+        and (c.get("npc_d13_family") or {}).get("scene_map") == "0122",
+        (c["whitelisted"][:2], c["undecidable"][:2], c.get("npc_d13_family")))
+    pl_bad_o = {"declared": {"map": "0122"}, "after": {"map": "0122"}}
+    pl_bad_r = {"declared": {"map": "0122"}, "after": {"map": "0103"}}
+    b_, od_, rd_ = mkenv(None, o_pl=pl_bad_o, r_pl=pl_bad_r)
+    c = run(od_, rd_, ofl, rfl, R)
+    chk("npc_d13 场景图：side placement.json 两臂 map 不一致 ⇒ 族不启用",
         not has_kind(c, "npc_d13_family") and c.get("npc_d13_family") is None,
         (c["whitelisted"][:2], c.get("npc_d13_family")))
     for t in tmp_roots:

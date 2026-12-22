@@ -759,6 +759,20 @@
         "note": "MerChant.txt:26「比奇城/卫家店 0103 19 18 卫家店 0 1 0」；equip r2 两流一致 body_len=25 body_sha=7b79364f…"
       },
       {
+        "map": "0153",
+        "x": 14,
+        "y": 7,
+        "class": "Merchant",
+        "appearance_body_sha256": "959003cdecd025b4ed427943678c3bf9f4936059484f9b6e48eb594d7fb8beae",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 90,
+        "status": "APPROVED",
+        "decision": "25fa264ebc991fbae0f834019ccbe23f8e927091",
+        "decision_note": "Leader 裁决记录（issue openmir2-wa-harness-rules-rngfix-20261222 design tip）：优先 D-13 npc_d13_family 补 0153 (14,7) npc_coord（锚 sha 959003cd…、body_len22；attempt5 05-T261-sm-additem csharp ident10 seq27 recog1207215162 (14,7) 与 rust 同 sha；oracle ident14 seq38 shape (14,7,1) 空体；MerChant.txt:90 沙巴克/药店 0153 14 7 药店）",
+        "note": "MerChant.txt:90「沙巴克/药店 0153 14 7 药店 0 1 1」；attempt5 05-T261 csharp+rust appearance 锚均 body_len=22 body_sha=959003cd…；补 D-13 族以消 T-270 14,7,1"
+      },
+      {
         "map": "3",
         "x": 327,
         "y": 327,
