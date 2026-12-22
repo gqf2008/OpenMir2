@@ -78,7 +78,7 @@
         "recog": 524303,
         "param": 0
       },
-      "note": "CM_WALK(3011) recog=MakeLong(x=15,y=8)=524303；同格源格有 s2/s3"
+      "note": "CM_WALK(3011) recog=MakeLong(x=15,y=8)=524303；s1 位于 (15,7)，s2 已在 (15,9)、s3 在 (15,7)，(15,8) 仍空"
     },
     {
       "expect_recipients": {

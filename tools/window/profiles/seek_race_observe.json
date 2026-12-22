@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "seek_race_observe",
-  "description": "WB-C5 / T-252 9 个 seek race 的 world_observe 抽数/帧：单会话 winplay0 placement 0122 (29,33)（清场图）；fixtures.monsters 前插 7 个数据可达 seek race 怪（82 毒蜘蛛、84 蝎子、90 洞蛆、91 火焰沃玛、97 沃玛战士、106 粪虫、119 花吻蜘蛛），置于距玩家 Chebyshev 3..4 格且 speed=0（不游走，降低 12s 窗内近身击杀 HP16 玩家的风险；若仍观察到攻击/死亡帧，窗口按未验披露、不得当 PASS）；118/130 依 whitelist 数据不可达保持豁免。12s 观察窗覆盖 8000ms SearchEnemyTick 索敌门；窗口执行必须 --rng-log 固定种子（42；rng_log_trim.trimmed=false）。",
+  "description": "WB-C5 / T-252 9 个 seek race 的 world_observe 抽数/帧：单会话 winplay0 placement 0122 (29,33)（清场图）；fixtures.monsters 前插 7 个数据可达 seek race 怪（82 毒蜘蛛、84 蝎子、90 洞蛆、91 火焰沃玛、97 沃玛战士、106 粪虫、119 花吻蜘蛛），置于距玩家 Chebyshev 3..4 格并覆写 walk_spd=60000（monsters.WALK_SPD→WalkSpeed=max(200,WALK_SPD)=60000ms，MonsterObject.Run 移动/攻击块在 12s 窗内不触发；ATMonster.Run 的 SearchTarget 仍执行并覆盖 8000ms SearchEnemyTick 索敌门；不再写误导性的 speed=0——SPEED 只影响 SpeedPoint 敏捷，不控制 WalkSpeed）。若仍观察到攻击/死亡帧，窗口按未验披露、不得当 PASS；118/130 依 whitelist 数据不可达保持豁免。窗口执行必须 --rng-log 固定种子（42；rng_log_trim.trimmed=false）。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -180,7 +180,7 @@
         "y": 30,
         "name": "毒蜘蛛",
         "count": 1,
-        "speed": 0
+        "walk_spd": 60000
       },
       {
         "map": "0122",
@@ -188,7 +188,7 @@
         "y": 30,
         "name": "蝎子",
         "count": 1,
-        "speed": 0
+        "walk_spd": 60000
       },
       {
         "map": "0122",
@@ -196,7 +196,7 @@
         "y": 36,
         "name": "洞蛆",
         "count": 1,
-        "speed": 0
+        "walk_spd": 60000
       },
       {
         "map": "0122",
@@ -204,7 +204,7 @@
         "y": 36,
         "name": "火焰沃玛",
         "count": 1,
-        "speed": 0
+        "walk_spd": 60000
       },
       {
         "map": "0122",
@@ -212,7 +212,7 @@
         "y": 30,
         "name": "沃玛战士",
         "count": 1,
-        "speed": 0
+        "walk_spd": 60000
       },
       {
         "map": "0122",
@@ -220,7 +220,7 @@
         "y": 36,
         "name": "粪虫",
         "count": 1,
-        "speed": 0
+        "walk_spd": 60000
       },
       {
         "map": "0122",
@@ -228,9 +228,9 @@
         "y": 33,
         "name": "花吻蜘蛛",
         "count": 1,
-        "speed": 0
+        "walk_spd": 60000
       }
     ],
-    "note": "7 个可达 seek race 各 1；118/130 豁免不造数据。"
+    "note": "7 个可达 seek race 各 1；walk_spd=60000ms（非 0-based 误导 speed=0；HP/SPEED 不覆写）；118/130 豁免不造数据。"
   }
 }
