@@ -6006,10 +6006,12 @@ FIXTURE_CASTLE_KEYS = {
 FIXTURE_CASTLE_MAX = 8
 #: 生产内容根：窗口夹具只许写私有根（写到这里 = 改冻结内容，直接拒绝）。
 FIXTURE_PROD_ROOT = "E:/MirServer"
-#: 怪物数值覆盖字段（W-B WB-C1 / T-206/242/249/253/254/255）：
+#: 怪物数值覆盖字段（W-B WB-C1 / T-206/242/249/253/254/255；WB-C6 R2 加 MAC）：
 #: 原卡 `openmir2-cardwindow-monster-fixture-override` 只给 HP/SPEED；战斗场景还需要
-#: 可控 AC/DC/HIT/步速/攻击节拍（确定性命中与伤害、怪不还手/不走位）。键名 → (DB 列,
-#: 下界, 上界)，全部只写测试库 `mir2_test_data*`、两侧同声明、先登记后写、停栈整行回滚。
+#: 可控 AC/DC/HIT/步速/攻击节拍（确定性命中与伤害、怪不还手/不走位）；WB-C6 的
+#: magic9 受控目标还需把 MAC（魔防）覆写为 0（否则 L0 伤害 10 被吸成 0，无 31/656）。
+#: 键名 → (DB 列, 下界, 上界)，全部只写测试库 `mir2_test_data*`、两侧同声明、先登记后写、
+#: 停栈整行回滚。
 FIXTURE_MONSTER_OVERRIDE_FIELDS = (
     ("hp", "HP", 1, 65535),
     ("speed", "SPEED", 0, 255),
@@ -6019,6 +6021,7 @@ FIXTURE_MONSTER_OVERRIDE_FIELDS = (
     ("hit", "HIT", 0, 255),
     ("walk_spd", "WALK_SPD", 200, 65535),
     ("attack_spd", "ATTACK_SPD", 200, 65535),
+    ("mac", "MAC", 0, 65535),
 )
 FIXTURE_MONSTER_COLUMNS = {k: col for k, col, _lo, _hi in FIXTURE_MONSTER_OVERRIDE_FIELDS}
 #: 单个怪物夹具条目的字段白名单。
@@ -7078,7 +7081,7 @@ def _monster_read_sql(db, name):
 
 
 def _parse_monster_row(rows, name):
-    """解析 8 列数值行（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD）⇒ dict。"""
+    """解析 9 列数值行（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD/MAC）⇒ dict。"""
     if len(rows) != 1:
         raise ConfigError("怪物数值覆盖要求 %r 恰 1 行 monsters（实际 %d 行；"
                           "per-name fail-closed）" % (name, len(rows)))
@@ -7113,7 +7116,7 @@ def _monster_restore_tag(values):
 
 
 def run_monster_overrides(runner, side, prof, decl, envir_root, env):
-    """per-name 数值覆盖（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD）。
+    """per-name 数值覆盖（HP/SPEED/AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD/MAC）。
 
     返回 (targets[], error)：`targets[]` 为已写入的 `kind="db-monster"` 记录（含 before/after
     与 SQL，供 restore_fixtures 反向 UPDATE）；error 非空时调用方须回滚已写项并 rc=2。
@@ -10847,8 +10850,9 @@ def _selftest_fixtures_files(tmp, stub=None, log=None, base_cfg=None):
 
 
 def _selftest_monster_override(tmp):
-    """怪物数值覆盖：hp/speed + WB-C1 扩展 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD schema、
-    DB 覆盖、restore、无覆盖不变；扩展字段为战斗场景可控命中的最小通道。"""
+    """怪物数值覆盖：hp/speed + WB-C1 扩展 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD，
+    及 WB-C6 R2 的 MAC schema、DB 覆盖、restore、无覆盖不变；扩展字段为战斗/施法场景可控
+    命中与受控承伤的最小通道。"""
     import re as _re
     out = []
     d = os.path.join(tmp, "monoverride")
@@ -10867,7 +10871,7 @@ def _selftest_monster_override(tmp):
     field_keys = [k for k, _c, _l, _h in FIXTURE_MONSTER_OVERRIDE_FIELDS]
     col_to_key = {c: k for k, c, _l, _h in FIXTURE_MONSTER_OVERRIDE_FIELDS}
     base_state = {"hp": 7, "speed": 50, "ac": 1, "dc": 2, "dcmax": 3,
-                  "hit": 4, "walk_spd": 500, "attack_spd": 500}
+                  "hit": 4, "walk_spd": 500, "attack_spd": 500, "mac": 100}
 
     def read_row(state):
         return "\t".join(str(state[k]) for k in field_keys) + "\n"
@@ -10878,18 +10882,22 @@ def _selftest_monster_override(tmp):
 
     try:
         dl = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
-                       "count": 1, "hp": 1, "speed": 0, "walk_spd": 60000}])
+                       "count": 1, "hp": 1, "speed": 0, "walk_spd": 60000,
+                       "mac": 0}])
         ok1 = (dl["monsters"][0].get("hp") == 1
                and dl["monsters"][0].get("speed") == 0
-               and dl["monsters"][0].get("walk_spd") == 60000)
+               and dl["monsters"][0].get("walk_spd") == 60000
+               and dl["monsters"][0].get("mac") == 0)
     except ConfigError:
         ok1 = False
-    out.append((ok1, "MO-1 schema 接受 hp=1/speed=0/walk_spd=60000 并透传"))
+    out.append((ok1, "MO-1 schema 接受 hp=1/speed=0/walk_spd=60000/mac=0 并透传"))
 
     bad = [
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": 0}], "1..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": 65536}], "1..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "speed": 256}], "0..255"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "mac": -1}], "0..65535"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "mac": 65536}], "0..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "ac": -1}], "0..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "dc": 65536}], "0..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "dcmax": -1}], "0..65535"),
@@ -10898,11 +10906,14 @@ def _selftest_monster_override(tmp):
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "attack_spd": 199}], "200..65535"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "hp": "5"}], "必须是整数"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "speed": True}], "必须是整数"),
+        ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "mac": True}], "必须是整数"),
         ([{"map": "0", "x": 1, "y": 2, "name": "鸡", "bogus": 1}], "未知字段"),
         ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "hp": 1},
           {"map": "0", "x": 331, "y": 331, "name": "鸡", "hp": 2}], "同名"),
         ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "walk_spd": 400},
           {"map": "0", "x": 331, "y": 331, "name": "鸡", "walk_spd": 500}], "同名"),
+        ([{"map": "0", "x": 330, "y": 331, "name": "鸡", "mac": 1},
+          {"map": "0", "x": 331, "y": 331, "name": "鸡", "mac": 2}], "同名"),
     ]
     bad_ok = True
     for mons, word in bad:
@@ -10912,7 +10923,7 @@ def _selftest_monster_override(tmp):
         except ConfigError as ex:
             if word not in str(ex):
                 bad_ok = False
-    out.append((bad_ok, "MO-2 负例：hp/speed/ac/dc/dcmax/hit/walk_spd/attack_spd 越界、"
+    out.append((bad_ok, "MO-2 负例：hp/speed/ac/dc/dcmax/hit/walk_spd/attack_spd/mac 越界、"
                         "非整数/bool、未知键、同名不同覆盖 => ConfigError"))
 
     class _DBRunner:
@@ -10966,7 +10977,7 @@ def _selftest_monster_override(tmp):
                 and db_t[0].get("before") == base_state
                 and db_t[0].get("after") == after_expect
                 and r.state["鸡"] == after_expect,
-                "MO-3 run_fixtures 写 HP/SPEED 并读回（before/after 8 列完整）"))
+                "MO-3 run_fixtures 写 HP/SPEED 并读回（before/after 9 列完整，mac 按声明保持 100）"))
 
     r2 = _DBRunner({"鸡": dict(base_state)})
     dl_no = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡"}])
@@ -11053,7 +11064,35 @@ def _selftest_monster_override(tmp):
                 and db8[0].get("before") == base_state
                 and db8[0].get("after") == after_ext
                 and ferr8 is None and r8.state["鸡"] == base_state,
-                "MO-11 扩展 8 字段 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD 写入并还原"))
+                "MO-11 扩展 8 字段 AC/DC/DCMAX/HIT/WALK_SPD/ATTACK_SPD 写入并还原（mac=100 未声明不动）"))
+
+    # MO-12（WB-C6 R2 牙）：mac 单独声明写/读回/还原；只改 MAC 不动 HP/SPEED 等列；
+    # 另用 stale reread 牙证还原后的 MAC 读回核对确实把 MAC 纳入（不是静默成功）。
+    dl_mac = decl_of([{"map": "0", "x": 330, "y": 331, "name": "鸡",
+                       "count": 1, "mac": 0}])
+    r9 = _DBRunner({"鸡": dict(base_state)})
+    res9 = run_fixtures(r9, "csharp", prof, sc, dl_mac, {}, os.path.join(d, "side9"))
+    t9 = [t for t in (res9.get("targets") or []) if t.get("kind") == "db-monster"]
+    ferr9 = restore_fixtures(res9, runner=r9, prof=prof, side="csharp", env={})
+    out.append((res9.get("rc") == 0 and len(t9) == 1
+                and t9[0].get("before") == base_state
+                and t9[0].get("after") == dict(base_state, mac=0)
+                and ferr9 is None and r9.state["鸡"] == base_state,
+                "MO-12 mac 单独声明：只改 MAC 100->0 并还原回 100（HP/SPEED 等列不动）"))
+
+    class _StaleMacRunner(_DBRunner):
+        def run(self, side, step, argv, env=None, timeout=600, stdin_text=None,
+                capture=False):
+            if step == "fixture.monster.restore.reread":
+                return (0, read_row(dict(base_state, mac=0)), "") if capture else 0
+            return super().run(side, step, argv, env=env, timeout=timeout,
+                               stdin_text=stdin_text, capture=capture)
+
+    r10 = _StaleMacRunner({"鸡": dict(base_state)})
+    res10 = run_fixtures(r10, "csharp", prof, sc, dl_mac, {}, os.path.join(d, "side10"))
+    ferr10 = restore_fixtures(res10, runner=r10, prof=prof, side="csharp", env={})
+    out.append((ferr10 is not None and "还原后读回不符" in ferr10,
+                "MO-12 牙：还原后 MAC 读回仍为 0（期望 100）=> restore_fixtures 返回错误"))
     return out
 
 def _selftest_fixtures(tmp):

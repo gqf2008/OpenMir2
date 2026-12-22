@@ -1,0 +1,68 @@
+{
+  "name": "spell_clock_656",
+  "description": "WB-C6 / T-260 spell shared tail 656 帧序/注入时钟骨架：placement map 0122 (29,33)，profile 设 L30（两表同写）+ 东邻静止受控「热血足球」(30,33)（profile 覆写 mac=0：原库 MAC=100 会把 magic9 L0 伤害约 10 吸成 0 ⇒ 无 31/656；mac=0 后伤害>0，MagPassThroughMagic 的 Random(10)>=AntiMagic 门对 AntiMagic=0 恒过但仍消耗 1 抽）+ magic 9（地狱火 level0）。步骤：登录+settle → CM_SPELL(3017) magic9 向东侧地面 (30,33) 施放 → 共享尾 638（SM_MAGICFIRE）立即、MagPassThroughMagic 命中受控怪经 600ms RM_DELAYMAGIC ⇒ SM_STRUCK(31) + 怪物 BreakHolySeizeMode→RefNameColor 656、共享尾 640（+1000ms 延迟训练帧）。判据口径（Leader）：只把同 tick 序确定子项（638→31→656→640 的帧序/主体）作为真实时钟臂；MIR2_CLOCK_MS 仅 Rust 侧有（C# 侧 0 命中、start-csharp 无接线、O3 未裁），本 profile 不设置也不伪造 MIR2_CLOCK_MS；时钟相关判据（640 due_ms_rel=1000ms/墙钟边界、PK flag 60s 到期 656 等）在 C# 注入半边落地前标『未验』，不得用墙钟抖动/放宽 recog 洗绿，不得 ignore 657/656。窗口必须 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "requires": [
+    "magic"
+  ],
+  "params": {
+    "self_pos": 2162717,
+    "target_xy": 2162718,
+    "magic9_id": 9
+  },
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "清场图 0122（MonGen 无 0122 行，仅 fixtures 刷受控怪）(29,33) 可走；邻格 (28,33)/(30,33)/(29,34)/(29,35) 可走，(31,33) 为阻挡格（0122.map 实测）。"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 15000
+      },
+      "note": "登录+延迟段帧（累计）"
+    },
+    {
+      "sleep": 1800,
+      "note": "AOI settle：受控怪 (30,33) 进视野"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "target_xy",
+        "param": 0,
+        "tag": "magic9_id",
+        "series": 0
+      },
+      "note": "CM_SPELL magic9（地狱火 level0）向东 (30,33) 施放：DoSpell 共享尾 638 立即；MagPassThroughMagic 线扫命中受控怪（600ms RM_DELAYMAGIC）产生 31/656；boTrain 触发共享尾 640（1000ms 延迟）"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          638,
+          31,
+          656
+        ],
+        "timeout_ms": 4000
+      },
+      "note": "同 tick 序臂硬门（累计）：共享尾 638 → 受击 31 → 怪物改名色 656；不忽略 656（T-288 657 ignore 不扩散）"
+    },
+    {
+      "wait_for": 640,
+      "timeout_ms": 3000,
+      "note": "共享尾 640（SM_MAGIC_LVEXP）延迟到达；仅记录顺序/存在，不把 due_ms_rel/墙钟边界作为已验判据（C# 无注入时钟 ⇒ 时钟相关判据未验）"
+    },
+    {
+      "sleep": 800,
+      "note": "收尾 settle"
+    }
+  ]
+}

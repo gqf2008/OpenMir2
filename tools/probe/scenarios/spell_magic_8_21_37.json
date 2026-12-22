@@ -1,0 +1,122 @@
+{
+  "name": "spell_magic_8_21_37",
+  "description": "WB-C6 / T-233 magic 8/21/37 臂场景：placement map 0122 (29,33)，L30 + 两只静止受控「热血足球」(Race120 SoccerBall) 分别在西邻 (28,33) 与南距2 (29,35)（由 profile fixtures 刷怪；profile magic 声明 8/21/37）。步骤：登录+AOI settle → CM_SPELL magic8(自格) 推西邻怪（SM_BACKSTEP(9) 逐格 + 638）→ sleep 过 MagicAttackInterval → walk 一步到 (29,34) → CM_SPELL magic37 推南邻怪（SM_BACKSTEP(9) 逐格）→ sleep 过间隔 → CM_SPELL magic21 传送 HomeMap=\"0\"（806 + 633/634/807 换图落点）。预期增量：8/37 各 Random(20)+Random(2)（level1 推 1+Random(2) 格，西/南邻域均可走）；21 Random(11)<10（level3）+ MapRandomMove 2 抽。窗口必须 --rng-log 固定种子 42 并核对 rng_log_trim.trimmed==false；禁用 ignore 100/14591/657；所有帧级比较按 compare_runs 规则原样。",
+  "requires": [
+    "magic"
+  ],
+  "params": {
+    "self_pos": 2162717,
+    "magic8_id": 8,
+    "magic37_id": 37,
+    "magic21_id": 21
+  },
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "清场图 0122（MonGen 无 0122 行，仅 fixtures 刷受控怪）(29,33) 可走；邻格 (28,33)/(30,33)/(29,34)/(29,35) 可走，(31,33) 为阻挡格（0122.map 实测）。"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 15000
+      },
+      "note": "登录+延迟段帧（累计）"
+    },
+    {
+      "sleep": 1800,
+      "note": "AOI settle：等玩家视野 VisibleActors 填入受控怪（首扫约 1.2s / Rust enter_map+1000ms）"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": "magic8_id",
+        "series": 0
+      },
+      "note": "CM_SPELL(3017) magic 8 抗拒火环打自格（目标 ActorId=0）：MagPushArround 遍历可见邻格（仅西侧 (28,33) 在邻格；南侧距离 2 不在），Random(20) 门 + Random(2) 推数 ⇒ 逐格 RM_PUSH/SM_BACKSTEP(9) + 共享尾 638"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          9,
+          638
+        ],
+        "timeout_ms": 4000
+      },
+      "note": "首推硬门：SM_BACKSTEP(9) 与 SM_MAGICFIRE(638)（累计；8 的 RNG 流水：Random(20)+Random(2)+共享尾 Random(3)）"
+    },
+    {
+      "sleep": 1700,
+      "note": "过 MagicAttackInterval（8 Delay30 + MagicHitIntervalTime 1350 = 1380ms；1700 留余量）"
+    },
+    {
+      "walk": {
+        "to": [
+          29,
+          34
+        ],
+        "interval_ms": 700
+      },
+      "note": "CM_WALK 一步南移到 (29,34)（0122 可走；自身走路回执 +GD，walk 步内部等待）：此时西侧怪已被推到 Chebyshev≥3，南侧 (29,35) 怪成为唯一邻格"
+    },
+    {
+      "sleep": 400,
+      "note": "走位后 settle"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": "magic37_id",
+        "series": 0
+      },
+      "note": "CM_SPELL magic 37（气功波/能量反冲）同 MagPushArround(level=1)：南邻怪 (29,35) 进邻格，Random(20)+Random(2) ⇒ 逐格 SM_BACKSTEP(9) + 共享尾 638"
+    },
+    {
+      "wait_for": 9,
+      "timeout_ms": 4000,
+      "note": "第二推硬门：新的 SM_BACKSTEP(9)（等待窗从本步起算；窗口比较器再核全部 9 帧逐格坐标/序）"
+    },
+    {
+      "sleep": 1700,
+      "note": "过 MagicAttackInterval（37 Delay100 + 1350 = 1450ms；1700 留余量）"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": "magic21_id",
+        "series": 0
+      },
+      "note": "CM_SPELL magic 21 瞬息移动：boSpellFire=false（638 在 case 内先发）→ MagSaceMove(level3)：Random(11)<10 成功 → RM_SPACEMOVE_FIRE2 ⇒ 806，再 MapRandomMove(HomeMap=\"0\",1) 2 抽 ⇒ SpaceMove 0122→0 ⇒ 633/634/807 换图落点"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          806,
+          633,
+          634,
+          807
+        ],
+        "timeout_ms": 6000
+      },
+      "note": "21 换图硬门（累计）：SM_SPACEMOVE_HIDE2(806)、SM_CLEAROBJECTS(633)、SM_CHANGEMAP(634)、SM_SPACEMOVE_SHOW2(807)；落点坐标由 2 抽决定，两侧同 seed 对拍"
+    },
+    {
+      "sleep": 1500,
+      "note": "收尾：等延迟帧（640 等）落盘并稳定"
+    }
+  ]
+}

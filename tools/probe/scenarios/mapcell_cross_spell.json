@@ -1,0 +1,102 @@
+{
+  "name": "mapcell_cross_spell",
+  "description": "WB-C6 / T-229 mapcell + 异图 spell 骨架（R2）：placement map 0122 (29,33)，profile 设 L30（两表同写）+ magic [1,21] + 旧图静止受控「热血足球」在 0122 (28,33)。步骤：登录+settle → CM_WALK(3011) 目标阻挡格 (31,33)（0122.map bk=0x8000 不可走）等 SM_MOVEFAIL(28)（mapcell 属性门可达子集）→ CM_SPELL magic 21 (level3) 传送 HomeMap=\"0\"（成功概率 10/11；失败则无 806/633/634/807、本步超时红），等 806/633/634/807 换图簇 → sleep 过间隔 → 在 map 0（落点 x,y≥50）向旧图 0122 坐标 (28,33) 发 CM_SPELL magic 1：绝对距离至少 17 > MagicAttackRage=8 ⇒ DoSpell 距离门 false ⇒ 确定性 SM_MAGICFIRE_FAIL(639)，等 639（不是 638；证明未 snap 到旧图目标）。限制与未验：probe DSL 无按名绑定存活怪物 ActorId 到 send.param/series 的运行时令牌，故异图成功施法 638、被掩码格目标不 snap、异图同坐标存活 actor 不 snap 等 target-actor 臂未验；不得以本骨架 rc0/dry-run 冒称真机通过。base 已含 T-258 structure-events-wiring 合入 36ec49e44（apply_structure_events 生产接线），真机 T-229 判据仍待窗口。窗口必须 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false；不 ignore 100/14591/657。",
+  "requires": [
+    "magic"
+  ],
+  "params": {
+    "self_pos": 2162717,
+    "wall_xy": 2162719,
+    "old_target_xy": 2162716,
+    "magic1_id": 1,
+    "magic21_id": 21
+  },
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "清场图 0122（MonGen 无 0122 行，仅 fixtures 刷受控怪）(29,33) 可走；邻格 (28,33)/(30,33)/(29,34)/(29,35) 可走，(31,33) 为阻挡格（0122.map 实测）。"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 15000
+      },
+      "note": "登录+延迟段帧（累计）"
+    },
+    {
+      "sleep": 1500,
+      "note": "AOI/mapcell 装载 settle"
+    },
+    {
+      "send": {
+        "ident": 3011,
+        "recog": "wall_xy",
+        "param": 0
+      },
+      "note": "CM_WALK(3011) 目标 (31,33)：0122.map bk=0x8000 阻挡格（实测 walkable=False）；mapcell 属性装载后 CanWalk 应拒步"
+    },
+    {
+      "wait_for": 28,
+      "timeout_ms": 3000,
+      "note": "SM_MOVEFAIL(28)：mapcell 阻挡格门硬门（若属性门失效会走墙/回 +GD 而不是 28 ⇒ 本步超时红）"
+    },
+    {
+      "sleep": 400,
+      "note": "action interval settle"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "self_pos",
+        "param": 0,
+        "tag": "magic21_id",
+        "series": 0
+      },
+      "note": "CM_SPELL magic21（level3）：MagSaceMove Random(11)<10成功 → 806 + SpaceMove HomeMap=\"0\"（0122→0）→ 633/634/807；同时 2 抽 MapRandomMove"
+    },
+    {
+      "wait_idents": {
+        "idents": [
+          806,
+          633,
+          634,
+          807
+        ],
+        "timeout_ms": 6000
+      },
+      "note": "异图换图簇硬门（累计）：806/633/634/807；之后施法者位于 map 0"
+    },
+    {
+      "sleep": 1700,
+      "note": "过 MagicAttackInterval（magic21 Delay50 + 1350 = 1400ms；1700 留余量）+ 等地图切换态稳定"
+    },
+    {
+      "send": {
+        "ident": 3017,
+        "recog": "old_target_xy",
+        "param": 0,
+        "tag": "magic1_id",
+        "series": 0
+      },
+      "note": "异图 spell 可达子集（R2 订正）：在 map 0（magic21 落点 x,y≥50）向旧图 0122 坐标 (28,33) 发 CM_SPELL magic1；距离门 |CurrX-28|>8 或 |CurrY-33|>8 必成立 ⇒ DoSpell false ⇒ 639（不再错误等待 638）"
+    },
+    {
+      "wait_for": 639,
+      "timeout_ms": 4000,
+      "note": "SM_MAGICFIRE_FAIL(639)：异图坐标距离门硬门（确定性；>=22/>=17 格 > MagicAttackRage 8）；跨图成功施法 638 与 target-actor snap 臂未验"
+    },
+    {
+      "sleep": 1200,
+      "note": "收尾 settle"
+    }
+  ]
+}
