@@ -295,7 +295,7 @@
         "ident": 1029,
         "recog": 1
       },
-      "note": "CM_DEALCHGGOLD recog=1：s1 押 1 金（Gold=500000000）"
+      "note": "CM_DEALCHGGOLD recog=1：s1 押 1 金（初始 Gold=500000001，押后扣为 500000000；HumanMaxGold=500000000）"
     },
     {
       "session": "s1",

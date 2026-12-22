@@ -662,6 +662,6 @@
     "files": {
       "Envir/Market_Def/QFunction-0.txt": "[@GroupAddMember]\n#IF\nCHECKLEVELEX > 0\n#ACT\nGMEXECUTE vv杀死 winplay0\n"
     },
-    "note": "monsters：0122 南向 (34/35/36) 鹿/羊/牛（race52，hp 310/320/330 使 31 帧 tag 可辨；非主动攻击；walk_speed=60000 冻结走位）；magic 9(地狱火) 基线 MP 500 足够；files：party @GroupAddMember 用抬权 GMEXECUTE 杀团长触发散组（私有根夹具，停栈还原）；角色夹具 level=50/hp=271/mp=1000：登录 RecalcLevelAbilitys 会按 Level 重算 MaxHP/MaxMP 并把越界 HP/MP 夹回上限，故以角色等级承载血量/蓝量（level50 法师 MaxHP=271/MaxMP=1333）"
+    "note": "monsters：0122 南向 (34/35/36) 鹿/羊/牛（race52，hp 310/320/330 使 31 帧 tag 可辨；非主动攻击；walk_speed=60000 冻结走位）；magic 9(地狱火) 角色夹具 MP=1000 足够（level50 法师 MaxMP=1333）；files：party @GroupAddMember 用抬权 GMEXECUTE 杀团长触发散组（私有根夹具，停栈还原）；角色夹具 level=50/hp=271/mp=1000：登录 RecalcLevelAbilitys 会按 Level 重算 MaxHP/MaxMP 并把越界 HP/MP 夹回上限，故以角色等级承载血量/蓝量（level50 法师 MaxHP=271/MaxMP=1333）"
   }
 }

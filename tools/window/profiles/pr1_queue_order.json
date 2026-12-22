@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "pr1_queue_order",
-  "description": "W-B WB-C2 / T-243 PR1：多 actor/多会话 + 法术/受击构造，逐帧检查：① pending_mag_struck 排水序：magic 9 穿透过 3 只怪（鹿/羊/牛 hp=310/320/330，MAC=1；MonGen 前插顺序 牛→羊→鹿 使 actor id 序与命中/创建序相反）；deliver_mag_struck 按创建序（非 actor 序）排水，31 帧 tag=MaxHP 310/320/330 可辨，入每收件人四叉堆后出队 [0,2,1]；② 跨 actor 泵序（首次入队序 vs 实体序）：s1 先登录（actor id 小），s2 后登录；MonGen 先刷 s2 身边 毒蜘蛛(25,32)、后刷 s1 身边 毒蜘蛛(22,32)，AI 同 tick 处理 ⇒ 受击 victim 的延迟消息首次入队序 [s2,s1] 与实体序 [s1,s2] 相反；300ms 到点按 actor 首入队序泵，take_refmessage_frames 将s2 受击帧(tag=510) 先于 s1 受击帧(tag=500) 广播给共同观察者 s1（两帧都在 s1 收件流，逐帧序可判）；③ 7 参 SendStruckDelayMsg 生产者：毒蜘蛛 race82 SpitAttack 调 send_struck_delay_msg_attacker_hp_impl（7 参重载，attacker HP 快照、delay 300ms、ident RM_REFMESSAGE）；MB-9 FireballMonster race215 在 monsters 表 0 行（数据不可达，登记豁免不硬造）；rng-log 由窗口 CLI --rng-log 显式开启（固定种子）。strict_order_idents=[31]。离线 shape 只证场景形状；真机证据由 W-B 窗生产。",
+  "description": "W-B WB-C2 / T-243 PR1：多 actor/多会话 + 法术/受击构造，逐帧检查：① pending_mag_struck 排水序：magic 9 穿透过 3 只怪（鹿/羊/牛 hp=310/320/330，MAC=1；MonGen 前插顺序 牛→羊→鹿 使 actor id 序与命中/创建序相反）；deliver_mag_struck 按创建序（非 actor 序）排水，31 帧 tag=MaxHP 310/320/330 可辨，入每收件人四叉堆后出队 [0,2,1]；② 跨 actor 泵序（首次入队序 vs 实体序）：s1 先登录（actor id 小），s2 后登录；MonGen 先刷 s2 身边 毒蜘蛛(25,32)、后刷 s1 身边 毒蜘蛛(22,32)，AI 同 tick 处理 ⇒ 受击 victim 的延迟消息首次入队序 [s2,s1] 与实体序 [s1,s2] 相反；300ms 到点按 actor 首入队序泵，take_refmessage_frames 将s2 受击帧(tag=271) 先于 s1 受击帧(tag=238) 广播给共同观察者 s1（两帧都在 s1 收件流，逐帧序可判）；③ 7 参 SendStruckDelayMsg 生产者：毒蜘蛛 race82 SpitAttack 调 send_struck_delay_msg_attacker_hp_impl（7 参重载，attacker HP 快照、delay 300ms、ident RM_REFMESSAGE）；MB-9 FireballMonster race215 在 monsters 表 0 行（数据不可达，登记豁免不硬造）；rng-log 由窗口 CLI --rng-log 显式开启（固定种子）。strict_order_idents=[31]。离线 shape 只证场景形状；真机证据由 W-B 窗生产。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -171,14 +171,14 @@
       "name": "s1",
       "account": "winplay0",
       "char_name": "winplay0",
-      "note": "先登录（实体序小）；施法者/共同观察者；HP 500"
+      "note": "先登录（实体序小）；施法者/共同观察者；HP/MaxHP 238（level46 法师公式）"
     },
     {
       "name": "s2",
       "account": "winplay6",
       "char_name": "winplay6",
       "password_env": "CONFORMANCE_PASSWORD_S2",
-      "note": "后登录（首次入队序可先于 s1）；HP 510 使受击 31 tag 可辨；口令仅走环境"
+      "note": "后登录（首次入队序可先于 s1）；HP/MaxHP 271 使受击 31 tag=MaxHP 与 s1 的 238 可辨；口令仅走环境"
     }
   ],
   "strict_order_idents": [
@@ -206,7 +206,7 @@
         "max_hp": 238,
         "mp": 1000,
         "max_mp": 1146,
-        "note": "s1：0122 (22,33)；HP/MaxHP=500；魔法 9 由 profile.magic 预置；MP 500",
+        "note": "s1：0122 (22,33)；HP/MaxHP=238（level46）；魔法 9 由 profile.magic 预置；MP=1000",
         "level": 46
       },
       {
@@ -221,7 +221,7 @@
         "max_hp": 271,
         "mp": 1000,
         "max_mp": 1333,
-        "note": "s2：0122 (25,33)；HP/MaxHP=510；距 s1 3 格（≤12 互见）",
+        "note": "s2：0122 (25,33)；HP/MaxHP=271（level50）；距 s1 3 格（≤12 互见）",
         "level": 50
       }
     ],
