@@ -1263,7 +1263,10 @@ mod tests {
             ..ServerUserItem::csharp_new()
         })];
         let (chg, del) = comparer_user_item(&new, &old).unwrap();
-        assert!(chg[0].is_none(), "负 MakeIndex 不得进 chg（oracle ComparerUserItem:186 条件）");
+        assert!(
+            chg[0].is_none(),
+            "负 MakeIndex 不得进 chg（oracle ComparerUserItem:186 条件）"
+        );
         assert!(del[0].is_none(), "负 MakeIndex 不得进 del");
     }
 
