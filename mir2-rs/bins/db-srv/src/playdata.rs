@@ -1249,12 +1249,14 @@ mod tests {
     /// `old.MakeIndex=0`、`new.MakeIndex<0`（C# `ItemNumber + HUtil32.GetTickCount()` 在
     /// 主机 uptime > 24.8d 时 TickCount 为负）两个条件都不成立 ⇒ 不置 chg/del ⇒
     /// `characters_bagitem` 行保持零占位；Rust 保存逻辑照搬该怪癖（T-72 的 Rust MakeIndex
-    /// 确定性正数才使 Rust DBSrv 写行）。牙：把条件改成 `new.make_index != 0` ⇒ 本测试红。
+    /// 确定性正数才使 Rust DBSrv 写行）。attempt5 有效样本：C# SM_ADDITEM 解码 MakeIndex
+    /// = -404_453_821（0xE7E48643），Rust = 466_770（0x00071F52）。牙：把条件改成
+    /// `new.make_index != 0` ⇒ 本测试红。
     #[test]
     fn comparer_negative_make_index_skips_like_oracle() {
         let old = vec![Some(ServerUserItem::csharp_new())];
         let new = vec![Some(ServerUserItem {
-            make_index: -411_364_448,
+            make_index: -404_453_821,
             index: 207,
             dura: 4000,
             dura_max: 4000,
@@ -1263,6 +1265,24 @@ mod tests {
         let (chg, del) = comparer_user_item(&new, &old).unwrap();
         assert!(chg[0].is_none(), "负 MakeIndex 不得进 chg（oracle ComparerUserItem:186 条件）");
         assert!(del[0].is_none(), "负 MakeIndex 不得进 del");
+    }
+
+    /// 正对照（attempt5 Rust 侧）：同一 `old.MakeIndex=0` 槽，`new.MakeIndex=466_770 > 0`
+    /// ⇒ 两侧同一条件都会进 chg（oracle 若 TickCount 为正也写行）；证明保存逻辑同构，
+    /// 差异只来自 T-72 Rust 不带 tick 与 oracle 负 TickCount 组合。
+    #[test]
+    fn comparer_positive_make_index_writes_like_oracle() {
+        let old = vec![Some(ServerUserItem::csharp_new())];
+        let new = vec![Some(ServerUserItem {
+            make_index: 466_770,
+            index: 207,
+            dura: 4000,
+            dura_max: 4000,
+            ..ServerUserItem::csharp_new()
+        })];
+        let (chg, del) = comparer_user_item(&new, &old).unwrap();
+        assert_eq!(chg[0].as_ref().unwrap().make_index, 466_770);
+        assert!(del[0].is_none());
     }
 
     /// `new` 在 `old` 非空处为 null ⇒ C# NRE；这里显式报错。
