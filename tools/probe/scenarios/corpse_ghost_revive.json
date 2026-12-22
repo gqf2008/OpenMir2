@@ -1,0 +1,76 @@
+{
+  "name": "corpse_ghost_revive",
+  "description": "WB-C3 / T-239 尸体/幽灵/复活长观察：placement map0 (605,578)；profile fixtures 刷两只受控怪（鸡 (606,578) hp1 speed0 zen_minutes=3 ⇒ 可复活支 makeGhostTime=ZenTime-20s=160s；鹿 (604,578) hp1 speed0 zen_minutes=360 ⇒ 3 分钟 cap=180s）并预置木剑#5001@40。先 CM_TAKEONITEM 穿木剑等 SM_TAKEON_OK(615)，再依次 kill track nearest:鸡、nearest:鹿，随后仅 sleep 320s 观察变尸/复活/移除帧。5 分钟移除属 CanReAlive=false/Ghost 分支，MonGen 夹具 cert 恒 CanReAlive=true ⇒ 该子项不可达标『部分/未验』。probe_timeout_ms 由 profile 设 450000；显式 --rng-log 固定种子（42）且 rng_log_trim.trimmed==false。",
+  "params": {
+    "self_pos": 37880413,
+    "item_make_index": 5001,
+    "item_name": "木剑",
+    "takeon_where": 1
+  },
+  "placement": {
+    "map": "0",
+    "x": 605,
+    "y": 578,
+    "note": "T-239 观察点；map0 (605,578) 可走，(606,578)/(604,578) 邻格可走（受控怪落点）。"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658,
+          654,
+          657,
+          100
+        ],
+        "timeout_ms": 15000
+      },
+      "note": "登录+延迟段帧（累计）"
+    },
+    {
+      "send": {
+        "ident": 1003,
+        "recog": "item_make_index",
+        "param": "takeon_where",
+        "text_from": "item_name"
+      },
+      "note": "CM_TAKEONITEM(1003)：装备木剑#5001 到武器位；空手 Dc=0 打不死目标"
+    },
+    {
+      "wait_for": 615,
+      "timeout_ms": 3000,
+      "note": "SM_TAKEON_OK(615)；616/超时 ⇒ 装备失败"
+    },
+    {
+      "sleep": 1500,
+      "note": "装备后 settle"
+    },
+    {
+      "kill": {
+        "track": "nearest:鸡",
+        "max_retries": 6,
+        "self_pos": "self_pos",
+        "max_swings": 20,
+        "interval_ms": 1000,
+        "wait_ident": 34
+      },
+      "note": "击杀受控鸡 (606,578)，hp=1 speed=0 zen_minutes=3（可复活支）"
+    },
+    {
+      "kill": {
+        "track": "nearest:鹿",
+        "max_retries": 6,
+        "self_pos": "self_pos",
+        "max_swings": 20,
+        "interval_ms": 1000,
+        "wait_ident": 34
+      },
+      "note": "击杀受控鹿 (604,578)，hp=1 speed=0 zen_minutes=360（3 分钟 cap 支）"
+    },
+    {
+      "sleep": 320000,
+      "note": "world_observe 320s：覆盖 160s(鸡 ZenTime-20s) / 180s(鹿 3min cap) 变尸与到期复活/移除观察；两帧 RM_TURN 由窗口帧判据分析"
+    }
+  ]
+}
