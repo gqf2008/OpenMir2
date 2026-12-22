@@ -45,14 +45,14 @@
     "turn_body_len": 11,
     "feature_body_len": 0,
     "shape_fields": [
-      "param",
-      "tag",
       "light",
       "phase"
     ],
-    "reason": "随机分支产生的「无名 SM_TURN(10) + 紧随同 recog 的 SM_FEATURECHANGED(41)」成对帧（卡 openmir2-rules-random-idle-frames）。生产点：固定 NPC/商人的 `Random(50)==0 => TurnTo(RandomByte(8))`（src/GameSrv/Npc/Merchant.cs:132-141、src/GameSrv/Npc/GuildOfficial.cs:39-53）与机器人走路卡住分支 `Random(2)=>TurnTo else WalkTo`（src/Modules/RobotSystem/Services/RobotPlayer.Base.cs:982/:997）——**是随机分支，不是「纯 idle 动画」**。收件人侧 RM_TURN 支无条件补发 41（PlayObject.Message.cs:1524-1560）：TURN 无名尾（尾=Encode(8B CharDesc)，body_len=11；带名尾的登录期出现帧 body_len>11，**不在本规则内**）、41 Recog=actor 且无尾。**存在性与次数不可比**：oracle 随机源是墙钟播种的 new Random()（src/OpenMir2/RandomNumber.cs:35），rust 是 with_seed(42)（mir2-rs/crates/world-bevy/src/world.rs:1301）⇒ 同一 oracle 二进制、同一场景多轮实测这对帧 0/1/2 次（run2 dice_chain_auto 2 vs 0、move_walk 1 vs 2 vs 1 vs 0）。**可比的是形状**：按多重集比 (param, tag, Light, phase)；**一侧一对都没有时不比形状**（没有合同可比，只登记次数）。Light = series 高字节（固定 NPC/NormNpc ctor Light=2，见 npc_random_idle_frames_through_production_drain_run）；**Dir = series 低字节 = RandomByte(8) 的结果，不比**。**这对帧是否存在不由对拍判**：它由构造级用例 `npc_random_idle_frames_through_production_drain_run`（`mir2-rs/bins/game-svr/src/lib.rs:28317`）钉住——对拍只管**形状**，存在性归构造级用例（Rust 永远发不出这对帧时，单看对拍不会红；报告里 `oracle_pairs>=3 且 rust_pairs==0` 会在人读摘要里打一行 WARNING，但不改 verdict）。**shape_fields 里的 `phase` 是驱动侧连接标签**（login/gamegate/selgate），不是协议字段：标签改名会假红（F4，已知代价）。**不许用「ident 10 整类 ignore」图省事**：ident 10 有确定性实例（登录期带名尾 4 对），整类掩掉会把真差异一起掩了；也不许整类 ignore 41。**2026-11-02 复核证据（event `rules-random-branch-pairs-verification-20261102`；dev-2 独立复测，见 patch 条目 `c494e501476cbcd4e39b2c5bf367a21ff73d9669`）**：fixture `mir2-rs/bins/game-svr/tests/fixtures/npc_click/` 实测 csharp 30 帧 / rust 32 帧；rust 多出的一对为 `ident=10 recog=120 body_len=11 series=514` + 紧随同 recog 的 `ident=41 recog=120 body_len=0`；两侧共同的那对 `ident=10` 为 `body_len=25`（带名尾，按 `turn_body_len=11` 不在本类）。去掉 rust 多出的一对后两侧 30 帧 ident 序列一致。",
+    "reason": "随机分支产生的「无名 SM_TURN(10) + 紧随同 recog 的 SM_FEATURECHANGED(41)」成对帧（卡 openmir2-rules-random-idle-frames）。生产点：固定 NPC/商人的 `Random(50)==0 => TurnTo(RandomByte(8))`（src/GameSrv/Npc/Merchant.cs:132-141、src/GameSrv/Npc/GuildOfficial.cs:39-53）与机器人走路卡住分支 `Random(2)=>TurnTo else WalkTo`（src/Modules/RobotSystem/Services/RobotPlayer.Base.cs:982/:997）——**是随机分支，不是「纯 idle 动画」**。收件人侧 RM_TURN 支无条件补发 41（PlayObject.Message.cs:1524-1560）：TURN 无名尾（尾=Encode(8B CharDesc)，body_len=11；带名尾的登录期出现帧 body_len>11，**不在本规则内**）、41 Recog=actor 且无尾。**存在性与次数不可比**：oracle 随机源是墙钟播种的 new Random()（src/OpenMir2/RandomNumber.cs:35），rust 是 with_seed(42)（mir2-rs/crates/world-bevy/src/world.rs:1301）⇒ 同一 oracle 二进制、同一场景多轮实测这对帧 0/1/2 次（run2 dice_chain_auto 2 vs 0、move_walk 1 vs 2 vs 1 vs 0）。**可比的是形状**：按多重集比 (param, tag, Light, phase)；**一侧一对都没有时不比形状**（没有合同可比，只登记次数）。Light = series 高字节（固定 NPC/NormNpc ctor Light=2，见 npc_random_idle_frames_through_production_drain_run）；**Dir = series 低字节 = RandomByte(8) 的结果，不比**。**这对帧是否存在不由对拍判**：它由构造级用例 `npc_random_idle_frames_through_production_drain_run`（`mir2-rs/bins/game-svr/src/lib.rs:28317`）钉住——对拍只管**形状**，存在性归构造级用例（Rust 永远发不出这对帧时，单看对拍不会红；报告里 `oracle_pairs>=3 且 rust_pairs==0` 会在人读摘要里打一行 WARNING，但不改 verdict）。**shape_fields 里的 `phase` 是驱动侧连接标签**（login/gamegate/selgate），不是协议字段：标签改名会假红（F4，已知代价）。**不许用「ident 10 整类 ignore」图省事**：ident 10 有确定性实例（登录期带名尾 4 对），整类掩掉会把真差异一起掩了；也不许整类 ignore 41。**2026-11-02 复核证据（event `rules-random-branch-pairs-verification-20261102`；dev-2 独立复测，见 patch 条目 `c494e501476cbcd4e39b2c5bf367a21ff73d9669`）**：fixture `mir2-rs/bins/game-svr/tests/fixtures/npc_click/` 实测 csharp 30 帧 / rust 32 帧；rust 多出的一对为 `ident=10 recog=120 body_len=11 series=514` + 紧随同 recog 的 `ident=41 recog=120 body_len=0`；两侧共同的那对 `ident=10` 为 `body_len=25`（带名尾，按 `turn_body_len=11` 不在本类）。去掉 rust 多出的一对后两侧 30 帧 ident 序列一致。；R12 修订（Leader decision 88d54a5be8f0694ddde3bf06d81ed03b182719cd）：shape_fields 去 param/tag——param/tag 是抽中随机支的 NPC，由独立 RNG 抽数决定（Random(50)==0），与存在性/次数同级不可比；保留 light（series 高字节）与 phase（连接标签）比形状，配对结构（TURN body_len 11 + 紧随同 recog 的 41 空体）仍由 extract_random_pairs 强制，摘走后的其余帧仍逐字节比。",
     "tier": "L",
-    "approved_by": "openmir2-orchestrator (coordinator verification comment cead7008095762c514083cbbef78b3d7a2edeac4); openmir2-reviewer-20 (independent review 53fdc07b9effaf17d33c9324f85662e7a9ceb9af); draft: openmir2-dev-2"
+    "approved_by": "openmir2-orchestrator (coordinator verification comment cead7008095762c514083cbbef78b3d7a2edeac4); openmir2-reviewer-20 (independent review 53fdc07b9effaf17d33c9324f85662e7a9ceb9af); draft: openmir2-dev-2",
+    "decision": "88d54a5be8f0694ddde3bf06d81ed03b182719cd",
+    "decision_note": "Leader R12 裁决记录 tip 88d54a5be8f0694ddde3bf06d81ed03b182719cd（wa-freeze-pin design）；repo rules.json 同步卡 openmir2-conformance-rules-map3-npc-sync-20261222"
   },
   "rules": [
     {
@@ -777,24 +777,28 @@
         "x": 327,
         "y": 327,
         "class": "Merchant",
-        "appearance_body_sha256": null,
+        "appearance_body_sha256": "fcadedc7a88afd224d1be9a3527a95b9c117ddd1c14730c58c9dca19ff0554e2",
         "source_file": "MerChant.txt",
         "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
         "source_line": 15,
-        "status": "PENDING",
-        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+        "status": "APPROVED",
+        "note": "MerChant.txt:15 盟重省传送员 (327,327)；attempt8 10-T270 实测两侧 ident10 锚 body_len=27 sha fcadedc7…",
+        "decision": "dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1",
+        "decision_note": "Leader R9 裁决记录 tip dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1（wa-freeze-pin design）；repo rules.json 同步卡 openmir2-conformance-rules-map3-npc-sync-20261222"
       },
       {
         "map": "3",
         "x": 318,
         "y": 332,
         "class": "Merchant",
-        "appearance_body_sha256": null,
+        "appearance_body_sha256": "18514f46b74ef5057a77f1eab98f4bf6cd05c6c392f4ddef63360f93eab2e44b",
         "source_file": "MerChant.txt",
         "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
         "source_line": 78,
-        "status": "PENDING",
-        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+        "status": "APPROVED",
+        "note": "MerChant.txt:78 玛法足球场 (318,332)；attempt8 10-T270 实测两侧锚 body_len=30 sha 18514f46…",
+        "decision": "dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1",
+        "decision_note": "Leader R9 裁决记录 tip dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1（wa-freeze-pin design）；repo rules.json 同步卡 openmir2-conformance-rules-map3-npc-sync-20261222"
       },
       {
         "map": "G002",
@@ -813,12 +817,28 @@
         "x": 318,
         "y": 336,
         "class": "Merchant",
-        "appearance_body_sha256": null,
+        "appearance_body_sha256": "eb5b755b2e05877fa74efe45939366e276a33a923320a2bf58aa75256c8d6af6",
         "source_file": "MerChant.txt",
         "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
         "source_line": 139,
-        "status": "PENDING",
-        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+        "status": "APPROVED",
+        "note": "MerChant.txt:139 行会争霸 (318,336)；attempt8 10-T270 实测两侧锚 body_len=27 sha eb5b755b…",
+        "decision": "dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1",
+        "decision_note": "Leader R9 裁决记录 tip dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1（wa-freeze-pin design）；repo rules.json 同步卡 openmir2-conformance-rules-map3-npc-sync-20261222"
+      },
+      {
+        "map": "3",
+        "x": 332,
+        "y": 317,
+        "class": "Merchant",
+        "appearance_body_sha256": "d7fbde6e85a5b7b14aa6e75f50a9d9ae78329175c915763f5d20c26b4ca4450d",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 82,
+        "status": "APPROVED",
+        "note": "MerChant.txt:82 沙巴克铁匠 (332,317)；attempt10 12-T207 实测两侧锚 body_len=30 sha d7fbde6e…",
+        "decision": "49da89a3368aec72d6a605fdc37d709d62c3fa57",
+        "decision_note": "Leader R11 裁决记录 tip 49da89a3368aec72d6a605fdc37d709d62c3fa57（wa-freeze-pin design）；repo rules.json 同步卡 openmir2-conformance-rules-map3-npc-sync-20261222"
       }
     ],
     "_rng_sites": {

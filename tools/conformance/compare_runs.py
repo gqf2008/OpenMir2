@@ -3633,11 +3633,18 @@ def _selftest_random_pairs(mod):
     chk(c["diffs"] != [], "random_pairs: 41 的 recog 与 TURN 不同 ⇒ 不是随机对 ⇒ 判红",
         "diffs=%r" % (c["diffs"][:2],))
 
-    # G1（reviewer-20 追加）：形状的每个维度都要有牙——删掉某一维会让「不同位置/相位」被当成同一形状。
+    # G1（R12 修订，Leader decision 88d54a5b）：保留 light/phase 两维有牙；param/tag 是抽中随机支的 NPC
+    # 坐标（独立 RNG），不再属形状合同 ⇒ 两侧坐标不同但 Light/phase 同不判红，仅登记；shape_fields 钉死。
     c = run(base_o, pair(0, param=12))
-    chk(c["diffs"] != [], "random_pairs: param 改 ⇒ 判红（位置维度有牙）")
+    chk(c["diffs"] == [] and c["random_branch_pairs"]["shape_mismatch"] is False
+        and c["random_branch_pairs"]["oracle_pairs"] == 1 and c["random_branch_pairs"]["rust_pairs"] == 1,
+        "random_pairs: 两侧抽中不同 NPC（param 不同）不判红（R12 去 param/tag，次数差登记）",
+        "diffs=%r" % (c["diffs"][:2],))
     c = run(base_o, pair(0, tag=13))
-    chk(c["diffs"] != [], "random_pairs: tag 改 ⇒ 判红（位置维度有牙）")
+    chk(c["diffs"] == [] and c["random_branch_pairs"]["shape_mismatch"] is False,
+        "random_pairs: tag 不同不判红（R12 去 param/tag）", "diffs=%r" % (c["diffs"][:2],))
+    chk(rules.random_branch_pairs["shape_fields"] == ["light", "phase"],
+        "random_pairs: rules.json shape_fields 钉死为 light/phase（回退即红）")
     c = run(base_o, pair(0, phase="selgate"))
     chk(c["diffs"] != [], "random_pairs: phase 改 ⇒ 判红（驱动侧标签，改名会假红——F4 已知代价）")
 
