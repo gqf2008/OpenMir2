@@ -605,6 +605,13 @@
       "tier": "L",
       "reason": "SM_GOLDCHANGED（src/OpenMir2/Messages.cs:315，=653）是真实协议帧、无 body（`SendDefMessage` 5 参版不追加 sMsg）。下行 `src/M2Server/Player/PlayObject.Message.cs:1833-1834`（`RM_GOLDCHANGED` 支）：`SendDefMessage(Messages.SM_GOLDCHANGED, Gold, HUtil32.LoWord(GameGold), HUtil32.HiWord(GameGold), 0)`；字段序见 `src/M2Server/Player/PlayObject.Socket.cs:17` `SendDefMessage(short wIdent, int nRecog, int nParam, int nTag, int nSeries)` ⇒ **recog = 当前 Gold（语义值，不是 ActorId）**、param/tag = GameGold 的低/高 16 位、series = 0。Rust 同形：`mir2-rs/bins/game-svr/src/inbound.rs:440-448` `sm_goldchanged(gold, game_gold)` → `def(SM_GOLDCHANGED, gold, lo_word(game_gold), hi_word(game_gold), 0)`（`def(ident, recog, param, tag, series)` 见 `:90`）。全局 recog 掩码会**永远吞掉金币数**（把唯一机判金币值的字段掩成假绿，同 650/622/44 的坑）⇒ **必须 `head_compare:[\"recog\"]` 取回逐值比**；param/tag 不在全局掩码里、默认逐值比，series 恒 0 也比。反例：`dropgold_zero_draw` 的判据正是「653 恰一条 + recog 与请求同源 + 金币差 0」，掩 recog 会让「金币值不对」也判绿。",
       "approved_by": "PENDING owner/coordinator review (draft: openmir2-dev-1)"
+    },
+    {
+      "ident": 621,
+      "action": "compare",
+      "reason": "SM_SENDUSEITEMS（src/OpenMir2/Messages.cs:288）：登录/装备槽下发帧；attempt14 15-T226 两侧实测 recog=0/param=0/tag=0/series=0/body_len=338/body_sha256=46a50b47… 逐字节相同。仅补登为逐字节 compare（不掩头、不掩体、不 ignore、不加 oracle_extra），消除 UNCLASSIFIED。Leader R16 裁决记录 decision fa9b03cfcef7d58713ebaee6fd2af057be425a22",
+      "tier": "L",
+      "approved_by": "Leader openmir2-s6 裁决 fa9b03cfcef7d58713ebaee6fd2af057be425a22（issue openmir2-wa-freeze-pin-20261222 design）"
     }
   ],
   "db": {

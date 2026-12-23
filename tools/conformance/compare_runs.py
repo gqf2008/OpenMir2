@@ -3645,6 +3645,11 @@ def _selftest_random_pairs(mod):
         "random_pairs: tag 不同不判红（R12 去 param/tag）", "diffs=%r" % (c["diffs"][:2],))
     chk(rules.random_branch_pairs["shape_fields"] == ["light", "phase"],
         "random_pairs: rules.json shape_fields 钉死为 light/phase（回退即红）")
+    # 621 SM_SENDUSEITEMS 严格 compare 牙（与 W-A R16 rules 副本同步，Leader decision fa9b03cf）：回删/加掩码即红
+    r621 = rules.by_ident.get(621)
+    chk(r621 is not None and r621.get("action") == "compare"
+        and not any(k in r621 for k in ("head_mask", "body_mask", "mask", "ignore")),
+        "rules.json 621 SM_SENDUSEITEMS 已登记严格 compare（无掩码/ignore；回删或加掩码即红）")
     c = run(base_o, pair(0, phase="selgate"))
     chk(c["diffs"] != [], "random_pairs: phase 改 ⇒ 判红（驱动侧标签，改名会假红——F4 已知代价）")
 
