@@ -4,6 +4,10 @@
   "required": [
     "merchant_actor"
   ],
+  "discovery": {
+    "scenario": "tools/probe/scenarios/npc_click_merchant_shabake.json",
+    "note": "确定性 discovery（卡 openmir2-probe-merchant-discovery-map3-20261222）：按名字点沙巴克铁匠，避免默认 npc_click_auto 的 auto:merchant 在 map3 视野 4 商人歧义 fail-closed（W-A1 attempt12 13-T207 实测 UNDECIDABLE）。"
+  },
   "params": {
     "make_index": 5001,
     "takeon_where": 1,

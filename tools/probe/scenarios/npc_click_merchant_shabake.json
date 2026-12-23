@@ -1,0 +1,22 @@
+{
+  "name": "npc_click_merchant_shabake",
+  "description": "确定性 discovery（R13）：placement 钉死盟重省 map 3 (320,328)——沙巴克铁匠 (332,317) 的西南邻格，按**名字**点它（click_npc: name:沙巴克铁匠），收 SM_MERCHANTSAY(643)/SM_SYSMESSAGE(100) 即成功；0 等待不依赖 RNG。替代默认 npc_click_auto（auto:merchant 在 map3 视野 4 商人歧义 fail-closed，attempt12 13-T207 实测）。",
+  "placement": {
+    "map": "3",
+    "x": 320,
+    "y": 328,
+    "note": "作 discovery 时 placement 不应用/不校验；仅作为独立场景运行时才校验本格。沙巴克铁匠 (332,317) 西南邻格，Chebyshev (12,11) 在 CM_CLICKNPC 15 格门与 view_range 12 内（MerChant.txt:82）。"
+  },
+  "steps": [
+    {
+      "click_npc": "name:沙巴克铁匠"
+    },
+    {
+      "wait_for": [
+        643,
+        100
+      ],
+      "timeout_ms": 5000
+    }
+  ]
+}
