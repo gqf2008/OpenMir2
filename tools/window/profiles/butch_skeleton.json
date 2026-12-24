@@ -177,12 +177,14 @@
       "name": "s2",
       "account": "winplay6",
       "char_name": "winplay6",
+      "password_env": "CONFORMANCE_PASSWORD_S2",
       "note": "静止观察者：基线 (291,621) 距尸体 13 格（±12 外，负向）"
     },
     {
       "name": "s3",
       "account": "winplay11",
       "char_name": "winplay11",
+      "password_env": "CONFORMANCE_PASSWORD_S3",
       "note": "静止观察者：基线 (291,622) 距尸体 12 格（边界内，正向）"
     }
   ],
