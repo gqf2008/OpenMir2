@@ -1,0 +1,215 @@
+{
+  "format": "card-window-profile/1",
+  "name": "script_sendmsg_multi_fanout",
+  "description": "R-A2 前置 T-224 SENDMSG 0–4 多接收者扇出 profile（新文件，不改 C8 script_sendmsg_zero_four.json）：三会话 s1=winplay0（点击者，0153 (15,7) 药店正东）、s2=winplay1（password_env=CONFORMANCE_PASSWORD_S2，0153 (15,12)，距药店 (14,7) Chebyshev 5 在 SendRefMsgRange=12 内部避开边界）、s3=winplay2（password_env=CONFORMANCE_PASSWORD_S3，异图 0122 (29,33)）。fixtures.files 注入药店-0153.txt：@main 只放 #SAY 菜单不执行 SENDMSG（避免初始点击扇出混入后续窗口），把 C8 挤在 @main 的五块拆到五个独立标签 @m0..@m4，每个标签仅一个 #IF/#ACT 动作 SENDMSG m RA2SMm（oracle GotoLableQuestActionProcess 每标签首注册动作语义 + 互不碰撞的唯一标记 RA2SM0..RA2SM4，使每个模式可独立紧跟一个 expect_recipients 按 seq>start_seq 精确测收件会话集合，不用一个 expect_recipients 测同批多个模式）。源码口径（ExecutionProcessingSys.cs:3168-3183 ActionOfLineMsg）：case0/1/2/3 全走 SendBroadCastMsg(..., MsgType.System) ⇒ 全部发 SM_SYSMESSAGE(100)（不是 40！case1 文本 `(*) RA2SM1`，case2 `[药店]RA2SM2`，case3 `[winplay0]RA2SM3`），WorldServer.cs:1897-1906 EnableChatServer=false 时遍历全服 PlayObjectList 非 Ghost 玩家 ⇒ 跨图 s3 也收 100；仅 case4 `normNpc.SendSayMsg`（:3182）→ SendRefMsg(RM_HEAR) 在 normNpc（药店 Envir≠null）周围 ±12 内扇 SM_HEAR(40)，跨图 s3 不收。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 20000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "files": {
+      "Envir/Market_Def/沙巴克/药店-0153.txt": "[@main]\n请选择: <模式0/@m0> <模式1/@m1> <模式2/@m2> <模式3/@m3> <模式4/@m4>\n\n[@m0]\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 0 RA2SM0\n\n[@m1]\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 1 RA2SM1\n\n[@m2]\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 2 RA2SM2\n\n[@m3]\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 3 RA2SM3\n\n[@m4]\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 4 RA2SM4\n"
+    },
+    "note": "R-A2 前置 T-224：药店-0153.txt 拆为 @m0..@m4 五个独立 SENDMSG 标签（标记 RA2SM0..RA2SM4）。fixtures.files 走既有 sha 门：restore 后/起栈前备份 before_sha256 → GBK 原子写 → 读回 after_sha256；停栈后 restore_fixtures 还原并记 restore_sha256（须 == before_sha256；新建文件还原时删除）；只写私有测试 Envir 根，不改冻结 Envir；两侧由 _check_fixture_symmetry 核同声明。"
+  },
+  "sessions": [
+    {
+      "name": "s1",
+      "account": "winplay0",
+      "char_name": "winplay0",
+      "server_name": "热血传奇",
+      "placement": {
+        "map": "0153",
+        "x": 15,
+        "y": 7,
+        "note": "点击者 s1 药店 (14,7) 正东邻格"
+      }
+    },
+    {
+      "name": "s2",
+      "account": "winplay1",
+      "char_name": "winplay1",
+      "server_name": "热血传奇",
+      "password_env": "CONFORMANCE_PASSWORD_S2",
+      "placement": {
+        "map": "0153",
+        "x": 15,
+        "y": 12,
+        "note": "近距接收者 s2 距药店 (14,7) Chebyshev 5（<11 避开 ±12 边界）"
+      }
+    },
+    {
+      "name": "s3",
+      "account": "winplay2",
+      "char_name": "winplay2",
+      "server_name": "热血传奇",
+      "password_env": "CONFORMANCE_PASSWORD_S3",
+      "placement": {
+        "map": "0122",
+        "x": 29,
+        "y": 33,
+        "note": "跨图接收者 s3 在 0122 (29,33)：收 100 全服广播、不收 0153 药店的 40"
+      }
+    }
+  ]
+}
