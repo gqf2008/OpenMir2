@@ -130,12 +130,27 @@ def probe_tick32_powershell(
     return True, v, None
 
 
+def _kernel32_handle():
+    """返回独立的 WinDLL 实例（而非共享的 ctypes.windll.kernel32），避免 restype 声明污染共享函数对象缓存。"""
+    return ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+
+
 def read_uptime_days_best_effort() -> Optional[float]:
-    """尽力读取系统 64 位 uptime（天），失败返回 None；绝不用于符号或文案判定。"""
+    """尽力读取系统 64 位 uptime（天），失败返回 None；绝不用于符号或文案判定。
+
+    GetTickCount64 返回值类型是 ULONGLONG（64 位无符号）；ctypes 默认 restype 是 c_int（32 位有符号），
+    会在 uptime 超过 2^31 ms（约 24.8551 天）后把参考值截断成负数。这里在独立 WinDLL 实例上显式设置
+    GetTickCount64.restype = ctypes.c_ulonglong，只改本实例的函数对象签名，不影响其它调用方。
+    """
     try:
         if os.name != "nt":
             return None
-        ms = ctypes.windll.kernel32.GetTickCount64()  # type: ignore[attr-defined]
+        k32 = _kernel32_handle()
+        fn = k32.GetTickCount64
+        fn.restype = ctypes.c_ulonglong
+        ms = int(fn())
+        if ms < 0:
+            return None
         return float(ms) / 86400000.0
     except Exception:
         return None
