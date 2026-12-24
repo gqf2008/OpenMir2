@@ -4524,6 +4524,19 @@ def _selftest_scenario_discovery():
 
 
 def _selftest_helpers():
+    # 自测失败诊断牙（卡 openmir2-r3-selftest-mir2probe-flake-20261224）：裸 assert 空消息与常规异常都必须含检查名/类型/位置
+    _bare_line = None
+    try:
+        assert 1 == 2
+    except AssertionError as _ex:
+        _bare_line = _format_selftest_failure("probe-bare-assert", _ex)
+    assert _bare_line is not None and "probe-bare-assert: AssertionError:" in _bare_line, _bare_line
+    assert "<empty message>" in _bare_line and "mir2_probe.py:" in _bare_line, _bare_line
+    try:
+        raise ValueError("boom-detail")
+    except ValueError as _ex2:
+        _v_line = _format_selftest_failure("probe-val-err", _ex2, unexpected=True)
+    assert "probe-val-err: unexpected ValueError: boom-detail (" in _v_line and "mir2_probe.py:" in _v_line, _v_line
     body = gamegate_login_body("acct", "hero", "777")
     assert body == b"**acct/hero/777/1200409180/1200409180", body
     text = "*甲/0/1/22/0/乙/1/2/3/1/"
@@ -8518,8 +8531,29 @@ def _selftest_last_turn_guard():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _format_selftest_failure(name, ex, unexpected=False):
+    """selftest 失败诊断格式化（纯自测辅助）：检查名 + 异常类型 + 消息 + 内层 file:line。
+
+    裸 assert（str(ex) 为空）也绝不输出空白详情；无 traceback 的手工异常也有兜底位置说明。
+    """
+    msg = str(ex)
+    try:
+        tb = getattr(ex, "__traceback__", None)
+        if tb is not None:
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            loc = "%s:%d" % (tb.tb_frame.f_code.co_filename, tb.tb_lineno)
+        else:
+            loc = "<no-traceback>"
+    except Exception:  # noqa: BLE001 - 诊断格式化本身绝不抛出，避免在 except 分支二次异常掩盖失败检查名
+        loc = "<traceback-unavailable>"
+    kind = ("unexpected " if unexpected else "") + type(ex).__name__
+    return "%s: %s: %s (%s)" % (name, kind, msg if msg else "<empty message>", loc)
+
+
 def run_selftest():
     fails = []
+    fail_names = []
     checked = [0]
 
     def check(name, fn):
@@ -8528,9 +8562,15 @@ def run_selftest():
             detail = fn()
             print("  [ok] %-24s %s" % (name, detail if detail is not None else ""))
         except AssertionError as ex:
-            fails.append("%s: %s" % (name, ex))
+            entry = _format_selftest_failure(name, ex)
+            fails.append(entry)
+            fail_names.append(name)
+            print("SELFTEST_CHECK_FAIL " + entry, file=sys.stderr, flush=True)
         except Exception as ex:  # noqa: BLE001
-            fails.append("%s: unexpected %s: %s" % (name, type(ex).__name__, ex))
+            entry = _format_selftest_failure(name, ex, unexpected=True)
+            fails.append(entry)
+            fail_names.append(name)
+            print("SELFTEST_CHECK_FAIL " + entry, file=sys.stderr, flush=True)
 
     print("mir2_probe selftest (offline, no sockets):")
     check("fixture conn-0001.s2c", lambda: _selftest_replay_fixture(
@@ -8576,6 +8616,8 @@ def run_selftest():
         print("mir2_probe selftest: FAIL")
         for f in fails:
             print("  -", f)
+        print("mir2_probe selftest FAILED %d/%d checks: %s" % (len(fails), checked[0], ", ".join(fail_names)),
+              file=sys.stderr, flush=True)
         return 2
     print("mir2_probe selftest: OK (%d checks; fixtures replayed at 1/2/3/5/7/11/13/17/64-byte chunks)"
           % checked[0])
@@ -9078,6 +9120,21 @@ def _selftest_conn_semantics():
     import shutil
     import tempfile
     tmp = tempfile.mkdtemp(prefix="mir2probe-conn-")
+    # selftest 确定性虚拟时钟（卡 openmir2-r3-selftest-mir2probe-flake-20261224；只作用于本自测函数）：
+    # 生产 wait_idents 以 now >= deadline 判退出却返回 int((now - t0)*1000) 截断值，在 epoch 秒浮点精度下
+    # (t0+0.03-t0)*1000 = 29.999971…；当 OS 时钟 tick 与整 30ms 边界对齐时，旧自测墙钟下会偶发 waited=29。
+    # 本卡写集仅限自测部分、不改生产 Conn.wait_idents，也不放宽任何生产行为断言（下方原断言逐字保留）：
+    # 改用从 0 起每次读取推进 5ms 的整数毫秒分子虚拟时钟（5 整除 30，t=30ms 时 now=0.03、int(0.03*1000)=30），
+    # 保证自测断言完全脱离真实时钟 tick 相位与调度抖动。
+    _orig_time = time.time
+    _clk_ms = [0]
+
+    def _virtual_time(_s=_clk_ms):
+        v = _s[0] / 1000.0
+        _s[0] += 5
+        return v
+
+    time.time = _virtual_time
     try:
         args = argparse.Namespace(out=tmp, no_auto_handshake=False)
         run = Run(args)
@@ -9127,6 +9184,7 @@ def _selftest_conn_semantics():
         assert len(c2s_meta) == 1 and c2s_meta[0]["capture"] == "on", c2s_meta
         return "%d s2c frames（c2s 另存 %d 条），2 auto replies" % (len(rows), len(c2s_rows))
     finally:
+        time.time = _orig_time
         shutil.rmtree(tmp, ignore_errors=True)
 
 
