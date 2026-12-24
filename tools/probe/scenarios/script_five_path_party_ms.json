@@ -1,0 +1,109 @@
+{
+  "name": "script_five_path_party_ms",
+  "description": "R-A2 前置 T-211 组队路多会话场景（sessions=[s1,s2]，s1=winplay0 团长、s2=winplay1 队员）：1) s2 send CM_GROUPMODE(1019) param=1（12B 头 Param=nParam2=1）→ expect_recipients 精确 {ident:659,param:1} sessions={s2}：C# PlayObject.Message.cs:912-929 nParam2!=0 ⇒ AllowGroup=true，SendDefMessage(SM_GROUPMODECHANGED,0,1,0,0) 只发自己；Rust party.rs:600-621 同构。2) s1 send CM_CREATEGROUP(1020) text=winplay1（C# processMsg.Msg.Trim() / Rust tail.trim()，两侧 ClientCreateGroup 均按全服角色名查找无距离门）→ 立即唯一针对本触发的 expect_recipients 断言 QFunction 桥标记 100（正文包含唯一串 `ra2nobody 现在不在线，或在其它服务器上!!!`）sessions={s1}：ClientCreateGroup 四个失败支（-1..-4，Operate.cs:814-832 发 661）均不成立才走到 :838-843：发 660 SM_CREATEGROUP_OK 给团长、SendGroupMembers 给两成员 667、JoinGroup 文本给两成员 100，最后 FunctionNPC.GotoLable(this,'@GroupCreate') 在 QFunction 执行 GMEXECUTE VV踢人 ra2nobody，其 100 回执只发给 playerActor=团长 s1 ⇒ 该 expect_recipients 同时证明建组成功且 PartyEvent→@GroupCreate→GMEXECUTE 全链在 s1 落地、未发给 s2。精确 660/667/入组 100 头尾与逐会话序列由默认跨栈严格 compare（compare_extra=[]）核验；末步 s2 say 活性标记 expect_recipients 40={s1,s2} 证两成员在线互达。",
+  "sessions": [
+    "s1",
+    "s2"
+  ],
+  "steps": [
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s1 团长登录帧累计确认"
+    },
+    {
+      "session": "s2",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s2 队员登录帧累计确认"
+    },
+    {
+      "session": "s2",
+      "sleep": {
+        "ms": 400
+      },
+      "note": "入图 settle"
+    },
+    {
+      "session": "s2",
+      "send": {
+        "ident": 1019,
+        "recog": 0,
+        "param": 1,
+        "tag": 0,
+        "series": 0
+      },
+      "note": "CM_GROUPMODE(1019) nParam2=Param=1 开启允许组队"
+    },
+    {
+      "expect_recipients": {
+        "ident": 659,
+        "recog": 0,
+        "param": 1,
+        "tag": 0,
+        "series": 0,
+        "sessions": [
+          "s2"
+        ],
+        "settle_ms": 200,
+        "timeout_ms": 5000
+      },
+      "note": "SM_GROUPMODECHANGED(659) param=1 只发 s2（精确 {s2}，s1 不收）"
+    },
+    {
+      "session": "s1",
+      "send": {
+        "ident": 1020,
+        "recog": 0,
+        "param": 0,
+        "tag": 0,
+        "series": 0,
+        "text": "winplay1"
+      },
+      "note": "团长 s1 发 CM_CREATEGROUP(1020) 尾 GBK=winplay1"
+    },
+    {
+      "expect_recipients": {
+        "ident": 100,
+        "body_text_contains": "ra2nobody 现在不在线，或在其它服务器上!!!",
+        "sessions": [
+          "s1"
+        ],
+        "settle_ms": 600,
+        "timeout_ms": 8000
+      },
+      "note": "组队成功 → PartyEvent @GroupCreate → QFunction GMEXECUTE 桥唯一标记 100 精确只到团长 {s1}（建组失败会发 661 而无此 100；错发 s2 也会致集合不符）"
+    },
+    {
+      "session": "s2",
+      "say": "RA2PARTYMSALIVE",
+      "note": "队员 s2 活性发言（与 s1 Chebyshev 1 在 SendRefMsgRange=12 内，两人均自/互收 40）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "body_text_contains": "RA2PARTYMSALIVE",
+        "sessions": [
+          "s1",
+          "s2"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 5000
+      },
+      "note": "队员活性 40 收件集合 {s1,s2}，并排空建组同批 660/667/入组文本供默认跨栈严格逐会话 compare"
+    }
+  ]
+}
