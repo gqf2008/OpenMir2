@@ -16,8 +16,14 @@
 //   2. 怪物掉落在地图**生成时**预算（`WorldServer.MonGen.cs:440` 的时机）；
 //   3. 死亡时走 oracle `DieDropItems` 的掉落结算：`GetDropPosition` 只做格子扫描，
 //      **不**把物品加进地图（`Envir.AddItemToMap` 首行 `MapItem.ItemId == 0` 门恒真 ⇒ 掉落恒不落地）。
-//   4. `attack`：`GetBaseAttackPoewr()` → `_Attack` → 若 `target.Race > ActorRace.Play` 则
+//   4. `attack`：`GetBaseAttackPoewr()` → `_Attack` → 若玩家近战且 `_Attack` 返回 true 则
+//      `SetTargetCreat(target)`（`PlayObject.Attack.cs:75` `AttackDir` 成功支，
+//      `BaseObject.Attack.cs:10-19`；T-355 R2 起纳入，次级技能伤害不在本子集与 Rust
+//      `attack_cmd` 普攻 `hit_mode=0` 对齐）→ 若 `target.Race > ActorRace.Play` 则
 //      `target.SetLastHiter(攻击方)`（折叠 `RM_STRUCK` 消息，见 `StubsCombat.cs::_Attack` 注释）。
+//      每轮 AOI（步骤 4）之后补玩家 `base.Run` 的 `TargetCret` 清理段（`BaseObject.Base.cs:112-117`，
+//      对应 `WorldServer.cs:795` 先 `SearchViewRange`、`:826` `Run()` 末尾 `base.Run()` 后清理），
+//      与 Rust `tick_tail_aoi` 中 `OutputAoi` 后的 `cleanup_players_target_cret_post_aoi` 同位。
 //
 // 随机源：`ParityGolden.M2Share.RandomNumber`（真实 RandomNumber.cs，反射注入种子）。
 
@@ -343,10 +349,18 @@ internal static class Program
                         {
                             // C# `PlayObject.AttackDir`（`PlayObject.Attack.cs:73-77`）的子集：
                             // 先 `GetBaseAttackPoewr()`（消耗攻击力 RNG），再 `_Attack(nPower, target)`
-                            // （消耗命中/护甲 RNG），最后 `AttackSuccess`（玩家攻方有目标 ⇒ 再抽一次
-                            // `Random(5)`，`PlayObject.Attack.cs:225`）。技能与 `GetAttackPowerHit` 不在此子集。
+                            // （消耗命中/护甲 RNG），`AttackDir` 在 `_Attack` 返回 true 时调
+                            // `SetTargetCreat(attackTarget)`（`BaseObject.Attack.cs:13-15`，零抽数，T-355 R2 补入），
+                            // 最后 `AttackSuccess`（玩家攻方有目标 ⇒ 再抽一次 `Random(5)`，
+                            // `PlayObject.Attack.cs:225`）。技能与 `GetAttackPowerHit` 不在此子集
+                            // （对应 Rust `attack_cmd` 默认普攻 `hit_mode=0`，`skill_attack_damage_impl`
+                            // 对非 4/5/8 模式空返回，故无次级写靶分歧）。
                             int nPower = attackerObj.GetBaseAttackPoewr();
-                            attackerObj._Attack(nPower, attackVictim);
+                            bool attackOk = attackerObj._Attack(nPower, attackVictim);
+                            if (attackerObj.Race == 0 && attackOk)
+                            {
+                                attackerObj.SetTargetCreat(attackVictim);
+                            }
                             if (attackerObj.Race == 0)
                             {
                                 attackerObj.AttackSuccess();
@@ -534,6 +548,19 @@ internal static class Program
                     a.SearchTick = (int)VirtualClock.Now;
                     a.SearchViewRange();
                 }
+            }
+            // 4.5) 玩家 `base.Run` 的 `TargetCret` 清理段（`BaseObject.Base.cs:112-117`）：
+            // 位置在 AOI 之后、输出快照之前——对应真实 `WorldServer.cs:792-795` 先 `SearchViewRange`
+            // 后 `:826` `playObject.Run()`（其末尾 `:765` `base.Run()` 跑本清理段）的本轮末态，
+            // 与 Rust `tick_tail_aoi` 中 `OutputAoi` 段之后的 `cleanup_players_target_cret_post_aoi` 同位。
+            // 只遍历 `order` 快照；`ClearTargetCreat` 只改 `VisibleActors` 与自身 `TargetCret`，不改 `actors`/`order`。
+            foreach (int id in order.ToList())
+            {
+                if (!actors.TryGetValue(id, out ActorStub a1) || a1.Race != 0 || a1.Ghost)
+                {
+                    continue;
+                }
+                a1.BaseRunTargetCretCleanup();
             }
             // 5) 输出
             sb.Append("tick ").Append(tick).Append(" clock ").Append(VirtualClock.Now).Append('\n');

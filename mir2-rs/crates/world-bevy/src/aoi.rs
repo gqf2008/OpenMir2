@@ -2459,6 +2459,24 @@ pub struct AoiScratch {
     pub incremental: Vec<AoiIncremental>,
 }
 
+impl AoiScratch {
+    /// 外部（`OutputAoi` 之外，如玩家 post-AOI `base.Run` `TargetCret` 清理 `ClearTargetCreat`）
+    /// 从观察者 `visible_actors` 静默移除条目后调用：注销该观察者的增量索引项，使其下一次
+    /// `SearchViewRange` 搜索门到期时命中 `search_view_range_incremental` 的 `None` 分支，自动
+    /// 回退一次完整 legacy `search_view_range_with_updates` 并由 `state.register` 重建索引。
+    ///
+    /// 为什么不能只标 `visible_dirty`：增量 `to_add` 只枚举 `pending`（目标侧状态/格子变化），
+    /// 而 `ClearTargetCreat` 移出的是**尸体**——尸体在 `aoi_visible_predicate` 下仍 `entity_visible=true`
+    /// 且移除后未必再有目标侧变化，永远不会进 `pending`；同时 `visible_set` 缓存仍残留该目标。
+    /// 注销后下一趟完整 legacy 扫描与 C# `SearchViewRange` 逐字节等价（重入 `Show` 出 `32`，
+    /// 已不在 `visible_actors` 故不进 legacy `removed`，不产 `RM_DISAPPEAR(30)`），只多一次窗口全扫。
+    pub(crate) fn note_external_visible_remove(&mut self, map_id: usize, viewer: i32) {
+        if let Some(inc) = self.incremental.get_mut(map_id) {
+            inc.unregister(viewer);
+        }
+    }
+}
+
 /// `OutputAoi` 系统的输出（facade 跑完 schedule 后转抄进 `TickRecord`）。
 #[derive(Resource, Default)]
 pub struct AoiOut {
