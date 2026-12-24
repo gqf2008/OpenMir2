@@ -6337,7 +6337,7 @@ pub(crate) fn base_object_run_monster_impl_cached<A: crate::entity::EntityAccess
 ///
 /// 旧 facade 版本（`fn target_cret_cleanup(&mut World, …)`）在 `base_object_run_monster`
 /// 全量 port 后已无调用方 ⇒ 删除（不留第二份不可达实现）。
-fn target_cret_cleanup_impl<A: crate::entity::EntityAccess>(
+pub(crate) fn target_cret_cleanup_impl<A: crate::entity::EntityAccess>(
     access: &mut A,
     actor_id: i32,
     now: i64,

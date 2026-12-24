@@ -12087,6 +12087,7 @@ impl World {
     /// `Run` 方法 ⇒ 在 [`World::tick`] 的 AOI 段之前补这一趟（`race == Play && !Ghost`，
     /// `Ghost` 玩家已从 `PlayObjectList` 移除、不再 Run，见 `WorldServer.cs:708-711`）。
     /// 30s 门在 [`World::verify_map_time`] 内 ⇒ 常态每 tick 只是一次整数比较。
+    /// 同段还跑 `base.Run` 的 `TargetCret` 清理（`BaseObject.Base.cs:112-117` ⇒ `ClearTargetCreat` `:568-585`）。
     /// **P4**：`verify_players_map_time` 的 facade/段共用实现（槽位序 + 30s 门在 `verify_map_time_impl`）。
     pub(crate) fn verify_players_map_time_impl<A: crate::entity::EntityAccess>(
         access: &mut A,
@@ -12103,6 +12104,10 @@ impl World {
         }
         for id in ids {
             Self::verify_map_time_impl(access, sim, id);
+            // `base.Run` `TargetCret` 清理段（`BaseObject.Base.cs:112-117`）：目标死亡/幽灵/
+            // 跨图/超距 15 格/超 30s 焦点期 ⇒ `ClearTargetCreat` 静默移出 `visible_actors`
+            // 并清 `TargetCret`（不发 `RM_DISAPPEAR`），下一轮 `SearchViewRange` 才重入 `Show`。
+            crate::monai::target_cret_cleanup_impl(access, id, sim.clock_ms);
         }
     }
 
@@ -13773,6 +13778,18 @@ impl World {
             twin_hit_consumed: mode_result.twin_hit_consumed,
         });
         let now = sim.clock_ms;
+        // `BaseObject.AttackDir`（`BaseObject.Attack.cs:10-19`）在 `_Attack` 返回 true 时
+        // `SetTargetCreat(attackTarget)`（`BaseObject.Base.cs:557-561`：写 `TargetCret` +
+        // `TargetFocusTick`）。`_Attack` 返回 true 当且仅当护甲后倍率前 `nPower > 0`
+        // （`BaseObject.Attack.cs:51-58`），即 `AttackOutcome.struck_power`（`combat.rs:1434-1438`，
+        // 未命中/非正当目标/零伤害时恒 0）。`PlayObject.Attack.cs:75` 近战主击走此路径。
+        if outcome.struck_power > 0
+            && access
+                .get(actor_id)
+                .is_some_and(|e| e.race == crate::entity::ACTOR_RACE_PLAY)
+        {
+            crate::monai::set_target_creature_impl(access, sim, actor_id, target_id);
+        }
         // **② 实体投影**（卡 `openmir2-attack-battle-state`）：消费同步落到实体 `player_run`——清标志 +
         // 刷世界时钟戳（oracle `PlayObject.Attack.cs:592-593` / `:598-599` 的 `Latest*Tick = GetTickCount()`；
         // 实体戳给到期阶段读，与施放臂的 `project_*_hit` 同一口径）。
@@ -13998,7 +14015,8 @@ impl World {
     /// 4. 命中骰 1 抽：`RandomByte(SpeedPoint) < HitPoint`（严格 `<`，无 `hit_point > 0` 门）；
     /// 5. 命中 ⇒ `StruckDamage(n_sec)`（**不减 AC**，含玩家耐久抽）→ 写回 hp/use_items →
     ///    500ms `RM_REFMESSAGE` → 非玩家目标 `RM_STRUCK`（`wParam = nSecPwr`）→ `SetLastHiter`；
-    /// 6. `SetTargetCreat`：**可打即写**（命中与否都写，末值胜；J14）；
+    /// 6. `SetTargetCreat`：次级段内**可打即写**（命中与否都写，次级段内末值胜；J14）；随后主击
+    ///    `AttackDir` 若 `_Attack` 成功会再覆盖为主目标（`PlayObject.Attack.cs:74-75` 顺序，见 `attack_once_impl`）；
     /// 7. 返回值只含**命中**邻居（B2）；`AttackOutcome.power = n_sec`、`struck_power` = 送入
     ///    延迟消息的 `nSecPwr`（`u16` 饱和截断，`n_sec` 本身以 `i32` 进消息）。
     fn skill_attack_damage_impl<A: crate::entity::EntityAccess>(
@@ -16394,6 +16412,231 @@ mod tests {
             vec![p1, p2],
             "钳制事件按槽位序进 record"
         );
+    }
+
+    /// 构造玩家近战 `SetTargetCreat` 夹具：玩家 `(10,10)` 高命中高攻，`chicken` 位 `(11,10)`。
+    fn melee_set_target_probe_world(mon_hp: u16) -> (World, i32, i32) {
+        let mut w = World::new(64, 64);
+        w.clock_ms = 100_000;
+        w.rng = RandomNumber::with_seed(42);
+        let mut hero = crate::EntitySpawn::new(0, "hero", 10, 10);
+        hero.race = crate::entity::ACTOR_RACE_PLAY;
+        hero.dc = 30;
+        hero.hit_point = 100;
+        hero.hp = 100;
+        hero.max_hp = 100;
+        let hero = w.add_entity(hero);
+        let mut mon = crate::EntitySpawn::new(0, "chicken", 11, 10);
+        mon.race = crate::entity::ACTOR_RACE_MONSTER;
+        mon.hp = mon_hp;
+        mon.max_hp = mon_hp;
+        mon.ac = 0;
+        mon.hit_point = 0;
+        mon.speed_point = 0;
+        let mon = w.add_entity(mon);
+        // 锁住实体自身 SearchViewRange 节流门（本组测试显式调 search_view_range_now），
+        // 防止 tick 内 AOI 扫描器重排 `visible_actors` 干扰清理断言。
+        for p in [hero, mon] {
+            w.entities.get_mut(p).unwrap().ai.search_tick = 10_000_000;
+        }
+        w.tick();
+        (w, hero, mon)
+    }
+
+    /// 牙 1：玩家近战实际伤害 >0（`_Attack` 返回 true）必须写回 `target_creature` 与
+    /// `target_focus_tick`（oracle `BaseObject.Attack.cs:13-15` `SetTargetCreat`）。
+    /// 红检：删 `attack_once_impl` 里的 `set_target_creature_impl` 调用块 ⇒ `target_creature` 为 None ⇒ 红。
+    #[test]
+    fn melee_set_target_cret_persists_on_player_positive_hit() {
+        let (mut w, hero, mon) = melee_set_target_probe_world(100);
+        assert_eq!(w.entities.get(hero).unwrap().ai.target_creature, None);
+        let out = w.attack_once(hero, mon).expect("近战必须结算");
+        assert!(
+            out.struck_power > 0,
+            "夹具必须打出护甲后正伤害（_Attack 返回 true）"
+        );
+        let e = w.entities.get(hero).unwrap();
+        assert_eq!(
+            e.ai.target_creature,
+            Some(mon),
+            "命中后 TargetCret 必须持久化到实体"
+        );
+        assert_eq!(
+            e.ai.target_focus_tick, w.clock_ms,
+            "TargetFocusTick 取当前世界时钟"
+        );
+    }
+
+    /// 牙 2：玩家 `TailVerifyMapTime` 段清理死目标 `TargetCret` 并从 `visible_actors` 静默移除，
+    /// 保留邻近活目标。
+    /// 红检：删 `verify_players_map_time_impl` 循环里的 `target_cret_cleanup_impl` 调用 ⇒ 前两条断言红。
+    #[test]
+    fn tail_verify_map_time_clears_dead_target_cret_but_keeps_live_target() {
+        let mut w = World::new(64, 64);
+        let mk = |w: &mut World, name: &str, race: u8, x: i32, y: i32| {
+            let mut e = crate::EntitySpawn::new(0, name, x, y);
+            e.race = race;
+            e.hp = 100;
+            e.max_hp = 100;
+            w.add_entity(e)
+        };
+        let p1 = mk(&mut w, "p1", crate::entity::ACTOR_RACE_PLAY, 10, 10);
+        let p2 = mk(&mut w, "p2", crate::entity::ACTOR_RACE_PLAY, 20, 20);
+        let m_dead = mk(&mut w, "m_dead", crate::entity::ACTOR_RACE_MONSTER, 11, 10);
+        let m_live = mk(&mut w, "m_live", crate::entity::ACTOR_RACE_MONSTER, 21, 20);
+        for id in [p1, p2, m_dead, m_live] {
+            w.entities.get_mut(id).unwrap().ai.search_tick = 10_000_000;
+        }
+        w.tick(); // 全部 Enter 落格
+        w.entities.get_mut(m_dead).unwrap().life_cycle.death = true;
+        let now = w.clock_ms;
+        {
+            let b = w.entities.map_binding_mut(p1).unwrap();
+            b.visible_actors.push(crate::entity::VisibleBaseObject {
+                target: m_dead,
+                flag: crate::entity::VisibleFlag::Invisible,
+            });
+        }
+        w.entities.get_mut(p1).unwrap().ai.target_creature = Some(m_dead);
+        w.entities.get_mut(p1).unwrap().ai.target_focus_tick = now;
+        {
+            let b = w.entities.map_binding_mut(p2).unwrap();
+            b.visible_actors.push(crate::entity::VisibleBaseObject {
+                target: m_live,
+                flag: crate::entity::VisibleFlag::Invisible,
+            });
+        }
+        w.entities.get_mut(p2).unwrap().ai.target_creature = Some(m_live);
+        w.entities.get_mut(p2).unwrap().ai.target_focus_tick = now;
+
+        w.tick(); // 走真实 `TailVerifyMapTime` 段系统
+
+        assert_eq!(w.entities.get(p1).unwrap().ai.target_creature, None);
+        assert!(
+            !w.entities
+                .map_binding(p1)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == m_dead),
+            "ClearTargetCreat 必须把死目标从 visible_actors 静默移除"
+        );
+        assert_eq!(
+            w.entities.get(p2).unwrap().ai.target_creature,
+            Some(m_live),
+            "邻近活目标且焦点未超时的 TargetCret 不得被误清"
+        );
+        assert!(
+            w.entities
+                .map_binding(p2)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == m_live),
+            "活目标仍留在 visible_actors"
+        );
+        assert!(
+            !w.entities.get(m_dead).unwrap().ghost,
+            "ClearTargetCreat 不得把目标置 Ghost（目标仍在原格等重显）"
+        );
+    }
+
+    /// 牙 3：构造级完整离线链——近战杀目标 → `TailVerifyMapTime` 清理 → `search_view_range_now`
+    /// 后死目标以 `Show` 重入 `visible_actors`（宿主据此调 `appear_frames(dead=true)` 出单帧
+    /// `SM_DEATH(32)`，见 `bins/game-svr/src/downlink.rs` `appear_frames` 及既有 `redcheck_appear_dead_*`），
+    /// 且 `search_view_range_now` 的 `removed` 为空（不走 `Hidden` 移除 ⇒ 不产 `RM_DISAPPEAR(30)`）。
+    /// 红检：删 `attack_once_impl` 的 `SetTargetCreat` 块或 `verify_players_map_time_impl` 的清理调用 ⇒ 重入 `Show` 断言红。
+    #[test]
+    fn melee_kill_then_cleanup_and_reshow_emits_dead_show_state() {
+        use crate::entity::VisibleFlag;
+        let (mut w, hero, mon) = melee_set_target_probe_world(1);
+        // 模拟目标此前已在玩家可见列表（活状态时见过），否则谈不上「重」入列。
+        {
+            let b = w.entities.map_binding_mut(hero).unwrap();
+            b.visible_actors.push(crate::entity::VisibleBaseObject {
+                target: mon,
+                flag: VisibleFlag::Invisible,
+            });
+        }
+        let out = w.attack_once(hero, mon).expect("近战必须结算");
+        assert!(
+            out.killed && out.struck_power > 0,
+            "1 HP 目标一刀击杀且 nPower>0"
+        );
+        assert_eq!(
+            out.target_hp_after, 0,
+            "击杀后目标 HP=0（Death 旗在随后 tick 的非玩家死亡结算段置位）"
+        );
+        assert_eq!(w.entities.get(hero).unwrap().ai.target_creature, Some(mon));
+
+        w.tick(); // 下一拍 `TailVerifyMapTime` 清理死亡目标 TargetCret
+
+        assert_eq!(w.entities.get(hero).unwrap().ai.target_creature, None);
+        assert!(
+            !w.entities
+                .map_binding(hero)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == mon),
+            "清理后目标不在 visible_actors 中（否则 SearchViewRange 只会标 Invisible 而非 Show）"
+        );
+        let removed = w.search_view_range_now(hero);
+        assert!(
+            removed.is_empty(),
+            "重显链不得经 Hidden 移除（removed 空 ⇒ 不发 30）"
+        );
+        let shows: Vec<i32> = w
+            .entities
+            .map_binding(hero)
+            .unwrap()
+            .visible_actors
+            .iter()
+            .filter(|v| v.flag == VisibleFlag::Show)
+            .map(|v| v.target)
+            .collect();
+        assert!(
+            shows.contains(&mon),
+            "死目标必须以 Show 新入列重现，shows={shows:?}"
+        );
+        assert!(
+            w.entities.get(mon).unwrap().death,
+            "重显时 target.death 仍为 true ⇒ appear_frames 走 32 支"
+        );
+    }
+
+    /// 牙 4：未命中（`struck_power == 0`）不写 `TargetCret`（`_Attack` 返回 false 门）。
+    /// 红检：把 `outcome.struck_power > 0` 改成 `>= 0`（或恒 true）⇒ 哨兵被覆盖 ⇒ 红。
+    #[test]
+    fn melee_set_target_cret_skipped_on_miss() {
+        let mut found = false;
+        for seed in 1i32..200 {
+            let (mut w, hero, mon) = melee_set_target_probe_world(100);
+            // 提高目标敏捷使命中骰可失败（HitPoint < RandomByte(SpeedPoint)）。
+            w.entities.get_mut(mon).unwrap().vitals.hit_point = 100;
+            w.entities.get_mut(mon).unwrap().vitals.speed_point = 100;
+            w.entities.get_mut(hero).unwrap().vitals.hit_point = 1;
+            w.rng = RandomNumber::with_seed(seed);
+            w.entities.get_mut(hero).unwrap().ai.target_creature = Some(999_999);
+            w.entities.get_mut(hero).unwrap().ai.target_focus_tick = -777;
+            let out = w.attack_once(hero, mon).expect("近战必须结算");
+            if out.struck_power == 0 {
+                assert!(!out.hit, "struck_power==0 对应未命中/未造成伤害");
+                let e = w.entities.get(hero).unwrap();
+                assert_eq!(
+                    e.ai.target_creature,
+                    Some(999_999),
+                    "未命中不得改写 TargetCret"
+                );
+                assert_eq!(
+                    e.ai.target_focus_tick, -777,
+                    "未命中不得刷新 TargetFocusTick"
+                );
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "1..200 种子内必须找到至少一个未命中样本");
     }
 
     crate::stage_spec!(
@@ -27394,28 +27637,84 @@ mod c2_secondary_tests {
         (w, p, bid, cid)
     }
 
-    /// T11（P3 口径）：扫描序末位 C 是**未中格**时末值仍必须是 C（=未中也写）；
-    /// 「仅命中才写」的变体末值=B（先命中的 UpRight 格），删整段=旧值/None ⇒ 本断言两种改坏都红。
+    /// T11（J14 次级段内末值：命中/未中都写）+ T-355 主击 `AttackDir` 覆盖顺序：
+    /// oracle `PlayObject.Attack.cs:74-75` 先 `SkillAttackDamage`（`SwordWideAttack` 在
+    /// `BaseObject.Attack.cs:134` 未中也 `SetTargetCreat`）后 `AttackDir(attackTarget, ...)`；
+    /// 后者在 `_Attack` 返回 true 时 `SetTargetCreat(attackTarget)`（`BaseObject.Attack.cs:14-15`）覆盖主目标。
+    ///
+    /// `c2_fixture` 的 `main` 默认 `hit_point=0`，而 `_Attack` 未中门带 `if (targetObject.HitPoint > 0)`
+    /// （`BaseObject.Attack.cs:39`）⇒ `main` 默认恒被主击命中、末值为主目标而非 C；这里显式把 `main`
+    /// `hit_point` 抬高分开构造「主击未中」与「主击命中」两支（T-355 前 Rust 漏了主击 `SetTargetCreat`，
+    /// 旧断言只在两支都期望 C，与 oracle 顺序不符）。
+    ///
+    /// 红检：删 `skill_attack_damage_impl` 未中支 `target_creature` 写入 ⇒ 第一支红；删 `attack_once_impl`
+    /// 主击 `set_target_creature_impl` 调用 ⇒ 第二支红；把主/次调用顺序颠倒 ⇒ 第二支红。
     #[test]
     fn secondary_target_creature_written_on_miss_and_hit() {
-        // hit_point=0 ⇒ 次级全未中（roll < 0 不成立）；末值必须=C（未中格也写）。
-        let (mut w, p, _bid, cid) = c2_fixture(0);
-        let _ = w.tick();
-        assert_eq!(
-            w.entities.get(p).unwrap().ai.target_creature,
-            Some(cid),
-            "未中也写 SetTargetCreat：末值=扫描序最后一个可打邻居 C（=B 则是『仅命中才写』）"
-        );
-        // hit_point=10、speed=1 ⇒ 全命中；末值同为 C，且 B/C 都掉血（n_sec=4）。
-        let (mut w2, p2, b2, c2) = c2_fixture(10);
-        let _ = w2.tick();
+        // 支 1：主击未中（main HP 未掉）⇒ 保留次级最后可打邻居 C（次级即使全未中也照写）。
+        let mut found_miss = false;
+        for seed in 1i32..200 {
+            let (mut w, p, _bid, cid) = c2_fixture(10);
+            {
+                let m = w
+                    .entities
+                    .ids_sorted()
+                    .into_iter()
+                    .find(|id| {
+                        w.entities
+                            .get(*id)
+                            .is_some_and(|e| (e.x, e.y) == (5, 4) && e.race == 80)
+                    })
+                    .expect("主目标在 (5,4)");
+                w.entities.get_mut(m).unwrap().vitals.hit_point = 100;
+                w.entities.get_mut(m).unwrap().vitals.speed_point = 100;
+            }
+            w.rng = RandomNumber::with_seed(seed);
+            w.tick();
+            let main_hp = w
+                .entities
+                .ids_sorted()
+                .into_iter()
+                .filter(|id| {
+                    w.entities
+                        .get(*id)
+                        .is_some_and(|e| (e.x, e.y) == (5, 4) && e.race == 80)
+                })
+                .map(|id| w.entities.get(id).unwrap().hp)
+                .next()
+                .expect("主目标存在");
+            if main_hp == 500 {
+                assert_eq!(
+                    w.entities.get(p).unwrap().ai.target_creature,
+                    Some(cid),
+                    "主击未中 ⇒ 不覆盖 TargetCret，保留次级段内末值 C（次级未中也写）"
+                );
+                found_miss = true;
+                break;
+            }
+        }
+        assert!(found_miss, "1..200 种子内必须找到主击未中样本");
+
+        // 支 2：主击命中（main HP < 500）⇒ 主击 `SetTargetCreat` 覆盖次级末值 C 为主目标。
+        let (mut w2, p2, _b2, cid2) = c2_fixture(0);
+        w2.tick();
+        let mid2 = w2
+            .entities
+            .ids_sorted()
+            .into_iter()
+            .find(|id| {
+                w2.entities
+                    .get(*id)
+                    .is_some_and(|e| (e.x, e.y) == (5, 4) && e.race == 80)
+            })
+            .expect("主目标在 (5,4)");
+        assert!(w2.entities.get(mid2).unwrap().hp < 500, "主击必须命中 main");
         assert_eq!(
             w2.entities.get(p2).unwrap().ai.target_creature,
-            Some(c2),
-            "命中支同样写 SetTargetCreat，末值=C"
+            Some(mid2),
+            "主击命中 ⇒ PlayObject.Attack.cs:75 的 SetTargetCreat(attackTarget) 覆盖为末次写入的主目标"
         );
-        assert!(w2.entities.get(b2).unwrap().hp < 50, "B 被次级扣血");
-        assert!(w2.entities.get(c2).unwrap().hp < 50, "C 被次级扣血");
+        assert_ne!(w2.entities.get(p2).unwrap().ai.target_creature, Some(cid2));
     }
 
     /// T17（J22 两向）：SAFE 图双方玩家 ⇒ 次级受保护不掉血；同一 SAFE 图砍怪 ⇒ 怪物仍掉血
