@@ -1,0 +1,18 @@
+<Project>
+  <!--
+    Passed via -p:DirectoryBuildPropsPath=<abs path to this file> so that every project in the
+    ProjectReference graph writes obj/ and bin/ strictly under T237HpBuildRoot (a fresh out-of-repo dir),
+    never under src/. Do not put double-hyphen sequences inside XML comments (MSBuild MSB4024).
+  -->
+  <PropertyGroup>
+    <T237HpBuildRoot Condition="'$(T237HpBuildRoot)' == ''">$(T237_HP_BUILD_ROOT)</T237HpBuildRoot>
+    <T237HpBuildRoot Condition="'$(T237HpBuildRoot)' == ''">E:\UserTemp\t237-hp-pace-default</T237HpBuildRoot>
+    <BaseIntermediateOutputPath>$(T237HpBuildRoot)\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(T237HpBuildRoot)\obj\$(MSBuildProjectName)\</MSBuildProjectExtensionsPath>
+    <BaseOutputPath>$(T237HpBuildRoot)\bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <OutputPath>$(T237HpBuildRoot)\bin\$(MSBuildProjectName)\$(Configuration)\$(TargetFramework)\</OutputPath>
+    <IntDir>$(T237HpBuildRoot)\obj\$(MSBuildProjectName)\$(Configuration)\$(TargetFramework)\</IntDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+</Project>
