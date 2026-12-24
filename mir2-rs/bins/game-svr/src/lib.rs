@@ -19630,6 +19630,12 @@ impl TickFrameQueue {
     }
 
     /// 该收件人队列的队首 ident（无队列/空 ⇒ `None`）。供 `SendUpdateMsg` 头-only 去重用。
+    /// 当前是否无待出队槽位（`flush` 已排空或尚未入队时为 `true`）。
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
     pub(crate) fn peek_ident(&self, gate_idx: i32, socket: i32) -> Option<u16> {
         let body = self.queues.get(&(gate_idx, socket))?.peek()?;
         mir2_protocol::frame::CommandMessage::from_bytes(body).map(|m| m.ident)
@@ -31284,6 +31290,13 @@ fn body_luck_level_of(body_luck: f64) -> i32 {
 ///   `ExpHitter.Master`/`ExpHitter` 两支）给**获得者**发 `SM_WINEXP(44)`（`Recog=总量`、
 ///   `Param/Tag=本次增量的 Lo/Hi`），并把世界实体的经验/等级同步回会话（存档 `build_save_record`
 ///   读 `sg.equip.abil`）。
+/// 测试专用旧书写顺序直发包装器（仅供既有合成测试直调，19 处既有测试零改动）。
+///
+/// **非 oracle 序警示（S-b1-1 / S-b1-2 / Leader R-1）**：本包装器委托 `None` 旁路，按代码书写
+/// 顺序直发（合成同泵 `{31,34}` 出 `[31,34]`），**不代表 C# `MsgQueue` 优先级序**（C# `RM_DEATH`
+/// p37 < `RM_STRUCK` p82，同泵应出 `[34,31]`）。**生产禁用**：`#[cfg(test)]` 使其不进 release 二进制，
+/// 生产唯一路径经 `drain_combat_downlink_inner(..., Some(...))` 走优先级泵。
+#[cfg(test)]
 fn drain_combat_downlink(
     rec: &mir2_world_bevy::TickRecord,
     world: &mut mir2_world_bevy::World,
@@ -31291,6 +31304,21 @@ fn drain_combat_downlink(
     online: &OnlineRegistry,
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+) {
+    drain_combat_downlink_inner(rec, world, displays, online, sessions, gates, None);
+}
+
+/// 战斗下行实现：`melee_pump = Some(q)` 时 `31/34/44` 按 `(byte)wIdent` 优先级键入本 tick 逻辑泵，
+/// 并在 `apply_pk_settlements` 之前统一 flush；`None` 为测试专用原直发路径。
+#[allow(clippy::too_many_arguments)]
+fn drain_combat_downlink_inner(
+    rec: &mir2_world_bevy::TickRecord,
+    world: &mut mir2_world_bevy::World,
+    displays: &downlink::DisplayTable,
+    online: &OnlineRegistry,
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    gates: &std::collections::HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+    mut melee_pump: Option<&mut TickFrameQueue>,
 ) {
     // ① 受击帧（oracle `SendRefMsg(RM_STRUCK)` ⇒ **受击者视野内全体 `Play`**，不只是受击者自己）。
     //
@@ -31352,6 +31380,22 @@ fn drain_combat_downlink(
         );
         // **T-287 残余 #9①**：受击帧的收件人走 `SendRefMsg` 的 500ms 缓存（sender = 受击者；
         // 同一受击者 500ms 内多次受击是真实的多副本场景）。
+        if let Some(q) = melee_pump.as_deref_mut() {
+            for observer_id in
+                ref_msg_cache::targets(world, frame.actor_id, chat::send_ref_msg_range())
+            {
+                let Some(observer) = online.find_by_actor(observer_id) else {
+                    continue;
+                };
+                q.push(
+                    observer.gate_idx,
+                    observer.socket,
+                    (mir2_protocol::messages::RM_STRUCK & 0xFF) as u8,
+                    body.clone(),
+                );
+            }
+            continue;
+        }
         for observer_id in ref_msg_cache::targets(world, frame.actor_id, chat::send_ref_msg_range())
         {
             let Some(observer) = online.find_by_actor(observer_id) else {
@@ -31397,6 +31441,20 @@ fn drain_combat_downlink(
             &downlink::char_desc(d.feature, d.status),
         );
         // **T-287 残余 #9②**：死亡帧同走缓存（sender = 死者，含死者自己）。
+        if let Some(q) = melee_pump.as_deref_mut() {
+            for target_id in ref_msg_cache::targets(world, dead_id, chat::send_ref_msg_range()) {
+                let Some(t) = online.find_by_actor(target_id) else {
+                    continue;
+                };
+                q.push(
+                    t.gate_idx,
+                    t.socket,
+                    (mir2_protocol::messages::RM_DEATH & 0xFF) as u8,
+                    body.clone(),
+                );
+            }
+            continue;
+        }
         for target_id in ref_msg_cache::targets(world, dead_id, chat::send_ref_msg_range()) {
             let Some(t) = online.find_by_actor(target_id) else {
                 continue;
@@ -31446,6 +31504,16 @@ fn drain_combat_downlink(
             }
         }
         let body = game_svr::smframe::sm_winexp(total_exp, *amount);
+        if let Some(q) = melee_pump.as_deref_mut() {
+            // `44` 只发经验获得者本人（`winner` 的 `entry`），不查 `ref_msg_cache` 广播。
+            q.push(
+                entry.gate_idx,
+                entry.socket,
+                (mir2_protocol::messages::RM_WINEXP & 0xFF) as u8,
+                body,
+            );
+            continue;
+        }
         if let Some(tx) = route_to_gate(gates, entry.gate_idx, entry.socket, "经验帧") {
             let _ = tx.send(SimToGate::SendFrame {
                 socket: entry.socket,
@@ -31455,6 +31523,12 @@ fn drain_combat_downlink(
     }
     // ④ PK 结算（卡 `openmir2-pk-settlement`）：`rec.exp_awards` 之后应用（oracle
     // `KillTargetTrigger` 里 `GainExp` 在罚则块之前；武运/帧的对象与收件人由世界记录给定）。
+    // 泵批统一出泵：在 `44` 之后、`apply_pk_settlements`（PK 656/11004 等）之前排空，
+    // 既保持基线 `44 → PK` 相对序，又保证每 tick 队列清空、无跨 tick 残留。
+    if let Some(q) = melee_pump {
+        let _ = q.flush(online, gates, "近战杀鸡泵批次");
+        debug_assert!(q.is_empty());
+    }
     apply_pk_settlements(rec, world, online, sessions, gates);
 }
 
@@ -31976,6 +32050,7 @@ fn drain_kill_exp_chain(
         range,
         client_layout,
         None,
+        None,
     );
 }
 
@@ -31992,6 +32067,7 @@ fn drain_kill_exp_chain_with_magic(
     range: i32,
     client_layout: bool,
     magic: Option<MagicSource<'_>>,
+    melee_pump: Option<&mut TickFrameQueue>,
 ) {
     // 卡 `openmir2-tick-frame-priority-queue` 片①：链内 657 只登记 (actor,status,hit_speed)
     // 的**入队序**；body 在链末按 oracle 的发送时点构造，帧序交给每个收件人自己的
@@ -32009,7 +32085,7 @@ fn drain_kill_exp_chain_with_magic(
         magic,
         &mut charstatus_pending,
     );
-    drain_combat_downlink(rec, world, displays, online, sessions, gates);
+    drain_combat_downlink_inner(rec, world, displays, online, sessions, gates, melee_pump);
     drain_levelup_downlink(rec, online, sessions, gates, client_layout);
     // 链末尾（= oracle `RM_LEVELUP` 处理器时点）构造 body：657(155) 排在
     // 53(68)/44(139)/45(150)/52(67)/752(62) 之后；收件人在此刻按 `SendRefMsg` 枚举，
@@ -32818,6 +32894,7 @@ fn drain_run_downlinks(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -32848,6 +32925,7 @@ fn drain_run_downlinks_with_magic(
     ledger: Option<&mut region_loop::AoIFrameLedger<'_>>,
     login_tails: Option<&mut std::collections::HashMap<String, smframe::EnterWorldInputs>>,
     walk_seen: Option<&mut std::collections::HashMap<i32, (usize, i32, i32)>>,
+    melee_pump: Option<&mut TickFrameQueue>,
 ) -> Vec<(String, usize)> {
     let t = tick_profile::probe_begin(&prof);
     drain_kill_exp_chain_with_magic(
@@ -32861,6 +32939,7 @@ fn drain_run_downlinks_with_magic(
         range,
         client_layout,
         magic,
+        melee_pump,
     );
     tick_profile::probe_end(&mut prof, "HostAoiKillExp", t);
     // **orphan 编码器接线首批**：本 tick 的 AOI 消失帧（`SM_DISAPPEAR(30)`）——与下面
@@ -42573,6 +42652,59 @@ fn drain_attack_wear_then_monster_refs(
 }
 
 #[allow(clippy::let_and_return)]
+/// 怪物 `RM_CHANGENAMECOLOR` ⇒ `SM_CHANGENAMECOLOR(656)` 帧体（oracle 接收侧 `GetChrColor`）。
+/// 实体不存在返回 `None`（与基线 `continue` 一致，不下发）；颜色在调用方时点采样。
+fn monster_name_color_body(
+    world: &mir2_world_bevy::World,
+    m: &mir2_world_bevy::MonsterRefMsg,
+    pet_cfg: &mir2_data::pet_slave::PetSlaveConfig,
+) -> Option<Vec<u8>> {
+    let e = world.entities.get(m.actor_id)?;
+    // 近战两条生产臂只从 `MonsterObject` 到达；NPC 支不可达。仍传 oracle ctor 缺省 255
+    // （`GameSvrConf.cs:1923`）而非任意 0。
+    const NPC_NAME_COLOR_ORACLE_DEFAULT: u8 = 255;
+    let color = mir2_world_bevy::slave::get_chr_color(
+        &e,
+        &pet_cfg.slave_color,
+        NPC_NAME_COLOR_ORACLE_DEFAULT,
+    );
+    Some(smframe::sm_changenamecolor(m.actor_id, color))
+}
+
+/// 把本拍怪物广播变色源（`RM_CHANGENAMECOLOR` 且非 `self_only`）移入本 tick 逻辑泵 `q`（延后到
+/// 同 tick 的 AOI 泵批统一按 `(byte)wIdent` 键出泵）；其余项原相对顺序写回 `pending_monster_ref_msgs`
+/// 交随后的 `drain_monster_ref_msgs` 原样处理。颜色仍在 `POST_HEAD` 本调用点采样，收件人仍用
+/// 发帧时刻快照 `m.recipients`（不重查 `ref_msg_cache`），键 = `(byte)RM_CHANGENAMECOLOR`（154）。
+fn stage_melee_name_colors_for_pump(
+    world: &mut mir2_world_bevy::World,
+    online: &OnlineRegistry,
+    pet_cfg: &mir2_data::pet_slave::PetSlaveConfig,
+    q: &mut TickFrameQueue,
+) {
+    let taken = std::mem::take(&mut world.pending_monster_ref_msgs);
+    let mut keep = Vec::with_capacity(taken.len());
+    for m in taken {
+        if m.ident != mir2_protocol::messages::RM_CHANGENAMECOLOR || m.self_only {
+            keep.push(m);
+            continue;
+        }
+        if let Some(body) = monster_name_color_body(world, &m, pet_cfg) {
+            for target_id in &m.recipients {
+                let Some(t) = online.find_by_actor(*target_id) else {
+                    continue;
+                };
+                q.push(
+                    t.gate_idx,
+                    t.socket,
+                    (mir2_protocol::messages::RM_CHANGENAMECOLOR & 0xFF) as u8,
+                    body.clone(),
+                );
+            }
+        }
+    }
+    world.pending_monster_ref_msgs = keep;
+}
+
 fn drain_monster_ref_msgs(
     world: &mut mir2_world_bevy::World,
     displays: &downlink::DisplayTable,
@@ -42693,19 +42825,10 @@ fn drain_monster_ref_msgs(
             // `RefNameColor` ⇒ `PlayObject.Message.cs:1677-1679`：接收者侧
             // `GetChrColor(baseObject)`，普通怪取实体 NameColor（构造默认 255），无尾。
             mir2_protocol::messages::RM_CHANGENAMECOLOR => {
-                let Some(e) = world.entities.get(m.actor_id) else {
+                let Some(b) = monster_name_color_body(world, &m, pet_cfg) else {
                     continue;
                 };
-                // 近战两条生产臂只从 `MonsterObject` 到达；NPC 支不可达。仍传 oracle
-                // ctor 缺省 255（`GameSvrConf.cs:1923`）而非任意 0；未来若接入 NPC
-                // 命中路径，必须改为读取 `NpcNameColor` 配置。
-                const NPC_NAME_COLOR_ORACLE_DEFAULT: u8 = 255;
-                let color = mir2_world_bevy::slave::get_chr_color(
-                    &e,
-                    &pet_cfg.slave_color,
-                    NPC_NAME_COLOR_ORACLE_DEFAULT,
-                );
-                smframe::sm_changenamecolor(m.actor_id, color)
+                b
             }
             // `RefShowName()`（`BaseObject.cs:1174-1177`）⇒ 收件人侧
             // `SM_USERNAME(42)`：`MakeMessage(..., GetChrColor(baseObject), 0, 0)` + 尾
@@ -50038,7 +50161,7 @@ impl PhaseSet {
     }
 }
 
-/// **M0/A2**：tick 内**真正跨段**的值（只放这三个；清单与「谁产出/谁消费」见设计稿）。
+/// **M0/A2**：tick 内**真正跨段**的值（前三个 + 近战杀鸡逻辑泵 `melee_kill_pump`；清单见设计稿）。
 #[derive(Default)]
 struct TickScratch {
     /// 产出：`HostWorldHead`；消费：其后所有用到 `rec` 的段（`as_mut` 借用，保持原调用形状）。
@@ -50048,6 +50171,9 @@ struct TickScratch {
     /// **M1-0e**：`HostWorldTail` 的段起点（A 段 `host_prof.begin()`）。切片路径由 A 置位、
     /// B `take()` 收尾段计时；**计时关闭时是 `None`**（≠「A 没跑」——切片判定只看 `barriers`）。
     world_tail: Option<std::time::Instant>,
+    /// **卡 `openmir2-b1-kill-order-parity-impl-20261224`**：本 tick `s1` 近战杀鸡逻辑泵批
+    /// （`656` 预提取与 `31/34/44` 入堆按 `(byte)wIdent` 排序；同 tick 内必 flush 排空）。
+    melee_kill_pump: TickFrameQueue,
 }
 
 #[cfg(test)]
@@ -53885,6 +54011,17 @@ impl HostLoop {
             let t = host_prof.begin();
             // 同拍帧序：武器/装甲耐久统一事件队列（含 UseLamp）先于怪物 ref 656
             // （目标 BreakHolySeizeMode）；按 T-266 ③ 单队列出帧。
+            // 近战杀鸡逻辑泵：仅当调用者随后执行 AOI_DOWNLINK 时才把变色源预提取进本 tick 泵批
+            // （同 tick 的 AOI_DOWNLINK 内与 31/34/44 统一出泵后排空）；否则不预提取、保持原直发路径，
+            // 杜绝跨 tick 滞留。642 仍由下方耐久队列先行发出。
+            if phases.has(PhaseSet::AOI_DOWNLINK) {
+                stage_melee_name_colors_for_pump(
+                    &mut world,
+                    &online,
+                    &enter_cfg.pet_cfg,
+                    &mut scratch.melee_kill_pump,
+                );
+            }
             let _attack_weapon_wear = drain_attack_wear_then_monster_refs(
                 &rec,
                 &mut world,
@@ -54704,6 +54841,7 @@ impl HostLoop {
                 None,
                 Some(&mut login_tails),
                 Some(&mut monster_walk_seen),
+                Some(&mut scratch.melee_kill_pump),
             );
             for (chr, n) in aoi_frames_this_tick {
                 *aoi_frames_total.entry(chr).or_insert(0) += n;
@@ -54740,6 +54878,14 @@ impl HostLoop {
                 }
             }
             host_prof.end("HostAoiDownlink", t);
+        }
+        // 安全兜底排空：若调用方 `phases_a` 含 AOI_DOWNLINK（已预提取入泵）但 `phases_rest` 不含
+        // AOI_DOWNLINK，这里仍在本 tick 末当拍排空发出，保证 656 零跨拍丢失。正常生产下泵已在
+        // `drain_combat_downlink_inner` 排空，`is_empty()` 为真、零额外动作。
+        if !scratch.melee_kill_pump.is_empty() {
+            let _ = scratch
+                .melee_kill_pump
+                .flush(online, gates, "近战杀鸡泵尾段兜底排空");
         }
         // **卡 `openmir2-marry-pose`**：`RefShowName()` 的展示名重算 + `SM_USERNAME(42)` 扇出
         // （脚本/命令路径只置 `ShopSession.pending_show_name_refresh`；这里持有 `displays`）。
@@ -64555,6 +64701,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let raws = collect(&mut rx);
         let msgs: Vec<mir2_protocol::frame::CommandMessage> = raws
@@ -64626,6 +64773,7 @@ mod tests {
             None,
             None,
             0,
+            None,
             None,
             None,
             None,
@@ -161309,6 +161457,7 @@ mod l2_multi_zone_ledger_tests {
                 None,
                 None,
                 None,
+                None,
             );
             frames.extend(collect_aoi(&rig.world, &mut rig.rx));
         }
@@ -161387,6 +161536,7 @@ mod l2_multi_zone_ledger_tests {
                             None,
                             0,
                             Some(&mut ledger),
+                            None,
                             None,
                             None,
                         );
@@ -161532,6 +161682,7 @@ mod l2_multi_zone_ledger_tests {
                 None,
                 None,
                 0,
+                None,
                 None,
                 None,
                 None,
@@ -187898,6 +188049,592 @@ mod melee_kill_pump_tests {
             (a.host.world.rng.draws(), a.host.world.rng.cursor()),
             (7, (7, 28)),
             "基线 ec9a233e 实测 seed=882 12 tick 杀鸡链 RNG draws=7 cursor=(7,28)，任何增删抽数即红"
+        );
+    }
+
+    fn tp_fn_body<'a>(code: &'a str, anchor: &str) -> &'a str {
+        let start = code
+            .find(anchor)
+            .unwrap_or_else(|| panic!("找不到函数锚点 {anchor}"));
+        let open = code[start..].find('{').expect("函数体开括号") + start;
+        let mut depth = 0usize;
+        let bytes = code.as_bytes();
+        let mut i = open;
+        while i < bytes.len() {
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            } else if bytes[i] == b'{' {
+                depth += 1;
+            } else if bytes[i] == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    return &code[start..=i];
+                }
+            }
+            i += 1;
+        }
+        panic!("函数体未闭合 {anchor}");
+    }
+
+    #[test]
+    fn melee_pump_production_wiring_never_uses_none_wrapper() {
+        let src = include_str!("lib.rs");
+        let prod = &src[..src.find("mod tests {").expect("mod tests 起点")];
+        let code = crate::strip_rust_comments(prod);
+
+        let wrapper_sig = concat!("#[cfg(test)]\nfn drain_combat", "_downlink(");
+        assert!(
+            code.contains(wrapper_sig),
+            "drain_combat_downlink 包装器必须带 #[cfg(test)] 防 release dead_code"
+        );
+        assert_eq!(
+            code.matches(concat!("drain_combat", "_downlink(")).count(),
+            1,
+            "生产区除包装器自身定义外不得出现非 inner 名称的 drain_combat_downlink 调用"
+        );
+        let w_body = tp_fn_body(&code, concat!("fn drain_combat", "_downlink("));
+        assert!(
+            w_body.contains(concat!("drain_combat_downlink", "_inner(")) && w_body.contains("None")
+        );
+
+        let ke_body = tp_fn_body(&code, "fn drain_kill_exp_chain_with_magic(");
+        assert!(ke_body.contains(concat!("drain_combat_downlink", "_inner(")));
+        assert!(ke_body.contains("melee_pump"));
+
+        let rest_body = tp_fn_body(&code, "fn tick_phase_rest(");
+        let call_name = concat!("drain_run_downlinks", "_with_magic(");
+        let call_pos = rest_body.rfind(call_name).expect("生产调用位置");
+        let slice_after = &rest_body[call_pos..];
+        let open_idx = slice_after.find('(').expect("call (");
+        let mut d = 0usize;
+        let mut close_idx = None;
+        for (k, ch) in slice_after[open_idx..].char_indices() {
+            if ch == '(' {
+                d += 1;
+            } else if ch == ')' {
+                d -= 1;
+                if d == 0 {
+                    close_idx = Some(open_idx + k);
+                    break;
+                }
+            }
+        }
+        let end_rel = close_idx.expect("call )");
+        let call_text = &slice_after[..=end_rel];
+        assert!(
+            call_text.contains("Some(&mut scratch.melee_kill_pump)"),
+            "生产 tick_phase_rest 必须传 Some(&mut scratch.melee_kill_pump)，实得参数：{call_text}"
+        );
+        assert!(
+            code.rfind(call_name).is_some(),
+            "生产区必须含 run_downlinks_with_magic 调用名"
+        );
+        let last_in_prod = code.rfind(call_name).unwrap();
+        let rest_pos_in_code = code.find("fn tick_phase_rest(").unwrap();
+        assert!(
+            last_in_prod > rest_pos_in_code,
+            "最后一次生产调用须位于 tick_phase_rest"
+        );
+    }
+
+    #[test]
+    fn melee_pump_keys_match_byte_wident_constants() {
+        let src = include_str!("lib.rs");
+        let prod = &src[..src.find("mod tests {").expect("mod tests 起点")];
+        let code = crate::strip_rust_comments(prod);
+        let inner_body = tp_fn_body(&code, "fn drain_combat_downlink_inner(");
+        for expr in [
+            "mir2_protocol::messages::RM_STRUCK & 0xFF",
+            "mir2_protocol::messages::RM_DEATH & 0xFF",
+            "mir2_protocol::messages::RM_WINEXP & 0xFF",
+        ] {
+            assert!(
+                inner_body.contains(expr),
+                "drain_combat_downlink_inner 入堆键必须使用表达式 {expr}（禁死写 SM 号或近似字面量）"
+            );
+        }
+        let stage_body = tp_fn_body(&code, "fn stage_melee_name_colors_for_pump(");
+        assert!(stage_body.contains("mir2_protocol::messages::RM_CHANGENAMECOLOR & 0xFF"));
+        assert_eq!((mir2_protocol::messages::RM_DEATH & 0xFF) as u8, 37);
+        assert_eq!((mir2_protocol::messages::RM_STRUCK & 0xFF) as u8, 82);
+        assert_eq!((mir2_protocol::messages::RM_WINEXP & 0xFF) as u8, 139);
+        assert_eq!(
+            (mir2_protocol::messages::RM_CHANGENAMECOLOR & 0xFF) as u8,
+            154
+        );
+
+        let mut world = mir2_world_bevy::World::with_maps(vec![(64, 64)]);
+        world.clock_ms = 100_000;
+        let mut v = mir2_world_bevy::EntitySpawn::new(0, "mob", 20, 20);
+        v.race = 51;
+        v.hp = 50;
+        v.max_hp = 100;
+        let mob = world.add_entity(v);
+        world.open_session("w");
+        let win_id = world
+            .enter_map("w", mir2_world_bevy::EntitySpawn::new(0, "w", 20, 21), 0)
+            .expect("w 进图");
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(mob, downlink::npc_display(0, 51, 0, "m"));
+        displays.set(
+            win_id,
+            downlink::ActorDisplay::new(0, 1, 0, 0, 0, 255, Vec::new()),
+        );
+        let mut online = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "w".into(),
+                chr_name: "w".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 777,
+                actor_id: win_id,
+            },
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0u8, tx);
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let mut rec = mir2_world_bevy::TickRecord::default();
+        rec.deaths.push((mob, 0usize, 0i32, Some(win_id), 10i32));
+        rec.exp_awards.push((win_id, 10i32, false, 1u8));
+        world
+            .pending_refmessage_frames
+            .push(mir2_world_bevy::slave::RefMessageFrame {
+                actor_id: mob,
+                ident: mir2_protocol::messages::RM_STRUCK,
+                w_param: 5,
+                n_param1: 50,
+                n_param2: 100,
+                n_param3: win_id,
+                order: 0,
+            });
+        let mut q = TickFrameQueue::new();
+        world
+            .pending_monster_ref_msgs
+            .push(mir2_world_bevy::MonsterRefMsg {
+                actor_id: mob,
+                ident: mir2_protocol::messages::RM_CHANGENAMECOLOR,
+                w_param: 0,
+                n_param1: 0,
+                n_param2: 0,
+                n_param3: 0,
+                target_x: 0,
+                target_y: 0,
+                dir: 0,
+                x: 20,
+                y: 20,
+                map_id: 0,
+                status: 0,
+                self_only: false,
+                recipients: vec![win_id],
+            });
+        world
+            .pending_monster_ref_msgs
+            .push(mir2_world_bevy::MonsterRefMsg {
+                actor_id: mob,
+                ident: mir2_protocol::messages::RM_HIT,
+                w_param: 0,
+                n_param1: 0,
+                n_param2: 0,
+                n_param3: 0,
+                target_x: 0,
+                target_y: 0,
+                dir: 0,
+                x: 20,
+                y: 20,
+                map_id: 0,
+                status: 0,
+                self_only: false,
+                recipients: vec![win_id],
+            });
+        stage_melee_name_colors_for_pump(
+            &mut world,
+            &online,
+            &mir2_data::pet_slave::PetSlaveConfig::default(),
+            &mut q,
+        );
+        assert_eq!(
+            q.peek_ident(0, 777),
+            Some(K656),
+            "flush 前 656 键入 q 且位于队首（其它项均未入 q）"
+        );
+        assert_eq!(
+            world.pending_monster_ref_msgs.len(),
+            1,
+            "非 656 的 MonsterRefMsg 必须原序保留给 drain_monster_ref_msgs"
+        );
+        assert_eq!(
+            world.pending_monster_ref_msgs[0].ident,
+            mir2_protocol::messages::RM_HIT
+        );
+
+        drain_combat_downlink_inner(
+            &rec,
+            &mut world,
+            &displays,
+            &online,
+            &mut sessions,
+            &gates,
+            Some(&mut q),
+        );
+        assert!(q.is_empty(), "inner 返回后泵批必须已排空");
+        let mut out_ids = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            if socket == 777 {
+                out_ids.push(CommandMessage::from_bytes(&body).expect("12B").ident);
+            }
+        }
+        assert_eq!(
+            out_ids,
+            vec![K34, K31, K44, K656],
+            "同泵 {{34(p37),31(p82),44(p139),656(p154)}} 出序必为 34,31,44,656（证明按优先级键而非死写 P2）"
+        );
+    }
+
+    #[test]
+    fn melee_pump_production_path_keeps_53_before_44_before_45_and_single_44() {
+        let mut rig = tp_make_rig(false, 992);
+        let w = rig.p;
+        let b_id = {
+            rig.host.world.open_session("bystander");
+            rig.host
+                .world
+                .enter_map(
+                    "bystander",
+                    mir2_world_bevy::EntitySpawn::new(0, "bystander", 10, 12),
+                    0,
+                )
+                .expect("bystander 进图")
+        };
+        rig.host.displays.set(
+            b_id,
+            downlink::ActorDisplay::new(0, 1, 0, 0, 0, 255, Vec::new()),
+        );
+        let b_sock = 902;
+        online_set(
+            &mut rig.host.online,
+            OnlineEntry {
+                account: "bystander".into(),
+                chr_name: "bystander".into(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: b_sock,
+                actor_id: b_id,
+            },
+        );
+        let mut b_sg = crate::tests::test_session_ground(b_id);
+        b_sg.stamina = game_svr::stamina::Stamina::new(now_ms());
+        rig.host
+            .ground_sessions
+            .insert("bystander".to_string(), b_sg);
+        let mut rec = mir2_world_bevy::TickRecord::default();
+        rec.exp_awards.push((w, 1234i32, true, 6u8));
+        rig.scratch.rec = Some(rec);
+        let out = rig.host.tick_phase_rest(
+            &mut rig.shared,
+            &mut None,
+            PhaseSet(PhaseSet::AOI_DOWNLINK),
+            &mut rig.scratch,
+            std::time::Instant::now(),
+            None,
+        );
+        assert_eq!(out, TickOutcome::Continue);
+
+        let mut w_ids = Vec::new();
+        let mut b_ids = Vec::new();
+        while let Ok(SimToGate::SendFrame { socket, body }) = rig.rx.try_recv() {
+            let id = CommandMessage::from_bytes(&body).expect("12B").ident;
+            if socket == rig.p_sock {
+                w_ids.push(id);
+            } else if socket == b_sock {
+                b_ids.push(id);
+            }
+        }
+        assert!(
+            w_ids.contains(&53) && w_ids.contains(&K44) && w_ids.contains(&45),
+            "须产 53/44/45：{w_ids:?}"
+        );
+        let p53 = w_ids.iter().position(|&i| i == 53).expect("53");
+        let p44 = w_ids.iter().position(|&i| i == K44).expect("44");
+        let p45 = w_ids.iter().position(|&i| i == 45).expect("45");
+        assert!(
+            p53 < p44 && p44 < p45,
+            "生产 Some 路径必须 53 → 44 → 45：实得 {w_ids:?}"
+        );
+        assert_eq!(
+            w_ids.iter().filter(|&&i| i == K44).count(),
+            1,
+            "44 到 winner 恰 1 份"
+        );
+        assert!(
+            !b_ids.contains(&K44),
+            "非 winner 旁观者不得收到 44（44 不广播）：bystander 收到 {b_ids:?}"
+        );
+    }
+
+    #[test]
+    fn combat_downlink_none_and_some_session_and_frame_multiset_equivalent() {
+        let build = || {
+            let mut world = mir2_world_bevy::World::with_maps(vec![(100, 100)]);
+            world.clock_ms = 100_000;
+            let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+            let mut online = OnlineRegistry::new();
+            let mut displays = downlink::DisplayTable::new();
+            for (name, x, y, sock) in [("alpha", 20, 20, 801), ("beta", 20, 21, 802)] {
+                world.open_session(name);
+                let id = world
+                    .enter_map(name, mir2_world_bevy::EntitySpawn::new(0, name, x, y), 0)
+                    .expect("enter");
+                let mut sg = crate::tests::test_session_ground(id);
+                sg.stamina = game_svr::stamina::Stamina::new(100_000);
+                sessions.insert(name.to_string(), sg);
+                online_set(
+                    &mut online,
+                    OnlineEntry {
+                        account: name.into(),
+                        chr_name: name.into(),
+                        session_id: 1,
+                        gate_idx: 0,
+                        socket: sock,
+                        actor_id: id,
+                    },
+                );
+                displays.set(
+                    id,
+                    downlink::ActorDisplay::new(0, 1, 0, 0, 0, 255, Vec::new()),
+                );
+            }
+            let mut mv = mir2_world_bevy::EntitySpawn::new(0, "mob", 21, 20);
+            mv.race = 51;
+            mv.hp = 80;
+            mv.max_hp = 200;
+            let mob = world.add_entity(mv);
+            displays.set(mob, downlink::npc_display(0, 51, 0, "mob"));
+            let alpha = online.find_by_chr("alpha").expect("alpha online").actor_id;
+            let mut rec = mir2_world_bevy::TickRecord::default();
+            rec.deaths.push((mob, 0usize, 0i32, Some(alpha), 77i32));
+            rec.exp_awards.push((alpha, 55i32, false, 1u8));
+            for (aid, ord) in [(mob, 0u64), (alpha, 1u64)] {
+                world
+                    .pending_refmessage_frames
+                    .push(mir2_world_bevy::slave::RefMessageFrame {
+                        actor_id: aid,
+                        ident: mir2_protocol::messages::RM_STRUCK,
+                        w_param: 19,
+                        n_param1: 80,
+                        n_param2: 200,
+                        n_param3: alpha,
+                        order: ord,
+                    });
+            }
+            let (tx, rx) = mpsc::unbounded_channel::<SimToGate>();
+            let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+            gates.insert(0u8, tx);
+            (world, sessions, online, displays, rec, gates, rx)
+        };
+        let (mut wa, mut sa, oa, da, reca, ga, mut ra) = build();
+        let (mut wb, mut sb, ob, db, recb, gb, mut rb) = build();
+
+        drain_combat_downlink(&reca, &mut wa, &da, &oa, &mut sa, &ga);
+        let mut qb = TickFrameQueue::new();
+        drain_combat_downlink_inner(&recb, &mut wb, &db, &ob, &mut sb, &gb, Some(&mut qb));
+        assert!(qb.is_empty(), "Some 路径 inner 内已排空泵批");
+
+        fn collect_by_sock(
+            rx: &mut mpsc::UnboundedReceiver<SimToGate>,
+        ) -> HashMap<i32, Vec<Vec<u8>>> {
+            let mut m: HashMap<i32, Vec<Vec<u8>>> = HashMap::new();
+            while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+                m.entry(socket).or_default().push(body);
+            }
+            for v in m.values_mut() {
+                v.sort();
+            }
+            m
+        }
+        let ma = collect_by_sock(&mut ra);
+        let mb = collect_by_sock(&mut rb);
+        assert!(!ma.is_empty(), "None 路径须真的产出帧（防空多重集假绿）");
+        assert_eq!(
+            ma, mb,
+            "None 与 Some 两路径送达各 socket 的帧多重集（数量与逐字节 body）必须完全相等"
+        );
+
+        let cnt44_a = mb
+            .get(&801)
+            .into_iter()
+            .flatten()
+            .filter(|b| CommandMessage::from_bytes(b).map(|m| m.ident) == Some(K44))
+            .count();
+        let cnt44_b = mb
+            .get(&802)
+            .into_iter()
+            .flatten()
+            .filter(|b| CommandMessage::from_bytes(b).map(|m| m.ident) == Some(K44))
+            .count();
+        assert_eq!(cnt44_a, 1, "winner 应收到 1 颗 44");
+        assert_eq!(cnt44_b, 0, "旁观者不应收到 44");
+
+        for chr in ["alpha", "beta"] {
+            let a = &sa[chr];
+            let b = &sb[chr];
+            assert_eq!(a.equip.abil.exp, b.equip.abil.exp, "{chr} equip exp");
+            assert_eq!(a.equip.abil.level, b.equip.abil.level, "{chr} equip level");
+            assert_eq!(
+                a.equip.abil.max_exp, b.equip.abil.max_exp,
+                "{chr} equip max_exp"
+            );
+            assert_eq!(a.state.wabil.exp, b.state.wabil.exp, "{chr} wabil exp");
+            assert_eq!(
+                a.state.wabil.level, b.state.wabil.level,
+                "{chr} wabil level"
+            );
+            assert_eq!(a.equip.body_luck, b.equip.body_luck, "{chr} body_luck");
+            assert_eq!(
+                a.equip.body_luck_level, b.equip.body_luck_level,
+                "{chr} luck level"
+            );
+            assert_eq!(
+                a.recovery.inc_health, b.recovery.inc_health,
+                "{chr} inc_health"
+            );
+            assert_eq!(
+                a.recovery.inc_spell, b.recovery.inc_spell,
+                "{chr} inc_spell"
+            );
+            assert_eq!(
+                a.recovery.inc_healing, b.recovery.inc_healing,
+                "{chr} inc_healing"
+            );
+        }
+    }
+
+    #[test]
+    fn melee_pump_sender_snapshot_uses_push_time_targets_and_cache() {
+        let mut world = mir2_world_bevy::World::with_maps(vec![(100, 100)]);
+        world.clock_ms = 50_000;
+        let mut s = mir2_world_bevy::EntitySpawn::new(0, "mob", 20, 20);
+        s.race = 51;
+        s.hp = 100;
+        s.max_hp = 100;
+        let mob = world.add_entity(s);
+        let o1 = {
+            world.open_session("o1");
+            world
+                .enter_map("o1", mir2_world_bevy::EntitySpawn::new(0, "o1", 20, 21), 0)
+                .expect("o1 enter")
+        };
+        let o_new = {
+            world.open_session("onew");
+            // 首扫时位于 ±12 之外（dx=13），不入首扫缓存快照。
+            world
+                .enter_map(
+                    "onew",
+                    mir2_world_bevy::EntitySpawn::new(0, "onew", 33, 20),
+                    0,
+                )
+                .expect("onew enter")
+        };
+        let mut online = OnlineRegistry::new();
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "o1".into(),
+                chr_name: "o1".into(),
+                session_id: 1,
+                gate_idx: 0,
+                socket: 911,
+                actor_id: o1,
+            },
+        );
+        online_set(
+            &mut online,
+            OnlineEntry {
+                account: "onew".into(),
+                chr_name: "onew".into(),
+                session_id: 2,
+                gate_idx: 0,
+                socket: 912,
+                actor_id: o_new,
+            },
+        );
+        let mut displays = downlink::DisplayTable::new();
+        displays.set(mob, downlink::npc_display(0, 51, 0, "mob"));
+        displays.set(
+            o1,
+            downlink::ActorDisplay::new(0, 1, 0, 0, 0, 255, Vec::new()),
+        );
+        displays.set(
+            o_new,
+            downlink::ActorDisplay::new(0, 1, 0, 0, 0, 255, Vec::new()),
+        );
+        let mut sessions: HashMap<String, SessionGround> = HashMap::new();
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
+        gates.insert(0u8, tx);
+        ref_msg_cache::reset(&world);
+
+        let primed = ref_msg_cache::targets(&world, mob, chat::send_ref_msg_range());
+        assert!(
+            primed.contains(&o1) && !primed.contains(&o_new),
+            "首扫缓存应含 o1 不含 o_new：{primed:?}"
+        );
+
+        // 缓存窗口内把 o_new 移入距离 1，并推进 100ms（<500ms TTL）。
+        {
+            let t = world.entities.transform_mut(o_new).expect("transform");
+            t.x = 21;
+            t.y = 20;
+        }
+        world.clock_ms += 100;
+
+        world
+            .pending_refmessage_frames
+            .push(mir2_world_bevy::slave::RefMessageFrame {
+                actor_id: mob,
+                ident: mir2_protocol::messages::RM_STRUCK,
+                w_param: 3,
+                n_param1: 100,
+                n_param2: 100,
+                n_param3: o1,
+                order: 0,
+            });
+        let rec = mir2_world_bevy::TickRecord::default();
+        let mut q = TickFrameQueue::new();
+        drain_combat_downlink_inner(
+            &rec,
+            &mut world,
+            &displays,
+            &online,
+            &mut sessions,
+            &gates,
+            Some(&mut q),
+        );
+        assert!(q.is_empty());
+
+        let mut got_911 = 0usize;
+        let mut got_912 = 0usize;
+        while let Ok(SimToGate::SendFrame { socket, body }) = rx.try_recv() {
+            if CommandMessage::from_bytes(&body).expect("12B").ident == K31 {
+                if socket == 911 {
+                    got_911 += 1;
+                } else if socket == 912 {
+                    got_912 += 1;
+                }
+            }
+        }
+        assert_eq!(got_911, 1, "缓存内观察者 o1 必须收到 31");
+        assert_eq!(
+            got_912, 0,
+            "31 收件人必须走 ref_msg_cache 快照（缓存命中不重扫，o_new 不在缓存快照内不得收 31）；实得 o_new 收 {got_912} 颗"
         );
     }
 }

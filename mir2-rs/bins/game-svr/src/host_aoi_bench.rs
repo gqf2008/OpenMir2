@@ -179,6 +179,7 @@ fn tick_once(
         None,
         None,
         Some(&mut rig.seen),
+        None,
     );
     let ns = t0.elapsed().as_nanos() as u64;
     let mut frames = 0usize;
