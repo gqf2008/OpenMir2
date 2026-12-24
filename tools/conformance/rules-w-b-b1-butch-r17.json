@@ -1,0 +1,901 @@
+{
+  "format": "conformance-rules/1",
+  "note": "双栈对拍默认规则表。每条都带 reason/tier/approved_by；approved_by 以 PENDING 开头的条目尚未经 owner/coordinator 复核，compare_runs.py 会在报告里标 rules_pending_review=true。改规则 = 改判据，必须走评审。 | [T-355 / openmir2-wb-b1-butch-env-divergence-20261224] 本文件为 W-B R3.1 b1-01 专用新规则副本（相对冻结 rules-w-a-r16.json sha256=9cd94ce512e2c0e75f703c06a5d84477f41b8c241625ec6f6538908393106238 逐条 diff 仅 3 处：32/34 增加 head_mask=[series]（仅掩随机 Dir，param/tag/body/计数/帧序仍 compare），新增 30 compare 条目；33 仍不在 rules 表中（一旦出现触发 unclassified_ident fail-closed 判 UNDECIDABLE，永不 PASS），637 为显式 compare 条目不变；其余 56 条规则条目与顶层 global/db/random_branch_pairs/npc_d13_family/format 完全相等。不改 R3 冻结根与原档。",
+  "global": [
+    {
+      "fields": [
+        "recog"
+      ],
+      "action": "mask_fields",
+      "reason": "CommandMessage.Recog 多数消息里是会话相关 ActorId（ActorMgr.GetNextIdentity()），两侧必然不同；个别消息（52 的 recog=Gold）在 ident 规则里用 head_compare 单独取回比较",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "fields": [
+        "t_ms"
+      ],
+      "action": "mask_fields",
+      "reason": "驱动器墙钟毫秒，两次独立运行不可能相等；它不是协议内容",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "fields": [
+        "conn"
+      ],
+      "action": "mask_fields",
+      "reason": "驱动器会话标签（oracle/rust 两侧命名不同），只用于人读；对齐按帧序，不按 conn",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "fields": [
+        "seq"
+      ],
+      "action": "mask_fields",
+      "reason": "驱动器本地序号（每侧自增），不是服务端协议字段；帧对齐按文件顺序，seq 不参与判定",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    }
+  ],
+  "random_branch_pairs": {
+    "turn_ident": 10,
+    "feature_ident": 41,
+    "turn_body_len": 11,
+    "feature_body_len": 0,
+    "shape_fields": [
+      "light",
+      "phase"
+    ],
+    "reason": "随机分支产生的「无名 SM_TURN(10) + 紧随同 recog 的 SM_FEATURECHANGED(41)」成对帧（卡 openmir2-rules-random-idle-frames）。生产点：固定 NPC/商人的 `Random(50)==0 => TurnTo(RandomByte(8))`（src/GameSrv/Npc/Merchant.cs:132-141、src/GameSrv/Npc/GuildOfficial.cs:39-53）与机器人走路卡住分支 `Random(2)=>TurnTo else WalkTo`（src/Modules/RobotSystem/Services/RobotPlayer.Base.cs:982/:997）——**是随机分支，不是「纯 idle 动画」**。收件人侧 RM_TURN 支无条件补发 41（PlayObject.Message.cs:1524-1560）：TURN 无名尾（尾=Encode(8B CharDesc)，body_len=11；带名尾的登录期出现帧 body_len>11，**不在本规则内**）、41 Recog=actor 且无尾。**存在性与次数不可比**：oracle 随机源是墙钟播种的 new Random()（src/OpenMir2/RandomNumber.cs:35），rust 是 with_seed(42)（mir2-rs/crates/world-bevy/src/world.rs:1301）⇒ 同一 oracle 二进制、同一场景多轮实测这对帧 0/1/2 次（run2 dice_chain_auto 2 vs 0、move_walk 1 vs 2 vs 1 vs 0）。**可比的是形状**：按多重集比 (param, tag, Light, phase)；**一侧一对都没有时不比形状**（没有合同可比，只登记次数）。Light = series 高字节（固定 NPC/NormNpc ctor Light=2，见 npc_random_idle_frames_through_production_drain_run）；**Dir = series 低字节 = RandomByte(8) 的结果，不比**。**这对帧是否存在不由对拍判**：它由构造级用例 `npc_random_idle_frames_through_production_drain_run`（`mir2-rs/bins/game-svr/src/lib.rs:28317`）钉住——对拍只管**形状**，存在性归构造级用例（Rust 永远发不出这对帧时，单看对拍不会红；报告里 `oracle_pairs>=3 且 rust_pairs==0` 会在人读摘要里打一行 WARNING，但不改 verdict）。**shape_fields 里的 `phase` 是驱动侧连接标签**（login/gamegate/selgate），不是协议字段：标签改名会假红（F4，已知代价）。**不许用「ident 10 整类 ignore」图省事**：ident 10 有确定性实例（登录期带名尾 4 对），整类掩掉会把真差异一起掩了；也不许整类 ignore 41。**2026-11-02 复核证据（event `rules-random-branch-pairs-verification-20261102`；dev-2 独立复测，见 patch 条目 `c494e501476cbcd4e39b2c5bf367a21ff73d9669`）**：fixture `mir2-rs/bins/game-svr/tests/fixtures/npc_click/` 实测 csharp 30 帧 / rust 32 帧；rust 多出的一对为 `ident=10 recog=120 body_len=11 series=514` + 紧随同 recog 的 `ident=41 recog=120 body_len=0`；两侧共同的那对 `ident=10` 为 `body_len=25`（带名尾，按 `turn_body_len=11` 不在本类）。去掉 rust 多出的一对后两侧 30 帧 ident 序列一致。；R12 修订（Leader decision 88d54a5be8f0694ddde3bf06d81ed03b182719cd）：shape_fields 去 param/tag——param/tag 是抽中随机支的 NPC，由独立 RNG 抽数决定（Random(50)==0），与存在性/次数同级不可比；保留 light（series 高字节）与 phase（连接标签）比形状，配对结构（TURN body_len 11 + 紧随同 recog 的 41 空体）仍由 extract_random_pairs 强制，摘走后的其余帧仍逐字节比",
+    "tier": "L",
+    "approved_by": "openmir2-orchestrator (coordinator verification comment cead7008095762c514083cbbef78b3d7a2edeac4); openmir2-reviewer-20 (independent review 53fdc07b9effaf17d33c9324f85662e7a9ceb9af); draft: openmir2-dev-2",
+    "decision": "88d54a5be8f0694ddde3bf06d81ed03b182719cd",
+    "decision_note": "Leader R12 裁决记录 tip 88d54a5be8f0694ddde3bf06d81ed03b182719cd（+澄清 873ae8a2；wa-freeze-pin design）：random_branch_pairs.shape_fields 去 param/tag 仅比 light/phase；repo rules.json 同步见小卡 openmir2-conformance-rules-map3-npc-sync-20261222"
+  },
+  "rules": [
+    {
+      "ident": 10,
+      "action": "compare",
+      "head_mask": [
+        "series"
+      ],
+      "reason": "SM_TURN 是真实协议帧（Messages.cs:161），body/param/tag 仍逐字节比；掩的是 **整个 series word = MakeWord(Dir, Light)**（低字节 Dir、高字节 Light），不是只掩 Dir；且对**所有 actor**（自己/怪物/NPC）的 SM_TURN 一律生效——这是本规则的已知代价（reviewer-2 F3）。依据：2026-10-23 双栈窗口（docs/window-529-dualrun-20261023.md）两侧同一条固定商人的出现帧（param=8 tag=10 body 逐字节相同）series 为 518(0x0206)/516(0x0204) —— Light 相同(2)、Dir 6 vs 4。原因是 oracle 固定 NPC 的 Dir 只会被 `GuildOfficial.Run`(1/40)/`Merchant.Run`(1/50) 的 `TurnTo(RandomByte(8))` 改写（GuildOfficial.cs:41-49 / Merchant.cs:132-141），而 oracle 的随机源是 `new Random()` 墙钟播种（src/OpenMir2/RandomNumber.cs:35），跨进程不可复现；Rust 侧 `MIR2_RNG_SEED=42` 注入也换不回同一流位置（两侧在客户端登录前的 tick 数不同）。series 的**公式**（MakeWord(Dir,Light)）与字节形态已由 downlink 金标准用例钉死（turn_pair_rebuilds_golden_sm_turn_and_featurechanged / npc_turn_pair_nameless_matches_capture_series）。**覆盖缺口要说清（reviewer-2 F7 订正）**：玩家「原地转身」这一条的 Dir 因本掩码**不再有任何帧级判据**——`SM_WALK(11)`/`SM_RUN(13)`（注意 12 是 `SM_SITDOWN`，`Messages.cs:166-167`）在规则表里**尚未登记**，一旦出现会判 UNCLASSIFIED(rc 2)，所以「走位方向由它们兜」在当前规则集下**不成立**；真要做这个兜底，必须先给 11/13 登记 `action=compare` 的规则（另开卡）。当前该字段只有 downlink 金标准用例（编码形态）与场景级用例覆盖。怪物的 SM_TURN Dir 同样被掩。接受这个代价的前提是：本场景里触发它的只有固定 NPC 的随机支。不得用本掩码去掉整帧或掩 body",
+      "tier": "R",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 41,
+      "action": "compare",
+      "reason": "41=SM_FEATURECHANGED 是真实协议帧（Messages.cs:202；downlink.rs 明确「SM_TURN+SM_FEATURECHANGED 一组两帧」且有逐字节黄金断言），默认必须逐字节比较，不得当心跳剔除。确需忽略时只能用显式 --ignore-idents（CLI 会登记为 cli_ignore）",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 14,
+      "action": "ignore",
+      "reason": "SM_HIT：固定 NPC / 商人的受击帧。**两个发点，性质不同**：① 随机支——`GuildOfficial.Run` 的 `Random(30)==0`（src/GameSrv/Npc/GuildOfficial.cs:47 → :49）、`Merchant.Run` 的第二个 `Random(50)==0`（Merchant.cs:138 → :140），oracle 随机源是墙钟播种的 `new Random()`（src/OpenMir2/RandomNumber.cs:35）⇒ **跨进程不可复现**；② **确定性支**——城堡商人 `FixedHideMode` 解除时补发一条（Merchant.cs:152-157，`SendRefMsg(RM_HIT,…)` 在 :156），这一条**不由本规则覆盖、也未被任何帧级判据覆盖**（reviewer-2 F2），须由「城堡商人在战中/战后切换」的场景或构造级用例单独判（已开卡追踪）。\n\n**2026-10-29 转正（owner/coordinator decision=81f45a49）**：保留计数+形态双等门槛；两侧 counts 与 shape 全等才允许剔除，任一不等仍判 UNDECIDABLE（`ignore_rule_mismatch`），不得洗绿。原 PENDING 解除条件中“R 级窗口证明不该出现的一侧不发”仍未取得，作为残余风险登记在 verification-master。**本规则的边界**：`ignore` 在按序对齐前整帧剔除，但剔除前 `ignore_rule_census` 会按**每侧计数 + 形态多重集**（`param/tag/series` + `body_sha256`）比较两侧被剔的帧，只有全等才允许剔除；**Recog（ActorId，跨进程无关）与收件人集合不比**，它们只由单元用例钉死（downlink::hit_frame 黄金用例 npc_hit_frame_is_sm_hit_with_dir_series_and_no_tail + T-154 F1 的 npc_hit_frames_only_for_world_branch_and_never_to_npc）；若 Rust 从确定性路径多发了 14：一侧多一条 ⇒ 两侧计数不等 ⇒ 整轮 UNDECIDABLE（`ignore_rule_mismatch`），**不会被静默剔掉**；只有 counts 与 shape 全等时才允许剔除（残余风险因此只剩「同量同形但语义错」这一类，由上面的构造级覆盖盯）。原始现象：2026-10-23 双栈窗口里 Rust（seed=42）在登录后 0.8s 发了一条 recog=被观察商人、Series=Dir 的 14，oracle 同场景 0 条（两侧 rest 帧逐字节相同）。**历史 PENDING 解除条件（已被 2026-10-29 裁决取代）**：当前证据只到「**跨轮不可复现**」——同一 oracle 二进制（sha256=ab655008…）+ 同一 `scenario_sha256` 下 castle 14=29 vs 27、dice_chain 0/1/0、move_walk 0/0/1/0 ⇒ 解除理由只能写「不可逐帧对齐」，**绝不能**写成「已比对一致」。要真正解除，必须先有 R 级窗口证据（证明「不该出现的一侧不发」）或把它换成形状级规则。**整帧 ignore 的已知代价**：`RM_HIT` 还有三类**未登记**来源——动物攻击（AnimalObject.cs:171/382）、怪物特殊攻击（11 个 Monsters 文件 + SuperGuard:33）、**玩家攻击**（PlayObject.Attack.cs:45/56/67/82/86）；butch 那 2 条正是**鸡在啄玩家**（recog=199、同坐标 329,330）⇒ 整帧 ignore 会把战斗命中一起吞掉。**因此本卡不从 ignore 改成掩码**（没有 R 证据）。**长期因为本规则判 UNDECIDABLE 的场景**（两侧 14 计数不齐时）：npc_click、merchant_dialog、butch_two_draws、castle_merchant_tax_potion。另：ident 10 与 50 也仍是 PENDING ⇒ 靠它们通过的场景并不是「已批准规则下的绿」，判读时要一起写。**不许为了让场景变绿给 14 加掩码。**\n\n**受控裁决（T-270，卡 openmir2-ident14-extra-hit-adjudication）**：oracle 侧多出的 SM_HIT(14) 若全部落在 `oracle_extra_shapes` 白名单内、body 为空、帧面其它帧全等、两侧库快照比过且无差异，则登记为 `frames.oracle_extra_hits`（whitelisted）而不是判 UNDECIDABLE；Rust 多出、形状不符、body 非空、伴随帧差或库差一律保持 UNDECIDABLE。本条只覆盖登记过的形状，不改变「整类 ignore」的门槛。\n\n**状态 APPROVED（owner 裁决 `7c9f9525c63402155d37b5c8e09d4ee8d4486683`，openmir2-coordinator，2026-10-29）**：只放行 `oracle_extra_shapes` 里登记的两个形状（各带 max），且必须同时满足帧面无其它差异、库 state=compared 且无 diffs/undecidable；`oracle_extra_status=APPROVED` 但 `oracle_extra_decision` 为空时仍按 PENDING 处理（fail-closed）。",
+      "tier": "R",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-29, decision=81f45a499d7a25227f93bc1e933cc6f086b3b669; draft: openmir2-worker-4)",
+      "oracle_extra_shapes": [
+        {
+          "shape": "318,336,4",
+          "max": 1,
+          "decision": "7c9f9525c63402155d37b5c8e09d4ee8d4486683"
+        },
+        {
+          "shape": "49,49,5",
+          "max": 2,
+          "decision": "7c9f9525c63402155d37b5c8e09d4ee8d4486683"
+        },
+        {
+          "shape": "49,49,1",
+          "max": 1,
+          "decision": "f0b5734e0d67718618473bc2fb54e8d6f8ea58dd"
+        },
+        {
+          "shape": "318,332,7",
+          "max": 1,
+          "decision": "fb0ea7a95aee64d4a9a21df6983d0a79b5b94f41"
+        },
+        {
+          "shape": "327,327,6",
+          "max": 1,
+          "decision": "fb0ea7a95aee64d4a9a21df6983d0a79b5b94f41"
+        },
+        {
+          "shape": "327,327,3",
+          "max": 1,
+          "decision": "449cd0c9d6c4f10445c62890e6f3f7c90873522b"
+        },
+        {
+          "shape": "327,327,4",
+          "max": 1,
+          "decision": "811aff9ffbc6942113de4fff7baf9fd624de4f50"
+        }
+      ],
+      "oracle_extra_status": "APPROVED",
+      "oracle_extra_decision": "7c9f9525c63402155d37b5c8e09d4ee8d4486683",
+      "oracle_extra_evidence": "run27/softclose_relogin：oracle 2 条 14——(recog=1406845931, 318,332, Dir=7) 与 (recog=190181583, 327,327, Dir=6)，body 全空；两者在本侧 ident10 都有同坐标走位帧；但该次运行**另有 10 条帧差** ⇒ 即使形状裁决落地也仍 UNDECIDABLE。**注意**：318,332,7 与 run5/softclose_relogin 的额外帧**同形**（run5 是 recog=371349499、其余帧 diffs=0、库 compared 零差）⇒ 一旦裁决该形状，run5 也会转 PASS（需 owner 一并确认覆盖范围）；两个形状已由 owner 裁决（comment `fb0ea7a95aee64d4a9a21df6983d0a79b5b94f41`，APPROVED，**覆盖 run5 的同形帧**）。run24/gamepoint_exchange：oracle 1 条 14(49,49,1)（recog=511670749，本侧 ident10 位置帧正是 (49,49)；其余帧逐字节相同、库 state=compared 且零差异）⇒ 零可观测副作用，owner 已对该 Dir 单独裁决（comment `f0b5734e0d67718618473bc2fb54e8d6f8ea58dd`，APPROVED，仅该形状仅 oracle 侧）；run23 无 14 ⇒ PASS。run12/softclose_relogin：oracle 1 条 14(318,336,4)（recog=60597838，流末帧）；run21/gamepoint_exchange：oracle 2 条 14(49,49,5)（recog=29729721）。两侧该 actor 的位置帧（ident 10）分别就是 (318,336)/(49,49)，body 均为空（sha256=e3b0c442…），帧面其它帧逐字节相同、库快照比过且零差异 ⇒ 零可观测副作用（T-270）。run35/softclose_relogin：oracle 1 条 14(327,327,3)（recog=1881568398，本侧 ident10 同坐标 (327,327) 走位帧；body 空；帧面 diffs=0、库 state=compared 零差）⇒ owner 已对该 Dir 单独裁决（comment `449cd0c9d6c4f10445c62890e6f3f7c90873522b`，APPROVED，仅该形状仅 oracle 侧）。run49/softclose_relogin（@910a7d6c）：oracle 1 条 14(327,327,4)（recog=1787191131，本侧 ident10 同坐标 (327,327) 走位帧 seq29/76/91；body 空（sha256=e3b0c442…）；帧面 diffs=0、库 state=compared 零差，全跑仅此 1 条 oracle 额外）⇒ owner 已对该 Dir 单独裁决（comment `811aff9ffbc6942113de4fff7baf9fd624de4f50`，APPROVED，仅该形状仅 oracle 侧）",
+      "oracle_extra_note": "受控裁决（T-270，**status=APPROVED，owner 裁决 `7c9f9525c6…`（openmir2-coordinator，2026-10-29）**；改成 APPROVED 必须同时写 `oracle_extra_decision` 裁决 oid，否则按 PENDING 处理；`oracle_extra_shapes` 的每个形状**必须带 max 上界**，bare string 视为规则非法）：放行需五条同时成立——额外帧全在 oracle 侧 + 形状在白名单内且**不超过该形状 max** + body 为空 + 帧面其它差异为 0 + 库已比且无差异；任何一条不成立仍整轮 UNDECIDABLE。形状键不含 recog（ActorId）：SM_HIT 的 recog 只决定客户端给谁放受击动画，actor 差异本身无可观测服务端后果（其余帧/库仍要求全等），故按坐标/朝向/空体登记；若将来要绑 actor，应另加 `oracle_extra_recogs` 白名单并由裁决条目说明。Dir 族按**逐个观测值**登记（(49,49) 下已见 Dir=5 与 Dir=1）；**每个形状必须自带 `decision`**（40-hex 裁决 oid：318,336,4 与 49,49,5 → 7c9f9525；49,49,1 → f0b5734e；318,332,7 与 327,327,6 → fb0ea7a9；327,327,3 → 449cd0c9；327,327,4 → 811aff9f）——键缺失、空串或非 40-hex 一律按 PENDING 处理，**不允许继承规则级批准**（新 Dir 不能白蹭旧批准）。放行写 frames.oracle_extra_hits 并进 whitelisted，不恢复整类 ignore"
+    },
+    {
+      "ident": 31,
+      "action": "mask_body_ranges",
+      "head_mask": [
+        "param"
+      ],
+      "ranges": [
+        [
+          10,
+          16
+        ]
+      ],
+      "tier": "L",
+      "reason": "SM_STRUCK(31) 是真实协议帧（src/OpenMir2/Messages.cs:197）。下行点 src/M2Server/Player/PlayObject.Message.cs:1601（本卡已复核）：`MakeMessage(SM_STRUCK, processMsg.ActorId, baseObject.WAbil.HP, baseObject.WAbil.MaxHP, processMsg.wParam)`；processMsg.ActorId=**受击者**（同文件 :774-777 `baseObject = ActorMgr.Get(processMsg.ActorId)`；SendRefMsg 广播以受击者自身为 sender），param=**受击者当前 HP**（伤害的结果），tag=**MaxHP**，series=processMsg.wParam=**本次伤害 nDmg**（不是方向/动作；发点 src/M2Server/Actor/BaseObject.Attack.cs:63/81、src/M2Server/Player/PlayObject.Base.cs:1479/:1500），body=`EDCode.EncodePacket(MessageBodyWL{Param1=GetFeature, Param2=CharStatus, Tag1=processMsg.nParam3, Tag2=RM_STRUCK_MAG?1:0})`（同文件 :1602-1613），16B 明文编码成 22B 线缆。**掩码边界（字段级 + body 区间级，不是整帧 ignore）**：① `head_mask:[param]` 只掩受击者当前 HP。**局限（review M-3）**：series=nDmg 已逐值比，RNG 对拍成立时 HP=HP_before−nDmg ⇒ param 掩码是冗余的；代价是**受击前 HP 的前置偏差本规则不判**（param 差异只进 whitelisted/masked_head）。② recog 按**全局 ActorId 口径**掩（review I-1 返工）：ActorId 是会话作用域标识——C# 取 HUtil32.Sequence() 随机正数、Rust 取 EcsStore::alloc_id 自增（docs/window-run-sheet-20261021.md:732 实测同一帧 C# 255025409 / Rust 275；card_window.py:165/:984/:1037 的成文政策「会话作用域变量允许不同、比较器掩 recog」）；现有 head_compare 取回的都是语义值（52=Gold、520=nChrCount、615=外观、616/763=失败码），ActorId 不该取回——两侧 recog 数值相等不是客户端可观测行为。③ body 用 `mask_body_ranges:[[10,16]]`（**线缆空间**，不是明文空间）掩 **Tag1=攻击者 ActorId** 的编码足迹（review I-2）。布局证据：`EncryptUtil.Encode`（src/OpenMir2/EncryptUtil.cs:108-140；Rust 同式 mir2-rs/crates/protocol/src/edcode.rs:45-71）对 16B 明文按 3 字节一组出 4 字节（16B⇒22B）：组内明文[3g+k]（k=0,1）的 bits {0,1,4,5,6,7} → 线缆[4g+k]、bits {2,3} → 线缆[4g+3]；明文[3g+2] 的 bits {0..5} → 线缆[4g+2]、bits {6,7} → 线缆[4g+3]；末组只剩 1 字节 ⇒ 尾字节线缆[21]（逐位实测见 selftest 的 straddle 断言）。按此 Tag1=明文[8..11] 的足迹 = 线缆 {10,11,12,13,14,15}（[8]→10/11、[9]→12/15、[10]→13/15、[11]→14/15）。因此区间取连续 [10,16)，代价是**连带掩掉 CharStatus（明文[6]/[7]）的 bits 2,3**（它们与 [8] 共用线缆[11]）——本规则登记的已知过掩边界；Param1=Feature（线缆[0..3]）、Tag2=Mag（线缆[16..21]）与 CharStatus 其余位仍逐字节比。`PlayObject.Base.cs:1500` 自发路径 nParam3=0，该路径 Tag1 恒 0、不受跨栈 ActorId 影响（仍落在被掩区间内，但无差异）。区间掩码只在线缆 body 等长（22B）时生效，长度一变退回整字节 diff（fail-closed）。**不得整帧 ignore**：param/tag/series 与 body 未掩区仍需判（本卡 forbidden）；整帧 ignore 会吞掉 tag/series/body 的真实差异。R3 真机窗口首跑的判据是 tag(MaxHP)/series(nDmg)/body 未掩区逐字段一致，recog 与 body 的 Tag1 足迹差异以 masked 显式登记。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-68; rework after review 926d1b67)"
+    },
+    {
+      "ident": 46,
+      "action": "mask_fields",
+      "fields": [
+        "param",
+        "tag"
+      ],
+      "reason": "SM_DAYCHANGING 的 param=Bright、tag=DayBright()，由游戏内小时/光照决定（C# PlayObject.Message.cs RM_DAYCHANGING）；两次运行启动时刻不同 ⇒ 小时位不同。body 仍逐字节比",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 50,
+      "action": "mask_fields",
+      "fields": [
+        "series"
+      ],
+      "reason": "SM_LOGON 的 series=MakeWord(Dir, Light)，Light 是游戏内光照（墙钟相关，C# PlayObject.cs:1131）；body 与 param/tag 仍比",
+      "tier": "L",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 51,
+      "action": "mask_fields",
+      "fields": [
+        "series"
+      ],
+      "reason": "SM_NEWMAP 的 series=DayBright()（墙钟相关，C# PlayObject.Message.cs:1681）；body 与 param/tag 仍比",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 52,
+      "action": "ability_layout",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_ABILITY：oracle 40B（Ability.cs 声明序）/ 冻结客户端 58B（record.rs::encode_ability_client）。布局表从 tools/loginfixture/capture_login_compare.py 导入，按 18 个语义字段逐项比。该消息的 recog 是 Gold（不是 ActorId），从全局 recog 掩码里取回逐值比较",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 658,
+      "action": "compare",
+      "reason": "SM_SENDNOTICE 系统公告：body 文本 + 头部全部按规则比（recog 走全局掩码）（本帧 recog 是 oracle `PlayObject.cs:1076` 的字面常量 **2000**，被全局掩码后 Rust 写什么都看不见 ⇒ 用 head_compare 取回逐值比较。）",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)",
+      "head_compare": [
+        "recog"
+      ]
+    },
+    {
+      "ident": 42,
+      "action": "compare",
+      "reason": "SM_USERNAME：recog=ActorId 走全局掩码；param 颜色码、body 名字逐字节比",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 54,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_MAPDESCRIPTION 地图描述文本逐字节比 **Recog=nMusicid（地图音乐号，语义值，非 ActorId）**：下行 `src/M2Server/Player/PlayObject.Base.cs:894` `SendDefMessage(SM_MAPDESCRIPTION, nMusicid, 0, 0, 0, Envir.MapDesc)`，nMusicid 见 `:889-893`（Envir.Flag.Music/MusicId）。全局 recog 掩码会吞掉它 ⇒ `head_compare:[\"recog\"]` 取回逐值比。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 5008,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_GAMEGOLDNAME 元宝名称文本逐字节比 **Recog=GameGold（元宝数量，语义值）**：下行 `PlayObject.Base.cs:938` `SendDefMessage(SM_GAMEGOLDNAME, GameGold, LoWord(GamePoint), HiWord(GamePoint), 0, sMsg)` ⇒ `head_compare:[\"recog\"]` 取回逐值比（param/tag=GamePoint 本来就在比）。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 1106,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_VERSION_FAIL 客户端版本校验参数逐项比 **Recog=ClientFile1_CRC（版本校验 CRC1，语义值）**：下行 `PlayObject.Message.cs:1690` `MakeMessage(SM_VERSION_FAIL, Config.ClientFile1_CRC, LoWord(ClientFile2_CRC), HiWord(ClientFile2_CRC), 0)` ⇒ `head_compare:[\"recog\"]` 取回逐值比。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 752,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_SUBABILITY 子属性 body 逐字节比 **Recog=AntiMagic（语义值；本帧无 body）**：下行 `PlayObject.Message.cs:1675`/`:1935` `SendDefMessage(SM_SUBABILITY, MakeLong(MakeWord(AntiMagic,0),0), …)` ⇒ `head_compare:[\"recog\"]` 取回逐值比；param/tag/series 三个属性对本来就在比。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 811,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_ADJUST_BONUS 3x20B 分段体（frame.rs 的 Segmented 契约）逐字节比；分段解码由驱动器负责，这里比最终 body 字节 **Recog=BonusPoint（语义值）**：下行 `PlayObject.Base.cs:1208` `MakeMessage(SM_ADJUST_BONUS, BonusPoint, 0, 0, 0)`（body 为 3 段）⇒ `head_compare:[\"recog\"]` 取回逐值比。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 766,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_AREASTATE 区域状态 body 逐字节比 **Recog=n8（区域状态位，语义值；本帧无 body）**：下行 `PlayObject.Base.cs:285` `SendDefMessage(SM_AREASTATE, n8, 0, 0, 0)`，n8 由 FightZone|1 / SafeArea|2 / InGuildWarArea|4 组成（`:270-284`）。不加 head_compare 时该帧实际什么都不比 ⇒ `head_compare:[\"recog\"]`。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 11029,
+      "action": "compare",
+      "reason": "SM_SERVERCONFIG 服务端配置文本逐字节比（recog 恒 0 常量：本帧不参与 recog 比较，保持全局掩码；此处只登记，不加 head_compare 以免引入噪声。）",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 213,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_ATTACKMODE 攻击模式逐项比 **Recog=(byte)AttatckMode（攻击模式，语义值；本帧无 body）**：下行 `PlayObject.cs:1146` `SendDefMessage(SM_ATTACKMODE, (byte)AttatckMode, 0, 0, 0)`。不加 head_compare 时该帧实际什么都不比 ⇒ `head_compare:[\"recog\"]`。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 100,
+      "action": "multiset_by_tick",
+      "tick_tolerance_ms": 0,
+      "reason": "SM_SYSMESSAGE 系统提示：body 是 GBK 静态文案。首跑 4 条实测（docs/conformance-first-dual-run-20261023.md §2.2）=「欢迎进入记忆传奇…www.aresm2.com」「禁止使用任何外挂…」「唯一客服QQ：79311185…」「[攻击模式: 全体攻击]」，均不含墙钟/时间戳。**为什么这条按多重集、且只给它**：这些提示是登录流程里同一 tick 的多次 `SysMsg(...)` 依次投递的（src/M2Server/Player/PlayObject.cs:1347-1372 的攻击模式提示 / StartChangeAttackModeHelp(:1369) / StartNoticeMsg(:1372)；统一经 src/M2Server/Actor/BaseObject.cs:1588 SysMsg → SendMsg(RM_SYSMESSAGE) 入队），而 actor 发件队列是 `System.Collections.Generic.PriorityQueue<SendMessage, byte>`，入队优先级就是 `(byte)wIdent`（src/M2Server/Actor/BaseObject.Message.cs:94 `MsgQueue.Enqueue(sendMessage, (byte)wIdent)`；RM_SYSMESSAGE=100 见 src/OpenMir2/Messages.cs:215）。.NET 的 PriorityQueue **不保证同优先级元素的出队顺序**（equal-priority dequeue order is undefined）⇒ 同一 tick 内多条 100 的线缆先后顺序跨进程不确定（实测：同一 C# 栈同场景复跑 3 次出现 2 种顺序，body 多重集 6/6 相同；Rust 侧 6/6 稳定）。这些提示彼此**无因果序**：客户端只是依次显示，后一条不依赖前一条。**不得扩散**：10/41/14 是真实协议帧（10+41 是「转身+外观变化」的一组两帧、14 是受击帧），帧序本身有因果/配对含义，必须逐帧比。**本机制的边界**：只放松「同一 ident、且在两侧帧流里都**连续**的一段」（块 = 同 ident 连续段；被别的 ident 隔开的段**绝不跨段合并**，保证与 10/41/14 等的因果序不被抹掉）内的先后顺序；帧**不剔除**，仍按 (param,tag,series,body_hex,phase) 多重集逐项比——集合不同即 rc 1 并给出缺失/多余的具体帧；顺序不同但集合相同 ⇒ rc 0 且报告登记 masked_order（不是静默 PASS）。**t_ms 只作证据、不作判定边界**：它是全局掩码的墙钟字段（不是协议内容），同一批提示在两侧可能差 1ms；若按 t_ms 相等硬切块，会把「两侧帧集完全相同」误判成缺帧（reviewer-2 I-3）。因此 tick_tolerance_ms 只用于在 masked_order 里标注两侧 tick 窗口（oracle_windows/rust_windows + tick_split）；缺 t_ms 则直接判不了（rc 2）。若后续场景的文案出现墙钟/时间戳，仍按字段登记窄掩码（mask_body_ranges 或 head_mask），不得整帧 ignore。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-26)"
+    },
+    {
+      "ident": 520,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_QUERYCHR 角色列表：body = 每角色 `名字/等级/性别/职业/…` 文本，逐字节比。该帧的 recog 不是 ActorId 而是 nChrCount（C# src/DBSrv/Services/Impl/UserService.cs:488 `MakeMessage(SM_QUERYCHR, nChrCount, 0, 1, 0)`；Rust mir2-rs/bins/db-srv/src/handler.rs:365 同形），属协议内容 ⇒ 用 head_compare 从全局 recog 掩码里取回逐值比较；tag=1/series=0 照常比",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 525,
+      "action": "compare",
+      "reason": "SM_STARTPLAY：body = GameGate 的 ip/port 文本（首跑两侧都是 `127.0.0.1/17200`，同端口方案下应逐字节相同 ⇒ 地址/端口必须比、不做掩码）；recog/param/tag/series 全 0（C# src/DBSrv/Services/Impl/UserService.cs:719 `MakeMessage(SM_STARTPLAY, 0, 0, 0, 0)`），recog 只走全局会话掩码（recog 恒 0 常量：本帧不参与 recog 比较，保持全局掩码；此处只登记，不加 head_compare 以免引入噪声。）",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 529,
+      "action": "compare",
+      "reason": "SM_PASSOK_SELECTSERVER：body = `服务器名/服务器状态/` 文本。首跑已暴露真差异 C#「热血传奇/Idle/」vs Rust「热血传奇/0/」（docs/conformance-first-dual-run-20261023.md §2.1，另卡修 `Idle` vs `0`）；本规则让该差异继续以 body 差异被定位，**绝不用掩码盖掉**。series = 服务器列表条数（C# src/LoginSrv/Services/ClientSession.cs:271 `MakeMessage(SM_PASSOK_SELECTSERVER, 0, 0, 0, ServerNameList.Count)`）照常比；recog 走全局掩码（recog 恒 0 常量：本帧不参与 recog 比较，保持全局掩码；此处只登记，不加 head_compare 以免引入噪声。）",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 530,
+      "action": "mask_body_ranges",
+      "ranges": [
+        [
+          20,
+          null
+        ]
+      ],
+      "reason": "SM_SELECTSERVER_OK：body = `SelGateIp/SelGatePort/SessionID` 文本，线上是 **EDCode 编码后的线缆字节**（C# src/LoginSrv/Services/ClientSession.cs:520 `EDCode.EncodeString(sSelGateIp + \"/\" + nSelGatePort + \"/\" + userInfo.SessionID)`）。**区间掩码的偏移是线缆空间，不是明文空间**——明文 `127.0.0.1/17100/N`（17B）编码成 23B，映射实测为 `明文[i] → 线缆[4*(i//3) + i%3]`：明文 9(`/`)→12、10..14(端口 `17100`)→13/14/16/17/18、15(`/`)→20、16(SessionID)→21。⇒ 只掩 **线缆 [20, null)**，它恰好是明文的「最后一个 `/` + SessionID」（+ 尾组余字节），ip 与端口的每个数字仍逐字节比。**历史坑（reviewer-2 F1）**：本规则最初写 `[[16,null]]`（明文偏移直接套到线缆上）= 实际掩掉端口的后三位，17100→17200/17150/17101 全部假绿；selftest 当时用未编码 ASCII 夹具，所以没咬到——现已改成用 EDCode 真编码的夹具，并加了「端口任一位改动必红」的牙。区间掩码只在两侧 body 等长时生效，长度一变即退回整段逐字节 diff。recog 另走全局掩码（pay mode>0 时是剩余秒数、否则 SessionID，ClientSession.cs:514/518）；param/tag/series 照常比",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 654,
+      "action": "compare",
+      "reason": "SM_CHANGELIGHT：无 body（header-only）；recog=ActorId 走全局掩码；param=Light、tag=nClientKey（首跑 500）、series=0（C# src/M2Server/Player/PlayObject.Message.cs:1840 `SendDefMessage(SM_CHANGELIGHT, processMsg.ActorId, baseObject.Light, (short)Config.nClientKey, 0)`；Rust mir2-rs/bins/game-svr/src/enter.rs:711 同形）。Light 由装备光源/游戏内昼夜决定 ⇒ 本轮先 compare（同一库基线、不跨昼夜切换时应逐字节相同）。若下一轮真机出现 param 差异，按 46/50/51 的样式登记 head_mask=[param] 并补依据，不得整帧 ignore",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 657,
+      "action": "compare",
+      "reason": "SM_CHARSTATUSCHANGED：无 body（header-only）；recog=ActorId 走全局掩码；param/tag = nParam1 的低/高字（状态位）、series=HitSpeed（C# src/M2Server/Player/PlayObject.Message.cs:1846 `SendDefMessage(SM_CHARSTATUSCHANGED, processMsg.ActorId, LoWord(nParam1), HiWord(nParam1), HitSpeed)`）。HitSpeed 由属性重算派生，同一库基线两次运行应相同 ⇒ 先 compare；若下一轮出现差异，登记窄掩码（head_mask 里逐个字段）并写明来源",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)"
+    },
+    {
+      "ident": 656,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_CHANGENAMECOLOR 是真实协议帧（src/OpenMir2/Messages.cs:318）。下行点 src/M2Server/Player/PlayObject.Message.cs:1677-1679：`SendDefMessage(SM_CHANGENAMECOLOR, processMsg.ActorId, GetChrColor(baseObject), 0, 0)` ⇒ recog=名色变化的 ActorId（会话作用域，按全局 recog 掩码，不算命中）、param=GetChrColor（普通怪/玩家默认 255，宝宝按 SlaveColor、NPC 按 NpcNameColor）、tag/series=0、body 为空。近战受击/出手经 BreakHolySeizeMode→RefNameColor 产生，可能每击一条；**计数严格相等**，param/tag/series/body 全部逐字节比较，不做 head_mask、不做 ignore，也不把它当控制帧。T-184 只涉及 SM_BAGITEMS(201) 的相对位置，不改变本条的全序/计数判据。",
+      "approved_by": "openmir2-coordinator (approve reviewer-21 3d9e9a50, 2026-10-28; draft: openmir2-dev-1)"
+    },
+    {
+      "ident": 11,
+      "action": "compare",
+      "head_mask": [
+        "series"
+      ],
+      "tier": "L",
+      "reason": "SM_WALK 是真实协议帧（src/OpenMir2/Messages.cs:165）。下行点 src/M2Server/Player/PlayObject.Message.cs:1403-1410：`MakeMessage(SM_WALK, ActorId, nParam1(x), nParam2(y), MakeWord(wParam(Dir), baseObject.Light))` + body `EDCode(CharDesc{Feature, Status})`。**掩整个 series（与 ident 10 同口径）**，理由是单客户端窗口里 11/13 **只可能来自「别人」**：handler 带 `if (processMsg.ActorId != ActorId)`（本文件 :1403；SM_RUN 同 :1423；Rust 侧 bin/game-svr/src/downlink.rs:377-380 照抄）⇒ 录制里出现的 SM_WALK/SM_RUN **永远不是玩家自己的走位**，而是附近**怪物/其他 actor** 的移动；怪物游走方向来自 `RandomByte(8)`（src/M2Server/Monster/MonsterObject.cs:210、MagicMonster.cs:37、PercentMonster.cs:36、RunAway.cs:44/48；AnimalObject.cs:430-437 先 `TurnTo(RandomByte(8))` 再按 Dir 走），随机源与 ident 10 被掩的**是同一个**墙钟播种 `new Random()`（src/OpenMir2/RandomNumber.cs:35）⇒ 跨进程不可复现，`compare` 会假红（第 1 批 move_walk/login_only 一旦抓到怪物走位即中）。**Light 部分已核实无时间成分**（`GetMyLight()` = 等级阈值 + 装备 Light，src/M2Server/Player/PlayObject.cs:5404-5430，只在 RecalcAbilitys(:2881) 与油灯耐久耗尽(PlayObject.Message.cs:2263) 改写）——但 Dir 必须掩，整个 series word 一并掩。**代价（如实登记）**：玩家自身走位/移动的 Dir 在**单客户端窗口**下没有任何帧级判据；只有引入**第二观察者会话**（观察者收得到被观察者的 SM_WALK/SM_RUN）才可能逐值判。param/tag（目的地 x/y）仍逐字节比 ⇒ 落点仍有判据。**覆盖现状**：全部历史录制（E:/tmp/conformance/runs/**/frames.ndjson）**没有一条含 11/13** ⇒ 本规则尚无真实录制验证（reviewer-14 复核）。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 13,
+      "action": "compare",
+      "head_mask": [
+        "series"
+      ],
+      "tier": "L",
+      "reason": "SM_RUN 是真实协议帧（src/OpenMir2/Messages.cs:167）。下行点 src/M2Server/Player/PlayObject.Message.cs:1423-1430：与 SM_WALK(11) 同形 —— `MakeMessage(SM_RUN, ActorId, nParam1, nParam2, MakeWord(wParam(Dir), Light))` + body `EDCode(CharDesc{Feature, Status})`。**掩整个 series（与 ident 10 同口径）**：单客户端收不到自己的 SM_RUN（`processMsg.ActorId != ActorId`，本文件 :1423；Rust downlink.rs:377-380），录制里的 13 只可能来自怪物/其他 actor，而怪物游走 Dir 来自 `RandomByte(8)`（MonsterObject.cs:210 等，墙钟播种）⇒ 不可复现。完整论证与代价（玩家自身走位 Dir 无帧级判据、需第二观察者会话）见 ident 11 的 reason。param/tag 仍比。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 200,
+      "action": "bagitems_records",
+      "record_mask": [
+        "MakeIndex"
+      ],
+      "tier": "R",
+      "reason": "SM_ADDITEM 是真实协议帧（src/OpenMir2/Messages.cs:220）。下行点 src/M2Server/Player/PlayObject.Base.cs:225-227：`MakeMessage(SM_ADDITEM, ActorId, 0, 0, 1)` + body `EDCode(ClientItem)`（**单条** 124B 记录，无 '/' 分隔；布局 See src/OpenMir2/Packets/ClientPackets/ClientItem.cs WritePacket）。**MakeIndex@100 不可复现**：新建物品走 `M2Share.GetItemNumber()` = `ItemNumber++ + HUtil32.GetTickCount()`（src/M2Server/M2Share.cs:547-555）⇒ 墙钟；新角色初始四件正是这条路径（src/M2Server/Player/PlayObject.cs:1201-1240 IsNewHuman 分支）。DB 恢复的物品保留库值（src/Storeages/DBSvr.Storage.MySQL/PlayDataStorage.Query.cs:404-425），但规则不能假设走哪条 ⇒ 用 `bagitems_records`：**逐条 124B 记录比**，只掩 MakeIndex，其余字段（Name@0 / StdMode@15 / AniCount@18 / Dura@104 / DuraMax@106 / Desc@108）逐字节比；被掩字段的差异显式登记进 whitelisted（不是静默放行）；记录解码失败/长度不是 124B ⇒ UNDECIDABLE。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 201,
+      "action": "bagitems_records",
+      "record_mask": [
+        "MakeIndex"
+      ],
+      "tier": "R",
+      "reason": "SM_BAGITEMS 是真实协议帧（src/OpenMir2/Messages.cs:221）。下行点 src/M2Server/Player/PlayObject.Operate.cs:38-64 ClientQueryBagItems()：`MakeMessage(SM_BAGITEMS, ActorId, 0, 0, ItemList.Count)`（series=背包物品数，照常比），body = 逐项 `EDCode.EncodeBuffer(ClientItem) + '/'`（每条 124B，布局见 src/OpenMir2/Packets/ClientPackets/ClientItem.cs WritePacket：Name@0 / StdMode@15 / AniCount@18 / MakeIndex@100 / Dura@104 / DuraMax@106 / Desc@108）。MakeIndex 的不可复现性、掩码边界、解码失败即 UNDECIDABLE 的口径同 ident 200（M2Share.cs:547-555 GetItemNumber = 计数器 + GetTickCount）。卡 openmir2-discovery-bagitems-201 已在本仓库把该布局用构造级用例钉死。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 615,
+      "action": "compare",
+      "head_compare": [
+        "recog",
+        "param"
+      ],
+      "tier": "L",
+      "reason": "SM_TAKEON_OK 是真实协议帧（src/OpenMir2/Messages.cs:284）。下行点 src/M2Server/Player/PlayObject.Operate.cs:458：`SendDefMessage(SM_TAKEON_OK, GetFeatureToLong(), GetFeatureEx(), 0, 0)` —— recog=外观 long、param=FeatureEx，**都是装备派生的确定性值**；全局 recog 掩码会把它吞掉，所以 head_compare 取回 recog/param 逐值比较（与 52/520 同型先例）。tag/series=0，无 body。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 616,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "tier": "L",
+      "reason": "SM_TAKEON_FAIL 是真实协议帧（src/OpenMir2/Messages.cs:285）。下行点 src/M2Server/Player/PlayObject.Operate.cs:493-496：`SendDefMessage(SM_TAKEON_FAIL, n18, 0, 0, 0)`，recog=n18 是**失败码**（-1/-4 等，见 Operate.cs:377-495 的 FailExit 路径），不是 ActorId ⇒ 全局 recog 掩码会让失败码永远比不到。按 763（SM_BUILDGUILD_FAIL）的已确认先例用 head_compare 把 recog 从全局掩码里取回逐值比较。param/tag/series=0，无 body。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 635,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_EAT_OK 是真实协议帧（src/OpenMir2/Messages.cs:297）。下行点 src/M2Server/Player/PlayObject.Operate.cs:690：`SendDefMessage(SM_EAT_OK, 0, 0, 0, 0)` —— 四个头部字段全 0、无 body ⇒ 逐字节比即全部判据（全局 recog 掩码对它没有副作用，因为本来两边都是 0）。不登记 ignore：本帧出现与否本身就是「吃得下」的判据。（recog 恒 0 常量：本帧不参与 recog 比较，保持全局掩码；此处只登记，不加 head_compare 以免引入噪声。）",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 636,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_EAT_FAIL 是真实协议帧（src/OpenMir2/Messages.cs:298）。下行点 src/M2Server/Player/PlayObject.Operate.cs:698：`SendDefMessage(SM_EAT_FAIL, 0, 0, 0, 0)` —— 同 635，字段全 0、无 body，逐字节比；出现与否是「吃不下」的判据。（recog 恒 0 常量：本帧不参与 recog 比较，保持全局掩码；此处只登记，不加 head_compare 以免引入噪声。）",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 643,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_MERCHANTSAY 是真实协议帧（src/OpenMir2/Messages.cs:304）。链路：src/M2Server/Npc/NormNpc.cs:1615 `SendMsg(this, RM_MERCHANTSAY, 0, 0, 0, 0, ChrName + '/' + sMsg)` → src/M2Server/Player/PlayObject.Message.cs:1723-1729 `MakeMessage(SM_MERCHANTSAY, ActorId, MakeWord(nParam1, nParam2), 0, 1)` + body `EDCode.EncodeString(Msg)`。recog=ActorId（走全局掩码）；param=MakeWord(0,0)=0、tag=0、series=1 均确定；body 是脚本文本（静态）⇒ 逐字节比。**真实录制先例**：`E:/tmp/conformance/runs/dice767-fix` 两侧各 3 条，补登记后 compare 由 UNDECIDABLE 变可判。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 644,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_MERCHANTDLGCLOSE 是真实协议帧（src/OpenMir2/Messages.cs:306）。下行点 src/M2Server/Player/PlayObject.Message.cs:1806-1808：`SendDefMessage(SM_MERCHANTDLGCLOSE, nParam1, 0, 0, 0)`，recog=nParam1=商人 ActorId（走全局掩码），param/tag/series=0、无 body ⇒ 逐字节比。场景 npc_script_chain 用它判 `@exit` 关窗。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 645,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_SENDGOODSLIST 是真实协议帧（src/OpenMir2/Messages.cs:307）。链路：src/GameSrv/Npc/Merchant.cs:985-991 逐商品拼 `名字/子菜单/价格/库存/` 并 `n10++`，末尾 `user.SendMsg(RM_SENDGOODSLIST, 0, ActorId, n10, 0, sSendMsg)` → src/M2Server/Player/PlayObject.Message.cs:1809-1811 `SendDefMessage(SM_SENDGOODSLIST, nParam1=ActorId, nParam2=n10, 0, 0, Msg)`。recog=商人 ActorId（走全局掩码）；param=n10=商品条目数（由 DB 商品表决定，确定性）；tag/series=0；body=商品列表文本 ⇒ 逐字节比。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 763,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "tier": "L",
+      "reason": "SM_BUILDGUILD_FAIL 是真实协议帧（src/OpenMir2/Messages.cs:376）。下行点 src/M2Server/Player/PlayObject.Message.cs:1940-1942：`SendDefMessage(SM_BUILDGUILD_FAIL, nParam1, 0, 0, 0)`，recog=nParam1 是**失败码**（RM_BUILDGUILD_FAIL 的 nParam1），**不是 ActorId** ⇒ 全局 recog 掩码会让失败码永远比不到；必须 head_compare 取回逐值比较（先例已确认）。param/tag/series=0，无 body。场景 npc_script_chain 用它判 `@@buildguildnow` 的失败分支。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 767,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_MENU_OK 是真实协议帧（src/OpenMir2/Messages.cs:379）。下行点 src/M2Server/Player/PlayObject.Message.cs:1952-1954：`SendDefMessage(SM_MENU_OK, nParam1, 0, 0, 0, Msg)`，recog=nParam1=ActorId（走全局掩码）；param/tag/series=0；body=菜单文本 ⇒ 逐字节比。**真实录制先例**：`E:/tmp/conformance/runs/dice767-fix` 两侧各 1 条。注意帧号是 767=SM_MENU_OK，**不是** 769=SM_GUILDMAKEALLY_FAIL（runbook §4 记过 ident=769 的事故）。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-70)"
+    },
+    {
+      "ident": 202,
+      "action": "bagitems_records",
+      "record_mask": [
+        "MakeIndex"
+      ],
+      "tier": "R",
+      "reason": "SM_DELITEM 是真实协议帧（src/OpenMir2/Messages.cs:222）。下行 src/M2Server/Player/PlayObject.Base.cs:1663 `MakeMessage(SM_DELITEM, ActorId, 0, 0, 1)` + `SendSocket(ClientMsg, EDCode.EncodeBuffer(clientItem))`（`SendDelItems`，:1648-1665）：**单条** 124B `ClientItem`、无 '/' 分隔；Recog=ActorId（会话作用域 ⇒ 走全局 recog 掩码）、Param/Tag=0、Series=1（常量，照常比）。**只掩 MakeIndex@100**（新物品 MakeIndex 来自 `GetItemNumber = 计数器 + GetTickCount`，`src/M2Server/M2Share.cs:547-555` ⇒ 跨进程不可复现），Name@0 / StdMode@15 / AniCount@18 / Dura@104 / DuraMax@106 / Desc@108 等逐字节比；被掩字段差异显式登记进 whitelisted；解码失败/长度非 124B ⇒ UNDECIDABLE。卡 `openmir2-conformance-rules-updateitem-durachg`（验收：`upgrade_retrieve` 成功首帧 202）。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-66)"
+    },
+    {
+      "ident": 203,
+      "action": "bagitems_records",
+      "record_mask": [
+        "MakeIndex"
+      ],
+      "tier": "R",
+      "reason": "SM_UPDATEITEM 是真实协议帧（src/OpenMir2/Messages.cs:223）。下行三处同形（`SendUpdateItem` / `SendUpdateItemWithLevel` / `SendUpdateItemByJob`，src/M2Server/Player/PlayObject.Base.cs:1683 / :1704 / :1725）：`MakeMessage(SM_UPDATEITEM, ActorId, 0, 0, 1)` + `SendSocket(ClientMsg, EDCode.EncodeBuffer(clientItem))` ⇒ **单条** 124B `ClientItem`；Recog=ActorId（全局掩码）、Param/Tag=0、Series=1 常量照比。**只掩 MakeIndex@100**（同 200/201/202：新物品 MakeIndex 含 GetTickCount，M2Share.cs:547-555），Name@0 / StdMode@15 / AniCount@18 / Dura@104 / DuraMax@106 / Desc@108 等逐字节比；解码失败/长度非 124B ⇒ UNDECIDABLE。卡 `openmir2-conformance-rules-updateitem-durachg`（`equip_struck_save` 的 wait_for 含 203；普通磨损不发，升级取回链会发）。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-66)"
+    },
+    {
+      "ident": 642,
+      "action": "compare",
+      "head_mask": [
+        "recog"
+      ],
+      "tier": "L",
+      "reason": "SM_DURACHANGE 是真实协议帧（src/OpenMir2/Messages.cs:303）。处理器 src/M2Server/Player/PlayObject.Message.cs:1803-1805：`SendDefMessage(SM_DURACHANGE, processMsg.nParam1, processMsg.wParam, LoWord(nParam2), HiWord(nParam2))`；生产者 `SendMsg(RM_DURACHANGE, wParam=槽, nParam1=Dura, nParam2=DuraMax)`（`PlayObject.Attack.cs:1460`/`:1468` 的 DoDamageWeapon、`PlayObject.cs:2994`/`:3026`/`:5386` 的受击/掉落磨损、`MagicBase.cs:119`）⇒ 线上 **Recog=Dura（现耐久，会随伤害/RNG 扣减）/ Param=槽位 / Tag=LoWord(DuraMax) / Series=HiWord(DuraMax)**。按字段窄掩 `head_mask:[\"recog\"]`（Dura 跨进程不可复现：`Random(5)+2-WeaponStrong`、`Round(Dura/1.03)` 等）；**槽位与 DuraMax 低/高 16 位逐值比**，无 body。**禁止整帧 ignore**（那会同时丢掉「这条耐久帧是否存在」与槽位/DuraMax 判据）。卡 `openmir2-conformance-rules-updateitem-durachg`（`equip_struck_save` 的硬门 642）。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-66)"
+    },
+    {
+      "ident": 709,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_DELITEMS 是真实协议帧（src/OpenMir2/Messages.cs:357）。下行 `SendDelItemList`（src/M2Server/Player/PlayObject.Base.cs:1637-1646）：`MakeMessage(SM_DELITEMS, 0, 0, 0, itemList.Count)` + `SendSocket(ClientMsg, EDCode.EncodeString(s10))`，s10 = 逐项 `ItemName + '/' + MakeIndex + '/'`（`:1640-1643`）；触发 `RM_SENDDELITEMLIST`（`PlayObject.Message.cs:1870-1873`，如 `Merchant.UpgradeWapon` 吃黑铁/首饰）。⇒ **Recog=Param=Tag=0（常量）、Series=条目数、body=逐项「名称/MakeIndex/」文本**。**本规则不加任何掩码、逐字节比**：名称串与条数是语义判据；MakeIndex 在这里是**被删物品的身份**（来自 DB 持久值，两侧同基线一致）⇒ 照比；若运行期新建物品进入删除列表导致 MakeIndex 差异，本规则会红——这是有意的 fail-closed（不放宽、不整帧 ignore）。卡 `openmir2-conformance-rules-updateitem-durachg`（`upgrade_retrieve` 的成功硬门 709）。（recog 恒 0 常量：本帧不参与 recog 比较，保持全局掩码；此处只登记，不加 head_compare 以免引入噪声。）",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-66)"
+    },
+    {
+      "ident": 53,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_HEALTHSPELLCHANGED(53)（src/OpenMir2/Messages.cs:211）是真协议帧。oracle 下行链：BaseObject.HealthSpellChanged()（src/M2Server/Actor/BaseObject.cs:700-709）对 Race==Play 先 SendUpdateMsg(RM_HEALTHSPELLCHANGED,0,0,0,0,\"\") 发自己（ShowHp 时再 SendRefMsg 广播给视野内玩家）→ 收件人 PlayObject.Message.cs:1736-1739 `MakeMessage(SM_HEALTHSPELLCHANGED, processMsg.ActorId, WAbil.HP, WAbil.MP, WAbil.MaxHP)` + `SendSocket(ClientMsg)`（无尾；PlayObject.Socket.cs:77-96 的 PackLength=CommandMessage.Size=12）。**字段口径（全部逐字节保留）**：ident=53；**param=HP(u16)、tag=MP(u16)、series=MaxHP(u16)** 是确定性状态值，逐字节比；recog=发送者 ActorId（会话作用域：C# HUtil32.Sequence() 随机正数 vs Rust EcsStore::alloc_id 自增）⇒ 由全局 recog 掩码处理，本规则不取回。**body 没有多次 EDCode 拼接**：oracle=`SendSocket(ClientMsg)` 无 body（0B）。Rust 侧 smframe::sm_healthspellchanged（smframe.rs:262-266）是 oracle header-only 布局；生产默认 sm_healthspellchanged_frame（:340-346）走 D-9 冻结客户端布局（尾 = EDCode(12B TCharDesc{HP:i32,MP:i32,MaxHP:i32}) = **线缆 16 字符**，见 :325-337）。**对拍前提（D-9 强制口径，mir2-rs/tests/parity/whitelist.md:32）**：跨侧逐字节对拍必须显式 pin `MIR2_CLIENT_ABILITY_LAYOUT=0`；未 pin 时两侧 body 0B vs 16B ⇒ 本规则按 body_len 差异 **fail-closed**（不会静默通过，也不会被掩码洗绿）。本规则不放宽任何字段（HP/MP/MaxHP 照比）；spell_cast 的真机窗口本身仍是 R 级判据。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-58)"
+    },
+    {
+      "ident": 638,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_MAGICFIRE(638)（src/OpenMir2/Messages.cs:300）是真协议帧。oracle 发点：MagicManager.DoSpell 共享尾（src/M2Server/Magic/MagicManager.cs:648-658）`SendRefMsg(RM_MAGICFIRE, 0, MakeWord(EffectType, Effect), MakeLong(nTargetX,nTargetY), targetActorId /*无目标=0*/, \"\")`；收件人 PlayObject.Message.cs:1788-1793：`MakeMessage(SM_MAGICFIRE, processMsg.ActorId, LoWord(nParam2), HiWord(nParam2), nParam1)` + 尾 `EDCode.EncodeBuffer(BitConverter.GetBytes(processMsg.nParam3), 4)`。**字段口径**：ident=638；**param=nTargetX、tag=nTargetY（各 u16）逐字节**；**series=MakeWord(EffectType, Effect) 逐字节**；recog=施法者 ActorId（会话作用域）⇒ 全局掩码，不取回。**body = 单次 EDCode 编码的 4B LE targetActorId**（EncryptUtil.Encode：4B ⇒ 线缆 6 字符，**覆盖全部 4 字节，不是「低 3 字节」**；Rust 侧 smframe.rs:795-811 `sm_magicfire` 与金标准用例 spell_and_magicfire_field_layout（:3470-3496）用 `sm_magicfire(9,0x1112,0x1314,5,6,0x21)` 的 `Encode(4B LE)` 钉住），**没有多次拼接**。**可比性边界**：本场景 spell_cast（tools/probe/scenarios/spell_cast.json）两发 CM_SPELL 的 param=series=0 ⇒ target ActorId=0（oracle `ActorMgr.Get(0)==null`；Rust `cetin_near_xy` 的 `cell_obj_id>0` 门）⇒ 两侧 body 都是 0 的 4B 编码 `6464686b643f`，**逐字节可比，本规则故意不掩 body**（保住 target=0 路径的编码正确性判据，风格同 654/657「先 compare，出现差异再评审窄掩码」）。**若将来出现 target≠0 的场景**：target ActorId 跨栈不可比（同 recog 口径），届时须在评审中新增窄的 `mask_body_ranges: [[0,6]]`（或 decode-aware 判定），**不得整帧 ignore**。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-58)"
+    },
+    {
+      "ident": 639,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_MAGICFIRE_FAIL(639)（src/OpenMir2/Messages.cs:301）是真协议帧。oracle 发点：ClientSpellXY 的 default 支在 MagicManager.DoSpell 返回 false（含距离门 MagicManager.cs:155-157）时 `SendRefMsg(RM_MAGICFIREFAIL, 0, 0, 0, 0, \"\")`（src/M2Server/Player/PlayObject.Attack.cs:1278-1281）；收件人 PlayObject.Message.cs:1794-1796 `SendDefMessage(SM_MAGICFIRE_FAIL, processMsg.ActorId, 0, 0, 0)` ⇒ PlayObject.Socket.cs:17-26 的 5 参 SendDefMessage = MakeMessage + `SendSocket(ClientMsg)`（无尾）。**字段口径**：ident=639；**param=tag=series=0 逐字节**；recog=施法者 ActorId（会话作用域）⇒ 全局掩码，不取回；**body 为空（header-only，0B）**，无 EDCode 尾、无拼接。Rust 同形：smframe_ext.rs:297-302 `sm_magicfire_fail(actor_id)`（金标准 header_only_frames_self_computed_golden 钉 12B 头：`c80000007f02000000000000`）。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-58)"
+    },
+    {
+      "ident": 211,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_SENDMYMAGIC(211) 是真实协议帧（src/OpenMir2/Messages.cs:225）。下行链：登录魔法同步 PlayObject.cs:1390 `SendPriorityMsg(RM_SENDMYMAGIC=10122, …, High)` → PlayObject.Message.cs:1797-1800 `case RM_SENDMYMAGIC: SendUseMagic()` → src/M2Server/Player/PlayObject.Base.cs:1052-1070 SendUseMagic()：`MakeMessage(SM_SENDMYMAGIC, 0, 0, 0, (short)MagicList.Count)` + 逐条 `EDCode.EncodeBuffer(ClientMagic) + '/'`；魔法列表为空时整帧不发（IsNullOrEmpty 门）。头部 recog/param/tag 恒 0（源码常量，全局 recog 掩码无副作用）、series=MagicList.Count 是语义值照常比。body 为玩家已学魔法列表，**逐字节比、不登记任何掩码**：内容全部来自魔法库静态定义与玩家持久化状态（Key/Level/CurTrain + MagicInfo），无墙钟/会话成分。单条 ClientMagic 84B（ClientMagic.cs WritePacket：Key(1)+Level(1)+pad(2)+CurTrain(4)+MagicInfo 76B；MagicInfo.cs WritePacket：MagicId(2)+MagicName(1+14)+EffectType(1)+Effect(1)+pad(1)+Spell(2)+Power(2)+TrainLevel(4×1)+MaxTrain(4×4)+TrainLv(1)+Job(1)+pad(2)+DelayTime(4)+DefSpell(1)+DefPower(1)+MaxPower(2)+DefMaxPower(1)+Desc(1+15)+pad(3)），84B→EDCode 112 字符+'/'=113 与 spell_cast 冻结 fixture seq18 body_len 吻合。Rust 同形：mir2-rs/bins/game-svr/src/smframe.rs:225-231 sm_sendmymagic(count,tail)。冻结 fixture 两侧 seq18 body_sha256 相等（bd17f4f6…）⇒ 登记后该帧 0 diff，从唯一残余 UNDECIDABLE（卡 openmir2-compare-ident211-classification）转为已比。（recog 恒 0 常量：本帧不参与 recog 比较，保持全局掩码；此处只登记，不加 head_compare 以免引入噪声。）",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-74)"
+    },
+    {
+      "ident": 600,
+      "action": "compare",
+      "tier": "L",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_DROPITEM_SUCCESS(600) 是真实协议帧（src/OpenMir2/Messages.cs:277）。唯一发送点 src/M2Server/Player/PlayObject.Message.cs:801-810：`case Messages.CM_DROPITEM` ⇒ `ClientDropItem(processMsg.Msg, processMsg.nParam1)` 成功支 `SendDefMessage(SM_DROPITEM_SUCCESS, processMsg.nParam1, 0, 0, 0, processMsg.Msg)`（:804；失败支 601 同行形，:808）。`PlayObject.Socket.cs:27-38` 的 6 参重载 ⇒ `MakeMessage(600, nRecog=nParam1, nParam=0, nTag=0, nSeries=0)` + `SendSocket(ClientMsg, EDCode.EncodeString(sMsg))`，即 **Recog=MakeIndex（语义值，不是会话 ActorId）、Param=Tag=Series=0（源码常量）、body=EDCode(GBK(请求物品名))**（`EDCode.cs:175-186`：`HUtil32.GetBytes → EncryptUtil.Encode(…, bSrc.Length, …)`；sMsg 为空则不带尾，`PlayObject.Socket.cs:32-37`）。源侧字段映射：`src/GameSrv/Word/WorldServer.cs:796-820` 的 CM_DROPITEM 分支 `SendMsg(..., wParam=Series, nParam1=Recog, nParam2=Param, nParam3=Tag, sMsg)` ⇒ processMsg.nParam1 = 线缆 Recog = MakeIndex。oracle 真机证据：`mir2-rs/tests/parity/m3/fixtures/ground_vectors.json` 的 ground-probe 实测用例 `drop_ok_control_price`（ControlDropItem+便宜物分支；普通物品因 MapItem.ItemId 恒 0 恒 601，见 T-19）⇒ `immediate_frames=[{ident:600, recog:52, param:0, tag:0, series:0}]`；同 send 点的 `drop_fail_*` 全为 601 同形。Rust 同形：`mir2-rs/bins/game-svr/src/smframe.rs:397-406` `sm_dropitem_reply(success, make_index, msg)` = `command_header(make_index, ident, 0, 0, 0)` + `gm_data_body(edcode::encode(msg))`；接线 `lib.rs:3372/3384-3389` 把 CM_DROPITEM 尾的 GBK 原始字节传给 `outcome_frames`。**登记方式：全字节比，不掩码**——head 与 body 全部是语义/常量（物品名来自请求、MakeIndex 来自请求/持久状态），无墙钟/RNG/会话成分。**Recog 必须取回**（`head_compare:[\"recog\"]`）：全局 recog 掩码是为会话 ActorId 设的，600 的 recog 是 MakeIndex，不取回会把「两侧 MakeIndex 不同」静默吞掉。冻结夹具 `tools/conformance/fixtures/dropitem_ack/`（构造等价夹具：pickup_item 的 600 等待帧；window-run-2 未跑到 pickup）两侧 600 帧 0 diff，由 UNCLASSIFIED 转为已比。601（SM_DROPITEM_FAIL）同 send 点同形但未在本卡登记（run2 自检 missing 只含 600），见报告 §7 残余。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-74)"
+    },
+    {
+      "ident": 601,
+      "action": "compare",
+      "tier": "L",
+      "head_compare": [
+        "recog"
+      ],
+      "reason": "SM_DROPITEM_FAIL(601) 是真实协议帧（src/OpenMir2/Messages.cs:278）。与 600 同一条 `case Messages.CM_DROPITEM`（src/M2Server/Player/PlayObject.Message.cs:801-810）的失败支：`SendDefMessage(SM_DROPITEM_FAIL, processMsg.nParam1, 0, 0, 0, processMsg.Msg)`（:808）。下行编码同 6 参 `SendDefMessage`（PlayObject.Socket.cs:27-38）⇒ `MakeMessage(601, nRecog=nParam1, nParam=0, nTag=0, nSeries=0)` + `SendSocket(ClientMsg, EDCode.EncodeString(sMsg))`（sMsg 为空则不带尾，:32-37）⇒ **Recog=MakeIndex（语义值，不是会话 ActorId）、Param=Tag=Series=0（源码常量）、body=EDCode(GBK(请求物品名))**（EDCode.cs:175-186）。源侧字段映射同 600：src/GameSrv/Word/WorldServer.cs:796-820 的 CM_DROPITEM 分支 `SendMsg(…, nParam1=Recog, …)` ⇒ processMsg.nParam1 = 线缆 Recog = 请求 MakeIndex。oracle 真机证据：`mir2-rs/tests/parity/m3/fixtures/ground_vectors.json` case `drop_fail_item_id_zero`（ground-probe 实测，request={make_index:51, name:\"ring\"}）⇒ `immediate_frames=[{ident:601, recog:51, param:0, tag:0, series:0}]`；同批七个 `drop_fail_*`（control_price_too_high/safe_zone/no_throw_item/is_can_drop_false/deal_tick_guard/name_with_space/makeindex_mismatch）全部 601 同形，recog 分别等于各自请求的 make_index（54/55/56/57/58/59/99）⇒ 回帧 Recog=请求 MakeIndex 再次钉死。Rust 同形：`mir2-rs/bins/game-svr/src/ground.rs:746-765` 失败支 `fail_frame(make_index)` = {ident:601, recog:make_index, param:tag:series:0}（普通丢弃因 MapItem.ItemId 恒 0 恒走此支，T-19），`pickwire.rs:66-79 immediate_frame` 分派到 `smframe.rs:399-406 sm_dropitem_reply(false, make_index, msg)` = `command_header(make_index, 601, 0, 0, 0)` + `gm_data_body(edcode::encode(msg))`。**登记方式：全字节比，不掩码**（同 600）——head 与 body 全为语义/常量，无墙钟/RNG/会话成分。**Recog 必须取回**（`head_compare:[\"recog\"]`）：全局 recog 掩码是为会话 ActorId 设的，601 的 recog 是 MakeIndex，不取回会把两侧 MakeIndex 差异静默吞掉。冻结夹具 `tools/conformance/fixtures/dropitem_ack/` 新增 601 case（seq=2；请求参数取向量 request（make_index=51/name=\"ring\"），头部复刻向量 immediate_frames，body 按 EDCode 算法由 request.name 推出 = 726d3e796f3e）⇒ 两侧 0 diff，601 由 UNCLASSIFIED 转为已比。",
+      "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-74)"
+    },
+    {
+      "ident": 99,
+      "action": "compare",
+      "reason": "99=真实下行帧：2026-10-25 #23 复拍（E:/tmp/window/e23-reshot）两侧各 1 条、逐字段可比，此前 UNCLASSIFIED 会让整轮 UNDECIDABLE。**recog 在本帧是会话 ActorId**（不是语义值），全局 recog 掩码对它正确；param/tag/series/body 仍逐字节比。确需剔除只能用显式 --ignore-idents（登记为 cli_ignore）。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (card openmir2-rules-ident-99-622-650, decision 64ed759ce884fb1077f3e421b9b48a7f1f80ff5e)"
+    },
+    {
+      "ident": 622,
+      "action": "compare",
+      "reason": "622=SM_WEIGHTCHANGED（Messages.cs:289；oracle BaseObject.cs:1774 SendWeightChanged → SendDefMessage(SM_WEIGHTCHANGED, WAbil.Weight, WAbil.WearWeight, WAbil.HandWeight, 校验字)）：**recog=WAbil.Weight（语义值，不是 ActorId）**，必须从全局 recog 掩码取回逐值比较；param=WearWeight、tag=HandWeight、series=校验字 `(((W+WW+HW)^0x3A5F)^0x1F35)^0xaa21`（确定性派生，必须比）。oracle 1 条 / Rust 0 条（AddItemToBag 后未发）是待修真实差异，不得 ignore。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (card openmir2-rules-ident-99-622-650, decision 64ed759ce884fb1077f3e421b9b48a7f1f80ff5e)",
+      "head_compare": [
+        "recog"
+      ]
+    },
+    {
+      "ident": 650,
+      "action": "compare",
+      "reason": "650=SM_BUYITEM_SUCCESS（Messages.cs:312；oracle Merchant.cs:1303 → PlayObject.Message.cs:1825）：**recog=买入后 Gold**（语义值，不是 ActorId），必须从全局 recog 掩码取回逐值比较——C# 9912=10000−88（ItemPriceList 首次补货 ×1.1，Merchant.cs:184-204 CheckItemPrice）vs Rust 9920=10000−80（回落 stdItem.Price，shop.rs:283-292 硬编码空 price 表）⇒ 买价 88/80 的真实差异；ignore/掩 recog 都会把它吞掉。param/tag/body 一并比；series 在该帧无意义故掩。",
+      "tier": "L",
+      "approved_by": "openmir2-orchestrator (card openmir2-rules-ident-99-622-650, decision 64ed759ce884fb1077f3e421b9b48a7f1f80ff5e)",
+      "head_mask": [
+        "series"
+      ],
+      "head_compare": [
+        "recog"
+      ]
+    },
+    {
+      "ident": 32,
+      "action": "compare",
+      "head_mask": [
+        "series"
+      ],
+      "tier": "R",
+      "reason": "SM_DEATH（src/OpenMir2/Messages.cs:198）是真实协议帧。发点 = **可见尸体重显**：`PlayObject.cs:3224-3236` 的可见对象刷新里 `Death && !Skeleton ⇒ SendMsg(RM_DEATH, Dir, X, Y, 0)`（Skeleton ⇒ 33；活着 ⇒ RM_TURN 出现帧），收件人侧 `PlayObject.Message.cs:1631-1645` 按 `nParam3==1` 分流：0 ⇒ 本帧（32）、1 ⇒ 34。帧形：`recog=ActorId`、`param=X`、`tag=Y`、`series=Dir`、尾 = CharDesc 8B。**与 34 分开判**（同一 RM_DEATH 的两种编码）。run2 butch：oracle 1 / rust 0；Rust 已实现（`downlink.rs:469 death_frame` + `appear_frames` 的 dead 分派，红检 `redcheck_appear_dead_uses_sm_death_not_turn`）⇒ 更像「重显没发生」而不是「没实现」，需要构造级用例（让死掉的怪重新进视距）才能定性。**不许掩码**：坐标/朝向/收件人都是判据。 [T-355 修订] 仅新增 head_mask=[series]：series=wParam=Dir（PlayObject.cs:3235 传 baseObject.Dir；PlayObject.Message.cs:1644 nParam3=0 支原样带出）。目标怪 Dir 在运行期受墙钟 RNG 随机转向改写：AnimalObject.Wondering（AnimalObject.cs:425-438，`MonsterObject.cs:347` 活跃调用，`walk_spd` 不门控转身抽数）`Random(20)==0 && Random(4)==1` 时 `TurnTo(RandomByte(8))`（TurnTo 在 BaseObject.cs:1582-1585 写 `Dir = nDir`），MonsterObject.cs:210 DupMode 支 `WalkTo(RandomByte(8), ...)`（WalkTo 在 BaseObject.cs:609 写 `Dir = btDir`）；C# 随机源为无种子墙钟 `new Random()`（src/OpenMir2/RandomNumber.cs:35，同 ident 10/11 head_mask 理由），跨进程不可复现（R3 实帧：s1 夹具鸡 `34` 的 series C#=0 / Rust=6）。param/tag（X/Y 坐标）、body（CharDesc Feature/Status）仍严比；32 与 34 仍各自独立 `compare`、计数与相对次序严判，recog 仅按全局规则掩码。代码缺口本身（Rust 不重显）由 world-bevy 近战 SetTargetCreat + 玩家 base.Run TargetCret 清理等价修复与构造级测试闭合，不靠掩码掩盖：修复前 Rust 32=0 条，compare 计数差必红。显式说明：原 reason 写「朝向是判据/不许掩码」，本条在保留坐标/body/计数/次序判据的前提下把 `series`（Dir）收窄为白名单化受控掩码，理由与 ident 10/11 同源，交 reviewer 复核裁决。",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-dev-2)"
+    },
+    {
+      "ident": 34,
+      "action": "compare",
+      "head_mask": [
+        "series"
+      ],
+      "tier": "R",
+      "reason": "SM_NOWDEATH（src/OpenMir2/Messages.cs:200）是真实协议帧：`PlayObject.Message.cs:1631-1635`，`RM_DEATH` 且 `nParam3==1`（真死）⇒ `MakeMessage(SM_NOWDEATH, ActorId, nParam1, nParam2, wParam)`；发点 `BaseObject.Base.cs:351`。帧形与 32 完全相同（recog=ActorId / param=X / tag=Y / series=Dir / 尾 CharDesc 8B）。**32 与 34 必须分开判**：同一 `RM_DEATH` 靠 `nParam3` 分流，合并会把两种语义混在一起。run2 butch：oracle 1 / rust 1，但坐标与朝向不同（oracle 330,329,Dir7 vs rust 329,330,Dir2）——那是**杀了不同的鸡**（8 格内 32 只、nearest 选靶），**不是 X/Y 交换**；先改夹具（固定 1 只、固定坐标）再比坐标，**不许为了过而掩掉坐标**。 [T-355 修订] 仅新增 head_mask=[series]：series=wParam=Dir（BaseObject.Base.cs:351 `SendRefMsg(Messages.RM_DEATH, Dir, CurrX, CurrY, 1, \"\")` 原样带怪当前 Dir；PlayObject.Message.cs:1633 nParam3==1 支原样转 SM_NOWDEATH）。Dir 随机源同 32 的 T-355 修订（AnimalObject.cs:434 / MonsterObject.cs:210 → BaseObject.cs:1584/609 墙钟 `new Random()` 抽 `RandomByte(8)`，R3 实测同格同目标 C# Dir=0 / Rust Dir=6）。param/tag（X/Y）与 body（CharDesc）仍严比（旧 reason 禁止的是掩坐标，本修订不掩坐标）；34 与 32 仍分开判、计数严判，真死发点 `Die()` 自身不改。交 reviewer 复核裁决。",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-dev-2)"
+    },
+    {
+      "ident": 44,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "tier": "R",
+      "reason": "SM_WINEXP（src/OpenMir2/Messages.cs:205）是真实协议帧。下行 `PlayObject.Message.cs:1666-1668`（`RM_WINEXP` 支）：`MakeMessage(SM_WINEXP, Abil.Exp, LoWord(nParam1), HiWord(nParam1), 0)` ⇒ **recog = 累计经验（不是 ActorId）**、param/tag = 本次经验增量的低/高 16 位、series=0、无尾；发点 `PlayObject.Base.cs:153`（只发给自己）。全局 recog 掩码会把累计经验吞掉 ⇒ **必须 `head_compare:[\"recog\"]` 取回逐值比**（同 52/600/650 先例）；掩掉它就是把最硬的数值判据变成假绿。run2 butch：两侧逐字段相同（recog=5, param=5, tag=0, series=0）⇒ 现成可比。",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-dev-2)"
+    },
+    {
+      "ident": 637,
+      "action": "compare",
+      "tier": "L",
+      "reason": "SM_BUTCH（src/OpenMir2/Messages.cs:299）是真实协议帧。下行 `PlayObject.Message.cs:1781-1788`（`RM_BUTCH` 支，整段只被 `if (processMsg.ActorId != 0)` 门住）：`MakeMessage(SM_BUTCH, ActorId, nParam1, nParam2, wParam)` ⇒ recog=ActorId（走全局掩码）、param=X、tag=Y、series=wParam(Dir)、无尾、**不跟 41**；发点 `PlayObject.Operate.cs:749`。**注意：637 是无条件回帧，不等于挖肉成功**——成功要看 `SM_BAGITEMS(201)`/背包等，别让后来人把 637 当成功判据。run2 butch：两侧各 1 条、param/tag=330,330（夹具坐标）与 series=0 均相同。",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-dev-2)"
+    },
+    {
+      "ident": 653,
+      "action": "compare",
+      "head_compare": [
+        "recog"
+      ],
+      "tier": "L",
+      "reason": "SM_GOLDCHANGED（src/OpenMir2/Messages.cs:315，=653）是真实协议帧、无 body（`SendDefMessage` 5 参版不追加 sMsg）。下行 `src/M2Server/Player/PlayObject.Message.cs:1833-1834`（`RM_GOLDCHANGED` 支）：`SendDefMessage(Messages.SM_GOLDCHANGED, Gold, HUtil32.LoWord(GameGold), HUtil32.HiWord(GameGold), 0)`；字段序见 `src/M2Server/Player/PlayObject.Socket.cs:17` `SendDefMessage(short wIdent, int nRecog, int nParam, int nTag, int nSeries)` ⇒ **recog = 当前 Gold（语义值，不是 ActorId）**、param/tag = GameGold 的低/高 16 位、series = 0。Rust 同形：`mir2-rs/bins/game-svr/src/inbound.rs:440-448` `sm_goldchanged(gold, game_gold)` → `def(SM_GOLDCHANGED, gold, lo_word(game_gold), hi_word(game_gold), 0)`（`def(ident, recog, param, tag, series)` 见 `:90`）。全局 recog 掩码会**永远吞掉金币数**（把唯一机判金币值的字段掩成假绿，同 650/622/44 的坑）⇒ **必须 `head_compare:[\"recog\"]` 取回逐值比**；param/tag 不在全局掩码里、默认逐值比，series 恒 0 也比。反例：`dropgold_zero_draw` 的判据正是「653 恰一条 + recog 与请求同源 + 金币差 0」，掩 recog 会让「金币值不对」也判绿。",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-dev-1)"
+    },
+    {
+      "ident": 621,
+      "action": "compare",
+      "reason": "SM_SENDUSEITEMS（src/OpenMir2/Messages.cs:288）：登录/装备槽下发帧；attempt14 15-T226 两侧实测 recog=0/param=0/tag=0/series=0/body_len=338/body_sha256=46a50b47… 逐字节相同。仅补登为逐字节 compare（不掩头、不掩体、不 ignore、不加 oracle_extra），消除 UNCLASSIFIED。Leader R16 裁决记录 decision fa9b03cfcef7d58713ebaee6fd2af057be425a22",
+      "tier": "L",
+      "approved_by": "Leader openmir2-s6 裁决 fa9b03cfcef7d58713ebaee6fd2af057be425a22（issue openmir2-wa-freeze-pin-20261222 design）"
+    },
+    {
+      "ident": 30,
+      "action": "compare",
+      "tier": "R",
+      "reason": "SM_DISAPPEAR（src/OpenMir2/Messages.cs:193）是真实协议帧。收件人侧 `PlayObject.Message.cs:1651-1653` `case Messages.RM_DISAPPEAR`：`MakeMessage(SM_DISAPPEAR, processMsg.ActorId, 0, 0, 0)` + `SendSocket(ClientMsg)`（无尾）⇒ 恒 `param=tag=series=0`、`body_len=0`、`recog=消失对象 ActorId`（recog 走全局掩码）。上游触发点两类：(1) `BaseObject.DisappearA()`（BaseObject.cs:1519-1523 先摘图再 `SendRefMsg(RM_DISAPPEAR,0,0,0,0,\"\")`），调用方含 `MakeGhost()`（BaseObject.Base.cs:484-496）、玩家 `BoSoftClose`/ghost 支 `MakeGhost`（PlayObject.Message.cs:367-375）及主循环 ghost 清理 `playObject.Disappear()`（src/GameSrv/Word/WorldServer.cs:838-840 → `PlayObject.Disappear`）；(2) `PlayObject.SearchViewRange` `Hidden` 移除支（PlayObject.cs:3211-3218，发帧守卫 `!FixedHideMode && !Ghost`）。T-353 ①（whitelist.md）已登记 C# ghost/softclose 双 `DisappearA` 冗余第二帧（Rust 按 Leader D-A 裁定单帧）为 tier=L 偏差。本场景不 ignore 本帧：改用三会话 DB 预置位两两 Chebyshev >12（28/30/14）净格隔离后，任何会话都观察不到其它会话离场/小退，且周边无游荡怪/无预存死尸（R3 中 s3 第 3 条 30 即预存死尸 (282,608) 经 40s 尸体清理 MakeGhost 所发），两侧 `30` 计数均应为 0，以严格 `compare` 判定；一旦出现即比计数与帧头（全 0 参数 + 空 body），异常离场/隐藏即时判红。T-355 登记。",
+      "approved_by": "PENDING owner/coordinator review (draft: openmir2-f1)"
+    }
+  ],
+  "db": {
+    "time_mode": "presence",
+    "key_mode": "pk",
+    "ignore_columns": [],
+    "allow_unknown_table": false,
+    "reason": "两次独立运行的墙钟必然不同：时间列默认只比 NULL/非 NULL（presence）。**范围内（被快照的 13 张表）的每个 SQL 时间列（DATETIME/TIMESTAMP）都必须在本块 time_columns 里登记**：登记 plausible 的按「落在本次运行窗口 [start_wall−tol, end_wall+tol] 内」判值；登记 presence 的必须写 why。未登记 ⇒ UNDECIDABLE(time_witness_unregistered)，不许全域豁免。**不在范围内的**：不可快照的表（account_friend/tbl_connectlogs 等）与**非 SQL 时间类型**的列（如 account_protection.Birthday 是 char(11)）——前者不参与本判据，后者不是时间列。plausible 的用途：抓住「db-srv 会话时区与 oracle 不一致」这类**跨运行看不见**的持久化差异（卡 openmir2-dbsrv-session-timezone）。跨运行自增 Id 不同时用 --db-key-mode multiset --db-ignore-columns Id,PlayerId **窗口** = [start_wall − time_lead_s(默认 30s), end_wall + time_tolerance_s(默认 600s)]；判据限定到**本角色行**（run.json argv 的 --char-name）且窗口内至少一行 ⇒ 消灭「别人/上一次运行写的行」造成的误绿与「表里有更晚的行」造成的误红；拿不到角色名 ⇒ UNDECIDABLE(time_witness_unscoped)。**缺 `time_columns` 键 ⇒ 加载期拒**（fail-open 会被静默当成「不做见证」）。",
+    "tier": "L",
+    "approved_by": "openmir2-orchestrator (coordinator review 2026-10-25, decision=062972b6581e9fe4fd15370bdbbb4f8a4e3758ce; draft: openmir2-worker-4)",
+    "time_columns": {
+      "mir2_account.account": {
+        "ValidFrom": {
+          "mode": "presence",
+          "why": "账号开通有效期：由账号管理写入，游戏流程不写；本流程两侧都是基线值"
+        },
+        "ValidUntil": {
+          "mode": "presence",
+          "why": "同上（账号管理字段，游戏流程不写）"
+        },
+        "StopUntil": {
+          "mode": "presence",
+          "why": "同上（封停截止，账号管理字段）"
+        },
+        "CreateTime": {
+          "mode": "presence",
+          "why": "unix 秒；本流程未观测到写入，改 plausible 需真机证据（到期条件：有开卡/登录写账号的场景）"
+        },
+        "ModifyTime": {
+          "mode": "presence",
+          "why": "unix 秒；同上"
+        },
+        "LastLoginTime": {
+          "mode": "presence",
+          "why": "unix 秒；同上"
+        }
+      },
+      "mir2_db.characters": {
+        "CREATEDATE": {
+          "mode": "presence",
+          "why": "建角时写；本流程角色来自 restore 基线（2022 的旧值），不随本次运行变化"
+        },
+        "LASTUPDATE": {
+          "mode": "plausible",
+          "why": "每次存档都 now() 刷新 ⇒ 必须贴近本次运行墙钟；这正是「会话时区差 8h」的探针（卡 openmir2-dbsrv-session-timezone）"
+        }
+      },
+      "mir2_db.characters_indexes": {
+        "CreateDate": {
+          "mode": "presence",
+          "why": "建角时写；本流程未新建角色"
+        },
+        "ModifyDate": {
+          "mode": "presence",
+          "why": "改名等触发；本流程未触发"
+        }
+      },
+      "mir2_db.characters_ablity": {
+        "ModifyTime": {
+          "mode": "plausible",
+          "why": "与 characters.LASTUPDATE 同一次存档写入 ⇒ 同样必须贴近本次运行墙钟（第二探针）"
+        }
+      }
+    },
+    "time_tolerance_s": 600,
+    "time_lead_s": 30,
+    "masked_columns": {
+      "mir2_db.characters_bagitem": {
+        "MakeIndex": {
+          "reason": "D-1：oracle `M2Share.GetItemNumber()`（`M2Share.cs:547`）返回「计数器 + HUtil32.GetTickCount()」，含墙钟 ⇒ 两次 C# 运行都不一致，不存在可对拍真值；同一条依据从「掉落对拍」推广到「DB 列」",
+          "ref": "D-1 / mir2-rs/tests/parity/whitelist.md:24",
+          "group_by": "PlayerId",
+          "applies_to": "dbsnap-direct",
+          "require": [
+            "nonzero_both_sides",
+            "distinct_per_player",
+            "changes_on_mutation"
+          ]
+        }
+      }
+    },
+    "adjudications": [
+      {
+        "id": "T-269",
+        "table": "mir2_db.characters_item",
+        "column": "Dura",
+        "row_match": {
+          "Position": "1"
+        },
+        "witness": {
+          "frame_ident": 642,
+          "frame_param": "1",
+          "frame_count": 1,
+          "rng_canonical": "attack_success",
+          "rng_count": 1,
+          "wear_offset": 2,
+          "wear_range": [
+            2,
+            6
+          ],
+          "require_db_equals_frame_recog": true,
+          "require_duramax_minus_recog_equals_wear": true
+        },
+        "card": "openmir2-dura-nondeterminism-adjudication",
+        "reason": "受控非契约（不是整列掩码）：Oracle `nWeaponDamage = (ushort)(Random(5) + 2 - WeaponStrong)`（src/M2Server/Player/PlayObject.Attack.cs:225）的末次 Random(5) 来自**共享全局 RNG**（src/OpenMir2/RandomNumber.cs:83-100 无锁），而 C# 怪物 AI 由多个后台线程驱动（src/GameSrv/Word/WorldServer.MonGen.cs:145-160）⇒ 同 seed、同二进制、同场景的两次 C# 运行会抽到不同的末次值（run9 Random(5)=3 ⇒ 4000→3995；run13 Random(5)=0 ⇒ 4000→3998），Rust 单线程两次均 Random(5)=4 ⇒ 3994。放行条件（本工具逐次实证）：本侧 DB Dura == 本侧唯一一条 642 的 recog、本侧末次 attack_success 抽值推出的磨损量 ∈ [2,6]、且 DuraMax−recog == Random(5)+2。任一不成立 ⇒ 保留差异；缺 rng 流水/无 642/行定位不到 ⇒ UNDECIDABLE。Dura 之外的行与列仍逐字节比。",
+        "cs_evidence": [
+          "run9：C# 4000→3995（642 recog=3995，末次 Random(5)=3，磨损 5）；Rust 4000→3994（Random(5)=4，磨损 6）",
+          "run13：C# 4000→3998（642 recog=3998，末次 Random(5)=0，磨损 2）；Rust 4000→3994（Random(5)=4，磨损 6）"
+        ],
+        "tier": "R",
+        "approved_by": "openmir2-coordinator（2026-10-29 owner 裁决：T-269 受控非契约；approve reviewer-21 5bf08563；证据 run9/run13 cs_evidence）"
+      }
+    ]
+  },
+  "npc_d13_family": {
+    "status": "APPROVED",
+    "decision": "cc6789f4a30d3de508e00fef8765df4b80ef616f",
+    "approved_by": "openmir2-7c review cc6789f4a30d3de508e00fef8765df4b80ef616f（卡 openmir2-rng-w3-content-asymmetry；D-13 提案 R2 sha256 ae6735909c4021f93e8fe80a9254f69f9924552cfcb8b4c81cf5b3cb41431428；评审件 REVIEW-RULES-D13-7c-R2.md sha256 fccf2100…）",
+    "tier": "L",
+    "ident": 14,
+    "body_len": 0,
+    "series_min": 0,
+    "series_max": 7,
+    "require_named_appearance": true,
+    "max_family_per_side": 64,
+    "rng_corroboration": "when_present",
+    "deterministic_scope": "FixedHideMode",
+    "reason": "D-13 12B 族白名单（R2）：SM_HIT(14) 的「12B 带名出现帧族」= 固定 NPC / 商人随机支（GuildOfficial.Run Random(30)==0、Merchant.Run Random(50)==0）与 FixedHideMode 解除（确定性 NPC 14，同形同锚，rng 核对按 deterministic 声明扣减，默认 0）发出的空体 SM_HIT(14)（ident14、body_len=0、series∈0..7）。族成员还须同时满足：①当前场景地图（card-window.json placement.declared.map，退化 placement.sides.<arm>.after.map；两臂一致且单图，否则族不启用）下有冻结坐标条目；②同 recog 同 (param,tag) 的带名出现帧锚 ident10（body_len>11 且 body_sha256==条目 appearance_body_sha256）在该臂 kept 流中；③逐侧族帧数 ≤ max_family_per_side=64（超限 ⇒ UNDECIDABLE）。族帧在 ignore census 之前从 ident14 census 剔除并显式登记 whitelisted(kind=npc_d13_family)+frames.npc_d13_family 逐帧明细；余下非族 14 仍走 ignore census / T-270（先族后 T-270）。rng 核对三态：rng-stream.tsv 存在 ⇒ 族帧须 ≤ 命中支抽数 + deterministic（否则 contradicted ⇒ UNDECIDABLE）；缺 ⇒ absent 按帧面判。缺键/PENDING/decision 非 40-hex ⇒ 旧行为逐字节不变。口径注记：Merchant.Run 站点是全图全局抽 ⇒ rng_hit_draws 是全局弱上界（只拦「零命中支仍出族帧」；过量回归靠 max 64 拦）。证据：W1 三跑六流带名出现帧 10 @(29,32) body_len=27 body_sha=af4e1f20… 逐字相同（W1 判读 1f5808f7…）；spell_cast 两侧锚 (29,32)+41；equip r2 锚 (19,18) body_len=25 sha=7b79364f…；v3.1/v3.2/v3.4 ident14 全 0 ⇒ 族 no-op。",
+    "npc_coords": [
+      {
+        "map": "0122",
+        "x": 29,
+        "y": 32,
+        "class": "GuildOfficial",
+        "appearance_body_sha256": "af4e1f20ea91043a19ca5b67a40a1eaea0303d0de4b6f6919cb6454f1e1b8c45",
+        "source_file": "Npcs.txt",
+        "source_sha256": "19c5f83f91fc902b0e0c7bc01b402a45833cffff5cd54a82afb6d6e3b7f16d23",
+        "source_line": 3,
+        "status": "APPROVED",
+        "note": "Npcs.txt:3「比奇国王 1 0122 29 32 0 8」；W1 六流一致 appearance body_len=27 body_sha=af4e1f20…"
+      },
+      {
+        "map": "0103",
+        "x": 19,
+        "y": 18,
+        "class": "Merchant",
+        "appearance_body_sha256": "7b79364f2da6b7ebdf7845914ddabbf21a055f1884ded57d5996bf2ad3851aec",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 26,
+        "status": "APPROVED",
+        "note": "MerChant.txt:26「比奇城/卫家店 0103 19 18 卫家店 0 1 0」；equip r2 两流一致 body_len=25 body_sha=7b79364f…"
+      },
+      {
+        "map": "0153",
+        "x": 14,
+        "y": 7,
+        "class": "Merchant",
+        "appearance_body_sha256": "959003cdecd025b4ed427943678c3bf9f4936059484f9b6e48eb594d7fb8beae",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 90,
+        "status": "APPROVED",
+        "decision": "25fa264ebc991fbae0f834019ccbe23f8e927091",
+        "decision_note": "Leader 裁决记录（issue openmir2-wa-harness-rules-rngfix-20261222 design tip）：优先 D-13 npc_d13_family 补 0153 (14,7) npc_coord（锚 sha 959003cd…、body_len22；attempt5 05-T261-sm-additem csharp ident10 seq27 recog1207215162 (14,7) 与 rust 同 sha；oracle ident14 seq38 shape (14,7,1) 空体；MerChant.txt:90 沙巴克/药店 0153 14 7 药店）",
+        "note": "MerChant.txt:90「沙巴克/药店 0153 14 7 药店 0 1 1」；attempt5 05-T261 csharp+rust appearance 锚均 body_len=22 body_sha=959003cd…；补 D-13 族以消 T-270 14,7,1"
+      },
+      {
+        "map": "3",
+        "x": 327,
+        "y": 327,
+        "class": "Merchant",
+        "appearance_body_sha256": "fcadedc7a88afd224d1be9a3527a95b9c117ddd1c14730c58c9dca19ff0554e2",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 15,
+        "status": "APPROVED",
+        "note": "MerChant.txt:15 旧 T-270 候选补证：attempt8 10-T270 锚 body_len=27 body_sha=fcadedc7…；R9 D-13 族启用",
+        "decision": "dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1",
+        "decision_note": "Leader R9 裁决记录 tip dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1（wa-freeze-pin design）：D-13 npc_d13_family 补 map3 (327,327) npc_coord（appearance body_sha fcadedc7… body_len 27；attempt8 10-T270 实测锚两侧同 sha；R9 规则副本 rules-w-a-r9.json 生效；repo rules.json 另立小卡同步）"
+      },
+      {
+        "map": "3",
+        "x": 318,
+        "y": 332,
+        "class": "Merchant",
+        "appearance_body_sha256": "18514f46b74ef5057a77f1eab98f4bf6cd05c6c392f4ddef63360f93eab2e44b",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 78,
+        "status": "APPROVED",
+        "note": "MerChant.txt:78 旧 T-270 候选补证：attempt8 10-T270 锚 body_len=30 body_sha=18514f46…；R9 D-13 族启用",
+        "decision": "dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1",
+        "decision_note": "Leader R9 裁决记录 tip dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1（wa-freeze-pin design）：D-13 npc_d13_family 补 map3 (318,332) npc_coord（appearance body_sha 18514f46… body_len 30；attempt8 10-T270 实测锚两侧同 sha；R9 规则副本 rules-w-a-r9.json 生效；repo rules.json 另立小卡同步）"
+      },
+      {
+        "map": "G002",
+        "x": 49,
+        "y": 49,
+        "class": "Merchant",
+        "appearance_body_sha256": null,
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 127,
+        "status": "PENDING",
+        "note": "旧 T-270 坐标候选；未采集带名 appearance body_sha 前不生效（仍走 T-270）"
+      },
+      {
+        "map": "3",
+        "x": 318,
+        "y": 336,
+        "class": "Merchant",
+        "appearance_body_sha256": "eb5b755b2e05877fa74efe45939366e276a33a923320a2bf58aa75256c8d6af6",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 139,
+        "status": "APPROVED",
+        "note": "MerChant.txt:139 旧 T-270 候选补证：attempt8 10-T270 锚 body_len=27 body_sha=eb5b755b…；R9 D-13 族启用",
+        "decision": "dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1",
+        "decision_note": "Leader R9 裁决记录 tip dd2f07151f2a8ddf243c1f9d43ec9969358b7bb1（wa-freeze-pin design）：D-13 npc_d13_family 补 map3 (318,336) npc_coord（appearance body_sha eb5b755b… body_len 27；attempt8 10-T270 实测锚两侧同 sha；R9 规则副本 rules-w-a-r9.json 生效；repo rules.json 另立小卡同步）"
+      },
+      {
+        "map": "3",
+        "x": 332,
+        "y": 317,
+        "class": "Merchant",
+        "appearance_body_sha256": "d7fbde6e85a5b7b14aa6e75f50a9d9ae78329175c915763f5d20c26b4ca4450d",
+        "source_file": "MerChant.txt",
+        "source_sha256": "5e9c1274de6bd2586bfd2c26c1314595387a1d2dae06048855d3e1ae0191b3ad",
+        "source_line": 82,
+        "status": "APPROVED",
+        "note": "MerChant.txt:82 沙巴克铁匠 3 332 317；attempt10 12-T207 两侧锚 body_len=30 body_sha=d7fbde6e…；R11 D-13 族启用",
+        "decision": "49da89a3368aec72d6a605fdc37d709d62c3fa57",
+        "decision_note": "Leader R11 裁决记录 tip 49da89a3368aec72d6a605fdc37d709d62c3fa57（wa-freeze-pin design）：D-13 npc_d13_family 补 map3 (332,317) npc_coord；R11 规则副本 rules-w-a-r11.json 生效；repo rules.json 另立小卡同步"
+      }
+    ],
+    "_rng_sites": {
+      "csharp": [
+        {
+          "site": "GameSrv.Npc.GuildOfficial.Run@GuildOfficial.cs:47",
+          "max": 30,
+          "result": 0,
+          "note": "GuildOfficial.Run Random(30)==0 命中支（W1 1r zeros=16）"
+        },
+        {
+          "site": "GameSrv.Npc.Merchant.Run@Merchant.cs:138",
+          "max": 50,
+          "result": 0,
+          "note": "Merchant.Run 第二个 Random(50)==0 命中支（全图全局；W1 1r zeros=1832）"
+        }
+      ],
+      "rust": [
+        {
+          "site": "crates\\world-bevy\\src\\npc.rs:569",
+          "max": 30,
+          "result": 0,
+          "note": "GuildOfficial 命中支（W1 1r zeros=16）"
+        },
+        {
+          "site": "crates\\world-bevy\\src\\npc.rs:601",
+          "max": 50,
+          "result": 0,
+          "note": "固定 NPC Merchant 命中支（W1 1r zeros=47）"
+        },
+        {
+          "site": "crates\\world-bevy\\src\\merchant.rs:1612",
+          "max": 50,
+          "result": 0,
+          "note": "Merchant.Run 命中支（全图全局；W1 1r zeros=1823）"
+        }
+      ]
+    }
+  }
+}

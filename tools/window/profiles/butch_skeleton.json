@@ -1,7 +1,7 @@
 {
   "format": "card-window-profile/1",
   "name": "butch_skeleton",
-  "description": "W-B WB-C1 / T-206 `SM_SKELETON(33)` 场景 profile（多会话 s1=winplay0 主号，s2=winplay6 静止观察者，s3=winplay11 静止观察者）。placement 主号 (290,634) map 0；尸体格 (291,634) 由 fixtures.monsters 前插一只 `鸡`（hp=1/speed=0/ac=0/dc=0/dcmax=0/hit=0/walk_spd=65535/attack_spd=60000，见 WB-C1 扩展字段）。路线甲：2 刀数学严格零出骨（2×20<50），三会话预期均 0 条 `33` 并正常收到 `637`，走默认严判（compare 无 ignore-idents）；正向 `33` 可见性、±12 收件边界与次序由 `lib.rs` 构造级测试承接（真机本场景不产生 33 样本，按设计披露）。s2 基线 (291,621) 距尸体 |dy|=13、s3 基线 (291,622) 距尸体 |dy|=12（两观察位均预期 0 条 33）。fixtures.equipment_seed 槽 1 木剑（index207）供 s1 击杀。真机运行必须加 `--rng-log`（两栈固定种子、rng_log_trim.trimmed==false）。多会话口令走运行期环境变量：`password_env` 引用 `CONFORMANCE_PASSWORD_S2`/`CONFORMANCE_PASSWORD_S3`，禁止明文写盘。",
+  "description": "W-B WB-C1 / T-206 `SM_SKELETON(33)` 场景 profile（多会话 s1=winplay0 主号，s2=winplay6 / s3=winplay11 隔离静止会话）。本卡（openmir2-wb-b1-butch-env-divergence-20261224，T-355）改用 `profile.sessions[].placement` 对三会话分别做 DB 预置位（scenario 顶层 placement 已移除以满足互斥门）：s1 在 map 0 (456,162)、夹具鸡在 (457,162)（s1 正东 +1 格，与原相对几何一致）；s2 在 (428,134)、s3 在 (426,148)。选格依据：四点均可走，距 map 0 全部 76 行 MonGen（41 种 x/y/range 盒）最近 Chebyshev 为 s1=99、鸡=98、s2=101、s3=100；距全部 39 个 map 0 固定商人/NPC/守卫（MerChant 16 / Npcs 1 / GuardList 22）最近 Chebyshev 为 s1=47、鸡=48、s2=49、s3=35（均远超 ViewRange/SendRefMsgRange=12），三会话两两 Chebyshev 距离 28/30/14 均 >12（互相不在 ViewRange 与 SendRefMsgRange 内，小退/离场不会跨会话发 30/10/41）。旧坐标下 s2/s3 未预置位、继承共享基线 DB 历史落点（C# (287,616)/(288,619)、Rust (288,620)/(291,617)），落入 range=50 刷怪盒与商人邻域导致野怪挥击 `14`、s2 被打掉血 `31`/HP 差与跨会话观察小退 `30`，均已由净格隔离消除。路线甲不变：鸡 hp=1/speed=0/ac=0/dc=0/dcmax=0/hit=0/walk_spd=65535/attack_spd=60000，2 刀数学严格零出骨（2×20<50），三会话 `33` 预期均 0 条并正常收 `637`：`33` 不在 rules 表中，一旦出现即触发 `unclassified_ident` fail-closed 判 UNDECIDABLE（永不 PASS），`637` 为显式 `compare` 条目，二者均不动。±12 冷边界与正向 33 由 lib.rs 构造级测试承接（本场景不产 33 样本）。fixtures.equipment_seed 槽 1 木剑（index207）供 s1 击杀；`--rng-log` 要求不变；password_env 仍只引用环境变量名。",
   "login_gate": "127.0.0.1:17000",
   "account": "winplay0",
   "server_name": "热血传奇",
@@ -171,29 +171,47 @@
       "name": "s1",
       "account": "winplay0",
       "char_name": "winplay0",
-      "note": "主号：placement (290,634)，kill + 2 刀 CM_BUTCH（路线甲严格零出骨）；期望累计收到 637、0 条 33"
+      "note": "主号：DB 预置位 (456,162)，kill (457,162) 的鸡 + 2 刀 CM_BUTCH（路线甲严格零出骨）；预期收 34、重显 32 各 1 条、累计 637、0 条 33",
+      "placement": {
+        "map": "0",
+        "x": 456,
+        "y": 162,
+        "note": "主号净格落点：距最近 MonGen 刷怪盒 99 格、距最近固定点 47 格；目标鸡 (457,162) 正东相邻"
+      }
     },
     {
       "name": "s2",
       "account": "winplay6",
       "char_name": "winplay6",
       "password_env": "CONFORMANCE_PASSWORD_S2",
-      "note": "静止观察者：基线 (291,621) 距尸体 13 格（±12 外）；路线甲预期 0 条 33，由默认严比核（password_env 走运行期环境变量）"
+      "note": "隔离静止观察者：净格 (428,134)（距鸡 Cheb 29、距 s1 Cheb 28、距 s3 Cheb 14，互不进出视距）；路线甲预期 0 条 33（unclassified fail-closed）（password_env 走运行期环境变量）",
+      "placement": {
+        "map": "0",
+        "x": 428,
+        "y": 134,
+        "note": "隔离静止会话：与 s1 Cheb 28、与 s3 Cheb 14（均 >12 互不观察）；距最近刷怪盒 101 格、距最近固定点 49 格"
+      }
     },
     {
       "name": "s3",
       "account": "winplay11",
       "char_name": "winplay11",
       "password_env": "CONFORMANCE_PASSWORD_S3",
-      "note": "静止观察者：基线 (291,622) 距尸体 12 格；路线甲严格零出骨，预期 0 条 33 并收 637（password_env 走运行期环境变量）"
+      "note": "隔离静止观察者：净格 (426,148)（距鸡 Cheb 31、距 s1 Cheb 30、距 s2 Cheb 14）；路线甲严格零出骨，预期 0 条 33 且不收他人小退 30（password_env 走运行期环境变量）",
+      "placement": {
+        "map": "0",
+        "x": 426,
+        "y": 148,
+        "note": "隔离静止会话：与 s1 Cheb 30、与 s2 Cheb 14（均 >12 互不观察）；距最近刷怪盒 100 格、距最近固定点 35 格"
+      }
     }
   ],
   "fixtures": {
     "monsters": [
       {
         "map": "0",
-        "x": 291,
-        "y": 634,
+        "x": 457,
+        "y": 162,
         "name": "鸡",
         "count": 1,
         "hp": 1,
@@ -218,6 +236,6 @@
         "note": "木剑（stditems#207 StdMode=5 Shape=1 Dc=2-5；装备槽 1）— 给 winplay0 提供非 0 DC，使 CM_HIT 能打出确定伤害；槽 1 基线为空"
       }
     ],
-    "note": "T-206：唯一尸体怪 + 主号木剑；多会话 s1/s2/s3 见 profile.sessions；两侧同声明（顶层 fixtures）"
+    "note": "T-206：唯一夹具鸡 (457,162) + 主号木剑；三会话 placement 见 profile.sessions[].placement；两侧同声明（顶层 fixtures）"
   }
 }

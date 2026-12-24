@@ -1,42 +1,36 @@
 {
   "name": "butch_skeleton",
-  "description": "W-B WB-C1 / T-206：在 map 0 让主号 (290,634) 先木剑击杀前方 (291,634) 的鸡，再对尸体发 2 刀 CM_BUTCH(1007)（600ms 间隔 > 450ms 速查门）。路线甲：新鲜鸡尸体 BodyLeathery=50，每刀减 Random(16)+5∈[5,20]，2 刀总扣减 ≤40<50，两栈对任意 RNG 流均数学严格 0% 出骨，两侧 SM_SKELETON(33) 恒为 0 条，亦不触发 ApplyMeatQuality/TakeBagItems/YouFoundNothing(100) 随机分支；确定性判据 = s1 累计收到 SM_BUTCH(637)，由 compare 默认严判核两侧 637 帧与 33=0（零 rules/白名单改动）。33 的正向可见性、冷路径 ±12 边界/ghost/非 Play 过滤与 33 先于同刀 637 次序由 `lib.rs` 构造级测试承接（真机本场景不再产生 33 样本，按设计 v4 披露）。profile 真机运行仍配 `--rng-log`。",
+  "description": "W-B WB-C1 / T-206：三会话净格隔离落位（s1 (456,162)、s2 (428,134)、s3 (426,148)，均 map 0，DB 预置位在 profile.sessions[].placement），主号在 (456,162) 木剑击杀正东相邻 (457,162) 的夹具鸡，再对尸体发 2 刀 CM_BUTCH(1007)（600ms 间隔 > 450ms 速查门）。路线甲不变：新鲜鸡尸体 BodyLeathery=50，每刀减 Random(16)+5∈[5,20]，2 刀总扣减 ≤40<50，两栈对任意 RNG 流均数学严格 0% 出骨，两侧 SM_SKELETON(33) 恒为 0 条，亦不触发 ApplyMeatQuality/TakeBagItems/YouFoundNothing(100) 随机分支；确定性判据 = s1 累计 SM_BUTCH(637)与 SM_NOWDEATH(34) 严判不变，另把「杀后 1.5s 内 C# 死目标 ClearTargetCreat + SearchViewRange 重显 SM_DEATH(32)」链纳入判据（Rust 玩家近战 SetTargetCreat + base.Run TargetCret 清理等价补齐，T-355；配套新规则 tools/conformance/rules-w-b-b1-butch-r17.json 对 32/34 仅掩随机 Dir 的 series、严比坐标/body/计数与帧序，并给 30 登记 compare）。33 的正向可见性、冷路径 ±12 边界/ghost/非 Play 过滤与 33 先于同刀 637 次序由 `lib.rs` 构造级测试承接（真机本场景不产 33 样本，按设计 v4 披露）。profile 真机运行仍配 `--rng-log`。",
   "sessions": [
     "s1",
     "s2",
     "s3"
   ],
   "params": {
-    "self_pos": 41550114,
-    "target_xy": 41550115
-  },
-  "placement": {
-    "map": "0",
-    "x": 290,
-    "y": 634,
-    "note": "主号 s1 站位；目标尸体 (291,634)；s2 静态在 (291,621) 距 13、s3 静态在 (291,622) 距 12（基线 characters 坐标，非比赛动作）"
+    "self_pos": 10617288,
+    "target_xy": 10617289
   },
   "steps": [
     {
       "session": "s1",
       "sleep": 800,
-      "note": "登录 dwell 后落位 (290,634)；s2/s3 已登录在 (291,621)/(291,622)"
+      "note": "登录 dwell 后确认三会话各自预置位：s1 (456,162)、s2 (428,134)、s3 (426,148)（两两 Chebyshev 28/30/14 均 >12，互不进入视距）"
     },
     {
       "session": "s1",
       "kill": {
-        "target_xy": 41550115,
-        "self_pos": 41550114,
+        "target_xy": 10617289,
+        "self_pos": 10617288,
         "max_swings": 20,
         "interval_ms": 1000,
         "wait_ident": 34
       },
-      "note": "击杀 (291,634) 的鸡（hp=1/speed=0/ac=0，木剑一击）；wait_ident=34 取死亡帧并写 @last_kill_actor/x/y；尸体格保持 (291,634) 供后续屠宰"
+      "note": "击杀 (457,162) 的鸡（hp=1/speed=0/ac=0，木剑一击）；wait_ident=34 取死亡帧并写 @last_kill_actor/x/y；尸体格保持 (457,162) 供后续屠宰与重显"
     },
     {
       "session": "s1",
-      "sleep": 500,
-      "note": "让尸体 Death 状态/帧排水落定"
+      "sleep": 1500,
+      "note": "杀后首刀前等待 1500ms（原 500ms）：给 oracle `base.Run` TargetCret 清理（BaseObject.Base.cs:112-117）+ 下一轮 SearchViewRange（SearchTime=1000ms，WorldServer.cs:792-795 先扫后 Run）留出完成窗口并泵出重显 SM_DEATH(32)，确保 32 先于首刀 637 发出（oracle RM_DEATH 队列优先级 21 亦先于 RM_BUTCH 119，PlayObject.Message.cs:1644）；同时 32 与 34 各自计数/坐标/body 由 compare 严判"
     },
     {
       "session": "s1",
@@ -68,17 +62,17 @@
         ],
         "timeout_ms": 5000
       },
-      "note": "s1 累计收到确定性 SM_BUTCH(637)；2 刀严格零出骨，两侧 33 帧数均应为 0（由 compare 默认严判逐帧核）"
+      "note": "s1 累计收到确定性 SM_BUTCH(637)；2 刀严格零出骨，两侧 33 帧数均应为 0（33 由 unclassified fail-closed 兜、637 由 compare 严判）"
     },
     {
       "session": "s2",
       "sleep": 1200,
-      "note": "s2=winplay6 距尸体 13 格（±12 外）；泵帧窗口供默认严比核两侧 0 条 33"
+      "note": "s2=winplay6 隔离静止在 (428,134)（与 s1/s3 互距 >12，不互见小退离场）；泵帧窗口供核两侧 0 条 33（unclassified fail-closed） 与零环境串扰"
     },
     {
       "session": "s1",
       "sleep": 500,
-      "note": "收尾排水（s3=winplay11 在 (291,622) 12 格同样预期两侧均 0 条 33，一并落盘）"
+      "note": "收尾排水（s3=winplay11 隔离在 (426,148) 同样预期两侧均 0 条 33，一并落盘）"
     }
   ]
 }
