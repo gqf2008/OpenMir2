@@ -1,0 +1,101 @@
+{
+  "name": "qmanage_sendmsg_multi",
+  "description": "R-A2 前置 T-267 QManage 多接收者观察场景（sessions=[s1,s2,s3]，三人分处 0122 / 0153 / 3 三张不同地图）：多会话 probe 在步骤 0 之前已顺序完成 s1→s2→s3 三次登录，登录段 QManage @Login 产生的帧已全部进入共享 recorder（seq <= 步0 start_seq），故不能直接在步骤 0 用 expect_recipients（seq>start_seq）断言登录广播。本场景用 `s3 relogin` 制造干净的扇出触发点：relogin 只泵 s3 自身连接（其本人 4 条广播 100 与自见 case7 100 在登录 dwell 1200ms 内入 recorder），而 s1、s2 异图在线期间收到的 `winplay2` 重登 4 条广播 100 仍留在各自未泵的 socket 缓冲区。relogin 后立即执行唯一一个 `expect_recipients`（ident=100, body_text_contains=QMG_FAN_2, sessions=[s1,s2], settle_ms=600）：正收件人 = s1、s2（跨图收到 s3 的 QManage mode2 广播 `[QManage]QMG_FAN_2`），负收件人 = s3（本人那份已在 relogin 阶段以 seq<=start_seq 落账，本窗口不重复出现）⇒ 精确集合恰 {s1,s2}，模式 0/1/3 的同窗口广播及每个会话精确帧数（每人收 3 个登录×4=12 条扇出 + 本人 1 条 QMG_SELF_7 + relogin 段另有计数，两侧运行完全同一脚本序列）由默认严格跨栈逐会话 compare 核验。随后 s3 wait_for（靠 relogin match_floor_seq 下界）命中本连接的 `QMG_SELF_7` 100 证明 case7 自见帧确实送达 s3 本人；QManage `Envir==null` 对 SENDMSG 4 不扇 `SM_HEAR(40)`（C# BaseObject.Message.cs:385-389 早退 + T-224 偏差④/T-267 白名单 + C5 accept），故不设任何 `QMG_HEAR_4` 必收 `expect_recipients`：40 负断言由 `s1 say QMG_LIVE_1 → expect_recipients 40={s1}` 证明正常 40 流可被断言/比较的同时，跨栈严格逐帧 compare 保证两侧均无 QMG_HEAR_4 的 40（含本例玩家自见）分歧。并如实披露：expect_recipients 按会话去重成集合，精确条数/逐玩家自见排他由默认严格跨栈 compare 承担（DSL 无 expect_no_frames/计数原语）。",
+  "sessions": [
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "steps": [
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s1 首登完成（QManage 首登帧已入 recorder）"
+    },
+    {
+      "session": "s2",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s2 首登完成"
+    },
+    {
+      "session": "s3",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s3 首登完成（s1/s2 此时也收到过 s3 首登广播，已入 recorder 属历史 seq）"
+    },
+    {
+      "session": "s3",
+      "relogin": {
+        "settle_ms": 2000,
+        "assert_same_actor": false
+      },
+      "note": "s3 关旧连接→settle 2000ms→同角色重登：重登 QManage @Login 再触发一次，s1/s2 异图在线收到新广播但尚未泵入 recorder，s3 自己的那份在 do_enter_world dwell 内已入 recorder"
+    },
+    {
+      "expect_recipients": {
+        "ident": 100,
+        "body_text_contains": "QMG_FAN_2",
+        "sessions": [
+          "s1",
+          "s2"
+        ],
+        "settle_ms": 600,
+        "timeout_ms": 10000
+      },
+      "note": "精确 {s1,s2}：两异图在线会话收到 s3 重登 QManage mode2 广播 100；s3 本人不因本条重复计入（负收件人排除）"
+    },
+    {
+      "session": "s3",
+      "say": "QMG_WAKE_3",
+      "note": "s3 重登后前置发送 CM_SAY（满足 R2 前置 send 步要求；异图不扰他人；say 只发不泵）"
+    },
+    {
+      "session": "s3",
+      "wait_for": {
+        "idents": [
+          100
+        ],
+        "body_text_contains": "QMG_SELF_7"
+      },
+      "timeout_ms": 10000,
+      "note": "s3 在新连接 match_floor_seq 后命中自见 case7 `QMG_SELF_7` 100（证明 case7 自见回执确实到达 s3 本人连接）"
+    },
+    {
+      "session": "s1",
+      "say": "QMG_LIVE_1",
+      "note": "s1 活性 40 标记：证明正常玩家 SM_HEAR(40) 通道在跑且可比（反衬 QManage 隐藏 NPC 无 40）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "body_text_contains": "QMG_LIVE_1",
+        "sessions": [
+          "s1"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 5000
+      },
+      "note": "s1 自收活性 40={s1}；默认跨栈逐帧 compare 同时核全场景无 QMG_HEAR_4 的 40 帧"
+    }
+  ]
+}

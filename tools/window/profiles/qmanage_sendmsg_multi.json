@@ -1,0 +1,215 @@
+{
+  "format": "card-window-profile/1",
+  "name": "qmanage_sendmsg_multi",
+  "description": "R-A2 前置 T-267 QManage 多接收者 profile（新文件，不改 C5 login_qmanage_sendmsg.json）：三会话置于三个不同地图：s1=winplay0 0122 (20,33)、s2=winplay1 (password_env=CONFORMANCE_PASSWORD_S2) 0153 (15,7)、s3=winplay2 (password_env=CONFORMANCE_PASSWORD_S3) map3 (320,328)，异图布置排除 AOI 可见性干扰并直接证明 SENDMSG 0–3 跨图扇出。fixtures.files 隔离注入 QManage.txt [@Login] 六个独立 #IF CHECKLEVELEX>0 / #ACT 单动作块：SENDMSG 0/1/2/3（标记 QMG_FAN_0..3）+ SENDMSG 4 QMG_HEAR_4 + SENDMSG 7 QMG_SELF_7。源码口径（C# ExecutionProcessingSys.cs:3168-3191、WorldServer.cs:1899-1907、BaseObject.Message.cs:385-389 / PlayObject 侧 BaseObject.Message.cs:383-389 Envir==null 早退）：0–3 全部扇 SM_SYSMESSAGE(100) 到全服所有在线 !Ghost（含各登录者自己与异图他人）；case4 normNpc.SendSayMsg 对隐藏 QManage（Envir==null）零 40（连自身都不发）——严格遵守 T-267/C5 已登记事实「QManage 隐藏 NPC 不扇 SM_HEAR(40)」，绝不把 40 写为必收；case7 SysMsg(Blue,Say) 仅自见一条 100。Rust 同构（npc.rs:1012-1018 has_envir=false 返回 None；lib.rs:18705-18746 drain_login_script_batch 自帧+fan_out_world_sysmessage_all_zones）。",
+  "login_gate": "127.0.0.1:17000",
+  "account": "winplay0",
+  "server_name": "热血传奇",
+  "char_name": "winplay0",
+  "probe_timeout_ms": 20000,
+  "ready_timeout_s": 120,
+  "compare_extra": [],
+  "db_client": {
+    "mysql": [
+      "D:\\mysql\\mariadb-10.11.19-winx64\\bin\\mysql.exe"
+    ],
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": ""
+  },
+  "sides": {
+    "csharp": {
+      "label": "C# oracle",
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-csharp.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17200",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/csharp-root\""
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '{conformance_root_win}\\csharp-root\\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17200,
+        17201,
+        17202
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [],
+      "binaries": [
+        "{conformance_root}/csharp-root/M2GameSvr/GameSrv.exe"
+      ],
+      "envir_root": "{conformance_root}/csharp-root/M2GameSvr",
+      "db": {
+        "preset": "test",
+        "characters_db": "mir2_test_db"
+      }
+    },
+    "rust": {
+      "label": "Rust",
+      "env": {
+        "MIR2_CLIENT_ABILITY_LAYOUT": "0"
+      },
+      "stack": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/start-stack-wmi.ps1",
+        "-Script",
+        "{repo}/tools/window/start-rust.ps1",
+        "-ReadyPorts",
+        "15000,17000,17100,17600",
+        "-InnerArgs",
+        "-Root \"{conformance_root}/rust-root\" -LogDir \"{conformance_root}/rust-logs\"",
+        "-PinChecks",
+        "MIR2_CLIENT_ABILITY_LAYOUT=0",
+        "-PinLog",
+        "{conformance_root}/rust-logs/game-svr.out.log"
+      ],
+      "stop": [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "{repo}/tools/window/stop-rust.ps1",
+        "-Root",
+        "{conformance_root}/rust-root",
+        "-LogDir",
+        "{conformance_root}/rust-logs"
+      ],
+      "restore": [
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "{repo}/tools/window/restore-baseline-r.sh",
+        "{conformance_root}/baseline"
+      ],
+      "ports": [
+        15000,
+        15100,
+        15500,
+        15600,
+        15700,
+        16000,
+        17000,
+        17100,
+        17600
+      ],
+      "ready_ports": [
+        15000,
+        17000,
+        17100
+      ],
+      "probe_extra": [
+        "--game-gate",
+        "127.0.0.1:17600"
+      ],
+      "binaries": [
+        "{repo}/mir2-rs/target/release/mir2-server.exe"
+      ],
+      "require_pid_binaries": true,
+      "pid_file": "{conformance_root}/rust-logs/mir2-server.pid.json",
+      "envir_root": "{conformance_root}/rust-root/M2GameSvr",
+      "db": {
+        "tables": [
+          "mir2_test_account_r.account",
+          "mir2_test_account_r.account_protection",
+          "mir2_test_db_r.characters",
+          "mir2_test_db_r.characters_ablity",
+          "mir2_test_db_r.characters_bonusability",
+          "mir2_test_db_r.characters_item",
+          "mir2_test_db_r.characters_item_attr",
+          "mir2_test_db_r.characters_magic",
+          "mir2_test_db_r.characters_bagitem",
+          "mir2_test_db_r.characters_storageitem",
+          "mir2_test_db_r.characters_status",
+          "mir2_test_db_r.characters_quest",
+          "mir2_test_db_r.characters_indexes"
+        ],
+        "characters_db": "mir2_test_db_r",
+        "allow_db": [
+          "mir2_test_db_r",
+          "mir2_test_account_r"
+        ]
+      }
+    }
+  },
+  "fixtures": {
+    "files": {
+      "Envir/MapQuest_def/QManage.txt": "[@Login]\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 0 QMG_FAN_0\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 1 QMG_FAN_1\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 2 QMG_FAN_2\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 3 QMG_FAN_3\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 4 QMG_HEAR_4\n#IF\nCHECKLEVELEX > 0\n#ACT\nSENDMSG 7 QMG_SELF_7\n"
+    },
+    "note": "R-A2 前置 T-267：隔离 QManage.txt @Login SENDMSG 0,1,2,3,4,7（QManage Envir==null 不扇 40）。fixtures.files 走既有 sha 门：restore 后/起栈前备份 before_sha256 → GBK 原子写 → 读回 after_sha256；停栈后 restore_fixtures 还原并记 restore_sha256（须 == before_sha256；新建文件还原时删除）；只写私有测试 Envir 根，不改冻结 Envir；两侧由 _check_fixture_symmetry 核同声明。"
+  },
+  "sessions": [
+    {
+      "name": "s1",
+      "account": "winplay0",
+      "char_name": "winplay0",
+      "server_name": "热血传奇",
+      "placement": {
+        "map": "0122",
+        "x": 20,
+        "y": 33,
+        "note": "s1 在 0122 (20,33)（multi_session_probe 已验格）"
+      }
+    },
+    {
+      "name": "s2",
+      "account": "winplay1",
+      "char_name": "winplay1",
+      "server_name": "热血传奇",
+      "password_env": "CONFORMANCE_PASSWORD_S2",
+      "placement": {
+        "map": "0153",
+        "x": 15,
+        "y": 7,
+        "note": "s2 异图 0153 (15,7)"
+      }
+    },
+    {
+      "name": "s3",
+      "account": "winplay2",
+      "char_name": "winplay2",
+      "server_name": "热血传奇",
+      "password_env": "CONFORMANCE_PASSWORD_S3",
+      "placement": {
+        "map": "3",
+        "x": 320,
+        "y": 328,
+        "note": "s3 异图 map3 (320,328)（末登/重登触发者）"
+      }
+    }
+  ]
+}
