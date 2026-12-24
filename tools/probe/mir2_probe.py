@@ -8311,7 +8311,15 @@ def _selftest_merchant_selector():
             conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
             conn.phase = "gamegate"
             conn.sock = _FakeSock(frames)
-            conn.pump(100)
+            # selftest fixture ingestion determinism (flake card): Conn.pump loops on
+            # wall-clock time.time() until budget expiry, so a >100ms stall between frames
+            # can leave SM_TURN chunks unread. Bounded drain via real pump keeps all
+            # original assertions unchanged and adds a completeness assert.
+            for _ in range(200):
+                if not conn.sock.chunks:
+                    break
+                conn.pump(5)
+            assert not conn.sock.chunks, 'selftest fixture chunks not fully drained'
             return run, conn
 
         # 顺序：商人先转身、非商人（卫兵）最后转身 ⇒ last_turn_recog = 7（非商人）
