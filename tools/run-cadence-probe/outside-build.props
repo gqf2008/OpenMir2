@@ -1,0 +1,19 @@
+<Project>
+  <!--
+    Passed via -p:DirectoryBuildPropsPath=<abs path to this file> so that EVERY project in the
+    ProjectReference graph (RunCadenceProbe, M2Server, OpenMir2, SystemModule, ScriptSystem)
+    writes its obj/ and bin/ strictly under T237_BUILD_ROOT (default E:/UserTemp/t237-a1-spike-out),
+    never under src/. Verified by run-spike.ps1 via `find src` for bin or obj directories and `git status` on src.
+  -->
+  <PropertyGroup>
+    <T237BuildRoot Condition="'$(T237BuildRoot)' == ''">$(T237_BUILD_ROOT)</T237BuildRoot>
+    <T237BuildRoot Condition="'$(T237BuildRoot)' == ''">E:\UserTemp\t237-a1-spike-out</T237BuildRoot>
+    <BaseIntermediateOutputPath>$(T237BuildRoot)\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(T237BuildRoot)\obj\$(MSBuildProjectName)\</MSBuildProjectExtensionsPath>
+    <BaseOutputPath>$(T237BuildRoot)\bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <OutputPath>$(T237BuildRoot)\bin\$(MSBuildProjectName)\$(Configuration)\$(TargetFramework)\</OutputPath>
+    <IntDir>$(T237BuildRoot)\obj\$(MSBuildProjectName)\$(Configuration)\$(TargetFramework)\</IntDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+</Project>
