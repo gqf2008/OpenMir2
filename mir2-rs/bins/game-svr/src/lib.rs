@@ -31290,6 +31290,7 @@ fn body_luck_level_of(body_luck: f64) -> i32 {
 ///   `ExpHitter.Master`/`ExpHitter` 两支）给**获得者**发 `SM_WINEXP(44)`（`Recog=总量`、
 ///   `Param/Tag=本次增量的 Lo/Hi`），并把世界实体的经验/等级同步回会话（存档 `build_save_record`
 ///   读 `sg.equip.abil`）。
+///
 /// 测试专用旧书写顺序直发包装器（仅供既有合成测试直调，19 处既有测试零改动）。
 ///
 /// **非 oracle 序警示（S-b1-1 / S-b1-2 / Leader R-1）**：本包装器委托 `None` 旁路，按代码书写
