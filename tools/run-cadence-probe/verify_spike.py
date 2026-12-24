@@ -143,4 +143,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(json.dumps({'all_pass': False, 'input_error': str(exc)[:300]}, ensure_ascii=False), file=sys.stderr)
+        sys.exit(2)
