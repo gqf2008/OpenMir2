@@ -154375,29 +154375,113 @@ mod sm_skeleton_downlink_tests {
         corpse.ai.dir = 5;
         let t = world.add_entity(corpse);
 
-        // (label, (x, y), ghost, race_override, expect_33)
-        let specs: [(&str, (i32, i32), bool, Option<u8>, bool); 11] = [
-            ("in_dx12_0", (CX + 12, CY), false, None, true),
-            ("in_dx0_dy12", (CX, CY + 12), false, None, true),
-            ("in_diag_pp", (CX + 12, CY + 12), false, None, true),
-            ("in_diag_mm", (CX - 12, CY - 12), false, None, true),
-            ("out_dy13", (CX, CY + 13), false, None, false),
-            ("out_dx13", (CX + 13, CY), false, None, false),
-            ("out_diag_13", (CX + 13, CY + 13), false, None, false),
-            ("out_12_13", (CX + 12, CY + 13), false, None, false),
-            ("ghost_in12", (CX, CY - 12), true, None, false),
-            ("nonplay_race_animal", (CX + 10, CY), false, Some(50), false),
-            ("nonplay_race_npc", (CX - 10, CY), false, Some(20), false),
+        struct ObsSpec {
+            label: &'static str,
+            x: i32,
+            y: i32,
+            ghost: bool,
+            race: Option<u8>,
+            expect_33: bool,
+        }
+        let specs = [
+            ObsSpec {
+                label: "in_dx12_0",
+                x: CX + 12,
+                y: CY,
+                ghost: false,
+                race: None,
+                expect_33: true,
+            },
+            ObsSpec {
+                label: "in_dx0_dy12",
+                x: CX,
+                y: CY + 12,
+                ghost: false,
+                race: None,
+                expect_33: true,
+            },
+            ObsSpec {
+                label: "in_diag_pp",
+                x: CX + 12,
+                y: CY + 12,
+                ghost: false,
+                race: None,
+                expect_33: true,
+            },
+            ObsSpec {
+                label: "in_diag_mm",
+                x: CX - 12,
+                y: CY - 12,
+                ghost: false,
+                race: None,
+                expect_33: true,
+            },
+            ObsSpec {
+                label: "out_dy13",
+                x: CX,
+                y: CY + 13,
+                ghost: false,
+                race: None,
+                expect_33: false,
+            },
+            ObsSpec {
+                label: "out_dx13",
+                x: CX + 13,
+                y: CY,
+                ghost: false,
+                race: None,
+                expect_33: false,
+            },
+            ObsSpec {
+                label: "out_diag_13",
+                x: CX + 13,
+                y: CY + 13,
+                ghost: false,
+                race: None,
+                expect_33: false,
+            },
+            ObsSpec {
+                label: "out_12_13",
+                x: CX + 12,
+                y: CY + 13,
+                ghost: false,
+                race: None,
+                expect_33: false,
+            },
+            ObsSpec {
+                label: "ghost_in12",
+                x: CX,
+                y: CY - 12,
+                ghost: true,
+                race: None,
+                expect_33: false,
+            },
+            ObsSpec {
+                label: "nonplay_race_animal",
+                x: CX + 10,
+                y: CY,
+                ghost: false,
+                race: Some(50),
+                expect_33: false,
+            },
+            ObsSpec {
+                label: "nonplay_race_npc",
+                x: CX - 10,
+                y: CY,
+                ghost: false,
+                race: Some(20),
+                expect_33: false,
+            },
         ];
         let mut observers = Vec::new();
-        for (i, (label, (x, y), ghost, race_opt, expect_33)) in specs.iter().enumerate() {
-            let mut e = new_player_entity((*label).to_string(), *x, *y);
-            if let Some(r) = race_opt {
-                e.race = *r;
+        for (i, sp) in specs.iter().enumerate() {
+            let mut e = new_player_entity(sp.label.to_string(), sp.x, sp.y);
+            if let Some(r) = sp.race {
+                e.race = r;
             }
-            e.ghost = *ghost;
+            e.ghost = sp.ghost;
             let actor = world.add_entity(e);
-            observers.push((*label, actor, 9100 + i as i32, *expect_33));
+            observers.push((sp.label, actor, 9100 + i as i32, sp.expect_33));
         }
         // 让全部 `Enter` 落格（`add_entity` 先入队），随后重设种子并推进时钟确保 500ms 缓存 TTL 过期（冷路径）。
         world.tick();
