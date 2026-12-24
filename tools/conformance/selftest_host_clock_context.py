@@ -10,6 +10,7 @@ mock PowerShell 超时 / rc=1 / 非整数输出通过真实子进程脚本驱动
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -199,6 +200,64 @@ def main(argv: Optional[List[str]] = None) -> int:
                 ok = ok and (dr.get("tick32_sign") == expected_sign(ref_before))
         record("tooth5_real_powershell_read_only_matches_measured_tickcount",
                ok, "rc=%r ref_before=%r v_tool=%r ref_after=%r" % (p.returncode, ref_before, v_tool, ref_after))
+
+        # ---------------- 附加回归牙（P3 restype 卡）：GetTickCount64 显式 c_ulonglong restype，不被默认 c_int 截断 ----------------
+        class _FakeGetTickCount64:
+            """模拟 ctypes 函数对象 restype 转换语义：未设 restype 时与 ctypes 默认一致按 c_int 截断。"""
+
+            def __init__(self, raw_u64_ms: int):
+                self.raw_u64_ms = raw_u64_ms
+                self.restype = None
+
+            def __call__(self) -> int:
+                if self.restype is None or self.restype is ctypes.c_int:
+                    v = self.raw_u64_ms & 0xFFFFFFFF
+                    return v - (1 << 32) if v >= (1 << 31) else v
+                if self.restype is ctypes.c_ulonglong:
+                    return self.raw_u64_ms & 0xFFFFFFFFFFFFFFFF
+                return self.raw_u64_ms
+
+        class _FakeKernel32:
+            def __init__(self, raw_u64_ms: int):
+                self.GetTickCount64 = _FakeGetTickCount64(raw_u64_ms)
+
+        orig_k32_handle = tool_mod._kernel32_handle
+        raw_cases = [
+            ("2^31+12345ms_负半周期边界", (1 << 31) + 12345),      # c_int 默认会截成负整数
+            ("5_000_000_000ms_约57.87天", 5_000_000_000),           # 超 2^32 ms，c_int 截低 32 位会回绕成较小值
+            ("2^63+987654321ms_超2^63", (1 << 63) + 987654321),     # 超 2^63，c_ulonglong 仍为正确正整数
+        ]
+        restype_results = []
+        try:
+            for label, raw_ms in raw_cases:
+                fake_k32 = _FakeKernel32(raw_ms)
+                tool_mod._kernel32_handle = lambda k=fake_k32: k
+                days = tool_mod.read_uptime_days_best_effort()
+                exp_days = float(raw_ms) / 86400000.0
+                tol = max(1e-9, abs(exp_days) * 1e-15)
+                ok_case = (isinstance(days, float) and days > 0 and abs(days - exp_days) <= tol
+                           and fake_k32.GetTickCount64.restype is ctypes.c_ulonglong)
+                # 用同一 mock 同时核对 build_record 的 tick32_sign / context_note 不受超大 uptime_days 影响
+                r_neg = tool_mod.build_record(ok=True, value=-404453821, source="selftest_inject")
+                r_pos = tool_mod.build_record(ok=True, value=2147483647, source="selftest_inject")
+                ok_case = ok_case and (
+                    r_neg.get("tick32_sign") == "negative" and r_neg.get("context_note") == tool_mod.CONTEXT_NOTE_NEGATIVE
+                    and r_pos.get("tick32_sign") == "positive" and r_pos.get("context_note") == ""
+                )
+                restype_results.append(ok_case)
+                record("restype_regression_%s_positive_exact_days" % label, ok_case,
+                       "raw_ms=%r days=%r expected=%r" % (raw_ms, days, exp_days))
+        finally:
+            tool_mod._kernel32_handle = orig_k32_handle
+
+        # 真实调用 read_uptime_days_best_effort：不依赖本机 uptime 具体值，且断言不污染共享 ctypes.windll.kernel32 的 restype
+        shared_restype_before = ctypes.windll.kernel32.GetTickCount64.restype if os.name == "nt" else None
+        real_days = tool_mod.read_uptime_days_best_effort()
+        shared_restype_after = ctypes.windll.kernel32.GetTickCount64.restype if os.name == "nt" else None
+        record("restype_real_call_nonnegative_and_no_shared_handle_pollution",
+               (real_days is None or (isinstance(real_days, float) and real_days >= 0))
+               and shared_restype_before == shared_restype_after,
+               "real_days=%r before=%r after=%r" % (real_days, shared_restype_before, shared_restype_after))
 
         # ---------------- 牙 6a：非干扰集成测试（带 DB diff 夹具，旁放 vs 不旁放 report 字节 sha 相同且仍 FAIL） ----------------
         ev = DEFAULT_T232_EVIDENCE if os.path.isfile(os.path.join(DEFAULT_T232_EVIDENCE, "report.json")) else None
