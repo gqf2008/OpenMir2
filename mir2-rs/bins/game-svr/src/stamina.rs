@@ -189,11 +189,7 @@ pub fn open_player_run_gate(st: &mut Stamina, now: i64, run_time_ms: i64) -> boo
 ///   跨相位几毫秒墙钟漂移不影响命中同一判定）；
 /// - 无未消费票据（单独调用 `drain_stamina` 或相位组合无 `RECOVERY`）：按 `now_fallback`
 ///   自判一次门，过门同样写 `run_tick = now_fallback`。
-pub fn join_player_run_gate(
-    st: &mut Stamina,
-    now_fallback: i64,
-    run_time_ms: i64,
-) -> (bool, i64) {
+pub fn join_player_run_gate(st: &mut Stamina, now_fallback: i64, run_time_ms: i64) -> (bool, i64) {
     if st.scan_gate_open {
         let out = (st.scan_gate_pass, st.scan_now);
         st.scan_gate_open = false;
@@ -241,6 +237,7 @@ pub const fn is_run_tick_advance_ident(ident: u16) -> bool {
 ///   `(WAbil.HP, WAbil.MP, calls)` 终态快照；返回 `(changes.len(), last_run_changed)`，
 ///   供调用方 P8 决定合并进本 Run pending 还是新入队一条。
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn stamina_run_once(
     st: &mut Stamina,
     wabil: &mut Ability,
@@ -388,11 +385,17 @@ mod tests {
             drops += n;
             st.on_attack_success();
             if k == 33 {
-                assert_eq!(st.health_tick, -330, "第 33 步判前值恰 -300（严格 < 不触发），攻击后 -330");
+                assert_eq!(
+                    st.health_tick, -330,
+                    "第 33 步判前值恰 -300（严格 < 不触发），攻击后 -330"
+                );
                 assert_eq!(w.hp, 20669);
             }
             if k == 34 {
-                assert_eq!(st.health_tick, -40, "第 34 步判前 -310 ⇒ -1 HP 后 -310+300=-10，攻击后 -40");
+                assert_eq!(
+                    st.health_tick, -40,
+                    "第 34 步判前 -310 ⇒ -1 HP 后 -310+300=-10，攻击后 -40"
+                );
                 assert_eq!(w.hp, 20668);
             }
         }
@@ -418,7 +421,10 @@ mod tests {
         );
         assert_eq!(st.auto_recovery_tick, 1_400);
         let _ = stamina_tick(&mut st, &mut w, false, 1_400, 300, 800, &mut changes);
-        assert_eq!(st.health_tick, 20, "同一时刻 elapsed=0 ⇒ rec=0（杀固定 +2/次变异）");
+        assert_eq!(
+            st.health_tick, 20,
+            "同一时刻 elapsed=0 ⇒ rec=0（杀固定 +2/次变异）"
+        );
         let _ = stamina_tick(&mut st, &mut w, false, 1_459, 300, 800, &mut changes);
         assert_eq!(st.health_tick, 22, "再隔 59ms ⇒ floor(59/20)=2 ⇒ HT=22");
     }
@@ -457,17 +463,26 @@ mod tests {
         let mut changes = Vec::new();
         let mut st1 = Stamina::new(0);
         let _ = stamina_tick(&mut st1, &mut w, false, 300, 300, 800, &mut changes);
-        assert_eq!(st1.health_tick, 15, "P=300ms ⇒ floor(300/20)=15（40/s 重放得 12、固定 +2 得 2）");
+        assert_eq!(
+            st1.health_tick, 15,
+            "P=300ms ⇒ floor(300/20)=15（40/s 重放得 12、固定 +2 得 2）"
+        );
 
         let mut w2 = wabil(20669, 900);
         let mut st2 = Stamina::new(0);
         let _ = stamina_tick(&mut st2, &mut w2, false, 259, 300, 800, &mut changes);
-        assert_eq!(st2.health_tick, 12, "P=259ms ⇒ floor(259/20)=12（12/0.259≈46.33/s 下界点）");
+        assert_eq!(
+            st2.health_tick, 12,
+            "P=259ms ⇒ floor(259/20)=12（12/0.259≈46.33/s 下界点）"
+        );
 
         let mut w3 = wabil(20669, 900);
         let mut st3 = Stamina::new(0);
         let _ = stamina_tick(&mut st3, &mut w3, false, 20, 300, 800, &mut changes);
-        assert_eq!(st3.health_tick, 1, "P=20ms ⇒ floor(20/20)=1（专杀固定 +2 变异）");
+        assert_eq!(
+            st3.health_tick, 1,
+            "P=20ms ⇒ floor(20/20)=1（专杀固定 +2 变异）"
+        );
     }
 
     /// **C1**：一次 `Run()` 内 HP 支与 MP 支同时命中 ⇒ 共享一条 pending ⇒ **恰 1 条帧**终态快照。
@@ -500,7 +515,11 @@ mod tests {
         for now in [400, 800, 1_200, 1_600] {
             let mut one = Vec::new();
             let (n, last) = stamina_tick(&mut st, &mut w, false, now, 20, 20, &mut one);
-            assert_eq!((n, last), (1, true), "每个 400ms Run 各命中 HP+MP 两支 ⇒ 1 条 pending");
+            assert_eq!(
+                (n, last),
+                (1, true),
+                "每个 400ms Run 各命中 HP+MP 两支 ⇒ 1 条 pending"
+            );
             assert_eq!(one.len(), 1);
             all.extend(one);
         }
@@ -546,7 +565,10 @@ mod tests {
         // ② Quiet Run：now=140 ⇒ rec=(140-120)/20=1 ⇒ HT=7、ST=1 均不到阈值 ⇒ 零变更。
         let (n2, last2) = stamina_tick(&mut st, &mut w, false, 140, 300, 800, &mut changes);
         assert_eq!(n2, 0);
-        assert!(changes.is_empty(), "无 HealthSpellChanged 调用 ⇒ changes 为空");
+        assert!(
+            changes.is_empty(),
+            "无 HealthSpellChanged 调用 ⇒ changes 为空"
+        );
         assert!(!last2, "安静 Run ⇒ last_run_changed=false");
         assert_eq!((w.hp, w.mp), (105, 6));
     }
@@ -556,7 +578,10 @@ mod tests {
     fn run_time_ms_is_250_and_gate_is_strict_gt() {
         assert_eq!(RUN_TIME_MS, 250);
         let rt = 10_000i64;
-        assert!(!run_gate_due(rt, rt + 250, RUN_TIME_MS), "差值恰 250 ⇒ 不过门");
+        assert!(
+            !run_gate_due(rt, rt + 250, RUN_TIME_MS),
+            "差值恰 250 ⇒ 不过门"
+        );
         assert!(run_gate_due(rt, rt + 251, RUN_TIME_MS), "差值 251 ⇒ 过门");
         // `RunTick -= 100` 后：原差 150ms 变 250ms 仍不过；原差 151ms 变 251ms 即过门。
         assert!(!run_gate_due(rt - 100, rt + 150, RUN_TIME_MS));
@@ -591,7 +616,10 @@ mod tests {
         a.spell_tick = 796;
         let mut changes = Vec::new();
         let _ = stamina_tick(&mut a, &mut a_w, false, 80, 300, 800, &mut changes);
-        assert_eq!(a_w.mp, 851, "A：P=80ms rec=4 ⇒ 796+4=800 ≥ 800 ⇒ MP +51（900/18+1）");
+        assert_eq!(
+            a_w.mp, 851,
+            "A：P=80ms rec=4 ⇒ 796+4=800 ≥ 800 ⇒ MP +51（900/18+1）"
+        );
 
         let mut b_w = wabil(100, 800);
         b_w.max_hp = 100;
@@ -634,7 +662,10 @@ mod tests {
             &mut changes,
         );
         assert_eq!((n, last), (0, false));
-        assert_eq!(st.health_tick, 20, "rec=(t1 1400 - auto 1000)/20 = 20（用 t2 会错算成 22）");
+        assert_eq!(
+            st.health_tick, 20,
+            "rec=(t1 1400 - auto 1000)/20 = 20（用 t2 会错算成 22）"
+        );
         assert_eq!(st.spell_tick, 20);
         assert_eq!(st.auto_recovery_tick, 1_450, "回写必须用第二次读钟 t2=1450");
         assert!(changes.is_empty());
@@ -653,7 +684,10 @@ mod tests {
         assert_eq!((st.health_tick, st.spell_tick), (0, 0));
         assert_eq!((w.hp, w.mp), (20669, 900));
         assert_eq!((n, last), (0, false));
-        assert!(changes.is_empty(), "满血满蓝分支本身不进 HealthSpellChanged");
+        assert!(
+            changes.is_empty(),
+            "满血满蓝分支本身不进 HealthSpellChanged"
+        );
     }
 
     /// 补强 `<` vs `<=` 边界牙：`HealthTick` 恰等于 `-HealthFillTime`（-300）**不扣血**。
@@ -687,7 +721,10 @@ mod tests {
             }
         }
         assert_eq!(passes, 25, "200ms 网格静止每 400ms 过一次门 ⇒ 10s 内 25 次");
-        assert_eq!(st.health_tick, 500, "25 次 × 20 = 500 ⇒ 50.0/s（40/s 得 400、固定 +2 得 50）");
+        assert_eq!(
+            st.health_tick, 500,
+            "25 次 × 20 = 500 ⇒ 50.0/s（40/s 得 400、固定 +2 得 50）"
+        );
     }
 
     /// T-G5：open/join 票据共享同一判定与 `scan_now`、一次性消费，不误写下一次自判。
@@ -708,7 +745,10 @@ mod tests {
 
         let mut st2 = Stamina::new(0);
         st2.run_tick = 900;
-        assert!(!open_player_run_gate(&mut st2, 1_000, 250), "差 100ms 不过门");
+        assert!(
+            !open_player_run_gate(&mut st2, 1_000, 250),
+            "差 100ms 不过门"
+        );
         assert_eq!(st2.run_tick, 900, "未过门绝不改 run_tick");
         assert_eq!(join_player_run_gate(&mut st2, 1_005, 250), (false, 1_000));
         assert!(!st2.scan_gate_open);
@@ -748,7 +788,10 @@ mod tests {
         ];
         assert_eq!(included.len(), 13);
         for id in included {
-            assert!(super::is_run_tick_advance_ident(id), "ident {id} 必须在 13 列表内");
+            assert!(
+                super::is_run_tick_advance_ident(id),
+                "ident {id} 必须在 13 列表内"
+            );
         }
         for id in [
             m::CM_EAT,
@@ -759,7 +802,10 @@ mod tests {
             0,
             u16::MAX,
         ] {
-            assert!(!super::is_run_tick_advance_ident(id), "负例 ident {id} 不得进列表");
+            assert!(
+                !super::is_run_tick_advance_ident(id),
+                "负例 ident {id} 不得进列表"
+            );
         }
     }
 }
