@@ -2326,6 +2326,9 @@ fn handle_zone_command_on(
     // **DEV-MG-34**：区施法里 20 受奴的 `MonGen` 表侧宿主（本区自己的；测试/无表 ⇒ None）。
     mon_gen_host: Option<&mut game_svr::mongen::MonGenHost>,
 ) -> ZoneCmdOutcome {
+    // T-237：13 个动作命令在派发入口先扣 `RunTick -= 100`（`WorldServer.cs:989,994-1009`；
+    // 不以移动/攻击 handler 后续成败为条件）。本函数内不得引用分类判定函数名（文本牙约束）。
+    apply_run_tick_advance(ground_sessions, world, chr_name, cmd.ident);
     if movewire::is_move_command(cmd.ident) {
         if online
             .find_by_chr(chr_name)
@@ -32176,6 +32179,47 @@ fn session_in_world(world: &mir2_world_bevy::World, chr_name: &str, sg: &Session
     }
 }
 
+/// `apply_run_tick_advance` 用的纯门谓词（与 `session_in_world` 同一布尔口径，但不触发
+/// `session_in_world` 的测试计数副作用，避免扰动既有 `SESSION_IN_WORLD_EVALS` 精确计数牙）。
+/// 对应 oracle `ProcessUserMessage` 的 `!OffLineFlag` 与 `BoReadyRun` 守卫（`WorldServer.cs:899,989`）。
+fn player_run_ready(world: &mir2_world_bevy::World, chr_name: &str, sg: &SessionGround) -> bool {
+    if sg.bo_soft_close || sg.bo_emergency_close {
+        return false;
+    }
+    match world.session(chr_name) {
+        Some(s) => s.stage == mir2_world_bevy::WorldStage::InWorld,
+        None => true,
+    }
+}
+
+/// T-237：oracle `WorldServer.cs:994-1009` 的 `RunTick -= 100`（恰 13 个动作 ident，
+/// 非列表 ident 立即零副作用返回）。只扣 `run_tick`，不碰 `health_tick`/`spell_tick`/`auto_recovery_tick`，
+/// 并清掉任何未消费的旧门票据（`scan_gate_open = false`，Leader §2.3 批准），使下一次扫描用新 `run_tick` 判门。
+///
+/// S1-8 残余说明（`OffLineFlag`，`W:899`）：oracle 在 `ProcessUserMessage` 首行以
+/// `OffLineFlag` 早退；本函数未单独判 `sg.off_line_flag`，因为 Rust 动作 handler
+/// （`handle_move_cmd`/`handle_hit_cmd`/`handle_zone_command_on`）本身亦不判 `sg.off_line_flag`。
+/// 故 `-100` 与动作处理同以 `player_run_ready`/`session_in_world` 为界（同进同退），
+/// 不单独多加 `!off_line_flag` 造成「动作照跑却不扣 `-100`」的半门偏差（仅披露不改白名单）。
+fn apply_run_tick_advance(
+    sessions: &mut std::collections::HashMap<String, SessionGround>,
+    world: &mir2_world_bevy::World,
+    chr_name: &str,
+    ident: u16,
+) {
+    if !game_svr::stamina::is_run_tick_advance_ident(ident) {
+        return;
+    }
+    let Some(sg) = sessions.get_mut(chr_name) else {
+        return;
+    };
+    if !player_run_ready(world, chr_name, sg) {
+        return;
+    }
+    sg.stamina.run_tick = sg.stamina.run_tick.wrapping_sub(100);
+    sg.stamina.scan_gate_open = false;
+}
+
 fn drain_recovery(
     sessions: &mut std::collections::HashMap<String, SessionGround>,
     world: &mut mir2_world_bevy::World,
@@ -51084,6 +51128,14 @@ impl HostLoop {
                             cmd.series,
                             tail.as_deref().unwrap_or("")
                         );
+                            // T-237：区 0/N=1 `INBOUND_PROCESS` 的 13 动作命令 `RunTick -= 100`（与区 k
+                            // `handle_zone_command_on` 入口互斥；插在 glog 语句之后，不在宏参数内）。
+                            apply_run_tick_advance(
+                                &mut ground_sessions,
+                                &world,
+                                &chr_name,
+                                cmd.ident,
+                            );
                             // `ClientMerchantDlgSelect` 的 `FindMerchant(nParam1) ?? FindNpc(nParam1)`
                             // （`PlayObject.Operate.cs:120`）：第二臂命中**固定 NPC**（`Npcs.txt`）。
                             // `npc.UserSelect` 是**按实际类**的虚调用——`Npcs.txt` type 0/1/2 ⇒
@@ -59928,6 +59980,9 @@ mod tests {
     fn recovery_outputs_are_stable_characterization_no_tooth() {
         use mir2_protocol::frame::CommandMessage;
         use std::collections::HashMap;
+        // S1-2：guard 时钟域统一为 t0（含池药期限与 Run 门游标），drain 后释放恢复墙钟。
+        let t0 = now_ms();
+        let l2_clock = run_clock_test::guard(t0);
         let names = [
             "kilo", "alpha", "mike", "bravo", "november", "charlie", "oscar", "delta",
         ];
@@ -59947,6 +60002,8 @@ mod tests {
                 .enter_map(name, mir2_world_bevy::EntitySpawn::new(0, name, x, 10), 0)
                 .expect("进世界");
             let mut sg = test_session_ground(id);
+            sg.stamina.run_tick = t0 - 251;
+            sg.stamina.auto_recovery_tick = t0;
             sg.state.wabil.hp = 10;
             sg.state.wabil.max_hp = 100;
             sg.state.wabil.mp = 10;
@@ -59959,7 +60016,7 @@ mod tests {
                 per_health: 5,
                 per_spell: 5,
                 per_healing: 5,
-                inc_health_spell_tick: now_ms() - 10_000,
+                inc_health_spell_tick: t0 - 10_000,
             };
             sessions.insert(name.to_string(), sg);
             let sock = 901 + i as i32;
@@ -59969,6 +60026,7 @@ mod tests {
         }
         let mut slots = game_svr::healthspell::HealthSpellSlots::new();
         drain_recovery(&mut sessions, &mut world, &mut slots);
+        drop(l2_clock);
         flush_healthspell_slots(&mut slots, &world, &online, &sessions, &gates, 12);
 
         // 参考值（优化前实测固化）：每会话一条 53，载荷 (HP=15, MP=10, MaxHP=100)；
@@ -100459,6 +100517,11 @@ SendRefMsgRange=15
         let mut slots = game_svr::healthspell::HealthSpellSlots::new();
         let _clock = run_clock_test::guard(t_c);
         drain_recovery(&mut sessions, &mut world, &mut slots);
+        // S1-3 机制说明（`16` review §4.3 / S1-3）：open 开的票据在本段未被消费，下方
+        // `drain_run_downlinks` → `drain_stamina` 的 `join` 命中**票据分支**（返回
+        // `(pass=true, run_now=t_c)` 并清 `scan_gate_open=false`），而非自判。
+        // 仍只出 2 帧是因为过门后 `t1=run_now=t_c=auto` ⇒ `rec=0`、`ht=0` P7 安静
+        // （P8 与基线一致无新增钳制帧），不是「join 自判不过门」。
         flush_healthspell_slots(&mut slots, &world, &online, &sessions, &gates, 12);
 
         // P3：击杀升级链 ⇒ 第 2 条 53 + 44 + 45/52/752。
@@ -120392,6 +120455,9 @@ SendRefMsgRange=15
 
         // hp 侧对称面起点：挨打后的低血（投影/实体同值 10，MaxHP=16）。
         world.entities.get_mut(caster).expect("实体在图").vitals.hp = 10;
+        // S1-2：t0 同源时钟域（run_tick/auto/inc_health_spell_tick/guard 全部围绕 t0）。
+        let t0 = now_ms();
+        let clock_guard = run_clock_test::guard(t0);
         {
             let sg = ground_sessions.get_mut("caster").expect("会话在");
             sg.state.wabil.hp = 10;
@@ -120400,7 +120466,9 @@ SendRefMsgRange=15
             sg.recovery.inc_spell = 100;
             // `dwInChsTime = 600 - min(400, Level*10)`；tick 拨到 1s 前 ⇒ 本轮必命中
             // （`drain_recovery` 每 tick 恰调一次 `recovery_tick` ⇒ 恰一次 `IncHealthSpell`）。
-            sg.recovery.inc_health_spell_tick = now_ms() - 1000;
+            sg.stamina.run_tick = t0 - 251;
+            sg.stamina.auto_recovery_tick = t0;
+            sg.recovery.inc_health_spell_tick = t0 - 1000;
         }
 
         // ── cast1：17 → 15（Tag=15）。
@@ -120424,6 +120492,7 @@ SendRefMsgRange=15
         //     G-A flush 载荷按 oracle 出队时刻读投影：Param=HP=15 / Tag=MP=18。
         let mut slots = game_svr::healthspell::HealthSpellSlots::new();
         drain_recovery(&mut ground_sessions, &mut world, &mut slots);
+        drop(clock_guard);
         flush_healthspell_slots(&mut slots, &world, &online, &ground_sessions, &gates, 8);
         let f2 = drain_frames(&mut rx);
         assert_eq!(
@@ -133374,6 +133443,927 @@ SendRefMsgRange=15
             0,
             "第 2 件入包/掉落都失败，但 boTakeItem 累积 ⇒ 仍被清（oracle bug）"
         );
+    }
+
+    #[cfg(test)]
+    mod t237_run_cadence_tests {
+        use super::*;
+        use std::collections::HashMap;
+
+        #[allow(clippy::type_complexity)]
+        fn run_fixture(
+            chr: &str,
+        ) -> (
+            mir2_world_bevy::World,
+            HashMap<String, SessionGround>,
+            OnlineRegistry,
+            HashMap<u8, mpsc::UnboundedSender<SimToGate>>,
+            mpsc::UnboundedReceiver<SimToGate>,
+            i32,
+        ) {
+            let mut world = mir2_world_bevy::World::with_maps(vec![(32, 32)]);
+            world.open_session(chr);
+            let mut ent = new_player_entity(chr.to_string(), 10, 10);
+            ent.hp = 100;
+            ent.max_hp = 100;
+            let actor = world.enter_map(chr, ent, 0).expect("进世界");
+            let mut sg = test_session_ground(actor);
+            sg.state.wabil.hp = 100;
+            sg.state.wabil.max_hp = 100;
+            sg.state.wabil.mp = 50;
+            sg.state.wabil.max_mp = 50;
+            sg.recovery = game_svr::recover::Recovery::new(0);
+            sg.stamina = game_svr::stamina::Stamina::new(0);
+            let mut sessions = HashMap::new();
+            sessions.insert(chr.to_string(), sg);
+            let mut online: OnlineRegistry = OnlineRegistry::new();
+            online_set(&mut online, entry("ua", chr, 1, 0, 901, actor));
+            let (tx, rx) = mpsc::unbounded_channel::<SimToGate>();
+            let mut gates = HashMap::new();
+            gates.insert(0u8, tx);
+            (world, sessions, online, gates, rx, actor)
+        }
+
+        fn thirteen_idents() -> [u16; 13] {
+            use mir2_protocol::messages as m;
+            [
+                m::CM_TURN,
+                m::CM_WALK,
+                m::CM_SITDOWN,
+                m::CM_RUN,
+                m::CM_HIT,
+                m::CM_HEAVYHIT,
+                m::CM_BIGHIT,
+                m::CM_POWERHIT,
+                m::CM_LONGHIT,
+                m::CM_WIDEHIT,
+                m::CM_FIREHIT,
+                m::CM_CRSHIT,
+                m::CM_TWINHIT,
+            ]
+        }
+
+        /// T-L2：13 条逐个精确 -100（不是 -50/-200，也不重复扣）；骑马/别名/EAT/SPELL 零扣减。
+        #[test]
+        fn advance_13_each_exactly_100_and_negatives_zero() {
+            let (world, mut sessions, _, _, _, _) = run_fixture("hero");
+            for id in thirteen_idents() {
+                {
+                    let sg = sessions.get_mut("hero").unwrap();
+                    sg.stamina.run_tick = 50_000;
+                    sg.stamina.health_tick = 1_234;
+                    sg.stamina.auto_recovery_tick = 49_999;
+                    sg.stamina.spell_tick = 88;
+                    sg.stamina.scan_gate_open = true;
+                }
+                apply_run_tick_advance(&mut sessions, &world, "hero", id);
+                let sg = &sessions["hero"].stamina;
+                assert_eq!(sg.run_tick, 49_900, "ident {id} 单次调用必须恰减 100");
+                assert_eq!(sg.health_tick, 1_234, "-100 不得改 health_tick（S1-4）");
+                assert_eq!(
+                    sg.auto_recovery_tick, 49_999,
+                    "-100 不得改 auto_recovery_tick（S1-4）"
+                );
+                assert_eq!(sg.spell_tick, 88, "-100 不得改 spell_tick（S1-4）");
+                assert!(
+                    !sg.scan_gate_open,
+                    "-100 必须清未消费票据 scan_gate_open（S1-4）"
+                );
+            }
+            for id in [
+                mir2_protocol::messages::CM_EAT,
+                mir2_protocol::messages::CM_SPELL,
+                mir2_protocol::messages::CM_HORSERUN,
+                game_svr::movewire::CM_HORSERUN_LEGACY,
+                0,
+                u16::MAX,
+            ] {
+                sessions.get_mut("hero").unwrap().stamina.run_tick = 50_000;
+                apply_run_tick_advance(&mut sessions, &world, "hero", id);
+                assert_eq!(
+                    sessions["hero"].stamina.run_tick, 50_000,
+                    "负例 {id} 不得扣 run_tick"
+                );
+            }
+        }
+
+        /// T-L4：`BoReadyRun`/`session_in_world` 等价守卫：软关、急关、非 InWorld、无会话均不扣；
+        /// 恢复后可扣。并钉 `player_run_ready` 与 `session_in_world` 布尔值处处一致。
+        #[test]
+        fn advance_guard_blocks_soft_emergency_non_inworld() {
+            let (world, mut sessions, _, _, _, _) = run_fixture("hero");
+            let check = |sessions: &HashMap<String, SessionGround>,
+                         world: &mir2_world_bevy::World| {
+                let sg = &sessions["hero"];
+                assert_eq!(
+                    player_run_ready(world, "hero", sg),
+                    session_in_world(world, "hero", sg),
+                    "纯守卫与 session_in_world 布尔口径必须一致"
+                );
+            };
+
+            sessions.get_mut("hero").unwrap().bo_soft_close = true;
+            sessions.get_mut("hero").unwrap().stamina.run_tick = 10_000;
+            check(&sessions, &world);
+            apply_run_tick_advance(
+                &mut sessions,
+                &world,
+                "hero",
+                mir2_protocol::messages::CM_WALK,
+            );
+            assert_eq!(sessions["hero"].stamina.run_tick, 10_000, "软关不扣");
+
+            sessions.get_mut("hero").unwrap().bo_soft_close = false;
+            sessions.get_mut("hero").unwrap().bo_emergency_close = true;
+            check(&sessions, &world);
+            apply_run_tick_advance(
+                &mut sessions,
+                &world,
+                "hero",
+                mir2_protocol::messages::CM_WALK,
+            );
+            assert_eq!(sessions["hero"].stamina.run_tick, 10_000, "急关不扣");
+            sessions.get_mut("hero").unwrap().bo_emergency_close = false;
+
+            // 非 InWorld 会话：只 open_session 未 enter_map 的角色（stage 非 InWorld）。
+            let mut w2 = mir2_world_bevy::World::with_maps(vec![(32, 32)]);
+            w2.open_session("lobby");
+            let mut s2 = HashMap::new();
+            let mut sg = test_session_ground(999);
+            sg.stamina.run_tick = 10_000;
+            s2.insert("lobby".to_string(), sg);
+            if let Some(s) = w2.session("lobby") {
+                if s.stage == mir2_world_bevy::WorldStage::InWorld {
+                    let _ = w2.soft_close("lobby");
+                }
+            }
+            assert_eq!(
+                player_run_ready(&w2, "lobby", &s2["lobby"]),
+                session_in_world(&w2, "lobby", &s2["lobby"])
+            );
+            apply_run_tick_advance(&mut s2, &w2, "lobby", mir2_protocol::messages::CM_WALK);
+            let expected_lobby = if player_run_ready(&w2, "lobby", &s2["lobby"]) {
+                9_900
+            } else {
+                10_000
+            };
+            assert_eq!(
+                s2["lobby"].stamina.run_tick, expected_lobby,
+                "非 InWorld 守卫行为与谓词一致"
+            );
+
+            // 清标志后恢复可扣 + 不存在角色不 panic。
+            sessions.get_mut("hero").unwrap().stamina.run_tick = 10_000;
+            apply_run_tick_advance(
+                &mut sessions,
+                &world,
+                "hero",
+                mir2_protocol::messages::CM_WALK,
+            );
+            assert_eq!(
+                sessions["hero"].stamina.run_tick, 9_900,
+                "InWorld 正常会话恢复扣减"
+            );
+            apply_run_tick_advance(
+                &mut sessions,
+                &world,
+                "no_such_chr",
+                mir2_protocol::messages::CM_WALK,
+            );
+        }
+
+        /// T-L1：门未过（差 200ms <= 250）同时跳过 P7、P8（夹具带 P8 钳制 flag 与负 ht）与帧发送；
+        /// 门过后（再过 52ms ⇒ 差 252ms）P7 照常执行（证明前次零效果不是功能被关）。
+        #[test]
+        fn drain_stamina_gate_closed_skips_p7_and_p8_and_frames() {
+            let (mut world, mut sessions, online, gates, mut rx, actor) =
+                clamp_fixture(105, 0, 100, 100);
+            let t0 = now_ms();
+            let _clock = run_clock_test::guard(t0);
+            {
+                let sg = sessions.get_mut("clamp").unwrap();
+                sg.stamina.health_tick = -400;
+                sg.stamina.run_tick = t0 - 200;
+                sg.stamina.auto_recovery_tick = t0 - 60;
+            }
+            drain_stamina(
+                &mut sessions,
+                &mut world,
+                &online,
+                &gates,
+                12,
+                300,
+                800,
+                &[(actor, 99, 0, true, false)],
+            );
+            assert_eq!(
+                sessions["clamp"].state.wabil.hp, 105,
+                "门未过 ⇒ P7 负值支与 P8 钳制都不得改 HP"
+            );
+            assert_eq!(
+                sessions["clamp"].stamina.health_tick, -400,
+                "门未过 ⇒ HT 不动"
+            );
+            assert_eq!(
+                sessions["clamp"].stamina.run_tick,
+                t0 - 200,
+                "门未过 ⇒ run_tick 不动"
+            );
+            assert!(rx.try_recv().is_err(), "门未过 ⇒ 零 stamina 53");
+
+            // 推进到差 252ms ⇒ 门过（去掉 clamp 表隔离 P7 单独验证）。
+            run_clock_test::set(t0 + 52);
+            drain_stamina(
+                &mut sessions,
+                &mut world,
+                &online,
+                &gates,
+                12,
+                300,
+                800,
+                &[],
+            );
+            assert_eq!(
+                sessions["clamp"].state.wabil.hp, 104,
+                "门过后 P7 负值支照常扣 1 HP（105->104）"
+            );
+            assert_eq!(
+                sessions["clamp"].stamina.health_tick, -95,
+                "HT = -400 + rec(112/20=5) + 300 = -95"
+            );
+            assert_eq!(
+                drain_healthspell_frames(&mut rx, 918),
+                vec![(104, 0, 100)],
+                "门过后负值支照常发 1 条 53"
+            );
+        }
+
+        /// T-L5：药池与体力共享同一次 open/join 门票据；`-100` 动作推进同时让池与体力在更早时刻过门。
+        #[test]
+        fn pool_and_stamina_share_gate_and_minus100_advances_both() {
+            let (mut world, mut sessions, online, gates, mut rx, _actor) =
+                clamp_fixture(50, 0, 100, 100);
+            let t0 = now_ms();
+            let _clock = run_clock_test::guard(t0);
+            {
+                let sg = sessions.get_mut("clamp").unwrap();
+                sg.state.wabil.level = 40; // D = 600 - 400 = 200
+                sg.recovery = game_svr::recover::Recovery::new(t0 - 1_000);
+                sg.recovery.inc_health = 30;
+                sg.recovery.per_health = 5;
+                sg.recovery.inc_health_spell_tick = t0 - 1_000;
+                sg.stamina.run_tick = t0 - 251;
+                sg.stamina.auto_recovery_tick = t0 - 60;
+                sg.stamina.health_tick = 297; // rec=3 ⇒ HT=300 恰好命中并清零到 0
+            }
+            let mut slots = game_svr::healthspell::HealthSpellSlots::new();
+            drain_recovery(&mut sessions, &mut world, &mut slots);
+            assert_eq!(
+                sessions["clamp"].recovery.inc_health, 25,
+                "Pass1 门过 ⇒ 药池恰消费一次 5"
+            );
+            drain_stamina(
+                &mut sessions,
+                &mut world,
+                &online,
+                &gates,
+                12,
+                300,
+                800,
+                &[],
+            );
+            assert_eq!(
+                sessions["clamp"].stamina.health_tick, 0,
+                "Pass1 体力与药池共用同一过门票据也执行一次"
+            );
+            assert!(
+                !sessions["clamp"].stamina.scan_gate_open,
+                "票据已被 drain_stamina 消费"
+            );
+            let _ = &mut rx;
+
+            // 两次 `-100` 动作：run_tick 被扣 200（t0 -> t0-200）；若只到 t0+51 且未扣动作，差值只有 51 不过门。
+            apply_run_tick_advance(
+                &mut sessions,
+                &world,
+                "clamp",
+                mir2_protocol::messages::CM_WALK,
+            );
+            apply_run_tick_advance(
+                &mut sessions,
+                &world,
+                "clamp",
+                mir2_protocol::messages::CM_RUN,
+            );
+            assert_eq!(sessions["clamp"].stamina.run_tick, t0 - 200);
+            run_clock_test::set(t0 + 51);
+            // 显式重置池内 deadline 排除内层 D 重挂干扰，专测外层 Run 门与 `-100` 推进。
+            {
+                let sg = sessions.get_mut("clamp").unwrap();
+                sg.recovery.inc_health_spell_tick = t0 - 1_000;
+                sg.stamina.health_tick = 297;
+                // 门通过时 drain_recovery 的 now 为 t0+51，auto 若停在 t0 则 rec=(t0+51-t0)/20=2 ⇒ HT 变 299；
+                // 把 auto 也设到 t0+51-60 ⇒ rec=3 干净命中 300。
+                sg.stamina.auto_recovery_tick = t0 + 51 - 60;
+            }
+            drain_recovery(&mut sessions, &mut world, &mut slots);
+            drain_stamina(
+                &mut sessions,
+                &mut world,
+                &online,
+                &gates,
+                12,
+                300,
+                800,
+                &[],
+            );
+            assert_eq!(
+                sessions["clamp"].recovery.inc_health, 16,
+                "两次 -100 使差值 (t0+51)-(t0-200)=251>250 过门 ⇒ 药池再次消费；Pass1 后 PerHealth 复位为 L40/10+5=9（oracle `PlayObject.Message.cs:123`），Pass2 消费 9 ⇒ 25-9=16"
+            );
+            assert_eq!(
+                sessions["clamp"].stamina.health_tick, 0,
+                "同次 -100 提前过门对体力同样生效"
+            );
+        }
+
+        /// T-L6：分级 L 药池在「200ms world tick 网格 + 周期动作 -100」序列下，与逐行 oracle 参考递推
+        /// （只在 `Run` 门通过时刻执行 `PlayObject.Message.cs:70-141`）逐拍完全一致；并证明旧无门
+        /// 每 200ms 调用调度至少在一个等级产生不同结果（非恒真式牙齿）。
+        #[test]
+        fn graded_pool_matches_oracle_recurrence_only_on_gated_passes() {
+            // 纯参考状态：只跟踪 IncHealth 单池（HP 远离 MaxHP ⇒ 不触满池清零与内层 PerHealth<=0 分支差异）。
+            struct RefPool {
+                pool: u16,
+                per_h: u16,
+                tick: i64,
+            }
+            fn ref_step(r: &mut RefPool, w_hp: &mut u16, level: u8, now: i64) -> bool {
+                // oracle PlayObject.Message.cs:70-135（HP 池支，death=false）
+                if r.pool > 0 {
+                    let d = 600 - (i64::from(level) * 10).min(400);
+                    if now - r.tick >= d {
+                        let carry = (now - r.tick - d).min(200);
+                        r.tick = now + carry;
+                        let mut per = r.per_h;
+                        if per == 0 {
+                            per = 1;
+                        }
+                        let n = if r.pool < per { r.pool } else { per };
+                        r.pool -= n;
+                        let mut gain = n;
+                        if u32::from(*w_hp) + u32::from(gain) > 60_000 {
+                            gain = 60_000 - *w_hp;
+                        }
+                        *w_hp += gain;
+                        r.per_h = u16::from(level) / 10 + 5;
+                        return true;
+                    }
+                } else {
+                    r.tick = now;
+                }
+                false
+            }
+
+            let mut any_ungated_diff = false;
+            for level in [1u8, 10, 20, 25, 30, 35, 40, 50] {
+                let (mut world, mut sessions, _, _, _, actor) = run_fixture("hero");
+                let t0 = 10_000_000i64;
+                let _clock = run_clock_test::guard(t0);
+                {
+                    let sg = sessions.get_mut("hero").unwrap();
+                    sg.state.wabil.level = level;
+                    sg.state.wabil.max_hp = 60_000;
+                    sg.state.wabil.hp = 100;
+                    sg.recovery = game_svr::recover::Recovery::new(t0);
+                    sg.recovery.inc_health = 30_000;
+                    sg.recovery.per_health = 5;
+                    sg.stamina.run_tick = t0;
+                    sg.stamina.auto_recovery_tick = t0;
+                    world.entities.get_mut(actor).unwrap().vitals.hp = 100;
+                    world.entities.get_mut(actor).unwrap().vitals.max_hp = 60_000;
+                }
+                let mut rf = RefPool {
+                    pool: 30_000,
+                    per_h: 5,
+                    tick: t0,
+                };
+                let mut ung = RefPool {
+                    pool: 30_000,
+                    per_h: 5,
+                    tick: t0,
+                };
+                let mut ref_hp: u16 = 100;
+                let mut ung_hp: u16 = 100;
+                let mut ref_rt = t0;
+                let mut ref_fires = 0u32;
+
+                for k in 1..=150u32 {
+                    let now = t0 + i64::from(k) * 200;
+                    run_clock_test::set(now);
+                    // 模拟动作负载：每 3 拍一次 -100，每 7 拍再一次 -100（累计 -200）。
+                    if k % 3 == 0 {
+                        apply_run_tick_advance(
+                            &mut sessions,
+                            &world,
+                            "hero",
+                            mir2_protocol::messages::CM_WALK,
+                        );
+                        ref_rt -= 100;
+                    }
+                    if k % 7 == 0 {
+                        apply_run_tick_advance(
+                            &mut sessions,
+                            &world,
+                            "hero",
+                            mir2_protocol::messages::CM_RUN,
+                        );
+                        ref_rt -= 100;
+                    }
+                    let mut slots = game_svr::healthspell::HealthSpellSlots::new();
+                    drain_recovery(&mut sessions, &mut world, &mut slots);
+
+                    // 参考 Run 门（WorldServer.cs:774 严格 >，:776 写 run_tick=now）。
+                    if now - ref_rt > 250 {
+                        ref_rt = now;
+                        if ref_step(&mut rf, &mut ref_hp, level, now) {
+                            ref_fires += 1;
+                        }
+                    }
+                    // 旧无门调度（每 200ms tick 调一次药池）作对照组。
+                    let _ = ref_step(&mut ung, &mut ung_hp, level, now);
+
+                    let sg = &sessions["hero"];
+                    assert_eq!(
+                        sg.recovery.inc_health, rf.pool,
+                        "L{level} tick {k} 池剩余与 oracle 门控参考递推不一致"
+                    );
+                    assert_eq!(
+                        sg.recovery.inc_health_spell_tick, rf.tick,
+                        "L{level} tick {k} IncHealthSpellTick 重挂点不一致"
+                    );
+                    assert_eq!(sg.state.wabil.hp, ref_hp, "L{level} tick {k} HP 不一致");
+                }
+                assert!(
+                    ref_fires >= 5,
+                    "L{level} 30s 门控下参考池至少火 5 次（实际 {ref_fires}）"
+                );
+                if ung.pool != rf.pool {
+                    any_ungated_diff = true;
+                }
+            }
+            assert!(
+                any_ungated_diff,
+                "至少一个等级旧无门 200ms 调度结果须异于门控 oracle 序列（非恒真牙）"
+            );
+        }
+
+        /// drain 级 10s 静止 50/s 速率牙（在 `drain_stamina` 内走真实 open/join 自判门 + `stamina_tick`）。
+        #[test]
+        fn drain_stamina_on_200ms_grid_gives_50_per_s_not_40() {
+            let (mut world, mut sessions, online, gates, mut rx, _actor) =
+                clamp_fixture(100, 50, 100, 100);
+            let t0 = 10_000_000i64;
+            let _clock = run_clock_test::guard(t0);
+            {
+                let sg = sessions.get_mut("clamp").unwrap();
+                sg.stamina = game_svr::stamina::Stamina::new(t0);
+                sg.stamina.run_tick = t0;
+            }
+            for k in 1..=50i64 {
+                run_clock_test::set(t0 + k * 200);
+                drain_stamina(
+                    &mut sessions,
+                    &mut world,
+                    &online,
+                    &gates,
+                    12,
+                    100_000,
+                    100_000,
+                    &[],
+                );
+            }
+            assert_eq!(
+                sessions["clamp"].stamina.health_tick, 500,
+                "10s 200ms 网格静止 ⇒ 门过 25 次 × rec20 = 500（50/s；旧 40/s 为 400）"
+            );
+            assert!(rx.try_recv().is_err(), "hft/sft 很大无填充 ⇒ 零帧");
+        }
+
+        /// T-L3：`handle_zone_command`（走 `handle_zone_command_on` 生产函数体）13 条各恰 -100 一次、
+        /// 连喂 3 条同命令恰 -300（不双路由、不漏路由），负例恰 0。
+        #[test]
+        fn dispatch_entry_zone_command_each_of_13_exactly_once() {
+            use mir2_protocol::messages as m;
+            for id in thirteen_idents() {
+                let mut state = ZoneState::new(
+                    zone::ZoneId::new(1),
+                    &[(20, 20)],
+                    None,
+                    &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                );
+                state.host.world.open_session("hero");
+                let mut ent = new_player_entity("hero".to_string(), 10, 10);
+                ent.hp = 100;
+                ent.max_hp = 100;
+                let actor = state.host.world.enter_map("hero", ent, 0).expect("进世界");
+                let mut sg = test_session_ground(actor);
+                sg.stamina.run_tick = 50_000;
+                state.host.ground_sessions.insert("hero".to_string(), sg);
+                online_set(
+                    &mut state.host.online,
+                    entry("ua", "hero", 1, 0, 901, actor),
+                );
+                let (tx, _rx) = mpsc::unbounded_channel::<SimToGate>();
+                let mut gates = HashMap::new();
+                gates.insert(0u8, tx);
+                let mk = |ident: u16| CommandMessage {
+                    recog: 10,
+                    ident,
+                    param: 10,
+                    tag: 0,
+                    series: 0,
+                };
+                handle_zone_command(&mut state, &gates, "hero", 901, &mk(id));
+                assert_eq!(
+                    state.host.ground_sessions["hero"].stamina.run_tick, 49_900,
+                    "handle_zone_command 派发入口 ident {id} 必须恰减 100（非 0/200）"
+                );
+                for _ in 0..3 {
+                    handle_zone_command(&mut state, &gates, "hero", 901, &mk(id));
+                }
+                assert_eq!(
+                    state.host.ground_sessions["hero"].stamina.run_tick,
+                    49_900 - 300,
+                    "再连发 3 条 ident {id} 累计再减 300（共 -400）"
+                );
+            }
+            // 负例走同一入口：`CM_EAT`/`CM_SPELL`/`CM_HORSERUN`/3009 均不减 run_tick。
+            for id in [
+                m::CM_EAT,
+                m::CM_SPELL,
+                m::CM_HORSERUN,
+                game_svr::movewire::CM_HORSERUN_LEGACY,
+            ] {
+                let mut state = ZoneState::new(
+                    zone::ZoneId::new(1),
+                    &[(20, 20)],
+                    None,
+                    &std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                );
+                state.host.world.open_session("hero");
+                let mut ent = new_player_entity("hero".to_string(), 10, 10);
+                ent.hp = 100;
+                ent.max_hp = 100;
+                let actor = state.host.world.enter_map("hero", ent, 0).expect("进世界");
+                let mut sg = test_session_ground(actor);
+                sg.stamina.run_tick = 50_000;
+                state.host.ground_sessions.insert("hero".to_string(), sg);
+                online_set(
+                    &mut state.host.online,
+                    entry("ua", "hero", 1, 0, 901, actor),
+                );
+                let (tx, _rx) = mpsc::unbounded_channel::<SimToGate>();
+                let mut gates = HashMap::new();
+                gates.insert(0u8, tx);
+                let cmd = CommandMessage {
+                    recog: 10,
+                    ident: id,
+                    param: 10,
+                    tag: 0,
+                    series: 0,
+                };
+                let _ = handle_zone_command(&mut state, &gates, "hero", 901, &cmd);
+                assert_eq!(
+                    state.host.ground_sessions["hero"].stamina.run_tick, 50_000,
+                    "负例 ident {id} 经 handle_zone_command 不得扣 run_tick"
+                );
+            }
+        }
+
+        /// 接线与相位源码牙（用 concat! 拼接 needle 防止本测试字符串自匹配）。
+        #[test]
+        fn production_wiring_hooks_and_gate_order_static() {
+            let src = include_str!("lib.rs");
+            let prod = &src[..src.find("mod tests {").expect("mod tests")];
+
+            // S1-6 源码计数牙（生产切片 + `concat!` 防自命中，折行无关）：
+            // 定义恰 1 处，且 `apply_run_tick_advance(` 总出现恰 3 次（1 定义 + 恰好 2 调用）。
+            assert_eq!(
+                prod.matches("fn apply_run_tick_advance(").count(),
+                1,
+                "apply_run_tick_advance 顶层定义恰 1"
+            );
+            let call_needle = concat!("apply_run_tick_", "advance(");
+            assert_eq!(
+                prod.matches(call_needle).count(),
+                3,
+                "生产切片内 1 定义 + 恰好 2 处调用（多=挂点被复制双扣，少=掉挂点）"
+            );
+            let call_positions: Vec<usize> = prod
+                .match_indices(call_needle)
+                .map(|(k, _)| k)
+                .filter(|&k| !prod[..k].ends_with("fn "))
+                .collect();
+            assert_eq!(call_positions.len(), 2, "非定义调用点恰 2 处");
+
+            // 挂点 1 在 `handle_zone_command_on` 函数体首行、`is_move_command` 早退臂之前。
+            let h_start = src.find("fn handle_zone_command_on(").expect("fn");
+            let h_end = src[h_start..]
+                .find(
+                    "
+}
+",
+                )
+                .map_or(src.len(), |k| h_start + k + 3);
+            let h_body = &src[h_start..h_end];
+            assert_eq!(h_body.matches(call_needle).count(), 1, "挂点 1 恰一处");
+            let hook_pos = h_body.find(call_needle).expect("hook1 in handle body");
+            let move_arm = h_body
+                .find("if movewire::is_move_command(cmd.ident)")
+                .expect("move arm");
+            assert!(
+                hook_pos < move_arm,
+                "-100 挂点 1 必须在 is_move_command 之前"
+            );
+
+            // 挂点 2 在 `INBOUND_PROCESS` 段 `GateEvent::Command` 臂内：`world_start.is_aborted()`
+            // 早退块之后、最后一个 `glog!` 语句结束之后、且在任何分支路由 `dlgselect_route_for` 之前。
+            assert!(call_positions[1] < src.len());
+            let prod_offset_2 = prod.as_ptr() as usize - src.as_ptr() as usize;
+            let hook2_src_pos = prod_offset_2 + call_positions[1];
+            assert!(
+                src[hook2_src_pos..].starts_with(concat!("apply_run_tick_", "advance(")),
+                "call_positions[1] 定位第二处调用"
+            );
+            let inbound_gate = prod
+                .find("if phases.has(PhaseSet::INBOUND_PROCESS) {")
+                .expect("INBOUND_PROCESS gate");
+            let route_anchor = prod
+                .find("let select_route = dlgselect_route_for(")
+                .expect("select_route anchor");
+            let abs_inbound = inbound_gate;
+            let abs_route = route_anchor;
+            assert!(
+                abs_inbound < call_positions[1] && call_positions[1] < abs_route,
+                "挂点 2 位于 INBOUND_PROCESS 内且在路由分支之前"
+            );
+            let seg_between = &prod[inbound_gate..call_positions[1]];
+            let abort_pos = seg_between
+                .rfind("world_start.is_aborted()")
+                .expect("abort check");
+            let glog_pos = seg_between.rfind("glog!(").expect("glog before hook2");
+            assert!(
+                abort_pos < glog_pos,
+                "挂点 2 在 abort 早退块与 glog! 之后（不在宏参数内）"
+            );
+            let _ = hook2_src_pos;
+
+            // `handle_zone_command_on(` 在 prod 切片：1 定义 + 1 个 #[cfg(test)] 包装 fn 内调用 + 1 个 exec 生产调用。
+            assert_eq!(
+                prod.matches(concat!("handle_zone_command_", "on(")).count(),
+                3,
+                "handle_zone_command_on 文本分布未漂移（定义1+cfg(test)包装1+exec生产1）"
+            );
+
+            let r_start = src
+                .find(
+                    "fn drain_recovery(
+",
+                )
+                .expect("drain_recovery");
+            let r_end = src[r_start..]
+                .find(
+                    "
+}
+",
+                )
+                .map_or(src.len(), |k| r_start + k + 3);
+            let r_body = &src[r_start..r_end];
+            assert!(
+                r_body.contains("open_player_run_gate"),
+                "drain_recovery 内部须有 open 门"
+            );
+            assert!(
+                r_body.find("open_player_run_gate").unwrap()
+                    < r_body.find("recovery_tick(").unwrap(),
+                "open 门必须在 recovery_tick 调用之前"
+            );
+
+            let s_start = src
+                .find(
+                    "fn drain_stamina(
+",
+                )
+                .expect("drain_stamina");
+            let s_end = src[s_start..]
+                .find(
+                    "
+}
+",
+                )
+                .map_or(src.len(), |k| s_start + k + 3);
+            let s_body = &src[s_start..s_end];
+            assert!(
+                s_body.find("join_player_run_gate").unwrap()
+                    < s_body.find("stamina_tick(").unwrap(),
+                "join 门必须在 stamina_tick 之前"
+            );
+            assert!(
+                s_body.contains("if !gate_pass {"),
+                "门未过必须 continue 跳过"
+            );
+
+            // 运行时相位次序在 `tick_phase_rest` 体内：RECOVERY(open) 先于 AOI_DOWNLINK(drain_run_downlinks_with_magic)。
+            let tr_start = src.find("fn tick_phase_rest(").expect("tick_phase_rest");
+            let tr_end = src[tr_start..]
+                .find(
+                    "
+fn ",
+                )
+                .map_or(src.len(), |k| tr_start + k);
+            let tr_body = &src[tr_start..tr_end];
+            let rec_phase = tr_body
+                .find("if phases.has(PhaseSet::RECOVERY) {")
+                .expect("RECOVERY phase");
+            let aoi_phase = tr_body
+                .find("if phases.has(PhaseSet::AOI_DOWNLINK) {")
+                .expect("AOI phase");
+            let rec_call = tr_body
+                .find("drain_recovery(&mut ground_sessions, &mut world, &mut healthspell_slots);")
+                .expect("prod drain_recovery in rest");
+            let aoi_call = tr_body
+                .find("drain_run_downlinks_with_magic(")
+                .expect("prod drain_run_downlinks in rest");
+            assert!(
+                rec_phase < rec_call && rec_call < aoi_phase && aoi_phase < aoi_call,
+                "tick_phase_rest 内 RECOVERY(open) 必须先于 AOI_DOWNLINK(join/drain_stamina)"
+            );
+        }
+
+        /// S1-4 drain 级票据牙：一组 `InWorld` 会话（含门过/门不过两态）依次跑 `drain_recovery` +
+        /// `drain_stamina` 后，每个会话 `scan_gate_open == false`（票据一次性消费完，不跨拍残留）；
+        /// 软关会话预置 `scan_gate_open = true`，验证 `drain_stamina` 的 `!session_in_world` 清理分支。
+        #[test]
+        fn drain_open_join_consumes_all_tickets_and_soft_close_clears() {
+            let (mut world, mut sessions, online, gates, _rx, _) = clamp_fixture(100, 50, 100, 100);
+            let t0 = now_ms();
+            let _clock = run_clock_test::guard(t0);
+            // 第二个 InWorld 会话：门不过（run_tick = t0 - 100）。
+            world.open_session("closed");
+            let mut ent = new_player_entity("closed".to_string(), 4, 4);
+            ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+            ent.hp = 100;
+            ent.max_hp = 100;
+            let actor2 = world.enter_map("closed", ent, 0).expect("closed 进世界");
+            let mut sg2 = test_session_ground(actor2);
+            sg2.state.wabil.hp = 100;
+            sg2.state.wabil.max_hp = 100;
+            sg2.stamina.run_tick = t0 - 100;
+            sessions.insert("closed".to_string(), sg2);
+            {
+                let sg = sessions.get_mut("clamp").unwrap();
+                sg.stamina.run_tick = t0 - 251;
+                sg.stamina.auto_recovery_tick = t0;
+            }
+            // 软关会话：不依赖 open（drain_recovery 直接跳过），预置脏票据交给 drain_stamina 清。
+            let mut sg_soft = test_session_ground(77_777);
+            sg_soft.bo_soft_close = true;
+            sg_soft.stamina.scan_gate_open = true;
+            sg_soft.stamina.run_tick = t0 - 300;
+            sessions.insert("soft_closed".to_string(), sg_soft);
+
+            drain_recovery(
+                &mut sessions,
+                &mut world,
+                &mut game_svr::healthspell::HealthSpellSlots::new(),
+            );
+            drain_stamina(
+                &mut sessions,
+                &mut world,
+                &online,
+                &gates,
+                12,
+                300,
+                800,
+                &[],
+            );
+
+            for (name, sg) in &sessions {
+                assert!(
+                    !sg.stamina.scan_gate_open,
+                    "会话 {name} 票据必须在 drain 后清零（S1-4）"
+                );
+            }
+        }
+
+        /// S1-6 真实入站通道级 `-100` 恰好一次牙：经 `std::sync::mpsc` `ev` 通道送 1 条 `GateEvent::Command`
+        /// （`CM_WALK`），`phases` 开 `INBOUND_PROCESS | WORLD_HEAD`（`WORLD_HEAD` 是 `tick_phase_a` 尾部
+        /// `rec` 无条件读取的 A3 契约必需位，其 `tick_world_head_with_specials` 不接收 `ground_sessions`；
+        /// **不开** `RECOVERY`/`AOI_DOWNLINK`/`POST_HEAD` 防 open/join 或 post-head 改写 `run_tick`），
+        /// 驱动一次 `tick_phase_a`，断言目标会话 `run_tick == R0.wrapping_sub(100)`
+        /// （非 0、非 `R0 - 200`），并验证预置票据被清、非票据字段不变、`!world_start.is_aborted()`。
+        #[test]
+        fn inbound_channel_walk_delivers_exactly_one_minus100() {
+            let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+            for (r0, ident, expected_delta) in [
+                (50_000i64, mir2_protocol::messages::CM_WALK, -100i64),
+                (-50i64, mir2_protocol::messages::CM_WALK, -100i64),
+                (50_000i64, mir2_protocol::messages::CM_HORSERUN, 0i64),
+            ] {
+                let mut host =
+                    HostLoop::for_zone(zone::ZoneId::new(0), &[(20, 20)], Some(0), &counter);
+                let mut shared = SharedServices::for_test();
+                let mut process = Some(ProcessServices::for_test());
+                assert!(
+                    !process.as_ref().unwrap().world_start.is_aborted(),
+                    "夹具自检：world_start 不得处于 aborted"
+                );
+                // 建 InWorld 会话（world.session stage == InWorld）+ ground_sessions。
+                host.world.open_session("hero");
+                let mut ent = new_player_entity("hero".to_string(), 5, 5);
+                ent.race = mir2_world_bevy::ACTOR_RACE_PLAY;
+                ent.hp = 100;
+                ent.max_hp = 100;
+                let actor = host.world.enter_map("hero", ent, 0).expect("hero 进世界");
+                assert_eq!(
+                    host.world.session("hero").map(|s| s.stage),
+                    Some(mir2_world_bevy::WorldStage::InWorld),
+                    "夹具自检：目标会话在 InWorld"
+                );
+                let mut sg = test_session_ground(actor);
+                sg.stamina.run_tick = r0;
+                sg.stamina.health_tick = 4321;
+                sg.stamina.auto_recovery_tick = 40_000;
+                sg.stamina.scan_gate_open = true;
+                host.ground_sessions.insert("hero".to_string(), sg);
+
+                // 真实 ev 通道喂 1 条 Command（online 故意不登记：即便下游 handle_move_cmd 丢弃也不影响 -100）。
+                let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+                let (ev_ctl_tx, ev_ctl_rx) = std::sync::mpsc::channel();
+                ev_tx
+                    .send(GateEvent::Command {
+                        line: 0,
+                        index: 1,
+                        chr_name: "hero".to_string(),
+                        socket: 901,
+                        cmd: CommandMessage {
+                            recog: 0,
+                            ident,
+                            param: 0,
+                            tag: 0,
+                            series: 0,
+                        },
+                        tail: None,
+                        tail_raw: None,
+                    })
+                    .expect("ev_tx 送入 1 条命令");
+                let mut io = TickIo {
+                    ev_rx,
+                    ev_ctl_rx,
+                    shutdown: ShutdownSignal::Flag(std::sync::Arc::new(
+                        std::sync::atomic::AtomicBool::new(false),
+                    )),
+                    inbound_local_buffer: std::collections::VecDeque::new(),
+                    inbound_local_carry_prefix: 0,
+                    inbound_local_filled: 0,
+                    inbound_local_fill_hit: false,
+                    inbound_outstanding: None,
+                    control_inbox: None,
+                };
+                let mut scratch = TickScratch::default();
+                let mut barriers: Option<BarrierOps> = None;
+                let outcome = host.tick_phase_a(
+                    &mut shared,
+                    &mut process,
+                    &mut io,
+                    PhaseSet(PhaseSet::INBOUND_PROCESS | PhaseSet::WORLD_HEAD),
+                    &mut scratch,
+                    &mut barriers,
+                );
+                drop((ev_tx, ev_ctl_tx));
+                assert_eq!(outcome, TickOutcome::Continue, "单命令不得触发关服");
+                assert!(
+                    !process.as_ref().unwrap().world_start.is_aborted(),
+                    "命令处理后 world_start 仍未 aborted（证明未被 abort 早退截走）"
+                );
+                let st = &host.ground_sessions["hero"].stamina;
+                assert_eq!(
+                    st.run_tick,
+                    r0.wrapping_add(expected_delta),
+                    "通道喂 1 条 ident={ident} 后 run_tick 恰变 {expected_delta}（R0={r0}，实得 {}）",
+                    st.run_tick
+                );
+                assert_eq!(st.health_tick, 4321, "非票据字段 health_tick 不动");
+                assert_eq!(
+                    st.auto_recovery_tick, 40_000,
+                    "非票据字段 auto_recovery_tick 不动"
+                );
+                if expected_delta != 0 {
+                    assert!(!st.scan_gate_open, "-100 同时清预置的旧票据");
+                }
+            }
+        }
     }
 
     /// 通用夹具：一个玩家会话 + 在线登记 + 网关通道；`stamina.run_tick` 拨到当前时刻
@@ -175003,7 +175993,10 @@ mod l2_handoff_tests {
         let counter = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
         let mut host = HostLoop::for_zone(zone(1), &[(20, 10)], Some(0), &counter);
         let mut shared = SharedServices::for_test();
-        let mut process = None;
+        // S1-7 夹具修正：RECOVERY 段自 2026-12-06（delaycall）已纳入 PROCESS_ONLY 位集，
+        // tick_phase_a 入口要求 process.is_some()；原 `process=None` 在进场断言即 panic（既有夹具腐坏），
+        // 补齐 `Some(ProcessServices::for_test())` 使药池与 SLEEP 网格真正跑起来。
+        let mut process = Some(ProcessServices::for_test());
         let id = seed_full_session_for_host(&mut host, "healer", 901);
         // 恢复初态：与离线装置同口径——药池 30、PerHealing=5、deadline=t0、L20 ⇒ dw=400。
         {
@@ -175011,6 +176004,9 @@ mod l2_handoff_tests {
             sg.recovery.inc_healing = 30;
             sg.recovery.per_healing = 5;
             sg.recovery.inc_health_spell_tick = t0;
+            // 与 oracle ctor `PlayObject.cs:898 RunTick = GetTickCount()` 对齐：初值取 t0（非默认 0），
+            // 使 `run_tick_passes` 首元素到首个过门拍的差值也在 (250,450] 网格口径内。
+            sg.stamina.run_tick = t0;
             sg.state.wabil.level = 20;
             sg.state.wabil.hp = 50;
             sg.state.wabil.max_hp = 224;
@@ -175098,6 +176094,16 @@ mod l2_handoff_tests {
                 rt_prev = rt_after;
             }
         }
+        // S1-7：所有实测向量先打 stderr（`--nocapture` 可见，stdout 保持干净），再跑断言，
+        // 即便某条断言失败也保留完整实测分布供 review 分析。
+        eprintln!("MG12_MEASURE tick_starts_ms={:?}", tick_starts);
+        eprintln!("MG12_MEASURE gate_pass_ticks={:?}", gate_pass_ticks);
+        eprintln!("MG12_MEASURE run_tick_passes_abs={:?}", run_tick_passes);
+        let pass_intervals: Vec<i64> = run_tick_passes.windows(2).map(|w| w[1] - w[0]).collect();
+        eprintln!(
+            "MG12_MEASURE adjacent_pass_intervals_ms={:?}",
+            pass_intervals
+        );
         // (b) 时钟按 tick 网格步进消费（非逐帧）：每拍起点间距 ~200ms。
         for w in tick_starts.windows(2) {
             let d = w[1] - w[0];
@@ -175135,6 +176141,23 @@ mod l2_handoff_tests {
             expected_fires.len() >= 3,
             "持续药池（30/5）在 14 拍内至少 3 火（观测钟序递推得 {}）",
             expected_fires.len()
+        );
+        let rearm_drifts: Vec<i64> = rearm_after_fire
+            .iter()
+            .zip(expected_rearm.iter())
+            .map(|(a, b)| a - b)
+            .collect();
+        eprintln!(
+            "MG12_MEASURE fire_ticks={:?} expected_fires={:?}",
+            fire_ticks, expected_fires
+        );
+        eprintln!(
+            "MG12_MEASURE rearm_after_fire={:?} expected_rearm={:?} drifts={:?}",
+            rearm_after_fire, expected_rearm, rearm_drifts
+        );
+        eprintln!(
+            "MG12_MEASURE fire_times_rel_ms={:?} hp_seq={:?}",
+            fire_times, hp_seq
         );
         assert_eq!(
             fire_ticks, expected_fires,
