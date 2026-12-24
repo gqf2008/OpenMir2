@@ -6335,18 +6335,26 @@ pub(crate) fn base_object_run_monster_impl_cached<A: crate::entity::EntityAccess
 
 /// **P6a2b**：`target_cret_cleanup` 的段内实现（`EntityAccess` 形态）。
 ///
+/// 与 C# `MonsterTickGate.TargetFocusExpired`（`TickGate.ElapsedBeyond`：`last == 0` 立即过期、
+/// `unchecked` int32 差值）的既有口径差异（共享怪物 helper 保持不动）：本处用 i64 `(now - focus) > 30_000`，
+/// 不含 `focus == 0` 立即使期支；玩家 `focus` 由 `set_target_creature_impl` 写 `sim.clock_ms`
+/// （成对写入，含近战与三处施法 `SetTargetCreat`），正常路径 `focus` 非 0。
+///
+/// 返回 `true` = 本轮执行了 `ClearTargetCreat`（调用方若在 AOI 外部跑本清理，需同步标记增量 AOI
+/// 的 `visible_set` 缓存脏位，否则增量 gate 会误以为目标仍在 `visible_actors` 而不补 `Show` 重入）。
+///
 /// 旧 facade 版本（`fn target_cret_cleanup(&mut World, …)`）在 `base_object_run_monster`
 /// 全量 port 后已无调用方 ⇒ 删除（不留第二份不可达实现）。
 pub(crate) fn target_cret_cleanup_impl<A: crate::entity::EntityAccess>(
     access: &mut A,
     actor_id: i32,
     now: i64,
-) {
+) -> bool {
     let Some(e) = access.get(actor_id) else {
-        return;
+        return false;
     };
     let Some(target_id) = e.ai.target_creature else {
-        return;
+        return false;
     };
     let (map_id, x, y, focus) = (e.map_id, e.x, e.y, e.ai.target_focus_tick);
     let invalid = match access.get(target_id) {
@@ -6363,6 +6371,7 @@ pub(crate) fn target_cret_cleanup_impl<A: crate::entity::EntityAccess>(
     if invalid {
         clear_target_creature_impl(access, actor_id, target_id);
     }
+    invalid
 }
 
 /// `BaseObject.MakeGhost()`（`BaseObject.Base.cs:484-496`）：

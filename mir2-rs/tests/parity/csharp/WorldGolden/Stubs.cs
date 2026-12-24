@@ -138,6 +138,10 @@ namespace WorldGolden
         public bool AddToMaped;
         public bool IsVisibleActive;
         public List<VisibleBaseObject> VisibleActors = new List<VisibleBaseObject>();
+        // ---------- `BaseObject.TargetCret` / `TargetFocusTick`（`BaseObject.cs:286/290`，T-355 R2 补齐） ----------
+        // 默认 `null` / `0`（与 C# 字段初值一致）；只经 `SetTargetCreat` 写入、`ClearTargetCreat` 清除。
+        public ActorStub TargetCret;
+        public int TargetFocusTick;
         public EnvirnomentStub Envir;
 
         // ---------- 卡 openmir2-window-samecell-fixture：dup 推挤状态/方向（PlayObject.cs:94/98/258/913；BaseObject.cs:856） ----------
@@ -300,6 +304,68 @@ namespace WorldGolden
         }
 
         // ---------- src/M2Server/Actor/BaseObject.ViewRange.cs:12 逐字拷贝 ----------
+        // ---------- src/M2Server/Actor/BaseObject.Base.cs:557-586 逐字语义（外壳参数 IActor→ActorStub） ----------
+        public virtual void SetTargetCreat(ActorStub baseObject)
+        {
+            TargetCret = baseObject;
+            TargetFocusTick = HUtil32.GetTickCount();
+        }
+
+        protected virtual void DelTargetCreat()
+        {
+            // 注：真实 `BaseObject.DelTargetCreat`（`BaseObject.Base.cs:563-566`）只清 `TargetCret`；
+            // `AnimalObject` override（`AnimalObject.cs:151-156`）追加 `TargetX/TargetY = -1`，
+            // 本桩无 `TargetX/TargetY` 字段亦无玩家消费者，故与 Rust `clear_target_creature_impl`
+            // 的玩家可见结果等价（生产 `clear_target_creature_impl` 另写 `target_x/y = -1`）。
+            TargetCret = null;
+        }
+
+        protected void ClearTargetCreat(ActorStub baseObject)
+        {
+            if (VisibleActors.Count > 0)
+            {
+                for (int i = 0; i < VisibleActors.Count; i++)
+                {
+                    if (VisibleActors[i] == null)
+                    {
+                        continue;
+                    }
+                    if (VisibleActors[i].BaseObject == baseObject)
+                    {
+                        VisibleActors.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
+            DelTargetCreat();
+        }
+
+        /// <summary>
+        /// `MonsterTickGate.TargetFocusExpired`（`MonsterTickGate.cs:46-49`）→
+        /// `TickGate.ElapsedBeyond`（`src/OpenMir2/TickGate.cs:21-24`）逐字语义：
+        /// `last == 0 || unchecked(now - last) > interval`（墙钟由虚拟时钟 `HUtil32.GetTickCount()` 提供）。
+        /// </summary>
+        public bool TargetFocusExpired(int focusTick, int interval)
+        {
+            return focusTick == 0 || unchecked(HUtil32.GetTickCount() - focusTick) > interval;
+        }
+
+        /// <summary>
+        /// `BaseObject.Run` 的 `TargetCret` 清理段（`src/M2Server/Actor/BaseObject.Base.cs:112-117`）逐字逻辑，
+        /// 由外层按 `race == Play &amp;&amp; !Ghost` 驱动调用（与 Rust `cleanup_players_target_cret_post_aoi` 同口径）。
+        /// </summary>
+        public void BaseRunTargetCretCleanup()
+        {
+            // 清理目标对象
+            if (TargetCret != null)
+            {
+                if (TargetFocusExpired(TargetFocusTick, 30000) || TargetCret.Death || TargetCret.Ghost || (TargetCret.Envir != Envir) || (Math.Abs(TargetCret.CurrX - CurrX) > 15) || (Math.Abs(TargetCret.CurrY - CurrY) > 15))
+                {
+                    ClearTargetCreat(TargetCret);
+                }
+            }
+        }
+
         public virtual void UpdateVisibleGay(ActorStub baseObject)
         {
             bool boIsVisible = false;

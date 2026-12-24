@@ -26655,9 +26655,13 @@ fn handle_spell_cmd_with_magic(
                                     &mut deferred_health,
                                     chat::send_ref_msg_range(),
                                 );
-                                // `:253 SetTargetCreat`（在 `if (stdItem != null)` 内）。
+                                // `:253 SetTargetCreat`（在 `if (stdItem != null)` 内）——
+                                // `BaseObject.Base.cs:557-561` 同时刷 `TargetFocusTick`；漏写焦点钟会在
+                                // 世界时钟 >30s 后下一拍被玩家 `TargetCret` 清理误把活目标清出可见列表。
+                                let focus_now = world.clock_ms;
                                 if let Some(c) = world.entities.get_mut(actor_id) {
                                     c.ai.target_creature = Some(target_id);
+                                    c.ai.target_focus_tick = focus_now;
                                 }
                                 // `:235-252` 骰门 + 投毒（`boSpellFail` 在 `:254` 清 false）。
                                 let out = world.cast_poison_on_target(
@@ -127753,6 +127757,101 @@ SendRefMsgRange=15
 
     /// **F48-A/B/C/D**：群体施毒术。显式行（Idx=48 vs 38）只改基数与 MP；每目标一次护身符；
     /// 枚举序；非 proper 零抽。
+    /// T-355 P1-2 回归：单毒宿主（`MagicManager.cs:253`）与群毒（`:934`）的 `SetTargetCreat`
+    /// 必须同写 `target_focus_tick`——世界时钟 >30s、旧 focus 陈旧时，下一拍玩家 `TargetCret`
+    /// 清理不得把刚施毒的活目标误判超时移出 `visible_actors`（防伪重显 10 帧流）。
+    /// 红检：删 `handle_spell_cmd_with_magic` 单毒 `c.ai.target_focus_tick` 写入 ⇒ 支 1 红；
+    /// 删 `cast_group_poison_spell` 的 `target_focus_tick` 写入 ⇒ 支 2 红。
+    #[test]
+    fn poison_set_target_cret_refreshes_focus_tick_and_keeps_live_target_next_tick() {
+        // 支 1：单目标施毒（magic_id=6，`lib.rs` 宿主 `SetTargetCreat` 写点）。
+        let mut rig = B4Rig::new(b4_magic_info(6, "6"), 2, Some(600));
+        let m = rig.add_monster("m", 11, 10, 80, 10, 0, 0, 0);
+        rig.world.search_view_range_now(rig.caster);
+        assert!(
+            rig.world
+                .entities
+                .map_binding(rig.caster)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == m),
+            "前置：施毒目标在 caster visible_actors 内"
+        );
+        rig.world.clock_ms = 100_000;
+        {
+            let c = rig.world.entities.get_mut(rig.caster).unwrap();
+            c.ai.target_focus_tick = 1_000; // 陈旧 focus（99s 前）
+            c.ai.target_creature = None;
+            c.ai.search_tick = 10_000_000; // 锁 AOI 节流，使断言直接反映清理而非重扫
+        }
+        rig.seed(0);
+        rig.cast(6, (11, 10), m);
+        {
+            let e = rig.world.entities.get(rig.caster).unwrap();
+            assert_eq!(e.ai.target_creature, Some(m), "单毒写 TargetCret");
+            assert_eq!(
+                e.ai.target_focus_tick, 100_000,
+                "单毒 SetTargetCreat 必须刷新 TargetFocusTick"
+            );
+        }
+        rig.world.tick(); // 下一拍 post-AOI 清理
+        assert_eq!(
+            rig.target_creature(),
+            Some(m),
+            "下一拍清理不得误清刚施毒的单毒活目标"
+        );
+        assert!(
+            rig.world
+                .entities
+                .map_binding(rig.caster)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == m),
+            "单毒活目标不得被移出 visible_actors"
+        );
+        assert!(!rig.world.entities.get(m).unwrap().death, "目标始终存活");
+
+        // 支 2：群体施毒（magic_id=48，`cast_group_poison_spell` 写点）。
+        let mut rig2 = B4Rig::new(b4_magic_info(48, "48a"), 2, Some(600));
+        let m2 = rig2.add_monster("m2", 11, 11, 80, 10, 0, 0, 0);
+        rig2.world.search_view_range_now(rig2.caster);
+        rig2.world.clock_ms = 100_000;
+        {
+            let c = rig2.world.entities.get_mut(rig2.caster).unwrap();
+            c.ai.target_focus_tick = 1_000;
+            c.ai.target_creature = None;
+            c.ai.search_tick = 10_000_000;
+        }
+        rig2.seed(0);
+        rig2.cast(48, (11, 11), m2);
+        {
+            let e = rig2.world.entities.get(rig2.caster).unwrap();
+            assert_eq!(e.ai.target_creature, Some(m2), "群毒写 TargetCret");
+            assert_eq!(
+                e.ai.target_focus_tick, 100_000,
+                "群毒 SetTargetCreat 必须刷新 TargetFocusTick"
+            );
+        }
+        rig2.world.tick();
+        assert_eq!(
+            rig2.target_creature(),
+            Some(m2),
+            "下一拍清理不得误清群毒活目标"
+        );
+        assert!(
+            rig2.world
+                .entities
+                .map_binding(rig2.caster)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == m2),
+            "群毒活目标不得被移出 visible_actors"
+        );
+    }
+
     #[test]
     fn spell_p3b4_48_group_poison_rows_per_target_amulet_and_order() {
         const SM_17: u16 = mir2_protocol::messages::SM_SPELL;

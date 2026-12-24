@@ -6657,9 +6657,13 @@ impl World {
             let Some(shape) = use_amulet(tid) else {
                 continue;
             };
-            // `:934 playObject.SetTargetCreat(baseObject);`（在 `if (CheckAmulet)` 内）。
+            // `:934 playObject.SetTargetCreat(baseObject);`（在 `if (CheckAmulet)` 内）——
+            // `SetTargetCreat`（`BaseObject.Base.cs:557-561`）成对刷新 `TargetFocusTick`，
+            // 供 `base.Run` 30s 焦点清理段（`:114`）计时；只写目标不写 tick 会在时钟 >30s 后误清活目标。
+            let focus_now = self.clock_ms;
             if let Some(c) = self.entities.get_mut(caster_id) {
                 c.ai.target_creature = Some(tid);
+                c.ai.target_focus_tick = focus_now;
             }
             let one = self.cast_poison_on_target(caster_id, magic, level, tid, sc, shape, cfg);
             out.bo_train |= one.bo_train;
@@ -6819,8 +6823,11 @@ impl World {
                     self.sim.cast_name_color_log.push((tid, nc.color));
                 }
             }
+            // `MagicManager.cs:1250` 的 `SetTargetCreat` 同样成对刷新 `TargetFocusTick`（`BaseObject.Base.cs:557-561`）。
+            let focus_now = self.clock_ms;
             if let Some(c) = self.entities.get_mut(caster_id) {
                 c.ai.target_creature = Some(tid);
+                c.ai.target_focus_tick = focus_now;
             }
         }
         // `:1252 targetObject.SetLastHiter(playObject)`
@@ -11521,7 +11528,8 @@ impl World {
             .append(&mut self.pending_verify_health_changes);
     }
 
-    /// **L2-3 phase2**：AOI 刷新（`OutputAoi` 单阶段）+ 落格不变式 + `last_tick` 记录。
+    /// **L2-3 phase2**：AOI 刷新（`OutputAoi` 单阶段）+ 玩家 `base.Run` `TargetCret` 清理
+    /// （C# `WorldServer.cs:795` `SearchViewRange` 先于 `:826` `Run()`/`base.Run`）+ 落格不变式 + `last_tick` 记录。
     ///
     /// 单独成函数，是为了让两阶段驱动在 phase1 与 phase2 之间插入边界快照交换；
     /// phase2 的 AOI 读到的实体状态必然是**本 tick 终态**。
@@ -11579,6 +11587,11 @@ impl World {
             self.prof_end(TickStage::OutputAoi, __prof_stage);
         }
 
+        // 玩家 `base.Run` 的 `TargetCret` 清理段（`BaseObject.Base.cs:112-117` ⇒ `ClearTargetCreat`
+        // `:568-585`）：真实 `WorldServer.cs:792-795` 先 `SearchViewRange`、`:826` `playObject.Run()`
+        // 末尾（`PlayObject.Message.cs:765`）才 `base.Run()` ⇒ 清理在本轮 AOI 之后，下一轮搜索才重入 `Show`。
+        self.cleanup_players_target_cret_post_aoi();
+
         // **P2-3a 不变式**：tick 结束时，任何**已落格**实体都不得在非拥有图（stub）上。
         // debug 构建每 tick 一次；release 由 `cfg!` 常量折叠为零开销。
         // 变异牙：删掉本调用 ⇒ 接线用例红；让扫描跳过非拥有图 ⇒ 不变式用例不再 panic。
@@ -11598,7 +11611,7 @@ impl World {
         record
     }
 
-    /// **L2-3**：一个 tick 的 **phase2**（仅 `OutputAoi` + 落格不变式 + `last_tick`）。
+    /// **L2-3**：一个 tick 的 **phase2**（`OutputAoi` + 玩家 `TargetCret` 清理 + 落格不变式 + `last_tick`）。
     ///
     /// 两阶段驱动在 phase1 与 phase2 之间交换区边界快照；本函数本身不认识「区」。
     pub fn tick_phase2(&mut self, record: &mut TickRecord) {
@@ -12087,7 +12100,9 @@ impl World {
     /// `Run` 方法 ⇒ 在 [`World::tick`] 的 AOI 段之前补这一趟（`race == Play && !Ghost`，
     /// `Ghost` 玩家已从 `PlayObjectList` 移除、不再 Run，见 `WorldServer.cs:708-711`）。
     /// 30s 门在 [`World::verify_map_time`] 内 ⇒ 常态每 tick 只是一次整数比较。
-    /// 同段还跑 `base.Run` 的 `TargetCret` 清理（`BaseObject.Base.cs:112-117` ⇒ `ClearTargetCreat` `:568-585`）。
+    /// 本段只做 `VerifyMapTime`/HP 钳制；`base.Run` 的 `TargetCret` 清理段（`BaseObject.Base.cs:112-117`）
+    /// 因真实 `WorldServer.cs:792-795` 先 `SearchViewRange`、`:826` `Run()` 末尾才 `base.Run()`，改挂在
+    /// [`World::tick_tail_aoi`] 的 `OutputAoi` 段之后（[`World::cleanup_players_target_cret_post_aoi`]）。
     /// **P4**：`verify_players_map_time` 的 facade/段共用实现（槽位序 + 30s 门在 `verify_map_time_impl`）。
     pub(crate) fn verify_players_map_time_impl<A: crate::entity::EntityAccess>(
         access: &mut A,
@@ -12104,10 +12119,6 @@ impl World {
         }
         for id in ids {
             Self::verify_map_time_impl(access, sim, id);
-            // `base.Run` `TargetCret` 清理段（`BaseObject.Base.cs:112-117`）：目标死亡/幽灵/
-            // 跨图/超距 15 格/超 30s 焦点期 ⇒ `ClearTargetCreat` 静默移出 `visible_actors`
-            // 并清 `TargetCret`（不发 `RM_DISAPPEAR`），下一轮 `SearchViewRange` 才重入 `Show`。
-            crate::monai::target_cret_cleanup_impl(access, id, sim.clock_ms);
         }
     }
 
@@ -12155,6 +12166,43 @@ impl World {
     #[allow(dead_code)]
     fn verify_players_map_time(&mut self) {
         Self::verify_players_map_time_impl(&mut self.entities, &mut self.sim)
+    }
+
+    /// 玩家 `base.Run` `TargetCret` 清理段（`BaseObject.Base.cs:112-117` ⇒ `ClearTargetCreat` `:568-585`）：
+    /// 目标死亡/幽灵/跨图/超距 15 格/超 30s 焦点期 ⇒ 静默移出 `visible_actors` 并清 `TargetCret`
+    /// （不发 `RM_DISAPPEAR`）。在 `tick_tail_aoi` 的 `OutputAoi` 段之后调用，使 C# 下一轮
+    /// `SearchViewRange` 重入 `Show`（尸体出 `32`）的节奏不被同拍「先清后扫」打乱。不抽 RNG。
+    fn cleanup_players_target_cret_post_aoi(&mut self) {
+        let now = self.clock_ms;
+        let mut ids: Vec<i32> = Vec::new();
+        for id in crate::entity::EntityAccess::order_ids(&self.entities) {
+            if let Some(e) = self.entities.get(id) {
+                if e.race == crate::entity::ACTOR_RACE_PLAY && !e.ghost {
+                    ids.push(id);
+                }
+            }
+        }
+        let mut dirty_viewers: Vec<(usize, i32)> = Vec::new();
+        for id in ids {
+            if crate::monai::target_cret_cleanup_impl(&mut self.entities, id, now) {
+                let map_id = self.entities.get(id).map_or(0, |e| e.map_id);
+                dirty_viewers.push((map_id, id));
+            }
+        }
+        // 默认增量 AOI（`AoiSearchMode::Incremental`）只跟踪目标侧 dirty feed 且缓存 `visible_set`；
+        // 上面在外部直接 `visible_actors.remove` 移除尸体（尸体仍满足可见谓词），必须注销其增量项，
+        // 让下一轮搜索门到期时回退一次完整 legacy `SearchViewRange`，才能按 C# 重入 `Show`（出 `32`）。
+        if !dirty_viewers.is_empty() {
+            if let Some(mut scratch) = self
+                .entities
+                .world_mut()
+                .get_resource_mut::<crate::aoi::AoiScratch>()
+            {
+                for (map_id, viewer) in dirty_viewers {
+                    scratch.note_external_visible_remove(map_id, viewer);
+                }
+            }
+        }
     }
 
     /// 进图：实体落进 `map_id` 的格子（对应 `Envirnoment.AddMapObject`）。
@@ -16467,11 +16515,11 @@ mod tests {
         );
     }
 
-    /// 牙 2：玩家 `TailVerifyMapTime` 段清理死目标 `TargetCret` 并从 `visible_actors` 静默移除，
-    /// 保留邻近活目标。
-    /// 红检：删 `verify_players_map_time_impl` 循环里的 `target_cret_cleanup_impl` 调用 ⇒ 前两条断言红。
+    /// 牙 2：玩家 post-AOI `base.Run` `TargetCret` 清理死目标 `TargetCret` 并从 `visible_actors`
+    /// 静默移除，保留邻近活目标。
+    /// 红检：删 `tick_tail_aoi` 里的 `cleanup_players_target_cret_post_aoi` 调用 ⇒ 前两条断言红。
     #[test]
-    fn tail_verify_map_time_clears_dead_target_cret_but_keeps_live_target() {
+    fn player_base_run_cret_cleanup_clears_dead_target_but_keeps_live_target() {
         let mut w = World::new(64, 64);
         let mk = |w: &mut World, name: &str, race: u8, x: i32, y: i32| {
             let mut e = crate::EntitySpawn::new(0, name, x, y);
@@ -16509,7 +16557,7 @@ mod tests {
         w.entities.get_mut(p2).unwrap().ai.target_creature = Some(m_live);
         w.entities.get_mut(p2).unwrap().ai.target_focus_tick = now;
 
-        w.tick(); // 走真实 `TailVerifyMapTime` 段系统
+        w.tick(); // 走真实 `tick_tail_aoi` post-AOI 玩家清理
 
         assert_eq!(w.entities.get(p1).unwrap().ai.target_creature, None);
         assert!(
@@ -16541,11 +16589,11 @@ mod tests {
         );
     }
 
-    /// 牙 3：构造级完整离线链——近战杀目标 → `TailVerifyMapTime` 清理 → `search_view_range_now`
+    /// 牙 3：构造级完整离线链——近战杀目标 → post-AOI `base.Run` 清理 → `search_view_range_now`
     /// 后死目标以 `Show` 重入 `visible_actors`（宿主据此调 `appear_frames(dead=true)` 出单帧
     /// `SM_DEATH(32)`，见 `bins/game-svr/src/downlink.rs` `appear_frames` 及既有 `redcheck_appear_dead_*`），
     /// 且 `search_view_range_now` 的 `removed` 为空（不走 `Hidden` 移除 ⇒ 不产 `RM_DISAPPEAR(30)`）。
-    /// 红检：删 `attack_once_impl` 的 `SetTargetCreat` 块或 `verify_players_map_time_impl` 的清理调用 ⇒ 重入 `Show` 断言红。
+    /// 红检：删 `attack_once_impl` 的 `SetTargetCreat` 块或 `tick_tail_aoi` 的 `cleanup_players_target_cret_post_aoi` 调用 ⇒ 重入 `Show` 断言红。
     #[test]
     fn melee_kill_then_cleanup_and_reshow_emits_dead_show_state() {
         use crate::entity::VisibleFlag;
@@ -16569,7 +16617,7 @@ mod tests {
         );
         assert_eq!(w.entities.get(hero).unwrap().ai.target_creature, Some(mon));
 
-        w.tick(); // 下一拍 `TailVerifyMapTime` 清理死亡目标 TargetCret
+        w.tick(); // 下一拍 post-AOI `base.Run` 清理死亡目标 TargetCret
 
         assert_eq!(w.entities.get(hero).unwrap().ai.target_creature, None);
         assert!(
@@ -16637,6 +16685,232 @@ mod tests {
             }
         }
         assert!(found, "1..200 种子内必须找到至少一个未命中样本");
+    }
+
+    /// 相位牙：当 `SearchViewRange` 节流已到期且清理条件也成立时，玩家 `TargetCret` 清理必须在
+    /// `OutputAoi` **之后**执行（对齐 C# `WorldServer.cs:795` 先扫、`:826` `Run()`→`base.Run` 后清）——
+    /// 本拍 `SearchViewRange` 把已在列表里的死目标标 `Invisible` 保留，随后清理把它移除，tick 末不在
+    /// `visible_actors`；下一轮 `search_view_range_now` 才以 `Show` 重入。
+    /// 对照组（不设 `target_creature` 所以不清理）在**同一拍**仍在 `visible_actors` 且 flag 已变
+    /// `Invisible`（证明本拍 AOI 真的执行了扫描而非节流跳过）。
+    /// 红检：把 `cleanup_players_target_cret_post_aoi` 挪回 `verify_players_map_time_impl`（AOI 前）⇒
+    /// 主用例里 `mon` 会被本拍 `OutputAoi` 以 `Show` 重新加入 ⇒ 断言红。
+    #[test]
+    fn player_target_cret_cleanup_runs_after_aoi_scan_when_search_due() {
+        let build = |with_target_cret: bool| -> (World, i32, i32) {
+            let mut w = World::new(64, 64);
+            w.clock_ms = 100_000;
+            w.rng = RandomNumber::with_seed(42);
+            let mut hero = crate::EntitySpawn::new(0, "hero", 10, 10);
+            hero.race = crate::entity::ACTOR_RACE_PLAY;
+            hero.hp = 100;
+            hero.max_hp = 100;
+            let hero = w.add_entity(hero);
+            let mut mon = crate::EntitySpawn::new(0, "chicken", 11, 10);
+            mon.race = crate::entity::ACTOR_RACE_MONSTER;
+            mon.hp = 10;
+            mon.max_hp = 10;
+            let mon = w.add_entity(mon);
+            w.tick(); // 落格 + 首次 AOI（mon 入 hero 的 visible_actors）
+            w.entities.get_mut(mon).unwrap().life_cycle.death = true;
+            {
+                let b = w.entities.map_binding_mut(hero).unwrap();
+                b.visible_actors.retain(|v| v.target != mon);
+                b.visible_actors.push(crate::entity::VisibleBaseObject {
+                    target: mon,
+                    flag: crate::entity::VisibleFlag::Show,
+                });
+            }
+            let cur = w.clock_ms;
+            w.entities.get_mut(hero).unwrap().ai.target_creature =
+                if with_target_cret { Some(mon) } else { None };
+            w.entities.get_mut(hero).unwrap().ai.target_focus_tick = cur;
+            // 让 SearchTime 门在本拍必过（now - search_tick > 1000）。
+            w.entities.get_mut(hero).unwrap().ai.search_tick = 0;
+            (w, hero, mon)
+        };
+
+        let (mut w_ctrl, hero_c, mon_c) = build(false);
+        w_ctrl.tick();
+        let ctrl_entry = w_ctrl
+            .entities
+            .map_binding(hero_c)
+            .unwrap()
+            .visible_actors
+            .iter()
+            .find(|v| v.target == mon_c)
+            .map(|v| (v.target, v.flag));
+        assert!(
+            matches!(ctrl_entry, Some((_, crate::entity::VisibleFlag::Invisible))),
+            "对照组本拍搜索必须已执行（把 Show 刷成 Invisible），ctrl_entry={ctrl_entry:?}"
+        );
+
+        let (mut w, hero, mon) = build(true);
+        w.tick();
+        assert_eq!(w.entities.get(hero).unwrap().ai.target_creature, None);
+        assert!(
+            !w.entities
+                .map_binding(hero)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == mon),
+            "post-AOI 清理后死目标须等下一轮搜索才重显，本拍末不得在 visible_actors"
+        );
+        let removed = w.search_view_range_now(hero);
+        assert!(
+            removed.is_empty(),
+            "下一轮显式重扫不得走 Hidden 移除（不产 30）"
+        );
+        assert!(
+            w.entities
+                .map_binding(hero)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == mon && v.flag == crate::entity::VisibleFlag::Show),
+            "下一轮搜索须以 Show 重入死目标"
+        );
+    }
+
+    /// 增量 AOI 链回归（默认 `MIR2_AOI_INCREMENTAL` 未设 ⇒ Incremental）：外部 post-AOI
+    /// `ClearTargetCreat` 移除尸体后，真实 `OutputAoi` 在下一轮搜索门到期时必须能重新以 `Show`
+    /// 扫回死怪（真机 `appear_frames(dead=true)` 据此发 `32`），且不经 `Hidden` 移除（不产 `30`）。
+    /// 红检：删 `cleanup_players_target_cret_post_aoi` 中 `note_external_visible_remove` 调用 ⇒
+    /// 增量缓存 `visible_set` 与 `pending` 都漏掉该尸体 ⇒ 第二轮 `OutputAoi` 不补入 ⇒ 本测试红。
+    #[test]
+    fn melee_kill_post_aoi_cleanup_then_output_aoi_incremental_reshows_dead_mon() {
+        use crate::entity::VisibleFlag;
+        assert_eq!(
+            crate::aoi::aoi_search_mode(),
+            crate::aoi::AoiSearchMode::Incremental,
+            "本测试需在默认增量 AOI 模式下运行（MIR2_AOI_INCREMENTAL 未设）"
+        );
+        let (mut w, hero, mon) = melee_set_target_probe_world(1);
+        {
+            let b = w.entities.map_binding_mut(hero).unwrap();
+            b.visible_actors.retain(|v| v.target != mon);
+            b.visible_actors.push(crate::entity::VisibleBaseObject {
+                target: mon,
+                flag: VisibleFlag::Invisible,
+            });
+        }
+        w.entities.get_mut(hero).unwrap().ai.search_tick = 0;
+        let out = w.attack_once(hero, mon).expect("近战必须结算");
+        assert!(out.killed && out.struck_power > 0, "1 HP 目标一刀击杀");
+        w.tick(); // 非玩家死亡结算置 death → OutputAoi → post-AOI 清理移除死怪并清 TargetCret
+        assert_eq!(w.entities.get(hero).unwrap().ai.target_creature, None);
+        assert!(
+            !w.entities
+                .map_binding(hero)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == mon),
+            "第一拍末 post-AOI 清理后死怪已不在 visible_actors"
+        );
+        // 第二轮搜索门到期：本拍由真实 `OutputAoi` 把死怪以 `Show` 重入。
+        w.entities.get_mut(hero).unwrap().ai.search_tick = 0;
+        w.tick();
+        assert!(
+            w.entities
+                .map_binding(hero)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == mon && v.flag == VisibleFlag::Show),
+            "第二轮真实 OutputAoi 须以 Show 重入死目标（否则真机漏发 32）"
+        );
+        assert!(
+            w.entities.get(mon).unwrap().death,
+            "重入时目标 death 仍为 true"
+        );
+    }
+
+    /// P1-2 回归：`cast_mab_mabe_spell`（`MagicManager.cs:1250` `SetTargetCreat`）必须同写
+    /// `target_focus_tick`——世界时钟 >30s 且旧 focus 陈旧时，下一拍清理不得误清活目标、不得把它
+    /// 移出 `visible_actors`（避免伪重显帧流）。
+    /// 红检：删 `cast_mab_mabe_spell` 里的 `c.ai.target_focus_tick = focus_now;` ⇒ 本测试红。
+    #[test]
+    fn mab_mabe_set_target_cret_refreshes_focus_tick_and_keeps_live_target() {
+        let mut w = World::new(64, 64);
+        let mut caster_e = crate::EntitySpawn::new(0, "caster", 10, 10);
+        caster_e.race = crate::entity::ACTOR_RACE_PLAY;
+        caster_e.hp = 100;
+        caster_e.max_hp = 100;
+        let caster = w.add_entity(caster_e);
+        let mut tgt_e = crate::EntitySpawn::new(0, "tgt", 11, 10);
+        tgt_e.race = crate::entity::ACTOR_RACE_PLAY;
+        tgt_e.hp = 100;
+        tgt_e.max_hp = 100;
+        let tgt = w.add_entity(tgt_e);
+        w.rng = RandomNumber::with_seed(7);
+        w.tick(); // 落格
+        w.entities.get_mut(caster).unwrap().progression.level = 60;
+        w.entities.get_mut(tgt).unwrap().progression.level = 1;
+        w.clock_ms = 100_000;
+        {
+            let b = w.entities.map_binding_mut(caster).unwrap();
+            b.visible_actors.retain(|v| v.target != tgt);
+            b.visible_actors.push(crate::entity::VisibleBaseObject {
+                target: tgt,
+                flag: crate::entity::VisibleFlag::Invisible,
+            });
+        }
+        // 锁定 AOI 节流，保证「活目标仍在 visible_actors」直接反映清理是否误删而非扫描刷新。
+        w.entities.get_mut(caster).unwrap().ai.search_tick = 10_000_000;
+        w.entities.get_mut(caster).unwrap().ai.target_focus_tick = 1_000; // 陈旧（99s 前）
+
+        let magic = mir2_data::MagicInfo {
+            magic_id: 50,
+            ..Default::default()
+        };
+        let cfg = crate::magic_effect::MabMabeConfig {
+            hit_rand_rate: 1,
+            hit_success_rate: 1,
+            hit_min_lv_limit: 100,
+            ..Default::default()
+        };
+        let out = w.cast_mab_mabe_spell(
+            caster,
+            &magic,
+            2,
+            Some(tgt),
+            11,
+            10,
+            20,
+            &cfg,
+            false,
+            &|_, _| Vec::new(),
+        );
+        assert_eq!(out.target, Some(tgt), "施法返回目标一致");
+        {
+            let e = w.entities.get(caster).unwrap();
+            assert_eq!(
+                e.ai.target_creature,
+                Some(tgt),
+                "MabMabe 成功门后写 TargetCret"
+            );
+            assert_eq!(
+                e.ai.target_focus_tick, 100_000,
+                "SetTargetCreat 必须刷新 TargetFocusTick"
+            );
+        }
+        w.tick(); // 下一拍清理：focus 年龄仅 200ms，绝不超时
+        assert_eq!(
+            w.entities.get(caster).unwrap().ai.target_creature,
+            Some(tgt),
+            "刚施法的活目标不得被焦点超时清理误清"
+        );
+        assert!(
+            w.entities
+                .map_binding(caster)
+                .unwrap()
+                .visible_actors
+                .iter()
+                .any(|v| v.target == tgt),
+            "刚施法的活目标不得被 ClearTargetCreat 移出 visible_actors"
+        );
     }
 
     crate::stage_spec!(
@@ -27652,9 +27926,12 @@ mod c2_secondary_tests {
     #[test]
     fn secondary_target_creature_written_on_miss_and_hit() {
         // 支 1：主击未中（main HP 未掉）⇒ 保留次级最后可打邻居 C（次级即使全未中也照写）。
+        // 攻方 hero `hit_point=0`（`c2_fixture(0)`）而邻居 `speed_point=1` ⇒ `roll = random_byte(1) = 0 >= 0`
+        // 恒成立 ⇒ B/C 次级必走**未中支**写 C（`world.rs` `AttackDirect` miss 分支）；若误用
+        // `c2_fixture(10)` 则 `0 >= 10` 恒假、次级恒命中走命中支，未中支变异会假绿（P2-1）。
         let mut found_miss = false;
         for seed in 1i32..200 {
-            let (mut w, p, _bid, cid) = c2_fixture(10);
+            let (mut w, p, bid, cid) = c2_fixture(0);
             {
                 let m = w
                     .entities
@@ -27685,9 +27962,19 @@ mod c2_secondary_tests {
                 .expect("主目标存在");
             if main_hp == 500 {
                 assert_eq!(
+                    w.entities.get(bid).unwrap().hp,
+                    50,
+                    "hero hit_point=0 ⇒ 次级邻居 B 必未中不掉血（证明走过未中支）"
+                );
+                assert_eq!(
+                    w.entities.get(cid).unwrap().hp,
+                    50,
+                    "hero hit_point=0 ⇒ 次级邻居 C 必未中不掉血（证明走过未中支）"
+                );
+                assert_eq!(
                     w.entities.get(p).unwrap().ai.target_creature,
                     Some(cid),
-                    "主击未中 ⇒ 不覆盖 TargetCret，保留次级段内末值 C（次级未中也写）"
+                    "主击未中 ⇒ 不覆盖 TargetCret，保留次级未中支写入的末值 C"
                 );
                 found_miss = true;
                 break;
