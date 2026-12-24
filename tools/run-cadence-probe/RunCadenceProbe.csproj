@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>RunCadenceProbe</AssemblyName>
+    <RootNamespace>OpenMir2RunCadenceProbe</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <!-- Do not import repo root Directory.Build.targets implicitly if someone runs bare dotnet build;
+         production spike entrypoint is run-spike.ps1 which always passes DirectoryBuildPropsPath outside repo. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\M2Server\M2Server.csproj" />
+  </ItemGroup>
+
+</Project>
