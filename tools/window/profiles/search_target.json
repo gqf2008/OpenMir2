@@ -171,6 +171,7 @@
       "name": "s2",
       "account": "winplay6",
       "char_name": "winplay6",
+      "password_env": "CONFORMANCE_PASSWORD_S2",
       "note": "先登录的观察玩家，基线 (291,621)；按场景 walk 撤离 >15 格成为 VisibleActors 无效项"
     },
     {
