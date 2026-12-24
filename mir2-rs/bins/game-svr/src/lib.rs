@@ -42651,7 +42651,6 @@ fn drain_attack_wear_then_monster_refs(
     sent
 }
 
-#[allow(clippy::let_and_return)]
 /// 怪物 `RM_CHANGENAMECOLOR` ⇒ `SM_CHANGENAMECOLOR(656)` 帧体（oracle 接收侧 `GetChrColor`）。
 /// 实体不存在返回 `None`（与基线 `continue` 一致，不下发）；颜色在调用方时点采样。
 fn monster_name_color_body(
@@ -42705,6 +42704,7 @@ fn stage_melee_name_colors_for_pump(
     world.pending_monster_ref_msgs = keep;
 }
 
+#[allow(clippy::let_and_return)]
 fn drain_monster_ref_msgs(
     world: &mut mir2_world_bevy::World,
     displays: &downlink::DisplayTable,
