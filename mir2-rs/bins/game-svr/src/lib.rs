@@ -154344,6 +154344,159 @@ mod sm_skeleton_downlink_tests {
             hits[0]
         );
     }
+
+    /// **路线甲（design v4）**：`SM_SKELETON(33)` 冷路径收件精确几何矩阵 + Ghost/非 Play 过滤
+    /// + 每 socket 视图 `33` 先于同刀 `637`。
+    ///
+    /// 修既有 `butch_success_sends_one_sm_skeleton_with_corpse_fields` 的盲区：旧测试 `_r` 观察者
+    /// 未注册进 `online`/`gates`（`find_by_actor` miss 也会让半径放大变异假绿）。本用例给**每一个**
+    /// 观察者（含界外、ghost、非 Play）都注册真实 socket；尸体与屠宰者同格 `(25,25)`（使 `33` 与
+    /// `637` 的冷 ±12 收件集合一致），`(25,25)` 中心使 `(-12,-12)` 角点也落在 `64×64` 图内。
+    ///
+    /// 单次 tick 只触发**一次**出骨屠宰（`rec.skeletons.len()==1`、`rec.butches.len()==1`），
+    /// 避免多骨事件造成同一 socket `{33,637}` 子序列出现多个 637。
+    ///
+    /// 红检（变异牙 M2）：把 `chat::hear_targets_at_scan` 冷扫描的 `<= range` 收紧为 `< range`
+    /// ⇒ `(12,0)`/`(0,12)`/`(12,12)`/`(-12,-12)` 边界断言必红。
+    #[test]
+    fn butch_skeleton_cold_recipient_matrix_and_per_socket_order() {
+        const SEED: i32 = 20_261_023;
+        const CX: i32 = 25;
+        const CY: i32 = 25;
+        let mut world = mir2_world_bevy::World::new(64, 64);
+        world.clock_ms = 100_000;
+        let p = {
+            let e = new_player_entity("butcher".to_string(), CX, CY);
+            world.add_entity(e)
+        };
+        let mut corpse = mir2_world_bevy::EntitySpawn::new(0, "corpse", CX, CY);
+        corpse.race = 53;
+        corpse.death = true;
+        corpse.ai.dir = 5;
+        let t = world.add_entity(corpse);
+
+        // (label, (x, y), ghost, race_override, expect_33)
+        let specs: [(&str, (i32, i32), bool, Option<u8>, bool); 11] = [
+            ("in_dx12_0", (CX + 12, CY), false, None, true),
+            ("in_dx0_dy12", (CX, CY + 12), false, None, true),
+            ("in_diag_pp", (CX + 12, CY + 12), false, None, true),
+            ("in_diag_mm", (CX - 12, CY - 12), false, None, true),
+            ("out_dy13", (CX, CY + 13), false, None, false),
+            ("out_dx13", (CX + 13, CY), false, None, false),
+            ("out_diag_13", (CX + 13, CY + 13), false, None, false),
+            ("out_12_13", (CX + 12, CY + 13), false, None, false),
+            ("ghost_in12", (CX, CY - 12), true, None, false),
+            ("nonplay_race_animal", (CX + 10, CY), false, Some(50), false),
+            ("nonplay_race_npc", (CX - 10, CY), false, Some(20), false),
+        ];
+        let mut observers = Vec::new();
+        for (i, (label, (x, y), ghost, race_opt, expect_33)) in specs.iter().enumerate() {
+            let mut e = new_player_entity((*label).to_string(), *x, *y);
+            if let Some(r) = race_opt {
+                e.race = *r;
+            }
+            e.ghost = *ghost;
+            let actor = world.add_entity(e);
+            observers.push((*label, actor, 9100 + i as i32, *expect_33));
+        }
+        // 让全部 `Enter` 落格（`add_entity` 先入队），随后重设种子并推进时钟确保 500ms 缓存 TTL 过期（冷路径）。
+        world.tick();
+        world.rng = mir2_shared::rng::RandomNumber::with_seed(SEED);
+        let n10 =
+            u8::try_from(mir2_shared::rng::RandomNumber::with_seed(SEED).random_below(16) + 5)
+                .unwrap();
+        world.clock_ms += 1_000;
+        world.entities.get_mut(t).unwrap().ai.body_leathery = n10;
+
+        let mut observers_with_butcher = vec![("butcher", p, 9001, true)];
+        observers_with_butcher.extend(observers.iter().copied());
+        let mut online: OnlineRegistry = OnlineRegistry::new();
+        for (i, (label, actor, sock, _)) in observers_with_butcher.iter().enumerate() {
+            let acct = format!("acc_{label}");
+            online_set(
+                &mut online,
+                entry(&acct, label, 100 + i as i32, 0, *sock, *actor),
+            );
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel::<SimToGate>();
+        let gates = gates_with(tx);
+        let displays = displays_with(t, 5);
+
+        world.enqueue(mir2_world_bevy::Command::ButchEffect {
+            actor_id: p,
+            target_id: t,
+            n_x: CX,
+            n_y: CY,
+        });
+        world.enqueue(mir2_world_bevy::Command::Butch {
+            actor_id: p,
+            dir: 3,
+        });
+        let rec = world.tick();
+        assert_eq!(
+            rec.skeletons.len(),
+            1,
+            "本 tick 必须恰 1 次出骨事件（单骨事件窗口）"
+        );
+        assert_eq!(rec.butches.len(), 1, "本 tick 必须恰 1 次 SM_BUTCH 事件");
+
+        // 生产顺序（同 sim_loop）：先骨架排水，后宰杀排水。
+        drain_skeleton_downlink(&rec, &world, &displays, &online, &gates);
+        drain_action_downlink(&rec, &world, &displays, &online, &gates);
+        let frames = take(&mut rx);
+
+        let expected_skel = game_svr::smframe::sm_skeleton(
+            t,
+            CX as u16,
+            CY as u16,
+            5,
+            &downlink::char_desc(0x0A_1234, 0),
+        );
+        let total_skel = frames
+            .iter()
+            .filter(|(_, b)| b.len() >= 6 && ident_of(b) == 33)
+            .count();
+        assert_eq!(
+            total_skel, 5,
+            "冷路径 ±12 内恰 5 个 Play 非 Ghost 观察者（屠夫 p + 4 个边界点）各 1 条 33"
+        );
+
+        for (label, _actor, sock, expect_33) in &observers_with_butcher {
+            let mine: Vec<&Vec<u8>> = frames
+                .iter()
+                .filter(|(s, _)| s == sock)
+                .map(|(_, b)| b)
+                .collect();
+            let skel: Vec<&&Vec<u8>> = mine
+                .iter()
+                .filter(|b| b.len() >= 6 && ident_of(b) == 33)
+                .collect();
+            if *expect_33 {
+                assert_eq!(skel.len(), 1, "{label}：±12 边界内必须恰收 1 条 33");
+                assert_eq!(
+                    *skel[0], &expected_skel,
+                    "{label}：33 帧字节必须等于 smframe::sm_skeleton（含 8B CharDesc 尾）"
+                );
+                let seq: Vec<u16> = mine
+                    .iter()
+                    .map(|b| ident_of(b))
+                    .filter(|id| *id == 33 || *id == 637)
+                    .collect();
+                assert_eq!(
+                    seq,
+                    vec![33, 637],
+                    "{label}：该 socket 自身 {{33,637}} 子序列必须为 [33, 637]"
+                );
+            } else {
+                assert_eq!(
+                    skel.len(),
+                    0,
+                    "{label}：13 格外 / ghost / 非 Play 已注册 socket 不得收 33（实收 {} 条）",
+                    skel.len()
+                );
+            }
+        }
+    }
 }
 
 /// **卡 `openmir2-attack-weapon-wear-642`（tier=R）**：统一耐久队列 `drain_weapon_durability` 的帧面判据。
