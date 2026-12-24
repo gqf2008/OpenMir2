@@ -351,6 +351,12 @@ REGISTRY = [
     # E:/UserFleet/evidence-temp-sweep-20261215/selftest/，不碰真实根、无删除）。
     # 此前被 discover() 扫到却未分类 ⇒ 工具门 --inventory rc=2 且 --selftest 13 项派生红。
     ("testroot", ["tools/testroot/selftest.py"], False),
+    # 卡 openmir2-tool-selftest-inventory-d1-hygiene-20261225（2026-12-25）：原基线 5 项
+    # UNCLASSIFIED 中 2 个纯内存/纯离线自测入口（无外部证据/构建产物依赖、干净 CI 可移植）：
+    # verify_hp --selftest（15/15 内存断言，实测 rc=0 <0.5s）；
+    # db_error_reply_compare --selftest（26/26 离线例，实测 rc=0 <0.5s，不连 MySQL）。
+    ("verify_hp", ["tools/run-cadence-hp/verify_hp.py", "--selftest"], False),
+    ("db_error_reply_compare", ["tools/conformance/db_error_reply_compare.py", "--selftest"], False),
 ]
 
 #: **单项显式预算（秒）**——卡 `openmir2-tool-gate-self-item-timeout-budget`（2026-12-09）。
@@ -384,6 +390,14 @@ OUT_OF_SCOPE = {
     "tools/gw-capture/run_proxy_811_window.ps1":
         "窗口编排：起影子代理 + 真实客户端登录现网栈（占 7200 / 真实登录），无 -Selftest 入口、不能离线判红；"
         "代理与 811 解析的离线牙由 proxy_811.py / pcapng_811.py 的 --selftest 覆盖",
+    # 卡 openmir2-tool-selftest-inventory-d1-hygiene-20261225（2026-12-25）：3 项归类依据
+    # 逐项源码行号与实测耗时见 design（commit fca0b8ee）与 verify 记录。
+    "tools/conformance/host_clock_context.py":
+        "无独立自测入口的被测 CLI 工具本体（discover 因 --tick32 help 文案含「自测」被扫入）：--out 必填，--tick32 仅注入 int32 时钟写单个 JSON 恒 rc=0、无自测断言 ⇒ 单列必假绿（同 selftest_impl.py 先例）；其离线判红由专用自测脚本覆盖",
+    "tools/conformance/selftest_host_clock_context.py":
+        "自测硬编码依赖未入库外部证据产物 E:/OPC/evidence/w-a-window-20261222/...（DEFAULT_T232_EVIDENCE/RULES）与 W_A_OUT_ROOT 历史 05-T261 报告 sha；外部证据缺失时牙 6a 直接记 FAIL（rc=1），且 main 无参数可改指向合成夹具 ⇒ 干净 CI 必红属环境外部产物，不能当工具回归",
+    "tools/conformance/selftest_t232_shift_invariant.py":
+        "自测依赖未入库外部证据产物与地图文件（默认 E:/OPC/evidence/w-a-window-20261222/... 与 E:/UserFleet/w-a-conf-20261222/.../0.map），缺输入打印 SELFTEST INPUT MISSING 返回 rc=2，且硬断言 report.json sha==固定历史 HISTORICAL_16_REPORT_SHA ⇒ 干净 CI 必红属外部产物约束",
 }
 
 
@@ -2525,9 +2539,15 @@ def selftest():
                 # 单项 240s < 总 360s < communicate 400s < 外层 _bounded 480s；
                 # 真挂起 = 单项 240s 超时 ⇒ 门 rc≠0 ⇒ 下面 rc==0 子句红；负载只让正常项变慢
                 # （e6 实测 D1 37.3s/14.6s；本机重载 56s 仍绿），460s 上限只兜异常。
+                # 卡 openmir2-tool-selftest-inventory-d1-hygiene-20261225：去掉子串 PASS 弱匹配，
+                # 收紧为行首精确 PASS rc=0 行 + 无门级后缀的精确 TOTAL 行（内层未分类/预算问题必红）；
+                # 原 _rcD==0、"DRIVER rc=0"、_elD<460 与 D1d 私有根三键、D1c 零残留全部保留。
                 chk(_rcD == 0 and "DRIVER rc=0" in _outD and _elD < 460
-                    and ("PASS " + _item) in _outD,
-                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0（%.1fs；driver rc=%r）"
+                    and re.search(r"^PASS[ \t]+" + re.escape(_item) + r"[ \t]+rc=0[ \t]+[0-9.]+s",
+                                  _outD, re.M) is not None
+                    and re.search(r"^TOTAL 1 项：绿 1 / 红 0 / 需人工 0 / 跳过 0[ \t]*\r?$",
+                                  _outD, re.M) is not None,
+                    "TSG 牙D1 %s 无控制台等效条件 ⇒ rc=0 且 TOTAL 无后缀（%.1fs；driver rc=%r）"
                     % (_item, _elD, _rcD))
                 # 覆盖证明（卡验收③）：driver 看到的三键都等于私有根；它 `Popen` 起的门子进程
                 # 继承同一 env ⇒ 门内 `tempfile.gettempdir()` 与 pwsh 的 TEMP/TMP 都落在私有根。
@@ -2682,6 +2702,27 @@ def selftest():
         chk(_rc12c_ok == 0 and "PASS DOC_ANCHORS" in _out12c_ok
             and "认树锚" not in _total12c_ok and "未分类" not in _total12c_ok,
             "TSG 牙12c-c 认树锚一致 ⇒ rc=0 且汇总行不带门级后缀（%r）" % _total12c_ok)
+        # 牙12d（卡 openmir2-tool-selftest-inventory-d1-hygiene-20261225）：inventory 三态分类
+        # 与「已登记不误报」纯内存回归牙。不跑子进程、不递归调门、不碰真实仓库文件。
+        _disc_before12d = globals()["discover"]
+        _reg_before12d = REGISTRY
+        _fake_un12d = "tools/__fake_unclassified_tooth12d__.py"
+        _reg0_12d = next(a[0] for _n, a, _s in saved if a[0].endswith(".py"))
+        _oos0_12d = sorted(OUT_OF_SCOPE)[0]
+        try:
+            globals()["REGISTRY"] = saved
+            globals()["discover"] = lambda: [_reg0_12d, _oos0_12d, _fake_un12d]
+            _rows12d = {r["tool"]: r["status"] for r in inventory_rows()}
+            _un12d = unclassified_tools()
+        finally:
+            globals()["discover"] = _disc_before12d
+            globals()["REGISTRY"] = _reg_before12d
+        chk(_rows12d.get(_reg0_12d) == "IN_GATE"
+            and _rows12d.get(_oos0_12d, "").startswith("OUT_OF_SCOPE: ")
+            and _rows12d.get(_fake_un12d) == "UNCLASSIFIED",
+            "TSG 牙12d inventory 三态精确分类（IN_GATE / OUT_OF_SCOPE / UNCLASSIFIED 各归其位）")
+        chk(_un12d == [_fake_un12d],
+            "TSG 牙12d-b 未分类清单只抓漏登项：已登记与 OUT_OF_SCOPE 均不误报（%r）" % _un12d)
     finally:
         REGISTRY = saved
     print("%s: tool_selftest_gate selftest %d/%d%s"
