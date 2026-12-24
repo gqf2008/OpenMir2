@@ -1,0 +1,89 @@
+{
+  "name": "script_five_path_fixed_npc",
+  "description": "R-A2 前置 T-211 固定 NPC 路（比奇国王 GuildOfficial type=1）确定性零脚本帧场景；配套复用 C8 既有 profile tools/window/profiles/script_five_path_fixed_npc.json（字节不改；其 description 中「Rust fixed_npc_script_allowed 放行 type=1 回 643/100」是 T-137 旧文，对当前 master 的 CM_CLICKNPC 路径已过时——本场景以源码事实为准并在 verify 披露）。源码核查（基线 7b4bbef6）：Npcs.txt:3 比奇国王 type=1 在 0122 (29,32)；C# GuildOfficial 定义于 src/GameSrv/Npc/GuildOfficial.cs:14 `class GuildOfficial : NormNpc`（不实现 IMerchant）；ClientClickNpc（PlayObject.Base.cs:674-697）:688 `FindMerchant(actorId) ?? FindNpc(actorId)`，FindMerchant（WorldServer.cs:1575-1578）→ ActorManager.Get<IMerchant>（ActorManager.cs:60）对非 null 的 GuildOfficial 做 `(IMerchant)actor` 硬转抛 InvalidCastException，`??` 右支 FindNpc 与 :689-693 normNpc.Click 均到不了，异常被 Operate 外层 catch 吞 ⇒ 零帧零脚本副作用。Rust 当前 master handle_click_npc_cmd（lib.rs:12593）在 :12695-12712 对 merchant_lookup=NotMerchant（npc.rs:131-137 把 type=1 归为 NotMerchant）在默认 `war_intent=false`（guild.rs:157 `guild_war_intent: false`，MIR2_GUILD_WAR_INTENT 未由启动脚本/profile 设置）字面臂下同样直接 return false 零帧，根本不进入后续 guild_official / fixed_npc_script_allowed（lib.rs:12555 仅供 CM_MERCHANTDLGSELECT 派发等路径）。⇒ 两侧默认字面臂同构零帧，无需 Leader 裁决分歧，也不写假 PASS。确定性判据设计：click_npc `name:比奇国王`（选择器解析可见 SM_TURN 唯一 ShowName 并发送 CM_CLICKNPC，无需 643）→ sleep 窗口（若误进脚本，fixture @main #SAY 必发 643 `C8 fixed npc path`）→ 同一条 TCP 流上相邻 say 唯一标记 + wait_for 自收 40：服务端按 TCP 序必先读完并处理 CM_CLICKNPC 再处理 CM_SAY，收到 40 即证明点击已送达处理且未踢断会话（非空 sleep 空口断言）；跨过 ClickNpcTime=1000ms 间隔门后再做第二次点击+送达证明。零脚本回帧与零副作用由默认严格跨栈逐帧 compare（profile compare_extra=[]）核验 frames.ndjson 无分歧。注意：DSL（mir2_probe.py:1384-1847）无内建 expect_no_frames 原语，零帧负断言依赖上述相邻确定性帧+跨栈严格 compare（与 C6 零帧步骤同口径），verify 中如实披露这一边界。",
+  "placement": {
+    "map": "0122",
+    "x": 29,
+    "y": 33,
+    "note": "比奇国王 (29,32) 正南邻格 (29,33)：Chebyshev 1 ≤ 15 点击门；0122 无 MonGen/GuardList/MerChant；spell_cast.json 已用同点"
+  },
+  "steps": [
+    {
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "登录完成帧累计确认"
+    },
+    {
+      "sleep": {
+        "ms": 500
+      },
+      "note": "入图视野 settle；距 ClickNpcTime 初值 0 早已超 ClickNpcTime=1000ms 间隔门（PlayObject.cs:852 默认 0，PlayObject.Base.cs:685）"
+    },
+    {
+      "click_npc": "name:比奇国王",
+      "note": "第一次点固定 NPC 比奇国王（GuildOfficial type=1，在 0122 (29,32)）：两侧默认字面臂均走零帧路径"
+    },
+    {
+      "sleep": {
+        "ms": 600
+      },
+      "note": "点击处理窗口：若误入 merchant 分支会回 643，若误入脚本 @main 会发 643 `C8 fixed npc path`"
+    },
+    {
+      "say": "RA2FIXEDNPCALIVE",
+      "note": "同 socket TCP 相邻确定性标记：服务端必先处理完前面的 CM_CLICKNPC 再处理此 CM_SAY"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          40
+        ],
+        "body_text_contains": "RA2FIXEDNPCALIVE"
+      },
+      "timeout_ms": 5000,
+      "note": "收到自发言 40 ⇒ 证明点击包已被服务端读取处理、连接未断；且 40 之前所有帧（含任何迟到点击帧）已先序写入 frames.ndjson 供严格 compare"
+    },
+    {
+      "sleep": {
+        "ms": 1100
+      },
+      "note": "间隔 1100ms 越过 ClickNpcTime=1000ms 节流门再测第二次点击"
+    },
+    {
+      "click_npc": "name:比奇国王",
+      "note": "第二次点击同一固定 NPC：验证节流窗后的重复确定性"
+    },
+    {
+      "sleep": {
+        "ms": 600
+      },
+      "note": "第二次点击处理窗口"
+    },
+    {
+      "say": "RA2FIXEDNPCALIVE2",
+      "note": "第二次相邻送达/活性证明标记"
+    },
+    {
+      "wait_for": {
+        "idents": [
+          40
+        ],
+        "body_text_contains": "RA2FIXEDNPCALIVE2"
+      },
+      "timeout_ms": 5000,
+      "note": "第二次收到自发言 40；跨栈严格 compare 覆盖全程帧面"
+    },
+    {
+      "sleep": {
+        "ms": 400
+      },
+      "note": "收尾排空；默认 finish=softclose 干净小退存档"
+    }
+  ]
+}

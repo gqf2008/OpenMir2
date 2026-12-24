@@ -1,0 +1,180 @@
+{
+  "name": "script_sendmsg_multi_fanout",
+  "description": "R-A2 前置 T-224 SENDMSG 0–4 多接收者扇出场景（sessions=[s1,s2,s3]）：s1 在 0153 (15,7) 点药店拿 643 后依次 dlg_select @m0..@m4；每次 dlg_select（只发 C2S 不自泵）后立即紧跟该模式唯一一个 expect_recipients：m=0..3 断言 ident=100 + body_text_contains=RA2SMm + sessions=[s1,s2,s3]（100 SM_SYSMESSAGE 全服非 Ghost 广播跨图到达 s3，不预设 mode1 是 40 —— oracle ActionOfLineMsg :3169-3179 case0/1/2/3 全是 SendBroadCastMsg(..., MsgType.System)，颜色 Red 255/56 由跨栈 compare 核 Param）；m=4 断言 ident=40 + body_text_contains=RA2SM4 + sessions=[s1,s2]（SM_HEAR(40) 只在药店 ±12 扇出，s2 距药店 5 在内为正收件人，s3 在异图 0122 为负收件人被精确集合排除）。5 个标记 RA2SM0..RA2SM4 互不子串包含，故上一模式帧不会误配下一模式 body_text_contains；每次 expect_recipients 自带 settle_ms=300 排干本批尾帧，紧随的下一步 dlg_select 只发不泵 ⇒ 不污染下一模式 start_seq。末步跨图 s3 发 say RA2SMREMOTEALIVE 并 expect_recipients 40={s3}，证明 s3 连接健康、能正常收发 40，其缺席 m=4 收件集合确由距离/地图范围决定而非掉线假阴性。",
+  "sessions": [
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "steps": [
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s1 登录完成累计帧"
+    },
+    {
+      "session": "s2",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s2 登录完成累计帧"
+    },
+    {
+      "session": "s3",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s3 登录完成累计帧（三人均非 Ghost 在线）"
+    },
+    {
+      "session": "s1",
+      "sleep": {
+        "ms": 400
+      },
+      "note": "入图 settle"
+    },
+    {
+      "session": "s1",
+      "click_npc": "name:药店",
+      "note": "s1 点 0153 (14,7) 药店；@main 仅菜单 #SAY，不发 SENDMSG"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          643
+        ]
+      },
+      "timeout_ms": 8000,
+      "note": "等药店菜单 643 建立 last_merchant_recog"
+    },
+    {
+      "session": "s1",
+      "dlg_select": "@m0",
+      "note": "触发 SENDMSG 0 RA2SM0"
+    },
+    {
+      "expect_recipients": {
+        "ident": 100,
+        "body_text_contains": "RA2SM0",
+        "sessions": [
+          "s1",
+          "s2",
+          "s3"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 8000
+      },
+      "note": "mode0 广播 100 全服非 Ghost 收件集合恰 {s1,s2,s3}（含跨图 s3）"
+    },
+    {
+      "session": "s1",
+      "dlg_select": "@m1",
+      "note": "触发 SENDMSG 1 RA2SM1（注意 oracle case1 也是 100 而非 40，仅多 `(*) ` 前缀）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 100,
+        "body_text_contains": "RA2SM1",
+        "sessions": [
+          "s1",
+          "s2",
+          "s3"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 8000
+      },
+      "note": "mode1 `(*) RA2SM1` 走 SendBroadCastMsg → 100 全服收件 {s1,s2,s3}"
+    },
+    {
+      "session": "s1",
+      "dlg_select": "@m2",
+      "note": "触发 SENDMSG 2 RA2SM2"
+    },
+    {
+      "expect_recipients": {
+        "ident": 100,
+        "body_text_contains": "RA2SM2",
+        "sessions": [
+          "s1",
+          "s2",
+          "s3"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 8000
+      },
+      "note": "mode2 `[药店]RA2SM2` 走 SendBroadCastMsg → 100 全服收件 {s1,s2,s3}"
+    },
+    {
+      "session": "s1",
+      "dlg_select": "@m3",
+      "note": "触发 SENDMSG 3 RA2SM3"
+    },
+    {
+      "expect_recipients": {
+        "ident": 100,
+        "body_text_contains": "RA2SM3",
+        "sessions": [
+          "s1",
+          "s2",
+          "s3"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 8000
+      },
+      "note": "mode3 `[winplay0]RA2SM3`（playerActor=s1 ChrName）走 SendBroadCastMsg → 100 全服收件 {s1,s2,s3}"
+    },
+    {
+      "session": "s1",
+      "dlg_select": "@m4",
+      "note": "触发 SENDMSG 4 RA2SM4（normNpc.SendSayMsg → RM_HEAR）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "body_text_contains": "RA2SM4",
+        "sessions": [
+          "s1",
+          "s2"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 8000
+      },
+      "note": "mode4 唯一 SM_HEAR(40)：在药店 ±12 内的 s1/s2 收（{s1,s2}），异图 s3 精确排除"
+    },
+    {
+      "session": "s3",
+      "say": "RA2SMREMOTEALIVE",
+      "note": "跨图 s3 反向活性标记（s3 在 0122 (29,33)，与 s1/s2 不同图）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "body_text_contains": "RA2SMREMOTEALIVE",
+        "sessions": [
+          "s3"
+        ],
+        "settle_ms": 200,
+        "timeout_ms": 5000
+      },
+      "note": "s3 自收 40={s3} 证明连接健康 ⇒ 上面 mode4 未收 40 确为地图/距离范围而非掉线"
+    }
+  ]
+}

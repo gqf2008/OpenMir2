@@ -1,0 +1,146 @@
+{
+  "name": "gm_kick_online",
+  "description": "R-A2 前置 T-214 在线目标 SM_OUTOFCONNECTION(528) 支（tier L 场景，配套同名 profile 多会话 sessions=[s1,s2]）：s1=winplay0 管理员在 map3 (320,328)，s2=winplay1 目标在 0122 (29,33)，两会话异图独立在线。s1 点沙巴克铁匠进 @g_probe（GMEXECUTE 取消禁言 self）用 expect_recipients 精确断言帮助 100 仅到 {s1} 证桥可用且管理员独占回执；再 dlg_select @g_kick_online（GMEXECUTE VV踢人 winplay1）后紧跟唯一一个针对本触发的 expect_recipients：ident=528、recog=0、param=0、tag=0、series=0、sessions=[s2] —— 源码依据：C# KickHumanCommand.cs:25-31 命中在线目标只置 BoKickFlag/BoEmergencyClose 不给执行者回执，PlayObject.Message.cs:367-378（及 PlayObject.cs:1082-1086 RunNotice）MakeGhost 后 SendDefMessage(SM_OUTOFCONNECTION,0,0,0,0) 到目标；sm_outofconnection（Rust smframe.rs:416-419）为 12B 纯头 recog=0/ident=528/param=0/tag=0/series=0，drain_kicks（lib.rs:37506-37512）发送后 KickUser。随后 s1 say 活性标记 expect_recipients 40={s1} 证明管理员未被误踢且会话活；s2 relogin（settle 2000ms, assert_same_actor=false）恢复活 socket，避免对被踢断开的旧连接发 CM_SOFTCLOSE 触发 sendall OSError，并让最终默认 finish=softclose 两活连接干净小退存档（save_settle 顶层 char_name=winplay0）。口径披露：T-214 白名单窗口项 (b) 字面写「客户端直连 @VV踢人 不走脚本」，本场景按卡面明确要求走 GMEXECUTE 抬权桥（部署 StartPermission=0 直连被门挡、CHANGEPERMISSION Rust 未实现）；两路汇入同一 KickHumanCommand.cs:25-31 在线分支与同一 528/MakeGhost/存档落地，差异仅在前面多一层 CM_MERCHANTDLGSELECT 脚本上下文。另白名单 (b)「528 先于 MakeGhost」文字对应 RunNotice 序（PlayObject.cs:1084-1087），而主循环 Operate 支（PlayObject.Message.cs:374-378）是先 MakeGhost 再发 528，两侧各自同构且帧内容一致，本场景不把离场先后作为线级断言。离线就绪文件，不代表已跑真机窗口或关闭任何 T。",
+  "sessions": [
+    "s1",
+    "s2"
+  ],
+  "steps": [
+    {
+      "session": "s1",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s1 登录帧累计确认（s1 先于 s2 登录）"
+    },
+    {
+      "session": "s2",
+      "wait_idents": {
+        "idents": [
+          50,
+          52,
+          658
+        ],
+        "timeout_ms": 10000
+      },
+      "note": "s2 目标登录帧累计确认（目标已在线）"
+    },
+    {
+      "session": "s1",
+      "sleep": {
+        "ms": 500
+      },
+      "note": "登录 settle；s1 (320,328) 距沙巴克铁匠 (332,317) Chebyshev (12,11) 在视野与 15 格点击门内"
+    },
+    {
+      "session": "s1",
+      "click_npc": "name:沙巴克铁匠",
+      "note": "按可见 ShowName 确定性点击沙巴克铁匠，载入注入脚本面板"
+    },
+    {
+      "session": "s1",
+      "wait_for": {
+        "idents": [
+          643
+        ]
+      },
+      "timeout_ms": 8000,
+      "note": "等注入面板 643，建立 s1.last_merchant_recog 供 dlg_select 使用"
+    },
+    {
+      "session": "s1",
+      "dlg_select": "@g_probe",
+      "note": "桥探针：#ACT GMEXECUTE 取消禁言 self（临时抬权 10 后 finally 还原）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 100,
+        "body_text_contains": "命令格式: @取消禁言 人物名称",
+        "sessions": [
+          "s1"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 5000
+      },
+      "note": "桥探针回执 100「命令格式: @取消禁言 人物名称」精确只到 {s1}（证明 GMEXECUTE 桥与 s1 权限路径通，且不误发 s2）"
+    },
+    {
+      "session": "s1",
+      "dlg_select": "@g_kick_online",
+      "note": "T-214 在线支：GMEXECUTE VV踢人 winplay1；ActionOfGmExecute 拼 '@VV踢人 winplay1    ' 临时抬权执行"
+    },
+    {
+      "expect_recipients": {
+        "ident": 528,
+        "recog": 0,
+        "param": 0,
+        "tag": 0,
+        "series": 0,
+        "sessions": [
+          "s2"
+        ],
+        "settle_ms": 600,
+        "timeout_ms": 10000
+      },
+      "note": "核心断言：SM_OUTOFCONNECTION(528) 12B 纯头零参数，收件会话集合恰 {s2}（多 s1 回执或少 s2 即失败）"
+    },
+    {
+      "session": "s1",
+      "say": "RA2KICKADMINALIVE",
+      "note": "踢人 settle 后管理员活性发言（s1 在 map3，s2 旧连接在 0122 且已掉线，跨图不收此 40）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "body_text_contains": "RA2KICKADMINALIVE",
+        "sessions": [
+          "s1"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 5000
+      },
+      "note": "管理员活性 40 仅 {s1}；同时把窗口尾帧排入 recorder 供跨栈严格 compare"
+    },
+    {
+      "session": "s2",
+      "relogin": {
+        "settle_ms": 2000,
+        "assert_same_actor": false
+      },
+      "note": "目标重连恢复活 GameGate socket（先 settle 2000ms 让被踢存档完成）；被踢重登不预设 actor 复用故 assert_same_actor=false"
+    },
+    {
+      "session": "s2",
+      "wait_for": {
+        "idents": [
+          41
+        ],
+        "recog_is": "self"
+      },
+      "timeout_ms": 15000,
+      "note": "R7 等待步 + 第二段入场 41 recog=self（relogin 后 match_floor_seq 覆盖缓冲帧）"
+    },
+    {
+      "session": "s2",
+      "say": "RA2KICKRELOGIN",
+      "note": "目标重登后活性发言（在 0122 仅自己收）"
+    },
+    {
+      "expect_recipients": {
+        "ident": 40,
+        "body_text_contains": "RA2KICKRELOGIN",
+        "sessions": [
+          "s2"
+        ],
+        "settle_ms": 300,
+        "timeout_ms": 5000
+      },
+      "note": "重登后 s2 自收 40={s2}，证明目标恢复在线；收尾两活连接默认 softclose"
+    }
+  ]
+}
