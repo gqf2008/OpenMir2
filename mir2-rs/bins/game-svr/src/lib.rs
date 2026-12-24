@@ -32121,6 +32121,49 @@ fn sync_super_man_wabil(
 /// [`broadcast_day_changing`] 只遍历 `online`（非会话容器），oracle 同样门在 `!Ghost` 内
 /// （`WorldServer.cs:661-696`）⇒ 同一族风险，但它们的收件人是「即将断开的 socket」，
 /// 改动会动帧面，按 R 级单独对拍。
+/// 玩家 `Run` 段（P1 药池 / P7/P8 体力）共用的当前时钟：生产恒等于 `now_ms()`；
+/// 单测用线程局部覆盖（`run_clock_test`）钉门边界与真实 `rec`，零新 `MIR2_*` 环境变量、不进 release。
+fn player_run_now_ms() -> i64 {
+    #[cfg(test)]
+    {
+        if let Some(v) = run_clock_test::get() {
+            return v;
+        }
+    }
+    now_ms()
+}
+
+/// 单测专用：本线程玩家 `Run` 时钟覆盖（`Drop` 复位为真实时钟；生产构建不存在）。
+#[cfg(test)]
+mod run_clock_test {
+    use std::cell::Cell;
+
+    thread_local! {
+        static NOW_OVERRIDE: Cell<Option<i64>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn get() -> Option<i64> {
+        NOW_OVERRIDE.with(Cell::get)
+    }
+
+    pub(crate) fn set(now: i64) {
+        NOW_OVERRIDE.with(|c| c.set(Some(now)));
+    }
+
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            NOW_OVERRIDE.with(|c| c.set(None));
+        }
+    }
+
+    pub(crate) fn guard(now: i64) -> Guard {
+        NOW_OVERRIDE.with(|c| c.set(Some(now)));
+        Guard
+    }
+}
+
 fn session_in_world(world: &mir2_world_bevy::World, chr_name: &str, sg: &SessionGround) -> bool {
     #[cfg(test)]
     note_session_in_world_eval();
@@ -32138,7 +32181,7 @@ fn drain_recovery(
     world: &mut mir2_world_bevy::World,
     slots: &mut game_svr::healthspell::HealthSpellSlots,
 ) {
-    let now = now_ms();
+    let now = player_run_now_ms();
     let mut names: Vec<String> = sessions.keys().cloned().collect();
     // **B4 #3**：`sort_unstable` 与 `sort` 对互异键逐项同序；本函数每 tick 被调用 ⇒ 省每 tick
     // 一次排序临时缓冲分配。出口只有 `HealthSpellSlots`（flush 按 actor_id）⇒ 本行不影响
@@ -32156,6 +32199,15 @@ fn drain_recovery(
             continue;
         };
         if !session_in_world(world, &name, sg) {
+            continue;
+        }
+        // **T-237**：药池只在 `Run` 门（`(now - RunTick) > RunTime(250)`，`WorldServer.cs:774`）通过时
+        // 执行（`PlayObject.Message.cs:70`），并给后段 `drain_stamina` 留下同一次门判定票据（open/join 共享）。
+        if !game_svr::stamina::open_player_run_gate(
+            &mut sg.stamina,
+            now,
+            game_svr::stamina::RUN_TIME_MS,
+        ) {
             continue;
         }
         let death = world.entities.get(sg.actor_id).is_some_and(|e| e.death);
@@ -32520,7 +32572,7 @@ fn drain_stamina(
     spell_fill_time: i32,
     clamps: &[(i32, u16, u16, bool, bool)],
 ) {
-    let now = now_ms();
+    let now = player_run_now_ms();
     let mut names: Vec<String> = sessions.keys().cloned().collect();
     // **B4 #4**：`sort_unstable` 与 `sort` 对互异键逐项同序（`HashMap` 键必互异 ⇒ 稳定性无意义），
     // 省掉每 tick 排序的临时缓冲分配（N > 20 时 driftsort 会分配 ~N/2 元素）；N 次克隆保留
@@ -32533,6 +32585,17 @@ fn drain_stamina(
         // **共同前置（本卡）**：软关/离世后 oracle 不再 `Run()`（`WorldServer.cs:648/697`）
         // ⇒ P7/P8 体力/魔力段一律不跑（reviewer-21 指出的 `drain_stamina` 缺口）。
         if !session_in_world(world, &name, sg) {
+            sg.stamina.scan_gate_open = false;
+            continue;
+        }
+        // **T-237**：消费 `drain_recovery` 在本次扫描开的 `Run` 门票据（无票据则自判同一严格 `>` 门）。
+        // 门未过 ⇒ 本次不 `Run()`：P7/P8 与体力侧 HP/MP 回写/53 都不执行（`WorldServer.cs:774,826`）。
+        let (gate_pass, run_now) = game_svr::stamina::join_player_run_gate(
+            &mut sg.stamina,
+            now,
+            game_svr::stamina::RUN_TIME_MS,
+        );
+        if !gate_pass {
             continue;
         }
         let actor_id = sg.actor_id;
@@ -32557,7 +32620,7 @@ fn drain_stamina(
             &mut sg.stamina,
             &mut sg.state.wabil,
             death,
-            now,
+            run_now,
             health_fill_time,
             spell_fill_time,
             &mut runs,
@@ -59814,8 +59877,8 @@ mod tests {
         sg.show_hp = true;
         // HealthTick 已到点 ⇒ 旧投影下 `HP < MaxHP` 门会误开（同步后恒假）。
         sg.stamina.health_tick = 400;
-        sg.stamina.replay_cursor = now_ms() - 60;
-        sg.stamina.auto_recovery_tick = sg.stamina.replay_cursor;
+        sg.stamina.run_tick = now_ms() - 251;
+        sg.stamina.auto_recovery_tick = now_ms() - 60;
         sessions.insert("hero".into(), sg);
         let mut online: OnlineRegistry = OnlineRegistry::new();
         online_set(
@@ -84148,11 +84211,10 @@ break
         sg.state.wabil.mp = 0;
         sg.state.wabil.max_hp = 100;
         sg.state.wabil.max_mp = 100;
-        // 重放游标拨到「刚好过 50ms 的 Run 边界」：`drain_stamina` 会重放**恰好一次** `Run()`
-        // （`replay_cursor += 50 <= now`）。不拨的话 `replay_cursor = 0` 而 `now` 是墙钟毫秒
-        // ⇒ 会有数百亿次空转（既有用例同样必须先拨到 `now_ms()`，见 31876 行附近）。
-        sg.stamina.replay_cursor = now_ms() - 60;
-        sg.stamina.auto_recovery_tick = sg.stamina.replay_cursor;
+        // `run_tick` 拨到 251ms 前让 `>250` 门在 `drain_recovery` 开票据时过一次，后段
+        // `drain_stamina` 消费同一 open 票据；`auto` 钉当前时刻使体力 rec=0（HP 满后 HP 支仍恒假）。
+        sg.stamina.run_tick = now_ms() - 251;
+        sg.stamina.auto_recovery_tick = now_ms();
         sessions.insert("gm".to_string(), sg);
 
         let mut online: OnlineRegistry = OnlineRegistry::new();
@@ -91654,9 +91716,8 @@ SendRefMsgRange=15
             let sg = sessions.get_mut("sc_sta").unwrap();
             // 负体力扣血支：`HealthTick < 0` + 60ms 前重放 ⇒ 无门必掉 1 HP 并发 53。
             sg.stamina.health_tick = -400;
-            let base = now_ms() - 60;
-            sg.stamina.replay_cursor = base;
-            sg.stamina.auto_recovery_tick = base;
+            sg.stamina.run_tick = now_ms() - 251;
+            sg.stamina.auto_recovery_tick = now_ms() - 60;
             sg.bo_soft_close = true;
         }
         drain_stamina(
@@ -93045,10 +93106,10 @@ SendRefMsgRange=15
         sg.state.wabil.max_hp = 20_669;
         sg.state.wabil.mp = 900;
         sg.state.wabil.max_mp = 900;
-        // 体力点已被打事件推到阈值以下；`replay_cursor` 落后 ~60ms ⇒ 本轮至少重放一次 `Run()`。
+        // 体力点已低于负阈值；`run_tick` 落后 251ms 使 `>250` 门过一次，`auto` 落后 60ms 给 `rec=3`。
         sg.stamina.health_tick = -400;
-        sg.stamina.replay_cursor = now_ms() - 60;
-        sg.stamina.auto_recovery_tick = sg.stamina.replay_cursor;
+        sg.stamina.run_tick = now_ms() - 251;
+        sg.stamina.auto_recovery_tick = now_ms() - 60;
         sessions.insert("hero".into(), sg);
         let mut online: OnlineRegistry = OnlineRegistry::new();
         online_set(
@@ -93105,7 +93166,11 @@ SendRefMsgRange=15
         );
 
         // 无变更 ⇒ 无帧（oracle 只在 `HealthSpellChanged()` 被调用时发包）。
-        sessions.get_mut("hero").unwrap().stamina.replay_cursor = now_ms();
+        {
+            let sg = sessions.get_mut("hero").unwrap();
+            sg.stamina.run_tick = now_ms() - 251;
+            sg.stamina.auto_recovery_tick = now_ms();
+        }
         drain_stamina(
             &mut sessions,
             &mut world,
@@ -93122,7 +93187,7 @@ SendRefMsgRange=15
     /// **B4 #4（`drain_stamina`）行为牙**：体力段 53 的**跨会话发出序**必须严格等于
     /// 名字升序（现状可观测序 = 契约，帧在本函数内逐会话直发）。
     ///
-    /// 构造：8 个会话各自体力点已到阈值（`health_tick=-400`、`replay_cursor` 落后 60ms），名字按
+    /// 构造：8 个会话各自负体力点到阈值（`health_tick=-400`）、`run_tick` 落后约 251ms（门过一次），名字按
     /// 「升序 ≠ 插入序」插入；每人恰一条自见 53（`show_hp=false`，彼此 20 格无观察者副本）。
     /// 断言网关收到的 `(socket, ident, param)` 序列 = 名字升序、每会话一条 HP=999。
     ///
@@ -93155,7 +93220,7 @@ SendRefMsgRange=15
             sg.state.wabil.mp = 500;
             sg.state.wabil.max_mp = 500;
             sg.stamina.health_tick = -400;
-            sg.stamina.replay_cursor = base;
+            sg.stamina.run_tick = base - 191;
             sg.stamina.auto_recovery_tick = base;
             sessions.insert(name.to_string(), sg);
             let sock = 901 + i as i32;
@@ -93246,10 +93311,12 @@ SendRefMsgRange=15
         sg.state.wabil.level = 10;
         sg.state.wabil.hp = 10;
         sg.state.wabil.mp = 5;
-        // 体力点已被攻击/移动推到阈值以下（`BaseObject.Base.cs:105` 的 `HealthTick` 门），本轮恰好重放一次 `Run()`。
+        // 负体力点到阈值以下；用线程测试钟钉 `now = t_c` ⇒ 门过且 `rec=3`，不受墙钟停顿影响。
+        let t_c = now_ms();
+        let _clock = run_clock_test::guard(t_c);
         sg.stamina.health_tick = -400;
-        sg.stamina.replay_cursor = now_ms() - 60;
-        sg.stamina.auto_recovery_tick = sg.stamina.replay_cursor;
+        sg.stamina.run_tick = t_c - 251;
+        sg.stamina.auto_recovery_tick = t_c - 60;
         sessions.insert("killer".into(), sg);
 
         let rec = mir2_world_bevy::TickRecord {
@@ -100383,12 +100450,14 @@ SendRefMsgRange=15
         sg.equip.abil.level = 10;
         sg.recovery = game_svr::recover::Recovery::new(0);
         sg.recovery.inc_health = 20; // PerHealth=5 ⇒ HP 10 → 15
-        sg.stamina.replay_cursor = now_ms();
-        sg.stamina.auto_recovery_tick = now_ms();
+        let t_c = now_ms();
+        sg.stamina.run_tick = t_c - 251;
+        sg.stamina.auto_recovery_tick = t_c;
         sessions.insert("hero".into(), sg);
 
         // P1：恢复只 mark；G-A 组边界 flush ⇒ 第 1 条 53（恢复后、升级前）。
         let mut slots = game_svr::healthspell::HealthSpellSlots::new();
+        let _clock = run_clock_test::guard(t_c);
         drain_recovery(&mut sessions, &mut world, &mut slots);
         flush_healthspell_slots(&mut slots, &world, &online, &sessions, &gates, 12);
 
@@ -120161,14 +120230,15 @@ SendRefMsgRange=15
         assert_eq!(ground_sessions["caster"].state.wabil.mp, 15);
 
         // ── P7 恢复（生产入口 `drain_stamina`）：恰一次 MP 支 +2 ⇒ 17；e.mp 镜像。
+        let t_c = now_ms();
         {
             let sg = ground_sessions.get_mut("caster").expect("会话在");
-            let base = now_ms() - 60;
-            sg.stamina.replay_cursor = base;
-            sg.stamina.auto_recovery_tick = base;
+            sg.stamina.run_tick = t_c - 251;
+            sg.stamina.auto_recovery_tick = t_c - 60;
             sg.stamina.spell_tick = 798;
             sg.stamina.health_tick = 0;
         }
+        let _clock = run_clock_test::guard(t_c);
         drain_stamina(
             &mut ground_sessions,
             &mut world,
@@ -133306,8 +133376,8 @@ SendRefMsgRange=15
         );
     }
 
-    /// 通用夹具：一个玩家会话 + 在线登记 + 网关通道；`stamina.replay_cursor` 拨到当前时刻
-    /// 前 60ms（恰好重放 1 次 `Run()`）。
+    /// 通用夹具：一个玩家会话 + 在线登记 + 网关通道；`stamina.run_tick` 拨到当前时刻
+    /// 前 251ms（`>250` 门过一次，单次 `Run`），`auto_recovery_tick` 钉当前时刻。
     #[allow(clippy::type_complexity)]
     fn clamp_fixture(
         hp: u16,
@@ -133334,8 +133404,8 @@ SendRefMsgRange=15
         sg.state.wabil.mp = mp;
         sg.state.wabil.max_hp = max_hp;
         sg.state.wabil.max_mp = max_mp;
-        let base = now_ms() - 60;
-        sg.stamina.replay_cursor = base;
+        let base = now_ms();
+        sg.stamina.run_tick = base - 251;
         sg.stamina.auto_recovery_tick = base;
         let mut sessions: HashMap<String, SessionGround> = HashMap::new();
         sessions.insert("clamp".into(), sg);
@@ -133463,24 +133533,38 @@ SendRefMsgRange=15
         assert_eq!(sessions["clamp"].state.wabil.hp, 11, "终态 Max-1");
     }
 
-    /// **V1（P8 钳制不得并入「本 tick 较早 Run」的快照）**：HP=105/Max=100、`SpellTick=794`，
-    /// 200ms 重放 **4** 次 `Run()`：Run3 命中 MP 填充（pending，载荷 `(105,6)`），Run4 无变更；
-    /// P8 在 Run4 末尾钳制 HP ⇒ **2 条帧**：`[(105,6,100),(99,6,100)]`（Run3 的 pending 在
-    /// Run4 的 P3 出队，载荷是**钳制前**；Run4 的 P8 自入队一条钳制终态）。
+    /// **V1（后一个 `Run` 的 P8 不并入前一个已出帧 `Run` 的快照）**：HP=105/Max=100、`SpellTick=794`。
+    /// 单次 `drain_stamina` = 最多一个门通过的 `Run` ⇒ 跨**两个门通过 `Run`** 驱动：
+    /// Run 1（`P` 差 251 过门、`rec=6`）命中 MP 填充 ⇒ 先发 `(105,6,100)`；Run 2（再隔 251ms 过门、
+    /// `rec=12`，ST 已从 0 起算仍 <800 ⇒ P7 安静）由 P8 钳制自入队 ⇒ 再发 `(99,6,100)`。
+    /// 两帧合计仍是 `[(105,6,100),(99,6,100)]`、终态 `(99,6)`（测试名保持不变）。
     ///
-    /// 牙（改坏必红）：按 `runs.last()` 一律 pop+replace（旧实现）⇒ 只剩 1 条且载荷全为 99。
+    /// 牙（改坏必红）：跨 Run 合并/去重成一条 ⇒ 只剩 1 条；或第二次门不过 ⇒ 只有 Run1 的 1 条。
     #[test]
     fn v1_clamp_after_quiet_run_emits_separate_frame() {
         let (mut world, mut sessions, online, gates, mut rx, actor) =
             clamp_fixture(105, 0, 100, 100);
+        let t0 = now_ms();
+        let _clock = run_clock_test::guard(t0);
         {
             let sg = sessions.get_mut("clamp").unwrap();
             sg.stamina.spell_tick = 794;
-            // 落后 204ms（< 250ms）⇒ 恰好重放 4 次 Run()（50/100/150/200）。
-            let base = now_ms() - 204;
-            sg.stamina.replay_cursor = base;
-            sg.stamina.auto_recovery_tick = base;
+            sg.stamina.run_tick = t0 - 251;
+            sg.stamina.auto_recovery_tick = t0 - 120;
         }
+        // Run 1：只跑 P7（无 P8 钳制表），过门一次 ⇒ MP 命中出 1 条。
+        drain_stamina(
+            &mut sessions,
+            &mut world,
+            &online,
+            &gates,
+            12,
+            300,
+            800,
+            &[],
+        );
+        // Run 2：推进测试钟 251ms（`run_tick` 已是 t0，差 251 > 250 再过门一次）⇒ P7 安静、P8 入队。
+        run_clock_test::set(t0 + 251);
         drain_stamina(
             &mut sessions,
             &mut world,
@@ -133512,7 +133596,7 @@ SendRefMsgRange=15
         let (mut world, mut sessions, online, gates, mut rx, actor) = clamp_fixture(100, 0, 100, 0);
         {
             let sg = sessions.get_mut("clamp").unwrap();
-            sg.stamina.replay_cursor = now_ms() - 60;
+            sg.stamina.run_tick = now_ms() - 251;
             sg.stamina.auto_recovery_tick = now_ms() - 60;
         }
         // world 的 `tick_tail` 在 P3/P7 之前记录过 `hp_clamped=true`（旧实体值）；P8 必须重判。
@@ -133567,9 +133651,8 @@ SendRefMsgRange=15
         // 一次 Run() 同时命中 HP 支与 MP 支（`recovery_tick +2` 后到阈值）。
         sg.stamina.health_tick = 300;
         sg.stamina.spell_tick = 800;
-        let base = now_ms() - 60;
-        sg.stamina.replay_cursor = base;
-        sg.stamina.auto_recovery_tick = base;
+        sg.stamina.run_tick = now_ms() - 251;
+        sg.stamina.auto_recovery_tick = now_ms() - 60;
         sg.show_hp = true;
         let mut sessions: HashMap<String, SessionGround> = HashMap::new();
         sessions.insert("clamp".into(), sg);
@@ -142534,9 +142617,8 @@ CHANGELEVEL = 0
             // HealthTick/SpellTick 都越过各自填充阈值 ⇒ 同一个 Run() 命中 HP 支 + MP 支。
             sg.stamina.health_tick = 300;
             sg.stamina.spell_tick = 800;
-            let base = now_ms() - 60;
-            sg.stamina.replay_cursor = base;
-            sg.stamina.auto_recovery_tick = base;
+            sg.stamina.run_tick = now_ms() - 251;
+            sg.stamina.auto_recovery_tick = now_ms() - 60;
         }
         drain_stamina(
             &mut sessions,
@@ -174962,6 +175044,12 @@ mod l2_handoff_tests {
         let mut fire_times: Vec<i64> = Vec::new();
         let mut rearm_after_fire: Vec<i64> = Vec::new();
         let mut hp_seq: Vec<i64> = Vec::new();
+        // T-237：药池只在 `Run` 门通过时调用；以每拍实测 `sg.stamina.run_tick` 推进判定「本拍门通过」，
+        // 门通过写回值即药池使用的 now（用真实墙钟，不挂线程局部钟覆盖——Leader review R3）。
+        let rt_init = host.ground_sessions["healer"].stamina.run_tick;
+        let mut rt_prev = rt_init;
+        let mut run_tick_passes: Vec<i64> = vec![rt_init];
+        let mut gate_pass_ticks: Vec<(usize, i64)> = Vec::new();
         for k in 1..=14usize {
             tick_starts.push(clock::now_ms() - t0);
             let slot = host.host_prof.begin();
@@ -175003,6 +175091,12 @@ mod l2_handoff_tests {
                     .map(|e| i64::from(e.hp))
                     .unwrap_or(-1),
             );
+            let rt_after = host.ground_sessions["healer"].stamina.run_tick;
+            if rt_after != rt_prev {
+                gate_pass_ticks.push((k, rt_after));
+                run_tick_passes.push(rt_after);
+                rt_prev = rt_after;
+            }
         }
         // (b) 时钟按 tick 网格步进消费（非逐帧）：每拍起点间距 ~200ms。
         for w in tick_starts.windows(2) {
@@ -175012,22 +175106,28 @@ mod l2_handoff_tests {
                 "tick 节拍必须 ~200ms（observed {d}ms）：恢复段必须按 tick 网格消费，不是逐帧"
             );
         }
-        // 火序结构断言：对**观测钟序**（tick_starts = 每拍 drain 所见的 now−t0）跑同一递推
-        // （dw=400、d0=0、h0=30、p0=5），期望火拍必须与生产实测逐拍一致。
-        // 首火的过冲 = 节拍抖动 ε（毫秒级）——相位 ∈ {400ms cadence（ε 恰跨后沿对齐），
-        // 600ms cadence（ε>0 计入 cap）}由抖动决定 ⇒ **固定火序（[3,5,7,…]）不是有效断言**；
-        // 「观测 = 递推(观测钟)」才是相位鲁棒的结构牙（这正是 MG-12 相位面的机制本身）。
+        // 相邻 `Run` 门通过间隔必须严格 `>250` 且在 200ms 网格上 `<=450`（`WorldServer.cs:774`）。
+        for w in run_tick_passes.windows(2) {
+            let pd = w[1] - w[0];
+            assert!(
+                pd > 250 && pd <= 450,
+                "相邻 Run 门通过间隔必须 >250 且 <=450（observed {pd}ms）"
+            );
+        }
+        // 火序结构断言：只在**门通过拍**（`run_tick` 实际推进拍，`now = 当拍 run_tick`）上跑药池递推
+        // （dw=400、d0=t0、p0=5；相对 t0 口径），非门通过拍药池函数根本不被调用 ⇒ 不得推进 d。
         let mut d = 0i64;
         let (mut h, mut p) = (30i64, 5i64);
         let mut expected_fires: Vec<usize> = Vec::new();
         let mut expected_rearm: Vec<i64> = Vec::new();
-        for (idx, &now) in tick_starts.iter().enumerate() {
+        for &(k_pass, rt_abs) in &gate_pass_ticks {
+            let now = rt_abs - t0;
             if h > 0 && now - d >= 400 {
                 d = now + (now - d - 400).min(200);
                 let n = if h < p { h } else { p };
                 h -= n;
                 p = 5;
-                expected_fires.push(idx + 1);
+                expected_fires.push(k_pass);
                 expected_rearm.push(d);
             }
         }
