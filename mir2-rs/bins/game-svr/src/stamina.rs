@@ -676,11 +676,11 @@ mod tests {
     fn fill_time_reset_is_to_zero_even_at_full_hp_mp() {
         let mut w = wabil(20669, 900);
         let mut st = Stamina::new(0);
-        st.health_tick = 295;
+        st.health_tick = 296;
         st.spell_tick = 796;
         let mut changes = Vec::new();
         let (n, last) = stamina_tick(&mut st, &mut w, false, 100, 300, 800, &mut changes);
-        // rec = 100/20 = 5 ⇒ HT=300、ST=801：若按「减阈值」会留下 ST=1 而不是 0。
+        // rec = 100/20 = 5 ⇒ HT=301、ST=801：若按「减阈值」HT/ST 各留 1 而非 0（C4 收紧 M03 过冲 1）。
         assert_eq!((st.health_tick, st.spell_tick), (0, 0));
         assert_eq!((w.hp, w.mp), (20669, 900));
         assert_eq!((n, last), (0, false));
