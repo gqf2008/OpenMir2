@@ -8311,14 +8311,7 @@ def _selftest_merchant_selector():
             conn = Conn("gamegate", run.recorder, on_frame=run.on_frame)
             conn.phase = "gamegate"
             conn.sock = _FakeSock(frames)
-            # selftest fixture ingestion determinism (flake card): Conn.pump loops on
-            # wall-clock time.time() until budget expiry, so a >100ms stall between frames
-            # can leave SM_TURN chunks unread. Bounded drain via real pump keeps all
-            # original assertions unchanged and adds a completeness assert.
-            for _ in range(200):
-                if not conn.sock.chunks:
-                    break
-                conn.pump(5)
+            conn.pump(100)
             assert not conn.sock.chunks, 'selftest fixture chunks not fully drained'
             return run, conn
 
@@ -8643,11 +8636,16 @@ class _FakeSock:
     def recv(self, n):
         if not self.chunks:
             raise socket.timeout()
-        chunk = self.chunks.pop(0)
-        if len(chunk) > n:
-            self.chunks.insert(0, chunk[n:])
-            chunk = chunk[:n]
-        return chunk
+        # Like a real TCP recv(65536), return all currently available bytes in one call
+        # instead of splitting by fixture chunk; Conn.pump does not check wall-clock
+        # time between frames of one received batch, so a scheduler stall mid-batch
+        # cannot strand already-queued selftest frames (flake card 20261224).
+        data = b"".join(self.chunks)
+        self.chunks.clear()
+        if len(data) > n:
+            self.chunks.insert(0, data[n:])
+            data = data[:n]
+        return data
 
     def sendall(self, data):
         self.sent.append(bytes(data))
