@@ -188532,16 +188532,16 @@ mod melee_kill_pump_tests {
                 .enter_map("o1", mir2_world_bevy::EntitySpawn::new(0, "o1", 20, 21), 0)
                 .expect("o1 enter")
         };
-        let o_new = {
-            world.open_session("onew");
-            // 首扫时位于 ±12 之外（dx=13），不入首扫缓存快照。
+        // o_mid 距 mob dx=11：首扫 ±12 闭区间会入缓存快照，但缓存命中二次过滤 |dx|<11 会把它滤掉。
+        let o_mid = {
+            world.open_session("omid");
             world
                 .enter_map(
-                    "onew",
-                    mir2_world_bevy::EntitySpawn::new(0, "onew", 33, 20),
+                    "omid",
+                    mir2_world_bevy::EntitySpawn::new(0, "omid", 31, 20),
                     0,
                 )
-                .expect("onew enter")
+                .expect("omid enter")
         };
         let mut online = OnlineRegistry::new();
         online_set(
@@ -188558,12 +188558,12 @@ mod melee_kill_pump_tests {
         online_set(
             &mut online,
             OnlineEntry {
-                account: "onew".into(),
-                chr_name: "onew".into(),
+                account: "omid".into(),
+                chr_name: "omid".into(),
                 session_id: 2,
                 gate_idx: 0,
                 socket: 912,
-                actor_id: o_new,
+                actor_id: o_mid,
             },
         );
         let mut displays = downlink::DisplayTable::new();
@@ -188573,7 +188573,7 @@ mod melee_kill_pump_tests {
             downlink::ActorDisplay::new(0, 1, 0, 0, 0, 255, Vec::new()),
         );
         displays.set(
-            o_new,
+            o_mid,
             downlink::ActorDisplay::new(0, 1, 0, 0, 0, 255, Vec::new()),
         );
         let mut sessions: HashMap<String, SessionGround> = HashMap::new();
@@ -188581,20 +188581,17 @@ mod melee_kill_pump_tests {
         let mut gates: HashMap<u8, mpsc::UnboundedSender<SimToGate>> = HashMap::new();
         gates.insert(0u8, tx);
         ref_msg_cache::reset(&world);
+        assert_eq!(chat::send_ref_msg_range(), 12, "默认 SendRefMsg range = 12");
 
         let primed = ref_msg_cache::targets(&world, mob, chat::send_ref_msg_range());
         assert!(
-            primed.contains(&o1) && !primed.contains(&o_new),
-            "首扫缓存应含 o1 不含 o_new：{primed:?}"
+            primed.contains(&o1) && primed.contains(&o_mid),
+            "首扫 ±12 必须把 o1 与 o_mid 都放入缓存快照：{primed:?}"
         );
 
-        // 缓存窗口内把 o_new 移入距离 1，并推进 100ms（<500ms TTL）。
-        {
-            let t = world.entities.transform_mut(o_new).expect("transform");
-            t.x = 21;
-            t.y = 20;
-        }
+        // 推进 100ms（<500ms TTL）使缓存命中而不重扫；缓存命中过滤 |dx|<11 排除 dx=11 的 o_mid。
         world.clock_ms += 100;
+        let scans_before = world.ref_msg_scan_total();
 
         world
             .pending_refmessage_frames
@@ -188631,10 +188628,15 @@ mod melee_kill_pump_tests {
                 }
             }
         }
-        assert_eq!(got_911, 1, "缓存内观察者 o1 必须收到 31");
+        assert_eq!(got_911, 1, "缓存内 |dx|<11 观察者 o1 必须收到 31");
         assert_eq!(
             got_912, 0,
-            "31 收件人必须走 ref_msg_cache 快照（缓存命中不重扫，o_new 不在缓存快照内不得收 31）；实得 o_new 收 {got_912} 颗"
+            "31 收件人必须走 ref_msg_cache 缓存命中（<11 过滤掉 dx=11 的 o_mid），直扫 hear_targets 才会误发；实得 o_mid 收 {got_912} 颗"
+        );
+        assert_eq!(
+            world.ref_msg_scan_total(),
+            scans_before,
+            "缓存命中路径不得触发重扫（ref_msg_scan_total 增量必须为 0）"
         );
     }
 }
